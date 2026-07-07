@@ -1,43 +1,44 @@
 #pragma once
 // ============================================================================
-// softbody.h — 直接操作图片网格顶点的柔体变形器
+// softbody.h — CPU Verlet+PBD柔体物理引擎
 //
-// 不创建额外Mesh！直接修改图片渲染网格(1024×1024)的顶点数据。
-// 每帧遍历网格顶点，UV落在曲线内的：
-//   - 设置z=半球凸起高度
-//   - 应用PBD物理约束（重力下垂、弹性回复、果冻振荡）
+// 参照 D:\work\softbodies 的FEM物理方法，简化为2D网格质量弹簧系统：
+//   - Verlet积分: newPos = pos + (pos-prev)*damping + accel*dt²
+//   - PBD距离约束: 保持网格形状
+//   - 重力: Z方向下拉(半球下垂)
+//   - 拖拽惯性: XY方向力(果冻晃动)
 //
 // 顶点格式 [x, y, z, u, v], stride=5*sizeof(float)
-//   x,y = NDC位置 [-1,1]，会被物理变形
-//   z   = 半球高度，凸起+光照
-//   u,v = 纹理坐标 [0,1]，对应曲线的归一化坐标
+//   x,y = NDC位置 [-1,1]
+//   z   = 半球高度 (物理模拟，正数=凸起)
+//   u,v = 纹理坐标 [0,1]
 // ============================================================================
 
 #include "imgui.h"
 #include <vector>
 #include <cmath>
 
-// ---- 曲线区域信息（每条曲线一个）----
+// ---- 曲线区域信息 ----
 struct SoftBodyCurve {
-    std::vector<ImVec2> densePath;  // 密集采样的曲线轮廓
-    ImVec2 bbMin, bbMax;            // 包围盒（归一化坐标）
-    ImVec2 centroid;                // 质心
-    float domeHeight = 0;           // 半球高度
+    std::vector<ImVec2> densePath;  // 密集采样轮廓
+    ImVec2 bbMin, bbMax;
+    ImVec2 centroid;
+    float domeHeight = 0;
+    float radiusX = 0, radiusY = 0;  // 椭圆半径(UV空间)
 };
 
-// ---- 顶点物理状态（映射到图片网格顶点）----
+// ---- 顶点物理状态(Verlet积分) ----
 struct SBVertexState {
-    float restX, restY;    // 静止位置（NDC [-1,1]）
-    float restZ;           // 静止Z高度
-    float prevX, prevY;    // 上一帧位置（用于速度更新）
-    float velX, velY;      // XY速度
-    float velZ;            // Z速度
-    float invMass;         // 逆质量（0=固定/外部）
+    float restX, restY;     // 静止XY位置(NDC)
+    float restZ;            // 静止Z高度(半球)
+    float prevX, prevY, prevZ;  // 上一帧位置(Verlet)
+    float invMass;          // 逆质量(0=固定)
+    int   curveIdx;         // 所属曲线索引(-1=外部)
 };
 
 // ---- PBD距离约束 ----
 struct SBConstraint {
-    int p0, p1;       // 顶点索引（在gridVertexStates中）
+    int p0, p1;
     float restLength;  // 3D静止长度
 };
 
@@ -45,53 +46,30 @@ struct SBConstraint {
 // 柔体变形器
 // ============================================================================
 struct SoftBodyDeformer {
-    // 网格信息
-    int meshDiv = 0;         // 网格细分数（如1024）
-    int vertexCount = 0;     // 总顶点数 = meshDiv²
+    int meshDiv = 0;
+    int vertexCount = 0;
 
-    // 曲线区域
     std::vector<SoftBodyCurve> curves;
-    bool active = false;     // 是否有活跃的柔体
+    bool active = false;
 
-    // 每顶点状态（与网格顶点一一对应）
     std::vector<SBVertexState> states;
-
-    // 约束（只包含曲线内部相邻顶点）
     std::vector<SBConstraint> constraints;
+    std::vector<int> activeIndices;  // 活跃顶点索引(避免遍历全部)
 
-    // 工作缓冲：当前帧的变形后顶点数据
-    std::vector<float> vertexBuffer;  // [x,y,z,u,v] * vertexCount
+    // 顶点缓冲 [x,y,z,u,v]*vertexCount — 直接上传GPU
+    std::vector<float> vertexBuffer;
 
     // --- API ---
-
-    /// 从曲线集重建柔体（初始化网格顶点状态）
-    /// meshDiv: 图片网格细分数
     void rebuild(int meshDiv);
-
-    /// 设置曲线数据（触发重建）
     void setCurves(const std::vector<struct BezierCurve>& inCurves);
-
-    /// 物理步进：PBD求解，修改vertexBuffer
-    /// dt: 帧时间, imageVel: 拖拽惯性
     void update(float dt, float imageVelX, float imageVelY);
-
-    /// 戳刺效果
     void poke(float normU, float normV, float strength);
-
-    /// 重置到静止状态
     void reset();
-
-    /// 清理
     void clear();
-
-    /// 初始化vertexBuffer为平面网格（无变形）
     void initFlatMesh();
-
-    /// 获取最大位移（用于调试/测试）
     float maxDisplacement() const;
 };
 
 extern SoftBodyDeformer g_softbody;
 
-// 辅助函数
 bool pointInPolygon(float x, float y, const std::vector<ImVec2>& polygon);

@@ -1,8 +1,11 @@
 // ============================================================================
-// softbody_render.cpp — 柔体变形集成层（GPU着色器方案）
+// softbody_render.cpp — 柔体物理集成层 (CPU Verlet+PBD方案)
 //
-// 曲线数据传给GPU顶点着色器，GPU自动计算半球凸起+重力下垂。
-// 不需要CPU遍历顶点、不需要上传VBO。线框更新时只更新uniform。
+// 每帧:
+//   1. 检查曲线变化 → 重建物理状态
+//   2. CPU Verlet积分+PBD约束 → 修改vertexBuffer
+//   3. 上传vertexBuffer到GPU mesh VBO
+//   4. GPU着色器仅做透视凸起(z→XY位移)，不做物理
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "softbody_render.h"
@@ -26,10 +29,9 @@ namespace {
     float s_prevOffX = 0, s_prevOffY = 0;
     size_t s_lastCurveCount = (size_t)-1;
     std::string s_lastImage;
-    float s_curveUniforms[8 * 4];
-    int s_numActiveCurves = 0;
     bool s_wasDragging = false;
-    float s_curveLoadTime = -1;  // 曲线加载/重建时间（果冻从此刻开始振荡）
+    int s_meshDiv = 0;
+    float s_smoothVelX = 0, s_smoothVelY = 0;  // 平滑后的拖拽速度
 }
 
 // ============================================================================
@@ -38,108 +40,111 @@ namespace {
 void initSoftBodyRender() {
     if (s_initialized) return;
     s_initialized = true;
-    dbgPrint("[柔体渲染] GPU着色器模式初始化\n");
+    dbgPrint("[柔体渲染] CPU Verlet+PBD模式初始化\n");
 }
 
 // ============================================================================
-// updateCurveUniforms — 从Bezier曲线提取参数传给GPU
-// 每条曲线 = vec4(cx, cy, radiusX, radiusY)
-// radiusX/radiusY 分别是UV空间中X/Y方向的半径（处理图片长宽比）
-// ============================================================================
-static void updateCurveUniforms() {
-    const auto& curves = g_overlay.currentCurves();
-    s_numActiveCurves = 0;
-
-    for (const auto& c : curves) {
-        if (c.anchors.size() < 3 || s_numActiveCurves >= 8) continue;
-
-        // 计算包围盒和质心
-        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
-        float cx = 0, cy = 0;
-        for (const auto& a : c.anchors) {
-            minX = std::min(minX, a.x); maxX = std::max(maxX, a.x);
-            minY = std::min(minY, a.y); maxY = std::max(maxY, a.y);
-            cx += a.x; cy += a.y;
-        }
-        int n = (int)c.anchors.size();
-        cx /= n; cy /= n;
-
-        // 分别计算X/Y方向半径（UV空间）
-        // 这样椭圆距离 r²=(du/rx)²+(dv/ry)² 正确匹配曲线边界
-        float radiusX = (maxX - minX) * 0.5f;
-        float radiusY = (maxY - minY) * 0.5f;
-
-        int idx = s_numActiveCurves * 4;
-        s_curveUniforms[idx + 0] = cx;
-        s_curveUniforms[idx + 1] = cy;
-        s_curveUniforms[idx + 2] = radiusX;
-        s_curveUniforms[idx + 3] = radiusY;
-        s_numActiveCurves++;
-    }
-}
-
-// ============================================================================
-// checkSoftBodyRebuild — 曲线变化时重新提取uniform + 重置时间
+// checkSoftBodyRebuild — 曲线变化时重建物理
 // ============================================================================
 void checkSoftBodyRebuild() {
-    if (!s_initialized) { initSoftBodyRender(); }
+    if (!s_initialized) initSoftBodyRender();
 
-    size_t curCount = g_overlay.currentCurves().size();
+    const auto& curves = g_overlay.currentCurves();
+    size_t curCount = curves.size();
     bool imgChanged = g_overlay.currentImage != s_lastImage;
-    bool dragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
 
-    // 每帧更新曲线uniform（即使拖拽中也实时更新）
-    updateCurveUniforms();
-
-    // 曲线数量或图片变化 → 重置时间让果冻重新弹起
     if (curCount != s_lastCurveCount || imgChanged) {
         s_lastCurveCount = curCount;
         s_lastImage = g_overlay.currentImage;
-        s_curveLoadTime = (float)g_viewer.currentTime;
-        return;
+
+        if (curCount > 0) {
+            // 从Bezier曲线设置柔体区域
+            g_softbody.setCurves(curves);
+
+            // 获取网格细分数
+            if (render::g_backend && g_mesh != render::INVALID_MESH) {
+                s_meshDiv = render::g_backend->getMeshDivisions(g_mesh);
+            }
+            if (s_meshDiv < 16) s_meshDiv = g_config.sbMeshDivisions;
+
+            // 重建物理状态
+            g_softbody.rebuild(s_meshDiv);
+            dbgPrint("[柔体] 重建: 曲线=%zu, meshDiv=%d\n", curCount, s_meshDiv);
+        } else {
+            g_softbody.clear();
+        }
     }
 
-    // 拖拽锚点结束时重置时间→果冻重新弹起
-    if (dragging && !s_wasDragging) s_wasDragging = true;
-    if (s_wasDragging && !dragging) {
-        s_curveLoadTime = (float)g_viewer.currentTime;
-        s_wasDragging = false;
+    // 拖拽锚点/曲线时实时重建
+    bool dragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
+    if (dragging) {
+        g_softbody.setCurves(curves);
+        if (s_meshDiv > 0) g_softbody.rebuild(s_meshDiv);
     }
 }
 
 // ============================================================================
-// updateSoftBody — 每帧调用：更新曲线uniform + 时间
+// updateSoftBody — 每帧: CPU物理 + 上传GPU
 // ============================================================================
 void updateSoftBody(float dt) {
-    if (!s_initialized) { initSoftBodyRender(); }
+    if (!s_initialized) initSoftBodyRender();
     checkSoftBodyRebuild();
 
-    // 计算拖拽惯性（NDC空间速度）
     auto& v = g_viewer;
+
+    // 计算拖拽速度（平滑滤波）
     float dragVelX = 0, dragVelY = 0;
     float clampedDt = std::min(std::max(dt, 0.001f), 0.05f);
     if (v.baseW > 0 && v.baseH > 0 && v.scale > 0) {
         float dxScreen = v.offsetX - s_prevOffX;
         float dyScreen = v.offsetY - s_prevOffY;
+        // 转换到UV空间速度
         dragVelX = dxScreen / (v.baseW * v.scale * 0.5f) / clampedDt;
         dragVelY = dyScreen / (v.baseH * v.scale * 0.5f) / clampedDt;
-        // 严格限制拖拽速度范围，防止着色器中顶点飞走
-        dragVelX = std::clamp(dragVelX, -2.0f, 2.0f);
-        dragVelY = std::clamp(dragVelY, -2.0f, 2.0f);
+        dragVelX = std::clamp(dragVelX, -3.0f, 3.0f);
+        dragVelY = std::clamp(dragVelY, -3.0f, 3.0f);
         if (!std::isfinite(dragVelX)) dragVelX = 0;
         if (!std::isfinite(dragVelY)) dragVelY = 0;
     }
     s_prevOffX = v.offsetX;
     s_prevOffY = v.offsetY;
 
-    // 传递曲线数据和时间给GPU
-    if (render::g_backend && s_numActiveCurves > 0) {
-        float baseTime = (float)g_viewer.currentTime;
-        float relTime = s_curveLoadTime > 0 ? baseTime - s_curveLoadTime : 0;
-        render::g_backend->setSoftBodyCurves(s_curveUniforms, s_numActiveCurves, relTime, dragVelX, dragVelY);
-        // 传递物理参数（从配置文件，支持热重载）
-        render::g_backend->setSoftBodyParams(
-            g_config.sbDomeRatio, g_config.sbBulge, g_config.sbDampRate,
-            g_config.sbOmega, g_config.sbGravity, g_config.sbWobble);
+    // 平滑拖拽速度（低通滤波，避免抖动）
+    float smoothFactor = 0.3f;
+    s_smoothVelX = s_smoothVelX * (1.0f - smoothFactor) + dragVelX * smoothFactor;
+    s_smoothVelY = s_smoothVelY * (1.0f - smoothFactor) + dragVelY * smoothFactor;
+
+    // CPU物理步进
+    bool hasCurves = !g_overlay.currentCurves().empty();
+    if (hasCurves || g_softbody.active) {
+        g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
+
+        // 上传变形后的顶点到GPU
+        if (render::g_backend && g_mesh != render::INVALID_MESH && g_softbody.vertexCount > 0) {
+            render::g_backend->updateMeshVertices(g_mesh,
+                g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+        }
+
+        // 设置GPU着色器参数（仅透视凸起，不做物理动画）
+        if (render::g_backend && g_softbody.active) {
+            // 曲线数据传给着色器（用于透视凸起方向）
+            float curveUniforms[8 * 4];
+            int numActive = 0;
+            for (const auto& c : g_softbody.curves) {
+                if (numActive >= 8) break;
+                int idx = numActive * 4;
+                curveUniforms[idx + 0] = c.centroid.x;
+                curveUniforms[idx + 1] = c.centroid.y;
+                curveUniforms[idx + 2] = c.radiusX;
+                curveUniforms[idx + 3] = c.radiusY;
+                numActive++;
+            }
+            render::g_backend->setSoftBodyCurves(curveUniforms, numActive, 0, 0, 0);
+            render::g_backend->setSoftBodyParams(
+                g_config.sbDomeRatio, g_config.sbBulge,
+                0, 0, 0, 0);
+        }
+    } else if (g_softbody.active) {
+        g_softbody.clear();
     }
 }

@@ -54,27 +54,20 @@ Backend* g_backend = nullptr;
 // 着色器源码
 // ============================================================================
 
-// 顶点着色器：网格渲染 + 阴影 + GPU柔体变形
-// 曲线数据通过uniform数组传递，GPU计算椭圆区域内的半球凸起+果冻振荡
+// 顶点着色器：网格渲染 + 阴影 + 透视凸起
+// CPU已经通过Verlet+PBD物理计算了顶点的z值(半球高度)。
+// 着色器仅做: z → XY位移(透视凸起)，将3D半球效果映射到2D正交投影。
 //
 // 核心原理：
-//   1. 正交投影下Z无视觉效果 → 通过XY方向的"透视凸起"模拟半球
-//   2. 椭圆距离 r = sqrt((du/rx)² + (dv/ry)²)，正确处理图片长宽比
-//   3. 边缘(r=1)零位移 → 变形区域精确匹配曲线边界
-//   4. 中心(r=0)最大凸起 → 半球形状
+//   1. CPU物理: z值随重力下垂/弹簧振荡
+//   2. 着色器: 根据z值将顶点从曲线中心向外推(模拟从上方看半球)
+//   3. 边缘(z=0): 无位移; 中心(z最大): 最大外推
 static const char* kVS = R"(#version 430 core
 #define MAX_CURVES 8
 uniform mat4 uMVP;
-uniform float uTime;              // 时间（秒）
 uniform int uNumCurves;           // 活跃曲线数量
 uniform vec4 uCurves[MAX_CURVES]; // xy=中心(uv), z=radiusX(uv), w=radiusY(uv)
-uniform vec2 uDragVel;            // 拖拽速度
-uniform float uDomeRatio;         // 半球高度比 (domeH = max(rx,ry) * ratio)
 uniform float uBulge;             // 透视凸起强度
-uniform float uDampRate;          // 振荡阻尼率
-uniform float uOmega;             // 振荡角频率
-uniform float uGravity;           // 重力下垂
-uniform float uWobble;            // XY晃动幅度
 
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec2 aUV;
@@ -83,69 +76,33 @@ out vec2 vUV;
 void main(){
     vec3 p = aPos;
 
-    // 查找影响最强的曲线（椭圆距离最小的）
-    float bestR2 = 1e9;
-    int bestIdx = -1;
-
-    for (int i = 0; i < MAX_CURVES; i++) {
-        if (i >= uNumCurves) break;
-        vec4 c = uCurves[i];
-        float du = aUV.x - c.x;
-        float dv = aUV.y - c.y;
-        float rx2 = max(c.z * c.z, 1e-8);
-        float ry2 = max(c.w * c.w, 1e-8);
-        float r2 = (du*du)/rx2 + (dv*dv)/ry2;
-        if (r2 < 1.0 && r2 < bestR2) {
-            bestR2 = r2;
-            bestIdx = i;
+    // 仅当顶点有z高度(物理变形)时才查找曲线做透视凸起
+    if (p.z > 0.001 && uNumCurves > 0) {
+        // 查找最近的曲线中心
+        float bestR2 = 1e9;
+        int bestIdx = -1;
+        for (int i = 0; i < MAX_CURVES; i++) {
+            if (i >= uNumCurves) break;
+            vec4 c = uCurves[i];
+            float du = aUV.x - c.x;
+            float dv = aUV.y - c.y;
+            float rx2 = max(c.z * c.z, 1e-8);
+            float ry2 = max(c.w * c.w, 1e-8);
+            float r2 = (du*du)/rx2 + (dv*dv)/ry2;
+            if (r2 < 1.0 && r2 < bestR2) {
+                bestR2 = r2;
+                bestIdx = i;
+            }
         }
-    }
 
-    if (bestIdx >= 0) {
-        vec4 c = uCurves[bestIdx];
-        float du = aUV.x - c.x;
-        float dv = aUV.y - c.y;
-        float rx2 = max(c.z * c.z, 1e-8);
-        float ry2 = max(c.w * c.w, 1e-8);
-        float r = clamp(sqrt((du*du)/rx2 + (dv*dv)/ry2), 0.0, 1.0);
-
-        // 边缘权重: 中心=1(完全自由), 边缘=0(固定不动)
-        float w = 1.0 - r;
-        float w2 = w * w;
-
-        // 半球高度 (true hemisphere: z = H * sqrt(1-r²))
-        float maxR = max(c.z, c.w);
-        float domeH = maxR * uDomeRatio;
-        float z = domeH * sqrt(max(1.0 - r*r, 0.0));
-
-        // 阻尼振荡（果冻从压平状态弹起）
-        float t = uTime;
-        float envelope = exp(-uDampRate * t);
-        z *= 1.0 - envelope * cos(uOmega * t);
-        z = max(z, 0.0);
-
-        // 重力下垂（中心下垂更多）
-        z -= uGravity * w2 * envelope * 0.3;
-        z = max(z, 0.0);
-
-        // === 透视凸起：顶点向外推 ===
-        // 模拟从上方看半球时中心的放大效果
-        // 边缘(r=1): z=0, persp=1, 零位移
-        // 中心(r=0): z最大, persp最大, 顶点向外推最多
-        vec2 centerNDC = vec2(c.x * 2.0 - 1.0, c.y * 2.0 - 1.0);
-        vec2 fromCenter = p.xy - centerNDC;
-        float persp = 1.0 + z * uBulge;
-        p.xy = centerNDC + fromCenter * persp;
-
-        // === 果冻XY晃动（阻尼振荡）===
-        p.x += sin(t * uOmega * 0.7 + aUV.y * 6.2832) * uWobble * w2 * envelope;
-        p.y += cos(t * uOmega * 0.5 + aUV.x * 6.2832) * uWobble * w2 * envelope;
-        // 重力让中心下垂
-        p.y -= uGravity * 0.08 * w * envelope;
-
-        // === 拖拽惯性 ===
-        p.x -= uDragVel.x * w * 0.05;
-        p.y -= uDragVel.y * w * 0.05;
+        if (bestIdx >= 0) {
+            vec4 c = uCurves[bestIdx];
+            // 透视凸起: z越大，顶点越向外推
+            vec2 centerNDC = vec2(c.x * 2.0 - 1.0, c.y * 2.0 - 1.0);
+            vec2 fromCenter = p.xy - centerNDC;
+            float persp = 1.0 + p.z * uBulge;
+            p.xy = centerNDC + fromCenter * persp;
+        }
     }
 
     gl_Position = uMVP * vec4(p.xy, 0.0, 1.0);
@@ -330,29 +287,18 @@ public:
     // 柔体曲线数据缓存（由setSoftBodyCurves设置，renderMesh中使用）
     float m_sbCurveData[8 * 4] = {};  // MAX_CURVES=8, each=vec4(cx,cy,radiusX,radiusY)
     int m_sbNumCurves = 0;
-    float m_sbTime = 0;
-    float m_sbVelX = 0, m_sbVelY = 0;  // 拖拽速度
-    // 柔体物理参数
-    float m_sbDomeRatio = 0.4f, m_sbBulge = 0.6f, m_sbDampRate = 2.0f;
-    float m_sbOmega = 8.0f, m_sbGravity = 0.3f, m_sbWobble = 0.03f;
+    // 柔体参数（仅透视凸起用）
+    float m_sbBulge = 0.6f;
 
     void setSoftBodyCurves(const float* curveData, int numCurves, float time, float velX, float velY) override {
         m_sbNumCurves = std::min(numCurves, 8);
-        m_sbTime = time;
-        m_sbVelX = velX;
-        m_sbVelY = velY;
         for (int i = 0; i < m_sbNumCurves * 4; i++)
             m_sbCurveData[i] = curveData[i];
     }
 
     void setSoftBodyParams(float domeRatio, float bulge, float dampRate,
                            float omega, float gravity, float wobble) override {
-        m_sbDomeRatio = domeRatio;
         m_sbBulge = bulge;
-        m_sbDampRate = dampRate;
-        m_sbOmega = omega;
-        m_sbGravity = gravity;
-        m_sbWobble = wobble;
     }
 
     void renderDynamicMesh(MeshHandle mesh, TexHandle tex,
@@ -394,25 +340,13 @@ public:
         loadUniform1fv(m_uAlpha, 1, &alpha);
         glUniform1i(m_uTex, 0);
 
-        // 柔体曲线 + 物理参数uniform
+        // 柔体曲线 + 透视凸起参数
         static auto pfnUniform1f = (void(*)(int, float))glfwGetProcAddress("glUniform1f");
         static auto pfnUniform4fv = (void(*)(int, int, const float*))glfwGetProcAddress("glUniform4fv");
-        static auto pfnUniform2f = (void(*)(int, float, float))glfwGetProcAddress("glUniform2f");
-
-        if (pfnUniform1f) {
-            if (m_uTime >= 0) pfnUniform1f(m_uTime, m_sbTime);
-            if (m_uDomeRatio >= 0) pfnUniform1f(m_uDomeRatio, m_sbDomeRatio);
-            if (m_uBulge >= 0) pfnUniform1f(m_uBulge, m_sbBulge);
-            if (m_uDampRate >= 0) pfnUniform1f(m_uDampRate, m_sbDampRate);
-            if (m_uOmega >= 0) pfnUniform1f(m_uOmega, m_sbOmega);
-            if (m_uGravity >= 0) pfnUniform1f(m_uGravity, m_sbGravity);
-            if (m_uWobble >= 0) pfnUniform1f(m_uWobble, m_sbWobble);
-        }
+        if (pfnUniform1f && m_uBulge >= 0) pfnUniform1f(m_uBulge, m_sbBulge);
         if (m_uNumCurves >= 0) glUniform1i(m_uNumCurves, m_sbNumCurves);
         if (pfnUniform4fv && m_uCurves >= 0 && m_sbNumCurves > 0)
             pfnUniform4fv(m_uCurves, m_sbNumCurves, m_sbCurveData);
-        if (pfnUniform2f && m_uDragVel >= 0)
-            pfnUniform2f(m_uDragVel, m_sbVelX, m_sbVelY);
 
         float pad[2] = {shadowPadX, shadowPadY};
         loadUniform2fv(m_uShadowPad, 1, pad);
@@ -444,9 +378,7 @@ private:
     GLuint m_program = 0;
     GLint m_uMVP = -1, m_uTex = -1, m_uAlpha = -1;
     GLint m_uShadowPad = -1, m_uShadowOpacity = -1;
-    GLint m_uTime = -1, m_uNumCurves = -1, m_uCurves = -1, m_uDragVel = -1;
-    GLint m_uDomeRatio = -1, m_uBulge = -1, m_uDampRate = -1;
-    GLint m_uOmega = -1, m_uGravity = -1, m_uWobble = -1;
+    GLint m_uNumCurves = -1, m_uCurves = -1, m_uBulge = -1;
     MeshHandle m_mesh = INVALID_MESH;
     std::unordered_map<TexHandle, TexInfo> m_textures;
     std::unordered_map<MeshHandle, MeshInfo> m_meshes;
@@ -513,16 +445,9 @@ private:
         m_uAlpha = glGetUniformLocation(m_program, "uAlpha");
         m_uShadowPad = glGetUniformLocation(m_program, "uShadowPad");
         m_uShadowOpacity = glGetUniformLocation(m_program, "uShadowOpacity");
-        m_uTime = glGetUniformLocation(m_program, "uTime");
         m_uNumCurves = glGetUniformLocation(m_program, "uNumCurves");
         m_uCurves = glGetUniformLocation(m_program, "uCurves");
-        m_uDragVel = glGetUniformLocation(m_program, "uDragVel");
-        m_uDomeRatio = glGetUniformLocation(m_program, "uDomeRatio");
         m_uBulge = glGetUniformLocation(m_program, "uBulge");
-        m_uDampRate = glGetUniformLocation(m_program, "uDampRate");
-        m_uOmega = glGetUniformLocation(m_program, "uOmega");
-        m_uGravity = glGetUniformLocation(m_program, "uGravity");
-        m_uWobble = glGetUniformLocation(m_program, "uWobble");
 
         return true;
     }

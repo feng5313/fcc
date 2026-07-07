@@ -287,6 +287,8 @@ struct TestState {
 static TestState s_ts;
 static double s_sbLastPoke = -1;
 static float s_savedGravity = 0, s_savedBulge = 0, s_savedDampRate = 0, s_savedOmega = 0, s_savedWobble = 0, s_savedDomeRatio = 0;
+static float s_savedDamping = 0, s_savedRestoreStrength = 0, s_savedStiffness = 0;
+static int s_savedIterations = 0;
 #ifdef ICC_HAS_OPENCV
 static cv::Mat s_sbPrevGray;
 static cv::Mat s_sbOriginalImage;  // 原始图片（用于对比）
@@ -408,13 +410,18 @@ bool runTestAll(double curTime) {
                 s_savedOmega = g_config.sbOmega;
                 s_savedWobble = g_config.sbWobble;
                 s_savedDomeRatio = g_config.sbDomeRatio;
-                // 高柔软度测试参数：大dome、强bulge、慢阻尼→明显振荡
-                g_config.sbGravity = 0.5f;       // 强重力下垂
-                g_config.sbBulge = 0.8f;         // 强透视凸起
-                g_config.sbDampRate = 1.5f;      // 慢阻尼→振荡持续更久
-                g_config.sbOmega = 10.0f;        // 较快振荡
-                g_config.sbWobble = 0.05f;       // 明显XY晃动
-                g_config.sbDomeRatio = 0.5f;     // 较高半球
+                s_savedDamping = g_config.sbDamping;
+                s_savedRestoreStrength = g_config.sbRestoreStrength;
+                s_savedStiffness = g_config.sbStiffness;
+                s_savedIterations = g_config.sbIterations;
+                // 高柔软度测试参数：强重力→半球下垂振荡
+                g_config.sbGravity = 25.0f;       // 强重力下垂
+                g_config.sbBulge = 0.8f;          // 强透视凸起
+                g_config.sbDomeRatio = 0.5f;      // 较高半球
+                g_config.sbDamping = 0.97f;       // 高弹性(衰减慢→振荡持续)
+                g_config.sbRestoreStrength = 40.0f; // 强回弹
+                g_config.sbStiffness = 0.3f;      // 中等约束刚度
+                g_config.sbIterations = 4;        // PBD迭代
 
                 // 加载原始图片到 OpenCV Mat（用于后续对比）
 #ifdef ICC_HAS_OPENCV
@@ -577,6 +584,10 @@ bool runTestAll(double curTime) {
             g_config.sbOmega = s_savedOmega;
             g_config.sbWobble = s_savedWobble;
             g_config.sbDomeRatio = s_savedDomeRatio;
+            g_config.sbDamping = s_savedDamping;
+            g_config.sbRestoreStrength = s_savedRestoreStrength;
+            g_config.sbStiffness = s_savedStiffness;
+            g_config.sbIterations = s_savedIterations;
 
             // 清理
             g_overlay.deleteCurrentCurves();
