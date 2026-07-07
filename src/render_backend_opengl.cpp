@@ -56,8 +56,8 @@ Backend* g_backend = nullptr;
 
 // 顶点着色器：网格渲染 + 阴影 + GPU柔体变形
 // 曲线数据通过uniform数组传递，GPU直接计算半球凸起+重力下垂
-#define MAX_CURVES 8
 static const char* kVS = R"(#version 430 core
+#define MAX_CURVES 8
 uniform mat4 uMVP;
 uniform float uTime;              // 时间（秒），用于动画
 uniform int uNumCurves;           // 活跃曲线数量
@@ -97,12 +97,13 @@ void main(){
     // 重力下垂：z随时间产生不对称偏移
     // 模拟果冻在重力下的形变 — 下半部分膨胀，上半部分收缩
     if (insideCurve > 0.5 && z > 0.001) {
-        // 用sin做振荡，幅度由重力控制
-        float sag = sin(uTime * 2.0) * 0.3 + 0.5;  // 0.2~0.8
-        // y方向偏移（UV空间的y=0是上方）
-        float yFactor = (aUV.y - 0.5);  // -0.5(上) ~ +0.5(下)
-        // 下垂效果：下方z更大（膨胀），上方z更小
-        z *= (1.0 + yFactor * sag * 0.5);
+        // 振荡模拟果冻弹跳
+        float sag = sin(uTime * 4.0) * 0.4 + 0.3;
+        float yFactor = (aUV.y - 0.5);
+        z *= (1.0 + yFactor * sag * 0.6);
+        // XY方向也产生轻微偏移（果冻摇晃）
+        float wobble = sin(uTime * 3.0) * 0.02 * z;
+        p.x += wobble;
     }
 
     p.z = z;
