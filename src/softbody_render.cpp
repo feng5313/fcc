@@ -64,7 +64,7 @@ static void updateCurveUniforms() {
         float bbH = maxY - minY;
         // 用包围盒最小边估算半径（近似圆形）
         float radius = std::min(bbW, bbH) * 0.5f;
-        float domeH = std::min(bbW, bbH) * 0.15f;
+        float domeH = std::min(bbW, bbH) * 0.3f;  // 半球高度=区域短边的30%
 
         int idx = s_numActiveCurves * 4;
         s_curveUniforms[idx + 0] = cx;
@@ -79,13 +79,13 @@ static void updateCurveUniforms() {
 // checkSoftBodyRebuild — 曲线变化时重新提取uniform
 // ============================================================================
 void checkSoftBodyRebuild() {
-    if (!s_initialized) { initSoftBodyRender(); return; }
+    if (!s_initialized) { initSoftBodyRender(); }
 
     size_t curCount = g_overlay.currentCurves().size();
     bool imgChanged = g_overlay.currentImage != s_lastImage;
     bool dragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
 
-    // 曲线数量或图片变化
+    // 曲线数量或图片变化 → 重新提取uniform
     if (curCount != s_lastCurveCount || imgChanged) {
         updateCurveUniforms();
         s_lastCurveCount = curCount;
@@ -105,18 +105,18 @@ void checkSoftBodyRebuild() {
 // updateSoftBody — 每帧调用：更新曲线uniform + 时间
 // ============================================================================
 void updateSoftBody(float dt) {
-    if (!s_initialized) { initSoftBodyRender(); return; }
+    if (!s_initialized) { initSoftBodyRender(); }
     checkSoftBodyRebuild();
 
     // 传递曲线数据和时间给GPU
     if (render::g_backend && s_numActiveCurves > 0) {
         float time = (float)g_viewer.currentTime;
         render::g_backend->setSoftBodyCurves(s_curveUniforms, s_numActiveCurves, time);
-        static int s_dbg = 0;
-        if (s_dbg++ % 60 == 0) {
-            dbgPrint("[柔体GPU] time=%.2f curves=%d c0=(%.3f,%.3f r=%.3f h=%.4f)\n",
-                     time, s_numActiveCurves,
-                     s_curveUniforms[0], s_curveUniforms[1], s_curveUniforms[2], s_curveUniforms[3]);
-        }
+    }
+    // 调试：前5帧输出状态
+    static int s_dbg = 0;
+    if (s_dbg++ < 5) {
+        dbgPrint("[柔体DBG] updateSoftBody: curves=%d active=%d overlayCurves=%d\n",
+                 s_numActiveCurves, g_softbody.active, (int)g_overlay.currentCurves().size());
     }
 }

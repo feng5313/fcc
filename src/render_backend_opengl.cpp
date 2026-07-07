@@ -73,6 +73,7 @@ void main(){
     vec3 p = aPos;
     float z = 0.0;
     float insideCurve = 0.0;
+    vec2 curveCenter = vec2(0.5);
 
     // 遍历曲线，计算半球凸起
     for (int i = 0; i < MAX_CURVES; i++) {
@@ -85,32 +86,44 @@ void main(){
         // 到曲线中心的距离（UV空间）
         float dist = distance(aUV, center);
         if (dist < radius) {
-            // 归一化距离 0~1（中心=0, 边界=1）
             float r = dist / radius;
             // 半球面 z = h * sqrt(1 - r²)
             float dome = domeH * sqrt(max(0.0, 1.0 - r*r));
             z = max(z, dome);
             insideCurve = 1.0;
+            curveCenter = center;
         }
     }
 
-    // 重力下垂 + 果冻振荡动画
-    if (insideCurve > 0.5 && z > 0.001) {
-        // 脉冲式振荡（模拟果冻弹跳）
+    // 果冻变形：XY方向产生真实的像素位移
+    if (insideCurve > 0.5) {
+        // 从曲线中心向外推（模拟凸起时表面扩张）
+        vec2 dir = aUV - curveCenter;
+        float dist = length(dir);
+        if (dist > 0.001) {
+            dir = normalize(dir);
+            // z越高，向外推得越多（凸起表面展开）
+            float push = z * 2.0;
+            p.x += dir.x * push;
+            p.y += dir.y * push;
+        }
+
+        // 重力下垂：果冻振荡
         float pulse = sin(uTime * 5.0);
-        // Y方向不对称偏移（重力效果）
-        float yFactor = (aUV.y - 0.5);
-        z *= (1.0 + yFactor * 0.5 + pulse * 0.3);
-        // XY方向偏移
-        p.x += sin(uTime * 4.0) * 0.03 * z;
-        p.y += cos(uTime * 3.5) * 0.02 * z;
+        float yFactor = (aUV.y - curveCenter.y);
+        // 下半部分z增大（膨胀），上半部分z减小
+        z *= (1.0 + yFactor * 1.0 + pulse * 0.4);
+        // XY方向摇晃
+        p.x += sin(uTime * 4.0) * 0.08 * z;
+        p.y += cos(uTime * 3.5) * 0.06 * z;
     }
 
     p.z = z;
-    // z>0时产生透视收缩（模拟凸起）
-    float persp = z * 0.25;
-    p.x = p.x * (1.0 - persp);
-    p.y = p.y * (1.0 - persp);
+    // 透视收缩：z高处向中心收缩（模拟凸起透视）
+    float persp = z * 1.5;
+    vec2 centerPos = vec2(0.0);
+    p.x = centerPos.x + (p.x - centerPos.x) * (1.0 - persp * 0.3);
+    p.y = centerPos.y + (p.y - centerPos.y) * (1.0 - persp * 0.3);
 
     gl_Position = uMVP * vec4(p.xy, 0.0, 1.0);
     vUV = aUV;
@@ -139,8 +152,8 @@ void main(){
         // 将 UV 从 [pad, 1-pad] 映射到 [0,1] 用于纹理采样
         vec2 texUV = (vUV - imgMin) / max(imgMax - imgMin, vec2(0.0001));
         vec4 c = texture(uTex, texUV);
-        // z高度产生亮度提升（凸起部分更亮）
-        float brightness = 1.0 + vZ * 1.5;
+        // z高度产生轻微亮度提升
+        float brightness = 1.0 + vZ * 0.3;
         vec3 lit = clamp(c.rgb * brightness, 0.0, 1.0);
         float a = c.a * uAlpha;
         oColor = vec4(lit * a, a);
