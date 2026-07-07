@@ -159,8 +159,7 @@ public:
         m_glBindVertexArray      = (PFNGLBINDVERTEXARRAY)glfwGetProcAddress("glBindVertexArray");
 
         if (!compileShaders()) return false;
-        // 不需要 FBO — 直接渲染到当前绑定的帧缓冲（主应用的 FBO）
-        m_mesh = buildMesh(cfg.meshDivisions);
+        // mesh 由调用方通过 createMesh() 按需创建，不在 init 中预建
         if (cfg.debug)
             fprintf(stderr, "[后端] init: %dx%d 网格划分=%d\n", cfg.screenW, cfg.screenH, cfg.meshDivisions);
         return true;
@@ -171,7 +170,12 @@ public:
             if (tex.glId) glDeleteTextures(1, &tex.glId);
         }
         m_textures.clear();
-        if (m_mesh != INVALID_MESH) destroyMesh(m_mesh);
+        for (auto& [id, m] : m_meshes) {
+            if (m.vao) m_glDeleteVertexArrays(1, &m.vao);
+            if (m.vbo) glDeleteBuffers(1, &m.vbo);
+            if (m.ibo) glDeleteBuffers(1, &m.ibo);
+        }
+        m_meshes.clear();
         if (m_program) { glDeleteProgram(m_program); m_program = 0; }
     }
 
@@ -379,10 +383,8 @@ private:
     GLint m_uMVP = -1, m_uTex = -1, m_uAlpha = -1;
     GLint m_uShadowPad = -1, m_uShadowOpacity = -1;
     GLint m_uNumCurves = -1, m_uCurves = -1, m_uBulge = -1;
-    MeshHandle m_mesh = INVALID_MESH;
     std::unordered_map<TexHandle, TexInfo> m_textures;
     std::unordered_map<MeshHandle, MeshInfo> m_meshes;
-    std::unordered_map<MeshHandle, std::vector<float>> m_meshInitVerts;  // 初始顶点数据
     std::unordered_map<MeshHandle, int> m_meshDiv;                       // 网格细分数
     MeshHandle m_nextMeshId = 1;
 
@@ -493,8 +495,6 @@ private:
         m_glBindVertexArray(0);
         MeshHandle h = m_nextMeshId++;
         m_meshes[h] = {vao, vbo, ibo, ic, vc, false};
-        // 缓存初始顶点数据（用于柔体重置）
-        m_meshInitVerts[h] = verts;
         m_meshDiv[h] = div;
         return h;
     }

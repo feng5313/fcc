@@ -286,7 +286,7 @@ struct TestState {
 
 static TestState s_ts;
 static double s_sbLastPoke = -1;
-static float s_savedGravity = 0, s_savedBulge = 0, s_savedDampRate = 0, s_savedOmega = 0, s_savedWobble = 0, s_savedDomeRatio = 0;
+static float s_savedGravity = 0, s_savedBulge = 0, s_savedDomeRatio = 0;
 static float s_savedDamping = 0, s_savedRestoreStrength = 0, s_savedStiffness = 0;
 static int s_savedIterations = 0;
 #ifdef ICC_HAS_OPENCV
@@ -406,9 +406,6 @@ bool runTestAll(double curTime) {
                 // 设置高柔软度 + 重力下垂参数
                 s_savedGravity = g_config.sbGravity;
                 s_savedBulge = g_config.sbBulge;
-                s_savedDampRate = g_config.sbDampRate;
-                s_savedOmega = g_config.sbOmega;
-                s_savedWobble = g_config.sbWobble;
                 s_savedDomeRatio = g_config.sbDomeRatio;
                 s_savedDamping = g_config.sbDamping;
                 s_savedRestoreStrength = g_config.sbRestoreStrength;
@@ -616,9 +613,6 @@ bool runTestAll(double curTime) {
             // 恢复配置
             g_config.sbGravity = s_savedGravity;
             g_config.sbBulge = s_savedBulge;
-            g_config.sbDampRate = s_savedDampRate;
-            g_config.sbOmega = s_savedOmega;
-            g_config.sbWobble = s_savedWobble;
             g_config.sbDomeRatio = s_savedDomeRatio;
             g_config.sbDamping = s_savedDamping;
             g_config.sbRestoreStrength = s_savedRestoreStrength;

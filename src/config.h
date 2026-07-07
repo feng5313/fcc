@@ -40,16 +40,11 @@ struct IccConfig {
     // 柔体物理 — CPU Verlet+PBD参数
     float sbDomeRatio = 0.4f;        // 半球高度比 (domeH = max(rx,ry) * ratio)
     float sbBulge = 0.6f;            // 透视凸起强度 (顶点向外推)
-    float sbDampRate = 2.0f;         // (保留兼容)
-    float sbOmega = 8.0f;            // (保留兼容)
-    float sbWobble = 0.03f;          // (保留兼容)
     float sbGravity = 5.0f;          // 重力强度 (Z方向下拉)
     int   sbMeshDivisions = 256;     // 图片网格细分度
-    // CPU物理参数
     int   sbIterations = 4;          // PBD约束迭代次数
     float sbDamping = 0.96f;         // Verlet速度衰减(0.9~0.99)
     float sbRestoreStrength = 80.0f; // 回弹力(防止重力完全压塌)
-    float sbMaxVelocity = 5.0f;      // (保留兼容)
     float sbPokeStrength = 0.15f;    // 戳刺力度
     float sbStiffness = 0.2f;        // PBD约束刚度(越低越软)
 

@@ -85,12 +85,6 @@ void IccConfig::load(const std::string& path) {
             sbDomeRatio = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("sb_bulge") || match("sbbulge"))
             sbBulge = std::max(0.0f, (float)std::atof(val.c_str()));
-        else if (match("sb_damp_rate") || match("sbdamprate"))
-            sbDampRate = std::max(0.01f, (float)std::atof(val.c_str()));
-        else if (match("sb_omega") || match("sbomega"))
-            sbOmega = std::max(0.1f, (float)std::atof(val.c_str()));
-        else if (match("sb_wobble") || match("sbwobble"))
-            sbWobble = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("sb_gravity") || match("sbgravity"))
             sbGravity = (float)std::atof(val.c_str());
         else if (match("sb_mesh_divisions") || match("sbmeshdivisions"))
@@ -101,8 +95,6 @@ void IccConfig::load(const std::string& path) {
             sbDamping = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
         else if (match("sb_restore_strength") || match("sbrestorestrength"))
             sbRestoreStrength = std::max(0.0f, (float)std::atof(val.c_str()));
-        else if (match("sb_max_velocity") || match("sbmaxvelocity"))
-            sbMaxVelocity = std::max(0.1f, (float)std::atof(val.c_str()));
         else if (match("sb_poke_strength") || match("sbpokestrength"))
             sbPokeStrength = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("sb_stiffness") || match("sbstiffness"))
@@ -134,15 +126,11 @@ void IccConfig::save(const std::string& path) const {
     file << "bezier_handle_radius = " << bezierHandleRadius << "\n";
     file << "sb_dome_ratio = " << sbDomeRatio << "\n";
     file << "sb_bulge = " << sbBulge << "\n";
-    file << "sb_damp_rate = " << sbDampRate << "\n";
-    file << "sb_omega = " << sbOmega << "\n";
-    file << "sb_wobble = " << sbWobble << "\n";
     file << "sb_gravity = " << sbGravity << "\n";
     file << "sb_mesh_divisions = " << sbMeshDivisions << "\n";
     file << "sb_iterations = " << sbIterations << "\n";
     file << "sb_damping = " << sbDamping << "\n";
     file << "sb_restore_strength = " << sbRestoreStrength << "\n";
-    file << "sb_max_velocity = " << sbMaxVelocity << "\n";
     file << "sb_poke_strength = " << sbPokeStrength << "\n";
     file << "sb_stiffness = " << sbStiffness << "\n";
 }
