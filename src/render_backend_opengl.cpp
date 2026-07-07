@@ -111,12 +111,16 @@ void main(){
         float distToCenter = distance(aUV, curveCenter);
 
         // === Z方向：半球凸起 + 阻尼振荡 ===
+        // 初始状态：z=0（被压平），振荡膨胀到rest_z（果冻弹起）
         float damp = 0.4;
-        float omega = 3.0;
+        float omega = 4.0;
         float envelope = exp(-damp * t);
-        // 重力让z从初始值振荡到平衡值
-        float gravitySink = 0.25;
-        z = z * (1.0 - gravitySink + gravitySink * envelope * cos(omega * t));
+        // z(t) = restZ * (1 - envelope * cos(omega*t))
+        // t=0: z=0（压平）, t→∞: z=restZ（弹起完成）
+        // 中间过程：振荡膨胀，有明显的抖动
+        float restZ = z;
+        z = restZ * (1.0 - envelope * cos(omega * t));
+        z = max(z, 0.0);
         
         // 低频径向波纹（果冻表面涟漪）
         z += sin(distToCenter * 5.0 - t * 2.5) * 0.015 * w * envelope;
