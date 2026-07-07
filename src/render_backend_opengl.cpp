@@ -55,116 +55,101 @@ Backend* g_backend = nullptr;
 // ============================================================================
 
 // 顶点着色器：网格渲染 + 阴影 + GPU柔体变形
-// 曲线数据通过uniform数组传递，GPU直接计算半球凸起+重力下垂
+// 曲线数据通过uniform数组传递，GPU计算椭圆区域内的半球凸起+果冻振荡
+//
+// 核心原理：
+//   1. 正交投影下Z无视觉效果 → 通过XY方向的"透视凸起"模拟半球
+//   2. 椭圆距离 r = sqrt((du/rx)² + (dv/ry)²)，正确处理图片长宽比
+//   3. 边缘(r=1)零位移 → 变形区域精确匹配曲线边界
+//   4. 中心(r=0)最大凸起 → 半球形状
 static const char* kVS = R"(#version 430 core
 #define MAX_CURVES 8
 uniform mat4 uMVP;
-uniform float uTime;              // 时间（秒），用于动画
+uniform float uTime;              // 时间（秒）
 uniform int uNumCurves;           // 活跃曲线数量
-uniform vec4 uCurves[MAX_CURVES]; // xy=中心(uv), z=半径, w=domeHeight
-uniform vec2 uDragVel;            // 拖拽速度(xy)，触发果冻惯性晃动
+uniform vec4 uCurves[MAX_CURVES]; // xy=中心(uv), z=radiusX(uv), w=radiusY(uv)
+uniform vec2 uDragVel;            // 拖拽速度
+uniform float uDomeRatio;         // 半球高度比 (domeH = max(rx,ry) * ratio)
+uniform float uBulge;             // 透视凸起强度
+uniform float uDampRate;          // 振荡阻尼率
+uniform float uOmega;             // 振荡角频率
+uniform float uGravity;           // 重力下垂
+uniform float uWobble;            // XY晃动幅度
 
-layout(location=0) in vec3 aPos;   // x, y, z (z来自VBO=0, 柔体z由GPU计算)
+layout(location=0) in vec3 aPos;
 layout(location=1) in vec2 aUV;
 out vec2 vUV;
-out float vZ;
-out float vInsideCurve;
-out vec3 vNormal;
 
 void main(){
     vec3 p = aPos;
-    float z = 0.0;
-    float insideCurve = 0.0;
-    vec2 curveCenter = vec2(0.5);
-    float curveRadius = 0.2;
-    float edgeWeight = 0.0;  // 0=边缘(固定), 1=中心(自由)
 
-    // 遍历曲线，计算半球凸起
+    // 查找影响最强的曲线（椭圆距离最小的）
+    float bestR2 = 1e9;
+    int bestIdx = -1;
+
     for (int i = 0; i < MAX_CURVES; i++) {
         if (i >= uNumCurves) break;
-        vec4 curve = uCurves[i];
-        vec2 center = curve.xy;
-        float radius = curve.z;
-        float domeH = curve.w;
-
-        float dist = distance(aUV, center);
-        if (dist < radius) {
-            float r = dist / radius;  // 0=中心, 1=边缘
-            // 半球面 z = h * (1 - r²)
-            float dome = domeH * (1.0 - r*r);
-            z = max(z, dome);
-            insideCurve = 1.0;
-            curveCenter = center;
-            curveRadius = radius;
-            // edgeWeight: 边缘=0(固定不动), 中心=1(完全自由)
-            edgeWeight = max(edgeWeight, 1.0 - r);
+        vec4 c = uCurves[i];
+        float du = aUV.x - c.x;
+        float dv = aUV.y - c.y;
+        float rx2 = max(c.z * c.z, 1e-8);
+        float ry2 = max(c.w * c.w, 1e-8);
+        float r2 = (du*du)/rx2 + (dv*dv)/ry2;
+        if (r2 < 1.0 && r2 < bestR2) {
+            bestR2 = r2;
+            bestIdx = i;
         }
     }
 
-    // ===== 果冻物理变形 =====
-    vec3 normal = vec3(0.0, 0.0, 1.0);
-    
-    if (insideCurve > 0.5) {
-        float w = edgeWeight * edgeWeight;
+    if (bestIdx >= 0) {
+        vec4 c = uCurves[bestIdx];
+        float du = aUV.x - c.x;
+        float dv = aUV.y - c.y;
+        float rx2 = max(c.z * c.z, 1e-8);
+        float ry2 = max(c.w * c.w, 1e-8);
+        float r = clamp(sqrt((du*du)/rx2 + (dv*dv)/ry2), 0.0, 1.0);
+
+        // 边缘权重: 中心=1(完全自由), 边缘=0(固定不动)
+        float w = 1.0 - r;
+        float w2 = w * w;
+
+        // 半球高度 (true hemisphere: z = H * sqrt(1-r²))
+        float maxR = max(c.z, c.w);
+        float domeH = maxR * uDomeRatio;
+        float z = domeH * sqrt(max(1.0 - r*r, 0.0));
+
+        // 阻尼振荡（果冻从压平状态弹起）
         float t = uTime;
-        float distToCenter = distance(aUV, curveCenter);
-        float r = distToCenter / max(curveRadius, 0.001);  // 0=中心 1=边缘
-
-        // === Z方向：半球凸起 + 阻尼振荡 ===
-        float damp = 0.4;
-        float omega = 4.0;
-        float envelope = exp(-damp * t);
-        float restZ = z;
-        // 从压平状态振荡弹起
-        z = restZ * (1.0 - envelope * cos(omega * t));
-        z = max(z, 0.0);
-        // 径向波纹
-        z += sin(distToCenter * 5.0 - t * 2.5) * 0.02 * w * envelope;
+        float envelope = exp(-uDampRate * t);
+        z *= 1.0 - envelope * cos(uOmega * t);
         z = max(z, 0.0);
 
-        // === 顶点XY变形：半球球面投影 ===
-        // 在NDC空间[-1,1]计算
-        vec2 centerNDC = vec2(curveCenter.x * 2.0 - 1.0, curveCenter.y * 2.0 - 1.0);
-        vec2 posFromCenter = p.xy - centerNDC;  // NDC空间中到中心的向量
-        float ndcDist = length(posFromCenter);
-        vec2 ndcDir = (ndcDist > 0.001) ? posFromCenter / ndcDist : vec2(0.0);
-        
-        // 半球在NDC空间的半径（curveRadius是UV空间的，×2转NDC）
-        float ndcRadius = curveRadius * 2.0;
-        // NDC空间中的归一化距离
-        float ndcR = clamp(ndcDist / max(ndcRadius, 0.001), 0.0, 1.0);
-        
-        // 法线（NDC空间）
-        float dzdr_ndc = -2.0 * z * ndcR / max(ndcRadius, 0.001);
-        normal = normalize(vec3(-dzdr_ndc * ndcDir.x * 3.0, -dzdr_ndc * ndcDir.y * 3.0, 1.0));
+        // 重力下垂（中心下垂更多）
+        z -= uGravity * w2 * envelope * 0.3;
+        z = max(z, 0.0);
 
-        // XY位移：球面上顶点向中心收缩（球面投影到平面的效果）
-        // 收缩量与z高度和(1-r²)成正比
-        float shrink = z * (1.0 - ndcR * ndcR) * 2.0;
-        p.x = centerNDC.x + posFromCenter.x * (1.0 - shrink);
-        p.y = centerNDC.y + posFromCenter.y * (1.0 - shrink);
+        // === 透视凸起：顶点向外推 ===
+        // 模拟从上方看半球时中心的放大效果
+        // 边缘(r=1): z=0, persp=1, 零位移
+        // 中心(r=0): z最大, persp最大, 顶点向外推最多
+        vec2 centerNDC = vec2(c.x * 2.0 - 1.0, c.y * 2.0 - 1.0);
+        vec2 fromCenter = p.xy - centerNDC;
+        float persp = 1.0 + z * uBulge;
+        p.xy = centerNDC + fromCenter * persp;
 
-        // === 果冻晃动（XY方向低频振荡）===
-        float wave1 = sin(t * 2.0 + aUV.x * 2.5) * 0.08;
-        float wave2 = sin(t * 1.7 + aUV.y * 2.0) * 0.06;
-        float xyWave = envelope * (wave1 + wave2);
-        p.x += clamp(xyWave * w, -0.1, 0.1);
-        p.y += clamp(xyWave * 0.7 * w, -0.1, 0.1);
+        // === 果冻XY晃动（阻尼振荡）===
+        p.x += sin(t * uOmega * 0.7 + aUV.y * 6.2832) * uWobble * w2 * envelope;
+        p.y += cos(t * uOmega * 0.5 + aUV.x * 6.2832) * uWobble * w2 * envelope;
+        // 重力让中心下垂
+        p.y -= uGravity * 0.08 * w * envelope;
 
         // === 拖拽惯性 ===
-        float dragMag = length(uDragVel);
-        if (dragMag > 0.01) {
-            p.x -= clamp(uDragVel.x * w * 0.08, -0.1, 0.1);
-            p.y -= clamp(uDragVel.y * w * 0.08, -0.1, 0.1);
-        }
+        p.x -= uDragVel.x * w * 0.05;
+        p.y -= uDragVel.y * w * 0.05;
     }
 
-    p.z = z;
     gl_Position = uMVP * vec4(p.xy, 0.0, 1.0);
     vUV = aUV;
-    vZ = z;
-    vInsideCurve = insideCurve;
-    vNormal = normal;
 }
 )";
 static const char* kFS = R"(#version 430 core
@@ -173,8 +158,6 @@ uniform float uAlpha;
 uniform vec2 uShadowPad;
 uniform float uShadowOpacity;
 in vec2 vUV;
-in float vZ;
-in vec3 vNormal;
 out vec4 oColor;
 
 void main(){
@@ -190,7 +173,6 @@ void main(){
         float a = c.a * uAlpha;
         oColor = vec4(c.rgb * a, a);
     } else {
-        // 图像边缘在填充单元中的归一化距离
         float dx=0.0, dy=0.0;
         if(vUV.x < imgMin.x) dx = (imgMin.x - vUV.x) / max(uShadowPad.x, 0.0001);
         else if(vUV.x > imgMax.x) dx = (vUV.x - imgMax.x) / max(uShadowPad.x, 0.0001);
@@ -201,41 +183,6 @@ void main(){
         shadow *= 1.0 - smoothstep(0.85, 1.0, dist);
         oColor = vec4(0.0, 0.0, 0.0, shadow * uAlpha);
     }
-}
-)";
-
-// 柔体专用着色器：3D半球面 + 光照效果
-// 顶点格式 [x, y, z, u, v], stride=5*sizeof(float)
-static const char* kSoftBodyVS = R"(#version 430 core
-uniform mat4 uMVP;
-layout(location=0) in vec3 aPos;   // x, y, z（归一化坐标，z=半球高度）
-layout(location=1) in vec2 aUV;    // u, v（纹理坐标）
-out vec2 vUV;
-out float vZ;
-void main(){
-    // z>0的顶点产生轻微透视收缩（模拟凸起效果）
-    vec3 p = aPos;
-    float persp = p.z * 0.3;  // 收缩因子
-    p.x = 0.5 + (p.x - 0.5) * (1.0 - persp);
-    p.y = 0.5 + (p.y - 0.5) * (1.0 - persp);
-    gl_Position = uMVP * vec4(p.xy, 0.0, 1.0);
-    vUV = aUV;
-    vZ = p.z;
-}
-)";
-static const char* kSoftBodyFS = R"(#version 430 core
-uniform sampler2D uTex;
-uniform float uAlpha;
-in vec2 vUV;
-in float vZ;
-out vec4 oColor;
-void main(){
-    vec4 c = texture(uTex, vUV);
-    // z高度产生亮度变化（凸起部分更亮，模拟光照）
-    float brightness = 1.0 + vZ * 1.5;
-    vec3 lit = clamp(c.rgb * brightness, 0.0, 1.0);
-    float a = c.a * uAlpha;
-    oColor = vec4(lit * a, a);
 }
 )";
 
@@ -269,7 +216,6 @@ public:
         m_textures.clear();
         if (m_mesh != INVALID_MESH) destroyMesh(m_mesh);
         if (m_program) { glDeleteProgram(m_program); m_program = 0; }
-        if (m_sbProgram) { glDeleteProgram(m_sbProgram); m_sbProgram = 0; }
     }
 
     void resize(int w, int h) override {
@@ -382,10 +328,13 @@ public:
     }
 
     // 柔体曲线数据缓存（由setSoftBodyCurves设置，renderMesh中使用）
-    float m_sbCurveData[8 * 4] = {};  // MAX_CURVES=8, each=vec4
+    float m_sbCurveData[8 * 4] = {};  // MAX_CURVES=8, each=vec4(cx,cy,radiusX,radiusY)
     int m_sbNumCurves = 0;
     float m_sbTime = 0;
     float m_sbVelX = 0, m_sbVelY = 0;  // 拖拽速度
+    // 柔体物理参数
+    float m_sbDomeRatio = 0.4f, m_sbBulge = 0.6f, m_sbDampRate = 2.0f;
+    float m_sbOmega = 8.0f, m_sbGravity = 0.3f, m_sbWobble = 0.03f;
 
     void setSoftBodyCurves(const float* curveData, int numCurves, float time, float velX, float velY) override {
         m_sbNumCurves = std::min(numCurves, 8);
@@ -396,11 +345,20 @@ public:
             m_sbCurveData[i] = curveData[i];
     }
 
+    void setSoftBodyParams(float domeRatio, float bulge, float dampRate,
+                           float omega, float gravity, float wobble) override {
+        m_sbDomeRatio = domeRatio;
+        m_sbBulge = bulge;
+        m_sbDampRate = dampRate;
+        m_sbOmega = omega;
+        m_sbGravity = gravity;
+        m_sbWobble = wobble;
+    }
+
     void renderDynamicMesh(MeshHandle mesh, TexHandle tex,
                            const Mat4& mvp, float alpha) override {
-        auto mit = m_meshes.find(mesh);
-        if (mit == m_meshes.end()) return;
-        renderSoftBodyMesh(mit, tex, mvp, alpha);
+        // 委托给主渲染管线（统一着色器）
+        renderMesh(mesh, tex, mvp, alpha, 0.0f, 0.0f, 0.0f);
     }
 
     void destroyMesh(MeshHandle id) override {
@@ -418,14 +376,8 @@ public:
                     const Mat4& mvp, float alpha,
                     float shadowPadX, float shadowPadY, float shadowOpacity) override {
 
-        // 检查是否为柔体网格（使用简单着色器）
         auto mit = m_meshes.find(mesh);
         if (mit == m_meshes.end()) return;
-        if (mit->second.isSoftBody) {
-            renderSoftBodyMesh(mit, tex, mvp, alpha);
-            return;
-        }
-
         if (mesh == INVALID_MESH || tex == INVALID_TEX) return;
 
         GLuint glTexId = (GLuint)tex;
@@ -442,24 +394,25 @@ public:
         loadUniform1fv(m_uAlpha, 1, &alpha);
         glUniform1i(m_uTex, 0);
 
-        // 柔体曲线uniform
-        // imgui loader不包含glUniform1f/4fv，需要手动加载
-        if (m_uTime >= 0) {
-            static auto pfnUniform1f = (void(*)(int, float))glfwGetProcAddress("glUniform1f");
-            if (pfnUniform1f) pfnUniform1f(m_uTime, m_sbTime);
+        // 柔体曲线 + 物理参数uniform
+        static auto pfnUniform1f = (void(*)(int, float))glfwGetProcAddress("glUniform1f");
+        static auto pfnUniform4fv = (void(*)(int, int, const float*))glfwGetProcAddress("glUniform4fv");
+        static auto pfnUniform2f = (void(*)(int, float, float))glfwGetProcAddress("glUniform2f");
+
+        if (pfnUniform1f) {
+            if (m_uTime >= 0) pfnUniform1f(m_uTime, m_sbTime);
+            if (m_uDomeRatio >= 0) pfnUniform1f(m_uDomeRatio, m_sbDomeRatio);
+            if (m_uBulge >= 0) pfnUniform1f(m_uBulge, m_sbBulge);
+            if (m_uDampRate >= 0) pfnUniform1f(m_uDampRate, m_sbDampRate);
+            if (m_uOmega >= 0) pfnUniform1f(m_uOmega, m_sbOmega);
+            if (m_uGravity >= 0) pfnUniform1f(m_uGravity, m_sbGravity);
+            if (m_uWobble >= 0) pfnUniform1f(m_uWobble, m_sbWobble);
         }
-        if (m_uNumCurves >= 0) {
-            glUniform1i(m_uNumCurves, m_sbNumCurves);
-        }
-        if (m_uCurves >= 0 && m_sbNumCurves > 0) {
-            static auto pfnUniform4fv = (void(*)(int, int, const float*))glfwGetProcAddress("glUniform4fv");
-            if (pfnUniform4fv) pfnUniform4fv(m_uCurves, m_sbNumCurves, m_sbCurveData);
-        }
-        // 拖拽速度
-        if (m_uDragVel >= 0) {
-            static auto pfnUniform2f = (void(*)(int, float, float))glfwGetProcAddress("glUniform2f");
-            if (pfnUniform2f) pfnUniform2f(m_uDragVel, m_sbVelX, m_sbVelY);
-        }
+        if (m_uNumCurves >= 0) glUniform1i(m_uNumCurves, m_sbNumCurves);
+        if (pfnUniform4fv && m_uCurves >= 0 && m_sbNumCurves > 0)
+            pfnUniform4fv(m_uCurves, m_sbNumCurves, m_sbCurveData);
+        if (pfnUniform2f && m_uDragVel >= 0)
+            pfnUniform2f(m_uDragVel, m_sbVelX, m_sbVelY);
 
         float pad[2] = {shadowPadX, shadowPadY};
         loadUniform2fv(m_uShadowPad, 1, pad);
@@ -491,10 +444,9 @@ private:
     GLuint m_program = 0;
     GLint m_uMVP = -1, m_uTex = -1, m_uAlpha = -1;
     GLint m_uShadowPad = -1, m_uShadowOpacity = -1;
-    GLint m_uTime = -1, m_uNumCurves = -1, m_uCurves = -1, m_uDragVel = -1;  // 柔体GPU uniform
-    // 柔体简单着色器
-    GLuint m_sbProgram = 0;
-    GLint m_sbMVP = -1, m_sbTex = -1, m_sbAlpha = -1;
+    GLint m_uTime = -1, m_uNumCurves = -1, m_uCurves = -1, m_uDragVel = -1;
+    GLint m_uDomeRatio = -1, m_uBulge = -1, m_uDampRate = -1;
+    GLint m_uOmega = -1, m_uGravity = -1, m_uWobble = -1;
     MeshHandle m_mesh = INVALID_MESH;
     std::unordered_map<TexHandle, TexInfo> m_textures;
     std::unordered_map<MeshHandle, MeshInfo> m_meshes;
@@ -523,31 +475,6 @@ private:
     void loadUniform2fv(GLint loc, GLsizei count, const GLfloat* val) {
         auto fn = (Uniform2fvProc)glfwGetProcAddress("glUniform2fv");
         if (fn) fn(loc, count, val);
-    }
-
-    // 柔体网格渲染（简单纹理着色器）
-    void renderSoftBodyMesh(std::unordered_map<MeshHandle, MeshInfo>::iterator mit,
-                            TexHandle tex, const Mat4& mvp, float alpha) {
-        GLuint glTexId = (GLuint)tex;
-        auto tit = m_textures.find(tex);
-        if (tit != m_textures.end()) glTexId = tit->second.glId;
-
-        glEnable(GL_BLEND);
-        typedef void (*BlendFuncProc)(GLenum, GLenum);
-        auto blendFn = (BlendFuncProc)glfwGetProcAddress("glBlendFunc");
-        if (blendFn) blendFn(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-
-        glUseProgram(m_sbProgram);
-        loadUniformMatrix4fv(m_sbMVP, 1, mvp);
-        loadUniform1fv(m_sbAlpha, 1, &alpha);
-        glUniform1i(m_sbTex, 0);
-
-        glBindTexture(GL_TEXTURE_2D, glTexId);
-        m_glBindVertexArray(mit->second.vao);
-        glDrawElements(GL_TRIANGLES, mit->second.indexCount, GL_UNSIGNED_INT, nullptr);
-        m_glBindVertexArray(0);
-        glBindTexture(GL_TEXTURE_2D, 0);
-        glUseProgram(0);
     }
 
     static GLuint compileShader(GLenum type, const char* src) {
@@ -590,26 +517,12 @@ private:
         m_uNumCurves = glGetUniformLocation(m_program, "uNumCurves");
         m_uCurves = glGetUniformLocation(m_program, "uCurves");
         m_uDragVel = glGetUniformLocation(m_program, "uDragVel");
-
-        // 编译柔体简单着色器
-        GLuint sbVs = compileShader(GL_VERTEX_SHADER, kSoftBodyVS);
-        GLuint sbFs = compileShader(GL_FRAGMENT_SHADER, kSoftBodyFS);
-        m_sbProgram = glCreateProgram();
-        glAttachShader(m_sbProgram, sbVs);
-        glAttachShader(m_sbProgram, sbFs);
-        glLinkProgram(m_sbProgram);
-        glGetProgramiv(m_sbProgram, GL_LINK_STATUS, &ok);
-        if (!ok) {
-            char log[1024];
-            glGetProgramInfoLog(m_sbProgram, sizeof(log), nullptr, log);
-            fprintf(stderr, "柔体着色器链接错误: %s\n", log);
-            return false;
-        }
-        glDeleteShader(sbVs);
-        glDeleteShader(sbFs);
-        m_sbMVP = glGetUniformLocation(m_sbProgram, "uMVP");
-        m_sbTex = glGetUniformLocation(m_sbProgram, "uTex");
-        m_sbAlpha = glGetUniformLocation(m_sbProgram, "uAlpha");
+        m_uDomeRatio = glGetUniformLocation(m_program, "uDomeRatio");
+        m_uBulge = glGetUniformLocation(m_program, "uBulge");
+        m_uDampRate = glGetUniformLocation(m_program, "uDampRate");
+        m_uOmega = glGetUniformLocation(m_program, "uOmega");
+        m_uGravity = glGetUniformLocation(m_program, "uGravity");
+        m_uWobble = glGetUniformLocation(m_program, "uWobble");
 
         return true;
     }

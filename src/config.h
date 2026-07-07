@@ -37,15 +37,21 @@ struct IccConfig {
     int bezierControlPoints = 8;     // 每条曲线的控制点数量
     float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
 
-    // 柔体物理
-    int   sbIterations = 6;           // PBD 约束求解迭代次数
-    float sbDamping = 0.94f;          // 速度阻尼（1.0=无阻尼，0=完全停止）
-    float sbRestoreStrength = 8.0f;   // 弹性回复力强度（向静止位置）
-    float sbMaxVelocity = 5.0f;       // 最大粒子速度（归一化坐标/秒）
-    int   sbMeshDivisions = 48;       // 柔体网格细分度
-    float sbPokeStrength = 0.15f;     // 戳刺脉冲强度
-    float sbGravity = 0.0f;           // 重力加速度（归一化坐标/秒²，正值=向下）
-    float sbStiffness = 0.15f;          // PBD约束刚度系数（0=极软, 1=极硬）
+    // 柔体物理 — GPU着色器参数
+    float sbDomeRatio = 0.4f;        // 半球高度比 (domeH = max(rx,ry) * ratio)
+    float sbBulge = 0.6f;            // 透视凸起强度 (顶点向外推，模拟半球从上看)
+    float sbDampRate = 2.0f;         // 振荡阻尼率 (envelope = exp(-rate*t), 越大衰减越快)
+    float sbOmega = 8.0f;            // 振荡角频率 (rad/s, 越大果冻弹跳越快)
+    float sbWobble = 0.03f;          // XY晃动幅度 (果冻左右摇摆)
+    float sbGravity = 0.3f;          // 重力下垂强度
+    int   sbMeshDivisions = 128;     // 图片网格细分度
+    // CPU端旧参数（softbody.cpp使用，GPU着色器不使用）
+    int   sbIterations = 6;
+    float sbDamping = 0.94f;
+    float sbRestoreStrength = 8.0f;
+    float sbMaxVelocity = 5.0f;
+    float sbPokeStrength = 0.15f;
+    float sbStiffness = 0.15f;
 
 
     void load(const std::string& path);

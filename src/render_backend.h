@@ -100,9 +100,12 @@ public:
     // 获取网格的顶点数和细分数
     virtual int getMeshVertexCount(MeshHandle mesh) = 0;
     virtual int getMeshDivisions(MeshHandle mesh) = 0;
-    // 设置柔体曲线数据（GPU着色器用）：每条曲线= cx,cy,radius,domeH
+    // 设置柔体曲线数据（GPU着色器用）：每条曲线= cx,cy,radiusX,radiusY
     // velX/velY = 拖拽速度（触发果冻晃动）
     virtual void setSoftBodyCurves(const float* curveData, int numCurves, float time, float velX, float velY) = 0;
+    // 设置柔体物理参数（从配置文件传入）
+    virtual void setSoftBodyParams(float domeRatio, float bulge, float dampRate,
+                                   float omega, float gravity, float wobble) = 0;
 
     // ---- 动态网格 ----
     // 创建一个从交错顶点数据 [x,y,u,v]*N 和索引构建的动态网格

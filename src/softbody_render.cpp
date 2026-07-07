@@ -43,6 +43,8 @@ void initSoftBodyRender() {
 
 // ============================================================================
 // updateCurveUniforms — 从Bezier曲线提取参数传给GPU
+// 每条曲线 = vec4(cx, cy, radiusX, radiusY)
+// radiusX/radiusY 分别是UV空间中X/Y方向的半径（处理图片长宽比）
 // ============================================================================
 static void updateCurveUniforms() {
     const auto& curves = g_overlay.currentCurves();
@@ -62,17 +64,16 @@ static void updateCurveUniforms() {
         int n = (int)c.anchors.size();
         cx /= n; cy /= n;
 
-        float bbW = maxX - minX;
-        float bbH = maxY - minY;
-        // 用包围盒最小边估算半径（近似圆形）
-        float radius = std::min(bbW, bbH) * 0.5f;
-        float domeH = std::min(bbW, bbH) * 0.5f;  // 半球高度=区域短边的50%
+        // 分别计算X/Y方向半径（UV空间）
+        // 这样椭圆距离 r²=(du/rx)²+(dv/ry)² 正确匹配曲线边界
+        float radiusX = (maxX - minX) * 0.5f;
+        float radiusY = (maxY - minY) * 0.5f;
 
         int idx = s_numActiveCurves * 4;
         s_curveUniforms[idx + 0] = cx;
         s_curveUniforms[idx + 1] = cy;
-        s_curveUniforms[idx + 2] = radius;
-        s_curveUniforms[idx + 3] = domeH;
+        s_curveUniforms[idx + 2] = radiusX;
+        s_curveUniforms[idx + 3] = radiusY;
         s_numActiveCurves++;
     }
 }
@@ -136,5 +137,9 @@ void updateSoftBody(float dt) {
         float baseTime = (float)g_viewer.currentTime;
         float relTime = s_curveLoadTime > 0 ? baseTime - s_curveLoadTime : 0;
         render::g_backend->setSoftBodyCurves(s_curveUniforms, s_numActiveCurves, relTime, dragVelX, dragVelY);
+        // 传递物理参数（从配置文件，支持热重载）
+        render::g_backend->setSoftBodyParams(
+            g_config.sbDomeRatio, g_config.sbBulge, g_config.sbDampRate,
+            g_config.sbOmega, g_config.sbGravity, g_config.sbWobble);
     }
 }

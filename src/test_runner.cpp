@@ -286,7 +286,7 @@ struct TestState {
 
 static TestState s_ts;
 static double s_sbLastPoke = -1;
-static float s_savedGravity = 0, s_savedRestore = 0, s_savedDamping = 0, s_savedStiffness = 0;
+static float s_savedGravity = 0, s_savedBulge = 0, s_savedDampRate = 0, s_savedOmega = 0, s_savedWobble = 0, s_savedDomeRatio = 0;
 #ifdef ICC_HAS_OPENCV
 static cv::Mat s_sbPrevGray;
 static cv::Mat s_sbOriginalImage;  // 原始图片（用于对比）
@@ -403,13 +403,18 @@ bool runTestAll(double curTime) {
 
                 // 设置高柔软度 + 重力下垂参数
                 s_savedGravity = g_config.sbGravity;
-                s_savedRestore = g_config.sbRestoreStrength;
-                s_savedDamping = g_config.sbDamping;
-                s_savedStiffness = g_config.sbStiffness;
-                g_config.sbGravity = 5.0f;            // 强重力
-                g_config.sbRestoreStrength = 3.0f;    // 适中回复力
-                g_config.sbDamping = 0.92f;
-                g_config.sbStiffness = 0.3f;          // 柔软但稳定
+                s_savedBulge = g_config.sbBulge;
+                s_savedDampRate = g_config.sbDampRate;
+                s_savedOmega = g_config.sbOmega;
+                s_savedWobble = g_config.sbWobble;
+                s_savedDomeRatio = g_config.sbDomeRatio;
+                // 高柔软度测试参数：大dome、强bulge、慢阻尼→明显振荡
+                g_config.sbGravity = 0.5f;       // 强重力下垂
+                g_config.sbBulge = 0.8f;         // 强透视凸起
+                g_config.sbDampRate = 1.5f;      // 慢阻尼→振荡持续更久
+                g_config.sbOmega = 10.0f;        // 较快振荡
+                g_config.sbWobble = 0.05f;       // 明显XY晃动
+                g_config.sbDomeRatio = 0.5f;     // 较高半球
 
                 // 加载原始图片到 OpenCV Mat（用于后续对比）
 #ifdef ICC_HAS_OPENCV
@@ -567,9 +572,11 @@ bool runTestAll(double curTime) {
 
             // 恢复配置
             g_config.sbGravity = s_savedGravity;
-            g_config.sbRestoreStrength = s_savedRestore;
-            g_config.sbDamping = s_savedDamping;
-            g_config.sbStiffness = s_savedStiffness;
+            g_config.sbBulge = s_savedBulge;
+            g_config.sbDampRate = s_savedDampRate;
+            g_config.sbOmega = s_savedOmega;
+            g_config.sbWobble = s_savedWobble;
+            g_config.sbDomeRatio = s_savedDomeRatio;
 
             // 清理
             g_overlay.deleteCurrentCurves();
