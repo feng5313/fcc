@@ -74,6 +74,8 @@ void main(){
     float z = 0.0;
     float insideCurve = 0.0;
     vec2 curveCenter = vec2(0.5);
+    float edgeWeight = 0.0;  // 0=边缘(固定), 1=中心(自由)
+    float curveRadius = 0.2;
 
     // 遍历曲线，计算半球凸起
     for (int i = 0; i < MAX_CURVES; i++) {
@@ -83,48 +85,41 @@ void main(){
         float radius = curve.z;
         float domeH = curve.w;
 
-        // 到曲线中心的距离（UV空间）
         float dist = distance(aUV, center);
         if (dist < radius) {
-            float r = dist / radius;
-            // 半球面 z = h * sqrt(1 - r²)
-            float dome = domeH * sqrt(max(0.0, 1.0 - r*r));
+            float r = dist / radius;  // 0=中心, 1=边缘
+            // 半球面 z = h * (1 - r²)  — 边缘z=0
+            float dome = domeH * (1.0 - r*r);
             z = max(z, dome);
             insideCurve = 1.0;
             curveCenter = center;
+            curveRadius = radius;
+            // edgeWeight: 边缘=0(固定), 中心=1(自由晃动)
+            edgeWeight = max(edgeWeight, 1.0 - r);
         }
     }
 
-    // 果冻变形：XY方向产生真实的像素位移
-    if (insideCurve > 0.5) {
-        // 从曲线中心向外推（模拟凸起时表面扩张）
-        vec2 dir = aUV - curveCenter;
-        float dist = length(dir);
-        if (dist > 0.001) {
-            dir = normalize(dir);
-            // z越高，向外推得越多（凸起表面展开）
-            float push = z * 2.0;
-            p.x += dir.x * push;
-            p.y += dir.y * push;
-        }
+    // 果冻变形：只有非边缘区域才晃动
+    // edgeWeight=0时完全不移动, edgeWeight=1时最大移动
+    if (insideCurve > 0.5 && edgeWeight > 0.01) {
+        // 果冻弹跳振荡
+        float pulse = sin(uTime * 6.0);
+        float pulse2 = cos(uTime * 4.5);
 
-        // 重力下垂：果冻振荡
-        float pulse = sin(uTime * 5.0);
-        float yFactor = (aUV.y - curveCenter.y);
-        // 下半部分z增大（膨胀），上半部分z减小
-        z *= (1.0 + yFactor * 1.0 + pulse * 0.4);
-        // XY方向摇晃
-        p.x += sin(uTime * 4.0) * 0.08 * z;
-        p.y += cos(uTime * 3.5) * 0.06 * z;
+        // XY方向晃动 — 用edgeWeight做衰减，边缘不动
+        float wobbleAmt = edgeWeight * edgeWeight;  // 二次衰减
+        p.x += pulse * 0.15 * wobbleAmt;
+        p.y += pulse2 * 0.12 * wobbleAmt;
+
+        // Z方向弹跳 — 也是中心弹跳最大
+        z *= (1.0 + pulse * 0.5 * wobbleAmt);
+
+        // 重力下垂：下半膨胀，上半收缩（也用edgeWeight衰减）
+        float yFactor = (aUV.y - curveCenter.y) / max(curveRadius, 0.001);
+        z *= (1.0 + yFactor * 0.3 * wobbleAmt);
     }
 
     p.z = z;
-    // 透视收缩：z高处向中心收缩（模拟凸起透视）
-    float persp = z * 1.5;
-    vec2 centerPos = vec2(0.0);
-    p.x = centerPos.x + (p.x - centerPos.x) * (1.0 - persp * 0.3);
-    p.y = centerPos.y + (p.y - centerPos.y) * (1.0 - persp * 0.3);
-
     gl_Position = uMVP * vec4(p.xy, 0.0, 1.0);
     vUV = aUV;
     vZ = z;
