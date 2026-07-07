@@ -157,14 +157,12 @@ void SoftBodyDeformer::rebuild(int div) {
                 vertexBuffer[idx * 5 + 1] = ndcY;
                 vertexBuffer[idx * 5 + 2] = z;
 
-                // Verlet初始: 给一个初始"压缩→弹开"的速度
-                // prevZ > z → 初始速度向下(半球被放置后下垂)
-                // 这样重力+初始冲量→大幅振荡→果冻效果
+                // Verlet初始: 给一个适度的初始"弹开"速度
+                // prevZ略高于z → 初始向下速度 → 下垂后弹回 → 果冻振荡
                 states[idx].prevX = ndcX;
                 states[idx].prevY = ndcY;
-                // prevZ设高一些 → 初始向下速度 → 大幅下垂后弹回
                 float initImpulse = std::max(edgeRatio, 0.1f);  // 中心初始速度最大
-                states[idx].prevZ = z + z * initImpulse * 0.8f;
+                states[idx].prevZ = z + z * initImpulse * 0.2f;
 
                 activeIndices.push_back(idx);
                 break;
@@ -280,9 +278,11 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
         // 重力: Z下拉(半球下垂)
         velZ -= gravity * dt2;
 
-        // 拖拽惯性: XY力
-        velX -= imageVelX * dt2 * 5.0f;
-        velY -= imageVelY * dt2 * 5.0f;
+        // 拖拽惯性: 通过修改prevPosition创建惯性力(果冻晃动)
+        // imageVel表示图片移动速度, 柔体应该因为惯性而滞后
+        // prevX += dragVel → velocity = (cur - prev) * damping 变小 → 顶点滞后
+        s.prevX += imageVelX * 0.03f;
+        s.prevY += imageVelY * 0.03f;
 
         // 弹性回复力: 拉回静止位置
         velX += (s.restX - curX) * restoreK * dt2;

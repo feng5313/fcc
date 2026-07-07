@@ -414,12 +414,12 @@ bool runTestAll(double curTime) {
                 s_savedRestoreStrength = g_config.sbRestoreStrength;
                 s_savedStiffness = g_config.sbStiffness;
                 s_savedIterations = g_config.sbIterations;
-                // 高柔软度测试参数：强重力→半球下垂振荡
-                g_config.sbGravity = 25.0f;       // 强重力下垂
+                // 高柔软度测试参数：适度重力→半球下垂振荡
+                g_config.sbGravity = 3.0f;        // 适度重力下垂
                 g_config.sbBulge = 0.8f;          // 强透视凸起
                 g_config.sbDomeRatio = 0.5f;      // 较高半球
-                g_config.sbDamping = 0.97f;       // 高弹性(衰减慢→振荡持续)
-                g_config.sbRestoreStrength = 40.0f; // 强回弹
+                g_config.sbDamping = 0.95f;       // 中等弹性
+                g_config.sbRestoreStrength = 100.0f; // 强回弹(防压塌)
                 g_config.sbStiffness = 0.3f;      // 中等约束刚度
                 g_config.sbIterations = 4;        // PBD迭代
 
@@ -487,7 +487,7 @@ bool runTestAll(double curTime) {
         // 在振荡活跃期截图保存（多个时间点）
         if (g_pixelBuffer && g_fboW > 10) {
             static bool s_shot1 = false, s_shot2 = false, s_shot3 = false;
-            if (!s_shot1 && elapsed > 0.05 && elapsed < 0.15) {
+            if (!s_shot1 && elapsed > 0.08 && elapsed < 0.2) {
                 s_shot1 = true;
 #ifdef ICC_HAS_OPENCV
                 float dispW = g_viewer.baseW * g_viewer.scale;
