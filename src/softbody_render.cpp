@@ -29,6 +29,7 @@ namespace {
     float s_curveUniforms[8 * 4];
     int s_numActiveCurves = 0;
     bool s_wasDragging = false;
+    float s_curveLoadTime = -1;  // 曲线加载/重建时间（果冻从此刻开始振荡）
 }
 
 // ============================================================================
@@ -77,7 +78,7 @@ static void updateCurveUniforms() {
 }
 
 // ============================================================================
-// checkSoftBodyRebuild — 曲线变化时重新提取uniform
+// checkSoftBodyRebuild — 曲线变化时重新提取uniform + 重置时间
 // ============================================================================
 void checkSoftBodyRebuild() {
     if (!s_initialized) { initSoftBodyRender(); }
@@ -86,18 +87,21 @@ void checkSoftBodyRebuild() {
     bool imgChanged = g_overlay.currentImage != s_lastImage;
     bool dragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
 
-    // 曲线数量或图片变化 → 重新提取uniform
+    // 曲线数量或图片变化 → 重建（重置时间让果冻重新弹起）
     if (curCount != s_lastCurveCount || imgChanged) {
         updateCurveUniforms();
         s_lastCurveCount = curCount;
         s_lastImage = g_overlay.currentImage;
+        // 重置曲线加载时间 → 果冻从压平状态重新振荡弹起
+        s_curveLoadTime = (float)g_viewer.currentTime;
         return;
     }
 
-    // 拖拽锚点结束时更新
+    // 拖拽锚点结束时重建
     if (dragging && !s_wasDragging) s_wasDragging = true;
     if (s_wasDragging && !dragging) {
         updateCurveUniforms();
+        s_curveLoadTime = (float)g_viewer.currentTime;  // 拖拽结束→重新弹起
         s_wasDragging = false;
     }
 }
@@ -129,10 +133,6 @@ void updateSoftBody(float dt) {
 
     // 传递曲线数据和时间给GPU
     if (render::g_backend && s_numActiveCurves > 0) {
-        static float s_curveLoadTime = -1;
-        if (s_lastCurveCount == 0 && s_numActiveCurves > 0) {
-            s_curveLoadTime = (float)g_viewer.currentTime;
-        }
         float baseTime = (float)g_viewer.currentTime;
         float relTime = s_curveLoadTime > 0 ? baseTime - s_curveLoadTime : 0;
         render::g_backend->setSoftBodyCurves(s_curveUniforms, s_numActiveCurves, relTime, dragVelX, dragVelY);
