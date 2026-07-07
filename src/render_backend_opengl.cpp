@@ -180,17 +180,16 @@ void main(){
         vec2 texUV = (vUV - imgMin) / max(imgMax - imgMin, vec2(0.0001));
         vec4 c = texture(uTex, texUV);
         
-        // 3D光照：用法线产生diffuse+specular
+        // 3D光照：温和的diffuse + specular
         vec3 N = normalize(vNormal);
-        vec3 L = normalize(vec3(0.3, -0.3, 1.0));  // 光源方向（左上方）
+        vec3 L = normalize(vec3(0.3, -0.3, 1.0));
         float diff = max(dot(N, L), 0.0);
-        float ambient = 0.6;
-        float lighting = ambient + diff * 0.4;
+        float lighting = 0.85 + diff * 0.15;  // 光照变化温和(0.85~1.0)
         
-        // specular高光（凸起中心最亮）
+        // specular高光（凸起中心轻微提亮）
         vec3 V = vec3(0.0, 0.0, 1.0);
         vec3 H = normalize(L + V);
-        float spec = pow(max(dot(N, H), 0.0), 16.0) * vZ * 3.0;
+        float spec = pow(max(dot(N, H), 0.0), 32.0) * vZ * 2.0;
         
         vec3 lit = clamp(c.rgb * lighting + spec, 0.0, 1.0);
         float a = c.a * uAlpha;
