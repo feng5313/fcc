@@ -110,8 +110,14 @@ void updateSoftBody(float dt) {
 
     // 传递曲线数据和时间给GPU
     if (render::g_backend && s_numActiveCurves > 0) {
-        float time = (float)g_viewer.currentTime;
-        render::g_backend->setSoftBodyCurves(s_curveUniforms, s_numActiveCurves, time);
+        // 用相对于曲线加载的时间（让果冻从0开始振荡）
+        static float s_curveLoadTime = -1;
+        if (s_lastCurveCount == 0 && s_numActiveCurves > 0) {
+            s_curveLoadTime = (float)g_viewer.currentTime;  // 曲线刚加载，记录起始时间
+        }
+        float baseTime = (float)g_viewer.currentTime;
+        float relTime = s_curveLoadTime > 0 ? baseTime - s_curveLoadTime : 0;
+        render::g_backend->setSoftBodyCurves(s_curveUniforms, s_numActiveCurves, relTime);
     }
     // 调试：前5帧输出状态
     static int s_dbg = 0;

@@ -74,8 +74,8 @@ void main(){
     float z = 0.0;
     float insideCurve = 0.0;
     vec2 curveCenter = vec2(0.5);
-    float edgeWeight = 0.0;  // 0=边缘(固定), 1=中心(自由)
     float curveRadius = 0.2;
+    float edgeWeight = 0.0;  // 0=边缘(固定), 1=中心(自由)
 
     // 遍历曲线，计算半球凸起
     for (int i = 0; i < MAX_CURVES; i++) {
@@ -88,35 +88,46 @@ void main(){
         float dist = distance(aUV, center);
         if (dist < radius) {
             float r = dist / radius;  // 0=中心, 1=边缘
-            // 半球面 z = h * (1 - r²)  — 边缘z=0
+            // 半球面 z = h * (1 - r²)
             float dome = domeH * (1.0 - r*r);
             z = max(z, dome);
             insideCurve = 1.0;
             curveCenter = center;
             curveRadius = radius;
-            // edgeWeight: 边缘=0(固定), 中心=1(自由晃动)
+            // edgeWeight: 边缘=0(固定不动), 中心=1(完全自由)
             edgeWeight = max(edgeWeight, 1.0 - r);
         }
     }
 
-    // 果冻变形：只有非边缘区域才晃动
-    // edgeWeight=0时完全不移动, edgeWeight=1时最大移动
-    if (insideCurve > 0.5 && edgeWeight > 0.01) {
-        // 果冻弹跳振荡
-        float pulse = sin(uTime * 6.0);
-        float pulse2 = cos(uTime * 4.5);
+    // ===== 果冻物理变形（阻尼弹簧解析解）=====
+    // 参考 softbodies: velocity = (pos - prevPos)/dt + gravity*dt, 带阻尼
+    // 解析解: d(t) = rest * (1 - exp(-damp*t) * cos(omega*t))
+    // 这模拟了：果冻从静止开始受重力下垂→弹簧拉回→阻尼振荡→最终平衡
+    if (insideCurve > 0.5) {
+        float w = edgeWeight * edgeWeight;  // 二次衰减：中心动最多，边缘不动
 
-        // XY方向晃动 — 用edgeWeight做衰减，边缘不动
-        float wobbleAmt = edgeWeight * edgeWeight;  // 二次衰减
-        p.x += pulse * 0.15 * wobbleAmt;
-        p.y += pulse2 * 0.12 * wobbleAmt;
+        // 阻尼弹簧参数
+        float damp = 2.0;     // 阻尼系数（越大振荡停止越快）
+        float omega = 8.0;    // 固有频率（越高振荡越快）
+        float t = uTime;
 
-        // Z方向弹跳 — 也是中心弹跳最大
-        z *= (1.0 + pulse * 0.5 * wobbleAmt);
+        // 阻尼振荡：exp(-damp*t) * cos(omega*t)
+        // t=0时=1（最大振荡），t→∞时→0（静止平衡）
+        float envelope = exp(-damp * t);
+        float oscillation = cos(omega * t);
+        float spring = 1.0 - envelope * oscillation;  // 0→1 的过渡，带振荡
 
-        // 重力下垂：下半膨胀，上半收缩（也用edgeWeight衰减）
+        // Z方向：从0振荡到rest_z（果冻下垂后弹回）
+        z *= spring;
+
+        // XY方向晃动：阻尼振荡产生横向位移
+        // 中心晃动最大，边缘不动
+        float wobble = envelope * sin(omega * t * 0.7) * 0.2 * w;
+        p.x += wobble;
+        // Y方向：重力下拉效果（下半部分z更大）
         float yFactor = (aUV.y - curveCenter.y) / max(curveRadius, 0.001);
-        z *= (1.0 + yFactor * 0.3 * wobbleAmt);
+        p.y += envelope * sin(omega * t * 0.5) * 0.1 * w;
+        z *= (1.0 + yFactor * 0.3 * w);
     }
 
     p.z = z;
