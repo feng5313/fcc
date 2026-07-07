@@ -2,11 +2,9 @@
 build/
 build_*/
 
+.peng
 # IDE files
-.vscode/
 .idea/
-*.sln
-*.vcxproj
 *.user
 *.suo
 *.opendb
@@ -59,4 +57,3 @@ ehthumbs.db
 # CMake cache files in source dir (if any)
 CMakeCache.txt
 CMakeFiles/
-"3rd/mpv-dev.7z" 
