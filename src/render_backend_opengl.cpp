@@ -100,52 +100,51 @@ void main(){
         }
     }
 
-    // ===== 果冻物理变形（模拟有质量的粘弹性体）=====
-    // 参考 softbodies: velocity = (pos-prevPos)/dt + gravity*dt
-    // 果冻=高阻尼+低刚度+大质量 → 振荡慢、幅度大、恢复慢
+    // ===== 果冻物理变形（有质量的粘弹性体 + 波动细节）=====
     if (insideCurve > 0.5) {
         float w = edgeWeight * edgeWeight;  // 中心自由，边缘固定
-
         float t = uTime;
 
         // === Z方向：半球面在重力下的形变 ===
-        // 果冻有质量，重力让中心下沉（z减小），边缘不动
-        // 阻尼弹簧：z从rest开始，受重力下拉，弹簧拉回，最终平衡
-        float gravityZ = 0.4;   // 重力对z的下拉量
-        float damp = 1.5;       // 低阻尼（果冻很软，振荡持续久）
-        float omega = 5.0;      // 低频率（果冻质量大，振荡慢）
+        float gravityZ = 0.35;
+        float damp = 1.2;
+        float omega = 5.0;
         float envelope = exp(-damp * t);
-        // z(t) = rest*(1-gravity) + rest*gravity*envelope*cos(omega*t)
-        // t=0: z=rest（凸起完整）, t→∞: z=rest*(1-gravity)（重力压缩后的平衡态）
         z = z * (1.0 - gravityZ + gravityZ * envelope * cos(omega * t));
 
-        // === XY方向：多频率波叠加（模拟果冻内部波传播）===
-        // 不同部位以不同相位振荡，产生果冻内部的波动感
-        float wave1 = sin(t * 4.0 + aUV.x * 8.0) * 0.08;
-        float wave2 = sin(t * 3.0 + aUV.y * 6.0) * 0.06;
-        float wave3 = sin(t * 6.0 + (aUV.x + aUV.y) * 10.0) * 0.04;
-        float xyOscill = envelope * (wave1 + wave2 + wave3);
-        p.x += xyOscill * w;
-        p.y += xyOscill * 0.7 * w;
+        // === Z方向波动细节：果冻表面的高频波纹 ===
+        // 径向波：从中心向外传播的波纹（模拟戳刺后的涟漪）
+        float distToCenter = distance(aUV, curveCenter);
+        float radialPhase = distToCenter * 30.0 - t * 10.0;
+        float radialWave = sin(radialPhase) * 0.5 + 0.5;  // 0~1
+        z += radialWave * 0.03 * w * envelope;
+
+        // === XY方向：多频率波叠加 ===
+        // 低频大幅度波（整体晃动）+ 高频小幅度波（表面颤动）
+        float wave1 = sin(t * 3.5 + aUV.x * 6.0) * 0.12;        // 低频X
+        float wave2 = sin(t * 2.8 + aUV.y * 5.0) * 0.10;        // 低频Y
+        float wave3 = sin(t * 7.0 + aUV.x * 12.0 + aUV.y * 8.0) * 0.05;  // 高频细节
+        float wave4 = sin(t * 9.0 + distToCenter * 20.0) * 0.04;         // 径向高频
+        float wave5 = cos(t * 5.5 + aUV.y * 10.0 - aUV.x * 7.0) * 0.06;  // 对角波
+        float xyWave = envelope * (wave1 + wave2 + wave3 + wave4 + wave5);
+        p.x += xyWave * w;
+        p.y += xyWave * 0.6 * w;
 
         // === 拖拽惯性（有质量→有滞后）===
-        // 不是即时跟随，而是延迟的弹性追赶
-        // dragVel越大，变形越大；w权重让中心变形最大
         float dragMag = length(uDragVel);
         if (dragMag > 0.01) {
-            // 拖拽方向上的位移：中心滞后于边缘（质量惯性）
             p.x -= uDragVel.x * w * 0.15;
             p.y -= uDragVel.y * w * 0.15;
-            // z方向也被拖拽压缩
             z *= (1.0 - dragMag * w * 0.1);
+            // 拖拽产生额外的波纹
+            float dragWave = sin(distToCenter * 25.0 - t * 15.0) * dragMag * 0.05 * w;
+            p.x += dragWave;
         }
 
-        // === 重力让Y方向产生不对称（果冻下垂）===
+        // === 重力下垂 ===
         float yFactor = (aUV.y - curveCenter.y) / max(curveRadius, 0.001);
-        // 下半部分凸起更多（重力让质量向下聚集）
         z *= (1.0 + yFactor * 0.4 * w);
-        // 整体向下沉降（质量感）
-        p.y -= gravityZ * w * 0.1 * (1.0 - envelope);
+        p.y -= gravityZ * w * 0.08 * (1.0 - envelope);
     }
 
     p.z = z;
