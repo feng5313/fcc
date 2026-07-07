@@ -102,6 +102,29 @@ void main(){
 }
 )";
 
+// 柔体专用简单着色器：直接纹理映射，无阴影
+static const char* kSoftBodyVS = R"(#version 430 core
+uniform mat4 uMVP;
+layout(location=0) in vec2 aPos;
+layout(location=1) in vec2 aUV;
+out vec2 vUV;
+void main(){
+    gl_Position = uMVP * vec4(aPos, 0.0, 1.0);
+    vUV = aUV;
+}
+)";
+static const char* kSoftBodyFS = R"(#version 430 core
+uniform sampler2D uTex;
+uniform float uAlpha;
+in vec2 vUV;
+out vec4 oColor;
+void main(){
+    vec4 c = texture(uTex, vUV);
+    float a = c.a * uAlpha;
+    oColor = vec4(c.rgb * a, a);
+}
+)";
+
 // ============================================================================
 // OpenGLBackend
 // ============================================================================
@@ -132,6 +155,7 @@ public:
         m_textures.clear();
         if (m_mesh != INVALID_MESH) destroyMesh(m_mesh);
         if (m_program) { glDeleteProgram(m_program); m_program = 0; }
+        if (m_sbProgram) { glDeleteProgram(m_sbProgram); m_sbProgram = 0; }
     }
 
     void resize(int w, int h) override {
@@ -205,7 +229,7 @@ public:
         m_glBindVertexArray(0);
 
         MeshHandle h = m_nextMeshId++;
-        m_meshes[h] = {vao, vbo, ibo, indexCount, vertexCount};
+        m_meshes[h] = {vao, vbo, ibo, indexCount, vertexCount, true};
         return h;
     }
 
@@ -225,6 +249,13 @@ public:
         glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
+    void renderDynamicMesh(MeshHandle mesh, TexHandle tex,
+                           const Mat4& mvp, float alpha) override {
+        auto mit = m_meshes.find(mesh);
+        if (mit == m_meshes.end()) return;
+        renderSoftBodyMesh(mit, tex, mvp, alpha);
+    }
+
     void destroyMesh(MeshHandle id) override {
         if (id == INVALID_MESH) return;
         auto it = m_meshes.find(id);
@@ -239,9 +270,16 @@ public:
     void renderMesh(MeshHandle mesh, TexHandle tex,
                     const Mat4& mvp, float alpha,
                     float shadowPadX, float shadowPadY, float shadowOpacity) override {
-        if (mesh == INVALID_MESH || tex == INVALID_TEX) return;
+
+        // 检查是否为柔体网格（使用简单着色器）
         auto mit = m_meshes.find(mesh);
         if (mit == m_meshes.end()) return;
+        if (mit->second.isSoftBody) {
+            renderSoftBodyMesh(mit, tex, mvp, alpha);
+            return;
+        }
+
+        if (mesh == INVALID_MESH || tex == INVALID_TEX) return;
 
         GLuint glTexId = (GLuint)tex;
         auto tit = m_textures.find(tex);
@@ -280,13 +318,16 @@ public:
     void imguiRenderDrawData() override {}
 private:
     struct TexInfo { GLuint glId = 0; int w = 0, h = 0; };
-    struct MeshInfo { GLuint vao = 0, vbo = 0, ibo = 0; int indexCount = 0; int vertexCount = 0; };
+    struct MeshInfo { GLuint vao = 0, vbo = 0, ibo = 0; int indexCount = 0; int vertexCount = 0; bool isSoftBody = false; };
 
     GLFWwindow* m_window = nullptr;
     BackendConfig m_cfg;
     GLuint m_program = 0;
     GLint m_uMVP = -1, m_uTex = -1, m_uAlpha = -1;
     GLint m_uShadowPad = -1, m_uShadowOpacity = -1;
+    // 柔体简单着色器
+    GLuint m_sbProgram = 0;
+    GLint m_sbMVP = -1, m_sbTex = -1, m_sbAlpha = -1;
     MeshHandle m_mesh = INVALID_MESH;
     std::unordered_map<TexHandle, TexInfo> m_textures;
     std::unordered_map<MeshHandle, MeshInfo> m_meshes;
@@ -313,6 +354,31 @@ private:
     void loadUniform2fv(GLint loc, GLsizei count, const GLfloat* val) {
         auto fn = (Uniform2fvProc)glfwGetProcAddress("glUniform2fv");
         if (fn) fn(loc, count, val);
+    }
+
+    // 柔体网格渲染（简单纹理着色器）
+    void renderSoftBodyMesh(std::unordered_map<MeshHandle, MeshInfo>::iterator mit,
+                            TexHandle tex, const Mat4& mvp, float alpha) {
+        GLuint glTexId = (GLuint)tex;
+        auto tit = m_textures.find(tex);
+        if (tit != m_textures.end()) glTexId = tit->second.glId;
+
+        glEnable(GL_BLEND);
+        typedef void (*BlendFuncProc)(GLenum, GLenum);
+        auto blendFn = (BlendFuncProc)glfwGetProcAddress("glBlendFunc");
+        if (blendFn) blendFn(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+        glUseProgram(m_sbProgram);
+        loadUniformMatrix4fv(m_sbMVP, 1, mvp);
+        loadUniform1fv(m_sbAlpha, 1, &alpha);
+        glUniform1i(m_sbTex, 0);
+
+        glBindTexture(GL_TEXTURE_2D, glTexId);
+        m_glBindVertexArray(mit->second.vao);
+        glDrawElements(GL_TRIANGLES, mit->second.indexCount, GL_UNSIGNED_INT, nullptr);
+        m_glBindVertexArray(0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glUseProgram(0);
     }
 
     static GLuint compileShader(GLenum type, const char* src) {
@@ -351,6 +417,27 @@ private:
         m_uAlpha = glGetUniformLocation(m_program, "uAlpha");
         m_uShadowPad = glGetUniformLocation(m_program, "uShadowPad");
         m_uShadowOpacity = glGetUniformLocation(m_program, "uShadowOpacity");
+
+        // 编译柔体简单着色器
+        GLuint sbVs = compileShader(GL_VERTEX_SHADER, kSoftBodyVS);
+        GLuint sbFs = compileShader(GL_FRAGMENT_SHADER, kSoftBodyFS);
+        m_sbProgram = glCreateProgram();
+        glAttachShader(m_sbProgram, sbVs);
+        glAttachShader(m_sbProgram, sbFs);
+        glLinkProgram(m_sbProgram);
+        glGetProgramiv(m_sbProgram, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[1024];
+            glGetProgramInfoLog(m_sbProgram, sizeof(log), nullptr, log);
+            fprintf(stderr, "柔体着色器链接错误: %s\n", log);
+            return false;
+        }
+        glDeleteShader(sbVs);
+        glDeleteShader(sbFs);
+        m_sbMVP = glGetUniformLocation(m_sbProgram, "uMVP");
+        m_sbTex = glGetUniformLocation(m_sbProgram, "uTex");
+        m_sbAlpha = glGetUniformLocation(m_sbProgram, "uAlpha");
+
         return true;
     }
 

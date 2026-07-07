@@ -17,10 +17,14 @@
 
 // ---- 单个物理粒子 ----
 struct SBParticle {
-    ImVec2 restPos;    // 静止位置（归一化图像坐标 [0,1]²）
-    ImVec2 pos;        // 当前位置
-    ImVec2 prevPos;    // 上一帧位置（用于计算速度）
-    ImVec2 vel;        // 速度
+    ImVec2 restPos;    // 静止 XY 位置（归一化图像坐标 [0,1]²）
+    ImVec2 pos;        // 当前 XY 位置
+    ImVec2 prevPos;    // 上一帧 XY 位置（用于计算速度）
+    float  restZ = 0;  // 静止 Z 高度（半球面隆起，0=边界，>0=中心高）
+    float  z = 0;      // 当前 Z 高度
+    float  prevZ = 0;  // 上一帧 Z 高度
+    ImVec2 vel;        // XY 速度
+    float  velZ = 0;   // Z 速度
     float invMass;     // 逆质量：0 = 固定（边界），>0 = 自由
     bool inside;       // 是否在曲线内部（用于可见性）
 };
@@ -41,20 +45,21 @@ struct SoftBodyRegion {
     int gridW = 0, gridH = 0;       // 局部网格尺寸
     ImVec2 bbMin, bbMax;            // 归一化包围盒
     ImVec2 centroid;                // 曲线质心
+    float domeHeight = 0;           // 半球隆起高度（归一化坐标比例）
     bool valid = false;             // 是否有效（粒子数 > 0）
     unsigned int meshHandle = 0;    // 渲染后端网格句柄
 
     // 内部粒子索引（非固定），用于施加外力
     std::vector<int> freeIndices;
 
-    // 初始化顶点数据缓冲
+    // 同步顶点数据到 GPU 缓冲
     void syncVertexData() {
         size_t n = particles.size();
         vertexData.resize(n * 4);
         for (size_t i = 0; i < n; i++) {
             vertexData[i * 4 + 0] = particles[i].pos.x;
             vertexData[i * 4 + 1] = particles[i].pos.y;
-            vertexData[i * 4 + 2] = particles[i].restPos.x; // UV = 静止位置
+            vertexData[i * 4 + 2] = particles[i].restPos.x;  // UV = 静止位置
             vertexData[i * 4 + 3] = particles[i].restPos.y;
         }
     }

@@ -404,9 +404,9 @@ bool runTestAll(double curTime) {
                 s_savedGravity = g_config.sbGravity;
                 s_savedRestore = g_config.sbRestoreStrength;
                 s_savedDamping = g_config.sbDamping;
-                g_config.sbGravity = 1.5f;
-                g_config.sbRestoreStrength = 2.0f;
-                g_config.sbDamping = 0.92f;
+                g_config.sbGravity = 5.0f;            // 强重力
+                g_config.sbRestoreStrength = 0.5f;    // 极低回复力
+                g_config.sbDamping = 0.85f;
 
                 // 加载原始图片到 OpenCV Mat（用于后续对比）
 #ifdef ICC_HAS_OPENCV

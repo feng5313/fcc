@@ -111,6 +111,11 @@ public:
                             float shadowSpreadUvX = 0.0f, float shadowSpreadUvY = 0.0f,
                             float shadowOpacity = 0.0f) = 0;
 
+    // 渲染动态网格（柔体专用）：简单纹理映射，无阴影逻辑
+    // UV 直接作为纹理坐标采样，适合 [0,1] 归一化顶点坐标
+    virtual void renderDynamicMesh(MeshHandle mesh, TexHandle tex,
+                                   const Mat4& mvp, float alpha = 1.0f) = 0;
+
     // ---- 帧缓冲输出 ----
     virtual void readPixels(uint8_t* buffer, int w, int h) = 0;
     virtual void getFramebufferSize(int& w, int& h) = 0;

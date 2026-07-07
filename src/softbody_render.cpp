@@ -174,6 +174,6 @@ void renderSoftBodyRegions(int fboW, int fboH) {
 
     for (auto& region : g_softbody.regions) {
         if (!region.valid || region.meshHandle == 0) continue;
-        render::g_backend->renderMesh(region.meshHandle, tex, mvp, 1.0f, 0.0f, 0.0f, 0.0f);
+        render::g_backend->renderDynamicMesh(region.meshHandle, tex, mvp, 1.0f);
     }
 }

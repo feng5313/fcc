@@ -76,6 +76,7 @@ void SoftBodySim::rebuild(const std::vector<BezierCurve>& curves, int meshDiv) {
         region.bbMin = bbMin;
         region.bbMax = bbMax;
         region.centroid = centroid;
+        region.domeHeight = std::min(bbW, bbH) * 0.5f;  // 半球高度 = 区域短边的一半
         region.gridW = div + 1;
         region.gridH = div + 1;
 
@@ -111,9 +112,22 @@ void SoftBodySim::rebuild(const std::vector<BezierCurve>& curves, int meshDiv) {
                     float boundaryThreshold = std::min(bbW, bbH) / div * 0.8f;
                     if (sqrtf(minDist) < boundaryThreshold) {
                         p.invMass = 0;  // 边界固定
+                        p.restZ = 0;
+                        p.z = 0;
                     } else {
                         p.invMass = 1.0f;  // 内部自由
                         region.freeIndices.push_back(j * gw + i);
+
+                        // 计算半球面 Z 高度
+                        // r = 到最近边界点的归一化距离（0~1）
+                        // 半径需要用实际边界距离来估算
+                        float distToBoundary = sqrtf(minDist);
+                        float refRadius = std::min(bbW, bbH) * 0.5f;
+                        float r = std::min(distToBoundary / refRadius, 1.0f);
+                        // 半球面：z = h * sqrt(1 - r²)
+                        float h = region.domeHeight;
+                        p.restZ = h * sqrtf(std::max(0.0f, 1.0f - r * r));
+                        p.z = p.restZ;
                     }
                 }
             }
@@ -134,31 +148,37 @@ void SoftBodySim::rebuild(const std::vector<BezierCurve>& curves, int meshDiv) {
                 // 右邻
                 if (i + 1 < gw && region.particles[idx + 1].inside) {
                     ImVec2 d = region.particles[idx + 1].restPos - region.particles[idx].restPos;
-                    region.constraints.push_back({idx, idx + 1, sqrtf(d.x * d.x + d.y * d.y)});
+                    float dz = region.particles[idx + 1].restZ - region.particles[idx].restZ;
+                    region.constraints.push_back({idx, idx + 1, sqrtf(d.x * d.x + d.y * d.y + dz * dz)});
                 }
                 // 下邻
                 if (j + 1 < gh && region.particles[idx + gw].inside) {
                     ImVec2 d = region.particles[idx + gw].restPos - region.particles[idx].restPos;
-                    region.constraints.push_back({idx, idx + gw, sqrtf(d.x * d.x + d.y * d.y)});
+                    float dz = region.particles[idx + gw].restZ - region.particles[idx].restZ;
+                    region.constraints.push_back({idx, idx + gw, sqrtf(d.x * d.x + d.y * d.y + dz * dz)});
                 }
                 // 对角约束（剪切）
                 if (i + 1 < gw && j + 1 < gh && region.particles[idx + gw + 1].inside) {
                     ImVec2 d = region.particles[idx + gw + 1].restPos - region.particles[idx].restPos;
-                    region.constraints.push_back({idx, idx + gw + 1, sqrtf(d.x * d.x + d.y * d.y)});
+                    float dz = region.particles[idx + gw + 1].restZ - region.particles[idx].restZ;
+                    region.constraints.push_back({idx, idx + gw + 1, sqrtf(d.x * d.x + d.y * d.y + dz * dz)});
                 }
                 // 反对角约束
                 if (i > 0 && j + 1 < gh && region.particles[idx + gw - 1].inside) {
                     ImVec2 d = region.particles[idx + gw - 1].restPos - region.particles[idx].restPos;
-                    region.constraints.push_back({idx, idx + gw - 1, sqrtf(d.x * d.x + d.y * d.y)});
+                    float dz = region.particles[idx + gw - 1].restZ - region.particles[idx].restZ;
+                    region.constraints.push_back({idx, idx + gw - 1, sqrtf(d.x * d.x + d.y * d.y + dz * dz)});
                 }
                 // 弯曲约束（2步距离，提供整体稳定性）
                 if (i + 2 < gw && region.particles[idx + 2].inside) {
                     ImVec2 d = region.particles[idx + 2].restPos - region.particles[idx].restPos;
-                    region.constraints.push_back({idx, idx + 2, sqrtf(d.x * d.x + d.y * d.y)});
+                    float dz = region.particles[idx + 2].restZ - region.particles[idx].restZ;
+                    region.constraints.push_back({idx, idx + 2, sqrtf(d.x * d.x + d.y * d.y + dz * dz)});
                 }
                 if (j + 2 < gh && region.particles[idx + 2 * gw].inside) {
                     ImVec2 d = region.particles[idx + 2 * gw].restPos - region.particles[idx].restPos;
-                    region.constraints.push_back({idx, idx + 2 * gw, sqrtf(d.x * d.x + d.y * d.y)});
+                    float dz = region.particles[idx + 2 * gw].restZ - region.particles[idx].restZ;
+                    region.constraints.push_back({idx, idx + 2 * gw, sqrtf(d.x * d.x + d.y * d.y + dz * dz)});
                 }
             }
         }
@@ -231,10 +251,11 @@ void SoftBodySim::update(float frameDt, const ImVec2& imageVel) {
 
         auto& particles = region.particles;
 
-        // ---- 步骤 1: 预测位置 ----
+        // ---- 步骤 1: 预测位置 (XY + Z) ----
         for (int idx : region.freeIndices) {
             SBParticle& p = particles[idx];
             p.prevPos = p.pos;
+            p.prevZ = p.z;
 
             // 应用速度 + 图像速度（拖拽惯性）
             p.vel.x += imageVel.x;
@@ -243,25 +264,33 @@ void SoftBodySim::update(float frameDt, const ImVec2& imageVel) {
             // 重力（归一化坐标空间中的持续向下加速度）
             float gravity = g_config.sbGravity;
             p.vel.y += gravity * dt;
+            // Z 方向也有轻微重力（果冻下垂）
+            p.velZ -= gravity * 0.3f * dt;
 
-            // 预测位置
+            // 预测位置 XY
             p.pos.x += p.vel.x * dt;
             p.pos.y += p.vel.y * dt;
+            // 预测位置 Z
+            p.z += p.velZ * dt;
 
             // 弹性回复力：向静止位置
             ImVec2 restore = (p.restPos - p.pos) * restoreStrength;
             p.pos.x += restore.x * dt * dt;
             p.pos.y += restore.y * dt * dt;
+            // Z 弹性回复
+            p.z += (p.restZ - p.z) * restoreStrength * dt * dt;
         }
 
-        // ---- 步骤 2: 迭代求解约束 ----
+        // ---- 步骤 2: 迭代求解约束 (3D) ----
         for (int iter = 0; iter < iterations; iter++) {
             for (const auto& c : region.constraints) {
                 SBParticle& a = particles[c.p0];
                 SBParticle& b = particles[c.p1];
 
-                ImVec2 delta(b.pos.x - a.pos.x, b.pos.y - a.pos.y);
-                float dist = sqrtf(delta.x * delta.x + delta.y * delta.y);
+                float dx = b.pos.x - a.pos.x;
+                float dy = b.pos.y - a.pos.y;
+                float dz = b.z - a.z;
+                float dist = sqrtf(dx * dx + dy * dy + dz * dz);
                 if (dist < 1e-8f) continue;
 
                 float diff = (dist - c.restLength) / dist;
@@ -271,21 +300,23 @@ void SoftBodySim::update(float frameDt, const ImVec2& imageVel) {
                 float wa = a.invMass / wSum;
                 float wb = b.invMass / wSum;
 
-                // 约束硬度：随迭代次数递减（更稳定）
                 float stiffness = 1.0f - std::pow(1.0f - 0.5f, 1.0f / iterations);
 
-                a.pos.x -= delta.x * diff * wa * stiffness;
-                a.pos.y -= delta.y * diff * wa * stiffness;
-                b.pos.x += delta.x * diff * wb * stiffness;
-                b.pos.y += delta.y * diff * wb * stiffness;
+                a.pos.x -= dx * diff * wa * stiffness;
+                a.pos.y -= dy * diff * wa * stiffness;
+                a.z     -= dz * diff * wa * stiffness;
+                b.pos.x += dx * diff * wb * stiffness;
+                b.pos.y += dy * diff * wb * stiffness;
+                b.z     += dz * diff * wb * stiffness;
             }
         }
 
-        // ---- 步骤 3: 更新速度 ----
+        // ---- 步骤 3: 更新速度 (XY + Z) ----
         for (int idx : region.freeIndices) {
             SBParticle& p = particles[idx];
             p.vel.x = (p.pos.x - p.prevPos.x) / dt * damping;
             p.vel.y = (p.pos.y - p.prevPos.y) / dt * damping;
+            p.velZ  = (p.z - p.prevZ) / dt * damping;
 
             // 限制最大速度
             float vmag = sqrtf(p.vel.x * p.vel.x + p.vel.y * p.vel.y);
@@ -327,9 +358,10 @@ void SoftBodySim::poke(const ImVec2& normPoint, float strength) {
                                     region.bbMax.y - region.bbMin.y) * 0.4f;
             float falloff = expf(-(dist * dist) / (radius * radius * 0.5f));
 
-            // 从脉冲点向外推（果冻下压效果）
+            // 从脉冲点向外推（果冻下压效果）+ Z下压
             p.vel.x += (dir.x / dist) * strength * falloff;
             p.vel.y += (dir.y / dist) * strength * falloff;
+            p.velZ  -= strength * falloff * 2.0f;  // 向下压Z
         }
     }
 }
@@ -345,6 +377,9 @@ void SoftBodySim::reset() {
             p.pos = p.restPos;
             p.prevPos = p.restPos;
             p.vel = ImVec2(0, 0);
+            p.z = p.restZ;
+            p.prevZ = p.restZ;
+            p.velZ = 0;
         }
         region.syncVertexData();
     }
