@@ -593,6 +593,38 @@ bool runTestAll(double curTime) {
                              imgRoiW, imgRoiH, totalDiff);
                     s_ts.sbTotalDiff = totalDiff;
 
+                    // 区域分析：区分局部变形 vs 整体位移
+                    // 曲线区域: 中心(0.5,0.5)半径0.2 → [0.3,0.7]²
+                    // 注意: 网格测试图是高频图案, 即使无变形, mesh插值也会产生非零外部色差
+                    int cw = imgRoiW, ch = imgRoiH;
+                    int curveX1 = (int)(0.3f * cw), curveY1 = (int)(0.3f * ch);
+                    int curveX2 = (int)(0.7f * cw), curveY2 = (int)(0.7f * ch);
+                    cv::Rect curveRect(curveX1, curveY1, curveX2 - curveX1, curveY2 - curveY1);
+                    cv::Scalar curveDiffS = cv::mean(diff(curveRect));
+                    double curveDiffVal = (curveDiffS[0] + curveDiffS[1] + curveDiffS[2]) / 3.0;
+
+                    // 外部区域: 四角各取一小块
+                    int cornerW = std::max(1, cw / 6), cornerH = std::max(1, ch / 6);
+                    double extSum = 0; int extCount = 0;
+                    for (auto& cr : {cv::Rect(0, 0, cornerW, cornerH),
+                                     cv::Rect(cw - cornerW, 0, cornerW, cornerH),
+                                     cv::Rect(0, ch - cornerH, cornerW, cornerH),
+                                     cv::Rect(cw - cornerW, ch - cornerH, cornerW, cornerH)}) {
+                        cv::Scalar dm = cv::mean(diff(cr));
+                        extSum += (dm[0] + dm[1] + dm[2]) / 3.0;
+                        extCount++;
+                    }
+                    double extDiffVal = extCount > 0 ? extSum / extCount : 0;
+                    double ratio = extDiffVal > 0.1 ? curveDiffVal / extDiffVal : 0;
+
+                    dbgPrint("[测试] 柔体: 区域分析 曲线内色差=%.2f 外部色差=%.2f 比率=%.2fx\n",
+                             curveDiffVal, extDiffVal, ratio);
+                    if (ratio > 1.0) {
+                        dbgPrint("[测试] 柔体:   → 曲线区域变形量 > 外部(含插值噪声), 确认局部变形\n");
+                    } else {
+                        dbgPrint("[测试] 柔体:   → 注意: 高频网格图案导致外部色差偏高, 参考帧差+色差判定\n");
+                    }
+
                     // 保存对比图（左原图 / 右渲染）
                     cv::Mat compare;
                     cv::hconcat(origResized, renderedResized, compare);
