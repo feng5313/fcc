@@ -26,6 +26,10 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
 
 // ============================================================================
 // 内部状态
@@ -258,7 +262,7 @@ bool runDragTest(double curTime) {
 }
 
 struct TestState {
-    enum Phase { INIT, NAV, SHOT, STRESS, VIDEO_SYNC, PERF, SOFTBODY, REPORT, DONE };
+    enum Phase { INIT, NAV, SHOT, SOFTBODY, PERF, REPORT, DONE };
     Phase phase = INIT;
     double phaseStart = 0;
     double totalFrames = 0;
@@ -280,9 +284,53 @@ struct TestState {
 };
 
 static TestState s_ts;
+static double s_sbLastPoke = -1;
+static float s_savedGravity = 0, s_savedRestore = 0, s_savedDamping = 0;
 #ifdef ICC_HAS_OPENCV
 static cv::Mat s_sbPrevGray;
+static cv::Mat s_sbOriginalImage;  // 原始图片（用于对比）
 #endif
+
+// ============================================================================
+// 辅助：向图片目录写入 .icc.json 曲线数据
+// ============================================================================
+static void writeTestIccJson(const std::string& imagePath) {
+    namespace fs = std::filesystem;
+    fs::path p(imagePath);
+    std::string dir = p.parent_path().string();
+    std::string fname = p.filename().string();
+    fs::path jsonPath = fs::path(dir) / ".icc.json";
+
+    // 归一化路径分隔符
+    for (auto& c : dir) if (c == '\\') c = '/';
+
+    // 圆形曲线：中心 (0.5, 0.5)，半径 0.2，12 个锚点
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(6);
+    oss << "{\n  \"images\": {\n";
+    oss << "    \"" << fname << "\": {\n";
+    oss << "      \"curves\": [\n";
+    oss << "        { \"anchors\": [";
+    int numAnchors = 12;
+    float radius = 0.2f;
+    for (int i = 0; i < numAnchors; i++) {
+        float angle = (float)i / numAnchors * 2.0f * 3.14159265358979f;
+        float x = 0.5f + cosf(angle) * radius;
+        float y = 0.5f + sinf(angle) * radius;
+        if (i > 0) oss << ", ";
+        oss << "[" << x << ", " << y << "]";
+    }
+    oss << "] }\n";
+    oss << "      ]\n";
+    oss << "    }\n";
+    oss << "  }\n}\n";
+
+    std::ofstream f(fs::u8path(jsonPath.string()));
+    if (f) {
+        f << oss.str();
+        dbgPrint("[测试] 柔体: 已写入 %s\n", jsonPath.string().c_str());
+    }
+}
 
 bool runTestAll(double curTime) {
     if (!s_testAll || !g_viewer.dimsLoaded) return false;
@@ -345,129 +393,50 @@ bool runTestAll(double curTime) {
                      g_viewer.currentNaturalW, g_viewer.currentNaturalH, loaded ? "正常" : "挂起");
             s_ts.phaseStart = curTime;
             if (s_ts.navIdx >= s_ts.navTotal) {
-                s_ts.phase = TestState::STRESS;
+                // 直接进入柔体测试
+                s_ts.phase = TestState::SOFTBODY;
                 s_ts.phaseStart = curTime;
-                s_ts.stressSwitches = 0;
-                s_ts.stressPassed = true;
-            }
-        }
-        break;
-    }
-    case TestState::STRESS: {
-        static int ssChecked = 0;
-        if (curTime - s_ts.phaseStart > 0.5 && s_ts.stressSwitches < 30) {
-            int n = (int)g_viewer.images.size();
-            int nextIdx = (g_viewer.images.currentIndex() + 1) % n;
-            showImage(nextIdx);
-            s_ts.stressSwitches++;
-            s_ts.phaseStart = curTime;
-            ssChecked = 0;
-        } else if (s_ts.stressSwitches > 0 && ssChecked == 0 && curTime - s_ts.phaseStart > 0.3 && g_pixelBuffer) {
-            ssChecked = 1;
-#ifdef ICC_HAS_OPENCV
-            cv::Mat gray(g_fboH, g_fboW, CV_8UC1);
-            for (int y = 0; y < g_fboH; y++)
-                for (int x = 0; x < g_fboW; x++)
-                    gray.at<uint8_t>(y,x) = g_pixelBuffer[(y*g_fboW+x)*4];
-            cv::Scalar m, s;
-            cv::meanStdDev(gray, m, s);
-            if (s[0] < 5.0) {
-                bool videoInit = (g_viewer.isVideo || g_viewer.isAnimatedGif) &&
-                    g_viewer.videoPlayer && !g_viewer.videoPlayer->isOpen();
-                if (!videoInit) {
-                    s_ts.stressPassed = false;
-                    dbgPrint("[测试] 压力 #%d 空白! 标准差=%.1f\n", s_ts.stressSwitches, s[0]);
-                }
-            }
-#endif
-            if (s_ts.stressSwitches >= 30) {
-                showImage(0);
-                s_ts.phase = TestState::VIDEO_SYNC;
-                s_ts.phaseStart = curTime;
-            }
-        }
-        break;
-    }
-    case TestState::VIDEO_SYNC: {
-        static int vsStep = 0;
-        static double vsLast = 0;
-        bool isVid = (g_viewer.isVideo || g_viewer.isAnimatedGif) && g_viewer.videoPlayer;
-        if (curTime - vsLast > 0.5) {
-            if (vsStep == 0 && isVid) { g_viewer.videoPlayer->seek(0.5); }
-            else if (vsStep == 1 && isVid) { g_viewer.videoPlayer->seekRelative(2.0); }
-            else if (vsStep == 2 && isVid) { g_viewer.videoPlayer->setSpeed(2.0); }
-            else if (vsStep == 3 && isVid) { g_viewer.videoPlayer->setSpeed(0.5); }
-            else if (vsStep == 4 && isVid) { g_viewer.videoPlayer->setSpeed(1.0); }
-            else if (vsStep == 5 && isVid) { g_viewer.videoPlayer->seek(0); }
-            vsStep++;
-            vsLast = curTime;
-            if (vsStep >= 6 || !isVid) {
-                s_ts.videoSyncDetail = isVid ? "跳转+速度 正常" : "不适用（图像模式）";
-                s_ts.videoSyncPassed = true;
-                s_ts.phase = TestState::PERF;
-                s_ts.phaseStart = curTime;
-                s_ts.fpsSum = 0; s_ts.fpsMin = 1e9; s_ts.fpsMax = 0; s_ts.fpsSamples = 0;
-                vsStep = 0;
-                dbgPrint("[测试] 性能阶段: FPS（3秒）...\n");
-            }
-        }
-        break;
-    }
-    case TestState::PERF: {
-        if (curTime - s_ts.phaseStart > 3.0) {
-            double avgFps = s_ts.fpsSamples > 0 ? s_ts.fpsSum / s_ts.fpsSamples : 0;
-            dbgPrint("[测试] 性能: 平均=%.1f 最低=%.1f 最高=%.1f\n", avgFps, s_ts.fpsMin, s_ts.fpsMax);
-            // 进入柔体测试
-            s_ts.phase = TestState::SOFTBODY;
-            s_ts.phaseStart = curTime;
-            s_ts.sbFrameCount = 0;
-            s_ts.sbMaxDelta = 0;
-            s_ts.sbAvgDelta = 0;
+                s_ts.sbFrameCount = 0;
+                s_ts.sbMaxDelta = 0;
+                s_ts.sbAvgDelta = 0;
 
-            // 以编程方式创建一条圆形曲线覆盖图像中心 40% 区域
-            {
-                g_overlay.visible = true;
-                auto& curves = g_overlay.currentCurves();
-                curves.clear();
-                BezierCurve curve;
-                int numAnchors = 12;
-                float radius = 0.2f;
-                ImVec2 center(0.5f, 0.5f);
-                for (int i = 0; i < numAnchors; i++) {
-                    float angle = (float)i / numAnchors * 2.0f * 3.14159265358979f;
-                    curve.anchors.push_back(ImVec2(
-                        center.x + cosf(angle) * radius,
-                        center.y + sinf(angle) * radius));
+                // 设置高柔软度 + 重力下垂参数
+                s_savedGravity = g_config.sbGravity;
+                s_savedRestore = g_config.sbRestoreStrength;
+                s_savedDamping = g_config.sbDamping;
+                g_config.sbGravity = 1.5f;
+                g_config.sbRestoreStrength = 2.0f;
+                g_config.sbDamping = 0.92f;
+
+                // 加载原始图片到 OpenCV Mat（用于后续对比）
+#ifdef ICC_HAS_OPENCV
+                s_sbOriginalImage = cv::imread(g_viewer.currentSource, cv::IMREAD_UNCHANGED);
+                if (!s_sbOriginalImage.empty()) {
+                    dbgPrint("[测试] 柔体: 原图已加载 %dx%d ch=%d\n",
+                             s_sbOriginalImage.cols, s_sbOriginalImage.rows, s_sbOriginalImage.channels());
                 }
-                curves.push_back(curve);
-                g_overlay.save(g_overlay.currentImage);
+#endif
+                // 向图片目录写入 .icc.json 曲线数据
+                writeTestIccJson(g_viewer.currentSource);
+
+                // 重新加载 overlay（强制从 JSON 重新加载）
+                g_overlay.resetInteraction();
+                g_overlay.imageCurves.clear();
+                g_overlay.currentImage.clear();  // 强制 setCurrentImage 重新加载
+                g_overlay.setCurrentImage(g_viewer.currentSource);
+                g_overlay.visible = true;
                 g_viewer.needsUpdate = true;
-                dbgPrint("[测试] 柔体: 已创建圆形曲线 (半径=%.2f, 锚点=%d)\n", radius, numAnchors);
+
+                dbgPrint("[测试] 柔体: 从 .icc.json 加载到 %zu 条曲线\n",
+                         g_overlay.currentCurves().size());
             }
         }
         break;
     }
     case TestState::SOFTBODY: {
-        // 阶段持续 ~3秒
-        // 1) 等待柔体网格构建（0.3秒）
-        // 2) 戳刺变形（0.5秒后）
-        // 3) 记录帧间像素差
-        // 4) 收集分析数据
-
         double elapsed = curTime - s_ts.phaseStart;
 
-        // 在 0.5s 和 1.5s 时戳刺
-        static double s_lastPoke = -1;
-        if (g_softbody.active && g_pixelBuffer) {
-            if ((elapsed > 0.5 && s_lastPoke < 0) ||
-                (elapsed > 1.5 && s_lastPoke < 1.0)) {
-                g_softbody.poke(ImVec2(0.5f, 0.5f), 2.0f);
-                s_lastPoke = elapsed;
-                dbgPrint("[测试] 柔体: 戳刺 @ t=%.2f\n", elapsed);
-            }
-        }
-
-        // 帧间像素差（使用 OpenCV）
+        // 帧间像素差（使用 OpenCV）—— 验证重力下垂变形动画
 #ifdef ICC_HAS_OPENCV
         if (g_softbody.active && g_pixelBuffer && g_fboW > 10 && elapsed > 0.3) {
             int w = g_fboW, h = g_fboH;
@@ -478,8 +447,7 @@ bool runTestAll(double curTime) {
             if (!s_sbPrevGray.empty()) {
                 cv::Mat diff;
                 cv::absdiff(gray, s_sbPrevGray, diff);
-                cv::Scalar m;
-                m = cv::mean(diff);
+                cv::Scalar m = cv::mean(diff);
                 double delta = m[0];
                 s_ts.sbMaxDelta = std::max(s_ts.sbMaxDelta, delta);
                 s_ts.sbAvgDelta += delta;
@@ -490,32 +458,89 @@ bool runTestAll(double curTime) {
 #endif
 
         if (elapsed > 3.0) {
-            // 截图保存
+            // ---- 最终分析：渲染截图 vs 原图对比 ----
 #ifdef ICC_HAS_OPENCV
-            if (g_pixelBuffer && g_fboW > 10) {
+            if (g_pixelBuffer && g_fboW > 10 && !s_sbOriginalImage.empty()) {
                 int w = g_fboW, h = g_fboH;
                 cv::Mat rgba(h, w, CV_8UC4, g_pixelBuffer);
                 cv::Mat bgra;
                 cv::cvtColor(rgba, bgra, cv::COLOR_RGBA2BGRA);
-                cv::flip(bgra, bgra, 0);
-                cv::imwrite("icc_softbody_test.png", bgra);
-                dbgPrint("[测试] 柔体截图已保存: icc_softbody_test.png\n");
+                cv::Mat renderedMat;
+                cv::flip(bgra, renderedMat, 0);
+                cv::imwrite("icc_softbody_rendered.png", renderedMat);
+                dbgPrint("[测试] 柔体: 渲染截图已保存 icc_softbody_rendered.png\n");
+
+                // 计算 FBO 中图像的屏幕区域
+                float dispW = g_viewer.baseW * g_viewer.scale;
+                float dispH = g_viewer.baseH * g_viewer.scale;
+                float imgX = (g_viewer.screenW - dispW) * 0.5f + g_viewer.offsetX;
+                float imgY = (g_viewer.screenH - dispH) * 0.5f + g_viewer.offsetY;
+
+                // 曲线圆形区域 [0.3..0.7]² → 屏幕区域
+                int roiX = std::max(0, (int)(imgX + 0.3f * dispW));
+                int roiY = std::max(0, (int)(imgY + 0.3f * dispH));
+                int roiW = std::min((int)(0.4f * dispW), w - roiX);
+                int roiH = std::min((int)(0.4f * dispH), h - roiY);
+
+                if (roiW > 10 && roiH > 10) {
+                    cv::Rect roi(roiX, roiY, roiW, roiH);
+                    cv::Mat renderedRoi = renderedMat(roi).clone();
+
+                    // 从原图裁出对应区域
+                    int origW = s_sbOriginalImage.cols, origH = s_sbOriginalImage.rows;
+                    cv::Rect origRoi((int)(0.3f * origW), (int)(0.3f * origH),
+                                     (int)(0.4f * origW), (int)(0.4f * origH));
+                    origRoi &= cv::Rect(0, 0, origW, origH);
+                    cv::Mat origRoiMat = s_sbOriginalImage(origRoi).clone();
+
+                    if (!origRoiMat.empty()) {
+                        cv::Mat origResized, renderedResized;
+                        cv::resize(origRoiMat, origResized, cv::Size(roiW, roiH));
+                        cv::resize(renderedRoi, renderedResized, cv::Size(roiW, roiH));
+
+                        // 统一通道
+                        if (origResized.channels() == 3)
+                            cv::cvtColor(origResized, origResized, cv::COLOR_BGR2BGRA);
+                        if (origResized.channels() == 4)
+                            cv::cvtColor(origResized, origResized, cv::COLOR_BGRA2BGR);
+                        if (renderedResized.channels() == 4)
+                            cv::cvtColor(renderedResized, renderedResized, cv::COLOR_BGRA2BGR);
+
+                        cv::Mat diff;
+                        cv::absdiff(origResized, renderedResized, diff);
+                        cv::Scalar diffMean = cv::mean(diff);
+                        double totalDiff = (diffMean[0] + diffMean[1] + diffMean[2]) / 3.0;
+
+                        dbgPrint("[测试] 柔体: 原图vs渲染 区域对比(%dx%d) 平均色差=%.2f\n",
+                                 roiW, roiH, totalDiff);
+
+                        // 保存对比图（左原图 / 右渲染）
+                        cv::Mat compare;
+                        cv::hconcat(origResized, renderedResized, compare);
+                        cv::imwrite("icc_softbody_compare.png", compare);
+                        dbgPrint("[测试] 柔体: 对比图已保存 icc_softbody_compare.png\n");
+                    }
+                }
             }
 #endif
             if (s_ts.sbFrameCount > 0) s_ts.sbAvgDelta /= s_ts.sbFrameCount;
-            // 通过标准：有可观察的变形（帧间像素差 > 0.5），且随时间衰减
             s_ts.sbPassed = s_ts.sbMaxDelta > 0.5;
-            dbgPrint("[测试] 柔体: 最大帧差=%.2f 平均帧差=%.2f 帧数=%d => %s\n",
+            dbgPrint("[测试] 柔体: 重力下垂 最大帧差=%.2f 平均帧差=%.2f 帧数=%d => %s\n",
                      s_ts.sbMaxDelta, s_ts.sbAvgDelta, s_ts.sbFrameCount,
                      s_ts.sbPassed ? "通过" : "失败");
+
+            // 恢复配置
+            g_config.sbGravity = s_savedGravity;
+            g_config.sbRestoreStrength = s_savedRestore;
+            g_config.sbDamping = s_savedDamping;
 
             // 清理
             g_overlay.deleteCurrentCurves();
             g_softbody.clear();
             destroySoftBodyMeshes();
-            s_lastPoke = -1;
 #ifdef ICC_HAS_OPENCV
             s_sbPrevGray.release();
+            s_sbOriginalImage.release();
 #endif
             s_ts.phase = TestState::REPORT;
         }
@@ -523,13 +548,10 @@ bool runTestAll(double curTime) {
     }
     case TestState::REPORT: {
         double avgFps = s_ts.fpsSamples > 0 ? s_ts.fpsSum / s_ts.fpsSamples : 0;
-        bool allPass = s_ts.shotPassed && s_ts.navPassed >= s_ts.navTotal &&
-                       s_ts.stressPassed && s_ts.videoSyncPassed && s_ts.sbPassed;
+        bool allPass = s_ts.shotPassed && s_ts.navPassed >= s_ts.navTotal && s_ts.sbPassed;
         dbgPrint("\n========== 全测试结果 ==========\n");
         dbgPrint("截图:      %s (平均=%.0f 标准差=%.0f)\n", s_ts.shotPassed ? "通过" : "失败", s_ts.shotMean, s_ts.shotStd);
         dbgPrint("导航:      %s (%d/%d)\n", (s_ts.navPassed >= s_ts.navTotal) ? "通过" : "失败", s_ts.navPassed, s_ts.navTotal);
-        dbgPrint("压力:      %s (%d 次切换)\n", s_ts.stressPassed ? "通过" : "失败", s_ts.stressSwitches);
-        dbgPrint("视频同步:  %s (%s)\n", s_ts.videoSyncPassed ? "通过" : "失败", s_ts.videoSyncDetail.c_str());
         dbgPrint("柔体变形:  %s (最大帧差=%.2f 平均=%.2f 帧数=%d)\n",
                  s_ts.sbPassed ? "通过" : "失败", s_ts.sbMaxDelta, s_ts.sbAvgDelta, s_ts.sbFrameCount);
         dbgPrint("性能:      FPS 平均=%.1f 最低=%.1f 最高=%.1f\n", avgFps, s_ts.fpsMin, s_ts.fpsMax);

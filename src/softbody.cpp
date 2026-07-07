@@ -234,12 +234,15 @@ void SoftBodySim::update(float frameDt, const ImVec2& imageVel) {
         // ---- 步骤 1: 预测位置 ----
         for (int idx : region.freeIndices) {
             SBParticle& p = particles[idx];
-            // 保存上一帧位置
             p.prevPos = p.pos;
 
             // 应用速度 + 图像速度（拖拽惯性）
             p.vel.x += imageVel.x;
             p.vel.y += imageVel.y;
+
+            // 重力（归一化坐标空间中的持续向下加速度）
+            float gravity = g_config.sbGravity;
+            p.vel.y += gravity * dt;
 
             // 预测位置
             p.pos.x += p.vel.x * dt;

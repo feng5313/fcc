@@ -44,6 +44,7 @@ struct IccConfig {
     float sbMaxVelocity = 5.0f;       // 最大粒子速度（归一化坐标/秒）
     int   sbMeshDivisions = 48;       // 柔体网格细分度
     float sbPokeStrength = 0.15f;     // 戳刺脉冲强度
+    float sbGravity = 0.0f;           // 重力加速度（归一化坐标/秒²，正值=向下）
 
 
     void load(const std::string& path);
