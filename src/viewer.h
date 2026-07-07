@@ -1,0 +1,197 @@
+#pragma once
+
+#include "image_list.h"
+#include "imgui.h"
+#include "config.h"
+#include <string>
+#include <vector>
+#include <unordered_map>
+#include "video_player.h"
+#include "curve.h"
+
+enum class WheelMode { Zoom, Switch };
+
+struct ViewerState {
+    // 图像列表
+    ImageList images;
+
+    // 显示
+    float scale = 1.0f;
+    float targetScale = 1.0f;
+    float baseW = 0;       // 基准显示宽度（scale=1 时）
+    float baseH = 0;       // 基准显示高度
+    float offsetX = 0;     // 拖拽偏移 X
+    float offsetY = 0;     // 拖拽偏移 Y
+    int rotation = 0;      // 0, 90, 180, 270
+
+    // 每张图的旋转角度（键 = 绝对文件路径）
+    std::unordered_map<std::string, int> imageRotations;
+    int fixedRotation = -1; // -1 = 未设置，0/90/180/270 = 固定
+
+    // 交互
+    WheelMode wheelMode = WheelMode::Zoom;
+    bool isDragging = false;
+    bool hasDragged = false;
+    double mouseDownTime = 0;
+    double dragStartX = 0, dragStartY = 0;
+    double dragOffX = 0, dragOffY = 0;
+    bool mouseOnImage = false;
+    bool mouseWasOnImage = false;
+    double lastMouseX = 0, lastMouseY = 0;
+
+    // 屏幕尺寸
+    float screenW = 0;
+    float screenH = 0;
+
+    // 缩放动画
+    bool zoomAnimating = false;
+    float zoomAnimStartScale = 1.0f;
+    float zoomAnimStartTime = 0;
+    // 累积滚轮缩放：多帧逼近目标缩放
+    float zoomVelocity = 0;  // 当前每帧缩放增量
+    double zoomAnimMouseX = 0, zoomAnimMouseY = 0;
+
+    // 旋转动画（平滑插值）
+    bool rotAnimating = false;
+    float rotAnimTarget = 0;
+    float rotAnimStartRot = 0;
+    float rotAnimStartTime = 0;
+
+    // 信息栏
+    bool infoBarVisible = false;
+    double infoBarHideTime = 0;
+    double currentTime = 0; // 当前时间（秒）
+
+    // 提示文字（Toast）
+    std::string toastText;
+    double toastHideTime = 0;
+
+    // 退出标志
+    bool shouldExit = false;
+    double startTime = 0; // 程序启动时间（用于保护期）
+    bool exitArmed = false; // 保护期结束后生效
+    bool lmbWasDown = false;
+
+    // 用于纹理的图像源
+    std::string currentSource;
+    ImTextureID textureId = 0;
+
+    // 尺寸已加载标志
+    bool dimsLoaded = false;
+    int currentNaturalW = 0;
+    int currentNaturalH = 0;
+
+    // 变更标志，触发重绘
+    bool needsUpdate = true;
+
+    // 异步图像加载
+    std::string pendingImagePath;   // 后台解码中的路径
+    double pendingImageStartTime = 0; // 后台任务开始时间（超时回退用）
+    unsigned int placeholderTexId = 0;  // 黑色占位纹理
+
+    // 隐藏光标
+    bool cursorHidden = false;
+    double cursorHiddenTime = 0;
+
+    // FPS 跟踪
+    double fps = 0.0;
+    double fpsUpdateTime = 0;
+    int frameCount = 0;
+
+    // 视频播放器（持久 — 整个会话一个实例）
+    VideoPlayer* videoPlayer = nullptr;
+    VideoPlayer* oldVideoPlayer = nullptr; // 不再使用，为兼容保留
+    bool isVideo = false;
+    bool isAnimatedGif = false;
+    int videoVolume = 50;
+    bool videoFullscreen = false;       // 双击切换全屏视频
+    // 按视频文件记住播放位置，切换时可续播
+    std::unordered_map<std::string, double> videoPositions;
+    // 按视频文件记住暂停状态，切换时可恢复
+    std::unordered_map<std::string, bool> videoPaused;
+    double lastClickTime = 0;           // 双击检测用
+    bool pendingClick = false;          // 延迟单击（等待可能的双击）
+    double pendingClickTime = 0;        // 延迟单击的时间
+    float savedScale = 1.0f;            // 全屏恢复时保存的状态
+    float savedOffsetX = 0;
+    float savedOffsetY = 0;
+
+    void reset() {
+        scale = 1.0f;
+        targetScale = 1.0f;
+        offsetX = 0;
+        offsetY = 0;
+        rotation = 0;
+        isDragging = false;
+        hasDragged = false;
+        wheelMode = WheelMode::Zoom;
+        zoomAnimating = false;
+        dimsLoaded = false;
+        currentNaturalW = 0;
+        currentNaturalH = 0;
+    }
+
+    void calcBaseSize(int natW, int natH) {
+        float maxW = screenW * (1.0f - g_config.fitMargin * 2);
+        float maxH = screenH * (1.0f - g_config.fitMargin * 2);
+        float ratio = std::min(std::min(maxW / natW, maxH / natH), 1.0f);
+        baseW = static_cast<float>(natW) * ratio;
+        baseH = static_cast<float>(natH) * ratio;
+        currentNaturalW = natW;
+        currentNaturalH = natH;
+    }
+
+    // 获取图像边界矩形（屏幕坐标，缩放/旋转前）
+    void imageRect(float& x, float& y, float& w, float& h) const {
+        w = baseW;
+        h = baseH;
+        x = (screenW - baseW) * 0.5f;
+        y = (screenH - baseH) * 0.5f;
+    }
+
+    // 获取图像实际屏幕中心（3D 网格渲染中心）
+    void imageCenter(float& cx, float& cy) const {
+        cx = screenW * 0.5f + offsetX;
+        cy = screenH * 0.5f + offsetY;
+    }
+
+    // 检查点是否在（缩放后的）图像区域内
+    bool isPointOnImage(float px, float py) const {
+        if (!textureId) return false;  // 尚未显示内容
+        float cx, cy;
+        imageCenter(cx, cy);
+        float halfW = baseW * scale * 0.5f;
+        float halfH = baseH * scale * 0.5f;
+        if (rotation == 90 || rotation == 270) { std::swap(halfW, halfH); }
+        return px >= cx - halfW && px <= cx + halfW &&
+               py >= cy - halfH && py <= cy + halfH;
+    }
+
+    // 获取图像屏幕边界框（含阴影），用于区域回读
+    void getImageScreenBounds(int& outX, int& outY, int& outW, int& outH, float shadowPx) const {
+        float cx = screenW * 0.5f + offsetX;
+        float cy = screenH * 0.5f + offsetY;
+        float dispW = baseW * scale + shadowPx * 2.0f;
+        float dispH = baseH * scale + shadowPx * 2.0f;
+        if ((int)std::round(rotation) % 180 == 90) { std::swap(dispW, dispH); }
+        outX = std::max(0, (int)(cx - dispW * 0.5f));
+        outY = std::max(0, (int)(cy - dispH * 0.5f));
+        outW = std::min((int)screenW - outX, (int)(dispW + 1));
+        outH = std::min((int)screenH - outY, (int)(dispH + 1));
+        if (outW <= 0 || outH <= 0) { outX=0; outY=0; outW=(int)screenW; outH=(int)screenH; }
+    }
+
+    void showToast(const std::string& text) {
+        toastText = text;
+        toastHideTime = currentTime + 0.8;
+        needsUpdate = true;
+    }
+
+    void showInfoBar() {
+        infoBarVisible = true;
+        infoBarHideTime = currentTime + g_config.infoBarDurationMs / 1000.0;
+        needsUpdate = true;
+    }
+};
+
+extern ViewerState g_viewer;

@@ -1,0 +1,219 @@
+// ============================================================================
+// icc — Windows 平台层实现
+// ============================================================================
+#include "platform_win32.h"
+
+#ifdef _WIN32
+
+#include "log.h"
+#include "gl_helpers.h"
+
+#include <cstdio>
+#include <cstring>
+#include <shellapi.h>
+#include <tlhelp32.h>
+#include <dwmapi.h>
+
+#ifndef GLFW_INCLUDE_NONE
+#define GLFW_INCLUDE_NONE
+#endif
+#include <GLFW/glfw3.h>
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+
+#pragma comment(lib, "dwmapi.lib")
+
+#ifndef LWA_ALPHA
+#define LWA_ALPHA 0x00000002
+#endif
+
+// ============================================================================
+// 全局变量
+// ============================================================================
+HWND g_hwnd = nullptr;
+
+// 用于 UpdateLayeredWindow 的离屏 DC — 双缓冲防止撕裂
+static HDC g_offscreenDC[2] = {nullptr, nullptr};
+static HBITMAP g_offscreenBmp[2] = {nullptr, nullptr};
+static void* g_offscreenBits[2] = {nullptr, nullptr};
+static int g_dcIdx = 0;
+
+// ============================================================================
+// Unicode argv
+// ============================================================================
+std::vector<std::string> getUtf8Argv() {
+    std::vector<std::string> result;
+    int argc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (wargv) {
+        for (int i = 0; i < argc; i++) {
+            int len = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, nullptr, 0, nullptr, nullptr);
+            if (len > 0) {
+                std::string s(len - 1, 0);
+                WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, s.data(), len, nullptr, nullptr);
+                result.push_back(s);
+            }
+        }
+        LocalFree(wargv);
+    }
+    return result;
+}
+
+// ============================================================================
+// 单实例强制
+// ============================================================================
+void killExistingInstance() {
+    DWORD myPid = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe = {};
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                if (_wcsicmp(pe.szExeFile, L"icc.exe") == 0 && pe.th32ProcessID != myPid) {
+                    HANDLE hProc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
+                    if (hProc) {
+                        TerminateProcess(hProc, 0);
+                        WaitForSingleObject(hProc, 2000);
+                        CloseHandle(hProc);
+                        dbgPrint("[icc] 已终止前一个实例 PID=%lu\n", pe.th32ProcessID);
+                    }
+                }
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+    }
+}
+
+// ============================================================================
+// 窗口类注册 + AppUserModelID
+// ============================================================================
+static void setAppUserModelID(const wchar_t* appId) {
+    HMODULE hShell = LoadLibraryW(L"shell32.dll");
+    if (hShell) {
+        typedef HRESULT (WINAPI *SetAppIDProc)(PCWSTR);
+        SetAppIDProc pfn = (SetAppIDProc)GetProcAddress(hShell,
+            "SetCurrentProcessExplicitAppUserModelID");
+        if (pfn) pfn(appId);
+        FreeLibrary(hShell);
+    }
+}
+
+void registerWindowClass(HICON hIcon) {
+    setAppUserModelID(L"Peng.icc");
+
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandle(nullptr);
+    wc.hIcon = hIcon;
+    wc.hIconSm = hIcon;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"iccWindow";
+    ATOM atom = RegisterClassExW(&wc);
+    dbgPrint("[icc] RegisterClass: atom=%u 错误=%lu\n", atom, GetLastError());
+}
+
+// ============================================================================
+// 分层窗口创建
+// ============================================================================
+HWND createLayeredWindow(int width, int height) {
+    g_hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_APPWINDOW,
+        L"iccWindow", L"icc",
+        WS_POPUP,
+        0, 0, width, height,
+        nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
+
+    if (!g_hwnd) {
+        dbgPrint("创建分层窗口失败: 错误 %lu\n", GetLastError());
+    }
+    return g_hwnd;
+}
+
+// ============================================================================
+// 隐藏 GLFW 窗口（使其完全透明）
+// ============================================================================
+void hideGlfwWindow(GLFWwindow* win) {
+    HWND glfwHwnd = glfwGetWin32Window(win);
+    if (glfwHwnd) {
+        LONG_PTR exStyle = GetWindowLongPtr(glfwHwnd, GWL_EXSTYLE);
+        SetWindowLongPtr(glfwHwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(glfwHwnd, 0, 0, LWA_ALPHA);
+    }
+}
+
+// ============================================================================
+// 用于 UpdateLayeredWindow 的离屏 DC
+// ============================================================================
+bool ensureOffscreenDC(int w, int h) {
+    static int s_dcW = 0, s_dcH = 0;
+    if (g_offscreenDC[0] && g_offscreenBmp[0] && s_dcW == w && s_dcH == h) return true;
+
+    for (int i = 0; i < 2; i++) {
+        if (g_offscreenBmp[i]) { DeleteObject(g_offscreenBmp[i]); g_offscreenBmp[i] = nullptr; }
+        if (g_offscreenDC[i]) { DeleteDC(g_offscreenDC[i]); g_offscreenDC[i] = nullptr; }
+    }
+
+    HDC screenDC = GetDC(nullptr);
+    if (!screenDC) return false;
+
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    for (int i = 0; i < 2; i++) {
+        g_offscreenDC[i] = CreateCompatibleDC(screenDC);
+        if (!g_offscreenDC[i]) { ReleaseDC(nullptr, screenDC); return false; }
+        g_offscreenBmp[i] = CreateDIBSection(screenDC, &bi, DIB_RGB_COLORS, &g_offscreenBits[i], nullptr, 0);
+        if (!g_offscreenBmp[i]) { DeleteDC(g_offscreenDC[i]); g_offscreenDC[i] = nullptr; ReleaseDC(nullptr, screenDC); return false; }
+        HBITMAP oldBmp = (HBITMAP)SelectObject(g_offscreenDC[i], g_offscreenBmp[i]);
+        if (oldBmp) DeleteObject(oldBmp);
+    }
+    ReleaseDC(nullptr, screenDC);
+    s_dcW = w; s_dcH = h;
+    return true;
+}
+
+// ============================================================================
+// 通过 UpdateLayeredWindow 呈现
+// ============================================================================
+void presentLayeredWindow() {
+    if (!g_hwnd || !IsWindow(g_hwnd) || !g_pixelBuffer) return;
+    int w = g_fboW, h = g_fboH;
+    if (w <= 0 || h <= 0) return;
+
+    ensureOffscreenDC(w, h);
+    if (!g_offscreenDC[0] || !g_offscreenBmp[0]) return;
+
+    unsigned char* dst = (unsigned char*)g_offscreenBits[0];
+    int rowBytes = w * 4;
+    for (int y = 0; y < h; y++) {
+        memcpy(dst + y * rowBytes, g_pixelBuffer + (h - 1 - y) * rowBytes, rowBytes);
+    }
+
+    POINT ptSrc = { 0, 0 };
+    SIZE sizeWnd = { w, h };
+    BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    if (!UpdateLayeredWindow(g_hwnd, nullptr, nullptr, &sizeWnd, g_offscreenDC[0], &ptSrc, 0, &blend, ULW_ALPHA)) {
+        dbgPrint("UpdateLayeredWindow 失败: 错误 %lu\n", GetLastError());
+        g_hwnd = nullptr;
+    }
+}
+
+// ============================================================================
+// 清理（关闭时调用）
+// ============================================================================
+void cleanupPlatformWin32() {
+    for (int i = 0; i < 2; i++) {
+        if (g_offscreenBmp[i]) DeleteObject(g_offscreenBmp[i]);
+        if (g_offscreenDC[i]) DeleteDC(g_offscreenDC[i]);
+    }
+    if (g_hwnd) DestroyWindow(g_hwnd);
+}
+
+#endif // _WIN32

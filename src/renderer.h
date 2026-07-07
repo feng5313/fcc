@@ -1,0 +1,30 @@
+#pragma once
+// ============================================================================
+// icc — 渲染管线：MVP 构建、3D 网格渲染、ImGui 帧
+// ============================================================================
+
+#include "render_backend.h"
+
+#ifndef GLFW_INCLUDE_NONE
+#define GLFW_INCLUDE_NONE
+#endif
+#include <GLFW/glfw3.h>
+
+/// 构建用于 FBO 空间的图像渲染正交 MVP 矩阵
+void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
+                       float scale, float rotDeg, float offX, float offY,
+                       float fboW, float fboH, float shadowPx);
+
+/// 使用 3D 网格着色器渲染当前图像（在 ImGui::Render 之前调用）
+void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH);
+
+/// 渲染 ImGui 帧：缩放/旋转动画、图像交互区域、信息栏、提示文字
+void renderFrame();
+
+/// 渲染视频帧到 GL 纹理（管理暂存/显示纹理交换）
+void renderVideoFrame();
+
+// renderer 模块拥有的全局变量
+extern render::Backend* g_backend;
+extern render::MeshHandle g_mesh;
+extern GLFWwindow* g_window;

@@ -1,0 +1,62 @@
+# Build directory
+build/
+build_*/
+
+# IDE files
+.vscode/
+.idea/
+*.sln
+*.vcxproj
+*.user
+*.suo
+*.opendb
+*.opensdf
+*.sdf
+*.db
+
+# Compiled binaries
+*.exe
+*.dll
+*.obj
+*.lib
+*.a
+*.o
+
+# OpenCV DLLs (compiled locally)
+libopencv_*.dll
+opencv_world*.dll
+
+# Temporary files
+*.png
+*.tmp
+*.log
+*.bak
+*.swp
+*~
+.DS_Store
+Thumbs.db
+ehthumbs.db
+
+# Backward crash dumps and minidumps
+*.dmp
+*.crash
+
+# Editor temporary files
+*~
+.*.swp
+.*.swo
+
+# Windows temporary files
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+
+# MinGW build artifacts
+*.a
+*.so
+*.dylib
+
+# CMake cache files in source dir (if any)
+CMakeCache.txt
+CMakeFiles/
+"3rd/mpv-dev.7z" 

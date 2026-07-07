@@ -1,0 +1,251 @@
+// ============================================================================
+// icc — 图像显示操作实现
+// ============================================================================
+#include "image_ops.h"
+#include "viewer.h"
+#include "config.h"
+#include "curve.h"
+#include "texture_cache.h"
+#include "preloader.h"
+#include "video_player.h"
+#include "image_list.h"
+#include "log.h"
+
+#include "imgui_impl_opengl3_loader.h"
+
+#ifndef GLFW_INCLUDE_NONE
+#define GLFW_INCLUDE_NONE
+#endif
+#include <GLFW/glfw3.h>
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+
+namespace fs = std::filesystem;
+
+// 在 main 模块中声明的全局变量
+extern render::Backend* g_backend;
+
+static double getTimeNow() { return glfwGetTime(); }
+
+// ============================================================================
+// 导航
+// ============================================================================
+void showImage(int idx) {
+    auto& v = g_viewer;
+    if (v.images.empty()) return;
+
+    if (!v.pendingImagePath.empty() && idx == v.images.currentIndex()) {
+        dbgPrint("[显示图片] 跳过，后台任务正在进行中 idx=%d\n", idx);
+        return;
+    }
+
+    if (idx == v.images.currentIndex() && v.textureId && v.dimsLoaded) {
+        if (v.fixedRotation >= 0) v.rotation = v.fixedRotation;
+        else { auto it = v.imageRotations.find(v.images.source(idx)); v.rotation = (it != v.imageRotations.end()) ? it->second : 0; }
+        v.rotAnimating = false;
+        return;
+    }
+
+    idx = v.images.setCurrentIndex(idx);
+    if (v.fixedRotation >= 0) v.rotation = v.fixedRotation;
+    else { auto it = v.imageRotations.find(v.images.source(idx)); v.rotation = (it != v.imageRotations.end()) ? it->second : 0; }
+    v.rotAnimating = false;
+    dbgPrint("[显示图片] idx=%d 旋转=%.0f 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
+
+    if (!v.currentSource.empty()) g_prevSource = v.currentSource;
+    std::string newSource = v.images.source(idx);
+    g_overlay.setCurrentImage(newSource);
+
+    // 切换前保存当前视频播放位置
+    if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer && !v.currentSource.empty()) {
+        double pos = v.videoPlayer->position();
+        if (pos > 0) {
+            v.videoPositions[v.currentSource] = pos;
+            dbgPrint("[显示图片] 已保存位置 %.2f 至 %s\n", pos, v.currentSource.c_str());
+        }
+        v.videoPaused[v.currentSource] = v.videoPlayer->isPaused();
+        v.videoPlayer->setPaused(true);
+        dbgPrint("[显示图片] 已暂停视频音频 %s\n", v.currentSource.c_str());
+    }
+
+    bool isVideo = ImageList::isVideoFile(v.images.entry(idx).path);
+    bool isGif = false;
+    {
+        std::string ext = v.images.entry(idx).path.extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        isGif = (ext == ".gif");
+    }
+
+    if (isVideo || isGif) {
+        if (!v.videoPlayer) {
+            v.videoPlayer = new VideoPlayer();
+            v.videoPlayer->setLoop(true);
+            v.videoPlayer->setVolume(v.videoVolume);
+            if (!v.videoPlayer->init()) {
+                delete v.videoPlayer;
+                v.videoPlayer = nullptr;
+                v.images.entry(idx).loadFailed = true;
+                dbgPrint("[显示图片] VideoPlayer 初始化失败\n");
+                return;
+            }
+            dbgPrint("[显示图片] VideoPlayer 已初始化（持久）\n");
+        }
+        double startTime = -1.0;
+        bool startPaused = false;
+        auto it = v.videoPositions.find(newSource);
+        if (it != v.videoPositions.end()) {
+            startTime = it->second;
+            dbgPrint("[显示图片] 续播 %s 从 %.2f\n", newSource.c_str(), startTime);
+        }
+        auto pit = v.videoPaused.find(newSource);
+        if (pit != v.videoPaused.end()) startPaused = pit->second;
+
+        if (!v.videoPlayer->loadFile(newSource, startTime, startPaused)) {
+            v.images.entry(idx).loadFailed = true;
+            dbgPrint("[显示图片] loadFile 失败: %s\n", newSource.c_str());
+            return;
+        }
+        int w = v.currentNaturalW > 0 ? v.currentNaturalW : 1920;
+        int h = v.currentNaturalH > 0 ? v.currentNaturalH : 1080;
+        v.currentSource = newSource;
+        v.images.setDimensions(idx, w, h);
+        v.images.entry(idx).loadFailed = false;
+        v.calcBaseSize(w, h);
+        v.dimsLoaded = true;
+        v.isVideo = isVideo;
+        v.isAnimatedGif = isGif;
+        v.needsUpdate = true;
+        dbgPrint("[显示图片] 视频 loadFile: %s\n", newSource.c_str());
+    } else {
+        GLTexture tex = loadTexture(newSource);
+        if (tex.id) {
+            v.isVideo = false;
+            v.isAnimatedGif = false;
+            if (v.videoPlayer) v.videoPlayer->setPaused(true);
+            if (v.placeholderTexId) { glDeleteTextures(1, &v.placeholderTexId); v.placeholderTexId = 0; }
+            v.currentSource = newSource;
+            v.images.setDimensions(idx, tex.w, tex.h);
+            v.images.entry(idx).loadFailed = false;
+            v.calcBaseSize(tex.w, tex.h);
+            v.dimsLoaded = true;
+            v.textureId = (ImTextureID)(intptr_t)tex.id;
+            v.pendingImagePath.clear();
+        } else {
+            v.isVideo = false;
+            v.isAnimatedGif = false;
+            v.pendingImagePath = newSource;
+            v.pendingImageStartTime = v.currentTime;
+            v.images.entry(idx).loadFailed = false;
+            enqueuePreload(newSource);
+            dbgPrint("[显示图片] 挂起: %s（预加载器运行中）\n", newSource.c_str());
+            return;
+        }
+    }
+
+    v.targetScale = v.scale;
+    v.zoomAnimating = false;
+    v.needsUpdate = true;
+    v.mouseWasOnImage = false;
+
+    // 后台预加载队列
+    size_t memBudget = getMemoryBudget();
+    int dynPreload = (int)(memBudget / (50 * 1024 * 1024));
+    if (dynPreload < 3) dynPreload = 3;
+    if (dynPreload > 200) dynPreload = 200;
+    auto preload = v.images.preloadOrder(dynPreload);
+    for (int pidx : preload) enqueuePreload(v.images.source(pidx));
+
+    v.showInfoBar();
+}
+
+void showImageSkipSmall(int direction) {
+    if (g_viewer.images.empty()) return;
+    int n = (int)g_viewer.images.size();
+    int nextIdx = ((g_viewer.images.currentIndex() + direction) % n + n) % n;
+    showImage(nextIdx);
+}
+
+// ============================================================================
+// 缩放操作
+// ============================================================================
+void smoothZoomTo(float newTarget) {
+    newTarget = std::clamp(newTarget, g_config.minScale, g_config.maxScale);
+    auto& v = g_viewer;
+    v.zoomAnimating = true; v.zoomAnimStartScale = v.scale; v.targetScale = newTarget;
+    v.zoomAnimStartTime = getTimeNow();
+    v.needsUpdate = true;
+}
+
+void applyZoomFactor(float factor) {
+    auto& v = g_viewer;
+    v.zoomAnimMouseX = v.screenW * 0.5 + v.offsetX;
+    v.zoomAnimMouseY = v.screenH * 0.5 + v.offsetY;
+    smoothZoomTo(v.scale * factor);
+}
+
+void zoomAtMouse(float factor, double mouseX, double mouseY) {
+    auto& v = g_viewer;
+    float targetScale = std::clamp(v.targetScale * factor, g_config.minScale, g_config.maxScale);
+    if (targetScale == v.targetScale) return;
+    float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;
+    float targetOffsetX = (float)mouseX - cx - ((float)mouseX - cx - v.offsetX) * (targetScale / v.scale);
+    float targetOffsetY = (float)mouseY - cy - ((float)mouseY - cy - v.offsetY) * (targetScale / v.scale);
+    v.targetScale = targetScale;
+    v.zoomAnimating = true;
+    v.needsUpdate = true;
+    v.zoomAnimMouseX = mouseX;
+    v.zoomAnimMouseY = mouseY;
+    v.showInfoBar();
+}
+
+void getZoomAnchor(double& outX, double& outY) {
+    auto& v = g_viewer;
+    if (v.isPointOnImage((float)v.lastMouseX, (float)v.lastMouseY)) {
+        outX = v.lastMouseX;
+        outY = v.lastMouseY;
+    } else {
+        float cx, cy;
+        v.imageCenter(cx, cy);
+        outX = cx;
+        outY = cy;
+    }
+}
+
+// ============================================================================
+// 旋转操作
+// ============================================================================
+void smoothRotateTo(float newRot) {
+    auto& v = g_viewer;
+    newRot = std::fmod(newRot, 360.0f);
+    if (newRot < 0) newRot += 360;
+    float diff = newRot - fmodf(v.rotation, 360.0f);
+    if (diff > 180) diff -= 360;
+    else if (diff <= -180) diff += 360;
+    v.rotAnimTarget = v.rotation + diff;
+    v.rotAnimStartRot = v.rotation;
+    v.rotAnimStartTime = getTimeNow();
+    v.rotAnimating = true;
+    v.needsUpdate = true;
+}
+
+void rotateBy90(float delta) {
+    auto& v = g_viewer;
+    float snapped = std::round(v.rotation / 90.0f) * 90.0f;
+    v.rotAnimStartRot = snapped;
+    v.rotAnimTarget = snapped + delta;
+    v.rotAnimStartTime = getTimeNow();
+    v.rotAnimating = true;
+    v.needsUpdate = true;
+}
+
+// ============================================================================
+// 滚轮模式切换
+// ============================================================================
+void toggleWheelMode() {
+    auto& v = g_viewer;
+    v.wheelMode = (v.wheelMode == WheelMode::Zoom) ? WheelMode::Switch : WheelMode::Zoom;
+    v.showToast(v.wheelMode == WheelMode::Zoom ? "滚轮: 缩放" : "滚轮: 切换");
+    v.needsUpdate = true;
+}

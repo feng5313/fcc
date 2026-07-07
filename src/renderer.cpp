@@ -1,0 +1,361 @@
+// ============================================================================
+// icc — 渲染管线实现
+// ============================================================================
+#define IMGUI_DEFINE_MATH_OPERATORS
+#include "renderer.h"
+#include "viewer.h"
+#include "config.h"
+#include "curve.h"
+#include "log.h"
+#include "gl_helpers.h"
+
+#include "imgui.h"
+#include "imgui_internal.h"
+#include "imgui_impl_glfw.h"
+#include "imgui_impl_opengl3.h"
+#include "imgui_impl_opengl3_loader.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+// 视频 FBO 的 GL 常量
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER 0x8D40
+#endif
+#ifndef GL_COLOR_ATTACHMENT0
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#endif
+#ifndef GL_FRAMEBUFFER_COMPLETE
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#endif
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+
+// 本模块拥有的全局变量
+render::Backend* g_backend = nullptr;
+render::MeshHandle g_mesh = render::INVALID_MESH;
+GLFWwindow* g_window = nullptr;
+
+// ============================================================================
+// MVP 构建
+// ============================================================================
+void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
+                       float scale, float rotDeg, float offX, float offY,
+                       float fboW, float fboH, float shadowPx) {
+    float dispW = baseW * scale;
+    float dispH = baseH * scale;
+
+    render::Mat4 ortho;
+    for (int i = 0; i < 16; ++i) ortho[i] = 0.0f;
+    ortho[0] = 2.0f / fboW;
+    ortho[5] = -2.0f / fboH;
+    ortho[10] = 1.0f;
+    ortho[12] = -1.0f;
+    ortho[13] = 1.0f;
+    ortho[15] = 1.0f;
+
+    render::Mat4 T;
+    render::mat4Identity(T);
+    T[12] = fboW * 0.5f + offX;
+    T[13] = fboH * 0.5f + offY;
+
+    float rad = rotDeg * 3.14159265358979f / 180.0f;
+    float rc = cosf(rad), rs = sinf(rad);
+    render::Mat4 R;
+    for (int i = 0; i < 16; ++i) R[i] = 0.0f;
+    R[0] = rc;  R[1] = rs;
+    R[4] = -rs; R[5] = rc;
+    R[10] = 1.0f; R[15] = 1.0f;
+
+    render::Mat4 S;
+    for (int i = 0; i < 16; ++i) S[i] = 0.0f;
+    S[0] = (dispW + shadowPx * 2.0f) * 0.5f;
+    S[5] = (dispH + shadowPx * 2.0f) * 0.5f;
+    S[10] = 1.0f; S[15] = 1.0f;
+
+    render::Mat4 tmp, tmp2;
+    render::mat4Mul(tmp, R, S);
+    render::mat4Mul(tmp2, T, tmp);
+    render::mat4Mul(mvp, ortho, tmp2);
+}
+
+// ============================================================================
+// 3D 图像渲染
+// ============================================================================
+void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
+    auto& v = g_viewer;
+    if (!g_backend || g_mesh == render::INVALID_MESH) return;
+    if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return;
+    if (!v.textureId) return;
+
+    render::TexHandle tex = (render::TexHandle)(intptr_t)v.textureId;
+    float shadowPx = g_config.shadowBlur + g_config.shadowSpread;
+
+    render::Mat4 mvp;
+    buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
+                      v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
+
+    float dispW = v.baseW * v.scale;
+    float dispH = v.baseH * v.scale;
+    float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
+    float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
+
+    g_backend->renderMesh(g_mesh, tex, mvp, 1.0f,
+                          shadowPadX, shadowPadY, g_config.shadowOpacity);
+}
+
+// ============================================================================
+// ImGui 帧渲染
+// ============================================================================
+static double getTimeNow() { return glfwGetTime(); }
+
+void renderFrame() {
+    auto& v = g_viewer;
+    v.currentTime = getTimeNow();
+
+    // 缩放动画
+    if (v.zoomAnimating && !v.isDragging) {
+        float lerp = 0.4f;
+        float diff = v.targetScale - v.scale;
+        if (std::abs(diff) < 0.001f) {
+            v.scale = v.targetScale;
+            v.zoomAnimating = false;
+        } else {
+            v.scale += diff * lerp;
+            float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;
+            float mx = (float)v.zoomAnimMouseX, my = (float)v.zoomAnimMouseY;
+            v.offsetX = mx - cx - (mx - cx - v.offsetX) * (1.0f + diff * lerp / v.scale);
+            v.offsetY = my - cy - (my - cy - v.offsetY) * (1.0f + diff * lerp / v.scale);
+        }
+    } else if (v.isDragging && v.zoomAnimating) {
+        v.zoomAnimating = false;
+        v.scale = v.targetScale;
+    }
+
+    // 旋转动画
+    if (v.rotAnimating) {
+        float t = std::min((float)(v.currentTime - v.rotAnimStartTime) / g_config.zoomAnimDuration, 1.0f);
+        float eased = 1.0f - std::pow(1.0f - t, 3);
+        v.rotation = v.rotAnimStartRot + (v.rotAnimTarget - v.rotAnimStartRot) * eased;
+        if (t >= 1.0f) { v.rotation = v.rotAnimTarget; v.rotAnimating = false; }
+    }
+
+    // 信息栏自动隐藏
+    if (v.infoBarVisible && v.currentTime > v.infoBarHideTime)
+        v.infoBarVisible = false;
+
+    // FPS 计算
+    v.frameCount++;
+    if (v.currentTime - v.fpsUpdateTime >= 0.5) {
+        v.fps = v.frameCount / (v.currentTime - v.fpsUpdateTime);
+        v.fpsUpdateTime = v.currentTime;
+        v.frameCount = 0;
+    }
+
+    // ImGui 帧
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(v.screenW, v.screenH);
+    io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+    io.MousePos = ImVec2(v.lastMouseX, v.lastMouseY);
+    ImGui::NewFrame();
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
+
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(v.screenW, v.screenH));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::Begin("##icc", nullptr, flags);
+
+    if (v.dimsLoaded && v.baseW > 0 && v.baseH > 0 && v.textureId) {
+        float imgX = (v.screenW - v.baseW) * 0.5f;
+        float imgY = (v.screenH - v.baseH) * 0.5f;
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float cx = imgX + dispW * 0.5f + v.offsetX;
+        float cy = imgY + dispH * 0.5f + v.offsetY;
+
+        ImGui::SetCursorScreenPos(ImVec2(cx - dispW * 0.5f, cy - dispH * 0.5f));
+        ImGui::InvisibleButton("##img", ImVec2(dispW, dispH));
+
+        // 在图像上绘制贝塞尔曲线覆盖层
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        float ocx = v.screenW * 0.5f + v.offsetX;
+        float ocy = v.screenH * 0.5f + v.offsetY;
+        drawOverlay(dl, ocx, ocy, dispW, dispH, (float)v.rotation,
+                    (float)v.lastMouseX, (float)v.lastMouseY, g_config.bezierHandleRadius);
+    }
+
+    // 信息栏
+    if (v.infoBarVisible) {
+        float alpha = 1.0f;
+        float rem = (float)(v.infoBarHideTime - v.currentTime);
+        if (rem < 0.3f) alpha = std::max(0.0f, rem / 0.3f);
+        int idx = v.images.currentIndex();
+        std::string fn = v.images.entry(idx).path.filename().string();
+        char info[512];
+        const char* typeTag = "";
+        char volStr[32] = "";
+        if (v.isVideo) { typeTag = " [视频]"; }
+        else if (v.isAnimatedGif) { typeTag = " [动图]"; }
+        if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer && v.videoPlayer->hasAudio()) {
+            snprintf(volStr, sizeof(volStr), "  音量:%d%%", v.videoVolume);
+        }
+        char posStr[64] = "";
+        if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+            double pos = v.videoPlayer->position();
+            double dur = v.videoPlayer->duration();
+            if (dur > 0) {
+                int pct = (int)(pos / dur * 100);
+                if (pct < 0) pct = 0; if (pct > 100) pct = 100;
+                snprintf(posStr, sizeof(posStr), "  %.1f/%.1f秒 (%d%%)", pos, dur, pct);
+            }
+            double spd = v.videoPlayer->speed();
+            if (std::abs(spd - 1.0) > 0.01) {
+                char spdStr[32]; snprintf(spdStr, sizeof(spdStr), "  速度:%.0f%%", spd * 100);
+                strcat(posStr, spdStr);
+            }
+        }
+        snprintf(info, sizeof(info), "%d / %zu  %s%s  %dx%d  %d%%  %.0f FPS%s%s",
+                 idx + 1, v.images.size(), fn.c_str(), typeTag,
+                 v.currentNaturalW, v.currentNaturalH,
+                 (int)std::round(v.scale * 100), v.fps, volStr, posStr);
+        const char* mode = (v.wheelMode == WheelMode::Zoom) ? "缩放" : "切换";
+        const char* keys = "滚轮:缩放/切换  左右:导航  右键拖拽:画曲线  左键拖拽:控制点  方向键:缩放  R:旋转  B:显示/隐藏  D:删除  Esc:退出";
+        ImGui::GetWindowDrawList()->AddRectFilled(
+            ImVec2(0, 0), ImVec2(v.screenW, 32),
+            IM_COL32(0, 0, 0, (int)(180 * alpha)));
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
+        ImGui::SetCursorScreenPos(ImVec2(8, 4));
+        ImGui::TextUnformatted(u8"爱看看 v1.0");
+        char center[600];
+        snprintf(center, sizeof(center), "%s  |  模式: %s", info, mode);
+        ImVec2 ts = ImGui::CalcTextSize(center);
+        ImGui::SetCursorScreenPos(ImVec2((v.screenW - ts.x) * 0.5f, 4));
+        ImGui::TextUnformatted(center);
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(200, 200, 200, (int)(180 * alpha)));
+        ImVec2 ks = ImGui::CalcTextSize(keys);
+        ImGui::SetCursorScreenPos(ImVec2(v.screenW - ks.x - 8, 14));
+        ImGui::TextUnformatted(keys);
+        ImGui::PopStyleColor();
+        ImGui::PopStyleColor();
+    }
+
+    // 提示文字（Toast）
+    if (!v.toastText.empty() && v.currentTime < v.toastHideTime) {
+        float alpha = (v.toastHideTime - v.currentTime < 0.3f)
+            ? (v.toastHideTime - v.currentTime) / 0.3f : 1.0f;
+        ImVec2 ts = ImGui::CalcTextSize(v.toastText.c_str());
+        ImVec2 tp((v.screenW - ts.x - 48) * 0.5f, v.screenH * 0.5f - ts.y * 0.5f - 12);
+        ImGui::GetWindowDrawList()->AddRectFilled(tp,
+            ImVec2(tp.x + ts.x + 48, tp.y + ts.y + 24),
+            IM_COL32(0, 0, 0, (int)(128 * alpha)), 8.0f);
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(79, 195, 247, (int)(255 * alpha)));
+        ImGui::SetCursorScreenPos(ImVec2(tp.x + 24, tp.y + 12));
+        ImGui::TextUnformatted(v.toastText.c_str());
+        ImGui::PopStyleColor();
+    }
+
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+    ImGui::Render();
+}
+
+// ============================================================================
+// 视频帧渲染（mpv → GL 纹理 via FBO）
+// ============================================================================
+void renderVideoFrame() {
+    auto& v = g_viewer;
+    if (!v.videoPlayer || (!v.isVideo && !v.isAnimatedGif)) return;
+
+    int vw = v.videoPlayer->frameW();
+    int vh = v.videoPlayer->frameH();
+
+    // mpv 报告实际尺寸时更新尺寸
+    if (vw > 0 && vh > 0 && (vw != v.currentNaturalW || vh != v.currentNaturalH)) {
+        v.images.setDimensions(v.images.currentIndex(), vw, vh);
+        v.calcBaseSize(vw, vh);
+        v.needsUpdate = true;
+    }
+
+    int renderW = vw > 0 ? vw : v.currentNaturalW;
+    int renderH = vh > 0 ? vh : v.currentNaturalH;
+    if (renderW <= 0 || renderH <= 0) return;
+
+    // 保存 GL 状态 — mpv 渲染会修改视口/混合/FBO/裁剪/程序
+    GLint prevViewport[4], prevTex2D, prevProg;
+    GLint prevBlendSrcRGB, prevBlendDstRGB, prevBlendSrcA, prevBlendDstA;
+    GLboolean prevBlend, prevScissor;
+    glGetIntegerv(GL_VIEWPORT, prevViewport);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex2D);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
+    glGetIntegerv(GL_BLEND_SRC_RGB, &prevBlendSrcRGB);
+    glGetIntegerv(GL_BLEND_DST_RGB, &prevBlendDstRGB);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA, &prevBlendSrcA);
+    glGetIntegerv(GL_BLEND_DST_ALPHA, &prevBlendDstA);
+    prevBlend = glIsEnabled(GL_BLEND);
+    prevScissor = glIsEnabled(GL_SCISSOR_TEST);
+
+    // 视频纹理管理 — 永不销毁当前显示的纹理
+    static unsigned int s_videoTex = 0;
+    static unsigned int s_videoFbo = 0;
+    static int s_videoW = 0, s_videoH = 0;
+
+    bool needNew = (s_videoTex == 0) ||
+                   (vw > 0 && vh > 0 && (s_videoW != renderW || s_videoH != renderH));
+
+    unsigned int renderTex = s_videoTex;
+    unsigned int renderFbo = s_videoFbo;
+    unsigned int stagingTex = 0;
+    unsigned int stagingFbo = 0;
+
+    if (needNew) {
+        glGenTextures(1, &stagingTex);
+        glBindTexture(GL_TEXTURE_2D, stagingTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, renderW, renderH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        myGlGenFramebuffers(1, &stagingFbo);
+        myGlBindFramebuffer(GL_FRAMEBUFFER, stagingFbo);
+        myGlFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, stagingTex, 0);
+        myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
+        renderTex = stagingTex;
+        renderFbo = stagingFbo;
+    }
+
+    bool frameRendered = v.videoPlayer->renderToFBO(renderFbo, renderW, renderH);
+
+    if (frameRendered) {
+        if (stagingTex != 0) {
+            if (s_videoTex) glDeleteTextures(1, &s_videoTex);
+            if (s_videoFbo) myGlDeleteFramebuffers(1, &s_videoFbo);
+            s_videoTex = stagingTex;
+            s_videoFbo = stagingFbo;
+            s_videoW = renderW;
+            s_videoH = renderH;
+        }
+        v.textureId = (ImTextureID)(intptr_t)s_videoTex;
+    } else {
+        if (stagingTex) glDeleteTextures(1, &stagingTex);
+        if (stagingFbo) myGlDeleteFramebuffers(1, &stagingFbo);
+    }
+
+    // 恢复 GL 状态
+    glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+    glBindTexture(GL_TEXTURE_2D, prevTex2D);
+    glUseProgram(prevProg);
+    glBlendFuncSeparate(prevBlendSrcRGB, prevBlendDstRGB, prevBlendSrcA, prevBlendDstA);
+    if (prevBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    if (prevScissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+}

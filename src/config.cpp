@@ -1,0 +1,108 @@
+#include "config.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+
+IccConfig g_config;
+
+static std::string trim(const std::string& s) {
+    size_t start = s.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return "";
+    size_t end = s.find_last_not_of(" \t\r\n");
+    return s.substr(start, end - start + 1);
+}
+
+static std::string toLower(const std::string& s) {
+    std::string result = s;
+    std::transform(result.begin(), result.end(), result.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return result;
+}
+
+void IccConfig::load(const std::string& path) {
+    std::ifstream file(path);
+    if (!file.is_open()) return;
+
+    std::string line;
+    std::string section;
+    while (std::getline(file, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+        if (line[0] == '[') {
+            size_t end = line.find(']');
+            if (end != std::string::npos)
+                section = toLower(trim(line.substr(1, end - 1)));
+            continue;
+        }
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = toLower(trim(line.substr(0, eq)));
+        std::string val = trim(line.substr(eq + 1));
+
+        auto match = [&](const char* k) { return key == k; };
+
+        if (match("preload_count") || match("preloadcount"))
+            preloadCount = std::max(0, std::atoi(val.c_str()));
+        else if (match("fit_margin") || match("fitmargin"))
+            fitMargin = std::clamp((float)std::atof(val.c_str()), 0.0f, 0.5f);
+        else if (match("min_scale") || match("minscale"))
+            minScale = std::max(0.01f, (float)std::atof(val.c_str()));
+        else if (match("max_scale") || match("maxscale"))
+            maxScale = std::max(minScale, (float)std::atof(val.c_str()));
+        else if (match("zoom_speed_factor") || match("zoomspeedfactor"))
+            zoomSpeedFactor = (float)std::atof(val.c_str());
+        else if (match("wheel_zoom_factor") || match("wheelzoomfactor"))
+            wheelZoomFactor = std::max(1.01f, (float)std::atof(val.c_str()));
+        else if (match("keyboard_zoom_factor") || match("keyboardzoomfactor"))
+            keyboardZoomFactor = std::max(1.01f, (float)std::atof(val.c_str()));
+        else if (match("shadow_blur") || match("shadowblur"))
+            shadowBlur = std::max(0.0f, (float)std::atof(val.c_str()));
+        else if (match("shadow_opacity") || match("shadowopacity"))
+            shadowOpacity = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
+        else if (match("shadow_spread") || match("shadowspread"))
+            shadowSpread = std::max(0.0f, (float)std::atof(val.c_str()));
+        else if (match("click_threshold_ms") || match("clickthresholdms"))
+            clickThresholdMs = std::max(50, std::atoi(val.c_str()));
+        else if (match("drag_threshold") || match("dragthreshold"))
+            dragThreshold = std::max(1.0f, (float)std::atof(val.c_str()));
+        else if (match("info_bar_duration_ms") || match("infobardurationms"))
+            infoBarDurationMs = std::max(100, std::atoi(val.c_str()));
+        else if (match("zoom_anim_duration") || match("zoomanimduration"))
+            zoomAnimDuration = std::max(0.01f, (float)std::atof(val.c_str()));
+        else if (match("always_on_top") || match("alwaysontop"))
+            alwaysOnTop = (toLower(val) == "true" || val == "1");
+        else if (match("small_image_skip_ratio") || match("smallimageskipratio"))
+            smallImageSkipRatio = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
+        else if (match("bezier_control_points") || match("beziercontrolpoints"))
+            bezierControlPoints = std::clamp(std::atoi(val.c_str()), 3, 64);
+        else if (match("bezier_handle_radius") || match("bezierhandleradius"))
+            bezierHandleRadius = std::max(4.0f, (float)std::atof(val.c_str()));
+    }
+}
+
+void IccConfig::save(const std::string& path) const {
+    std::ofstream file(path);
+    if (!file.is_open()) return;
+    file << "[icc]\n";
+    file << "preload_count = " << preloadCount << "\n";
+    file << "fit_margin = " << fitMargin << "\n";
+    file << "min_scale = " << minScale << "\n";
+    file << "max_scale = " << maxScale << "\n";
+    file << "zoom_speed_factor = " << zoomSpeedFactor << "\n";
+    file << "wheel_zoom_factor = " << wheelZoomFactor << "\n";
+    file << "keyboard_zoom_factor = " << keyboardZoomFactor << "\n";
+    file << "shadow_blur = " << shadowBlur << "\n";
+    file << "shadow_opacity = " << shadowOpacity << "\n";
+    file << "shadow_spread = " << shadowSpread << "\n";
+    file << "click_threshold_ms = " << clickThresholdMs << "\n";
+    file << "drag_threshold = " << dragThreshold << "\n";
+    file << "info_bar_duration_ms = " << infoBarDurationMs << "\n";
+    file << "zoom_anim_duration = " << zoomAnimDuration << "\n";
+    file << "always_on_top = " << (alwaysOnTop ? "true" : "false") << "\n";
+    file << "small_image_skip_ratio = " << smallImageSkipRatio << "\n";
+    file << "bezier_control_points = " << bezierControlPoints << "\n";
+    file << "bezier_handle_radius = " << bezierHandleRadius << "\n";
+}

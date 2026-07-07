@@ -1,0 +1,615 @@
+// ============================================================================
+// icc — 输入处理实现：GLFW 回调 + Win32 原始输入
+// ============================================================================
+#include "input_handler.h"
+#include "viewer.h"
+#include "config.h"
+#include "curve.h"
+#include "image_ops.h"
+#include "image_list.h"
+#include "video_player.h"
+#include "log.h"
+#include "renderer.h"  // 用于 g_window
+#include "test_runner.h"  // 用于 cvScreenshotTest
+
+#include "imgui_impl_opengl3_loader.h"
+
+#ifndef GLFW_INCLUDE_NONE
+#define GLFW_INCLUDE_NONE
+#endif
+#include <GLFW/glfw3.h>
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace fs = std::filesystem;
+
+// ============================================================================
+// 测试标志
+// ============================================================================
+bool g_testAll = false;
+bool g_testAllMode = false;
+bool g_testDragMode = false;
+bool g_logPositions = false;
+bool g_noExit = false;
+
+void setTestFlags(bool testAll, bool testDragMode, bool logPositions, bool noExit) {
+    g_testAll = testAll;
+    g_testAllMode = testAll;
+    g_testDragMode = testDragMode;
+    g_logPositions = logPositions;
+    g_noExit = noExit;
+}
+
+// ============================================================================
+// GLFW 回调（非 Windows — Windows 使用 GetAsyncKeyState 轮询）
+// ============================================================================
+static void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
+#ifndef _WIN32
+    if (action != GLFW_PRESS && action != GLFW_REPEAT) return;
+    auto& v = g_viewer;
+    bool ctrl = (mods & GLFW_MOD_CONTROL) != 0;
+    bool alt = (mods & GLFW_MOD_ALT) != 0;
+    if (ctrl) {
+        switch (key) {
+        case GLFW_KEY_S:
+            if (!v.currentSource.empty()) {
+                fs::path src(v.currentSource);
+                fs::copy_file(src, fs::current_path() / src.filename(), fs::copy_options::overwrite_existing);
+                v.showToast("已保存");
+            } return;
+        case GLFW_KEY_LEFT:
+            rotateBy90(-90);
+            if (alt) v.fixedRotation = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+            else v.imageRotations[v.images.source(v.images.currentIndex())] = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+            g_overlay.save(g_overlay.currentImage);
+            v.showInfoBar(); return;
+        case GLFW_KEY_RIGHT:
+            rotateBy90(90);
+            if (alt) v.fixedRotation = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+            else v.imageRotations[v.images.source(v.images.currentIndex())] = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+            g_overlay.save(g_overlay.currentImage);
+            v.showInfoBar(); return;
+        }
+    }
+    if (alt) {
+        float step = 20.0f;
+        switch (key) {
+        case GLFW_KEY_LEFT:  v.offsetX -= step; v.needsUpdate = true; v.showInfoBar(); return;
+        case GLFW_KEY_RIGHT: v.offsetX += step; v.needsUpdate = true; v.showInfoBar(); return;
+        case GLFW_KEY_UP:    v.offsetY -= step; v.needsUpdate = true; v.showInfoBar(); return;
+        case GLFW_KEY_DOWN:  v.offsetY += step; v.needsUpdate = true; v.showInfoBar(); return;
+        }
+    }
+    switch (key) {
+    case GLFW_KEY_UP: applyZoomFactor(g_config.keyboardZoomFactor * g_config.zoomSpeedFactor); break;
+    case GLFW_KEY_DOWN: applyZoomFactor(1.0f / (g_config.keyboardZoomFactor * g_config.zoomSpeedFactor)); break;
+    case GLFW_KEY_LEFT: showImageSkipSmall(-1); break;
+    case GLFW_KEY_RIGHT: showImageSkipSmall(1); break;
+    case GLFW_KEY_R:
+        rotateBy90(90);
+        v.imageRotations[v.images.source(v.images.currentIndex())] = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+        g_overlay.save(g_overlay.currentImage);
+        v.showInfoBar(); break;
+    case GLFW_KEY_ESCAPE: case GLFW_KEY_ENTER:
+        v.shouldExit = true; break;
+    case GLFW_KEY_B:
+        g_overlay.toggleVisible();
+        v.showToast(g_overlay.visible ? "曲线: 开" : "曲线: 关");
+        v.needsUpdate = true;
+        break;
+    case GLFW_KEY_D:
+        if (g_overlay.hoverCurveIdx >= 0) {
+            g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
+            g_overlay.hoverCurveIdx = -1;
+            g_overlay.hoverAnchorIdx = -1;
+            v.showToast("曲线已删除");
+        } else {
+            g_overlay.deleteCurrentCurves();
+            v.showToast("所有曲线已删除");
+        }
+        v.needsUpdate = true;
+        break;
+    case GLFW_KEY_SPACE:
+        if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+            v.videoPlayer->togglePause();
+        }
+        break;
+    }
+#endif // !_WIN32
+}
+
+static void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
+#ifndef _WIN32
+    auto& v = g_viewer;
+    if (button == GLFW_MOUSE_BUTTON_LEFT) {
+        if (action == GLFW_PRESS) {
+            v.isDragging = true; v.hasDragged = false; v.mouseDownTime = glfwGetTime();
+            double mx, my; glfwGetCursorPos(window, &mx, &my);
+            v.dragStartX = mx; v.dragStartY = my; v.dragOffX = v.offsetX; v.dragOffY = v.offsetY;
+        } else if (action == GLFW_RELEASE) {
+            if (v.isDragging) {
+                v.isDragging = false;
+                if (!v.hasDragged && (glfwGetTime() - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs)
+                    toggleWheelMode();
+            }
+        }
+    }
+#endif
+}
+
+static void cursorPosCallback(GLFWwindow* window, double x, double y) {
+#ifndef _WIN32
+    auto& v = g_viewer;
+    v.lastMouseX = x; v.lastMouseY = y;
+    v.mouseOnImage = v.isPointOnImage((float)x, (float)y);
+    if (v.isDragging) {
+        double dx = x - v.dragStartX, dy = y - v.dragStartY;
+        if (std::abs(dx) > g_config.dragThreshold || std::abs(dy) > g_config.dragThreshold) v.hasDragged = true;
+        v.offsetX = v.dragOffX + (float)dx; v.offsetY = v.dragOffY + (float)dy;
+    }
+#endif
+}
+
+static void scrollCallback(GLFWwindow* window, double xoff, double yoff) {
+    auto& v = g_viewer;
+    if (v.wheelMode == WheelMode::Switch) showImageSkipSmall(yoff > 0 ? -1 : 1);
+    else {
+        float factor = yoff > 0 ? g_config.wheelZoomFactor * g_config.zoomSpeedFactor
+                                : 1.0f / (g_config.wheelZoomFactor * g_config.zoomSpeedFactor);
+        double ax, ay;
+        getZoomAnchor(ax, ay);
+        zoomAtMouse(factor, ax, ay);
+    }
+}
+
+void registerInputCallbacks() {
+    glfwSetKeyCallback(g_window, keyCallback);
+    glfwSetMouseButtonCallback(g_window, mouseButtonCallback);
+    glfwSetCursorPosCallback(g_window, cursorPosCallback);
+}
+
+// ============================================================================
+// Win32 输入处理（每帧从主循环调用）
+// ============================================================================
+#ifdef _WIN32
+
+extern HWND g_hwnd;  // 来自 platform_win32.h
+
+static void processRawInputImpl() {
+    MSG msg;
+    while (PeekMessageW(&msg, g_hwnd, WM_INPUT, WM_INPUT, PM_REMOVE)) {
+        UINT size = 0;
+        GetRawInputData((HRAWINPUT)msg.lParam, RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER));
+        if (size > 0 && size <= 1024) {
+            BYTE buf[1024];
+            if (GetRawInputData((HRAWINPUT)msg.lParam, RID_INPUT, buf, &size, sizeof(RAWINPUTHEADER)) == size) {
+                RAWINPUT* ri = (RAWINPUT*)buf;
+                if (ri->header.dwType == RIM_TYPEMOUSE &&
+                    (ri->data.mouse.usButtonFlags & RI_MOUSE_WHEEL)) {
+                    short delta = (short)ri->data.mouse.usButtonData;
+                    bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+
+                    // Alt+拖拽曲线进行中 → 滚轮缩放曲线而非图片
+                    if (g_overlay.isDraggingCurve) {
+                        float factor = delta > 0 ? g_config.wheelZoomFactor * g_config.zoomSpeedFactor
+                                                  : 1.0f / (g_config.wheelZoomFactor * g_config.zoomSpeedFactor);
+                        auto& curves = g_overlay.currentCurves();
+                        int ci = g_overlay.dragCurveIdx;
+                        if (ci >= 0 && ci < (int)curves.size()) {
+                            auto& anchors = curves[ci].anchors;
+                            // 计算质心
+                            ImVec2 centroid(0, 0);
+                            for (const auto& a : anchors) { centroid.x += a.x; centroid.y += a.y; }
+                            centroid.x /= anchors.size();
+                            centroid.y /= anchors.size();
+                            // 围绕质心缩放每个锚点
+                            for (auto& a : anchors) {
+                                a.x = centroid.x + (a.x - centroid.x) * factor;
+                                a.y = centroid.y + (a.y - centroid.y) * factor;
+                            }
+                        }
+                        g_viewer.needsUpdate = true;
+                    } else if (shiftDown && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+                        int newVol = g_viewer.videoVolume + (delta > 0 ? 5 : -5);
+                        newVol = std::max(0, std::min(100, newVol));
+                        if (newVol != g_viewer.videoVolume) {
+                            g_viewer.videoVolume = newVol;
+                            if (g_viewer.videoPlayer) g_viewer.videoPlayer->setVolume(newVol);
+                            char m[64]; snprintf(m, sizeof(m), "音量: %d%%", newVol);
+                            g_viewer.showToast(m);
+                        }
+                    } else if (g_viewer.wheelMode == WheelMode::Switch) {
+                        showImageSkipSmall(delta > 0 ? -1 : 1);
+                    } else {
+                        float factor = delta > 0 ? g_config.wheelZoomFactor * g_config.zoomSpeedFactor
+                                                  : 1.0f / (g_config.wheelZoomFactor * g_config.zoomSpeedFactor);
+                        double ax, ay;
+                        getZoomAnchor(ax, ay);
+                        zoomAtMouse(factor, ax, ay);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void processKeyboard(double curTime) {
+    auto& v = g_viewer;
+
+    // 退出键（边缘触发）
+    static bool s_exitKeyDown = false;
+    bool exitKeyNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) || (GetAsyncKeyState(VK_RETURN) & 0x8000);
+    if (exitKeyNow && !s_exitKeyDown) v.shouldExit = true;
+    s_exitKeyDown = exitKeyNow;
+
+    // 空格：切换视频暂停/播放（边缘触发）
+    static bool s_spaceWasDown = false;
+    bool spaceNow = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+    if (spaceNow && !s_spaceWasDown) {
+        if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) v.videoPlayer->togglePause();
+    }
+    s_spaceWasDown = spaceNow;
+
+    // F11：OpenCV 截图测试
+    static bool s_f11WasDown = false;
+    if (GetAsyncKeyState(VK_F11) & 0x8000) {
+        if (!s_f11WasDown) { cvScreenshotTest(); s_f11WasDown = true; }
+    } else s_f11WasDown = false;
+
+    bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+
+    // Alt+方向键：微调图像位置
+    if (alt) {
+        float step = 20.0f;
+        auto doNudge = [&](int vk, float ddx, float ddy) {
+            if (GetAsyncKeyState(vk) & 0x8000) {
+                static double s_last = 0;
+                if (curTime - s_last > 0.05) {
+                    v.offsetX += ddx; v.offsetY += ddy;
+                    v.needsUpdate = true; v.showInfoBar();
+                    s_last = curTime;
+                }
+            }
+        };
+        doNudge(VK_LEFT, -step, 0);
+        doNudge(VK_RIGHT, step, 0);
+        doNudge(VK_UP, 0, -step);
+        doNudge(VK_DOWN, 0, step);
+    }
+
+    // Shift+方向键：视频控制
+    if (shift && (v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+        auto doShift = [&](int vk, auto fn) {
+            if (GetAsyncKeyState(vk) & 0x8000) {
+                static double s_last = 0;
+                if (curTime - s_last > 0.2) { fn(); v.showInfoBar(); s_last = curTime; }
+            }
+        };
+        doShift(VK_LEFT, [&] { v.videoPlayer->seekRelative(-5.0); });
+        doShift(VK_RIGHT, [&] { v.videoPlayer->seekRelative(5.0); });
+        doShift(VK_UP, [&] {
+            double sp = v.videoPlayer->speed() + 0.1; v.videoPlayer->setSpeed(sp);
+            char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
+        });
+        doShift(VK_DOWN, [&] {
+            double sp = v.videoPlayer->speed() - 0.1; v.videoPlayer->setSpeed(sp);
+            char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
+        });
+    } else if (!alt) {
+        // 常规方向键
+        auto doArrow = [&](int vk, float interval, auto fn) {
+            if (GetAsyncKeyState(vk) & 0x8000) {
+                static double s_last = 0;
+                if (curTime - s_last > interval) { fn(); s_last = curTime; }
+            }
+        };
+        doArrow(VK_LEFT, 0.15f, [&] {
+            if (ctrl) {
+                rotateBy90(-90);
+                v.imageRotations[v.images.source(v.images.currentIndex())] =
+                    ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+                g_overlay.save(g_overlay.currentImage);
+                v.showInfoBar();
+            } else showImageSkipSmall(-1);
+        });
+        doArrow(VK_RIGHT, 0.15f, [&] {
+            if (ctrl) {
+                rotateBy90(90);
+                v.imageRotations[v.images.source(v.images.currentIndex())] =
+                    ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+                g_overlay.save(g_overlay.currentImage);
+                v.showInfoBar();
+            } else showImageSkipSmall(1);
+        });
+        doArrow(VK_UP, 0.08f, [&] { applyZoomFactor(g_config.keyboardZoomFactor * g_config.zoomSpeedFactor); });
+        doArrow(VK_DOWN, 0.08f, [&] { applyZoomFactor(1.0f / (g_config.keyboardZoomFactor * g_config.zoomSpeedFactor)); });
+    }
+
+    // R 键：顺时针旋转 90 度
+    if (GetAsyncKeyState(0x52) & 0x8000) {
+        static double s_lastR = 0;
+        if (curTime - s_lastR > 0.2) {
+            rotateBy90(90);
+            v.imageRotations[v.images.source(v.images.currentIndex())] =
+                ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+            g_overlay.save(g_overlay.currentImage);
+            v.showInfoBar();
+            s_lastR = curTime;
+        }
+    }
+
+    // B 键：切换贝塞尔曲线覆盖层
+    if (GetAsyncKeyState(0x42) & 0x8000) {
+        static double s_lastB = 0;
+        if (curTime - s_lastB > 0.2) {
+            g_overlay.toggleVisible();
+            v.showToast(g_overlay.visible ? "曲线: 开" : "曲线: 关");
+            v.needsUpdate = true;
+            s_lastB = curTime;
+        }
+    }
+
+    // D 键：删除曲线
+    if (GetAsyncKeyState(0x44) & 0x8000) {
+        static double s_lastD = 0;
+        if (curTime - s_lastD > 0.2) {
+            if (g_overlay.hoverCurveIdx >= 0) {
+                g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
+                g_overlay.hoverCurveIdx = -1;
+                g_overlay.hoverAnchorIdx = -1;
+                v.showToast("曲线已删除");
+            } else {
+                g_overlay.deleteCurrentCurves();
+                v.showToast("所有曲线已删除");
+            }
+            v.needsUpdate = true;
+            s_lastD = curTime;
+        }
+    }
+}
+
+static void processMouse(double curTime) {
+    auto& v = g_viewer;
+
+    // 鼠标位置跟踪
+    POINT cursorPos;
+    if (!GetCursorPos(&cursorPos)) return;
+    double newMouseX = (double)cursorPos.x;
+    double newMouseY = (double)cursorPos.y;
+    double mouseMoveDist = std::sqrt(
+        (newMouseX - v.lastMouseX) * (newMouseX - v.lastMouseX) +
+        (newMouseY - v.lastMouseY) * (newMouseY - v.lastMouseY));
+    v.lastMouseX = newMouseX;
+    v.lastMouseY = newMouseY;
+
+    bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
+    v.mouseOnImage = onImg;
+    bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (ctrlDown) {
+        v.mouseWasOnImage = false;
+    } else if (onImg) {
+        v.mouseWasOnImage = true;
+    } else if (!g_testAll && !g_noExit && v.mouseWasOnImage && !v.isDragging
+               && !g_overlay.isDrawing && !g_overlay.isDraggingPoint && !g_overlay.isDraggingCurve
+               && mouseMoveDist > 1.0) {
+        v.shouldExit = true;
+    }
+
+    // 图像拖拽
+    if (v.isDragging) {
+        double dx = cursorPos.x - v.dragStartX;
+        double dy = cursorPos.y - v.dragStartY;
+        if (std::abs(dx) > g_config.dragThreshold || std::abs(dy) > g_config.dragThreshold) {
+            v.hasDragged = true;
+            v.needsUpdate = true;
+        }
+        v.offsetX = v.dragOffX + (float)dx;
+        v.offsetY = v.dragOffY + (float)dy;
+    }
+
+    // --- 贝塞尔曲线：右键拖拽手绘 ---
+    bool rmbDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+    static bool s_rmbWasDown = false;
+    if (rmbDown && !s_rmbWasDown) {
+        if (v.dimsLoaded && g_overlay.visible && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
+            g_overlay.isDrawing = true;
+            g_overlay.drawPoints.clear();
+            g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
+            v.needsUpdate = true;
+        }
+    } else if (rmbDown && s_rmbWasDown && g_overlay.isDrawing) {
+        g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
+        v.needsUpdate = true;
+    } else if (!rmbDown && s_rmbWasDown && g_overlay.isDrawing) {
+        if (g_overlay.drawPoints.size() >= 5) {
+            float dispW = v.baseW * v.scale;
+            float dispH = v.baseH * v.scale;
+            float cx = v.screenW * 0.5f + v.offsetX;
+            float cy = v.screenH * 0.5f + v.offsetY;
+            std::vector<ImVec2> normPoints;
+            normPoints.reserve(g_overlay.drawPoints.size());
+            for (const auto& sp : g_overlay.drawPoints) {
+                normPoints.push_back(screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation));
+            }
+            ImVec2 lineStart, lineEnd;
+            if (isApproximatelyLinear(normPoints, 8.0f, lineStart, lineEnd)) {
+                auto circle = circleAnchors(lineStart, lineEnd, g_config.bezierControlPoints, dispW, dispH);
+                g_overlay.currentCurves().push_back(BezierCurve{circle});
+                g_overlay.save(g_overlay.currentImage);
+                v.showToast("已添加圆形");
+            } else {
+                g_overlay.addCurveFromFreehand(normPoints, g_config.bezierControlPoints);
+                v.showToast("已添加曲线");
+            }
+        }
+        g_overlay.isDrawing = false;
+        g_overlay.drawPoints.clear();
+        v.needsUpdate = true;
+    }
+    s_rmbWasDown = rmbDown;
+
+    // --- 贝塞尔曲线：左键拖拽控制点 ---
+    bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    static int s_dragCurveIdx = -1, s_dragAnchorIdx = -1;
+    static bool s_dragWholeCurve = false;
+
+    if (lmbDown && !v.lmbWasDown) {
+        bool startedAnchorDrag = false;
+        if (v.dimsLoaded && g_overlay.visible) {
+            float dispW = v.baseW * v.scale;
+            float dispH = v.baseH * v.scale;
+            float cx = v.screenW * 0.5f + v.offsetX;
+            float cy = v.screenH * 0.5f + v.offsetY;
+            int ci, ai;
+            if (findNearestAnchor((float)v.lastMouseX, (float)v.lastMouseY,
+                                  cx, cy, dispW, dispH, (float)v.rotation,
+                                  g_config.bezierHandleRadius, ci, ai)) {
+                bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+                s_dragWholeCurve = altDown;
+                if (s_dragWholeCurve) g_overlay.isDraggingCurve = true;
+                else g_overlay.isDraggingPoint = true;
+                g_overlay.dragCurveIdx = ci;
+                g_overlay.dragAnchorIdx = ai;
+                s_dragCurveIdx = ci;
+                s_dragAnchorIdx = ai;
+                g_overlay.dragCurveLastNorm = screenToNormalized(
+                    ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
+                    cx, cy, dispW, dispH, (float)v.rotation);
+                v.needsUpdate = true;
+                startedAnchorDrag = true;
+            }
+        }
+        if (!startedAnchorDrag) {
+            v.isDragging = true; v.hasDragged = false;
+            v.mouseDownTime = curTime;
+            v.dragStartX = v.lastMouseX; v.dragStartY = v.lastMouseY;
+            v.dragOffX = v.offsetX; v.dragOffY = v.offsetY;
+        }
+    }
+
+    // 拖拽时更新控制点位置
+    if ((g_overlay.isDraggingPoint || g_overlay.isDraggingCurve) && lmbDown && s_dragCurveIdx >= 0) {
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float cx = v.screenW * 0.5f + v.offsetX;
+        float cy = v.screenH * 0.5f + v.offsetY;
+        ImVec2 npos = screenToNormalized(
+            ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
+            cx, cy, dispW, dispH, (float)v.rotation);
+        auto& curves = g_overlay.currentCurves();
+        if (s_dragCurveIdx < (int)curves.size()) {
+            if (g_overlay.isDraggingCurve) {
+                ImVec2 delta(npos.x - g_overlay.dragCurveLastNorm.x, npos.y - g_overlay.dragCurveLastNorm.y);
+                for (auto& a : curves[s_dragCurveIdx].anchors) { a.x += delta.x; a.y += delta.y; }
+                g_overlay.dragCurveLastNorm = npos;
+            } else {
+                if (s_dragAnchorIdx < (int)curves[s_dragCurveIdx].anchors.size())
+                    curves[s_dragCurveIdx].anchors[s_dragAnchorIdx] = npos;
+            }
+        }
+        v.needsUpdate = true;
+    }
+
+    // 更新悬停状态
+    if (!lmbDown && v.dimsLoaded && g_overlay.visible) {
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float cx = v.screenW * 0.5f + v.offsetX;
+        float cy = v.screenH * 0.5f + v.offsetY;
+        int ci, ai;
+        if (findNearestAnchor((float)v.lastMouseX, (float)v.lastMouseY,
+                              cx, cy, dispW, dispH, (float)v.rotation,
+                              g_config.bezierHandleRadius, ci, ai)) {
+            g_overlay.hoverCurveIdx = ci;
+            g_overlay.hoverAnchorIdx = ai;
+            v.needsUpdate = true;
+        } else {
+            if (g_overlay.hoverCurveIdx >= 0) {
+                g_overlay.hoverCurveIdx = -1;
+                g_overlay.hoverAnchorIdx = -1;
+                v.needsUpdate = true;
+            }
+        }
+    }
+
+    // LMB 释放
+    if (!lmbDown && v.lmbWasDown) {
+        if (g_overlay.isDraggingPoint || g_overlay.isDraggingCurve) {
+            g_overlay.isDraggingPoint = false;
+            g_overlay.isDraggingCurve = false;
+            g_overlay.dragCurveIdx = -1;
+            g_overlay.dragAnchorIdx = -1;
+            s_dragCurveIdx = -1;
+            s_dragAnchorIdx = -1;
+            s_dragWholeCurve = false;
+            g_overlay.save(g_overlay.currentImage);
+            v.needsUpdate = true;
+        }
+        if (v.isDragging) {
+            v.isDragging = false;
+            if (!v.hasDragged && (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
+                bool isVid = (v.isVideo || v.isAnimatedGif);
+                if (isVid && (curTime - v.lastClickTime) < 0.35) {
+                    // 双击：切换全屏视频
+                    v.videoFullscreen = !v.videoFullscreen;
+                    if (v.videoFullscreen) {
+                        v.savedScale = v.scale; v.savedOffsetX = v.offsetX; v.savedOffsetY = v.offsetY;
+                        v.scale = 1.0f; v.offsetX = 0; v.offsetY = 0;
+                        if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
+                            float maxW = v.screenW, maxH = v.screenH;
+                            float ratio = std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
+                            v.baseW = (float)v.currentNaturalW * ratio;
+                            v.baseH = (float)v.currentNaturalH * ratio;
+                        }
+                    } else {
+                        v.scale = v.savedScale; v.offsetX = v.savedOffsetX; v.offsetY = v.savedOffsetY;
+                        v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+                    }
+                    v.targetScale = v.scale;
+                    v.needsUpdate = true;
+                    v.pendingClick = false;
+                } else if (isVid) {
+                    v.pendingClick = true;
+                    v.pendingClickTime = curTime;
+                } else {
+                    toggleWheelMode();
+                }
+                v.lastClickTime = curTime;
+            }
+        }
+    }
+    v.lmbWasDown = lmbDown;
+
+    // 视频延迟单击
+    if (v.pendingClick && (curTime - v.pendingClickTime) > 0.35) {
+        toggleWheelMode();
+        v.pendingClick = false;
+    }
+}
+
+void processRawInput() {
+    processRawInputImpl();
+}
+
+void processWin32Input(double curTime) {
+    processKeyboard(curTime);
+    processMouse(curTime);
+}
+
+#else
+void processWin32Input(double) {}
+#endif

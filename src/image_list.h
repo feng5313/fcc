@@ -1,0 +1,54 @@
+#pragma once
+
+#include <string>
+#include <vector>
+#include <unordered_map>
+#include <filesystem>
+
+namespace fs = std::filesystem;
+
+struct ImageEntry {
+    fs::path path;
+    int naturalW = 0;
+    int naturalH = 0;
+    bool loaded = false;       // 尺寸已知
+    bool loadFailed = false;
+};
+
+class ImageList {
+public:
+    // 从文件或目录路径构建列表
+    // anchorFile 决定排序顺序（按距离排列）
+    void build(const fs::path& inputPath);
+
+    bool empty() const { return entries.empty(); }
+    size_t size() const { return entries.size(); }
+
+    static bool isImageFile(const fs::path& p);
+    static bool isVideoFile(const fs::path& p);
+
+    int currentIndex() const { return currentIdx; }
+    int setCurrentIndex(int idx);
+
+    // 获取上一张/下一张索引（循环环绕），跳过小图
+    int nextIndex(int direction) const;
+
+    const ImageEntry& entry(int idx) const { return entries[idx]; }
+    ImageEntry& entry(int idx) { return entries[idx]; }
+
+    const std::string& source(int idx) const { return sources[idx]; }
+
+    // 加载后设置图像尺寸
+    void setDimensions(int idx, int w, int h);
+
+    // 检查 idx 处图片相对于参考像素数是否为"小图"
+    bool isSmall(int idx, long long refPixels) const;
+
+    // 预加载优先级列表：按从 currentIdx 循环距离排序的索引
+    std::vector<int> preloadOrder(int maxCount) const;
+
+private:
+    std::vector<ImageEntry> entries;
+    std::vector<std::string> sources;  // EUI-NEO 图像源的绝对路径字符串
+    int currentIdx = 0;
+};

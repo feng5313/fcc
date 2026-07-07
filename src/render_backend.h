@@ -1,0 +1,120 @@
+#pragma once
+// ============================================================================
+// icc 3D 渲染后端抽象层
+// - 1024×1024 细分的网格四边形，支持变形
+// - 后端无关：OpenGL 3.3（已完成），GLES 3.0 / Vulkan（将来）
+// - 渲染/交互分离，支持多平台
+// ============================================================================
+
+#include <cstdint>
+#include <cstddef>
+#include <cmath>
+
+namespace render {
+
+// ============================================================================
+// 不透明句柄
+// ============================================================================
+using TexHandle = uint32_t;   // 0 = 无效
+using MeshHandle = uint32_t;  // 0 = 无效
+
+inline constexpr TexHandle INVALID_TEX = 0;
+inline constexpr MeshHandle INVALID_MESH = 0;
+
+// ============================================================================
+// 4x4 列主序矩阵（与 GLSL 约定一致）
+// ============================================================================
+using Mat4 = float[16];
+
+inline void mat4Identity(Mat4& m) {
+    for (int i = 0; i < 16; ++i) m[i] = 0.0f;
+    m[0] = m[5] = m[10] = m[15] = 1.0f;
+}
+
+// 两个 4x4 矩阵相乘：out = a * b（列主序）
+inline void mat4Mul(Mat4& out, const Mat4& a, const Mat4& b) {
+    Mat4 tmp;
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            float sum = 0;
+            for (int k = 0; k < 4; ++k) sum += a[i + k * 4] * b[k + j * 4];
+            tmp[i + j * 4] = sum;
+        }
+    }
+    for (int i = 0; i < 16; ++i) out[i] = tmp[i];
+}
+
+// ============================================================================
+// 纹理缓存条目
+// ============================================================================
+struct CachedTex {
+    TexHandle handle = INVALID_TEX;
+    int w = 0;
+    int h = 0;
+};
+
+// ============================================================================
+// 逐顶点变形数据（用于未来的扭曲效果）
+// ============================================================================
+struct DeformVertex {
+    float dx, dy; // NDC 空间中的位移偏移
+};
+
+// ============================================================================
+// 后端配置
+// ============================================================================
+struct BackendConfig {
+    int screenW = 1920;
+    int screenH = 1080;
+    int meshDivisions = 1024;
+    bool debug = false;
+};
+
+// ============================================================================
+// 抽象渲染后端
+// ============================================================================
+class Backend {
+public:
+    virtual ~Backend() = default;
+
+    // ---- 生命周期 ----
+    virtual bool init(void* nativeWindow, const BackendConfig& cfg) = 0;
+    virtual void shutdown() = 0;
+    virtual void resize(int w, int h) = 0;
+
+    // ---- 帧 ----
+    virtual void beginFrame() = 0;
+    virtual void endFrame() = 0;
+    virtual void clear(float r, float g, float b, float a) = 0;
+
+    // ---- 纹理 ----
+    virtual TexHandle createTexture(const uint8_t* rgba, int w, int h) = 0;
+    virtual void destroyTexture(TexHandle id) = 0;
+    virtual void getTextureSize(TexHandle id, int& w, int& h) = 0;
+
+    // ---- 网格 ----
+    virtual MeshHandle createMesh() = 0;
+    virtual void destroyMesh(MeshHandle id) = 0;
+
+    // ---- 渲染 ----
+    // 使用纹理、MVP 矩阵、alpha 渲染网格。
+    // 阴影 uniform 控制 UV [0,1] 外部的柔和阴影渲染。
+    virtual void renderMesh(MeshHandle mesh, TexHandle tex,
+                            const Mat4& mvp, float alpha = 1.0f,
+                            float shadowSpreadUvX = 0.0f, float shadowSpreadUvY = 0.0f,
+                            float shadowOpacity = 0.0f) = 0;
+
+    // ---- 帧缓冲输出 ----
+    virtual void readPixels(uint8_t* buffer, int w, int h) = 0;
+    virtual void getFramebufferSize(int& w, int& h) = 0;
+
+    // ---- ImGui 集成 ----
+    virtual void imguiNewFrame() = 0;
+    virtual void imguiRenderDrawData() = 0;
+};
+
+// 工厂函数
+Backend* createBackend();
+void destroyBackend(Backend* backend);
+
+} // namespace render

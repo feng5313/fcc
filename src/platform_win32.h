@@ -1,0 +1,41 @@
+#pragma once
+// ============================================================================
+// icc — Windows 平台层：分层窗口、呈现、argv、单实例
+// ============================================================================
+
+#ifdef _WIN32
+
+#include <string>
+#include <vector>
+#include <windows.h>
+
+struct GLFWwindow;
+
+/// 从 Windows 命令行获取 Unicode 安全的 UTF-8 argv
+std::vector<std::string> getUtf8Argv();
+
+/// 终止已存在的 icc.exe 进程（单实例强制）
+void killExistingInstance();
+
+/// 注册窗口类 + 设置过程 AppUserModelID 用于任务栏
+void registerWindowClass(HICON hIcon);
+
+/// 创建用于逐像素 alpha 呈现的分层窗口
+HWND createLayeredWindow(int width, int height);
+
+/// 确保离屏 DC 位图与 FBO 尺寸匹配（双缓冲）
+bool ensureOffscreenDC(int w, int h);
+
+/// 通过 UpdateLayeredWindow 呈现 FBO 像素缓冲区到分层窗口
+void presentLayeredWindow();
+
+/// 使 GLFW 窗口全透明（仅作为 GL 上下文容器）
+void hideGlfwWindow(GLFWwindow* win);
+
+/// 全局分层窗口句柄
+extern HWND g_hwnd;
+
+/// 清理平台资源（关闭时调用）
+void cleanupPlatformWin32();
+
+#endif // _WIN32
