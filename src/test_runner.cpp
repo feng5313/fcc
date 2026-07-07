@@ -486,8 +486,8 @@ bool runTestAll(double curTime) {
 
         // 在振荡活跃期截图保存（多个时间点）
         if (g_pixelBuffer && g_fboW > 10) {
-            static bool s_shot1 = false, s_shot2 = false;
-            if (!s_shot1 && elapsed > 0.15 && elapsed < 0.25) {
+            static bool s_shot1 = false, s_shot2 = false, s_shot3 = false;
+            if (!s_shot1 && elapsed > 0.05 && elapsed < 0.15) {
                 s_shot1 = true;
 #ifdef ICC_HAS_OPENCV
                 float dispW = g_viewer.baseW * g_viewer.scale;
@@ -501,7 +501,43 @@ bool runTestAll(double curTime) {
                     cv::Mat bgra; cv::cvtColor(rgba, bgra, cv::COLOR_RGBA2BGRA);
                     cv::Mat flip; cv::flip(bgra, flip, 0);
                     cv::imwrite("icc_softbody_wobble.png", flip(cv::Rect(rx,ry,rw,rh)).clone());
-                    dbgPrint("[测试] 柔体: 振荡截图(t=%.2f)已保存\n", elapsed);
+                    dbgPrint("[测试] 柔体: 振荡截图1(t=%.2f)已保存\n", elapsed);
+                }
+#endif
+            }
+            if (!s_shot2 && elapsed > 0.3 && elapsed < 0.4) {
+                s_shot2 = true;
+#ifdef ICC_HAS_OPENCV
+                float dispW = g_viewer.baseW * g_viewer.scale;
+                float dispH = g_viewer.baseH * g_viewer.scale;
+                float imgX = (g_viewer.screenW - dispW) * 0.5f + g_viewer.offsetX;
+                float imgY = (g_viewer.screenH - dispH) * 0.5f + g_viewer.offsetY;
+                int rx = std::max(0, (int)imgX), ry = std::max(0, (int)imgY);
+                int rw = std::min((int)dispW, g_fboW - rx), rh = std::min((int)dispH, g_fboH - ry);
+                if (rw > 10 && rh > 10) {
+                    cv::Mat rgba(g_fboH, g_fboW, CV_8UC4, g_pixelBuffer);
+                    cv::Mat bgra; cv::cvtColor(rgba, bgra, cv::COLOR_RGBA2BGRA);
+                    cv::Mat flip; cv::flip(bgra, flip, 0);
+                    cv::imwrite("icc_softbody_wobble2.png", flip(cv::Rect(rx,ry,rw,rh)).clone());
+                    dbgPrint("[测试] 柔体: 振荡截图2(t=%.2f)已保存\n", elapsed);
+                }
+#endif
+            }
+            if (!s_shot3 && elapsed > 0.6 && elapsed < 0.7) {
+                s_shot3 = true;
+#ifdef ICC_HAS_OPENCV
+                float dispW = g_viewer.baseW * g_viewer.scale;
+                float dispH = g_viewer.baseH * g_viewer.scale;
+                float imgX = (g_viewer.screenW - dispW) * 0.5f + g_viewer.offsetX;
+                float imgY = (g_viewer.screenH - dispH) * 0.5f + g_viewer.offsetY;
+                int rx = std::max(0, (int)imgX), ry = std::max(0, (int)imgY);
+                int rw = std::min((int)dispW, g_fboW - rx), rh = std::min((int)dispH, g_fboH - ry);
+                if (rw > 10 && rh > 10) {
+                    cv::Mat rgba(g_fboH, g_fboW, CV_8UC4, g_pixelBuffer);
+                    cv::Mat bgra; cv::cvtColor(rgba, bgra, cv::COLOR_RGBA2BGRA);
+                    cv::Mat flip; cv::flip(bgra, flip, 0);
+                    cv::imwrite("icc_softbody_wobble3.png", flip(cv::Rect(rx,ry,rw,rh)).clone());
+                    dbgPrint("[测试] 柔体: 振荡截图3(t=%.2f)已保存\n", elapsed);
                 }
 #endif
             }

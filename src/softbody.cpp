@@ -157,10 +157,14 @@ void SoftBodyDeformer::rebuild(int div) {
                 vertexBuffer[idx * 5 + 1] = ndcY;
                 vertexBuffer[idx * 5 + 2] = z;
 
-                // Verlet初始: prev = current (零速度)
+                // Verlet初始: 给一个初始"压缩→弹开"的速度
+                // prevZ > z → 初始速度向下(半球被放置后下垂)
+                // 这样重力+初始冲量→大幅振荡→果冻效果
                 states[idx].prevX = ndcX;
                 states[idx].prevY = ndcY;
-                states[idx].prevZ = z;
+                // prevZ设高一些 → 初始向下速度 → 大幅下垂后弹回
+                float initImpulse = std::max(edgeRatio, 0.1f);  // 中心初始速度最大
+                states[idx].prevZ = z + z * initImpulse * 0.8f;
 
                 activeIndices.push_back(idx);
                 break;
