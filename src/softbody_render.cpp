@@ -65,7 +65,7 @@ static void updateCurveUniforms() {
         float bbH = maxY - minY;
         // 用包围盒最小边估算半径（近似圆形）
         float radius = std::min(bbW, bbH) * 0.5f;
-        float domeH = std::min(bbW, bbH) * 0.3f;  // 半球高度=区域短边的30%
+        float domeH = std::min(bbW, bbH) * 0.5f;  // 半球高度=区域短边的50%
 
         int idx = s_numActiveCurves * 4;
         s_curveUniforms[idx + 0] = cx;

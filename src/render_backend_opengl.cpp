@@ -140,6 +140,13 @@ void main(){
     }
 
     p.z = z;
+    // z产生径向收缩：凸起处的顶点向曲线中心收缩（模拟球面凸起）
+    if (z > 0.001) {
+        vec2 dir = aUV - curveCenter;
+        float persp = z * 2.0;  // 收缩量 — 大幅度产生可见的球面效果
+        p.x -= dir.x * persp;
+        p.y -= dir.y * persp;
+    }
     gl_Position = uMVP * vec4(p.xy, 0.0, 1.0);
     vUV = aUV;
     vZ = z;
