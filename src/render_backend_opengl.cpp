@@ -140,13 +140,12 @@ void main(){
     }
 
     p.z = z;
-    // 3D半球透视投影：z高的顶点向外膨胀（模拟球面凸起）
+    // 3D半球：z高的顶点以曲线中心为锚点向外膨胀
     vec2 centerNDC = vec2(curveCenter.x * 2.0 - 1.0, curveCenter.y * 2.0 - 1.0);
     vec2 relPos = p.xy - centerNDC;
-    float wFactor = 1.0 - z * 3.0;  // z高→w小→透视除法后放大更多
-    wFactor = max(wFactor, 0.3);  // 安全下限
-    vec2 scaledPos = relPos / wFactor + centerNDC;
-    gl_Position = uMVP * vec4(scaledPos, 0.0, 1.0);
+    float bulge = 1.0 + z * 0.6;  // z最高时膨胀约15%，安全不爆炸
+    p.xy = relPos * bulge + centerNDC;
+    gl_Position = uMVP * vec4(p.xy, 0.0, 1.0);
     vUV = aUV;
     vZ = z;
     vInsideCurve = insideCurve;
