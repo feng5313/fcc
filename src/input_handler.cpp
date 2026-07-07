@@ -5,6 +5,8 @@
 #include "viewer.h"
 #include "config.h"
 #include "curve.h"
+#include "softbody.h"
+#include "softbody_render.h"
 #include "image_ops.h"
 #include "image_list.h"
 #include "video_player.h"
@@ -466,15 +468,19 @@ static void processMouse(double curTime) {
     bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     static int s_dragCurveIdx = -1, s_dragAnchorIdx = -1;
     static bool s_dragWholeCurve = false;
+    static bool s_softBodyPoking = false;
 
     if (lmbDown && !v.lmbWasDown) {
         bool startedAnchorDrag = false;
+        bool startedSoftBodyPoke = false;
         if (v.dimsLoaded && g_overlay.visible) {
             float dispW = v.baseW * v.scale;
             float dispH = v.baseH * v.scale;
             float cx = v.screenW * 0.5f + v.offsetX;
             float cy = v.screenH * 0.5f + v.offsetY;
             int ci, ai;
+
+            // 优先：控制点拖拽
             if (findNearestAnchor((float)v.lastMouseX, (float)v.lastMouseY,
                                   cx, cy, dispW, dispH, (float)v.rotation,
                                   g_config.bezierHandleRadius, ci, ai)) {
@@ -492,8 +498,20 @@ static void processMouse(double curTime) {
                 v.needsUpdate = true;
                 startedAnchorDrag = true;
             }
+            // 次选：柔体戳刺（Shift+左键 或 中键）
+            else if (g_softbody.active &&
+                     ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 ||
+                      (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0)) {
+                ImVec2 npos = screenToNormalized(
+                    ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
+                    cx, cy, dispW, dispH, (float)v.rotation);
+                g_softbody.poke(npos, 1.0f);
+                s_softBodyPoking = true;
+                startedSoftBodyPoke = true;
+                v.needsUpdate = true;
+            }
         }
-        if (!startedAnchorDrag) {
+        if (!startedAnchorDrag && !startedSoftBodyPoke) {
             v.isDragging = true; v.hasDragged = false;
             v.mouseDownTime = curTime;
             v.dragStartX = v.lastMouseX; v.dragStartY = v.lastMouseY;
@@ -524,6 +542,19 @@ static void processMouse(double curTime) {
         v.needsUpdate = true;
     }
 
+
+    // 柔体持续戳刺（按住时）
+    if (s_softBodyPoking && lmbDown && g_softbody.active) {
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float cx = v.screenW * 0.5f + v.offsetX;
+        float cy = v.screenH * 0.5f + v.offsetY;
+        ImVec2 npos = screenToNormalized(
+            ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
+            cx, cy, dispW, dispH, (float)v.rotation);
+        g_softbody.poke(npos, 0.3f);  // 持续较弱力
+        v.needsUpdate = true;
+    }
     // 更新悬停状态
     if (!lmbDown && v.dimsLoaded && g_overlay.visible) {
         float dispW = v.baseW * v.scale;
@@ -558,6 +589,9 @@ static void processMouse(double curTime) {
             s_dragWholeCurve = false;
             g_overlay.save(g_overlay.currentImage);
             v.needsUpdate = true;
+        }
+        if (s_softBodyPoking) {
+            s_softBodyPoking = false;
         }
         if (v.isDragging) {
             v.isDragging = false;

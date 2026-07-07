@@ -121,6 +121,14 @@ void rebuildSoftBodyMeshes() {
 }
 
 void updateSoftBody(float dt) {
+    if (!g_softbody.active && !s_meshesBuilt) {
+        // 检测曲线/图片变更 → 首次构建
+        size_t curCount = g_overlay.currentCurves().size();
+        if (curCount > 0 && g_overlay.visible) {
+            rebuildSoftBodyMeshes();
+        }
+    }
+
     if (!g_softbody.active) return;
 
     auto& v = g_viewer;
