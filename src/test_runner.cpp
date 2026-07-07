@@ -439,24 +439,36 @@ bool runTestAll(double curTime) {
     case TestState::SOFTBODY: {
         double elapsed = curTime - s_ts.phaseStart;
 
-        // 帧间像素差（使用 OpenCV）—— 验证柔体变形动画
+        // 帧间像素差（使用 OpenCV）—— 只检测图片区域内曲线区域的变化
 #ifdef ICC_HAS_OPENCV
         if (!g_overlay.currentCurves().empty() && g_pixelBuffer && g_fboW > 10 && elapsed > 0.1) {
             int w = g_fboW, h = g_fboH;
-            cv::Mat rgba(h, w, CV_8UC4, g_pixelBuffer);
-            cv::Mat gray;
-            cv::cvtColor(rgba, gray, cv::COLOR_RGBA2GRAY);
-
-            if (!s_sbPrevGray.empty()) {
-                cv::Mat diff;
-                cv::absdiff(gray, s_sbPrevGray, diff);
-                cv::Scalar m = cv::mean(diff);
-                double delta = m[0];
-                s_ts.sbMaxDelta = std::max(s_ts.sbMaxDelta, delta);
-                s_ts.sbAvgDelta += delta;
-                s_ts.sbFrameCount++;
+            // 只截取图片中心区域（曲线在中心附近）
+            float dispW = g_viewer.baseW * g_viewer.scale;
+            float dispH = g_viewer.baseH * g_viewer.scale;
+            float imgX = (g_viewer.screenW - dispW) * 0.5f + g_viewer.offsetX;
+            float imgY = (g_viewer.screenH - dispH) * 0.5f + g_viewer.offsetY;
+            // 曲线区域 ~[0.25,0.75]² of image
+            int rx = std::max(0, (int)(imgX + 0.25f * dispW));
+            int ry = std::max(0, (int)(imgY + 0.25f * dispH));
+            int rw = std::min((int)(0.5f * dispW), w - rx);
+            int rh = std::min((int)(0.5f * dispH), h - ry);
+            if (rw > 10 && rh > 10) {
+                cv::Mat rgba(h, w, CV_8UC4, g_pixelBuffer);
+                cv::Mat roi = rgba(cv::Rect(rx, ry, rw, rh));
+                cv::Mat gray;
+                cv::cvtColor(roi, gray, cv::COLOR_RGBA2GRAY);
+                if (!s_sbPrevGray.empty() && s_sbPrevGray.size() == gray.size()) {
+                    cv::Mat diff;
+                    cv::absdiff(gray, s_sbPrevGray, diff);
+                    cv::Scalar m = cv::mean(diff);
+                    double delta = m[0];
+                    s_ts.sbMaxDelta = std::max(s_ts.sbMaxDelta, delta);
+                    s_ts.sbAvgDelta += delta;
+                    s_ts.sbFrameCount++;
+                }
+                s_sbPrevGray = gray.clone();
             }
-            s_sbPrevGray = gray.clone();
         }
 #endif
 

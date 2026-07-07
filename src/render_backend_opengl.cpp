@@ -94,16 +94,16 @@ void main(){
         }
     }
 
-    // 重力下垂：z随时间产生不对称偏移
-    // 模拟果冻在重力下的形变 — 下半部分膨胀，上半部分收缩
+    // 重力下垂 + 果冻振荡动画
     if (insideCurve > 0.5 && z > 0.001) {
-        // 振荡模拟果冻弹跳
-        float sag = sin(uTime * 4.0) * 0.4 + 0.3;
+        // 脉冲式振荡（模拟果冻弹跳）
+        float pulse = sin(uTime * 5.0);
+        // Y方向不对称偏移（重力效果）
         float yFactor = (aUV.y - 0.5);
-        z *= (1.0 + yFactor * sag * 0.6);
-        // XY方向也产生轻微偏移（果冻摇晃）
-        float wobble = sin(uTime * 3.0) * 0.02 * z;
-        p.x += wobble;
+        z *= (1.0 + yFactor * 0.5 + pulse * 0.3);
+        // XY方向偏移
+        p.x += sin(uTime * 4.0) * 0.03 * z;
+        p.y += cos(uTime * 3.5) * 0.02 * z;
     }
 
     p.z = z;
@@ -395,18 +395,17 @@ public:
         glUniform1i(m_uTex, 0);
 
         // 柔体曲线uniform
+        // imgui loader不包含glUniform1f/4fv，需要手动加载
         if (m_uTime >= 0) {
-            typedef void (*Uniform1fProc)(GLint, GLfloat);
-            auto fn1f = (Uniform1fProc)glfwGetProcAddress("glUniform1f");
-            if (fn1f) fn1f(m_uTime, m_sbTime);
+            static auto pfnUniform1f = (void(*)(int, float))glfwGetProcAddress("glUniform1f");
+            if (pfnUniform1f) pfnUniform1f(m_uTime, m_sbTime);
         }
         if (m_uNumCurves >= 0) {
             glUniform1i(m_uNumCurves, m_sbNumCurves);
         }
         if (m_uCurves >= 0 && m_sbNumCurves > 0) {
-            typedef void (*Uniform4fvProc)(GLint, GLsizei, const GLfloat*);
-            auto fn4fv = (Uniform4fvProc)glfwGetProcAddress("glUniform4fv");
-            if (fn4fv) fn4fv(m_uCurves, m_sbNumCurves, m_sbCurveData);
+            static auto pfnUniform4fv = (void(*)(int, int, const float*))glfwGetProcAddress("glUniform4fv");
+            if (pfnUniform4fv) pfnUniform4fv(m_uCurves, m_sbNumCurves, m_sbCurveData);
         }
 
         float pad[2] = {shadowPadX, shadowPadY};

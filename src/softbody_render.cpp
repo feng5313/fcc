@@ -112,5 +112,11 @@ void updateSoftBody(float dt) {
     if (render::g_backend && s_numActiveCurves > 0) {
         float time = (float)g_viewer.currentTime;
         render::g_backend->setSoftBodyCurves(s_curveUniforms, s_numActiveCurves, time);
+        static int s_dbg = 0;
+        if (s_dbg++ % 60 == 0) {
+            dbgPrint("[柔体GPU] time=%.2f curves=%d c0=(%.3f,%.3f r=%.3f h=%.4f)\n",
+                     time, s_numActiveCurves,
+                     s_curveUniforms[0], s_curveUniforms[1], s_curveUniforms[2], s_curveUniforms[3]);
+        }
     }
 }
