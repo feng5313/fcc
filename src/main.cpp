@@ -377,18 +377,19 @@ int main(int argc, char** argv) {
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
 
-        renderImage3D_Dynamic(0, 0, g_fboW, g_fboH);
-
-        // 柔体物理更新 + 渲染（在主图像之上、ImGui之下）
-        if (g_overlay.visible && !g_overlay.currentCurves().empty()) {
+        // 柔体物理更新（在渲染图片之前，直接修改图片网格顶点）
+        {
+            bool hasCurves = !g_overlay.currentCurves().empty();
             float frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
-            if (frameDt > 0) updateSoftBody(frameDt);
+            if (hasCurves || g_softbody.active) {
+                if (frameDt > 0) updateSoftBody(frameDt);
+            } else if (g_softbody.active) {
+                g_softbody.clear();
+            }
             s_lastFrameTime = curTime;
-            renderSoftBodyRegions(g_fboW, g_fboH);
-        } else if (g_softbody.active) {
-            destroySoftBodyMeshes();
-            g_softbody.clear();
         }
+
+        renderImage3D_Dynamic(0, 0, g_fboW, g_fboH);
 
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 

@@ -285,7 +285,7 @@ struct TestState {
 
 static TestState s_ts;
 static double s_sbLastPoke = -1;
-static float s_savedGravity = 0, s_savedRestore = 0, s_savedDamping = 0;
+static float s_savedGravity = 0, s_savedRestore = 0, s_savedDamping = 0, s_savedStiffness = 0;
 #ifdef ICC_HAS_OPENCV
 static cv::Mat s_sbPrevGray;
 static cv::Mat s_sbOriginalImage;  // 原始图片（用于对比）
@@ -404,9 +404,11 @@ bool runTestAll(double curTime) {
                 s_savedGravity = g_config.sbGravity;
                 s_savedRestore = g_config.sbRestoreStrength;
                 s_savedDamping = g_config.sbDamping;
+                s_savedStiffness = g_config.sbStiffness;
                 g_config.sbGravity = 5.0f;            // 强重力
-                g_config.sbRestoreStrength = 0.5f;    // 极低回复力
-                g_config.sbDamping = 0.85f;
+                g_config.sbRestoreStrength = 3.0f;    // 适中回复力
+                g_config.sbDamping = 0.92f;
+                g_config.sbStiffness = 0.3f;          // 柔软但稳定
 
                 // 加载原始图片到 OpenCV Mat（用于后续对比）
 #ifdef ICC_HAS_OPENCV
@@ -465,61 +467,57 @@ bool runTestAll(double curTime) {
                 cv::Mat rgba(h, w, CV_8UC4, g_pixelBuffer);
                 cv::Mat bgra;
                 cv::cvtColor(rgba, bgra, cv::COLOR_RGBA2BGRA);
-                cv::Mat renderedMat;
-                cv::flip(bgra, renderedMat, 0);
-                cv::imwrite("icc_softbody_rendered.png", renderedMat);
-                dbgPrint("[测试] 柔体: 渲染截图已保存 icc_softbody_rendered.png\n");
+                cv::Mat fullRendered;
+                cv::flip(bgra, fullRendered, 0);
 
-                // 计算 FBO 中图像的屏幕区域
+                // 计算图像在FBO中的屏幕区域
                 float dispW = g_viewer.baseW * g_viewer.scale;
                 float dispH = g_viewer.baseH * g_viewer.scale;
                 float imgX = (g_viewer.screenW - dispW) * 0.5f + g_viewer.offsetX;
                 float imgY = (g_viewer.screenH - dispH) * 0.5f + g_viewer.offsetY;
 
-                // 曲线圆形区域 [0.3..0.7]² → 屏幕区域
-                int roiX = std::max(0, (int)(imgX + 0.3f * dispW));
-                int roiY = std::max(0, (int)(imgY + 0.3f * dispH));
-                int roiW = std::min((int)(0.4f * dispW), w - roiX);
-                int roiH = std::min((int)(0.4f * dispH), h - roiY);
+                // 只截取图片区域（不含阴影）
+                int imgRoiX = std::max(0, (int)imgX);
+                int imgRoiY = std::max(0, (int)imgY);
+                int imgRoiW = std::min((int)dispW, w - imgRoiX);
+                int imgRoiH = std::min((int)dispH, h - imgRoiY);
 
-                if (roiW > 10 && roiH > 10) {
-                    cv::Rect roi(roiX, roiY, roiW, roiH);
-                    cv::Mat renderedRoi = renderedMat(roi).clone();
+                if (imgRoiW > 10 && imgRoiH > 10) {
+                    cv::Rect imgRect(imgRoiX, imgRoiY, imgRoiW, imgRoiH);
+                    cv::Mat renderedMat = fullRendered(imgRect).clone();
+                    cv::imwrite("icc_softbody_rendered.png", renderedMat);
+                    dbgPrint("[测试] 柔体: 图片区域截图(%dx%d)已保存 icc_softbody_rendered.png\n",
+                             imgRoiW, imgRoiH);
 
-                    // 从原图裁出对应区域
+                    // 与原图对比（整张图片区域）
+                    cv::Mat origResized;
                     int origW = s_sbOriginalImage.cols, origH = s_sbOriginalImage.rows;
-                    cv::Rect origRoi((int)(0.3f * origW), (int)(0.3f * origH),
-                                     (int)(0.4f * origW), (int)(0.4f * origH));
-                    origRoi &= cv::Rect(0, 0, origW, origH);
-                    cv::Mat origRoiMat = s_sbOriginalImage(origRoi).clone();
+                    cv::resize(s_sbOriginalImage, origResized, cv::Size(imgRoiW, imgRoiH));
 
-                    if (!origRoiMat.empty()) {
-                        cv::Mat origResized, renderedResized;
-                        cv::resize(origRoiMat, origResized, cv::Size(roiW, roiH));
-                        cv::resize(renderedRoi, renderedResized, cv::Size(roiW, roiH));
+                    // 统一通道为BGR
+                    cv::Mat renderedResized = renderedMat;
+                    if (origResized.channels() == 4)
+                        cv::cvtColor(origResized, origResized, cv::COLOR_BGRA2BGR);
+                    else if (origResized.channels() == 1)
+                        cv::cvtColor(origResized, origResized, cv::COLOR_GRAY2BGR);
+                    if (renderedResized.channels() == 4)
+                        cv::cvtColor(renderedResized, renderedResized, cv::COLOR_BGRA2BGR);
 
-                        // 统一通道
-                        if (origResized.channels() == 3)
-                            cv::cvtColor(origResized, origResized, cv::COLOR_BGR2BGRA);
-                        if (origResized.channels() == 4)
-                            cv::cvtColor(origResized, origResized, cv::COLOR_BGRA2BGR);
-                        if (renderedResized.channels() == 4)
-                            cv::cvtColor(renderedResized, renderedResized, cv::COLOR_BGRA2BGR);
+                    cv::Mat diff;
+                    cv::absdiff(origResized, renderedResized, diff);
+                    cv::Scalar diffMean = cv::mean(diff);
+                    double totalDiff = (diffMean[0] + diffMean[1] + diffMean[2]) / 3.0;
 
-                        cv::Mat diff;
-                        cv::absdiff(origResized, renderedResized, diff);
-                        cv::Scalar diffMean = cv::mean(diff);
-                        double totalDiff = (diffMean[0] + diffMean[1] + diffMean[2]) / 3.0;
+                    dbgPrint("[测试] 柔体: 原图vs渲染 整图对比(%dx%d) 平均色差=%.2f\n",
+                             imgRoiW, imgRoiH, totalDiff);
 
-                        dbgPrint("[测试] 柔体: 原图vs渲染 区域对比(%dx%d) 平均色差=%.2f\n",
-                                 roiW, roiH, totalDiff);
-
-                        // 保存对比图（左原图 / 右渲染）
-                        cv::Mat compare;
-                        cv::hconcat(origResized, renderedResized, compare);
-                        cv::imwrite("icc_softbody_compare.png", compare);
-                        dbgPrint("[测试] 柔体: 对比图已保存 icc_softbody_compare.png\n");
-                    }
+                    // 保存对比图（左原图 / 右渲染）
+                    cv::Mat compare;
+                    cv::hconcat(origResized, renderedResized, compare);
+                    cv::imwrite("icc_softbody_compare.png", compare);
+                    dbgPrint("[测试] 柔体: 对比图已保存 icc_softbody_compare.png\n");
+                } else {
+                    dbgPrint("[测试] 柔体: 图像区域无效 (%d,%d,%d,%d)\n", imgRoiX, imgRoiY, imgRoiW, imgRoiH);
                 }
             }
 #endif
@@ -533,11 +531,11 @@ bool runTestAll(double curTime) {
             g_config.sbGravity = s_savedGravity;
             g_config.sbRestoreStrength = s_savedRestore;
             g_config.sbDamping = s_savedDamping;
+            g_config.sbStiffness = s_savedStiffness;
 
             // 清理
             g_overlay.deleteCurrentCurves();
             g_softbody.clear();
-            destroySoftBodyMeshes();
 #ifdef ICC_HAS_OPENCV
             s_sbPrevGray.release();
             s_sbOriginalImage.release();

@@ -95,6 +95,8 @@ void IccConfig::load(const std::string& path) {
             sbPokeStrength = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("sb_gravity") || match("sbgravity"))
             sbGravity = (float)std::atof(val.c_str());
+        else if (match("sb_stiffness") || match("sbstiffness"))
+            sbStiffness = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
     }
 }
 
@@ -127,6 +129,7 @@ void IccConfig::save(const std::string& path) const {
     file << "sb_mesh_divisions = " << sbMeshDivisions << "\n";
     file << "sb_poke_strength = " << sbPokeStrength << "\n";
     file << "sb_gravity = " << sbGravity << "\n";
+    file << "sb_stiffness = " << sbStiffness << "\n";
 }
 
 // ============================================================================

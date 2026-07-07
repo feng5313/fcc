@@ -1,5 +1,8 @@
 // ============================================================================
-// softbody_render.cpp — 柔体区域 GPU 渲染层实现
+// softbody_render.cpp — 柔体变形集成层（GPU着色器方案）
+//
+// 曲线数据传给GPU顶点着色器，GPU自动计算半球凸起+重力下垂。
+// 不需要CPU遍历顶点、不需要上传VBO。线框更新时只更新uniform。
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "softbody_render.h"
@@ -8,10 +11,10 @@
 #include "viewer.h"
 #include "config.h"
 #include "render_backend.h"
+#include "renderer.h"
 #include "log.h"
 
 #include "imgui.h"
-
 #include <cmath>
 #include <algorithm>
 
@@ -19,161 +22,95 @@
 // 内部状态
 // ============================================================================
 namespace {
-    float s_prevOffX = 0, s_prevOffY = 0;
-    bool  s_meshesBuilt = false;
+    bool s_initialized = false;
     size_t s_lastCurveCount = (size_t)-1;
     std::string s_lastImage;
+    float s_curveUniforms[8 * 4];  // MAX_CURVES=8, each=vec4(cx,cy,r,domeH)
+    int s_numActiveCurves = 0;
+    bool s_wasDragging = false;
 }
 
 // ============================================================================
-// 私有：为 [0,1]² 坐标系构建柔体 MVP 矩阵
-// MVP = ortho * T(中心+偏移) * R(旋转) * S(缩放×半尺寸) * M(平移-0.5)
+// initSoftBodyRender
 // ============================================================================
-
-static void buildSoftBodyMVP(render::Mat4& mvp, float baseW, float baseH,
-                              float scale, float rotDeg, float offX, float offY,
-                              float fboW, float fboH) {
-    float dispW = baseW * scale;
-    float dispH = baseH * scale;
-
-    // 正交投影：FBO 像素 → NDC
-    render::Mat4 ortho;
-    for (int i = 0; i < 16; ++i) ortho[i] = 0.0f;
-    ortho[0]  = 2.0f / fboW;
-    ortho[5]  = -2.0f / fboH;
-    ortho[10] = 1.0f;
-    ortho[12] = -1.0f;
-    ortho[13] =  1.0f;
-    ortho[15] =  1.0f;
-
-    // 平移到屏幕中心 + 用户偏移
-    render::Mat4 T;
-    render::mat4Identity(T);
-    T[12] = fboW * 0.5f + offX;
-    T[13] = fboH * 0.5f + offY;
-
-    // 旋转
-    float rad = rotDeg * 3.14159265358979f / 180.0f;
-    float rc = cosf(rad), rs = sinf(rad);
-    render::Mat4 R;
-    for (int i = 0; i < 16; ++i) R[i] = 0.0f;
-    R[0]  = rc;  R[1]  = rs;
-    R[4]  = -rs; R[5]  = rc;
-    R[10] = 1.0f; R[15] = 1.0f;
-
-    // 缩放（归一化半尺寸 → 像素）
-    render::Mat4 S;
-    for (int i = 0; i < 16; ++i) S[i] = 0.0f;
-    S[0]  = dispW * 0.5f;
-    S[5]  = dispH * 0.5f;
-    S[10] = 1.0f; S[15] = 1.0f;
-
-    // M：将 [0,1]² 平移到 [-0.5, 0.5]²
-    render::Mat4 M;
-    render::mat4Identity(M);
-    M[12] = -0.5f;
-    M[13] = -0.5f;
-
-    render::Mat4 tmp, tmp2, tmp3;
-    render::mat4Mul(tmp,  S, M);
-    render::mat4Mul(tmp2, R, tmp);
-    render::mat4Mul(tmp3, T, tmp2);
-    render::mat4Mul(mvp,  ortho, tmp3);
+void initSoftBodyRender() {
+    if (s_initialized) return;
+    s_initialized = true;
+    dbgPrint("[柔体渲染] GPU着色器模式初始化\n");
 }
 
 // ============================================================================
-// 公开 API
+// updateCurveUniforms — 从Bezier曲线提取参数传给GPU
 // ============================================================================
-
-void destroySoftBodyMeshes() {
-    if (!render::g_backend) return;
-    for (auto& region : g_softbody.regions) {
-        if (region.meshHandle != 0 && region.meshHandle != render::INVALID_MESH) {
-            render::g_backend->destroyMesh(region.meshHandle);
-            region.meshHandle = 0;
-        }
-    }
-    s_meshesBuilt = false;
-}
-
-void rebuildSoftBodyMeshes() {
-    if (!render::g_backend) return;
-
-    // 销毁旧网格
-    destroySoftBodyMeshes();
-
-    // 从曲线重建物理区域
+static void updateCurveUniforms() {
     const auto& curves = g_overlay.currentCurves();
-    g_softbody.rebuild(curves, g_config.sbMeshDivisions);
+    s_numActiveCurves = 0;
 
-    // 创建 GPU 网格
-    for (auto& region : g_softbody.regions) {
-        if (!region.valid || region.indices.empty()) continue;
-        region.meshHandle = render::g_backend->createDynamicMesh(
-            region.vertexData.data(), (int)region.particles.size(),
-            region.indices.data(), (int)region.indices.size());
-    }
+    for (const auto& c : curves) {
+        if (c.anchors.size() < 3 || s_numActiveCurves >= 8) continue;
 
-    s_meshesBuilt = true;
-    s_lastCurveCount = curves.size();
-    s_lastImage = g_overlay.currentImage;
-    dbgPrint("[柔体渲染] 网格已重建: %zu 个区域\n", g_softbody.regions.size());
-}
-
-void updateSoftBody(float dt) {
-    if (!g_softbody.active && !s_meshesBuilt) {
-        // 检测曲线/图片变更 → 首次构建
-        size_t curCount = g_overlay.currentCurves().size();
-        if (curCount > 0 && g_overlay.visible) {
-            rebuildSoftBodyMeshes();
+        // 计算包围盒和质心
+        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+        float cx = 0, cy = 0;
+        for (const auto& a : c.anchors) {
+            minX = std::min(minX, a.x); maxX = std::max(maxX, a.x);
+            minY = std::min(minY, a.y); maxY = std::max(maxY, a.y);
+            cx += a.x; cy += a.y;
         }
-    }
+        int n = (int)c.anchors.size();
+        cx /= n; cy /= n;
 
-    if (!g_softbody.active) return;
+        float bbW = maxX - minX;
+        float bbH = maxY - minY;
+        // 用包围盒最小边估算半径（近似圆形）
+        float radius = std::min(bbW, bbH) * 0.5f;
+        float domeH = std::min(bbW, bbH) * 0.15f;
 
-    auto& v = g_viewer;
-
-    // 检测曲线/图片变更 → 重建
-    size_t curCount = g_overlay.currentCurves().size();
-    if (curCount != s_lastCurveCount || g_overlay.currentImage != s_lastImage) {
-        rebuildSoftBodyMeshes();
-    }
-
-    // 计算图像速度（归一化坐标空间）→ 拖拽惯性
-    ImVec2 imageVel(0, 0);
-    if (dt > 1e-6f && v.baseW > 0 && v.baseH > 0 && v.scale > 0) {
-        float dxScreen = v.offsetX - s_prevOffX;
-        float dyScreen = v.offsetY - s_prevOffY;
-        imageVel.x = dxScreen / (v.baseW * v.scale) / dt;
-        imageVel.y = dyScreen / (v.baseH * v.scale) / dt;
-    }
-    s_prevOffX = v.offsetX;
-    s_prevOffY = v.offsetY;
-
-    // 物理步进
-    g_softbody.update(dt, imageVel);
-
-    // 上传更新的顶点数据到 GPU
-    for (auto& region : g_softbody.regions) {
-        if (!region.valid || region.meshHandle == 0) continue;
-        render::g_backend->updateDynamicMesh(region.meshHandle,
-            region.vertexData.data(), (int)region.particles.size());
+        int idx = s_numActiveCurves * 4;
+        s_curveUniforms[idx + 0] = cx;
+        s_curveUniforms[idx + 1] = cy;
+        s_curveUniforms[idx + 2] = radius;
+        s_curveUniforms[idx + 3] = domeH;
+        s_numActiveCurves++;
     }
 }
 
-void renderSoftBodyRegions(int fboW, int fboH) {
-    if (!render::g_backend || !g_softbody.active || !s_meshesBuilt) return;
-    auto& v = g_viewer;
-    if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0 || !v.textureId) return;
+// ============================================================================
+// checkSoftBodyRebuild — 曲线变化时重新提取uniform
+// ============================================================================
+void checkSoftBodyRebuild() {
+    if (!s_initialized) { initSoftBodyRender(); return; }
 
-    render::TexHandle tex = (render::TexHandle)(intptr_t)v.textureId;
+    size_t curCount = g_overlay.currentCurves().size();
+    bool imgChanged = g_overlay.currentImage != s_lastImage;
+    bool dragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
 
-    render::Mat4 mvp;
-    buildSoftBodyMVP(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
-                     v.offsetX, v.offsetY, (float)fboW, (float)fboH);
+    // 曲线数量或图片变化
+    if (curCount != s_lastCurveCount || imgChanged) {
+        updateCurveUniforms();
+        s_lastCurveCount = curCount;
+        s_lastImage = g_overlay.currentImage;
+        return;
+    }
 
-    for (auto& region : g_softbody.regions) {
-        if (!region.valid || region.meshHandle == 0) continue;
-        render::g_backend->renderDynamicMesh(region.meshHandle, tex, mvp, 1.0f);
+    // 拖拽锚点结束时更新
+    if (dragging && !s_wasDragging) s_wasDragging = true;
+    if (s_wasDragging && !dragging) {
+        updateCurveUniforms();
+        s_wasDragging = false;
+    }
+}
+
+// ============================================================================
+// updateSoftBody — 每帧调用：更新曲线uniform + 时间
+// ============================================================================
+void updateSoftBody(float dt) {
+    if (!s_initialized) { initSoftBodyRender(); return; }
+    checkSoftBodyRebuild();
+
+    // 传递曲线数据和时间给GPU
+    if (render::g_backend && s_numActiveCurves > 0) {
+        float time = (float)g_viewer.currentTime;
+        render::g_backend->setSoftBodyCurves(s_curveUniforms, s_numActiveCurves, time);
     }
 }

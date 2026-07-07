@@ -45,6 +45,7 @@ struct IccConfig {
     int   sbMeshDivisions = 48;       // 柔体网格细分度
     float sbPokeStrength = 0.15f;     // 戳刺脉冲强度
     float sbGravity = 0.0f;           // 重力加速度（归一化坐标/秒²，正值=向下）
+    float sbStiffness = 0.15f;          // PBD约束刚度系数（0=极软, 1=极硬）
 
 
     void load(const std::string& path);

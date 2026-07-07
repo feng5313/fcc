@@ -95,6 +95,13 @@ public:
     // ---- 网格 ----
     virtual MeshHandle createMesh() = 0;
     virtual void destroyMesh(MeshHandle id) = 0;
+    // 更新图片网格的顶点数据（stride=5: x,y,z,u,v），用于柔体变形
+    virtual void updateMeshVertices(MeshHandle mesh, const float* vertices, int vertexCount) = 0;
+    // 获取网格的顶点数和细分数
+    virtual int getMeshVertexCount(MeshHandle mesh) = 0;
+    virtual int getMeshDivisions(MeshHandle mesh) = 0;
+    // 设置柔体曲线数据（GPU着色器用）：每条曲线= cx,cy,radius,domeH
+    virtual void setSoftBodyCurves(const float* curveData, int numCurves, float time) = 0;
 
     // ---- 动态网格 ----
     // 创建一个从交错顶点数据 [x,y,u,v]*N 和索引构建的动态网格

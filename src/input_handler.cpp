@@ -505,7 +505,7 @@ static void processMouse(double curTime) {
                 ImVec2 npos = screenToNormalized(
                     ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
                     cx, cy, dispW, dispH, (float)v.rotation);
-                g_softbody.poke(npos, 1.0f);
+                g_softbody.poke(npos.x, npos.y, 1.0f);
                 s_softBodyPoking = true;
                 startedSoftBodyPoke = true;
                 v.needsUpdate = true;
@@ -552,7 +552,7 @@ static void processMouse(double curTime) {
         ImVec2 npos = screenToNormalized(
             ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
             cx, cy, dispW, dispH, (float)v.rotation);
-        g_softbody.poke(npos, 0.3f);  // 持续较弱力
+        g_softbody.poke(npos.x, npos.y, 0.3f);  // 持续较弱力
         v.needsUpdate = true;
     }
     // 更新悬停状态

@@ -54,23 +54,76 @@ Backend* g_backend = nullptr;
 // 着色器源码
 // ============================================================================
 
-// 顶点着色器：简单网格渲染 + 阴影
+// 顶点着色器：网格渲染 + 阴影 + GPU柔体变形
+// 曲线数据通过uniform数组传递，GPU直接计算半球凸起+重力下垂
+#define MAX_CURVES 8
 static const char* kVS = R"(#version 430 core
 uniform mat4 uMVP;
-layout(location=0) in vec2 aPos;
+uniform float uTime;              // 时间（秒），用于动画
+uniform int uNumCurves;           // 活跃曲线数量
+uniform vec4 uCurves[MAX_CURVES]; // xy=中心(uv), z=半径, w=domeHeight
+
+layout(location=0) in vec3 aPos;   // x, y, z (z来自VBO=0, 柔体z由GPU计算)
 layout(location=1) in vec2 aUV;
 out vec2 vUV;
+out float vZ;
+out float vInsideCurve;
+
 void main(){
-    gl_Position = uMVP * vec4(aPos, 0.0, 1.0);
+    vec3 p = aPos;
+    float z = 0.0;
+    float insideCurve = 0.0;
+
+    // 遍历曲线，计算半球凸起
+    for (int i = 0; i < MAX_CURVES; i++) {
+        if (i >= uNumCurves) break;
+        vec4 curve = uCurves[i];
+        vec2 center = curve.xy;
+        float radius = curve.z;
+        float domeH = curve.w;
+
+        // 到曲线中心的距离（UV空间）
+        float dist = distance(aUV, center);
+        if (dist < radius) {
+            // 归一化距离 0~1（中心=0, 边界=1）
+            float r = dist / radius;
+            // 半球面 z = h * sqrt(1 - r²)
+            float dome = domeH * sqrt(max(0.0, 1.0 - r*r));
+            z = max(z, dome);
+            insideCurve = 1.0;
+        }
+    }
+
+    // 重力下垂：z随时间产生不对称偏移
+    // 模拟果冻在重力下的形变 — 下半部分膨胀，上半部分收缩
+    if (insideCurve > 0.5 && z > 0.001) {
+        // 用sin做振荡，幅度由重力控制
+        float sag = sin(uTime * 2.0) * 0.3 + 0.5;  // 0.2~0.8
+        // y方向偏移（UV空间的y=0是上方）
+        float yFactor = (aUV.y - 0.5);  // -0.5(上) ~ +0.5(下)
+        // 下垂效果：下方z更大（膨胀），上方z更小
+        z *= (1.0 + yFactor * sag * 0.5);
+    }
+
+    p.z = z;
+    // z>0时产生透视收缩（模拟凸起）
+    float persp = z * 0.25;
+    p.x = p.x * (1.0 - persp);
+    p.y = p.y * (1.0 - persp);
+
+    gl_Position = uMVP * vec4(p.xy, 0.0, 1.0);
     vUV = aUV;
+    vZ = z;
+    vInsideCurve = insideCurve;
 }
 )";
 static const char* kFS = R"(#version 430 core
 uniform sampler2D uTex;
 uniform float uAlpha;
-uniform vec2 uShadowPad;    // 每侧阴影填充的 UV 比例
+uniform vec2 uShadowPad;
 uniform float uShadowOpacity;
 in vec2 vUV;
+in float vZ;
 out vec4 oColor;
 
 void main(){
@@ -85,8 +138,11 @@ void main(){
         // 将 UV 从 [pad, 1-pad] 映射到 [0,1] 用于纹理采样
         vec2 texUV = (vUV - imgMin) / max(imgMax - imgMin, vec2(0.0001));
         vec4 c = texture(uTex, texUV);
+        // z高度产生亮度提升（凸起部分更亮）
+        float brightness = 1.0 + vZ * 1.5;
+        vec3 lit = clamp(c.rgb * brightness, 0.0, 1.0);
         float a = c.a * uAlpha;
-        oColor = vec4(c.rgb * a, a);
+        oColor = vec4(lit * a, a);
     } else {
         // 图像边缘在填充单元中的归一化距离
         float dx=0.0, dy=0.0;
@@ -102,26 +158,38 @@ void main(){
 }
 )";
 
-// 柔体专用简单着色器：直接纹理映射，无阴影
+// 柔体专用着色器：3D半球面 + 光照效果
+// 顶点格式 [x, y, z, u, v], stride=5*sizeof(float)
 static const char* kSoftBodyVS = R"(#version 430 core
 uniform mat4 uMVP;
-layout(location=0) in vec2 aPos;
-layout(location=1) in vec2 aUV;
+layout(location=0) in vec3 aPos;   // x, y, z（归一化坐标，z=半球高度）
+layout(location=1) in vec2 aUV;    // u, v（纹理坐标）
 out vec2 vUV;
+out float vZ;
 void main(){
-    gl_Position = uMVP * vec4(aPos, 0.0, 1.0);
+    // z>0的顶点产生轻微透视收缩（模拟凸起效果）
+    vec3 p = aPos;
+    float persp = p.z * 0.3;  // 收缩因子
+    p.x = 0.5 + (p.x - 0.5) * (1.0 - persp);
+    p.y = 0.5 + (p.y - 0.5) * (1.0 - persp);
+    gl_Position = uMVP * vec4(p.xy, 0.0, 1.0);
     vUV = aUV;
+    vZ = p.z;
 }
 )";
 static const char* kSoftBodyFS = R"(#version 430 core
 uniform sampler2D uTex;
 uniform float uAlpha;
 in vec2 vUV;
+in float vZ;
 out vec4 oColor;
 void main(){
     vec4 c = texture(uTex, vUV);
+    // z高度产生亮度变化（凸起部分更亮，模拟光照）
+    float brightness = 1.0 + vZ * 1.5;
+    vec3 lit = clamp(c.rgb * brightness, 0.0, 1.0);
     float a = c.a * uAlpha;
-    oColor = vec4(c.rgb * a, a);
+    oColor = vec4(lit * a, a);
 }
 )";
 
@@ -238,15 +306,45 @@ public:
         if (it == m_meshes.end()) return;
         auto& m = it->second;
         glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
-        // 如果顶点数没变，用 BufferSubData（避免重新分配）
         if (vertexCount == m.vertexCount) {
-            glBufferSubData(GL_ARRAY_BUFFER, 0, vertexCount * 4 * sizeof(float), vertices);
+            glBufferSubData(GL_ARRAY_BUFFER, 0, vertexCount * 5 * sizeof(float), vertices);
         } else {
-            glBufferData(GL_ARRAY_BUFFER, vertexCount * 4 * sizeof(float),
+            glBufferData(GL_ARRAY_BUFFER, vertexCount * 5 * sizeof(float),
                          vertices, GL_DYNAMIC_DRAW);
             m.vertexCount = vertexCount;
         }
         glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    void updateMeshVertices(MeshHandle mesh, const float* vertices, int vertexCount) override {
+        auto it = m_meshes.find(mesh);
+        if (it == m_meshes.end()) return;
+        auto& m = it->second;
+        glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, vertexCount * 5 * sizeof(float), vertices);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    int getMeshVertexCount(MeshHandle mesh) override {
+        auto it = m_meshes.find(mesh);
+        return it != m_meshes.end() ? it->second.vertexCount : 0;
+    }
+
+    int getMeshDivisions(MeshHandle mesh) override {
+        auto it = m_meshDiv.find(mesh);
+        return it != m_meshDiv.end() ? it->second : 0;
+    }
+
+    // 柔体曲线数据缓存（由setSoftBodyCurves设置，renderMesh中使用）
+    float m_sbCurveData[8 * 4] = {};  // MAX_CURVES=8, each=vec4
+    int m_sbNumCurves = 0;
+    float m_sbTime = 0;
+
+    void setSoftBodyCurves(const float* curveData, int numCurves, float time) override {
+        m_sbNumCurves = std::min(numCurves, 8);
+        m_sbTime = time;
+        for (int i = 0; i < m_sbNumCurves * 4; i++)
+            m_sbCurveData[i] = curveData[i];
     }
 
     void renderDynamicMesh(MeshHandle mesh, TexHandle tex,
@@ -295,6 +393,21 @@ public:
         loadUniform1fv(m_uAlpha, 1, &alpha);
         glUniform1i(m_uTex, 0);
 
+        // 柔体曲线uniform
+        if (m_uTime >= 0) {
+            typedef void (*Uniform1fProc)(GLint, GLfloat);
+            auto fn1f = (Uniform1fProc)glfwGetProcAddress("glUniform1f");
+            if (fn1f) fn1f(m_uTime, m_sbTime);
+        }
+        if (m_uNumCurves >= 0) {
+            glUniform1i(m_uNumCurves, m_sbNumCurves);
+        }
+        if (m_uCurves >= 0 && m_sbNumCurves > 0) {
+            typedef void (*Uniform4fvProc)(GLint, GLsizei, const GLfloat*);
+            auto fn4fv = (Uniform4fvProc)glfwGetProcAddress("glUniform4fv");
+            if (fn4fv) fn4fv(m_uCurves, m_sbNumCurves, m_sbCurveData);
+        }
+
         float pad[2] = {shadowPadX, shadowPadY};
         loadUniform2fv(m_uShadowPad, 1, pad);
         loadUniform1fv(m_uShadowOpacity, 1, &shadowOpacity);
@@ -325,12 +438,15 @@ private:
     GLuint m_program = 0;
     GLint m_uMVP = -1, m_uTex = -1, m_uAlpha = -1;
     GLint m_uShadowPad = -1, m_uShadowOpacity = -1;
+    GLint m_uTime = -1, m_uNumCurves = -1, m_uCurves = -1;  // 柔体GPU uniform
     // 柔体简单着色器
     GLuint m_sbProgram = 0;
     GLint m_sbMVP = -1, m_sbTex = -1, m_sbAlpha = -1;
     MeshHandle m_mesh = INVALID_MESH;
     std::unordered_map<TexHandle, TexInfo> m_textures;
     std::unordered_map<MeshHandle, MeshInfo> m_meshes;
+    std::unordered_map<MeshHandle, std::vector<float>> m_meshInitVerts;  // 初始顶点数据
+    std::unordered_map<MeshHandle, int> m_meshDiv;                       // 网格细分数
     MeshHandle m_nextMeshId = 1;
 
     // GL 函数指针（仅 VAO，不需要 FBO）
@@ -417,6 +533,9 @@ private:
         m_uAlpha = glGetUniformLocation(m_program, "uAlpha");
         m_uShadowPad = glGetUniformLocation(m_program, "uShadowPad");
         m_uShadowOpacity = glGetUniformLocation(m_program, "uShadowOpacity");
+        m_uTime = glGetUniformLocation(m_program, "uTime");
+        m_uNumCurves = glGetUniformLocation(m_program, "uNumCurves");
+        m_uCurves = glGetUniformLocation(m_program, "uCurves");
 
         // 编译柔体简单着色器
         GLuint sbVs = compileShader(GL_VERTEX_SHADER, kSoftBodyVS);
@@ -445,14 +564,16 @@ private:
     MeshHandle buildMesh(int div) {
         int vc = div * div;
         int ic = (div - 1) * (div - 1) * 6;
-        std::vector<float> verts(vc * 4);
+        // 顶点格式 [x, y, z, u, v], stride=5*sizeof(float)
+        std::vector<float> verts(vc * 5);
         for (int j = 0; j < div; ++j)
             for (int i = 0; i < div; ++i) {
-                int o = (j * div + i) * 4;
-                verts[o+0] = (float)i / (div-1) * 2.0f - 1.0f;
-                verts[o+1] = (float)j / (div-1) * 2.0f - 1.0f;
-                verts[o+2] = (float)i / (div-1);
-                verts[o+3] = (float)j / (div-1);
+                int o = (j * div + i) * 5;
+                verts[o+0] = (float)i / (div-1) * 2.0f - 1.0f;  // x: [-1,1]
+                verts[o+1] = (float)j / (div-1) * 2.0f - 1.0f;  // y: [-1,1]
+                verts[o+2] = 0.0f;                               // z: 半球高度（柔体变形）
+                verts[o+3] = (float)i / (div-1);                 // u: [0,1]
+                verts[o+4] = (float)j / (div-1);                 // v: [0,1]
             }
         std::vector<GLuint> idx(ic);
         int n = 0;
@@ -468,16 +589,21 @@ private:
         glGenBuffers(1, &ibo);
         m_glBindVertexArray(vao);
         glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, verts.size()*sizeof(float), verts.data(), GL_STATIC_DRAW);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4*sizeof(float), (void*)0);
+        glBufferData(GL_ARRAY_BUFFER, verts.size()*sizeof(float), verts.data(), GL_DYNAMIC_DRAW);
+        // location=0: pos(3f) stride=5
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5*sizeof(float), (void*)0);
         glEnableVertexAttribArray(0);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4*sizeof(float), (void*)(2*sizeof(float)));
+        // location=1: uv(2f) offset=3*4 stride=5
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5*sizeof(float), (void*)(3*sizeof(float)));
         glEnableVertexAttribArray(1);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx.size()*sizeof(GLuint), idx.data(), GL_STATIC_DRAW);
         m_glBindVertexArray(0);
         MeshHandle h = m_nextMeshId++;
-        m_meshes[h] = {vao, vbo, ibo, ic};
+        m_meshes[h] = {vao, vbo, ibo, ic, vc, false};
+        // 缓存初始顶点数据（用于柔体重置）
+        m_meshInitVerts[h] = verts;
+        m_meshDiv[h] = div;
         return h;
     }
 };
