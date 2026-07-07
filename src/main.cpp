@@ -383,8 +383,6 @@ int main(int argc, char** argv) {
             float frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
             if (hasCurves || g_softbody.active) {
                 if (frameDt > 0) updateSoftBody(frameDt);
-            } else if (g_softbody.active) {
-                g_softbody.clear();
             }
             s_lastFrameTime = curTime;
         }

@@ -32,6 +32,7 @@ namespace {
     bool s_wasDragging = false;
     int s_meshDiv = 0;
     float s_smoothVelX = 0, s_smoothVelY = 0;  // 平滑后的拖拽速度
+    bool s_needsGpuUpload = false;  // 曲线变更时需要上传到GPU（即使物理不活跃）
 }
 
 // ============================================================================
@@ -69,9 +70,11 @@ void checkSoftBodyRebuild() {
 
             // 重建物理状态
             g_softbody.rebuild(s_meshDiv);
+            s_needsGpuUpload = true;  // 标记需要上传到GPU
             dbgPrint("[柔体] 重建: 曲线=%zu, meshDiv=%d\n", curCount, s_meshDiv);
         } else {
             g_softbody.clear();
+            s_needsGpuUpload = true;  // 曲线删除后需要上传flat mesh到GPU
         }
     }
 
@@ -80,6 +83,7 @@ void checkSoftBodyRebuild() {
     if (dragging) {
         g_softbody.setCurves(curves);
         if (s_meshDiv > 0) g_softbody.rebuild(s_meshDiv);
+        s_needsGpuUpload = true;
     }
 }
 
@@ -118,33 +122,33 @@ void updateSoftBody(float dt) {
     bool hasCurves = !g_overlay.currentCurves().empty();
     if (hasCurves || g_softbody.active) {
         g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
+        s_needsGpuUpload = true;  // 物理步进后总是上传
+    }
 
-        // 上传变形后的顶点到GPU
-        if (render::g_backend && g_mesh != render::INVALID_MESH && g_softbody.vertexCount > 0) {
-            render::g_backend->updateMeshVertices(g_mesh,
-                g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
-        }
+    // 上传顶点到GPU（物理活跃 或 曲线变更时）
+    if (s_needsGpuUpload && render::g_backend && g_mesh != render::INVALID_MESH && g_softbody.vertexCount > 0) {
+        render::g_backend->updateMeshVertices(g_mesh,
+            g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+        s_needsGpuUpload = false;
+    }
 
-        // 设置GPU着色器参数（仅透视凸起，不做物理动画）
-        if (render::g_backend && g_softbody.active) {
-            // 曲线数据传给着色器（用于透视凸起方向）
-            float curveUniforms[8 * 4];
-            int numActive = 0;
-            for (const auto& c : g_softbody.curves) {
-                if (numActive >= 8) break;
-                int idx = numActive * 4;
-                curveUniforms[idx + 0] = c.centroid.x;
-                curveUniforms[idx + 1] = c.centroid.y;
-                curveUniforms[idx + 2] = c.radiusX;
-                curveUniforms[idx + 3] = c.radiusY;
-                numActive++;
-            }
-            render::g_backend->setSoftBodyCurves(curveUniforms, numActive, 0, 0, 0);
-            render::g_backend->setSoftBodyParams(
-                g_config.sbDomeRatio, g_config.sbBulge,
-                0, 0, 0, 0);
+    // 设置GPU着色器参数（仅透视凸起，不做物理动画）
+    if (render::g_backend && g_softbody.active) {
+        // 曲线数据传给着色器（用于透视凸起方向）
+        float curveUniforms[8 * 4];
+        int numActive = 0;
+        for (const auto& c : g_softbody.curves) {
+            if (numActive >= 8) break;
+            int idx = numActive * 4;
+            curveUniforms[idx + 0] = c.centroid.x;
+            curveUniforms[idx + 1] = c.centroid.y;
+            curveUniforms[idx + 2] = c.radiusX;
+            curveUniforms[idx + 3] = c.radiusY;
+            numActive++;
         }
-    } else if (g_softbody.active) {
-        g_softbody.clear();
+        render::g_backend->setSoftBodyCurves(curveUniforms, numActive, 0, 0, 0);
+        render::g_backend->setSoftBodyParams(
+            g_config.sbDomeRatio, g_config.sbBulge,
+            0, 0, 0, 0);
     }
 }
