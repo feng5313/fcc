@@ -48,7 +48,6 @@ Thumbs.db:encryptable
 ehthumbs.db
 
 # MinGW build artifacts
-*.a
 *.so
 *.dylib
 
