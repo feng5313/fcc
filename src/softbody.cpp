@@ -278,11 +278,10 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
         // 重力: Z下拉(半球下垂)
         velZ -= gravity * dt2;
 
-        // 拖拽惯性: 通过修改prevPosition创建惯性力(果冻晃动)
-        // imageVel表示图片移动速度, 柔体应该因为惯性而滞后
-        // prevX += dragVel → velocity = (cur - prev) * damping 变小 → 顶点滞后
-        s.prevX += imageVelX * 0.03f;
-        s.prevY += imageVelY * 0.03f;
+        // 拖拽惯性: 伪力 = -m*a_image, 在非惯性参考系中
+        // 图片向右拖时, 柔体应该向左滞后
+        velX -= imageVelX * dt * 0.5f;
+        velY -= imageVelY * dt * 0.5f;
 
         // 弹性回复力: 拉回静止位置
         velX += (s.restX - curX) * restoreK * dt2;

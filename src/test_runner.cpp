@@ -487,7 +487,7 @@ bool runTestAll(double curTime) {
         // 在振荡活跃期截图保存（多个时间点）
         if (g_pixelBuffer && g_fboW > 10) {
             static bool s_shot1 = false, s_shot2 = false, s_shot3 = false;
-            if (!s_shot1 && elapsed > 0.08 && elapsed < 0.2) {
+            if (!s_shot1 && elapsed > 0.03 && elapsed < 0.35) {
                 s_shot1 = true;
 #ifdef ICC_HAS_OPENCV
                 float dispW = g_viewer.baseW * g_viewer.scale;
