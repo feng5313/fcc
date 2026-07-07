@@ -14,10 +14,8 @@ build_*/
 
 # Compiled binaries
 *.exe
-*.dll
 *.obj
 *.lib
-*.a
 *.o
 
 # OpenCV DLLs (compiled locally)
