@@ -140,14 +140,13 @@ void main(){
     }
 
     p.z = z;
-    // z产生径向收缩：凸起处的顶点向曲线中心收缩（模拟球面凸起）
-    if (z > 0.001) {
-        vec2 dir = aUV - curveCenter;
-        float persp = z * 2.0;  // 收缩量 — 大幅度产生可见的球面效果
-        p.x -= dir.x * persp;
-        p.y -= dir.y * persp;
-    }
-    gl_Position = uMVP * vec4(p.xy, 0.0, 1.0);
+    // 3D半球透视投影：z高的顶点向外膨胀（模拟球面凸起）
+    vec2 centerNDC = vec2(curveCenter.x * 2.0 - 1.0, curveCenter.y * 2.0 - 1.0);
+    vec2 relPos = p.xy - centerNDC;
+    float wFactor = 1.0 - z * 3.0;  // z高→w小→透视除法后放大更多
+    wFactor = max(wFactor, 0.3);  // 安全下限
+    vec2 scaledPos = relPos / wFactor + centerNDC;
+    gl_Position = uMVP * vec4(scaledPos, 0.0, 1.0);
     vUV = aUV;
     vZ = z;
     vInsideCurve = insideCurve;
