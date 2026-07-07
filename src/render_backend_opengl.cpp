@@ -69,6 +69,7 @@ layout(location=1) in vec2 aUV;
 out vec2 vUV;
 out float vZ;
 out float vInsideCurve;
+out vec3 vNormal;
 
 void main(){
     vec3 p = aPos;
@@ -100,57 +101,58 @@ void main(){
         }
     }
 
-    // ===== 果冻物理变形（有质量的粘弹性体 + 平滑波动）=====
+    // ===== 果冻物理变形 =====
+    // 输出：位移XY（果冻晃动）、z（凸起高度→光照）、法线（光照方向）
+    vec3 normal = vec3(0.0, 0.0, 1.0);  // 默认朝向观察者
+    
     if (insideCurve > 0.5) {
         float w = edgeWeight * edgeWeight;  // 中心自由，边缘固定
         float t = uTime;
         float distToCenter = distance(aUV, curveCenter);
 
-        // === Z方向：半球面在重力下的形变 ===
-        float gravityZ = 0.3;
-        float damp = 0.5;   // 低阻尼→振荡持续久（果冻很软）
-        float omega = 3.0;  // 低频率→大质量感
+        // === Z方向：半球凸起 + 阻尼振荡 ===
+        float damp = 0.4;
+        float omega = 3.0;
         float envelope = exp(-damp * t);
-        z = z * (1.0 - gravityZ + gravityZ * envelope * cos(omega * t));
+        // 重力让z从初始值振荡到平衡值
+        float gravitySink = 0.25;
+        z = z * (1.0 - gravitySink + gravitySink * envelope * cos(omega * t));
+        
+        // 低频径向波纹（果冻表面涟漪）
+        z += sin(distToCenter * 5.0 - t * 2.5) * 0.015 * w * envelope;
+        z = max(z, 0.0);
 
-        // === Z方向波动细节：低频径向波 ===
-        float radialPhase = distToCenter * 6.0 - t * 3.0;
-        z += sin(radialPhase) * 0.02 * w * envelope;
+        // === 法线计算：根据z的梯度产生真实的光照效果 ===
+        // dz/dx 和 dz/dy 通过相邻UV的z差估算
+        float eps = 0.01;
+        // 简化：用解析导数。z = domeH*(1-r²), r=dist/radius
+        // dz/dr = -2*domeH*r/radius → 法线倾斜
+        float r = distToCenter / max(curveRadius, 0.001);
+        float dzdr = -2.0 * z * r / max(curveRadius, 0.001);
+        vec2 dir = (distToCenter > 0.001) ? (aUV - curveCenter) / distToCenter : vec2(0.0);
+        normal = normalize(vec3(-dzdr * dir.x * 2.0, -dzdr * dir.y * 2.0, 1.0));
 
-        // === XY方向：平滑低频晃动 ===
-        float wave1 = sin(t * 2.0 + aUV.x * 2.5) * 0.10;
-        float wave2 = sin(t * 1.7 + aUV.y * 2.0) * 0.08;
-        float wave3 = sin(t * 2.8 + distToCenter * 3.0) * 0.05;
-        float xyWave = envelope * (wave1 + wave2 + wave3);
-        p.x += xyWave * w;
-        p.y += xyWave * 0.7 * w;
+        // === XY方向：温和的果冻晃动（严格clamp防止尖刺）===
+        float wave1 = sin(t * 2.0 + aUV.x * 2.5) * 0.06;
+        float wave2 = sin(t * 1.7 + aUV.y * 2.0) * 0.05;
+        float xyWave = envelope * (wave1 + wave2);
+        p.x += clamp(xyWave * w, -0.08, 0.08);
+        p.y += clamp(xyWave * 0.7 * w, -0.08, 0.08);
 
-        // === 拖拽惯性（有质量→有滞后）===
+        // === 拖拽惯性（严格clamp）===
         float dragMag = length(uDragVel);
         if (dragMag > 0.01) {
-            // clamp每个方向的位移量，防止尖刺
-            float dx = clamp(uDragVel.x * w * 0.1, -0.15, 0.15);
-            float dy = clamp(uDragVel.y * w * 0.1, -0.15, 0.15);
-            p.x -= dx;
-            p.y -= dy;
+            p.x -= clamp(uDragVel.x * w * 0.08, -0.1, 0.1);
+            p.y -= clamp(uDragVel.y * w * 0.08, -0.1, 0.1);
         }
-
-        // === 重力下垂 ===
-        float yFactor = (aUV.y - curveCenter.y) / max(curveRadius, 0.001);
-        z *= (1.0 + yFactor * 0.3 * w);
-        p.y -= gravityZ * w * 0.05 * (1.0 - envelope);
     }
 
     p.z = z;
-    // 3D半球：z高的顶点以曲线中心为锚点向外膨胀
-    vec2 centerNDC = vec2(curveCenter.x * 2.0 - 1.0, curveCenter.y * 2.0 - 1.0);
-    vec2 relPos = p.xy - centerNDC;
-    float bulge = 1.0 + z * 0.6;  // z最高时膨胀约15%，安全不爆炸
-    p.xy = relPos * bulge + centerNDC;
     gl_Position = uMVP * vec4(p.xy, 0.0, 1.0);
     vUV = aUV;
     vZ = z;
     vInsideCurve = insideCurve;
+    vNormal = normal;
 }
 )";
 static const char* kFS = R"(#version 430 core
@@ -160,10 +162,10 @@ uniform vec2 uShadowPad;
 uniform float uShadowOpacity;
 in vec2 vUV;
 in float vZ;
+in vec3 vNormal;
 out vec4 oColor;
 
 void main(){
-    // 图像占据网格四边形 UV [pad, 1-pad] 范围
     vec2 imgMin = uShadowPad;
     vec2 imgMax = vec2(1.0) - uShadowPad;
 
@@ -171,12 +173,22 @@ void main(){
                    vUV.y >= imgMin.y && vUV.y <= imgMax.y);
 
     if(inside){
-        // 将 UV 从 [pad, 1-pad] 映射到 [0,1] 用于纹理采样
         vec2 texUV = (vUV - imgMin) / max(imgMax - imgMin, vec2(0.0001));
         vec4 c = texture(uTex, texUV);
-        // z高度产生轻微亮度提升
-        float brightness = 1.0 + vZ * 0.3;
-        vec3 lit = clamp(c.rgb * brightness, 0.0, 1.0);
+        
+        // 3D光照：用法线产生diffuse+specular
+        vec3 N = normalize(vNormal);
+        vec3 L = normalize(vec3(0.3, -0.3, 1.0));  // 光源方向（左上方）
+        float diff = max(dot(N, L), 0.0);
+        float ambient = 0.6;
+        float lighting = ambient + diff * 0.4;
+        
+        // specular高光（凸起中心最亮）
+        vec3 V = vec3(0.0, 0.0, 1.0);
+        vec3 H = normalize(L + V);
+        float spec = pow(max(dot(N, H), 0.0), 16.0) * vZ * 3.0;
+        
+        vec3 lit = clamp(c.rgb * lighting + spec, 0.0, 1.0);
         float a = c.a * uAlpha;
         oColor = vec4(lit * a, a);
     } else {
