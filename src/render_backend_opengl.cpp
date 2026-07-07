@@ -28,6 +28,9 @@
 #ifndef GL_STATIC_DRAW
 #define GL_STATIC_DRAW           0x88E4
 #endif
+#ifndef GL_DYNAMIC_DRAW
+#define GL_DYNAMIC_DRAW          0x88E8
+#endif
 #ifndef GL_CLAMP_TO_EDGE
 #define GL_CLAMP_TO_EDGE         0x812F
 #endif
@@ -43,6 +46,9 @@ typedef void (*PFNGLDELETEVERTEXARRAYS)(GLsizei, const GLuint*);
 typedef void (*PFNGLBINDVERTEXARRAY)(GLuint);
 
 namespace render {
+
+// 全局后端实例定义
+Backend* g_backend = nullptr;
 
 // ============================================================================
 // 着色器源码
@@ -178,6 +184,47 @@ public:
 
     MeshHandle createMesh() override { return buildMesh(m_cfg.meshDivisions); }
 
+    MeshHandle createDynamicMesh(const float* vertices, int vertexCount,
+                                 const unsigned int* indices, int indexCount) override {
+        GLuint vao, vbo, ibo;
+        m_glGenVertexArrays(1, &vao);
+        glGenBuffers(1, &vbo);
+        glGenBuffers(1, &ibo);
+        m_glBindVertexArray(vao);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferData(GL_ARRAY_BUFFER, vertexCount * 4 * sizeof(float),
+                     vertices, GL_DYNAMIC_DRAW);
+        // 布局：location=0: pos(2f), location=1: uv(2f), stride=4*sizeof(float)
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+        glEnableVertexAttribArray(1);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, indexCount * sizeof(unsigned int),
+                     indices, GL_STATIC_DRAW);
+        m_glBindVertexArray(0);
+
+        MeshHandle h = m_nextMeshId++;
+        m_meshes[h] = {vao, vbo, ibo, indexCount, vertexCount};
+        return h;
+    }
+
+    void updateDynamicMesh(MeshHandle mesh, const float* vertices, int vertexCount) override {
+        auto it = m_meshes.find(mesh);
+        if (it == m_meshes.end()) return;
+        auto& m = it->second;
+        glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
+        // 如果顶点数没变，用 BufferSubData（避免重新分配）
+        if (vertexCount == m.vertexCount) {
+            glBufferSubData(GL_ARRAY_BUFFER, 0, vertexCount * 4 * sizeof(float), vertices);
+        } else {
+            glBufferData(GL_ARRAY_BUFFER, vertexCount * 4 * sizeof(float),
+                         vertices, GL_DYNAMIC_DRAW);
+            m.vertexCount = vertexCount;
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
     void destroyMesh(MeshHandle id) override {
         if (id == INVALID_MESH) return;
         auto it = m_meshes.find(id);
@@ -233,7 +280,7 @@ public:
     void imguiRenderDrawData() override {}
 private:
     struct TexInfo { GLuint glId = 0; int w = 0, h = 0; };
-    struct MeshInfo { GLuint vao = 0, vbo = 0, ibo = 0; int indexCount = 0; };
+    struct MeshInfo { GLuint vao = 0, vbo = 0, ibo = 0; int indexCount = 0; int vertexCount = 0; };
 
     GLFWwindow* m_window = nullptr;
     BackendConfig m_cfg;

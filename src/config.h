@@ -37,9 +37,22 @@ struct IccConfig {
     int bezierControlPoints = 8;     // 每条曲线的控制点数量
     float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
 
+    // 柔体物理
+    int   sbIterations = 6;           // PBD 约束求解迭代次数
+    float sbDamping = 0.94f;          // 速度阻尼（1.0=无阻尼，0=完全停止）
+    float sbRestoreStrength = 8.0f;   // 弹性回复力强度（向静止位置）
+    float sbMaxVelocity = 5.0f;       // 最大粒子速度（归一化坐标/秒）
+    int   sbMeshDivisions = 48;       // 柔体网格细分度
+    float sbPokeStrength = 0.15f;     // 戳刺脉冲强度
+
 
     void load(const std::string& path);
     void save(const std::string& path) const;
+
+    // 热重载：如果 ini 文件被修改，则自动重新加载
+    // configPath: ini 文件路径
+    // 返回 true 如果发生了重载
+    bool hotReload(const std::string& configPath);
 };
 
 extern IccConfig g_config;

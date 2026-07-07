@@ -36,7 +36,7 @@
 #endif
 
 // 本模块拥有的全局变量
-render::Backend* g_backend = nullptr;
+// g_backend 已移至 render_backend.h 中声明
 render::MeshHandle g_mesh = render::INVALID_MESH;
 GLFWwindow* g_window = nullptr;
 
@@ -88,7 +88,7 @@ void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
 // ============================================================================
 void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     auto& v = g_viewer;
-    if (!g_backend || g_mesh == render::INVALID_MESH) return;
+    if (!render::g_backend || g_mesh == render::INVALID_MESH) return;
     if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return;
     if (!v.textureId) return;
 
@@ -104,7 +104,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
-    g_backend->renderMesh(g_mesh, tex, mvp, 1.0f,
+    render::g_backend->renderMesh(g_mesh, tex, mvp, 1.0f,
                           shadowPadX, shadowPadY, g_config.shadowOpacity);
 }
 

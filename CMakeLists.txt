@@ -74,6 +74,8 @@ add_executable(icc WIN32
     src/input_handler.cpp
     src/test_runner.cpp
     src/curve.cpp
+    src/softbody.cpp
+    src/softbody_render.cpp
     src/config.cpp
     src/image_list.cpp
     src/video_player.cpp

@@ -2,6 +2,7 @@
 // icc — 纹理 + 像素缓存管理实现
 // ============================================================================
 #include "texture_cache.h"
+#include "render_backend.h"
 #include "log.h"
 #include "viewer.h"
 #include "config.h"
@@ -129,8 +130,7 @@ static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
         evictTextures(g_viewer.currentSource, g_prevSource);
     }
     // 同步 3D 后端纹理缓存
-    extern render::Backend* g_backend;
-    if (g_backend) {
+    if (render::g_backend) {
         std::lock_guard<std::mutex> lk(g_texMutex3D);
         render::CachedTex ct;
         ct.handle = (render::TexHandle)tex;

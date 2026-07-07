@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <fstream>
 #include <sstream>
+#include <sys/stat.h>
 
 IccConfig g_config;
 
@@ -80,6 +81,18 @@ void IccConfig::load(const std::string& path) {
             bezierControlPoints = std::clamp(std::atoi(val.c_str()), 3, 64);
         else if (match("bezier_handle_radius") || match("bezierhandleradius"))
             bezierHandleRadius = std::max(4.0f, (float)std::atof(val.c_str()));
+        else if (match("sb_iterations") || match("sbiterations"))
+            sbIterations = std::clamp(std::atoi(val.c_str()), 1, 32);
+        else if (match("sb_damping") || match("sbdamping"))
+            sbDamping = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
+        else if (match("sb_restore_strength") || match("sbrestorestrength"))
+            sbRestoreStrength = std::max(0.0f, (float)std::atof(val.c_str()));
+        else if (match("sb_max_velocity") || match("sbmaxvelocity"))
+            sbMaxVelocity = std::max(0.1f, (float)std::atof(val.c_str()));
+        else if (match("sb_mesh_divisions") || match("sbmeshdivisions"))
+            sbMeshDivisions = std::clamp(std::atoi(val.c_str()), 8, 128);
+        else if (match("sb_poke_strength") || match("sbpokestrength"))
+            sbPokeStrength = std::max(0.0f, (float)std::atof(val.c_str()));
     }
 }
 
@@ -105,4 +118,40 @@ void IccConfig::save(const std::string& path) const {
     file << "small_image_skip_ratio = " << smallImageSkipRatio << "\n";
     file << "bezier_control_points = " << bezierControlPoints << "\n";
     file << "bezier_handle_radius = " << bezierHandleRadius << "\n";
+    file << "sb_iterations = " << sbIterations << "\n";
+    file << "sb_damping = " << sbDamping << "\n";
+    file << "sb_restore_strength = " << sbRestoreStrength << "\n";
+    file << "sb_max_velocity = " << sbMaxVelocity << "\n";
+    file << "sb_mesh_divisions = " << sbMeshDivisions << "\n";
+    file << "sb_poke_strength = " << sbPokeStrength << "\n";
+}
+
+// ============================================================================
+// 热重载
+// ============================================================================
+static time_t getFileMTime(const std::string& path) {
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return 0;
+    return st.st_mtime;
+}
+
+bool IccConfig::hotReload(const std::string& configPath) {
+    static time_t s_lastMTime = 0;
+    static std::string s_lastPath;
+    static bool s_firstCall = true;
+
+    if (s_firstCall || s_lastPath != configPath) {
+        s_lastMTime = getFileMTime(configPath);
+        s_lastPath = configPath;
+        s_firstCall = false;
+        return false;
+    }
+
+    time_t curMTime = getFileMTime(configPath);
+    if (curMTime != s_lastMTime && curMTime != 0) {
+        s_lastMTime = curMTime;
+        load(configPath);
+        return true;
+    }
+    return false;
 }

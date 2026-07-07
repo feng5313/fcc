@@ -13,6 +13,8 @@
 #include "viewer.h"
 #include "image_list.h"
 #include "curve.h"
+#include "softbody.h"
+#include "softbody_render.h"
 #include "video_player.h"
 #include "render_backend.h"
 
@@ -126,6 +128,7 @@ int main(int argc, char** argv) {
     initTestRunner(testAll, autoTest, shotMode);
 
     // ---- 配置 ----
+    std::string configPathStr;
     {
         fs::path configPath;
 #ifdef _WIN32
@@ -139,6 +142,7 @@ int main(int argc, char** argv) {
 #endif
         if (!fs::exists(configPath)) g_config.save(configPath.string());
         g_config.load(configPath.string());
+        configPathStr = configPath.string();
     }
 
     // ---- 图像列表 ----
@@ -227,13 +231,13 @@ int main(int argc, char** argv) {
     ImGui_ImplOpenGL3_Init();
 
     // ---- 3D 渲染后端 ----
-    g_backend = render::createBackend();
+    render::g_backend = render::createBackend();
     render::BackendConfig beCfg;
     beCfg.screenW = fbW; beCfg.screenH = fbH;
     beCfg.meshDivisions = 1024;
     beCfg.debug = false;
-    if (!g_backend->init(g_window, beCfg)) { dbgPrint("3D 渲染后端初始化失败\n"); return -1; }
-    g_mesh = g_backend->createMesh();
+    if (!render::g_backend->init(g_window, beCfg)) { dbgPrint("3D 渲染后端初始化失败\n"); return -1; }
+    g_mesh = render::g_backend->createMesh();
     dbgPrint("[icc] 3D 后端初始化: %dx%d 网格=%u\n", fbW, fbH, (unsigned)g_mesh);
 
     // ---- Windows 分层窗口 ----
@@ -285,6 +289,7 @@ int main(int argc, char** argv) {
     // ============================================================================
     // 主循环
     // ============================================================================
+    static double s_lastFrameTime = 0;
     while (!glfwWindowShouldClose(g_window)) {
         double frameStart = glfwGetTime();
 
@@ -297,6 +302,12 @@ int main(int argc, char** argv) {
         if (g_viewer.shouldExit) break;
 
         double curTime = glfwGetTime();
+
+        // 配置热重载（用户编辑 icc.ini 后自动生效）
+        if (g_config.hotReload(configPathStr)) {
+            dbgPrint("[配置] icc.ini 已热重载\n");
+            g_viewer.needsUpdate = true;
+        }
 
 #ifdef _WIN32
         processWin32Input(curTime);
@@ -330,12 +341,14 @@ int main(int argc, char** argv) {
             bool overlayActive = g_overlay.isDrawing || g_overlay.isDraggingPoint ||
                                  g_overlay.isDraggingCurve || g_overlay.hoverCurveIdx >= 0;
             bool hasVisibleCurves = g_overlay.visible && !g_overlay.currentCurves().empty();
+            bool softBodyActive = g_softbody.active;
             if (animating) g_viewer.showInfoBar();
             bool needsRefresh = g_viewer.infoBarVisible;
             bool videoActive = g_viewer.videoPlayer != nullptr && (g_viewer.isVideo || g_viewer.isAnimatedGif);
             bool pendingLoad = !g_viewer.pendingImagePath.empty();
             if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
-                !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad) {
+                !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad &&
+                !softBodyActive) {
                 std::this_thread::sleep_for(std::chrono::microseconds(500));
                 continue;
             }
@@ -365,6 +378,18 @@ int main(int argc, char** argv) {
         glClear(GL_COLOR_BUFFER_BIT);
 
         renderImage3D_Dynamic(0, 0, g_fboW, g_fboH);
+
+        // 柔体物理更新 + 渲染（在主图像之上、ImGui之下）
+        if (g_overlay.visible && !g_overlay.currentCurves().empty()) {
+            float frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
+            if (frameDt > 0) updateSoftBody(frameDt);
+            s_lastFrameTime = curTime;
+            renderSoftBodyRegions(g_fboW, g_fboH);
+        } else if (g_softbody.active) {
+            destroySoftBodyMeshes();
+            g_softbody.clear();
+        }
+
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
         auto pglFinish = (void(*)())glfwGetProcAddress("glFinish");
@@ -407,11 +432,11 @@ int main(int argc, char** argv) {
     stopPreloader();
     dbgPrint("[icc] 预加载器已停止\n");
 
-    if (g_backend) {
-        if (g_mesh != render::INVALID_MESH) g_backend->destroyMesh(g_mesh);
-        g_backend->shutdown();
-        render::destroyBackend(g_backend);
-        g_backend = nullptr;
+    if (render::g_backend) {
+        if (g_mesh != render::INVALID_MESH) render::g_backend->destroyMesh(g_mesh);
+        render::g_backend->shutdown();
+        render::destroyBackend(render::g_backend);
+        render::g_backend = nullptr;
     }
     for (auto& [k, t] : g_textureCache) if (t.id) glDeleteTextures(1, &t.id);
 

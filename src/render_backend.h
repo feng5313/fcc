@@ -96,6 +96,13 @@ public:
     virtual MeshHandle createMesh() = 0;
     virtual void destroyMesh(MeshHandle id) = 0;
 
+    // ---- 动态网格 ----
+    // 创建一个从交错顶点数据 [x,y,u,v]*N 和索引构建的动态网格
+    virtual MeshHandle createDynamicMesh(const float* vertices, int vertexCount,
+                                         const unsigned int* indices, int indexCount) = 0;
+    // 更新动态网格的顶点位置（仅更新位置，UV 保持不变）
+    virtual void updateDynamicMesh(MeshHandle mesh, const float* vertices, int vertexCount) = 0;
+
     // ---- 渲染 ----
     // 使用纹理、MVP 矩阵、alpha 渲染网格。
     // 阴影 uniform 控制 UV [0,1] 外部的柔和阴影渲染。
@@ -116,5 +123,9 @@ public:
 // 工厂函数
 Backend* createBackend();
 void destroyBackend(Backend* backend);
+
+// ---- 全局后端实例 ----
+// 由 main 创建，各渲染消费者共享。抽象指针，不绑定任何具体后端。
+extern Backend* g_backend;
 
 } // namespace render
