@@ -100,51 +100,43 @@ void main(){
         }
     }
 
-    // ===== 果冻物理变形（有质量的粘弹性体 + 波动细节）=====
+    // ===== 果冻物理变形（有质量的粘弹性体 + 平滑波动）=====
     if (insideCurve > 0.5) {
         float w = edgeWeight * edgeWeight;  // 中心自由，边缘固定
         float t = uTime;
+        float distToCenter = distance(aUV, curveCenter);
 
         // === Z方向：半球面在重力下的形变 ===
-        float gravityZ = 0.35;
-        float damp = 1.2;
-        float omega = 5.0;
+        float gravityZ = 0.3;
+        float damp = 0.5;   // 低阻尼→振荡持续久（果冻很软）
+        float omega = 3.0;  // 低频率→大质量感
         float envelope = exp(-damp * t);
         z = z * (1.0 - gravityZ + gravityZ * envelope * cos(omega * t));
 
-        // === Z方向波动细节：果冻表面的高频波纹 ===
-        // 径向波：从中心向外传播的波纹（模拟戳刺后的涟漪）
-        float distToCenter = distance(aUV, curveCenter);
-        float radialPhase = distToCenter * 30.0 - t * 10.0;
-        float radialWave = sin(radialPhase) * 0.5 + 0.5;  // 0~1
-        z += radialWave * 0.03 * w * envelope;
+        // === Z方向波动细节：低频径向波 ===
+        float radialPhase = distToCenter * 6.0 - t * 3.0;
+        z += sin(radialPhase) * 0.02 * w * envelope;
 
-        // === XY方向：多频率波叠加 ===
-        // 低频大幅度波（整体晃动）+ 高频小幅度波（表面颤动）
-        float wave1 = sin(t * 3.5 + aUV.x * 6.0) * 0.12;        // 低频X
-        float wave2 = sin(t * 2.8 + aUV.y * 5.0) * 0.10;        // 低频Y
-        float wave3 = sin(t * 7.0 + aUV.x * 12.0 + aUV.y * 8.0) * 0.05;  // 高频细节
-        float wave4 = sin(t * 9.0 + distToCenter * 20.0) * 0.04;         // 径向高频
-        float wave5 = cos(t * 5.5 + aUV.y * 10.0 - aUV.x * 7.0) * 0.06;  // 对角波
-        float xyWave = envelope * (wave1 + wave2 + wave3 + wave4 + wave5);
+        // === XY方向：平滑低频晃动 ===
+        float wave1 = sin(t * 2.0 + aUV.x * 2.5) * 0.10;
+        float wave2 = sin(t * 1.7 + aUV.y * 2.0) * 0.08;
+        float wave3 = sin(t * 2.8 + distToCenter * 3.0) * 0.05;
+        float xyWave = envelope * (wave1 + wave2 + wave3);
         p.x += xyWave * w;
-        p.y += xyWave * 0.6 * w;
+        p.y += xyWave * 0.7 * w;
 
-        // === 拖拽惯性（有质量→有滞后）===
+        // === 拖拽惯性 ===
         float dragMag = length(uDragVel);
         if (dragMag > 0.01) {
-            p.x -= uDragVel.x * w * 0.15;
-            p.y -= uDragVel.y * w * 0.15;
-            z *= (1.0 - dragMag * w * 0.1);
-            // 拖拽产生额外的波纹
-            float dragWave = sin(distToCenter * 25.0 - t * 15.0) * dragMag * 0.05 * w;
-            p.x += dragWave;
+            p.x -= uDragVel.x * w * 0.12;
+            p.y -= uDragVel.y * w * 0.12;
+            z *= (1.0 - dragMag * w * 0.08);
         }
 
         // === 重力下垂 ===
         float yFactor = (aUV.y - curveCenter.y) / max(curveRadius, 0.001);
-        z *= (1.0 + yFactor * 0.4 * w);
-        p.y -= gravityZ * w * 0.08 * (1.0 - envelope);
+        z *= (1.0 + yFactor * 0.3 * w);
+        p.y -= gravityZ * w * 0.05 * (1.0 - envelope);
     }
 
     p.z = z;
