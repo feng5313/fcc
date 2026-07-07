@@ -62,6 +62,7 @@ uniform mat4 uMVP;
 uniform float uTime;              // 时间（秒），用于动画
 uniform int uNumCurves;           // 活跃曲线数量
 uniform vec4 uCurves[MAX_CURVES]; // xy=中心(uv), z=半径, w=domeHeight
+uniform vec2 uDragVel;            // 拖拽速度(xy)，触发果冻惯性晃动
 
 layout(location=0) in vec3 aPos;   // x, y, z (z来自VBO=0, 柔体z由GPU计算)
 layout(location=1) in vec2 aUV;
@@ -99,35 +100,52 @@ void main(){
         }
     }
 
-    // ===== 果冻物理变形（阻尼弹簧解析解）=====
-    // 参考 softbodies: velocity = (pos - prevPos)/dt + gravity*dt, 带阻尼
-    // 解析解: d(t) = rest * (1 - exp(-damp*t) * cos(omega*t))
-    // 这模拟了：果冻从静止开始受重力下垂→弹簧拉回→阻尼振荡→最终平衡
+    // ===== 果冻物理变形（模拟有质量的粘弹性体）=====
+    // 参考 softbodies: velocity = (pos-prevPos)/dt + gravity*dt
+    // 果冻=高阻尼+低刚度+大质量 → 振荡慢、幅度大、恢复慢
     if (insideCurve > 0.5) {
-        float w = edgeWeight * edgeWeight;  // 二次衰减：中心动最多，边缘不动
+        float w = edgeWeight * edgeWeight;  // 中心自由，边缘固定
 
-        // 阻尼弹簧参数
-        float damp = 2.0;     // 阻尼系数（越大振荡停止越快）
-        float omega = 8.0;    // 固有频率（越高振荡越快）
         float t = uTime;
 
-        // 阻尼振荡：exp(-damp*t) * cos(omega*t)
-        // t=0时=1（最大振荡），t→∞时→0（静止平衡）
+        // === Z方向：半球面在重力下的形变 ===
+        // 果冻有质量，重力让中心下沉（z减小），边缘不动
+        // 阻尼弹簧：z从rest开始，受重力下拉，弹簧拉回，最终平衡
+        float gravityZ = 0.4;   // 重力对z的下拉量
+        float damp = 1.5;       // 低阻尼（果冻很软，振荡持续久）
+        float omega = 5.0;      // 低频率（果冻质量大，振荡慢）
         float envelope = exp(-damp * t);
-        float oscillation = cos(omega * t);
-        float spring = 1.0 - envelope * oscillation;  // 0→1 的过渡，带振荡
+        // z(t) = rest*(1-gravity) + rest*gravity*envelope*cos(omega*t)
+        // t=0: z=rest（凸起完整）, t→∞: z=rest*(1-gravity)（重力压缩后的平衡态）
+        z = z * (1.0 - gravityZ + gravityZ * envelope * cos(omega * t));
 
-        // Z方向：从0振荡到rest_z（果冻下垂后弹回）
-        z *= spring;
+        // === XY方向：多频率波叠加（模拟果冻内部波传播）===
+        // 不同部位以不同相位振荡，产生果冻内部的波动感
+        float wave1 = sin(t * 4.0 + aUV.x * 8.0) * 0.08;
+        float wave2 = sin(t * 3.0 + aUV.y * 6.0) * 0.06;
+        float wave3 = sin(t * 6.0 + (aUV.x + aUV.y) * 10.0) * 0.04;
+        float xyOscill = envelope * (wave1 + wave2 + wave3);
+        p.x += xyOscill * w;
+        p.y += xyOscill * 0.7 * w;
 
-        // XY方向晃动：阻尼振荡产生横向位移
-        // 中心晃动最大，边缘不动
-        float wobble = envelope * sin(omega * t * 0.7) * 0.2 * w;
-        p.x += wobble;
-        // Y方向：重力下拉效果（下半部分z更大）
+        // === 拖拽惯性（有质量→有滞后）===
+        // 不是即时跟随，而是延迟的弹性追赶
+        // dragVel越大，变形越大；w权重让中心变形最大
+        float dragMag = length(uDragVel);
+        if (dragMag > 0.01) {
+            // 拖拽方向上的位移：中心滞后于边缘（质量惯性）
+            p.x -= uDragVel.x * w * 0.15;
+            p.y -= uDragVel.y * w * 0.15;
+            // z方向也被拖拽压缩
+            z *= (1.0 - dragMag * w * 0.1);
+        }
+
+        // === 重力让Y方向产生不对称（果冻下垂）===
         float yFactor = (aUV.y - curveCenter.y) / max(curveRadius, 0.001);
-        p.y += envelope * sin(omega * t * 0.5) * 0.1 * w;
-        z *= (1.0 + yFactor * 0.3 * w);
+        // 下半部分凸起更多（重力让质量向下聚集）
+        z *= (1.0 + yFactor * 0.4 * w);
+        // 整体向下沉降（质量感）
+        p.y -= gravityZ * w * 0.1 * (1.0 - envelope);
     }
 
     p.z = z;
@@ -359,10 +377,13 @@ public:
     float m_sbCurveData[8 * 4] = {};  // MAX_CURVES=8, each=vec4
     int m_sbNumCurves = 0;
     float m_sbTime = 0;
+    float m_sbVelX = 0, m_sbVelY = 0;  // 拖拽速度
 
-    void setSoftBodyCurves(const float* curveData, int numCurves, float time) override {
+    void setSoftBodyCurves(const float* curveData, int numCurves, float time, float velX, float velY) override {
         m_sbNumCurves = std::min(numCurves, 8);
         m_sbTime = time;
+        m_sbVelX = velX;
+        m_sbVelY = velY;
         for (int i = 0; i < m_sbNumCurves * 4; i++)
             m_sbCurveData[i] = curveData[i];
     }
@@ -426,6 +447,11 @@ public:
             static auto pfnUniform4fv = (void(*)(int, int, const float*))glfwGetProcAddress("glUniform4fv");
             if (pfnUniform4fv) pfnUniform4fv(m_uCurves, m_sbNumCurves, m_sbCurveData);
         }
+        // 拖拽速度
+        if (m_uDragVel >= 0) {
+            static auto pfnUniform2f = (void(*)(int, float, float))glfwGetProcAddress("glUniform2f");
+            if (pfnUniform2f) pfnUniform2f(m_uDragVel, m_sbVelX, m_sbVelY);
+        }
 
         float pad[2] = {shadowPadX, shadowPadY};
         loadUniform2fv(m_uShadowPad, 1, pad);
@@ -457,7 +483,7 @@ private:
     GLuint m_program = 0;
     GLint m_uMVP = -1, m_uTex = -1, m_uAlpha = -1;
     GLint m_uShadowPad = -1, m_uShadowOpacity = -1;
-    GLint m_uTime = -1, m_uNumCurves = -1, m_uCurves = -1;  // 柔体GPU uniform
+    GLint m_uTime = -1, m_uNumCurves = -1, m_uCurves = -1, m_uDragVel = -1;  // 柔体GPU uniform
     // 柔体简单着色器
     GLuint m_sbProgram = 0;
     GLint m_sbMVP = -1, m_sbTex = -1, m_sbAlpha = -1;
@@ -555,6 +581,7 @@ private:
         m_uTime = glGetUniformLocation(m_program, "uTime");
         m_uNumCurves = glGetUniformLocation(m_program, "uNumCurves");
         m_uCurves = glGetUniformLocation(m_program, "uCurves");
+        m_uDragVel = glGetUniformLocation(m_program, "uDragVel");
 
         // 编译柔体简单着色器
         GLuint sbVs = compileShader(GL_VERTEX_SHADER, kSoftBodyVS);

@@ -23,9 +23,10 @@
 // ============================================================================
 namespace {
     bool s_initialized = false;
+    float s_prevOffX = 0, s_prevOffY = 0;
     size_t s_lastCurveCount = (size_t)-1;
     std::string s_lastImage;
-    float s_curveUniforms[8 * 4];  // MAX_CURVES=8, each=vec4(cx,cy,r,domeH)
+    float s_curveUniforms[8 * 4];
     int s_numActiveCurves = 0;
     bool s_wasDragging = false;
 }
@@ -108,21 +109,29 @@ void updateSoftBody(float dt) {
     if (!s_initialized) { initSoftBodyRender(); }
     checkSoftBodyRebuild();
 
+    // 计算拖拽惯性（NDC空间速度）
+    auto& v = g_viewer;
+    float dragVelX = 0, dragVelY = 0;
+    float clampedDt = std::min(std::max(dt, 0.001f), 0.05f);
+    if (v.baseW > 0 && v.baseH > 0 && v.scale > 0) {
+        float dxScreen = v.offsetX - s_prevOffX;
+        float dyScreen = v.offsetY - s_prevOffY;
+        dragVelX = dxScreen / (v.baseW * v.scale * 0.5f) / clampedDt;
+        dragVelY = dyScreen / (v.baseH * v.scale * 0.5f) / clampedDt;
+        if (!std::isfinite(dragVelX)) dragVelX = 0;
+        if (!std::isfinite(dragVelY)) dragVelY = 0;
+    }
+    s_prevOffX = v.offsetX;
+    s_prevOffY = v.offsetY;
+
     // 传递曲线数据和时间给GPU
     if (render::g_backend && s_numActiveCurves > 0) {
-        // 用相对于曲线加载的时间（让果冻从0开始振荡）
         static float s_curveLoadTime = -1;
         if (s_lastCurveCount == 0 && s_numActiveCurves > 0) {
-            s_curveLoadTime = (float)g_viewer.currentTime;  // 曲线刚加载，记录起始时间
+            s_curveLoadTime = (float)g_viewer.currentTime;
         }
         float baseTime = (float)g_viewer.currentTime;
         float relTime = s_curveLoadTime > 0 ? baseTime - s_curveLoadTime : 0;
-        render::g_backend->setSoftBodyCurves(s_curveUniforms, s_numActiveCurves, relTime);
-    }
-    // 调试：前5帧输出状态
-    static int s_dbg = 0;
-    if (s_dbg++ < 5) {
-        dbgPrint("[柔体DBG] updateSoftBody: curves=%d active=%d overlayCurves=%d\n",
-                 s_numActiveCurves, g_softbody.active, (int)g_overlay.currentCurves().size());
+        render::g_backend->setSoftBodyCurves(s_curveUniforms, s_numActiveCurves, relTime, dragVelX, dragVelY);
     }
 }
