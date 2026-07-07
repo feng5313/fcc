@@ -118,6 +118,9 @@ void updateSoftBody(float dt) {
         float dyScreen = v.offsetY - s_prevOffY;
         dragVelX = dxScreen / (v.baseW * v.scale * 0.5f) / clampedDt;
         dragVelY = dyScreen / (v.baseH * v.scale * 0.5f) / clampedDt;
+        // 严格限制拖拽速度范围，防止着色器中顶点飞走
+        dragVelX = std::clamp(dragVelX, -2.0f, 2.0f);
+        dragVelY = std::clamp(dragVelY, -2.0f, 2.0f);
         if (!std::isfinite(dragVelX)) dragVelX = 0;
         if (!std::isfinite(dragVelY)) dragVelY = 0;
     }

@@ -125,12 +125,14 @@ void main(){
         p.x += xyWave * w;
         p.y += xyWave * 0.7 * w;
 
-        // === 拖拽惯性 ===
+        // === 拖拽惯性（有质量→有滞后）===
         float dragMag = length(uDragVel);
         if (dragMag > 0.01) {
-            p.x -= uDragVel.x * w * 0.12;
-            p.y -= uDragVel.y * w * 0.12;
-            z *= (1.0 - dragMag * w * 0.08);
+            // clamp每个方向的位移量，防止尖刺
+            float dx = clamp(uDragVel.x * w * 0.1, -0.15, 0.15);
+            float dy = clamp(uDragVel.y * w * 0.1, -0.15, 0.15);
+            p.x -= dx;
+            p.y -= dy;
         }
 
         // === 重力下垂 ===
