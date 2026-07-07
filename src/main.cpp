@@ -340,8 +340,8 @@ int main(int argc, char** argv) {
             bool animating = g_viewer.zoomAnimating || g_viewer.rotAnimating || g_viewer.isDragging;
             bool overlayActive = g_overlay.isDrawing || g_overlay.isDraggingPoint ||
                                  g_overlay.isDraggingCurve || g_overlay.hoverCurveIdx >= 0;
-            bool hasVisibleCurves = g_overlay.visible && !g_overlay.currentCurves().empty();
-            bool softBodyActive = g_softbody.active;
+            bool hasVisibleCurves = !g_overlay.currentCurves().empty();  // 有曲线就有柔体，不管visible
+            bool softBodyActive = hasVisibleCurves;  // 柔体活跃=有曲线数据
             if (animating) g_viewer.showInfoBar();
             bool needsRefresh = g_viewer.infoBarVisible;
             bool videoActive = g_viewer.videoPlayer != nullptr && (g_viewer.isVideo || g_viewer.isAnimatedGif);
