@@ -102,48 +102,56 @@ void main(){
     }
 
     // ===== 果冻物理变形 =====
-    // 输出：位移XY（果冻晃动）、z（凸起高度→光照）、法线（光照方向）
-    vec3 normal = vec3(0.0, 0.0, 1.0);  // 默认朝向观察者
+    vec3 normal = vec3(0.0, 0.0, 1.0);
     
     if (insideCurve > 0.5) {
-        float w = edgeWeight * edgeWeight;  // 中心自由，边缘固定
+        float w = edgeWeight * edgeWeight;
         float t = uTime;
         float distToCenter = distance(aUV, curveCenter);
+        float r = distToCenter / max(curveRadius, 0.001);  // 0=中心 1=边缘
 
         // === Z方向：半球凸起 + 阻尼振荡 ===
-        // 初始状态：z=0（被压平），振荡膨胀到rest_z（果冻弹起）
         float damp = 0.4;
         float omega = 4.0;
         float envelope = exp(-damp * t);
-        // z(t) = restZ * (1 - envelope * cos(omega*t))
-        // t=0: z=0（压平）, t→∞: z=restZ（弹起完成）
-        // 中间过程：振荡膨胀，有明显的抖动
         float restZ = z;
+        // 从压平状态振荡弹起
         z = restZ * (1.0 - envelope * cos(omega * t));
         z = max(z, 0.0);
-        
-        // 低频径向波纹（果冻表面涟漪）
-        z += sin(distToCenter * 5.0 - t * 2.5) * 0.015 * w * envelope;
+        // 径向波纹
+        z += sin(distToCenter * 5.0 - t * 2.5) * 0.02 * w * envelope;
         z = max(z, 0.0);
 
-        // === 法线计算：根据z的梯度产生真实的光照效果 ===
-        // dz/dx 和 dz/dy 通过相邻UV的z差估算
-        float eps = 0.01;
-        // 简化：用解析导数。z = domeH*(1-r²), r=dist/radius
-        // dz/dr = -2*domeH*r/radius → 法线倾斜
-        float r = distToCenter / max(curveRadius, 0.001);
-        float dzdr = -2.0 * z * r / max(curveRadius, 0.001);
-        vec2 dir = (distToCenter > 0.001) ? (aUV - curveCenter) / distToCenter : vec2(0.0);
-        normal = normalize(vec3(-dzdr * dir.x * 2.0, -dzdr * dir.y * 2.0, 1.0));
+        // === 顶点XY变形：半球球面投影 ===
+        // 在NDC空间[-1,1]计算
+        vec2 centerNDC = vec2(curveCenter.x * 2.0 - 1.0, curveCenter.y * 2.0 - 1.0);
+        vec2 posFromCenter = p.xy - centerNDC;  // NDC空间中到中心的向量
+        float ndcDist = length(posFromCenter);
+        vec2 ndcDir = (ndcDist > 0.001) ? posFromCenter / ndcDist : vec2(0.0);
+        
+        // 半球在NDC空间的半径（curveRadius是UV空间的，×2转NDC）
+        float ndcRadius = curveRadius * 2.0;
+        // NDC空间中的归一化距离
+        float ndcR = clamp(ndcDist / max(ndcRadius, 0.001), 0.0, 1.0);
+        
+        // 法线（NDC空间）
+        float dzdr_ndc = -2.0 * z * ndcR / max(ndcRadius, 0.001);
+        normal = normalize(vec3(-dzdr_ndc * ndcDir.x * 3.0, -dzdr_ndc * ndcDir.y * 3.0, 1.0));
 
-        // === XY方向：温和的果冻晃动（严格clamp防止尖刺）===
-        float wave1 = sin(t * 2.0 + aUV.x * 2.5) * 0.06;
-        float wave2 = sin(t * 1.7 + aUV.y * 2.0) * 0.05;
+        // XY位移：球面上顶点向中心收缩（球面投影到平面的效果）
+        // 收缩量与z高度和(1-r²)成正比
+        float shrink = z * (1.0 - ndcR * ndcR) * 2.0;
+        p.x = centerNDC.x + posFromCenter.x * (1.0 - shrink);
+        p.y = centerNDC.y + posFromCenter.y * (1.0 - shrink);
+
+        // === 果冻晃动（XY方向低频振荡）===
+        float wave1 = sin(t * 2.0 + aUV.x * 2.5) * 0.08;
+        float wave2 = sin(t * 1.7 + aUV.y * 2.0) * 0.06;
         float xyWave = envelope * (wave1 + wave2);
-        p.x += clamp(xyWave * w, -0.08, 0.08);
-        p.y += clamp(xyWave * 0.7 * w, -0.08, 0.08);
+        p.x += clamp(xyWave * w, -0.1, 0.1);
+        p.y += clamp(xyWave * 0.7 * w, -0.1, 0.1);
 
-        // === 拖拽惯性（严格clamp）===
+        // === 拖拽惯性 ===
         float dragMag = length(uDragVel);
         if (dragMag > 0.01) {
             p.x -= clamp(uDragVel.x * w * 0.08, -0.1, 0.1);
@@ -179,21 +187,8 @@ void main(){
     if(inside){
         vec2 texUV = (vUV - imgMin) / max(imgMax - imgMin, vec2(0.0001));
         vec4 c = texture(uTex, texUV);
-        
-        // 3D光照：温和的diffuse + specular
-        vec3 N = normalize(vNormal);
-        vec3 L = normalize(vec3(0.3, -0.3, 1.0));
-        float diff = max(dot(N, L), 0.0);
-        float lighting = 0.85 + diff * 0.15;  // 光照变化温和(0.85~1.0)
-        
-        // specular高光（凸起中心轻微提亮）
-        vec3 V = vec3(0.0, 0.0, 1.0);
-        vec3 H = normalize(L + V);
-        float spec = pow(max(dot(N, H), 0.0), 32.0) * vZ * 2.0;
-        
-        vec3 lit = clamp(c.rgb * lighting + spec, 0.0, 1.0);
         float a = c.a * uAlpha;
-        oColor = vec4(lit * a, a);
+        oColor = vec4(c.rgb * a, a);
     } else {
         // 图像边缘在填充单元中的归一化距离
         float dx=0.0, dy=0.0;
