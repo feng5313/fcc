@@ -88,21 +88,21 @@ void checkSoftBodyRebuild() {
     bool imgChanged = g_overlay.currentImage != s_lastImage;
     bool dragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
 
-    // 曲线数量或图片变化 → 重建（重置时间让果冻重新弹起）
+    // 每帧更新曲线uniform（即使拖拽中也实时更新）
+    updateCurveUniforms();
+
+    // 曲线数量或图片变化 → 重置时间让果冻重新弹起
     if (curCount != s_lastCurveCount || imgChanged) {
-        updateCurveUniforms();
         s_lastCurveCount = curCount;
         s_lastImage = g_overlay.currentImage;
-        // 重置曲线加载时间 → 果冻从压平状态重新振荡弹起
         s_curveLoadTime = (float)g_viewer.currentTime;
         return;
     }
 
-    // 拖拽锚点结束时重建
+    // 拖拽锚点结束时重置时间→果冻重新弹起
     if (dragging && !s_wasDragging) s_wasDragging = true;
     if (s_wasDragging && !dragging) {
-        updateCurveUniforms();
-        s_curveLoadTime = (float)g_viewer.currentTime;  // 拖拽结束→重新弹起
+        s_curveLoadTime = (float)g_viewer.currentTime;
         s_wasDragging = false;
     }
 }
