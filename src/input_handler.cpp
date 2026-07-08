@@ -423,77 +423,106 @@ static void processMouse(double curTime) {
         v.offsetY = v.dragOffY + (float)dy;
     }
 
-    // --- 贝塞尔曲线：右键拖拽手绘 + 双击切换显示 ---
+    // --- 右键交互: 线框可见→绘制曲线, 线框隐藏→戳刺+拖拽质点 ---
     bool rmbDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
     static bool s_rmbWasDown = false;
-    static double s_rmbDownTime = 0;       // 右键按下时间(用于双击检测)
-    static double s_lastRmbClickTime = 0;  // 上次右键快速点击时间
-    static float s_rmbDownX = 0, s_rmbDownY = 0;  // 右键按下位置(区分拖拽vs点击)
+    static double s_rmbDownTime = 0;
+    static double s_lastRmbClickTime = 0;
+    static float s_rmbDownX = 0, s_rmbDownY = 0;
+    static bool s_rmbDraggingParticle = false;
+
+    auto screenToNorm = [&](POINT cp) -> ImVec2 {
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float cx = v.screenW * 0.5f + v.offsetX;
+        float cy = v.screenH * 0.5f + v.offsetY;
+        return screenToNormalized(ImVec2((float)cp.x, (float)cp.y),
+                                  cx, cy, dispW, dispH, (float)v.rotation);
+    };
+
     if (rmbDown && !s_rmbWasDown) {
         s_rmbDownTime = curTime;
         s_rmbDownX = (float)cursorPos.x;
         s_rmbDownY = (float)cursorPos.y;
-        if (v.dimsLoaded && g_overlay.visible && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-            g_overlay.isDrawing = true;
-            g_overlay.drawPoints.clear();
+        s_rmbDraggingParticle = false;
+
+        if (g_overlay.visible) {
+            // 线框可见: 右键绘制曲线
+            if (v.dimsLoaded && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
+                g_overlay.isDrawing = true;
+                g_overlay.drawPoints.clear();
+                g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
+                v.needsUpdate = true;
+            }
+        } else {
+            // 线框隐藏: 右键拖拽质点
+            if (v.dimsLoaded && g_softbody.active && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
+                ImVec2 npos = screenToNorm(cursorPos);
+                int grabbed = g_softbody.grabNearest(npos.x, npos.y, 0.15f);
+                if (grabbed >= 0) s_rmbDraggingParticle = true;
+            }
+        }
+    } else if (rmbDown && s_rmbWasDown) {
+        if (g_overlay.isDrawing) {
             g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
             v.needsUpdate = true;
+        } else if (s_rmbDraggingParticle) {
+            ImVec2 npos = screenToNorm(cursorPos);
+            g_softbody.dragGrabbed(npos.x, npos.y);
+            // dragGrabbed内部可能截断释放
+            if (g_softbody.draggedIdx < 0) s_rmbDraggingParticle = false;
+            v.needsUpdate = true;
         }
-    } else if (rmbDown && s_rmbWasDown && g_overlay.isDrawing) {
-        g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
-        v.needsUpdate = true;
-    } else if (!rmbDown && s_rmbWasDown && g_overlay.isDrawing) {
-        if (g_overlay.drawPoints.size() >= 5) {
-            float dispW = v.baseW * v.scale;
-            float dispH = v.baseH * v.scale;
-            float cx = v.screenW * 0.5f + v.offsetX;
-            float cy = v.screenH * 0.5f + v.offsetY;
-            std::vector<ImVec2> normPoints;
-            normPoints.reserve(g_overlay.drawPoints.size());
-            for (const auto& sp : g_overlay.drawPoints) {
-                normPoints.push_back(screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation));
+    } else if (!rmbDown && s_rmbWasDown) {
+        // RMB释放
+        if (g_overlay.isDrawing) {
+            if (g_overlay.drawPoints.size() >= 5) {
+                float dispW = v.baseW * v.scale;
+                float dispH = v.baseH * v.scale;
+                float cx = v.screenW * 0.5f + v.offsetX;
+                float cy = v.screenH * 0.5f + v.offsetY;
+                std::vector<ImVec2> normPoints;
+                normPoints.reserve(g_overlay.drawPoints.size());
+                for (const auto& sp : g_overlay.drawPoints) {
+                    normPoints.push_back(screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation));
+                }
+                ImVec2 lineStart, lineEnd;
+                if (isApproximatelyLinear(normPoints, 8.0f, lineStart, lineEnd)) {
+                    auto circle = circleAnchors(lineStart, lineEnd, g_config.bezierControlPoints, dispW, dispH);
+                    g_overlay.currentCurves().push_back(BezierCurve{circle});
+                    g_overlay.save(g_overlay.currentImage);
+                    v.showToast("已添加圆形");
+                } else {
+                    g_overlay.addCurveFromFreehand(normPoints, g_config.bezierControlPoints);
+                    v.showToast("已添加曲线");
+                }
             }
-            ImVec2 lineStart, lineEnd;
-            if (isApproximatelyLinear(normPoints, 8.0f, lineStart, lineEnd)) {
-                auto circle = circleAnchors(lineStart, lineEnd, g_config.bezierControlPoints, dispW, dispH);
-                g_overlay.currentCurves().push_back(BezierCurve{circle});
-                g_overlay.save(g_overlay.currentImage);
-                v.showToast("已添加圆形");
-            } else {
-                g_overlay.addCurveFromFreehand(normPoints, g_config.bezierControlPoints);
-                v.showToast("已添加曲线");
-            }
+            g_overlay.isDrawing = false;
+            g_overlay.drawPoints.clear();
+            v.needsUpdate = true;
         }
-        g_overlay.isDrawing = false;
-        g_overlay.drawPoints.clear();
-        v.needsUpdate = true;
-    }
-    // 右键双击检测: 快速松开(短按+无拖拽) → 检查是否双击
-    // 独立于绘绘制逻辑, 即使overlay不可见也能切换
-    if (!rmbDown && s_rmbWasDown) {
+        if (s_rmbDraggingParticle) {
+            g_softbody.releaseGrabbed();
+            s_rmbDraggingParticle = false;
+        }
+
+        // 右键单击/双击检测 (快速松开+无拖拽)
         double pressDur = curTime - s_rmbDownTime;
         float moveDist = std::sqrt(
             (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
             (float)std::pow(cursorPos.y - s_rmbDownY, 2));
         if (pressDur < 0.3 && moveDist < g_config.dragThreshold * 3) {
-            // 快速点击(非拖拽绘制)
             if ((curTime - s_lastRmbClickTime) < 0.35) {
                 // 双击! 切换线框显示
                 g_overlay.toggleVisible();
                 v.showToast(g_overlay.visible ? "曲线: 开" : "曲线: 关");
                 v.needsUpdate = true;
-                s_lastRmbClickTime = 0;  // 防止三连击
+                s_lastRmbClickTime = 0;
             } else {
-                // 单击: 施加垂直冲量
-                if (g_softbody.active && v.dimsLoaded) {
-                    float dispW = v.baseW * v.scale;
-                    float dispH = v.baseH * v.scale;
-                    float cx = v.screenW * 0.5f + v.offsetX;
-                    float cy = v.screenH * 0.5f + v.offsetY;
-                    ImVec2 npos = screenToNormalized(
-                        ImVec2((float)cursorPos.x, (float)cursorPos.y),
-                        cx, cy, dispW, dispH, (float)v.rotation);
-                    g_softbody.pokeVertical(npos.x, npos.y, g_config.sbRmbImpulse);
+                // 单击: 仅线框隐藏时施加深度冲量
+                if (!g_overlay.visible && g_softbody.active && v.dimsLoaded) {
+                    ImVec2 npos = screenToNorm(cursorPos);
+                    g_softbody.pokeDepth(npos.x, npos.y, g_config.sbRmbImpulse);
                     v.needsUpdate = true;
                 }
                 s_lastRmbClickTime = curTime;

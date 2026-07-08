@@ -55,7 +55,8 @@ struct IccConfig {
     int   sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
 
     // 右键单击冲量
-    float sbRmbImpulse = 0.005f;     // 右键单击垂直冲量(米): 向下戳刺力度
+    float sbRmbImpulse = 0.005f;     // 右键单击深度冲量(米): 由画面外向画面里
+    float sbRmbDragBreak = 0.05f;     // 右键拖拽截断距离(米): 超过则释放质点
 
 
     void load(const std::string& path);

@@ -84,7 +84,12 @@ struct SoftBodyDeformer {
     void setImageBounds(float minX, float maxX, float minY, float maxY);
     void update(float dt, float imageVelX, float imageVelY);
     void poke(float normU, float normV, float strength);
-    void pokeVertical(float normU, float normV, float impulse);
+    void pokeDepth(float normU, float normV, float impulse);
+    // 右键拖拽质点 (overlay隐藏时)
+    int  grabNearest(float normU, float normV, float maxRadius);
+    void dragGrabbed(float normU, float normV);
+    void releaseGrabbed();
+    int  draggedIdx = -1;  // 当前拖拽的质点索引
     void reset();
     void clear();
     void initFlatMesh();

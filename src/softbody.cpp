@@ -567,9 +567,10 @@ void SoftBodyDeformer::poke(float normU, float normV, float strength) {
 }
 
 // ============================================================================
-// pokeVertical — 垂直冲量 (点击施加向下/向上的纯Y方向位移)
+// pokeDepth — 由画面外向画面里的深度冲量 (径向向外推开质点)
+// 模拟从屏幕背后戳入 → 质点从点击点向四周散开 → 局部凸起
 // ============================================================================
-void SoftBodyDeformer::pokeVertical(float normU, float normV, float impulse) {
+void SoftBodyDeformer::pokeDepth(float normU, float normV, float impulse) {
     if (!active || impulse <= 0) return;
     for (int idx : activeIndices) {
         if (particles[idx].invMass <= 0) continue;
@@ -579,9 +580,67 @@ void SoftBodyDeformer::pokeVertical(float normU, float normV, float impulse) {
         float dist = sqrtf(du * du + dv * dv);
         float radius = 0.2f;
         float falloff = expf(-(dist * dist) / (radius * radius * 0.5f));
-        // 向下冲量: prevY偏移 → Verlet产生向下速度
-        p.prevY += impulse * falloff;
+        // 径向向外推开: 质点远离点击点 → 模拟从画面外戳入
+        float scale = g_config.sbScale;
+        p.prevX -= du * scale * impulse * falloff;
+        p.prevY -= dv * scale * impulse * falloff;
     }
+}
+
+// ============================================================================
+// grabNearest — 抓取离点击位置最近的自由质点
+// 返回质点索引, -1=未找到
+// ============================================================================
+int SoftBodyDeformer::grabNearest(float normU, float normV, float maxRadius) {
+    if (!active) return -1;
+    float bestDist2 = maxRadius * maxRadius;
+    int bestIdx = -1;
+    for (int idx : activeIndices) {
+        if (particles[idx].invMass <= 0) continue;
+        float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
+        float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
+        float d2 = du * du + dv * dv;
+        if (d2 < bestDist2) { bestDist2 = d2; bestIdx = idx; }
+    }
+    draggedIdx = bestIdx;
+    return bestIdx;
+}
+
+// ============================================================================
+// dragGrabbed — 拖拽被抓住的质点到目标位置
+// 如果拖拽距离超过截断阈值 → 自动释放
+// ============================================================================
+void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
+    if (draggedIdx < 0 || draggedIdx >= (int)particles.size()) { draggedIdx = -1; return; }
+    auto& p = particles[draggedIdx];
+    if (p.invMass <= 0) { draggedIdx = -1; return; }
+
+    float scale = g_config.sbScale;
+    float targetX = (normU * 2.0f - 1.0f) * scale;
+    float targetY = (normV * 2.0f - 1.0f) * scale;
+
+    // 截断检测: 拖拽距离超过阈值 → 释放
+    float dx = targetX - p.restX;
+    float dy = targetY - p.restY;
+    float breakDist2 = g_config.sbRmbDragBreak * g_config.sbRmbDragBreak;
+    if (dx * dx + dy * dy > breakDist2) {
+        // 截断! 释放质点, 保留当前速度
+        draggedIdx = -1;
+        return;
+    }
+
+    // 直接定位 + 更新prevPosition产生速度
+    p.prevX = p.px;
+    p.prevY = p.py;
+    p.px = targetX;
+    p.py = targetY;
+}
+
+// ============================================================================
+// releaseGrabbed — 释放被拖拽的质点
+// ============================================================================
+void SoftBodyDeformer::releaseGrabbed() {
+    draggedIdx = -1;
 }
 
 // ============================================================================
