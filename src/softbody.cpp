@@ -446,6 +446,12 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     float scale = g_config.sbScale;
     float dragInf = g_config.sbDragInfluence;
 
+    // Müller et al. 2008 刚度映射: 使stiffness与迭代次数无关
+    // 直接用stiffness做每次迭代乘数时: N次迭代后总效果 = 1-(1-s)^N
+    //   例如 s=0.5,N=6 → 总效果=98.4%, 几乎等于s=1.0, 参数失效
+    // 正确做法: k_corr = 1-(1-s)^(1/N), 使总效果恰好=s
+    float k_corr = 1.0f - powf(1.0f - stiffness, 1.0f / std::max(1, iterations));
+
     for (int step = 0; step < SUBSTEPS; step++) {
         // ================================================================
         // 步骤1: Verlet积分 — 位置弹簧 + 重力 + 拖拽惯性力（仅内部质点）
@@ -487,7 +493,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
                 float wSum = pa.invMass + pb.invMass;
                 if (wSum < 1e-10f) continue;
 
-                float correction = (dist - c.restLength) / dist * stiffness;
+                float correction = (dist - c.restLength) / dist * k_corr;
                 float wa = pa.invMass / wSum;
                 float wb = pb.invMass / wSum;
 
