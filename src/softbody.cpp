@@ -342,9 +342,17 @@ void SoftBodyDeformer::rebuild(int div) {
         } else {
             p.invMass = 1.0f;  // 内部: 自由
             freeCount++;
-            // 内部顶点初始冲量(中心冲量大)
+            // 内部顶点初始冲量: 直接产生Verlet速度
+            // sbInitialImpulse = 归一化速度(0~1), 乘以弹簧周期使其足够强
             float edgeRatio = std::min(distB / refR, 1.0f);
-            p.prevY = p.restY - edgeRatio * g_config.sbInitialImpulse;
+            // 弹簧自然频率 ω = sqrt(k/mass), 速度需要 ~ω倍才能产生可见振荡
+            float k = g_config.sbSpringK * g_config.sbStiffness;
+            float massEst = g_config.sbMass;
+            float omega = sqrtf(k / std::max(massEst, 1e-6f));
+            float ndcScale = g_config.sbScale;
+            // impulse(归一化) × ω × ndcScale = 物理空间速度, 足以对抗弹簧
+            float velPhys = g_config.sbInitialImpulse * omega * ndcScale * edgeRatio;
+            p.prevY = p.restY - velPhys;
         }
     }
 
