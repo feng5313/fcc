@@ -377,14 +377,17 @@ void SoftBodyDeformer::setCurves(const std::vector<BezierCurve>& inCurves) {
 // ============================================================================
 // update — Verlet积分 + PBD距离约束
 //
-// Verlet (位置式):
-//   x(t+dt) = x + (x - prevX) * damping + a * dt²
-//   a = F/m: 重力g=9.8m/s², 拖拽惯性力
+// 物理模型:
+//   边缘质点(invMass=0): 位置由图片拖拽速度驱动(边界条件)
+//     edge.pos = edge.rest + imageVel * responseTime * sbScale
+//     拖拽时边缘领先移动 → PBD拉扯内部 → 内部滞后变形
+//     停止拖拽 → 边缘回rest → 内部惯性振荡(果冻效果)
+//
+//   内部质点(invMass>0): 纯物理 — Verlet惯性 + 位置弹簧 + PBD约束
+//     无重力, 无拖拽力 — 只受弹簧(rest恢复)和PBD(保持间距)约束
 //
 // PBD距离约束:
-//   保持相邻质点间距=restLength(米)
-//   多次迭代, 按invMass分配修正
-//   固定质点不动 → 力传导到边缘被挡 → 反射 → 振荡
+//   保持相邻质点间距=restLength → 边缘位移通过约束传播到内部
 // ============================================================================
 void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     if (!active || meshDiv < 2) {
@@ -400,14 +403,33 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     const float dt2 = actualDt * actualDt;
 
     float damping = g_config.sbDamping;
-    float g = g_config.sbGravity;       // 9.8 m/s²
-    float dragInf = g_config.sbDragInfluence;
     int iterations = g_config.sbIterations;
     float stiffness = g_config.sbStiffness;
+    float scale = g_config.sbScale;
+
+    // 边缘位移: 速度(NDC/s) × 响应时间(s) × 缩放(→米)
+    // responseTime控制边缘跟随拖拽的灵敏度
+    const float edgeResponseTime = 0.03f;  // 30ms响应
+    float edgeOffMx = imageVelX * edgeResponseTime * scale;
+    float edgeOffMy = imageVelY * edgeResponseTime * scale;
 
     for (int step = 0; step < SUBSTEPS; step++) {
         // ================================================================
-        // 步骤1: Verlet积分 — 重力 + 拖拽惯性
+        // 步骤1: 更新边缘质点位置 — 跟随图片拖拽速度
+        // 边缘质点(invMass=0)不参与Verlet积分，直接设置位置为边界条件
+        // ================================================================
+        for (int idx : activeIndices) {
+            if (particles[idx].invMass > 0) continue;  // 跳过内部自由质点
+            auto& p = particles[idx];
+            p.px = p.restX + edgeOffMx;
+            p.py = p.restY + edgeOffMy;
+            p.prevX = p.px;  // 边缘无Verlet速度
+            p.prevY = p.py;
+        }
+
+        // ================================================================
+        // 步骤2: Verlet积分 — 仅位置弹簧，无重力，无拖拽力
+        // 内部质点完全由物理决定: 惯性 + 弹簧(rest恢复)
         // ================================================================
         for (int idx : activeIndices) {
             if (particles[idx].invMass <= 0) continue;
@@ -417,20 +439,12 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             float vx = (p.px - p.prevX) * damping;
             float vy = (p.py - p.prevY) * damping;
 
-            // 加速度 a = F/m:
-            // 1. 位置弹簧: F = -k*(pos - rest), 拉回原图位置
-            //    rest = 原图位置 = 重力平衡位置(已预补偿)
-            //    稳态: pos → rest (原图), 无永久下垂
-            // 2. 重力仅在拖拽时施加(模拟拖拽中的掉落感)
-            //    静止时重力已包含在rest位置中, 不额外施加
+            // 位置弹簧: F = -k*(pos - rest), 拉回原图位置
             float mass = 1.0f / p.invMass;
             float k = g_config.sbSpringK;
-            float ax = -k * (p.px - p.restX) / mass - imageVelX * dragInf;
-            float ay = -k * (p.py - p.restY) / mass - imageVelY * dragInf;
-            // 拖拽时加重力(物体在运动中受重力影响)
-            if (std::abs(imageVelX) > 0.01f || std::abs(imageVelY) > 0.01f) {
-                ay += g;
-            }
+            float ax = -k * (p.px - p.restX) / mass;
+            float ay = -k * (p.py - p.restY) / mass;
+
             p.prevX = p.px;
             p.prevY = p.py;
             p.px += vx + ax * dt2;
@@ -438,7 +452,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
         }
 
         // ================================================================
-        // 步骤2: PBD距离约束 (保持相邻质点间距)
+        // 步骤3: PBD距离约束 (保持相邻质点间距)
+        // 边缘位移通过约束传播到内部质点
         // ================================================================
         for (int iter = 0; iter < iterations; iter++) {
             for (const auto& c : constraints) {
@@ -453,7 +468,6 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
                 float wSum = pa.invMass + pb.invMass;
                 if (wSum < 1e-10f) continue;
 
-                // PBD标准公式: 修正量 = (dist - restLength) / dist * stiffness
                 float correction = (dist - c.restLength) / dist * stiffness;
                 float wa = pa.invMass / wSum;
                 float wb = pb.invMass / wSum;
@@ -478,9 +492,9 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     static int s_dbgCount = 0;
     if (s_dbgCount++ % 60 == 0) {
         float maxD = maxDisplacement();
-        dbgPrint("[柔体DBG] maxDisp=%.5f米(%.3fNDC) 质点=%zu 约束=%zu dt=%.4fs\n",
-                 maxD, maxD / g_config.sbScale, activeIndices.size(),
-                 constraints.size(), frameDt);
+        dbgPrint("[柔体DBG] maxDisp=%.5f米(%.3fNDC) vel=(%.2f,%.2f) edgeOff=(%.5f,%.5f) 质点=%zu dt=%.4fs\n",
+                 maxD, maxD / scale, imageVelX, imageVelY, edgeOffMx, edgeOffMy,
+                 activeIndices.size(), frameDt);
     }
 }
 
