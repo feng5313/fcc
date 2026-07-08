@@ -55,9 +55,8 @@ void cvScreenshotTest() {
         return;
     }
     int w = g_fboW, h = g_fboH;
-    cv::Mat rgba(h, w, CV_8UC4, g_pixelBuffer);
-    cv::Mat bgra;
-    cv::cvtColor(rgba, bgra, cv::COLOR_RGBA2BGRA);
+    // g_pixelBuffer 来自 glReadPixels(GL_BGRA)，数据已经是BGRA字节序
+    cv::Mat bgra(h, w, CV_8UC4, g_pixelBuffer);
     cv::flip(bgra, bgra, 0);
 
     int cx = w/2, cy = h/2;
@@ -124,9 +123,8 @@ bool runShotMode(const std::string& shotOut) {
     }
 #ifdef ICC_HAS_OPENCV
     int w = g_fboW, h = g_fboH;
-    cv::Mat rgba(h, w, CV_8UC4, g_pixelBuffer);
-    cv::Mat bgra;
-    cv::cvtColor(rgba, bgra, cv::COLOR_RGBA2BGRA);
+    // g_pixelBuffer 来自 glReadPixels(GL_BGRA)，数据已经是BGRA字节序
+    cv::Mat bgra(h, w, CV_8UC4, g_pixelBuffer);
     cv::flip(bgra, bgra, 0);
     std::string outFile = shotOut.empty() ? "icc_shot.png" : shotOut;
     cv::imwrite(outFile, bgra);
@@ -362,9 +360,9 @@ bool runTestAll(double curTime) {
         if (curTime - s_ts.phaseStart > shotWait && g_pixelBuffer && g_fboW > 10) {
 #ifdef ICC_HAS_OPENCV
             int w = g_fboW, h = g_fboH;
-            cv::Mat rgba(h, w, CV_8UC4, g_pixelBuffer);
+            cv::Mat bgra(h, w, CV_8UC4, g_pixelBuffer);
             cv::Mat gray;
-            cv::cvtColor(rgba, gray, cv::COLOR_RGBA2GRAY);
+            cv::cvtColor(bgra, gray, cv::COLOR_BGRA2GRAY);
             cv::Scalar m, s;
             cv::meanStdDev(gray, m, s);
             s_ts.shotMean = m[0]; s_ts.shotStd = s[0];
@@ -463,10 +461,10 @@ bool runTestAll(double curTime) {
             int rw = std::min((int)(0.5f * dispW), w - rx);
             int rh = std::min((int)(0.5f * dispH), h - ry);
             if (rw > 10 && rh > 10) {
-                cv::Mat rgba(h, w, CV_8UC4, g_pixelBuffer);
-                cv::Mat roi = rgba(cv::Rect(rx, ry, rw, rh));
+                cv::Mat bgra(h, w, CV_8UC4, g_pixelBuffer);
+                cv::Mat roi = bgra(cv::Rect(rx, ry, rw, rh));
                 cv::Mat gray;
-                cv::cvtColor(roi, gray, cv::COLOR_RGBA2GRAY);
+                cv::cvtColor(roi, gray, cv::COLOR_BGRA2GRAY);
                 if (!s_sbPrevGray.empty() && s_sbPrevGray.size() == gray.size()) {
                     cv::Mat diff;
                     cv::absdiff(gray, s_sbPrevGray, diff);
@@ -501,8 +499,7 @@ bool runTestAll(double curTime) {
                 int rx = std::max(0, (int)imgX), ry = std::max(0, (int)imgY);
                 int rw = std::min((int)dispW, g_fboW - rx), rh = std::min((int)dispH, g_fboH - ry);
                 if (rw > 10 && rh > 10) {
-                    cv::Mat rgba(g_fboH, g_fboW, CV_8UC4, g_pixelBuffer);
-                    cv::Mat bgra; cv::cvtColor(rgba, bgra, cv::COLOR_RGBA2BGRA);
+                    cv::Mat bgra(g_fboH, g_fboW, CV_8UC4, g_pixelBuffer);
                     cv::Mat flip; cv::flip(bgra, flip, 0);
                     cv::imwrite(shot.fname, flip(cv::Rect(rx,ry,rw,rh)).clone());
                     dbgPrint("[测试] 柔体: 振荡截图 %s (t=%.2f)已保存\n", shot.fname, elapsed);
@@ -516,9 +513,7 @@ bool runTestAll(double curTime) {
 #ifdef ICC_HAS_OPENCV
             if (g_pixelBuffer && g_fboW > 10 && !s_sbOriginalImage.empty()) {
                 int w = g_fboW, h = g_fboH;
-                cv::Mat rgba(h, w, CV_8UC4, g_pixelBuffer);
-                cv::Mat bgra;
-                cv::cvtColor(rgba, bgra, cv::COLOR_RGBA2BGRA);
+                cv::Mat bgra(h, w, CV_8UC4, g_pixelBuffer);
                 cv::Mat fullRendered;
                 cv::flip(bgra, fullRendered, 0);
 
