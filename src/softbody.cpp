@@ -379,12 +379,15 @@ void SoftBodyDeformer::setCurves(const std::vector<BezierCurve>& inCurves) {
 //
 // 物理模型:
 //   边缘质点(invMass=0): 固定在rest位置（MVP统一处理图片位移）
-//   内部质点(invMass>0): Verlet惯性 + 位置弹簧 + 拖拽惯性力 + PBD约束
+//   内部质点(invMass>0): Verlet惯性 + 位置弹簧 + 重力 + 拖拽惯性力 + PBD约束
 //
+//   重力: 始终向下施加 g=9.8m/s²
+//     rest位置已预补偿: restY = origY + gravityOffset
+//     稳态时弹簧力 = -k * gravityOffset 抵消重力 → pos = rest(原图)
+//     拖拽时惯性打破平衡 → 内部下垂变形(果冻)
 //   拖拽惯性力: F = -imageVel * dragInfluence
-//     拖拽时内部质点滞后于边缘 → 果冻变形
+//     拖拽时内部质点滞后于边缘 → 变形
 //     停止时弹簧拉回rest → 振荡衰减
-//   无重力: 避免任何方向的永久偏移
 // ============================================================================
 void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     if (!active || meshDiv < 2) {
@@ -400,6 +403,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     const float dt2 = actualDt * actualDt;
 
     float damping = g_config.sbDamping;
+    float g = g_config.sbGravity;       // 9.8 m/s²
     int iterations = g_config.sbIterations;
     float stiffness = g_config.sbStiffness;
     float scale = g_config.sbScale;
@@ -407,7 +411,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
 
     for (int step = 0; step < SUBSTEPS; step++) {
         // ================================================================
-        // 步骤1: Verlet积分 — 位置弹簧 + 拖拽惯性力（仅内部质点）
+        // 步骤1: Verlet积分 — 位置弹簧 + 重力 + 拖拽惯性力（仅内部质点）
         // ================================================================
         for (int idx : activeIndices) {
             if (particles[idx].invMass <= 0) continue;
@@ -417,11 +421,11 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             float vx = (p.px - p.prevX) * damping;
             float vy = (p.py - p.prevY) * damping;
 
-            // 加速度 = 位置弹簧(恢复rest) + 拖拽惯性(滞后变形)
+            // 加速度 = 位置弹簧(恢复rest) + 重力(始终向下) + 拖拽惯性(滞后变形)
             float mass = 1.0f / p.invMass;
             float k = g_config.sbSpringK;
             float ax = -k * (p.px - p.restX) / mass - imageVelX * dragInf;
-            float ay = -k * (p.py - p.restY) / mass - imageVelY * dragInf;
+            float ay = -k * (p.py - p.restY) / mass + g - imageVelY * dragInf;
 
             p.prevX = p.px;
             p.prevY = p.py;
