@@ -671,9 +671,16 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
         // 高斯衰减权重
         float falloff = expf(-cd2 / sigma2);
 
-        // 力方向 = 拖动方向(不是指向鼠标), 力度受衰减
-        float fx = dragDirX * dragStrength * falloff;
-        float fy = dragDirY * dragStrength * falloff;
+        // 每个质点的目标位移 = 拖动方向 × 衰减权重
+        float goalOffsetX = dragDirX * falloff;
+        float goalOffsetY = dragDirY * falloff;
+
+        // 力 = (目标位移 - 当前位移) × dragStrength
+        // 质点到达目标位移时力=0 → 自然静止, 无振荡
+        float curOffsetX = p.px - p.restX;
+        float curOffsetY = p.py - p.restY;
+        float fx = (goalOffsetX - curOffsetX) * dragStrength;
+        float fy = (goalOffsetY - curOffsetY) * dragStrength;
 
         // prevPosition偏移 → Verlet产生追随速度
         p.prevX = p.px - fx;
