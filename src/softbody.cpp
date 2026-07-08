@@ -595,7 +595,7 @@ void SoftBodyDeformer::pokeDepth(float normU, float normV, float impulse) {
         float du = p.ndcX * 0.5f + 0.5f - normU;
         float dv = p.ndcY * 0.5f + 0.5f - normV;
         float dist = sqrtf(du * du + dv * dv);
-        float radius = 0.2f;
+        float radius = g_config.sbRmbImpulseRadius;
         float falloff = expf(-(dist * dist) / (radius * radius * 0.5f));
         // 径向向外推开: 质点远离点击点 → 模拟从画面外戳入
         float scale = g_config.sbScale;
@@ -620,40 +620,71 @@ int SoftBodyDeformer::grabNearest(float normU, float normV, float maxRadius) {
         if (d2 < bestDist2) { bestDist2 = d2; bestIdx = idx; }
     }
     draggedIdx = bestIdx;
+    dragCenterU = normU;
+    dragCenterV = normV;
     return bestIdx;
 }
 
 // ============================================================================
-// dragGrabbed — 拖拽被抓住的质点到目标位置
-// 如果质点受到的恢复力超过截断力度 → 自动释放
+// dragGrabbed — 范围柔性拖动: 以中心质点为原点, 拖动力度高斯衰减
+// 影响半径内所有自由质点都受到拖动力, 中心最强, 边缘趋近0
 // ============================================================================
 void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     if (draggedIdx < 0 || draggedIdx >= (int)particles.size()) { draggedIdx = -1; return; }
-    auto& p = particles[draggedIdx];
-    if (p.invMass <= 0) { draggedIdx = -1; return; }
+    auto& center = particles[draggedIdx];
+    if (center.invMass <= 0) { draggedIdx = -1; return; }
 
     float scale = g_config.sbScale;
+    // 鼠标移动的归一化位移
+    float du = normU - dragCenterU;
+    float dv = normV - dragCenterV;
+    float moveDist2 = du * du + dv * dv;
+
+    if (moveDist2 < 1e-10f) return;
+
+    // 截断检测: 中心质点的恢复力
     float targetX = (normU * 2.0f - 1.0f) * scale;
     float targetY = (normV * 2.0f - 1.0f) * scale;
-
-    // 截断检测: 计算质点受到的恢复力(弹簧+PBD约束的反作用)
-    // 恢复力 ≈ 弹簧力 = k * 位移量 (拖拽位移产生的弹簧反力)
-    // 当力 > sbRmbDragBreak → 力度过大, 释放质点
-    float dx = targetX - p.restX;
-    float dy = targetY - p.restY;
+    float dx = targetX - center.restX;
+    float dy = targetY - center.restY;
     float dispLen = sqrtf(dx * dx + dy * dy);
     float k = g_config.sbSpringK * g_config.sbStiffness;
-    float force = k * dispLen;  // 恢复力(牛顿)
+    float force = k * dispLen;
     if (force > g_config.sbRmbDragBreak) {
         draggedIdx = -1;
         return;
     }
 
-    // 直接定位 + 更新prevPosition产生速度
-    p.prevX = p.px;
-    p.prevY = p.py;
-    p.px = targetX;
-    p.py = targetY;
+    // 影响半径内的所有自由质点都受力, 高斯衰减
+    float radius = g_config.sbRmbDragRadius;  // 归一化坐标空间
+    float sigma2 = radius * radius * 0.5f;
+
+    for (int idx : activeIndices) {
+        if (particles[idx].invMass <= 0) continue;
+        auto& p = particles[idx];
+        // 质点到中心质点的距离(归一化坐标)
+        float cu = p.ndcX * 0.5f + 0.5f - dragCenterU;
+        float cv = p.ndcY * 0.5f + 0.5f - dragCenterV;
+        float cd2 = cu * cu + cv * cv;
+        if (cd2 > radius * radius) continue;
+
+        // 高斯衰减权重
+        float falloff = expf(-cd2 / sigma2);
+
+        // 目标位移 = 鼠标位移 × 衰减权重
+        float offsetX = du * falloff * 2.0f * scale;  // ×2: UV→NDC
+        float offsetY = dv * falloff * 2.0f * scale;
+
+        // 更新prevPosition产生速度(柔性拉拽, 不是硬定位)
+        p.prevX = p.px;
+        p.prevY = p.py;
+        p.px = p.restX + offsetX;
+        p.py = p.restY + offsetY;
+    }
+
+    // 更新拖拽中心(鼠标跟随)
+    dragCenterU = normU;
+    dragCenterV = normV;
 }
 
 // ============================================================================
