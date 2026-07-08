@@ -627,7 +627,7 @@ int SoftBodyDeformer::grabNearest(float normU, float normV, float maxRadius) {
 
 // ============================================================================
 // dragGrabbed — 范围柔性拖动: 以中心质点为原点, 拖动力度高斯衰减
-// 影响半径内所有自由质点都受到拖动力, 中心最强, 边缘趋近0
+// 使用力驱动(修改prevPosition产生速度), 让弹簧+PBD自然限制位移
 // ============================================================================
 void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     if (draggedIdx < 0 || draggedIdx >= (int)particles.size()) { draggedIdx = -1; return; }
@@ -635,29 +635,27 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     if (center.invMass <= 0) { draggedIdx = -1; return; }
 
     float scale = g_config.sbScale;
-    // 鼠标移动的归一化位移
-    float du = normU - dragCenterU;
-    float dv = normV - dragCenterV;
-    float moveDist2 = du * du + dv * dv;
 
-    if (moveDist2 < 1e-10f) return;
-
-    // 截断检测: 中心质点的恢复力
+    // 鼠标在物理空间的目标位置
     float targetX = (normU * 2.0f - 1.0f) * scale;
     float targetY = (normV * 2.0f - 1.0f) * scale;
-    float dx = targetX - center.restX;
-    float dy = targetY - center.restY;
-    float dispLen = sqrtf(dx * dx + dy * dy);
+
+    // 截断检测: 中心质点的恢复力
+    float dx0 = targetX - center.restX;
+    float dy0 = targetY - center.restY;
+    float dispLen0 = sqrtf(dx0 * dx0 + dy0 * dy0);
     float k = g_config.sbSpringK * g_config.sbStiffness;
-    float force = k * dispLen;
+    float force = k * dispLen0;
     if (force > g_config.sbRmbDragBreak) {
         draggedIdx = -1;
         return;
     }
 
     // 影响半径内的所有自由质点都受力, 高斯衰减
-    float radius = g_config.sbRmbDragRadius;  // 归一化坐标空间
+    float radius = g_config.sbRmbDragRadius;
     float sigma2 = radius * radius * 0.5f;
+    // 拖拽力度系数: 控制每帧质点追随鼠标的速度
+    float dragStrength = g_config.sbRmbDragStrength;
 
     for (int idx : activeIndices) {
         if (particles[idx].invMass <= 0) continue;
@@ -671,15 +669,15 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
         // 高斯衰减权重
         float falloff = expf(-cd2 / sigma2);
 
-        // 目标位移 = 鼠标位移 × 衰减权重
-        float offsetX = du * falloff * 2.0f * scale;  // ×2: UV→NDC
-        float offsetY = dv * falloff * 2.0f * scale;
+        // 目标位置 = 鼠标位置 (每个质点都向鼠标位置移动, 但力度受衰减)
+        // 力驱动: 将prevPosition向当前位置反方向偏移 → Verlet产生追随速度
+        // 力度 = (target - current) × dragStrength × falloff
+        float fx = (targetX - p.px) * dragStrength * falloff;
+        float fy = (targetY - p.py) * dragStrength * falloff;
 
-        // 更新prevPosition产生速度(柔性拉拽, 不是硬定位)
-        p.prevX = p.px;
-        p.prevY = p.py;
-        p.px = p.restX + offsetX;
-        p.py = p.restY + offsetY;
+        // 修改prevPosition产生Verlet速度(柔性, 受弹簧+PBD约束限制)
+        p.prevX = p.px - fx;
+        p.prevY = p.py - fy;
     }
 
     // 更新拖拽中心(鼠标跟随)

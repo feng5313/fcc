@@ -59,6 +59,7 @@ struct IccConfig {
     float sbRmbImpulseRadius = 0.2f; // 右键单击冲量影响半径(归一化坐标)
     float sbRmbDragBreak = 5.0f;      // 右键拖拽截断力度(牛顿): 质点受力超过此值则释放
     float sbRmbDragRadius = 0.15f;    // 右键拖拽影响半径(归一化坐标): 高斯衰减范围
+    float sbRmbDragStrength = 0.3f;   // 右键拖拽力度(0~1): 质点追随鼠标的速度系数
     float rmbHoldDuration = 0.5f;     // 右键长按判定时长(秒): 按住超过此值触发切换
 
 
