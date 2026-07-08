@@ -492,13 +492,13 @@ bool runTestAll(double curTime) {
                 s_savedSpringK = g_config.sbSpringK;
                 s_savedIterations = g_config.sbIterations;
 
-                g_config.sbGravity = 0.05f;
+                g_config.sbGravity = 0.08f;
                 g_config.sbBulge = 0.5f;
                 g_config.sbDomeRatio = 1.0f;
-                g_config.sbDamping = 0.92f;
-                g_config.sbInitialImpulse = 0.3f;
+                g_config.sbDamping = 0.88f;   // 更低衰减→更明显振荡
+                g_config.sbInitialImpulse = 0.4f;  // 更大初始冲量
                 g_config.sbStiffness = 0.15f;
-                g_config.sbSpringK = 0.15f;
+                g_config.sbSpringK = 0.20f;   // 弹簧>重力, 维持dome
                 g_config.sbDragInfluence = 0.15f;
                 g_config.sbIterations = 4;
 
