@@ -49,7 +49,7 @@ struct IccConfig {
     float sbSpringK = 0.1f;          // 位置弹簧刚度(N/m): rest=原图=重力平衡
     float sbInitialImpulse = 0.02f;  // 初始冲量(米): prevY偏移, 模拟重力释放
     float sbDragInfluence = 2.0f;     // 拖拽惯性(m/s²)
-    float sbDomeHeight = 0.0f;        // 柔体拱顶高度(NDC): 0=平坦, 0.05~0.15=浅穹顶(1/4球面感)
+    float sbDomeHeight = 0.1f;        // 柔体拱顶高度(NDC): 0=平坦, 0.05~0.15=浅穹顶(1/4球面感)
 
 
     void load(const std::string& path);
