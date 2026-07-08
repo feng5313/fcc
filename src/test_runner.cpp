@@ -493,7 +493,7 @@ bool runTestAll(double curTime) {
                 s_savedIterations = g_config.sbIterations;
 
                 g_config.sbGravity = 0.08f;
-                g_config.sbBulge = 0.5f;
+                g_config.sbBulge = 0.8f;
                 g_config.sbDomeRatio = 1.0f;
                 g_config.sbDamping = 0.88f;   // 更低衰减→更明显振荡
                 g_config.sbInitialImpulse = 0.4f;  // 更大初始冲量
