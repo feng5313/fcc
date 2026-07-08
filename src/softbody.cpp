@@ -292,39 +292,9 @@ void SoftBodyDeformer::rebuild(int div) {
         float iv = (mv - imgMinY) / rangeY;
 
         if (isEdgeVertex(i, j)) {
-            p.invMass = 0;  // 边缘: 固定
-
-            // 在图片坐标空间吸附到最近的曲线边界点
-            const auto& curve = curves[p.curveIdx];
-            ImVec2 snapped = nearestPointOnPolygon(iu, iv, curve.densePath);
-            float du = snapped.x - iu;
-            float dv = snapped.y - iv;
-            float snapDist = sqrtf(du * du + dv * dv);
-
-            if (snapDist > 1e-6f && snapDist <= maxSnapDist) {
-                // 图片坐标 → mesh UV
-                float snapMu = imgMinX + snapped.x * rangeX;
-                float snapMv = imgMinY + snapped.y * rangeY;
-                // mesh UV → NDC → 物理坐标(米)
-                float newNdcX = snapMu * 2.0f - 1.0f;
-                float newNdcY = snapMv * 2.0f - 1.0f;
-                float newMx = newNdcX * scale;
-                float newMy = newNdcY * scale;
-
-                p.ndcX = newNdcX;
-                p.ndcY = newNdcY;
-                p.restX = newMx;
-                p.restY = newMy;
-                p.px = newMx;
-                p.py = newMy;
-                p.prevX = newMx;
-                p.prevY = newMy;
-
-                // 更新UV(纹理坐标=mesh UV), 使纹理在边界处正确映射
-                vertexBuffer[idx * 5 + 3] = snapMu;
-                vertexBuffer[idx * 5 + 4] = snapMv;
-                snappedCount++;
-            }
+            p.invMass = 0;  // 边缘: 固定, 保持在原始网格位置
+            // 不做吸附: 保持与非active邻居顶点的位置连续性, 避免锯齿
+            // 边缘精度靠足够高的meshDiv保证
             p.prevY = p.restY;  // 边缘无初始冲量
         } else {
             p.invMass = 1.0f;  // 内部: 自由
