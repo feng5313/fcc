@@ -40,7 +40,7 @@ struct IccConfig {
     // 柔体物理 — 质点-弹簧模型 (SI单位)
     float sbGravity = 9.8f;          // 重力加速度(m/s²): 固定9.8
     float sbScale = 0.1f;            // 物理缩放: 1 NDC = 此值米
-    float sbMass = 1.0f;             // 每个质点的质量(kg): 值越大恢复越慢, 与曲线面积无关
+    float sbMass = 1.0f;             // 每个质点质量: 值越大恢复越慢(影响阻尼), 与曲线面积无关
     int   sbMeshDivisions = 256;
     int   sbIterations = 6;           // PBD距离约束迭代
     float sbDamping = 0.08f;          // 阻尼系数(0=无阻尼/永振荡, 0.08=微弹, 0.3=明显阻尼, 1=瞬间停止)

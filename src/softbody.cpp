@@ -348,11 +348,7 @@ void SoftBodyDeformer::rebuild(int div) {
         }
     }
 
-    // 所有自由质点使用相同的invMass = 1/sbMass
-    // sbMass = 每个质点的质量:
-    //   小mass → 加速度大 → 恢复快
-    //   大mass → 加速度小 → 恢复慢
-    // 与曲线面积/质点数无关, 统一行为
+    // 每个自由质点的invMass = 1/sbMass (每质点质量, 与曲线面积无关)
     float invMassPerParticle = (g_config.sbMass > 1e-6f) ? 1.0f / g_config.sbMass : 1e6f;
     for (int idx : activeIndices) {
         if (particles[idx].invMass > 0)
@@ -455,7 +451,12 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
 
     // sb_damping是真正的阻尼系数(0=无阻尼/永振荡, 1=临界阻尼/瞬间停止)
     // 转换为Verlet速度保留因子: retention = 1 - damping
-    float damping = 1.0f - g_config.sbDamping;
+    // mass影响有效阻尼: mass越大 → 阻尼越低 → 振荡越多恢复越慢
+    // 这样mass参数有实际效果且不会导致数值不稳定
+    float massFactor = std::min(g_config.sbMass, 10.0f);  // clamp避免极端值
+    float effDamping = g_config.sbDamping / std::max(0.01f, massFactor);
+    effDamping = std::clamp(effDamping, 0.0f, 0.99f);
+    float damping = 1.0f - effDamping;
     float g = g_config.sbGravity;       // 9.8 m/s²
     int iterations = g_config.sbIterations;
     float stiffness = g_config.sbStiffness;
@@ -463,13 +464,11 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     float dragInf = g_config.sbDragInfluence;
     float domeHeight = g_config.sbDomeHeight;
 
-    // Müller et al. 2008 刚度映射
+    // Müller et al. 2008 刚度映射: 使stiffness与迭代次数无关
+    // 直接用stiffness做每次迭代乘数时: N次迭代后总效果 = 1-(1-s)^N
+    //   例如 s=0.5,N=6 → 总效果=98.4%, 几乎等于s=1.0, 参数失效
+    // 正确做法: k_corr = 1-(1-s)^(1/N), 使总效果恰好=s
     float k_corr = 1.0f - powf(1.0f - stiffness, 1.0f / std::max(1, iterations));
-
-    // PBD全局刚度受mass影响: mass越大→恢复越慢→PBD修正量越小
-    // 用1/mass缩放PBD, 使质量参数实际生效
-    float pbdMassScale = (g_config.sbMass > 1e-6f) ? (1.0f / g_config.sbMass) : 1e6f;
-    float kPBD_mass = k_corr * pbdMassScale;  // PBD刚度(含mass影响), 不clamp: mass<1时过矫正由多迭代收敛
 
     for (int step = 0; step < SUBSTEPS; step++) {
         // ================================================================
@@ -484,24 +483,24 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             float vy = (p.py - p.prevY) * damping;
 
             // 有效弹簧刚度 = 基础弹簧 × 材料刚度
-            // 加速度 a = -k*x/mass, mass=每个质点质量(不受体积影响)
             float mass = 1.0f / p.invMass;
             float k = g_config.sbSpringK * stiffness;
 
             // 穹顶高度影响边缘支撑强度 (半球物理类比):
+            // 半球面上边缘处表面接近垂直 → 支撑力趋近于0
+            // 使用二次衰减使效果更剧烈: edgeFactor²
             float edgeFactor = 1.0f - p.boundaryFade;  // 0=中心, 1=边缘
             float edgeWeak = edgeFactor * edgeFactor;   // 二次衰减
+            // domeHeight=0.2时边缘: stability = max(0.05, 1-0.2*5*1) = 0.05
+            // domeHeight=0.0时: stability = 1.0 (无影响)
             float stability = std::max(0.05f, 1.0f - domeHeight * edgeWeak * 5.0f);
             float kEff = k * stability;
 
-            // 边缘拖拽惯性增强
+            float gravityOffset = (kEff > 1e-6f) ? (g * mass / kEff) : 0.0f;
+            // 边缘拖拽惯性显著增强
             float dragEff = dragInf * (1.0f + edgeWeak * domeHeight * 4.0f);
-
-            // 弹簧加速度 = -kEff * 位移 / mass (mass=每质点质量, 与体积无关)
-            float dispX = p.px - p.restX;
-            float dispY = p.py - p.restY;
-            float ax = -kEff * dispX / mass - imageVelX * dragEff;
-            float ay = -kEff * dispY / mass - imageVelY * dragEff;
+            float ax = -kEff * (p.px - p.restX) / mass - imageVelX * dragEff;
+            float ay = -kEff * (p.py - p.restY + gravityOffset) / mass + g - imageVelY * dragEff;
 
             p.prevX = p.px;
             p.prevY = p.py;
@@ -511,7 +510,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
 
         // ================================================================
         // 步骤2: PBD距离约束 (保持相邻质点间距)
-        // mass通过invMass影响修正量分配: mass大→invMass小→修正少→更软
+        // 穹顶边缘的PBD约束同样减弱: 高dome边缘形状约束松弛 → 更易变形
         // ================================================================
         for (int iter = 0; iter < iterations; iter++) {
             for (const auto& c : constraints) {
@@ -526,12 +525,12 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
                 float wSum = pa.invMass + pb.invMass;
                 if (wSum < 1e-10f) continue;
 
-                // dome边缘PBD刚度减弱
+                // PBD约束刚度也受dome影响: 取两质点的平均stability
                 float edgeA = (1.0f - pa.boundaryFade);
                 float edgeB = (1.0f - pb.boundaryFade);
                 float avgEdge = (edgeA * edgeA + edgeB * edgeB) * 0.5f;
                 float pbdStability = std::max(0.1f, 1.0f - domeHeight * avgEdge * 4.0f);
-                float kEffPBD = kPBD_mass * pbdStability;
+                float kEffPBD = k_corr * pbdStability;
 
                 float correction = (dist - c.restLength) / dist * kEffPBD;
                 float wa = pa.invMass / wSum;
@@ -543,7 +542,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
                 pb.py -= dy * correction * wb;
             }
         }
-    }  // end SUBSTEPS loop
+    }
 
     // ================================================================
     // 柔体间碰撞 (参考 softbodies project solveCollisions)
