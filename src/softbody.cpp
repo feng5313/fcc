@@ -451,7 +451,9 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     const float actualDt = frameDt / SUBSTEPS;
     const float dt2 = actualDt * actualDt;
 
-    float damping = g_config.sbDamping;
+    // sb_damping是真正的阻尼系数(0=无阻尼/永振荡, 1=临界阻尼/瞬间停止)
+    // 转换为Verlet速度保留因子: retention = 1 - damping
+    float damping = 1.0f - g_config.sbDamping;
     float g = g_config.sbGravity;       // 9.8 m/s²
     int iterations = g_config.sbIterations;
     float stiffness = g_config.sbStiffness;

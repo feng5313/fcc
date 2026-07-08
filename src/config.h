@@ -43,7 +43,7 @@ struct IccConfig {
     float sbTotalMass = 1.0f;        // 曲线区域内所有质点总质量: 固定1kg
     int   sbMeshDivisions = 256;
     int   sbIterations = 6;           // PBD距离约束迭代
-    float sbDamping = 0.92f;          // Verlet速度保留(0.95=快衰减, 0.999=持续振荡)
+    float sbDamping = 0.08f;          // 阻尼系数(0=无阻尼/永振荡, 0.08=微弹, 0.3=明显阻尼, 1=瞬间停止)
     float sbPokeStrength = 0.002f;    // 戳刺力度(m)
     float sbStiffness = 1.0f;         // PBD约束刚度(0~1): 保持相邻间距
     float sbSpringK = 0.1f;          // 位置弹簧刚度(N/m): rest=原图=重力平衡
