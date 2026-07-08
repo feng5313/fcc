@@ -476,14 +476,13 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             float vx = (p.px - p.prevX) * damping;
             float vy = (p.py - p.prevY) * damping;
 
-            // 加速度 = 位置弹簧(恢复平衡点) + 拖拽惯性(滞后变形)
-            // 重力平衡: 弹簧力 + 重力 = 0 → 弹簧目标在 restY 下方 gravityOffset
-            //   gravityOffset = g*mass/k
-            //   ay = -k*(py - equilibrium)/mass + g
-            //      = -k*(py-restY+gravityOffset)/mass + g
-            //   py=restY时: ay = -k*gravityOffset/mass + g = -g + g = 0 (平衡!)
+            // 有效弹簧刚度 = 基础弹簧 × 材料刚度
+            // sbStiffness统一控制弹簧+PBD, 成为主导刚度的参数:
+            //   stiffness=1.0: 满弹簧+满PBD(刚体)
+            //   stiffness=0.5: 半弹簧+半PBD(果冻)
+            //   stiffness=0.1: 弱弹簧+弱PBD(流体)
             float mass = 1.0f / p.invMass;
-            float k = g_config.sbSpringK;
+            float k = g_config.sbSpringK * stiffness;
             float gravityOffset = (k > 1e-6f) ? (g * mass / k) : 0.0f;
             float ax = -k * (p.px - p.restX) / mass - imageVelX * dragInf;
             float ay = -k * (p.py - p.restY + gravityOffset) / mass + g - imageVelY * dragInf;
