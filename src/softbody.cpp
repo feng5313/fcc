@@ -378,12 +378,13 @@ void SoftBodyDeformer::setCurves(const std::vector<BezierCurve>& inCurves) {
 // update — Verlet积分 + PBD距离约束
 //
 // 物理模型:
-//   所有质点: Verlet惯性 + 位置弹簧(rest恢复) + PBD约束(保持间距)
-//   边缘质点(invMass=0): 固定在rest位置(PBD中不移动)
-//   内部质点(invMass>0): 自由变形
+//   边缘质点(invMass=0): 固定在rest位置（MVP统一处理图片位移）
+//   内部质点(invMass>0): Verlet惯性 + 位置弹簧 + 拖拽惯性力 + PBD约束
 //
-//   拖拽时通过imageVelX/Y给内部质点施加惯性力 → 变形 → PBD传播
-//   停止时弹簧拉回rest → 振荡衰减
+//   拖拽惯性力: F = -imageVel * dragInfluence
+//     拖拽时内部质点滞后于边缘 → 果冻变形
+//     停止时弹簧拉回rest → 振荡衰减
+//   无重力: 避免任何方向的永久偏移
 // ============================================================================
 void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     if (!active || meshDiv < 2) {
@@ -402,11 +403,11 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     int iterations = g_config.sbIterations;
     float stiffness = g_config.sbStiffness;
     float scale = g_config.sbScale;
+    float dragInf = g_config.sbDragInfluence;
 
     for (int step = 0; step < SUBSTEPS; step++) {
         // ================================================================
-        // 步骤1: Verlet积分 — 仅位置弹簧，无重力，无拖拽力
-        // 所有质点(含边缘)都保持rest位置，内部由物理决定
+        // 步骤1: Verlet积分 — 位置弹簧 + 拖拽惯性力（仅内部质点）
         // ================================================================
         for (int idx : activeIndices) {
             if (particles[idx].invMass <= 0) continue;
@@ -416,11 +417,11 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             float vx = (p.px - p.prevX) * damping;
             float vy = (p.py - p.prevY) * damping;
 
-            // 位置弹簧: F = -k*(pos - rest), 拉回原图位置
+            // 加速度 = 位置弹簧(恢复rest) + 拖拽惯性(滞后变形)
             float mass = 1.0f / p.invMass;
             float k = g_config.sbSpringK;
-            float ax = -k * (p.px - p.restX) / mass;
-            float ay = -k * (p.py - p.restY) / mass;
+            float ax = -k * (p.px - p.restX) / mass - imageVelX * dragInf;
+            float ay = -k * (p.py - p.restY) / mass - imageVelY * dragInf;
 
             p.prevX = p.px;
             p.prevY = p.py;
