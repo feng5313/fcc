@@ -39,7 +39,7 @@ struct IccConfig {
 
     // 柔体物理 — CPU 3D Verlet+PBD参数 (Z归一化驱动透视变形)
     float sbDomeRatio = 1.0f;        // 半球高度比
-    float sbBulge = 0.6f;            // 径向位移强度: 位移=Z*此值*曲线半径 (0.6=60%半径)
+    float sbBulge = 1.5f;            // 缩放强度: scale=1+Z*此值*(1-r), 越大凸起越强
     float sbGravity = 0.15f;         // 强重力(∝膨胀度, z_eq≈0.35)
     int   sbMeshDivisions = 256;
     int   sbIterations = 4;

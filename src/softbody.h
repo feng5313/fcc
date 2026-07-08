@@ -1,23 +1,19 @@
 #pragma once
 // ============================================================================
-// softbody.h — CPU 3D柔体物理引擎 (归一化Z驱动透视变形)
+// softbody.h — CPU 柔体物理引擎 (缩放驱动2D网格变形)
 //
-// 参照 D:\work\softbodies 的Verlet积分方法:
-//   velocity = (position - prevPosition) * damping + forces
-//   position += velocity
+// 核心设计:
+//   restZ = 0 (静止时完全平面, 与原图一致)
+//   Verlet积分: Z在[-0.5,1.5]振荡, 初始冲量启动振荡
+//   弹簧拉向Z=0, 重力∝Z (均趋于平面)
 //
-// 核心设计：Z物理在归一化[0,1]空间运算
-//   - physZ ∈ [0,1]: 0=平面, 1=完整dome高度
-//   - restZ_norm = 1.0 (完整半球形)
-//   - 弹簧力拉向Z=1.0, 重力∝Z_norm(平面零重力)
-//   - 平衡态: z_eq = springK/(springK+gravity) → dome保持>50%
+// 渲染: 以曲线中心为原点缩放顶点位置
+//   scale = 1 + Z * bulge * (1-r)   (r=归一化半径)
+//   Z>0→中心放大→纹理拉伸→果冻凸起
+//   Z=0→scale=1→与原图完全一致
+//   边缘r=1→scale=1→不变形
 //
-// 渲染：纯2D网格变形（无透视作弊）
-//   displacement = physZnorm * bulge * curveRadius * 0.12
-//   renderXY = physXY + dir * displacement
-//   → Z_norm越高顶点越向外扩展 → 曲线区域中心纹理放大 → 果冻凸起
-//
-// 顶点格式 [renderX, renderY, physZ_norm*domeMaxZ, u, v], stride=5*sizeof(float)
+// 顶点格式 [renderX, renderY, 0, u, v], stride=5*sizeof(float)
 // ============================================================================
 
 #include "imgui.h"
@@ -51,12 +47,10 @@ struct SBVertexState {
     float invMass;
     // 所属曲线索引(-1=外部)
     int   curveIdx;
-    // 从曲线中心的方向(预计算, 用于径向位移)
-    float dirX, dirY;
-    // 曲线最小半径(NDC空间, 用于位移缩放)
-    float curveRadius;
-    // 此顶点的最大dome高度(NDC空间, 用于渲染转换)
-    float domeMaxZ;
+    // 归一化半径(0=中心, 1=边缘)
+    float normR;
+    // 曲线中心在NDC空间
+    float centerNDCX, centerNDCY;
 };
 
 // ---- PBD距离约束(Z归一化空间, 仅约束Z) ----

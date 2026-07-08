@@ -1,16 +1,10 @@
 // ============================================================================
-// softbody.cpp — CPU 3D柔体物理引擎 (归一化Z驱动透视变形)
+// softbody.cpp — CPU 柔体物理引擎 (缩放驱动2D网格变形)
 //
-// 参照 D:\work\softbodies 的Verlet积分方法:
-//   velocity = (position - prevPosition) * damping + forces
-//   position += velocity
-//
-// Z物理在归一化[0,1]空间运算，避免NDC尺度不匹配：
-//   1. restZ_norm = sqrt(1-r²) ∈ [0,1] (半球比例)
-//   2. 弹簧力: 拉向restZ_norm → 维持dome形状
-//   3. 重力: ∝ Z_norm (平面零重力)
-//   4. PBD: 3D距离约束 (Z在归一化空间，XY在NDC空间)
-//   5. 渲染: actualZ = Z_norm * domeMaxZ, 透视位移 = dir * actualZ * K
+// 核心设计:
+//   restZ = 0 (静止完全平面, 与原图一致)
+//   Verlet: Z振荡(初始冲量启动), 弹簧+重力拉回0
+//   渲染: scale = 1 + Z * bulge * (1-r), 中心放大边缘不动
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "softbody.h"
@@ -84,9 +78,11 @@ void SoftBodyDeformer::initFlatMesh() {
 // ============================================================================
 // computeRenderVertices — 从物理状态计算渲染顶点
 //
-// 2D网格变形: 顶点沿径向(从曲线中心向外)位移, 位移量∝Z_norm * curveRadius
-// → 曲线区域中心纹理被放大 → 果冻凸起效果
-// 位移量与曲线半径成正比, 保证不同大小曲线的变形比例一致
+// 2D网格变形: 以曲线中心为原点缩放顶点位置
+//   scale = 1 + Z_norm * bulge * (1 - r)
+//   Z=0时scale=1 → 与原图完全一致(静止无畸变)
+//   Z>0时中心放大 → 纹理拉伸 → 果冻凸起
+//   边缘(r=1)scale=1 → 边缘不变形
 // ============================================================================
 void SoftBodyDeformer::computeRenderVertices() {
     float* vb = vertexBuffer.data();
@@ -98,17 +94,24 @@ void SoftBodyDeformer::computeRenderVertices() {
         float* py = &vb[idx * 5 + 1];
         float* pz = &vb[idx * 5 + 2];
 
-        // 径向位移: 位移量 = Z_norm * bulge * curveRadius(NDC)
-        // bulge直接是曲线半径的比例: bulge=0.3 → 最大位移=30%曲线半径
-        float displacement = s.physZnorm * bulge * s.curveRadius;
-        *px = s.physX + s.dirX * displacement;
-        *py = s.physY + s.dirY * displacement;
-        *pz = 0.0f;  // 纯2D变形, 不需要Z
+        // 以曲线中心为原点缩放: 中心放大, 边缘不动
+        float dx = s.physX - s.centerNDCX;
+        float dy = s.physY - s.centerNDCY;
+        float scale = 1.0f + s.physZnorm * bulge * (1.0f - s.normR);
+        *px = s.centerNDCX + dx * scale;
+        *py = s.centerNDCY + dy * scale;
+        *pz = 0.0f;
     }
 }
 
 // ============================================================================
-// rebuild — 从曲线重建3D物理状态 (Z归一化)
+// rebuild — 从曲线重建物理状态
+//
+// 关键设计:
+//   restZ = 0 (静止时完全平面, 与原图一致)
+//   physZ = 0 初始 (静止无畸变)
+//   prevZ = -impulse (负值→Verlet速度向上→Z开始增大→凸起)
+//   PBD约束: restLength=0 (相邻Z值趋于一致=平滑)
 // ============================================================================
 void SoftBodyDeformer::rebuild(int div) {
     meshDiv = div;
@@ -124,9 +127,9 @@ void SoftBodyDeformer::rebuild(int div) {
         states[i].physX = states[i].physY = 0;
         states[i].physZnorm = 0;
         states[i].restZnorm = 0;
-        states[i].domeMaxZ = 0;
-        states[i].dirX = states[i].dirY = 0;
-        states[i].curveRadius = 0;
+        states[i].normR = 0;
+        states[i].centerNDCX = 0;
+        states[i].centerNDCY = 0;
     }
     activeIndices.clear();
 
@@ -161,15 +164,6 @@ void SoftBodyDeformer::rebuild(int div) {
                 float r2 = (du * du) / rx2 + (dv * dv) / ry2;
                 float r = sqrtf(std::min(r2, 1.0f));
 
-                // 归一化半球高度: z_norm = sqrt(1-r²) ∈ [0,1]
-                float zNorm = sqrtf(std::max(0.0f, 1.0f - r * r));
-                float domeMaxZ = curve.domeHeight;  // NDC空间最大Z
-
-                // 从曲线中心的归一化方向(单位向量)
-                float dirLen = sqrtf(du * du + dv * dv);
-                float dirX = dirLen > 1e-8f ? (du / dirLen) : 0;
-                float dirY = dirLen > 1e-8f ? (dv / dirLen) : 0;
-
                 float distB = distToPolygon(u, v, curve.densePath);
                 float refR = std::min(curve.radiusX, curve.radiusY);
                 float edgeRatio = std::min(distB / refR, 1.0f);
@@ -179,29 +173,29 @@ void SoftBodyDeformer::rebuild(int div) {
                 s.origY = ndcY;
                 s.restX = ndcX;
                 s.restY = ndcY;
-                s.restZnorm = zNorm;       // 归一化rest
-                s.domeMaxZ = domeMaxZ;     // NDC最大Z
-                s.dirX = dirX;
-                s.dirY = dirY;
-                s.curveRadius = std::min(curve.radiusX, curve.radiusY) * 2.0f;  // UV→NDC
+                s.normR = r;                                       // 归一化半径
+                s.centerNDCX = curve.centerNDC.x;                  // 曲线中心NDC
+                s.centerNDCY = curve.centerNDC.y;
                 s.curveIdx = ci;
 
+                // 静止状态: Z=0 (完全平面, 与原图一致)
                 s.physX = ndcX;
                 s.physY = ndcY;
-                s.physZnorm = zNorm;       // 初始=rest
+                s.physZnorm = 0.0f;
+                s.restZnorm = 0.0f;
 
-                // 高质量(低invMass): 果冻重→振荡慢→变形大
-                if (edgeRatio < 0.06f) {
-                    s.invMass = 0;
+                // 边缘固定(invMass=0), 内部可变形
+                if (edgeRatio < 0.04f) {
+                    s.invMass = 0;  // 边缘锁死
                 } else {
-                    s.invMass = std::min(edgeRatio * 1.0f, 0.4f);  // 最大0.4=重质量
+                    s.invMass = std::min(edgeRatio * 1.5f, 0.5f);
                 }
 
-                // 初始冲量: prevZnorm > physZnorm → Z速度向下(压扁)
-                float impulseFactor = g_config.sbInitialImpulse;
+                // 初始冲量: prevZ < physZ → Verlet速度=physZ-prevZ > 0 → Z向上
+                float impulse = g_config.sbInitialImpulse;
                 s.prevX = s.physX;
                 s.prevY = s.physY;
-                s.prevZnorm = s.physZnorm + s.physZnorm * impulseFactor;
+                s.prevZnorm = s.physZnorm - impulse;  // 负值=向上速度
 
                 activeIndices.push_back(idx);
                 break;
@@ -209,7 +203,7 @@ void SoftBodyDeformer::rebuild(int div) {
         }
     }
 
-    // 构建约束 — 只约束Znorm（相邻顶点的Z差值）
+    // PBD约束: restLength=0 (相邻Z趋于一致=平滑曲面)
     constraints.clear();
     for (int j = 0; j < div; j++) {
         for (int i = 0; i < div; i++) {
@@ -220,9 +214,7 @@ void SoftBodyDeformer::rebuild(int div) {
                 if (i2 < 0 || i2 >= div || j2 < 0 || j2 >= div) return;
                 int idx2 = j2 * div + i2;
                 if (states[idx2].invMass <= 0) return;
-                // restLength = Znorm的差值
-                float dz = states[idx2].restZnorm - states[idx].restZnorm;
-                constraints.push_back({idx, idx2, dz});
+                constraints.push_back({idx, idx2, 0.0f});  // restLength=0
             };
 
             addCon(i + 1, j);
@@ -234,7 +226,6 @@ void SoftBodyDeformer::rebuild(int div) {
 
     active = !constraints.empty();
     computeRenderVertices();
-
     dbgPrint("[柔体] rebuild: div=%d, 曲线=%zu, 活跃顶点=%zu, 约束=%zu\n",
              div, curves.size(), activeIndices.size(), constraints.size());
 }
@@ -277,12 +268,10 @@ void SoftBodyDeformer::setCurves(const std::vector<BezierCurve>& inCurves) {
 }
 
 // ============================================================================
-// update — 3D Verlet积分 + PBD约束 (Z归一化)
+// update — Verlet积分 + PBD约束
 //
-// 平衡态分析 (归一化空间):
-//   (1 - z_eq) * springK = gravity * z_eq
-//   z_eq = springK / (springK + gravity)
-//   springK=0.15, gravity=0.08 → z_eq = 0.65 (dome保持65%高度!)
+// 弹簧拉向rest=0(平面), 初始冲量提供向上速度→Z振荡
+// Z>0: bulge凸起, Z<0: compress压缩, 最终趋于0(平面)
 // ============================================================================
 void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     if (!active || meshDiv < 2) {
@@ -290,10 +279,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
         return;
     }
 
-    // 子步进: 每帧分3步, 提高物理稳定性
     const int SUBSTEPS = 3;
     float subDt = 1.0f / SUBSTEPS;
-    // 每子步的阻尼 = total_damping^(1/N), 避免过度阻尼
     float subDamping = std::pow(g_config.sbDamping, 1.0f / SUBSTEPS);
 
     float damping = subDamping;
@@ -304,7 +291,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
 
     for (int step = 0; step < SUBSTEPS; step++) {
         // ================================================================
-        // 步骤1: 3D Verlet积分 (Z归一化)
+        // 步骤1: Verlet积分
         // ================================================================
         for (int idx : activeIndices) {
             if (states[idx].invMass <= 0) continue;
@@ -315,12 +302,12 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             float velY = (s.physY - s.prevY) * damping;
             float velZ = (s.physZnorm - s.prevZnorm) * damping;
 
-            // 弹簧力: XY拉向平面, Z拉向rest(半球形)
+            // 弹簧力: 拉向rest(=0, 平面)
             velX += (s.restX - s.physX) * springK * subDt;
             velY += (s.restY - s.physY) * springK * subDt;
             velZ += (s.restZnorm - s.physZnorm) * springK * subDt;
 
-            // 重力: ∝ Z_norm (平面零重力, 完全膨胀最大)
+            // 重力: ∝ Z (Z>0时下拉, Z<0时上推 → 振荡阻尼)
             velZ -= gravity * s.physZnorm * subDt;
 
             // 拖拽惯性
@@ -335,12 +322,13 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             s.physY += velY;
             s.physZnorm += velZ;
 
-            if (s.physZnorm < 0) s.physZnorm = 0;
-            if (s.physZnorm > 1.2f) s.physZnorm = 1.2f;
+            // Z允许负值(压缩), 但限制范围
+            if (s.physZnorm < -0.5f) s.physZnorm = -0.5f;
+            if (s.physZnorm > 1.5f) s.physZnorm = 1.5f;
         }
 
         // ================================================================
-        // 步骤2: PBD约束 (仅Znorm空间, 保持相邻Z差值)
+        // 步骤2: PBD约束 (相邻Z趋于一致=平滑曲面)
         // ================================================================
         for (int iter = 0; iter < iterations; iter++) {
             for (const auto& c : constraints) {
@@ -368,9 +356,9 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
         auto& s = states[idx];
         if (!std::isfinite(s.physX)) { s.physX = s.restX; s.prevX = s.restX; }
         if (!std::isfinite(s.physY)) { s.physY = s.restY; s.prevY = s.restY; }
-        if (!std::isfinite(s.physZnorm)) { s.physZnorm = s.restZnorm; s.prevZnorm = s.restZnorm; }
-        if (s.physZnorm < 0) s.physZnorm = 0;
-        if (s.physZnorm > 1.2f) s.physZnorm = 1.2f;
+        if (!std::isfinite(s.physZnorm)) { s.physZnorm = 0; s.prevZnorm = 0; }
+        if (s.physZnorm < -0.5f) s.physZnorm = -0.5f;
+        if (s.physZnorm > 1.5f) s.physZnorm = 1.5f;
     }
 
     computeRenderVertices();
@@ -378,16 +366,13 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     static int s_dbgCount = 0;
     if (s_dbgCount++ % 60 == 0) {
         float maxDisp = maxDisplacement();
-        // 采样中心顶点的physZ
         float centerZ = 0; int zCount = 0;
         for (int idx : activeIndices) {
-            if (states[idx].physZnorm > 0.01f) { centerZ += states[idx].physZnorm; zCount++; }
+            if (states[idx].physZnorm != 0.0f) { centerZ += states[idx].physZnorm; zCount++; }
         }
         if (zCount > 0) centerZ /= zCount;
-        dbgPrint("[柔体DBG] maxDisp=%.5f avgZ=%.4f bulge=%.2f domeMaxZ(target)=%.4f active=%zu\n",
-                 maxDisp, centerZ, g_config.sbBulge,
-                 activeIndices.empty() ? 0 : states[activeIndices[0]].domeMaxZ,
-                 activeIndices.size());
+        dbgPrint("[柔体DBG] maxDisp=%.5f avgZ=%.4f bulge=%.2f active=%zu\n",
+                 maxDisp, centerZ, g_config.sbBulge, activeIndices.size());
     }
 }
 
@@ -458,10 +443,9 @@ float SoftBodyDeformer::maxDisplacement() const {
         const auto& s = states[idx];
         float dx = s.physX - s.restX;
         float dy = s.physY - s.restY;
-        float dzNorm = s.physZnorm - s.restZnorm;
-        float dzActual = dzNorm * s.domeMaxZ;
-        if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dzActual)) continue;
-        float d = sqrtf(dx * dx + dy * dy + dzActual * dzActual);
+        float dz = s.physZnorm;
+        if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) continue;
+        float d = sqrtf(dx * dx + dy * dy + dz * dz);
         if (d > maxD) maxD = d;
     }
     return maxD;
