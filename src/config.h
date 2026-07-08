@@ -37,18 +37,18 @@ struct IccConfig {
     int bezierControlPoints = 8;     // 每条曲线的控制点数量
     float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
 
-    // 柔体物理 — CPU 3D Verlet+PBD参数 (Z驱动透视变形)
+    // 柔体物理 — CPU 3D Verlet+PBD参数 (Z归一化驱动透视变形)
     float sbDomeRatio = 0.5f;        // 半球高度比 (domeH = max(rx,ry) * ratio)
-    float sbBulge = 1.0f;            // 透视位移强度 (Z→XY扩展, 模拟3D凸起)
-    float sbGravity = 0.08f;         // 重力(Z方向向下, ∝膨胀度, 果冻下垂)
+    float sbBulge = 0.3f;            // 透视位移强度 (Z→XY扩展, <0.5避免翻转)
+    float sbGravity = 0.05f;         // 重力(∝Z膨胀度, 平面零重力)
     int   sbMeshDivisions = 256;     // 图片网格细分度
     int   sbIterations = 4;          // PBD约束迭代次数
-    float sbDamping = 0.95f;         // Verlet速度衰减(0.9~0.99)
-    float sbInitialImpulse = 0.4f;   // 初始冲量(启动振荡, 压扁Z)
-    float sbPokeStrength = 0.15f;    // 戳刺力度(主要影响Z)
+    float sbDamping = 0.96f;         // Verlet速度衰减(0.9~0.99)
+    float sbInitialImpulse = 0.1f;   // 初始冲量(压扁Z启动振荡)
+    float sbPokeStrength = 0.10f;    // 戳刺力度(主要影响Z)
     float sbStiffness = 0.15f;       // PBD约束刚度(越低越软)
-    float sbSpringK = 0.15f;         // 弹簧力(拉向rest位置, 维持半球形, 需>gravity)
-    float sbDragInfluence = 0.15f;   // 拖拽对柔体的影响力(XY晃动)
+    float sbSpringK = 0.15f;         // 弹簧力(拉向rest, 维持dome, 需>gravity)
+    float sbDragInfluence = 0.15f;   // 拖拽对柔体影响力(XY晃动)
 
 
     void load(const std::string& path);

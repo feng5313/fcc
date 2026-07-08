@@ -412,13 +412,13 @@ bool runTestAll(double curTime) {
                 s_savedDragInfluence = g_config.sbDragInfluence;
                 s_savedSpringK = g_config.sbSpringK;
                 s_savedIterations = g_config.sbIterations;
-                // 高柔软度测试参数：强初始冲量→明显振荡
-                g_config.sbGravity = 0.08f;        // 重力(∝膨胀度, 平面零重力)
-                g_config.sbBulge = 1.0f;           // 透视位移强度
-                g_config.sbDomeRatio = 0.5f;       // 较高半球
-                g_config.sbDamping = 0.93f;        // 较低衰减→持续振荡
-                g_config.sbInitialImpulse = 0.5f;  // 强初始冲量
-                g_config.sbStiffness = 0.12f;      // 较软约束
+                // 高柔软度测试参数
+                g_config.sbGravity = 0.05f;        // 低重力(∝膨胀度)
+                g_config.sbBulge = 0.3f;           // 安全透视位移(避免三角形翻转)
+                g_config.sbDomeRatio = 0.5f;       // 半球
+                g_config.sbDamping = 0.94f;        // 中低衰减→可见振荡
+                g_config.sbInitialImpulse = 0.1f;  // 温和冲量
+                g_config.sbStiffness = 0.15f;      // 中等约束
                 g_config.sbSpringK = 0.15f;        // 弹簧维持dome(>gravity)
                 g_config.sbDragInfluence = 0.15f;
                 g_config.sbIterations = 4;
@@ -489,9 +489,9 @@ bool runTestAll(double curTime) {
             struct ShotInfo { bool* flag; float minT; float maxT; const char* fname; };
             static bool s_shot1 = false, s_shot2 = false, s_shot3 = false;
             ShotInfo shots[] = {
-                {&s_shot1, 0.03f, 0.40f, "icc_softbody_wobble.png"},
-                {&s_shot2, 0.40f, 0.60f, "icc_softbody_wobble2.png"},
-                {&s_shot3, 0.60f, 1.00f, "icc_softbody_wobble3.png"},
+                {&s_shot1, 0.20f, 0.50f, "icc_softbody_wobble.png"},
+                {&s_shot2, 0.80f, 1.20f, "icc_softbody_wobble2.png"},
+                {&s_shot3, 1.80f, 2.50f, "icc_softbody_wobble3.png"},
             };
             for (auto& shot : shots) {
                 if (*shot.flag || elapsed < shot.minT || elapsed > shot.maxT) continue;
