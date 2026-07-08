@@ -224,21 +224,33 @@ void SoftBodyDeformer::rebuild(int div) {
             float iu = (mu - imgMinX) / rangeX;
             float iv = (mv - imgMinY) / rangeY;
 
+            // 融合模式: 检查所有曲线, 计算到每个曲线边界的距离
+            // 在重叠区域, 取最大边界距离 → 重叠区域被视为联合体内部
+            bool insideAny = false;
+            float ndcX = mu * 2.0f - 1.0f;
+            float ndcY = mv * 2.0f - 1.0f;
+            float mx = ndcX * scale;
+            float my = ndcY * scale;
+            int bestCurve = -1;      // 边界距离最大的曲线(用于dome渲染)
+            float bestDistB = -1.0f;  // 最大边界距离
+
             for (int ci = 0; ci < (int)curves.size(); ci++) {
                 const auto& curve = curves[ci];
-                // BB测试和相交测试都使用图片坐标
                 if (iu < curve.bbMin.x || iu > curve.bbMax.x ||
                     iv < curve.bbMin.y || iv > curve.bbMax.y)
                     continue;
                 if (!pointInPolygon(iu, iv, curve.densePath))
                     continue;
 
-                // NDC→物理坐标(米), NDC使用mesh UV
-                float ndcX = mu * 2.0f - 1.0f;
-                float ndcY = mv * 2.0f - 1.0f;
-                float mx = ndcX * scale;
-                float my = ndcY * scale;
+                insideAny = true;
+                float dB = distToPolygon(iu, iv, curve.densePath);
+                if (dB > bestDistB) {
+                    bestDistB = dB;
+                    bestCurve = ci;
+                }
+            }
 
+            if (insideAny) {
                 auto& p = particles[idx];
                 p.ndcX = ndcX;
                 p.ndcY = ndcY;
@@ -248,11 +260,10 @@ void SoftBodyDeformer::rebuild(int div) {
                 p.py = my;
                 p.prevX = mx;
                 p.prevY = my;
-                p.curveIdx = ci;
-                p.boundaryFade = 0;  // 后面计算
+                p.curveIdx = bestCurve;  // 最深曲线, 用于dome渲染
+                p.boundaryFade = 0;      // 后面计算
 
                 activeIndices.push_back(idx);
-                break;
             }
         }
     }
@@ -292,11 +303,26 @@ void SoftBodyDeformer::rebuild(int div) {
         float iu = (mu - imgMinX) / rangeX;
         float iv = (mv - imgMinY) / rangeY;
 
-        // 到曲线边界的距离(图片坐标空间)
-        float distB = distToPolygon(iu, iv, curves[p.curveIdx].densePath);
-        // 使用max而非min: 细长曲线时短轴方向也需要足够宽的过渡带
-        float refR = std::max(curves[p.curveIdx].radiusX, curves[p.curveIdx].radiusY);
-        // boundaryFade: 0=边缘, 1=中心
+        // 融合模式: 到所有包含此顶点的曲线边界的最大距离(联合体内部深度)
+        // 重叠区域: 两曲线的边界距离都较大 → 被视为联合体内部
+        float distB = 0.0f;
+        float refR = 1.0f;
+        for (int ci2 = 0; ci2 < (int)curves.size(); ci2++) {
+            const auto& curve2 = curves[ci2];
+            if (iu < curve2.bbMin.x || iu > curve2.bbMax.x ||
+                iv < curve2.bbMin.y || iv > curve2.bbMax.y)
+                continue;
+            if (!pointInPolygon(iu, iv, curve2.densePath))
+                continue;
+            float dB2 = distToPolygon(iu, iv, curve2.densePath);
+            float refR2 = std::max(curve2.radiusX, curve2.radiusY);
+            // 取所有包含此顶点的曲线中, 最大边界距离
+            if (dB2 > distB) {
+                distB = dB2;
+                refR = refR2;
+            }
+        }
+        // boundaryFade: 0=联合体边缘, 1=联合体中心
         // 过渡带 = max(50%半径, 至少24个网格单元) 保证足够平滑
         float cellSizeImg = 1.0f / ((div - 1) * std::max(rangeX, rangeY));
         float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
