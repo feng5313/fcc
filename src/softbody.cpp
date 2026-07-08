@@ -459,6 +459,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     float stiffness = g_config.sbStiffness;
     float scale = g_config.sbScale;
     float dragInf = g_config.sbDragInfluence;
+    float domeHeight = g_config.sbDomeHeight;
 
     // Müller et al. 2008 刚度映射: 使stiffness与迭代次数无关
     // 直接用stiffness做每次迭代乘数时: N次迭代后总效果 = 1-(1-s)^N
@@ -485,9 +486,21 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             //   stiffness=0.1: 弱弹簧+弱PBD(流体)
             float mass = 1.0f / p.invMass;
             float k = g_config.sbSpringK * stiffness;
-            float gravityOffset = (k > 1e-6f) ? (g * mass / k) : 0.0f;
-            float ax = -k * (p.px - p.restX) / mass - imageVelX * dragInf;
-            float ay = -k * (p.py - p.restY + gravityOffset) / mass + g - imageVelY * dragInf;
+
+            // 穹顶高度影响边缘支撑强度 (物理类比):
+            // 半球面上, 边缘处表面法线接近水平 → 垂直支撑力极弱
+            // boundaryFade: 0=边缘, 1=中心
+            // domeHeight越大 → 边缘k越小 → 边缘晃动越明显
+            float edgeFactor = 1.0f - p.boundaryFade;  // 0=中心, 1=边缘
+            float stability = 1.0f - domeHeight * edgeFactor * 3.0f;
+            stability = std::max(0.1f, stability);  // 最低10%支撑
+            float kEff = k * stability;
+
+            float gravityOffset = (kEff > 1e-6f) ? (g * mass / kEff) : 0.0f;
+            // 边缘拖拽惯性更强: dome高时边缘更容易晃动
+            float dragEff = dragInf * (1.0f + edgeFactor * domeHeight * 2.0f);
+            float ax = -kEff * (p.px - p.restX) / mass - imageVelX * dragEff;
+            float ay = -kEff * (p.py - p.restY + gravityOffset) / mass + g - imageVelY * dragEff;
 
             p.prevX = p.px;
             p.prevY = p.py;
