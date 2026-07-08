@@ -12,10 +12,10 @@
 //   - 弹簧力拉向Z=1.0, 重力∝Z_norm(平面零重力)
 //   - 平衡态: z_eq = springK/(springK+gravity) → dome保持>50%
 //
-// 渲染：从归一化Z计算透视位移
-//   actualZ = physZ_norm * domeMaxZ  (转换到NDC空间)
-//   renderXY = physXY + dir * actualZ * perspectiveK
-//   → Z越高顶点越向外扩展 → 真实3D凸起效果
+// 渲染：纯2D网格变形（无透视作弊）
+//   displacement = physZnorm * bulge * curveRadius * 0.12
+//   renderXY = physXY + dir * displacement
+//   → Z_norm越高顶点越向外扩展 → 曲线区域中心纹理放大 → 果冻凸起
 //
 // 顶点格式 [renderX, renderY, physZ_norm*domeMaxZ, u, v], stride=5*sizeof(float)
 // ============================================================================
@@ -51,8 +51,10 @@ struct SBVertexState {
     float invMass;
     // 所属曲线索引(-1=外部)
     int   curveIdx;
-    // 从曲线中心的方向(预计算, 用于透视位移)
+    // 从曲线中心的方向(预计算, 用于径向位移)
     float dirX, dirY;
+    // 曲线最小半径(NDC空间, 用于位移缩放)
+    float curveRadius;
     // 此顶点的最大dome高度(NDC空间, 用于渲染转换)
     float domeMaxZ;
 };

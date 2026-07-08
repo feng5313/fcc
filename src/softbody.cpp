@@ -84,12 +84,13 @@ void SoftBodyDeformer::initFlatMesh() {
 // ============================================================================
 // computeRenderVertices — 从物理状态计算渲染顶点
 //
-// actualZ = physZnorm * domeMaxZ      (归一化Z → NDC空间Z)
-// renderXY = physXY + dir * actualZ * perspectiveK
+// 2D网格变形: 顶点沿径向(从曲线中心向外)位移, 位移量∝Z_norm * curveRadius
+// → 曲线区域中心纹理被放大 → 果冻凸起效果
+// 位移量与曲线半径成正比, 保证不同大小曲线的变形比例一致
 // ============================================================================
 void SoftBodyDeformer::computeRenderVertices() {
-    float perspectiveK = g_config.sbBulge;
     float* vb = vertexBuffer.data();
+    float bulge = g_config.sbBulge;
 
     for (int idx : activeIndices) {
         const auto& s = states[idx];
@@ -97,14 +98,12 @@ void SoftBodyDeformer::computeRenderVertices() {
         float* py = &vb[idx * 5 + 1];
         float* pz = &vb[idx * 5 + 2];
 
-        // 透视膨胀：Z越高顶点越向外推
-        // displacement = physZnorm * domeMaxZ * perspectiveK
-        // domeMaxZ是曲线半径量级(~0.1-0.3)，perspectiveK控制强度
-        float actualZ = s.physZnorm * s.domeMaxZ;
-        float displacement = actualZ * perspectiveK;
+        // 径向位移: 位移量 = Z_norm * bulge * curveRadius(NDC)
+        // bulge直接是曲线半径的比例: bulge=0.3 → 最大位移=30%曲线半径
+        float displacement = s.physZnorm * bulge * s.curveRadius;
         *px = s.physX + s.dirX * displacement;
         *py = s.physY + s.dirY * displacement;
-        *pz = actualZ;
+        *pz = 0.0f;  // 纯2D变形, 不需要Z
     }
 }
 
@@ -127,6 +126,7 @@ void SoftBodyDeformer::rebuild(int div) {
         states[i].restZnorm = 0;
         states[i].domeMaxZ = 0;
         states[i].dirX = states[i].dirY = 0;
+        states[i].curveRadius = 0;
     }
     activeIndices.clear();
 
@@ -183,6 +183,7 @@ void SoftBodyDeformer::rebuild(int div) {
                 s.domeMaxZ = domeMaxZ;     // NDC最大Z
                 s.dirX = dirX;
                 s.dirY = dirY;
+                s.curveRadius = std::min(curve.radiusX, curve.radiusY) * 2.0f;  // UV→NDC
                 s.curveIdx = ci;
 
                 s.physX = ndcX;

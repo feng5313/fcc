@@ -49,6 +49,7 @@ void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
     float dispW = baseW * scale;
     float dispH = baseH * scale;
 
+    // 正交投影（基础2D渲染）
     render::Mat4 ortho;
     for (int i = 0; i < 16; ++i) ortho[i] = 0.0f;
     ortho[0] = 2.0f / fboW;
@@ -186,12 +187,14 @@ void renderFrame() {
         ImGui::SetCursorScreenPos(ImVec2(cx - dispW * 0.5f, cy - dispH * 0.5f));
         ImGui::InvisibleButton("##img", ImVec2(dispW, dispH));
 
-        // 在图像上绘制贝塞尔曲线覆盖层
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        float ocx = v.screenW * 0.5f + v.offsetX;
-        float ocy = v.screenH * 0.5f + v.offsetY;
-        drawOverlay(dl, ocx, ocy, dispW, dispH, (float)v.rotation,
-                    (float)v.lastMouseX, (float)v.lastMouseY, g_config.bezierHandleRadius);
+        // 在图像上绘制贝塞尔曲线覆盖层（仅在visible时）
+        if (g_overlay.visible) {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            float ocx = v.screenW * 0.5f + v.offsetX;
+            float ocy = v.screenH * 0.5f + v.offsetY;
+            drawOverlay(dl, ocx, ocy, dispW, dispH, (float)v.rotation,
+                        (float)v.lastMouseX, (float)v.lastMouseY, g_config.bezierHandleRadius);
+        }
     }
 
     // 信息栏
