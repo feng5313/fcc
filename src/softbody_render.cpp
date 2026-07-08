@@ -41,6 +41,7 @@ struct SBConfigSnapshot {
     float sbDomeHeight;
     float shadowBlur;
     float shadowSpread;
+    int   sbCollisionIterations;
 
     bool operator==(const SBConfigSnapshot& o) const {
         return sbScale == o.sbScale &&
@@ -56,7 +57,8 @@ struct SBConfigSnapshot {
                sbPokeStrength == o.sbPokeStrength &&
                sbDomeHeight == o.sbDomeHeight &&
                shadowBlur == o.shadowBlur &&
-               shadowSpread == o.shadowSpread;
+               shadowSpread == o.shadowSpread &&
+               sbCollisionIterations == o.sbCollisionIterations;
     }
 };
 
@@ -66,7 +68,7 @@ static SBConfigSnapshot snapshotConfig() {
         g_config.sbIterations, g_config.sbDamping, g_config.sbGravity,
         g_config.sbDragInfluence, g_config.sbStiffness, g_config.sbSpringK,
         g_config.sbInitialImpulse, g_config.sbPokeStrength, g_config.sbDomeHeight,
-        g_config.shadowBlur, g_config.shadowSpread
+        g_config.shadowBlur, g_config.shadowSpread, g_config.sbCollisionIterations
     };
 }
 

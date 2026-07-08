@@ -20,6 +20,7 @@
 #include "imgui.h"
 #include <vector>
 #include <cmath>
+#include <cstdint>
 
 // ---- 曲线区域信息 ----
 struct SoftBodyCurve {
@@ -46,6 +47,9 @@ struct SBParticle {
     int curveIdx;
     // 到曲线边界的归一化距离(0=边缘, 1=中心), 用于穹顶边缘衰减
     float boundaryFade;
+    // 曲线归属位掩码: bit i = 顶点在曲线i内部
+    // 用于PBD约束(共享曲线才连接)和碰撞(不共享曲线才碰撞)
+    uint32_t curveMask = 0;
 };
 
 // ---- PBD距离约束 (2D, 保持相邻质点间距) ----
@@ -85,6 +89,7 @@ struct SoftBodyDeformer {
     void initFlatMesh();
     float maxDisplacement() const;
     void computeRenderVertices();
+    void resolveCollisions();
 };
 
 extern SoftBodyDeformer g_softbody;

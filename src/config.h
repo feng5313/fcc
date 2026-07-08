@@ -51,6 +51,9 @@ struct IccConfig {
     float sbDragInfluence = 2.0f;     // 拖拽惯性(m/s²)
     float sbDomeHeight = 0.1f;        // 柔体拱顶高度(NDC): 0=平坦, 0.05~0.15=浅穹顶(1/4球面感)
 
+    // 柔体间碰撞 (参考softbodies project)
+    int   sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
+
 
     void load(const std::string& path);
     void save(const std::string& path) const;

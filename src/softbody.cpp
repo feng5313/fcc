@@ -224,8 +224,7 @@ void SoftBodyDeformer::rebuild(int div) {
             float iu = (mu - imgMinX) / rangeX;
             float iv = (mv - imgMinY) / rangeY;
 
-            // 融合模式: 检查所有曲线, 计算到每个曲线边界的距离
-            // 在重叠区域, 取最大边界距离 → 重叠区域被视为联合体内部
+            // 融合模式: 检查所有曲线, 构建curveMask
             bool insideAny = false;
             float ndcX = mu * 2.0f - 1.0f;
             float ndcY = mv * 2.0f - 1.0f;
@@ -233,6 +232,7 @@ void SoftBodyDeformer::rebuild(int div) {
             float my = ndcY * scale;
             int bestCurve = -1;      // 边界距离最大的曲线(用于dome渲染)
             float bestDistB = -1.0f;  // 最大边界距离
+            uint32_t mask = 0;        // 曲线归属位掩码
 
             for (int ci = 0; ci < (int)curves.size(); ci++) {
                 const auto& curve = curves[ci];
@@ -243,6 +243,7 @@ void SoftBodyDeformer::rebuild(int div) {
                     continue;
 
                 insideAny = true;
+                mask |= (1u << ci);
                 float dB = distToPolygon(iu, iv, curve.densePath);
                 if (dB > bestDistB) {
                     bestDistB = dB;
@@ -262,6 +263,7 @@ void SoftBodyDeformer::rebuild(int div) {
                 p.prevY = my;
                 p.curveIdx = bestCurve;  // 最深曲线, 用于dome渲染
                 p.boundaryFade = 0;      // 后面计算
+                p.curveMask = mask;
 
                 activeIndices.push_back(idx);
             }
@@ -272,9 +274,13 @@ void SoftBodyDeformer::rebuild(int div) {
     // 边缘检测: 4邻居中有任一在曲线外 → 边缘顶点(固定)
     // ================================================================
     auto isEdgeVertex = [&](int i, int j) -> bool {
+        uint32_t myMask = particles[j * div + i].curveMask;
         auto checkNeighbor = [&](int ni, int nj) -> bool {
-            if (ni < 0 || ni >= div || nj < 0 || nj >= div) return true; // 网格外=边缘
-            return particles[nj * div + ni].curveIdx < 0; // 邻居在曲线外→此点是边缘
+            if (ni < 0 || ni >= div || nj < 0 || nj >= div) return true;
+            uint32_t nbMask = particles[nj * div + ni].curveMask;
+            if (nbMask == 0) return true;                       // 邻居在所有曲线外→边缘
+            if ((myMask & nbMask) == 0) return true;            // 不共享任何曲线→边缘(碰撞面)
+            return false;
         };
         return checkNeighbor(i-1, j) || checkNeighbor(i+1, j) ||
                checkNeighbor(i, j-1) || checkNeighbor(i, j+1);
@@ -364,6 +370,8 @@ void SoftBodyDeformer::rebuild(int div) {
                 if (i2 < 0 || i2 >= div || j2 < 0 || j2 >= div) return;
                 int idx2 = j2 * div + i2;
                 if (particles[idx2].curveIdx < 0) return;
+                // PBD约束: 仅连接共享至少一条曲线的顶点(同柔体或重叠区域)
+                if ((particles[idx].curveMask & particles[idx2].curveMask) == 0) return;
                 float dx = particles[idx2].restX - particles[idx].restX;
                 float dy = particles[idx2].restY - particles[idx].restY;
                 float dist = sqrtf(dx * dx + dy * dy);
@@ -515,6 +523,11 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
         }
     }
 
+    // ================================================================
+    // 柔体间碰撞 (参考 softbodies project solveCollisions)
+    // ================================================================
+    resolveCollisions();
+
     // NaN保护
     for (int idx : activeIndices) {
         auto& p = particles[idx];
@@ -575,6 +588,107 @@ void SoftBodyDeformer::clear() {
     if (meshDiv > 0) {
         for (auto& p : particles) { p.invMass = 0; p.curveIdx = -1; }
         initFlatMesh();
+    }
+}
+
+// ============================================================================
+// resolveCollisions — 柔体间碰撞 (参考 softbodies solveCollisions)
+//
+// 算法:
+//   1. 构建均匀空间哈希网格 (物理坐标空间)
+//   2. 对每个活跃顶点, 检查3x3邻域中不共享曲线的其他顶点
+//   3. 球-球碰撞: 若距离 < 2*collRadius, 按PBD方式推开
+//   4. 迭代求解提高稳定性
+// ============================================================================
+void SoftBodyDeformer::resolveCollisions() {
+    if (curves.size() < 2 || activeIndices.empty()) return;
+    if (g_config.sbCollisionIterations <= 0) return;
+
+    const int CGRID = 48;
+    const float scale = g_config.sbScale;
+    const float invScale = 1.0f / scale;
+    const float cCellNDC = 2.0f / CGRID;
+    const float meshCellPhys = (2.0f / (meshDiv - 1)) * scale;
+    const float collRadius = meshCellPhys * 1.5f;
+    const float minDist = collRadius * 2.0f;
+    const float minDist2 = minDist * minDist;
+
+    // 复用静态缓冲区避免每帧分配
+    static std::vector<int> cellHead;
+    static std::vector<int> cellNext;
+    cellHead.assign(CGRID * CGRID, -1);
+    cellNext.assign(activeIndices.size(), -1);
+
+    for (int iter = 0; iter < g_config.sbCollisionIterations; iter++) {
+        // 构建空间哈希
+        std::fill(cellHead.begin(), cellHead.end(), -1);
+        for (int i = 0; i < (int)activeIndices.size(); i++) {
+            const auto& p = particles[activeIndices[i]];
+            int cx = (int)((p.px * invScale + 1.0f) / cCellNDC);
+            int cy = (int)((p.py * invScale + 1.0f) / cCellNDC);
+            cx = std::clamp(cx, 0, CGRID - 1);
+            cy = std::clamp(cy, 0, CGRID - 1);
+            int h = cy * CGRID + cx;
+            cellNext[i] = cellHead[h];
+            cellHead[h] = i;
+        }
+
+        // 碰撞检测与响应
+        for (int i = 0; i < (int)activeIndices.size(); i++) {
+            int idx = activeIndices[i];
+            const auto& pa = particles[idx];
+            if (pa.invMass <= 0 && iter == 0) {} // 固定点也参与(推对方)
+
+            int cx = (int)((pa.px * invScale + 1.0f) / cCellNDC);
+            int cy = (int)((pa.py * invScale + 1.0f) / cCellNDC);
+            cx = std::clamp(cx, 0, CGRID - 1);
+            cy = std::clamp(cy, 0, CGRID - 1);
+
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    int nx = cx + dx, ny = cy + dy;
+                    if (nx < 0 || nx >= CGRID || ny < 0 || ny >= CGRID) continue;
+                    int h = ny * CGRID + nx;
+                    for (int j = cellHead[h]; j >= 0; j = cellNext[j]) {
+                        if (j <= i) continue;  // 避免重复检测
+                        int idx2 = activeIndices[j];
+                        const auto& pb = particles[idx2];
+
+                        // 跳过共享曲线的对(同柔体或重叠融合区)
+                        if ((pa.curveMask & pb.curveMask) != 0) continue;
+
+                        float ddx = pb.px - pa.px;
+                        float ddy = pb.py - pa.py;
+                        float d2 = ddx * ddx + ddy * ddy;
+                        if (d2 >= minDist2 || d2 < 1e-12f) continue;
+
+                        float d = sqrtf(d2);
+                        float overlap = (minDist - d) * 0.5f;
+                        float dirX = ddx / d, dirY = ddy / d;
+
+                        float w0 = pa.invMass;
+                        float w1 = pb.invMass;
+                        float wSum = w0 + w1;
+                        if (wSum < 1e-10f) continue;
+
+                        float pushA = overlap * (w0 / wSum);
+                        float pushB = overlap * (w1 / wSum);
+
+                        particles[idx].px -= dirX * pushA;
+                        particles[idx].py -= dirY * pushA;
+                        particles[idx2].px += dirX * pushB;
+                        particles[idx2].py += dirY * pushB;
+                    }
+                }
+            }
+        }
+    }
+
+    static int s_collDbg = 0;
+    if (s_collDbg++ % 120 == 0) {
+        dbgPrint("[碰撞DBG] iters=%d, 顶点=%zu, cellSize=%.4fNDC, collRadius=%.5fm\n",
+                 g_config.sbCollisionIterations, activeIndices.size(),
+                 cCellNDC, collRadius);
     }
 }
 
