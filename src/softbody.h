@@ -57,11 +57,10 @@ struct SBVertexState {
     float domeMaxZ;
 };
 
-// ---- PBD距离约束(3D, Z归一化) ----
+// ---- PBD距离约束(Z归一化空间, 仅约束Z) ----
 struct SBConstraint {
     int p0, p1;
-    float restLength;  // 3D静止长度
-    float domeMaxZ0, domeMaxZ1;  // 两端顶点的domeMaxZ(用于Z缩放)
+    float restLength;  // Z方向的静止差值(zNorm)
 };
 
 // ============================================================================

@@ -38,8 +38,8 @@ struct IccConfig {
     float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
 
     // 柔体物理 — CPU 3D Verlet+PBD参数 (Z归一化驱动透视变形)
-    float sbDomeRatio = 0.5f;        // 半球高度比 (domeH = max(rx,ry) * ratio)
-    float sbBulge = 0.3f;            // 透视位移强度 (Z→XY扩展, <0.5避免翻转)
+    float sbDomeRatio = 1.0f;        // 半球高度比
+    float sbBulge = 0.3f;            // 透视位移强度
     float sbGravity = 0.05f;         // 重力(∝Z膨胀度, 平面零重力)
     int   sbMeshDivisions = 256;     // 图片网格细分度
     int   sbIterations = 4;          // PBD约束迭代次数

@@ -97,6 +97,9 @@ void SoftBodyDeformer::computeRenderVertices() {
         float* py = &vb[idx * 5 + 1];
         float* pz = &vb[idx * 5 + 2];
 
+        // 透视膨胀：Z越高顶点越向外推
+        // displacement = physZnorm * domeMaxZ * perspectiveK
+        // domeMaxZ是曲线半径量级(~0.1-0.3)，perspectiveK控制强度
         float actualZ = s.physZnorm * s.domeMaxZ;
         float displacement = actualZ * perspectiveK;
         *px = s.physX + s.dirX * displacement;
@@ -162,8 +165,10 @@ void SoftBodyDeformer::rebuild(int div) {
                 float zNorm = sqrtf(std::max(0.0f, 1.0f - r * r));
                 float domeMaxZ = curve.domeHeight;  // NDC空间最大Z
 
-                float dirX = ndcX - curve.centerNDC.x;
-                float dirY = ndcY - curve.centerNDC.y;
+                // 从曲线中心的归一化方向(单位向量)
+                float dirLen = sqrtf(du * du + dv * dv);
+                float dirX = dirLen > 1e-8f ? (du / dirLen) : 0;
+                float dirY = dirLen > 1e-8f ? (dv / dirLen) : 0;
 
                 float distB = distToPolygon(u, v, curve.densePath);
                 float refR = std::min(curve.radiusX, curve.radiusY);
@@ -202,7 +207,7 @@ void SoftBodyDeformer::rebuild(int div) {
         }
     }
 
-    // 构建约束 — 3D距离(XY在NDC, Z在归一化空间*domeMaxZ)
+    // 构建约束 — 只约束Znorm（相邻顶点的Z差值）
     constraints.clear();
     for (int j = 0; j < div; j++) {
         for (int i = 0; i < div; i++) {
@@ -213,17 +218,9 @@ void SoftBodyDeformer::rebuild(int div) {
                 if (i2 < 0 || i2 >= div || j2 < 0 || j2 >= div) return;
                 int idx2 = j2 * div + i2;
                 if (states[idx2].invMass <= 0) return;
-
-                auto& sa = states[idx];
-                auto& sb = states[idx2];
-                // 3D距离: XY在NDC, Z在归一化→NDC
-                float dx = sb.restX - sa.restX;
-                float dy = sb.restY - sa.restY;
-                float zA = sa.restZnorm * sa.domeMaxZ;
-                float zB = sb.restZnorm * sb.domeMaxZ;
-                float dz = zB - zA;
-                constraints.push_back({idx, idx2, sqrtf(dx*dx + dy*dy + dz*dz),
-                                       sa.domeMaxZ, sb.domeMaxZ});
+                // restLength = Znorm的差值
+                float dz = states[idx2].restZnorm - states[idx].restZnorm;
+                constraints.push_back({idx, idx2, dz});
             };
 
             addCon(i + 1, j);
@@ -341,35 +338,23 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
         }
 
         // ================================================================
-        // 步骤2: 3D PBD距离约束
+        // 步骤2: PBD约束 (仅Znorm空间, 保持相邻Z差值)
         // ================================================================
         for (int iter = 0; iter < iterations; iter++) {
             for (const auto& c : constraints) {
                 auto& sa = states[c.p0];
                 auto& sb = states[c.p1];
 
-                float dx = sb.physX - sa.physX;
-                float dy = sb.physY - sa.physY;
-                float zA = sa.physZnorm * c.domeMaxZ0;
-                float zB = sb.physZnorm * c.domeMaxZ1;
-                float dz = zB - zA;
-                float dist = sqrtf(dx * dx + dy * dy + dz * dz);
-                if (dist < 1e-8f) continue;
+                float curDiff = sb.physZnorm - sa.physZnorm;
+                float correction = (curDiff - c.restLength) * stiffness;
 
                 float wSum = sa.invMass + sb.invMass;
                 if (wSum < 1e-8f) continue;
-
-                float diff = (dist - c.restLength) / dist * stiffness;
                 float wa = sa.invMass / wSum;
                 float wb = sb.invMass / wSum;
 
-                sa.physX -= dx * diff * wa;
-                sa.physY -= dy * diff * wa;
-                sb.physX += dx * diff * wb;
-                sb.physY += dy * diff * wb;
-
-                if (c.domeMaxZ0 > 1e-6f) sa.physZnorm -= (dz * diff * wa) / c.domeMaxZ0;
-                if (c.domeMaxZ1 > 1e-6f) sb.physZnorm += (dz * diff * wb) / c.domeMaxZ1;
+                sa.physZnorm += correction * wa;
+                sb.physZnorm -= correction * wb;
             }
         }
     }

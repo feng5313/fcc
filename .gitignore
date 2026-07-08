@@ -3,6 +3,7 @@ build/
 build_*/
 
 .peng
+temp/
 # IDE files
 .idea/
 *.user
