@@ -121,11 +121,28 @@ void SoftBodyDeformer::computeRenderVertices() {
 }
 
 // ============================================================================
+// setImageBounds — 设置 mesh UV ↔ 图片归一化坐标的转换参数
+//
+// mesh UV [0,1] 覆盖 图片+阴影区域
+// 图片实际占据 mesh UV [imgMinX, imgMaxX] × [imgMinY, imgMaxY]
+// 图片归一化坐标 c ↔ mesh UV: meshUV = imgMin + c * (imgMax - imgMin)
+// ============================================================================
+void SoftBodyDeformer::setImageBounds(float minX, float maxX, float minY, float maxY) {
+    imgMinX = minX; imgMaxX = maxX;
+    imgMinY = minY; imgMaxY = maxY;
+}
+
+// ============================================================================
 // rebuild — 从曲线重建质点系统
 //
-// 1. NDC坐标→物理坐标(米): meters = ndc * sbScale
-// 2. 边缘质点固定(invMass=0), 内部按距边缘比例赋质量
-// 3. PBD距离约束: 相邻质点, restLength=物理距离(米)
+// 关键: mesh UV ≠ 图片归一化坐标 (因MVP含阴影padding)
+//   mesh UV → 图片坐标: imgC = (meshUV - imgMin) / (imgMax - imgMin)
+//   图片坐标 → mesh UV: meshUV = imgMin + imgC * (imgMax - imgMin)
+//
+// 1. mesh UV → 图片坐标 → 曲线相交测试
+// 2. NDC坐标→物理坐标(米): meters = ndc * sbScale
+// 3. 边缘质点固定(invMass=0), 内部按距边缘比例赋质量
+// 4. PBD距离约束: 相邻质点, restLength=物理距离(米)
 // ============================================================================
 void SoftBodyDeformer::rebuild(int div) {
     meshDiv = div;
@@ -134,6 +151,12 @@ void SoftBodyDeformer::rebuild(int div) {
     initFlatMesh();
 
     float scale = g_config.sbScale;
+
+    // mesh UV → 图片坐标 转换参数
+    float rangeX = imgMaxX - imgMinX;
+    float rangeY = imgMaxY - imgMinY;
+    if (rangeX < 1e-6f) rangeX = 1e-6f;
+    if (rangeY < 1e-6f) rangeY = 1e-6f;
 
     for (int i = 0; i < vertexCount; i++) {
         particles[i].invMass = 0;
@@ -154,24 +177,25 @@ void SoftBodyDeformer::rebuild(int div) {
     for (int j = 0; j < div; j++) {
         for (int i = 0; i < div; i++) {
             int idx = j * div + i;
-            float u = (float)i / (div - 1);
-            float v = (float)j / (div - 1);
-            float ndcX = u * 2.0f - 1.0f;
-            float ndcY = v * 2.0f - 1.0f;
+            // mesh UV (网格坐标)
+            float mu = (float)i / (div - 1);
+            float mv = (float)j / (div - 1);
+            // 转换为图片归一化坐标 (用于曲线相交测试)
+            float iu = (mu - imgMinX) / rangeX;
+            float iv = (mv - imgMinY) / rangeY;
 
             for (int ci = 0; ci < (int)curves.size(); ci++) {
                 const auto& curve = curves[ci];
-                if (u < curve.bbMin.x || u > curve.bbMax.x ||
-                    v < curve.bbMin.y || v > curve.bbMax.y)
+                // BB测试和相交测试都使用图片坐标
+                if (iu < curve.bbMin.x || iu > curve.bbMax.x ||
+                    iv < curve.bbMin.y || iv > curve.bbMax.y)
                     continue;
-                if (!pointInPolygon(u, v, curve.densePath))
+                if (!pointInPolygon(iu, iv, curve.densePath))
                     continue;
 
-                float distB = distToPolygon(u, v, curve.densePath);
-                float refR = std::min(curve.radiusX, curve.radiusY);
-                float edgeRatio = std::min(distB / refR, 1.0f);
-
-                // NDC→物理坐标(米)
+                // NDC→物理坐标(米), NDC使用mesh UV
+                float ndcX = mu * 2.0f - 1.0f;
+                float ndcY = mv * 2.0f - 1.0f;
                 float mx = ndcX * scale;
                 float my = ndcY * scale;
 
@@ -185,7 +209,6 @@ void SoftBodyDeformer::rebuild(int div) {
                 p.prevX = mx;
                 p.prevY = my;
                 p.curveIdx = ci;
-                // invMass和初始冲量在后面边缘检测中统一赋值
 
                 activeIndices.push_back(idx);
                 break;
@@ -210,33 +233,45 @@ void SoftBodyDeformer::rebuild(int div) {
     //
     // 核心问题: 规则网格的边缘顶点在网格点上, 不在曲线上
     // → 将每个边缘顶点投影到最近曲线边界点, 使柔体边缘精确匹配线框
-    // ================================================================
+    //
+    // 坐标转换: 曲线在图片坐标空间, 网格顶点在mesh UV空间
+    //   图片坐标→mesh UV: meshUV = imgMin + imgCoord * (imgMax - imgMin)
+    // ============================================================================
     int freeCount = 0;
     int snappedCount = 0;
     float cellSize = 1.0f / (div - 1);
-    float maxSnapDist = cellSize * 1.5f;  // 最大吸附距离(1.5个网格单元)
+    // 吸附距离阈值在图片坐标空间
+    float cellSizeImg = cellSize / rangeX;  // mesh cell → 图片坐标
+    float maxSnapDist = cellSizeImg * 1.5f;
 
     for (int idx : activeIndices) {
         int j = idx / div;
         int i = idx % div;
         auto& p = particles[idx];
-        float u = (float)i / (div - 1);
-        float v = (float)j / (div - 1);
+        // mesh UV
+        float mu = (float)i / (div - 1);
+        float mv = (float)j / (div - 1);
+        // 图片坐标
+        float iu = (mu - imgMinX) / rangeX;
+        float iv = (mv - imgMinY) / rangeY;
 
         if (isEdgeVertex(i, j)) {
             p.invMass = 0;  // 边缘: 固定
 
-            // 吸附到最近的曲线边界点(归一化空间)
+            // 在图片坐标空间吸附到最近的曲线边界点
             const auto& curve = curves[p.curveIdx];
-            ImVec2 snapped = nearestPointOnPolygon(u, v, curve.densePath);
-            float du = snapped.x - u;
-            float dv = snapped.y - v;
+            ImVec2 snapped = nearestPointOnPolygon(iu, iv, curve.densePath);
+            float du = snapped.x - iu;
+            float dv = snapped.y - iv;
             float snapDist = sqrtf(du * du + dv * dv);
 
             if (snapDist > 1e-6f && snapDist <= maxSnapDist) {
-                // 更新NDC坐标和物理位置
-                float newNdcX = snapped.x * 2.0f - 1.0f;
-                float newNdcY = snapped.y * 2.0f - 1.0f;
+                // 图片坐标 → mesh UV
+                float snapMu = imgMinX + snapped.x * rangeX;
+                float snapMv = imgMinY + snapped.y * rangeY;
+                // mesh UV → NDC → 物理坐标(米)
+                float newNdcX = snapMu * 2.0f - 1.0f;
+                float newNdcY = snapMv * 2.0f - 1.0f;
                 float newMx = newNdcX * scale;
                 float newMy = newNdcY * scale;
 
@@ -249,9 +284,9 @@ void SoftBodyDeformer::rebuild(int div) {
                 p.prevX = newMx;
                 p.prevY = newMy;
 
-                // 更新UV(纹理坐标), 使纹理在边界处正确映射
-                vertexBuffer[idx * 5 + 3] = snapped.x;
-                vertexBuffer[idx * 5 + 4] = snapped.y;
+                // 更新UV(纹理坐标=mesh UV), 使纹理在边界处正确映射
+                vertexBuffer[idx * 5 + 3] = snapMu;
+                vertexBuffer[idx * 5 + 4] = snapMv;
                 snappedCount++;
             }
             p.prevY = p.restY;  // 边缘无初始冲量
@@ -259,7 +294,7 @@ void SoftBodyDeformer::rebuild(int div) {
             p.invMass = 1.0f;  // 内部: 自由
             freeCount++;
             // 内部顶点初始冲量(中心冲量大)
-            float distB = distToPolygon(u, v, curves[p.curveIdx].densePath);
+            float distB = distToPolygon(iu, iv, curves[p.curveIdx].densePath);
             float refR = std::min(curves[p.curveIdx].radiusX, curves[p.curveIdx].radiusY);
             float edgeRatio = std::min(distB / refR, 1.0f);
             p.prevY = p.restY - edgeRatio * g_config.sbInitialImpulse;
@@ -303,9 +338,9 @@ void SoftBodyDeformer::rebuild(int div) {
 
     active = !constraints.empty();
     computeRenderVertices();
-    dbgPrint("[柔体] rebuild: div=%d, 质点=%zu(自由=%d, 边缘吸附=%d), 约束=%zu, scale=%.3f米/NDC\n",
+    dbgPrint("[柔体] rebuild: div=%d, 质点=%zu(自由=%d, 边缘吸附=%d), 约束=%zu, scale=%.3f米/NDC, imgBounds=[%.4f,%.4f]×[%.4f,%.4f]\n",
              div, activeIndices.size(), freeCount, snappedCount,
-             constraints.size(), scale);
+             constraints.size(), scale, imgMinX, imgMaxX, imgMinY, imgMaxY);
 }
 
 // ============================================================================

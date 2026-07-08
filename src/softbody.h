@@ -68,8 +68,14 @@ struct SoftBodyDeformer {
 
     std::vector<float> vertexBuffer;  // [ndcX,ndcY,0,u,v]*vertexCount
 
+    // mesh UV ↔ 图片归一化坐标 转换参数
+    // mesh UV [0,1] 覆盖 图片+阴影区域；图片实际占 mesh UV [imgMinX, imgMaxX]
+    float imgMinX = 0.0f, imgMaxX = 1.0f;
+    float imgMinY = 0.0f, imgMaxY = 1.0f;
+
     void rebuild(int meshDiv);
     void setCurves(const std::vector<struct BezierCurve>& inCurves);
+    void setImageBounds(float minX, float maxX, float minY, float maxY);
     void update(float dt, float imageVelX, float imageVelY);
     void poke(float normU, float normV, float strength);
     void reset();

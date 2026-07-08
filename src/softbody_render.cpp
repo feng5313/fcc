@@ -33,6 +33,7 @@ namespace {
     int s_meshDiv = 0;
     float s_smoothVelX = 0, s_smoothVelY = 0;  // 平滑后的拖拽速度
     bool s_needsGpuUpload = false;  // 曲线变更时需要上传到GPU（即使物理不活跃）
+    float s_lastScale = -1.0f;      // 上次的缩放比例（检测变化触发rebuild）
 }
 
 // ============================================================================
@@ -55,13 +56,37 @@ void checkSoftBodyRebuild() {
     bool imgChanged = g_overlay.currentImage != s_lastImage;
 
     // 检测ini热重载：scale/mass变化时需要重建物理状态
-    static float s_lastScale = -1;
-    static float s_lastMass = -1;
-    bool configChanged = (g_config.sbScale != s_lastScale ||
-                         g_config.sbTotalMass != s_lastMass);
+    static float s_lastSbScale = -1;
+    static float s_lastSbMass = -1;
+    bool configChanged = (g_config.sbScale != s_lastSbScale ||
+                         g_config.sbTotalMass != s_lastSbMass);
     if (configChanged) {
-        s_lastScale = g_config.sbScale;
-        s_lastMass = g_config.sbTotalMass;
+        s_lastSbScale = g_config.sbScale;
+        s_lastSbMass = g_config.sbTotalMass;
+    }
+
+    // 计算当前 mesh UV ↔ 图片坐标 转换参数
+    // mesh UV [0,1] 覆盖 图片+阴影区域
+    // 图片实际占 mesh UV [imgMin, imgMax]
+    auto computeImgBounds = [&]() {
+        auto& v = g_viewer;
+        float shadowPx = g_config.shadowBlur + g_config.shadowSpread;
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float totalW = dispW + shadowPx * 2.0f;
+        float totalH = dispH + shadowPx * 2.0f;
+        float padX = (totalW > 1.0f) ? shadowPx / totalW : 0.0f;
+        float padY = (totalH > 1.0f) ? shadowPx / totalH : 0.0f;
+        g_softbody.setImageBounds(padX, 1.0f - padX, padY, 1.0f - padY);
+    };
+
+    // 检测缩放变化（影响mesh UV↔图片坐标转换）
+    bool scaleChanged = false;
+    if (g_viewer.dimsLoaded && g_viewer.scale > 0) {
+        if (std::abs(g_viewer.scale - s_lastScale) > 0.001f) {
+            scaleChanged = true;
+            s_lastScale = g_viewer.scale;
+        }
     }
 
     if (curCount != s_lastCurveCount || imgChanged || (configChanged && curCount > 0)) {
@@ -78,6 +103,7 @@ void checkSoftBodyRebuild() {
             }
             if (s_meshDiv < 16) s_meshDiv = g_config.sbMeshDivisions;
 
+            computeImgBounds();
             // 重建物理状态
             g_softbody.rebuild(s_meshDiv);
             s_needsGpuUpload = true;  // 标记需要上传到GPU
@@ -88,10 +114,18 @@ void checkSoftBodyRebuild() {
         }
     }
 
+    // 缩放变化时更新image bounds并重建（柔体区域需要随缩放调整）
+    if (scaleChanged && curCount > 0) {
+        computeImgBounds();
+        g_softbody.rebuild(s_meshDiv);
+        s_needsGpuUpload = true;
+    }
+
     // 拖拽锚点/曲线时实时重建
     bool dragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
     if (dragging) {
         g_softbody.setCurves(curves);
+        computeImgBounds();
         if (s_meshDiv > 0) g_softbody.rebuild(s_meshDiv);
         s_needsGpuUpload = true;
     }
