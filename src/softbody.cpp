@@ -163,11 +163,13 @@ void SoftBodyDeformer::rebuild(int div) {
                 p.prevY = my;
                 p.curveIdx = ci;
 
-                // 边缘固定(invMass=0), 内部自由(质量后续统一分配)
-                if (edgeRatio < 0.04f) {
-                    p.invMass = 0;  // 最外圈固定
+                // 边缘固定(invMass=0), 内部自由
+                // edgeRatio: 0=曲线边缘, 1=曲线中心
+                // 固定外圈20%的顶点 → 足够宽的固定边界 → 力传导到此处反弹
+                if (edgeRatio < 0.20f) {
+                    p.invMass = 0;  // 外圈20%: 固定
                 } else {
-                    p.invMass = 1.0f;  // 临时标记=自由, 后面统一赋质量
+                    p.invMass = 1.0f;  // 内部80%: 自由(后续分配质量)
                 }
 
                 activeIndices.push_back(idx);
