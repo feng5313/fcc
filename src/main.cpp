@@ -238,7 +238,7 @@ int main(int argc, char** argv) {
     beCfg.debug = false;
     if (!render::g_backend->init(g_window, beCfg)) { dbgPrint("3D 渲染后端初始化失败\n"); return -1; }
     g_mesh = render::g_backend->createMesh();
-    dbgPrint("[icc] 3D 后端初始化: %dx%d 网格=%u\n", fbW, fbH, (unsigned)g_mesh);
+    dbgPrint("[icc] 3D 后端初始化: %dx%d 网格=%d\n", fbW, fbH, beCfg.meshDivisions);
 
     // ---- Windows 分层窗口 ----
 #ifdef _WIN32
