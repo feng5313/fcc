@@ -101,6 +101,8 @@ void IccConfig::load(const std::string& path) {
             sbPokeStrength = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("sb_stiffness") || match("sbstiffness"))
             sbStiffness = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
+        else if (match("sb_spring_k") || match("sbspringk"))
+            sbSpringK = std::max(0.0f, (float)std::atof(val.c_str()));
     }
 }
 
@@ -136,6 +138,7 @@ void IccConfig::save(const std::string& path) const {
     file << "sb_drag_influence = " << sbDragInfluence << "\n";
     file << "sb_poke_strength = " << sbPokeStrength << "\n";
     file << "sb_stiffness = " << sbStiffness << "\n";
+    file << "sb_spring_k = " << sbSpringK << "\n";
 }
 
 // ============================================================================

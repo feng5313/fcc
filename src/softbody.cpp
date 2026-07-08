@@ -258,13 +258,15 @@ void SoftBodyDeformer::setCurves(const std::vector<BezierCurve>& inCurves) {
 // ============================================================================
 // update — Verlet积分 + PBD约束 (XY空间)
 //
-// 参照softbodies项目:
-//   velocity = (position - prevPosition) * damping + gravity * dt
-//   position += velocity * dt * damping
+// 物理模型 (参照 D:\work\softbodies 的FEM方法):
+//   1. 弹簧力: 拉向半球形rest位置 → 维持dome形状 (稳定平衡态)
+//   2. 重力:   向下Y方向力 → 果冻自然下垂效果
+//   3. PBD约束: 维持网格结构 → 弹性波传播
+//   4. 拖拽惯性: 非惯性参考系伪力 → 果冻晃动
 //
-// 简化为每帧Verlet:
+// Verlet积分:
 //   vel = (pos - prev) * damping
-//   vel += deflateForce (拉向平面) + dragForce (拖拽惯性)
+//   vel += springForce + gravityForce + dragForce
 //   prev = pos
 //   pos += vel
 //   → PBD约束修正
@@ -276,9 +278,10 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     }
 
     float damping = g_config.sbDamping;        // 速度衰减(0.9~0.99)
-    float deflate = g_config.sbGravity;        // 重力(拉向平面位置的强度)
+    float gravity = g_config.sbGravity;        // 重力(向下Y方向, 果冻下垂)
     int iterations = g_config.sbIterations;    // PBD迭代次数
     float stiffness = g_config.sbStiffness;    // 约束刚度
+    float springK = g_config.sbSpringK;        // 弹簧力(拉向dome rest位置)
     float* vb = vertexBuffer.data();
 
     // ================================================================
@@ -297,10 +300,16 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
         float velX = (curX - s.prevX) * damping;
         float velY = (curY - s.prevY) * damping;
 
-        // 重力(Deflate): 拉向平面位置 → 半球形向下塌缩
-        // 力 = (orig - cur) * deflate
-        velX += (s.origX - curX) * deflate;
-        velY += (s.origY - curY) * deflate;
+        // 弹簧力: 拉向半球形rest位置 → 维持dome形状
+        // 这是关键: rest位置是dome-shaped, 弹簧力让dome成为稳定平衡态
+        velX += (s.restX - curX) * springK;
+        velY += (s.restY - curY) * springK;
+
+        // 重力: 向下Y方向 → 果冻自然下垂
+        // 参照softbodies: gravity = position.normalize().mul(-9.81)
+        // 简化为统一向下力, 用domeZ调制(中心受重力更大)
+        float gravFactor = s.domeZ * gravity;
+        velY -= gravFactor;
 
         // 拖拽惯性: 非惯性参考系中的伪力
         // 图片向右拖时, 柔体应该向左滞后 → XY晃动

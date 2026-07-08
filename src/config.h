@@ -47,6 +47,7 @@ struct IccConfig {
     float sbInitialImpulse = 0.4f;   // 初始冲量(启动振荡)
     float sbPokeStrength = 0.15f;    // 戳刺力度
     float sbStiffness = 0.15f;       // PBD约束刚度(越低越软)
+    float sbSpringK = 0.08f;         // 弹簧力(拉向dome rest位置, 维持半球形)
     float sbDragInfluence = 0.15f;   // 拖拽对柔体的影响力
 
 

@@ -286,7 +286,7 @@ static TestState s_ts;
 static double s_sbLastPoke = -1;
 static float s_savedGravity = 0, s_savedBulge = 0, s_savedDomeRatio = 0;
 static float s_savedDamping = 0, s_savedInitialImpulse = 0, s_savedStiffness = 0;
-static float s_savedDragInfluence = 0;
+static float s_savedDragInfluence = 0, s_savedSpringK = 0;
 static int s_savedIterations = 0;
 #ifdef ICC_HAS_OPENCV
 static cv::Mat s_sbPrevGray;
@@ -410,14 +410,16 @@ bool runTestAll(double curTime) {
                 s_savedInitialImpulse = g_config.sbInitialImpulse;
                 s_savedStiffness = g_config.sbStiffness;
                 s_savedDragInfluence = g_config.sbDragInfluence;
+                s_savedSpringK = g_config.sbSpringK;
                 s_savedIterations = g_config.sbIterations;
                 // 高柔软度测试参数：强初始冲量→明显振荡
-                g_config.sbGravity = 0.12f;        // 适度塌缩力
+                g_config.sbGravity = 0.15f;        // 较强重力→明显下垂
                 g_config.sbBulge = 1.0f;           // 强XY向外推
                 g_config.sbDomeRatio = 0.5f;       // 较高半球
                 g_config.sbDamping = 0.93f;        // 较低衰减→持续振荡
                 g_config.sbInitialImpulse = 0.5f;  // 强初始冲量
                 g_config.sbStiffness = 0.12f;      // 较软约束
+                g_config.sbSpringK = 0.08f;        // 弹簧维持dome
                 g_config.sbDragInfluence = 0.15f;
                 g_config.sbIterations = 4;
 
@@ -618,6 +620,7 @@ bool runTestAll(double curTime) {
             g_config.sbDamping = s_savedDamping;
             g_config.sbInitialImpulse = s_savedInitialImpulse;
             g_config.sbStiffness = s_savedStiffness;
+            g_config.sbSpringK = s_savedSpringK;
             g_config.sbDragInfluence = s_savedDragInfluence;
             g_config.sbIterations = s_savedIterations;
 
