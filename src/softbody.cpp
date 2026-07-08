@@ -378,16 +378,12 @@ void SoftBodyDeformer::setCurves(const std::vector<BezierCurve>& inCurves) {
 // update — Verlet积分 + PBD距离约束
 //
 // 物理模型:
-//   边缘质点(invMass=0): 位置由图片拖拽速度驱动(边界条件)
-//     edge.pos = edge.rest + imageVel * responseTime * sbScale
-//     拖拽时边缘领先移动 → PBD拉扯内部 → 内部滞后变形
-//     停止拖拽 → 边缘回rest → 内部惯性振荡(果冻效果)
+//   所有质点: Verlet惯性 + 位置弹簧(rest恢复) + PBD约束(保持间距)
+//   边缘质点(invMass=0): 固定在rest位置(PBD中不移动)
+//   内部质点(invMass>0): 自由变形
 //
-//   内部质点(invMass>0): 纯物理 — Verlet惯性 + 位置弹簧 + PBD约束
-//     无重力, 无拖拽力 — 只受弹簧(rest恢复)和PBD(保持间距)约束
-//
-// PBD距离约束:
-//   保持相邻质点间距=restLength → 边缘位移通过约束传播到内部
+//   拖拽时通过imageVelX/Y给内部质点施加惯性力 → 变形 → PBD传播
+//   停止时弹簧拉回rest → 振荡衰减
 // ============================================================================
 void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     if (!active || meshDiv < 2) {
@@ -407,29 +403,10 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     float stiffness = g_config.sbStiffness;
     float scale = g_config.sbScale;
 
-    // 边缘位移: 速度(NDC/s) × 响应时间(s) × 缩放(→米)
-    // responseTime控制边缘跟随拖拽的灵敏度
-    const float edgeResponseTime = 0.03f;  // 30ms响应
-    float edgeOffMx = imageVelX * edgeResponseTime * scale;
-    float edgeOffMy = imageVelY * edgeResponseTime * scale;
-
     for (int step = 0; step < SUBSTEPS; step++) {
         // ================================================================
-        // 步骤1: 更新边缘质点位置 — 跟随图片拖拽速度
-        // 边缘质点(invMass=0)不参与Verlet积分，直接设置位置为边界条件
-        // ================================================================
-        for (int idx : activeIndices) {
-            if (particles[idx].invMass > 0) continue;  // 跳过内部自由质点
-            auto& p = particles[idx];
-            p.px = p.restX + edgeOffMx;
-            p.py = p.restY + edgeOffMy;
-            p.prevX = p.px;  // 边缘无Verlet速度
-            p.prevY = p.py;
-        }
-
-        // ================================================================
-        // 步骤2: Verlet积分 — 仅位置弹簧，无重力，无拖拽力
-        // 内部质点完全由物理决定: 惯性 + 弹簧(rest恢复)
+        // 步骤1: Verlet积分 — 仅位置弹簧，无重力，无拖拽力
+        // 所有质点(含边缘)都保持rest位置，内部由物理决定
         // ================================================================
         for (int idx : activeIndices) {
             if (particles[idx].invMass <= 0) continue;
@@ -492,8 +469,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     static int s_dbgCount = 0;
     if (s_dbgCount++ % 60 == 0) {
         float maxD = maxDisplacement();
-        dbgPrint("[柔体DBG] maxDisp=%.5f米(%.3fNDC) vel=(%.2f,%.2f) edgeOff=(%.5f,%.5f) 质点=%zu dt=%.4fs\n",
-                 maxD, maxD / scale, imageVelX, imageVelY, edgeOffMx, edgeOffMy,
+        dbgPrint("[柔体DBG] maxDisp=%.5f米(%.3fNDC) vel=(%.2f,%.2f) 质点=%zu dt=%.4fs\n",
+                 maxD, maxD / scale, imageVelX, imageVelY,
                  activeIndices.size(), frameDt);
     }
 }
