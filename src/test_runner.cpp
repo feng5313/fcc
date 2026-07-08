@@ -279,12 +279,12 @@ struct TestState {
     int stressSwitches = 0;
     bool videoSyncPassed = true;
     std::string videoSyncDetail;
-    // 柔体测试
     bool sbPassed = false;
     double sbMaxDelta = 0;
     double sbAvgDelta = 0;
     int sbFrameCount = 0;
-    double sbTotalDiff = 0;  // 原图vs渲染色差
+    double sbTotalDiff = 0;
+    int initialImageIdx = 0;  // 用户指定的初始图片索引
 };
 
 static TestState s_ts;
@@ -424,6 +424,7 @@ bool runTestAll(double curTime) {
     switch (s_ts.phase) {
     case TestState::INIT: {
         dbgPrint("\n=== ICC 全测试 v3 ===\n");
+        s_ts.initialImageIdx = g_viewer.images.currentIndex();
         dbgPrint("[测试] 文件数: %zu, 首个: %s (%dx%d)\n",
                  g_viewer.images.size(), g_viewer.currentSource.c_str(),
                  g_viewer.currentNaturalW, g_viewer.currentNaturalH);
@@ -470,11 +471,15 @@ bool runTestAll(double curTime) {
                      g_viewer.currentNaturalW, g_viewer.currentNaturalH, loaded ? "正常" : "挂起");
             s_ts.phaseStart = curTime;
             if (s_ts.navIdx >= s_ts.navTotal) {
-                // 进入柔体测试
+                // 切回用户指定的图片做柔体测试
+                showImage(s_ts.initialImageIdx);
+                g_viewer.needsUpdate = true;
+
+                // 等图片加载完再继续（下一帧检测）
                 s_ts.phase = TestState::SOFTBODY;
                 s_ts.phaseStart = curTime;
                 s_sbShotCount = 0;
-                s_sbNextShotTime = 0.3;  // 等0.3s让物理稳定后开始截图
+                s_sbNextShotTime = 0.5;  // 等0.5s让图片加载+物理稳定
 
                 // 设置高柔软度参数
                 s_savedGravity = g_config.sbGravity;
@@ -488,10 +493,10 @@ bool runTestAll(double curTime) {
                 s_savedIterations = g_config.sbIterations;
 
                 g_config.sbGravity = 0.05f;
-                g_config.sbBulge = 0.3f;
+                g_config.sbBulge = 0.5f;
                 g_config.sbDomeRatio = 1.0f;
-                g_config.sbDamping = 0.94f;
-                g_config.sbInitialImpulse = 0.1f;
+                g_config.sbDamping = 0.92f;
+                g_config.sbInitialImpulse = 0.3f;
                 g_config.sbStiffness = 0.15f;
                 g_config.sbSpringK = 0.15f;
                 g_config.sbDragInfluence = 0.15f;
