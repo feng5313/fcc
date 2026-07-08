@@ -129,12 +129,20 @@ void SoftBodyDeformer::computeRenderVertices() {
         float ndcY = p.py * invScale;
         float z = 0.0f;
 
+        // 边缘质点(invMass=0): 严格锁定在rest位置, 无穹顶变形
+        // 这保证边缘与图片mesh完全绑定, 拖拽时无相对位移
+        if (p.invMass <= 0.0f) {
+            vb[idx * 5 + 0] = p.ndcX;
+            vb[idx * 5 + 1] = p.ndcY;
+            vb[idx * 5 + 2] = 0.0f;
+            continue;
+        }
+
+        // 内部质点: 穹顶凸起 + 伪透视放大
         if (p.curveIdx >= 0 && domeHeight > 0.0f) {
             const auto& curve = curves[p.curveIdx];
-            // 距曲线中心的NDC偏移
             float ddx = ndcX - curve.centerNDC.x;
             float ddy = ndcY - curve.centerNDC.y;
-            // 按曲线半径归一化
             float rx = std::max(curve.radiusX * 2.0f, 1e-6f);
             float ry = std::max(curve.radiusY * 2.0f, 1e-6f);
             float ndx = ddx / rx;
@@ -142,9 +150,7 @@ void SoftBodyDeformer::computeRenderVertices() {
             float d2 = ndx * ndx + ndy * ndy;
 
             if (d2 < 1.0f) {
-                // 球冠: z = h × sqrt(1 - d²)
                 z = domeHeight * sqrtf(1.0f - d2);
-                // 伪透视放大: 中心区域向外扩展
                 float mag = 1.0f + z / perspectiveDist;
                 ndcX = curve.centerNDC.x + ddx * mag;
                 ndcY = curve.centerNDC.y + ddy * mag;
