@@ -489,11 +489,17 @@ static void processMouse(double curTime) {
             g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
             v.needsUpdate = true;
         } else if (s_rmbDraggingParticle) {
-            ImVec2 npos = screenToNorm(cursorPos);
-            g_softbody.dragGrabbed(npos.x, npos.y);
-            // dragGrabbed内部可能截断释放
-            if (g_softbody.draggedIdx < 0) s_rmbDraggingParticle = false;
-            v.needsUpdate = true;
+            // 只有鼠标实际移动才拖动质点
+            float curMoveDist = std::sqrt(
+                (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
+                (float)std::pow(cursorPos.y - s_rmbDownY, 2));
+            if (curMoveDist > g_config.dragThreshold) {
+                ImVec2 npos = screenToNorm(cursorPos);
+                g_softbody.dragGrabbed(npos.x, npos.y);
+                // dragGrabbed内部可能截断释放
+                if (g_softbody.draggedIdx < 0) s_rmbDraggingParticle = false;
+                v.needsUpdate = true;
+            }
         }
     } else if (!rmbDown && s_rmbWasDown) {
         // RMB释放
