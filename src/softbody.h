@@ -1,19 +1,20 @@
 #pragma once
 // ============================================================================
-// softbody.h — CPU 柔体物理引擎 (缩放驱动2D网格变形)
+// softbody.h — CPU 质点-弹簧柔体物理引擎
 //
-// 核心设计:
-//   restZ = 0 (静止时完全平面, 与原图一致)
-//   Verlet积分: Z在[-0.5,1.5]振荡, 初始冲量启动振荡
-//   弹簧拉向Z=0, 重力∝Z (均趋于平面)
+// 物理模型 (SI单位, 参照D:\work\softbodies的FEM方法):
+//   - 每个网格顶点 = 质点, 有质量(kg), 位置(m), 速度(m/s)
+//   - NDC坐标 ↔ 物理坐标(m): physMeters = ndc * sbScale
+//   - Verlet积分: x(t+dt) = x + v*dt + 0.5*a*dt²
+//   - 外力: F=mg (重力), 拖拽惯性力
+//   - PBD距离约束: 保持相邻质点间距=restLength → 弹性恢复+力传导
+//   - 边缘质点 invMass=∞ (固定), 内部自由
+//   - 静止: 物理位置=rest → 渲染=原图, 无畸变
 //
-// 渲染: 以曲线中心为原点缩放顶点位置
-//   scale = 1 + Z * bulge * (1-r)   (r=归一化半径)
-//   Z>0→中心放大→纹理拉伸→果冻凸起
-//   Z=0→scale=1→与原图完全一致
-//   边缘r=1→scale=1→不变形
+// 力传导路径:
+//   重力/拖拽→内部质点位移→PBD保持间距→传播到邻居→边缘(固定)→反射→振荡
 //
-// 顶点格式 [renderX, renderY, 0, u, v], stride=5*sizeof(float)
+// 渲染: NDC = physMeters / sbScale, 直接写入顶点缓冲
 // ============================================================================
 
 #include "imgui.h"
@@ -22,41 +23,33 @@
 
 // ---- 曲线区域信息 ----
 struct SoftBodyCurve {
-    std::vector<ImVec2> densePath;  // 密集采样轮廓
+    std::vector<ImVec2> densePath;
     ImVec2 bbMin, bbMax;
     ImVec2 centroid;
-    float domeHeight = 0;           // NDC空间dome高度
-    float radiusX = 0, radiusY = 0; // 椭圆半径(UV空间)
-    ImVec2 centerNDC;               // 中心在NDC空间
+    float radiusX = 0, radiusY = 0;
+    ImVec2 centerNDC;
 };
 
-// ---- 顶点物理状态(3D Verlet积分, Z归一化) ----
-struct SBVertexState {
-    // 原始平面位置(NDC)
-    float origX, origY;
-    // 静止位置: XY=平面, Z_norm=半球比例[0,1]
+// ---- 质点状态 (物理坐标=米, SI单位) ----
+struct SBParticle {
+    // 静止位置(物理空间, 米)
     float restX, restY;
-    float restZnorm;        // rest Z归一化值(sqrt(1-r²))
-    // 当前物理位置: XY=NDC, Z_norm=[0,1]
-    float physX, physY;
-    float physZnorm;        // 当前Z归一化值
+    // 当前位置(物理空间, 米)
+    float px, py;
     // 上一帧位置(Verlet)
     float prevX, prevY;
-    float prevZnorm;
-    // 逆质量(0=固定)
+    // 逆质量(1/mass, 0=无穷大=固定)
     float invMass;
-    // 所属曲线索引(-1=外部)
-    int   curveIdx;
-    // 归一化半径(0=中心, 1=边缘)
-    float normR;
-    // 曲线中心在NDC空间
-    float centerNDCX, centerNDCY;
+    // 静止NDC坐标(用于渲染)
+    float ndcX, ndcY;
+    // 所属曲线(-1=外部)
+    int curveIdx;
 };
 
-// ---- PBD距离约束(Z归一化空间, 仅约束Z) ----
+// ---- PBD距离约束 (2D, 保持相邻质点间距) ----
 struct SBConstraint {
     int p0, p1;
-    float restLength;  // Z方向的静止差值(zNorm)
+    float restLength;  // 静止距离(米)
 };
 
 // ============================================================================
@@ -69,14 +62,12 @@ struct SoftBodyDeformer {
     std::vector<SoftBodyCurve> curves;
     bool active = false;
 
-    std::vector<SBVertexState> states;
+    std::vector<SBParticle> particles;
     std::vector<SBConstraint> constraints;
     std::vector<int> activeIndices;
 
-    // 顶点缓冲 [renderX,renderY,actualZ,u,v]*vertexCount
-    std::vector<float> vertexBuffer;
+    std::vector<float> vertexBuffer;  // [ndcX,ndcY,0,u,v]*vertexCount
 
-    // --- API ---
     void rebuild(int meshDiv);
     void setCurves(const std::vector<struct BezierCurve>& inCurves);
     void update(float dt, float imageVelX, float imageVelY);

@@ -37,18 +37,16 @@ struct IccConfig {
     int bezierControlPoints = 8;     // 每条曲线的控制点数量
     float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
 
-    // 柔体物理 — CPU 3D Verlet+PBD参数 (Z归一化驱动透视变形)
-    float sbDomeRatio = 1.0f;        // 半球高度比
-    float sbBulge = 1.5f;            // 缩放强度: scale=1+Z*此值*(1-r), 越大凸起越强
-    float sbGravity = 0.15f;         // 强重力(∝膨胀度, z_eq≈0.35)
+    // 柔体物理 — 质点-弹簧模型 (SI单位)
+    float sbGravity = 9.8f;          // 重力加速度(m/s²): 固定9.8
+    float sbScale = 0.15f;           // 物理缩放: 1 NDC = 此值米 (图片宽2NDC=30cm)
+    float sbMass = 0.05f;            // 每个顶点质量: 较轻=更容易变形
     int   sbMeshDivisions = 256;
-    int   sbIterations = 4;
-    float sbDamping = 0.97f;         // 高弹性(持续果冻振荡)
-    float sbInitialImpulse = 1.0f;   // 大初始冲量(剧烈果冻抖动)
-    float sbPokeStrength = 0.10f;
-    float sbStiffness = 0.08f;       // 柔软约束
-    float sbSpringK = 0.08f;         // 弱弹簧(z_eq<50%)
-    float sbDragInfluence = 0.15f;   // 拖拽对柔体影响力(XY晃动)
+    int   sbIterations = 4;           // PBD约束迭代: 保持相邻质点间距
+    float sbDamping = 0.995f;         // Verlet速度保留(0.95=快衰减, 0.999=持续振荡)
+    float sbPokeStrength = 0.005f;    // 戳刺力度(m)
+    float sbStiffness = 0.3f;         // PBD约束刚度(0~1)
+    float sbDragInfluence = 2.0f;     // 拖拽惯性(m/s²)
 
 
     void load(const std::string& path);
