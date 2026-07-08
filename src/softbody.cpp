@@ -120,18 +120,17 @@ void SoftBodyDeformer::computeRenderVertices() {
     float* vb = vertexBuffer.data();
     float invScale = 1.0f / g_config.sbScale;
     float domeHeight = g_config.sbDomeHeight;
-    // 伪透视: 虚拟相机距离, 越小凸起越强
     const float perspectiveDist = 3.0f;
 
     for (int idx : activeIndices) {
         const auto& p = particles[idx];
-        float ndcX = p.px * invScale;  // 米→NDC (边缘质点px=restX, 所以ndcX=restNdc)
+        float ndcX = p.px * invScale;
         float ndcY = p.py * invScale;
         float z = 0.0f;
 
-        // 穹顶凸起 + 伪透视放大 (对所有质点统一, 含边缘)
-        // 穹顶是纯几何渲染效果, 不改变物理状态
-        // sqrt(1-d²)在d→1时自然趋近0, 边缘处无放大, 保证连续
+        // 穹顶凸起 + 伪透视放大
+        // boundaryFade在边缘处→0, 使放大效果平滑衰减
+        // 保证与非active顶点(无放大)连续, 避免锯齿
         if (p.curveIdx >= 0 && domeHeight > 0.0f) {
             const auto& curve = curves[p.curveIdx];
             float ddx = ndcX - curve.centerNDC.x;
@@ -143,8 +142,10 @@ void SoftBodyDeformer::computeRenderVertices() {
             float d2 = ndx * ndx + ndy * ndy;
 
             if (d2 < 1.0f) {
-                z = domeHeight * sqrtf(1.0f - d2);
-                float mag = 1.0f + z / perspectiveDist;
+                // 穹顶高度乘以boundaryFade: 边缘处z→0
+                z = domeHeight * sqrtf(1.0f - d2) * p.boundaryFade;
+                // 透视放大同样乘以boundaryFade: 边缘处mag→1(无放大)
+                float mag = 1.0f + (z / perspectiveDist) * p.boundaryFade;
                 ndcX = curve.centerNDC.x + ddx * mag;
                 ndcY = curve.centerNDC.y + ddy * mag;
             }
@@ -245,6 +246,7 @@ void SoftBodyDeformer::rebuild(int div) {
                 p.prevX = mx;
                 p.prevY = my;
                 p.curveIdx = ci;
+                p.boundaryFade = 0;  // 后面计算
 
                 activeIndices.push_back(idx);
                 break;
@@ -275,10 +277,6 @@ void SoftBodyDeformer::rebuild(int div) {
     // ============================================================================
     int freeCount = 0;
     int snappedCount = 0;
-    float cellSize = 1.0f / (div - 1);
-    // 吸附距离阈值在图片坐标空间
-    float cellSizeImg = cellSize / rangeX;  // mesh cell → 图片坐标
-    float maxSnapDist = cellSizeImg * 1.5f;
 
     for (int idx : activeIndices) {
         int j = idx / div;
@@ -291,17 +289,21 @@ void SoftBodyDeformer::rebuild(int div) {
         float iu = (mu - imgMinX) / rangeX;
         float iv = (mv - imgMinY) / rangeY;
 
+        // 到曲线边界的距离(图片坐标空间)
+        float distB = distToPolygon(iu, iv, curves[p.curveIdx].densePath);
+        float refR = std::min(curves[p.curveIdx].radiusX, curves[p.curveIdx].radiusY);
+        // boundaryFade: 0=边缘(曲线边界), 1=中心
+        // 用于穹顶放大在边缘平滑衰减, 避免与非active顶点不连续
+        float fadeRange = refR * 0.3f;  // 在边缘30%半径范围内衰减
+        p.boundaryFade = std::min(distB / fadeRange, 1.0f);
+
         if (isEdgeVertex(i, j)) {
-            p.invMass = 0;  // 边缘: 固定, 保持在原始网格位置
-            // 不做吸附: 保持与非active邻居顶点的位置连续性, 避免锯齿
-            // 边缘精度靠足够高的meshDiv保证
-            p.prevY = p.restY;  // 边缘无初始冲量
+            p.invMass = 0;  // 边缘: 固定
+            p.prevY = p.restY;
         } else {
             p.invMass = 1.0f;  // 内部: 自由
             freeCount++;
             // 内部顶点初始冲量(中心冲量大)
-            float distB = distToPolygon(iu, iv, curves[p.curveIdx].densePath);
-            float refR = std::min(curves[p.curveIdx].radiusX, curves[p.curveIdx].radiusY);
             float edgeRatio = std::min(distB / refR, 1.0f);
             p.prevY = p.restY - edgeRatio * g_config.sbInitialImpulse;
         }

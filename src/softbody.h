@@ -44,6 +44,8 @@ struct SBParticle {
     float ndcX, ndcY;
     // 所属曲线(-1=外部)
     int curveIdx;
+    // 到曲线边界的归一化距离(0=边缘, 1=中心), 用于穹顶边缘衰减
+    float boundaryFade;
 };
 
 // ---- PBD距离约束 (2D, 保持相邻质点间距) ----
