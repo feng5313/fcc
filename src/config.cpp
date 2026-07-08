@@ -103,6 +103,8 @@ void IccConfig::load(const std::string& path) {
             sbSpringK = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("sb_initial_impulse") || match("sbinitialimpulse"))
             sbInitialImpulse = std::max(0.0f, (float)std::atof(val.c_str()));
+        else if (match("sb_dome_height") || match("sbdomeheight"))
+            sbDomeHeight = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
     }
 }
 
@@ -139,6 +141,7 @@ void IccConfig::save(const std::string& path) const {
     file << "sb_stiffness = " << sbStiffness << "\n";
     file << "sb_spring_k = " << sbSpringK << "\n";
     file << "sb_initial_impulse = " << sbInitialImpulse << "\n";
+    file << "sb_dome_height = " << sbDomeHeight << "\n";
 }
 
 // ============================================================================

@@ -107,16 +107,53 @@ void SoftBodyDeformer::initFlatMesh() {
 }
 
 // ============================================================================
-// computeRenderVertices — 物理坐标(米) → NDC坐标
+// computeRenderVertices — 物理坐标(米) → NDC坐标 + 穹顶凸起
+//
+// 穹顶效果(伪3D凸起):
+//   1. 计算每个质点到曲线中心的归一化距离 d∈[0,1]
+//   2. 球冠高度: z = domeHeight × sqrt(1 - d²)  (中心最高, 边缘为0)
+//   3. 伪透视放大: 以曲线中心为原点, 按z放大XY间距
+//      mag = 1 + z × perspectiveFactor
+//      效果: 中心区域纹理被放大 → 凸起视觉
 // ============================================================================
 void SoftBodyDeformer::computeRenderVertices() {
     float* vb = vertexBuffer.data();
     float invScale = 1.0f / g_config.sbScale;
+    float domeHeight = g_config.sbDomeHeight;
+    // 伪透视: 虚拟相机距离, 越小凸起越强
+    const float perspectiveDist = 3.0f;
+
     for (int idx : activeIndices) {
         const auto& p = particles[idx];
-        vb[idx * 5 + 0] = p.px * invScale;  // 米→NDC
-        vb[idx * 5 + 1] = p.py * invScale;
-        vb[idx * 5 + 2] = 0.0f;
+        float ndcX = p.px * invScale;  // 米→NDC
+        float ndcY = p.py * invScale;
+        float z = 0.0f;
+
+        if (p.curveIdx >= 0 && domeHeight > 0.0f) {
+            const auto& curve = curves[p.curveIdx];
+            // 距曲线中心的NDC偏移
+            float ddx = ndcX - curve.centerNDC.x;
+            float ddy = ndcY - curve.centerNDC.y;
+            // 按曲线半径归一化
+            float rx = std::max(curve.radiusX * 2.0f, 1e-6f);
+            float ry = std::max(curve.radiusY * 2.0f, 1e-6f);
+            float ndx = ddx / rx;
+            float ndy = ddy / ry;
+            float d2 = ndx * ndx + ndy * ndy;
+
+            if (d2 < 1.0f) {
+                // 球冠: z = h × sqrt(1 - d²)
+                z = domeHeight * sqrtf(1.0f - d2);
+                // 伪透视放大: 中心区域向外扩展
+                float mag = 1.0f + z / perspectiveDist;
+                ndcX = curve.centerNDC.x + ddx * mag;
+                ndcY = curve.centerNDC.y + ddy * mag;
+            }
+        }
+
+        vb[idx * 5 + 0] = ndcX;
+        vb[idx * 5 + 1] = ndcY;
+        vb[idx * 5 + 2] = z;
     }
 }
 

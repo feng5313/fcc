@@ -38,6 +38,7 @@ struct SBConfigSnapshot {
     float sbSpringK;
     float sbInitialImpulse;
     float sbPokeStrength;
+    float sbDomeHeight;
     float shadowBlur;
     float shadowSpread;
 
@@ -53,6 +54,7 @@ struct SBConfigSnapshot {
                sbSpringK == o.sbSpringK &&
                sbInitialImpulse == o.sbInitialImpulse &&
                sbPokeStrength == o.sbPokeStrength &&
+               sbDomeHeight == o.sbDomeHeight &&
                shadowBlur == o.shadowBlur &&
                shadowSpread == o.shadowSpread;
     }
@@ -63,7 +65,7 @@ static SBConfigSnapshot snapshotConfig() {
         g_config.sbScale, g_config.sbTotalMass, g_config.sbMeshDivisions,
         g_config.sbIterations, g_config.sbDamping, g_config.sbGravity,
         g_config.sbDragInfluence, g_config.sbStiffness, g_config.sbSpringK,
-        g_config.sbInitialImpulse, g_config.sbPokeStrength,
+        g_config.sbInitialImpulse, g_config.sbPokeStrength, g_config.sbDomeHeight,
         g_config.shadowBlur, g_config.shadowSpread
     };
 }
