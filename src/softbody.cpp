@@ -62,6 +62,29 @@ static float distToPolygon(float x, float y, const std::vector<ImVec2>& polygon)
     return sqrtf(minDist2);
 }
 
+// 最近点投影: 返回多边形边界上离(x,y)最近的点(归一化坐标)
+static ImVec2 nearestPointOnPolygon(float x, float y, const std::vector<ImVec2>& polygon) {
+    float minDist2 = 1e9f;
+    ImVec2 best(x, y);
+    int n = (int)polygon.size();
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        float ax = polygon[j].x, ay = polygon[j].y;
+        float bx = polygon[i].x, by = polygon[i].y;
+        float dx = bx - ax, dy = by - ay;
+        float len2 = dx * dx + dy * dy;
+        if (len2 < 1e-12f) continue;
+        float t = std::clamp(((x - ax) * dx + (y - ay) * dy) / len2, 0.0f, 1.0f);
+        float ppx = ax + t * dx, ppy = ay + t * dy;
+        float ddx = x - ppx, ddy = y - ppy;
+        float d2 = ddx * ddx + ddy * ddy;
+        if (d2 < minDist2) {
+            minDist2 = d2;
+            best = ImVec2(ppx, ppy);
+        }
+    }
+    return best;
+}
+
 // ============================================================================
 // initFlatMesh — 初始化平坦网格 (NDC坐标)
 // ============================================================================
@@ -170,7 +193,91 @@ void SoftBodyDeformer::rebuild(int div) {
         }
     }
 
-    // PBD距离约束: 连接所有相邻活跃质点(包括固定↔自由)
+    // ================================================================
+    // 边缘检测: 4邻居中有任一在曲线外 → 边缘顶点(固定)
+    // ================================================================
+    auto isEdgeVertex = [&](int i, int j) -> bool {
+        auto checkNeighbor = [&](int ni, int nj) -> bool {
+            if (ni < 0 || ni >= div || nj < 0 || nj >= div) return true; // 网格外=边缘
+            return particles[nj * div + ni].curveIdx < 0; // 邻居在曲线外→此点是边缘
+        };
+        return checkNeighbor(i-1, j) || checkNeighbor(i+1, j) ||
+               checkNeighbor(i, j-1) || checkNeighbor(i, j+1);
+    };
+
+    // ================================================================
+    // 标记边缘/内部 + 边缘顶点吸附到曲线边界
+    //
+    // 核心问题: 规则网格的边缘顶点在网格点上, 不在曲线上
+    // → 将每个边缘顶点投影到最近曲线边界点, 使柔体边缘精确匹配线框
+    // ================================================================
+    int freeCount = 0;
+    int snappedCount = 0;
+    float cellSize = 1.0f / (div - 1);
+    float maxSnapDist = cellSize * 1.5f;  // 最大吸附距离(1.5个网格单元)
+
+    for (int idx : activeIndices) {
+        int j = idx / div;
+        int i = idx % div;
+        auto& p = particles[idx];
+        float u = (float)i / (div - 1);
+        float v = (float)j / (div - 1);
+
+        if (isEdgeVertex(i, j)) {
+            p.invMass = 0;  // 边缘: 固定
+
+            // 吸附到最近的曲线边界点(归一化空间)
+            const auto& curve = curves[p.curveIdx];
+            ImVec2 snapped = nearestPointOnPolygon(u, v, curve.densePath);
+            float du = snapped.x - u;
+            float dv = snapped.y - v;
+            float snapDist = sqrtf(du * du + dv * dv);
+
+            if (snapDist > 1e-6f && snapDist <= maxSnapDist) {
+                // 更新NDC坐标和物理位置
+                float newNdcX = snapped.x * 2.0f - 1.0f;
+                float newNdcY = snapped.y * 2.0f - 1.0f;
+                float newMx = newNdcX * scale;
+                float newMy = newNdcY * scale;
+
+                p.ndcX = newNdcX;
+                p.ndcY = newNdcY;
+                p.restX = newMx;
+                p.restY = newMy;
+                p.px = newMx;
+                p.py = newMy;
+                p.prevX = newMx;
+                p.prevY = newMy;
+
+                // 更新UV(纹理坐标), 使纹理在边界处正确映射
+                vertexBuffer[idx * 5 + 3] = snapped.x;
+                vertexBuffer[idx * 5 + 4] = snapped.y;
+                snappedCount++;
+            }
+            p.prevY = p.restY;  // 边缘无初始冲量
+        } else {
+            p.invMass = 1.0f;  // 内部: 自由
+            freeCount++;
+            // 内部顶点初始冲量(中心冲量大)
+            float distB = distToPolygon(u, v, curves[p.curveIdx].densePath);
+            float refR = std::min(curves[p.curveIdx].radiusX, curves[p.curveIdx].radiusY);
+            float edgeRatio = std::min(distB / refR, 1.0f);
+            p.prevY = p.restY - edgeRatio * g_config.sbInitialImpulse;
+        }
+    }
+
+    // 总质量均匀分配到自由质点
+    if (freeCount > 0) {
+        float massPerParticle = g_config.sbTotalMass / freeCount;
+        for (int idx : activeIndices) {
+            if (particles[idx].invMass > 0)
+                particles[idx].invMass = 1.0f / massPerParticle;
+        }
+    }
+
+    // ================================================================
+    // PBD距离约束 (使用吸附后的位置计算restLength)
+    // ================================================================
     constraints.clear();
     for (int j = 0; j < div; j++) {
         for (int i = 0; i < div; i++) {
@@ -194,54 +301,10 @@ void SoftBodyDeformer::rebuild(int div) {
         }
     }
 
-    // ================================================================
-    // 判定边缘顶点: 4邻居中有任一在曲线外 → 此顶点是边缘(固定)
-    // 这是精确的边缘检测: 网格拓扑决定边界, 不依赖距离估算
-    // ================================================================
-    auto isEdgeVertex = [&](int i, int j) -> bool {
-        // 检查4个正交邻居是否都在曲线内
-        auto checkNeighbor = [&](int ni, int nj) -> bool {
-            if (ni < 0 || ni >= div || nj < 0 || nj >= div) return true; // 网格外=边缘
-            return particles[nj * div + ni].curveIdx < 0; // 邻居在曲线外→此点是边缘
-        };
-        return checkNeighbor(i-1, j) || checkNeighbor(i+1, j) ||
-               checkNeighbor(i, j-1) || checkNeighbor(i, j+1);
-    };
-
-    // 第二遍: 标记边缘顶点为固定, 非边缘内部顶点为自由
-    int freeCount = 0;
-    for (int idx : activeIndices) {
-        int j = idx / div;
-        int i = idx % div;
-        auto& p = particles[idx];
-        if (isEdgeVertex(i, j)) {
-            p.invMass = 0;  // 边缘: 固定(邻居有在曲线外的)
-            p.prevY = p.restY;  // 边缘无初始冲量
-        } else {
-            p.invMass = 1.0f;  // 内部: 自由
-            freeCount++;
-            // 内部顶点: 初始冲量(中心冲量大)
-            float distB = distToPolygon(p.ndcX*0.5f+0.5f, p.ndcY*0.5f+0.5f, curves[p.curveIdx].densePath);
-            float refR = std::min(curves[p.curveIdx].radiusX, curves[p.curveIdx].radiusY);
-            float edgeRatio = std::min(distB / refR, 1.0f);
-            p.prevY = p.restY - edgeRatio * g_config.sbInitialImpulse;
-        }
-    }
-
-    // 总质量1kg均匀分配到自由质点
-    if (freeCount > 0) {
-        float massPerParticle = g_config.sbTotalMass / freeCount;
-        for (int idx : activeIndices) {
-            if (particles[idx].invMass > 0)
-                particles[idx].invMass = 1.0f / massPerParticle;
-        }
-    }
-
     active = !constraints.empty();
     computeRenderVertices();
-    dbgPrint("[柔体] rebuild: div=%d, 质点=%zu(自由=%d, %.5fkg/个), 约束=%zu, scale=%.3f米/NDC\n",
-             div, activeIndices.size(), freeCount,
-             freeCount > 0 ? g_config.sbTotalMass / freeCount : 0,
+    dbgPrint("[柔体] rebuild: div=%d, 质点=%zu(自由=%d, 边缘吸附=%d), 约束=%zu, scale=%.3f米/NDC\n",
+             div, activeIndices.size(), freeCount, snappedCount,
              constraints.size(), scale);
 }
 
