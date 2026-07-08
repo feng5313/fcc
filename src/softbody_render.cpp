@@ -2,10 +2,10 @@
 // softbody_render.cpp — 柔体物理集成层 (CPU Verlet+PBD方案)
 //
 // 每帧:
-//   1. 检查曲线变化 → 重建物理状态
-//   2. CPU Verlet积分+PBD约束 → 修改vertexBuffer
+//   1. 检查曲线变化 → 重建3D物理状态
+//   2. CPU 3D Verlet积分+PBD约束 → 计算渲染XY(透视位移)
 //   3. 上传vertexBuffer到GPU mesh VBO
-//   4. GPU着色器仅做透视凸起(z→XY位移)，不做物理
+//   4. GPU着色器仅做MVP变换(顶点XY已是透视位移后的值)
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "softbody_render.h"

@@ -1,20 +1,21 @@
 #pragma once
 // ============================================================================
-// softbody.h — CPU柔体物理引擎 (XY直接变形)
+// softbody.h — CPU 3D柔体物理引擎 (Z驱动透视变形)
 //
-// 参照 D:\work\softbodies 的FEM物理方法，简化为2D网格质量弹簧系统：
-//   核心思想：半球形变直接编码到顶点XY位置（向外推），物理在XY空间演化
-//   - 半球形: 中心向外推 → 透视凸起效果
-//   - 弹簧力: 拉向半球rest位置 → dome成为稳定平衡态（静止时dome可见）
-//   - 重力:   向下Y方向 → 果冻自然下垂
-//   - Verlet积分: newPos = pos + (pos-prev)*damping + force
-//   - PBD距离约束: 保持网格结构（阻尼振荡）
-//   - 拖拽惯性: XY方向力 → 果冻晃动
+// 参照 D:\work\softbodies 的Verlet积分方法，核心改进：
+//   物理在真正的3D空间演化，Z(高度)是主要物理变量：
+//   - restZ = domeHeight * sqrt(1 - r²)  (半球形静止高度)
+//   - 弹簧力拉向rest位置 → dome成为稳定平衡态
+//   - 重力拉Z向下 → 果冻下垂塌缩
+//   - Verlet: vel = (pos - prev) * damping + forces
+//   - PBD: 3D距离约束维持网格结构
 //
-// 顶点格式 [x, y, z, u, v], stride=5*sizeof(float)
-//   x,y = NDC位置 [-1,1]（物理直接计算）
-//   z   = 半球高度（仅记录，渲染时忽略）
-//   u,v = 纹理坐标 [0,1]（固定不变）
+// 渲染：每帧从物理XYZ计算透视位移
+//   renderX = physX + (physX - centerNDC.x) * physZ * perspectiveK
+//   renderY = physY + (physY - centerNDC.y) * physZ * perspectiveK
+//   → Z越高，顶点越向外扩展 → 真实3D凸起效果
+//
+// 顶点格式 [renderX, renderY, physZ, u, v], stride=5*sizeof(float)
 // ============================================================================
 
 #include "imgui.h"
@@ -31,20 +32,30 @@ struct SoftBodyCurve {
     ImVec2 centerNDC;               // 中心在NDC空间
 };
 
-// ---- 顶点物理状态(Verlet积分, XY空间) ----
+// ---- 顶点物理状态(3D Verlet积分) ----
 struct SBVertexState {
-    float restX, restY;      // 半球形静止XY位置(NDC, 含向外推)
-    float origX, origY;      // 原始平面XY位置(NDC)
-    float prevX, prevY;      // 上一帧XY位置(Verlet)
-    float domeZ;             // 半球高度(仅记录)
-    float invMass;           // 逆质量(0=固定)
-    int   curveIdx;          // 所属曲线索引(-1=外部)
+    // 原始平面位置(NDC)
+    float origX, origY;
+    // 静止位置(rest): XY=平面, Z=半球高度
+    float restX, restY, restZ;
+    // 当前物理位置(3D)
+    float physX, physY, physZ;
+    // 上一帧位置(Verlet积分)
+    float prevX, prevY, prevZ;
+    // 逆质量(0=固定)
+    float invMass;
+    // 所属曲线索引(-1=外部)
+    int   curveIdx;
+    // 从曲线中心的方向(预计算, 用于透视位移)
+    float dirX, dirY;
+    // 最大半球高度(此顶点的)
+    float domeMaxZ;
 };
 
-// ---- PBD距离约束(XY only) ----
+// ---- PBD距离约束(3D) ----
 struct SBConstraint {
     int p0, p1;
-    float restLength;  // 2D静止长度(XY)
+    float restLength;  // 3D静止长度
 };
 
 // ============================================================================
@@ -61,7 +72,7 @@ struct SoftBodyDeformer {
     std::vector<SBConstraint> constraints;
     std::vector<int> activeIndices;  // 活跃顶点索引
 
-    // 顶点缓冲 [x,y,z,u,v]*vertexCount — 直接上传GPU
+    // 顶点缓冲 [renderX,renderY,physZ,u,v]*vertexCount — 直接上传GPU
     std::vector<float> vertexBuffer;
 
     // --- API ---
@@ -73,6 +84,8 @@ struct SoftBodyDeformer {
     void clear();
     void initFlatMesh();
     float maxDisplacement() const;
+    // 从物理XYZ计算渲染XY(透视位移)
+    void computeRenderVertices();
 };
 
 extern SoftBodyDeformer g_softbody;

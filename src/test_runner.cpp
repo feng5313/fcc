@@ -413,13 +413,13 @@ bool runTestAll(double curTime) {
                 s_savedSpringK = g_config.sbSpringK;
                 s_savedIterations = g_config.sbIterations;
                 // 高柔软度测试参数：强初始冲量→明显振荡
-                g_config.sbGravity = 0.15f;        // 较强重力→明显下垂
-                g_config.sbBulge = 1.0f;           // 强XY向外推
+                g_config.sbGravity = 0.08f;        // 重力(∝膨胀度, 平面零重力)
+                g_config.sbBulge = 1.0f;           // 透视位移强度
                 g_config.sbDomeRatio = 0.5f;       // 较高半球
                 g_config.sbDamping = 0.93f;        // 较低衰减→持续振荡
                 g_config.sbInitialImpulse = 0.5f;  // 强初始冲量
                 g_config.sbStiffness = 0.12f;      // 较软约束
-                g_config.sbSpringK = 0.08f;        // 弹簧维持dome
+                g_config.sbSpringK = 0.15f;        // 弹簧维持dome(>gravity)
                 g_config.sbDragInfluence = 0.15f;
                 g_config.sbIterations = 4;
 
