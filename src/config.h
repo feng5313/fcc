@@ -46,7 +46,7 @@ struct IccConfig {
     float sbDamping = 0.99f;          // Verlet速度保留(0.95=快衰减, 0.999=持续振荡)
     float sbPokeStrength = 0.002f;    // 戳刺力度(m)
     float sbStiffness = 1.0f;         // PBD约束刚度(0~1): 保持相邻间距
-    float sbSpringK = 0.005f;        // 位置弹簧刚度(N/m): F=-k*(pos-rest)
+    float sbSpringK = 2.0f;          // 位置弹簧刚度(N/m): F=-k*(pos-rest), 稳态≈原图
     float sbDragInfluence = 2.0f;     // 拖拽惯性(m/s²)
 
 

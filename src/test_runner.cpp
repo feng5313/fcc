@@ -504,7 +504,7 @@ bool runTestAll(double curTime) {
     case TestState::SOFTBODY: {
         double elapsed = curTime - s_ts.phaseStart;
 
-        // 每隔200ms截一张图，共5张
+        // 每隔500ms截一张图，共5张
         if (s_sbShotCount < 5 && elapsed >= s_sbNextShotTime) {
 #ifdef ICC_HAS_OPENCV
             auto res = captureAndAnalyzeSoftBody(s_sbShotCount, elapsed);
@@ -514,7 +514,7 @@ bool runTestAll(double curTime) {
             s_sbShots[s_sbShotCount] = res;
 #endif
             s_sbShotCount++;
-            s_sbNextShotTime += 0.2;  // 下一次截图时间 +200ms
+            s_sbNextShotTime += 0.5;  // 下一次截图时间 +500ms
         }
 
         // 5张截图完成后，分析结果并退出
@@ -539,10 +539,17 @@ bool runTestAll(double curTime) {
                 avgRatio /= validShots;
             }
 
-            // 判定：5张全部有效 + 曲线区域色差 > 外部色差（有局部变形）
+            // 判定：
+            // 1. 5张全部有效
+            // 2. 有变形: 曲线区域色差 > 外部色差且maxDiff > 5
+            // 3. 恢复原状: 第5张色差 < 前4张平均色差的50% (衰减到一半算恢复)
             bool allValid = (validShots == 5);
             bool hasDeformation = (avgCurveDiff > avgExtDiff && maxCurveDiff > 5.0);
-            s_ts.sbPassed = allValid && hasDeformation;
+            double firstFourAvg = 0; int fc = 0;
+            for (int i = 0; i < 4; i++) { if (s_sbShots[i].valid) { firstFourAvg += s_sbShots[i].curveDiff; fc++; } }
+            if (fc > 0) firstFourAvg /= fc;
+            bool recovered = (s_sbShots[4].valid && s_sbShots[4].curveDiff < firstFourAvg * 0.5);
+            s_ts.sbPassed = allValid && hasDeformation && recovered;
             s_ts.sbMaxDelta = maxCurveDiff;
             s_ts.sbAvgDelta = avgCurveDiff;
             s_ts.sbFrameCount = validShots;
@@ -551,8 +558,10 @@ bool runTestAll(double curTime) {
             dbgPrint("\n[测试] 柔体: === 5张截图汇总 ===\n");
             dbgPrint("[测试] 柔体: 有效=%d/5 曲线内色差(avg=%.2f min=%.2f max=%.2f) 外部(avg=%.2f) 比率(avg=%.2fx)\n",
                      validShots, avgCurveDiff, minCurveDiff, maxCurveDiff, avgExtDiff, avgRatio);
-            dbgPrint("[测试] 柔体: 判定: allValid=%s hasDeformation=%s => %s\n",
+            dbgPrint("[测试] 柔体: 判定: allValid=%s hasDeformation=%s recovered=%s(shot5=%.2f < 前4avg=%.2f×50%%=%.2f) => %s\n",
                      allValid ? "是" : "否", hasDeformation ? "是" : "否",
+                     recovered ? "是" : "否", s_sbShots[4].valid ? s_sbShots[4].curveDiff : -1,
+                     firstFourAvg, firstFourAvg * 0.5,
                      s_ts.sbPassed ? "通过" : "失败");
 
             // 不恢复配置（ini热重载管理参数）
