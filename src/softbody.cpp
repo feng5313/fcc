@@ -480,25 +480,22 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             float vy = (p.py - p.prevY) * damping;
 
             // 有效弹簧刚度 = 基础弹簧 × 材料刚度
-            // sbStiffness统一控制弹簧+PBD, 成为主导刚度的参数:
-            //   stiffness=1.0: 满弹簧+满PBD(刚体)
-            //   stiffness=0.5: 半弹簧+半PBD(果冻)
-            //   stiffness=0.1: 弱弹簧+弱PBD(流体)
             float mass = 1.0f / p.invMass;
             float k = g_config.sbSpringK * stiffness;
 
-            // 穹顶高度影响边缘支撑强度 (物理类比):
-            // 半球面上, 边缘处表面法线接近水平 → 垂直支撑力极弱
-            // boundaryFade: 0=边缘, 1=中心
-            // domeHeight越大 → 边缘k越小 → 边缘晃动越明显
+            // 穹顶高度影响边缘支撑强度 (半球物理类比):
+            // 半球面上边缘处表面接近垂直 → 支撑力趋近于0
+            // 使用二次衰减使效果更剧烈: edgeFactor²
             float edgeFactor = 1.0f - p.boundaryFade;  // 0=中心, 1=边缘
-            float stability = 1.0f - domeHeight * edgeFactor * 3.0f;
-            stability = std::max(0.1f, stability);  // 最低10%支撑
+            float edgeWeak = edgeFactor * edgeFactor;   // 二次衰减
+            // domeHeight=0.2时边缘: stability = max(0.05, 1-0.2*5*1) = 0.05
+            // domeHeight=0.0时: stability = 1.0 (无影响)
+            float stability = std::max(0.05f, 1.0f - domeHeight * edgeWeak * 5.0f);
             float kEff = k * stability;
 
             float gravityOffset = (kEff > 1e-6f) ? (g * mass / kEff) : 0.0f;
-            // 边缘拖拽惯性更强: dome高时边缘更容易晃动
-            float dragEff = dragInf * (1.0f + edgeFactor * domeHeight * 2.0f);
+            // 边缘拖拽惯性显著增强
+            float dragEff = dragInf * (1.0f + edgeWeak * domeHeight * 4.0f);
             float ax = -kEff * (p.px - p.restX) / mass - imageVelX * dragEff;
             float ay = -kEff * (p.py - p.restY + gravityOffset) / mass + g - imageVelY * dragEff;
 
@@ -509,8 +506,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
         }
 
         // ================================================================
-        // 步骤3: PBD距离约束 (保持相邻质点间距)
-        // 边缘位移通过约束传播到内部质点
+        // 步骤2: PBD距离约束 (保持相邻质点间距)
+        // 穹顶边缘的PBD约束同样减弱: 高dome边缘形状约束松弛 → 更易变形
         // ================================================================
         for (int iter = 0; iter < iterations; iter++) {
             for (const auto& c : constraints) {
@@ -525,7 +522,14 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
                 float wSum = pa.invMass + pb.invMass;
                 if (wSum < 1e-10f) continue;
 
-                float correction = (dist - c.restLength) / dist * k_corr;
+                // PBD约束刚度也受dome影响: 取两质点的平均stability
+                float edgeA = (1.0f - pa.boundaryFade);
+                float edgeB = (1.0f - pb.boundaryFade);
+                float avgEdge = (edgeA * edgeA + edgeB * edgeB) * 0.5f;
+                float pbdStability = std::max(0.1f, 1.0f - domeHeight * avgEdge * 4.0f);
+                float kEffPBD = k_corr * pbdStability;
+
+                float correction = (dist - c.restLength) / dist * kEffPBD;
                 float wa = pa.invMass / wSum;
                 float wb = pb.invMass / wSum;
 
