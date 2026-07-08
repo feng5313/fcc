@@ -348,13 +348,15 @@ void SoftBodyDeformer::rebuild(int div) {
         }
     }
 
-    // 总质量均匀分配到自由质点
-    if (freeCount > 0) {
-        float massPerParticle = g_config.sbTotalMass / freeCount;
-        for (int idx : activeIndices) {
-            if (particles[idx].invMass > 0)
-                particles[idx].invMass = 1.0f / massPerParticle;
-        }
+    // 所有自由质点使用相同的invMass = 1/sbTotalMass
+    // sbTotalMass = 每个质点的质量(不是总质量!):
+    //   小mass → 加速度大 → 恢复快
+    //   大mass → 加速度小 → 恢复慢
+    // 与曲线面积/质点数无关, 统一行为
+    float invMassPerParticle = (g_config.sbTotalMass > 1e-6f) ? 1.0f / g_config.sbTotalMass : 1e6f;
+    for (int idx : activeIndices) {
+        if (particles[idx].invMass > 0)
+            particles[idx].invMass = invMassPerParticle;
     }
 
     // ================================================================
@@ -480,24 +482,24 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             float vy = (p.py - p.prevY) * damping;
 
             // 有效弹簧刚度 = 基础弹簧 × 材料刚度
+            // 加速度 a = -k*x/mass, mass=每个质点质量(不受体积影响)
             float mass = 1.0f / p.invMass;
             float k = g_config.sbSpringK * stiffness;
 
             // 穹顶高度影响边缘支撑强度 (半球物理类比):
-            // 半球面上边缘处表面接近垂直 → 支撑力趋近于0
-            // 使用二次衰减使效果更剧烈: edgeFactor²
             float edgeFactor = 1.0f - p.boundaryFade;  // 0=中心, 1=边缘
             float edgeWeak = edgeFactor * edgeFactor;   // 二次衰减
-            // domeHeight=0.2时边缘: stability = max(0.05, 1-0.2*5*1) = 0.05
-            // domeHeight=0.0时: stability = 1.0 (无影响)
             float stability = std::max(0.05f, 1.0f - domeHeight * edgeWeak * 5.0f);
             float kEff = k * stability;
 
-            float gravityOffset = (kEff > 1e-6f) ? (g * mass / kEff) : 0.0f;
-            // 边缘拖拽惯性显著增强
+            // 边缘拖拽惯性增强
             float dragEff = dragInf * (1.0f + edgeWeak * domeHeight * 4.0f);
-            float ax = -kEff * (p.px - p.restX) / mass - imageVelX * dragEff;
-            float ay = -kEff * (p.py - p.restY + gravityOffset) / mass + g - imageVelY * dragEff;
+
+            // 弹簧加速度 = -kEff * 位移 / mass (mass=每质点质量, 与体积无关)
+            float dispX = p.px - p.restX;
+            float dispY = p.py - p.restY;
+            float ax = -kEff * dispX / mass - imageVelX * dragEff;
+            float ay = -kEff * dispY / mass - imageVelY * dragEff;
 
             p.prevX = p.px;
             p.prevY = p.py;
