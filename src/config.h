@@ -56,7 +56,7 @@ struct IccConfig {
 
     // 右键单击冲量
     float sbRmbImpulse = 0.005f;     // 右键单击深度冲量(米): 由画面外向画面里
-    float sbRmbDragBreak = 0.05f;     // 右键拖拽截断距离(米): 超过则释放质点
+    float sbRmbDragBreak = 5.0f;      // 右键拖拽截断力度(牛顿): 质点受力超过此值则释放
 
 
     void load(const std::string& path);

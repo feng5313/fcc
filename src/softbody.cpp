@@ -608,7 +608,7 @@ int SoftBodyDeformer::grabNearest(float normU, float normV, float maxRadius) {
 
 // ============================================================================
 // dragGrabbed — 拖拽被抓住的质点到目标位置
-// 如果拖拽距离超过截断阈值 → 自动释放
+// 如果质点受到的恢复力超过截断力度 → 自动释放
 // ============================================================================
 void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     if (draggedIdx < 0 || draggedIdx >= (int)particles.size()) { draggedIdx = -1; return; }
@@ -619,12 +619,15 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     float targetX = (normU * 2.0f - 1.0f) * scale;
     float targetY = (normV * 2.0f - 1.0f) * scale;
 
-    // 截断检测: 拖拽距离超过阈值 → 释放
+    // 截断检测: 计算质点受到的恢复力(弹簧+PBD约束的反作用)
+    // 恢复力 ≈ 弹簧力 = k * 位移量 (拖拽位移产生的弹簧反力)
+    // 当力 > sbRmbDragBreak → 力度过大, 释放质点
     float dx = targetX - p.restX;
     float dy = targetY - p.restY;
-    float breakDist2 = g_config.sbRmbDragBreak * g_config.sbRmbDragBreak;
-    if (dx * dx + dy * dy > breakDist2) {
-        // 截断! 释放质点, 保留当前速度
+    float dispLen = sqrtf(dx * dx + dy * dy);
+    float k = g_config.sbSpringK * g_config.sbStiffness;
+    float force = k * dispLen;  // 恢复力(牛顿)
+    if (force > g_config.sbRmbDragBreak) {
         draggedIdx = -1;
         return;
     }
