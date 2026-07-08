@@ -124,8 +124,11 @@ void SoftBodyDeformer::computeRenderVertices() {
 
     for (int idx : activeIndices) {
         const auto& p = particles[idx];
-        float ndcX = p.px * invScale;
-        float ndcY = p.py * invScale;
+        float bf = p.boundaryFade;
+        float physNdcX = p.px * invScale;
+        float physNdcY = p.py * invScale;
+        float ndcX = p.ndcX + (physNdcX - p.ndcX) * bf;
+        float ndcY = p.ndcY + (physNdcY - p.ndcY) * bf;
         float z = 0.0f;
 
         // 穹顶凸起 + 伪透视放大
