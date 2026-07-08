@@ -11,7 +11,7 @@ struct IccConfig {
     float minScale = 0.1f;
     float maxScale = 10.0f;
     float zoomSpeedFactor = 1.03f;  // 键盘缩放速度倍率
-    float wheelZoomFactor = 1.05f;  // 滚轮缩放步进（小值更平滑）
+    float wheelZoomFactor = 1.15f;  // 滚轮缩放步进（小值更平滑）
     float keyboardZoomFactor = 1.2f;// 键盘缩放步进
 
     // 阴影
@@ -24,7 +24,7 @@ struct IccConfig {
     float dragThreshold = 3.0f;     // 拖拽检测阈值（像素）
 
     // UI
-    int infoBarDurationMs = 500;    // 信息栏可见持续时间（毫秒）
+    int infoBarDurationMs = 3000;    // 信息栏可见持续时间（毫秒）
     float zoomAnimDuration = 0.15f; // 平滑缩放动画时长（秒）
 
     // 窗口
@@ -40,26 +40,26 @@ struct IccConfig {
     // 柔体物理 — 质点-弹簧模型 (SI单位)
     float sbGravity = 9.8f;          // 重力加速度(m/s²): 固定9.8
     float sbScale = 0.1f;            // 物理缩放: 1 NDC = 此值米
-    float sbMass = 1.0f;             // 每个质点质量: 值越大恢复越慢(影响阻尼), 与曲线面积无关
-    int   sbMeshDivisions = 256;
-    int   sbIterations = 6;           // PBD距离约束迭代
-    float sbDamping = 0.08f;          // 阻尼系数(0=无阻尼/永振荡, 0.08=微弹, 0.3=明显阻尼, 1=瞬间停止)
+    float sbMass = 0.06f;            // 每个质点质量: 值越大恢复越慢(影响阻尼), 与曲线面积无关
+    int   sbMeshDivisions = 128;
+    int   sbIterations = 3;           // PBD距离约束迭代
+    float sbDamping = 0.003f;         // 阻尼系数(0=无阻尼/永振荡, 0.003=微弹, 0.01=明显阻尼, 1=瞬间停止)
     float sbPokeStrength = 0.002f;    // 戳刺力度(m)
-    float sbStiffness = 1.0f;         // PBD约束刚度(0~1): 保持相邻间距
-    float sbSpringK = 0.1f;          // 位置弹簧刚度(N/m): rest=原图=重力平衡
-    float sbInitialImpulse = 0.02f;  // 初始冲量(米): prevY偏移, 模拟重力释放
-    float sbDragInfluence = 2.0f;     // 拖拽惯性(m/s²)
-    float sbDomeHeight = 0.1f;        // 柔体拱顶高度(NDC): 0=平坦, 0.05~0.15=浅穹顶(1/4球面感)
+    float sbStiffness = 0.88f;        // PBD约束刚度(0~1): 保持相邻间距
+    float sbSpringK = 16.0f;          // 位置弹簧刚度(N/m): rest=原图=重力平衡
+    float sbInitialImpulse = 0.0f;    // 初始冲量(米): prevY偏移, 模拟重力释放
+    float sbDragInfluence = 0.36f;    // 拖拽惯性(m/s²)
+    float sbDomeHeight = 0.2f;        // 柔体拱顶高度(NDC): 0=平坦, 0.1=浅穹顶
 
     // 柔体间碰撞 (参考softbodies project)
     int   sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
 
     // 右键交互
-    float sbRmbImpulse = 0.005f;     // 右键单击深度冲量(米): 由画面外向画面里
-    float sbRmbImpulseRadius = 0.2f; // 右键单击冲量影响半径(归一化坐标)
-    float sbRmbDragBreak = 0.5f;      // 右键拖拽截断距离(归一化NDC): 中心质点位移超过此值则释放
-    float sbRmbDragRadius = 0.15f;    // 右键拖拽影响半径(归一化坐标): 高斯衰减范围
-    float sbRmbDragStrength = 0.3f;   // 右键拖拽力度(0~1): 质点追随鼠标的速度系数
+    float sbRmbImpulse = 1.6f;        // 右键单击深度冲量(米): 由画面外向画面里
+    float sbRmbImpulseRadius = 0.055f;// 右键单击冲量影响半径(归一化坐标)
+    float sbRmbDragBreak = 0.18f;     // 右键拖拽截断距离(归一化NDC): 中心质点位移超过此值则释放
+    float sbRmbDragRadius = 0.12f;    // 右键拖拽影响半径(归一化坐标): 高斯衰减范围
+    float sbRmbDragStrength = 0.36f;  // 右键拖拽力度(0~1): 质点追随鼠标的速度系数
     float rmbHoldDuration = 0.5f;     // 右键长按判定时长(秒): 按住超过此值触发切换
 
 
