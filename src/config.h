@@ -39,13 +39,13 @@ struct IccConfig {
 
     // 柔体物理 — 质点-弹簧模型 (SI单位)
     float sbGravity = 9.8f;          // 重力加速度(m/s²): 固定9.8
-    float sbScale = 0.15f;           // 物理缩放: 1 NDC = 此值米 (图片宽2NDC=30cm)
-    float sbMass = 0.05f;            // 每个顶点质量: 较轻=更容易变形
+    float sbScale = 0.01f;           // 物理缩放: 1 NDC = 此值米
+    float sbTotalMass = 1.0f;        // 曲线区域内所有质点总质量: 固定1kg
     int   sbMeshDivisions = 256;
-    int   sbIterations = 4;           // PBD约束迭代: 保持相邻质点间距
-    float sbDamping = 0.995f;         // Verlet速度保留(0.95=快衰减, 0.999=持续振荡)
-    float sbPokeStrength = 0.005f;    // 戳刺力度(m)
-    float sbStiffness = 0.3f;         // PBD约束刚度(0~1)
+    int   sbIterations = 6;           // PBD距离约束迭代
+    float sbDamping = 0.99f;          // Verlet速度保留(0.95=快衰减, 0.999=持续振荡)
+    float sbPokeStrength = 0.002f;    // 戳刺力度(m)
+    float sbStiffness = 1.0f;         // PBD约束刚度(0~1): 1.0=完全刚性(弹性来自约束)
     float sbDragInfluence = 2.0f;     // 拖拽惯性(m/s²)
 
 

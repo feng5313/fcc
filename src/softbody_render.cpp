@@ -54,7 +54,17 @@ void checkSoftBodyRebuild() {
     size_t curCount = curves.size();
     bool imgChanged = g_overlay.currentImage != s_lastImage;
 
-    if (curCount != s_lastCurveCount || imgChanged) {
+    // 检测ini热重载：scale/mass变化时需要重建物理状态
+    static float s_lastScale = -1;
+    static float s_lastMass = -1;
+    bool configChanged = (g_config.sbScale != s_lastScale ||
+                         g_config.sbTotalMass != s_lastMass);
+    if (configChanged) {
+        s_lastScale = g_config.sbScale;
+        s_lastMass = g_config.sbTotalMass;
+    }
+
+    if (curCount != s_lastCurveCount || imgChanged || (configChanged && curCount > 0)) {
         s_lastCurveCount = curCount;
         s_lastImage = g_overlay.currentImage;
 

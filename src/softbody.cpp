@@ -111,7 +111,6 @@ void SoftBodyDeformer::rebuild(int div) {
     initFlatMesh();
 
     float scale = g_config.sbScale;
-    float mass = g_config.sbMass;
 
     for (int i = 0; i < vertexCount; i++) {
         particles[i].invMass = 0;
@@ -164,11 +163,11 @@ void SoftBodyDeformer::rebuild(int div) {
                 p.prevY = my;
                 p.curveIdx = ci;
 
-                // 边缘固定(invMass=0), 内部自由
+                // 边缘固定(invMass=0), 内部自由(质量后续统一分配)
                 if (edgeRatio < 0.04f) {
                     p.invMass = 0;  // 最外圈固定
                 } else {
-                    p.invMass = 1.0f / mass;  // 质量=1/mass的逆
+                    p.invMass = 1.0f;  // 临时标记=自由, 后面统一赋质量
                 }
 
                 activeIndices.push_back(idx);
@@ -201,10 +200,25 @@ void SoftBodyDeformer::rebuild(int div) {
         }
     }
 
+    // 总质量1kg均匀分配到所有自由质点(非固定的)
+    int freeCount = 0;
+    for (int idx : activeIndices) {
+        if (particles[idx].invMass > 0) freeCount++;
+    }
+    if (freeCount > 0) {
+        float massPerParticle = g_config.sbTotalMass / freeCount;
+        for (int idx : activeIndices) {
+            if (particles[idx].invMass > 0)
+                particles[idx].invMass = 1.0f / massPerParticle;
+        }
+    }
+
     active = !constraints.empty();
     computeRenderVertices();
-    dbgPrint("[柔体] rebuild: div=%d, 质点=%zu, 约束=%zu, scale=%.3f米/NDC, mass=%.4fkg\n",
-             div, activeIndices.size(), constraints.size(), scale, mass);
+    dbgPrint("[柔体] rebuild: div=%d, 质点=%zu(自由=%d, %.5fkg/个), 约束=%zu, scale=%.3f米/NDC\n",
+             div, activeIndices.size(), freeCount,
+             freeCount > 0 ? g_config.sbTotalMass / freeCount : 0,
+             constraints.size(), scale);
 }
 
 // ============================================================================
@@ -277,15 +291,14 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             if (particles[idx].invMass <= 0) continue;
             auto& p = particles[idx];
 
-            // Verlet速度: v = (pos - prevPos) * (1-damping)/dt
-            // 位置更新: x_new = x + v*dt + a*dt²
-            //         = x + (x - prevX)*(1-damping) + a*dt²
+            // Verlet速度: v = (pos - prevPos) * damping
             float vx = (p.px - p.prevX) * damping;
             float vy = (p.py - p.prevY) * damping;
 
-            // 外力加速度:
-            // 重力: a_y += g (Y正方向=图像下方=物理下方)
-            // 拖拽惯性: 图片移动时内部质点反向滞后
+            // 加速度 a = F/m:
+            // 1. 重力: a_y += g (9.8m/s²)
+            // 弹性恢复完全由PBD距离约束提供(不需要单独弹簧力):
+            //   重力下拉→位移→PBD约束拉回(边缘固定)→过冲→振荡
             float ax = -imageVelX * dragInf;
             float ay = g - imageVelY * dragInf;
 
