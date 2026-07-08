@@ -39,15 +39,15 @@ struct IccConfig {
 
     // 柔体物理 — CPU 3D Verlet+PBD参数 (Z归一化驱动透视变形)
     float sbDomeRatio = 1.0f;        // 半球高度比
-    float sbBulge = 0.3f;            // 透视位移强度
-    float sbGravity = 0.05f;         // 重力(∝Z膨胀度, 平面零重力)
-    int   sbMeshDivisions = 256;     // 图片网格细分度
-    int   sbIterations = 4;          // PBD约束迭代次数
-    float sbDamping = 0.96f;         // Verlet速度衰减(0.9~0.99)
-    float sbInitialImpulse = 0.1f;   // 初始冲量(压扁Z启动振荡)
-    float sbPokeStrength = 0.10f;    // 戳刺力度(主要影响Z)
-    float sbStiffness = 0.15f;       // PBD约束刚度(越低越软)
-    float sbSpringK = 0.15f;         // 弹簧力(拉向rest, 维持dome, 需>gravity)
+    float sbBulge = 0.8f;            // 透视位移强度
+    float sbGravity = 0.15f;         // 强重力(∝膨胀度, z_eq≈0.35)
+    int   sbMeshDivisions = 256;
+    int   sbIterations = 4;
+    float sbDamping = 0.85f;         // 高阻尼(快速稳定)
+    float sbInitialImpulse = 0.5f;   // 大初始冲量
+    float sbPokeStrength = 0.10f;
+    float sbStiffness = 0.08f;       // 柔软约束
+    float sbSpringK = 0.08f;         // 弱弹簧(z_eq<50%)
     float sbDragInfluence = 0.15f;   // 拖拽对柔体影响力(XY晃动)
 
 

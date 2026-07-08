@@ -189,10 +189,11 @@ void SoftBodyDeformer::rebuild(int div) {
                 s.physY = ndcY;
                 s.physZnorm = zNorm;       // 初始=rest
 
+                // 高质量(低invMass): 果冻重→振荡慢→变形大
                 if (edgeRatio < 0.06f) {
                     s.invMass = 0;
                 } else {
-                    s.invMass = std::min(edgeRatio * 2.5f, 1.0f);
+                    s.invMass = std::min(edgeRatio * 1.0f, 0.4f);  // 最大0.4=重质量
                 }
 
                 // 初始冲量: prevZnorm > physZnorm → Z速度向下(压扁)

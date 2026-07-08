@@ -289,10 +289,6 @@ struct TestState {
 
 static TestState s_ts;
 static double s_sbLastPoke = -1;
-static float s_savedGravity = 0, s_savedBulge = 0, s_savedDomeRatio = 0;
-static float s_savedDamping = 0, s_savedInitialImpulse = 0, s_savedStiffness = 0;
-static float s_savedDragInfluence = 0, s_savedSpringK = 0;
-static int s_savedIterations = 0;
 #ifdef ICC_HAS_OPENCV
 static cv::Mat s_sbPrevGray;
 static cv::Mat s_sbOriginalImage;  // 原始图片（用于对比）
@@ -481,26 +477,8 @@ bool runTestAll(double curTime) {
                 s_sbShotCount = 0;
                 s_sbNextShotTime = 0.5;  // 等0.5s让图片加载+物理稳定
 
-                // 设置高柔软度参数
-                s_savedGravity = g_config.sbGravity;
-                s_savedBulge = g_config.sbBulge;
-                s_savedDomeRatio = g_config.sbDomeRatio;
-                s_savedDamping = g_config.sbDamping;
-                s_savedInitialImpulse = g_config.sbInitialImpulse;
-                s_savedStiffness = g_config.sbStiffness;
-                s_savedDragInfluence = g_config.sbDragInfluence;
-                s_savedSpringK = g_config.sbSpringK;
-                s_savedIterations = g_config.sbIterations;
-
-                g_config.sbGravity = 0.08f;
-                g_config.sbBulge = 0.8f;
-                g_config.sbDomeRatio = 1.0f;
-                g_config.sbDamping = 0.88f;   // 更低衰减→更明显振荡
-                g_config.sbInitialImpulse = 0.4f;  // 更大初始冲量
-                g_config.sbStiffness = 0.15f;
-                g_config.sbSpringK = 0.20f;   // 弹簧>重力, 维持dome
-                g_config.sbDragInfluence = 0.15f;
-                g_config.sbIterations = 4;
+                // 直接使用ini中的参数，不覆盖！
+                // 参数在icc.ini中调整，热重载即时生效
 
                 // 加载原图
 #ifdef ICC_HAS_OPENCV
@@ -577,16 +555,7 @@ bool runTestAll(double curTime) {
                      allValid ? "是" : "否", hasDeformation ? "是" : "否",
                      s_ts.sbPassed ? "通过" : "失败");
 
-            // 恢复配置
-            g_config.sbGravity = s_savedGravity;
-            g_config.sbBulge = s_savedBulge;
-            g_config.sbDomeRatio = s_savedDomeRatio;
-            g_config.sbDamping = s_savedDamping;
-            g_config.sbInitialImpulse = s_savedInitialImpulse;
-            g_config.sbStiffness = s_savedStiffness;
-            g_config.sbSpringK = s_savedSpringK;
-            g_config.sbDragInfluence = s_savedDragInfluence;
-            g_config.sbIterations = s_savedIterations;
+            // 不恢复配置（ini热重载管理参数）
 
             s_ts.phase = TestState::REPORT;
         }
