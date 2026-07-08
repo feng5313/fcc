@@ -93,8 +93,10 @@ void IccConfig::load(const std::string& path) {
             sbIterations = std::clamp(std::atoi(val.c_str()), 1, 32);
         else if (match("sb_damping") || match("sbdamping"))
             sbDamping = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
-        else if (match("sb_restore_strength") || match("sbrestorestrength"))
-            sbRestoreStrength = std::max(0.0f, (float)std::atof(val.c_str()));
+        else if (match("sb_initial_impulse") || match("sbinitialimpulse"))
+            sbInitialImpulse = std::max(0.0f, (float)std::atof(val.c_str()));
+        else if (match("sb_drag_influence") || match("sbdraginfluence"))
+            sbDragInfluence = (float)std::atof(val.c_str());
         else if (match("sb_poke_strength") || match("sbpokestrength"))
             sbPokeStrength = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("sb_stiffness") || match("sbstiffness"))
@@ -130,7 +132,8 @@ void IccConfig::save(const std::string& path) const {
     file << "sb_mesh_divisions = " << sbMeshDivisions << "\n";
     file << "sb_iterations = " << sbIterations << "\n";
     file << "sb_damping = " << sbDamping << "\n";
-    file << "sb_restore_strength = " << sbRestoreStrength << "\n";
+    file << "sb_initial_impulse = " << sbInitialImpulse << "\n";
+    file << "sb_drag_influence = " << sbDragInfluence << "\n";
     file << "sb_poke_strength = " << sbPokeStrength << "\n";
     file << "sb_stiffness = " << sbStiffness << "\n";
 }

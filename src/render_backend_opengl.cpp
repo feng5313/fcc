@@ -54,58 +54,18 @@ Backend* g_backend = nullptr;
 // 着色器源码
 // ============================================================================
 
-// 顶点着色器：网格渲染 + 阴影 + 透视凸起
-// CPU已经通过Verlet+PBD物理计算了顶点的z值(半球高度)。
-// 着色器仅做: z → XY位移(透视凸起)，将3D半球效果映射到2D正交投影。
-//
-// 核心原理：
-//   1. CPU物理: z值随重力下垂/弹簧振荡
-//   2. 着色器: 根据z值将顶点从曲线中心向外推(模拟从上方看半球)
-//   3. 边缘(z=0): 无位移; 中心(z最大): 最大外推
+// 顶点着色器：纯网格渲染（无假效果）
+// CPU物理直接计算顶点XY位置，着色器仅做MVP变换。
+// 禁止额外光影/透视效果 — 所有变形来自CPU物理。
 static const char* kVS = R"(#version 430 core
-#define MAX_CURVES 8
 uniform mat4 uMVP;
-uniform int uNumCurves;           // 活跃曲线数量
-uniform vec4 uCurves[MAX_CURVES]; // xy=中心(uv), z=radiusX(uv), w=radiusY(uv)
-uniform float uBulge;             // 透视凸起强度
 
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec2 aUV;
 out vec2 vUV;
 
 void main(){
-    vec3 p = aPos;
-
-    // 仅当顶点有z高度(物理变形)时才查找曲线做透视凸起
-    if (p.z > 0.001 && uNumCurves > 0) {
-        // 查找最近的曲线中心
-        float bestR2 = 1e9;
-        int bestIdx = -1;
-        for (int i = 0; i < MAX_CURVES; i++) {
-            if (i >= uNumCurves) break;
-            vec4 c = uCurves[i];
-            float du = aUV.x - c.x;
-            float dv = aUV.y - c.y;
-            float rx2 = max(c.z * c.z, 1e-8);
-            float ry2 = max(c.w * c.w, 1e-8);
-            float r2 = (du*du)/rx2 + (dv*dv)/ry2;
-            if (r2 < 1.0 && r2 < bestR2) {
-                bestR2 = r2;
-                bestIdx = i;
-            }
-        }
-
-        if (bestIdx >= 0) {
-            vec4 c = uCurves[bestIdx];
-            // 透视凸起: z越大，顶点越向外推
-            vec2 centerNDC = vec2(c.x * 2.0 - 1.0, c.y * 2.0 - 1.0);
-            vec2 fromCenter = p.xy - centerNDC;
-            float persp = 1.0 + p.z * uBulge;
-            p.xy = centerNDC + fromCenter * persp;
-        }
-    }
-
-    gl_Position = uMVP * vec4(p.xy, 0.0, 1.0);
+    gl_Position = uMVP * vec4(aPos.xy, 0.0, 1.0);
     vUV = aUV;
 }
 )";
@@ -288,21 +248,13 @@ public:
         return it != m_meshDiv.end() ? it->second : 0;
     }
 
-    // 柔体曲线数据缓存（由setSoftBodyCurves设置，renderMesh中使用）
-    float m_sbCurveData[8 * 4] = {};  // MAX_CURVES=8, each=vec4(cx,cy,radiusX,radiusY)
-    int m_sbNumCurves = 0;
-    // 柔体参数（仅透视凸起用）
-    float m_sbBulge = 0.6f;
-
     void setSoftBodyCurves(const float* curveData, int numCurves, float time, float velX, float velY) override {
-        m_sbNumCurves = std::min(numCurves, 8);
-        for (int i = 0; i < m_sbNumCurves * 4; i++)
-            m_sbCurveData[i] = curveData[i];
+        // No-op: physics is fully on CPU, shader has no curve uniforms
     }
 
     void setSoftBodyParams(float domeRatio, float bulge, float dampRate,
                            float omega, float gravity, float wobble) override {
-        m_sbBulge = bulge;
+        // No-op: all physics params used by CPU only
     }
 
     void renderDynamicMesh(MeshHandle mesh, TexHandle tex,
@@ -344,14 +296,6 @@ public:
         loadUniform1fv(m_uAlpha, 1, &alpha);
         glUniform1i(m_uTex, 0);
 
-        // 柔体曲线 + 透视凸起参数
-        static auto pfnUniform1f = (void(*)(int, float))glfwGetProcAddress("glUniform1f");
-        static auto pfnUniform4fv = (void(*)(int, int, const float*))glfwGetProcAddress("glUniform4fv");
-        if (pfnUniform1f && m_uBulge >= 0) pfnUniform1f(m_uBulge, m_sbBulge);
-        if (m_uNumCurves >= 0) glUniform1i(m_uNumCurves, m_sbNumCurves);
-        if (pfnUniform4fv && m_uCurves >= 0 && m_sbNumCurves > 0)
-            pfnUniform4fv(m_uCurves, m_sbNumCurves, m_sbCurveData);
-
         float pad[2] = {shadowPadX, shadowPadY};
         loadUniform2fv(m_uShadowPad, 1, pad);
         loadUniform1fv(m_uShadowOpacity, 1, &shadowOpacity);
@@ -382,7 +326,6 @@ private:
     GLuint m_program = 0;
     GLint m_uMVP = -1, m_uTex = -1, m_uAlpha = -1;
     GLint m_uShadowPad = -1, m_uShadowOpacity = -1;
-    GLint m_uNumCurves = -1, m_uCurves = -1, m_uBulge = -1;
     std::unordered_map<TexHandle, TexInfo> m_textures;
     std::unordered_map<MeshHandle, MeshInfo> m_meshes;
     std::unordered_map<MeshHandle, int> m_meshDiv;                       // 网格细分数
@@ -447,9 +390,6 @@ private:
         m_uAlpha = glGetUniformLocation(m_program, "uAlpha");
         m_uShadowPad = glGetUniformLocation(m_program, "uShadowPad");
         m_uShadowOpacity = glGetUniformLocation(m_program, "uShadowOpacity");
-        m_uNumCurves = glGetUniformLocation(m_program, "uNumCurves");
-        m_uCurves = glGetUniformLocation(m_program, "uCurves");
-        m_uBulge = glGetUniformLocation(m_program, "uBulge");
 
         return true;
     }

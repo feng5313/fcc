@@ -1,14 +1,15 @@
 // ============================================================================
-// softbody.cpp — CPU Verlet+PBD柔体物理引擎
+// softbody.cpp — CPU柔体物理引擎 (XY直接变形)
 //
 // 参照 D:\work\softbodies 的物理方法:
-//   velocity = (position - prevPosition) / dt + gravity * dt
-//   position += velocity * dt * damping
+//   velocity = (position - prevPosition) + force
+//   position += velocity * damping
 //
-// 简化为2D网格质量弹簧系统:
-//   1. 曲线区域内顶点初始化为半球形状(z = H*sqrt(1-r²))
-//   2. 边界顶点固定(invMass=0), 内部自由(invMass=1)
-//   3. Verlet积分 + PBD约束 → 重力下垂+果冻振荡
+// 半球形变直接编码到XY位置：
+//   1. 曲线区域内顶点的restXY = 平面XY + 半球向外推力
+//   2. 重力(Deflate)拉回平面XY → 果冻下垂振荡
+//   3. PBD约束维持网格结构 → 弹性波传播 → 局部变形可见
+//   4. 拖拽时施加XY惯性力 → 果冻晃动
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "softbody.h"
@@ -59,7 +60,7 @@ static float distToPolygon(float x, float y, const std::vector<ImVec2>& polygon)
 }
 
 // ============================================================================
-// initFlatMesh
+// initFlatMesh — 初始化平面网格
 // ============================================================================
 void SoftBodyDeformer::initFlatMesh() {
     int div = meshDiv;
@@ -81,6 +82,12 @@ void SoftBodyDeformer::initFlatMesh() {
 
 // ============================================================================
 // rebuild — 从曲线重建物理状态
+//
+// 半球形变编码到XY位置：
+//   restX = origX + (origX - centerNDC.x) * domeHeight * bulge
+//   restY = origY + (origY - centerNDC.y) * domeHeight * bulge
+//
+// 这产生透视凸起效果：中心顶点不动（位移=0），中间区域顶点向外推
 // ============================================================================
 void SoftBodyDeformer::rebuild(int div) {
     meshDiv = div;
@@ -92,7 +99,8 @@ void SoftBodyDeformer::rebuild(int div) {
     for (int i = 0; i < vertexCount; i++) {
         states[i].invMass = 0;
         states[i].curveIdx = -1;
-        states[i].prevX = states[i].prevY = states[i].prevZ = 0;
+        states[i].prevX = states[i].prevY = 0;
+        states[i].domeZ = 0;
     }
     activeIndices.clear();
 
@@ -102,12 +110,16 @@ void SoftBodyDeformer::rebuild(int div) {
         return;
     }
 
+    float bulge = g_config.sbBulge;  // 向外推力强度
+
     // 遍历网格顶点，判断是否在曲线内
     for (int j = 0; j < div; j++) {
         for (int i = 0; i < div; i++) {
             int idx = j * div + i;
             float u = (float)i / (div - 1);
             float v = (float)j / (div - 1);
+            float ndcX = u * 2.0f - 1.0f;
+            float ndcY = v * 2.0f - 1.0f;
 
             for (int ci = 0; ci < (int)curves.size(); ci++) {
                 const auto& curve = curves[ci];
@@ -118,7 +130,7 @@ void SoftBodyDeformer::rebuild(int div) {
                 if (!pointInPolygon(u, v, curve.densePath))
                     continue;
 
-                // 在曲线内！计算半球形状
+                // 在曲线内！计算半球形变
                 float du = u - curve.centroid.x;
                 float dv = v - curve.centroid.y;
                 float rx2 = curve.radiusX * curve.radiusX;
@@ -127,42 +139,48 @@ void SoftBodyDeformer::rebuild(int div) {
                 float r2 = (du * du) / rx2 + (dv * dv) / ry2;
                 float r = sqrtf(std::min(r2, 1.0f));
 
-                // 真半球: z = H * sqrt(1 - r²)
-                float z = curve.domeHeight * sqrtf(std::max(0.0f, 1.0f - r * r));
+                // 半球高度: z = H * sqrt(1 - r²)
+                float domeZ = curve.domeHeight * sqrtf(std::max(0.0f, 1.0f - r * r));
+
+                // XY向外推力（透视凸起效果）:
+                // 顶点从中心向外推，推力 ∝ domeZ * (顶点到中心的距离)
+                // 中心顶点(距离=0)不推，边缘顶点(domeZ=0)不推
+                // 中间区域顶点推力最大 → 产生自然的凸起外观
+                float dispFromCenterX = ndcX - curve.centerNDC.x;
+                float dispFromCenterY = ndcY - curve.centerNDC.y;
+                float pushScale = domeZ * bulge;
+                float restX = ndcX + dispFromCenterX * pushScale;
+                float restY = ndcY + dispFromCenterY * pushScale;
 
                 // 距边界距离 → 边界固定权重
                 float distB = distToPolygon(u, v, curve.densePath);
                 float refR = std::min(curve.radiusX, curve.radiusY);
                 float edgeRatio = std::min(distB / refR, 1.0f);
 
-                float ndcX = u * 2.0f - 1.0f;
-                float ndcY = v * 2.0f - 1.0f;
-
-                states[idx].restX = ndcX;
-                states[idx].restY = ndcY;
-                states[idx].restZ = z;
+                states[idx].origX = ndcX;
+                states[idx].origY = ndcY;
+                states[idx].restX = restX;
+                states[idx].restY = restY;
+                states[idx].domeZ = domeZ;
                 states[idx].curveIdx = ci;
 
                 // 边界渐变: 接近边界的顶点质量增大(更稳定)
-                // edgeRatio=0(边界) → invMass=0(固定)
-                // edgeRatio=1(中心) → invMass=1(自由)
-                if (edgeRatio < 0.08f) {
+                if (edgeRatio < 0.06f) {
                     states[idx].invMass = 0;  // 边界固定
                 } else {
-                    states[idx].invMass = std::min(edgeRatio * 2.0f, 1.0f);
+                    states[idx].invMass = std::min(edgeRatio * 2.5f, 1.0f);
                 }
 
-                // 初始位置 = 半球形状
-                vertexBuffer[idx * 5 + 0] = ndcX;
-                vertexBuffer[idx * 5 + 1] = ndcY;
-                vertexBuffer[idx * 5 + 2] = z;
+                // 初始位置 = 半球形XY位置
+                vertexBuffer[idx * 5 + 0] = restX;
+                vertexBuffer[idx * 5 + 1] = restY;
+                vertexBuffer[idx * 5 + 2] = domeZ;
 
-                // Verlet初始: 给一个适度的初始"弹开"速度
-                // prevZ略高于z → 初始向下速度 → 下垂后弹回 → 果冻振荡
-                states[idx].prevX = ndcX;
-                states[idx].prevY = ndcY;
-                float initImpulse = std::max(edgeRatio, 0.1f);  // 中心初始速度最大
-                states[idx].prevZ = z + z * initImpulse * 0.2f;
+                // Verlet初始: 给一个向平面位置的冲量 → 立即开始振荡
+                // prevPos = pos + (pos - orig) * impulse → 初始速度向平面
+                float impulseFactor = g_config.sbInitialImpulse;
+                states[idx].prevX = restX + (restX - ndcX) * impulseFactor;
+                states[idx].prevY = restY + (restY - ndcY) * impulseFactor;
 
                 activeIndices.push_back(idx);
                 break;
@@ -170,9 +188,8 @@ void SoftBodyDeformer::rebuild(int div) {
         }
     }
 
-    // 构建约束 (4邻 + 对角)
+    // 构建约束 (4邻 + 对角) — 使用半球形rest位置的2D距离
     constraints.clear();
-    float cellSize = 2.0f / (div - 1);
     for (int j = 0; j < div; j++) {
         for (int i = 0; i < div; i++) {
             int idx = j * div + i;
@@ -182,10 +199,10 @@ void SoftBodyDeformer::rebuild(int div) {
                 if (i2 < 0 || i2 >= div || j2 < 0 || j2 >= div) return;
                 int idx2 = j2 * div + i2;
                 if (states[idx2].invMass <= 0) return;
-                float dx = (float)(i2 - i) * cellSize;
-                float dy = (float)(j2 - j) * cellSize;
-                float dz = states[idx2].restZ - states[idx].restZ;
-                constraints.push_back({idx, idx2, sqrtf(dx * dx + dy * dy + dz * dz)});
+                // 2D距离（XY only, 使用rest位置）
+                float dx = states[idx2].restX - states[idx].restX;
+                float dy = states[idx2].restY - states[idx].restY;
+                constraints.push_back({idx, idx2, sqrtf(dx * dx + dy * dy)});
             };
 
             addCon(i + 1, j);      // 右
@@ -230,13 +247,27 @@ void SoftBodyDeformer::setCurves(const std::vector<BezierCurve>& inCurves) {
         sc.radiusX = bbW * 0.5f;
         sc.radiusY = bbH * 0.5f;
         sc.domeHeight = std::max(sc.radiusX, sc.radiusY) * g_config.sbDomeRatio;
+        // NDC中心
+        sc.centerNDC = ImVec2(sc.centroid.x * 2.0f - 1.0f,
+                              sc.centroid.y * 2.0f - 1.0f);
 
         curves.push_back(std::move(sc));
     }
 }
 
 // ============================================================================
-// update — Verlet积分 + PBD约束 (参照softbodies项目)
+// update — Verlet积分 + PBD约束 (XY空间)
+//
+// 参照softbodies项目:
+//   velocity = (position - prevPosition) * damping + gravity * dt
+//   position += velocity * dt * damping
+//
+// 简化为每帧Verlet:
+//   vel = (pos - prev) * damping
+//   vel += deflateForce (拉向平面) + dragForce (拖拽惯性)
+//   prev = pos
+//   pos += vel
+//   → PBD约束修正
 // ============================================================================
 void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     if (!active || meshDiv < 2) {
@@ -244,21 +275,14 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
         return;
     }
 
-    float dt = std::min(frameDt, 1.0f / 30.0f);
-    if (dt < 1e-6f) dt = 1.0f / 60.0f;
-
-    float dt2 = dt * dt;
-    float damping = g_config.sbDamping;        // 速度衰减(0.94~0.99)
-    float gravity = g_config.sbGravity;        // 重力强度
-    float stiffness = g_config.sbStiffness;    // 约束刚度(0.1~0.5)
+    float damping = g_config.sbDamping;        // 速度衰减(0.9~0.99)
+    float deflate = g_config.sbGravity;        // 重力(拉向平面位置的强度)
     int iterations = g_config.sbIterations;    // PBD迭代次数
-    float restoreK = g_config.sbRestoreStrength;  // 回弹力
+    float stiffness = g_config.sbStiffness;    // 约束刚度
     float* vb = vertexBuffer.data();
 
     // ================================================================
-    // 步骤1: Verlet积分
-    // newPos = pos + (pos - prev) * damping + accel * dt²
-    // 参照: velocity = (pos - prev) / dt + gravity * dt; pos += velocity * dt
+    // 步骤1: Verlet积分 (XY空间)
     // ================================================================
     for (int idx : activeIndices) {
         if (states[idx].invMass <= 0) continue;
@@ -266,41 +290,34 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
         auto& s = states[idx];
         float* px = &vb[idx * 5 + 0];
         float* py = &vb[idx * 5 + 1];
-        float* pz = &vb[idx * 5 + 2];
 
-        float curX = *px, curY = *py, curZ = *pz;
+        float curX = *px, curY = *py;
 
-        // Verlet: 当前速度 = (cur - prev) * damping
+        // Verlet速度 = (cur - prev) * damping
         float velX = (curX - s.prevX) * damping;
         float velY = (curY - s.prevY) * damping;
-        float velZ = (curZ - s.prevZ) * damping;
 
-        // 重力: Z下拉(半球下垂)
-        velZ -= gravity * dt2;
+        // 重力(Deflate): 拉向平面位置 → 半球形向下塌缩
+        // 力 = (orig - cur) * deflate
+        velX += (s.origX - curX) * deflate;
+        velY += (s.origY - curY) * deflate;
 
-        // 拖拽惯性: 伪力 = -m*a_image, 在非惯性参考系中
-        // 图片向右拖时, 柔体应该向左滞后
-        velX -= imageVelX * dt * 0.5f;
-        velY -= imageVelY * dt * 0.5f;
-
-        // 弹性回复力: 拉回静止位置
-        velX += (s.restX - curX) * restoreK * dt2;
-        velY += (s.restY - curY) * restoreK * dt2;
-        velZ += (s.restZ - curZ) * restoreK * dt2;
+        // 拖拽惯性: 非惯性参考系中的伪力
+        // 图片向右拖时, 柔体应该向左滞后 → XY晃动
+        velX -= imageVelX * g_config.sbDragInfluence;
+        velY -= imageVelY * g_config.sbDragInfluence;
 
         // 保存上一帧
         s.prevX = curX;
         s.prevY = curY;
-        s.prevZ = curZ;
 
         // 新位置
         *px = curX + velX;
         *py = curY + velY;
-        *pz = curZ + velZ;
     }
 
     // ================================================================
-    // 步骤2: PBD距离约束求解
+    // 步骤2: PBD距离约束求解 (XY only)
     // ================================================================
     for (int iter = 0; iter < iterations; iter++) {
         for (const auto& c : constraints) {
@@ -308,8 +325,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             float* pb = &vb[c.p1 * 5];
             float dx = pb[0] - pa[0];
             float dy = pb[1] - pa[1];
-            float dz = pb[2] - pa[2];
-            float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+            float dist = sqrtf(dx * dx + dy * dy);
             if (dist < 1e-8f) continue;
 
             float wSum = states[c.p0].invMass + states[c.p1].invMass;
@@ -321,15 +337,13 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
 
             pa[0] -= dx * diff * wa;
             pa[1] -= dy * diff * wa;
-            pa[2] -= dz * diff * wa;
             pb[0] += dx * diff * wb;
             pb[1] += dy * diff * wb;
-            pb[2] += dz * diff * wb;
         }
     }
 
     // ================================================================
-    // 步骤3: NaN保护 + 统计
+    // 步骤3: NaN保护 + 更新z(仅记录) + 统计
     // ================================================================
     static int s_dbgCount = 0;
     float maxDisp = 0;
@@ -341,12 +355,24 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
 
         if (!std::isfinite(*px)) { *px = s.restX; s.prevX = s.restX; }
         if (!std::isfinite(*py)) { *py = s.restY; s.prevY = s.restY; }
-        if (!std::isfinite(*pz)) { *pz = s.restZ; s.prevZ = s.restZ; }
 
-        float dz = *pz - s.restZ;
-        float dy = *py - s.restY;
-        float dx = *px - s.restX;
-        float disp = sqrtf(dx * dx + dy * dy + dz * dz);
+        // z记录半球高度比例（仅用于调试/未来扩展，渲染时不使用）
+        float dx = *px - s.origX;
+        float dy = *py - s.origY;
+        float dispFromOrig = sqrtf(dx * dx + dy * dy);
+        float restDispX = s.restX - s.origX;
+        float restDispY = s.restY - s.origY;
+        float restDispLen = sqrtf(restDispX * restDispX + restDispY * restDispY);
+        if (restDispLen > 1e-6f) {
+            *pz = s.domeZ * std::max(0.0f, dispFromOrig / restDispLen);
+        } else {
+            *pz = 0;
+        }
+
+        // 位移统计（相对于半球rest位置）
+        float ddx = *px - s.restX;
+        float ddy = *py - s.restY;
+        float disp = sqrtf(ddx * ddx + ddy * ddy);
         if (disp > maxDisp) maxDisp = disp;
     }
 
@@ -357,7 +383,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
 }
 
 // ============================================================================
-// poke
+// poke — 点击施加冲量
 // ============================================================================
 void SoftBodyDeformer::poke(float normU, float normV, float strength) {
     if (!active || strength <= 0) return;
@@ -376,12 +402,11 @@ void SoftBodyDeformer::poke(float normU, float normV, float strength) {
         // Verlet: 通过修改prevPosition施加冲量
         s.prevX -= (du / dist) * strength * falloff;
         s.prevY -= (dv / dist) * strength * falloff;
-        s.prevZ += strength * falloff * 2.0f;  // 向下推
     }
 }
 
 // ============================================================================
-// reset — 重置到静止半球状态
+// reset — 重置到半球形XY状态
 // ============================================================================
 void SoftBodyDeformer::reset() {
     if (meshDiv < 2) return;
@@ -389,10 +414,9 @@ void SoftBodyDeformer::reset() {
         auto& s = states[idx];
         vertexBuffer[idx * 5 + 0] = s.restX;
         vertexBuffer[idx * 5 + 1] = s.restY;
-        vertexBuffer[idx * 5 + 2] = s.restZ;
+        vertexBuffer[idx * 5 + 2] = s.domeZ;
         s.prevX = s.restX;
         s.prevY = s.restY;
-        s.prevZ = s.restZ;
     }
 }
 
@@ -414,7 +438,7 @@ void SoftBodyDeformer::clear() {
 }
 
 // ============================================================================
-// maxDisplacement
+// maxDisplacement — 当前最大位移(相对于rest)
 // ============================================================================
 float SoftBodyDeformer::maxDisplacement() const {
     float maxD = 0;
@@ -422,9 +446,8 @@ float SoftBodyDeformer::maxDisplacement() const {
         const auto& s = states[idx];
         float dx = vertexBuffer[idx * 5 + 0] - s.restX;
         float dy = vertexBuffer[idx * 5 + 1] - s.restY;
-        float dz = vertexBuffer[idx * 5 + 2] - s.restZ;
-        if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) continue;
-        float d = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (!std::isfinite(dx) || !std::isfinite(dy)) continue;
+        float d = sqrtf(dx * dx + dy * dy);
         if (d > maxD) maxD = d;
     }
     return maxD;

@@ -131,24 +131,4 @@ void updateSoftBody(float dt) {
             g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
         s_needsGpuUpload = false;
     }
-
-    // 设置GPU着色器参数（仅透视凸起，不做物理动画）
-    if (render::g_backend && g_softbody.active) {
-        // 曲线数据传给着色器（用于透视凸起方向）
-        float curveUniforms[8 * 4];
-        int numActive = 0;
-        for (const auto& c : g_softbody.curves) {
-            if (numActive >= 8) break;
-            int idx = numActive * 4;
-            curveUniforms[idx + 0] = c.centroid.x;
-            curveUniforms[idx + 1] = c.centroid.y;
-            curveUniforms[idx + 2] = c.radiusX;
-            curveUniforms[idx + 3] = c.radiusY;
-            numActive++;
-        }
-        render::g_backend->setSoftBodyCurves(curveUniforms, numActive, 0, 0, 0);
-        render::g_backend->setSoftBodyParams(
-            g_config.sbDomeRatio, g_config.sbBulge,
-            0, 0, 0, 0);
-    }
 }
