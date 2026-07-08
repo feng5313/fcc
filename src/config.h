@@ -54,6 +54,9 @@ struct IccConfig {
     // 柔体间碰撞 (参考softbodies project)
     int   sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
 
+    // 右键单击冲量
+    float sbRmbImpulse = 0.005f;     // 右键单击垂直冲量(米): 向下戳刺力度
+
 
     void load(const std::string& path);
     void save(const std::string& path) const;

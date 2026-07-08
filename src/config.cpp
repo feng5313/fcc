@@ -107,6 +107,8 @@ void IccConfig::load(const std::string& path) {
             sbDomeHeight = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
         else if (match("sb_collision_iterations") || match("sbcollisioniterations"))
             sbCollisionIterations = std::clamp(std::atoi(val.c_str()), 0, 16);
+        else if (match("sb_rmb_impulse") || match("sbrmbimpulse"))
+            sbRmbImpulse = std::max(0.0f, (float)std::atof(val.c_str()));
     }
 }
 
@@ -145,6 +147,7 @@ void IccConfig::save(const std::string& path) const {
     file << "sb_initial_impulse = " << sbInitialImpulse << "\n";
     file << "sb_dome_height = " << sbDomeHeight << "\n";
     file << "sb_collision_iterations = " << sbCollisionIterations << "\n";
+    file << "sb_rmb_impulse = " << sbRmbImpulse << "\n";
 }
 
 // ============================================================================

@@ -484,6 +484,18 @@ static void processMouse(double curTime) {
                 v.needsUpdate = true;
                 s_lastRmbClickTime = 0;  // 防止三连击
             } else {
+                // 单击: 施加垂直冲量
+                if (g_softbody.active && v.dimsLoaded) {
+                    float dispW = v.baseW * v.scale;
+                    float dispH = v.baseH * v.scale;
+                    float cx = v.screenW * 0.5f + v.offsetX;
+                    float cy = v.screenH * 0.5f + v.offsetY;
+                    ImVec2 npos = screenToNormalized(
+                        ImVec2((float)cursorPos.x, (float)cursorPos.y),
+                        cx, cy, dispW, dispH, (float)v.rotation);
+                    g_softbody.pokeVertical(npos.x, npos.y, g_config.sbRmbImpulse);
+                    v.needsUpdate = true;
+                }
                 s_lastRmbClickTime = curTime;
             }
         }

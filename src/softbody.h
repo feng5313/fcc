@@ -84,6 +84,7 @@ struct SoftBodyDeformer {
     void setImageBounds(float minX, float maxX, float minY, float maxY);
     void update(float dt, float imageVelX, float imageVelY);
     void poke(float normU, float normV, float strength);
+    void pokeVertical(float normU, float normV, float impulse);
     void reset();
     void clear();
     void initFlatMesh();

@@ -567,6 +567,24 @@ void SoftBodyDeformer::poke(float normU, float normV, float strength) {
 }
 
 // ============================================================================
+// pokeVertical — 垂直冲量 (点击施加向下/向上的纯Y方向位移)
+// ============================================================================
+void SoftBodyDeformer::pokeVertical(float normU, float normV, float impulse) {
+    if (!active || impulse <= 0) return;
+    for (int idx : activeIndices) {
+        if (particles[idx].invMass <= 0) continue;
+        auto& p = particles[idx];
+        float du = p.ndcX * 0.5f + 0.5f - normU;
+        float dv = p.ndcY * 0.5f + 0.5f - normV;
+        float dist = sqrtf(du * du + dv * dv);
+        float radius = 0.2f;
+        float falloff = expf(-(dist * dist) / (radius * radius * 0.5f));
+        // 向下冲量: prevY偏移 → Verlet产生向下速度
+        p.prevY += impulse * falloff;
+    }
+}
+
+// ============================================================================
 // reset
 // ============================================================================
 void SoftBodyDeformer::reset() {
