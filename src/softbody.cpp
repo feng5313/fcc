@@ -375,10 +375,18 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     computeRenderVertices();
 
     static int s_dbgCount = 0;
-    if (s_dbgCount++ % 120 == 0) {
+    if (s_dbgCount++ % 60 == 0) {
         float maxDisp = maxDisplacement();
-        dbgPrint("[柔体DBG] maxDisp=%.5f active=%zu constraints=%zu\n",
-                 maxDisp, activeIndices.size(), constraints.size());
+        // 采样中心顶点的physZ
+        float centerZ = 0; int zCount = 0;
+        for (int idx : activeIndices) {
+            if (states[idx].physZnorm > 0.01f) { centerZ += states[idx].physZnorm; zCount++; }
+        }
+        if (zCount > 0) centerZ /= zCount;
+        dbgPrint("[柔体DBG] maxDisp=%.5f avgZ=%.4f bulge=%.2f domeMaxZ(target)=%.4f active=%zu\n",
+                 maxDisp, centerZ, g_config.sbBulge,
+                 activeIndices.empty() ? 0 : states[activeIndices[0]].domeMaxZ,
+                 activeIndices.size());
     }
 }
 

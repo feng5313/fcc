@@ -3,6 +3,7 @@ cd /d "%~dp0"
 if not exist build mkdir build
 cd build
 copy ..\res\icc.ico .\
+copy /y ..\icc.ini .\ >nul 2>&1
 cmake .. -G "MinGW Makefiles"
 cmake --build . -j --target icc
 echo.
