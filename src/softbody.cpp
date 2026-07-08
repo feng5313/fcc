@@ -294,11 +294,15 @@ void SoftBodyDeformer::rebuild(int div) {
 
         // 到曲线边界的距离(图片坐标空间)
         float distB = distToPolygon(iu, iv, curves[p.curveIdx].densePath);
-        float refR = std::min(curves[p.curveIdx].radiusX, curves[p.curveIdx].radiusY);
-        // boundaryFade: 0=边缘(曲线边界), 1=中心
-        // 用于穹顶放大在边缘平滑衰减, 避免与非active顶点不连续
-        float fadeRange = refR * 0.3f;  // 在边缘30%半径范围内衰减
-        p.boundaryFade = std::min(distB / fadeRange, 1.0f);
+        // 使用max而非min: 细长曲线时短轴方向也需要足够宽的过渡带
+        float refR = std::max(curves[p.curveIdx].radiusX, curves[p.curveIdx].radiusY);
+        // boundaryFade: 0=边缘, 1=中心
+        // 过渡带 = max(50%半径, 至少24个网格单元) 保证足够平滑
+        float cellSizeImg = 1.0f / ((div - 1) * std::max(rangeX, rangeY));
+        float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
+        float rawFade = std::min(distB / fadeRange, 1.0f);
+        // smoothstep: 比线性过渡更平滑, 消除可见跳变
+        p.boundaryFade = rawFade * rawFade * (3.0f - 2.0f * rawFade);
 
         if (isEdgeVertex(i, j)) {
             p.invMass = 0;  // 边缘: 固定
