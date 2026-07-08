@@ -85,8 +85,8 @@ void IccConfig::load(const std::string& path) {
             sbGravity = (float)std::atof(val.c_str());
         else if (match("sb_scale") || match("sbscale"))
             sbScale = std::max(0.001f, (float)std::atof(val.c_str()));
-        else if (match("sb_total_mass") || match("sbtotalmass") || match("sb_mass"))
-            sbTotalMass = std::max(0.001f, (float)std::atof(val.c_str()));
+        else if (match("sb_mass") || match("sbmass"))
+            sbMass = std::max(0.001f, (float)std::atof(val.c_str()));
         else if (match("sb_mesh_divisions") || match("sbmeshdivisions"))
             sbMeshDivisions = std::clamp(std::atoi(val.c_str()), 16, 512);
         else if (match("sb_iterations") || match("sbiterations"))
@@ -146,7 +146,7 @@ void IccConfig::save(const std::string& path) const {
     file << "bezier_handle_radius = " << bezierHandleRadius << "\n";
     file << "sb_gravity = " << sbGravity << "\n";
     file << "sb_scale = " << sbScale << "\n";
-    file << "sb_total_mass = " << sbTotalMass << "\n";
+    file << "sb_mass = " << sbMass << "\n";
     file << "sb_mesh_divisions = " << sbMeshDivisions << "\n";
     file << "sb_iterations = " << sbIterations << "\n";
     file << "sb_damping = " << sbDamping << "\n";

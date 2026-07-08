@@ -348,12 +348,12 @@ void SoftBodyDeformer::rebuild(int div) {
         }
     }
 
-    // 所有自由质点使用相同的invMass = 1/sbTotalMass
-    // sbTotalMass = 每个质点的质量(不是总质量!):
+    // 所有自由质点使用相同的invMass = 1/sbMass
+    // sbMass = 每个质点的质量:
     //   小mass → 加速度大 → 恢复快
     //   大mass → 加速度小 → 恢复慢
     // 与曲线面积/质点数无关, 统一行为
-    float invMassPerParticle = (g_config.sbTotalMass > 1e-6f) ? 1.0f / g_config.sbTotalMass : 1e6f;
+    float invMassPerParticle = (g_config.sbMass > 1e-6f) ? 1.0f / g_config.sbMass : 1e6f;
     for (int idx : activeIndices) {
         if (particles[idx].invMass > 0)
             particles[idx].invMass = invMassPerParticle;

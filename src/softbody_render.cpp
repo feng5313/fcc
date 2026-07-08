@@ -28,7 +28,7 @@
 // 柔体相关ini参数快照 — 用于检测任意参数变化
 struct SBConfigSnapshot {
     float sbScale;
-    float sbTotalMass;
+    float sbMass;
     int   sbMeshDivisions;
     int   sbIterations;
     float sbDamping;
@@ -45,7 +45,7 @@ struct SBConfigSnapshot {
 
     bool operator==(const SBConfigSnapshot& o) const {
         return sbScale == o.sbScale &&
-               sbTotalMass == o.sbTotalMass &&
+               sbMass == o.sbMass &&
                sbMeshDivisions == o.sbMeshDivisions &&
                sbIterations == o.sbIterations &&
                sbDamping == o.sbDamping &&
@@ -64,7 +64,7 @@ struct SBConfigSnapshot {
 
 static SBConfigSnapshot snapshotConfig() {
     return {
-        g_config.sbScale, g_config.sbTotalMass, g_config.sbMeshDivisions,
+        g_config.sbScale, g_config.sbMass, g_config.sbMeshDivisions,
         g_config.sbIterations, g_config.sbDamping, g_config.sbGravity,
         g_config.sbDragInfluence, g_config.sbStiffness, g_config.sbSpringK,
         g_config.sbInitialImpulse, g_config.sbPokeStrength, g_config.sbDomeHeight,
