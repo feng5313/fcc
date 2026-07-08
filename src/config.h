@@ -43,10 +43,11 @@ struct IccConfig {
     float sbTotalMass = 1.0f;        // 曲线区域内所有质点总质量: 固定1kg
     int   sbMeshDivisions = 256;
     int   sbIterations = 6;           // PBD距离约束迭代
-    float sbDamping = 0.99f;          // Verlet速度保留(0.95=快衰减, 0.999=持续振荡)
+    float sbDamping = 0.92f;          // Verlet速度保留(0.95=快衰减, 0.999=持续振荡)
     float sbPokeStrength = 0.002f;    // 戳刺力度(m)
     float sbStiffness = 1.0f;         // PBD约束刚度(0~1): 保持相邻间距
-    float sbSpringK = 2.0f;          // 位置弹簧刚度(N/m): F=-k*(pos-rest), 稳态≈原图
+    float sbSpringK = 0.1f;          // 位置弹簧刚度(N/m): rest=原图=重力平衡
+    float sbInitialImpulse = 0.02f;  // 初始冲量(米): prevY偏移, 模拟重力释放
     float sbDragInfluence = 2.0f;     // 拖拽惯性(m/s²)
 
 

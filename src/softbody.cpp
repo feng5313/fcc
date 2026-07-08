@@ -162,15 +162,7 @@ void SoftBodyDeformer::rebuild(int div) {
                 p.prevX = mx;
                 p.prevY = my;
                 p.curveIdx = ci;
-
-                // 边缘固定(invMass=0), 内部自由
-                // edgeRatio: 0=曲线边缘, 1=曲线中心
-                // 固定外圈20%的顶点 → 足够宽的固定边界 → 力传导到此处反弹
-                if (edgeRatio < 0.20f) {
-                    p.invMass = 0;  // 外圈20%: 固定
-                } else {
-                    p.invMass = 1.0f;  // 内部80%: 自由(后续分配质量)
-                }
+                // invMass和初始冲量在后面边缘检测中统一赋值
 
                 activeIndices.push_back(idx);
                 break;
@@ -202,11 +194,41 @@ void SoftBodyDeformer::rebuild(int div) {
         }
     }
 
-    // 总质量1kg均匀分配到所有自由质点(非固定的)
+    // ================================================================
+    // 判定边缘顶点: 4邻居中有任一在曲线外 → 此顶点是边缘(固定)
+    // 这是精确的边缘检测: 网格拓扑决定边界, 不依赖距离估算
+    // ================================================================
+    auto isEdgeVertex = [&](int i, int j) -> bool {
+        // 检查4个正交邻居是否都在曲线内
+        auto checkNeighbor = [&](int ni, int nj) -> bool {
+            if (ni < 0 || ni >= div || nj < 0 || nj >= div) return true; // 网格外=边缘
+            return particles[nj * div + ni].curveIdx < 0; // 邻居在曲线外→此点是边缘
+        };
+        return checkNeighbor(i-1, j) || checkNeighbor(i+1, j) ||
+               checkNeighbor(i, j-1) || checkNeighbor(i, j+1);
+    };
+
+    // 第二遍: 标记边缘顶点为固定, 非边缘内部顶点为自由
     int freeCount = 0;
     for (int idx : activeIndices) {
-        if (particles[idx].invMass > 0) freeCount++;
+        int j = idx / div;
+        int i = idx % div;
+        auto& p = particles[idx];
+        if (isEdgeVertex(i, j)) {
+            p.invMass = 0;  // 边缘: 固定(邻居有在曲线外的)
+            p.prevY = p.restY;  // 边缘无初始冲量
+        } else {
+            p.invMass = 1.0f;  // 内部: 自由
+            freeCount++;
+            // 内部顶点: 初始冲量(中心冲量大)
+            float distB = distToPolygon(p.ndcX*0.5f+0.5f, p.ndcY*0.5f+0.5f, curves[p.curveIdx].densePath);
+            float refR = std::min(curves[p.curveIdx].radiusX, curves[p.curveIdx].radiusY);
+            float edgeRatio = std::min(distB / refR, 1.0f);
+            p.prevY = p.restY - edgeRatio * g_config.sbInitialImpulse;
+        }
     }
+
+    // 总质量1kg均匀分配到自由质点
     if (freeCount > 0) {
         float massPerParticle = g_config.sbTotalMass / freeCount;
         for (int idx : activeIndices) {
@@ -298,15 +320,19 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             float vy = (p.py - p.prevY) * damping;
 
             // 加速度 a = F/m:
-            // 1. 重力: a_y += g (9.8m/s²), 持续施加
-            // 2. 位置弹簧: F = -k*(pos - rest), 拉回原图
-            //    稳态: 重力=弹簧 → 平衡点 = rest + mg/k
-            //    k足够大时 mg/k≈0 → 稳态≈原图
+            // 1. 位置弹簧: F = -k*(pos - rest), 拉回原图位置
+            //    rest = 原图位置 = 重力平衡位置(已预补偿)
+            //    稳态: pos → rest (原图), 无永久下垂
+            // 2. 重力仅在拖拽时施加(模拟拖拽中的掉落感)
+            //    静止时重力已包含在rest位置中, 不额外施加
             float mass = 1.0f / p.invMass;
             float k = g_config.sbSpringK;
             float ax = -k * (p.px - p.restX) / mass - imageVelX * dragInf;
-            float ay = g - k * (p.py - p.restY) / mass - imageVelY * dragInf;
-
+            float ay = -k * (p.py - p.restY) / mass - imageVelY * dragInf;
+            // 拖拽时加重力(物体在运动中受重力影响)
+            if (std::abs(imageVelX) > 0.01f || std::abs(imageVelY) > 0.01f) {
+                ay += g;
+            }
             p.prevX = p.px;
             p.prevY = p.py;
             p.px += vx + ax * dt2;
