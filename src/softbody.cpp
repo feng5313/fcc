@@ -655,10 +655,14 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     float sigma2 = radius * radius * 0.5f;
     float dragStrength = g_config.sbRmbDragStrength;
 
+    // 拖动方向 = 鼠标当前位置相对抓取初始位置的位移(物理坐标)
+    float dragDirX = targetX - center.restX;
+    float dragDirY = targetY - center.restY;
+
     for (int idx : activeIndices) {
         if (particles[idx].invMass <= 0) continue;
         auto& p = particles[idx];
-        // 质点到中心质点的距离(归一化坐标)
+        // 质点到抓取中心的距离(归一化坐标)
         float cu = p.ndcX * 0.5f + 0.5f - dragCenterU;
         float cv = p.ndcY * 0.5f + 0.5f - dragCenterV;
         float cd2 = cu * cu + cv * cv;
@@ -667,10 +671,11 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
         // 高斯衰减权重
         float falloff = expf(-cd2 / sigma2);
 
-        // 力驱动: prevPosition偏移 → Verlet产生追随速度
-        float fx = (targetX - p.px) * dragStrength * falloff;
-        float fy = (targetY - p.py) * dragStrength * falloff;
+        // 力方向 = 拖动方向(不是指向鼠标), 力度受衰减
+        float fx = dragDirX * dragStrength * falloff;
+        float fy = dragDirY * dragStrength * falloff;
 
+        // prevPosition偏移 → Verlet产生追随速度
         p.prevX = p.px - fx;
         p.prevY = p.py - fy;
     }
