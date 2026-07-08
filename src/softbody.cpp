@@ -125,20 +125,13 @@ void SoftBodyDeformer::computeRenderVertices() {
 
     for (int idx : activeIndices) {
         const auto& p = particles[idx];
-        float ndcX = p.px * invScale;  // 米→NDC
+        float ndcX = p.px * invScale;  // 米→NDC (边缘质点px=restX, 所以ndcX=restNdc)
         float ndcY = p.py * invScale;
         float z = 0.0f;
 
-        // 边缘质点(invMass=0): 严格锁定在rest位置, 无穹顶变形
-        // 这保证边缘与图片mesh完全绑定, 拖拽时无相对位移
-        if (p.invMass <= 0.0f) {
-            vb[idx * 5 + 0] = p.ndcX;
-            vb[idx * 5 + 1] = p.ndcY;
-            vb[idx * 5 + 2] = 0.0f;
-            continue;
-        }
-
-        // 内部质点: 穹顶凸起 + 伪透视放大
+        // 穹顶凸起 + 伪透视放大 (对所有质点统一, 含边缘)
+        // 穹顶是纯几何渲染效果, 不改变物理状态
+        // sqrt(1-d²)在d→1时自然趋近0, 边缘处无放大, 保证连续
         if (p.curveIdx >= 0 && domeHeight > 0.0f) {
             const auto& curve = curves[p.curveIdx];
             float ddx = ndcX - curve.centerNDC.x;
