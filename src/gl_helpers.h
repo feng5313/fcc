@@ -40,6 +40,9 @@ extern bool g_pboInit;
 // ---- GL 扩展初始化 ----
 void initFBOFuncs();
 
+// ---- GPU 最大纹理尺寸 ----
+extern int g_maxTextureSize;
+
 // ---- FBO 管理 ----
 /// 确保 FBO 存在且匹配请求的尺寸（32px 容差内，保证动画稳定性）
 bool ensureFBO(int w, int h);

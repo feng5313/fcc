@@ -123,7 +123,11 @@ static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pd.w, pd.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pd.pixels->data());
 
-    GLTexture result{tex, pd.w, pd.h, ++g_accessCounter};
+    GLTexture result{tex, pd.w, pd.h,
+                     (pd.origW > 0 ? pd.origW : pd.w),
+                     (pd.origH > 0 ? pd.origH : pd.h),
+                     pd.downsampled,
+                     ++g_accessCounter};
     {
         std::lock_guard<std::mutex> lock(g_textureMutex);
         g_textureCache[path] = result;
@@ -184,6 +188,6 @@ GLTexture loadTexture(const std::string& path) {
             pd = it->second;
         }
     }
-    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return {0, 0, 0, 0};
+    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return {0, 0, 0, 0, 0, false, 0};
     return uploadPixelData(path, pd);
 }

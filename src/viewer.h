@@ -78,8 +78,11 @@ struct ViewerState {
 
     // 尺寸已加载标志
     bool dimsLoaded = false;
-    int currentNaturalW = 0;
-    int currentNaturalH = 0;
+    int currentNaturalW = 0;     // 原始图像宽度（降采样前）
+    int currentNaturalH = 0;     // 原始图像高度（降采样前）
+    int currentTexW = 0;          // 纹理实际宽度（降采样后）
+    int currentTexH = 0;          // 纹理实际高度（降采样后）
+    bool imageDownsampled = false; // 当前纹理是否被降采样
 
     // 变更标志，触发重绘
     bool needsUpdate = true;
@@ -129,6 +132,9 @@ struct ViewerState {
         dimsLoaded = false;
         currentNaturalW = 0;
         currentNaturalH = 0;
+        currentTexW = 0;
+        currentTexH = 0;
+        imageDownsampled = false;
     }
 
     void calcBaseSize(int natW, int natH) {

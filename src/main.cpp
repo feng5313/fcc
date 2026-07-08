@@ -194,6 +194,14 @@ int main(int argc, char** argv) {
     glfwSwapInterval(0);
     initFBOFuncs();
 
+    // 查询 GPU 最大纹理尺寸（替代硬编码 4096）
+    {
+        GLint maxTexSize = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
+        if (maxTexSize > 0) g_maxTextureSize = maxTexSize;
+        dbgPrint("[icc] GL_MAX_TEXTURE_SIZE = %d\n", g_maxTextureSize);
+    }
+
     int fbW = mode->width, fbH = mode->height;
     g_viewer.screenW = (float)fbW;
     g_viewer.screenH = (float)fbH;
@@ -324,14 +332,17 @@ int main(int argc, char** argv) {
                 g_viewer.currentSource = g_viewer.pendingImagePath;
                 g_viewer.pendingImagePath.clear();
                 int idx = g_viewer.images.currentIndex();
-                g_viewer.images.setDimensions(idx, tex.w, tex.h);
+                g_viewer.images.setDimensions(idx, tex.origW, tex.origH);
                 g_viewer.images.entry(idx).loadFailed = false;
-                g_viewer.calcBaseSize(tex.w, tex.h);
+                g_viewer.calcBaseSize(tex.origW, tex.origH);
                 g_viewer.dimsLoaded = true;
                 g_viewer.textureId = (ImTextureID)(intptr_t)tex.id;
+                g_viewer.currentTexW = tex.w;
+                g_viewer.currentTexH = tex.h;
+                g_viewer.imageDownsampled = tex.downsampled;
                 g_viewer.needsUpdate = true;
-                dbgPrint("[异步] 挂起加载完成: %s %dx%d\n",
-                         g_viewer.currentSource.c_str(), tex.w, tex.h);
+                dbgPrint("[异步] 挂起加载完成: %s %dx%d (原始 %dx%d)\n",
+                         g_viewer.currentSource.c_str(), tex.w, tex.h, tex.origW, tex.origH);
             }
         }
 

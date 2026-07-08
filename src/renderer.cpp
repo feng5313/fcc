@@ -227,10 +227,29 @@ void renderFrame() {
                 strcat(posStr, spdStr);
             }
         }
-        snprintf(info, sizeof(info), "%d / %zu  %s%s  %dx%d  %d%%  %.0f FPS%s%s",
+        // 计算实际缩放百分比：显示像素 / 原始像素 × 100
+        // baseW = origW * fitRatio, 显示宽度 = baseW * scale
+        // 所以实际缩放 = fitRatio * scale = (baseW / currentNaturalW) * scale
+        int actualZoom = 0;
+        if (v.currentNaturalW > 0 && v.baseW > 0) {
+            actualZoom = (int)std::round((v.baseW / (float)v.currentNaturalW) * v.scale * 100.0f);
+        } else {
+            actualZoom = (int)std::round(v.scale * 100);
+        }
+
+        // 尺寸显示：原始尺寸，如果被降采样则标注纹理尺寸
+        char dimStr[64];
+        if (v.imageDownsampled && v.currentTexW > 0) {
+            snprintf(dimStr, sizeof(dimStr), "%dx%d→%dx%d",
+                     v.currentNaturalW, v.currentNaturalH, v.currentTexW, v.currentTexH);
+        } else {
+            snprintf(dimStr, sizeof(dimStr), "%dx%d",
+                     v.currentNaturalW, v.currentNaturalH);
+        }
+
+        snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%  %.0f FPS%s%s",
                  idx + 1, v.images.size(), fn.c_str(), typeTag,
-                 v.currentNaturalW, v.currentNaturalH,
-                 (int)std::round(v.scale * 100), v.fps, volStr, posStr);
+                 dimStr, actualZoom, v.fps, volStr, posStr);
         const char* mode = (v.wheelMode == WheelMode::Zoom) ? "缩放" : "切换";
         const char* keys = "滚轮:缩放/切换  左右:导航  右键拖拽:画曲线  左键拖拽:控制点  方向键:缩放  R:旋转  B:显示/隐藏  D:删除  Esc:退出";
         ImGui::GetWindowDrawList()->AddRectFilled(
@@ -286,6 +305,9 @@ void renderVideoFrame() {
     if (vw > 0 && vh > 0 && (vw != v.currentNaturalW || vh != v.currentNaturalH)) {
         v.images.setDimensions(v.images.currentIndex(), vw, vh);
         v.calcBaseSize(vw, vh);
+        v.currentTexW = vw;
+        v.currentTexH = vh;
+        v.imageDownsampled = false;
         v.needsUpdate = true;
     }
 

@@ -114,6 +114,9 @@ void showImage(int idx) {
         v.images.entry(idx).loadFailed = false;
         v.calcBaseSize(w, h);
         v.dimsLoaded = true;
+        v.currentTexW = w;
+        v.currentTexH = h;
+        v.imageDownsampled = false;
         v.isVideo = isVideo;
         v.isAnimatedGif = isGif;
         v.needsUpdate = true;
@@ -126,11 +129,15 @@ void showImage(int idx) {
             if (v.videoPlayer) v.videoPlayer->setPaused(true);
             if (v.placeholderTexId) { glDeleteTextures(1, &v.placeholderTexId); v.placeholderTexId = 0; }
             v.currentSource = newSource;
-            v.images.setDimensions(idx, tex.w, tex.h);
+            // 使用原始尺寸（降采样前）进行 fit-to-screen 计算和信息显示
+            v.images.setDimensions(idx, tex.origW, tex.origH);
             v.images.entry(idx).loadFailed = false;
-            v.calcBaseSize(tex.w, tex.h);
+            v.calcBaseSize(tex.origW, tex.origH);
             v.dimsLoaded = true;
             v.textureId = (ImTextureID)(intptr_t)tex.id;
+            v.currentTexW = tex.w;
+            v.currentTexH = tex.h;
+            v.imageDownsampled = tex.downsampled;
             v.pendingImagePath.clear();
         } else {
             v.isVideo = false;

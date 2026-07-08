@@ -4,6 +4,7 @@
 #include "preloader.h"
 #include "image_decoder.h"
 #include "texture_cache.h"
+#include "gl_helpers.h"
 #include "log.h"
 
 #include "stb_image.h"  // 用于 stbi_info_from_memory
@@ -71,15 +72,14 @@ static void preloaderWorker() {
                 fclose(pf);
                 int pw = 0, ph = 0, pch = 0;
                 if (stbi_info_from_memory(hdr, (int)hdrSize, &pw, &ph, &pch)) {
-                    const int MAX_DIM = 4096;
-                    if (pw > MAX_DIM || ph > MAX_DIM) {
-                        dbgPrint("[预加载] 大图 %dx%d -> 降采样到最大 %d\n", pw, ph, MAX_DIM);
+                    if (pw > g_maxTextureSize || ph > g_maxTextureSize) {
+                        dbgPrint("[预加载] 大图 %dx%d -> 降采样到 GPU 上限 %d\n", pw, ph, g_maxTextureSize);
                     }
                 }
             }
         }
 
-        PixelData pd = decodeFileDownsampled(path, 4096);
+        PixelData pd = decodeFileDownsampled(path, g_maxTextureSize);
 
         {
             std::lock_guard<std::mutex> lk(g_pixelMutex);

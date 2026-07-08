@@ -246,36 +246,55 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
     std::string ext = fp.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
-    // SVG/ICO/ffmpeg 格式：使用原始解码
-    if (ext == ".svg") return decodeSVG(path);
+    // SVG/ICO/ffmpeg 格式：使用原始解码，origW/origH = w/h
+    if (ext == ".svg") {
+        result = decodeSVG(path);
+        result.origW = result.w;
+        result.origH = result.h;
+        return result;
+    }
 #ifdef _WIN32
-    if (ext == ".ico") return decodeICO(path);
+    if (ext == ".ico") {
+        result = decodeICO(path);
+        result.origW = result.w;
+        result.origH = result.h;
+        return result;
+    }
     if (ext == ".pcx" || ext == ".webp" || ext == ".tiff" || ext == ".tif") {
         PixelData r = decodeViaFfmpeg(path);
-        if (r.pixels) return r;
+        if (r.pixels) {
+            r.origW = r.w;
+            r.origH = r.h;
+            return r;
+        }
     }
 #endif
 
     auto fdata = readFileBytes(path);
     if (fdata.empty()) return result;
 
+    // 先探测原始尺寸（用于追踪 origW/origH）
+    int probedW = 0, probedH = 0, probedCh = 0;
+    stbi_info_from_memory(fdata.data(), (int)fdata.size(), &probedW, &probedH, &probedCh);
+
     int w = 0, h = 0;
     unsigned char* rgbaData = nullptr;
     bool mustFreeStbi = false;
+    bool didDownsample = false;
 
 #ifdef ICC_HAS_OPENCV
     cv::Mat img;
-    int pw = 0, ph = 0, pch = 0;
-    stbi_info_from_memory(fdata.data(), (int)fdata.size(), &pw, &ph, &pch);
 
-    if (pw > maxDim || ph > maxDim) {
-        double scale = std::min((double)maxDim / pw, (double)maxDim / ph);
-        int targetW = (int)(pw * scale);
-        int targetH = (int)(ph * scale);
+    if (probedW > maxDim || probedH > maxDim) {
+        // 需要降采样以适配 GPU 纹理尺寸限制
+        double scale = std::min((double)maxDim / probedW, (double)maxDim / probedH);
+        int targetW = (int)(probedW * scale);
+        int targetH = (int)(probedH * scale);
         img = cv::imdecode(cv::Mat(fdata), cv::IMREAD_UNCHANGED);
         if (!img.empty()) {
             cv::resize(img, img, cv::Size(targetW, targetH), 0, 0, cv::INTER_AREA);
-            dbgPrint("[解码] 降采样 %dx%d -> %dx%d (%s)\n", pw, ph, targetW, targetH, path.c_str());
+            didDownsample = true;
+            dbgPrint("[解码] 降采样 %dx%d -> %dx%d (%s)\n", probedW, probedH, targetW, targetH, path.c_str());
         }
     } else {
         img = cv::imdecode(cv::Mat(fdata), cv::IMREAD_UNCHANGED);
@@ -309,6 +328,10 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
     result.pixels = std::make_shared<std::vector<uint8_t>>(rgbaData, rgbaData + (size_t)w * h * 4);
     result.w = w;
     result.h = h;
+    // 原始尺寸：优先使用 stbi_info 探测值，否则使用解码尺寸
+    result.origW = (probedW > 0) ? probedW : w;
+    result.origH = (probedH > 0) ? probedH : h;
+    result.downsampled = didDownsample;
     if (mustFreeStbi) stbi_image_free(rgbaData);
     else free(rgbaData);
     return result;
@@ -323,12 +346,26 @@ PixelData decodeFile(const std::string& path) {
     std::string ext = fp.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
-    if (ext == ".svg") return decodeSVG(path);
+    if (ext == ".svg") {
+        result = decodeSVG(path);
+        result.origW = result.w;
+        result.origH = result.h;
+        return result;
+    }
 #ifdef _WIN32
-    if (ext == ".ico") return decodeICO(path);
+    if (ext == ".ico") {
+        result = decodeICO(path);
+        result.origW = result.w;
+        result.origH = result.h;
+        return result;
+    }
     if (ext == ".pcx" || ext == ".webp" || ext == ".tiff" || ext == ".tif") {
         PixelData r = decodeViaFfmpeg(path);
-        if (r.pixels) return r;
+        if (r.pixels) {
+            r.origW = r.w;
+            r.origH = r.h;
+            return r;
+        }
     }
 #endif
 
@@ -371,6 +408,8 @@ PixelData decodeFile(const std::string& path) {
     result.pixels = std::make_shared<std::vector<uint8_t>>(rgbaData, rgbaData + (size_t)w * h * 4);
     result.w = w;
     result.h = h;
+    result.origW = w;
+    result.origH = h;
 
     if (mustFreeStbi) stbi_image_free(rgbaData);
     else free(rgbaData);

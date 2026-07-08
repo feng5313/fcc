@@ -18,6 +18,8 @@
 struct GLTexture {
     unsigned int id = 0;
     int w = 0, h = 0;
+    int origW = 0, origH = 0;   // 原始图像尺寸（降采样前）
+    bool downsampled = false;    // 纹理是否被降采样
     size_t lastUsed = 0;
 };
 

@@ -13,7 +13,9 @@
 /// 解码后的像素数据（通过 shared_ptr 实现线程安全的驱逐）
 struct PixelData {
     std::shared_ptr<std::vector<uint8_t>> pixels;
-    int w = 0, h = 0;
+    int w = 0, h = 0;               // 实际像素尺寸（可能因 GPU 限制被降采样）
+    int origW = 0, origH = 0;        // 原始图像尺寸（降采样前）
+    bool downsampled = false;        // 是否被降采样
 };
 
 /// 检查文件扩展名是否为动画 GIF
