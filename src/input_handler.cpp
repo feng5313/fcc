@@ -471,7 +471,7 @@ static void processMouse(double curTime) {
             float moveDist = std::sqrt(
                 (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
                 (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-            if (holdDur >= 1.0 && moveDist < g_config.dragThreshold * 3) {
+            if (holdDur >= g_config.rmbHoldDuration && moveDist < g_config.dragThreshold * 3) {
                 g_overlay.toggleVisible();
                 v.showToast(g_overlay.visible ? "曲线: 开" : "曲线: 关");
                 v.needsUpdate = true;

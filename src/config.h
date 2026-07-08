@@ -54,9 +54,10 @@ struct IccConfig {
     // 柔体间碰撞 (参考softbodies project)
     int   sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
 
-    // 右键单击冲量
+    // 右键交互
     float sbRmbImpulse = 0.005f;     // 右键单击深度冲量(米): 由画面外向画面里
     float sbRmbDragBreak = 5.0f;      // 右键拖拽截断力度(牛顿): 质点受力超过此值则释放
+    float rmbHoldDuration = 0.5f;     // 右键长按判定时长(秒): 按住超过此值触发切换
 
 
     void load(const std::string& path);

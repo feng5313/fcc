@@ -111,6 +111,8 @@ void IccConfig::load(const std::string& path) {
             sbRmbImpulse = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("sb_rmb_drag_break") || match("sbrmbdragbreak"))
             sbRmbDragBreak = std::max(0.001f, (float)std::atof(val.c_str()));
+        else if (match("rmb_hold_duration") || match("rmbholdduration"))
+            rmbHoldDuration = std::max(0.1f, (float)std::atof(val.c_str()));
     }
 }
 
@@ -151,6 +153,7 @@ void IccConfig::save(const std::string& path) const {
     file << "sb_collision_iterations = " << sbCollisionIterations << "\n";
     file << "sb_rmb_impulse = " << sbRmbImpulse << "\n";
     file << "sb_rmb_drag_break = " << sbRmbDragBreak << "\n";
+    file << "rmb_hold_duration = " << rmbHoldDuration << "\n";
 }
 
 // ============================================================================
