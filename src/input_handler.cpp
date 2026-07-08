@@ -430,6 +430,7 @@ static void processMouse(double curTime) {
     static double s_lastRmbClickTime = 0;
     static float s_rmbDownX = 0, s_rmbDownY = 0;
     static bool s_rmbDraggingParticle = false;
+    static bool s_rmbLongPressed = false;  // 长按已触发(防止松开时再触发单击)
 
     auto screenToNorm = [&](POINT cp) -> ImVec2 {
         float dispW = v.baseW * v.scale;
@@ -445,6 +446,7 @@ static void processMouse(double curTime) {
         s_rmbDownX = (float)cursorPos.x;
         s_rmbDownY = (float)cursorPos.y;
         s_rmbDraggingParticle = false;
+        s_rmbLongPressed = false;
 
         if (g_overlay.visible) {
             // 线框可见: 右键绘制曲线
@@ -463,6 +465,26 @@ static void processMouse(double curTime) {
             }
         }
     } else if (rmbDown && s_rmbWasDown) {
+        // 长按检测: 按住1秒无移动 → 切换线框显示
+        if (!s_rmbLongPressed) {
+            double holdDur = curTime - s_rmbDownTime;
+            float moveDist = std::sqrt(
+                (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
+                (float)std::pow(cursorPos.y - s_rmbDownY, 2));
+            if (holdDur >= 1.0 && moveDist < g_config.dragThreshold * 3) {
+                g_overlay.toggleVisible();
+                v.showToast(g_overlay.visible ? "曲线: 开" : "曲线: 关");
+                v.needsUpdate = true;
+                s_rmbLongPressed = true;
+                // 停止绘制/拖拽
+                g_overlay.isDrawing = false;
+                g_overlay.drawPoints.clear();
+                if (s_rmbDraggingParticle) {
+                    g_softbody.releaseGrabbed();
+                    s_rmbDraggingParticle = false;
+                }
+            }
+        }
         if (g_overlay.isDrawing) {
             g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
             v.needsUpdate = true;
@@ -506,26 +528,19 @@ static void processMouse(double curTime) {
             s_rmbDraggingParticle = false;
         }
 
-        // 右键单击/双击检测 (快速松开+无拖拽)
-        double pressDur = curTime - s_rmbDownTime;
-        float moveDist = std::sqrt(
-            (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
-            (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-        if (pressDur < 0.3 && moveDist < g_config.dragThreshold * 3) {
-            if ((curTime - s_lastRmbClickTime) < 0.35) {
-                // 双击! 切换线框显示
-                g_overlay.toggleVisible();
-                v.showToast(g_overlay.visible ? "曲线: 开" : "曲线: 关");
-                v.needsUpdate = true;
-                s_lastRmbClickTime = 0;
-            } else {
+        // 右键单击检测 (快速松开+无拖拽, 且非长按)
+        if (!s_rmbLongPressed) {
+            double pressDur = curTime - s_rmbDownTime;
+            float moveDist = std::sqrt(
+                (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
+                (float)std::pow(cursorPos.y - s_rmbDownY, 2));
+            if (pressDur < 0.3 && moveDist < g_config.dragThreshold * 3) {
                 // 单击: 仅线框隐藏时施加深度冲量
                 if (!g_overlay.visible && g_softbody.active && v.dimsLoaded) {
                     ImVec2 npos = screenToNorm(cursorPos);
                     g_softbody.pokeDepth(npos.x, npos.y, g_config.sbRmbImpulse);
                     v.needsUpdate = true;
                 }
-                s_lastRmbClickTime = curTime;
             }
         }
     }
