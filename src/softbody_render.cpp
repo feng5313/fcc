@@ -24,16 +24,61 @@
 // ============================================================================
 // 内部状态
 // ============================================================================
+
+// 柔体相关ini参数快照 — 用于检测任意参数变化
+struct SBConfigSnapshot {
+    float sbScale;
+    float sbTotalMass;
+    int   sbMeshDivisions;
+    int   sbIterations;
+    float sbDamping;
+    float sbGravity;
+    float sbDragInfluence;
+    float sbStiffness;
+    float sbSpringK;
+    float sbInitialImpulse;
+    float sbPokeStrength;
+    float shadowBlur;
+    float shadowSpread;
+
+    bool operator==(const SBConfigSnapshot& o) const {
+        return sbScale == o.sbScale &&
+               sbTotalMass == o.sbTotalMass &&
+               sbMeshDivisions == o.sbMeshDivisions &&
+               sbIterations == o.sbIterations &&
+               sbDamping == o.sbDamping &&
+               sbGravity == o.sbGravity &&
+               sbDragInfluence == o.sbDragInfluence &&
+               sbStiffness == o.sbStiffness &&
+               sbSpringK == o.sbSpringK &&
+               sbInitialImpulse == o.sbInitialImpulse &&
+               sbPokeStrength == o.sbPokeStrength &&
+               shadowBlur == o.shadowBlur &&
+               shadowSpread == o.shadowSpread;
+    }
+};
+
+static SBConfigSnapshot snapshotConfig() {
+    return {
+        g_config.sbScale, g_config.sbTotalMass, g_config.sbMeshDivisions,
+        g_config.sbIterations, g_config.sbDamping, g_config.sbGravity,
+        g_config.sbDragInfluence, g_config.sbStiffness, g_config.sbSpringK,
+        g_config.sbInitialImpulse, g_config.sbPokeStrength,
+        g_config.shadowBlur, g_config.shadowSpread
+    };
+}
+
 namespace {
     bool s_initialized = false;
     float s_prevOffX = 0, s_prevOffY = 0;
     size_t s_lastCurveCount = (size_t)-1;
     std::string s_lastImage;
-    bool s_wasDragging = false;
     int s_meshDiv = 0;
     float s_smoothVelX = 0, s_smoothVelY = 0;  // 平滑后的拖拽速度
     bool s_needsGpuUpload = false;  // 曲线变更时需要上传到GPU（即使物理不活跃）
     float s_lastScale = -1.0f;      // 上次的缩放比例（检测变化触发rebuild）
+    SBConfigSnapshot s_lastConfig = {};  // 上次的ini参数快照
+    bool s_configInitialized = false;
 }
 
 // ============================================================================
@@ -46,7 +91,14 @@ void initSoftBodyRender() {
 }
 
 // ============================================================================
-// checkSoftBodyRebuild — 曲线变化时重建物理
+// checkSoftBodyRebuild — 检测曲线/ini/缩放变化，触发柔体重建
+//
+// 触发条件:
+//   1. 曲线数量变化 (新增/删除线框)
+//   2. 曲线锚点拖拽中 (实时跟踪)
+//   3. 图片切换 (不同图片的曲线集)
+//   4. ini参数变化 (任意柔体/阴影参数热重载)
+//   5. 缩放变化 (影响mesh UV↔图片坐标转换)
 // ============================================================================
 void checkSoftBodyRebuild() {
     if (!s_initialized) initSoftBodyRender();
@@ -55,19 +107,19 @@ void checkSoftBodyRebuild() {
     size_t curCount = curves.size();
     bool imgChanged = g_overlay.currentImage != s_lastImage;
 
-    // 检测ini热重载：scale/mass变化时需要重建物理状态
-    static float s_lastSbScale = -1;
-    static float s_lastSbMass = -1;
-    bool configChanged = (g_config.sbScale != s_lastSbScale ||
-                         g_config.sbTotalMass != s_lastSbMass);
+    // 检测ini参数变化（快照比较）
+    SBConfigSnapshot curConfig = snapshotConfig();
+    if (!s_configInitialized) {
+        s_lastConfig = curConfig;
+        s_configInitialized = true;
+    }
+    bool configChanged = !(curConfig == s_lastConfig);
     if (configChanged) {
-        s_lastSbScale = g_config.sbScale;
-        s_lastSbMass = g_config.sbTotalMass;
+        s_lastConfig = curConfig;
+        dbgPrint("[柔体] ini参数变化，触发重建\n");
     }
 
     // 计算当前 mesh UV ↔ 图片坐标 转换参数
-    // mesh UV [0,1] 覆盖 图片+阴影区域
-    // 图片实际占 mesh UV [imgMin, imgMax]
     auto computeImgBounds = [&]() {
         auto& v = g_viewer;
         float shadowPx = g_config.shadowBlur + g_config.shadowSpread;
@@ -89,12 +141,33 @@ void checkSoftBodyRebuild() {
         }
     }
 
-    if (curCount != s_lastCurveCount || imgChanged || (configChanged && curCount > 0)) {
+    // 拖拽锚点/曲线时实时重建
+    bool dragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
+
+    // ================================================================
+    // 统一重建判定：任一触发条件满足 → 全量重建
+    // ================================================================
+    bool needRebuild = false;
+
+    // 1. 曲线数量变化或图片切换
+    if (curCount != s_lastCurveCount || imgChanged) {
         s_lastCurveCount = curCount;
         s_lastImage = g_overlay.currentImage;
+        needRebuild = true;
+    }
 
+    // 2. ini参数变化
+    if (configChanged) needRebuild = true;
+
+    // 3. 缩放变化
+    if (scaleChanged) needRebuild = true;
+
+    // 4. 拖拽中实时跟踪
+    if (dragging) needRebuild = true;
+
+    // 执行重建
+    if (needRebuild) {
         if (curCount > 0) {
-            // 从Bezier曲线设置柔体区域
             g_softbody.setCurves(curves);
 
             // 获取网格细分数
@@ -104,30 +177,12 @@ void checkSoftBodyRebuild() {
             if (s_meshDiv < 16) s_meshDiv = g_config.sbMeshDivisions;
 
             computeImgBounds();
-            // 重建物理状态
             g_softbody.rebuild(s_meshDiv);
-            s_needsGpuUpload = true;  // 标记需要上传到GPU
-            dbgPrint("[柔体] 重建: 曲线=%zu, meshDiv=%d\n", curCount, s_meshDiv);
+            s_needsGpuUpload = true;
         } else {
             g_softbody.clear();
-            s_needsGpuUpload = true;  // 曲线删除后需要上传flat mesh到GPU
+            s_needsGpuUpload = true;
         }
-    }
-
-    // 缩放变化时更新image bounds并重建（柔体区域需要随缩放调整）
-    if (scaleChanged && curCount > 0) {
-        computeImgBounds();
-        g_softbody.rebuild(s_meshDiv);
-        s_needsGpuUpload = true;
-    }
-
-    // 拖拽锚点/曲线时实时重建
-    bool dragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
-    if (dragging) {
-        g_softbody.setCurves(curves);
-        computeImgBounds();
-        if (s_meshDiv > 0) g_softbody.rebuild(s_meshDiv);
-        s_needsGpuUpload = true;
     }
 }
 
