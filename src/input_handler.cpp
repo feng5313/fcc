@@ -423,10 +423,16 @@ static void processMouse(double curTime) {
         v.offsetY = v.dragOffY + (float)dy;
     }
 
-    // --- 贝塞尔曲线：右键拖拽手绘 ---
+    // --- 贝塞尔曲线：右键拖拽手绘 + 双击切换显示 ---
     bool rmbDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
     static bool s_rmbWasDown = false;
+    static double s_rmbDownTime = 0;       // 右键按下时间(用于双击检测)
+    static double s_lastRmbClickTime = 0;  // 上次右键快速点击时间
+    static float s_rmbDownX = 0, s_rmbDownY = 0;  // 右键按下位置(区分拖拽vs点击)
     if (rmbDown && !s_rmbWasDown) {
+        s_rmbDownTime = curTime;
+        s_rmbDownX = (float)cursorPos.x;
+        s_rmbDownY = (float)cursorPos.y;
         if (v.dimsLoaded && g_overlay.visible && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
             g_overlay.isDrawing = true;
             g_overlay.drawPoints.clear();
@@ -461,6 +467,26 @@ static void processMouse(double curTime) {
         g_overlay.isDrawing = false;
         g_overlay.drawPoints.clear();
         v.needsUpdate = true;
+    }
+    // 右键双击检测: 快速松开(短按+无拖拽) → 检查是否双击
+    // 独立于绘绘制逻辑, 即使overlay不可见也能切换
+    if (!rmbDown && s_rmbWasDown) {
+        double pressDur = curTime - s_rmbDownTime;
+        float moveDist = std::sqrt(
+            (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
+            (float)std::pow(cursorPos.y - s_rmbDownY, 2));
+        if (pressDur < 0.3 && moveDist < g_config.dragThreshold * 3) {
+            // 快速点击(非拖拽绘制)
+            if ((curTime - s_lastRmbClickTime) < 0.35) {
+                // 双击! 切换线框显示
+                g_overlay.toggleVisible();
+                v.showToast(g_overlay.visible ? "曲线: 开" : "曲线: 关");
+                v.needsUpdate = true;
+                s_lastRmbClickTime = 0;  // 防止三连击
+            } else {
+                s_lastRmbClickTime = curTime;
+            }
+        }
     }
     s_rmbWasDown = rmbDown;
 
