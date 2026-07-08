@@ -24,7 +24,7 @@ struct IccConfig {
     float dragThreshold = 3.0f;     // 拖拽检测阈值（像素）
 
     // UI
-    int infoBarDurationMs = 3000;    // 信息栏可见持续时间（毫秒）
+    int infoBarDurationMs = 1000;    // 信息栏可见持续时间（毫秒）
     float zoomAnimDuration = 0.15f; // 平滑缩放动画时长（秒）
 
     // 窗口
@@ -47,7 +47,7 @@ struct IccConfig {
     float sbPokeStrength = 0.002f;    // 戳刺力度(m)
     float sbStiffness = 0.88f;        // PBD约束刚度(0~1): 保持相邻间距
     float sbSpringK = 16.0f;          // 位置弹簧刚度(N/m): rest=原图=重力平衡
-    float sbInitialImpulse = 0.0f;    // 初始冲量(米): prevY偏移, 模拟重力释放
+    float sbInitialImpulse = 0.002f;  // 初始冲量(米): prevY偏移, 模拟重力释放
     float sbDragInfluence = 0.36f;    // 拖拽惯性(m/s²)
     float sbDomeHeight = 0.2f;        // 柔体拱顶高度(NDC): 0=平坦, 0.1=浅穹顶
 
