@@ -299,10 +299,13 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
 
             // 加速度 a = F/m:
             // 1. 重力: a_y += g (9.8m/s²)
-            // 弹性恢复完全由PBD距离约束提供(不需要单独弹簧力):
-            //   重力下拉→位移→PBD约束拉回(边缘固定)→过冲→振荡
-            float ax = -imageVelX * dragInf;
-            float ay = g - imageVelY * dragInf;
+            // 2. 位置弹簧: F = -k*(pos - rest), 拉回原图位置
+            //    这是振荡的核心: 重力拉下→弹簧拉回→过冲→振荡→最终回到rest=原图
+            //    没有它, 重力会让质点永远下垂(PBD只保持间距不保持位置)
+            float mass = 1.0f / p.invMass;
+            float k = g_config.sbSpringK;
+            float ax = -k * (p.px - p.restX) / mass - imageVelX * dragInf;
+            float ay = g - k * (p.py - p.restY) / mass - imageVelY * dragInf;
 
             p.prevX = p.px;
             p.prevY = p.py;
