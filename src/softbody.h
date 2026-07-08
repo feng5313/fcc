@@ -5,9 +5,10 @@
 // 参照 D:\work\softbodies 的FEM物理方法，简化为2D网格质量弹簧系统：
 //   核心思想：半球形变直接编码到顶点XY位置（向外推），物理在XY空间演化
 //   - 半球形: 中心向外推 → 透视凸起效果
+//   - 弹簧力: 拉向半球rest位置 → dome成为稳定平衡态（静止时dome可见）
+//   - 重力:   向下Y方向 → 果冻自然下垂
 //   - Verlet积分: newPos = pos + (pos-prev)*damping + force
 //   - PBD距离约束: 保持网格结构（阻尼振荡）
-//   - 重力(Deflate): 拉回平面位置 → 果冻下垂
 //   - 拖拽惯性: XY方向力 → 果冻晃动
 //
 // 顶点格式 [x, y, z, u, v], stride=5*sizeof(float)
