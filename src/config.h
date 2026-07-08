@@ -43,8 +43,8 @@ struct IccConfig {
     float sbGravity = 0.15f;         // 强重力(∝膨胀度, z_eq≈0.35)
     int   sbMeshDivisions = 256;
     int   sbIterations = 4;
-    float sbDamping = 0.85f;         // 高阻尼(快速稳定)
-    float sbInitialImpulse = 0.5f;   // 大初始冲量
+    float sbDamping = 0.97f;         // 高弹性(持续果冻振荡)
+    float sbInitialImpulse = 1.0f;   // 大初始冲量(剧烈果冻抖动)
     float sbPokeStrength = 0.10f;
     float sbStiffness = 0.08f;       // 柔软约束
     float sbSpringK = 0.08f;         // 弱弹簧(z_eq<50%)
