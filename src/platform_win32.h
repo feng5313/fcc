@@ -38,10 +38,10 @@ extern HWND g_hwnd;
 /// 清理平台资源（关闭时调用）
 void cleanupPlatformWin32();
 
-/// 设置/取消驻留模式（WS_EX_TRANSPARENT鼠标穿透 + 窗口属性标记）
+/// 设置/取消驻留模式
 void setResidentMode(bool enabled);
 
-/// 驻留模式下根据鼠标是否在图片上动态切换WS_EX_TRANSPARENT
-void updateMousePassthrough(bool mouseOnImage);
+/// 更新窗口命中区域为图片矩形+信息栏（区域外鼠标穿透到桌面）
+void updateWindowHitRegion();
 
 #endif // _WIN32

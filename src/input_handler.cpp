@@ -524,7 +524,7 @@ static void processMouse(double curTime) {
         }
     }
 
-    // 鼠标穿透由 WM_NCHITTEST 处理，此处仅更新状态
+    // 鼠标穿透由 updateWindowHitRegion 处理（每帧更新窗口命中区域）
     bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
     if (v.residentMode) {
         if (!onImg) {

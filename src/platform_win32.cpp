@@ -108,36 +108,49 @@ void killExistingInstance() {
 }
 
 // ============================================================================
-// 驻留模式：WS_EX_TRANSPARENT 鼠标穿透 + 窗口属性标记
+// 鼠标穿透：通过 SetWindowRgn 设置窗口命中区域为图片矩形
+// 对于 WS_EX_NOREDIRECTIONBITMAP 窗口，DComp渲染不受region影响
+// region只控制鼠标命中区域
 // ============================================================================
-static bool s_currentPassthrough = false;
+static HRGN s_lastRgn = nullptr;
 
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
-    LONG_PTR ex = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
     if (enabled) {
-        // 进入驻留模式时不立即加WS_EX_TRANSPARENT，等updateMousePassthrough按需切换
         SetPropW(g_hwnd, L"icc_resident", (HANDLE)1);
         dbgPrint("[驻留] 已启用\n");
     } else {
-        SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
         RemovePropW(g_hwnd, L"icc_resident");
-        s_currentPassthrough = false;
         dbgPrint("[驻留] 已禁用\n");
     }
 }
 
-// 驻留模式下动态切换鼠标穿透：鼠标在图片上→不穿透(接收事件)，移出图片→穿透(透传桌面)
 void updateMousePassthrough(bool mouseOnImage) {
-    if (!g_hwnd) return;
-    bool wantPassthrough = !mouseOnImage;  // 不在图片上→穿透
-    if (wantPassthrough == s_currentPassthrough) return;  // 无变化
-    s_currentPassthrough = wantPassthrough;
-    LONG_PTR ex = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
-    if (wantPassthrough)
-        SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
-    else
-        SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
+    // 不再使用 — 由 updateWindowHitRegion 替代
+}
+
+// 更新窗口命中区域为图片矩形（+信息栏），区域外鼠标穿透到桌面
+void updateWindowHitRegion() {
+    if (!g_hwnd || !g_viewer.dimsLoaded) return;
+    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+    float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+    float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+    if (g_viewer.rotation == 90 || g_viewer.rotation == 270) { std::swap(halfW, halfH); }
+    int x1 = std::max(0, (int)(cx - halfW));
+    int y1 = std::max(0, (int)(cy - halfH));
+    int x2 = std::min((int)g_viewer.screenW, (int)(cx + halfW));
+    int y2 = std::min((int)g_viewer.screenH, (int)(cy + halfH));
+    if (x2 <= x1 || y2 <= y1) return;
+    HRGN rgn = CreateRectRgn(x1, y1, x2, y2);
+    // 信息栏区域
+    if (g_viewer.infoBarVisible) {
+        HRGN bar = CreateRectRgn(0, 0, (int)g_viewer.screenW, 40);
+        CombineRgn(rgn, rgn, bar, RGN_OR);
+        DeleteObject(bar);
+    }
+    SetWindowRgn(g_hwnd, rgn, FALSE);
+    // SetWindowRgn takes ownership, 不需要DeleteObject(rgn)
 }
 
 // ============================================================================
@@ -174,7 +187,7 @@ void registerWindowClass(HICON hIcon) {
 // ============================================================================
 HWND createLayeredWindow(int width, int height) {
 #ifdef ICC_USE_DX11
-    // DX11 模式：使用 WS_EX_NOREDIRECTIONBITMAP（DirectComposition 管理合成）
+    // DX11 模式：WS_EX_NOREDIRECTIONBITMAP（DirectComposition 管理合成）
     g_hwnd = CreateWindowExW(
         WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_APPWINDOW,
         L"iccWindow", L"icc",
