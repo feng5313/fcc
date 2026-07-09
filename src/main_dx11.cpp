@@ -54,6 +54,7 @@ ViewerState g_viewer;
 
 #ifdef ICC_HAS_OPENCV
 #include <opencv2/opencv.hpp>
+#include "sr_manager.h"
 #endif
 
 // DX11 后端实例（g_mesh 定义在 renderer.cpp 中）
@@ -251,6 +252,11 @@ int main(int argc, char** argv) {
     g_mesh = render::g_backend->createMesh();
     dbgPrint("[icc] DX11 后端初始化: %dx%d 网格=%d\n", fbW, fbH, beCfg.meshDivisions);
 
+    // ---- SR 超分辨率引擎 ----
+#ifdef ICC_HAS_OPENCV
+    initSRManager();
+#endif
+
     // ---- 输入回调 ----
     registerInputCallbacks();
 
@@ -306,6 +312,17 @@ int main(int argc, char** argv) {
         processWin32Input(curTime);
         maybeDebugCvTest(curTime, debugMode);
         runAutoTest(curTime);
+
+        // SR 超分辨率更新
+#ifdef ICC_HAS_OPENCV
+        {
+            static bool s_wasInteracting = false;
+            bool interacting = g_viewer.zoomAnimating || g_viewer.isDragging || g_viewer.rotAnimating;
+            if (interacting) notifySRInteraction(curTime);
+            s_wasInteracting = interacting;
+            updateSR(curTime);
+        }
+#endif
 
         // 挂起的异步图像加载
         if (!g_viewer.pendingImagePath.empty()) {
@@ -416,6 +433,9 @@ int main(int argc, char** argv) {
     // 清理
     // ============================================================================
     dbgPrint("[icc] 清理开始\n");
+#ifdef ICC_HAS_OPENCV
+    shutdownSRManager();
+#endif
     stopPreloader();
     dbgPrint("[icc] 预加载器已停止\n");
 
