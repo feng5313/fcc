@@ -194,14 +194,6 @@ int main(int argc, char** argv) {
     glfwSwapInterval(0);
     initFBOFuncs();
 
-    // 查询 GPU 最大纹理尺寸（替代硬编码 4096）
-    {
-        GLint maxTexSize = 0;
-        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
-        if (maxTexSize > 0) g_maxTextureSize = maxTexSize;
-        dbgPrint("[icc] GL_MAX_TEXTURE_SIZE = %d\n", g_maxTextureSize);
-    }
-
     int fbW = mode->width, fbH = mode->height;
     g_viewer.screenW = (float)fbW;
     g_viewer.screenH = (float)fbH;
@@ -237,6 +229,14 @@ int main(int argc, char** argv) {
 #endif
     ImGui_ImplGlfw_InitForOpenGL(g_window, true);
     ImGui_ImplOpenGL3_Init();
+
+    // 查询 GPU 最大纹理尺寸（必须在 GL 函数加载后）
+    {
+        GLint maxTexSize = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
+        if (maxTexSize > 0) g_maxTextureSize = maxTexSize;
+        dbgPrint("[icc] GL_MAX_TEXTURE_SIZE = %d\n", g_maxTextureSize);
+    }
 
     // ---- 3D 渲染后端 ----
     render::g_backend = render::createBackend();

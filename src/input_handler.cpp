@@ -14,6 +14,10 @@
 #include "renderer.h"  // 用于 g_window
 #include "test_runner.h"  // 用于 cvScreenshotTest
 
+#ifdef _WIN32
+#include "platform_win32.h"
+#endif
+
 #include "imgui_impl_opengl3_loader.h"
 
 #ifndef GLFW_INCLUDE_NONE
@@ -203,6 +207,13 @@ static void processRawInputImpl() {
                     short delta = (short)ri->data.mouse.usButtonData;
                     bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 
+                    // 驻留模式：鼠标不在图片区域内时，滚轮不处理
+                    if (g_viewer.residentMode) {
+                        POINT cp; GetCursorPos(&cp);
+                        if (!g_viewer.isPointOnImage((float)cp.x, (float)cp.y))
+                            continue;
+                    }
+
                     // Alt+拖拽曲线进行中 → 滚轮缩放曲线而非图片
                     if (g_overlay.isDraggingCurve) {
                         float factor = delta > 0 ? g_config.wheelZoomFactor * g_config.zoomSpeedFactor
@@ -249,6 +260,27 @@ static void processRawInputImpl() {
 
 static void processKeyboard(double curTime) {
     auto& v = g_viewer;
+
+    // 驻留模式：鼠标不在图片区域内时，键盘事件不处理（仅S键可退出驻留）
+    if (v.residentMode) {
+        POINT cp;
+        GetCursorPos(&cp);
+        if (!v.isPointOnImage((float)cp.x, (float)cp.y)) {
+            if (GetAsyncKeyState(0x53) & 0x8000) {
+                static double s_lastS_idle = 0;
+                if (curTime - s_lastS_idle > 0.3) {
+                    v.residentMode = false;
+#ifdef _WIN32
+                    setResidentMode(false);
+#endif
+                    v.showToast("驻留模式: 关");
+                    v.needsUpdate = true;
+                    s_lastS_idle = curTime;
+                }
+            }
+            return;
+        }
+    }
 
     // 退出键（边缘触发）
     static bool s_exitKeyDown = false;
@@ -382,6 +414,20 @@ static void processKeyboard(double curTime) {
             s_lastD = curTime;
         }
     }
+
+    // S 键：切换驻留模式
+    if (GetAsyncKeyState(0x53) & 0x8000) {
+        static double s_lastS = 0;
+        if (curTime - s_lastS > 0.3) {
+            v.residentMode = !v.residentMode;
+#ifdef _WIN32
+            setResidentMode(v.residentMode);
+#endif
+            v.showToast(v.residentMode ? "驻留模式: 开" : "驻留模式: 关");
+            v.needsUpdate = true;
+            s_lastS = curTime;
+        }
+    }
 }
 
 static void processMouse(double curTime) {
@@ -398,6 +444,13 @@ static void processMouse(double curTime) {
     v.lastMouseX = newMouseX;
     v.lastMouseY = newMouseY;
 
+    // 驻留模式：鼠标不在图片区域内时，鼠标事件不处理（透传给桌面）
+    if (v.residentMode && !v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
+        v.mouseWasOnImage = false;
+        v.isDragging = false;
+        return;
+    }
+
     bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
     v.mouseOnImage = onImg;
     bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -405,7 +458,7 @@ static void processMouse(double curTime) {
         v.mouseWasOnImage = false;
     } else if (onImg) {
         v.mouseWasOnImage = true;
-    } else if (!g_testAll && !g_noExit && v.mouseWasOnImage && !v.isDragging
+    } else if (!g_testAll && !g_noExit && !v.residentMode && v.mouseWasOnImage && !v.isDragging
                && !g_overlay.isDrawing && !g_overlay.isDraggingPoint && !g_overlay.isDraggingCurve
                && mouseMoveDist > 1.0) {
         v.shouldExit = true;
@@ -465,18 +518,16 @@ static void processMouse(double curTime) {
             }
         }
     } else if (rmbDown && s_rmbWasDown) {
-        // 长按检测: 按住1秒无移动 → 切换线框显示
+        // 长按标记: 按住超过阈值且无移动 → 标记（释放时触发）
+        // 有效区间 [rmbHoldDuration, longPressMaxDuration]，超过上限取消
         if (!s_rmbLongPressed) {
             double holdDur = curTime - s_rmbDownTime;
             float moveDist = std::sqrt(
                 (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
                 (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-            if (holdDur >= g_config.rmbHoldDuration && moveDist < g_config.dragThreshold * 3) {
-                g_overlay.toggleVisible();
-                v.showToast(g_overlay.visible ? "曲线: 开" : "曲线: 关");
-                v.needsUpdate = true;
+            if (holdDur >= g_config.rmbHoldDuration && holdDur <= g_config.longPressMaxDuration &&
+                moveDist < g_config.dragThreshold * 3) {
                 s_rmbLongPressed = true;
-                // 停止绘制/拖拽
                 g_overlay.isDrawing = false;
                 g_overlay.drawPoints.clear();
                 if (s_rmbDraggingParticle) {
@@ -484,6 +535,9 @@ static void processMouse(double curTime) {
                     s_rmbDraggingParticle = false;
                 }
             }
+        } else {
+            if (curTime - s_rmbDownTime > g_config.longPressMaxDuration)
+                s_rmbLongPressed = false;
         }
         if (g_overlay.isDrawing) {
             g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
@@ -534,8 +588,13 @@ static void processMouse(double curTime) {
             s_rmbDraggingParticle = false;
         }
 
-        // 右键单击检测 (快速松开+无拖拽, 且非长按)
-        if (!s_rmbLongPressed) {
+        // 右键长按触发（鼠标抬起时判定）
+        if (s_rmbLongPressed) {
+            g_overlay.toggleVisible();
+            v.showToast(g_overlay.visible ? "曲线: 开" : "曲线: 关");
+            v.needsUpdate = true;
+        } else {
+            // 右键单击检测 (快速松开+无拖拽, 且非长按)
             double pressDur = curTime - s_rmbDownTime;
             float moveDist = std::sqrt(
                 (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
@@ -605,6 +664,24 @@ static void processMouse(double curTime) {
             v.dragStartX = v.lastMouseX; v.dragStartY = v.lastMouseY;
             v.dragOffX = v.offsetX; v.dragOffY = v.offsetY;
         }
+    }
+
+    // 左键长按状态跟踪（在释放时判定）
+    // 有效区间 [residentHoldDuration, longPressMaxDuration]，超过上限取消
+    static bool s_lmbLongPressed = false;
+    if (lmbDown && v.lmbWasDown && !s_lmbLongPressed && v.isDragging && !v.hasDragged &&
+        !g_overlay.isDraggingPoint && !g_overlay.isDraggingCurve && !s_softBodyPoking) {
+        double holdDur = curTime - v.mouseDownTime;
+        float moveDist = std::sqrt(
+            (float)std::pow(v.lastMouseX - v.dragStartX, 2) +
+            (float)std::pow(v.lastMouseY - v.dragStartY, 2));
+        if (holdDur >= g_config.residentHoldDuration && holdDur <= g_config.longPressMaxDuration &&
+            moveDist < g_config.dragThreshold * 3) {
+            s_lmbLongPressed = true;
+        }
+    } else if (lmbDown && v.lmbWasDown && s_lmbLongPressed) {
+        if (curTime - v.mouseDownTime > g_config.longPressMaxDuration)
+            s_lmbLongPressed = false;
     }
 
     // 拖拽时更新控制点位置
@@ -681,7 +758,17 @@ static void processMouse(double curTime) {
         if (s_softBodyPoking) {
             s_softBodyPoking = false;
         }
-        if (v.isDragging) {
+        // 左键长按触发驻留模式（鼠标抬起时判定）
+        if (s_lmbLongPressed) {
+            s_lmbLongPressed = false;
+            v.isDragging = false;
+            v.residentMode = !v.residentMode;
+#ifdef _WIN32
+            setResidentMode(v.residentMode);
+#endif
+            v.showToast(v.residentMode ? "驻留模式: 开" : "驻留模式: 关");
+            v.needsUpdate = true;
+        } else if (v.isDragging) {
             v.isDragging = false;
             if (!v.hasDragged && (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
                 bool isVid = (v.isVideo || v.isAnimatedGif);

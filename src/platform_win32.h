@@ -38,4 +38,7 @@ extern HWND g_hwnd;
 /// 清理平台资源（关闭时调用）
 void cleanupPlatformWin32();
 
+/// 设置/取消驻留模式（WS_EX_TRANSPARENT鼠标穿透 + 窗口属性标记）
+void setResidentMode(bool enabled);
+
 #endif // _WIN32

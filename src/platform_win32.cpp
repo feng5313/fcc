@@ -7,6 +7,7 @@
 
 #include "log.h"
 #include "gl_helpers.h"
+#include "viewer.h"
 
 #include <cstdio>
 #include <cstring>
@@ -60,7 +61,7 @@ std::vector<std::string> getUtf8Argv() {
 }
 
 // ============================================================================
-// 单实例强制
+// 单实例强制（驻留模式实例受保护，非驻留实例被终止）
 // ============================================================================
 void killExistingInstance() {
     DWORD myPid = GetCurrentProcessId();
@@ -71,17 +72,49 @@ void killExistingInstance() {
         if (Process32FirstW(snap, &pe)) {
             do {
                 if (_wcsicmp(pe.szExeFile, L"icc.exe") == 0 && pe.th32ProcessID != myPid) {
+                    // 检查目标进程是否为驻留模式
+                    bool isResident = false;
+                    HWND hw = nullptr;
+                    while ((hw = FindWindowExW(nullptr, hw, L"iccWindow", nullptr)) != nullptr) {
+                        DWORD wndPid = 0;
+                        GetWindowThreadProcessId(hw, &wndPid);
+                        if (wndPid == pe.th32ProcessID && GetPropW(hw, L"icc_resident")) {
+                            isResident = true;
+                            break;
+                        }
+                    }
+                    if (isResident) {
+                        dbgPrint("[icc] 跳过驻留模式实例 PID=%lu\n", pe.th32ProcessID);
+                        continue;
+                    }
                     HANDLE hProc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
                     if (hProc) {
                         TerminateProcess(hProc, 0);
                         WaitForSingleObject(hProc, 2000);
                         CloseHandle(hProc);
-                        dbgPrint("[icc] 已终止前一个实例 PID=%lu\n", pe.th32ProcessID);
+                        dbgPrint("[icc] 已终止非驻留实例 PID=%lu\n", pe.th32ProcessID);
                     }
                 }
             } while (Process32NextW(snap, &pe));
         }
         CloseHandle(snap);
+    }
+}
+
+// ============================================================================
+// 驻留模式：WS_EX_TRANSPARENT 鼠标穿透 + 窗口属性标记
+// ============================================================================
+void setResidentMode(bool enabled) {
+    if (!g_hwnd) return;
+    LONG_PTR ex = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
+    if (enabled) {
+        SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
+        SetPropW(g_hwnd, L"icc_resident", (HANDLE)1);
+        dbgPrint("[驻留] 已启用\n");
+    } else {
+        SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
+        RemovePropW(g_hwnd, L"icc_resident");
+        dbgPrint("[驻留] 已禁用\n");
     }
 }
 

@@ -72,6 +72,9 @@ struct ViewerState {
     bool exitArmed = false; // 保护期结束后生效
     bool lmbWasDown = false;
 
+    // 驻留模式：鼠标在图片区域外透传给桌面，不被新icc进程杀死
+    bool residentMode = false;
+
     // 用于纹理的图像源
     std::string currentSource;
     ImTextureID textureId = 0;

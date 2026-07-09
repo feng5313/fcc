@@ -62,6 +62,10 @@ struct IccConfig {
     float sbRmbDragStrength = 0.36f;  // 右键拖拽力度(0~1): 质点追随鼠标的速度系数
     float rmbHoldDuration = 0.5f;     // 右键长按判定时长(秒): 按住超过此值触发切换
 
+    // 驻留模式
+    float residentHoldDuration = 0.5f; // 驻留模式左键长按触发时长(秒)
+    float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按
+
 
     void load(const std::string& path);
     void save(const std::string& path) const;

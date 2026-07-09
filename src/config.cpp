@@ -119,6 +119,10 @@ void IccConfig::load(const std::string& path) {
             sbRmbDragStrength = std::clamp((float)std::atof(val.c_str()), 0.01f, 1.0f);
         else if (match("rmb_hold_duration") || match("rmbholdduration"))
             rmbHoldDuration = std::max(0.1f, (float)std::atof(val.c_str()));
+        else if (match("resident_hold_duration") || match("residen-tholdduration"))
+            residentHoldDuration = std::max(0.1f, (float)std::atof(val.c_str()));
+        else if (match("long_press_max_duration") || match("longpressmaxduration"))
+            longPressMaxDuration = std::max(0.5f, (float)std::atof(val.c_str()));
     }
 }
 
@@ -163,6 +167,8 @@ void IccConfig::save(const std::string& path) const {
     file << "sb_rmb_drag_radius = " << sbRmbDragRadius << "\n";
     file << "sb_rmb_drag_strength = " << sbRmbDragStrength << "\n";
     file << "rmb_hold_duration = " << rmbHoldDuration << "\n";
+    file << "resident_hold_duration = " << residentHoldDuration << "\n";
+    file << "long_press_max_duration = " << longPressMaxDuration << "\n";
 }
 
 // ============================================================================

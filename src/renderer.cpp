@@ -251,7 +251,8 @@ void renderFrame() {
                  idx + 1, v.images.size(), fn.c_str(), typeTag,
                  dimStr, actualZoom, v.fps, volStr, posStr);
         const char* mode = (v.wheelMode == WheelMode::Zoom) ? "缩放" : "切换";
-        const char* keys = "滚轮:缩放/切换  左右:导航  右键拖拽:画曲线  左键拖拽:控制点  方向键:缩放  R:旋转  B:显示/隐藏  D:删除  Esc:退出";
+        const char* resident = v.residentMode ? " [驻留]" : "";
+        const char* keys = "滚轮:缩放/切换  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  D:删除  Esc:退出";
         ImGui::GetWindowDrawList()->AddRectFilled(
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
@@ -259,7 +260,7 @@ void renderFrame() {
         ImGui::SetCursorScreenPos(ImVec2(8, 4));
         ImGui::TextUnformatted(u8"爱看看 v1.0");
         char center[600];
-        snprintf(center, sizeof(center), "%s  |  模式: %s", info, mode);
+        snprintf(center, sizeof(center), "%s  |  模式: %s%s", info, mode, resident);
         ImVec2 ts = ImGui::CalcTextSize(center);
         ImGui::SetCursorScreenPos(ImVec2((v.screenW - ts.x) * 0.5f, 4));
         ImGui::TextUnformatted(center);
