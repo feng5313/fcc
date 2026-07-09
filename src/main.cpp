@@ -194,7 +194,7 @@ int main(int argc, char** argv) {
     }
 #endif
     glfwMakeContextCurrent(g_window);
-    glfwSwapInterval(0);
+    glfwSwapInterval(g_config.vsync ? 1 : 0);
     initFBOFuncs();
 
     int fbW = mode->width, fbH = mode->height;

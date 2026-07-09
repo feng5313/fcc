@@ -29,6 +29,7 @@ struct IccConfig {
 
     // 窗口
     bool alwaysOnTop = true;        // 窗口始终置顶
+    bool vsync = false;             // 垂直同步（true=开, false=关，默认关以最高帧率运行）
 
     // 小图跳过阈值（跳过小于当前图 50% 的图片）
     float smallImageSkipRatio = 0.5f;

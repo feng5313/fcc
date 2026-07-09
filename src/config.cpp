@@ -75,6 +75,8 @@ void IccConfig::load(const std::string& path) {
             zoomAnimDuration = std::max(0.01f, (float)std::atof(val.c_str()));
         else if (match("always_on_top") || match("alwaysontop"))
             alwaysOnTop = (toLower(val) == "true" || val == "1");
+        else if (match("vsync") || match("vsync"))
+            vsync = (toLower(val) == "true" || val == "1");
         else if (match("small_image_skip_ratio") || match("smallimageskipratio"))
             smallImageSkipRatio = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
         else if (match("bezier_control_points") || match("beziercontrolpoints"))
@@ -160,6 +162,7 @@ void IccConfig::save(const std::string& path) const {
     file << "info_bar_duration_ms = " << infoBarDurationMs << "\n";
     file << "zoom_anim_duration = " << zoomAnimDuration << "\n";
     file << "always_on_top = " << (alwaysOnTop ? "true" : "false") << "\n";
+    file << "vsync = " << (vsync ? "true" : "false") << "\n";
     file << "small_image_skip_ratio = " << smallImageSkipRatio << "\n";
     file << "bezier_control_points = " << bezierControlPoints << "\n";
     file << "bezier_handle_radius = " << bezierHandleRadius << "\n";

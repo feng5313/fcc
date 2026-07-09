@@ -504,20 +504,26 @@ void SoftBodyDeformer::rebuildFullMesh() {
             p.curveIdx = -1;  // 无曲线
             p.curveMask = 1;  // 单一柔体
 
-            // 全部质点自由 — 无边固定!
-            p.invMass = 1.0f;
-            freeCount++;
+            // 中心质点固定(锚点), 其余自由 — 防止整体漂移
+            int ci = pdiv / 2, cj = pdiv / 2;
+            bool isCenter = (pi == ci && pj == cj);
+            if (isCenter) {
+                p.invMass = 0;  // 固定锚点
+                p.boundaryFade = 0;  // 固定点不变形
+            } else {
+                p.invMass = 1.0f;
+                freeCount++;
+                // boundaryFade = 1.0: 自由质点完全变形
+                p.boundaryFade = 1.0f;
 
-            // boundaryFade = 1.0: 所有质点完全自由变形
-            p.boundaryFade = 1.0f;
-
-            // 初始冲量 (可选): 打开图片时轻微晃动
-            if (g_config.sbClothInitialImpulse > 0.0f) {
-                float k = g_config.sbClothSpringK * g_config.sbClothStiffness;
-                float massEst = g_config.sbClothMass;
-                float omega = sqrtf(k / std::max(massEst, 1e-6f));
-                float velPhys = g_config.sbClothInitialImpulse * omega * scale;
-                p.prevY = p.restY - velPhys;
+                // 初始冲量 (可选): 打开图片时轻微晃动
+                if (g_config.sbClothInitialImpulse > 0.0f) {
+                    float k = g_config.sbClothSpringK * g_config.sbClothStiffness;
+                    float massEst = g_config.sbClothMass;
+                    float omega = sqrtf(k / std::max(massEst, 1e-6f));
+                    float velPhys = g_config.sbClothInitialImpulse * omega * scale;
+                    p.prevY = p.restY - velPhys;
+                }
             }
 
             activeIndices.push_back(idx);

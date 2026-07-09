@@ -5,6 +5,7 @@
 
 #ifdef ICC_USE_DX11
 
+#include "config.h"
 #include "log.h"
 #include <cstdio>
 #include <cstring>
@@ -165,7 +166,8 @@ void dx11Clear(float r, float g, float b, float a) {
 }
 
 void dx11Present() {
-    g_dx11.swapChain->Present(0, 0);  // 无 VSync，最高帧率
+    // vsync=0 → 最高帧率, vsync=1 → 等待垂直回扫
+    g_dx11.swapChain->Present(g_config.vsync ? 1 : 0, 0);
 }
 
 void dx11Readback(uint8_t* buffer, int w, int h) {
