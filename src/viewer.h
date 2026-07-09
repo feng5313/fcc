@@ -65,6 +65,7 @@ struct ViewerState {
     // 提示文字（Toast）
     std::string toastText;
     double toastHideTime = 0;
+    float toastX = 0, toastY = 0;  // toast弹出时的鼠标位置快照
 
     // 退出标志
     bool shouldExit = false;
@@ -193,6 +194,8 @@ struct ViewerState {
     void showToast(const std::string& text) {
         toastText = text;
         toastHideTime = currentTime + 0.8;
+        toastX = lastMouseX;
+        toastY = lastMouseY;
         needsUpdate = true;
     }
 

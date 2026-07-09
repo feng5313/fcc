@@ -280,9 +280,9 @@ void renderFrame() {
         float padX = 24.0f, padY = 12.0f;
         float boxW = ts.x + padX * 2.0f;
         float boxH = ts.y + padY * 2.0f;
-        // 以鼠标为中心水平居中，上方留20px间距
-        float cx = (float)v.lastMouseX;
-        float cy = (float)v.lastMouseY - 20.0f;
+        // 以toast弹出时的鼠标位置为中心水平居中，上方留20px间距
+        float cx = v.toastX;
+        float cy = v.toastY - 20.0f;
         // 钳制到屏幕边界
         float tpX = std::max(4.0f, std::min(cx - boxW * 0.5f, v.screenW - boxW - 4.0f));
         float tpY = std::max(4.0f, cy - boxH);
