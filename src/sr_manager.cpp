@@ -42,15 +42,21 @@ static cv::Mat extractRegionBGR(const std::string& imagePath, int rx, int ry, in
     }
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return cv::Mat();
 
+    // pd.w/pd.h 是降采样后的实际像素尺寸（与 currentTexW/currentTexH 一致）
+    // 区域坐标基于 calcVisibleRegion，它也用 currentTexW/currentTexH 计算
+    // 所以这里直接使用 pd.w/pd.h 作为纹理尺寸
+    int texW = pd.w;
+    int texH = pd.h;
+
     // 钳制区域
-    rx = std::max(0, std::min(rx, pd.w - 1));
-    ry = std::max(0, std::min(ry, pd.h - 1));
-    rw = std::min(rw, pd.w - rx);
-    rh = std::min(rh, pd.h - ry);
+    rx = std::max(0, std::min(rx, texW - 1));
+    ry = std::max(0, std::min(ry, texH - 1));
+    rw = std::min(rw, texW - rx);
+    rh = std::min(rh, texH - ry);
     if (rw < 8 || rh < 8) return cv::Mat();
 
-    // 创建 RGBA Mat (注意: GL 是从下到上，但 pixelCache 中的数据已经翻转过)
-    cv::Mat rgba(pd.h, pd.w, CV_8UC4, pd.pixels->data());
+    // 创建 RGBA Mat (top-to-bottom, 标准图像坐标)
+    cv::Mat rgba(texH, texW, CV_8UC4, pd.pixels->data());
     cv::Mat region = rgba(cv::Rect(rx, ry, rw, rh)).clone();
 
     // 转为 BGR
