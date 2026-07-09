@@ -268,6 +268,16 @@ static void processRawInputImpl() {
 static void processKeyboard(double curTime) {
     auto& v = g_viewer;
 
+    // 非置顶模式：如果前台不是我们的窗口，不处理键盘输入
+    if (!g_config.alwaysOnTop && GetForegroundWindow() != g_hwnd) {
+        // 但仍允许ESC退出
+        static bool s_exitKeyDown = false;
+        bool exitKeyNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000);
+        if (exitKeyNow && !s_exitKeyDown) v.shouldExit = true;
+        s_exitKeyDown = exitKeyNow;
+        return;
+    }
+
     // 驻留模式：鼠标不在图片区域内时，所有键盘事件透传给桌面，不处理
     if (v.residentMode) {
         POINT cp;
@@ -506,6 +516,20 @@ static void processMouse(double curTime) {
     // 鼠标位置跟踪
     POINT cursorPos;
     if (!GetCursorPos(&cursorPos)) return;
+
+    // 检查鼠标是否真的在我们的窗口上（而非上层窗口）
+    // always_on_top=false时，其他窗口可能在icc上面
+    HWND hwndUnderCursor = WindowFromPoint(cursorPos);
+    if (hwndUnderCursor != g_hwnd) {
+        // 鼠标在别的窗口上 → 放弃拖拽等交互
+        if (v.isDragging && !v.residentMode) {
+            v.isDragging = false;
+        }
+        v.mouseWasOnImage = false;
+        v.mouseOnImage = false;
+        return;
+    }
+
     double newMouseX = (double)cursorPos.x;
     double newMouseY = (double)cursorPos.y;
     double mouseMoveDist = std::sqrt(
