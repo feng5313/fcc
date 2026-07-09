@@ -489,6 +489,11 @@ void SoftBodyDeformer::rebuildFullMesh() {
     float scale = g_config.sbScale;
     int freeCount = 0;
 
+    // 整体随机方向: 所有质点共用同一个冲量方向（每次rebuild随机一次）
+    static unsigned int s_rngState = 12345;
+    s_rngState ^= s_rngState << 13; s_rngState ^= s_rngState >> 17; s_rngState ^= s_rngState << 5;
+    float clothImpulseAngle = (s_rngState / 4294967296.0f) * 6.2831853f;
+
     for (int pj = 0; pj < pdiv; pj++) {
         for (int pi = 0; pi < pdiv; pi++) {
             int idx = pj * pdiv + pi;
@@ -535,19 +540,14 @@ void SoftBodyDeformer::rebuildFullMesh() {
                 // boundaryFade临时设为-1标记"待计算"，后面统一根据到锚点距离设置
                 p.boundaryFade = -1.0f;
 
-                // 初始冲量 (可选): 打开图片时轻微晃动, XY平面随机方向
+                // 初始冲量 (可选): 整体XY平面随机方向晃动
                 if (g_config.sbClothInitialImpulse > 0.0f) {
                     float k = g_config.sbClothSpringK * g_config.sbClothStiffness;
                     float massEst = g_config.sbClothMass;
                     float omega = sqrtf(k / std::max(massEst, 1e-6f));
                     float velPhys = g_config.sbClothInitialImpulse * omega * scale;
-                    // 基于idx的hash伪随机, 每个质点不同方向+幅度
-                    unsigned int seed = (unsigned int)idx * 2654435761u;
-                    seed ^= seed >> 13; seed *= 1597334677u; seed ^= seed >> 13;
-                    float rndAngle = (seed / 4294967296.0f) * 6.2831853f;
-                    float rndAmp = 0.5f + 0.5f * (float)((seed >> 16) & 0xFFFF) / 65535.0f;
-                    p.prevX = p.restX - cosf(rndAngle) * velPhys * rndAmp;
-                    p.prevY = p.restY - sinf(rndAngle) * velPhys * rndAmp;
+                    p.prevX = p.restX - cosf(clothImpulseAngle) * velPhys;
+                    p.prevY = p.restY - sinf(clothImpulseAngle) * velPhys;
                 }
             }
 
