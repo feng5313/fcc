@@ -838,25 +838,26 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     float targetX = (normU * 2.0f - 1.0f) * scale;
     float targetY = (normV * 2.0f - 1.0f) * scale;
 
-    // 全图布料模式用更大的半径和力度
-    float dragRadius, dragStrength, dragBreak;
+    // 全图布料模式: 无截断, 无力度限制
+    float dragRadius, dragStrength;
     if (fullMeshMode) {
         dragRadius = 0.3f;       // 布料影响半径大
         dragStrength = 0.5f;     // 力度强
-        dragBreak = 0.8f;        // 允许大位移
+        // 无截断!
     } else {
         dragRadius = g_config.sbRmbDragRadius;
         dragStrength = g_config.sbRmbDragStrength;
-        dragBreak = g_config.sbRmbDragBreak;
     }
 
-    // 截断检测
-    float dispNDC_X = (targetX - center.restX) / scale;
-    float dispNDC_Y = (targetY - center.restY) / scale;
-    float dispNDC = sqrtf(dispNDC_X * dispNDC_X + dispNDC_Y * dispNDC_Y);
-    if (dispNDC > dragBreak) {
-        draggedIdx = -1;
-        return;
+    // 截断检测 (仅曲线模式)
+    if (!fullMeshMode) {
+        float dispNDC_X = (targetX - center.restX) / scale;
+        float dispNDC_Y = (targetY - center.restY) / scale;
+        float dispNDC = sqrtf(dispNDC_X * dispNDC_X + dispNDC_Y * dispNDC_Y);
+        if (dispNDC > g_config.sbRmbDragBreak) {
+            draggedIdx = -1;
+            return;
+        }
     }
 
     float sigma2 = dragRadius * dragRadius * 0.5f;
