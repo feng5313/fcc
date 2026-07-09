@@ -99,6 +99,9 @@ struct SoftBodyDeformer {
     float dragCenterV = 0;
     // 布料模式4个锚点索引(固定点)
     int clothAnchors[4] = {-1, -1, -1, -1};
+    // 布料拖拽: 上一帧的累计位移(物理坐标), 用于实时更新rest
+    float clothDragLastX = 0;
+    float clothDragLastY = 0;
     void reset();
     void clear();
     void initFlatMesh();

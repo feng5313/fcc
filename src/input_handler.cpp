@@ -663,8 +663,9 @@ static void processMouse(double curTime) {
         return;
     }
 
-    // 图像拖拽（布料模式下不移动图片，由柔体grab机制处理）
-    if (v.isDragging && !(g_softbody.fullMeshMode && g_config.clothEnabled)) {
+    // 图像拖拽 — 布料模式下同样更新offsetX/offsetY
+    // 布料物理变形由updateSoftBody中的速度力驱动（叠加在位移之上）
+    if (v.isDragging) {
         double dx = cursorPos.x - v.dragStartX;
         double dy = cursorPos.y - v.dragStartY;
         if (std::abs(dx) > g_config.dragThreshold || std::abs(dy) > g_config.dragThreshold) {

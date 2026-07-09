@@ -140,11 +140,12 @@ void SoftBodyDeformer::computeRenderVertices() {
             float bf = p.boundaryFade;
             float physNdcX = p.px * invScale;
             float physNdcY = p.py * invScale;
-            // invMass=0的锚点: 直接用物理位置(它们由dragGrabbed直接设置)
             if (p.invMass <= 0) {
-                pnx[idx] = physNdcX;
-                pny[idx] = physNdcY;
+                // 锚点: 直接用rest NDC (不变形)
+                pnx[idx] = p.ndcX;
+                pny[idx] = p.ndcY;
             } else {
+                // 自由质点: 按boundaryFade混合 (1.0=完全物理变形)
                 pnx[idx] = p.ndcX + (physNdcX - p.ndcX) * bf;
                 pny[idx] = p.ndcY + (physNdcY - p.ndcY) * bf;
             }
@@ -512,7 +513,7 @@ void SoftBodyDeformer::rebuildFullMesh() {
 
             // 4个锚点固定: 图片矩形以中心缩小15%后的4个顶点
             // 防止整体漂移，同时允许更自然的布料变形
-            float shrinkRatio = 0.85f;  // 缩小15%
+            float shrinkRatio = 0.60f;  // 锚点向内移动20% (中心60%区域的四角)
             float bx0 = (0.5f - 0.5f * shrinkRatio) * pdiv;
             float bx1 = (0.5f + 0.5f * shrinkRatio) * pdiv;
             float by0 = (0.5f - 0.5f * shrinkRatio) * pdiv;
@@ -682,7 +683,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
 
     for (int step = 0; step < SUBSTEPS; step++) {
         // ================================================================
-        // 步骤1: Verlet积分 — 位置弹簧 + 重力 + 拖拽惯性力（仅内部质点）
+        // 步骤1: Verlet积分
         // ================================================================
         for (int idx : activeIndices) {
             if (particles[idx].invMass <= 0) continue;
@@ -692,31 +693,45 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
             float vx = (p.px - p.prevX) * damping;
             float vy = (p.py - p.prevY) * damping;
 
-            // 有效弹簧刚度 = 基础弹簧 × 材料刚度
             float mass = 1.0f / p.invMass;
+
+            // ================================================================
+            // 布料模式: 弱弹簧恢复 + 拖拽惯性力 + PBD约束
+            // 图片位置由offsetX/offsetY驱动, 布料物理叠加惯性变形
+            // 拖拽时: 速度力使质点滞后于图片位移 → 布料变形
+            // 释放后: 弱弹簧拉回rest → 布料回弹
+            // ================================================================
+            if (fullMeshMode) {
+                float k = clothSpringK * stiffness;
+                float kEff = k;  // 无穹顶影响
+                // 拖拽惯性力 (与曲线模式相同机制)
+                float dragEff = dragInf;
+                float ax = -kEff * (p.px - p.restX) / mass - imageVelX * dragEff;
+                float ay = -kEff * (p.py - p.restY) / mass - imageVelY * dragEff;
+                p.prevX = p.px;
+                p.prevY = p.py;
+                p.px += vx + ax * dt2;
+                p.py += vy + ay * dt2;
+                continue;
+            }
+
+            // ================================================================
+            // 曲线模式: 位置弹簧 + 重力 + 拖拽惯性力（果冻效果）
+            // ================================================================
+
+            // 有效弹簧刚度 = 基础弹簧 × 材料刚度
             float k = clothSpringK * stiffness;
 
             // 穹顶高度影响边缘支撑强度 (半球物理类比):
-            // 半球面上边缘处表面接近垂直 → 支撑力趋近于0
-            // 使用二次衰减使效果更剧烈: edgeFactor²
             float edgeFactor = 1.0f - p.boundaryFade;  // 0=中心, 1=边缘
             float edgeWeak = edgeFactor * edgeFactor;   // 二次衰减
-            // domeHeight=0.2时边缘: stability = max(0.05, 1-0.2*5*1) = 0.05
-            // domeHeight=0.0时: stability = 1.0 (无影响)
             float stability = std::max(0.05f, 1.0f - domeHeight * edgeWeak * 5.0f);
             float kEff = k * stability;
 
             float gravityOffset = (kEff > 1e-6f) ? (g * mass / kEff) : 0.0f;
 
-            // 拖拽惯性力:
-            // - 曲线模式: 边缘固定, 均匀施加 → 内部滞后于边缘 → 变形
-            // - 布料模式: 由grabNearest/dragGrabbed直接抓取质点, 不用速度力
-            float dragEff;
-            if (fullMeshMode) {
-                dragEff = 0.0f;  // 布料模式: 拖拽由grab机制处理, 不用速度力
-            } else {
-                dragEff = dragInf * (1.0f + edgeWeak * domeHeight * 4.0f);
-            }
+            // 拖拽惯性力: 边缘固定, 均匀施加 → 内部滞后于边缘 → 变形
+            float dragEff = dragInf * (1.0f + edgeWeak * domeHeight * 4.0f);
 
             float ax = -kEff * (p.px - p.restX) / mass - imageVelX * dragEff;
             float ay = -kEff * (p.py - p.restY + gravityOffset) / mass + g - imageVelY * dragEff;
@@ -857,23 +872,8 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     float targetX = (normU * 2.0f - 1.0f) * scale;
     float targetY = (normV * 2.0f - 1.0f) * scale;
 
-    // 全图布料模式: 4个锚点全部跟随鼠标移动量, PBD弹簧传播到内部自由质点
+    // 全图布料模式: 已弃用（布料变形由速度力驱动，不再使用锚点拖拽）
     if (fullMeshMode) {
-        // 鼠标从抓取起点到当前的位移量(物理坐标)
-        float grabStartX = (dragCenterU * 2.0f - 1.0f) * scale;
-        float grabStartY = (dragCenterV * 2.0f - 1.0f) * scale;
-        float deltaX = targetX - grabStartX;
-        float deltaY = targetY - grabStartY;
-        for (int a = 0; a < 4; a++) {
-            int ai = clothAnchors[a];
-            if (ai < 0 || ai >= (int)particles.size()) continue;
-            auto& anchor = particles[ai];
-            // 所有锚点从rest位置移动相同的鼠标位移量
-            anchor.prevX = anchor.px;
-            anchor.prevY = anchor.py;
-            anchor.px = anchor.restX + deltaX;
-            anchor.py = anchor.restY + deltaY;
-        }
         return;
     }
 

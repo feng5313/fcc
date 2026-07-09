@@ -267,31 +267,13 @@ void updateSoftBody(float dt) {
     // CPU物理步进
     bool hasCurves = !g_overlay.currentCurves().empty();
 
-    // 全图布料模式: 左键拖动直接抓取质点(grabNearest/dragGrabbed)
-    // 比速度力更直观: 鼠标处的质点跟随鼠标, PBD传播, 弹簧恢复
-    if (g_softbody.fullMeshMode) {
-        if (v.isDragging && v.mouseOnImage) {
-            float dispW = v.baseW * v.scale;
-            float dispH = v.baseH * v.scale;
-            float cx, cy;
-            v.imageCenter(cx, cy);
-            float nx = (v.lastMouseX - cx) / dispW + 0.5f;
-            float ny = (v.lastMouseY - cy) / dispH + 0.5f;
-            if (nx >= 0.0f && nx <= 1.0f && ny >= 0.0f && ny <= 1.0f) {
-                if (g_softbody.draggedIdx < 0)
-                    g_softbody.grabNearest(nx, ny, 0.25f);
-                if (g_softbody.draggedIdx >= 0)
-                    g_softbody.dragGrabbed(nx, ny);
-            }
-        } else if (g_softbody.draggedIdx >= 0) {
-            g_softbody.releaseGrabbed();
-        }
-    }
+    // 全图布料模式: 左键拖拽通过offsetX/offsetY更新图片位置,
+    // 速度力驱动布料物理变形（与曲线模式相同的机制）
+    // 不再使用grabNearest/dragGrabbed — 布料变形是叠加在图片位移之上的惯性效果
 
     if (hasCurves || g_softbody.active) {
-        // 全图模式不再传速度力(mouseU=-1), 拖拽由grab机制处理
-        g_softbody.update(dt, s_smoothVelX, s_smoothVelY,
-                          hasCurves ? -1.0f : -1.0f, -1.0f);
+        // 布料模式和曲线模式都使用速度力驱动变形
+        g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
         s_needsGpuUpload = true;  // 物理步进后总是上传
     }
 
