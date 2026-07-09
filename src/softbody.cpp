@@ -874,38 +874,19 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
         }
     }
 
-    float sigma2 = dragRadius * dragRadius * 0.5f;
-
-    // 拖动方向 = 鼠标当前位置相对抓取初始位置的位移(物理坐标)
-    float dragDirX = targetX - center.restX;
-    float dragDirY = targetY - center.restY;
-
-    for (int idx : activeIndices) {
-        if (particles[idx].invMass <= 0) continue;
-        auto& p = particles[idx];
-        // 质点到抓取中心的距离(归一化坐标)
-        float cu = p.ndcX * 0.5f + 0.5f - dragCenterU;
-        float cv = p.ndcY * 0.5f + 0.5f - dragCenterV;
-        float cd2 = cu * cu + cv * cv;
-        if (cd2 > dragRadius * dragRadius) continue;
-
-        // 高斯衰减权重
-        float falloff = expf(-cd2 / sigma2);
-
-        // 每个质点的目标位移 = 拖动方向 × 衰减权重
-        float goalOffsetX = dragDirX * falloff;
-        float goalOffsetY = dragDirY * falloff;
-
-        // 力 = (目标位移 - 当前位移) × dragStrength
-        // 质点到达目标位移时力=0 → 自然静止, 无振荡
-        float curOffsetX = p.px - p.restX;
-        float curOffsetY = p.py - p.restY;
-        float fx = (goalOffsetX - curOffsetX) * dragStrength;
-        float fy = (goalOffsetY - curOffsetY) * dragStrength;
-
-        // prevPosition偏移 → Verlet产生追随速度
-        p.prevX = p.px - fx;
-        p.prevY = p.py - fy;
+    // 全图布料模式: 只移动被抓取的单个质点, PBD弹簧自然传播
+    if (fullMeshMode) {
+        // 直接设置质点位置到鼠标位置（力驱动通过prev偏移实现）
+        float curOffsetX = center.px - center.restX;
+        float curOffsetY = center.py - center.restY;
+        float goalOffsetX = targetX - center.restX;
+        float goalOffsetY = targetY - center.restY;
+        // 用Verlet速度模拟弹簧追踪: prev = pos - (goal-current)*strength
+        float fx = (goalOffsetX - curOffsetX) * 0.8f;
+        float fy = (goalOffsetY - curOffsetY) * 0.8f;
+        center.prevX = center.px - fx;
+        center.prevY = center.py - fy;
+        return;
     }
 }
 
