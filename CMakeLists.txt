@@ -18,6 +18,8 @@ if(MSVC)
     add_compile_options(/W1)
     add_compile_options(/bigobj)
     add_compile_options(/Zc:__cplusplus)
+    # 防止 Windows.h 定义 min/max 宏干扰 std::min/std::max
+    add_compile_definitions(NOMINMAX)
     # Release 优化
     set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /O2")
     set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} /O2 /Zi")
@@ -143,6 +145,12 @@ add_executable(icc WIN32
     src/sr_manager.cpp
 )
 
+# MSVC: WIN32子系统需要WinMain入口，但代码用main()
+# 设置入口点为mainCRTStartup
+if(MSVC)
+    set_target_properties(icc PROPERTIES LINK_FLAGS "/ENTRY:mainCRTStartup")
+endif()
+
 # backward.cpp: MinGW 用，MSVC 用自己的 SEH 处理
 if(NOT MSVC)
     target_sources(icc PRIVATE src/backward.cpp)
@@ -185,53 +193,36 @@ set(OPENCV_INCLUDE_DIR "D:/work/opencv/opencv/sources/include")
 set(OPENCV_SRC_DIR "D:/work/opencv/opencv/sources")
 
 if(MSVC)
-    # ---- MSVC: 使用 CUDA 版 OpenCV ----
-    set(OPENCV_CUDA_DIR "D:/work/opencv/opencv/sources/build_cuda")
-    set(OPENCV_CUDA_LIB_DIR "${OPENCV_CUDA_DIR}/lib/Release")
-    set(OPENCV_CUDA_BIN_DIR "${OPENCV_CUDA_DIR}/bin/Release")
-    
-    if(EXISTS "${OPENCV_CUDA_LIB_DIR}/opencv_imgcodecs4110.lib")
+    # ---- MSVC: 使用 MSVC 编译的 OpenCV (DNN+CPU, CUDA待后续添加) ----
+    set(OPENCV_MSVC_DIR "D:/work/opencv/opencv/sources/build_msvc")
+    set(OPENCV_MSVC_LIB_DIR "${OPENCV_MSVC_DIR}/lib/Release")
+    set(OPENCV_MSVC_BIN_DIR "${OPENCV_MSVC_DIR}/bin/Release")
+    if(EXISTS "${OPENCV_MSVC_LIB_DIR}/opencv_imgcodecs4110.lib")
         target_include_directories(icc PRIVATE
             "${OPENCV_INCLUDE_DIR}"
             "${OPENCV_SRC_DIR}/modules/core/include"
             "${OPENCV_SRC_DIR}/modules/imgproc/include"
             "${OPENCV_SRC_DIR}/modules/imgcodecs/include"
             "${OPENCV_SRC_DIR}/modules/dnn/include"
-            "${OPENCV_CUDA_DIR}"
+            "${OPENCV_MSVC_DIR}"
         )
-        target_link_directories(icc PRIVATE "${OPENCV_CUDA_LIB_DIR}")
+        target_link_directories(icc PRIVATE "${OPENCV_MSVC_LIB_DIR}")
         target_link_libraries(icc PRIVATE
             opencv_dnn4110
             opencv_imgcodecs4110
             opencv_imgproc4110
             opencv_core4110
         )
-        # CUDA 模块（如果编译了的话）
-        if(EXISTS "${OPENCV_CUDA_LIB_DIR}/opencv_cudev4110.lib")
-            target_link_libraries(icc PRIVATE
-                opencv_cudev4110
-                opencv_cudaarithm4110
-                opencv_cudawarping4110
-            )
-            set(OPENCV_HAS_CUDA TRUE)
-        endif()
         target_compile_definitions(icc PRIVATE ICC_HAS_OPENCV)
         # Copy DLLs next to exe
         foreach(_mod core imgproc imgcodecs dnn)
             add_custom_command(TARGET icc POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${OPENCV_CUDA_BIN_DIR}/opencv_${_mod}4110.dll" $<TARGET_FILE_DIR:icc>)
+                "${OPENCV_MSVC_BIN_DIR}/opencv_${_mod}4110.dll" $<TARGET_FILE_DIR:icc>)
         endforeach()
-        if(OPENCV_HAS_CUDA)
-            foreach(_mod cudev cudaarithm cudawarping)
-                add_custom_command(TARGET icc POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${OPENCV_CUDA_BIN_DIR}/opencv_${_mod}4110.dll" $<TARGET_FILE_DIR:icc>)
-            endforeach()
-        endif()
-        message(STATUS "OpenCV (MSVC CUDA): ${OPENCV_CUDA_DIR}")
+        message(STATUS "OpenCV (MSVC): ${OPENCV_MSVC_DIR}")
     else()
-        message(WARNING "OpenCV CUDA (MSVC) not found at ${OPENCV_CUDA_LIB_DIR}")
+        message(WARNING "OpenCV MSVC not found at ${OPENCV_MSVC_LIB_DIR}")
     endif()
 else()
     # ---- MinGW: 使用 MinGW 版 OpenCV ----
@@ -297,15 +288,15 @@ if(EXISTS "${MPV_DIR}/include/mpv/client.h")
     target_include_directories(icc PRIVATE "${MPV_DIR}/include")
     
     if(MSVC)
-        # MSVC: 使用 .lib（通过 gendef/dlltool 生成，或直接链接 dll）
-        if(EXISTS "${MPV_DIR}/lib/libmpv.lib")
+        # MSVC: 使用 .lib（通过 gendef/dlltool 生成）
+        if(EXISTS "${MPV_DIR}/lib/mpv.lib")
+            target_link_directories(icc PRIVATE "${MPV_DIR}/lib")
+            target_link_libraries(icc PRIVATE mpv)
+            message(STATUS "libmpv: ${MPV_DIR}/lib/mpv.lib")
+        elseif(EXISTS "${MPV_DIR}/lib/libmpv.lib")
             target_link_directories(icc PRIVATE "${MPV_DIR}/lib")
             target_link_libraries(icc PRIVATE libmpv)
-        elseif(EXISTS "${MPV_DIR}/lib/mpv.dll.lib")
-            target_link_directories(icc PRIVATE "${MPV_DIR}/lib")
-            target_link_libraries(icc PRIVATE "mpv.dll")
         else()
-            # 没有.lib时尝试直接用dll路径链接
             message(STATUS "libmpv: 尝试直接链接DLL（MSVC）")
             target_link_libraries(icc PRIVATE "${MPV_DIR}/dll/libmpv-2.dll")
         endif()
