@@ -803,7 +803,8 @@ static void processMouse(double curTime) {
                 // 单击: 仅线框隐藏时施加深度冲量
                 if (!g_overlay.visible && g_softbody.active && v.dimsLoaded) {
                     ImVec2 npos = screenToNorm(cursorPos);
-                    g_softbody.pokeDepth(npos.x, npos.y, g_config.sbRmbImpulse);
+                    float impulse = g_softbody.fullMeshMode ? g_config.sbClothRmbImpulse : g_config.sbRmbImpulse;
+                    g_softbody.pokeDepth(npos.x, npos.y, impulse);
                     v.needsUpdate = true;
                 }
             }

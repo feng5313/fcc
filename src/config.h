@@ -73,6 +73,8 @@ struct IccConfig {
     float sbClothRmbDragBreak = 0.3f;     // 布料右键拖拽截断距离(归一化NDC)
     float sbClothRmbDragRadius = 0.15f;   // 布料右键拖拽影响半径(归一化坐标)
     float sbClothRmbDragStrength = 0.3f;  // 布料右键拖拽力度(0~1)
+    float sbClothRmbImpulse = 2.8f;      // 布料右键单击深度冲量(米)
+    float sbClothRmbImpulseRadius = 0.055f; // 布料右键单击冲量影响半径(归一化坐标)
 
     // 右键交互
     float sbRmbImpulse = 1.6f;        // 右键单击深度冲量(米): 由画面外向画面里

@@ -894,7 +894,7 @@ void SoftBodyDeformer::pokeDepth(float normU, float normV, float impulse) {
         float du = p.ndcX * 0.5f + 0.5f - normU;
         float dv = p.ndcY * 0.5f + 0.5f - normV;
         float dist = sqrtf(du * du + dv * dv);
-        float radius = g_config.sbRmbImpulseRadius;
+        float radius = fullMeshMode ? g_config.sbClothRmbImpulseRadius : g_config.sbRmbImpulseRadius;
         float falloff = expf(-(dist * dist) / (radius * radius * 0.5f));
         // 径向向外推开: 质点远离点击点 → 模拟从画面外戳入
         float scale = g_config.sbScale;

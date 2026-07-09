@@ -52,6 +52,8 @@ struct SBConfigSnapshot {
     float sbClothRmbDragBreak;
     float sbClothRmbDragRadius;
     float sbClothRmbDragStrength;
+    float sbClothRmbImpulse;
+    float sbClothRmbImpulseRadius;
 
     bool operator==(const SBConfigSnapshot& o) const {
         return sbScale == o.sbScale &&
@@ -78,7 +80,9 @@ struct SBConfigSnapshot {
                sbClothInitialImpulse == o.sbClothInitialImpulse &&
                sbClothRmbDragBreak == o.sbClothRmbDragBreak &&
                sbClothRmbDragRadius == o.sbClothRmbDragRadius &&
-               sbClothRmbDragStrength == o.sbClothRmbDragStrength;
+               sbClothRmbDragStrength == o.sbClothRmbDragStrength &&
+               sbClothRmbImpulse == o.sbClothRmbImpulse &&
+               sbClothRmbImpulseRadius == o.sbClothRmbImpulseRadius;
     }
 };
 
@@ -93,7 +97,8 @@ static SBConfigSnapshot snapshotConfig() {
         g_config.sbClothSpringK, g_config.sbClothStiffness,
         g_config.sbClothDragInfluence, g_config.sbClothInitialImpulse,
         g_config.sbClothRmbDragBreak, g_config.sbClothRmbDragRadius,
-        g_config.sbClothRmbDragStrength
+        g_config.sbClothRmbDragStrength, g_config.sbClothRmbImpulse,
+        g_config.sbClothRmbImpulseRadius
     };
 }
 

@@ -145,6 +145,10 @@ void IccConfig::load(const std::string& path) {
             sbClothRmbDragRadius = std::max(0.01f, (float)std::atof(val.c_str()));
         else if (match("sb_cloth_rmb_drag_strength") || match("sbclothrmbdragstrength"))
             sbClothRmbDragStrength = std::clamp((float)std::atof(val.c_str()), 0.01f, 1.0f);
+        else if (match("sb_cloth_rmb_impulse") || match("sbclothrmbimpulse"))
+            sbClothRmbImpulse = std::max(0.0f, (float)std::atof(val.c_str()));
+        else if (match("sb_cloth_rmb_impulse_radius") || match("sbclothrmbimpulseradius"))
+            sbClothRmbImpulseRadius = std::max(0.01f, (float)std::atof(val.c_str()));
         else if (match("sb_rmb_impulse") || match("sbrmbimpulse"))
             sbRmbImpulse = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("sb_rmb_impulse_radius") || match("sbrmbimpulseradius"))
@@ -214,6 +218,8 @@ void IccConfig::save(const std::string& path) const {
     file << "sb_cloth_rmb_drag_break = " << sbClothRmbDragBreak << "\n";
     file << "sb_cloth_rmb_drag_radius = " << sbClothRmbDragRadius << "\n";
     file << "sb_cloth_rmb_drag_strength = " << sbClothRmbDragStrength << "\n";
+    file << "sb_cloth_rmb_impulse = " << sbClothRmbImpulse << "\n";
+    file << "sb_cloth_rmb_impulse_radius = " << sbClothRmbImpulseRadius << "\n";
     file << "sb_rmb_impulse = " << sbRmbImpulse << "\n";
     file << "sb_rmb_impulse_radius = " << sbRmbImpulseRadius << "\n";
     file << "sb_rmb_drag_break = " << sbRmbDragBreak << "\n";
