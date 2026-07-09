@@ -520,16 +520,9 @@ static void processMouse(double curTime) {
     // 检查鼠标是否真的在我们的窗口上（而非上层窗口）
     // always_on_top=false时，其他窗口可能在icc上面
     HWND hwndUnderCursor = WindowFromPoint(cursorPos);
-    if (hwndUnderCursor != g_hwnd) {
-        // 鼠标在别的窗口上 → 放弃拖拽等交互
-        if (v.isDragging && !v.residentMode) {
-            v.isDragging = false;
-        }
-        v.mouseWasOnImage = false;
-        v.mouseOnImage = false;
-        return;
-    }
+    bool mouseOnOurWindow = (hwndUnderCursor == g_hwnd);
 
+    // 更新鼠标位置（无论在哪个窗口上都需要跟踪）
     double newMouseX = (double)cursorPos.x;
     double newMouseY = (double)cursorPos.y;
     double mouseMoveDist = std::sqrt(
@@ -551,12 +544,17 @@ static void processMouse(double curTime) {
     bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
     if (ctrlDown) {
         v.mouseWasOnImage = false;
-    } else if (onImg) {
+    } else if (onImg && mouseOnOurWindow) {
         v.mouseWasOnImage = true;
     } else if (!g_testAll && !g_noExit && !v.residentMode && v.mouseWasOnImage && !v.isDragging
                && !g_overlay.isDrawing && !g_overlay.isDraggingPoint && !g_overlay.isDraggingCurve
                && mouseMoveDist > 1.0) {
         v.shouldExit = true;
+    }
+
+    // 鼠标不在我们的窗口上（被其他窗口遮挡或已穿透到桌面）→ 不处理拖拽等交互
+    if (!mouseOnOurWindow && !v.isDragging) {
+        return;
     }
 
     // 图像拖拽
