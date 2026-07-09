@@ -294,6 +294,7 @@ static void applySRResult(const SRResult& result) {
     sr.srState.srTexW = srW;
     sr.srState.srTexH = srH;
     sr.srState.cacheKey = result.cacheKey;
+    sr.srState.srPixels = result.output;  // BGR uint8，用于多级SR
 
     // 记录可见区域在当前纹理中的UV
     sr.srState.uvX = (float)visX / v.currentTexW;
@@ -371,7 +372,11 @@ void updateSR(double curTime) {
             calcVisibleRegion(visX, visY, visW, visH);
 
             if (visW >= 16 && visH >= 16) {
-                std::string cacheKey = makeCacheKey(v.currentSource, visX, visY, visW, visH, sr.currentLevel);
+                // cacheKey: 对于多级SR，使用SR像素的唯一标识
+                std::string baseKey = (sr.currentLevel > 0) 
+                    ? (sr.srState.cacheKey + "_sr") 
+                    : v.currentSource;
+                std::string cacheKey = makeCacheKey(baseKey, visX, visY, visW, visH, sr.currentLevel);
 
                 // 检查缓存
                 const cv::Mat* cached = engine.getCached(cacheKey);
@@ -386,8 +391,15 @@ void updateSR(double curTime) {
                     applySRResult(r);
                     dbgPrint("[SR] 命中缓存: %s\n", cacheKey.c_str());
                 } else {
-                    // 从像素缓存提取区域
-                    cv::Mat region = extractRegionBGR(v.currentSource, visX, visY, visW, visH);
+                    // 提取区域像素
+                    cv::Mat region;
+                    if (sr.currentLevel > 0 && !sr.srState.srPixels.empty()) {
+                        // 多级SR: 从上一级SR结果像素中提取
+                        region = sr.srState.srPixels(cv::Rect(visX, visY, visW, visH)).clone();
+                    } else {
+                        // 一级SR: 从原始像素缓存提取
+                        region = extractRegionBGR(v.currentSource, visX, visY, visW, visH);
+                    }
                     if (!region.empty()) {
                         SRRequest req;
                         req.cacheKey = cacheKey;

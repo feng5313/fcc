@@ -16,7 +16,6 @@
 struct SRLevelState {
     int level = 0;                  // 当前SR级别 (0=原始)
     // SR纹理覆盖的源图像区域（在SR前的纹理坐标系中）
-    // UV [0,1] 映射到这个区域
     float uvX = 0.0f, uvY = 0.0f;   // 区域左上角 UV
     float uvW = 1.0f, uvH = 1.0f;   // 区域宽高 UV
     // SR前的 viewer 状态快照（用于回退）
@@ -28,6 +27,8 @@ struct SRLevelState {
     render::TexHandle srTexHandle = render::INVALID_TEX;
     int srTexW = 0, srTexH = 0;
     std::string cacheKey;
+    // SR像素缓存 (BGR uint8, 用于多级SR提取)
+    cv::Mat srPixels;
 };
 
 /// SR 管理器全局状态
