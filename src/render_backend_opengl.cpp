@@ -186,6 +186,20 @@ public:
         if (it != m_textures.end()) { w = it->second.w; h = it->second.h; }
         else { w = h = 0; }
     }
+    void updateTextureData(TexHandle id, const uint8_t* rgba, int w, int h) override {
+        auto it = m_textures.find(id);
+        if (it == m_textures.end()) return;
+        GLuint tex = it->second.handle;
+        if (tex == 0) return;
+        if (it->second.w == w && it->second.h == h) {
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            it->second.w = w; it->second.h = h;
+        }
+    }
 
     MeshHandle createMesh() override { return buildMesh(m_cfg.meshDivisions); }
 

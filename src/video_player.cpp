@@ -65,8 +65,14 @@ bool VideoPlayer::init() {
     mpv_set_option_string(m_mpv, "hwdec", "no");
     mpv_set_option_string(m_mpv, "gpu-hwdec-interop", "no");
     mpv_set_option_string(m_mpv, "cuda-decode-device", "no");
+#ifdef ICC_USE_DX11
+    // DX11模式: 无OpenGL上下文, 使用软件渲染
+    mpv_set_option_string(m_mpv, "gpu-api", "auto");
+    mpv_set_option_string(m_mpv, "gpu-context", "auto");
+#else
     mpv_set_option_string(m_mpv, "gpu-api", "opengl");
     mpv_set_option_string(m_mpv, "gpu-context", "opengl");
+#endif
     mpv_set_option_string(m_mpv, "terminal", "no");
     mpv_set_option_string(m_mpv, "osc", "no");
     mpv_set_option_string(m_mpv, "osd-bar", "no");
@@ -91,14 +97,28 @@ bool VideoPlayer::init() {
         return false;
     }
 
-    // 创建渲染上下文（GL 线程）
-    mpv_opengl_init_params glInit = { VideoPlayer::s_getProcAddress, nullptr };
-    mpv_render_param params[] = {
-        {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_OPENGL},
-        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit},
-        {MPV_RENDER_PARAM_INVALID, nullptr}
-    };
-    err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
+    // 创建渲染上下文
+#ifdef ICC_USE_DX11
+    // DX11模式: 软件渲染 (无OpenGL上下文)
+    {
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
+    }
+#else
+    // OpenGL模式
+    {
+        mpv_opengl_init_params glInit = { VideoPlayer::s_getProcAddress, nullptr };
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_OPENGL},
+            {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
+    }
+#endif
     if (err < 0) {
         dbgPrint("[视频] render_context_create 失败: %s\n", mpv_error_string(err));
         mpv_terminate_destroy(m_mpv);
@@ -243,6 +263,80 @@ bool VideoPlayer::renderToFBO(unsigned int fbo, int w, int h) {
     m_needRender.store(false);
     return rendered;
 }
+
+// ============================================================================
+// renderToSW — 软件渲染到CPU像素缓冲区 (DX11模式)
+// ============================================================================
+bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
+    if (!m_mpvGl || !m_mpv || !outPixels || w <= 0 || h <= 0) return false;
+
+    // 处理 mpv 事件 (与renderToFBO相同)
+    while (m_mpv) {
+        mpv_event* event = mpv_wait_event(m_mpv, 0);
+        if (event->event_id == MPV_EVENT_NONE) break;
+
+        if (event->event_id == MPV_EVENT_FILE_LOADED) {
+            m_fileLoaded = true;
+            dbgPrint("[视频] FILE_LOADED 事件已接收\n");
+            if (m_pendingPause) { setPaused(true); m_pendingPause = false; }
+        }
+        else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
+            m_videoReconfigured = true;
+            dbgPrint("[视频] VIDEO_RECONFIG — 真实帧可用\n");
+        }
+        else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+            mpv_event_property* prop = (mpv_event_property*)event->data;
+            if (strcmp(prop->name, "time-pos") == 0 && prop->format == MPV_FORMAT_DOUBLE)
+                m_position = *(double*)prop->data;
+            else if (strcmp(prop->name, "duration") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
+                m_duration = *(double*)prop->data;
+                if (m_pendingSeek >= 0 && m_duration > 0) {
+                    if (m_pendingSeek < m_duration) {
+                        dbgPrint("[视频] 恢复位置: %.2f / %.2f\n", m_pendingSeek, m_duration);
+                        seek(m_pendingSeek);
+                    }
+                    m_pendingSeek = -1.0;
+                }
+            }
+            else if (strcmp(prop->name, "speed") == 0 && prop->format == MPV_FORMAT_DOUBLE)
+                m_speed = *(double*)prop->data;
+            else if (strcmp(prop->name, "width") == 0 && prop->format == MPV_FORMAT_INT64) {
+                m_frameW = (int)*(int64_t*)prop->data;
+                m_hasVideo = true;
+            }
+            else if (strcmp(prop->name, "height") == 0 && prop->format == MPV_FORMAT_INT64)
+                m_frameH = (int)*(int64_t*)prop->data;
+            else if (strcmp(prop->name, "aid") == 0 && prop->format == MPV_FORMAT_FLAG)
+                m_hasAudio = *(int*)prop->data;
+        }
+    }
+
+    // 软件渲染
+    bool rendered = false;
+    uint64_t flags = mpv_render_context_update(m_mpvGl);
+    if (flags & MPV_RENDER_UPDATE_FRAME) {
+        int swSize[2] = {w, h};
+        const char* swFormat = "rgb0";
+        int swStride = w * 4;
+        mpv_render_param renderParams[] = {
+            {MPV_RENDER_PARAM_SW_SIZE, swSize},
+            {MPV_RENDER_PARAM_SW_FORMAT, (void*)swFormat},
+            {MPV_RENDER_PARAM_SW_STRIDE, &swStride},
+            {MPV_RENDER_PARAM_SW_POINTER, outPixels},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        mpv_render_context_render(m_mpvGl, renderParams);
+        if (m_fileLoaded && m_frameW > 0 && m_frameH > 0 && m_videoReconfigured) {
+            rendered = true;
+            m_firstFrameReady = true;
+        }
+        m_fileChanged = false;
+    }
+    mpv_render_context_report_swap(m_mpvGl);
+    m_needRender.store(false);
+    return rendered;
+}
+
 
 void VideoPlayer::setVolume(int vol) {
     vol = std::max(0, std::min(100, vol));

@@ -128,6 +128,28 @@ public:
         auto it = g_dx11Textures.find(id);
         if (it != g_dx11Textures.end()) { w = it->second.w; h = it->second.h; } else { w = h = 0; }
     }
+    void updateTextureData(TexHandle id, const uint8_t* rgba, int w, int h) override {
+        auto it = g_dx11Textures.find(id);
+        if (it == g_dx11Textures.end() || !it->second.tex) return;
+        // 尺寸匹配时直接更新子资源
+        if (it->second.w == w && it->second.h == h) {
+            g_dx11.context->UpdateSubresource(it->second.tex, 0, nullptr, rgba, w * 4, 0);
+        } else {
+            // 尺寸不匹配: 重建纹理
+            SAFE_RELEASE(it->second.srv);
+            SAFE_RELEASE(it->second.tex);
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA srd = {}; srd.pSysMem = rgba; srd.SysMemPitch = w * 4;
+            if (FAILED(g_dx11.device->CreateTexture2D(&td, &srd, &it->second.tex))) return;
+            D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+            svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
+            g_dx11.device->CreateShaderResourceView(it->second.tex, &svd, &it->second.srv);
+            it->second.w = w; it->second.h = h;
+        }
+    }
 
     MeshHandle createMesh() override { return buildMesh(m_cfg.meshDivisions); }
 

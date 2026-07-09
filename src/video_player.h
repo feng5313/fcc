@@ -29,6 +29,11 @@ public:
     // 返回 true 表示实际渲染了新帧
     bool renderToFBO(unsigned int fbo, int w, int h);
 
+    // 软件渲染: 渲染到CPU像素缓冲区(DX11模式用)
+    // outPixels: RGBA缓冲区, 至少 w*h*4 字节
+    // 返回 true 表示实际渲染了新帧
+    bool renderToSW(uint8_t* outPixels, int w, int h);
+
     bool isReady() const { return m_mpvGl != nullptr; }
     bool hasVideo() const { return m_hasVideo; }
     bool hasAudio() const { return m_hasAudio; }

@@ -318,8 +318,51 @@ void renderFrame() {
 // 视频帧渲染（mpv → GL 纹理 via FBO）
 // ============================================================================
 #ifdef ICC_USE_DX11
-// DX11 模式：视频渲染暂不支持（mpv 需要单独适配）
-void renderVideoFrame() {}
+// DX11 模式: 软件渲染 + 纹理上传
+void renderVideoFrame() {
+    auto& v = g_viewer;
+    if (!v.videoPlayer || (!v.isVideo && !v.isAnimatedGif)) return;
+
+    int vw = v.videoPlayer->frameW();
+    int vh = v.videoPlayer->frameH();
+
+    if (vw > 0 && vh > 0 && (vw != v.currentNaturalW || vh != v.currentNaturalH)) {
+        v.images.setDimensions(v.images.currentIndex(), vw, vh);
+        v.calcBaseSize(vw, vh);
+        v.currentTexW = vw; v.currentTexH = vh;
+        v.imageDownsampled = false; v.needsUpdate = true;
+    }
+
+    int renderW = vw > 0 ? vw : v.currentNaturalW;
+    int renderH = vh > 0 ? vh : v.currentNaturalH;
+    if (renderW <= 0 || renderH <= 0) return;
+
+    // 软件渲染缓冲区
+    static std::vector<uint8_t> s_swPixels;
+    static render::TexHandle s_videoTex = render::INVALID_TEX;
+    static int s_swW = 0, s_swH = 0;
+
+    if ((int)s_swPixels.size() < renderW * renderH * 4) {
+        s_swPixels.resize(renderW * renderH * 4);
+    }
+
+    bool frameRendered = v.videoPlayer->renderToSW(s_swPixels.data(), renderW, renderH);
+
+    if (frameRendered) {
+        if (!render::g_backend) return;
+        if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
+            // 创建新纹理
+            if (s_videoTex != render::INVALID_TEX)
+                render::g_backend->destroyTexture(s_videoTex);
+            s_videoTex = render::g_backend->createTexture(s_swPixels.data(), renderW, renderH);
+            s_swW = renderW; s_swH = renderH;
+        } else {
+            // 更新已有纹理
+            render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
+        }
+        v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
+    }
+}
 #else
 void renderVideoFrame() {
     auto& v = g_viewer;
