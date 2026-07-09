@@ -388,14 +388,10 @@ int main(int argc, char** argv) {
         if (g_testDragMode && g_viewer.dimsLoaded) runDragTest(curTime);
         if (testAll && g_viewer.dimsLoaded) runTestAll(curTime);
 
-        // VSync: DComp模式下Present(1)不生效
-        // 用IDXGIOutput::WaitForVBlank等待显示器垂直回扫（支持任意刷新率）
-        if (g_config.vsync) {
-            extern void dx11WaitForVBlank();
+        if (g_config.vsync)
             dx11WaitForVBlank();
-        } else {
+        else
             std::this_thread::sleep_for(std::chrono::microseconds(500));
-        }
     }
 
     // ============================================================================

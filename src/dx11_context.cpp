@@ -79,12 +79,21 @@ bool dx11Init(HWND hwnd, int w, int h) {
     scd.SampleDesc.Count = 1;
     scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     scd.BufferCount = 2;
-    scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;  // Win10+: 更好的VSync支持
     scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
 
     hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
         (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
     if (FAILED(hr)) { dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr); return false; }
+
+    // 设置最大帧延迟=1: 让Present(1)的VSync真正阻塞到下一帧
+    // 不设置时DWM可能缓冲多帧导致VSync不生效
+    IDXGIDevice1* dxgiDev1 = nullptr;
+    if (SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dxgiDev1)) && dxgiDev1) {
+        dxgiDev1->SetMaximumFrameLatency(1);
+        dxgiDev1->Release();
+        dbgPrint("[DX11] MaximumFrameLatency=1\n");
+    }
 
     // 4. DirectComposition
     if (s_pDCompositionCreateDevice) {
@@ -166,16 +175,28 @@ void dx11Clear(float r, float g, float b, float a) {
 }
 
 void dx11Present() {
-    // vsync=0 → 最高帧率, vsync=1 → 等待垂直回扫
-    g_dx11.swapChain->Present(g_config.vsync ? 1 : 0, 0);
+    // DComp模式下Present(SyncInterval)不阻塞, VSync由dx11WaitForVBlank()处理
+    // 始终使用Present(0)避免帧队列堆积
+    g_dx11.swapChain->Present(0, 0);
 }
 
 void dx11WaitForVBlank() {
-    // 通过IDXGIOutput::WaitForVBlank等待显示器垂直回扫
-    // 支持任意刷新率(60/120/144/240Hz等)
     if (!g_dx11.swapChain) return;
     IDXGIOutput* output = nullptr;
-    if (SUCCEEDED(g_dx11.swapChain->GetContainingOutput(&output)) && output) {
+    HRESULT hr = g_dx11.swapChain->GetContainingOutput(&output);
+    if (FAILED(hr) || !output) {
+        IDXGIAdapter* adapter = nullptr;
+        IDXGIDevice* dxgiDev = nullptr;
+        if (SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDev)) && dxgiDev) {
+            dxgiDev->GetParent(__uuidof(IDXGIAdapter), (void**)&adapter);
+            dxgiDev->Release();
+        }
+        if (adapter) {
+            adapter->EnumOutputs(0, &output);
+            adapter->Release();
+        }
+    }
+    if (output) {
         output->WaitForVBlank();
         output->Release();
     }
