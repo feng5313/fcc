@@ -504,10 +504,18 @@ void SoftBodyDeformer::rebuildFullMesh() {
             p.curveIdx = -1;  // 无曲线
             p.curveMask = 1;  // 单一柔体
 
-            // 中心质点固定(锚点), 其余自由 — 防止整体漂移
-            int ci = pdiv / 2, cj = pdiv / 2;
-            bool isCenter = (pi == ci && pj == cj);
-            if (isCenter) {
+            // 4个锚点固定: 图片矩形以中心缩小15%后的4个顶点
+            // 防止整体漂移，同时允许更自然的布料变形
+            float shrinkRatio = 0.85f;  // 缩小15%
+            float bx0 = (0.5f - 0.5f * shrinkRatio) * pdiv;
+            float bx1 = (0.5f + 0.5f * shrinkRatio) * pdiv;
+            float by0 = (0.5f - 0.5f * shrinkRatio) * pdiv;
+            float by1 = (0.5f + 0.5f * shrinkRatio) * pdiv;
+            // 取最近的网格点作为锚点
+            int ax0 = (int)std::round(bx0), ax1 = (int)std::round(bx1);
+            int ay0 = (int)std::round(by0), ay1 = (int)std::round(by1);
+            bool isAnchor = ((pi == ax0 || pi == ax1) && (pj == ay0 || pj == ay1));
+            if (isAnchor) {
                 p.invMass = 0;  // 固定锚点
                 p.boundaryFade = 0;  // 固定点不变形
             } else {
