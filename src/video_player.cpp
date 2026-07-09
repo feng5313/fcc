@@ -316,7 +316,7 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
     uint64_t flags = mpv_render_context_update(m_mpvGl);
     if (flags & MPV_RENDER_UPDATE_FRAME) {
         int swSize[2] = {w, h};
-        const char* swFormat = "rgb0";
+        const char* swFormat = "rgba";  // RGBA: alpha=255, 否则rgb0的alpha=0→透明
         int swStride = w * 4;
         mpv_render_param renderParams[] = {
             {MPV_RENDER_PARAM_SW_SIZE, swSize},
@@ -329,6 +329,12 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
         if (m_fileLoaded && m_frameW > 0 && m_frameH > 0 && m_videoReconfigured) {
             rendered = true;
             m_firstFrameReady = true;
+        }
+        static int s_swDbg = 0;
+        if (s_swDbg++ % 30 == 0) {
+            dbgPrint("[视频SW] flags=%llu UPDATE_FRAME=%d fileLoaded=%d reconfigured=%d frameW=%d frameH=%d rendered=%d\n",
+                     (unsigned long long)flags, (int)(flags & MPV_RENDER_UPDATE_FRAME ? 1 : 0),
+                     m_fileLoaded, m_videoReconfigured, m_frameW, m_frameH, rendered);
         }
         m_fileChanged = false;
     }

@@ -361,6 +361,11 @@ int main(int argc, char** argv) {
         dx11BeginFrame();
         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);  // 完全透明
 
+        // 视频：渲染 mpv 帧到纹理
+        if (g_viewer.videoPlayer && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+            renderVideoFrame();
+        }
+
         renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
         // ImGui 渲染

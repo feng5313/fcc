@@ -335,7 +335,10 @@ void renderVideoFrame() {
 
     int renderW = vw > 0 ? vw : v.currentNaturalW;
     int renderH = vh > 0 ? vh : v.currentNaturalH;
-    if (renderW <= 0 || renderH <= 0) return;
+    // 尺寸未知时仍需处理事件获取尺寸 — 用默认值渲染一帧
+    if (renderW <= 0 || renderH <= 0) {
+        renderW = 1920; renderH = 1080;  // 临时尺寸用于处理事件
+    }
 
     // 软件渲染缓冲区
     static std::vector<uint8_t> s_swPixels;
