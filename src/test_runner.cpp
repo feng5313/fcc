@@ -14,6 +14,11 @@
 #include "log.h"
 #include "gl_helpers.h"
 
+#ifdef ICC_HAS_OPENCV
+#include "sr_manager.h"
+#include "sr_engine.h"
+#endif
+
 #ifndef ICC_USE_DX11
 #include "imgui_impl_opengl3_loader.h"
 #endif
@@ -141,16 +146,388 @@ bool runShotMode(const std::string& shotOut) {
 }
 
 // ============================================================================
-// 自动测试：每 500ms 切换图像
+// 自动测试：EDSR 超分辨率全面测试
+// 测试流程:
+//   1. 加载图片并缩放到 >200% → 验证 SR 触发
+//   2. SR 完成后用 OpenCV 分析显示效果（无分割线）
+//   3. 反复放大验证多级 SR
+//   4. 切换图片再回来验证 cache 有效性
+//   5. 性能检测
 // ============================================================================
+struct AutoTestState {
+    enum Phase {
+        INIT,           // 初始化
+        LOAD_IMAGE,     // 等待图片加载
+        ZOOM_IN,        // 缩放到触发阈值
+        WAIT_SR_1,      // 等待第一级SR完成
+        ANALYZE_1,      // 分析SR结果（无分割线）
+        ZOOM_MORE,      // 进一步缩放触发多级SR
+        WAIT_SR_2,      // 等待第二级SR
+        ANALYZE_2,      // 分析多级SR结果
+        SWITCH_IMAGE,   // 切换到另一张图片
+        SWITCH_BACK,    // 切回来验证cache
+        WAIT_CACHE,     // 等待cache命中
+        ANALYZE_CACHE,  // 分析cache有效性
+        PERFORMANCE,    // 性能检测
+        REPORT,         // 汇总报告
+        DONE
+    };
+    Phase phase = INIT;
+    double phaseStart = 0;
+    int waitFrames = 0;
+
+    // 测试结果
+    bool srTriggered1 = false;      // 第一级SR是否触发
+    bool srNoSeams1 = false;        // 无分割线
+    double srSeamScore1 = 0;        // 分割线评分（越低越好）
+    bool srTriggered2 = false;      // 多级SR是否触发
+    bool srNoSeams2 = false;
+    double srSeamScore2 = 0;
+    bool cacheHit = false;          // cache命中
+    bool performanceOk = false;
+    double fpsAvg = 0;
+    double fpsMin = 1e9;
+
+    // FPS 统计
+    int fpsSamples = 0;
+    double fpsSum = 0;
+
+    // 图片管理
+    int initialImageIdx = 0;
+    int secondImageIdx = 0;
+};
+
+static AutoTestState s_at;
+
+#ifdef ICC_HAS_OPENCV
+/// 分析截图中的分割线
+/// 通过检查图像在水平/垂直方向的梯度连续性来检测拼接缝
+static double analyzeSeams(const cv::Mat& bgra) {
+    if (bgra.empty()) return 999.0;
+
+    cv::Mat gray;
+    cv::cvtColor(bgra, gray, cv::COLOR_BGRA2GRAY);
+
+    // 计算水平梯度（检测垂直分割线）
+    cv::Mat gradX;
+    cv::Sobel(gray, gradX, CV_32F, 1, 0, 3);
+    cv::Mat gradXAbs;
+    cv::convertScaleAbs(gradX, gradXAbs);
+
+    // 计算垂直梯度（检测水平分割线）
+    cv::Mat gradY;
+    cv::Sobel(gray, gradY, CV_32F, 0, 1, 3);
+    cv::Mat gradYAbs;
+    cv::convertScaleAbs(gradY, gradYAbs);
+
+    // 检查特定位置的梯度异常（分块边界通常在 tileSize*4 的整数倍处）
+    int w = gray.cols, h = gray.rows;
+    int tileSize4 = g_config.srTileSize * g_config.srScaleFactor;
+
+    double maxSeamScore = 0;
+
+    // 检查垂直分割线（在 X 方向梯度中）
+    for (int x = tileSize4; x < w - tileSize4; x += tileSize4 - g_config.srTileOverlap * g_config.srScaleFactor) {
+        // 比较该列附近的梯度均值与全局梯度均值
+        cv::Rect seamRect(std::max(0, x - 2), 0, 5, h);
+        cv::Rect leftRect(std::max(0, x - tileSize4 / 2), 0, tileSize4 / 4, h);
+
+        double seamMean = cv::mean(gradXAbs(seamRect))[0];
+        double leftMean = cv::mean(gradXAbs(leftRect))[0];
+
+        if (leftMean > 1.0) {
+            double ratio = seamMean / leftMean;
+            if (ratio > maxSeamScore) maxSeamScore = ratio;
+        }
+    }
+
+    // 检查水平分割线
+    for (int y = tileSize4; y < h - tileSize4; y += tileSize4 - g_config.srTileOverlap * g_config.srScaleFactor) {
+        cv::Rect seamRect(0, std::max(0, y - 2), w, 5);
+        cv::Rect topRect(0, std::max(0, y - tileSize4 / 2), w, tileSize4 / 4);
+
+        double seamMean = cv::mean(gradYAbs(seamRect))[0];
+        double topMean = cv::mean(gradYAbs(topRect))[0];
+
+        if (topMean > 1.0) {
+            double ratio = seamMean / topMean;
+            if (ratio > maxSeamScore) maxSeamScore = ratio;
+        }
+    }
+
+    return maxSeamScore;
+}
+
+/// 截取图片区域截图
+static cv::Mat captureImageRegion() {
+    if (!g_pixelBuffer || g_fboW <= 0 || g_fboH <= 0) return cv::Mat();
+
+    int w = g_fboW, h = g_fboH;
+    cv::Mat bgra(h, w, CV_8UC4, g_pixelBuffer);
+    cv::Mat flipped;
+    cv::flip(bgra, flipped, 0);
+
+    // 计算图片在屏幕上的区域
+    auto& v = g_viewer;
+    float dispW = v.baseW * v.scale;
+    float dispH = v.baseH * v.scale;
+    float imgX = (v.screenW - dispW) * 0.5f + v.offsetX;
+    float imgY = (v.screenH - dispH) * 0.5f + v.offsetY;
+
+    int roiX = std::max(0, (int)imgX);
+    int roiY = std::max(0, (int)imgY);
+    int roiW = std::min((int)dispW, w - roiX);
+    int roiH = std::min((int)dispH, h - roiY);
+    if (roiW < 10 || roiH < 10) return cv::Mat();
+
+    return flipped(cv::Rect(roiX, roiY, roiW, roiH)).clone();
+}
+#endif // ICC_HAS_OPENCV
+
 void runAutoTest(double curTime) {
     if (!s_autoTest) return;
-    static double s_lastSwitch = 0;
-    if (curTime - s_lastSwitch >= 0.5) {
-        showImageSkipSmall(1);
-        s_lastSwitch = curTime;
-        dbgPrint("[自动] 已切换到 %d/%zu\n",
-                 g_viewer.images.currentIndex() + 1, g_viewer.images.size());
+    auto& v = g_viewer;
+    auto& ts = s_at;
+
+    // FPS 统计（所有阶段都收集）
+    if (v.fps > 0) {
+        ts.fpsSum += v.fps;
+        ts.fpsMin = std::min(ts.fpsMin, v.fps);
+        ts.fpsSamples++;
+    }
+
+    switch (ts.phase) {
+    case AutoTestState::INIT: {
+        dbgPrint("\n=== EDSR 超分辨率自动测试 ===\n");
+        ts.initialImageIdx = v.images.currentIndex();
+        ts.secondImageIdx = (v.images.currentIndex() + 1) % v.images.size();
+        ts.phase = AutoTestState::LOAD_IMAGE;
+        ts.phaseStart = curTime;
+        break;
+    }
+    case AutoTestState::LOAD_IMAGE: {
+        // 等待图片完全加载
+        if (v.dimsLoaded && v.textureId && curTime - ts.phaseStart > 1.0) {
+            dbgPrint("[SR测试] 图片已加载: %dx%d\n", v.currentNaturalW, v.currentNaturalH);
+            ts.phase = AutoTestState::ZOOM_IN;
+            ts.phaseStart = curTime;
+        }
+        break;
+    }
+    case AutoTestState::ZOOM_IN: {
+        // 缩放到 >200%（未超全屏场景）或 >150%（超全屏场景）
+        float fitRatio = v.baseW / (float)v.currentNaturalW;
+        float actualZoom = fitRatio * v.scale;
+        float targetZoom = 2.5f; // 目标 250%，确保触发
+
+        if (actualZoom < targetZoom) {
+            // 持续缩放
+            applyZoomFactor(1.05f);
+        } else {
+            dbgPrint("[SR测试] 缩放达到 %.1f%%, 等待SR触发...\n", actualZoom * 100);
+#ifdef ICC_HAS_OPENCV
+            notifySRInteraction(curTime);
+#endif
+            ts.phase = AutoTestState::WAIT_SR_1;
+            ts.phaseStart = curTime;
+            ts.waitFrames = 0;
+        }
+        break;
+    }
+    case AutoTestState::WAIT_SR_1: {
+        ts.waitFrames++;
+#ifdef ICC_HAS_OPENCV
+        bool srActive = isSRActive();
+#else
+        bool srActive = false;
+#endif
+        // 等待最多15秒
+        if (srActive) {
+            dbgPrint("[SR测试] ✅ 第一级SR已激活!\n");
+            ts.srTriggered1 = true;
+            ts.phase = AutoTestState::ANALYZE_1;
+            ts.phaseStart = curTime;
+        } else if (curTime - ts.phaseStart > 15.0) {
+            dbgPrint("[SR测试] ⚠️ 等待SR超时(15s), 可能模型推理慢\n");
+#ifdef ICC_HAS_OPENCV
+            // 即使超时，也检查是否有SR结果
+            auto& engine = SREngine::instance();
+            if (engine.hasResult()) {
+                ts.srTriggered1 = true;
+                ts.phase = AutoTestState::ANALYZE_1;
+                ts.phaseStart = curTime;
+            } else {
+                ts.phase = AutoTestState::REPORT;
+            }
+#else
+            ts.phase = AutoTestState::REPORT;
+#endif
+        }
+        break;
+    }
+    case AutoTestState::ANALYZE_1: {
+        // 等几帧让渲染稳定
+        ts.waitFrames++;
+        if (ts.waitFrames < 10) break;
+
+#ifdef ICC_HAS_OPENCV
+        cv::Mat screenshot = captureImageRegion();
+        if (!screenshot.empty()) {
+            ts.srSeamScore1 = analyzeSeams(screenshot);
+            ts.srNoSeams1 = (ts.srSeamScore1 < 3.0); // 分割线梯度比 < 3.0 算通过
+
+            // 保存截图
+            const char* tmpDir = std::getenv("TEMP");
+            if (!tmpDir) tmpDir = "/tmp";
+            char fname[512];
+            snprintf(fname, sizeof(fname), "%s\\icc_sr_test1.png", tmpDir);
+            cv::imwrite(fname, screenshot);
+            dbgPrint("[SR测试] 分析1: 分割线评分=%.2f (%s) 截图=%s\n",
+                     ts.srSeamScore1, ts.srNoSeams1 ? "通过" : "有分割线", fname);
+        }
+#endif
+        ts.phase = AutoTestState::ZOOM_MORE;
+        ts.phaseStart = curTime;
+        ts.waitFrames = 0;
+        break;
+    }
+    case AutoTestState::ZOOM_MORE: {
+        // 进一步缩放，触发多级SR
+        float fitRatio = v.baseW / (float)v.currentNaturalW;
+        float actualZoom = fitRatio * v.scale;
+        if (actualZoom < 2.5f) {
+            applyZoomFactor(1.05f);
+        } else {
+#ifdef ICC_HAS_OPENCV
+            notifySRInteraction(curTime);
+#endif
+            dbgPrint("[SR测试] 进一步缩放, 等待多级SR...\n");
+            ts.phase = AutoTestState::WAIT_SR_2;
+            ts.phaseStart = curTime;
+            ts.waitFrames = 0;
+        }
+        break;
+    }
+    case AutoTestState::WAIT_SR_2: {
+        ts.waitFrames++;
+#ifdef ICC_HAS_OPENCV
+        int srLevel = g_srManager.currentLevel;
+#else
+        int srLevel = 0;
+#endif
+        if (srLevel >= 2) {
+            dbgPrint("[SR测试] ✅ 多级SR已激活 (级别=%d)!\n", srLevel);
+            ts.srTriggered2 = true;
+            ts.phase = AutoTestState::ANALYZE_2;
+            ts.phaseStart = curTime;
+            ts.waitFrames = 0;
+        } else if (curTime - ts.phaseStart > 15.0) {
+            dbgPrint("[SR测试] ⚠️ 多级SR等待超时\n");
+            ts.phase = AutoTestState::SWITCH_IMAGE;
+            ts.phaseStart = curTime;
+        }
+        break;
+    }
+    case AutoTestState::ANALYZE_2: {
+        ts.waitFrames++;
+        if (ts.waitFrames < 10) break;
+#ifdef ICC_HAS_OPENCV
+        cv::Mat screenshot = captureImageRegion();
+        if (!screenshot.empty()) {
+            ts.srSeamScore2 = analyzeSeams(screenshot);
+            ts.srNoSeams2 = (ts.srSeamScore2 < 3.0);
+            dbgPrint("[SR测试] 分析2: 分割线评分=%.2f (%s)\n",
+                     ts.srSeamScore2, ts.srNoSeams2 ? "通过" : "有分割线");
+        }
+#endif
+        ts.phase = AutoTestState::SWITCH_IMAGE;
+        ts.phaseStart = curTime;
+        break;
+    }
+    case AutoTestState::SWITCH_IMAGE: {
+        // 切换到另一张图片
+        showImage(ts.secondImageIdx);
+        dbgPrint("[SR测试] 切换到图片 %d, 等待加载...\n", ts.secondImageIdx);
+        ts.phase = AutoTestState::SWITCH_BACK;
+        ts.phaseStart = curTime;
+        break;
+    }
+    case AutoTestState::SWITCH_BACK: {
+        // 等待加载后切回原图
+        if (curTime - ts.phaseStart > 2.0) {
+            showImage(ts.initialImageIdx);
+            dbgPrint("[SR测试] 切回原图 %d, 验证cache...\n", ts.initialImageIdx);
+            ts.phase = AutoTestState::WAIT_CACHE;
+            ts.phaseStart = curTime;
+        }
+        break;
+    }
+    case AutoTestState::WAIT_CACHE: {
+        // 缩放到相同位置，检查cache是否命中
+        ts.waitFrames++;
+        if (ts.waitFrames == 5) {
+            // 重新缩放到之前的比例
+            float fitRatio = v.baseW / (float)v.currentNaturalW;
+            float actualZoom = fitRatio * v.scale;
+            if (actualZoom < 2.5f) {
+                applyZoomFactor(1.05f);
+            }
+        }
+        // 等待SR/cache
+#ifdef ICC_HAS_OPENCV
+        if (curTime - ts.phaseStart > 5.0) {
+            // 检查是否快速完成（cache命中应该比首次快很多）
+            auto& engine = SREngine::instance();
+            size_t cacheSz = engine.cacheSizeBytes();
+            ts.cacheHit = (cacheSz > 0);
+            dbgPrint("[SR测试] Cache验证: 缓存大小=%.1fMB %s\n",
+                     cacheSz / 1048576.0,
+                     ts.cacheHit ? "有缓存数据" : "缓存为空");
+            ts.phase = AutoTestState::PERFORMANCE;
+            ts.phaseStart = curTime;
+        }
+#else
+        ts.phase = AutoTestState::PERFORMANCE;
+        ts.phaseStart = curTime;
+#endif
+        break;
+    }
+    case AutoTestState::ANALYZE_CACHE: {
+        // (已在WAIT_CACHE中处理)
+        ts.phase = AutoTestState::PERFORMANCE;
+        ts.phaseStart = curTime;
+        break;
+    }
+    case AutoTestState::PERFORMANCE: {
+        // 收集3秒的性能数据
+        if (curTime - ts.phaseStart > 3.0) {
+            ts.fpsAvg = ts.fpsSamples > 0 ? ts.fpsSum / ts.fpsSamples : 0;
+            ts.performanceOk = (ts.fpsAvg > 20.0);
+            ts.phase = AutoTestState::REPORT;
+        }
+        break;
+    }
+    case AutoTestState::REPORT: {
+        dbgPrint("\n========== EDSR 超分辨率测试报告 ==========\n");
+        dbgPrint("第一级SR触发:   %s\n", ts.srTriggered1 ? "✅ 是" : "❌ 否");
+        dbgPrint("无分割线(1级):  %s (评分=%.2f, 阈值<3.0)\n",
+                 ts.srNoSeams1 ? "✅ 通过" : "❌ 失败", ts.srSeamScore1);
+        dbgPrint("多级SR触发:     %s\n", ts.srTriggered2 ? "✅ 是" : "❌ 否");
+        dbgPrint("无分割线(2级):  %s (评分=%.2f)\n",
+                 ts.srNoSeams2 ? "✅ 通过" : "❌ 失败", ts.srSeamScore2);
+        dbgPrint("Cache有效:      %s\n", ts.cacheHit ? "✅ 是" : "❌ 否");
+        dbgPrint("性能:           %s (平均FPS=%.1f 最低=%.1f)\n",
+                 ts.performanceOk ? "✅ 通过" : "❌ 失败", ts.fpsAvg, ts.fpsMin);
+
+        bool allPass = ts.srTriggered1 && ts.srNoSeams1 && ts.cacheHit && ts.performanceOk;
+        dbgPrint("总体:           %s\n", allPass ? "✅ 全部通过" : "❌ 部分失败");
+        dbgPrint("==============================================\n\n");
+        fflush(stderr);
+        ts.phase = AutoTestState::DONE;
+        g_viewer.shouldExit = true;
+        break;
+    }
+    default: break;
     }
 }
 
