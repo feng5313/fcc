@@ -137,7 +137,14 @@ void updateWindowHitRegion() {
     float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
     float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
     float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-    if (g_viewer.rotation == 90 || g_viewer.rotation == 270) { std::swap(halfW, halfH); }
+    // 旋转90/270时宽高互换；动画期间取最大边避免裁剪
+    int rotDeg = ((int)std::round(g_viewer.rotation) % 360 + 360) % 360;
+    if (rotDeg == 90 || rotDeg == 270) std::swap(halfW, halfH);
+    // 旋转动画期间使用最大边包围盒，防止裁剪
+    if (g_viewer.rotAnimating) {
+        halfW = std::max(halfW, g_viewer.baseH * g_viewer.scale * 0.5f);
+        halfH = std::max(halfH, g_viewer.baseW * g_viewer.scale * 0.5f);
+    }
     int x1 = std::max(0, (int)(cx - halfW));
     int y1 = std::max(0, (int)(cy - halfH));
     int x2 = std::min((int)g_viewer.screenW, (int)(cx + halfW));
