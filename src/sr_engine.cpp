@@ -144,10 +144,10 @@ cv::Mat SREngine::processTile(const cv::Mat& tile) {
 }
 
 cv::Mat SREngine::processRegion(const cv::Mat& inputBGR) {
-    // inputBGR: BGR uint8
-    // 转为 float32 [0,1]
+    // inputBGR: BGR uint8 [0,255]
+    // EDSR模型内含MeanShift(rgb_range=255)，输入输出均为[0,255]范围
     cv::Mat inputFloat;
-    inputBGR.convertTo(inputFloat, CV_32F, 1.0 / 255.0);
+    inputBGR.convertTo(inputFloat, CV_32F);  // [0,255] float32
 
     int inH = inputFloat.rows;
     int inW = inputFloat.cols;
@@ -156,7 +156,7 @@ cv::Mat SREngine::processRegion(const cv::Mat& inputBGR) {
     if (inH <= m_tileSize && inW <= m_tileSize) {
         cv::Mat result = processTile(inputFloat);
         cv::Mat outUint8;
-        result.convertTo(outUint8, CV_8U, 255.0);
+        result.convertTo(outUint8, CV_8U);  // [0,255] → uint8
         return outUint8;
     }
 
@@ -246,9 +246,9 @@ cv::Mat SREngine::processRegion(const cv::Mat& inputBGR) {
     cv::max(weight3, 1e-8f, weightSafe);
     cv::divide(outputAcc, weightSafe, outputAcc);
 
-    // 转为 uint8
+    // 转为 uint8 (已在[0,255]范围)
     cv::Mat outputUint8;
-    outputAcc.convertTo(outputUint8, CV_8U, 255.0);
+    outputAcc.convertTo(outputUint8, CV_8U);
     return outputUint8;
 }
 
@@ -295,11 +295,8 @@ void SREngine::workerLoop() {
         }
 
         try {
-            // 输入是 float32 [0,1] BGR
-            // 转回 uint8
-            cv::Mat inputUint8;
-            req.inputRegion.convertTo(inputUint8, CV_8U, 255.0);
-            cv::Mat out = processRegion(inputUint8);
+            // 输入已经是 BGR uint8 [0,255]
+            cv::Mat out = processRegion(req.inputRegion);
             result.output = out;
             result.outW = out.cols;
             result.outH = out.rows;
