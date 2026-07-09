@@ -104,18 +104,34 @@ void killExistingInstance() {
 // ============================================================================
 // 驻留模式：WS_EX_TRANSPARENT 鼠标穿透 + 窗口属性标记
 // ============================================================================
+static bool s_currentPassthrough = false;
+
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
     LONG_PTR ex = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
     if (enabled) {
-        SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
+        // 进入驻留模式时不立即加WS_EX_TRANSPARENT，等updateMousePassthrough按需切换
         SetPropW(g_hwnd, L"icc_resident", (HANDLE)1);
         dbgPrint("[驻留] 已启用\n");
     } else {
         SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
         RemovePropW(g_hwnd, L"icc_resident");
+        s_currentPassthrough = false;
         dbgPrint("[驻留] 已禁用\n");
     }
+}
+
+// 驻留模式下动态切换鼠标穿透：鼠标在图片上→不穿透(接收事件)，移出图片→穿透(透传桌面)
+void updateMousePassthrough(bool mouseOnImage) {
+    if (!g_hwnd) return;
+    bool wantPassthrough = !mouseOnImage;  // 不在图片上→穿透
+    if (wantPassthrough == s_currentPassthrough) return;  // 无变化
+    s_currentPassthrough = wantPassthrough;
+    LONG_PTR ex = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
+    if (wantPassthrough)
+        SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
+    else
+        SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
 }
 
 // ============================================================================

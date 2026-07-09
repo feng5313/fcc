@@ -41,4 +41,7 @@ void cleanupPlatformWin32();
 /// 设置/取消驻留模式（WS_EX_TRANSPARENT鼠标穿透 + 窗口属性标记）
 void setResidentMode(bool enabled);
 
+/// 驻留模式下根据鼠标是否在图片上动态切换WS_EX_TRANSPARENT
+void updateMousePassthrough(bool mouseOnImage);
+
 #endif // _WIN32

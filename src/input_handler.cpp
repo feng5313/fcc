@@ -432,14 +432,18 @@ static void processMouse(double curTime) {
     v.lastMouseX = newMouseX;
     v.lastMouseY = newMouseY;
 
-    // 驻留模式：鼠标不在图片区域内时，鼠标事件不处理（透传给桌面）
-    if (v.residentMode && !v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-        v.mouseWasOnImage = false;
-        v.isDragging = false;
-        return;
-    }
-
+    // 驻留模式：动态切换鼠标穿透
     bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
+    if (v.residentMode) {
+#ifdef _WIN32
+        updateMousePassthrough(onImg);
+#endif
+        if (!onImg) {
+            v.mouseWasOnImage = false;
+            v.isDragging = false;
+            return;  // 鼠标不在图片上→不处理后续鼠标逻辑
+        }
+    }
     v.mouseOnImage = onImg;
     bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
     if (ctrlDown) {
