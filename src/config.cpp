@@ -42,6 +42,13 @@ void IccConfig::load(const std::string& path) {
         if (eq == std::string::npos) continue;
         std::string key = toLower(trim(line.substr(0, eq)));
         std::string val = trim(line.substr(eq + 1));
+        // 剥离行内注释: `key = value ; comment` → `value`
+        size_t semi = val.find(';');
+        if (semi != std::string::npos)
+            val = trim(val.substr(0, semi));
+        size_t hash = val.find('#');
+        if (hash != std::string::npos)
+            val = trim(val.substr(0, hash));
 
         auto match = [&](const char* k) { return key == k; };
 

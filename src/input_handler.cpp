@@ -524,16 +524,13 @@ static void processMouse(double curTime) {
         }
     }
 
-    // 驻留模式：动态切换鼠标穿透
+    // 鼠标穿透由 WM_NCHITTEST 处理，此处仅更新状态
     bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
     if (v.residentMode) {
-#ifdef _WIN32
-        updateMousePassthrough(onImg);
-#endif
         if (!onImg) {
             v.mouseWasOnImage = false;
             v.isDragging = false;
-            return;  // 鼠标不在图片上→不处理后续鼠标逻辑
+            return;  // 驻留模式：鼠标不在图片上→不处理后续鼠标逻辑
         }
     }
     v.mouseOnImage = onImg;

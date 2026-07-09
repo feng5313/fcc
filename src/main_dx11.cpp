@@ -26,6 +26,7 @@
 #ifdef _WIN32
 #include "platform_win32.h"
 #include "dx11_context.h"
+#include <windowsx.h>
 #endif
 
 // DX11 纹理管理接口（定义在 render_backend_dx11.cpp 中）
@@ -77,6 +78,21 @@ double platformGetTime() {
 
 // Win32 消息处理
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // WM_NCHITTEST: 逐像素控制鼠标穿透，在ImGui之前处理
+    // 图片区域内→HTCLIENT(接收事件)，图片区域外→HTTRANSPARENT(透传桌面)
+    if (msg == WM_NCHITTEST) {
+        POINT pt;
+        pt.x = GET_X_LPARAM(lParam);
+        pt.y = GET_Y_LPARAM(lParam);
+        // 信息栏区域（屏幕顶部）也要接收事件
+        if (pt.y < 40 && g_viewer.infoBarVisible)
+            return HTCLIENT;
+        // 图片区域接收事件
+        if (g_viewer.dimsLoaded && g_viewer.isPointOnImage((float)pt.x, (float)pt.y))
+            return HTCLIENT;
+        // 其余区域透传给桌面
+        return HTTRANSPARENT;
+    }
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
         return true;
     switch (msg) {

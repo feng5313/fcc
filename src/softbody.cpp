@@ -760,7 +760,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
     computeRenderVertices();
 
     static int s_dbgCount = 0;
-    if (s_dbgCount++ % 60 == 0) {
+    if (s_dbgCount++ % 300 == 0) {
         float maxD = maxDisplacement();
         dbgPrint("[柔体DBG] maxDisp=%.5f米(%.3fNDC) vel=(%.2f,%.2f) 质点=%zu dt=%.4fs\n",
                  maxD, maxD / scale, imageVelX, imageVelY,
