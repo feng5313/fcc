@@ -129,7 +129,8 @@ void updateMousePassthrough(bool mouseOnImage) {
     // 不再使用 — 由 updateWindowHitRegion 替代
 }
 
-// 更新窗口命中区域为图片矩形（+信息栏），区域外鼠标穿透到桌面
+// 更新窗口命中区域为图片矩形，区域外鼠标穿透到桌面
+// 注意：SetWindowRgn会裁剪DComp渲染，因此需把所有可见UI区域合并进来
 void updateWindowHitRegion() {
     if (!g_hwnd || !g_viewer.dimsLoaded) return;
     float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
@@ -143,6 +144,12 @@ void updateWindowHitRegion() {
     int y2 = std::min((int)g_viewer.screenH, (int)(cy + halfH));
     if (x2 <= x1 || y2 <= y1) return;
     HRGN rgn = CreateRectRgn(x1, y1, x2, y2);
+    // 信息栏可见时，合并顶部条带（DComp渲染需要窗口区域覆盖）
+    if (g_viewer.infoBarVisible) {
+        HRGN bar = CreateRectRgn(0, 0, (int)g_viewer.screenW, 40);
+        CombineRgn(rgn, rgn, bar, RGN_OR);
+        DeleteObject(bar);
+    }
     SetWindowRgn(g_hwnd, rgn, FALSE);
     // SetWindowRgn takes ownership, 不需要DeleteObject(rgn)
 }
