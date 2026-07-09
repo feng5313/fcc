@@ -272,17 +272,26 @@ void renderFrame() {
         ImGui::PopStyleColor();
     }
 
-    // 提示文字（Toast）
+    // 提示文字（Toast）— 显示在鼠标光标上方
     if (!v.toastText.empty() && v.currentTime < v.toastHideTime) {
         float alpha = (v.toastHideTime - v.currentTime < 0.3f)
             ? (v.toastHideTime - v.currentTime) / 0.3f : 1.0f;
         ImVec2 ts = ImGui::CalcTextSize(v.toastText.c_str());
-        ImVec2 tp((v.screenW - ts.x - 48) * 0.5f, v.screenH * 0.5f - ts.y * 0.5f - 12);
+        float padX = 24.0f, padY = 12.0f;
+        float boxW = ts.x + padX * 2.0f;
+        float boxH = ts.y + padY * 2.0f;
+        // 以鼠标为中心水平居中，上方留20px间距
+        float cx = (float)v.lastMouseX;
+        float cy = (float)v.lastMouseY - 20.0f;
+        // 钳制到屏幕边界
+        float tpX = std::max(4.0f, std::min(cx - boxW * 0.5f, v.screenW - boxW - 4.0f));
+        float tpY = std::max(4.0f, cy - boxH);
+        ImVec2 tp(tpX, tpY);
         ImGui::GetWindowDrawList()->AddRectFilled(tp,
-            ImVec2(tp.x + ts.x + 48, tp.y + ts.y + 24),
+            ImVec2(tp.x + boxW, tp.y + boxH),
             IM_COL32(0, 0, 0, (int)(128 * alpha)), 8.0f);
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(79, 195, 247, (int)(255 * alpha)));
-        ImGui::SetCursorScreenPos(ImVec2(tp.x + 24, tp.y + 12));
+        ImGui::SetCursorScreenPos(ImVec2(tp.x + padX, tp.y + padY));
         ImGui::TextUnformatted(v.toastText.c_str());
         ImGui::PopStyleColor();
     }

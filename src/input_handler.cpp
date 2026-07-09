@@ -261,23 +261,11 @@ static void processRawInputImpl() {
 static void processKeyboard(double curTime) {
     auto& v = g_viewer;
 
-    // 驻留模式：鼠标不在图片区域内时，键盘事件不处理（仅S键可退出驻留）
+    // 驻留模式：鼠标不在图片区域内时，所有键盘事件透传给桌面，不处理
     if (v.residentMode) {
         POINT cp;
         GetCursorPos(&cp);
         if (!v.isPointOnImage((float)cp.x, (float)cp.y)) {
-            if (GetAsyncKeyState(0x53) & 0x8000) {
-                static double s_lastS_idle = 0;
-                if (curTime - s_lastS_idle > 0.3) {
-                    v.residentMode = false;
-#ifdef _WIN32
-                    setResidentMode(false);
-#endif
-                    v.showToast("驻留模式: 关");
-                    v.needsUpdate = true;
-                    s_lastS_idle = curTime;
-                }
-            }
             return;
         }
     }
