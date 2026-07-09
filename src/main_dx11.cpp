@@ -276,6 +276,8 @@ int main(int argc, char** argv) {
     // 主循环
     // ============================================================================
     static double s_lastFrameTime = 0;
+    static double s_physicsAccumulator = 0;
+    double physicsFixedDt = 1.0 / g_config.physicsFps;
     bool running = true;
 
     while (running) {
@@ -356,11 +358,19 @@ int main(int argc, char** argv) {
             dbgPrint("[POS] %.2f %.2f %.4f\n", cx, cy, platformGetTime());
         }
 
-        // 柔体物理更新
+        // 柔体物理更新 — 固定步长累加器(不受显示帧率影响)
         {
             float frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
-            if (frameDt > 0) updateSoftBody(frameDt);
             s_lastFrameTime = curTime;
+            if (frameDt > 0 && frameDt < 0.25f) {  // 限制最大步长防止卡顿后爆炸
+                s_physicsAccumulator += frameDt;
+                while (s_physicsAccumulator >= physicsFixedDt) {
+                    updateSoftBody((float)physicsFixedDt);
+                    s_physicsAccumulator -= physicsFixedDt;
+                }
+            }
+            // 热重载后更新固定步长
+            physicsFixedDt = 1.0 / g_config.physicsFps;
         }
 
         // 更新窗口命中区域（控制鼠标穿透）

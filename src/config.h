@@ -38,8 +38,9 @@ struct IccConfig {
     int bezierControlPoints = 8;     // 每条曲线的控制点数量
     float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
 
-    // 柔体物理 — 质点-弹簧模型 (SI单位)
+    // 物理
     float sbGravity = 9.8f;          // 重力加速度(m/s²): 固定9.8
+    int   physicsFps = 90;           // 物理引擎固定迭代帧率(与显示帧率无关)
     float sbScale = 0.1f;            // 物理缩放: 1 NDC = 此值米
     float sbMass = 0.06f;            // 每个质点质量: 值越大恢复越慢(影响阻尼), 与曲线面积无关
     int   sbMeshDivisions = 128;

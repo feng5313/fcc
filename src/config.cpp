@@ -92,6 +92,8 @@ void IccConfig::load(const std::string& path) {
             bezierHandleRadius = std::max(4.0f, (float)std::atof(val.c_str()));
         else if (match("sb_gravity") || match("sbgravity"))
             sbGravity = (float)std::atof(val.c_str());
+        else if (match("physics_fps") || match("physicsfps"))
+            physicsFps = std::clamp(std::atoi(val.c_str()), 30, 300);
         else if (match("sb_scale") || match("sbscale"))
             sbScale = std::max(0.001f, (float)std::atof(val.c_str()));
         else if (match("sb_mass") || match("sbmass"))
@@ -176,6 +178,7 @@ void IccConfig::save(const std::string& path) const {
     file << "bezier_control_points = " << bezierControlPoints << "\n";
     file << "bezier_handle_radius = " << bezierHandleRadius << "\n";
     file << "sb_gravity = " << sbGravity << "\n";
+    file << "physics_fps = " << physicsFps << "\n";
     file << "sb_scale = " << sbScale << "\n";
     file << "sb_mass = " << sbMass << "\n";
     file << "sb_mesh_divisions = " << sbMeshDivisions << "\n";
