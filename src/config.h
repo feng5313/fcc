@@ -22,6 +22,8 @@ struct IccConfig {
     // 交互
     int clickThresholdMs = 500;     // 点击检测阈值（毫秒）
     float dragThreshold = 3.0f;     // 拖拽检测阈值（像素）
+    float keyHoldDelay = 0.3f;      // 长按切图延迟（秒）：按住超过此时长开始连续切图
+    float keyRepeatRate = 10.0f;    // 连续切图速率（张/秒）
 
     // UI
     int infoBarDurationMs = 1000;    // 信息栏可见持续时间（毫秒）

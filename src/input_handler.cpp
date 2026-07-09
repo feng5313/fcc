@@ -434,14 +434,27 @@ static void processKeyboard(double curTime) {
             char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
         });
     } else if (!alt) {
-        // 常规方向键（边缘触发：按一次切一张）
-        auto doArrow = [&](int vk, bool& wasDown, auto fn) {
+        // 常规方向键（边缘触发首次 + 长按后连续触发）
+        auto doArrow = [&](int vk, bool& wasDown, double& holdStart, double& lastRepeat, auto fn) {
             bool now = (GetAsyncKeyState(vk) & 0x8000) != 0;
-            if (now && !wasDown) fn();
+            if (now && !wasDown) {
+                fn();  // 边缘触发：首次按下立即执行一次
+                holdStart = curTime;
+                lastRepeat = curTime;
+            } else if (now && wasDown) {
+                // 长按：超过keyHoldDelay后按keyRepeatRate连续触发
+                if (curTime - holdStart >= g_config.keyHoldDelay &&
+                    curTime - lastRepeat >= 1.0 / g_config.keyRepeatRate) {
+                    fn();
+                    lastRepeat = curTime;
+                }
+            }
             wasDown = now;
         };
+        static double s_leftHold = 0, s_leftRep = 0, s_rightHold = 0, s_rightRep = 0;
+        static double s_upHold = 0, s_upRep = 0, s_downHold = 0, s_downRep = 0;
         static bool s_leftDown = false, s_rightDown = false, s_upDown = false, s_downDown = false;
-        doArrow(VK_LEFT, s_leftDown, [&] {
+        doArrow(VK_LEFT, s_leftDown, s_leftHold, s_leftRep, [&] {
             if (ctrl) {
                 rotateBy90(-90);
                 v.imageRotations[v.images.source(v.images.currentIndex())] =
@@ -450,7 +463,7 @@ static void processKeyboard(double curTime) {
                 v.showInfoBar();
             } else showImageSkipSmall(-1);
         });
-        doArrow(VK_RIGHT, s_rightDown, [&] {
+        doArrow(VK_RIGHT, s_rightDown, s_rightHold, s_rightRep, [&] {
             if (ctrl) {
                 rotateBy90(90);
                 v.imageRotations[v.images.source(v.images.currentIndex())] =
@@ -459,8 +472,8 @@ static void processKeyboard(double curTime) {
                 v.showInfoBar();
             } else showImageSkipSmall(1);
         });
-        doArrow(VK_UP, s_upDown, [&] { applyZoomFactor(g_config.keyboardZoomFactor); });
-        doArrow(VK_DOWN, s_downDown, [&] { applyZoomFactor(1.0f / g_config.keyboardZoomFactor); });
+        doArrow(VK_UP, s_upDown, s_upHold, s_upRep, [&] { applyZoomFactor(g_config.keyboardZoomFactor); });
+        doArrow(VK_DOWN, s_downDown, s_downHold, s_downRep, [&] { applyZoomFactor(1.0f / g_config.keyboardZoomFactor); });
     }
 
     // Ctrl+C：复制当前图片文件到系统剪贴板（供文件浏览器粘贴）

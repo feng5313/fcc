@@ -76,6 +76,10 @@ void IccConfig::load(const std::string& path) {
             clickThresholdMs = std::max(50, std::atoi(val.c_str()));
         else if (match("drag_threshold") || match("dragthreshold"))
             dragThreshold = std::max(1.0f, (float)std::atof(val.c_str()));
+        else if (match("key_hold_delay") || match("keyholddelay"))
+            keyHoldDelay = std::clamp((float)std::atof(val.c_str()), 0.05f, 2.0f);
+        else if (match("key_repeat_rate") || match("keyrepeatrate"))
+            keyRepeatRate = std::clamp((float)std::atof(val.c_str()), 1.0f, 60.0f);
         else if (match("info_bar_duration_ms") || match("infobardurationms"))
             infoBarDurationMs = std::max(100, std::atoi(val.c_str()));
         else if (match("zoom_anim_duration") || match("zoomanimduration"))
@@ -170,6 +174,8 @@ void IccConfig::save(const std::string& path) const {
     file << "shadow_spread = " << shadowSpread << "\n";
     file << "click_threshold_ms = " << clickThresholdMs << "\n";
     file << "drag_threshold = " << dragThreshold << "\n";
+    file << "key_hold_delay = " << keyHoldDelay << "\n";
+    file << "key_repeat_rate = " << keyRepeatRate << "\n";
     file << "info_bar_duration_ms = " << infoBarDurationMs << "\n";
     file << "zoom_anim_duration = " << zoomAnimDuration << "\n";
     file << "always_on_top = " << (alwaysOnTop ? "true" : "false") << "\n";
