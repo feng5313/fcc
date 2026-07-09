@@ -284,6 +284,81 @@ static void processKeyboard(double curTime) {
     }
     s_spaceWasDown = spaceNow;
 
+    // 多媒体键：播放/暂停、上一曲(后退5s)、下一曲(前进5s)、音量
+    {
+        bool isMedia = (v.isVideo || v.isAnimatedGif) && v.videoPlayer;
+        // VK_MEDIA_PLAY_PAUSE: 边缘触发
+        static bool s_mediaPlayWasDown = false;
+        bool mediaPlayNow = (GetAsyncKeyState(VK_MEDIA_PLAY_PAUSE) & 0x8000) != 0;
+        if (mediaPlayNow && !s_mediaPlayWasDown && isMedia) {
+            v.videoPlayer->togglePause();
+            v.showToast(v.videoPlayer->isPaused() ? "暂停" : "播放");
+        }
+        s_mediaPlayWasDown = mediaPlayNow;
+
+        // VK_MEDIA_PREV_TRACK / VK_MEDIA_NEXT_TRACK: 边缘触发，seek ±5s
+        static bool s_mediaPrevWasDown = false;
+        bool mediaPrevNow = (GetAsyncKeyState(VK_MEDIA_PREV_TRACK) & 0x8000) != 0;
+        if (mediaPrevNow && !s_mediaPrevWasDown && isMedia) {
+            v.videoPlayer->seekRelative(-5.0);
+            v.showInfoBar();
+        }
+        s_mediaPrevWasDown = mediaPrevNow;
+
+        static bool s_mediaNextWasDown = false;
+        bool mediaNextNow = (GetAsyncKeyState(VK_MEDIA_NEXT_TRACK) & 0x8000) != 0;
+        if (mediaNextNow && !s_mediaNextWasDown && isMedia) {
+            v.videoPlayer->seekRelative(5.0);
+            v.showInfoBar();
+        }
+        s_mediaNextWasDown = mediaNextNow;
+
+        // 音量键: VK_VOLUME_UP / VK_VOLUME_DOWN / VK_VOLUME_MUTE
+        static bool s_volUpWasDown = false;
+        bool volUpNow = (GetAsyncKeyState(VK_VOLUME_UP) & 0x8000) != 0;
+        if (volUpNow && !s_volUpWasDown && isMedia) {
+            int nv = std::min(100, v.videoVolume + 5);
+            if (nv != v.videoVolume) {
+                v.videoVolume = nv;
+                v.videoPlayer->setVolume(nv);
+                char m[64]; snprintf(m, sizeof(m), "音量: %d%%", nv);
+                v.showToast(m);
+            }
+        }
+        s_volUpWasDown = volUpNow;
+
+        static bool s_volDnWasDown = false;
+        bool volDnNow = (GetAsyncKeyState(VK_VOLUME_DOWN) & 0x8000) != 0;
+        if (volDnNow && !s_volDnWasDown && isMedia) {
+            int nv = std::max(0, v.videoVolume - 5);
+            if (nv != v.videoVolume) {
+                v.videoVolume = nv;
+                v.videoPlayer->setVolume(nv);
+                char m[64]; snprintf(m, sizeof(m), "音量: %d%%", nv);
+                v.showToast(m);
+            }
+        }
+        s_volDnWasDown = volDnNow;
+
+        static bool s_volMuteWasDown = false;
+        static int s_mutedVolBackup = -1;
+        bool volMuteNow = (GetAsyncKeyState(VK_VOLUME_MUTE) & 0x8000) != 0;
+        if (volMuteNow && !s_volMuteWasDown && isMedia) {
+            if (v.videoVolume > 0) {
+                s_mutedVolBackup = v.videoVolume;
+                v.videoVolume = 0;
+                v.videoPlayer->setVolume(0);
+                v.showToast("静音");
+            } else {
+                v.videoVolume = s_mutedVolBackup > 0 ? s_mutedVolBackup : 50;
+                v.videoPlayer->setVolume(v.videoVolume);
+                char m[64]; snprintf(m, sizeof(m), "音量: %d%%", v.videoVolume);
+                v.showToast(m);
+            }
+        }
+        s_volMuteWasDown = volMuteNow;
+    }
+
     // F11：OpenCV 截图测试
     static bool s_f11WasDown = false;
     if (GetAsyncKeyState(VK_F11) & 0x8000) {
