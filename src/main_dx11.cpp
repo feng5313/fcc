@@ -361,9 +361,12 @@ int main(int argc, char** argv) {
 
         renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
+        // ImGui 渲染
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
-        // 测试回读（仅在需要时）
+        dx11Present();
+
+        // 测试回读（在 Present 之后异步回读，不阻塞渲染管线）
         if ((shotMode || testAll || debugMode) && g_viewer.dimsLoaded) {
             dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
         }
@@ -376,8 +379,6 @@ int main(int argc, char** argv) {
         // 测试模式
         if (g_testDragMode && g_viewer.dimsLoaded) runDragTest(curTime);
         if (testAll && g_viewer.dimsLoaded) runTestAll(curTime);
-
-        dx11Present();
 
         std::this_thread::sleep_for(std::chrono::microseconds(500));
     }

@@ -165,7 +165,7 @@ void dx11Clear(float r, float g, float b, float a) {
 }
 
 void dx11Present() {
-    g_dx11.swapChain->Present(1, 0);
+    g_dx11.swapChain->Present(0, 0);  // 无 VSync，最高帧率
 }
 
 void dx11Readback(uint8_t* buffer, int w, int h) {
