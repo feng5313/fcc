@@ -388,7 +388,17 @@ int main(int argc, char** argv) {
         if (g_testDragMode && g_viewer.dimsLoaded) runDragTest(curTime);
         if (testAll && g_viewer.dimsLoaded) runTestAll(curTime);
 
-        std::this_thread::sleep_for(std::chrono::microseconds(500));
+        // VSync: DComp模式下Present(1)不生效, 用手动帧率限制
+        if (g_config.vsync) {
+            double frameTime = platformGetTime() - curTime;
+            double targetFrame = 1.0 / 60.0;
+            if (frameTime < targetFrame) {
+                std::this_thread::sleep_for(std::chrono::microseconds(
+                    (int)((targetFrame - frameTime) * 1e6)));
+            }
+        } else {
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
     }
 
     // ============================================================================
