@@ -532,8 +532,8 @@ void SoftBodyDeformer::rebuildFullMesh() {
             } else {
                 p.invMass = 1.0f;
                 freeCount++;
-                // boundaryFade = 1.0: 自由质点完全变形
-                p.boundaryFade = 1.0f;
+                // boundaryFade临时设为-1标记"待计算"，后面统一根据到锚点距离设置
+                p.boundaryFade = -1.0f;
 
                 // 初始冲量 (可选): 打开图片时轻微晃动
                 if (g_config.sbClothInitialImpulse > 0.0f) {
@@ -546,6 +546,66 @@ void SoftBodyDeformer::rebuildFullMesh() {
             }
 
             activeIndices.push_back(idx);
+        }
+    }
+
+    // ================================================================
+    // 计算每个自由质点到最近锚点的归一化距离 → boundaryFade
+    // 近锚点 boundaryFade≈0: 渲染位置≈rest（跟随锚点，不变形）
+    // 远锚点 boundaryFade≈1: 渲染位置≈physics（自由变形，产生波浪感）
+    // 这使力从锚点向外波浪式传播，而非整块铁板一起动
+    // ================================================================
+    {
+        // 计算所有锚点的NDC坐标
+        float anchorNdcX[4], anchorNdcY[4];
+        int validAnchors = 0;
+        for (int a = 0; a < 4; a++) {
+            int ai = clothAnchors[a];
+            if (ai >= 0 && ai < particleCount) {
+                anchorNdcX[validAnchors] = particles[ai].ndcX;
+                anchorNdcY[validAnchors] = particles[ai].ndcY;
+                validAnchors++;
+            }
+        }
+        // 找最大距离作为归一化分母
+        float maxAnchorDist = 1e-6f;
+        for (int idx : activeIndices) {
+            auto& p = particles[idx];
+            if (p.boundaryFade < 0) {  // 自由质点
+                float minD2 = 1e9f;
+                for (int a = 0; a < validAnchors; a++) {
+                    float dx = p.ndcX - anchorNdcX[a];
+                    float dy = p.ndcY - anchorNdcY[a];
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < minD2) minD2 = d2;
+                }
+                float dist = sqrtf(minD2);
+                p.curveIdx = -2;  // 临时存储距离值（滥用curveIdx字段）
+                if (dist > maxAnchorDist) maxAnchorDist = dist;
+            }
+        }
+        // 归一化 + smoothstep平滑
+        for (int idx : activeIndices) {
+            auto& p = particles[idx];
+            if (p.boundaryFade < 0) {
+                float dist = (p.curveIdx == -2) ? sqrtf(
+                    [&]() {
+                        float minD2 = 1e9f;
+                        for (int a = 0; a < validAnchors; a++) {
+                            float dx = p.ndcX - anchorNdcX[a];
+                            float dy = p.ndcY - anchorNdcY[a];
+                            float d2 = dx * dx + dy * dy;
+                            if (d2 < minD2) minD2 = d2;
+                        }
+                        return minD2;
+                    }()
+                ) : 0;
+                p.curveIdx = -1;  // 恢复
+                float normDist = std::min(dist / maxAnchorDist, 1.0f);
+                // smoothstep使过渡更自然
+                float fade = normDist * normDist * (3.0f - 2.0f * normDist);
+                p.boundaryFade = std::max(0.05f, fade);  // 最小0.05保证一定变形
+            }
         }
     }
 
@@ -703,9 +763,11 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
             // ================================================================
             if (fullMeshMode) {
                 float k = clothSpringK * stiffness;
-                float kEff = k;  // 无穹顶影响
-                // 拖拽惯性力 (与曲线模式相同机制)
-                float dragEff = dragInf;
+                float kEff = k;
+                // 速度力按boundaryFade缩放:
+                // 近锚点(bf≈0): 几乎不受速度力 → 跟随锚点不变形
+                // 远锚点(bf≈1): 全部速度力 → 滞后变形 → 波浪传播
+                float dragEff = dragInf * p.boundaryFade;
                 float ax = -kEff * (p.px - p.restX) / mass - imageVelX * dragEff;
                 float ay = -kEff * (p.py - p.restY) / mass - imageVelY * dragEff;
                 p.prevX = p.px;
