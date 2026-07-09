@@ -851,23 +851,22 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     float targetX = (normU * 2.0f - 1.0f) * scale;
     float targetY = (normV * 2.0f - 1.0f) * scale;
 
-    // 全图布料模式: 拖拽4个锚点, PBD弹簧自然传播到内部质点
+    // 全图布料模式: 4个锚点全部跟随鼠标移动量, PBD弹簧传播到内部自由质点
     if (fullMeshMode) {
+        // 鼠标从抓取起点到当前的位移量(物理坐标)
+        float grabStartX = (dragCenterU * 2.0f - 1.0f) * scale;
+        float grabStartY = (dragCenterV * 2.0f - 1.0f) * scale;
+        float deltaX = targetX - grabStartX;
+        float deltaY = targetY - grabStartY;
         for (int a = 0; a < 4; a++) {
             int ai = clothAnchors[a];
             if (ai < 0 || ai >= (int)particles.size()) continue;
             auto& anchor = particles[ai];
-            float cu = anchor.ndcX * 0.5f + 0.5f - dragCenterU;
-            float cv = anchor.ndcY * 0.5f + 0.5f - dragCenterV;
-            float dist2 = cu * cu + cv * cv;
-            float falloff = expf(-dist2 / 0.15f);
-            float goalX = anchor.restX + (targetX - anchor.restX) * falloff;
-            float goalY = anchor.restY + (targetY - anchor.restY) * falloff;
-            // 锚点invMass=0被Verlet跳过, 直接修改位置+prev(使PBD约束能传播力)
+            // 所有锚点从rest位置移动相同的鼠标位移量
             anchor.prevX = anchor.px;
             anchor.prevY = anchor.py;
-            anchor.px = goalX;
-            anchor.py = goalY;
+            anchor.px = anchor.restX + deltaX;
+            anchor.py = anchor.restY + deltaY;
         }
         return;
     }
