@@ -518,13 +518,15 @@ static void processKeyboard(double curTime) {
             fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
             int result = SHFileOperationW(&fos);
             if (result == 0) {
+                // 提取文件名
+                std::string filename = std::filesystem::path(path).filename().string();
                 // 从列表中删除并切换到下一张
                 int newIdx = v.images.removeAt(v.images.currentIndex());
                 if (v.images.empty()) {
                     v.shouldExit = true;
                 } else {
                     showImage(newIdx);
-                    v.showToast("已移到回收站");
+                    v.showToast("已删除: " + filename);
                 }
             } else {
                 v.showToast("删除失败");
