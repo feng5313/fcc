@@ -1,5 +1,7 @@
 #include "curve.h"
 #include "config.h"
+#include "image_meta.h"
+#include "log.h"
 #include <cmath>
 #include <algorithm>
 #include <filesystem>
@@ -93,7 +95,7 @@ static std::string jsonEscape(const std::string& s) {
     return out;
 }
 
-void OverlayState::save(const std::string& imagePath) const {
+void OverlayState::saveToJson(const std::string& imagePath) const {
     if (imagePath.empty()) return;
     std::string jsonPath = getIccJsonPath(imagePath);
     std::string dir = getDir(imagePath);
@@ -171,7 +173,7 @@ void OverlayState::save(const std::string& imagePath) const {
     f << oss.str();
 }
 
-void OverlayState::load(const std::string& imagePath) {
+void OverlayState::loadFromJson(const std::string& imagePath) {
     if (imagePath.empty()) return;
     std::string jsonPath = getIccJsonPath(imagePath);
     std::string dir = getDir(imagePath);
@@ -361,6 +363,241 @@ void OverlayState::load(const std::string& imagePath) {
         skipWs();
         if (content[pos] == ',') pos++;
     }
+}
+
+
+// ============================================================================
+// 元数据序列化 (单张图片)
+// ============================================================================
+
+static std::string serializeSingleImage(int rotation, bool hasRotation,
+                                         const std::vector<BezierCurve>* curves) {
+    std::ostringstream oss;
+    oss << "{";
+    bool first = true;
+    if (hasRotation) {
+        oss << "\"rotation\": " << rotation;
+        first = false;
+    }
+    if (curves && !curves->empty()) {
+        if (!first) oss << ", ";
+        oss << "\"curves\": [";
+        for (size_t ci = 0; ci < curves->size(); ci++) {
+            if (ci > 0) oss << ", ";
+            oss << "{ \"anchors\": [";
+            const auto& anchors = (*curves)[ci].anchors;
+            for (size_t ai = 0; ai < anchors.size(); ai++) {
+                if (ai > 0) oss << ", ";
+                oss << std::fixed << std::setprecision(6)
+                    << "[" << anchors[ai].x << ", " << anchors[ai].y << "]";
+            }
+            oss << "] }";
+        }
+        oss << "]";
+    }
+    oss << "}";
+    return oss.str();
+}
+
+// 解析单张图片的元数据JSON: {"rotation": N, "curves": [...]}
+static bool parseSingleImageMeta(const std::string& content, int& outRotation,
+                                  bool& outHasRotation,
+                                  std::vector<BezierCurve>& outCurves) {
+    size_t pos = 0;
+    auto skipWs = [&]() {
+        while (pos < content.size() && (content[pos] == ' ' || content[pos] == '\t' ||
+               content[pos] == '\n' || content[pos] == '\r'))
+            pos++;
+    };
+    auto matchChar = [&](char c) -> bool {
+        skipWs();
+        if (pos < content.size() && content[pos] == c) { pos++; return true; }
+        return false;
+    };
+    auto parseString = [&](std::string& out) -> bool {
+        skipWs();
+        if (pos >= content.size() || content[pos] != '"') return false;
+        pos++;
+        out.clear();
+        while (pos < content.size() && content[pos] != '"') {
+            if (content[pos] == '\\' && pos + 1 < content.size()) {
+                char nc = content[pos + 1];
+                if (nc == '"') out += '"';
+                else if (nc == '\\') out += '\\';
+                else if (nc == 'n') out += '\n';
+                else if (nc == 'r') out += '\r';
+                else if (nc == 't') out += '\t';
+                else out += nc;
+                pos += 2;
+            } else {
+                out += content[pos++];
+            }
+        }
+        if (pos < content.size()) pos++;
+        return true;
+    };
+    auto parseNumber = [&](float& out) -> bool {
+        skipWs();
+        size_t start = pos;
+        if (pos < content.size() && (content[pos] == '-' || content[pos] == '+')) pos++;
+        while (pos < content.size() && ((content[pos] >= '0' && content[pos] <= '9') ||
+               content[pos] == '.' || content[pos] == 'e' || content[pos] == 'E' ||
+               content[pos] == '-' || content[pos] == '+'))
+            pos++;
+        if (pos == start) return false;
+        out = (float)atof(content.c_str() + start);
+        return true;
+    };
+
+    if (!matchChar('{')) return false;
+
+    while (pos < content.size()) {
+        skipWs();
+        if (content[pos] == '}') break;
+
+        std::string key;
+        if (!parseString(key)) break;
+        skipWs();
+        if (!matchChar(':')) break;
+
+        if (key == "rotation") {
+            float val;
+            if (parseNumber(val)) {
+                outRotation = (int)val;
+                outHasRotation = true;
+            }
+        } else if (key == "curves") {
+            skipWs();
+            if (!matchChar('[')) break;
+            while (pos < content.size()) {
+                skipWs();
+                if (content[pos] == ']') { pos++; break; }
+                if (!matchChar('{')) break;
+
+                std::string ck;
+                if (parseString(ck) && ck == "anchors") {
+                    skipWs();
+                    if (!matchChar(':')) break;
+                    skipWs();
+                    if (!matchChar('[')) break;
+                    BezierCurve curve;
+                    while (pos < content.size()) {
+                        skipWs();
+                        if (content[pos] == ']') { pos++; break; }
+                        if (!matchChar('[')) break;
+                        float x, y;
+                        if (!parseNumber(x)) break;
+                        if (!matchChar(',')) break;
+                        if (!parseNumber(y)) break;
+                        if (!matchChar(']')) break;
+                        curve.anchors.push_back(ImVec2(x, y));
+                        skipWs();
+                        if (content[pos] == ',') pos++;
+                    }
+                    outCurves.push_back(curve);
+                }
+                skipWs();
+                while (pos < content.size() && content[pos] != '}') pos++;
+                if (pos < content.size()) pos++;
+                skipWs();
+                if (content[pos] == ',') pos++;
+            }
+        } else {
+            skipWs();
+            if (pos < content.size() && content[pos] == '{') {
+                pos++;
+                int depth = 1;
+                while (pos < content.size() && depth > 0) {
+                    if (content[pos] == '{') depth++;
+                    else if (content[pos] == '}') depth--;
+                    if (depth > 0) pos++;
+                }
+                if (pos < content.size()) pos++;
+            } else if (pos < content.size() && content[pos] == '[') {
+                pos++;
+                int depth = 1;
+                while (pos < content.size() && depth > 0) {
+                    if (content[pos] == '[') depth++;
+                    else if (content[pos] == ']') depth--;
+                    pos++;
+                }
+            } else if (pos < content.size() && content[pos] == '"') {
+                std::string dummy;
+                parseString(dummy);
+            } else {
+                float dummy;
+                parseNumber(dummy);
+            }
+        }
+        skipWs();
+        if (content[pos] == ',') pos++;
+    }
+    return true;
+}
+
+// ============================================================================
+// save — 元数据优先, .icc.json回退
+// ============================================================================
+
+void OverlayState::save(const std::string& imagePath) const {
+    if (imagePath.empty()) return;
+
+    if (image_meta::supportsMetadata(imagePath)) {
+        // 元数据模式: 只保存当前图片的数据
+        int rotation = 0;
+        bool hasRotation = false;
+        if (rotations) {
+            auto rit = rotations->find(imagePath);
+            if (rit != rotations->end()) {
+                rotation = rit->second;
+                hasRotation = true;
+            }
+        }
+        const std::vector<BezierCurve>* curvesPtr = nullptr;
+        auto cit = imageCurves.find(imagePath);
+        if (cit != imageCurves.end() && !cit->second.empty())
+            curvesPtr = &cit->second;
+
+        std::string json = serializeSingleImage(rotation, hasRotation, curvesPtr);
+        if (!image_meta::writeMeta(imagePath, json)) {
+            dbgPrint("[元数据] 写入失败, 回退到 .icc.json: %s\n", imagePath.c_str());
+            saveToJson(imagePath);
+        }
+    } else {
+        // 不支持的格式: 使用 .icc.json
+        saveToJson(imagePath);
+    }
+}
+
+// ============================================================================
+// load — 元数据优先, .icc.json回退
+// ============================================================================
+
+void OverlayState::load(const std::string& imagePath) {
+    if (imagePath.empty()) return;
+
+    // 1. 尝试从图片元数据读取
+    if (image_meta::supportsMetadata(imagePath)) {
+        std::string meta = image_meta::readMeta(imagePath);
+        if (!meta.empty()) {
+            int rotation = 0;
+            bool hasRotation = false;
+            std::vector<BezierCurve> curves;
+            if (parseSingleImageMeta(meta, rotation, hasRotation, curves)) {
+                if (hasRotation && rotations) {
+                    (*rotations)[imagePath] = rotation;
+                }
+                if (!curves.empty()) {
+                    imageCurves[imagePath] = std::move(curves);
+                }
+                return; // 元数据读取成功
+            }
+        }
+        // 元数据中没有数据，继续尝试 .icc.json
+    }
+
+    // 2. 回退到 .icc.json
+    loadFromJson(imagePath);
 }
 
 // ============================================================================

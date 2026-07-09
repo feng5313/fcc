@@ -62,13 +62,16 @@ struct SBConstraint {
 // 柔体变形器
 // ============================================================================
 struct SoftBodyDeformer {
-    int meshDiv = 0;
-    int vertexCount = 0;
+    int meshDiv = 0;          // 渲染网格细分数（可能=1024）
+    int vertexCount = 0;       // 渲染顶点数 = meshDiv²（vertexBuffer大小）
+    int physDiv = 0;           // 物理网格细分数（≤meshDiv，全图模式时子采样）
+    int particleCount = 0;     // 物理质点数 = physDiv²
 
     std::vector<SoftBodyCurve> curves;
     bool active = false;
+    bool fullMeshMode = false; // 无曲线时: 整张图片mesh作为柔体(布料效果)
 
-    std::vector<SBParticle> particles;
+    std::vector<SBParticle> particles;  // [particleCount]
     std::vector<SBConstraint> constraints;
     std::vector<int> activeIndices;
 
@@ -80,6 +83,7 @@ struct SoftBodyDeformer {
     float imgMinY = 0.0f, imgMaxY = 1.0f;
 
     void rebuild(int meshDiv);
+    void rebuildFullMesh();
     void setCurves(const std::vector<struct BezierCurve>& inCurves);
     void setImageBounds(float minX, float maxX, float minY, float maxY);
     void update(float dt, float imageVelX, float imageVelY);

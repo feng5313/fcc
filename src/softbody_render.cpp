@@ -81,6 +81,7 @@ namespace {
     float s_smoothVelX = 0, s_smoothVelY = 0;  // 平滑后的拖拽速度
     bool s_needsGpuUpload = false;  // 曲线变更时需要上传到GPU（即使物理不活跃）
     float s_lastScale = -1.0f;      // 上次的缩放比例（检测变化触发rebuild）
+    ImTextureID s_lastTextureId = 0; // 跟踪纹理变化（图片加载触发全图柔体）
     SBConfigSnapshot s_lastConfig = {};  // 上次的ini参数快照
     bool s_configInitialized = false;
 }
@@ -169,17 +170,30 @@ void checkSoftBodyRebuild() {
     // 4. 拖拽中实时跟踪
     if (dragging) needRebuild = true;
 
+    // 5. 纹理变化（图片加载完成触发全图柔体）
+    if (g_viewer.textureId != s_lastTextureId) {
+        s_lastTextureId = g_viewer.textureId;
+        needRebuild = true;
+    }
+
     // 执行重建
     if (needRebuild) {
+        // 获取网格细分数
+        if (render::g_backend && g_mesh != render::INVALID_MESH) {
+            s_meshDiv = render::g_backend->getMeshDivisions(g_mesh);
+        }
+        if (s_meshDiv < 16) s_meshDiv = g_config.sbMeshDivisions;
+
         if (curCount > 0) {
+            g_softbody.fullMeshMode = false;
             g_softbody.setCurves(curves);
-
-            // 获取网格细分数
-            if (render::g_backend && g_mesh != render::INVALID_MESH) {
-                s_meshDiv = render::g_backend->getMeshDivisions(g_mesh);
-            }
-            if (s_meshDiv < 16) s_meshDiv = g_config.sbMeshDivisions;
-
+            computeImgBounds();
+            g_softbody.rebuild(s_meshDiv);
+            s_needsGpuUpload = true;
+        } else if (g_viewer.textureId) {
+            // 无曲线但有图片: 全图布料柔体模式
+            g_softbody.fullMeshMode = true;
+            g_softbody.setCurves({});
             computeImgBounds();
             g_softbody.rebuild(s_meshDiv);
             s_needsGpuUpload = true;

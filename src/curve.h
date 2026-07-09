@@ -79,6 +79,9 @@ struct OverlayState {
     void toggleVisible() { visible = !visible; }
     void load(const std::string& imagePath);
     void save(const std::string& imagePath) const;
+    // 内部方法: .icc.json 持久化
+    void saveToJson(const std::string& imagePath) const;
+    void loadFromJson(const std::string& imagePath);
 
     void resetInteraction() {
         isDrawing = false;

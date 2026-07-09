@@ -122,6 +122,61 @@ void SoftBodyDeformer::computeRenderVertices() {
     float domeHeight = g_config.sbDomeHeight;
     const float perspectiveDist = 3.0f;
 
+    // ====================================================================
+    // 全图布料模式: 物理网格 → 渲染网格 双线性插值
+    // ====================================================================
+    if (fullMeshMode && physDiv > 0 && physDiv < meshDiv) {
+        int pdiv = physDiv;
+        int rdiv = meshDiv;
+
+        // 1. 计算每个物理质点的渲染NDC坐标
+        //    使用栈上数组避免每帧分配
+        static thread_local std::vector<float> pnx, pny;
+        pnx.resize(particleCount);
+        pny.resize(particleCount);
+
+        for (int idx : activeIndices) {
+            const auto& p = particles[idx];
+            float bf = p.boundaryFade;
+            float physNdcX = p.px * invScale;
+            float physNdcY = p.py * invScale;
+            pnx[idx] = p.ndcX + (physNdcX - p.ndcX) * bf;
+            pny[idx] = p.ndcY + (physNdcY - p.ndcY) * bf;
+        }
+
+        // 2. 双线性插值填充整个渲染网格
+        float scaleF = (float)(pdiv - 1) / (float)(rdiv - 1);
+        for (int j = 0; j < rdiv; j++) {
+            for (int i = 0; i < rdiv; i++) {
+                float fx = (float)i * scaleF;
+                float fy = (float)j * scaleF;
+                int pix = (int)fx, piy = (int)fy;
+                float tx = fx - pix, ty = fy - piy;
+                if (pix >= pdiv - 1) { pix = pdiv - 2; tx = 1.0f; }
+                if (piy >= pdiv - 1) { piy = pdiv - 2; ty = 1.0f; }
+
+                int i00 = piy * pdiv + pix;
+                int i10 = piy * pdiv + (pix + 1);
+                int i01 = (piy + 1) * pdiv + pix;
+                int i11 = (piy + 1) * pdiv + (pix + 1);
+
+                float w00 = (1.0f - tx) * (1.0f - ty);
+                float w10 = tx * (1.0f - ty);
+                float w01 = (1.0f - tx) * ty;
+                float w11 = tx * ty;
+
+                int ridx = (j * rdiv + i) * 5;
+                vb[ridx + 0] = pnx[i00] * w00 + pnx[i10] * w10 + pnx[i01] * w01 + pnx[i11] * w11;
+                vb[ridx + 1] = pny[i00] * w00 + pny[i10] * w10 + pny[i01] * w01 + pny[i11] * w11;
+                vb[ridx + 2] = 0.0f;
+            }
+        }
+        return;
+    }
+
+    // ====================================================================
+    // 曲线模式: 1:1 映射 (物理顶点 = 渲染顶点)
+    // ====================================================================
     for (int idx : activeIndices) {
         const auto& p = particles[idx];
         float bf = p.boundaryFade;
@@ -132,8 +187,6 @@ void SoftBodyDeformer::computeRenderVertices() {
         float z = 0.0f;
 
         // 穹顶凸起 + 伪透视放大
-        // boundaryFade在边缘处→0, 使放大效果平滑衰减
-        // 保证与非active顶点(无放大)连续, 避免锯齿
         if (p.curveIdx >= 0 && domeHeight > 0.0f) {
             const auto& curve = curves[p.curveIdx];
             float ddx = ndcX - curve.centerNDC.x;
@@ -145,9 +198,7 @@ void SoftBodyDeformer::computeRenderVertices() {
             float d2 = ndx * ndx + ndy * ndy;
 
             if (d2 < 1.0f) {
-                // 穹顶高度乘以boundaryFade: 边缘处z→0
                 z = domeHeight * sqrtf(1.0f - d2) * p.boundaryFade;
-                // 透视放大同样乘以boundaryFade: 边缘处mag→1(无放大)
                 float mag = 1.0f + (z / perspectiveDist) * p.boundaryFade;
                 ndcX = curve.centerNDC.x + ddx * mag;
                 ndcY = curve.centerNDC.y + ddy * mag;
@@ -187,32 +238,50 @@ void SoftBodyDeformer::setImageBounds(float minX, float maxX, float minY, float 
 void SoftBodyDeformer::rebuild(int div) {
     meshDiv = div;
     vertexCount = div * div;
-    particles.resize(vertexCount);
+
+    // 物理网格: 全图模式下子采样以避免过多质点
+    if (fullMeshMode) {
+        physDiv = std::min(div, g_config.sbMeshDivisions);
+        if (physDiv < 4) physDiv = 4;
+    } else {
+        physDiv = div;
+    }
+    particleCount = physDiv * physDiv;
+
+    vertexBuffer.resize(vertexCount * 5);
     initFlatMesh();
+    particles.resize(particleCount);
 
     float scale = g_config.sbScale;
 
-    // mesh UV → 图片坐标 转换参数
-    float rangeX = imgMaxX - imgMinX;
-    float rangeY = imgMaxY - imgMinY;
-    if (rangeX < 1e-6f) rangeX = 1e-6f;
-    if (rangeY < 1e-6f) rangeY = 1e-6f;
-
-    for (int i = 0; i < vertexCount; i++) {
+    // 初始化所有质点为不活跃
+    for (int i = 0; i < particleCount; i++) {
         particles[i].invMass = 0;
         particles[i].curveIdx = -1;
         particles[i].restX = particles[i].restY = 0;
         particles[i].px = particles[i].py = 0;
         particles[i].prevX = particles[i].prevY = 0;
         particles[i].ndcX = particles[i].ndcY = 0;
+        particles[i].curveMask = 0;
+        particles[i].boundaryFade = 0;
     }
     activeIndices.clear();
 
     if (curves.empty()) {
+        if (fullMeshMode) {
+            rebuildFullMesh();
+            return;
+        }
         active = false;
         constraints.clear();
         return;
     }
+
+    // mesh UV → 图片坐标 转换参数
+    float rangeX = imgMaxX - imgMinX;
+    float rangeY = imgMaxY - imgMinY;
+    if (rangeX < 1e-6f) rangeX = 1e-6f;
+    if (rangeY < 1e-6f) rangeY = 1e-6f;
 
     for (int j = 0; j < div; j++) {
         for (int i = 0; i < div; i++) {
@@ -397,6 +466,110 @@ void SoftBodyDeformer::rebuild(int div) {
              div, activeIndices.size(), freeCount, snappedCount,
              constraints.size(), scale, imgMinX, imgMaxX, imgMinY, imgMaxY);
 }
+// ============================================================================
+// rebuildFullMesh — 无曲线时: 整张图片作为布料柔体
+//
+// 物理网格 physDiv × physDiv (子采样, ≤meshDiv)
+// 渲染网格 meshDiv × meshDiv (通过双线性插值从物理网格生成)
+//
+// 边界质点(invMass=0)固定, 内部自由
+// boundaryFade从边缘到中心平滑过渡
+// ============================================================================
+void SoftBodyDeformer::rebuildFullMesh() {
+    int pdiv = physDiv;
+    if (pdiv < 4) { active = false; return; }
+
+    float scale = g_config.sbScale;
+    int freeCount = 0;
+
+    for (int pj = 0; pj < pdiv; pj++) {
+        for (int pi = 0; pi < pdiv; pi++) {
+            int idx = pj * pdiv + pi;
+            float u = (float)pi / (pdiv - 1);
+            float v = (float)pj / (pdiv - 1);
+            float ndcX = u * 2.0f - 1.0f;
+            float ndcY = v * 2.0f - 1.0f;
+            float mx = ndcX * scale;
+            float my = ndcY * scale;
+
+            auto& p = particles[idx];
+            p.ndcX = ndcX;
+            p.ndcY = ndcY;
+            p.restX = mx;
+            p.restY = my;
+            p.px = mx;
+            p.py = my;
+            p.prevX = mx;
+            p.prevY = my;
+            p.curveIdx = -1;  // 无曲线
+            p.curveMask = 1;  // 单一柔体
+
+            bool isBorder = (pi == 0 || pi == pdiv - 1 || pj == 0 || pj == pdiv - 1);
+            if (isBorder) {
+                p.invMass = 0;  // 固定
+            } else {
+                p.invMass = 1.0f;  // 自由(稍后设置质量)
+                freeCount++;
+                // 初始冲量: 从中心到边缘的比例
+                float edgeDistI = (float)std::min(pi, pdiv - 1 - pi);
+                float edgeDistJ = (float)std::min(pj, pdiv - 1 - pj);
+                float edgeDist = (float)std::min(edgeDistI, edgeDistJ);
+                float fadeRange = (pdiv - 1) * 0.3f;
+                float edgeRatio = std::min(edgeDist / fadeRange, 1.0f);
+                float k = g_config.sbSpringK * g_config.sbStiffness;
+                float massEst = g_config.sbMass;
+                float omega = sqrtf(k / std::max(massEst, 1e-6f));
+                float velPhys = g_config.sbInitialImpulse * omega * scale * edgeRatio;
+                p.prevY = p.restY - velPhys;
+            }
+
+            // boundaryFade: 基于到网格边缘的距离
+            float edgeDistI = (float)std::min(pi, pdiv - 1 - pi);
+            float edgeDistJ = (float)std::min(pj, pdiv - 1 - pj);
+            float edgeDist = (float)std::min(edgeDistI, edgeDistJ);
+            float fadeRange = (pdiv - 1) * 0.3f;
+            float rawFade = std::min(edgeDist / fadeRange, 1.0f);
+            p.boundaryFade = rawFade * rawFade * (3.0f - 2.0f * rawFade);  // smoothstep
+
+            activeIndices.push_back(idx);
+        }
+    }
+
+    // 设置每质点质量
+    float invMassPerParticle = (g_config.sbMass > 1e-6f) ? 1.0f / g_config.sbMass : 1e6f;
+    for (int idx : activeIndices) {
+        if (particles[idx].invMass > 0)
+            particles[idx].invMass = invMassPerParticle;
+    }
+
+    // PBD距离约束: 物理网格相邻质点
+    constraints.clear();
+    for (int pj = 0; pj < pdiv; pj++) {
+        for (int pi = 0; pi < pdiv; pi++) {
+            int idx = pj * pdiv + pi;
+            auto addCon = [&](int pi2, int pj2) {
+                if (pi2 < 0 || pi2 >= pdiv || pj2 < 0 || pj2 >= pdiv) return;
+                int idx2 = pj2 * pdiv + pi2;
+                float dx = particles[idx2].restX - particles[idx].restX;
+                float dy = particles[idx2].restY - particles[idx].restY;
+                float dist = sqrtf(dx * dx + dy * dy);
+                if (dist > 1e-8f)
+                    constraints.push_back({idx, idx2, dist});
+            };
+            addCon(pi + 1, pj);       // 右
+            addCon(pi, pj + 1);       // 下
+            addCon(pi + 1, pj + 1);   // 右下对角
+            addCon(pi - 1, pj + 1);   // 左下对角
+        }
+    }
+
+    active = !constraints.empty();
+    computeRenderVertices();
+    dbgPrint("[柔体] rebuildFullMesh: physDiv=%d, 质点=%zu(自由=%d), 约束=%zu, scale=%.3f, renderDiv=%d\n",
+             pdiv, activeIndices.size(), freeCount, constraints.size(), scale, meshDiv);
+}
+
+
 
 // ============================================================================
 // setCurves
@@ -470,7 +643,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     float stiffness = g_config.sbStiffness;
     float scale = g_config.sbScale;
     float dragInf = g_config.sbDragInfluence;
-    float domeHeight = g_config.sbDomeHeight;
+    float domeHeight = fullMeshMode ? 0.0f : g_config.sbDomeHeight;
 
     // Müller et al. 2008 刚度映射: 使stiffness与迭代次数无关
     // 直接用stiffness做每次迭代乘数时: N次迭代后总效果 = 1-(1-s)^N
@@ -726,6 +899,7 @@ void SoftBodyDeformer::clear() {
     constraints.clear();
     activeIndices.clear();
     active = false;
+    fullMeshMode = false;
     if (meshDiv > 0) {
         for (auto& p : particles) { p.invMass = 0; p.curveIdx = -1; }
         initFlatMesh();

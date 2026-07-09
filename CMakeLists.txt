@@ -106,6 +106,7 @@ add_executable(icc WIN32
     src/curve.cpp
     src/softbody.cpp
     src/softbody_render.cpp
+    src/image_meta.cpp
     src/config.cpp
     src/image_list.cpp
     src/video_player.cpp
