@@ -140,8 +140,14 @@ void SoftBodyDeformer::computeRenderVertices() {
             float bf = p.boundaryFade;
             float physNdcX = p.px * invScale;
             float physNdcY = p.py * invScale;
-            pnx[idx] = p.ndcX + (physNdcX - p.ndcX) * bf;
-            pny[idx] = p.ndcY + (physNdcY - p.ndcY) * bf;
+            // invMass=0的锚点: 直接用物理位置(它们由dragGrabbed直接设置)
+            if (p.invMass <= 0) {
+                pnx[idx] = physNdcX;
+                pny[idx] = physNdcY;
+            } else {
+                pnx[idx] = p.ndcX + (physNdcX - p.ndcX) * bf;
+                pny[idx] = p.ndcY + (physNdcY - p.ndcY) * bf;
+            }
         }
 
         // 2. 双线性插值填充整个渲染网格
