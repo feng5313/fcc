@@ -137,9 +137,12 @@ int main(int argc, char** argv) {
     {
         fs::path configPath;
         char exePath[MAX_PATH];
-        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0)
-            configPath = fs::path(exePath).parent_path() / "icc.ini";
-        else
+        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+            fs::path exeDir = fs::path(exePath).parent_path();
+            // 优先上层目录，没有则用 exe 同目录
+            fs::path parentIni = exeDir.parent_path() / "icc.ini";
+            configPath = fs::exists(parentIni) ? parentIni : (exeDir / "icc.ini");
+        } else
             configPath = "icc.ini";
         if (!fs::exists(configPath)) g_config.save(configPath.string());
         g_config.load(configPath.string());
