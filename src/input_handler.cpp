@@ -457,8 +457,11 @@ static void processKeyboard(double curTime) {
         doArrow(VK_LEFT, s_leftDown, s_leftHold, s_leftRep, [&] {
             if (ctrl) {
                 rotateBy90(-90);
-                v.imageRotations[v.images.source(v.images.currentIndex())] =
-                    ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+                int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+                std::string src = v.images.source(v.images.currentIndex());
+                v.imageRotations[src] = rotVal;
+                std::string normSrc = src; for (auto& c : normSrc) if (c == '\\') c = '/';
+                v.imageRotations[normSrc] = rotVal;
                 g_overlay.save(g_overlay.currentImage);
                 v.showInfoBar();
             } else showImageSkipSmall(-1);
@@ -466,8 +469,11 @@ static void processKeyboard(double curTime) {
         doArrow(VK_RIGHT, s_rightDown, s_rightHold, s_rightRep, [&] {
             if (ctrl) {
                 rotateBy90(90);
-                v.imageRotations[v.images.source(v.images.currentIndex())] =
-                    ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+                int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+                std::string src = v.images.source(v.images.currentIndex());
+                v.imageRotations[src] = rotVal;
+                std::string normSrc = src; for (auto& c : normSrc) if (c == '\\') c = '/';
+                v.imageRotations[normSrc] = rotVal;
                 g_overlay.save(g_overlay.currentImage);
                 v.showInfoBar();
             } else showImageSkipSmall(1);
@@ -553,8 +559,13 @@ static void processKeyboard(double curTime) {
         static double s_lastR = 0;
         if (curTime - s_lastR > 0.2) {
             rotateBy90(90);
-            v.imageRotations[v.images.source(v.images.currentIndex())] =
-                ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+            int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+            // 同时存两种路径格式
+            std::string src = v.images.source(v.images.currentIndex());
+            v.imageRotations[src] = rotVal;
+            std::string normSrc = src;
+            for (auto& c : normSrc) if (c == '\\') c = '/';
+            v.imageRotations[normSrc] = rotVal;
             g_overlay.save(g_overlay.currentImage);
             v.showInfoBar();
             s_lastR = curTime;

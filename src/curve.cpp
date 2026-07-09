@@ -544,15 +544,15 @@ void OverlayState::save(const std::string& imagePath) const {
 
     if (image_meta::supportsMetadata(imagePath)) {
         // 元数据模式: 只保存当前图片的数据
-        // rotations map的key可能用\或/分隔符，需要两种都试
         int rotation = 0;
         bool hasRotation = false;
         if (rotations) {
+            // 尝试多种路径分隔符查找
             auto rit = rotations->find(imagePath);
             if (rit == rotations->end()) {
-                // 尝试反向normalize
-                std::string altKey = imagePath;
-                for (auto& c : altKey) { if (c == '/') c = '\\'; else if (c == '\\') c = '/'; }
+                std::string altKey;
+                altKey.reserve(imagePath.size());
+                for (char c : imagePath) altKey += (c == '/') ? '\\' : (c == '\\' ? '/' : c);
                 rit = rotations->find(altKey);
             }
             if (rit != rotations->end()) {
@@ -582,37 +582,27 @@ void OverlayState::save(const std::string& imagePath) const {
 
 void OverlayState::load(const std::string& imagePath) {
     if (imagePath.empty()) return;
-    dbgPrint("[overlay] load: %s\n", imagePath.c_str());
 
     // 1. 尝试从图片元数据读取
     if (image_meta::supportsMetadata(imagePath)) {
         std::string meta = image_meta::readMeta(imagePath);
-        dbgPrint("[overlay] readMeta result: %s\n", meta.empty() ? "(empty)" : meta.c_str());
         if (!meta.empty()) {
             int rotation = 0;
             bool hasRotation = false;
             std::vector<BezierCurve> curves;
             if (parseSingleImageMeta(meta, rotation, hasRotation, curves)) {
-                dbgPrint("[overlay] parsed: hasRot=%d rot=%d curves=%zu\n", hasRotation, rotation, curves.size());
                 if (hasRotation && rotations) {
-                    // 同时用normalized和raw路径作为key，确保后续查找匹配
                     (*rotations)[imagePath] = rotation;
                     std::string rawKey = imagePath;
                     for (auto& c : rawKey) if (c == '/') c = '\\';
                     (*rotations)[rawKey] = rotation;
-                    dbgPrint("[overlay] set rotation[%s] = %d\n", imagePath.c_str(), rotation);
                 }
                 if (!curves.empty()) {
                     imageCurves[imagePath] = std::move(curves);
                 }
-                return; // 元数据读取成功
-            } else {
-                dbgPrint("[overlay] parseSingleImageMeta failed\n");
+                return;
             }
         }
-        // 元数据中没有数据，继续尝试 .icc.json
-    } else {
-        dbgPrint("[overlay] supportsMetadata=false for %s\n", imagePath.c_str());
     }
 
     // 2. 回退到 .icc.json
