@@ -49,6 +49,9 @@ void dx11Clear(float r, float g, float b, float a);
 /// 呈现：异步 Present，DWM 在 GPU 上合成
 void dx11Present();
 
+/// 等待显示器垂直回扫（VSync，支持任意刷新率）
+void dx11WaitForVBlank();
+
 /// 回读像素（仅测试用：staging texture）
 void dx11Readback(uint8_t* buffer, int w, int h);
 

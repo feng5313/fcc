@@ -170,6 +170,17 @@ void dx11Present() {
     g_dx11.swapChain->Present(g_config.vsync ? 1 : 0, 0);
 }
 
+void dx11WaitForVBlank() {
+    // 通过IDXGIOutput::WaitForVBlank等待显示器垂直回扫
+    // 支持任意刷新率(60/120/144/240Hz等)
+    if (!g_dx11.swapChain) return;
+    IDXGIOutput* output = nullptr;
+    if (SUCCEEDED(g_dx11.swapChain->GetContainingOutput(&output)) && output) {
+        output->WaitForVBlank();
+        output->Release();
+    }
+}
+
 void dx11Readback(uint8_t* buffer, int w, int h) {
     if (!buffer || !g_dx11.swapChain) return;
 
