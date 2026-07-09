@@ -241,7 +241,7 @@ void SoftBodyDeformer::rebuild(int div) {
 
     // 物理网格: 全图模式下子采样以避免过多质点
     if (fullMeshMode) {
-        physDiv = std::min(div, g_config.sbMeshDivisions);
+        physDiv = g_config.sbClothMeshDivisions;
         if (physDiv < 4) physDiv = 4;
     } else {
         physDiv = div;
@@ -469,11 +469,11 @@ void SoftBodyDeformer::rebuild(int div) {
 // ============================================================================
 // rebuildFullMesh — 无曲线时: 整张图片作为布料柔体
 //
-// 物理网格 physDiv × physDiv (子采样, ≤meshDiv)
+// 物理网格 sbClothMeshDivisions × sbClothMeshDivisions
 // 渲染网格 meshDiv × meshDiv (通过双线性插值从物理网格生成)
 //
-// 边界质点(invMass=0)固定, 内部自由
-// boundaryFade从边缘到中心平滑过渡
+// 全部质点自由 — 无边固定, 整体像一块布料
+// boundaryFade: 所有质点=1.0 (全部自由变形)
 // ============================================================================
 void SoftBodyDeformer::rebuildFullMesh() {
     int pdiv = physDiv;
@@ -504,39 +504,28 @@ void SoftBodyDeformer::rebuildFullMesh() {
             p.curveIdx = -1;  // 无曲线
             p.curveMask = 1;  // 单一柔体
 
-            bool isBorder = (pi == 0 || pi == pdiv - 1 || pj == 0 || pj == pdiv - 1);
-            if (isBorder) {
-                p.invMass = 0;  // 固定
-            } else {
-                p.invMass = 1.0f;  // 自由(稍后设置质量)
-                freeCount++;
-                // 初始冲量: 从中心到边缘的比例
-                float edgeDistI = (float)std::min(pi, pdiv - 1 - pi);
-                float edgeDistJ = (float)std::min(pj, pdiv - 1 - pj);
-                float edgeDist = (float)std::min(edgeDistI, edgeDistJ);
-                float fadeRange = (pdiv - 1) * 0.3f;
-                float edgeRatio = std::min(edgeDist / fadeRange, 1.0f);
-                float k = g_config.sbSpringK * g_config.sbStiffness;
-                float massEst = g_config.sbMass;
+            // 全部质点自由 — 无边固定!
+            p.invMass = 1.0f;
+            freeCount++;
+
+            // boundaryFade = 1.0: 所有质点完全自由变形
+            p.boundaryFade = 1.0f;
+
+            // 初始冲量 (可选): 打开图片时轻微晃动
+            if (g_config.sbClothInitialImpulse > 0.0f) {
+                float k = g_config.sbClothSpringK * g_config.sbClothStiffness;
+                float massEst = g_config.sbClothMass;
                 float omega = sqrtf(k / std::max(massEst, 1e-6f));
-                float velPhys = g_config.sbInitialImpulse * omega * scale * edgeRatio;
+                float velPhys = g_config.sbClothInitialImpulse * omega * scale;
                 p.prevY = p.restY - velPhys;
             }
-
-            // boundaryFade: 基于到网格边缘的距离
-            float edgeDistI = (float)std::min(pi, pdiv - 1 - pi);
-            float edgeDistJ = (float)std::min(pj, pdiv - 1 - pj);
-            float edgeDist = (float)std::min(edgeDistI, edgeDistJ);
-            float fadeRange = (pdiv - 1) * 0.3f;
-            float rawFade = std::min(edgeDist / fadeRange, 1.0f);
-            p.boundaryFade = rawFade * rawFade * (3.0f - 2.0f * rawFade);  // smoothstep
 
             activeIndices.push_back(idx);
         }
     }
 
     // 设置每质点质量
-    float invMassPerParticle = (g_config.sbMass > 1e-6f) ? 1.0f / g_config.sbMass : 1e6f;
+    float invMassPerParticle = (g_config.sbClothMass > 1e-6f) ? 1.0f / g_config.sbClothMass : 1e6f;
     for (int idx : activeIndices) {
         if (particles[idx].invMass > 0)
             particles[idx].invMass = invMassPerParticle;
@@ -565,8 +554,8 @@ void SoftBodyDeformer::rebuildFullMesh() {
 
     active = !constraints.empty();
     computeRenderVertices();
-    dbgPrint("[柔体] rebuildFullMesh: physDiv=%d, 质点=%zu(自由=%d), 约束=%zu, scale=%.3f, renderDiv=%d\n",
-             pdiv, activeIndices.size(), freeCount, constraints.size(), scale, meshDiv);
+    dbgPrint("[布料] rebuildFullMesh: physDiv=%d, 质点=%zu(全部自由), 约束=%zu, scale=%.3f, renderDiv=%d\n",
+             pdiv, activeIndices.size(), constraints.size(), scale, meshDiv);
 }
 
 
@@ -634,15 +623,31 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
     // 转换为Verlet速度保留因子: retention = 1 - damping
     // mass影响有效阻尼: mass越大 → 阻尼越低 → 振荡越多恢复越慢
     // 这样mass参数有实际效果且不会导致数值不稳定
-    float massFactor = std::min(g_config.sbMass, 10.0f);  // clamp避免极端值
-    float effDamping = g_config.sbDamping / std::max(0.01f, massFactor);
+    // 全图布料模式: 使用独立布料参数
+    float clothMass, clothDamping, clothSpringK, clothStiffness, clothDragInf;
+    if (fullMeshMode) {
+        clothMass = g_config.sbClothMass;
+        clothDamping = g_config.sbClothDamping;
+        clothSpringK = g_config.sbClothSpringK;
+        clothStiffness = g_config.sbClothStiffness;
+        clothDragInf = g_config.sbClothDragInfluence;
+    } else {
+        clothMass = g_config.sbMass;
+        clothDamping = g_config.sbDamping;
+        clothSpringK = g_config.sbSpringK;
+        clothStiffness = g_config.sbStiffness;
+        clothDragInf = g_config.sbDragInfluence;
+    }
+
+    float massFactor = std::min(clothMass, 10.0f);  // clamp避免极端值
+    float effDamping = clothDamping / std::max(0.01f, massFactor);
     effDamping = std::clamp(effDamping, 0.0f, 0.99f);
     float damping = 1.0f - effDamping;
-    float g = g_config.sbGravity;       // 9.8 m/s²
+    float g = fullMeshMode ? 0.0f : g_config.sbGravity;  // 布料模式无重力
     int iterations = g_config.sbIterations;
-    float stiffness = g_config.sbStiffness;
+    float stiffness = clothStiffness;
     float scale = g_config.sbScale;
-    float dragInf = g_config.sbDragInfluence;
+    float dragInf = clothDragInf;
     float domeHeight = fullMeshMode ? 0.0f : g_config.sbDomeHeight;
 
     // Müller et al. 2008 刚度映射: 使stiffness与迭代次数无关
@@ -665,7 +670,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
 
             // 有效弹簧刚度 = 基础弹簧 × 材料刚度
             float mass = 1.0f / p.invMass;
-            float k = g_config.sbSpringK * stiffness;
+            float k = clothSpringK * stiffness;
 
             // 穹顶高度影响边缘支撑强度 (半球物理类比):
             // 半球面上边缘处表面接近垂直 → 支撑力趋近于0

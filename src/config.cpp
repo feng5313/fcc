@@ -107,6 +107,21 @@ void IccConfig::load(const std::string& path) {
             sbDomeHeight = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
         else if (match("sb_collision_iterations") || match("sbcollisioniterations"))
             sbCollisionIterations = std::clamp(std::atoi(val.c_str()), 0, 16);
+        // 布料模式参数
+        else if (match("sb_cloth_mesh_divisions") || match("sbclothmeshdivisions"))
+            sbClothMeshDivisions = std::clamp(std::atoi(val.c_str()), 4, 128);
+        else if (match("sb_cloth_mass") || match("sbclothmass"))
+            sbClothMass = std::max(0.001f, (float)std::atof(val.c_str()));
+        else if (match("sb_cloth_damping") || match("sbclothdamping"))
+            sbClothDamping = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
+        else if (match("sb_cloth_spring_k") || match("sbclothspringk"))
+            sbClothSpringK = std::max(0.0f, (float)std::atof(val.c_str()));
+        else if (match("sb_cloth_stiffness") || match("sbclothstiffness"))
+            sbClothStiffness = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
+        else if (match("sb_cloth_drag_influence") || match("sbclothdraginfluence"))
+            sbClothDragInfluence = (float)std::atof(val.c_str());
+        else if (match("sb_cloth_initial_impulse") || match("sbclothinitialimpulse"))
+            sbClothInitialImpulse = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("sb_rmb_impulse") || match("sbrmbimpulse"))
             sbRmbImpulse = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("sb_rmb_impulse_radius") || match("sbrmbimpulseradius"))
@@ -161,6 +176,13 @@ void IccConfig::save(const std::string& path) const {
     file << "sb_initial_impulse = " << sbInitialImpulse << "\n";
     file << "sb_dome_height = " << sbDomeHeight << "\n";
     file << "sb_collision_iterations = " << sbCollisionIterations << "\n";
+    file << "sb_cloth_mesh_divisions = " << sbClothMeshDivisions << "\n";
+    file << "sb_cloth_mass = " << sbClothMass << "\n";
+    file << "sb_cloth_damping = " << sbClothDamping << "\n";
+    file << "sb_cloth_spring_k = " << sbClothSpringK << "\n";
+    file << "sb_cloth_stiffness = " << sbClothStiffness << "\n";
+    file << "sb_cloth_drag_influence = " << sbClothDragInfluence << "\n";
+    file << "sb_cloth_initial_impulse = " << sbClothInitialImpulse << "\n";
     file << "sb_rmb_impulse = " << sbRmbImpulse << "\n";
     file << "sb_rmb_impulse_radius = " << sbRmbImpulseRadius << "\n";
     file << "sb_rmb_drag_break = " << sbRmbDragBreak << "\n";

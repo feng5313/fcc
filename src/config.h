@@ -54,6 +54,16 @@ struct IccConfig {
     // 柔体间碰撞 (参考softbodies project)
     int   sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
 
+    // 全图布料模式 (无曲线时: 整张图片作为布料)
+    // 独立于曲线柔体参数, 模拟真实布料物理
+    int   sbClothMeshDivisions = 16;  // 布料物理网格细分数(16=16×16=256质点, 轻量)
+    float sbClothMass = 0.15f;        // 布料质点质量(kg): 越大惯性越强, 拖动时变形越明显
+    float sbClothDamping = 0.02f;     // 布料阻尼(0=永振荡, 0.02=微弹, 0.1=明显阻尼, 1=瞬间停止)
+    float sbClothSpringK = 2.0f;      // 布料弹簧刚度(N/m): 回弹力, 越小越柔软
+    float sbClothStiffness = 0.8f;    // 布料PBD约束刚度(0~1): 保持网格形状
+    float sbClothDragInfluence = 0.5f;// 布料拖拽惯性(m/s²): 拖动时内部质点滞后程度
+    float sbClothInitialImpulse = 0.0f;// 布料初始冲量: 0=无, >0=打开图片时轻微晃动
+
     // 右键交互
     float sbRmbImpulse = 1.6f;        // 右键单击深度冲量(米): 由画面外向画面里
     float sbRmbImpulseRadius = 0.055f;// 右键单击冲量影响半径(归一化坐标)

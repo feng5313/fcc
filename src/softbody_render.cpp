@@ -42,6 +42,13 @@ struct SBConfigSnapshot {
     float shadowBlur;
     float shadowSpread;
     int   sbCollisionIterations;
+    int   sbClothMeshDivisions;
+    float sbClothMass;
+    float sbClothDamping;
+    float sbClothSpringK;
+    float sbClothStiffness;
+    float sbClothDragInfluence;
+    float sbClothInitialImpulse;
 
     bool operator==(const SBConfigSnapshot& o) const {
         return sbScale == o.sbScale &&
@@ -58,7 +65,14 @@ struct SBConfigSnapshot {
                sbDomeHeight == o.sbDomeHeight &&
                shadowBlur == o.shadowBlur &&
                shadowSpread == o.shadowSpread &&
-               sbCollisionIterations == o.sbCollisionIterations;
+               sbCollisionIterations == o.sbCollisionIterations &&
+               sbClothMeshDivisions == o.sbClothMeshDivisions &&
+               sbClothMass == o.sbClothMass &&
+               sbClothDamping == o.sbClothDamping &&
+               sbClothSpringK == o.sbClothSpringK &&
+               sbClothStiffness == o.sbClothStiffness &&
+               sbClothDragInfluence == o.sbClothDragInfluence &&
+               sbClothInitialImpulse == o.sbClothInitialImpulse;
     }
 };
 
@@ -68,7 +82,10 @@ static SBConfigSnapshot snapshotConfig() {
         g_config.sbIterations, g_config.sbDamping, g_config.sbGravity,
         g_config.sbDragInfluence, g_config.sbStiffness, g_config.sbSpringK,
         g_config.sbInitialImpulse, g_config.sbPokeStrength, g_config.sbDomeHeight,
-        g_config.shadowBlur, g_config.shadowSpread, g_config.sbCollisionIterations
+        g_config.shadowBlur, g_config.shadowSpread, g_config.sbCollisionIterations,
+        g_config.sbClothMeshDivisions, g_config.sbClothMass, g_config.sbClothDamping,
+        g_config.sbClothSpringK, g_config.sbClothStiffness,
+        g_config.sbClothDragInfluence, g_config.sbClothInitialImpulse
     };
 }
 
