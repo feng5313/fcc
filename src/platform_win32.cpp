@@ -143,12 +143,6 @@ void updateWindowHitRegion() {
     int y2 = std::min((int)g_viewer.screenH, (int)(cy + halfH));
     if (x2 <= x1 || y2 <= y1) return;
     HRGN rgn = CreateRectRgn(x1, y1, x2, y2);
-    // 信息栏区域
-    if (g_viewer.infoBarVisible) {
-        HRGN bar = CreateRectRgn(0, 0, (int)g_viewer.screenW, 40);
-        CombineRgn(rgn, rgn, bar, RGN_OR);
-        DeleteObject(bar);
-    }
     SetWindowRgn(g_hwnd, rgn, FALSE);
     // SetWindowRgn takes ownership, 不需要DeleteObject(rgn)
 }

@@ -514,16 +514,6 @@ static void processMouse(double curTime) {
     v.lastMouseX = newMouseX;
     v.lastMouseY = newMouseY;
 
-    // 鼠标悬停在信息栏区域时保持信息栏显示（高度~36px含余量）
-    if (cursorPos.y < 36) {
-        if (!v.infoBarVisible) {
-            v.showInfoBar();
-        } else {
-            // 已可见则续期，不重复设needsUpdate
-            v.infoBarHideTime = v.currentTime + g_config.infoBarDurationMs / 1000.0;
-        }
-    }
-
     // 鼠标穿透由 updateWindowHitRegion 处理（每帧更新窗口命中区域）
     bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
     if (v.residentMode) {

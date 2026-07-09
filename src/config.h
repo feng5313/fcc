@@ -57,6 +57,7 @@ struct IccConfig {
 
     // 全图布料模式 (无曲线时: 整张图片作为布料)
     // 独立于曲线柔体参数, 模拟真实布料物理
+    bool clothEnabled = false;       // 全图布料开关(默认关)
     int   sbClothMeshDivisions = 16;  // 布料物理网格细分数(16=16×16=256质点, 轻量)
     float sbClothMass = 0.15f;        // 布料质点质量(kg): 越大惯性越强, 拖动时变形越明显
     float sbClothDamping = 0.02f;     // 布料阻尼(0=永振荡, 0.02=微弹, 0.1=明显阻尼, 1=瞬间停止)

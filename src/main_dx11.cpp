@@ -197,6 +197,10 @@ int main(int argc, char** argv) {
     }
     ShowWindow(g_hwnd, SW_SHOWNORMAL);
 
+    // 应用 always_on_top 配置
+    SetWindowPos(g_hwnd, g_config.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
     // 注册原始鼠标滚轮输入
     RAWINPUTDEVICE rid = {};
     rid.usUsagePage = 0x01; rid.usUsage = 0x02;
@@ -292,6 +296,8 @@ int main(int argc, char** argv) {
         // 配置热重载
         if (g_config.hotReload(configPathStr)) {
             dbgPrint("[配置] icc.ini 已热重载\n");
+            SetWindowPos(g_hwnd, g_config.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                         0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             g_viewer.needsUpdate = true;
         }
 

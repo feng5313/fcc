@@ -207,8 +207,8 @@ void checkSoftBodyRebuild() {
             computeImgBounds();
             g_softbody.rebuild(s_meshDiv);
             s_needsGpuUpload = true;
-        } else if (g_viewer.textureId) {
-            // 无曲线但有图片: 全图布料柔体模式
+        } else if (g_viewer.textureId && g_config.clothEnabled) {
+            // 无曲线但有图片且布料开关开启: 全图布料柔体模式
             g_softbody.fullMeshMode = true;
             g_softbody.setCurves({});
             computeImgBounds();
