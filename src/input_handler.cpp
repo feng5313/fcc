@@ -39,6 +39,16 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
+// WIN32_LEAN_AND_MEAN may skip DROPFILES definition
+#ifndef DROPFILES
+typedef struct _DROPFILES {
+    DWORD pFiles;
+    POINT pt;
+    BOOL  fNC;
+    BOOL  fWide;
+} DROPFILES, *LPDROPFILES;
+#endif
 #endif
 
 namespace fs = std::filesystem;
@@ -424,14 +434,14 @@ static void processKeyboard(double curTime) {
             char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
         });
     } else if (!alt) {
-        // 常规方向键
-        auto doArrow = [&](int vk, float interval, auto fn) {
-            if (GetAsyncKeyState(vk) & 0x8000) {
-                static double s_last = 0;
-                if (curTime - s_last > interval) { fn(); s_last = curTime; }
-            }
+        // 常规方向键（边缘触发：按一次切一张）
+        auto doArrow = [&](int vk, bool& wasDown, auto fn) {
+            bool now = (GetAsyncKeyState(vk) & 0x8000) != 0;
+            if (now && !wasDown) fn();
+            wasDown = now;
         };
-        doArrow(VK_LEFT, 0.15f, [&] {
+        static bool s_leftDown = false, s_rightDown = false, s_upDown = false, s_downDown = false;
+        doArrow(VK_LEFT, s_leftDown, [&] {
             if (ctrl) {
                 rotateBy90(-90);
                 v.imageRotations[v.images.source(v.images.currentIndex())] =
@@ -440,7 +450,7 @@ static void processKeyboard(double curTime) {
                 v.showInfoBar();
             } else showImageSkipSmall(-1);
         });
-        doArrow(VK_RIGHT, 0.15f, [&] {
+        doArrow(VK_RIGHT, s_rightDown, [&] {
             if (ctrl) {
                 rotateBy90(90);
                 v.imageRotations[v.images.source(v.images.currentIndex())] =
@@ -449,8 +459,78 @@ static void processKeyboard(double curTime) {
                 v.showInfoBar();
             } else showImageSkipSmall(1);
         });
-        doArrow(VK_UP, 0.08f, [&] { applyZoomFactor(g_config.keyboardZoomFactor * g_config.zoomSpeedFactor); });
-        doArrow(VK_DOWN, 0.08f, [&] { applyZoomFactor(1.0f / (g_config.keyboardZoomFactor * g_config.zoomSpeedFactor)); });
+        doArrow(VK_UP, s_upDown, [&] { applyZoomFactor(g_config.keyboardZoomFactor); });
+        doArrow(VK_DOWN, s_downDown, [&] { applyZoomFactor(1.0f / g_config.keyboardZoomFactor); });
+    }
+
+    // Ctrl+C：复制当前图片文件到系统剪贴板（供文件浏览器粘贴）
+    if (ctrl && (GetAsyncKeyState(0x43) & 0x8000)) {  // 0x43 = 'C'
+        static double s_lastCopy = 0;
+        if (curTime - s_lastCopy > 0.3) {
+            std::string path = v.images.source(v.images.currentIndex());
+            // 转wide string
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+            std::wstring wpath(wlen, 0);
+            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+
+            // DROPFILES + double-null-terminated wide string
+            size_t dropSize = sizeof(DROPFILES) + wpath.size() * sizeof(wchar_t) + sizeof(wchar_t);
+            HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, dropSize);
+            if (hMem) {
+                auto* df = (DROPFILES*)GlobalLock(hMem);
+                memset(df, 0, dropSize);
+                df->pFiles = sizeof(DROPFILES);
+                df->fWide = TRUE;
+                wchar_t* dst = (wchar_t*)((char*)df + sizeof(DROPFILES));
+                wcscpy(dst, wpath.c_str());
+                dst[wpath.size()] = 0;  // double null terminator
+                GlobalUnlock(hMem);
+
+                if (OpenClipboard(g_hwnd)) {
+                    EmptyClipboard();
+                    SetClipboardData(CF_HDROP, hMem);
+                    CloseClipboard();
+                    v.showToast("已复制文件");
+                } else {
+                    GlobalFree(hMem);
+                }
+            }
+            s_lastCopy = curTime;
+        }
+    }
+
+    // Del键：移动当前文件到回收站 + 更新列表
+    if (GetAsyncKeyState(VK_DELETE) & 0x8000) {
+        static double s_lastDel = 0;
+        if (curTime - s_lastDel > 0.3) {
+            std::string path = v.images.source(v.images.currentIndex());
+            // 转wide string
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+            std::wstring wpath(wlen, 0);
+            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+
+            // SHFileOperationW 移动到回收站
+            wpath.push_back(L'\0');  // double null terminator
+            SHFILEOPSTRUCTW fos = {};
+            fos.hwnd = g_hwnd;
+            fos.wFunc = FO_DELETE;
+            fos.pFrom = wpath.c_str();
+            fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
+            int result = SHFileOperationW(&fos);
+            if (result == 0) {
+                // 从列表中删除并切换到下一张
+                int newIdx = v.images.removeAt(v.images.currentIndex());
+                if (v.images.empty()) {
+                    v.shouldExit = true;
+                } else {
+                    showImage(newIdx);
+                    v.showToast("已移到回收站");
+                }
+            } else {
+                v.showToast("删除失败");
+            }
+            s_lastDel = curTime;
+        }
     }
 
     // R 键：顺时针旋转 90 度

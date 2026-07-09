@@ -172,3 +172,21 @@ std::vector<int> ImageList::preloadOrder(int maxCount) const {
         result.resize(maxCount);
     return result;
 }
+
+int ImageList::removeAt(int idx) {
+    if (entries.empty() || idx < 0 || idx >= (int)entries.size()) return currentIdx;
+    entries.erase(entries.begin() + idx);
+    sources.erase(sources.begin() + idx);
+    if (entries.empty()) {
+        currentIdx = 0;
+        return 0;
+    }
+    // 调整当前索引
+    if (idx < currentIdx) {
+        currentIdx--;
+    } else if (idx == currentIdx) {
+        if (currentIdx >= (int)entries.size())
+            currentIdx = 0;  // 回绕
+    }
+    return currentIdx;
+}

@@ -47,6 +47,10 @@ public:
     // 预加载优先级列表：按从 currentIdx 循环距离排序的索引
     std::vector<int> preloadOrder(int maxCount) const;
 
+    // 删除指定索引的条目，返回新的当前索引
+    // 如果删除的是当前项，当前索引指向下一项（或回绕）
+    int removeAt(int idx);
+
 private:
     std::vector<ImageEntry> entries;
     std::vector<std::string> sources;  // EUI-NEO 图像源的绝对路径字符串
