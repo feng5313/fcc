@@ -165,6 +165,29 @@ void IccConfig::load(const std::string& path) {
             residentHoldDuration = std::max(0.1f, (float)std::atof(val.c_str()));
         else if (match("long_press_max_duration") || match("longpressmaxduration"))
             longPressMaxDuration = std::max(0.5f, (float)std::atof(val.c_str()));
+        // EDSR超分辨率配置
+        else if (match("sr_enabled") || match("srenabled"))
+            srEnabled = (toLower(val) == "true" || val == "1");
+        else if (match("sr_gpu_device") || match("srgpudevice"))
+            srGpuDevice = val;
+        else if (match("sr_trigger_zoom") || match("srtriggerzoom"))
+            srTriggerZoomFullscreen = std::max(1.01f, (float)std::atof(val.c_str()));
+        else if (match("sr_trigger_zoom_fullscreen") || match("srtriggerzoomfullscreen"))
+            srTriggerZoomFullscreen = std::max(1.01f, (float)std::atof(val.c_str()));
+        else if (match("sr_trigger_zoom_small") || match("srtriggerzoomsmall"))
+            srTriggerZoomSmall = std::max(1.01f, (float)std::atof(val.c_str()));
+        else if (match("sr_idle_ms") || match("sridlems"))
+            srIdleMs = std::max(100, std::atoi(val.c_str()));
+        else if (match("sr_model_path") || match("srmodelpath"))
+            srModelPath = val;
+        else if (match("sr_tile_size") || match("srtilesize"))
+            srTileSize = std::clamp(std::atoi(val.c_str()), 32, 512);
+        else if (match("sr_tile_overlap") || match("srtileoverlap"))
+            srTileOverlap = std::clamp(std::atoi(val.c_str()), 4, 64);
+        else if (match("sr_memory_pct") || match("srmemorypct"))
+            srMemoryPct = std::clamp(std::atoi(val.c_str()), 20, 95);
+        else if (match("sr_scale_factor") || match("srscalefactor"))
+            srScaleFactor = std::clamp(std::atoi(val.c_str()), 2, 8);
     }
 }
 
@@ -228,6 +251,16 @@ void IccConfig::save(const std::string& path) const {
     file << "rmb_hold_duration = " << rmbHoldDuration << "\n";
     file << "resident_hold_duration = " << residentHoldDuration << "\n";
     file << "long_press_max_duration = " << longPressMaxDuration << "\n";
+    file << "sr_enabled = " << (srEnabled ? "true" : "false") << "\n";
+    file << "sr_gpu_device = " << srGpuDevice << "\n";
+    file << "sr_trigger_zoom_fullscreen = " << srTriggerZoomFullscreen << "\n";
+    file << "sr_trigger_zoom_small = " << srTriggerZoomSmall << "\n";
+    file << "sr_idle_ms = " << srIdleMs << "\n";
+    file << "sr_model_path = " << srModelPath << "\n";
+    file << "sr_tile_size = " << srTileSize << "\n";
+    file << "sr_tile_overlap = " << srTileOverlap << "\n";
+    file << "sr_memory_pct = " << srMemoryPct << "\n";
+    file << "sr_scale_factor = " << srScaleFactor << "\n";
 }
 
 // ============================================================================

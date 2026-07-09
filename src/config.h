@@ -88,6 +88,18 @@ struct IccConfig {
     float residentHoldDuration = 0.5f; // 驻留模式左键长按触发时长(秒)
     float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按
 
+    // EDSR 超分辨率放大
+    bool  srEnabled = true;            // 超分辨率开关（默认开）
+    std::string srGpuDevice = "RTX 2080 Ti"; // EDSR使用的GPU设备名
+    float srTriggerZoomFullscreen = 1.5f; // 超过全屏时的最小SR触发比例（停止操作300ms后）
+    float srTriggerZoomSmall = 2.0f;    // 未超全屏时的最小SR触发比例（停止操作300ms后）
+    int   srIdleMs = 300;              // 停止缩放/拖动后的等待时间（毫秒）
+    std::string srModelPath = "3rd/models/EDSR_x4.onnx"; // EDSR ONNX模型路径
+    int   srTileSize = 128;            // 分块推理大小（像素）
+    int   srTileOverlap = 16;          // 分块重叠大小（像素，避免拼接缝）
+    int   srMemoryPct = 80;            // SR缓存内存预算（系统内存百分比）
+    int   srScaleFactor = 4;           // EDSR放大倍数（4=EDSR_x4）
+
 
     void load(const std::string& path);
     void save(const std::string& path) const;

@@ -110,6 +110,8 @@ add_executable(icc WIN32
     src/config.cpp
     src/image_list.cpp
     src/video_player.cpp
+    src/sr_engine.cpp
+    src/sr_manager.cpp
     src/backward.cpp
 )
 
@@ -153,10 +155,12 @@ if(EXISTS "${OPENCV_LIB_DIR}/libopencv_imgcodecs4110.dll.a")
         "${OPENCV_SRC_DIR}/modules/core/include"
         "${OPENCV_SRC_DIR}/modules/imgproc/include"
         "${OPENCV_SRC_DIR}/modules/imgcodecs/include"
+        "${OPENCV_SRC_DIR}/modules/dnn/include"
         "${OPENCV_MINGW_DIR}"
     )
     target_link_directories(icc PRIVATE "${OPENCV_LIB_DIR}")
     target_link_libraries(icc PRIVATE
+        "${OPENCV_LIB_DIR}/libopencv_dnn4110.dll.a"
         "${OPENCV_LIB_DIR}/libopencv_imgcodecs4110.dll.a"
         "${OPENCV_LIB_DIR}/libopencv_imgproc4110.dll.a"
         "${OPENCV_LIB_DIR}/libopencv_core4110.dll.a"
@@ -172,7 +176,10 @@ if(EXISTS "${OPENCV_LIB_DIR}/libopencv_imgcodecs4110.dll.a")
     add_custom_command(TARGET icc POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${OPENCV_BIN_DIR}/libopencv_imgcodecs4110.dll" $<TARGET_FILE_DIR:icc>)
-    message(STATUS "OpenCV (MinGW): ${OPENCV_MINGW_DIR}")
+    add_custom_command(TARGET icc POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${OPENCV_BIN_DIR}/libopencv_dnn4110.dll" $<TARGET_FILE_DIR:icc>)
+    message(STATUS "OpenCV (MinGW): ${OPENCV_MINGW_DIR} (with DNN)")
 else()
     message(STATUS "OpenCV NOT found")
 endif()
