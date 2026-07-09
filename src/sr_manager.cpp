@@ -12,6 +12,10 @@
 #include "render_backend.h"
 #include "log.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
@@ -149,11 +153,28 @@ void initSRManager() {
         return;
     }
 
-    // 解析模型路径（相对于工作目录或绝对路径）
+    // 解析模型路径（相对于exe目录、工作目录或绝对路径）
     fs::path modelPath = g_config.srModelPath;
     if (!modelPath.is_absolute()) {
         // 尝试从exe目录解析
-        // modelPath 将在运行时解析
+        fs::path resolved;
+#ifdef _WIN32
+        char exePath[MAX_PATH];
+        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+            fs::path exeDir = fs::path(exePath).parent_path();
+            // 尝试: exe目录/模型路径, exe上级目录/模型路径
+            fs::path tryPaths[] = {
+                exeDir / modelPath,
+                exeDir.parent_path() / modelPath,
+            };
+            for (auto& tp : tryPaths) {
+                if (fs::exists(tp)) { resolved = tp; break; }
+            }
+        }
+#endif
+        if (!resolved.empty()) {
+            modelPath = resolved;
+        }
     }
 
     if (!fs::exists(modelPath)) {
