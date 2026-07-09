@@ -328,11 +328,11 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
             {MPV_RENDER_PARAM_SW_POINTER, outPixels},
             {MPV_RENDER_PARAM_INVALID, nullptr}
         };
+        mpv_render_context_render(m_mpvGl, renderParams);
         if (m_fileLoaded && m_frameW > 0 && m_frameH > 0 && m_videoReconfigured) {
             rendered = true;
             m_firstFrameReady = true;
         }
-        m_fileChanged = false;
         m_fileChanged = false;
     }
     mpv_render_context_report_swap(m_mpvGl);
