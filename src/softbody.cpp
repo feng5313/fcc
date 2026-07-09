@@ -934,18 +934,16 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     float targetX = (normU * 2.0f - 1.0f) * scale;
     float targetY = (normV * 2.0f - 1.0f) * scale;
 
-    // 全图布料模式: 右键拖拽与曲线模式共用高斯衰减拖拽逻辑
-    // （左键拖拽才用速度力，右键拖拽直接操作质点位置）
-
-    // 曲线模式
+    // 全图布料模式使用独立右键拖拽参数, 曲线模式使用曲线参数
     auto& center = particles[draggedIdx];
     if (center.invMass <= 0) { draggedIdx = -1; return; }
-    float dragRadius = g_config.sbRmbDragRadius;
-    float dragStrength = g_config.sbRmbDragStrength;
+    float dragRadius = fullMeshMode ? g_config.sbClothRmbDragRadius : g_config.sbRmbDragRadius;
+    float dragStrength = fullMeshMode ? g_config.sbClothRmbDragStrength : g_config.sbRmbDragStrength;
+    float dragBreak = fullMeshMode ? g_config.sbClothRmbDragBreak : g_config.sbRmbDragBreak;
     float dispNDC_X = (targetX - center.restX) / scale;
     float dispNDC_Y = (targetY - center.restY) / scale;
     float dispNDC = sqrtf(dispNDC_X * dispNDC_X + dispNDC_Y * dispNDC_Y);
-    if (dispNDC > g_config.sbRmbDragBreak) { draggedIdx = -1; return; }
+    if (dispNDC > dragBreak) { draggedIdx = -1; return; }
     float sigma2 = dragRadius * dragRadius * 0.5f;
     float dragDirX = targetX - center.restX;
     float dragDirY = targetY - center.restY;

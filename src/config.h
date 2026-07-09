@@ -69,6 +69,11 @@ struct IccConfig {
     float sbClothDragInfluence = 0.5f;// 布料拖拽惯性(m/s²): 拖动时内部质点滞后程度
     float sbClothInitialImpulse = 0.0f;// 布料初始冲量: 0=无, >0=打开图片时轻微晃动
 
+    // 布料模式右键拖拽参数 (独立于曲线模式)
+    float sbClothRmbDragBreak = 0.3f;     // 布料右键拖拽截断距离(归一化NDC)
+    float sbClothRmbDragRadius = 0.15f;   // 布料右键拖拽影响半径(归一化坐标)
+    float sbClothRmbDragStrength = 0.3f;  // 布料右键拖拽力度(0~1)
+
     // 右键交互
     float sbRmbImpulse = 1.6f;        // 右键单击深度冲量(米): 由画面外向画面里
     float sbRmbImpulseRadius = 0.055f;// 右键单击冲量影响半径(归一化坐标)
