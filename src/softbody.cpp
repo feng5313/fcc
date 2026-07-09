@@ -686,18 +686,11 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
 
             // 拖拽惯性力:
             // - 曲线模式: 边缘固定, 均匀施加 → 内部滞后于边缘 → 变形
-            // - 布料模式: 无固定边缘, 高斯衰减施加(鼠标附近最强) → 近处先动远处滞后 → 拉伸
+            // - 布料模式: 由grabNearest/dragGrabbed直接抓取质点, 不用速度力
             float dragEff;
-            if (fullMeshMode && mouseU >= 0.0f) {
-                // 布料模式: 力集中在鼠标附近, 高斯衰减传播
-                float du = p.ndcX * 0.5f + 0.5f - mouseU;
-                float dv = p.ndcY * 0.5f + 0.5f - mouseV;
-                float dist2 = du * du + dv * dv;
-                float dragRadius = 0.35f;
-                float falloff = expf(-dist2 / (dragRadius * dragRadius * 0.5f));
-                dragEff = dragInf * falloff;
+            if (fullMeshMode) {
+                dragEff = 0.0f;  // 布料模式: 拖拽由grab机制处理, 不用速度力
             } else {
-                // 曲线模式: 均匀力 + 边缘增强
                 dragEff = dragInf * (1.0f + edgeWeak * domeHeight * 4.0f);
             }
 
@@ -845,20 +838,28 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     float targetX = (normU * 2.0f - 1.0f) * scale;
     float targetY = (normV * 2.0f - 1.0f) * scale;
 
-    // 截断检测: 中心质点位移量超过阈值(归一化NDC空间)则释放
-    // 直接用NDC位移作为度量, 不依赖弹簧k(弹簧k极小导致force总是极小)
-    float dispNDC_X = (targetX - center.restX) / scale;  // 物理坐标→NDC
+    // 全图布料模式用更大的半径和力度
+    float dragRadius, dragStrength, dragBreak;
+    if (fullMeshMode) {
+        dragRadius = 0.3f;       // 布料影响半径大
+        dragStrength = 0.5f;     // 力度强
+        dragBreak = 0.8f;        // 允许大位移
+    } else {
+        dragRadius = g_config.sbRmbDragRadius;
+        dragStrength = g_config.sbRmbDragStrength;
+        dragBreak = g_config.sbRmbDragBreak;
+    }
+
+    // 截断检测
+    float dispNDC_X = (targetX - center.restX) / scale;
     float dispNDC_Y = (targetY - center.restY) / scale;
     float dispNDC = sqrtf(dispNDC_X * dispNDC_X + dispNDC_Y * dispNDC_Y);
-    if (dispNDC > g_config.sbRmbDragBreak) {
+    if (dispNDC > dragBreak) {
         draggedIdx = -1;
         return;
     }
 
-    // 影响半径内的所有自由质点都受力, 高斯衰减
-    float radius = g_config.sbRmbDragRadius;
-    float sigma2 = radius * radius * 0.5f;
-    float dragStrength = g_config.sbRmbDragStrength;
+    float sigma2 = dragRadius * dragRadius * 0.5f;
 
     // 拖动方向 = 鼠标当前位置相对抓取初始位置的位移(物理坐标)
     float dragDirX = targetX - center.restX;
@@ -871,7 +872,7 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
         float cu = p.ndcX * 0.5f + 0.5f - dragCenterU;
         float cv = p.ndcY * 0.5f + 0.5f - dragCenterV;
         float cd2 = cu * cu + cv * cv;
-        if (cd2 > radius * radius) continue;
+        if (cd2 > dragRadius * dragRadius) continue;
 
         // 高斯衰减权重
         float falloff = expf(-cd2 / sigma2);
