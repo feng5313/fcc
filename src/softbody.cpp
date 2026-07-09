@@ -518,6 +518,10 @@ void SoftBodyDeformer::rebuildFullMesh() {
             if (isAnchor) {
                 p.invMass = 0;  // 固定锚点
                 p.boundaryFade = 0;  // 固定点不变形
+                // 记录4个锚点索引
+                int anchorSlot = (pi == ax0 ? 0 : 1) + (pj == ay0 ? 0 : 2);
+                if (anchorSlot >= 0 && anchorSlot < 4)
+                    clothAnchors[anchorSlot] = idx;
             } else {
                 p.invMass = 1.0f;
                 freeCount++;
@@ -838,55 +842,65 @@ int SoftBodyDeformer::grabNearest(float normU, float normV, float maxRadius) {
 }
 
 // ============================================================================
-// dragGrabbed — 范围柔性拖动: 以中心质点为原点, 拖动力度高斯衰减
-// 使用力驱动(修改prevPosition产生速度), 让弹簧+PBD自然限制位移
+// dragGrabbed — 拖拽：布料模式拖动4锚点, 曲线模式高斯衰减拖动
 // ============================================================================
 void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     if (draggedIdx < 0 || draggedIdx >= (int)particles.size()) { draggedIdx = -1; return; }
-    auto& center = particles[draggedIdx];
-    if (center.invMass <= 0) { draggedIdx = -1; return; }
 
     float scale = g_config.sbScale;
-
-    // 鼠标在物理空间的目标位置
     float targetX = (normU * 2.0f - 1.0f) * scale;
     float targetY = (normV * 2.0f - 1.0f) * scale;
 
-    // 全图布料模式: 无截断, 无力度限制
-    float dragRadius, dragStrength;
+    // 全图布料模式: 拖拽4个锚点, PBD弹簧自然传播到内部质点
     if (fullMeshMode) {
-        dragRadius = 0.3f;       // 布料影响半径大
-        dragStrength = 0.5f;     // 力度强
-        // 无截断!
-    } else {
-        dragRadius = g_config.sbRmbDragRadius;
-        dragStrength = g_config.sbRmbDragStrength;
-    }
-
-    // 截断检测 (仅曲线模式)
-    if (!fullMeshMode) {
-        float dispNDC_X = (targetX - center.restX) / scale;
-        float dispNDC_Y = (targetY - center.restY) / scale;
-        float dispNDC = sqrtf(dispNDC_X * dispNDC_X + dispNDC_Y * dispNDC_Y);
-        if (dispNDC > g_config.sbRmbDragBreak) {
-            draggedIdx = -1;
-            return;
+        for (int a = 0; a < 4; a++) {
+            int ai = clothAnchors[a];
+            if (ai < 0 || ai >= (int)particles.size()) continue;
+            auto& anchor = particles[ai];
+            float cu = anchor.ndcX * 0.5f + 0.5f - dragCenterU;
+            float cv = anchor.ndcY * 0.5f + 0.5f - dragCenterV;
+            float dist2 = cu * cu + cv * cv;
+            float falloff = expf(-dist2 / 0.15f);
+            float goalOffX = (targetX - anchor.restX) * falloff;
+            float goalOffY = (targetY - anchor.restY) * falloff;
+            float curOffX = anchor.px - anchor.restX;
+            float curOffY = anchor.py - anchor.restY;
+            float fx = (goalOffX - curOffX) * 0.5f;
+            float fy = (goalOffY - curOffY) * 0.5f;
+            anchor.prevX = anchor.px - fx;
+            anchor.prevY = anchor.py - fy;
         }
+        return;
     }
 
-    // 全图布料模式: 只移动被抓取的单个质点, PBD弹簧自然传播
-    if (fullMeshMode) {
-        // 直接设置质点位置到鼠标位置（力驱动通过prev偏移实现）
-        float curOffsetX = center.px - center.restX;
-        float curOffsetY = center.py - center.restY;
-        float goalOffsetX = targetX - center.restX;
-        float goalOffsetY = targetY - center.restY;
-        // 用Verlet速度模拟弹簧追踪: prev = pos - (goal-current)*strength
-        float fx = (goalOffsetX - curOffsetX) * 0.8f;
-        float fy = (goalOffsetY - curOffsetY) * 0.8f;
-        center.prevX = center.px - fx;
-        center.prevY = center.py - fy;
-        return;
+    // 曲线模式
+    auto& center = particles[draggedIdx];
+    if (center.invMass <= 0) { draggedIdx = -1; return; }
+    float dragRadius = g_config.sbRmbDragRadius;
+    float dragStrength = g_config.sbRmbDragStrength;
+    float dispNDC_X = (targetX - center.restX) / scale;
+    float dispNDC_Y = (targetY - center.restY) / scale;
+    float dispNDC = sqrtf(dispNDC_X * dispNDC_X + dispNDC_Y * dispNDC_Y);
+    if (dispNDC > g_config.sbRmbDragBreak) { draggedIdx = -1; return; }
+    float sigma2 = dragRadius * dragRadius * 0.5f;
+    float dragDirX = targetX - center.restX;
+    float dragDirY = targetY - center.restY;
+    for (int idx : activeIndices) {
+        if (particles[idx].invMass <= 0) continue;
+        auto& p = particles[idx];
+        float cu = p.ndcX * 0.5f + 0.5f - dragCenterU;
+        float cv = p.ndcY * 0.5f + 0.5f - dragCenterV;
+        float cd2 = cu * cu + cv * cv;
+        if (cd2 > dragRadius * dragRadius) continue;
+        float falloff = expf(-cd2 / sigma2);
+        float goalOffsetX = dragDirX * falloff;
+        float goalOffsetY = dragDirY * falloff;
+        float curOffsetX = p.px - p.restX;
+        float curOffsetY = p.py - p.restY;
+        float fx = (goalOffsetX - curOffsetX) * dragStrength;
+        float fy = (goalOffsetY - curOffsetY) * dragStrength;
+        p.prevX = p.px - fx;
+        p.prevY = p.py - fy;
     }
 }
 

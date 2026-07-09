@@ -97,6 +97,8 @@ struct SoftBodyDeformer {
     int  draggedIdx = -1;       // 中心质点索引
     float dragCenterU = 0;      // 抓取时的归一化UV
     float dragCenterV = 0;
+    // 布料模式4个锚点索引(固定点)
+    int clothAnchors[4] = {-1, -1, -1, -1};
     void reset();
     void clear();
     void initFlatMesh();
