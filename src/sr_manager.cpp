@@ -84,17 +84,19 @@ static bool shouldTriggerSR(double curTime) {
     float fitRatio = v.baseW / (float)v.currentNaturalW;
     float actualZoom = fitRatio * v.scale;
 
-    // 判断图片是否超过全屏
+    // 显示尺寸
     float dispW = v.baseW * v.scale;
     float dispH = v.baseH * v.scale;
-    bool exceedsFullscreen = (dispW >= v.screenW || dispH >= v.screenH);
 
-    bool trigger = false;
-    if (exceedsFullscreen && actualZoom >= g_config.srTriggerZoomFullscreen) {
-        trigger = true;
-    } else if (!exceedsFullscreen && actualZoom >= g_config.srTriggerZoomSmall) {
-        trigger = true;
-    }
+    // 触发条件（均需停止操作300ms后）:
+    // 1. 高或宽之一超过全屏的150%
+    // 2. 未超全屏但缩放比例超过200%
+    bool exceedsFullscreen150 = (dispW >= v.screenW * g_config.srTriggerZoomFullscreen ||
+                                  dispH >= v.screenH * g_config.srTriggerZoomFullscreen);
+    bool notExceedBut200 = (dispW < v.screenW && dispH < v.screenH &&
+                             actualZoom >= g_config.srTriggerZoomSmall);
+
+    bool trigger = exceedsFullscreen150 || notExceedBut200;
 
     return trigger;
 }
@@ -224,9 +226,13 @@ static void applySRResult(const SRResult& result) {
 
     if (!result.success || result.output.empty()) return;
 
+    // SR输出是BGR uint8，后端需要RGBA
+    cv::Mat rgba;
+    cv::cvtColor(result.output, rgba, cv::COLOR_BGR2RGBA);
+
     // 创建新纹理
     render::TexHandle newTex = render::g_backend->createTexture(
-        result.output.data, result.output.cols, result.output.rows);
+        rgba.data, rgba.cols, rgba.rows);
     if (newTex == render::INVALID_TEX) {
         dbgPrint("[SR] 创建纹理失败\n");
         return;
