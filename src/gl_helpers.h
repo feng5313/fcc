@@ -1,9 +1,22 @@
 #pragma once
 // ============================================================================
 // icc — GL 工具函数：FBO 管理、PBO 异步回读、GL 扩展加载
+// DX11 模式下全部为空操作（DX11 自带 swapchain + DirectComposition）
 // ============================================================================
 
 #include <cstdint>
+
+#ifdef ICC_USE_DX11
+// DX11 模式：不需要 FBO/PBO/OpenGL，提供空壳声明供其他文件编译
+namespace render { class Backend; }
+extern int g_fboW;
+extern int g_fboH;
+extern unsigned char* g_pixelBuffer;
+extern int g_maxTextureSize;
+void initFBOFuncs();
+bool ensureFBO(int w, int h);
+#else
+// OpenGL 模式：完整 FBO/PBO 实现
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -51,3 +64,5 @@ bool ensureFBO(int w, int h);
 #ifdef _WIN32
 void ensurePBOs();
 #endif
+
+#endif // ICC_USE_DX11

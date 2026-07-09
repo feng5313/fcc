@@ -7,7 +7,12 @@
 #include "viewer.h"
 #include "config.h"
 
+#ifdef ICC_USE_DX11
+extern "C" uint32_t dx11CreateTexture(const uint8_t*, int, int);
+extern "C" void dx11DestroyTexture(uint32_t);
+#else
 #include "imgui_impl_opengl3_loader.h"
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -75,6 +80,35 @@ size_t estimatePixelCacheSize() {
 }
 
 // ============================================================================
+// 跨后端纹理创建/销毁
+// ============================================================================
+static unsigned int gpuCreateTexture(const uint8_t* rgba, int w, int h) {
+#ifdef ICC_USE_DX11
+    return dx11CreateTexture(rgba, w, h);
+#else
+    unsigned int tex;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return tex;
+#endif
+}
+
+static void gpuDestroyTexture(unsigned int id) {
+    if (!id) return;
+#ifdef ICC_USE_DX11
+    dx11DestroyTexture(id);
+#else
+    glDeleteTextures(1, &id);
+#endif
+}
+
+// ============================================================================
 // LRU 驱逐
 // ============================================================================
 void evictTextures(const std::string& protectCurrent, const std::string& protectPrev) {
@@ -96,7 +130,7 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
         if (oldestKey.empty()) break;
 
         auto& t = g_textureCache[oldestKey];
-        if (t.id) glDeleteTextures(1, &t.id);
+        gpuDestroyTexture(t.id);
 
         {
             std::lock_guard<std::mutex> lk(g_texMutex3D);
@@ -114,14 +148,7 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
 // 纹理上传辅助（仅主线程）
 // ============================================================================
 static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
-    unsigned int tex;
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F); // GL_CLAMP_TO_EDGE
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pd.w, pd.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pd.pixels->data());
+    unsigned int tex = gpuCreateTexture(pd.pixels->data(), pd.w, pd.h);
 
     GLTexture result{tex, pd.w, pd.h,
                      (pd.origW > 0 ? pd.origW : pd.w),

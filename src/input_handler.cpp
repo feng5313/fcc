@@ -18,13 +18,15 @@
 #include "platform_win32.h"
 #endif
 
+#ifndef ICC_USE_DX11
 #include "imgui_impl_opengl3_loader.h"
+#endif
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
 #endif
 #include <GLFW/glfw3.h>
-
+#include "platform_time.h"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -141,13 +143,13 @@ static void mouseButtonCallback(GLFWwindow* window, int button, int action, int 
     auto& v = g_viewer;
     if (button == GLFW_MOUSE_BUTTON_LEFT) {
         if (action == GLFW_PRESS) {
-            v.isDragging = true; v.hasDragged = false; v.mouseDownTime = glfwGetTime();
+            v.isDragging = true; v.hasDragged = false; v.mouseDownTime = platformGetTime();
             double mx, my; glfwGetCursorPos(window, &mx, &my);
             v.dragStartX = mx; v.dragStartY = my; v.dragOffX = v.offsetX; v.dragOffY = v.offsetY;
         } else if (action == GLFW_RELEASE) {
             if (v.isDragging) {
                 v.isDragging = false;
-                if (!v.hasDragged && (glfwGetTime() - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs)
+                if (!v.hasDragged && (platformGetTime() - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs)
                     toggleWheelMode();
             }
         }
@@ -181,9 +183,14 @@ static void scrollCallback(GLFWwindow* window, double xoff, double yoff) {
 }
 
 void registerInputCallbacks() {
+#ifdef ICC_USE_DX11
+    // DX11 模式：输入通过 imgui_impl_win32 的 WndProc 处理
+    // 不需要 GLFW 回调注册
+#else
     glfwSetKeyCallback(g_window, keyCallback);
     glfwSetMouseButtonCallback(g_window, mouseButtonCallback);
     glfwSetCursorPosCallback(g_window, cursorPosCallback);
+#endif
 }
 
 // ============================================================================

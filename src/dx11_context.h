@@ -1,0 +1,59 @@
+#pragma once
+// ============================================================================
+// icc — DX11 渲染上下文：D3D11 设备 + 合成交换链 + DirectComposition
+// 全 GPU 管线，零 CPU 回读，DWM 原生 Alpha 合成
+// ============================================================================
+#ifdef ICC_USE_DX11
+
+#include <cstdint>
+#include <d3d11.h>
+#include <dxgi1_3.h>
+#include <dcomp.h>
+#include <d3dcompiler.h>
+
+// C++ 模式 COM 接口直接使用虚函数调用
+#define SAFE_RELEASE(p) do { if ((p)) { (p)->Release(); (p) = nullptr; } } while(0)
+
+// DX11 全局上下文
+struct DX11Ctx {
+    ID3D11Device*           device = nullptr;
+    ID3D11DeviceContext*    context = nullptr;
+    IDXGISwapChain1*        swapChain = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    IDXGIDevice*            dxgiDevice = nullptr;
+    IDXGIFactory2*          dxgiFactory = nullptr;
+    IDCompositionDevice*    dcompDevice = nullptr;
+    IDCompositionTarget*    dcompTarget = nullptr;
+    IDCompositionVisual*    dcompVisual = nullptr;
+    int                     width = 0;
+    int                     height = 0;
+};
+
+extern DX11Ctx g_dx11;
+
+/// 初始化 D3D11 设备 + 合成交换链 + DirectComposition（透明窗口）
+bool dx11Init(HWND hwnd, int w, int h);
+
+/// 窗口尺寸变化时重建交换链缓冲
+void dx11Resize(int w, int h);
+
+/// 关闭释放所有资源
+void dx11Shutdown();
+
+/// 开始一帧：设置 RTV + viewport
+void dx11BeginFrame();
+
+/// 清屏（预乘 Alpha：颜色 * alpha）
+void dx11Clear(float r, float g, float b, float a);
+
+/// 呈现：异步 Present，DWM 在 GPU 上合成
+void dx11Present();
+
+/// 回读像素（仅测试用：staging texture）
+void dx11Readback(uint8_t* buffer, int w, int h);
+
+/// HLSL 着色器编译辅助
+bool dx11CompileShader(const char* src, const char* entry, const char* target,
+                       ID3DBlob** outBlob);
+
+#endif // ICC_USE_DX11

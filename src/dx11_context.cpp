@@ -1,0 +1,222 @@
+// ============================================================================
+// icc — DX11 渲染上下文实现（C++ COM 虚函数调用）
+// ============================================================================
+#include "dx11_context.h"
+
+#ifdef ICC_USE_DX11
+
+#include "log.h"
+#include <cstdio>
+#include <cstring>
+
+DX11Ctx g_dx11;
+
+// 动态加载函数指针
+typedef HRESULT (WINAPI *PFN_D3D11CreateDevice)(
+    IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
+    const D3D_FEATURE_LEVEL*, UINT, UINT,
+    ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+static PFN_D3D11CreateDevice s_pD3D11CreateDevice = nullptr;
+
+typedef HRESULT (WINAPI *PFN_DCompositionCreateDevice)(IDXGIDevice*, REFIID, void**);
+static PFN_DCompositionCreateDevice s_pDCompositionCreateDevice = nullptr;
+
+typedef HRESULT (WINAPI *PFN_D3DCompile_)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*,
+    ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
+static PFN_D3DCompile_ s_pD3DCompile = nullptr;
+
+static HMODULE g_d3d11dll = nullptr;
+static HMODULE g_dcompdll = nullptr;
+static HMODULE g_d3dcompilerdll = nullptr;
+
+// IID for IDXGIDevice
+static const IID IID_IDXGIDevice_   = { 0x54ec77fa, 0x1377, 0x44e6, { 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0x84, 0x6c } };
+static const IID IID_IDXGIFactory_  = { 0x50c83a1c, 0xe072, 0x4c48, { 0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0 } };
+static const IID IID_ID3D11Texture2D_ = { 0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c } };
+
+static void loadDLLs() {
+    if (g_d3d11dll) return;
+    g_d3d11dll = LoadLibraryW(L"d3d11.dll");
+    if (g_d3d11dll)
+        s_pD3D11CreateDevice = (PFN_D3D11CreateDevice)GetProcAddress(g_d3d11dll, "D3D11CreateDevice");
+    g_dcompdll = LoadLibraryW(L"dcomp.dll");
+    if (g_dcompdll)
+        s_pDCompositionCreateDevice = (PFN_DCompositionCreateDevice)GetProcAddress(g_dcompdll, "DCompositionCreateDevice");
+    g_d3dcompilerdll = LoadLibraryW(L"d3dcompiler_47.dll");
+    if (!g_d3dcompilerdll)
+        g_d3dcompilerdll = LoadLibraryW(L"d3dcompiler_46.dll");
+    if (g_d3dcompilerdll)
+        s_pD3DCompile = (PFN_D3DCompile_)GetProcAddress(g_d3dcompilerdll, "D3DCompile");
+}
+
+bool dx11Init(HWND hwnd, int w, int h) {
+    loadDLLs();
+    if (!s_pD3D11CreateDevice) { dbgPrint("[DX11] D3D11CreateDevice 未加载\n"); return false; }
+
+    // 1. 创建 D3D11 设备
+    D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+    D3D_FEATURE_LEVEL obtainedFL;
+    HRESULT hr = s_pD3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+        0, fls, 2, D3D11_SDK_VERSION,
+        &g_dx11.device, &obtainedFL, &g_dx11.context);
+    if (FAILED(hr)) { dbgPrint("[DX11] D3D11CreateDevice 失败: 0x%08lX\n", hr); return false; }
+    dbgPrint("[DX11] 设备创建成功 FL=0x%X\n", obtainedFL);
+
+    // 2. DXGI 设备 + 工厂
+    hr = g_dx11.device->QueryInterface(IID_IDXGIDevice_, (void**)&g_dx11.dxgiDevice);
+    if (FAILED(hr)) { dbgPrint("[DX11] QueryInterface IDXGIDevice 失败\n"); return false; }
+
+    IDXGIAdapter* adapter = nullptr;
+    g_dx11.dxgiDevice->GetParent(IID_IDXGIDevice_, (void**)&adapter);
+    if (adapter) {
+        adapter->GetParent(IID_IDXGIFactory_, (void**)&g_dx11.dxgiFactory);
+        adapter->Release();
+    }
+    if (!g_dx11.dxgiFactory) { dbgPrint("[DX11] IDXGIFactory2 获取失败\n"); return false; }
+
+    // 3. 合成交换链（关键：PREMULTIPLIED Alpha）
+    DXGI_SWAP_CHAIN_DESC1 scd = {};
+    scd.Width = w; scd.Height = h;
+    scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    scd.SampleDesc.Count = 1;
+    scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    scd.BufferCount = 2;
+    scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+
+    hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
+        (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
+    if (FAILED(hr)) { dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr); return false; }
+
+    // 4. DirectComposition
+    if (s_pDCompositionCreateDevice) {
+        hr = s_pDCompositionCreateDevice(g_dx11.dxgiDevice, __uuidof(IDCompositionDevice), (void**)&g_dx11.dcompDevice);
+        if (FAILED(hr)) { dbgPrint("[DX11] DCompositionCreateDevice 失败\n"); return false; }
+
+        hr = g_dx11.dcompDevice->CreateTargetForHwnd(hwnd, TRUE, &g_dx11.dcompTarget);
+        if (FAILED(hr)) { dbgPrint("[DX11] CreateTargetForHwnd 失败\n"); return false; }
+
+        hr = g_dx11.dcompDevice->CreateVisual(&g_dx11.dcompVisual);
+        if (FAILED(hr)) { dbgPrint("[DX11] CreateVisual 失败\n"); return false; }
+
+        hr = g_dx11.dcompVisual->SetContent((IUnknown*)g_dx11.swapChain);
+        if (FAILED(hr)) { dbgPrint("[DX11] SetContent 失败\n"); return false; }
+
+        hr = g_dx11.dcompTarget->SetRoot(g_dx11.dcompVisual);
+        if (FAILED(hr)) { dbgPrint("[DX11] SetRoot 失败\n"); return false; }
+
+        hr = g_dx11.dcompDevice->Commit();
+        if (FAILED(hr)) { dbgPrint("[DX11] Commit 失败\n"); return false; }
+    } else { dbgPrint("[DX11] dcomp.dll 不可用\n"); return false; }
+
+    // 5. RTV
+    ID3D11Texture2D* backBuf = nullptr;
+    hr = g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+    if (FAILED(hr)) { dbgPrint("[DX11] GetBuffer 失败\n"); return false; }
+
+    hr = g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &g_dx11.rtv);
+    backBuf->Release();
+    if (FAILED(hr)) { dbgPrint("[DX11] CreateRenderTargetView 失败\n"); return false; }
+
+    g_dx11.width = w; g_dx11.height = h;
+    dbgPrint("[DX11] 初始化完成: %dx%d\n", w, h);
+    return true;
+}
+
+void dx11Resize(int w, int h) {
+    if (!g_dx11.swapChain || (g_dx11.width == w && g_dx11.height == h)) return;
+    SAFE_RELEASE(g_dx11.rtv);
+    HRESULT hr = g_dx11.swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
+    if (SUCCEEDED(hr)) {
+        ID3D11Texture2D* backBuf = nullptr;
+        g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+        if (backBuf) {
+            g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &g_dx11.rtv);
+            backBuf->Release();
+        }
+        g_dx11.width = w; g_dx11.height = h;
+    }
+}
+
+void dx11Shutdown() {
+    SAFE_RELEASE(g_dx11.rtv);
+    SAFE_RELEASE(g_dx11.dcompVisual);
+    SAFE_RELEASE(g_dx11.dcompTarget);
+    SAFE_RELEASE(g_dx11.dcompDevice);
+    SAFE_RELEASE(g_dx11.swapChain);
+    SAFE_RELEASE(g_dx11.dxgiFactory);
+    SAFE_RELEASE(g_dx11.dxgiDevice);
+    SAFE_RELEASE(g_dx11.context);
+    SAFE_RELEASE(g_dx11.device);
+    if (g_d3d11dll) { FreeLibrary(g_d3d11dll); g_d3d11dll = nullptr; }
+    if (g_dcompdll) { FreeLibrary(g_dcompdll); g_dcompdll = nullptr; }
+    if (g_d3dcompilerdll) { FreeLibrary(g_d3dcompilerdll); g_d3dcompilerdll = nullptr; }
+}
+
+void dx11BeginFrame() {
+    g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)g_dx11.width;
+    vp.Height = (float)g_dx11.height;
+    vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+}
+
+void dx11Clear(float r, float g, float b, float a) {
+    float color[4] = { r, g, b, a };
+    g_dx11.context->ClearRenderTargetView(g_dx11.rtv, color);
+}
+
+void dx11Present() {
+    g_dx11.swapChain->Present(1, 0);
+}
+
+void dx11Readback(uint8_t* buffer, int w, int h) {
+    if (!buffer || !g_dx11.swapChain) return;
+
+    ID3D11Texture2D* backBuf = nullptr;
+    g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+    if (!backBuf) return;
+
+    D3D11_TEXTURE2D_DESC sd = {};
+    sd.Width = w; sd.Height = h;
+    sd.MipLevels = 1; sd.ArraySize = 1;
+    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.SampleDesc.Count = 1;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+
+    ID3D11Texture2D* staging = nullptr;
+    if (SUCCEEDED(g_dx11.device->CreateTexture2D(&sd, nullptr, &staging))) {
+        g_dx11.context->CopyResource(staging, backBuf);
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+            int rowBytes = w * 4;
+            for (int y = 0; y < h; y++)
+                memcpy(buffer + y * rowBytes, (uint8_t*)mapped.pData + y * mapped.RowPitch, rowBytes);
+            g_dx11.context->Unmap(staging, 0);
+        }
+        staging->Release();
+    }
+    backBuf->Release();
+}
+
+bool dx11CompileShader(const char* src, const char* entry, const char* target,
+                       ID3DBlob** outBlob) {
+    if (!s_pD3DCompile) return false;
+    ID3DBlob* error = nullptr;
+    HRESULT hr = s_pD3DCompile(src, strlen(src), nullptr, nullptr, nullptr,
+        entry, target, 0, 0, outBlob, &error);
+    if (FAILED(hr)) {
+        if (error) {
+            dbgPrint("[DX11] 着色器编译失败(%s/%s): %.*s\n", entry, target,
+                     (int)error->GetBufferSize(), (char*)error->GetBufferPointer());
+            error->Release();
+        }
+        return false;
+    }
+    if (error) error->Release();
+    return true;
+}
+
+#endif // ICC_USE_DX11

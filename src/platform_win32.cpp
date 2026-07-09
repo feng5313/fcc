@@ -15,17 +15,23 @@
 #include <tlhelp32.h>
 #include <dwmapi.h>
 
+#ifndef ICC_USE_DX11
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
 #endif
 #include <GLFW/glfw3.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
+#endif
 
 #pragma comment(lib, "dwmapi.lib")
 
 #ifndef LWA_ALPHA
 #define LWA_ALPHA 0x00000002
+#endif
+
+#ifndef WS_EX_NOREDIRECTIONBITMAP
+#define WS_EX_NOREDIRECTIONBITMAP 0x00200000L
 #endif
 
 // ============================================================================
@@ -167,12 +173,23 @@ void registerWindowClass(HICON hIcon) {
 // 分层窗口创建
 // ============================================================================
 HWND createLayeredWindow(int width, int height) {
+#ifdef ICC_USE_DX11
+    // DX11 模式：使用 WS_EX_NOREDIRECTIONBITMAP（DirectComposition 管理合成）
+    g_hwnd = CreateWindowExW(
+        WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_APPWINDOW,
+        L"iccWindow", L"icc",
+        WS_POPUP,
+        0, 0, width, height,
+        nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
+#else
+    // OpenGL 模式：使用 WS_EX_LAYERED（UpdateLayeredWindow 管理合成）
     g_hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_APPWINDOW,
         L"iccWindow", L"icc",
         WS_POPUP,
         0, 0, width, height,
         nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
+#endif
 
     if (!g_hwnd) {
         dbgPrint("创建分层窗口失败: 错误 %lu\n", GetLastError());
@@ -181,8 +198,9 @@ HWND createLayeredWindow(int width, int height) {
 }
 
 // ============================================================================
-// 隐藏 GLFW 窗口（使其完全透明）
+// 隐藏 GLFW 窗口（使其完全透明）— 仅 OpenGL 模式
 // ============================================================================
+#ifndef ICC_USE_DX11
 void hideGlfwWindow(GLFWwindow* win) {
     HWND glfwHwnd = glfwGetWin32Window(win);
     if (glfwHwnd) {
@@ -193,7 +211,7 @@ void hideGlfwWindow(GLFWwindow* win) {
 }
 
 // ============================================================================
-// 用于 UpdateLayeredWindow 的离屏 DC
+// 用于 UpdateLayeredWindow 的离屏 DC — 仅 OpenGL 模式
 // ============================================================================
 bool ensureOffscreenDC(int w, int h) {
     static int s_dcW = 0, s_dcH = 0;
@@ -229,7 +247,7 @@ bool ensureOffscreenDC(int w, int h) {
 }
 
 // ============================================================================
-// 通过 UpdateLayeredWindow 呈现
+// 通过 UpdateLayeredWindow 呈现 — 仅 OpenGL 模式
 // ============================================================================
 void presentLayeredWindow() {
     if (!g_hwnd || !IsWindow(g_hwnd) || !g_pixelBuffer) return;
@@ -253,15 +271,18 @@ void presentLayeredWindow() {
         g_hwnd = nullptr;
     }
 }
+#endif // !ICC_USE_DX11
 
 // ============================================================================
 // 清理（关闭时调用）
 // ============================================================================
 void cleanupPlatformWin32() {
+#ifndef ICC_USE_DX11
     for (int i = 0; i < 2; i++) {
         if (g_offscreenBmp[i]) DeleteObject(g_offscreenBmp[i]);
         if (g_offscreenDC[i]) DeleteDC(g_offscreenDC[i]);
     }
+#endif
     if (g_hwnd) DestroyWindow(g_hwnd);
 }
 

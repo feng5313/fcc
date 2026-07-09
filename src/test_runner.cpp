@@ -14,7 +14,9 @@
 #include "log.h"
 #include "gl_helpers.h"
 
+#ifndef ICC_USE_DX11
 #include "imgui_impl_opengl3_loader.h"
+#endif
 
 #ifdef ICC_HAS_OPENCV
 #include <opencv2/opencv.hpp>

@@ -10,13 +10,13 @@
 #include "video_player.h"
 #include "image_list.h"
 #include "log.h"
+#include "platform_time.h"
 
+#ifdef ICC_USE_DX11
+extern "C" void dx11DestroyTexture(uint32_t);
+#else
 #include "imgui_impl_opengl3_loader.h"
-
-#ifndef GLFW_INCLUDE_NONE
-#define GLFW_INCLUDE_NONE
 #endif
-#include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <cmath>
@@ -27,7 +27,7 @@ namespace fs = std::filesystem;
 // 在 main 模块中声明的全局变量
 extern render::Backend* g_backend;
 
-static double getTimeNow() { return glfwGetTime(); }
+static double getTimeNow() { return platformGetTime(); }
 
 // ============================================================================
 // 导航
@@ -127,7 +127,14 @@ void showImage(int idx) {
             v.isVideo = false;
             v.isAnimatedGif = false;
             if (v.videoPlayer) v.videoPlayer->setPaused(true);
-            if (v.placeholderTexId) { glDeleteTextures(1, &v.placeholderTexId); v.placeholderTexId = 0; }
+            if (v.placeholderTexId) {
+#ifdef ICC_USE_DX11
+                dx11DestroyTexture(v.placeholderTexId);
+#else
+                glDeleteTextures(1, &v.placeholderTexId);
+#endif
+                v.placeholderTexId = 0;
+            }
             v.currentSource = newSource;
             // 使用原始尺寸（降采样前）进行 fit-to-screen 计算和信息显示
             v.images.setDimensions(idx, tex.origW, tex.origH);

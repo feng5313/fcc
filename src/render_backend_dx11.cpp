@@ -1,0 +1,278 @@
+// ============================================================================
+// icc DX11 渲染后端 — render::Backend 实现
+// D3D11 HLSL 着色器, 纹理/网格管理, 预乘 Alpha 混合
+// ============================================================================
+#include "render_backend.h"
+
+#ifdef ICC_USE_DX11
+
+#include "dx11_context.h"
+#include "log.h"
+
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include <unordered_map>
+
+namespace render {
+
+Backend* g_backend = nullptr;
+
+// HLSL 着色器源码
+static const char* kVS = R"(
+cbuffer Constants : register(b0) { float4x4 uMVP; };
+struct VS_IN { float3 pos : POSITION; float2 uv : TEXCOORD0; };
+struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+VS_OUT main(VS_IN i) { VS_OUT o; o.pos = mul(uMVP, float4(i.pos.xy, 0, 1)); o.uv = i.uv; return o; }
+)";
+
+static const char* kPS = R"(
+Texture2D uTex : register(t0);
+SamplerState uSamp : register(s0);
+cbuffer PSConst : register(b0) { float uAlpha; float2 uShadowPad; float uShadowOpacity; };
+struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float4 main(PS_IN i) : SV_Target {
+    float2 mn = uShadowPad; float2 mx = float2(1,1) - uShadowPad;
+    bool in_ = (i.uv.x>=mn.x && i.uv.x<=mx.x && i.uv.y>=mn.y && i.uv.y<=mx.y);
+    if (in_) {
+        float2 tu = (i.uv - mn) / max(mx - mn, float2(0.0001,0.0001));
+        float4 c = uTex.Sample(uSamp, tu); float a = c.a * uAlpha;
+        return float4(c.rgb * a, a);
+    } else {
+        float dx=0,dy=0;
+        if(i.uv.x<mn.x) dx=(mn.x-i.uv.x)/max(uShadowPad.x,0.0001);
+        else if(i.uv.x>mx.x) dx=(i.uv.x-mx.x)/max(uShadowPad.x,0.0001);
+        if(i.uv.y<mn.y) dy=(mn.y-i.uv.y)/max(uShadowPad.y,0.0001);
+        else if(i.uv.y>mx.y) dy=(i.uv.y-mx.y)/max(uShadowPad.y,0.0001);
+        float d=sqrt(dx*dx+dy*dy);
+        float s=uShadowOpacity*exp(-4.0*d*d)*(1.0-smoothstep(0.85,1.0,d));
+        return float4(0,0,0,s*uAlpha);
+    }
+}
+)";
+
+// DX11 纹理池
+struct DX11Tex { ID3D11Texture2D* tex=nullptr; ID3D11ShaderResourceView* srv=nullptr; int w=0,h=0; };
+static std::unordered_map<uint32_t, DX11Tex> g_dx11Textures;
+static uint32_t g_nextTexId = 1;
+
+class DX11Backend : public Backend {
+public:
+    bool init(void*, const BackendConfig& cfg) override {
+        m_cfg = cfg;
+        if (!g_dx11.device) { dbgPrint("[DX11后端] DX11 设备未初始化\n"); return false; }
+        if (!compileShaders()) return false;
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].BlendEnable = TRUE;
+        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        g_dx11.device->CreateBlendState(&bd, &m_blendState);
+
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        g_dx11.device->CreateSamplerState(&sd, &m_samplerState);
+
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = FALSE;
+        g_dx11.device->CreateRasterizerState(&rd, &m_rasterizerState);
+        return true;
+    }
+
+    void shutdown() override {
+        for (auto& [id, m] : m_meshes) { SAFE_RELEASE(m.vb); SAFE_RELEASE(m.ib); }
+        m_meshes.clear();
+        for (auto& [id, t] : g_dx11Textures) { SAFE_RELEASE(t.srv); SAFE_RELEASE(t.tex); }
+        g_dx11Textures.clear();
+        SAFE_RELEASE(m_vs); SAFE_RELEASE(m_ps);
+        SAFE_RELEASE(m_inputLayout); SAFE_RELEASE(m_inputLayoutDyn);
+        SAFE_RELEASE(m_vsBlob);
+        SAFE_RELEASE(m_blendState); SAFE_RELEASE(m_samplerState); SAFE_RELEASE(m_rasterizerState);
+        SAFE_RELEASE(m_cbufVS); SAFE_RELEASE(m_cbufPS);
+    }
+    void resize(int w, int h) override { dx11Resize(w, h); }
+    void beginFrame() override { dx11BeginFrame(); }
+    void endFrame() override {}
+    void clear(float r, float g, float b, float a) override { dx11Clear(r, g, b, a); }
+
+    TexHandle createTexture(const uint8_t* rgba, int w, int h) override {
+        if (!rgba || w <= 0 || h <= 0) return INVALID_TEX;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA srd = {}; srd.pSysMem = rgba; srd.SysMemPitch = w * 4;
+        DX11Tex e;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, &srd, &e.tex))) return INVALID_TEX;
+        D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+        svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) { e.tex->Release(); return INVALID_TEX; }
+        e.w = w; e.h = h;
+        uint32_t id = g_nextTexId++;
+        g_dx11Textures[id] = e;
+        return (TexHandle)id;
+    }
+    void destroyTexture(TexHandle id) override {
+        auto it = g_dx11Textures.find(id);
+        if (it != g_dx11Textures.end()) { SAFE_RELEASE(it->second.srv); SAFE_RELEASE(it->second.tex); g_dx11Textures.erase(it); }
+    }
+    void getTextureSize(TexHandle id, int& w, int& h) override {
+        auto it = g_dx11Textures.find(id);
+        if (it != g_dx11Textures.end()) { w = it->second.w; h = it->second.h; } else { w = h = 0; }
+    }
+
+    MeshHandle createMesh() override { return buildMesh(m_cfg.meshDivisions); }
+
+    MeshHandle createDynamicMesh(const float* vertices, int vc, const unsigned int* indices, int ic) override {
+        D3D11_BUFFER_DESC vbd = {}; vbd.Usage = D3D11_USAGE_DYNAMIC;
+        vbd.ByteWidth = vc * 4 * sizeof(float); vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        D3D11_SUBRESOURCE_DATA vsd = {}; vsd.pSysMem = vertices;
+        ID3D11Buffer* vb = nullptr; g_dx11.device->CreateBuffer(&vbd, &vsd, &vb);
+        D3D11_BUFFER_DESC ibd = {}; ibd.ByteWidth = ic * sizeof(unsigned int); ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA isd = {}; isd.pSysMem = indices;
+        ID3D11Buffer* ib = nullptr; g_dx11.device->CreateBuffer(&ibd, &isd, &ib);
+        MeshHandle h = m_nextMeshId++; m_meshes[h] = {vb, ib, ic, vc, 4*(UINT)sizeof(float), true}; return h;
+    }
+    void updateDynamicMesh(MeshHandle mesh, const float* vertices, int vc) override {
+        auto it = m_meshes.find(mesh); if (it == m_meshes.end()) return;
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(g_dx11.context->Map(it->second.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, vertices, vc * 4 * sizeof(float));
+            g_dx11.context->Unmap(it->second.vb, 0); it->second.vertexCount = vc;
+        }
+    }
+    void updateMeshVertices(MeshHandle mesh, const float* vertices, int vc) override {
+        auto it = m_meshes.find(mesh); if (it == m_meshes.end()) return;
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(g_dx11.context->Map(it->second.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, vertices, vc * 5 * sizeof(float));
+            g_dx11.context->Unmap(it->second.vb, 0);
+        }
+    }
+    int getMeshVertexCount(MeshHandle mesh) override { auto it=m_meshes.find(mesh); return it!=m_meshes.end()?it->second.vertexCount:0; }
+    int getMeshDivisions(MeshHandle mesh) override { auto it=m_meshDiv.find(mesh); return it!=m_meshDiv.end()?it->second:0; }
+    void setSoftBodyCurves(const float*,int,float,float,float) override {}
+    void setSoftBodyParams(float,float,float,float,float,float) override {}
+
+    void destroyMesh(MeshHandle id) override { auto it=m_meshes.find(id); if(it!=m_meshes.end()){SAFE_RELEASE(it->second.vb);SAFE_RELEASE(it->second.ib);m_meshes.erase(it);} }
+    void renderDynamicMesh(MeshHandle mesh, TexHandle tex, const Mat4& mvp, float alpha) override {
+        renderMesh(mesh, tex, mvp, alpha, 0, 0, 0);
+    }
+
+    void renderMesh(MeshHandle mesh, TexHandle tex, const Mat4& mvp, float alpha,
+                    float shadowPadX, float shadowPadY, float shadowOpacity) override {
+        auto mit = m_meshes.find(mesh); if (mit == m_meshes.end()) return;
+        auto tit = g_dx11Textures.find(tex); if (tit == g_dx11Textures.end()) return;
+        auto& m = mit->second; auto* ctx = g_dx11.context;
+
+        struct { float mvp[16]; } vsData; memcpy(vsData.mvp, mvp, 64);
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(ctx->Map(m_cbufVS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &vsData, sizeof(vsData)); ctx->Unmap(m_cbufVS, 0); }
+        struct PSData { float a,padX,padY,so; } psData = { alpha, shadowPadX, shadowPadY, shadowOpacity };
+        if (SUCCEEDED(ctx->Map(m_cbufPS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &psData, sizeof(psData)); ctx->Unmap(m_cbufPS, 0); }
+
+        ctx->VSSetShader(m_vs, nullptr, 0); ctx->PSSetShader(m_ps, nullptr, 0);
+        ctx->IASetInputLayout(m.isDynamic ? m_inputLayoutDyn : m_inputLayout);
+        UINT stride = m.stride, off = 0;
+        ctx->IASetVertexBuffers(0, 1, &m.vb, &stride, &off);
+        ctx->IASetIndexBuffer(m.ib, DXGI_FORMAT_R32_UINT, 0);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetConstantBuffers(0, 1, &m_cbufVS);
+        ctx->PSSetConstantBuffers(0, 1, &m_cbufPS);
+        ctx->PSSetShaderResources(0, 1, &tit->second.srv);
+        ctx->PSSetSamplers(0, 1, &m_samplerState);
+        ctx->OMSetBlendState(m_blendState, nullptr, 0xFFFFFFFF);
+        ctx->RSSetState(m_rasterizerState);
+        ctx->DrawIndexed(m.indexCount, 0, 0);
+    }
+
+    void readPixels(uint8_t* buf, int w, int h) override { dx11Readback(buf, w, h); }
+    void getFramebufferSize(int& w, int& h) override { w = g_dx11.width; h = g_dx11.height; }
+    void imguiNewFrame() override {}
+    void imguiRenderDrawData() override {}
+
+private:
+    struct MeshInfo { ID3D11Buffer* vb=nullptr; ID3D11Buffer* ib=nullptr; int indexCount=0,vertexCount=0; UINT stride=0; bool isDynamic=false; };
+    BackendConfig m_cfg;
+    ID3D11VertexShader* m_vs=nullptr; ID3D11PixelShader* m_ps=nullptr;
+    ID3D11InputLayout* m_inputLayout=nullptr; ID3D11InputLayout* m_inputLayoutDyn=nullptr;
+    ID3DBlob* m_vsBlob=nullptr;
+    ID3D11BlendState* m_blendState=nullptr; ID3D11SamplerState* m_samplerState=nullptr;
+    ID3D11RasterizerState* m_rasterizerState=nullptr;
+    ID3D11Buffer* m_cbufVS=nullptr; ID3D11Buffer* m_cbufPS=nullptr;
+    std::unordered_map<MeshHandle, MeshInfo> m_meshes;
+    std::unordered_map<MeshHandle, int> m_meshDiv;
+    MeshHandle m_nextMeshId = 1;
+
+    bool compileShaders() {
+        if (!dx11CompileShader(kVS, "main", "vs_5_0", &m_vsBlob)) return false;
+        if (FAILED(g_dx11.device->CreateVertexShader(m_vsBlob->GetBufferPointer(), m_vsBlob->GetBufferSize(), nullptr, &m_vs))) return false;
+        ID3DBlob* psBlob=nullptr;
+        if (!dx11CompileShader(kPS, "main", "ps_5_0", &psBlob)) return false;
+        if (FAILED(g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_ps))) { psBlob->Release(); return false; }
+        psBlob->Release();
+
+        D3D11_INPUT_ELEMENT_DESC lay5f[] = {
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+        };
+        if (FAILED(g_dx11.device->CreateInputLayout(lay5f, 2, m_vsBlob->GetBufferPointer(), m_vsBlob->GetBufferSize(), &m_inputLayout))) return false;
+
+        D3D11_INPUT_ELEMENT_DESC lay4f[] = {
+            {"POSITION",0,DXGI_FORMAT_R32G32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,8,D3D11_INPUT_PER_VERTEX_DATA,0},
+        };
+        if (FAILED(g_dx11.device->CreateInputLayout(lay4f, 2, m_vsBlob->GetBufferPointer(), m_vsBlob->GetBufferSize(), &m_inputLayoutDyn))) return false;
+
+        D3D11_BUFFER_DESC cbd = {};
+        cbd.Usage = D3D11_USAGE_DYNAMIC; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        cbd.ByteWidth = 64; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufVS);
+        cbd.ByteWidth = 16; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufPS);
+        return true;
+    }
+
+    MeshHandle buildMesh(int div) {
+        int vc = div*div, ic = (div-1)*(div-1)*6;
+        std::vector<float> verts(vc*5);
+        for (int j=0;j<div;++j) for(int i=0;i<div;++i){int o=(j*div+i)*5;verts[o]=(float)i/(div-1)*2-1;verts[o+1]=(float)j/(div-1)*2-1;verts[o+2]=0;verts[o+3]=(float)i/(div-1);verts[o+4]=(float)j/(div-1);}
+        std::vector<unsigned int> idx(ic); int n=0;
+        for(int j=0;j<div-1;++j) for(int i=0;i<div-1;++i){unsigned int tl=j*div+i,tr=tl+1,bl=(j+1)*div+i,br=bl+1;idx[n++]=tl;idx[n++]=bl;idx[n++]=tr;idx[n++]=tr;idx[n++]=bl;idx[n++]=br;}
+        D3D11_BUFFER_DESC vbd={}; vbd.Usage=D3D11_USAGE_DYNAMIC; vbd.ByteWidth=verts.size()*sizeof(float); vbd.BindFlags=D3D11_BIND_VERTEX_BUFFER; vbd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        D3D11_SUBRESOURCE_DATA vsd={}; vsd.pSysMem=verts.data();
+        ID3D11Buffer* vb=nullptr; g_dx11.device->CreateBuffer(&vbd,&vsd,&vb);
+        D3D11_BUFFER_DESC ibd={}; ibd.ByteWidth=idx.size()*sizeof(unsigned int); ibd.BindFlags=D3D11_BIND_INDEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA isd={}; isd.pSysMem=idx.data();
+        ID3D11Buffer* ib=nullptr; g_dx11.device->CreateBuffer(&ibd,&isd,&ib);
+        MeshHandle h=m_nextMeshId++; m_meshes[h]={vb,ib,ic,vc,5*(UINT)sizeof(float),false}; m_meshDiv[h]=div; return h;
+    }
+};
+
+Backend* createBackend() { return new DX11Backend(); }
+void destroyBackend(Backend* b) { delete b; }
+
+} // namespace render
+
+// 供 texture_cache.cpp 使用的全局接口
+extern "C" void* dx11GetTextureSRV(uint32_t handle) {
+    auto it = render::g_dx11Textures.find(handle);
+    return it != render::g_dx11Textures.end() ? (void*)it->second.srv : nullptr;
+}
+
+extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h) {
+    return render::g_backend ? (uint32_t)render::g_backend->createTexture(rgba, w, h) : 0;
+}
+extern "C" void dx11DestroyTexture(uint32_t h) {
+    if (render::g_backend) render::g_backend->destroyTexture((render::TexHandle)h);
+}
+
+#endif // ICC_USE_DX11

@@ -7,6 +7,31 @@
 #include <cstdlib>
 #include <cstring>
 
+#ifdef ICC_USE_DX11
+// ============================================================================
+// DX11 模式：空壳实现（DX11 用 swapchain，不需要 FBO/PBO）
+// ============================================================================
+int g_fboW = 0;
+int g_fboH = 0;
+unsigned char* g_pixelBuffer = nullptr;
+int g_maxTextureSize = 16384;  // D3D11 通常支持 16384
+
+void initFBOFuncs() {}
+bool ensureFBO(int w, int h) {
+    // DX11 模式：g_pixelBuffer 分配（测试截图用）
+    if (!g_pixelBuffer || g_fboW != w || g_fboH != h) {
+        delete[] g_pixelBuffer;
+        g_pixelBuffer = new unsigned char[w * h * 4];
+        g_fboW = w; g_fboH = h;
+    }
+    return true;
+}
+
+#else
+// ============================================================================
+// OpenGL 模式：完整 FBO + PBO 实现
+// ============================================================================
+
 // 封装 imgui 的 GL 加载器（提供 glGenTextures, glDeleteTextures 等）
 #include "imgui_impl_opengl3_loader.h"
 
@@ -126,3 +151,5 @@ bool ensureFBO(int w, int h) {
     g_pixelBuffer = new unsigned char[w * h * 4];
     return true;
 }
+
+#endif // ICC_USE_DX11

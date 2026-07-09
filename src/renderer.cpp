@@ -11,15 +11,19 @@
 
 #include "imgui.h"
 #include "imgui_internal.h"
+
+#ifndef ICC_USE_DX11
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_opengl3_loader.h"
+#endif
 
-#include <algorithm>
-#include <cmath>
-#include <cstdio>
-#include <cstring>
-#include <string>
+#include "platform_time.h"
+
+#ifndef GLFW_INCLUDE_NONE
+#define GLFW_INCLUDE_NONE
+#endif
+#include <GLFW/glfw3.h>
 
 // 视频 FBO 的 GL 常量
 #ifndef GL_FRAMEBUFFER
@@ -38,7 +42,9 @@
 // 本模块拥有的全局变量
 // g_backend 已移至 render_backend.h 中声明
 render::MeshHandle g_mesh = render::INVALID_MESH;
+#ifndef ICC_USE_DX11
 GLFWwindow* g_window = nullptr;
+#endif
 
 // ============================================================================
 // MVP 构建
@@ -112,7 +118,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
 // ============================================================================
 // ImGui 帧渲染
 // ============================================================================
-static double getTimeNow() { return glfwGetTime(); }
+static double getTimeNow() { return platformGetTime(); }
 
 void renderFrame() {
     auto& v = g_viewer;
@@ -158,7 +164,11 @@ void renderFrame() {
     }
 
     // ImGui 帧
+#ifdef ICC_USE_DX11
+    // DX11 模式：ImGui_NewFrame 由 imgui_impl_win32 处理
+#else
     ImGui_ImplOpenGL3_NewFrame();
+#endif
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(v.screenW, v.screenH);
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
@@ -304,6 +314,10 @@ void renderFrame() {
 // ============================================================================
 // 视频帧渲染（mpv → GL 纹理 via FBO）
 // ============================================================================
+#ifdef ICC_USE_DX11
+// DX11 模式：视频渲染暂不支持（mpv 需要单独适配）
+void renderVideoFrame() {}
+#else
 void renderVideoFrame() {
     auto& v = g_viewer;
     if (!v.videoPlayer || (!v.isVideo && !v.isAnimatedGif)) return;
@@ -311,21 +325,17 @@ void renderVideoFrame() {
     int vw = v.videoPlayer->frameW();
     int vh = v.videoPlayer->frameH();
 
-    // mpv 报告实际尺寸时更新尺寸
     if (vw > 0 && vh > 0 && (vw != v.currentNaturalW || vh != v.currentNaturalH)) {
         v.images.setDimensions(v.images.currentIndex(), vw, vh);
         v.calcBaseSize(vw, vh);
-        v.currentTexW = vw;
-        v.currentTexH = vh;
-        v.imageDownsampled = false;
-        v.needsUpdate = true;
+        v.currentTexW = vw; v.currentTexH = vh;
+        v.imageDownsampled = false; v.needsUpdate = true;
     }
 
     int renderW = vw > 0 ? vw : v.currentNaturalW;
     int renderH = vh > 0 ? vh : v.currentNaturalH;
     if (renderW <= 0 || renderH <= 0) return;
 
-    // 保存 GL 状态 — mpv 渲染会修改视口/混合/FBO/裁剪/程序
     GLint prevViewport[4], prevTex2D, prevProg;
     GLint prevBlendSrcRGB, prevBlendDstRGB, prevBlendSrcA, prevBlendDstA;
     GLboolean prevBlend, prevScissor;
@@ -339,14 +349,12 @@ void renderVideoFrame() {
     prevBlend = glIsEnabled(GL_BLEND);
     prevScissor = glIsEnabled(GL_SCISSOR_TEST);
 
-    // 视频纹理管理 — 永不销毁当前显示的纹理
     static unsigned int s_videoTex = 0;
     static unsigned int s_videoFbo = 0;
     static int s_videoW = 0, s_videoH = 0;
 
     bool needNew = (s_videoTex == 0) ||
                    (vw > 0 && vh > 0 && (s_videoW != renderW || s_videoH != renderH));
-
     unsigned int renderTex = s_videoTex;
     unsigned int renderFbo = s_videoFbo;
     unsigned int stagingTex = 0;
@@ -365,8 +373,7 @@ void renderVideoFrame() {
         myGlBindFramebuffer(GL_FRAMEBUFFER, stagingFbo);
         myGlFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, stagingTex, 0);
         myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
-        renderTex = stagingTex;
-        renderFbo = stagingFbo;
+        renderTex = stagingTex; renderFbo = stagingFbo;
     }
 
     bool frameRendered = v.videoPlayer->renderToFBO(renderFbo, renderW, renderH);
@@ -375,10 +382,8 @@ void renderVideoFrame() {
         if (stagingTex != 0) {
             if (s_videoTex) glDeleteTextures(1, &s_videoTex);
             if (s_videoFbo) myGlDeleteFramebuffers(1, &s_videoFbo);
-            s_videoTex = stagingTex;
-            s_videoFbo = stagingFbo;
-            s_videoW = renderW;
-            s_videoH = renderH;
+            s_videoTex = stagingTex; s_videoFbo = stagingFbo;
+            s_videoW = renderW; s_videoH = renderH;
         }
         v.textureId = (ImTextureID)(intptr_t)s_videoTex;
     } else {
@@ -386,7 +391,6 @@ void renderVideoFrame() {
         if (stagingFbo) myGlDeleteFramebuffers(1, &stagingFbo);
     }
 
-    // 恢复 GL 状态
     glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
     glBindTexture(GL_TEXTURE_2D, prevTex2D);
     glUseProgram(prevProg);
@@ -394,3 +398,4 @@ void renderVideoFrame() {
     if (prevBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
     if (prevScissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
 }
+#endif // ICC_USE_DX11
