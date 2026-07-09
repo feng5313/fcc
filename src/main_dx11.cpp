@@ -310,8 +310,8 @@ int main(int argc, char** argv) {
                 g_viewer.images.entry(idx).loadFailed = false;
                 g_viewer.calcBaseSize(tex.origW, tex.origH);
                 g_viewer.dimsLoaded = true;
-                // DX11: tex.id 是纹理池索引，需要获取 SRV 作为 ImTextureID
-                g_viewer.textureId = (ImTextureID)dx11GetTextureSRV(tex.id);
+                // DX11: tex.id 是纹理池索引，直接存储供 3D 后端使用
+                g_viewer.textureId = (ImTextureID)(intptr_t)tex.id;
                 g_viewer.currentTexW = tex.w;
                 g_viewer.currentTexH = tex.h;
                 g_viewer.imageDownsampled = tex.downsampled;
@@ -361,7 +361,6 @@ int main(int argc, char** argv) {
 
         renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
-        // ImGui 渲染
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
         // 测试回读（仅在需要时）

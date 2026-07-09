@@ -165,7 +165,10 @@ void renderFrame() {
 
     // ImGui 帧
 #ifdef ICC_USE_DX11
-    // DX11 模式：ImGui_NewFrame 由 imgui_impl_win32 处理
+    extern void ImGui_ImplWin32_NewFrame();
+    extern void ImGui_ImplDX11_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    ImGui_ImplDX11_NewFrame();
 #else
     ImGui_ImplOpenGL3_NewFrame();
 #endif

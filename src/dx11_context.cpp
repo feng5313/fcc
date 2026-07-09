@@ -29,9 +29,6 @@ static HMODULE g_d3d11dll = nullptr;
 static HMODULE g_dcompdll = nullptr;
 static HMODULE g_d3dcompilerdll = nullptr;
 
-// IID for IDXGIDevice
-static const IID IID_IDXGIDevice_   = { 0x54ec77fa, 0x1377, 0x44e6, { 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0x84, 0x6c } };
-static const IID IID_IDXGIFactory_  = { 0x50c83a1c, 0xe072, 0x4c48, { 0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0 } };
 static const IID IID_ID3D11Texture2D_ = { 0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c } };
 
 static void loadDLLs() {
@@ -62,14 +59,14 @@ bool dx11Init(HWND hwnd, int w, int h) {
     if (FAILED(hr)) { dbgPrint("[DX11] D3D11CreateDevice 失败: 0x%08lX\n", hr); return false; }
     dbgPrint("[DX11] 设备创建成功 FL=0x%X\n", obtainedFL);
 
-    // 2. DXGI 设备 + 工厂
-    hr = g_dx11.device->QueryInterface(IID_IDXGIDevice_, (void**)&g_dx11.dxgiDevice);
-    if (FAILED(hr)) { dbgPrint("[DX11] QueryInterface IDXGIDevice 失败\n"); return false; }
+    // 2. DXGI 设备 + 工厂（使用 MinGW 标准 IID）
+    hr = g_dx11.device->QueryInterface(__uuidof(IDXGIDevice), (void**)&g_dx11.dxgiDevice);
+    if (FAILED(hr)) { dbgPrint("[DX11] QueryInterface IDXGIDevice 失败: 0x%08lX\n", hr); return false; }
 
     IDXGIAdapter* adapter = nullptr;
-    g_dx11.dxgiDevice->GetParent(IID_IDXGIDevice_, (void**)&adapter);
+    g_dx11.dxgiDevice->GetParent(__uuidof(IDXGIAdapter), (void**)&adapter);
     if (adapter) {
-        adapter->GetParent(IID_IDXGIFactory_, (void**)&g_dx11.dxgiFactory);
+        adapter->GetParent(__uuidof(IDXGIFactory1), (void**)&g_dx11.dxgiFactory);
         adapter->Release();
     }
     if (!g_dx11.dxgiFactory) { dbgPrint("[DX11] IDXGIFactory2 获取失败\n"); return false; }
@@ -111,7 +108,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
 
     // 5. RTV
     ID3D11Texture2D* backBuf = nullptr;
-    hr = g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+    hr = g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
     if (FAILED(hr)) { dbgPrint("[DX11] GetBuffer 失败\n"); return false; }
 
     hr = g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &g_dx11.rtv);
