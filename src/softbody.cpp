@@ -934,10 +934,8 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     float targetX = (normU * 2.0f - 1.0f) * scale;
     float targetY = (normV * 2.0f - 1.0f) * scale;
 
-    // 全图布料模式: 已弃用（布料变形由速度力驱动，不再使用锚点拖拽）
-    if (fullMeshMode) {
-        return;
-    }
+    // 全图布料模式: 右键拖拽与曲线模式共用高斯衰减拖拽逻辑
+    // （左键拖拽才用速度力，右键拖拽直接操作质点位置）
 
     // 曲线模式
     auto& center = particles[draggedIdx];
