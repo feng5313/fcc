@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cmath>
+#include <chrono>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -69,6 +70,8 @@ bool VideoPlayer::init() {
     // DX11模式: 无OpenGL上下文, 使用软件渲染
     mpv_set_option_string(m_mpv, "gpu-api", "auto");
     mpv_set_option_string(m_mpv, "gpu-context", "auto");
+    // SW渲染模式下使用多线程解码加速
+    mpv_set_option_string(m_mpv, "vd-lavc-threads", "4");
 #else
     mpv_set_option_string(m_mpv, "gpu-api", "opengl");
     mpv_set_option_string(m_mpv, "gpu-context", "opengl");
@@ -316,7 +319,7 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
     uint64_t flags = mpv_render_context_update(m_mpvGl);
     if (flags & MPV_RENDER_UPDATE_FRAME) {
         int swSize[2] = {w, h};
-        const char* swFormat = "rgba";  // RGBA: alpha=255, 否则rgb0的alpha=0→透明
+        const char* swFormat = "rgba";
         int swStride = w * 4;
         mpv_render_param renderParams[] = {
             {MPV_RENDER_PARAM_SW_SIZE, swSize},
@@ -325,17 +328,11 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
             {MPV_RENDER_PARAM_SW_POINTER, outPixels},
             {MPV_RENDER_PARAM_INVALID, nullptr}
         };
-        mpv_render_context_render(m_mpvGl, renderParams);
         if (m_fileLoaded && m_frameW > 0 && m_frameH > 0 && m_videoReconfigured) {
             rendered = true;
             m_firstFrameReady = true;
         }
-        static int s_swDbg = 0;
-        if (s_swDbg++ % 30 == 0) {
-            dbgPrint("[视频SW] flags=%llu UPDATE_FRAME=%d fileLoaded=%d reconfigured=%d frameW=%d frameH=%d rendered=%d\n",
-                     (unsigned long long)flags, (int)(flags & MPV_RENDER_UPDATE_FRAME ? 1 : 0),
-                     m_fileLoaded, m_videoReconfigured, m_frameW, m_frameH, rendered);
-        }
+        m_fileChanged = false;
         m_fileChanged = false;
     }
     mpv_render_context_report_swap(m_mpvGl);

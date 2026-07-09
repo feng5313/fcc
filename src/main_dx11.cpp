@@ -334,8 +334,9 @@ int main(int argc, char** argv) {
             if (animating) g_viewer.showInfoBar();
             bool needsRefresh = g_viewer.infoBarVisible;
             bool pendingLoad = !g_viewer.pendingImagePath.empty();
+            bool videoPlaying = g_viewer.isVideo || g_viewer.isAnimatedGif;
             if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
-                !hasVisibleCurves && !needsRefresh && !pendingLoad && !softBodyActive) {
+                !hasVisibleCurves && !needsRefresh && !pendingLoad && !softBodyActive && !videoPlaying) {
                 std::this_thread::sleep_for(std::chrono::microseconds(500));
                 continue;
             }

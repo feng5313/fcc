@@ -330,14 +330,27 @@ void renderVideoFrame() {
         v.images.setDimensions(v.images.currentIndex(), vw, vh);
         v.calcBaseSize(vw, vh);
         v.currentTexW = vw; v.currentTexH = vh;
-        v.imageDownsampled = false; v.needsUpdate = true;
+        v.imageDownsampled = false;
+        v.needsUpdate = true;
     }
 
-    int renderW = vw > 0 ? vw : v.currentNaturalW;
-    int renderH = vh > 0 ? vh : v.currentNaturalH;
-    // 尺寸未知时仍需处理事件获取尺寸 — 用默认值渲染一帧
-    if (renderW <= 0 || renderH <= 0) {
-        renderW = 1920; renderH = 1080;  // 临时尺寸用于处理事件
+    int origW = vw > 0 ? vw : v.currentNaturalW;
+    int origH = vh > 0 ? vh : v.currentNaturalH;
+
+    // SW渲染太慢 → 限制渲染分辨率上限(宽高都不超720p)
+    // GPU纹理采样会自动缩放到显示尺寸
+    const int SW_MAX_DIM = 720;
+    int renderW = origW, renderH = origH;
+    if (origW <= 0 || origH <= 0) {
+        renderW = 1280; renderH = 720;  // 临时尺寸用于处理事件
+    } else {
+        float scale = (float)SW_MAX_DIM / std::max(origW, origH);
+        if (scale < 1.0f) {
+            renderW = std::max(1, (int)(origW * scale));
+            renderH = std::max(1, (int)(origH * scale));
+            // 确保偶数(某些解码器要求)
+            renderW &= ~1; renderH &= ~1;
+        }
     }
 
     // 软件渲染缓冲区
