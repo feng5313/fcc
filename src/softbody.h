@@ -86,7 +86,7 @@ struct SoftBodyDeformer {
     void rebuildFullMesh();
     void setCurves(const std::vector<struct BezierCurve>& inCurves);
     void setImageBounds(float minX, float maxX, float minY, float maxY);
-    void update(float dt, float imageVelX, float imageVelY);
+    void update(float dt, float imageVelX, float imageVelY, float mouseU = -1.0f, float mouseV = -1.0f);
     void poke(float normU, float normV, float strength);
     void pokeDepth(float normU, float normV, float impulse);
     // 右键拖拽质点 (overlay隐藏时) — 范围柔性拖动

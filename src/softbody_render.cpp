@@ -254,8 +254,24 @@ void updateSoftBody(float dt) {
 
     // CPU物理步进
     bool hasCurves = !g_overlay.currentCurves().empty();
+    // 计算鼠标在图片归一化坐标中的位置 (布料模式需要)
+    float mouseU = -1.0f, mouseV = -1.0f;
+    if (g_softbody.fullMeshMode && v.isDragging && v.mouseOnImage) {
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float cx, cy;
+        v.imageCenter(cx, cy);
+        // 屏幕坐标 → 图片归一化坐标 [0,1]
+        float nx = (v.lastMouseX - cx) / dispW + 0.5f;
+        float ny = (v.lastMouseY - cy) / dispH + 0.5f;
+        if (nx >= 0.0f && nx <= 1.0f && ny >= 0.0f && ny <= 1.0f) {
+            mouseU = nx;
+            mouseV = ny;
+        }
+    }
+
     if (hasCurves || g_softbody.active) {
-        g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
+        g_softbody.update(dt, s_smoothVelX, s_smoothVelY, mouseU, mouseV);
         s_needsGpuUpload = true;  // 物理步进后总是上传
     }
 

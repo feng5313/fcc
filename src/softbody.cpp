@@ -606,7 +606,7 @@ void SoftBodyDeformer::setCurves(const std::vector<BezierCurve>& inCurves) {
 //     拖拽时内部质点滞后于边缘 → 变形
 //     停止时弹簧拉回rest → 振荡衰减
 // ============================================================================
-void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
+void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, float mouseU, float mouseV) {
     if (!active || meshDiv < 2) {
         initFlatMesh();
         return;
@@ -683,8 +683,24 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY) {
             float kEff = k * stability;
 
             float gravityOffset = (kEff > 1e-6f) ? (g * mass / kEff) : 0.0f;
-            // 边缘拖拽惯性显著增强
-            float dragEff = dragInf * (1.0f + edgeWeak * domeHeight * 4.0f);
+
+            // 拖拽惯性力:
+            // - 曲线模式: 边缘固定, 均匀施加 → 内部滞后于边缘 → 变形
+            // - 布料模式: 无固定边缘, 高斯衰减施加(鼠标附近最强) → 近处先动远处滞后 → 拉伸
+            float dragEff;
+            if (fullMeshMode && mouseU >= 0.0f) {
+                // 布料模式: 力集中在鼠标附近, 高斯衰减传播
+                float du = p.ndcX * 0.5f + 0.5f - mouseU;
+                float dv = p.ndcY * 0.5f + 0.5f - mouseV;
+                float dist2 = du * du + dv * dv;
+                float dragRadius = 0.35f;
+                float falloff = expf(-dist2 / (dragRadius * dragRadius * 0.5f));
+                dragEff = dragInf * falloff;
+            } else {
+                // 曲线模式: 均匀力 + 边缘增强
+                dragEff = dragInf * (1.0f + edgeWeak * domeHeight * 4.0f);
+            }
+
             float ax = -kEff * (p.px - p.restX) / mass - imageVelX * dragEff;
             float ay = -kEff * (p.py - p.restY + gravityOffset) / mass + g - imageVelY * dragEff;
 
