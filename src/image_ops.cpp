@@ -49,14 +49,23 @@ void showImage(int idx) {
     }
 
     idx = v.images.setCurrentIndex(idx);
-    if (v.fixedRotation >= 0) v.rotation = v.fixedRotation;
-    else { auto it = v.imageRotations.find(v.images.source(idx)); v.rotation = (it != v.imageRotations.end()) ? it->second : 0; }
-    v.rotAnimating = false;
-    dbgPrint("[显示图片] idx=%d 旋转=%.0f 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
 
     if (!v.currentSource.empty()) g_prevSource = v.currentSource;
     std::string newSource = v.images.source(idx);
-    g_overlay.setCurrentImage(newSource);
+    g_overlay.setCurrentImage(newSource);  // 先加载元数据(旋转+曲线)到imageRotations
+
+    // 然后再读取旋转（此时已从元数据加载）
+    if (v.fixedRotation >= 0) v.rotation = v.fixedRotation;
+    else {
+        // normalize路径分隔符匹配overlay的key
+        std::string normSrc = newSource;
+        for (auto& c : normSrc) if (c == '\\') c = '/';
+        auto it = v.imageRotations.find(normSrc);
+        if (it != v.imageRotations.end()) v.rotation = it->second;
+        else v.rotation = 0;
+    }
+    v.rotAnimating = false;
+    dbgPrint("[显示图片] idx=%d 旋转=%.0f 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
 
     // 切换前保存当前视频播放位置
     if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer && !v.currentSource.empty()) {
