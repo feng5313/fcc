@@ -861,14 +861,13 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
             float cv = anchor.ndcY * 0.5f + 0.5f - dragCenterV;
             float dist2 = cu * cu + cv * cv;
             float falloff = expf(-dist2 / 0.15f);
-            float goalOffX = (targetX - anchor.restX) * falloff;
-            float goalOffY = (targetY - anchor.restY) * falloff;
-            float curOffX = anchor.px - anchor.restX;
-            float curOffY = anchor.py - anchor.restY;
-            float fx = (goalOffX - curOffX) * 0.5f;
-            float fy = (goalOffY - curOffY) * 0.5f;
-            anchor.prevX = anchor.px - fx;
-            anchor.prevY = anchor.py - fy;
+            float goalX = anchor.restX + (targetX - anchor.restX) * falloff;
+            float goalY = anchor.restY + (targetY - anchor.restY) * falloff;
+            // 锚点invMass=0被Verlet跳过, 直接修改位置+prev(使PBD约束能传播力)
+            anchor.prevX = anchor.px;
+            anchor.prevY = anchor.py;
+            anchor.px = goalX;
+            anchor.py = goalY;
         }
         return;
     }
