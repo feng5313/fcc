@@ -490,7 +490,7 @@ static void processKeyboard(double curTime) {
                     EmptyClipboard();
                     SetClipboardData(CF_HDROP, hMem);
                     CloseClipboard();
-                    v.showToast("已复制文件");
+                    v.showToast("已复制: " + std::filesystem::path(path).filename().string());
                 } else {
                     GlobalFree(hMem);
                 }
