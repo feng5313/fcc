@@ -233,8 +233,8 @@ static void processRawInputImpl() {
 
                     // Alt+拖拽曲线进行中 → 滚轮缩放曲线（幅度减半）
                     if (g_overlay.isDraggingCurve) {
-                        float factor = delta > 0 ? 1.0f + (g_config.wheelZoomFactor - 1.0f) * g_config.zoomSpeedFactor * 0.5f
-                                                  : 1.0f / (1.0f + (g_config.wheelZoomFactor - 1.0f) * g_config.zoomSpeedFactor * 0.5f);
+                        float factor = delta > 0 ? 1.0f + (g_config.wheelZoomFactor - 1.0f) * g_config.zoomSpeedFactor * 0.25f
+                                                  : 1.0f / (1.0f + (g_config.wheelZoomFactor - 1.0f) * g_config.zoomSpeedFactor * 0.25f);
                         auto& curves = g_overlay.currentCurves();
                         int ci = g_overlay.dragCurveIdx;
                         if (ci >= 0 && ci < (int)curves.size()) {

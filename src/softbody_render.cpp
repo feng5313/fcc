@@ -184,8 +184,20 @@ void checkSoftBodyRebuild() {
     // 3. 缩放变化
     if (scaleChanged) needRebuild = true;
 
-    // 4. 拖拽中实时跟踪
-    if (dragging) needRebuild = true;
+    // 4. 拖拽中延迟重建（300ms无变化才更新mesh）
+    static double s_lastCurveChangeTime = 0;
+    static bool s_curveWasDragging = false;
+    bool curveDragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
+    if (curveDragging) {
+        s_lastCurveChangeTime = g_viewer.currentTime;
+        s_curveWasDragging = true;
+    } else if (s_curveWasDragging) {
+        // 拖拽刚结束，等300ms后触发重建
+        if (g_viewer.currentTime - s_lastCurveChangeTime >= 0.3) {
+            needRebuild = true;
+            s_curveWasDragging = false;
+        }
+    }
 
     // 5. 纹理变化（图片加载完成触发全图柔体）
     if (g_viewer.textureId != s_lastTextureId) {
