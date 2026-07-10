@@ -64,6 +64,8 @@ void IccConfig::load(const std::string& path) {
             wheelZoomFactor = std::max(1.01f, (float)std::atof(val.c_str()));
         else if (match("keyboard_zoom_factor") || match("keyboardzoomfactor"))
             keyboardZoomFactor = std::max(1.01f, (float)std::atof(val.c_str()));
+        else if (match("ctrl_zoom_speed") || match("ctrlzoomspeed"))
+            ctrlZoomSpeed = std::clamp((float)std::atof(val.c_str()), 0.01f, 1.0f);
         else if (match("shadow_blur") || match("shadowblur"))
             shadowBlur = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("shadow_opacity") || match("shadowopacity"))
@@ -206,6 +208,7 @@ void IccConfig::save(const std::string& path) const {
     file << "zoom_speed_factor = " << zoomSpeedFactor << "\n";
     file << "wheel_zoom_factor = " << wheelZoomFactor << "\n";
     file << "keyboard_zoom_factor = " << keyboardZoomFactor << "\n";
+    file << "ctrl_zoom_speed = " << ctrlZoomSpeed << "\n";
     file << "shadow_blur = " << shadowBlur << "\n";
     file << "shadow_opacity = " << shadowOpacity << "\n";
     file << "shadow_spread = " << shadowSpread << "\n";

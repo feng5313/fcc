@@ -1,0 +1,3 @@
+AttachConsole=1 freopen_stdout=00007ffff2cd7c98 freopen_stderr=00007ffff2cd7cf0
+GetStdHandle=00000000000002ac
+WriteFile=1 written=14

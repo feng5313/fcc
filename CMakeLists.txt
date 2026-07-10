@@ -210,8 +210,16 @@ if(WIN32)
 endif()
 
 
-
-# ============================================================================
-# Plugin DLLs (icc_sr_plugin.dll + icc_mpv_plugin.dll)
-# ============================================================================
-include(${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/plugin_cmake.cmake)
+# libmpv
+set(MPV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv")
+if(EXISTS "${MPV_DIR}/include/mpv/client.h")
+    target_include_directories(icc PRIVATE "${MPV_DIR}/include")
+    target_link_directories(icc PRIVATE "${MPV_DIR}/lib")
+    target_link_libraries(icc PRIVATE "${MPV_DIR}/lib/libmpv.dll.a")
+    add_custom_command(TARGET icc POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${MPV_DIR}/dll/libmpv-2.dll" $<TARGET_FILE_DIR:icc>)
+    message(STATUS "libmpv: ${MPV_DIR}")
+else()
+    message(FATAL_ERROR "libmpv not found in 3rd/mpv/")
+endif()

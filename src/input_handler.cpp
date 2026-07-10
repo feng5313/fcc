@@ -264,8 +264,14 @@ static void processRawInputImpl() {
                     } else if (g_viewer.wheelMode == WheelMode::Switch) {
                         showImageSkipSmall(delta > 0 ? -1 : 1);
                     } else {
-                        float factor = delta > 0 ? g_config.wheelZoomFactor * g_config.zoomSpeedFactor
-                                                  : 1.0f / (g_config.wheelZoomFactor * g_config.zoomSpeedFactor);
+                        float baseStep = g_config.wheelZoomFactor * g_config.zoomSpeedFactor;
+                        // 按住Ctrl时缩放速度降低到 ctrlZoomSpeed 比例
+                        bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+                        if (ctrlDown) {
+                            // ctrlZoomSpeed=0.2 → step 接近 1 + (baseStep-1)*0.2
+                            baseStep = 1.0f + (baseStep - 1.0f) * g_config.ctrlZoomSpeed;
+                        }
+                        float factor = delta > 0 ? baseStep : 1.0f / baseStep;
                         double ax, ay;
                         getZoomAnchor(ax, ay);
                         zoomAtMouse(factor, ax, ay);
@@ -479,8 +485,18 @@ static void processKeyboard(double curTime) {
                 v.showInfoBar();
             } else showImageSkipSmall(1);
         });
-        doArrow(VK_UP, s_upDown, s_upHold, s_upRep, [&] { applyZoomFactor(g_config.keyboardZoomFactor); });
-        doArrow(VK_DOWN, s_downDown, s_downHold, s_downRep, [&] { applyZoomFactor(1.0f / g_config.keyboardZoomFactor); });
+        doArrow(VK_UP, s_upDown, s_upHold, s_upRep, [&] {
+            float step = g_config.keyboardZoomFactor;
+            bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+            if (ctrlDown) step = 1.0f + (step - 1.0f) * g_config.ctrlZoomSpeed;
+            applyZoomFactor(step);
+        });
+        doArrow(VK_DOWN, s_downDown, s_downHold, s_downRep, [&] {
+            float step = g_config.keyboardZoomFactor;
+            bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+            if (ctrlDown) step = 1.0f + (step - 1.0f) * g_config.ctrlZoomSpeed;
+            applyZoomFactor(1.0f / step);
+        });
     }
 
     // Ctrl+C：复制当前图片文件到系统剪贴板（供文件浏览器粘贴）
@@ -991,8 +1007,8 @@ static void processMouse(double curTime) {
                     // 双击：切换全屏（图片和视频通用）
                     v.videoFullscreen = !v.videoFullscreen;
                     if (v.videoFullscreen) {
-                        v.savedScale = v.scale; v.savedOffsetX = v.offsetX; v.savedOffsetY = v.offsetY;
-                        v.scale = 1.0f; v.offsetX = 0; v.offsetY = 0;
+                    v.savedScale = v.scale; v.savedOffsetX = v.offsetX; v.savedOffsetY = v.offsetY;
+                    v.scale = 1.0f; v.offsetY = 0;
                         if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
                             float maxW = v.screenW, maxH = v.screenH;
                             float ratio = std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);

@@ -9,9 +9,10 @@ struct IccConfig {
 
     // 缩放
     float minScale = 0.1f;
-    float zoomSpeedFactor = 1.03f;  // 键盘缩放速度倍率
-    float wheelZoomFactor = 1.15f;  // 滚轮缩放步进（小值更平滑）
+    float zoomSpeedFactor = 1.03f;  // 滚轮缩放速度倍率
+    float wheelZoomFactor = 1.15f;  // 滚轮缩放步进
     float keyboardZoomFactor = 1.2f;// 键盘缩放步进
+    float ctrlZoomSpeed = 0.2f;     // 按住Ctrl时缩放速度（正常速度的百分比）
 
     // 阴影
     float shadowBlur = 28.0f;
