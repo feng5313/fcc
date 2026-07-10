@@ -202,8 +202,61 @@ void showImageSkipSmall(int direction) {
 // ============================================================================
 // 缩放操作
 // ============================================================================
+
+// 缩放吸附：不跳过 100% 分辨率和全屏（长、宽分别判断）
+// currentScale: 当前缩放值, desiredScale: 期望目标缩放值
+// 返回：如果 currentScale→desiredScale 之间有关键缩放值则吸附到它，否则返回 desiredScale
+static float snapZoomTarget(float currentScale, float desiredScale) {
+    if (currentScale == desiredScale) return desiredScale;
+    auto& v = g_viewer;
+    if (v.baseW <= 0 || v.baseH <= 0) return desiredScale;
+
+    // 考虑旋转：90/270 度时有效宽高互换
+    float effBaseW = v.baseW, effBaseH = v.baseH;
+    if ((int)std::round(v.rotation) % 180 == 90) std::swap(effBaseW, effBaseH);
+
+    // 收集关键缩放值（排序后最多 3 个）
+    float snaps[4];
+    int n = 0;
+
+    // 100% 原始分辨率（1:1 像素）: natW/baseW == natH/baseH
+    if (v.currentNaturalW > 0)
+        snaps[n++] = (float)v.currentNaturalW / v.baseW;
+
+    // 全屏宽度（图片宽度 = 屏幕宽度）
+    snaps[n++] = v.screenW / effBaseW;
+
+    // 全屏高度（图片高度 = 屏幕高度）
+    snaps[n++] = v.screenH / effBaseH;
+
+    // 插入排序
+    for (int i = 1; i < n; i++) {
+        float key = snaps[i]; int j = i - 1;
+        while (j >= 0 && snaps[j] > key) { snaps[j+1] = snaps[j]; j--; }
+        snaps[j+1] = key;
+    }
+
+    const float eps = 0.001f;  // 容差：避免浮点误差导致卡住
+
+    if (desiredScale > currentScale) {
+        // 放大：找 (currentScale, desiredScale] 区间内最小的关键值
+        for (int i = 0; i < n; i++) {
+            if (snaps[i] > currentScale + eps && snaps[i] <= desiredScale)
+                return snaps[i];
+        }
+    } else {
+        // 缩小：找 [desiredScale, currentScale) 区间内最大的关键值
+        for (int i = n - 1; i >= 0; i--) {
+            if (snaps[i] < currentScale - eps && snaps[i] >= desiredScale)
+                return snaps[i];
+        }
+    }
+    return desiredScale;
+}
+
 void smoothZoomTo(float newTarget) {
     newTarget = std::clamp(newTarget, g_config.minScale, g_config.maxScale);
+    newTarget = snapZoomTarget(g_viewer.scale, newTarget);
     auto& v = g_viewer;
     v.zoomAnimating = true; v.zoomAnimStartScale = v.scale; v.targetScale = newTarget;
     v.zoomAnimStartTime = getTimeNow();
@@ -219,7 +272,8 @@ void applyZoomFactor(float factor) {
 
 void zoomAtMouse(float factor, double mouseX, double mouseY) {
     auto& v = g_viewer;
-    float targetScale = std::clamp(v.targetScale * factor, g_config.minScale, g_config.maxScale);
+    float rawTarget = std::clamp(v.targetScale * factor, g_config.minScale, g_config.maxScale);
+    float targetScale = snapZoomTarget(v.targetScale, rawTarget);
     if (targetScale == v.targetScale) return;
     float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;
     float targetOffsetX = (float)mouseX - cx - ((float)mouseX - cx - v.offsetX) * (targetScale / v.scale);
