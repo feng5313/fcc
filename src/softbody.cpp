@@ -633,12 +633,20 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                 freeCount++;
                 p.boundaryFade = -1.0f; // 待计算
 
-                // 曲线内粒子: 初始冲量 (果冻效果)
+                // 初始冲量
                 if (bestCurve >= 0) {
+                    // 曲线内粒子: 柔体果冻冲量
                     float k = g_config.sbSpringK * g_config.sbStiffness;
                     float massEst = g_config.sbMass;
                     float omega = sqrtf(k / std::max(massEst, 1e-6f));
                     float velPhys = g_config.sbInitialImpulse * omega * g_config.sbScale;
+                    p.prevY = my - velPhys;
+                } else if (g_config.sbClothInitialImpulse > 0.0f) {
+                    // 曲线外粒子: 布料初始冲量
+                    float k = g_config.sbClothSpringK * g_config.sbClothStiffness;
+                    float massEst = g_config.sbClothMass;
+                    float omega = sqrtf(k / std::max(massEst, 1e-6f));
+                    float velPhys = g_config.sbClothInitialImpulse * omega * g_config.sbScale;
                     p.prevY = my - velPhys;
                 }
             }
