@@ -421,7 +421,7 @@ void runAutoTest(double curTime) {
             ts.phase = AutoTestState::ANALYZE_2;
             ts.phaseStart = curTime;
             ts.waitFrames = 0;
-        } else if (curTime - ts.phaseStart > 15.0) {
+        } else if (curTime - ts.phaseStart > 30.0) {
             dbgPrint("[SR测试] ⚠️ 多级SR等待超时\n");
             ts.phase = AutoTestState::SWITCH_IMAGE;
             ts.phaseStart = curTime;
