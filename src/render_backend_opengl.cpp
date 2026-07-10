@@ -189,7 +189,7 @@ public:
     void updateTextureData(TexHandle id, const uint8_t* rgba, int w, int h) override {
         auto it = m_textures.find(id);
         if (it == m_textures.end()) return;
-        GLuint tex = it->second.handle;
+        GLuint tex = it->second.glId;
         if (tex == 0) return;
         if (it->second.w == w && it->second.h == h) {
             glBindTexture(GL_TEXTURE_2D, tex);
