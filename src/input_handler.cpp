@@ -741,11 +741,11 @@ static void processMouse(double curTime) {
                 v.needsUpdate = true;
             }
         } else {
-            // 线框隐藏: 右键拖拽质点
+            // 线框隐藏: 右键拖拽质点 (GPU端处理, 不修改CPU粒子)
             if (v.dimsLoaded && g_softbody.active && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
                 ImVec2 npos = screenToNorm(cursorPos);
-                int grabbed = g_softbody.grabNearest(npos.x, npos.y, 0.15f);
-                if (grabbed >= 0) { s_rmbDraggingParticle = true; notifySoftBodyModified(); }
+                // 只记录拖拽起点, 不做CPU粒子修改
+                s_rmbDraggingParticle = true;
             }
         }
     } else if (rmbDown && s_rmbWasDown) {
@@ -780,10 +780,14 @@ static void processMouse(double curTime) {
                 (float)std::pow(cursorPos.y - s_rmbDownY, 2));
             if (curMoveDist > g_config.dragThreshold) {
                 ImVec2 npos = screenToNorm(cursorPos);
-                g_softbody.dragGrabbed(npos.x, npos.y);
-                notifySoftBodyModified();
-                // dragGrabbed内部可能截断释放
-                if (g_softbody.draggedIdx < 0) s_rmbDraggingParticle = false;
+                // GPU端drag: 设置交互参数, 不修改CPU粒子
+                float scale = g_config.sbScale;
+                float targetX = (npos.x * 2.0f - 1.0f) * scale;
+                float targetY = (npos.y * 2.0f - 1.0f) * scale;
+                bool dragInCurve = g_softbody.hybridMode; // 简化: 交给GPU shader用falloff处理
+                float dragRadius = g_softbody.fullMeshMode ? g_config.sbClothRmbDragRadius : g_config.sbRmbDragRadius;
+                float dragStrength = g_softbody.fullMeshMode ? g_config.sbClothRmbDragStrength : g_config.sbRmbDragStrength;
+                setGPUInteraction(2, npos.x, npos.y, 0, dragRadius, targetX, targetY, dragStrength);
                 v.needsUpdate = true;
             }
         }
@@ -836,8 +840,9 @@ static void processMouse(double curTime) {
                 if (!g_overlay.visible && g_softbody.active && v.dimsLoaded) {
                     ImVec2 npos = screenToNorm(cursorPos);
                     float impulse = g_softbody.fullMeshMode ? g_config.sbClothRmbImpulse : g_config.sbRmbImpulse;
-                    g_softbody.pokeDepth(npos.x, npos.y, impulse);
-                    notifySoftBodyModified();
+                    float radius = g_softbody.fullMeshMode ? g_config.sbClothRmbImpulseRadius : g_config.sbRmbImpulseRadius;
+                    // GPU端pokeDepth
+                    setGPUInteraction(1, npos.x, npos.y, impulse, radius, 0, 0, 0);
                     v.needsUpdate = true;
                 }
             }
@@ -886,8 +891,7 @@ static void processMouse(double curTime) {
                 ImVec2 npos = screenToNormalized(
                     ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
                     cx, cy, dispW, dispH, (float)v.rotation);
-                g_softbody.poke(npos.x, npos.y, 1.0f);
-                notifySoftBodyModified();
+                setGPUInteraction(3, npos.x, npos.y, g_config.sbPokeStrength, 0.15f, 0, 0, 0);
                 s_softBodyPoking = true;
                 startedSoftBodyPoke = true;
                 v.needsUpdate = true;
@@ -952,8 +956,7 @@ static void processMouse(double curTime) {
         ImVec2 npos = screenToNormalized(
             ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
             cx, cy, dispW, dispH, (float)v.rotation);
-        g_softbody.poke(npos.x, npos.y, 0.3f);  // 持续较弱力
-        notifySoftBodyModified();
+        setGPUInteraction(3, npos.x, npos.y, g_config.sbPokeStrength * 0.3f, 0.15f, 0, 0, 0);
         v.needsUpdate = true;
     }
     // 更新悬停状态

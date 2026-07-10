@@ -156,33 +156,27 @@ static void uploadToGPU() {
 #endif
 
 // ============================================================================
-// notifySoftBodyModified — CPU修改粒子后调用，增量同步到GPU
-// 只更新受影响粒子的pos/prev，不重置其他粒子的GPU物理状态
+// GPU端交互参数 (替代CPU poke/drag + 全量同步)
 // ============================================================================
-void notifySoftBodyModified() {
-#ifdef ICC_USE_DX11
-    if (!s_useGPU || !s_gpuUploaded || !g_softbody.active) return;
+static int   s_interactType = 0;
+static float s_interactU = 0, s_interactV = 0;
+static float s_interactStrength = 0, s_interactRadius = 0;
+static float s_interactTargetX = 0, s_interactTargetY = 0;
+static float s_interactDragStr = 0;
 
-    // 收集所有活跃粒子索引，增量更新GPU
-    int count = (int)g_softbody.activeIndices.size();
-    if (count <= 0) return;
+void setGPUInteraction(int type, float u, float v, float strength, float radius,
+                       float targetX, float targetY, float dragStr) {
+    s_interactType = type;
+    s_interactU = u; s_interactV = v;
+    s_interactStrength = strength;
+    s_interactRadius = radius;
+    s_interactTargetX = targetX;
+    s_interactTargetY = targetY;
+    s_interactDragStr = dragStr;
+}
 
-    // 准备粒子数据(当前CPU状态)
-    std::vector<sbgpu::GPUParticleInit> gp(g_softbody.particleCount);
-    for (int i = 0; i < g_softbody.particleCount; i++) {
-        auto& p = g_softbody.particles[i];
-        gp[i].px = p.px;  gp[i].py = p.py;
-        gp[i].prevX = p.prevX;  gp[i].prevY = p.prevY;
-        gp[i].restX = p.restX;  gp[i].restY = p.restY;
-        gp[i].invMass = p.invMass;
-        gp[i].boundaryFade = p.boundaryFade;
-        gp[i].curveMask = p.curveMask;
-        gp[i].curveIdx = p.curveIdx;
-    }
-
-    // 增量更新GPU中所有活跃粒子的pos和prev
-    sbgpu::updateParticlesGPU(gp.data(), g_softbody.activeIndices.data(), count);
-#endif
+void clearGPUInteraction() {
+    s_interactType = 0;
 }
 
 // ============================================================================
@@ -391,8 +385,20 @@ void updateSoftBody(float dt) {
             params.iterations = g_config.sbIterations;
             params.fullMeshMode = g_softbody.fullMeshMode ? 1 : 0;
             params.particleCount = g_softbody.particleCount;
+            // GPU端交互参数
+            params.interactType = s_interactType;
+            params.interactU = s_interactU;
+            params.interactV = s_interactV;
+            params.interactStrength = s_interactStrength;
+            params.interactRadius = s_interactRadius;
+            params.interactTargetX = s_interactTargetX;
+            params.interactTargetY = s_interactTargetY;
+            params.interactDragStr = s_interactDragStr;
 
             sbgpu::stepPhysics(params);
+
+            // 交互是一次性的, 步进后清除 (drag每帧重新设置)
+            clearGPUInteraction();
 
             // 绑定GPU输出缓冲到VS — 零CPU回读
             int renderCount = s_meshDiv * s_meshDiv;

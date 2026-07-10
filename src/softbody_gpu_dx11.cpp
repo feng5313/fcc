@@ -33,13 +33,15 @@ struct f4 { float x, y, z, w; };
 // HLSL Compute Shaders
 // ============================================================================
 
-// CS1: Verlet积分 — 1线程/活跃粒子
+// CS1: Verlet积分 — 1线程/活跃粒子 + GPU端交互(poke/drag)
 static const char* kCS_Verlet = R"HLSL(
 cbuffer CB : register(b0) {
     float4 p0;   // dt2, damping, gravity, springK_eff
     float4 p1;   // dragEff_base, imageVelX, imageVelY, domeHeight
-    float4 p2;   // invScale, gridDiv, physDiv, pad
-    float4 p3;   // fullMeshMode, particleCount, sbScale, pad3
+    float4 p2;   // invScale, gridDiv, physDiv, particleCount
+    float4 p3;   // fullMeshMode, interactType, interactU, interactV
+    float4 p4;   // interactStrength, interactRadius, interactTargetX, interactTargetY
+    float4 p5;   // interactDragStr, sbScale, pad5y, pad5z
 };
 RWStructuredBuffer<float4> bufPos  : register(u0); // xy=pos, z=bf, w=invMass
 RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
@@ -47,7 +49,7 @@ RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
 [numthreads(64,1,1)]
 void main(uint3 tid : SV_DispatchThreadID) {
     uint idx = tid.x;
-    if (idx >= (uint)p3.y) return; // particleCount
+    if (idx >= (uint)p2.w) return; // particleCount
     float4 pos = bufPos[idx];
     if (pos.w <= 0.0) return; // fixed or inactive
 
@@ -55,21 +57,22 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float2 restXY = prev.zw;
     float bf = pos.z;
     float mass = 1.0 / pos.w;
+    float scale = p5.y; // sbScale
 
     // Verlet velocity with damping
     float2 vel = (pos.xy - prev.xy) * p0.y;
 
     // Spring restoring force
-    float k = p0.w; // springK * stiffness
+    float k = p0.w;
     float2 acc;
     float dragEff = p1.x * bf;
 
     if (p3.x > 0.5) {
-        // Full-mesh cloth mode: spring + drag, no gravity
+        // Full-mesh cloth mode
         acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff;
         acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff;
     } else {
-        // Curve mode: spring + gravity + drag + dome edge effects
+        // Curve mode
         float g = p0.z;
         float edgeFactor = 1.0 - bf;
         float edgeWeak = edgeFactor * edgeFactor;
@@ -77,13 +80,54 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float stability = max(0.05, 1.0 - domeH * edgeWeak * 5.0);
         float kEff = k * stability;
         float gravityOffset = (kEff > 1e-6) ? (g * mass / kEff) : 0.0;
-        float dragEnhanced = p1.x * (1.0 + edgeWeak * domeH * 4.0);
-
         acc.x = -kEff * (pos.x - restXY.x) / mass - p1.y * dragEff;
         acc.y = -kEff * (pos.y - restXY.y + gravityOffset) / mass + g - p1.z * dragEff;
     }
 
-    bufPrev[idx].xy = pos.xy;
+    // ================================================================
+    // GPU端交互力 (poke/drag/pokeDepth) — 直接在shader中施加
+    // ================================================================
+    int iType = (int)p3.y;
+    if (iType > 0) {
+        // 粒子归一化坐标
+        float pu = pos.x * p2.x * 0.5 + 0.5; // physX * invScale * 0.5 + 0.5
+        float pv = pos.y * p2.x * 0.5 + 0.5;
+        float du = pu - p3.z; // interactU
+        float dv = pv - p3.w; // interactV
+        float dist2 = du*du + dv*dv;
+        float radius = p4.y; // interactRadius
+        float radius2 = radius * radius;
+
+        if (dist2 < radius2) {
+            float dist = sqrt(dist2);
+            float falloff = exp(-dist2 / (radius2 * 0.5));
+
+            if (iType == 1) {
+                // pokeDepth: 径向向外推开 (修改prev位置产生速度)
+                float s = p4.x * falloff; // interactStrength
+                bufPrev[idx].x = pos.x - du * s;
+                bufPrev[idx].y = pos.y - dv * s;
+            } else if (iType == 2) {
+                // drag: 拉向目标位置 (速度修正)
+                float targetX = p4.z; // interactTargetX
+                float targetY = p4.w; // interactTargetY
+                float restX = prev.z, restY = prev.w;
+                float goalX = restX + (targetX - restX) * falloff;
+                float goalY = restY + (targetY - restY) * falloff;
+                float dragStr = p5.x * falloff; // interactDragStr
+                // 修改prev位置使速度趋向目标
+                bufPrev[idx].x = pos.x - (goalX - pos.x) * dragStr * 10.0;
+                bufPrev[idx].y = pos.y - (goalY - pos.y) * dragStr * 10.0;
+            } else if (iType == 3) {
+                // poke: 向冲击方向位移
+                float s = p4.x * falloff;
+                bufPrev[idx].x = pos.x + du * s;
+                bufPrev[idx].y = pos.y + dv * s;
+            }
+        }
+    }
+
+    bufPrev[idx].xy = pos.xy; // 保存当前为prev (在交互修改之后)
     bufPos[idx].xy = pos.xy + vel + acc * p0.x;
 }
 )HLSL";
@@ -371,7 +415,7 @@ bool initGPU() {
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    cbd.ByteWidth = 64;
+    cbd.ByteWidth = 96; // 6 float4 (p0~p5)
     g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufParams);
     cbd.ByteWidth = 16;
     g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufPBD);
@@ -527,11 +571,13 @@ void stepPhysics(const GPUPhysicsParams& params) {
     auto* ctx = g_dx11.context;
 
     // 上传参数
-    struct CB { float p0[4], p1[4], p2[4], p3[4]; } cb;
+    struct CB { float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4]; } cb;
     cb.p0[0]=params.dt2; cb.p0[1]=params.damping; cb.p0[2]=params.gravity; cb.p0[3]=params.springK;
     cb.p1[0]=params.dragInf; cb.p1[1]=params.imageVelX; cb.p1[2]=params.imageVelY; cb.p1[3]=params.domeHeight;
-    cb.p2[0]=params.invScale; cb.p2[1]=(float)params.gridDiv; cb.p2[2]=(float)params.physDiv; cb.p2[3]=0;
-    cb.p3[0]=(float)params.fullMeshMode; cb.p3[1]=(float)params.particleCount; cb.p3[2]=0; cb.p3[3]=0;
+    cb.p2[0]=params.invScale; cb.p2[1]=(float)params.gridDiv; cb.p2[2]=(float)params.physDiv; cb.p2[3]=(float)params.particleCount;
+    cb.p3[0]=(float)params.fullMeshMode; cb.p3[1]=(float)params.interactType; cb.p3[2]=params.interactU; cb.p3[3]=params.interactV;
+    cb.p4[0]=params.interactStrength; cb.p4[1]=params.interactRadius; cb.p4[2]=params.interactTargetX; cb.p4[3]=params.interactTargetY;
+    cb.p5[0]=params.interactDragStr; cb.p5[1]=1.0f/params.invScale; cb.p5[2]=0; cb.p5[3]=0;
 
     D3D11_MAPPED_SUBRESOURCE mp;
     if (SUCCEEDED(ctx->Map(s_cbufParams, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {

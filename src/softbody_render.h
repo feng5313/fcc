@@ -18,5 +18,8 @@ void updateSoftBody(float dt);
 /// 渲染前检查：曲线变更时重建柔体
 void checkSoftBodyRebuild();
 
-/// 通知GPU粒子被CPU修改(poke/drag后调用)，需要重新上传位置
-void notifySoftBodyModified();
+/// 设置GPU端交互参数 (每帧调用, 由input_handler设置)
+void setGPUInteraction(int type, float u, float v, float strength, float radius,
+                       float targetX, float targetY, float dragStr);
+/// 清除GPU端交互 (每帧物理步进后自动调用)
+void clearGPUInteraction();

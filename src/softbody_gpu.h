@@ -45,7 +45,15 @@ struct GPUPhysicsParams {
     int iterations;         // PBD迭代次数
     int fullMeshMode;       // 1=全图布料模式
     int particleCount;      // 活跃质点数
-    float pad0, pad1, pad2; // 对齐
+    // GPU端交互参数 (每帧由CPU设置, Verlet CS直接读取)
+    int   interactType;     // 0=无, 1=pokeDepth(径向冲量), 2=drag(拖拽), 3=poke(戳刺)
+    float interactU;        // 交互位置U(归一化0~1)
+    float interactV;        // 交互位置V(归一化0~1)
+    float interactStrength; // 冲量强度(米)
+    float interactRadius;   // 影响半径(归一化)
+    float interactTargetX;  // drag目标X(物理空间米)
+    float interactTargetY;  // drag目标Y(物理空间米)
+    float interactDragStr;  // drag力度系数
 };
 
 // ---- GPU引擎状态 ----
