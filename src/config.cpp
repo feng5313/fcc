@@ -186,8 +186,12 @@ void IccConfig::load(const std::string& path) {
             srTileOverlap = std::clamp(std::atoi(val.c_str()), 4, 64);
         else if (match("sr_memory_pct") || match("srmemorypct"))
             srMemoryPct = std::clamp(std::atoi(val.c_str()), 20, 95);
-        else if (match("sr_scale_factor") || match("srscalefactor"))
+                else if (match("sr_scale_factor") || match("srscalefactor"))
             srScaleFactor = std::clamp(std::atoi(val.c_str()), 2, 8);
+        else if (match("opencv_plugin") || match("opencvplugin"))
+            opencvPluginEnabled = (toLower(val) == "true" || val == "1");
+        else if (match("mpv_plugin") || match("mpvplugin"))
+            mpvPluginEnabled = (toLower(val) == "true" || val == "1");
     }
 }
 
@@ -257,6 +261,8 @@ void IccConfig::save(const std::string& path) const {
     file << "sr_trigger_zoom_small = " << srTriggerZoomSmall << "\n";
     file << "sr_idle_ms = " << srIdleMs << "\n";
     file << "sr_model_path = " << srModelPath << "\n";
+    file << "opencv_plugin = " << (opencvPluginEnabled ? "true" : "false") << "\n";
+    file << "mpv_plugin = " << (mpvPluginEnabled ? "true" : "false") << "\n";
     file << "sr_tile_size = " << srTileSize << "\n";
     file << "sr_tile_overlap = " << srTileOverlap << "\n";
     file << "sr_memory_pct = " << srMemoryPct << "\n";

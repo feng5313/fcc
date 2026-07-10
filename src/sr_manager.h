@@ -1,14 +1,12 @@
 #pragma once
 // ============================================================================
 // icc — SR 集成管理器
-// 连接 viewer state, renderer, SR engine
+// 连接 viewer state, renderer, SR plugin
 // 检测触发条件，管理SR纹理替换，多级放大
+// No direct OpenCV dependency — uses icc_sr_plugin.dll via plugin_host
 // ============================================================================
-#ifdef ICC_HAS_OPENCV
-
 #include "render_backend.h"
 #include "imgui.h"
-#include <opencv2/core.hpp>
 #include <string>
 #include <cstdint>
 
@@ -27,8 +25,6 @@ struct SRLevelState {
     render::TexHandle srTexHandle = render::INVALID_TEX;
     int srTexW = 0, srTexH = 0;
     std::string cacheKey;
-    // SR像素缓存 (BGR uint8, 用于多级SR提取)
-    cv::Mat srPixels;
 };
 
 /// SR 管理器全局状态
@@ -78,4 +74,5 @@ bool isSRActive();
 /// 获取有效缩放比例（考虑SR级别）
 float getEffectiveScale();
 
-#endif // ICC_HAS_OPENCV
+/// SR插件是否可用（已加载且已初始化）
+bool isSRAvailable();

@@ -1,0 +1,58 @@
+#pragma once
+// ============================================================================
+// icc MPV Plugin API — C interface for video playback
+// Plugin DLL (icc_mpv_plugin.dll) implements these functions.
+// Main app loads them via LoadLibrary + GetProcAddress.
+// ============================================================================
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Opaque handle = pointer to internal VideoPlayer instance
+typedef struct VideoPluginHandle VideoPluginHandle;
+
+// ---- Lifecycle ----
+VideoPluginHandle* vp_create();
+void vp_destroy(VideoPluginHandle* handle);
+
+// Initialize mpv + render context (call once after create, GL context must be current for OpenGL mode)
+bool vp_init(VideoPluginHandle* handle, bool useDx11);
+void vp_shutdown(VideoPluginHandle* handle);
+
+// ---- File operations ----
+bool vp_load_file(VideoPluginHandle* handle, const char* path, double startTime, bool startPaused);
+
+// ---- Rendering ----
+// Render to OpenGL FBO (returns true if a new frame was rendered)
+bool vp_render_to_fbo(VideoPluginHandle* handle, unsigned int fbo, int w, int h);
+// Render to software pixel buffer (DX11 mode)
+bool vp_render_to_sw(VideoPluginHandle* handle, uint8_t* outPixels, int w, int h);
+
+// ---- State queries ----
+bool vp_is_ready(VideoPluginHandle* handle);
+bool vp_has_video(VideoPluginHandle* handle);
+bool vp_has_audio(VideoPluginHandle* handle);
+bool vp_first_frame_ready(VideoPluginHandle* handle);
+bool vp_file_changed(VideoPluginHandle* handle);
+int  vp_frame_w(VideoPluginHandle* handle);
+int  vp_frame_h(VideoPluginHandle* handle);
+
+// ---- Controls ----
+void vp_set_volume(VideoPluginHandle* handle, int vol);
+int  vp_volume(VideoPluginHandle* handle);
+void vp_seek(VideoPluginHandle* handle, double seconds);
+void vp_seek_relative(VideoPluginHandle* handle, double delta);
+void vp_set_speed(VideoPluginHandle* handle, double speed);
+double vp_speed(VideoPluginHandle* handle);
+void vp_toggle_pause(VideoPluginHandle* handle);
+void vp_set_paused(VideoPluginHandle* handle, bool paused);
+bool vp_is_paused(VideoPluginHandle* handle);
+double vp_duration(VideoPluginHandle* handle);
+double vp_position(VideoPluginHandle* handle);
+
+#ifdef __cplusplus
+}
+#endif

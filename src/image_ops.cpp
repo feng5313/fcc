@@ -12,9 +12,7 @@
 #include "log.h"
 #include "platform_time.h"
 
-#ifdef ICC_HAS_OPENCV
 #include "sr_manager.h"
-#endif
 
 #ifdef ICC_USE_DX11
 extern "C" void dx11DestroyTexture(uint32_t);
@@ -54,10 +52,8 @@ void showImage(int idx) {
 
     idx = v.images.setCurrentIndex(idx);
 
-#ifdef ICC_HAS_OPENCV
     // 图片切换时清除SR状态
     onImageChangedSR();
-#endif
 
     if (!v.currentSource.empty()) g_prevSource = v.currentSource;
     std::string newSource = v.images.source(idx);

@@ -14,19 +14,14 @@
 #include "log.h"
 #include "gl_helpers.h"
 
-#ifdef ICC_HAS_OPENCV
 #include "sr_manager.h"
-#include "sr_engine.h"
-#endif
+#include "plugins/plugin_host.h"
 
 #ifndef ICC_USE_DX11
 #include "imgui_impl_opengl3_loader.h"
 #endif
 
-#ifdef ICC_HAS_OPENCV
-#include <opencv2/opencv.hpp>
-#include <opencv2/imgcodecs.hpp>
-#endif
+
 
 #include <algorithm>
 #include <cmath>

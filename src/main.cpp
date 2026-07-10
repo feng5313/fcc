@@ -60,10 +60,8 @@ namespace fs = std::filesystem;
 // 全局查看器状态（在此定义，在 viewer.h 中声明为 extern）
 ViewerState g_viewer;
 
-#ifdef ICC_HAS_OPENCV
-#include <opencv2/opencv.hpp>
 #include "sr_manager.h"
-#endif
+#include "plugins/plugin_host.h"
 
 // ============================================================================
 // 视频纹理管理的前向声明（主循环本地使用）
@@ -264,10 +262,11 @@ int main(int argc, char** argv) {
     g_mesh = render::g_backend->createMesh();
     dbgPrint("[icc] 3D 后端初始化: %dx%d 网格=%d\n", fbW, fbH, beCfg.meshDivisions);
 
+    // ---- 加载插件 DLL (OpenCV SR + MPV 视频) ----
+    plugins().load(g_config.opencvPluginEnabled, g_config.mpvPluginEnabled);
+
     // ---- SR 超分辨率引擎 ----
-#ifdef ICC_HAS_OPENCV
     initSRManager();
-#endif
 
     // ---- Windows 分层窗口 ----
 #ifdef _WIN32
@@ -344,7 +343,6 @@ int main(int argc, char** argv) {
         runAutoTest(curTime);
 
         // SR 超分辨率更新
-#ifdef ICC_HAS_OPENCV
         {
             // 检测用户交互，通知SR管理器
             static bool s_wasInteracting = false;
@@ -356,18 +354,15 @@ int main(int argc, char** argv) {
             updateSR(curTime);
         }
 #endif
-#endif
 
         // 检查挂起的异步图像加载是否完成
         if (!g_viewer.pendingImagePath.empty()) {
-#ifdef ICC_HAS_OPENCV
             // 图片切换时清除SR状态
             static std::string s_lastSource;
             if (s_lastSource != g_viewer.pendingImagePath && s_lastSource != g_viewer.currentSource) {
                 onImageChangedSR();
                 s_lastSource = g_viewer.pendingImagePath;
             }
-#endif
             GLTexture tex = loadTexture(g_viewer.pendingImagePath);
             if (tex.id) {
                 g_viewer.isVideo = false;
@@ -474,9 +469,8 @@ int main(int argc, char** argv) {
     // 清理
     // ============================================================================
     dbgPrint("[icc] 清理开始\n");
-#ifdef ICC_HAS_OPENCV
     shutdownSRManager();
-#endif
+    plugins().unload();
     if (g_viewer.videoPlayer) {
         g_viewer.videoPlayer->close();
         delete g_viewer.videoPlayer;

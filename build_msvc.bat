@@ -19,16 +19,30 @@ if %ERRORLEVEL% neq 0 (
     exit /b 1
 )
 
-REM Build
+REM Build all targets (icc + plugins)
 cmake --build build_msvc --config Release --target icc -j 8
 if %ERRORLEVEL% neq 0 (
-    echo BUILD FAILED
+    echo BUILD FAILED: icc
+    exit /b 1
+)
+
+cmake --build build_msvc --config Release --target icc_mpv_plugin -j 8
+if %ERRORLEVEL% neq 0 (
+    echo BUILD FAILED: icc_mpv_plugin
+    exit /b 1
+)
+
+cmake --build build_msvc --config Release --target icc_sr_plugin -j 8
+if %ERRORLEVEL% neq 0 (
+    echo BUILD FAILED: icc_sr_plugin
     exit /b 1
 )
 
 echo.
 if exist build_msvc\Release\icc.exe (
     echo BUILD OK: build_msvc\Release\icc.exe
+    echo   + build_msvc\Release\icc_sr_plugin.dll
+    echo   + build_msvc\Release\icc_mpv_plugin.dll
     echo.
     echo NOTE: Run with CUDA DLLs in PATH:
     echo   set PATH=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\bin;%%PATH%%

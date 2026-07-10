@@ -9,10 +9,8 @@
 #include "log.h"
 #include "gl_helpers.h"
 
-#ifdef ICC_HAS_OPENCV
 #include "sr_manager.h"
-#include "sr_engine.h"
-#endif
+#include "plugins/plugin_host.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -286,16 +284,15 @@ void renderFrame() {
 
         // SR 超分辨率状态
         char srStr[256] = "";
-#ifdef ICC_HAS_OPENCV
         {
             auto& sr = g_srManager;
-            if (sr.enabled && !v.isVideo && !v.isAnimatedGif) {
-                auto& engine = SREngine::instance();
+            auto* srPlugin = plugins().sr();
+            if (sr.enabled && srPlugin && !v.isVideo && !v.isAnimatedGif) {
                 if (sr.currentLevel > 0) {
                     snprintf(srStr, sizeof(srStr), "  EDSR:L%d %dx%d",
                              sr.currentLevel, sr.srState.srTexW, sr.srState.srTexH);
                 }
-                if (engine.isBusy() || engine.hasPending()) {
+                if (srPlugin->is_busy() || srPlugin->has_pending()) {
                     char procStr[64];
                     snprintf(procStr, sizeof(procStr), "  EDSR:处理中...");
                     if (srStr[0] == '\0') {
@@ -304,7 +301,7 @@ void renderFrame() {
                         strncat(srStr, procStr, sizeof(srStr) - strlen(srStr) - 1);
                     }
                 }
-                size_t cacheMB = engine.cacheSizeBytes() / (1024 * 1024);
+                size_t cacheMB = srPlugin->cache_size_bytes() / (1024 * 1024);
                 if (cacheMB > 0) {
                     char cacheStr[64];
                     snprintf(cacheStr, sizeof(cacheStr), "  cache:%zuMB", cacheMB);
@@ -316,7 +313,6 @@ void renderFrame() {
                 }
             }
         }
-#endif
         const char* mode = (v.wheelMode == WheelMode::Zoom) ? "缩放" : "切换";
         const char* resident = v.residentMode ? " [驻留]" : "";
         const char* keys = "滚轮:缩放/切换  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  D:删除  Esc:退出";

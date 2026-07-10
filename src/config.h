@@ -100,6 +100,10 @@ struct IccConfig {
     int   srMemoryPct = 80;            // SR缓存内存预算（系统内存百分比）
     int   srScaleFactor = 4;           // EDSR放大倍数（4=EDSR_x4）
 
+    // 插件动态加载
+    bool  opencvPluginEnabled = true;  // OpenCV SR插件开关（默认开）
+    bool  mpvPluginEnabled = true;     // MPV视频插件开关（默认开）
+
 
     void load(const std::string& path);
     void save(const std::string& path) const;

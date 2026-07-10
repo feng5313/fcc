@@ -141,8 +141,8 @@ add_executable(icc WIN32
     src/config.cpp
     src/image_list.cpp
     src/video_player.cpp
-    src/sr_engine.cpp
     src/sr_manager.cpp
+    src/plugins/plugin_host.cpp
 )
 
 # MSVC: WIN32子系统需要WinMain入口，但代码用main()
@@ -174,7 +174,7 @@ if(WIN32)
     endif()
 endif()
 
-target_include_directories(icc PRIVATE src 3rd)
+target_include_directories(icc PRIVATE src src/plugins 3rd)
 # GLFW 头文件始终包含（即使 DX11 模式也需要 GLFWwindow 类型定义）
 target_include_directories(icc PRIVATE 3rd/glfw/include)
 target_link_libraries(icc PRIVATE imgui)
@@ -184,134 +184,6 @@ endif()
 
 if(ICC_COMPILE_DEFS)
     target_compile_definitions(icc PRIVATE ${ICC_COMPILE_DEFS})
-endif()
-
-# ============================================================================
-# OpenCV: 自动检测 CUDA 版 (MSVC) 或 MinGW 版
-# ============================================================================
-set(OPENCV_INCLUDE_DIR "D:/work/opencv/opencv/sources/include")
-set(OPENCV_SRC_DIR "D:/work/opencv/opencv/sources")
-
-if(MSVC)
-    # ---- MSVC: 优先使用 CUDA 版 OpenCV (DNN+CUDA)，否则回退 CPU 版 ----
-    set(OPENCV_CUDA_DIR "D:/work/opencv/opencv/sources/build_cuda")
-    set(OPENCV_CUDA_LIB_DIR "${OPENCV_CUDA_DIR}/lib/Release")
-    set(OPENCV_CUDA_BIN_DIR "${OPENCV_CUDA_DIR}/bin/Release")
-    set(OPENCV_MSVC_DIR "D:/work/opencv/opencv/sources/build_msvc")
-    set(OPENCV_MSVC_LIB_DIR "${OPENCV_MSVC_DIR}/lib/Release")
-    set(OPENCV_MSVC_BIN_DIR "${OPENCV_MSVC_DIR}/bin/Release")
-
-    set(CUDA_LIB_DIR "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/lib/x64")
-
-    if(EXISTS "${OPENCV_CUDA_LIB_DIR}/opencv_dnn4110.lib" AND EXISTS "${OPENCV_CUDA_LIB_DIR}/opencv_cudaarithm4110.lib")
-        # ===== CUDA 版 OpenCV (DNN+CUDA via cuda4dnn) =====
-        set(OPENCV_USE_CUDA TRUE)
-        set(OPENCV_DIR ${OPENCV_CUDA_DIR})
-        set(OPENCV_LIB_DIR ${OPENCV_CUDA_LIB_DIR})
-        set(OPENCV_BIN_DIR ${OPENCV_CUDA_BIN_DIR})
-        message(STATUS "OpenCV (MSVC+CUDA): ${OPENCV_CUDA_DIR}")
-    elseif(EXISTS "${OPENCV_MSVC_LIB_DIR}/opencv_imgcodecs4110.lib")
-        # ===== CPU 版 OpenCV 回退 =====
-        set(OPENCV_USE_CUDA FALSE)
-        set(OPENCV_DIR ${OPENCV_MSVC_DIR})
-        set(OPENCV_LIB_DIR ${OPENCV_MSVC_LIB_DIR})
-        set(OPENCV_BIN_DIR ${OPENCV_MSVC_BIN_DIR})
-        message(STATUS "OpenCV (MSVC CPU): ${OPENCV_MSVC_DIR}")
-    else()
-        set(OPENCV_USE_CUDA FALSE)
-        set(OPENCV_DIR "")
-        message(WARNING "OpenCV MSVC not found")
-    endif()
-
-    if(OPENCV_DIR)
-        target_include_directories(icc PRIVATE
-            "${OPENCV_INCLUDE_DIR}"
-            "${OPENCV_SRC_DIR}/modules/core/include"
-            "${OPENCV_SRC_DIR}/modules/imgproc/include"
-            "${OPENCV_SRC_DIR}/modules/imgcodecs/include"
-            "${OPENCV_SRC_DIR}/modules/dnn/include"
-            "${OPENCV_DIR}"
-        )
-        target_link_directories(icc PRIVATE "${OPENCV_LIB_DIR}")
-        target_link_libraries(icc PRIVATE
-            opencv_dnn4110
-            opencv_imgcodecs4110
-            opencv_imgproc4110
-            opencv_core4110
-        )
-        target_compile_definitions(icc PRIVATE ICC_HAS_OPENCV)
-
-        if(OPENCV_USE_CUDA)
-            # 链接 CUDA 模块
-            target_link_libraries(icc PRIVATE
-                opencv_cudev4110
-                opencv_cudaarithm4110
-                opencv_cudawarping4110
-            )
-            target_compile_definitions(icc PRIVATE ICC_OPENCV_CUDA=1)
-            # CUDA 运行时库
-            target_link_directories(icc PRIVATE "${CUDA_LIB_DIR}")
-            target_link_libraries(icc PRIVATE
-                cudart
-                cudnn64_9
-                cublas
-                cufft
-                nppc nppial nppicc nppidei nppif nppig nppim nppist nppisu nppitc npps
-            )
-            # 复制 CUDA DLLs
-            set(CUDA_BIN_DIR "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/bin")
-            foreach(_dll cudnn64_9 cudnn_cnn64_9 cudnn_engines_precompiled64_9 cudnn_engines_runtime_compiled64_9 cudnn_graph64_9 cudnn_heuristic64_9 cudnn_ops64_9 cudnn_adv64_9 cudart64_12 cublas64_12 cufft64_11 nppc64_12)
-                add_custom_command(TARGET icc POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${CUDA_BIN_DIR}/${_dll}.dll" $<TARGET_FILE_DIR:icc>)
-            endforeach()
-            # 复制 CUDA OpenCV DLLs
-            foreach(_mod core imgproc imgcodecs dnn cudev cudaarithm cudawarping)
-                add_custom_command(TARGET icc POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${OPENCV_BIN_DIR}/opencv_${_mod}4110.dll" $<TARGET_FILE_DIR:icc>)
-            endforeach()
-        else()
-            # CPU 版: 仅复制基础 DLLs
-            foreach(_mod core imgproc imgcodecs dnn)
-                add_custom_command(TARGET icc POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${OPENCV_BIN_DIR}/opencv_${_mod}4110.dll" $<TARGET_FILE_DIR:icc>)
-            endforeach()
-        endif()
-    endif()
-else()
-    # ---- MinGW: 使用 MinGW 版 OpenCV ----
-    set(OPENCV_MINGW_DIR "D:/work/opencv/opencv/sources/build_mingw")
-    set(OPENCV_LIB_DIR "${OPENCV_MINGW_DIR}/lib")
-    set(OPENCV_BIN_DIR "${OPENCV_MINGW_DIR}/bin")
-    
-    if(EXISTS "${OPENCV_LIB_DIR}/libopencv_imgcodecs4110.dll.a")
-        target_include_directories(icc PRIVATE
-            "${OPENCV_INCLUDE_DIR}"
-            "${OPENCV_SRC_DIR}/modules/core/include"
-            "${OPENCV_SRC_DIR}/modules/imgproc/include"
-            "${OPENCV_SRC_DIR}/modules/imgcodecs/include"
-            "${OPENCV_SRC_DIR}/modules/dnn/include"
-            "${OPENCV_MINGW_DIR}"
-        )
-        target_link_directories(icc PRIVATE "${OPENCV_LIB_DIR}")
-        target_link_libraries(icc PRIVATE
-            "${OPENCV_LIB_DIR}/libopencv_dnn4110.dll.a"
-            "${OPENCV_LIB_DIR}/libopencv_imgcodecs4110.dll.a"
-            "${OPENCV_LIB_DIR}/libopencv_imgproc4110.dll.a"
-            "${OPENCV_LIB_DIR}/libopencv_core4110.dll.a"
-        )
-        target_compile_definitions(icc PRIVATE ICC_HAS_OPENCV)
-        foreach(_mod core imgproc imgcodecs dnn)
-            add_custom_command(TARGET icc POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${OPENCV_BIN_DIR}/libopencv_${_mod}4110.dll" $<TARGET_FILE_DIR:icc>)
-        endforeach()
-        message(STATUS "OpenCV (MinGW): ${OPENCV_MINGW_DIR} (with DNN)")
-    else()
-        message(STATUS "OpenCV NOT found")
-    endif()
 endif()
 
 # ============================================================================
@@ -336,36 +208,9 @@ if(WIN32)
     endif()
 endif()
 
+
+
 # ============================================================================
-# libmpv
+# Plugin DLLs (icc_sr_plugin.dll + icc_mpv_plugin.dll)
 # ============================================================================
-set(MPV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv")
-if(EXISTS "${MPV_DIR}/include/mpv/client.h")
-    target_include_directories(icc PRIVATE "${MPV_DIR}/include")
-    
-    if(MSVC)
-        # MSVC: 使用 .lib（通过 gendef/dlltool 生成）
-        if(EXISTS "${MPV_DIR}/lib/mpv.lib")
-            target_link_directories(icc PRIVATE "${MPV_DIR}/lib")
-            target_link_libraries(icc PRIVATE mpv)
-            message(STATUS "libmpv: ${MPV_DIR}/lib/mpv.lib")
-        elseif(EXISTS "${MPV_DIR}/lib/libmpv.lib")
-            target_link_directories(icc PRIVATE "${MPV_DIR}/lib")
-            target_link_libraries(icc PRIVATE libmpv)
-        else()
-            message(STATUS "libmpv: 尝试直接链接DLL（MSVC）")
-            target_link_libraries(icc PRIVATE "${MPV_DIR}/dll/libmpv-2.dll")
-        endif()
-    else()
-        target_link_directories(icc PRIVATE "${MPV_DIR}/lib")
-        target_link_libraries(icc PRIVATE "${MPV_DIR}/lib/libmpv.dll.a")
-    endif()
-    
-    # Copy DLL next to exe
-    add_custom_command(TARGET icc POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${MPV_DIR}/dll/libmpv-2.dll" $<TARGET_FILE_DIR:icc>)
-    message(STATUS "libmpv: ${MPV_DIR}")
-else()
-    message(FATAL_ERROR "libmpv not found in 3rd/mpv/")
-endif()
+include(${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/plugin_cmake.cmake)
