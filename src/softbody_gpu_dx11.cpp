@@ -86,15 +86,16 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     // 正常Verlet: 先保存prev, 再更新pos
     bufPrev[idx].xy = pos.xy;
-    bufPos[idx].xy = pos.xy + vel + acc * p0.x;
+    float2 newPos = pos.xy + vel + acc * p0.x;
+    bufPos[idx].xy = newPos;
 
     // ================================================================
     // GPU端交互力 — 在Verlet之后修改, 影响下一帧速度
-    // 通过修改bufPrev产生速度差(pos - prev ≠ 0)
+    // 通过修改bufPrev产生速度差(newPos - prev ≠ 0)
     // ================================================================
     int iType = (int)p3.y;
     if (iType > 0) {
-        // 粒子归一化坐标 = physX * invScale * 0.5 + 0.5
+        // 用旧位置计算归一化坐标
         float pu = pos.x * p2.x * 0.5 + 0.5;
         float pv = pos.y * p2.x * 0.5 + 0.5;
         float du = pu - p3.z;
@@ -103,8 +104,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float radius = p4.y;
         float radius2 = radius * radius;
 
-        if (dist2 < radius2 && dist2 > 1e-12) {
-            float falloff = exp(-dist2 / (radius2 * 0.5));
+        if (dist2 < radius2) {
+            float falloff = exp(-dist2 / max(radius2 * 0.5, 1e-12));
 
             if (iType == 1) {
                 // pokeDepth: 径向向外推开
@@ -112,25 +113,19 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 bufPrev[idx].x -= du * s;
                 bufPrev[idx].y -= dv * s;
             } else if (iType == 2) {
-                // drag: 所有粒子沿统一方向位移 (不向中心集中)
-                // 拖拽方向 = 目标位置 - 交互中心 (统一向量)
-                float scale = p5.y; // sbScale
-                float centerX = (p3.z * 2.0 - 1.0) * scale; // interactU → 物理坐标
-                float centerY = (p3.w * 2.0 - 1.0) * scale; // interactV → 物理坐标
-                float targetX = p4.z;
-                float targetY = p4.w;
-                // 统一位移向量: 所有粒子沿同一方向移动
-                float dragDX = targetX - centerX;
-                float dragDY = targetY - centerY;
+                // drag: 所有粒子沿统一方向位移
+                float scale = p5.y;
+                float dragDX = p4.z - (p3.z * 2.0 - 1.0) * scale;
+                float dragDY = p4.w - (p3.w * 2.0 - 1.0) * scale;
                 float restX = prev.z, restY = prev.w;
-                // 每个粒子的目标 = rest + 统一位移 × falloff
                 float goalX = restX + dragDX * falloff;
                 float goalY = restY + dragDY * falloff;
-                float dragStr = p5.x * 10.0; // 基础力度(不乘falloff, falloff已控制范围)
-                bufPrev[idx].x = bufPos[idx].x - (goalX - bufPos[idx].x) * dragStr;
-                bufPrev[idx].y = bufPos[idx].y - (goalY - bufPos[idx].y) * dragStr;
+                float dragStr = p5.x * 10.0;
+                // 用寄存器变量, 不读写同一buffer
+                bufPrev[idx].x = newPos.x - (goalX - newPos.x) * dragStr;
+                bufPrev[idx].y = newPos.y - (goalY - newPos.y) * dragStr;
             } else if (iType == 3) {
-                // poke: 向冲击方向位移
+                // poke
                 float s = p4.x * falloff;
                 bufPrev[idx].x += du * s;
                 bufPrev[idx].y += dv * s;
