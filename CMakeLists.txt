@@ -193,20 +193,46 @@ set(OPENCV_INCLUDE_DIR "D:/work/opencv/opencv/sources/include")
 set(OPENCV_SRC_DIR "D:/work/opencv/opencv/sources")
 
 if(MSVC)
-    # ---- MSVC: 使用 MSVC 编译的 OpenCV (DNN+CPU, CUDA待后续添加) ----
+    # ---- MSVC: 优先使用 CUDA 版 OpenCV (DNN+CUDA)，否则回退 CPU 版 ----
+    set(OPENCV_CUDA_DIR "D:/work/opencv/opencv/sources/build_cuda")
+    set(OPENCV_CUDA_LIB_DIR "${OPENCV_CUDA_DIR}/lib/Release")
+    set(OPENCV_CUDA_BIN_DIR "${OPENCV_CUDA_DIR}/bin/Release")
     set(OPENCV_MSVC_DIR "D:/work/opencv/opencv/sources/build_msvc")
     set(OPENCV_MSVC_LIB_DIR "${OPENCV_MSVC_DIR}/lib/Release")
     set(OPENCV_MSVC_BIN_DIR "${OPENCV_MSVC_DIR}/bin/Release")
-    if(EXISTS "${OPENCV_MSVC_LIB_DIR}/opencv_imgcodecs4110.lib")
+
+    set(CUDA_LIB_DIR "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/lib/x64")
+
+    if(EXISTS "${OPENCV_CUDA_LIB_DIR}/opencv_dnn4110.lib" AND EXISTS "${OPENCV_CUDA_LIB_DIR}/opencv_cudaarithm4110.lib")
+        # ===== CUDA 版 OpenCV (DNN+CUDA via cuda4dnn) =====
+        set(OPENCV_USE_CUDA TRUE)
+        set(OPENCV_DIR ${OPENCV_CUDA_DIR})
+        set(OPENCV_LIB_DIR ${OPENCV_CUDA_LIB_DIR})
+        set(OPENCV_BIN_DIR ${OPENCV_CUDA_BIN_DIR})
+        message(STATUS "OpenCV (MSVC+CUDA): ${OPENCV_CUDA_DIR}")
+    elseif(EXISTS "${OPENCV_MSVC_LIB_DIR}/opencv_imgcodecs4110.lib")
+        # ===== CPU 版 OpenCV 回退 =====
+        set(OPENCV_USE_CUDA FALSE)
+        set(OPENCV_DIR ${OPENCV_MSVC_DIR})
+        set(OPENCV_LIB_DIR ${OPENCV_MSVC_LIB_DIR})
+        set(OPENCV_BIN_DIR ${OPENCV_MSVC_BIN_DIR})
+        message(STATUS "OpenCV (MSVC CPU): ${OPENCV_MSVC_DIR}")
+    else()
+        set(OPENCV_USE_CUDA FALSE)
+        set(OPENCV_DIR "")
+        message(WARNING "OpenCV MSVC not found")
+    endif()
+
+    if(OPENCV_DIR)
         target_include_directories(icc PRIVATE
             "${OPENCV_INCLUDE_DIR}"
             "${OPENCV_SRC_DIR}/modules/core/include"
             "${OPENCV_SRC_DIR}/modules/imgproc/include"
             "${OPENCV_SRC_DIR}/modules/imgcodecs/include"
             "${OPENCV_SRC_DIR}/modules/dnn/include"
-            "${OPENCV_MSVC_DIR}"
+            "${OPENCV_DIR}"
         )
-        target_link_directories(icc PRIVATE "${OPENCV_MSVC_LIB_DIR}")
+        target_link_directories(icc PRIVATE "${OPENCV_LIB_DIR}")
         target_link_libraries(icc PRIVATE
             opencv_dnn4110
             opencv_imgcodecs4110
@@ -214,15 +240,45 @@ if(MSVC)
             opencv_core4110
         )
         target_compile_definitions(icc PRIVATE ICC_HAS_OPENCV)
-        # Copy DLLs next to exe
-        foreach(_mod core imgproc imgcodecs dnn)
-            add_custom_command(TARGET icc POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${OPENCV_MSVC_BIN_DIR}/opencv_${_mod}4110.dll" $<TARGET_FILE_DIR:icc>)
-        endforeach()
-        message(STATUS "OpenCV (MSVC): ${OPENCV_MSVC_DIR}")
-    else()
-        message(WARNING "OpenCV MSVC not found at ${OPENCV_MSVC_LIB_DIR}")
+
+        if(OPENCV_USE_CUDA)
+            # 链接 CUDA 模块
+            target_link_libraries(icc PRIVATE
+                opencv_cudev4110
+                opencv_cudaarithm4110
+                opencv_cudawarping4110
+            )
+            target_compile_definitions(icc PRIVATE ICC_OPENCV_CUDA=1)
+            # CUDA 运行时库
+            target_link_directories(icc PRIVATE "${CUDA_LIB_DIR}")
+            target_link_libraries(icc PRIVATE
+                cudart
+                cudnn64_9
+                cublas
+                cufft
+                nppc nppial nppicc nppidei nppif nppig nppim nppist nppisu nppitc npps
+            )
+            # 复制 CUDA DLLs
+            set(CUDA_BIN_DIR "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/bin")
+            foreach(_dll cudnn64_9 cudnn_cnn64_9 cudnn_engines_precompiled64_9 cudnn_engines_runtime_compiled64_9 cudnn_graph64_9 cudnn_heuristic64_9 cudnn_ops64_9 cudnn_adv64_9 cudart64_12 cublas64_12 cufft64_11 nppc64_12)
+                add_custom_command(TARGET icc POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CUDA_BIN_DIR}/${_dll}.dll" $<TARGET_FILE_DIR:icc>)
+            endforeach()
+            # 复制 CUDA OpenCV DLLs
+            foreach(_mod core imgproc imgcodecs dnn cudev cudaarithm cudawarping)
+                add_custom_command(TARGET icc POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${OPENCV_BIN_DIR}/opencv_${_mod}4110.dll" $<TARGET_FILE_DIR:icc>)
+            endforeach()
+        else()
+            # CPU 版: 仅复制基础 DLLs
+            foreach(_mod core imgproc imgcodecs dnn)
+                add_custom_command(TARGET icc POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${OPENCV_BIN_DIR}/opencv_${_mod}4110.dll" $<TARGET_FILE_DIR:icc>)
+            endforeach()
+        endif()
     endif()
 else()
     # ---- MinGW: 使用 MinGW 版 OpenCV ----
