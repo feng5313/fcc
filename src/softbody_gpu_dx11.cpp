@@ -658,19 +658,61 @@ bool readbackPositions(float* outXyz, int maxCount, int startIdx) {
 }
 
 // ============================================================================
-// GPU poke/drag 操作 (直接修改GPU粒子缓冲)
-// 注意: 这些操作需要Map写入, 较慢, 但交互频率低(点击/拖拽)可接受
+// updateParticlesGPU — 批量增量更新粒子到GPU (poke/drag后调用)
+// 只更新受影响粒子的pos和prev, 不重置其他粒子的GPU物理状态
 // ============================================================================
-void gpuPokeDepth(float normU, float normV, float impulse, float radius) {
-    // Poke handled by CPU path — interaction is infrequent
-}
+static ID3D11Buffer* s_batchStage = nullptr;
+static int s_batchStageSize = 0;
 
-void gpuPoke(float normU, float normV, float strength) {
-}
+void updateParticlesGPU(const GPUParticleInit* particles, const int* indices, int count) {
+    if (!s_gpuReady || !s_bufPos || count <= 0) return;
 
-void gpuDragStart(float normU, float normV, float maxRadius) {}
-void gpuDragMove(float normU, float normV, float dragRadius, float dragStrength) {}
-void gpuDragEnd() {}
+    // 创建/重建staging buffer (够大就行)
+    int needSize = s_maxParticles * 16;
+    if (!s_batchStage || s_batchStageSize < needSize) {
+        if (s_batchStage) { s_batchStage->Release(); s_batchStage = nullptr; }
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = needSize;
+        bd.Usage = D3D11_USAGE_STAGING;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        g_dx11.device->CreateBuffer(&bd, nullptr, &s_batchStage);
+        s_batchStageSize = needSize;
+    }
+
+    // 读GPU当前pos
+    g_dx11.context->CopyResource(s_batchStage, s_bufPos);
+    D3D11_MAPPED_SUBRESOURCE mp;
+    if (FAILED(g_dx11.context->Map(s_batchStage, 0, D3D11_MAP_READ, 0, &mp))) return;
+
+    // 修改受影响粒子的pos.xy
+    f4* posData = (f4*)mp.pData;
+    for (int i = 0; i < count; i++) {
+        int idx = indices[i];
+        if (idx < 0 || idx >= s_maxParticles) continue;
+        posData[idx].x = particles[idx].px;
+        posData[idx].y = particles[idx].py;
+        // 保留z(boundaryFade)和w(invMass)
+    }
+    g_dx11.context->Unmap(s_batchStage, 0);
+
+    // 写回GPU pos
+    g_dx11.context->CopyResource(s_bufPos, s_batchStage);
+
+    // 同理更新prev
+    g_dx11.context->CopyResource(s_batchStage, s_bufPrev);
+    if (SUCCEEDED(g_dx11.context->Map(s_batchStage, 0, D3D11_MAP_READ, 0, &mp))) {
+        f4* prevData = (f4*)mp.pData;
+        for (int i = 0; i < count; i++) {
+            int idx = indices[i];
+            if (idx < 0 || idx >= s_maxParticles) continue;
+            prevData[idx].x = particles[idx].prevX;
+            prevData[idx].y = particles[idx].prevY;
+            // 保留zw(restXY)
+        }
+        g_dx11.context->Unmap(s_batchStage, 0);
+    }
+    g_dx11.context->CopyResource(s_bufPrev, s_batchStage);
+}
 
 } // namespace sbgpu
 

@@ -156,11 +156,32 @@ static void uploadToGPU() {
 #endif
 
 // ============================================================================
-// notifySoftBodyModified — CPU修改粒子后调用，标记GPU需要重新上传
+// notifySoftBodyModified — CPU修改粒子后调用，增量同步到GPU
+// 只更新受影响粒子的pos/prev，不重置其他粒子的GPU物理状态
 // ============================================================================
 void notifySoftBodyModified() {
 #ifdef ICC_USE_DX11
-    s_gpuUploaded = false;
+    if (!s_useGPU || !s_gpuUploaded || !g_softbody.active) return;
+
+    // 收集所有活跃粒子索引，增量更新GPU
+    int count = (int)g_softbody.activeIndices.size();
+    if (count <= 0) return;
+
+    // 准备粒子数据(当前CPU状态)
+    std::vector<sbgpu::GPUParticleInit> gp(g_softbody.particleCount);
+    for (int i = 0; i < g_softbody.particleCount; i++) {
+        auto& p = g_softbody.particles[i];
+        gp[i].px = p.px;  gp[i].py = p.py;
+        gp[i].prevX = p.prevX;  gp[i].prevY = p.prevY;
+        gp[i].restX = p.restX;  gp[i].restY = p.restY;
+        gp[i].invMass = p.invMass;
+        gp[i].boundaryFade = p.boundaryFade;
+        gp[i].curveMask = p.curveMask;
+        gp[i].curveIdx = p.curveIdx;
+    }
+
+    // 增量更新GPU中所有活跃粒子的pos和prev
+    sbgpu::updateParticlesGPU(gp.data(), g_softbody.activeIndices.data(), count);
 #endif
 }
 

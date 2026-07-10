@@ -89,13 +89,8 @@ bool readbackPositions(float* outXyz, int maxCount, int startIdx = 0);
 /// 返回 void* 指针 (DX11为ID3D11ShaderResourceView*)
 void* getRenderSRV();
 
-/// GPU执行pokeDepth/poke冲量 (在GPU粒子缓冲上直接操作)
-void gpuPokeDepth(float normU, float normV, float impulse, float radius);
-void gpuPoke(float normU, float normV, float strength);
-
-/// GPU拖拽 (grabNearest + dragGrabbed)
-void gpuDragStart(float normU, float normV, float maxRadius);
-void gpuDragMove(float normU, float normV, float dragRadius, float dragStrength);
-void gpuDragEnd();
+/// 增量更新多个粒子的位置到GPU (poke/drag后调用)
+/// particles: 粒子数组(读取最新CPU值), indices: 受影响的粒子索引, count: 数量
+void updateParticlesGPU(const struct GPUParticleInit* particles, const int* indices, int count);
 
 } // namespace sbgpu
