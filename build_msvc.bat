@@ -1,19 +1,38 @@
 @echo off
 cd /d "%~dp0"
 if not exist build_msvc mkdir build_msvc
-cd build_msvc
-copy /y ..\icc.ini .\ >nul 2>&1
 
-REM Set up MSVC environment
-call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
+REM Copy ini to build dir
+copy /y ..\icc.ini .\build_msvc\ >nul 2>&1
 
-REM Set CUDA path
-set "CUDA_PATH=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.4"
+REM Set up MSVC environment (VS2022 BuildTools)
+call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+
+REM Set CUDA path (12.9 with cuDNN 9.24)
+set "CUDA_PATH=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9"
 set "PATH=%CUDA_PATH%\bin;%PATH%"
 
-cmake .. -G "Visual Studio 18 2026" -A x64 -DICC_USE_DX11=ON
-cmake --build . --config Release --target icc
+REM CMake configure
+cmake -B build_msvc -G "Visual Studio 17 2022" -A x64 -DCMAKE_SYSTEM_VERSION=10.0.22621.0
+if %ERRORLEVEL% neq 0 (
+    echo CMAKE CONFIGURE FAILED
+    exit /b 1
+)
+
+REM Build
+cmake --build build_msvc --config Release --target icc -j 8
+if %ERRORLEVEL% neq 0 (
+    echo BUILD FAILED
+    exit /b 1
+)
 
 echo.
-if exist Release\icc.exe (echo BUILD OK: Release\icc.exe) else (echo BUILD FAILED)
-cd ..
+if exist build_msvc\Release\icc.exe (
+    echo BUILD OK: build_msvc\Release\icc.exe
+    echo.
+    echo NOTE: Run with CUDA DLLs in PATH:
+    echo   set PATH=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\bin;%%PATH%%
+    echo   build_msvc\Release\icc.exe image.png
+) else (
+    echo BUILD FAILED
+)
