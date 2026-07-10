@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 SREngine& SREngine::instance() {
     static SREngine inst;
@@ -64,23 +65,17 @@ bool SREngine::init(const std::string& modelPath, const std::string& gpuDevice,
         }
 
         // 设置后端：尝试 CUDA，失败则用 CPU
-        // OpenCV DNN CUDA 需要特定编译的OpenCV
+        // 注意：不在主线程做测试推理，避免阻塞启动
+        // CUDA后端在worker线程首次推理时自然检测
         bool cudaOk = false;
         try {
             m_net.setPreferableBackend(cv::dnn::DNN_BACKEND_CUDA);
             m_net.setPreferableTarget(cv::dnn::DNN_TARGET_CUDA);
-            // 测试推理确认 CUDA 可用
-            cv::Mat testImg(tileSize, tileSize, CV_8UC3, cv::Scalar(128));
-            cv::Mat testFloat;
-            testImg.convertTo(testFloat, CV_32F, 1.0 / 255.0);
-            cv::Mat testBlobInput = cv::dnn::blobFromImage(testFloat);
-            m_net.setInput(testBlobInput);
-            cv::Mat testOut = m_net.forward();
             cudaOk = true;
-            dbgPrint("[SR] CUDA 后端可用 (请求GPU: %s)\n", gpuDevice.c_str());
+            dbgPrint("[SR] CUDA 后端已选择 (GPU: %s)\n", gpuDevice.c_str());
         } catch (const cv::Exception& e) {
             cudaOk = false;
-            dbgPrint("[SR] CUDA 不可用 (GPU '%s')，回退到 CPU: %s\n", gpuDevice.c_str(), e.what());
+            dbgPrint("[SR] CUDA 设置失败，使用 CPU: %s\n", e.what());
         }
 
         if (!cudaOk) {
@@ -260,6 +255,13 @@ cv::Mat SREngine::upscaleSync(const cv::Mat& inputBGR) {
 
 // ---- 工作线程 ----
 void SREngine::workerLoop() {
+    // 限制OpenCV并行线程数，保留2个核心给UI/渲染/输入
+    // 防止EDSR推理吃满CPU导致界面卡死
+    int hwThreads = (int)std::thread::hardware_concurrency();
+    int srThreads = std::max(1, hwThreads - 2);
+    cv::setNumThreads(srThreads);
+    dbgPrint("[SR] worker线程启动, OpenCV线程数=%d (总核心=%d)\n", srThreads, hwThreads);
+
     while (m_running) {
         SRRequest req;
         {
