@@ -128,6 +128,7 @@ endif()
 
 add_executable(icc WIN32
     src/image_decoder.cpp
+    src/image_save.cpp
     src/texture_cache.cpp
     src/preloader.cpp
     src/image_ops.cpp
@@ -190,13 +191,13 @@ endif()
 # Windows 系统库
 # ============================================================================
 if(WIN32)
-    target_link_libraries(icc PRIVATE dwmapi gdi32 user32 ws2_32 psapi)
+    target_link_libraries(icc PRIVATE dwmapi gdi32 user32 ws2_32 psapi comdlg32)
     
     if(NOT MSVC)
         target_link_libraries(icc PRIVATE dbghelp)
         target_link_options(icc PRIVATE -mwindows)
     endif()
-    
+
     if(ICC_USE_DX11)
         target_link_libraries(icc PRIVATE d3d11 dxgi dcomp d3dcompiler)
         message(STATUS "链接: d3d11 dxgi dcomp")

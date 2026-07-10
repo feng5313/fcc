@@ -14,7 +14,7 @@ bool VideoPlayer::init() {
     auto* mpv = plugins().mpv();
     if (!mpv) {
         dbgPrint("[视频] MPV 插件未加载\n");
-        return false;
+
     }
 
     m_handle = mpv->create();

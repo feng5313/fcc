@@ -376,31 +376,12 @@ void renderVideoFrame() {
     int vw = v.videoPlayer->frameW();
     int vh = v.videoPlayer->frameH();
 
-    if (vw > 0 && vh > 0 && (vw != v.currentNaturalW || vh != v.currentNaturalH)) {
-        v.images.setDimensions(v.images.currentIndex(), vw, vh);
-        v.calcBaseSize(vw, vh);
-        v.currentTexW = vw; v.currentTexH = vh;
-        v.imageDownsampled = false;
-        v.needsUpdate = true;
-    }
-
+    // 用视频尺寸确定 SW 渲染分辨率（尺寸未知时用临时值处理 mpv 事件）
     int origW = vw > 0 ? vw : v.currentNaturalW;
     int origH = vh > 0 ? vh : v.currentNaturalH;
-
-    // SW渲染太慢 → 限制渲染分辨率上限(宽高都不超720p)
-    // GPU纹理采样会自动缩放到显示尺寸
-    const int SW_MAX_DIM = 720;
     int renderW = origW, renderH = origH;
     if (origW <= 0 || origH <= 0) {
         renderW = 1280; renderH = 720;  // 临时尺寸用于处理事件
-    } else {
-        float scale = (float)SW_MAX_DIM / std::max(origW, origH);
-        if (scale < 1.0f) {
-            renderW = std::max(1, (int)(origW * scale));
-            renderH = std::max(1, (int)(origH * scale));
-            // 确保偶数(某些解码器要求)
-            renderW &= ~1; renderH &= ~1;
-        }
     }
 
     // 软件渲染缓冲区
@@ -417,16 +398,31 @@ void renderVideoFrame() {
     if (frameRendered) {
         if (!render::g_backend) return;
         if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
-            // 创建新纹理
             if (s_videoTex != render::INVALID_TEX)
                 render::g_backend->destroyTexture(s_videoTex);
             s_videoTex = render::g_backend->createTexture(s_swPixels.data(), renderW, renderH);
             s_swW = renderW; s_swH = renderH;
         } else {
-            // 更新已有纹理
             render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
         }
+        // 原子切换：尺寸 + 纹理在同一帧更新，避免中间帧露出桌面
+        if (vw > 0 && vh > 0) {
+            // 只在视频尺寸真正变化时更新（不覆盖双击全屏的 baseW/baseH）
+            if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
+                v.images.setDimensions(v.images.currentIndex(), vw, vh);
+                if (!v.videoFullscreen)
+                    v.calcBaseSize(vw, vh);
+                v.currentTexW = vw; v.currentTexH = vh;
+                v.currentNaturalW = vw; v.currentNaturalH = vh;
+                v.imageDownsampled = false;
+            }
+        }
         v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
+        if (!v.dimsLoaded) {
+            v.dimsLoaded = true;
+            v.showInfoBar();
+        }
+        v.needsUpdate = true;
     }
 }
 #else
@@ -437,16 +433,11 @@ void renderVideoFrame() {
     int vw = v.videoPlayer->frameW();
     int vh = v.videoPlayer->frameH();
 
-    if (vw > 0 && vh > 0 && (vw != v.currentNaturalW || vh != v.currentNaturalH)) {
-        v.images.setDimensions(v.images.currentIndex(), vw, vh);
-        v.calcBaseSize(vw, vh);
-        v.currentTexW = vw; v.currentTexH = vh;
-        v.imageDownsampled = false; v.needsUpdate = true;
-    }
-
     int renderW = vw > 0 ? vw : v.currentNaturalW;
     int renderH = vh > 0 ? vh : v.currentNaturalH;
-    if (renderW <= 0 || renderH <= 0) return;
+    if (renderW <= 0 || renderH <= 0) {
+        renderW = 1280; renderH = 720;  // 临时尺寸用于处理 mpv 事件
+    }
 
     GLint prevViewport[4], prevTex2D, prevProg;
     GLint prevBlendSrcRGB, prevBlendDstRGB, prevBlendSrcA, prevBlendDstA;
@@ -497,7 +488,23 @@ void renderVideoFrame() {
             s_videoTex = stagingTex; s_videoFbo = stagingFbo;
             s_videoW = renderW; s_videoH = renderH;
         }
+        // 原子切换：尺寸 + 纹理在同一帧更新
+        if (vw > 0 && vh > 0) {
+            if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
+                v.images.setDimensions(v.images.currentIndex(), vw, vh);
+                if (!v.videoFullscreen)
+                    v.calcBaseSize(vw, vh);
+                v.currentTexW = vw; v.currentTexH = vh;
+                v.currentNaturalW = vw; v.currentNaturalH = vh;
+                v.imageDownsampled = false;
+            }
+        }
         v.textureId = (ImTextureID)(intptr_t)s_videoTex;
+        if (!v.dimsLoaded) {
+            v.dimsLoaded = true;
+            v.showInfoBar();
+        }
+        v.needsUpdate = true;
     } else {
         if (stagingTex) glDeleteTextures(1, &stagingTex);
         if (stagingFbo) myGlDeleteFramebuffers(1, &stagingFbo);

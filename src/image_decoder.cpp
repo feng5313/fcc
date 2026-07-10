@@ -24,11 +24,6 @@ namespace fs = std::filesystem;
 #include <shellapi.h>
 #endif
 
-#ifdef ICC_HAS_OPENCV
-#include <opencv2/opencv.hpp>
-#include <opencv2/imgcodecs.hpp>
-#endif
-
 // stb_image（单头文件，此处实现）
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -282,47 +277,63 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
     bool mustFreeStbi = false;
     bool didDownsample = false;
 
-#ifdef ICC_HAS_OPENCV
-    cv::Mat img;
-
-    if (probedW > maxDim || probedH > maxDim) {
-        // 需要降采样以适配 GPU 纹理尺寸限制
-        double scale = std::min((double)maxDim / probedW, (double)maxDim / probedH);
-        int targetW = (int)(probedW * scale);
-        int targetH = (int)(probedH * scale);
-        img = cv::imdecode(cv::Mat(fdata), cv::IMREAD_UNCHANGED);
-        if (!img.empty()) {
-            cv::resize(img, img, cv::Size(targetW, targetH), 0, 0, cv::INTER_AREA);
-            didDownsample = true;
-            dbgPrint("[解码] 降采样 %dx%d -> %dx%d (%s)\n", probedW, probedH, targetW, targetH, path.c_str());
-        }
-    } else {
-        img = cv::imdecode(cv::Mat(fdata), cv::IMREAD_UNCHANGED);
-        if (img.empty())
-            img = cv::imdecode(cv::Mat(fdata), cv::IMREAD_COLOR);
-    }
-
-    if (!img.empty()) {
-        cv::Mat rgba;
-        if (img.channels() == 4) cv::cvtColor(img, rgba, cv::COLOR_BGRA2RGBA);
-        else if (img.channels() == 3) cv::cvtColor(img, rgba, cv::COLOR_BGR2RGBA);
-        else if (img.channels() == 1) cv::cvtColor(img, rgba, cv::COLOR_GRAY2RGBA);
-        else { cv::Mat tmp; cv::cvtColor(img, tmp, cv::COLOR_BGR2RGBA); rgba = tmp; }
-        w = rgba.cols; h = rgba.rows;
-        rgbaData = (unsigned char*)malloc((size_t)w * h * 4);
-        memcpy(rgbaData, rgba.data, (size_t)w * h * 4);
-    } else {
-        int ch;
-        rgbaData = stbi_load_from_memory(fdata.data(), (int)fdata.size(), &w, &h, &ch, 4);
-        mustFreeStbi = rgbaData != nullptr;
-    }
-#else
+    // stb_image 解码（始终请求 RGBA）
     {
         int ch;
         rgbaData = stbi_load_from_memory(fdata.data(), (int)fdata.size(), &w, &h, &ch, 4);
         mustFreeStbi = rgbaData != nullptr;
     }
-#endif
+
+    // 降采样：如果图像尺寸超过 maxDim，用 box-filter 缩小
+    if (rgbaData && (w > maxDim || h > maxDim)) {
+        double scale = std::min((double)maxDim / w, (double)maxDim / h);
+        int targetW = (int)(w * scale);
+        int targetH = (int)(h * scale);
+        if (targetW < 1) targetW = 1;
+        if (targetH < 1) targetH = 1;
+
+        unsigned char* downscaled = (unsigned char*)malloc((size_t)targetW * targetH * 4);
+        if (downscaled) {
+            // Box-filter（区域平均），适合缩小降采样
+            for (int dy = 0; dy < targetH; dy++) {
+                int srcY0 = (int)((double)dy / scale);
+                int srcY1 = (int)((double)(dy + 1) / scale);
+                if (srcY1 > h) srcY1 = h;
+                if (srcY0 >= h) srcY0 = h - 1;
+                for (int dx = 0; dx < targetW; dx++) {
+                    int srcX0 = (int)((double)dx / scale);
+                    int srcX1 = (int)((double)(dx + 1) / scale);
+                    if (srcX1 > w) srcX1 = w;
+                    if (srcX0 >= w) srcX0 = w - 1;
+                    // 平均 srcX0..srcX1-1 × srcY0..srcY1-1
+                    long long r = 0, g = 0, b = 0, a = 0;
+                    int cnt = 0;
+                    for (int sy = srcY0; sy < srcY1; sy++) {
+                        for (int sx = srcX0; sx < srcX1; sx++) {
+                            const unsigned char* p = rgbaData + (sy * w + sx) * 4;
+                            r += p[0]; g += p[1]; b += p[2]; a += p[3];
+                            cnt++;
+                        }
+                    }
+                    if (cnt == 0) cnt = 1;
+                    unsigned char* q = downscaled + (dy * targetW + dx) * 4;
+                    q[0] = (unsigned char)(r / cnt);
+                    q[1] = (unsigned char)(g / cnt);
+                    q[2] = (unsigned char)(b / cnt);
+                    q[3] = (unsigned char)(a / cnt);
+                }
+            }
+            // 释放原始数据，用降采样后的替换
+            if (mustFreeStbi) stbi_image_free(rgbaData);
+            else free(rgbaData);
+            rgbaData = downscaled;
+            mustFreeStbi = false;
+            w = targetW;
+            h = targetH;
+            didDownsample = true;
+            dbgPrint("[解码] 降采样 -> %dx%d (%s)\n", w, h, path.c_str());
+        }
+    }
     if (!rgbaData) return result;
 
     result.pixels = std::make_shared<std::vector<uint8_t>>(rgbaData, rgbaData + (size_t)w * h * 4);
@@ -376,33 +387,12 @@ PixelData decodeFile(const std::string& path) {
     unsigned char* rgbaData = nullptr;
     bool mustFreeStbi = false;
 
-#ifdef ICC_HAS_OPENCV
-    cv::Mat img = cv::imdecode(cv::Mat(fdata), cv::IMREAD_UNCHANGED);
-    if (img.empty())
-        img = cv::imdecode(cv::Mat(fdata), cv::IMREAD_COLOR);
-    if (!img.empty()) {
-        cv::Mat rgba;
-        if (img.channels() == 4) cv::cvtColor(img, rgba, cv::COLOR_BGRA2RGBA);
-        else if (img.channels() == 3) cv::cvtColor(img, rgba, cv::COLOR_BGR2RGBA);
-        else if (img.channels() == 1) cv::cvtColor(img, rgba, cv::COLOR_GRAY2RGBA);
-        else { cv::Mat tmp; cv::cvtColor(img, tmp, cv::COLOR_BGR2RGBA); rgba = tmp; }
-        w = rgba.cols; h = rgba.rows;
-        rgbaData = (unsigned char*)malloc((size_t)w * h * 4);
-        memcpy(rgbaData, rgba.data, (size_t)w * h * 4);
-        dbgPrint("[解码] cv: %dx%d 通道=%d (%s)\n", w, h, img.channels(), path.c_str());
-    } else {
-        int ch;
-        rgbaData = stbi_load_from_memory(fdata.data(), (int)fdata.size(), &w, &h, &ch, 4);
-        mustFreeStbi = rgbaData != nullptr;
-        if (rgbaData) dbgPrint("[解码] stb 回退: %dx%d (%s)\n", w, h, path.c_str());
-    }
-#else
     {
         int ch;
         rgbaData = stbi_load_from_memory(fdata.data(), (int)fdata.size(), &w, &h, &ch, 4);
         mustFreeStbi = rgbaData != nullptr;
+        if (rgbaData) dbgPrint("[解码] stb: %dx%d (%s)\n", w, h, path.c_str());
     }
-#endif
     if (!rgbaData) return result;
 
     result.pixels = std::make_shared<std::vector<uint8_t>>(rgbaData, rgbaData + (size_t)w * h * 4);

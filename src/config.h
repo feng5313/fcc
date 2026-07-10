@@ -9,7 +9,6 @@ struct IccConfig {
 
     // 缩放
     float minScale = 0.1f;
-    float maxScale = 10.0f;
     float zoomSpeedFactor = 1.03f;  // 键盘缩放速度倍率
     float wheelZoomFactor = 1.15f;  // 滚轮缩放步进（小值更平滑）
     float keyboardZoomFactor = 1.2f;// 键盘缩放步进
@@ -83,6 +82,9 @@ struct IccConfig {
     float sbRmbDragRadius = 0.12f;    // 右键拖拽影响半径(归一化坐标): 高斯衰减范围
     float sbRmbDragStrength = 0.36f;  // 右键拖拽力度(0~1): 质点追随鼠标的速度系数
     float rmbHoldDuration = 0.5f;     // 右键长按判定时长(秒): 按住超过此值触发切换
+
+    // 图片另存为
+    int jpegQuality = 95;            // JPEG 保存质量（1-100，默认95）
 
     // 驻留模式
     float residentHoldDuration = 0.5f; // 驻留模式左键长按触发时长(秒)

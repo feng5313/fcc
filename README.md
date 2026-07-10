@@ -1,6 +1,6 @@
 # icc — 极简图片浏览工具
 
-轻量、透明、物理有趣的图片浏览器。基于 C++17 + ImGui，支持 DX11/OpenGL 双渲染后端，集成 OpenCV 图像处理和 mpv 视频播放。
+轻量、透明、物理有趣的图片浏览器。基于 C++17 + ImGui，支持 DX11/OpenGL 双渲染后端，集成 stb_image 图像解码和 mpv 视频播放。
 
 ## 特性
 
@@ -8,8 +8,8 @@
 - **透明窗口**：无边框透明窗口，图片悬浮于桌面之上，鼠标可穿透到桌面
 - **极速浏览**：多线程预加载，大图降采样，导航零延迟
 - **视频播放**：集成 mpv，支持 MP4/MKV/AVI/MOV 等格式，切换时自动续播
-- **图片格式**：JPEG/PNG/GIF/WebP/BMP/TGA/TIFF/ICO/SVG/PCX（通过 OpenCV 解码）
-- **OpenCV 集成**：高质量图像解码与处理
+- **图片格式**：JPEG/PNG/GIF/WebP/BMP/TGA/TIFF/ICO/SVG/PCX（stb_image 解码，罕见格式通过 ffmpeg）
+- **大图降采样**：box-filter 区域平均，自动适配 GPU 纹理尺寸限制
 
 ### 柔体物理引擎
 - **Verlet 积分 + PBD 约束**：质点-弹簧模型，SI 单位物理参数
@@ -31,7 +31,6 @@
 - **编译器**：MinGW-w64 (GCC 13+) 或 MSVC
 - **CMake** 3.14+
 - **Git submodule**：ImGui、GLFW（克隆时自动拉取）
-- **OpenCV**：MinGW 构建（imgcodecs/imgproc/core）
 - **libmpv**：开发包放置于 `3rd/mpv/`
 
 ### 编译步骤
@@ -69,7 +68,7 @@ icc/
 │   ├── dx11_context.cpp/.h # D3D11 设备 / SwapChain / Present / VSync
 │   ├── input_handler.cpp   # 键盘 / 鼠标 / 滚轮输入处理
 │   ├── image_list.h/.cpp   # 图片列表管理 (排序/导航/删除)
-│   ├── image_decoder.cpp   # OpenCV 图像解码 + 降采样
+│   ├── image_decoder.cpp   # 图像解码 (stb_image) + 降采样
 │   ├── image_ops.cpp       # 显示/旋转/缩放操作
 │   ├── image_meta.cpp/.h   # 元数据读写 (旋转+Curve)
 │   ├── texture_cache.cpp   # GPU 纹理缓存
@@ -125,7 +124,7 @@ icc --shot output.png image.jpg
 | **Shift+←/→** | 视频快退/快进 5 秒 |
 | **Shift+↑/↓** | 视频加速/减速 |
 | **空格** | 视频暂停/播放 |
-| **F11** | OpenCV 截图测试 |
+| **F11** | FBO 截图测试 |
 | **ESC/Enter** | 退出 |
 
 ### 鼠标穿透

@@ -23,6 +23,7 @@ extern "C" void dx11DestroyTexture(uint32_t);
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -121,18 +122,13 @@ void showImage(int idx) {
             dbgPrint("[显示图片] loadFile 失败: %s\n", newSource.c_str());
             return;
         }
-        int w = v.currentNaturalW > 0 ? v.currentNaturalW : 1920;
-        int h = v.currentNaturalH > 0 ? v.currentNaturalH : 1080;
+        // 不清除旧纹理/尺寸 — 保留上一张画面显示，等视频首帧就绪后原子切换
         v.currentSource = newSource;
-        v.images.setDimensions(idx, w, h);
         v.images.entry(idx).loadFailed = false;
-        v.calcBaseSize(w, h);
-        v.dimsLoaded = true;
-        v.currentTexW = w;
-        v.currentTexH = h;
         v.imageDownsampled = false;
         v.isVideo = isVideo;
         v.isAnimatedGif = isGif;
+        v.videoFullscreen = false;
         v.needsUpdate = true;
         dbgPrint("[显示图片] 视频 loadFile: %s\n", newSource.c_str());
     } else {
@@ -174,6 +170,8 @@ void showImage(int idx) {
 
     v.targetScale = v.scale;
     v.zoomAnimating = false;
+    v.offsetX = 0;
+    v.offsetY = 0;
     v.needsUpdate = true;
     v.mouseWasOnImage = false;
 
@@ -199,60 +197,46 @@ void showImageSkipSmall(int direction) {
 // 缩放操作
 // ============================================================================
 
-// 缩放吸附：不跳过 100% 分辨率和全屏（长、宽分别判断）
-// currentScale: 当前缩放值, desiredScale: 期望目标缩放值
-// 返回：如果 currentScale→desiredScale 之间有关键缩放值则吸附到它，否则返回 desiredScale
-static float snapZoomTarget(float currentScale, float desiredScale) {
-    if (currentScale == desiredScale) return desiredScale;
-    auto& v = g_viewer;
-    if (v.baseW <= 0 || v.baseH <= 0) return desiredScale;
+// 判断当前显示像素尺寸是否超过全屏，返回应限制的 scale
+static float clampZoomTarget(float from, float raw, const ViewerState& v) {
+    if (v.baseW <= 0 || v.baseH <= 0) return raw;
 
-    // 考虑旋转：90/270 度时有效宽高互换
-    float effBaseW = v.baseW, effBaseH = v.baseH;
-    if ((int)std::round(v.rotation) % 180 == 90) std::swap(effBaseW, effBaseH);
+    // 显示像素尺寸 = baseW/baseH * scale
+    // 全屏高度: dispH >= screenH  →  scale >= screenH / baseH
+    // 全屏宽度:  dispW >= screenW  →  scale >= screenW / baseW
+    float snapFullH = v.screenH / v.baseH;
+    float snapFullW = v.screenW / v.baseW;
 
-    // 收集关键缩放值（排序后最多 3 个）
-    float snaps[4];
-    int n = 0;
-
-    // 100% 原始分辨率（1:1 像素）: natW/baseW == natH/baseH
-    if (v.currentNaturalW > 0)
-        snaps[n++] = (float)v.currentNaturalW / v.baseW;
-
-    // 全屏宽度（图片宽度 = 屏幕宽度）
-    snaps[n++] = v.screenW / effBaseW;
-
-    // 全屏高度（图片高度 = 屏幕高度）
-    snaps[n++] = v.screenH / effBaseH;
-
-    // 插入排序
-    for (int i = 1; i < n; i++) {
-        float key = snaps[i]; int j = i - 1;
-        while (j >= 0 && snaps[j] > key) { snaps[j+1] = snaps[j]; j--; }
-        snaps[j+1] = key;
+    // 整数倍像素
+    std::vector<float> pts;
+    pts.push_back(snapFullH);
+    pts.push_back(snapFullW);
+    if (v.currentNaturalW > 0) {
+        float px1 = (float)v.currentNaturalW / v.baseW;
+        for (int i = 1; i <= 16; i++) pts.push_back(px1 * i);
     }
+    std::sort(pts.begin(), pts.end());
 
-    const float eps = 0.001f;  // 容差：避免浮点误差导致卡住
+    // from 的容差：lerp 动画渐近时 scale 可能略过 snap 点
+    auto reached = [](float cur, float p) { return std::abs(cur - p) < p * 0.003f; };
 
-    if (desiredScale > currentScale) {
-        // 放大：找 (currentScale, desiredScale] 区间内最小的关键值
-        for (int i = 0; i < n; i++) {
-            if (snaps[i] > currentScale + eps && snaps[i] <= desiredScale)
-                return snaps[i];
+    if (raw > from) {
+        for (float p : pts) {
+            if (reached(from, p)) continue;   // 已在此点，允许越过
+            if (p > from && raw >= p) return p;
         }
-    } else {
-        // 缩小：找 [desiredScale, currentScale) 区间内最大的关键值
-        for (int i = n - 1; i >= 0; i--) {
-            if (snaps[i] < currentScale - eps && snaps[i] >= desiredScale)
-                return snaps[i];
+    } else if (raw < from) {
+        for (int i = (int)pts.size() - 1; i >= 0; i--) {
+            if (reached(from, pts[i])) continue;
+            if (pts[i] < from && raw <= pts[i]) return pts[i];
         }
     }
-    return desiredScale;
+    return raw;
 }
 
 void smoothZoomTo(float newTarget) {
-    newTarget = std::clamp(newTarget, g_config.minScale, g_config.maxScale);
-    newTarget = snapZoomTarget(g_viewer.scale, newTarget);
+    newTarget = std::max(newTarget, g_config.minScale);
+
     auto& v = g_viewer;
     v.zoomAnimating = true; v.zoomAnimStartScale = v.scale; v.targetScale = newTarget;
     v.zoomAnimStartTime = getTimeNow();
@@ -263,14 +247,28 @@ void applyZoomFactor(float factor) {
     auto& v = g_viewer;
     v.zoomAnimMouseX = v.screenW * 0.5 + v.offsetX;
     v.zoomAnimMouseY = v.screenH * 0.5 + v.offsetY;
-    smoothZoomTo(v.scale * factor);
+
+    // 从实际 scale 出发计算，不用 targetScale（动画可能未到位）
+    float raw = v.scale * factor;
+    float target = clampZoomTarget(v.scale, raw, v);
+    target = std::max(target, g_config.minScale);
+
+    v.zoomAnimStartScale = v.scale;
+    v.targetScale = target;
+    v.zoomAnimating = true;
+    v.zoomAnimStartTime = getTimeNow();
+    v.needsUpdate = true;
 }
 
 void zoomAtMouse(float factor, double mouseX, double mouseY) {
     auto& v = g_viewer;
-    float rawTarget = std::clamp(v.targetScale * factor, g_config.minScale, g_config.maxScale);
-    float targetScale = snapZoomTarget(v.targetScale, rawTarget);
-    if (targetScale == v.targetScale) return;
+
+    // 从实际 scale 出发计算，不用 targetScale（动画可能未到位）
+    float raw = v.scale * factor;
+    float targetScale = clampZoomTarget(v.scale, raw, v);
+    targetScale = std::max(targetScale, g_config.minScale);
+
+
     float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;
     float targetOffsetX = (float)mouseX - cx - ((float)mouseX - cx - v.offsetX) * (targetScale / v.scale);
     float targetOffsetY = (float)mouseY - cy - ((float)mouseY - cy - v.offsetY) * (targetScale / v.scale);

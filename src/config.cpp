@@ -58,8 +58,6 @@ void IccConfig::load(const std::string& path) {
             fitMargin = std::clamp((float)std::atof(val.c_str()), 0.0f, 0.5f);
         else if (match("min_scale") || match("minscale"))
             minScale = std::max(0.01f, (float)std::atof(val.c_str()));
-        else if (match("max_scale") || match("maxscale"))
-            maxScale = std::max(minScale, (float)std::atof(val.c_str()));
         else if (match("zoom_speed_factor") || match("zoomspeedfactor"))
             zoomSpeedFactor = (float)std::atof(val.c_str());
         else if (match("wheel_zoom_factor") || match("wheelzoomfactor"))
@@ -192,6 +190,9 @@ void IccConfig::load(const std::string& path) {
             opencvPluginEnabled = (toLower(val) == "true" || val == "1");
         else if (match("mpv_plugin") || match("mpvplugin"))
             mpvPluginEnabled = (toLower(val) == "true" || val == "1");
+        else if (match("jpeg_quality") || match("jpegquality"))
+            jpegQuality = std::clamp(std::atoi(val.c_str()), 1, 100);
+
     }
 }
 
@@ -202,7 +203,6 @@ void IccConfig::save(const std::string& path) const {
     file << "preload_count = " << preloadCount << "\n";
     file << "fit_margin = " << fitMargin << "\n";
     file << "min_scale = " << minScale << "\n";
-    file << "max_scale = " << maxScale << "\n";
     file << "zoom_speed_factor = " << zoomSpeedFactor << "\n";
     file << "wheel_zoom_factor = " << wheelZoomFactor << "\n";
     file << "keyboard_zoom_factor = " << keyboardZoomFactor << "\n";
@@ -267,6 +267,8 @@ void IccConfig::save(const std::string& path) const {
     file << "sr_tile_overlap = " << srTileOverlap << "\n";
     file << "sr_memory_pct = " << srMemoryPct << "\n";
     file << "sr_scale_factor = " << srScaleFactor << "\n";
+    file << "jpeg_quality = " << jpegQuality << "\n";
+
 }
 
 // ============================================================================

@@ -1,11 +1,11 @@
 #pragma once
 // ============================================================================
-// icc — 自动化测试框架：TestAll, DragTest, OpenCV 截图测试
+// icc — 自动化测试框架：TestAll, DragTest, 截图测试
 // ============================================================================
 
 #include <string>
 
-/// OpenCV FBO 截图自测试（F11）
+/// FBO 截图自测试（F11）— 保存 PNG
 void cvScreenshotTest();
 
 /// 运行 TestAll 状态机（使用 --test-all 时每帧调用）

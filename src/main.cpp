@@ -63,6 +63,7 @@ ViewerState g_viewer;
 #include "sr_manager.h"
 #include "plugins/plugin_host.h"
 
+
 // ============================================================================
 // 视频纹理管理的前向声明（主循环本地使用）
 // ============================================================================
@@ -304,7 +305,8 @@ int main(int argc, char** argv) {
     startPreloader();
     showImage(g_viewer.images.currentIndex());
 
-    if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty()) {
+    if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty()
+        && !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
         dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
         stopPreloader();
         return 1;
@@ -379,6 +381,7 @@ int main(int argc, char** argv) {
                 g_viewer.currentTexH = tex.h;
                 g_viewer.imageDownsampled = tex.downsampled;
                 g_viewer.needsUpdate = true;
+                g_viewer.showInfoBar();
                 dbgPrint("[异步] 挂起加载完成: %s %dx%d (原始 %dx%d)\n",
                          g_viewer.currentSource.c_str(), tex.w, tex.h, tex.origW, tex.origH);
             }

@@ -8,6 +8,7 @@
 #include "log.h"
 #include "gl_helpers.h"
 #include "viewer.h"
+#include "config.h"
 
 #include <cstdio>
 #include <cstring>
@@ -129,14 +130,16 @@ void updateMousePassthrough(bool mouseOnImage) {
     // 不再使用 — 由 updateWindowHitRegion 替代
 }
 
-// 更新窗口命中区域为图片矩形，区域外鼠标穿透到桌面
-// 注意：SetWindowRgn会裁剪DComp渲染，因此需把所有可见UI区域合并进来
+// 更新窗口命中区域为图片矩形+阴影，区域外鼠标穿透到桌面
+// 注意：SetWindowRgn会裁剪DComp渲染，因此窗口区域必须包含所有可见渲染区域(含阴影)
 void updateWindowHitRegion() {
     if (!g_hwnd || !g_viewer.dimsLoaded) return;
     float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
     float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
     float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
     float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+    // 阴影扩展：SetWindowRgn会裁剪DComp渲染，区域必须包含阴影区域
+    float shadowPx = g_config.shadowBlur + g_config.shadowSpread;
     // 旋转90/270时宽高互换；动画期间取最大边避免裁剪
     int rotDeg = ((int)std::round(g_viewer.rotation) % 360 + 360) % 360;
     if (rotDeg == 90 || rotDeg == 270) std::swap(halfW, halfH);
@@ -145,10 +148,10 @@ void updateWindowHitRegion() {
         halfW = std::max(halfW, g_viewer.baseH * g_viewer.scale * 0.5f);
         halfH = std::max(halfH, g_viewer.baseW * g_viewer.scale * 0.5f);
     }
-    int x1 = std::max(0, (int)(cx - halfW));
-    int y1 = std::max(0, (int)(cy - halfH));
-    int x2 = std::min((int)g_viewer.screenW, (int)(cx + halfW));
-    int y2 = std::min((int)g_viewer.screenH, (int)(cy + halfH));
+    int x1 = std::max(0, (int)(cx - halfW - shadowPx));
+    int y1 = std::max(0, (int)(cy - halfH - shadowPx));
+    int x2 = std::min((int)g_viewer.screenW, (int)(cx + halfW + shadowPx));
+    int y2 = std::min((int)g_viewer.screenH, (int)(cy + halfH + shadowPx));
     if (x2 <= x1 || y2 <= y1) return;
     HRGN rgn = CreateRectRgn(x1, y1, x2, y2);
     // 信息栏可见时，合并顶部条带（DComp渲染需要窗口区域覆盖）

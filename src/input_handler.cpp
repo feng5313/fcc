@@ -9,6 +9,7 @@
 #include "softbody_render.h"
 #include "image_ops.h"
 #include "image_list.h"
+#include "image_save.h"
 #include "video_player.h"
 #include "log.h"
 #include "renderer.h"  // 用于 g_window
@@ -120,7 +121,7 @@ static void keyCallback(GLFWwindow* window, int key, int scancode, int action, i
         v.imageRotations[v.images.source(v.images.currentIndex())] = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
         g_overlay.save(g_overlay.currentImage);
         v.showInfoBar(); break;
-    case GLFW_KEY_ESCAPE: case GLFW_KEY_ENTER:
+    case GLFW_KEY_ESCAPE: case GLFW_KEY_ENTER: case GLFW_KEY_Q:
         v.shouldExit = true; break;
     case GLFW_KEY_B:
         g_overlay.toggleVisible();
@@ -282,7 +283,7 @@ static void processKeyboard(double curTime) {
     if (!g_config.alwaysOnTop && GetForegroundWindow() != g_hwnd) {
         // 但仍允许ESC退出
         static bool s_exitKeyDown = false;
-        bool exitKeyNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000);
+        bool exitKeyNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) || (GetAsyncKeyState(0x51) & 0x8000);  // 0x51 = 'Q'
         if (exitKeyNow && !s_exitKeyDown) v.shouldExit = true;
         s_exitKeyDown = exitKeyNow;
         return;
@@ -299,7 +300,7 @@ static void processKeyboard(double curTime) {
 
     // 退出键（边缘触发）
     static bool s_exitKeyDown = false;
-    bool exitKeyNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) || (GetAsyncKeyState(VK_RETURN) & 0x8000);
+    bool exitKeyNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) || (GetAsyncKeyState(VK_RETURN) & 0x8000) || (GetAsyncKeyState(0x51) & 0x8000);  // 0x51 = 'Q'
     if (exitKeyNow && !s_exitKeyDown) v.shouldExit = true;
     s_exitKeyDown = exitKeyNow;
 
@@ -386,7 +387,7 @@ static void processKeyboard(double curTime) {
         s_volMuteWasDown = volMuteNow;
     }
 
-    // F11：OpenCV 截图测试
+    // F11：FBO 截图测试
     static bool s_f11WasDown = false;
     if (GetAsyncKeyState(VK_F11) & 0x8000) {
         if (!s_f11WasDown) { cvScreenshotTest(); s_f11WasDown = true; }
@@ -601,8 +602,22 @@ static void processKeyboard(double curTime) {
         }
     }
 
-    // S 键：切换驻留模式
-    if (GetAsyncKeyState(0x53) & 0x8000) {
+    // Ctrl+S：另存为（格式转换）
+    if (ctrl && (GetAsyncKeyState(0x53) & 0x8000)) {
+        static double s_lastCtrlS = 0;
+        if (curTime - s_lastCtrlS > 0.5) {
+            std::string src = v.images.source(v.images.currentIndex());
+            if (!src.empty() && !v.isVideo && !v.isAnimatedGif) {
+                showSaveAsDialog();
+            } else if (v.isVideo || v.isAnimatedGif) {
+                v.showToast("不支持视频格式转换");
+            }
+            s_lastCtrlS = curTime;
+        }
+    }
+
+    // S 键：切换驻留模式（Ctrl+S 时不触发）
+    if (!ctrl && (GetAsyncKeyState(0x53) & 0x8000)) {
         static double s_lastS = 0;
         if (curTime - s_lastS > 0.3) {
             v.residentMode = !v.residentMode;
@@ -972,9 +987,8 @@ static void processMouse(double curTime) {
         } else if (v.isDragging) {
             v.isDragging = false;
             if (!v.hasDragged && (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
-                bool isVid = (v.isVideo || v.isAnimatedGif);
-                if (isVid && (curTime - v.lastClickTime) < 0.35) {
-                    // 双击：切换全屏视频
+                if ((curTime - v.lastClickTime) < 0.35) {
+                    // 双击：切换全屏（图片和视频通用）
                     v.videoFullscreen = !v.videoFullscreen;
                     if (v.videoFullscreen) {
                         v.savedScale = v.scale; v.savedOffsetX = v.offsetX; v.savedOffsetY = v.offsetY;
@@ -992,11 +1006,10 @@ static void processMouse(double curTime) {
                     v.targetScale = v.scale;
                     v.needsUpdate = true;
                     v.pendingClick = false;
-                } else if (isVid) {
+                } else {
+                    // 单击：延迟判定（等350ms看是否双击）
                     v.pendingClick = true;
                     v.pendingClickTime = curTime;
-                } else {
-                    toggleWheelMode();
                 }
                 v.lastClickTime = curTime;
             }
@@ -1004,7 +1017,7 @@ static void processMouse(double curTime) {
     }
     v.lmbWasDown = lmbDown;
 
-    // 视频延迟单击
+    // 延迟单击：超时未双击则切换滚轮模式
     if (v.pendingClick && (curTime - v.pendingClickTime) > 0.35) {
         toggleWheelMode();
         v.pendingClick = false;

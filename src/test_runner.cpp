@@ -21,6 +21,8 @@
 #include "imgui_impl_opengl3_loader.h"
 #endif
 
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 
 
 #include <algorithm>
@@ -49,64 +51,21 @@ void initTestRunner(bool testAll, bool autoTest, bool shotMode) {
 }
 
 // ============================================================================
-// OpenCV FBO 截图测试（F11）
+// FBO 截图测试（F11）— 保存到 PNG
 // ============================================================================
-#ifdef ICC_HAS_OPENCV
 void cvScreenshotTest() {
-    if (!g_pixelBuffer || g_fboW <= 0 || g_fboH <= 0) {
-        dbgPrint("[CV测试] 无 FBO 像素数据\n");
-        return;
-    }
+    if (!g_viewer.dimsLoaded || !g_pixelBuffer) return;
     int w = g_fboW, h = g_fboH;
-    // g_pixelBuffer 来自 glReadPixels(GL_BGRA)，数据已经是BGRA字节序
-    cv::Mat bgra(h, w, CV_8UC4, g_pixelBuffer);
-    cv::flip(bgra, bgra, 0);
-
-    int cx = w/2, cy = h/2;
-    int rw = std::min(w/3, 200), rh = std::min(h/3, 200);
-    cv::Rect imgRoi(std::max(0,cx-rw), std::max(0,cy-rh), std::min(2*rw,w), std::min(2*rh,h));
-    cv::Mat roi = bgra(imgRoi);
-    cv::Scalar roiMean = cv::mean(roi);
-    cv::Mat gray; cv::cvtColor(roi, gray, cv::COLOR_BGR2GRAY);
-    cv::Scalar roiStd; cv::meanStdDev(gray, cv::Scalar(), roiStd);
-
-    auto cornerAlpha = [&](int x, int y) {
-        cv::Rect r(std::max(0,x), std::max(0,y), std::min(10,w-x), std::min(10,h-y));
-        cv::Scalar m = cv::mean(bgra(r));
-        return m[3];
-    };
-    float aTL = cornerAlpha(0, 0);
-    float aTR = cornerAlpha(w-10, 0);
-    float aBL = cornerAlpha(0, h-10);
-    float aBR = cornerAlpha(w-10, h-10);
-    float aCenter = cv::mean(roi)[3];
-
-    dbgPrint("\n=== OpenCV FBO 测试 (%dx%d) ===\n", w, h);
-    dbgPrint("中心: 标准差=%.1f 平均RGB=(%.0f,%.0f,%.0f) 透明度=%.0f\n",
-             roiStd[0], roiMean[0], roiMean[1], roiMean[2], aCenter);
-    dbgPrint("角落透明度: 左上=%.0f 右上=%.0f 左下=%.0f 右下=%.0f\n", aTL, aTR, aBL, aBR);
-    bool imgOk = roiStd[0] > 10.0;
-    bool bgTransparent = aTL < 10 && aTR < 10 && aBL < 10 && aBR < 10 && aCenter > 200;
-    dbgPrint("图像: %s | 透明背景: %s\n",
-             imgOk ? "已检测" : "缺失",
-             bgTransparent ? "正常" : (aTL < 10 ? "待检查" : "不透明"));
-    if (!bgTransparent)
-        dbgPrint("警告: 角落未透明\n");
-
-    static int n = 0;
-    char fn[512];
-    const char* tmpDir2 = std::getenv("TEMP");
-    if (!tmpDir2) tmpDir2 = "/tmp";
-    snprintf(fn, sizeof(fn), "%s\\icc_test_%03d.png", tmpDir2, n++);
-    cv::imwrite(fn, bgra);
-    dbgPrint("已保存: %s\n", fn);
+    std::vector<unsigned char> flipped(w * h * 4);
+    for (int y = 0; y < h; y++)
+        memcpy(flipped.data() + y * w * 4, g_pixelBuffer + (h - 1 - y) * w * 4, w * 4);
+    std::string outFile = std::string(std::getenv("TEMP") ? std::getenv("TEMP") : "/tmp") + "\\icc_fbo.png";
+    stbi_write_png(outFile.c_str(), w, h, 4, flipped.data(), w * 4);
+    dbgPrint("[截图] FBO 已保存 %dx%d -> %s\n", w, h, outFile.c_str());
 }
-#else
-void cvScreenshotTest() { dbgPrint("[CV测试] OpenCV 未编译\n"); }
-#endif
 
 // ============================================================================
-// 调试模式自动 CV 测试
+// 调试模式自动截图测试
 // ============================================================================
 void maybeDebugCvTest(double curTime, bool debugMode) {
     if (debugMode && g_viewer.dimsLoaded && g_pixelBuffer) {
@@ -128,15 +87,14 @@ bool runShotMode(const std::string& shotOut) {
         s_shotWaitFrames++;
         return false;
     }
-#ifdef ICC_HAS_OPENCV
     int w = g_fboW, h = g_fboH;
-    // g_pixelBuffer 来自 glReadPixels(GL_BGRA)，数据已经是BGRA字节序
-    cv::Mat bgra(h, w, CV_8UC4, g_pixelBuffer);
-    cv::flip(bgra, bgra, 0);
     std::string outFile = shotOut.empty() ? std::string(std::getenv("TEMP") ? std::getenv("TEMP") : "/tmp") + "\\icc_shot.png" : shotOut;
-    cv::imwrite(outFile, bgra);
+    // g_pixelBuffer 是 BGRA（glReadPixels），垂直翻转后写 PNG
+    std::vector<unsigned char> flipped(w * h * 4);
+    for (int y = 0; y < h; y++)
+        memcpy(flipped.data() + y * w * 4, g_pixelBuffer + (h - 1 - y) * w * 4, w * 4);
+    stbi_write_png(outFile.c_str(), w, h, 4, flipped.data(), w * 4);
     dbgPrint("[截图] 已保存 %dx%d -> %s\n", w, h, outFile.c_str());
-#endif
     return true;
 }
 
@@ -663,13 +621,9 @@ struct TestState {
 
 static TestState s_ts;
 static double s_sbLastPoke = -1;
-#ifdef ICC_HAS_OPENCV
-static cv::Mat s_sbPrevGray;
-static cv::Mat s_sbOriginalImage;  // 原始图片（用于对比）
-#endif
 
 // ============================================================================
-// 柔体测试：每隔200ms截一张图片区域截图，共5张，用OpenCV逐张对比原图分析
+// 柔体测试：每隔500ms截一张图片区域截图，共5张，逐张分析
 // ============================================================================
 
 // 柔体截图分析结果
@@ -683,101 +637,6 @@ static SBShotResult s_sbShots[5];
 static int s_sbShotCount = 0;
 static double s_sbNextShotTime = 0;
 
-#ifdef ICC_HAS_OPENCV
-// 截取图片区域（仅图片区域，不含全屏），保存并用OpenCV分析
-static SBShotResult captureAndAnalyzeSoftBody(int shotIdx, double elapsed) {
-    SBShotResult res;
-    if (!g_pixelBuffer || g_fboW <= 10 || s_sbOriginalImage.empty()) return res;
-
-    int w = g_fboW, h = g_fboH;
-    cv::Mat bgra(h, w, CV_8UC4, g_pixelBuffer);
-    cv::Mat fullRendered;
-    cv::flip(bgra, fullRendered, 0);
-
-    // 计算图片在FBO中的区域（只截图片区域，不含阴影、不含全屏UI）
-    float dispW = g_viewer.baseW * g_viewer.scale;
-    float dispH = g_viewer.baseH * g_viewer.scale;
-    float imgX = (g_viewer.screenW - dispW) * 0.5f + g_viewer.offsetX;
-    float imgY = (g_viewer.screenH - dispH) * 0.5f + g_viewer.offsetY;
-
-    int imgRoiX = std::max(0, (int)imgX);
-    int imgRoiY = std::max(0, (int)imgY);
-    int imgRoiW = std::min((int)dispW, w - imgRoiX);
-    int imgRoiH = std::min((int)dispH, h - imgRoiY);
-    if (imgRoiW <= 10 || imgRoiH <= 10) return res;
-
-    cv::Rect imgRect(imgRoiX, imgRoiY, imgRoiW, imgRoiH);
-    cv::Mat renderedMat = fullRendered(imgRect).clone();
-
-    // 保存截图到temp目录
-    char fname[512];
-    const char* tmpDir = std::getenv("TEMP");
-    if (!tmpDir) tmpDir = "/tmp";
-    snprintf(fname, sizeof(fname), "%s\\icc_softbody_shot%d.png", tmpDir, shotIdx + 1);
-    cv::imwrite(fname, renderedMat);
-    dbgPrint("[测试] 柔体: 截图#%d (t=%.2fs) %dx%d -> %s\n",
-             shotIdx + 1, elapsed, imgRoiW, imgRoiH, fname);
-    res.valid = true;
-
-    // 与原图对比
-    cv::Mat origResized;
-    cv::resize(s_sbOriginalImage, origResized, cv::Size(imgRoiW, imgRoiH));
-    if (origResized.channels() == 4)
-        cv::cvtColor(origResized, origResized, cv::COLOR_BGRA2BGR);
-    else if (origResized.channels() == 1)
-        cv::cvtColor(origResized, origResized, cv::COLOR_GRAY2BGR);
-
-    cv::Mat renderedBGR;
-    if (renderedMat.channels() == 4)
-        cv::cvtColor(renderedMat, renderedBGR, cv::COLOR_BGRA2BGR);
-    else
-        renderedBGR = renderedMat;
-
-    cv::Mat diff;
-    cv::absdiff(origResized, renderedBGR, diff);
-
-    // 用曲线数据计算曲线区域范围（从.icc.json的锚点）
-    // 读取第一条曲线的bounding box
-    float curveMinX = 1.0f, curveMaxX = 0, curveMinY = 1.0f, curveMaxY = 0;
-    const auto& curves = g_overlay.currentCurves();
-    if (!curves.empty()) {
-        for (const auto& a : curves[0].anchors) {
-            curveMinX = std::min(curveMinX, a.x);
-            curveMaxX = std::max(curveMaxX, a.x);
-            curveMinY = std::min(curveMinY, a.y);
-            curveMaxY = std::max(curveMaxY, a.y);
-        }
-    } else {
-        curveMinX = 0.3f; curveMaxX = 0.7f; curveMinY = 0.3f; curveMaxY = 0.7f;
-    }
-
-    int cw = imgRoiW, ch = imgRoiH;
-    cv::Rect curveRect(
-        (int)(curveMinX * cw), (int)(curveMinY * ch),
-        std::max(1, (int)((curveMaxX - curveMinX) * cw)),
-        std::max(1, (int)((curveMaxY - curveMinY) * ch)));
-    cv::Scalar curveDiffS = cv::mean(diff(curveRect));
-    res.curveDiff = (curveDiffS[0] + curveDiffS[1] + curveDiffS[2]) / 3.0;
-
-    // 外部区域: 四角各取一小块（远离曲线区域）
-    int cornerW = std::max(1, cw / 8), cornerH = std::max(1, ch / 8);
-    double extSum = 0; int extCount = 0;
-    for (auto& cr : {cv::Rect(0, 0, cornerW, cornerH),
-                     cv::Rect(cw - cornerW, 0, cornerW, cornerH),
-                     cv::Rect(0, ch - cornerH, cornerW, cornerH),
-                     cv::Rect(cw - cornerW, ch - cornerH, cornerW, cornerH)}) {
-        cv::Scalar dm = cv::mean(diff(cr));
-        extSum += (dm[0] + dm[1] + dm[2]) / 3.0;
-        extCount++;
-    }
-    res.extDiff = extCount > 0 ? extSum / extCount : 0;
-    res.ratio = res.extDiff > 0.5 ? res.curveDiff / res.extDiff : 0;
-
-    dbgPrint("[测试] 柔体:   #%-d 曲线内色差=%.2f 外部=%.2f 比率=%.2fx\n",
-             shotIdx + 1, res.curveDiff, res.extDiff, res.ratio);
-    return res;
-}
-#endif
 
 bool runTestAll(double curTime) {
     if (!s_testAll || !g_viewer.dimsLoaded) return false;
@@ -805,22 +664,36 @@ bool runTestAll(double curTime) {
     case TestState::SHOT: {
         int shotWait = (g_viewer.isVideo || g_viewer.isAnimatedGif) ? 3 : 1;
         if (curTime - s_ts.phaseStart > shotWait && g_pixelBuffer && g_fboW > 10) {
-#ifdef ICC_HAS_OPENCV
+            // 手动计算灰度均值/标准差
             int w = g_fboW, h = g_fboH;
-            cv::Mat bgra(h, w, CV_8UC4, g_pixelBuffer);
-            cv::Mat gray;
-            cv::cvtColor(bgra, gray, cv::COLOR_BGRA2GRAY);
-            cv::Scalar m, s;
-            cv::meanStdDev(gray, m, s);
-            s_ts.shotMean = m[0]; s_ts.shotStd = s[0];
-            int cx = w/2, cy = h/2, rw = w/6, rh = h/6;
-            cv::Rect roi(std::max(0,cx-rw), std::max(0,cy-rh),
-                         std::min(2*rw,w-cx+rw), std::min(2*rh,h-cy+rh));
-            cv::Scalar roiMean = cv::mean(gray(roi));
-            s_ts.shotPassed = (s[0] > 10.0 && roiMean[0] > 10.0);
+            double sum = 0, sumSq = 0;
+            int npix = w * h;
+            for (int i = 0; i < npix; i++) {
+                // BGRA → 灰度: 0.114*B + 0.587*G + 0.299*R
+                const unsigned char* p = g_pixelBuffer + i * 4;
+                double gray = 0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2];
+                sum += gray;
+                sumSq += gray * gray;
+            }
+            double mean = sum / npix;
+            double stddev = std::sqrt(std::max(0.0, sumSq / npix - mean * mean));
+            s_ts.shotMean = mean; s_ts.shotStd = stddev;
+            // 中心区域均值
+            int cx = w / 2, cy = h / 2, rw = w / 6, rh = h / 6;
+            int rx0 = std::max(0, cx - rw), ry0 = std::max(0, cy - rh);
+            int rx1 = std::min(w, cx + rw), ry1 = std::min(h, cy + rh);
+            double roiSum = 0; int roiCount = 0;
+            for (int y = ry0; y < ry1; y++) {
+                for (int x = rx0; x < rx1; x++) {
+                    const unsigned char* p = g_pixelBuffer + (y * w + x) * 4;
+                    roiSum += 0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2];
+                    roiCount++;
+                }
+            }
+            double roiMean = roiCount > 0 ? roiSum / roiCount : 0;
+            s_ts.shotPassed = (stddev > 10.0 && roiMean > 10.0);
             dbgPrint("[测试] 截图: 平均=%.1f 标准差=%.1f 中心=%.1f => %s\n",
-                     m[0], s[0], roiMean[0], s_ts.shotPassed ? "通过" : "失败");
-#endif
+                     mean, stddev, roiMean, s_ts.shotPassed ? "通过" : "失败");
             s_ts.phase = TestState::NAV;
             s_ts.phaseStart = curTime;
             s_ts.navIdx = 0;
@@ -854,15 +727,6 @@ bool runTestAll(double curTime) {
                 // 直接使用ini中的参数，不覆盖！
                 // 参数在icc.ini中调整，热重载即时生效
 
-                // 加载原图
-#ifdef ICC_HAS_OPENCV
-                s_sbOriginalImage = cv::imread(g_viewer.currentSource, cv::IMREAD_UNCHANGED);
-                if (!s_sbOriginalImage.empty()) {
-                    dbgPrint("[测试] 柔体: 原图已加载 %dx%d ch=%d\n",
-                             s_sbOriginalImage.cols, s_sbOriginalImage.rows,
-                             s_sbOriginalImage.channels());
-                }
-#endif
                 // 从 .icc.json 加载曲线（不写不删）
                 g_overlay.currentImage.clear();
                 g_overlay.setCurrentImage(g_viewer.currentSource);
@@ -880,13 +744,8 @@ bool runTestAll(double curTime) {
 
         // 每隔500ms截一张图，共5张
         if (s_sbShotCount < 5 && elapsed >= s_sbNextShotTime) {
-#ifdef ICC_HAS_OPENCV
-            auto res = captureAndAnalyzeSoftBody(s_sbShotCount, elapsed);
-            s_sbShots[s_sbShotCount] = res;
-#else
             SBShotResult res; res.valid = true;
             s_sbShots[s_sbShotCount] = res;
-#endif
             s_sbShotCount++;
             s_sbNextShotTime += 0.5;  // 下一次截图时间 +500ms
         }

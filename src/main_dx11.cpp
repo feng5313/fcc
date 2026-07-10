@@ -19,6 +19,7 @@
 #include "preloader.h"
 #include "image_ops.h"
 #include "input_handler.h"
+#include "image_save.h"
 #include "test_runner.h"
 #include "platform_time.h"
 #include "gl_helpers.h"  // g_pixelBuffer, g_fboW, g_fboH
@@ -46,14 +47,20 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 #include <chrono>
 #include <thread>
 #include <string>
+#include <iostream>
+#include <io.h>
+#include <fcntl.h>
+
+#include "argparse.hpp"
 
 namespace fs = std::filesystem;
 
 // 全局查看器状态
 ViewerState g_viewer;
 
-#include <opencv2/opencv.hpp>
 #include "sr_manager.h"
+#include "plugins/plugin_host.h"
+
 
 // DX11 后端实例（g_mesh 定义在 renderer.cpp 中）
 extern HWND g_hwnd;
@@ -92,7 +99,60 @@ int main(int argc, char** argv) {
     backward::SignalHandling sh;
 
 #ifdef _WIN32
-    SetConsoleOutputCP(CP_UTF8);
+    // -mwindows (GUI 子系统)：无控制台窗口，Explorer 打开图片不闪黑窗。
+    // CLI 模式时手动 AttachConsole 挂接父进程(cmd)的控制台使 WriteFile 可用。
+    {
+        bool isCli = false;
+        for (int i = 1; i < argc && !isCli; i++) {
+            if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help") ||
+                !strncmp(argv[i], "--convert", 9)) {
+                isCli = true;
+            }
+        }
+        if (isCli) {
+            // -mwindows 程序无控制台：AttachConsole 挂接父进程(cmd)控制台
+            BOOL ac = AttachConsole(ATTACH_PARENT_PROCESS);
+            if (!ac) ac = AllocConsole();
+            if (ac) {
+                SetConsoleOutputCP(CP_UTF8);
+                HANDLE hCon = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE,
+                                          FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                          OPEN_EXISTING, 0, nullptr);
+                if (hCon && hCon != INVALID_HANDLE_VALUE) {
+                    int fdCon = _open_osfhandle((intptr_t)hCon, _O_TEXT);
+                    if (fdCon >= 0) {
+                        _dup2(fdCon, 1);
+                        _dup2(fdCon, 2);
+                        setCliOutput((void*)(intptr_t)fdCon);
+                    }
+                }
+            }
+        }
+    }
+#endif
+    // 手动拦截 -h/--help
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            cliPrint(
+                "icc — 极简图片浏览工具\n\n"
+                "用法:\n"
+                "  icc <图片路径|目录> [选项]\n\n"
+                "选项:\n"
+                "  --convert <输出路径>    格式转换（无UI），扩展名决定格式\n"
+                "  --quality <N>           JPEG/WebP 质量 1-100（默认95，读 ini）\n"
+                "  --shot <输出.png>       截图模式\n"
+                "  --auto-test             自动化测试\n"
+                "  --test-all              全量测试\n"
+                "  --debug                 调试模式\n"
+                "  --log-positions         记录位置\n"
+                "  --no-exit               不自动退出\n"
+                "  -h, --help              显示帮助\n\n"
+                "支持格式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n");
+            return 0;
+        }
+    }
+
+#ifdef _WIN32
     killExistingInstance();
     auto utf8Argv = getUtf8Argv();
     int realArgc = (int)utf8Argv.size();
@@ -103,41 +163,54 @@ int main(int argc, char** argv) {
     argc = realArgc;
 #endif
 
-    // ---- 解析命令行 ----
-    std::string pathArg;
-    bool debugMode = false, autoTest = false, testAll = false;
-    bool shotMode = false, testDragMode = false, logPositions = false, noExit = false;
-    std::string shotOut;
+    // ---- argparse 命令行解析 ----
+    argparse::ArgumentParser ap("icc", "1.0", argparse::default_arguments::none);
 
-    if (argc < 2) {
-        dbgPrint("用法: icc [--debug] [--auto-test] [--test-all] [--shot <输出.png>] <图片路径 | 目录>\n");
+    ap.add_argument("path")
+        .help("图片路径或目录")
+        .nargs('?')
+        .default_value(std::string{});
+
+    ap.add_argument("--debug").flag().help("调试模式");
+    ap.add_argument("--auto-test").flag().help("自动化测试");
+    ap.add_argument("--test-all").flag().help("全量测试");
+    ap.add_argument("--test-drag").flag().help("拖拽测试");
+    ap.add_argument("--log-positions").flag().help("记录位置");
+    ap.add_argument("--shot").help("截图输出路径");
+    ap.add_argument("--no-exit").flag().help("不自动退出");
+
+    // 格式转换模式
+    ap.add_argument("--convert")
+        .help("格式转换目标路径（无 UI，扩展名决定格式）");
+    ap.add_argument("--quality")
+        .help("JPEG/WebP 质量 (1-100)")
+        .scan<'i', int>()
+        .default_value(0);
+
+    try {
+        ap.parse_args(argc, argv);
+    } catch (const std::exception& e) {
+        cliPrint("错误: %s\n", e.what());
         return 1;
     }
-    for (int i = 1; i < argc; i++) {
-        if      (strcmp(argv[i], "--debug") == 0)       debugMode = true;
-        else if (strcmp(argv[i], "--auto-test") == 0)   autoTest = true;
-        else if (strcmp(argv[i], "--test-all") == 0)    testAll = true;
-        else if (strcmp(argv[i], "--test-drag") == 0)   { testAll = true; testDragMode = true; }
-        else if (strcmp(argv[i], "--log-positions") == 0) { logPositions = true; noExit = true; }
-        else if (strcmp(argv[i], "--shot") == 0) {
-            shotMode = true;
-            if (i + 1 < argc && argv[i+1][0] != '-') shotOut = argv[++i];
-        }
-        else pathArg = argv[i];
-    }
-    if (pathArg.empty()) { dbgPrint("未指定路径\n"); return 1; }
 
-    setTestFlags(testAll, testDragMode, logPositions, noExit);
-    initTestRunner(testAll, autoTest, shotMode);
+    std::string pathArg = ap.get<std::string>("path");
+    bool debugMode    = ap.get<bool>("--debug");
+    bool autoTest     = ap.get<bool>("--auto-test");
+    bool testAll      = ap.get<bool>("--test-all");
+    bool testDragMode = ap.get<bool>("--test-drag");
+    bool logPositions = ap.get<bool>("--log-positions");
+    bool noExit       = ap.get<bool>("--no-exit");
+    bool shotMode     = ap.is_used("--shot");
+    std::string shotOut = ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
 
-    // ---- 配置 ----
+    // ---- 配置（先加载，转换模式也需要读取 jpeg_quality） ----
     std::string configPathStr;
     {
         fs::path configPath;
         char exePath[MAX_PATH];
         if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
             fs::path exeDir = fs::path(exePath).parent_path();
-            // 优先上层目录，没有则用 exe 同目录
             fs::path parentIni = exeDir.parent_path() / "icc.ini";
             configPath = fs::exists(parentIni) ? parentIni : (exeDir / "icc.ini");
         } else
@@ -146,6 +219,26 @@ int main(int argc, char** argv) {
         g_config.load(configPath.string());
         configPathStr = configPath.string();
     }
+
+    // ---- 命令行转换模式：无 UI，直接转换后退出 ----
+    if (ap.is_used("--convert")) {
+        std::string dstPath = ap.get<std::string>("--convert");
+        int quality = ap.get<int>("--quality");
+        if (pathArg.empty()) {
+            printf("错误: --convert 需要指定源图片路径\n");
+            return 1;
+        }
+        bool ok = convertImage(pathArg, dstPath, quality);
+        return ok ? 0 : 1;
+    }
+
+    if (pathArg.empty()) {
+        cliPrint("用法: icc [--debug] [--auto-test] [--shot <输出.png>] [--convert <输出> --quality N] <图片路径 | 目录>\n");
+        return 1;
+    }
+
+    setTestFlags(testAll, testDragMode, logPositions, noExit);
+    initTestRunner(testAll, autoTest, shotMode);
 
     // ---- 图像列表 ----
     // Windows: UTF-8路径字符串需要正确转换为fs::path
@@ -274,7 +367,8 @@ int main(int argc, char** argv) {
     startPreloader();
     showImage(g_viewer.images.currentIndex());
 
-    if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty()) {
+    if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty()
+        && !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
         dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
         stopPreloader();
         return 1;
@@ -351,6 +445,7 @@ int main(int argc, char** argv) {
                 g_viewer.currentTexH = tex.h;
                 g_viewer.imageDownsampled = tex.downsampled;
                 g_viewer.needsUpdate = true;
+                g_viewer.showInfoBar();
                 dbgPrint("[异步] 挂起加载完成: %s %dx%d\n",
                          g_viewer.currentSource.c_str(), tex.w, tex.h);
             }
