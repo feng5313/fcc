@@ -714,7 +714,8 @@ static void processMouse(double curTime) {
     static double s_lastRmbClickTime = 0;
     static float s_rmbDownX = 0, s_rmbDownY = 0;
     static bool s_rmbDraggingParticle = false;
-    static bool s_rmbLongPressed = false;  // 长按已触发(防止松开时再触发单击)
+    static bool s_rmbLongPressed = false;
+    static float s_lastDragX = 0, s_lastDragY = 0;
 
     auto screenToNorm = [&](POINT cp) -> ImVec2 {
         float dispW = v.baseW * v.scale;
@@ -731,15 +732,35 @@ static void processMouse(double curTime) {
         s_rmbDownY = (float)cursorPos.y;
         s_rmbDraggingParticle = false;
         s_rmbLongPressed = false;
+        s_lastDragX = (float)cursorPos.x;
+        s_lastDragY = (float)cursorPos.y;
 
         // 右键拖拽质点: 线框可见性不影响拖动
         if (v.dimsLoaded && g_softbody.active && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
             s_rmbDraggingParticle = true;
         }
     } else if (rmbDown && s_rmbWasDown) {
-        // 长按标记: 按住超过阈值且无移动 → 标记（释放时触发）
-        // 有效区间 [rmbHoldDuration, longPressMaxDuration]，超过上限取消
-        if (!s_rmbLongPressed) {
+        // 拖拽优先: 只要s_rmbDraggingParticle=true就持续拖拽, 不被长按取消
+        if (s_rmbDraggingParticle) {
+            // 用帧间移动判断(不要求大幅度)
+            float frameDx = (float)cursorPos.x - s_lastDragX;
+            float frameDy = (float)cursorPos.y - s_lastDragY;
+            s_lastDragX = (float)cursorPos.x;
+            s_lastDragY = (float)cursorPos.y;
+            if (frameDx*frameDx + frameDy*frameDy > 0.5f) { // 任何微小移动都触发
+                ImVec2 npos = screenToNorm(cursorPos);
+                float scale = g_config.sbScale;
+                float targetX = (npos.x * 2.0f - 1.0f) * scale;
+                float targetY = (npos.y * 2.0f - 1.0f) * scale;
+                float dragRadius = g_softbody.fullMeshMode ? g_config.sbClothRmbDragRadius : g_config.sbRmbDragRadius;
+                float dragStrength = g_softbody.fullMeshMode ? g_config.sbClothRmbDragStrength : g_config.sbRmbDragStrength;
+                setGPUInteraction(2, npos.x, npos.y, 0, dragRadius, targetX, targetY, dragStrength);
+                v.needsUpdate = true;
+            }
+        }
+
+        // 长按切换线框显示(不影响拖拽)
+        if (!s_rmbLongPressed && !s_rmbDraggingParticle) {
             double holdDur = curTime - s_rmbDownTime;
             float moveDist = std::sqrt(
                 (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
@@ -747,37 +768,10 @@ static void processMouse(double curTime) {
             if (holdDur >= g_config.rmbHoldDuration && holdDur <= g_config.longPressMaxDuration &&
                 moveDist < g_config.dragThreshold * 3) {
                 s_rmbLongPressed = true;
-                g_overlay.isDrawing = false;
-                g_overlay.drawPoints.clear();
-                if (s_rmbDraggingParticle) {
-                    g_softbody.releaseGrabbed();
-                    s_rmbDraggingParticle = false;
-                }
             }
-        } else {
+        } else if (s_rmbLongPressed) {
             if (curTime - s_rmbDownTime > g_config.longPressMaxDuration)
                 s_rmbLongPressed = false;
-        }
-        if (g_overlay.isDrawing) {
-            g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
-            v.needsUpdate = true;
-        } else if (s_rmbDraggingParticle) {
-            // 只有鼠标实际移动才拖动质点
-            float curMoveDist = std::sqrt(
-                (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
-                (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-            if (curMoveDist > g_config.dragThreshold) {
-                ImVec2 npos = screenToNorm(cursorPos);
-                // GPU端drag: 设置交互参数, 不修改CPU粒子
-                float scale = g_config.sbScale;
-                float targetX = (npos.x * 2.0f - 1.0f) * scale;
-                float targetY = (npos.y * 2.0f - 1.0f) * scale;
-                bool dragInCurve = g_softbody.hybridMode; // 简化: 交给GPU shader用falloff处理
-                float dragRadius = g_softbody.fullMeshMode ? g_config.sbClothRmbDragRadius : g_config.sbRmbDragRadius;
-                float dragStrength = g_softbody.fullMeshMode ? g_config.sbClothRmbDragStrength : g_config.sbRmbDragStrength;
-                setGPUInteraction(2, npos.x, npos.y, 0, dragRadius, targetX, targetY, dragStrength);
-                v.needsUpdate = true;
-            }
         }
     } else if (!rmbDown && s_rmbWasDown) {
         // RMB释放
