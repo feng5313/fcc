@@ -732,21 +732,9 @@ static void processMouse(double curTime) {
         s_rmbDraggingParticle = false;
         s_rmbLongPressed = false;
 
-        if (g_overlay.visible) {
-            // 线框可见: 右键绘制曲线
-            if (v.dimsLoaded && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-                g_overlay.isDrawing = true;
-                g_overlay.drawPoints.clear();
-                g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
-                v.needsUpdate = true;
-            }
-        } else {
-            // 线框隐藏: 右键拖拽质点 (GPU端处理, 不修改CPU粒子)
-            if (v.dimsLoaded && g_softbody.active && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-                ImVec2 npos = screenToNorm(cursorPos);
-                // 只记录拖拽起点, 不做CPU粒子修改
-                s_rmbDraggingParticle = true;
-            }
+        // 右键拖拽质点: 线框可见性不影响拖动
+        if (v.dimsLoaded && g_softbody.active && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
+            s_rmbDraggingParticle = true;
         }
     } else if (rmbDown && s_rmbWasDown) {
         // 长按标记: 按住超过阈值且无移动 → 标记（释放时触发）
@@ -836,8 +824,8 @@ static void processMouse(double curTime) {
                 (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
                 (float)std::pow(cursorPos.y - s_rmbDownY, 2));
             if (pressDur < 0.3 && moveDist < g_config.dragThreshold * 3) {
-                // 单击: 仅线框隐藏时施加深度冲量
-                if (!g_overlay.visible && g_softbody.active && v.dimsLoaded) {
+                // 右键单击: 施加深度冲量 (线框可见性不影响)
+                if (g_softbody.active && v.dimsLoaded) {
                     ImVec2 npos = screenToNorm(cursorPos);
                     float impulse = g_softbody.fullMeshMode ? g_config.sbClothRmbImpulse : g_config.sbRmbImpulse;
                     float radius = g_softbody.fullMeshMode ? g_config.sbClothRmbImpulseRadius : g_config.sbRmbImpulseRadius;
