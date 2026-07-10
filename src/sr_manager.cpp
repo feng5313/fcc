@@ -153,25 +153,28 @@ void initSRManager() {
         return;
     }
 
-    // 解析模型路径（相对于exe目录、工作目录或绝对路径）
+    // 解析模型路径（相对于exe目录向上搜索）
     fs::path modelPath = g_config.srModelPath;
     if (!modelPath.is_absolute()) {
-        // 尝试从exe目录解析
         fs::path resolved;
 #ifdef _WIN32
         char exePath[MAX_PATH];
         if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
             fs::path exeDir = fs::path(exePath).parent_path();
-            // 尝试: exe目录/模型路径, exe上级目录/模型路径
-            fs::path tryPaths[] = {
-                exeDir / modelPath,
-                exeDir.parent_path() / modelPath,
-            };
-            for (auto& tp : tryPaths) {
-                if (fs::exists(tp)) { resolved = tp; break; }
+            // 向上搜索最多4级目录
+            fs::path dir = exeDir;
+            for (int i = 0; i < 4 && resolved.empty(); i++) {
+                fs::path tryPath = dir / modelPath;
+                if (fs::exists(tryPath)) resolved = tryPath;
+                dir = dir.parent_path();
             }
         }
 #endif
+        // 也尝试当前工作目录
+        if (resolved.empty()) {
+            fs::path tryPath = fs::current_path() / modelPath;
+            if (fs::exists(tryPath)) resolved = tryPath;
+        }
         if (!resolved.empty()) {
             modelPath = resolved;
         }

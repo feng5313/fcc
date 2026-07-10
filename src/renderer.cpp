@@ -9,6 +9,26 @@
 #include "log.h"
 #include "gl_helpers.h"
 
+#ifdef ICC_HAS_OPENCV
+#include "sr_manager.h"
+#include "sr_engine.h"
+#endif
+
+#ifdef _WIN32
+#include <windows.h>
+static std::string pathFilenameToUtf8(const fs::path& p) {
+    std::wstring ws = p.filename().wstring();
+    if (ws.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return p.filename().string();
+    std::string s(len - 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
+    return s;
+}
+#else
+static std::string pathFilenameToUtf8(const fs::path& p) { return p.filename().string(); }
+#endif
+
 #include "imgui.h"
 #include "imgui_internal.h"
 
@@ -216,7 +236,7 @@ void renderFrame() {
         float rem = (float)(v.infoBarHideTime - v.currentTime);
         if (rem < 0.3f) alpha = std::max(0.0f, rem / 0.3f);
         int idx = v.images.currentIndex();
-        std::string fn = v.images.entry(idx).path.filename().string();
+        std::string fn = pathFilenameToUtf8(v.images.entry(idx).path);
         char info[512];
         const char* typeTag = "";
         char volStr[32] = "";
@@ -263,6 +283,40 @@ void renderFrame() {
         snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%  %.0f FPS%s%s",
                  idx + 1, v.images.size(), fn.c_str(), typeTag,
                  dimStr, actualZoom, v.fps, volStr, posStr);
+
+        // SR 超分辨率状态
+        char srStr[256] = "";
+#ifdef ICC_HAS_OPENCV
+        {
+            auto& sr = g_srManager;
+            if (sr.enabled && !v.isVideo && !v.isAnimatedGif) {
+                auto& engine = SREngine::instance();
+                if (sr.currentLevel > 0) {
+                    snprintf(srStr, sizeof(srStr), "  EDSR:L%d %dx%d",
+                             sr.currentLevel, sr.srState.srTexW, sr.srState.srTexH);
+                }
+                if (engine.isBusy() || engine.hasPending()) {
+                    char procStr[64];
+                    snprintf(procStr, sizeof(procStr), "  EDSR:处理中...");
+                    if (srStr[0] == '\0') {
+                        strncpy(srStr, procStr, sizeof(srStr)-1);
+                    } else {
+                        strncat(srStr, procStr, sizeof(srStr) - strlen(srStr) - 1);
+                    }
+                }
+                size_t cacheMB = engine.cacheSizeBytes() / (1024 * 1024);
+                if (cacheMB > 0) {
+                    char cacheStr[64];
+                    snprintf(cacheStr, sizeof(cacheStr), "  cache:%zuMB", cacheMB);
+                    if (srStr[0] == '\0') {
+                        strncpy(srStr, cacheStr, sizeof(srStr)-1);
+                    } else {
+                        strncat(srStr, cacheStr, sizeof(srStr) - strlen(srStr) - 1);
+                    }
+                }
+            }
+        }
+#endif
         const char* mode = (v.wheelMode == WheelMode::Zoom) ? "缩放" : "切换";
         const char* resident = v.residentMode ? " [驻留]" : "";
         const char* keys = "滚轮:缩放/切换  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  D:删除  Esc:退出";
@@ -272,8 +326,8 @@ void renderFrame() {
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
         ImGui::SetCursorScreenPos(ImVec2(8, 4));
         ImGui::TextUnformatted(u8"爱看看 v1.0");
-        char center[600];
-        snprintf(center, sizeof(center), "%s  |  模式: %s%s", info, mode, resident);
+        char center[800];
+        snprintf(center, sizeof(center), "%s%s  |  模式: %s%s", info, srStr, mode, resident);
         ImVec2 ts = ImGui::CalcTextSize(center);
         ImGui::SetCursorScreenPos(ImVec2((v.screenW - ts.x) * 0.5f, 4));
         ImGui::TextUnformatted(center);

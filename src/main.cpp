@@ -150,7 +150,19 @@ int main(int argc, char** argv) {
     }
 
     // ---- 图像列表 ----
+    // ---- 图像列表 ----
+    // Windows: UTF-8路径字符串需要正确转换为fs::path
+#ifdef _WIN32
+    {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, pathArg.c_str(), -1, nullptr, 0);
+        std::wstring wpath(wlen, 0);
+        MultiByteToWideChar(CP_UTF8, 0, pathArg.c_str(), -1, wpath.data(), wlen);
+        if (wlen > 0 && wpath.back() == L'\0') wpath.pop_back();
+        g_viewer.images.build(fs::path(wpath));
+    }
+#else
     g_viewer.images.build(fs::path(pathArg));
+#endif
     if (g_viewer.images.empty()) { dbgPrint("未找到图片\n"); return 1; }
     dbgPrint("[icc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
              g_viewer.images.currentIndex(), g_viewer.images.source(g_viewer.images.currentIndex()).c_str());

@@ -1,8 +1,25 @@
 #include "image_list.h"
 #include "config.h"
+#include "log.h"
 
 #include <algorithm>
 #include <cmath>
+
+#ifdef _WIN32
+#include <windows.h>
+// MSVC下fs::path::string()返回系统代码页编码，需要转换为UTF-8
+static std::string pathToUtf8(const fs::path& p) {
+    std::wstring ws = p.wstring();
+    if (ws.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return p.string();
+    std::string s(len - 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
+    return s;
+}
+#else
+static std::string pathToUtf8(const fs::path& p) { return p.string(); }
+#endif
 
 static const char* imageExtensions[] = {
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tga", ".tif", ".tiff",
@@ -77,11 +94,11 @@ void ImageList::build(const fs::path& inputPath) {
     int anchorIdx = -1;
     if (fs::is_regular_file(inputPath)) {
         fs::path absInput = fs::absolute(inputPath);
-        std::string b = absInput.string();
+        std::string b = pathToUtf8(absInput);
         std::transform(b.begin(), b.end(), b.begin(), [](unsigned char c){ return c == '/' ? '\\' : std::tolower(c); });
         for (int i = 0; i < (int)files.size(); ++i) {
             fs::path absFile = fs::absolute(files[i]);
-            std::string a = absFile.string();
+            std::string a = pathToUtf8(absFile);
             std::transform(a.begin(), a.end(), a.begin(), [](unsigned char c){ return c == '/' ? '\\' : std::tolower(c); });
             if (a == b) {
                 anchorIdx = i;
@@ -95,7 +112,7 @@ void ImageList::build(const fs::path& inputPath) {
         ImageEntry e;
         e.path = f;
         entries.push_back(e);
-        sources.push_back(fs::absolute(f).string());
+        sources.push_back(pathToUtf8(fs::absolute(f)));
     }
 
     currentIdx = anchorIdx >= 0 ? anchorIdx : 0;
