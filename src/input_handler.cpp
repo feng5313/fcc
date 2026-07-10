@@ -733,19 +733,16 @@ static void processMouse(double curTime) {
         s_rmbDraggingParticle = false;
         s_rmbLongPressed = false;
 
-        if (g_overlay.visible) {
-            // 线框可见: 右键绘制曲线
-            if (v.dimsLoaded && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-                g_overlay.isDrawing = true;
-                g_overlay.drawPoints.clear();
-                g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
-                v.needsUpdate = true;
-            }
-        } else {
-            // 线框隐藏: 右键拖拽质点
-            if (v.dimsLoaded && g_softbody.active && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-                s_rmbDraggingParticle = true;
-            }
+        // 右键拖拽质点: 线框可见性不影响
+        if (v.dimsLoaded && g_softbody.active && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
+            s_rmbDraggingParticle = true;
+        }
+        // 线框可见时同时可以绘制曲线
+        if (g_overlay.visible && v.dimsLoaded && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
+            g_overlay.isDrawing = true;
+            g_overlay.drawPoints.clear();
+            g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
+            v.needsUpdate = true;
         }
     } else if (rmbDown && s_rmbWasDown) {
         // 长按标记: 按住超过阈值且无移动 → 标记（释放时触发）
