@@ -41,7 +41,7 @@ cbuffer CB : register(b0) {
     float4 p2;   // invScale, gridDiv, physDiv, particleCount
     float4 p3;   // fullMeshMode, interactType, interactU, interactV
     float4 p4;   // interactStrength, interactRadius, interactTargetX, interactTargetY
-    float4 p5;   // interactDragStr, sbScale, pad5y, pad5z
+    float4 p5;   // interactDragStr, sbScale, curveSpringK, curveGravity
 };
 RWStructuredBuffer<float4> bufPos  : register(u0); // xy=pos, z=bf, w=invMass
 RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
@@ -68,9 +68,25 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float dragEff = p1.x * bf;
 
     if (p3.x > 0.5) {
-        // Full-mesh cloth mode
-        acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff;
-        acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff;
+        // Full-mesh cloth / hybrid mode
+        // 混合模式: 用invMass区分曲线内外粒子
+        // 曲线内: invMass = 1/sbMass (较大, 因sbMass=0.06 > sbClothMass=0.03)
+        // 曲线外: invMass = 1/sbClothMass
+        float kCloth = k;  // 布料弹簧刚度
+        float kCurve = p5.z; // 曲线内弹簧刚度(curveSpringK)
+        // 判断: 曲线内粒子的invMass更大(1/0.06=16.7 vs 1/0.03=33.3)
+        // 实际上sbClothMass=0.03 < sbMass=0.06, 所以1/sbClothMass > 1/sbMass
+        // 曲线外invMass更大 → 用invMass阈值区分
+        // 但这不可靠... 用更好的方法: boundaryFade
+        // 曲线内粒子curveIdx>=0, 布料粒子curveIdx<0
+        // 编码: 上传时曲线内粒子bf保持正值, 布料粒子bf设为负值标记
+        bool isCurve = (bf < 0.0);
+        float kUse = isCurve ? kCurve : kCloth;
+        float g = isCurve ? p5.w : 0.0; // 曲线内有重力, 布料无重力
+        float realBf = abs(bf);
+        float dragEff2 = p1.x * realBf;
+        acc.x = -kUse * (pos.x - restXY.x) / mass - p1.y * dragEff2;
+        acc.y = -kUse * (pos.y - restXY.y) / mass + g - p1.z * dragEff2;
     } else {
         // Curve mode
         float g = p0.z;
@@ -176,8 +192,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float wSum = pa.w + pb.w;
     if (wSum < 1e-10) return;
 
-    float edgeA = 1.0 - pa.z;
-    float edgeB = 1.0 - pb.z;
+    float edgeA = 1.0 - abs(pa.z);
+    float edgeB = 1.0 - abs(pb.z);
     float avgEdge = (edgeA*edgeA + edgeB*edgeB) * 0.5;
     float pbdStab = max(0.1, 1.0 - g_domeHeight * avgEdge * 4.0);
     float kEff = g_kcorr * pbdStab;
@@ -580,7 +596,7 @@ void stepPhysics(const GPUPhysicsParams& params) {
     cb.p2[0]=params.invScale; cb.p2[1]=(float)params.gridDiv; cb.p2[2]=(float)params.physDiv; cb.p2[3]=(float)params.particleCount;
     cb.p3[0]=(float)params.fullMeshMode; cb.p3[1]=(float)params.interactType; cb.p3[2]=params.interactU; cb.p3[3]=params.interactV;
     cb.p4[0]=params.interactStrength; cb.p4[1]=params.interactRadius; cb.p4[2]=params.interactTargetX; cb.p4[3]=params.interactTargetY;
-    cb.p5[0]=params.interactDragStr; cb.p5[1]=1.0f/params.invScale; cb.p5[2]=0; cb.p5[3]=0;
+    cb.p5[0]=params.interactDragStr; cb.p5[1]=1.0f/params.invScale; cb.p5[2]=params.curveSpringK; cb.p5[3]=params.curveGravity;
 
     D3D11_MAPPED_SUBRESOURCE mp;
     if (SUCCEEDED(ctx->Map(s_cbufParams, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {

@@ -131,7 +131,11 @@ static void uploadToGPU() {
         gp[i].restX = p.restX;  gp[i].restY = p.restY;
         gp[i].ndcX = p.ndcX;  gp[i].ndcY = p.ndcY;
         gp[i].invMass = p.invMass;
-        gp[i].boundaryFade = p.boundaryFade;
+        // 混合模式: 曲线外粒子boundaryFade设负值标记(GPU shader用符号区分)
+        float bf = p.boundaryFade;
+        if (g_softbody.hybridMode && p.curveIdx < 0)
+            bf = -bf; // 布料粒子: 负值
+        gp[i].boundaryFade = bf;
         gp[i].curveMask = p.curveMask;
         gp[i].curveIdx = p.curveIdx;
     }
@@ -373,6 +377,8 @@ void updateSoftBody(float dt) {
             params.damping = damping;
             params.gravity = grav;
             params.springK = physSpringK * physStiffness;
+            params.curveSpringK = g_config.sbSpringK * g_config.sbStiffness;
+            params.curveGravity = g_config.sbGravity;
             params.stiffness = physStiffness;
             params.dragInf = physDragInf;
             params.imageVelX = s_smoothVelX;

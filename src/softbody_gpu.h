@@ -54,6 +54,8 @@ struct GPUPhysicsParams {
     float interactTargetX;  // drag目标X(物理空间米)
     float interactTargetY;  // drag目标Y(物理空间米)
     float interactDragStr;  // drag力度系数
+    float curveSpringK;     // 混合模式: 曲线内弹簧刚度(sbSpringK*sbStiffness)
+    float curveGravity;     // 混合模式: 曲线内重力
 };
 
 // ---- GPU引擎状态 ----
