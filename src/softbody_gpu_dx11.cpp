@@ -112,15 +112,23 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 bufPrev[idx].x -= du * s;
                 bufPrev[idx].y -= dv * s;
             } else if (iType == 2) {
-                // drag: 拉向目标位置
+                // drag: 所有粒子沿统一方向位移 (不向中心集中)
+                // 拖拽方向 = 目标位置 - 交互中心 (统一向量)
+                float scale = p5.y; // sbScale
+                float centerX = (p3.z * 2.0 - 1.0) * scale; // interactU → 物理坐标
+                float centerY = (p3.w * 2.0 - 1.0) * scale; // interactV → 物理坐标
                 float targetX = p4.z;
                 float targetY = p4.w;
+                // 统一位移向量: 所有粒子沿同一方向移动
+                float dragDX = targetX - centerX;
+                float dragDY = targetY - centerY;
                 float restX = prev.z, restY = prev.w;
-                float goalX = restX + (targetX - restX) * falloff;
-                float goalY = restY + (targetY - restY) * falloff;
-                float dragStr = p5.x * falloff;
-                bufPrev[idx].x = bufPos[idx].x - (goalX - bufPos[idx].x) * dragStr * 10.0;
-                bufPrev[idx].y = bufPos[idx].y - (goalY - bufPos[idx].y) * dragStr * 10.0;
+                // 每个粒子的目标 = rest + 统一位移 × falloff
+                float goalX = restX + dragDX * falloff;
+                float goalY = restY + dragDY * falloff;
+                float dragStr = p5.x * 10.0; // 基础力度(不乘falloff, falloff已控制范围)
+                bufPrev[idx].x = bufPos[idx].x - (goalX - bufPos[idx].x) * dragStr;
+                bufPrev[idx].y = bufPos[idx].y - (goalY - bufPos[idx].y) * dragStr;
             } else if (iType == 3) {
                 // poke: 向冲击方向位移
                 float s = p4.x * falloff;
