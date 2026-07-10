@@ -84,51 +84,51 @@ void main(uint3 tid : SV_DispatchThreadID) {
         acc.y = -kEff * (pos.y - restXY.y + gravityOffset) / mass + g - p1.z * dragEff;
     }
 
+    // 正常Verlet: 先保存prev, 再更新pos
+    bufPrev[idx].xy = pos.xy;
+    bufPos[idx].xy = pos.xy + vel + acc * p0.x;
+
     // ================================================================
-    // GPU端交互力 (poke/drag/pokeDepth) — 直接在shader中施加
+    // GPU端交互力 — 在Verlet之后修改, 影响下一帧速度
+    // 通过修改bufPrev产生速度差(pos - prev ≠ 0)
     // ================================================================
     int iType = (int)p3.y;
     if (iType > 0) {
-        // 粒子归一化坐标
-        float pu = pos.x * p2.x * 0.5 + 0.5; // physX * invScale * 0.5 + 0.5
+        // 粒子归一化坐标 = physX * invScale * 0.5 + 0.5
+        float pu = pos.x * p2.x * 0.5 + 0.5;
         float pv = pos.y * p2.x * 0.5 + 0.5;
-        float du = pu - p3.z; // interactU
-        float dv = pv - p3.w; // interactV
+        float du = pu - p3.z;
+        float dv = pv - p3.w;
         float dist2 = du*du + dv*dv;
-        float radius = p4.y; // interactRadius
+        float radius = p4.y;
         float radius2 = radius * radius;
 
-        if (dist2 < radius2) {
-            float dist = sqrt(dist2);
+        if (dist2 < radius2 && dist2 > 1e-12) {
             float falloff = exp(-dist2 / (radius2 * 0.5));
 
             if (iType == 1) {
-                // pokeDepth: 径向向外推开 (修改prev位置产生速度)
-                float s = p4.x * falloff; // interactStrength
-                bufPrev[idx].x = pos.x - du * s;
-                bufPrev[idx].y = pos.y - dv * s;
+                // pokeDepth: 径向向外推开
+                float s = p4.x * falloff;
+                bufPrev[idx].x -= du * s;
+                bufPrev[idx].y -= dv * s;
             } else if (iType == 2) {
-                // drag: 拉向目标位置 (速度修正)
-                float targetX = p4.z; // interactTargetX
-                float targetY = p4.w; // interactTargetY
+                // drag: 拉向目标位置
+                float targetX = p4.z;
+                float targetY = p4.w;
                 float restX = prev.z, restY = prev.w;
                 float goalX = restX + (targetX - restX) * falloff;
                 float goalY = restY + (targetY - restY) * falloff;
-                float dragStr = p5.x * falloff; // interactDragStr
-                // 修改prev位置使速度趋向目标
-                bufPrev[idx].x = pos.x - (goalX - pos.x) * dragStr * 10.0;
-                bufPrev[idx].y = pos.y - (goalY - pos.y) * dragStr * 10.0;
+                float dragStr = p5.x * falloff;
+                bufPrev[idx].x = bufPos[idx].x - (goalX - bufPos[idx].x) * dragStr * 10.0;
+                bufPrev[idx].y = bufPos[idx].y - (goalY - bufPos[idx].y) * dragStr * 10.0;
             } else if (iType == 3) {
                 // poke: 向冲击方向位移
                 float s = p4.x * falloff;
-                bufPrev[idx].x = pos.x + du * s;
-                bufPrev[idx].y = pos.y + dv * s;
+                bufPrev[idx].x += du * s;
+                bufPrev[idx].y += dv * s;
             }
         }
     }
-
-    bufPrev[idx].xy = pos.xy; // 保存当前为prev (在交互修改之后)
-    bufPos[idx].xy = pos.xy + vel + acc * p0.x;
 }
 )HLSL";
 
