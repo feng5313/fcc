@@ -1143,9 +1143,27 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
 void SoftBodyDeformer::poke(float normU, float normV, float strength) {
     if (!active || strength <= 0) return;
     float force = g_config.sbPokeStrength * strength;
+
+    // 混合模式: 判断点击位置
+    bool clickInCurve = false;
+    if (hybridMode) {
+        for (int idx : activeIndices) {
+            float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
+            float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
+            if (du*du + dv*dv < 0.001f && particles[idx].curveIdx >= 0) {
+                clickInCurve = true; break;
+            }
+        }
+    }
+
     for (int idx : activeIndices) {
         if (particles[idx].invMass <= 0) continue;
         auto& p = particles[idx];
+        // 混合模式: 只影响对应区域
+        if (hybridMode) {
+            if (clickInCurve && p.curveIdx < 0) continue;
+            if (!clickInCurve && p.curveIdx >= 0) continue;
+        }
         float du = p.ndcX * 0.5f + 0.5f - normU;
         float dv = p.ndcY * 0.5f + 0.5f - normV;
         float dist = sqrtf(du * du + dv * dv);
@@ -1162,15 +1180,41 @@ void SoftBodyDeformer::poke(float normU, float normV, float strength) {
 // ============================================================================
 void SoftBodyDeformer::pokeDepth(float normU, float normV, float impulse) {
     if (!active || impulse <= 0) return;
+
+    // 混合模式: 判断点击位置在曲线内还是曲线外
+    // 曲线内→只影响柔体粒子(curveIdx>=0), 曲线外→只影响布料粒子(curveIdx<0)
+    bool clickInCurve = false;
+    if (hybridMode) {
+        for (int idx : activeIndices) {
+            float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
+            float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
+            if (du*du + dv*dv < 0.001f && particles[idx].curveIdx >= 0) {
+                clickInCurve = true; break;
+            }
+        }
+    }
+
     for (int idx : activeIndices) {
         if (particles[idx].invMass <= 0) continue;
         auto& p = particles[idx];
+
+        // 混合模式: 只影响对应区域的粒子
+        if (hybridMode) {
+            if (clickInCurve && p.curveIdx < 0) continue; // 点在曲线内, 跳过布料粒子
+            if (!clickInCurve && p.curveIdx >= 0) continue; // 点在曲线外, 跳过柔体粒子
+        }
+
         float du = p.ndcX * 0.5f + 0.5f - normU;
         float dv = p.ndcY * 0.5f + 0.5f - normV;
         float dist = sqrtf(du * du + dv * dv);
-        float radius = fullMeshMode ? g_config.sbClothRmbImpulseRadius : g_config.sbRmbImpulseRadius;
+        // 混合模式下根据点击区域选择参数
+        float radius;
+        if (hybridMode) {
+            radius = clickInCurve ? g_config.sbRmbImpulseRadius : g_config.sbClothRmbImpulseRadius;
+        } else {
+            radius = fullMeshMode ? g_config.sbClothRmbImpulseRadius : g_config.sbRmbImpulseRadius;
+        }
         float falloff = expf(-(dist * dist) / (radius * radius * 0.5f));
-        // 径向向外推开: 质点远离点击点 → 模拟从画面外戳入
         float scale = g_config.sbScale;
         p.prevX -= du * scale * impulse * falloff;
         p.prevY -= dv * scale * impulse * falloff;
@@ -1183,10 +1227,27 @@ void SoftBodyDeformer::pokeDepth(float normU, float normV, float impulse) {
 // ============================================================================
 int SoftBodyDeformer::grabNearest(float normU, float normV, float maxRadius) {
     if (!active) return -1;
+    // 混合模式: 判断点击位置在曲线内还是曲线外
+    bool clickInCurve = false;
+    if (hybridMode) {
+        for (int idx : activeIndices) {
+            float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
+            float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
+            if (du*du + dv*dv < 0.001f && particles[idx].curveIdx >= 0) {
+                clickInCurve = true; break;
+            }
+        }
+    }
+
     float bestDist2 = maxRadius * maxRadius;
     int bestIdx = -1;
     for (int idx : activeIndices) {
         if (particles[idx].invMass <= 0) continue;
+        // 混合模式: 只抓取对应区域的粒子
+        if (hybridMode) {
+            if (clickInCurve && particles[idx].curveIdx < 0) continue;
+            if (!clickInCurve && particles[idx].curveIdx >= 0) continue;
+        }
         float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
         float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
         float d2 = du * du + dv * dv;
@@ -1208,12 +1269,26 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     float targetX = (normU * 2.0f - 1.0f) * scale;
     float targetY = (normV * 2.0f - 1.0f) * scale;
 
-    // 全图布料模式使用独立右键拖拽参数, 曲线模式使用曲线参数
     auto& center = particles[draggedIdx];
     if (center.invMass <= 0) { draggedIdx = -1; return; }
-    float dragRadius = fullMeshMode ? g_config.sbClothRmbDragRadius : g_config.sbRmbDragRadius;
-    float dragStrength = fullMeshMode ? g_config.sbClothRmbDragStrength : g_config.sbRmbDragStrength;
-    float dragBreak = fullMeshMode ? g_config.sbClothRmbDragBreak : g_config.sbRmbDragBreak;
+
+    // 拖拽参数: 混合模式下根据拖动点类型选择
+    bool dragInCurve = hybridMode && center.curveIdx >= 0;
+    float dragRadius, dragStrength, dragBreak;
+    if (dragInCurve) {
+        dragRadius = g_config.sbRmbDragRadius;
+        dragStrength = g_config.sbRmbDragStrength;
+        dragBreak = g_config.sbRmbDragBreak;
+    } else if (fullMeshMode || (hybridMode && center.curveIdx < 0)) {
+        dragRadius = g_config.sbClothRmbDragRadius;
+        dragStrength = g_config.sbClothRmbDragStrength;
+        dragBreak = g_config.sbClothRmbDragBreak;
+    } else {
+        dragRadius = g_config.sbRmbDragRadius;
+        dragStrength = g_config.sbRmbDragStrength;
+        dragBreak = g_config.sbRmbDragBreak;
+    }
+
     float dispNDC_X = (targetX - center.restX) / scale;
     float dispNDC_Y = (targetY - center.restY) / scale;
     float dispNDC = sqrtf(dispNDC_X * dispNDC_X + dispNDC_Y * dispNDC_Y);
@@ -1221,9 +1296,17 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     float sigma2 = dragRadius * dragRadius * 0.5f;
     float dragDirX = targetX - center.restX;
     float dragDirY = targetY - center.restY;
+
     for (int idx : activeIndices) {
         if (particles[idx].invMass <= 0) continue;
         auto& p = particles[idx];
+
+        // 混合模式: 只拖动同区域的粒子
+        if (hybridMode) {
+            if (dragInCurve && p.curveIdx < 0) continue;  // 拖柔体时跳过布料
+            if (!dragInCurve && p.curveIdx >= 0) continue; // 拖布料时跳过柔体
+        }
+
         float cu = p.ndcX * 0.5f + 0.5f - dragCenterU;
         float cv = p.ndcY * 0.5f + 0.5f - dragCenterV;
         float cd2 = cu * cu + cv * cv;
