@@ -766,11 +766,8 @@ static void processMouse(double curTime) {
             if (curTime - s_rmbDownTime > g_config.longPressMaxDuration)
                 s_rmbLongPressed = false;
         }
-        if (g_overlay.isDrawing) {
-            g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
-            v.needsUpdate = true;
-        } else if (s_rmbDraggingParticle) {
-            // 只有鼠标实际移动才拖动质点
+        // 拖拽优先于绘制: 先处理drag, 再处理绘制
+        if (s_rmbDraggingParticle) {
             float curMoveDist = std::sqrt(
                 (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
                 (float)std::pow(cursorPos.y - s_rmbDownY, 2));
@@ -779,11 +776,26 @@ static void processMouse(double curTime) {
                 float scale = g_config.sbScale;
                 float targetX = (npos.x * 2.0f - 1.0f) * scale;
                 float targetY = (npos.y * 2.0f - 1.0f) * scale;
-                float dragRadius = g_softbody.fullMeshMode ? g_config.sbClothRmbDragRadius : g_config.sbRmbDragRadius;
-                float dragStrength = g_softbody.fullMeshMode ? g_config.sbClothRmbDragStrength : g_config.sbRmbDragStrength;
-                setGPUInteraction(2, npos.x, npos.y, 0, dragRadius, targetX, targetY, dragStrength);
-                v.needsUpdate = true;
+
+                // 截断检查: 拖拽距离过大则释放
+                float dragBreak = g_softbody.fullMeshMode ? g_config.sbClothRmbDragBreak : g_config.sbRmbDragBreak;
+                // 计算从按下点到当前的归一化位移
+                ImVec2 downNorm = screenToNorm({(LONG)s_rmbDownX, (LONG)s_rmbDownY});
+                float dispNDC = sqrtf(powf(npos.x - downNorm.x, 2) + powf(npos.y - downNorm.y, 2));
+                if (dispNDC > dragBreak) {
+                    s_rmbDraggingParticle = false;
+                } else {
+                    float dragRadius = g_softbody.fullMeshMode ? g_config.sbClothRmbDragRadius : g_config.sbRmbDragRadius;
+                    float dragStrength = g_softbody.fullMeshMode ? g_config.sbClothRmbDragStrength : g_config.sbRmbDragStrength;
+                    setGPUInteraction(2, npos.x, npos.y, 0, dragRadius, targetX, targetY, dragStrength);
+                    v.needsUpdate = true;
+                }
             }
+        }
+        // 绘制曲线(拖拽时不绘制)
+        if (g_overlay.isDrawing && !s_rmbDraggingParticle) {
+            g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
+            v.needsUpdate = true;
         }
     } else if (!rmbDown && s_rmbWasDown) {
         // RMB释放
