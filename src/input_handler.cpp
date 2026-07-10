@@ -745,7 +745,7 @@ static void processMouse(double curTime) {
             if (v.dimsLoaded && g_softbody.active && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
                 ImVec2 npos = screenToNorm(cursorPos);
                 int grabbed = g_softbody.grabNearest(npos.x, npos.y, 0.15f);
-                if (grabbed >= 0) s_rmbDraggingParticle = true;
+                if (grabbed >= 0) { s_rmbDraggingParticle = true; notifySoftBodyModified(); }
             }
         }
     } else if (rmbDown && s_rmbWasDown) {
@@ -781,6 +781,7 @@ static void processMouse(double curTime) {
             if (curMoveDist > g_config.dragThreshold) {
                 ImVec2 npos = screenToNorm(cursorPos);
                 g_softbody.dragGrabbed(npos.x, npos.y);
+                notifySoftBodyModified();
                 // dragGrabbed内部可能截断释放
                 if (g_softbody.draggedIdx < 0) s_rmbDraggingParticle = false;
                 v.needsUpdate = true;
@@ -836,6 +837,7 @@ static void processMouse(double curTime) {
                     ImVec2 npos = screenToNorm(cursorPos);
                     float impulse = g_softbody.fullMeshMode ? g_config.sbClothRmbImpulse : g_config.sbRmbImpulse;
                     g_softbody.pokeDepth(npos.x, npos.y, impulse);
+                    notifySoftBodyModified();
                     v.needsUpdate = true;
                 }
             }
@@ -885,6 +887,7 @@ static void processMouse(double curTime) {
                     ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
                     cx, cy, dispW, dispH, (float)v.rotation);
                 g_softbody.poke(npos.x, npos.y, 1.0f);
+                notifySoftBodyModified();
                 s_softBodyPoking = true;
                 startedSoftBodyPoke = true;
                 v.needsUpdate = true;
@@ -950,6 +953,7 @@ static void processMouse(double curTime) {
             ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
             cx, cy, dispW, dispH, (float)v.rotation);
         g_softbody.poke(npos.x, npos.y, 0.3f);  // 持续较弱力
+        notifySoftBodyModified();
         v.needsUpdate = true;
     }
     // 更新悬停状态

@@ -109,6 +109,10 @@ public:
     virtual void setSoftBodyParams(float domeRatio, float bulge, float dampRate,
                                    float omega, float gravity, float wobble) = 0;
 
+    // 绑定GPU变形缓冲 (compute shader输出), vertex shader从中读取顶点位置
+    // srv=nullptr时禁用变形, 使用原始VBO顶点位置
+    virtual void setDeformBuffer(void* srv, int vertexCount) = 0;
+
     // ---- 动态网格 ----
     // 创建一个从交错顶点数据 [x,y,u,v]*N 和索引构建的动态网格
     virtual MeshHandle createDynamicMesh(const float* vertices, int vertexCount,

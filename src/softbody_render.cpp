@@ -1,11 +1,12 @@
 // ============================================================================
-// softbody_render.cpp — 柔体物理集成层 (CPU Verlet+PBD方案)
+// softbody_render.cpp — 柔体物理集成层 (纯GPU Compute Shader)
 //
-// 每帧:
-//   1. 检查曲线变化 → 重建3D物理状态
-//   2. CPU 3D Verlet积分+PBD约束 → 计算渲染XY(透视位移)
-//   3. 上传vertexBuffer到GPU mesh VBO
-//   4. GPU着色器仅做MVP变换(顶点XY已是透视位移后的值)
+// 架构:
+//   1. checkSoftBodyRebuild: CPU构建粒子/约束 → 上传到GPU (仅rebuild时)
+//   2. updateSoftBody: GPU compute shader物理步进 → 绑定deform SRV到VS
+//   3. renderImage3D_Dynamic: VS直接从GPU位移缓冲读取顶点位置, 零CPU回读
+//
+// 所有物理计算在GPU上执行, CPU仅负责rebuild时的初始化数据构建
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "softbody_render.h"
@@ -17,251 +18,294 @@
 #include "renderer.h"
 #include "log.h"
 
+#ifdef ICC_USE_DX11
+#include "softbody_gpu.h"
+#endif
+
 #include "imgui.h"
 #include <cmath>
 #include <algorithm>
 
 // ============================================================================
-// 内部状态
+// 配置快照
 // ============================================================================
-
-// 柔体相关ini参数快照 — 用于检测任意参数变化
 struct SBConfigSnapshot {
-    float sbScale;
-    float sbMass;
-    int   sbMeshDivisions;
-    int   sbIterations;
-    float sbDamping;
-    float sbGravity;
-    float sbDragInfluence;
-    float sbStiffness;
-    float sbSpringK;
-    float sbInitialImpulse;
-    float sbPokeStrength;
-    float sbDomeHeight;
-    float shadowBlur;
-    float shadowSpread;
-    int   sbCollisionIterations;
-    int   sbClothMeshDivisions;
-    float sbClothMass;
-    float sbClothDamping;
-    float sbClothSpringK;
-    float sbClothStiffness;
-    float sbClothDragInfluence;
-    float sbClothInitialImpulse;
-    float sbClothRmbDragBreak;
-    float sbClothRmbDragRadius;
-    float sbClothRmbDragStrength;
-    float sbClothRmbImpulse;
-    float sbClothRmbImpulseRadius;
+    float sbScale, sbMass, sbDamping, sbGravity, sbDragInfluence;
+    float sbStiffness, sbSpringK, sbInitialImpulse, sbPokeStrength, sbDomeHeight;
+    float shadowBlur, shadowSpread;
+    float sbClothMass, sbClothDamping, sbClothSpringK, sbClothStiffness;
+    float sbClothDragInfluence, sbClothInitialImpulse;
+    float sbClothRmbDragBreak, sbClothRmbDragRadius, sbClothRmbDragStrength;
+    float sbClothRmbImpulse, sbClothRmbImpulseRadius;
+    int sbMeshDivisions, sbIterations, sbCollisionIterations, sbClothMeshDivisions;
+    bool sbEnabled, clothEnabled;
 
     bool operator==(const SBConfigSnapshot& o) const {
-        return sbScale == o.sbScale &&
-               sbMass == o.sbMass &&
-               sbMeshDivisions == o.sbMeshDivisions &&
-               sbIterations == o.sbIterations &&
-               sbDamping == o.sbDamping &&
-               sbGravity == o.sbGravity &&
-               sbDragInfluence == o.sbDragInfluence &&
-               sbStiffness == o.sbStiffness &&
-               sbSpringK == o.sbSpringK &&
-               sbInitialImpulse == o.sbInitialImpulse &&
-               sbPokeStrength == o.sbPokeStrength &&
-               sbDomeHeight == o.sbDomeHeight &&
-               shadowBlur == o.shadowBlur &&
-               shadowSpread == o.shadowSpread &&
-               sbCollisionIterations == o.sbCollisionIterations &&
-               sbClothMeshDivisions == o.sbClothMeshDivisions &&
-               sbClothMass == o.sbClothMass &&
-               sbClothDamping == o.sbClothDamping &&
-               sbClothSpringK == o.sbClothSpringK &&
-               sbClothStiffness == o.sbClothStiffness &&
-               sbClothDragInfluence == o.sbClothDragInfluence &&
-               sbClothInitialImpulse == o.sbClothInitialImpulse &&
-               sbClothRmbDragBreak == o.sbClothRmbDragBreak &&
-               sbClothRmbDragRadius == o.sbClothRmbDragRadius &&
-               sbClothRmbDragStrength == o.sbClothRmbDragStrength &&
-               sbClothRmbImpulse == o.sbClothRmbImpulse &&
-               sbClothRmbImpulseRadius == o.sbClothRmbImpulseRadius;
+        return sbScale==o.sbScale && sbMass==o.sbMass &&
+               sbDamping==o.sbDamping && sbGravity==o.sbGravity &&
+               sbDragInfluence==o.sbDragInfluence && sbStiffness==o.sbStiffness &&
+               sbSpringK==o.sbSpringK && sbInitialImpulse==o.sbInitialImpulse &&
+               sbPokeStrength==o.sbPokeStrength && sbDomeHeight==o.sbDomeHeight &&
+               shadowBlur==o.shadowBlur && shadowSpread==o.shadowSpread &&
+               sbClothMass==o.sbClothMass && sbClothDamping==o.sbClothDamping &&
+               sbClothSpringK==o.sbClothSpringK && sbClothStiffness==o.sbClothStiffness &&
+               sbClothDragInfluence==o.sbClothDragInfluence &&
+               sbClothInitialImpulse==o.sbClothInitialImpulse &&
+               sbClothRmbDragBreak==o.sbClothRmbDragBreak &&
+               sbClothRmbDragRadius==o.sbClothRmbDragRadius &&
+               sbClothRmbDragStrength==o.sbClothRmbDragStrength &&
+               sbClothRmbImpulse==o.sbClothRmbImpulse &&
+               sbClothRmbImpulseRadius==o.sbClothRmbImpulseRadius &&
+               sbMeshDivisions==o.sbMeshDivisions && sbIterations==o.sbIterations &&
+               sbCollisionIterations==o.sbCollisionIterations &&
+               sbClothMeshDivisions==o.sbClothMeshDivisions &&
+               sbEnabled==o.sbEnabled && clothEnabled==o.clothEnabled;
     }
 };
 
 static SBConfigSnapshot snapshotConfig() {
-    return {
-        g_config.sbScale, g_config.sbMass, g_config.sbMeshDivisions,
-        g_config.sbIterations, g_config.sbDamping, g_config.sbGravity,
-        g_config.sbDragInfluence, g_config.sbStiffness, g_config.sbSpringK,
-        g_config.sbInitialImpulse, g_config.sbPokeStrength, g_config.sbDomeHeight,
-        g_config.shadowBlur, g_config.shadowSpread, g_config.sbCollisionIterations,
-        g_config.sbClothMeshDivisions, g_config.sbClothMass, g_config.sbClothDamping,
-        g_config.sbClothSpringK, g_config.sbClothStiffness,
-        g_config.sbClothDragInfluence, g_config.sbClothInitialImpulse,
-        g_config.sbClothRmbDragBreak, g_config.sbClothRmbDragRadius,
-        g_config.sbClothRmbDragStrength, g_config.sbClothRmbImpulse,
-        g_config.sbClothRmbImpulseRadius
-    };
+    return {g_config.sbScale, g_config.sbMass, g_config.sbDamping, g_config.sbGravity,
+            g_config.sbDragInfluence, g_config.sbStiffness, g_config.sbSpringK,
+            g_config.sbInitialImpulse, g_config.sbPokeStrength, g_config.sbDomeHeight,
+            g_config.shadowBlur, g_config.shadowSpread,
+            g_config.sbClothMass, g_config.sbClothDamping, g_config.sbClothSpringK,
+            g_config.sbClothStiffness, g_config.sbClothDragInfluence,
+            g_config.sbClothInitialImpulse, g_config.sbClothRmbDragBreak,
+            g_config.sbClothRmbDragRadius, g_config.sbClothRmbDragStrength,
+            g_config.sbClothRmbImpulse, g_config.sbClothRmbImpulseRadius,
+            g_config.sbMeshDivisions, g_config.sbIterations,
+            g_config.sbCollisionIterations, g_config.sbClothMeshDivisions,
+            g_config.sbEnabled, g_config.clothEnabled};
 }
 
+// ============================================================================
+// 内部状态
+// ============================================================================
 namespace {
     bool s_initialized = false;
     float s_prevOffX = 0, s_prevOffY = 0;
     size_t s_lastCurveCount = (size_t)-1;
     std::string s_lastImage;
     int s_meshDiv = 0;
-    float s_smoothVelX = 0, s_smoothVelY = 0;  // 平滑后的拖拽速度
-    bool s_needsGpuUpload = false;  // 曲线变更时需要上传到GPU（即使物理不活跃）
-    float s_lastScale = -1.0f;      // 上次的缩放比例（检测变化触发rebuild）
-    ImTextureID s_lastTextureId = 0; // 跟踪纹理变化（图片加载触发全图柔体）
-    SBConfigSnapshot s_lastConfig = {};  // 上次的ini参数快照
+    float s_smoothVelX = 0, s_smoothVelY = 0;
+    float s_lastScale = -1.0f;
+    ImTextureID s_lastTextureId = 0;
+    SBConfigSnapshot s_lastConfig = {};
     bool s_configInitialized = false;
+
+#ifdef ICC_USE_DX11
+    bool s_useGPU = false;
+    bool s_gpuUploaded = false;
+    bool s_gpuActive = false;  // GPU物理是否在本帧活跃
+#endif
 }
 
-// ============================================================================
-// initSoftBodyRender
-// ============================================================================
 void initSoftBodyRender() {
     if (s_initialized) return;
     s_initialized = true;
-    dbgPrint("[柔体渲染] CPU Verlet+PBD模式初始化\n");
+#ifdef ICC_USE_DX11
+    if (sbgpu::initGPU()) {
+        s_useGPU = true;
+        dbgPrint("[柔体渲染] GPU Compute Shader 模式\n");
+    } else {
+        dbgPrint("[柔体渲染] GPU初始化失败\n");
+    }
+#else
+    dbgPrint("[柔体渲染] CPU模式 (非DX11)\n");
+#endif
 }
 
 // ============================================================================
-// checkSoftBodyRebuild — 检测曲线/ini/缩放变化，触发柔体重建
-//
-// 触发条件:
-//   1. 曲线数量变化 (新增/删除线框)
-//   2. 曲线锚点拖拽中 (实时跟踪)
-//   3. 图片切换 (不同图片的曲线集)
-//   4. ini参数变化 (任意柔体/阴影参数热重载)
-//   5. 缩放变化 (影响mesh UV↔图片坐标转换)
+// GPU上传 (rebuild时)
+// ============================================================================
+#ifdef ICC_USE_DX11
+static void uploadToGPU() {
+    if (!s_useGPU || !g_softbody.active) return;
+
+    int count = g_softbody.particleCount;
+    std::vector<sbgpu::GPUParticleInit> gp(count);
+    for (int i = 0; i < count; i++) {
+        auto& p = g_softbody.particles[i];
+        gp[i].px = p.px;  gp[i].py = p.py;
+        gp[i].prevX = p.prevX;  gp[i].prevY = p.prevY;
+        gp[i].restX = p.restX;  gp[i].restY = p.restY;
+        gp[i].ndcX = p.ndcX;  gp[i].ndcY = p.ndcY;
+        gp[i].invMass = p.invMass;
+        gp[i].boundaryFade = p.boundaryFade;
+        gp[i].curveMask = p.curveMask;
+        gp[i].curveIdx = p.curveIdx;
+    }
+
+    int physDiv = g_softbody.fullMeshMode ? g_softbody.physDiv : s_meshDiv;
+    sbgpu::uploadParticles(gp.data(), count, s_meshDiv, physDiv, g_softbody.fullMeshMode);
+
+    int conCount = (int)g_softbody.constraints.size();
+    if (conCount > 0) {
+        std::vector<int> cp0(conCount), cp1(conCount);
+        std::vector<float> crest(conCount);
+        for (int i = 0; i < conCount; i++) {
+            cp0[i] = g_softbody.constraints[i].p0;
+            cp1[i] = g_softbody.constraints[i].p1;
+            crest[i] = g_softbody.constraints[i].restLength;
+        }
+        sbgpu::uploadConstraints(cp0.data(), cp1.data(), crest.data(), conCount);
+    }
+
+    s_gpuUploaded = true;
+}
+#endif
+
+// ============================================================================
+// notifySoftBodyModified — CPU修改粒子后调用，标记GPU需要重新上传
+// ============================================================================
+void notifySoftBodyModified() {
+#ifdef ICC_USE_DX11
+    s_gpuUploaded = false;
+#endif
+}
+
+// ============================================================================
+// checkSoftBodyRebuild
 // ============================================================================
 void checkSoftBodyRebuild() {
     if (!s_initialized) initSoftBodyRender();
+
+    if (!g_config.sbEnabled) {
+        if (g_softbody.active) {
+            g_softbody.clear();
+#ifdef ICC_USE_DX11
+            s_gpuUploaded = false;
+            s_gpuActive = false;
+            if (render::g_backend) render::g_backend->setDeformBuffer(nullptr, 0);
+#endif
+        }
+        return;
+    }
 
     const auto& curves = g_overlay.currentCurves();
     size_t curCount = curves.size();
     bool imgChanged = g_overlay.currentImage != s_lastImage;
 
-    // 检测ini参数变化（快照比较）
     SBConfigSnapshot curConfig = snapshotConfig();
-    if (!s_configInitialized) {
-        s_lastConfig = curConfig;
-        s_configInitialized = true;
-    }
+    if (!s_configInitialized) { s_lastConfig = curConfig; s_configInitialized = true; }
     bool configChanged = !(curConfig == s_lastConfig);
-    if (configChanged) {
-        s_lastConfig = curConfig;
-        dbgPrint("[柔体] ini参数变化，触发重建\n");
-    }
+    if (configChanged) s_lastConfig = curConfig;
 
-    // 计算当前 mesh UV ↔ 图片坐标 转换参数
     auto computeImgBounds = [&]() {
         auto& v = g_viewer;
         float shadowPx = g_config.shadowBlur + g_config.shadowSpread;
-        float dispW = v.baseW * v.scale;
-        float dispH = v.baseH * v.scale;
-        float totalW = dispW + shadowPx * 2.0f;
-        float totalH = dispH + shadowPx * 2.0f;
+        float dispW = v.baseW * v.scale, dispH = v.baseH * v.scale;
+        float totalW = dispW + shadowPx * 2.0f, totalH = dispH + shadowPx * 2.0f;
         float padX = (totalW > 1.0f) ? shadowPx / totalW : 0.0f;
         float padY = (totalH > 1.0f) ? shadowPx / totalH : 0.0f;
         g_softbody.setImageBounds(padX, 1.0f - padX, padY, 1.0f - padY);
     };
 
-    // 检测缩放变化（影响mesh UV↔图片坐标转换）
+    // 缩放debounce
     bool scaleChanged = false;
+    static double s_lastScaleChangeTime = 0;
+    static float s_pendingScale = -1.0f;
     if (g_viewer.dimsLoaded && g_viewer.scale > 0) {
         if (std::abs(g_viewer.scale - s_lastScale) > 0.001f) {
-            scaleChanged = true;
-            s_lastScale = g_viewer.scale;
+            s_pendingScale = g_viewer.scale;
+            s_lastScaleChangeTime = g_viewer.currentTime;
         }
     }
-
-    // 拖拽锚点/曲线时实时重建
-    bool dragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
-
-    // ================================================================
-    // 统一重建判定：任一触发条件满足 → 全量重建
-    // ================================================================
-    bool needRebuild = false;
-
-    // 1. 曲线数量变化或图片切换
-    if (curCount != s_lastCurveCount || imgChanged) {
-        s_lastCurveCount = curCount;
-        s_lastImage = g_overlay.currentImage;
-        needRebuild = true;
+    if (s_pendingScale > 0 && g_viewer.currentTime - s_lastScaleChangeTime >= 0.1) {
+        s_lastScale = s_pendingScale; s_pendingScale = -1.0f; scaleChanged = true;
     }
 
-    // 2. ini参数变化
+    bool needRebuild = false;
+    if (curCount != s_lastCurveCount || imgChanged) {
+        s_lastCurveCount = curCount; s_lastImage = g_overlay.currentImage;
+        needRebuild = true;
+    }
     if (configChanged) needRebuild = true;
-
-    // 3. 缩放变化
     if (scaleChanged) needRebuild = true;
 
-    // 4. 拖拽中延迟重建（300ms无变化才更新mesh）
     static double s_lastCurveChangeTime = 0;
     static bool s_curveWasDragging = false;
     bool curveDragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
     if (curveDragging) {
-        s_lastCurveChangeTime = g_viewer.currentTime;
-        s_curveWasDragging = true;
+        s_lastCurveChangeTime = g_viewer.currentTime; s_curveWasDragging = true;
     } else if (s_curveWasDragging) {
-        // 拖拽刚结束，等300ms后触发重建
         if (g_viewer.currentTime - s_lastCurveChangeTime >= 0.3) {
-            needRebuild = true;
-            s_curveWasDragging = false;
+            needRebuild = true; s_curveWasDragging = false;
         }
     }
 
-    // 5. 纹理变化（图片加载完成触发全图柔体）
     if (g_viewer.textureId != s_lastTextureId) {
-        s_lastTextureId = g_viewer.textureId;
-        needRebuild = true;
+        s_lastTextureId = g_viewer.textureId; needRebuild = true;
     }
 
-    // 执行重建
     if (needRebuild) {
-        // 获取网格细分数
-        if (render::g_backend && g_mesh != render::INVALID_MESH) {
+        if (render::g_backend && g_mesh != render::INVALID_MESH)
             s_meshDiv = render::g_backend->getMeshDivisions(g_mesh);
-        }
         if (s_meshDiv < 16) s_meshDiv = g_config.sbMeshDivisions;
 
-        if (curCount > 0) {
+        bool hasCurves = curCount > 0;
+        bool clothActive = g_config.clothEnabled && g_viewer.textureId;
+
+        // 混合模式: 有曲线+布料开关开 → 全图布料物理 + 曲线区域额外约束
+        // fullMeshMode=true: GPU统一用布料参数(无重力), 曲线内粒子有边缘固定约束
+        if (hasCurves && clothActive) {
+            g_softbody.hybridMode = true;
+            g_softbody.fullMeshMode = true;
+            g_softbody.setCurves(curves);
+            computeImgBounds();
+            g_softbody.rebuild(s_meshDiv);
+        } else if (hasCurves) {
+            g_softbody.hybridMode = false;
             g_softbody.fullMeshMode = false;
             g_softbody.setCurves(curves);
             computeImgBounds();
             g_softbody.rebuild(s_meshDiv);
-            s_needsGpuUpload = true;
-        } else if (g_viewer.textureId && g_config.clothEnabled) {
-            // 无曲线但有图片且布料开关开启: 全图布料柔体模式
+        } else if (clothActive) {
+            g_softbody.hybridMode = false;
             g_softbody.fullMeshMode = true;
             g_softbody.setCurves({});
             computeImgBounds();
             g_softbody.rebuild(s_meshDiv);
-            s_needsGpuUpload = true;
         } else {
             g_softbody.clear();
-            s_needsGpuUpload = true;
         }
+        g_softbody.computeRenderVertices(); // 初始平坦网格上传
+#ifdef ICC_USE_DX11
+        s_gpuUploaded = false;
+        // 上传初始平坦VBO
+        if (render::g_backend && g_mesh != render::INVALID_MESH && g_softbody.vertexCount > 0)
+            render::g_backend->updateMeshVertices(g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+#endif
     }
+
+#ifdef ICC_USE_DX11
+    if (s_useGPU && g_softbody.active && !s_gpuUploaded) uploadToGPU();
+#endif
 }
 
 // ============================================================================
-// updateSoftBody — 每帧: CPU物理 + 上传GPU
+// updateSoftBody — GPU物理步进 + 绑定deform buffer
 // ============================================================================
 void updateSoftBody(float dt) {
     if (!s_initialized) initSoftBodyRender();
     checkSoftBodyRebuild();
 
+    if (!g_config.sbEnabled) {
+#ifdef ICC_USE_DX11
+        s_gpuActive = false;
+        if (render::g_backend) render::g_backend->setDeformBuffer(nullptr, 0);
+#endif
+        return;
+    }
+
     auto& v = g_viewer;
 
-    // 计算拖拽速度（平滑滤波）
+    // 拖拽速度
     float dragVelX = 0, dragVelY = 0;
     float clampedDt = std::min(std::max(dt, 0.001f), 0.05f);
     if (v.baseW > 0 && v.baseH > 0 && v.scale > 0) {
         float dxScreen = v.offsetX - s_prevOffX;
         float dyScreen = v.offsetY - s_prevOffY;
-        // 转换到UV空间速度
         dragVelX = dxScreen / (v.baseW * v.scale * 0.5f) / clampedDt;
         dragVelY = dyScreen / (v.baseH * v.scale * 0.5f) / clampedDt;
         dragVelX = std::clamp(dragVelX, -3.0f, 3.0f);
@@ -272,28 +316,88 @@ void updateSoftBody(float dt) {
     s_prevOffX = v.offsetX;
     s_prevOffY = v.offsetY;
 
-    // 平滑拖拽速度（低通滤波，避免抖动）
     float smoothFactor = 0.3f;
     s_smoothVelX = s_smoothVelX * (1.0f - smoothFactor) + dragVelX * smoothFactor;
     s_smoothVelY = s_smoothVelY * (1.0f - smoothFactor) + dragVelY * smoothFactor;
 
-    // CPU物理步进
     bool hasCurves = !g_overlay.currentCurves().empty();
 
-    // 全图布料模式: 左键拖拽通过offsetX/offsetY更新图片位置,
-    // 速度力驱动布料物理变形（与曲线模式相同的机制）
-    // 不再使用grabNearest/dragGrabbed — 布料变形是叠加在图片位移之上的惯性效果
-
     if (hasCurves || g_softbody.active) {
-        // 布料模式和曲线模式都使用速度力驱动变形
-        g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
-        s_needsGpuUpload = true;  // 物理步进后总是上传
-    }
+#ifdef ICC_USE_DX11
+        if (s_useGPU && s_gpuUploaded && g_softbody.active) {
+            // ====== 纯GPU物理路径 ======
+            float physMass, physDamping, physSpringK, physStiffness, physDragInf;
+            if (g_softbody.fullMeshMode) {
+                physMass = g_config.sbClothMass;
+                physDamping = g_config.sbClothDamping;
+                physSpringK = g_config.sbClothSpringK;
+                physStiffness = g_config.sbClothStiffness;
+                physDragInf = g_config.sbClothDragInfluence;
+            } else {
+                physMass = g_config.sbMass;
+                physDamping = g_config.sbDamping;
+                physSpringK = g_config.sbSpringK;
+                physStiffness = g_config.sbStiffness;
+                physDragInf = g_config.sbDragInfluence;
+            }
 
-    // 上传顶点到GPU（物理活跃 或 曲线变更时）
-    if (s_needsGpuUpload && render::g_backend && g_mesh != render::INVALID_MESH && g_softbody.vertexCount > 0) {
-        render::g_backend->updateMeshVertices(g_mesh,
-            g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
-        s_needsGpuUpload = false;
+            float massFactor = std::min(physMass, 10.0f);
+            float effDamping = physDamping / std::max(0.01f, massFactor);
+            effDamping = std::clamp(effDamping, 0.0f, 0.99f);
+            float damping = 1.0f - effDamping;
+
+            const float targetDt = 1.0f / 60.0f;
+            int SUBSTEPS = std::max(1, (int)std::ceil(dt / targetDt));
+            if (SUBSTEPS > 4) SUBSTEPS = 4;
+            float actualDt = dt / SUBSTEPS;
+
+            float grav = g_softbody.fullMeshMode ? 0.0f : g_config.sbGravity;
+
+            sbgpu::GPUPhysicsParams params = {};
+            params.dt2 = actualDt * actualDt;
+            params.damping = damping;
+            params.gravity = grav;
+            params.springK = physSpringK * physStiffness;
+            params.stiffness = physStiffness;
+            params.dragInf = physDragInf;
+            params.imageVelX = s_smoothVelX;
+            params.imageVelY = s_smoothVelY;
+            params.domeHeight = g_softbody.fullMeshMode ? 0.0f : g_config.sbDomeHeight;
+            params.invScale = 1.0f / g_config.sbScale;
+            params.gridDiv = s_meshDiv;
+            params.physDiv = g_softbody.fullMeshMode ? g_softbody.physDiv : s_meshDiv;
+            params.substeps = SUBSTEPS;
+            params.iterations = g_config.sbIterations;
+            params.fullMeshMode = g_softbody.fullMeshMode ? 1 : 0;
+            params.particleCount = g_softbody.particleCount;
+
+            sbgpu::stepPhysics(params);
+
+            // 绑定GPU输出缓冲到VS — 零CPU回读
+            int renderCount = s_meshDiv * s_meshDiv;
+            void* srv = sbgpu::getRenderSRV();
+            if (render::g_backend) render::g_backend->setDeformBuffer(srv, renderCount);
+            s_gpuActive = true;
+        } else if (g_softbody.active) {
+            // CPU回退 (非DX11)
+            g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
+            if (render::g_backend && g_mesh != render::INVALID_MESH && g_softbody.vertexCount > 0)
+                render::g_backend->updateMeshVertices(g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+            s_gpuActive = false;
+            if (render::g_backend) render::g_backend->setDeformBuffer(nullptr, 0);
+        }
+#else
+        // CPU路径
+        g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
+        if (render::g_backend && g_mesh != render::INVALID_MESH && g_softbody.vertexCount > 0)
+            render::g_backend->updateMeshVertices(g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+#endif
+    } else {
+#ifdef ICC_USE_DX11
+        if (s_gpuActive) {
+            s_gpuActive = false;
+            if (render::g_backend) render::g_backend->setDeformBuffer(nullptr, 0);
+        }
+#endif
     }
 }

@@ -17,3 +17,6 @@ void updateSoftBody(float dt);
 
 /// 渲染前检查：曲线变更时重建柔体
 void checkSoftBodyRebuild();
+
+/// 通知GPU粒子被CPU修改(poke/drag后调用)，需要重新上传位置
+void notifySoftBodyModified();

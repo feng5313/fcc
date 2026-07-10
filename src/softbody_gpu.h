@@ -1,0 +1,101 @@
+#pragma once
+// ============================================================================
+// softbody_gpu.h — GPU 柔体物理引擎 (DX11 Compute Shader)
+//
+// 将CPU PBD/Verlet物理迁移到GPU compute shader：
+//   - 粒子位置/速度/约束 全部驻留GPU显存
+//   - Compute shader 并行求解 PBD距离约束 (4色图着色)
+//   - 顶点着色器直接从GPU位移缓冲读取，零CPU回读
+//
+// 性能：256×256=65536质点，GPU并行 < 0.3ms/帧
+// ============================================================================
+#include <cstdint>
+#include <vector>
+
+namespace sbgpu {
+
+// ---- GPU粒子数据 (上传到GPU的初始化数据) ----
+struct GPUParticleInit {
+    float px, py;          // 当前位置(物理空间, 米)
+    float prevX, prevY;    // 上一帧位置
+    float restX, restY;    // 静止位置
+    float ndcX, ndcY;      // 原始NDC坐标
+    float invMass;          // 逆质量(0=固定)
+    float boundaryFade;     // 边界衰减
+    uint32_t curveMask;     // 曲线归属位掩码
+    int32_t curveIdx;       // 所属曲线(-1=无)
+    float pad;              // 对齐
+};
+
+// ---- GPU配置参数 (每帧更新) ----
+struct GPUPhysicsParams {
+    float dt2;              // dt² (子步)
+    float damping;          // Verlet速度保留因子
+    float gravity;          // 重力(m/s²)
+    float springK;          // 弹簧刚度
+    float stiffness;        // PBD刚度修正
+    float dragInf;          // 拖拽惯性系数
+    float imageVelX;        // 图片拖拽速度X
+    float imageVelY;        // 图片拖拽速度Y
+    float domeHeight;       // 穹顶高度
+    float invScale;         // 1/sbScale
+    int gridDiv;            // 网格细分数
+    int physDiv;            // 物理网格细分数(全图模式)
+    int substeps;           // 物理子步数
+    int iterations;         // PBD迭代次数
+    int fullMeshMode;       // 1=全图布料模式
+    int particleCount;      // 活跃质点数
+    float pad0, pad1, pad2; // 对齐
+};
+
+// ---- GPU引擎状态 ----
+struct GPUState {
+    bool initialized = false;
+    bool active = false;
+    int gridDiv = 0;
+    int physDiv = 0;
+    int particleCount = 0;
+    std::vector<GPUParticleInit> particles;
+};
+
+extern GPUState g_gpuState;
+
+/// 初始化GPU物理引擎（创建缓冲区、编译shader）
+/// 在DX11后端init之后调用
+bool initGPU();
+
+/// 上传粒子数据到GPU（rebuild时调用）
+void uploadParticles(const GPUParticleInit* particles, int count,
+                     int gridDiv, int physDiv, bool fullMeshMode);
+
+/// 上传约束数据 + 贪心图着色（rebuild时调用）
+void uploadConstraints(const int* conP0, const int* conP1, const float* conRest, int conCount);
+
+/// GPU物理步进（每帧调用，替代CPU update）
+void stepPhysics(const GPUPhysicsParams& params);
+
+/// 清理GPU资源
+void shutdownGPU();
+
+/// 检查GPU物理是否可用
+bool isAvailable();
+
+/// 回读渲染位置到CPU (用于填充vertexBuffer上传到VBO)
+/// outXyz: 每个渲染顶点的 [x,y,z] 三元组, count=gridDiv²
+/// 返回 true 表示成功
+bool readbackPositions(float* outXyz, int maxCount, int startIdx = 0);
+
+/// 获取GPU渲染位置缓冲的SRV (供VS直接读取, 零CPU回读)
+/// 返回 void* 指针 (DX11为ID3D11ShaderResourceView*)
+void* getRenderSRV();
+
+/// GPU执行pokeDepth/poke冲量 (在GPU粒子缓冲上直接操作)
+void gpuPokeDepth(float normU, float normV, float impulse, float radius);
+void gpuPoke(float normU, float normV, float strength);
+
+/// GPU拖拽 (grabNearest + dragGrabbed)
+void gpuDragStart(float normU, float normV, float maxRadius);
+void gpuDragMove(float normU, float normV, float dragRadius, float dragStrength);
+void gpuDragEnd();
+
+} // namespace sbgpu

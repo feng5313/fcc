@@ -122,6 +122,9 @@ void IccConfig::load(const std::string& path) {
             sbDomeHeight = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
         else if (match("sb_collision_iterations") || match("sbcollisioniterations"))
             sbCollisionIterations = std::clamp(std::atoi(val.c_str()), 0, 16);
+        // 柔体物理全局开关
+        else if (match("sb_enabled") || match("sbenabled"))
+            sbEnabled = (toLower(val) == "true" || val == "1");
         // 布料模式参数
         else if (match("cloth_enabled") || match("clothenabled"))
             clothEnabled = (toLower(val) == "true" || val == "1");
@@ -237,6 +240,7 @@ void IccConfig::save(const std::string& path) const {
     file << "sb_initial_impulse = " << sbInitialImpulse << "\n";
     file << "sb_dome_height = " << sbDomeHeight << "\n";
     file << "sb_collision_iterations = " << sbCollisionIterations << "\n";
+    file << "sb_enabled = " << (sbEnabled ? "true" : "false") << "\n";
     file << "cloth_enabled = " << (clothEnabled ? "true" : "false") << "\n";
     file << "sb_cloth_mesh_divisions = " << sbClothMeshDivisions << "\n";
     file << "sb_cloth_mass = " << sbClothMass << "\n";

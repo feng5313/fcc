@@ -123,9 +123,9 @@ void SoftBodyDeformer::computeRenderVertices() {
     const float perspectiveDist = 3.0f;
 
     // ====================================================================
-    // 全图布料模式: 物理网格 → 渲染网格 双线性插值
+    // 全图布料/混合模式: 物理网格 → 渲染网格 双线性插值
     // ====================================================================
-    if (fullMeshMode && physDiv > 0 && physDiv < meshDiv) {
+    if ((fullMeshMode || hybridMode) && physDiv > 0 && physDiv < meshDiv) {
         int pdiv = physDiv;
         int rdiv = meshDiv;
 
@@ -246,13 +246,9 @@ void SoftBodyDeformer::rebuild(int div) {
     meshDiv = div;
     vertexCount = div * div;
 
-    // 物理网格: 全图模式下子采样以避免过多质点
-    if (fullMeshMode) {
-        physDiv = g_config.sbClothMeshDivisions;
-        if (physDiv < 4) physDiv = 4;
-    } else {
-        physDiv = div;
-    }
+    // 物理网格 = 渲染网格 (256×256), 不劣化精度
+    // 性能通过GPU compute shader实现, 不靠减少质点
+    physDiv = div;  // 物理网格=渲染网格, 保持完整精度
     particleCount = physDiv * physDiv;
 
     vertexBuffer.resize(vertexCount * 5);
@@ -261,16 +257,29 @@ void SoftBodyDeformer::rebuild(int div) {
 
     float scale = g_config.sbScale;
 
-    // 初始化所有质点为不活跃
-    for (int i = 0; i < particleCount; i++) {
-        particles[i].invMass = 0;
-        particles[i].curveIdx = -1;
-        particles[i].restX = particles[i].restY = 0;
-        particles[i].px = particles[i].py = 0;
-        particles[i].prevX = particles[i].prevY = 0;
-        particles[i].ndcX = particles[i].ndcY = 0;
-        particles[i].curveMask = 0;
-        particles[i].boundaryFade = 0;
+    // 初始化所有质点为不活跃，但设置正确的NDC坐标(用于GPU渲染输出)
+    for (int j2 = 0; j2 < physDiv; j2++) {
+        for (int i2 = 0; i2 < physDiv; i2++) {
+            int idx = j2 * physDiv + i2;
+            float u2 = (float)i2 / (physDiv - 1);
+            float v2 = (float)j2 / (physDiv - 1);
+            float ndcX2 = u2 * 2.0f - 1.0f;
+            float ndcY2 = v2 * 2.0f - 1.0f;
+            float mx2 = ndcX2 * scale;
+            float my2 = ndcY2 * scale;
+            particles[idx].invMass = 0;
+            particles[idx].curveIdx = -1;
+            particles[idx].restX = mx2;  // 正确的静止位置
+            particles[idx].restY = my2;
+            particles[idx].px = mx2;
+            particles[idx].py = my2;
+            particles[idx].prevX = mx2;
+            particles[idx].prevY = my2;
+            particles[idx].ndcX = ndcX2;
+            particles[idx].ndcY = ndcY2;
+            particles[idx].curveMask = 0;
+            particles[idx].boundaryFade = 0;
+        }
     }
     activeIndices.clear();
 
@@ -284,31 +293,43 @@ void SoftBodyDeformer::rebuild(int div) {
         return;
     }
 
+    // 混合模式: 有曲线 + fullMeshMode=true → 曲线柔体 + 布料同时运行
+    if (hybridMode && fullMeshMode) {
+        rebuildHybrid(div);
+        return;
+    }
+
     // mesh UV → 图片坐标 转换参数
     float rangeX = imgMaxX - imgMinX;
     float rangeY = imgMaxY - imgMinY;
     if (rangeX < 1e-6f) rangeX = 1e-6f;
     if (rangeY < 1e-6f) rangeY = 1e-6f;
 
-    for (int j = 0; j < div; j++) {
-        for (int i = 0; i < div; i++) {
-            int idx = j * div + i;
-            // mesh UV (网格坐标)
-            float mu = (float)i / (div - 1);
-            float mv = (float)j / (div - 1);
+    int pdiv = physDiv;  // 物理网格细分
+    bool needBilinear = (pdiv < div); // 物理网格<渲染网格时需要双线性插值
+
+    // 遍历物理网格, 在物理网格上做曲线相交测试
+    for (int j = 0; j < pdiv; j++) {
+        for (int i = 0; i < pdiv; i++) {
+            int idx = j * pdiv + i;
+            // mesh UV (物理网格坐标 → 映射到渲染网格UV范围)
+            float mu = (float)i / (pdiv - 1);
+            float mv = (float)j / (pdiv - 1);
             // 转换为图片归一化坐标 (用于曲线相交测试)
             float iu = (mu - imgMinX) / rangeX;
             float iv = (mv - imgMinY) / rangeY;
 
-            // 融合模式: 检查所有曲线, 构建curveMask
             bool insideAny = false;
             float ndcX = mu * 2.0f - 1.0f;
             float ndcY = mv * 2.0f - 1.0f;
             float mx = ndcX * scale;
             float my = ndcY * scale;
-            int bestCurve = -1;      // 边界距离最大的曲线(用于dome渲染)
-            float bestDistB = -1.0f;  // 最大边界距离
-            uint32_t mask = 0;        // 曲线归属位掩码
+            int bestCurve = -1;
+            float bestDistB = -1.0f;
+            uint32_t mask = 0;
+
+            // 混合模式: 曲线外的粒子也激活(作为布料)
+            bool activateAsCloth = hybridMode;
 
             for (int ci = 0; ci < (int)curves.size(); ci++) {
                 const auto& curve = curves[ci];
@@ -327,7 +348,7 @@ void SoftBodyDeformer::rebuild(int div) {
                 }
             }
 
-            if (insideAny) {
+            if (insideAny || activateAsCloth) {
                 auto& p = particles[idx];
                 p.ndcX = ndcX;
                 p.ndcY = ndcY;
@@ -337,9 +358,14 @@ void SoftBodyDeformer::rebuild(int div) {
                 p.py = my;
                 p.prevX = mx;
                 p.prevY = my;
-                p.curveIdx = bestCurve;  // 最深曲线, 用于dome渲染
-                p.boundaryFade = 0;      // 后面计算
+                p.curveIdx = bestCurve;
+                p.boundaryFade = 0;
                 p.curveMask = mask;
+
+                // 混合模式: 布料锚点
+                if (hybridMode && !insideAny) {
+                    p.curveMask = 1; // 全局布料mask
+                }
 
                 activeIndices.push_back(idx);
             }
@@ -347,15 +373,15 @@ void SoftBodyDeformer::rebuild(int div) {
     }
 
     // ================================================================
-    // 边缘检测: 4邻居中有任一在曲线外 → 边缘顶点(固定)
+    // 边缘检测 (物理网格上)
     // ================================================================
     auto isEdgeVertex = [&](int i, int j) -> bool {
-        uint32_t myMask = particles[j * div + i].curveMask;
+        uint32_t myMask = particles[j * pdiv + i].curveMask;
         auto checkNeighbor = [&](int ni, int nj) -> bool {
-            if (ni < 0 || ni >= div || nj < 0 || nj >= div) return true;
-            uint32_t nbMask = particles[nj * div + ni].curveMask;
-            if (nbMask == 0) return true;                       // 邻居在所有曲线外→边缘
-            if ((myMask & nbMask) == 0) return true;            // 不共享任何曲线→边缘(碰撞面)
+            if (ni < 0 || ni >= pdiv || nj < 0 || nj >= pdiv) return true;
+            uint32_t nbMask = particles[nj * pdiv + ni].curveMask;
+            if (nbMask == 0) return true;
+            if ((myMask & nbMask) == 0 && !hybridMode) return true;
             return false;
         };
         return checkNeighbor(i-1, j) || checkNeighbor(i+1, j) ||
@@ -363,30 +389,45 @@ void SoftBodyDeformer::rebuild(int div) {
     };
 
     // ================================================================
-    // 标记边缘/内部 + 边缘顶点吸附到曲线边界
-    //
-    // 核心问题: 规则网格的边缘顶点在网格点上, 不在曲线上
-    // → 将每个边缘顶点投影到最近曲线边界点, 使柔体边缘精确匹配线框
-    //
-    // 坐标转换: 曲线在图片坐标空间, 网格顶点在mesh UV空间
-    //   图片坐标→mesh UV: meshUV = imgMin + imgCoord * (imgMax - imgMin)
-    // ============================================================================
+    // 标记边缘/内部
+    // ================================================================
     int freeCount = 0;
     int snappedCount = 0;
 
+    // 混合模式布料锚点
+    int clothAx0 = 0, clothAx1 = 0, clothAy0 = 0, clothAy1 = 0;
+    if (hybridMode) {
+        float shrinkRatio = 0.60f;
+        clothAx0 = (int)std::round((0.5f - 0.5f * shrinkRatio) * pdiv);
+        clothAx1 = (int)std::round((0.5f + 0.5f * shrinkRatio) * pdiv);
+        clothAy0 = (int)std::round((0.5f - 0.5f * shrinkRatio) * pdiv);
+        clothAy1 = (int)std::round((0.5f + 0.5f * shrinkRatio) * pdiv);
+    }
+
     for (int idx : activeIndices) {
-        int j = idx / div;
-        int i = idx % div;
+        int j = idx / pdiv;
+        int i = idx % pdiv;
         auto& p = particles[idx];
-        // mesh UV
-        float mu = (float)i / (div - 1);
-        float mv = (float)j / (div - 1);
-        // 图片坐标
+        float mu = (float)i / (pdiv - 1);
+        float mv = (float)j / (pdiv - 1);
         float iu = (mu - imgMinX) / rangeX;
         float iv = (mv - imgMinY) / rangeY;
 
-        // 融合模式: 到所有包含此顶点的曲线边界的最大距离(联合体内部深度)
-        // 重叠区域: 两曲线的边界距离都较大 → 被视为联合体内部
+        // 混合模式: 布料粒子(curveIdx<0)使用布料锚点逻辑
+        if (hybridMode && p.curveIdx < 0) {
+            bool isAnchor = ((i == clothAx0 || i == clothAx1) && (j == clothAy0 || j == clothAy1));
+            if (isAnchor) {
+                p.invMass = 0;
+                p.boundaryFade = 0;
+            } else {
+                p.invMass = 1.0f;
+                freeCount++;
+                p.boundaryFade = -1.0f; // 待计算
+            }
+            continue;
+        }
+
+        // 曲线内粒子: 原有柔体逻辑
         float distB = 0.0f;
         float refR = 1.0f;
         for (int ci2 = 0; ci2 < (int)curves.size(); ci2++) {
@@ -398,81 +439,296 @@ void SoftBodyDeformer::rebuild(int div) {
                 continue;
             float dB2 = distToPolygon(iu, iv, curve2.densePath);
             float refR2 = std::max(curve2.radiusX, curve2.radiusY);
-            // 取所有包含此顶点的曲线中, 最大边界距离
             if (dB2 > distB) {
                 distB = dB2;
                 refR = refR2;
             }
         }
-        // boundaryFade: 0=联合体边缘, 1=联合体中心
-        // 过渡带 = max(50%半径, 至少24个网格单元) 保证足够平滑
-        float cellSizeImg = 1.0f / ((div - 1) * std::max(rangeX, rangeY));
+        float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
         float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
         float rawFade = std::min(distB / fadeRange, 1.0f);
-        // smoothstep: 比线性过渡更平滑, 消除可见跳变
         p.boundaryFade = rawFade * rawFade * (3.0f - 2.0f * rawFade);
 
         if (isEdgeVertex(i, j)) {
-            p.invMass = 0;  // 边缘: 固定
+            p.invMass = 0;
             p.prevY = p.restY;
         } else {
-            p.invMass = 1.0f;  // 内部: 自由
+            p.invMass = 1.0f;
             freeCount++;
-            // 内部顶点初始冲量: 直接产生Verlet速度
-            // sbInitialImpulse = 归一化速度(0~1), 乘以弹簧周期使其足够强
             float edgeRatio = std::min(distB / refR, 1.0f);
-            // 弹簧自然频率 ω = sqrt(k/mass), 速度需要 ~ω倍才能产生可见振荡
             float k = g_config.sbSpringK * g_config.sbStiffness;
             float massEst = g_config.sbMass;
             float omega = sqrtf(k / std::max(massEst, 1e-6f));
             float ndcScale = g_config.sbScale;
-            // impulse(归一化) × ω × ndcScale = 物理空间速度, 足以对抗弹簧
             float velPhys = g_config.sbInitialImpulse * omega * ndcScale * edgeRatio;
             p.prevY = p.restY - velPhys;
         }
     }
 
-    // 每个自由质点的invMass = 1/sbMass (每质点质量, 与曲线面积无关)
-    float invMassPerParticle = (g_config.sbMass > 1e-6f) ? 1.0f / g_config.sbMass : 1e6f;
-    for (int idx : activeIndices) {
-        if (particles[idx].invMass > 0)
-            particles[idx].invMass = invMassPerParticle;
+    // 混合模式: 计算布料粒子的boundaryFade (到锚点距离)
+    if (hybridMode) {
+        float anchorNdcX[4], anchorNdcY[4];
+        int validAnchors = 0;
+        for (int a = 0; a < 4; a++) {
+            int ai = clothAnchors[a];
+            if (ai >= 0 && ai < particleCount) {
+                anchorNdcX[validAnchors] = particles[ai].ndcX;
+                anchorNdcY[validAnchors] = particles[ai].ndcY;
+                validAnchors++;
+            }
+        }
+        float maxAnchorDist = 1e-6f;
+        for (int idx : activeIndices) {
+            if (particles[idx].boundaryFade < 0) {
+                auto& p = particles[idx];
+                float minD2 = 1e9f;
+                for (int a = 0; a < validAnchors; a++) {
+                    float dx = p.ndcX - anchorNdcX[a];
+                    float dy = p.ndcY - anchorNdcY[a];
+                    float d2 = dx*dx + dy*dy;
+                    if (d2 < minD2) minD2 = d2;
+                }
+                float dist = sqrtf(minD2);
+                if (dist > maxAnchorDist) maxAnchorDist = dist;
+            }
+        }
+        for (int idx : activeIndices) {
+            if (particles[idx].boundaryFade < 0) {
+                auto& p = particles[idx];
+                float minD2 = 1e9f;
+                for (int a = 0; a < validAnchors; a++) {
+                    float dx = p.ndcX - anchorNdcX[a];
+                    float dy = p.ndcY - anchorNdcY[a];
+                    float d2 = dx*dx + dy*dy;
+                    if (d2 < minD2) minD2 = d2;
+                }
+                float normDist = std::min(sqrtf(minD2) / maxAnchorDist, 1.0f);
+                p.boundaryFade = std::max(0.05f, normDist * normDist * (3.0f - 2.0f * normDist));
+            }
+        }
     }
 
-    // ================================================================
-    // PBD距离约束 (使用吸附后的位置计算restLength)
-    // ================================================================
+    // 质量设置
+    float invMassCurve = (g_config.sbMass > 1e-6f) ? 1.0f / g_config.sbMass : 1e6f;
+    float invMassCloth = (g_config.sbClothMass > 1e-6f) ? 1.0f / g_config.sbClothMass : 1e6f;
+    for (int idx : activeIndices) {
+        if (particles[idx].invMass > 0) {
+            if (hybridMode && particles[idx].curveIdx < 0)
+                particles[idx].invMass = invMassCloth;
+            else
+                particles[idx].invMass = invMassCurve;
+        }
+    }
+
+    // PBD距离约束 (物理网格上)
     constraints.clear();
-    for (int j = 0; j < div; j++) {
-        for (int i = 0; i < div; i++) {
-            int idx = j * div + i;
-            if (particles[idx].curveIdx < 0) continue;
+    for (int j = 0; j < pdiv; j++) {
+        for (int i = 0; i < pdiv; i++) {
+            int idx = j * pdiv + i;
+            if (particles[idx].curveMask == 0) continue;
 
             auto addCon = [&](int i2, int j2) {
-                if (i2 < 0 || i2 >= div || j2 < 0 || j2 >= div) return;
-                int idx2 = j2 * div + i2;
-                if (particles[idx2].curveIdx < 0) return;
-                // PBD约束: 仅连接共享至少一条曲线的顶点(同柔体或重叠区域)
-                if ((particles[idx].curveMask & particles[idx2].curveMask) == 0) return;
+                if (i2 < 0 || i2 >= pdiv || j2 < 0 || j2 >= pdiv) return;
+                int idx2 = j2 * pdiv + i2;
+                if (particles[idx2].curveMask == 0) return;
+                // 曲线模式: 仅连接共享曲线的; 混合模式: 全部连接
+                if (!hybridMode && (particles[idx].curveMask & particles[idx2].curveMask) == 0) return;
                 float dx = particles[idx2].restX - particles[idx].restX;
                 float dy = particles[idx2].restY - particles[idx].restY;
                 float dist = sqrtf(dx * dx + dy * dy);
                 if (dist > 1e-8f)
                     constraints.push_back({idx, idx2, dist});
             };
-            addCon(i + 1, j);     // 右
-            addCon(i, j + 1);     // 下
-            addCon(i + 1, j + 1); // 右下对角
-            addCon(i - 1, j + 1); // 左下对角
+            addCon(i + 1, j);
+            addCon(i, j + 1);
+            addCon(i + 1, j + 1);
+            addCon(i - 1, j + 1);
         }
     }
 
     active = !constraints.empty();
     computeRenderVertices();
-    dbgPrint("[柔体] rebuild: div=%d, 质点=%zu(自由=%d, 边缘吸附=%d), 约束=%zu, scale=%.3f米/NDC, imgBounds=[%.4f,%.4f]×[%.4f,%.4f]\n",
-             div, activeIndices.size(), freeCount, snappedCount,
-             constraints.size(), scale, imgMinX, imgMaxX, imgMinY, imgMaxY);
+    dbgPrint("[柔体] rebuild: pdiv=%d(渲染=%d), 质点=%zu(自由=%d), 约束=%zu, hybrid=%d\n",
+             pdiv, div, activeIndices.size(), freeCount, constraints.size(), hybridMode ? 1 : 0);
 }
+// ============================================================================
+// rebuildHybrid — 混合模式: 曲线柔体 + 全图布料同时运行
+//
+// 所有粒子活跃(布料), 曲线内粒子额外标记curveMask
+// 布料锚点在中心, 曲线边缘不固定(与布料共享PBD约束)
+// 右键交互: 曲线内影响柔体参数, 曲线外影响布料参数
+// ============================================================================
+void SoftBodyDeformer::rebuildHybrid(int div) {
+    int pdiv = physDiv;
+    if (pdiv < 4) { active = false; return; }
+
+    float scale = g_config.sbScale;
+    int freeCount = 0;
+
+    // 布料锚点: 图片中心区域
+    float shrinkRatio = 0.60f;
+    int ax0 = (int)std::round((0.5f - 0.5f * shrinkRatio) * pdiv);
+    int ax1 = (int)std::round((0.5f + 0.5f * shrinkRatio) * pdiv);
+    int ay0 = (int)std::round((0.5f - 0.5f * shrinkRatio) * pdiv);
+    int ay1 = (int)std::round((0.5f + 0.5f * shrinkRatio) * pdiv);
+
+    // mesh UV → 图片坐标
+    float rangeX = imgMaxX - imgMinX;
+    float rangeY = imgMaxY - imgMinY;
+    if (rangeX < 1e-6f) rangeX = 1e-6f;
+    if (rangeY < 1e-6f) rangeY = 1e-6f;
+
+    for (int pj = 0; pj < pdiv; pj++) {
+        for (int pi = 0; pi < pdiv; pi++) {
+            int idx = pj * pdiv + pi;
+            float u = (float)pi / (pdiv - 1);
+            float v = (float)pj / (pdiv - 1);
+            float ndcX = u * 2.0f - 1.0f;
+            float ndcY = v * 2.0f - 1.0f;
+            float mx = ndcX * scale;
+            float my = ndcY * scale;
+
+            auto& p = particles[idx];
+            p.ndcX = ndcX;
+            p.ndcY = ndcY;
+            p.restX = mx;  p.restY = my;
+            p.px = mx;     p.py = my;
+            p.prevX = mx;  p.prevY = my;
+            p.curveIdx = -1;
+            p.curveMask = 1; // 全局布料
+
+            // 检查是否在曲线内
+            float iu = (u - imgMinX) / rangeX;
+            float iv = (v - imgMinY) / rangeY;
+            uint32_t mask = 0;
+            int bestCurve = -1;
+            float bestDistB = -1.0f;
+
+            for (int ci = 0; ci < (int)curves.size(); ci++) {
+                const auto& curve = curves[ci];
+                if (iu < curve.bbMin.x || iu > curve.bbMax.x ||
+                    iv < curve.bbMin.y || iv > curve.bbMax.y) continue;
+                if (!pointInPolygon(iu, iv, curve.densePath)) continue;
+                mask |= (1u << ci);
+                float dB = distToPolygon(iu, iv, curve.densePath);
+                if (dB > bestDistB) {
+                    bestDistB = dB;
+                    bestCurve = ci;
+                }
+            }
+
+            p.curveMask |= mask; // 布料mask | 曲线mask
+            p.curveIdx = bestCurve;
+
+            // 布料锚点
+            bool isAnchor = ((pi == ax0 || pi == ax1) && (pj == ay0 || pj == ay1));
+            if (isAnchor) {
+                p.invMass = 0;
+                p.boundaryFade = 0;
+                int anchorSlot = (pi == ax0 ? 0 : 1) + (pj == ay0 ? 0 : 2);
+                if (anchorSlot >= 0 && anchorSlot < 4)
+                    clothAnchors[anchorSlot] = idx;
+            } else {
+                p.invMass = 1.0f;
+                freeCount++;
+                p.boundaryFade = -1.0f; // 待计算
+
+                // 曲线内粒子: 初始冲量 (果冻效果)
+                if (bestCurve >= 0) {
+                    float k = g_config.sbSpringK * g_config.sbStiffness;
+                    float massEst = g_config.sbMass;
+                    float omega = sqrtf(k / std::max(massEst, 1e-6f));
+                    float velPhys = g_config.sbInitialImpulse * omega * g_config.sbScale;
+                    p.prevY = my - velPhys;
+                }
+            }
+
+            activeIndices.push_back(idx);
+        }
+    }
+    // 计算boundaryFade: 到锚点距离 (布料) 或到曲线边界距离 (柔体)
+    float anchorNdcX[4], anchorNdcY[4];
+    int validAnchors = 0;
+    for (int a = 0; a < 4; a++) {
+        int ai = clothAnchors[a];
+        if (ai >= 0 && ai < particleCount) {
+            anchorNdcX[validAnchors] = particles[ai].ndcX;
+            anchorNdcY[validAnchors] = particles[ai].ndcY;
+            validAnchors++;
+        }
+    }
+    float maxAnchorDist = 1e-6f;
+    for (int idx : activeIndices) {
+        auto& p = particles[idx];
+        if (p.boundaryFade < 0) {
+            float minD2 = 1e9f;
+            for (int a = 0; a < validAnchors; a++) {
+                float dx = p.ndcX - anchorNdcX[a];
+                float dy = p.ndcY - anchorNdcY[a];
+                float d2 = dx*dx + dy*dy;
+                if (d2 < minD2) minD2 = d2;
+            }
+            float dist = sqrtf(minD2);
+            if (dist > maxAnchorDist) maxAnchorDist = dist;
+        }
+    }
+    for (int idx : activeIndices) {
+        auto& p = particles[idx];
+        if (p.boundaryFade < 0) {
+            float minD2 = 1e9f;
+            for (int a = 0; a < validAnchors; a++) {
+                float dx = p.ndcX - anchorNdcX[a];
+                float dy = p.ndcY - anchorNdcY[a];
+                float d2 = dx*dx + dy*dy;
+                if (d2 < minD2) minD2 = d2;
+            }
+            float dist = sqrtf(minD2);
+            float normDist = std::min(dist / maxAnchorDist, 1.0f);
+            float fade = normDist * normDist * (3.0f - 2.0f * normDist);
+            p.boundaryFade = std::max(0.05f, fade);
+        }
+    }
+
+    // 质量设置
+    float invMassCloth = (g_config.sbClothMass > 1e-6f) ? 1.0f / g_config.sbClothMass : 1e6f;
+    float invMassCurve = (g_config.sbMass > 1e-6f) ? 1.0f / g_config.sbMass : 1e6f;
+    for (int idx : activeIndices) {
+        if (particles[idx].invMass > 0) {
+            // 曲线内粒子使用柔体质量, 曲线外使用布料质量
+            if (particles[idx].curveIdx >= 0)
+                particles[idx].invMass = invMassCurve;
+            else
+                particles[idx].invMass = invMassCloth;
+        }
+    }
+
+    // PBD约束: 全网格相邻
+    constraints.clear();
+    for (int pj = 0; pj < pdiv; pj++) {
+        for (int pi = 0; pi < pdiv; pi++) {
+            int idx = pj * pdiv + pi;
+            auto addCon = [&](int pi2, int pj2) {
+                if (pi2 < 0 || pi2 >= pdiv || pj2 < 0 || pj2 >= pdiv) return;
+                int idx2 = pj2 * pdiv + pi2;
+                float dx = particles[idx2].restX - particles[idx].restX;
+                float dy = particles[idx2].restY - particles[idx].restY;
+                float dist = sqrtf(dx*dx + dy*dy);
+                if (dist > 1e-8f)
+                    constraints.push_back({idx, idx2, dist});
+            };
+            addCon(pi + 1, pj);
+            addCon(pi, pj + 1);
+            addCon(pi + 1, pj + 1);
+            addCon(pi - 1, pj + 1);
+        }
+    }
+
+    active = !constraints.empty();
+    computeRenderVertices();
+    dbgPrint("[混合] rebuildHybrid: physDiv=%d, 质点=%zu(自由=%d), 约束=%zu, 曲线=%zu\n",
+             pdiv, activeIndices.size(), freeCount, constraints.size(), curves.size());
+}
+
 // ============================================================================
 // rebuildFullMesh — 无曲线时: 整张图片作为布料柔体
 //
@@ -734,12 +990,19 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
     float effDamping = clothDamping / std::max(0.01f, massFactor);
     effDamping = std::clamp(effDamping, 0.0f, 0.99f);
     float damping = 1.0f - effDamping;
-    float g = fullMeshMode ? 0.0f : g_config.sbGravity;  // 布料模式无重力
+    float g = (fullMeshMode || hybridMode) ? 0.0f : g_config.sbGravity;  // 布料/混合模式无重力
     int iterations = g_config.sbIterations;
     float stiffness = clothStiffness;
     float scale = g_config.sbScale;
     float dragInf = clothDragInf;
-    float domeHeight = fullMeshMode ? 0.0f : g_config.sbDomeHeight;
+    float domeHeight = (fullMeshMode || hybridMode) ? 0.0f : g_config.sbDomeHeight;
+
+    // 混合模式: 布料参数(曲线外)和柔体参数(曲线内)各自独立
+    float clothSpringK_h = g_config.sbClothSpringK;
+    float clothStiffness_h = g_config.sbClothStiffness;
+    float clothMass_h = g_config.sbClothMass;
+    float clothDamping_h = g_config.sbClothDamping;
+    float clothDragInf_h = g_config.sbClothDragInfluence;
 
     // Müller et al. 2008 刚度映射: 使stiffness与迭代次数无关
     // 直接用stiffness做每次迭代乘数时: N次迭代后总效果 = 1-(1-s)^N
@@ -767,15 +1030,12 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
             // 拖拽时: 速度力使质点滞后于图片位移 → 布料变形
             // 释放后: 弱弹簧拉回rest → 布料回弹
             // ================================================================
-            if (fullMeshMode) {
-                float k = clothSpringK * stiffness;
-                float kEff = k;
-                // 速度力按boundaryFade缩放:
-                // 近锚点(bf≈0): 几乎不受速度力 → 跟随锚点不变形
-                // 远锚点(bf≈1): 全部速度力 → 滞后变形 → 波浪传播
-                float dragEff = dragInf * p.boundaryFade;
-                float ax = -kEff * (p.px - p.restX) / mass - imageVelX * dragEff;
-                float ay = -kEff * (p.py - p.restY) / mass - imageVelY * dragEff;
+            if (fullMeshMode || (hybridMode && p.curveIdx < 0)) {
+                // 布料模式: 弱弹簧恢复 + 拖拽惯性力
+                float k = clothSpringK_h * clothStiffness_h;
+                float dragEff = clothDragInf_h * p.boundaryFade;
+                float ax = -k * (p.px - p.restX) / mass - imageVelX * dragEff;
+                float ay = -k * (p.py - p.restY) / mass - imageVelY * dragEff;
                 p.prevX = p.px;
                 p.prevY = p.py;
                 p.px += vx + ax * dt2;
@@ -1000,6 +1260,7 @@ void SoftBodyDeformer::clear() {
     activeIndices.clear();
     active = false;
     fullMeshMode = false;
+    hybridMode = false;
     if (meshDiv > 0) {
         for (auto& p : particles) { p.invMass = 0; p.curveIdx = -1; }
         initFlatMesh();

@@ -58,6 +58,9 @@ struct IccConfig {
     // 柔体间碰撞 (参考softbodies project)
     int   sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
 
+    // 柔体物理全局开关
+    bool sbEnabled = true;           // 柔体物理全局开关(默认开): false=禁用所有柔体物理
+
     // 全图布料模式 (无曲线时: 整张图片作为布料)
     // 独立于曲线柔体参数, 模拟真实布料物理
     bool clothEnabled = false;       // 全图布料开关(默认关)

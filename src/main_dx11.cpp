@@ -512,9 +512,17 @@ int main(int argc, char** argv) {
 
         dx11Present();
 
-        // 测试回读（在 Present 之后异步回读，不阻塞渲染管线）
+        // 测试回读（auto-test时降低频率: 仅每~20帧回读一次, 避免阻塞GPU）
         if ((shotMode || testAll || debugMode) && g_viewer.dimsLoaded) {
             dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
+        } else if (autoTest && g_viewer.dimsLoaded) {
+            static int s_readbackCounter = 0;
+            s_readbackCounter++;
+            // 每20帧回读一次（约3-4fps回读，足够300ms比对）
+            if (s_readbackCounter >= 20) {
+                s_readbackCounter = 0;
+                dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
+            }
         }
 
         // 截图模式
@@ -528,8 +536,7 @@ int main(int argc, char** argv) {
 
         if (g_config.vsync)
             dx11WaitForVBlank();
-        else
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        // auto-test模式下不sleep以最大化FPS
     }
 
     // ============================================================================

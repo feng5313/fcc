@@ -21,11 +21,25 @@ namespace render {
 Backend* g_backend = nullptr;
 
 // HLSL 着色器源码
+// 顶点着色器: 支持从compute shader输出缓冲读取变形位置
+// 当g_DeformEnabled=1时, 使用StructuredBuffer中的位置替换原始位置
 static const char* kVS = R"(
 cbuffer Constants : register(b0) { float4x4 uMVP; };
+cbuffer DeformCB : register(b1) { uint g_DeformEnabled; uint g_VertexCount; float2 g_pad; };
+StructuredBuffer<float4> g_DeformBuffer : register(t0);
 struct VS_IN { float3 pos : POSITION; float2 uv : TEXCOORD0; };
 struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-VS_OUT main(VS_IN i) { VS_OUT o; o.pos = mul(uMVP, float4(i.pos.xy, 0, 1)); o.uv = i.uv; return o; }
+VS_OUT main(VS_IN i, uint vid : SV_VertexID) {
+    VS_OUT o;
+    float2 xy = i.pos.xy;
+    if (g_DeformEnabled != 0 && vid < g_VertexCount) {
+        float4 def = g_DeformBuffer[vid];
+        xy = def.xy;
+    }
+    o.pos = mul(uMVP, float4(xy, 0, 1));
+    o.uv = i.uv;
+    return o;
+}
 )";
 
 static const char* kPS = R"(
@@ -97,6 +111,7 @@ public:
         SAFE_RELEASE(m_vsBlob);
         SAFE_RELEASE(m_blendState); SAFE_RELEASE(m_samplerState); SAFE_RELEASE(m_rasterizerState);
         SAFE_RELEASE(m_cbufVS); SAFE_RELEASE(m_cbufPS);
+        if (m_deformCB) { m_deformCB->Release(); m_deformCB = nullptr; }
     }
     void resize(int w, int h) override { dx11Resize(w, h); }
     void beginFrame() override { dx11BeginFrame(); }
@@ -185,6 +200,25 @@ public:
     void setSoftBodyCurves(const float*,int,float,float,float) override {}
     void setSoftBodyParams(float,float,float,float,float,float) override {}
 
+    ID3D11ShaderResourceView* m_deformSRV = nullptr;
+    int m_deformVertexCount = 0;
+    ID3D11Buffer* m_deformCB = nullptr;
+    bool m_deformCBReady = false;
+
+    void setDeformBuffer(void* srv, int vertexCount) override {
+        m_deformSRV = (ID3D11ShaderResourceView*)srv;
+        m_deformVertexCount = vertexCount;
+        if (srv && !m_deformCBReady) {
+            D3D11_BUFFER_DESC cbd = {};
+            cbd.Usage = D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            cbd.ByteWidth = 16;
+            g_dx11.device->CreateBuffer(&cbd, nullptr, &m_deformCB);
+            m_deformCBReady = true;
+        }
+    }
+
     void destroyMesh(MeshHandle id) override { auto it=m_meshes.find(id); if(it!=m_meshes.end()){SAFE_RELEASE(it->second.vb);SAFE_RELEASE(it->second.ib);m_meshes.erase(it);} }
     void renderDynamicMesh(MeshHandle mesh, TexHandle tex, const Mat4& mvp, float alpha) override {
         renderMesh(mesh, tex, mvp, alpha, 0, 0, 0);
@@ -210,11 +244,39 @@ public:
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx->VSSetConstantBuffers(0, 1, &m_cbufVS);
         ctx->PSSetConstantBuffers(0, 1, &m_cbufPS);
+
+        // 绑定GPU变形缓冲到VS (compute shader输出)
+        if (m_deformSRV && m_deformCBReady && m_deformVertexCount > 0) {
+            struct DeformCBData { uint32_t enabled; uint32_t count; float pad[2]; } dcb;
+            dcb.enabled = 1; dcb.count = (uint32_t)m_deformVertexCount; dcb.pad[0] = dcb.pad[1] = 0;
+            if (SUCCEEDED(ctx->Map(m_deformCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+                memcpy(mp.pData, &dcb, sizeof(dcb)); ctx->Unmap(m_deformCB, 0);
+            }
+            ctx->VSSetConstantBuffers(1, 1, &m_deformCB);
+            ID3D11ShaderResourceView* srvs[] = { m_deformSRV };
+            ctx->VSSetShaderResources(0, 1, srvs);
+        } else {
+            struct DeformCBData { uint32_t enabled; uint32_t count; float pad[2]; } dcb;
+            dcb.enabled = 0; dcb.count = 0; dcb.pad[0] = dcb.pad[1] = 0;
+            if (m_deformCBReady) {
+                if (SUCCEEDED(ctx->Map(m_deformCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+                    memcpy(mp.pData, &dcb, sizeof(dcb)); ctx->Unmap(m_deformCB, 0);
+                }
+                ctx->VSSetConstantBuffers(1, 1, &m_deformCB);
+            }
+            ID3D11ShaderResourceView* nullSRV[] = { nullptr };
+            ctx->VSSetShaderResources(0, 1, nullSRV);
+        }
+
         ctx->PSSetShaderResources(0, 1, &tit->second.srv);
         ctx->PSSetSamplers(0, 1, &m_samplerState);
         ctx->OMSetBlendState(m_blendState, nullptr, 0xFFFFFFFF);
         ctx->RSSetState(m_rasterizerState);
         ctx->DrawIndexed(m.indexCount, 0, 0);
+
+        // 清理VS SRV绑定
+        ID3D11ShaderResourceView* nullSRV[] = { nullptr };
+        ctx->VSSetShaderResources(0, 1, nullSRV);
     }
 
     void readPixels(uint8_t* buf, int w, int h) override { dx11Readback(buf, w, h); }

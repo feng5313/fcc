@@ -70,6 +70,7 @@ struct SoftBodyDeformer {
     std::vector<SoftBodyCurve> curves;
     bool active = false;
     bool fullMeshMode = false; // 无曲线时: 整张图片mesh作为柔体(布料效果)
+    bool hybridMode = false;   // 有曲线+布料开关开: 曲线区域柔体 + 曲线外布料同时运行
 
     std::vector<SBParticle> particles;  // [particleCount]
     std::vector<SBConstraint> constraints;
@@ -84,6 +85,7 @@ struct SoftBodyDeformer {
 
     void rebuild(int meshDiv);
     void rebuildFullMesh();
+    void rebuildHybrid(int div);
     void setCurves(const std::vector<struct BezierCurve>& inCurves);
     void setImageBounds(float minX, float maxX, float minY, float maxY);
     void update(float dt, float imageVelX, float imageVelY, float mouseU = -1.0f, float mouseV = -1.0f);

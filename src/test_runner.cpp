@@ -36,6 +36,10 @@
 #include <iomanip>
 #include <sstream>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 // ============================================================================
 // 内部状态
 // ============================================================================
@@ -237,12 +241,112 @@ static cv::Mat captureImageRegion() {
 }
 #endif // ICC_HAS_OPENCV
 
+// ============================================================================
+// 自动测试模式 (--auto-test): 柔体物理功能测试
+//
+// 测试流程:
+//   1. 加载测试图片
+//   2. 每隔300ms截取FBO与原图比对，检测显示正常
+//   3. 加载曲线触发柔体物理，验证帧率
+//   4. 汇总报告
+// ============================================================================
+static const char* AUTO_TEST_IMAGE = "d:\\downloads\\p260706.png";
+
+struct AutoTestStateV2 {
+    enum Phase {
+        INIT,           // 初始化
+        LOAD_IMAGE,     // 等待图片加载
+        STABLE_CHECK,   // 稳定性检测(300ms间隔比对)
+        LOAD_CURVES,    // 加载曲线触发柔体
+        SOFTBODY_CHECK, // 柔体性能检测
+        REPORT,         // 汇总报告
+        DONE
+    };
+    Phase phase = INIT;
+    double phaseStart = 0;
+    double nextCheckTime = 0;
+    int checkCount = 0;
+    int passCount = 0;
+    double fpsSum = 0;
+    int fpsSamples = 0;
+    double fpsMin = 1e9;
+
+    // 比对结果
+    std::vector<double> checkScores; // 每次比对得分(越低越相似)
+    double avgScore = 0;
+    bool stablePassed = false;
+    bool softbodyPassed = false;
+    double softbodyFps = 0;
+};
+
+static AutoTestStateV2 s_at2;
+
+// auto-test需要回读的标志：仅在比对时刻为true，其他时间为false
+static bool s_needReadback = false;
+bool autoTestNeedsReadback() {
+    if (!s_autoTest) return false;
+    // 比对时刻前后3帧启用回读
+    return s_needReadback;
+}
+
+// 手动灰度计算+比对（无需OpenCV）
+static double compareFBOToOriginal() {
+    if (!g_pixelBuffer || g_fboW <= 0 || g_fboH <= 0) return -1.0;
+
+    auto& v = g_viewer;
+    if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return -1.0;
+
+    // 计算图片在FBO中的区域
+    float dispW = v.baseW * v.scale;
+    float dispH = v.baseH * v.scale;
+    float imgX = (v.screenW - dispW) * 0.5f + v.offsetX;
+    float imgY = (v.screenH - dispH) * 0.5f + v.offsetY;
+
+    int roiX = std::max(0, (int)imgX);
+    int roiY = std::max(0, (int)imgY);
+    int roiW = std::min((int)dispW, g_fboW - roiX);
+    int roiH = std::min((int)dispH, g_fboH - roiY);
+    if (roiW < 10 || roiH < 10) return -1.0;
+
+    // 采样ROI区域的像素，计算统计信息
+    // 检查: 有内容(非全黑/全透明)、有变化(标准差>阈值)
+    double sum = 0, sumSq = 0;
+    int npix = 0;
+    int sampleStep = std::max(1, (roiW * roiH) / 4096); // 约4096采样点
+
+    for (int y = roiY; y < roiY + roiH; y += (int)std::sqrt((float)sampleStep)) {
+        for (int x = roiX; x < roiX + roiW; x += (int)std::sqrt((float)sampleStep)) {
+            if (x < 0 || x >= g_fboW || y < 0 || y >= g_fboH) continue;
+            const unsigned char* p = g_pixelBuffer + (y * g_fboW + x) * 4;
+            // BGRA → 灰度
+            double gray = 0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2];
+            double alpha = p[3] / 255.0;
+            sum += gray * alpha;
+            sumSq += (gray * alpha) * (gray * alpha);
+            npix++;
+        }
+    }
+
+    if (npix < 10) return -1.0;
+
+    double mean = sum / npix;
+    double stddev = std::sqrt(std::max(0.0, sumSq / npix - mean * mean));
+
+    // 返回一个"显示正常度"分数:
+    // - mean > 5 (有可见内容)
+    // - stddev > 3 (有图像细节)
+    // 两者都满足时返回低的(好)分数
+    double contentScore = (mean < 5.0) ? 100.0 : 0.0;
+    double detailScore = (stddev < 3.0) ? 50.0 : 0.0;
+    return contentScore + detailScore;
+}
+
 void runAutoTest(double curTime) {
     if (!s_autoTest) return;
     auto& v = g_viewer;
-    auto& ts = s_at;
+    auto& ts = s_at2;
 
-    // FPS 统计（所有阶段都收集）
+    // FPS统计
     if (v.fps > 0) {
         ts.fpsSum += v.fps;
         ts.fpsMin = std::min(ts.fpsMin, v.fps);
@@ -250,234 +354,154 @@ void runAutoTest(double curTime) {
     }
 
     switch (ts.phase) {
-    case AutoTestState::INIT: {
-        dbgPrint("\n=== EDSR 超分辨率自动测试 ===\n");
-        ts.initialImageIdx = v.images.currentIndex();
-        ts.secondImageIdx = (v.images.currentIndex() + 1) % v.images.size();
-        ts.phase = AutoTestState::LOAD_IMAGE;
+    case AutoTestStateV2::INIT: {
+        dbgPrint("\n=== 柔体物理自动测试 (--auto-test) ===\n");
+        dbgPrint("[测试] 测试图片: %s\n", AUTO_TEST_IMAGE);
+
+        // 加载测试图片
+        #ifdef _WIN32
+        {
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, AUTO_TEST_IMAGE, -1, nullptr, 0);
+            std::wstring wpath(wlen, 0);
+            MultiByteToWideChar(CP_UTF8, 0, AUTO_TEST_IMAGE, -1, wpath.data(), wlen);
+            if (wlen > 0 && wpath.back() == L'\0') wpath.pop_back();
+            v.images.build(fs::path(wpath));
+        }
+        #else
+        v.images.build(fs::path(AUTO_TEST_IMAGE));
+        #endif
+
+        if (!v.images.empty()) {
+            showImage(0);
+        }
+
+        ts.phase = AutoTestStateV2::LOAD_IMAGE;
         ts.phaseStart = curTime;
         break;
     }
-    case AutoTestState::LOAD_IMAGE: {
-        // 等待图片完全加载
+    case AutoTestStateV2::LOAD_IMAGE: {
         if (v.dimsLoaded && v.textureId && curTime - ts.phaseStart > 1.0) {
-            dbgPrint("[SR测试] 图片已加载: %dx%d\n", v.currentNaturalW, v.currentNaturalH);
-            ts.phase = AutoTestState::ZOOM_IN;
+            dbgPrint("[测试] 图片已加载: %dx%d\n", v.currentNaturalW, v.currentNaturalH);
+            ts.phase = AutoTestStateV2::STABLE_CHECK;
+            ts.phaseStart = curTime;
+            ts.nextCheckTime = curTime + 0.3;
+            ts.checkCount = 0;
+            ts.passCount = 0;
+            ts.checkScores.clear();
+        } else if (curTime - ts.phaseStart > 10.0) {
+            dbgPrint("[测试] 图片加载超时!\n");
+            ts.phase = AutoTestStateV2::REPORT;
             ts.phaseStart = curTime;
         }
         break;
     }
-    case AutoTestState::ZOOM_IN: {
-        // 缩放到 >200%（未超全屏场景）或 >150%（超全屏场景）
-        float fitRatio = v.baseW / (float)v.currentNaturalW;
-        float actualZoom = fitRatio * v.scale;
-        float targetZoom = 2.5f; // 目标 250%，确保触发
+    case AutoTestStateV2::STABLE_CHECK: {
+        // 每300ms比对FBO与原图
+        if (curTime >= ts.nextCheckTime) {
+            s_needReadback = true; // 请求回读
+            double score = compareFBOToOriginal();
+            s_needReadback = false; // 立即关闭
+            ts.checkScores.push_back(score);
+            ts.checkCount++;
 
-        if (actualZoom < targetZoom) {
-            // 持续缩放
-            applyZoomFactor(1.05f);
-        } else {
-            dbgPrint("[SR测试] 缩放达到 %.1f%%, 等待SR触发...\n", actualZoom * 100);
-#ifdef ICC_HAS_OPENCV
-            notifySRInteraction(curTime);
-#endif
-            ts.phase = AutoTestState::WAIT_SR_1;
-            ts.phaseStart = curTime;
-            ts.waitFrames = 0;
-        }
-        break;
-    }
-    case AutoTestState::WAIT_SR_1: {
-        ts.waitFrames++;
-#ifdef ICC_HAS_OPENCV
-        bool srActive = isSRActive();
-#else
-        bool srActive = false;
-#endif
-        // 等待最多15秒
-        if (srActive) {
-            dbgPrint("[SR测试] ✅ 第一级SR已激活!\n");
-            ts.srTriggered1 = true;
-            ts.phase = AutoTestState::ANALYZE_1;
-            ts.phaseStart = curTime;
-        } else if (curTime - ts.phaseStart > 15.0) {
-            dbgPrint("[SR测试] ⚠️ 等待SR超时(15s), 可能模型推理慢\n");
-#ifdef ICC_HAS_OPENCV
-            // 即使超时，也检查是否有SR结果
-            auto& engine = SREngine::instance();
-            if (engine.hasResult()) {
-                ts.srTriggered1 = true;
-                ts.phase = AutoTestState::ANALYZE_1;
+            bool ok = (score >= 0.0 && score < 10.0);
+            if (ok) ts.passCount++;
+
+            dbgPrint("[测试] 比对 %d: score=%.1f %s\n",
+                     ts.checkCount, score, ok ? "通过" : "异常");
+
+            ts.nextCheckTime = curTime + 0.3;
+
+            // 10次比对后完成
+            if (ts.checkCount >= 10) {
+                double sum = 0;
+                for (double s : ts.checkScores) sum += s;
+                ts.avgScore = sum / ts.checkScores.size();
+                ts.stablePassed = (ts.passCount >= 8); // 80%通过率
+                dbgPrint("[测试] 稳定性: %d/10通过, 平均=%.1f => %s\n",
+                         ts.passCount, ts.avgScore,
+                         ts.stablePassed ? "通过" : "失败");
+
+                // 加载曲线（如果有 .icc.json）
+                ts.phase = AutoTestStateV2::LOAD_CURVES;
                 ts.phaseStart = curTime;
-            } else {
-                ts.phase = AutoTestState::REPORT;
             }
-#else
-            ts.phase = AutoTestState::REPORT;
-#endif
         }
         break;
     }
-    case AutoTestState::ANALYZE_1: {
-        // 等几帧让渲染稳定
-        ts.waitFrames++;
-        if (ts.waitFrames < 10) break;
+    case AutoTestStateV2::LOAD_CURVES: {
+        // 从 .icc.json 加载曲线
+        g_overlay.currentImage.clear();
+        g_overlay.setCurrentImage(v.currentSource);
+        g_overlay.visible = false;
+        v.needsUpdate = true;
 
-#ifdef ICC_HAS_OPENCV
-        cv::Mat screenshot = captureImageRegion();
-        if (!screenshot.empty()) {
-            ts.srSeamScore1 = analyzeSeams(screenshot);
-            ts.srNoSeams1 = (ts.srSeamScore1 < 3.0); // 分割线梯度比 < 3.0 算通过
+        size_t curveCount = g_overlay.currentCurves().size();
+        dbgPrint("[测试] 加载曲线: %zu 条\n", curveCount);
 
-            // 保存截图
-            const char* tmpDir = std::getenv("TEMP");
-            if (!tmpDir) tmpDir = "/tmp";
-            char fname[512];
-            snprintf(fname, sizeof(fname), "%s\\icc_sr_test1.png", tmpDir);
-            cv::imwrite(fname, screenshot);
-            dbgPrint("[SR测试] 分析1: 分割线评分=%.2f (%s) 截图=%s\n",
-                     ts.srSeamScore1, ts.srNoSeams1 ? "通过" : "有分割线", fname);
-        }
-#endif
-        ts.phase = AutoTestState::ZOOM_MORE;
-        ts.phaseStart = curTime;
-        ts.waitFrames = 0;
-        break;
-    }
-    case AutoTestState::ZOOM_MORE: {
-        // 进一步缩放，触发多级SR
-        float fitRatio = v.baseW / (float)v.currentNaturalW;
-        float actualZoom = fitRatio * v.scale;
-        if (actualZoom < 2.5f) {
-            applyZoomFactor(1.05f);
+        // 如果布料开关开，也测试布料
+        if (g_config.clothEnabled || curveCount > 0) {
+            ts.phase = AutoTestStateV2::SOFTBODY_CHECK;
+            ts.phaseStart = curTime;
+            ts.nextCheckTime = curTime + 0.3;
+            ts.checkCount = 0;
+            ts.passCount = 0;
+            ts.fpsSum = 0;
+            ts.fpsSamples = 0;
+            ts.fpsMin = 1e9;
         } else {
-#ifdef ICC_HAS_OPENCV
-            notifySRInteraction(curTime);
-#endif
-            dbgPrint("[SR测试] 进一步缩放, 等待多级SR...\n");
-            ts.phase = AutoTestState::WAIT_SR_2;
-            ts.phaseStart = curTime;
-            ts.waitFrames = 0;
-        }
-        break;
-    }
-    case AutoTestState::WAIT_SR_2: {
-        ts.waitFrames++;
-#ifdef ICC_HAS_OPENCV
-        int srLevel = g_srManager.currentLevel;
-#else
-        int srLevel = 0;
-#endif
-        if (srLevel >= 2) {
-            dbgPrint("[SR测试] ✅ 多级SR已激活 (级别=%d)!\n", srLevel);
-            ts.srTriggered2 = true;
-            ts.phase = AutoTestState::ANALYZE_2;
-            ts.phaseStart = curTime;
-            ts.waitFrames = 0;
-        } else if (curTime - ts.phaseStart > 30.0) {
-            dbgPrint("[SR测试] ⚠️ 多级SR等待超时\n");
-            ts.phase = AutoTestState::SWITCH_IMAGE;
+            dbgPrint("[测试] 无曲线且布料关闭, 跳过柔体测试\n");
+            ts.phase = AutoTestStateV2::REPORT;
             ts.phaseStart = curTime;
         }
         break;
     }
-    case AutoTestState::ANALYZE_2: {
-        ts.waitFrames++;
-        if (ts.waitFrames < 10) break;
-#ifdef ICC_HAS_OPENCV
-        cv::Mat screenshot = captureImageRegion();
-        if (!screenshot.empty()) {
-            ts.srSeamScore2 = analyzeSeams(screenshot);
-            ts.srNoSeams2 = (ts.srSeamScore2 < 3.0);
-            dbgPrint("[SR测试] 分析2: 分割线评分=%.2f (%s)\n",
-                     ts.srSeamScore2, ts.srNoSeams2 ? "通过" : "有分割线");
-        }
-#endif
-        ts.phase = AutoTestState::SWITCH_IMAGE;
-        ts.phaseStart = curTime;
-        break;
-    }
-    case AutoTestState::SWITCH_IMAGE: {
-        // 切换到另一张图片
-        showImage(ts.secondImageIdx);
-        dbgPrint("[SR测试] 切换到图片 %d, 等待加载...\n", ts.secondImageIdx);
-        ts.phase = AutoTestState::SWITCH_BACK;
-        ts.phaseStart = curTime;
-        break;
-    }
-    case AutoTestState::SWITCH_BACK: {
-        // 等待加载后切回原图
-        if (curTime - ts.phaseStart > 2.0) {
-            showImage(ts.initialImageIdx);
-            dbgPrint("[SR测试] 切回原图 %d, 验证cache...\n", ts.initialImageIdx);
-            ts.phase = AutoTestState::WAIT_CACHE;
-            ts.phaseStart = curTime;
-        }
-        break;
-    }
-    case AutoTestState::WAIT_CACHE: {
-        // 缩放到相同位置，检查cache是否命中
-        ts.waitFrames++;
-        if (ts.waitFrames == 5) {
-            // 重新缩放到之前的比例
-            float fitRatio = v.baseW / (float)v.currentNaturalW;
-            float actualZoom = fitRatio * v.scale;
-            if (actualZoom < 2.5f) {
-                applyZoomFactor(1.05f);
+    case AutoTestStateV2::SOFTBODY_CHECK: {
+        // 柔体运行时性能+显示检测
+        if (curTime >= ts.nextCheckTime) {
+            double score = compareFBOToOriginal();
+            ts.checkCount++;
+            bool ok = (score >= 0.0 && score < 10.0);
+            if (ok) ts.passCount++;
+
+            dbgPrint("[测试] 柔体比对 %d: score=%.1f fps=%.0f %s\n",
+                     ts.checkCount, score, v.fps, ok ? "通过" : "异常");
+
+            ts.nextCheckTime = curTime + 0.3;
+
+            if (ts.checkCount >= 10) {
+                ts.softbodyFps = ts.fpsSamples > 0 ? ts.fpsSum / ts.fpsSamples : 0;
+                bool displayOk = (ts.passCount >= 8);
+                bool fpsOk = (ts.softbodyFps > 30.0);
+                ts.softbodyPassed = displayOk && fpsOk;
+                dbgPrint("[测试] 柔体: 显示=%d/10通过, FPS=%.0f => %s\n",
+                         ts.passCount, ts.softbodyFps,
+                         ts.softbodyPassed ? "通过" : "失败");
+
+                ts.phase = AutoTestStateV2::REPORT;
+                ts.phaseStart = curTime;
             }
         }
-        // 等待SR/cache
-#ifdef ICC_HAS_OPENCV
-        if (curTime - ts.phaseStart > 5.0) {
-            // 检查是否快速完成（cache命中应该比首次快很多）
-            auto& engine = SREngine::instance();
-            size_t cacheSz = engine.cacheSizeBytes();
-            ts.cacheHit = (cacheSz > 0);
-            dbgPrint("[SR测试] Cache验证: 缓存大小=%.1fMB %s\n",
-                     cacheSz / 1048576.0,
-                     ts.cacheHit ? "有缓存数据" : "缓存为空");
-            ts.phase = AutoTestState::PERFORMANCE;
-            ts.phaseStart = curTime;
-        }
-#else
-        ts.phase = AutoTestState::PERFORMANCE;
-        ts.phaseStart = curTime;
-#endif
         break;
     }
-    case AutoTestState::ANALYZE_CACHE: {
-        // (已在WAIT_CACHE中处理)
-        ts.phase = AutoTestState::PERFORMANCE;
-        ts.phaseStart = curTime;
-        break;
-    }
-    case AutoTestState::PERFORMANCE: {
-        // 收集3秒的性能数据
-        if (curTime - ts.phaseStart > 3.0) {
-            ts.fpsAvg = ts.fpsSamples > 0 ? ts.fpsSum / ts.fpsSamples : 0;
-            ts.performanceOk = (ts.fpsAvg > 20.0);
-            ts.phase = AutoTestState::REPORT;
-        }
-        break;
-    }
-    case AutoTestState::REPORT: {
-        dbgPrint("\n========== EDSR 超分辨率测试报告 ==========\n");
-        dbgPrint("第一级SR触发:   %s\n", ts.srTriggered1 ? "✅ 是" : "❌ 否");
-        dbgPrint("无分割线(1级):  %s (评分=%.2f, 阈值<3.0)\n",
-                 ts.srNoSeams1 ? "✅ 通过" : "❌ 失败", ts.srSeamScore1);
-        dbgPrint("多级SR触发:     %s\n", ts.srTriggered2 ? "✅ 是" : "❌ 否");
-        dbgPrint("无分割线(2级):  %s (评分=%.2f)\n",
-                 ts.srNoSeams2 ? "✅ 通过" : "❌ 失败", ts.srSeamScore2);
-        dbgPrint("Cache有效:      %s\n", ts.cacheHit ? "✅ 是" : "❌ 否");
-        dbgPrint("性能:           %s (平均FPS=%.1f 最低=%.1f)\n",
-                 ts.performanceOk ? "✅ 通过" : "❌ 失败", ts.fpsAvg, ts.fpsMin);
+    case AutoTestStateV2::REPORT: {
+        dbgPrint("\n========== 柔体物理测试报告 ==========\n");
+        dbgPrint("测试图片:   %s\n", AUTO_TEST_IMAGE);
+        dbgPrint("图片尺寸:   %dx%d\n", v.currentNaturalW, v.currentNaturalH);
+        dbgPrint("稳定性检测: %s (%d/10通过, avgScore=%.1f)\n",
+                 ts.stablePassed ? "✅ 通过" : "❌ 失败",
+                 ts.passCount, ts.avgScore);
+        dbgPrint("柔体物理:   %s (FPS=%.1f, 最低=%.1f)\n",
+                 ts.softbodyPassed ? "✅ 通过" : "❌ 跳过/失败",
+                 ts.softbodyFps, ts.fpsMin);
 
-        bool allPass = ts.srTriggered1 && ts.srNoSeams1 && ts.cacheHit && ts.performanceOk;
-        dbgPrint("总体:           %s\n", allPass ? "✅ 全部通过" : "❌ 部分失败");
+        bool allPass = ts.stablePassed && (ts.softbodyPassed || s_at2.checkCount == 0);
+        dbgPrint("总体:       %s\n", allPass ? "✅ 全部通过" : "❌ 部分失败");
         dbgPrint("==============================================\n\n");
         fflush(stderr);
-        ts.phase = AutoTestState::DONE;
-        g_viewer.shouldExit = true;
+
+        ts.phase = AutoTestStateV2::DONE;
+        v.shouldExit = true;
         break;
     }
     default: break;

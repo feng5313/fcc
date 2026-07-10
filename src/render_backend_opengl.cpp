@@ -271,6 +271,10 @@ public:
         // No-op: all physics params used by CPU only
     }
 
+    void setDeformBuffer(void* srv, int vertexCount) override {
+        // No-op: OpenGL path uses CPU vertex upload
+    }
+
     void renderDynamicMesh(MeshHandle mesh, TexHandle tex,
                            const Mat4& mvp, float alpha) override {
         // 委托给主渲染管线（统一着色器）

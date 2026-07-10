@@ -158,7 +158,7 @@ if(NOT MSVC)
 endif()
 
 if(ICC_USE_DX11 AND WIN32)
-    target_sources(icc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/log.cpp src/gl_helpers.cpp)
+    target_sources(icc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/log.cpp src/gl_helpers.cpp src/softbody_gpu_dx11.cpp)
 else()
     target_sources(icc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp)
 endif()
