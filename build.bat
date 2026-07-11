@@ -11,6 +11,6 @@ if exist icc.exe (echo BUILD OK) else (echo BUILD FAILED)
 taskkill /F /IM icc.exe >nul 2>&1
 copy /y icc.exe c:\Tools\icc\
 copy /y libmpv-2.dll c:\Tools\icc\
-copy /y icc.ini c:\Tools\icc\
+copy /y ..\icc.ini c:\Tools\icc\
 
 cd ..
