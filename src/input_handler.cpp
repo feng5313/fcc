@@ -787,7 +787,9 @@ static void processMouse(double curTime) {
                 } else {
                     float dragRadius = g_softbody.fullMeshMode ? g_config.sbClothRmbDragRadius : g_config.sbRmbDragRadius;
                     float dragStrength = g_softbody.fullMeshMode ? g_config.sbClothRmbDragStrength : g_config.sbRmbDragStrength;
-                    setGPUInteraction(2, npos.x, npos.y, 0, dragRadius, targetX, targetY, dragStrength);
+                    // 关键: interactU/V传按下位置(downNorm), targetX/Y传当前位置
+                    // shader中 dragDX = targetX - downMeters = 鼠标位移(米)
+                    setGPUInteraction(2, downNorm.x, downNorm.y, 0, dragRadius, targetX, targetY, dragStrength);
                     v.needsUpdate = true;
                 }
             }

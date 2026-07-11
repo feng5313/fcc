@@ -456,11 +456,8 @@ void SoftBodyDeformer::rebuild(int div) {
             p.invMass = 1.0f;
             freeCount++;
             float edgeRatio = std::min(distB / refR, 1.0f);
-            float k = g_config.sbSpringK * g_config.sbStiffness;
-            float massEst = g_config.sbMass;
-            float omega = sqrtf(k / std::max(massEst, 1e-6f));
-            float ndcScale = g_config.sbScale;
-            float velPhys = g_config.sbInitialImpulse * omega * ndcScale * edgeRatio;
+            // 初始冲量: 直接是物理位移(米), 不乘omega*scale
+            float velPhys = g_config.sbInitialImpulse * edgeRatio;
             p.prevY = p.restY - velPhys;
         }
     }
@@ -633,21 +630,13 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                 freeCount++;
                 p.boundaryFade = -1.0f; // 待计算
 
-                // 初始冲量
+                // 初始冲量: 直接物理位移(米)
                 if (bestCurve >= 0) {
                     // 曲线内粒子: 柔体果冻冲量
-                    float k = g_config.sbSpringK * g_config.sbStiffness;
-                    float massEst = g_config.sbMass;
-                    float omega = sqrtf(k / std::max(massEst, 1e-6f));
-                    float velPhys = g_config.sbInitialImpulse * omega * g_config.sbScale;
-                    p.prevY = my - velPhys;
+                    p.prevY = my - g_config.sbInitialImpulse;
                 } else if (g_config.sbClothInitialImpulse > 0.0f) {
                     // 曲线外粒子: 布料初始冲量
-                    float k = g_config.sbClothSpringK * g_config.sbClothStiffness;
-                    float massEst = g_config.sbClothMass;
-                    float omega = sqrtf(k / std::max(massEst, 1e-6f));
-                    float velPhys = g_config.sbClothInitialImpulse * omega * g_config.sbScale;
-                    p.prevY = my - velPhys;
+                    p.prevY = my - g_config.sbClothInitialImpulse;
                 }
             }
 
@@ -804,14 +793,10 @@ void SoftBodyDeformer::rebuildFullMesh() {
                 // boundaryFade临时设为-1标记"待计算"，后面统一根据到锚点距离设置
                 p.boundaryFade = -1.0f;
 
-                // 初始冲量 (可选): 整体XY平面随机方向晃动
+                // 初始冲量: 直接物理位移(米), 随机方向晃动
                 if (g_config.sbClothInitialImpulse > 0.0f) {
-                    float k = g_config.sbClothSpringK * g_config.sbClothStiffness;
-                    float massEst = g_config.sbClothMass;
-                    float omega = sqrtf(k / std::max(massEst, 1e-6f));
-                    float velPhys = g_config.sbClothInitialImpulse * omega * scale;
-                    p.prevX = p.restX - cosf(clothImpulseAngle) * velPhys;
-                    p.prevY = p.restY - sinf(clothImpulseAngle) * velPhys;
+                    p.prevX = p.restX - cosf(clothImpulseAngle) * g_config.sbClothInitialImpulse;
+                    p.prevY = p.restY - sinf(clothImpulseAngle) * g_config.sbClothInitialImpulse;
                 }
             }
 
@@ -994,11 +979,12 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
         clothDragInf = g_config.sbDragInfluence;
     }
 
-    float massFactor = std::min(clothMass, 10.0f);  // clamp避免极端值
-    float effDamping = clothDamping / std::max(0.01f, massFactor);
-    effDamping = std::clamp(effDamping, 0.0f, 0.99f);
-    float damping = 1.0f - effDamping;
-    float g = (fullMeshMode || hybridMode) ? 0.0f : g_config.sbGravity;  // 布料/混合模式无重力
+    // 物理: omega = sqrt(k_eff/mass), damping = exp(-zeta*omega*dt)
+    float kEffCPU = clothSpringK * clothStiffness;
+    float omegaCPU = sqrtf(kEffCPU / std::max(clothMass, 1e-6f));
+    float zetaCPU = std::clamp(clothDamping, 0.0f, 1.0f);
+    float damping = expf(-zetaCPU * omegaCPU * actualDt);
+    float g = (fullMeshMode || hybridMode) ? 0.0f : g_config.sbGravity;
     int iterations = g_config.sbIterations;
     float stiffness = clothStiffness;
     float scale = g_config.sbScale;
@@ -1169,8 +1155,11 @@ void SoftBodyDeformer::poke(float normU, float normV, float strength) {
         float dist = sqrtf(du * du + dv * dv);
         float radius = 0.15f;
         float falloff = expf(-(dist * dist) / (radius * radius * 0.5f));
-        p.prevX += du * force * falloff;
-        p.prevY += dv * force * falloff;
+        // impulse单位=米, 用单位方向
+        if (dist > 1e-10f) {
+            p.prevX += (du / dist) * force * falloff;
+            p.prevY += (dv / dist) * force * falloff;
+        }
     }
 }
 
@@ -1215,9 +1204,11 @@ void SoftBodyDeformer::pokeDepth(float normU, float normV, float impulse) {
             radius = fullMeshMode ? g_config.sbClothRmbImpulseRadius : g_config.sbRmbImpulseRadius;
         }
         float falloff = expf(-(dist * dist) / (radius * radius * 0.5f));
-        float scale = g_config.sbScale;
-        p.prevX -= du * scale * impulse * falloff;
-        p.prevY -= dv * scale * impulse * falloff;
+        // impulse单位=米, 用单位方向向外推
+        if (dist > 1e-10f) {
+            p.prevX -= (du / dist) * impulse * falloff;
+            p.prevY -= (dv / dist) * impulse * falloff;
+        }
     }
 }
 

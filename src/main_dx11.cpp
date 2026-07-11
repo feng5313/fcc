@@ -534,7 +534,7 @@ int main(int argc, char** argv) {
         if (g_testDragMode && g_viewer.dimsLoaded) runDragTest(curTime);
         if (testAll && g_viewer.dimsLoaded) runTestAll(curTime);
 
-        if (g_config.vsync)
+        if (g_config.vsync && !autoTest)
             dx11WaitForVBlank();
         // auto-test模式下不sleep以最大化FPS
     }

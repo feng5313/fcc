@@ -80,7 +80,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         // 但这不可靠... 用更好的方法: boundaryFade
         // 曲线内粒子curveIdx>=0, 布料粒子curveIdx<0
         // 编码: 上传时曲线内粒子bf保持正值, 布料粒子bf设为负值标记
-        bool isCurve = (bf < 0.0);
+        bool isCurve = (bf > 0.0);  // bf>0=曲线内粒子, bf<0=布料粒子(上传时取负)
         float kUse = isCurve ? kCurve : kCloth;
         float g = isCurve ? p5.w : 0.0; // 曲线内有重力, 布料无重力
         float realBf = abs(bf);
@@ -106,12 +106,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
     bufPos[idx].xy = newPos;
 
     // ================================================================
-    // GPU端交互力 — 在Verlet之后修改, 影响下一帧速度
-    // 通过修改bufPrev产生速度差(newPos - prev ≠ 0)
+    // GPU端交互力 — 在Verlet之后修改bufPrev, 产生速度差影响下一帧
+    // impulse/strength参数单位=米(物理位移), 方向用归一化坐标
     // ================================================================
     int iType = (int)p3.y;
     if (iType > 0) {
-        // 用旧位置计算归一化坐标
+        // 用旧位置计算归一化坐标[0,1]
         float pu = pos.x * p2.x * 0.5 + 0.5;
         float pv = pos.y * p2.x * 0.5 + 0.5;
         float du = pu - p3.z;
@@ -122,29 +122,32 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
         if (dist2 < radius2) {
             float falloff = exp(-dist2 / max(radius2 * 0.5, 1e-12));
+            float dist = sqrt(max(dist2, 1e-20));
+            float nx = du / dist;  // 单位方向
+            float ny = dv / dist;
 
             if (iType == 1) {
-                // pokeDepth: 径向向外推开
-                float s = p4.x * falloff;
-                bufPrev[idx].x -= du * s;
-                bufPrev[idx].y -= dv * s;
+                // pokeDepth: 向外推开, impulse单位=米
+                float s = p4.x * falloff;  // 物理位移量(米)
+                bufPrev[idx].x -= nx * s;
+                bufPrev[idx].y -= ny * s;
             } else if (iType == 2) {
-                // drag: 所有粒子沿统一方向位移
-                float scale = p5.y;
-                float dragDX = p4.z - (p3.z * 2.0 - 1.0) * scale;
-                float dragDY = p4.w - (p3.w * 2.0 - 1.0) * scale;
+                // drag: 粒子追随鼠标位移
+                // dragDX = 当前鼠标位置(米) - 按下时鼠标位置(米) = 位移向量
+                float sc = p5.y;
+                float dragDX = p4.z - (p3.z * 2.0 - 1.0) * sc;
+                float dragDY = p4.w - (p3.w * 2.0 - 1.0) * sc;
                 float restX = prev.z, restY = prev.w;
                 float goalX = restX + dragDX * falloff;
                 float goalY = restY + dragDY * falloff;
-                float dragStr = p5.x * 10.0;
-                // 用寄存器变量, 不读写同一buffer
+                float dragStr = p5.x;  // 0~1, 每步追上目标的百分比
                 bufPrev[idx].x = newPos.x - (goalX - newPos.x) * dragStr;
                 bufPrev[idx].y = newPos.y - (goalY - newPos.y) * dragStr;
             } else if (iType == 3) {
-                // poke
+                // poke: 向内推, impulse单位=米
                 float s = p4.x * falloff;
-                bufPrev[idx].x += du * s;
-                bufPrev[idx].y += dv * s;
+                bufPrev[idx].x += nx * s;
+                bufPrev[idx].y += ny * s;
             }
         }
     }

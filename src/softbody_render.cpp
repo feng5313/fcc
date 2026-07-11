@@ -360,15 +360,20 @@ void updateSoftBody(float dt) {
                 physDragInf = g_config.sbDragInfluence;
             }
 
-            float massFactor = std::min(physMass, 10.0f);
-            float effDamping = physDamping / std::max(0.01f, massFactor);
-            effDamping = std::clamp(effDamping, 0.0f, 0.99f);
-            float damping = 1.0f - effDamping;
+            // 物理: omega = sqrt(k_eff/mass), 必须满足 omega*dt < 1 保证Verlet稳定
+            float kEff = physSpringK * physStiffness;
+            float omega = sqrtf(kEff / std::max(physMass, 1e-6f));
 
+            // 自适应子步: 保证 omega*actualDt < 0.8 (稳定裕度)
             const float targetDt = 1.0f / 60.0f;
             int SUBSTEPS = std::max(1, (int)std::ceil(dt / targetDt));
-            if (SUBSTEPS > 4) SUBSTEPS = 4;
+            while (SUBSTEPS < 8 && omega * (dt / SUBSTEPS) > 0.8f) SUBSTEPS++;
             float actualDt = dt / SUBSTEPS;
+
+            // 阻尼比zeta(无量纲): damping = exp(-zeta*omega*dt)
+            // zeta=0.01微弹, 0.04果冻, 0.1明显阻尼, 1.0临界
+            float zeta = std::clamp(physDamping, 0.0f, 1.0f);
+            float damping = expf(-zeta * omega * actualDt);
 
             float grav = g_softbody.fullMeshMode ? 0.0f : g_config.sbGravity;
 
