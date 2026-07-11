@@ -193,16 +193,26 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 if (goalDist > maxDrag) toGoal *= (maxDrag / goalDist);
 
                 float dragStr = p5.x;
-                newPos.x += toGoal.x * dragStr;
-                newPos.y += toGoal.y * dragStr;
+                float2 disp = toGoal * dragStr;
+                // 安全钳制: 乘以dragStr后位移可能极大(如dragStr=28.8→0.388m/帧)
+                // 限制为2个物理网格单元/帧, 防止PBD约束系统被极端拉伸击溃
+                float physDivF = max(1.0, (float)p2.z);
+                float physGridSpacing = sc * 2.0 / physDivF;
+                float maxDisp = physGridSpacing * 2.0;
+                float dispLen = length(disp);
+                if (dispLen > maxDisp) disp *= (maxDisp / dispLen);
+
+                newPos.x += disp.x;
+                newPos.y += disp.y;
                 bufPos[idx].xy = newPos;
 
                 // Pin center (3 grid cells): zero velocity for precise mouse tracking
-                float gridDiv = max(1.0, (float)p2.y);
-                float gridSpacing = sc * 2.0 / gridDiv;
-                float pinR = gridSpacing * 3.0;
-                float dxPin = newPos.x - grabX;
-                float dyPin = newPos.y - grabY;
+                // 使用物理网格间距(p2.z=physDiv)而非渲染网格(p2.y=gridDiv)
+                float physDiv2 = max(1.0, (float)p2.z);
+                float physGridSpacing2 = sc * 2.0 / physDiv2;
+                float pinR = physGridSpacing2 * 3.0;
+                float dxPin = restXY.x - grabX;
+                float dyPin = restXY.y - grabY;
                 if (dxPin*dxPin + dyPin*dyPin < pinR * pinR) {
                     bufPrev[idx].xy = newPos;  // pinned: follow mouse exactly
                 }

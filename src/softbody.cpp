@@ -1428,8 +1428,8 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
 
     // 拖拽参数: 全半径smoothstep位移 + 中心pin + 速度传播
     // (与GPU Verlet shader一致)
-    int div = std::max(physDiv, meshDiv);
-    float gridSpacing = scale * 2.0f / std::max(1, div);
+    // 使用物理网格间距(physDiv)而非渲染网格(meshDiv)
+    float gridSpacing = scale * 2.0f / std::max(1, physDiv);
     float pinRadius = gridSpacing * 3.0f;
     float pinRadius2 = pinRadius * pinRadius;
 
@@ -1485,11 +1485,21 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
             toGoalY *= maxStep / toGoalLen;
         }
 
+        // 安全钳制: 乘以dragStrength后位移可能极大(如28.8→0.388m/帧)
+        // 限制为2个物理网格单元/帧, 防止PBD约束系统被极端拉伸击溃
+        float dispX = toGoalX * dragStrength;
+        float dispY = toGoalY * dragStrength;
+        float physGridSpacing = scale * 2.0f / std::max(1, physDiv);
+        float maxDisp = physGridSpacing * 2.0f;
+        float dispLen = sqrtf(dispX * dispX + dispY * dispY);
+        if (dispLen > maxDisp) {
+            dispX *= maxDisp / dispLen;
+            dispY *= maxDisp / dispLen;
+        }
+
         // 移动粒子
-        float oldPx = p.px;
-        float oldPy = p.py;
-        p.px += toGoalX * dragStrength;
-        p.py += toGoalY * dragStrength;
+        p.px += dispX;
+        p.py += dispY;
 
         // 中心pin(3格): 零速度, 精确跟随鼠标
         float dxCur = p.restX - grabX;
