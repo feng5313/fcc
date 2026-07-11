@@ -377,14 +377,17 @@ void SoftBodyDeformer::rebuild(int div) {
 
     // ================================================================
     // 边缘检测 (物理网格上)
+    // 重叠区域: 粒子只要在任一曲线中是内部点, 就不算边缘
     // ================================================================
     auto isEdgeVertex = [&](int i, int j) -> bool {
-        uint32_t myMask = particles[j * pdiv + i].curveMask;
+        int idx = j * pdiv + i;
+        uint32_t myMask = particles[idx].curveMask;
         auto checkNeighbor = [&](int ni, int nj) -> bool {
             if (ni < 0 || ni >= pdiv || nj < 0 || nj >= pdiv) return true;
             uint32_t nbMask = particles[nj * pdiv + ni].curveMask;
             if (nbMask == 0) return true;
-            if ((myMask & nbMask) == 0 && !hybridMode) return true;
+            // 非混合模式: 检查是否有任一共享曲线, 不共享则为边界
+            if (!hybridMode && (myMask & nbMask) == 0) return true;
             return false;
         };
         return checkNeighbor(i-1, j) || checkNeighbor(i+1, j) ||
@@ -531,8 +534,10 @@ void SoftBodyDeformer::rebuild(int div) {
                 if (i2 < 0 || i2 >= pdiv || j2 < 0 || j2 >= pdiv) return;
                 int idx2 = j2 * pdiv + i2;
                 if (particles[idx2].curveMask == 0) return;
-                // 曲线模式: 仅连接共享曲线的; 混合模式: 全部连接
+                // 曲线模式: 重叠区域粒子有多个mask位, 只要有一个共享曲线就连接
+                // 混合模式: 全部连接
                 if (!hybridMode && (particles[idx].curveMask & particles[idx2].curveMask) == 0) return;
+                // 每对粒子只添加一次约束(去重: 只在i<i2或j<j2时添加)
                 float dx = particles[idx2].restX - particles[idx].restX;
                 float dy = particles[idx2].restY - particles[idx].restY;
                 float dist = sqrtf(dx * dx + dy * dy);
@@ -689,17 +694,39 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
     for (int idx : activeIndices) {
         auto& p = particles[idx];
         if (p.boundaryFade < 0) {
-            float minD2 = 1e9f;
-            for (int a = 0; a < validAnchors; a++) {
-                float dx = p.ndcX - anchorNdcX[a];
-                float dy = p.ndcY - anchorNdcY[a];
-                float d2 = dx*dx + dy*dy;
-                if (d2 < minD2) minD2 = d2;
+            if (p.curveIdx >= 0) {
+                // 曲线内粒子: 用到曲线边界的平均距离做bf(重叠区域取平均)
+                float iu = (p.ndcX * 0.5f + 0.5f - imgMinX) / rangeX;
+                float iv = (p.ndcY * 0.5f + 0.5f - imgMinY) / rangeY;
+                float fadeSum2 = 0;
+                int hitCount2 = 0;
+                for (int ci = 0; ci < (int)curves.size(); ci++) {
+                    if (iu < curves[ci].bbMin.x || iu > curves[ci].bbMax.x ||
+                        iv < curves[ci].bbMin.y || iv > curves[ci].bbMax.y) continue;
+                    if (!pointInPolygon(iu, iv, curves[ci].densePath)) continue;
+                    float dB = distToPolygon(iu, iv, curves[ci].densePath);
+                    float refR = std::max(curves[ci].radiusX, curves[ci].radiusY);
+                    float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
+                    float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
+                    float rawFade = std::min(dB / fadeRange, 1.0f);
+                    fadeSum2 += rawFade * rawFade * (3.0f - 2.0f * rawFade);
+                    hitCount2++;
+                }
+                p.boundaryFade = hitCount2 > 0 ? std::max(0.05f, fadeSum2 / hitCount2) : 0.05f;
+            } else {
+                // 布料粒子: 用到锚点距离做bf
+                float minD2 = 1e9f;
+                for (int a = 0; a < validAnchors; a++) {
+                    float dx = p.ndcX - anchorNdcX[a];
+                    float dy = p.ndcY - anchorNdcY[a];
+                    float d2 = dx*dx + dy*dy;
+                    if (d2 < minD2) minD2 = d2;
+                }
+                float dist = sqrtf(minD2);
+                float normDist = std::min(dist / maxAnchorDist, 1.0f);
+                float fade = normDist * normDist * (3.0f - 2.0f * normDist);
+                p.boundaryFade = std::max(0.05f, fade);
             }
-            float dist = sqrtf(minD2);
-            float normDist = std::min(dist / maxAnchorDist, 1.0f);
-            float fade = normDist * normDist * (3.0f - 2.0f * normDist);
-            p.boundaryFade = std::max(0.05f, fade);
         }
     }
 
