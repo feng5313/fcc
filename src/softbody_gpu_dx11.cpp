@@ -88,7 +88,6 @@ void main(uint3 tid : SV_DispatchThreadID) {
             acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
         }
     } else if (mode == 1) {
-    } else if (mode == 1) {
         // 纯布料: 无重力, 只弹簧+阻尼
         float dragEff2 = p1.x * bf;
         acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
@@ -331,7 +330,6 @@ float2 getNDC(float4 pos, float4 prev, float invScale) {
                   restNy + (physNy - restNy) * bf);
 }
 
-[numthreads(64,1,1)]
 void main(uint3 tid : SV_DispatchThreadID) {
     uint idx = tid.x;
     uint rdiv = (uint)p2.y; // render gridDiv
@@ -354,20 +352,42 @@ void main(uint3 tid : SV_DispatchThreadID) {
     uint i01 = (piy + 1) * pdiv + pix;
     uint i11 = (piy + 1) * pdiv + (pix + 1);
 
-    float2 n00 = getNDC(bufPos[i00], bufPrev[i00], invScale);
-    float2 n10 = getNDC(bufPos[i10], bufPrev[i10], invScale);
-    float2 n01 = getNDC(bufPos[i01], bufPrev[i01], invScale);
-    float2 n11 = getNDC(bufPos[i11], bufPrev[i11], invScale);
-
+    // 双线性插值NDC + 穹顶z
     float w00 = (1.0-tx)*(1.0-ty);
     float w10 = tx*(1.0-ty);
     float w01 = (1.0-tx)*ty;
     float w11 = tx*ty;
 
-    outPos[idx] = float4(
-        n00.x*w00 + n10.x*w10 + n01.x*w01 + n11.x*w11,
-        n00.y*w00 + n10.y*w10 + n01.y*w01 + n11.y*w11,
-        0.0, 1.0);
+    // 获取4个角的NDC和z
+    float2 n00 = getNDC(bufPos[i00], bufPrev[i00], invScale);
+    float2 n10 = getNDC(bufPos[i10], bufPrev[i10], invScale);
+    float2 n01 = getNDC(bufPos[i01], bufPrev[i01], invScale);
+    float2 n11 = getNDC(bufPos[i11], bufPrev[i11], invScale);
+
+    float ndcX = n00.x*w00 + n10.x*w10 + n01.x*w01 + n11.x*w11;
+    float ndcY = n00.y*w00 + n10.y*w10 + n01.y*w01 + n11.y*w11;
+
+    // 穹顶z: 对曲线内粒子(bf>0)施加穹顶凸起
+    float domeHeight = p1.w;
+    float zout = 0.0;
+    if (domeHeight > 0.0) {
+        // 4个角的bf取加权平均
+        float bf00 = max(0.0, bufPos[i00].z);
+        float bf10 = max(0.0, bufPos[i10].z);
+        float bf01 = max(0.0, bufPos[i01].z);
+        float bf11 = max(0.0, bufPos[i11].z);
+        float avgBf = bf00*w00 + bf10*w10 + bf01*w01 + bf11*w11;
+        if (avgBf > 0.01) {
+            zout = domeHeight * avgBf;
+            // 伪透视放大: zout越大越放大
+            float mag = 1.0 + (zout / 3.0) * avgBf;
+            float cx = 0.0, cy = 0.0;
+            ndcX = cx + (ndcX - cx) * mag;
+            ndcY = cy + (ndcY - cy) * mag;
+        }
+    }
+
+    outPos[idx] = float4(ndcX, ndcY, zout, 1.0);
 }
 )HLSL";
 
