@@ -246,9 +246,12 @@ void SoftBodyDeformer::rebuild(int div) {
     meshDiv = div;
     vertexCount = div * div;
 
-    // 物理网格 = 渲染网格 (256×256), 不劣化精度
-    // 性能通过GPU compute shader实现, 不靠减少质点
-    physDiv = div;  // 物理网格=渲染网格, 保持完整精度
+    // 物理网格: 曲线/混合模式=渲染网格(256, 保持精度), 纯布料模式=sbClothMeshDivisions(轻量)
+    if (fullMeshMode && curves.empty()) {
+        physDiv = g_config.sbClothMeshDivisions;
+    } else {
+        physDiv = div;
+    }
     particleCount = physDiv * physDiv;
 
     vertexBuffer.resize(vertexCount * 5);
