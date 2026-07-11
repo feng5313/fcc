@@ -330,10 +330,11 @@ float2 getNDC(float4 pos, float4 prev, float invScale) {
                   restNy + (physNy - restNy) * bf);
 }
 
+[numthreads(64,1,1)]
 void main(uint3 tid : SV_DispatchThreadID) {
     uint idx = tid.x;
-    uint rdiv = (uint)p2.y; // render gridDiv
-    uint pdiv = (uint)p2.z; // physics physDiv
+    uint rdiv = (uint)p2.y;
+    uint pdiv = (uint)p2.z;
     if (idx >= rdiv * rdiv) return;
     uint j = idx / rdiv;
     uint i = idx % rdiv;
