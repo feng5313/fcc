@@ -458,7 +458,7 @@ void SoftBodyDeformer::rebuild(int div) {
             if (!isEdgeVertex(i, j)) {
                 p.invMass = 1.0f;
                 freeCount++;
-                float velPhys = g_config.sbInitialImpulse * maxEdgeRatio;
+                float velPhys = applyImpulse ? g_config.sbInitialImpulse * maxEdgeRatio : 0;
                 p.prevY = p.restY - velPhys;
             }
         } else {
@@ -645,11 +645,11 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                 if (anchorSlot >= 0 && anchorSlot < 4)
                     clothAnchors[anchorSlot] = idx;
             } else if (isCurveEdge) {
-                // 曲线边缘: 高质量(低invMass)而非完全固定
-                // 这样布料拖动可以通过PBD约束带动柔体边缘→传播到柔体内部
-                // 但边缘高惯性保持稳定, 不像自由质点那样乱晃
-                p.invMass = 1.0f / (g_config.sbMass * 50.0f);  // 50倍质量=极高惯性
-                p.boundaryFade = 0;
+                // 曲线边缘: 正常柔体质量, 小bf(渲染轻微变形)
+                // 布料拖动→PBD传播→边缘位移→带动柔体内部
+                p.invMass = 1.0f;
+                freeCount++;
+                p.boundaryFade = 0.15f;  // 边缘少量变形, 主要靠PBD从布料传播
             } else {
                 p.invMass = 1.0f;
                 freeCount++;
@@ -657,8 +657,8 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
 
                 // 初始冲量: 重叠区域取平均值
                 if (curveHitCount > 0) {
-                    p.prevY = my - g_config.sbInitialImpulse * maxEdgeRatio;
-                } else if (g_config.sbClothInitialImpulse > 0.0f) {
+                    p.prevY = applyImpulse ? my - g_config.sbInitialImpulse * maxEdgeRatio : my;
+                } else if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
                     p.prevY = my - g_config.sbClothInitialImpulse;
                 }
             }
@@ -838,7 +838,7 @@ void SoftBodyDeformer::rebuildFullMesh() {
                 p.boundaryFade = -1.0f;
 
                 // 初始冲量: 直接物理位移(米), 随机方向晃动
-                if (g_config.sbClothInitialImpulse > 0.0f) {
+                if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
                     p.prevX = p.restX - cosf(clothImpulseAngle) * g_config.sbClothInitialImpulse;
                     p.prevY = p.restY - sinf(clothImpulseAngle) * g_config.sbClothInitialImpulse;
                 }

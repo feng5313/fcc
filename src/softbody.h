@@ -71,6 +71,7 @@ struct SoftBodyDeformer {
     bool active = false;
     bool fullMeshMode = false; // 无曲线时: 整张图片mesh作为柔体(布料效果)
     bool hybridMode = false;   // 有曲线+布料开关开: 曲线区域柔体 + 曲线外布料同时运行
+    bool applyImpulse = false; // 仅切图/首次加载时为true, 线框编辑触发的rebuild为false
 
     std::vector<SBParticle> particles;  // [particleCount]
     std::vector<SBConstraint> constraints;

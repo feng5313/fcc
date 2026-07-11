@@ -258,6 +258,9 @@ void checkSoftBodyRebuild() {
     }
 
     if (needRebuild) {
+        // 初始冲量仅在切图/首次加载时触发, 线框编辑/缩放/config变化不触发
+        g_softbody.applyImpulse = imgChanged || (g_viewer.textureId != s_lastTextureId);
+
         if (render::g_backend && g_mesh != render::INVALID_MESH)
             s_meshDiv = render::g_backend->getMeshDivisions(g_mesh);
         if (s_meshDiv < 16) s_meshDiv = g_config.sbMeshDivisions;

@@ -69,12 +69,25 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     if (mode == 2) {
         // 混合模式: bf>0=曲线内, bf<0=布料(上传时取负)
-        // 全部无重力, 统一弹簧刚度(clothSpringK), 保证PBD和弹簧目标一致
-        // 曲线/布料区别仅在质量(惯性)和boundaryFade(变形程度)
+        bool isCurve = (bf > 0.0);
         float realBf = abs(bf);
         float dragEff2 = p1.x * realBf;
-        acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
-        acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
+        if (isCurve) {
+            // 曲线内: 用curveSpringK(p5.z) + 穹顶效果, 更强弹性
+            float kCurve = p5.z;
+            float edgeFactor = 1.0 - realBf;
+            float edgeWeak = edgeFactor * edgeFactor;
+            float domeH = p1.w;
+            float stability = max(0.05, 1.0 - domeH * edgeWeak * 5.0);
+            float kEff = kCurve * stability;
+            acc.x = -kEff * (pos.x - restXY.x) / mass - p1.y * dragEff2;
+            acc.y = -kEff * (pos.y - restXY.y) / mass - p1.z * dragEff2;
+        } else {
+            // 布料: 标准弹簧
+            acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
+            acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
+        }
+    } else if (mode == 1) {
     } else if (mode == 1) {
         // 纯布料: 无重力, 只弹簧+阻尼
         float dragEff2 = p1.x * bf;
