@@ -94,12 +94,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
         acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
         acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
     } else {
-        // 曲线模式: 重力+弹簧+穹顶, 重力预补偿
+        // 曲线模式: 重力+弹簧, 重力预补偿
+        // stability=bf²: 中心硬(bf→1), 边缘软(bf→0)
+        // 与mode 2和CPU一致, 保证重叠区域(平均bf)有正确的柔体效果
         float g = p0.z;
-        float edgeFactor = 1.0 - bf;
-        float edgeWeak = edgeFactor * edgeFactor;
-        float domeH = p1.w;
-        float stability = max(0.05, 1.0 - domeH * edgeWeak * 5.0);
+        float stability = max(0.05, bf * bf);
         float kEff = k * stability;
         float gravityOffset = (kEff > 1e-6) ? (g * mass / kEff) : 0.0;
         float dragEff = p1.x * bf;
@@ -162,23 +161,47 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 bufPrev[idx].x -= nx * s;
                 bufPrev[idx].y -= ny * s;
             } else if (baseType == 2) {
-                // drag: 速度驱动, 限制单步最大位移防止爆炸
-                float sc = p5.y;
-                float dragDX = p4.z - (p3.z * 2.0 - 1.0) * sc;
-                float dragDY = p4.w - (p3.w * 2.0 - 1.0) * sc;
-                float restX = prev.z, restY = prev.w;
-                float goalX = restX + dragDX * falloff;
-                float goalY = restY + dragDY * falloff;
-                // 限制目标点到当前位置的最大偏移(每步最多移动5%物理尺度)
-                float maxDrag = scale * 0.05;
-                float2 toGoal = float2(goalX - newPos.x, goalY - newPos.y);
-                float goalDist = length(toGoal);
-                if (goalDist > maxDrag) {
-                    toGoal = toGoal * (maxDrag / goalDist);
+                // PBD drag: 仅pin抓取点附近的粒子(2-3网格单元)
+                // PBD约束自然传播位移 → 由鼠标向四周波浪式带动
+                // 不再对整个dragRadius内粒子施加相同方向力(那会导致刚性块移动)
+                float sc = p5.y;  // sbScale
+                float gridDiv = max(1.0, (float)p2.y);
+                float gridSpacing = sc * 2.0 / gridDiv;
+                float pinR = gridSpacing * 3.0;  // pin半径=3网格单元
+                float pinR2 = pinR * pinR;
+                
+                // 粒子到抓取中心的物理空间距离
+                float grabX = (p3.z * 2.0 - 1.0) * sc;
+                float grabY = (p3.w * 2.0 - 1.0) * sc;
+                float dxPin = newPos.x - grabX;
+                float dyPin = newPos.y - grabY;
+                float dist2Pin = dxPin*dxPin + dyPin*dyPin;
+                
+                if (dist2Pin < pinR2) {
+                    // smoothstep权重: 中心完全pin, 边缘部分pin
+                    float tp = 1.0 - sqrt(dist2Pin) / pinR;
+                    float wp = tp * tp * (3.0 - 2.0 * tp);
+                    
+                    // 目标位置 = rest + 拖拽位移 * 权重
+                    float dragDX = p4.z - grabX;
+                    float dragDY = p4.w - grabY;
+                    float goalX = restXY.x + dragDX * wp;
+                    float goalY = restXY.y + dragDY * wp;
+                    
+                    // 每帧限制移动量, 平滑收敛
+                    float maxDrag = scale * 0.05;
+                    float2 toGoal = float2(goalX - newPos.x, goalY - newPos.y);
+                    float goalDist = length(toGoal);
+                    if (goalDist > maxDrag) toGoal *= (maxDrag / goalDist);
+                    
+                    float dragStr = p5.x;
+                    newPos.x += toGoal.x * dragStr;
+                    newPos.y += toGoal.y * dragStr;
+                    bufPos[idx].xy = newPos;
+                    // prev=pos → 零速度(pinned), PBD传播产生邻居速度
+                    bufPrev[idx].xy = newPos;
                 }
-                float dragStr = p5.x;
-                bufPrev[idx].x = newPos.x - toGoal.x * dragStr;
-                bufPrev[idx].y = newPos.y - toGoal.y * dragStr;
+                // pin半径外的粒子: 不直接拖动, PBD约束自然传播位移
             } else if (baseType == 3) {
                 float s = p4.x * falloff;
                 float maxImpl = scale * 0.1;
@@ -545,15 +568,16 @@ void uploadParticles(const GPUParticleInit* particles, int count,
         s_bufRenderSize = renderCount;
     }
 
-    // 上传粒子数据
-    std::vector<f4> posData(need), prevData(need);
-    for (int i = 0; i < need; i++) {
+    // 上传粒子数据 — 必须填充整个GPU缓冲区大小（pDstBox=nullptr时D3D11拷贝整个缓冲区）
+    int uploadCount = std::max(need, s_maxParticles);
+    std::vector<f4> posData(uploadCount), prevData(uploadCount);
+    for (int i = 0; i < uploadCount; i++) {
         if (i < count) {
             auto& p = particles[i];
             posData[i] = {p.px, p.py, p.boundaryFade, p.invMass};
             prevData[i] = {p.prevX, p.prevY, p.restX, p.restY};
         } else {
-            posData[i] = {0,0,0,-1.0f};
+            posData[i] = {0,0,0,-1.0f};  // inactive
             prevData[i] = {0,0,0,0};
         }
     }
@@ -580,10 +604,15 @@ void uploadConstraints(const int* conP0, const int* conP1, const float* conRest,
         s_maxConstraints = conCount;
     }
 
-    // 上传约束数据 float4(p0, p1, restLength, 0)
-    std::vector<f4> conData(conCount > 0 ? conCount : 1);
-    for (int i = 0; i < conCount; i++) {
-        conData[i] = {(float)conP0[i], (float)conP1[i], conRest[i], 0.0f};
+    // 上传约束数据 float4(p0, p1, restLength, 0) — 必须填充整个GPU缓冲区大小
+    int uploadConCount = std::max(conCount > 0 ? conCount : 1, s_maxConstraints);
+    std::vector<f4> conData(uploadConCount);
+    for (int i = 0; i < uploadConCount; i++) {
+        if (i < conCount) {
+            conData[i] = {(float)conP0[i], (float)conP1[i], conRest[i], 0.0f};
+        } else {
+            conData[i] = {0, 0, 0, 0};  // dummy
+        }
     }
     if (conCount > 0) {
         g_dx11.context->UpdateSubresource(s_bufCon, 0, nullptr, conData.data(), 0, 0);
@@ -634,7 +663,11 @@ void uploadConstraints(const int* conP0, const int* conP1, const float* conRest,
     std::vector<int> writePos(s_numColors, 0);
     for (int c = 1; c < s_numColors; c++) writePos[c] = s_colorStarts[c];
 
-    std::vector<f4> sortedCon(conCount > 0 ? conCount : 1);
+    // 按颜色重排约束 — 同样填充到GPU缓冲区大小
+    std::vector<f4> sortedCon(uploadConCount);
+    for (int i = 0; i < uploadConCount; i++) {
+        sortedCon[i] = {0, 0, 0, 0};  // dummy placeholder
+    }
     for (int ci = 0; ci < conCount; ci++) {
         int c = conColor[ci];
         int dst = writePos[c]++;

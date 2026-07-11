@@ -599,7 +599,7 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
             p.px = mx;     p.py = my;
             p.prevX = mx;  p.prevY = my;
             p.curveIdx = -1;
-            p.curveMask = 1; // 全局布料
+            p.curveMask = 1u; // bit 0 = 全局布料flag
 
             // 检查是否在曲线内 — 重叠区域融合(平均值)
             float iu = (u - imgMinX) / rangeX;
@@ -609,20 +609,18 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
             float bestDistB = -1.0f;
             int curveHitCount = 0;
             float maxEdgeRatio = 0;  // 重叠区域取最大边距比=最强冲量
-            float minNormDist = 1e9f; // 最小归一化距离→边缘判定
 
             for (int ci = 0; ci < (int)curves.size(); ci++) {
                 const auto& curve = curves[ci];
                 if (iu < curve.bbMin.x || iu > curve.bbMax.x ||
                     iv < curve.bbMin.y || iv > curve.bbMax.y) continue;
                 if (!pointInPolygon(iu, iv, curve.densePath)) continue;
-                mask |= (1u << ci);
+                // 曲线bit从bit 1开始, bit 0保留给布料flag (避免冲突)
+                mask |= (1u << (ci + 1));
                 float dB = distToPolygon(iu, iv, curve.densePath);
                 float refR = std::max(curves[ci].radiusX, curves[ci].radiusY);
                 float er = std::min(dB / std::max(1e-6f, refR), 1.0f);
                 if (er > maxEdgeRatio) maxEdgeRatio = er;
-                float normDist = dB / std::max(1e-6f, refR);
-                if (normDist < minNormDist) minNormDist = normDist;
                 curveHitCount++;
                 if (dB > bestDistB) {
                     bestDistB = dB;
@@ -633,9 +631,15 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
             p.curveMask |= mask;
             p.curveIdx = bestCurve;
 
-            // 边缘判定: 使用所有曲线中最小的归一化距离
-            float fadeThresh = 2.0f / (pdiv - 1);
-            bool isCurveEdge = (curveHitCount > 0 && minNormDist < fadeThresh);
+            // 边缘判定: 邻居法 — 4邻居中有布料粒子(curveIdx<0)或越界则为曲线边缘
+            // 比minNormDist更准确: 重叠区域中靠近某曲线边界但深处另一曲线的粒子不会被误判为边缘
+            auto checkNbEdge = [&](int ni, int nj) -> bool {
+                if (ni < 0 || ni >= pdiv || nj < 0 || nj >= pdiv) return true;
+                return particles[nj * pdiv + ni].curveIdx < 0;
+            };
+            bool isCurveEdge = (curveHitCount > 0 &&
+                (checkNbEdge(pi-1, pj) || checkNbEdge(pi+1, pj) ||
+                 checkNbEdge(pi, pj-1) || checkNbEdge(pi, pj+1)));
 
             // 布料锚点: 图片中心区域四角
             bool isAnchor = ((pi == ax0 || pi == ax1) && (pj == ay0 || pj == ay1));
@@ -1305,7 +1309,8 @@ int SoftBodyDeformer::grabNearest(float normU, float normV, float maxRadius) {
 }
 
 // ============================================================================
-// dragGrabbed — 拖拽：布料模式拖动4锚点, 曲线模式高斯衰减拖动
+// dragGrabbed — 拖拽：PBD pin方式, 仅pin抓取点附近粒子, 由PBD传播
+// 与GPU drag一致: pin半径=2-3网格单元, 不再对整个dragRadius施加刚性位移
 // ============================================================================
 void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     if (draggedIdx < 0 || draggedIdx >= (int)particles.size()) { draggedIdx = -1; return; }
@@ -1317,30 +1322,40 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
     auto& center = particles[draggedIdx];
     if (center.invMass <= 0) { draggedIdx = -1; return; }
 
-    // 拖拽参数: 混合模式下根据拖动点类型选择
+    // 拖拽参数
     bool dragInCurve = hybridMode && center.curveIdx >= 0;
-    float dragRadius, dragStrength, dragBreak;
+    float dragBreak;
     if (dragInCurve) {
-        dragRadius = g_config.sbRmbDragRadius;
-        dragStrength = g_config.sbRmbDragStrength;
         dragBreak = g_config.sbRmbDragBreak;
     } else if (fullMeshMode || (hybridMode && center.curveIdx < 0)) {
-        dragRadius = g_config.sbClothRmbDragRadius;
-        dragStrength = g_config.sbClothRmbDragStrength;
         dragBreak = g_config.sbClothRmbDragBreak;
     } else {
-        dragRadius = g_config.sbRmbDragRadius;
-        dragStrength = g_config.sbRmbDragStrength;
         dragBreak = g_config.sbRmbDragBreak;
     }
 
-    float dispNDC_X = (targetX - center.restX) / scale;
-    float dispNDC_Y = (targetY - center.restY) / scale;
-    float dispNDC = sqrtf(dispNDC_X * dispNDC_X + dispNDC_Y * dispNDC_Y);
+    // 截断检查
+    float grabX = (dragCenterU * 2.0f - 1.0f) * scale;
+    float grabY = (dragCenterV * 2.0f - 1.0f) * scale;
+    float dragDX = targetX - grabX;
+    float dragDY = targetY - grabY;
+    float dispNDC = sqrtf(dragDX * dragDX + dragDY * dragDY) / scale;
     if (dispNDC > dragBreak) { draggedIdx = -1; return; }
-    float sigma2 = dragRadius * dragRadius * 0.5f;
-    float dragDirX = targetX - center.restX;
-    float dragDirY = targetY - center.restY;
+
+    // pin半径: 3网格单元 (与GPU一致)
+    int div = std::max(physDiv, meshDiv);
+    float gridSpacing = scale * 2.0f / std::max(1, div);
+    float pinRadius = gridSpacing * 3.0f;
+    float pinRadius2 = pinRadius * pinRadius;
+
+    // 拖拽力度
+    float dragStrength;
+    if (dragInCurve) {
+        dragStrength = g_config.sbRmbDragStrength;
+    } else if (fullMeshMode) {
+        dragStrength = g_config.sbClothRmbDragStrength;
+    } else {
+        dragStrength = g_config.sbRmbDragStrength;
+    }
 
     for (int idx : activeIndices) {
         if (particles[idx].invMass <= 0) continue;
@@ -1348,23 +1363,39 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
 
         // 混合模式: 只拖动同区域的粒子
         if (hybridMode) {
-            if (dragInCurve && p.curveIdx < 0) continue;  // 拖柔体时跳过布料
-            if (!dragInCurve && p.curveIdx >= 0) continue; // 拖布料时跳过柔体
+            if (dragInCurve && p.curveIdx < 0) continue;
+            if (!dragInCurve && p.curveIdx >= 0) continue;
         }
 
-        float cu = p.ndcX * 0.5f + 0.5f - dragCenterU;
-        float cv = p.ndcY * 0.5f + 0.5f - dragCenterV;
-        float cd2 = cu * cu + cv * cv;
-        if (cd2 > dragRadius * dragRadius) continue;
-        float falloff = expf(-cd2 / sigma2);
-        float goalOffsetX = dragDirX * falloff;
-        float goalOffsetY = dragDirY * falloff;
-        float curOffsetX = p.px - p.restX;
-        float curOffsetY = p.py - p.restY;
-        float fx = (goalOffsetX - curOffsetX) * dragStrength;
-        float fy = (goalOffsetY - curOffsetY) * dragStrength;
-        p.prevX = p.px - fx;
-        p.prevY = p.py - fy;
+        // 粒子到抓取中心的物理空间距离
+        float dx = p.px - grabX;
+        float dy = p.py - grabY;
+        float dist2 = dx * dx + dy * dy;
+        if (dist2 > pinRadius2) continue;  // pin半径外不直接拖动
+
+        // smoothstep权重
+        float t = 1.0f - sqrtf(dist2) / pinRadius;
+        float w = t * t * (3.0f - 2.0f * t);
+
+        // 目标 = rest + 拖拽位移 * 权重
+        float goalX = p.restX + dragDX * w;
+        float goalY = p.restY + dragDY * w;
+
+        // 限制每帧移动量
+        float maxStep = scale * 0.05f;
+        float toGoalX = goalX - p.px;
+        float toGoalY = goalY - p.py;
+        float toGoalLen = sqrtf(toGoalX * toGoalX + toGoalY * toGoalY);
+        if (toGoalLen > maxStep) {
+            toGoalX *= maxStep / toGoalLen;
+            toGoalY *= maxStep / toGoalLen;
+        }
+
+        // 移动粒子 (pin方式: prev=pos → 零速度, PBD传播)
+        p.px += toGoalX * dragStrength;
+        p.py += toGoalY * dragStrength;
+        p.prevX = p.px;  // 零Verlet速度
+        p.prevY = p.py;
     }
 }
 
