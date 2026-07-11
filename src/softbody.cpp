@@ -427,6 +427,13 @@ void SoftBodyDeformer::rebuild(int div) {
     };
 
     // ================================================================
+    // 初始冲量随机方向 (XY平面, 每次rebuild随机一次)
+    // ================================================================
+    static unsigned int s_rngCurve = 67890;
+    s_rngCurve ^= s_rngCurve << 13; s_rngCurve ^= s_rngCurve >> 17; s_rngCurve ^= s_rngCurve << 5;
+    float impulseAngle = (s_rngCurve / 4294967296.0f) * 6.2831853f;
+
+    // ================================================================
     // 标记边缘/内部
     // ================================================================
     int freeCount = 0;
@@ -492,7 +499,9 @@ void SoftBodyDeformer::rebuild(int div) {
                 p.invMass = 1.0f;
                 freeCount++;
                 float velPhys = applyImpulse ? g_config.sbInitialImpulse * avgEdgeRatio : 0;
-                p.prevY = p.restY - velPhys;
+                // 水平方向概率提高50%: Y分量减半
+                p.prevX = p.restX - cosf(impulseAngle) * velPhys;
+                p.prevY = p.restY - sinf(impulseAngle) * velPhys * 0.5f;
             }
         }
     }
@@ -540,16 +549,11 @@ void SoftBodyDeformer::rebuild(int div) {
         }
     }
 
-    // 质量设置: sb_mass=总质量(kg), 均分到每个活跃质点
-    int curveCount = 0, clothCount = 0;
-    for (int idx : activeIndices) {
-        if (particles[idx].invMass > 0) {
-            if (hybridMode && particles[idx].curveIdx < 0) clothCount++;
-            else curveCount++;
-        }
-    }
-    float massPerCurve = (curveCount > 0 && g_config.sbMass > 1e-6f) ? g_config.sbMass / curveCount : 1e-6f;
-    float massPerCloth = (clothCount > 0 && g_config.sbClothMass > 1e-6f) ? g_config.sbClothMass / clothCount : 1e-6f;
+    // 质量设置: 基于固定物理网格密度, 与曲线面积无关
+    // massPerParticle = totalMass / physDiv² (每粒子代表固定面积, 材质行为恒定)
+    float gridCells = (float)(physDiv * physDiv);
+    float massPerCurve = g_config.sbMass / gridCells;
+    float massPerCloth = g_config.sbClothMass / gridCells;
     float invMassCurve = 1.0f / massPerCurve;
     float invMassCloth = 1.0f / massPerCloth;
     for (int idx : activeIndices) {
@@ -604,6 +608,11 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
 
     float scale = g_config.sbScale;
     int freeCount = 0;
+
+    // 初始冲量随机方向 (XY平面, 每次rebuild随机一次)
+    static unsigned int s_rngHybrid = 24680;
+    s_rngHybrid ^= s_rngHybrid << 13; s_rngHybrid ^= s_rngHybrid >> 17; s_rngHybrid ^= s_rngHybrid << 5;
+    float hybridImpulseAngle = (s_rngHybrid / 4294967296.0f) * 6.2831853f;
 
     // 布料锚点: 图片中心区域
     float shrinkRatio = 0.60f;
@@ -696,11 +705,14 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                 freeCount++;
                 p.boundaryFade = -1.0f; // 待计算
 
-                // 初始冲量: 重叠区域取平均值
+                // 初始冲量: XY平面随机方向, 水平方向概率提高50%(Y分量减半)
                 if (curveHitCount > 0) {
-                    p.prevY = applyImpulse ? my - g_config.sbInitialImpulse * maxEdgeRatio : my;
+                    float velPhys = applyImpulse ? g_config.sbInitialImpulse * maxEdgeRatio : 0;
+                    p.prevX = p.restX - cosf(hybridImpulseAngle) * velPhys;
+                    p.prevY = p.restY - sinf(hybridImpulseAngle) * velPhys * 0.5f;
                 } else if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
-                    p.prevY = my - g_config.sbClothInitialImpulse;
+                    p.prevX = p.restX - cosf(hybridImpulseAngle) * g_config.sbClothInitialImpulse;
+                    p.prevY = p.restY - sinf(hybridImpulseAngle) * g_config.sbClothInitialImpulse * 0.5f;
                 }
             }
 
@@ -772,16 +784,10 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
         }
     }
 
-    // 质量设置: 总质量均分到每个活跃质点
-    int curveCount = 0, clothCount = 0;
-    for (int idx : activeIndices) {
-        if (particles[idx].invMass > 0) {
-            if (particles[idx].curveIdx >= 0) curveCount++;
-            else clothCount++;
-        }
-    }
-    float massPerCurve = (curveCount > 0 && g_config.sbMass > 1e-6f) ? g_config.sbMass / curveCount : 1e-6f;
-    float massPerCloth = (clothCount > 0 && g_config.sbClothMass > 1e-6f) ? g_config.sbClothMass / clothCount : 1e-6f;
+    // 质量设置: 基于固定物理网格密度, 与曲线面积无关
+    float gridCells = (float)(physDiv * physDiv);
+    float massPerCurve = g_config.sbMass / gridCells;
+    float massPerCloth = g_config.sbClothMass / gridCells;
     float invMassCloth = 1.0f / massPerCloth;
     float invMassCurve = 1.0f / massPerCurve;
     for (int idx : activeIndices) {
@@ -888,10 +894,10 @@ void SoftBodyDeformer::rebuildFullMesh() {
                 // boundaryFade临时设为-1标记"待计算"，后面统一根据到锚点距离设置
                 p.boundaryFade = -1.0f;
 
-                // 初始冲量: 直接物理位移(米), 随机方向晃动
+                // 初始冲量: 直接物理位移(米), 随机方向, 水平概率提高50%(Y减半)
                 if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
                     p.prevX = p.restX - cosf(clothImpulseAngle) * g_config.sbClothInitialImpulse;
-                    p.prevY = p.restY - sinf(clothImpulseAngle) * g_config.sbClothInitialImpulse;
+                    p.prevY = p.restY - sinf(clothImpulseAngle) * g_config.sbClothInitialImpulse * 0.5f;
                 }
             }
 
@@ -959,11 +965,9 @@ void SoftBodyDeformer::rebuildFullMesh() {
         }
     }
 
-    // 设置每质点质量: 总质量均分
-    int freeNum = 0;
-    for (int idx : activeIndices)
-        if (particles[idx].invMass > 0) freeNum++;
-    float massPer = (freeNum > 0 && g_config.sbClothMass > 1e-6f) ? g_config.sbClothMass / freeNum : 1e-6f;
+    // 设置每质点质量: 基于固定物理网格密度
+    float gridCells = (float)(physDiv * physDiv);
+    float massPer = g_config.sbClothMass / gridCells;
     float invMassPerParticle = 1.0f / massPer;
     for (int idx : activeIndices) {
         if (particles[idx].invMass > 0)
@@ -1078,11 +1082,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
         clothDragInf = g_config.sbDragInfluence;
     }
 
-    // sb_mass现在是总质量, 需转为单质点质量用于omega计算
-    int activeFree = 0;
-    for (int idx : activeIndices)
-        if (particles[idx].invMass > 0) activeFree++;
-    float perParticleMass = clothMass / std::max(1, activeFree);
+    // 每质点质量基于固定物理网格密度, 与曲线面积无关
+    float perParticleMass = clothMass / (float)(physDiv * physDiv);
 
     // 混合模式: 布料弹簧刚度按网格分辨率缩放
     float clothSpringKScaled = clothSpringK;

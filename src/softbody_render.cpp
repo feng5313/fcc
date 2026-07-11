@@ -379,18 +379,15 @@ void updateSoftBody(float dt) {
                 physDragInf = g_config.sbDragInfluence;
             }
 
-            // sb_mass现在是总质量, 按活跃质点数均分
-            int activeFree = 0;
-            int curveFree = 0, clothFree = 0;
-            for (int idx : g_softbody.activeIndices) {
-                if (g_softbody.particles[idx].invMass > 0) {
-                    activeFree++;
-                    if (g_softbody.hybridMode) {
-                        if (g_softbody.particles[idx].curveIdx >= 0) curveFree++;
-                        else clothFree++;
-                    }
+            // 曲线粒子计数用于hybrid模式判断
+            int curveFree = 0;
+            if (g_softbody.hybridMode) {
+                for (int idx : g_softbody.activeIndices) {
+                    if (g_softbody.particles[idx].invMass > 0 && g_softbody.particles[idx].curveIdx >= 0)
+                        curveFree++;
                 }
             }
+            float gridCells = (float)(g_softbody.physDiv * g_softbody.physDiv);
 
             // 混合模式: 弹簧刚度需按网格分辨率缩放
             // sb_cloth_spring_k设计用于sb_cloth_mesh_divisions网格, 混合模式用256网格
@@ -401,13 +398,13 @@ void updateSoftBody(float dt) {
             }
 
             float kEff = clothSpringKScaled * physStiffness;
-            float perParticleMass = physMass / std::max(1, activeFree);
+            float perParticleMass = physMass / gridCells;
             float omega = sqrtf(kEff / std::max(perParticleMass, 1e-6f));
 
             // 混合模式: 曲线omega可能更大, 取最大值决定子步数
             float curveDampingVal = 0;
             if (g_softbody.hybridMode && curveFree > 0) {
-                float curvePerMass = g_config.sbMass / curveFree;
+                float curvePerMass = g_config.sbMass / gridCells;
                 float curveKEff = g_config.sbSpringK * g_config.sbStiffness;
                 float omegaCurve = sqrtf(curveKEff / std::max(curvePerMass, 1e-6f));
                 omega = std::max(omega, omegaCurve);
@@ -430,7 +427,7 @@ void updateSoftBody(float dt) {
 
             // 曲线damping用精确actualDt重算
             if (g_softbody.hybridMode && curveFree > 0) {
-                float curvePerMass = g_config.sbMass / curveFree;
+                float curvePerMass = g_config.sbMass / gridCells;
                 float curveKEff = g_config.sbSpringK * g_config.sbStiffness;
                 float omegaCurve = sqrtf(curveKEff / std::max(curvePerMass, 1e-6f));
                 float zetaCurve = std::clamp(g_config.sbDamping, 0.0f, 1.0f);
