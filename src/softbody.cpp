@@ -430,9 +430,10 @@ void SoftBodyDeformer::rebuild(int div) {
             continue;
         }
 
-        // 曲线内粒子: 原有柔体逻辑
-        float distB = 0.0f;
-        float refR = 1.0f;
+        // 曲线内粒子: 重叠区域融合(平均值)
+        float fadeSum = 0.0f;
+        int curveCount = 0;
+        float edgeRatioSum = 0.0f;
         for (int ci2 = 0; ci2 < (int)curves.size(); ci2++) {
             const auto& curve2 = curves[ci2];
             if (iu < curve2.bbMin.x || iu > curve2.bbMax.x ||
@@ -442,26 +443,25 @@ void SoftBodyDeformer::rebuild(int div) {
                 continue;
             float dB2 = distToPolygon(iu, iv, curve2.densePath);
             float refR2 = std::max(curve2.radiusX, curve2.radiusY);
-            if (dB2 > distB) {
-                distB = dB2;
-                refR = refR2;
-            }
+            float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
+            float fadeRange2 = std::max(refR2 * 0.5f, cellSizeImg * 24.0f);
+            float rawFade2 = std::min(dB2 / fadeRange2, 1.0f);
+            fadeSum += rawFade2 * rawFade2 * (3.0f - 2.0f * rawFade2);
+            edgeRatioSum += std::min(dB2 / refR2, 1.0f);
+            curveCount++;
         }
-        float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
-        float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
-        float rawFade = std::min(distB / fadeRange, 1.0f);
-        p.boundaryFade = rawFade * rawFade * (3.0f - 2.0f * rawFade);
-
-        if (isEdgeVertex(i, j)) {
-            p.invMass = 0;
-            p.prevY = p.restY;
+        if (curveCount > 0) {
+            // 重叠区域取平均值
+            p.boundaryFade = fadeSum / curveCount;
+            float avgEdgeRatio = edgeRatioSum / curveCount;
+            if (!isEdgeVertex(i, j)) {
+                p.invMass = 1.0f;
+                freeCount++;
+                float velPhys = g_config.sbInitialImpulse * avgEdgeRatio;
+                p.prevY = p.restY - velPhys;
+            }
         } else {
-            p.invMass = 1.0f;
-            freeCount++;
-            float edgeRatio = std::min(distB / refR, 1.0f);
-            // 初始冲量: 直接是物理位移(米), 不乘omega*scale
-            float velPhys = g_config.sbInitialImpulse * edgeRatio;
-            p.prevY = p.restY - velPhys;
+            p.boundaryFade = 0;
         }
     }
 
@@ -597,12 +597,15 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
             p.curveIdx = -1;
             p.curveMask = 1; // 全局布料
 
-            // 检查是否在曲线内
+            // 检查是否在曲线内 — 重叠区域融合(平均值)
             float iu = (u - imgMinX) / rangeX;
             float iv = (v - imgMinY) / rangeY;
             uint32_t mask = 0;
             int bestCurve = -1;
             float bestDistB = -1.0f;
+            int curveHitCount = 0;
+            float edgeRatioSum = 0.0f;
+            float minNormDist = 1e9f; // 最小归一化距离→边缘判定
 
             for (int ci = 0; ci < (int)curves.size(); ci++) {
                 const auto& curve = curves[ci];
@@ -611,24 +614,23 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                 if (!pointInPolygon(iu, iv, curve.densePath)) continue;
                 mask |= (1u << ci);
                 float dB = distToPolygon(iu, iv, curve.densePath);
+                float refR = std::max(curves[ci].radiusX, curves[ci].radiusY);
+                edgeRatioSum += std::min(dB / std::max(1e-6f, refR), 1.0f);
+                float normDist = dB / std::max(1e-6f, refR);
+                if (normDist < minNormDist) minNormDist = normDist;
+                curveHitCount++;
                 if (dB > bestDistB) {
                     bestDistB = dB;
                     bestCurve = ci;
                 }
             }
 
-            p.curveMask |= mask; // 布料mask | 曲线mask
+            p.curveMask |= mask;
             p.curveIdx = bestCurve;
 
-            // 判定是否为曲线边缘点(曲线内接近边界的点)
-            bool isCurveEdge = false;
-            if (bestCurve >= 0) {
-                // bestDistB是到曲线边界的距离, 距离<阈值则为边缘
-                float fadeThresh = 2.0f / (pdiv - 1); // 2个网格间距
-                float normDist = bestDistB / std::max(1e-6f, 
-                    std::max(curves[bestCurve].radiusX, curves[bestCurve].radiusY));
-                isCurveEdge = (normDist < fadeThresh);
-            }
+            // 边缘判定: 使用所有曲线中最小的归一化距离
+            float fadeThresh = 2.0f / (pdiv - 1);
+            bool isCurveEdge = (curveHitCount > 0 && minNormDist < fadeThresh);
 
             // 布料锚点: 图片中心区域四角
             bool isAnchor = ((pi == ax0 || pi == ax1) && (pj == ay0 || pj == ay1));
@@ -639,7 +641,6 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                 if (anchorSlot >= 0 && anchorSlot < 4)
                     clothAnchors[anchorSlot] = idx;
             } else if (isCurveEdge) {
-                // 曲线边缘点固定: 形成边界条件, 弹簧恢复力有锚定
                 p.invMass = 0;
                 p.boundaryFade = 0;
             } else {
@@ -647,11 +648,10 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                 freeCount++;
                 p.boundaryFade = -1.0f; // 待计算
 
-                // 初始冲量: 直接物理位移(米), 仅曲线内粒子
-                if (bestCurve >= 0) {
-                    float edgeRatio = std::min(bestDistB / std::max(1e-6f,
-                        std::max(curves[bestCurve].radiusX, curves[bestCurve].radiusY)), 1.0f);
-                    p.prevY = my - g_config.sbInitialImpulse * edgeRatio;
+                // 初始冲量: 重叠区域取平均值
+                if (curveHitCount > 0) {
+                    float avgEdgeRatio = edgeRatioSum / curveHitCount;
+                    p.prevY = my - g_config.sbInitialImpulse * avgEdgeRatio;
                 } else if (g_config.sbClothInitialImpulse > 0.0f) {
                     p.prevY = my - g_config.sbClothInitialImpulse;
                 }

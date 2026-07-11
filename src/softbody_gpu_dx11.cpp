@@ -93,10 +93,15 @@ void main(uint3 tid : SV_DispatchThreadID) {
         acc.x = -kEff * (pos.x - restXY.x) / mass - p1.y * dragEff;
         acc.y = -kEff * (pos.y - restXY.y + gravityOffset) / mass + g - p1.z * dragEff;
     }
-
     // 正常Verlet: 先保存prev, 再更新pos
+    // 速度clamp: 限制最大位移/步, 防止数值爆炸导致破面
+    float maxStep = scale * 0.5; // 单步最大移动=半个物理尺度
+    float2 rawVel = vel + acc * p0.x;
+    float velLen = length(rawVel);
+    if (velLen > maxStep) rawVel = rawVel * (maxStep / velLen);
+
     bufPrev[idx].xy = pos.xy;
-    float2 newPos = pos.xy + vel + acc * p0.x;
+    float2 newPos = pos.xy + rawVel;
     bufPos[idx].xy = newPos;
 
     // ================================================================
@@ -132,17 +137,38 @@ void main(uint3 tid : SV_DispatchThreadID) {
             float falloff = exp(-dist2 / max(radius2 * 0.5, 1e-12));
             float dist = sqrt(max(dist2, 1e-20));
             float nx = du / dist;
-            float ny = dv / dist;
-
             if (baseType == 1) {
+                // pokeDepth: 向外推开, 限制最大冲量
                 float s = p4.x * falloff;
+                float maxImpl = scale * 0.1; // 最大10%物理尺度
+                s = min(s, maxImpl);
                 bufPrev[idx].x -= nx * s;
                 bufPrev[idx].y -= ny * s;
             } else if (baseType == 2) {
+                // drag: 速度驱动, 限制单步最大位移防止爆炸
                 float sc = p5.y;
                 float dragDX = p4.z - (p3.z * 2.0 - 1.0) * sc;
                 float dragDY = p4.w - (p3.w * 2.0 - 1.0) * sc;
                 float restX = prev.z, restY = prev.w;
+                float goalX = restX + dragDX * falloff;
+                float goalY = restY + dragDY * falloff;
+                // 限制目标点到当前位置的最大偏移(每步最多移动5%物理尺度)
+                float maxDrag = scale * 0.05;
+                float2 toGoal = float2(goalX - newPos.x, goalY - newPos.y);
+                float goalDist = length(toGoal);
+                if (goalDist > maxDrag) {
+                    toGoal = toGoal * (maxDrag / goalDist);
+                }
+                float dragStr = p5.x;
+                bufPrev[idx].x = newPos.x - toGoal.x * dragStr;
+                bufPrev[idx].y = newPos.y - toGoal.y * dragStr;
+            } else if (baseType == 3) {
+                float s = p4.x * falloff;
+                float maxImpl = scale * 0.1;
+                s = min(s, maxImpl);
+                bufPrev[idx].x += nx * s;
+                bufPrev[idx].y += ny * s;
+            }
                 float goalX = restX + dragDX * falloff;
                 float goalY = restY + dragDY * falloff;
                 float dragStr = p5.x;
