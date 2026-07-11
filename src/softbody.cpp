@@ -18,6 +18,7 @@
 #include "softbody.h"
 #include "curve.h"
 #include "config.h"
+#include "viewer.h"
 #include "log.h"
 
 #include <algorithm>
@@ -1330,14 +1331,22 @@ void SoftBodyDeformer::pokeDepth(float normU, float normV, float impulse) {
         float du = p.ndcX * 0.5f + 0.5f - normU;
         float dv = p.ndcY * 0.5f + 0.5f - normV;
         float dist = sqrtf(du * du + dv * dv);
-        // 混合模式下根据点击区域选择参数
+        // 混合模式下根据点击区域选择参数 (曲线内→柔体, 曲线外→布料)
         float radius;
         if (hybridMode) {
             radius = clickInCurve ? g_config.sbRmbImpulseRadius : g_config.sbClothRmbImpulseRadius;
         } else {
             radius = fullMeshMode ? g_config.sbClothRmbImpulseRadius : g_config.sbRmbImpulseRadius;
         }
-        float falloff = expf(-(dist * dist) / (radius * radius * 0.5f));
+        // 圆形修正: 按图像长宽比缩放du, 使冲击区域在屏幕上为圆形
+        float imgAspect = 1.0f;
+        if (g_viewer.baseH > 0) imgAspect = g_viewer.baseW / g_viewer.baseH;
+        float duScaled = du * imgAspect;
+        float distCircular = sqrtf(duScaled * duScaled + dv * dv);
+        // smoothstep衰减: 中心1.0→边缘0, 无悬崖, 形成自然圆顶
+        float tNorm = (radius > 1e-10f) ? (1.0f - distCircular / radius) : 0.0f;
+        if (tNorm < 0) tNorm = 0;
+        float falloff = tNorm * tNorm * (3.0f - 2.0f * tNorm);
         // impulse单位=米, 用单位方向向外推
         if (dist > 1e-10f) {
             p.prevX -= (du / dist) * impulse * falloff;

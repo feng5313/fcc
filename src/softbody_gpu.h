@@ -60,6 +60,7 @@ struct GPUPhysicsParams {
     int   domeCount;        // 穹顶曲线数量(0=无穹顶)
     float maxStretchSB;     // 柔体最大拉伸倍率(restLen * 此值)
     float maxStretchCloth;  // 布料最大拉伸倍率
+    float imgAspect;        // 图像长宽比(width/height), 用于冲击区域圆形修正
 };
 
 // ---- GPU引擎状态 ----

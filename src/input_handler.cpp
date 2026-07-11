@@ -885,8 +885,6 @@ static void processMouse(double curTime) {
                 // 单击: 仅线框隐藏时施加深度冲量
                 if (!g_overlay.visible && g_softbody.active && v.dimsLoaded) {
                     ImVec2 npos = screenToNorm(cursorPos);
-                    float impulse = g_softbody.fullMeshMode ? g_config.sbClothRmbImpulse : g_config.sbRmbImpulse;
-                    float radius = g_softbody.fullMeshMode ? g_config.sbClothRmbImpulseRadius : g_config.sbRmbImpulseRadius;
                     // 判断点击在曲线内还是外
                     bool clickInCurve = false;
                     if (g_softbody.hybridMode) {
@@ -898,6 +896,18 @@ static void processMouse(double curTime) {
                                 }
                             }
                         }
+                    }
+                    // 混合模式: 曲线内→柔体参数, 曲线外→布料参数
+                    float impulse, radius;
+                    if (g_softbody.hybridMode && clickInCurve) {
+                        impulse = g_config.sbRmbImpulse;
+                        radius = g_config.sbRmbImpulseRadius;
+                    } else if (g_softbody.fullMeshMode) {
+                        impulse = g_config.sbClothRmbImpulse;
+                        radius = g_config.sbClothRmbImpulseRadius;
+                    } else {
+                        impulse = g_config.sbRmbImpulse;
+                        radius = g_config.sbRmbImpulseRadius;
                     }
                     int pokeType = (g_softbody.hybridMode && clickInCurve) ? 11 : 1;
                     setGPUInteraction(pokeType, npos.x, npos.y, impulse, radius, 0, 0, 0);

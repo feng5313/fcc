@@ -469,6 +469,8 @@ void updateSoftBody(float dt) {
             params.domeCount = g_softbody.curves.empty() ? 0 : (int)g_softbody.curves.size();
             params.maxStretchSB = g_config.sbMaxStretch;
             params.maxStretchCloth = g_config.sbClothMaxStretch;
+            // 图像长宽比, 用于GPU端冲击区域圆形修正
+            params.imgAspect = (v.baseH > 0) ? (v.baseW / v.baseH) : 1.0f;
 
             sbgpu::stepPhysics(params);
 

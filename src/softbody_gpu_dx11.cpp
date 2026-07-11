@@ -42,7 +42,7 @@ cbuffer CB : register(b0) {
     float4 p3;   // fullMeshMode, interactType, interactU, interactV
     float4 p4;   // interactStrength, interactRadius, interactTargetX, interactTargetY
     float4 p5;   // interactDragStr, sbScale, curveSpringK, curveGravity
-    float4 p6;   // domeCount, curveDamping, pad, pad
+    float4 p6;   // domeCount, curveDamping, imgAspect, pad
 };
 RWStructuredBuffer<float4> bufPos  : register(u0); // xy=pos, z=bf, w=invMass
 RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
@@ -143,20 +143,27 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float pv = pos.y * p2.x * 0.5 + 0.5;
         float du = pu - p3.z;
         float dv = pv - p3.w;
-        float dist2 = du*du + dv*dv;
+        // 圆形修正: 按图像长宽比缩放du, 使冲击区域在屏幕上为圆形
+        float imgAspect = p6.z;
+        float duScaled = du * imgAspect;
+        float dist2 = duScaled*duScaled + dv*dv;
         float radius = p4.y;
         float radius2 = radius * radius;
 
         if (dist2 < radius2) {
-            float falloff = exp(-dist2 / max(radius2 * 0.5, 1e-12));
-            float dist = sqrt(max(dist2, 1e-20));
-            float nx = du / dist;
-            float ny = dv / dist;
+            // smoothstep衰减: 中心1.0→边缘0, 无悬崖, 形成自然圆顶
+            float distNorm = sqrt(dist2) / radius;
+            float t = 1.0 - distNorm;
+            float falloff = t * t * (3.0 - 2.0 * t);
+            // 推开方向: 使用物理空间(正方形)方向, 非屏幕空间方向
+            float distRaw = sqrt(max(du*du + dv*dv, 1e-20));
+            float nx = du / distRaw;
+            float ny = dv / distRaw;
             if (baseType == 1) {
-                // pokeDepth: 向外推开, 限制最大冲量
-                float s = p4.x * falloff;
+                // pokeDepth: 向外推开, 限制最大冲量(先限制impulse再乘falloff, 保持圆顶递减)
                 float maxImpl = scale * 0.1; // 最大10%物理尺度
-                s = min(s, maxImpl);
+                float cappedImpulse = min(p4.x, maxImpl);
+                float s = cappedImpulse * falloff;
                 bufPrev[idx].x -= nx * s;
                 bufPrev[idx].y -= ny * s;
             } else if (baseType == 2) {
@@ -201,9 +208,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 }
                 // Outer particles: keep Verlet velocity → spring network propagates
             } else if (baseType == 3) {
-                float s = p4.x * falloff;
                 float maxImpl = scale * 0.1;
-                s = min(s, maxImpl);
+                float cappedImpulse = min(p4.x, maxImpl);
+                float s = cappedImpulse * falloff;
                 bufPrev[idx].x += nx * s;
                 bufPrev[idx].y += ny * s;
             }
@@ -737,7 +744,7 @@ void stepPhysics(const GPUPhysicsParams& params) {
     cb.p3[0]=(float)params.fullMeshMode; cb.p3[1]=(float)params.interactType; cb.p3[2]=params.interactU; cb.p3[3]=params.interactV;
     cb.p4[0]=params.interactStrength; cb.p4[1]=params.interactRadius; cb.p4[2]=params.interactTargetX; cb.p4[3]=params.interactTargetY;
     cb.p5[0]=params.interactDragStr; cb.p5[1]=1.0f/params.invScale; cb.p5[2]=params.curveSpringK; cb.p5[3]=params.curveGravity;
-    cb.p6[0]=(float)params.domeCount; cb.p6[1]=params.curveDamping; cb.p6[2]=0; cb.p6[3]=0;
+    cb.p6[0]=(float)params.domeCount; cb.p6[1]=params.curveDamping; cb.p6[2]=params.imgAspect; cb.p6[3]=0;
 
     D3D11_MAPPED_SUBRESOURCE mp;
     if (SUCCEEDED(ctx->Map(s_cbufParams, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
