@@ -716,6 +716,7 @@ static void processMouse(double curTime) {
     static float s_rmbDownX = 0, s_rmbDownY = 0;
     static bool s_rmbDraggingParticle = false;
     static bool s_rmbLongPressed = false;  // 长按已触发(防止松开时再触发单击)
+    static bool s_dragInCurve = false;     // 拖动起点在曲线内
 
     auto screenToNorm = [&](POINT cp) -> ImVec2 {
         float dispW = v.baseW * v.scale;
@@ -732,10 +733,23 @@ static void processMouse(double curTime) {
         s_rmbDownY = (float)cursorPos.y;
         s_rmbDraggingParticle = false;
         s_rmbLongPressed = false;
+        s_dragInCurve = false;
 
         // 右键拖拽质点: 线框可见性不影响
         if (v.dimsLoaded && g_softbody.active && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
             s_rmbDraggingParticle = true;
+            // 判断按下位置在曲线内还是外
+            ImVec2 downN = screenToNorm(cursorPos);
+            s_dragInCurve = false;
+            for (const auto& curve : g_softbody.curves) {
+                if (downN.x >= curve.bbMin.x && downN.x <= curve.bbMax.x &&
+                    downN.y >= curve.bbMin.y && downN.y <= curve.bbMax.y) {
+                    if (pointInPolygon(downN.x, downN.y, curve.densePath)) {
+                        s_dragInCurve = true;
+                        break;
+                    }
+                }
+            }
         }
         // 线框可见时同时可以绘制曲线
         if (g_overlay.visible && v.dimsLoaded && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
@@ -787,9 +801,9 @@ static void processMouse(double curTime) {
                 } else {
                     float dragRadius = g_softbody.fullMeshMode ? g_config.sbClothRmbDragRadius : g_config.sbRmbDragRadius;
                     float dragStrength = g_softbody.fullMeshMode ? g_config.sbClothRmbDragStrength : g_config.sbRmbDragStrength;
-                    // 关键: interactU/V传按下位置(downNorm), targetX/Y传当前位置
-                    // shader中 dragDX = targetX - downMeters = 鼠标位移(米)
-                    setGPUInteraction(2, downNorm.x, downNorm.y, 0, dragRadius, targetX, targetY, dragStrength);
+                    // type编码: 2=布料drag, 12=曲线内drag
+                    int dragType = (g_softbody.hybridMode && s_dragInCurve) ? 12 : 2;
+                    setGPUInteraction(dragType, downNorm.x, downNorm.y, 0, dragRadius, targetX, targetY, dragStrength);
                     v.needsUpdate = true;
                 }
             }
@@ -849,7 +863,20 @@ static void processMouse(double curTime) {
                     ImVec2 npos = screenToNorm(cursorPos);
                     float impulse = g_softbody.fullMeshMode ? g_config.sbClothRmbImpulse : g_config.sbRmbImpulse;
                     float radius = g_softbody.fullMeshMode ? g_config.sbClothRmbImpulseRadius : g_config.sbRmbImpulseRadius;
-                    setGPUInteraction(1, npos.x, npos.y, impulse, radius, 0, 0, 0);
+                    // 判断点击在曲线内还是外
+                    bool clickInCurve = false;
+                    if (g_softbody.hybridMode) {
+                        for (const auto& curve : g_softbody.curves) {
+                            if (npos.x >= curve.bbMin.x && npos.x <= curve.bbMax.x &&
+                                npos.y >= curve.bbMin.y && npos.y <= curve.bbMax.y) {
+                                if (pointInPolygon(npos.x, npos.y, curve.densePath)) {
+                                    clickInCurve = true; break;
+                                }
+                            }
+                        }
+                    }
+                    int pokeType = (g_softbody.hybridMode && clickInCurve) ? 11 : 1;
+                    setGPUInteraction(pokeType, npos.x, npos.y, impulse, radius, 0, 0, 0);
                     v.needsUpdate = true;
                 }
             }

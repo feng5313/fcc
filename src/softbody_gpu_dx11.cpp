@@ -65,30 +65,23 @@ void main(uint3 tid : SV_DispatchThreadID) {
     // Spring restoring force
     float k = p0.w;
     float2 acc;
-    float dragEff = p1.x * bf;
+    int mode = (int)(p3.x + 0.5);  // 0=curve, 1=cloth-only, 2=hybrid
 
-    if (p3.x > 0.5) {
-        // Full-mesh cloth / hybrid mode
-        // 混合模式: 用invMass区分曲线内外粒子
-        // 曲线内: invMass = 1/sbMass (较大, 因sbMass=0.06 > sbClothMass=0.03)
-        // 曲线外: invMass = 1/sbClothMass
-        float kCloth = k;  // 布料弹簧刚度
-        float kCurve = p5.z; // 曲线内弹簧刚度(curveSpringK)
-        // 判断: 曲线内粒子的invMass更大(1/0.06=16.7 vs 1/0.03=33.3)
-        // 实际上sbClothMass=0.03 < sbMass=0.06, 所以1/sbClothMass > 1/sbMass
-        // 曲线外invMass更大 → 用invMass阈值区分
-        // 但这不可靠... 用更好的方法: boundaryFade
-        // 曲线内粒子curveIdx>=0, 布料粒子curveIdx<0
-        // 编码: 上传时曲线内粒子bf保持正值, 布料粒子bf设为负值标记
-        bool isCurve = (bf > 0.0);  // bf>0=曲线内粒子, bf<0=布料粒子(上传时取负)
-        float kUse = isCurve ? kCurve : kCloth;
-        float g = isCurve ? p5.w : 0.0; // 曲线内有重力, 布料无重力
+    if (mode == 2) {
+        // 混合模式: bf>0=曲线内, bf<0=布料(上传时取负)
+        // 全部无重力, 统一弹簧刚度(clothSpringK), 保证PBD和弹簧目标一致
+        // 曲线/布料区别仅在质量(惯性)和boundaryFade(变形程度)
         float realBf = abs(bf);
         float dragEff2 = p1.x * realBf;
-        acc.x = -kUse * (pos.x - restXY.x) / mass - p1.y * dragEff2;
-        acc.y = -kUse * (pos.y - restXY.y) / mass + g - p1.z * dragEff2;
+        acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
+        acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
+    } else if (mode == 1) {
+        // 纯布料: 无重力, 只弹簧+阻尼
+        float dragEff2 = p1.x * bf;
+        acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
+        acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
     } else {
-        // Curve mode
+        // 曲线模式: 重力+弹簧+穹顶, 重力预补偿
         float g = p0.z;
         float edgeFactor = 1.0 - bf;
         float edgeWeak = edgeFactor * edgeFactor;
@@ -96,6 +89,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float stability = max(0.05, 1.0 - domeH * edgeWeak * 5.0);
         float kEff = k * stability;
         float gravityOffset = (kEff > 1e-6) ? (g * mass / kEff) : 0.0;
+        float dragEff = p1.x * bf;
         acc.x = -kEff * (pos.x - restXY.x) / mass - p1.y * dragEff;
         acc.y = -kEff * (pos.y - restXY.y + gravityOffset) / mass + g - p1.z * dragEff;
     }
@@ -109,9 +103,23 @@ void main(uint3 tid : SV_DispatchThreadID) {
     // GPU端交互力 — 在Verlet之后修改bufPrev, 产生速度差影响下一帧
     // impulse/strength参数单位=米(物理位移), 方向用归一化坐标
     // ================================================================
+    // GPU端交互力
+    // type编码: 1=pokeDepth布料, 2=drag布料, 3=poke布料
+    //          11=pokeDepth曲线, 12=drag曲线, 13=poke曲线
+    // 混合模式: drag曲线只影响bf>0粒子, drag布料只影响bf<0粒子
+    //          但布料drag通过PBD约束传播到柔体边缘→带动柔体
+    // ================================================================
     int iType = (int)p3.y;
-    if (iType > 0) {
-        // 用旧位置计算归一化坐标[0,1]
+    bool allowInteract = (iType > 0);
+    if (allowInteract && mode == 2) {
+        bool isCurveParticle = (bf > 0.0);
+        int areaCode = iType / 10;
+        if (areaCode == 1 && !isCurveParticle) allowInteract = false;
+        if (areaCode == 0 && isCurveParticle) allowInteract = false;
+    }
+
+    if (allowInteract) {
+        int baseType = iType % 10;
         float pu = pos.x * p2.x * 0.5 + 0.5;
         float pv = pos.y * p2.x * 0.5 + 0.5;
         float du = pu - p3.z;
@@ -123,28 +131,24 @@ void main(uint3 tid : SV_DispatchThreadID) {
         if (dist2 < radius2) {
             float falloff = exp(-dist2 / max(radius2 * 0.5, 1e-12));
             float dist = sqrt(max(dist2, 1e-20));
-            float nx = du / dist;  // 单位方向
+            float nx = du / dist;
             float ny = dv / dist;
 
-            if (iType == 1) {
-                // pokeDepth: 向外推开, impulse单位=米
-                float s = p4.x * falloff;  // 物理位移量(米)
+            if (baseType == 1) {
+                float s = p4.x * falloff;
                 bufPrev[idx].x -= nx * s;
                 bufPrev[idx].y -= ny * s;
-            } else if (iType == 2) {
-                // drag: 粒子追随鼠标位移
-                // dragDX = 当前鼠标位置(米) - 按下时鼠标位置(米) = 位移向量
+            } else if (baseType == 2) {
                 float sc = p5.y;
                 float dragDX = p4.z - (p3.z * 2.0 - 1.0) * sc;
                 float dragDY = p4.w - (p3.w * 2.0 - 1.0) * sc;
                 float restX = prev.z, restY = prev.w;
                 float goalX = restX + dragDX * falloff;
                 float goalY = restY + dragDY * falloff;
-                float dragStr = p5.x;  // 0~1, 每步追上目标的百分比
+                float dragStr = p5.x;
                 bufPrev[idx].x = newPos.x - (goalX - newPos.x) * dragStr;
                 bufPrev[idx].y = newPos.y - (goalY - newPos.y) * dragStr;
-            } else if (iType == 3) {
-                // poke: 向内推, impulse单位=米
+            } else if (baseType == 3) {
                 float s = p4.x * falloff;
                 bufPrev[idx].x += nx * s;
                 bufPrev[idx].y += ny * s;
@@ -292,7 +296,7 @@ float2 getNDC(float4 pos, float4 prev, float invScale) {
     if (pos.w <= 0.0) return float2(restNx, restNy);
     float physNx = pos.x * invScale;
     float physNy = pos.y * invScale;
-    float bf = pos.z;
+    float bf = abs(pos.z);  // abs: 混合模式下布料粒子bf为负, 取绝对值
     return float2(restNx + (physNx - restNx) * bf,
                   restNy + (physNy - restNy) * bf);
 }
@@ -648,7 +652,9 @@ void stepPhysics(const GPUPhysicsParams& params) {
     }
 
     // === 渲染输出 ===
-    ctx->CSSetShader(params.fullMeshMode ? s_csRenderBilinear : s_csRender, nullptr, 0);
+    // mode 1(纯布料) 和 mode 2(混合) 都用Bilinear(physDiv可能<gridDiv)
+    bool useBilinear = (params.fullMeshMode > 0);
+    ctx->CSSetShader(useBilinear ? s_csRenderBilinear : s_csRender, nullptr, 0);
     ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
     ctx->CSSetShaderResources(0, 1, &s_srvPos);
     ctx->CSSetShaderResources(1, 1, &s_srvPrev);

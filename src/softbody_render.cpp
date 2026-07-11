@@ -394,7 +394,8 @@ void updateSoftBody(float dt) {
             params.physDiv = g_softbody.fullMeshMode ? g_softbody.physDiv : s_meshDiv;
             params.substeps = SUBSTEPS;
             params.iterations = g_config.sbIterations;
-            params.fullMeshMode = g_softbody.fullMeshMode ? 1 : 0;
+            // fullMeshMode: 0=曲线模式, 1=纯布料, 2=混合模式(布料+曲线)
+            params.fullMeshMode = g_softbody.fullMeshMode ? (g_softbody.hybridMode ? 2 : 1) : 0;
             params.particleCount = g_softbody.particleCount;
             // GPU端交互参数
             params.interactType = s_interactType;

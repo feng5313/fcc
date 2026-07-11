@@ -620,7 +620,17 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
             p.curveMask |= mask; // 布料mask | 曲线mask
             p.curveIdx = bestCurve;
 
-            // 布料锚点
+            // 判定是否为曲线边缘点(曲线内接近边界的点)
+            bool isCurveEdge = false;
+            if (bestCurve >= 0) {
+                // bestDistB是到曲线边界的距离, 距离<阈值则为边缘
+                float fadeThresh = 2.0f / (pdiv - 1); // 2个网格间距
+                float normDist = bestDistB / std::max(1e-6f, 
+                    std::max(curves[bestCurve].radiusX, curves[bestCurve].radiusY));
+                isCurveEdge = (normDist < fadeThresh);
+            }
+
+            // 布料锚点: 图片中心区域四角
             bool isAnchor = ((pi == ax0 || pi == ax1) && (pj == ay0 || pj == ay1));
             if (isAnchor) {
                 p.invMass = 0;
@@ -628,17 +638,21 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                 int anchorSlot = (pi == ax0 ? 0 : 1) + (pj == ay0 ? 0 : 2);
                 if (anchorSlot >= 0 && anchorSlot < 4)
                     clothAnchors[anchorSlot] = idx;
+            } else if (isCurveEdge) {
+                // 曲线边缘点固定: 形成边界条件, 弹簧恢复力有锚定
+                p.invMass = 0;
+                p.boundaryFade = 0;
             } else {
                 p.invMass = 1.0f;
                 freeCount++;
                 p.boundaryFade = -1.0f; // 待计算
 
-                // 初始冲量: 直接物理位移(米)
+                // 初始冲量: 直接物理位移(米), 仅曲线内粒子
                 if (bestCurve >= 0) {
-                    // 曲线内粒子: 柔体果冻冲量
-                    p.prevY = my - g_config.sbInitialImpulse;
+                    float edgeRatio = std::min(bestDistB / std::max(1e-6f,
+                        std::max(curves[bestCurve].radiusX, curves[bestCurve].radiusY)), 1.0f);
+                    p.prevY = my - g_config.sbInitialImpulse * edgeRatio;
                 } else if (g_config.sbClothInitialImpulse > 0.0f) {
-                    // 曲线外粒子: 布料初始冲量
                     p.prevY = my - g_config.sbClothInitialImpulse;
                 }
             }

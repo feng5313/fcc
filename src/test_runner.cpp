@@ -7,6 +7,7 @@
 #include "curve.h"
 #include "softbody.h"
 #include "softbody_render.h"
+#include "softbody_gpu.h"
 #include "image_ops.h"
 #include "image_list.h"
 #include "video_player.h"
@@ -458,6 +459,50 @@ void runAutoTest(double curTime) {
     }
     case AutoTestStateV2::SOFTBODY_CHECK: {
         // 柔体运行时性能+显示检测
+        // 第一次比对时导出GPU顶点数据
+        if (ts.checkCount == 0 && sbgpu::isAvailable()) {
+            int rdiv = g_config.sbClothMeshDivisions;
+            if (g_overlay.currentCurves().size() > 0) rdiv = g_config.sbMeshDivisions;
+            int rCount = rdiv * rdiv;
+            float* xyz = new float[rCount * 3];
+            if (sbgpu::readbackPositions(xyz, rCount, 0)) {
+                // 导出中心、四角、四边中点
+                int center = (rdiv/2) * rdiv + (rdiv/2);
+                int tl = 0, tr = rdiv-1, bl = (rdiv-1)*rdiv, br = rdiv*rdiv-1;
+                int tm = rdiv/2, bm = (rdiv-1)*rdiv + rdiv/2;
+                int lm = (rdiv/2)*rdiv, rm = (rdiv/2)*rdiv + rdiv-1;
+                dbgPrint("[GPU顶点导出] rdiv=%d count=%d\n", rdiv, rCount);
+                dbgPrint("  中心(%d): (%.5f, %.5f, %.5f)\n", center, xyz[center*3], xyz[center*3+1], xyz[center*3+2]);
+                dbgPrint("  左上(%d): (%.5f, %.5f)\n", tl, xyz[tl*3], xyz[tl*3+1]);
+                dbgPrint("  右上(%d): (%.5f, %.5f)\n", tr, xyz[tr*3], xyz[tr*3+1]);
+                dbgPrint("  左下(%d): (%.5f, %.5f)\n", bl, xyz[bl*3], xyz[bl*3+1]);
+                dbgPrint("  右下(%d): (%.5f, %.5f)\n", br, xyz[br*3], xyz[br*3+1]);
+                dbgPrint("  上中(%d): (%.5f, %.5f)\n", tm, xyz[tm*3], xyz[tm*3+1]);
+                dbgPrint("  下中(%d): (%.5f, %.5f)\n", bm, xyz[bm*3], xyz[bm*3+1]);
+                dbgPrint("  左中(%d): (%.5f, %.5f)\n", lm, xyz[lm*3], xyz[lm*3+1]);
+                dbgPrint("  右中(%d): (%.5f, %.5f)\n", rm, xyz[rm*3], xyz[rm*3+1]);
+                // 找最大位移
+                float maxDisp = 0;
+                int maxIdx = 0;
+                for (int i = 0; i < rCount; i++) {
+                    // rest位置 = 网格UV映射
+                    int gi = i % rdiv, gj = i / rdiv;
+                    float ru = (float)gi / (rdiv - 1);
+                    float rv = (float)gj / (rdiv - 1);
+                    float restX = ru * 2.0f - 1.0f;
+                    float restY = rv * 2.0f - 1.0f;
+                    float dx = xyz[i*3] - restX;
+                    float dy = xyz[i*3+1] - restY;
+                    float d = sqrtf(dx*dx + dy*dy);
+                    if (d > maxDisp) { maxDisp = d; maxIdx = i; }
+                }
+                int mi = maxIdx % rdiv, mj = maxIdx / rdiv;
+                dbgPrint("  最大位移: idx=%d (%d,%d) disp=%.5f NDC (%.5f,%.5f)\n",
+                         maxIdx, mi, mj, maxDisp, xyz[maxIdx*3], xyz[maxIdx*3+1]);
+            }
+            delete[] xyz;
+        }
+
         if (curTime >= ts.nextCheckTime) {
             double score = compareFBOToOriginal();
             ts.checkCount++;
