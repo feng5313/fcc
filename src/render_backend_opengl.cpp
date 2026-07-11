@@ -432,8 +432,15 @@ private:
         for (int j = 0; j < div-1; ++j)
             for (int i = 0; i < div-1; ++i) {
                 GLuint tl = j*div+i, tr = tl+1, bl = (j+1)*div+i, br = bl+1;
-                idx[n++]=tl; idx[n++]=bl; idx[n++]=tr;
-                idx[n++]=tr; idx[n++]=bl; idx[n++]=br;
+                if (((i + j) & 1) == 0) {
+                    // / diagonal
+                    idx[n++]=tl; idx[n++]=bl; idx[n++]=tr;
+                    idx[n++]=tr; idx[n++]=bl; idx[n++]=br;
+                } else {
+                    // \ diagonal
+                    idx[n++]=tl; idx[n++]=tr; idx[n++]=br;
+                    idx[n++]=tl; idx[n++]=br; idx[n++]=bl;
+                }
             }
         GLuint vao, vbo, ibo;
         m_glGenVertexArrays(1, &vao);

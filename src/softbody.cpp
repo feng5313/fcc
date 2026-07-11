@@ -284,11 +284,12 @@ void SoftBodyDeformer::rebuild(int div) {
     meshDiv = div;
     vertexCount = div * div;
 
-    // 物理网格: 曲线/混合模式=渲染网格(256, 保持精度), 纯布料模式=sbClothMeshDivisions(轻量)
+    // 物理网格分辨率: 不超过256 (更高分辨率由渲染网格bilinear插值覆盖)
+    // 物理在256×256=65536粒子已经足够精确, 渲染用1024×1024产生平滑视觉效果
     if (fullMeshMode && curves.empty()) {
         physDiv = g_config.sbClothMeshDivisions;
     } else {
-        physDiv = div;
+        physDiv = std::min(div, 256);
     }
     particleCount = physDiv * physDiv;
 

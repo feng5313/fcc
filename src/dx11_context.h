@@ -27,6 +27,11 @@ struct DX11Ctx {
     IDCompositionVisual*    dcompVisual = nullptr;
     int                     width = 0;
     int                     height = 0;
+    // MSAA: 渲染到MSAA纹理, Present前resolve到backbuffer
+    ID3D11Texture2D*        msaaTex = nullptr;
+    ID3D11RenderTargetView* msaaRtv = nullptr;
+    UINT                    msaaCount = 1;   // 1=禁用, 4=4xMSAA
+    UINT                    msaaQuality = 0;
 };
 
 extern DX11Ctx g_dx11;

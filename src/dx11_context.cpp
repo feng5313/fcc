@@ -127,12 +127,43 @@ bool dx11Init(HWND hwnd, int w, int h) {
 
     g_dx11.width = w; g_dx11.height = h;
     dbgPrint("[DX11] 初始化完成: %dx%d\n", w, h);
+
+    // 6. 创建MSAA渲染目标 (4x MSAA消除三角形边缘锯齿)
+    // FLIP_DISCARD交换链不支持MSAA backbuffer, 所以渲染到单独的MSAA纹理再resolve
+    {
+        UINT qualLevels = 0;
+        g_dx11.device->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &qualLevels);
+        if (qualLevels > 0) {
+            g_dx11.msaaCount = 4;
+            g_dx11.msaaQuality = 0;  // Standard quality
+            D3D11_TEXTURE2D_DESC mtd = {};
+            mtd.Width = w; mtd.Height = h;
+            mtd.MipLevels = 1; mtd.ArraySize = 1;
+            mtd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            mtd.SampleDesc.Count = g_dx11.msaaCount;
+            mtd.SampleDesc.Quality = g_dx11.msaaQuality;
+            mtd.Usage = D3D11_USAGE_DEFAULT;
+            mtd.BindFlags = D3D11_BIND_RENDER_TARGET;
+            if (SUCCEEDED(g_dx11.device->CreateTexture2D(&mtd, nullptr, &g_dx11.msaaTex))) {
+                g_dx11.device->CreateRenderTargetView(g_dx11.msaaTex, nullptr, &g_dx11.msaaRtv);
+                dbgPrint("[DX11] MSAA 4x 已启用\n");
+            } else {
+                g_dx11.msaaCount = 1;
+                dbgPrint("[DX11] MSAA纹理创建失败, 禁用MSAA\n");
+            }
+        } else {
+            dbgPrint("[DX11] MSAA 4x 不支持, 禁用\n");
+        }
+    }
+
     return true;
 }
 
 void dx11Resize(int w, int h) {
     if (!g_dx11.swapChain || (g_dx11.width == w && g_dx11.height == h)) return;
     SAFE_RELEASE(g_dx11.rtv);
+    SAFE_RELEASE(g_dx11.msaaRtv);
+    SAFE_RELEASE(g_dx11.msaaTex);
     HRESULT hr = g_dx11.swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
     if (SUCCEEDED(hr)) {
         ID3D11Texture2D* backBuf = nullptr;
@@ -141,11 +172,27 @@ void dx11Resize(int w, int h) {
             g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &g_dx11.rtv);
             backBuf->Release();
         }
+        // 重建MSAA纹理
+        if (g_dx11.msaaCount > 1) {
+            D3D11_TEXTURE2D_DESC mtd = {};
+            mtd.Width = w; mtd.Height = h;
+            mtd.MipLevels = 1; mtd.ArraySize = 1;
+            mtd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            mtd.SampleDesc.Count = g_dx11.msaaCount;
+            mtd.SampleDesc.Quality = g_dx11.msaaQuality;
+            mtd.Usage = D3D11_USAGE_DEFAULT;
+            mtd.BindFlags = D3D11_BIND_RENDER_TARGET;
+            if (SUCCEEDED(g_dx11.device->CreateTexture2D(&mtd, nullptr, &g_dx11.msaaTex))) {
+                g_dx11.device->CreateRenderTargetView(g_dx11.msaaTex, nullptr, &g_dx11.msaaRtv);
+            }
+        }
         g_dx11.width = w; g_dx11.height = h;
     }
 }
 
 void dx11Shutdown() {
+    SAFE_RELEASE(g_dx11.msaaRtv);
+    SAFE_RELEASE(g_dx11.msaaTex);
     SAFE_RELEASE(g_dx11.rtv);
     SAFE_RELEASE(g_dx11.dcompVisual);
     SAFE_RELEASE(g_dx11.dcompTarget);
@@ -161,7 +208,9 @@ void dx11Shutdown() {
 }
 
 void dx11BeginFrame() {
-    g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+    // 使用MSAA渲染目标(如果可用), 否则直接渲染到backbuffer
+    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)g_dx11.width;
     vp.Height = (float)g_dx11.height;
@@ -171,12 +220,25 @@ void dx11BeginFrame() {
 
 void dx11Clear(float r, float g, float b, float a) {
     float color[4] = { r, g, b, a };
-    g_dx11.context->ClearRenderTargetView(g_dx11.rtv, color);
+    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    g_dx11.context->ClearRenderTargetView(rtv, color);
 }
 
 void dx11Present() {
+    // MSAA resolve: 将MSAA渲染目标降采样到backbuffer
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+        // 先解绑MSAA RTV (resolve要求源纹理不被绑定为RTV)
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+        ID3D11Texture2D* backBuf = nullptr;
+        g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+        if (backBuf) {
+            g_dx11.context->ResolveSubresource(backBuf, 0, g_dx11.msaaTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+            backBuf->Release();
+        }
+    }
     // DComp模式下Present(SyncInterval)不阻塞, VSync由dx11WaitForVBlank()处理
-    // 始终使用Present(0)避免帧队列堆积
     g_dx11.swapChain->Present(0, 0);
 }
 

@@ -351,7 +351,7 @@ int main(int argc, char** argv) {
     render::g_backend = render::createBackend();
     render::BackendConfig beCfg;
     beCfg.screenW = fbW; beCfg.screenH = fbH;
-    beCfg.meshDivisions = 256;
+    beCfg.meshDivisions = g_config.meshDivisions;
     if (!render::g_backend->init(nullptr, beCfg)) { dbgPrint("3D 后端初始化失败\n"); return -1; }
     g_mesh = render::g_backend->createMesh();
     dbgPrint("[icc] DX11 后端初始化: %dx%d 网格=%d\n", fbW, fbH, beCfg.meshDivisions);
@@ -413,7 +413,7 @@ int main(int argc, char** argv) {
             g_viewer.needsUpdate = true;
         }
 
-        processWin32Input(curTime);
+        if (!autoTest) processWin32Input(curTime);
         maybeDebugCvTest(curTime, debugMode);
         runAutoTest(curTime);
 
@@ -512,14 +512,9 @@ int main(int argc, char** argv) {
 
         dx11Present();
 
-        // 测试回读
-        if ((shotMode || testAll || debugMode) && g_viewer.dimsLoaded) {
+        // 测试回读 — auto-test/debug/shot/testAll 每帧回读确保截图数据有效
+        if ((shotMode || testAll || debugMode || autoTest) && g_viewer.dimsLoaded) {
             dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
-        } else if (autoTest && g_viewer.dimsLoaded) {
-            // auto-test: 采样时刻回读，其他时候不回读避免阻塞GPU
-            if (autoTestNeedsReadback()) {
-                dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
-            }
         }
 
         // 截图模式

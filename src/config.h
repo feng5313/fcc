@@ -3,124 +3,134 @@
 #include <string>
 
 struct IccConfig {
-    // 图像显示
-    int preloadCount = 20;          // 后台预加载数量
-    float fitMargin = 0.1f;         // 适配屏幕时的边距比例（0.1 = 90% 屏幕）
+  // 图像显示
+  int preloadCount = 20;  // 后台预加载数量
+  float fitMargin = 0.1f; // 适配屏幕时的边距比例（0.1 = 90% 屏幕）
 
-    // 缩放
-    float minScale = 0.1f;
-    float zoomSpeedFactor = 1.03f;  // 滚轮缩放速度倍率
-    float wheelZoomFactor = 1.15f;  // 滚轮缩放步进
-    float keyboardZoomFactor = 1.2f;// 键盘缩放步进
-    float ctrlZoomSpeed = 0.2f;     // 按住Ctrl时缩放速度（正常速度的百分比）
+  // 缩放
+  float minScale = 0.1f;
+  float zoomSpeedFactor = 1.03f;   // 滚轮缩放速度倍率
+  float wheelZoomFactor = 1.15f;   // 滚轮缩放步进
+  float keyboardZoomFactor = 1.2f; // 键盘缩放步进
+  float ctrlZoomSpeed = 0.2f;      // 按住Ctrl时缩放速度（正常速度的百分比）
 
-    // 阴影
-    float shadowBlur = 28.0f;
-    float shadowOpacity = 0.36f;
-    float shadowSpread = 24.0f;
+  // 阴影
+  float shadowBlur = 28.0f;
+  float shadowOpacity = 0.36f;
+  float shadowSpread = 24.0f;
 
-    // 交互
-    int clickThresholdMs = 500;     // 点击检测阈值（毫秒）
-    float dragThreshold = 3.0f;     // 拖拽检测阈值（像素）
-    float keyHoldDelay = 0.3f;      // 长按切图延迟（秒）：按住超过此时长开始连续切图
-    float keyRepeatRate = 10.0f;    // 连续切图速率（张/秒）
+  // 交互
+  int clickThresholdMs = 500;  // 点击检测阈值（毫秒）
+  float dragThreshold = 3.0f;  // 拖拽检测阈值（像素）
+  float keyHoldDelay = 0.3f;   // 长按切图延迟（秒）：按住超过此时长开始连续切图
+  float keyRepeatRate = 10.0f; // 连续切图速率（张/秒）
 
-    // UI
-    int infoBarDurationMs = 1000;    // 信息栏可见持续时间（毫秒）
-    float zoomAnimDuration = 0.15f; // 平滑缩放动画时长（秒）
+  // UI
+  int infoBarDurationMs = 1000;   // 信息栏可见持续时间（毫秒）
+  float zoomAnimDuration = 0.15f; // 平滑缩放动画时长（秒）
 
-    // 窗口
-    bool alwaysOnTop = true;        // 窗口始终置顶
-    bool vsync = false;             // 垂直同步（true=开, false=关，默认关以最高帧率运行）
+  // 窗口
+  bool alwaysOnTop = true; // 窗口始终置顶
+  bool vsync = false; // 垂直同步（true=开, false=关，默认关以最高帧率运行）
 
-    // 小图跳过阈值（跳过小于当前图 50% 的图片）
-    float smallImageSkipRatio = 0.5f;
+  // 小图跳过阈值（跳过小于当前图 50% 的图片）
+  float smallImageSkipRatio = 0.5f;
 
-    // 贝塞尔曲线覆盖层
-    int bezierControlPoints = 8;     // 每条曲线的控制点数量
-    float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
+  // 贝塞尔曲线覆盖层
+  int bezierControlPoints = 8;      // 每条曲线的控制点数量
+  float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
 
-    // 物理
-    float sbGravity = 9.8f;          // 重力加速度(m/s²): 固定9.8
-    int   physicsFps = 90;           // 物理引擎固定迭代帧率(与显示帧率无关)
-    float sbScale = 0.1f;            // 物理缩放: 1 NDC = 此值米
-    float sbMass = 50.0f;            // 柔体总质量(kg): 单质点质量 = sbMass / (sbMeshDivisions²)
-    int   sbMeshDivisions = 128;
-    int   sbIterations = 3;           // PBD距离约束迭代
-    float sbDamping = 0.003f;         // 阻尼系数(0=无阻尼/永振荡, 0.003=微弹, 0.01=明显阻尼, 1=瞬间停止)
-    float sbPokeStrength = 0.002f;    // 戳刺力度(m)
-    float sbStiffness = 0.88f;        // PBD约束刚度(0~1): 保持相邻间距
-    float sbSpringK = 16.0f;          // 位置弹簧刚度(N/m): rest=原图=重力平衡
-    float sbInitialImpulse = 0.002f;  // 初始冲量(米): prevY偏移, 模拟重力释放
-    float sbDragInfluence = 0.36f;    // 拖拽惯性(m/s²)
-    float sbDomeHeight = 0.2f;        // 柔体穹顶中心高度(米): 球冠模型, 球半径R=0.1m固定
-                                      // h=0.1→半球(边缘垂直), h<0.1→浅穹顶, h>0.1→超半球
+  // 物理
+  float sbGravity = 9.8f; // 重力加速度(m/s²): 固定9.8
+  int physicsFps = 90;    // 物理引擎固定迭代帧率(与显示帧率无关)
+  float sbScale = 0.1f;   // 物理缩放: 1 NDC = 此值米
+  float sbMass =
+      50.0f; // 柔体总质量(kg): 单质点质量 = sbMass / (sbMeshDivisions²)
+  int sbMeshDivisions = 128;
+  int meshDivisions = 512;         // 渲染网格细分数(物理网格≤256由bilinear插值)
+  int sbIterations = 3;            // PBD距离约束迭代
+  float sbDamping = 0.003f;        // 阻尼系数(0=无阻尼/永振荡, 0.003=微弹,
+                                   // 0.01=明显阻尼, 1=瞬间停止)
+  float sbPokeStrength = 0.002f;   // 戳刺力度(m)
+  float sbStiffness = 0.88f;       // PBD约束刚度(0~1): 保持相邻间距
+  float sbSpringK = 16.0f;         // 位置弹簧刚度(N/m): rest=原图=重力平衡
+  float sbInitialImpulse = 0.002f; // 初始冲量(米): prevY偏移, 模拟重力释放
+  float sbDragInfluence = 0.36f;   // 拖拽惯性(m/s²)
+  float sbDomeHeight = 0.2f; // 柔体穹顶中心高度(米): 球冠模型, 球半径R=0.1m固定
+                             // h=0.1→半球(边缘垂直), h<0.1→浅穹顶, h>0.1→超半球
 
-    // 柔体间碰撞 (参考softbodies project)
-    int   sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
+  // 柔体间碰撞 (参考softbodies project)
+  int sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
 
-    // 柔体物理全局开关
-    bool sbEnabled = true;           // 柔体物理全局开关(默认开): false=禁用所有柔体物理
+  // 柔体物理全局开关
+  bool sbEnabled = true; // 柔体物理全局开关(默认开): false=禁用所有柔体物理
 
-    // 全图布料模式 (无曲线时: 整张图片作为布料)
-    // 独立于曲线柔体参数, 模拟真实布料物理
-    bool clothEnabled = false;       // 全图布料开关(默认关)
-    int   sbClothMeshDivisions = 16;  // 布料物理网格细分数(16=16×16=256质点, 轻量)
-    float sbClothMass = 0.5f;        // 布料总质量(kg): 单质点质量 = sbClothMass / (sbClothMeshDivisions²)
-    float sbClothDamping = 0.02f;     // 布料阻尼(0=永振荡, 0.02=微弹, 0.1=明显阻尼, 1=瞬间停止)
-    float sbClothSpringK = 2.0f;      // 布料弹簧刚度(N/m): 回弹力, 越小越柔软
-    float sbClothStiffness = 0.8f;    // 布料PBD约束刚度(0~1): 保持网格形状
-    float sbClothDragInfluence = 0.5f;// 布料拖拽惯性(m/s²): 拖动时内部质点滞后程度
-    float sbClothInitialImpulse = 0.0f;// 布料初始冲量: 0=无, >0=打开图片时轻微晃动
+  // 全图布料模式 (无曲线时: 整张图片作为布料)
+  // 独立于曲线柔体参数, 模拟真实布料物理
+  bool clothEnabled = false;     // 全图布料开关(默认关)
+  int sbClothMeshDivisions = 16; // 布料物理网格细分数(16=16×16=256质点, 轻量)
+  float sbClothMass = 0.5f;      // 布料总质量(kg): 单质点质量 = sbClothMass /
+                                 // (sbClothMeshDivisions²)
+  float sbClothDamping =
+      0.02f; // 布料阻尼(0=永振荡, 0.02=微弹, 0.1=明显阻尼, 1=瞬间停止)
+  float sbClothSpringK = 2.0f;   // 布料弹簧刚度(N/m): 回弹力, 越小越柔软
+  float sbClothStiffness = 0.8f; // 布料PBD约束刚度(0~1): 保持网格形状
+  float sbClothDragInfluence =
+      0.5f; // 布料拖拽惯性(m/s²): 拖动时内部质点滞后程度
+  float sbClothInitialImpulse =
+      0.0f; // 布料初始冲量: 0=无, >0=打开图片时轻微晃动
 
-    // 布料模式右键拖拽参数 (独立于曲线模式)
-    float sbClothRmbDragBreak = 0.3f;     // 布料右键拖拽截断距离(归一化NDC)
-    float sbClothRmbDragRadius = 0.15f;   // 布料右键拖拽影响半径(归一化坐标)
-    float sbClothRmbDragStrength = 0.3f;  // 布料右键拖拽力度(0~1)
-    float sbClothRmbImpulse = 2.8f;      // 布料右键单击深度冲量(米)
-    float sbClothRmbImpulseRadius = 0.055f; // 布料右键单击冲量影响半径(归一化坐标)
-    float sbMaxStretch = 1.3f;           // 柔体质点间最大拉伸倍率(相邻距离最多拉长此倍)
-    float sbClothMaxStretch = 1.3f;      // 布料质点间最大拉伸倍率
+  // 布料模式右键拖拽参数 (独立于曲线模式)
+  float sbClothRmbDragBreak = 0.3f;    // 布料右键拖拽截断距离(归一化NDC)
+  float sbClothRmbDragRadius = 0.15f;  // 布料右键拖拽影响半径(归一化坐标)
+  float sbClothRmbDragStrength = 0.3f; // 布料右键拖拽力度(0~1)
+  float sbClothRmbImpulse = 2.8f;      // 布料右键单击深度冲量(米)
+  float sbClothRmbImpulseRadius =
+      0.055f;                // 布料右键单击冲量影响半径(归一化坐标)
+  float sbMaxStretch = 1.3f; // 柔体质点间最大拉伸倍率(相邻距离最多拉长此倍)
+  float sbClothMaxStretch = 1.3f; // 布料质点间最大拉伸倍率
 
-    // 右键交互
-    float sbRmbImpulse = 1.6f;        // 右键单击深度冲量(米): 由画面外向画面里
-    float sbRmbImpulseRadius = 0.055f;// 右键单击冲量影响半径(归一化坐标)
-    float sbRmbDragBreak = 0.18f;     // 右键拖拽截断距离(归一化NDC): 中心质点位移超过此值则释放
-    float sbRmbDragRadius = 0.12f;    // 右键拖拽影响半径(归一化坐标): 高斯衰减范围
-    float sbRmbDragStrength = 0.36f;  // 右键拖拽力度(0~1): 质点追随鼠标的速度系数
-    float rmbHoldDuration = 0.5f;     // 右键长按判定时长(秒): 按住超过此值触发切换
+  // 右键交互
+  float sbRmbImpulse = 1.6f;         // 右键单击深度冲量(米): 由画面外向画面里
+  float sbRmbImpulseRadius = 0.055f; // 右键单击冲量影响半径(归一化坐标)
+  float sbRmbDragBreak =
+      0.18f; // 右键拖拽截断距离(归一化NDC): 中心质点位移超过此值则释放
+  float sbRmbDragRadius = 0.12f;   // 右键拖拽影响半径(归一化坐标): 高斯衰减范围
+  float sbRmbDragStrength = 0.36f; // 右键拖拽力度(0~1): 质点追随鼠标的速度系数
+  float rmbHoldDuration = 0.5f;    // 右键长按判定时长(秒): 按住超过此值触发切换
 
-    // 图片另存为
-    int jpegQuality = 95;            // JPEG 保存质量（1-100，默认95）
+  // 图片另存为
+  int jpegQuality = 95; // JPEG 保存质量（1-100，默认95）
 
-    // 驻留模式
-    float residentHoldDuration = 0.5f; // 驻留模式左键长按触发时长(秒)
-    float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按
+  // 驻留模式
+  float residentHoldDuration = 0.5f; // 驻留模式左键长按触发时长(秒)
+  float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按
 
-    // EDSR 超分辨率放大
-    bool  srEnabled = true;            // 超分辨率开关（默认开）
-    std::string srGpuDevice = "RTX 2080 Ti"; // EDSR使用的GPU设备名
-    float srTriggerZoomFullscreen = 1.5f; // 超过全屏时的最小SR触发比例（停止操作300ms后）
-    float srTriggerZoomSmall = 2.0f;    // 未超全屏时的最小SR触发比例（停止操作300ms后）
-    int   srIdleMs = 300;              // 停止缩放/拖动后的等待时间（毫秒）
-    std::string srModelPath = "3rd/models/EDSR_x4.onnx"; // EDSR ONNX模型路径
-    int   srTileSize = 128;            // 分块推理大小（像素）
-    int   srTileOverlap = 16;          // 分块重叠大小（像素，避免拼接缝）
-    int   srMemoryPct = 80;            // SR缓存内存预算（系统内存百分比）
-    int   srScaleFactor = 4;           // EDSR放大倍数（4=EDSR_x4）
+  // EDSR 超分辨率放大
+  bool srEnabled = true;                   // 超分辨率开关（默认开）
+  std::string srGpuDevice = "RTX 2080 Ti"; // EDSR使用的GPU设备名
+  float srTriggerZoomFullscreen =
+      1.5f; // 超过全屏时的最小SR触发比例（停止操作300ms后）
+  float srTriggerZoomSmall =
+      2.0f;           // 未超全屏时的最小SR触发比例（停止操作300ms后）
+  int srIdleMs = 300; // 停止缩放/拖动后的等待时间（毫秒）
+  std::string srModelPath = "3rd/models/EDSR_x4.onnx"; // EDSR ONNX模型路径
+  int srTileSize = 128;                                // 分块推理大小（像素）
+  int srTileOverlap = 16; // 分块重叠大小（像素，避免拼接缝）
+  int srMemoryPct = 80;   // SR缓存内存预算（系统内存百分比）
+  int srScaleFactor = 4;  // EDSR放大倍数（4=EDSR_x4）
 
-    // 插件动态加载
-    bool  opencvPluginEnabled = true;  // OpenCV SR插件开关（默认开）
-    bool  mpvPluginEnabled = true;     // MPV视频插件开关（默认开）
+  // 插件动态加载
+  bool opencvPluginEnabled = true; // OpenCV SR插件开关（默认开）
+  bool mpvPluginEnabled = true;    // MPV视频插件开关（默认开）
 
+  void load(const std::string &path);
+  void save(const std::string &path) const;
 
-    void load(const std::string& path);
-    void save(const std::string& path) const;
-
-    // 热重载：如果 ini 文件被修改，则自动重新加载
-    // configPath: ini 文件路径
-    // 返回 true 如果发生了重载
-    bool hotReload(const std::string& configPath);
+  // 热重载：如果 ini 文件被修改，则自动重新加载
+  // configPath: ini 文件路径
+  // 返回 true 如果发生了重载
+  bool hotReload(const std::string &configPath);
 };
 
 extern IccConfig g_config;

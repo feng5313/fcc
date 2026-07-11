@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// icc — 自动化测试框架：TestAll, DragTest, 截图测试
+// icc — 自动化测试框架：TestAll, DragTest, 截图测试, AutoTest
 // ============================================================================
 
 #include <string>
@@ -9,21 +9,18 @@
 void cvScreenshotTest();
 
 /// 运行 TestAll 状态机（使用 --test-all 时每帧调用）
-/// 测试完成时返回 true。
 bool runTestAll(double curTime);
 
 /// 运行 DragTest 状态机（使用 --test-drag 时每帧调用）
-/// 测试完成时返回 true。
 bool runDragTest(double curTime);
 
 /// 运行 --shot 模式：保存 FBO 到文件后退出
-/// 截图保存完毕且程序应退出时返回 true。
 bool runShotMode(const std::string& shotOut);
 
-/// 运行自动测试模式：每 300ms 比对
+/// 运行自动测试模式：打开图片→晃动→分析→退出
 void runAutoTest(double curTime);
 
-/// 检查auto-test是否需要回读（用于控制readback频率）
+/// 检查auto-test是否需要回读FBO（用于控制readback频率）
 bool autoTestNeedsReadback();
 
 /// 初始化测试运行器状态

@@ -333,14 +333,19 @@ void updateSoftBody(float dt) {
 
     auto& v = g_viewer;
 
-    // 拖拽速度
+    // 拖拽速度 — 用图片对角线作为统一基准, 消除X/Y不对称
+    // 物理网格在NDC空间是正方形[-1,1], 但图片非正方形时
+    // 用baseW/baseH分别归一化会导致X/Y方向惯性力不等
+    // 竖图横向拖拽产生的imageVelX远大于纵向的imageVelY → 横向锯齿
     float dragVelX = 0, dragVelY = 0;
     float clampedDt = std::min(std::max(dt, 0.001f), 0.05f);
     if (v.baseW > 0 && v.baseH > 0 && v.scale > 0) {
         float dxScreen = v.offsetX - s_prevOffX;
         float dyScreen = v.offsetY - s_prevOffY;
-        dragVelX = dxScreen / (v.baseW * v.scale * 0.5f) / clampedDt;
-        dragVelY = dyScreen / (v.baseH * v.scale * 0.5f) / clampedDt;
+        // 统一基准: 图片对角线的半长(像素), X和Y方向等价
+        float refSize = std::sqrt(v.baseW * v.baseW + v.baseH * v.baseH) * v.scale * 0.5f;
+        dragVelX = dxScreen / refSize / clampedDt;
+        dragVelY = dyScreen / refSize / clampedDt;
         dragVelX = std::clamp(dragVelX, -3.0f, 3.0f);
         dragVelY = std::clamp(dragVelY, -3.0f, 3.0f);
         if (!std::isfinite(dragVelX)) dragVelX = 0;
@@ -416,6 +421,7 @@ void updateSoftBody(float dt) {
             const float targetDt = 1.0f / 60.0f;
             int SUBSTEPS = std::max(1, (int)std::ceil(dt / targetDt));
             while (SUBSTEPS < 16 && omega * (dt / SUBSTEPS) > 0.8f) SUBSTEPS++;
+
             float actualDt = dt / SUBSTEPS;
 
             // 阻尼比zeta(无量纲): damping = exp(-zeta*omega*dt)

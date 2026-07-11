@@ -104,6 +104,8 @@ void IccConfig::load(const std::string& path) {
             sbMass = std::max(0.001f, (float)std::atof(val.c_str()));
         else if (match("sb_mesh_divisions") || match("sbmeshdivisions"))
             sbMeshDivisions = std::clamp(std::atoi(val.c_str()), 16, 512);
+        else if (match("mesh_divisions") || match("meshdivisions"))
+            meshDivisions = std::clamp(std::atoi(val.c_str()), 256, 4096);
         else if (match("sb_iterations") || match("sbiterations"))
             sbIterations = std::clamp(std::atoi(val.c_str()), 1, 32);
         else if (match("sb_damping") || match("sbdamping"))
@@ -235,6 +237,7 @@ void IccConfig::save(const std::string& path) const {
     file << "sb_scale = " << sbScale << "\n";
     file << "sb_mass = " << sbMass << "\n";
     file << "sb_mesh_divisions = " << sbMeshDivisions << "\n";
+    file << "mesh_divisions = " << meshDivisions << "\n";
     file << "sb_iterations = " << sbIterations << "\n";
     file << "sb_damping = " << sbDamping << "\n";
     file << "sb_drag_influence = " << sbDragInfluence << "\n";
