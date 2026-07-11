@@ -73,15 +73,16 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float realBf = abs(bf);
         float dragEff2 = p1.x * realBf;
         if (isCurve) {
-            // 曲线内: 用curveSpringK(p5.z) + 穹顶效果, 更强弹性
+            // 曲线内: 重力+弹簧+穹顶 (与mode 0相同物理模型)
+            // stability=realBf²: 中心硬(bf→1), 边缘软(bf→0)
+            // 边缘软使布料拖拽通过PBD更容易带动柔体边缘
             float kCurve = p5.z;
-            float edgeFactor = 1.0 - realBf;
-            float edgeWeak = edgeFactor * edgeFactor;
-            float domeH = p1.w;
-            float stability = max(0.05, 1.0 - domeH * edgeWeak * 5.0);
+            float stability = max(0.05, realBf * realBf);
             float kEff = kCurve * stability;
+            float g = p5.w;  // curveGravity
+            float gravityOffset = (kEff > 1e-6) ? (g * mass / kEff) : 0.0;
             acc.x = -kEff * (pos.x - restXY.x) / mass - p1.y * dragEff2;
-            acc.y = -kEff * (pos.y - restXY.y) / mass - p1.z * dragEff2;
+            acc.y = -kEff * (pos.y - restXY.y + gravityOffset) / mass + g - p1.z * dragEff2;
         } else {
             // 布料: 标准弹簧
             acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
@@ -130,9 +131,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
     bool allowInteract = (iType > 0);
     if (allowInteract && mode == 2) {
         bool isCurveParticle = (bf > 0.0);
+        float absBf = abs(bf);
         int areaCode = iType / 10;
         if (areaCode == 1 && !isCurveParticle) allowInteract = false;
-        if (areaCode == 0 && isCurveParticle) allowInteract = false;
+        // 布料拖动(areaCode==0): 允许影响曲线边缘粒子(absBf<0.6)
+        // 通过直接拖动+PBD传播双重机制带动柔体
+        if (areaCode == 0 && isCurveParticle && absBf > 0.6) allowInteract = false;
     }
 
     if (allowInteract) {
@@ -231,10 +235,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float wSum = pa.w + pb.w;
     if (wSum < 1e-10) return;
 
-    float edgeA = 1.0 - abs(pa.z);
-    float edgeB = 1.0 - abs(pb.z);
-    float avgEdge = (edgeA*edgeA + edgeB*edgeB) * 0.5;
-    float pbdStab = max(0.1, 1.0 - g_domeHeight * avgEdge * 4.0);
+    float bfA = abs(pa.z);
+    float bfB = abs(pb.z);
+    // PBD约束刚度=bfA*bfB: 两端都在曲线中心→完全刚性, 任一端在边缘→松弛
+    // 这使布料粒子拖动时PBD能拉动曲线边缘(边缘约束软)
+    float pbdStab = max(0.1, bfA * bfB);
     float kEff = g_kcorr * pbdStab;
 
     float correction = (dist - restLen) / dist * kEff;

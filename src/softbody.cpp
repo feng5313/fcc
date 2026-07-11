@@ -646,11 +646,11 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                 if (anchorSlot >= 0 && anchorSlot < 4)
                     clothAnchors[anchorSlot] = idx;
             } else if (isCurveEdge) {
-                // 曲线边缘: 正常柔体质量, 小bf(渲染轻微变形)
+                // 曲线边缘: 正常柔体质量, 中等bf使PBD位移可见
                 // 布料拖动→PBD传播→边缘位移→带动柔体内部
                 p.invMass = 1.0f;
                 freeCount++;
-                p.boundaryFade = 0.15f;  // 边缘少量变形, 主要靠PBD从布料传播
+                p.boundaryFade = 0.5f;  // 边缘变形可见(50%), PBD从布料传播+直接拖动
             } else {
                 p.invMass = 1.0f;
                 freeCount++;
@@ -1070,7 +1070,9 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
             // 拖拽时: 速度力使质点滞后于图片位移 → 布料变形
             // 释放后: 弱弹簧拉回rest → 布料回弹
             // ================================================================
-            if (fullMeshMode || (hybridMode && p.curveIdx < 0)) {
+            // 混合模式: 曲线外粒子用布料物理, 曲线内粒子用柔体物理(下面的curve分支)
+            // 纯布料模式: 全部用布料物理
+            if ((fullMeshMode && !hybridMode) || (hybridMode && p.curveIdx < 0)) {
                 // 布料模式: 弱弹簧恢复 + 拖拽惯性力
                 float k = clothSpringK_h * clothStiffness_h;
                 float dragEff = clothDragInf_h * p.boundaryFade;
@@ -1087,22 +1089,29 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
             // 曲线模式: 位置弹簧 + 重力 + 拖拽惯性力（果冻效果）
             // ================================================================
 
-            // 有效弹簧刚度 = 基础弹簧 × 材料刚度
-            float k = clothSpringK * stiffness;
+            // 混合模式: 曲线粒子使用曲线专用参数(重力+穹顶), 与GPU一致
+            float k_curve, g_curve, dome_curve;
+            if (hybridMode) {
+                k_curve = g_config.sbSpringK * g_config.sbStiffness;
+                g_curve = g_config.sbGravity;
+                dome_curve = g_config.sbDomeHeight;
+            } else {
+                k_curve = clothSpringK * stiffness;
+                g_curve = g;
+                dome_curve = domeHeight;
+            }
 
-            // 穹顶高度影响边缘支撑强度 (半球物理类比):
-            float edgeFactor = 1.0f - p.boundaryFade;  // 0=中心, 1=边缘
-            float edgeWeak = edgeFactor * edgeFactor;   // 二次衰减
-            float stability = std::max(0.05f, 1.0f - domeHeight * edgeWeak * 5.0f);
-            float kEff = k * stability;
+            // stability=bf²: 中心硬(bf→1), 边缘软(bf→0), 与GPU shader一致
+            float stability = std::max(0.05f, p.boundaryFade * p.boundaryFade);
+            float kEff = k_curve * stability;
 
-            float gravityOffset = (kEff > 1e-6f) ? (g * mass / kEff) : 0.0f;
+            float gravityOffset = (kEff > 1e-6f) ? (g_curve * mass / kEff) : 0.0f;
 
-            // 拖拽惯性力: 边缘固定, 均匀施加 → 内部滞后于边缘 → 变形
-            float dragEff = dragInf * (1.0f + edgeWeak * domeHeight * 4.0f);
+            // 拖拽惯性力
+            float dragEff = dragInf * p.boundaryFade;
 
             float ax = -kEff * (p.px - p.restX) / mass - imageVelX * dragEff;
-            float ay = -kEff * (p.py - p.restY + gravityOffset) / mass + g - imageVelY * dragEff;
+            float ay = -kEff * (p.py - p.restY + gravityOffset) / mass + g_curve - imageVelY * dragEff;
 
             p.prevX = p.px;
             p.prevY = p.py;
@@ -1127,11 +1136,10 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
                 float wSum = pa.invMass + pb.invMass;
                 if (wSum < 1e-10f) continue;
 
-                // PBD约束刚度也受dome影响: 取两质点的平均stability
-                float edgeA = (1.0f - pa.boundaryFade);
-                float edgeB = (1.0f - pb.boundaryFade);
-                float avgEdge = (edgeA * edgeA + edgeB * edgeB) * 0.5f;
-                float pbdStability = std::max(0.1f, 1.0f - domeHeight * avgEdge * 4.0f);
+                // PBD约束刚度: bfA*bfB (与GPU一致), 边缘约束更软
+                float bfA = std::abs(pa.boundaryFade);
+                float bfB = std::abs(pb.boundaryFade);
+                float pbdStability = std::max(0.1f, bfA * bfB);
                 float kEffPBD = k_corr * pbdStability;
 
                 float correction = (dist - c.restLength) / dist * kEffPBD;

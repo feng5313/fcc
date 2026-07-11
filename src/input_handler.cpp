@@ -792,15 +792,32 @@ static void processMouse(double curTime) {
                 float targetY = (npos.y * 2.0f - 1.0f) * scale;
 
                 // 截断检查: 拖拽距离过大则释放
-                float dragBreak = g_softbody.fullMeshMode ? g_config.sbClothRmbDragBreak : g_config.sbRmbDragBreak;
+                float dragBreak;
+                if (g_softbody.hybridMode && s_dragInCurve) {
+                    dragBreak = g_config.sbRmbDragBreak;
+                } else if (g_softbody.fullMeshMode) {
+                    dragBreak = g_config.sbClothRmbDragBreak;
+                } else {
+                    dragBreak = g_config.sbRmbDragBreak;
+                }
                 // 计算从按下点到当前的归一化位移
                 ImVec2 downNorm = screenToNorm({(LONG)s_rmbDownX, (LONG)s_rmbDownY});
                 float dispNDC = sqrtf(powf(npos.x - downNorm.x, 2) + powf(npos.y - downNorm.y, 2));
                 if (dispNDC > dragBreak) {
                     s_rmbDraggingParticle = false;
                 } else {
-                    float dragRadius = g_softbody.fullMeshMode ? g_config.sbClothRmbDragRadius : g_config.sbRmbDragRadius;
-                    float dragStrength = g_softbody.fullMeshMode ? g_config.sbClothRmbDragStrength : g_config.sbRmbDragStrength;
+                    // 混合模式: 曲线内drag用柔体参数(更小半径=更局部化), 曲线外用布料参数
+                    float dragRadius, dragStrength;
+                    if (g_softbody.hybridMode && s_dragInCurve) {
+                        dragRadius = g_config.sbRmbDragRadius;
+                        dragStrength = g_config.sbRmbDragStrength;
+                    } else if (g_softbody.fullMeshMode) {
+                        dragRadius = g_config.sbClothRmbDragRadius;
+                        dragStrength = g_config.sbClothRmbDragStrength;
+                    } else {
+                        dragRadius = g_config.sbRmbDragRadius;
+                        dragStrength = g_config.sbRmbDragStrength;
+                    }
                     // type编码: 2=布料drag, 12=曲线内drag
                     int dragType = (g_softbody.hybridMode && s_dragInCurve) ? 12 : 2;
                     setGPUInteraction(dragType, downNorm.x, downNorm.y, 0, dragRadius, targetX, targetY, dragStrength);
