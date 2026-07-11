@@ -44,7 +44,7 @@ struct IccConfig {
     float sbGravity = 9.8f;          // 重力加速度(m/s²): 固定9.8
     int   physicsFps = 90;           // 物理引擎固定迭代帧率(与显示帧率无关)
     float sbScale = 0.1f;            // 物理缩放: 1 NDC = 此值米
-    float sbMass = 0.06f;            // 每个质点质量: 值越大恢复越慢(影响阻尼), 与曲线面积无关
+    float sbMass = 50.0f;            // 柔体总质量(kg): 单质点质量 = sbMass / (sbMeshDivisions²)
     int   sbMeshDivisions = 128;
     int   sbIterations = 3;           // PBD距离约束迭代
     float sbDamping = 0.003f;         // 阻尼系数(0=无阻尼/永振荡, 0.003=微弹, 0.01=明显阻尼, 1=瞬间停止)
@@ -53,7 +53,8 @@ struct IccConfig {
     float sbSpringK = 16.0f;          // 位置弹簧刚度(N/m): rest=原图=重力平衡
     float sbInitialImpulse = 0.002f;  // 初始冲量(米): prevY偏移, 模拟重力释放
     float sbDragInfluence = 0.36f;    // 拖拽惯性(m/s²)
-    float sbDomeHeight = 0.2f;        // 柔体拱顶高度(NDC): 0=平坦, 0.1=浅穹顶
+    float sbDomeHeight = 0.2f;        // 柔体穹顶中心高度(米): 球冠模型, 球半径R=0.1m固定
+                                      // h=0.1→半球(边缘垂直), h<0.1→浅穹顶, h>0.1→超半球
 
     // 柔体间碰撞 (参考softbodies project)
     int   sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
@@ -65,7 +66,7 @@ struct IccConfig {
     // 独立于曲线柔体参数, 模拟真实布料物理
     bool clothEnabled = false;       // 全图布料开关(默认关)
     int   sbClothMeshDivisions = 16;  // 布料物理网格细分数(16=16×16=256质点, 轻量)
-    float sbClothMass = 0.15f;        // 布料质点质量(kg): 越大惯性越强, 拖动时变形越明显
+    float sbClothMass = 0.5f;        // 布料总质量(kg): 单质点质量 = sbClothMass / (sbClothMeshDivisions²)
     float sbClothDamping = 0.02f;     // 布料阻尼(0=永振荡, 0.02=微弹, 0.1=明显阻尼, 1=瞬间停止)
     float sbClothSpringK = 2.0f;      // 布料弹簧刚度(N/m): 回弹力, 越小越柔软
     float sbClothStiffness = 0.8f;    // 布料PBD约束刚度(0~1): 保持网格形状
@@ -78,6 +79,8 @@ struct IccConfig {
     float sbClothRmbDragStrength = 0.3f;  // 布料右键拖拽力度(0~1)
     float sbClothRmbImpulse = 2.8f;      // 布料右键单击深度冲量(米)
     float sbClothRmbImpulseRadius = 0.055f; // 布料右键单击冲量影响半径(归一化坐标)
+    float sbMaxStretch = 1.3f;           // 柔体质点间最大拉伸倍率(相邻距离最多拉长此倍)
+    float sbClothMaxStretch = 1.3f;      // 布料质点间最大拉伸倍率
 
     // 右键交互
     float sbRmbImpulse = 1.6f;        // 右键单击深度冲量(米): 由画面外向画面里

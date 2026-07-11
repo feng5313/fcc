@@ -155,6 +155,12 @@ static void uploadToGPU() {
         sbgpu::uploadConstraints(cp0.data(), cp1.data(), crest.data(), conCount);
     }
 
+    // 上传预计算的domeZ (rebuild时CPU算好, GPU Render shader直接读取)
+    std::vector<float> domeZ(g_softbody.particleCount, 0.0f);
+    for (int i = 0; i < g_softbody.particleCount; i++)
+        domeZ[i] = g_softbody.particles[i].domeZ;
+    sbgpu::uploadDomeZ(domeZ.data(), g_softbody.particleCount);
+
     s_gpuUploaded = true;
 }
 #endif
@@ -253,7 +259,8 @@ void checkSoftBodyRebuild() {
         }
     }
 
-    if (g_viewer.textureId != s_lastTextureId) {
+    bool textureChanged = (g_viewer.textureId != s_lastTextureId);
+    if (textureChanged) {
         s_lastTextureId = g_viewer.textureId; needRebuild = true;
     }
 
@@ -262,7 +269,7 @@ void checkSoftBodyRebuild() {
         static size_t s_prevCurveCount = 0;
         bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);
         s_prevCurveCount = curCount;
-        g_softbody.applyImpulse = imgChanged || (g_viewer.textureId != s_lastTextureId) || curveJustAdded;
+        g_softbody.applyImpulse = imgChanged || textureChanged || curveJustAdded;
 
         if (render::g_backend && g_mesh != render::INVALID_MESH)
             s_meshDiv = render::g_backend->getMeshDivisions(g_mesh);
@@ -271,8 +278,9 @@ void checkSoftBodyRebuild() {
         bool hasCurves = curCount > 0;
         bool clothActive = g_config.clothEnabled && g_viewer.textureId;
 
-        // 混合模式: 有曲线+布料开关开 → 全图布料物理 + 曲线区域额外约束
-        // fullMeshMode=true: GPU统一用布料参数(无重力), 曲线内粒子有边缘固定约束
+        // 有曲线+布料开关 → 混合模式: 曲线柔体 + 曲线外布料共存
+        // 纯曲线模式: 只有曲线内粒子活跃
+        // 纯布料模式: 无曲线时整图作为布料
         if (hasCurves && clothActive) {
             g_softbody.hybridMode = true;
             g_softbody.fullMeshMode = true;
@@ -366,20 +374,62 @@ void updateSoftBody(float dt) {
                 physDragInf = g_config.sbDragInfluence;
             }
 
-            // 物理: omega = sqrt(k_eff/mass), 必须满足 omega*dt < 1 保证Verlet稳定
-            float kEff = physSpringK * physStiffness;
-            float omega = sqrtf(kEff / std::max(physMass, 1e-6f));
+            // sb_mass现在是总质量, 按活跃质点数均分
+            int activeFree = 0;
+            int curveFree = 0, clothFree = 0;
+            for (int idx : g_softbody.activeIndices) {
+                if (g_softbody.particles[idx].invMass > 0) {
+                    activeFree++;
+                    if (g_softbody.hybridMode) {
+                        if (g_softbody.particles[idx].curveIdx >= 0) curveFree++;
+                        else clothFree++;
+                    }
+                }
+            }
+
+            // 混合模式: 弹簧刚度需按网格分辨率缩放
+            // sb_cloth_spring_k设计用于sb_cloth_mesh_divisions网格, 混合模式用256网格
+            float clothSpringKScaled = physSpringK;
+            if (g_softbody.hybridMode && g_config.sbClothMeshDivisions > 0) {
+                float scaleRatio = (float)g_config.sbClothMeshDivisions / (float)g_softbody.physDiv;
+                clothSpringKScaled = physSpringK * scaleRatio * scaleRatio;
+            }
+
+            float kEff = clothSpringKScaled * physStiffness;
+            float perParticleMass = physMass / std::max(1, activeFree);
+            float omega = sqrtf(kEff / std::max(perParticleMass, 1e-6f));
+
+            // 混合模式: 曲线omega可能更大, 取最大值决定子步数
+            float curveDampingVal = 0;
+            if (g_softbody.hybridMode && curveFree > 0) {
+                float curvePerMass = g_config.sbMass / curveFree;
+                float curveKEff = g_config.sbSpringK * g_config.sbStiffness;
+                float omegaCurve = sqrtf(curveKEff / std::max(curvePerMass, 1e-6f));
+                omega = std::max(omega, omegaCurve);
+                // 曲线damping
+                float zetaCurve = std::clamp(g_config.sbDamping, 0.0f, 1.0f);
+                // actualDt未知, 用近似dt先算, 精确值在下面重算
+                curveDampingVal = expf(-zetaCurve * omegaCurve * (dt / std::max(1, (int)std::ceil(dt / (1.0f/60.0f)))));
+            }
 
             // 自适应子步: 保证 omega*actualDt < 0.8 (稳定裕度)
             const float targetDt = 1.0f / 60.0f;
             int SUBSTEPS = std::max(1, (int)std::ceil(dt / targetDt));
-            while (SUBSTEPS < 8 && omega * (dt / SUBSTEPS) > 0.8f) SUBSTEPS++;
+            while (SUBSTEPS < 16 && omega * (dt / SUBSTEPS) > 0.8f) SUBSTEPS++;
             float actualDt = dt / SUBSTEPS;
 
             // 阻尼比zeta(无量纲): damping = exp(-zeta*omega*dt)
-            // zeta=0.01微弹, 0.04果冻, 0.1明显阻尼, 1.0临界
             float zeta = std::clamp(physDamping, 0.0f, 1.0f);
             float damping = expf(-zeta * omega * actualDt);
+
+            // 曲线damping用精确actualDt重算
+            if (g_softbody.hybridMode && curveFree > 0) {
+                float curvePerMass = g_config.sbMass / curveFree;
+                float curveKEff = g_config.sbSpringK * g_config.sbStiffness;
+                float omegaCurve = sqrtf(curveKEff / std::max(curvePerMass, 1e-6f));
+                float zetaCurve = std::clamp(g_config.sbDamping, 0.0f, 1.0f);
+                curveDampingVal = expf(-zetaCurve * omegaCurve * actualDt);
+            }
 
             float grav = g_softbody.fullMeshMode ? 0.0f : g_config.sbGravity;
 
@@ -387,9 +437,10 @@ void updateSoftBody(float dt) {
             params.dt2 = actualDt * actualDt;
             params.damping = damping;
             params.gravity = grav;
-            params.springK = physSpringK * physStiffness;
+            params.springK = clothSpringKScaled * physStiffness;
             params.curveSpringK = g_config.sbSpringK * g_config.sbStiffness;
-            params.curveGravity = g_config.sbGravity;
+            params.curveGravity = grav; // 全图/混合模式下grav=0, 曲线粒子也不受重力
+            params.curveDamping = g_softbody.hybridMode ? curveDampingVal : damping;
             params.stiffness = physStiffness;
             params.dragInf = physDragInf;
             params.imageVelX = s_smoothVelX;
@@ -414,6 +465,10 @@ void updateSoftBody(float dt) {
             params.interactTargetX = s_interactTargetX;
             params.interactTargetY = s_interactTargetY;
             params.interactDragStr = s_interactDragStr;
+            // 穹顶曲线数量 (有曲线就有穹顶, 不论是否hybrid)
+            params.domeCount = g_softbody.curves.empty() ? 0 : (int)g_softbody.curves.size();
+            params.maxStretchSB = g_config.sbMaxStretch;
+            params.maxStretchCloth = g_config.sbClothMaxStretch;
 
             sbgpu::stepPhysics(params);
 

@@ -56,6 +56,10 @@ struct GPUPhysicsParams {
     float interactDragStr;  // drag力度系数
     float curveSpringK;     // 混合模式: 曲线内弹簧刚度(sbSpringK*sbStiffness)
     float curveGravity;     // 混合模式: 曲线内重力
+    float curveDamping;     // 混合模式: 曲线内阻尼因子
+    int   domeCount;        // 穹顶曲线数量(0=无穹顶)
+    float maxStretchSB;     // 柔体最大拉伸倍率(restLen * 此值)
+    float maxStretchCloth;  // 布料最大拉伸倍率
 };
 
 // ---- GPU引擎状态 ----
@@ -77,6 +81,14 @@ bool initGPU();
 /// 上传粒子数据到GPU（rebuild时调用）
 void uploadParticles(const GPUParticleInit* particles, int count,
                      int gridDiv, int physDiv, bool fullMeshMode);
+
+/// 上传穹顶z数据(预计算, rebuild时调用一次)
+/// domeZ: 每个粒子的z高度, count=粒子数
+void uploadDomeZ(const float* domeZ, int count);
+
+/// 上传穹顶曲线数据（rebuild时调用）
+/// 最多16条曲线, 每条= centerXY + radiusXY
+void uploadDomeData(const float* domeData, int domeCount);
 
 /// 上传约束数据 + 贪心图着色（rebuild时调用）
 void uploadConstraints(const int* conP0, const int* conP1, const float* conRest, int conCount);

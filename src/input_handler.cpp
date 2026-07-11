@@ -858,10 +858,18 @@ static void processMouse(double curTime) {
             g_overlay.drawPoints.clear();
             v.needsUpdate = true;
         }
+        bool wasDragged = s_rmbDraggingParticle;
         if (s_rmbDraggingParticle) {
             g_softbody.releaseGrabbed();
             s_rmbDraggingParticle = false;
         }
+
+        // 计算实际移动距离(用于判定是否为纯单击)
+        float releaseMoveDist = std::sqrt(
+            (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
+            (float)std::pow(cursorPos.y - s_rmbDownY, 2));
+        // wasDragged应为"实际发生了拖拽移动", 而非仅按下时设的标志
+        wasDragged = wasDragged && (releaseMoveDist >= g_config.dragThreshold);
 
         // 右键长按触发（鼠标抬起时判定）
         if (s_rmbLongPressed) {
@@ -870,11 +878,10 @@ static void processMouse(double curTime) {
             v.needsUpdate = true;
         } else {
             // 右键单击检测 (快速松开+无拖拽, 且非长按)
+            // 拖动过后不触发冲击，避免冲突
             double pressDur = curTime - s_rmbDownTime;
-            float moveDist = std::sqrt(
-                (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
-                (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-            if (pressDur < 0.3 && moveDist < g_config.dragThreshold * 3) {
+            float moveDist = releaseMoveDist;
+            if (pressDur < 0.3 && moveDist < g_config.dragThreshold && !wasDragged) {
                 // 单击: 仅线框隐藏时施加深度冲量
                 if (!g_overlay.visible && g_softbody.active && v.dimsLoaded) {
                     ImVec2 npos = screenToNorm(cursorPos);

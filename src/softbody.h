@@ -45,10 +45,11 @@ struct SBParticle {
     float ndcX, ndcY;
     // 所属曲线(-1=外部)
     int curveIdx;
-    // 到曲线边界的归一化距离(0=边缘, 1=中心), 用于穹顶边缘衰减
+    // 到曲线边界的归一化距离(0=边缘, 1=中心)
     float boundaryFade;
-    // 曲线归属位掩码: bit i = 顶点在曲线i内部
-    // 用于PBD约束(共享曲线才连接)和碰撞(不共享曲线才碰撞)
+    // 预计算的穹顶z高度(rebuild时计算, 每帧不变)
+    float domeZ = 0;
+    // 曲线归属位掩码
     uint32_t curveMask = 0;
 };
 
@@ -110,6 +111,7 @@ struct SoftBodyDeformer {
     void initFlatMesh();
     float maxDisplacement() const;
     void computeRenderVertices();
+    void computeDomeZ();
     void resolveCollisions();
 };
 

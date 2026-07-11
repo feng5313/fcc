@@ -42,6 +42,7 @@ cbuffer CB : register(b0) {
     float4 p3;   // fullMeshMode, interactType, interactU, interactV
     float4 p4;   // interactStrength, interactRadius, interactTargetX, interactTargetY
     float4 p5;   // interactDragStr, sbScale, curveSpringK, curveGravity
+    float4 p6;   // domeCount, curveDamping, pad, pad
 };
 RWStructuredBuffer<float4> bufPos  : register(u0); // xy=pos, z=bf, w=invMass
 RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
@@ -59,13 +60,17 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float mass = 1.0 / pos.w;
     float scale = p5.y; // sbScale
 
+    // 混合模式: 曲线和布料有各自的damping
+    int mode = (int)(p3.x + 0.5);  // 0=curve, 1=cloth-only, 2=hybrid
+    float dampFactor = p0.y;  // 默认=布料damping
+    if (mode == 2 && bf > 0.0) dampFactor = p6.y;  // 曲线damping
+
     // Verlet velocity with damping
-    float2 vel = (pos.xy - prev.xy) * p0.y;
+    float2 vel = (pos.xy - prev.xy) * dampFactor;
 
     // Spring restoring force
     float k = p0.w;
     float2 acc;
-    int mode = (int)(p3.x + 0.5);  // 0=curve, 1=cloth-only, 2=hybrid
 
     if (mode == 2) {
         // 混合模式: bf>0=曲线内, bf<0=布料(上传时取负)
@@ -73,16 +78,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float realBf = abs(bf);
         float dragEff2 = p1.x * realBf;
         if (isCurve) {
-            // 曲线内: 重力+弹簧+穹顶 (与mode 0相同物理模型)
-            // stability=realBf²: 中心硬(bf→1), 边缘软(bf→0)
-            // 边缘软使布料拖拽通过PBD更容易带动柔体边缘
+            // 曲线内: 弹簧+重力, 统一刚度, 穹顶不参与物理
             float kCurve = p5.z;
-            float stability = max(0.05, realBf * realBf);
-            float kEff = kCurve * stability;
             float g = p5.w;  // curveGravity
-            float gravityOffset = (kEff > 1e-6) ? (g * mass / kEff) : 0.0;
-            acc.x = -kEff * (pos.x - restXY.x) / mass - p1.y * dragEff2;
-            acc.y = -kEff * (pos.y - restXY.y + gravityOffset) / mass + g - p1.z * dragEff2;
+            float dragEff2 = p1.x * realBf;
+            acc.x = -kCurve * (pos.x - restXY.x) / mass - p1.y * dragEff2;
+            acc.y = -kCurve * (pos.y - restXY.y) / mass + g - p1.z * dragEff2;
         } else {
             // 布料: 标准弹簧
             acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
@@ -94,16 +95,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
         acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
         acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
     } else {
-        // 曲线模式: 重力+弹簧, 重力预补偿
-        // stability=bf²: 中心硬(bf→1), 边缘软(bf→0)
-        // 与mode 2和CPU一致, 保证重叠区域(平均bf)有正确的柔体效果
+        // 曲线模式: 弹簧+重力+拖拽惯性, 统一刚度
+        // 穹顶不参与物理力计算, 只影响渲染z高度
         float g = p0.z;
-        float stability = max(0.05, bf * bf);
-        float kEff = k * stability;
-        float gravityOffset = (kEff > 1e-6) ? (g * mass / kEff) : 0.0;
         float dragEff = p1.x * bf;
-        acc.x = -kEff * (pos.x - restXY.x) / mass - p1.y * dragEff;
-        acc.y = -kEff * (pos.y - restXY.y + gravityOffset) / mass + g - p1.z * dragEff;
+        acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff;
+        acc.y = -k * (pos.y - restXY.y) / mass + g - p1.z * dragEff;
     }
     // 正常Verlet: 先保存prev, 再更新pos
     // 速度clamp: 限制最大位移/步, 防止数值爆炸导致破面
@@ -123,8 +120,10 @@ void main(uint3 tid : SV_DispatchThreadID) {
     // GPU端交互力
     // type编码: 1=pokeDepth布料, 2=drag布料, 3=poke布料
     //          11=pokeDepth曲线, 12=drag曲线, 13=poke曲线
-    // 混合模式: drag曲线只影响bf>0粒子, drag布料只影响bf<0粒子
-    //          但布料drag通过PBD约束传播到柔体边缘→带动柔体
+    // 混合模式区域隔离:
+    //   曲线交互(1x): 只影响曲线粒子(bf>0), 绝不直接影响布料(bf<0)
+    //   布料交互(0x): 影响布料(bf<0) + 曲线边缘(absBf<=0.6), 通过PBD单向传播到柔体
+    //   单向PBD: 布料可带动柔体, 柔体不可带动布料
     // ================================================================
     int iType = (int)p3.y;
     bool allowInteract = (iType > 0);
@@ -132,9 +131,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
         bool isCurveParticle = (bf > 0.0);
         float absBf = abs(bf);
         int areaCode = iType / 10;
+        // 曲线交互: 只影响曲线粒子
         if (areaCode == 1 && !isCurveParticle) allowInteract = false;
-        // 布料拖动(areaCode==0): 允许影响曲线边缘粒子(absBf<0.6)
-        // 通过直接拖动+PBD传播双重机制带动柔体
+        // 布料交互: 影响布料 + 曲线边缘(absBf<=0.6), 跳过曲线内部
         if (areaCode == 0 && isCurveParticle && absBf > 0.6) allowInteract = false;
     }
 
@@ -161,47 +160,46 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 bufPrev[idx].x -= nx * s;
                 bufPrev[idx].y -= ny * s;
             } else if (baseType == 2) {
-                // PBD drag: 仅pin抓取点附近的粒子(2-3网格单元)
-                // PBD约束自然传播位移 → 由鼠标向四周波浪式带动
-                // 不再对整个dragRadius内粒子施加相同方向力(那会导致刚性块移动)
+                // Drag: 全dragRadius smoothstep位移 + 中心pin + 速度传播
+                // 所有dragRadius内粒子按smoothstep权重位移(由鼠标向四周渐弱带动)
+                // 中心3格pin(零速度→精确跟随), 外圈保留速度→弹簧传播波动
                 float sc = p5.y;  // sbScale
-                float gridDiv = max(1.0, (float)p2.y);
-                float gridSpacing = sc * 2.0 / gridDiv;
-                float pinR = gridSpacing * 3.0;  // pin半径=3网格单元
-                float pinR2 = pinR * pinR;
-                
-                // 粒子到抓取中心的物理空间距离
                 float grabX = (p3.z * 2.0 - 1.0) * sc;
                 float grabY = (p3.w * 2.0 - 1.0) * sc;
+                float dragDX = p4.z - grabX;
+                float dragDY = p4.w - grabY;
+
+                // Smoothstep falloff over full drag radius (normalized coords)
+                float distNorm = sqrt(dist2);
+                float dragR = p4.y;
+                float t = 1.0 - distNorm / dragR;
+                float weight = t * t * (3.0 - 2.0 * t);
+
+                // Target = rest + drag displacement * weight
+                float goalX = restXY.x + dragDX * weight;
+                float goalY = restXY.y + dragDY * weight;
+
+                // Move toward goal (limited per frame for stability)
+                float maxDrag = scale * 0.05;
+                float2 toGoal = float2(goalX - newPos.x, goalY - newPos.y);
+                float goalDist = length(toGoal);
+                if (goalDist > maxDrag) toGoal *= (maxDrag / goalDist);
+
+                float dragStr = p5.x;
+                newPos.x += toGoal.x * dragStr;
+                newPos.y += toGoal.y * dragStr;
+                bufPos[idx].xy = newPos;
+
+                // Pin center (3 grid cells): zero velocity for precise mouse tracking
+                float gridDiv = max(1.0, (float)p2.y);
+                float gridSpacing = sc * 2.0 / gridDiv;
+                float pinR = gridSpacing * 3.0;
                 float dxPin = newPos.x - grabX;
                 float dyPin = newPos.y - grabY;
-                float dist2Pin = dxPin*dxPin + dyPin*dyPin;
-                
-                if (dist2Pin < pinR2) {
-                    // smoothstep权重: 中心完全pin, 边缘部分pin
-                    float tp = 1.0 - sqrt(dist2Pin) / pinR;
-                    float wp = tp * tp * (3.0 - 2.0 * tp);
-                    
-                    // 目标位置 = rest + 拖拽位移 * 权重
-                    float dragDX = p4.z - grabX;
-                    float dragDY = p4.w - grabY;
-                    float goalX = restXY.x + dragDX * wp;
-                    float goalY = restXY.y + dragDY * wp;
-                    
-                    // 每帧限制移动量, 平滑收敛
-                    float maxDrag = scale * 0.05;
-                    float2 toGoal = float2(goalX - newPos.x, goalY - newPos.y);
-                    float goalDist = length(toGoal);
-                    if (goalDist > maxDrag) toGoal *= (maxDrag / goalDist);
-                    
-                    float dragStr = p5.x;
-                    newPos.x += toGoal.x * dragStr;
-                    newPos.y += toGoal.y * dragStr;
-                    bufPos[idx].xy = newPos;
-                    // prev=pos → 零速度(pinned), PBD传播产生邻居速度
-                    bufPrev[idx].xy = newPos;
+                if (dxPin*dxPin + dyPin*dyPin < pinR * pinR) {
+                    bufPrev[idx].xy = newPos;  // pinned: follow mouse exactly
                 }
-                // pin半径外的粒子: 不直接拖动, PBD约束自然传播位移
+                // Outer particles: keep Verlet velocity → spring network propagates
             } else if (baseType == 3) {
                 float s = p4.x * falloff;
                 float maxImpl = scale * 0.1;
@@ -224,10 +222,11 @@ cbuffer CB : register(b0) {
     float4 p3;   // fullMeshMode, particleCount, sbScale, pad3
 };
 cbuffer CBPBD : register(b1) {
-    float g_kcorr;       // Muller stiffness correction
-    float g_domeHeight;
-    uint g_startIdx;     // 起始约束索引
-    uint g_count;        // 约束数量
+    float g_kcorr;           // Muller stiffness correction
+    float g_maxStretchSB;    // 柔体最大拉伸倍率
+    float g_maxStretchCloth; // 布料最大拉伸倍率
+    uint g_startIdx;         // 起始约束索引
+    uint g_count;            // 约束数量
 };
 StructuredBuffer<float4> bufCon : register(t0); // x=p0, y=p1, z=restLength, w=0
 RWStructuredBuffer<float4> bufPos : register(u0); // xy=pos, z=bf, w=invMass
@@ -252,22 +251,48 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float dist = sqrt(dx*dx + dy*dy);
     if (dist < 1e-10) return;
 
-    // 约束断裂: 拉伸超过restLen的3倍时自动断开, 防止过度变形传播
-    if (dist > restLen * 3.0) return;
+    // 混合模式单向约束: z=0(布料,bf<0)永远不被z≠0(柔体,bf>0)通过PBD带动
+    // 但z≠0可以被z=0带动(拖布料→带动柔体)
+    float wa = pa.w;
+    float wb = pb.w;
+    int mode = (int)(p3.x + 0.5);
+    if (mode == 2) {
+        bool aIsCloth = (pa.z < 0.0);
+        bool bIsCloth = (pb.z < 0.0);
+        if (aIsCloth && !bIsCloth) wa = 0.0;      // 布料不被柔体带动
+        else if (bIsCloth && !aIsCloth) wb = 0.0;  // 布料不被柔体带动
+    }
+    float wSumDir = wa + wb;
+    if (wSumDir < 1e-10) return;
+    wa = wa / wSumDir;
+    wb = wb / wSumDir;
 
-    float wSum = pa.w + pb.w;
-    if (wSum < 1e-10) return;
+    // 最大拉伸限制: 选择对应类型的maxStretch
+    float maxStretch = g_maxStretchSB;
+    if (mode == 1) {
+        maxStretch = g_maxStretchCloth;
+    } else if (mode == 2) {
+        bool aIsCloth = (pa.z < 0.0);
+        bool bIsCloth = (pb.z < 0.0);
+        if (aIsCloth && bIsCloth) maxStretch = g_maxStretchCloth;
+        else if (aIsCloth || bIsCloth) maxStretch = min(g_maxStretchSB, g_maxStretchCloth);
+    }
 
-    float bfA = abs(pa.z);
-    float bfB = abs(pb.z);
-    // PBD约束刚度=bfA*bfB: 两端都在曲线中心→完全刚性, 任一端在边缘→松弛
-    // 这使布料粒子拖动时PBD能拉动曲线边缘(边缘约束软)
-    float pbdStab = max(0.1, bfA * bfB);
-    float kEff = g_kcorr * pbdStab;
+    // 拉伸超过上限时硬性钳制(而非断开约束)
+    float maxLen = restLen * maxStretch;
+    if (dist > maxLen) {
+        float correction = (dist - maxLen) / dist;
+        bufPos[ia].x += dx * correction * wa;
+        bufPos[ia].y += dy * correction * wa;
+        bufPos[ib].x -= dx * correction * wb;
+        bufPos[ib].y -= dy * correction * wb;
+        return;
+    }
+
+    // PBD刚度统一: k_corr
+    float kEff = g_kcorr;
 
     float correction = (dist - restLen) / dist * kEff;
-    float wa = pa.w / wSum;
-    float wb = pb.w / wSum;
 
     bufPos[ia].x += dx * correction * wa;
     bufPos[ia].y += dy * correction * wa;
@@ -276,13 +301,14 @@ void main(uint3 tid : SV_DispatchThreadID) {
 }
 )HLSL";
 
-// CS3: 渲染输出 — 物理坐标→NDC, 写入位移缓冲
+// CS3: 渲染输出 — 物理坐标→NDC, z=预计算domeZ(从bufDomeZ直接读取)
 static const char* kCS_Render = R"HLSL(
 cbuffer CB : register(b0) {
     float4 p0; float4 p1; float4 p2; float4 p3;
 };
 StructuredBuffer<float4> bufPos  : register(t0);
 StructuredBuffer<float4> bufPrev : register(t1);
+StructuredBuffer<float>  bufDomeZ : register(t2); // 预计算的z高度, rebuild时上传
 RWStructuredBuffer<float4> outPos : register(u0);
 
 [numthreads(64,1,1)]
@@ -295,56 +321,32 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float4 prev = bufPrev[idx];
     float invScale = p2.x;
     float bf = pos.z;
-    float domeHeight = p1.w;
 
     float physNdcX = pos.x * invScale;
     float physNdcY = pos.y * invScale;
     float restNdcX = prev.z * invScale;
     float restNdcY = prev.w * invScale;
-    float ndcX, ndcY, zout = 0.0;
+    float ndcX, ndcY;
 
     if (pos.w <= 0.0) {
-        // 固定点: 直接用rest NDC
         ndcX = restNdcX;
         ndcY = restNdcY;
     } else {
-        // 自由质点: boundaryFade混合
         ndcX = restNdcX + (physNdcX - restNdcX) * bf;
         ndcY = restNdcY + (physNdcY - restNdcY) * bf;
-
-        // 穹顶凸起 + 伪透视放大
-        int curveIdx = (int)pos.w - 1; // curveIdx存储在pos.w的正数部分? 不行...
-        // 用curveMask替代: 通过pos中无法获取curveIdx
-        // 简化: 如果bf>0且有domeHeight, 在中心区域施加穹顶
-        if (domeHeight > 0.0 && bf > 0.01) {
-            // 估算到曲线中心的距离 (使用网格中心)
-            float cx = 0.0, cy = 0.0; // 简化: 用原点
-            float ddx = ndcX - cx;
-            float ddy = ndcY - cy;
-            float rx = 0.5; // 简化半径
-            float ry = 0.5;
-            float ndx = ddx / rx;
-            float ndy = ddy / ry;
-            float d2 = ndx*ndx + ndy*ndy;
-            if (d2 < 1.0) {
-                zout = domeHeight * sqrt(1.0 - d2) * bf;
-                float mag = 1.0 + (zout / 3.0) * bf;
-                ndcX = cx + ddx * mag;
-                ndcY = cy + ddy * mag;
-            }
-        }
     }
-    outPos[idx] = float4(ndcX, ndcY, zout, 1.0);
+    outPos[idx] = float4(ndcX, ndcY, bufDomeZ[idx], 1.0);
 }
 )HLSL";
 
-// CS3b: 全图布料双线性插值输出
+// CS3b: 全图布料双线性插值输出 (混合模式: physDiv < meshDiv)
 static const char* kCS_RenderBilinear = R"HLSL(
 cbuffer CB : register(b0) {
     float4 p0; float4 p1; float4 p2; float4 p3;
 };
 StructuredBuffer<float4> bufPos  : register(t0);
 StructuredBuffer<float4> bufPrev : register(t1);
+StructuredBuffer<float>  bufDomeZ : register(t2); // 预计算z, rebuild时上传
 RWStructuredBuffer<float4> outPos : register(u0);
 
 float2 getNDC(float4 pos, float4 prev, float invScale) {
@@ -353,7 +355,7 @@ float2 getNDC(float4 pos, float4 prev, float invScale) {
     if (pos.w <= 0.0) return float2(restNx, restNy);
     float physNx = pos.x * invScale;
     float physNy = pos.y * invScale;
-    float bf = abs(pos.z);  // abs: 混合模式下布料粒子bf为负, 取绝对值
+    float bf = abs(pos.z);
     return float2(restNx + (physNx - restNx) * bf,
                   restNy + (physNy - restNy) * bf);
 }
@@ -381,13 +383,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
     uint i01 = (piy + 1) * pdiv + pix;
     uint i11 = (piy + 1) * pdiv + (pix + 1);
 
-    // 双线性插值NDC + 穹顶z
     float w00 = (1.0-tx)*(1.0-ty);
     float w10 = tx*(1.0-ty);
     float w01 = (1.0-tx)*ty;
     float w11 = tx*ty;
 
-    // 获取4个角的NDC和z
     float2 n00 = getNDC(bufPos[i00], bufPrev[i00], invScale);
     float2 n10 = getNDC(bufPos[i10], bufPrev[i10], invScale);
     float2 n01 = getNDC(bufPos[i01], bufPrev[i01], invScale);
@@ -396,25 +396,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float ndcX = n00.x*w00 + n10.x*w10 + n01.x*w01 + n11.x*w11;
     float ndcY = n00.y*w00 + n10.y*w10 + n01.y*w01 + n11.y*w11;
 
-    // 穹顶z: 对曲线内粒子(bf>0)施加穹顶凸起
-    float domeHeight = p1.w;
-    float zout = 0.0;
-    if (domeHeight > 0.0) {
-        // 4个角的bf取加权平均
-        float bf00 = max(0.0, bufPos[i00].z);
-        float bf10 = max(0.0, bufPos[i10].z);
-        float bf01 = max(0.0, bufPos[i01].z);
-        float bf11 = max(0.0, bufPos[i11].z);
-        float avgBf = bf00*w00 + bf10*w10 + bf01*w01 + bf11*w11;
-        if (avgBf > 0.01) {
-            zout = domeHeight * avgBf;
-            // 伪透视放大: zout越大越放大
-            float mag = 1.0 + (zout / 3.0) * avgBf;
-            float cx = 0.0, cy = 0.0;
-            ndcX = cx + (ndcX - cx) * mag;
-            ndcY = cy + (ndcY - cy) * mag;
-        }
-    }
+    // z = 双线性插值预计算的domeZ
+    float z00 = bufDomeZ[i00];
+    float z10 = bufDomeZ[i10];
+    float z01 = bufDomeZ[i01];
+    float z11 = bufDomeZ[i11];
+    float zout = z00*w00 + z10*w10 + z01*w01 + z11*w11;
 
     outPos[idx] = float4(ndcX, ndcY, zout, 1.0);
 }
@@ -440,6 +427,11 @@ static ID3D11ShaderResourceView* s_srvPos = nullptr;
 static ID3D11ShaderResourceView* s_srvPrev = nullptr;
 static ID3D11ShaderResourceView* s_srvCon = nullptr;
 static ID3D11ShaderResourceView* s_srvRender = nullptr;
+static ID3D11Buffer* s_bufDome = nullptr;
+static ID3D11ShaderResourceView* s_srvDome = nullptr;
+static int s_domeCount = 0;
+static ID3D11Buffer* s_bufDomeZ = nullptr;
+static ID3D11ShaderResourceView* s_srvDomeZ = nullptr;
 
 static ID3D11Buffer* s_cbufParams = nullptr;
 static ID3D11Buffer* s_cbufPBD = nullptr;
@@ -520,9 +512,9 @@ bool initGPU() {
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    cbd.ByteWidth = 96; // 6 float4 (p0~p5)
+    cbd.ByteWidth = 112; // 7 float4 (p0~p6)
     g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufParams);
-    cbd.ByteWidth = 16;
+    cbd.ByteWidth = 32; // CBPBD: kcorr, maxStretchSB, maxStretchCloth, start, count + pad
     g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufPBD);
 
     s_gpuReady = true;
@@ -588,6 +580,58 @@ void uploadParticles(const GPUParticleInit* particles, int count,
     g_gpuState.physDiv = fullMeshMode ? physDiv : gridDiv;
     g_gpuState.particleCount = need;
     g_gpuState.active = true;
+}
+
+// 穹顶数据上传: 每条曲线 = center.x, center.y, radiusX, radiusY (NDC)
+void uploadDomeData(const float* domeData, int domeCount) {
+    if (!s_gpuReady) return;
+    s_domeCount = std::min(domeCount, 16);
+
+    if (s_bufDome) { s_bufDome->Release(); s_bufDome = nullptr; }
+    if (s_srvDome) { s_srvDome->Release(); s_srvDome = nullptr; }
+
+    if (s_domeCount > 0) {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 16 * 16; // 16 curves max, float4 each
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = 16;
+        g_dx11.device->CreateBuffer(&bd, nullptr, &s_bufDome);
+
+        // 上传数据
+        std::vector<f4> ddata(16, {0,0,0,0});
+        for (int i = 0; i < s_domeCount; i++)
+            ddata[i] = {domeData[i*4], domeData[i*4+1], domeData[i*4+2], domeData[i*4+3]};
+        g_dx11.context->UpdateSubresource(s_bufDome, 0, nullptr, ddata.data(), 0, 0);
+
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        sd.Buffer.NumElements = 16;
+        g_dx11.device->CreateShaderResourceView(s_bufDome, &sd, &s_srvDome);
+    }
+}
+
+// 穹顶z预计算数据上传 (rebuild时调用)
+void uploadDomeZ(const float* domeZ, int count) {
+    if (!s_gpuReady || count <= 0) return;
+
+    if (s_bufDomeZ) { s_bufDomeZ->Release(); s_bufDomeZ = nullptr; }
+    if (s_srvDomeZ) { s_srvDomeZ->Release(); s_srvDomeZ = nullptr; }
+
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = count * 4;  // float per particle
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = 4;
+    g_dx11.device->CreateBuffer(&bd, nullptr, &s_bufDomeZ);
+    g_dx11.context->UpdateSubresource(s_bufDomeZ, 0, nullptr, domeZ, 0, 0);
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    sd.Buffer.NumElements = count;
+    g_dx11.device->CreateShaderResourceView(s_bufDomeZ, &sd, &s_srvDomeZ);
 }
 
 // 约束上传 + 图着色
@@ -686,13 +730,14 @@ void stepPhysics(const GPUPhysicsParams& params) {
     auto* ctx = g_dx11.context;
 
     // 上传参数
-    struct CB { float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4]; } cb;
+    struct CB { float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4]; } cb;
     cb.p0[0]=params.dt2; cb.p0[1]=params.damping; cb.p0[2]=params.gravity; cb.p0[3]=params.springK;
     cb.p1[0]=params.dragInf; cb.p1[1]=params.imageVelX; cb.p1[2]=params.imageVelY; cb.p1[3]=params.domeHeight;
     cb.p2[0]=params.invScale; cb.p2[1]=(float)params.gridDiv; cb.p2[2]=(float)params.physDiv; cb.p2[3]=(float)params.particleCount;
     cb.p3[0]=(float)params.fullMeshMode; cb.p3[1]=(float)params.interactType; cb.p3[2]=params.interactU; cb.p3[3]=params.interactV;
     cb.p4[0]=params.interactStrength; cb.p4[1]=params.interactRadius; cb.p4[2]=params.interactTargetX; cb.p4[3]=params.interactTargetY;
     cb.p5[0]=params.interactDragStr; cb.p5[1]=1.0f/params.invScale; cb.p5[2]=params.curveSpringK; cb.p5[3]=params.curveGravity;
+    cb.p6[0]=(float)params.domeCount; cb.p6[1]=params.curveDamping; cb.p6[2]=0; cb.p6[3]=0;
 
     D3D11_MAPPED_SUBRESOURCE mp;
     if (SUCCEEDED(ctx->Map(s_cbufParams, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
@@ -719,9 +764,10 @@ void stepPhysics(const GPUPhysicsParams& params) {
                 uint32_t cnt = s_colorCounts[c];
                 if (cnt == 0) continue;
 
-                struct CBPBD { float kcorr; float domeH; uint32_t start; uint32_t count; } pbdc;
+                struct CBPBD { float kcorr; float maxStretchSB; float maxStretchCloth; uint32_t start; uint32_t count; float pad[3]; } pbdc;
                 pbdc.kcorr = kcorr;
-                pbdc.domeH = params.domeHeight;
+                pbdc.maxStretchSB = params.maxStretchSB;
+                pbdc.maxStretchCloth = params.maxStretchCloth;
                 pbdc.start = s_colorStarts[c];
                 pbdc.count = cnt;
                 if (SUCCEEDED(ctx->Map(s_cbufPBD, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
@@ -747,6 +793,9 @@ void stepPhysics(const GPUPhysicsParams& params) {
     ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
     ctx->CSSetShaderResources(0, 1, &s_srvPos);
     ctx->CSSetShaderResources(1, 1, &s_srvPrev);
+    // t2 = 预计算的domeZ (rebuild时上传)
+    if (s_srvDomeZ)
+        ctx->CSSetShaderResources(2, 1, &s_srvDomeZ);
     ID3D11UnorderedAccessView* outUAV[] = {s_uavRender};
     ctx->CSSetUnorderedAccessViews(0, 1, outUAV, nullptr);
 
@@ -754,8 +803,8 @@ void stepPhysics(const GPUPhysicsParams& params) {
     ctx->Dispatch((rCount + 63) / 64, 1, 1);
 
     // 清理
-    ID3D11ShaderResourceView* nullSRVs[] = {nullptr, nullptr};
-    ctx->CSSetShaderResources(0, 2, nullSRVs);
+    ID3D11ShaderResourceView* nullSRVs[] = {nullptr, nullptr, nullptr};
+    ctx->CSSetShaderResources(0, 3, nullSRVs);
     ctx->CSSetUnorderedAccessViews(0, 1, nullUAV1, nullptr);
     ctx->CSSetShader(nullptr, nullptr, 0);
 }
@@ -763,9 +812,9 @@ void stepPhysics(const GPUPhysicsParams& params) {
 void shutdownGPU() {
     #define REL(x) if(x){x->Release();x=nullptr;}
     REL(s_csVerlet); REL(s_csPBD); REL(s_csRender); REL(s_csRenderBilinear);
-    REL(s_bufPos); REL(s_bufPrev); REL(s_bufCon); REL(s_bufRender);
+    REL(s_bufPos); REL(s_bufPrev); REL(s_bufCon); REL(s_bufRender); REL(s_bufDome); REL(s_bufDomeZ);
     REL(s_uavPos); REL(s_uavPrev); REL(s_uavRender);
-    REL(s_srvPos); REL(s_srvPrev); REL(s_srvCon); REL(s_srvRender);
+    REL(s_srvPos); REL(s_srvPrev); REL(s_srvCon); REL(s_srvRender); REL(s_srvDome); REL(s_srvDomeZ);
     REL(s_cbufParams); REL(s_cbufPBD);
     if (s_stagingBuf) { s_stagingBuf->Release(); s_stagingBuf = nullptr; }
     #undef REL
