@@ -646,7 +646,10 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                 if (anchorSlot >= 0 && anchorSlot < 4)
                     clothAnchors[anchorSlot] = idx;
             } else if (isCurveEdge) {
-                p.invMass = 0;
+                // 曲线边缘: 高质量(低invMass)而非完全固定
+                // 这样布料拖动可以通过PBD约束带动柔体边缘→传播到柔体内部
+                // 但边缘高惯性保持稳定, 不像自由质点那样乱晃
+                p.invMass = 1.0f / (g_config.sbMass * 50.0f);  // 50倍质量=极高惯性
                 p.boundaryFade = 0;
             } else {
                 p.invMass = 1.0f;
