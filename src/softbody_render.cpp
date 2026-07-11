@@ -258,8 +258,11 @@ void checkSoftBodyRebuild() {
     }
 
     if (needRebuild) {
-        // 初始冲量仅在切图/首次加载时触发, 线框编辑/缩放/config变化不触发
-        g_softbody.applyImpulse = imgChanged || (g_viewer.textureId != s_lastTextureId);
+        // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从布料→混合)
+        static size_t s_prevCurveCount = 0;
+        bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);
+        s_prevCurveCount = curCount;
+        g_softbody.applyImpulse = imgChanged || (g_viewer.textureId != s_lastTextureId) || curveJustAdded;
 
         if (render::g_backend && g_mesh != render::INVALID_MESH)
             s_meshDiv = render::g_backend->getMeshDivisions(g_mesh);
@@ -391,7 +394,9 @@ void updateSoftBody(float dt) {
             params.dragInf = physDragInf;
             params.imageVelX = s_smoothVelX;
             params.imageVelY = s_smoothVelY;
-            params.domeHeight = g_softbody.fullMeshMode ? 0.0f : g_config.sbDomeHeight;
+            // 混合模式也需要穹顶效果(曲线内粒子凸起)
+            params.domeHeight = g_softbody.hybridMode ? g_config.sbDomeHeight :
+                                (g_softbody.fullMeshMode ? 0.0f : g_config.sbDomeHeight);
             params.invScale = 1.0f / g_config.sbScale;
             params.gridDiv = s_meshDiv;
             params.physDiv = g_softbody.fullMeshMode ? g_softbody.physDiv : s_meshDiv;

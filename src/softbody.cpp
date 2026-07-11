@@ -433,9 +433,10 @@ void SoftBodyDeformer::rebuild(int div) {
             continue;
         }
 
-        // 曲线内粒子: 重叠区域融合(取最大值=最强变形效果)
-        float maxFade = 0;
-        float maxEdgeRatio = 0;
+        // 曲线内粒子: 重叠区域融合(平均值)
+        float fadeSum = 0;
+        float edgeRatioSum = 0;
+        int curveHitCount = 0;
         for (int ci2 = 0; ci2 < (int)curves.size(); ci2++) {
             const auto& curve2 = curves[ci2];
             if (iu < curve2.bbMin.x || iu > curve2.bbMax.x ||
@@ -448,17 +449,17 @@ void SoftBodyDeformer::rebuild(int div) {
             float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
             float fadeRange2 = std::max(refR2 * 0.5f, cellSizeImg * 24.0f);
             float rawFade2 = std::min(dB2 / fadeRange2, 1.0f);
-            float smoothFade2 = rawFade2 * rawFade2 * (3.0f - 2.0f * rawFade2);
-            if (smoothFade2 > maxFade) maxFade = smoothFade2;
-            float er = std::min(dB2 / refR2, 1.0f);
-            if (er > maxEdgeRatio) maxEdgeRatio = er;
+            fadeSum += rawFade2 * rawFade2 * (3.0f - 2.0f * rawFade2);
+            edgeRatioSum += std::min(dB2 / refR2, 1.0f);
+            curveHitCount++;
         }
-        if (maxFade > 0) {
-            p.boundaryFade = maxFade;
+        if (curveHitCount > 0) {
+            p.boundaryFade = fadeSum / curveHitCount;
+            float avgEdgeRatio = edgeRatioSum / curveHitCount;
             if (!isEdgeVertex(i, j)) {
                 p.invMass = 1.0f;
                 freeCount++;
-                float velPhys = applyImpulse ? g_config.sbInitialImpulse * maxEdgeRatio : 0;
+                float velPhys = applyImpulse ? g_config.sbInitialImpulse * avgEdgeRatio : 0;
                 p.prevY = p.restY - velPhys;
             }
         } else {
@@ -696,10 +697,11 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
         auto& p = particles[idx];
         if (p.boundaryFade < 0) {
             if (p.curveIdx >= 0) {
-                // 曲线内粒子: bf=到曲线边界的smoothstep(重叠区域取最大值=最强变形)
+                // 曲线内粒子: bf=到曲线边界的smoothstep(重叠区域取平均值=融合)
                 float iu = (p.ndcX * 0.5f + 0.5f - imgMinX) / rangeX;
                 float iv = (p.ndcY * 0.5f + 0.5f - imgMinY) / rangeY;
-                float maxFade = 0;
+                float fadeSum = 0;
+                int hitCount = 0;
                 for (int ci = 0; ci < (int)curves.size(); ci++) {
                     if (iu < curves[ci].bbMin.x || iu > curves[ci].bbMax.x ||
                         iv < curves[ci].bbMin.y || iv > curves[ci].bbMax.y) continue;
@@ -709,10 +711,10 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                     float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
                     float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
                     float rawFade = std::min(dB / fadeRange, 1.0f);
-                    float smoothFade = rawFade * rawFade * (3.0f - 2.0f * rawFade);
-                    if (smoothFade > maxFade) maxFade = smoothFade;
+                    fadeSum += rawFade * rawFade * (3.0f - 2.0f * rawFade);
+                    hitCount++;
                 }
-                p.boundaryFade = std::max(0.05f, maxFade);
+                p.boundaryFade = hitCount > 0 ? std::max(0.05f, fadeSum / hitCount) : 0.05f;
             } else {
                 // 布料粒子: 用到锚点距离做bf
                 float minD2 = 1e9f;
