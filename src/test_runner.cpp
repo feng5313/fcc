@@ -359,17 +359,16 @@ void runAutoTest(double curTime) {
         dbgPrint("\n=== 柔体物理自动测试 (--auto-test) ===\n");
         dbgPrint("[测试] 测试图片: %s\n", AUTO_TEST_IMAGE);
 
-        // 加载测试图片
+        // 直接加载测试图片, 不扫描目录
         #ifdef _WIN32
         {
             int wlen = MultiByteToWideChar(CP_UTF8, 0, AUTO_TEST_IMAGE, -1, nullptr, 0);
             std::wstring wpath(wlen, 0);
             MultiByteToWideChar(CP_UTF8, 0, AUTO_TEST_IMAGE, -1, wpath.data(), wlen);
-            if (wlen > 0 && wpath.back() == L'\0') wpath.pop_back();
-            v.images.build(fs::path(wpath));
+            v.pendingImagePath = AUTO_TEST_IMAGE;
         }
         #else
-        v.images.build(fs::path(AUTO_TEST_IMAGE));
+        v.pendingImagePath = AUTO_TEST_IMAGE;
         #endif
 
         if (!v.images.empty()) {

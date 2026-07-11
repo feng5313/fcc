@@ -137,6 +137,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
             float falloff = exp(-dist2 / max(radius2 * 0.5, 1e-12));
             float dist = sqrt(max(dist2, 1e-20));
             float nx = du / dist;
+            float ny = dv / dist;
             if (baseType == 1) {
                 // pokeDepth: 向外推开, 限制最大冲量
                 float s = p4.x * falloff;
@@ -166,16 +167,6 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 float s = p4.x * falloff;
                 float maxImpl = scale * 0.1;
                 s = min(s, maxImpl);
-                bufPrev[idx].x += nx * s;
-                bufPrev[idx].y += ny * s;
-            }
-                float goalX = restX + dragDX * falloff;
-                float goalY = restY + dragDY * falloff;
-                float dragStr = p5.x;
-                bufPrev[idx].x = newPos.x - (goalX - newPos.x) * dragStr;
-                bufPrev[idx].y = newPos.y - (goalY - newPos.y) * dragStr;
-            } else if (baseType == 3) {
-                float s = p4.x * falloff;
                 bufPrev[idx].x += nx * s;
                 bufPrev[idx].y += ny * s;
             }
@@ -222,6 +213,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float dist = sqrt(dx*dx + dy*dy);
     if (dist < 1e-10) return;
 
+    // 约束断裂: 拉伸超过restLen的3倍时自动断开, 防止过度变形传播
+    if (dist > restLen * 3.0) return;
+
     float wSum = pa.w + pb.w;
     if (wSum < 1e-10) return;
 
@@ -243,13 +237,10 @@ void main(uint3 tid : SV_DispatchThreadID) {
 )HLSL";
 
 // CS3: 渲染输出 — 物理坐标→NDC, 写入位移缓冲
-// 与CPU computeRenderVertices曲线模式完全一致: boundaryFade混合 + 穹顶凸起
 static const char* kCS_Render = R"HLSL(
 cbuffer CB : register(b0) {
     float4 p0; float4 p1; float4 p2; float4 p3;
 };
-// 曲线数据: 每条曲线 = centerNDC.xy, radiusX, radiusY (float4)
-StructuredBuffer<float4> bufCurves : register(t2);
 StructuredBuffer<float4> bufPos  : register(t0);
 StructuredBuffer<float4> bufPrev : register(t1);
 RWStructuredBuffer<float4> outPos : register(u0);
