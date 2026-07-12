@@ -196,6 +196,7 @@ int main(int argc, char** argv) {
 
     std::string pathArg = ap.get<std::string>("path");
     bool debugMode    = ap.get<bool>("--debug");
+    setDebugEnabled(debugMode);
     bool autoTest     = ap.get<bool>("--auto-test");
     bool testAll      = ap.get<bool>("--test-all");
     bool testDragMode = ap.get<bool>("--test-drag");
@@ -510,12 +511,13 @@ int main(int argc, char** argv) {
         // ImGui 渲染
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
-        dx11Present();
-
-        // 测试回读 — auto-test/debug/shot/testAll 每帧回读确保截图数据有效
+        // 测试回读 — 必须在 Present 之前读取 backbuffer
+        // （FLIP_DISCARD swap chain 在 Present 后 backbuffer 内容未定义）
         if ((shotMode || testAll || debugMode || autoTest) && g_viewer.dimsLoaded) {
             dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
         }
+
+        dx11Present();
 
         // 截图模式
         if (shotMode && g_viewer.dimsLoaded && g_pixelBuffer) {

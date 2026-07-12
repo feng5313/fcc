@@ -118,7 +118,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     if (!v.textureId) return;
 
     render::TexHandle tex = (render::TexHandle)(intptr_t)v.textureId;
-    float shadowPx = g_config.shadowBlur + g_config.shadowSpread;
+    float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
 
     render::Mat4 mvp;
     buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
@@ -130,7 +130,8 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
     render::g_backend->renderMesh(g_mesh, tex, mvp, 1.0f,
-                          shadowPadX, shadowPadY, g_config.shadowOpacity);
+                          shadowPadX, shadowPadY,
+                          g_config.shadowEnabled ? g_config.shadowOpacity : 0.0f);
 }
 
 // ============================================================================

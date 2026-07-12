@@ -320,6 +320,15 @@ void rotateBy90(float delta) {
     v.needsUpdate = true;
 }
 
+void rotateBy(float delta) {
+    auto& v = g_viewer;
+    v.rotAnimStartRot = v.rotation;
+    v.rotAnimTarget = v.rotation + delta;
+    v.rotAnimStartTime = getTimeNow();
+    v.rotAnimating = true;
+    v.needsUpdate = true;
+}
+
 // ============================================================================
 // 滚轮模式切换
 // ============================================================================

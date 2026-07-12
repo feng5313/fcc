@@ -21,6 +21,20 @@ static std::string pathToUtf8(const fs::path& p) {
 static std::string pathToUtf8(const fs::path& p) { return p.string(); }
 #endif
 
+// UTF-8 字符串 → fs::path（MSVC 用 wchar 中转；其他平台直接构造）
+#ifdef _WIN32
+fs::path utf8ToPath(const std::string& utf8) {
+    if (utf8.empty()) return fs::path();
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return fs::path();
+    std::wstring ws(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, ws.data(), wlen);
+    return fs::path(ws);
+}
+#else
+fs::path utf8ToPath(const std::string& utf8) { return fs::path(utf8); }
+#endif
+
 static const char* imageExtensions[] = {
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tga", ".tif", ".tiff",
     ".ico", ".svg", ".pcx"

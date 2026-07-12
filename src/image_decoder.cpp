@@ -2,6 +2,7 @@
 // icc — 图像解码管线实现
 // ============================================================================
 #include "image_decoder.h"
+#include "image_list.h"  // utf8ToPath
 #include "log.h"
 
 #include <algorithm>
@@ -65,7 +66,7 @@ static std::vector<unsigned char> readFileBytes(const std::string& path) {
 // 动画 GIF 检查
 // ============================================================================
 bool isAnimatedGif(const std::string& path) {
-    fs::path fp(path);
+    fs::path fp = utf8ToPath(path);
     std::string ext = fp.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
     if (ext != ".gif") return false;
@@ -237,7 +238,7 @@ PixelData decodeViaFfmpeg(const std::string& path) {
 // ============================================================================
 PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
     PixelData result;
-    fs::path fp(path);
+    fs::path fp = utf8ToPath(path);
     std::string ext = fp.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
@@ -353,7 +354,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
 // ============================================================================
 PixelData decodeFile(const std::string& path) {
     PixelData result;
-    fs::path fp(path);
+    fs::path fp = utf8ToPath(path);
     std::string ext = fp.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 

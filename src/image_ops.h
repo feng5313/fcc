@@ -18,6 +18,7 @@ void getZoomAnchor(double& outX, double& outY);
 // 旋转操作
 void smoothRotateTo(float newRot);
 void rotateBy90(float delta);
+void rotateBy(float delta);  // 任意角度旋转（不做90度snap）
 
 // 滚轮模式切换
 void toggleWheelMode();

@@ -3,18 +3,10 @@
 // ============================================================================
 #include "preloader.h"
 #include "image_decoder.h"
+#include "image_list.h"
 #include "texture_cache.h"
 #include "gl_helpers.h"
 #include "log.h"
-
-#include "stb_image.h"  // 用于 stbi_info_from_memory
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 
 #include <algorithm>
 
@@ -42,7 +34,10 @@ static void preloaderWorker() {
             g_preloadQueue.pop_front();
         }
 
-        // 如果已解码或正在解码则跳过
+        // 跳过视频文件 — 预加载器只处理图片
+        if (ImageList::isVideoFile(utf8ToPath(path))) continue;
+
+        // 如果已缓存或正在解码则跳过
         {
             std::lock_guard<std::mutex> lk(g_pixelMutex);
             if (g_pixelCache.find(path) != g_pixelCache.end()) continue;
@@ -53,32 +48,7 @@ static void preloaderWorker() {
             g_decoding.insert(path);
         }
 
-        // 探测文件头获取尺寸信息
-        {
-            FILE* pf = nullptr;
-#ifdef _WIN32
-            int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-            if (wlen > 0) {
-                std::wstring wp(wlen, 0);
-                MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wp.data(), wlen);
-                pf = _wfopen(wp.c_str(), L"rb");
-            }
-#else
-            pf = fopen(path.c_str(), "rb");
-#endif
-            if (pf) {
-                unsigned char hdr[65536];
-                size_t hdrSize = fread(hdr, 1, sizeof(hdr), pf);
-                fclose(pf);
-                int pw = 0, ph = 0, pch = 0;
-                if (stbi_info_from_memory(hdr, (int)hdrSize, &pw, &ph, &pch)) {
-                    if (pw > g_maxTextureSize || ph > g_maxTextureSize) {
-                        dbgPrint("[预加载] 大图 %dx%d -> 降采样到 GPU 上限 %d\n", pw, ph, g_maxTextureSize);
-                    }
-                }
-            }
-        }
-
+        // 解码（decodeFileDownsampled 处理所有格式：stb_image / SVG / ICO / ffmpeg）
         PixelData pd = decodeFileDownsampled(path, g_maxTextureSize);
 
         {

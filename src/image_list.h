@@ -7,6 +7,9 @@
 
 namespace fs = std::filesystem;
 
+/// UTF-8 字符串 → fs::path（MSVC 安全：通过 wchar 转换避免代码页问题）
+fs::path utf8ToPath(const std::string& utf8);
+
 struct ImageEntry {
     fs::path path;
     int naturalW = 0;

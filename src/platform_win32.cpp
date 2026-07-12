@@ -12,6 +12,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <dwmapi.h>
@@ -139,19 +140,16 @@ void updateWindowHitRegion() {
     float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
     float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
     // 阴影扩展：SetWindowRgn会裁剪DComp渲染，区域必须包含阴影区域
-    float shadowPx = g_config.shadowBlur + g_config.shadowSpread;
-    // 旋转90/270时宽高互换；动画期间取最大边避免裁剪
-    int rotDeg = ((int)std::round(g_viewer.rotation) % 360 + 360) % 360;
-    if (rotDeg == 90 || rotDeg == 270) std::swap(halfW, halfH);
-    // 旋转动画期间使用最大边包围盒，防止裁剪
-    if (g_viewer.rotAnimating) {
-        halfW = std::max(halfW, g_viewer.baseH * g_viewer.scale * 0.5f);
-        halfH = std::max(halfH, g_viewer.baseW * g_viewer.scale * 0.5f);
-    }
-    int x1 = std::max(0, (int)(cx - halfW - shadowPx));
-    int y1 = std::max(0, (int)(cy - halfH - shadowPx));
-    int x2 = std::min((int)g_viewer.screenW, (int)(cx + halfW + shadowPx));
-    int y2 = std::min((int)g_viewer.screenH, (int)(cy + halfH + shadowPx));
+    float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+    // 任意角度的轴对齐包围盒：bbHalfW = |halfW*cos| + |halfH*sin|
+    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+    float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
+    float bbHalfW = halfW * c + halfH * s;
+    float bbHalfH = halfW * s + halfH * c;
+    int x1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
+    int y1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
+    int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
+    int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
     if (x2 <= x1 || y2 <= y1) return;
     HRGN rgn = CreateRectRgn(x1, y1, x2, y2);
     // 信息栏可见时，合并顶部条带（DComp渲染需要窗口区域覆盖）

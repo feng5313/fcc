@@ -218,7 +218,7 @@ void checkSoftBodyRebuild() {
 
     auto computeImgBounds = [&]() {
         auto& v = g_viewer;
-        float shadowPx = g_config.shadowBlur + g_config.shadowSpread;
+        float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
         float dispW = v.baseW * v.scale, dispH = v.baseH * v.scale;
         float totalW = dispW + shadowPx * 2.0f, totalH = dispH + shadowPx * 2.0f;
         float padX = (totalW > 1.0f) ? shadowPx / totalW : 0.0f;

@@ -279,7 +279,7 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
     if (flags & MPV_RENDER_UPDATE_FRAME) {
         int swSize[2] = {w, h};
         const char* swFormat = "rgba";
-        int swStride = w * 4;
+        size_t swStride = (size_t)w * 4;
         mpv_render_param renderParams[] = {
             {MPV_RENDER_PARAM_SW_SIZE, swSize},
             {MPV_RENDER_PARAM_SW_FORMAT, (void*)swFormat},

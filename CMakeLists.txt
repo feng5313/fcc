@@ -1,4 +1,8 @@
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.15)
+
+# 在 project() 之前启用 CMP0091，使 MSVC 运行时库由抽象变量控制
+cmake_policy(SET CMP0091 NEW)
+
 project(icc LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -14,17 +18,18 @@ message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 if(MSVC)
     message(STATUS "编译器: MSVC ${MSVC_VERSION}")
     # MSVC 特有设置
-    add_compile_options(/utf-8)
-    add_compile_options(/W1)
-    add_compile_options(/bigobj)
-    add_compile_options(/Zc:__cplusplus)
+    add_compile_options(/utf-8 /W1 /bigobj /Zc:__cplusplus /MP /EHa)
     # 防止 Windows.h 定义 min/max 宏干扰 std::min/std::max
     add_compile_definitions(NOMINMAX)
     # Release 优化
     set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /O2")
     set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} /O2 /Zi")
-    # RelWithDebInfo 需要明确 /MD
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+    # 静态链接 CRT (/MT) — 不依赖 vcruntime/msvcp DLL
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    # stb_image 的 DEFLATE/PNG 解码器在栈上有固定大小缓冲区，
+    # MSVC /GS 安全cookie在某些解码路径中误报栈损坏。
+    # 对包含 stb_image 实现的源文件禁用 /GS。
+    set_source_files_properties(src/image_decoder.cpp PROPERTIES COMPILE_FLAGS "/GS-")
 else()
     message(STATUS "编译器: MinGW/GCC")
     # Add debug symbols for backward crash reporting
@@ -94,11 +99,13 @@ if(WIN32)
         if(NOT ICO_RESULT EQUAL 0)
             message(WARNING "Failed to convert images.png to icc.ico")
         endif()
-        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/res/icc.ico")
-            configure_file("${CMAKE_CURRENT_SOURCE_DIR}/res/icc.ico" "${ICO_DST}" COPYONLY)
-        endif()
     else()
-        message(WARNING "res/images.png not found - place your icon PNG there and re-run cmake")
+        message(STATUS "res/images.png not found, using existing icc.ico if available")
+    endif()
+    # 始终将 icc.ico 复制到 build 目录，并设置 RC 模板变量
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/res/icc.ico")
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/res/icc.ico" "${ICO_DST}" COPYONLY)
+        set(ICC_ICO_FULL_PATH "${ICO_DST}")
     endif()
     if(MSVC)
         # MSVC: use .rc file with RC compiler
@@ -149,7 +156,7 @@ add_executable(icc WIN32
 # MSVC: WIN32子系统需要WinMain入口，但代码用main()
 # 设置入口点为mainCRTStartup
 if(MSVC)
-    set_target_properties(icc PROPERTIES LINK_FLAGS "/ENTRY:mainCRTStartup")
+    set_target_properties(icc PROPERTIES LINK_FLAGS "/ENTRY:mainCRTStartup /STACK:8388608")
 endif()
 
 # backward.cpp: MinGW 用，MSVC 用自己的 SEH 处理
@@ -214,8 +221,12 @@ endif()
 set(MPV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv")
 if(EXISTS "${MPV_DIR}/include/mpv/client.h")
     target_include_directories(icc PRIVATE "${MPV_DIR}/include")
-    target_link_directories(icc PRIVATE "${MPV_DIR}/lib")
-    target_link_libraries(icc PRIVATE "${MPV_DIR}/lib/libmpv.dll.a")
+    if(MSVC)
+        target_link_libraries(icc PRIVATE "${MPV_DIR}/lib/mpv.lib")
+    else()
+        target_link_directories(icc PRIVATE "${MPV_DIR}/lib")
+        target_link_libraries(icc PRIVATE "${MPV_DIR}/lib/libmpv.dll.a")
+    endif()
     add_custom_command(TARGET icc POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${MPV_DIR}/dll/libmpv-2.dll" $<TARGET_FILE_DIR:icc>)

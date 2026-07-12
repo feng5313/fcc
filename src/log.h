@@ -1,10 +1,13 @@
 #pragma once
 // ============================================================================
 // icc — 统一调试日志
-// 替代 main.cpp 和 video_player.cpp 中的重复 dbgPrint() 实现
+// 仅在 --debug 模式下输出，否则零开销
 // ============================================================================
 
 #include <cstdarg>
 
-/// 调试打印 — 写入 stderr + Windows OutputDebugString + 临时日志文件
+/// 启用/禁用调试日志输出
+void setDebugEnabled(bool enabled);
+
+/// 调试打印 — 仅在 --debug 模式下输出（写日志文件 + stderr + OutputDebugString）
 void dbgPrint(const char* fmt, ...);

@@ -15,6 +15,7 @@ struct IccConfig {
   float ctrlZoomSpeed = 0.2f;      // 按住Ctrl时缩放速度（正常速度的百分比）
 
   // 阴影
+  bool shadowEnabled = true; // 图片周围阴影开关（默认开）
   float shadowBlur = 28.0f;
   float shadowOpacity = 0.36f;
   float shadowSpread = 24.0f;

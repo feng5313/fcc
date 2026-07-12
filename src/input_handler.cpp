@@ -404,8 +404,8 @@ static void processKeyboard(double curTime) {
     bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
 
-    // Alt+方向键：微调图像位置
-    if (alt) {
+    // Alt+方向键：微调图像位置（Ctrl+Alt时不触发，留给旋转）
+    if (alt && !ctrl) {
         float step = 20.0f;
         auto doNudge = [&](int vk, float ddx, float ddy) {
             if (GetAsyncKeyState(vk) & 0x8000) {
@@ -441,8 +441,9 @@ static void processKeyboard(double curTime) {
             double sp = v.videoPlayer->speed() - 0.1; v.videoPlayer->setSpeed(sp);
             char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
         });
-    } else if (!alt) {
+    } else if (!alt || ctrl) {
         // 常规方向键（边缘触发首次 + 长按后连续触发）
+        // Ctrl+Alt+方向键时也进入此分支（ctrl=true）
         auto doArrow = [&](int vk, bool& wasDown, double& holdStart, double& lastRepeat, auto fn) {
             bool now = (GetAsyncKeyState(vk) & 0x8000) != 0;
             if (now && !wasDown) {
@@ -463,7 +464,17 @@ static void processKeyboard(double curTime) {
         static double s_upHold = 0, s_upRep = 0, s_downHold = 0, s_downRep = 0;
         static bool s_leftDown = false, s_rightDown = false, s_upDown = false, s_downDown = false;
         doArrow(VK_LEFT, s_leftDown, s_leftHold, s_leftRep, [&] {
-            if (ctrl) {
+            if (ctrl && alt) {
+                // Ctrl+Alt+左：逆时针10度
+                rotateBy(-10);
+                int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+                std::string src = v.images.source(v.images.currentIndex());
+                v.imageRotations[src] = rotVal;
+                std::string normSrc = src; for (auto& c : normSrc) if (c == '\\') c = '/';
+                v.imageRotations[normSrc] = rotVal;
+                g_overlay.save(g_overlay.currentImage);
+                v.showInfoBar();
+            } else if (ctrl) {
                 rotateBy90(-90);
                 int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
                 std::string src = v.images.source(v.images.currentIndex());
@@ -475,7 +486,17 @@ static void processKeyboard(double curTime) {
             } else showImageSkipSmall(-1);
         });
         doArrow(VK_RIGHT, s_rightDown, s_rightHold, s_rightRep, [&] {
-            if (ctrl) {
+            if (ctrl && alt) {
+                // Ctrl+Alt+右：顺时针10度
+                rotateBy(10);
+                int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+                std::string src = v.images.source(v.images.currentIndex());
+                v.imageRotations[src] = rotVal;
+                std::string normSrc = src; for (auto& c : normSrc) if (c == '\\') c = '/';
+                v.imageRotations[normSrc] = rotVal;
+                g_overlay.save(g_overlay.currentImage);
+                v.showInfoBar();
+            } else if (ctrl) {
                 rotateBy90(90);
                 int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
                 std::string src = v.images.source(v.images.currentIndex());
