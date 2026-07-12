@@ -22,6 +22,9 @@ struct ViewerState {
     float baseH = 0;       // 基准显示高度
     float offsetX = 0;     // 拖拽偏移 X
     float offsetY = 0;     // 拖拽偏移 Y
+    float targetOffsetX = 0; // 平滑移动目标偏移 X（Alt+方向键）
+    float targetOffsetY = 0; // 平滑移动目标偏移 Y
+    bool offsetAnimating = false; // Alt+方向键平滑移动中
     int rotation = 0;      // 0, 90, 180, 270
 
     // 每张图的旋转角度（键 = 绝对文件路径）
@@ -128,6 +131,9 @@ struct ViewerState {
         targetScale = 1.0f;
         offsetX = 0;
         offsetY = 0;
+        targetOffsetX = 0;
+        targetOffsetY = 0;
+        offsetAnimating = false;
         rotation = 0;
         isDragging = false;
         hasDragged = false;

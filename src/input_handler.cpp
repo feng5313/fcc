@@ -406,12 +406,13 @@ static void processKeyboard(double curTime) {
 
     // Alt+方向键：微调图像位置（Ctrl+Alt时不触发，留给旋转）
     if (alt && !ctrl) {
-        float step = 20.0f;
+        float step = 40.0f;
         auto doNudge = [&](int vk, float ddx, float ddy) {
             if (GetAsyncKeyState(vk) & 0x8000) {
                 static double s_last = 0;
                 if (curTime - s_last > 0.05) {
-                    v.offsetX += ddx; v.offsetY += ddy;
+                    v.targetOffsetX += ddx; v.targetOffsetY += ddy;
+                    v.offsetAnimating = true;
                     v.needsUpdate = true; v.showInfoBar();
                     s_last = curTime;
                 }
@@ -727,6 +728,8 @@ static void processMouse(double curTime) {
         }
         v.offsetX = v.dragOffX + (float)dx;
         v.offsetY = v.dragOffY + (float)dy;
+        v.targetOffsetX = v.offsetX;
+        v.targetOffsetY = v.offsetY;
     }
 
     // --- 右键交互: 线框可见→绘制曲线, 线框隐藏→戳刺+拖拽质点 ---

@@ -172,6 +172,9 @@ void showImage(int idx) {
     v.zoomAnimating = false;
     v.offsetX = 0;
     v.offsetY = 0;
+    v.targetOffsetX = 0;
+    v.targetOffsetY = 0;
+    v.offsetAnimating = false;
     v.needsUpdate = true;
     v.mouseWasOnImage = false;
 

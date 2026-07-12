@@ -170,6 +170,22 @@ void renderFrame() {
         if (t >= 1.0f) { v.rotation = v.rotAnimTarget; v.rotAnimating = false; }
     }
 
+    // Alt+方向键平滑移动插值
+    if (v.offsetAnimating) {
+        float lerp = 0.35f;
+        float dx = v.targetOffsetX - v.offsetX;
+        float dy = v.targetOffsetY - v.offsetY;
+        if (std::abs(dx) < 0.5f && std::abs(dy) < 0.5f) {
+            v.offsetX = v.targetOffsetX;
+            v.offsetY = v.targetOffsetY;
+            v.offsetAnimating = false;
+        } else {
+            v.offsetX += dx * lerp;
+            v.offsetY += dy * lerp;
+        }
+        v.needsUpdate = true;
+    }
+
     // 信息栏自动隐藏
     if (v.infoBarVisible && v.currentTime > v.infoBarHideTime)
         v.infoBarVisible = false;
