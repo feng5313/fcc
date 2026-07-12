@@ -90,6 +90,7 @@ struct ViewerState {
     int currentTexW = 0;          // 纹理实际宽度（降采样后）
     int currentTexH = 0;          // 纹理实际高度（降采样后）
     bool imageDownsampled = false; // 当前纹理是否被降采样
+    bool firstFit = true; // 启动首图：100%或全屏适应
 
     // 变更标志，触发重绘
     bool needsUpdate = true;
@@ -156,6 +157,21 @@ struct ViewerState {
     }
 
     void calcBaseSize(int natW, int natH) {
+        if (firstFit) {
+            // 启动首图：原始尺寸能放进屏幕则100%，否则全屏适应（无margin）
+            if (natW <= (int)screenW && natH <= (int)screenH) {
+                baseW = (float)natW;
+                baseH = (float)natH;
+            } else {
+                float ratio = std::min(screenW / natW, screenH / natH);
+                baseW = (float)natW * ratio;
+                baseH = (float)natH * ratio;
+            }
+            firstFit = false;
+            currentNaturalW = natW;
+            currentNaturalH = natH;
+            return;
+        }
         float maxW = screenW * (1.0f - g_config.fitMargin * 2);
         float maxH = screenH * (1.0f - g_config.fitMargin * 2);
         float ratio = std::min(std::min(maxW / natW, maxH / natH), 1.0f);

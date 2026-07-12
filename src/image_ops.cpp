@@ -196,12 +196,18 @@ void showImage(int idx) {
     }
 
     skipVideoInit:
+    if (v.firstFit) {
+        // 启动首图：重置缩放和中心
+        v.scale = 1.0f;
+        v.targetScale = 1.0f;
+        v.offsetX = 0;
+        v.offsetY = 0;
+    }
     v.targetScale = v.scale;
     v.zoomAnimating = false;
-    v.offsetX = 0;
-    v.offsetY = 0;
-    v.targetOffsetX = 0;
-    v.targetOffsetY = 0;
+    // 延用前一张的缩放比例和中心位置（offset）
+    v.targetOffsetX = v.offsetX;
+    v.targetOffsetY = v.offsetY;
     v.offsetAnimating = false;
     v.needsUpdate = true;
     v.mouseWasOnImage = false;
