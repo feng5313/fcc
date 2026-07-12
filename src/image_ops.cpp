@@ -202,6 +202,16 @@ void showImage(int idx) {
         v.targetScale = 1.0f;
         v.offsetX = 0;
         v.offsetY = 0;
+    } else if (v.videoFullscreen && v.currentNaturalW > 0 && v.currentNaturalH > 0) {
+        // 全屏模式切换图片：按全屏（无margin）重新计算baseW/baseH
+        float maxW = v.screenW, maxH = v.screenH;
+        float ratio = std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
+        v.baseW = (float)v.currentNaturalW * ratio;
+        v.baseH = (float)v.currentNaturalH * ratio;
+        v.scale = 1.0f;
+        v.targetScale = 1.0f;
+        v.offsetX = 0;
+        v.offsetY = 0;
     }
     v.targetScale = v.scale;
     v.zoomAnimating = false;
