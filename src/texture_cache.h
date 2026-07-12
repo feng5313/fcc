@@ -54,3 +54,5 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
 /// 尝试缓存 → 像素缓存 → 上传到 GL
 GLTexture loadTexture(const std::string& path);
 GLTexture loadTextureFromCache(const std::string& path);
+/// 同步加载：缓存miss时直接解码→上传（不经过预加载器，用于首图快速显示）
+GLTexture loadTextureSync(const std::string& path);

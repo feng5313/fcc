@@ -574,7 +574,7 @@ bool runTestAll(double curTime) {
 }
 
 // ============================================================================
-// --test-drag (保留旧接口)
+// --test-drag
 // ============================================================================
 struct DragTestState {
     enum Phase { WAIT, RAMP_X, ANALYZE, DONE };
@@ -613,4 +613,230 @@ bool runDragTest(double curTime) {
     default: break;
     }
     return s_dts.phase == DragTestState::DONE;
+}
+
+// ============================================================================
+// --test-video: 视频播放测试
+// 等待MPV插件异步加载 → 等待首帧 → 截图 → 分析 → 报告
+// ============================================================================
+static bool s_testVideo = false;
+
+struct VideoTestState {
+    enum Phase { WAIT_PLUGIN, WAIT_FRAME, ANALYZE, REPORT, DONE };
+    Phase phase = WAIT_PLUGIN;
+    double startTime = 0;
+    double phaseStart = 0;
+    int frameCount = 0;
+    int shotCount = 0;
+    double lastShotTime = 0;
+};
+static VideoTestState s_vts;
+
+void setTestVideoMode(bool enabled) {
+    s_testVideo = enabled;
+}
+
+bool runTestVideo(double curTime) {
+    if (!s_testVideo) return false;
+    auto& v = g_viewer;
+
+    if (s_vts.startTime == 0) {
+        s_vts.startTime = curTime;
+        s_vts.phaseStart = curTime;
+        dbgPrint("\n=== 视频测试启动 ===\n");
+    }
+
+    double elapsed = curTime - s_vts.startTime;
+    s_vts.frameCount++;
+
+    switch (s_vts.phase) {
+    case VideoTestState::WAIT_PLUGIN: {
+        // 等待MPV插件异步加载完成
+        if (plugins().mpvAvailable()) {
+            dbgPrint("[视频测试] MPV插件已加载 (%.2fs)\n", elapsed);
+            s_vts.phase = VideoTestState::WAIT_FRAME;
+            s_vts.phaseStart = curTime;
+        } else if (elapsed > 15.0) {
+            dbgPrint("[视频测试] ❌ MPV插件加载超时!\n");
+            s_vts.phase = VideoTestState::REPORT;
+            s_vts.phaseStart = curTime;
+        }
+        break;
+    }
+    case VideoTestState::WAIT_FRAME: {
+        // 等待视频首帧出现
+        double waitElapsed = curTime - s_vts.phaseStart;
+        if (v.dimsLoaded && v.textureId && v.videoPlayer) {
+            dbgPrint("[视频测试] 首帧已显示 (%.2fs) dims=%dx%d tex=%p\n",
+                     waitElapsed, v.currentNaturalW, v.currentNaturalH, v.textureId);
+            s_vts.phase = VideoTestState::ANALYZE;
+            s_vts.phaseStart = curTime;
+        } else if (waitElapsed > 10.0) {
+            dbgPrint("[视频测试] ❌ 等待首帧超时! dimsLoaded=%d videoPlayer=%p pendingInit=%d\n",
+                     v.dimsLoaded ? 1 : 0, v.videoPlayer, v.pendingVideoInit ? 1 : 0);
+            s_vts.phase = VideoTestState::REPORT;
+            s_vts.phaseStart = curTime;
+        }
+        break;
+    }
+    case VideoTestState::ANALYZE: {
+        // 每秒截图+分析，持续3次
+        double analyzeElapsed = curTime - s_vts.phaseStart;
+        if (curTime - s_vts.lastShotTime >= 1.0 && s_vts.shotCount < 3) {
+            s_vts.lastShotTime = curTime;
+            s_vts.shotCount++;
+
+            if (g_pixelBuffer && g_fboW > 0) {
+                // 分析帧：检查是否非全黑
+                int w = g_fboW, h = g_fboH;
+                long sumR = 0, sumG = 0, sumB = 0;
+                int sampleN = 0;
+                int nonBlackPixels = 0;
+                for (int y = 0; y < h; y += 8) {
+                    for (int x = 0; x < w; x += 8) {
+                        const unsigned char* p = g_pixelBuffer + (y * w + x) * 4;
+                        sumR += p[0]; sumG += p[1]; sumB += p[2];
+                        sampleN++;
+                        if (p[0] + p[1] + p[2] > 15) nonBlackPixels++;
+                    }
+                }
+                double meanR = sampleN > 0 ? (double)sumR / sampleN : 0;
+                double meanG = sampleN > 0 ? (double)sumG / sampleN : 0;
+                double meanB = sampleN > 0 ? (double)sumB / sampleN : 0;
+                double nonBlackPct = sampleN > 0 ? (double)nonBlackPixels / sampleN * 100.0 : 0;
+
+                char suffix[32];
+                snprintf(suffix, sizeof(suffix), "video_%d", s_vts.shotCount);
+                saveFBOtoPNG(suffix);
+
+                dbgPrint("[视频测试] 截图#%d (%.1fs): R=%.1f G=%.1f B=%.1f 非黑=%.1f%%\n",
+                         s_vts.shotCount, analyzeElapsed, meanR, meanG, meanB, nonBlackPct);
+
+                if (s_vts.shotCount >= 3) {
+                    s_vts.phase = VideoTestState::REPORT;
+                    s_vts.phaseStart = curTime;
+                }
+            }
+        }
+        break;
+    }
+    case VideoTestState::REPORT: {
+        bool pluginOk = plugins().mpvAvailable();
+        bool frameShown = v.dimsLoaded && v.textureId != 0;
+        bool hasVideo = v.videoPlayer && v.videoPlayer->hasVideo();
+        bool hasAudio = v.videoPlayer && v.videoPlayer->hasAudio();
+
+        dbgPrint("\n========== 视频测试报告 ==========\n");
+        dbgPrint("MPV插件: %s\n", pluginOk ? "✅已加载" : "❌未加载");
+        dbgPrint("首帧显示: %s\n", frameShown ? "✅是" : "❌否");
+        dbgPrint("视频流: %s\n", hasVideo ? "✅有" : "❌无");
+        dbgPrint("音频流: %s\n", hasAudio ? "✅有" : "❌无");
+        if (v.videoPlayer) {
+            dbgPrint("视频尺寸: %dx%d\n", v.videoPlayer->frameW(), v.videoPlayer->frameH());
+            dbgPrint("时长: %.1fs 位置: %.1fs\n", v.videoPlayer->duration(), v.videoPlayer->position());
+        }
+        dbgPrint("截图: %s\\icc_video_1.png ~ icc_video_3.png\n", tempDir().c_str());
+
+        bool pass = pluginOk && frameShown && hasVideo;
+        dbgPrint("\n总体: %s\n", pass ? "✅ 通过 — 视频正常播放" : "❌ 失败");
+        dbgPrint("==========================================\n\n");
+        fflush(stderr);
+
+        s_vts.phase = VideoTestState::DONE;
+        v.shouldExit = true;
+        break;
+    }
+    default: break;
+    }
+    return s_vts.phase == VideoTestState::DONE;
+}
+
+// ============================================================================
+// --test-png: PNG图片加载+显示测试
+// 测量从程序启动到图片显示的耗时，分析启动性能
+// ============================================================================
+static bool s_testPng = false;
+
+struct PngTestState {
+    enum Phase { WAIT_LOAD, WAIT_DISPLAY, SHOT, REPORT, DONE };
+    Phase phase = WAIT_LOAD;
+    double t0 = 0;
+    double loadDetectedTime = 0;
+    double displayDetectedTime = 0;
+    int shotCount = 0;
+};
+static PngTestState s_pts;
+
+void setTestPngMode(bool enabled) { s_testPng = enabled; }
+
+void runTestPng(double curTime) {
+    if (!s_testPng) return;
+    auto& v = g_viewer;
+
+    if (s_pts.t0 == 0) {
+        s_pts.t0 = curTime;
+        return;
+    }
+    double elapsed = curTime - s_pts.t0;
+
+    switch (s_pts.phase) {
+    case PngTestState::WAIT_LOAD: {
+        if (v.dimsLoaded) {
+            s_pts.loadDetectedTime = elapsed;
+            dbgPrint("[PNG测试] 图片已加载: %.0fms %dx%d\n",
+                     elapsed * 1000, v.currentNaturalW, v.currentNaturalH);
+            s_pts.phase = PngTestState::WAIT_DISPLAY;
+        } else if (elapsed > 10.0) {
+            dbgPrint("[PNG测试] ❌ 加载超时!\n");
+            s_pts.phase = PngTestState::REPORT;
+        }
+        break;
+    }
+    case PngTestState::WAIT_DISPLAY: {
+        // 每帧检查FBO是否有非黑内容（最多等5秒）
+        if (g_pixelBuffer && g_fboW > 0 && v.dimsLoaded) {
+            int w = g_fboW, h = g_fboH;
+            int nonBlack = 0, sampleN = 0;
+            for (int y = 0; y < h; y += 16) {
+                for (int x = 0; x < w; x += 16) {
+                    const unsigned char* p = g_pixelBuffer + (y * w + x) * 4;
+                    sampleN++;
+                    if (p[0] + p[1] + p[2] > 15) nonBlack++;
+                }
+            }
+            double nonBlackPct = sampleN > 0 ? (double)nonBlack / sampleN * 100.0 : 0;
+            if (nonBlackPct > 1.0) {
+                // 图片已实际渲染到屏幕
+                s_pts.displayDetectedTime = elapsed;
+                dbgPrint("[PNG测试] 图片已渲染到FBO: %.0fms 非黑=%.1f%%\n",
+                         elapsed * 1000, nonBlackPct);
+                saveFBOtoPNG("png_test");
+                s_pts.phase = PngTestState::REPORT;
+            } else if (elapsed > 5.0) {
+                dbgPrint("[PNG测试] ❌ 渲染超时! FBO始终全黑\n");
+                s_pts.phase = PngTestState::REPORT;
+            }
+        }
+        break;
+    }
+    case PngTestState::REPORT: {
+        bool loaded = (s_pts.loadDetectedTime > 0);
+        bool hasContent = g_pixelBuffer != nullptr;
+        dbgPrint("\n========== PNG图片测试报告 ==========\n");
+        dbgPrint("图片: %s (%dx%d)\n", v.currentSource.c_str(),
+                 v.currentNaturalW, v.currentNaturalH);
+        if (loaded) {
+            dbgPrint("加载耗时: %.0fms (从测试启动)\n", s_pts.loadDetectedTime * 1000);
+            dbgPrint("显示耗时: %.0fms (从测试启动)\n", s_pts.displayDetectedTime * 1000);
+        }
+        dbgPrint("截图: %s\\icc_png_test.png\n", tempDir().c_str());
+        dbgPrint("总体: %s\n", loaded ? "✅ 通过" : "❌ 失败");
+        dbgPrint("==========================================\n\n");
+        fflush(stderr);
+        s_pts.phase = PngTestState::DONE;
+        v.shouldExit = true;
+        break;
+    }
+    default: break;
+    }
 }

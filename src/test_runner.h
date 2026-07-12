@@ -26,5 +26,20 @@ bool autoTestNeedsReadback();
 /// 初始化测试运行器状态
 void initTestRunner(bool testAll, bool autoTest, bool shotMode);
 
+/// 设置视频测试模式
+void setTestVideoMode(bool enabled);
+
+/// 设置PNG图片测试模式
+void setTestPngMode(bool enabled);
+
+/// 设置全局启动时间戳（从main入口开始的毫秒数）
+void setStartupTimestamp(double ms);
+
+/// 运行视频测试（每帧调用，返回true表示测试完成）
+bool runTestVideo(double curTime);
+
+/// 运行PNG图片测试（每帧调用）
+void runTestPng(double curTime);
+
 /// 检查调试模式下的自动 CV 测试
 void maybeDebugCvTest(double curTime, bool debugMode);

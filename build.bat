@@ -17,7 +17,7 @@ if errorlevel 1 (
 )
 
 echo === Build (Release, parallel) ===
-cmake --build . --config Release --target icc -- /m
+cmake --build . --config Release -- /m
 if errorlevel 1 (
     echo BUILD FAILED
     exit /b 1
@@ -27,6 +27,7 @@ echo.
 echo === Copy to C:\Tools\icc ===
 if not exist "C:\Tools\icc" mkdir "C:\Tools\icc"
 copy /y Release\icc.exe "C:\Tools\icc\" >nul
+copy /y Release\icc_mpv_plugin.dll "C:\Tools\icc\" >nul 2>&1
 copy /y Release\libmpv-2.dll "C:\Tools\icc\" >nul 2>&1
 if not exist "C:\Tools\icc\libmpv-2.dll" copy /y "..\3rd\mpv\dll\libmpv-2.dll" "C:\Tools\icc\" >nul
 copy /y ..\icc.ini "C:\Tools\icc\" >nul

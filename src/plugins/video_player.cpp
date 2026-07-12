@@ -1,5 +1,6 @@
 // ============================================================================
-// icc VideoPlayer — Original mpv implementation (compiled into icc_mpv_plugin.dll)
+// icc VideoPlayer — Plugin DLL implementation (compiled into icc_mpv_plugin.dll)
+// Supports both DX11 (SW rendering) and OpenGL (FBO rendering) backends.
 // ============================================================================
 #include "video_player.h"
 #include "../log.h"
@@ -55,16 +56,24 @@ void VideoPlayer::s_updateCallback(void* ctx) {
     self->m_needRender.store(true);
 }
 
-bool VideoPlayer::init() {
+bool VideoPlayer::init(bool useDx11) {
     if (m_mpv) return true;
+    m_useDx11 = useDx11;
 
     m_mpv = mpv_create();
     if (!m_mpv) { dbgPrint("[视频] mpv_create 失败\n"); return false; }
 
     mpv_set_option_string(m_mpv, "vo", "libmpv");
-    mpv_set_option_string(m_mpv, "hwdec", "no");
-    mpv_set_option_string(m_mpv, "gpu-hwdec-interop", "no");
-    mpv_set_option_string(m_mpv, "cuda-decode-device", "no");
+    if (useDx11) {
+        // DX11 backend: SW rendering, use hardware decoding with copy-back
+        mpv_set_option_string(m_mpv, "hwdec", "auto-copy");
+        mpv_set_option_string(m_mpv, "vd-lavc-threads", "4");
+    } else {
+        // OpenGL backend: hardware decoding via GL interop
+        mpv_set_option_string(m_mpv, "hwdec", "auto-safe");
+        mpv_set_option_string(m_mpv, "gpu-api", "opengl");
+        mpv_set_option_string(m_mpv, "gpu-context", "opengl");
+    }
     mpv_set_option_string(m_mpv, "terminal", "no");
     mpv_set_option_string(m_mpv, "osc", "no");
     mpv_set_option_string(m_mpv, "osd-bar", "no");
@@ -89,8 +98,16 @@ bool VideoPlayer::init() {
         return false;
     }
 
-    // Create render context — try OpenGL first, fallback to software
-    {
+    // Create render context based on backend
+    if (useDx11) {
+        // DX11: software render context
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
+    } else {
+        // OpenGL: GL render context
         mpv_opengl_init_params glInit = { VideoPlayer::s_getProcAddress, nullptr };
         mpv_render_param params[] = {
             {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_OPENGL},
@@ -100,16 +117,7 @@ bool VideoPlayer::init() {
         err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
     }
     if (err < 0) {
-        dbgPrint("[视频] render_context_create (GL) 失败: %s, 尝试软件渲染\n", mpv_error_string(err));
-        // Fallback: software rendering
-        mpv_render_param params[] = {
-            {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
-            {MPV_RENDER_PARAM_INVALID, nullptr}
-        };
-        err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
-    }
-    if (err < 0) {
-        dbgPrint("[视频] render_context_create 失败: %s\n", mpv_error_string(err));
+        dbgPrint("[视频] render_context_create 失败: %s (useDx11=%d)\n", mpv_error_string(err), useDx11);
         mpv_terminate_destroy(m_mpv);
         m_mpv = nullptr;
         return false;
@@ -124,7 +132,7 @@ bool VideoPlayer::init() {
     mpv_observe_property(m_mpv, 5, "height", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 6, "aid", MPV_FORMAT_FLAG);
 
-    dbgPrint("[视频] 持久 mpv 已初始化\n");
+    dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d)\n", useDx11);
     return true;
 }
 
@@ -245,7 +253,7 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
     if (flags & MPV_RENDER_UPDATE_FRAME) {
         int swSize[2] = {w, h};
         const char* swFormat = "rgba";
-        int swStride = w * 4;
+        size_t swStride = (size_t)w * 4;  // FIX: must be size_t for 64-bit
         mpv_render_param renderParams[] = {
             {MPV_RENDER_PARAM_SW_SIZE, swSize},
             {MPV_RENDER_PARAM_SW_FORMAT, (void*)swFormat},
@@ -306,5 +314,4 @@ void VideoPlayer::setPaused(bool paused) {
     if (!m_mpv) return;
     int flag = paused ? 1 : 0;
     mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &flag);
-    dbgPrint("[视频] %s\n", paused ? "已暂停" : "已恢复");
 }

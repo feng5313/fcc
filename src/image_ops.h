@@ -6,6 +6,9 @@
 /// 显示指定索引的图像（处理视频、静态图、异步加载、预加载触发）
 void showImage(int idx);
 
+/// 尝试完成延迟的视频初始化（MPV插件异步加载完成后调用，每帧调用一次）
+void tryCompletePendingVideo();
+
 /// 导航到上一张/下一张图像（循环环绕）
 void showImageSkipSmall(int direction);
 

@@ -344,6 +344,9 @@ int main(int argc, char** argv) {
         maybeDebugCvTest(curTime, debugMode);
         runAutoTest(curTime);
 
+        // 延迟视频初始化（等待MPV插件异步加载完成）
+        tryCompletePendingVideo();
+
         // SR 超分辨率更新
         {
             // 检测用户交互，通知SR管理器
@@ -396,7 +399,7 @@ int main(int argc, char** argv) {
             bool softBodyActive = hasVisibleCurves;  // 柔体活跃=有曲线数据
             if (animating) g_viewer.showInfoBar();
             bool needsRefresh = g_viewer.infoBarVisible;
-            bool videoActive = g_viewer.videoPlayer != nullptr && (g_viewer.isVideo || g_viewer.isAnimatedGif);
+            bool videoActive = (g_viewer.videoPlayer != nullptr || g_viewer.pendingVideoInit) && (g_viewer.isVideo || g_viewer.isAnimatedGif);
             bool pendingLoad = !g_viewer.pendingImagePath.empty();
             if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
                 !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad &&

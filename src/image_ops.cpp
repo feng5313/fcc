@@ -11,6 +11,7 @@
 #include "image_list.h"
 #include "log.h"
 #include "platform_time.h"
+#include "plugins/plugin_host.h"
 
 #include "sr_manager.h"
 
@@ -94,6 +95,34 @@ void showImage(int idx) {
     }
 
     if (isVideo || isGif) {
+        double startTime = -1.0;
+        bool startPaused = false;
+        auto it = v.videoPositions.find(newSource);
+        if (it != v.videoPositions.end()) {
+            startTime = it->second;
+            dbgPrint("[显示图片] 续播 %s 从 %.2f\n", newSource.c_str(), startTime);
+        }
+        auto pit = v.videoPaused.find(newSource);
+        if (pit != v.videoPaused.end()) startPaused = pit->second;
+
+        // 检查MPV插件是否已加载完成
+        if (!plugins().mpvAvailable()) {
+            // MPV仍在异步加载中 — 延迟视频初始化，不阻塞主线程
+            v.pendingVideoInit = true;
+            v.pendingVideoPath = newSource;
+            v.pendingVideoStartTime = startTime;
+            v.pendingVideoStartPaused = startPaused;
+            v.pendingVideoIsVideo = isVideo;
+            v.pendingVideoIsGif = isGif;
+            v.isVideo = isVideo;
+            v.isAnimatedGif = isGif;
+            v.currentSource = newSource;
+            v.videoFullscreen = false;
+            v.needsUpdate = true;
+            dbgPrint("[显示图片] MPV插件加载中，视频初始化已延迟: %s\n", newSource.c_str());
+            goto skipVideoInit;
+        }
+
         if (!v.videoPlayer) {
             v.videoPlayer = new VideoPlayer();
             v.videoPlayer->setLoop(true);
@@ -107,15 +136,6 @@ void showImage(int idx) {
             }
             dbgPrint("[显示图片] VideoPlayer 已初始化（持久）\n");
         }
-        double startTime = -1.0;
-        bool startPaused = false;
-        auto it = v.videoPositions.find(newSource);
-        if (it != v.videoPositions.end()) {
-            startTime = it->second;
-            dbgPrint("[显示图片] 续播 %s 从 %.2f\n", newSource.c_str(), startTime);
-        }
-        auto pit = v.videoPaused.find(newSource);
-        if (pit != v.videoPaused.end()) startPaused = pit->second;
 
         if (!v.videoPlayer->loadFile(newSource, startTime, startPaused)) {
             v.images.entry(idx).loadFailed = true;
@@ -132,10 +152,11 @@ void showImage(int idx) {
         v.needsUpdate = true;
         dbgPrint("[显示图片] 视频 loadFile: %s\n", newSource.c_str());
     } else {
-        GLTexture tex = loadTexture(newSource);
+        GLTexture tex = loadTextureSync(newSource);
         if (tex.id) {
             v.isVideo = false;
             v.isAnimatedGif = false;
+            v.pendingVideoInit = false;  // 取消延迟视频初始化
             if (v.videoPlayer) v.videoPlayer->setPaused(true);
             if (v.placeholderTexId) {
 #ifdef ICC_USE_DX11
@@ -168,6 +189,7 @@ void showImage(int idx) {
         }
     }
 
+    skipVideoInit:
     v.targetScale = v.scale;
     v.zoomAnimating = false;
     v.offsetX = 0;
@@ -340,4 +362,42 @@ void toggleWheelMode() {
     v.wheelMode = (v.wheelMode == WheelMode::Zoom) ? WheelMode::Switch : WheelMode::Zoom;
     v.showToast(v.wheelMode == WheelMode::Zoom ? "滚轮: 缩放" : "滚轮: 切换");
     v.needsUpdate = true;
+}
+
+// ============================================================================
+// 延迟视频初始化 — MPV插件异步加载完成后在主循环中调用
+// ============================================================================
+void tryCompletePendingVideo() {
+    auto& v = g_viewer;
+    if (!v.pendingVideoInit) return;
+    if (!plugins().mpvAvailable()) return;  // MPV仍未加载完
+
+    // MPV已就绪，完成视频初始化
+    dbgPrint("[视频] MPV插件已就绪，完成延迟视频初始化: %s\n", v.pendingVideoPath.c_str());
+
+    if (!v.videoPlayer) {
+        v.videoPlayer = new VideoPlayer();
+        v.videoPlayer->setLoop(true);
+        v.videoPlayer->setVolume(v.videoVolume);
+        if (!v.videoPlayer->init()) {
+            delete v.videoPlayer;
+            v.videoPlayer = nullptr;
+            v.pendingVideoInit = false;
+            dbgPrint("[视频] 延迟初始化失败: VideoPlayer init 失败\n");
+            return;
+        }
+        dbgPrint("[视频] VideoPlayer 已初始化（延迟）\n");
+    }
+
+    if (!v.videoPlayer->loadFile(v.pendingVideoPath, v.pendingVideoStartTime, v.pendingVideoStartPaused)) {
+        dbgPrint("[视频] 延迟 loadFile 失败: %s\n", v.pendingVideoPath.c_str());
+    }
+
+    v.isVideo = v.pendingVideoIsVideo;
+    v.isAnimatedGif = v.pendingVideoIsGif;
+    v.videoFullscreen = false;
+    v.needsUpdate = true;
+    v.pendingVideoInit = false;
+    v.pendingVideoPath.clear();
+    dbgPrint("[视频] 延迟视频初始化完成\n");
 }

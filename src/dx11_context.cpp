@@ -47,18 +47,65 @@ static void loadDLLs() {
         s_pD3DCompile = (PFN_D3DCompile_)GetProcAddress(g_d3dcompilerdll, "D3DCompile");
 }
 
+// ============================================================================
+// 异步设备创建（与窗口创建并行执行）
+// ============================================================================
+#include <thread>
+#include <atomic>
+
+static std::atomic<bool> s_deviceCreating{false};
+static std::atomic<bool> s_deviceCreated{false};
+
+void dx11CreateDeviceAsync() {
+    if (s_deviceCreated.load(std::memory_order_acquire)) return;
+    if (s_deviceCreating.load(std::memory_order_acquire)) return;
+
+    s_deviceCreating.store(true, std::memory_order_release);
+
+    std::thread([]() {
+        loadDLLs();
+        if (!s_pD3D11CreateDevice) {
+            dbgPrint("[DX11] async: D3D11CreateDevice 未加载\n");
+            s_deviceCreating.store(false, std::memory_order_release);
+            return;
+        }
+
+        D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+        D3D_FEATURE_LEVEL obtainedFL;
+        HRESULT hr = s_pD3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+            0, fls, 2, D3D11_SDK_VERSION,
+            &g_dx11.device, &obtainedFL, &g_dx11.context);
+        if (SUCCEEDED(hr)) {
+            dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
+            s_deviceCreated.store(true, std::memory_order_release);
+        } else {
+            dbgPrint("[DX11] 异步设备创建失败: 0x%08lX\n", hr);
+        }
+        s_deviceCreating.store(false, std::memory_order_release);
+    }).detach();
+}
+
+void dx11WaitDevice() {
+    while (s_deviceCreating.load(std::memory_order_acquire)) {
+        Sleep(1);
+    }
+}
+
 bool dx11Init(HWND hwnd, int w, int h) {
     loadDLLs();
     if (!s_pD3D11CreateDevice) { dbgPrint("[DX11] D3D11CreateDevice 未加载\n"); return false; }
 
-    // 1. 创建 D3D11 设备
-    D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
-    D3D_FEATURE_LEVEL obtainedFL;
-    HRESULT hr = s_pD3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-        0, fls, 2, D3D11_SDK_VERSION,
-        &g_dx11.device, &obtainedFL, &g_dx11.context);
-    if (FAILED(hr)) { dbgPrint("[DX11] D3D11CreateDevice 失败: 0x%08lX\n", hr); return false; }
-    dbgPrint("[DX11] 设备创建成功 FL=0x%X\n", obtainedFL);
+    // 1. 创建 D3D11 设备（如果异步已创建则跳过）
+    HRESULT hr;
+    if (!g_dx11.device) {
+        D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+        D3D_FEATURE_LEVEL obtainedFL;
+        hr = s_pD3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+            0, fls, 2, D3D11_SDK_VERSION,
+            &g_dx11.device, &obtainedFL, &g_dx11.context);
+        if (FAILED(hr)) { dbgPrint("[DX11] D3D11CreateDevice 失败: 0x%08lX\n", hr); return false; }
+        dbgPrint("[DX11] 设备创建成功 FL=0x%X\n", obtainedFL);
+    }
 
     // 2. DXGI 设备 + 工厂（使用 MinGW 标准 IID）
     hr = g_dx11.device->QueryInterface(__uuidof(IDXGIDevice), (void**)&g_dx11.dxgiDevice);

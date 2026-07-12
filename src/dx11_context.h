@@ -39,6 +39,12 @@ extern DX11Ctx g_dx11;
 /// 初始化 D3D11 设备 + 合成交换链 + DirectComposition（透明窗口）
 bool dx11Init(HWND hwnd, int w, int h);
 
+/// 后台异步创建D3D11设备（不依赖窗口，可与窗口创建并行）
+void dx11CreateDeviceAsync();
+
+/// 等待异步设备创建完成（内部已检查状态）
+void dx11WaitDevice();
+
 /// 窗口尺寸变化时重建交换链缓冲
 void dx11Resize(int w, int h);
 

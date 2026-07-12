@@ -29,8 +29,7 @@ void vp_destroy(VideoPluginHandle* h) {
 
 bool vp_init(VideoPluginHandle* h, bool useDx11) {
     if (!h || !h->player) return false;
-    (void)useDx11; // DX11 mode is determined by ICC_USE_DX11 compile flag in video_player.cpp
-    return h->player->init();
+    return h->player->init(useDx11);
 }
 
 void vp_shutdown(VideoPluginHandle* h) {

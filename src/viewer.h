@@ -113,6 +113,14 @@ struct ViewerState {
     VideoPlayer* oldVideoPlayer = nullptr; // 不再使用，为兼容保留
     bool isVideo = false;
     bool isAnimatedGif = false;
+
+    // 延迟视频初始化（等待MPV插件异步加载完成）
+    bool pendingVideoInit = false;
+    std::string pendingVideoPath;
+    double pendingVideoStartTime = -1.0;
+    bool pendingVideoStartPaused = false;
+    bool pendingVideoIsVideo = false;
+    bool pendingVideoIsGif = false;
     int videoVolume = 50;
     bool videoFullscreen = false;       // 双击切换全屏视频
     // 按视频文件记住播放位置，切换时可续播

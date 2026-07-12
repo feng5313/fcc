@@ -15,7 +15,6 @@
 #include <cmath>
 #include <shellapi.h>
 #include <tlhelp32.h>
-#include <dwmapi.h>
 
 #ifndef ICC_USE_DX11
 #ifndef GLFW_INCLUDE_NONE
@@ -26,7 +25,7 @@
 #include <GLFW/glfw3native.h>
 #endif
 
-#pragma comment(lib, "dwmapi.lib")
+
 
 #ifndef LWA_ALPHA
 #define LWA_ALPHA 0x00000002

@@ -198,7 +198,7 @@ endif()
 # Windows 系统库
 # ============================================================================
 if(WIN32)
-    target_link_libraries(icc PRIVATE dwmapi gdi32 user32 ws2_32 psapi comdlg32)
+    target_link_libraries(icc PRIVATE gdi32 user32 psapi comdlg32)
     
     if(NOT MSVC)
         target_link_libraries(icc PRIVATE dbghelp)
@@ -208,6 +208,18 @@ if(WIN32)
     if(ICC_USE_DX11)
         target_link_libraries(icc PRIVATE d3d11 dxgi dcomp d3dcompiler)
         message(STATUS "链接: d3d11 dxgi dcomp")
+        
+        # DELAYLOAD: 延迟加载低频DLL — 首次调用时才加载,不阻塞启动
+        # comdlg32.dll: 仅GetSaveFileNameW(用户保存图片时)
+        # psapi.dll: 仅GetProcessMemoryInfo(纹理缓存内存监控)
+        if(MSVC)
+            target_link_options(icc PRIVATE 
+                "/DELAYLOAD:comdlg32.dll"
+                "/DELAYLOAD:psapi.dll"
+            )
+            target_link_libraries(icc PRIVATE delayimp)
+            message(STATUS "DELAYLOAD: comdlg32.dll psapi.dll")
+        endif()
     else()
         find_package(OpenGL REQUIRED)
         if(OPENGL_FOUND)
@@ -217,20 +229,9 @@ if(WIN32)
 endif()
 
 
-# libmpv
-set(MPV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv")
-if(EXISTS "${MPV_DIR}/include/mpv/client.h")
-    target_include_directories(icc PRIVATE "${MPV_DIR}/include")
-    if(MSVC)
-        target_link_libraries(icc PRIVATE "${MPV_DIR}/lib/mpv.lib")
-    else()
-        target_link_directories(icc PRIVATE "${MPV_DIR}/lib")
-        target_link_libraries(icc PRIVATE "${MPV_DIR}/lib/libmpv.dll.a")
-    endif()
-    add_custom_command(TARGET icc POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${MPV_DIR}/dll/libmpv-2.dll" $<TARGET_FILE_DIR:icc>)
-    message(STATUS "libmpv: ${MPV_DIR}")
-else()
-    message(FATAL_ERROR "libmpv not found in 3rd/mpv/")
-endif()
+# ============================================================================
+# Plugin DLLs (icc_mpv_plugin.dll, optionally icc_sr_plugin.dll)
+# Main exe does NOT link libmpv directly — it loads the plugin at runtime.
+# ============================================================================
+option(ICC_BUILD_SR_PLUGIN "Build SR (super-resolution) plugin DLL" OFF)
+include(src/plugins/plugin_cmake.cmake)

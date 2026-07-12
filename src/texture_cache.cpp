@@ -6,6 +6,7 @@
 #include "log.h"
 #include "viewer.h"
 #include "config.h"
+#include "gl_helpers.h"  // g_maxTextureSize
 
 #ifdef ICC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t*, int, int);
@@ -216,5 +217,26 @@ GLTexture loadTexture(const std::string& path) {
         }
     }
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return {0, 0, 0, 0, 0, false, 0};
+    return uploadPixelData(path, pd);
+}
+
+// ============================================================================
+// loadTextureSync — cache miss时直接解码（用于首图快速显示）
+// ============================================================================
+GLTexture loadTextureSync(const std::string& path) {
+    // 先查缓存
+    GLTexture cached = loadTexture(path);
+    if (cached.id) return cached;
+
+    // 同步解码
+    PixelData pd = decodeFileDownsampled(path, g_maxTextureSize);
+    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return {0, 0, 0, 0, 0, false, 0};
+
+    // 存入像素缓存
+    {
+        std::lock_guard<std::mutex> lock(g_pixelMutex);
+        g_pixelCache[path] = pd;
+    }
+    // 上传到GPU
     return uploadPixelData(path, pd);
 }

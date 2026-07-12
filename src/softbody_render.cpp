@@ -25,6 +25,9 @@
 #include "imgui.h"
 #include <cmath>
 #include <algorithm>
+#include <thread>
+#include <atomic>
+#include <mutex>
 
 // ============================================================================
 // 配置快照
@@ -97,6 +100,12 @@ namespace {
     bool s_useGPU = false;
     bool s_gpuUploaded = false;
     bool s_gpuActive = false;  // GPU物理是否在本帧活跃
+
+    // 异步rebuild状态
+    std::atomic<bool> s_rebuildRunning{false};   // 后台线程正在执行
+    std::atomic<bool> s_rebuildPending{false};    // 有新的rebuild请求
+    std::mutex s_rebuildMutex;                    // 保护g_softbody在rebuild期间
+    bool s_rebuildResultReady = false;            // 后台完成，等待主线程GPU上传
 #endif
 }
 
@@ -278,41 +287,98 @@ void checkSoftBodyRebuild() {
         bool hasCurves = curCount > 0;
         bool clothActive = g_config.clothEnabled && g_viewer.textureId;
 
-        // 有曲线+布料开关 → 混合模式: 曲线柔体 + 曲线外布料共存
-        // 纯曲线模式: 只有曲线内粒子活跃
-        // 纯布料模式: 无曲线时整图作为布料
+        // 捕获rebuild参数（后台线程使用）
+        int meshDiv = s_meshDiv;
+        bool hybrid = hasCurves && clothActive;
+        bool hasC = hasCurves;
+        bool cloth = clothActive;
+        auto curvesCopy = curves;
+
+#ifdef ICC_USE_DX11
+        // 异步rebuild: CPU粒子构建在后台线程执行，主线程不阻塞
+        if (s_rebuildRunning.load(std::memory_order_acquire)) {
+            // 上一次rebuild还在跑，标记pending等待完成后重做
+            s_rebuildPending.store(true, std::memory_order_release);
+        } else {
+            s_rebuildRunning.store(true, std::memory_order_release);
+            s_rebuildPending.store(false, std::memory_order_release);
+            s_rebuildResultReady = false;
+
+            std::thread([meshDiv, hybrid, hasC, cloth, curvesCopy = std::move(curvesCopy)]() {
+                std::lock_guard<std::mutex> lk(s_rebuildMutex);
+
+                if (hybrid) {
+                    g_softbody.hybridMode = true;
+                    g_softbody.fullMeshMode = true;
+                    g_softbody.setCurves(curvesCopy);
+                    g_softbody.setImageBounds(
+                        std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+                        std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
+                        std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+                        std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
+                    g_softbody.rebuild(meshDiv);
+                } else if (hasC) {
+                    g_softbody.hybridMode = false;
+                    g_softbody.fullMeshMode = false;
+                    g_softbody.setCurves(curvesCopy);
+                    g_softbody.setImageBounds(
+                        std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+                        std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
+                        std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+                        std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
+                    g_softbody.rebuild(meshDiv);
+                } else if (cloth) {
+                    g_softbody.hybridMode = false;
+                    g_softbody.fullMeshMode = true;
+                    g_softbody.setCurves({});
+                    g_softbody.setImageBounds(
+                        std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+                        std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
+                        std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+                        std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
+                    g_softbody.rebuild(meshDiv);
+                } else {
+                    g_softbody.clear();
+                }
+                g_softbody.computeRenderVertices();
+
+                s_rebuildResultReady = true;
+                s_rebuildRunning.store(false, std::memory_order_release);
+            }).detach();
+        }
+#else
+        // 非DX11: 同步rebuild
         if (hasCurves && clothActive) {
-            g_softbody.hybridMode = true;
-            g_softbody.fullMeshMode = true;
-            g_softbody.setCurves(curves);
-            computeImgBounds();
-            g_softbody.rebuild(s_meshDiv);
+            g_softbody.hybridMode = true; g_softbody.fullMeshMode = true;
+            g_softbody.setCurves(curves); computeImgBounds(); g_softbody.rebuild(s_meshDiv);
         } else if (hasCurves) {
-            g_softbody.hybridMode = false;
-            g_softbody.fullMeshMode = false;
-            g_softbody.setCurves(curves);
-            computeImgBounds();
-            g_softbody.rebuild(s_meshDiv);
+            g_softbody.hybridMode = false; g_softbody.fullMeshMode = false;
+            g_softbody.setCurves(curves); computeImgBounds(); g_softbody.rebuild(s_meshDiv);
         } else if (clothActive) {
-            g_softbody.hybridMode = false;
-            g_softbody.fullMeshMode = true;
-            g_softbody.setCurves({});
-            computeImgBounds();
-            g_softbody.rebuild(s_meshDiv);
+            g_softbody.hybridMode = false; g_softbody.fullMeshMode = true;
+            g_softbody.setCurves({}); computeImgBounds(); g_softbody.rebuild(s_meshDiv);
         } else {
             g_softbody.clear();
         }
-        g_softbody.computeRenderVertices(); // 初始平坦网格上传
-#ifdef ICC_USE_DX11
+        g_softbody.computeRenderVertices();
         s_gpuUploaded = false;
-        // 上传初始平坦VBO
-        if (render::g_backend && g_mesh != render::INVALID_MESH && g_softbody.vertexCount > 0)
-            render::g_backend->updateMeshVertices(g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
 #endif
     }
 
 #ifdef ICC_USE_DX11
-    if (s_useGPU && g_softbody.active && !s_gpuUploaded) uploadToGPU();
+    // 主线程: 检查异步rebuild是否完成，完成则上传GPU
+    if (s_rebuildResultReady) {
+        std::lock_guard<std::mutex> lk(s_rebuildMutex);
+        s_rebuildResultReady = false;
+        s_gpuUploaded = false;
+        // 上传初始平坦VBO
+        if (render::g_backend && g_mesh != render::INVALID_MESH && g_softbody.vertexCount > 0)
+            render::g_backend->updateMeshVertices(g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+    }
+    if (s_useGPU && g_softbody.active && !s_gpuUploaded) {
+        std::lock_guard<std::mutex> lk(s_rebuildMutex);
+        uploadToGPU();
+    }
 #endif
 }
 
@@ -362,6 +428,8 @@ void updateSoftBody(float dt) {
 
     if (hasCurves || g_softbody.active) {
 #ifdef ICC_USE_DX11
+        // 等待异步rebuild完成再执行GPU物理（避免读写冲突）
+        if (s_rebuildRunning.load(std::memory_order_acquire)) return;
         if (s_useGPU && s_gpuUploaded && g_softbody.active) {
             // ====== 纯GPU物理路径 ======
             float physMass, physDamping, physSpringK, physStiffness, physDragInf;

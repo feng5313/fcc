@@ -1,10 +1,13 @@
 #pragma once
 // ============================================================================
 // icc Plugin Host — loads SR and MPV plugin DLLs at runtime
+// MPV plugin is loaded asynchronously on a background thread.
 // ============================================================================
 #include "sr_plugin_api.h"
 #include "mpv_plugin_api.h"
 #include <string>
+#include <atomic>
+#include <thread>
 
 // ============================================================================
 // SR Plugin function-pointer table
@@ -63,18 +66,22 @@ struct MpvPluginFuncs {
 // ============================================================================
 class PluginHost {
 public:
-    // Load plugin DLLs. Returns true if at least partially successful.
-    // srEnabled/mpvEnabled: whether to attempt loading (from config).
+    // Load SR plugin synchronously (fast), start async MPV load if enabled.
     bool load(bool srEnabled, bool mpvEnabled);
     void unload();
 
-    // SR plugin
+    // SR plugin (always synchronous)
     bool srAvailable() const { return m_srLoaded; }
     const SrPluginFuncs* sr() const { return m_srLoaded ? &m_srFuncs : nullptr; }
 
-    // MPV plugin
-    bool mpvAvailable() const { return m_mpvLoaded; }
-    const MpvPluginFuncs* mpv() const { return m_mpvLoaded ? &m_mpvFuncs : nullptr; }
+    // MPV plugin — may still be loading async; check mpvAvailable()
+    bool mpvAvailable() const { return m_mpvLoaded.load(std::memory_order_acquire); }
+    bool mpvLoading() const { return m_mpvLoading.load(std::memory_order_acquire); }
+    // Block until MPV plugin finishes loading (max 10s), returns true if available
+    bool waitForMPV(int timeoutMs = 10000);
+    const MpvPluginFuncs* mpv() const {
+        return m_mpvLoaded.load(std::memory_order_acquire) ? &m_mpvFuncs : nullptr;
+    }
 
     static PluginHost& instance();
 
@@ -83,7 +90,8 @@ private:
     ~PluginHost();
 
     bool loadSR();
-    bool loadMPV();
+    bool loadMPV();   // runs on background thread
+    bool loadMPVAsync();
 
 #ifdef _WIN32
     void* m_srDll = nullptr;   // HMODULE
@@ -91,7 +99,9 @@ private:
 #endif
 
     bool m_srLoaded = false;
-    bool m_mpvLoaded = false;
+    std::atomic<bool> m_mpvLoaded{false};
+    std::atomic<bool> m_mpvLoading{false};
+    std::thread m_mpvThread;
 
     SrPluginFuncs m_srFuncs{};
     MpvPluginFuncs m_mpvFuncs{};

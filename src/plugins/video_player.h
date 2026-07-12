@@ -1,7 +1,6 @@
 #pragma once
 // ============================================================================
-// icc VideoPlayer — Original mpv implementation (compiled into icc_mpv_plugin.dll)
-// This is the actual mpv player, separated from the main app's thin wrapper.
+// icc VideoPlayer — Plugin DLL implementation (compiled into icc_mpv_plugin.dll)
 // ============================================================================
 
 #include <string>
@@ -16,7 +15,9 @@ public:
     VideoPlayer();
     ~VideoPlayer();
 
-    bool init();
+    // useDx11=true: create SW render context (for DX11 backend)
+    // useDx11=false: create OpenGL render context (for GL backend)
+    bool init(bool useDx11 = false);
     void shutdown();
 
     bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false);
@@ -63,6 +64,7 @@ private:
     bool m_fileLoaded = false;
     bool m_firstFrameReady = false;
     bool m_videoReconfigured = false;
+    bool m_useDx11 = false;
 
     int m_frameW = 0;
     int m_frameH = 0;

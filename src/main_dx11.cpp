@@ -98,6 +98,17 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 int main(int argc, char** argv) {
     backward::SignalHandling sh;
 
+    // 全局启动时间戳（从main入口开始计时）
+    static LARGE_INTEGER s_freq = {};
+    static LARGE_INTEGER s_mainEntry = {};
+    QueryPerformanceFrequency(&s_freq);
+    QueryPerformanceCounter(&s_mainEntry);
+    auto msSinceMainEntry = []() -> double {
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        return (double)(now.QuadPart - s_mainEntry.QuadPart) * 1000.0 / (double)s_freq.QuadPart;
+    };
+
 #ifdef _WIN32
     // -mwindows (GUI 子系统)：无控制台窗口，Explorer 打开图片不闪黑窗。
     // CLI 模式时手动 AttachConsole 挂接父进程(cmd)的控制台使 WriteFile 可用。
@@ -178,6 +189,8 @@ int main(int argc, char** argv) {
     ap.add_argument("--log-positions").flag().help("记录位置");
     ap.add_argument("--shot").help("截图输出路径");
     ap.add_argument("--no-exit").flag().help("不自动退出");
+    ap.add_argument("--test-video").flag().help("视频播放测试");
+    ap.add_argument("--test-png").flag().help("PNG图片加载测试");
 
     // 格式转换模式
     ap.add_argument("--convert")
@@ -202,6 +215,8 @@ int main(int argc, char** argv) {
     bool testDragMode = ap.get<bool>("--test-drag");
     bool logPositions = ap.get<bool>("--log-positions");
     bool noExit       = ap.get<bool>("--no-exit");
+    bool testVideo    = ap.get<bool>("--test-video");
+    bool testPng      = ap.get<bool>("--test-png");
     bool shotMode     = ap.is_used("--shot");
     std::string shotOut = ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
 
@@ -240,10 +255,13 @@ int main(int argc, char** argv) {
 
     setTestFlags(testAll, testDragMode, logPositions, noExit);
     initTestRunner(testAll, autoTest, shotMode);
+    setTestVideoMode(testVideo);
+    setTestPngMode(testPng);
+    // ---- 启动计时 ----
+    double tStart = platformGetTime();
 
     // ---- 图像列表 ----
-    // Windows: UTF-8路径字符串需要正确转换为fs::path
-    // MSVC的fs::path(std::string)按系统代码页解码，fs::u8path在某些场景有bug
+    double tDirStart = platformGetTime();
 #ifdef _WIN32
     {
         // 直接用宽字符API构造path，确保中文路径正确
@@ -256,9 +274,12 @@ int main(int argc, char** argv) {
 #else
     g_viewer.images.build(fs::path(pathArg));
 #endif
+    double tDirEnd = platformGetTime();
     if (g_viewer.images.empty()) { dbgPrint("未找到图片\n"); return 1; }
     dbgPrint("[icc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
              g_viewer.images.currentIndex(), g_viewer.images.source(g_viewer.images.currentIndex()).c_str());
+    dbgPrint("[启动] 目录扫描: %.0fms (%zu 张图片)\n",
+             (tDirEnd - tDirStart) * 1000, g_viewer.images.size());
 
     g_overlay.rotations = &g_viewer.imageRotations;
     g_overlay.setCurrentImage(g_viewer.images.source(g_viewer.images.currentIndex()));
@@ -270,6 +291,19 @@ int main(int argc, char** argv) {
     g_viewer.screenH = (float)fbH;
 
     // ---- 创建 Win32 窗口 ----
+    double tWin32Start = platformGetTime();
+
+    // 并行启动: 后台创建D3D11设备（与窗口创建同时进行）
+    dx11CreateDeviceAsync();
+
+    // 并行启动: 预加载器 + 后台解码首图（与窗口创建+DX11同时进行）
+    startPreloader();
+    std::string firstImageSource = g_viewer.images.source(g_viewer.images.currentIndex());
+    bool firstIsVideo = ImageList::isVideoFile(g_viewer.images.entry(g_viewer.images.currentIndex()).path);
+    if (!firstIsVideo && !firstImageSource.empty()) {
+        enqueuePreload(firstImageSource);
+    }
+
     HICON hIcon = (HICON)LoadImageW(GetModuleHandle(nullptr), MAKEINTRESOURCEW(101),
                                      IMAGE_ICON, 32, 32, LR_SHARED);
     if (!hIcon)
@@ -315,10 +349,12 @@ int main(int argc, char** argv) {
         dbgPrint("[icc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
 
     // ---- DX11 初始化 ----
+    double tDx11Start = platformGetTime();
     if (!dx11Init(g_hwnd, fbW, fbH)) {
         dbgPrint("DX11 初始化失败\n");
         return -1;
     }
+    double tDx11End = platformGetTime();
 
     // ---- ImGui ----
     IMGUI_CHECKVERSION();
@@ -357,16 +393,31 @@ int main(int argc, char** argv) {
     g_mesh = render::g_backend->createMesh();
     dbgPrint("[icc] DX11 后端初始化: %dx%d 网格=%d\n", fbW, fbH, beCfg.meshDivisions);
 
+    // 预初始化柔体GPU渲染（避免首帧117ms延迟）
+    initSoftBodyRender();
+
     // ---- SR 超分辨率引擎 ----
+    double tBackendEnd = platformGetTime();
+    double tPluginStart = platformGetTime();
     plugins().load(g_config.opencvPluginEnabled, g_config.mpvPluginEnabled);
     initSRManager();
+    double tPluginEnd = platformGetTime();
 
     // ---- 输入回调 ----
     registerInputCallbacks();
 
-    // ---- 启动预加载器 + 加载第一张图片 ----
-    startPreloader();
-    showImage(g_viewer.images.currentIndex());
+    // ---- 加载第一张图片（预加载器可能已解码完成） ----
+    double tLoadStart = platformGetTime();
+    showImage(g_viewer.images.currentIndex());  // 首图从像素缓存直接上传（预加载器已并行解码）
+    double tLoadEnd = platformGetTime();
+
+    dbgPrint("[启动] 窗口: %.0fms  DX11: %.0fms  ImGui+后端: %.0fms  插件+SR: %.0fms  首图: %.0fms  总计: %.0fms\n",
+             (tDx11Start - tWin32Start) * 1000,
+             (tDx11End - tDx11Start) * 1000,
+             (tPluginStart - tBackendEnd) * 1000,
+             (tPluginEnd - tPluginStart) * 1000,
+             (tLoadEnd - tLoadStart) * 1000,
+             (tLoadEnd - tStart) * 1000);
 
     if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty()
         && !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
@@ -417,6 +468,11 @@ int main(int argc, char** argv) {
         if (!autoTest) processWin32Input(curTime);
         maybeDebugCvTest(curTime, debugMode);
         runAutoTest(curTime);
+        runTestVideo(curTime);
+        runTestPng(curTime);
+
+        // 延迟视频初始化（等待MPV插件异步加载完成）
+        tryCompletePendingVideo();
 
         // SR 超分辨率更新
         {
@@ -506,6 +562,7 @@ int main(int argc, char** argv) {
             renderVideoFrame();
         }
 
+        double t3DStart = platformGetTime();
         renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
         // ImGui 渲染
@@ -513,7 +570,7 @@ int main(int argc, char** argv) {
 
         // 测试回读 — 必须在 Present 之前读取 backbuffer
         // （FLIP_DISCARD swap chain 在 Present 后 backbuffer 内容未定义）
-        if ((shotMode || testAll || debugMode || autoTest) && g_viewer.dimsLoaded) {
+        if ((shotMode || testAll || debugMode || autoTest || testVideo || testPng) && g_viewer.dimsLoaded) {
             dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
         }
 

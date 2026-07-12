@@ -1,5 +1,6 @@
 // ============================================================================
 // icc Plugin Host — runtime DLL loading for SR and MPV plugins
+// MPV plugin is loaded asynchronously to avoid blocking UI startup.
 // ============================================================================
 #include "plugin_host.h"
 #include "../log.h"
@@ -132,41 +133,67 @@ bool PluginHost::loadMPV() {
     m_mpvFuncs.position          = RESOLVE_FN(dll, double(*)(VideoPluginHandle*), "vp_position");
 
     // Verify critical functions
-    if (!m_mpvFuncs.create || !m_mpvFuncs.init || !m_mpvFuncs.render_to_fbo) {
+    if (!m_mpvFuncs.create || !m_mpvFuncs.init || !m_mpvFuncs.render_to_sw) {
         dbgPrint("[Plugin] MPV plugin: missing required exports\n");
         FreeLibrary(dll);
         m_mpvDll = nullptr;
         return false;
     }
 
-    dbgPrint("[Plugin] MPV plugin loaded successfully\n");
+    dbgPrint("[Plugin] MPV plugin loaded successfully (async)\n");
     return true;
 #else
     return false;
 #endif
 }
 
+bool PluginHost::loadMPVAsync() {
+    m_mpvLoading.store(true, std::memory_order_release);
+    bool ok = loadMPV();
+    m_mpvLoaded.store(ok, std::memory_order_release);
+    m_mpvLoading.store(false, std::memory_order_release);
+    return ok;
+}
+
+bool PluginHost::waitForMPV(int timeoutMs) {
+    if (m_mpvLoaded.load(std::memory_order_acquire)) return true;
+    int waited = 0;
+    while (m_mpvLoading.load(std::memory_order_acquire) && waited < timeoutMs) {
+        Sleep(10);
+        waited += 10;
+    }
+    return m_mpvLoaded.load(std::memory_order_acquire);
+}
+
 bool PluginHost::load(bool srEnabled, bool mpvEnabled) {
+    // SR plugin: load synchronously (fast)
     if (srEnabled) {
         m_srLoaded = loadSR();
     } else {
         dbgPrint("[Plugin] SR plugin disabled in config\n");
     }
 
+    // MPV plugin: load asynchronously (DLL load + mpv init can be slow)
     if (mpvEnabled) {
-        m_mpvLoaded = loadMPV();
+        dbgPrint("[Plugin] Starting async MPV plugin load...\n");
+        m_mpvThread = std::thread([this]() { loadMPVAsync(); });
+        m_mpvThread.detach();
     } else {
         dbgPrint("[Plugin] MPV plugin disabled in config\n");
     }
 
-    return m_srLoaded || m_mpvLoaded;
+    return m_srLoaded;  // MPV is async, don't wait
 }
 
 void PluginHost::unload() {
 #ifdef _WIN32
+    // Wait for async loading to finish if still in progress
+    while (m_mpvLoading.load(std::memory_order_acquire)) {
+        Sleep(1);
+    }
     if (m_srDll) { FreeLibrary((HMODULE)m_srDll); m_srDll = nullptr; }
     if (m_mpvDll) { FreeLibrary((HMODULE)m_mpvDll); m_mpvDll = nullptr; }
 #endif
     m_srLoaded = false;
-    m_mpvLoaded = false;
+    m_mpvLoaded.store(false, std::memory_order_release);
 }
