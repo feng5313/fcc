@@ -406,7 +406,7 @@ static void processKeyboard(double curTime) {
 
     // Alt+方向键：微调图像位置（Ctrl+Alt时不触发，留给旋转）
     if (alt && !ctrl) {
-        float step = 40.0f;
+        float step = 60.0f;
         auto doNudge = [&](int vk, float ddx, float ddy) {
             if (GetAsyncKeyState(vk) & 0x8000) {
                 static double s_last = 0;
