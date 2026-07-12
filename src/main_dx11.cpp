@@ -260,6 +260,19 @@ int main(int argc, char** argv) {
     // ---- 启动计时 ----
     double tStart = platformGetTime();
 
+    // ---- MPV插件可用性检查（用于决定视频是否进入图片列表） ----
+    bool mpvPluginAvailable = false;
+    if (g_config.mpvPluginEnabled) {
+        char exeDirBuf[MAX_PATH];
+        if (GetModuleFileNameA(nullptr, exeDirBuf, MAX_PATH) > 0) {
+            char* slash = strrchr(exeDirBuf, '\\');
+            if (slash) *slash = '\0';
+            std::string dllPath = std::string(exeDirBuf) + "\\icc_mpv_plugin.dll";
+            mpvPluginAvailable = (GetFileAttributesA(dllPath.c_str()) != INVALID_FILE_ATTRIBUTES);
+        }
+    }
+    ImageList::setIncludeVideos(mpvPluginAvailable);
+
     // ---- 图像列表 ----
     double tDirStart = platformGetTime();
 #ifdef _WIN32
@@ -275,7 +288,14 @@ int main(int argc, char** argv) {
     g_viewer.images.build(fs::path(pathArg));
 #endif
     double tDirEnd = platformGetTime();
-    if (g_viewer.images.empty()) { dbgPrint("未找到图片\n"); return 1; }
+    if (g_viewer.images.empty()) {
+        // 如果输入是视频文件且MPV不可用，给出明确提示
+        if (!mpvPluginAvailable && ImageList::isVideoFile(fs::path(pathArg)))
+            cliPrint("MPV插件不可用 (icc_mpv_plugin.dll)，无法播放视频: %s\n", pathArg.c_str());
+        else
+            dbgPrint("未找到图片\n");
+        return 1;
+    }
     dbgPrint("[icc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
              g_viewer.images.currentIndex(), g_viewer.images.source(g_viewer.images.currentIndex()).c_str());
     dbgPrint("[启动] 目录扫描: %.0fms (%zu 张图片)\n",
@@ -405,27 +425,6 @@ int main(int argc, char** argv) {
 
     // ---- 输入回调 ----
     registerInputCallbacks();
-
-    // ---- 首文件为视频时，检查MPV插件DLL是否存在于磁盘 ----
-    // DLL缺失或配置关闭 → 直接退出；DLL存在 → 异步加载+pendingVideoInit（不阻塞主线程）
-    if (firstIsVideo) {
-        bool mpvAvailable = false;
-        if (g_config.mpvPluginEnabled) {
-            char exeDir[MAX_PATH];
-            std::string dllPath;
-            if (GetModuleFileNameA(nullptr, exeDir, MAX_PATH) > 0) {
-                char* slash = strrchr(exeDir, '\\');
-                if (slash) *slash = '\0';
-                dllPath = std::string(exeDir) + "\\icc_mpv_plugin.dll";
-            }
-            mpvAvailable = (!dllPath.empty() && GetFileAttributesA(dllPath.c_str()) != INVALID_FILE_ATTRIBUTES);
-        }
-        if (!mpvAvailable) {
-            cliPrint("MPV插件不可用 (icc_mpv_plugin.dll)，无法播放视频: %s\n", pathArg.c_str());
-            stopPreloader();
-            return 1;
-        }
-    }
 
     // ---- 加载第一张图片（预加载器可能已解码完成） ----
     double tLoadStart = platformGetTime();

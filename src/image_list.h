@@ -30,6 +30,11 @@ public:
     static bool isImageFile(const fs::path& p);
     static bool isVideoFile(const fs::path& p);
 
+    /// 控制视频文件是否视为"图片"加入列表
+    /// MPV插件不可用时应设为 false
+    static void setIncludeVideos(bool v) { s_includeVideos = v; }
+    static bool includeVideos() { return s_includeVideos; }
+
     int currentIndex() const { return currentIdx; }
     int setCurrentIndex(int idx);
 
@@ -58,4 +63,5 @@ private:
     std::vector<ImageEntry> entries;
     std::vector<std::string> sources;  // EUI-NEO 图像源的绝对路径字符串
     int currentIdx = 0;
+    static bool s_includeVideos;  // 默认 true（向后兼容）
 };

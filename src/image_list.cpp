@@ -48,6 +48,9 @@ static constexpr int numVideoExtensions = sizeof(videoExtensions) / sizeof(video
 
 static constexpr int numImageExtensions = sizeof(imageExtensions) / sizeof(imageExtensions[0]);
 
+// 默认 true（向后兼容：MPV可用时视频视为图片加入列表）
+bool ImageList::s_includeVideos = true;
+
 bool ImageList::isImageFile(const fs::path& p) {
     std::string ext = p.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(),
@@ -55,6 +58,7 @@ bool ImageList::isImageFile(const fs::path& p) {
     for (int i = 0; i < numImageExtensions; ++i) {
         if (ext == imageExtensions[i]) return true;
     }
+    if (!s_includeVideos) return false;  // MPV不可用时排除视频
     for (int i = 0; i < numVideoExtensions; ++i) {
         if (ext == videoExtensions[i]) return true;
     }
