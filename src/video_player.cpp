@@ -247,3 +247,24 @@ int VideoPlayer::getAid() const {
     auto* mpv = plugins().mpv();
     return mpv && mpv->get_aid ? mpv->get_aid(m_handle) : 0;
 }
+
+int VideoPlayer::getAudioChannels() const {
+    if (!m_handle) return 2;
+    auto* mpv = plugins().mpv();
+    return mpv && mpv->audio_channels ? mpv->audio_channels(m_handle) : 2;
+}
+
+void VideoPlayer::setAudioChannels(const char* mode) {
+    if (!m_handle) return;
+    auto* mpv = plugins().mpv();
+    if (mpv && mpv->set_audio_channels) mpv->set_audio_channels(m_handle, mode);
+}
+
+std::string VideoPlayer::getAudioChannelMode() const {
+    if (!m_handle) return "stereo";
+    auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->audio_channel_mode) return "stereo";
+    char buf[32];
+    mpv->audio_channel_mode(m_handle, buf, sizeof(buf));
+    return buf;
+}

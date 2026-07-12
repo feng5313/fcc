@@ -392,3 +392,36 @@ int VideoPlayer::getAid() {
     if (mpv_get_property(m_mpv, "aid", MPV_FORMAT_INT64, &node) < 0) return 0;
     return (int)node.u.int64;
 }
+
+// ── 声道 ──
+// 获取音频声道数（用于判断是否多声道）
+int VideoPlayer::getAudioChannels() {
+    if (!m_mpv) return 2;
+    char* s = mpv_get_property_string(m_mpv, "audio-params");
+    if (!s) return 2;
+    // audio-params 是一个 mpv_node map，但我们用更简单的方法：
+    // 直接用 audio-channels 属性获取当前声道模式
+    mpv_free(s);
+    // 尝试获取 channel-count
+    int64_t ch = 2;
+    if (mpv_get_property(m_mpv, "audio-params/channel-count", MPV_FORMAT_INT64, &ch) >= 0) {
+        return (int)ch;
+    }
+    return 2;
+}
+
+// 设置声道模式："stereo" 或 "5.1" 等
+void VideoPlayer::setAudioChannels(const char* mode) {
+    if (!m_mpv) return;
+    mpv_set_property_string(m_mpv, "audio-channels", mode);
+}
+
+// 获取当前声道模式
+std::string VideoPlayer::getAudioChannelMode() {
+    if (!m_mpv) return "stereo";
+    char* s = mpv_get_property_string(m_mpv, "audio-channels");
+    if (!s) return "stereo";
+    std::string r(s);
+    mpv_free(s);
+    return r;
+}

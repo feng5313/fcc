@@ -65,6 +65,11 @@ int  vp_get_sid(VideoPluginHandle* handle);
 void vp_set_aid(VideoPluginHandle* handle, int id);
 int  vp_get_aid(VideoPluginHandle* handle);
 
+// ---- Audio channels ----
+int  vp_audio_channels(VideoPluginHandle* handle);
+void vp_set_audio_channels(VideoPluginHandle* handle, const char* mode);
+void vp_audio_channel_mode(VideoPluginHandle* handle, char* buf, int buf_sz);
+
 #ifdef __cplusplus
 }
 #endif

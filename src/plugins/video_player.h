@@ -66,6 +66,11 @@ public:
     void setAid(int id);
     int  getAid();
 
+    // Audio channels
+    int getAudioChannels();
+    void setAudioChannels(const char* mode);
+    std::string getAudioChannelMode();
+
 private:
     bool m_hasVideo = false;
     bool m_hasAudio = false;

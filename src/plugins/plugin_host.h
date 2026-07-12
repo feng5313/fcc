@@ -68,6 +68,10 @@ struct MpvPluginFuncs {
     int    (*get_sid)(VideoPluginHandle*);
     void   (*set_aid)(VideoPluginHandle*, int);
     int    (*get_aid)(VideoPluginHandle*);
+    // Audio channels
+    int    (*audio_channels)(VideoPluginHandle*);
+    void   (*set_audio_channels)(VideoPluginHandle*, const char*);
+    void   (*audio_channel_mode)(VideoPluginHandle*, char*, int);
 };
 
 // ============================================================================

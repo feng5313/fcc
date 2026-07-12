@@ -383,16 +383,18 @@ int main(int argc, char** argv) {
     io.IniFilename = nullptr;
     {
         const wchar_t* fontPaths[] = {
+            L"C:\\Windows\\Fonts\\simsun.ttc",
             L"C:\\Windows\\Fonts\\msyh.ttc",
             L"C:\\Windows\\Fonts\\simhei.ttf",
-            L"C:\\Windows\\Fonts\\simsun.ttc",
         };
         bool fontLoaded = false;
         for (auto fp : fontPaths) {
             if (GetFileAttributesW(fp) != INVALID_FILE_ATTRIBUTES) {
                 char utf8Path[MAX_PATH];
                 WideCharToMultiByte(CP_UTF8, 0, fp, -1, utf8Path, MAX_PATH, nullptr, nullptr);
-                ImFontConfig cfg; cfg.OversampleH = 2; cfg.OversampleV = 1;
+                ImFontConfig cfg;
+                cfg.OversampleH = 1; cfg.OversampleV = 1; // 像素点对点：关闭oversampling
+                cfg.FontNo = (wcsstr(fp, L"simsun.ttc")) ? 1 : 0; // 新宋体NSimSun在simsun.ttc index=1
                 io.Fonts->AddFontFromFileTTF(utf8Path, 18.0f, &cfg,
                     io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
                 fontLoaded = true;

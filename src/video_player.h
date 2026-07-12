@@ -69,6 +69,11 @@ public:
     void setAid(int id);
     int getAid() const;
 
+    // Audio channels
+    int getAudioChannels() const;
+    void setAudioChannels(const char* mode);
+    std::string getAudioChannelMode() const;
+
     bool open(const std::string& path) { if (!init()) return false; return loadFile(path); }
     void close() {}
     bool isOpen() const { return m_handle != nullptr; }

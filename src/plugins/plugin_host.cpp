@@ -139,6 +139,9 @@ bool PluginHost::loadMPV() {
     m_mpvFuncs.get_sid           = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_get_sid");
     m_mpvFuncs.set_aid           = RESOLVE_FN(dll, void(*)(VideoPluginHandle*, int), "vp_set_aid");
     m_mpvFuncs.get_aid           = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_get_aid");
+    m_mpvFuncs.audio_channels    = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_audio_channels");
+    m_mpvFuncs.set_audio_channels= RESOLVE_FN(dll, void(*)(VideoPluginHandle*, const char*), "vp_set_audio_channels");
+    m_mpvFuncs.audio_channel_mode= RESOLVE_FN(dll, void(*)(VideoPluginHandle*, char*, int), "vp_audio_channel_mode");
 
     // Verify critical functions
     if (!m_mpvFuncs.create || !m_mpvFuncs.init || !m_mpvFuncs.render_to_sw) {

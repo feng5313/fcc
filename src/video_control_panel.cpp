@@ -9,6 +9,7 @@
 #include "video_player.h"
 #include "image_ops.h"
 #include "image_list.h"
+#include "platform_win32.h"
 #include "log.h"
 
 #include "imgui.h"
@@ -34,6 +35,14 @@ static bool s_loopApplied = false; // 首次应用循环状态
 static bool s_seeking = false;
 static double s_seekTarget = 0;
 static int s_seekHoldFrames = 0; // seek后保持显示seekTarget的帧数
+
+// 面板操作后自动进入驻留模式
+static void setPanelResident(ViewerState& v){
+    if(!v.residentMode){
+        v.residentMode=true;
+        setResidentMode(true);
+    }
+}
 
 static void fmtTime(double sec, char* buf, int sz) {
     if (sec<0) sec=0;
@@ -315,7 +324,7 @@ bool renderVideoControlPanel() {
     if(std::abs(mx-s_lastMX)>1||std::abs(my-s_lastMY)>1) s_lastMoveT=v.currentTime;
     s_lastMX=mx; s_lastMY=my;
 
-    bool shouldShow=mouseInTrig&&(v.currentTime-s_lastMoveT<3.0);
+    bool shouldShow=mouseInTrig;
     float tgt=shouldShow?1.0f:0.0f, spd=shouldShow?8.0f:4.0f;
     s_alpha+=(tgt-s_alpha)*std::min(1.0f,spd*ImGui::GetIO().DeltaTime);
     if(s_alpha<0.001f)s_alpha=0; if(s_alpha>0.999f)s_alpha=1;
@@ -397,17 +406,17 @@ bool renderVideoControlPanel() {
     ImGui::SetCursorScreenPos({panelX+progPad,progY});
     double seekVal=-1;
     if(seekBar("##sk",{progW,progH},curPos,dur,a,&seekVal)){
-        s_seeking=true; s_seekTarget=seekVal;
+        s_seeking=true; s_seekTarget=seekVal; setPanelResident(v);
     }
     if(s_seeking&&!ImGui::IsMouseDown(ImGuiMouseButton_Left)){
         v.videoPlayer->seek(s_seekTarget);
         s_seeking=false;
-        s_seekHoldFrames=10; // 保持10帧
+        s_seekHoldFrames=10;
         v.needsUpdate=true;
+        setPanelResident(v);
     }
 
     // ── 按钮行 ──
-    float btnY=progY+progH+2;
     float availH=panelH-(progH+5);
     float btnS=availH;
     if(btnS<10) btnS=10;
@@ -418,65 +427,161 @@ bool renderVideoControlPanel() {
     if(btnS < 8) btnS = 8;
 
     float gap=2;
-    float curX=panelX+6;
     bool paused=v.videoPlayer->isPaused();
 
+    // ── 预计算各段宽度，居中布局 ──
+    float volW=std::min(50.0f, std::max(30.0f, panelW*0.08f));
+    float pbS=btnS*1.15f;
+
+    // 左侧按钮组：prev rw fb play fd ff next
+    float leftBtnsW = btnS*6 + pbS + gap*7;
+    // 时间
+    char t1[16],t2[16],tf[48]; fmtTime(curPos,t1,sizeof(t1)); fmtTime(dur,t2,sizeof(t2));
+    snprintf(tf,sizeof(tf),"%s/%s",t1,t2);
+    ImFont* font=ImGui::GetFont();
+    float fs=ImGui::GetFontSize()*0.85f;
+    ImVec2 ts=font->CalcTextSizeA(fs,FLT_MAX,0.0f,tf);
+    float timeW=ts.x+8;
+    // 速度按钮
+    float fs2spd=ImGui::GetFontSize()*0.75f;
+    ImVec2 maxSz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,"0.25x");
+    float spdBtnW=maxSz.x+16;
+    // 循环按钮
+    // 右侧：静音 + 音量 + 全屏
+    float rightW = btnS+gap + volW+gap + btnS;
+
+    // 获取轨道信息
+    auto tracks = v.videoPlayer->getTracks();
+    int subCount=0, audioCount=0;
+    for(auto& t: tracks){
+        if(strcmp(t.type,"sub")==0) subCount++;
+        else if(strcmp(t.type,"audio")==0) audioCount++;
+    }
+
+    // 声道信息
+    int audioCh = v.videoPlayer->getAudioChannels();
+    bool hasMultiChannel = (audioCh > 2);
+    std::string curChMode = v.videoPlayer->getAudioChannelMode();
+
+    // 获取当前音轨
+    int curAid = v.videoPlayer->getAid();
+
+    // 字幕标签：直接显示当前字幕轨信息
+    int curSid = v.videoPlayer->getSid();
+    char subLabel[80];
+    if(curSid<=0){
+        snprintf(subLabel,sizeof(subLabel),"字幕: 关闭");
+    } else {
+        // 找到当前选中的字幕轨
+        const char* found="字幕: 未知";
+        for(auto& t: tracks){
+            if(strcmp(t.type,"sub")==0 && t.id==curSid){
+                if(t.title[0]) snprintf(subLabel,sizeof(subLabel),"字幕: %s",t.title);
+                else if(t.lang[0]) snprintf(subLabel,sizeof(subLabel),"字幕: [%s]",t.lang);
+                else snprintf(subLabel,sizeof(subLabel),"字幕: #%d",t.id);
+                found=nullptr; break;
+            }
+        }
+        if(found) snprintf(subLabel,sizeof(subLabel),"%s",found);
+    }
+
+    // 音轨标签：直接显示当前配音语言
+    char audLabel[80];
+    {
+        const char* found=nullptr;
+        for(auto& t: tracks){
+            if(strcmp(t.type,"audio")==0 && t.id==curAid){
+                if(t.title[0]) snprintf(audLabel,sizeof(audLabel),"配音: %s",t.title);
+                else if(t.lang[0]) snprintf(audLabel,sizeof(audLabel),"配音: [%s]",t.lang);
+                else snprintf(audLabel,sizeof(audLabel),"配音: #%d",t.id);
+                found="ok"; break;
+            }
+        }
+        if(!found) snprintf(audLabel,sizeof(audLabel),"配音: 默认");
+    }
+
+    // 声道标签：显示完整描述
+    char chLabel[32];
+    if(curChMode=="5.1"||curChMode=="6") snprintf(chLabel,sizeof(chLabel),"声道: 5.1环绕");
+    else if(curChMode=="7.1") snprintf(chLabel,sizeof(chLabel),"声道: 7.1环绕");
+    else snprintf(chLabel,sizeof(chLabel),"声道: 立体声");
+
+    float fs2=ImGui::GetFontSize()*0.7f;
+
+    // 计算文件名后的额外按钮宽度
+    float postBtnsW = 0;
+    if(subCount>0){
+        ImVec2 tsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,subLabel);
+        postBtnsW += tsz.x+12+4;
+    }
+    if(audioCount>1){
+        ImVec2 tsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,audLabel);
+        postBtnsW += tsz.x+12+4;
+    }
+    if(hasMultiChannel){
+        ImVec2 tsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,chLabel);
+        postBtnsW += tsz.x+12+4;
+    }
+
+    float totalW = leftBtnsW + 6 + timeW + spdBtnW + gap + btnS + gap
+                 + std::min(120.0f, std::max(0.0f, panelW*0.1f)) + 4  // 文件名
+                 + postBtnsW
+                 + rightW;
+    float startX = panelX + (panelW - totalW) * 0.5f;
+    if(startX < panelX+2) startX = panelX+2;
+
+    float curX=startX;
+    float btnY=progY+progH+2;
+
     #define DO_BTN(nm,icon,act) { ImGui::SetCursorScreenPos({curX,btnY}); \
-        if(iconBtn(nm,icon,{btnS,btnS},a)){act;v.needsUpdate=true;} curX+=btnS+gap; }
+        if(iconBtn(nm,icon,{btnS,btnS},a)){act;v.needsUpdate=true;setPanelResident(v);} curX+=btnS+gap; }
 
     DO_BTN("##vp",IC_Prev,showImageSkipSmall(-1))
     DO_BTN("##vr",IC_RW,v.videoPlayer->seekRelative(-5.0))
     DO_BTN("##vfb",IC_FB,v.videoPlayer->frameStep(false))
     // 播放/暂停
-    {float pbS=btnS*1.15f; ImGui::SetCursorScreenPos({curX,btnY-(pbS-btnS)*0.5f});
-     if(iconBtn("##vpl",paused?IC_Play:IC_Pause,{pbS,pbS},a,paused)){v.videoPlayer->togglePause();v.needsUpdate=true;}
+    {ImGui::SetCursorScreenPos({curX,btnY-(pbS-btnS)*0.5f});
+     if(iconBtn("##vpl",paused?IC_Play:IC_Pause,{pbS,pbS},a,paused)){v.videoPlayer->togglePause();v.needsUpdate=true;setPanelResident(v);}
      curX+=pbS+gap;}
     DO_BTN("##vfd",IC_FD,v.videoPlayer->frameStep(true))
     DO_BTN("##vff",IC_FF,v.videoPlayer->seekRelative(5.0))
     DO_BTN("##vn",IC_Next,showImageSkipSmall(1))
     curX+=6;
 
-    // ── 时间（用ImFont + 指定size正确缩放渲染）──
-    {char t1[16],t2[16],tf[48]; fmtTime(curPos,t1,sizeof(t1)); fmtTime(dur,t2,sizeof(t2));
-     snprintf(tf,sizeof(tf),"%s/%s",t1,t2);
-     ImFont* font=ImGui::GetFont();
-     float fs=ImGui::GetFontSize()*0.85f;
-     ImVec2 ts=font->CalcTextSizeA(fs,FLT_MAX,0.0f,tf);
+    // ── 时间 ──
+    {
      float centerY=btnY+btnS*0.5f;
      dl->AddText(font,fs,{curX,centerY-ts.y*0.5f},IM_COL32(190,190,200,a),tf);
-     curX+=ts.x+8;}
+     curX+=timeW;
+    }
 
     // ── 速度（弹出菜单选择式，向上弹出）──
     {static const double sp[]={0.25,0.5,0.75,1.0,1.25,1.5,2.0,3.0,4.0};
      static const char* sl[]={"0.25x","0.50x","0.75x","1.00x","1.25x","1.50x","2.00x","3.00x","4.00x"};
      double cur=v.videoPlayer->speed(); int si=3;
      for(int i=0;i<9;i++)if(std::abs(cur-sp[i])<0.01){si=i;break;}
-     ImFont* font=ImGui::GetFont();
-     float fs=ImGui::GetFontSize()*0.75f;
-     ImVec2 maxSz=font->CalcTextSizeA(fs,FLT_MAX,0.0f,"0.25x");
-     ImVec2 ssz=font->CalcTextSizeA(fs,FLT_MAX,0.0f,sl[si]);
-     float btnW=maxSz.x+16;
+     ImVec2 ssz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,sl[si]);
 
      ImGuiID sgid=ImGui::GetID("##vspd");
-     ImRect sbb({curX,btnY},{curX+btnW,btnY+btnS});
-     ImGui::ItemSize({btnW,btnS},0);
+     ImRect sbb({curX,btnY},{curX+spdBtnW,btnY+btnS});
+     ImGui::ItemSize({spdBtnW,btnS},0);
      if(ImGui::ItemAdd(sbb,sgid)){
          bool shov,sheld; bool spressed=ImGui::ButtonBehavior(sbb,sgid,&shov,&sheld);
          ImU32 sbg=spressed?cAct(a):(shov?cHov(a):0);
          if(sbg) dl->AddRectFilled(sbb.Min,sbb.Max,sbg,3.0f);
-         float tx=curX+(btnW-ssz.x)*0.5f;
+         float tx=curX+(spdBtnW-ssz.x)*0.5f;
          float centerY=btnY+btnS*0.5f;
-         dl->AddText(font,fs,{tx,centerY-ssz.y*0.5f},
+         dl->AddText(font,fs2spd,{tx,centerY-ssz.y*0.5f},
                      IM_COL32(190,190,200,a), sl[si]);
          if(spressed){
              ImGui::OpenPopup("##vspdpop");
          }
      }
      // 弹出菜单：贴着按钮顶部向上弹出，上大下小排序
-     {float itemH=btnS; // 每项高度与按钮一致
-      float popH=itemH*9; // 9个选项
+     {float itemH=btnS;
+      float popH=itemH*9;
       ImGui::SetNextWindowPos({curX, btnY-popH});
-      ImGui::SetNextWindowSize({btnW, popH});
+      ImGui::SetNextWindowSize({spdBtnW, popH});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
       ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
@@ -484,205 +589,55 @@ bool renderVideoControlPanel() {
       ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
       if(ImGui::BeginPopup("##vspdpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
            ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
-          for(int i=8;i>=0;i--){ // 上大下小：4.00x在最上
+          for(int i=8;i>=0;i--){
               bool isCur=(i==si);
-              // 计算每项的位置和大小
               ImVec2 ipos=ImGui::GetCursorScreenPos();
-              ImRect ibb(ipos,{ipos.x+btnW,ipos.y+itemH});
+              ImRect ibb(ipos,{ipos.x+spdBtnW,ipos.y+itemH});
               ImGuiID iid=ImGui::GetID(sl[i]);
-              ImGui::ItemSize({btnW,itemH},0);
+              ImGui::ItemSize({spdBtnW,itemH},0);
               if(ImGui::ItemAdd(ibb,iid)){
                   bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
                   ImU32 ibg=iclicked?cAct(a):(ihov?cHov(a):0);
                   ImDrawList* idl=ImGui::GetWindowDrawList();
                   if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg);
-                  // 文字居中，颜色与按钮一致
-                  ImVec2 itsz=font->CalcTextSizeA(fs,FLT_MAX,0.0f,sl[i]);
-                  float itx=ibb.Min.x+(btnW-itsz.x)*0.5f;
+                  ImVec2 itsz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,sl[i]);
+                  float itx=ibb.Min.x+(spdBtnW-itsz.x)*0.5f;
                   float icy=ibb.Min.y+itemH*0.5f;
                   ImU32 icol=isCur?IM_COL32(255,255,255,a):IM_COL32(190,190,200,a);
-                  idl->AddText(font,fs,{itx,icy-itsz.y*0.5f},icol,sl[i]);
+                  idl->AddText(font,fs2spd,{itx,icy-itsz.y*0.5f},icol,sl[i]);
                   if(iclicked){v.videoPlayer->setSpeed(sp[i]);v.needsUpdate=true;
-                      ImGui::CloseCurrentPopup();}
-              }
+                      ImGui::CloseCurrentPopup();setPanelResident(v);}              }
           }
           ImGui::EndPopup();
       }
       ImGui::PopStyleColor();
       ImGui::PopStyleVar(4);}
-     curX+=btnW+gap;}
+     curX+=spdBtnW+gap;}
 
     // ── 循环按钮（三态：不循环/文件循环/列表循环）──
-    {IC loopIc; const char* loopTip;
+    {IC loopIc;
      switch(s_loopMode){
-         default: case 0: loopIc=IC_LoopNone; loopTip="不循环"; break;
-         case 1: loopIc=IC_LoopFile; loopTip="文件循环"; break;
-         case 2: loopIc=IC_LoopList; loopTip="列表循环"; break;
+         default: case 0: loopIc=IC_LoopNone; break;
+         case 1: loopIc=IC_LoopFile; break;
+         case 2: loopIc=IC_LoopList; break;
      }
      ImGui::SetCursorScreenPos({curX,btnY});
      if(iconBtn("##vlp",loopIc,{btnS,btnS},a,(s_loopMode>0))){
          s_loopMode=(s_loopMode+1)%3;
          dbgPrint("[面板] 循环模式切换 -> %d (%s)\n", s_loopMode,
                   s_loopMode==0?"不循环":(s_loopMode==1?"文件循环":"列表循环"));
-         // 应用到mpv
-         if(s_loopMode==1) v.videoPlayer->setLoop(true);   // 文件循环
-         else v.videoPlayer->setLoop(false);                 // 不循环/列表循环 都不设loop-file
-         v.needsUpdate=true;
+         if(s_loopMode==1) v.videoPlayer->setLoop(true);
+         else v.videoPlayer->setLoop(false);
+         v.needsUpdate=true;setPanelResident(v);
      }
      curX+=btnS+gap;}
 
-    // ── 计算右侧区域宽度（提前算好，供中间区域判断可用空间）──
-    float volW=std::min(50.0f, std::max(30.0f, panelW*0.08f));
-    float rightUsed = btnS+gap + volW+gap + btnS+6;
-
-    // ── 中间区域：文件名 + 字幕/音轨按钮（空间不够则隐藏）──
+    // ── 文件名 ──
     {
-     float midAvail = (panelX+panelW-6-rightUsed) - curX;
-     
-     // 获取轨道信息
-     auto tracks = v.videoPlayer->getTracks();
-     int subCount=0, audioCount=0;
-     for(auto& t: tracks){
-         if(strcmp(t.type,"sub")==0) subCount++;
-         else if(strcmp(t.type,"audio")==0) audioCount++;
-     }
-     
-     ImFont* font=ImGui::GetFont();
-     float fs2=ImGui::GetFontSize()*0.7f;
      ImU32 txtCol=IM_COL32(160,160,170,a);
-     
-     // 字幕按钮（仅有多个字幕轨时显示）
-     if(subCount>0 && midAvail>btnS*2){
-         int curSid=v.videoPlayer->getSid();
-         const char* subLabel = curSid>0 ? "SUB" : "无字幕";
-         ImVec2 tsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,subLabel);
-         float bw2=tsz.x+10;
-         if(midAvail>bw2+btnS*2){
-             ImGuiID sgid2=ImGui::GetID("##vsub");
-             ImRect sbb2({curX,btnY},{curX+bw2,btnY+btnS});
-             ImGui::ItemSize({bw2,btnS},0);
-             if(ImGui::ItemAdd(sbb2,sgid2)){
-                 bool sh2,he2; bool pr2=ImGui::ButtonBehavior(sbb2,sgid2,&sh2,&he2);
-                 ImU32 bg2=pr2?cAct(a):(sh2?cHov(a):0);
-                 if(bg2) dl->AddRectFilled(sbb2.Min,sbb2.Max,bg2,3.0f);
-                 dl->AddText(font,fs2,{curX+5,btnY+btnS*0.5f-tsz.y*0.5f},txtCol,subLabel);
-                 if(pr2) ImGui::OpenPopup("##vsubpop");
-             }
-             float itemH2=btnS;
-             float popH2=itemH2*(subCount+1);
-             ImGui::SetNextWindowPos({curX,btnY-popH2});
-             ImGui::SetNextWindowSize({bw2+20,popH2});
-             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
-             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
-             ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
-             ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
-             ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
-             if(ImGui::BeginPopup("##vsubpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
-                 // "关闭字幕"选项
-                 {ImVec2 ip2=ImGui::GetCursorScreenPos();
-                  ImRect ib2(ip2,{ip2.x+bw2+20,ip2.y+itemH2});
-                  ImGuiID iid2=ImGui::GetID("suboff");
-                  ImGui::ItemSize({bw2+20,itemH2},0);
-                  if(ImGui::ItemAdd(ib2,iid2)){
-                      bool h2a,h2b; bool c2=ImGui::ButtonBehavior(ib2,iid2,&h2a,&h2b);
-                      ImU32 b2g=c2?cAct(a):(h2a?cHov(a):0);
-                      auto* i2dl=ImGui::GetWindowDrawList();
-                      if(b2g) i2dl->AddRectFilled(ib2.Min,ib2.Max,b2g);
-                      const char* offTxt="关闭字幕";
-                      ImVec2 o2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,offTxt);
-                      i2dl->AddText(font,fs2,{ib2.Min.x+(bw2+20-o2s.x)*0.5f,ib2.Min.y+itemH2*0.5f-o2s.y*0.5f},
-                          curSid<=0?IM_COL32(255,255,255,a):txtCol,offTxt);
-                      if(c2){v.videoPlayer->setSid(0);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
-                  }}
-                 // 字幕轨列表
-                 for(auto& t: tracks){
-                     if(strcmp(t.type,"sub")!=0) continue;
-                     ImVec2 ip2=ImGui::GetCursorScreenPos();
-                     ImRect ib2(ip2,{ip2.x+bw2+20,ip2.y+itemH2});
-                     ImGuiID iid2=ImGui::GetID(t.title[0]?t.title:(std::string("sub")+std::to_string(t.id)).c_str());
-                     ImGui::ItemSize({bw2+20,itemH2},0);
-                     if(ImGui::ItemAdd(ib2,iid2)){
-                         bool h2a,h2b; bool c2=ImGui::ButtonBehavior(ib2,iid2,&h2a,&h2b);
-                         ImU32 b2g=c2?cAct(a):(h2a?cHov(a):0);
-                         auto* i2dl=ImGui::GetWindowDrawList();
-                         if(b2g) i2dl->AddRectFilled(ib2.Min,ib2.Max,b2g);
-                         char label[80];
-                         if(t.title[0]) snprintf(label,sizeof(label),"#%d %s",t.id,t.title);
-                         else if(t.lang[0]) snprintf(label,sizeof(label),"#%d [%s]",t.id,t.lang);
-                         else snprintf(label,sizeof(label),"#%d",t.id);
-                         ImVec2 l2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,label);
-                         i2dl->AddText(font,fs2,{ib2.Min.x+5,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
-                             t.selected?IM_COL32(255,255,255,a):txtCol,label);
-                         if(c2){v.videoPlayer->setSid(t.id);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
-                     }
-                 }
-                 ImGui::EndPopup();
-             }
-             ImGui::PopStyleColor();
-             ImGui::PopStyleVar(4);
-             curX+=bw2+4; midAvail-=bw2+4;
-         }
-     }
-     
-     // 音轨按钮（仅有多个音轨时显示）
-     if(audioCount>1 && midAvail>btnS*2){
-         int curAid=v.videoPlayer->getAid();
-         const char* audLabel = curAid>0 ? "AUDIO" : "音轨";
-         ImVec2 tsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,audLabel);
-         float bw2=tsz.x+10;
-         if(midAvail>bw2){
-             ImGuiID agid=ImGui::GetID("##vaid");
-             ImRect abb2({curX,btnY},{curX+bw2,btnY+btnS});
-             ImGui::ItemSize({bw2,btnS},0);
-             if(ImGui::ItemAdd(abb2,agid)){
-                 bool ah2,ah3; bool ap=ImGui::ButtonBehavior(abb2,agid,&ah2,&ah3);
-                 ImU32 abg=ap?cAct(a):(ah2?cHov(a):0);
-                 if(abg) dl->AddRectFilled(abb2.Min,abb2.Max,abg,3.0f);
-                 dl->AddText(font,fs2,{curX+5,btnY+btnS*0.5f-tsz.y*0.5f},txtCol,audLabel);
-                 if(ap) ImGui::OpenPopup("##vaidpop");
-             }
-             float itemH2=btnS;
-             float popH2=itemH2*audioCount;
-             ImGui::SetNextWindowPos({curX,btnY-popH2});
-             ImGui::SetNextWindowSize({bw2+40,popH2});
-             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
-             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
-             ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
-             ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
-             ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
-             if(ImGui::BeginPopup("##vaidpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
-                 for(auto& t: tracks){
-                     if(strcmp(t.type,"audio")!=0) continue;
-                     ImVec2 ip2=ImGui::GetCursorScreenPos();
-                     ImRect ib2(ip2,{ip2.x+bw2+40,ip2.y+itemH2});
-                     ImGuiID iid2=ImGui::GetID((std::string("aid")+std::to_string(t.id)).c_str());
-                     ImGui::ItemSize({bw2+40,itemH2},0);
-                     if(ImGui::ItemAdd(ib2,iid2)){
-                         bool h2a,h2b; bool c2=ImGui::ButtonBehavior(ib2,iid2,&h2a,&h2b);
-                         ImU32 b2g=c2?cAct(a):(h2a?cHov(a):0);
-                         auto* i2dl=ImGui::GetWindowDrawList();
-                         if(b2g) i2dl->AddRectFilled(ib2.Min,ib2.Max,b2g);
-                         char label[80];
-                         if(t.title[0]) snprintf(label,sizeof(label),"#%d %s",t.id,t.title);
-                         else if(t.lang[0]) snprintf(label,sizeof(label),"#%d [%s]",t.id,t.lang);
-                         else snprintf(label,sizeof(label),"#%d",t.id);
-                         ImVec2 l2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,label);
-                         i2dl->AddText(font,fs2,{ib2.Min.x+5,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
-                             t.selected?IM_COL32(255,255,255,a):txtCol,label);
-                         if(c2){v.videoPlayer->setAid(t.id);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
-                     }
-                 }
-                 ImGui::EndPopup();
-             }
-             ImGui::PopStyleColor();
-             ImGui::PopStyleVar(4);
-             curX+=bw2+4; midAvail-=bw2+4;
-         }
-     }
-     
-     // 文件名（剩余空间显示）
+     float midAvail = (startX + totalW) - curX - postBtnsW - rightW - gap;
+     float fnameW = 0;
      if(midAvail>40){
-         // 取文件名
          const char* fname=v.currentSource.c_str();
          const char* slash=strrchr(fname,'/');
          const char* bslash=strrchr(fname,'\\');
@@ -690,12 +645,10 @@ bool renderVideoControlPanel() {
          if(slash) fname=slash+1;
          ImVec2 tsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,fname);
          float maxW=midAvail-4;
-         // 截断显示
          char disp[128];
          if(tsz.x<=maxW){
              strncpy(disp,fname,sizeof(disp)-1); disp[sizeof(disp)-1]=0;
          } else {
-             // 截断+省略号
              int len=(int)strlen(fname);
              float ellW=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,"...").x;
              float avail=maxW-ellW;
@@ -708,37 +661,202 @@ bool renderVideoControlPanel() {
              snprintf(disp,sizeof(disp),"%.*s...",cut,fname);
          }
          ImVec2 dsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,disp);
-         dl->AddText(font,fs2,{curX+2,btnY+btnS*0.5f-dsz.y*0.5f},IM_COL32(140,140,150,a),disp);
+         dl->AddText(font,fs2,{curX+2,btnY+btnS*0.5f-dsz.y*0.5f},IM_COL32(190,190,200,a),disp);
+         fnameW = dsz.x + 6;
+     }
+     curX += fnameW + gap;
+
+     // ── 字幕按钮 ──
+     if(subCount>0){
+         ImVec2 tsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,subLabel);
+         float bw2=tsz.x+12;
+         ImGuiID sgid2=ImGui::GetID("##vsub");
+         ImRect sbb2({curX,btnY},{curX+bw2,btnY+btnS});
+         ImGui::ItemSize({bw2,btnS},0);
+         if(ImGui::ItemAdd(sbb2,sgid2)){
+             bool sh2,he2; bool pr2=ImGui::ButtonBehavior(sbb2,sgid2,&sh2,&he2);
+             ImU32 bg2=pr2?cAct(a):(sh2?cHov(a):0);
+             if(bg2) dl->AddRectFilled(sbb2.Min,sbb2.Max,bg2,3.0f);
+             dl->AddText(font,fs2,{curX+6,btnY+btnS*0.5f-tsz.y*0.5f},txtCol,subLabel);
+             if(pr2) ImGui::OpenPopup("##vsubpop");
+         }
+         float itemH2=btnS;
+         float popH2=itemH2*(subCount+1);
+         float popW2=180;
+         ImGui::SetNextWindowPos({curX,btnY-popH2});
+         ImGui::SetNextWindowSize({popW2,popH2});
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
+         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
+         ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
+         if(ImGui::BeginPopup("##vsubpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
+             {ImVec2 ip2=ImGui::GetCursorScreenPos();
+              ImRect ib2(ip2,{ip2.x+popW2,ip2.y+itemH2});
+              ImGuiID iid2=ImGui::GetID("##suboff");
+              ImGui::ItemSize({popW2,itemH2},0);
+              if(ImGui::ItemAdd(ib2,iid2)){
+                  bool h2a,h2b; bool c2=ImGui::ButtonBehavior(ib2,iid2,&h2a,&h2b);
+                  ImU32 b2g=c2?cAct(a):(h2a?cHov(a):0);
+                  auto* i2dl=ImGui::GetWindowDrawList();
+                  if(b2g) i2dl->AddRectFilled(ib2.Min,ib2.Max,b2g);
+                  const char* offTxt="关闭字幕";
+                  ImVec2 o2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,offTxt);
+                  i2dl->AddText(font,fs2,{ib2.Min.x+(popW2-o2s.x)*0.5f,ib2.Min.y+itemH2*0.5f-o2s.y*0.5f},
+                      curSid<=0?IM_COL32(255,255,255,a):txtCol,offTxt);
+                  if(c2){v.videoPlayer->setSid(0);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
+              }}
+             for(auto& t: tracks){
+                 if(strcmp(t.type,"sub")!=0) continue;
+                 ImVec2 ip2=ImGui::GetCursorScreenPos();
+                 ImRect ib2(ip2,{ip2.x+popW2,ip2.y+itemH2});
+                 char idKey[16]; snprintf(idKey,sizeof(idKey),"##sub%d",t.id);
+                 ImGuiID iid2=ImGui::GetID(idKey);
+                 ImGui::ItemSize({popW2,itemH2},0);
+                 if(ImGui::ItemAdd(ib2,iid2)){
+                     bool h2a,h2b; bool c2=ImGui::ButtonBehavior(ib2,iid2,&h2a,&h2b);
+                     ImU32 b2g=c2?cAct(a):(h2a?cHov(a):0);
+                     auto* i2dl=ImGui::GetWindowDrawList();
+                     if(b2g) i2dl->AddRectFilled(ib2.Min,ib2.Max,b2g);
+                     char label[96];
+                     if(t.title[0]) snprintf(label,sizeof(label),"#%d %s",t.id,t.title);
+                     else if(t.lang[0]) snprintf(label,sizeof(label),"#%d [%s]",t.id,t.lang);
+                     else snprintf(label,sizeof(label),"#%d",t.id);
+                     ImVec2 l2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,label);
+                     i2dl->AddText(font,fs2,{ib2.Min.x+5,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
+                         t.selected?IM_COL32(255,255,255,a):txtCol,label);
+                     if(c2){v.videoPlayer->setSid(t.id);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
+                 }
+             }
+             ImGui::EndPopup();
+         }
+         ImGui::PopStyleColor();
+         ImGui::PopStyleVar(4);
+         curX+=bw2+4;
+     }
+
+     // ── 音轨按钮（显示当前语言）──
+     if(audioCount>1){
+         ImVec2 tsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,audLabel);
+         float bw2=tsz.x+12;
+         ImGuiID agid=ImGui::GetID("##vaid");
+         ImRect abb2({curX,btnY},{curX+bw2,btnY+btnS});
+         ImGui::ItemSize({bw2,btnS},0);
+         if(ImGui::ItemAdd(abb2,agid)){
+             bool ah2,ah3; bool ap=ImGui::ButtonBehavior(abb2,agid,&ah2,&ah3);
+             ImU32 abg=ap?cAct(a):(ah2?cHov(a):0);
+             if(abg) dl->AddRectFilled(abb2.Min,abb2.Max,abg,3.0f);
+             dl->AddText(font,fs2,{curX+6,btnY+btnS*0.5f-tsz.y*0.5f},txtCol,audLabel);
+             if(ap) ImGui::OpenPopup("##vaidpop");
+         }
+         float itemH2=btnS;
+         float popH2=itemH2*audioCount;
+         ImGui::SetNextWindowPos({curX,btnY-popH2});
+         ImGui::SetNextWindowSize({140,popH2});
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
+         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
+         ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
+         if(ImGui::BeginPopup("##vaidpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
+             for(auto& t: tracks){
+                 if(strcmp(t.type,"audio")!=0) continue;
+                 ImVec2 ip2=ImGui::GetCursorScreenPos();
+                 ImRect ib2(ip2,{ip2.x+140,ip2.y+itemH2});
+                 ImGuiID iid2=ImGui::GetID((std::string("aid")+std::to_string(t.id)).c_str());
+                 ImGui::ItemSize({140,itemH2},0);
+                 if(ImGui::ItemAdd(ib2,iid2)){
+                     bool h2a,h2b; bool c2=ImGui::ButtonBehavior(ib2,iid2,&h2a,&h2b);
+                     ImU32 b2g=c2?cAct(a):(h2a?cHov(a):0);
+                     auto* i2dl=ImGui::GetWindowDrawList();
+                     if(b2g) i2dl->AddRectFilled(ib2.Min,ib2.Max,b2g);
+                     char label[80];
+                     if(t.title[0]) snprintf(label,sizeof(label),"#%d %s",t.id,t.title);
+                     else if(t.lang[0]) snprintf(label,sizeof(label),"#%d [%s]",t.id,t.lang);
+                     else snprintf(label,sizeof(label),"#%d",t.id);
+                     ImVec2 l2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,label);
+                     i2dl->AddText(font,fs2,{ib2.Min.x+5,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
+                         t.selected?IM_COL32(255,255,255,a):txtCol,label);
+                     if(c2){v.videoPlayer->setAid(t.id);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
+                 }
+             }
+             ImGui::EndPopup();
+         }
+         ImGui::PopStyleColor();
+         ImGui::PopStyleVar(4);
+         curX+=bw2+4;
+     }
+
+     // ── 声道按钮（有多声道时显示，提供多声道/双声道切换）──
+     if(hasMultiChannel){
+         ImVec2 tsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,chLabel);
+         float bw2=tsz.x+12;
+         ImGuiID cgid=ImGui::GetID("##vch");
+         ImRect cbb({curX,btnY},{curX+bw2,btnY+btnS});
+         ImGui::ItemSize({bw2,btnS},0);
+         if(ImGui::ItemAdd(cbb,cgid)){
+             bool ch2,ch3; bool cp=ImGui::ButtonBehavior(cbb,cgid,&ch2,&ch3);
+             ImU32 cbg=cp?cAct(a):(ch2?cHov(a):0);
+             if(cbg) dl->AddRectFilled(cbb.Min,cbb.Max,cbg,3.0f);
+             dl->AddText(font,fs2,{curX+6,btnY+btnS*0.5f-tsz.y*0.5f},txtCol,chLabel);
+             if(cp) ImGui::OpenPopup("##vchpop");
+         }
+         float itemH2=btnS;
+         float popH2=itemH2*2;
+         ImGui::SetNextWindowPos({curX,btnY-popH2});
+         ImGui::SetNextWindowSize({80,popH2});
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
+         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
+         ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
+         if(ImGui::BeginPopup("##vchpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
+             const char* chModes[]={"5.1","stereo"};
+             const char* chLabels[]={"多声道 5.1","立体声 2.0"};
+             for(int i=0;i<2;i++){
+                 ImVec2 ip2=ImGui::GetCursorScreenPos();
+                 ImRect ib2(ip2,{ip2.x+80,ip2.y+itemH2});
+                 ImGuiID iid2=ImGui::GetID((std::string("ch")+std::to_string(i)).c_str());
+                 ImGui::ItemSize({80,itemH2},0);
+                 if(ImGui::ItemAdd(ib2,iid2)){
+                     bool h2a,h2b; bool c2=ImGui::ButtonBehavior(ib2,iid2,&h2a,&h2b);
+                     ImU32 b2g=c2?cAct(a):(h2a?cHov(a):0);
+                     auto* i2dl=ImGui::GetWindowDrawList();
+                     if(b2g) i2dl->AddRectFilled(ib2.Min,ib2.Max,b2g);
+                     bool isCur=(curChMode==chModes[i]);
+                     ImVec2 l2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,chLabels[i]);
+                     i2dl->AddText(font,fs2,{ib2.Min.x+(80-l2s.x)*0.5f,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
+                         isCur?IM_COL32(255,255,255,a):txtCol,chLabels[i]);
+                     if(c2){v.videoPlayer->setAudioChannels(chModes[i]);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
+                 }
+             }
+             ImGui::EndPopup();
+         }
+         ImGui::PopStyleColor();
+         ImGui::PopStyleVar(4);
+         curX+=bw2+4;
      }
     }
 
-    // ── 右侧：静音按钮 + 音量三角形 + 全屏 ──
-    float rX=panelX+panelW-6;
-    // 全屏
-    rX-=btnS;
-    ImGui::SetCursorScreenPos({rX,btnY});
-    if(iconBtn("##vfs",IC_FS,{btnS,btnS},a,v.videoFullscreen)) toggleFS();
-    rX-=gap;
-    // 音量三角形
-    rX-=volW;
-    ImGui::SetCursorScreenPos({rX,btnY});
-    {int newVol=-1;
-     volTri("##vt",{volW,btnS},v.videoVolume,a,&newVol);
-     if(newVol>=0){v.videoVolume=newVol;v.videoPlayer->setVolume(newVol);v.needsUpdate=true;}}
-    rX-=gap;
-    // 静音按钮（音量三角形左边，静音时显示X图标）
-    rX-=btnS;
-    ImGui::SetCursorScreenPos({rX,btnY});
+    // ── 右侧：静音 + 音量 + 全屏 ──
+    ImGui::SetCursorScreenPos({curX,btnY});
     if(iconBtn("##vmute",(v.videoVolume==0)?IC_Mute:IC_Volume,{btnS,btnS},a,(v.videoVolume==0))) {
         if(v.videoVolume>0){v.videoVolume=0;v.videoPlayer->setVolume(0);}
         else{v.videoVolume=50;v.videoPlayer->setVolume(50);}
-        v.needsUpdate=true;
+        v.needsUpdate=true;setPanelResident(v);
     }
+    curX+=btnS+gap;
+    ImGui::SetCursorScreenPos({curX,btnY});
+    {int newVol=-1;
+     volTri("##vt",{volW,btnS},v.videoVolume,a,&newVol);
+     if(newVol>=0){v.videoVolume=newVol;v.videoPlayer->setVolume(newVol);v.needsUpdate=true;setPanelResident(v);}}
+    curX+=volW+gap;
+    ImGui::SetCursorScreenPos({curX,btnY});
+    if(iconBtn("##vfs",IC_FS,{btnS,btnS},a,v.videoFullscreen)){toggleFS();setPanelResident(v);}
 
     ImGui::End();
     ImGui::PopStyleVar(4);
 
-    // 保持刷新
     if(mouseInTrig){v.needsUpdate=true;s_lastMoveT=v.currentTime;}
 
     return true;

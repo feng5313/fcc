@@ -159,4 +159,16 @@ int vp_get_aid(VideoPluginHandle* h) {
     return h && h->player ? h->player->getAid() : 0;
 }
 
+int vp_audio_channels(VideoPluginHandle* h) {
+    return h && h->player ? h->player->getAudioChannels() : 2;
+}
+void vp_set_audio_channels(VideoPluginHandle* h, const char* mode) {
+    if (h && h->player) h->player->setAudioChannels(mode);
+}
+void vp_audio_channel_mode(VideoPluginHandle* h, char* buf, int buf_sz) {
+    if (!h || !h->player || !buf || buf_sz <= 0) { if (buf && buf_sz>0) buf[0]=0; return; }
+    auto s = h->player->getAudioChannelMode();
+    strncpy(buf, s.c_str(), buf_sz-1); buf[buf_sz-1]=0;
+}
+
 } // extern "C"
