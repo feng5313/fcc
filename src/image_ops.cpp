@@ -107,6 +107,12 @@ void showImage(int idx) {
 
         // 检查MPV插件是否已加载完成
         if (!plugins().mpvAvailable()) {
+            // MPV插件已确认加载失败（DLL缺失/配置关闭）— 标记失败，不设置pending
+            if (plugins().mpvFailed()) {
+                v.images.entry(idx).loadFailed = true;
+                dbgPrint("[显示图片] MPV插件不可用，跳过视频: %s\n", newSource.c_str());
+                return;
+            }
             // MPV仍在异步加载中 — 延迟视频初始化，不阻塞主线程
             v.pendingVideoInit = true;
             v.pendingVideoPath = newSource;
@@ -370,7 +376,16 @@ void toggleWheelMode() {
 void tryCompletePendingVideo() {
     auto& v = g_viewer;
     if (!v.pendingVideoInit) return;
-    if (!plugins().mpvAvailable()) return;  // MPV仍未加载完
+    // MPV插件加载失败 — 取消pending，标记失败
+    if (plugins().mpvFailed()) {
+        dbgPrint("[视频] MPV插件不可用，取消延迟视频初始化\n");
+        v.pendingVideoInit = false;
+        v.pendingVideoPath.clear();
+        v.isVideo = false;
+        v.isAnimatedGif = false;
+        return;
+    }
+    if (!plugins().mpvAvailable()) return;  // MPV仍在加载中
 
     // MPV已就绪，完成视频初始化
     dbgPrint("[视频] MPV插件已就绪，完成延迟视频初始化: %s\n", v.pendingVideoPath.c_str());

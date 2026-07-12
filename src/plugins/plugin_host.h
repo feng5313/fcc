@@ -77,6 +77,8 @@ public:
     // MPV plugin — may still be loading async; check mpvAvailable()
     bool mpvAvailable() const { return m_mpvLoaded.load(std::memory_order_acquire); }
     bool mpvLoading() const { return m_mpvLoading.load(std::memory_order_acquire); }
+    // True if async load has completed and failed (DLL missing, etc.)
+    bool mpvFailed() const { return m_mpvFailed.load(std::memory_order_acquire); }
     // Block until MPV plugin finishes loading (max 10s), returns true if available
     bool waitForMPV(int timeoutMs = 10000);
     const MpvPluginFuncs* mpv() const {
@@ -101,6 +103,7 @@ private:
     bool m_srLoaded = false;
     std::atomic<bool> m_mpvLoaded{false};
     std::atomic<bool> m_mpvLoading{false};
+    std::atomic<bool> m_mpvFailed{false};  // set when async load finished but failed
     std::thread m_mpvThread;
 
     SrPluginFuncs m_srFuncs{};

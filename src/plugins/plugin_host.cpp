@@ -151,6 +151,7 @@ bool PluginHost::loadMPVAsync() {
     m_mpvLoading.store(true, std::memory_order_release);
     bool ok = loadMPV();
     m_mpvLoaded.store(ok, std::memory_order_release);
+    m_mpvFailed.store(!ok, std::memory_order_release);
     m_mpvLoading.store(false, std::memory_order_release);
     return ok;
 }
@@ -176,10 +177,13 @@ bool PluginHost::load(bool srEnabled, bool mpvEnabled) {
     // MPV plugin: load asynchronously (DLL load + mpv init can be slow)
     if (mpvEnabled) {
         dbgPrint("[Plugin] Starting async MPV plugin load...\n");
+        // 先设置 loading 标志，防止 waitForMPV() 在线程启动前误判为失败
+        m_mpvLoading.store(true, std::memory_order_release);
         m_mpvThread = std::thread([this]() { loadMPVAsync(); });
         m_mpvThread.detach();
     } else {
         dbgPrint("[Plugin] MPV plugin disabled in config\n");
+        m_mpvFailed.store(true, std::memory_order_release);
     }
 
     return m_srLoaded;  // MPV is async, don't wait
@@ -196,4 +200,5 @@ void PluginHost::unload() {
 #endif
     m_srLoaded = false;
     m_mpvLoaded.store(false, std::memory_order_release);
+    m_mpvFailed.store(false, std::memory_order_release);
 }

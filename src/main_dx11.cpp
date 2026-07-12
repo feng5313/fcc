@@ -406,6 +406,27 @@ int main(int argc, char** argv) {
     // ---- 输入回调 ----
     registerInputCallbacks();
 
+    // ---- 首文件为视频时，检查MPV插件DLL是否存在于磁盘 ----
+    // DLL缺失或配置关闭 → 直接退出；DLL存在 → 异步加载+pendingVideoInit（不阻塞主线程）
+    if (firstIsVideo) {
+        bool mpvAvailable = false;
+        if (g_config.mpvPluginEnabled) {
+            char exeDir[MAX_PATH];
+            std::string dllPath;
+            if (GetModuleFileNameA(nullptr, exeDir, MAX_PATH) > 0) {
+                char* slash = strrchr(exeDir, '\\');
+                if (slash) *slash = '\0';
+                dllPath = std::string(exeDir) + "\\icc_mpv_plugin.dll";
+            }
+            mpvAvailable = (!dllPath.empty() && GetFileAttributesA(dllPath.c_str()) != INVALID_FILE_ATTRIBUTES);
+        }
+        if (!mpvAvailable) {
+            cliPrint("MPV插件不可用 (icc_mpv_plugin.dll)，无法播放视频: %s\n", pathArg.c_str());
+            stopPreloader();
+            return 1;
+        }
+    }
+
     // ---- 加载第一张图片（预加载器可能已解码完成） ----
     double tLoadStart = platformGetTime();
     showImage(g_viewer.images.currentIndex());  // 首图从像素缓存直接上传（预加载器已并行解码）
