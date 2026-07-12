@@ -1,3 +1,0 @@
-[master 9db88ae] MPV独立插件化+异步加载: 主程序解耦libmpv改为运行时DLL, icc.ini开关控制, 后台异步加载不阻塞UI; 启动优化: DX11设备/首图并行, 柔体mesh异步rebuild(591-; DLL依赖清理: 删除ws2_32/dwmapi死链接, DELAYLOAD comdlg32/psapi; 新增--test-video/--test-png测试
- 25 files changed, 920 insertions(+), 522 deletions(-)
- create mode 100644 450ms)
