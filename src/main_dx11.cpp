@@ -411,7 +411,7 @@ int main(int argc, char** argv) {
         }
         if (!fontLoaded) io.Fonts->AddFontDefault();
     }
-    style.FontSizeBase = 18.0f;
+    style.FontSizeBase = 18.5f;
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_dx11.device, g_dx11.context);
 

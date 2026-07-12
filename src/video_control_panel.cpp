@@ -524,7 +524,7 @@ bool renderVideoControlPanel() {
     }
 
     float totalW = leftBtnsW + 6 + timeW + spdBtnW + gap + btnS + gap
-                 + std::min(120.0f, std::max(0.0f, panelW*0.1f)) + 4  // 文件名
+                 + std::min(180.0f, std::max(0.0f, panelW*0.15f)) + 4  // 文件名预留宽度（加宽50%）
                  + postBtnsW
                  + rightW;
     float startX = panelX + (panelW - totalW) * 0.5f;
@@ -632,39 +632,47 @@ bool renderVideoControlPanel() {
      }
      curX+=btnS+gap;}
 
-    // ── 文件名 ──
-    {
-     ImU32 txtCol=IM_COL32(160,160,170,a);
-     float midAvail = (startX + totalW) - curX - postBtnsW - rightW - gap;
-     float fnameW = 0;
-     if(midAvail>40){
-         const char* fname=v.currentSource.c_str();
-         const char* slash=strrchr(fname,'/');
-         const char* bslash=strrchr(fname,'\\');
-         if(bslash>slash) slash=bslash;
-         if(slash) fname=slash+1;
-         ImVec2 tsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,fname);
-         float maxW=midAvail-4;
-         char disp[128];
-         if(tsz.x<=maxW){
-             strncpy(disp,fname,sizeof(disp)-1); disp[sizeof(disp)-1]=0;
-         } else {
-             int len=(int)strlen(fname);
-             float ellW=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,"...").x;
-             float avail=maxW-ellW;
-             int cut=0;
-             for(int i=1;i<=len;i++){
-                 char tmp[128]; strncpy(tmp,fname,i); tmp[i]=0;
-                 if(font->CalcTextSizeA(fs2,FLT_MAX,0.0f,tmp).x>avail){cut=i-1;break;}
-                 cut=i;
-             }
-             snprintf(disp,sizeof(disp),"%.*s...",cut,fname);
-         }
-         ImVec2 dsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,disp);
-         dl->AddText(font,fs2,{curX+2,btnY+btnS*0.5f-dsz.y*0.5f},IM_COL32(190,190,200,a),disp);
-         fnameW = dsz.x + 6;
-     }
-     curX += fnameW + gap;
+     // ── 文件名 ──
+     {
+      ImU32 txtCol=IM_COL32(160,160,170,a);
+      float midAvail = (startX + totalW) - curX - postBtnsW - rightW - gap;
+      float fnameW = 0;
+      if(midAvail>40){
+          const char* fname=v.currentSource.c_str();
+          const char* slash=strrchr(fname,'/');
+          const char* bslash=strrchr(fname,'\\');
+          if(bslash>slash) slash=bslash;
+          if(slash) fname=slash+1;
+          ImVec2 tsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,fname);
+          float maxW=midAvail-4;
+          char disp[192];
+          if(tsz.x<=maxW){
+              strncpy(disp,fname,sizeof(disp)-1); disp[sizeof(disp)-1]=0;
+          } else {
+              // UTF-8安全截断：逐字符前进，避免截断多字节字符
+              float ellW=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,"...").x;
+              float avail=maxW-ellW;
+              int len=(int)strlen(fname);
+              int cutBytes=0;
+              for(int i=0;i<len;){
+                  unsigned char c=(unsigned char)fname[i];
+                  int charLen=1;
+                  if(c>=0xF0) charLen=4;
+                  else if(c>=0xE0) charLen=3;
+                  else if(c>=0xC0) charLen=2;
+                  if(i+charLen>len) break;
+                  char tmp[192]; memcpy(tmp,fname,i+charLen); tmp[i+charLen]=0;
+                  if(font->CalcTextSizeA(fs2,FLT_MAX,0.0f,tmp).x>avail) break;
+                  cutBytes=i+charLen;
+                  i+=charLen;
+              }
+              snprintf(disp,sizeof(disp),"%.*s...",cutBytes,fname);
+          }
+          ImVec2 dsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,disp);
+          dl->AddText(font,fs2,{curX+2,btnY+btnS*0.5f-dsz.y*0.5f},IM_COL32(190,190,200,a),disp);
+          fnameW = dsz.x + 6;
+      }
+      curX += fnameW + gap;
 
      // ── 字幕按钮 ──
      if(subCount>0){

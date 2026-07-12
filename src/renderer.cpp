@@ -339,6 +339,7 @@ void renderFrame() {
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
+        ImGui::PushFont(nullptr, 14.0f);
         ImGui::SetCursorScreenPos(ImVec2(8, 4));
         ImGui::TextUnformatted(u8"爱看看 v1.0");
         char center[800];
@@ -352,6 +353,7 @@ void renderFrame() {
         ImGui::TextUnformatted(keys);
         ImGui::PopStyleColor();
         ImGui::PopStyleColor();
+        ImGui::PopFont();
     }
 
     // 提示文字（Toast）— 显示在鼠标光标上方
