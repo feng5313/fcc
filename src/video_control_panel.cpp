@@ -438,12 +438,13 @@ bool renderVideoControlPanel() {
     // 时间
     char t1[16],t2[16],tf[48]; fmtTime(curPos,t1,sizeof(t1)); fmtTime(dur,t2,sizeof(t2));
     snprintf(tf,sizeof(tf),"%s/%s",t1,t2);
+    ImGui::PushFont(nullptr, 14.0f);
     ImFont* font=ImGui::GetFont();
-    float fs=ImGui::GetFontSize()*0.85f;
+    float fs=ImGui::GetFontSize();
     ImVec2 ts=font->CalcTextSizeA(fs,FLT_MAX,0.0f,tf);
     float timeW=ts.x+8;
     // 速度按钮
-    float fs2spd=ImGui::GetFontSize()*0.75f;
+    float fs2spd=fs;
     ImVec2 maxSz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,"0.25x");
     float spdBtnW=maxSz.x+16;
     // 循环按钮
@@ -506,7 +507,7 @@ bool renderVideoControlPanel() {
     else if(curChMode=="7.1") snprintf(chLabel,sizeof(chLabel),"声道: 7.1环绕");
     else snprintf(chLabel,sizeof(chLabel),"声道: 立体声");
 
-    float fs2=ImGui::GetFontSize()*0.85f;
+    float fs2=fs;
 
     // 计算文件名后的额外按钮宽度
     float postBtnsW = 0;
@@ -861,6 +862,7 @@ bool renderVideoControlPanel() {
     curX+=volW+gap;
     ImGui::SetCursorScreenPos({curX,btnY});
     if(iconBtn("##vfs",IC_FS,{btnS,btnS},a,v.videoFullscreen)){toggleFS();setPanelResident(v);}
+    ImGui::PopFont();
 
     ImGui::End();
     ImGui::PopStyleVar(4);
