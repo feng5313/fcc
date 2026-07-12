@@ -412,7 +412,7 @@ int main(int argc, char** argv) {
         }
         if (!fontLoaded) io.Fonts->AddFontDefault();
     }
-    style.FontSizeBase = 18.5f;
+    style.FontSizeBase = 15.0f;
     dbgPrint("[字体] FontLoaderName=%s FontLoaderFlags=0x%x\n",
         io.Fonts->FontLoaderName ? io.Fonts->FontLoaderName : "NULL",
         io.Fonts->FontLoaderFlags);
