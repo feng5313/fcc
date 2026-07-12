@@ -977,10 +977,9 @@ static void processMouse(double curTime) {
     if (panelY_x + panelH_x > v.screenH) panelY_x = v.screenH - panelH_x;
     if (panelY_x < 0) panelY_x = 0;
     float trigTop = panelY_x - panelH_x * 0.8f;
-    // 面板可见时也拦截面板上方区域（速度弹出框弹出区域）
     bool panelVisible = videoControlPanelVisible();
-    float panelTop = panelVisible ? (panelY_x - panelH_x * 9.0f) : panelY_x;
-    if (panelTop > trigTop) panelTop = trigTop;
+    // 面板可见时拦截区域=面板自身+上方0.8倍面板高度的触发区
+    float panelTop = trigTop;
     bool mouseOnPanel = (v.isVideo || v.isAnimatedGif) && panelVisible &&
         cursorPos.x >= (long)panelX_x && cursorPos.x <= (long)(panelX_x + panelW_x) &&
         cursorPos.y >= (long)panelTop && cursorPos.y <= (long)(panelY_x + panelH_x);
