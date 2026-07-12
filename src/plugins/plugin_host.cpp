@@ -131,6 +131,14 @@ bool PluginHost::loadMPV() {
     m_mpvFuncs.is_paused         = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*), "vp_is_paused");
     m_mpvFuncs.duration          = RESOLVE_FN(dll, double(*)(VideoPluginHandle*), "vp_duration");
     m_mpvFuncs.position          = RESOLVE_FN(dll, double(*)(VideoPluginHandle*), "vp_position");
+    m_mpvFuncs.set_loop          = RESOLVE_FN(dll, void(*)(VideoPluginHandle*, bool), "vp_set_loop");
+    m_mpvFuncs.loop              = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*), "vp_loop");
+    m_mpvFuncs.track_count       = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_track_count");
+    m_mpvFuncs.track_info        = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*, int, char*, int, int*, char*, int, char*, int, bool*), "vp_track_info");
+    m_mpvFuncs.set_sid           = RESOLVE_FN(dll, void(*)(VideoPluginHandle*, int), "vp_set_sid");
+    m_mpvFuncs.get_sid           = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_get_sid");
+    m_mpvFuncs.set_aid           = RESOLVE_FN(dll, void(*)(VideoPluginHandle*, int), "vp_set_aid");
+    m_mpvFuncs.get_aid           = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_get_aid");
 
     // Verify critical functions
     if (!m_mpvFuncs.create || !m_mpvFuncs.init || !m_mpvFuncs.render_to_sw) {

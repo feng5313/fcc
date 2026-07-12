@@ -103,6 +103,9 @@ struct IccConfig {
   // 图片另存为
   int jpegQuality = 95; // JPEG 保存质量（1-100，默认95）
 
+  // 视频控制面板高度（像素，鼠标悬停底部时显示）
+  int videoPanelHeight = 32;
+
   // 驻留模式
   float residentHoldDuration = 0.5f; // 驻留模式左键长按触发时长(秒)
   float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按

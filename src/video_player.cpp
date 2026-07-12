@@ -189,3 +189,61 @@ double VideoPlayer::position() const {
     auto* mpv = plugins().mpv();
     return mpv ? mpv->position(m_handle) : 0;
 }
+
+void VideoPlayer::setLoop(bool loop) {
+    m_loop = loop;
+    if (!m_handle) return;
+    auto* mpv = plugins().mpv();
+    if (mpv) mpv->set_loop(m_handle, loop);
+}
+
+void VideoPlayer::frameStep(bool forward) {
+    if (!m_handle) return;
+    auto* mpv = plugins().mpv();
+    if (!mpv) return;
+    // 暂停后步进一帧：先暂停，再用 seekRelative 估算一帧时间
+    mpv->set_paused(m_handle, true);
+    // 假设30fps，步进 1/30 秒
+    double frameTime = 1.0 / 30.0;
+    mpv->seek_relative(m_handle, forward ? frameTime : -frameTime);
+}
+
+std::vector<VideoPlayer::TrackInfo> VideoPlayer::getTracks() const {
+    std::vector<TrackInfo> result;
+    if (!m_handle) return result;
+    auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->track_count) return result;
+    int cnt = mpv->track_count(m_handle);
+    for (int i = 0; i < cnt; i++) {
+        TrackInfo ti;
+        if (mpv->track_info(m_handle, i, ti.type, sizeof(ti.type), &ti.id,
+                            ti.title, sizeof(ti.title), ti.lang, sizeof(ti.lang), &ti.selected)) {
+            result.push_back(ti);
+        }
+    }
+    return result;
+}
+
+void VideoPlayer::setSid(int id) {
+    if (!m_handle) return;
+    auto* mpv = plugins().mpv();
+    if (mpv && mpv->set_sid) mpv->set_sid(m_handle, id);
+}
+
+int VideoPlayer::getSid() const {
+    if (!m_handle) return 0;
+    auto* mpv = plugins().mpv();
+    return mpv && mpv->get_sid ? mpv->get_sid(m_handle) : 0;
+}
+
+void VideoPlayer::setAid(int id) {
+    if (!m_handle) return;
+    auto* mpv = plugins().mpv();
+    if (mpv && mpv->set_aid) mpv->set_aid(m_handle, id);
+}
+
+int VideoPlayer::getAid() const {
+    if (!m_handle) return 0;
+    auto* mpv = plugins().mpv();
+    return mpv && mpv->get_aid ? mpv->get_aid(m_handle) : 0;
+}

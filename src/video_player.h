@@ -6,6 +6,8 @@
 
 #include <string>
 #include <cstdint>
+#include <vector>
+#include <cstring>
 
 // Opaque plugin handle (defined in mpv_plugin_api.h)
 struct VideoPluginHandle;
@@ -48,7 +50,24 @@ public:
     double duration() const;
     double position() const;
 
-    void setLoop(bool loop) { m_loop = loop; }
+    void setLoop(bool loop);
+    bool loop() const { return m_loop; }
+
+    void frameStep(bool forward);
+
+    // Track list
+    struct TrackInfo {
+        char type[8]{};
+        int id = 0;
+        char title[64]{};
+        char lang[16]{};
+        bool selected = false;
+    };
+    std::vector<TrackInfo> getTracks() const;
+    void setSid(int id);
+    int getSid() const;
+    void setAid(int id);
+    int getAid() const;
 
     bool open(const std::string& path) { if (!init()) return false; return loadFile(path); }
     void close() {}

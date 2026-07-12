@@ -124,4 +124,39 @@ double vp_position(VideoPluginHandle* h) {
     return h && h->player ? h->player->position() : 0;
 }
 
+void vp_set_loop(VideoPluginHandle* h, bool loop) {
+    if (h && h->player) h->player->setLoop(loop);
+}
+
+bool vp_loop(VideoPluginHandle* h) {
+    return h && h->player ? h->player->loop() : true;
+}
+
+// ---- Track list ----
+int vp_track_count(VideoPluginHandle* h) {
+    if (!h || !h->player) return 0;
+    // query track-list/count via mpv directly
+    return h->player->trackCount();
+}
+
+bool vp_track_info(VideoPluginHandle* h, int idx,
+                   char* type, int type_sz, int* id,
+                   char* title, int title_sz, char* lang, int lang_sz, bool* selected) {
+    if (!h || !h->player) return false;
+    return h->player->trackInfo(idx, type, type_sz, id, title, title_sz, lang, lang_sz, selected);
+}
+
+void vp_set_sid(VideoPluginHandle* h, int id) {
+    if (h && h->player) h->player->setSid(id);
+}
+int vp_get_sid(VideoPluginHandle* h) {
+    return h && h->player ? h->player->getSid() : 0;
+}
+void vp_set_aid(VideoPluginHandle* h, int id) {
+    if (h && h->player) h->player->setAid(id);
+}
+int vp_get_aid(VideoPluginHandle* h) {
+    return h && h->player ? h->player->getAid() : 0;
+}
+
 } // extern "C"

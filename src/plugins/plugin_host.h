@@ -59,6 +59,15 @@ struct MpvPluginFuncs {
     bool  (*is_paused)(VideoPluginHandle*);
     double (*duration)(VideoPluginHandle*);
     double (*position)(VideoPluginHandle*);
+    void   (*set_loop)(VideoPluginHandle*, bool);
+    bool   (*loop)(VideoPluginHandle*);
+    // Track list
+    int    (*track_count)(VideoPluginHandle*);
+    bool   (*track_info)(VideoPluginHandle*, int, char*, int, int*, char*, int, char*, int, bool*);
+    void   (*set_sid)(VideoPluginHandle*, int);
+    int    (*get_sid)(VideoPluginHandle*);
+    void   (*set_aid)(VideoPluginHandle*, int);
+    int    (*get_aid)(VideoPluginHandle*);
 };
 
 // ============================================================================

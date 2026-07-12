@@ -49,12 +49,22 @@ public:
     double duration() const { return m_duration; }
     double position() const;
 
-    void setLoop(bool loop) { m_loop = loop; }
+    void setLoop(bool loop);
+    bool loop() const { return m_loop; }
 
     bool open(const std::string& path) { if (!init()) return false; return loadFile(path); }
     void close() { }
     bool isOpen() const { return m_mpvGl != nullptr; }
     void resize(int, int, int, int) {}
+
+    // Track list
+    int trackCount();
+    bool trackInfo(int idx, char* type, int type_sz, int* id,
+                   char* title, int title_sz, char* lang, int lang_sz, bool* selected);
+    void setSid(int id);
+    int  getSid();
+    void setAid(int id);
+    int  getAid();
 
 private:
     bool m_hasVideo = false;

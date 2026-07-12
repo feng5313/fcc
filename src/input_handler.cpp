@@ -12,6 +12,7 @@
 #include "image_list.h"
 #include "image_save.h"
 #include "video_player.h"
+#include "video_control_panel.h"
 #include "log.h"
 #include "renderer.h"  // 用于 g_window
 #include "test_runner.h"  // 用于 cvScreenshotTest
@@ -702,9 +703,30 @@ static void processMouse(double curTime) {
     }
     v.mouseOnImage = onImg;
     bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    // 视频控制面板区域不算"离开图片"（防止面板上移动鼠标导致退出）
+    // 计算视频显示底部位置，面板在视频底部下方
+    bool isVideoMedia = (v.isVideo || v.isAnimatedGif);
+    bool mouseInPanel = false;
+    if (isVideoMedia && v.dimsLoaded && v.baseW > 0) {
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float imgCX = v.screenW * 0.5f + v.offsetX;
+        float imgCY = v.screenH * 0.5f + v.offsetY;
+        float panelH = (float)g_config.videoPanelHeight;
+        float panelX = imgCX - dispW * 0.5f;
+        float panelW = dispW;
+        float panelY = imgCY + dispH * 0.5f;
+        if (panelY + panelH > v.screenH) panelY = v.screenH - panelH;
+        if (panelY < 0) panelY = 0;
+        float triggerTop = panelY - panelH * 0.8f;
+        mouseInPanel = cursorPos.x >= (long)panelX &&
+                       cursorPos.x <= (long)(panelX + panelW) &&
+                       cursorPos.y >= (long)triggerTop &&
+                       cursorPos.y <= (long)(panelY + panelH);
+    }
     if (ctrlDown) {
         v.mouseWasOnImage = false;
-    } else if (onImg && mouseOnOurWindow) {
+    } else if ((onImg || mouseInPanel) && mouseOnOurWindow) {
         v.mouseWasOnImage = true;
     } else if (!g_testAll && !g_noExit && !v.residentMode && v.mouseWasOnImage && !v.isDragging
                && !g_overlay.isDrawing && !g_overlay.isDraggingPoint && !g_overlay.isDraggingCurve
@@ -942,11 +964,47 @@ static void processMouse(double curTime) {
     }
     s_rmbWasDown = rmbDown;
 
+    // --- 检查鼠标是否在视频控制面板区域 ---
+    // 面板区域的左键点击由ImGui控件处理，不进入图片拖拽/单击逻辑
+    float dispW_x = v.baseW * v.scale;
+    float dispH_x = v.baseH * v.scale;
+    float imgCX_x = v.screenW * 0.5f + v.offsetX;
+    float imgCY_x = v.screenH * 0.5f + v.offsetY;
+    float panelH_x = (float)g_config.videoPanelHeight;
+    float panelX_x = imgCX_x - dispW_x * 0.5f;
+    float panelW_x = dispW_x;
+    float panelY_x = imgCY_x + dispH_x * 0.5f;
+    if (panelY_x + panelH_x > v.screenH) panelY_x = v.screenH - panelH_x;
+    if (panelY_x < 0) panelY_x = 0;
+    float trigTop = panelY_x - panelH_x * 0.8f;
+    // 面板可见时也拦截面板上方区域（速度弹出框弹出区域）
+    bool panelVisible = videoControlPanelVisible();
+    float panelTop = panelVisible ? (panelY_x - panelH_x * 9.0f) : panelY_x;
+    if (panelTop > trigTop) panelTop = trigTop;
+    bool mouseOnPanel = (v.isVideo || v.isAnimatedGif) && panelVisible &&
+        cursorPos.x >= (long)panelX_x && cursorPos.x <= (long)(panelX_x + panelW_x) &&
+        cursorPos.y >= (long)panelTop && cursorPos.y <= (long)(panelY_x + panelH_x);
+
     // --- 贝塞尔曲线：左键拖拽控制点 ---
     bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     static int s_dragCurveIdx = -1, s_dragAnchorIdx = -1;
     static bool s_dragWholeCurve = false;
     static bool s_softBodyPoking = false;
+
+    // 面板区域的左键操作交给ImGui控件，不处理图片拖拽/单击
+    if (mouseOnPanel) {
+        // 面板上释放鼠标：重置拖拽状态
+        if (!lmbDown && v.lmbWasDown) {
+            v.isDragging = false;
+            v.pendingClick = false;
+        }
+        v.lmbWasDown = lmbDown;
+        // 跳过所有后续左键处理（曲线、柔体、单击/双击）
+        if (v.pendingClick && (curTime - v.pendingClickTime) > 0.35) {
+            v.pendingClick = false;
+        }
+        return; // 面板区域不处理后续
+    }
 
     if (lmbDown && !v.lmbWasDown) {
         bool startedAnchorDrag = false;

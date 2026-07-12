@@ -52,6 +52,18 @@ void vp_set_paused(VideoPluginHandle* handle, bool paused);
 bool vp_is_paused(VideoPluginHandle* handle);
 double vp_duration(VideoPluginHandle* handle);
 double vp_position(VideoPluginHandle* handle);
+void vp_set_loop(VideoPluginHandle* handle, bool loop);
+bool vp_loop(VideoPluginHandle* handle);
+
+// ---- Track list ----
+int  vp_track_count(VideoPluginHandle* handle);
+bool vp_track_info(VideoPluginHandle* handle, int idx,
+                   char* type, int type_sz, int* id,
+                   char* title, int title_sz, char* lang, int lang_sz, bool* selected);
+void vp_set_sid(VideoPluginHandle* handle, int id);
+int  vp_get_sid(VideoPluginHandle* handle);
+void vp_set_aid(VideoPluginHandle* handle, int id);
+int  vp_get_aid(VideoPluginHandle* handle);
 
 #ifdef __cplusplus
 }

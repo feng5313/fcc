@@ -1,0 +1,15 @@
+#pragma once
+// ============================================================================
+// icc — 视频播放控制面板 (ImGui)
+// 鼠标悬停在视频下部时显示半透明控制条（定位在视频显示区域底部）
+// ============================================================================
+
+/// 渲染视频控制面板（在 renderFrame 的 ImGui::NewFrame 之后调用）
+/// 返回 true 如果面板当前可见（用于命中区域更新）
+bool renderVideoControlPanel();
+
+/// 面板当前是否可见（含淡入淡出过渡期）
+bool videoControlPanelVisible();
+
+/// 获取面板所在的屏幕矩形（x, y, w, h），用于命中区域判断
+void videoControlPanelRect(float& outX, float& outY, float& outW, float& outH);

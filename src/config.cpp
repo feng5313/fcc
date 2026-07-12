@@ -205,6 +205,8 @@ void IccConfig::load(const std::string& path) {
             mpvPluginEnabled = (toLower(val) == "true" || val == "1");
         else if (match("jpeg_quality") || match("jpegquality"))
             jpegQuality = std::clamp(std::atoi(val.c_str()), 1, 100);
+        else if (match("video_panel_height") || match("videopanelheight"))
+            videoPanelHeight = std::clamp(std::atoi(val.c_str()), 24, 200);
 
     }
 }
@@ -287,6 +289,7 @@ void IccConfig::save(const std::string& path) const {
     file << "sr_memory_pct = " << srMemoryPct << "\n";
     file << "sr_scale_factor = " << srScaleFactor << "\n";
     file << "jpeg_quality = " << jpegQuality << "\n";
+    file << "video_panel_height = " << videoPanelHeight << "\n";
 
 }
 

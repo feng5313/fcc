@@ -307,6 +307,18 @@ void VideoPlayer::setSpeed(double speed) {
 
 double VideoPlayer::position() const { return m_position; }
 
+void VideoPlayer::setLoop(bool loop) {
+    m_loop = loop;
+    if (!m_mpv) return;
+    // 运行时设置 loop-file（mpv_initialize后不能用set_option_string）
+    // 用 set_property_string 设置 "loop-file" 属性
+    const char* val = loop ? "inf" : "no";
+    int err = mpv_set_property_string(m_mpv, "loop-file", val);
+    if (err < 0) {
+        dbgPrint("[视频] setLoop(%s) 失败: %s\n", val, mpv_error_string(err));
+    }
+}
+
 void VideoPlayer::togglePause() { setPaused(!m_paused); }
 
 void VideoPlayer::setPaused(bool paused) {
@@ -314,4 +326,69 @@ void VideoPlayer::setPaused(bool paused) {
     if (!m_mpv) return;
     int flag = paused ? 1 : 0;
     mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &flag);
+}
+
+// ---- Track list ----
+int VideoPlayer::trackCount() {
+    if (!m_mpv) return 0;
+    mpv_node node;
+    if (mpv_get_property(m_mpv, "track-list/count", MPV_FORMAT_INT64, &node) < 0) return 0;
+    int cnt = (int)node.u.int64;
+    return cnt;
+}
+
+bool VideoPlayer::trackInfo(int idx, char* type, int type_sz, int* id,
+                            char* title, int title_sz, char* lang, int lang_sz, bool* selected) {
+    if (!m_mpv) return false;
+    char prop[64];
+    // type
+    snprintf(prop, sizeof(prop), "track-list/%d/type", idx);
+    char* tv = mpv_get_property_string(m_mpv, prop);
+    if (tv) { snprintf(type, type_sz, "%s", tv); mpv_free(tv); }
+    else type[0] = 0;
+    // id
+    snprintf(prop, sizeof(prop), "track-list/%d/id", idx);
+    mpv_get_property(m_mpv, prop, MPV_FORMAT_INT64, id);
+    // title
+    snprintf(prop, sizeof(prop), "track-list/%d/title", idx);
+    char* tval = mpv_get_property_string(m_mpv, prop);
+    if (tval) { snprintf(title, title_sz, "%s", tval); mpv_free(tval); }
+    else title[0] = 0;
+    // lang
+    snprintf(prop, sizeof(prop), "track-list/%d/lang", idx);
+    char* lval = mpv_get_property_string(m_mpv, prop);
+    if (lval) { snprintf(lang, lang_sz, "%s", lval); mpv_free(lval); }
+    else lang[0] = 0;
+    // selected
+    snprintf(prop, sizeof(prop), "track-list/%d/selected", idx);
+    int selFlag = 0;
+    mpv_get_property(m_mpv, prop, MPV_FORMAT_FLAG, &selFlag);
+    *selected = selFlag != 0;
+    return true;
+}
+
+void VideoPlayer::setSid(int id) {
+    if (!m_mpv) return;
+    if (id <= 0) mpv_set_property_string(m_mpv, "sid", "no");
+    else { char buf[16]; snprintf(buf, sizeof(buf), "%d", id); mpv_set_property_string(m_mpv, "sid", buf); }
+}
+
+int VideoPlayer::getSid() {
+    if (!m_mpv) return 0;
+    mpv_node node;
+    if (mpv_get_property(m_mpv, "sid", MPV_FORMAT_INT64, &node) < 0) return 0;
+    return (int)node.u.int64;
+}
+
+void VideoPlayer::setAid(int id) {
+    if (!m_mpv) return;
+    if (id <= 0) mpv_set_property_string(m_mpv, "aid", "no");
+    else { char buf[16]; snprintf(buf, sizeof(buf), "%d", id); mpv_set_property_string(m_mpv, "aid", buf); }
+}
+
+int VideoPlayer::getAid() {
+    if (!m_mpv) return 0;
+    mpv_node node;
+    if (mpv_get_property(m_mpv, "aid", MPV_FORMAT_INT64, &node) < 0) return 0;
+    return (int)node.u.int64;
 }

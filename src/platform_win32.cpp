@@ -157,6 +157,34 @@ void updateWindowHitRegion() {
         CombineRgn(rgn, rgn, bar, RGN_OR);
         DeleteObject(bar);
     }
+    // 视频播放时，合并面板触发区域（确保鼠标能进入面板区域）
+    // 面板不可见时也需要包含触发区域，否则鼠标穿透到桌面导致面板永远无法显示
+    {
+        bool isVideoMedia = (g_viewer.isVideo || g_viewer.isAnimatedGif);
+        if (isVideoMedia && g_viewer.dimsLoaded && g_viewer.baseW > 0) {
+            float panelH = (float)g_config.videoPanelHeight;
+            float dispW = g_viewer.baseW * g_viewer.scale;
+            float dispH = g_viewer.baseH * g_viewer.scale;
+            float imgCX = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+            float imgCY = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+            float panelX = imgCX - dispW * 0.5f;
+            float panelW = dispW;
+            float panelY = imgCY + dispH * 0.5f; // 视频底部
+            if (panelY + panelH > g_viewer.screenH)
+                panelY = g_viewer.screenH - panelH;
+            if (panelY < 0) panelY = 0;
+            if (panelX < 0) { panelW += panelX; panelX = 0; }
+            if (panelX + panelW > g_viewer.screenW) panelW = g_viewer.screenW - panelX;
+            // 触发区域：面板位置向上扩展 panelH*0.8
+            int trigY1 = (int)(panelY - panelH * 0.8f);
+            int trigY2 = (int)(panelY + panelH);
+            if (trigY1 < 0) trigY1 = 0;
+            HRGN panel = CreateRectRgn((int)panelX, trigY1,
+                                       (int)(panelX + panelW), trigY2);
+            CombineRgn(rgn, rgn, panel, RGN_OR);
+            DeleteObject(panel);
+        }
+    }
     SetWindowRgn(g_hwnd, rgn, FALSE);
     // SetWindowRgn takes ownership, 不需要DeleteObject(rgn)
 }

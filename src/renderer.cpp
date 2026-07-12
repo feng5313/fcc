@@ -11,6 +11,7 @@
 
 #include "sr_manager.h"
 #include "plugins/plugin_host.h"
+#include "video_control_panel.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -216,7 +217,8 @@ void renderFrame() {
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
         ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse |
-        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+        ImGuiWindowFlags_NoBringToFrontOnFocus;
 
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(v.screenW, v.screenH));
@@ -378,6 +380,10 @@ void renderFrame() {
 
     ImGui::End();
     ImGui::PopStyleVar(2);
+
+    // 视频控制面板（独立窗口，在##icc End之后创建，确保z-order在##icc之上）
+    renderVideoControlPanel();
+
     ImGui::Render();
 }
 
