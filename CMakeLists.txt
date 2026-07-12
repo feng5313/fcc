@@ -84,6 +84,28 @@ if(MSVC)
     target_compile_options(imgui PRIVATE /utf-8 /W1)
 endif()
 
+# ---- FreeType (for pixel-perfect font rendering) ----
+include(FetchContent)
+FetchContent_Declare(
+    freetype
+    GIT_REPOSITORY https://github.com/freetype/freetype.git
+    GIT_TAG        VER-2-13-2
+    GIT_SHALLOW    TRUE
+)
+set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+FetchContent_MakeAvailable(freetype)
+
+# Add imgui_freetype to imgui lib
+target_sources(imgui PRIVATE ${IMGUI_DIR}/misc/freetype/imgui_freetype.cpp)
+target_include_directories(imgui PUBLIC ${IMGUI_DIR}/misc/freetype)
+target_compile_definitions(imgui PUBLIC IMGUI_ENABLE_FREETYPE)
+target_link_libraries(imgui PUBLIC freetype)
+
 # icc executable
 # Resource file (icon + version info)
 if(WIN32)

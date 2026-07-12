@@ -36,6 +36,7 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
+#include "imgui_freetype.h"
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
 
@@ -381,6 +382,12 @@ int main(int argc, char** argv) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
+    // 像素点对点：关闭需要双线性过滤的特性，启用NoBakedLines支持Nearest采样
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.AntiAliasedLinesUseTex = false;
+    io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines;
+    // FreeType Monochrome + MonoHinting = 像素点对点（关闭抗锯齿）
+    io.Fonts->FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Monochrome | ImGuiFreeTypeLoaderFlags_MonoHinting;
     {
         const wchar_t* fontPaths[] = {
             L"C:\\Windows\\Fonts\\simsun.ttc",
@@ -393,9 +400,10 @@ int main(int argc, char** argv) {
                 char utf8Path[MAX_PATH];
                 WideCharToMultiByte(CP_UTF8, 0, fp, -1, utf8Path, MAX_PATH, nullptr, nullptr);
                 ImFontConfig cfg;
-                cfg.OversampleH = 1; cfg.OversampleV = 1; // 像素点对点：关闭oversampling
-                cfg.FontNo = (wcsstr(fp, L"simsun.ttc")) ? 1 : 0; // 新宋体NSimSun在simsun.ttc index=1
-                io.Fonts->AddFontFromFileTTF(utf8Path, 18.0f, &cfg,
+                cfg.OversampleH = 1; cfg.OversampleV = 1;
+                cfg.FontNo = (wcsstr(fp, L"simsun.ttc")) ? 1 : 0; // 新宋体NSimSun
+                cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Monochrome | ImGuiFreeTypeLoaderFlags_MonoHinting;
+                io.Fonts->AddFontFromFileTTF(utf8Path, 0.0f, &cfg,
                     io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
                 fontLoaded = true;
                 break;
@@ -403,6 +411,7 @@ int main(int argc, char** argv) {
         }
         if (!fontLoaded) io.Fonts->AddFontDefault();
     }
+    style.FontSizeBase = 18.0f;
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_dx11.device, g_dx11.context);
 
