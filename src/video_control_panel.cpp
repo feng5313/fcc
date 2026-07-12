@@ -506,7 +506,7 @@ bool renderVideoControlPanel() {
     else if(curChMode=="7.1") snprintf(chLabel,sizeof(chLabel),"声道: 7.1环绕");
     else snprintf(chLabel,sizeof(chLabel),"声道: 立体声");
 
-    float fs2=ImGui::GetFontSize()*0.7f;
+    float fs2=ImGui::GetFontSize()*0.85f;
 
     // 计算文件名后的额外按钮宽度
     float postBtnsW = 0;
@@ -524,7 +524,7 @@ bool renderVideoControlPanel() {
     }
 
     float totalW = leftBtnsW + 6 + timeW + spdBtnW + gap + btnS + gap
-                 + std::min(180.0f, std::max(0.0f, panelW*0.15f)) + 4  // 文件名预留宽度（加宽50%）
+                 + std::min(270.0f, std::max(0.0f, panelW*0.225f)) + 4  // 文件名预留宽度
                  + postBtnsW
                  + rightW;
     float startX = panelX + (panelW - totalW) * 0.5f;
