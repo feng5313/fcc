@@ -384,11 +384,11 @@ int main(int argc, char** argv) {
     io.IniFilename = nullptr;
     // 像素点对点：关闭需要双线性过滤的特性，启用NoBakedLines支持Nearest采样
     ImGuiStyle& style = ImGui::GetStyle();
-    //style.AntiAliasedLinesUseTex = false; // 恢复Linear采样
-    //io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines;
+    style.AntiAliasedLinesUseTex = false;
+    io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines;
     // FreeType：优先使用字体内置bitmap strikes（新宋体NSimSun有12-16px嵌入式位图），效果最佳
     // Bitmap=优先内嵌位图，Monochrome=关闭AA，MonoHinting=强对齐网格
-    io.Fonts->FontLoaderFlags = ImGuiFreeTypeLoaderFlags_MonoHinting;
+    io.Fonts->FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap | ImGuiFreeTypeLoaderFlags_Monochrome | ImGuiFreeTypeLoaderFlags_MonoHinting;
     {
         const wchar_t* fontPaths[] = {
             L"C:\\Windows\\Fonts\\simsun.ttc",
@@ -403,7 +403,7 @@ int main(int argc, char** argv) {
                 ImFontConfig cfg;
                 cfg.OversampleH = 1; cfg.OversampleV = 1;
                 cfg.FontNo = (wcsstr(fp, L"simsun.ttc")) ? 1 : 0; // 新宋体NSimSun
-                cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_MonoHinting;
+                cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap | ImGuiFreeTypeLoaderFlags_Monochrome | ImGuiFreeTypeLoaderFlags_MonoHinting;
                 io.Fonts->AddFontFromFileTTF(utf8Path, 0.0f, &cfg,
                     io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
                 fontLoaded = true;
