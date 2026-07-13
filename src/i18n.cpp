@@ -123,7 +123,7 @@ void I18n::initDefaults() {
         t["退出驻留模式"] = "Exit Resident Mode";
         t["隐藏软体编辑"] = "Hide Soft Body Edit";
         t["软体编辑"] = "Soft Body Edit";
-        t["截图"] = "Screenshot";
+        t["视频截帧"] = "Video Frame Capture";
         t["复制文件"] = "Copy File";
         t["另存为..."] = "Save As...";
         t["删除文件"] = "Delete File";
@@ -227,7 +227,7 @@ void I18n::initDefaults() {
         t["柔体: 关"] = "Soft body: Off";
         t["布料: 开"] = "Cloth: On";
         t["布料: 关"] = "Cloth: Off";
-        t["截图保存到临时目录（F11）"] = "Screenshot to temp dir (F11)";
+        t["视频截帧保存到图片目录（F11）"] = "Save video frame to Pictures (F11)";
         t["视频暂停/播放切换（空格键）"] = "Video play/pause toggle (Space)";
         t["拖拽整条曲线而非单个控制点（Alt+左键拖拽）"] = "Drag entire curve instead of single point (Alt+LMB drag)";
         t["对柔体/布料施加深度冲击（Shift+右键单击）"] = "Apply depth impulse to soft body/cloth (Shift+RMB click)";
@@ -326,7 +326,7 @@ void I18n::initDefaults() {
         t["退出驻留模式"] = "常駐モード終了";
         t["隐藏软体编辑"] = "ソフトボディ編集を隠す";
         t["软体编辑"] = "ソフトボディ編集";
-        t["截图"] = "スクリーンショット";
+        t["视频截帧"] = "動画フレーム保存";
         t["复制文件"] = "ファイルをコピー";
         t["另存为..."] = "名前を付けて保存...";
         t["删除文件"] = "ファイルを削除";
@@ -483,7 +483,7 @@ void I18n::initDefaults() {
         t["退出驻留模式"] = "Quitter le mode résident";
         t["隐藏软体编辑"] = "Masquer l'édition corps mou";
         t["软体编辑"] = "Édition corps mou";
-        t["截图"] = "Capture d'écran";
+        t["视频截帧"] = "Capture d'image vidéo";
         t["复制文件"] = "Copier le fichier";
         t["另存为..."] = "Enregistrer sous...";
         t["删除文件"] = "Supprimer le fichier";
@@ -587,7 +587,7 @@ void I18n::initDefaults() {
         t["退出驻留模式"] = "Resident-Modus beenden";
         t["隐藏软体编辑"] = "Weichkörperbearbeitung ausblenden";
         t["软体编辑"] = "Weichkörperbearbeitung";
-        t["截图"] = "Screenshot";
+        t["视频截帧"] = "Videobild speichern";
         t["复制文件"] = "Datei kopieren";
         t["另存为..."] = "Speichern unter...";
         t["删除文件"] = "Datei löschen";
@@ -691,7 +691,7 @@ void I18n::initDefaults() {
         t["退出驻留模式"] = "Salir del modo residente";
         t["隐藏软体编辑"] = "Ocultar edición cuerpo blando";
         t["软体编辑"] = "Edición cuerpo blando";
-        t["截图"] = "Captura de pantalla";
+        t["视频截帧"] = "Captura de fotograma";
         t["复制文件"] = "Copiar archivo";
         t["另存为..."] = "Guardar como...";
         t["删除文件"] = "Eliminar archivo";
@@ -795,7 +795,7 @@ void I18n::initDefaults() {
         t["退出驻留模式"] = "退出常駐模式";
         t["隐藏软体编辑"] = "隱藏軟體編輯";
         t["软体编辑"] = "軟體編輯";
-        t["截图"] = "截圖";
+        t["视频截帧"] = "視訊截幀";
         t["复制文件"] = "複製檔案";
         t["另存为..."] = "另存為...";
         t["删除文件"] = "刪除檔案";

@@ -5,6 +5,7 @@
 #include "viewer.h"
 #include "i18n.h"
 #include "keybind_system.h"
+#include "input_handler.h" // saveVideoFrame
 #include "plugins/plugin_host.h"
 #include "image_ops.h"
 #include "image_save.h"
@@ -27,16 +28,8 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include "platform_win32.h"
-// WIN32_LEAN_AND_MEAN may skip DROPFILES definition
-#ifndef DROPFILES
-typedef struct _DROPFILES {
-    DWORD pFiles;
-    POINT pt;
-    BOOL  fNC;
-    BOOL  fWide;
-} DROPFILES, *LPDROPFILES;
-#endif
 #endif
 
 using json = nlohmann::json;
@@ -125,6 +118,7 @@ static json configToJson() {
     // Plugins
     j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
     j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
+    j["video"]["frame_dir"] = g_config.videoFrameDir;
     // SR
     j["sr"]["enabled"] = g_config.srEnabled;
     j["sr"]["idle_ms"] = g_config.srIdleMs;
@@ -203,6 +197,7 @@ static void jsonToConfig(const json& j) {
     // Plugins
     g_config.opencvPluginEnabled = get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);
     g_config.mpvPluginEnabled = get("plugins", "mpv_enabled", g_config.mpvPluginEnabled);
+    g_config.videoFrameDir = get("video", "frame_dir", g_config.videoFrameDir);
     // SR
     g_config.srEnabled = get("sr", "enabled", g_config.srEnabled);
     g_config.srIdleMs = get("sr", "idle_ms", g_config.srIdleMs);
@@ -433,8 +428,8 @@ void renderContextMenu() {
             v.needsUpdate = true;
             ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem(_("截图"), "F11")) {
-            cvScreenshotTest();
+        if ((v.isVideo || v.isAnimatedGif) && ImGui::MenuItem(_("视频截帧"), "F11")) {
+            saveVideoFrame();
             ImGui::CloseCurrentPopup();
         }
 
@@ -624,6 +619,44 @@ void renderSettingsWindow() {
             configSliderFloat(_("连续切图速率"), &g_config.keyRepeatRate, 0.0f, 40.0f, "%.0f");
             configSliderInt(_("JPEG质量"), &g_config.jpegQuality, 90, 100);
             configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
+
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("视频截帧"));
+            {
+                char dirBuf[512] = {};
+                if (!g_config.videoFrameDir.empty())
+                    strncpy(dirBuf, g_config.videoFrameDir.c_str(), sizeof(dirBuf) - 1);
+                ImGui::TextDisabled(_("留空=用户图片目录"));
+                ImGui::PushItemWidth(contentW * 0.7f);
+                if (ImGui::InputText(_("##frame_dir"), dirBuf, sizeof(dirBuf))) {
+                    g_config.videoFrameDir = dirBuf;
+                    settingsSave();
+                }
+                ImGui::PopItemWidth();
+                ImGui::SameLine();
+                if (ImGui::SmallButton(_("浏览..."))) {
+#ifdef _WIN32
+                    // 简单：打开目录选择对话框
+                    // 用Win32 SHBrowseForFolder
+                    BROWSEINFOW bi = {};
+                    bi.hwndOwner = nullptr;
+                    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+                    bi.lpszTitle = L"Select video frame save folder";
+                    LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
+                    if (pidl) {
+                        wchar_t pathW[MAX_PATH];
+                        if (SHGetPathFromIDListW(pidl, pathW)) {
+                            int len = WideCharToMultiByte(CP_UTF8, 0, pathW, -1, nullptr, 0, nullptr, nullptr);
+                            std::string s(len > 0 ? len - 1 : 0, '\0');
+                            if (len > 1) WideCharToMultiByte(CP_UTF8, 0, pathW, -1, s.data(), len, nullptr, nullptr);
+                            g_config.videoFrameDir = s;
+                            settingsSave();
+                        }
+                        CoTaskMemFree(pidl);
+                    }
+#endif
+                }
+            }
 
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("语言"));

@@ -48,18 +48,70 @@
 #endif
 #include <shellapi.h>
 #include <windows.h>
-// WIN32_LEAN_AND_MEAN may skip DROPFILES definition
-#ifndef DROPFILES
-typedef struct _DROPFILES {
-  DWORD pFiles;
-  POINT pt;
-  BOOL fNC;
-  BOOL fWide;
-} DROPFILES, *LPDROPFILES;
-#endif
+#include <shlobj.h>
 #endif
 
 namespace fs = std::filesystem;
+
+// ============================================================================
+// 视频截帧 — 保存当前视频帧到用户图片目录（或自定义目录）
+// ============================================================================
+static std::string wideToUtf8(const std::wstring& ws) {
+    if (ws.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(len, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(), s.data(), len, nullptr, nullptr);
+    return s;
+}
+
+static std::string getUserPicturesDir() {
+#ifdef _WIN32
+    PWSTR path = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &path))) {
+        std::wstring ws(path);
+        CoTaskMemFree(path);
+        return wideToUtf8(ws);
+    }
+#endif
+    return std::string(std::getenv("USERPROFILE") ? std::getenv("USERPROFILE") : ".") + "\\Pictures";
+}
+
+static std::string getVideoFrameSaveDir() {
+    if (!g_config.videoFrameDir.empty() && fs::exists(g_config.videoFrameDir))
+        return g_config.videoFrameDir;
+    return getUserPicturesDir();
+}
+
+// stb_image_write函数声明（实现在test_runner.cpp，链接期可用）
+extern "C" int stbi_write_png(char const *filename, int w, int h, int comp, const void *data, int stride_in_bytes);
+
+void saveVideoFrame() {
+    auto& v = g_viewer;
+    if (!v.videoPlayer || !v.videoPlayer->isOpen()) return;
+    int fw = v.videoPlayer->frameW();
+    int fh = v.videoPlayer->frameH();
+    if (fw <= 0 || fh <= 0) return;
+    std::vector<uint8_t> pixels(fw * fh * 4);
+    if (!v.videoPlayer->renderToSW(pixels.data(), fw, fh)) return;
+
+    std::string dir = getVideoFrameSaveDir();
+    fs::create_directories(dir);
+    std::string stem = fs::path(v.images.source(v.images.currentIndex())).stem().string();
+    double pos = v.videoPlayer->position();
+    int totalMs = (int)(pos * 1000);
+    char timeStr[32];
+    snprintf(timeStr, sizeof(timeStr), "%02d_%02d_%03d", totalMs / 60000, (totalMs / 1000) % 60, totalMs % 1000);
+    std::string filename = stem + "_" + timeStr + ".png";
+    std::string outPath = dir + "\\" + filename;
+    int dup = 1;
+    while (fs::exists(outPath)) {
+        filename = stem + "_" + timeStr + "_" + std::to_string(dup++) + ".png";
+        outPath = dir + "\\" + filename;
+    }
+    if (stbi_write_png(outPath.c_str(), fw, fh, 4, pixels.data(), fw * 4)) {
+        v.showToast(std::string(_("视频截帧")) + " -> " + filename);
+    }
+}
 
 // ============================================================================
 // 测试标志
@@ -648,7 +700,8 @@ static void processKeyboard(double curTime) {
       if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer)
         v.videoPlayer->togglePause();
     } else if (action == "screenshot") {
-      cvScreenshotTest();
+      // 视频截帧（仅视频/GIF有效，看图时无效）
+      if (v.isVideo || v.isAnimatedGif) saveVideoFrame();
     } else if (action == "rotate_right") {
       rotateBy90(90);
       int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;

@@ -23,3 +23,6 @@ extern bool g_noExit;
 
 /// 设置从解析的命令行标志
 void setTestFlags(bool testAll, bool testDragMode, bool logPositions, bool noExit);
+
+/// 视频截帧 — 保存当前视频帧到用户图片目录（或自定义目录）
+void saveVideoFrame();

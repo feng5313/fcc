@@ -135,6 +135,9 @@ struct IccConfig {
   bool opencvPluginEnabled = true; // OpenCV SR插件开关（默认开）
   bool mpvPluginEnabled = true;    // MPV视频插件开关（默认开）
 
+  // 视频截帧保存目录（空=用户图片目录）
+  std::string videoFrameDir;
+
   void load(const std::string &path);
   void save(const std::string &path) const;
 
