@@ -431,7 +431,7 @@ static void processKeyboard(double curTime) {
   auto &v = g_viewer;
 
   // 设置窗口打开时：处理F1/Esc/按键捕获，其他键盘事件不透传到图片/视频
-  // 必须放在所有其他检查之前！否则非置顶模式的前台检查会跳过此块导致Esc退出
+  // 必须放在所有其他检查之前！
   if (isSettingsOpen()) {
     extern bool g_f1WasDownGlobal;
     bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
@@ -1056,6 +1056,9 @@ static void processKeyboard(double curTime) {
 static void processMouse(double curTime) {
   auto &v = g_viewer;
 
+  // 设置窗口打开时：鼠标退出逻辑不生效（防止鼠标移到设置窗口导致退出）
+  bool settingsActive = isSettingsOpen();
+
   // 鼠标位置跟踪
   POINT cursorPos;
   if (!GetCursorPos(&cursorPos))
@@ -1125,7 +1128,8 @@ static void processMouse(double curTime) {
     v.mouseWasOnImage = false;
   } else if ((onImg || mouseInPanel) && mouseOnOurWindow) {
     v.mouseWasOnImage = true;
-  } else if (!g_testAll && !g_noExit && !v.residentMode && v.mouseWasOnImage &&
+  } else if (!g_testAll && !g_noExit && !v.residentMode && !settingsActive &&
+             v.mouseWasOnImage &&
              !v.isDragging && !g_overlay.isDrawing &&
              !g_overlay.isDraggingPoint && !g_overlay.isDraggingCurve &&
              mouseMoveDist > 1.0) {
