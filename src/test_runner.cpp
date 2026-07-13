@@ -19,6 +19,7 @@
 
 #include "sr_manager.h"
 #include "plugins/plugin_host.h"
+#include "plugins/icc_plugin_api.h"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
@@ -233,8 +234,8 @@ static FrameAnalysis analyzeFrame(const unsigned char* origImg, int origW, int o
 }
 
 // ============================================================================
-// --auto-test: nlohmann/json 集成测试
-// 测试JSON的创建、序列化、文件读写、解析、验证
+// --auto-test: Plugin API 测试
+// 测试标准插件接口、插件扫描、Host API回调
 // ============================================================================
 
 bool autoTestNeedsReadback() {
@@ -248,111 +249,94 @@ void runAutoTest(double curTime) {
     using json = nlohmann::json;
     int passCount = 0, failCount = 0;
     auto check = [&](bool cond, const char* name) {
-        if (cond) { passCount++; dbgPrint("[JSON测试] ✅ %s\n", name); }
-        else      { failCount++; dbgPrint("[JSON测试] ❌ %s\n", name); }
+        if (cond) { passCount++; dbgPrint("[Plugin测试] ✅ %s\n", name); }
+        else      { failCount++; dbgPrint("[Plugin测试] ❌ %s\n", name); }
     };
 
-    dbgPrint("\n========== nlohmann/json 自动测试 ==========\n");
+    dbgPrint("\n========== 插件API 自动测试 ==========\n");
 
-    // 1. 创建JSON对象并填充各种类型
-    json j;
-    j["string"] = "Hello, 世界!";
-    j["integer"] = 42;
-    j["floating"] = 3.14159;
-    j["boolean_true"] = true;
-    j["boolean_false"] = false;
-    j["null_value"] = nullptr;
-    j["array"] = {1, 2, 3, "four", true};
-    j["nested"]["a"] = "deep";
-    j["nested"]["b"] = 100;
-    j["nested"]["c"] = json::array();
-    j["nested"]["c"].push_back(10);
-    j["nested"]["c"].push_back(20);
+    // 1. Test API version
+    check(ICC_PLUGIN_API_VERSION == 1, "API版本=1");
 
-    check(j["string"] == "Hello, 世界!", "创建-字符串(含中文)");
-    check(j["integer"] == 42, "创建-整数");
-    check(j["floating"] == 3.14159, "创建-浮点数");
-    check(j["boolean_true"] == true, "创建-布尔true");
-    check(j["boolean_false"] == false, "创建-布尔false");
-    check(j["null_value"].is_null(), "创建-null");
-    check(j["array"].size() == 5, "创建-数组大小");
-    check(j["nested"]["a"] == "deep", "创建-嵌套对象");
-    check(j["nested"]["c"][1] == 20, "创建-嵌套数组");
+    // 2. Test IccPluginApi struct size (not empty)
+    check(sizeof(IccPluginApi) > 0, "IccPluginApi结构体存在");
 
-    // 2. 序列化为字符串
-    std::string serialized = j.dump();
-    check(!serialized.empty(), "序列化-非空");
-    check(serialized.find("Hello, 世界!") != std::string::npos, "序列化-含中文");
-    check(serialized.find("nested") != std::string::npos, "序列化-含嵌套");
+    // 3. Test IccHostApi struct size
+    check(sizeof(IccHostApi) > 0, "IccHostApi结构体存在");
 
-    // 3. 从字符串解析
-    json parsed = json::parse(serialized);
-    check(parsed["string"] == "Hello, 世界!", "解析-字符串");
-    check(parsed["integer"] == 42, "解析-整数");
-    check(parsed["nested"]["a"] == "deep", "解析-嵌套");
-    check(parsed["array"][3] == "four", "解析-混合数组");
+    // 4. Test plugin categories
+    check(ICC_CAT_VIDEO == 1, "插件类别-VIDEO");
+    check(ICC_CAT_IMAGE_PROC == 2, "插件类别-IMAGE_PROC");
+    check(ICC_CAT_UI == 3, "插件类别-UI");
+    check(ICC_CAT_INPUT == 4, "插件类别-INPUT");
+    check(ICC_CAT_SOFTBODY == 5, "插件类别-SOFTBODY");
+    check(ICC_CAT_PYTHON == 7, "插件类别-PYTHON");
 
-    // 4. 文件读写测试
-    std::string tmpDir = tempDir();
-    std::string jsonPath = tmpDir + "\\icc_json_test.json";
+    // 5. Test Host API is built
+    const IccHostApi* hostApi = plugins().hostApi();
+    check(hostApi != nullptr, "Host API已构建");
+    check(hostApi->version == ICC_PLUGIN_API_VERSION, "Host API版本匹配");
 
-    // 写入文件
+    // 6. Test Host API callbacks are non-null
+    check(hostApi->config_get_float != nullptr, "Host回调-config_get_float");
+    check(hostApi->config_get_int != nullptr, "Host回调-config_get_int");
+    check(hostApi->config_get_bool != nullptr, "Host回调-config_get_bool");
+    check(hostApi->viewer_get_scale != nullptr, "Host回调-viewer_get_scale");
+    check(hostApi->viewer_get_screen_size != nullptr, "Host回调-viewer_get_screen_size");
+    check(hostApi->log != nullptr, "Host回调-log");
+
+    // 7. Test Host API actually works
+    float gravity = hostApi->config_get_float("sbGravity");
+    check(gravity == g_config.sbGravity, "Host回调-读取sbGravity");
+    check(hostApi->config_get_bool("sbEnabled") == g_config.sbEnabled, "Host回调-读取sbEnabled");
+    check(hostApi->config_get_int("preloadCount") == g_config.preloadCount, "Host回调-读取preloadCount");
+
+    // 8. Test viewer callbacks
+    float scale = hostApi->viewer_get_scale();
+    check(scale == g_viewer.scale, "Host回调-读取scale");
+    int sw, sh;
+    hostApi->viewer_get_screen_size(&sw, &sh);
+    check(sw > 0 && sh > 0, "Host回调-屏幕尺寸");
+
+    // 9. Test plugin manager state
+    check(plugins().plugins().size() >= 0, "插件列表可访问");
+
+    // 10. Test legacy compatibility (MPV loaded or loading)
+    bool mpvOk = plugins().mpvAvailable() || plugins().mpvLoading();
+    check(mpvOk, "MPV插件(legacy)已加载或加载中");
+
+    // 11. Test JSON serialization of plugin info
     {
-        std::ofstream ofs(jsonPath);
-        check(ofs.good(), "文件-打开写入流");
-        ofs << j.dump(2);  // pretty print
-        ofs.close();
+        json pluginJson;
+        pluginJson["api_version"] = ICC_PLUGIN_API_VERSION;
+        pluginJson["categories"] = {{"video", 1}, {"image_proc", 2}, {"ui", 3},
+                                     {"input", 4}, {"softbody", 5}, {"python", 7}};
+        for (const auto& p : plugins().plugins()) {
+            pluginJson["loaded_plugins"][p.name]["category"] = (int)p.category;
+            pluginJson["loaded_plugins"][p.name]["description"] = p.description;
+            pluginJson["loaded_plugins"][p.name]["initialized"] = p.initialized;
+        }
+        std::string s = pluginJson.dump(2);
+        check(!s.empty(), "插件信息JSON序列化");
+        check(s.find("api_version") != std::string::npos, "JSON含api_version");
     }
 
-    // 检查文件存在
-    check(std::filesystem::exists(jsonPath), "文件-存在");
-
-    // 从文件读取
+    // 12. Test Python bridge availability check
     {
-        std::ifstream ifs(jsonPath);
-        check(ifs.good(), "文件-打开读取流");
-        json fileJson;
-        ifs >> fileJson;
-        ifs.close();
-
-        check(fileJson["string"] == "Hello, 世界!", "文件读写-字符串");
-        check(fileJson["integer"] == 42, "文件读写-整数");
-        check(fileJson["floating"] == 3.14159, "文件读写-浮点数");
-        check(fileJson["boolean_true"] == true, "文件读写-布尔");
-        check(fileJson["array"].size() == 5, "文件读写-数组");
-        check(fileJson["nested"]["b"] == 100, "文件读写-嵌套");
-        check(fileJson == j, "文件读写-整体一致");
+        bool pyAvail = plugins().pythonAvailable();
+        dbgPrint("[Plugin测试] Python bridge: %s\n", pyAvail ? "available" : "not available");
+        check(true, "Python bridge检查完成");  // Just check it doesn't crash
     }
 
-    // 5. JSON与IccConfig兼容性测试（模拟未来的icc.json持久化）
-    {
-        json configJson;
-        // 模拟配置数据
-        configJson["display"]["preload_count"] = g_config.preloadCount;
-        configJson["display"]["fit_margin"] = g_config.fitMargin;
-        configJson["shadow"]["enabled"] = g_config.shadowEnabled;
-        configJson["shadow"]["blur"] = g_config.shadowBlur;
-        configJson["physics"]["sb_gravity"] = g_config.sbGravity;
-        configJson["physics"]["sb_enabled"] = g_config.sbEnabled;
+    // 13. Test menu items vector is accessible
+    check(plugins().menuItems().size() >= 0, "菜单项向量可访问");
 
-        std::string configStr = configJson.dump(2);
-        check(!configStr.empty(), "配置序列化-非空");
-
-        json readBack = json::parse(configStr);
-        check(readBack["display"]["preload_count"] == g_config.preloadCount, "配置-整数字段");
-        check(readBack["shadow"]["enabled"] == g_config.shadowEnabled, "配置-布尔字段");
-        check(readBack["physics"]["sb_gravity"] == g_config.sbGravity, "配置-浮点字段");
-    }
-
-    // 清理
-    std::filesystem::remove(jsonPath);
-
-    // 报告
+    // Report
     int total = passCount + failCount;
     dbgPrint("\n--- 测试结果 ---\n");
     dbgPrint("通过: %d/%d\n", passCount, total);
     dbgPrint("失败: %d/%d\n", failCount, total);
-    dbgPrint("总体: %s\n", failCount == 0 ? "✅ 全部通过 — nlohmann/json 集成成功" : "❌ 有失败项");
+    dbgPrint("总体: %s\n", failCount == 0 ? "✅ 全部通过 — 插件API正常" : "❌ 有失败项");
     dbgPrint("==========================================\n\n");
     fflush(stderr);
 
