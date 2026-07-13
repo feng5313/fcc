@@ -356,9 +356,6 @@ void PluginHost::scanPlugins(const std::string& dir) {
 
         std::string name = entry.path().filename().string();
 
-        // Skip legacy SR plugin (handled separately)
-        if (name == "icc_sr_plugin.dll") continue;
-        // mpv plugin: try standard API first, fallback to legacy
         // Skip runtime dependency DLLs
         if (name.find("libmpv") != std::string::npos) continue;
         if (name.find("opencv") != std::string::npos) continue;

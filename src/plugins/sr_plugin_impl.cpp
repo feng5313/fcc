@@ -218,3 +218,66 @@ bool sr_plugin_has_pending() {
 }
 
 } // extern "C"
+
+// ============================================================================
+// Standard icc Plugin API — icc_plugin_get_api()
+// ============================================================================
+#include "icc_plugin_api.h"
+
+static const IccHostApi* s_hostApi = nullptr;
+
+// Wrap legacy functions to standard void* interface
+static bool std_ip_init(const char* modelPath, const char* gpuDevice,
+                        int tileSize, int tileOverlap, int memoryPct) {
+    return sr_plugin_init(modelPath, gpuDevice, tileSize, tileOverlap, memoryPct);
+}
+static void std_ip_shutdown() { sr_plugin_shutdown(); }
+static void std_ip_submit(const char* key, const uint8_t* px, int tw, int th,
+                          int rx, int ry, int rw, int rh, int lvl, const char* src) {
+    sr_plugin_submit(key, px, tw, th, rx, ry, rw, rh, lvl, src);
+}
+static void std_ip_submit_ml(const char* key, const char* prevKey,
+                             int rx, int ry, int rw, int rh, int lvl, const char* src) {
+    sr_plugin_submit_multilevel(key, prevKey, rx, ry, rw, rh, lvl, src);
+}
+static bool std_ip_has_result() { return sr_plugin_has_result(); }
+static bool std_ip_pop_result(void* out) { return sr_plugin_pop_result((SrPluginResult*)out); }
+static void std_ip_free_result(void* r) { sr_plugin_free_result((SrPluginResult*)r); }
+static bool std_ip_has_cached(const char* key) { return sr_plugin_has_cached(key); }
+static bool std_ip_pop_cached(const char* key, void* out) { return sr_plugin_pop_cached(key, (SrPluginResult*)out); }
+static void std_ip_clear_for(const char* src) { sr_plugin_clear_cache_for_image(src); }
+static void std_ip_clear_all() { sr_plugin_clear_all_cache(); }
+static size_t std_ip_cache_bytes() { return sr_plugin_cache_size_bytes(); }
+static bool std_ip_is_busy() { return sr_plugin_is_busy(); }
+static bool std_ip_is_ready() { return sr_plugin_is_ready(); }
+static bool std_ip_has_pending() { return sr_plugin_has_pending(); }
+
+static IccImageProcPluginFuncs s_imgProcFuncs = {
+    std_ip_init, std_ip_shutdown,
+    std_ip_submit, std_ip_submit_ml,
+    std_ip_has_result, std_ip_pop_result, std_ip_free_result,
+    std_ip_has_cached, std_ip_pop_cached,
+    std_ip_clear_for, std_ip_clear_all, std_ip_cache_bytes,
+    std_ip_is_busy, std_ip_is_ready, std_ip_has_pending
+};
+
+static bool std_plugin_init(const IccHostApi* host) {
+    s_hostApi = host;
+    return true;
+}
+static void std_plugin_shutdown() { s_hostApi = nullptr; }
+static void std_plugin_update(double curTime) {}
+
+static IccPluginApi s_pluginApi = {
+    ICC_PLUGIN_API_VERSION,
+    ICC_CAT_IMAGE_PROC,
+    "opencv_sr",
+    "OpenCV DNN/EDSR super-resolution plugin (CUDA support)",
+    std_plugin_init, std_plugin_shutdown, std_plugin_update,
+    &s_imgProcFuncs,
+    {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}
+};
+
+extern "C" const IccPluginApi* icc_plugin_get_api(void) {
+    return &s_pluginApi;
+}
