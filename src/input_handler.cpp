@@ -82,6 +82,7 @@ static void keyCallback(GLFWwindow* window, int key, int scancode, int action, i
     auto& v = g_viewer;
     bool ctrl = (mods & GLFW_MOD_CONTROL) != 0;
     bool alt = (mods & GLFW_MOD_ALT) != 0;
+    bool shift = (mods & GLFW_MOD_SHIFT) != 0;
     if (ctrl) {
         switch (key) {
         case GLFW_KEY_S:
@@ -102,6 +103,42 @@ static void keyCallback(GLFWwindow* window, int key, int scancode, int action, i
             else v.imageRotations[v.images.source(v.images.currentIndex())] = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
             g_overlay.save(g_overlay.currentImage);
             v.showInfoBar(); return;
+        case GLFW_KEY_C:
+            if (g_overlay.visible) {
+                g_overlay.copyCurves();
+                v.showToast("已复制曲线");
+            }
+            return;
+        case GLFW_KEY_X:
+            if (g_overlay.visible) {
+                g_overlay.cutCurves();
+                v.showToast("已剪切曲线");
+                v.needsUpdate = true;
+            }
+            return;
+        case GLFW_KEY_V: {
+            if (g_overlay.visible) {
+                float dispW = v.baseW * v.scale;
+                float dispH = v.baseH * v.scale;
+                float cx = v.screenW * 0.5f + v.offsetX;
+                float cy = v.screenH * 0.5f + v.offsetY;
+                ImVec2 mouseNorm = screenToNormalized(
+                    ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
+                    cx, cy, dispW, dispH, (float)v.rotation);
+                if (g_overlay.pasteCurves(mouseNorm)) {
+                    v.showToast("已粘贴曲线");
+                    v.needsUpdate = true;
+                }
+            }
+            return;
+        }
+        case GLFW_KEY_Z:
+            if (shift) { if (g_overlay.redo()) { v.showToast("重做"); v.needsUpdate = true; } }
+            else { if (g_overlay.undo()) { v.showToast("撤销"); v.needsUpdate = true; } }
+            return;
+        case GLFW_KEY_Y:
+            if (g_overlay.redo()) { v.showToast("重做"); v.needsUpdate = true; }
+            return;
         }
     }
     if (alt) {
@@ -523,39 +560,131 @@ static void processKeyboard(double curTime) {
         });
     }
 
-    // Ctrl+C：复制当前图片文件到系统剪贴板（供文件浏览器粘贴）
+    // Ctrl+C：线框可见时复制曲线，否则复制当前图片文件到系统剪贴板
     if (ctrl && (GetAsyncKeyState(0x43) & 0x8000)) {  // 0x43 = 'C'
         static double s_lastCopy = 0;
         if (curTime - s_lastCopy > 0.3) {
-            std::string path = v.images.source(v.images.currentIndex());
-            // 转wide string
-            int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-            std::wstring wpath(wlen, 0);
-            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-
-            // DROPFILES + double-null-terminated wide string
-            size_t dropSize = sizeof(DROPFILES) + wpath.size() * sizeof(wchar_t) + sizeof(wchar_t);
-            HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, dropSize);
-            if (hMem) {
-                auto* df = (DROPFILES*)GlobalLock(hMem);
-                memset(df, 0, dropSize);
-                df->pFiles = sizeof(DROPFILES);
-                df->fWide = TRUE;
-                wchar_t* dst = (wchar_t*)((char*)df + sizeof(DROPFILES));
-                wcscpy(dst, wpath.c_str());
-                dst[wpath.size()] = 0;  // double null terminator
-                GlobalUnlock(hMem);
-
-                if (OpenClipboard(g_hwnd)) {
-                    EmptyClipboard();
-                    SetClipboardData(CF_HDROP, hMem);
-                    CloseClipboard();
-                    v.showToast("已复制: " + std::filesystem::path(path).filename().string());
+            if (g_overlay.visible) {
+                // 线框模式: 复制曲线到内部剪贴板
+                g_overlay.copyCurves();
+                int n = (int)g_overlay.clipboard.size();
+                if (n > 0) {
+                    char msg[64];
+                    snprintf(msg, sizeof(msg), "已复制 %d 条曲线", n);
+                    v.showToast(msg);
                 } else {
-                    GlobalFree(hMem);
+                    v.showToast("无曲线可复制");
+                }
+            } else {
+                // 非线框模式: 复制文件到系统剪贴板
+                std::string path = v.images.source(v.images.currentIndex());
+                // 转wide string
+                int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+                std::wstring wpath(wlen, 0);
+                MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+
+                // DROPFILES + double-null-terminated wide string
+                size_t dropSize = sizeof(DROPFILES) + wpath.size() * sizeof(wchar_t) + sizeof(wchar_t);
+                HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, dropSize);
+                if (hMem) {
+                    auto* df = (DROPFILES*)GlobalLock(hMem);
+                    memset(df, 0, dropSize);
+                    df->pFiles = sizeof(DROPFILES);
+                    df->fWide = TRUE;
+                    wchar_t* dst = (wchar_t*)((char*)df + sizeof(DROPFILES));
+                    wcscpy(dst, wpath.c_str());
+                    dst[wpath.size()] = 0;  // double null terminator
+                    GlobalUnlock(hMem);
+
+                    if (OpenClipboard(g_hwnd)) {
+                        EmptyClipboard();
+                        SetClipboardData(CF_HDROP, hMem);
+                        CloseClipboard();
+                        v.showToast("已复制: " + std::filesystem::path(path).filename().string());
+                    } else {
+                        GlobalFree(hMem);
+                    }
                 }
             }
             s_lastCopy = curTime;
+        }
+    }
+
+    // Ctrl+V：线框可见时粘贴曲线（出现在鼠标位置）
+    if (ctrl && (GetAsyncKeyState(0x56) & 0x8000)) {  // 0x56 = 'V'
+        static double s_lastPaste = 0;
+        if (curTime - s_lastPaste > 0.3) {
+            if (g_overlay.visible) {
+                float dispW = v.baseW * v.scale;
+                float dispH = v.baseH * v.scale;
+                float cx = v.screenW * 0.5f + v.offsetX;
+                float cy = v.screenH * 0.5f + v.offsetY;
+                ImVec2 mouseNorm = screenToNormalized(
+                    ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
+                    cx, cy, dispW, dispH, (float)v.rotation);
+                if (g_overlay.pasteCurves(mouseNorm)) {
+                    int n = (int)g_overlay.clipboard.size();
+                    char msg[64];
+                    snprintf(msg, sizeof(msg), "已粘贴 %d 条曲线", n);
+                    v.showToast(msg);
+                    v.needsUpdate = true;
+                } else {
+                    v.showToast("剪贴板为空");
+                }
+            }
+            s_lastPaste = curTime;
+        }
+    }
+
+    // Ctrl+X：线框可见时剪切曲线（复制 + 删除）
+    if (ctrl && (GetAsyncKeyState(0x58) & 0x8000)) {  // 0x58 = 'X'
+        static double s_lastCut = 0;
+        if (curTime - s_lastCut > 0.3) {
+            if (g_overlay.visible) {
+                int before = (int)g_overlay.currentCurves().size();
+                g_overlay.cutCurves();
+                int n = (int)g_overlay.clipboard.size();
+                if (n > 0 && (int)g_overlay.currentCurves().size() < before) {
+                    char msg[64];
+                    snprintf(msg, sizeof(msg), "已剪切 %d 条曲线", n);
+                    v.showToast(msg);
+                } else {
+                    v.showToast("无曲线可剪切");
+                }
+                v.needsUpdate = true;
+            }
+            s_lastCut = curTime;
+        }
+    }
+
+    // Ctrl+Z：撤销 (Shift+Ctrl+Z = 重做)
+    if (ctrl && (GetAsyncKeyState(0x5A) & 0x8000)) {  // 0x5A = 'Z'
+        static double s_lastUndo = 0;
+        if (curTime - s_lastUndo > 0.2) {
+            if (shift) {
+                if (g_overlay.redo()) {
+                    v.showToast("重做");
+                    v.needsUpdate = true;
+                }
+            } else {
+                if (g_overlay.undo()) {
+                    v.showToast("撤销");
+                    v.needsUpdate = true;
+                }
+            }
+            s_lastUndo = curTime;
+        }
+    }
+
+    // Ctrl+Y：重做
+    if (ctrl && (GetAsyncKeyState(0x59) & 0x8000)) {  // 0x59 = 'Y'
+        static double s_lastRedo = 0;
+        if (curTime - s_lastRedo > 0.2) {
+            if (g_overlay.redo()) {
+                v.showToast("重做");
+                v.needsUpdate = true;
+            }
+            s_lastRedo = curTime;
         }
     }
 
@@ -892,6 +1021,7 @@ static void processMouse(double curTime) {
                 ImVec2 lineStart, lineEnd;
                 if (isApproximatelyLinear(normPoints, 8.0f, lineStart, lineEnd)) {
                     auto circle = circleAnchors(lineStart, lineEnd, g_config.bezierControlPoints, dispW, dispH);
+                    g_overlay.pushUndo();
                     g_overlay.currentCurves().push_back(BezierCurve{circle});
                     g_overlay.save(g_overlay.currentImage);
                     v.showToast("已添加圆形");
@@ -1019,6 +1149,7 @@ static void processMouse(double curTime) {
             if (findNearestAnchor((float)v.lastMouseX, (float)v.lastMouseY,
                                   cx, cy, dispW, dispH, (float)v.rotation,
                                   g_config.bezierHandleRadius, ci, ai)) {
+                g_overlay.pushUndo();  // 拖拽前保存快照
                 bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
                 s_dragWholeCurve = altDown;
                 if (s_dragWholeCurve) g_overlay.isDraggingCurve = true;

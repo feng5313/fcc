@@ -63,6 +63,15 @@ struct OverlayState {
     int hoverCurveIdx = -1;
     int hoverAnchorIdx = -1;
 
+    // --- Undo/Redo (Memento 模式) ---
+    // 记录当前图片的曲线快照历史，切换图片时清空
+    std::vector<std::vector<BezierCurve>> undoStack;
+    std::vector<std::vector<BezierCurve>> redoStack;
+    static const size_t MAX_UNDO = 50;
+
+    // --- 剪贴板 (跨图片复制/粘贴) ---
+    std::vector<BezierCurve> clipboard;
+
     // --- API ---
 
     std::vector<BezierCurve>& currentCurves() { return imageCurves[currentImage]; }
@@ -77,6 +86,17 @@ struct OverlayState {
     void deleteCurrentCurves();
     void deleteCurve(int curveIdx);
     void toggleVisible() { visible = !visible; }
+
+    // Undo/Redo
+    void pushUndo();  // 修改前快照当前曲线状态
+    bool undo();
+    bool redo();
+    void clearUndoRedo() { undoStack.clear(); redoStack.clear(); }
+
+    // 复制/粘贴/剪切
+    void copyCurves();   // 复制悬停曲线（无悬停则复制全部）到剪贴板
+    bool pasteCurves(const ImVec2& mouseNorm);  // 粘贴剪贴板曲线，中心偏移到鼠标位置
+    void cutCurves();    // 剪切悬停曲线（无悬停则剪切全部）
     void load(const std::string& imagePath);
     void save(const std::string& imagePath) const;
     // 内部方法: .icc.json 持久化

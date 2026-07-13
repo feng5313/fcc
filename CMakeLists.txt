@@ -234,14 +234,15 @@ if(WIN32)
         
         # DELAYLOAD: 延迟加载低频DLL — 首次调用时才加载,不阻塞启动
         # comdlg32.dll: 仅GetSaveFileNameW(用户保存图片时)
-        # psapi.dll: 仅GetProcessMemoryInfo(纹理缓存内存监控)
+        # psapi.dll 被 backward.hpp 和 texture_cache.cpp 直接使用,
+        #   且代码中有 #pragma comment(lib,"psapi.lib") 强制直接链接,
+        #   无法延迟加载,故直接链接。
         if(MSVC)
             target_link_options(icc PRIVATE 
                 "/DELAYLOAD:comdlg32.dll"
-                "/DELAYLOAD:psapi.dll"
             )
             target_link_libraries(icc PRIVATE delayimp)
-            message(STATUS "DELAYLOAD: comdlg32.dll psapi.dll")
+            message(STATUS "DELAYLOAD: comdlg32.dll")
         endif()
     else()
         find_package(OpenGL REQUIRED)

@@ -25,6 +25,7 @@ OverlayState g_overlay;
 
 void OverlayState::setCurrentImage(const std::string& path) {
     resetInteraction();
+    clearUndoRedo();
     // Normalize path separators for consistent key matching
     std::string normPath = path;
     for (auto& c : normPath) if (c == '\\') c = '/';
@@ -38,6 +39,7 @@ void OverlayState::addCurveFromFreehand(const std::vector<ImVec2>& normalizedPoi
     if (normalizedPoints.size() < 3) return;
     std::vector<ImVec2> anchors = fitAnchors(normalizedPoints, numAnchors);
     if (anchors.size() >= 3) {
+        pushUndo();
         currentCurves().push_back(BezierCurve{anchors});
         save(currentImage);
     }
@@ -46,6 +48,7 @@ void OverlayState::addCurveFromFreehand(const std::vector<ImVec2>& normalizedPoi
 void OverlayState::deleteCurrentCurves() {
     auto& curves = currentCurves();
     if (!curves.empty()) {
+        pushUndo();
         curves.clear();
         save(currentImage);
     }
@@ -54,9 +57,96 @@ void OverlayState::deleteCurrentCurves() {
 void OverlayState::deleteCurve(int curveIdx) {
     auto& curves = currentCurves();
     if (curveIdx >= 0 && curveIdx < (int)curves.size()) {
+        pushUndo();
         curves.erase(curves.begin() + curveIdx);
         save(currentImage);
     }
+}
+
+// ============================================================================
+// Undo/Redo
+// ============================================================================
+
+void OverlayState::pushUndo() {
+    if (currentImage.empty()) return;
+    undoStack.push_back(currentCurves());  // snapshot
+    if (undoStack.size() > MAX_UNDO) undoStack.erase(undoStack.begin());
+    redoStack.clear();  // new action invalidates redo history
+}
+
+bool OverlayState::undo() {
+    if (undoStack.empty()) return false;
+    // Save current state to redo
+    redoStack.push_back(currentCurves());
+    // Restore from undo
+    currentCurves() = std::move(undoStack.back());
+    undoStack.pop_back();
+    save(currentImage);
+    return true;
+}
+
+bool OverlayState::redo() {
+    if (redoStack.empty()) return false;
+    // Save current state to undo
+    undoStack.push_back(currentCurves());
+    // Restore from redo
+    currentCurves() = std::move(redoStack.back());
+    redoStack.pop_back();
+    save(currentImage);
+    return true;
+}
+
+// ============================================================================
+// 复制/粘贴/剪切
+// ============================================================================
+
+void OverlayState::copyCurves() {
+    // 有悬停曲线 → 复制该曲线；否则复制全部
+    if (hoverCurveIdx >= 0 && hoverCurveIdx < (int)currentCurves().size()) {
+        clipboard.clear();
+        clipboard.push_back(currentCurves()[hoverCurveIdx]);
+    } else {
+        clipboard = currentCurves();
+    }
+}
+
+bool OverlayState::pasteCurves(const ImVec2& mouseNorm) {
+    if (clipboard.empty()) return false;
+
+    // 计算 clipboard 中所有曲线锚点的整体中心
+    ImVec2 center(0, 0);
+    int count = 0;
+    for (const auto& c : clipboard)
+        for (const auto& a : c.anchors) { center.x += a.x; center.y += a.y; count++; }
+    if (count > 0) { center.x /= count; center.y /= count; }
+
+    // 偏移量 = 鼠标位置 - 剪贴板中心
+    ImVec2 offset(mouseNorm.x - center.x, mouseNorm.y - center.y);
+
+    pushUndo();
+    for (const auto& c : clipboard) {
+        BezierCurve nc;
+        nc.anchors.reserve(c.anchors.size());
+        for (const auto& a : c.anchors)
+            nc.anchors.push_back(ImVec2(a.x + offset.x, a.y + offset.y));
+        currentCurves().push_back(std::move(nc));
+    }
+    save(currentImage);
+    return true;
+}
+
+void OverlayState::cutCurves() {
+    if (currentCurves().empty()) return;
+    copyCurves();
+    pushUndo();
+    if (hoverCurveIdx >= 0 && hoverCurveIdx < (int)currentCurves().size()) {
+        currentCurves().erase(currentCurves().begin() + hoverCurveIdx);
+        hoverCurveIdx = -1;
+        hoverAnchorIdx = -1;
+    } else {
+        currentCurves().clear();
+    }
+    save(currentImage);
 }
 
 // ============================================================================
