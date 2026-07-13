@@ -567,8 +567,9 @@ int main(int argc, char** argv) {
             bool needsRefresh = g_viewer.infoBarVisible;
             bool pendingLoad = !g_viewer.pendingImagePath.empty();
             bool videoPlaying = g_viewer.isVideo || g_viewer.isAnimatedGif;
+            bool uiActive = isSettingsOpen();  // 设置窗口打开时必须持续渲染
             if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
-                !hasVisibleCurves && !needsRefresh && !pendingLoad && !softBodyActive && !videoPlaying) {
+                !hasVisibleCurves && !needsRefresh && !pendingLoad && !softBodyActive && !videoPlaying && !uiActive) {
                 std::this_thread::sleep_for(std::chrono::microseconds(500));
                 continue;
             }
