@@ -280,82 +280,140 @@ void I18n::initDefaults() {
         t["设置改变即时生效，Esc关闭"] = "変更は即時反映、Escで閉じる";
     }
 
-    // ---- 한국어 (ko_KR) ----
+    // ---- Français (fr_FR) ----
     {
-        LanguageData& ld = m_languages["ko_KR"];
-        ld.code = "ko_KR";
-        ld.name = "한국어";
+        LanguageData& ld = m_languages["fr_FR"];
+        ld.code = "fr_FR";
+        ld.name = "Français";
         auto& t = ld.translations;
-        t["已保存"] = "저장됨";
-        t["已复制曲线"] = "곡선 복사됨";
-        t["已剪切曲线"] = "곡선 잘림";
-        t["已粘贴曲线"] = "곡선 붙여넣음";
-        t["重做"] = "다시 실행";
-        t["撤销"] = "실행 취소";
-        t["软体编辑"] = "소프트 편집";
-        t["右键拖拽"] = "우클릭 드래그";
-        t["微风开"] = "바람: 켜짐";
-        t["微风关"] = "바람: 꺼짐";
-        t["曲线已删除"] = "곡선 삭제됨";
-        t["所有曲线已删除"] = "모든 곡선 삭제됨";
-        t["暂停"] = "일시정지";
-        t["播放"] = "재생";
-        t["静音"] = "음소거";
-        t["删除失败"] = "삭제 실패";
-        t["不支持视频格式转换"] = "동영상 변환 미지원";
-        t["无曲线可复制"] = "복사할 곡선 없음";
-        t["剪贴板为空"] = "클립보드 비어있음";
-        t["无曲线可剪切"] = "잘라낼 곡선 없음";
-        t["已添加圆形"] = "원 추가됨";
-        t["已添加曲线"] = "곡선 추가됨";
-        t["无图片可保存"] = "저장할 이미지 없음";
-        t["解码失败"] = "디코딩 실패";
-        t["驻留模式: 开"] = "상주: 켜짐";
-        t["驻留模式: 关"] = "상주: 꺼짐";
-        t["滚轮: 缩放"] = "휠: 확대";
-        t["滚轮: 切换"] = "휠: 전환";
-        t["设置"] = "설정";
-        t["关闭"] = "닫기";
-        t["语言"] = "언어";
-        t["显示"] = "표시";
-        t["缩放"] = "확대/축소";
-        t["阴影"] = "그림자";
-        t["交互"] = "상호작용";
-        t["窗口"] = "창";
-        t["插件"] = "플러그인";
-        t["视频"] = "동영상";
-        t["柔体"] = "소프트";
-        t["布料"] = "천";
-        t["物理"] = "물리";
-        t["微风"] = "바람";
-        t["导航"] = "탐색";
-        t["视图"] = "보기";
-        t["编辑"] = "편집";
-        t["媒体"] = "미디어";
-        t["退出程序"] = "종료";
-        t["下一张"] = "다음";
-        t["上一张"] = "이전";
-        t["旋转90度"] = "90° 회전";
-        t["键鼠设置"] = "키/마우스";
-        t["添加"] = "추가";
-        t["删除"] = "삭제";
-        t["按键中...(Esc取消)"] = "키 입력 대기... (Esc 취소)";
-        t["阴影开关"] = "그림자";
-        t["预加载数量"] = "프리로드 수";
-        t["边距比例"] = "맞춤 여백";
-        t["网格细分"] = "메시 분할";
-        t["模糊半径"] = "흐림 반경";
-        t["不透明度"] = "불투명도";
-        t["扩散范围"] = "확산 범위";
-        t["信息栏时长(ms)"] = "정보바(ms)";
-        t["柔体开关"] = "소프트 바디";
-        t["重力加速度"] = "중력";
-        t["微风开关"] = "바람";
-        t["方向"] = "방향";
-        t["插件开关"] = "플러그인 스위치";
-        t["已加载插件"] = "로드된 플러그인";
-        t["  无"] = "  없음";
-        t["设置改变即时生效，Esc关闭"] = "변경 즉시 적용, Esc로 닫기";
+        t["已保存"] = "Enregistré";
+        t["已复制曲线"] = "Courbe copiée";
+        t["已剪切曲线"] = "Courbe coupée";
+        t["已粘贴曲线"] = "Courbe collée";
+        t["重做"] = "Refaire";
+        t["撤销"] = "Annuler";
+        t["软体编辑"] = "Édition corps mou";
+        t["右键拖拽"] = "Glisser droit";
+        t["微风开"] = "Vent: Activé";
+        t["微风关"] = "Vent: Désactivé";
+        t["曲线已删除"] = "Courbe supprimée";
+        t["所有曲线已删除"] = "Toutes les courbes supprimées";
+        t["暂停"] = "Pause";
+        t["播放"] = "Lecture";
+        t["静音"] = "Muet";
+        t["删除失败"] = "Échec de suppression";
+        t["不支持视频格式转换"] = "Conversion vidéo non supportée";
+        t["无曲线可复制"] = "Aucune courbe à copier";
+        t["剪贴板为空"] = "Presse-papiers vide";
+        t["无曲线可剪切"] = "Aucune courbe à couper";
+        t["已添加圆形"] = "Cercle ajouté";
+        t["已添加曲线"] = "Courbe ajoutée";
+        t["无图片可保存"] = "Aucune image à enregistrer";
+        t["解码失败"] = "Échec du décodage";
+        t["驻留模式: 开"] = "Résident: Activé";
+        t["驻留模式: 关"] = "Résident: Désactivé";
+        t["设置"] = "Paramètres";
+        t["关闭"] = "Fermer";
+        t["语言"] = "Langue";
+        t["显示"] = "Affichage";
+        t["缩放"] = "Zoom";
+        t["阴影"] = "Ombre";
+        t["交互"] = "Interaction";
+        t["窗口"] = "Fenêtre";
+        t["插件"] = "Plugins";
+        t["视频"] = "Vidéo";
+        t["柔体"] = "Corps mou";
+        t["布料"] = "Tissu";
+        t["物理"] = "Physique";
+        t["微风"] = "Vent";
+        t["导航"] = "Navigation";
+        t["视图"] = "Vue";
+        t["编辑"] = "Édition";
+        t["媒体"] = "Média";
+        t["退出程序"] = "Quitter";
+        t["下一张"] = "Suivant";
+        t["上一张"] = "Précédent";
+        t["旋转90度"] = "Rotation 90°";
+        t["键鼠设置"] = "Clavier/Souris";
+        t["添加"] = "Ajouter";
+        t["删除"] = "Supprimer";
+        t["按键中...(Esc取消)"] = "Appuyez... (Esc pour annuler)";
+        t["阴影开关"] = "Ombre";
+        t["预加载数量"] = "Préchargement";
+        t["柔体开关"] = "Corps mou";
+        t["微风开关"] = "Vent";
+        t["方向"] = "Direction";
+        t["已加载插件"] = "Plugins chargés";
+        t["  无"] = "  Aucun";
+        t["设置改变即时生效，Esc关闭"] = "Changements immédiats, Esc pour fermer";
+    }
+
+    // ---- Deutsch (de_DE) ----
+    {
+        LanguageData& ld = m_languages["de_DE"];
+        ld.code = "de_DE";
+        ld.name = "Deutsch";
+        auto& t = ld.translations;
+        t["已保存"] = "Gespeichert";
+        t["已复制曲线"] = "Kurve kopiert";
+        t["已剪切曲线"] = "Kurve ausgeschnitten";
+        t["已粘贴曲线"] = "Kurve eingefügt";
+        t["重做"] = "Wiederholen";
+        t["撤销"] = "Rückgängig";
+        t["软体编辑"] = "Weichkörper-Bearbeitung";
+        t["右键拖拽"] = "Rechtsziehen";
+        t["微风开"] = "Wind: An";
+        t["微风关"] = "Wind: Aus";
+        t["曲线已删除"] = "Kurve gelöscht";
+        t["所有曲线已删除"] = "Alle Kurven gelöscht";
+        t["暂停"] = "Pause";
+        t["播放"] = "Wiedergabe";
+        t["静音"] = "Stumm";
+        t["删除失败"] = "Löschen fehlgeschlagen";
+        t["不支持视频格式转换"] = "Videokonvertierung nicht unterstützt";
+        t["无曲线可复制"] = "Keine Kurve zu kopieren";
+        t["剪贴板为空"] = "Zwischenablage leer";
+        t["无曲线可剪切"] = "Keine Kurve auszuschneiden";
+        t["已添加圆形"] = "Kreis hinzugefügt";
+        t["已添加曲线"] = "Kurve hinzugefügt";
+        t["无图片可保存"] = "Kein Bild zu speichern";
+        t["解码失败"] = "Dekodierung fehlgeschlagen";
+        t["驻留模式: 开"] = "Verweilmodus: An";
+        t["驻留模式: 关"] = "Verweilmodus: Aus";
+        t["设置"] = "Einstellungen";
+        t["关闭"] = "Schließen";
+        t["语言"] = "Sprache";
+        t["显示"] = "Anzeige";
+        t["缩放"] = "Zoom";
+        t["阴影"] = "Schatten";
+        t["交互"] = "Interaktion";
+        t["窗口"] = "Fenster";
+        t["插件"] = "Plugins";
+        t["视频"] = "Video";
+        t["柔体"] = "Weichkörper";
+        t["布料"] = "Stoff";
+        t["物理"] = "Physik";
+        t["微风"] = "Wind";
+        t["导航"] = "Navigation";
+        t["视图"] = "Ansicht";
+        t["编辑"] = "Bearbeiten";
+        t["媒体"] = "Medien";
+        t["退出程序"] = "Beenden";
+        t["下一张"] = "Weiter";
+        t["上一张"] = "Zurück";
+        t["旋转90度"] = "90° drehen";
+        t["键鼠设置"] = "Taste/Maus";
+        t["添加"] = "Hinzufügen";
+        t["删除"] = "Entfernen";
+        t["按键中...(Esc取消)"] = "Taste drücken... (Esc zum Abbrechen)";
+        t["阴影开关"] = "Schatten";
+        t["预加载数量"] = "Vorladen";
+        t["柔体开关"] = "Weichkörper";
+        t["微风开关"] = "Wind";
+        t["方向"] = "Richtung";
+        t["已加载插件"] = "Geladene Plugins";
+        t["  无"] = "  Keine";
+        t["设置改变即时生效，Esc关闭"] = "Änderungen sofort, Esc zum Schließen";
     }
 
     // ---- Español (es_ES) ----
@@ -390,8 +448,6 @@ void I18n::initDefaults() {
         t["解码失败"] = "Decodificación fallida";
         t["驻留模式: 开"] = "Residente: On";
         t["驻留模式: 关"] = "Residente: Off";
-        t["滚轮: 缩放"] = "Rueda: Zoom";
-        t["滚轮: 切换"] = "Rueda: Cambiar";
         t["设置"] = "Configuración";
         t["关闭"] = "Cerrar";
         t["语言"] = "Idioma";
@@ -428,17 +484,87 @@ void I18n::initDefaults() {
         t["设置改变即时生效，Esc关闭"] = "Cambios al instante, Esc para cerrar";
     }
 
-    // Build available list
+    // ---- 繁體中文 (zh_TW) ----
+    {
+        LanguageData& ld = m_languages["zh_TW"];
+        ld.code = "zh_TW";
+        ld.name = "繁體中文";
+        auto& t = ld.translations;
+        t["已保存"] = "已儲存";
+        t["已复制曲线"] = "已複製曲線";
+        t["已剪切曲线"] = "已剪下曲線";
+        t["已粘贴曲线"] = "已貼上曲線";
+        t["重做"] = "重做";
+        t["撤销"] = "復原";
+        t["软体编辑"] = "軟體編輯";
+        t["右键拖拽"] = "右鍵拖曳";
+        t["微风开"] = "微風: 開";
+        t["微风关"] = "微風: 關";
+        t["曲线已删除"] = "曲線已刪除";
+        t["所有曲线已删除"] = "所有曲線已刪除";
+        t["暂停"] = "暫停";
+        t["播放"] = "播放";
+        t["静音"] = "靜音";
+        t["删除失败"] = "刪除失敗";
+        t["不支持视频格式转换"] = "不支援影片格式轉換";
+        t["无曲线可复制"] = "無曲線可複製";
+        t["剪贴板为空"] = "剪貼簿為空";
+        t["无曲线可剪切"] = "無曲線可剪下";
+        t["已添加圆形"] = "已新增圓形";
+        t["已添加曲线"] = "已新增曲線";
+        t["无图片可保存"] = "無圖片可儲存";
+        t["解码失败"] = "解碼失敗";
+        t["驻留模式: 开"] = "駐留模式: 開";
+        t["驻留模式: 关"] = "駐留模式: 關";
+        t["设置"] = "設定";
+        t["关闭"] = "關閉";
+        t["语言"] = "語言";
+        t["显示"] = "顯示";
+        t["缩放"] = "縮放";
+        t["阴影"] = "陰影";
+        t["交互"] = "互動";
+        t["窗口"] = "視窗";
+        t["插件"] = "外掛";
+        t["视频"] = "影片";
+        t["柔体"] = "軟體";
+        t["布料"] = "布料";
+        t["物理"] = "物理";
+        t["微风"] = "微風";
+        t["导航"] = "導航";
+        t["视图"] = "檢視";
+        t["编辑"] = "編輯";
+        t["媒体"] = "媒體";
+        t["退出程序"] = "結束";
+        t["下一张"] = "下一張";
+        t["上一张"] = "上一張";
+        t["旋转90度"] = "旋轉90度";
+        t["键鼠设置"] = "鍵鼠設定";
+        t["添加"] = "新增";
+        t["删除"] = "刪除";
+        t["按键中...(Esc取消)"] = "按鍵中...(Esc取消)";
+        t["阴影开关"] = "陰影";
+        t["预加载数量"] = "預載入數量";
+        t["柔体开关"] = "軟體";
+        t["微风开关"] = "微風";
+        t["方向"] = "方向";
+        t["已加载插件"] = "已載入外掛";
+        t["  无"] = "  無";
+        t["设置改变即时生效，Esc关闭"] = "設定即時生效，Esc關閉";
+    }
+
+    // Build available list — English first (default)
     m_availableList.clear();
-    m_availableList.push_back({"zh_CN", "简体中文"});
     m_availableList.push_back({"en_US", "English"});
+    m_availableList.push_back({"zh_CN", "简体中文"});
+    m_availableList.push_back({"zh_TW", "繁體中文"});
     m_availableList.push_back({"ja_JP", "日本語"});
-    m_availableList.push_back({"ko_KR", "한국어"});
+    m_availableList.push_back({"fr_FR", "Français"});
+    m_availableList.push_back({"de_DE", "Deutsch"});
     m_availableList.push_back({"es_ES", "Español"});
 }
 
 void I18n::init() {
-    m_currentCode = "zh_CN";
+    m_currentCode = "en_US";
 
     // Ensure language.json exists in exe directory
     // Write the file with all built-in translations on first run
@@ -543,12 +669,14 @@ void I18n::setLanguage(const std::string& code) {
 
 void I18n::setLanguage(Language lang) {
     switch (lang) {
-        case Language::zh_CN: m_currentCode = "zh_CN"; break;
         case Language::en_US: m_currentCode = "en_US"; break;
+        case Language::zh_CN: m_currentCode = "zh_CN"; break;
+        case Language::zh_TW: m_currentCode = "zh_TW"; break;
         case Language::ja_JP: m_currentCode = "ja_JP"; break;
-        case Language::ko_KR: m_currentCode = "ko_KR"; break;
+        case Language::fr_FR: m_currentCode = "fr_FR"; break;
+        case Language::de_DE: m_currentCode = "de_DE"; break;
         case Language::es_ES: m_currentCode = "es_ES"; break;
-        default: m_currentCode = "zh_CN"; break;
+        default: m_currentCode = "en_US"; break;
     }
 }
 
@@ -564,15 +692,18 @@ const std::vector<std::pair<std::string, std::string>>& I18n::availableLanguages
 }
 
 const char* I18n::tr(const char* key) const {
-    if (m_currentCode == "zh_CN" || !key) return key;
+    if (!key) return "";
 
+    // Current language lookup
     auto it = m_languages.find(m_currentCode);
-    if (it == m_languages.end()) return key;
+    if (it != m_languages.end()) {
+        auto tit = it->second.translations.find(key);
+        if (tit != it->second.translations.end())
+            return tit->second.c_str();
+    }
 
-    auto tit = it->second.translations.find(key);
-    if (tit == it->second.translations.end()) return key;
-
-    return tit->second.c_str();
+    // Fallback: key itself is Chinese text, serves as final fallback
+    return key;
 }
 
 std::string I18n::trs(const std::string& key) const {

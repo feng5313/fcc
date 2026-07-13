@@ -273,13 +273,16 @@ void runAutoTest(double curTime) {
 
         // --- i18n测试 ---
         I18n::instance().init();
-        AUTO_CHECK(I18n::instance().currentLanguageCode() == "zh_CN", "i18n默认zh_CN");
-        I18n::instance().setLanguage("en_US");
+        AUTO_CHECK(I18n::instance().currentLanguageCode() == "en_US", "i18n默认en_US");
         AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "Settings") == 0, "i18n英文=Settings");
         AUTO_CHECK(strcmp(I18n::instance().tr("关闭"), "Close") == 0, "i18n英文=Close");
         I18n::instance().setLanguage("ja_JP");
         AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "設定") == 0, "i18n日语=設定");
-        I18n::instance().setLanguage("zh_CN");
+        I18n::instance().setLanguage("fr_FR");
+        AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "Paramètres") == 0, "i18n法语=Paramètres");
+        I18n::instance().setLanguage("zh_TW");
+        AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "設定") == 0, "i18n繁中=設定");
+        I18n::instance().setLanguage("en_US");
 
         // --- language.json持久化 ---
         {
@@ -298,7 +301,7 @@ void runAutoTest(double curTime) {
             I18n::instance().setLanguage("en_US");
             AUTO_CHECK(strcmp(I18n::instance().tr("测试键"), "Test Key") == 0, "language.json自定义翻译");
             std::filesystem::remove(tmp);
-            I18n::instance().setLanguage("zh_CN");
+            I18n::instance().setLanguage("en_US");
         }
 
         // --- 设置UI测试 ---
@@ -373,12 +376,16 @@ void runAutoTest(double curTime) {
         AUTO_CHECK(act == "zoom_in", "VK_UP→GLFW_KEY_UP(265)=zoom_in");
 
         // 鼠标绑定验证
-        act = keybinds().findAction(BindInputType::Mouse, 0, BIND_MOD_SHIFT);
-        AUTO_CHECK(act == "softbody_poke", "Shift+左键=softbody_poke");
-        act = keybinds().findAction(BindInputType::Mouse, 2, BIND_MOD_NONE);
-        AUTO_CHECK(act == "softbody_poke", "中键=softbody_poke");
+        act = keybinds().findAction(BindInputType::Mouse, 1, BIND_MOD_SHIFT);
+        AUTO_CHECK(act == "softbody_impulse", "Shift+右键=softbody_impulse");
         act = keybinds().findAction(BindInputType::Mouse, 0, BIND_MOD_ALT);
         AUTO_CHECK(act == "drag_whole_curve", "Alt+左键=drag_whole_curve");
+
+        // 滚轮绑定验证
+        act = keybinds().findAction(BindInputType::Wheel, ICC_WHEEL_UP, BIND_MOD_NONE);
+        AUTO_CHECK(act == "zoom_in", "滚轮上=zoom_in");
+        act = keybinds().findAction(BindInputType::Wheel, ICC_WHEEL_DOWN, BIND_MOD_NONE);
+        AUTO_CHECK(act == "zoom_out", "滚轮下=zoom_out");
 
         AUTO_CHECK(keybinds().isFixedBinding("toggle_settings"), "toggle_settings是固定绑定");
         AUTO_CHECK(!keybinds().isFixedBinding("next_image"), "next_image不是固定绑定");

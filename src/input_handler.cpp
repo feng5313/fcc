@@ -329,9 +329,6 @@ static void mouseButtonCallback(GLFWwindow *window, int button, int action,
     } else if (action == GLFW_RELEASE) {
       if (v.isDragging) {
         v.isDragging = false;
-        if (!v.hasDragged && (platformGetTime() - v.mouseDownTime) * 1000.0 <
-                                 g_config.clickThresholdMs)
-          toggleWheelMode();
       }
     }
   }
@@ -356,17 +353,13 @@ static void cursorPosCallback(GLFWwindow *window, double x, double y) {
 }
 
 static void scrollCallback(GLFWwindow *window, double xoff, double yoff) {
-  auto &v = g_viewer;
-  if (v.wheelMode == WheelMode::Switch)
-    showImageSkipSmall(yoff > 0 ? -1 : 1);
-  else {
-    float factor =
-        yoff > 0 ? g_config.wheelZoomFactor * g_config.zoomSpeedFactor
-                 : 1.0f / (g_config.wheelZoomFactor * g_config.zoomSpeedFactor);
-    double ax, ay;
-    getZoomAnchor(ax, ay);
-    zoomAtMouse(factor, ax, ay);
-  }
+  // 非Win32平台：滚轮上=放大，下=缩小
+  float factor =
+      yoff > 0 ? g_config.wheelZoomFactor * g_config.zoomSpeedFactor
+               : 1.0f / (g_config.wheelZoomFactor * g_config.zoomSpeedFactor);
+  double ax, ay;
+  getZoomAnchor(ax, ay);
+  zoomAtMouse(factor, ax, ay);
 }
 
 void registerInputCallbacks() {
@@ -400,11 +393,18 @@ static void processRawInputImpl() {
         RAWINPUT *ri = (RAWINPUT *)buf;
         if (ri->header.dwType == RIM_TYPEMOUSE &&
             (ri->data.mouse.usButtonFlags & RI_MOUSE_WHEEL)) {
-          // 设置窗口打开时：滚轮事件不透传到图片/视频
-          if (isSettingsOpen())
-            continue;
           short delta = (short)ri->data.mouse.usButtonData;
-          bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+
+          // 设置窗口打开时：滚轮用于keybind捕获或交给ImGui滚动
+          if (isSettingsOpen()) {
+            if (keybinds().isCapturing()) {
+              int mods2 = getCurrentMods();
+              int wheelDir = (delta > 0) ? ICC_WHEEL_UP : ICC_WHEEL_DOWN;
+              keybinds().onCaptureInput(BindInputType::Wheel, wheelDir, mods2);
+              settingsSave();
+            }
+            continue;
+          }
 
           // 驻留模式：鼠标不在图片区域内时，滚轮不处理
           if (g_viewer.residentMode) {
@@ -414,19 +414,21 @@ static void processRawInputImpl() {
               continue;
           }
 
-          // Alt+拖拽曲线进行中 → 滚轮缩放曲线（幅度减半）
+          int mods = getCurrentMods();
+          int wheelDir = (delta > 0) ? ICC_WHEEL_UP : ICC_WHEEL_DOWN;
+
+          // Alt+拖拽曲线进行中 → 滚轮缩放曲线（保留，不纳入keybind）
           if (g_overlay.isDraggingCurve) {
             float factor =
                 delta > 0
                     ? 1.0f + (g_config.wheelZoomFactor - 1.0f) *
                                  g_config.zoomSpeedFactor * 0.25f
                     : 1.0f / (1.0f + (g_config.wheelZoomFactor - 1.0f) *
-                                         g_config.zoomSpeedFactor * 0.25f);
+                                          g_config.zoomSpeedFactor * 0.25f);
             auto &curves = g_overlay.currentCurves();
             int ci = g_overlay.dragCurveIdx;
             if (ci >= 0 && ci < (int)curves.size()) {
               auto &anchors = curves[ci].anchors;
-              // 计算质心
               ImVec2 centroid(0, 0);
               for (const auto &a : anchors) {
                 centroid.x += a.x;
@@ -434,15 +436,18 @@ static void processRawInputImpl() {
               }
               centroid.x /= anchors.size();
               centroid.y /= anchors.size();
-              // 围绕质心缩放每个锚点
               for (auto &a : anchors) {
                 a.x = centroid.x + (a.x - centroid.x) * factor;
                 a.y = centroid.y + (a.y - centroid.y) * factor;
               }
             }
             g_viewer.needsUpdate = true;
-          } else if (shiftDown &&
-                     (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+            continue;
+          }
+
+          // Shift+滚轮 → 视频音量调节（保留，上下文相关）
+          if ((mods & BIND_MOD_SHIFT) &&
+              (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
             int newVol = g_viewer.videoVolume + (delta > 0 ? 5 : -5);
             newVol = std::max(0, std::min(100, newVol));
             if (newVol != g_viewer.videoVolume) {
@@ -453,21 +458,33 @@ static void processRawInputImpl() {
               snprintf(m, sizeof(m), "音量: %d%%", newVol);
               g_viewer.showToast(m);
             }
-          } else if (g_viewer.wheelMode == WheelMode::Switch) {
-            showImageSkipSmall(delta > 0 ? -1 : 1);
-          } else {
-            float baseStep =
-                g_config.wheelZoomFactor * g_config.zoomSpeedFactor;
-            // 按住Ctrl时缩放速度降低到 ctrlZoomSpeed 比例
-            bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-            if (ctrlDown) {
-              // ctrlZoomSpeed=0.2 → step 接近 1 + (baseStep-1)*0.2
-              baseStep = 1.0f + (baseStep - 1.0f) * g_config.ctrlZoomSpeed;
-            }
-            float factor = delta > 0 ? baseStep : 1.0f / baseStep;
-            double ax, ay;
-            getZoomAnchor(ax, ay);
+            continue;
+          }
+
+          // 通过keybind系统分发滚轮操作
+          std::string action = keybinds().findAction(BindInputType::Wheel, wheelDir, mods);
+          if (action.empty()) {
+            // 无修饰键fallback：尝试NONE
+            if (mods != BIND_MOD_NONE)
+              action = keybinds().findAction(BindInputType::Wheel, wheelDir, BIND_MOD_NONE);
+          }
+
+          if (action == "zoom_in") {
+            float factor = g_config.wheelZoomFactor * g_config.zoomSpeedFactor;
+            double ax, ay; getZoomAnchor(ax, ay);
             zoomAtMouse(factor, ax, ay);
+          } else if (action == "zoom_out") {
+            float factor = 1.0f / (g_config.wheelZoomFactor * g_config.zoomSpeedFactor);
+            double ax, ay; getZoomAnchor(ax, ay);
+            zoomAtMouse(factor, ax, ay);
+          } else if (action == "next_image") {
+            showImageSkipSmall(1);
+          } else if (action == "prev_image") {
+            showImageSkipSmall(-1);
+          } else if (action == "video_seek_fwd" && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+            if (g_viewer.videoPlayer) g_viewer.videoPlayer->seekRelative(5.0);
+          } else if (action == "video_seek_back" && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+            if (g_viewer.videoPlayer) g_viewer.videoPlayer->seekRelative(-5.0);
           }
         }
       }
@@ -1231,19 +1248,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     }
   } else if (!rmbDown && s_rmbWasDown) {
     // RMB释放
-    // 右键单击：同时弹出右键菜单（不影响柔体/布料冲击功能）
-    if (!g_overlay.isDrawing) {
-      double pressDur = curTime - s_rmbDownTime;
-      float moveDist = std::sqrt(
-          (float(cursorPos.x) - s_rmbDownX) * (float(cursorPos.x) - s_rmbDownX) +
-          (float(cursorPos.y) - s_rmbDownY) * (float(cursorPos.y) - s_rmbDownY));
-      if (pressDur < 0.3 && moveDist < g_config.dragThreshold) {
-        // 弹出右键菜单（在鼠标位置）
-        g_contextMenuTriggered = true;
-        g_contextMenuX = (float)cursorPos.x;
-        g_contextMenuY = (float)cursorPos.y;
-      }
-    }
+    // 绘制曲线完成处理
     if (g_overlay.isDrawing) {
       if (g_overlay.drawPoints.size() >= 5) {
         float dispW = v.baseW * v.scale;
@@ -1286,7 +1291,6 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     float releaseMoveDist =
         std::sqrt((float)std::pow(cursorPos.x - s_rmbDownX, 2) +
                   (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-    // wasDragged应为"实际发生了拖拽移动", 而非仅按下时设的标志
     wasDragged = wasDragged && (releaseMoveDist >= g_config.dragThreshold);
 
     // 右键长按触发（鼠标抬起时判定）
@@ -1296,14 +1300,18 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
       v.needsUpdate = true;
     } else {
       // 右键单击检测 (快速松开+无拖拽, 且非长按)
-      // 拖动过后不触发冲击，避免冲突
       double pressDur = curTime - s_rmbDownTime;
       float moveDist = releaseMoveDist;
-      if (pressDur < 0.3 && moveDist < g_config.dragThreshold && !wasDragged) {
-        // 单击: 仅线框隐藏时施加深度冲量
-        if (!g_overlay.visible && g_softbody.active && v.dimsLoaded) {
+      if (pressDur < 0.3 && moveDist < g_config.dragThreshold && !wasDragged &&
+          !g_overlay.isDrawing) {
+        // 通过keybind判断右键单击的具体操作
+        int rmbMods = getCurrentMods();
+        std::string rmbAction = keybinds().findAction(BindInputType::Mouse, 1, rmbMods);
+
+        if (rmbAction == "softbody_impulse" &&
+            !g_overlay.visible && g_softbody.active && v.dimsLoaded) {
+          // softbody_impulse: 对柔体/布料施加深度冲量
           ImVec2 npos = screenToNorm(cursorPos);
-          // 判断点击在曲线内还是外
           bool clickInCurve = false;
           if (g_softbody.hybridMode) {
             for (const auto &curve : g_softbody.curves) {
@@ -1316,7 +1324,6 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
               }
             }
           }
-          // 混合模式: 曲线内→柔体参数, 曲线外→布料参数
           float impulse, radius;
           if (g_softbody.hybridMode && clickInCurve) {
             impulse = g_config.sbRmbImpulse;
@@ -1329,10 +1336,14 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
             radius = g_config.sbRmbImpulseRadius;
           }
           int pokeType = (g_softbody.hybridMode && clickInCurve) ? 11 : 1;
-          // radius单位=米, 转为归一化坐标传给GPU: normDist = meters / (2*scale)
           float radiusNorm = radius / (2.0f * g_config.sbScale);
           setGPUInteraction(pokeType, npos.x, npos.y, impulse, radiusNorm, 0, 0, 0);
           v.needsUpdate = true;
+        } else {
+          // 普通右键单击：弹出右键菜单
+          g_contextMenuTriggered = true;
+          g_contextMenuX = (float)cursorPos.x;
+          g_contextMenuY = (float)cursorPos.y;
         }
       }
     }
@@ -1367,9 +1378,8 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
   static int s_dragCurveIdx = -1, s_dragAnchorIdx = -1;
   static bool s_dragWholeCurve = false;
-  static bool s_softBodyPoking = false;
 
-  // 面板区域的左键操作交给ImGui控件，不处理图片拖拽/单击
+  // 面板区域的左键操作交给ImGui控件
   if (mouseOnPanel) {
     // 面板上释放鼠标：重置拖拽状态
     if (!lmbDown && v.lmbWasDown) {
@@ -1381,7 +1391,6 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
 
   if (lmbDown && !v.lmbWasDown) {
     bool startedAnchorDrag = false;
-    bool startedSoftBodyPoke = false;
     if (v.dimsLoaded && g_overlay.visible) {
       float dispW = v.baseW * v.scale;
       float dispH = v.baseH * v.scale;
@@ -1412,32 +1421,8 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
         v.needsUpdate = true;
         startedAnchorDrag = true;
       }
-      // 次选：柔体戳刺 — 通过keybind查找 (Shift+左键 / 中键)
-      else if (g_softbody.active) {
-        // 检查Shift+左键绑定
-        int lmbMods = getCurrentMods();
-        std::string pokeAction = keybinds().findAction(BindInputType::Mouse, 0, lmbMods);
-        bool pokeViaLmb = (pokeAction == "softbody_poke");
-        // 检查中键绑定（无修饰）
-        bool pokeViaMbtn = false;
-        if (GetAsyncKeyState(VK_MBUTTON) & 0x8000) {
-          // 中键按下时修饰键通常为0
-          std::string mbtnAction = keybinds().findAction(BindInputType::Mouse, 2, BIND_MOD_NONE);
-          pokeViaMbtn = (mbtnAction == "softbody_poke");
-        }
-        if (pokeViaLmb || pokeViaMbtn) {
-          ImVec2 npos =
-              screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
-                                 cx, cy, dispW, dispH, (float)v.rotation);
-          setGPUInteraction(3, npos.x, npos.y, g_config.sbPokeStrength, 0.15f, 0,
-                            0, 0);
-          s_softBodyPoking = true;
-          startedSoftBodyPoke = true;
-          v.needsUpdate = true;
-        }
-      }
     }
-    if (!startedAnchorDrag && !startedSoftBodyPoke) {
+    if (!startedAnchorDrag) {
       v.isDragging = true;
       v.hasDragged = false;
       v.mouseDownTime = curTime;
@@ -1453,7 +1438,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   static bool s_lmbLongPressed = false;
   if (lmbDown && v.lmbWasDown && !s_lmbLongPressed && v.isDragging &&
       !v.hasDragged && !g_overlay.isDraggingPoint &&
-      !g_overlay.isDraggingCurve && !s_softBodyPoking) {
+      !g_overlay.isDraggingCurve) {
     double holdDur = curTime - v.mouseDownTime;
     float moveDist = std::sqrt((float)std::pow(v.lastMouseX - v.dragStartX, 2) +
                                (float)std::pow(v.lastMouseY - v.dragStartY, 2));
@@ -1495,19 +1480,6 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     v.needsUpdate = true;
   }
 
-  // 柔体持续戳刺（按住时）
-  if (s_softBodyPoking && lmbDown && g_softbody.active) {
-    float dispW = v.baseW * v.scale;
-    float dispH = v.baseH * v.scale;
-    float cx = v.screenW * 0.5f + v.offsetX;
-    float cy = v.screenH * 0.5f + v.offsetY;
-    ImVec2 npos =
-        screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY), cx,
-                           cy, dispW, dispH, (float)v.rotation);
-    setGPUInteraction(3, npos.x, npos.y, g_config.sbPokeStrength * 0.3f, 0.15f,
-                      0, 0, 0);
-    v.needsUpdate = true;
-  }
   // 更新悬停状态
   if (!lmbDown && v.dimsLoaded && g_overlay.visible) {
     float dispW = v.baseW * v.scale;
@@ -1543,9 +1515,6 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
       g_overlay.save(g_overlay.currentImage);
       v.needsUpdate = true;
     }
-    if (s_softBodyPoking) {
-      s_softBodyPoking = false;
-    }
     // 左键长按触发驻留模式（鼠标抬起时判定）
     if (s_lmbLongPressed) {
       s_lmbLongPressed = false;
@@ -1561,9 +1530,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
       if (!v.hasDragged &&
           (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
         if ((curTime - v.lastClickTime) < 0.35) {
-          // 双击：撤销第一次单击的滚轮模式切换，取消toast，改为切换全屏
-          toggleWheelMode();
-          v.pendingWheelToast = false;
+          // 双击：切换全屏
           v.videoFullscreen = !v.videoFullscreen;
           if (v.videoFullscreen) {
             v.savedScale = v.scale;
@@ -1586,23 +1553,12 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           }
           v.targetScale = v.scale;
           v.needsUpdate = true;
-        } else {
-          // 单击：立即切换滚轮模式，toast延迟到确认不是双击后显示
-          toggleWheelMode();
-          v.pendingWheelToast = true;
-          v.pendingWheelToastTime = curTime;
         }
         v.lastClickTime = curTime;
       }
     }
   }
   v.lmbWasDown = lmbDown;
-
-  // 延迟显示滚轮模式toast（确认不是双击后才显示）
-  if (v.pendingWheelToast && (curTime - v.pendingWheelToastTime) > 0.35) {
-    v.pendingWheelToast = false;
-    v.showToast(v.wheelMode == WheelMode::Zoom ? "滚轮: 缩放" : "滚轮: 切换");
-  }
 }
 
 void processRawInput() { processRawInputImpl(); }

@@ -447,7 +447,6 @@ void renderSettingsWindow() {
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("缩放"));
             configSliderFloat(_("最小缩放"), &g_config.minScale, 0.0f, 0.2f, "%.2f");
             configSliderFloat(_("缩放速度"), &g_config.zoomSpeedFactor, 1.0f, 1.06f, "%.3f");
-            configSliderFloat(_("滚轮步进"), &g_config.wheelZoomFactor, 1.0f, 1.3f, "%.2f");
             configSliderFloat(_("键盘步进"), &g_config.keyboardZoomFactor, 1.0f, 1.4f, "%.2f");
             configSliderFloat(_("Ctrl缩放速度"), &g_config.ctrlZoomSpeed, 0.0f, 0.4f, "%.2f");
             configSliderFloat(_("动画时长"), &g_config.zoomAnimDuration, 0.0f, 0.3f, "%.2f");

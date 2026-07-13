@@ -129,8 +129,6 @@ void KeyBindSystem::initDefaults() {
         {"nudge_right",      "微调图片位置向右（Alt+方向键右）",            "导航", false},
         {"nudge_up",         "微调图片位置向上（Alt+方向键上）",            "导航", false},
         {"nudge_down",       "微调图片位置向下（Alt+方向键下）",            "导航", false},
-        {"wheel_zoom",       "滚轮缩放图片",                               "导航", false},
-        {"wheel_switch",     "Ctrl+滚轮切换图片",                         "导航", false},
         {"video_seek_back",  "视频后退5秒（Shift+方向键左）",              "导航", false},
         {"video_seek_fwd",   "视频前进5秒（Shift+方向键右）",              "导航", false},
         {"video_speed_up",   "视频加速10%（Shift+方向键上）",              "导航", false},
@@ -162,9 +160,9 @@ void KeyBindSystem::initDefaults() {
         {"screenshot",       "截图保存到临时目录（F11）",                  "显示", false},
         {"toggle_pause",     "视频暂停/播放切换（空格键）",                "显示", false},
 
-        // Mouse actions (modifier+click combos)
-        {"softbody_poke",    "柔体戳刺（Shift+左键或中键，按住持续戳刺）", "鼠标", false},
+        // Mouse actions
         {"drag_whole_curve", "拖拽整条曲线而非单个控制点（Alt+左键拖拽）", "鼠标", false},
+        {"softbody_impulse", "对柔体/布料施加深度冲击（Shift+右键单击）",     "鼠标", false},
 
         // Media keys
         {"media_play_pause", "媒体键：播放/暂停",                         "媒体", false},
@@ -193,8 +191,8 @@ void KeyBindSystem::initDefaults() {
         {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_ALT,  "nudge_right",      "Alt+→"},
         {BindInputType::Keyboard, GLFW_KEY_UP,    BIND_MOD_ALT,  "nudge_up",         "Alt+↑"},
         {BindInputType::Keyboard, GLFW_KEY_DOWN,  BIND_MOD_ALT,  "nudge_down",       "Alt+↓"},
-        {BindInputType::Wheel,    0, BIND_MOD_NONE, "wheel_zoom",   "滚轮=缩放"},
-        {BindInputType::Wheel,    0, BIND_MOD_CTRL, "wheel_switch", "Ctrl+滚轮=切图"},
+        {BindInputType::Wheel, ICC_WHEEL_UP,   BIND_MOD_NONE, "zoom_in",     "滚轮上"},
+        {BindInputType::Wheel, ICC_WHEEL_DOWN, BIND_MOD_NONE, "zoom_out",    "滚轮下"},
         {BindInputType::Keyboard, GLFW_KEY_LEFT,  BIND_MOD_SHIFT, "video_seek_back", "Shift+←"},
         {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_SHIFT, "video_seek_fwd",  "Shift+→"},
         {BindInputType::Keyboard, GLFW_KEY_UP,    BIND_MOD_SHIFT, "video_speed_up",  "Shift+↑"},
@@ -227,9 +225,8 @@ void KeyBindSystem::initDefaults() {
         {BindInputType::Keyboard, GLFW_KEY_SPACE, BIND_MOD_NONE, "toggle_pause",     "Space"},
 
         // Mouse actions
-        {BindInputType::Mouse, 0, BIND_MOD_SHIFT, "softbody_poke",    "Shift+左键"},
-        {BindInputType::Mouse, 2, BIND_MOD_NONE,  "softbody_poke",    "中键"},
         {BindInputType::Mouse, 0, BIND_MOD_ALT,   "drag_whole_curve", "Alt+左键"},
+        {BindInputType::Mouse, 1, BIND_MOD_SHIFT, "softbody_impulse", "Shift+右键"},
 
         // Media keys
         {BindInputType::Keyboard, ICC_KEY_MEDIA_PLAY_PAUSE, BIND_MOD_NONE, "media_play_pause", "MediaPlay"},
@@ -378,6 +375,16 @@ bool KeyBindSystem::isFixedBinding(const std::string& action) const {
     return false;
 }
 
+std::string KeyBindSystem::checkConflict(BindInputType type, int key, int modifiers, const std::string& excludeAction) const {
+    for (auto& b : m_bindings) {
+        if (b.inputType == type && b.key == key && b.modifiers == modifiers &&
+            b.action != excludeAction) {
+            return b.action;
+        }
+    }
+    return "";
+}
+
 // ============================================================================
 // Formatting
 // ============================================================================
@@ -391,7 +398,7 @@ std::string KeyBindSystem::formatBinding(const KeyBinding& b) {
     } else if (b.inputType == BindInputType::Mouse) {
         s += mouseButtonName(b.key);
     } else if (b.inputType == BindInputType::Wheel) {
-        s += "滚轮";
+        s += (b.key == ICC_WHEEL_UP) ? "滚轮上" : "滚轮下";
     }
     return s;
 }
@@ -513,6 +520,20 @@ void KeyBindSystem::onCaptureInput(BindInputType type, int key, int modifiers) {
     b.modifiers = modifiers;
     b.action = m_capturingAction;
     b.description = formatBinding(b);
+
+    // 冲突检测：同一组合(type+key+mods)已绑定到其他action → 移除旧绑定
+    m_bindings.erase(
+        std::remove_if(m_bindings.begin(), m_bindings.end(),
+            [&](const KeyBinding& existing) {
+                if (existing.inputType == type && existing.key == key &&
+                    existing.modifiers == modifiers &&
+                    existing.action != m_capturingAction) {
+                    return true;  // 冲突，移除
+                }
+                return false;
+            }),
+        m_bindings.end());
+
     addBinding(b);
     m_capturing = false;
     m_capturingAction.clear();
@@ -522,13 +543,9 @@ void KeyBindSystem::onCaptureInput(BindInputType type, int key, int modifiers) {
 // ImGui tab rendering
 // ============================================================================
 void KeyBindSystem::renderTab() {
-    // 自适应布局：根据窗口宽度动态计算列宽
     float contentW = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
-    // 描述列宽 = 总宽的50%，最小200
     float descW = std::max(200.0f, contentW * 0.5f);
-    // 按钮区宽度
     float addBtnW = ImGui::CalcTextSize(_("添加")).x + 18.0f;
-    float delBtnW = ImGui::CalcTextSize(_("删除")).x + 18.0f;
 
     std::string currentCategory;
     for (auto& act : m_actions) {
@@ -541,62 +558,62 @@ void KeyBindSystem::renderTab() {
 
         ImGui::PushID(act.name.c_str());
 
-        // 左侧：操作描述（占据descW宽度）
+        // 左侧：操作描述
         ImGui::AlignTextToFramePadding();
         ImGui::Text("%s", _(act.description.c_str()));
 
-        // 中间：绑定列表（在描述右侧）
+        // 中间：绑定列表（每个绑定后面跟一个删除按钮）
         ImGui::SameLine(descW);
+        int bindCount = 0;
         bool first = true;
         for (int i = 0; i < (int)m_bindings.size(); i++) {
             if (m_bindings[i].action != act.name) continue;
+            bindCount++;
             std::string label = formatBinding(m_bindings[i]);
+            std::string conflict = checkConflict(m_bindings[i].inputType, m_bindings[i].key,
+                                                  m_bindings[i].modifiers, act.name);
             if (!first) ImGui::SameLine(0, 4);
             first = false;
+
             if (act.fixedBinding) {
                 ImGui::TextDisabled("[%s]", label.c_str());
+            } else if (!conflict.empty()) {
+                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1), "%s", label.c_str());
+                if (ImGui::IsItemHovered()) {
+                    std::string conflictDesc = conflict;
+                    for (auto& a : m_actions) {
+                        if (a.name == conflict) { conflictDesc = a.description; break; }
+                    }
+                    ImGui::SetTooltip("%s: %s", _("冲突"), conflictDesc.c_str());
+                }
             } else {
                 ImGui::TextUnformatted(label.c_str());
             }
-            ImGui::SameLine(0, 4);
-        }
 
-        // 非固定操作：添加 / 按键中... + 删除按钮（右对齐）
-        if (!act.fixedBinding) {
-            // 统计当前操作的绑定数
-            int bindCount = 0;
-            for (auto& b : m_bindings) {
-                if (b.action == act.name) bindCount++;
-            }
-            if (m_capturing && m_capturingAction == act.name) {
-                ImGui::TextColored(ImVec4(1, 1, 0, 1), "%s", _("按键中...(Esc取消)"));
-            } else if (bindCount < 3) {
-                if (ImGui::SmallButton((std::string(_("添加")) + "##add_" + act.name).c_str())) {
-                    startCapture(act.name);
-                }
-            }
-
-            // 右对齐删除按钮
-            bool hasNonFixed = false;
-            int firstNonFixedIdx = -1;
-            for (int i = 0; i < (int)m_bindings.size(); i++) {
-                if (m_bindings[i].action == act.name && !isFixedBinding(act.name)) {
-                    hasNonFixed = true;
-                    firstNonFixedIdx = i;
-                    break;
-                }
-            }
-            if (hasNonFixed && firstNonFixedIdx >= 0) {
-                ImGui::SameLine(contentW - delBtnW);
-                ImGui::PushID(firstNonFixedIdx);
-                if (ImGui::SmallButton((std::string(_("删除")) + "##del_" + act.name).c_str())) {
-                    removeBinding(firstNonFixedIdx);
+            // 每个非固定绑定后面一个删除按钮
+            if (!act.fixedBinding) {
+                ImGui::SameLine(0, 2);
+                ImGui::PushID(i);
+                if (ImGui::SmallButton(("x##del_" + std::to_string(i)).c_str())) {
+                    removeBinding(i);
                     settingsSave();
                     ImGui::PopID();
                     ImGui::PopID();
                     goto nextAction;
                 }
                 ImGui::PopID();
+            }
+            ImGui::SameLine(0, 8);
+        }
+
+        // 非固定操作：添加按钮（最多3个绑定）
+        if (!act.fixedBinding) {
+            if (m_capturing && m_capturingAction == act.name) {
+                ImGui::TextColored(ImVec4(1, 1, 0, 1), "%s", _("按键中...(Esc取消)"));
+            } else if (bindCount < 3) {
+                if (ImGui::SmallButton((std::string(_("添加")) + "##add_" + act.name).c_str())) {
+                    startCapture(act.name);
+                }
             }
         }
 

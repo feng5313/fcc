@@ -35,6 +35,10 @@ enum BindModifier : int {
 #define ICC_KEY_VOLUME_DOWN       0x1104  // VK_VOLUME_DOWN
 #define ICC_KEY_VOLUME_MUTE       0x1105  // VK_VOLUME_MUTE
 
+// Wheel direction codes (used as 'key' value with BindInputType::Wheel)
+#define ICC_WHEEL_UP    1    // 滚轮向上滚动
+#define ICC_WHEEL_DOWN  -1   // 滚轮向下滚动
+
 // A single binding: input type + key/button + modifiers
 struct KeyBinding {
     BindInputType inputType;
@@ -80,6 +84,10 @@ public:
 
     // Check if a binding is fixed (cannot be removed)
     bool isFixedBinding(const std::string& action) const;
+
+    // Check if a binding combination conflicts with another action
+    // Returns the action name that conflicts, or empty string if no conflict
+    std::string checkConflict(BindInputType type, int key, int modifiers, const std::string& excludeAction) const;
 
     // Format binding as human-readable string
     static std::string formatBinding(const KeyBinding& b);
