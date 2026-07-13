@@ -351,6 +351,9 @@ static void processRawInputImpl() {
         RAWINPUT *ri = (RAWINPUT *)buf;
         if (ri->header.dwType == RIM_TYPEMOUSE &&
             (ri->data.mouse.usButtonFlags & RI_MOUSE_WHEEL)) {
+          // 设置窗口打开时：滚轮事件不透传到图片/视频
+          if (isSettingsOpen())
+            continue;
           short delta = (short)ri->data.mouse.usButtonData;
           bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 

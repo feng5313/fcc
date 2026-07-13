@@ -30,9 +30,9 @@ enum class SettingsTab { Display, Physics, Input, Plugins };
 static SettingsTab s_currentTab = SettingsTab::Display;
 static bool s_forceTabSwitch = false;  // one-shot: force switch next frame
 
-// Open settings window to a specific tab
-static void openSettingsToTab(SettingsTab tab) {
-    s_currentTab = tab;
+// Public version: open settings to a specific tab
+void openSettingsToTab(int tab) {
+    s_currentTab = static_cast<SettingsTab>(tab);
     s_forceTabSwitch = true;
     s_settingsOpen = true;
 }

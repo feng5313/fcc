@@ -146,6 +146,9 @@ void I18n::initDefaults() {
         t["视图"] = "View";
         t["帮助"] = "Help";
         t["关于"] = "About";
+        t["[删除]"] = "[Del]";
+        t["+ 添加"] = "+ Add";
+        t["按键中... (Esc取消)"] = "Press key... (Esc to cancel)";
     }
 
     // ---- 日本語 (ja_JP) ----
@@ -188,9 +191,10 @@ void I18n::initDefaults() {
         t["缩小"] = "縮小";
         t["帮助"] = "ヘルプ";
         t["关于"] = "バージョン情報";
+        t["[删除]"] = "[削除]";
+        t["+ 添加"] = "+ 追加";
+        t["按键中... (Esc取消)"] = "キー入力待ち... (Escで取消)";
     }
-
-    // ---- 한국어 (ko_KR) ----
     {
         LanguageData& ld = m_languages["ko_KR"];
         ld.code = "ko_KR";
@@ -213,6 +217,9 @@ void I18n::initDefaults() {
         t["放大"] = "확대";
         t["缩小"] = "축소";
         t["帮助"] = "도움말";
+        t["[删除]"] = "[삭제]";
+        t["+ 添加"] = "+ 추가";
+        t["按键中... (Esc取消)"] = "키 입력 대기... (Esc 취소)";
     }
 
     // ---- Español (es_ES) ----
@@ -238,6 +245,9 @@ void I18n::initDefaults() {
         t["放大"] = "Acercar";
         t["缩小"] = "Alejar";
         t["帮助"] = "Ayuda";
+        t["[删除]"] = "[Elim]";
+        t["+ 添加"] = "+ Añadir";
+        t["按键中... (Esc取消)"] = "Presiona tecla... (Esc cancela)";
     }
 
     // Build available list

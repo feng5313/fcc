@@ -30,6 +30,9 @@ void closeSettings();
 // Toggle settings window
 void toggleSettings();
 
+// Open settings window to a specific tab (0=Display, 1=Physics, 2=Input, 3=Plugins)
+void openSettingsToTab(int tab);
+
 // Returns true if mouse/keyboard should be consumed by settings UI
 bool settingsConsumesInput();
 

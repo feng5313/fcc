@@ -2,6 +2,7 @@
 // icc Key/Mouse Binding System Implementation
 // ============================================================================
 #include "keybind_system.h"
+#include "i18n.h"
 #include "log.h"
 
 #include <nlohmann/json.hpp>
@@ -456,7 +457,7 @@ void KeyBindSystem::renderTab() {
                 ImGui::TextDisabled("[%s]", label.c_str());
             } else {
                 ImGui::PushID(i);
-                if (ImGui::SmallButton(("x##" + std::to_string(i)).c_str())) {
+                if (ImGui::SmallButton((std::string(_("[删除]")) + "##" + std::to_string(i)).c_str())) {
                     removeBinding(i);
                     ImGui::PopID();
                     continue;
@@ -472,10 +473,10 @@ void KeyBindSystem::renderTab() {
         if (!act.fixedBinding) {
             if (m_capturing && m_capturingAction == act.name) {
                 ImGui::SameLine();
-                ImGui::TextColored(ImVec4(1, 1, 0, 1), "按键中... (Esc取消)");
+                ImGui::TextColored(ImVec4(1, 1, 0, 1), "%s", _("按键中... (Esc取消)"));
             } else {
                 ImGui::SameLine();
-                if (ImGui::SmallButton(("+ 添加##" + act.name).c_str())) {
+                if (ImGui::SmallButton((std::string(_("+ 添加")) + "##" + act.name).c_str())) {
                     startCapture(act.name);
                 }
             }
