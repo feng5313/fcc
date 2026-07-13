@@ -4,6 +4,7 @@
 #include "settings_ui.h"
 #include "viewer.h"
 #include "i18n.h"
+#include "keybind_system.h"
 #include "log.h"
 
 #include <nlohmann/json.hpp>
@@ -47,11 +48,17 @@ void settingsInit(const std::string& exeDir) {
     if (s_userSettings.contains("language")) {
         I18n::instance().setLanguage(s_userSettings["language"].get<std::string>());
     }
+
+    // Initialize key binding system and load from icc.json
+    keybinds().init();
+    keybinds().loadFromJson(s_jsonPath);
 }
 
 void settingsSave() {
     if (s_jsonPath.empty()) return;
     try {
+        // Save key bindings too
+        keybinds().saveToJson(s_jsonPath);
         std::ofstream ofs(s_jsonPath);
         ofs << s_userSettings.dump(2);
     } catch (...) {}
@@ -234,6 +241,12 @@ void renderSettingsWindow() {
             configCheckbox(_("OpenCV SR插件"), &g_config.opencvPluginEnabled);
             ImGui::Separator();
             ImGui::TextDisabled(_("插件由独立DLL提供，放于exe同目录"));
+            ImGui::EndTabItem();
+        }
+
+        // ---- Key bindings tab ----
+        if (ImGui::BeginTabItem(_("键绑定"))) {
+            keybinds().renderTab();
             ImGui::EndTabItem();
         }
 

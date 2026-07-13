@@ -1,0 +1,486 @@
+// ============================================================================
+// icc Key/Mouse Binding System Implementation
+// ============================================================================
+#include "keybind_system.h"
+#include "log.h"
+
+#include <nlohmann/json.hpp>
+#include <imgui.h>
+#include <fstream>
+#include <filesystem>
+#include <algorithm>
+#include <cstring>
+
+// GLFW key codes (same values cross-platform)
+#ifndef GLFW_KEY_ESCAPE
+#define GLFW_KEY_SPACE 32
+#define GLFW_KEY_APOSTROPHE 39
+#define GLFW_KEY_COMMA 44
+#define GLFW_KEY_MINUS 45
+#define GLFW_KEY_PERIOD 46
+#define GLFW_KEY_SLASH 47
+#define GLFW_KEY_0 48
+#define GLFW_KEY_1 49
+#define GLFW_KEY_2 50
+#define GLFW_KEY_3 51
+#define GLFW_KEY_4 52
+#define GLFW_KEY_5 53
+#define GLFW_KEY_6 54
+#define GLFW_KEY_7 55
+#define GLFW_KEY_8 56
+#define GLFW_KEY_9 57
+#define GLFW_KEY_SEMICOLON 59
+#define GLFW_KEY_EQUAL 61
+#define GLFW_KEY_A 65
+#define GLFW_KEY_B 66
+#define GLFW_KEY_C 67
+#define GLFW_KEY_D 68
+#define GLFW_KEY_E 69
+#define GLFW_KEY_F 70
+#define GLFW_KEY_G 71
+#define GLFW_KEY_H 72
+#define GLFW_KEY_I 73
+#define GLFW_KEY_J 74
+#define GLFW_KEY_K 75
+#define GLFW_KEY_L 76
+#define GLFW_KEY_M 77
+#define GLFW_KEY_N 78
+#define GLFW_KEY_O 79
+#define GLFW_KEY_P 80
+#define GLFW_KEY_Q 81
+#define GLFW_KEY_R 82
+#define GLFW_KEY_S 83
+#define GLFW_KEY_T 84
+#define GLFW_KEY_U 85
+#define GLFW_KEY_V 86
+#define GLFW_KEY_W 87
+#define GLFW_KEY_X 88
+#define GLFW_KEY_Y 89
+#define GLFW_KEY_Z 90
+#define GLFW_KEY_LEFT_BRACKET 91
+#define GLFW_KEY_BACKSLASH 92
+#define GLFW_KEY_RIGHT_BRACKET 93
+#define GLFW_KEY_GRAVE_ACCENT 96
+#define GLFW_KEY_ESCAPE 256
+#define GLFW_KEY_ENTER 257
+#define GLFW_KEY_TAB 258
+#define GLFW_KEY_BACKSPACE 259
+#define GLFW_KEY_INSERT 260
+#define GLFW_KEY_DELETE 261
+#define GLFW_KEY_RIGHT 262
+#define GLFW_KEY_LEFT 263
+#define GLFW_KEY_DOWN 264
+#define GLFW_KEY_UP 265
+#define GLFW_KEY_PAGE_UP 266
+#define GLFW_KEY_PAGE_DOWN 267
+#define GLFW_KEY_HOME 268
+#define GLFW_KEY_END 269
+#define GLFW_KEY_CAPS_LOCK 280
+#define GLFW_KEY_SCROLL_LOCK 281
+#define GLFW_KEY_NUM_LOCK 282
+#define GLFW_KEY_PRINT_SCREEN 283
+#define GLFW_KEY_PAUSE 284
+#define GLFW_KEY_F1 290
+#define GLFW_KEY_F2 291
+#define GLFW_KEY_F3 292
+#define GLFW_KEY_F4 293
+#define GLFW_KEY_F5 294
+#define GLFW_KEY_F6 295
+#define GLFW_KEY_F7 296
+#define GLFW_KEY_F8 297
+#define GLFW_KEY_F9 298
+#define GLFW_KEY_F10 299
+#define GLFW_KEY_F11 300
+#define GLFW_KEY_F12 301
+#define GLFW_KEY_LEFT_SHIFT 340
+#define GLFW_KEY_LEFT_CONTROL 341
+#define GLFW_KEY_LEFT_ALT 342
+#define GLFW_KEY_RIGHT_SHIFT 344
+#define GLFW_KEY_RIGHT_CONTROL 345
+#define GLFW_KEY_RIGHT_ALT 346
+#endif
+
+using json = nlohmann::json;
+
+KeyBindSystem& KeyBindSystem::instance() {
+    static KeyBindSystem inst;
+    return inst;
+}
+
+KeyBindSystem::KeyBindSystem() {
+    initDefaults();
+}
+
+// ============================================================================
+// Default actions and bindings
+// ============================================================================
+void KeyBindSystem::initDefaults() {
+    // Define all actions with descriptions
+    m_actions = {
+        // Navigation
+        {"next_image",       "导航到下一张图片",         "导航", false},
+        {"prev_image",       "导航到上一张图片",         "导航", false},
+        {"wheel_zoom",       "滚轮缩放图片",             "导航", false},
+        {"wheel_switch",     "滚轮切换图片",             "导航", false},
+
+        // View
+        {"rotate_right",     "顺时针旋转90度",           "视图", false},
+        {"rotate_left",      "逆时针旋转90度",           "视图", false},
+        {"fit_screen",       "适配屏幕大小",             "视图", false},
+        {"actual_size",      "显示原始尺寸(100%)",       "视图", false},
+        {"fullscreen_video", "双击切换视频全屏",         "视图", false},
+
+        // Editing
+        {"save_image",       "保存当前图片",             "编辑", false},
+        {"copy_curve",       "复制选中曲线",             "编辑", false},
+        {"cut_curve",        "剪切选中曲线",             "编辑", false},
+        {"paste_curve",      "粘贴曲线",                 "编辑", false},
+        {"undo",             "撤销操作",                 "编辑", false},
+        {"redo",             "重做操作",                 "编辑", false},
+        {"delete_curve",     "删除选中曲线",             "编辑", false},
+        {"delete_all_curves","删除所有曲线",             "编辑", false},
+
+        // Display
+        {"toggle_overlay",   "切换曲线覆盖层显示",       "显示", false},
+        {"toggle_wind",      "切换微风效果",             "显示", false},
+        {"toggle_softbody",  "切换柔体物理开关",         "显示", false},
+        {"screenshot",       "截图保存到临时目录(F11)",  "显示", false},
+
+        // Window
+        {"resident_mode",    "切换驻留模式(S键)",        "窗口", false},
+        {"exit",             "退出程序(Esc/Enter/Q)",    "窗口", false},
+
+        // Settings (FIXED — cannot be rebound)
+        {"toggle_settings",  "打开/关闭设置界面",        "设置", true},
+    };
+
+    // Default bindings
+    m_bindings = {
+        // Navigation
+        {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_NONE, "next_image", "→"},
+        {BindInputType::Keyboard, GLFW_KEY_LEFT,  BIND_MOD_NONE, "prev_image", "←"},
+        {BindInputType::Wheel,    0, BIND_MOD_NONE, "wheel_zoom",   "滚轮=缩放"},
+        {BindInputType::Wheel,    0, BIND_MOD_CTRL, "wheel_switch", "Ctrl+滚轮=切图"},
+
+        // View
+        {BindInputType::Keyboard, GLFW_KEY_R,     BIND_MOD_NONE, "rotate_right",  "R"},
+        {BindInputType::Keyboard, GLFW_KEY_R,     BIND_MOD_SHIFT, "rotate_left",   "Shift+R"},
+
+        // Editing
+        {BindInputType::Keyboard, GLFW_KEY_S,     BIND_MOD_NONE, "save_image",    "S"},
+        {BindInputType::Keyboard, GLFW_KEY_C,     BIND_MOD_CTRL, "copy_curve",    "Ctrl+C"},
+        {BindInputType::Keyboard, GLFW_KEY_X,     BIND_MOD_CTRL, "cut_curve",     "Ctrl+X"},
+        {BindInputType::Keyboard, GLFW_KEY_V,     BIND_MOD_CTRL, "paste_curve",   "Ctrl+V"},
+        {BindInputType::Keyboard, GLFW_KEY_Z,     BIND_MOD_CTRL, "undo",          "Ctrl+Z"},
+        {BindInputType::Keyboard, GLFW_KEY_Y,     BIND_MOD_CTRL, "redo",          "Ctrl+Y"},
+        {BindInputType::Keyboard, GLFW_KEY_D,     BIND_MOD_NONE, "delete_curve",  "D"},
+        {BindInputType::Keyboard, GLFW_KEY_D,     BIND_MOD_SHIFT,"delete_all_curves","Shift+D"},
+
+        // Display
+        {BindInputType::Keyboard, GLFW_KEY_B,     BIND_MOD_NONE, "toggle_overlay","B"},
+        {BindInputType::Keyboard, GLFW_KEY_W,     BIND_MOD_NONE, "toggle_wind",   "W"},
+        {BindInputType::Keyboard, GLFW_KEY_F11,   BIND_MOD_NONE, "screenshot",    "F11"},
+
+        // Window
+        {BindInputType::Keyboard, GLFW_KEY_S,     BIND_MOD_CTRL, "resident_mode", "Ctrl+S"},
+        {BindInputType::Keyboard, GLFW_KEY_ESCAPE,BIND_MOD_NONE, "exit",          "Esc"},
+        {BindInputType::Keyboard, GLFW_KEY_ENTER, BIND_MOD_NONE, "exit",          "Enter"},
+        {BindInputType::Keyboard, GLFW_KEY_Q,     BIND_MOD_NONE, "exit",          "Q"},
+
+        // Settings — FIXED
+        {BindInputType::Keyboard, GLFW_KEY_F1,    BIND_MOD_NONE, "toggle_settings","F1 (固定)"},
+    };
+}
+
+void KeyBindSystem::init() {
+    // Defaults already set in constructor
+}
+
+// ============================================================================
+// JSON persistence
+// ============================================================================
+void KeyBindSystem::loadFromJson(const std::string& jsonPath) {
+    if (!std::filesystem::exists(jsonPath)) return;
+    try {
+        std::ifstream ifs(jsonPath);
+        json j; ifs >> j;
+        if (!j.contains("keybindings")) return;
+
+        // Clear non-fixed bindings, load from JSON
+        std::vector<KeyBinding> loaded;
+        for (auto& el : j["keybindings"]) {
+            KeyBinding b;
+            b.inputType = (BindInputType)el["type"].get<int>();
+            b.key = el["key"].get<int>();
+            b.modifiers = el.value("mods", 0);
+            b.action = el["action"].get<std::string>();
+            b.description = el.value("description", "");
+            loaded.push_back(b);
+        }
+        if (!loaded.empty()) {
+            // Keep fixed bindings, replace the rest
+            std::vector<KeyBinding> fixed;
+            for (auto& b : m_bindings) {
+                if (isFixedBinding(b.action)) fixed.push_back(b);
+            }
+            m_bindings = fixed;
+            for (auto& b : loaded) m_bindings.push_back(b);
+        }
+    } catch (...) {}
+}
+
+void KeyBindSystem::saveToJson(const std::string& jsonPath) {
+    // Read existing json, merge keybindings
+    json j;
+    if (std::filesystem::exists(jsonPath)) {
+        try {
+            std::ifstream ifs(jsonPath);
+            ifs >> j;
+        } catch (...) { j = json::object(); }
+    }
+    json arr = json::array();
+    for (auto& b : m_bindings) {
+        if (isFixedBinding(b.action)) continue; // Don't save fixed bindings
+        json el;
+        el["type"] = (int)b.inputType;
+        el["key"] = b.key;
+        el["mods"] = b.modifiers;
+        el["action"] = b.action;
+        el["description"] = b.description;
+        arr.push_back(el);
+    }
+    j["keybindings"] = arr;
+    try {
+        std::ofstream ofs(jsonPath);
+        ofs << j.dump(2);
+    } catch (...) {}
+}
+
+// ============================================================================
+// Action lookup
+// ============================================================================
+std::string KeyBindSystem::findAction(BindInputType type, int key, int modifiers) const {
+    for (auto& b : m_bindings) {
+        if (b.inputType == type && b.key == key && b.modifiers == modifiers) {
+            return b.action;
+        }
+    }
+    // Try without modifiers if exact match fails (for keys like plain letters)
+    if (modifiers == BIND_MOD_NONE) {
+        // already tried exact, nothing more
+    }
+    return "";
+}
+
+void KeyBindSystem::addBinding(const KeyBinding& b) {
+    m_bindings.push_back(b);
+}
+
+void KeyBindSystem::removeBinding(int index) {
+    if (index >= 0 && index < (int)m_bindings.size()) {
+        if (!isFixedBinding(m_bindings[index].action)) {
+            m_bindings.erase(m_bindings.begin() + index);
+        }
+    }
+}
+
+void KeyBindSystem::clearBindingsForAction(const std::string& action) {
+    if (isFixedBinding(action)) return;
+    m_bindings.erase(
+        std::remove_if(m_bindings.begin(), m_bindings.end(),
+            [&](const KeyBinding& b) { return b.action == action; }),
+        m_bindings.end());
+}
+
+bool KeyBindSystem::isFixedBinding(const std::string& action) const {
+    for (auto& a : m_actions) {
+        if (a.name == action) return a.fixedBinding;
+    }
+    return false;
+}
+
+// ============================================================================
+// Formatting
+// ============================================================================
+std::string KeyBindSystem::formatBinding(const KeyBinding& b) {
+    std::string s;
+    if (b.modifiers & BIND_MOD_CTRL)  s += "Ctrl+";
+    if (b.modifiers & BIND_MOD_SHIFT) s += "Shift+";
+    if (b.modifiers & BIND_MOD_ALT)   s += "Alt+";
+    if (b.inputType == BindInputType::Keyboard) {
+        s += keyName(b.key);
+    } else if (b.inputType == BindInputType::Mouse) {
+        s += mouseButtonName(b.key);
+    } else if (b.inputType == BindInputType::Wheel) {
+        s += "滚轮";
+    }
+    return s;
+}
+
+const char* KeyBindSystem::keyName(int glfwKey) {
+    if (glfwKey >= GLFW_KEY_A && glfwKey <= GLFW_KEY_Z)
+        { static char buf[2]; buf[0] = (char)glfwKey; buf[1] = 0; return buf; }
+    if (glfwKey >= GLFW_KEY_0 && glfwKey <= GLFW_KEY_9)
+        { static char buf[2]; buf[0] = (char)glfwKey; buf[1] = 0; return buf; }
+    if (glfwKey >= GLFW_KEY_F1 && glfwKey <= GLFW_KEY_F12) {
+        static char buf[8]; snprintf(buf, sizeof(buf), "F%d", glfwKey - GLFW_KEY_F1 + 1); return buf;
+    }
+    switch (glfwKey) {
+        case GLFW_KEY_SPACE: return "Space";
+        case GLFW_KEY_ESCAPE: return "Esc";
+        case GLFW_KEY_ENTER: return "Enter";
+        case GLFW_KEY_TAB: return "Tab";
+        case GLFW_KEY_BACKSPACE: return "Backspace";
+        case GLFW_KEY_INSERT: return "Insert";
+        case GLFW_KEY_DELETE: return "Delete";
+        case GLFW_KEY_RIGHT: return "→";
+        case GLFW_KEY_LEFT: return "←";
+        case GLFW_KEY_DOWN: return "↓";
+        case GLFW_KEY_UP: return "↑";
+        case GLFW_KEY_PAGE_UP: return "PageUp";
+        case GLFW_KEY_PAGE_DOWN: return "PageDown";
+        case GLFW_KEY_HOME: return "Home";
+        case GLFW_KEY_END: return "End";
+        case GLFW_KEY_CAPS_LOCK: return "CapsLock";
+        default: return "?";
+    }
+}
+
+int KeyBindSystem::parseKey(const std::string& name) {
+    if (name.empty()) return 0;
+    if (name.size() == 1) {
+        char c = name[0];
+        if (c >= 'A' && c <= 'Z') return c;
+        if (c >= 'a' && c <= 'z') return c - 32;
+        if (c >= '0' && c <= '9') return c;
+    }
+    if (name[0] == 'F' && name.size() <= 3) {
+        int n = atoi(name.c_str() + 1);
+        if (n >= 1 && n <= 12) return GLFW_KEY_F1 + n - 1;
+    }
+    if (name == "Space") return GLFW_KEY_SPACE;
+    if (name == "Esc") return GLFW_KEY_ESCAPE;
+    if (name == "Enter") return GLFW_KEY_ENTER;
+    if (name == "Tab") return GLFW_KEY_TAB;
+    return 0;
+}
+
+const char* KeyBindSystem::mouseButtonName(int button) {
+    switch (button) {
+        case 0: return "左键";
+        case 1: return "右键";
+        case 2: return "中键";
+        default: return "鼠标?";
+    }
+}
+
+int KeyBindSystem::parseMouseButton(const std::string& name) {
+    if (name == "左键") return 0;
+    if (name == "右键") return 1;
+    if (name == "中键") return 2;
+    return -1;
+}
+
+std::string KeyBindSystem::modifierString(int mods) {
+    std::string s;
+    if (mods & BIND_MOD_CTRL)  s += "Ctrl+";
+    if (mods & BIND_MOD_SHIFT) s += "Shift+";
+    if (mods & BIND_MOD_ALT)   s += "Alt+";
+    return s;
+}
+
+int KeyBindSystem::parseModifiers(const std::string& s) {
+    int mods = 0;
+    if (s.find("Ctrl") != std::string::npos)  mods |= BIND_MOD_CTRL;
+    if (s.find("Shift") != std::string::npos) mods |= BIND_MOD_SHIFT;
+    if (s.find("Alt") != std::string::npos)   mods |= BIND_MOD_ALT;
+    return mods;
+}
+
+// ============================================================================
+// Capture mode
+// ============================================================================
+void KeyBindSystem::startCapture(const std::string& action) {
+    m_capturing = true;
+    m_capturingAction = action;
+}
+
+void KeyBindSystem::cancelCapture() {
+    m_capturing = false;
+    m_capturingAction.clear();
+}
+
+void KeyBindSystem::onCaptureInput(BindInputType type, int key, int modifiers) {
+    if (!m_capturing) return;
+    KeyBinding b;
+    b.inputType = type;
+    b.key = key;
+    b.modifiers = modifiers;
+    b.action = m_capturingAction;
+    b.description = formatBinding(b);
+    addBinding(b);
+    m_capturing = false;
+    m_capturingAction.clear();
+}
+
+// ============================================================================
+// ImGui tab rendering
+// ============================================================================
+void KeyBindSystem::renderTab() {
+    // Group actions by category
+    std::string currentCategory;
+    for (auto& act : m_actions) {
+        if (act.category != currentCategory) {
+            currentCategory = act.category;
+            ImGui::Separator();
+            ImGui::Text("%s", currentCategory.c_str());
+            ImGui::Separator();
+        }
+
+        // Find all bindings for this action
+        ImGui::PushID(act.name.c_str());
+        ImGui::Text("%s", act.description.c_str());
+        ImGui::SameLine(300);
+
+        // Show existing bindings
+        bool first = true;
+        int bindIdx = 0;
+        for (int i = 0; i < (int)m_bindings.size(); i++) {
+            if (m_bindings[i].action != act.name) continue;
+
+            if (!first) ImGui::SameLine();
+            first = false;
+
+            std::string label = formatBinding(m_bindings[i]);
+            if (act.fixedBinding) {
+                ImGui::TextDisabled("[%s]", label.c_str());
+            } else {
+                ImGui::PushID(i);
+                if (ImGui::SmallButton(("✕##" + std::to_string(i)).c_str())) {
+                    removeBinding(i);
+                    ImGui::PopID();
+                    continue;
+                }
+                ImGui::SameLine();
+                ImGui::Text("%s", label.c_str());
+                ImGui::PopID();
+            }
+            bindIdx++;
+        }
+
+        // Add binding button (not for fixed actions)
+        if (!act.fixedBinding) {
+            if (m_capturing && m_capturingAction == act.name) {
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(1, 1, 0, 1), "按键中... (Esc取消)");
+            } else {
+                ImGui::SameLine();
+                if (ImGui::SmallButton(("+ 添加##" + act.name).c_str())) {
+                    startCapture(act.name);
+                }
+            }
+        }
+
+        ImGui::PopID();
+    }
+}

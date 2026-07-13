@@ -1171,6 +1171,19 @@ static void processMouse(double curTime) {
     }
   } else if (!rmbDown && s_rmbWasDown) {
     // RMB释放
+    // 右键单击：同时弹出右键菜单（不影响柔体/布料冲击功能）
+    if (!g_overlay.isDrawing) {
+      double pressDur = curTime - s_rmbDownTime;
+      float moveDist = std::sqrt(
+          (float(cursorPos.x) - s_rmbDownX) * (float(cursorPos.x) - s_rmbDownX) +
+          (float(cursorPos.y) - s_rmbDownY) * (float(cursorPos.y) - s_rmbDownY));
+      if (pressDur < 0.3 && moveDist < g_config.dragThreshold) {
+        // 弹出右键菜单（在鼠标位置）
+        g_contextMenuTriggered = true;
+        g_contextMenuX = (float)cursorPos.x;
+        g_contextMenuY = (float)cursorPos.y;
+      }
+    }
     if (g_overlay.isDrawing) {
       if (g_overlay.drawPoints.size() >= 5) {
         float dispW = v.baseW * v.scale;

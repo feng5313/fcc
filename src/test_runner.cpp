@@ -22,6 +22,7 @@
 #include "plugins/icc_plugin_api.h"
 #include "i18n.h"
 #include "settings_ui.h"
+#include "keybind_system.h"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
@@ -312,6 +313,47 @@ void runAutoTest(double curTime) {
         check(!s.empty(), "icc.json序列化");
         json rb = json::parse(s);
         check(rb["physics"]["sb_gravity"] == g_config.sbGravity, "icc.json读回sbGravity");
+    }
+
+    // --- 按键绑定系统测试 ---
+    keybinds().init();
+    check(keybinds().actions().size() > 10, "按键操作数>10");
+    check(keybinds().bindings().size() > 10, "按键绑定数>10");
+
+    // Test findAction
+    // F1 = 290 (GLFW_KEY_F1)
+    std::string act = keybinds().findAction(BindInputType::Keyboard, 290, BIND_MOD_NONE); // F1
+    check(act == "toggle_settings", "F1绑定=toggle_settings");
+
+    // GLFW_KEY_RIGHT = 262
+    act = keybinds().findAction(BindInputType::Keyboard, 262, BIND_MOD_NONE);
+    check(act == "next_image", "→绑定=next_image");
+
+    // Test fixed binding
+    check(keybinds().isFixedBinding("toggle_settings"), "toggle_settings是固定绑定");
+    check(!keybinds().isFixedBinding("next_image"), "next_image不是固定绑定");
+
+    // Test formatBinding (S key = 83, Ctrl modifier)
+    KeyBinding testBind = {BindInputType::Keyboard, 83, BIND_MOD_CTRL, "test", ""};
+    std::string fmt = keybinds().formatBinding(testBind);
+    check(fmt.find("Ctrl") != std::string::npos, "格式化含Ctrl");
+    check(fmt.find("S") != std::string::npos, "格式化含S");
+
+    // Test add/remove binding
+    int beforeCount = (int)keybinds().bindings().size();
+    keybinds().addBinding({BindInputType::Keyboard, 70, BIND_MOD_NONE, "test_action", "F"}); // F key
+    check((int)keybinds().bindings().size() == beforeCount + 1, "添加绑定");
+    keybinds().clearBindingsForAction("test_action");
+    check((int)keybinds().bindings().size() == beforeCount, "清除test绑定");
+
+    // Test JSON persistence
+    {
+        std::string tmpPath = tempDir() + "\\icc_keybind_test.json";
+        keybinds().saveToJson(tmpPath);
+        check(std::filesystem::exists(tmpPath), "keybind保存到JSON");
+        keybinds().loadFromJson(tmpPath);
+        check(keybinds().bindings().size() > 0, "keybind从JSON加载");
+        std::filesystem::remove(tmpPath);
     }
 
     // Report

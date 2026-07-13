@@ -1,0 +1,112 @@
+// ============================================================================
+// icc Key/Mouse Binding System
+// 参考 Blender 的按键自定义系统：
+// - 每个操作(Action)可以有多个按键/鼠标绑定
+// - 操作说明足够详细，起到帮助作用
+// - 持久化到 icc.json
+// - F1固定绑定设置界面，不可修改
+// ============================================================================
+#pragma once
+#include <string>
+#include <vector>
+#include <functional>
+
+// Input types
+enum class BindInputType {
+    Keyboard,  // 键盘按键
+    Mouse,     // 鼠标按键
+    Wheel,     // 滚轮
+};
+
+// Modifier flags
+enum BindModifier : int {
+    BIND_MOD_NONE  = 0,
+    BIND_MOD_CTRL  = 1 << 0,
+    BIND_MOD_SHIFT = 1 << 1,
+    BIND_MOD_ALT   = 1 << 2,
+};
+
+// A single binding: input type + key/button + modifiers
+struct KeyBinding {
+    BindInputType inputType;
+    int key;          // GLFW key code or mouse button
+    int modifiers;    // BindModifier flags
+    std::string action;   // action name this binding triggers
+    std::string description;  // human-readable description
+};
+
+// Action definition
+struct ActionDef {
+    std::string name;        // unique action name (English key)
+    std::string description; // detailed description for help
+    std::string category;    // for grouping in UI
+    bool fixedBinding;       // true = cannot rebind (e.g. F1)
+};
+
+class KeyBindSystem {
+public:
+    static KeyBindSystem& instance();
+
+    // Initialize with default bindings
+    void init();
+
+    // Load/save from icc.json (the "keybindings" section)
+    void loadFromJson(const std::string& jsonPath);
+    void saveToJson(const std::string& jsonPath);
+
+    // Get all actions
+    const std::vector<ActionDef>& actions() const { return m_actions; }
+
+    // Get all bindings
+    const std::vector<KeyBinding>& bindings() const { return m_bindings; }
+
+    // Find action by key press
+    // Returns action name or empty string if no match
+    std::string findAction(BindInputType type, int key, int modifiers) const;
+
+    // Add/remove binding for an action
+    void addBinding(const KeyBinding& b);
+    void removeBinding(int index);
+    void clearBindingsForAction(const std::string& action);
+
+    // Check if a binding is fixed (cannot be removed)
+    bool isFixedBinding(const std::string& action) const;
+
+    // Format binding as human-readable string
+    static std::string formatBinding(const KeyBinding& b);
+
+    // Parse key name to GLFW code and vice versa
+    static const char* keyName(int glfwKey);
+    static int parseKey(const std::string& name);
+
+    // Mouse button names
+    static const char* mouseButtonName(int button);
+    static int parseMouseButton(const std::string& name);
+
+    // Modifier helpers
+    static std::string modifierString(int mods);
+    static int parseModifiers(const std::string& s);
+
+    // Render the key binding settings tab (ImGui)
+    void renderTab();
+
+    // Capture mode: when true, next key/mouse press becomes a new binding
+    bool isCapturing() const { return m_capturing; }
+    void startCapture(const std::string& action);
+    void cancelCapture();
+    // Called when a key/mouse is pressed during capture
+    void onCaptureInput(BindInputType type, int key, int modifiers);
+
+private:
+    KeyBindSystem();
+    void initDefaults();
+
+    std::vector<ActionDef> m_actions;
+    std::vector<KeyBinding> m_bindings;
+
+    bool m_capturing = false;
+    std::string m_capturingAction;
+};
+
+// Global accessor
+inline KeyBindSystem& keybinds() { return KeyBindSystem::instance(); }
