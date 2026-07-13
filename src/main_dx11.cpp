@@ -13,6 +13,8 @@
 #include "softbody_render.h"
 
 #include "render_backend.h"
+#include "settings_ui.h"
+#include "i18n.h"
 #include "log.h"
 #include "renderer.h"
 #include "texture_cache.h"
@@ -436,6 +438,17 @@ int main(int argc, char** argv) {
     double tPluginStart = platformGetTime();
     plugins().load(g_config.opencvPluginEnabled, g_config.mpvPluginEnabled);
     initSRManager();
+
+    // ---- 多语言 + 设置UI初始化（轻量，不阻塞首图） ----
+    I18n::instance().init();  // creates/loads language.json
+    {
+        char exePathBuf[MAX_PATH];
+        GetModuleFileNameA(nullptr, exePathBuf, MAX_PATH);
+        char* s = strrchr(exePathBuf, '\\');
+        if (s) *s = '\0';
+        settingsInit(exePathBuf);
+    }
+
     double tPluginEnd = platformGetTime();
 
     // ---- 输入回调 ----

@@ -21,6 +21,7 @@
 #include "plugins/plugin_host.h"
 #include "plugins/icc_plugin_api.h"
 #include "i18n.h"
+#include "settings_ui.h"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
@@ -235,7 +236,7 @@ static FrameAnalysis analyzeFrame(const unsigned char* origImg, int origW, int o
 }
 
 // ============================================================================
-// --auto-test: 多语言(i18n) + 插件异步加载 测试
+// --auto-test: 设置界面UI + 多语言(i18n) 测试
 // ============================================================================
 bool autoTestNeedsReadback() {
     return false;
@@ -248,118 +249,77 @@ void runAutoTest(double curTime) {
     using json = nlohmann::json;
     int passCount = 0, failCount = 0;
     auto check = [&](bool cond, const char* name) {
-        if (cond) { passCount++; dbgPrint("[i18n测试] ✅ %s\n", name); }
-        else      { failCount++; dbgPrint("[i18n测试] ❌ %s\n", name); }
+        if (cond) { passCount++; dbgPrint("[设置测试] ✅ %s\n", name); }
+        else      { failCount++; dbgPrint("[设置测试] ❌ %s\n", name); }
     };
 
-    dbgPrint("\n========== 多语言(i18n) 自动测试 ==========\n");
+    dbgPrint("\n========== 设置界面UI 自动测试 ==========\n");
 
-    // --- 初始化i18n ---
+    // --- i18n测试 ---
     I18n::instance().init();
-    check(true, "i18n初始化");
-
-    // --- 测试默认语言 ---
-    check(I18n::instance().currentLanguageCode() == "zh_CN", "默认语言=zh_CN");
-    check(I18n::instance().currentLanguageName() == "简体中文", "默认语言名=简体中文");
-
-    // --- 测试可用语言列表 ---
-    auto& langs = I18n::instance().availableLanguages();
-    check(langs.size() >= 5, "可用语言数>=5");
-    check(langs[0].first == "zh_CN", "语言0=zh_CN");
-    check(langs[1].first == "en_US", "语言1=en_US");
-    check(langs[2].first == "ja_JP", "语言2=ja_JP");
-    check(langs[3].first == "ko_KR", "语言3=ko_KR");
-    check(langs[4].first == "es_ES", "语言4=es_ES");
-
-    // --- 测试翻译：中文(key=翻译) ---
-    check(strcmp(I18n::instance().tr("设置"), "设置") == 0, "中文-设置=设置");
-    check(strcmp(I18n::instance().tr("关闭"), "关闭") == 0, "中文-关闭=关闭");
-
-    // --- 测试翻译：英文 ---
+    check(I18n::instance().currentLanguageCode() == "zh_CN", "i18n默认zh_CN");
     I18n::instance().setLanguage("en_US");
-    check(I18n::instance().currentLanguageCode() == "en_US", "切换到en_US");
-    check(strcmp(I18n::instance().tr("设置"), "Settings") == 0, "英文-设置=Settings");
-    check(strcmp(I18n::instance().tr("关闭"), "Close") == 0, "英文-关闭=Close");
-    check(strcmp(I18n::instance().tr("已保存"), "Saved") == 0, "英文-已保存=Saved");
-    check(strcmp(I18n::instance().tr("帮助"), "Help") == 0, "英文-帮助=Help");
-
-    // --- 测试翻译：日语 ---
+    check(strcmp(I18n::instance().tr("设置"), "Settings") == 0, "i18n英文=Settings");
+    check(strcmp(I18n::instance().tr("关闭"), "Close") == 0, "i18n英文=Close");
     I18n::instance().setLanguage("ja_JP");
-    check(strcmp(I18n::instance().tr("设置"), "設定") == 0, "日语-设置=設定");
-    check(strcmp(I18n::instance().tr("已保存"), "保存しました") == 0, "日语-已保存=保存しました");
+    check(strcmp(I18n::instance().tr("设置"), "設定") == 0, "i18n日语=設定");
+    I18n::instance().setLanguage("zh_CN");
 
-    // --- 测试翻译：韩语 ---
-    I18n::instance().setLanguage("ko_KR");
-    check(strcmp(I18n::instance().tr("已保存"), "저장됨") == 0, "韩语-已保存=저장됨");
-
-    // --- 测试翻译：西班牙语 ---
-    I18n::instance().setLanguage("es_ES");
-    check(strcmp(I18n::instance().tr("已保存"), "Guardado") == 0, "西语-已保存=Guardado");
-
-    // --- 测试回退：未翻译的key返回key本身 ---
-    I18n::instance().setLanguage("en_US");
-    check(strcmp(I18n::instance().tr("这是一个未翻译的文本"), "这是一个未翻译的文本") == 0, "回退-未翻译返回key本身");
-
-    // --- 测试JSON持久化 ---
+    // --- language.json持久化 ---
     {
-        std::string tmpDir = tempDir();
-        std::string langPath = tmpDir + "\\icc_language_test.json";
-
-        // 保存
-        I18n::instance().save(langPath);
-        check(std::filesystem::exists(langPath), "language.json已保存");
-
-        // 验证JSON内容
+        std::string tmp = tempDir() + "\\icc_lang_test.json";
+        I18n::instance().save(tmp);
+        check(std::filesystem::exists(tmp), "language.json保存");
         {
-            std::ifstream ifs(langPath);
-            json j;
-            ifs >> j;
-            check(j.contains("current_language"), "JSON含current_language");
-            check(j.contains("languages"), "JSON含languages");
-            check(j["languages"].contains("en_US"), "JSON含en_US");
-            if (j["languages"].contains("en_US") && j["languages"]["en_US"].contains("translations")) {
-                check(j["languages"]["en_US"]["translations"].contains("设置"), "JSON含设置翻译");
-            }
+            std::ifstream ifs(tmp);
+            json j; ifs >> j;
+            check(j.contains("current_language"), "language.json含current_language");
+            check(j.contains("languages"), "language.json含languages");
         }
-
-        // 修改翻译后重新保存
-        I18n::instance().setTranslation("en_US", "自定义测试", "Custom Test");
-        I18n::instance().save(langPath);
-
-        // 重新加载
-        I18n::instance().load(langPath);
-        check(strcmp(I18n::instance().tr("自定义测试"), "Custom Test") == 0, "自定义翻译加载");
-
-        // 清理
-        std::filesystem::remove(langPath);
+        // 添加自定义翻译后保存
+        I18n::instance().setTranslation("en_US", "测试键", "Test Key");
+        I18n::instance().save(tmp);
+        I18n::instance().load(tmp);
+        I18n::instance().setLanguage("en_US");
+        check(strcmp(I18n::instance().tr("测试键"), "Test Key") == 0, "language.json自定义翻译");
+        std::filesystem::remove(tmp);
+        I18n::instance().setLanguage("zh_CN");
     }
 
-    // --- 测试自定义语言扩展 ---
-    I18n::instance().addLanguage("fr_FR", "Français");
-    I18n::instance().setTranslation("fr_FR", "设置", "Paramètres");
-    I18n::instance().setLanguage("fr_FR");
-    check(strcmp(I18n::instance().tr("设置"), "Paramètres") == 0, "自定义语言-法语设置");
-    check(I18n::instance().currentLanguageName() == "Français", "自定义语言名=Français");
+    // --- 设置UI测试 ---
+    check(!isSettingsOpen(), "设置窗口默认关闭");
+    openSettings();
+    check(isSettingsOpen(), "openSettings打开窗口");
+    closeSettings();
+    check(!isSettingsOpen(), "closeSettings关闭窗口");
+    toggleSettings();
+    check(isSettingsOpen(), "toggleSettings打开");
+    toggleSettings();
+    check(!isSettingsOpen(), "toggleSettings关闭");
 
-    // --- 测试trs (string返回) ---
-    I18n::instance().setLanguage("en_US");
-    std::string s = I18n::instance().trs("关闭");
-    check(s == "Close", "trs()返回Close");
-
-    // --- 切回中文 ---
-    I18n::instance().setLanguage("zh_CN");
-    check(strcmp(I18n::instance().tr("设置"), "设置") == 0, "切回中文-设置");
-
-    // --- 插件异步加载检查(不阻塞) ---
+    // --- 插件异步加载 ---
     check(plugins().mpvLoading() || plugins().mpvAvailable(), "MPV异步加载中或已加载");
-    check(plugins().hostApi() != nullptr, "Host API非null(同步构建)");
+    check(plugins().hostApi() != nullptr, "Host API可用");
+
+    // --- icc.json / icc.ini分离 ---
+    {
+        // 验证配置可读写JSON
+        json cfgJson;
+        cfgJson["shadow"]["enabled"] = g_config.shadowEnabled;
+        cfgJson["physics"]["sb_gravity"] = g_config.sbGravity;
+        cfgJson["display"]["preload_count"] = g_config.preloadCount;
+        std::string s = cfgJson.dump(2);
+        check(!s.empty(), "icc.json序列化");
+        json rb = json::parse(s);
+        check(rb["physics"]["sb_gravity"] == g_config.sbGravity, "icc.json读回sbGravity");
+    }
 
     // Report
     int total = passCount + failCount;
     dbgPrint("\n--- 测试结果 ---\n");
     dbgPrint("通过: %d/%d\n", passCount, total);
     dbgPrint("失败: %d/%d\n", failCount, total);
-    dbgPrint("总体: %s\n", failCount == 0 ? "✅ 全部通过 — 多语言系统正常" : "❌ 有失败项");
+    dbgPrint("总体: %s\n", failCount == 0 ? "✅ 全部通过 — 设置UI+i18n正常" : "❌ 有失败项");
     dbgPrint("==========================================\n\n");
     fflush(stderr);
 

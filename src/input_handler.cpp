@@ -15,6 +15,7 @@
 #include "video_control_panel.h"
 #include "video_player.h"
 #include "viewer.h"
+#include "settings_ui.h"
 
 #ifdef _WIN32
 #include "platform_win32.h"
@@ -212,9 +213,20 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     v.showInfoBar();
     break;
   case GLFW_KEY_ESCAPE:
+    // If settings window is open, Esc closes it instead of exiting
+    if (isSettingsOpen()) {
+        closeSettings();
+        break;
+    }
+    // fallthrough to exit
   case GLFW_KEY_ENTER:
   case GLFW_KEY_Q:
     v.shouldExit = true;
+    break;
+  case GLFW_KEY_F1:
+    // F1 always toggles settings (fixed binding, not rebindable)
+    toggleSettings();
+    v.showToast(isSettingsOpen() ? "设置" : "关闭");
     break;
   case GLFW_KEY_B:
     g_overlay.toggleVisible();

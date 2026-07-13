@@ -187,6 +187,7 @@ add_executable(icc WIN32
     src/sr_manager.cpp
     src/plugins/plugin_host.cpp
     src/i18n.cpp
+    src/settings_ui.cpp
 )
 
 # MSVC: WIN32子系统需要WinMain入口，但代码用main()

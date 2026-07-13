@@ -1,0 +1,39 @@
+// ============================================================================
+// icc Settings UI — Right-click menu + Settings window
+// Based on ImGui. Config changes are immediate. Persisted to icc.json.
+// icc.ini is read-only.
+// ============================================================================
+#pragma once
+#include "config.h"
+#include <string>
+
+// Initialize settings system (loads icc.json if exists)
+void settingsInit(const std::string& exeDir);
+
+// Save settings to icc.json
+void settingsSave();
+
+// Render right-click context menu (call inside ImGui frame)
+// Returns true if a menu item was clicked (consumes the right-click)
+void renderContextMenu();
+
+// Render settings window (call inside ImGui frame, after main window End)
+void renderSettingsWindow();
+
+// Check if settings window is open
+bool isSettingsOpen();
+
+// Open/close settings window
+void openSettings();
+void closeSettings();
+
+// Toggle settings window
+void toggleSettings();
+
+// Returns true if mouse/keyboard should be consumed by settings UI
+bool settingsConsumesInput();
+
+// External flag: set by input handler when right-click is detected
+// (used to trigger context menu)
+extern bool g_contextMenuTriggered;
+extern float g_contextMenuX, g_contextMenuY;

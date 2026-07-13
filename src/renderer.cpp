@@ -12,6 +12,7 @@
 #include "sr_manager.h"
 #include "plugins/plugin_host.h"
 #include "video_control_panel.h"
+#include "settings_ui.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -385,6 +386,12 @@ void renderFrame() {
 
     // 视频控制面板（独立窗口，在##icc End之后创建，确保z-order在##icc之上）
     renderVideoControlPanel();
+
+    // 右键菜单
+    renderContextMenu();
+
+    // 设置窗口
+    renderSettingsWindow();
 
     ImGui::Render();
 }

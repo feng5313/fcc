@@ -8,6 +8,16 @@
 #include <fstream>
 #include <filesystem>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using json = nlohmann::json;
 
 I18n& I18n::instance() {
@@ -241,6 +251,28 @@ void I18n::initDefaults() {
 
 void I18n::init() {
     m_currentCode = "zh_CN";
+
+    // Ensure language.json exists in exe directory
+    // Write the file with all built-in translations on first run
+#ifdef _WIN32
+    char exePath[MAX_PATH];
+    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+        char* s = strrchr(exePath, '\\');
+        if (s) {
+            *s = '\0';
+            std::string jsonPath = std::string(exePath) + "\\language.json";
+            m_jsonPath = jsonPath;
+            if (!std::filesystem::exists(jsonPath)) {
+                // First run: write default language.json
+                save(jsonPath);
+                dbgPrint("[i18n] Created language.json at %s\n", jsonPath.c_str());
+            } else {
+                // Load user customizations (merges over built-in defaults)
+                load(jsonPath);
+            }
+        }
+    }
+#endif
 }
 
 void I18n::load(const std::string& path) {
