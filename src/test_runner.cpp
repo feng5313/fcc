@@ -409,7 +409,84 @@ void runAutoTest(double curTime) {
             videoOk = true;
         }
 
-        if (videoOk) s_autoPhase = 4;
+        if (videoOk) s_autoPhase = 3;
+    }
+
+    // ---- Phase 3: Settings window FBO verification ----
+    if (s_autoPhase == 3) {
+        static double s_settingsOpenTime = 0;
+        if (s_settingsOpenTime == 0) {
+            openSettings();
+            s_settingsOpenTime = curTime;
+            dbgPrint("[测试] 打开设置窗口, 等待FBO渲染...\n");
+        }
+
+        // Wait a few frames for rendering to settle
+        if (curTime - s_settingsOpenTime > 0.5) {
+            // Read FBO and check if settings window pixels are visible
+            bool settingsRendered = false;
+            if (g_pixelBuffer && g_fboW > 0 && g_fboH > 0) {
+                // Settings window is at (0.1*W, 0.1*H) with size (0.8*W, 0.8*H)
+                // Check center region for ImGui window background (non-transparent pixels)
+                int checkX = g_fboW / 2;
+                int checkY = g_fboH / 2;
+                int samples = 0;
+                int uiPixels = 0;  // pixels with alpha > 0 in the settings window area
+                // Sample a grid within the settings window region
+                int x0 = (int)(g_fboW * 0.15);
+                int x1 = (int)(g_fboW * 0.85);
+                int y0 = (int)(g_fboH * 0.15);
+                int y1 = (int)(g_fboH * 0.85);
+                for (int y = y0; y < y1; y += 20) {
+                    for (int x = x0; x < x1; x += 20) {
+                        const unsigned char* p = g_pixelBuffer + (y * g_fboW + x) * 4;
+                        samples++;
+                        // ImGui dark theme window bg ~ (20,20,25,200+alpha)
+                        // The key indicator: alpha channel > 0 (not transparent)
+                        // OR gray-ish color (R/G/B in 10-60 range)
+                        if (p[3] > 100) {  // alpha > 100 means opaque UI
+                            // Check if it's a gray/dark pixel (UI background)
+                            int sum = p[0] + p[1] + p[2];
+                            if (sum > 30 && sum < 200) {
+                                uiPixels++;
+                            }
+                        }
+                    }
+                }
+                double uiPct = samples > 0 ? (double)uiPixels / samples * 100.0 : 0;
+                dbgPrint("[测试] 设置窗口FBO分析: %d/%d UI像素 (%.1f%%) alpha采样\n", uiPixels, samples, uiPct);
+                
+                // Also do a simpler check: count non-transparent pixels in center region
+                int nonTransparent = 0;
+                samples = 0;
+                for (int y = y0; y < y1; y += 10) {
+                    for (int x = x0; x < x1; x += 10) {
+                        const unsigned char* p = g_pixelBuffer + (y * g_fboW + x) * 4;
+                        samples++;
+                        if (p[3] > 50) nonTransparent++;
+                    }
+                }
+                double opaquePct = samples > 0 ? (double)nonTransparent / samples * 100.0 : 0;
+                dbgPrint("[测试] 设置窗口区域不透明像素: %d/%d (%.1f%%)\n", nonTransparent, samples, opaquePct);
+                
+                // Settings window should cover a significant portion of the area
+                settingsRendered = (opaquePct > 30.0);
+                
+                // Save screenshot for debugging
+                saveFBOtoPNG("settings_window");
+            }
+
+            AUTO_CHECK(settingsRendered, "设置窗口FBO渲染验证(UI像素可见)");
+            if (settingsRendered) {
+                dbgPrint("[测试] ✅ 设置窗口已在FBO中成功渲染 (%.1fs)\n", elapsed);
+            } else {
+                dbgPrint("[测试] ❌ 设置窗口未在FBO中检测到 (%.1fs)\n", elapsed);
+            }
+
+            // Close settings and continue
+            closeSettings();
+            s_autoPhase = 4;
+        }
     }
 
     // ---- Phase 4: Report & Exit ----
