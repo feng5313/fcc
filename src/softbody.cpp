@@ -549,27 +549,35 @@ void SoftBodyDeformer::rebuild(int div) {
         }
     }
 
-    // 质量设置: 基于固定物理网格密度, 与曲线面积无关
-    // massPerParticle = totalMass / physDiv² (每粒子代表固定面积, 材质行为恒定)
-    // 嵌套曲线: 每嵌套一层, 内框区域粒子质量加倍 (2^(depth-1))
-    // 外框边缘到内框边缘: 用 smoothstep fade 平滑过渡
+    // 质量设置: 嵌套曲线 — 内框粒子总质量 = mult × 外框粒子总质量(基础)
+    // 先算每条曲线的粒子数, 再逐层计算: 不递归, 每层用外层的"基础"粒子数
     float gridCells = (float)(physDiv * physDiv);
     float massPerCurve = g_config.sbMass / gridCells;
     float massPerCloth = g_config.sbClothMass / gridCells;
     float invMassCloth = 1.0f / massPerCloth;
 
-    // 计算嵌套质量倍数: 收集该粒子所在各曲线的fade值, 降序排列
-    // 外层曲线=基础质量(1x), 第i层内曲线贡献 2^(i-1)*fade_i 的增量
-    auto nestingMassMult = [&](int idx) -> float {
+    // 预计算每条曲线的粒子数
+    int curveParticleCount[32] = {};
+    for (int idx : activeIndices) {
+        uint32_t mask = particles[idx].curveMask;
+        for (int ci = 0; ci < (int)curves.size() && ci < 32; ci++)
+            if (mask & (1u << ci)) curveParticleCount[ci]++;
+    }
+
+    // 嵌套质量倍率: 收集包含该粒子的各曲线(fade + 粒子数), 按粒子数降序排列
+    // 逐层顺序插值: ratio = prev_ratio * (1-fade) + target_ratio * fade
+    // target_ratio_k = mult * N_{k-1} / N_k (用外层基础粒子数, 非调整后)
+    auto nestingMassRatio = [&](int idx) -> float {
         auto& p = particles[idx];
         float mu = p.ndcX * 0.5f + 0.5f;
         float mv = p.ndcY * 0.5f + 0.5f;
         float iu = (mu - imgMinX) / rangeX;
         float iv = (mv - imgMinY) / rangeY;
 
-        float fades[32];
-        int nFades = 0;
-        for (int ci = 0; ci < (int)curves.size() && nFades < 32; ci++) {
+        struct Entry { float fade; int count; };
+        Entry entries[32];
+        int n = 0;
+        for (int ci = 0; ci < (int)curves.size() && n < 32; ci++) {
             const auto& c = curves[ci];
             if (iu < c.bbMin.x || iu > c.bbMax.x || iv < c.bbMin.y || iv > c.bbMax.y) continue;
             if (!pointInPolygon(iu, iv, c.densePath)) continue;
@@ -578,14 +586,25 @@ void SoftBodyDeformer::rebuild(int div) {
             float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
             float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
             float raw = std::min(dB / fadeRange, 1.0f);
-            fades[nFades++] = raw * raw * (3.0f - 2.0f * raw);
+            entries[n].fade = raw * raw * (3.0f - 2.0f * raw);
+            entries[n].count = curveParticleCount[ci];
+            n++;
         }
-        if (nFades <= 1) return 1.0f;
-        std::sort(fades, fades + nFades, std::greater<float>());
-        float mult = 1.0f;
-        for (int i = 1; i < nFades; i++)
-            mult += fades[i] * std::pow(g_config.sbNestingMassMult, (float)(i - 1));
-        return mult;
+        if (n <= 1) return 1.0f;
+        // 按粒子数降序 (外层在前)
+        std::sort(entries, entries + n, [](const Entry& a, const Entry& b) { return a.count > b.count; });
+        // 逐层顺序插值
+        float ratio = 1.0f;  // depth 1 = 基础质量
+        float mult = g_config.sbNestingMassMult;
+        for (int k = 1; k < n; k++) {
+            float N_outer = (float)entries[k - 1].count;
+            float N_inner = (float)entries[k].count;
+            if (N_inner < 1.0f) continue;
+            float targetRatio = mult * N_outer / N_inner;  // 内框总质量=mult×外框基础总质量
+            float f = entries[k].fade;
+            ratio = ratio * (1.0f - f) + targetRatio * f;
+        }
+        return ratio;
     };
 
     for (int idx : activeIndices) {
@@ -593,7 +612,7 @@ void SoftBodyDeformer::rebuild(int div) {
             if (hybridMode && particles[idx].curveIdx < 0)
                 particles[idx].invMass = invMassCloth;
             else
-                particles[idx].invMass = 1.0f / (massPerCurve * nestingMassMult(idx));
+                particles[idx].invMass = 1.0f / (massPerCurve * nestingMassRatio(idx));
         }
     }
 
@@ -816,22 +835,31 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
         }
     }
 
-    // 质量设置: 基于固定物理网格密度, 嵌套曲线质量加倍
+    // 质量设置: 嵌套曲线 — 内框粒子总质量 = mult × 外框粒子总质量(基础)
     float gridCells = (float)(physDiv * physDiv);
     float massPerCurve = g_config.sbMass / gridCells;
     float massPerCloth = g_config.sbClothMass / gridCells;
     float invMassCloth = 1.0f / massPerCloth;
 
-    auto nestingMassMultH = [&](int idx) -> float {
+    // 预计算每条曲线的粒子数
+    int curveParticleCountH[32] = {};
+    for (int idx : activeIndices) {
+        uint32_t mask = particles[idx].curveMask;
+        for (int ci = 0; ci < (int)curves.size() && ci < 31; ci++)
+            if (mask & (1u << (ci + 1))) curveParticleCountH[ci]++;
+    }
+
+    auto nestingMassRatioH = [&](int idx) -> float {
         auto& p = particles[idx];
         float mu = p.ndcX * 0.5f + 0.5f;
         float mv = p.ndcY * 0.5f + 0.5f;
         float iu = (mu - imgMinX) / rangeX;
         float iv = (mv - imgMinY) / rangeY;
 
-        float fades[32];
-        int nFades = 0;
-        for (int ci = 0; ci < (int)curves.size() && nFades < 32; ci++) {
+        struct Entry { float fade; int count; };
+        Entry entries[32];
+        int n = 0;
+        for (int ci = 0; ci < (int)curves.size() && n < 32; ci++) {
             const auto& c = curves[ci];
             if (iu < c.bbMin.x || iu > c.bbMax.x || iv < c.bbMin.y || iv > c.bbMax.y) continue;
             if (!pointInPolygon(iu, iv, c.densePath)) continue;
@@ -840,20 +868,29 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
             float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
             float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
             float raw = std::min(dB / fadeRange, 1.0f);
-            fades[nFades++] = raw * raw * (3.0f - 2.0f * raw);
+            entries[n].fade = raw * raw * (3.0f - 2.0f * raw);
+            entries[n].count = curveParticleCountH[ci];
+            n++;
         }
-        if (nFades <= 1) return 1.0f;
-        std::sort(fades, fades + nFades, std::greater<float>());
-        float mult = 1.0f;
-        for (int i = 1; i < nFades; i++)
-            mult += fades[i] * std::pow(g_config.sbNestingMassMult, (float)(i - 1));
-        return mult;
+        if (n <= 1) return 1.0f;
+        std::sort(entries, entries + n, [](const Entry& a, const Entry& b) { return a.count > b.count; });
+        float ratio = 1.0f;
+        float mult = g_config.sbNestingMassMult;
+        for (int k = 1; k < n; k++) {
+            float N_outer = (float)entries[k - 1].count;
+            float N_inner = (float)entries[k].count;
+            if (N_inner < 1.0f) continue;
+            float targetRatio = mult * N_outer / N_inner;
+            float f = entries[k].fade;
+            ratio = ratio * (1.0f - f) + targetRatio * f;
+        }
+        return ratio;
     };
 
     for (int idx : activeIndices) {
         if (particles[idx].invMass > 0) {
             if (particles[idx].curveIdx >= 0)
-                particles[idx].invMass = 1.0f / (massPerCurve * nestingMassMultH(idx));
+                particles[idx].invMass = 1.0f / (massPerCurve * nestingMassRatioH(idx));
             else
                 particles[idx].invMass = invMassCloth;
         }
