@@ -488,6 +488,16 @@ void KeyBindSystem::cancelCapture() {
 
 void KeyBindSystem::onCaptureInput(BindInputType type, int key, int modifiers) {
     if (!m_capturing) return;
+    // 限制同一操作最多3个绑定
+    int count = 0;
+    for (auto& b : m_bindings) {
+        if (b.action == m_capturingAction) count++;
+    }
+    if (count >= 3) {
+        m_capturing = false;
+        m_capturingAction.clear();
+        return;
+    }
     KeyBinding b;
     b.inputType = type;
     b.key = key;
@@ -542,11 +552,16 @@ void KeyBindSystem::renderTab() {
             ImGui::SameLine(0, 4);
         }
 
-        // 非固定操作：+ 添加 / 按键中... + 删除按钮（右对齐）
+        // 非固定操作：添加 / 按键中... + 删除按钮（右对齐）
         if (!act.fixedBinding) {
+            // 统计当前操作的绑定数
+            int bindCount = 0;
+            for (auto& b : m_bindings) {
+                if (b.action == act.name) bindCount++;
+            }
             if (m_capturing && m_capturingAction == act.name) {
                 ImGui::TextColored(ImVec4(1, 1, 0, 1), "%s", _("按键中...(Esc取消)"));
-            } else {
+            } else if (bindCount < 3) {
                 if (ImGui::SmallButton((std::string(_("添加")) + "##add_" + act.name).c_str())) {
                     startCapture(act.name);
                 }

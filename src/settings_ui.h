@@ -23,6 +23,9 @@ void renderSettingsWindow();
 // Check if settings window is open
 bool isSettingsOpen();
 
+// Check if a point (screen coordinates) is inside the settings window
+bool isPointInSettingsWindow(float x, float y);
+
 // Open/close settings window
 void openSettings();
 void closeSettings();

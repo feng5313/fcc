@@ -1042,8 +1042,8 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
       static bool s_settingsLmbWasDown = false;
       // 检测左键边缘触发（按下→松开后的那次按下）
       if (lmbDownNow && !s_settingsLmbWasDown) {
-        // 鼠标不在ImGui窗口上（即不在设置界面UI上）→ 点击的是图片区域 → 关闭设置
-        if (!ImGui::GetIO().WantCaptureMouse) {
+        // 鼠标不在设置窗口UI区域内 → 点击的是图片区域 → 关闭设置
+        if (!isPointInSettingsWindow((float)cursorPos.x, (float)cursorPos.y)) {
           closeSettings();
         }
       }

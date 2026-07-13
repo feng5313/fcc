@@ -261,6 +261,17 @@ void openSettings() { s_settingsOpen = true; }
 void closeSettings() { s_settingsOpen = false; }
 void toggleSettings() { s_settingsOpen = !s_settingsOpen; }
 
+// Settings window rect — recorded each frame by renderSettingsWindow
+static ImVec2 s_settingsWinPos(0, 0);
+static ImVec2 s_settingsWinSize(0, 0);
+static bool s_settingsWinValid = false;
+
+bool isPointInSettingsWindow(float x, float y) {
+    if (!s_settingsWinValid) return false;
+    return (x >= s_settingsWinPos.x && x <= s_settingsWinPos.x + s_settingsWinSize.x &&
+            y >= s_settingsWinPos.y && y <= s_settingsWinPos.y + s_settingsWinSize.y);
+}
+
 // ============================================================================
 // Right-click context menu
 // ============================================================================
@@ -354,6 +365,8 @@ static void configCheckbox(const char* label, bool* v) {
 void renderSettingsWindow() {
     if (!s_settingsOpen) return;
 
+    s_settingsWinValid = false;
+
     auto& v = g_viewer;
     float winW = std::min(900.0f, v.screenW * 0.8f);
     float maxH = v.screenH * 0.85f;
@@ -367,6 +380,11 @@ void renderSettingsWindow() {
     // 标签页切换时高度变化通过SetNextWindowSize(0,0)+AlwaysAutoResize自动处理
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
     ImGui::Begin(_("设置"), &s_settingsOpen, flags);
+
+    // Record settings window rect for click-outside detection
+    s_settingsWinPos = ImGui::GetWindowPos();
+    s_settingsWinSize = ImGui::GetWindowSize();
+    s_settingsWinValid = true;
 
     // 未激活标签页用灰色，激活的用蓝色，便于区分
     ImGui::PushStyleColor(ImGuiCol_Tab,       IM_COL32(80, 80, 80, 255));   // 未激活
