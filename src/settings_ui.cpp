@@ -29,6 +29,12 @@ static json s_userSettings;  // user overrides from icc.json
 enum class SettingsTab { Display, Physics, Input, Plugins };
 static SettingsTab s_currentTab = SettingsTab::Display;
 
+// Open settings window to a specific tab
+void openSettingsToTab(SettingsTab tab) {
+    s_currentTab = tab;
+    s_settingsOpen = true;
+}
+
 // ============================================================================
 // Load / Save icc.json
 // ============================================================================
@@ -294,6 +300,11 @@ void renderContextMenu() {
             ImGui::CloseCurrentPopup();
         }
         ImGui::Separator();
+        if (ImGui::MenuItem(_("键鼠设置"), "")) {
+            openSettingsToTab(SettingsTab::Input);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::Separator();
         if (ImGui::MenuItem(_("退出程序"), "Esc")) {
             g_viewer.shouldExit = true;
             ImGui::CloseCurrentPopup();
@@ -338,7 +349,8 @@ void renderSettingsWindow() {
     // Tab bar — 4 tabs only
     if (ImGui::BeginTabBar("##SettingsTabs")) {
         // ---- 显示相关 (显示+缩放+阴影+交互+语言) ----
-        if (ImGui::BeginTabItem(_("显示"))) {
+        if (ImGui::BeginTabItem(_("显示"), nullptr,
+            (s_currentTab == SettingsTab::Display) ? ImGuiTabItemFlags_SetSelected : 0)) {
             s_currentTab = SettingsTab::Display;
             ImGui::BeginChild("##DisplayScroll", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("显示"));
@@ -388,7 +400,8 @@ void renderSettingsWindow() {
         }
 
         // ---- 物理相关 (柔体+布料+微风) ----
-        if (ImGui::BeginTabItem(_("物理"))) {
+        if (ImGui::BeginTabItem(_("物理"), nullptr,
+            (s_currentTab == SettingsTab::Physics) ? ImGuiTabItemFlags_SetSelected : 0)) {
             s_currentTab = SettingsTab::Physics;
             ImGui::BeginChild("##PhysicsScroll", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("柔体"));

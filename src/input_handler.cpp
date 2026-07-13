@@ -996,6 +996,10 @@ static void processMouse(double curTime) {
   // WantCaptureMouse在鼠标位于主窗口时也为true，会导致所有鼠标操作被拦截。
   if (isSettingsOpen()) {
       v.isDragging = false;
+      // 更新RMB状态防止状态残留
+      bool rmbDownNow = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+      static bool s_settingsRmbWasDown = false;
+      s_settingsRmbWasDown = rmbDownNow;
       return;
   }
   bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
