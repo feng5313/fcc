@@ -494,14 +494,12 @@ void SoftBodyDeformer::rebuild(int div) {
         }
         if (curveHitCount > 0) {
             p.boundaryFade = fadeSum / curveHitCount;
-            float avgEdgeRatio = edgeRatioSum / curveHitCount;
-            if (!isEdgeVertex(i, j)) {
-                p.invMass = 1.0f;
-                freeCount++;
-                float velPhys = applyImpulse ? g_config.sbInitialImpulse * avgEdgeRatio : 0;
-                // 水平方向概率提高50%: Y分量减半
-                p.prevX = p.restX - cosf(impulseAngle) * velPhys;
-                p.prevY = p.restY - sinf(impulseAngle) * velPhys * 0.5f;
+            p.invMass = 1.0f;
+            freeCount++;
+            // 初始冲量: XY平面随机方向, 全值不衰减
+            if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
+                p.prevX = p.restX - cosf(impulseAngle) * g_config.sbInitialImpulse;
+                p.prevY = p.restY - sinf(impulseAngle) * g_config.sbInitialImpulse * 0.5f;
             }
         }
     }
@@ -747,10 +745,13 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                     clothAnchors[anchorSlot] = idx;
             } else if (isCurveEdge) {
                 // 曲线边缘: 正常柔体质量, 中等bf使PBD位移可见
-                // 布料拖动→PBD传播→边缘位移→带动柔体内部
                 p.invMass = 1.0f;
                 freeCount++;
-                p.boundaryFade = 0.5f;  // 边缘变形可见(50%), PBD从布料传播+直接拖动
+                p.boundaryFade = 0.5f;
+                if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
+                    p.prevX = p.restX - cosf(hybridImpulseAngle) * g_config.sbInitialImpulse;
+                    p.prevY = p.restY - sinf(hybridImpulseAngle) * g_config.sbInitialImpulse * 0.5f;
+                }
             } else {
                 p.invMass = 1.0f;
                 freeCount++;
@@ -758,9 +759,10 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
 
                 // 初始冲量: XY平面随机方向, 水平方向概率提高50%(Y分量减半)
                 if (curveHitCount > 0) {
-                    float velPhys = applyImpulse ? g_config.sbInitialImpulse * maxEdgeRatio : 0;
-                    p.prevX = p.restX - cosf(hybridImpulseAngle) * velPhys;
-                    p.prevY = p.restY - sinf(hybridImpulseAngle) * velPhys * 0.5f;
+                    if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
+                        p.prevX = p.restX - cosf(hybridImpulseAngle) * g_config.sbInitialImpulse;
+                        p.prevY = p.restY - sinf(hybridImpulseAngle) * g_config.sbInitialImpulse * 0.5f;
+                    }
                 } else if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
                     p.prevX = p.restX - cosf(hybridImpulseAngle) * g_config.sbClothInitialImpulse;
                     p.prevY = p.restY - sinf(hybridImpulseAngle) * g_config.sbClothInitialImpulse * 0.5f;
@@ -992,7 +994,7 @@ void SoftBodyDeformer::rebuildFullMesh() {
                 p.boundaryFade = -1.0f;
 
                 // 初始冲量: 直接物理位移(米), 随机方向, 水平概率提高50%(Y减半)
-                if (g_config.clothEnabled && g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
+                if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
                     p.prevX = p.restX - cosf(clothImpulseAngle) * g_config.sbClothInitialImpulse;
                     p.prevY = p.restY - sinf(clothImpulseAngle) * g_config.sbClothInitialImpulse * 0.5f;
                 }
