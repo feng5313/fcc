@@ -356,6 +356,11 @@ void renderSettingsWindow() {
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
     ImGui::Begin(_("设置"), &s_settingsOpen, flags);
 
+    // 未激活标签页用灰色，激活的用蓝色，便于区分
+    ImGui::PushStyleColor(ImGuiCol_Tab,       IM_COL32(80, 80, 80, 255));   // 未激活
+    ImGui::PushStyleColor(ImGuiCol_TabHovered,IM_COL32(100,110,130,255));   // 悬停（未激活）
+    ImGui::PushStyleColor(ImGuiCol_TabActive, IM_COL32(50, 90, 160, 255));  // 激活：蓝色
+
     if (ImGui::BeginTabBar("##SettingsTabs")) {
         // ---- 显示相关 (显示+缩放+阴影+交互+语言) ----
         if (ImGui::BeginTabItem(_("显示"), nullptr,
@@ -476,6 +481,7 @@ void renderSettingsWindow() {
 
         ImGui::EndTabBar();
     }
+    ImGui::PopStyleColor(3);
     s_forceTabSwitch = false;  // one-shot consumed
 
     ImGui::Separator();
