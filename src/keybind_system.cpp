@@ -162,6 +162,14 @@ void KeyBindSystem::initDefaults() {
         {"screenshot",       "截图保存到临时目录（F11）",                  "显示", false},
         {"toggle_pause",     "视频暂停/播放切换（空格键）",                "显示", false},
 
+        // Media keys
+        {"media_play_pause", "媒体键：播放/暂停",                         "媒体", false},
+        {"media_prev",       "媒体键：后退5秒",                           "媒体", false},
+        {"media_next",       "媒体键：前进5秒",                           "媒体", false},
+        {"volume_up",        "媒体键：音量增大",                           "媒体", false},
+        {"volume_down",      "媒体键：音量减小",                           "媒体", false},
+        {"volume_mute",      "媒体键：静音切换",                           "媒体", false},
+
         // Window
         {"resident_mode",    "切换驻留模式（S键）",                        "窗口", false},
         {"exit",             "退出程序（Esc/Enter/Q）",                    "窗口", false},
@@ -213,6 +221,14 @@ void KeyBindSystem::initDefaults() {
         {BindInputType::Keyboard, GLFW_KEY_W,     BIND_MOD_NONE, "toggle_wind",      "W"},
         {BindInputType::Keyboard, GLFW_KEY_F11,   BIND_MOD_NONE, "screenshot",       "F11"},
         {BindInputType::Keyboard, GLFW_KEY_SPACE, BIND_MOD_NONE, "toggle_pause",     "Space"},
+
+        // Media keys
+        {BindInputType::Keyboard, ICC_KEY_MEDIA_PLAY_PAUSE, BIND_MOD_NONE, "media_play_pause", "MediaPlay"},
+        {BindInputType::Keyboard, ICC_KEY_MEDIA_PREV_TRACK, BIND_MOD_NONE, "media_prev",       "MediaPrev"},
+        {BindInputType::Keyboard, ICC_KEY_MEDIA_NEXT_TRACK, BIND_MOD_NONE, "media_next",       "MediaNext"},
+        {BindInputType::Keyboard, ICC_KEY_VOLUME_UP,        BIND_MOD_NONE, "volume_up",        "VolUp"},
+        {BindInputType::Keyboard, ICC_KEY_VOLUME_DOWN,      BIND_MOD_NONE, "volume_down",      "VolDown"},
+        {BindInputType::Keyboard, ICC_KEY_VOLUME_MUTE,      BIND_MOD_NONE, "volume_mute",      "VolMute"},
 
         // Window
         {BindInputType::Keyboard, GLFW_KEY_S,     BIND_MOD_NONE, "resident_mode",    "S"},
@@ -396,6 +412,12 @@ const char* KeyBindSystem::keyName(int glfwKey) {
         case GLFW_KEY_HOME: return "Home";
         case GLFW_KEY_END: return "End";
         case GLFW_KEY_CAPS_LOCK: return "CapsLock";
+        case ICC_KEY_MEDIA_PLAY_PAUSE: return "MediaPlay";
+        case ICC_KEY_MEDIA_PREV_TRACK: return "MediaPrev";
+        case ICC_KEY_MEDIA_NEXT_TRACK: return "MediaNext";
+        case ICC_KEY_VOLUME_UP: return "VolUp";
+        case ICC_KEY_VOLUME_DOWN: return "VolDown";
+        case ICC_KEY_VOLUME_MUTE: return "VolMute";
         default: return "?";
     }
 }
@@ -481,64 +503,76 @@ void KeyBindSystem::onCaptureInput(BindInputType type, int key, int modifiers) {
 // ImGui tab rendering
 // ============================================================================
 void KeyBindSystem::renderTab() {
-    // Group actions by category
-    std::string currentCategory;
+    // 自适应布局：根据窗口宽度动态计算列宽
     float contentW = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
+    // 描述列宽 = 总宽的50%，最小200
+    float descW = std::max(200.0f, contentW * 0.5f);
+    // 按钮区宽度
+    float addBtnW = ImGui::CalcTextSize(_("添加")).x + 18.0f;
+    float delBtnW = ImGui::CalcTextSize(_("删除")).x + 18.0f;
+
+    std::string currentCategory;
     for (auto& act : m_actions) {
         if (act.category != currentCategory) {
             currentCategory = act.category;
             ImGui::Separator();
-            ImGui::Text("%s", currentCategory.c_str());
+            ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), "%s", _(currentCategory.c_str()));
             ImGui::Separator();
         }
 
         ImGui::PushID(act.name.c_str());
-        // 左侧：操作描述
-        ImGui::Text("%s", act.description.c_str());
-        ImGui::SameLine(280);
 
-        // 中间：显示已有绑定
+        // 左侧：操作描述（占据descW宽度）
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%s", _(act.description.c_str()));
+
+        // 中间：绑定列表（在描述右侧）
+        ImGui::SameLine(descW);
         bool first = true;
         for (int i = 0; i < (int)m_bindings.size(); i++) {
             if (m_bindings[i].action != act.name) continue;
             std::string label = formatBinding(m_bindings[i]);
-            if (!first) ImGui::SameLine();
+            if (!first) ImGui::SameLine(0, 4);
             first = false;
             if (act.fixedBinding) {
                 ImGui::TextDisabled("[%s]", label.c_str());
             } else {
-                ImGui::Text("%s", label.c_str());
+                ImGui::TextUnformatted(label.c_str());
             }
-            ImGui::SameLine();
+            ImGui::SameLine(0, 4);
         }
 
-        // 非固定操作：+ 添加按钮
+        // 非固定操作：+ 添加 / 按键中... + 删除按钮（右对齐）
         if (!act.fixedBinding) {
             if (m_capturing && m_capturingAction == act.name) {
-                ImGui::TextColored(ImVec4(1, 1, 0, 1), "%s", _("按键中... (Esc取消)"));
+                ImGui::TextColored(ImVec4(1, 1, 0, 1), "%s", _("按键中...(Esc取消)"));
             } else {
-                if (ImGui::SmallButton((std::string(_("+ 添加")) + "##" + act.name).c_str())) {
+                if (ImGui::SmallButton((std::string(_("添加")) + "##add_" + act.name).c_str())) {
                     startCapture(act.name);
                 }
             }
 
-            // 右对齐：删除按钮（删除该操作的所有非固定绑定中的最后一个，或逐个删除）
-            // 遍历绑定，为每个非固定绑定在右侧显示删除按钮
+            // 右对齐删除按钮
+            bool hasNonFixed = false;
+            int firstNonFixedIdx = -1;
             for (int i = 0; i < (int)m_bindings.size(); i++) {
-                if (m_bindings[i].action != act.name) continue;
-                ImGui::PushID(i);
-                // 右对齐删除按钮
-                float btnSize = ImGui::CalcTextSize(_("删除")).x + 14.0f;
-                ImGui::SameLine(contentW - btnSize);
-                if (ImGui::SmallButton((std::string(_("删除")) + "##" + std::to_string(i)).c_str())) {
-                    removeBinding(i);
+                if (m_bindings[i].action == act.name && !isFixedBinding(act.name)) {
+                    hasNonFixed = true;
+                    firstNonFixedIdx = i;
+                    break;
+                }
+            }
+            if (hasNonFixed && firstNonFixedIdx >= 0) {
+                ImGui::SameLine(contentW - delBtnW);
+                ImGui::PushID(firstNonFixedIdx);
+                if (ImGui::SmallButton((std::string(_("删除")) + "##del_" + act.name).c_str())) {
+                    removeBinding(firstNonFixedIdx);
                     settingsSave();
                     ImGui::PopID();
                     ImGui::PopID();
                     goto nextAction;
                 }
                 ImGui::PopID();
-                break; // 每行只显示一个删除按钮（对应第一个非固定绑定）
             }
         }
 

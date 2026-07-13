@@ -8,6 +8,7 @@
 #include "image_ops.h"
 #include "image_save.h"
 #include "keybind_system.h"
+#include "i18n.h"
 #include "log.h"
 #include "renderer.h" // 用于 g_window
 #include "softbody.h"
@@ -34,6 +35,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <map>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -94,6 +96,13 @@ static const VKMapEntry g_vkToGlfw[] = {
   {0x78, 298}, {0x79, 299}, {0x7A, 300}, {0x7B, 301},
   {0xBA, 59}, {0xBB, 61}, {0xBC, 44}, {0xBD, 45}, {0xBE, 46},
   {0xBF, 47}, {0xDB, 91}, {0xDC, 92}, {0xDD, 93}, {0xC0, 96},
+  // Media keys (VK -> ICC extended key codes)
+  {VK_MEDIA_PLAY_PAUSE, ICC_KEY_MEDIA_PLAY_PAUSE},
+  {VK_MEDIA_PREV_TRACK, ICC_KEY_MEDIA_PREV_TRACK},
+  {VK_MEDIA_NEXT_TRACK, ICC_KEY_MEDIA_NEXT_TRACK},
+  {VK_VOLUME_UP,        ICC_KEY_VOLUME_UP},
+  {VK_VOLUME_DOWN,      ICC_KEY_VOLUME_DOWN},
+  {VK_VOLUME_MUTE,      ICC_KEY_VOLUME_MUTE},
 };
 static constexpr int g_vkToGlfwCount = sizeof(g_vkToGlfw) / sizeof(g_vkToGlfw[0]);
 
@@ -284,10 +293,10 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
       g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
       g_overlay.hoverCurveIdx = -1;
       g_overlay.hoverAnchorIdx = -1;
-      v.showToast("曲线已删除");
+      v.showToast(_("曲线已删除"));
     } else {
       g_overlay.deleteCurrentCurves();
-      v.showToast("所有曲线已删除");
+      v.showToast(_("所有曲线已删除"));
     }
     v.needsUpdate = true;
     break;
@@ -632,15 +641,15 @@ static void processKeyboard(double curTime) {
         g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
         g_overlay.hoverCurveIdx = -1;
         g_overlay.hoverAnchorIdx = -1;
-        v.showToast("曲线已删除");
+        v.showToast(_("曲线已删除"));
       } else {
         g_overlay.deleteCurrentCurves();
-        v.showToast("所有曲线已删除");
+        v.showToast(_("所有曲线已删除"));
       }
       v.needsUpdate = true;
     } else if (action == "delete_all_curves") {
       g_overlay.deleteCurrentCurves();
-      v.showToast("所有曲线已删除");
+      v.showToast(_("所有曲线已删除"));
       v.needsUpdate = true;
     } else if (action == "delete_file") {
       std::string path = v.images.source(v.images.currentIndex());
@@ -664,14 +673,14 @@ static void processKeyboard(double curTime) {
           v.showToast("已删除: " + filename);
         }
       } else {
-        v.showToast("删除失败");
+        v.showToast(_("删除失败"));
       }
     } else if (action == "save_image") {
       std::string src = v.images.source(v.images.currentIndex());
       if (!src.empty() && !v.isVideo && !v.isAnimatedGif) {
         showSaveAsDialog();
       } else if (v.isVideo || v.isAnimatedGif) {
-        v.showToast("不支持视频格式转换");
+        v.showToast(_("不支持视频格式转换"));
       }
     } else if (action == "resident_mode") {
       v.residentMode = !v.residentMode;
@@ -689,7 +698,7 @@ static void processKeyboard(double curTime) {
           snprintf(msg, sizeof(msg), "已复制 %d 条曲线", n);
           v.showToast(msg);
         } else {
-          v.showToast("无曲线可复制");
+          v.showToast(_("无曲线可复制"));
         }
       } else {
         // 非线框模式: 复制文件到系统剪贴板
@@ -734,7 +743,7 @@ static void processKeyboard(double curTime) {
           v.showToast(msg);
           v.needsUpdate = true;
         } else {
-          v.showToast("剪贴板为空");
+          v.showToast(_("剪贴板为空"));
         }
       }
     } else if (action == "cut_curve") {
@@ -747,7 +756,7 @@ static void processKeyboard(double curTime) {
           snprintf(msg, sizeof(msg), "已剪切 %d 条曲线", n);
           v.showToast(msg);
         } else {
-          v.showToast("无曲线可剪切");
+          v.showToast(_("无曲线可剪切"));
         }
         v.needsUpdate = true;
       }
@@ -761,220 +770,229 @@ static void processKeyboard(double curTime) {
         v.showToast("重做");
         v.needsUpdate = true;
       }
-    }
-  }
-
-  // 多媒体键（系统键，不走keybind系统）
-  {
-    bool isMedia = (v.isVideo || v.isAnimatedGif) && v.videoPlayer;
-    static bool s_mediaPlayWasDown = false;
-    bool mediaPlayNow = (GetAsyncKeyState(VK_MEDIA_PLAY_PAUSE) & 0x8000) != 0;
-    if (mediaPlayNow && !s_mediaPlayWasDown && isMedia) {
-      v.videoPlayer->togglePause();
-      v.showToast(v.videoPlayer->isPaused() ? "暂停" : "播放");
-    }
-    s_mediaPlayWasDown = mediaPlayNow;
-
-    static bool s_mediaPrevWasDown = false;
-    bool mediaPrevNow = (GetAsyncKeyState(VK_MEDIA_PREV_TRACK) & 0x8000) != 0;
-    if (mediaPrevNow && !s_mediaPrevWasDown && isMedia) {
-      v.videoPlayer->seekRelative(-5.0);
-      v.showInfoBar();
-    }
-    s_mediaPrevWasDown = mediaPrevNow;
-
-    static bool s_mediaNextWasDown = false;
-    bool mediaNextNow = (GetAsyncKeyState(VK_MEDIA_NEXT_TRACK) & 0x8000) != 0;
-    if (mediaNextNow && !s_mediaNextWasDown && isMedia) {
-      v.videoPlayer->seekRelative(5.0);
-      v.showInfoBar();
-    }
-    s_mediaNextWasDown = mediaNextNow;
-
-    static bool s_volUpWasDown = false;
-    bool volUpNow = (GetAsyncKeyState(VK_VOLUME_UP) & 0x8000) != 0;
-    if (volUpNow && !s_volUpWasDown && isMedia) {
-      int nv = std::min(100, v.videoVolume + 5);
-      if (nv != v.videoVolume) {
-        v.videoVolume = nv;
-        v.videoPlayer->setVolume(nv);
-        char m[64]; snprintf(m, sizeof(m), "音量: %d%%", nv);
-        v.showToast(m);
-      }
-    }
-    s_volUpWasDown = volUpNow;
-
-    static bool s_volDnWasDown = false;
-    bool volDnNow = (GetAsyncKeyState(VK_VOLUME_DOWN) & 0x8000) != 0;
-    if (volDnNow && !s_volDnWasDown && isMedia) {
-      int nv = std::max(0, v.videoVolume - 5);
-      if (nv != v.videoVolume) {
-        v.videoVolume = nv;
-        v.videoPlayer->setVolume(nv);
-        char m[64]; snprintf(m, sizeof(m), "音量: %d%%", nv);
-        v.showToast(m);
-      }
-    }
-    s_volDnWasDown = volDnNow;
-
-    static bool s_volMuteWasDown = false;
-    static int s_mutedVolBackup = -1;
-    bool volMuteNow = (GetAsyncKeyState(VK_VOLUME_MUTE) & 0x8000) != 0;
-    if (volMuteNow && !s_volMuteWasDown && isMedia) {
-      if (v.videoVolume > 0) {
-        s_mutedVolBackup = v.videoVolume;
-        v.videoVolume = 0;
-        v.videoPlayer->setVolume(0);
-        v.showToast("静音");
-      } else {
-        v.videoVolume = s_mutedVolBackup > 0 ? s_mutedVolBackup : 50;
-        v.videoPlayer->setVolume(v.videoVolume);
-        char m[64]; snprintf(m, sizeof(m), "音量: %d%%", v.videoVolume);
-        v.showToast(m);
-      }
-    }
-    s_volMuteWasDown = volMuteNow;
-  }
-
-  // ========================================================================
-  // 方向键：复杂的modifier组合+长按重复逻辑
-  // 仍通过keybind系统查找action，但保留长按连续触发
-  // ========================================================================
-
-  // Alt+方向键：微调图像位置（非Ctrl+Alt时）
-  if (alt && !ctrl) {
-    float step = 60.0f;
-    auto doNudge = [&](int vk, float ddx, float ddy) {
-      if (GetAsyncKeyState(vk) & 0x8000) {
-        static double s_last = 0;
-        if (curTime - s_last > 0.05) {
-          v.targetOffsetX += ddx;
-          v.targetOffsetY += ddy;
-          v.offsetAnimating = true;
-          v.needsUpdate = true;
-          v.showInfoBar();
-          s_last = curTime;
-        }
-      }
-    };
-    doNudge(VK_LEFT, -step, 0);
-    doNudge(VK_RIGHT, step, 0);
-    doNudge(VK_UP, 0, -step);
-    doNudge(VK_DOWN, 0, step);
-  }
-
-  // Shift+方向键：视频控制（连续触发）
-  if (shift && (v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
-    auto doShift = [&](int vk, auto fn) {
-      if (GetAsyncKeyState(vk) & 0x8000) {
-        static double s_last = 0;
-        if (curTime - s_last > 0.2) {
-          fn();
-          v.showInfoBar();
-          s_last = curTime;
-        }
-      }
-    };
-    doShift(VK_LEFT, [&] { v.videoPlayer->seekRelative(-5.0); });
-    doShift(VK_RIGHT, [&] { v.videoPlayer->seekRelative(5.0); });
-    doShift(VK_UP, [&] {
-      double sp = v.videoPlayer->speed() + 0.1;
-      v.videoPlayer->setSpeed(sp);
-      char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100);
-      v.showToast(m);
-    });
-    doShift(VK_DOWN, [&] {
-      double sp = v.videoPlayer->speed() - 0.1;
-      v.videoPlayer->setSpeed(sp);
-      char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100);
-      v.showToast(m);
-    });
-  } else if (!alt || ctrl) {
-    // 常规方向键（边缘触发首次 + 长按后连续触发）
-    auto doArrow = [&](int vk, bool &wasDown, double &holdStart,
-                       double &lastRepeat, auto fn) {
-      bool now = (GetAsyncKeyState(vk) & 0x8000) != 0;
-      if (now && !wasDown) {
-        fn();
-        holdStart = curTime;
-        lastRepeat = curTime;
-      } else if (now && wasDown) {
-        if (curTime - holdStart >= g_config.keyHoldDelay &&
-            curTime - lastRepeat >= 1.0 / g_config.keyRepeatRate) {
-          fn();
-          lastRepeat = curTime;
-        }
-      }
-      wasDown = now;
-    };
-    static double s_leftHold = 0, s_leftRep = 0, s_rightHold = 0, s_rightRep = 0;
-    static double s_upHold = 0, s_upRep = 0, s_downHold = 0, s_downRep = 0;
-    static bool s_leftDown = false, s_rightDown = false, s_upDown = false, s_downDown = false;
-
-    doArrow(VK_LEFT, s_leftDown, s_leftHold, s_leftRep, [&] {
-      if (ctrl && alt) {
-        // Ctrl+Alt+左：逆时针10度
-        rotateBy(-10);
-        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string src = v.images.source(v.images.currentIndex());
-        v.imageRotations[src] = rotVal;
-        std::string normSrc = src;
-        for (auto &c : normSrc) if (c == '\\') c = '/';
-        v.imageRotations[normSrc] = rotVal;
-        g_overlay.save(g_overlay.currentImage);
-        v.showInfoBar();
-      } else if (ctrl) {
-        // Ctrl+左：逆时针90度
-        rotateBy90(-90);
-        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string src = v.images.source(v.images.currentIndex());
-        v.imageRotations[src] = rotVal;
-        std::string normSrc = src;
-        for (auto &c : normSrc) if (c == '\\') c = '/';
-        v.imageRotations[normSrc] = rotVal;
-        g_overlay.save(g_overlay.currentImage);
-        v.showInfoBar();
-      } else {
-        showImageSkipSmall(-1);
-      }
-    });
-    doArrow(VK_RIGHT, s_rightDown, s_rightHold, s_rightRep, [&] {
-      if (ctrl && alt) {
-        rotateBy(10);
-        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string src = v.images.source(v.images.currentIndex());
-        v.imageRotations[src] = rotVal;
-        std::string normSrc = src;
-        for (auto &c : normSrc) if (c == '\\') c = '/';
-        v.imageRotations[normSrc] = rotVal;
-        g_overlay.save(g_overlay.currentImage);
-        v.showInfoBar();
-      } else if (ctrl) {
-        rotateBy90(90);
-        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string src = v.images.source(v.images.currentIndex());
-        v.imageRotations[src] = rotVal;
-        std::string normSrc = src;
-        for (auto &c : normSrc) if (c == '\\') c = '/';
-        v.imageRotations[normSrc] = rotVal;
-        g_overlay.save(g_overlay.currentImage);
-        v.showInfoBar();
-      } else {
-        showImageSkipSmall(1);
-      }
-    });
-    doArrow(VK_UP, s_upDown, s_upHold, s_upRep, [&] {
+    } else if (action == "next_image") {
+      showImageSkipSmall(1);
+    } else if (action == "prev_image") {
+      showImageSkipSmall(-1);
+    } else if (action == "zoom_in") {
       float step = g_config.keyboardZoomFactor;
-      bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-      if (ctrlDown) step = 1.0f + (step - 1.0f) * g_config.ctrlZoomSpeed;
       applyZoomFactor(step);
-    });
-    doArrow(VK_DOWN, s_downDown, s_downHold, s_downRep, [&] {
+    } else if (action == "zoom_out") {
       float step = g_config.keyboardZoomFactor;
-      bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-      if (ctrlDown) step = 1.0f + (step - 1.0f) * g_config.ctrlZoomSpeed;
       applyZoomFactor(1.0f / step);
-    });
+    } else if (action == "nudge_left") {
+      v.targetOffsetX -= 60.0f;
+      v.offsetAnimating = true; v.needsUpdate = true; v.showInfoBar();
+    } else if (action == "nudge_right") {
+      v.targetOffsetX += 60.0f;
+      v.offsetAnimating = true; v.needsUpdate = true; v.showInfoBar();
+    } else if (action == "nudge_up") {
+      v.targetOffsetY -= 60.0f;
+      v.offsetAnimating = true; v.needsUpdate = true; v.showInfoBar();
+    } else if (action == "nudge_down") {
+      v.targetOffsetY += 60.0f;
+      v.offsetAnimating = true; v.needsUpdate = true; v.showInfoBar();
+    } else if (action == "video_seek_back") {
+      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+        v.videoPlayer->seekRelative(-5.0); v.showInfoBar();
+      }
+    } else if (action == "video_seek_fwd") {
+      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+        v.videoPlayer->seekRelative(5.0); v.showInfoBar();
+      }
+    } else if (action == "video_speed_up") {
+      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+        double sp = v.videoPlayer->speed() + 0.1;
+        v.videoPlayer->setSpeed(sp);
+        char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
+      }
+    } else if (action == "video_speed_dn") {
+      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+        double sp = v.videoPlayer->speed() - 0.1;
+        v.videoPlayer->setSpeed(sp);
+        char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
+      }
+    } else if (action == "rotate_cw_fine") {
+      rotateBy(10);
+      int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+      std::string src = v.images.source(v.images.currentIndex());
+      v.imageRotations[src] = rotVal;
+      std::string normSrc = src; for (auto &c : normSrc) if (c == '\\') c = '/';
+      v.imageRotations[normSrc] = rotVal;
+      g_overlay.save(g_overlay.currentImage); v.showInfoBar();
+    } else if (action == "rotate_ccw_fine") {
+      rotateBy(-10);
+      int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+      std::string src = v.images.source(v.images.currentIndex());
+      v.imageRotations[src] = rotVal;
+      std::string normSrc = src; for (auto &c : normSrc) if (c == '\\') c = '/';
+      v.imageRotations[normSrc] = rotVal;
+      g_overlay.save(g_overlay.currentImage); v.showInfoBar();
+    } else if (action == "rotate_cw_90") {
+      rotateBy90(90);
+      int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+      std::string src = v.images.source(v.images.currentIndex());
+      v.imageRotations[src] = rotVal;
+      std::string normSrc = src; for (auto &c : normSrc) if (c == '\\') c = '/';
+      v.imageRotations[normSrc] = rotVal;
+      g_overlay.save(g_overlay.currentImage); v.showInfoBar();
+    } else if (action == "rotate_ccw_90") {
+      rotateBy90(-90);
+      int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+      std::string src = v.images.source(v.images.currentIndex());
+      v.imageRotations[src] = rotVal;
+      std::string normSrc = src; for (auto &c : normSrc) if (c == '\\') c = '/';
+      v.imageRotations[normSrc] = rotVal;
+      g_overlay.save(g_overlay.currentImage); v.showInfoBar();
+    } else if (action == "media_play_pause") {
+      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+        v.videoPlayer->togglePause();
+        v.showToast(v.videoPlayer->isPaused() ? "暂停" : "播放");
+      }
+    } else if (action == "media_prev") {
+      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+        v.videoPlayer->seekRelative(-5.0); v.showInfoBar();
+      }
+    } else if (action == "media_next") {
+      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+        v.videoPlayer->seekRelative(5.0); v.showInfoBar();
+      }
+    } else if (action == "volume_up") {
+      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+        int nv = std::min(100, v.videoVolume + 5);
+        if (nv != v.videoVolume) {
+          v.videoVolume = nv; v.videoPlayer->setVolume(nv);
+          char m[64]; snprintf(m, sizeof(m), "音量: %d%%", nv); v.showToast(m);
+        }
+      }
+    } else if (action == "volume_down") {
+      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+        int nv = std::max(0, v.videoVolume - 5);
+        if (nv != v.videoVolume) {
+          v.videoVolume = nv; v.videoPlayer->setVolume(nv);
+          char m[64]; snprintf(m, sizeof(m), "音量: %d%%", nv); v.showToast(m);
+        }
+      }
+    } else if (action == "volume_mute") {
+      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+        static int s_mutedVolBackup = -1;
+        if (v.videoVolume > 0) {
+          s_mutedVolBackup = v.videoVolume;
+          v.videoVolume = 0; v.videoPlayer->setVolume(0);
+          v.showToast("静音");
+        } else {
+          v.videoVolume = s_mutedVolBackup > 0 ? s_mutedVolBackup : 50;
+          v.videoPlayer->setVolume(v.videoVolume);
+          char m[64]; snprintf(m, sizeof(m), "音量: %d%%", v.videoVolume); v.showToast(m);
+        }
+      }
+    }
+  }
+
+  // ========================================================================
+  // 带长按重复的keybind驱动操作（方向键等需要连续触发的操作）
+  // 扫描需要repeat的按键，用findAction查找action，用config的repeat参数控制频率
+  // ========================================================================
+  {
+    // 需要长按repeat的action集合
+    auto isRepeatable = [](const std::string& action) -> bool {
+      return action == "next_image" || action == "prev_image" ||
+             action == "zoom_in" || action == "zoom_out" ||
+             action == "nudge_left" || action == "nudge_right" ||
+             action == "nudge_up" || action == "nudge_down" ||
+             action == "video_seek_back" || action == "video_seek_fwd" ||
+             action == "video_speed_up" || action == "video_speed_dn" ||
+             action == "rotate_cw_fine" || action == "rotate_ccw_fine";
+    };
+
+    // 用于长按repeat的状态
+    struct RepeatState { bool wasDown; double holdStart; double lastRepeat; };
+    static std::map<int, RepeatState> s_repeatStates; // key=glfwKey
+
+    for (int i = 0; i < g_vkToGlfwCount; i++) {
+      int glfwKey = g_vkToGlfw[i].glfw;
+      bool down = (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
+
+      // 用专属mods（当前实际按下的修饰键）
+      int repMods = getCurrentMods();
+      std::string action = keybinds().findAction(BindInputType::Keyboard, glfwKey, repMods);
+      if (action.empty() || !isRepeatable(action)) {
+        // 更新状态防止残留
+        if (s_repeatStates.count(glfwKey)) {
+          s_repeatStates[glfwKey].wasDown = down;
+        }
+        continue;
+      }
+
+      auto& st = s_repeatStates[glfwKey];
+      if (down && !st.wasDown) {
+        // 边缘触发：首次按下执行一次（复用上面的dispatch）
+        // 这里直接调用executeAction
+        // 注意：上面的统一扫描已经处理了首次边缘触发，但那需要key+mods完全匹配
+        // 对于repeatable操作，我们在这里统一处理边缘+repeat
+        // 但需要避免与上面统一扫描重复——上面扫描的g_keyWasDown已经更新了
+        // 所以这里只处理repeat（wasDown=true && down=true的情况）
+        st.holdStart = curTime;
+        st.lastRepeat = curTime;
+      } else if (down && st.wasDown) {
+        // 长按repeat
+        if (curTime - st.holdStart >= g_config.keyHoldDelay &&
+            curTime - st.lastRepeat >= 1.0 / g_config.keyRepeatRate) {
+          // 执行action
+          if (action == "next_image") showImageSkipSmall(1);
+          else if (action == "prev_image") showImageSkipSmall(-1);
+          else if (action == "zoom_in") {
+            float step = g_config.keyboardZoomFactor;
+            if (ctrl) step = 1.0f + (step - 1.0f) * g_config.ctrlZoomSpeed;
+            applyZoomFactor(step);
+          } else if (action == "zoom_out") {
+            float step = g_config.keyboardZoomFactor;
+            if (ctrl) step = 1.0f + (step - 1.0f) * g_config.ctrlZoomSpeed;
+            applyZoomFactor(1.0f / step);
+          } else if (action == "nudge_left") {
+            v.targetOffsetX -= 60.0f; v.offsetAnimating = true; v.needsUpdate = true; v.showInfoBar();
+          } else if (action == "nudge_right") {
+            v.targetOffsetX += 60.0f; v.offsetAnimating = true; v.needsUpdate = true; v.showInfoBar();
+          } else if (action == "nudge_up") {
+            v.targetOffsetY -= 60.0f; v.offsetAnimating = true; v.needsUpdate = true; v.showInfoBar();
+          } else if (action == "nudge_down") {
+            v.targetOffsetY += 60.0f; v.offsetAnimating = true; v.needsUpdate = true; v.showInfoBar();
+          } else if (action == "video_seek_back") {
+            if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) { v.videoPlayer->seekRelative(-5.0); v.showInfoBar(); }
+          } else if (action == "video_seek_fwd") {
+            if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) { v.videoPlayer->seekRelative(5.0); v.showInfoBar(); }
+          } else if (action == "video_speed_up") {
+            if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+              double sp = v.videoPlayer->speed() + 0.1; v.videoPlayer->setSpeed(sp);
+              char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
+            }
+          } else if (action == "video_speed_dn") {
+            if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+              double sp = v.videoPlayer->speed() - 0.1; v.videoPlayer->setSpeed(sp);
+              char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
+            }
+          } else if (action == "rotate_cw_fine") {
+            rotateBy(10);
+            int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+            std::string src = v.images.source(v.images.currentIndex());
+            v.imageRotations[src] = rotVal;
+            std::string normSrc = src; for (auto &c : normSrc) if (c == '\\') c = '/';
+            v.imageRotations[normSrc] = rotVal;
+            g_overlay.save(g_overlay.currentImage); v.showInfoBar();
+          } else if (action == "rotate_ccw_fine") {
+            rotateBy(-10);
+            int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+            std::string src = v.images.source(v.images.currentIndex());
+            v.imageRotations[src] = rotVal;
+            std::string normSrc = src; for (auto &c : normSrc) if (c == '\\') c = '/';
+            v.imageRotations[normSrc] = rotVal;
+            g_overlay.save(g_overlay.currentImage); v.showInfoBar();
+          }
+          st.lastRepeat = curTime;
+        }
+      }
+      st.wasDown = down;
+    }
   }
 }
 

@@ -26,6 +26,15 @@ enum BindModifier : int {
     BIND_MOD_ALT   = 1 << 2,
 };
 
+// Extended key codes for media keys (beyond GLFW range)
+// These use VK codes directly with 0x1000 offset to avoid collision
+#define ICC_KEY_MEDIA_PLAY_PAUSE  0x1100  // VK_MEDIA_PLAY_PAUSE
+#define ICC_KEY_MEDIA_PREV_TRACK  0x1101  // VK_MEDIA_PREV_TRACK
+#define ICC_KEY_MEDIA_NEXT_TRACK  0x1102  // VK_MEDIA_NEXT_TRACK
+#define ICC_KEY_VOLUME_UP         0x1103  // VK_VOLUME_UP
+#define ICC_KEY_VOLUME_DOWN       0x1104  // VK_VOLUME_DOWN
+#define ICC_KEY_VOLUME_MUTE       0x1105  // VK_VOLUME_MUTE
+
 // A single binding: input type + key/button + modifiers
 struct KeyBinding {
     BindInputType inputType;
