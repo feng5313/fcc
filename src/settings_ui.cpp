@@ -573,12 +573,12 @@ void renderSettingsWindow() {
     float imgCX = v.screenW * 0.5f + v.offsetX;
     float imgCY = v.screenH * 0.5f + v.offsetY;
     ImGui::SetNextWindowSize(ImVec2(winW, 0), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(winW, 80), ImVec2(winW, maxH));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(winW, 200), ImVec2(winW, maxH));
     ImGui::SetNextWindowPos(ImVec2(imgCX - winW * 0.5f, imgCY * 0.5f), ImGuiCond_Appearing);
 
-    // 用AlwaysAutoResize让窗口高度跟随内容自适应
-    // 标签页切换时高度变化通过SetNextWindowSize(0,0)+AlwaysAutoResize自动处理
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
+    // 不用AlwaysAutoResize — 改用AutoSize + 内容滚动
+    // ImGuiTabItem 会在内容超过窗口时自动给tab区域加滚动条
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
     ImGui::Begin(_("设置"), &s_settingsOpen, flags);
 
     // Record settings window rect for click-outside detection
