@@ -82,7 +82,7 @@ struct OverlayState {
     }
 
     void setCurrentImage(const std::string& path);
-    void addCurveFromFreehand(const std::vector<ImVec2>& normalizedPoints, int numAnchors);
+    bool addCurveFromFreehand(const std::vector<ImVec2>& normalizedPoints, int numAnchors);
     void deleteCurrentCurves();
     void deleteCurve(int curveIdx);
     void toggleVisible() { visible = !visible; }

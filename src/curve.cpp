@@ -34,14 +34,16 @@ void OverlayState::setCurrentImage(const std::string& path) {
     }
 }
 
-void OverlayState::addCurveFromFreehand(const std::vector<ImVec2>& normalizedPoints, int numAnchors) {
-    if (normalizedPoints.size() < 3) return;
+bool OverlayState::addCurveFromFreehand(const std::vector<ImVec2>& normalizedPoints, int numAnchors) {
+    if (normalizedPoints.size() < 3) return false;
     std::vector<ImVec2> anchors = fitAnchors(normalizedPoints, numAnchors);
     if (anchors.size() >= 3) {
         pushUndo();
         currentCurves().push_back(BezierCurve{anchors});
         save(currentImage);
+        return true;
     }
+    return false;
 }
 
 void OverlayState::deleteCurrentCurves() {

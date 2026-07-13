@@ -1021,13 +1021,19 @@ static void processMouse(double curTime) {
                 ImVec2 lineStart, lineEnd;
                 if (isApproximatelyLinear(normPoints, 8.0f, lineStart, lineEnd)) {
                     auto circle = circleAnchors(lineStart, lineEnd, g_config.bezierControlPoints, dispW, dispH);
-                    g_overlay.pushUndo();
-                    g_overlay.currentCurves().push_back(BezierCurve{circle});
-                    g_overlay.save(g_overlay.currentImage);
-                    v.showToast("已添加圆形");
+                    if (circle.size() >= 3) {
+                        g_overlay.pushUndo();
+                        g_overlay.currentCurves().push_back(BezierCurve{circle});
+                        g_overlay.save(g_overlay.currentImage);
+                        v.showToast("已添加圆形");
+                    } else {
+                        v.showToast("拖拽太短");
+                    }
                 } else {
-                    g_overlay.addCurveFromFreehand(normPoints, g_config.bezierControlPoints);
-                    v.showToast("已添加曲线");
+                    if (g_overlay.addCurveFromFreehand(normPoints, g_config.bezierControlPoints))
+                        v.showToast("已添加曲线");
+                    else
+                        v.showToast("拖拽太短");
                 }
             }
             g_overlay.isDrawing = false;
