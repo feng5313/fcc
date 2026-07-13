@@ -944,8 +944,7 @@ static void processMouse(double curTime) {
             // 已开始拖动(移动超过阈值) → 禁止长按; 按住不动 → 允许长按
             bool activelyDragging = moveDist > g_config.dragThreshold;
             if (!activelyDragging &&
-                holdDur >= g_config.rmbHoldDuration && holdDur <= g_config.longPressMaxDuration &&
-                moveDist < g_config.dragThreshold * 3) {
+                holdDur >= g_config.rmbHoldDuration && holdDur <= g_config.longPressMaxDuration) {
                 s_rmbLongPressed = true;
                 g_overlay.isDrawing = false;
                 g_overlay.drawPoints.clear();
@@ -955,7 +954,12 @@ static void processMouse(double curTime) {
                 }
             }
         } else {
-            if (curTime - s_rmbDownTime > g_config.longPressMaxDuration)
+            // 长按已触发, 但用户随后开始拖动 → 取消长按
+            float moveDist = std::sqrt(
+                (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
+                (float)std::pow(cursorPos.y - s_rmbDownY, 2));
+            if (moveDist > g_config.dragThreshold ||
+                curTime - s_rmbDownTime > g_config.longPressMaxDuration)
                 s_rmbLongPressed = false;
         }
         // 拖拽优先于绘制: 先处理drag, 再处理绘制
