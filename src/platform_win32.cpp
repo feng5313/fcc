@@ -11,6 +11,9 @@
 #include "config.h"
 #include "settings_ui.h"
 
+#include <imgui.h>
+#include <imgui_internal.h>
+
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -186,12 +189,26 @@ void updateWindowHitRegion() {
             DeleteObject(panel);
         }
     }
-    // 设置窗口/右键菜单打开时：命中区域扩展为整个屏幕
-    // SetWindowRgn会裁剪DComp渲染，必须覆盖设置窗口的区域
+    // 设置窗口/右键菜单打开时：命中区域 = 图片区域 ∪ 设置窗口矩形
+    // 设置窗口内鼠标由ImGui处理(不透传到图片)，设置窗口外的非图片区域仍透传到桌面
     if (isSettingsOpen()) {
-        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
-        SetWindowRgn(g_hwnd, fullRgn, FALSE);
-        return;
+        // 获取设置窗口的屏幕矩形（ImGui窗口坐标）
+        ImGuiWindow* settingsWin = ImGui::FindWindowByName("设置");
+        if (settingsWin) {
+            HRGN settingsRgn = CreateRectRgn(
+                (int)settingsWin->Pos.x, (int)settingsWin->Pos.y,
+                (int)(settingsWin->Pos.x + settingsWin->Size.x),
+                (int)(settingsWin->Pos.y + settingsWin->Size.y));
+            CombineRgn(rgn, rgn, settingsRgn, RGN_OR);
+            DeleteObject(settingsRgn);
+        } else {
+            // Fallback: 设置窗口刚开始还没渲染, 用估算区域
+            HRGN settingsRgn = CreateRectRgn(
+                (int)(g_viewer.screenW * 0.1f), (int)(g_viewer.screenH * 0.1f),
+                (int)(g_viewer.screenW * 0.9f), (int)(g_viewer.screenH * 0.9f));
+            CombineRgn(rgn, rgn, settingsRgn, RGN_OR);
+            DeleteObject(settingsRgn);
+        }
     }
 
     SetWindowRgn(g_hwnd, rgn, FALSE);
