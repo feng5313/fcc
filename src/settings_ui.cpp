@@ -510,31 +510,7 @@ void renderSettingsWindow() {
     ImGui::PopStyleColor(3);
     s_forceTabSwitch = false;  // one-shot consumed
 
-    ImGui::Separator();
-
-    // Bottom buttons
-    if (ImGui::Button(_("关闭"), ImVec2(120, 0))) {
-        closeSettings();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(_("应用"), ImVec2(120, 0))) {
-        settingsSave();
-        v.needsUpdate = true;
-    }
-
-    ImGui::SameLine();
-    ImGui::TextDisabled(_("设置改变即时生效，关闭后自动保存"));
-
-    // Auto-save after 30 frames of no interaction
-    static int s_lastFrameCount = 0;
-    if (ImGui::IsAnyItemActive()) {
-        s_lastFrameCount = ImGui::GetFrameCount();
-    }
-    if (s_lastFrameCount > 0 && ImGui::GetFrameCount() - s_lastFrameCount > 30) {
-        settingsSave();
-        v.needsUpdate = true;
-        s_lastFrameCount = 0;
-    }
+    ImGui::TextDisabled(_("设置改变即时生效，Esc关闭"));
 
     ImGui::End();
 }

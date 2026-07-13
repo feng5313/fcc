@@ -1053,11 +1053,11 @@ static void processKeyboard(double curTime) {
   }
 }
 
-static void processMouse(double curTime) {
+static void processMouse(double curTime, bool wasSettingsOpen = false) {
   auto &v = g_viewer;
 
-  // 设置窗口打开时：鼠标退出逻辑不生效（防止鼠标移到设置窗口导致退出）
-  bool settingsActive = isSettingsOpen();
+  // 设置窗口打开时（或本帧刚关闭）：鼠标退出逻辑不生效
+  bool settingsActive = isSettingsOpen() || wasSettingsOpen;
 
   // 鼠标位置跟踪
   POINT cursorPos;
@@ -1646,8 +1646,11 @@ static void processMouse(double curTime) {
 void processRawInput() { processRawInputImpl(); }
 
 void processWin32Input(double curTime) {
+  // 在processKeyboard之前记录设置窗口状态
+  // 因为processKeyboard可能关闭设置窗口，processMouse不应该在同一帧因设置刚关闭而退出
+  bool wasSettingsOpen = isSettingsOpen();
   processKeyboard(curTime);
-  processMouse(curTime);
+  processMouse(curTime, wasSettingsOpen);
 }
 
 #else
