@@ -274,6 +274,9 @@ static bool s_contextMenuOpen = false;
 void renderContextMenu() {
     // Must be called within the same window as OpenPopup (##icc)
     // renderer.cpp calls this before ImGui::End() for ##icc
+    // 右键菜单增加内边距，使文字四周空白更充裕
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 8.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 6.0f));
     if (ImGui::BeginPopup("##ContextMenu")) {
         s_contextMenuOpen = true;
         if (ImGui::MenuItem(_("设置"), "F1")) {
@@ -305,8 +308,7 @@ void renderContextMenu() {
         }
         ImGui::Separator();
         if (ImGui::MenuItem(_("键鼠设置"), "")) {
-            s_currentTab = SettingsTab::Input;
-            s_settingsOpen = true;
+            openSettingsToTab(2);
             ImGui::CloseCurrentPopup();
         }
         ImGui::Separator();
@@ -318,6 +320,7 @@ void renderContextMenu() {
     } else {
         s_contextMenuOpen = false;
     }
+    ImGui::PopStyleVar(2);
 }
 
 // ============================================================================

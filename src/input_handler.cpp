@@ -447,7 +447,7 @@ static void processKeyboard(double curTime) {
     extern bool g_f1WasDownGlobal;  // shared with the F1 handler below
     bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
     if (f1Now && !g_f1WasDownGlobal) {
-      toggleSettings();
+      closeSettings();
     }
     g_f1WasDownGlobal = f1Now;
     // Esc关闭设置窗口
@@ -576,9 +576,10 @@ static void processKeyboard(double curTime) {
     s_f11WasDown = false;
 
   // F1：切换设置窗口（固定绑定，不可重绑定）
+  // 打开时自动切换到键鼠设置标签页
   bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
   if (f1Now && !g_f1WasDownGlobal) {
-    toggleSettings();
+    openSettingsToTab(2);  // 2 = Input tab (键鼠设置)
   }
   g_f1WasDownGlobal = f1Now;
 
