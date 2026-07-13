@@ -550,7 +550,7 @@ void SoftBodyDeformer::rebuild(int div) {
     }
 
     // 质量设置: 嵌套曲线 — 内框粒子总质量 = mult × 外框粒子总质量(基础)
-    // 先算每条曲线的粒子数, 再逐层计算: 不递归, 每层用外层的"基础"粒子数
+    // 平滑过渡最后计算, 只增加不减小: 每层独立贡献, 取max
     float gridCells = (float)(physDiv * physDiv);
     float massPerCurve = g_config.sbMass / gridCells;
     float massPerCloth = g_config.sbClothMass / gridCells;
@@ -564,9 +564,9 @@ void SoftBodyDeformer::rebuild(int div) {
             if (mask & (1u << ci)) curveParticleCount[ci]++;
     }
 
-    // 嵌套质量倍率: 收集包含该粒子的各曲线(fade + 粒子数), 按粒子数降序排列
-    // 逐层顺序插值: ratio = prev_ratio * (1-fade) + target_ratio * fade
-    // target_ratio_k = mult * N_{k-1} / N_k (用外层基础粒子数, 非调整后)
+    // 嵌套质量倍率: 每个内层曲线独立计算贡献, 取max
+    // layer_ratio = 1.0 + fade_k * (target_k - 1.0)
+    // target_k = mult * N_{k-1} / N_k (外层基础粒子数, 非递归)
     auto nestingMassRatio = [&](int idx) -> float {
         auto& p = particles[idx];
         float mu = p.ndcX * 0.5f + 0.5f;
@@ -593,16 +593,16 @@ void SoftBodyDeformer::rebuild(int div) {
         if (n <= 1) return 1.0f;
         // 按粒子数降序 (外层在前)
         std::sort(entries, entries + n, [](const Entry& a, const Entry& b) { return a.count > b.count; });
-        // 逐层顺序插值
-        float ratio = 1.0f;  // depth 1 = 基础质量
+        // 每个内层独立贡献, 取max — 只增加不减小
+        float ratio = 1.0f;
         float mult = g_config.sbNestingMassMult;
         for (int k = 1; k < n; k++) {
             float N_outer = (float)entries[k - 1].count;
             float N_inner = (float)entries[k].count;
             if (N_inner < 1.0f) continue;
-            float targetRatio = mult * N_outer / N_inner;  // 内框总质量=mult×外框基础总质量
-            float f = entries[k].fade;
-            ratio = ratio * (1.0f - f) + targetRatio * f;
+            float targetRatio = mult * N_outer / N_inner;
+            float layerRatio = 1.0f + entries[k].fade * (targetRatio - 1.0f);
+            ratio = std::max(ratio, layerRatio);
         }
         return ratio;
     };
@@ -881,8 +881,8 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
             float N_inner = (float)entries[k].count;
             if (N_inner < 1.0f) continue;
             float targetRatio = mult * N_outer / N_inner;
-            float f = entries[k].fade;
-            ratio = ratio * (1.0f - f) + targetRatio * f;
+            float layerRatio = 1.0f + entries[k].fade * (targetRatio - 1.0f);
+            ratio = std::max(ratio, layerRatio);
         }
         return ratio;
     };
