@@ -210,7 +210,13 @@ void I18n::initDefaults() {
         t["退出程序（Esc/Enter/Q）"] = "Exit program (Esc/Enter/Q)";
         t["打开/关闭设置界面（F1固定）"] = "Open/close settings (F1 fixed)";
         t["冲突"] = "Conflict";
-        t["新绑定会自动替换同按键的旧绑定"] = "New binding auto-replaces conflicting binding";
+        t["共享按键"] = "Shared key";
+        t["滚轮上"] = "Wheel Up";
+        t["滚轮下"] = "Wheel Down";
+        t["左键"] = "LMB";
+        t["右键"] = "RMB";
+        t["中键"] = "MMB";
+        t["新绑定会自动替换同按键的旧绑定"] = "One key can trigger multiple actions";
     }
 
     // ---- 日本語 (ja_JP) ----
@@ -337,7 +343,13 @@ void I18n::initDefaults() {
         t["打开/关闭设置界面（F1固定）"] = "設定画面を開く/閉じる（F1固定）";
         t["切换驻留模式（S键）"] = "常駐モード切替（S）";
         t["冲突"] = "競合";
-        t["新绑定会自动替换同按键的旧绑定"] = "新規バインドは同じキーの旧バインドを自動置換";
+        t["共享按键"] = "共有キー";
+        t["滚轮上"] = "ホイール上";
+        t["滚轮下"] = "ホイール下";
+        t["左键"] = "左クリック";
+        t["右键"] = "右クリック";
+        t["中键"] = "中クリック";
+        t["新绑定会自动替换同按键的旧绑定"] = "1つのキーで複数のアクションをトリガー可能";
     }
 
     // ---- Français (fr_FR) ----
@@ -398,6 +410,14 @@ void I18n::initDefaults() {
         t["添加"] = "Ajouter";
         t["删除"] = "Supprimer";
         t["按键中...(Esc取消)"] = "Appuyez... (Esc pour annuler)";
+        t["冲突"] = "Conflit";
+        t["共享按键"] = "Touche partagée";
+        t["滚轮上"] = "Molette haut";
+        t["滚轮下"] = "Molette bas";
+        t["左键"] = "Clic gauche";
+        t["右键"] = "Clic droit";
+        t["中键"] = "Clic milieu";
+        t["新绑定会自动替换同按键的旧绑定"] = "Une touche peut déclencher plusieurs actions";
         t["阴影开关"] = "Ombre";
         t["预加载数量"] = "Préchargement";
         t["柔体开关"] = "Corps mou";
@@ -466,6 +486,14 @@ void I18n::initDefaults() {
         t["添加"] = "Hinzufügen";
         t["删除"] = "Entfernen";
         t["按键中...(Esc取消)"] = "Taste drücken... (Esc zum Abbrechen)";
+        t["冲突"] = "Konflikt";
+        t["共享按键"] = "Geteilte Taste";
+        t["滚轮上"] = "Rad auf";
+        t["滚轮下"] = "Rad ab";
+        t["左键"] = "Links";
+        t["右键"] = "Rechts";
+        t["中键"] = "Mitte";
+        t["新绑定会自动替换同按键的旧绑定"] = "Eine Taste kann mehrere Aktionen auslösen";
         t["阴影开关"] = "Schatten";
         t["预加载数量"] = "Vorladen";
         t["柔体开关"] = "Weichkörper";
@@ -534,6 +562,14 @@ void I18n::initDefaults() {
         t["添加"] = "Añadir";
         t["删除"] = "Quitar";
         t["按键中...(Esc取消)"] = "Pulsa tecla... (Esc cancela)";
+        t["冲突"] = "Conflicto";
+        t["共享按键"] = "Tecla compartida";
+        t["滚轮上"] = "Rueda arriba";
+        t["滚轮下"] = "Rueda abajo";
+        t["左键"] = "Clic izquierdo";
+        t["右键"] = "Clic derecho";
+        t["中键"] = "Clic medio";
+        t["新绑定会自动替换同按键的旧绑定"] = "Una tecla puede activar múltiples acciones";
         t["阴影开关"] = "Sombra";
         t["预加载数量"] = "Precarga";
         t["柔体开关"] = "Cuerpo blando";
@@ -602,6 +638,14 @@ void I18n::initDefaults() {
         t["添加"] = "新增";
         t["删除"] = "刪除";
         t["按键中...(Esc取消)"] = "按鍵中...(Esc取消)";
+        t["冲突"] = "衝突";
+        t["共享按键"] = "共用按鍵";
+        t["滚轮上"] = "滾輪上";
+        t["滚轮下"] = "滾輪下";
+        t["左键"] = "左鍵";
+        t["右键"] = "右鍵";
+        t["中键"] = "中鍵";
+        t["新绑定会自动替换同按键的旧绑定"] = "一個按鍵可觸發多個功能";
         t["阴影开关"] = "陰影";
         t["预加载数量"] = "預載入數量";
         t["柔体开关"] = "軟體";

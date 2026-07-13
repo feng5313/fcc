@@ -346,6 +346,7 @@ void runAutoTest(double curTime) {
         }
 
         // --- 按键绑定系统测试 ---
+        // 重新初始化为干净的默认绑定（不受icc.json加载影响）
         keybinds().init();
         AUTO_CHECK(keybinds().actions().size() >= 20, "按键操作数>=20");
         AUTO_CHECK(keybinds().bindings().size() >= 20, "按键绑定数>=20");
@@ -410,6 +411,30 @@ void runAutoTest(double curTime) {
         AUTO_CHECK((int)keybinds().bindings().size() == beforeCount + 1, "添加绑定");
         keybinds().clearBindingsForAction("test_action");
         AUTO_CHECK((int)keybinds().bindings().size() == beforeCount, "清除test绑定");
+
+        // --- 测试多按键绑定同一action（允许按键冲突）---
+        {
+            // 绑定同一个键(70=F)到两个不同action
+            keybinds().addBinding({BindInputType::Keyboard, 70, BIND_MOD_NONE, "next_image", "F"});
+            keybinds().addBinding({BindInputType::Keyboard, 70, BIND_MOD_NONE, "zoom_in", "F"});
+            // findActions应返回2个action
+            auto multiActs = keybinds().findActions(BindInputType::Keyboard, 70, BIND_MOD_NONE);
+            AUTO_CHECK((int)multiActs.size() == 2, "一个按键绑定多个action: findActions返回2");
+            AUTO_CHECK(keybinds().countActionsForKey(BindInputType::Keyboard, 70, BIND_MOD_NONE) == 2,
+                       "countActionsForKey=2");
+            // findAction仍然返回第一个
+            std::string firstAct = keybinds().findAction(BindInputType::Keyboard, 70, BIND_MOD_NONE);
+            AUTO_CHECK(!firstAct.empty(), "findAction返回第一个匹配");
+            // checkConflict应该检测到共享
+            std::string conflict = keybinds().checkConflict(BindInputType::Keyboard, 70, BIND_MOD_NONE, "test");
+            AUTO_CHECK(!conflict.empty(), "共享按键被checkConflict检测到");
+            // 清理
+            keybinds().clearBindingsForAction("test_action");
+            // 手动移除F的测试绑定
+            auto& binds = const_cast<std::vector<KeyBinding>&>(keybinds().bindings());
+            binds.erase(std::remove_if(binds.begin(), binds.end(),
+                [](const KeyBinding& b) { return b.key == 70 && b.modifiers == 0; }), binds.end());
+        }
 
         {
             std::string tmpPath = tempDir() + "\\icc_keybind_test.json";

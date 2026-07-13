@@ -248,7 +248,10 @@ void KeyBindSystem::initDefaults() {
 }
 
 void KeyBindSystem::init() {
-    // Defaults already set in constructor
+    // Re-initialize defaults (clears any loaded state)
+    m_bindings.clear();
+    m_actions.clear();
+    initDefaults();
 }
 
 // ============================================================================
@@ -335,17 +338,26 @@ void KeyBindSystem::saveToJson(const std::string& jsonPath) {
 // ============================================================================
 // Action lookup
 // ============================================================================
-std::string KeyBindSystem::findAction(BindInputType type, int key, int modifiers) const {
+std::vector<std::string> KeyBindSystem::findActions(BindInputType type, int key, int modifiers) const {
+    std::vector<std::string> result;
     for (auto& b : m_bindings) {
         if (b.inputType == type && b.key == key && b.modifiers == modifiers) {
-            return b.action;
+            // Avoid duplicate action names
+            if (std::find(result.begin(), result.end(), b.action) == result.end()) {
+                result.push_back(b.action);
+            }
         }
     }
-    // Try without modifiers if exact match fails (for keys like plain letters)
-    if (modifiers == BIND_MOD_NONE) {
-        // already tried exact, nothing more
-    }
-    return "";
+    return result;
+}
+
+std::string KeyBindSystem::findAction(BindInputType type, int key, int modifiers) const {
+    auto actions = findActions(type, key, modifiers);
+    return actions.empty() ? "" : actions[0];
+}
+
+int KeyBindSystem::countActionsForKey(BindInputType type, int key, int modifiers) const {
+    return (int)findActions(type, key, modifiers).size();
 }
 
 void KeyBindSystem::addBinding(const KeyBinding& b) {
@@ -398,7 +410,7 @@ std::string KeyBindSystem::formatBinding(const KeyBinding& b) {
     } else if (b.inputType == BindInputType::Mouse) {
         s += mouseButtonName(b.key);
     } else if (b.inputType == BindInputType::Wheel) {
-        s += (b.key == ICC_WHEEL_UP) ? "滚轮上" : "滚轮下";
+        s += (b.key == ICC_WHEEL_UP) ? _("滚轮上") : _("滚轮下");
     }
     return s;
 }
@@ -459,17 +471,17 @@ int KeyBindSystem::parseKey(const std::string& name) {
 
 const char* KeyBindSystem::mouseButtonName(int button) {
     switch (button) {
-        case 0: return "左键";
-        case 1: return "右键";
-        case 2: return "中键";
-        default: return "鼠标?";
+        case 0: return _("左键");
+        case 1: return _("右键");
+        case 2: return _("中键");
+        default: return "?";
     }
 }
 
 int KeyBindSystem::parseMouseButton(const std::string& name) {
-    if (name == "左键") return 0;
-    if (name == "右键") return 1;
-    if (name == "中键") return 2;
+    if (name == "左键" || name == "LMB" || name == "Left") return 0;
+    if (name == "右键" || name == "RMB" || name == "Right") return 1;
+    if (name == "中键" || name == "MMB" || name == "Middle") return 2;
     return -1;
 }
 
@@ -521,19 +533,19 @@ void KeyBindSystem::onCaptureInput(BindInputType type, int key, int modifiers) {
     b.action = m_capturingAction;
     b.description = formatBinding(b);
 
-    // 冲突检测：同一组合(type+key+mods)已绑定到其他action → 移除旧绑定
-    m_bindings.erase(
-        std::remove_if(m_bindings.begin(), m_bindings.end(),
-            [&](const KeyBinding& existing) {
-                if (existing.inputType == type && existing.key == key &&
-                    existing.modifiers == modifiers &&
-                    existing.action != m_capturingAction) {
-                    return true;  // 冲突，移除
-                }
-                return false;
-            }),
-        m_bindings.end());
+    // 检查是否已存在完全相同的绑定（相同type+key+mods+action），避免重复
+    for (auto& existing : m_bindings) {
+        if (existing.inputType == type && existing.key == key &&
+            existing.modifiers == modifiers && existing.action == m_capturingAction) {
+            // 完全相同的绑定已存在，不重复添加
+            m_capturing = false;
+            m_capturingAction.clear();
+            return;
+        }
+    }
 
+    // 允许按键冲突：同一组合(type+key+mods)可以绑定到不同action
+    // 多个action共享同一按键时，按键会同时触发所有绑定的操作
     addBinding(b);
     m_capturing = false;
     m_capturingAction.clear();
@@ -578,13 +590,14 @@ void KeyBindSystem::renderTab() {
             if (act.fixedBinding) {
                 ImGui::TextDisabled("[%s]", label.c_str());
             } else if (!conflict.empty()) {
-                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1), "%s", label.c_str());
+                // 按键共享：同一组合绑定到多个action，用黄色提示（非冲突错误）
+                ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1), "%s", label.c_str());
                 if (ImGui::IsItemHovered()) {
                     std::string conflictDesc = conflict;
                     for (auto& a : m_actions) {
                         if (a.name == conflict) { conflictDesc = a.description; break; }
                     }
-                    ImGui::SetTooltip("%s: %s", _("冲突"), conflictDesc.c_str());
+                    ImGui::SetTooltip("%s: %s", _("共享按键"), conflictDesc.c_str());
                 }
             } else {
                 ImGui::TextUnformatted(label.c_str());

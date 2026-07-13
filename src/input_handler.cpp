@@ -461,14 +461,14 @@ static void processRawInputImpl() {
             continue;
           }
 
-          // 通过keybind系统分发滚轮操作
-          std::string action = keybinds().findAction(BindInputType::Wheel, wheelDir, mods);
-          if (action.empty()) {
+          // 通过keybind系统分发滚轮操作（支持多action）
+          auto wheelActions = keybinds().findActions(BindInputType::Wheel, wheelDir, mods);
+          if (wheelActions.empty()) {
             // 无修饰键fallback：尝试NONE
             if (mods != BIND_MOD_NONE)
-              action = keybinds().findAction(BindInputType::Wheel, wheelDir, BIND_MOD_NONE);
+              wheelActions = keybinds().findActions(BindInputType::Wheel, wheelDir, BIND_MOD_NONE);
           }
-
+          for (auto& action : wheelActions) {
           if (action == "zoom_in") {
             float factor = g_config.wheelZoomFactor * g_config.zoomSpeedFactor;
             double ax, ay; getZoomAnchor(ax, ay);
@@ -486,6 +486,7 @@ static void processRawInputImpl() {
           } else if (action == "video_seek_back" && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
             if (g_viewer.videoPlayer) g_viewer.videoPlayer->seekRelative(-5.0);
           }
+          } // end for wheelActions
         }
       }
     }
@@ -618,11 +619,12 @@ static void processKeyboard(double curTime) {
 
     if (!down || wasDown) continue; // 只处理边缘触发
 
-    // 查找此按键+modifier对应的action
-    std::string action = keybinds().findAction(BindInputType::Keyboard, glfwKey, mods);
-    if (action.empty()) continue;
+    // 查找此按键+modifier对应的所有action（允许一个按键触发多个操作）
+    auto actions = keybinds().findActions(BindInputType::Keyboard, glfwKey, mods);
+    if (actions.empty()) continue;
 
-    // 执行对应的action
+    // 执行所有匹配的action
+    for (auto& action : actions) {
     if (action == "toggle_pause") {
       if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer)
         v.videoPlayer->togglePause();
@@ -906,6 +908,7 @@ static void processKeyboard(double curTime) {
         }
       }
     }
+    } // end for (auto& action : actions)
   }
 
   // ========================================================================
@@ -934,8 +937,11 @@ static void processKeyboard(double curTime) {
 
       // 用专属mods（当前实际按下的修饰键）
       int repMods = getCurrentMods();
-      std::string action = keybinds().findAction(BindInputType::Keyboard, glfwKey, repMods);
-      if (action.empty() || !isRepeatable(action)) {
+      auto repActions = keybinds().findActions(BindInputType::Keyboard, glfwKey, repMods);
+      // 过滤出可repeat的action
+      repActions.erase(std::remove_if(repActions.begin(), repActions.end(),
+          [&](const std::string& a) { return !isRepeatable(a); }), repActions.end());
+      if (repActions.empty()) {
         // 更新状态防止残留
         if (s_repeatStates.count(glfwKey)) {
           s_repeatStates[glfwKey].wasDown = down;
@@ -957,7 +963,8 @@ static void processKeyboard(double curTime) {
         // 长按repeat
         if (curTime - st.holdStart >= g_config.keyHoldDelay &&
             curTime - st.lastRepeat >= 1.0 / g_config.keyRepeatRate) {
-          // 执行action
+          // 执行所有匹配的repeatable action
+          for (auto& action : repActions) {
           if (action == "next_image") showImageSkipSmall(1);
           else if (action == "prev_image") showImageSkipSmall(-1);
           else if (action == "zoom_in") {
@@ -1007,6 +1014,7 @@ static void processKeyboard(double curTime) {
             v.imageRotations[normSrc] = rotVal;
             g_overlay.save(g_overlay.currentImage); v.showInfoBar();
           }
+          } // end for repActions
           st.lastRepeat = curTime;
         }
       }
@@ -1304,10 +1312,12 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
       float moveDist = releaseMoveDist;
       if (pressDur < 0.3 && moveDist < g_config.dragThreshold && !wasDragged &&
           !g_overlay.isDrawing) {
-        // 通过keybind判断右键单击的具体操作
+        // 通过keybind判断右键单击的所有操作（允许一个按键触发多个操作）
         int rmbMods = getCurrentMods();
-        std::string rmbAction = keybinds().findAction(BindInputType::Mouse, 1, rmbMods);
+        auto rmbActions = keybinds().findActions(BindInputType::Mouse, 1, rmbMods);
+        bool didSoftbodyImpulse = false;
 
+        for (auto& rmbAction : rmbActions) {
         if (rmbAction == "softbody_impulse" &&
             !g_overlay.visible && g_softbody.active && v.dimsLoaded) {
           // softbody_impulse: 对柔体/布料施加深度冲量
@@ -1339,8 +1349,12 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           float radiusNorm = radius / (2.0f * g_config.sbScale);
           setGPUInteraction(pokeType, npos.x, npos.y, impulse, radiusNorm, 0, 0, 0);
           v.needsUpdate = true;
-        } else {
-          // 普通右键单击：弹出右键菜单
+          didSoftbodyImpulse = true;
+        }
+        } // end for rmbActions
+
+        // 如果没有执行softbody_impulse，弹出右键菜单
+        if (!didSoftbodyImpulse) {
           g_contextMenuTriggered = true;
           g_contextMenuX = (float)cursorPos.x;
           g_contextMenuY = (float)cursorPos.y;
@@ -1403,10 +1417,10 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
                             dispW, dispH, (float)v.rotation,
                             g_config.bezierHandleRadius, ci, ai)) {
         g_overlay.pushUndo(); // 拖拽前保存快照
-        // 通过keybind查找Alt+左键 → drag_whole_curve
+        // 通过keybind查找Alt+左键 → drag_whole_curve（检查所有匹配action）
         int lmbMods = getCurrentMods();
-        std::string lmbAction = keybinds().findAction(BindInputType::Mouse, 0, lmbMods);
-        s_dragWholeCurve = (lmbAction == "drag_whole_curve");
+        auto lmbActions = keybinds().findActions(BindInputType::Mouse, 0, lmbMods);
+        s_dragWholeCurve = (std::find(lmbActions.begin(), lmbActions.end(), "drag_whole_curve") != lmbActions.end());
         if (s_dragWholeCurve)
           g_overlay.isDraggingCurve = true;
         else

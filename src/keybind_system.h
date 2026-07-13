@@ -73,9 +73,15 @@ public:
     // Get all bindings
     const std::vector<KeyBinding>& bindings() const { return m_bindings; }
 
-    // Find action by key press
-    // Returns action name or empty string if no match
+    // Find all actions matching a key press (one key can trigger multiple actions)
+    // Returns vector of action names (may be empty)
+    std::vector<std::string> findActions(BindInputType type, int key, int modifiers) const;
+
+    // Convenience: find first action (for backward compat / single-action cases)
     std::string findAction(BindInputType type, int key, int modifiers) const;
+
+    // Check how many actions share this binding combination
+    int countActionsForKey(BindInputType type, int key, int modifiers) const;
 
     // Add/remove binding for an action
     void addBinding(const KeyBinding& b);
