@@ -756,6 +756,194 @@ void renderSettingsWindow() {
                     ImGui::PopStyleColor();
                 }
             }
+
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("插件API参考 v1"));
+            ImGui::TextDisabled(_("供第三方开发者参考 —— 纯DLL插件，无需icc头文件"));
+
+            // Scrollable API reference
+            float availH = ImGui::GetContentRegionAvail().y - 30;
+            ImGui::BeginChild("##PluginApiRef", ImVec2(0, std::max(200.0f, availH)), true);
+
+            // --- Plugin entry point ---
+            if (ImGui::CollapsingHeader(_("入口函数"), ImGuiTreeNodeFlags_DefaultOpen)) {
+                ImGui::TextWrapped("const IccPluginApi* icc_plugin_get_api(void);");
+                ImGui::BulletText("每个插件DLL必须导出此函数，返回静态 IccPluginApi 结构体指针");
+                ImGui::BulletText("返回 NULL 表示初始化失败，插件将不会被加载");
+            }
+
+            // --- IccPluginApi ---
+            if (ImGui::CollapsingHeader("IccPluginApi")) {
+                ImGui::BeginChild("##api1", ImVec2(0, 180), true);
+                ImGui::TextUnformatted(R"(typedef struct IccPluginApi {
+  uint32_t version;         // = ICC_PLUGIN_API_VERSION (1)
+  IccPluginCategory category; // 见下方分类表
+  const char* name;          // 插件名 e.g. "my_plugin"
+  const char* description;   // 插件描述
+  bool (*init)(const IccHostApi* host);   // 初始化
+  void (*shutdown)();                      // 卸载
+  void (*update)(double curTime);          // 每帧调用(NULL=不需要)
+  const void* funcs;          // 分类函数表指针
+  void* reserved[8];          // 保留
+}) IccPluginApi;)" );
+                ImGui::EndChild();
+            }
+
+            // --- Categories ---
+            if (ImGui::CollapsingHeader(_("插件分类"))) {
+                ImGui::BulletText("ICC_CAT_VIDEO = 1    — 视频播放");
+                ImGui::BulletText("ICC_CAT_IMAGE_PROC = 2 — 图像处理(SR/DNN)");
+                ImGui::BulletText("ICC_CAT_UI = 3        — UI扩展");
+                ImGui::BulletText("ICC_CAT_INPUT = 4     — 输入处理");
+                ImGui::BulletText("ICC_CAT_SOFTBODY = 5  — 柔体物理");
+                ImGui::BulletText("ICC_CAT_RENDERER = 6  — 渲染钩子");
+                ImGui::BulletText("ICC_CAT_PYTHON = 7    — Python桥接");
+                ImGui::BulletText("ICC_CAT_CUSTOM = 99   — 自定义");
+            }
+
+            // --- IccHostApi ---
+            if (ImGui::CollapsingHeader("IccHostApi (_(宿主回调))")) {
+                ImGui::TextWrapped("插件通过 init(host) 获得此结构体，可调用宿主所有功能");
+                ImGui::BeginChild("##apihost", ImVec2(0, 400), true);
+                ImGui::TextUnformatted(R"(// --- 配置读写 ---
+config_get_string(key) / get_float / get_int / get_bool
+config_set_float(key,val) / set_int / set_bool
+
+// --- 查看器控制 ---
+viewer_get_scale() / viewer_set_scale(s)
+viewer_get_offset_x/y() / viewer_set_offset(x,y)
+viewer_get_rotation() / viewer_set_rotation(rot)
+viewer_get_screen_size(&w,&h) / get_image_size(&w,&h)
+viewer_get_current_source() → 当前文件路径
+viewer_navigate(delta)          → +1下一张,-1上一张
+
+// --- 纹理操作 ---
+get_texture_pixels(&w,&h) → 当前纹理RGBA(只读)
+upload_texture(rgba,w,h)  → 上传纹理,返回ID
+free_texture(id)           → 释放纹理
+
+// --- 渲染 ---
+get_render_fbo() → 当前FBO句柄
+get_fbo_size(&w,&h)
+
+// --- 视频控制 ---
+video_play(path) / pause / resume / seek(sec)
+video_position() / duration()
+video_set_volume(vol)
+
+// --- 柔体控制 ---
+softbody_poke(x,y,strength) / reset / set_enabled(b)
+
+// --- UI ---
+ui_register_menu("label", callback, userdata)
+ui_show_toast("text")
+ui_register_draw(callback, userdata) ← 每帧ImGui回调
+
+// --- 输入 ---
+input_register(callback, userdata)
+  callback(event_type,key,x,y,modifiers,userdata)
+  event_type: 0=key_down 1=key_up 2=mouse_move
+              3=mouse_down 4=mouse_up 5=wheel
+input_inject_key(key,down) / inject_mouse(x,y,btn,down)
+input_inject_wheel(delta)
+
+// --- 日志 ---
+log("fmt", ...)
+
+// --- Python桥接 ---
+python_exec(script) / exec_file(path)
+python_eval(expr) → 返回值字符串
+python_register_event("event_name")
+
+// --- 窗口 ---
+window_set_always_on_top(b) / set_opacity(alpha)
+window_invalidate())" );
+                ImGui::EndChild();
+            }
+
+            // --- Video plugin API ---
+            if (ImGui::CollapsingHeader("IccVideoPluginFuncs (_(视频插件接口))")) {
+                ImGui::TextWrapped("分类 ICC_CAT_VIDEO，funcs 指向此结构体");
+                ImGui::BeginChild("##apivid", ImVec2(0, 200), true);
+                ImGui::TextUnformatted(R"(create() → handle
+destroy(handle)
+init(handle, useDx11)
+shutdown(handle)
+load_file(handle, path, startTime, paused)
+render_to_sw(handle, out, w, h)        → RGBA输出
+render_to_fbo(handle, fbo, w, h)       → 渲染到FBO
+is_ready / has_video / has_audio / first_frame_ready
+file_changed / frame_w / frame_h
+set_volume / volume / seek / seek_relative
+set_speed / speed / toggle_pause / set_paused
+is_paused / duration / position / set_loop / loop
+track_count / track_info / set_sid / get_sid
+set_aid / get_aid / audio_channels
+set_audio_channels / audio_channel_mode)");
+                ImGui::EndChild();
+            }
+
+            // --- Image proc plugin API ---
+            if (ImGui::CollapsingHeader("IccImageProcPluginFuncs (_(图像处理插件接口))")) {
+                ImGui::TextWrapped("分类 ICC_CAT_IMAGE_PROC，funcs 指向此结构体，用于SR/DNN/EDSR");
+                ImGui::BeginChild("##apiimg", ImVec2(0, 180), true);
+                ImGui::TextUnformatted(R"(init(modelPath, gpuDevice, tileSize, tileOverlap, memoryPct)
+shutdown()
+submit(cacheKey, rgba, texW, texH,
+       regionX, regionY, regionW, regionH, srLevel, source)
+submit_multilevel(cacheKey, prevKey,
+                   rx, ry, rw, rh, srLevel, source)
+has_result() / pop_result(out) / free_result(result)
+has_cached(key) / pop_cached(key, out)
+clear_cache_for_image(source) / clear_all_cache()
+cache_size_bytes() / is_busy() / is_ready() / has_pending())");
+                ImGui::EndChild();
+            }
+
+            // --- Minimal example ---
+            if (ImGui::CollapsingHeader(_("最小示例插件"))) {
+                ImGui::BeginChild("##apiex", ImVec2(0, 280), true);
+                ImGui::TextUnformatted(R"(// my_plugin.c — 最小第三方插件
+// 编译: cl /LD my_plugin.c /Fe:my_plugin.dll
+#include "icc_plugin_api.h"  // 或手动定义结构体
+
+static const IccHostApi* g_host = NULL;
+
+static bool my_init(const IccHostApi* host) {
+    g_host = host;
+    host->log("[MyPlugin] loaded!");
+    host->ui_show_toast("MyPlugin ready");
+    return true;
+}
+
+static void my_shutdown() {
+    g_host->log("[MyPlugin] unloaded");
+}
+
+static void my_update(double t) {
+    // 每帧调用, 可读取/修改查看器状态
+}
+
+static IccPluginApi s_api = {
+    .version = ICC_PLUGIN_API_VERSION,
+    .category = ICC_CAT_CUSTOM,
+    .name = "my_plugin",
+    .description = "My third-party plugin",
+    .init = my_init,
+    .shutdown = my_shutdown,
+    .update = my_update,
+    .funcs = NULL,
+};
+
+__declspec(dllexport)
+const IccPluginApi* icc_plugin_get_api(void) {
+    return &s_api;
+})");
+                ImGui::EndChild();
+            }
+
+            ImGui::EndChild(); // ##PluginApiRef
+
             ImGui::Separator();
             ImGui::TextDisabled(_("插件由独立DLL提供，放于exe同目录plugins子目录"));
             ImGui::EndTabItem();

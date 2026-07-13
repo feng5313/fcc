@@ -188,6 +188,14 @@ void I18n::initDefaults() {
         t["已加载插件"] = "Loaded plugins";
         t["  无"] = "  None";
         t["插件由独立DLL提供，放于exe同目录plugins子目录"] = "Plugins are separate DLLs in the plugins subdirectory";
+        t["插件API参考 v1"] = "Plugin API Reference v1";
+        t["供第三方开发者参考 —— 纯DLL插件，无需icc头文件"] = "For third-party developers — pure DLL plugins, no icc headers needed";
+        t["入口函数"] = "Entry Point";
+        t["插件分类"] = "Plugin Categories";
+        t["宿主回调"] = "Host Callbacks";
+        t["视频插件接口"] = "Video Plugin Interface";
+        t["图像处理插件接口"] = "Image Processing Plugin Interface";
+        t["最小示例插件"] = "Minimal Example Plugin";
         t["设置改变即时生效，Esc关闭"] = "Changes apply instantly, Esc to close";
         t["垂直同步"] = "V-Sync";
         t["始终置顶"] = "Always on top";
@@ -392,6 +400,14 @@ void I18n::initDefaults() {
         t["已加载插件"] = "読込済みプラグイン";
         t["  无"] = "  なし";
         t["插件由独立DLL提供，放于exe同目录plugins子目录"] = "プラグインは独立DLLで、pluginsサブディレクトリに配置";
+        t["插件API参考 v1"] = "プラグインAPIリファレンス v1";
+        t["供第三方开发者参考 —— 纯DLL插件，无需icc头文件"] = "サードパーティ開発者向け — 純粋DLL、iccヘッダ不要";
+        t["入口函数"] = "エントリポイント";
+        t["插件分类"] = "プラグイン分類";
+        t["宿主回调"] = "ホストコールバック";
+        t["视频插件接口"] = "動画プラグインインターフェース";
+        t["图像处理插件接口"] = "画像処理プラグインインターフェース";
+        t["最小示例插件"] = "最小サンプルプラグイン";
         t["设置改变即时生效，Esc关闭"] = "変更は即時反映、Escで閉じる";
         // Keybind categories
         t["鼠标"] = "マウス";
@@ -518,6 +534,14 @@ void I18n::initDefaults() {
         // Keybind — Settings category
         t["打开/关闭设置界面（F10固定）"] = "Ouvrir/fermer les paramètres (F10 fixe)";
         t["打开键鼠设置界面（F1固定）"] = "Ouvrir/fermer les paramètres clavier/souris (F1 fixe)";
+        t["插件API参考 v1"] = "Référence API Plugins v1";
+        t["供第三方开发者参考 —— 纯DLL插件，无需icc头文件"] = "Pour développeurs tiers — DLL pure, sans en-têtes icc";
+        t["入口函数"] = "Point d'entrée";
+        t["插件分类"] = "Catégories de plugins";
+        t["宿主回调"] = "Callbacks hôte";
+        t["视频插件接口"] = "Interface plugin vidéo";
+        t["图像处理插件接口"] = "Interface plugin traitement d'image";
+        t["最小示例插件"] = "Exemple minimal";
     }
 
     // ---- Deutsch (de_DE) ----
@@ -624,6 +648,14 @@ void I18n::initDefaults() {
         // Keybind — Settings category
         t["打开/关闭设置界面（F10固定）"] = "Einstellungen öffnen/schließen (F10 fest)";
         t["打开键鼠设置界面（F1固定）"] = "Tasten/Maus-Einstellungen öffnen/schließen (F1 fest)";
+        t["插件API参考 v1"] = "Plugin-API-Referenz v1";
+        t["供第三方开发者参考 —— 纯DLL插件，无需icc头文件"] = "Für Drittentwickler — reine DLL, keine icc-Header nötig";
+        t["入口函数"] = "Einstiegspunkt";
+        t["插件分类"] = "Plugin-Kategorien";
+        t["宿主回调"] = "Host-Callbacks";
+        t["视频插件接口"] = "Video-Plugin-Schnittstelle";
+        t["图像处理插件接口"] = "Bildverarbeitungs-Plugin-Schnittstelle";
+        t["最小示例插件"] = "Minimalbeispiel";
     }
 
     // ---- Español (es_ES) ----
@@ -730,6 +762,14 @@ void I18n::initDefaults() {
         // Keybind — Settings category
         t["打开/关闭设置界面（F10固定）"] = "Abrir/cerrar ajustes (F10 fijo)";
         t["打开键鼠设置界面（F1固定）"] = "Abrir/cerrar ajustes de teclado/ratón (F1 fijo)";
+        t["插件API参考 v1"] = "Referencia API de Plugins v1";
+        t["供第三方开发者参考 —— 纯DLL插件，无需icc头文件"] = "Para desarrolladores — DLL pura, sin cabeceras icc";
+        t["入口函数"] = "Punto de entrada";
+        t["插件分类"] = "Categorías de plugins";
+        t["宿主回调"] = "Callbacks del host";
+        t["视频插件接口"] = "Interfaz plugin de video";
+        t["图像处理插件接口"] = "Interfaz plugin de procesamiento";
+        t["最小示例插件"] = "Ejemplo mínimo";
     }
 
     // ---- 繁體中文 (zh_TW) ----
@@ -840,6 +880,14 @@ void I18n::initDefaults() {
         // Keybind — Settings category
         t["打开/关闭设置界面（F10固定）"] = "開啟/關閉設定介面（F10固定）";
         t["打开键鼠设置界面（F1固定）"] = "開啟鍵鼠設定介面（F1固定）";
+        t["插件API参考 v1"] = "外掛API參考 v1";
+        t["供第三方开发者参考 —— 纯DLL插件，无需icc头文件"] = "供第三方開發者參考 — 純DLL外掛，無需icc標頭檔";
+        t["入口函数"] = "進入點";
+        t["插件分类"] = "外掛分類";
+        t["宿主回调"] = "宿主回呼";
+        t["视频插件接口"] = "視訊外掛介面";
+        t["图像处理插件接口"] = "影像處理外掛介面";
+        t["最小示例插件"] = "最小範例外掛";
     }
 
     // Build available list — English first (default)
