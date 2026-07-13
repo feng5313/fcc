@@ -934,33 +934,21 @@ static void processMouse(double curTime) {
             v.needsUpdate = true;
         }
     } else if (rmbDown && s_rmbWasDown) {
-        // 长按标记: 按住超过阈值且无移动 → 标记（释放时触发）
-        // 有效区间 [rmbHoldDuration, longPressMaxDuration]，超过上限取消
-        if (!s_rmbLongPressed) {
-            double holdDur = curTime - s_rmbDownTime;
-            float moveDist = std::sqrt(
-                (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
-                (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-            // 已开始拖动(移动超过阈值) → 禁止长按; 按住不动 → 允许长按
-            bool activelyDragging = moveDist > g_config.dragThreshold;
-            if (!activelyDragging &&
-                holdDur >= g_config.rmbHoldDuration && holdDur <= g_config.longPressMaxDuration) {
-                s_rmbLongPressed = true;
-                g_overlay.isDrawing = false;
-                g_overlay.drawPoints.clear();
-                if (s_rmbDraggingParticle) {
-                    g_softbody.releaseGrabbed();
-                    s_rmbDraggingParticle = false;
-                }
-            }
+        // 按住期间: 检测是否开始拖动, 取消绘制/柔体拖拽
+        float moveDist = std::sqrt(
+            (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
+            (float)std::pow(cursorPos.y - s_rmbDownY, 2));
+        if (moveDist > g_config.dragThreshold) {
+            // 已开始拖动, 取消可能的长按
+            s_rmbLongPressed = false;
         } else {
-            // 长按已触发, 但用户随后开始拖动 → 取消长按
-            float moveDist = std::sqrt(
-                (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
-                (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-            if (moveDist > g_config.dragThreshold ||
-                curTime - s_rmbDownTime > g_config.longPressMaxDuration)
+            // 未移动, 到时间标记长按(释放时才真正触发)
+            double holdDur = curTime - s_rmbDownTime;
+            if (holdDur >= g_config.rmbHoldDuration && holdDur <= g_config.longPressMaxDuration) {
+                s_rmbLongPressed = true;
+            } else if (holdDur > g_config.longPressMaxDuration) {
                 s_rmbLongPressed = false;
+            }
         }
         // 拖拽优先于绘制: 先处理drag, 再处理绘制
         if (s_rmbDraggingParticle) {
