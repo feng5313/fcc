@@ -456,7 +456,7 @@ void KeyBindSystem::renderTab() {
                 ImGui::TextDisabled("[%s]", label.c_str());
             } else {
                 ImGui::PushID(i);
-                if (ImGui::SmallButton(("✕##" + std::to_string(i)).c_str())) {
+                if (ImGui::SmallButton(("x##" + std::to_string(i)).c_str())) {
                     removeBinding(i);
                     ImGui::PopID();
                     continue;

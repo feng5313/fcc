@@ -65,6 +65,9 @@ bool g_testDragMode = false;
 bool g_logPositions = false;
 bool g_noExit = false;
 
+// F1键状态(全局共享, 避免设置窗口打开/关闭时重复触发)
+bool g_f1WasDownGlobal = false;
+
 void setTestFlags(bool testAll, bool testDragMode, bool logPositions,
                   bool noExit) {
   g_testAll = testAll;
@@ -437,13 +440,13 @@ static void processKeyboard(double curTime) {
 
   // 设置窗口打开时：除了F1/Esc，其他键盘事件不透传到图片/视频
   if (isSettingsOpen()) {
-    // F1切换设置窗口
-    static bool s_f1WasDownSettings = false;
+    // F1切换设置窗口（使用与下方相同的static变量，避免重复触发）
+    extern bool g_f1WasDownGlobal;  // shared with the F1 handler below
     bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
-    if (f1Now && !s_f1WasDownSettings) {
+    if (f1Now && !g_f1WasDownGlobal) {
       toggleSettings();
     }
-    s_f1WasDownSettings = f1Now;
+    g_f1WasDownGlobal = f1Now;
     // Esc关闭设置窗口
     static bool s_escWasDownSettings = false;
     bool escNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
@@ -570,12 +573,11 @@ static void processKeyboard(double curTime) {
     s_f11WasDown = false;
 
   // F1：切换设置窗口（固定绑定，不可重绑定）
-  static bool s_f1WasDown = false;
   bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
-  if (f1Now && !s_f1WasDown) {
+  if (f1Now && !g_f1WasDownGlobal) {
     toggleSettings();
   }
-  s_f1WasDown = f1Now;
+  g_f1WasDownGlobal = f1Now;
 
   bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
   bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
