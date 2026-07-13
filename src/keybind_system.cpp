@@ -594,7 +594,8 @@ void KeyBindSystem::renderTab() {
             if (!act.fixedBinding) {
                 ImGui::SameLine(0, 2);
                 ImGui::PushID(i);
-                if (ImGui::SmallButton(("x##del_" + std::to_string(i)).c_str())) {
+                std::string delLabel = std::string(_("删除")) + "##del_" + std::to_string(i);
+                if (ImGui::SmallButton(delLabel.c_str())) {
                     removeBinding(i);
                     settingsSave();
                     ImGui::PopID();
