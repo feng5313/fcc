@@ -559,82 +559,116 @@ void KeyBindSystem::onCaptureInput(BindInputType type, int key, int modifiers) {
 // ============================================================================
 void KeyBindSystem::renderTab() {
     float contentW = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
-    float descW = std::max(200.0f, contentW * 0.5f);
-    float addBtnW = ImGui::CalcTextSize(_("添加")).x + 18.0f;
+    float descW = std::max(180.0f, contentW * 0.45f);
+
+    // 使用Columns实现两栏自适应布局：左栏=描述，右栏=绑定+按钮
+    // 右栏宽度自动=窗口内容宽度-descW，拖拽窗口时自动适应
+    ImGui::Columns(2, "##keybind_cols", false);
+    ImGui::SetColumnWidth(0, descW);
 
     std::string currentCategory;
     for (auto& act : m_actions) {
         if (act.category != currentCategory) {
             currentCategory = act.category;
+            // 分类标题跨两栏
+            ImGui::NextColumn();
+            ImGui::NextColumn();
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), "%s", _(currentCategory.c_str()));
             ImGui::Separator();
+            ImGui::NextColumn();
+            ImGui::NextColumn();
         }
 
         ImGui::PushID(act.name.c_str());
 
-        // 左侧：操作描述
-        ImGui::AlignTextToFramePadding();
-        ImGui::Text("%s", _(act.description.c_str()));
-
-        // 中间：绑定列表（每个绑定后面跟一个删除按钮）
-        ImGui::SameLine(descW);
-        int bindCount = 0;
-        bool first = true;
+        // 收集此action的所有绑定索引
+        std::vector<int> bindIndices;
         for (int i = 0; i < (int)m_bindings.size(); i++) {
-            if (m_bindings[i].action != act.name) continue;
-            bindCount++;
-            std::string label = formatBinding(m_bindings[i]);
-            std::string conflict = checkConflict(m_bindings[i].inputType, m_bindings[i].key,
-                                                  m_bindings[i].modifiers, act.name);
-            if (!first) ImGui::SameLine(0, 4);
-            first = false;
+            if (m_bindings[i].action == act.name) bindIndices.push_back(i);
+        }
+        int bindCount = (int)bindIndices.size();
 
-            if (act.fixedBinding) {
-                ImGui::TextDisabled("[%s]", label.c_str());
-            } else if (!conflict.empty()) {
-                // 按键共享：同一组合绑定到多个action，用黄色提示（非冲突错误）
-                ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1), "%s", label.c_str());
-                if (ImGui::IsItemHovered()) {
-                    std::string conflictDesc = conflict;
-                    for (auto& a : m_actions) {
-                        if (a.name == conflict) { conflictDesc = a.description; break; }
+        // === 左栏：描述 ===
+        ImGui::AlignTextToFramePadding();
+        // 描述文字如果太长，截断到列宽
+        std::string descTrunc = _(act.description.c_str());
+        ImVec2 descSize = ImGui::CalcTextSize(descTrunc.c_str(), nullptr, false, descW - 8);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + descW - 8);
+        ImGui::TextWrapped("%s", descTrunc.c_str());
+        ImGui::PopTextWrapPos();
+
+        // === 右栏：绑定列表 + 按钮 ===
+        ImGui::NextColumn();
+
+        bool gotoNext = false;
+
+        if (bindCount > 0) {
+            for (int bi = 0; bi < bindCount; bi++) {
+                int i = bindIndices[bi];
+                std::string label = formatBinding(m_bindings[i]);
+                std::string conflict = checkConflict(m_bindings[i].inputType, m_bindings[i].key,
+                                                      m_bindings[i].modifiers, act.name);
+
+                if (act.fixedBinding) {
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextDisabled("[%s]", label.c_str());
+                } else if (!conflict.empty()) {
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1), "%s", label.c_str());
+                    if (ImGui::IsItemHovered()) {
+                        std::string conflictDesc = conflict;
+                        for (auto& a : m_actions) {
+                            if (a.name == conflict) { conflictDesc = a.description; break; }
+                        }
+                        ImGui::SetTooltip("%s: %s", _("共享按键"), conflictDesc.c_str());
                     }
-                    ImGui::SetTooltip("%s: %s", _("共享按键"), conflictDesc.c_str());
+                } else {
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted(label.c_str());
                 }
-            } else {
-                ImGui::TextUnformatted(label.c_str());
-            }
 
-            // 每个非固定绑定后面一个删除按钮
-            if (!act.fixedBinding) {
-                ImGui::SameLine(0, 2);
-                ImGui::PushID(i);
-                std::string delLabel = std::string(_("删除")) + "##del_" + std::to_string(i);
-                if (ImGui::SmallButton(delLabel.c_str())) {
-                    removeBinding(i);
-                    settingsSave();
+                // 每个非固定绑定后面一个删除按钮
+                if (!act.fixedBinding) {
+                    ImGui::SameLine(0, 6);
+                    ImGui::PushID(i);
+                    std::string delLabel = std::string(_("删除")) + "##del_" + std::to_string(i);
+                    if (ImGui::SmallButton(delLabel.c_str())) {
+                        removeBinding(i);
+                        settingsSave();
+                        ImGui::PopID();
+                        gotoNext = true;
+                        break;
+                    }
                     ImGui::PopID();
-                    ImGui::PopID();
-                    goto nextAction;
                 }
-                ImGui::PopID();
             }
-            ImGui::SameLine(0, 8);
+        }
+
+        if (gotoNext) {
+            ImGui::NextColumn();
+            ImGui::PopID();
+            continue;
         }
 
         // 非固定操作：添加按钮（最多3个绑定）
         if (!act.fixedBinding) {
             if (m_capturing && m_capturingAction == act.name) {
+                ImGui::SameLine(0, bindCount > 0 ? 8 : 0);
+                ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(ImVec4(1, 1, 0, 1), "%s", _("按键中...(Esc取消)"));
             } else if (bindCount < 3) {
+                ImGui::SameLine(0, bindCount > 0 ? 8 : 0);
                 if (ImGui::SmallButton((std::string(_("添加")) + "##add_" + act.name).c_str())) {
                     startCapture(act.name);
                 }
             }
         }
 
-        nextAction:
+        ImGui::NextColumn();
         ImGui::PopID();
     }
+
+    // 恢止单栏
+    ImGui::Columns(1);
 }
