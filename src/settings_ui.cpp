@@ -573,7 +573,7 @@ void renderSettingsWindow() {
     ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY * 0.5f), ImGuiCond_FirstUseEver);
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
-    ImGui::Begin(_("设置"), &s_settingsOpen, flags);
+    ImGui::Begin((std::string(_("设置")) + "##SettingsWin").c_str(), &s_settingsOpen, flags);
 
     // Record settings window rect for click-outside detection
     s_settingsWinPos = ImGui::GetWindowPos();

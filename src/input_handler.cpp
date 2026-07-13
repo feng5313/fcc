@@ -676,7 +676,7 @@ static void processKeyboard(double curTime) {
     if (isSettingsOpen())
       closeSettings();
     else
-      openSettingsToTab(2);  // 2 = Input tab (键鼠设置)
+      openSettingsToTab(0);  // 0 = Display tab (显示)
   }
   g_f1WasDownGlobal = f1Now;
 
