@@ -549,7 +549,7 @@ int main(int argc, char** argv) {
             bool overlayActive = g_overlay.isDrawing || g_overlay.isDraggingPoint ||
                                  g_overlay.isDraggingCurve || g_overlay.hoverCurveIdx >= 0;
             bool hasVisibleCurves = !g_overlay.currentCurves().empty();
-            bool softBodyActive = hasVisibleCurves || (g_softbody.active && g_config.clothEnabled);
+            bool softBodyActive = hasVisibleCurves || g_softbody.active;
             if (animating) g_viewer.showInfoBar();
             bool needsRefresh = g_viewer.infoBarVisible;
             bool pendingLoad = !g_viewer.pendingImagePath.empty();

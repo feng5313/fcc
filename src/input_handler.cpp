@@ -1105,7 +1105,7 @@ static void processMouse(double curTime) {
         if (g_softbody.hybridMode && s_dragInCurve) {
           dragBreak = g_config.sbRmbDragBreak;
         } else if (g_softbody.fullMeshMode) {
-          dragBreak = g_config.sbClothRmbDragBreak;
+          dragBreak = (!g_config.clothEnabled && !g_softbody.hybridMode) ? 0.0f : g_config.sbClothRmbDragBreak;
         } else {
           dragBreak = g_config.sbRmbDragBreak;
         }
@@ -1222,7 +1222,7 @@ static void processMouse(double curTime) {
             impulse = g_config.sbRmbImpulse;
             radius = g_config.sbRmbImpulseRadius;
           } else if (g_softbody.fullMeshMode) {
-            impulse = g_config.sbClothRmbImpulse;
+            impulse = (!g_config.clothEnabled && !g_softbody.hybridMode) ? 0.0f : g_config.sbClothRmbImpulse;
             radius = g_config.sbClothRmbImpulseRadius;
           } else {
             impulse = g_config.sbRmbImpulse;

@@ -239,7 +239,8 @@ cbuffer CB : register(b0) {
     float4 p3;   // fullMeshMode, particleCount, sbScale, pad3
 };
 cbuffer CBPBD : register(b1) {
-    float g_kcorr;           // Muller stiffness correction
+    float g_kcorr;           // 布料 Muller stiffness correction
+    float g_kcorrCurve;      // 柔体 Muller stiffness correction
     float g_maxStretchSB;    // 柔体最大拉伸倍率
     float g_maxStretchCloth; // 布料最大拉伸倍率
     uint g_startIdx;         // 起始约束索引
@@ -306,8 +307,16 @@ void main(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
-    // PBD刚度统一: k_corr
+    // PBD刚度: 混合模式下根据粒子类型选择kcorr
+    // bf>0=柔体粒子, bf<0=布料粒子
     float kEff = g_kcorr;
+    if (mode == 2) {
+        bool aIsCloth2 = (pa.z < 0.0);
+        bool bIsCloth2 = (pb.z < 0.0);
+        if (!aIsCloth2 && !bIsCloth2) kEff = g_kcorrCurve;       // 柔体-柔体
+        else if (aIsCloth2 && bIsCloth2) kEff = g_kcorr;          // 布料-布料
+        else kEff = (g_kcorr + g_kcorrCurve) * 0.5;               // 混合边界取平均
+    }
 
     float correction = (dist - restLen) / dist * kEff;
 
@@ -754,7 +763,7 @@ void stepPhysics(const GPUPhysicsParams& params) {
     cb.p3[0]=(float)params.fullMeshMode; cb.p3[1]=(float)params.interactType; cb.p3[2]=params.interactU; cb.p3[3]=params.interactV;
     cb.p4[0]=params.interactStrength; cb.p4[1]=params.interactRadius; cb.p4[2]=params.interactTargetX; cb.p4[3]=params.interactTargetY;
     cb.p5[0]=params.interactDragStr; cb.p5[1]=1.0f/params.invScale; cb.p5[2]=params.curveSpringK; cb.p5[3]=params.curveGravity;
-    cb.p6[0]=(float)params.domeCount; cb.p6[1]=params.curveDamping; cb.p6[2]=params.imgAspect; cb.p6[3]=0;
+    cb.p6[0]=(float)params.domeCount; cb.p6[1]=params.curveDamping; cb.p6[2]=params.imgAspect; cb.p6[3]=(float)params.clothRigid;
 
     D3D11_MAPPED_SUBRESOURCE mp;
     if (SUCCEEDED(ctx->Map(s_cbufParams, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
@@ -762,10 +771,13 @@ void stepPhysics(const GPUPhysicsParams& params) {
     }
 
     float kcorr = 1.0f - powf(1.0f - params.stiffness, 1.0f / std::max(1, params.iterations));
+    float kcorrCurve = 1.0f - powf(1.0f - params.curveStiffness, 1.0f / std::max(1, params.iterations));
 
     ID3D11UnorderedAccessView* nullUAVs2[] = {nullptr, nullptr};
     ID3D11UnorderedAccessView* nullUAV1[] = {nullptr};
 
+    // clothRigid: 跳过所有物理计算, 直接渲染rest位置
+    if (!params.clothRigid) {
     for (int step = 0; step < params.substeps; step++) {
         // === Verlet ===
         ctx->CSSetShader(s_csVerlet, nullptr, 0);
@@ -781,8 +793,9 @@ void stepPhysics(const GPUPhysicsParams& params) {
                 uint32_t cnt = s_colorCounts[c];
                 if (cnt == 0) continue;
 
-                struct CBPBD { float kcorr; float maxStretchSB; float maxStretchCloth; uint32_t start; uint32_t count; float pad[3]; } pbdc;
+                struct CBPBD { float kcorr; float kcorrCurve; float maxStretchSB; float maxStretchCloth; uint32_t start; uint32_t count; float pad[2]; } pbdc;
                 pbdc.kcorr = kcorr;
+                pbdc.kcorrCurve = kcorrCurve;
                 pbdc.maxStretchSB = params.maxStretchSB;
                 pbdc.maxStretchCloth = params.maxStretchCloth;
                 pbdc.start = s_colorStarts[c];
@@ -802,6 +815,7 @@ void stepPhysics(const GPUPhysicsParams& params) {
             }
         }
     }
+    } // endif !clothRigid
 
     // === 渲染输出 ===
     // mode 1(纯布料) 和 mode 2(混合) 都用Bilinear(physDiv可能<gridDiv)

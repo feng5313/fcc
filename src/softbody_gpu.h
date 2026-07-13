@@ -61,6 +61,8 @@ struct GPUPhysicsParams {
     float maxStretchSB;     // 柔体最大拉伸倍率(restLen * 此值)
     float maxStretchCloth;  // 布料最大拉伸倍率
     float imgAspect;        // 图像长宽比(width/height), 用于冲击区域圆形修正
+    float curveStiffness;   // 混合模式: 曲线内PBD刚度(sbStiffness)
+    int   clothRigid;       // 1=布料刚性模式(跳过物理, 直接输出rest位置)
 };
 
 // ---- GPU引擎状态 ----

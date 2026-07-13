@@ -992,7 +992,7 @@ void SoftBodyDeformer::rebuildFullMesh() {
                 p.boundaryFade = -1.0f;
 
                 // 初始冲量: 直接物理位移(米), 随机方向, 水平概率提高50%(Y减半)
-                if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
+                if (g_config.clothEnabled && g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
                     p.prevX = p.restX - cosf(clothImpulseAngle) * g_config.sbClothInitialImpulse;
                     p.prevY = p.restY - sinf(clothImpulseAngle) * g_config.sbClothInitialImpulse * 0.5f;
                 }

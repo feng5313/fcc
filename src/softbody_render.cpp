@@ -139,11 +139,17 @@ static void uploadToGPU() {
         gp[i].prevX = p.prevX;  gp[i].prevY = p.prevY;
         gp[i].restX = p.restX;  gp[i].restY = p.restY;
         gp[i].ndcX = p.ndcX;  gp[i].ndcY = p.ndcY;
-        gp[i].invMass = p.invMass;
         // 混合模式: 曲线外粒子boundaryFade设负值标记(GPU shader用符号区分)
         float bf = p.boundaryFade;
+        float invMass = p.invMass;
         if (g_softbody.hybridMode && p.curveIdx < 0)
             bf = -bf; // 布料粒子: 负值
+        // clothEnabled=false: 布料粒子固定(invMass=0), Verlet跳过, 布料零形变
+        // PBD中: 布料-布料约束两端都fixed→跳过; 布料-柔体约束保留→柔体边界锚定
+        // 保持bf负值标记, PBD混合模式判断(pa.z<0)正常工作
+        if (!g_config.clothEnabled && p.curveIdx < 0)
+            invMass = 0.0f;
+        gp[i].invMass = invMass;
         gp[i].boundaryFade = bf;
         gp[i].curveMask = p.curveMask;
         gp[i].curveIdx = p.curveIdx;
@@ -204,20 +210,11 @@ void clearGPUInteraction() {
 void checkSoftBodyRebuild() {
     if (!s_initialized) initSoftBodyRender();
 
-    if (!g_config.sbEnabled) {
-        if (g_softbody.active) {
-            g_softbody.clear();
-#ifdef ICC_USE_DX11
-            s_gpuUploaded = false;
-            s_gpuActive = false;
-            if (render::g_backend) render::g_backend->setDeformBuffer(nullptr, 0);
-#endif
-        }
-        return;
-    }
-
+    // sbEnabled只控制柔体(曲线), 不控制布料
+    // sbEnabled=false: 跳过曲线柔体, 布料照常
     const auto& curves = g_overlay.currentCurves();
-    size_t curCount = curves.size();
+    bool sbOn = g_config.sbEnabled;
+    size_t curCount = sbOn ? curves.size() : 0;
     bool imgChanged = g_overlay.currentImage != s_lastImage;
 
     SBConfigSnapshot curConfig = snapshotConfig();
@@ -285,7 +282,7 @@ void checkSoftBodyRebuild() {
         if (s_meshDiv < 16) s_meshDiv = g_config.sbMeshDivisions;
 
         bool hasCurves = curCount > 0;
-        bool clothActive = g_config.clothEnabled && g_viewer.textureId;
+        bool clothActive = g_viewer.textureId != 0;
 
         // 捕获rebuild参数（后台线程使用）
         int meshDiv = s_meshDiv;
@@ -346,23 +343,7 @@ void checkSoftBodyRebuild() {
                 s_rebuildRunning.store(false, std::memory_order_release);
             }).detach();
         }
-#else
-        // 非DX11: 同步rebuild
-        if (hasCurves && clothActive) {
-            g_softbody.hybridMode = true; g_softbody.fullMeshMode = true;
-            g_softbody.setCurves(curves); computeImgBounds(); g_softbody.rebuild(s_meshDiv);
-        } else if (hasCurves) {
-            g_softbody.hybridMode = false; g_softbody.fullMeshMode = false;
-            g_softbody.setCurves(curves); computeImgBounds(); g_softbody.rebuild(s_meshDiv);
-        } else if (clothActive) {
-            g_softbody.hybridMode = false; g_softbody.fullMeshMode = true;
-            g_softbody.setCurves({}); computeImgBounds(); g_softbody.rebuild(s_meshDiv);
-        } else {
-            g_softbody.clear();
-        }
-        g_softbody.computeRenderVertices();
-        s_gpuUploaded = false;
-#endif
+#endif // ICC_USE_DX11
     }
 
 #ifdef ICC_USE_DX11
@@ -389,13 +370,7 @@ void updateSoftBody(float dt) {
     if (!s_initialized) initSoftBodyRender();
     checkSoftBodyRebuild();
 
-    if (!g_config.sbEnabled) {
-#ifdef ICC_USE_DX11
-        s_gpuActive = false;
-        if (render::g_backend) render::g_backend->setDeformBuffer(nullptr, 0);
-#endif
-        return;
-    }
+    // sbEnabled只控制柔体, 不影响布料 — 不在这里return
 
     auto& v = g_viewer;
 
@@ -482,10 +457,10 @@ void updateSoftBody(float dt) {
                 curveDampingVal = expf(-zetaCurve * omegaCurve * (dt / std::max(1, (int)std::ceil(dt / (1.0f/60.0f)))));
             }
 
-            // 自适应子步: 保证 omega*actualDt < 0.8 (稳定裕度)
+            // 自适应子步: Verlet稳定性条件 omega*dt < 2.0, 取1.8留安全裕度
             const float targetDt = 1.0f / 60.0f;
             int SUBSTEPS = std::max(1, (int)std::ceil(dt / targetDt));
-            while (SUBSTEPS < 16 && omega * (dt / SUBSTEPS) > 0.8f) SUBSTEPS++;
+            while (SUBSTEPS < 16 && omega * (dt / SUBSTEPS) > 1.8f) SUBSTEPS++;
 
             float actualDt = dt / SUBSTEPS;
 
@@ -542,30 +517,30 @@ void updateSoftBody(float dt) {
             params.maxStretchCloth = g_config.sbClothMaxStretch;
             // 图像长宽比, 用于GPU端冲击区域圆形修正
             params.imgAspect = (v.baseH > 0) ? (v.baseW / v.baseH) : 1.0f;
+            // 混合模式: 曲线柔体的PBD刚度(独立于布料stiffness)
+            params.curveStiffness = g_config.sbStiffness;
+            // clothEnabled=false 且纯布料: 刚性模式, GPU跳过物理直接输出rest
+            params.clothRigid = (!g_config.clothEnabled && !g_softbody.hybridMode) ? 1 : 0;
 
-            sbgpu::stepPhysics(params);
+            // clothEnabled=false 纯布料: 不执行物理, 不绑定deform buffer → 完全用原始mesh顶点
+            bool clothRigid = !g_config.clothEnabled && !g_softbody.hybridMode;
+            if (clothRigid) {
+                clearGPUInteraction();
+                s_gpuActive = false;
+                if (render::g_backend) render::g_backend->setDeformBuffer(nullptr, 0);
+            } else {
+                sbgpu::stepPhysics(params);
 
-            // 交互是一次性的, 步进后清除 (drag每帧重新设置)
-            clearGPUInteraction();
+                // 交互是一次性的, 步进后清除 (drag每帧重新设置)
+                clearGPUInteraction();
 
-            // 绑定GPU输出缓冲到VS — 零CPU回读
-            int renderCount = s_meshDiv * s_meshDiv;
-            void* srv = sbgpu::getRenderSRV();
-            if (render::g_backend) render::g_backend->setDeformBuffer(srv, renderCount);
-            s_gpuActive = true;
-        } else if (g_softbody.active) {
-            // CPU回退 (非DX11)
-            g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
-            if (render::g_backend && g_mesh != render::INVALID_MESH && g_softbody.vertexCount > 0)
-                render::g_backend->updateMeshVertices(g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
-            s_gpuActive = false;
-            if (render::g_backend) render::g_backend->setDeformBuffer(nullptr, 0);
+                // 绑定GPU输出缓冲到VS — 零CPU回读
+                int renderCount = s_meshDiv * s_meshDiv;
+                void* srv = sbgpu::getRenderSRV();
+                if (render::g_backend) render::g_backend->setDeformBuffer(srv, renderCount);
+                s_gpuActive = true;
+            }
         }
-#else
-        // CPU路径
-        g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
-        if (render::g_backend && g_mesh != render::INVALID_MESH && g_softbody.vertexCount > 0)
-            render::g_backend->updateMeshVertices(g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
 #endif
     } else {
 #ifdef ICC_USE_DX11
