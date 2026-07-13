@@ -303,7 +303,23 @@ void runAutoTest(double curTime) {
 
     // 10. Test legacy compatibility (MPV loaded or loading)
     bool mpvOk = plugins().mpvAvailable() || plugins().mpvLoading();
-    check(mpvOk, "MPV插件(legacy)已加载或加载中");
+    check(mpvOk, "MPV插件已加载或加载中");
+
+    // 10b. Test standard plugin detection of mpv
+    {
+        bool foundVideoPlugin = false;
+        for (const auto& p : plugins().plugins()) {
+            if (p.category == ICC_CAT_VIDEO) {
+                foundVideoPlugin = true;
+                check(p.api != nullptr, "MPV标准插件API非空");
+                check(p.api->funcs != nullptr, "MPV标准插件funcs非空");
+            }
+        }
+        // If standard API loaded, we should have found it
+        if (!foundVideoPlugin) {
+            check(mpvOk, "MPV legacy兼容加载（标准API未就绪，回退legacy）");
+        }
+    }
 
     // 11. Test JSON serialization of plugin info
     {

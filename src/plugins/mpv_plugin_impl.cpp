@@ -172,3 +172,170 @@ void vp_audio_channel_mode(VideoPluginHandle* h, char* buf, int buf_sz) {
 }
 
 } // extern "C"
+
+// ============================================================================
+// Standard icc Plugin API — icc_plugin_get_api()
+// Allows this DLL to be loaded as a standard third-party plugin
+// ============================================================================
+#include "icc_plugin_api.h"
+
+static const IccHostApi* s_hostApi = nullptr;
+
+// Standard API video funcs table — wraps the same VideoPlayer
+static void* std_create() {
+    return vp_create();
+}
+static void std_destroy(void* handle) {
+    vp_destroy((VideoPluginHandle*)handle);
+}
+static bool std_init(void* handle, bool useDx11) {
+    return vp_init((VideoPluginHandle*)handle, useDx11);
+}
+static void std_shutdown(void* handle) {
+    vp_shutdown((VideoPluginHandle*)handle);
+}
+static bool std_load_file(void* handle, const char* path, double startTime, bool paused) {
+    return vp_load_file((VideoPluginHandle*)handle, path, startTime, paused);
+}
+static bool std_render_to_sw(void* handle, uint8_t* out, int w, int h) {
+    return vp_render_to_sw((VideoPluginHandle*)handle, out, w, h);
+}
+static bool std_render_to_fbo(void* handle, unsigned int fbo, int w, int h) {
+    return vp_render_to_fbo((VideoPluginHandle*)handle, fbo, w, h);
+}
+static bool std_is_ready(void* handle) {
+    return vp_is_ready((VideoPluginHandle*)handle);
+}
+static bool std_has_video(void* handle) {
+    return vp_has_video((VideoPluginHandle*)handle);
+}
+static bool std_has_audio(void* handle) {
+    return vp_has_audio((VideoPluginHandle*)handle);
+}
+static bool std_first_frame_ready(void* handle) {
+    return vp_first_frame_ready((VideoPluginHandle*)handle);
+}
+static bool std_file_changed(void* handle) {
+    return vp_file_changed((VideoPluginHandle*)handle);
+}
+static int std_frame_w(void* handle) {
+    return vp_frame_w((VideoPluginHandle*)handle);
+}
+static int std_frame_h(void* handle) {
+    return vp_frame_h((VideoPluginHandle*)handle);
+}
+static void std_set_volume(void* handle, int vol) {
+    vp_set_volume((VideoPluginHandle*)handle, vol);
+}
+static int std_volume(void* handle) {
+    return vp_volume((VideoPluginHandle*)handle);
+}
+static void std_seek(void* handle, double seconds) {
+    vp_seek((VideoPluginHandle*)handle, seconds);
+}
+static void std_seek_relative(void* handle, double delta) {
+    vp_seek_relative((VideoPluginHandle*)handle, delta);
+}
+static void std_set_speed(void* handle, double speed) {
+    vp_set_speed((VideoPluginHandle*)handle, speed);
+}
+static double std_speed(void* handle) {
+    return vp_speed((VideoPluginHandle*)handle);
+}
+static void std_toggle_pause(void* handle) {
+    vp_toggle_pause((VideoPluginHandle*)handle);
+}
+static void std_set_paused(void* handle, bool paused) {
+    vp_set_paused((VideoPluginHandle*)handle, paused);
+}
+static bool std_is_paused(void* handle) {
+    return vp_is_paused((VideoPluginHandle*)handle);
+}
+static double std_duration(void* handle) {
+    return vp_duration((VideoPluginHandle*)handle);
+}
+static double std_position(void* handle) {
+    return vp_position((VideoPluginHandle*)handle);
+}
+static void std_set_loop(void* handle, bool loop) {
+    vp_set_loop((VideoPluginHandle*)handle, loop);
+}
+static bool std_loop(void* handle) {
+    return vp_loop((VideoPluginHandle*)handle);
+}
+static int std_track_count(void* handle) {
+    return vp_track_count((VideoPluginHandle*)handle);
+}
+static bool std_track_info(void* handle, int idx,
+                           char* type, int type_sz, int* id,
+                           char* title, int title_sz, char* lang, int lang_sz, bool* selected) {
+    return vp_track_info((VideoPluginHandle*)handle, idx, type, type_sz, id, title, title_sz, lang, lang_sz, selected);
+}
+static void std_set_sid(void* handle, int id) {
+    vp_set_sid((VideoPluginHandle*)handle, id);
+}
+static int std_get_sid(void* handle) {
+    return vp_get_sid((VideoPluginHandle*)handle);
+}
+static void std_set_aid(void* handle, int id) {
+    vp_set_aid((VideoPluginHandle*)handle, id);
+}
+static int std_get_aid(void* handle) {
+    return vp_get_aid((VideoPluginHandle*)handle);
+}
+static int std_audio_channels(void* handle) {
+    return vp_audio_channels((VideoPluginHandle*)handle);
+}
+static void std_set_audio_channels(void* handle, const char* mode) {
+    vp_set_audio_channels((VideoPluginHandle*)handle, mode);
+}
+static void std_audio_channel_mode(void* handle, char* buf, int sz) {
+    vp_audio_channel_mode((VideoPluginHandle*)handle, buf, sz);
+}
+
+static IccVideoPluginFuncs s_videoFuncs = {
+    std_create, std_destroy, std_init, std_shutdown,
+    std_load_file, std_render_to_sw, std_render_to_fbo,
+    std_is_ready, std_has_video, std_has_audio,
+    std_first_frame_ready, std_file_changed,
+    std_frame_w, std_frame_h,
+    std_set_volume, std_volume,
+    std_seek, std_seek_relative,
+    std_set_speed, std_speed,
+    std_toggle_pause, std_set_paused, std_is_paused,
+    std_duration, std_position,
+    std_set_loop, std_loop,
+    std_track_count, std_track_info,
+    std_set_sid, std_get_sid,
+    std_set_aid, std_get_aid,
+    std_audio_channels, std_set_audio_channels, std_audio_channel_mode
+};
+
+static bool std_plugin_init(const IccHostApi* host) {
+    s_hostApi = host;
+    return true;
+}
+static void std_plugin_shutdown() {
+    s_hostApi = nullptr;
+}
+static void std_plugin_update(double curTime) {
+    // No per-frame update needed for mpv
+}
+
+static IccPluginApi s_pluginApi = {
+    ICC_PLUGIN_API_VERSION,
+    ICC_CAT_VIDEO,
+    "mpv_player",
+    "MPV-based video playback plugin (standard API)",
+    std_plugin_init,
+    std_plugin_shutdown,
+    std_plugin_update,
+    &s_videoFuncs,
+    {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}
+};
+
+extern "C" {
+const IccPluginApi* icc_plugin_get_api(void) {
+    return &s_pluginApi;
+}
+} // extern "C"
