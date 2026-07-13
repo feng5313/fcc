@@ -419,15 +419,56 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
 
     m_plugins.push_back(std::move(p));
 
-    // If it's a video plugin, capture its funcs
+    // If it's a video plugin, capture its funcs and bridge to legacy table
     if (api->category == ICC_CAT_VIDEO && api->funcs) {
-        m_videoFuncs = std::make_unique<IccVideoPluginFuncs>(
-            *static_cast<const IccVideoPluginFuncs*>(api->funcs));
+        const auto* vf = static_cast<const IccVideoPluginFuncs*>(api->funcs);
+        m_videoFuncs = std::make_unique<IccVideoPluginFuncs>(*vf);
         // Create video handle
         if (m_videoFuncs->create) {
             m_videoHandle = m_videoFuncs->create();
         }
-        dbgPrint("[Plugin] Video plugin registered: %s\n", p.name.c_str());
+        // Bridge standard API funcs to legacy MpvPluginFuncsLegacy
+        // ABI-compatible: void* and VideoPluginHandle* are both just pointers
+        #define BRIDGE_FN(field) m_mpvFuncs.field = (decltype(m_mpvFuncs.field))vf->field
+        BRIDGE_FN(create);
+        BRIDGE_FN(destroy);
+        BRIDGE_FN(init);
+        BRIDGE_FN(shutdown);
+        BRIDGE_FN(load_file);
+        BRIDGE_FN(render_to_fbo);
+        BRIDGE_FN(render_to_sw);
+        BRIDGE_FN(is_ready);
+        BRIDGE_FN(has_video);
+        BRIDGE_FN(has_audio);
+        BRIDGE_FN(first_frame_ready);
+        BRIDGE_FN(file_changed);
+        BRIDGE_FN(frame_w);
+        BRIDGE_FN(frame_h);
+        BRIDGE_FN(set_volume);
+        BRIDGE_FN(volume);
+        BRIDGE_FN(seek);
+        BRIDGE_FN(seek_relative);
+        BRIDGE_FN(set_speed);
+        BRIDGE_FN(speed);
+        BRIDGE_FN(toggle_pause);
+        BRIDGE_FN(set_paused);
+        BRIDGE_FN(is_paused);
+        BRIDGE_FN(duration);
+        BRIDGE_FN(position);
+        BRIDGE_FN(set_loop);
+        BRIDGE_FN(loop);
+        BRIDGE_FN(track_count);
+        BRIDGE_FN(track_info);
+        BRIDGE_FN(set_sid);
+        BRIDGE_FN(get_sid);
+        BRIDGE_FN(set_aid);
+        BRIDGE_FN(get_aid);
+        BRIDGE_FN(audio_channels);
+        BRIDGE_FN(set_audio_channels);
+        BRIDGE_FN(audio_channel_mode);
+        #undef BRIDGE_FN
+        m_mpvDll = dll;  // Keep DLL handle for cleanup
+        dbgPrint("[Plugin] Video plugin registered + legacy bridge: %s\n", p.name.c_str());
     }
 
     // If it's image proc plugin
