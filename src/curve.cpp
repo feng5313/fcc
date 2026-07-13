@@ -25,13 +25,12 @@ OverlayState g_overlay;
 
 void OverlayState::setCurrentImage(const std::string& path) {
     resetInteraction();
-    clearUndoRedo();
     // Normalize path separators for consistent key matching
     std::string normPath = path;
     for (auto& c : normPath) if (c == '\\') c = '/';
     if (currentImage != normPath) {
         currentImage = normPath;
-        load(normPath);
+        load(normPath);  // load() 会恢复 undoStack/redoStack
     }
 }
 
@@ -153,6 +152,37 @@ void OverlayState::cutCurves() {
 // JSON 持久化 (.icc.json) — 纯C++实现，Unicode安全
 // ============================================================================
 
+// 序列化曲线数组为JSON字符串: [{"anchors": [[x,y],...]}, ...]
+static std::string curvesToJson(const std::vector<BezierCurve>& curves) {
+    std::ostringstream oss;
+    oss << "[";
+    for (size_t ci = 0; ci < curves.size(); ci++) {
+        if (ci > 0) oss << ", ";
+        oss << "{ \"anchors\": [";
+        for (size_t ai = 0; ai < curves[ci].anchors.size(); ai++) {
+            if (ai > 0) oss << ", ";
+            oss << std::fixed << std::setprecision(6)
+                << "[" << curves[ci].anchors[ai].x << ", " << curves[ci].anchors[ai].y << "]";
+        }
+        oss << "] }";
+    }
+    oss << "]";
+    return oss.str();
+}
+
+// 序列化历史快照数组: [curves_array_1, curves_array_2, ...]
+static std::string historyToJson(const std::vector<std::vector<BezierCurve>>& hist) {
+    if (hist.empty()) return "[]";
+    std::ostringstream oss;
+    oss << "[";
+    for (size_t i = 0; i < hist.size(); i++) {
+        if (i > 0) oss << ", ";
+        oss << curvesToJson(hist[i]);
+    }
+    oss << "]";
+    return oss.str();
+}
+
 // 提取目录路径（不含文件名），纯字符串操作避免 fs::path locale 问题
 static std::string getDir(const std::string& path) {
     size_t pos = path.find_last_of("\\/");
@@ -237,19 +267,21 @@ void OverlayState::saveToJson(const std::string& imagePath) const {
 
         if (curvesPtr) {
             if (!firstProp) oss << ", ";
-            oss << "\"curves\": [";
-            for (size_t ci = 0; ci < curvesPtr->size(); ci++) {
-                if (ci > 0) oss << ", ";
-                oss << "{ \"anchors\": [";
-                const auto& anchors = (*curvesPtr)[ci].anchors;
-                for (size_t ai = 0; ai < anchors.size(); ai++) {
-                    if (ai > 0) oss << ", ";
-                    oss << std::fixed << std::setprecision(6)
-                        << "[" << anchors[ai].x << ", " << anchors[ai].y << "]";
-                }
-                oss << "] }";
+            oss << "\"curves\": " << curvesToJson(*curvesPtr);
+        }
+
+        // undo/redo 仅对当前图片持久化
+        if (fullImgPath == imagePath) {
+            if (!undoStack.empty()) {
+                if (!firstProp) oss << ", ";
+                oss << "\"undo\": " << historyToJson(undoStack);
+                firstProp = false;
             }
-            oss << "]";
+            if (!redoStack.empty()) {
+                if (!firstProp) oss << ", ";
+                oss << "\"redo\": " << historyToJson(redoStack);
+                firstProp = false;
+            }
         }
 
         oss << "}";
@@ -416,6 +448,52 @@ void OverlayState::loadFromJson(const std::string& imagePath) {
                     skipWs();
                     if (content[pos] == ',') pos++;
                 }
+            } else if ((propKey == "undo" || propKey == "redo") && fullImgPath == imagePath) {
+                // 解析历史快照数组
+                skipWs();
+                if (!matchChar('[')) break;
+                while (pos < content.size()) {
+                    skipWs();
+                    if (content[pos] == ']') { pos++; break; }
+                    if (!matchChar('[')) break;
+                    std::vector<BezierCurve> snapshot;
+                    while (pos < content.size()) {
+                        skipWs();
+                        if (content[pos] == ']') { pos++; break; }
+                        if (!matchChar('{')) break;
+                        std::string ck;
+                        if (parseString(ck) && ck == "anchors") {
+                            skipWs();
+                            if (!matchChar(':')) break;
+                            skipWs();
+                            if (!matchChar('[')) break;
+                            BezierCurve curve;
+                            while (pos < content.size()) {
+                                skipWs();
+                                if (content[pos] == ']') { pos++; break; }
+                                if (!matchChar('[')) break;
+                                float x, y;
+                                if (!parseNumber(x)) break;
+                                if (!matchChar(',')) break;
+                                if (!parseNumber(y)) break;
+                                if (!matchChar(']')) break;
+                                curve.anchors.push_back(ImVec2(x, y));
+                                skipWs();
+                                if (content[pos] == ',') pos++;
+                            }
+                            snapshot.push_back(curve);
+                        }
+                        skipWs();
+                        while (pos < content.size() && content[pos] != '}') pos++;
+                        if (pos < content.size()) pos++;
+                        skipWs();
+                        if (content[pos] == ',') pos++;
+                    }
+                    if (propKey == "undo") undoStack.push_back(std::move(snapshot));
+                    else redoStack.push_back(std::move(snapshot));
+                    skipWs();
+                    if (content[pos] == ',') pos++;
+                }
             } else {
                 skipWs();
                 if (content[pos] == '{') {
@@ -461,7 +539,9 @@ void OverlayState::loadFromJson(const std::string& imagePath) {
 // ============================================================================
 
 static std::string serializeSingleImage(int rotation, bool hasRotation,
-                                         const std::vector<BezierCurve>* curves) {
+                                         const std::vector<BezierCurve>* curves,
+                                         const std::vector<std::vector<BezierCurve>>* undoHist = nullptr,
+                                         const std::vector<std::vector<BezierCurve>>* redoHist = nullptr) {
     std::ostringstream oss;
     oss << "{";
     bool first = true;
@@ -471,28 +551,29 @@ static std::string serializeSingleImage(int rotation, bool hasRotation,
     }
     if (curves && !curves->empty()) {
         if (!first) oss << ", ";
-        oss << "\"curves\": [";
-        for (size_t ci = 0; ci < curves->size(); ci++) {
-            if (ci > 0) oss << ", ";
-            oss << "{ \"anchors\": [";
-            const auto& anchors = (*curves)[ci].anchors;
-            for (size_t ai = 0; ai < anchors.size(); ai++) {
-                if (ai > 0) oss << ", ";
-                oss << std::fixed << std::setprecision(6)
-                    << "[" << anchors[ai].x << ", " << anchors[ai].y << "]";
-            }
-            oss << "] }";
-        }
-        oss << "]";
+        oss << "\"curves\": " << curvesToJson(*curves);
+        first = false;
+    }
+    if (undoHist && !undoHist->empty()) {
+        if (!first) oss << ", ";
+        oss << "\"undo\": " << historyToJson(*undoHist);
+        first = false;
+    }
+    if (redoHist && !redoHist->empty()) {
+        if (!first) oss << ", ";
+        oss << "\"redo\": " << historyToJson(*redoHist);
+        first = false;
     }
     oss << "}";
     return oss.str();
 }
 
-// 解析单张图片的元数据JSON: {"rotation": N, "curves": [...]}
+// 解析单张图片的元数据JSON: {"rotation": N, "curves": [...], "undo": [...], "redo": [...]}
 static bool parseSingleImageMeta(const std::string& content, int& outRotation,
                                   bool& outHasRotation,
-                                  std::vector<BezierCurve>& outCurves) {
+                                  std::vector<BezierCurve>& outCurves,
+                                  std::vector<std::vector<BezierCurve>>* outUndo = nullptr,
+                                  std::vector<std::vector<BezierCurve>>* outRedo = nullptr) {
     size_t pos = 0;
     auto skipWs = [&]() {
         while (pos < content.size() && (content[pos] == ' ' || content[pos] == '\t' ||
@@ -592,6 +673,53 @@ static bool parseSingleImageMeta(const std::string& content, int& outRotation,
                 skipWs();
                 if (content[pos] == ',') pos++;
             }
+        } else if ((key == "undo" || key == "redo") && (outUndo || outRedo)) {
+            // 解析历史快照: [curves_array, curves_array, ...]
+            auto* target = (key == "undo") ? outUndo : outRedo;
+            skipWs();
+            if (!matchChar('[')) break;
+            while (pos < content.size()) {
+                skipWs();
+                if (content[pos] == ']') { pos++; break; }
+                // 每个快照 = 一个曲线数组 [{"anchors": [[x,y],...]}, ...]
+                if (!matchChar('[')) break;
+                std::vector<BezierCurve> snapshot;
+                while (pos < content.size()) {
+                    skipWs();
+                    if (content[pos] == ']') { pos++; break; }
+                    if (!matchChar('{')) break;
+                    std::string ck;
+                    if (parseString(ck) && ck == "anchors") {
+                        skipWs();
+                        if (!matchChar(':')) break;
+                        skipWs();
+                        if (!matchChar('[')) break;
+                        BezierCurve curve;
+                        while (pos < content.size()) {
+                            skipWs();
+                            if (content[pos] == ']') { pos++; break; }
+                            if (!matchChar('[')) break;
+                            float x, y;
+                            if (!parseNumber(x)) break;
+                            if (!matchChar(',')) break;
+                            if (!parseNumber(y)) break;
+                            if (!matchChar(']')) break;
+                            curve.anchors.push_back(ImVec2(x, y));
+                            skipWs();
+                            if (content[pos] == ',') pos++;
+                        }
+                        snapshot.push_back(curve);
+                    }
+                    skipWs();
+                    while (pos < content.size() && content[pos] != '}') pos++;
+                    if (pos < content.size()) pos++;
+                    skipWs();
+                    if (content[pos] == ',') pos++;
+                }
+                if (target) target->push_back(std::move(snapshot));
+                skipWs();
+                if (content[pos] == ',') pos++;
+            }
         } else {
             skipWs();
             if (pos < content.size() && content[pos] == '{') {
@@ -655,7 +783,9 @@ void OverlayState::save(const std::string& imagePath) const {
         if (cit != imageCurves.end() && !cit->second.empty())
             curvesPtr = &cit->second;
 
-        std::string json = serializeSingleImage(rotation, hasRotation, curvesPtr);
+        std::string json = serializeSingleImage(rotation, hasRotation, curvesPtr,
+                                                  imagePath == currentImage ? &undoStack : nullptr,
+                                                  imagePath == currentImage ? &redoStack : nullptr);
         if (!image_meta::writeMeta(imagePath, json)) {
             dbgPrint("[元数据] 写入失败, 回退到 .icc.json: %s\n", imagePath.c_str());
             saveToJson(imagePath);
@@ -672,6 +802,8 @@ void OverlayState::save(const std::string& imagePath) const {
 
 void OverlayState::load(const std::string& imagePath) {
     if (imagePath.empty()) return;
+    undoStack.clear();
+    redoStack.clear();
 
     // 1. 尝试从图片元数据读取
     if (image_meta::supportsMetadata(imagePath)) {
@@ -680,7 +812,8 @@ void OverlayState::load(const std::string& imagePath) {
             int rotation = 0;
             bool hasRotation = false;
             std::vector<BezierCurve> curves;
-            if (parseSingleImageMeta(meta, rotation, hasRotation, curves)) {
+            std::vector<std::vector<BezierCurve>> undoHist, redoHist;
+            if (parseSingleImageMeta(meta, rotation, hasRotation, curves, &undoHist, &redoHist)) {
                 if (hasRotation && rotations) {
                     (*rotations)[imagePath] = rotation;
                     std::string rawKey = imagePath;
@@ -690,6 +823,8 @@ void OverlayState::load(const std::string& imagePath) {
                 if (!curves.empty()) {
                     imageCurves[imagePath] = std::move(curves);
                 }
+                undoStack = std::move(undoHist);
+                redoStack = std::move(redoHist);
                 return;
             }
         }
