@@ -1229,7 +1229,9 @@ static void processMouse(double curTime) {
             radius = g_config.sbRmbImpulseRadius;
           }
           int pokeType = (g_softbody.hybridMode && clickInCurve) ? 11 : 1;
-          setGPUInteraction(pokeType, npos.x, npos.y, impulse, radius, 0, 0, 0);
+          // radius单位=米, 转为归一化坐标传给GPU: normDist = meters / (2*scale)
+          float radiusNorm = radius / (2.0f * g_config.sbScale);
+          setGPUInteraction(pokeType, npos.x, npos.y, impulse, radiusNorm, 0, 0, 0);
           v.needsUpdate = true;
         }
       }

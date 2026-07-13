@@ -435,11 +435,12 @@ void updateSoftBody(float dt) {
             }
             float gridCells = (float)(g_softbody.physDiv * g_softbody.physDiv);
 
-            // 混合模式: 弹簧刚度需按网格分辨率缩放
-            // sb_cloth_spring_k设计用于sb_cloth_mesh_divisions网格, 混合模式用256网格
+            // 布料弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
+            // 用户调参基准为REF_CLOTH_DIV, 改physDiv时自动补偿保持弹性一致
+            const float REF_CLOTH_DIV = 16.0f;
             float clothSpringKScaled = physSpringK;
-            if (g_softbody.hybridMode && g_config.sbClothMeshDivisions > 0) {
-                float scaleRatio = (float)g_config.sbClothMeshDivisions / (float)g_softbody.physDiv;
+            if (g_softbody.fullMeshMode && g_softbody.physDiv > 0) {
+                float scaleRatio = REF_CLOTH_DIV / (float)g_softbody.physDiv;
                 clothSpringKScaled = physSpringK * scaleRatio * scaleRatio;
             }
 

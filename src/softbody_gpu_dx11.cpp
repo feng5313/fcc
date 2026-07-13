@@ -42,7 +42,7 @@ cbuffer CB : register(b0) {
     float4 p3;   // fullMeshMode, interactType, interactU, interactV
     float4 p4;   // interactStrength, interactRadius, interactTargetX, interactTargetY
     float4 p5;   // interactDragStr, sbScale, curveSpringK, curveGravity
-    float4 p6;   // domeCount, curveDamping, imgAspect, pad
+    float4 p6;   // domeCount, curveDamping, imgAspect, stepIndex(0=first substep)
 };
 RWStructuredBuffer<float4> bufPos  : register(u0); // xy=pos, z=bf, w=invMass
 RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
@@ -137,7 +137,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         if (areaCode == 0 && isCurveParticle && absBf > 0.6) allowInteract = false;
     }
 
-    if (allowInteract) {
+    if (allowInteract && p6.w < 0.5) { // 只在第一个substep施加冲量
         int baseType = iType % 10;
         float pu = pos.x * p2.x * 0.5 + 0.5;
         float pv = pos.y * p2.x * 0.5 + 0.5;
@@ -150,43 +150,35 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float radius = p4.y;
         float radius2 = radius * radius;
 
-        if (dist2 < radius2) {
-            // smoothstep衰减: 中心1.0→边缘0, 无悬崖, 形成自然圆顶
-            float distNorm = sqrt(dist2) / radius;
-            float t = 1.0 - distNorm;
-            float falloff = t * t * (3.0 - 2.0 * t);
-            // 推开方向: 使用物理空间(正方形)方向, 非屏幕空间方向
-            float distRaw = sqrt(max(du*du + dv*dv, 1e-20));
-            float nx = du / distRaw;
-            float ny = dv / distRaw;
-            if (baseType == 1) {
-                // pokeDepth: 向外推开, 限制最大冲量(先限制impulse再乘falloff, 保持圆顶递减)
-                float maxImpl = scale * 0.1; // 最大10%物理尺度
-                float cappedImpulse = min(p4.x, maxImpl);
-                float s = cappedImpulse * falloff;
-                bufPrev[idx].x -= nx * s;
-                bufPrev[idx].y -= ny * s;
-            } else if (baseType == 2) {
-                // Drag: 全dragRadius smoothstep位移 + 中心pin + 速度传播
-                // 所有dragRadius内粒子按smoothstep权重位移(由鼠标向四周渐弱带动)
-                // 中心3格pin(零速度→精确跟随), 外圈保留速度→弹簧传播波动
+        float distRaw = sqrt(max(du*du + dv*dv, 1e-20));
+        float nx = du / distRaw;
+        float ny = dv / distRaw;
+
+        if (baseType == 1) {
+            // pokeDepth: 向内凹陷, 平顶衰减
+            // 用 (1-(d/r)^2) 平顶曲线而非高斯, 中心区域均匀位移→更像手指按压而非针刺
+            float dOverR = saturate(sqrt(dist2) / max(radius, 1e-8f));
+            float falloff = (1.0f - dOverR * dOverR);
+            float disp = p4.x * falloff;
+            bufPrev[idx].x = pos.x + nx * disp;
+            bufPrev[idx].y = pos.y + ny * disp;
+        } else if (baseType == 2) {
+            // Drag: 只在drag半径内操作(拖拽有明确范围)
+            if (dist2 < radius2) {
                 float sc = p5.y;  // sbScale
                 float grabX = (p3.z * 2.0 - 1.0) * sc;
                 float grabY = (p3.w * 2.0 - 1.0) * sc;
                 float dragDX = p4.z - grabX;
                 float dragDY = p4.w - grabY;
 
-                // Smoothstep falloff over full drag radius (normalized coords)
-                float distNorm = sqrt(dist2);
-                float dragR = p4.y;
-                float t = 1.0 - distNorm / dragR;
+                // Smoothstep falloff over full drag radius
+                float dn = sqrt(dist2);
+                float t = 1.0 - dn / radius;
                 float weight = t * t * (3.0 - 2.0 * t);
 
-                // Target = rest + drag displacement * weight
                 float goalX = restXY.x + dragDX * weight;
                 float goalY = restXY.y + dragDY * weight;
 
-                // Move toward goal (limited per frame for stability)
                 float maxDrag = scale * 0.05;
                 float2 toGoal = float2(goalX - newPos.x, goalY - newPos.y);
                 float goalDist = length(toGoal);
@@ -194,8 +186,6 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
                 float dragStr = p5.x;
                 float2 disp = toGoal * dragStr;
-                // 安全钳制: 乘以dragStr后位移可能极大(如dragStr=28.8→0.388m/帧)
-                // 限制为2个物理网格单元/帧, 防止PBD约束系统被极端拉伸击溃
                 float physDivF = max(1.0, (float)p2.z);
                 float physGridSpacing = sc * 2.0 / physDivF;
                 float maxDisp = physGridSpacing * 2.0;
@@ -206,24 +196,23 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 newPos.y += disp.y;
                 bufPos[idx].xy = newPos;
 
-                // Pin center (3 grid cells): zero velocity for precise mouse tracking
-                // 使用物理网格间距(p2.z=physDiv)而非渲染网格(p2.y=gridDiv)
+                // Pin center (3 grid cells)
                 float physDiv2 = max(1.0, (float)p2.z);
                 float physGridSpacing2 = sc * 2.0 / physDiv2;
                 float pinR = physGridSpacing2 * 3.0;
                 float dxPin = restXY.x - grabX;
                 float dyPin = restXY.y - grabY;
                 if (dxPin*dxPin + dyPin*dyPin < pinR * pinR) {
-                    bufPrev[idx].xy = newPos;  // pinned: follow mouse exactly
+                    bufPrev[idx].xy = newPos;
                 }
-                // Outer particles: keep Verlet velocity → spring network propagates
-            } else if (baseType == 3) {
-                float maxImpl = scale * 0.1;
-                float cappedImpulse = min(p4.x, maxImpl);
-                float s = cappedImpulse * falloff;
-                bufPrev[idx].x += nx * s;
-                bufPrev[idx].y += ny * s;
             }
+        } else if (baseType == 3) {
+            // poke: 向外推开, 平顶衰减(与pokeDepth一致)
+            float dOverR3 = saturate(sqrt(dist2) / max(radius, 1e-8f));
+            float falloff3 = (1.0f - dOverR3 * dOverR3);
+            float disp3 = p4.x * falloff3;
+            bufPrev[idx].x = pos.x - nx * disp3;
+            bufPrev[idx].y = pos.y - ny * disp3;
         }
     }
 }
@@ -763,12 +752,7 @@ void stepPhysics(const GPUPhysicsParams& params) {
     cb.p3[0]=(float)params.fullMeshMode; cb.p3[1]=(float)params.interactType; cb.p3[2]=params.interactU; cb.p3[3]=params.interactV;
     cb.p4[0]=params.interactStrength; cb.p4[1]=params.interactRadius; cb.p4[2]=params.interactTargetX; cb.p4[3]=params.interactTargetY;
     cb.p5[0]=params.interactDragStr; cb.p5[1]=1.0f/params.invScale; cb.p5[2]=params.curveSpringK; cb.p5[3]=params.curveGravity;
-    cb.p6[0]=(float)params.domeCount; cb.p6[1]=params.curveDamping; cb.p6[2]=params.imgAspect; cb.p6[3]=(float)params.clothRigid;
-
-    D3D11_MAPPED_SUBRESOURCE mp;
-    if (SUCCEEDED(ctx->Map(s_cbufParams, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
-        memcpy(mp.pData, &cb, sizeof(cb)); ctx->Unmap(s_cbufParams, 0);
-    }
+    cb.p6[0]=(float)params.domeCount; cb.p6[1]=params.curveDamping; cb.p6[2]=params.imgAspect; cb.p6[3]=0; // stepIndex, updated per substep
 
     float kcorr = 1.0f - powf(1.0f - params.stiffness, 1.0f / std::max(1, params.iterations));
     float kcorrCurve = 1.0f - powf(1.0f - params.curveStiffness, 1.0f / std::max(1, params.iterations));
@@ -776,9 +760,16 @@ void stepPhysics(const GPUPhysicsParams& params) {
     ID3D11UnorderedAccessView* nullUAVs2[] = {nullptr, nullptr};
     ID3D11UnorderedAccessView* nullUAV1[] = {nullptr};
 
+    D3D11_MAPPED_SUBRESOURCE mp;
+
     // clothRigid: 跳过所有物理计算, 直接渲染rest位置
     if (!params.clothRigid) {
     for (int step = 0; step < params.substeps; step++) {
+        // 更新stepIndex到cbuffer (0=第一个substep, 冲量只在此步施加)
+        cb.p6[3] = (float)step;
+        if (SUCCEEDED(ctx->Map(s_cbufParams, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, &cb, sizeof(cb)); ctx->Unmap(s_cbufParams, 0);
+        }
         // === Verlet ===
         ctx->CSSetShader(s_csVerlet, nullptr, 0);
         ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);

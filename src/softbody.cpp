@@ -1184,10 +1184,11 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, f
     // 每质点质量基于固定物理网格密度, 与曲线面积无关
     float perParticleMass = clothMass / (float)(physDiv * physDiv);
 
-    // 混合模式: 布料弹簧刚度按网格分辨率缩放
+    // 布料弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
+    const float REF_CLOTH_DIV = 16.0f;
     float clothSpringKScaled = clothSpringK;
-    if (hybridMode && g_config.sbClothMeshDivisions > 0) {
-        float scaleRatio = (float)g_config.sbClothMeshDivisions / (float)physDiv;
+    if (fullMeshMode && physDiv > 0) {
+        float scaleRatio = REF_CLOTH_DIV / (float)physDiv;
         clothSpringKScaled = clothSpringK * scaleRatio * scaleRatio;
     }
 
@@ -1444,14 +1445,17 @@ void SoftBodyDeformer::pokeDepth(float normU, float normV, float impulse) {
         if (g_viewer.baseH > 0) imgAspect = g_viewer.baseW / g_viewer.baseH;
         float duScaled = du * imgAspect;
         float distCircular = sqrtf(duScaled * duScaled + dv * dv);
-        // smoothstep衰减: 中心1.0→边缘0, 无悬崖, 形成自然圆顶
-        float tNorm = (radius > 1e-10f) ? (1.0f - distCircular / radius) : 0.0f;
-        if (tNorm < 0) tNorm = 0;
-        float falloff = tNorm * tNorm * (3.0f - 2.0f * tNorm);
-        // impulse单位=米, 用单位方向向外推
+        // radius单位=米, 平顶衰减 (1-(d/r)^2)
+        float sbScale = g_config.sbScale;
+        float distPhys = distCircular * 2.0f * sbScale;
+        float radiusM = radius;
+        float dOverR = std::clamp(distPhys / std::max(radiusM, 1e-8f), 0.0f, 1.0f);
+        float falloff = 1.0f - dOverR * dOverR;
+        // 冲量=位移, 直接修改prev产生Verlet速度
+        float disp = impulse * falloff;
         if (dist > 1e-10f) {
-            p.prevX -= (du / dist) * impulse * falloff;
-            p.prevY -= (dv / dist) * impulse * falloff;
+            p.prevX = p.px + (du / dist) * disp;
+            p.prevY = p.py + (dv / dist) * disp;
         }
     }
 }

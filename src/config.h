@@ -86,7 +86,7 @@ struct IccConfig {
   float sbClothRmbDragBreak = 0.3f;    // 布料右键拖拽截断距离(归一化NDC)
   float sbClothRmbDragRadius = 0.15f;  // 布料右键拖拽影响半径(归一化坐标)
   float sbClothRmbDragStrength = 0.3f; // 布料右键拖拽力度(0~1)
-  float sbClothRmbImpulse = 2.8f;      // 布料右键单击深度冲量(米)
+  float sbClothRmbImpulse = 0.12f;     // 布料右键单击深度冲量(米)
   float sbClothRmbImpulseRadius =
       0.055f;                // 布料右键单击冲量影响半径(归一化坐标)
   float sbMaxStretch = 1.3f; // 柔体质点间最大拉伸倍率(相邻距离最多拉长此倍)
