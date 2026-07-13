@@ -381,13 +381,17 @@ void renderFrame() {
         ImGui::PopStyleColor();
     }
 
+    // 右键菜单（必须在主窗口内OpenPopup）
+    extern void settingsTryOpenContextMenu();
+    settingsTryOpenContextMenu();
+
     ImGui::End();
     ImGui::PopStyleVar(2);
 
     // 视频控制面板（独立窗口，在##icc End之后创建，确保z-order在##icc之上）
     renderVideoControlPanel();
 
-    // 右键菜单
+    // 右键菜单渲染（BeginPopup）
     renderContextMenu();
 
     // 设置窗口

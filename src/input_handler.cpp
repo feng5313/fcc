@@ -990,6 +990,13 @@ static void processMouse(double curTime) {
     }
   }
   v.mouseOnImage = onImg;
+  
+  // 设置窗口/右键菜单打开时：鼠标事件不透传到图片区域
+  if (isSettingsOpen() || ImGui::GetIO().WantCaptureMouse) {
+      v.isDragging = false;
+      // 仍然跟踪鼠标位置供ImGui使用
+      return;
+  }
   bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
   // 视频控制面板区域不算"离开图片"（防止面板上移动鼠标导致退出）
   // 计算视频显示底部位置，面板在视频底部下方
