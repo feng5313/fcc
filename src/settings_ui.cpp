@@ -276,15 +276,15 @@ static void setUserValue(const char* key, T val) {
 // ============================================================================
 // Window state
 // ============================================================================
-bool isSettingsOpen() { return s_settingsOpen; }
-void openSettings() { s_settingsOpen = true; }
-void closeSettings() { s_settingsOpen = false; }
-void toggleSettings() { s_settingsOpen = !s_settingsOpen; }
-
 // Settings window rect — recorded each frame by renderSettingsWindow
 static ImVec2 s_settingsWinPos(0, 0);
 static ImVec2 s_settingsWinSize(0, 0);
 static bool s_settingsWinValid = false;
+
+bool isSettingsOpen() { return s_settingsOpen; }
+void openSettings() { s_settingsOpen = true; }
+void closeSettings() { s_settingsOpen = false; s_settingsWinValid = false; }
+void toggleSettings() { s_settingsOpen = !s_settingsOpen; }
 
 bool isPointInSettingsWindow(float x, float y) {
     if (!s_settingsWinValid) return false;
@@ -563,13 +563,12 @@ void renderSettingsWindow() {
     s_settingsWinValid = false;
 
     auto& v = g_viewer;
-    float initW = std::min(700.0f, v.screenW * 0.6f);
-    float initH = std::min(500.0f, v.screenH * 0.6f);
+    float initW = std::min(1100.0f, v.screenW * 0.85f);
+    float initH = std::min(750.0f, v.screenH * 0.8f);
     float imgCX = v.screenW * 0.5f + v.offsetX;
     float imgCY = v.screenH * 0.5f + v.offsetY;
     ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_FirstUseEver);
-    // 宽高均可自由调节，最小不小于300x250，最大不超出屏幕
-    ImGui::SetNextWindowSizeConstraints(ImVec2(300, 250), ImVec2(v.screenW, v.screenH));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(400, 350), ImVec2(v.screenW, v.screenH));
     ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY * 0.5f), ImGuiCond_FirstUseEver);
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
