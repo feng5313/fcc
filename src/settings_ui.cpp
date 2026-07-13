@@ -223,9 +223,19 @@ void settingsSave() {
         for (auto& [key, val] : cfg.items()) {
             s_userSettings[key] = val;
         }
-        // Save key bindings too
-        keybinds().saveToJson(s_jsonPath);
-        // Re-merge keybinds (saveToJson modifies the file, we need to keep in-memory)
+        // Merge key bindings into s_userSettings then write once
+        json kbArr = json::array();
+        for (auto& b : keybinds().bindings()) {
+            if (keybinds().isFixedBinding(b.action)) continue;
+            json el;
+            el["type"] = (int)b.inputType;
+            el["key"] = b.key;
+            el["mods"] = b.modifiers;
+            el["action"] = b.action;
+            el["description"] = b.description;
+            kbArr.push_back(el);
+        }
+        s_userSettings["keybindings"] = kbArr;
         std::ofstream ofs(s_jsonPath);
         ofs << s_userSettings.dump(2);
     } catch (...) {}
