@@ -468,6 +468,10 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         BRIDGE_FN(audio_channel_mode);
         #undef BRIDGE_FN
         m_mpvDll = dll;  // Keep DLL handle for cleanup
+        // Immediately set loaded flags — don't wait for async thread continuation
+        m_mpvLoaded.store(true, std::memory_order_release);
+        m_mpvLoading.store(false, std::memory_order_release);
+        m_mpvFailed.store(false, std::memory_order_release);
         dbgPrint("[Plugin] Video plugin registered + legacy bridge: %s\n", p.name.c_str());
     }
 

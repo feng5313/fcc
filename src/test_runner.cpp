@@ -237,135 +237,206 @@ static FrameAnalysis analyzeFrame(const unsigned char* origImg, int origW, int o
 }
 
 // ============================================================================
-// --auto-test: 设置界面UI + 多语言(i18n) 测试
+// --auto-test: 设置界面UI + 多语言(i18n) + 视频播放 测试
+// 阶段1: 数据层测试(i18n/settings/keybind/config)
+// 阶段2: 等待MPV异步加载, 验证视频播放
+// 5秒内自动退出
 // ============================================================================
 bool autoTestNeedsReadback() {
     return false;
 }
+
+// Auto-test state machine
+static int s_autoPhase = 0;        // 0=idle, 1=data tests done, 2=waiting MPV, 3=video verify, 4=done
+static double s_autoStartTime = 0;
+static int s_autoPassCount = 0;
+static int s_autoFailCount = 0;
+static double s_autoMpvReadyTime = 0;
+
+#define AUTO_CHECK(cond, name) do { \
+    if (cond) { s_autoPassCount++; dbgPrint("[测试] ✅ %s\n", name); } \
+    else      { s_autoFailCount++; dbgPrint("[测试] ❌ %s\n", name); } \
+} while(0)
 
 void runAutoTest(double curTime) {
     if (!s_autoTest) return;
     auto& v = g_viewer;
 
     using json = nlohmann::json;
-    int passCount = 0, failCount = 0;
-    auto check = [&](bool cond, const char* name) {
-        if (cond) { passCount++; dbgPrint("[设置测试] ✅ %s\n", name); }
-        else      { failCount++; dbgPrint("[设置测试] ❌ %s\n", name); }
-    };
 
-    dbgPrint("\n========== 设置界面UI 自动测试 ==========\n");
+    if (s_autoStartTime == 0) s_autoStartTime = curTime;
+    double elapsed = curTime - s_autoStartTime;
 
-    // --- i18n测试 ---
-    I18n::instance().init();
-    check(I18n::instance().currentLanguageCode() == "zh_CN", "i18n默认zh_CN");
-    I18n::instance().setLanguage("en_US");
-    check(strcmp(I18n::instance().tr("设置"), "Settings") == 0, "i18n英文=Settings");
-    check(strcmp(I18n::instance().tr("关闭"), "Close") == 0, "i18n英文=Close");
-    I18n::instance().setLanguage("ja_JP");
-    check(strcmp(I18n::instance().tr("设置"), "設定") == 0, "i18n日语=設定");
-    I18n::instance().setLanguage("zh_CN");
+    // ---- Phase 0: Run data-layer tests (first call only) ----
+    if (s_autoPhase == 0) {
+        dbgPrint("\n========== 自动测试 ==========\n");
 
-    // --- language.json持久化 ---
-    {
-        std::string tmp = tempDir() + "\\icc_lang_test.json";
-        I18n::instance().save(tmp);
-        check(std::filesystem::exists(tmp), "language.json保存");
-        {
-            std::ifstream ifs(tmp);
-            json j; ifs >> j;
-            check(j.contains("current_language"), "language.json含current_language");
-            check(j.contains("languages"), "language.json含languages");
-        }
-        // 添加自定义翻译后保存
-        I18n::instance().setTranslation("en_US", "测试键", "Test Key");
-        I18n::instance().save(tmp);
-        I18n::instance().load(tmp);
+        // --- i18n测试 ---
+        I18n::instance().init();
+        AUTO_CHECK(I18n::instance().currentLanguageCode() == "zh_CN", "i18n默认zh_CN");
         I18n::instance().setLanguage("en_US");
-        check(strcmp(I18n::instance().tr("测试键"), "Test Key") == 0, "language.json自定义翻译");
-        std::filesystem::remove(tmp);
+        AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "Settings") == 0, "i18n英文=Settings");
+        AUTO_CHECK(strcmp(I18n::instance().tr("关闭"), "Close") == 0, "i18n英文=Close");
+        I18n::instance().setLanguage("ja_JP");
+        AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "設定") == 0, "i18n日语=設定");
         I18n::instance().setLanguage("zh_CN");
+
+        // --- language.json持久化 ---
+        {
+            std::string tmp = tempDir() + "\\icc_lang_test.json";
+            I18n::instance().save(tmp);
+            AUTO_CHECK(std::filesystem::exists(tmp), "language.json保存");
+            {
+                std::ifstream ifs(tmp);
+                json j; ifs >> j;
+                AUTO_CHECK(j.contains("current_language"), "language.json含current_language");
+                AUTO_CHECK(j.contains("languages"), "language.json含languages");
+            }
+            I18n::instance().setTranslation("en_US", "测试键", "Test Key");
+            I18n::instance().save(tmp);
+            I18n::instance().load(tmp);
+            I18n::instance().setLanguage("en_US");
+            AUTO_CHECK(strcmp(I18n::instance().tr("测试键"), "Test Key") == 0, "language.json自定义翻译");
+            std::filesystem::remove(tmp);
+            I18n::instance().setLanguage("zh_CN");
+        }
+
+        // --- 设置UI测试 ---
+        AUTO_CHECK(!isSettingsOpen(), "设置窗口默认关闭");
+        openSettings();
+        AUTO_CHECK(isSettingsOpen(), "openSettings打开窗口");
+        closeSettings();
+        AUTO_CHECK(!isSettingsOpen(), "closeSettings关闭窗口");
+        toggleSettings();
+        AUTO_CHECK(isSettingsOpen(), "toggleSettings打开");
+        toggleSettings();
+        AUTO_CHECK(!isSettingsOpen(), "toggleSettings关闭");
+
+        // --- 插件异步加载 ---
+        AUTO_CHECK(plugins().mpvLoading() || plugins().mpvAvailable(), "MPV异步加载中或已加载");
+        AUTO_CHECK(plugins().hostApi() != nullptr, "Host API可用");
+
+        // --- icc.json / icc.ini分离 ---
+        {
+            json cfgJson;
+            cfgJson["shadow"]["enabled"] = g_config.shadowEnabled;
+            cfgJson["physics"]["sb_gravity"] = g_config.sbGravity;
+            cfgJson["display"]["preload_count"] = g_config.preloadCount;
+            std::string s = cfgJson.dump(2);
+            AUTO_CHECK(!s.empty(), "icc.json序列化");
+            json rb = json::parse(s);
+            AUTO_CHECK(rb["physics"]["sb_gravity"] == g_config.sbGravity, "icc.json读回sbGravity");
+        }
+
+        // --- 按键绑定系统测试 ---
+        keybinds().init();
+        AUTO_CHECK(keybinds().actions().size() > 10, "按键操作数>10");
+        AUTO_CHECK(keybinds().bindings().size() > 10, "按键绑定数>10");
+
+        std::string act = keybinds().findAction(BindInputType::Keyboard, 290, BIND_MOD_NONE);
+        AUTO_CHECK(act == "toggle_settings", "F1绑定=toggle_settings");
+
+        act = keybinds().findAction(BindInputType::Keyboard, 262, BIND_MOD_NONE);
+        AUTO_CHECK(act == "next_image", "→绑定=next_image");
+
+        AUTO_CHECK(keybinds().isFixedBinding("toggle_settings"), "toggle_settings是固定绑定");
+        AUTO_CHECK(!keybinds().isFixedBinding("next_image"), "next_image不是固定绑定");
+
+        KeyBinding testBind = {BindInputType::Keyboard, 83, BIND_MOD_CTRL, "test", ""};
+        std::string fmt = keybinds().formatBinding(testBind);
+        AUTO_CHECK(fmt.find("Ctrl") != std::string::npos, "格式化含Ctrl");
+        AUTO_CHECK(fmt.find("S") != std::string::npos, "格式化含S");
+
+        int beforeCount = (int)keybinds().bindings().size();
+        keybinds().addBinding({BindInputType::Keyboard, 70, BIND_MOD_NONE, "test_action", "F"});
+        AUTO_CHECK((int)keybinds().bindings().size() == beforeCount + 1, "添加绑定");
+        keybinds().clearBindingsForAction("test_action");
+        AUTO_CHECK((int)keybinds().bindings().size() == beforeCount, "清除test绑定");
+
+        {
+            std::string tmpPath = tempDir() + "\\icc_keybind_test.json";
+            keybinds().saveToJson(tmpPath);
+            AUTO_CHECK(std::filesystem::exists(tmpPath), "keybind保存到JSON");
+            keybinds().loadFromJson(tmpPath);
+            AUTO_CHECK(keybinds().bindings().size() > 0, "keybind从JSON加载");
+            std::filesystem::remove(tmpPath);
+        }
+
+        dbgPrint("[测试] 阶段1完成: %d通过 %d失败 (%.1fs)\n", s_autoPassCount, s_autoFailCount, elapsed);
+        s_autoPhase = 1;
     }
 
-    // --- 设置UI测试 ---
-    check(!isSettingsOpen(), "设置窗口默认关闭");
-    openSettings();
-    check(isSettingsOpen(), "openSettings打开窗口");
-    closeSettings();
-    check(!isSettingsOpen(), "closeSettings关闭窗口");
-    toggleSettings();
-    check(isSettingsOpen(), "toggleSettings打开");
-    toggleSettings();
-    check(!isSettingsOpen(), "toggleSettings关闭");
-
-    // --- 插件异步加载 ---
-    check(plugins().mpvLoading() || plugins().mpvAvailable(), "MPV异步加载中或已加载");
-    check(plugins().hostApi() != nullptr, "Host API可用");
-
-    // --- icc.json / icc.ini分离 ---
-    {
-        // 验证配置可读写JSON
-        json cfgJson;
-        cfgJson["shadow"]["enabled"] = g_config.shadowEnabled;
-        cfgJson["physics"]["sb_gravity"] = g_config.sbGravity;
-        cfgJson["display"]["preload_count"] = g_config.preloadCount;
-        std::string s = cfgJson.dump(2);
-        check(!s.empty(), "icc.json序列化");
-        json rb = json::parse(s);
-        check(rb["physics"]["sb_gravity"] == g_config.sbGravity, "icc.json读回sbGravity");
+    // ---- Phase 1: Wait for MPV to load ----
+    if (s_autoPhase == 1) {
+        if (plugins().mpvAvailable()) {
+            s_autoMpvReadyTime = curTime;
+            AUTO_CHECK(true, "MPV插件已加载");
+            dbgPrint("[测试] MPV已就绪 (%.1fs)\n", elapsed);
+            s_autoPhase = 2;
+        } else if (elapsed > 4.0) {
+            AUTO_CHECK(false, "MPV插件加载超时");
+            dbgPrint("[测试] MPV加载超时, 跳过视频测试\n");
+            s_autoPhase = 4; // Skip to report
+        }
     }
 
-    // --- 按键绑定系统测试 ---
-    keybinds().init();
-    check(keybinds().actions().size() > 10, "按键操作数>10");
-    check(keybinds().bindings().size() > 10, "按键绑定数>10");
+    // ---- Phase 2: Verify video playback (if current file is video) ----
+    if (s_autoPhase == 2) {
+        // tryCompletePendingVideo() is called from main loop — just wait
+        bool videoOk = false;
+        bool isVid = v.isVideo || v.isAnimatedGif;
 
-    // Test findAction
-    // F1 = 290 (GLFW_KEY_F1)
-    std::string act = keybinds().findAction(BindInputType::Keyboard, 290, BIND_MOD_NONE); // F1
-    check(act == "toggle_settings", "F1绑定=toggle_settings");
+        if (isVid) {
+            // Wait for video player to init and have a frame
+            if (v.videoPlayer && v.dimsLoaded && v.textureId != 0) {
+                bool hasVideo = v.videoPlayer->hasVideo();
+                AUTO_CHECK(hasVideo, "视频流检测");
+                if (v.videoPlayer->frameW() > 0) {
+                    AUTO_CHECK(true, "视频帧尺寸有效");
+                    dbgPrint("[测试] 视频: %dx%d (%.1fs)\n",
+                             v.videoPlayer->frameW(), v.videoPlayer->frameH(), elapsed);
+                }
+                videoOk = true;
+            } else if (curTime - s_autoMpvReadyTime > 3.0) {
+                AUTO_CHECK(false, "视频帧超时");
+                dbgPrint("[测试] 视频初始化超时 pendingInit=%d videoPlayer=%p (%.1fs)\n",
+                         v.pendingVideoInit ? 1:0, v.videoPlayer, elapsed);
+                videoOk = true; // proceed to report anyway
+            }
+        } else {
+            // Not a video file — skip video test
+            dbgPrint("[测试] 当前文件非视频, 跳过视频测试\n");
+            videoOk = true;
+        }
 
-    // GLFW_KEY_RIGHT = 262
-    act = keybinds().findAction(BindInputType::Keyboard, 262, BIND_MOD_NONE);
-    check(act == "next_image", "→绑定=next_image");
-
-    // Test fixed binding
-    check(keybinds().isFixedBinding("toggle_settings"), "toggle_settings是固定绑定");
-    check(!keybinds().isFixedBinding("next_image"), "next_image不是固定绑定");
-
-    // Test formatBinding (S key = 83, Ctrl modifier)
-    KeyBinding testBind = {BindInputType::Keyboard, 83, BIND_MOD_CTRL, "test", ""};
-    std::string fmt = keybinds().formatBinding(testBind);
-    check(fmt.find("Ctrl") != std::string::npos, "格式化含Ctrl");
-    check(fmt.find("S") != std::string::npos, "格式化含S");
-
-    // Test add/remove binding
-    int beforeCount = (int)keybinds().bindings().size();
-    keybinds().addBinding({BindInputType::Keyboard, 70, BIND_MOD_NONE, "test_action", "F"}); // F key
-    check((int)keybinds().bindings().size() == beforeCount + 1, "添加绑定");
-    keybinds().clearBindingsForAction("test_action");
-    check((int)keybinds().bindings().size() == beforeCount, "清除test绑定");
-
-    // Test JSON persistence
-    {
-        std::string tmpPath = tempDir() + "\\icc_keybind_test.json";
-        keybinds().saveToJson(tmpPath);
-        check(std::filesystem::exists(tmpPath), "keybind保存到JSON");
-        keybinds().loadFromJson(tmpPath);
-        check(keybinds().bindings().size() > 0, "keybind从JSON加载");
-        std::filesystem::remove(tmpPath);
+        if (videoOk) s_autoPhase = 4;
     }
 
-    // Report
-    int total = passCount + failCount;
-    dbgPrint("\n--- 测试结果 ---\n");
-    dbgPrint("通过: %d/%d\n", passCount, total);
-    dbgPrint("失败: %d/%d\n", failCount, total);
-    dbgPrint("总体: %s\n", failCount == 0 ? "✅ 全部通过 — 设置UI+i18n正常" : "❌ 有失败项");
-    dbgPrint("==========================================\n\n");
-    fflush(stderr);
+    // ---- Phase 4: Report & Exit ----
+    if (s_autoPhase == 4) {
+        // Check mpv() legacy bridge works (the actual fix for video playback)
+        if (plugins().mpvAvailable()) {
+            auto* mpv = plugins().mpv();
+            AUTO_CHECK(mpv != nullptr, "mpv() legacy指针非空");
+            if (mpv) {
+                AUTO_CHECK(mpv->create != nullptr, "mpv->create非空(桥接验证)");
+                AUTO_CHECK(mpv->init != nullptr, "mpv->init非空(桥接验证)");
+                AUTO_CHECK(mpv->load_file != nullptr, "mpv->load_file非空(桥接验证)");
+                AUTO_CHECK(mpv->render_to_sw != nullptr, "mpv->render_to_sw非空(桥接验证)");
+            }
+        }
 
-    v.shouldExit = true;
+        int total = s_autoPassCount + s_autoFailCount;
+        dbgPrint("\n--- 测试结果 ---\n");
+        dbgPrint("通过: %d/%d\n", s_autoPassCount, total);
+        dbgPrint("失败: %d/%d\n", s_autoFailCount, total);
+        dbgPrint("总体: %s\n", s_autoFailCount == 0 ? "✅ 全部通过" : "❌ 有失败项");
+        dbgPrint("==========================================\n\n");
+        fflush(stderr);
+
+        s_autoPhase = 5;
+        v.shouldExit = true;
+    }
 }
 
 // ============================================================================
