@@ -14,6 +14,16 @@
 #include <fstream>
 #include <filesystem>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using json = nlohmann::json;
 
 // Globals
@@ -272,6 +282,8 @@ bool isPointInSettingsWindow(float x, float y) {
             y >= s_settingsWinPos.y && y <= s_settingsWinPos.y + s_settingsWinSize.y);
 }
 
+bool isSettingsWinValid() { return s_settingsWinValid; }
+
 // ============================================================================
 // Right-click context menu
 // ============================================================================
@@ -364,6 +376,31 @@ static void configCheckbox(const char* label, bool* v) {
 // ============================================================================
 void renderSettingsWindow() {
     if (!s_settingsOpen) return;
+
+    // 检测点击设置窗口外部 → 关闭设置窗口
+    // 使用 GetCursorPos (屏幕坐标) 与记录的设置窗口rect比较
+    // 这种方式不依赖 ImGui 的 WantCaptureMouse (因为 ##icc 全屏窗口总是捕获)
+    {
+        POINT cp;
+        if (GetCursorPos(&cp)) {
+            bool lmbDown = (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
+            // 使用VK_LBUTTON即可，swapbutton极少使用
+            lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            static bool s_lmbWasDown = false;
+            if (lmbDown && !s_lmbWasDown && s_settingsWinValid) {
+                // 鼠标按下的位置不在设置窗口内 → 关闭
+                float mx = (float)cp.x, my = (float)cp.y;
+                bool inWindow = (mx >= s_settingsWinPos.x && mx <= s_settingsWinPos.x + s_settingsWinSize.x &&
+                                 my >= s_settingsWinPos.y && my <= s_settingsWinPos.y + s_settingsWinSize.y);
+                if (!inWindow) {
+                    closeSettings();
+                    s_lmbWasDown = lmbDown;
+                    return;  // 窗口已关闭，不需要渲染
+                }
+            }
+            s_lmbWasDown = lmbDown;
+        }
+    }
 
     s_settingsWinValid = false;
 

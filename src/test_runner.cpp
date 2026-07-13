@@ -361,6 +361,25 @@ void runAutoTest(double curTime) {
         act = keybinds().findAction(BindInputType::Keyboard, 261, BIND_MOD_NONE);
         AUTO_CHECK(act == "delete_file", "Del绑定=delete_file");
 
+        // 方向键映射验证（GLFW标准键码）
+        // GLFW_KEY_RIGHT=262, LEFT=263, DOWN=264, UP=265
+        act = keybinds().findAction(BindInputType::Keyboard, 262, BIND_MOD_NONE);
+        AUTO_CHECK(act == "next_image", "VK_RIGHT→GLFW_KEY_RIGHT(262)=next_image");
+        act = keybinds().findAction(BindInputType::Keyboard, 263, BIND_MOD_NONE);
+        AUTO_CHECK(act == "prev_image", "VK_LEFT→GLFW_KEY_LEFT(263)=prev_image");
+        act = keybinds().findAction(BindInputType::Keyboard, 264, BIND_MOD_NONE);
+        AUTO_CHECK(act == "zoom_out", "VK_DOWN→GLFW_KEY_DOWN(264)=zoom_out");
+        act = keybinds().findAction(BindInputType::Keyboard, 265, BIND_MOD_NONE);
+        AUTO_CHECK(act == "zoom_in", "VK_UP→GLFW_KEY_UP(265)=zoom_in");
+
+        // 鼠标绑定验证
+        act = keybinds().findAction(BindInputType::Mouse, 0, BIND_MOD_SHIFT);
+        AUTO_CHECK(act == "softbody_poke", "Shift+左键=softbody_poke");
+        act = keybinds().findAction(BindInputType::Mouse, 2, BIND_MOD_NONE);
+        AUTO_CHECK(act == "softbody_poke", "中键=softbody_poke");
+        act = keybinds().findAction(BindInputType::Mouse, 0, BIND_MOD_ALT);
+        AUTO_CHECK(act == "drag_whole_curve", "Alt+左键=drag_whole_curve");
+
         AUTO_CHECK(keybinds().isFixedBinding("toggle_settings"), "toggle_settings是固定绑定");
         AUTO_CHECK(!keybinds().isFixedBinding("next_image"), "next_image不是固定绑定");
 

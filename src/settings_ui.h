@@ -26,6 +26,9 @@ bool isSettingsOpen();
 // Check if a point (screen coordinates) is inside the settings window
 bool isPointInSettingsWindow(float x, float y);
 
+// Check if settings window rect is valid (has been rendered at least once)
+bool isSettingsWinValid();
+
 // Open/close settings window
 void openSettings();
 void closeSettings();

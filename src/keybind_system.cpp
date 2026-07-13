@@ -162,6 +162,10 @@ void KeyBindSystem::initDefaults() {
         {"screenshot",       "截图保存到临时目录（F11）",                  "显示", false},
         {"toggle_pause",     "视频暂停/播放切换（空格键）",                "显示", false},
 
+        // Mouse actions (modifier+click combos)
+        {"softbody_poke",    "柔体戳刺（Shift+左键或中键，按住持续戳刺）", "鼠标", false},
+        {"drag_whole_curve", "拖拽整条曲线而非单个控制点（Alt+左键拖拽）", "鼠标", false},
+
         // Media keys
         {"media_play_pause", "媒体键：播放/暂停",                         "媒体", false},
         {"media_prev",       "媒体键：后退5秒",                           "媒体", false},
@@ -221,6 +225,11 @@ void KeyBindSystem::initDefaults() {
         {BindInputType::Keyboard, GLFW_KEY_W,     BIND_MOD_NONE, "toggle_wind",      "W"},
         {BindInputType::Keyboard, GLFW_KEY_F11,   BIND_MOD_NONE, "screenshot",       "F11"},
         {BindInputType::Keyboard, GLFW_KEY_SPACE, BIND_MOD_NONE, "toggle_pause",     "Space"},
+
+        // Mouse actions
+        {BindInputType::Mouse, 0, BIND_MOD_SHIFT, "softbody_poke",    "Shift+左键"},
+        {BindInputType::Mouse, 2, BIND_MOD_NONE,  "softbody_poke",    "中键"},
+        {BindInputType::Mouse, 0, BIND_MOD_ALT,   "drag_whole_curve", "Alt+左键"},
 
         // Media keys
         {BindInputType::Keyboard, ICC_KEY_MEDIA_PLAY_PAUSE, BIND_MOD_NONE, "media_play_pause", "MediaPlay"},

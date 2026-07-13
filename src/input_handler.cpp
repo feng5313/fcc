@@ -83,7 +83,7 @@ struct VKMapEntry { int vk; int glfw; };
 static const VKMapEntry g_vkToGlfw[] = {
   {0x08, 259}, {0x09, 258}, {0x0D, 257}, {0x20, 32},
   {0x21, 266}, {0x22, 267}, {0x23, 269}, {0x24, 268},
-  {0x25, 263}, {0x26, 265}, {0x27, 264}, {0x28, 262},
+  {0x25, 263}, {0x26, 265}, {0x27, 262}, {0x28, 264},
   {0x2D, 260}, {0x2E, 261},
   {0x30, 48}, {0x31, 49}, {0x32, 50}, {0x33, 51}, {0x34, 52},
   {0x35, 53}, {0x36, 54}, {0x37, 55}, {0x38, 56}, {0x39, 57},
@@ -1038,17 +1038,12 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   // 但点击设置窗口外的图片区域时关闭设置窗口
   if (isSettingsOpen()) {
       v.isDragging = false;
+      // 点击外部关闭设置窗口的逻辑已移至 renderSettingsWindow（ImGui渲染阶段）
+      // 因为渲染阶段才有准确的设置窗口rect
+      // 更新按键状态防止状态残留
       bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
       static bool s_settingsLmbWasDown = false;
-      // 检测左键边缘触发（按下→松开后的那次按下）
-      if (lmbDownNow && !s_settingsLmbWasDown) {
-        // 鼠标不在设置窗口UI区域内 → 点击的是图片区域 → 关闭设置
-        if (!isPointInSettingsWindow((float)cursorPos.x, (float)cursorPos.y)) {
-          closeSettings();
-        }
-      }
       s_settingsLmbWasDown = lmbDownNow;
-      // 更新RMB状态防止状态残留
       bool rmbDownNow = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
       static bool s_settingsRmbWasDown = false;
       s_settingsRmbWasDown = rmbDownNow;
@@ -1399,8 +1394,10 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
                             dispW, dispH, (float)v.rotation,
                             g_config.bezierHandleRadius, ci, ai)) {
         g_overlay.pushUndo(); // 拖拽前保存快照
-        bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-        s_dragWholeCurve = altDown;
+        // 通过keybind查找Alt+左键 → drag_whole_curve
+        int lmbMods = getCurrentMods();
+        std::string lmbAction = keybinds().findAction(BindInputType::Mouse, 0, lmbMods);
+        s_dragWholeCurve = (lmbAction == "drag_whole_curve");
         if (s_dragWholeCurve)
           g_overlay.isDraggingCurve = true;
         else
@@ -1415,18 +1412,29 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
         v.needsUpdate = true;
         startedAnchorDrag = true;
       }
-      // 次选：柔体戳刺（Shift+左键 或 中键）
-      else if (g_softbody.active &&
-               ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 ||
-                (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0)) {
-        ImVec2 npos =
-            screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
-                               cx, cy, dispW, dispH, (float)v.rotation);
-        setGPUInteraction(3, npos.x, npos.y, g_config.sbPokeStrength, 0.15f, 0,
-                          0, 0);
-        s_softBodyPoking = true;
-        startedSoftBodyPoke = true;
-        v.needsUpdate = true;
+      // 次选：柔体戳刺 — 通过keybind查找 (Shift+左键 / 中键)
+      else if (g_softbody.active) {
+        // 检查Shift+左键绑定
+        int lmbMods = getCurrentMods();
+        std::string pokeAction = keybinds().findAction(BindInputType::Mouse, 0, lmbMods);
+        bool pokeViaLmb = (pokeAction == "softbody_poke");
+        // 检查中键绑定（无修饰）
+        bool pokeViaMbtn = false;
+        if (GetAsyncKeyState(VK_MBUTTON) & 0x8000) {
+          // 中键按下时修饰键通常为0
+          std::string mbtnAction = keybinds().findAction(BindInputType::Mouse, 2, BIND_MOD_NONE);
+          pokeViaMbtn = (mbtnAction == "softbody_poke");
+        }
+        if (pokeViaLmb || pokeViaMbtn) {
+          ImVec2 npos =
+              screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
+                                 cx, cy, dispW, dispH, (float)v.rotation);
+          setGPUInteraction(3, npos.x, npos.y, g_config.sbPokeStrength, 0.15f, 0,
+                            0, 0);
+          s_softBodyPoking = true;
+          startedSoftBodyPoke = true;
+          v.needsUpdate = true;
+        }
       }
     }
     if (!startedAnchorDrag && !startedSoftBodyPoke) {
