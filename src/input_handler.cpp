@@ -10,6 +10,8 @@
 #include "keybind_system.h"
 #include "i18n.h"
 #include "log.h"
+
+#include <imgui.h>
 #include "renderer.h" // 用于 g_window
 #include "softbody.h"
 #include "softbody_render.h"
@@ -1033,10 +1035,19 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   v.mouseOnImage = onImg;
   
   // 设置窗口/右键菜单打开时：鼠标事件不透传到图片区域
-  // 注意：不能用ImGui::GetIO().WantCaptureMouse，因为主渲染窗口##icc也是ImGui窗口，
-  // WantCaptureMouse在鼠标位于主窗口时也为true，会导致所有鼠标操作被拦截。
+  // 但点击设置窗口外的图片区域时关闭设置窗口
   if (isSettingsOpen()) {
       v.isDragging = false;
+      bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+      static bool s_settingsLmbWasDown = false;
+      // 检测左键边缘触发（按下→松开后的那次按下）
+      if (lmbDownNow && !s_settingsLmbWasDown) {
+        // 鼠标不在ImGui窗口上（即不在设置界面UI上）→ 点击的是图片区域 → 关闭设置
+        if (!ImGui::GetIO().WantCaptureMouse) {
+          closeSettings();
+        }
+      }
+      s_settingsLmbWasDown = lmbDownNow;
       // 更新RMB状态防止状态残留
       bool rmbDownNow = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
       static bool s_settingsRmbWasDown = false;
