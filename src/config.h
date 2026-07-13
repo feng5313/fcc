@@ -57,6 +57,7 @@ struct IccConfig {
   float sbSpringK = 16.0f;         // 位置弹簧刚度(N/m): rest=原图=重力平衡
   float sbInitialImpulse = 0.002f; // 初始冲量(米): prevY偏移, 模拟重力释放
   float sbDragInfluence = 0.36f;   // 拖拽惯性(m/s²)
+  float sbNestingMassMult = 2.0f;  // 嵌套曲线质量倍率: 每嵌套层内框质量乘以此值
   float sbDomeHeight = 0.2f; // 柔体穹顶中心高度(米): 球冠模型, 球半径R=0.1m固定
                              // h=0.1→半球(边缘垂直), h<0.1→浅穹顶, h>0.1→超半球
 

@@ -114,6 +114,8 @@ void IccConfig::load(const std::string& path) {
             sbDamping = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
         else if (match("sb_drag_influence") || match("sbdraginfluence"))
             sbDragInfluence = (float)std::atof(val.c_str());
+        else if (match("sb_nesting_mass_mult") || match("sbnestingmassmult"))
+            sbNestingMassMult = std::max(1.0f, (float)std::atof(val.c_str()));
         else if (match("sb_poke_strength") || match("sbpokestrength"))
             sbPokeStrength = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("sb_stiffness") || match("sbstiffness"))
@@ -246,6 +248,7 @@ void IccConfig::save(const std::string& path) const {
     file << "sb_iterations = " << sbIterations << "\n";
     file << "sb_damping = " << sbDamping << "\n";
     file << "sb_drag_influence = " << sbDragInfluence << "\n";
+    file << "sb_nesting_mass_mult = " << sbNestingMassMult << "\n";
     file << "sb_poke_strength = " << sbPokeStrength << "\n";
     file << "sb_stiffness = " << sbStiffness << "\n";
     file << "sb_spring_k = " << sbSpringK << "\n";

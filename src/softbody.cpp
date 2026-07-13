@@ -584,7 +584,7 @@ void SoftBodyDeformer::rebuild(int div) {
         std::sort(fades, fades + nFades, std::greater<float>());
         float mult = 1.0f;
         for (int i = 1; i < nFades; i++)
-            mult += fades[i] * std::pow(2.0f, (float)(i - 1));
+            mult += fades[i] * std::pow(g_config.sbNestingMassMult, (float)(i - 1));
         return mult;
     };
 
@@ -846,7 +846,7 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
         std::sort(fades, fades + nFades, std::greater<float>());
         float mult = 1.0f;
         for (int i = 1; i < nFades; i++)
-            mult += fades[i] * std::pow(2.0f, (float)(i - 1));
+            mult += fades[i] * std::pow(g_config.sbNestingMassMult, (float)(i - 1));
         return mult;
     };
 
