@@ -992,9 +992,10 @@ static void processMouse(double curTime) {
   v.mouseOnImage = onImg;
   
   // 设置窗口/右键菜单打开时：鼠标事件不透传到图片区域
-  if (isSettingsOpen() || ImGui::GetIO().WantCaptureMouse) {
+  // 注意：不能用ImGui::GetIO().WantCaptureMouse，因为主渲染窗口##icc也是ImGui窗口，
+  // WantCaptureMouse在鼠标位于主窗口时也为true，会导致所有鼠标操作被拦截。
+  if (isSettingsOpen()) {
       v.isDragging = false;
-      // 仍然跟踪鼠标位置供ImGui使用
       return;
   }
   bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
