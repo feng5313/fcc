@@ -567,10 +567,10 @@ void renderSettingsWindow() {
     float initH = std::min(500.0f, v.screenH * 0.6f);
     float imgCX = v.screenW * 0.5f + v.offsetX;
     float imgCY = v.screenH * 0.5f + v.offsetY;
-    ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_FirstUseEver);
     // 宽高均可自由调节，最小不小于300x250，最大不超出屏幕
     ImGui::SetNextWindowSizeConstraints(ImVec2(300, 250), ImVec2(v.screenW, v.screenH));
-    ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY * 0.5f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY * 0.5f), ImGuiCond_FirstUseEver);
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
     ImGui::Begin(_("设置"), &s_settingsOpen, flags);

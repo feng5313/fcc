@@ -124,6 +124,8 @@ void I18n::initDefaults() {
         t["隐藏软体编辑"] = "Hide Soft Body Edit";
         t["软体编辑"] = "Soft Body Edit";
         t["视频截帧"] = "Video Frame Capture";
+        t["留空=用户图片目录"] = "Empty = user Pictures folder";
+        t["浏览..."] = "Browse...";
         t["复制文件"] = "Copy File";
         t["另存为..."] = "Save As...";
         t["删除文件"] = "Delete File";
@@ -327,6 +329,8 @@ void I18n::initDefaults() {
         t["隐藏软体编辑"] = "ソフトボディ編集を隠す";
         t["软体编辑"] = "ソフトボディ編集";
         t["视频截帧"] = "動画フレーム保存";
+        t["留空=用户图片目录"] = "空=ユーザーピクチャフォルダ";
+        t["浏览..."] = "参照...";
         t["复制文件"] = "ファイルをコピー";
         t["另存为..."] = "名前を付けて保存...";
         t["删除文件"] = "ファイルを削除";
@@ -484,6 +488,8 @@ void I18n::initDefaults() {
         t["隐藏软体编辑"] = "Masquer l'édition corps mou";
         t["软体编辑"] = "Édition corps mou";
         t["视频截帧"] = "Capture d'image vidéo";
+        t["留空=用户图片目录"] = "Vide = dossier Images utilisateur";
+        t["浏览..."] = "Parcourir...";
         t["复制文件"] = "Copier le fichier";
         t["另存为..."] = "Enregistrer sous...";
         t["删除文件"] = "Supprimer le fichier";
@@ -588,6 +594,8 @@ void I18n::initDefaults() {
         t["隐藏软体编辑"] = "Weichkörperbearbeitung ausblenden";
         t["软体编辑"] = "Weichkörperbearbeitung";
         t["视频截帧"] = "Videobild speichern";
+        t["留空=用户图片目录"] = "Leer = Benutzer-Bilderordner";
+        t["浏览..."] = "Durchsuchen...";
         t["复制文件"] = "Datei kopieren";
         t["另存为..."] = "Speichern unter...";
         t["删除文件"] = "Datei löschen";
@@ -692,6 +700,8 @@ void I18n::initDefaults() {
         t["隐藏软体编辑"] = "Ocultar edición cuerpo blando";
         t["软体编辑"] = "Edición cuerpo blando";
         t["视频截帧"] = "Captura de fotograma";
+        t["留空=用户图片目录"] = "Vacío = carpeta Imágenes";
+        t["浏览..."] = "Examinar...";
         t["复制文件"] = "Copiar archivo";
         t["另存为..."] = "Guardar como...";
         t["删除文件"] = "Eliminar archivo";
@@ -796,6 +806,8 @@ void I18n::initDefaults() {
         t["隐藏软体编辑"] = "隱藏軟體編輯";
         t["软体编辑"] = "軟體編輯";
         t["视频截帧"] = "視訊截幀";
+        t["留空=用户图片目录"] = "留空=使用者圖片目錄";
+        t["浏览..."] = "瀏覽...";
         t["复制文件"] = "複製檔案";
         t["另存为..."] = "另存為...";
         t["删除文件"] = "刪除檔案";
