@@ -221,6 +221,11 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     v.showToast(g_overlay.visible ? "软体编辑" : "右键拖拽");
     v.needsUpdate = true;
     break;
+  case GLFW_KEY_W: {
+    bool enabled = toggleWind();
+    v.showToast(enabled ? "微风开" : "微风关");
+    break;
+  }
   case GLFW_KEY_D:
     if (g_overlay.hoverCurveIdx >= 0) {
       g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
@@ -881,6 +886,16 @@ static void processKeyboard(double curTime) {
       v.showToast(g_overlay.visible ? "软体编辑" : "右键拖拽");
       v.needsUpdate = true;
       s_lastB = curTime;
+    }
+  }
+
+  // W 键：切换微风开关
+  if (GetAsyncKeyState(0x57) & 0x8000) {
+    static double s_lastW = 0;
+    if (curTime - s_lastW > 0.2) {
+      bool enabled = toggleWind();
+      v.showToast(enabled ? "微风开" : "微风关");
+      s_lastW = curTime;
     }
   }
 

@@ -23,3 +23,9 @@ void setGPUInteraction(int type, float u, float v, float strength, float radius,
                        float targetX, float targetY, float dragStr);
 /// 清除GPU端交互 (每帧物理步进后自动调用)
 void clearGPUInteraction();
+
+/// 微风开关切换 (W键调用, 返回切换后状态)
+bool toggleWind();
+
+/// 获取微风运行时开关状态
+bool isWindEnabled();

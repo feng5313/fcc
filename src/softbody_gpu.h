@@ -63,6 +63,10 @@ struct GPUPhysicsParams {
     float imgAspect;        // 图像长宽比(width/height), 用于冲击区域圆形修正
     float curveStiffness;   // 混合模式: 曲线内PBD刚度(sbStiffness)
     int   clothRigid;       // 1=布料刚性模式(跳过物理, 直接输出rest位置)
+    // 微风力 (每帧由CPU设置, 仅在windActive=1时施加)
+    float windForceX;       // 微风力X方向(牛顿, 每物理子步施加为加速度 F*invMass)
+    float windForceY;       // 微风力Y方向(牛顿)
+    float windActive;       // 1=本帧施加微风力, 0=不施加
 };
 
 // ---- GPU引擎状态 ----

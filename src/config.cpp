@@ -205,6 +205,21 @@ void IccConfig::load(const std::string& path) {
             opencvPluginEnabled = (toLower(val) == "true" || val == "1");
         else if (match("mpv_plugin") || match("mpvplugin"))
             mpvPluginEnabled = (toLower(val) == "true" || val == "1");
+        // 微风 (Wind)
+        else if (match("wind_enabled") || match("windenabled"))
+            windEnabled = (toLower(val) == "true" || val == "1");
+        else if (match("wind_interval_min") || match("windintervalmin"))
+            windIntervalMin = std::max(0.1f, (float)std::atof(val.c_str()));
+        else if (match("wind_interval_max") || match("windintervalmax"))
+            windIntervalMax = std::max(windIntervalMin, (float)std::atof(val.c_str()));
+        else if (match("wind_force_min") || match("windforcemin"))
+            windForceMin = std::max(0.0f, (float)std::atof(val.c_str()));
+        else if (match("wind_force_max") || match("windforcemax"))
+            windForceMax = std::max(windForceMin, (float)std::atof(val.c_str()));
+        else if (match("wind_duration") || match("windduration"))
+            windDuration = std::max(0.1f, (float)std::atof(val.c_str()));
+        else if (match("wind_direction") || match("winddirection"))
+            windDirection = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("jpeg_quality") || match("jpegquality"))
             jpegQuality = std::clamp(std::atoi(val.c_str()), 1, 100);
         else if (match("video_panel_height") || match("videopanelheight"))
@@ -287,6 +302,13 @@ void IccConfig::save(const std::string& path) const {
     file << "sr_model_path = " << srModelPath << "\n";
     file << "opencv_plugin = " << (opencvPluginEnabled ? "true" : "false") << "\n";
     file << "mpv_plugin = " << (mpvPluginEnabled ? "true" : "false") << "\n";
+    file << "wind_enabled = " << (windEnabled ? "true" : "false") << "\n";
+    file << "wind_interval_min = " << windIntervalMin << "\n";
+    file << "wind_interval_max = " << windIntervalMax << "\n";
+    file << "wind_force_min = " << windForceMin << "\n";
+    file << "wind_force_max = " << windForceMax << "\n";
+    file << "wind_duration = " << windDuration << "\n";
+    file << "wind_direction = " << windDirection << "\n";
     file << "sr_tile_size = " << srTileSize << "\n";
     file << "sr_tile_overlap = " << srTileOverlap << "\n";
     file << "sr_memory_pct = " << srMemoryPct << "\n";

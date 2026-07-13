@@ -22,12 +22,16 @@
 #include "softbody_gpu.h"
 #endif
 
+#include "platform_time.h"
+
 #include "imgui.h"
 #include <cmath>
 #include <algorithm>
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <cstdlib>
+#include <ctime>
 
 // ============================================================================
 // 配置快照
@@ -96,6 +100,16 @@ namespace {
     SBConfigSnapshot s_lastConfig = {};
     bool s_configInitialized = false;
 
+    // 微风(Wind)运行时状态
+    bool s_windRuntimeEnabled = true;  // 运行时开关(从config初始化, W键切换)
+    bool s_windConfigLoaded = false;   // 首次从config加载标记
+    double s_windNextTime = 0.0;       // 下次微风触发时间(秒)
+    double s_windStartTime = 0.0;      // 当前微风开始时间(秒)
+    double s_windEndTime = 0.0;        // 当前微风结束时间(秒)
+    float s_windForceX = 0;            // 微风目标力X(牛顿)
+    float s_windForceY = 0;            // 微风目标力Y(牛顿)
+    bool s_windActive = false;         // 当前微风是否正在施加
+
 #ifdef ICC_USE_DX11
     bool s_useGPU = false;
     bool s_gpuUploaded = false;
@@ -112,6 +126,7 @@ namespace {
 void initSoftBodyRender() {
     if (s_initialized) return;
     s_initialized = true;
+    srand((unsigned)time(nullptr));  // 微风随机数种子
 #ifdef ICC_USE_DX11
     if (sbgpu::initGPU()) {
         s_useGPU = true;
@@ -372,6 +387,69 @@ void updateSoftBody(float dt) {
 
     // sbEnabled只控制柔体, 不影响布料 — 不在这里return
 
+    // 微风(Wind)初始化: 首次从config加载运行时开关
+    if (!s_windConfigLoaded) {
+        s_windRuntimeEnabled = g_config.windEnabled;
+        s_windConfigLoaded = true;
+        s_windNextTime = platformGetTime() +
+            g_config.windIntervalMin +
+            (g_config.windIntervalMax - g_config.windIntervalMin) *
+                ((float)rand() / (float)RAND_MAX);
+    }
+
+    // 微风定时触发逻辑 — 持续力模式, 仅对柔体(曲线)生效
+    // 力度包络: sin(π·t), t∈[0,1] → 0→max→0 渐进渐消
+    s_windActive = false;
+    float windScaleX = 0, windScaleY = 0;
+    bool windHasCurves = !g_overlay.currentCurves().empty();
+    if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
+        double curTimeWind = platformGetTime();
+        // 检查是否需要触发新微风
+        if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
+            // 触发新微风: 计算随机力(牛顿)
+            float magnitude = g_config.windForceMin +
+                (g_config.windForceMax - g_config.windForceMin) *
+                    ((float)rand() / (float)RAND_MAX);
+
+            // 方向计算
+            float dirX, dirY;
+            if (g_config.windDirection < 0.5f) {
+                // 随机方向
+                float angle = (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
+                dirX = sinf(angle);
+                dirY = cosf(angle);
+            } else {
+                // 几点钟方向: 12=上, 3=右, 6=下, 9=左
+                float hour = g_config.windDirection;
+                float angle = (hour / 12.0f) * 2.0f * 3.14159265f;
+                dirX = sinf(angle);
+                dirY = -cosf(angle);  // 物理空间+Y=下, 12点钟=上=-Y
+            }
+
+            s_windForceX = dirX * magnitude;
+            s_windForceY = dirY * magnitude;
+            s_windStartTime = curTimeWind;
+            s_windEndTime = curTimeWind + g_config.windDuration;
+
+            // 设置下次触发时间 = 当前微风结束后 + 随机间隔
+            s_windNextTime = s_windEndTime +
+                g_config.windIntervalMin +
+                (g_config.windIntervalMax - g_config.windIntervalMin) *
+                    ((float)rand() / (float)RAND_MAX);
+        }
+
+        // 微风持续中: 计算渐进渐消包络
+        if (curTimeWind < s_windEndTime && curTimeWind >= s_windStartTime) {
+            float t = (float)((curTimeWind - s_windStartTime) / g_config.windDuration);
+            t = std::clamp(t, 0.0f, 1.0f);
+            // sin(π·t): t=0→0, t=0.5→1(峰值), t=1→0
+            float envelope = sinf(3.14159265f * t);
+            windScaleX = s_windForceX * envelope;
+            windScaleY = s_windForceY * envelope;
+            s_windActive = true;
+        }
+    }
+
     auto& v = g_viewer;
 
     // 拖拽速度 — 用图片对角线作为统一基准, 消除X/Y不对称
@@ -525,6 +603,10 @@ void updateSoftBody(float dt) {
             params.curveStiffness = g_config.sbStiffness;
             // clothEnabled=false 且纯布料: 刚性模式, GPU跳过物理直接输出rest
             params.clothRigid = (!g_config.clothEnabled && !g_softbody.hybridMode) ? 1 : 0;
+            // 微风力参数 (已含sin(π·t)渐进渐消包络)
+            params.windForceX = s_windActive ? windScaleX : 0.0f;
+            params.windForceY = s_windActive ? windScaleY : 0.0f;
+            params.windActive = s_windActive ? 1.0f : 0.0f;
 
             // clothEnabled=false 纯布料: 不执行物理, 不绑定deform buffer → 完全用原始mesh顶点
             bool clothRigid = !g_config.clothEnabled && !g_softbody.hybridMode;
@@ -554,4 +636,24 @@ void updateSoftBody(float dt) {
         }
 #endif
     }
+}
+
+// ============================================================================
+// 微风(Wind)开关控制
+// ============================================================================
+bool toggleWind() {
+    s_windRuntimeEnabled = !s_windRuntimeEnabled;
+    if (s_windRuntimeEnabled) {
+        // 重新启用时重置定时器
+        s_windNextTime = platformGetTime() +
+            g_config.windIntervalMin +
+            (g_config.windIntervalMax - g_config.windIntervalMin) *
+                ((float)rand() / (float)RAND_MAX);
+        s_windActive = false;
+    }
+    return s_windRuntimeEnabled;
+}
+
+bool isWindEnabled() {
+    return s_windRuntimeEnabled;
 }
