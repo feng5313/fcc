@@ -380,7 +380,10 @@ void updateSoftBody(float dt) {
     // 竖图横向拖拽产生的imageVelX远大于纵向的imageVelY → 横向锯齿
     float dragVelX = 0, dragVelY = 0;
     float clampedDt = std::min(std::max(dt, 0.001f), 0.05f);
-    if (v.baseW > 0 && v.baseH > 0 && v.scale > 0) {
+    // 缩放动画期间，offset变化是zoom锚点补偿，不是真正的拖拽运动
+    // 不应产生惯性力 → 否则缩放会扰动布料物理
+    bool isZooming = v.zoomAnimating;
+    if (!isZooming && v.baseW > 0 && v.baseH > 0 && v.scale > 0) {
         float dxScreen = v.offsetX - s_prevOffX;
         float dyScreen = v.offsetY - s_prevOffY;
         // 统一基准: 图片对角线的半长(像素), X和Y方向等价
