@@ -430,19 +430,8 @@ static void processRawInputImpl() {
 static void processKeyboard(double curTime) {
   auto &v = g_viewer;
 
-  // 非置顶模式：如果前台不是我们的窗口，不处理键盘输入
-  if (!g_config.alwaysOnTop && GetForegroundWindow() != g_hwnd) {
-    // 但仍允许ESC退出
-    static bool s_exitKeyDown = false;
-    bool exitKeyNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) ||
-                      (GetAsyncKeyState(0x51) & 0x8000); // 0x51 = 'Q'
-    if (exitKeyNow && !s_exitKeyDown)
-      v.shouldExit = true;
-    s_exitKeyDown = exitKeyNow;
-    return;
-  }
-
   // 设置窗口打开时：处理F1/Esc/按键捕获，其他键盘事件不透传到图片/视频
+  // 必须放在所有其他检查之前！否则非置顶模式的前台检查会跳过此块导致Esc退出
   if (isSettingsOpen()) {
     extern bool g_f1WasDownGlobal;
     bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
@@ -455,7 +444,7 @@ static void processKeyboard(double curTime) {
         keybinds().cancelCapture();
       }
       s_escWasDownCapture = escNow;
-      g_f1WasDownGlobal = f1Now; // 防止F1重复触发
+      g_f1WasDownGlobal = f1Now;
 
       // 扫描键盘按键，检测新按下
       if (!escNow) {
@@ -464,22 +453,6 @@ static void processKeyboard(double curTime) {
         if (GetAsyncKeyState(VK_SHIFT) & 0x8000) mods |= 2;
         if (GetAsyncKeyState(VK_MENU) & 0x8000) mods |= 4;
 
-        // 扫描 A-Z, 0-9, F1-F12, 方向键等常用键
-        static bool s_keyWasDown[512] = {};
-        // VK_A(0x41)..VK_Z(0x5A) → GLFW 65..90
-        // VK_0(0x30)..VK_9(0x39) → GLFW 48..57
-        // VK_F1(0x70)..VK_F12(0x7B) → GLFW 290..301
-        // VK_LEFT(0x25)..VK_DOWN(0x28) → GLFW 263,262,267,264
-        // VK_SPACE(0x20) → GLFW 32
-        // VK_RETURN(0x0D) → GLFW 257
-        // VK_TAB(0x09) → GLFW 258
-        // VK_BACK(0x08) → GLFW 259
-        // VK_INSERT(0x2D) → GLFW 260
-        // VK_DELETE(0x2E) → GLFW 261
-        // VK_HOME(0x24) → GLFW 268
-        // VK_END(0x23) → GLFW 269
-        // VK_PRIOR(0x21) → GLFW 266 (PageUp)
-        // VK_NEXT(0x22) → GLFW 267 (PageDown)
         struct VKMap { int vk; int glfw; };
         static const VKMap keyMap[] = {
           {0x08, 259}, {0x09, 258}, {0x0D, 257}, {0x20, 32},
@@ -497,25 +470,25 @@ static void processKeyboard(double curTime) {
           {0x70, 290}, {0x71, 291}, {0x72, 292}, {0x73, 293},
           {0x74, 294}, {0x75, 295}, {0x76, 296}, {0x77, 297},
           {0x78, 298}, {0x79, 299}, {0x7A, 300}, {0x7B, 301},
-          {0xBA, 59},  // ;:
-          {0xBB, 61},  // =+
-          {0xBC, 44},  // ,<
-          {0xBD, 45},  // -_
-          {0xBE, 46},  // .>
-          {0xBF, 47},  // /?
-          {0xDB, 91},  // [{
-          {0xDC, 92},  // \|
-          {0xDD, 93},  // ]}
-          {0xC0, 96},  // `~
+          {0xBA, 59}, {0xBB, 61}, {0xBC, 44}, {0xBD, 45}, {0xBE, 46},
+          {0xBF, 47}, {0xDB, 91}, {0xDC, 92}, {0xDD, 93}, {0xC0, 96},
         };
+        // 进入捕获时重置按键状态跟踪
+        static bool s_keyWasDown[512] = {};
+        static bool s_firstCaptureFrame = false;
+        if (!s_firstCaptureFrame) {
+          // 首帧：记录所有当前按下的键，避免重复触发
+          for (auto& km : keyMap)
+            s_keyWasDown[km.glfw] = (GetAsyncKeyState(km.vk) & 0x8000) != 0;
+          s_firstCaptureFrame = true;
+        }
         for (auto& km : keyMap) {
           bool down = (GetAsyncKeyState(km.vk) & 0x8000) != 0;
           if (down && !s_keyWasDown[km.glfw]) {
-            // 忽略修饰键单独按下（只捕获非修饰键）
-            if (km.vk == 0xA0 || km.vk == 0xA1 || km.vk == 0xA2 || km.vk == 0xA3 ||
-                km.vk == 0xA4 || km.vk == 0xA5)
-              continue;
             keybinds().onCaptureInput(BindInputType::Keyboard, km.glfw, mods);
+            // 捕获后立即保存
+            settingsSave();
+            s_firstCaptureFrame = false;
             break;
           }
           s_keyWasDown[km.glfw] = down;
@@ -535,6 +508,18 @@ static void processKeyboard(double curTime) {
     }
     s_escWasDownSettings = escNow;
     return;  // 其他所有按键不处理
+  }
+
+  // 非置顶模式：如果前台不是我们的窗口，不处理键盘输入
+  if (!g_config.alwaysOnTop && GetForegroundWindow() != g_hwnd) {
+    // 但仍允许ESC退出
+    static bool s_exitKeyDown = false;
+    bool exitKeyNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) ||
+                      (GetAsyncKeyState(0x51) & 0x8000); // 0x51 = 'Q'
+    if (exitKeyNow && !s_exitKeyDown)
+      v.shouldExit = true;
+    s_exitKeyDown = exitKeyNow;
+    return;
   }
 
   // 驻留模式：鼠标不在图片区域内时，所有键盘事件透传给桌面，不处理

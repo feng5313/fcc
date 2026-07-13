@@ -3,6 +3,7 @@
 // ============================================================================
 #include "keybind_system.h"
 #include "i18n.h"
+#include "settings_ui.h"
 #include "log.h"
 
 #include <nlohmann/json.hpp>
@@ -457,13 +458,22 @@ void KeyBindSystem::renderTab() {
                 ImGui::TextDisabled("[%s]", label.c_str());
             } else {
                 ImGui::PushID(i);
-                if (ImGui::SmallButton((std::string(_("[删除]")) + "##" + std::to_string(i)).c_str())) {
+                // 删除按钮放到最右侧右对齐
+                float btnW = ImGui::CalcTextSize(label.c_str()).x + 60.0f;
+                ImGui::Text("%s", label.c_str());
+                ImGui::SameLine();
+                ImGui::Dummy(ImVec2(0, 0));
+                ImGui::SameLine();
+                // 右对齐删除按钮
+                float contentW = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
+                float deleteBtnW = 50.0f;
+                ImGui::SameLine(contentW - deleteBtnW);
+                if (ImGui::SmallButton((std::string(_("删除")) + "##" + std::to_string(i)).c_str())) {
                     removeBinding(i);
                     ImGui::PopID();
+                    settingsSave();
                     continue;
                 }
-                ImGui::SameLine();
-                ImGui::Text("%s", label.c_str());
                 ImGui::PopID();
             }
             bindIdx++;
