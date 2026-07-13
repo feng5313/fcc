@@ -1026,14 +1026,10 @@ static void processMouse(double curTime) {
                         g_overlay.currentCurves().push_back(BezierCurve{circle});
                         g_overlay.save(g_overlay.currentImage);
                         v.showToast("已添加圆形");
-                    } else {
-                        v.showToast("拖拽太短");
                     }
                 } else {
                     if (g_overlay.addCurveFromFreehand(normPoints, g_config.bezierControlPoints))
                         v.showToast("已添加曲线");
-                    else
-                        v.showToast("拖拽太短");
                 }
             }
             g_overlay.isDrawing = false;
