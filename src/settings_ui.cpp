@@ -360,7 +360,7 @@ void renderContextMenu() {
                 applyZoomFactor(1.0f / g_config.keyboardZoomFactor);
                 ImGui::CloseCurrentPopup();
             }
-            if (ImGui::MenuItem(_("适应窗口"))) {
+            if (ImGui::MenuItem(_("适应窗口"), nullptr)) {
                 v.targetScale = 0;  // 触发auto-fit
                 v.offsetAnimating = true;
                 v.targetOffsetX = 0;
@@ -368,7 +368,7 @@ void renderContextMenu() {
                 v.needsUpdate = true;
                 ImGui::CloseCurrentPopup();
             }
-            if (ImGui::MenuItem(_("实际像素 1:1"))) {
+            if (ImGui::MenuItem(_("实际像素 1:1"), nullptr)) {
                 v.targetScale = 1.0f;
                 v.scale = 1.0f;
                 v.targetOffsetX = 0;
@@ -416,13 +416,13 @@ void renderContextMenu() {
 
         // ---- 柔体/布料/微风 ----
         ImGui::Separator();
-        if (ImGui::MenuItem(_("柔体开关"), g_config.sbEnabled ? "✓" : "")) {
+        if (ImGui::MenuItem(_("柔体开关"), g_config.sbEnabled ? "ON" : nullptr)) {
             g_config.sbEnabled = !g_config.sbEnabled;
             v.showToast(g_config.sbEnabled ? _("柔体: 开") : _("柔体: 关"));
             v.needsUpdate = true;
             ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem(_("布料开关"), g_config.clothEnabled ? "✓" : "")) {
+        if (ImGui::MenuItem(_("布料开关"), g_config.clothEnabled ? "ON" : nullptr)) {
             g_config.clothEnabled = !g_config.clothEnabled;
             v.showToast(g_config.clothEnabled ? _("布料: 开") : _("布料: 关"));
             v.needsUpdate = true;
@@ -440,7 +440,7 @@ void renderContextMenu() {
 
         // ---- 文件操作 ----
         ImGui::Separator();
-        if (ImGui::MenuItem(_("复制文件"))) {  // 复制文件
+        if (ImGui::MenuItem(_("复制文件"), nullptr)) {  // 复制文件
             std::string path = v.images.source(v.images.currentIndex());
             if (!path.empty()) {
                 int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
@@ -498,12 +498,12 @@ void renderContextMenu() {
 
         // ---- 设置 ----
         ImGui::Separator();
-        if (ImGui::MenuItem(_("设置"), "F1")) {
-            openSettings();
+        if (ImGui::MenuItem(_("键鼠设置"), "F1")) {
+            openSettingsToTab(2);
             ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem(_("键鼠设置"), "")) {
-            openSettingsToTab(2);
+        if (ImGui::MenuItem(_("设置"), "F10")) {
+            openSettings();
             ImGui::CloseCurrentPopup();
         }
 

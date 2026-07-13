@@ -178,7 +178,8 @@ void KeyBindSystem::initDefaults() {
         {"exit",             "退出程序（Esc/Enter/Q）",                    "窗口", false},
 
         // Settings (FIXED — cannot be rebound)
-        {"toggle_settings",  "打开/关闭设置界面（F1固定）",                "设置", true},
+        {"toggle_settings",  "打开/关闭设置界面（F10固定）",                "设置", true},
+        {"toggle_keybind_settings", "打开键鼠设置界面（F1固定）",           "设置", true},
     };
 
     // Default bindings
@@ -244,7 +245,8 @@ void KeyBindSystem::initDefaults() {
         {BindInputType::Keyboard, GLFW_KEY_Q,     BIND_MOD_NONE, "exit",             "Q"},
 
         // Settings — FIXED
-        {BindInputType::Keyboard, GLFW_KEY_F1,    BIND_MOD_NONE, "toggle_settings",  "F1 (固定)"},
+        {BindInputType::Keyboard, GLFW_KEY_F10,   BIND_MOD_NONE, "toggle_settings",  "F10 (固定)"},
+        {BindInputType::Keyboard, GLFW_KEY_F1,    BIND_MOD_NONE, "toggle_keybind_settings", "F1 (固定)"},
     };
 }
 

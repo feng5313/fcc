@@ -352,7 +352,10 @@ void runAutoTest(double curTime) {
         AUTO_CHECK(keybinds().bindings().size() >= 20, "按键绑定数>=20");
 
         std::string act = keybinds().findAction(BindInputType::Keyboard, 290, BIND_MOD_NONE);
-        AUTO_CHECK(act == "toggle_settings", "F1绑定=toggle_settings");
+        AUTO_CHECK(act == "toggle_keybind_settings", "F1绑定=toggle_keybind_settings");
+
+        act = keybinds().findAction(BindInputType::Keyboard, 299, BIND_MOD_NONE);
+        AUTO_CHECK(act == "toggle_settings", "F10绑定=toggle_settings");
 
         act = keybinds().findAction(BindInputType::Keyboard, 262, BIND_MOD_NONE);
         AUTO_CHECK(act == "next_image", "→绑定=next_image");
@@ -447,7 +450,7 @@ void runAutoTest(double curTime) {
             AUTO_CHECK(keybinds().bindings().size() >= beforeLoad, "keybind合并加载不丢失绑定");
             // 验证fixed binding仍然存在
             std::string f1act = keybinds().findAction(BindInputType::Keyboard, 290, BIND_MOD_NONE);
-            AUTO_CHECK(f1act == "toggle_settings", "合并后F1固定绑定保留");
+            AUTO_CHECK(f1act == "toggle_keybind_settings", "合并后F1固定绑定保留");
             // 验证非fixed default仍然存在（如R→rotate_right）
             std::string ract = keybinds().findAction(BindInputType::Keyboard, 82, BIND_MOD_NONE);
             AUTO_CHECK(ract == "rotate_right", "合并后R默认绑定保留");

@@ -500,6 +500,7 @@ static void processKeyboard(double curTime) {
   bool escNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
   bool enterNow = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
   bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
+  bool f10Now = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
   bool qNow = (GetAsyncKeyState(0x51) & 0x8000) != 0;
 
   // 设置窗口打开时：处理F1/Esc/按键捕获，其他键盘事件不透传到图片/视频
@@ -538,11 +539,17 @@ static void processKeyboard(double curTime) {
       return;
     }
 
-    // 非捕获模式：F1关闭设置，Esc关闭设置
+    // 非捕获模式：F1关闭设置（F1打开键鼠设置，再次按关闭），Esc关闭设置
     if (f1Now && !g_f1WasDownGlobal) {
       closeSettings();
     }
     g_f1WasDownGlobal = f1Now;
+    // F10在设置打开时也切换关闭
+    static bool g_f10WasDownGlobal2 = false;
+    if (f10Now && !g_f10WasDownGlobal2) {
+      closeSettings();
+    }
+    g_f10WasDownGlobal2 = f10Now;
     // 使用全局变量！这样设置关闭后，下一帧不会因为Esc仍按下而重新触发退出
     if (escNow && !g_escWasDownGlobal) {
       closeSettings();
@@ -588,8 +595,8 @@ static void processKeyboard(double curTime) {
     v.shouldExit = true;
   g_keyWasDown[81] = qNow;
   // ========================================================================
-  // F1：切换设置窗口（固定绑定，不可重绑定）
-  // 打开时自动切换到键鼠设置标签页
+  // F1：打开键鼠设置界面（固定绑定，不可重绑定）
+  // F10：打开/关闭设置界面（固定绑定，不可重绑定）
   // ========================================================================
   if (f1Now && !g_f1WasDownGlobal) {
     if (isSettingsOpen())
@@ -598,6 +605,12 @@ static void processKeyboard(double curTime) {
       openSettingsToTab(2);  // 2 = Input tab (键鼠设置)
   }
   g_f1WasDownGlobal = f1Now;
+
+  static bool g_f10WasDownGlobal = false;
+  if (f10Now && !g_f10WasDownGlobal) {
+    toggleSettings();
+  }
+  g_f10WasDownGlobal = f10Now;
 
   // 如果要退出了，不需要处理后续
   if (v.shouldExit) return;
