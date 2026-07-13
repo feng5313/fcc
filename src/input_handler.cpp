@@ -7,6 +7,7 @@
 #include "image_list.h"
 #include "image_ops.h"
 #include "image_save.h"
+#include "keybind_system.h"
 #include "log.h"
 #include "renderer.h" // 用于 g_window
 #include "softbody.h"
@@ -441,18 +442,94 @@ static void processKeyboard(double curTime) {
     return;
   }
 
-  // 设置窗口打开时：除了F1/Esc，其他键盘事件不透传到图片/视频
+  // 设置窗口打开时：处理F1/Esc/按键捕获，其他键盘事件不透传到图片/视频
   if (isSettingsOpen()) {
-    // F1切换设置窗口（使用与下方相同的static变量，避免重复触发）
-    extern bool g_f1WasDownGlobal;  // shared with the F1 handler below
+    extern bool g_f1WasDownGlobal;
     bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
+    bool escNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+
+    // 如果按键绑定系统正在捕获：Esc取消捕获（不关闭设置），其他键被捕获
+    if (keybinds().isCapturing()) {
+      static bool s_escWasDownCapture = false;
+      if (escNow && !s_escWasDownCapture) {
+        keybinds().cancelCapture();
+      }
+      s_escWasDownCapture = escNow;
+      g_f1WasDownGlobal = f1Now; // 防止F1重复触发
+
+      // 扫描键盘按键，检测新按下
+      if (!escNow) {
+        int mods = 0;
+        if (GetAsyncKeyState(VK_CONTROL) & 0x8000) mods |= 1;
+        if (GetAsyncKeyState(VK_SHIFT) & 0x8000) mods |= 2;
+        if (GetAsyncKeyState(VK_MENU) & 0x8000) mods |= 4;
+
+        // 扫描 A-Z, 0-9, F1-F12, 方向键等常用键
+        static bool s_keyWasDown[512] = {};
+        // VK_A(0x41)..VK_Z(0x5A) → GLFW 65..90
+        // VK_0(0x30)..VK_9(0x39) → GLFW 48..57
+        // VK_F1(0x70)..VK_F12(0x7B) → GLFW 290..301
+        // VK_LEFT(0x25)..VK_DOWN(0x28) → GLFW 263,262,267,264
+        // VK_SPACE(0x20) → GLFW 32
+        // VK_RETURN(0x0D) → GLFW 257
+        // VK_TAB(0x09) → GLFW 258
+        // VK_BACK(0x08) → GLFW 259
+        // VK_INSERT(0x2D) → GLFW 260
+        // VK_DELETE(0x2E) → GLFW 261
+        // VK_HOME(0x24) → GLFW 268
+        // VK_END(0x23) → GLFW 269
+        // VK_PRIOR(0x21) → GLFW 266 (PageUp)
+        // VK_NEXT(0x22) → GLFW 267 (PageDown)
+        struct VKMap { int vk; int glfw; };
+        static const VKMap keyMap[] = {
+          {0x08, 259}, {0x09, 258}, {0x0D, 257}, {0x20, 32},
+          {0x21, 266}, {0x22, 267}, {0x23, 269}, {0x24, 268},
+          {0x25, 263}, {0x26, 265}, {0x27, 264}, {0x28, 262},
+          {0x2D, 260}, {0x2E, 261},
+          {0x30, 48}, {0x31, 49}, {0x32, 50}, {0x33, 51}, {0x34, 52},
+          {0x35, 53}, {0x36, 54}, {0x37, 55}, {0x38, 56}, {0x39, 57},
+          {0x41, 65}, {0x42, 66}, {0x43, 67}, {0x44, 68}, {0x45, 69},
+          {0x46, 70}, {0x47, 71}, {0x48, 72}, {0x49, 73}, {0x4A, 74},
+          {0x4B, 75}, {0x4C, 76}, {0x4D, 77}, {0x4E, 78}, {0x4F, 79},
+          {0x50, 80}, {0x51, 81}, {0x52, 82}, {0x53, 83}, {0x54, 84},
+          {0x55, 85}, {0x56, 86}, {0x57, 87}, {0x58, 88}, {0x59, 89},
+          {0x5A, 90},
+          {0x70, 290}, {0x71, 291}, {0x72, 292}, {0x73, 293},
+          {0x74, 294}, {0x75, 295}, {0x76, 296}, {0x77, 297},
+          {0x78, 298}, {0x79, 299}, {0x7A, 300}, {0x7B, 301},
+          {0xBA, 59},  // ;:
+          {0xBB, 61},  // =+
+          {0xBC, 44},  // ,<
+          {0xBD, 45},  // -_
+          {0xBE, 46},  // .>
+          {0xBF, 47},  // /?
+          {0xDB, 91},  // [{
+          {0xDC, 92},  // \|
+          {0xDD, 93},  // ]}
+          {0xC0, 96},  // `~
+        };
+        for (auto& km : keyMap) {
+          bool down = (GetAsyncKeyState(km.vk) & 0x8000) != 0;
+          if (down && !s_keyWasDown[km.glfw]) {
+            // 忽略修饰键单独按下（只捕获非修饰键）
+            if (km.vk == 0xA0 || km.vk == 0xA1 || km.vk == 0xA2 || km.vk == 0xA3 ||
+                km.vk == 0xA4 || km.vk == 0xA5)
+              continue;
+            keybinds().onCaptureInput(BindInputType::Keyboard, km.glfw, mods);
+            break;
+          }
+          s_keyWasDown[km.glfw] = down;
+        }
+      }
+      return;
+    }
+
+    // 非捕获模式：F1关闭设置，Esc关闭设置
     if (f1Now && !g_f1WasDownGlobal) {
       closeSettings();
     }
     g_f1WasDownGlobal = f1Now;
-    // Esc关闭设置窗口
     static bool s_escWasDownSettings = false;
-    bool escNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
     if (escNow && !s_escWasDownSettings) {
       closeSettings();
     }
