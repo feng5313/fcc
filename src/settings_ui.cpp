@@ -351,7 +351,10 @@ void renderSettingsWindow() {
     ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImVec2(imgCX - winW * 0.5f, imgCY - winH * 0.5f), ImGuiCond_Appearing);
 
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
+    // NoScrollbar: 禁止主窗口滚动条，用Child窗口滚动
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
+    ImGui::Begin(_("设置"), &s_settingsOpen, flags);
+
     if (ImGui::BeginTabBar("##SettingsTabs")) {
         // ---- 显示相关 (显示+缩放+阴影+交互+语言) ----
         if (ImGui::BeginTabItem(_("显示"), nullptr,
