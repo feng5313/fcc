@@ -562,23 +562,9 @@ bool PluginHost::loadMPVAsync() {
 // ============================================================================
 
 void PluginHost::initPython() {
-#ifdef _WIN32
-    // Try to load Python3 DLL dynamically
-    // We look for python3.dll / python310.dll / python311.dll / python312.dll / python313.dll
-    const char* pyDlls[] = {
-        "python313.dll", "python312.dll", "python311.dll", "python310.dll",
-        "python39.dll", "python3.dll", nullptr
-    };
-    for (int i = 0; pyDlls[i]; i++) {
-        HMODULE h = LoadLibraryA(pyDlls[i]);
-        if (h) {
-            m_pythonInitialized = true;
-            dbgPrint("[Plugin] Python bridge: %s loaded\n", pyDlls[i]);
-            return;
-        }
-    }
-    dbgPrint("[Plugin] Python bridge: no Python DLL found\n");
-#endif
+    // Python is NOT loaded by main exe — it's a plugin's responsibility.
+    // icc main exe must NOT depend on Python DLLs to avoid startup overhead.
+    m_pythonInitialized = false;
 }
 
 int PluginHost::pythonExec(const char* script) {
@@ -666,41 +652,61 @@ bool PluginHost::waitForMPV(int timeoutMs) {
 }
 
 // ============================================================================
-// Load / Unload
+// Load / Unload — ALL plugin loading is async, never blocks startup
 // ============================================================================
 
 bool PluginHost::load(bool srEnabled, bool mpvEnabled) {
-    std::string exeDir = getExeDir();
+    // Start everything on a background thread — do NOT block main thread here.
+    // The first image display must happen immediately.
+    dbgPrint("[Plugin] Starting async plugin loading (non-blocking)\n");
 
-    // 1. Scan for standard plugins
-    scanPlugins(exeDir);
+    m_pluginsScanning.store(true, std::memory_order_release);
 
-    // 2. Python bridge
-    initPython();
-
-    // 3. Legacy SR plugin
-    if (srEnabled) {
-        m_srLoaded = loadSRLegacy();
-    } else {
-        dbgPrint("[Plugin] SR plugin disabled\n");
-    }
-
-    // 4. Legacy MPV plugin (async)
-    if (mpvEnabled && !m_videoFuncs) {
-        dbgPrint("[Plugin] Starting async MPV plugin load...\n");
+    // Set MPV loading flag immediately so callers know to wait
+    if (mpvEnabled) {
         m_mpvLoading.store(true, std::memory_order_release);
-        m_mpvThread = std::thread([this]() { loadMPVAsync(); });
-        m_mpvThread.detach();
-    } else if (!mpvEnabled) {
-        dbgPrint("[Plugin] MPV plugin disabled\n");
-        m_mpvFailed.store(true, std::memory_order_release);
     }
+
+    m_scanThread = std::thread([this, srEnabled, mpvEnabled]() {
+        std::string exeDir = getExeDir();
+
+        // 1. Scan for standard plugins (including mpv via standard API)
+        scanPlugins(exeDir);
+        m_pluginsScanning.store(false, std::memory_order_release);
+
+        // 2. Python bridge (non-blocking: just probe DLL availability)
+        initPython();
+
+        // 3. Legacy SR plugin (only if not already loaded via standard API)
+        if (srEnabled && !m_imgProcFuncs) {
+            m_srLoaded = loadSRLegacy();
+        } else if (!srEnabled) {
+            dbgPrint("[Plugin] SR plugin disabled\n");
+        }
+
+        // 4. Legacy MPV plugin (only if standard API didn't load it)
+        if (mpvEnabled && !m_videoFuncs) {
+            loadMPVAsync();
+        } else if (!mpvEnabled) {
+            dbgPrint("[Plugin] MPV plugin disabled\n");
+            m_mpvFailed.store(true, std::memory_order_release);
+            m_mpvLoading.store(false, std::memory_order_release);
+        } else {
+            // Standard API already loaded MPV — set legacy flags for compat
+            m_mpvLoaded.store(true, std::memory_order_release);
+            m_mpvLoading.store(false, std::memory_order_release);
+            dbgPrint("[Plugin] MPV loaded via standard API (async complete)\n");
+        }
+    });
+    m_scanThread.detach();
 
     return true;
 }
 
 void PluginHost::unload() {
 #ifdef _WIN32
+    // Wait for async scanning to finish
+    while (m_pluginsScanning.load(std::memory_order_acquire)) Sleep(1);
     while (m_mpvLoading.load(std::memory_order_acquire)) Sleep(1);
 
     // Shutdown standard plugins

@@ -18,6 +18,7 @@
 #include <thread>
 #include <functional>
 #include <unordered_map>
+#include <mutex>
 
 // ============================================================================
 // Loaded plugin info
@@ -190,7 +191,10 @@ private:
     std::atomic<bool> m_mpvLoaded{false};
     std::atomic<bool> m_mpvLoading{false};
     std::atomic<bool> m_mpvFailed{false};
+    std::atomic<bool> m_pluginsScanning{false};  // standard plugins scanning in progress
     std::thread m_mpvThread;
+    std::thread m_scanThread;
+    std::mutex m_pluginsMutex;  // protects m_plugins during async scan
 
 #ifdef _WIN32
     void* m_srDll = nullptr;

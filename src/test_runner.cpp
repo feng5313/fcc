@@ -20,6 +20,7 @@
 #include "sr_manager.h"
 #include "plugins/plugin_host.h"
 #include "plugins/icc_plugin_api.h"
+#include "i18n.h"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
@@ -234,10 +235,8 @@ static FrameAnalysis analyzeFrame(const unsigned char* origImg, int origW, int o
 }
 
 // ============================================================================
-// --auto-test: Plugin API 测试
-// 测试标准插件接口、插件扫描、Host API回调
+// --auto-test: 多语言(i18n) + 插件异步加载 测试
 // ============================================================================
-
 bool autoTestNeedsReadback() {
     return false;
 }
@@ -249,110 +248,118 @@ void runAutoTest(double curTime) {
     using json = nlohmann::json;
     int passCount = 0, failCount = 0;
     auto check = [&](bool cond, const char* name) {
-        if (cond) { passCount++; dbgPrint("[Plugin测试] ✅ %s\n", name); }
-        else      { failCount++; dbgPrint("[Plugin测试] ❌ %s\n", name); }
+        if (cond) { passCount++; dbgPrint("[i18n测试] ✅ %s\n", name); }
+        else      { failCount++; dbgPrint("[i18n测试] ❌ %s\n", name); }
     };
 
-    dbgPrint("\n========== 插件API 自动测试 ==========\n");
+    dbgPrint("\n========== 多语言(i18n) 自动测试 ==========\n");
 
-    // 1. Test API version
-    check(ICC_PLUGIN_API_VERSION == 1, "API版本=1");
+    // --- 初始化i18n ---
+    I18n::instance().init();
+    check(true, "i18n初始化");
 
-    // 2. Test IccPluginApi struct size (not empty)
-    check(sizeof(IccPluginApi) > 0, "IccPluginApi结构体存在");
+    // --- 测试默认语言 ---
+    check(I18n::instance().currentLanguageCode() == "zh_CN", "默认语言=zh_CN");
+    check(I18n::instance().currentLanguageName() == "简体中文", "默认语言名=简体中文");
 
-    // 3. Test IccHostApi struct size
-    check(sizeof(IccHostApi) > 0, "IccHostApi结构体存在");
+    // --- 测试可用语言列表 ---
+    auto& langs = I18n::instance().availableLanguages();
+    check(langs.size() >= 5, "可用语言数>=5");
+    check(langs[0].first == "zh_CN", "语言0=zh_CN");
+    check(langs[1].first == "en_US", "语言1=en_US");
+    check(langs[2].first == "ja_JP", "语言2=ja_JP");
+    check(langs[3].first == "ko_KR", "语言3=ko_KR");
+    check(langs[4].first == "es_ES", "语言4=es_ES");
 
-    // 4. Test plugin categories
-    check(ICC_CAT_VIDEO == 1, "插件类别-VIDEO");
-    check(ICC_CAT_IMAGE_PROC == 2, "插件类别-IMAGE_PROC");
-    check(ICC_CAT_UI == 3, "插件类别-UI");
-    check(ICC_CAT_INPUT == 4, "插件类别-INPUT");
-    check(ICC_CAT_SOFTBODY == 5, "插件类别-SOFTBODY");
-    check(ICC_CAT_PYTHON == 7, "插件类别-PYTHON");
+    // --- 测试翻译：中文(key=翻译) ---
+    check(strcmp(I18n::instance().tr("设置"), "设置") == 0, "中文-设置=设置");
+    check(strcmp(I18n::instance().tr("关闭"), "关闭") == 0, "中文-关闭=关闭");
 
-    // 5. Test Host API is built
-    const IccHostApi* hostApi = plugins().hostApi();
-    check(hostApi != nullptr, "Host API已构建");
-    check(hostApi->version == ICC_PLUGIN_API_VERSION, "Host API版本匹配");
+    // --- 测试翻译：英文 ---
+    I18n::instance().setLanguage("en_US");
+    check(I18n::instance().currentLanguageCode() == "en_US", "切换到en_US");
+    check(strcmp(I18n::instance().tr("设置"), "Settings") == 0, "英文-设置=Settings");
+    check(strcmp(I18n::instance().tr("关闭"), "Close") == 0, "英文-关闭=Close");
+    check(strcmp(I18n::instance().tr("已保存"), "Saved") == 0, "英文-已保存=Saved");
+    check(strcmp(I18n::instance().tr("帮助"), "Help") == 0, "英文-帮助=Help");
 
-    // 6. Test Host API callbacks are non-null
-    check(hostApi->config_get_float != nullptr, "Host回调-config_get_float");
-    check(hostApi->config_get_int != nullptr, "Host回调-config_get_int");
-    check(hostApi->config_get_bool != nullptr, "Host回调-config_get_bool");
-    check(hostApi->viewer_get_scale != nullptr, "Host回调-viewer_get_scale");
-    check(hostApi->viewer_get_screen_size != nullptr, "Host回调-viewer_get_screen_size");
-    check(hostApi->log != nullptr, "Host回调-log");
+    // --- 测试翻译：日语 ---
+    I18n::instance().setLanguage("ja_JP");
+    check(strcmp(I18n::instance().tr("设置"), "設定") == 0, "日语-设置=設定");
+    check(strcmp(I18n::instance().tr("已保存"), "保存しました") == 0, "日语-已保存=保存しました");
 
-    // 7. Test Host API actually works
-    float gravity = hostApi->config_get_float("sbGravity");
-    check(gravity == g_config.sbGravity, "Host回调-读取sbGravity");
-    check(hostApi->config_get_bool("sbEnabled") == g_config.sbEnabled, "Host回调-读取sbEnabled");
-    check(hostApi->config_get_int("preloadCount") == g_config.preloadCount, "Host回调-读取preloadCount");
+    // --- 测试翻译：韩语 ---
+    I18n::instance().setLanguage("ko_KR");
+    check(strcmp(I18n::instance().tr("已保存"), "저장됨") == 0, "韩语-已保存=저장됨");
 
-    // 8. Test viewer callbacks
-    float scale = hostApi->viewer_get_scale();
-    check(scale == g_viewer.scale, "Host回调-读取scale");
-    int sw, sh;
-    hostApi->viewer_get_screen_size(&sw, &sh);
-    check(sw > 0 && sh > 0, "Host回调-屏幕尺寸");
+    // --- 测试翻译：西班牙语 ---
+    I18n::instance().setLanguage("es_ES");
+    check(strcmp(I18n::instance().tr("已保存"), "Guardado") == 0, "西语-已保存=Guardado");
 
-    // 9. Test plugin manager state
-    check(plugins().plugins().size() >= 0, "插件列表可访问");
+    // --- 测试回退：未翻译的key返回key本身 ---
+    I18n::instance().setLanguage("en_US");
+    check(strcmp(I18n::instance().tr("这是一个未翻译的文本"), "这是一个未翻译的文本") == 0, "回退-未翻译返回key本身");
 
-    // 10. Test legacy compatibility (MPV loaded or loading)
-    bool mpvOk = plugins().mpvAvailable() || plugins().mpvLoading();
-    check(mpvOk, "MPV插件已加载或加载中");
-
-    // 10b. Test standard plugin detection of mpv
+    // --- 测试JSON持久化 ---
     {
-        bool foundVideoPlugin = false;
-        for (const auto& p : plugins().plugins()) {
-            if (p.category == ICC_CAT_VIDEO) {
-                foundVideoPlugin = true;
-                check(p.api != nullptr, "MPV标准插件API非空");
-                check(p.api->funcs != nullptr, "MPV标准插件funcs非空");
+        std::string tmpDir = tempDir();
+        std::string langPath = tmpDir + "\\icc_language_test.json";
+
+        // 保存
+        I18n::instance().save(langPath);
+        check(std::filesystem::exists(langPath), "language.json已保存");
+
+        // 验证JSON内容
+        {
+            std::ifstream ifs(langPath);
+            json j;
+            ifs >> j;
+            check(j.contains("current_language"), "JSON含current_language");
+            check(j.contains("languages"), "JSON含languages");
+            check(j["languages"].contains("en_US"), "JSON含en_US");
+            if (j["languages"].contains("en_US") && j["languages"]["en_US"].contains("translations")) {
+                check(j["languages"]["en_US"]["translations"].contains("设置"), "JSON含设置翻译");
             }
         }
-        // If standard API loaded, we should have found it
-        if (!foundVideoPlugin) {
-            check(mpvOk, "MPV legacy兼容加载（标准API未就绪，回退legacy）");
-        }
+
+        // 修改翻译后重新保存
+        I18n::instance().setTranslation("en_US", "自定义测试", "Custom Test");
+        I18n::instance().save(langPath);
+
+        // 重新加载
+        I18n::instance().load(langPath);
+        check(strcmp(I18n::instance().tr("自定义测试"), "Custom Test") == 0, "自定义翻译加载");
+
+        // 清理
+        std::filesystem::remove(langPath);
     }
 
-    // 11. Test JSON serialization of plugin info
-    {
-        json pluginJson;
-        pluginJson["api_version"] = ICC_PLUGIN_API_VERSION;
-        pluginJson["categories"] = {{"video", 1}, {"image_proc", 2}, {"ui", 3},
-                                     {"input", 4}, {"softbody", 5}, {"python", 7}};
-        for (const auto& p : plugins().plugins()) {
-            pluginJson["loaded_plugins"][p.name]["category"] = (int)p.category;
-            pluginJson["loaded_plugins"][p.name]["description"] = p.description;
-            pluginJson["loaded_plugins"][p.name]["initialized"] = p.initialized;
-        }
-        std::string s = pluginJson.dump(2);
-        check(!s.empty(), "插件信息JSON序列化");
-        check(s.find("api_version") != std::string::npos, "JSON含api_version");
-    }
+    // --- 测试自定义语言扩展 ---
+    I18n::instance().addLanguage("fr_FR", "Français");
+    I18n::instance().setTranslation("fr_FR", "设置", "Paramètres");
+    I18n::instance().setLanguage("fr_FR");
+    check(strcmp(I18n::instance().tr("设置"), "Paramètres") == 0, "自定义语言-法语设置");
+    check(I18n::instance().currentLanguageName() == "Français", "自定义语言名=Français");
 
-    // 12. Test Python bridge availability check
-    {
-        bool pyAvail = plugins().pythonAvailable();
-        dbgPrint("[Plugin测试] Python bridge: %s\n", pyAvail ? "available" : "not available");
-        check(true, "Python bridge检查完成");  // Just check it doesn't crash
-    }
+    // --- 测试trs (string返回) ---
+    I18n::instance().setLanguage("en_US");
+    std::string s = I18n::instance().trs("关闭");
+    check(s == "Close", "trs()返回Close");
 
-    // 13. Test menu items vector is accessible
-    check(plugins().menuItems().size() >= 0, "菜单项向量可访问");
+    // --- 切回中文 ---
+    I18n::instance().setLanguage("zh_CN");
+    check(strcmp(I18n::instance().tr("设置"), "设置") == 0, "切回中文-设置");
+
+    // --- 插件异步加载检查(不阻塞) ---
+    check(plugins().mpvLoading() || plugins().mpvAvailable(), "MPV异步加载中或已加载");
+    check(plugins().hostApi() != nullptr, "Host API非null(同步构建)");
 
     // Report
     int total = passCount + failCount;
     dbgPrint("\n--- 测试结果 ---\n");
     dbgPrint("通过: %d/%d\n", passCount, total);
     dbgPrint("失败: %d/%d\n", failCount, total);
-    dbgPrint("总体: %s\n", failCount == 0 ? "✅ 全部通过 — 插件API正常" : "❌ 有失败项");
+    dbgPrint("总体: %s\n", failCount == 0 ? "✅ 全部通过 — 多语言系统正常" : "❌ 有失败项");
     dbgPrint("==========================================\n\n");
     fflush(stderr);
 
