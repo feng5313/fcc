@@ -433,6 +433,9 @@ void renderSettingsWindow() {
         if (ImGui::BeginTabItem(_("显示"), nullptr,
             (s_forceTabSwitch && s_currentTab == SettingsTab::Display) ? ImGuiTabItemFlags_SetSelected : 0)) {
             if (!s_forceTabSwitch) s_currentTab = SettingsTab::Display;
+            // 滑动条宽度=内容区50%
+            float contentW = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
+            ImGui::PushItemWidth(contentW * 0.5f);
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("显示"));
             configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
             configSliderFloat(_("边距比例"), &g_config.fitMargin, 0.0f, 0.2f, "%.2f");
@@ -474,6 +477,7 @@ void renderSettingsWindow() {
                 ImGui::SameLine();
             }
             ImGui::NewLine();
+            ImGui::PopItemWidth();
             ImGui::EndTabItem();
         }
 
@@ -481,6 +485,9 @@ void renderSettingsWindow() {
         if (ImGui::BeginTabItem(_("物理"), nullptr,
             (s_forceTabSwitch && s_currentTab == SettingsTab::Physics) ? ImGuiTabItemFlags_SetSelected : 0)) {
             if (!s_forceTabSwitch) s_currentTab = SettingsTab::Physics;
+            // 滑动条宽度=内容区50%
+            float contentW2 = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
+            ImGui::PushItemWidth(contentW2 * 0.5f);
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("柔体"));
             configCheckbox(_("柔体开关"), &g_config.sbEnabled);
             configSliderFloat(_("重力加速度"), &g_config.sbGravity, 0.0f, 19.6f, "%.1f");
@@ -514,6 +521,7 @@ void renderSettingsWindow() {
             configSliderFloat(_("力度最大"), &g_config.windForceMax, 0.0f, 0.05f, "%.4f");
             configSliderFloat(_("持续时间(秒)"), &g_config.windDuration, 0.1f, 3.0f, "%.1f");
             configSliderFloat(_("方向"), &g_config.windDirection, 0.0f, 12.0f, "%.0f");
+            ImGui::PopItemWidth();
             ImGui::EndTabItem();
         }
 
