@@ -431,6 +431,7 @@ void KeyBindSystem::onCaptureInput(BindInputType type, int key, int modifiers) {
 void KeyBindSystem::renderTab() {
     // Group actions by category
     std::string currentCategory;
+    float contentW = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
     for (auto& act : m_actions) {
         if (act.category != currentCategory) {
             currentCategory = act.category;
@@ -439,59 +440,57 @@ void KeyBindSystem::renderTab() {
             ImGui::Separator();
         }
 
-        // Find all bindings for this action
         ImGui::PushID(act.name.c_str());
+        // 左侧：操作描述
         ImGui::Text("%s", act.description.c_str());
-        ImGui::SameLine(300);
+        ImGui::SameLine(280);
 
-        // Show existing bindings
+        // 中间：显示已有绑定
         bool first = true;
-        int bindIdx = 0;
         for (int i = 0; i < (int)m_bindings.size(); i++) {
             if (m_bindings[i].action != act.name) continue;
-
+            std::string label = formatBinding(m_bindings[i]);
             if (!first) ImGui::SameLine();
             first = false;
-
-            std::string label = formatBinding(m_bindings[i]);
             if (act.fixedBinding) {
                 ImGui::TextDisabled("[%s]", label.c_str());
             } else {
-                ImGui::PushID(i);
-                // 删除按钮放到最右侧右对齐
-                float btnW = ImGui::CalcTextSize(label.c_str()).x + 60.0f;
                 ImGui::Text("%s", label.c_str());
-                ImGui::SameLine();
-                ImGui::Dummy(ImVec2(0, 0));
-                ImGui::SameLine();
-                // 右对齐删除按钮
-                float contentW = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
-                float deleteBtnW = 50.0f;
-                ImGui::SameLine(contentW - deleteBtnW);
-                if (ImGui::SmallButton((std::string(_("删除")) + "##" + std::to_string(i)).c_str())) {
-                    removeBinding(i);
-                    ImGui::PopID();
-                    settingsSave();
-                    continue;
-                }
-                ImGui::PopID();
             }
-            bindIdx++;
+            ImGui::SameLine();
         }
 
-        // Add binding button (not for fixed actions)
+        // 非固定操作：+ 添加按钮
         if (!act.fixedBinding) {
             if (m_capturing && m_capturingAction == act.name) {
-                ImGui::SameLine();
                 ImGui::TextColored(ImVec4(1, 1, 0, 1), "%s", _("按键中... (Esc取消)"));
             } else {
-                ImGui::SameLine();
                 if (ImGui::SmallButton((std::string(_("+ 添加")) + "##" + act.name).c_str())) {
                     startCapture(act.name);
                 }
             }
+
+            // 右对齐：删除按钮（删除该操作的所有非固定绑定中的最后一个，或逐个删除）
+            // 遍历绑定，为每个非固定绑定在右侧显示删除按钮
+            for (int i = 0; i < (int)m_bindings.size(); i++) {
+                if (m_bindings[i].action != act.name) continue;
+                ImGui::PushID(i);
+                // 右对齐删除按钮
+                float btnSize = ImGui::CalcTextSize(_("删除")).x + 14.0f;
+                ImGui::SameLine(contentW - btnSize);
+                if (ImGui::SmallButton((std::string(_("删除")) + "##" + std::to_string(i)).c_str())) {
+                    removeBinding(i);
+                    settingsSave();
+                    ImGui::PopID();
+                    ImGui::PopID();
+                    goto nextAction;
+                }
+                ImGui::PopID();
+                break; // 每行只显示一个删除按钮（对应第一个非固定绑定）
+            }
         }
 
+        nextAction:
         ImGui::PopID();
     }
 }

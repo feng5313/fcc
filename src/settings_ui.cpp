@@ -368,7 +368,7 @@ void renderSettingsWindow() {
         // ---- 显示相关 (显示+缩放+阴影+交互+语言) ----
         if (ImGui::BeginTabItem(_("显示"), nullptr,
             (s_forceTabSwitch && s_currentTab == SettingsTab::Display) ? ImGuiTabItemFlags_SetSelected : 0)) {
-            s_currentTab = SettingsTab::Display;
+            if (!s_forceTabSwitch) s_currentTab = SettingsTab::Display;
             // 不用BeginChild，内容直接放在tab里，窗口自适应高度
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("显示"));
             configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
@@ -418,7 +418,7 @@ void renderSettingsWindow() {
         // ---- 物理相关 (柔体+布料+微风) ----
         if (ImGui::BeginTabItem(_("物理"), nullptr,
             (s_forceTabSwitch && s_currentTab == SettingsTab::Physics) ? ImGuiTabItemFlags_SetSelected : 0)) {
-            s_currentTab = SettingsTab::Physics;
+            if (!s_forceTabSwitch) s_currentTab = SettingsTab::Physics;
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("柔体"));
             configCheckbox(_("柔体开关"), &g_config.sbEnabled);
             configSliderFloat(_("重力加速度"), &g_config.sbGravity, 0.0f, 19.6f, "%.1f");
@@ -456,17 +456,20 @@ void renderSettingsWindow() {
         }
 
         // ---- 键鼠设置 ----
-        if (ImGui::BeginTabItem(_("键鼠设置"), nullptr,
-            (s_forceTabSwitch && s_currentTab == SettingsTab::Input) ? ImGuiTabItemFlags_SetSelected : 0)) {
-            s_currentTab = SettingsTab::Input;
-            keybinds().renderTab();
-            ImGui::EndTabItem();
+        {
+            ImGuiTabItemFlags inputFlags =
+                (s_forceTabSwitch && s_currentTab == SettingsTab::Input) ? ImGuiTabItemFlags_SetSelected : 0;
+            if (ImGui::BeginTabItem(_("键鼠设置"), nullptr, inputFlags)) {
+                if (!s_forceTabSwitch) s_currentTab = SettingsTab::Input;
+                keybinds().renderTab();
+                ImGui::EndTabItem();
+            }
         }
 
         // ---- 插件相关 ----
         if (ImGui::BeginTabItem(_("插件"), nullptr,
             (s_forceTabSwitch && s_currentTab == SettingsTab::Plugins) ? ImGuiTabItemFlags_SetSelected : 0)) {
-            s_currentTab = SettingsTab::Plugins;
+            if (!s_forceTabSwitch) s_currentTab = SettingsTab::Plugins;
             configCheckbox(_("MPV视频插件"), &g_config.mpvPluginEnabled);
             configCheckbox(_("OpenCV SR插件"), &g_config.opencvPluginEnabled);
             ImGui::Separator();

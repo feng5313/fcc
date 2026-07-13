@@ -312,6 +312,10 @@ void runAutoTest(double curTime) {
         toggleSettings();
         AUTO_CHECK(!isSettingsOpen(), "toggleSettings关闭");
 
+        // F1: openSettingsToTab(2) → 设置打开+标签页=Input
+        openSettingsToTab(2);
+        AUTO_CHECK(isSettingsOpen(), "openSettingsToTab(2)打开窗口");
+
         // --- 插件异步加载 ---
         AUTO_CHECK(plugins().mpvLoading() || plugins().mpvAvailable(), "MPV异步加载中或已加载");
         AUTO_CHECK(plugins().hostApi() != nullptr, "Host API可用");
