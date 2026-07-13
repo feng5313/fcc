@@ -6,6 +6,10 @@
 #include "i18n.h"
 #include "keybind_system.h"
 #include "plugins/plugin_host.h"
+#include "image_ops.h"
+#include "image_save.h"
+#include "softbody_render.h"
+#include "test_runner.h"
 #include "log.h"
 
 #include <nlohmann/json.hpp>
@@ -22,6 +26,17 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
+#include "platform_win32.h"
+// WIN32_LEAN_AND_MEAN may skip DROPFILES definition
+#ifndef DROPFILES
+typedef struct _DROPFILES {
+    DWORD pFiles;
+    POINT pt;
+    BOOL  fNC;
+    BOOL  fWide;
+} DROPFILES, *LPDROPFILES;
+#endif
 #endif
 
 using json = nlohmann::json;
@@ -305,48 +320,196 @@ bool settingsConsumesInput() {
 static bool s_contextMenuOpen = false;
 
 void renderContextMenu() {
-    // Must be called within the same window as OpenPopup (##icc)
-    // renderer.cpp calls this before ImGui::End() for ##icc
-    // 右键菜单增加内边距，使文字四周空白更充裕
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 8.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 6.0f));
+    auto& v = g_viewer;
+    bool isVid = v.isVideo || v.isAnimatedGif;
+
+    // 右键菜单样式：更大内边距+紧凑间距，参考专业看图软件
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(12.0f, 5.0f));
     if (ImGui::BeginPopup("##ContextMenu")) {
         s_contextMenuOpen = true;
+
+        // ---- 导航 ----
+        if (ImGui::MenuItem(_("下一张"), "→")) {
+            showImageSkipSmall(1);
+            ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("上一张"), "←")) {
+            showImageSkipSmall(-1);
+            ImGui::CloseCurrentPopup();
+        }
+
+        ImGui::Separator();
+
+        // ---- 视图变换（子菜单） ----
+        if (ImGui::BeginMenu(_("视图变换"))) {  // 视图变换
+            if (ImGui::MenuItem(_("顺时针旋转90°"), "R")) {
+                rotateBy90(90.0f);
+                ImGui::CloseCurrentPopup();
+            }
+            if (ImGui::MenuItem(_("逆时针旋转90°"), "Shift+R")) {
+                rotateBy90(-90.0f);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem(_("放大"), "+")) {
+                applyZoomFactor(g_config.keyboardZoomFactor);
+                ImGui::CloseCurrentPopup();
+            }
+            if (ImGui::MenuItem(_("缩小"), "-")) {
+                applyZoomFactor(1.0f / g_config.keyboardZoomFactor);
+                ImGui::CloseCurrentPopup();
+            }
+            if (ImGui::MenuItem(_("适应窗口"))) {
+                v.targetScale = 0;  // 触发auto-fit
+                v.offsetAnimating = true;
+                v.targetOffsetX = 0;
+                v.targetOffsetY = 0;
+                v.needsUpdate = true;
+                ImGui::CloseCurrentPopup();
+            }
+            if (ImGui::MenuItem(_("实际像素 1:1"))) {
+                v.targetScale = 1.0f;
+                v.scale = 1.0f;
+                v.targetOffsetX = 0;
+                v.targetOffsetY = 0;
+                v.offsetAnimating = true;
+                v.needsUpdate = true;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndMenu();
+        }
+
+        // ---- 视频控制（仅视频时显示） ----
+        if (isVid && v.videoPlayer) {
+            ImGui::Separator();
+            if (ImGui::BeginMenu(_("视频控制"))) {
+                if (ImGui::MenuItem(v.videoPlayer->isPaused() ? _("播放") : _("暂停"), "Space")) {
+                    v.videoPlayer->togglePause();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem(_("后退 5秒"), "Shift+←")) {
+                    v.videoPlayer->seekRelative(-5.0);
+                    ImGui::CloseCurrentPopup();
+                }
+                if (ImGui::MenuItem(_("前进 5秒"), "Shift+→")) {
+                    v.videoPlayer->seekRelative(5.0);
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem(_("加速"), "Shift+↑")) {
+                    double sp = v.videoPlayer->speed() + 0.1;
+                    v.videoPlayer->setSpeed(sp);
+                    char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
+                    ImGui::CloseCurrentPopup();
+                }
+                if (ImGui::MenuItem(_("减速"), "Shift+↓")) {
+                    double sp = v.videoPlayer->speed() - 0.1;
+                    v.videoPlayer->setSpeed(sp);
+                    char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndMenu();
+            }
+        }
+
+        // ---- 柔体/布料/微风 ----
+        ImGui::Separator();
+        if (ImGui::MenuItem(_("柔体开关"), g_config.sbEnabled ? "✓" : "")) {
+            g_config.sbEnabled = !g_config.sbEnabled;
+            v.showToast(g_config.sbEnabled ? _("柔体: 开") : _("柔体: 关"));
+            v.needsUpdate = true;
+            ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("布料开关"), g_config.clothEnabled ? "✓" : "")) {
+            g_config.clothEnabled = !g_config.clothEnabled;
+            v.showToast(g_config.clothEnabled ? _("布料: 开") : _("布料: 关"));
+            v.needsUpdate = true;
+            ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(g_overlay.visible ? _("隐藏软体编辑") : _("软体编辑"), "B")) {
+            g_overlay.toggleVisible();
+            v.needsUpdate = true;
+            ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("截图"), "F11")) {
+            cvScreenshotTest();
+            ImGui::CloseCurrentPopup();
+        }
+
+        // ---- 文件操作 ----
+        ImGui::Separator();
+        if (ImGui::MenuItem(_("复制文件"))) {  // 复制文件
+            std::string path = v.images.source(v.images.currentIndex());
+            if (!path.empty()) {
+                int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+                std::wstring wpath(wlen, 0);
+                MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+                size_t dropSize = sizeof(DROPFILES) + wpath.size() * sizeof(wchar_t) + sizeof(wchar_t);
+                HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, dropSize);
+                if (hMem) {
+                    auto* df = (DROPFILES*)GlobalLock(hMem);
+                    memset(df, 0, dropSize);
+                    df->pFiles = sizeof(DROPFILES);
+                    df->fWide = TRUE;
+                    wchar_t* dst = (wchar_t*)((char*)df + sizeof(DROPFILES));
+                    wcscpy(dst, wpath.c_str());
+                    dst[wpath.size()] = 0;
+                    GlobalUnlock(hMem);
+                    if (OpenClipboard(nullptr)) {
+                        EmptyClipboard();
+                        SetClipboardData(CF_HDROP, hMem);
+                        CloseClipboard();
+                        v.showToast(_("已复制"));
+                    } else {
+                        GlobalFree(hMem);
+                    }
+                }
+            }
+            ImGui::CloseCurrentPopup();
+        }
+        if (!isVid) {
+            if (ImGui::MenuItem(_("另存为..."), "Ctrl+S")) {
+                showSaveAsDialog();
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        if (ImGui::MenuItem(_("删除文件"), "Del")) {  // 删除文件
+            std::string path = v.images.source(v.images.currentIndex());
+            if (!path.empty()) {
+                int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+                std::wstring wpath(wlen, 0);
+                MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+                wpath.push_back(L'\0');
+                SHFILEOPSTRUCTW fos = {};
+                fos.hwnd = nullptr;
+                fos.wFunc = FO_DELETE;
+                fos.pFrom = wpath.c_str();
+                fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
+                if (SHFileOperationW(&fos) == 0) {
+                    int newIdx = v.images.removeAt(v.images.currentIndex());
+                    if (v.images.empty()) v.shouldExit = true;
+                    else { showImageSkipSmall(0); v.showToast(_("已删除")); }
+                }
+            }
+            ImGui::CloseCurrentPopup();
+        }
+
+        // ---- 设置 ----
+        ImGui::Separator();
         if (ImGui::MenuItem(_("设置"), "F1")) {
             openSettings();
             ImGui::CloseCurrentPopup();
         }
-        ImGui::Separator();
-        if (ImGui::MenuItem(_("下一张"), "→")) {
-            int idx = g_viewer.images.currentIndex() + 1;
-            if (idx < (int)g_viewer.images.size()) {
-                g_viewer.images.setCurrentIndex(idx);
-                g_viewer.needsUpdate = true;
-            }
-            ImGui::CloseCurrentPopup();
-        }
-        if (ImGui::MenuItem(_("上一张"), "←")) {
-            int idx = g_viewer.images.currentIndex() - 1;
-            if (idx >= 0) {
-                g_viewer.images.setCurrentIndex(idx);
-                g_viewer.needsUpdate = true;
-            }
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::Separator();
-        if (ImGui::MenuItem(_("旋转90度"), "R")) {
-            extern void rotateBy90(float degrees);
-            rotateBy90(90.0f);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::Separator();
         if (ImGui::MenuItem(_("键鼠设置"), "")) {
             openSettingsToTab(2);
             ImGui::CloseCurrentPopup();
         }
+
         ImGui::Separator();
         if (ImGui::MenuItem(_("退出程序"), "Esc")) {
-            g_viewer.shouldExit = true;
+            v.shouldExit = true;
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

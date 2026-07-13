@@ -157,6 +157,7 @@ void KeyBindSystem::initDefaults() {
         {"toggle_overlay",   "切换曲线覆盖层显示（B键）",                  "显示", false},
         {"toggle_wind",      "切换微风效果（W键）",                        "显示", false},
         {"toggle_softbody",  "切换柔体物理开关",                           "显示", false},
+        {"toggle_cloth",     "切换布料物理开关",                           "显示", false},
         {"screenshot",       "截图保存到临时目录（F11）",                  "显示", false},
         {"toggle_pause",     "视频暂停/播放切换（空格键）",                "显示", false},
 

@@ -623,8 +623,14 @@ static void processKeyboard(double curTime) {
     auto actions = keybinds().findActions(BindInputType::Keyboard, glfwKey, mods);
     if (actions.empty()) continue;
 
-    // 执行所有匹配的action
+    // 执行所有匹配的action（先执行非切换图片的操作，最后执行图片切换）
+    // 这样切换图片不会影响其他操作在同一张图片上执行
+    std::string deferredNav; // "next_image" or "prev_image", 延迟执行
     for (auto& action : actions) {
+    if (action == "next_image" || action == "prev_image") {
+        deferredNav = action; // 延迟到循环结束后执行
+        continue;
+    }
     if (action == "toggle_pause") {
       if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer)
         v.videoPlayer->togglePause();
@@ -657,6 +663,14 @@ static void processKeyboard(double curTime) {
     } else if (action == "toggle_wind") {
       bool enabled = toggleWind();
       v.showToast(enabled ? "微风开" : "微风关");
+    } else if (action == "toggle_softbody") {
+      g_config.sbEnabled = !g_config.sbEnabled;
+      v.showToast(g_config.sbEnabled ? _("柔体: 开") : _("柔体: 关"));
+      v.needsUpdate = true;
+    } else if (action == "toggle_cloth") {
+      g_config.clothEnabled = !g_config.clothEnabled;
+      v.showToast(g_config.clothEnabled ? _("布料: 开") : _("布料: 关"));
+      v.needsUpdate = true;
     } else if (action == "delete_curve") {
       if (g_overlay.hoverCurveIdx >= 0) {
         g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
@@ -909,6 +923,12 @@ static void processKeyboard(double curTime) {
       }
     }
     } // end for (auto& action : actions)
+
+    // 延迟执行图片切换（确保其他操作在当前图片上执行完毕）
+    if (!deferredNav.empty()) {
+      if (deferredNav == "next_image") showImageSkipSmall(1);
+      else if (deferredNav == "prev_image") showImageSkipSmall(-1);
+    }
   }
 
   // ========================================================================
