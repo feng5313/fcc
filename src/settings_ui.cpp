@@ -569,15 +569,14 @@ void renderSettingsWindow() {
 
     auto& v = g_viewer;
     float winW = std::min(900.0f, v.screenW * 0.8f);
-    float maxH = v.screenH * 0.85f;
+    float winH = std::min(v.screenH * 0.75f, 800.0f);  // 固定高度=屏幕75%或800px取小
     float imgCX = v.screenW * 0.5f + v.offsetX;
     float imgCY = v.screenH * 0.5f + v.offsetY;
-    ImGui::SetNextWindowSize(ImVec2(winW, 0), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(winW, 200), ImVec2(winW, maxH));
+    ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(winW * 0.6f, 300), ImVec2(winW * 1.3f, winH));
     ImGui::SetNextWindowPos(ImVec2(imgCX - winW * 0.5f, imgCY * 0.5f), ImGuiCond_Appearing);
 
-    // 不用AlwaysAutoResize — 改用AutoSize + 内容滚动
-    // ImGuiTabItem 会在内容超过窗口时自动给tab区域加滚动条
+    // 固定高度窗口，键鼠设置标签页用BeginChild滚动
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
     ImGui::Begin(_("设置"), &s_settingsOpen, flags);
 

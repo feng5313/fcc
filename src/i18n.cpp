@@ -239,7 +239,8 @@ void I18n::initDefaults() {
         t["媒体键：静音切换"] = "Media key: Toggle mute";
         t["切换驻留模式（S键）"] = "Toggle resident mode (S)";
         t["退出程序（Esc/Enter/Q）"] = "Exit program (Esc/Enter/Q)";
-        t["打开/关闭设置界面（F1固定）"] = "Open/close settings (F1 fixed)";
+        t["打开/关闭设置界面（F10固定）"] = "Open/close settings (F10 fixed)";
+        t["打开键鼠设置界面（F1固定）"] = "Open/close keybind settings (F1 fixed)";
         t["冲突"] = "Conflict";
         t["共享按键"] = "Shared key";
         t["滚轮上"] = "Wheel Up";
@@ -396,7 +397,8 @@ void I18n::initDefaults() {
         t["放大图片（方向键上）"] = "拡大（↑）";
         t["缩小图片（方向键下）"] = "縮小（↓）";
         t["退出程序（Esc/Enter/Q）"] = "プログラム終了（Esc/Enter/Q）";
-        t["打开/关闭设置界面（F1固定）"] = "設定画面を開く/閉じる（F1固定）";
+        t["打开/关闭设置界面（F10固定）"] = "設定画面を開く/閉じる（F10固定）";
+        t["打开键鼠设置界面（F1固定）"] = "キー/マウス設定を開く/閉じる（F1固定）";
         t["切换驻留模式（S键）"] = "常駐モード切替（S）";
         t["冲突"] = "競合";
         t["共享按键"] = "共有キー";
@@ -507,6 +509,9 @@ void I18n::initDefaults() {
         t["已加载插件"] = "Plugins chargés";
         t["  无"] = "  Aucun";
         t["设置改变即时生效，Esc关闭"] = "Changements immédiats, Esc pour fermer";
+        // Keybind — Settings category
+        t["打开/关闭设置界面（F10固定）"] = "Ouvrir/fermer les paramètres (F10 fixe)";
+        t["打开键鼠设置界面（F1固定）"] = "Ouvrir/fermer les paramètres clavier/souris (F1 fixe)";
     }
 
     // ---- Deutsch (de_DE) ----
@@ -608,6 +613,9 @@ void I18n::initDefaults() {
         t["已加载插件"] = "Geladene Plugins";
         t["  无"] = "  Keine";
         t["设置改变即时生效，Esc关闭"] = "Änderungen sofort, Esc zum Schließen";
+        // Keybind — Settings category
+        t["打开/关闭设置界面（F10固定）"] = "Einstellungen öffnen/schließen (F10 fest)";
+        t["打开键鼠设置界面（F1固定）"] = "Tasten/Maus-Einstellungen öffnen/schließen (F1 fest)";
     }
 
     // ---- Español (es_ES) ----
@@ -709,6 +717,9 @@ void I18n::initDefaults() {
         t["已加载插件"] = "Plugins cargados";
         t["  无"] = "  Ninguno";
         t["设置改变即时生效，Esc关闭"] = "Cambios al instante, Esc para cerrar";
+        // Keybind — Settings category
+        t["打开/关闭设置界面（F10固定）"] = "Abrir/cerrar ajustes (F10 fijo)";
+        t["打开键鼠设置界面（F1固定）"] = "Abrir/cerrar ajustes de teclado/ratón (F1 fijo)";
     }
 
     // ---- 繁體中文 (zh_TW) ----
@@ -814,6 +825,9 @@ void I18n::initDefaults() {
         t["已加载插件"] = "已載入外掛";
         t["  无"] = "  無";
         t["设置改变即时生效，Esc关闭"] = "設定即時生效，Esc關閉";
+        // Keybind — Settings category
+        t["打开/关闭设置界面（F10固定）"] = "開啟/關閉設定介面（F10固定）";
+        t["打开键鼠设置界面（F1固定）"] = "開啟鍵鼠設定介面（F1固定）";
     }
 
     // Build available list — English first (default)
