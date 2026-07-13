@@ -345,18 +345,18 @@ void renderSettingsWindow() {
     if (!s_settingsOpen) return;
 
     auto& v = g_viewer;
-    // 窗口宽度固定，高度自适应内容
+    // 窗口宽度固定，高度固定（根据内容自适应高度通过手动计算）
     float winW = std::min(900.0f, v.screenW * 0.8f);
+    float maxH = v.screenH * 0.85f;
     // 窗口中心 = 图片中心
     float imgCX = v.screenW * 0.5f + v.offsetX;
     float imgCY = v.screenH * 0.5f + v.offsetY;
-    ImGui::SetNextWindowSize(ImVec2(winW, 0), ImGuiCond_Appearing);
-    // 限制窗口不超过屏幕高度的85%
-    ImGui::SetNextWindowSizeConstraints(ImVec2(winW, 100), ImVec2(winW, v.screenH * 0.85f));
+    ImGui::SetNextWindowSize(ImVec2(winW, maxH), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(winW, 200), ImVec2(winW, maxH));
     ImGui::SetNextWindowPos(ImVec2(imgCX - winW * 0.5f, imgCY * 0.5f), ImGuiCond_Appearing);
 
-    // AlwaysAutoResize: 高度随内容自适应；内容超出size constraint时自然出现滚动条
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
+    // 不用AlwaysAutoResize，改用固定高度+内容滚动条
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
     ImGui::Begin(_("设置"), &s_settingsOpen, flags);
 
     // 未激活标签页用灰色，激活的用蓝色，便于区分
@@ -369,7 +369,7 @@ void renderSettingsWindow() {
         if (ImGui::BeginTabItem(_("显示"), nullptr,
             (s_forceTabSwitch && s_currentTab == SettingsTab::Display) ? ImGuiTabItemFlags_SetSelected : 0)) {
             if (!s_forceTabSwitch) s_currentTab = SettingsTab::Display;
-            // 不用BeginChild，内容直接放在tab里，窗口自适应高度
+            ImGui::BeginChild("##DisplayContent", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysAutoResize);
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("显示"));
             configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
             configSliderFloat(_("边距比例"), &g_config.fitMargin, 0.0f, 0.2f, "%.2f");
@@ -412,6 +412,7 @@ void renderSettingsWindow() {
                 ImGui::SameLine();
             }
             ImGui::NewLine();
+            ImGui::EndChild();
             ImGui::EndTabItem();
         }
 
@@ -419,6 +420,7 @@ void renderSettingsWindow() {
         if (ImGui::BeginTabItem(_("物理"), nullptr,
             (s_forceTabSwitch && s_currentTab == SettingsTab::Physics) ? ImGuiTabItemFlags_SetSelected : 0)) {
             if (!s_forceTabSwitch) s_currentTab = SettingsTab::Physics;
+            ImGui::BeginChild("##PhysicsContent", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysAutoResize);
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("柔体"));
             configCheckbox(_("柔体开关"), &g_config.sbEnabled);
             configSliderFloat(_("重力加速度"), &g_config.sbGravity, 0.0f, 19.6f, "%.1f");
@@ -452,6 +454,7 @@ void renderSettingsWindow() {
             configSliderFloat(_("力度最大"), &g_config.windForceMax, 0.0f, 0.0006f, "%.5f");
             configSliderFloat(_("持续时间(秒)"), &g_config.windDuration, 0.1f, 0.5f, "%.1f");
             configSliderFloat(_("方向"), &g_config.windDirection, 4.0f, 12.0f, "%.0f");
+            ImGui::EndChild();
             ImGui::EndTabItem();
         }
 
@@ -461,7 +464,9 @@ void renderSettingsWindow() {
                 (s_forceTabSwitch && s_currentTab == SettingsTab::Input) ? ImGuiTabItemFlags_SetSelected : 0;
             if (ImGui::BeginTabItem(_("键鼠设置"), nullptr, inputFlags)) {
                 if (!s_forceTabSwitch) s_currentTab = SettingsTab::Input;
+                ImGui::BeginChild("##InputContent", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysAutoResize);
                 keybinds().renderTab();
+                ImGui::EndChild();
                 ImGui::EndTabItem();
             }
         }
@@ -470,6 +475,7 @@ void renderSettingsWindow() {
         if (ImGui::BeginTabItem(_("插件"), nullptr,
             (s_forceTabSwitch && s_currentTab == SettingsTab::Plugins) ? ImGuiTabItemFlags_SetSelected : 0)) {
             if (!s_forceTabSwitch) s_currentTab = SettingsTab::Plugins;
+            ImGui::BeginChild("##PluginsContent", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysAutoResize);
             configCheckbox(_("MPV视频插件"), &g_config.mpvPluginEnabled);
             configCheckbox(_("OpenCV SR插件"), &g_config.opencvPluginEnabled);
             ImGui::Separator();
@@ -481,6 +487,7 @@ void renderSettingsWindow() {
                            p.initialized ? "✅" : "❌");
             }
             ImGui::TextDisabled("MPV(legacy): %s", plugins().mpvAvailable() ? "✅" : "⏳");
+            ImGui::EndChild();
             ImGui::EndTabItem();
         }
 
