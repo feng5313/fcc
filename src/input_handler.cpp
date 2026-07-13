@@ -449,8 +449,17 @@ static void processKeyboard(double curTime) {
   bool exitKeyNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) ||
                     (GetAsyncKeyState(VK_RETURN) & 0x8000) ||
                     (GetAsyncKeyState(0x51) & 0x8000); // 0x51 = 'Q'
-  if (exitKeyNow && !s_exitKeyDown)
-    v.shouldExit = true;
+  // Esc键特殊处理：设置窗口打开时只关闭窗口，不退出程序
+  bool isEscOnly = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) &&
+                   !(GetAsyncKeyState(VK_RETURN) & 0x8000) &&
+                   !(GetAsyncKeyState(0x51) & 0x8000);
+  if (exitKeyNow && !s_exitKeyDown) {
+    if (isEscOnly && isSettingsOpen()) {
+      closeSettings();
+    } else {
+      v.shouldExit = true;
+    }
+  }
   s_exitKeyDown = exitKeyNow;
 
   // 空格：切换视频暂停/播放（边缘触发）
@@ -549,6 +558,14 @@ static void processKeyboard(double curTime) {
     }
   } else
     s_f11WasDown = false;
+
+  // F1：切换设置窗口（固定绑定，不可重绑定）
+  static bool s_f1WasDown = false;
+  bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
+  if (f1Now && !s_f1WasDown) {
+    toggleSettings();
+  }
+  s_f1WasDown = f1Now;
 
   bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
   bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
