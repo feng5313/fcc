@@ -163,6 +163,54 @@ void I18n::initDefaults() {
         t["设置改变即时生效，Esc关闭"] = "Changes apply instantly, Esc to close";
         t["垂直同步"] = "V-Sync";
         t["始终置顶"] = "Always on top";
+        // Keybind categories
+        t["鼠标"] = "Mouse";
+        // Keybind action descriptions
+        t["导航到下一张图片（方向键右）"] = "Navigate to next image (Right arrow)";
+        t["导航到上一张图片（方向键左）"] = "Navigate to previous image (Left arrow)";
+        t["放大图片（方向键上）"] = "Zoom in (Up arrow)";
+        t["缩小图片（方向键下）"] = "Zoom out (Down arrow)";
+        t["微调图片位置向左（Alt+方向键左）"] = "Nudge image left (Alt+Left)";
+        t["微调图片位置向右（Alt+方向键右）"] = "Nudge image right (Alt+Right)";
+        t["微调图片位置向上（Alt+方向键上）"] = "Nudge image up (Alt+Up)";
+        t["微调图片位置向下（Alt+方向键下）"] = "Nudge image down (Alt+Down)";
+        t["视频后退5秒（Shift+方向键左）"] = "Seek video back 5s (Shift+Left)";
+        t["视频前进5秒（Shift+方向键右）"] = "Seek video forward 5s (Shift+Right)";
+        t["视频加速10%（Shift+方向键上）"] = "Video speed +10% (Shift+Up)";
+        t["视频减速10%（Shift+方向键下）"] = "Video speed -10% (Shift+Down)";
+        t["顺时针旋转90度（R键）"] = "Rotate 90° clockwise (R)";
+        t["逆时针旋转90度（Shift+R）"] = "Rotate 90° counter-clockwise (Shift+R)";
+        t["顺时针微调10度（Ctrl+Alt+方向键右）"] = "Rotate +10° fine (Ctrl+Alt+Right)";
+        t["逆时针微调10度（Ctrl+Alt+方向键左）"] = "Rotate -10° fine (Ctrl+Alt+Left)";
+        t["顺时针旋转90度-Ctrl方向键右（Ctrl+方向键右）"] = "Rotate 90° clockwise (Ctrl+Right)";
+        t["逆时针旋转90度-Ctrl方向键左（Ctrl+方向键左）"] = "Rotate 90° counter-clockwise (Ctrl+Left)";
+        t["另存为/格式转换（Ctrl+S）"] = "Save as / convert format (Ctrl+S)";
+        t["复制曲线/文件到剪贴板（Ctrl+C）"] = "Copy curve/file to clipboard (Ctrl+C)";
+        t["剪切曲线（Ctrl+X）"] = "Cut curve (Ctrl+X)";
+        t["粘贴曲线（Ctrl+V）"] = "Paste curve (Ctrl+V)";
+        t["撤销操作（Ctrl+Z）"] = "Undo (Ctrl+Z)";
+        t["重做操作（Ctrl+Y 或 Shift+Ctrl+Z）"] = "Redo (Ctrl+Y or Shift+Ctrl+Z)";
+        t["删除选中曲线（D键）"] = "Delete selected curve (D)";
+        t["删除所有曲线（Shift+D）"] = "Delete all curves (Shift+D)";
+        t["移动当前文件到回收站（Delete键）"] = "Move file to recycle bin (Delete)";
+        t["切换曲线覆盖层显示（B键）"] = "Toggle curve overlay (B)";
+        t["切换微风效果（W键）"] = "Toggle wind effect (W)";
+        t["切换柔体物理开关"] = "Toggle soft body physics";
+        t["截图保存到临时目录（F11）"] = "Screenshot to temp dir (F11)";
+        t["视频暂停/播放切换（空格键）"] = "Video play/pause toggle (Space)";
+        t["拖拽整条曲线而非单个控制点（Alt+左键拖拽）"] = "Drag entire curve instead of single point (Alt+LMB drag)";
+        t["对柔体/布料施加深度冲击（Shift+右键单击）"] = "Apply depth impulse to soft body/cloth (Shift+RMB click)";
+        t["媒体键：播放/暂停"] = "Media key: Play/Pause";
+        t["媒体键：后退5秒"] = "Media key: Seek back 5s";
+        t["媒体键：前进5秒"] = "Media key: Seek forward 5s";
+        t["媒体键：音量增大"] = "Media key: Volume up";
+        t["媒体键：音量减小"] = "Media key: Volume down";
+        t["媒体键：静音切换"] = "Media key: Toggle mute";
+        t["切换驻留模式（S键）"] = "Toggle resident mode (S)";
+        t["退出程序（Esc/Enter/Q）"] = "Exit program (Esc/Enter/Q)";
+        t["打开/关闭设置界面（F1固定）"] = "Open/close settings (F1 fixed)";
+        t["冲突"] = "Conflict";
+        t["新绑定会自动替换同按键的旧绑定"] = "New binding auto-replaces conflicting binding";
     }
 
     // ---- 日本語 (ja_JP) ----
@@ -278,6 +326,18 @@ void I18n::initDefaults() {
         t["  无"] = "  なし";
         t["插件由独立DLL提供，放于exe同目录plugins子目录"] = "プラグインは独立DLLで、pluginsサブディレクトリに配置";
         t["设置改变即时生效，Esc关闭"] = "変更は即時反映、Escで閉じる";
+        // Keybind categories
+        t["鼠标"] = "マウス";
+        // Keybind action descriptions
+        t["导航到下一张图片（方向键右）"] = "次の画像へ（→）";
+        t["导航到上一张图片（方向键左）"] = "前の画像へ（←）";
+        t["放大图片（方向键上）"] = "拡大（↑）";
+        t["缩小图片（方向键下）"] = "縮小（↓）";
+        t["退出程序（Esc/Enter/Q）"] = "プログラム終了（Esc/Enter/Q）";
+        t["打开/关闭设置界面（F1固定）"] = "設定画面を開く/閉じる（F1固定）";
+        t["切换驻留模式（S键）"] = "常駐モード切替（S）";
+        t["冲突"] = "競合";
+        t["新绑定会自动替换同按键的旧绑定"] = "新規バインドは同じキーの旧バインドを自動置換";
     }
 
     // ---- Français (fr_FR) ----
@@ -564,11 +624,37 @@ void I18n::initDefaults() {
 }
 
 void I18n::init() {
-    m_currentCode = "en_US";
+    m_currentCode = "en_US";  // fallback default
+
+#ifdef _WIN32
+    // Detect system language on first run (no language.json yet)
+    // Use GetUserDefaultUILanguage() to get the user's UI language preference
+    LANGID uiLang = GetUserDefaultUILanguage();
+    DWORD primary = PRIMARYLANGID(uiLang);
+    switch (primary) {
+        case LANG_CHINESE: {
+            // Sub-language distinguishes simplified vs traditional
+            DWORD sub = SUBLANGID(uiLang);
+            if (sub == SUBLANG_CHINESE_TRADITIONAL || sub == SUBLANG_CHINESE_HONGKONG ||
+                sub == SUBLANG_CHINESE_MACAU || sub == SUBLANG_CHINESE_SINGAPORE) {
+                // Singapore uses simplified; HK/Macau use traditional
+                if (sub == SUBLANG_CHINESE_SINGAPORE)
+                    m_currentCode = "zh_CN";
+                else
+                    m_currentCode = "zh_TW";
+            } else {
+                m_currentCode = "zh_CN";  // Simplified Chinese (default for PRC)
+            }
+            break;
+        }
+        case LANG_JAPANESE: m_currentCode = "ja_JP"; break;
+        case LANG_FRENCH:   m_currentCode = "fr_FR"; break;
+        case LANG_GERMAN:   m_currentCode = "de_DE"; break;
+        case LANG_SPANISH:  m_currentCode = "es_ES"; break;
+        default:            m_currentCode = "en_US"; break;
+    }
 
     // Ensure language.json exists in exe directory
-    // Write the file with all built-in translations on first run
-#ifdef _WIN32
     char exePath[MAX_PATH];
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
         char* s = strrchr(exePath, '\\');
@@ -577,9 +663,9 @@ void I18n::init() {
             std::string jsonPath = std::string(exePath) + "\\language.json";
             m_jsonPath = jsonPath;
             if (!std::filesystem::exists(jsonPath)) {
-                // First run: write default language.json
+                // First run: write default language.json with detected language
+                dbgPrint("[i18n] Detected system language: %s\n", m_currentCode.c_str());
                 save(jsonPath);
-                dbgPrint("[i18n] Created language.json at %s\n", jsonPath.c_str());
             } else {
                 // Load user customizations (merges over built-in defaults)
                 load(jsonPath);

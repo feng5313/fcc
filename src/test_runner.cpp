@@ -273,9 +273,19 @@ void runAutoTest(double curTime) {
 
         // --- i18n测试 ---
         I18n::instance().init();
-        AUTO_CHECK(I18n::instance().currentLanguageCode() == "en_US", "i18n默认en_US");
+        // init() detects system language; verify it's one of the supported codes
+        {
+            std::string code = I18n::instance().currentLanguageCode();
+            AUTO_CHECK(code == "en_US" || code == "zh_CN" || code == "zh_TW" ||
+                       code == "ja_JP" || code == "fr_FR" || code == "de_DE" || code == "es_ES",
+                       "i18n系统语言检测有效");
+        }
+        // Explicitly set English for subsequent tests
+        I18n::instance().setLanguage("en_US");
         AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "Settings") == 0, "i18n英文=Settings");
         AUTO_CHECK(strcmp(I18n::instance().tr("关闭"), "Close") == 0, "i18n英文=Close");
+        // Keybind descriptions translated
+        AUTO_CHECK(strcmp(I18n::instance().tr("导航到下一张图片（方向键右）"), "Navigate to next image (Right arrow)") == 0, "i18n英文keybind描述");
         I18n::instance().setLanguage("ja_JP");
         AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "設定") == 0, "i18n日语=設定");
         I18n::instance().setLanguage("fr_FR");
