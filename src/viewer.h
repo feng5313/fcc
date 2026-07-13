@@ -129,8 +129,8 @@ struct ViewerState {
     // 按视频文件记住暂停状态，切换时可恢复
     std::unordered_map<std::string, bool> videoPaused;
     double lastClickTime = 0;           // 双击检测用
-    bool pendingClick = false;          // 延迟单击（等待可能的双击）
-    double pendingClickTime = 0;        // 延迟单击的时间
+    bool pendingWheelToast = false;     // 延迟显示滚轮模式toast（等双击确认）
+    double pendingWheelToastTime = 0;   // 延迟toast的时间
     float savedScale = 1.0f;            // 全屏恢复时保存的状态
     float savedOffsetX = 0;
     float savedOffsetY = 0;

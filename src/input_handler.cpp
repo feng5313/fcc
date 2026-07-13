@@ -1274,13 +1274,8 @@ static void processMouse(double curTime) {
     // 面板上释放鼠标：重置拖拽状态
     if (!lmbDown && v.lmbWasDown) {
       v.isDragging = false;
-      v.pendingClick = false;
     }
     v.lmbWasDown = lmbDown;
-    // 跳过所有后续左键处理（曲线、柔体、单击/双击）
-    if (v.pendingClick && (curTime - v.pendingClickTime) > 0.35) {
-      v.pendingClick = false;
-    }
     return; // 面板区域不处理后续
   }
 
@@ -1453,7 +1448,9 @@ static void processMouse(double curTime) {
       if (!v.hasDragged &&
           (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
         if ((curTime - v.lastClickTime) < 0.35) {
-          // 双击：切换全屏（图片和视频通用）
+          // 双击：撤销第一次单击的滚轮模式切换，取消toast，改为切换全屏
+          toggleWheelMode();
+          v.pendingWheelToast = false;
           v.videoFullscreen = !v.videoFullscreen;
           if (v.videoFullscreen) {
             v.savedScale = v.scale;
@@ -1476,11 +1473,11 @@ static void processMouse(double curTime) {
           }
           v.targetScale = v.scale;
           v.needsUpdate = true;
-          v.pendingClick = false;
         } else {
-          // 单击：延迟判定（等350ms看是否双击）
-          v.pendingClick = true;
-          v.pendingClickTime = curTime;
+          // 单击：立即切换滚轮模式，toast延迟到确认不是双击后显示
+          toggleWheelMode();
+          v.pendingWheelToast = true;
+          v.pendingWheelToastTime = curTime;
         }
         v.lastClickTime = curTime;
       }
@@ -1488,10 +1485,10 @@ static void processMouse(double curTime) {
   }
   v.lmbWasDown = lmbDown;
 
-  // 延迟单击：超时未双击则切换滚轮模式
-  if (v.pendingClick && (curTime - v.pendingClickTime) > 0.35) {
-    toggleWheelMode();
-    v.pendingClick = false;
+  // 延迟显示滚轮模式toast（确认不是双击后才显示）
+  if (v.pendingWheelToast && (curTime - v.pendingWheelToastTime) > 0.35) {
+    v.pendingWheelToast = false;
+    v.showToast(v.wheelMode == WheelMode::Zoom ? "滚轮: 缩放" : "滚轮: 切换");
   }
 }
 

@@ -382,7 +382,6 @@ void rotateBy(float delta) {
 void toggleWheelMode() {
     auto& v = g_viewer;
     v.wheelMode = (v.wheelMode == WheelMode::Zoom) ? WheelMode::Switch : WheelMode::Zoom;
-    v.showToast(v.wheelMode == WheelMode::Zoom ? "滚轮: 缩放" : "滚轮: 切换");
     v.needsUpdate = true;
 }
 
