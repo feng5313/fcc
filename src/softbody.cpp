@@ -551,17 +551,49 @@ void SoftBodyDeformer::rebuild(int div) {
 
     // 质量设置: 基于固定物理网格密度, 与曲线面积无关
     // massPerParticle = totalMass / physDiv² (每粒子代表固定面积, 材质行为恒定)
+    // 嵌套曲线: 每嵌套一层, 内框区域粒子质量加倍 (2^(depth-1))
+    // 外框边缘到内框边缘: 用 smoothstep fade 平滑过渡
     float gridCells = (float)(physDiv * physDiv);
     float massPerCurve = g_config.sbMass / gridCells;
     float massPerCloth = g_config.sbClothMass / gridCells;
-    float invMassCurve = 1.0f / massPerCurve;
     float invMassCloth = 1.0f / massPerCloth;
+
+    // 计算嵌套质量倍数: 收集该粒子所在各曲线的fade值, 降序排列
+    // 外层曲线=基础质量(1x), 第i层内曲线贡献 2^(i-1)*fade_i 的增量
+    auto nestingMassMult = [&](int idx) -> float {
+        auto& p = particles[idx];
+        float mu = p.ndcX * 0.5f + 0.5f;
+        float mv = p.ndcY * 0.5f + 0.5f;
+        float iu = (mu - imgMinX) / rangeX;
+        float iv = (mv - imgMinY) / rangeY;
+
+        float fades[32];
+        int nFades = 0;
+        for (int ci = 0; ci < (int)curves.size() && nFades < 32; ci++) {
+            const auto& c = curves[ci];
+            if (iu < c.bbMin.x || iu > c.bbMax.x || iv < c.bbMin.y || iv > c.bbMax.y) continue;
+            if (!pointInPolygon(iu, iv, c.densePath)) continue;
+            float dB = distToPolygon(iu, iv, c.densePath);
+            float refR = std::max(c.radiusX, c.radiusY);
+            float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
+            float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
+            float raw = std::min(dB / fadeRange, 1.0f);
+            fades[nFades++] = raw * raw * (3.0f - 2.0f * raw);
+        }
+        if (nFades <= 1) return 1.0f;
+        std::sort(fades, fades + nFades, std::greater<float>());
+        float mult = 1.0f;
+        for (int i = 1; i < nFades; i++)
+            mult += fades[i] * std::pow(2.0f, (float)(i - 1));
+        return mult;
+    };
+
     for (int idx : activeIndices) {
         if (particles[idx].invMass > 0) {
             if (hybridMode && particles[idx].curveIdx < 0)
                 particles[idx].invMass = invMassCloth;
             else
-                particles[idx].invMass = invMassCurve;
+                particles[idx].invMass = 1.0f / (massPerCurve * nestingMassMult(idx));
         }
     }
 
@@ -784,16 +816,44 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
         }
     }
 
-    // 质量设置: 基于固定物理网格密度, 与曲线面积无关
+    // 质量设置: 基于固定物理网格密度, 嵌套曲线质量加倍
     float gridCells = (float)(physDiv * physDiv);
     float massPerCurve = g_config.sbMass / gridCells;
     float massPerCloth = g_config.sbClothMass / gridCells;
     float invMassCloth = 1.0f / massPerCloth;
-    float invMassCurve = 1.0f / massPerCurve;
+
+    auto nestingMassMultH = [&](int idx) -> float {
+        auto& p = particles[idx];
+        float mu = p.ndcX * 0.5f + 0.5f;
+        float mv = p.ndcY * 0.5f + 0.5f;
+        float iu = (mu - imgMinX) / rangeX;
+        float iv = (mv - imgMinY) / rangeY;
+
+        float fades[32];
+        int nFades = 0;
+        for (int ci = 0; ci < (int)curves.size() && nFades < 32; ci++) {
+            const auto& c = curves[ci];
+            if (iu < c.bbMin.x || iu > c.bbMax.x || iv < c.bbMin.y || iv > c.bbMax.y) continue;
+            if (!pointInPolygon(iu, iv, c.densePath)) continue;
+            float dB = distToPolygon(iu, iv, c.densePath);
+            float refR = std::max(c.radiusX, c.radiusY);
+            float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
+            float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
+            float raw = std::min(dB / fadeRange, 1.0f);
+            fades[nFades++] = raw * raw * (3.0f - 2.0f * raw);
+        }
+        if (nFades <= 1) return 1.0f;
+        std::sort(fades, fades + nFades, std::greater<float>());
+        float mult = 1.0f;
+        for (int i = 1; i < nFades; i++)
+            mult += fades[i] * std::pow(2.0f, (float)(i - 1));
+        return mult;
+    };
+
     for (int idx : activeIndices) {
         if (particles[idx].invMass > 0) {
             if (particles[idx].curveIdx >= 0)
-                particles[idx].invMass = invMassCurve;
+                particles[idx].invMass = 1.0f / (massPerCurve * nestingMassMultH(idx));
             else
                 particles[idx].invMass = invMassCloth;
         }
