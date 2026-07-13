@@ -5,6 +5,7 @@
 #include "viewer.h"
 #include "i18n.h"
 #include "keybind_system.h"
+#include "plugins/plugin_host.h"
 #include "log.h"
 
 #include <nlohmann/json.hpp>
@@ -25,7 +26,7 @@ static std::string s_langJsonPath;   // language.json path
 static json s_userSettings;  // user overrides from icc.json
 
 // Tab selection
-enum class SettingsTab { Display, Zoom, Shadow, Interaction, Physics, Cloth, Wind, Plugins, Language };
+enum class SettingsTab { Display, Physics, Input, Plugins };
 static SettingsTab s_currentTab = SettingsTab::Display;
 
 // ============================================================================
@@ -84,32 +85,64 @@ void openSettings() { s_settingsOpen = true; }
 void closeSettings() { s_settingsOpen = false; }
 void toggleSettings() { s_settingsOpen = !s_settingsOpen; }
 
-bool settingsConsumesInput() {
-    return s_settingsOpen && ImGui::GetIO().WantCaptureMouse;
-}
-
 // ============================================================================
 // Right-click context menu
 // ============================================================================
-void renderContextMenu() {
+// External flag: set by input handler when right-click is detected
+// Called from inside the main ##icc ImGui window to open the popup properly
+void settingsTryOpenContextMenu() {
     if (g_contextMenuTriggered) {
         ImGui::OpenPopup("##ContextMenu");
         g_contextMenuTriggered = false;
     }
+}
 
+// Check if any settings UI wants to capture mouse input
+bool settingsConsumesInput() {
+    return s_settingsOpen;
+}
+
+// Returns true if context menu popup is currently open
+static bool s_contextMenuOpen = false;
+
+void renderContextMenu() {
     if (ImGui::BeginPopup("##ContextMenu")) {
+        s_contextMenuOpen = true;
         if (ImGui::MenuItem(_("设置"), "F1")) {
             openSettings();
+            ImGui::CloseCurrentPopup();
         }
         ImGui::Separator();
-        if (ImGui::MenuItem(_("下一张"), "→")) {}
-        if (ImGui::MenuItem(_("上一张"), "←")) {}
+        if (ImGui::MenuItem(_("下一张"), "→")) {
+            int idx = g_viewer.images.currentIndex() + 1;
+            if (idx < (int)g_viewer.images.size()) {
+                g_viewer.images.setCurrentIndex(idx);
+                g_viewer.needsUpdate = true;
+            }
+            ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("上一张"), "←")) {
+            int idx = g_viewer.images.currentIndex() - 1;
+            if (idx >= 0) {
+                g_viewer.images.setCurrentIndex(idx);
+                g_viewer.needsUpdate = true;
+            }
+            ImGui::CloseCurrentPopup();
+        }
         ImGui::Separator();
-        if (ImGui::MenuItem(_("旋转"), "R")) {}
-        if (ImGui::MenuItem(_("全屏"))) {}
+        if (ImGui::MenuItem(_("旋转90度"), "R")) {
+            extern void rotateBy90(float degrees);
+            rotateBy90(90.0f);
+            ImGui::CloseCurrentPopup();
+        }
         ImGui::Separator();
-        if (ImGui::MenuItem(_("退出程序"), "Esc")) {}
+        if (ImGui::MenuItem(_("退出程序"), "Esc")) {
+            g_viewer.shouldExit = true;
+            ImGui::CloseCurrentPopup();
+        }
         ImGui::EndPopup();
+    } else {
+        s_contextMenuOpen = false;
     }
 }
 
@@ -144,56 +177,63 @@ void renderSettingsWindow() {
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
     ImGui::Begin(_("设置"), &s_settingsOpen, flags);
 
-    // Tab bar
+    // Tab bar — 4 tabs only
     if (ImGui::BeginTabBar("##SettingsTabs")) {
-        // ---- Display tab ----
+        // ---- 显示相关 (显示+缩放+阴影+交互+语言) ----
         if (ImGui::BeginTabItem(_("显示"))) {
             s_currentTab = SettingsTab::Display;
+            ImGui::BeginChild("##DisplayScroll", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("显示"));
             configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 100);
             configSliderFloat(_("边距比例"), &g_config.fitMargin, 0.0f, 0.5f, "%.2f");
             configSliderInt(_("网格细分"), &g_config.meshDivisions, 32, 1024);
             configCheckbox(_("阴影开关"), &g_config.shadowEnabled);
-            configSliderInt(_("信息栏时长"), &g_config.infoBarDurationMs, 0, 5000);
-            ImGui::EndTabItem();
-        }
+            configSliderFloat(_("模糊半径"), &g_config.shadowBlur, 0.0f, 100.0f, "%.0f");
+            configSliderFloat(_("不透明度"), &g_config.shadowOpacity, 0.0f, 1.0f, "%.2f");
+            configSliderFloat(_("扩散范围"), &g_config.shadowSpread, 0.0f, 100.0f, "%.0f");
+            configSliderInt(_("信息栏时长(ms)"), &g_config.infoBarDurationMs, 0, 5000);
 
-        // ---- Zoom tab ----
-        if (ImGui::BeginTabItem(_("缩放"))) {
-            s_currentTab = SettingsTab::Zoom;
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("缩放"));
             configSliderFloat(_("最小缩放"), &g_config.minScale, 0.01f, 1.0f, "%.2f");
             configSliderFloat(_("缩放速度"), &g_config.zoomSpeedFactor, 1.0f, 1.2f, "%.3f");
             configSliderFloat(_("滚轮步进"), &g_config.wheelZoomFactor, 1.01f, 3.0f, "%.2f");
             configSliderFloat(_("键盘步进"), &g_config.keyboardZoomFactor, 1.01f, 3.0f, "%.2f");
             configSliderFloat(_("Ctrl缩放速度"), &g_config.ctrlZoomSpeed, 0.05f, 1.0f, "%.2f");
             configSliderFloat(_("动画时长"), &g_config.zoomAnimDuration, 0.0f, 1.0f, "%.2f");
-            ImGui::EndTabItem();
-        }
 
-        // ---- Shadow tab ----
-        if (ImGui::BeginTabItem(_("阴影"))) {
-            s_currentTab = SettingsTab::Shadow;
-            configCheckbox(_("阴影开关"), &g_config.shadowEnabled);
-            configSliderFloat(_("模糊半径"), &g_config.shadowBlur, 0.0f, 100.0f, "%.0f");
-            configSliderFloat(_("不透明度"), &g_config.shadowOpacity, 0.0f, 1.0f, "%.2f");
-            configSliderFloat(_("扩散范围"), &g_config.shadowSpread, 0.0f, 100.0f, "%.0f");
-            ImGui::EndTabItem();
-        }
-
-        // ---- Interaction tab ----
-        if (ImGui::BeginTabItem(_("交互"))) {
-            s_currentTab = SettingsTab::Interaction;
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("交互"));
             configSliderInt(_("点击阈值(ms)"), &g_config.clickThresholdMs, 100, 2000);
             configSliderFloat(_("拖拽阈值"), &g_config.dragThreshold, 1.0f, 20.0f, "%.0f");
             configSliderFloat(_("长按延迟(秒)"), &g_config.keyHoldDelay, 0.1f, 2.0f, "%.1f");
             configSliderFloat(_("连续切图速率"), &g_config.keyRepeatRate, 1.0f, 60.0f, "%.0f");
             configSliderInt(_("JPEG质量"), &g_config.jpegQuality, 1, 100);
             configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 128);
+
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("语言"));
+            auto& langs = I18n::instance().availableLanguages();
+            for (auto& [code, name] : langs) {
+                bool selected = (I18n::instance().currentLanguageCode() == code);
+                if (ImGui::RadioButton(name.c_str(), selected)) {
+                    I18n::instance().setLanguage(code);
+                    s_userSettings["language"] = code;
+                    settingsSave();
+                    I18n::instance().save(s_langJsonPath);
+                }
+                ImGui::SameLine();
+            }
+            ImGui::NewLine();
+            ImGui::EndChild();
             ImGui::EndTabItem();
         }
 
-        // ---- Physics tab ----
+        // ---- 物理相关 (柔体+布料+微风) ----
         if (ImGui::BeginTabItem(_("物理"))) {
             s_currentTab = SettingsTab::Physics;
+            ImGui::BeginChild("##PhysicsScroll", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("柔体"));
             configCheckbox(_("柔体开关"), &g_config.sbEnabled);
             configSliderFloat(_("重力加速度"), &g_config.sbGravity, 0.0f, 30.0f, "%.1f");
             configSliderInt(_("物理帧率"), &g_config.physicsFps, 30, 300);
@@ -205,12 +245,10 @@ void renderSettingsWindow() {
             configSliderFloat(_("刚度"), &g_config.sbStiffness, 0.0f, 1.0f, "%.2f");
             configSliderFloat(_("弹簧刚度"), &g_config.sbSpringK, 0.0f, 2.0f, "%.3f");
             configSliderFloat(_("穹顶高度"), &g_config.sbDomeHeight, 0.0f, 0.2f, "%.3f");
-            ImGui::EndTabItem();
-        }
+            configSliderInt(_("碰撞迭代"), &g_config.sbCollisionIterations, 0, 10);
 
-        // ---- Cloth tab ----
-        if (ImGui::BeginTabItem(_("布料"))) {
-            s_currentTab = SettingsTab::Cloth;
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("布料"));
             configCheckbox(_("布料开关"), &g_config.clothEnabled);
             configSliderInt(_("布料网格"), &g_config.sbClothMeshDivisions, 8, 128);
             configSliderFloat(_("布料质量"), &g_config.sbClothMass, 0.01f, 5.0f, "%.3f");
@@ -218,12 +256,9 @@ void renderSettingsWindow() {
             configSliderFloat(_("布料刚度"), &g_config.sbClothStiffness, 0.0f, 1.0f, "%.2f");
             configSliderFloat(_("布料弹簧"), &g_config.sbClothSpringK, 0.0f, 5.0f, "%.3f");
             configSliderFloat(_("布料拖拽惯性"), &g_config.sbClothDragInfluence, 0.0f, 20.0f, "%.1f");
-            ImGui::EndTabItem();
-        }
 
-        // ---- Wind tab ----
-        if (ImGui::BeginTabItem(_("微风"))) {
-            s_currentTab = SettingsTab::Wind;
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("微风"));
             configCheckbox(_("微风开关"), &g_config.windEnabled);
             configSliderFloat(_("间隔最小(秒)"), &g_config.windIntervalMin, 0.0f, 5.0f, "%.1f");
             configSliderFloat(_("间隔最大(秒)"), &g_config.windIntervalMax, 0.0f, 10.0f, "%.1f");
@@ -231,39 +266,31 @@ void renderSettingsWindow() {
             configSliderFloat(_("力度最大"), &g_config.windForceMax, 0.0f, 0.01f, "%.5f");
             configSliderFloat(_("持续时间(秒)"), &g_config.windDuration, 0.1f, 5.0f, "%.1f");
             configSliderFloat(_("方向"), &g_config.windDirection, 0.0f, 12.0f, "%.0f");
+            ImGui::EndChild();
             ImGui::EndTabItem();
         }
 
-        // ---- Plugins tab ----
+        // ---- 键鼠设置 ----
+        if (ImGui::BeginTabItem(_("键鼠设置"))) {
+            s_currentTab = SettingsTab::Input;
+            keybinds().renderTab();
+            ImGui::EndTabItem();
+        }
+
+        // ---- 插件相关 ----
         if (ImGui::BeginTabItem(_("插件"))) {
             s_currentTab = SettingsTab::Plugins;
             configCheckbox(_("MPV视频插件"), &g_config.mpvPluginEnabled);
             configCheckbox(_("OpenCV SR插件"), &g_config.opencvPluginEnabled);
             ImGui::Separator();
             ImGui::TextDisabled(_("插件由独立DLL提供，放于exe同目录"));
-            ImGui::EndTabItem();
-        }
-
-        // ---- Key bindings tab ----
-        if (ImGui::BeginTabItem(_("键绑定"))) {
-            keybinds().renderTab();
-            ImGui::EndTabItem();
-        }
-
-        // ---- Language tab ----
-        if (ImGui::BeginTabItem(_("语言"))) {
-            s_currentTab = SettingsTab::Language;
-            auto& langs = I18n::instance().availableLanguages();
-            for (auto& [code, name] : langs) {
-                bool selected = (I18n::instance().currentLanguageCode() == code);
-                if (ImGui::RadioButton(name.c_str(), selected)) {
-                    I18n::instance().setLanguage(code);
-                    s_userSettings["language"] = code;
-                    settingsSave();
-                    // Persist translations to language.json
-                    I18n::instance().save(s_langJsonPath);
-                }
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("已加载插件"));
+            for (auto& p : plugins().plugins()) {
+                ImGui::Text(" %s (%s) %s", p.name.c_str(), p.description.c_str(),
+                           p.initialized ? "✅" : "❌");
             }
+            ImGui::TextDisabled("MPV(legacy): %s", plugins().mpvAvailable() ? "✅" : "⏳");
             ImGui::EndTabItem();
         }
 
@@ -285,12 +312,11 @@ void renderSettingsWindow() {
     ImGui::SameLine();
     ImGui::TextDisabled(_("设置改变即时生效，关闭后自动保存"));
 
-    // Auto-save on any change
+    // Auto-save after 30 frames of no interaction
     static int s_lastFrameCount = 0;
     if (ImGui::IsAnyItemActive()) {
         s_lastFrameCount = ImGui::GetFrameCount();
     }
-    // Save after 30 frames of no interaction (≈0.5s)
     if (s_lastFrameCount > 0 && ImGui::GetFrameCount() - s_lastFrameCount > 30) {
         settingsSave();
         v.needsUpdate = true;
