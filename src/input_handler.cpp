@@ -941,8 +941,8 @@ static void processMouse(double curTime) {
             float moveDist = std::sqrt(
                 (float)std::pow(cursorPos.x - s_rmbDownX, 2) +
                 (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-            // 正在绘制曲线且已开始拖动 → 禁止长按; 按住不动 → 允许长按
-            bool activelyDragging = g_overlay.isDrawing && moveDist > g_config.dragThreshold;
+            // 已开始拖动(移动超过阈值) → 禁止长按; 按住不动 → 允许长按
+            bool activelyDragging = moveDist > g_config.dragThreshold;
             if (!activelyDragging &&
                 holdDur >= g_config.rmbHoldDuration && holdDur <= g_config.longPressMaxDuration &&
                 moveDist < g_config.dragThreshold * 3) {
