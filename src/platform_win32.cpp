@@ -9,6 +9,7 @@
 #include "gl_helpers.h"
 #include "viewer.h"
 #include "config.h"
+#include "settings_ui.h"
 
 #include <cstdio>
 #include <cstring>
@@ -185,6 +186,14 @@ void updateWindowHitRegion() {
             DeleteObject(panel);
         }
     }
+    // 设置窗口/右键菜单打开时：命中区域扩展为整个屏幕
+    // SetWindowRgn会裁剪DComp渲染，必须覆盖设置窗口的区域
+    if (isSettingsOpen()) {
+        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+        SetWindowRgn(g_hwnd, fullRgn, FALSE);
+        return;
+    }
+
     SetWindowRgn(g_hwnd, rgn, FALSE);
     // SetWindowRgn takes ownership, 不需要DeleteObject(rgn)
 }
