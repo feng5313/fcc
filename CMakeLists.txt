@@ -43,6 +43,18 @@ set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory(3rd/glfw)
 
+# ---- nlohmann/json (header-only, via submodule) ----
+set(JSON_BuildTests OFF CACHE INTERNAL "")
+set(JSON_Install OFF CACHE INTERNAL "")
+set(JSON_MultipleHeaders OFF CACHE INTERNAL "")
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+add_subdirectory(3rd/json)
+# 强制 json 库使用与主项目一致的 MSVC 运行时
+if(MSVC)
+    set_target_properties(nlohmann_json PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
 # ---- 渲染后端选择 ----
 option(ICC_USE_DX11 "使用 DX11 + DirectComposition 后端（仅 Windows）" OFF)
 
@@ -208,7 +220,7 @@ endif()
 target_include_directories(icc PRIVATE src src/plugins 3rd)
 # GLFW 头文件始终包含（即使 DX11 模式也需要 GLFWwindow 类型定义）
 target_include_directories(icc PRIVATE 3rd/glfw/include)
-target_link_libraries(icc PRIVATE imgui)
+target_link_libraries(icc PRIVATE imgui nlohmann_json::nlohmann_json)
 if(NOT (ICC_USE_DX11 AND WIN32))
     target_link_libraries(icc PRIVATE glfw)
 endif()

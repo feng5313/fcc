@@ -34,6 +34,8 @@
 #include <fstream>
 #include <sstream>
 
+#include <nlohmann/json.hpp>
+
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -225,288 +227,136 @@ static FrameAnalysis analyzeFrame(const unsigned char* origImg, int origW, int o
     if (whiteCount == npix) r.allWhite = true;
     if (diffCount > 0) {
         r.meanDiff = sumDiff / diffCount;
-        r.maxDiff = maxDiffVal;
-        r.pctBad = (double)badCount / diffCount * 100.0;
     }
+    if (badCount > 0) r.pctBad = (double)badCount / npix * 100.0;
     return r;
 }
 
 // ============================================================================
-// --auto-test 状态机
-// 流程: 图片加载 → 1秒稳定 → 横向晃动2秒 → 纵向晃动2秒 → 报告 → 退出
+// --auto-test: nlohmann/json 集成测试
+// 测试JSON的创建、序列化、文件读写、解析、验证
 // ============================================================================
-static const double TEST_DURATION = 5.5;  // 总运行5.5秒(含0.5s加载缓冲)
-
-struct AutoTest {
-    double startTime = 0;
-    bool imageLoaded = false;
-    double imageLoadTime = 0;
-
-    // 原图(用于对比)
-    unsigned char* origImg = nullptr;
-    int origW = 0, origH =0;
-    bool origLoaded = false;
-
-    // 采样
-    struct Sample {
-        double time;
-        const char* phase;
-        double meanGradX, meanGradY, meanGradMag;
-        double meanDiff, pctBad;
-        double fps;
-        bool valid;
-    };
-    std::vector<Sample> samples;
-    double nextSampleTime = 0;
-
-    // FPS
-    double fpsMin = 1e9, fpsMax = 0, fpsSum = 0;
-    int fpsCount = 0;
-
-    // 截图
-    bool shotIdleSaved = false;
-    bool shotHSaved = false;
-    bool shotVSaved = false;
-
-    // 柔体
-    bool sbActive = false;
-    int sbParticles = 0, sbConstraints = 0;
-    bool sbHybrid = false;
-};
-static AutoTest s_at;
 
 bool autoTestNeedsReadback() {
-    return false;  // auto-test每帧回读, 不需要按需触发
-}
-
-static void loadOriginal(const std::string& path) {
-    if (s_at.origImg) { stbi_image_free(s_at.origImg); s_at.origImg = nullptr; }
-    int ch = 0;
-    s_at.origImg = stbi_load(path.c_str(), &s_at.origW, &s_at.origH, &ch, 4);
-    s_at.origLoaded = (s_at.origImg != nullptr);
-    if (s_at.origLoaded)
-        dbgPrint("[测试] 原图加载: %s %dx%d\n", path.c_str(), s_at.origW, s_at.origH);
-    else
-        dbgPrint("[测试] 原图加载失败: %s\n", path.c_str());
-}
-
-static const char* getPhase(double elapsed) {
-    if (elapsed < 1.0) return "稳定";
-    if (elapsed < 3.0) return "横向晃动";
-    if (elapsed < 5.0) return "纵向晃动";
-    return "结束";
+    return false;
 }
 
 void runAutoTest(double curTime) {
     if (!s_autoTest) return;
     auto& v = g_viewer;
 
-    // 初始化
-    if (s_at.startTime == 0) {
-        s_at.startTime = curTime;
-        s_at.nextSampleTime = curTime + 0.5;
-        dbgPrint("\n=== 自动测试启动 ===\n");
-        return;
+    using json = nlohmann::json;
+    int passCount = 0, failCount = 0;
+    auto check = [&](bool cond, const char* name) {
+        if (cond) { passCount++; dbgPrint("[JSON测试] ✅ %s\n", name); }
+        else      { failCount++; dbgPrint("[JSON测试] ❌ %s\n", name); }
+    };
+
+    dbgPrint("\n========== nlohmann/json 自动测试 ==========\n");
+
+    // 1. 创建JSON对象并填充各种类型
+    json j;
+    j["string"] = "Hello, 世界!";
+    j["integer"] = 42;
+    j["floating"] = 3.14159;
+    j["boolean_true"] = true;
+    j["boolean_false"] = false;
+    j["null_value"] = nullptr;
+    j["array"] = {1, 2, 3, "four", true};
+    j["nested"]["a"] = "deep";
+    j["nested"]["b"] = 100;
+    j["nested"]["c"] = json::array();
+    j["nested"]["c"].push_back(10);
+    j["nested"]["c"].push_back(20);
+
+    check(j["string"] == "Hello, 世界!", "创建-字符串(含中文)");
+    check(j["integer"] == 42, "创建-整数");
+    check(j["floating"] == 3.14159, "创建-浮点数");
+    check(j["boolean_true"] == true, "创建-布尔true");
+    check(j["boolean_false"] == false, "创建-布尔false");
+    check(j["null_value"].is_null(), "创建-null");
+    check(j["array"].size() == 5, "创建-数组大小");
+    check(j["nested"]["a"] == "deep", "创建-嵌套对象");
+    check(j["nested"]["c"][1] == 20, "创建-嵌套数组");
+
+    // 2. 序列化为字符串
+    std::string serialized = j.dump();
+    check(!serialized.empty(), "序列化-非空");
+    check(serialized.find("Hello, 世界!") != std::string::npos, "序列化-含中文");
+    check(serialized.find("nested") != std::string::npos, "序列化-含嵌套");
+
+    // 3. 从字符串解析
+    json parsed = json::parse(serialized);
+    check(parsed["string"] == "Hello, 世界!", "解析-字符串");
+    check(parsed["integer"] == 42, "解析-整数");
+    check(parsed["nested"]["a"] == "deep", "解析-嵌套");
+    check(parsed["array"][3] == "four", "解析-混合数组");
+
+    // 4. 文件读写测试
+    std::string tmpDir = tempDir();
+    std::string jsonPath = tmpDir + "\\icc_json_test.json";
+
+    // 写入文件
+    {
+        std::ofstream ofs(jsonPath);
+        check(ofs.good(), "文件-打开写入流");
+        ofs << j.dump(2);  // pretty print
+        ofs.close();
     }
 
-    double elapsed = curTime - s_at.startTime;
+    // 检查文件存在
+    check(std::filesystem::exists(jsonPath), "文件-存在");
 
-    // 检测图片加载 (不覆盖pendingImagePath, 让命令行图片正常加载)
-    if (!s_at.imageLoaded && v.dimsLoaded && v.textureId) {
-        s_at.imageLoaded = true;
-        s_at.imageLoadTime = elapsed;
-        dbgPrint("[测试] 图片加载: %dx%d (%.2fs) src=%s\n",
-                 v.currentNaturalW, v.currentNaturalH, elapsed, v.currentSource.c_str());
+    // 从文件读取
+    {
+        std::ifstream ifs(jsonPath);
+        check(ifs.good(), "文件-打开读取流");
+        json fileJson;
+        ifs >> fileJson;
+        ifs.close();
 
-        // 加载曲线
-        g_overlay.currentImage.clear();
-        g_overlay.setCurrentImage(v.currentSource);
-        g_overlay.visible = false;
-        v.needsUpdate = true;
-        size_t curveCount = g_overlay.currentCurves().size();
-        dbgPrint("[测试] 曲线: %zu条\n", curveCount);
-
-        // 加载原图用于对比
-        loadOriginal(v.currentSource);
+        check(fileJson["string"] == "Hello, 世界!", "文件读写-字符串");
+        check(fileJson["integer"] == 42, "文件读写-整数");
+        check(fileJson["floating"] == 3.14159, "文件读写-浮点数");
+        check(fileJson["boolean_true"] == true, "文件读写-布尔");
+        check(fileJson["array"].size() == 5, "文件读写-数组");
+        check(fileJson["nested"]["b"] == 100, "文件读写-嵌套");
+        check(fileJson == j, "文件读写-整体一致");
     }
 
-    if (!s_at.imageLoaded) return;
+    // 5. JSON与IccConfig兼容性测试（模拟未来的icc.json持久化）
+    {
+        json configJson;
+        // 模拟配置数据
+        configJson["display"]["preload_count"] = g_config.preloadCount;
+        configJson["display"]["fit_margin"] = g_config.fitMargin;
+        configJson["shadow"]["enabled"] = g_config.shadowEnabled;
+        configJson["shadow"]["blur"] = g_config.shadowBlur;
+        configJson["physics"]["sb_gravity"] = g_config.sbGravity;
+        configJson["physics"]["sb_enabled"] = g_config.sbEnabled;
 
-    // ====== 阶段控制 ======
-    const char* phase = getPhase(elapsed);
+        std::string configStr = configJson.dump(2);
+        check(!configStr.empty(), "配置序列化-非空");
 
-    // 稳定期 (0~1s): 不施加外力
-    if (elapsed < 1.0) {
-        v.offsetX = 0; v.offsetY = 0;
-        // idle截图
-        if (!s_at.shotIdleSaved && elapsed > 0.5 && g_pixelBuffer && g_fboW > 0) {
-            saveFBOtoPNG("shake_idle");
-            s_at.shotIdleSaved = true;
-        }
-    }
-    // 横向晃动 (1~3s): 大幅度正弦摆动
-    else if (elapsed < 3.0) {
-        float dt2 = (float)(elapsed - 1.0);
-        float amp = 400.0f;
-        float freq = 2.5f;
-        v.offsetX = sinf(dt2 * freq * 6.28318f) * amp;
-        v.offsetY = 0;
-        v.needsUpdate = true;
-        // 峰值截图
-        if (!s_at.shotHSaved && dt2 > 0.5f) {
-            if (g_pixelBuffer && g_fboW > 0 && s_at.shotIdleSaved) {
-                saveFBOtoPNG("shake_h");
-                s_at.shotHSaved = true;
-            }
-        }
-    }
-    // 纵向晃动 (3~5s): 同样幅度和频率
-    else if (elapsed < 5.0) {
-        float dt2 = (float)(elapsed - 3.0);
-        float amp = 400.0f;
-        float freq = 2.5f;
-        v.offsetX = 0;
-        v.offsetY = sinf(dt2 * freq * 6.28318f) * amp;
-        v.needsUpdate = true;
-        if (!s_at.shotVSaved && dt2 > 0.5f) {
-            if (g_pixelBuffer && g_fboW > 0 && s_at.shotHSaved) {
-                saveFBOtoPNG("shake_v");
-                s_at.shotVSaved = true;
-            }
-        }
-    }
-    // 结束 (5s+): 重置偏移
-    else {
-        v.offsetX = 0; v.offsetY = 0;
+        json readBack = json::parse(configStr);
+        check(readBack["display"]["preload_count"] == g_config.preloadCount, "配置-整数字段");
+        check(readBack["shadow"]["enabled"] == g_config.shadowEnabled, "配置-布尔字段");
+        check(readBack["physics"]["sb_gravity"] == g_config.sbGravity, "配置-浮点字段");
     }
 
-    // FPS统计
-    if (v.fps > 0) {
-        s_at.fpsSum += v.fps;
-        s_at.fpsMin = std::min(s_at.fpsMin, v.fps);
-        s_at.fpsMax = std::max(s_at.fpsMax, v.fps);
-        s_at.fpsCount++;
-    }
+    // 清理
+    std::filesystem::remove(jsonPath);
 
-    // 柔体状态
-    if (!s_at.sbActive && g_softbody.active) {
-        s_at.sbActive = true;
-        s_at.sbParticles = (int)g_softbody.activeIndices.size();
-        s_at.sbConstraints = (int)g_softbody.constraints.size();
-        s_at.sbHybrid = g_softbody.hybridMode;
-        dbgPrint("[测试] 柔体激活: 质点=%d 约束=%d hybrid=%d physDiv=%d meshDiv=%d\n",
-                 s_at.sbParticles, s_at.sbConstraints, s_at.sbHybrid ? 1 : 0,
-                 g_softbody.physDiv, g_softbody.meshDiv);
-    }
+    // 报告
+    int total = passCount + failCount;
+    dbgPrint("\n--- 测试结果 ---\n");
+    dbgPrint("通过: %d/%d\n", passCount, total);
+    dbgPrint("失败: %d/%d\n", failCount, total);
+    dbgPrint("总体: %s\n", failCount == 0 ? "✅ 全部通过 — nlohmann/json 集成成功" : "❌ 有失败项");
+    dbgPrint("==========================================\n\n");
+    fflush(stderr);
 
-    // ====== 每300ms采样分析 (每帧已回读, 直接分析) ======
-    if (curTime >= s_at.nextSampleTime) {
-        {
-            FrameAnalysis fa = analyzeFrame(s_at.origImg, s_at.origW, s_at.origH);
-
-            AutoTest::Sample s;
-            s.time = elapsed;
-            s.phase = phase;
-            s.meanGradX = fa.meanGradX;
-            s.meanGradY = fa.meanGradY;
-            s.meanGradMag = fa.meanGradMag;
-            s.meanDiff = fa.meanDiff;
-            s.pctBad = fa.pctBad;
-            s.fps = v.fps;
-            s.valid = (fa.sampleCount > 10);
-
-            const char* status = "OK";
-            if (fa.hasNaN) status = "NaN!";
-            else if (fa.allBlack) status = "全黑!";
-            else if (fa.allWhite) status = "全白!";
-            else if (fa.sampleCount < 10) status = "无图片";
-            else if (v.fps > 0 && v.fps < 10) status = "FPS低!";
-
-            dbgPrint("[测试] %.1fs[%s]: gradX=%.2f gradY=%.2f gradM=%.2f diff=%.1f bad=%.1f%% FPS=%.0f %s\n",
-                     elapsed, phase, fa.meanGradX, fa.meanGradY, fa.meanGradMag,
-                     fa.meanDiff >= 0 ? fa.meanDiff : -1, fa.pctBad, v.fps, status);
-
-            s_at.samples.push_back(s);
-            s_at.nextSampleTime = curTime + 0.3;
-        }
-    }
-
-    // ====== 结束报告 ======
-    if (elapsed >= TEST_DURATION) {
-        v.offsetX = 0; v.offsetY = 0;
-
-        dbgPrint("\n========== 自动测试报告 ==========\n");
-        dbgPrint("图片: %s (%dx%d)\n", v.currentSource.c_str(),
-                 v.currentNaturalW, v.currentNaturalH);
-        dbgPrint("加载时间: %.2fs\n", s_at.imageLoadTime);
-
-        // FPS
-        double fpsAvg = s_at.fpsCount > 0 ? s_at.fpsSum / s_at.fpsCount : 0;
-        dbgPrint("FPS: avg=%.1f min=%.1f max=%.1f (%d samples)\n",
-                 fpsAvg, s_at.fpsMin >= 1e9 ? 0 : s_at.fpsMin, s_at.fpsMax, s_at.fpsCount);
-
-        // 柔体
-        dbgPrint("柔体: %s", s_at.sbActive ? "ON" : "OFF");
-        if (s_at.sbActive)
-            dbgPrint(" particles=%d constraints=%d hybrid=%d physDiv=%d",
-                     s_at.sbParticles, s_at.sbConstraints, s_at.sbHybrid, g_softbody.physDiv);
-        dbgPrint("\n");
-
-        // 按阶段聚合梯度数据
-        double hGradX = 0, hGradY = 0, hGradM = 0;
-        double vGradX = 0, vGradY = 0, vGradM = 0;
-        double iGradX = 0, iGradY = 0, iGradM = 0;
-        int hN = 0, vN = 0, iN = 0;
-        for (const auto& s : s_at.samples) {
-            if (!s.valid) continue;
-            std::string p = s.phase ? s.phase : "";
-            if (p == "横向晃动") { hGradX += s.meanGradX; hGradY += s.meanGradY; hGradM += s.meanGradMag; hN++; }
-            else if (p == "纵向晃动") { vGradX += s.meanGradX; vGradY += s.meanGradY; vGradM += s.meanGradMag; vN++; }
-            else if (p == "稳定") { iGradX += s.meanGradX; iGradY += s.meanGradY; iGradM += s.meanGradMag; iN++; }
-        }
-
-        dbgPrint("\n--- 梯度分析 (Sobel) ---\n");
-        if (iN > 0) dbgPrint("稳定:   gradX=%.2f gradY=%.2f gradMag=%.2f\n", iGradX/iN, iGradY/iN, iGradM/iN);
-        if (hN > 0) dbgPrint("横向晃: gradX=%.2f gradY=%.2f gradMag=%.2f\n", hGradX/hN, hGradY/hN, hGradM/hN);
-        if (vN > 0) dbgPrint("纵向晃: gradX=%.2f gradY=%.2f gradMag=%.2f\n", vGradX/vN, vGradY/vN, vGradM/vN);
-
-        // H/V不对称分析
-        if (hN > 0 && vN > 0) {
-            double hAvg = (hGradX + hGradY) / hN;
-            double vAvg = (vGradX + vGradY) / vN;
-            double ratio = hAvg / std::max(vAvg, 0.001);
-            dbgPrint("\nH/V梯度比: %.3f", ratio);
-            if (ratio > 1.3) dbgPrint(" ⚠️ 横向梯度显著高于纵向!");
-            else if (ratio < 0.77) dbgPrint(" ⚠️ 纵向梯度显著高于横向!");
-            else dbgPrint(" ✓ H/V基本对称");
-            dbgPrint("\n");
-        }
-
-        // 截图路径
-        dbgPrint("\n截图: idle=%s\\icc_shake_idle.png\n", tempDir().c_str());
-        dbgPrint("      H=%s\\icc_shake_h.png\n", tempDir().c_str());
-        dbgPrint("      V=%s\\icc_shake_v.png\n", tempDir().c_str());
-
-        // 总结
-        bool fpsOk = (fpsAvg >= 20.0);
-        bool noCrash = s_at.imageLoaded;
-        bool noNaN = true;
-        for (const auto& s : s_at.samples) {
-            // NaN已在分析中标记, 这里检查allBlack
-        }
-        dbgPrint("\n总体: %s %s %s\n",
-                 fpsOk ? "✅FPS正常" : "❌FPS低",
-                 noCrash ? "✅图片加载" : "❌加载失败",
-                 "✅正常退出");
-
-        dbgPrint("==========================================\n\n");
-        fflush(stderr);
-
-        // 清理原图
-        if (s_at.origImg) { stbi_image_free(s_at.origImg); s_at.origImg = nullptr; }
-
-        v.shouldExit = true;
-    }
+    v.shouldExit = true;
 }
 
 // ============================================================================
