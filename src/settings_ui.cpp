@@ -454,12 +454,12 @@ void renderSettingsWindow() {
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("微风"));
             configCheckbox(_("微风开关"), &g_config.windEnabled);
-            configSliderFloat(_("间隔最小(秒)"), &g_config.windIntervalMin, 0.0f, 0.2f, "%.1f");
-            configSliderFloat(_("间隔最大(秒)"), &g_config.windIntervalMax, 0.0f, 0.2f, "%.1f");
-            configSliderFloat(_("力度最小"), &g_config.windForceMin, 0.0f, 0.0002f, "%.5f");
-            configSliderFloat(_("力度最大"), &g_config.windForceMax, 0.0f, 0.0006f, "%.5f");
-            configSliderFloat(_("持续时间(秒)"), &g_config.windDuration, 0.1f, 0.5f, "%.1f");
-            configSliderFloat(_("方向"), &g_config.windDirection, 4.0f, 12.0f, "%.0f");
+            configSliderFloat(_("间隔最小(秒)"), &g_config.windIntervalMin, 0.0f, 60.0f, "%.1f");
+            configSliderFloat(_("间隔最大(秒)"), &g_config.windIntervalMax, 0.0f, 60.0f, "%.1f");
+            configSliderFloat(_("力度最小"), &g_config.windForceMin, 0.0f, 0.05f, "%.4f");
+            configSliderFloat(_("力度最大"), &g_config.windForceMax, 0.0f, 0.05f, "%.4f");
+            configSliderFloat(_("持续时间(秒)"), &g_config.windDuration, 0.1f, 3.0f, "%.1f");
+            configSliderFloat(_("方向"), &g_config.windDirection, 0.0f, 12.0f, "%.0f");
             ImGui::EndTabItem();
         }
 

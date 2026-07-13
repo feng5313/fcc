@@ -69,6 +69,43 @@ bool g_noExit = false;
 // F1键状态(全局共享, 避免设置窗口打开/关闭时重复触发)
 bool g_f1WasDownGlobal = false;
 
+// 全局按键边缘触发状态（跨设置/非设置模式共享，避免设置关闭后同帧/下帧重复触发）
+static bool g_keyWasDown[512] = {};  // indexed by GLFW key code
+static bool g_escWasDownGlobal = false;
+static bool g_enterWasDownGlobal = false;
+
+// VK to GLFW key code mapping table (shared)
+struct VKMapEntry { int vk; int glfw; };
+static const VKMapEntry g_vkToGlfw[] = {
+  {0x08, 259}, {0x09, 258}, {0x0D, 257}, {0x20, 32},
+  {0x21, 266}, {0x22, 267}, {0x23, 269}, {0x24, 268},
+  {0x25, 263}, {0x26, 265}, {0x27, 264}, {0x28, 262},
+  {0x2D, 260}, {0x2E, 261},
+  {0x30, 48}, {0x31, 49}, {0x32, 50}, {0x33, 51}, {0x34, 52},
+  {0x35, 53}, {0x36, 54}, {0x37, 55}, {0x38, 56}, {0x39, 57},
+  {0x41, 65}, {0x42, 66}, {0x43, 67}, {0x44, 68}, {0x45, 69},
+  {0x46, 70}, {0x47, 71}, {0x48, 72}, {0x49, 73}, {0x4A, 74},
+  {0x4B, 75}, {0x4C, 76}, {0x4D, 77}, {0x4E, 78}, {0x4F, 79},
+  {0x50, 80}, {0x51, 81}, {0x52, 82}, {0x53, 83}, {0x54, 84},
+  {0x55, 85}, {0x56, 86}, {0x57, 87}, {0x58, 88}, {0x59, 89},
+  {0x5A, 90},
+  {0x70, 290}, {0x71, 291}, {0x72, 292}, {0x73, 293},
+  {0x74, 294}, {0x75, 295}, {0x76, 296}, {0x77, 297},
+  {0x78, 298}, {0x79, 299}, {0x7A, 300}, {0x7B, 301},
+  {0xBA, 59}, {0xBB, 61}, {0xBC, 44}, {0xBD, 45}, {0xBE, 46},
+  {0xBF, 47}, {0xDB, 91}, {0xDC, 92}, {0xDD, 93}, {0xC0, 96},
+};
+static constexpr int g_vkToGlfwCount = sizeof(g_vkToGlfw) / sizeof(g_vkToGlfw[0]);
+
+// Get current modifier flags
+static int getCurrentMods() {
+  int mods = 0;
+  if (GetAsyncKeyState(VK_CONTROL) & 0x8000) mods |= BIND_MOD_CTRL;
+  if (GetAsyncKeyState(VK_SHIFT) & 0x8000) mods |= BIND_MOD_SHIFT;
+  if (GetAsyncKeyState(VK_MENU) & 0x8000) mods |= BIND_MOD_ALT;
+  return mods;
+}
+
 void setTestFlags(bool testAll, bool testDragMode, bool logPositions,
                   bool noExit) {
   g_testAll = testAll;
@@ -430,68 +467,43 @@ static void processRawInputImpl() {
 static void processKeyboard(double curTime) {
   auto &v = g_viewer;
 
+  // 更新全局按键边缘触发状态（每帧调用，跨设置/非设置模式共享）
+  bool escNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+  bool enterNow = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
+  bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
+  bool qNow = (GetAsyncKeyState(0x51) & 0x8000) != 0;
+
   // 设置窗口打开时：处理F1/Esc/按键捕获，其他键盘事件不透传到图片/视频
   // 必须放在所有其他检查之前！
   if (isSettingsOpen()) {
-    extern bool g_f1WasDownGlobal;
-    bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
-    bool escNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
-
     // 如果按键绑定系统正在捕获：Esc取消捕获（不关闭设置），其他键被捕获
     if (keybinds().isCapturing()) {
-      static bool s_escWasDownCapture = false;
-      if (escNow && !s_escWasDownCapture) {
+      if (escNow && !g_escWasDownGlobal) {
         keybinds().cancelCapture();
       }
-      s_escWasDownCapture = escNow;
       g_f1WasDownGlobal = f1Now;
+      g_escWasDownGlobal = escNow;
+      g_enterWasDownGlobal = enterNow;
 
-      // 扫描键盘按键，检测新按下
+      // 扫描键盘按键，检测新按下（Esc除外）
       if (!escNow) {
-        int mods = 0;
-        if (GetAsyncKeyState(VK_CONTROL) & 0x8000) mods |= 1;
-        if (GetAsyncKeyState(VK_SHIFT) & 0x8000) mods |= 2;
-        if (GetAsyncKeyState(VK_MENU) & 0x8000) mods |= 4;
-
-        struct VKMap { int vk; int glfw; };
-        static const VKMap keyMap[] = {
-          {0x08, 259}, {0x09, 258}, {0x0D, 257}, {0x20, 32},
-          {0x21, 266}, {0x22, 267}, {0x23, 269}, {0x24, 268},
-          {0x25, 263}, {0x26, 265}, {0x27, 264}, {0x28, 262},
-          {0x2D, 260}, {0x2E, 261},
-          {0x30, 48}, {0x31, 49}, {0x32, 50}, {0x33, 51}, {0x34, 52},
-          {0x35, 53}, {0x36, 54}, {0x37, 55}, {0x38, 56}, {0x39, 57},
-          {0x41, 65}, {0x42, 66}, {0x43, 67}, {0x44, 68}, {0x45, 69},
-          {0x46, 70}, {0x47, 71}, {0x48, 72}, {0x49, 73}, {0x4A, 74},
-          {0x4B, 75}, {0x4C, 76}, {0x4D, 77}, {0x4E, 78}, {0x4F, 79},
-          {0x50, 80}, {0x51, 81}, {0x52, 82}, {0x53, 83}, {0x54, 84},
-          {0x55, 85}, {0x56, 86}, {0x57, 87}, {0x58, 88}, {0x59, 89},
-          {0x5A, 90},
-          {0x70, 290}, {0x71, 291}, {0x72, 292}, {0x73, 293},
-          {0x74, 294}, {0x75, 295}, {0x76, 296}, {0x77, 297},
-          {0x78, 298}, {0x79, 299}, {0x7A, 300}, {0x7B, 301},
-          {0xBA, 59}, {0xBB, 61}, {0xBC, 44}, {0xBD, 45}, {0xBE, 46},
-          {0xBF, 47}, {0xDB, 91}, {0xDC, 92}, {0xDD, 93}, {0xC0, 96},
-        };
-        // 进入捕获时重置按键状态跟踪
-        static bool s_keyWasDown[512] = {};
+        int mods = getCurrentMods();
+        static bool s_keyWasDownCapture[512] = {};
         static bool s_firstCaptureFrame = false;
         if (!s_firstCaptureFrame) {
-          // 首帧：记录所有当前按下的键，避免重复触发
-          for (auto& km : keyMap)
-            s_keyWasDown[km.glfw] = (GetAsyncKeyState(km.vk) & 0x8000) != 0;
+          for (int i = 0; i < g_vkToGlfwCount; i++)
+            s_keyWasDownCapture[g_vkToGlfw[i].glfw] = (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
           s_firstCaptureFrame = true;
         }
-        for (auto& km : keyMap) {
-          bool down = (GetAsyncKeyState(km.vk) & 0x8000) != 0;
-          if (down && !s_keyWasDown[km.glfw]) {
-            keybinds().onCaptureInput(BindInputType::Keyboard, km.glfw, mods);
-            // 捕获后立即保存
+        for (int i = 0; i < g_vkToGlfwCount; i++) {
+          bool down = (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
+          if (down && !s_keyWasDownCapture[g_vkToGlfw[i].glfw]) {
+            keybinds().onCaptureInput(BindInputType::Keyboard, g_vkToGlfw[i].glfw, mods);
             settingsSave();
             s_firstCaptureFrame = false;
             break;
           }
-          s_keyWasDown[km.glfw] = down;
+          s_keyWasDownCapture[g_vkToGlfw[i].glfw] = down;
         }
       }
       return;
@@ -502,23 +514,24 @@ static void processKeyboard(double curTime) {
       closeSettings();
     }
     g_f1WasDownGlobal = f1Now;
-    static bool s_escWasDownSettings = false;
-    if (escNow && !s_escWasDownSettings) {
+    // 使用全局变量！这样设置关闭后，下一帧不会因为Esc仍按下而重新触发退出
+    if (escNow && !g_escWasDownGlobal) {
       closeSettings();
     }
-    s_escWasDownSettings = escNow;
+    g_escWasDownGlobal = escNow;
+    g_enterWasDownGlobal = enterNow;
     return;  // 其他所有按键不处理
   }
 
   // 非置顶模式：如果前台不是我们的窗口，不处理键盘输入
   if (!g_config.alwaysOnTop && GetForegroundWindow() != g_hwnd) {
-    // 但仍允许ESC退出
-    static bool s_exitKeyDown = false;
-    bool exitKeyNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) ||
-                      (GetAsyncKeyState(0x51) & 0x8000); // 0x51 = 'Q'
-    if (exitKeyNow && !s_exitKeyDown)
+    // 但仍允许ESC/Q退出（使用全局变量，防止设置关闭后同帧重复触发）
+    if (escNow && !g_escWasDownGlobal)
       v.shouldExit = true;
-    s_exitKeyDown = exitKeyNow;
+    g_escWasDownGlobal = escNow;
+    if (qNow && !g_keyWasDown[81]) // 81 = GLFW_KEY_Q
+      v.shouldExit = true;
+    g_keyWasDown[81] = qNow;
     return;
   }
 
@@ -527,32 +540,233 @@ static void processKeyboard(double curTime) {
     POINT cp;
     GetCursorPos(&cp);
     if (!v.isPointOnImage((float)cp.x, (float)cp.y)) {
+      // 但仍更新全局退出键状态，防止退出键残留
+      g_escWasDownGlobal = escNow;
+      g_enterWasDownGlobal = enterNow;
+      g_keyWasDown[81] = qNow;
       return;
     }
   }
 
-  // 退出键（边缘触发）
-  static bool s_exitKeyDown = false;
-  bool exitKeyNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) ||
-                    (GetAsyncKeyState(VK_RETURN) & 0x8000) ||
-                    (GetAsyncKeyState(0x51) & 0x8000); // 0x51 = 'Q'
-  if (exitKeyNow && !s_exitKeyDown)
+  // 退出键（使用全局边缘触发状态，防止设置关闭后重复触发）
+  if (escNow && !g_escWasDownGlobal)
     v.shouldExit = true;
-  s_exitKeyDown = exitKeyNow;
-
-  // 空格：切换视频暂停/播放（边缘触发）
-  static bool s_spaceWasDown = false;
-  bool spaceNow = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
-  if (spaceNow && !s_spaceWasDown) {
-    if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer)
-      v.videoPlayer->togglePause();
+  g_escWasDownGlobal = escNow;
+  if (enterNow && !g_enterWasDownGlobal)
+    v.shouldExit = true;
+  g_enterWasDownGlobal = enterNow;
+  if (qNow && !g_keyWasDown[81])
+    v.shouldExit = true;
+  g_keyWasDown[81] = qNow;
+  // ========================================================================
+  // F1：切换设置窗口（固定绑定，不可重绑定）
+  // 打开时自动切换到键鼠设置标签页
+  // ========================================================================
+  if (f1Now && !g_f1WasDownGlobal) {
+    if (isSettingsOpen())
+      closeSettings();
+    else
+      openSettingsToTab(2);  // 2 = Input tab (键鼠设置)
   }
-  s_spaceWasDown = spaceNow;
+  g_f1WasDownGlobal = f1Now;
 
-  // 多媒体键：播放/暂停、上一曲(后退5s)、下一曲(前进5s)、音量
+  // 如果要退出了，不需要处理后续
+  if (v.shouldExit) return;
+
+  bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+  bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+  bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+  int mods = getCurrentMods();
+
+  // ========================================================================
+  // 统一keybind按键扫描：检测边缘触发，通过findAction分发操作
+  // 替代原来所有硬编码的GetAsyncKeyState单键检查
+  // ========================================================================
+  for (int i = 0; i < g_vkToGlfwCount; i++) {
+    int glfwKey = g_vkToGlfw[i].glfw;
+    bool down = (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
+    bool wasDown = g_keyWasDown[glfwKey];
+    g_keyWasDown[glfwKey] = down;
+
+    if (!down || wasDown) continue; // 只处理边缘触发
+
+    // 查找此按键+modifier对应的action
+    std::string action = keybinds().findAction(BindInputType::Keyboard, glfwKey, mods);
+    if (action.empty()) continue;
+
+    // 执行对应的action
+    if (action == "toggle_pause") {
+      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer)
+        v.videoPlayer->togglePause();
+    } else if (action == "screenshot") {
+      cvScreenshotTest();
+    } else if (action == "rotate_right") {
+      rotateBy90(90);
+      int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+      std::string src = v.images.source(v.images.currentIndex());
+      v.imageRotations[src] = rotVal;
+      std::string normSrc = src;
+      for (auto &c : normSrc) if (c == '\\') c = '/';
+      v.imageRotations[normSrc] = rotVal;
+      g_overlay.save(g_overlay.currentImage);
+      v.showInfoBar();
+    } else if (action == "rotate_left") {
+      rotateBy90(-90);
+      int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+      std::string src = v.images.source(v.images.currentIndex());
+      v.imageRotations[src] = rotVal;
+      std::string normSrc = src;
+      for (auto &c : normSrc) if (c == '\\') c = '/';
+      v.imageRotations[normSrc] = rotVal;
+      g_overlay.save(g_overlay.currentImage);
+      v.showInfoBar();
+    } else if (action == "toggle_overlay") {
+      g_overlay.toggleVisible();
+      v.showToast(g_overlay.visible ? "软体编辑" : "右键拖拽");
+      v.needsUpdate = true;
+    } else if (action == "toggle_wind") {
+      bool enabled = toggleWind();
+      v.showToast(enabled ? "微风开" : "微风关");
+    } else if (action == "delete_curve") {
+      if (g_overlay.hoverCurveIdx >= 0) {
+        g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
+        g_overlay.hoverCurveIdx = -1;
+        g_overlay.hoverAnchorIdx = -1;
+        v.showToast("曲线已删除");
+      } else {
+        g_overlay.deleteCurrentCurves();
+        v.showToast("所有曲线已删除");
+      }
+      v.needsUpdate = true;
+    } else if (action == "delete_all_curves") {
+      g_overlay.deleteCurrentCurves();
+      v.showToast("所有曲线已删除");
+      v.needsUpdate = true;
+    } else if (action == "delete_file") {
+      std::string path = v.images.source(v.images.currentIndex());
+      int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+      std::wstring wpath(wlen, 0);
+      MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+      wpath.push_back(L'\0');
+      SHFILEOPSTRUCTW fos = {};
+      fos.hwnd = g_hwnd;
+      fos.wFunc = FO_DELETE;
+      fos.pFrom = wpath.c_str();
+      fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
+      int result = SHFileOperationW(&fos);
+      if (result == 0) {
+        std::string filename = std::filesystem::path(path).filename().string();
+        int newIdx = v.images.removeAt(v.images.currentIndex());
+        if (v.images.empty()) {
+          v.shouldExit = true;
+        } else {
+          showImage(newIdx);
+          v.showToast("已删除: " + filename);
+        }
+      } else {
+        v.showToast("删除失败");
+      }
+    } else if (action == "save_image") {
+      std::string src = v.images.source(v.images.currentIndex());
+      if (!src.empty() && !v.isVideo && !v.isAnimatedGif) {
+        showSaveAsDialog();
+      } else if (v.isVideo || v.isAnimatedGif) {
+        v.showToast("不支持视频格式转换");
+      }
+    } else if (action == "resident_mode") {
+      v.residentMode = !v.residentMode;
+#ifdef _WIN32
+      setResidentMode(v.residentMode);
+#endif
+      v.showToast(v.residentMode ? "驻留模式: 开" : "驻留模式: 关");
+      v.needsUpdate = true;
+    } else if (action == "copy_curve") {
+      if (g_overlay.visible) {
+        g_overlay.copyCurves();
+        int n = (int)g_overlay.clipboard.size();
+        if (n > 0) {
+          char msg[64];
+          snprintf(msg, sizeof(msg), "已复制 %d 条曲线", n);
+          v.showToast(msg);
+        } else {
+          v.showToast("无曲线可复制");
+        }
+      } else {
+        // 非线框模式: 复制文件到系统剪贴板
+        std::string path = v.images.source(v.images.currentIndex());
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+        std::wstring wpath(wlen, 0);
+        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+        size_t dropSize = sizeof(DROPFILES) + wpath.size() * sizeof(wchar_t) + sizeof(wchar_t);
+        HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, dropSize);
+        if (hMem) {
+          auto *df = (DROPFILES *)GlobalLock(hMem);
+          memset(df, 0, dropSize);
+          df->pFiles = sizeof(DROPFILES);
+          df->fWide = TRUE;
+          wchar_t *dst = (wchar_t *)((char *)df + sizeof(DROPFILES));
+          wcscpy(dst, wpath.c_str());
+          dst[wpath.size()] = 0;
+          GlobalUnlock(hMem);
+          if (OpenClipboard(g_hwnd)) {
+            EmptyClipboard();
+            SetClipboardData(CF_HDROP, hMem);
+            CloseClipboard();
+            v.showToast("已复制: " + std::filesystem::path(path).filename().string());
+          } else {
+            GlobalFree(hMem);
+          }
+        }
+      }
+    } else if (action == "paste_curve") {
+      if (g_overlay.visible) {
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float cx = v.screenW * 0.5f + v.offsetX;
+        float cy = v.screenH * 0.5f + v.offsetY;
+        ImVec2 mouseNorm = screenToNormalized(
+            ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
+            cx, cy, dispW, dispH, (float)v.rotation);
+        if (g_overlay.pasteCurves(mouseNorm)) {
+          int n = (int)g_overlay.clipboard.size();
+          char msg[64];
+          snprintf(msg, sizeof(msg), "已粘贴 %d 条曲线", n);
+          v.showToast(msg);
+          v.needsUpdate = true;
+        } else {
+          v.showToast("剪贴板为空");
+        }
+      }
+    } else if (action == "cut_curve") {
+      if (g_overlay.visible) {
+        int before = (int)g_overlay.currentCurves().size();
+        g_overlay.cutCurves();
+        int n = (int)g_overlay.clipboard.size();
+        if (n > 0 && (int)g_overlay.currentCurves().size() < before) {
+          char msg[64];
+          snprintf(msg, sizeof(msg), "已剪切 %d 条曲线", n);
+          v.showToast(msg);
+        } else {
+          v.showToast("无曲线可剪切");
+        }
+        v.needsUpdate = true;
+      }
+    } else if (action == "undo") {
+      if (g_overlay.undo()) {
+        v.showToast("撤销");
+        v.needsUpdate = true;
+      }
+    } else if (action == "redo") {
+      if (g_overlay.redo()) {
+        v.showToast("重做");
+        v.needsUpdate = true;
+      }
+    }
+  }
+
+  // 多媒体键（系统键，不走keybind系统）
   {
     bool isMedia = (v.isVideo || v.isAnimatedGif) && v.videoPlayer;
-    // VK_MEDIA_PLAY_PAUSE: 边缘触发
     static bool s_mediaPlayWasDown = false;
     bool mediaPlayNow = (GetAsyncKeyState(VK_MEDIA_PLAY_PAUSE) & 0x8000) != 0;
     if (mediaPlayNow && !s_mediaPlayWasDown && isMedia) {
@@ -561,7 +775,6 @@ static void processKeyboard(double curTime) {
     }
     s_mediaPlayWasDown = mediaPlayNow;
 
-    // VK_MEDIA_PREV_TRACK / VK_MEDIA_NEXT_TRACK: 边缘触发，seek ±5s
     static bool s_mediaPrevWasDown = false;
     bool mediaPrevNow = (GetAsyncKeyState(VK_MEDIA_PREV_TRACK) & 0x8000) != 0;
     if (mediaPrevNow && !s_mediaPrevWasDown && isMedia) {
@@ -578,7 +791,6 @@ static void processKeyboard(double curTime) {
     }
     s_mediaNextWasDown = mediaNextNow;
 
-    // 音量键: VK_VOLUME_UP / VK_VOLUME_DOWN / VK_VOLUME_MUTE
     static bool s_volUpWasDown = false;
     bool volUpNow = (GetAsyncKeyState(VK_VOLUME_UP) & 0x8000) != 0;
     if (volUpNow && !s_volUpWasDown && isMedia) {
@@ -586,8 +798,7 @@ static void processKeyboard(double curTime) {
       if (nv != v.videoVolume) {
         v.videoVolume = nv;
         v.videoPlayer->setVolume(nv);
-        char m[64];
-        snprintf(m, sizeof(m), "音量: %d%%", nv);
+        char m[64]; snprintf(m, sizeof(m), "音量: %d%%", nv);
         v.showToast(m);
       }
     }
@@ -600,8 +811,7 @@ static void processKeyboard(double curTime) {
       if (nv != v.videoVolume) {
         v.videoVolume = nv;
         v.videoPlayer->setVolume(nv);
-        char m[64];
-        snprintf(m, sizeof(m), "音量: %d%%", nv);
+        char m[64]; snprintf(m, sizeof(m), "音量: %d%%", nv);
         v.showToast(m);
       }
     }
@@ -619,37 +829,19 @@ static void processKeyboard(double curTime) {
       } else {
         v.videoVolume = s_mutedVolBackup > 0 ? s_mutedVolBackup : 50;
         v.videoPlayer->setVolume(v.videoVolume);
-        char m[64];
-        snprintf(m, sizeof(m), "音量: %d%%", v.videoVolume);
+        char m[64]; snprintf(m, sizeof(m), "音量: %d%%", v.videoVolume);
         v.showToast(m);
       }
     }
     s_volMuteWasDown = volMuteNow;
   }
 
-  // F11：FBO 截图测试
-  static bool s_f11WasDown = false;
-  if (GetAsyncKeyState(VK_F11) & 0x8000) {
-    if (!s_f11WasDown) {
-      cvScreenshotTest();
-      s_f11WasDown = true;
-    }
-  } else
-    s_f11WasDown = false;
+  // ========================================================================
+  // 方向键：复杂的modifier组合+长按重复逻辑
+  // 仍通过keybind系统查找action，但保留长按连续触发
+  // ========================================================================
 
-  // F1：切换设置窗口（固定绑定，不可重绑定）
-  // 打开时自动切换到键鼠设置标签页
-  bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
-  if (f1Now && !g_f1WasDownGlobal) {
-    openSettingsToTab(2);  // 2 = Input tab (键鼠设置)
-  }
-  g_f1WasDownGlobal = f1Now;
-
-  bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-  bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-  bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-
-  // Alt+方向键：微调图像位置（Ctrl+Alt时不触发，留给旋转）
+  // Alt+方向键：微调图像位置（非Ctrl+Alt时）
   if (alt && !ctrl) {
     float step = 60.0f;
     auto doNudge = [&](int vk, float ddx, float ddy) {
@@ -671,7 +863,7 @@ static void processKeyboard(double curTime) {
     doNudge(VK_DOWN, 0, step);
   }
 
-  // Shift+方向键：视频控制
+  // Shift+方向键：视频控制（连续触发）
   if (shift && (v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
     auto doShift = [&](int vk, auto fn) {
       if (GetAsyncKeyState(vk) & 0x8000) {
@@ -688,29 +880,25 @@ static void processKeyboard(double curTime) {
     doShift(VK_UP, [&] {
       double sp = v.videoPlayer->speed() + 0.1;
       v.videoPlayer->setSpeed(sp);
-      char m[32];
-      snprintf(m, sizeof(m), "%.0f%%", sp * 100);
+      char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100);
       v.showToast(m);
     });
     doShift(VK_DOWN, [&] {
       double sp = v.videoPlayer->speed() - 0.1;
       v.videoPlayer->setSpeed(sp);
-      char m[32];
-      snprintf(m, sizeof(m), "%.0f%%", sp * 100);
+      char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100);
       v.showToast(m);
     });
   } else if (!alt || ctrl) {
     // 常规方向键（边缘触发首次 + 长按后连续触发）
-    // Ctrl+Alt+方向键时也进入此分支（ctrl=true）
     auto doArrow = [&](int vk, bool &wasDown, double &holdStart,
                        double &lastRepeat, auto fn) {
       bool now = (GetAsyncKeyState(vk) & 0x8000) != 0;
       if (now && !wasDown) {
-        fn(); // 边缘触发：首次按下立即执行一次
+        fn();
         holdStart = curTime;
         lastRepeat = curTime;
       } else if (now && wasDown) {
-        // 长按：超过keyHoldDelay后按keyRepeatRate连续触发
         if (curTime - holdStart >= g_config.keyHoldDelay &&
             curTime - lastRepeat >= 1.0 / g_config.keyRepeatRate) {
           fn();
@@ -719,11 +907,10 @@ static void processKeyboard(double curTime) {
       }
       wasDown = now;
     };
-    static double s_leftHold = 0, s_leftRep = 0, s_rightHold = 0,
-                  s_rightRep = 0;
+    static double s_leftHold = 0, s_leftRep = 0, s_rightHold = 0, s_rightRep = 0;
     static double s_upHold = 0, s_upRep = 0, s_downHold = 0, s_downRep = 0;
-    static bool s_leftDown = false, s_rightDown = false, s_upDown = false,
-                s_downDown = false;
+    static bool s_leftDown = false, s_rightDown = false, s_upDown = false, s_downDown = false;
+
     doArrow(VK_LEFT, s_leftDown, s_leftHold, s_leftRep, [&] {
       if (ctrl && alt) {
         // Ctrl+Alt+左：逆时针10度
@@ -732,38 +919,33 @@ static void processKeyboard(double curTime) {
         std::string src = v.images.source(v.images.currentIndex());
         v.imageRotations[src] = rotVal;
         std::string normSrc = src;
-        for (auto &c : normSrc)
-          if (c == '\\')
-            c = '/';
+        for (auto &c : normSrc) if (c == '\\') c = '/';
         v.imageRotations[normSrc] = rotVal;
         g_overlay.save(g_overlay.currentImage);
         v.showInfoBar();
       } else if (ctrl) {
+        // Ctrl+左：逆时针90度
         rotateBy90(-90);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
         std::string src = v.images.source(v.images.currentIndex());
         v.imageRotations[src] = rotVal;
         std::string normSrc = src;
-        for (auto &c : normSrc)
-          if (c == '\\')
-            c = '/';
+        for (auto &c : normSrc) if (c == '\\') c = '/';
         v.imageRotations[normSrc] = rotVal;
         g_overlay.save(g_overlay.currentImage);
         v.showInfoBar();
-      } else
+      } else {
         showImageSkipSmall(-1);
+      }
     });
     doArrow(VK_RIGHT, s_rightDown, s_rightHold, s_rightRep, [&] {
       if (ctrl && alt) {
-        // Ctrl+Alt+右：顺时针10度
         rotateBy(10);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
         std::string src = v.images.source(v.images.currentIndex());
         v.imageRotations[src] = rotVal;
         std::string normSrc = src;
-        for (auto &c : normSrc)
-          if (c == '\\')
-            c = '/';
+        for (auto &c : normSrc) if (c == '\\') c = '/';
         v.imageRotations[normSrc] = rotVal;
         g_overlay.save(g_overlay.currentImage);
         v.showInfoBar();
@@ -773,283 +955,26 @@ static void processKeyboard(double curTime) {
         std::string src = v.images.source(v.images.currentIndex());
         v.imageRotations[src] = rotVal;
         std::string normSrc = src;
-        for (auto &c : normSrc)
-          if (c == '\\')
-            c = '/';
+        for (auto &c : normSrc) if (c == '\\') c = '/';
         v.imageRotations[normSrc] = rotVal;
         g_overlay.save(g_overlay.currentImage);
         v.showInfoBar();
-      } else
+      } else {
         showImageSkipSmall(1);
+      }
     });
     doArrow(VK_UP, s_upDown, s_upHold, s_upRep, [&] {
       float step = g_config.keyboardZoomFactor;
       bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-      if (ctrlDown)
-        step = 1.0f + (step - 1.0f) * g_config.ctrlZoomSpeed;
+      if (ctrlDown) step = 1.0f + (step - 1.0f) * g_config.ctrlZoomSpeed;
       applyZoomFactor(step);
     });
     doArrow(VK_DOWN, s_downDown, s_downHold, s_downRep, [&] {
       float step = g_config.keyboardZoomFactor;
       bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-      if (ctrlDown)
-        step = 1.0f + (step - 1.0f) * g_config.ctrlZoomSpeed;
+      if (ctrlDown) step = 1.0f + (step - 1.0f) * g_config.ctrlZoomSpeed;
       applyZoomFactor(1.0f / step);
     });
-  }
-
-  // Ctrl+C：线框可见时复制曲线，否则复制当前图片文件到系统剪贴板
-  if (ctrl && (GetAsyncKeyState(0x43) & 0x8000)) { // 0x43 = 'C'
-    static double s_lastCopy = 0;
-    if (curTime - s_lastCopy > 0.3) {
-      if (g_overlay.visible) {
-        // 线框模式: 复制曲线到内部剪贴板
-        g_overlay.copyCurves();
-        int n = (int)g_overlay.clipboard.size();
-        if (n > 0) {
-          char msg[64];
-          snprintf(msg, sizeof(msg), "已复制 %d 条曲线", n);
-          v.showToast(msg);
-        } else {
-          v.showToast("无曲线可复制");
-        }
-      } else {
-        // 非线框模式: 复制文件到系统剪贴板
-        std::string path = v.images.source(v.images.currentIndex());
-        // 转wide string
-        int wlen =
-            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-        std::wstring wpath(wlen, 0);
-        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-
-        // DROPFILES + double-null-terminated wide string
-        size_t dropSize = sizeof(DROPFILES) + wpath.size() * sizeof(wchar_t) +
-                          sizeof(wchar_t);
-        HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, dropSize);
-        if (hMem) {
-          auto *df = (DROPFILES *)GlobalLock(hMem);
-          memset(df, 0, dropSize);
-          df->pFiles = sizeof(DROPFILES);
-          df->fWide = TRUE;
-          wchar_t *dst = (wchar_t *)((char *)df + sizeof(DROPFILES));
-          wcscpy(dst, wpath.c_str());
-          dst[wpath.size()] = 0; // double null terminator
-          GlobalUnlock(hMem);
-
-          if (OpenClipboard(g_hwnd)) {
-            EmptyClipboard();
-            SetClipboardData(CF_HDROP, hMem);
-            CloseClipboard();
-            v.showToast("已复制: " +
-                        std::filesystem::path(path).filename().string());
-          } else {
-            GlobalFree(hMem);
-          }
-        }
-      }
-      s_lastCopy = curTime;
-    }
-  }
-
-  // Ctrl+V：线框可见时粘贴曲线（出现在鼠标位置）
-  if (ctrl && (GetAsyncKeyState(0x56) & 0x8000)) { // 0x56 = 'V'
-    static double s_lastPaste = 0;
-    if (curTime - s_lastPaste > 0.3) {
-      if (g_overlay.visible) {
-        float dispW = v.baseW * v.scale;
-        float dispH = v.baseH * v.scale;
-        float cx = v.screenW * 0.5f + v.offsetX;
-        float cy = v.screenH * 0.5f + v.offsetY;
-        ImVec2 mouseNorm =
-            screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
-                               cx, cy, dispW, dispH, (float)v.rotation);
-        if (g_overlay.pasteCurves(mouseNorm)) {
-          int n = (int)g_overlay.clipboard.size();
-          char msg[64];
-          snprintf(msg, sizeof(msg), "已粘贴 %d 条曲线", n);
-          v.showToast(msg);
-          v.needsUpdate = true;
-        } else {
-          v.showToast("剪贴板为空");
-        }
-      }
-      s_lastPaste = curTime;
-    }
-  }
-
-  // Ctrl+X：线框可见时剪切曲线（复制 + 删除）
-  if (ctrl && (GetAsyncKeyState(0x58) & 0x8000)) { // 0x58 = 'X'
-    static double s_lastCut = 0;
-    if (curTime - s_lastCut > 0.3) {
-      if (g_overlay.visible) {
-        int before = (int)g_overlay.currentCurves().size();
-        g_overlay.cutCurves();
-        int n = (int)g_overlay.clipboard.size();
-        if (n > 0 && (int)g_overlay.currentCurves().size() < before) {
-          char msg[64];
-          snprintf(msg, sizeof(msg), "已剪切 %d 条曲线", n);
-          v.showToast(msg);
-        } else {
-          v.showToast("无曲线可剪切");
-        }
-        v.needsUpdate = true;
-      }
-      s_lastCut = curTime;
-    }
-  }
-
-  // Ctrl+Z：撤销 (Shift+Ctrl+Z = 重做)
-  if (ctrl && (GetAsyncKeyState(0x5A) & 0x8000)) { // 0x5A = 'Z'
-    static double s_lastUndo = 0;
-    if (curTime - s_lastUndo > 0.2) {
-      if (shift) {
-        if (g_overlay.redo()) {
-          v.showToast("重做");
-          v.needsUpdate = true;
-        }
-      } else {
-        if (g_overlay.undo()) {
-          v.showToast("撤销");
-          v.needsUpdate = true;
-        }
-      }
-      s_lastUndo = curTime;
-    }
-  }
-
-  // Ctrl+Y：重做
-  if (ctrl && (GetAsyncKeyState(0x59) & 0x8000)) { // 0x59 = 'Y'
-    static double s_lastRedo = 0;
-    if (curTime - s_lastRedo > 0.2) {
-      if (g_overlay.redo()) {
-        v.showToast("重做");
-        v.needsUpdate = true;
-      }
-      s_lastRedo = curTime;
-    }
-  }
-
-  // Del键：移动当前文件到回收站 + 更新列表
-  if (GetAsyncKeyState(VK_DELETE) & 0x8000) {
-    static double s_lastDel = 0;
-    if (curTime - s_lastDel > 0.3) {
-      std::string path = v.images.source(v.images.currentIndex());
-      // 转wide string
-      int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-      std::wstring wpath(wlen, 0);
-      MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-
-      // SHFileOperationW 移动到回收站
-      wpath.push_back(L'\0'); // double null terminator
-      SHFILEOPSTRUCTW fos = {};
-      fos.hwnd = g_hwnd;
-      fos.wFunc = FO_DELETE;
-      fos.pFrom = wpath.c_str();
-      fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
-      int result = SHFileOperationW(&fos);
-      if (result == 0) {
-        // 提取文件名
-        std::string filename = std::filesystem::path(path).filename().string();
-        // 从列表中删除并切换到下一张
-        int newIdx = v.images.removeAt(v.images.currentIndex());
-        if (v.images.empty()) {
-          v.shouldExit = true;
-        } else {
-          showImage(newIdx);
-          v.showToast("已删除: " + filename);
-        }
-      } else {
-        v.showToast("删除失败");
-      }
-      s_lastDel = curTime;
-    }
-  }
-
-  // R 键：顺时针旋转 90 度
-  if (GetAsyncKeyState(0x52) & 0x8000) {
-    static double s_lastR = 0;
-    if (curTime - s_lastR > 0.2) {
-      rotateBy90(90);
-      int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-      // 同时存两种路径格式
-      std::string src = v.images.source(v.images.currentIndex());
-      v.imageRotations[src] = rotVal;
-      std::string normSrc = src;
-      for (auto &c : normSrc)
-        if (c == '\\')
-          c = '/';
-      v.imageRotations[normSrc] = rotVal;
-      g_overlay.save(g_overlay.currentImage);
-      v.showInfoBar();
-      s_lastR = curTime;
-    }
-  }
-
-  // B 键：切换贝塞尔曲线覆盖层
-  if (GetAsyncKeyState(0x42) & 0x8000) {
-    static double s_lastB = 0;
-    if (curTime - s_lastB > 0.2) {
-      g_overlay.toggleVisible();
-      v.showToast(g_overlay.visible ? "软体编辑" : "右键拖拽");
-      v.needsUpdate = true;
-      s_lastB = curTime;
-    }
-  }
-
-  // W 键：切换微风开关
-  if (GetAsyncKeyState(0x57) & 0x8000) {
-    static double s_lastW = 0;
-    if (curTime - s_lastW > 0.2) {
-      bool enabled = toggleWind();
-      v.showToast(enabled ? "微风开" : "微风关");
-      s_lastW = curTime;
-    }
-  }
-
-  // D 键：删除曲线
-  if (GetAsyncKeyState(0x44) & 0x8000) {
-    static double s_lastD = 0;
-    if (curTime - s_lastD > 0.2) {
-      if (g_overlay.hoverCurveIdx >= 0) {
-        g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
-        g_overlay.hoverCurveIdx = -1;
-        g_overlay.hoverAnchorIdx = -1;
-        v.showToast("曲线已删除");
-      } else {
-        g_overlay.deleteCurrentCurves();
-        v.showToast("所有曲线已删除");
-      }
-      v.needsUpdate = true;
-      s_lastD = curTime;
-    }
-  }
-
-  // Ctrl+S：另存为（格式转换）
-  if (ctrl && (GetAsyncKeyState(0x53) & 0x8000)) {
-    static double s_lastCtrlS = 0;
-    if (curTime - s_lastCtrlS > 0.5) {
-      std::string src = v.images.source(v.images.currentIndex());
-      if (!src.empty() && !v.isVideo && !v.isAnimatedGif) {
-        showSaveAsDialog();
-      } else if (v.isVideo || v.isAnimatedGif) {
-        v.showToast("不支持视频格式转换");
-      }
-      s_lastCtrlS = curTime;
-    }
-  }
-
-  // S 键：切换驻留模式（Ctrl+S 时不触发）
-  if (!ctrl && (GetAsyncKeyState(0x53) & 0x8000)) {
-    static double s_lastS = 0;
-    if (curTime - s_lastS > 0.3) {
-      v.residentMode = !v.residentMode;
-#ifdef _WIN32
-      setResidentMode(v.residentMode);
-#endif
-      v.showToast(v.residentMode ? "驻留模式: 开" : "驻留模式: 关");
-      v.needsUpdate = true;
-      s_lastS = curTime;
-    }
   }
 }
 

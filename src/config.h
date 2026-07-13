@@ -124,11 +124,11 @@ struct IccConfig {
 
   // 微风 (Wind) — 随机向所有柔体施加持续力, 模拟微风拂面效果
   bool windEnabled = true;           // 微风开关(默认开), 运行时按W键切换
-  float windIntervalMin = 0.0f;      // 微风随机间隔最小值(秒)
-  float windIntervalMax = 0.1f;      // 微风随机间隔最大值(秒)
-  float windForceMin = 0.0001f;      // 微风随机力最小值(牛顿)
-  float windForceMax = 0.0003f;      // 微风随机力最大值(牛顿)
-  float windDuration = 0.3f;         // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
+  float windIntervalMin = 30.0f;     // 微风随机间隔最小值(秒)
+  float windIntervalMax = 30.0f;     // 微风随机间隔最大值(秒)
+  float windForceMin = 0.01f;        // 微风随机力最小值(牛顿)
+  float windForceMax = 0.02f;        // 微风随机力最大值(牛顿)
+  float windDuration = 1.0f;         // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
   float windDirection = 8.0f;        // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
 
   // 插件动态加载

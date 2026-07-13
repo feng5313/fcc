@@ -334,14 +334,32 @@ void runAutoTest(double curTime) {
 
         // --- 按键绑定系统测试 ---
         keybinds().init();
-        AUTO_CHECK(keybinds().actions().size() > 10, "按键操作数>10");
-        AUTO_CHECK(keybinds().bindings().size() > 10, "按键绑定数>10");
+        AUTO_CHECK(keybinds().actions().size() >= 20, "按键操作数>=20");
+        AUTO_CHECK(keybinds().bindings().size() >= 20, "按键绑定数>=20");
 
         std::string act = keybinds().findAction(BindInputType::Keyboard, 290, BIND_MOD_NONE);
         AUTO_CHECK(act == "toggle_settings", "F1绑定=toggle_settings");
 
         act = keybinds().findAction(BindInputType::Keyboard, 262, BIND_MOD_NONE);
         AUTO_CHECK(act == "next_image", "→绑定=next_image");
+
+        act = keybinds().findAction(BindInputType::Keyboard, 263, BIND_MOD_NONE);
+        AUTO_CHECK(act == "prev_image", "←绑定=prev_image");
+
+        act = keybinds().findAction(BindInputType::Keyboard, 82, BIND_MOD_NONE);
+        AUTO_CHECK(act == "rotate_right", "R绑定=rotate_right");
+
+        act = keybinds().findAction(BindInputType::Keyboard, 66, BIND_MOD_NONE);
+        AUTO_CHECK(act == "toggle_overlay", "B绑定=toggle_overlay");
+
+        act = keybinds().findAction(BindInputType::Keyboard, 83, BIND_MOD_NONE);
+        AUTO_CHECK(act == "resident_mode", "S绑定=resident_mode");
+
+        act = keybinds().findAction(BindInputType::Keyboard, 67, BIND_MOD_CTRL);
+        AUTO_CHECK(act == "copy_curve", "Ctrl+C绑定=copy_curve");
+
+        act = keybinds().findAction(BindInputType::Keyboard, 261, BIND_MOD_NONE);
+        AUTO_CHECK(act == "delete_file", "Del绑定=delete_file");
 
         AUTO_CHECK(keybinds().isFixedBinding("toggle_settings"), "toggle_settings是固定绑定");
         AUTO_CHECK(!keybinds().isFixedBinding("next_image"), "next_image不是固定绑定");
@@ -361,9 +379,45 @@ void runAutoTest(double curTime) {
             std::string tmpPath = tempDir() + "\\icc_keybind_test.json";
             keybinds().saveToJson(tmpPath);
             AUTO_CHECK(std::filesystem::exists(tmpPath), "keybind保存到JSON");
+            size_t beforeLoad = keybinds().bindings().size();
             keybinds().loadFromJson(tmpPath);
             AUTO_CHECK(keybinds().bindings().size() > 0, "keybind从JSON加载");
+            // 合并后绑定数应>=保存前（fixed bindings被保留+用户绑定被加载）
+            AUTO_CHECK(keybinds().bindings().size() >= beforeLoad, "keybind合并加载不丢失绑定");
+            // 验证fixed binding仍然存在
+            std::string f1act = keybinds().findAction(BindInputType::Keyboard, 290, BIND_MOD_NONE);
+            AUTO_CHECK(f1act == "toggle_settings", "合并后F1固定绑定保留");
+            // 验证非fixed default仍然存在（如R→rotate_right）
+            std::string ract = keybinds().findAction(BindInputType::Keyboard, 82, BIND_MOD_NONE);
+            AUTO_CHECK(ract == "rotate_right", "合并后R默认绑定保留");
             std::filesystem::remove(tmpPath);
+        }
+
+        // --- 测试用户自定义绑定合并 ---
+        {
+            // 模拟用户自定义了一个新绑定
+            std::string tmpPath2 = tempDir() + "\\icc_keybind_merge.json";
+            // 手动写一个json只有部分绑定
+            json mergeTest = json::object();
+            json kbArr = json::array();
+            json el;
+            el["type"] = 0; el["key"] = 84; el["mods"] = 0;
+            el["action"] = "next_image"; el["description"] = "T";
+            kbArr.push_back(el);
+            mergeTest["keybindings"] = kbArr;
+            std::ofstream ofs(tmpPath2);
+            ofs << mergeTest.dump(2);
+            ofs.close();
+            
+            keybinds().loadFromJson(tmpPath2);
+            // 用户定义的T→next_image应该存在
+            std::string tact = keybinds().findAction(BindInputType::Keyboard, 84, BIND_MOD_NONE);
+            AUTO_CHECK(tact == "next_image", "用户自定义T→next_image生效");
+            // 默认的→→next_image应该被用户的替换掉（用户为next_image定义了绑定）
+            // 但其他action如R→rotate_right应该保留
+            std::string ract2 = keybinds().findAction(BindInputType::Keyboard, 82, BIND_MOD_NONE);
+            AUTO_CHECK(ract2 == "rotate_right", "合并后未定义action保留默认绑定");
+            std::filesystem::remove(tmpPath2);
         }
 
         dbgPrint("[测试] 阶段1完成: %d通过 %d失败 (%.1fs)\n", s_autoPassCount, s_autoFailCount, elapsed);

@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <algorithm>
 #include <cstring>
+#include <set>
 
 // GLFW key codes (same values cross-platform)
 #ifndef GLFW_KEY_ESCAPE
@@ -120,77 +121,107 @@ void KeyBindSystem::initDefaults() {
     // Define all actions with descriptions
     m_actions = {
         // Navigation
-        {"next_image",       "导航到下一张图片",         "导航", false},
-        {"prev_image",       "导航到上一张图片",         "导航", false},
-        {"wheel_zoom",       "滚轮缩放图片",             "导航", false},
-        {"wheel_switch",     "滚轮切换图片",             "导航", false},
+        {"next_image",       "导航到下一张图片（方向键右）",                "导航", false},
+        {"prev_image",       "导航到上一张图片（方向键左）",                "导航", false},
+        {"zoom_in",          "放大图片（方向键上）",                       "导航", false},
+        {"zoom_out",         "缩小图片（方向键下）",                       "导航", false},
+        {"nudge_left",       "微调图片位置向左（Alt+方向键左）",            "导航", false},
+        {"nudge_right",      "微调图片位置向右（Alt+方向键右）",            "导航", false},
+        {"nudge_up",         "微调图片位置向上（Alt+方向键上）",            "导航", false},
+        {"nudge_down",       "微调图片位置向下（Alt+方向键下）",            "导航", false},
+        {"wheel_zoom",       "滚轮缩放图片",                               "导航", false},
+        {"wheel_switch",     "Ctrl+滚轮切换图片",                         "导航", false},
+        {"video_seek_back",  "视频后退5秒（Shift+方向键左）",              "导航", false},
+        {"video_seek_fwd",   "视频前进5秒（Shift+方向键右）",              "导航", false},
+        {"video_speed_up",   "视频加速10%（Shift+方向键上）",              "导航", false},
+        {"video_speed_dn",   "视频减速10%（Shift+方向键下）",              "导航", false},
 
         // View
-        {"rotate_right",     "顺时针旋转90度",           "视图", false},
-        {"rotate_left",      "逆时针旋转90度",           "视图", false},
-        {"fit_screen",       "适配屏幕大小",             "视图", false},
-        {"actual_size",      "显示原始尺寸(100%)",       "视图", false},
-        {"fullscreen_video", "双击切换视频全屏",         "视图", false},
+        {"rotate_right",     "顺时针旋转90度（R键）",                     "视图", false},
+        {"rotate_left",      "逆时针旋转90度（Shift+R）",                 "视图", false},
+        {"rotate_cw_fine",   "顺时针微调10度（Ctrl+Alt+方向键右）",        "视图", false},
+        {"rotate_ccw_fine",  "逆时针微调10度（Ctrl+Alt+方向键左）",        "视图", false},
+        {"rotate_cw_90",     "顺时针旋转90度-Ctrl方向键右（Ctrl+方向键右）","视图", false},
+        {"rotate_ccw_90",    "逆时针旋转90度-Ctrl方向键左（Ctrl+方向键左）","视图", false},
 
         // Editing
-        {"save_image",       "保存当前图片",             "编辑", false},
-        {"copy_curve",       "复制选中曲线",             "编辑", false},
-        {"cut_curve",        "剪切选中曲线",             "编辑", false},
-        {"paste_curve",      "粘贴曲线",                 "编辑", false},
-        {"undo",             "撤销操作",                 "编辑", false},
-        {"redo",             "重做操作",                 "编辑", false},
-        {"delete_curve",     "删除选中曲线",             "编辑", false},
-        {"delete_all_curves","删除所有曲线",             "编辑", false},
+        {"save_image",       "另存为/格式转换（Ctrl+S）",                  "编辑", false},
+        {"copy_curve",       "复制曲线/文件到剪贴板（Ctrl+C）",            "编辑", false},
+        {"cut_curve",        "剪切曲线（Ctrl+X）",                         "编辑", false},
+        {"paste_curve",      "粘贴曲线（Ctrl+V）",                         "编辑", false},
+        {"undo",             "撤销操作（Ctrl+Z）",                         "编辑", false},
+        {"redo",             "重做操作（Ctrl+Y 或 Shift+Ctrl+Z）",         "编辑", false},
+        {"delete_curve",     "删除选中曲线（D键）",                        "编辑", false},
+        {"delete_all_curves","删除所有曲线（Shift+D）",                    "编辑", false},
+        {"delete_file",      "移动当前文件到回收站（Delete键）",           "编辑", false},
 
         // Display
-        {"toggle_overlay",   "切换曲线覆盖层显示",       "显示", false},
-        {"toggle_wind",      "切换微风效果",             "显示", false},
-        {"toggle_softbody",  "切换柔体物理开关",         "显示", false},
-        {"screenshot",       "截图保存到临时目录(F11)",  "显示", false},
+        {"toggle_overlay",   "切换曲线覆盖层显示（B键）",                  "显示", false},
+        {"toggle_wind",      "切换微风效果（W键）",                        "显示", false},
+        {"toggle_softbody",  "切换柔体物理开关",                           "显示", false},
+        {"screenshot",       "截图保存到临时目录（F11）",                  "显示", false},
+        {"toggle_pause",     "视频暂停/播放切换（空格键）",                "显示", false},
 
         // Window
-        {"resident_mode",    "切换驻留模式(S键)",        "窗口", false},
-        {"exit",             "退出程序(Esc/Enter/Q)",    "窗口", false},
+        {"resident_mode",    "切换驻留模式（S键）",                        "窗口", false},
+        {"exit",             "退出程序（Esc/Enter/Q）",                    "窗口", false},
 
         // Settings (FIXED — cannot be rebound)
-        {"toggle_settings",  "打开/关闭设置界面",        "设置", true},
+        {"toggle_settings",  "打开/关闭设置界面（F1固定）",                "设置", true},
     };
 
     // Default bindings
     m_bindings = {
         // Navigation
-        {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_NONE, "next_image", "→"},
-        {BindInputType::Keyboard, GLFW_KEY_LEFT,  BIND_MOD_NONE, "prev_image", "←"},
+        {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_NONE, "next_image",       "→"},
+        {BindInputType::Keyboard, GLFW_KEY_LEFT,  BIND_MOD_NONE, "prev_image",       "←"},
+        {BindInputType::Keyboard, GLFW_KEY_UP,    BIND_MOD_NONE, "zoom_in",          "↑"},
+        {BindInputType::Keyboard, GLFW_KEY_DOWN,  BIND_MOD_NONE, "zoom_out",         "↓"},
+        {BindInputType::Keyboard, GLFW_KEY_LEFT,  BIND_MOD_ALT,  "nudge_left",       "Alt+←"},
+        {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_ALT,  "nudge_right",      "Alt+→"},
+        {BindInputType::Keyboard, GLFW_KEY_UP,    BIND_MOD_ALT,  "nudge_up",         "Alt+↑"},
+        {BindInputType::Keyboard, GLFW_KEY_DOWN,  BIND_MOD_ALT,  "nudge_down",       "Alt+↓"},
         {BindInputType::Wheel,    0, BIND_MOD_NONE, "wheel_zoom",   "滚轮=缩放"},
         {BindInputType::Wheel,    0, BIND_MOD_CTRL, "wheel_switch", "Ctrl+滚轮=切图"},
+        {BindInputType::Keyboard, GLFW_KEY_LEFT,  BIND_MOD_SHIFT, "video_seek_back", "Shift+←"},
+        {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_SHIFT, "video_seek_fwd",  "Shift+→"},
+        {BindInputType::Keyboard, GLFW_KEY_UP,    BIND_MOD_SHIFT, "video_speed_up",  "Shift+↑"},
+        {BindInputType::Keyboard, GLFW_KEY_DOWN,  BIND_MOD_SHIFT, "video_speed_dn",  "Shift+↓"},
 
         // View
-        {BindInputType::Keyboard, GLFW_KEY_R,     BIND_MOD_NONE, "rotate_right",  "R"},
-        {BindInputType::Keyboard, GLFW_KEY_R,     BIND_MOD_SHIFT, "rotate_left",   "Shift+R"},
+        {BindInputType::Keyboard, GLFW_KEY_R,     BIND_MOD_NONE, "rotate_right",     "R"},
+        {BindInputType::Keyboard, GLFW_KEY_R,     BIND_MOD_SHIFT,"rotate_left",      "Shift+R"},
+        {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_CTRL|BIND_MOD_ALT, "rotate_cw_fine",  "Ctrl+Alt+→"},
+        {BindInputType::Keyboard, GLFW_KEY_LEFT,  BIND_MOD_CTRL|BIND_MOD_ALT, "rotate_ccw_fine", "Ctrl+Alt+←"},
+        {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_CTRL, "rotate_cw_90",     "Ctrl+→"},
+        {BindInputType::Keyboard, GLFW_KEY_LEFT,  BIND_MOD_CTRL, "rotate_ccw_90",    "Ctrl+←"},
 
         // Editing
-        {BindInputType::Keyboard, GLFW_KEY_S,     BIND_MOD_NONE, "save_image",    "S"},
-        {BindInputType::Keyboard, GLFW_KEY_C,     BIND_MOD_CTRL, "copy_curve",    "Ctrl+C"},
-        {BindInputType::Keyboard, GLFW_KEY_X,     BIND_MOD_CTRL, "cut_curve",     "Ctrl+X"},
-        {BindInputType::Keyboard, GLFW_KEY_V,     BIND_MOD_CTRL, "paste_curve",   "Ctrl+V"},
-        {BindInputType::Keyboard, GLFW_KEY_Z,     BIND_MOD_CTRL, "undo",          "Ctrl+Z"},
-        {BindInputType::Keyboard, GLFW_KEY_Y,     BIND_MOD_CTRL, "redo",          "Ctrl+Y"},
-        {BindInputType::Keyboard, GLFW_KEY_D,     BIND_MOD_NONE, "delete_curve",  "D"},
+        {BindInputType::Keyboard, GLFW_KEY_S,     BIND_MOD_CTRL, "save_image",       "Ctrl+S"},
+        {BindInputType::Keyboard, GLFW_KEY_C,     BIND_MOD_CTRL, "copy_curve",       "Ctrl+C"},
+        {BindInputType::Keyboard, GLFW_KEY_X,     BIND_MOD_CTRL, "cut_curve",        "Ctrl+X"},
+        {BindInputType::Keyboard, GLFW_KEY_V,     BIND_MOD_CTRL, "paste_curve",      "Ctrl+V"},
+        {BindInputType::Keyboard, GLFW_KEY_Z,     BIND_MOD_CTRL, "undo",             "Ctrl+Z"},
+        {BindInputType::Keyboard, GLFW_KEY_Z,     BIND_MOD_CTRL|BIND_MOD_SHIFT, "redo", "Shift+Ctrl+Z"},
+        {BindInputType::Keyboard, GLFW_KEY_Y,     BIND_MOD_CTRL, "redo",             "Ctrl+Y"},
+        {BindInputType::Keyboard, GLFW_KEY_D,     BIND_MOD_NONE, "delete_curve",     "D"},
         {BindInputType::Keyboard, GLFW_KEY_D,     BIND_MOD_SHIFT,"delete_all_curves","Shift+D"},
+        {BindInputType::Keyboard, GLFW_KEY_DELETE,BIND_MOD_NONE, "delete_file",      "Del"},
 
         // Display
-        {BindInputType::Keyboard, GLFW_KEY_B,     BIND_MOD_NONE, "toggle_overlay","B"},
-        {BindInputType::Keyboard, GLFW_KEY_W,     BIND_MOD_NONE, "toggle_wind",   "W"},
-        {BindInputType::Keyboard, GLFW_KEY_F11,   BIND_MOD_NONE, "screenshot",    "F11"},
+        {BindInputType::Keyboard, GLFW_KEY_B,     BIND_MOD_NONE, "toggle_overlay",   "B"},
+        {BindInputType::Keyboard, GLFW_KEY_W,     BIND_MOD_NONE, "toggle_wind",      "W"},
+        {BindInputType::Keyboard, GLFW_KEY_F11,   BIND_MOD_NONE, "screenshot",       "F11"},
+        {BindInputType::Keyboard, GLFW_KEY_SPACE, BIND_MOD_NONE, "toggle_pause",     "Space"},
 
         // Window
-        {BindInputType::Keyboard, GLFW_KEY_S,     BIND_MOD_CTRL, "resident_mode", "Ctrl+S"},
-        {BindInputType::Keyboard, GLFW_KEY_ESCAPE,BIND_MOD_NONE, "exit",          "Esc"},
-        {BindInputType::Keyboard, GLFW_KEY_ENTER, BIND_MOD_NONE, "exit",          "Enter"},
-        {BindInputType::Keyboard, GLFW_KEY_Q,     BIND_MOD_NONE, "exit",          "Q"},
+        {BindInputType::Keyboard, GLFW_KEY_S,     BIND_MOD_NONE, "resident_mode",    "S"},
+        {BindInputType::Keyboard, GLFW_KEY_ESCAPE,BIND_MOD_NONE, "exit",             "Esc"},
+        {BindInputType::Keyboard, GLFW_KEY_ENTER, BIND_MOD_NONE, "exit",             "Enter"},
+        {BindInputType::Keyboard, GLFW_KEY_Q,     BIND_MOD_NONE, "exit",             "Q"},
 
         // Settings — FIXED
-        {BindInputType::Keyboard, GLFW_KEY_F1,    BIND_MOD_NONE, "toggle_settings","F1 (固定)"},
+        {BindInputType::Keyboard, GLFW_KEY_F1,    BIND_MOD_NONE, "toggle_settings",  "F1 (固定)"},
     };
 }
 
@@ -208,7 +239,7 @@ void KeyBindSystem::loadFromJson(const std::string& jsonPath) {
         json j; ifs >> j;
         if (!j.contains("keybindings")) return;
 
-        // Clear non-fixed bindings, load from JSON
+        // Load user bindings from JSON
         std::vector<KeyBinding> loaded;
         for (auto& el : j["keybindings"]) {
             KeyBinding b;
@@ -220,13 +251,34 @@ void KeyBindSystem::loadFromJson(const std::string& jsonPath) {
             loaded.push_back(b);
         }
         if (!loaded.empty()) {
-            // Keep fixed bindings, replace the rest
-            std::vector<KeyBinding> fixed;
-            for (auto& b : m_bindings) {
-                if (isFixedBinding(b.action)) fixed.push_back(b);
+            // Merge strategy: Keep fixed bindings always.
+            // For non-fixed: start with defaults, then overlay user's JSON bindings.
+            // User JSON completely replaces defaults for actions that user has customized,
+            // but defaults are kept for actions not mentioned in JSON.
+            
+            // Step 1: Collect which actions the user has defined in JSON
+            std::set<std::string> userActions;
+            for (auto& b : loaded) {
+                userActions.insert(b.action);
             }
-            m_bindings = fixed;
-            for (auto& b : loaded) m_bindings.push_back(b);
+            
+            // Step 2: Start with fixed + default bindings for actions NOT in JSON
+            std::vector<KeyBinding> merged;
+            for (auto& b : m_bindings) {
+                if (isFixedBinding(b.action)) {
+                    merged.push_back(b);  // Always keep fixed
+                } else if (userActions.find(b.action) == userActions.end()) {
+                    merged.push_back(b);  // Keep default for actions not in JSON
+                }
+                // Actions in JSON will be added from loaded below
+            }
+            
+            // Step 3: Add all user-loaded bindings
+            for (auto& b : loaded) {
+                merged.push_back(b);
+            }
+            
+            m_bindings = merged;
         }
     } catch (...) {}
 }
