@@ -83,7 +83,21 @@ static std::string getVideoFrameSaveDir() {
 }
 
 // stb_image_write函数声明（实现在test_runner.cpp，链接期可用）
-extern "C" int stbi_write_png(char const *filename, int w, int h, int comp, const void *data, int stride_in_bytes);
+extern "C" int stbi_write_png_to_func(void *func, void *context, int w, int h, int comp, const void *data, int stride_in_bytes);
+
+// UTF-8 → UTF-16
+static std::wstring utf8ToWide(const std::string& s) {
+    if (s.empty()) return L"";
+    int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    std::wstring ws(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), ws.data(), len);
+    return ws;
+}
+
+// stbi write callback: 写入FILE*
+static void stbiWriteCallback(void *context, void *data, int size) {
+    fwrite(data, 1, size, (FILE*)context);
+}
 
 void saveVideoFrame() {
     auto& v = g_viewer;
@@ -95,7 +109,8 @@ void saveVideoFrame() {
     if (!v.videoPlayer->renderToSW(pixels.data(), fw, fh)) return;
 
     std::string dir = getVideoFrameSaveDir();
-    fs::create_directories(dir);
+    std::wstring wDir = utf8ToWide(dir);
+    std::filesystem::create_directories(std::filesystem::path(wDir));
     std::string stem = fs::path(v.images.source(v.images.currentIndex())).stem().string();
     double pos = v.videoPlayer->position();
     int totalMs = (int)(pos * 1000);
@@ -104,12 +119,19 @@ void saveVideoFrame() {
     std::string filename = stem + "_" + timeStr + ".png";
     std::string outPath = dir + "\\" + filename;
     int dup = 1;
-    while (fs::exists(outPath)) {
+    while (std::filesystem::exists(std::filesystem::path(utf8ToWide(outPath)))) {
         filename = stem + "_" + timeStr + "_" + std::to_string(dup++) + ".png";
         outPath = dir + "\\" + filename;
     }
-    if (stbi_write_png(outPath.c_str(), fw, fh, 4, pixels.data(), fw * 4)) {
+    // 用 _wfopen 打开（支持Unicode路径），stbi_write_png_to_func 写入
+    std::wstring wOutPath = utf8ToWide(outPath);
+    FILE* fp = _wfopen(wOutPath.c_str(), L"wb");
+    if (fp && stbi_write_png_to_func(stbiWriteCallback, fp, fw, fh, 4, pixels.data(), fw * 4)) {
+        fclose(fp);
         v.showToast(std::string(_("视频截帧")) + " -> " + filename);
+    } else {
+        if (fp) fclose(fp);
+        v.showToast(std::string(_("视频截帧")) + " FAILED");
     }
 }
 
