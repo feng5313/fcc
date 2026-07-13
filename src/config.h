@@ -24,18 +24,18 @@ struct IccConfig {
   int clickThresholdMs = 500;  // 点击检测阈值（毫秒）
   float dragThreshold = 3.0f;  // 拖拽检测阈值（像素）
   float keyHoldDelay = 0.3f;   // 长按切图延迟（秒）：按住超过此时长开始连续切图
-  float keyRepeatRate = 10.0f; // 连续切图速率（张/秒）
+  float keyRepeatRate = 20.0f; // 连续切图速率（张/秒）
 
   // UI
   int infoBarDurationMs = 1000;   // 信息栏可见持续时间（毫秒）
   float zoomAnimDuration = 0.15f; // 平滑缩放动画时长（秒）
 
   // 窗口
-  bool alwaysOnTop = true; // 窗口始终置顶
-  bool vsync = false; // 垂直同步（true=开, false=关，默认关以最高帧率运行）
+  bool alwaysOnTop = false; // 窗口始终置顶
+  bool vsync = true; // 垂直同步（true=开, false=关）
 
   // 小图跳过阈值（跳过小于当前图 50% 的图片）
-  float smallImageSkipRatio = 0.5f;
+  float smallImageSkipRatio = 0.36f;
 
   // 贝塞尔曲线覆盖层
   int bezierControlPoints = 8;      // 每条曲线的控制点数量
@@ -44,22 +44,20 @@ struct IccConfig {
   // 物理
   float sbGravity = 9.8f; // 重力加速度(m/s²): 固定9.8
   int physicsFps = 90;    // 物理引擎固定迭代帧率(与显示帧率无关)
-  float sbScale = 0.1f;   // 物理缩放: 1 NDC = 此值米
+  float sbScale = 0.27f;   // 物理缩放: 1 NDC = 此值米
   float sbMass =
-      50.0f; // 柔体总质量(kg): 单质点质量 = sbMass / physDiv² (固定密度, 与曲线面积无关)
-  int sbMeshDivisions = 128;
+      60.0f; // 柔体总质量(kg): 单质点质量 = sbMass / physDiv² (固定密度, 与曲线面积无关)
+  int sbMeshDivisions = 256;
   int meshDivisions = 512;         // 渲染网格细分数(物理网格≤256由bilinear插值)
-  int sbIterations = 3;            // PBD距离约束迭代
-  float sbDamping = 0.003f;        // 阻尼系数(0=无阻尼/永振荡, 0.003=微弹,
-                                   // 0.01=明显阻尼, 1=瞬间停止)
-  float sbPokeStrength = 0.002f;   // 戳刺力度(m)
-  float sbStiffness = 0.88f;       // PBD约束刚度(0~1): 保持相邻间距
-  float sbSpringK = 16.0f;         // 位置弹簧刚度(N/m): rest=原图=重力平衡
-  float sbInitialImpulse = 0.002f; // 初始冲量(米): prevY偏移, 模拟重力释放
-  float sbDragInfluence = 0.36f;   // 拖拽惯性(m/s²)
-  float sbNestingMassMult = 2.0f;  // 嵌套曲线质量倍率: 每嵌套层内框质量乘以此值
-  float sbDomeHeight = 0.2f; // 柔体穹顶中心高度(米): 球冠模型, 球半径R=0.1m固定
-                             // h=0.1→半球(边缘垂直), h<0.1→浅穹顶, h>0.1→超半球
+  int sbIterations = 4;            // PBD距离约束迭代
+  float sbDamping = 0.12f;        // 阻尼比zeta(0~1): 0.05=微弹, 0.15=果冻感, 0.3=较快恢复
+  float sbPokeStrength = 0.004f;   // 戳刺力度(m)
+  float sbStiffness = 0.6f;       // PBD约束刚度(0~1): 保持相邻间距
+  float sbSpringK = 0.28f;        // 位置弹簧刚度(N/m): rest=原图=重力平衡
+  float sbInitialImpulse = 0.0028f; // 初始冲量(米): prevY偏移, 模拟重力释放
+  float sbDragInfluence = 0.4f;   // 拖拽惯性(m/s²)
+  float sbNestingMassMult = 3.0f;  // 嵌套曲线质量倍率: 每嵌套层内框质量乘以此值
+  float sbDomeHeight = 0.043f; // 柔体穹顶中心高度(米): 线框范围内柔体凸出程度
 
   // 柔体间碰撞 (参考softbodies project)
   int sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
@@ -69,36 +67,35 @@ struct IccConfig {
 
   // 全图布料模式 (无曲线时: 整张图片作为布料)
   // 独立于曲线柔体参数, 模拟真实布料物理
-  bool clothEnabled = false;     // 全图布料开关(默认关)
-  int sbClothMeshDivisions = 16; // 布料物理网格细分数(16=16×16=256质点, 轻量)
-  float sbClothMass = 0.5f;      // 布料总质量(kg): 单质点质量 = sbClothMass /
-                                 // (sbClothMeshDivisions²)
+  bool clothEnabled = true;     // 全图布料开关(默认开)
+  int sbClothMeshDivisions = 64; // 布料物理网格细分数(64=64×64=4096质点)
+  float sbClothMass = 0.28f;      // 布料总质量(kg): 单质点质量 = sbClothMass /
+                                  // (sbClothMeshDivisions²)
   float sbClothDamping =
-      0.02f; // 布料阻尼(0=永振荡, 0.02=微弹, 0.1=明显阻尼, 1=瞬间停止)
-  float sbClothSpringK = 2.0f;   // 布料弹簧刚度(N/m): 回弹力, 越小越柔软
-  float sbClothStiffness = 0.8f; // 布料PBD约束刚度(0~1): 保持网格形状
+      0.28f; // 布料阻尼比zeta: 快速恢复(1-2秒停止)
+  float sbClothSpringK = 0.66f;   // 布料弹簧刚度(N/m): 回弹力
+  float sbClothStiffness = 0.80f; // 布料PBD约束刚度(0~1): 保持网格形状
   float sbClothDragInfluence =
-      0.5f; // 布料拖拽惯性(m/s²): 拖动时内部质点滞后程度
+      6.0f; // 布料拖拽惯性: 拖动时内部质点滞后程度
   float sbClothInitialImpulse =
-      0.0f; // 布料初始冲量: 0=无, >0=打开图片时轻微晃动
+      0.006f; // 布料初始冲量(米): 打开时轻微晃动
 
   // 布料模式右键拖拽参数 (独立于曲线模式)
-  float sbClothRmbDragBreak = 0.3f;    // 布料右键拖拽截断距离(归一化NDC)
-  float sbClothRmbDragRadius = 0.15f;  // 布料右键拖拽影响半径(归一化坐标)
-  float sbClothRmbDragStrength = 0.3f; // 布料右键拖拽力度(0~1)
-  float sbClothRmbImpulse = 0.12f;     // 布料右键单击深度冲量(米)
+  float sbClothRmbDragBreak = 0.0562f;  // 布料右键拖拽截断距离(米)
+  float sbClothRmbDragRadius = 0.08f;   // 布料右键拖拽影响半径(米)
+  float sbClothRmbDragStrength = 0.99f; // 布料右键拖拽力度(0~1)
+  float sbClothRmbImpulse = 0.008f;     // 布料右键单击冲量(米)
   float sbClothRmbImpulseRadius =
-      0.055f;                // 布料右键单击冲量影响半径(归一化坐标)
-  float sbMaxStretch = 1.3f; // 柔体质点间最大拉伸倍率(相邻距离最多拉长此倍)
-  float sbClothMaxStretch = 1.3f; // 布料质点间最大拉伸倍率
+      0.036f;                // 布料右键单击影响半径(米)
+  float sbMaxStretch = 1.10f; // 柔体质点间最大拉伸倍率(相邻距离最多拉长此倍)
+  float sbClothMaxStretch = 1.10f; // 布料质点间最大拉伸倍率
 
   // 右键交互
-  float sbRmbImpulse = 1.6f;         // 右键单击深度冲量(米): 由画面外向画面里
-  float sbRmbImpulseRadius = 0.055f; // 右键单击冲量影响半径(归一化坐标)
-  float sbRmbDragBreak =
-      0.18f; // 右键拖拽截断距离(归一化NDC): 中心质点位移超过此值则释放
-  float sbRmbDragRadius = 0.12f;   // 右键拖拽影响半径(归一化坐标): 高斯衰减范围
-  float sbRmbDragStrength = 0.36f; // 右键拖拽力度(0~1): 质点追随鼠标的速度系数
+  float sbRmbImpulse = 0.013f;        // 右键单击冲量(米): 中心最大位移
+  float sbRmbImpulseRadius = 0.03f;   // 右键单击影响半径(米)
+  float sbRmbDragBreak = 0.160f;      // 右键拖拽截断距离(米): 超过则释放
+  float sbRmbDragRadius = 0.06f;      // 右键拖拽影响半径(米)
+  float sbRmbDragStrength = 1.9f;     // 右键拖拽力度(0~1): 每步追上目标
   float rmbHoldDuration = 0.5f;    // 右键长按判定时长(秒): 按住超过此值触发切换
 
   // 图片另存为
@@ -127,12 +124,12 @@ struct IccConfig {
 
   // 微风 (Wind) — 随机向所有柔体施加持续力, 模拟微风拂面效果
   bool windEnabled = true;           // 微风开关(默认开), 运行时按W键切换
-  float windIntervalMin = 1.0f;      // 微风随机间隔最小值(秒)
-  float windIntervalMax = 3.0f;      // 微风随机间隔最大值(秒)
-  float windForceMin = 0.0005f;      // 微风随机力最小值(牛顿)
-  float windForceMax = 0.0009f;      // 微风随机力最大值(牛顿)
-  float windDuration = 2.0f;         // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
-  float windDirection = 3.0f;        // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
+  float windIntervalMin = 0.0f;      // 微风随机间隔最小值(秒)
+  float windIntervalMax = 0.1f;      // 微风随机间隔最大值(秒)
+  float windForceMin = 0.0001f;      // 微风随机力最小值(牛顿)
+  float windForceMax = 0.0003f;      // 微风随机力最大值(牛顿)
+  float windDuration = 0.3f;         // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
+  float windDirection = 8.0f;        // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
 
   // 插件动态加载
   bool opencvPluginEnabled = true; // OpenCV SR插件开关（默认开）
