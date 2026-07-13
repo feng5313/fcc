@@ -668,26 +668,6 @@ static void processKeyboard(double curTime) {
   if (qNow && !g_keyWasDown[81])
     v.shouldExit = true;
   g_keyWasDown[81] = qNow;
-  // ========================================================================
-  // F1：打开键鼠设置界面（固定绑定，不可重绑定）
-  // F10：打开/关闭设置界面（固定绑定，不可重绑定）
-  // ========================================================================
-  if (f1Now && !g_f1WasDownGlobal) {
-    if (isSettingsOpen())
-      closeSettings();
-    else
-      openSettingsToTab(2);  // 2 = Input tab (键鼠设置)
-  }
-  g_f1WasDownGlobal = f1Now;
-
-  static bool g_f10WasDownGlobal = false;
-  if (f10Now && !g_f10WasDownGlobal) {
-    if (isSettingsOpen())
-      closeSettings();
-    else
-      openSettingsToTab(0);  // 0 = Display tab (显示)
-  }
-  g_f10WasDownGlobal = f10Now;
 
   // 如果要退出了，不需要处理后续
   if (v.shouldExit) return;
@@ -727,6 +707,10 @@ static void processKeyboard(double curTime) {
     } else if (action == "screenshot") {
       // 视频截帧（仅视频/GIF有效，看图时无效）
       if (v.isVideo || v.isAnimatedGif) saveVideoFrame();
+    } else if (action == "toggle_settings") {
+      if (isSettingsOpen()) closeSettings(); else openSettingsToTab(0);
+    } else if (action == "toggle_keybind_settings") {
+      if (isSettingsOpen()) closeSettings(); else openSettingsToTab(2);
     } else if (action == "rotate_right") {
       rotateBy90(90);
       int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
