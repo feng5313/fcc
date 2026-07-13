@@ -28,10 +28,12 @@ static json s_userSettings;  // user overrides from icc.json
 // Tab selection
 enum class SettingsTab { Display, Physics, Input, Plugins };
 static SettingsTab s_currentTab = SettingsTab::Display;
+static bool s_forceTabSwitch = false;  // one-shot: force switch next frame
 
 // Open settings window to a specific tab
-void openSettingsToTab(SettingsTab tab) {
+static void openSettingsToTab(SettingsTab tab) {
     s_currentTab = tab;
+    s_forceTabSwitch = true;
     s_settingsOpen = true;
 }
 
@@ -340,20 +342,20 @@ void renderSettingsWindow() {
     if (!s_settingsOpen) return;
 
     auto& v = g_viewer;
-    // Window size: responsive, centered
+    // Window size: responsive
     float winW = std::min(900.0f, v.screenW * 0.8f);
     float winH = std::min(600.0f, v.screenH * 0.8f);
+    // 窗口中心 = 图片中心
+    float imgCX = v.screenW * 0.5f + v.offsetX;
+    float imgCY = v.screenH * 0.5f + v.offsetY;
     ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowPos(ImVec2(v.screenW * 0.1f, v.screenH * 0.1f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(imgCX - winW * 0.5f, imgCY - winH * 0.5f), ImGuiCond_Appearing);
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
-    ImGui::Begin(_("设置"), &s_settingsOpen, flags);
-
-    // Tab bar — 4 tabs only
     if (ImGui::BeginTabBar("##SettingsTabs")) {
         // ---- 显示相关 (显示+缩放+阴影+交互+语言) ----
         if (ImGui::BeginTabItem(_("显示"), nullptr,
-            (s_currentTab == SettingsTab::Display) ? ImGuiTabItemFlags_SetSelected : 0)) {
+            (s_forceTabSwitch && s_currentTab == SettingsTab::Display) ? ImGuiTabItemFlags_SetSelected : 0)) {
             s_currentTab = SettingsTab::Display;
             ImGui::BeginChild("##DisplayScroll", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("显示"));
@@ -404,7 +406,7 @@ void renderSettingsWindow() {
 
         // ---- 物理相关 (柔体+布料+微风) ----
         if (ImGui::BeginTabItem(_("物理"), nullptr,
-            (s_currentTab == SettingsTab::Physics) ? ImGuiTabItemFlags_SetSelected : 0)) {
+            (s_forceTabSwitch && s_currentTab == SettingsTab::Physics) ? ImGuiTabItemFlags_SetSelected : 0)) {
             s_currentTab = SettingsTab::Physics;
             ImGui::BeginChild("##PhysicsScroll", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("柔体"));
@@ -445,14 +447,16 @@ void renderSettingsWindow() {
         }
 
         // ---- 键鼠设置 ----
-        if (ImGui::BeginTabItem(_("键鼠设置"))) {
+        if (ImGui::BeginTabItem(_("键鼠设置"), nullptr,
+            (s_forceTabSwitch && s_currentTab == SettingsTab::Input) ? ImGuiTabItemFlags_SetSelected : 0)) {
             s_currentTab = SettingsTab::Input;
             keybinds().renderTab();
             ImGui::EndTabItem();
         }
 
         // ---- 插件相关 ----
-        if (ImGui::BeginTabItem(_("插件"))) {
+        if (ImGui::BeginTabItem(_("插件"), nullptr,
+            (s_forceTabSwitch && s_currentTab == SettingsTab::Plugins) ? ImGuiTabItemFlags_SetSelected : 0)) {
             s_currentTab = SettingsTab::Plugins;
             configCheckbox(_("MPV视频插件"), &g_config.mpvPluginEnabled);
             configCheckbox(_("OpenCV SR插件"), &g_config.opencvPluginEnabled);
@@ -470,6 +474,7 @@ void renderSettingsWindow() {
 
         ImGui::EndTabBar();
     }
+    s_forceTabSwitch = false;  // one-shot consumed
 
     ImGui::Separator();
 

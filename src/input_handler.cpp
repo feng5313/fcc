@@ -435,6 +435,25 @@ static void processKeyboard(double curTime) {
     return;
   }
 
+  // 设置窗口打开时：除了F1/Esc，其他键盘事件不透传到图片/视频
+  if (isSettingsOpen()) {
+    // F1切换设置窗口
+    static bool s_f1WasDownSettings = false;
+    bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
+    if (f1Now && !s_f1WasDownSettings) {
+      toggleSettings();
+    }
+    s_f1WasDownSettings = f1Now;
+    // Esc关闭设置窗口
+    static bool s_escWasDownSettings = false;
+    bool escNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+    if (escNow && !s_escWasDownSettings) {
+      closeSettings();
+    }
+    s_escWasDownSettings = escNow;
+    return;  // 其他所有按键不处理
+  }
+
   // 驻留模式：鼠标不在图片区域内时，所有键盘事件透传给桌面，不处理
   if (v.residentMode) {
     POINT cp;
@@ -449,17 +468,8 @@ static void processKeyboard(double curTime) {
   bool exitKeyNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) ||
                     (GetAsyncKeyState(VK_RETURN) & 0x8000) ||
                     (GetAsyncKeyState(0x51) & 0x8000); // 0x51 = 'Q'
-  // Esc键特殊处理：设置窗口打开时只关闭窗口，不退出程序
-  bool isEscOnly = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) &&
-                   !(GetAsyncKeyState(VK_RETURN) & 0x8000) &&
-                   !(GetAsyncKeyState(0x51) & 0x8000);
-  if (exitKeyNow && !s_exitKeyDown) {
-    if (isEscOnly && isSettingsOpen()) {
-      closeSettings();
-    } else {
-      v.shouldExit = true;
-    }
-  }
+  if (exitKeyNow && !s_exitKeyDown)
+    v.shouldExit = true;
   s_exitKeyDown = exitKeyNow;
 
   // 空格：切换视频暂停/播放（边缘触发）
