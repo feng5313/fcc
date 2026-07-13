@@ -270,6 +270,8 @@ bool settingsConsumesInput() {
 static bool s_contextMenuOpen = false;
 
 void renderContextMenu() {
+    // Must be called within the same window as OpenPopup (##icc)
+    // renderer.cpp calls this before ImGui::End() for ##icc
     if (ImGui::BeginPopup("##ContextMenu")) {
         s_contextMenuOpen = true;
         if (ImGui::MenuItem(_("设置"), "F1")) {
@@ -301,7 +303,8 @@ void renderContextMenu() {
         }
         ImGui::Separator();
         if (ImGui::MenuItem(_("键鼠设置"), "")) {
-            openSettingsToTab(SettingsTab::Input);
+            s_currentTab = SettingsTab::Input;
+            s_settingsOpen = true;
             ImGui::CloseCurrentPopup();
         }
         ImGui::Separator();

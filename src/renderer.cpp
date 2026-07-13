@@ -381,7 +381,7 @@ void renderFrame() {
         ImGui::PopStyleColor();
     }
 
-    // 右键菜单（OpenPopup和BeginPopup必须在同一窗口ID栈内）
+    // 右键菜单（OpenPopup + BeginPopup + 菜单项必须全部在##icc End之前）
     extern void settingsTryOpenContextMenu();
     settingsTryOpenContextMenu();
     extern void renderContextMenu();
