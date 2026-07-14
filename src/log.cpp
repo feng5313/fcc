@@ -5,7 +5,7 @@
 #include "log.h"
 
 #include <cstdio>
-#include <cstring>
+#include <cstdarg>
 #include <atomic>
 
 #ifdef _WIN32
@@ -24,7 +24,6 @@ void setDebugEnabled(bool enabled) {
     g_debugEnabled.store(enabled);
 #ifdef _WIN32
     if (enabled) {
-        // debug模式开启时清空旧日志，重新开始
         char tmp[512];
         DWORD len = GetTempPathA(sizeof(tmp), tmp);
         if (len > 0 && len < sizeof(tmp) - 20) {
@@ -39,28 +38,15 @@ void setDebugEnabled(bool enabled) {
 void dbgPrint(const char* fmt, ...) {
     if (!g_debugEnabled.load()) return;
 
-    char msg[4096];
-    char buf[4200];
-
-    // 时间戳前缀
-#ifdef _WIN32
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    int prefixLen = snprintf(msg, sizeof(msg), "%02d:%02d:%02d.%03d ",
-        st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-#else
-    int prefixLen = snprintf(msg, sizeof(msg), "");
-#endif
-
+    char buf[4096];
     va_list args;
     va_start(args, fmt);
-    int n = vsnprintf(msg + prefixLen, sizeof(msg) - prefixLen, fmt, args);
+    int n = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
     if (n <= 0) return;
-    n += prefixLen;
 
 #ifdef _WIN32
-    OutputDebugStringA(msg);
+    OutputDebugStringA(buf);
     static FILE* s_log = nullptr;
     if (!s_log) {
         char tmp[512];
@@ -70,8 +56,8 @@ void dbgPrint(const char* fmt, ...) {
             s_log = fopen(tmp, "a");
         }
     }
-    if (s_log) { fwrite(msg, 1, (size_t)n, s_log); fflush(s_log); }
+    if (s_log) { fwrite(buf, 1, (size_t)n, s_log); fflush(s_log); }
 #endif
 
-    fwrite(msg, 1, (size_t)n, stderr);
+    fwrite(buf, 1, (size_t)n, stderr);
 }
