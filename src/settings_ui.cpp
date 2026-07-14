@@ -698,16 +698,16 @@ void renderSettingsWindow() {
     auto& v = g_viewer;
 
 
-    // 宽度固定为800像素，高度固定为1280像素
+    // 宽度默认800像素，高度默认1280像素，可调节
     float initW = 800.0f;
     float initH = 1280.0f;
     float imgCX = v.screenW * 0.5f + v.offsetX;
     float imgCY = v.screenH * 0.5f + v.offsetY;
-    ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Always);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(initW, initH), ImVec2(initW, initH));
+    ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(400, 300), ImVec2(v.screenW, v.screenH));
     ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY * 0.5f), ImGuiCond_FirstUseEver);
 
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize;
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
     ImGui::Begin((std::string(_("设置")) + "###SettingsWin").c_str(), &s_settingsOpen, flags);
 
     // Record settings window rect for click-outside detection
