@@ -356,13 +356,14 @@ void PluginHost::scanPlugins(const std::string& dir) {
 
         std::string name = entry.path().filename().string();
 
-        // Skip runtime dependency DLLs
+        // Skip runtime dependency DLLs and legacy plugins (loaded separately)
         if (name.find("libmpv") != std::string::npos) continue;
         if (name.find("opencv") != std::string::npos) continue;
         if (name.find("cudnn") != std::string::npos) continue;
         if (name.find("cudart") != std::string::npos) continue;
         if (name.find("cublas") != std::string::npos) continue;
         if (name.find("cufft") != std::string::npos) continue;
+        if (name.find("icc_sr_plugin") != std::string::npos) continue; // legacy SR
 
         // Check if name starts with "icc_"
         if (name.find("icc_") != 0) continue;
