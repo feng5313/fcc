@@ -80,6 +80,10 @@ public:
     // Convenience: find first action (for backward compat / single-action cases)
     std::string findAction(BindInputType type, int key, int modifiers) const;
 
+    // Find the first shortcut string for an action name (e.g., "toggle_settings" → "F10")
+    // Returns "" if no binding found
+    std::string shortcutForAction(const std::string& action) const;
+
     // Check how many actions share this binding combination
     int countActionsForKey(BindInputType type, int key, int modifiers) const;
 

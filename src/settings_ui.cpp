@@ -383,35 +383,59 @@ void renderContextMenu() {
         s_contextMenuOpen = true;
 
         // ---- 导航 ----
-        if (ImGui::MenuItem(_("下一张"), "→")) {
-            showImageSkipSmall(1);
-            ImGui::CloseCurrentPopup();
+        {
+            std::string sc = keybinds().shortcutForAction("next_image");
+            if (sc.empty()) sc = "→";
+            if (ImGui::MenuItem(_("下一张"), sc.c_str())) {
+                showImageSkipSmall(1);
+                ImGui::CloseCurrentPopup();
+            }
         }
-        if (ImGui::MenuItem(_("上一张"), "←")) {
-            showImageSkipSmall(-1);
-            ImGui::CloseCurrentPopup();
+        {
+            std::string sc = keybinds().shortcutForAction("prev_image");
+            if (sc.empty()) sc = "←";
+            if (ImGui::MenuItem(_("上一张"), sc.c_str())) {
+                showImageSkipSmall(-1);
+                ImGui::CloseCurrentPopup();
+            }
         }
 
         ImGui::Separator();
 
         // ---- 视图变换（子菜单） ----
-        if (ImGui::BeginMenu(_("视图变换"))) {  // 视图变换
-            if (ImGui::MenuItem(_("顺时针旋转90°"), "R")) {
-                rotateBy90(90.0f);
-                ImGui::CloseCurrentPopup();
+        if (ImGui::BeginMenu(_("视图变换"))) {
+            {
+                std::string sc = keybinds().shortcutForAction("rotate_right");
+                if (sc.empty()) sc = "R";
+                if (ImGui::MenuItem(_("顺时针旋转90°"), sc.c_str())) {
+                    rotateBy90(90.0f);
+                    ImGui::CloseCurrentPopup();
+                }
             }
-            if (ImGui::MenuItem(_("逆时针旋转90°"), "Shift+R")) {
-                rotateBy90(-90.0f);
-                ImGui::CloseCurrentPopup();
+            {
+                std::string sc = keybinds().shortcutForAction("rotate_left");
+                if (sc.empty()) sc = "Shift+R";
+                if (ImGui::MenuItem(_("逆时针旋转90°"), sc.c_str())) {
+                    rotateBy90(-90.0f);
+                    ImGui::CloseCurrentPopup();
+                }
             }
             ImGui::Separator();
-            if (ImGui::MenuItem(_("放大"), "+")) {
-                applyZoomFactor(g_config.keyboardZoomFactor);
-                ImGui::CloseCurrentPopup();
+            {
+                std::string sc = keybinds().shortcutForAction("zoom_in");
+                if (sc.empty()) sc = "+";
+                if (ImGui::MenuItem(_("放大"), sc.c_str())) {
+                    applyZoomFactor(g_config.keyboardZoomFactor);
+                    ImGui::CloseCurrentPopup();
+                }
             }
-            if (ImGui::MenuItem(_("缩小"), "-")) {
-                applyZoomFactor(1.0f / g_config.keyboardZoomFactor);
-                ImGui::CloseCurrentPopup();
+            {
+                std::string sc = keybinds().shortcutForAction("zoom_out");
+                if (sc.empty()) sc = "-";
+                if (ImGui::MenuItem(_("缩小"), sc.c_str())) {
+                    applyZoomFactor(1.0f / g_config.keyboardZoomFactor);
+                    ImGui::CloseCurrentPopup();
+                }
             }
             if (ImGui::MenuItem(_("适应窗口"), nullptr)) {
                 v.targetScale = 0;  // 触发auto-fit
@@ -437,31 +461,51 @@ void renderContextMenu() {
         if (isVid && v.videoPlayer) {
             ImGui::Separator();
             if (ImGui::BeginMenu(_("视频控制"))) {
-                if (ImGui::MenuItem(v.videoPlayer->isPaused() ? _("播放") : _("暂停"), "Space")) {
-                    v.videoPlayer->togglePause();
-                    ImGui::CloseCurrentPopup();
+                {
+                    std::string sc = keybinds().shortcutForAction("toggle_pause");
+                    if (sc.empty()) sc = "Space";
+                    if (ImGui::MenuItem(v.videoPlayer->isPaused() ? _("播放") : _("暂停"), sc.c_str())) {
+                        v.videoPlayer->togglePause();
+                        ImGui::CloseCurrentPopup();
+                    }
                 }
                 ImGui::Separator();
-                if (ImGui::MenuItem(_("后退 5秒"), "Shift+←")) {
-                    v.videoPlayer->seekRelative(-5.0);
-                    ImGui::CloseCurrentPopup();
+                {
+                    std::string sc = keybinds().shortcutForAction("video_seek_back");
+                    if (sc.empty()) sc = "Shift+←";
+                    if (ImGui::MenuItem(_("后退 5秒"), sc.c_str())) {
+                        v.videoPlayer->seekRelative(-5.0);
+                        ImGui::CloseCurrentPopup();
+                    }
                 }
-                if (ImGui::MenuItem(_("前进 5秒"), "Shift+→")) {
-                    v.videoPlayer->seekRelative(5.0);
-                    ImGui::CloseCurrentPopup();
+                {
+                    std::string sc = keybinds().shortcutForAction("video_seek_fwd");
+                    if (sc.empty()) sc = "Shift+→";
+                    if (ImGui::MenuItem(_("前进 5秒"), sc.c_str())) {
+                        v.videoPlayer->seekRelative(5.0);
+                        ImGui::CloseCurrentPopup();
+                    }
                 }
                 ImGui::Separator();
-                if (ImGui::MenuItem(_("加速"), "Shift+↑")) {
-                    double sp = v.videoPlayer->speed() + 0.1;
-                    v.videoPlayer->setSpeed(sp);
-                    char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
-                    ImGui::CloseCurrentPopup();
+                {
+                    std::string sc = keybinds().shortcutForAction("video_speed_up");
+                    if (sc.empty()) sc = "Shift+↑";
+                    if (ImGui::MenuItem(_("加速"), sc.c_str())) {
+                        double sp = v.videoPlayer->speed() + 0.1;
+                        v.videoPlayer->setSpeed(sp);
+                        char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
+                        ImGui::CloseCurrentPopup();
+                    }
                 }
-                if (ImGui::MenuItem(_("减速"), "Shift+↓")) {
-                    double sp = v.videoPlayer->speed() - 0.1;
-                    v.videoPlayer->setSpeed(sp);
-                    char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
-                    ImGui::CloseCurrentPopup();
+                {
+                    std::string sc = keybinds().shortcutForAction("video_speed_dn");
+                    if (sc.empty()) sc = "Shift+↓";
+                    if (ImGui::MenuItem(_("减速"), sc.c_str())) {
+                        double sp = v.videoPlayer->speed() - 0.1;
+                        v.videoPlayer->setSpeed(sp);
+                        char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
+                        ImGui::CloseCurrentPopup();
+                    }
                 }
                 ImGui::EndMenu();
             }
@@ -481,19 +525,27 @@ void renderContextMenu() {
             v.needsUpdate = true;
             ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem(g_overlay.visible ? _("隐藏软体编辑") : _("软体编辑"), "B")) {
-            g_overlay.toggleVisible();
-            v.needsUpdate = true;
-            ImGui::CloseCurrentPopup();
+        {
+            std::string sc = keybinds().shortcutForAction("toggle_overlay");
+            if (sc.empty()) sc = "B";
+            if (ImGui::MenuItem(g_overlay.visible ? _("隐藏软体编辑") : _("软体编辑"), sc.c_str())) {
+                g_overlay.toggleVisible();
+                v.needsUpdate = true;
+                ImGui::CloseCurrentPopup();
+            }
         }
-        if ((v.isVideo || v.isAnimatedGif) && ImGui::MenuItem(_("视频截帧"), "F11")) {
-            saveVideoFrame();
-            ImGui::CloseCurrentPopup();
+        {
+            std::string sc = keybinds().shortcutForAction("screenshot");
+            if (sc.empty()) sc = "F11";
+            if ((v.isVideo || v.isAnimatedGif) && ImGui::MenuItem(_("视频截帧"), sc.c_str())) {
+                saveVideoFrame();
+                ImGui::CloseCurrentPopup();
+            }
         }
 
         // ---- 文件操作 ----
         ImGui::Separator();
-        if (ImGui::MenuItem(_("复制文件"), nullptr)) {  // 复制文件
+        if (ImGui::MenuItem(_("复制文件"), nullptr)) {
             std::string path = v.images.source(v.images.currentIndex());
             if (!path.empty()) {
                 int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
@@ -523,47 +575,65 @@ void renderContextMenu() {
             ImGui::CloseCurrentPopup();
         }
         if (!isVid) {
-            if (ImGui::MenuItem(_("另存为..."), "Ctrl+S")) {
+            std::string sc = keybinds().shortcutForAction("save_image");
+            if (sc.empty()) sc = "Ctrl+S";
+            if (ImGui::MenuItem(_("另存为..."), sc.c_str())) {
                 showSaveAsDialog();
                 ImGui::CloseCurrentPopup();
             }
         }
-        if (ImGui::MenuItem(_("删除文件"), "Del")) {  // 删除文件
-            std::string path = v.images.source(v.images.currentIndex());
-            if (!path.empty()) {
-                int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-                std::wstring wpath(wlen, 0);
-                MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-                wpath.push_back(L'\0');
-                SHFILEOPSTRUCTW fos = {};
-                fos.hwnd = nullptr;
-                fos.wFunc = FO_DELETE;
-                fos.pFrom = wpath.c_str();
-                fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
-                if (SHFileOperationW(&fos) == 0) {
-                    int newIdx = v.images.removeAt(v.images.currentIndex());
-                    if (v.images.empty()) v.shouldExit = true;
-                    else { showImageSkipSmall(0); v.showToast(_("已删除")); }
+        {
+            std::string sc = keybinds().shortcutForAction("delete_file");
+            if (sc.empty()) sc = "Del";
+            if (ImGui::MenuItem(_("删除文件"), sc.c_str())) {
+                std::string path = v.images.source(v.images.currentIndex());
+                if (!path.empty()) {
+                    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+                    std::wstring wpath(wlen, 0);
+                    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+                    wpath.push_back(L'\0');
+                    SHFILEOPSTRUCTW fos = {};
+                    fos.hwnd = nullptr;
+                    fos.wFunc = FO_DELETE;
+                    fos.pFrom = wpath.c_str();
+                    fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
+                    if (SHFileOperationW(&fos) == 0) {
+                        int newIdx = v.images.removeAt(v.images.currentIndex());
+                        if (v.images.empty()) v.shouldExit = true;
+                        else { showImageSkipSmall(0); v.showToast(_("已删除")); }
+                    }
                 }
+                ImGui::CloseCurrentPopup();
             }
-            ImGui::CloseCurrentPopup();
         }
 
         // ---- 设置 ----
         ImGui::Separator();
-        if (ImGui::MenuItem(_("键鼠设置"), "F1")) {
-            openSettingsToTab(2);
-            ImGui::CloseCurrentPopup();
+        {
+            std::string sc = keybinds().shortcutForAction("toggle_keybind_settings");
+            if (sc.empty()) sc = "F1";
+            if (ImGui::MenuItem(_("键鼠设置"), sc.c_str())) {
+                openSettingsToTab(2);
+                ImGui::CloseCurrentPopup();
+            }
         }
-        if (ImGui::MenuItem(_("设置"), "F10")) {
-            openSettings();
-            ImGui::CloseCurrentPopup();
+        {
+            std::string sc = keybinds().shortcutForAction("toggle_settings");
+            if (sc.empty()) sc = "F10";
+            if (ImGui::MenuItem(_("设置"), sc.c_str())) {
+                openSettings();
+                ImGui::CloseCurrentPopup();
+            }
         }
 
         ImGui::Separator();
-        if (ImGui::MenuItem(_("退出程序"), "Esc")) {
-            v.shouldExit = true;
-            ImGui::CloseCurrentPopup();
+        {
+            std::string sc = keybinds().shortcutForAction("exit_program");
+            if (sc.empty()) sc = "Esc";
+            if (ImGui::MenuItem(_("退出程序"), sc.c_str())) {
+                v.shouldExit = true;
+                ImGui::CloseCurrentPopup();
+            }
         }
         ImGui::EndPopup();
     } else {

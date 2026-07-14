@@ -363,6 +363,13 @@ int KeyBindSystem::countActionsForKey(BindInputType type, int key, int modifiers
     return (int)findActions(type, key, modifiers).size();
 }
 
+std::string KeyBindSystem::shortcutForAction(const std::string& action) const {
+    for (auto& b : m_bindings) {
+        if (b.action == action) return formatBinding(b);
+    }
+    return "";
+}
+
 void KeyBindSystem::addBinding(const KeyBinding& b) {
     m_bindings.push_back(b);
 }
