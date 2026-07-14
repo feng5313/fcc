@@ -101,6 +101,26 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 int main(int argc, char** argv) {
     backward::SignalHandling sh;
 
+    // 尽早初始化日志（检查 --debug 参数）
+    {
+        bool earlyDebug = false;
+        for (int i = 1; i < argc; i++) {
+            if (strcmp(argv[i], "--debug") == 0) earlyDebug = true;
+        }
+        // 日志写到TEMP目录，避免图片路径含特殊字符导致fopen失败
+        setDebugEnabled(earlyDebug, "");
+        dbgPrint("[icc] main 入口, argc=%d\n", argc);
+        for (int i = 0; i < argc; i++) dbgPrint("[icc] argv[%d]=%s\n", i, argv[i]);
+    }
+
+#if defined(NDEBUG) && defined(_DEBUG)
+#define ICC_DEBUG_INFO "Debug"
+#elif defined(NDEBUG)
+#define ICC_DEBUG_INFO "无调试信息"
+#else
+#define ICC_DEBUG_INFO "带调试信息"
+#endif
+
     // 全局启动时间戳（从main入口开始计时）
     static LARGE_INTEGER s_freq = {};
     static LARGE_INTEGER s_mainEntry = {};
@@ -212,29 +232,7 @@ int main(int argc, char** argv) {
 
     std::string pathArg = ap.get<std::string>("path");
     bool debugMode    = ap.get<bool>("--debug");
-    // 日志写到图片所在目录
-    std::string logDir;
-    if (!pathArg.empty()) {
-        fs::path p(pathArg);
-        if (p.has_parent_path()) logDir = p.parent_path().string();
-    }
-    setDebugEnabled(debugMode, logDir);
-    #ifndef ICC_BUILD_TYPE
-    #define ICC_BUILD_TYPE "Unknown"
-    #endif
-    #ifndef ICC_BUILD_DATE
-    #define ICC_BUILD_DATE __DATE__
-    #endif
-    #ifndef ICC_BUILD_TIME
-    #define ICC_BUILD_TIME __TIME__
-    #endif
-    #if defined(NDEBUG) && defined(_DEBUG)
-    #define ICC_DEBUG_INFO "Debug"
-    #elif defined(NDEBUG)
-    #define ICC_DEBUG_INFO "无调试信息"
-    #else
-    #define ICC_DEBUG_INFO "带调试信息"
-    #endif
+    // 日志已在main入口处初始化（写入TEMP目录，避免特殊字符路径问题）
     dbgPrint("[icc] 版本: 1.2.12 构建类型: %s 调试信息: %s 编译时间: %s %s\n",
              ICC_BUILD_TYPE, ICC_DEBUG_INFO, ICC_BUILD_DATE, ICC_BUILD_TIME);
     dbgPrint("[icc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), 0, pathArg.c_str());

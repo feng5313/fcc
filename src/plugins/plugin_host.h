@@ -10,7 +10,6 @@
 #pragma once
 #include "icc_plugin_api.h"
 #include "mpv_plugin_api.h"   // backward compat
-#include "sr_plugin_api.h"    // backward compat
 #include <string>
 #include <vector>
 #include <memory>
@@ -42,7 +41,7 @@ public:
 
     // Load all plugins from plugin directory (beside exe)
     // Also loads legacy mpv/sr plugins for backward compatibility
-    bool load(bool srEnabled, bool mpvEnabled);
+    bool load(bool mpvEnabled);
     void unload();
 
     // ---- Standard plugin access ----
@@ -72,7 +71,6 @@ public:
 
     // ---- Runtime enable/disable (called by settings UI) ----
     void toggleMpv(bool enabled);
-    void toggleOpencv(bool enabled);
 
     // Legacy MPV funcs struct — defined here for backward compat
     struct MpvPluginFuncsLegacy {
@@ -114,33 +112,11 @@ public:
         void   (*audio_channel_mode)(VideoPluginHandle*, char*, int);
     };
 
-    // Legacy SR funcs struct
-    struct SrPluginFuncsLegacy {
-        bool  (*init)(const char*, const char*, int, int, int);
-        void  (*shutdown)();
-        void  (*submit)(const char*, const uint8_t*, int, int, int, int, int, int, int, const char*);
-        void  (*submit_multilevel)(const char*, const char*, int, int, int, int, int, const char*);
-        bool  (*has_result)();
-        bool  (*pop_result)(SrPluginResult*);
-        void  (*free_result)(SrPluginResult*);
-        bool  (*has_cached)(const char*);
-        bool  (*pop_cached)(const char*, SrPluginResult*);
-        void  (*clear_cache_for_image)(const char*);
-        void  (*clear_all_cache)();
-        size_t (*cache_size_bytes)();
-        bool  (*is_busy)();
-        bool  (*is_ready)();
-        bool  (*has_pending)();
-    };
 
     // Legacy accessors (backward compat with existing code)
     const MpvPluginFuncsLegacy* mpv() const {
         return m_mpvLoaded.load(std::memory_order_acquire) ? &m_mpvFuncs : nullptr;
     }
-    const SrPluginFuncsLegacy* sr() const {
-        return m_srLoaded ? &m_srFuncs : nullptr;
-    }
-    bool srAvailable() const { return m_srLoaded; }
 
     // ---- Python bridge ----
     bool pythonAvailable() const { return m_pythonInitialized; }
@@ -160,6 +136,10 @@ public:
         std::function<void()> callback;
     };
     std::vector<MenuItem>& menuItems() { return m_menuItems; }
+
+    // ---- Plugin callback registration (called from host API callbacks) ----
+    void registerUIDraw(void(*callback)(void*), void* userdata);
+    void registerInput(bool(*callback)(int,int,int,int,int,void*), void* userdata);
 
 private:
     PluginHost();
@@ -188,22 +168,13 @@ private:
     std::unique_ptr<IccImageProcPluginFuncs> m_imgProcFuncs;
 
     // Legacy state
-    bool m_srLoaded = false;
     std::atomic<bool> m_mpvLoaded{false};
     std::atomic<bool> m_mpvLoading{false};
     std::atomic<bool> m_mpvFailed{false};
-    std::atomic<bool> m_pluginsScanning{false};  // standard plugins scanning in progress
+    std::atomic<bool> m_pluginsScanning{false};
     std::thread m_mpvThread;
     std::thread m_scanThread;
-    std::mutex m_pluginsMutex;  // protects m_plugins during async scan
-
-#ifdef _WIN32
-    void* m_srDll = nullptr;
-    void* m_mpvDll = nullptr;
-#endif
-
-    // Legacy SR funcs
-    SrPluginFuncsLegacy m_srFuncs{};
+    std::mutex m_pluginsMutex;
 
     // Legacy MPV funcs
     MpvPluginFuncsLegacy m_mpvFuncs{};
@@ -230,6 +201,10 @@ private:
     std::vector<MenuItem> m_menuItems;
 
     std::string m_lastError;
+
+#ifdef _WIN32
+    void* m_mpvDll = nullptr;
+#endif
 };
 
 // Global accessor

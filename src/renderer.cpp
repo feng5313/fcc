@@ -9,7 +9,6 @@
 #include "log.h"
 #include "gl_helpers.h"
 
-#include "sr_manager.h"
 #include "plugins/plugin_host.h"
 #include "video_control_panel.h"
 #include "settings_ui.h"
@@ -308,38 +307,6 @@ void renderFrame() {
                      idx + 1, v.images.size(), fn.c_str(), typeTag,
                      dimStr, actualZoom, v.fps, volStr, posStr);
         }
-
-        // SR 超分辨率状态
-        char srStr[256] = "";
-        {
-            auto& sr = g_srManager;
-            auto* srPlugin = plugins().sr();
-            if (sr.enabled && srPlugin && !v.isVideo && !v.isAnimatedGif) {
-                if (sr.currentLevel > 0) {
-                    snprintf(srStr, sizeof(srStr), "  EDSR:L%d %dx%d",
-                             sr.currentLevel, sr.srState.srTexW, sr.srState.srTexH);
-                }
-                if (srPlugin->is_busy() || srPlugin->has_pending()) {
-                    char procStr[64];
-                    snprintf(procStr, sizeof(procStr), _("  EDSR:处理中..."));
-                    if (srStr[0] == '\0') {
-                        strncpy(srStr, procStr, sizeof(srStr)-1);
-                    } else {
-                        strncat(srStr, procStr, sizeof(srStr) - strlen(srStr) - 1);
-                    }
-                }
-                size_t cacheMB = srPlugin->cache_size_bytes() / (1024 * 1024);
-                if (cacheMB > 0) {
-                    char cacheStr[64];
-                    snprintf(cacheStr, sizeof(cacheStr), "  cache:%zuMB", cacheMB);
-                    if (srStr[0] == '\0') {
-                        strncpy(srStr, cacheStr, sizeof(srStr)-1);
-                    } else {
-                        strncat(srStr, cacheStr, sizeof(srStr) - strlen(srStr) - 1);
-                    }
-                }
-            }
-        }
         const char* resident = v.residentMode ? _(" [驻留]") : "";
         ImGui::GetWindowDrawList()->AddRectFilled(
             ImVec2(0, 0), ImVec2(v.screenW, 32),
@@ -358,7 +325,7 @@ void renderFrame() {
 
         // 信息提示
         char center[800];
-        snprintf(center, sizeof(center), "%s%s%s", info, srStr, resident);
+        snprintf(center, sizeof(center), "%s%s", info, resident);
 
         // 计算总宽度：appName + ver + 4空格 + center
         ImGui::PushFont(nullptr, 15.0f);
@@ -433,6 +400,9 @@ void renderFrame() {
     settingsTryOpenContextMenu();
     extern void renderContextMenu();
     renderContextMenu();
+
+    // 插件UI绘制回调（在ImGui上下文中）
+    plugins().broadcastUIDraw();
 
     ImGui::End();
     ImGui::PopStyleVar(2);

@@ -8,6 +8,11 @@ project(icc LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# 构建信息注入代码
+add_compile_definitions(ICC_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
+add_compile_definitions(ICC_BUILD_DATE=__DATE__)
+add_compile_definitions(ICC_BUILD_TIME=__TIME__)
+
 # Default build type: Release with debug info
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
@@ -22,7 +27,7 @@ if(MSVC)
     # 防止 Windows.h 定义 min/max 宏干扰 std::min/std::max
     add_compile_definitions(NOMINMAX)
     # Release 优化
-    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /O2")
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /O2 /Zi")
     set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} /O2 /Zi")
     # 静态链接 CRT (/MT) — 不依赖 vcruntime/msvcp DLL
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
@@ -184,7 +189,6 @@ add_executable(icc WIN32
     src/image_list.cpp
     src/video_player.cpp
     src/video_control_panel.cpp
-    src/sr_manager.cpp
     src/plugins/plugin_host.cpp
     src/i18n.cpp
     src/settings_ui.cpp
@@ -267,10 +271,8 @@ if(WIN32)
     endif()
 endif()
 
-
 # ============================================================================
-# Plugin DLLs (icc_mpv_plugin.dll, optionally icc_sr_plugin.dll)
+# Plugin DLLs (icc_mpv_plugin.dll)
 # Main exe does NOT link libmpv directly — it loads the plugin at runtime.
 # ============================================================================
-option(ICC_BUILD_SR_PLUGIN "Build SR (super-resolution) plugin DLL" ON)
 include(src/plugins/plugin_cmake.cmake)

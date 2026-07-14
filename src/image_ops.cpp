@@ -13,8 +13,6 @@
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
 
-#include "sr_manager.h"
-
 #ifdef ICC_USE_DX11
 extern "C" void dx11DestroyTexture(uint32_t);
 #else
@@ -53,9 +51,6 @@ void showImage(int idx) {
     }
 
     idx = v.images.setCurrentIndex(idx);
-
-    // 图片切换时清除SR状态
-    onImageChangedSR();
 
     if (!v.currentSource.empty()) g_prevSource = v.currentSource;
     std::string newSource = v.images.source(idx);

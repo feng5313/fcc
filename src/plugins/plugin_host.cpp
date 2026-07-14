@@ -6,6 +6,7 @@
 #include "../config.h"
 #include "../viewer.h"
 #include "../gl_helpers.h"
+#include "../texture_cache.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -42,9 +43,6 @@ static thread_local std::string s_configStrBuf;
 // ============================================================================
 
 static const char* cb_config_get_string(const char* key) {
-    // For now, just return common ones
-    if (strcmp(key, "srModelPath") == 0) { s_configStrBuf = g_config.srModelPath; return s_configStrBuf.c_str(); }
-    if (strcmp(key, "srGpuDevice") == 0) { s_configStrBuf = g_config.srGpuDevice; return s_configStrBuf.c_str(); }
     s_configStrBuf = "";
     return s_configStrBuf.c_str();
 }
@@ -114,11 +112,6 @@ static int cb_config_get_int(const char* key) {
     if (strcmp(key, "sbIterations") == 0) return g_config.sbIterations;
     if (strcmp(key, "sbCollisionIterations") == 0) return g_config.sbCollisionIterations;
     if (strcmp(key, "sbClothMeshDivisions") == 0) return g_config.sbClothMeshDivisions;
-    if (strcmp(key, "srIdleMs") == 0) return g_config.srIdleMs;
-    if (strcmp(key, "srTileSize") == 0) return g_config.srTileSize;
-    if (strcmp(key, "srTileOverlap") == 0) return g_config.srTileOverlap;
-    if (strcmp(key, "srMemoryPct") == 0) return g_config.srMemoryPct;
-    if (strcmp(key, "srScaleFactor") == 0) return g_config.srScaleFactor;
     return 0;
 }
 static bool cb_config_get_bool(const char* key) {
@@ -128,9 +121,7 @@ static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "sbEnabled") == 0) return g_config.sbEnabled;
     if (strcmp(key, "clothEnabled") == 0) return g_config.clothEnabled;
     if (strcmp(key, "windEnabled") == 0) return g_config.windEnabled;
-    if (strcmp(key, "srEnabled") == 0) return g_config.srEnabled;
     if (strcmp(key, "mpvPluginEnabled") == 0) return g_config.mpvPluginEnabled;
-    if (strcmp(key, "opencvPluginEnabled") == 0) return g_config.opencvPluginEnabled;
     return false;
 }
 static void cb_config_set_float(const char* key, float val) {
@@ -217,14 +208,12 @@ static void cb_ui_show_toast(const char* text) {
     g_viewer.showToast(text);
 }
 static void cb_ui_register_draw(void(*callback)(void*), void* userdata) {
-    PluginHost::instance();  // just ensure instance exists
-    // Stored via host — we'll use a global vector
-    // For now this is wired in broadcastUIDraw
+    PluginHost::instance().registerUIDraw(callback, userdata);
 }
 
 // Input hooks
 static void cb_input_register(bool(*callback)(int,int,int,int,int,void*), void* userdata) {
-    PluginHost::instance(); // ensure
+    PluginHost::instance().registerInput(callback, userdata);
 }
 static void cb_input_inject_key(int key, bool down) {}
 static void cb_input_inject_mouse(int x, int y, int button, bool down) {}
@@ -256,6 +245,85 @@ static void cb_python_register_event(const char* event_name) {}
 static void cb_window_set_always_on_top(bool on_top) { g_config.alwaysOnTop = on_top; }
 static void cb_window_set_opacity(float alpha) {}
 static void cb_window_invalidate() { g_viewer.needsUpdate = true; }
+
+// ============================================================================
+// High-level UI drawing callbacks (v2) — wrap ImGui for plugin use
+// Must be called within broadcastUIDraw (inside ImGui frame)
+// ============================================================================
+#include "imgui.h"
+
+// Window flags: 1=NoResize, 2=NoCollapse, 4=NoMove, 8=AlwaysAutoResize, 16=NoScrollbar
+static ImGuiWindowFlags decodeWinFlags(int flags) {
+    ImGuiWindowFlags f = 0;
+    if (flags & 1) f |= ImGuiWindowFlags_NoResize;
+    if (flags & 2) f |= ImGuiWindowFlags_NoCollapse;
+    if (flags & 4) f |= ImGuiWindowFlags_NoMove;
+    if (flags & 8) f |= ImGuiWindowFlags_AlwaysAutoResize;
+    if (flags & 16) f |= ImGuiWindowFlags_NoScrollbar;
+    return f;
+}
+
+static bool cb_ui_begin(const char* title, float x, float y, float w, float h, int flags) {
+    // 参照设置窗口: 位置用FirstUseEver, 大小用Appearing, 有大小约束
+    if (x >= 0 && y >= 0) ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
+    if (w > 0 && h > 0) {
+        ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(200, 150), ImVec2(4096, 4096));
+    }
+    return ImGui::Begin(title, nullptr, decodeWinFlags(flags));
+}
+static void cb_ui_end() { ImGui::End(); }
+static void cb_ui_text(const char* text) { ImGui::TextUnformatted(text); }
+static void cb_ui_text_colored(float r, float g, float b, float a, const char* text) {
+    ImGui::TextColored(ImVec4(r, g, b, a), "%s", text);
+}
+static bool cb_ui_button(const char* label) { return ImGui::Button(label); }
+static void cb_ui_separator() { ImGui::Separator(); }
+static void cb_ui_progress(float frac) { ImGui::ProgressBar(frac); }
+static bool cb_ui_checkbox(const char* label, bool* v) { return ImGui::Checkbox(label, v); }
+static bool cb_ui_slider_float(const char* label, float* v, float min, float max) {
+    return ImGui::SliderFloat(label, v, min, max);
+}
+static bool cb_ui_slider_int(const char* label, int* v, int min, int max) {
+    return ImGui::SliderInt(label, v, min, max);
+}
+static float cb_ui_get_time() { return (float)ImGui::GetTime(); }
+
+// ---- v3: plugin interop ----
+static const void* cb_find_plugin_funcs(int category) {
+    auto* p = PluginHost::instance().findByCategory((IccPluginCategory)category);
+    if (!p || !p->api) return nullptr;
+    return p->api->funcs;
+}
+static const char* cb_get_plugin_name(int category) {
+    auto* p = PluginHost::instance().findByCategory((IccPluginCategory)category);
+    if (!p) return nullptr;
+    return p->name.c_str();
+}
+static const uint8_t* cb_get_original_pixels(int* w, int* h) {
+    auto& v = g_viewer;
+    std::lock_guard<std::mutex> lk(g_pixelMutex);
+    auto it = g_pixelCache.find(v.currentSource);
+    if (it == g_pixelCache.end() || !it->second.pixels) return nullptr;
+    if (w) *w = it->second.w;
+    if (h) *h = it->second.h;
+    return it->second.pixels->data();
+}
+static void cb_set_busy_state(const char* name, bool enabled) {
+#ifdef _WIN32
+    // 通过窗口属性实现进程间可见的忙碌状态
+    // 单实例检测(killExistingInstance)检查 icc_plugin_busy 属性跳过杀进程
+    extern HWND g_hwnd;
+    if (!g_hwnd) return;
+    if (enabled) {
+        SetPropW(g_hwnd, L"icc_plugin_busy", (HANDLE)1);
+        dbgPrint("[Plugin] busy state ON: %s\n", name ? name : "?");
+    } else {
+        RemovePropW(g_hwnd, L"icc_plugin_busy");
+        dbgPrint("[Plugin] busy state OFF: %s\n", name ? name : "?");
+    }
+#endif
+}
 
 // ============================================================================
 // PluginHost implementation
@@ -325,6 +393,25 @@ void PluginHost::buildHostApi() {
     m_hostApi->window_set_always_on_top = cb_window_set_always_on_top;
     m_hostApi->window_set_opacity = cb_window_set_opacity;
     m_hostApi->window_invalidate = cb_window_invalidate;
+
+    // v2 UI drawing callbacks
+    m_hostApi->ui_begin = cb_ui_begin;
+    m_hostApi->ui_end = cb_ui_end;
+    m_hostApi->ui_text = cb_ui_text;
+    m_hostApi->ui_text_colored = cb_ui_text_colored;
+    m_hostApi->ui_button = cb_ui_button;
+    m_hostApi->ui_separator = cb_ui_separator;
+    m_hostApi->ui_progress = cb_ui_progress;
+    m_hostApi->ui_checkbox = cb_ui_checkbox;
+    m_hostApi->ui_slider_float = cb_ui_slider_float;
+    m_hostApi->ui_slider_int = cb_ui_slider_int;
+    m_hostApi->ui_get_time = cb_ui_get_time;
+
+    // v3 plugin interop
+    m_hostApi->find_plugin_funcs = cb_find_plugin_funcs;
+    m_hostApi->get_plugin_name = cb_get_plugin_name;
+    m_hostApi->get_original_pixels = cb_get_original_pixels;
+    m_hostApi->set_busy_state = cb_set_busy_state;
 }
 
 // ============================================================================
@@ -345,6 +432,11 @@ void PluginHost::scanPlugins(const std::string& dir) {
     namespace fs = std::filesystem;
     if (!fs::exists(dir)) return;
 
+#ifdef _WIN32
+    // Ensure DLL search includes the plugin directory for dependency resolution
+    SetDllDirectoryA(dir.c_str());
+#endif
+
     for (auto& entry : fs::directory_iterator(dir)) {
         if (!entry.is_regular_file()) continue;
         auto ext = entry.path().extension().string();
@@ -358,11 +450,6 @@ void PluginHost::scanPlugins(const std::string& dir) {
 
         // Skip runtime dependency DLLs
         if (name.find("libmpv") != std::string::npos) continue;
-        if (name.find("opencv") != std::string::npos) continue;
-        if (name.find("cudnn") != std::string::npos) continue;
-        if (name.find("cudart") != std::string::npos) continue;
-        if (name.find("cublas") != std::string::npos) continue;
-        if (name.find("cufft") != std::string::npos) continue;
 
         // Check if name starts with "icc_"
         if (name.find("icc_") != 0) continue;
@@ -375,7 +462,13 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
 #ifdef _WIN32
     HMODULE dll = LoadLibraryA(path.c_str());
     if (!dll) {
-        dbgPrint("[Plugin] Failed to load %s\n", path.c_str());
+        DWORD err = GetLastError();
+        dbgPrint("[Plugin] Failed to load %s (GetLastError=%lu)\n", path.c_str(), err);
+        if (err == 126) { // ERROR_MOD_NOT_FOUND
+            dbgPrint("[Plugin] → Missing dependency DLL.\n");
+        } else if (err == 193) { // ERROR_BAD_EXE_FORMAT
+            dbgPrint("[Plugin] → Bad DLL format (32/64-bit mismatch?).\n");
+        }
         return false;
     }
 
@@ -475,10 +568,10 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         dbgPrint("[Plugin] Video plugin registered + legacy bridge: %s\n", p.name.c_str());
     }
 
-    // If it's image proc plugin
+    // Image processing plugin
     if (api->category == ICC_CAT_IMAGE_PROC && api->funcs) {
-        m_imgProcFuncs = std::make_unique<IccImageProcPluginFuncs>(
-            *static_cast<const IccImageProcPluginFuncs*>(api->funcs));
+        const auto* ipf = static_cast<const IccImageProcPluginFuncs*>(api->funcs);
+        m_imgProcFuncs = std::make_unique<IccImageProcPluginFuncs>(*ipf);
         dbgPrint("[Plugin] Image processing plugin registered: %s\n", p.name.c_str());
     }
 
@@ -544,6 +637,21 @@ void PluginHost::broadcastUIDraw() {
     }
 }
 
+// ---- Plugin callback registration ----
+void PluginHost::registerUIDraw(void(*callback)(void*), void* userdata) {
+    UIDrawCallback cb;
+    cb.callback = callback;
+    cb.userdata = userdata;
+    m_uiDrawCallbacks.push_back(cb);
+}
+
+void PluginHost::registerInput(bool(*callback)(int,int,int,int,int,void*), void* userdata) {
+    InputCallback cb;
+    cb.callback = callback;
+    cb.userdata = userdata;
+    m_inputCallbacks.push_back(cb);
+}
+
 // ============================================================================
 // Lookup helpers
 // ============================================================================
@@ -590,22 +698,18 @@ bool PluginHost::waitForMPV(int timeoutMs) {
 // Load / Unload — ALL plugin loading is async, never blocks startup
 // ============================================================================
 
-bool PluginHost::load(bool srEnabled, bool mpvEnabled) {
-    // Start everything on a background thread — do NOT block main thread here.
-    // The first image display must happen immediately.
+bool PluginHost::load(bool mpvEnabled) {
     dbgPrint("[Plugin] Starting async plugin loading (non-blocking)\n");
 
     m_pluginsScanning.store(true, std::memory_order_release);
 
-    // Set MPV loading flag immediately so callers know to wait
     if (mpvEnabled) {
         m_mpvLoading.store(true, std::memory_order_release);
     }
 
-    m_scanThread = std::thread([this, srEnabled, mpvEnabled]() {
+    m_scanThread = std::thread([this, mpvEnabled]() {
         std::string exeDir = getExeDir();
 
-        // 1. Scan for standard plugins (all icc_*.dll with icc_plugin_get_api)
         scanPlugins(exeDir);
         m_pluginsScanning.store(false, std::memory_order_release);
 
@@ -632,10 +736,6 @@ void PluginHost::unload() {
     }
     m_plugins.clear();
 
-    if (m_srDll) { FreeLibrary((HMODULE)m_srDll); m_srDll = nullptr; }
-    if (m_mpvDll) { FreeLibrary((HMODULE)m_mpvDll); m_mpvDll = nullptr; }
-#endif
-    m_srLoaded = false;
     m_mpvLoaded.store(false, std::memory_order_release);
     m_mpvFailed.store(false, std::memory_order_release);
     m_videoFuncs.reset();
@@ -669,19 +769,4 @@ void PluginHost::toggleMpv(bool enabled) {
     }
 }
 
-void PluginHost::toggleOpencv(bool enabled) {
-    std::string exeDir = getExeDir();
-    if (enabled && !imageProcFuncs()) {
-        scanPlugins(exeDir); // re-scan: SR plugin now uses standard API
-    } else if (!enabled && imageProcFuncs()) {
-        for (auto it = m_plugins.begin(); it != m_plugins.end(); ) {
-            if (it->category == ICC_CAT_IMAGE_PROC) {
-                if (it->initialized && it->api && it->api->shutdown)
-                    it->api->shutdown();
-                if (it->dllHandle) FreeLibrary((HMODULE)it->dllHandle);
-                it = m_plugins.erase(it);
-            } else { ++it; }
-        }
-        m_imgProcFuncs.reset();
-    }
-}
+#endif

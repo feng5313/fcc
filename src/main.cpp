@@ -60,7 +60,6 @@ namespace fs = std::filesystem;
 // 全局查看器状态（在此定义，在 viewer.h 中声明为 extern）
 ViewerState g_viewer;
 
-#include "sr_manager.h"
 #include "plugins/plugin_host.h"
 
 
@@ -263,11 +262,8 @@ int main(int argc, char** argv) {
     g_mesh = render::g_backend->createMesh();
     dbgPrint("[icc] 3D 后端初始化: %dx%d 网格=%d\n", fbW, fbH, beCfg.meshDivisions);
 
-    // ---- 加载插件 DLL (OpenCV SR + MPV 视频) ----
-    plugins().load(g_config.opencvPluginEnabled, g_config.mpvPluginEnabled);
-
-    // ---- SR 超分辨率引擎 ----
-    initSRManager();
+    // ---- 加载插件 DLL ----
+    plugins().load(g_config.mpvPluginEnabled);
 
     // ---- Windows 分层窗口 ----
 #ifdef _WIN32
@@ -347,25 +343,15 @@ int main(int argc, char** argv) {
         // 延迟视频初始化（等待MPV插件异步加载完成）
         tryCompletePendingVideo();
 
-        // SR 超分辨率更新
-        {
-            // 检测用户交互，通知SR管理器
-            static bool s_wasInteracting = false;
-            bool interacting = g_viewer.zoomAnimating || g_viewer.isDragging || g_viewer.rotAnimating;
-            if (interacting) {
-                notifySRInteraction(curTime);
-            }
-            s_wasInteracting = interacting;
-            updateSR(curTime);
-        }
+        // 插件 update 回调
+        plugins().update(curTime);
 #endif
 
         // 检查挂起的异步图像加载是否完成
         if (!g_viewer.pendingImagePath.empty()) {
-            // 图片切换时清除SR状态
+            // 图片切换
             static std::string s_lastSource;
             if (s_lastSource != g_viewer.pendingImagePath && s_lastSource != g_viewer.currentSource) {
-                onImageChangedSR();
                 s_lastSource = g_viewer.pendingImagePath;
             }
             GLTexture tex = loadTexture(g_viewer.pendingImagePath);
@@ -475,7 +461,6 @@ int main(int argc, char** argv) {
     // 清理
     // ============================================================================
     dbgPrint("[icc] 清理开始\n");
-    shutdownSRManager();
     plugins().unload();
     if (g_viewer.videoPlayer) {
         g_viewer.videoPlayer->close();

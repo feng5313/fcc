@@ -28,7 +28,7 @@ extern "C" {
 // ============================================================================
 // API Version
 // ============================================================================
-#define ICC_PLUGIN_API_VERSION 1
+#define ICC_PLUGIN_API_VERSION 3
 
 // Plugin categories
 typedef enum {
@@ -137,6 +137,32 @@ typedef struct IccHostApi {
     void (*window_set_opacity)(float alpha);
     void (*window_invalidate)();  // Force redraw
 
+    // ---- High-level UI drawing (v2 additions) ----
+    // These allow plugins to draw simple UI without linking ImGui.
+    // Must be called inside a ui_register_draw callback.
+    // Window flags bitmask: 1=NoResize, 2=NoCollapse, 4=NoMove, 8=AlwaysAutoResize
+    bool  (*ui_begin)(const char* title, float x, float y, float w, float h, int flags);
+    void  (*ui_end)();
+    void  (*ui_text)(const char* text);
+    void  (*ui_text_colored)(float r, float g, float b, float a, const char* text);
+    bool  (*ui_button)(const char* label);
+    void  (*ui_separator)();
+    void  (*ui_progress)(float fraction);  // 0.0 ~ 1.0
+    bool  (*ui_checkbox)(const char* label, bool* v);
+    bool  (*ui_slider_float)(const char* label, float* v, float min, float max);
+    bool  (*ui_slider_int)(const char* label, int* v, int min, int max);
+    float (*ui_get_time)();  // current ImGui time
+
+    // ---- v3 additions: plugin interop ----
+    // Find another plugin's function table by category.
+    const void* (*find_plugin_funcs)(int category);
+    const char* (*get_plugin_name)(int category);
+    // Get current image's original pixels (from decode cache, NOT FBO)
+    const uint8_t* (*get_original_pixels)(int* w, int* h);
+    // Set process busy state (prevents single-instance kill, enables background join on exit)
+    // name: identifier string, enables: true=busy/false=idle
+    void (*set_busy_state)(const char* name, bool enabled);
+
 } IccHostApi;
 
 // ============================================================================
@@ -239,6 +265,18 @@ typedef struct IccImageProcPluginFuncs {
     bool   (*is_busy)();
     bool   (*is_ready)();
     bool   (*has_pending)();
+
+    // ---- v3: image analysis (OpenCV-powered, callable from host without OpenCV) ----
+    // Analyze SR result quality by comparing original region with upscaled result.
+    // origRgba: original image RGBA pixels (full texture)
+    // srRgba: SR result RGBA pixels
+    // regionX/Y/W/H: the region in origRgba that was upscaled
+    // Returns analysis text in outBuf (JSON-like key=value pairs).
+    // Returns true on success.
+    bool (*analyze_compare)(const uint8_t* origRgba, int origW, int origH,
+                            const uint8_t* srRgba, int srW, int srH,
+                            int regionX, int regionY, int regionW, int regionH,
+                            char* outBuf, int outBufSize);
 } IccImageProcPluginFuncs;
 
 // ============================================================================

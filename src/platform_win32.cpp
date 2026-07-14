@@ -83,19 +83,20 @@ void killExistingInstance() {
         if (Process32FirstW(snap, &pe)) {
             do {
                 if (_wcsicmp(pe.szExeFile, L"icc.exe") == 0 && pe.th32ProcessID != myPid) {
-                    // 检查目标进程是否为驻留模式
-                    bool isResident = false;
+                    // 检查目标进程是否受保护（驻留模式 或 插件忙碌）
+                    bool isProtected = false;
                     HWND hw = nullptr;
                     while ((hw = FindWindowExW(nullptr, hw, L"iccWindow", nullptr)) != nullptr) {
                         DWORD wndPid = 0;
                         GetWindowThreadProcessId(hw, &wndPid);
-                        if (wndPid == pe.th32ProcessID && GetPropW(hw, L"icc_resident")) {
-                            isResident = true;
-                            break;
-                        }
+                        if (wndPid != pe.th32ProcessID) continue;
+                        // 驻留模式
+                        if (GetPropW(hw, L"icc_resident")) { isProtected = true; break; }
+                        // 插件忙碌（任意 icc_plugin_* 属性）
+                        if (GetPropW(hw, L"icc_plugin_busy")) { isProtected = true; break; }
                     }
-                    if (isResident) {
-                        dbgPrint("[icc] 跳过驻留模式实例 PID=%lu\n", pe.th32ProcessID);
+                    if (isProtected) {
+                        dbgPrint("[icc] 跳过受保护实例 PID=%lu\n", pe.th32ProcessID);
                         continue;
                     }
                     HANDLE hProc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
