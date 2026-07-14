@@ -148,7 +148,7 @@ bool g_noExit = false;
 bool g_f1WasDownGlobal = false;
 
 // 全局按键边缘触发状态（跨设置/非设置模式共享，避免设置关闭后同帧/下帧重复触发）
-static bool g_keyWasDown[512] = {};  // indexed by GLFW key code
+static bool g_keyWasDown[4608] = {};  // indexed by GLFW key code (max=0x1105=4357 for media keys)
 static bool g_escWasDownGlobal = false;
 static bool g_enterWasDownGlobal = false;
 static bool g_f10WasDownGlobal = false;
@@ -594,7 +594,7 @@ static void processKeyboard(double curTime) {
       // 扫描键盘按键，检测新按下（Esc除外）
       if (!escNow) {
         int mods = getCurrentMods();
-        static bool s_keyWasDownCapture[512] = {};
+        static bool s_keyWasDownCapture[4608] = {};
         static bool s_firstCaptureFrame = false;
         if (!s_firstCaptureFrame) {
           for (int i = 0; i < g_vkToGlfwCount; i++)
@@ -703,7 +703,8 @@ static void processKeyboard(double curTime) {
     } else if (action == "toggle_settings") {
       if (isSettingsOpen()) closeSettings(); else openSettingsToTab(0);
     } else if (action == "toggle_keybind_settings") {
-      if (isSettingsOpen()) closeSettings(); else openSettingsToTab(2);
+      if (isSettingsOpen()) { dbgPrint("[设置] 关闭键鼠设置\n"); closeSettings(); }
+      else { dbgPrint("[设置] 打开键鼠设置\n"); openSettingsToTab(2); }
     } else if (action == "rotate_right") {
       rotateBy90(90);
       int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;

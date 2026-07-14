@@ -14,6 +14,7 @@
 
 #include "render_backend.h"
 #include "settings_ui.h"
+#include "keybind_system.h"
 #include "i18n.h"
 #include "log.h"
 #include "renderer.h"
@@ -61,7 +62,6 @@ namespace fs = std::filesystem;
 // 全局查看器状态
 ViewerState g_viewer;
 
-#include "sr_manager.h"
 #include "plugins/plugin_host.h"
 
 
@@ -212,7 +212,32 @@ int main(int argc, char** argv) {
 
     std::string pathArg = ap.get<std::string>("path");
     bool debugMode    = ap.get<bool>("--debug");
-    setDebugEnabled(debugMode);
+    // 日志写到图片所在目录
+    std::string logDir;
+    if (!pathArg.empty()) {
+        fs::path p(pathArg);
+        if (p.has_parent_path()) logDir = p.parent_path().string();
+    }
+    setDebugEnabled(debugMode, logDir);
+    #ifndef ICC_BUILD_TYPE
+    #define ICC_BUILD_TYPE "Unknown"
+    #endif
+    #ifndef ICC_BUILD_DATE
+    #define ICC_BUILD_DATE __DATE__
+    #endif
+    #ifndef ICC_BUILD_TIME
+    #define ICC_BUILD_TIME __TIME__
+    #endif
+    #if defined(NDEBUG) && defined(_DEBUG)
+    #define ICC_DEBUG_INFO "Debug"
+    #elif defined(NDEBUG)
+    #define ICC_DEBUG_INFO "无调试信息"
+    #else
+    #define ICC_DEBUG_INFO "带调试信息"
+    #endif
+    dbgPrint("[icc] 版本: 1.2.12 构建类型: %s 调试信息: %s 编译时间: %s %s\n",
+             ICC_BUILD_TYPE, ICC_DEBUG_INFO, ICC_BUILD_DATE, ICC_BUILD_TIME);
+    dbgPrint("[icc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), 0, pathArg.c_str());
     bool autoTest     = ap.get<bool>("--auto-test");
     bool testAll      = ap.get<bool>("--test-all");
     bool testDragMode = ap.get<bool>("--test-drag");
@@ -436,8 +461,7 @@ int main(int argc, char** argv) {
     // ---- SR 超分辨率引擎 ----
     double tBackendEnd = platformGetTime();
     double tPluginStart = platformGetTime();
-    plugins().load(g_config.opencvPluginEnabled, g_config.mpvPluginEnabled);
-    initSRManager();
+    plugins().load(g_config.mpvPluginEnabled);
 
     // ---- 多语言 + 设置UI初始化（轻量，不阻塞首图） ----
     I18n::instance().init();  // creates/loads language.json
@@ -490,6 +514,10 @@ int main(int argc, char** argv) {
     double physicsFixedDt = 1.0 / g_config.physicsFps;
     bool running = true;
 
+    // --debug 自动测试：1秒后打开键鼠设置，3秒后退出
+    double testStartTime = platformGetTime();
+    bool testOpenedSettings = false;
+
     while (running) {
         double frameStart = platformGetTime();
 
@@ -505,6 +533,19 @@ int main(int argc, char** argv) {
 
         double curTime = platformGetTime();
 
+        // --debug 自动测试逻辑
+        if (debugMode) {
+            double elapsed = curTime - testStartTime;
+            if (!testOpenedSettings && elapsed > 1.0) {
+                testOpenedSettings = true;
+                openSettingsToTab(2);  // Input tab
+            }
+            if (elapsed > 3.0) {
+                g_viewer.shouldExit = true;
+                break;
+            }
+        }
+
         // 配置热重载
         if (g_config.hotReload(configPathStr)) {
             dbgPrint("[配置] icc.ini 已热重载\n");
@@ -514,7 +555,6 @@ int main(int argc, char** argv) {
         }
 
         if (!autoTest) processWin32Input(curTime);
-        maybeDebugCvTest(curTime, debugMode);
         runAutoTest(curTime);
         runTestVideo(curTime);
         runTestPng(curTime);
@@ -522,14 +562,8 @@ int main(int argc, char** argv) {
         // 延迟视频初始化（等待MPV插件异步加载完成）
         tryCompletePendingVideo();
 
-        // SR 超分辨率更新
-        {
-            static bool s_wasInteracting = false;
-            bool interacting = g_viewer.zoomAnimating || g_viewer.isDragging || g_viewer.rotAnimating;
-            if (interacting) notifySRInteraction(curTime);
-            s_wasInteracting = interacting;
-            updateSR(curTime);
-        }
+        // 插件 update 回调
+        if (!autoTest) plugins().update(curTime);
 
         // 挂起的异步图像加载
         if (!g_viewer.pendingImagePath.empty()) {
@@ -630,20 +664,15 @@ int main(int argc, char** argv) {
             if (runShotMode(shotOut)) g_viewer.shouldExit = true;
         }
 
-        // 测试模式
-        if (g_testDragMode && g_viewer.dimsLoaded) runDragTest(curTime);
-        if (testAll && g_viewer.dimsLoaded) runTestAll(curTime);
-
+        // auto-test模式不等待vsync，最大化FPS
         if (g_config.vsync && !autoTest)
             dx11WaitForVBlank();
-        // auto-test模式下不sleep以最大化FPS
     }
 
     // ============================================================================
     // 清理
     // ============================================================================
     dbgPrint("[icc] 清理开始\n");
-    shutdownSRManager();
     plugins().unload();
     stopPreloader();
     dbgPrint("[icc] 预加载器已停止\n");

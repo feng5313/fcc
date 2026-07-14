@@ -731,6 +731,17 @@ void renderContextMenu() {
             }
         }
 
+        // ---- 插件菜单项 ----
+        if (!plugins().menuItems().empty()) {
+            ImGui::Separator();
+            for (auto& mi : plugins().menuItems()) {
+                if (ImGui::MenuItem(mi.label.c_str())) {
+                    mi.callback();
+                    ImGui::CloseCurrentPopup();
+                }
+            }
+        }
+
         // ---- 设置 ----
         ImGui::Separator();
         {
@@ -1058,10 +1069,6 @@ void renderSettingsWindow() {
                 plugins().toggleMpv(g_config.mpvPluginEnabled);
                 settingsSave();
             }
-            if (ImGui::Checkbox(_("OpenCV SR插件"), &g_config.opencvPluginEnabled)) {
-                plugins().toggleOpencv(g_config.opencvPluginEnabled);
-                settingsSave();
-            }
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("已加载插件"));
             if (plugins().plugins().empty()) {
@@ -1083,7 +1090,7 @@ void renderSettingsWindow() {
             }
 
             ImGui::Separator();
-            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), "Plugin API Reference v1");
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), "Plugin API Reference v3");
             ImGui::TextDisabled("Pure DLL plugins — no icc headers needed");
 
             static const char* s_apiRef = R"(# Entry Point
@@ -1093,7 +1100,7 @@ Return NULL on failure, the plugin will not be loaded.
 
 # IccPluginApi Struct
     typedef struct IccPluginApi {
-      uint32_t version;           // = ICC_PLUGIN_API_VERSION (1)
+      uint32_t version;           // = ICC_PLUGIN_API_VERSION (3)
       IccPluginCategory category; // see below
       const char* name;           // e.g. "mpv_player"
       const char* description;
@@ -1118,17 +1125,28 @@ Return NULL on failure, the plugin will not be loaded.
 ## Config: config_get_string/float/int/bool(key) / config_set_*(key,val)
 ## Viewer: viewer_get/set_scale/offset/rotation, get_screen/image_size,
             get_current_source(), navigate(+1/-1)
-## Texture: get_texture_pixels(&w,&h), upload_texture(rgba,w,h), free_texture(id)
+## Texture: get_texture_pixels(&w,&h) — FBO pixels (screen resolution)
+            get_original_pixels(&w,&h) — decoded image pixels (full resolution)
+            upload_texture(rgba,w,h), free_texture(id)
 ## Render: get_render_fbo(), get_fbo_size(&w,&h)
 ## Video: video_play/pause/resume/seek, position/duration, set_volume
 ## Softbody: softbody_poke(x,y,strength), reset, set_enabled
 ## UI: ui_register_menu(label,cb,userdata), show_toast, register_draw(cb,ud)
+## UI Drawing (v2): ui_begin(title,x,y,w,h,flags)/ui_end/ui_text/ui_text_colored
+                     ui_button/ui_separator/ui_progress/ui_checkbox
+                     ui_slider_float/ui_slider_int/ui_get_time
+                     (call inside register_draw callback)
+                     flags: 1=NoResize 2=NoCollapse 4=NoMove 8=AutoResize 16=NoScrollbar
 ## Input: input_register(cb,ud) cb(evt_type,key,x,y,mods,ud)
          evt: 0=key_down 1=key_up 2=mouse_move 3=mouse_down 4=mouse_up 5=wheel
          inject_key/mouse/wheel
 ## Log: log("fmt",...)
 ## Python: python_exec(script)/exec_file(path), eval(expr), register_event(name)
 ## Window: set_always_on_top, set_opacity, invalidate
+## Plugin Interop (v3): find_plugin_funcs(category) → const void* funcs table
+                        get_plugin_name(category) → const char*
+                        set_busy_state(name, enabled) — prevents single-instance
+                        kill, enables background join on exit
 
 # Video Plugin (IccVideoPluginFuncs, category=ICC_CAT_VIDEO)
     create/destroy/init/shutdown(handle) / load_file(handle,path,start,paused)
@@ -1146,6 +1164,8 @@ Return NULL on failure, the plugin will not be loaded.
     has_result/pop_result/free_result/has_cached/pop_cached
     clear_cache_for_image/clear_all_cache/cache_size_bytes
     is_busy/is_ready/has_pending
+    analyze_compare(origRgba,ow,oh, srRgba,sw,sh, rx,ry,rw,rh, outBuf,bufSize)
+        → LR→EDSR→HD quality analysis (PSNR, sharpness, histogram)
 
 # Minimal Example (my_plugin.c)
     // cl /LD my_plugin.c /Fe:my_plugin.dll
@@ -1168,10 +1188,10 @@ Return NULL on failure, the plugin will not be loaded.
             ImGui::EndTabItem();
         }
 
+        s_forceTabSwitch = false;  // one-shot consumed
         ImGui::EndTabBar();
     }
     ImGui::PopStyleColor(3);
-    s_forceTabSwitch = false;  // one-shot consumed
 
     ImGui::TextDisabled(_("设置改变即时生效，Esc关闭"));
 

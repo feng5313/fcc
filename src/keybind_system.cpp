@@ -4,7 +4,6 @@
 #include "keybind_system.h"
 #include "i18n.h"
 #include "settings_ui.h"
-#include "log.h"
 
 #include <nlohmann/json.hpp>
 #include <imgui.h>
