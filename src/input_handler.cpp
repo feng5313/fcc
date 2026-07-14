@@ -362,7 +362,8 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     break;
   case GLFW_KEY_W: {
     bool enabled = toggleWind();
-    v.showToast(enabled ? "微风开" : "微风关");
+    g_config.windEnabled = enabled;  // 同步到config以持久化
+    v.showToast(enabled ? _("微风开") : _("微风关"));
     break;
   }
   case GLFW_KEY_D:
@@ -729,7 +730,8 @@ static void processKeyboard(double curTime) {
       v.needsUpdate = true;
     } else if (action == "toggle_wind") {
       bool enabled = toggleWind();
-      v.showToast(enabled ? "微风开" : "微风关");
+      g_config.windEnabled = enabled;  // 同步到config以持久化
+      v.showToast(enabled ? _("微风开") : _("微风关"));
     } else if (action == "toggle_softbody") {
       g_config.sbEnabled = !g_config.sbEnabled;
       v.showToast(g_config.sbEnabled ? _("柔体: 开") : _("柔体: 关"));

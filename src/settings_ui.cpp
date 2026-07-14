@@ -1020,7 +1020,14 @@ void renderSettingsWindow() {
 
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("微风"));
-            configCheckbox(_("微风开关"), &g_config.windEnabled);
+            {
+                bool windOn = isWindEnabled();
+                if (ImGui::Checkbox(_("微风开关"), &windOn)) {
+                    toggleWind();  // 同步运行时状态
+                    g_config.windEnabled = isWindEnabled();  // 回写config持久化
+                    s_configDirty = true;
+                }
+            }
             configSliderFloat(_("间隔最小(秒)"), &g_config.windIntervalMin, 0.0f, 60.0f, "%.1f");
             configSliderFloat(_("间隔最大(秒)"), &g_config.windIntervalMax, 0.0f, 60.0f, "%.1f");
             configSliderFloat(_("力度最小"), &g_config.windForceMin, 0.0f, 0.05f, "%.4f");
