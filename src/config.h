@@ -78,7 +78,7 @@ struct IccConfig {
   float sbClothDragInfluence =
       6.0f; // 布料拖拽惯性: 拖动时内部质点滞后程度
   float sbClothInitialImpulse =
-      0.006f; // 布料初始冲量(米): 打开时轻微晃动
+      0.003f; // 布料初始冲量(米): 打开时轻微晃动
 
   // 布料模式右键拖拽参数 (独立于曲线模式)
   float sbClothRmbDragBreak = 0.0562f;  // 布料右键拖拽截断距离(米)
