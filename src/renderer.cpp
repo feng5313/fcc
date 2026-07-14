@@ -365,7 +365,8 @@ void renderFrame() {
         float centerW = ImGui::CalcTextSize(center).x;
         ImGui::PopFont();
         float spacerW = ImGui::CalcTextSize("    ").x;
-        float totalW = appW + verW + spacerW + centerW;
+        float nameVerGap = ImGui::CalcTextSize(" ").x;
+        float totalW = appW + nameVerGap + verW + spacerW + centerW;
         float startX = (v.screenW - totalW) * 0.5f;
 
         // 绘制：appName(绿15) + ver(蓝12) + 4空格 + center(白14)
@@ -376,7 +377,7 @@ void renderFrame() {
         ImGui::TextUnformatted(appName);
         ImGui::PopFont();
         ImGui::PopStyleColor();
-        curX += appW;
+        curX += appW + ImGui::CalcTextSize(" ").x;
 
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 160, 255, (int)(255 * alpha)));
         ImGui::PushFont(nullptr, 12.0f);
