@@ -29,6 +29,10 @@ bool isPointInSettingsWindow(float x, float y);
 // Check if settings window rect is valid (has been rendered at least once)
 bool isSettingsWinValid();
 
+// Get settings window screen rect (left, top, right, bottom)
+// Returns true if valid, false otherwise
+bool getSettingsWindowRect(float& left, float& top, float& right, float& bottom);
+
 // Open/close settings window
 void openSettings();
 void closeSettings();

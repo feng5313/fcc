@@ -224,6 +224,8 @@ void IccConfig::load(const std::string& path) {
             jpegQuality = std::clamp(std::atoi(val.c_str()), 1, 100);
         else if (match("video_panel_height") || match("videopanelheight"))
             videoPanelHeight = std::clamp(std::atoi(val.c_str()), 24, 200);
+        else if (match("cursor_hide_delay") || match("cursorhidedelay"))
+            cursorHideDelay = std::max(0.0f, (float)std::atof(val.c_str()));
 
     }
 }
@@ -315,6 +317,7 @@ void IccConfig::save(const std::string& path) const {
     file << "sr_scale_factor = " << srScaleFactor << "\n";
     file << "jpeg_quality = " << jpegQuality << "\n";
     file << "video_panel_height = " << videoPanelHeight << "\n";
+    file << "cursor_hide_delay = " << cursorHideDelay << "\n";
 
 }
 

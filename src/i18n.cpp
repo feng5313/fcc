@@ -38,6 +38,12 @@ void I18n::initDefaults() {
         LanguageData& ld = m_languages["zh_CN"];
         ld.code = "zh_CN";
         ld.name = "简体中文";
+        // Non-Chinese keys need explicit zh_CN translations
+        auto& t = ld.translations;
+        t["ON"] = "开";
+        t["OFF"] = "关";
+        t["OK"] = "正常";
+        t["FAIL"] = "失败";
     }
 
     // Helper macro for concise translation tables
@@ -127,7 +133,11 @@ void I18n::initDefaults() {
         t["留空=用户图片目录"] = "Empty = user Pictures folder";
         t["浏览..."] = "Browse...";
         t["复制文件"] = "Copy File";
-        t["另存为..."] = "Save As...";
+        t["格式转换"] = "Convert Format";
+        t["ON"] = "ON";
+        t["OFF"] = "OFF";
+        t["OK"] = "OK";
+        t["FAIL"] = "FAIL";
         t["删除文件"] = "Delete File";
         t["已复制"] = "Copied";
         t["已删除"] = "Deleted";
@@ -218,6 +228,14 @@ void I18n::initDefaults() {
         t["设置改变即时生效，Esc关闭"] = "Changes apply instantly, Esc to close";
         t["垂直同步"] = "V-Sync";
         t["始终置顶"] = "Always on top";
+        t["鼠标隐藏延迟(秒)"] = "Cursor hide delay(s)";
+        t["小图跳过阈值"] = "Small img skip ratio";
+        t["右键长按判定(秒)"] = "RMB hold duration(s)";
+        t["贝塞尔控制点数"] = "Bezier control pts";
+        t["控制点半径"] = "Handle radius";
+        t["驻留长按(秒)"] = "Resident hold(s)";
+        t["长按上限(秒)"] = "Long press max(s)";
+        t["贝塞尔曲线"] = "Bezier Curve";
         // Keybind categories
         t["鼠标"] = "Mouse";
         // Keybind action descriptions
@@ -395,7 +413,11 @@ void I18n::initDefaults() {
         t["留空=用户图片目录"] = "空=ユーザーピクチャフォルダ";
         t["浏览..."] = "参照...";
         t["复制文件"] = "ファイルをコピー";
-        t["另存为..."] = "名前を付けて保存...";
+        t["格式转换"] = "フォーマット変換";
+        t["ON"] = "オン";
+        t["OFF"] = "オフ";
+        t["OK"] = "正常";
+        t["FAIL"] = "失敗";
         t["删除文件"] = "ファイルを削除";
         t["已复制"] = "コピーしました";
         t["已删除"] = "削除しました";
@@ -512,6 +534,14 @@ void I18n::initDefaults() {
         t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] = "Esc: 設定画面を閉じる/プログラム終了（固定）";
         t["垂直同步"] = "垂直同期";
         t["始终置顶"] = "常に最前面";
+        t["鼠标隐藏延迟(秒)"] = "カーソル非表示遅延(秒)";
+        t["小图跳过阈值"] = "小画像スキップ比";
+        t["右键长按判定(秒)"] = "右長押し判定(秒)";
+        t["贝塞尔控制点数"] = "ベジェ制御点数";
+        t["控制点半径"] = "制御点半径";
+        t["驻留长按(秒)"] = "常駐長押し(秒)";
+        t["长按上限(秒)"] = "長押し上限(秒)";
+        t["贝塞尔曲线"] = "ベジェ曲線";
         t["移动当前文件到回收站"] = "ファイルをごみ箱へ";
         t["粘贴曲线"] = "カーブ貼付";
         t["视频减速10%"] = "動画減速10%";
@@ -661,7 +691,11 @@ void I18n::initDefaults() {
         t["留空=用户图片目录"] = "Vide = dossier Images utilisateur";
         t["浏览..."] = "Parcourir...";
         t["复制文件"] = "Copier le fichier";
-        t["另存为..."] = "Enregistrer sous...";
+        t["格式转换"] = "Convertir le format";
+        t["ON"] = "Oui";
+        t["OFF"] = "Non";
+        t["OK"] = "OK";
+        t["FAIL"] = "Échec";
         t["删除文件"] = "Supprimer le fichier";
         t["已复制"] = "Copié";
         t["已删除"] = "Supprimé";
@@ -754,6 +788,14 @@ void I18n::initDefaults() {
         t["持续时间(秒)"] = "Duree(s)";
         t["垂直同步"] = "Sync. vertic.";
         t["始终置顶"] = "Toujours dessus";
+        t["鼠标隐藏延迟(秒)"] = "Délai masquage souris(s)";
+        t["小图跳过阈值"] = "Seuil img petite";
+        t["右键长按判定(秒)"] = "Maintien clic droit(s)";
+        t["贝塞尔控制点数"] = "Points Bézier";
+        t["控制点半径"] = "Rayon poignée";
+        t["驻留长按(秒)"] = "Maintien résident(s)";
+        t["长按上限(秒)"] = "Maintien max(s)";
+        t["贝塞尔曲线"] = "Courbe de Bézier";
         t["最小缩放"] = "Zoom min";
         t["模糊半径"] = "Rayon flou";
         t["滚轮: 切换"] = "Molette: Commuter";
@@ -930,7 +972,11 @@ void I18n::initDefaults() {
         t["留空=用户图片目录"] = "Leer = Benutzer-Bilderordner";
         t["浏览..."] = "Durchsuchen...";
         t["复制文件"] = "Datei kopieren";
-        t["另存为..."] = "Speichern unter...";
+        t["格式转换"] = "Format konvertieren";
+        t["ON"] = "An";
+        t["OFF"] = "Aus";
+        t["OK"] = "OK";
+        t["FAIL"] = "Fehler";
         t["删除文件"] = "Datei löschen";
         t["已复制"] = "Kopiert";
         t["已删除"] = "Gelöscht";
@@ -1023,6 +1069,14 @@ void I18n::initDefaults() {
         t["持续时间(秒)"] = "Dauer(s)";
         t["垂直同步"] = "V-Sync";
         t["始终置顶"] = "Immer oben";
+        t["鼠标隐藏延迟(秒)"] = "Maus ausblenden Verz.(s)";
+        t["小图跳过阈值"] = "Kleinbild überspringen";
+        t["右键长按判定(秒)"] = "RMT Haltedauer(s)";
+        t["贝塞尔控制点数"] = "Bézier-Punkte";
+        t["控制点半径"] = "Griffradius";
+        t["驻留长按(秒)"] = "Verweil-Haltedauer(s)";
+        t["长按上限(秒)"] = "Max Haltedauer(s)";
+        t["贝塞尔曲线"] = "Bézier-Kurve";
         t["最小缩放"] = "Min. Zoom";
         t["模糊半径"] = "Unschaerferadius";
         t["滚轮: 切换"] = "Rad: Wechseln";
@@ -1199,7 +1253,11 @@ void I18n::initDefaults() {
         t["留空=用户图片目录"] = "Vacío = carpeta Imágenes";
         t["浏览..."] = "Examinar...";
         t["复制文件"] = "Copiar archivo";
-        t["另存为..."] = "Guardar como...";
+        t["格式转换"] = "Convertir formato";
+        t["ON"] = "Sí";
+        t["OFF"] = "No";
+        t["OK"] = "OK";
+        t["FAIL"] = "Fallo";
         t["删除文件"] = "Eliminar archivo";
         t["已复制"] = "Copiado";
         t["已删除"] = "Eliminado";
@@ -1292,6 +1350,14 @@ void I18n::initDefaults() {
         t["持续时间(秒)"] = "Duracion(s)";
         t["垂直同步"] = "Sincron. vert.";
         t["始终置顶"] = "Siempre arriba";
+        t["鼠标隐藏延迟(秒)"] = "Retraso ocultar cursor(s)";
+        t["小图跳过阈值"] = "Umbral img pequeña";
+        t["右键长按判定(秒)"] = "Mantener clic der.(s)";
+        t["贝塞尔控制点数"] = "Puntos Bézier";
+        t["控制点半径"] = "Radio manija";
+        t["驻留长按(秒)"] = "Mantener residente(s)";
+        t["长按上限(秒)"] = "Mantener máx.(s)";
+        t["贝塞尔曲线"] = "Curva Bézier";
         t["最小缩放"] = "Zoom min.";
         t["模糊半径"] = "Radio desenfoque";
         t["滚轮: 切换"] = "Rueda: Cambiar";
@@ -1468,7 +1534,11 @@ void I18n::initDefaults() {
         t["留空=用户图片目录"] = "留空=使用者圖片目錄";
         t["浏览..."] = "瀏覽...";
         t["复制文件"] = "複製檔案";
-        t["另存为..."] = "另存為...";
+        t["格式转换"] = "格式轉換";
+        t["ON"] = "開";
+        t["OFF"] = "關";
+        t["OK"] = "正常";
+        t["FAIL"] = "失敗";
         t["删除文件"] = "刪除檔案";
         t["已复制"] = "已複製";
         t["已删除"] = "已刪除";
@@ -1565,6 +1635,14 @@ void I18n::initDefaults() {
         t["持续时间(秒)"] = "持續時間(秒)";
         t["垂直同步"] = "垂直同步";
         t["始终置顶"] = "始終置頂";
+        t["鼠标隐藏延迟(秒)"] = "滑鼠隱藏延遲(秒)";
+        t["小图跳过阈值"] = "小圖跳過閾值";
+        t["右键长按判定(秒)"] = "右鍵長按判定(秒)";
+        t["贝塞尔控制点数"] = "貝茲控制點數";
+        t["控制点半径"] = "控制點半徑";
+        t["驻留长按(秒)"] = "駐留長按(秒)";
+        t["长按上限(秒)"] = "長按上限(秒)";
+        t["贝塞尔曲线"] = "貝茲曲線";
         t["最小缩放"] = "最小縮放";
         t["模糊半径"] = "模糊半徑";
         t["滚轮: 切换"] = "滾輪: 切換";

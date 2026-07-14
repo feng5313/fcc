@@ -33,6 +33,7 @@ struct IccConfig {
   // 窗口
   bool alwaysOnTop = false; // 窗口始终置顶
   bool vsync = true; // 垂直同步（true=开, false=关）
+  float cursorHideDelay = 3.0f; // 鼠标静止后自动隐藏延迟（秒，0=禁用）
 
   // 小图跳过阈值（跳过小于当前图 50% 的图片）
   float smallImageSkipRatio = 0.36f;

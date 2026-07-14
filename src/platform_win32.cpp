@@ -192,13 +192,11 @@ void updateWindowHitRegion() {
     // 设置窗口/右键菜单打开时：命中区域 = 图片区域 ∪ 设置窗口矩形
     // 设置窗口内鼠标由ImGui处理(不透传到图片)，设置窗口外的非图片区域仍透传到桌面
     if (isSettingsOpen()) {
-        // 获取设置窗口的屏幕矩形（ImGui窗口坐标）
-        ImGuiWindow* settingsWin = ImGui::FindWindowByName("设置");
-        if (settingsWin) {
+        float winLeft, winTop, winRight, winBottom;
+        if (getSettingsWindowRect(winLeft, winTop, winRight, winBottom)) {
             HRGN settingsRgn = CreateRectRgn(
-                (int)settingsWin->Pos.x, (int)settingsWin->Pos.y,
-                (int)(settingsWin->Pos.x + settingsWin->Size.x),
-                (int)(settingsWin->Pos.y + settingsWin->Size.y));
+                (int)winLeft, (int)winTop,
+                (int)winRight, (int)winBottom);
             CombineRgn(rgn, rgn, settingsRgn, RGN_OR);
             DeleteObject(settingsRgn);
         } else {

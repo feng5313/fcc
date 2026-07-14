@@ -1103,6 +1103,23 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   double mouseMoveDist =
       std::sqrt((newMouseX - v.lastMouseX) * (newMouseX - v.lastMouseX) +
                 (newMouseY - v.lastMouseY) * (newMouseY - v.lastMouseY));
+
+  // 鼠标静止自动隐藏：移动时显示，静止超过配置延迟后隐藏
+  if (g_config.cursorHideDelay > 0.0f) {
+      if (mouseMoveDist > 1.0) {
+          // 鼠标移动了：显示光标
+          if (v.cursorHidden) {
+              while (ShowCursor(TRUE) < 0) {}
+              v.cursorHidden = false;
+          }
+          v.cursorHiddenTime = curTime;
+      } else if (!v.cursorHidden && (curTime - v.cursorHiddenTime) >= g_config.cursorHideDelay) {
+          // 静止超时：隐藏光标
+          while (ShowCursor(FALSE) >= 0) {}
+          v.cursorHidden = true;
+      }
+  }
+
   v.lastMouseX = newMouseX;
   v.lastMouseY = newMouseY;
 

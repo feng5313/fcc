@@ -151,6 +151,7 @@ static json configToJson() {
     // Window
     j["window"]["always_on_top"] = g_config.alwaysOnTop;
     j["window"]["vsync"] = g_config.vsync;
+    j["window"]["cursor_hide_delay"] = g_config.cursorHideDelay;
     // Bezier
     j["bezier"]["control_points"] = g_config.bezierControlPoints;
     j["bezier"]["handle_radius"] = g_config.bezierHandleRadius;
@@ -259,6 +260,7 @@ static void jsonToConfig(const json& j) {
     // Window
     g_config.alwaysOnTop = get("window", "always_on_top", g_config.alwaysOnTop);
     g_config.vsync = get("window", "vsync", g_config.vsync);
+    g_config.cursorHideDelay = get("window", "cursor_hide_delay", g_config.cursorHideDelay);
     // Bezier
     g_config.bezierControlPoints = get("bezier", "control_points", g_config.bezierControlPoints);
     g_config.bezierHandleRadius = get("bezier", "handle_radius", g_config.bezierHandleRadius);
@@ -354,6 +356,15 @@ bool isPointInSettingsWindow(float x, float y) {
 }
 
 bool isSettingsWinValid() { return s_settingsWinValid; }
+
+bool getSettingsWindowRect(float& left, float& top, float& right, float& bottom) {
+    if (!s_settingsWinValid) return false;
+    left = s_settingsWinPos.x;
+    top = s_settingsWinPos.y;
+    right = s_settingsWinPos.x + s_settingsWinSize.x;
+    bottom = s_settingsWinPos.y + s_settingsWinSize.y;
+    return true;
+}
 
 // ============================================================================
 // Right-click context menu
@@ -516,13 +527,13 @@ void renderContextMenu() {
 
         // ---- 柔体/布料/微风 ----
         ImGui::Separator();
-        if (ImGui::MenuItem(_("柔体开关"), g_config.sbEnabled ? "ON" : nullptr)) {
+        if (ImGui::MenuItem(_("柔体开关"), g_config.sbEnabled ? _("ON") : nullptr)) {
             g_config.sbEnabled = !g_config.sbEnabled;
             v.showToast(g_config.sbEnabled ? _("柔体: 开") : _("柔体: 关"));
             v.needsUpdate = true;
             ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem(_("布料开关"), g_config.clothEnabled ? "ON" : nullptr)) {
+        if (ImGui::MenuItem(_("布料开关"), g_config.clothEnabled ? _("ON") : nullptr)) {
             g_config.clothEnabled = !g_config.clothEnabled;
             v.showToast(g_config.clothEnabled ? _("布料: 开") : _("布料: 关"));
             v.needsUpdate = true;
@@ -580,7 +591,7 @@ void renderContextMenu() {
         if (!isVid) {
             std::string sc = keybinds().shortcutForAction("save_image");
             if (sc.empty()) sc = "Ctrl+S";
-            if (ImGui::MenuItem(_("另存为..."), sc.c_str())) {
+            if (ImGui::MenuItem(_("格式转换"), sc.c_str())) {
                 showSaveAsDialog();
                 ImGui::CloseCurrentPopup();
             }
@@ -743,6 +754,7 @@ void renderSettingsWindow() {
             configSliderFloat(_("最小缩放"), &g_config.minScale, 0.0f, 0.2f, "%.2f");
             configSliderFloat(_("缩放速度"), &g_config.zoomSpeedFactor, 1.0f, 1.06f, "%.3f");
             configSliderFloat(_("键盘步进"), &g_config.keyboardZoomFactor, 1.0f, 1.4f, "%.2f");
+            configSliderFloat(_("滚轮步进"), &g_config.wheelZoomFactor, 1.0f, 1.4f, "%.2f");
             configSliderFloat(_("Ctrl缩放速度"), &g_config.ctrlZoomSpeed, 0.0f, 0.4f, "%.2f");
             configSliderFloat(_("动画时长"), &g_config.zoomAnimDuration, 0.0f, 0.3f, "%.2f");
 
@@ -752,6 +764,10 @@ void renderSettingsWindow() {
             configSliderFloat(_("拖拽阈值"), &g_config.dragThreshold, 1.0f, 5.0f, "%.0f");
             configSliderFloat(_("长按延迟(秒)"), &g_config.keyHoldDelay, 0.1f, 0.5f, "%.1f");
             configSliderFloat(_("连续切图速率"), &g_config.keyRepeatRate, 0.0f, 40.0f, "%.0f");
+            configSliderFloat(_("小图跳过阈值"), &g_config.smallImageSkipRatio, 0.0f, 1.0f, "%.2f");
+            configSliderFloat(_("右键长按判定(秒)"), &g_config.rmbHoldDuration, 0.1f, 2.0f, "%.1f");
+            configSliderFloat(_("驻留长按(秒)"), &g_config.residentHoldDuration, 0.1f, 2.0f, "%.1f");
+            configSliderFloat(_("长按上限(秒)"), &g_config.longPressMaxDuration, 0.5f, 5.0f, "%.1f");
             configSliderInt(_("JPEG质量"), &g_config.jpegQuality, 90, 100);
             configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
 
@@ -792,6 +808,17 @@ void renderSettingsWindow() {
 #endif
                 }
             }
+
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("贝塞尔曲线"));
+            configSliderInt(_("贝塞尔控制点数"), &g_config.bezierControlPoints, 3, 64);
+            configSliderFloat(_("控制点半径"), &g_config.bezierHandleRadius, 4.0f, 30.0f, "%.0f");
+
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("窗口"));
+            configCheckbox(_("始终置顶"), &g_config.alwaysOnTop);
+            configCheckbox(_("垂直同步"), &g_config.vsync);
+            configSliderFloat(_("鼠标隐藏延迟(秒)"), &g_config.cursorHideDelay, 0.0f, 10.0f, "%.1f");
 
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("语言"));
@@ -913,11 +940,11 @@ void renderSettingsWindow() {
                 ImGui::SameLine();
                 if (p.initialized) {
                     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
-                    ImGui::Text("OK");
+                    ImGui::Text("%s", _("OK"));
                     ImGui::PopStyleColor();
                 } else {
                     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1));
-                    ImGui::Text("FAIL");
+                    ImGui::Text("%s", _("FAIL"));
                     ImGui::PopStyleColor();
                 }
             }

@@ -299,9 +299,15 @@ void renderFrame() {
                      v.currentNaturalW, v.currentNaturalH);
         }
 
-        snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%  %.0f FPS%s%s",
-                 idx + 1, v.images.size(), fn.c_str(), typeTag,
-                 dimStr, actualZoom, v.fps, volStr, posStr);
+        if (g_config.vsync) {
+            snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%%s%s",
+                     idx + 1, v.images.size(), fn.c_str(), typeTag,
+                     dimStr, actualZoom, volStr, posStr);
+        } else {
+            snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%  %.0f FPS%s%s",
+                     idx + 1, v.images.size(), fn.c_str(), typeTag,
+                     dimStr, actualZoom, v.fps, volStr, posStr);
+        }
 
         // SR 超分辨率状态
         char srStr[256] = "";
