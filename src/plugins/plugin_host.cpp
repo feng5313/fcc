@@ -502,7 +502,11 @@ bool PluginHost::loadSRLegacy() {
             if (s) { *s = '\0'; dll = LoadLibraryA((std::string(exePath) + "\\icc_sr_plugin.dll").c_str()); }
         }
     }
-    if (!dll) { dbgPrint("[Plugin] SR plugin DLL not found\n"); return false; }
+    if (!dll) {
+        dbgPrint("[Plugin] SR plugin DLL not found\n");
+        m_plugins.push_back({"icc_sr_plugin.dll", "icc_sr_plugin", "Image processing plugin (CUDA/OpenCV SR/DNN/EDSR)", ICC_CAT_IMAGE_PROC, nullptr, nullptr, false});
+        return false;
+    }
 
     m_srDll = dll;
     m_srFuncs.init              = RESOLVE_FN(dll, bool(*)(const char*,const char*,int,int,int), "sr_plugin_init");
@@ -543,7 +547,11 @@ bool PluginHost::loadMPVLegacy() {
             if (s) { *s = '\0'; dll = LoadLibraryA((std::string(exePath) + "\\icc_mpv_plugin.dll").c_str()); }
         }
     }
-    if (!dll) { dbgPrint("[Plugin] MPV plugin DLL not found\n"); return false; }
+    if (!dll) {
+        dbgPrint("[Plugin] MPV plugin DLL not found\n");
+        m_plugins.push_back({"icc_mpv_plugin.dll", "icc_mpv_plugin", "Video playback plugin (MPV)", ICC_CAT_VIDEO, nullptr, nullptr, false});
+        return false;
+    }
 
     m_mpvDll = dll;
     m_mpvFuncs.create            = RESOLVE_FN(dll, VideoPluginHandle*(*)(), "vp_create");
