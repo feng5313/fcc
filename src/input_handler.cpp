@@ -1216,19 +1216,25 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     s_rmbLongPressed = false;
     s_dragInCurve = false;
 
-    // 右键拖拽质点: 仅线框隐藏时生效(线框可见时用于绘制曲线)
+    // 右键拖拽质点: 通过keybind检查（默认右键 → rmb_drag_particle）
+    // 仅线框隐藏时生效(线框可见时用于绘制曲线)
     if (!g_overlay.visible && v.dimsLoaded && g_softbody.active &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-      s_rmbDraggingParticle = true;
-      // 判断按下位置在曲线内还是外
-      ImVec2 downN = screenToNorm(cursorPos);
-      s_dragInCurve = false;
-      for (const auto &curve : g_softbody.curves) {
-        if (downN.x >= curve.bbMin.x && downN.x <= curve.bbMax.x &&
-            downN.y >= curve.bbMin.y && downN.y <= curve.bbMax.y) {
-          if (pointInPolygon(downN.x, downN.y, curve.densePath)) {
-            s_dragInCurve = true;
-            break;
+      int rmbMods = getCurrentMods();
+      auto rmbActions = keybinds().findActions(BindInputType::Mouse, 1, rmbMods);
+      bool hasRmbDrag = std::find(rmbActions.begin(), rmbActions.end(), "rmb_drag_particle") != rmbActions.end();
+      if (hasRmbDrag) {
+        s_rmbDraggingParticle = true;
+        // 判断按下位置在曲线内还是外
+        ImVec2 downN = screenToNorm(cursorPos);
+        s_dragInCurve = false;
+        for (const auto &curve : g_softbody.curves) {
+          if (downN.x >= curve.bbMin.x && downN.x <= curve.bbMax.x &&
+              downN.y >= curve.bbMin.y && downN.y <= curve.bbMax.y) {
+            if (pointInPolygon(downN.x, downN.y, curve.densePath)) {
+              s_dragInCurve = true;
+              break;
+            }
           }
         }
       }

@@ -260,6 +260,7 @@ void I18n::initDefaults() {
         t["视频暂停/播放切换"] = "Video play/pause toggle (Space)";
         t["拖拽整条曲线而非单个控制点"] = "Drag entire curve instead of single point";
         t["对柔体/布料施加深度冲击"] = "Apply depth impulse to soft body/cloth";
+        t["右键拖拽柔体/布料质点"] = "RMB drag soft body/cloth particles";
         t["媒体键：播放/暂停"] = "Media key: Play/Pause";
         t["媒体键：后退5秒"] = "Media key: Seek back 5s";
         t["媒体键：前进5秒"] = "Media key: Seek forward 5s";
@@ -278,6 +279,15 @@ void I18n::initDefaults() {
         t["右键"] = "RMB";
         t["中键"] = "MMB";
         t["新绑定会自动替换同按键的旧绑定"] = "One key can trigger multiple actions";
+        // Keybind help — fixed operations
+        t["以下操作无法在键鼠设置中修改"] = "The following operations cannot be modified in keybind settings";
+        t["左键拖拽: 拖拽图片平移（始终绑定左键，不可修改）"] = "LMB drag: Pan image (always bound to LMB, cannot be changed)";
+        t["右键绘制曲线: 线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"] = "RMB draw: Drag to draw Bezier curves when wireframe visible (always bound to RMB)";
+        t["右键长按: 线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"] = "RMB long-press: Toggle wireframe visibility (always bound to RMB)";
+        t["曲线拖拽时滚轮: 拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"] = "Wheel during curve drag: Scale curve size while dragging (context-only, cannot be changed)";
+        t["F1: 固定打开键鼠设置界面（不可修改）"] = "F1: Open keybind settings (fixed)";
+        t["F10: 固定打开设置界面（不可修改）"] = "F10: Open settings (fixed)";
+        t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] = "Esc: Close settings window if open, otherwise exit (fixed)";
         // renderer.cpp + video_control_panel.cpp
         t[" [视频]"] = " [Video]";
         t[" [动图]"] = " [GIF]";
@@ -492,6 +502,14 @@ void I18n::initDefaults() {
         t["右键"] = "右クリック";
         t["中键"] = "中クリック";
         t["新绑定会自动替换同按键的旧绑定"] = "1つのキーで複数のアクションをトリガー可能";
+        t["以下操作无法在键鼠设置中修改"] = "以下の操作はキー設定で変更できません";
+        t["左键拖拽: 拖拽图片平移（始终绑定左键，不可修改）"] = "左ドラッグ: 画像パン（左クリック固定）";
+        t["右键绘制曲线: 线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"] = "右ドラッグ: ワイヤーフレーム表示時に曲線描画（右クリック固定）";
+        t["右键长按: 线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"] = "右長押し: ワイヤーフレーム表示切替（右クリック固定）";
+        t["曲线拖拽时滚轮: 拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"] = "曲線ドラッグ中ホイール: 曲線サイズ変更（コンテキストのみ）";
+        t["F1: 固定打开键鼠设置界面（不可修改）"] = "F1: キー設定を開く（固定）";
+        t["F10: 固定打开设置界面（不可修改）"] = "F10: 設定を開く（固定）";
+        t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] = "Esc: 設定画面を閉じる/プログラム終了（固定）";
         t["垂直同步"] = "垂直同期";
         t["始终置顶"] = "常に最前面";
         t["移动当前文件到回收站"] = "ファイルをごみ箱へ";
@@ -524,6 +542,7 @@ void I18n::initDefaults() {
         t["媒体键：音量减小"] = "メディア: 音量下げる";
         t["媒体键：音量增大"] = "メディア: 音量上げる";
         t["对柔体/布料施加深度冲击"] = "ソフト/クロス深度impulse";
+        t["右键拖拽柔体/布料质点"] = "右ドラッグでソフト/クロス質点操作";
         t["布料: 关"] = "クロス: オフ";
         t["布料: 开"] = "クロス: オン";
         t["微调图片位置向上"] = "位置微調上";
@@ -658,6 +677,14 @@ void I18n::initDefaults() {
         t["右键"] = "Clic droit";
         t["中键"] = "Clic milieu";
         t["新绑定会自动替换同按键的旧绑定"] = "Une touche peut déclencher plusieurs actions";
+        t["以下操作无法在键鼠设置中修改"] = "Les opérations suivantes ne peuvent pas être modifiées";
+        t["左键拖拽: 拖拽图片平移（始终绑定左键，不可修改）"] = "Glisser G.: Panoramique (toujours clic gauche)";
+        t["右键绘制曲线: 线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"] = "Glisser D.: Dessiner courbes quand fil de fer visible (toujours clic droit)";
+        t["右键长按: 线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"] = "Appui long D.: Basculer fil de fer (toujours clic droit)";
+        t["曲线拖拽时滚轮: 拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"] = "Molette pendant glisser courbe: Échelle courbe (contexte uniquement)";
+        t["F1: 固定打开键鼠设置界面（不可修改）"] = "F1: Ouvrir paramètres clavier/souris (fixe)";
+        t["F10: 固定打开设置界面（不可修改）"] = "F10: Ouvrir paramètres (fixe)";
+        t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] = "Esc: Fermer paramètres ou quitter (fixe)";
         t["阴影开关"] = "Ombre";
         t["预加载数量"] = "Préchargement";
         t["柔体开关"] = "Corps mou";
@@ -779,6 +806,7 @@ void I18n::initDefaults() {
         t["媒体键：音量减小"] = "Media: Vol-";
         t["媒体键：音量增大"] = "Media: Vol+";
         t["对柔体/布料施加深度冲击"] = "Impulsion profondeur";
+        t["右键拖拽柔体/布料质点"] = "Glisser D. pour manipuler particules";
         t["导航到上一张图片"] = "Image precedente (Gauche)";
         t["导航到下一张图片"] = "Image suivante (Droite)";
         t["布料: 关"] = "Tissu: Off";
@@ -918,6 +946,14 @@ void I18n::initDefaults() {
         t["右键"] = "Rechts";
         t["中键"] = "Mitte";
         t["新绑定会自动替换同按键的旧绑定"] = "Eine Taste kann mehrere Aktionen auslösen";
+        t["以下操作无法在键鼠设置中修改"] = "Folgende Vorgänge können nicht geändert werden";
+        t["左键拖拽: 拖拽图片平移（始终绑定左键，不可修改）"] = "Links ziehen: Bild verschieben (immer Linksklick)";
+        t["右键绘制曲线: 线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"] = "Rechts ziehen: Kurven zeichnen wenn Drahtgitter sichtbar (immer Rechtsklick)";
+        t["右键长按: 线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"] = "Rechts lang: Drahtgitter umschalten (immer Rechtsklick)";
+        t["曲线拖拽时滚轮: 拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"] = "Rad beim Kurvenziehen: Kurvenskalierung (nur Kontext)";
+        t["F1: 固定打开键鼠设置界面（不可修改）"] = "F1: Tasten/Maus-Einstellungen öffnen (fest)";
+        t["F10: 固定打开设置界面（不可修改）"] = "F10: Einstellungen öffnen (fest)";
+        t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] = "Esc: Einstellungen schließen oder beenden (fest)";
         t["阴影开关"] = "Schatten";
         t["预加载数量"] = "Vorladen";
         t["柔体开关"] = "Weichkörper";
@@ -1039,6 +1075,7 @@ void I18n::initDefaults() {
         t["媒体键：音量减小"] = "Media: Leiser";
         t["媒体键：音量增大"] = "Media: Lauter";
         t["对柔体/布料施加深度冲击"] = "Tiefenimpuls";
+        t["右键拖拽柔体/布料质点"] = "Rechts ziehen: Partikel manipulieren";
         t["导航到上一张图片"] = "Vorheriges Bild (Links)";
         t["导航到下一张图片"] = "Naechstes Bild (Rechts)";
         t["布料: 关"] = "Stoff: Aus";
@@ -1178,6 +1215,14 @@ void I18n::initDefaults() {
         t["右键"] = "Clic derecho";
         t["中键"] = "Clic medio";
         t["新绑定会自动替换同按键的旧绑定"] = "Una tecla puede activar múltiples acciones";
+        t["以下操作无法在键鼠设置中修改"] = "Las siguientes operaciones no se pueden modificar";
+        t["左键拖拽: 拖拽图片平移（始终绑定左键，不可修改）"] = "Arrastrar izq.: Panorámica (siempre clic izq.)";
+        t["右键绘制曲线: 线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"] = "Arrastrar der.: Dibujar curvas con wireframe visible (siempre clic der.)";
+        t["右键长按: 线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"] = "Pulsación larga der.: Alternar wireframe (siempre clic der.)";
+        t["曲线拖拽时滚轮: 拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"] = "Rueda al arrastrar curva: Escalar curva (solo contexto)";
+        t["F1: 固定打开键鼠设置界面（不可修改）"] = "F1: Abrir ajustes de teclado/ratón (fijo)";
+        t["F10: 固定打开设置界面（不可修改）"] = "F10: Abrir ajustes (fijo)";
+        t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] = "Esc: Cerrar ajustes o salir (fijo)";
         t["阴影开关"] = "Sombra";
         t["预加载数量"] = "Precarga";
         t["柔体开关"] = "Cuerpo blando";
@@ -1299,6 +1344,7 @@ void I18n::initDefaults() {
         t["媒体键：音量减小"] = "Media: Vol-";
         t["媒体键：音量增大"] = "Media: Vol+";
         t["对柔体/布料施加深度冲击"] = "Impulso profundidad";
+        t["右键拖拽柔体/布料质点"] = "Arrastrar der. para manipular partículas";
         t["导航到上一张图片"] = "Imagen anterior (Izquierda)";
         t["导航到下一张图片"] = "Imagen siguiente (Derecha)";
         t["布料: 关"] = "Tela: No";
@@ -1442,6 +1488,14 @@ void I18n::initDefaults() {
         t["右键"] = "右鍵";
         t["中键"] = "中鍵";
         t["新绑定会自动替换同按键的旧绑定"] = "一個按鍵可觸發多個功能";
+        t["以下操作无法在键鼠设置中修改"] = "以下操作無法在鍵鼠設定中修改";
+        t["左键拖拽: 拖拽图片平移（始终绑定左键，不可修改）"] = "左鍵拖曳: 拖曳圖片平移（始終綁定左鍵）";
+        t["右键绘制曲线: 线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"] = "右鍵繪製曲線: 線框可見時右鍵拖曳繪製貝茲曲線（始終綁定右鍵）";
+        t["右键长按: 线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"] = "右鍵長按: 線框可見時右鍵長按切換線框顯示/隱藏（始終綁定右鍵）";
+        t["曲线拖拽时滚轮: 拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"] = "曲線拖曳時滾輪: 拖曳曲線過程中滾輪縮放曲線大小（上下文觸發）";
+        t["F1: 固定打开键鼠设置界面（不可修改）"] = "F1: 固定開啟鍵鼠設定介面（不可修改）";
+        t["F10: 固定打开设置界面（不可修改）"] = "F10: 固定開啟設定介面（不可修改）";
+        t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] = "Esc: 設定視窗開啟時關閉視窗，否則結束程式（不可修改）";
         t["阴影开关"] = "陰影";
         t["预加载数量"] = "預載入數量";
         t["柔体开关"] = "軟體";
@@ -1563,6 +1617,7 @@ void I18n::initDefaults() {
         t["媒体键：音量减小"] = "媒體鍵：音量減小";
         t["媒体键：音量增大"] = "媒體鍵：音量增大";
         t["对柔体/布料施加深度冲击"] = "對軟體/布料施加深度衝擊";
+        t["右键拖拽柔体/布料质点"] = "右鍵拖曳操作軟體/布料質點";
         t["导航到上一张图片"] = "導航到上一張圖片";
         t["导航到下一张图片"] = "導航到下一張圖片";
         t["微调图片位置向上"] = "微調圖片位置向上";

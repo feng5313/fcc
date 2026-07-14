@@ -162,6 +162,7 @@ void KeyBindSystem::initDefaults() {
         // Mouse actions
         {"drag_whole_curve", "拖拽整条曲线而非单个控制点",      "鼠标", false},
         {"softbody_impulse", "对柔体/布料施加深度冲击",         "鼠标", false},
+        {"rmb_drag_particle","右键拖拽柔体/布料质点",           "鼠标", false},
 
         // Media keys (merged into navigation/display actions)
         {"volume_up",        "媒体键：音量增大",               "媒体", false},
@@ -230,6 +231,7 @@ void KeyBindSystem::initDefaults() {
         // Mouse actions
         {BindInputType::Mouse, 0, BIND_MOD_ALT,   "drag_whole_curve", "Alt+左键"},
         {BindInputType::Mouse, 1, BIND_MOD_SHIFT, "softbody_impulse", "Shift+右键"},
+        {BindInputType::Mouse, 1, BIND_MOD_NONE,  "rmb_drag_particle","右键"},
 
         // Media keys (merged: MediaPlay→toggle_pause, MediaPrev→video_seek_back, MediaNext→video_seek_fwd)
         {BindInputType::Keyboard, ICC_KEY_MEDIA_PLAY_PAUSE, BIND_MOD_NONE, "toggle_pause",     "MediaPlay"},
@@ -677,6 +679,23 @@ void KeyBindSystem::renderTab() {
         ImGui::PopID();
     }
 
-    // 恢止单栏
+    // 恢复单栏
     ImGui::Columns(1);
+
+    // ========== 无法配置的操作说明（help） ==========
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), "%s", _("以下操作无法在键鼠设置中修改"));
+    ImGui::Separator();
+
+    // 使用Child确保固定区域可滚动
+    ImGui::BeginChild("##help_area", ImVec2(0, 200), true);
+    ImGui::TextWrapped("- %s", _("左键拖拽: 拖拽图片平移（始终绑定左键，不可修改）"));
+    ImGui::TextWrapped("- %s", _("右键绘制曲线: 线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"));
+    ImGui::TextWrapped("- %s", _("右键长按: 线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"));
+    ImGui::TextWrapped("- %s", _("曲线拖拽时滚轮: 拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"));
+    ImGui::TextWrapped("- %s", _("F1: 固定打开键鼠设置界面（不可修改）"));
+    ImGui::TextWrapped("- %s", _("F10: 固定打开设置界面（不可修改）"));
+    ImGui::TextWrapped("- %s", _("Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"));
+    ImGui::EndChild();
 }
