@@ -698,15 +698,17 @@ void renderSettingsWindow() {
     auto& v = g_viewer;
 
 
-    float initW = std::min(1100.0f, v.screenW * 0.85f);
+    // 宽度固定为当前设置窗口宽度的80%，高度固定为宽度的16%
+    float curW = (s_settingsWinValid && s_settingsWinSize.x > 100) ? s_settingsWinSize.x : (v.screenW * 0.80f);
+    float initW = curW * 0.80f;
+    float initH = initW * 0.16f;
     float imgCX = v.screenW * 0.5f + v.offsetX;
     float imgCY = v.screenH * 0.5f + v.offsetY;
-    ImGui::SetNextWindowSize(ImVec2(initW, 0), ImGuiCond_Appearing);
-    // 保留AlwaysAutoResize实现自适应高度，用Constraints锁定最小宽度=initW防止宽度被压缩
-    ImGui::SetNextWindowSizeConstraints(ImVec2(initW, 350), ImVec2(v.screenW, v.screenH));
+    ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Always);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(initW, initH), ImVec2(initW, initH));
     ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY * 0.5f), ImGuiCond_FirstUseEver);
 
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize;
     ImGui::Begin((std::string(_("设置")) + "###SettingsWin").c_str(), &s_settingsOpen, flags);
 
     // Record settings window rect for click-outside detection
