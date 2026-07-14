@@ -339,35 +339,40 @@ void renderFrame() {
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
-        ImGui::PushFont(nullptr, 14.0f);
 
         // 信息提示（居中）
         char center[800];
         snprintf(center, sizeof(center), "%s%s%s", info, srStr, resident);
         ImVec2 ts = ImGui::CalcTextSize(center);
         ImGui::SetCursorScreenPos(ImVec2((v.screenW - ts.x) * 0.5f, 4));
-        ImGui::TextUnformatted(center);
-
-        // 版本号（蓝色，信息提示前面，4个空格分隔）
-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 160, 255, (int)(255 * alpha)));
-        const char* ver = "icc v1.2.12";
-        ImVec2 vs = ImGui::CalcTextSize(ver);
-        ImVec2 spacer = ImGui::CalcTextSize("    ");
-        ImGui::SetCursorScreenPos(ImVec2((v.screenW - ts.x) * 0.5f - vs.x - spacer.x, 4));
-        ImGui::TextUnformatted(ver);
-        ImGui::PopStyleColor();
-
-        // 爱看看（绿色粗体，版本号前面）
-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 220, 80, (int)(255 * alpha)));
         ImGui::PushFont(nullptr, 14.0f);
-        const char* name = "爱看看";
-        ImVec2 ns = ImGui::CalcTextSize(name);
-        ImGui::SetCursorScreenPos(ImVec2((v.screenW - ts.x) * 0.5f - vs.x - spacer.x - ns.x, 4));
-        ImGui::TextUnformatted(name);
+        ImGui::TextUnformatted(center);
+        ImGui::PopFont();
+
+        // 应用名（左侧独立，中文爱看看/繁体愛看看/非中文icc，绿色，字体15）
+        std::string code = I18n::instance().currentLanguageCode();
+        const char* appName;
+        if (code == "zh_CN") appName = "爱看看";
+        else if (code == "zh_TW") appName = "愛看看";
+        else appName = "icc";
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 220, 80, (int)(255 * alpha)));
+        ImGui::PushFont(nullptr, 15.0f);
+        ImGui::SetCursorScreenPos(ImVec2(8, 3));
+        ImGui::TextUnformatted(appName);
         ImGui::PopFont();
         ImGui::PopStyleColor();
-        ImGui::PopStyleColor();
+
+        // 版本号（蓝色，字体12，无icc和v前缀）
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 160, 255, (int)(255 * alpha)));
+        ImGui::PushFont(nullptr, 12.0f);
+        const char* ver = "1.2.12";
+        float appNameW = ImGui::CalcTextSize(appName).x;
+        ImGui::SetCursorScreenPos(ImVec2(8 + appNameW + 4, 5));
+        ImGui::TextUnformatted(ver);
         ImGui::PopFont();
+        ImGui::PopStyleColor();
+
+        ImGui::PopStyleColor();
     }
 
     // 提示文字（Toast）— 显示在鼠标光标上方
