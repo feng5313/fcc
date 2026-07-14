@@ -698,10 +698,9 @@ void renderSettingsWindow() {
     auto& v = g_viewer;
 
 
-    // 宽度固定为当前设置窗口宽度的80%，高度固定为宽度的16%
-    float curW = (s_settingsWinValid && s_settingsWinSize.x > 100) ? s_settingsWinSize.x : (v.screenW * 0.80f);
-    float initW = curW * 0.80f;
-    float initH = initW * 0.16f;
+    // 宽度固定为800像素，高度固定为1280像素
+    float initW = 800.0f;
+    float initH = 1280.0f;
     float imgCX = v.screenW * 0.5f + v.offsetX;
     float imgCY = v.screenH * 0.5f + v.offsetY;
     ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Always);
