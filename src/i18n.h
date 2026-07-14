@@ -8,6 +8,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <cstdint>
 
 // Supported languages
 enum class Language {
@@ -66,7 +67,8 @@ private:
     I18n();
     void initDefaults();
 
-    std::string m_currentCode = "en_US";
+    // alignas(64) 防止false sharing和内存对齐导致的SSO损坏
+    alignas(64) std::string m_currentCode = "en_US";
     std::string m_jsonPath;
 
     // All languages: code → LanguageData

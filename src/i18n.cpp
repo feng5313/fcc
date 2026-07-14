@@ -1620,23 +1620,19 @@ void I18n::init() {
     m_currentCode = "en_US";  // fallback default
 
 #ifdef _WIN32
-    // Detect system language on first run (no language.json yet)
-    // Use GetUserDefaultUILanguage() to get the user's UI language preference
     LANGID uiLang = GetUserDefaultUILanguage();
     DWORD primary = PRIMARYLANGID(uiLang);
+    DWORD sub = SUBLANGID(uiLang);
     switch (primary) {
         case LANG_CHINESE: {
-            // Sub-language distinguishes simplified vs traditional
-            DWORD sub = SUBLANGID(uiLang);
             if (sub == SUBLANG_CHINESE_TRADITIONAL || sub == SUBLANG_CHINESE_HONGKONG ||
                 sub == SUBLANG_CHINESE_MACAU || sub == SUBLANG_CHINESE_SINGAPORE) {
-                // Singapore uses simplified; HK/Macau use traditional
                 if (sub == SUBLANG_CHINESE_SINGAPORE)
                     m_currentCode = "zh_CN";
                 else
                     m_currentCode = "zh_TW";
             } else {
-                m_currentCode = "zh_CN";  // Simplified Chinese (default for PRC)
+                m_currentCode = "zh_CN";
             }
             break;
         }
@@ -1646,8 +1642,8 @@ void I18n::init() {
         case LANG_SPANISH:  m_currentCode = "es_ES"; break;
         default:            m_currentCode = "en_US"; break;
     }
+    dbgPrint("[i18n] 检测到系统语言: %s\n", m_currentCode.c_str());
 
-    // Ensure language.json exists in exe directory
     char exePath[MAX_PATH];
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
         char* s = strrchr(exePath, '\\');
@@ -1656,11 +1652,8 @@ void I18n::init() {
             std::string jsonPath = std::string(exePath) + "\\language.json";
             m_jsonPath = jsonPath;
             if (!std::filesystem::exists(jsonPath)) {
-                // First run: write default language.json with detected language
-                dbgPrint("[i18n] Detected system language: %s\n", m_currentCode.c_str());
                 save(jsonPath);
             } else {
-                // Load user customizations (merges over built-in defaults)
                 load(jsonPath);
             }
         }

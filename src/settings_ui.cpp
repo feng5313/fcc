@@ -282,8 +282,7 @@ void settingsInit(const std::string& exeDir) {
     // Apply config overrides from icc.json to g_config
     jsonToConfig(s_userSettings);
 
-    // i18n::init() already creates/loads language.json
-    // Restore language from icc.json if set
+    // icc.json有language字段→使用该语言, 否则保持系统检测语言
     if (s_userSettings.contains("language")) {
         I18n::instance().setLanguage(s_userSettings["language"].get<std::string>());
     }
@@ -697,6 +696,8 @@ void renderSettingsWindow() {
     s_settingsWinValid = false;
 
     auto& v = g_viewer;
+
+
     float initW = std::min(1100.0f, v.screenW * 0.85f);
     float imgCX = v.screenW * 0.5f + v.offsetX;
     float imgCY = v.screenH * 0.5f + v.offsetY;

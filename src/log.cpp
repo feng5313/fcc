@@ -39,16 +39,28 @@ void setDebugEnabled(bool enabled) {
 void dbgPrint(const char* fmt, ...) {
     if (!g_debugEnabled.load()) return;
 
-    char buf[4096];
+    char msg[4096];
+    char buf[4200];
+
+    // 时间戳前缀
+#ifdef _WIN32
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    int prefixLen = snprintf(msg, sizeof(msg), "%02d:%02d:%02d.%03d ",
+        st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+#else
+    int prefixLen = snprintf(msg, sizeof(msg), "");
+#endif
+
     va_list args;
     va_start(args, fmt);
-    int n = vsnprintf(buf, sizeof(buf), fmt, args);
+    int n = vsnprintf(msg + prefixLen, sizeof(msg) - prefixLen, fmt, args);
     va_end(args);
     if (n <= 0) return;
+    n += prefixLen;
 
 #ifdef _WIN32
-    OutputDebugStringA(buf);
-    // 写入临时日志文件
+    OutputDebugStringA(msg);
     static FILE* s_log = nullptr;
     if (!s_log) {
         char tmp[512];
@@ -58,8 +70,8 @@ void dbgPrint(const char* fmt, ...) {
             s_log = fopen(tmp, "a");
         }
     }
-    if (s_log) { fwrite(buf, 1, (size_t)n, s_log); fflush(s_log); }
+    if (s_log) { fwrite(msg, 1, (size_t)n, s_log); fflush(s_log); }
 #endif
 
-    fwrite(buf, 1, (size_t)n, stderr);
+    fwrite(msg, 1, (size_t)n, stderr);
 }
