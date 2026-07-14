@@ -772,3 +772,52 @@ void PluginHost::unload() {
     m_videoFuncs.reset();
     m_imgProcFuncs.reset();
 }
+
+void PluginHost::toggleMpv(bool enabled) {
+    if (enabled && !mpvAvailable()) {
+        // Load mpv plugin
+        std::string exeDir = getExeDir();
+        std::string mpvPath = exeDir + "\\icc_mpv_plugin.dll";
+        if (std::filesystem::exists(mpvPath)) {
+            m_mpvLoading.store(true, std::memory_order_release);
+            loadStandardPlugin(mpvPath);
+            if (!m_videoFuncs) {
+                // Standard API didn't provide video funcs, try legacy
+                loadMPVAsync();
+            }
+            m_mpvLoading.store(false, std::memory_order_release);
+        }
+    } else if (!enabled && mpvAvailable()) {
+        // Unload mpv plugin
+        for (auto it = m_plugins.begin(); it != m_plugins.end(); ) {
+            if (it->category == ICC_CAT_VIDEO) {
+                if (it->initialized && it->api && it->api->shutdown)
+                    it->api->shutdown();
+                if (it->dllHandle) FreeLibrary((HMODULE)it->dllHandle);
+                it = m_plugins.erase(it);
+            } else { ++it; }
+        }
+        if (m_mpvDll) { FreeLibrary((HMODULE)m_mpvDll); m_mpvDll = nullptr; }
+        m_videoFuncs.reset();
+        m_videoHandle = nullptr;
+        m_mpvLoaded.store(false, std::memory_order_release);
+    }
+}
+
+void PluginHost::toggleOpencv(bool enabled) {
+    if (enabled && !imageProcFuncs()) {
+        loadSRLegacy();
+    } else if (!enabled && imageProcFuncs()) {
+        for (auto it = m_plugins.begin(); it != m_plugins.end(); ) {
+            if (it->category == ICC_CAT_IMAGE_PROC) {
+                if (it->initialized && it->api && it->api->shutdown)
+                    it->api->shutdown();
+                if (it->dllHandle) FreeLibrary((HMODULE)it->dllHandle);
+                it = m_plugins.erase(it);
+            } else { ++it; }
+        }
+        if (m_srDll) { FreeLibrary((HMODULE)m_srDll); m_srDll = nullptr; }
+        m_imgProcFuncs.reset();
+        m_srLoaded = false;
+    }
+}

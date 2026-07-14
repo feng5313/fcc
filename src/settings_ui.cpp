@@ -734,8 +734,14 @@ void renderSettingsWindow() {
             (s_forceTabSwitch && s_currentTab == SettingsTab::Plugins) ? ImGuiTabItemFlags_SetSelected : 0)) {
             if (!s_forceTabSwitch) s_currentTab = SettingsTab::Plugins;
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("插件开关"));
-            configCheckbox(_("MPV视频插件"), &g_config.mpvPluginEnabled);
-            configCheckbox(_("OpenCV SR插件"), &g_config.opencvPluginEnabled);
+            if (ImGui::Checkbox(_("MPV视频插件"), &g_config.mpvPluginEnabled)) {
+                plugins().toggleMpv(g_config.mpvPluginEnabled);
+                settingsSave();
+            }
+            if (ImGui::Checkbox(_("OpenCV SR插件"), &g_config.opencvPluginEnabled)) {
+                plugins().toggleOpencv(g_config.opencvPluginEnabled);
+                settingsSave();
+            }
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("已加载插件"));
             if (plugins().plugins().empty()) {

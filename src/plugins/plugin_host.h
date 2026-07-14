@@ -70,6 +70,10 @@ public:
     bool mpvFailed() const;
     bool waitForMPV(int timeoutMs = 10000);
 
+    // ---- Runtime enable/disable (called by settings UI) ----
+    void toggleMpv(bool enabled);
+    void toggleOpencv(bool enabled);
+
     // Legacy MPV funcs struct — defined here for backward compat
     struct MpvPluginFuncsLegacy {
         VideoPluginHandle* (*create)();
