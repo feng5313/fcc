@@ -567,7 +567,8 @@ void renderSettingsWindow() {
     float imgCX = v.screenW * 0.5f + v.offsetX;
     float imgCY = v.screenH * 0.5f + v.offsetY;
     ImGui::SetNextWindowSize(ImVec2(initW, 0), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(400, 350), ImVec2(v.screenW, v.screenH));
+    // 保留AlwaysAutoResize实现自适应高度，用Constraints锁定最小宽度=initW防止宽度被压缩
+    ImGui::SetNextWindowSizeConstraints(ImVec2(initW, 350), ImVec2(v.screenW, v.screenH));
     ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY * 0.5f), ImGuiCond_FirstUseEver);
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
