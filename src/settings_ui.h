@@ -42,6 +42,9 @@ void openSettingsToTab(int tab);
 // Returns true if mouse/keyboard should be consumed by settings UI
 bool settingsConsumesInput();
 
+// Get the path to icc.json (for cleanup in tests)
+std::string settingsJsonPath();
+
 // External flag: set by input handler when right-click is detected
 // (used to trigger context menu)
 extern bool g_contextMenuTriggered;

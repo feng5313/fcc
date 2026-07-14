@@ -293,6 +293,10 @@ void settingsInit(const std::string& exeDir) {
     keybinds().loadFromJson(s_jsonPath);
 }
 
+std::string settingsJsonPath() {
+    return s_jsonPath;
+}
+
 void settingsSave() {
     if (s_jsonPath.empty()) return;
     try {

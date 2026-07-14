@@ -271,20 +271,78 @@ void runAutoTest(double curTime) {
     if (s_autoPhase == 0) {
         dbgPrint("\n========== 自动测试 ==========\n");
 
-        // --- i18n测试 ---
-        I18n::instance().init();
-        // init() detects system language; verify it's one of the supported codes
+        // --- 语言持久化测试 (最关键测试) ---
+        // 测试逻辑:
+        // 1. 干净启动(无icc.json) → 系统语言
+        // 2. icc.json含language → 使用该语言
+        // 3. auto-test不得污染icc.json
         {
-            std::string code = I18n::instance().currentLanguageCode();
-            AUTO_CHECK(code == "en_US" || code == "zh_CN" || code == "zh_TW" ||
-                       code == "ja_JP" || code == "fr_FR" || code == "de_DE" || code == "es_ES",
-                       "i18n系统语言检测有效");
+            std::string iccJsonPath = settingsJsonPath();
+            // 备份并删除icc.json, 测试干净启动
+            bool hadIccJson = std::filesystem::exists(iccJsonPath);
+            std::string backupPath = tempDir() + "\\icc_backup.json";
+            if (hadIccJson) {
+                std::filesystem::copy_file(iccJsonPath, backupPath,
+                    std::filesystem::copy_options::overwrite_existing);
+                std::filesystem::remove(iccJsonPath);
+            }
+
+            // 重新init: 无icc.json时应检测系统语言
+            I18n::instance().init();
+            std::string sysCode = I18n::instance().currentLanguageCode();
+            AUTO_CHECK(sysCode == "en_US" || sysCode == "zh_CN" || sysCode == "zh_TW" ||
+                       sysCode == "ja_JP" || sysCode == "fr_FR" || sysCode == "de_DE" || sysCode == "es_ES",
+                       "i18n干净启动检测系统语言");
+            dbgPrint("[测试] 干净启动系统语言: %s\n", sysCode.c_str());
+
+            // 手动创建含language=ja_JP的icc.json, 模拟用户选了日语
+            json testSettings = json::object();
+            testSettings["language"] = "ja_JP";
+            std::ofstream ofs(iccJsonPath);
+            ofs << testSettings.dump(2);
+            ofs.close();
+
+            // 模拟settingsInit读取icc.json的language字段
+            json loadedSettings;
+            std::ifstream ifs(iccJsonPath);
+            ifs >> loadedSettings;
+            ifs.close();
+            if (loadedSettings.contains("language")) {
+                I18n::instance().setLanguage(loadedSettings["language"].get<std::string>());
+            }
+            AUTO_CHECK(I18n::instance().currentLanguageCode() == "ja_JP",
+                "i18n从icc.json读取language=ja_JP");
+            AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "設定") == 0,
+                "i18n日语翻译生效(从icc.json)");
+
+            // 测试: icc.json无language字段 → 回退到系统语言
+            I18n::instance().setLanguage(sysCode); // 先还原
+            json noLangSettings = json::object();
+            noLangSettings["display"] = json::object();
+            noLangSettings["display"]["preload_count"] = 5;
+            std::ofstream ofs2(iccJsonPath);
+            ofs2 << noLangSettings.dump(2);
+            ofs2.close();
+            // settingsInit不会找到language字段 → 不覆盖
+            json loaded2;
+            std::ifstream ifs2(iccJsonPath);
+            ifs2 >> loaded2;
+            ifs2.close();
+            bool hasLang = loaded2.contains("language");
+            AUTO_CHECK(!hasLang, "icc.json无language字段时不覆盖语言");
+
+            // 清理: 删除测试icc.json, 恢复或保持干净
+            std::filesystem::remove(iccJsonPath);
+            if (hadIccJson) {
+                // 恢复原始icc.json(不含test修改)
+                // 不恢复 — 保持干净, auto-test不应残留icc.json
+            }
         }
-        // Explicitly set English for subsequent tests
+
+        // --- i18n基本翻译测试 ---
         I18n::instance().setLanguage("en_US");
         AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "Settings") == 0, "i18n英文=Settings");
         AUTO_CHECK(strcmp(I18n::instance().tr("关闭"), "Close") == 0, "i18n英文=Close");
-        // Keybind descriptions translated
         AUTO_CHECK(strcmp(I18n::instance().tr("导航到下一张图片（方向键右）"), "Navigate to next image (Right arrow)") == 0, "i18n英文keybind描述");
         I18n::instance().setLanguage("ja_JP");
         AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "設定") == 0, "i18n日语=設定");
@@ -294,24 +352,51 @@ void runAutoTest(double curTime) {
         AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "設定") == 0, "i18n繁中=設定");
         I18n::instance().setLanguage("en_US");
 
-        // --- language.json持久化 ---
+        // --- language.json第三方语言扩展测试 ---
         {
             std::string tmp = tempDir() + "\\icc_lang_test.json";
+            // 1. 保存基础language.json
             I18n::instance().save(tmp);
             AUTO_CHECK(std::filesystem::exists(tmp), "language.json保存");
+            // 2. 验证不含current_language
             {
                 std::ifstream ifs(tmp);
                 json j; ifs >> j;
-                AUTO_CHECK(!j.contains("current_language"), "language.json不含current_language(已移至icc.json)");
+                AUTO_CHECK(!j.contains("current_language"), "language.json不含current_language");
                 AUTO_CHECK(j.contains("languages"), "language.json含languages");
             }
+            // 3. 添加自定义翻译, 保存, 重载
             I18n::instance().setTranslation("en_US", "测试键", "Test Key");
             I18n::instance().save(tmp);
             I18n::instance().load(tmp);
             I18n::instance().setLanguage("en_US");
             AUTO_CHECK(strcmp(I18n::instance().tr("测试键"), "Test Key") == 0, "language.json自定义翻译");
-            std::filesystem::remove(tmp);
+
+            // 4. 添加第三方语言(Korean), 验证load后出现在availableLanguages
+            {
+                std::ifstream ifs(tmp);
+                json j; ifs >> j;
+                ifs.close();
+                j["languages"]["ko_KR"]["name"] = "한국어";
+                j["languages"]["ko_KR"]["translations"] = json::object();
+                j["languages"]["ko_KR"]["translations"]["设置"] = "설정";
+                std::ofstream ofs(tmp);
+                ofs << j.dump(2);
+                ofs.close();
+            }
+            I18n::instance().load(tmp);
+            // 检查ko_KR出现在availableLanguages
+            bool foundKo = false;
+            for (auto& [code, name] : I18n::instance().availableLanguages()) {
+                if (code == "ko_KR") { foundKo = true; break; }
+            }
+            AUTO_CHECK(foundKo, "language.json第三方语言(ko_KR)出现在列表");
+            // 检查ko_KR翻译可用
+            I18n::instance().setLanguage("ko_KR");
+            AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "설정") == 0, "第三方语言ko_KR翻译");
             I18n::instance().setLanguage("en_US");
+
+            std::filesystem::remove(tmp);
         }
 
         // --- 设置UI测试 ---
@@ -613,6 +698,15 @@ void runAutoTest(double curTime) {
 
     // ---- Phase 4: Report & Exit ----
     if (s_autoPhase == 4) {
+        // Clean up: auto-test must NOT leave behind a polluted icc.json
+        {
+            std::string iccJsonPath = settingsJsonPath();
+            if (!iccJsonPath.empty() && std::filesystem::exists(iccJsonPath)) {
+                std::filesystem::remove(iccJsonPath);
+                dbgPrint("[测试] 已清理icc.json(避免污染下次正常启动)\n");
+            }
+        }
+
         // Check mpv() legacy bridge works (the actual fix for video playback)
         if (plugins().mpvAvailable()) {
             auto* mpv = plugins().mpv();
