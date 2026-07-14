@@ -99,6 +99,17 @@ static json configToJson() {
     j["softbody"]["spring_k"] = g_config.sbSpringK;
     j["softbody"]["dome_height"] = g_config.sbDomeHeight;
     j["softbody"]["collision_iterations"] = g_config.sbCollisionIterations;
+    j["softbody"]["initial_impulse"] = g_config.sbInitialImpulse;
+    j["softbody"]["poke_strength"] = g_config.sbPokeStrength;
+    j["softbody"]["drag_influence"] = g_config.sbDragInfluence;
+    j["softbody"]["nesting_mass_mult"] = g_config.sbNestingMassMult;
+    j["softbody"]["max_stretch"] = g_config.sbMaxStretch;
+    j["softbody"]["rmb_impulse"] = g_config.sbRmbImpulse;
+    j["softbody"]["rmb_impulse_radius"] = g_config.sbRmbImpulseRadius;
+    j["softbody"]["rmb_drag_break"] = g_config.sbRmbDragBreak;
+    j["softbody"]["rmb_drag_radius"] = g_config.sbRmbDragRadius;
+    j["softbody"]["rmb_drag_strength"] = g_config.sbRmbDragStrength;
+    j["softbody"]["rmb_hold_duration"] = g_config.rmbHoldDuration;
     // Physics - cloth
     j["cloth"]["enabled"] = g_config.clothEnabled;
     j["cloth"]["mesh_divisions"] = g_config.sbClothMeshDivisions;
@@ -107,6 +118,13 @@ static json configToJson() {
     j["cloth"]["stiffness"] = g_config.sbClothStiffness;
     j["cloth"]["spring_k"] = g_config.sbClothSpringK;
     j["cloth"]["drag_influence"] = g_config.sbClothDragInfluence;
+    j["cloth"]["initial_impulse"] = g_config.sbClothInitialImpulse;
+    j["cloth"]["max_stretch"] = g_config.sbClothMaxStretch;
+    j["cloth"]["rmb_drag_break"] = g_config.sbClothRmbDragBreak;
+    j["cloth"]["rmb_drag_radius"] = g_config.sbClothRmbDragRadius;
+    j["cloth"]["rmb_drag_strength"] = g_config.sbClothRmbDragStrength;
+    j["cloth"]["rmb_impulse"] = g_config.sbClothRmbImpulse;
+    j["cloth"]["rmb_impulse_radius"] = g_config.sbClothRmbImpulseRadius;
     // Wind
     j["wind"]["enabled"] = g_config.windEnabled;
     j["wind"]["interval_min"] = g_config.windIntervalMin;
@@ -121,13 +139,24 @@ static json configToJson() {
     j["video"]["frame_dir"] = g_config.videoFrameDir;
     // SR
     j["sr"]["enabled"] = g_config.srEnabled;
+    j["sr"]["gpu_device"] = g_config.srGpuDevice;
+    j["sr"]["trigger_zoom_fullscreen"] = g_config.srTriggerZoomFullscreen;
+    j["sr"]["trigger_zoom_small"] = g_config.srTriggerZoomSmall;
     j["sr"]["idle_ms"] = g_config.srIdleMs;
+    j["sr"]["model_path"] = g_config.srModelPath;
     j["sr"]["tile_size"] = g_config.srTileSize;
     j["sr"]["tile_overlap"] = g_config.srTileOverlap;
+    j["sr"]["memory_pct"] = g_config.srMemoryPct;
     j["sr"]["scale_factor"] = g_config.srScaleFactor;
     // Window
     j["window"]["always_on_top"] = g_config.alwaysOnTop;
     j["window"]["vsync"] = g_config.vsync;
+    // Bezier
+    j["bezier"]["control_points"] = g_config.bezierControlPoints;
+    j["bezier"]["handle_radius"] = g_config.bezierHandleRadius;
+    // Resident mode
+    j["interaction"]["resident_hold_duration"] = g_config.residentHoldDuration;
+    j["interaction"]["long_press_max_duration"] = g_config.longPressMaxDuration;
     return j;
 }
 
@@ -178,6 +207,17 @@ static void jsonToConfig(const json& j) {
     g_config.sbSpringK = get("softbody", "spring_k", g_config.sbSpringK);
     g_config.sbDomeHeight = get("softbody", "dome_height", g_config.sbDomeHeight);
     g_config.sbCollisionIterations = get("softbody", "collision_iterations", g_config.sbCollisionIterations);
+    g_config.sbInitialImpulse = get("softbody", "initial_impulse", g_config.sbInitialImpulse);
+    g_config.sbPokeStrength = get("softbody", "poke_strength", g_config.sbPokeStrength);
+    g_config.sbDragInfluence = get("softbody", "drag_influence", g_config.sbDragInfluence);
+    g_config.sbNestingMassMult = get("softbody", "nesting_mass_mult", g_config.sbNestingMassMult);
+    g_config.sbMaxStretch = get("softbody", "max_stretch", g_config.sbMaxStretch);
+    g_config.sbRmbImpulse = get("softbody", "rmb_impulse", g_config.sbRmbImpulse);
+    g_config.sbRmbImpulseRadius = get("softbody", "rmb_impulse_radius", g_config.sbRmbImpulseRadius);
+    g_config.sbRmbDragBreak = get("softbody", "rmb_drag_break", g_config.sbRmbDragBreak);
+    g_config.sbRmbDragRadius = get("softbody", "rmb_drag_radius", g_config.sbRmbDragRadius);
+    g_config.sbRmbDragStrength = get("softbody", "rmb_drag_strength", g_config.sbRmbDragStrength);
+    g_config.rmbHoldDuration = get("softbody", "rmb_hold_duration", g_config.rmbHoldDuration);
     // Cloth
     g_config.clothEnabled = get("cloth", "enabled", g_config.clothEnabled);
     g_config.sbClothMeshDivisions = get("cloth", "mesh_divisions", g_config.sbClothMeshDivisions);
@@ -186,6 +226,13 @@ static void jsonToConfig(const json& j) {
     g_config.sbClothStiffness = get("cloth", "stiffness", g_config.sbClothStiffness);
     g_config.sbClothSpringK = get("cloth", "spring_k", g_config.sbClothSpringK);
     g_config.sbClothDragInfluence = get("cloth", "drag_influence", g_config.sbClothDragInfluence);
+    g_config.sbClothInitialImpulse = get("cloth", "initial_impulse", g_config.sbClothInitialImpulse);
+    g_config.sbClothMaxStretch = get("cloth", "max_stretch", g_config.sbClothMaxStretch);
+    g_config.sbClothRmbDragBreak = get("cloth", "rmb_drag_break", g_config.sbClothRmbDragBreak);
+    g_config.sbClothRmbDragRadius = get("cloth", "rmb_drag_radius", g_config.sbClothRmbDragRadius);
+    g_config.sbClothRmbDragStrength = get("cloth", "rmb_drag_strength", g_config.sbClothRmbDragStrength);
+    g_config.sbClothRmbImpulse = get("cloth", "rmb_impulse", g_config.sbClothRmbImpulse);
+    g_config.sbClothRmbImpulseRadius = get("cloth", "rmb_impulse_radius", g_config.sbClothRmbImpulseRadius);
     // Wind
     g_config.windEnabled = get("wind", "enabled", g_config.windEnabled);
     g_config.windIntervalMin = get("wind", "interval_min", g_config.windIntervalMin);
@@ -200,13 +247,24 @@ static void jsonToConfig(const json& j) {
     g_config.videoFrameDir = get("video", "frame_dir", g_config.videoFrameDir);
     // SR
     g_config.srEnabled = get("sr", "enabled", g_config.srEnabled);
+    g_config.srGpuDevice = get("sr", "gpu_device", g_config.srGpuDevice);
+    g_config.srTriggerZoomFullscreen = get("sr", "trigger_zoom_fullscreen", g_config.srTriggerZoomFullscreen);
+    g_config.srTriggerZoomSmall = get("sr", "trigger_zoom_small", g_config.srTriggerZoomSmall);
     g_config.srIdleMs = get("sr", "idle_ms", g_config.srIdleMs);
+    g_config.srModelPath = get("sr", "model_path", g_config.srModelPath);
     g_config.srTileSize = get("sr", "tile_size", g_config.srTileSize);
     g_config.srTileOverlap = get("sr", "tile_overlap", g_config.srTileOverlap);
+    g_config.srMemoryPct = get("sr", "memory_pct", g_config.srMemoryPct);
     g_config.srScaleFactor = get("sr", "scale_factor", g_config.srScaleFactor);
     // Window
     g_config.alwaysOnTop = get("window", "always_on_top", g_config.alwaysOnTop);
     g_config.vsync = get("window", "vsync", g_config.vsync);
+    // Bezier
+    g_config.bezierControlPoints = get("bezier", "control_points", g_config.bezierControlPoints);
+    g_config.bezierHandleRadius = get("bezier", "handle_radius", g_config.bezierHandleRadius);
+    // Resident mode
+    g_config.residentHoldDuration = get("interaction", "resident_hold_duration", g_config.residentHoldDuration);
+    g_config.longPressMaxDuration = get("interaction", "long_press_max_duration", g_config.longPressMaxDuration);
 }
 
 void settingsInit(const std::string& exeDir) {
