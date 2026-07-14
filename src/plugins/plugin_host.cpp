@@ -356,14 +356,13 @@ void PluginHost::scanPlugins(const std::string& dir) {
 
         std::string name = entry.path().filename().string();
 
-        // Skip runtime dependency DLLs and legacy plugins (loaded separately)
+        // Skip runtime dependency DLLs
         if (name.find("libmpv") != std::string::npos) continue;
         if (name.find("opencv") != std::string::npos) continue;
         if (name.find("cudnn") != std::string::npos) continue;
         if (name.find("cudart") != std::string::npos) continue;
         if (name.find("cublas") != std::string::npos) continue;
         if (name.find("cufft") != std::string::npos) continue;
-        if (name.find("icc_sr_plugin") != std::string::npos) continue; // legacy SR
 
         // Check if name starts with "icc_"
         if (name.find("icc_") != 0) continue;
@@ -492,47 +491,6 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
 // ============================================================================
 // Legacy loaders
 // ============================================================================
-
-bool PluginHost::loadSRLegacy() {
-#ifdef _WIN32
-    HMODULE dll = LoadLibraryA("icc_sr_plugin.dll");
-    if (!dll) {
-        char exePath[MAX_PATH];
-        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-            char* s = strrchr(exePath, '\\');
-            if (s) { *s = '\0'; dll = LoadLibraryA((std::string(exePath) + "\\icc_sr_plugin.dll").c_str()); }
-        }
-    }
-    if (!dll) { dbgPrint("[Plugin] SR plugin DLL not found\n"); return false; }
-
-    m_srDll = dll;
-    m_srFuncs.init              = RESOLVE_FN(dll, bool(*)(const char*,const char*,int,int,int), "sr_plugin_init");
-    m_srFuncs.shutdown          = RESOLVE_FN(dll, void(*)(), "sr_plugin_shutdown");
-    m_srFuncs.submit            = RESOLVE_FN(dll, void(*)(const char*,const uint8_t*,int,int,int,int,int,int,int,const char*), "sr_plugin_submit");
-    m_srFuncs.submit_multilevel = RESOLVE_FN(dll, void(*)(const char*,const char*,int,int,int,int,int,const char*), "sr_plugin_submit_multilevel");
-    m_srFuncs.has_result        = RESOLVE_FN(dll, bool(*)(), "sr_plugin_has_result");
-    m_srFuncs.pop_result        = RESOLVE_FN(dll, bool(*)(SrPluginResult*), "sr_plugin_pop_result");
-    m_srFuncs.free_result       = RESOLVE_FN(dll, void(*)(SrPluginResult*), "sr_plugin_free_result");
-    m_srFuncs.has_cached        = RESOLVE_FN(dll, bool(*)(const char*), "sr_plugin_has_cached");
-    m_srFuncs.pop_cached        = RESOLVE_FN(dll, bool(*)(const char*, SrPluginResult*), "sr_plugin_pop_cached");
-    m_srFuncs.clear_cache_for_image = RESOLVE_FN(dll, void(*)(const char*), "sr_plugin_clear_cache_for_image");
-    m_srFuncs.clear_all_cache   = RESOLVE_FN(dll, void(*)(), "sr_plugin_clear_all_cache");
-    m_srFuncs.cache_size_bytes  = RESOLVE_FN(dll, size_t(*)(), "sr_plugin_cache_size_bytes");
-    m_srFuncs.is_busy           = RESOLVE_FN(dll, bool(*)(), "sr_plugin_is_busy");
-    m_srFuncs.is_ready          = RESOLVE_FN(dll, bool(*)(), "sr_plugin_is_ready");
-    m_srFuncs.has_pending       = RESOLVE_FN(dll, bool(*)(), "sr_plugin_has_pending");
-
-    if (!m_srFuncs.init || !m_srFuncs.submit || !m_srFuncs.pop_result) {
-        dbgPrint("[Plugin] SR plugin: missing exports\n");
-        FreeLibrary(dll); m_srDll = nullptr; return false;
-    }
-    dbgPrint("[Plugin] SR plugin loaded (legacy)\n");
-    m_plugins.push_back({"icc_sr_plugin.dll", "icc_sr_plugin", "Image processing plugin (legacy)", ICC_CAT_IMAGE_PROC, nullptr, dll, true});
-    return true;
-#else
-    return false;
-#endif
-}
 
 bool PluginHost::loadMPVLegacy() {
 #ifdef _WIN32
@@ -726,14 +684,7 @@ bool PluginHost::load(bool srEnabled, bool mpvEnabled) {
         // 2. Python bridge (non-blocking: just probe DLL availability)
         initPython();
 
-        // 3. Legacy SR plugin (only if not already loaded via standard API)
-        if (srEnabled && !m_imgProcFuncs) {
-            m_srLoaded = loadSRLegacy();
-        } else if (!srEnabled) {
-            dbgPrint("[Plugin] SR plugin disabled\n");
-        }
-
-        // 4. Legacy MPV plugin (only if standard API didn't load it)
+        // 3. Legacy MPV plugin (only if standard API didn't load it)
         if (mpvEnabled && !m_videoFuncs) {
             loadMPVAsync();
         } else if (!mpvEnabled) {
@@ -815,8 +766,9 @@ void PluginHost::toggleMpv(bool enabled) {
 }
 
 void PluginHost::toggleOpencv(bool enabled) {
+    std::string exeDir = getExeDir();
     if (enabled && !imageProcFuncs()) {
-        loadSRLegacy();
+        scanPlugins(exeDir); // re-scan: SR plugin now uses standard API
     } else if (!enabled && imageProcFuncs()) {
         for (auto it = m_plugins.begin(); it != m_plugins.end(); ) {
             if (it->category == ICC_CAT_IMAGE_PROC) {
@@ -826,8 +778,6 @@ void PluginHost::toggleOpencv(bool enabled) {
                 it = m_plugins.erase(it);
             } else { ++it; }
         }
-        if (m_srDll) { FreeLibrary((HMODULE)m_srDll); m_srDll = nullptr; }
         m_imgProcFuncs.reset();
-        m_srLoaded = false;
     }
 }

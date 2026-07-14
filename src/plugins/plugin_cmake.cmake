@@ -79,6 +79,7 @@ if(ICC_BUILD_SR_PLUGIN)
         src/log.cpp
     )
     add_library(icc_sr_plugin SHARED ${SR_PLUGIN_SOURCES})
+    set_target_properties(icc_sr_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
     target_compile_definitions(icc_sr_plugin PRIVATE ICC_HAS_OPENCV)
     target_include_directories(icc_sr_plugin PRIVATE src 3rd)
 
