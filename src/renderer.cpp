@@ -348,12 +348,24 @@ void renderFrame() {
         ImGui::SetCursorScreenPos(ImVec2((v.screenW - ts.x) * 0.5f, 4));
         ImGui::TextUnformatted(center);
 
-        // 版本号（信息提示前面，4个空格分隔）
+        // 版本号（蓝色，信息提示前面，4个空格分隔）
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 160, 255, (int)(255 * alpha)));
         const char* ver = "icc v1.2.12";
         ImVec2 vs = ImGui::CalcTextSize(ver);
         ImVec2 spacer = ImGui::CalcTextSize("    ");
         ImGui::SetCursorScreenPos(ImVec2((v.screenW - ts.x) * 0.5f - vs.x - spacer.x, 4));
         ImGui::TextUnformatted(ver);
+        ImGui::PopStyleColor();
+
+        // 爱看看（绿色粗体，版本号前面）
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 220, 80, (int)(255 * alpha)));
+        ImGui::PushFont(nullptr, 14.0f);
+        const char* name = "爱看看";
+        ImVec2 ns = ImGui::CalcTextSize(name);
+        ImGui::SetCursorScreenPos(ImVec2((v.screenW - ts.x) * 0.5f - vs.x - spacer.x - ns.x, 4));
+        ImGui::TextUnformatted(name);
+        ImGui::PopFont();
+        ImGui::PopStyleColor();
         ImGui::PopStyleColor();
         ImGui::PopFont();
     }
