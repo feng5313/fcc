@@ -346,30 +346,48 @@ void renderFrame() {
         if (code == "zh_CN") appName = "爱看看";
         else if (code == "zh_TW") appName = "愛看看";
         else appName = "icc";
+
+        // 版本号（蓝色，字体12）
+        const char* ver = "1.2.12";
+
+        // 信息提示
+        char center[800];
+        snprintf(center, sizeof(center), "%s%s%s", info, srStr, resident);
+
+        // 计算总宽度：appName + ver + 4空格 + center
+        ImGui::PushFont(nullptr, 15.0f);
+        float appW = ImGui::CalcTextSize(appName).x;
+        ImGui::PopFont();
+        ImGui::PushFont(nullptr, 12.0f);
+        float verW = ImGui::CalcTextSize(ver).x;
+        ImGui::PopFont();
+        ImGui::PushFont(nullptr, 14.0f);
+        float centerW = ImGui::CalcTextSize(center).x;
+        ImGui::PopFont();
+        float spacerW = ImGui::CalcTextSize("    ").x;
+        float totalW = appW + verW + spacerW + centerW;
+        float startX = (v.screenW - totalW) * 0.5f;
+
+        // 绘制：appName(绿15) + ver(蓝12) + 4空格 + center(白14)
+        float curX = startX;
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 220, 80, (int)(255 * alpha)));
         ImGui::PushFont(nullptr, 15.0f);
-        ImVec2 anSize = ImGui::CalcTextSize(appName);
-        ImGui::SetCursorScreenPos(ImVec2(8, 3));
+        ImGui::SetCursorScreenPos(ImVec2(curX, 3));
         ImGui::TextUnformatted(appName);
         ImGui::PopFont();
         ImGui::PopStyleColor();
+        curX += appW;
 
-        // 版本号（蓝色，字体12）
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 160, 255, (int)(255 * alpha)));
         ImGui::PushFont(nullptr, 12.0f);
-        const char* ver = "1.2.12";
-        ImVec2 verSize = ImGui::CalcTextSize(ver);
-        ImGui::SetCursorScreenPos(ImVec2(8 + anSize.x + 4, 5));
+        ImGui::SetCursorScreenPos(ImVec2(curX, 5));
         ImGui::TextUnformatted(ver);
         ImGui::PopFont();
         ImGui::PopStyleColor();
+        curX += verW + spacerW;
 
-        // 信息提示（居中）
-        char center[800];
-        snprintf(center, sizeof(center), "%s%s%s", info, srStr, resident);
-        ImVec2 ts = ImGui::CalcTextSize(center);
-        ImGui::SetCursorScreenPos(ImVec2((v.screenW - ts.x) * 0.5f, 4));
         ImGui::PushFont(nullptr, 14.0f);
+        ImGui::SetCursorScreenPos(ImVec2(curX, 4));
         ImGui::TextUnformatted(center);
         ImGui::PopFont();
 
