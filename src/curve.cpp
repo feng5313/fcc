@@ -1035,7 +1035,7 @@ void drawOverlay(ImDrawList* dl, float centerX, float centerY,
                                            dispW, dispH, rotationDeg);
             bool isActive = ((int)ci == g_overlay.dragCurveIdx && (int)ai == g_overlay.dragAnchorIdx) ||
                             ((int)ci == g_overlay.hoverCurveIdx && (int)ai == g_overlay.hoverAnchorIdx);
-            float r = isActive ? 6.0f : 4.5f;
+            float r = isActive ? grabRadius : 4.5f;
             ImU32 fillColor = isActive ? hoverColor : handleColor;
             dl->AddCircleFilled(sp, r, fillColor);
             dl->AddCircle(sp, r, handleBorderColor, 0, 2.0f);
