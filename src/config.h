@@ -139,6 +139,12 @@ struct IccConfig {
   // 视频截帧保存目录（空=用户图片目录）
   std::string videoFrameDir;
 
+  // 文件关联
+  bool associateImages = false;   // 图片文件关联开关（即时生效）
+  bool autoAssociateImages = false; // 启动时自动注册图片关联
+  bool associateVideos = false;   // 视频文件关联开关（即时生效，需MPV插件）
+  bool autoAssociateVideos = false; // 启动时自动注册视频关联
+
   void load(const std::string &path);
   void save(const std::string &path) const;
 

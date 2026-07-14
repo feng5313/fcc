@@ -226,6 +226,15 @@ void IccConfig::load(const std::string& path) {
             videoPanelHeight = std::clamp(std::atoi(val.c_str()), 24, 200);
         else if (match("cursor_hide_delay") || match("cursorhidedelay"))
             cursorHideDelay = std::max(0.0f, (float)std::atof(val.c_str()));
+        // 文件关联
+        else if (match("associate_images") || match("associateimages"))
+            associateImages = (toLower(val) == "true" || val == "1");
+        else if (match("auto_associate_images") || match("autoassociateimages"))
+            autoAssociateImages = (toLower(val) == "true" || val == "1");
+        else if (match("associate_videos") || match("associatevideos"))
+            associateVideos = (toLower(val) == "true" || val == "1");
+        else if (match("auto_associate_videos") || match("autoassociatevideos"))
+            autoAssociateVideos = (toLower(val) == "true" || val == "1");
 
     }
 }
@@ -318,6 +327,10 @@ void IccConfig::save(const std::string& path) const {
     file << "jpeg_quality = " << jpegQuality << "\n";
     file << "video_panel_height = " << videoPanelHeight << "\n";
     file << "cursor_hide_delay = " << cursorHideDelay << "\n";
+    file << "associate_images = " << (associateImages ? "true" : "false") << "\n";
+    file << "auto_associate_images = " << (autoAssociateImages ? "true" : "false") << "\n";
+    file << "associate_videos = " << (associateVideos ? "true" : "false") << "\n";
+    file << "auto_associate_videos = " << (autoAssociateVideos ? "true" : "false") << "\n";
 
 }
 

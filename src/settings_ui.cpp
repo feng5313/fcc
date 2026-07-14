@@ -10,6 +10,7 @@
 #include "image_ops.h"
 #include "image_save.h"
 #include "softbody_render.h"
+#include "file_association.h"
 #include "test_runner.h"
 #include "log.h"
 
@@ -48,8 +49,8 @@ static std::string s_langJsonPath;   // language.json path
 static json s_userSettings;  // user overrides from icc.json
 
 // Tab selection
-enum class SettingsTab { Display, Physics, Input, Plugins };
-static SettingsTab s_currentTab = SettingsTab::Display;
+enum class SettingsTab { General, Physics, Input, Plugins };
+static SettingsTab s_currentTab = SettingsTab::General;
 static bool s_forceTabSwitch = false;  // one-shot: force switch next frame
 
 // Public version: open settings to a specific tab
@@ -58,6 +59,7 @@ void openSettingsToTab(int tab) {
     s_forceTabSwitch = true;
     s_settingsOpen = true;
 }
+// Note: tab index 0=General, 1=Physics, 2=Input, 3=Plugins
 
 // ============================================================================
 // Load / Save icc.json
@@ -162,6 +164,11 @@ static json configToJson() {
     // Resident mode
     j["interaction"]["resident_hold_duration"] = g_config.residentHoldDuration;
     j["interaction"]["long_press_max_duration"] = g_config.longPressMaxDuration;
+    // File association
+    j["association"]["associate_images"] = g_config.associateImages;
+    j["association"]["auto_images"] = g_config.autoAssociateImages;
+    j["association"]["associate_videos"] = g_config.associateVideos;
+    j["association"]["auto_videos"] = g_config.autoAssociateVideos;
     return j;
 }
 
@@ -271,6 +278,11 @@ static void jsonToConfig(const json& j) {
     // Resident mode
     g_config.residentHoldDuration = get("interaction", "resident_hold_duration", g_config.residentHoldDuration);
     g_config.longPressMaxDuration = get("interaction", "long_press_max_duration", g_config.longPressMaxDuration);
+    // File association
+    g_config.associateImages = get("association", "associate_images", g_config.associateImages);
+    g_config.autoAssociateImages = get("association", "auto_images", g_config.autoAssociateImages);
+    g_config.associateVideos = get("association", "associate_videos", g_config.associateVideos);
+    g_config.autoAssociateVideos = get("association", "auto_videos", g_config.autoAssociateVideos);
 }
 
 void settingsInit(const std::string& exeDir) {
@@ -859,10 +871,10 @@ void renderSettingsWindow() {
     ImGui::PushStyleColor(ImGuiCol_TabActive, IM_COL32(50, 90, 160, 255));  // 激活：蓝色
 
     if (ImGui::BeginTabBar("##SettingsTabs")) {
-        // ---- 显示相关 (显示+缩放+阴影+交互+语言) ----
-        if (ImGui::BeginTabItem(_("显示"), nullptr,
-            (s_forceTabSwitch && s_currentTab == SettingsTab::Display) ? ImGuiTabItemFlags_SetSelected : 0)) {
-            if (!s_forceTabSwitch) s_currentTab = SettingsTab::Display;
+        // ---- 常规 (显示+缩放+阴影+交互+关联+语言) ----
+        if (ImGui::BeginTabItem(_("常规"), nullptr,
+            (s_forceTabSwitch && s_currentTab == SettingsTab::General) ? ImGuiTabItemFlags_SetSelected : 0)) {
+            if (!s_forceTabSwitch) s_currentTab = SettingsTab::General;
             // 滑动条宽度=内容区50%
             float contentW = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
             ImGui::PushItemWidth(contentW * 0.5f);
@@ -956,6 +968,47 @@ void renderSettingsWindow() {
             configCheckbox(_("始终置顶"), &g_config.alwaysOnTop);
             configCheckbox(_("垂直同步"), &g_config.vsync);
             configSliderFloat(_("鼠标隐藏延迟(秒)"), &g_config.cursorHideDelay, 0.0f, 10.0f, "%.1f");
+
+            // ---- 文件关联 ----
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("文件关联"));
+            {
+                // 图片关联（即时生效）
+                bool imgAssoc = g_config.associateImages;
+                if (ImGui::Checkbox(_("关联图片文件"), &imgAssoc)) {
+                    g_config.associateImages = imgAssoc;
+                    s_configDirty = true;
+                    if (imgAssoc) {
+                        registerImageFileAssociationsAsync(getIccExePath());
+                    } else {
+                        unregisterImageFileAssociationsAsync();
+                    }
+                }
+                // 图片自动（启动时注册）
+                bool imgAuto = g_config.autoAssociateImages;
+                if (ImGui::Checkbox(_("启动时自动注册图片关联"), &imgAuto)) {
+                    g_config.autoAssociateImages = imgAuto;
+                    s_configDirty = true;
+                }
+            }
+            // 视频开关：仅MPV插件成功加载后才显示
+            if (plugins().mpvAvailable()) {
+                bool vidAssoc = g_config.associateVideos;
+                if (ImGui::Checkbox(_("关联视频文件"), &vidAssoc)) {
+                    g_config.associateVideos = vidAssoc;
+                    s_configDirty = true;
+                    if (vidAssoc) {
+                        registerVideoFileAssociationsAsync(getIccExePath());
+                    } else {
+                        unregisterVideoFileAssociationsAsync();
+                    }
+                }
+                bool vidAuto = g_config.autoAssociateVideos;
+                if (ImGui::Checkbox(_("启动时自动注册视频关联"), &vidAuto)) {
+                    g_config.autoAssociateVideos = vidAuto;
+                    s_configDirty = true;
+                }
+            }
 
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("语言"));

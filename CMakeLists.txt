@@ -193,6 +193,7 @@ add_executable(icc WIN32
     src/i18n.cpp
     src/settings_ui.cpp
     src/keybind_system.cpp
+    src/file_association.cpp
 )
 
 # MSVC: WIN32子系统需要WinMain入口，但代码用main()

@@ -26,6 +26,8 @@
 #include "image_ops.h"
 #include "input_handler.h"
 #include "test_runner.h"
+#include "file_association.h"
+#include "settings_ui.h"
 
 #ifdef _WIN32
 #include "platform_win32.h"
@@ -312,6 +314,19 @@ int main(int argc, char** argv) {
     g_viewer.currentTime = g_viewer.startTime;
     g_viewer.showInfoBar();
 
+    // ---- 文件关联注册（严格异步后台，绝不拖慢首图） ----
+    // auto 开关是主动方：只要 auto=true 就注册，成功后回写 associate=true
+    {
+        std::string iccExe = getIccExePath();
+        if (!iccExe.empty() && g_config.autoAssociateImages) {
+            registerImageFileAssociationsAsync(iccExe);
+            if (!g_config.associateImages) {
+                g_config.associateImages = true;
+                settingsSave();
+            }
+        }
+    }
+
     // ============================================================================
     // 主循环
     // ============================================================================
@@ -342,6 +357,32 @@ int main(int argc, char** argv) {
 
         // 延迟视频初始化（等待MPV插件异步加载完成）
         tryCompletePendingVideo();
+
+        // MPV加载状态检测：注册或取消视频关联（一次性）
+        static int s_mpvAssocState = 0; // 0=未检测, 1=已注册, 2=已取消
+        if (s_mpvAssocState == 0) {
+            if (plugins().mpvAvailable()) {
+                s_mpvAssocState = 1;
+                if (g_config.autoAssociateVideos) {
+                    std::string iccExe = getIccExePath();
+                    if (!iccExe.empty()) {
+                        registerVideoFileAssociationsAsync(iccExe);
+                        if (!g_config.associateVideos) {
+                            g_config.associateVideos = true;
+                            settingsSave();
+                        }
+                    }
+                }
+            } else if (plugins().mpvFailed()) {
+                s_mpvAssocState = 2;
+                if (g_config.associateVideos) {
+                    g_config.associateVideos = false;
+                    unregisterVideoFileAssociationsAsync();
+                    settingsSave();
+                    dbgPrint("[关联] MPV插件加载失败，已自动取消视频关联\n");
+                }
+            }
+        }
 
         // 插件 update 回调
         plugins().update(curTime);
