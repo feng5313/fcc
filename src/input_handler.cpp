@@ -520,21 +520,7 @@ static void processRawInputImpl() {
             continue;
           }
 
-          // Shift+滚轮 → 视频音量调节（保留，上下文相关）
-          if ((mods & BIND_MOD_SHIFT) &&
-              (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
-            int newVol = g_viewer.videoVolume + (delta > 0 ? 5 : -5);
-            newVol = std::max(0, std::min(100, newVol));
-            if (newVol != g_viewer.videoVolume) {
-              g_viewer.videoVolume = newVol;
-              if (g_viewer.videoPlayer)
-                g_viewer.videoPlayer->setVolume(newVol);
-              char m[64];
-              snprintf(m, sizeof(m), _("音量: %d%%"), newVol);
-              g_viewer.showToast(m);
-            }
-            continue;
-          }
+          // Alt+拖拽曲线进行中 → 滚轮缩放曲线（上下文相关，不纳入keybind）
 
           // 通过keybind系统分发滚轮操作（支持多action）
           auto wheelActions = keybinds().findActions(BindInputType::Wheel, wheelDir, mods);
@@ -560,6 +546,20 @@ static void processRawInputImpl() {
             if (g_viewer.videoPlayer) g_viewer.videoPlayer->seekRelative(5.0);
           } else if (action == "video_seek_back" && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
             if (g_viewer.videoPlayer) g_viewer.videoPlayer->seekRelative(-5.0);
+          } else if (action == "volume_up" && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+            int nv = std::min(100, g_viewer.videoVolume + 5);
+            if (nv != g_viewer.videoVolume) {
+              g_viewer.videoVolume = nv;
+              if (g_viewer.videoPlayer) g_viewer.videoPlayer->setVolume(nv);
+              char m[64]; snprintf(m, sizeof(m), _("音量: %d%%"), nv); g_viewer.showToast(m);
+            }
+          } else if (action == "volume_down" && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+            int nv = std::max(0, g_viewer.videoVolume - 5);
+            if (nv != g_viewer.videoVolume) {
+              g_viewer.videoVolume = nv;
+              if (g_viewer.videoPlayer) g_viewer.videoPlayer->setVolume(nv);
+              char m[64]; snprintf(m, sizeof(m), _("音量: %d%%"), nv); g_viewer.showToast(m);
+            }
           }
           } // end for wheelActions
         }

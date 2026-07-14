@@ -139,8 +139,6 @@ void KeyBindSystem::initDefaults() {
         {"rotate_left",      "逆时针旋转90度",                 "视图", false},
         {"rotate_cw_fine",   "顺时针微调10度",                 "视图", false},
         {"rotate_ccw_fine",  "逆时针微调10度",                 "视图", false},
-        {"rotate_cw_90",     "顺时针旋转90度",                 "视图", false},
-        {"rotate_ccw_90",    "逆时针旋转90度",                 "视图", false},
 
         // Editing
         {"save_image",       "另存为/格式转换",                 "编辑", false},
@@ -165,10 +163,7 @@ void KeyBindSystem::initDefaults() {
         {"drag_whole_curve", "拖拽整条曲线而非单个控制点",      "鼠标", false},
         {"softbody_impulse", "对柔体/布料施加深度冲击",         "鼠标", false},
 
-        // Media keys
-        {"media_play_pause", "媒体键：播放/暂停",              "媒体", false},
-        {"media_prev",       "媒体键：后退5秒",                "媒体", false},
-        {"media_next",       "媒体键：前进5秒",                "媒体", false},
+        // Media keys (merged into navigation/display actions)
         {"volume_up",        "媒体键：音量增大",               "媒体", false},
         {"volume_down",      "媒体键：音量减小",               "媒体", false},
         {"volume_mute",      "媒体键：静音切换",               "媒体", false},
@@ -197,8 +192,10 @@ void KeyBindSystem::initDefaults() {
         {BindInputType::Wheel, ICC_WHEEL_DOWN, BIND_MOD_NONE, "zoom_out",    "滚轮下"},
         {BindInputType::Wheel, ICC_WHEEL_UP,   BIND_MOD_CTRL, "prev_image",  "Ctrl+滚轮上"},
         {BindInputType::Wheel, ICC_WHEEL_DOWN, BIND_MOD_CTRL, "next_image",  "Ctrl+滚轮下"},
-        {BindInputType::Wheel, ICC_WHEEL_UP,   BIND_MOD_SHIFT, "video_seek_back", "Shift+滚轮上"},
-        {BindInputType::Wheel, ICC_WHEEL_DOWN, BIND_MOD_SHIFT, "video_seek_fwd",  "Shift+滚轮下"},
+        {BindInputType::Wheel, ICC_WHEEL_UP,   BIND_MOD_SHIFT, "volume_up",   "Shift+滚轮上"},
+        {BindInputType::Wheel, ICC_WHEEL_DOWN, BIND_MOD_SHIFT, "volume_down", "Shift+滚轮下"},
+        {BindInputType::Wheel, ICC_WHEEL_UP,   BIND_MOD_ALT,  "video_seek_back", "Alt+滚轮上"},
+        {BindInputType::Wheel, ICC_WHEEL_DOWN, BIND_MOD_ALT,  "video_seek_fwd",  "Alt+滚轮下"},
         {BindInputType::Keyboard, GLFW_KEY_LEFT,  BIND_MOD_SHIFT, "video_seek_back", "Shift+←"},
         {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_SHIFT, "video_seek_fwd",  "Shift+→"},
         {BindInputType::Keyboard, GLFW_KEY_UP,    BIND_MOD_SHIFT, "video_speed_up",  "Shift+↑"},
@@ -209,8 +206,8 @@ void KeyBindSystem::initDefaults() {
         {BindInputType::Keyboard, GLFW_KEY_R,     BIND_MOD_SHIFT,"rotate_left",      "Shift+R"},
         {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_CTRL|BIND_MOD_ALT, "rotate_cw_fine",  "Ctrl+Alt+→"},
         {BindInputType::Keyboard, GLFW_KEY_LEFT,  BIND_MOD_CTRL|BIND_MOD_ALT, "rotate_ccw_fine", "Ctrl+Alt+←"},
-        {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_CTRL, "rotate_cw_90",     "Ctrl+→"},
-        {BindInputType::Keyboard, GLFW_KEY_LEFT,  BIND_MOD_CTRL, "rotate_ccw_90",    "Ctrl+←"},
+        {BindInputType::Keyboard, GLFW_KEY_RIGHT, BIND_MOD_CTRL, "rotate_right",    "Ctrl+→"},
+        {BindInputType::Keyboard, GLFW_KEY_LEFT,  BIND_MOD_CTRL, "rotate_left",     "Ctrl+←"},
 
         // Editing
         {BindInputType::Keyboard, GLFW_KEY_S,     BIND_MOD_CTRL, "save_image",       "Ctrl+S"},
