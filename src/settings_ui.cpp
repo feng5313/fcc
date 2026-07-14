@@ -838,10 +838,9 @@ Return NULL on failure, the plugin will not be loaded.
         "my","Test plugin",init,shutdown,NULL,NULL};
     __declspec(dllexport) const IccPluginApi* icc_plugin_get_api(void){return &api;}
 )";
-            float availH = ImGui::GetContentRegionAvail().y - 30;
             ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(30,30,35,255));
             ImGui::InputTextMultiline("##apiRef", const_cast<char*>(s_apiRef),
-                strlen(s_apiRef), ImVec2(-1, std::max(200.0f, availH)),
+                strlen(s_apiRef), ImVec2(-1, 300.0f),
                 ImGuiInputTextFlags_ReadOnly);
             ImGui::PopStyleColor();
 
