@@ -151,6 +151,7 @@ bool g_f1WasDownGlobal = false;
 static bool g_keyWasDown[512] = {};  // indexed by GLFW key code
 static bool g_escWasDownGlobal = false;
 static bool g_enterWasDownGlobal = false;
+static bool g_f10WasDownGlobal = false;
 
 // VK to GLFW key code mapping table (shared)
 struct VKMapEntry { int vk; int glfw; };
@@ -613,24 +614,15 @@ static void processKeyboard(double curTime) {
       return;
     }
 
-    // 非捕获模式：F1关闭设置（F1打开键鼠设置，再次按关闭），Esc关闭设置
-    if (f1Now && !g_f1WasDownGlobal) {
-      closeSettings();
-    }
-    g_f1WasDownGlobal = f1Now;
-    // F10在设置打开时也切换关闭
-    static bool g_f10WasDownGlobal2 = false;
-    if (f10Now && !g_f10WasDownGlobal2) {
-      closeSettings();
-    }
-    g_f10WasDownGlobal2 = f10Now;
-    // 使用全局变量！这样设置关闭后，下一帧不会因为Esc仍按下而重新触发退出
+    // 非捕获模式：Esc关闭设置（F1/F10由keybind dispatch处理）
     if (escNow && !g_escWasDownGlobal) {
       closeSettings();
     }
     g_escWasDownGlobal = escNow;
     g_enterWasDownGlobal = enterNow;
-    return;  // 其他所有按键不处理
+    g_f1WasDownGlobal = f1Now;
+    g_f10WasDownGlobal = f10Now;
+    return;
   }
 
   // 非置顶模式：如果前台不是我们的窗口，不处理键盘输入

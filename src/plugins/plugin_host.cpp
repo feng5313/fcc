@@ -788,6 +788,12 @@ void PluginHost::toggleMpv(bool enabled) {
             m_mpvLoading.store(false, std::memory_order_release);
         }
     } else if (!enabled && mpvAvailable()) {
+        // 清除图片列表中的视频
+        for (int i = (int)g_viewer.images.size() - 1; i >= 0; i--) {
+            if (ImageList::isVideoFile(g_viewer.images.entry(i).path)) {
+                g_viewer.images.removeAt(i);
+            }
+        }
         // Unload mpv plugin
         for (auto it = m_plugins.begin(); it != m_plugins.end(); ) {
             if (it->category == ICC_CAT_VIDEO) {
