@@ -272,5 +272,5 @@ endif()
 # Plugin DLLs (icc_mpv_plugin.dll, optionally icc_sr_plugin.dll)
 # Main exe does NOT link libmpv directly — it loads the plugin at runtime.
 # ============================================================================
-option(ICC_BUILD_SR_PLUGIN "Build SR (super-resolution) plugin DLL" OFF)
+option(ICC_BUILD_SR_PLUGIN "Build SR (super-resolution) plugin DLL" ON)
 include(src/plugins/plugin_cmake.cmake)
