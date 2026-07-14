@@ -829,16 +829,25 @@ void renderSettingsWindow() {
             // 滑动条宽度=内容区50%
             float contentW = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
             ImGui::PushItemWidth(contentW * 0.5f);
+
+            // ---- 显示 ----
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("显示"));
             configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
             configSliderFloat(_("边距比例"), &g_config.fitMargin, 0.0f, 0.2f, "%.2f");
             configSliderInt(_("网格细分"), &g_config.meshDivisions, 0, 1024);
+            configSliderInt(_("信息栏时长(ms)"), &g_config.infoBarDurationMs, 0, 2000);
+            configSliderInt(_("JPEG质量"), &g_config.jpegQuality, 90, 100);
+            configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
+
+            // ---- 阴影 ----
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("阴影"));
             configCheckbox(_("阴影开关"), &g_config.shadowEnabled);
             configSliderFloat(_("模糊半径"), &g_config.shadowBlur, 0.0f, 56.0f, "%.0f");
             configSliderFloat(_("不透明度"), &g_config.shadowOpacity, 0.0f, 0.72f, "%.2f");
             configSliderFloat(_("扩散范围"), &g_config.shadowSpread, 0.0f, 48.0f, "%.0f");
-            configSliderInt(_("信息栏时长(ms)"), &g_config.infoBarDurationMs, 0, 2000);
 
+            // ---- 缩放 ----
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("缩放"));
             configSliderFloat(_("最小缩放"), &g_config.minScale, 0.0f, 0.2f, "%.2f");
@@ -848,6 +857,7 @@ void renderSettingsWindow() {
             configSliderFloat(_("Ctrl缩放速度"), &g_config.ctrlZoomSpeed, 0.0f, 0.4f, "%.2f");
             configSliderFloat(_("动画时长"), &g_config.zoomAnimDuration, 0.0f, 0.3f, "%.2f");
 
+            // ---- 交互 ----
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("交互"));
             configSliderInt(_("点击阈值(ms)"), &g_config.clickThresholdMs, 100, 900);
@@ -858,9 +868,14 @@ void renderSettingsWindow() {
             configSliderFloat(_("右键长按判定(秒)"), &g_config.rmbHoldDuration, 0.1f, 2.0f, "%.1f");
             configSliderFloat(_("驻留长按(秒)"), &g_config.residentHoldDuration, 0.1f, 2.0f, "%.1f");
             configSliderFloat(_("长按上限(秒)"), &g_config.longPressMaxDuration, 0.5f, 5.0f, "%.1f");
-            configSliderInt(_("JPEG质量"), &g_config.jpegQuality, 90, 100);
-            configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
 
+            // ---- 曲线 ----
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("贝塞尔曲线"));
+            configSliderInt(_("贝塞尔控制点数"), &g_config.bezierControlPoints, 3, 64);
+            configSliderFloat(_("控制点半径"), &g_config.bezierHandleRadius, 4.0f, 30.0f, "%.0f");
+
+            // ---- 视频截帧 ----
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("视频截帧"));
             {
@@ -898,11 +913,6 @@ void renderSettingsWindow() {
 #endif
                 }
             }
-
-            ImGui::Separator();
-            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("贝塞尔曲线"));
-            configSliderInt(_("贝塞尔控制点数"), &g_config.bezierControlPoints, 3, 64);
-            configSliderFloat(_("控制点半径"), &g_config.bezierHandleRadius, 4.0f, 30.0f, "%.0f");
 
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("窗口"));
