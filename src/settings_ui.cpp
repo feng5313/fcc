@@ -561,9 +561,10 @@ void renderContextMenu() {
             s_configDirty = true;
             ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem(_("微风"), g_config.windEnabled ? _("ON") : nullptr)) {
-            g_config.windEnabled = !g_config.windEnabled;
-            v.showToast(g_config.windEnabled ? _("微风开") : _("微风关"));
+        if (ImGui::MenuItem(_("微风"), isWindEnabled() ? _("ON") : nullptr)) {
+            bool enabled = toggleWind();
+            g_config.windEnabled = enabled;  // 同步到config以持久化
+            v.showToast(enabled ? _("微风开") : _("微风关"));
             v.needsUpdate = true;
             s_configDirty = true;
             ImGui::CloseCurrentPopup();
