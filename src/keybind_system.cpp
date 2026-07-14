@@ -568,6 +568,9 @@ void KeyBindSystem::onCaptureInput(BindInputType type, int key, int modifiers) {
 // ImGui tab rendering
 // ============================================================================
 void KeyBindSystem::renderTab() {
+    // 内层滚动区域（内容超出时自动显示滚动条）
+    ImGui::BeginChild("##keybind_scroll", ImVec2(0, 0), false);
+
     float contentW = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
     float descW = std::max(180.0f, contentW * 0.45f);
 
@@ -681,8 +684,9 @@ void KeyBindSystem::renderTab() {
 
     // 恢复单栏
     ImGui::Columns(1);
+    ImGui::EndChild();
 
-    // ========== 无法配置的操作说明（help） ==========
+    // ========== 不可配置操作说明（help） ==========
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), "%s", _("以下操作无法在键鼠设置中修改"));
