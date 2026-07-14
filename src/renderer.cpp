@@ -335,24 +335,25 @@ void renderFrame() {
             }
         }
         const char* resident = v.residentMode ? _(" [驻留]") : "";
-        const char* keys = _("滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  D:删除  Esc:退出");
         ImGui::GetWindowDrawList()->AddRectFilled(
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
         ImGui::PushFont(nullptr, 14.0f);
-        ImGui::SetCursorScreenPos(ImVec2(8, 4));
-        ImGui::TextUnformatted(_("爱看看 v1.0"));
+
+        // 信息提示（居中）
         char center[800];
         snprintf(center, sizeof(center), "%s%s%s", info, srStr, resident);
         ImVec2 ts = ImGui::CalcTextSize(center);
         ImGui::SetCursorScreenPos(ImVec2((v.screenW - ts.x) * 0.5f, 4));
         ImGui::TextUnformatted(center);
-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(200, 200, 200, (int)(180 * alpha)));
-        ImVec2 ks = ImGui::CalcTextSize(keys);
-        ImGui::SetCursorScreenPos(ImVec2(v.screenW - ks.x - 8, 14));
-        ImGui::TextUnformatted(keys);
-        ImGui::PopStyleColor();
+
+        // 版本号（信息提示前面，4个空格分隔）
+        const char* ver = "icc v1.2.12";
+        ImVec2 vs = ImGui::CalcTextSize(ver);
+        ImVec2 spacer = ImGui::CalcTextSize("    ");
+        ImGui::SetCursorScreenPos(ImVec2((v.screenW - ts.x) * 0.5f - vs.x - spacer.x, 4));
+        ImGui::TextUnformatted(ver);
         ImGui::PopStyleColor();
         ImGui::PopFont();
     }
