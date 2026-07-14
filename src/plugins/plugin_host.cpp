@@ -526,6 +526,8 @@ bool PluginHost::loadSRLegacy() {
         FreeLibrary(dll); m_srDll = nullptr; return false;
     }
     dbgPrint("[Plugin] SR plugin loaded (legacy)\n");
+    // Add to loaded plugins list for UI display
+    m_plugins.push_back({"icc_sr_plugin.dll", "opencv_sr", "OpenCV SR (DNN/EDSR) plugin", ICC_CAT_IMAGE_PROC, nullptr, dll, true});
     return true;
 #else
     return false;
@@ -587,6 +589,8 @@ bool PluginHost::loadMPVLegacy() {
         FreeLibrary(dll); m_mpvDll = nullptr; return false;
     }
     dbgPrint("[Plugin] MPV plugin loaded (legacy async)\n");
+    if (!findByCategory(ICC_CAT_VIDEO))
+        m_plugins.push_back({"icc_mpv_plugin.dll", "mpv_player", "MPV video playback plugin (legacy)", ICC_CAT_VIDEO, nullptr, dll, true});
     return true;
 #else
     return false;
