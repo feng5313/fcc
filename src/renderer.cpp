@@ -369,11 +369,14 @@ void renderFrame() {
         float totalW = appW + nameVerGap + verW + spacerW + centerW;
         float startX = (v.screenW - totalW) * 0.5f;
 
-        // 绘制：appName(绿15) + ver(蓝12) + 4空格 + center(白14)
+        // 绘制：appName(绿15粗体) + ver(蓝12) + 4空格 + center(白14)
         float curX = startX;
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 220, 80, (int)(255 * alpha)));
         ImGui::PushFont(nullptr, 15.0f);
+        // 粗体：绘制两次偏移1px
         ImGui::SetCursorScreenPos(ImVec2(curX, 3));
+        ImGui::TextUnformatted(appName);
+        ImGui::SetCursorScreenPos(ImVec2(curX + 1, 3));
         ImGui::TextUnformatted(appName);
         ImGui::PopFont();
         ImGui::PopStyleColor();
