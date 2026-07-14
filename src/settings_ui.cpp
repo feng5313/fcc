@@ -561,18 +561,12 @@ void renderContextMenu() {
             s_configDirty = true;
             ImGui::CloseCurrentPopup();
         }
-        {
-            std::string sc = keybinds().shortcutForAction("toggle_wind");
-            if (sc.empty()) sc = "W";
-            std::string label = _("微风开关");
-            if (g_config.windEnabled) label += " (" + std::string(_("ON")) + ")";
-            if (ImGui::MenuItem(label.c_str(), sc.c_str())) {
-                g_config.windEnabled = !g_config.windEnabled;
-                v.showToast(g_config.windEnabled ? _("微风开") : _("微风关"));
-                v.needsUpdate = true;
-                s_configDirty = true;
-                ImGui::CloseCurrentPopup();
-            }
+        if (ImGui::MenuItem(_("微风"), g_config.windEnabled ? _("ON") : nullptr)) {
+            g_config.windEnabled = !g_config.windEnabled;
+            v.showToast(g_config.windEnabled ? _("微风开") : _("微风关"));
+            v.needsUpdate = true;
+            s_configDirty = true;
+            ImGui::CloseCurrentPopup();
         }
         {
             std::string sc = keybinds().shortcutForAction("toggle_overlay");
