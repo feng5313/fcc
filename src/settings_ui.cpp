@@ -573,18 +573,20 @@ void renderContextMenu() {
 }
 
 // ============================================================================
-// Helper: slider with config binding
+// Helper: slider with config binding — auto-save on change
 // ============================================================================
+static bool s_configDirty = false;
+
 static void configSliderFloat(const char* label, float* v, float min, float max, const char* fmt = "%.3f") {
-    ImGui::SliderFloat(label, v, min, max, fmt);
+    if (ImGui::SliderFloat(label, v, min, max, fmt)) s_configDirty = true;
 }
 
 static void configSliderInt(const char* label, int* v, int min, int max) {
-    ImGui::SliderInt(label, v, min, max);
+    if (ImGui::SliderInt(label, v, min, max)) s_configDirty = true;
 }
 
 static void configCheckbox(const char* label, bool* v) {
-    ImGui::Checkbox(label, v);
+    if (ImGui::Checkbox(label, v)) s_configDirty = true;
 }
 
 // ============================================================================
@@ -938,4 +940,10 @@ Return NULL on failure, the plugin will not be loaded.
     ImGui::TextDisabled(_("设置改变即时生效，Esc关闭"));
 
     ImGui::End();
+
+    // Auto-save: any slider/checkbox change writes to icc.json immediately
+    if (s_configDirty) {
+        s_configDirty = false;
+        settingsSave();
+    }
 }
