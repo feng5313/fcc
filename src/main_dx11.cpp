@@ -294,8 +294,12 @@ int main(int argc, char** argv) {
         if (GetModuleFileNameA(nullptr, exeDirBuf, MAX_PATH) > 0) {
             char* slash = strrchr(exeDirBuf, '\\');
             if (slash) *slash = '\0';
-            std::string dllPath = std::string(exeDirBuf) + "\\icc_mpv_plugin.dll";
-            mpvPluginAvailable = (GetFileAttributesA(dllPath.c_str()) != INVALID_FILE_ATTRIBUTES);
+            std::string exeDir(exeDirBuf);
+            // 检查 exe 目录、plugins 子目录
+            std::string dllPath1 = exeDir + "\\icc_mpv_plugin.dll";
+            std::string dllPath2 = exeDir + "\\plugins\\icc_mpv_plugin.dll";
+            mpvPluginAvailable = (GetFileAttributesA(dllPath1.c_str()) != INVALID_FILE_ATTRIBUTES ||
+                                  GetFileAttributesA(dllPath2.c_str()) != INVALID_FILE_ATTRIBUTES);
         }
     }
     ImageList::setIncludeVideos(mpvPluginAvailable);

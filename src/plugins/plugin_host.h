@@ -145,8 +145,10 @@ private:
     PluginHost();
     ~PluginHost();
 
-    // Scan and load standard plugins
+    // Scan and load standard plugins (single directory, DLLs only)
     void scanPlugins(const std::string& dir);
+    // Scan directory tree recursively (maxDepth levels of subdirectories)
+    void scanPluginsRecursive(const std::string& dir, int maxDepth);
     bool loadStandardPlugin(const std::string& path);
 
     // Legacy loaders (backward compat)

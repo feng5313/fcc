@@ -430,6 +430,24 @@ bool renderVideoControlPanel() {
     float gap=2;
     bool paused=v.videoPlayer->isPaused();
 
+    // ── 应用名+版本号（面板左侧，参照信息栏样式）──
+    std::string langCode = I18n::instance().currentLanguageCode();
+    const char* appName;
+    if (langCode == "zh_CN") appName = "爱看看";
+    else if (langCode == "zh_TW") appName = "愛看看";
+    else appName = "icc";
+    const char* appVer = "1.2.12";
+
+    // 计算应用名+版本号宽度
+    ImGui::PushFont(nullptr, 15.0f);
+    float appNameW = ImGui::CalcTextSize(appName).x;
+    ImGui::PopFont();
+    ImGui::PushFont(nullptr, 12.0f);
+    float appVerW = ImGui::CalcTextSize(appVer).x;
+    ImGui::PopFont();
+    float appGap = ImGui::CalcTextSize(" ").x;
+    float appVerTotalW = appNameW + appGap + appVerW + 8.0f; // +8 右侧间距
+
     // ── 预计算各段宽度，居中布局 ──
     float volW=std::min(50.0f, std::max(30.0f, panelW*0.08f));
     float pbS=btnS*1.15f;
@@ -525,15 +543,39 @@ bool renderVideoControlPanel() {
         postBtnsW += tsz.x+12+4;
     }
 
+    // 应用名+版本号固定在面板最左侧（左对齐），不参与居中计算
+    float appX = panelX + 8.0f;
+
     float totalW = leftBtnsW + 6 + timeW + spdBtnW + gap + btnS + gap
                  + std::min(270.0f, std::max(0.0f, panelW*0.225f)) + 4  // 文件名预留宽度
                  + postBtnsW
                  + rightW;
-    float startX = panelX + (panelW - totalW) * 0.5f;
-    if(startX < panelX+2) startX = panelX+2;
+    // 按钮组在应用名右侧的可用空间内居中
+    float btnAreaStart = appX + appVerTotalW;
+    float btnAreaW = panelX + panelW - 8.0f - btnAreaStart;
+    float startX = btnAreaStart + (btnAreaW - totalW) * 0.5f;
+    if(startX < btnAreaStart) startX = btnAreaStart;
 
     float curX=startX;
     float btnY=progY+progH+2;
+
+    // ── 绘制应用名+版本号（最左侧左对齐，参照信息栏：绿15粗体+蓝12）──
+    {
+        float appY = btnY + btnS * 0.5f;
+        // 应用名（绿色，15px，粗体绘制两次）
+        ImGui::PushFont(nullptr, 15.0f);
+        float appNameH = ImGui::CalcTextSize(appName).y;
+        float appNameY = appY - appNameH * 0.5f;
+        dl->AddText(ImGui::GetFont(), 15.0f, {appX, appNameY}, IM_COL32(80, 220, 80, a), appName);
+        dl->AddText(ImGui::GetFont(), 15.0f, {appX + 1, appNameY}, IM_COL32(80, 220, 80, a), appName);
+        ImGui::PopFont();
+        // 版本号（蓝色，12px）
+        ImGui::PushFont(nullptr, 12.0f);
+        float appVerH = ImGui::CalcTextSize(appVer).y;
+        float appVerY = appY - appVerH * 0.5f;
+        dl->AddText(ImGui::GetFont(), 12.0f, {appX + appNameW + appGap, appVerY}, IM_COL32(80, 160, 255, a), appVer);
+        ImGui::PopFont();
+    }
 
     #define DO_BTN(nm,icon,act) { ImGui::SetCursorScreenPos({curX,btnY}); \
         if(iconBtn(nm,icon,{btnS,btnS},a)){act;v.needsUpdate=true;setPanelResident(v);} curX+=btnS+gap; }
@@ -634,12 +676,13 @@ bool renderVideoControlPanel() {
      }
      curX+=btnS+gap;}
 
-     // ── 文件名 ──
+     // ── 文件名（左右各留20像素空白）──
      {
       ImU32 txtCol=IM_COL32(160,160,170,a);
-      float midAvail = (startX + totalW) - curX - postBtnsW - rightW - gap;
+      float midAvail = (startX + totalW) - curX - postBtnsW - rightW - gap - 40.0f; // 左右各20px空白
       float fnameW = 0;
       if(midAvail>40){
+          curX += 20.0f; // 左侧20px空白
           const char* fname=v.currentSource.c_str();
           const char* slash=strrchr(fname,'/');
           const char* bslash=strrchr(fname,'\\');
@@ -672,7 +715,7 @@ bool renderVideoControlPanel() {
           }
           ImVec2 dsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,disp);
           dl->AddText(font,fs2,{curX+2,btnY+btnS*0.5f-dsz.y*0.5f},IM_COL32(190,190,200,a),disp);
-          fnameW = dsz.x + 6;
+          fnameW = dsz.x + 6 + 20.0f; // 右侧20px空白
       }
       curX += fnameW + gap;
 

@@ -49,7 +49,7 @@ static std::string s_langJsonPath;   // language.json path
 static json s_userSettings;  // user overrides from icc.json
 
 // Tab selection
-enum class SettingsTab { General, Physics, Input, Plugins };
+enum class SettingsTab { General, Physics, Input, Plugins, About };
 static SettingsTab s_currentTab = SettingsTab::General;
 static bool s_forceTabSwitch = false;  // one-shot: force switch next frame
 
@@ -59,7 +59,7 @@ void openSettingsToTab(int tab) {
     s_forceTabSwitch = true;
     s_settingsOpen = true;
 }
-// Note: tab index 0=General, 1=Physics, 2=Input, 3=Plugins
+// Note: tab index 0=General, 1=Physics, 2=Input, 3=Plugins, 4=About
 
 // ============================================================================
 // Load / Save icc.json
@@ -361,7 +361,7 @@ static ImVec2 s_settingsWinSize(0, 0);
 static bool s_settingsWinValid = false;
 
 bool isSettingsOpen() { return s_settingsOpen; }
-void openSettings() { s_settingsOpen = true; }
+void openSettings() { s_currentTab = SettingsTab::General; s_forceTabSwitch = true; s_settingsOpen = true; }
 void closeSettings() { s_settingsOpen = false; s_settingsWinValid = false; }
 void toggleSettings() { s_settingsOpen = !s_settingsOpen; }
 
@@ -772,6 +772,10 @@ void renderContextMenu() {
                 ImGui::CloseCurrentPopup();
             }
         }
+        if (ImGui::MenuItem(_("关于"), nullptr)) {
+            openSettingsToTab(4);
+            ImGui::CloseCurrentPopup();
+        }
 
         ImGui::Separator();
         {
@@ -810,6 +814,29 @@ static void configSliderInt(const char* label, int* v, int min, int max) {
 
 static void configCheckbox(const char* label, bool* v) {
     if (ImGui::Checkbox(label, v)) s_configDirty = true;
+}
+
+// ============================================================================
+// Restore ALL settings to defaults — delete icc.json, reload everything
+// ============================================================================
+static void restoreAllDefaults() {
+    // 1. Delete icc.json so all user overrides are gone
+    if (!s_jsonPath.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(s_jsonPath, ec);
+    }
+    // 2. Clear in-memory user settings
+    s_userSettings.clear();
+
+    // 3. Reset g_config to compiled-in defaults (re-construct)
+    g_config = IccConfig{};
+
+    // 4. Re-initialize key bindings to defaults
+    keybinds().init();
+
+    // 5. Trigger UI refresh
+    auto& v = g_viewer;
+    v.needsUpdate = true;
 }
 
 // ============================================================================
@@ -858,7 +885,16 @@ void renderSettingsWindow() {
     ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY * 0.5f), ImGuiCond_FirstUseEver);
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
-    ImGui::Begin((std::string(_("设置")) + "###SettingsWin").c_str(), &s_settingsOpen, flags);
+    // 标题栏包含应用名和版本号
+    {
+        std::string langCode = I18n::instance().currentLanguageCode();
+        const char* appName;
+        if (langCode == "zh_CN") appName = "爱看看";
+        else if (langCode == "zh_TW") appName = "愛看看";
+        else appName = "icc";
+        std::string title = std::string(_("设置")) + " — " + appName + " 1.2.12###SettingsWin";
+        ImGui::Begin(title.c_str(), &s_settingsOpen, flags);
+    }
 
     // Record settings window rect for click-outside detection
     s_settingsWinPos = ImGui::GetWindowPos();
@@ -1024,6 +1060,18 @@ void renderSettingsWindow() {
                 ImGui::SameLine();
             }
             ImGui::NewLine();
+
+            // 恢复默认按钮
+            ImGui::Separator();
+            ImGui::Dummy(ImVec2(0, 2));
+            // 右对齐按钮
+            float btnW = ImGui::CalcTextSize(_("恢复默认")).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+            float cursorX = ImGui::GetWindowContentRegionMax().x - btnW;
+            ImGui::SetCursorPosX(cursorX);
+            if (ImGui::Button(_("恢复默认"), ImVec2(btnW, 0))) {
+                restoreAllDefaults();
+            }
+
             ImGui::PopItemWidth();
             ImGui::EndTabItem();
         }
@@ -1143,96 +1191,267 @@ void renderSettingsWindow() {
             }
 
             ImGui::Separator();
-            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), "Plugin API Reference v3");
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), "Plugin API Reference v3 (C Header)");
             ImGui::TextDisabled("Pure DLL plugins — no icc headers needed");
 
-            static const char* s_apiRef = R"(# Entry Point
-Every plugin DLL MUST export:
-    const IccPluginApi* icc_plugin_get_api(void);
-Return NULL on failure, the plugin will not be loaded.
+            static const char* s_apiRef = R"(// ============================================================================
+// icc Plugin API v3 — C Header (icc_plugin_api.h)
+// ============================================================================
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
 
-# IccPluginApi Struct
-    typedef struct IccPluginApi {
-      uint32_t version;           // = ICC_PLUGIN_API_VERSION (3)
-      IccPluginCategory category; // see below
-      const char* name;           // e.g. "mpv_player"
-      const char* description;
-      bool (*init)(const IccHostApi* host);
-      void (*shutdown)();
-      void (*update)(double curTime);  // NULL if not needed
-      const void* funcs;          // category-specific function table
-      void* reserved[8];
-    } IccPluginApi;
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-# Plugin Categories
-    ICC_CAT_VIDEO       = 1   // video playback
-    ICC_CAT_IMAGE_PROC  = 2   // image processing (SR/DNN)
-    ICC_CAT_UI          = 3   // UI extensions
-    ICC_CAT_INPUT       = 4   // input hooks
-    ICC_CAT_SOFTBODY    = 5   // soft body
-    ICC_CAT_RENDERER    = 6   // rendering hooks
-    ICC_CAT_PYTHON      = 7   // Python script bridge
-    ICC_CAT_CUSTOM      = 99  // custom
+#define ICC_PLUGIN_API_VERSION 3
 
-# IccHostApi — All Host Callbacks
-## Config: config_get_string/float/int/bool(key) / config_set_*(key,val)
-## Viewer: viewer_get/set_scale/offset/rotation, get_screen/image_size,
-            get_current_source(), navigate(+1/-1)
-## Texture: get_texture_pixels(&w,&h) — FBO pixels (screen resolution)
-            get_original_pixels(&w,&h) — decoded image pixels (full resolution)
-            upload_texture(rgba,w,h), free_texture(id)
-## Render: get_render_fbo(), get_fbo_size(&w,&h)
-## Video: video_play/pause/resume/seek, position/duration, set_volume
-## Softbody: softbody_poke(x,y,strength), reset, set_enabled
-## UI: ui_register_menu(label,cb,userdata), show_toast, register_draw(cb,ud)
-## UI Drawing (v2): ui_begin(title,x,y,w,h,flags)/ui_end/ui_text/ui_text_colored
-                     ui_button/ui_separator/ui_progress/ui_checkbox
-                     ui_slider_float/ui_slider_int/ui_get_time
-                     (call inside register_draw callback)
-                     flags: 1=NoResize 2=NoCollapse 4=NoMove 8=AutoResize 16=NoScrollbar
-## Input: input_register(cb,ud) cb(evt_type,key,x,y,mods,ud)
-         evt: 0=key_down 1=key_up 2=mouse_move 3=mouse_down 4=mouse_up 5=wheel
-         inject_key/mouse/wheel
-## Log: log("fmt",...)
-## Python: python_exec(script)/exec_file(path), eval(expr), register_event(name)
-## Window: set_always_on_top, set_opacity, invalidate
-## Plugin Interop (v3): find_plugin_funcs(category) → const void* funcs table
-                        get_plugin_name(category) → const char*
-                        set_busy_state(name, enabled) — prevents single-instance
-                        kill, enables background join on exit
+// ---- Plugin categories ----
+typedef enum {
+    ICC_CAT_VIDEO      = 1,   // Video playback
+    ICC_CAT_IMAGE_PROC = 2,   // Image processing
+    ICC_CAT_UI         = 3,   // UI extensions
+    ICC_CAT_INPUT      = 4,   // Input hooks
+    ICC_CAT_SOFTBODY   = 5,   // Soft body physics
+    ICC_CAT_RENDERER   = 6,   // Rendering hooks
+    ICC_CAT_PYTHON     = 7,   // Python script bridge
+    ICC_CAT_CUSTOM     = 99,  // Custom
+} IccPluginCategory;
 
-# Video Plugin (IccVideoPluginFuncs, category=ICC_CAT_VIDEO)
-    create/destroy/init/shutdown(handle) / load_file(handle,path,start,paused)
-    render_to_sw(handle,out,w,h) / render_to_fbo(handle,fbo,w,h)
-    is_ready/has_video/has_audio/first_frame_ready/file_changed/frame_w/frame_h
-    set_volume/volume/seek/seek_relative/set_speed/speed
-    toggle_pause/set_paused/is_paused/duration/position/set_loop/loop
-    track_count/track_info/set_sid/get_sid/set_aid/get_aid
-    audio_channels/set_audio_channels/audio_channel_mode
+// ============================================================================
+// IccHostApi — Host callbacks available to plugins
+// ============================================================================
+typedef struct IccHostApi {
+    uint32_t version;
 
-# Image Processing (IccImageProcPluginFuncs, category=ICC_CAT_IMAGE_PROC)
-    init(modelPath,gpuDevice,tileSize,tileOverlap,memPct)/shutdown()
-    submit(key,rgba,tw,th,rx,ry,rw,rh,srLevel,src)
-    submit_multilevel(key,prevKey,rx,ry,rw,rh,srLevel,src)
-    has_result/pop_result/free_result/has_cached/pop_cached
-    clear_cache_for_image/clear_all_cache/cache_size_bytes
-    is_busy/is_ready/has_pending
-    analyze_compare(origRgba,ow,oh, srRgba,sw,sh, rx,ry,rw,rh, outBuf,bufSize)
-        → LR→EDSR→HD quality analysis (PSNR, sharpness, histogram)
+    // Config
+    const char* (*config_get_string)(const char* key);
+    float       (*config_get_float)(const char* key);
+    int         (*config_get_int)(const char* key);
+    bool        (*config_get_bool)(const char* key);
+    void        (*config_set_float)(const char* key, float val);
+    void        (*config_set_int)(const char* key, int val);
+    void        (*config_set_bool)(const char* key, bool val);
 
-# Minimal Example (my_plugin.c)
-    // cl /LD my_plugin.c /Fe:my_plugin.dll
-    #include "icc_plugin_api.h"
-    static const IccHostApi* g_host;
-    static bool init(const IccHostApi* h){g_host=h;h->log("loaded");return true;}
-    static void shutdown(){g_host->log("unloaded");}
-    static IccPluginApi api={ICC_PLUGIN_API_VERSION,ICC_CAT_CUSTOM,
-        "my","Test plugin",init,shutdown,NULL,NULL};
-    __declspec(dllexport) const IccPluginApi* icc_plugin_get_api(void){return &api;}
+    // Viewer / Display
+    float       (*viewer_get_scale)();
+    void        (*viewer_set_scale)(float s);
+    float       (*viewer_get_offset_x)();
+    float       (*viewer_get_offset_y)();
+    void        (*viewer_set_offset)(float x, float y);
+    int         (*viewer_get_rotation)();
+    void        (*viewer_set_rotation)(int rot);
+    void        (*viewer_get_screen_size)(int* w, int* h);
+    void        (*viewer_get_image_size)(int* w, int* h);
+    const char* (*viewer_get_current_source)();
+    void        (*viewer_navigate)(int delta);  // +1 next, -1 prev
+
+    // Texture
+    const uint8_t* (*get_texture_pixels)(int* w, int* h);
+    unsigned int   (*upload_texture)(const uint8_t* rgba, int w, int h);
+    void           (*free_texture)(unsigned int id);
+
+    // Render
+    unsigned int (*get_render_fbo)();
+    void (*get_fbo_size)(int* w, int* h);
+
+    // Video control
+    void   (*video_play)(const char* path);
+    void   (*video_pause)();
+    void   (*video_resume)();
+    void   (*video_seek)(double seconds);
+    double (*video_position)();
+    double (*video_duration)();
+    void   (*video_set_volume)(int vol);
+
+    // Soft body
+    void (*softbody_poke)(float x, float y, float strength);
+    void (*softbody_reset)();
+    void (*softbody_set_enabled)(bool enabled);
+
+    // UI hooks
+    void (*ui_register_menu)(const char* label,
+                             void (*callback)(void*), void* userdata);
+    void (*ui_show_toast)(const char* text);
+    void (*ui_register_draw)(void (*callback)(void*), void* userdata);
+
+    // Input hooks
+    // event_type: 0=key_down, 1=key_up, 2=mouse_move,
+    //             3=mouse_down, 4=mouse_up, 5=wheel
+    void (*input_register)(bool (*callback)(int, int, int, int, int, void*),
+                           void* userdata);
+    void (*input_inject_key)(int key, bool down);
+    void (*input_inject_mouse)(int x, int y, int button, bool down);
+    void (*input_inject_wheel)(int delta);
+
+    // Logging
+    void (*log)(const char* fmt, ...);
+
+    // Python bridge
+    int          (*python_exec)(const char* script);
+    int          (*python_exec_file)(const char* path);
+    const char*  (*python_eval)(const char* expression);
+    void         (*python_register_event)(const char* event_name);
+
+    // Window
+    void (*window_set_always_on_top)(bool on_top);
+    void (*window_set_opacity)(float alpha);
+    void (*window_invalidate)();
+
+    // v2: High-level UI drawing (inside register_draw callback)
+    // flags: 1=NoResize 2=NoCollapse 4=NoMove 8=AutoResize 16=NoScrollbar
+    bool  (*ui_begin)(const char* title, float x, float y,
+                      float w, float h, int flags);
+    void  (*ui_end)();
+    void  (*ui_text)(const char* text);
+    void  (*ui_text_colored)(float r, float g, float b, float a, const char* text);
+    bool  (*ui_button)(const char* label);
+    void  (*ui_separator)();
+    void  (*ui_progress)(float fraction);
+    bool  (*ui_checkbox)(const char* label, bool* v);
+    bool  (*ui_slider_float)(const char* label, float* v, float min, float max);
+    bool  (*ui_slider_int)(const char* label, int* v, int min, int max);
+    float (*ui_get_time)();
+
+    // v3: Plugin interop
+    const void*    (*find_plugin_funcs)(int category);
+    const char*    (*get_plugin_name)(int category);
+    const uint8_t* (*get_original_pixels)(int* w, int* h);
+    void           (*set_busy_state)(const char* name, bool enabled);
+
+} IccHostApi;
+
+// ============================================================================
+// IccPluginApi — Plugin interface (implemented by plugin DLL)
+// ============================================================================
+typedef struct IccPluginApi {
+    uint32_t version;              // = ICC_PLUGIN_API_VERSION
+    IccPluginCategory category;
+    const char* name;
+    const char* description;
+    bool  (*init)(const IccHostApi* host);
+    void  (*shutdown)();
+    void  (*update)(double curTime);  // NULL if not needed
+    const void* funcs;               // category-specific function table
+    void* reserved[8];
+} IccPluginApi;
+
+// ============================================================================
+// IccVideoPluginFuncs — category=ICC_CAT_VIDEO
+// ============================================================================
+typedef struct IccVideoPluginFuncs {
+    void*  (*create)();
+    void   (*destroy)(void* handle);
+    bool   (*init)(void* handle, bool useDx11);
+    void   (*shutdown)(void* handle);
+    bool   (*load_file)(void* handle, const char* path,
+                        double startTime, bool paused);
+    bool   (*render_to_sw)(void* handle, uint8_t* out, int w, int h);
+    bool   (*render_to_fbo)(void* handle, unsigned int fbo, int w, int h);
+    bool   (*is_ready)(void* handle);
+    bool   (*has_video)(void* handle);
+    bool   (*has_audio)(void* handle);
+    bool   (*first_frame_ready)(void* handle);
+    bool   (*file_changed)(void* handle);
+    int    (*frame_w)(void* handle);
+    int    (*frame_h)(void* handle);
+    void   (*set_volume)(void* handle, int vol);
+    int    (*volume)(void* handle);
+    void   (*seek)(void* handle, double seconds);
+    void   (*seek_relative)(void* handle, double delta);
+    void   (*set_speed)(void* handle, double speed);
+    double (*speed)(void* handle);
+    void   (*toggle_pause)(void* handle);
+    void   (*set_paused)(void* handle, bool paused);
+    bool   (*is_paused)(void* handle);
+    double (*duration)(void* handle);
+    double (*position)(void* handle);
+    void   (*set_loop)(void* handle, bool loop);
+    bool   (*loop)(void* handle);
+    int    (*track_count)(void* handle);
+    bool   (*track_info)(void* handle, int idx, char* type, int type_sz,
+                         int* id, char* title, int title_sz,
+                         char* lang, int lang_sz, bool* selected);
+    void   (*set_sid)(void* handle, int id);
+    int    (*get_sid)(void* handle);
+    void   (*set_aid)(void* handle, int id);
+    int    (*get_aid)(void* handle);
+    int    (*audio_channels)(void* handle);
+    void   (*set_audio_channels)(void* handle, const char* mode);
+    void   (*audio_channel_mode)(void* handle, char* buf, int sz);
+} IccVideoPluginFuncs;
+
+// ============================================================================
+// IccImageProcPluginFuncs — category=ICC_CAT_IMAGE_PROC
+// ============================================================================
+typedef struct IccImageProcPluginFuncs {
+    bool   (*init)(const char* modelPath, const char* gpuDevice,
+                   int tileSize, int tileOverlap, int memoryPct);
+    void   (*shutdown)();
+    void   (*submit)(const char* cacheKey,
+                     const uint8_t* rgbaPixels, int texW, int texH,
+                     int regionX, int regionY, int regionW, int regionH,
+                     int srLevel, const char* imageSource);
+    void   (*submit_multilevel)(const char* cacheKey, const char* prevCacheKey,
+                                int regionX, int regionY, int regionW, int regionH,
+                                int srLevel, const char* imageSource);
+    bool   (*has_result)();
+    bool   (*pop_result)(void* out);
+    void   (*free_result)(void* result);
+    bool   (*has_cached)(const char* key);
+    bool   (*pop_cached)(const char* key, void* out);
+    void   (*clear_cache_for_image)(const char* imageSource);
+    void   (*clear_all_cache)();
+    size_t (*cache_size_bytes)();
+    bool   (*is_busy)();
+    bool   (*is_ready)();
+    bool   (*has_pending)();
+    bool   (*analyze_compare)(const uint8_t* origRgba, int origW, int origH,
+                              const uint8_t* srRgba, int srW, int srH,
+                              int regionX, int regionY, int regionW, int regionH,
+                              char* outBuf, int outBufSize);
+} IccImageProcPluginFuncs;
+
+// ============================================================================
+// Entry point — every plugin DLL MUST export this function
+// Returns pointer to static IccPluginApi, or NULL on failure
+// ============================================================================
+const IccPluginApi* icc_plugin_get_api(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+// ============================================================================
+// Minimal example (my_plugin.c):
+//   cl /LD my_plugin.c /Fe:my_plugin.dll
+// ----------------------------------------------------------------------------
+//   #include "icc_plugin_api.h"
+//   static const IccHostApi* g_host;
+//   static bool init(const IccHostApi* h) {
+//       g_host = h;
+//       h->log("my plugin loaded");
+//       return true;
+//   }
+//   static void shutdown() { g_host->log("my plugin unloaded"); }
+//   static IccPluginApi api = {
+//       ICC_PLUGIN_API_VERSION, ICC_CAT_CUSTOM,
+//       "my_plugin", "Test plugin",
+//       init, shutdown, NULL, NULL
+//   };
+//   __declspec(dllexport)
+//   const IccPluginApi* icc_plugin_get_api(void) { return &api; }
+// ============================================================================
 )";
+            // 文本框高度自适应：填满标签页剩余空间（减去后续分隔线+提示文字的高度）
+            float availH = ImGui::GetContentRegionAvail().y;
+            float afterH = ImGui::GetTextLineHeightWithSpacing()   // Separator
+                         + ImGui::GetTextLineHeightWithSpacing();  // 提示文字
+            float apiTextH = std::max(150.0f, availH - afterH);
             ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(30,30,35,255));
             ImGui::InputTextMultiline("##apiRef", const_cast<char*>(s_apiRef),
-                strlen(s_apiRef), ImVec2(-1, 300.0f),
+                strlen(s_apiRef), ImVec2(-1, apiTextH),
                 ImGuiInputTextFlags_ReadOnly);
             ImGui::PopStyleColor();
 
@@ -1241,12 +1460,84 @@ Return NULL on failure, the plugin will not be loaded.
             ImGui::EndTabItem();
         }
 
+        // ---- 关于 ----
+        if (ImGui::BeginTabItem(_("关于"), nullptr,
+            (s_forceTabSwitch && s_currentTab == SettingsTab::About) ? ImGuiTabItemFlags_SetSelected : 0)) {
+            if (!s_forceTabSwitch) s_currentTab = SettingsTab::About;
+
+            // 应用名+版本号
+            {
+                std::string langCode = I18n::instance().currentLanguageCode();
+                const char* appName;
+                if (langCode == "zh_CN") appName = "爱看看";
+                else if (langCode == "zh_TW") appName = "愛看看";
+                else appName = "icc";
+
+                ImGui::Dummy(ImVec2(0, 10));
+                ImGui::PushFont(nullptr, 24.0f);
+                ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s", appName);
+                ImGui::SameLine();
+                ImGui::PushFont(nullptr, 16.0f);
+                ImGui::TextColored(ImVec4(0.31f, 0.63f, 1.0f, 1.0f), " 1.2.12");
+                ImGui::PopFont();
+                ImGui::PopFont();
+            }
+
+            ImGui::Dummy(ImVec2(0, 8));
+            ImGui::Separator();
+            ImGui::Dummy(ImVec2(0, 6));
+
+            // 软件简介
+            ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1.0f), _("软件简介"));
+            ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+            ImGui::TextUnformatted(_("爱看看是一款高性能图片查看器，支持柔体物理、布料模拟、微风效果、视频播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"));
+            ImGui::PopTextWrapPos();
+
+            ImGui::Dummy(ImVec2(0, 6));
+
+            // 主要特性
+            ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1.0f), _("主要特性"));
+            const char* features[] = {
+                _("高性能图片浏览，后台预加载"),
+                _("柔体物理引擎，果冻质感交互"),
+                _("全图布料模拟，真实拖拽惯性"),
+                _("微风效果，随机力模拟自然风"),
+                _("MPV视频播放，支持字幕/音轨/声道"),
+                _("多语言界面（中/英/日/法/德/西/繁）"),
+                _("插件系统，纯DLL第三方扩展"),
+                _("文件关联，支持图片和视频格式")
+            };
+            for (auto& f : features) {
+                ImGui::Bullet();
+                ImGui::TextUnformatted(f);
+            }
+
+            ImGui::Dummy(ImVec2(0, 6));
+            ImGui::Separator();
+            ImGui::Dummy(ImVec2(0, 6));
+
+            // 版权声明
+            ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1.0f), _("版权声明"));
+            ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+            ImGui::TextUnformatted(_("版权所有 © 2024-2026 爱看看 (icc)。保留所有权利。"));
+            ImGui::TextUnformatted(_("本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"));
+            ImGui::TextUnformatted(_("本软件按\"原样\"提供，不附带任何明示或暗示的担保。作者不对因使用本软件而产生的任何直接或间接损失承担责任。"));
+            ImGui::PopTextWrapPos();
+
+            ImGui::Dummy(ImVec2(0, 6));
+            ImGui::Separator();
+            ImGui::Dummy(ImVec2(0, 4));
+
+            // 构建信息
+            ImGui::TextDisabled(_("版本: 1.2.12  编译时间: %s %s"), __DATE__, __TIME__);
+
+            ImGui::EndTabItem();
+        }
+
         s_forceTabSwitch = false;  // one-shot consumed
         ImGui::EndTabBar();
     }
     ImGui::PopStyleColor(3);
-
-    ImGui::TextDisabled(_("设置改变即时生效，Esc关闭"));
 
     ImGui::End();
 

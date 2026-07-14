@@ -458,6 +458,25 @@ void PluginHost::scanPlugins(const std::string& dir) {
     }
 }
 
+// Scan plugins directory recursively (up to 2 levels deep)
+// Level 0 = dir itself, Level 1 = dir's subdirectories
+void PluginHost::scanPluginsRecursive(const std::string& dir, int maxDepth) {
+    namespace fs = std::filesystem;
+    if (!fs::exists(dir)) return;
+
+    // Scan DLLs in this directory
+    scanPlugins(dir);
+
+    if (maxDepth <= 0) return;
+
+    // Recurse into subdirectories
+    for (auto& entry : fs::directory_iterator(dir)) {
+        if (entry.is_directory()) {
+            scanPluginsRecursive(entry.path().string(), maxDepth - 1);
+        }
+    }
+}
+
 bool PluginHost::loadStandardPlugin(const std::string& path) {
 #ifdef _WIN32
     HMODULE dll = LoadLibraryA(path.c_str());
@@ -710,10 +729,16 @@ bool PluginHost::load(bool mpvEnabled) {
     m_scanThread = std::thread([this, mpvEnabled]() {
         std::string exeDir = getExeDir();
 
+        // 1. Scan exe directory (top-level DLLs)
         scanPlugins(exeDir);
+
+        // 2. Scan plugins/ subdirectory recursively (2 levels: plugins/ + plugins/*/)
+        std::string pluginsDir = exeDir + "\\plugins";
+        scanPluginsRecursive(pluginsDir, 1);
+
         m_pluginsScanning.store(false, std::memory_order_release);
 
-        // 2. Python bridge (non-blocking: just probe DLL availability)
+        // 3. Python bridge (non-blocking: just probe DLL availability)
         initPython();
     });
     m_scanThread.detach();
@@ -745,7 +770,10 @@ void PluginHost::unload() {
 void PluginHost::toggleMpv(bool enabled) {
     std::string exeDir = getExeDir();
     if (enabled && !mpvAvailable()) {
-        scanPlugins(exeDir); // re-scan: MPV plugin uses standard API
+        // Re-scan all plugin locations
+        scanPlugins(exeDir);
+        std::string pluginsDir = exeDir + "\\plugins";
+        scanPluginsRecursive(pluginsDir, 1);
     } else if (!enabled && mpvAvailable()) {
         // 清除图片列表中的视频
         for (int i = (int)g_viewer.images.size() - 1; i >= 0; i--) {
