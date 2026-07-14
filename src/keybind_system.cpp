@@ -560,6 +560,7 @@ void KeyBindSystem::onCaptureInput(BindInputType type, int key, int modifiers) {
     // 允许按键冲突：同一组合(type+key+mods)可以绑定到不同action
     // 多个action共享同一按键时，按键会同时触发所有绑定的操作
     addBinding(b);
+    settingsSave();
     m_capturing = false;
     m_capturingAction.clear();
 }
