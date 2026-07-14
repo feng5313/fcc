@@ -492,78 +492,6 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
 // Legacy loaders
 // ============================================================================
 
-bool PluginHost::loadMPVLegacy() {
-#ifdef _WIN32
-    HMODULE dll = LoadLibraryA("icc_mpv_plugin.dll");
-    if (!dll) {
-        char exePath[MAX_PATH];
-        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-            char* s = strrchr(exePath, '\\');
-            if (s) { *s = '\0'; dll = LoadLibraryA((std::string(exePath) + "\\icc_mpv_plugin.dll").c_str()); }
-        }
-    }
-    if (!dll) { dbgPrint("[Plugin] MPV plugin DLL not found\n"); return false; }
-
-    m_mpvDll = dll;
-    m_mpvFuncs.create            = RESOLVE_FN(dll, VideoPluginHandle*(*)(), "vp_create");
-    m_mpvFuncs.destroy           = RESOLVE_FN(dll, void(*)(VideoPluginHandle*), "vp_destroy");
-    m_mpvFuncs.init              = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*, bool), "vp_init");
-    m_mpvFuncs.shutdown          = RESOLVE_FN(dll, void(*)(VideoPluginHandle*), "vp_shutdown");
-    m_mpvFuncs.load_file         = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*, const char*, double, bool), "vp_load_file");
-    m_mpvFuncs.render_to_fbo     = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*, unsigned int, int, int), "vp_render_to_fbo");
-    m_mpvFuncs.render_to_sw      = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*, uint8_t*, int, int), "vp_render_to_sw");
-    m_mpvFuncs.is_ready          = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*), "vp_is_ready");
-    m_mpvFuncs.has_video         = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*), "vp_has_video");
-    m_mpvFuncs.has_audio         = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*), "vp_has_audio");
-    m_mpvFuncs.first_frame_ready = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*), "vp_first_frame_ready");
-    m_mpvFuncs.file_changed      = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*), "vp_file_changed");
-    m_mpvFuncs.frame_w           = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_frame_w");
-    m_mpvFuncs.frame_h           = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_frame_h");
-    m_mpvFuncs.set_volume        = RESOLVE_FN(dll, void(*)(VideoPluginHandle*, int), "vp_set_volume");
-    m_mpvFuncs.volume            = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_volume");
-    m_mpvFuncs.seek              = RESOLVE_FN(dll, void(*)(VideoPluginHandle*, double), "vp_seek");
-    m_mpvFuncs.seek_relative     = RESOLVE_FN(dll, void(*)(VideoPluginHandle*, double), "vp_seek_relative");
-    m_mpvFuncs.set_speed         = RESOLVE_FN(dll, void(*)(VideoPluginHandle*, double), "vp_set_speed");
-    m_mpvFuncs.speed             = RESOLVE_FN(dll, double(*)(VideoPluginHandle*), "vp_speed");
-    m_mpvFuncs.toggle_pause      = RESOLVE_FN(dll, void(*)(VideoPluginHandle*), "vp_toggle_pause");
-    m_mpvFuncs.set_paused        = RESOLVE_FN(dll, void(*)(VideoPluginHandle*, bool), "vp_set_paused");
-    m_mpvFuncs.is_paused         = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*), "vp_is_paused");
-    m_mpvFuncs.duration          = RESOLVE_FN(dll, double(*)(VideoPluginHandle*), "vp_duration");
-    m_mpvFuncs.position          = RESOLVE_FN(dll, double(*)(VideoPluginHandle*), "vp_position");
-    m_mpvFuncs.set_loop          = RESOLVE_FN(dll, void(*)(VideoPluginHandle*, bool), "vp_set_loop");
-    m_mpvFuncs.loop              = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*), "vp_loop");
-    m_mpvFuncs.track_count       = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_track_count");
-    m_mpvFuncs.track_info        = RESOLVE_FN(dll, bool(*)(VideoPluginHandle*, int, char*, int, int*, char*, int, char*, int, bool*), "vp_track_info");
-    m_mpvFuncs.set_sid           = RESOLVE_FN(dll, void(*)(VideoPluginHandle*, int), "vp_set_sid");
-    m_mpvFuncs.get_sid           = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_get_sid");
-    m_mpvFuncs.set_aid           = RESOLVE_FN(dll, void(*)(VideoPluginHandle*, int), "vp_set_aid");
-    m_mpvFuncs.get_aid           = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_get_aid");
-    m_mpvFuncs.audio_channels    = RESOLVE_FN(dll, int(*)(VideoPluginHandle*), "vp_audio_channels");
-    m_mpvFuncs.set_audio_channels= RESOLVE_FN(dll, void(*)(VideoPluginHandle*, const char*), "vp_set_audio_channels");
-    m_mpvFuncs.audio_channel_mode= RESOLVE_FN(dll, void(*)(VideoPluginHandle*, char*, int), "vp_audio_channel_mode");
-
-    if (!m_mpvFuncs.create || !m_mpvFuncs.init || !m_mpvFuncs.render_to_sw) {
-        dbgPrint("[Plugin] MPV plugin: missing exports\n");
-        FreeLibrary(dll); m_mpvDll = nullptr; return false;
-    }
-    dbgPrint("[Plugin] MPV plugin loaded (legacy async)\n");
-    if (!findByCategory(ICC_CAT_VIDEO))
-        m_plugins.push_back({"icc_mpv_plugin.dll", "mpv_player", "MPV video playback plugin (legacy)", ICC_CAT_VIDEO, nullptr, dll, true});
-    return true;
-#else
-    return false;
-#endif
-}
-
-bool PluginHost::loadMPVAsync() {
-    m_mpvLoading.store(true, std::memory_order_release);
-    bool ok = loadMPVLegacy();
-    m_mpvLoaded.store(ok, std::memory_order_release);
-    m_mpvFailed.store(!ok, std::memory_order_release);
-    m_mpvLoading.store(false, std::memory_order_release);
-    return ok;
-}
-
 // ============================================================================
 // Python bridge (basic embedding)
 // ============================================================================
@@ -677,26 +605,12 @@ bool PluginHost::load(bool srEnabled, bool mpvEnabled) {
     m_scanThread = std::thread([this, srEnabled, mpvEnabled]() {
         std::string exeDir = getExeDir();
 
-        // 1. Scan for standard plugins (including mpv via standard API)
+        // 1. Scan for standard plugins (all icc_*.dll with icc_plugin_get_api)
         scanPlugins(exeDir);
         m_pluginsScanning.store(false, std::memory_order_release);
 
         // 2. Python bridge (non-blocking: just probe DLL availability)
         initPython();
-
-        // 3. Legacy MPV plugin (only if standard API didn't load it)
-        if (mpvEnabled && !m_videoFuncs) {
-            loadMPVAsync();
-        } else if (!mpvEnabled) {
-            dbgPrint("[Plugin] MPV plugin disabled\n");
-            m_mpvFailed.store(true, std::memory_order_release);
-            m_mpvLoading.store(false, std::memory_order_release);
-        } else {
-            // Standard API already loaded MPV — set legacy flags for compat
-            m_mpvLoaded.store(true, std::memory_order_release);
-            m_mpvLoading.store(false, std::memory_order_release);
-            dbgPrint("[Plugin] MPV loaded via standard API (async complete)\n");
-        }
     });
     m_scanThread.detach();
 
@@ -729,19 +643,9 @@ void PluginHost::unload() {
 }
 
 void PluginHost::toggleMpv(bool enabled) {
+    std::string exeDir = getExeDir();
     if (enabled && !mpvAvailable()) {
-        // Load mpv plugin
-        std::string exeDir = getExeDir();
-        std::string mpvPath = exeDir + "\\icc_mpv_plugin.dll";
-        if (std::filesystem::exists(mpvPath)) {
-            m_mpvLoading.store(true, std::memory_order_release);
-            loadStandardPlugin(mpvPath);
-            if (!m_videoFuncs) {
-                // Standard API didn't provide video funcs, try legacy
-                loadMPVAsync();
-            }
-            m_mpvLoading.store(false, std::memory_order_release);
-        }
+        scanPlugins(exeDir); // re-scan: MPV plugin uses standard API
     } else if (!enabled && mpvAvailable()) {
         // 清除图片列表中的视频
         for (int i = (int)g_viewer.images.size() - 1; i >= 0; i--) {

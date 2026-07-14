@@ -170,8 +170,6 @@ private:
     bool loadStandardPlugin(const std::string& path);
 
     // Legacy loaders (backward compat)
-    bool loadMPVLegacy();
-    bool loadMPVAsync();
 
     // Build host API table
     void buildHostApi();
