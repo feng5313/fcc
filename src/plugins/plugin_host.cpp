@@ -526,8 +526,7 @@ bool PluginHost::loadSRLegacy() {
         FreeLibrary(dll); m_srDll = nullptr; return false;
     }
     dbgPrint("[Plugin] SR plugin loaded (legacy)\n");
-    // Add to loaded plugins list for UI display
-    m_plugins.push_back({"icc_sr_plugin.dll", "opencv_sr", "OpenCV SR (DNN/EDSR) plugin", ICC_CAT_IMAGE_PROC, nullptr, dll, true});
+    m_plugins.push_back({"icc_sr_plugin.dll", "icc_sr_plugin", "Image processing plugin (legacy)", ICC_CAT_IMAGE_PROC, nullptr, dll, true});
     return true;
 #else
     return false;
