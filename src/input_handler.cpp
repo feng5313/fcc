@@ -775,10 +775,10 @@ static void processKeyboard(double curTime) {
           v.shouldExit = true;
         } else {
           showImage(newIdx);
-          v.showToast("已删除: " + filename);
+          v.showToast("已删除: " + filename, 3.0);
         }
       } else {
-        v.showToast(_("删除失败"));
+        v.showToast(_("删除失败"), 3.0);
       }
     } else if (action == "save_image") {
       std::string src = v.images.source(v.images.currentIndex());
@@ -826,7 +826,7 @@ static void processKeyboard(double curTime) {
             EmptyClipboard();
             SetClipboardData(CF_HDROP, hMem);
             CloseClipboard();
-            v.showToast("已复制: " + std::filesystem::path(path).filename().string());
+            v.showToast("已复制: " + std::filesystem::path(path).filename().string(), 3.0);
           } else {
             GlobalFree(hMem);
           }

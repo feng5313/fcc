@@ -222,6 +222,13 @@ struct ViewerState {
         toastY = lastMouseY;
         needsUpdate = true;
     }
+    void showToast(const std::string& text, double duration) {
+        toastText = text;
+        toastHideTime = currentTime + duration;
+        toastX = lastMouseX;
+        toastY = lastMouseY;
+        needsUpdate = true;
+    }
 
     void showInfoBar() {
         infoBarVisible = true;
