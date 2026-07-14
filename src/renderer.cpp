@@ -13,6 +13,7 @@
 #include "plugins/plugin_host.h"
 #include "video_control_panel.h"
 #include "settings_ui.h"
+#include "i18n.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -258,10 +259,10 @@ void renderFrame() {
         char info[512];
         const char* typeTag = "";
         char volStr[32] = "";
-        if (v.isVideo) { typeTag = " [视频]"; }
-        else if (v.isAnimatedGif) { typeTag = " [动图]"; }
+        if (v.isVideo) { typeTag = _(" [视频]"); }
+        else if (v.isAnimatedGif) { typeTag = _(" [动图]"); }
         if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer && v.videoPlayer->hasAudio()) {
-            snprintf(volStr, sizeof(volStr), "  音量:%d%%", v.videoVolume);
+            snprintf(volStr, sizeof(volStr), _("  音量:%d%%"), v.videoVolume);
         }
         char posStr[64] = "";
         if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
@@ -270,11 +271,11 @@ void renderFrame() {
             if (dur > 0) {
                 int pct = (int)(pos / dur * 100);
                 if (pct < 0) pct = 0; if (pct > 100) pct = 100;
-                snprintf(posStr, sizeof(posStr), "  %.1f/%.1f秒 (%d%%)", pos, dur, pct);
+                snprintf(posStr, sizeof(posStr), _("  %.1f/%.1f秒 (%d%%)"), pos, dur, pct);
             }
             double spd = v.videoPlayer->speed();
             if (std::abs(spd - 1.0) > 0.01) {
-                char spdStr[32]; snprintf(spdStr, sizeof(spdStr), "  速度:%.0f%%", spd * 100);
+                char spdStr[32]; snprintf(spdStr, sizeof(spdStr), _("  速度:%.0f%%"), spd * 100);
                 strcat(posStr, spdStr);
             }
         }
@@ -314,7 +315,7 @@ void renderFrame() {
                 }
                 if (srPlugin->is_busy() || srPlugin->has_pending()) {
                     char procStr[64];
-                    snprintf(procStr, sizeof(procStr), "  EDSR:处理中...");
+                    snprintf(procStr, sizeof(procStr), _("  EDSR:处理中..."));
                     if (srStr[0] == '\0') {
                         strncpy(srStr, procStr, sizeof(srStr)-1);
                     } else {
@@ -333,15 +334,15 @@ void renderFrame() {
                 }
             }
         }
-        const char* resident = v.residentMode ? " [驻留]" : "";
-        const char* keys = "滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  D:删除  Esc:退出";
+        const char* resident = v.residentMode ? _(" [驻留]") : "";
+        const char* keys = _("滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  D:删除  Esc:退出");
         ImGui::GetWindowDrawList()->AddRectFilled(
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
         ImGui::PushFont(nullptr, 14.0f);
         ImGui::SetCursorScreenPos(ImVec2(8, 4));
-        ImGui::TextUnformatted(u8"爱看看 v1.0");
+        ImGui::TextUnformatted(_("爱看看 v1.0"));
         char center[800];
         snprintf(center, sizeof(center), "%s%s%s", info, srStr, resident);
         ImVec2 ts = ImGui::CalcTextSize(center);

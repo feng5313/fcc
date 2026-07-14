@@ -11,6 +11,7 @@
 #include "image_list.h"
 #include "platform_win32.h"
 #include "log.h"
+#include "i18n.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -471,15 +472,15 @@ bool renderVideoControlPanel() {
     int curSid = v.videoPlayer->getSid();
     char subLabel[80];
     if(curSid<=0){
-        snprintf(subLabel,sizeof(subLabel),"字幕: 关闭");
+        snprintf(subLabel,sizeof(subLabel),_("字幕: 关闭"));
     } else {
         // 找到当前选中的字幕轨
-        const char* found="字幕: 未知";
+        const char* found=_("字幕: 未知");
         for(auto& t: tracks){
             if(strcmp(t.type,"sub")==0 && t.id==curSid){
-                if(t.title[0]) snprintf(subLabel,sizeof(subLabel),"字幕: %s",t.title);
-                else if(t.lang[0]) snprintf(subLabel,sizeof(subLabel),"字幕: [%s]",t.lang);
-                else snprintf(subLabel,sizeof(subLabel),"字幕: #%d",t.id);
+                if(t.title[0]) snprintf(subLabel,sizeof(subLabel),_("字幕: %s"),t.title);
+                else if(t.lang[0]) snprintf(subLabel,sizeof(subLabel),_("字幕: [%s]"),t.lang);
+                else snprintf(subLabel,sizeof(subLabel),_("字幕: #%d"),t.id);
                 found=nullptr; break;
             }
         }
@@ -492,20 +493,20 @@ bool renderVideoControlPanel() {
         const char* found=nullptr;
         for(auto& t: tracks){
             if(strcmp(t.type,"audio")==0 && t.id==curAid){
-                if(t.title[0]) snprintf(audLabel,sizeof(audLabel),"配音: %s",t.title);
-                else if(t.lang[0]) snprintf(audLabel,sizeof(audLabel),"配音: [%s]",t.lang);
-                else snprintf(audLabel,sizeof(audLabel),"配音: #%d",t.id);
+                if(t.title[0]) snprintf(audLabel,sizeof(audLabel),_("配音: %s"),t.title);
+                else if(t.lang[0]) snprintf(audLabel,sizeof(audLabel),_("配音: [%s]"),t.lang);
+                else snprintf(audLabel,sizeof(audLabel),_("配音: #%d"),t.id);
                 found="ok"; break;
             }
         }
-        if(!found) snprintf(audLabel,sizeof(audLabel),"配音: 默认");
+        if(!found) snprintf(audLabel,sizeof(audLabel),_("配音: 默认"));
     }
 
     // 声道标签：显示完整描述
     char chLabel[32];
-    if(curChMode=="5.1"||curChMode=="6") snprintf(chLabel,sizeof(chLabel),"声道: 5.1环绕");
-    else if(curChMode=="7.1") snprintf(chLabel,sizeof(chLabel),"声道: 7.1环绕");
-    else snprintf(chLabel,sizeof(chLabel),"声道: 立体声");
+    if(curChMode=="5.1"||curChMode=="6") snprintf(chLabel,sizeof(chLabel),_("声道: 5.1环绕"));
+    else if(curChMode=="7.1") snprintf(chLabel,sizeof(chLabel),_("声道: 7.1环绕"));
+    else snprintf(chLabel,sizeof(chLabel),_("声道: 立体声"));
 
     float fs2=fs;
 
@@ -709,7 +710,7 @@ bool renderVideoControlPanel() {
                   ImU32 b2g=c2?cAct(a):(h2a?cHov(a):0);
                   auto* i2dl=ImGui::GetWindowDrawList();
                   if(b2g) i2dl->AddRectFilled(ib2.Min,ib2.Max,b2g);
-                  const char* offTxt="关闭字幕";
+                  const char* offTxt=_("关闭字幕");
                   ImVec2 o2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,offTxt);
                   i2dl->AddText(font,fs2,{ib2.Min.x+(popW2-o2s.x)*0.5f,ib2.Min.y+itemH2*0.5f-o2s.y*0.5f},
                       curSid<=0?IM_COL32(255,255,255,a):txtCol,offTxt);
@@ -821,7 +822,7 @@ bool renderVideoControlPanel() {
          ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
          if(ImGui::BeginPopup("##vchpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
              const char* chModes[]={"5.1","stereo"};
-             const char* chLabels[]={"多声道 5.1","立体声 2.0"};
+             const char* chLabels[]={_("多声道 5.1"),_("立体声 2.0")};
              for(int i=0;i<2;i++){
                  ImVec2 ip2=ImGui::GetCursorScreenPos();
                  ImRect ib2(ip2,{ip2.x+80,ip2.y+itemH2});

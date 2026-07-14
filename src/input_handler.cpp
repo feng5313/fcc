@@ -530,7 +530,7 @@ static void processRawInputImpl() {
               if (g_viewer.videoPlayer)
                 g_viewer.videoPlayer->setVolume(newVol);
               char m[64];
-              snprintf(m, sizeof(m), "音量: %d%%", newVol);
+              snprintf(m, sizeof(m), _("音量: %d%%"), newVol);
               g_viewer.showToast(m);
             }
             continue;
@@ -789,7 +789,7 @@ static void processKeyboard(double curTime) {
 #ifdef _WIN32
       setResidentMode(v.residentMode);
 #endif
-      v.showToast(v.residentMode ? "驻留模式: 开" : "驻留模式: 关");
+      v.showToast(v.residentMode ? _("驻留模式: 开") : _("驻留模式: 关"));
       v.needsUpdate = true;
     } else if (action == "copy_curve") {
       if (g_overlay.visible) {
@@ -964,7 +964,7 @@ static void processKeyboard(double curTime) {
         int nv = std::min(100, v.videoVolume + 5);
         if (nv != v.videoVolume) {
           v.videoVolume = nv; v.videoPlayer->setVolume(nv);
-          char m[64]; snprintf(m, sizeof(m), "音量: %d%%", nv); v.showToast(m);
+          char m[64]; snprintf(m, sizeof(m), _("音量: %d%%"), nv); v.showToast(m);
         }
       }
     } else if (action == "volume_down") {
@@ -972,7 +972,7 @@ static void processKeyboard(double curTime) {
         int nv = std::max(0, v.videoVolume - 5);
         if (nv != v.videoVolume) {
           v.videoVolume = nv; v.videoPlayer->setVolume(nv);
-          char m[64]; snprintf(m, sizeof(m), "音量: %d%%", nv); v.showToast(m);
+          char m[64]; snprintf(m, sizeof(m), _("音量: %d%%"), nv); v.showToast(m);
         }
       }
     } else if (action == "volume_mute") {
@@ -985,7 +985,7 @@ static void processKeyboard(double curTime) {
         } else {
           v.videoVolume = s_mutedVolBackup > 0 ? s_mutedVolBackup : 50;
           v.videoPlayer->setVolume(v.videoVolume);
-          char m[64]; snprintf(m, sizeof(m), "音量: %d%%", v.videoVolume); v.showToast(m);
+          char m[64]; snprintf(m, sizeof(m), _("音量: %d%%"), v.videoVolume); v.showToast(m);
         }
       }
     }
@@ -1624,7 +1624,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
 #ifdef _WIN32
       setResidentMode(v.residentMode);
 #endif
-      v.showToast(v.residentMode ? "驻留模式: 开" : "驻留模式: 关");
+      v.showToast(v.residentMode ? _("驻留模式: 开") : _("驻留模式: 关"));
       v.needsUpdate = true;
     } else if (v.isDragging) {
       v.isDragging = false;

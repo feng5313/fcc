@@ -278,6 +278,32 @@ void I18n::initDefaults() {
         t["右键"] = "RMB";
         t["中键"] = "MMB";
         t["新绑定会自动替换同按键的旧绑定"] = "One key can trigger multiple actions";
+        // renderer.cpp + video_control_panel.cpp
+        t[" [视频]"] = " [Video]";
+        t[" [动图]"] = " [GIF]";
+        t["  音量:%d%%"] = "  Vol:%d%%";
+        t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1fs (%d%%)";
+        t["  速度:%.0f%%"] = "  Speed:%.0f%%";
+        t["  EDSR:处理中..."] = "  EDSR:Processing...";
+        t[" [驻留]"] = " [Resident]";
+        t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  D:删除  Esc:退出"] = "Wheel:Zoom  L/R:Navigate  RMB:Draw  LMB:Drag  S:Resident  R:Rotate  B:Toggle  D:Delete  Esc:Exit";
+        t["爱看看 v1.0"] = "icc v1.0";
+        t["音量: %d%%"] = "Vol: %d%%";
+        t["字幕: 关闭"] = "Sub: Off";
+        t["字幕: 未知"] = "Sub: Unknown";
+        t["字幕: %s"] = "Sub: %s";
+        t["字幕: [%s]"] = "Sub: [%s]";
+        t["字幕: #%d"] = "Sub: #%d";
+        t["配音: %s"] = "Audio: %s";
+        t["配音: [%s]"] = "Audio: [%s]";
+        t["配音: #%d"] = "Audio: #%d";
+        t["配音: 默认"] = "Audio: Default";
+        t["声道: 5.1环绕"] = "Ch: 5.1 Surround";
+        t["声道: 7.1环绕"] = "Ch: 7.1 Surround";
+        t["声道: 立体声"] = "Ch: Stereo";
+        t["关闭字幕"] = "Subtitles Off";
+        t["多声道 5.1"] = "Multich 5.1";
+        t["立体声 2.0"] = "Stereo 2.0";
     }
 
     // ---- 日本語 (ja_JP) ----
@@ -513,9 +539,33 @@ void I18n::initDefaults() {
         t["删除所有曲线（Shift+D）"] = "全カーブ削除（Shift+D）";
         t["删除选中曲线（D键）"] = "カーブ削除（D）";
         t["剪切曲线（Ctrl+X）"] = "カーブ切取（Ctrl+X）";
+        // renderer + video panel
+        t[" [视频]"] = " [動画]";
+        t[" [动图]"] = " [GIF]";
+        t["  音量:%d%%"] = "  音量:%d%%";
+        t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1f秒 (%d%%)";
+        t["  速度:%.0f%%"] = "  速度:%.0f%%";
+        t["  EDSR:处理中..."] = "  EDSR:処理中...";
+        t[" [驻留]"] = " [常駐]";
+        t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  D:删除  Esc:退出"] = "ホイール:ズーム  ←→:ナビ  右:曲線  左:ドラッグ  S:常駐  R:回転  B:表示  D:削除  Esc:終了";
+        t["爱看看 v1.0"] = "icc v1.0";
+        t["音量: %d%%"] = "音量: %d%%";
+        t["字幕: 关闭"] = "字幕: オフ";
+        t["字幕: 未知"] = "字幕: 不明";
+        t["字幕: %s"] = "字幕: %s";
+        t["字幕: [%s]"] = "字幕: [%s]";
+        t["字幕: #%d"] = "字幕: #%d";
+        t["配音: %s"] = "音声: %s";
+        t["配音: [%s]"] = "音声: [%s]";
+        t["配音: #%d"] = "音声: #%d";
+        t["配音: 默认"] = "音声: デフォルト";
+        t["声道: 5.1环绕"] = "チャンネル: 5.1サラウンド";
+        t["声道: 7.1环绕"] = "チャンネル: 7.1サラウンド";
+        t["声道: 立体声"] = "チャンネル: ステレオ";
+        t["关闭字幕"] = "字幕オフ";
+        t["多声道 5.1"] = "マルチチャンネル 5.1";
+        t["立体声 2.0"] = "ステレオ 2.0";
     }
-
-    // ---- Français (fr_FR) ----
     {
         LanguageData& ld = m_languages["fr_FR"];
         ld.code = "fr_FR";
@@ -747,6 +797,32 @@ void I18n::initDefaults() {
         t["删除所有曲线（Shift+D）"] = "Suppr. toutes courbes (Shift+D)";
         t["删除选中曲线（D键）"] = "Suppr. courbe (D)";
         t["剪切曲线（Ctrl+X）"] = "Couper courbe (Ctrl+X)";
+        // renderer + video panel
+        t[" [视频]"] = " [Vidéo]";
+        t[" [动图]"] = " [GIF]";
+        t["  音量:%d%%"] = "  Vol:%d%%";
+        t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1fs (%d%%)";
+        t["  速度:%.0f%%"] = "  Vitesse:%.0f%%";
+        t["  EDSR:处理中..."] = "  EDSR:Traitement...";
+        t[" [驻留]"] = " [Résident]";
+        t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  D:删除  Esc:退出"] = "Molette:Zoom  ←→:Navig  D:Courbe  G:Glisser  S:Résident  R:Rotation  B:Afficher  D:Suppr  Esc:Quitter";
+        t["爱看看 v1.0"] = "icc v1.0";
+        t["音量: %d%%"] = "Vol: %d%%";
+        t["字幕: 关闭"] = "Sous-titres: Désactivés";
+        t["字幕: 未知"] = "Sous-titres: Inconnu";
+        t["字幕: %s"] = "Sous-titres: %s";
+        t["字幕: [%s]"] = "Sous-titres: [%s]";
+        t["字幕: #%d"] = "Sous-titres: #%d";
+        t["配音: %s"] = "Audio: %s";
+        t["配音: [%s]"] = "Audio: [%s]";
+        t["配音: #%d"] = "Audio: #%d";
+        t["配音: 默认"] = "Audio: Défaut";
+        t["声道: 5.1环绕"] = "Canaux: 5.1 Surround";
+        t["声道: 7.1环绕"] = "Canaux: 7.1 Surround";
+        t["声道: 立体声"] = "Canaux: Stéréo";
+        t["关闭字幕"] = "Sous-titres Désactivés";
+        t["多声道 5.1"] = "Multicanal 5.1";
+        t["立体声 2.0"] = "Stéréo 2.0";
     }
 
     // ---- Deutsch (de_DE) ----
@@ -981,6 +1057,32 @@ void I18n::initDefaults() {
         t["删除所有曲线（Shift+D）"] = "Alle Kurven loesch. (Shift+D)";
         t["删除选中曲线（D键）"] = "Kurve loesch. (D)";
         t["剪切曲线（Ctrl+X）"] = "Kurve ausschneiden (Ctrl+X)";
+        // renderer + video panel
+        t[" [视频]"] = " [Video]";
+        t[" [动图]"] = " [GIF]";
+        t["  音量:%d%%"] = "  Lautst:%d%%";
+        t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1fs (%d%%)";
+        t["  速度:%.0f%%"] = "  Tempo:%.0f%%";
+        t["  EDSR:处理中..."] = "  EDSR:Verarbeitung...";
+        t[" [驻留]"] = " [Verweilend]";
+        t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  D:删除  Esc:退出"] = "Rad:Zoom  ←→:Navig  RMT:Kurve  LMT:Ziehen  S:Verweilen  R:Rotieren  B:Anzeigen  D:Löschen  Esc:Ende";
+        t["爱看看 v1.0"] = "icc v1.0";
+        t["音量: %d%%"] = "Lautst: %d%%";
+        t["字幕: 关闭"] = "Untertitel: Aus";
+        t["字幕: 未知"] = "Untertitel: Unbekannt";
+        t["字幕: %s"] = "Untertitel: %s";
+        t["字幕: [%s]"] = "Untertitel: [%s]";
+        t["字幕: #%d"] = "Untertitel: #%d";
+        t["配音: %s"] = "Audio: %s";
+        t["配音: [%s]"] = "Audio: [%s]";
+        t["配音: #%d"] = "Audio: #%d";
+        t["配音: 默认"] = "Audio: Standard";
+        t["声道: 5.1环绕"] = "Kanäle: 5.1 Surround";
+        t["声道: 7.1环绕"] = "Kanäle: 7.1 Surround";
+        t["声道: 立体声"] = "Kanäle: Stereo";
+        t["关闭字幕"] = "Untertitel Aus";
+        t["多声道 5.1"] = "Mehrkanal 5.1";
+        t["立体声 2.0"] = "Stereo 2.0";
     }
 
     // ---- Español (es_ES) ----
@@ -1215,6 +1317,32 @@ void I18n::initDefaults() {
         t["删除所有曲线（Shift+D）"] = "Eliminar todas curvas (Shift+D)";
         t["删除选中曲线（D键）"] = "Eliminar curva (D)";
         t["剪切曲线（Ctrl+X）"] = "Cortar curva (Ctrl+X)";
+        // renderer + video panel
+        t[" [视频]"] = " [Vídeo]";
+        t[" [动图]"] = " [GIF]";
+        t["  音量:%d%%"] = "  Vol:%d%%";
+        t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1fs (%d%%)";
+        t["  速度:%.0f%%"] = "  Veloc:%.0f%%";
+        t["  EDSR:处理中..."] = "  EDSR:Procesando...";
+        t[" [驻留]"] = " [Residente]";
+        t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  D:删除  Esc:退出"] = "Rueda:Zoom  ←→:Naveg  Der:Curva  Izq:Arrastrar  S:Residente  R:Rotar  B:Mostrar  D:Borrar  Esc:Salir";
+        t["爱看看 v1.0"] = "icc v1.0";
+        t["音量: %d%%"] = "Vol: %d%%";
+        t["字幕: 关闭"] = "Subtítulos: No";
+        t["字幕: 未知"] = "Subtítulos: Desconocido";
+        t["字幕: %s"] = "Subtítulos: %s";
+        t["字幕: [%s]"] = "Subtítulos: [%s]";
+        t["字幕: #%d"] = "Subtítulos: #%d";
+        t["配音: %s"] = "Audio: %s";
+        t["配音: [%s]"] = "Audio: [%s]";
+        t["配音: #%d"] = "Audio: #%d";
+        t["配音: 默认"] = "Audio: Predeterminado";
+        t["声道: 5.1环绕"] = "Canales: 5.1 Surround";
+        t["声道: 7.1环绕"] = "Canales: 7.1 Surround";
+        t["声道: 立体声"] = "Canales: Estéreo";
+        t["关闭字幕"] = "Subtítulos Desactivados";
+        t["多声道 5.1"] = "Multicanal 5.1";
+        t["立体声 2.0"] = "Estéreo 2.0";
     }
 
     // ---- 繁體中文 (zh_TW) ----
@@ -1449,6 +1577,32 @@ void I18n::initDefaults() {
         t["删除所有曲线（Shift+D）"] = "刪除所有曲線（Shift+D）";
         t["删除选中曲线（D键）"] = "刪除選中曲線（D鍵）";
         t["剪切曲线（Ctrl+X）"] = "剪下曲線（Ctrl+X）";
+        // renderer + video panel
+        t[" [视频]"] = " [影片]";
+        t[" [动图]"] = " [動圖]";
+        t["  音量:%d%%"] = "  音量:%d%%";
+        t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1f秒 (%d%%)";
+        t["  速度:%.0f%%"] = "  速度:%.0f%%";
+        t["  EDSR:处理中..."] = "  EDSR:處理中...";
+        t[" [驻留]"] = " [駐留]";
+        t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  D:删除  Esc:退出"] = "滾輪:縮放  左右:導航  右鍵:畫曲線  左鍵:控制點  S:駐留  R:旋轉  B:顯隱  D:刪除  Esc:退出";
+        t["爱看看 v1.0"] = "icc v1.0";
+        t["音量: %d%%"] = "音量: %d%%";
+        t["字幕: 关闭"] = "字幕: 關閉";
+        t["字幕: 未知"] = "字幕: 未知";
+        t["字幕: %s"] = "字幕: %s";
+        t["字幕: [%s]"] = "字幕: [%s]";
+        t["字幕: #%d"] = "字幕: #%d";
+        t["配音: %s"] = "配音: %s";
+        t["配音: [%s]"] = "配音: [%s]";
+        t["配音: #%d"] = "配音: #%d";
+        t["配音: 默认"] = "配音: 預設";
+        t["声道: 5.1环绕"] = "聲道: 5.1環繞";
+        t["声道: 7.1环绕"] = "聲道: 7.1環繞";
+        t["声道: 立体声"] = "聲道: 立體聲";
+        t["关闭字幕"] = "關閉字幕";
+        t["多声道 5.1"] = "多聲道 5.1";
+        t["立体声 2.0"] = "立體聲 2.0";
     }
 
     // Build available list — English first (default)
