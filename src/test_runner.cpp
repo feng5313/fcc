@@ -268,78 +268,60 @@ void runAutoTest(double curTime) {
     double elapsed = curTime - s_autoStartTime;
 
     // ---- Phase 0: Run data-layer tests (first call only) ----
+    // ⚠️ 绝对不创建/删除/修改icc.json！只读取验证！
     if (s_autoPhase == 0) {
         dbgPrint("\n========== 自动测试 ==========\n");
 
-        // --- 语言持久化测试 (最关键测试) ---
-        // 测试逻辑:
-        // 1. 干净启动(无icc.json) → 系统语言
-        // 2. icc.json含language → 使用该语言
-        // 3. auto-test不得污染icc.json
+        // --- 语言持久化验证 (只读, 不碰icc.json) ---
+        // 程序启动时settingsInit已从icc.json读取language并设置
+        // 这里验证当前语言确实来自icc.json
         {
             std::string iccJsonPath = settingsJsonPath();
-            // 备份并删除icc.json, 测试干净启动
-            bool hadIccJson = std::filesystem::exists(iccJsonPath);
-            std::string backupPath = tempDir() + "\\icc_backup.json";
-            if (hadIccJson) {
-                std::filesystem::copy_file(iccJsonPath, backupPath,
-                    std::filesystem::copy_options::overwrite_existing);
-                std::filesystem::remove(iccJsonPath);
+            std::string langFromFile;
+            bool hasLang = false;
+            if (std::filesystem::exists(iccJsonPath)) {
+                std::ifstream ifs(iccJsonPath);
+                json j;
+                ifs >> j;
+                ifs.close();
+                if (j.contains("language")) {
+                    langFromFile = j["language"].get<std::string>();
+                    hasLang = true;
+                }
             }
 
-            // 重新init: 无icc.json时应检测系统语言
-            I18n::instance().init();
-            std::string sysCode = I18n::instance().currentLanguageCode();
-            AUTO_CHECK(sysCode == "en_US" || sysCode == "zh_CN" || sysCode == "zh_TW" ||
-                       sysCode == "ja_JP" || sysCode == "fr_FR" || sysCode == "de_DE" || sysCode == "es_ES",
-                       "i18n干净启动检测系统语言");
-            dbgPrint("[测试] 干净启动系统语言: %s\n", sysCode.c_str());
+            std::string curCode = I18n::instance().currentLanguageCode();
+            dbgPrint("[测试] icc.json language=%s, 当前语言=%s\n",
+                     hasLang ? langFromFile.c_str() : "(无)", curCode.c_str());
 
-            // 手动创建含language=ja_JP的icc.json, 模拟用户选了日语
-            json testSettings = json::object();
-            testSettings["language"] = "ja_JP";
-            std::ofstream ofs(iccJsonPath);
-            ofs << testSettings.dump(2);
-            ofs.close();
-
-            // 模拟settingsInit读取icc.json的language字段
-            json loadedSettings;
-            std::ifstream ifs(iccJsonPath);
-            ifs >> loadedSettings;
-            ifs.close();
-            if (loadedSettings.contains("language")) {
-                I18n::instance().setLanguage(loadedSettings["language"].get<std::string>());
-            }
-            AUTO_CHECK(I18n::instance().currentLanguageCode() == "ja_JP",
-                "i18n从icc.json读取language=ja_JP");
-            AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "設定") == 0,
-                "i18n日语翻译生效(从icc.json)");
-
-            // 测试: icc.json无language字段 → 回退到系统语言
-            I18n::instance().setLanguage(sysCode); // 先还原
-            json noLangSettings = json::object();
-            noLangSettings["display"] = json::object();
-            noLangSettings["display"]["preload_count"] = 5;
-            std::ofstream ofs2(iccJsonPath);
-            ofs2 << noLangSettings.dump(2);
-            ofs2.close();
-            // settingsInit不会找到language字段 → 不覆盖
-            json loaded2;
-            std::ifstream ifs2(iccJsonPath);
-            ifs2 >> loaded2;
-            ifs2.close();
-            bool hasLang = loaded2.contains("language");
-            AUTO_CHECK(!hasLang, "icc.json无language字段时不覆盖语言");
-
-            // 清理: 删除测试icc.json, 恢复或保持干净
-            std::filesystem::remove(iccJsonPath);
-            if (hadIccJson) {
-                // 恢复原始icc.json(不含test修改)
-                // 不恢复 — 保持干净, auto-test不应残留icc.json
+            if (hasLang) {
+                // icc.json有language字段 → 程序应该使用该语言
+                AUTO_CHECK(curCode == langFromFile,
+                    "程序语言与icc.json一致(从icc.json读取)");
+                // 验证翻译确实是对应语言
+                if (langFromFile == "en_US") {
+                    AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "Settings") == 0,
+                        "icc.json=en_US→UI英文(设置=Settings)");
+                    AUTO_CHECK(strcmp(I18n::instance().tr("关闭"), "Close") == 0,
+                        "icc.json=en_US→UI英文(关闭=Close)");
+                } else if (langFromFile == "zh_CN") {
+                    AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "设置") == 0,
+                        "icc.json=zh_CN→UI中文");
+                } else if (langFromFile == "ja_JP") {
+                    AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "設定") == 0,
+                        "icc.json=ja_JP→UI日文");
+                }
+            } else {
+                // icc.json无language字段 → 应该是系统检测的语言
+                AUTO_CHECK(curCode == "en_US" || curCode == "zh_CN" || curCode == "zh_TW" ||
+                           curCode == "ja_JP" || curCode == "fr_FR" || curCode == "de_DE" || curCode == "es_ES",
+                    "icc.json无language→系统语言检测");
             }
         }
 
-        // --- i18n基本翻译测试 ---
+        // --- i18n基本翻译测试 (纯内存, 不碰文件) ---
+        // 保存当前语言, 测试完恢复
+        std::string savedLang = I18n::instance().currentLanguageCode();
         I18n::instance().setLanguage("en_US");
         AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "Settings") == 0, "i18n英文=Settings");
         AUTO_CHECK(strcmp(I18n::instance().tr("关闭"), "Close") == 0, "i18n英文=Close");
@@ -350,12 +332,17 @@ void runAutoTest(double curTime) {
         AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "Paramètres") == 0, "i18n法语=Paramètres");
         I18n::instance().setLanguage("zh_TW");
         AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "設定") == 0, "i18n繁中=設定");
-        I18n::instance().setLanguage("en_US");
+        I18n::instance().setLanguage("de_DE");
+        AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "Einstellungen") == 0, "i18n德语=Einstellungen");
+        I18n::instance().setLanguage("es_ES");
+        AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "Ajustes") == 0, "i18n西班牙语=Ajustes");
+        // 恢复原始语言
+        I18n::instance().setLanguage(savedLang);
 
-        // --- language.json第三方语言扩展测试 ---
+        // --- language.json第三方语言扩展测试 (用临时文件, 不碰真实language.json) ---
         {
             std::string tmp = tempDir() + "\\icc_lang_test.json";
-            // 1. 保存基础language.json
+            // 1. 保存基础language.json到临时文件
             I18n::instance().save(tmp);
             AUTO_CHECK(std::filesystem::exists(tmp), "language.json保存");
             // 2. 验证不含current_language
@@ -390,11 +377,11 @@ void runAutoTest(double curTime) {
             for (auto& [code, name] : I18n::instance().availableLanguages()) {
                 if (code == "ko_KR") { foundKo = true; break; }
             }
-            AUTO_CHECK(foundKo, "language.json第三方语言(ko_KR)出现在列表");
+            AUTO_CHECK(foundKo, "language.json第三方语言(ko_KR)自动出现在列表");
             // 检查ko_KR翻译可用
             I18n::instance().setLanguage("ko_KR");
-            AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "설정") == 0, "第三方语言ko_KR翻译");
-            I18n::instance().setLanguage("en_US");
+            AUTO_CHECK(strcmp(I18n::instance().tr("设置"), "설정") == 0, "第三方语言ko_KR翻译可用");
+            I18n::instance().setLanguage(savedLang);
 
             std::filesystem::remove(tmp);
         }
@@ -698,16 +685,7 @@ void runAutoTest(double curTime) {
 
     // ---- Phase 4: Report & Exit ----
     if (s_autoPhase == 4) {
-        // Clean up: auto-test must NOT leave behind a polluted icc.json
-        {
-            std::string iccJsonPath = settingsJsonPath();
-            if (!iccJsonPath.empty() && std::filesystem::exists(iccJsonPath)) {
-                std::filesystem::remove(iccJsonPath);
-                dbgPrint("[测试] 已清理icc.json(避免污染下次正常启动)\n");
-            }
-        }
-
-        // Check mpv() legacy bridge works (the actual fix for video playback)
+        // Check mpv() legacy bridge works
         if (plugins().mpvAvailable()) {
             auto* mpv = plugins().mpv();
             AUTO_CHECK(mpv != nullptr, "mpv() legacy指针非空");
