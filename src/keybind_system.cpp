@@ -231,10 +231,10 @@ void KeyBindSystem::initDefaults() {
         {BindInputType::Mouse, 0, BIND_MOD_ALT,   "drag_whole_curve", "Alt+左键"},
         {BindInputType::Mouse, 1, BIND_MOD_SHIFT, "softbody_impulse", "Shift+右键"},
 
-        // Media keys
-        {BindInputType::Keyboard, ICC_KEY_MEDIA_PLAY_PAUSE, BIND_MOD_NONE, "media_play_pause", "MediaPlay"},
-        {BindInputType::Keyboard, ICC_KEY_MEDIA_PREV_TRACK, BIND_MOD_NONE, "media_prev",       "MediaPrev"},
-        {BindInputType::Keyboard, ICC_KEY_MEDIA_NEXT_TRACK, BIND_MOD_NONE, "media_next",       "MediaNext"},
+        // Media keys (merged: MediaPlay→toggle_pause, MediaPrev→video_seek_back, MediaNext→video_seek_fwd)
+        {BindInputType::Keyboard, ICC_KEY_MEDIA_PLAY_PAUSE, BIND_MOD_NONE, "toggle_pause",     "MediaPlay"},
+        {BindInputType::Keyboard, ICC_KEY_MEDIA_PREV_TRACK, BIND_MOD_NONE, "video_seek_back",  "MediaPrev"},
+        {BindInputType::Keyboard, ICC_KEY_MEDIA_NEXT_TRACK, BIND_MOD_NONE, "video_seek_fwd",   "MediaNext"},
         {BindInputType::Keyboard, ICC_KEY_VOLUME_UP,        BIND_MOD_NONE, "volume_up",        "VolUp"},
         {BindInputType::Keyboard, ICC_KEY_VOLUME_DOWN,      BIND_MOD_NONE, "volume_down",      "VolDown"},
         {BindInputType::Keyboard, ICC_KEY_VOLUME_MUTE,      BIND_MOD_NONE, "volume_mute",      "VolMute"},

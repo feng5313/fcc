@@ -930,35 +930,6 @@ static void processKeyboard(double curTime) {
       std::string normSrc = src; for (auto &c : normSrc) if (c == '\\') c = '/';
       v.imageRotations[normSrc] = rotVal;
       g_overlay.save(g_overlay.currentImage); v.showInfoBar();
-    } else if (action == "rotate_cw_90") {
-      rotateBy90(90);
-      int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-      std::string src = v.images.source(v.images.currentIndex());
-      v.imageRotations[src] = rotVal;
-      std::string normSrc = src; for (auto &c : normSrc) if (c == '\\') c = '/';
-      v.imageRotations[normSrc] = rotVal;
-      g_overlay.save(g_overlay.currentImage); v.showInfoBar();
-    } else if (action == "rotate_ccw_90") {
-      rotateBy90(-90);
-      int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-      std::string src = v.images.source(v.images.currentIndex());
-      v.imageRotations[src] = rotVal;
-      std::string normSrc = src; for (auto &c : normSrc) if (c == '\\') c = '/';
-      v.imageRotations[normSrc] = rotVal;
-      g_overlay.save(g_overlay.currentImage); v.showInfoBar();
-    } else if (action == "media_play_pause") {
-      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
-        v.videoPlayer->togglePause();
-        v.showToast(v.videoPlayer->isPaused() ? "暂停" : "播放");
-      }
-    } else if (action == "media_prev") {
-      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
-        v.videoPlayer->seekRelative(-5.0); v.showInfoBar();
-      }
-    } else if (action == "media_next") {
-      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
-        v.videoPlayer->seekRelative(5.0); v.showInfoBar();
-      }
     } else if (action == "volume_up") {
       if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
         int nv = std::min(100, v.videoVolume + 5);
