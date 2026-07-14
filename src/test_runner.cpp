@@ -302,7 +302,7 @@ void runAutoTest(double curTime) {
             {
                 std::ifstream ifs(tmp);
                 json j; ifs >> j;
-                AUTO_CHECK(j.contains("current_language"), "language.json含current_language");
+                AUTO_CHECK(!j.contains("current_language"), "language.json不含current_language(已移至icc.json)");
                 AUTO_CHECK(j.contains("languages"), "language.json含languages");
             }
             I18n::instance().setTranslation("en_US", "测试键", "Test Key");

@@ -1526,9 +1526,9 @@ void I18n::load(const std::string& path) {
         ifs >> j;
         ifs.close();
 
-        if (j.contains("current_language")) {
-            m_currentCode = j["current_language"].get<std::string>();
-        }
+        // NOTE: current_language is intentionally NOT read from language.json.
+        // Language selection is stored ONLY in icc.json (by settingsInit).
+        // language.json stores custom translations only.
 
         // Load custom languages (merge over defaults)
         if (j.contains("languages") && j["languages"].is_object()) {
@@ -1563,7 +1563,9 @@ void I18n::load(const std::string& path) {
 void I18n::save(const std::string& path) const {
     try {
         json j;
-        j["current_language"] = m_currentCode;
+        // NOTE: current_language is intentionally NOT written to language.json.
+        // Language selection is stored ONLY in icc.json.
+        // language.json stores custom translations only.
         j["languages"] = json::object();
 
         for (auto& [code, ld] : m_languages) {
