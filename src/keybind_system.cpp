@@ -568,9 +568,6 @@ void KeyBindSystem::onCaptureInput(BindInputType type, int key, int modifiers) {
 // ImGui tab rendering
 // ============================================================================
 void KeyBindSystem::renderTab() {
-    // 整个键鼠标签页设为滚动模式
-    ImGui::BeginChild("##keybind_scroll", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
-
     float contentW = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
     float descW = std::max(180.0f, contentW * 0.45f);
 
@@ -690,8 +687,6 @@ void KeyBindSystem::renderTab() {
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), "%s", _("以下操作无法在键鼠设置中修改"));
     ImGui::Separator();
-
-    ImGui::EndChild();
 
     // 使用Child确保固定区域可滚动
     ImGui::BeginChild("##help_area", ImVec2(0, 200), true);
