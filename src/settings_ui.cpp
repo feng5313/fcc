@@ -38,6 +38,10 @@ using json = nlohmann::json;
 bool g_contextMenuTriggered = false;
 float g_contextMenuX = 0, g_contextMenuY = 0;
 
+// 右键菜单触发时的上下文快照（菜单弹出后 hoverCurveIdx 会失效）
+static int s_menuCurveIdx = -1;       // 触发时悬停的曲线索引
+static ImVec2 s_menuMouseNorm(0, 0);  // 触发时的归一化鼠标坐标
+
 static bool s_settingsOpen = false;
 static std::string s_jsonPath;       // icc.json path
 static std::string s_langJsonPath;   // language.json path
@@ -376,6 +380,19 @@ static bool s_configDirty = false;
 // Called from inside the main ##icc ImGui window to open the popup properly
 void settingsTryOpenContextMenu() {
     if (g_contextMenuTriggered) {
+        // 快照右键菜单触发时的上下文（弹出后 hoverCurveIdx 会失效）
+        s_menuCurveIdx = g_overlay.hoverCurveIdx;
+        // 用触发时的屏幕坐标计算归一化坐标（粘贴位置基准）
+        {
+            auto& v = g_viewer;
+            float dispW = v.baseW * v.scale;
+            float dispH = v.baseH * v.scale;
+            float cx = v.screenW * 0.5f + v.offsetX;
+            float cy = v.screenH * 0.5f + v.offsetY;
+            s_menuMouseNorm = screenToNormalized(
+                ImVec2(g_contextMenuX, g_contextMenuY),
+                cx, cy, dispW, dispH, (float)v.rotation);
+        }
         ImGui::OpenPopup("##ContextMenu");
         g_contextMenuTriggered = false;
     }
@@ -554,36 +571,32 @@ void renderContextMenu() {
             }
         }
 
-        // ---- 线框编辑模式：复制/剪切/粘贴/撤销/重做 ----
+        // ---- 线框编辑模式：复制/剪切/粘贴/删除/撤销/重做 ----
         if (g_overlay.visible) {
+            // 临时恢复 hoverCurveIdx 为菜单弹出时的快照值
+            int savedHover = g_overlay.hoverCurveIdx;
+            g_overlay.hoverCurveIdx = s_menuCurveIdx;
+
+            // 判断右键单击时是否悬停在控制点上
+            bool onCurve = (s_menuCurveIdx >= 0 && s_menuCurveIdx < (int)g_overlay.currentCurves().size());
+            bool hasClipboard = !g_overlay.clipboard.empty();
+
             ImGui::Separator();
             {
                 std::string sc = keybinds().shortcutForAction("copy_curve");
                 if (sc.empty()) sc = "Ctrl+C";
-                if (ImGui::MenuItem(_("复制曲线"), sc.c_str())) {
+                if (ImGui::MenuItem(_("复制曲线"), sc.c_str(), false, onCurve)) {
                     g_overlay.copyCurves();
-                    int n = (int)g_overlay.clipboard.size();
-                    if (n > 0) {
-                        char msg[64]; snprintf(msg, sizeof(msg), "%s", _("已复制曲线"));
-                        v.showToast(msg);
-                    } else {
-                        v.showToast(_("无曲线可复制"));
-                    }
+                    v.showToast(_("已复制曲线"));
                     ImGui::CloseCurrentPopup();
                 }
             }
             {
                 std::string sc = keybinds().shortcutForAction("cut_curve");
                 if (sc.empty()) sc = "Ctrl+X";
-                if (ImGui::MenuItem(_("剪切曲线"), sc.c_str())) {
-                    int before = (int)g_overlay.currentCurves().size();
+                if (ImGui::MenuItem(_("剪切曲线"), sc.c_str(), false, onCurve)) {
                     g_overlay.cutCurves();
-                    int n = (int)g_overlay.clipboard.size();
-                    if (n > 0 && (int)g_overlay.currentCurves().size() < before) {
-                        v.showToast(_("已剪切曲线"));
-                    } else {
-                        v.showToast(_("无曲线可剪切"));
-                    }
+                    v.showToast(_("已剪切曲线"));
                     v.needsUpdate = true;
                     ImGui::CloseCurrentPopup();
                 }
@@ -591,20 +604,22 @@ void renderContextMenu() {
             {
                 std::string sc = keybinds().shortcutForAction("paste_curve");
                 if (sc.empty()) sc = "Ctrl+V";
-                if (ImGui::MenuItem(_("粘贴曲线"), sc.c_str())) {
-                    float dispW = v.baseW * v.scale;
-                    float dispH = v.baseH * v.scale;
-                    float cx = v.screenW * 0.5f + v.offsetX;
-                    float cy = v.screenH * 0.5f + v.offsetY;
-                    ImVec2 mouseNorm = screenToNormalized(
-                        ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
-                        cx, cy, dispW, dispH, (float)v.rotation);
-                    if (g_overlay.pasteCurves(mouseNorm)) {
+                if (ImGui::MenuItem(_("粘贴曲线"), sc.c_str(), false, hasClipboard)) {
+                    // 使用右键单击时的归一化坐标（非当前鼠标位置）
+                    if (g_overlay.pasteCurves(s_menuMouseNorm)) {
                         v.showToast(_("已粘贴曲线"));
                         v.needsUpdate = true;
-                    } else {
-                        v.showToast(_("剪贴板为空"));
                     }
+                    ImGui::CloseCurrentPopup();
+                }
+            }
+            {
+                std::string sc = keybinds().shortcutForAction("delete_curve");
+                if (sc.empty()) sc = "D";
+                if (ImGui::MenuItem(_("删除曲线"), sc.c_str(), false, onCurve)) {
+                    g_overlay.deleteCurve(s_menuCurveIdx);
+                    v.showToast(_("曲线已删除"));
+                    v.needsUpdate = true;
                     ImGui::CloseCurrentPopup();
                 }
             }
@@ -631,6 +646,9 @@ void renderContextMenu() {
                     ImGui::CloseCurrentPopup();
                 }
             }
+
+            // 恢复真实 hoverCurveIdx
+            g_overlay.hoverCurveIdx = savedHover;
         }
         {
             std::string sc = keybinds().shortcutForAction("screenshot");

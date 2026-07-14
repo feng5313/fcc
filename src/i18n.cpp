@@ -297,6 +297,7 @@ void I18n::initDefaults() {
         t["撤销操作"] = "Undo";
         t["重做操作"] = "Redo";
         t["删除选中曲线"] = "Delete selected curve (D)";
+        t["删除曲线"] = "Delete Curve";
         t["删除所有曲线"] = "Delete all curves";
         t["移动当前文件到回收站"] = "Move file to recycle bin (Delete)";
         t["切换曲线覆盖层显示"] = "Toggle curve overlay (B)";
@@ -620,6 +621,7 @@ void I18n::initDefaults() {
         t["切换柔体物理开关"] = "ソフト物理切替";
         t["删除所有曲线"] = "全カーブ削除";
         t["删除选中曲线"] = "カーブ削除";
+        t["删除曲线"] = "カーブ削除";
         t["剪切曲线"] = "カーブ切取";
         // renderer + video panel
         t[" [视频]"] = " [動画]";
@@ -899,6 +901,7 @@ void I18n::initDefaults() {
         t["切换驻留模式"] = "Mode resident (S)";
         t["删除所有曲线"] = "Suppr. toutes courbes";
         t["删除选中曲线"] = "Suppr. courbe (D)";
+        t["删除曲线"] = "Supprimer courbe";
         t["剪切曲线"] = "Couper courbe";
         // renderer + video panel
         t[" [视频]"] = " [Vidéo]";
@@ -1180,6 +1183,7 @@ void I18n::initDefaults() {
         t["切换驻留模式"] = "Verweilmodus (S)";
         t["删除所有曲线"] = "Alle Kurven loesch.";
         t["删除选中曲线"] = "Kurve loesch. (D)";
+        t["删除曲线"] = "Kurve löschen";
         t["剪切曲线"] = "Kurve ausschneiden";
         // renderer + video panel
         t[" [视频]"] = " [Video]";
@@ -1461,6 +1465,7 @@ void I18n::initDefaults() {
         t["切换驻留模式"] = "Modo residente (S)";
         t["删除所有曲线"] = "Eliminar todas curvas";
         t["删除选中曲线"] = "Eliminar curva (D)";
+        t["删除曲线"] = "Eliminar curva";
         t["剪切曲线"] = "Cortar curva";
         // renderer + video panel
         t[" [视频]"] = " [Vídeo]";
@@ -1742,6 +1747,7 @@ void I18n::initDefaults() {
         t["切换驻留模式"] = "切換駐留模式";
         t["删除所有曲线"] = "刪除所有曲線";
         t["删除选中曲线"] = "刪除選中曲線";
+        t["删除曲线"] = "刪除曲線";
         t["剪切曲线"] = "剪下曲線";
         // renderer + video panel
         t[" [视频]"] = " [影片]";
