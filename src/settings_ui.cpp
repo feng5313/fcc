@@ -366,6 +366,9 @@ bool getSettingsWindowRect(float& left, float& top, float& right, float& bottom)
     return true;
 }
 
+// Config dirty flag — set by context menu / settings UI to trigger auto-save
+static bool s_configDirty = false;
+
 // ============================================================================
 // Right-click context menu
 // ============================================================================
@@ -531,21 +534,102 @@ void renderContextMenu() {
             g_config.sbEnabled = !g_config.sbEnabled;
             v.showToast(g_config.sbEnabled ? _("柔体: 开") : _("柔体: 关"));
             v.needsUpdate = true;
+            s_configDirty = true;
             ImGui::CloseCurrentPopup();
         }
         if (ImGui::MenuItem(_("布料开关"), g_config.clothEnabled ? _("ON") : nullptr)) {
             g_config.clothEnabled = !g_config.clothEnabled;
             v.showToast(g_config.clothEnabled ? _("布料: 开") : _("布料: 关"));
             v.needsUpdate = true;
+            s_configDirty = true;
             ImGui::CloseCurrentPopup();
         }
         {
             std::string sc = keybinds().shortcutForAction("toggle_overlay");
             if (sc.empty()) sc = "B";
-            if (ImGui::MenuItem(g_overlay.visible ? _("隐藏软体编辑") : _("软体编辑"), sc.c_str())) {
+            if (ImGui::MenuItem(g_overlay.visible ? _("隐藏线框编辑") : _("线框编辑"), sc.c_str())) {
                 g_overlay.toggleVisible();
                 v.needsUpdate = true;
                 ImGui::CloseCurrentPopup();
+            }
+        }
+
+        // ---- 线框编辑模式：复制/剪切/粘贴/撤销/重做 ----
+        if (g_overlay.visible) {
+            ImGui::Separator();
+            {
+                std::string sc = keybinds().shortcutForAction("copy_curve");
+                if (sc.empty()) sc = "Ctrl+C";
+                if (ImGui::MenuItem(_("复制曲线"), sc.c_str())) {
+                    g_overlay.copyCurves();
+                    int n = (int)g_overlay.clipboard.size();
+                    if (n > 0) {
+                        char msg[64]; snprintf(msg, sizeof(msg), "%s", _("已复制曲线"));
+                        v.showToast(msg);
+                    } else {
+                        v.showToast(_("无曲线可复制"));
+                    }
+                    ImGui::CloseCurrentPopup();
+                }
+            }
+            {
+                std::string sc = keybinds().shortcutForAction("cut_curve");
+                if (sc.empty()) sc = "Ctrl+X";
+                if (ImGui::MenuItem(_("剪切曲线"), sc.c_str())) {
+                    int before = (int)g_overlay.currentCurves().size();
+                    g_overlay.cutCurves();
+                    int n = (int)g_overlay.clipboard.size();
+                    if (n > 0 && (int)g_overlay.currentCurves().size() < before) {
+                        v.showToast(_("已剪切曲线"));
+                    } else {
+                        v.showToast(_("无曲线可剪切"));
+                    }
+                    v.needsUpdate = true;
+                    ImGui::CloseCurrentPopup();
+                }
+            }
+            {
+                std::string sc = keybinds().shortcutForAction("paste_curve");
+                if (sc.empty()) sc = "Ctrl+V";
+                if (ImGui::MenuItem(_("粘贴曲线"), sc.c_str())) {
+                    float dispW = v.baseW * v.scale;
+                    float dispH = v.baseH * v.scale;
+                    float cx = v.screenW * 0.5f + v.offsetX;
+                    float cy = v.screenH * 0.5f + v.offsetY;
+                    ImVec2 mouseNorm = screenToNormalized(
+                        ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
+                        cx, cy, dispW, dispH, (float)v.rotation);
+                    if (g_overlay.pasteCurves(mouseNorm)) {
+                        v.showToast(_("已粘贴曲线"));
+                        v.needsUpdate = true;
+                    } else {
+                        v.showToast(_("剪贴板为空"));
+                    }
+                    ImGui::CloseCurrentPopup();
+                }
+            }
+            ImGui::Separator();
+            {
+                std::string sc = keybinds().shortcutForAction("undo");
+                if (sc.empty()) sc = "Ctrl+Z";
+                if (ImGui::MenuItem(_("撤销"), sc.c_str())) {
+                    if (g_overlay.undo()) {
+                        v.showToast(_("撤销"));
+                        v.needsUpdate = true;
+                    }
+                    ImGui::CloseCurrentPopup();
+                }
+            }
+            {
+                std::string sc = keybinds().shortcutForAction("redo");
+                if (sc.empty()) sc = "Shift+Ctrl+Z";
+                if (ImGui::MenuItem(_("重做"), sc.c_str())) {
+                    if (g_overlay.redo()) {
+                        v.showToast(_("重做"));
+                        v.needsUpdate = true;
+                    }
+                    ImGui::CloseCurrentPopup();
+                }
             }
         }
         {
@@ -654,12 +738,18 @@ void renderContextMenu() {
         s_contextMenuOpen = false;
     }
     ImGui::PopStyleVar(2);
+
+    // Auto-save config if toggled from context menu (even when settings window is closed)
+    if (s_configDirty) {
+        s_configDirty = false;
+        settingsSave();
+    }
 }
 
 // ============================================================================
 // Helper: slider with config binding — auto-save on change
+// (s_configDirty defined above, before renderContextMenu)
 // ============================================================================
-static bool s_configDirty = false;
 
 static void configSliderFloat(const char* label, float* v, float min, float max, const char* fmt = "%.3f") {
     if (ImGui::SliderFloat(label, v, min, max, fmt)) s_configDirty = true;
