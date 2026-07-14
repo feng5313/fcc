@@ -654,11 +654,11 @@ void KeyBindSystem::renderTab() {
         // 非固定操作：添加按钮（最多3个绑定）
         if (!act.fixedBinding) {
             if (m_capturing && m_capturingAction == act.name) {
-                ImGui::SameLine(0, bindCount > 0 ? 8 : 0);
+                if (bindCount > 0) ImGui::SameLine(0, 8);
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(ImVec4(1, 1, 0, 1), "%s", _("按键中...(Esc取消)"));
             } else if (bindCount < 3) {
-                ImGui::SameLine(0, bindCount > 0 ? 8 : 0);
+                if (bindCount > 0) ImGui::SameLine(0, 8);
                 if (ImGui::SmallButton((std::string(_("添加")) + "##add_" + act.name).c_str())) {
                     startCapture(act.name);
                 }

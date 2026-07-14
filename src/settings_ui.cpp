@@ -697,6 +697,19 @@ void renderSettingsWindow() {
             configSliderInt(_("碰撞迭代"), &g_config.sbCollisionIterations, 0, 6);
 
             ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("柔体初始与交互"));
+            configSliderFloat(_("初始冲量"), &g_config.sbInitialImpulse, 0.0f, 0.02f, "%.4f");
+            configSliderFloat(_("戳刺力度"), &g_config.sbPokeStrength, 0.0f, 0.02f, "%.4f");
+            configSliderFloat(_("拖拽惯性"), &g_config.sbDragInfluence, 0.0f, 5.0f, "%.2f");
+            configSliderFloat(_("嵌套质量倍率"), &g_config.sbNestingMassMult, 1.0f, 10.0f, "%.1f");
+            configSliderFloat(_("最大拉伸"), &g_config.sbMaxStretch, 1.0f, 2.0f, "%.2f");
+            configSliderFloat(_("右键单击冲量"), &g_config.sbRmbImpulse, 0.0f, 0.05f, "%.4f");
+            configSliderFloat(_("右键冲量半径"), &g_config.sbRmbImpulseRadius, 0.01f, 0.1f, "%.4f");
+            configSliderFloat(_("右键拖拽截断"), &g_config.sbRmbDragBreak, 0.05f, 0.3f, "%.4f");
+            configSliderFloat(_("右键拖拽半径"), &g_config.sbRmbDragRadius, 0.02f, 0.15f, "%.4f");
+            configSliderFloat(_("右键拖拽力度"), &g_config.sbRmbDragStrength, 0.0f, 3.0f, "%.2f");
+
+            ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("布料"));
             configCheckbox(_("布料开关"), &g_config.clothEnabled);
             configSliderInt(_("布料网格"), &g_config.sbClothMeshDivisions, 8, 120);
@@ -705,6 +718,16 @@ void renderSettingsWindow() {
             configSliderFloat(_("布料刚度"), &g_config.sbClothStiffness, 0.6f, 1.0f, "%.2f");
             configSliderFloat(_("布料弹簧"), &g_config.sbClothSpringK, 0.0f, 1.32f, "%.3f");
             configSliderFloat(_("布料拖拽惯性"), &g_config.sbClothDragInfluence, 0.0f, 12.0f, "%.1f");
+
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("布料初始与交互"));
+            configSliderFloat(_("布料初始冲量"), &g_config.sbClothInitialImpulse, 0.0f, 0.02f, "%.4f");
+            configSliderFloat(_("布料最大拉伸"), &g_config.sbClothMaxStretch, 1.0f, 2.0f, "%.2f");
+            configSliderFloat(_("布料右键单击冲量"), &g_config.sbClothRmbImpulse, 0.0f, 0.05f, "%.4f");
+            configSliderFloat(_("布料右键冲量半径"), &g_config.sbClothRmbImpulseRadius, 0.01f, 0.1f, "%.4f");
+            configSliderFloat(_("布料右键拖拽截断"), &g_config.sbClothRmbDragBreak, 0.02f, 0.15f, "%.4f");
+            configSliderFloat(_("布料右键拖拽半径"), &g_config.sbClothRmbDragRadius, 0.02f, 0.2f, "%.4f");
+            configSliderFloat(_("布料右键拖拽力度"), &g_config.sbClothRmbDragStrength, 0.0f, 1.5f, "%.2f");
 
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("微风"));
