@@ -4491,11 +4491,6 @@ private:
   }
 
   static void handle_stacktrace(int skip_frames = 0) {
-    // printer creates the TraceResolver, which can supply us a machine type
-    // for stack walking. Without this, StackTrace can only guess using some
-    // macros.
-    // StackTrace also requires that the PDBs are already loaded, which is done
-    // in the constructor of TraceResolver
     Printer printer;
 
     StackTrace st;
@@ -4506,6 +4501,24 @@ private:
 
     printer.address = true;
     printer.print(st, std::cerr);
+
+    // ── icc 定制：同时写入崩溃日志文件 ──
+#ifdef _WIN32
+    {
+      char tmp[512];
+      DWORD len = GetTempPathA(sizeof(tmp), tmp);
+      if (len > 0) {
+        std::string crashPath = std::string(tmp) + "icc_crash.txt";
+        FILE* f = fopen(crashPath.c_str(), "w");
+        if (f) {
+          fprintf(f, "=== icc crash trace ===\n");
+          printer.print(st, f);
+          fflush(f);
+          fclose(f);
+        }
+      }
+    }
+#endif
   }
 };
 

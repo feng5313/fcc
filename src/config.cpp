@@ -211,6 +211,8 @@ void IccConfig::load(const std::string& path) {
             opencvPluginEnabled = (toLower(val) == "true" || val == "1");
         else if (match("mpv_plugin") || match("mpvplugin"))
             mpvPluginEnabled = (toLower(val) == "true" || val == "1");
+        else if (match("debug"))
+            debug = (toLower(val) == "true" || val == "1");
         // 微风 (Wind)
         else if (match("wind_enabled") || match("windenabled"))
             windEnabled = (toLower(val) == "true" || val == "1");
@@ -332,6 +334,7 @@ void IccConfig::save(const std::string& path) const {
     file << "sr_model_path = " << srModelPath << "\n";
     file << "opencv_plugin = " << (opencvPluginEnabled ? "true" : "false") << "\n";
     file << "mpv_plugin = " << (mpvPluginEnabled ? "true" : "false") << "\n";
+    file << "debug = " << (debug ? "true" : "false") << "\n";
     file << "wind_enabled = " << (windEnabled ? "true" : "false") << "\n";
     file << "wind_interval_min = " << windIntervalMin << "\n";
     file << "wind_interval_max = " << windIntervalMax << "\n";

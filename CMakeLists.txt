@@ -26,9 +26,11 @@ if(MSVC)
     add_compile_options(/utf-8 /W1 /bigobj /Zc:__cplusplus /MP /EHa)
     # 防止 Windows.h 定义 min/max 宏干扰 std::min/std::max
     add_compile_definitions(NOMINMAX)
-    # Release 优化
+    # Release 优化 + 调试符号（生成 PDB 供崩溃调用栈解析）
     set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /O2 /Zi")
     set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} /O2 /Zi")
+    # 确保 linker 生成 PDB 文件（MSVC RelWithDebInfo 默认生成，显式指定以确保）
+    set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} /DEBUG")
     # 静态链接 CRT (/MT) — 不依赖 vcruntime/msvcp DLL
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
     # stb_image 的 DEFLATE/PNG 解码器在栈上有固定大小缓冲区，

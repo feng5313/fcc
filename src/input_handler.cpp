@@ -509,6 +509,16 @@ static void processRawInputImpl() {
               continue;
           }
 
+          // 鼠标在视频/音乐面板的弹出框上时，滚轮不处理（避免误触发缩放）
+          {
+            POINT cp;
+            GetCursorPos(&cp);
+            if ((g_viewer.isVideo || g_viewer.isAnimatedGif) ? isMouseOnVideoPopup((float)cp.x, (float)cp.y)
+                : g_viewer.isMusic ? isMouseOnMusicPopup((float)cp.x, (float)cp.y)
+                : false)
+              continue;
+          }
+
           int mods = getCurrentMods();
           int wheelDir = (delta > 0) ? ICC_WHEEL_UP : ICC_WHEEL_DOWN;
 
@@ -647,13 +657,19 @@ static void processKeyboard(double curTime) {
 
   // 非置顶模式：如果前台不是我们的窗口，不处理键盘输入
   if (!g_config.alwaysOnTop && GetForegroundWindow() != g_hwnd) {
-    // 但仍允许ESC/Q退出（使用全局变量，防止设置关闭后同帧重复触发）
-    if (escNow && !g_escWasDownGlobal)
-      v.shouldExit = true;
+    // 驻留模式（含音乐模式）：窗口在后台时不响应任何退出键
+    // 避免用户在其他应用中按ESC/Q/Enter时意外关闭icc（如关闭浏览器弹窗、游戏ESC等）
+    if (!v.residentMode) {
+      if (escNow && !g_escWasDownGlobal) {
+        dbgPrint("[退出] 非前台ESC触发退出\n");
+        v.shouldExit = true;
+      }
+      if (qNow && !g_keyWasDown[81]) // 81 = GLFW_KEY_Q
+        v.shouldExit = true;
+    }
     g_escWasDownGlobal = escNow;
-    if (qNow && !g_keyWasDown[81]) // 81 = GLFW_KEY_Q
-      v.shouldExit = true;
     g_keyWasDown[81] = qNow;
+    g_enterWasDownGlobal = enterNow;
     return;
   }
 
@@ -671,14 +687,24 @@ static void processKeyboard(double curTime) {
   }
 
   // 退出键（使用全局边缘触发状态，防止设置关闭后重复触发）
-  if (escNow && !g_escWasDownGlobal)
-    v.shouldExit = true;
+  // 音乐模式：不响应ESC/Q/Enter退出键（用户通过电源按钮或Alt+F4退出）
+  // 因为 GetAsyncKeyState 是全局键盘状态轮询，用户在其他应用中按这些键会被误捕获
+  if (!v.isMusic) {
+    if (escNow && !g_escWasDownGlobal) {
+      dbgPrint("[退出] ESC触发退出\n");
+      v.shouldExit = true;
+    }
+    if (enterNow && !g_enterWasDownGlobal) {
+      dbgPrint("[退出] Enter触发退出\n");
+      v.shouldExit = true;
+    }
+    if (qNow && !g_keyWasDown[81]) {
+      dbgPrint("[退出] Q键触发退出\n");
+      v.shouldExit = true;
+    }
+  }
   g_escWasDownGlobal = escNow;
-  if (enterNow && !g_enterWasDownGlobal)
-    v.shouldExit = true;
   g_enterWasDownGlobal = enterNow;
-  if (qNow && !g_keyWasDown[81])
-    v.shouldExit = true;
   g_keyWasDown[81] = qNow;
 
   // 如果要退出了，不需要处理后续
@@ -823,12 +849,17 @@ static void processKeyboard(double curTime) {
         v.showToast(_("不支持视频格式转换"));
       }
     } else if (action == "resident_mode") {
-      v.residentMode = !v.residentMode;
+      // 音乐模式不允许关闭驻留模式（驻留是音乐播放的基础）
+      if (v.isMusic && v.residentMode) {
+        v.showToast(_("音乐模式保持驻留"));
+      } else {
+        v.residentMode = !v.residentMode;
 #ifdef _WIN32
-      setResidentMode(v.residentMode);
+        setResidentMode(v.residentMode);
 #endif
-      v.showToast(v.residentMode ? _("驻留模式: 开") : _("驻留模式: 关"));
-      v.needsUpdate = true;
+        v.showToast(v.residentMode ? _("驻留模式: 开") : _("驻留模式: 关"));
+        v.needsUpdate = true;
+      }
     } else if (action == "copy_curve") {
       if (g_overlay.visible) {
         g_overlay.copyCurves();
@@ -1214,11 +1245,12 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     v.mouseWasOnImage = false;
   } else if ((onImg || mouseInPanel) && mouseOnOurWindow) {
     v.mouseWasOnImage = true;
-  } else if (!g_testAll && !g_noExit && !v.residentMode && !settingsActive &&
+  } else if (!g_testAll && !g_noExit && !v.residentMode && !v.isMusic && !settingsActive &&
              v.mouseWasOnImage &&
              !v.isDragging && !g_overlay.isDrawing &&
              !g_overlay.isDraggingPoint && !g_overlay.isDraggingCurve &&
              mouseMoveDist > 1.0) {
+    dbgPrint("[退出] 鼠标移出图片区域触发退出\n");
     v.shouldExit = true;
   }
 
@@ -1514,13 +1546,18 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     panelY_x = 0;
   float trigTop = panelY_x - panelH_x * 0.8f;
   bool panelVisible = v.isMusic ? musicControlPanelVisible() : videoControlPanelVisible();
-  // 面板可见时拦截区域=面板自身+上方0.8倍面板高度的触发区
-  float panelTop = trigTop;
+  // 面板可见时拦截区域=仅面板自身矩形（触发区仅用于面板自动显示，不拦截鼠标操作）
+  float panelTop = panelY_x;
   bool mouseOnPanel = (v.isVideo || v.isAnimatedGif || v.isMusic) && panelVisible &&
                       cursorPos.x >= (long)panelX_x &&
                       cursorPos.x <= (long)(panelX_x + panelW_x) &&
                       cursorPos.y >= (long)panelTop &&
                       cursorPos.y <= (long)(panelY_x + panelH_x);
+  // 鼠标在面板弹出框上也拦截
+  bool mouseOnPopup = (v.isVideo || v.isAnimatedGif) ? isMouseOnVideoPopup((float)cursorPos.x, (float)cursorPos.y)
+                    : v.isMusic ? isMouseOnMusicPopup((float)cursorPos.x, (float)cursorPos.y)
+                    : false;
+  if (mouseOnPopup) mouseOnPanel = true;
 
   // --- 贝塞尔曲线：左键拖拽控制点 ---
   bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
@@ -1667,12 +1704,17 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     if (s_lmbLongPressed) {
       s_lmbLongPressed = false;
       v.isDragging = false;
-      v.residentMode = !v.residentMode;
+      // 音乐模式不允许关闭驻留模式
+      if (v.isMusic && v.residentMode) {
+        // 忽略
+      } else {
+        v.residentMode = !v.residentMode;
 #ifdef _WIN32
-      setResidentMode(v.residentMode);
+        setResidentMode(v.residentMode);
 #endif
-      v.showToast(v.residentMode ? _("驻留模式: 开") : _("驻留模式: 关"));
-      v.needsUpdate = true;
+        v.showToast(v.residentMode ? _("驻留模式: 开") : _("驻留模式: 关"));
+        v.needsUpdate = true;
+      }
     } else if (v.isDragging) {
       v.isDragging = false;
       if (!v.hasDragged &&

@@ -393,13 +393,15 @@ void rotateBy(float delta) {
 void tryCompletePendingVideo() {
     auto& v = g_viewer;
     if (!v.pendingVideoInit) return;
-    // MPV插件加载失败 — 取消pending，标记失败
+    // MPV插件加载失败 — 取消pending，标记失败，退出程序
     if (plugins().mpvFailed()) {
-        dbgPrint("[视频] MPV插件不可用，取消延迟视频初始化\n");
+        dbgPrint("[视频] MPV插件不可用，取消延迟视频初始化，退出程序\n");
         v.pendingVideoInit = false;
         v.pendingVideoPath.clear();
         v.isVideo = false;
         v.isAnimatedGif = false;
+        v.isMusic = false;
+        v.shouldExit = true;
         return;
     }
     if (!plugins().mpvAvailable()) return;  // MPV仍在加载中

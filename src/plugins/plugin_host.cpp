@@ -1236,6 +1236,14 @@ bool PluginHost::load(bool mpvEnabled) {
 
         // v4: Mark scanning complete (after all plugins loaded + formats registered)
         m_pluginsScanned.store(true, std::memory_order_release);
+
+        // If mpv was enabled but failed to load, mark as failed
+        // (so callers can detect the failure instead of waiting forever)
+        if (mpvEnabled && !mpvAvailable()) {
+            m_mpvFailed.store(true, std::memory_order_release);
+            m_mpvLoading.store(false, std::memory_order_release);
+            dbgPrint("[Plugin] MPV plugin was requested but not loaded — marking as failed\n");
+        }
         if (!m_registeredExtensions.empty()) {
             dbgPrint("[Plugin] Scan complete, %zu custom format(s) registered: ",
                      m_registeredExtensions.size());

@@ -1,6 +1,6 @@
 // ============================================================================
 // icc — 统一日志实现
-// 仅 --debug 模式下写入 icc_log.txt + stderr + OutputDebugString
+// debug 模式下写入 icc_log.txt + stderr + OutputDebugString
 // 支持Unicode路径（emoji等特殊字符）
 // ============================================================================
 #include "log.h"
@@ -9,6 +9,7 @@
 #include <cstdarg>
 #include <atomic>
 #include <string>
+#include <ctime>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -24,6 +25,7 @@ namespace fs = std::filesystem;
 
 static std::atomic<bool> g_debugEnabled{false};
 static std::string g_logPath;
+static std::string g_logDir;
 static bool g_logReady = false;
 
 void setDebugEnabled(bool enabled, const std::string& logDir) {
@@ -31,26 +33,53 @@ void setDebugEnabled(bool enabled, const std::string& logDir) {
 #ifdef _WIN32
     if (!enabled) return;  // 非 debug 模式不创建日志文件
     // 日志路径: 指定目录(图片所在目录)，否则用TEMP
-    fs::path dir;
     if (!logDir.empty()) {
-        dir = logDir;
+        g_logDir = logDir;
     } else {
         char tmp[512];
         DWORD len = GetTempPathA(sizeof(tmp), tmp);
-        if (len > 0) dir = tmp;
+        if (len > 0) g_logDir = tmp;
     }
-    if (!dir.empty()) {
-        g_logPath = (dir / "icc_log.txt").string();
-        // 用宽字符API创建/清空日志文件（支持Unicode路径）
+    if (!g_logDir.empty()) {
+        g_logPath = (fs::path(g_logDir) / "icc_log.txt").string();
+        // 追加模式打开，写入分隔线（不清空旧日志，保留崩溃前记录）
         int wlen = MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, nullptr, 0);
         if (wlen > 0) {
             std::wstring wpath(wlen, 0);
             MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, wpath.data(), wlen);
-            FILE* f = _wfopen(wpath.c_str(), L"w");
-            if (f) { fclose(f); g_logReady = true; }
+            // 先检查文件大小，超过 5MB 则清空（防止无限增长）
+            HANDLE hFile = CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hFile != INVALID_HANDLE_VALUE) {
+                LARGE_INTEGER sz;
+                if (GetFileSizeEx(hFile, &sz) && sz.QuadPart > 5 * 1024 * 1024) {
+                    SetEndOfFile(hFile);  // 文件太大，截断
+                }
+                LARGE_INTEGER zero{};
+                SetFilePointerEx(hFile, zero, nullptr, FILE_END);
+                // 写入会话分隔线
+                time_t now = time(nullptr);
+                struct tm lt;
+                localtime_s(&lt, &now);
+                char header[128];
+                int hn = snprintf(header, sizeof(header),
+                    "\n======== icc session %04d-%02d-%02d %02d:%02d:%02d ========\n",
+                    lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+                    lt.tm_hour, lt.tm_min, lt.tm_sec);
+                if (hn > 0) {
+                    DWORD written;
+                    WriteFile(hFile, header, hn, &written, nullptr);
+                }
+                CloseHandle(hFile);
+                g_logReady = true;
+            }
         }
     }
 #endif
+}
+
+std::string getLogDir() {
+    return g_logDir;
 }
 
 void dbgPrint(const char* fmt, ...) {

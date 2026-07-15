@@ -14,3 +14,6 @@ bool musicControlPanelVisible();
 
 /// 获取面板所在的屏幕矩形（x, y, w, h）
 void musicControlPanelRect(float& outX, float& outY, float& outW, float& outH);
+
+/// 检查鼠标是否在音乐面板的弹出框上
+bool isMouseOnMusicPopup(float mx, float my);

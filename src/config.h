@@ -142,6 +142,9 @@ struct IccConfig {
   float windDuration = 1.0f;         // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
   float windDirection = 8.0f;        // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
 
+  // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
+  bool debug = true;
+
   // 插件动态加载
   bool opencvPluginEnabled = true; // OpenCV SR插件开关（默认开）
   bool mpvPluginEnabled = true;    // MPV视频插件开关（默认开）

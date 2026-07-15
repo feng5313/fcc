@@ -90,7 +90,12 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
         return true;
     switch (msg) {
+    case WM_CLOSE:
+        dbgPrint("[窗口] 收到WM_CLOSE\n");
+        DestroyWindow(hWnd);
+        return 0;
     case WM_DESTROY:
+        dbgPrint("[窗口] 收到WM_DESTROY\n");
         ::PostQuitMessage(0);
         return 0;
     case WM_INPUT:
@@ -102,14 +107,58 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 int main(int argc, char** argv) {
     backward::SignalHandling sh;
 
-    // 尽早初始化日志（检查 --debug 参数）
-    {
-        bool earlyDebug = false;
-        for (int i = 1; i < argc; i++) {
-            if (strcmp(argv[i], "--debug") == 0) earlyDebug = true;
+    // Vectored Exception Handler: 捕获所有线程的崩溃（包括 mpv 内部线程）
+    // 在崩溃时立即写入崩溃日志（backward 的 SetUnhandledExceptionFilter 只截获主线程）
+    static auto s_vehHandler = [](PEXCEPTION_POINTERS ep) -> LONG {
+        DWORD code = ep ? ep->ExceptionRecord->ExceptionCode : 0;
+        // 只处理真正的致命异常（忽略 C++ 异常、断点等）
+        if (code == 0xE06D7363 ||    // C++ exception — 已有 try-catch
+            code == 0x80000003 ||    // breakpoint
+            code == 0x406D1388 ||    // SetThreadName (MSVC线程命名，正常行为)
+            code == DBG_PRINTEXCEPTION_C)  // OutputDebugString
+            return EXCEPTION_CONTINUE_SEARCH;
+
+        char tmp[512];
+        DWORD len = GetTempPathA(sizeof(tmp), tmp);
+        if (len > 0) {
+            char path[MAX_PATH];
+            snprintf(path, sizeof(path), "%sicc_crash.txt", tmp);
+            FILE* f = fopen(path, "a");
+            if (f) {
+                fprintf(f, "\n!!! VEH CAUGHT CRASH !!!\n");
+                fprintf(f, "ExceptionCode: 0x%08X\n", code);
+                fprintf(f, "ExceptionAddress: 0x%016llX\n",
+                    (unsigned long long)(ep ? (uintptr_t)ep->ExceptionRecord->ExceptionAddress : 0));
+                if (code == 0xC0000005 && ep && ep->ExceptionRecord->NumberParameters >= 2) {
+                    fprintf(f, "Access type: %s, Address: 0x%016llX\n",
+                        ep->ExceptionRecord->ExceptionInformation[0] == 0 ? "READ" :
+                        ep->ExceptionRecord->ExceptionInformation[0] == 1 ? "WRITE" : "EXECUTE",
+                        (unsigned long long)ep->ExceptionRecord->ExceptionInformation[1]);
+                }
+                fprintf(f, "Thread ID: %lu\n", GetCurrentThreadId());
+                fflush(f);
+                fclose(f);
+            }
         }
-        // 日志写到TEMP目录，避免图片路径含特殊字符导致fopen失败
-        setDebugEnabled(earlyDebug, "");
+        return EXCEPTION_CONTINUE_SEARCH;  // 让 backward/WER 继续处理
+    };
+    AddVectoredExceptionHandler(1, (PVECTORED_EXCEPTION_HANDLER)s_vehHandler);
+
+    // 尽早加载配置，读取 debug 开关决定是否启用日志
+    {
+        char exePath[MAX_PATH];
+        std::string configPathStr;
+        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+            fs::path exeDir = fs::path(exePath).parent_path();
+            fs::path parentIni = exeDir.parent_path() / "icc.ini";
+            configPathStr = fs::exists(parentIni) ? parentIni.string() : (exeDir / "icc.ini").string();
+        } else {
+            configPathStr = "icc.ini";
+        }
+        if (!fs::exists(configPathStr)) g_config.save(configPathStr);
+        g_config.load(configPathStr);
+        // 日志写到 TEMP 目录
+        setDebugEnabled(g_config.debug, "");
         dbgPrint("[icc] main 入口, argc=%d\n", argc);
         for (int i = 0; i < argc; i++) dbgPrint("[icc] argv[%d]=%s\n", i, argv[i]);
     }
@@ -178,7 +227,6 @@ int main(int argc, char** argv) {
                 "  --shot <输出.png>       截图模式\n"
                 "  --auto-test             自动化测试\n"
                 "  --test-all              全量测试\n"
-                "  --debug                 调试模式\n"
                 "  --log-positions         记录位置\n"
                 "  --no-exit               不自动退出\n"
                 "  -h, --help              显示帮助\n\n"
@@ -206,7 +254,6 @@ int main(int argc, char** argv) {
         .nargs('?')
         .default_value(std::string{});
 
-    ap.add_argument("--debug").flag().help("调试模式");
     ap.add_argument("--auto-test").flag().help("自动化测试");
     ap.add_argument("--test-all").flag().help("全量测试");
     ap.add_argument("--test-drag").flag().help("拖拽测试");
@@ -232,8 +279,6 @@ int main(int argc, char** argv) {
     }
 
     std::string pathArg = ap.get<std::string>("path");
-    bool debugMode    = ap.get<bool>("--debug");
-    // 日志已在main入口处初始化（写入TEMP目录，避免特殊字符路径问题）
     dbgPrint("[icc] 版本: 1.2.12 构建类型: %s 调试信息: %s 编译时间: %s %s\n",
              ICC_BUILD_TYPE, ICC_DEBUG_INFO, ICC_BUILD_DATE, ICC_BUILD_TIME);
     dbgPrint("[icc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), 0, pathArg.c_str());
@@ -247,7 +292,7 @@ int main(int argc, char** argv) {
     bool shotMode     = ap.is_used("--shot");
     std::string shotOut = ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
 
-    // ---- 配置（先加载，转换模式也需要读取 jpeg_quality） ----
+    // ---- 配置（已在 main 入口处加载，这里获取路径供热重载用） ----
     std::string configPathStr;
     {
         fs::path configPath;
@@ -258,8 +303,6 @@ int main(int argc, char** argv) {
             configPath = fs::exists(parentIni) ? parentIni : (exeDir / "icc.ini");
         } else
             configPath = "icc.ini";
-        if (!fs::exists(configPath)) g_config.save(configPath.string());
-        g_config.load(configPath.string());
         configPathStr = configPath.string();
     }
 
@@ -276,7 +319,7 @@ int main(int argc, char** argv) {
     }
 
     if (pathArg.empty()) {
-        cliPrint("用法: icc [--debug] [--auto-test] [--shot <输出.png>] [--convert <输出> --quality N] <图片路径 | 目录>\n");
+        cliPrint("用法: icc [--auto-test] [--shot <输出.png>] [--convert <输出> --quality N] <图片路径 | 目录>\n");
         return 1;
     }
 
@@ -555,10 +598,6 @@ int main(int argc, char** argv) {
     double physicsFixedDt = 1.0 / g_config.physicsFps;
     bool running = true;
 
-    // --debug 自动测试：1秒后打开键鼠设置，3秒后退出
-    double testStartTime = platformGetTime();
-    bool testOpenedSettings = false;
-
     while (running) {
       try {
         double frameStart = platformGetTime();
@@ -569,28 +608,17 @@ int main(int argc, char** argv) {
         while (PeekMessage(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessage(&msg);
-            if (msg.message == WM_QUIT) { running = false; g_viewer.shouldExit = true; }
+            if (msg.message == WM_QUIT) { dbgPrint("[窗口] 收到WM_QUIT\n"); running = false; g_viewer.shouldExit = true; }
         }
         if (g_viewer.shouldExit) break;
 
         double curTime = platformGetTime();
 
-        // --debug 自动测试逻辑
-        if (debugMode) {
-            double elapsed = curTime - testStartTime;
-            if (!testOpenedSettings && elapsed > 1.0) {
-                testOpenedSettings = true;
-                openSettingsToTab(2);  // Input tab
-            }
-            if (elapsed > 3.0) {
-                g_viewer.shouldExit = true;
-                break;
-            }
-        }
-
         // 配置热重载
         if (g_config.hotReload(configPathStr)) {
             dbgPrint("[配置] icc.ini 已热重载\n");
+            // 热重载 debug 开关
+            setDebugEnabled(g_config.debug, "");
             SetWindowPos(g_hwnd, g_config.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
                          0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             g_viewer.needsUpdate = true;
@@ -634,6 +662,11 @@ int main(int argc, char** argv) {
                     unregisterMusicFileAssociationsAsync();
                     settingsSave();
                     dbgPrint("[关联] MPV插件加载失败，已自动取消音乐关联\n");
+                }
+                // MPV加载失败且当前文件是媒体（视频/音乐）→ 无法播放，直接退出
+                if (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic) {
+                    dbgPrint("[icc] MPV插件加载失败，无法播放媒体文件，退出程序\n");
+                    g_viewer.shouldExit = true;
                 }
             }
         }
@@ -799,7 +832,7 @@ int main(int argc, char** argv) {
 
         // 测试回读 — 必须在 Present 之前读取 backbuffer
         // （FLIP_DISCARD swap chain 在 Present 后 backbuffer 内容未定义）
-        if ((shotMode || testAll || debugMode || autoTest || testVideo || testPng) && g_viewer.dimsLoaded) {
+        if ((shotMode || testAll || autoTest || testVideo || testPng) && g_viewer.dimsLoaded) {
             dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
         }
 
@@ -840,6 +873,11 @@ int main(int argc, char** argv) {
     // 清理
     // ============================================================================
     dbgPrint("[icc] 清理开始\n");
+    // 先删除videoPlayer（它需要调用mpv插件函数），再卸载插件
+    if (g_viewer.videoPlayer) {
+        delete g_viewer.videoPlayer;
+        g_viewer.videoPlayer = nullptr;
+    }
     plugins().unload();
     stopPreloader();
     dbgPrint("[icc] 预加载器已停止\n");

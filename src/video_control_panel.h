@@ -13,3 +13,6 @@ bool videoControlPanelVisible();
 
 /// 获取面板所在的屏幕矩形（x, y, w, h），用于命中区域判断
 void videoControlPanelRect(float& outX, float& outY, float& outW, float& outH);
+
+/// 检查鼠标是否在视频面板的弹出框上
+bool isMouseOnVideoPopup(float mx, float my);
