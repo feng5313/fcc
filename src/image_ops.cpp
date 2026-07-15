@@ -244,8 +244,6 @@ void showImageSkipSmall(int direction) {
         int count = g_viewer.videoPlayer->musicCoverCount();
         if (count > 1) {
             g_viewer.videoPlayer->musicCoverNavigate(direction);
-            std::string label = g_viewer.videoPlayer->musicCoverLabel();
-            g_viewer.showToast(label.empty() ? "Cover" : label, 1.5);
             g_viewer.needsUpdate = true;
             return;
         }

@@ -215,15 +215,12 @@ void runAutoTest(double curTime) {
             CHECK(false, "FBO pixels #1");
         }
 
-        // Verify display area stays within reference bounds (aspect ratio may change)
-        float refArea = s_refBaseW * s_refBaseH;
-        float curArea = v.baseW * v.baseH;
+        // Verify display area completely unchanged (override is always 1280x720 padded)
         char areaMsg[256];
         snprintf(areaMsg, sizeof(areaMsg),
-                 "display area stable (ref=%.0f cur=%.0f, baseW=%.1f baseH=%.1f)",
-                 refArea, curArea, v.baseW, v.baseH);
-        // Area should not expand beyond 10% of reference (no window size change)
-        CHECK(curArea <= refArea * 1.1f && curArea >= refArea * 0.5f, areaMsg);
+                 "display area unchanged (baseW=%.1f ref=%.1f, baseH=%.1f ref=%.1f)",
+                 v.baseW, s_refBaseW, v.baseH, s_refBaseH);
+        CHECK(v.baseW == s_refBaseW && v.baseH == s_refBaseH, areaMsg);
 
         // Navigate back to default
         dbgPrint("\n[test] --- navigate back to default ---\n");

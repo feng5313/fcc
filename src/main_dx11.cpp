@@ -816,8 +816,6 @@ int main(int argc, char** argv) {
         static uint64_t s_lastOvrVer = 0;
         static uint32_t s_ovrTexId = 0;
         static int s_ovrTexW = 0, s_ovrTexH = 0;
-        // Reference display area (saved from music mode 1280x720 initialization)
-        static float s_refBaseW = 0, s_refBaseH = 0;
 
         bool displayOverridden = plugins().isDisplayOverridden();
         if (displayOverridden) {
@@ -825,7 +823,6 @@ int main(int argc, char** argv) {
             int ovW, ovH;
             const uint8_t* ovPixels = plugins().displayOverridePixels(&ovW, &ovH);
             if (ovPixels && ovW > 0 && ovH > 0) {
-                // Only create new texture when override data version changes
                 if (curVer != s_lastOvrVer) {
                     if (s_ovrTexId) dx11DestroyTexture(s_ovrTexId);
                     s_ovrTexId = dx11CreateTexture(ovPixels, ovW, ovH);
@@ -834,38 +831,22 @@ int main(int argc, char** argv) {
                     s_lastOvrVer = curVer;
                 }
                 if (s_ovrTexId) {
-                    // Save reference area on first override (from music mode init)
-                    if (s_refBaseW <= 0 || s_refBaseH <= 0) {
-                        s_refBaseW = g_viewer.baseW;
-                        s_refBaseH = g_viewer.baseH;
-                    }
                     g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;
                     g_viewer.currentTexW = s_ovrTexW;
                     g_viewer.currentTexH = s_ovrTexH;
                     g_viewer.imageDownsampled = false;
-                    // Adjust baseW/baseH for correct aspect ratio within fixed reference area
-                    // (same logic as renderVideoFrame music mode)
-                    float coverAspect = (float)s_ovrTexW / (float)s_ovrTexH;
-                    float refAspect = s_refBaseW / s_refBaseH;
-                    if (coverAspect < refAspect)
-                        g_viewer.baseW = s_refBaseH * coverAspect;
-                    else
-                        g_viewer.baseH = s_refBaseW / coverAspect;
+                    // 不修改 baseW/baseH/currentNaturalW/H
+                    // 显示区域固定由音乐模式1280x720启动决定，只能通过滚轮/上下键调节
+                    // 纹理由渲染器自动缩放到固定显示区域内（保持长宽比）
                     g_viewer.dimsLoaded = true;
                 }
             }
         } else if (s_ovrTexId) {
-            // Override cleared — restore reference area and clean up
             dx11DestroyTexture(s_ovrTexId);
             s_ovrTexId = 0;
             s_ovrTexW = 0;
             s_ovrTexH = 0;
             s_lastOvrVer = 0;
-            // Restore baseW/baseH to reference (will be re-adjusted by renderVideoFrame)
-            if (s_refBaseW > 0 && s_refBaseH > 0) {
-                g_viewer.baseW = s_refBaseW;
-                g_viewer.baseH = s_refBaseH;
-            }
             g_viewer.needsUpdate = true;
         }
 

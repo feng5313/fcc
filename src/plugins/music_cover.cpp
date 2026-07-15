@@ -552,8 +552,54 @@ bool MusicCover::getPixels(const uint8_t** outPx, int* outW, int* outH) {
     auto& item = m_items[m_idx];
     if (!ensureDecoded(item)) return false;
 
-    *outPx = item.decodedRGBA.data();
-    *outW = item.decW;
-    *outH = item.decH;
+    // Pad to 1280x720 with black bars (letterbox) so display area never changes.
+    // The image is scaled to fit within 1280x720 keeping aspect ratio,
+    // remaining area filled with black.
+    const int dstW = 1280, dstH = 720;
+    int srcW = item.decW, srcH = item.decH;
+
+    if (srcW == dstW && srcH == dstH) {
+        // Already exact match
+        *outPx = item.decodedRGBA.data();
+        *outW = srcW;
+        *outH = srcH;
+        return true;
+    }
+
+    // Calculate scaled size that fits within dstW x dstH
+    float scale = std::min((float)dstW / srcW, (float)dstH / srcH);
+    int sw = (int)(srcW * scale + 0.5f);
+    int sh = (int)(srcH * scale + 0.5f);
+    if (sw < 1) sw = 1;
+    if (sh < 1) sh = 1;
+    int ox = (dstW - sw) / 2;
+    int oy = (dstH - sh) / 2;
+
+    // Build padded RGBA buffer (opaque black background)
+    item.paddedRGBA.resize((size_t)dstW * dstH * 4);
+    memset(item.paddedRGBA.data(), 0, (size_t)dstW * dstH * 4); // all zeros = black
+    // Set alpha=255 for all pixels
+    for (size_t i = 3; i < (size_t)dstW * dstH * 4; i += 4)
+        item.paddedRGBA[i] = 255;
+
+    // Copy scaled pixels row by row (nearest-neighbor)
+    for (int y = 0; y < sh; y++) {
+        int sy = (int)(y / scale);
+        if (sy >= srcH) sy = srcH - 1;
+        uint8_t* dst = item.paddedRGBA.data() + ((oy + y) * dstW + ox) * 4;
+        const uint8_t* src = item.decodedRGBA.data() + (sy * srcW) * 4;
+        for (int x = 0; x < sw; x++) {
+            int sx = (int)(x / scale);
+            if (sx >= srcW) sx = srcW - 1;
+            dst[x*4]   = src[sx*4];
+            dst[x*4+1] = src[sx*4+1];
+            dst[x*4+2] = src[sx*4+2];
+            dst[x*4+3] = 255; // opaque
+        }
+    }
+
+    *outPx = item.paddedRGBA.data();
+    *outW = dstW;
+    *outH = dstH;
     return true;
 }
