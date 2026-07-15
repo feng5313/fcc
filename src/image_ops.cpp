@@ -200,14 +200,14 @@ void showImage(int idx) {
     }
 
     skipVideoInit:
-    if (v.firstFit) {
+    if (v.isMusic && !v.firstFit) {
+        // 音乐模式切歌：保持用户的缩放和拖拽位置，面板不跳动
+    } else if (v.firstFit) {
         // 启动首图：重置缩放和中心
         v.scale = 1.0f;
         v.targetScale = 1.0f;
         v.offsetX = 0;
         v.offsetY = 0;
-    } else if (v.isMusic) {
-        // 音乐模式切歌：保持用户的缩放和拖拽位置，面板不跳动
         v.firstFit = false;
     } else if (v.videoFullscreen && v.currentNaturalW > 0 && v.currentNaturalH > 0) {
         // 全屏模式切换图片：按全屏（无margin）重新计算baseW/baseH
