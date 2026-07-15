@@ -540,9 +540,10 @@ bool renderMusicControlPanel() {
 
     // 文件名可见宽度（showFname 已决定，不再重新评估）
     float visFixedW = visWidth(gap);
-    float fnameMaxW = showFname ? (btnAreaW - visFixedW - 40.0f) : 0; // 两侧各预留20px空白
+    float fnamePad = 20.0f; // 文件名两侧各20px空白
+    float fnameMaxW = showFname ? (btnAreaW - visFixedW - fnamePad*2) : 0;
 
-    // 预计算文件名实际显示宽度（用于精确居中）
+    // 预计算文件名实际显示宽度（含两侧空白，用于精确居中）
     float fnameActualW = 0;
     if(showFname) {
         const char* fname=v.currentSource.c_str();
@@ -553,7 +554,7 @@ bool renderMusicControlPanel() {
         ImFont* fnFont=ImGui::GetFont();
         ImVec2 ftsz=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,fname);
         float fmaxW=fnameMaxW-4;
-        if(ftsz.x<=fmaxW) fnameActualW=ftsz.x+6;
+        if(ftsz.x<=fmaxW) fnameActualW=ftsz.x+6+fnamePad*2; // 含两侧空白用于居中
         else {
             float ellW=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,"...").x;
             float avail=fmaxW-ellW; int len=(int)strlen(fname); int cutBytes=0;
@@ -567,7 +568,7 @@ bool renderMusicControlPanel() {
             }
             char disp[192]; snprintf(disp,sizeof(disp),"%.*s...",cutBytes,fname);
             ImVec2 dsz=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,disp);
-            fnameActualW=dsz.x+6;
+            fnameActualW=dsz.x+6+fnamePad*2; // 含两侧空白用于居中
         }
     }
 
@@ -712,9 +713,9 @@ bool renderMusicControlPanel() {
          snprintf(disp,sizeof(disp),"%.*s...",cutBytes,fname);
      }
      ImVec2 dsz=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,disp);
-     dl->AddText(fnFont, fontVer, {curX+2,btnY+btnS*0.5f-dsz.y*0.5f}, IM_COL32(190,190,200,a), disp);
+     dl->AddText(fnFont, fontVer, {curX+2+fnamePad,btnY+btnS*0.5f-dsz.y*0.5f}, IM_COL32(190,190,200,a), disp);
      ImGui::PopFont();
-     curX+=dsz.x+6;
+     curX+=dsz.x+6+fnamePad*2;
     }
 
     // ── 静音 ──
