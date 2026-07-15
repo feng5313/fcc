@@ -49,6 +49,9 @@ bool settingsConsumesInput();
 // Get the path to icc.json (for cleanup in tests)
 std::string settingsJsonPath();
 
+// Returns true if the right-click context menu popup is currently open
+bool isContextMenuOpen();
+
 // External flag: set by input handler when right-click is detected
 // (used to trigger context menu)
 extern bool g_contextMenuTriggered;

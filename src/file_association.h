@@ -14,8 +14,14 @@ void registerImageFileAssociationsAsync(const std::string& exePath);
 // 在后台线程中注册视频文件关联
 void registerVideoFileAssociationsAsync(const std::string& exePath);
 
+// 在后台线程中注册音乐文件关联
+void registerMusicFileAssociationsAsync(const std::string& exePath);
+
 // 在后台线程中取消图片文件关联（清除UserChoice，恢复系统默认）
 void unregisterImageFileAssociationsAsync();
 
 // 在后台线程中取消视频文件关联
 void unregisterVideoFileAssociationsAsync();
+
+// 在后台线程中取消音乐文件关联
+void unregisterMusicFileAssociationsAsync();

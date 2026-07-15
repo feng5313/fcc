@@ -113,6 +113,7 @@ struct ViewerState {
     VideoPlayer* oldVideoPlayer = nullptr; // 不再使用，为兼容保留
     bool isVideo = false;
     bool isAnimatedGif = false;
+    bool isMusic = false;  // 音乐播放模式
 
     // 延迟视频初始化（等待MPV插件异步加载完成）
     bool pendingVideoInit = false;
@@ -233,6 +234,7 @@ struct ViewerState {
     }
 
     void showInfoBar() {
+        if (isMusic && !g_config.musicInfoBar) return;  // 音乐模式可通过配置关闭信息栏
         infoBarVisible = true;
         infoBarHideTime = currentTime + g_config.infoBarDurationMs / 1000.0;
         needsUpdate = true;

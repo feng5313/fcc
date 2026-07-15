@@ -322,6 +322,13 @@ static const char* videoExts[] = {
 };
 static constexpr int numVideoExts = sizeof(videoExts) / sizeof(videoExts[0]);
 
+static const char* musicExts[] = {
+    ".mp3", ".flac", ".wav", ".ogg", ".oga", ".m4a", ".aac", ".opus",
+    ".wma", ".ape", ".mka", ".aiff", ".aif", ".amr", ".mid", ".midi",
+    ".ac3", ".dts", ".alac", ".caf"
+};
+static constexpr int numMusicExts = sizeof(musicExts) / sizeof(musicExts[0]);
+
 // ============================================================================
 // 取消关联：解锁 UserChoice → 删除值 → 删除键
 // ============================================================================
@@ -438,6 +445,13 @@ static void doRegisterVideos(const std::string& exePath) {
     dbgPrint("[关联] 视频文件关联注册完成\n");
 }
 
+static void doRegisterMusic(const std::string& exePath) {
+    registerProgIDAndExtensions(exePath, L"icc.music", L"icc Music File",
+                                 musicExts, numMusicExts);
+    notifyShellAssociationChanged();
+    dbgPrint("[关联] 音乐文件关联注册完成\n");
+}
+
 static void doUnregisterImages() {
     unregisterProgIDAndExtensions(L"icc.image", imageExts, numImageExts);
     notifyShellAssociationChanged();
@@ -448,6 +462,12 @@ static void doUnregisterVideos() {
     unregisterProgIDAndExtensions(L"icc.video", videoExts, numVideoExts);
     notifyShellAssociationChanged();
     dbgPrint("[关联] 视频文件关联已取消\n");
+}
+
+static void doUnregisterMusic() {
+    unregisterProgIDAndExtensions(L"icc.music", musicExts, numMusicExts);
+    notifyShellAssociationChanged();
+    dbgPrint("[关联] 音乐文件关联已取消\n");
 }
 
 // ---- 公开 API ----
@@ -488,12 +508,28 @@ void unregisterVideoFileAssociationsAsync() {
     }).detach();
 }
 
+void registerMusicFileAssociationsAsync(const std::string& exePath) {
+    std::thread([exePath]() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        doRegisterMusic(exePath);
+    }).detach();
+}
+
+void unregisterMusicFileAssociationsAsync() {
+    std::thread([]() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        doUnregisterMusic();
+    }).detach();
+}
+
 #else // 非 Windows 平台 — 空操作
 
 std::string getIccExePath() { return {}; }
 void registerImageFileAssociationsAsync(const std::string&) {}
 void registerVideoFileAssociationsAsync(const std::string&) {}
+void registerMusicFileAssociationsAsync(const std::string&) {}
 void unregisterImageFileAssociationsAsync() {}
 void unregisterVideoFileAssociationsAsync() {}
+void unregisterMusicFileAssociationsAsync() {}
 
 #endif

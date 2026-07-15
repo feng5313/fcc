@@ -149,7 +149,11 @@ int main(int argc, char** argv) {
         configPathStr = configPath.string();
     }
 
-    // ---- 图像列表 ----
+    // 音乐文件：设置独占模式（不添加图片/视频到列表）
+    bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
+    ImageList::setMusicOnly(inputIsMusic);
+    ImageList::setIncludeMusic(inputIsMusic);
+
     // ---- 图像列表 ----
     // Windows: UTF-8路径字符串需要正确转换为fs::path
 #ifdef _WIN32
@@ -265,6 +269,7 @@ int main(int argc, char** argv) {
     dbgPrint("[icc] 3D 后端初始化: %dx%d 网格=%d\n", fbW, fbH, beCfg.meshDivisions);
 
     // ---- 加载插件 DLL ----
+    plugins().setCommandLine(argc, argv);
     plugins().load(g_config.mpvPluginEnabled);
 
     // ---- Windows 分层窗口 ----
@@ -285,12 +290,6 @@ int main(int argc, char** argv) {
     ShowWindow(g_hwnd, SW_SHOWNORMAL);
     hideGlfwWindow(g_window);
 
-    // 应用 default_resident_mode 配置
-    if (g_config.defaultResidentMode) {
-        g_viewer.residentMode = true;
-        setResidentMode(true);
-    }
-
     // 注册原始鼠标滚轮输入
     RAWINPUTDEVICE rid = {};
     rid.usUsagePage = 0x01; rid.usUsage = 0x02;
@@ -305,6 +304,13 @@ int main(int argc, char** argv) {
     // ---- 输入回调 ----
     registerInputCallbacks();
 
+    // 应用驻留模式（在 config.load 之后生效）
+    // 音乐文件默认开启驻留模式；或用户配置了 default_resident_mode
+    if (g_config.defaultResidentMode || inputIsMusic) {
+        g_viewer.residentMode = true;
+        setResidentMode(true);
+    }
+
     // ---- 启动预加载器 + 加载第一张图片 ----
     startPreloader();
     showImage(g_viewer.images.currentIndex());
@@ -318,7 +324,7 @@ int main(int argc, char** argv) {
 
     g_viewer.startTime = glfwGetTime();
     g_viewer.currentTime = g_viewer.startTime;
-    g_viewer.showInfoBar();
+    if (!inputIsMusic) g_viewer.showInfoBar();
 
     // ---- 文件关联注册（严格异步后台，绝不拖慢首图） ----
     // auto 开关是主动方：只要 auto=true 就注册，成功后回写 associate=true

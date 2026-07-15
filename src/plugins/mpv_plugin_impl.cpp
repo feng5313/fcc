@@ -4,6 +4,9 @@
 // ============================================================================
 #include "mpv_plugin_api.h"
 #include "video_player.h"
+#include "../log.h"
+
+#include <exception>
 
 // VideoPluginHandle is just a wrapper around VideoPlayer*
 struct VideoPluginHandle {
@@ -20,36 +23,67 @@ VideoPluginHandle* vp_create() {
 
 void vp_destroy(VideoPluginHandle* h) {
     if (!h) return;
-    if (h->player) {
-        h->player->shutdown();
-        delete h->player;
+    try {
+        if (h->player) {
+            h->player->shutdown();
+            delete h->player;
+        }
+    } catch (...) {
+        dbgPrint("[插件] vp_destroy 异常(已捕获)\n");
     }
     delete h;
 }
 
 bool vp_init(VideoPluginHandle* h, bool useDx11) {
     if (!h || !h->player) return false;
-    return h->player->init(useDx11);
+    try {
+        return h->player->init(useDx11);
+    } catch (const std::exception& e) {
+        dbgPrint("[插件] vp_init 异常: %s\n", e.what());
+        return false;
+    } catch (...) {
+        dbgPrint("[插件] vp_init 未知异常\n");
+        return false;
+    }
 }
 
 void vp_shutdown(VideoPluginHandle* h) {
     if (!h || !h->player) return;
-    h->player->shutdown();
+    try { h->player->shutdown(); }
+    catch (...) { dbgPrint("[插件] vp_shutdown 异常(已捕获)\n"); }
 }
 
 bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool startPaused) {
     if (!h || !h->player || !path) return false;
-    return h->player->loadFile(path, startTime, startPaused);
+    try {
+        return h->player->loadFile(path, startTime, startPaused);
+    } catch (const std::exception& e) {
+        dbgPrint("[插件] vp_load_file 异常: %s\n", e.what());
+        return false;
+    } catch (...) {
+        dbgPrint("[插件] vp_load_file 未知异常\n");
+        return false;
+    }
 }
 
 bool vp_render_to_fbo(VideoPluginHandle* h, unsigned int fbo, int w, int hgt) {
     if (!h || !h->player) return false;
-    return h->player->renderToFBO(fbo, w, hgt);
+    try {
+        return h->player->renderToFBO(fbo, w, hgt);
+    } catch (...) {
+        dbgPrint("[插件] vp_render_to_fbo 异常(已捕获)\n");
+        return false;
+    }
 }
 
 bool vp_render_to_sw(VideoPluginHandle* h, uint8_t* outPixels, int w, int hgt) {
     if (!h || !h->player) return false;
-    return h->player->renderToSW(outPixels, w, hgt);
+    try {
+        return h->player->renderToSW(outPixels, w, hgt);
+    } catch (...) {
+        dbgPrint("[插件] vp_render_to_sw 异常(已捕获)\n");
+        return false;
+    }
 }
 
 bool vp_is_ready(VideoPluginHandle* h) {
@@ -81,7 +115,7 @@ int vp_frame_h(VideoPluginHandle* h) {
 }
 
 void vp_set_volume(VideoPluginHandle* h, int vol) {
-    if (h && h->player) h->player->setVolume(vol);
+    if (h && h->player) try { h->player->setVolume(vol); } catch(...) {}
 }
 
 int vp_volume(VideoPluginHandle* h) {
@@ -89,43 +123,47 @@ int vp_volume(VideoPluginHandle* h) {
 }
 
 void vp_seek(VideoPluginHandle* h, double seconds) {
-    if (h && h->player) h->player->seek(seconds);
+    if (h && h->player) try { h->player->seek(seconds); } catch(...) {}
 }
 
 void vp_seek_relative(VideoPluginHandle* h, double delta) {
-    if (h && h->player) h->player->seekRelative(delta);
+    if (h && h->player) try { h->player->seekRelative(delta); } catch(...) {}
 }
 
 void vp_set_speed(VideoPluginHandle* h, double speed) {
-    if (h && h->player) h->player->setSpeed(speed);
+    if (h && h->player) try { h->player->setSpeed(speed); } catch(...) {}
 }
 
 double vp_speed(VideoPluginHandle* h) {
-    return h && h->player ? h->player->speed() : 1.0;
+    if (!h || !h->player) return 1.0;
+    try { return h->player->speed(); } catch(...) { return 1.0; }
 }
 
 void vp_toggle_pause(VideoPluginHandle* h) {
-    if (h && h->player) h->player->togglePause();
+    if (h && h->player) try { h->player->togglePause(); } catch(...) {}
 }
 
 void vp_set_paused(VideoPluginHandle* h, bool paused) {
-    if (h && h->player) h->player->setPaused(paused);
+    if (h && h->player) try { h->player->setPaused(paused); } catch(...) {}
 }
 
 bool vp_is_paused(VideoPluginHandle* h) {
-    return h && h->player ? h->player->isPaused() : false;
+    if (!h || !h->player) return false;
+    try { return h->player->isPaused(); } catch(...) { return false; }
 }
 
 double vp_duration(VideoPluginHandle* h) {
-    return h && h->player ? h->player->duration() : 0;
+    if (!h || !h->player) return 0;
+    try { return h->player->duration(); } catch(...) { return 0; }
 }
 
 double vp_position(VideoPluginHandle* h) {
-    return h && h->player ? h->player->position() : 0;
+    if (!h || !h->player) return 0;
+    try { return h->player->position(); } catch(...) { return 0; }
 }
 
 void vp_set_loop(VideoPluginHandle* h, bool loop) {
-    if (h && h->player) h->player->setLoop(loop);
+    if (h && h->player) try { h->player->setLoop(loop); } catch(...) {}
 }
 
 bool vp_loop(VideoPluginHandle* h) {
@@ -135,40 +173,46 @@ bool vp_loop(VideoPluginHandle* h) {
 // ---- Track list ----
 int vp_track_count(VideoPluginHandle* h) {
     if (!h || !h->player) return 0;
-    // query track-list/count via mpv directly
-    return h->player->trackCount();
+    try { return h->player->trackCount(); } catch(...) { return 0; }
 }
 
 bool vp_track_info(VideoPluginHandle* h, int idx,
                    char* type, int type_sz, int* id,
                    char* title, int title_sz, char* lang, int lang_sz, bool* selected) {
     if (!h || !h->player) return false;
-    return h->player->trackInfo(idx, type, type_sz, id, title, title_sz, lang, lang_sz, selected);
+    try {
+        return h->player->trackInfo(idx, type, type_sz, id, title, title_sz, lang, lang_sz, selected);
+    } catch(...) { return false; }
 }
 
 void vp_set_sid(VideoPluginHandle* h, int id) {
-    if (h && h->player) h->player->setSid(id);
+    if (h && h->player) try { h->player->setSid(id); } catch(...) {}
 }
 int vp_get_sid(VideoPluginHandle* h) {
-    return h && h->player ? h->player->getSid() : 0;
+    if (!h || !h->player) return 0;
+    try { return h->player->getSid(); } catch(...) { return 0; }
 }
 void vp_set_aid(VideoPluginHandle* h, int id) {
-    if (h && h->player) h->player->setAid(id);
+    if (h && h->player) try { h->player->setAid(id); } catch(...) {}
 }
 int vp_get_aid(VideoPluginHandle* h) {
-    return h && h->player ? h->player->getAid() : 0;
+    if (!h || !h->player) return 0;
+    try { return h->player->getAid(); } catch(...) { return 0; }
 }
 
 int vp_audio_channels(VideoPluginHandle* h) {
-    return h && h->player ? h->player->getAudioChannels() : 2;
+    if (!h || !h->player) return 2;
+    try { return h->player->getAudioChannels(); } catch(...) { return 2; }
 }
 void vp_set_audio_channels(VideoPluginHandle* h, const char* mode) {
-    if (h && h->player) h->player->setAudioChannels(mode);
+    if (h && h->player) try { h->player->setAudioChannels(mode); } catch(...) {}
 }
 void vp_audio_channel_mode(VideoPluginHandle* h, char* buf, int buf_sz) {
     if (!h || !h->player || !buf || buf_sz <= 0) { if (buf && buf_sz>0) buf[0]=0; return; }
-    auto s = h->player->getAudioChannelMode();
-    strncpy(buf, s.c_str(), buf_sz-1); buf[buf_sz-1]=0;
+    try {
+        auto s = h->player->getAudioChannelMode();
+        strncpy(buf, s.c_str(), buf_sz-1); buf[buf_sz-1]=0;
+    } catch(...) { buf[0] = 0; }
 }
 
 } // extern "C"

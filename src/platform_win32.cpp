@@ -114,6 +114,28 @@ void killExistingInstance() {
 }
 
 // ============================================================================
+// 音乐模式单实例：终止其他音乐模式的 icc.exe 进程（即使驻留模式也终止）
+// ============================================================================
+void killMusicInstances() {
+    DWORD myPid = GetCurrentProcessId();
+    HWND hw = nullptr;
+    while ((hw = FindWindowExW(nullptr, hw, L"iccWindow", nullptr)) != nullptr) {
+        DWORD wndPid = 0;
+        GetWindowThreadProcessId(hw, &wndPid);
+        if (wndPid == myPid || wndPid == 0) continue;
+        // 只终止标记了 icc_music_mode 的实例
+        if (!GetPropW(hw, L"icc_music_mode")) continue;
+        HANDLE hProc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, wndPid);
+        if (hProc) {
+            TerminateProcess(hProc, 0);
+            WaitForSingleObject(hProc, 2000);
+            CloseHandle(hProc);
+            dbgPrint("[icc] 已终止音乐模式实例 PID=%lu\n", wndPid);
+        }
+    }
+}
+
+// ============================================================================
 // 鼠标穿透：通过 SetWindowRgn 设置窗口命中区域为图片矩形
 // 对于 WS_EX_NOREDIRECTIONBITMAP 窗口，DComp渲染不受region影响
 // region只控制鼠标命中区域
@@ -139,6 +161,21 @@ void updateMousePassthrough(bool mouseOnImage) {
 // 注意：SetWindowRgn会裁剪DComp渲染，因此窗口区域必须包含所有可见渲染区域(含阴影)
 void updateWindowHitRegion() {
     if (!g_hwnd || !g_viewer.dimsLoaded) return;
+
+    // 右键菜单打开时：命中区域 = 全屏（菜单项/子菜单可能出现在图片外区域）
+    if (isContextMenuOpen()) {
+        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+        SetWindowRgn(g_hwnd, fullRgn, FALSE);
+        return;
+    }
+
+    // 拖拽中：命中区域 = 全屏（防止鼠标移出小图片时穿透桌面导致拖拽中断）
+    if (g_viewer.isDragging) {
+        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+        SetWindowRgn(g_hwnd, fullRgn, FALSE);
+        return;
+    }
+
     float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
     float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
     float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
@@ -165,7 +202,7 @@ void updateWindowHitRegion() {
     // 视频播放时，合并面板触发区域（确保鼠标能进入面板区域）
     // 面板不可见时也需要包含触发区域，否则鼠标穿透到桌面导致面板永远无法显示
     {
-        bool isVideoMedia = (g_viewer.isVideo || g_viewer.isAnimatedGif);
+        bool isVideoMedia = (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic);
         if (isVideoMedia && g_viewer.dimsLoaded && g_viewer.baseW > 0) {
             float panelH = (float)g_config.videoPanelHeight;
             float dispW = g_viewer.baseW * g_viewer.scale;

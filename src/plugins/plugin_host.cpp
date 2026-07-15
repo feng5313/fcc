@@ -7,6 +7,12 @@
 #include "../viewer.h"
 #include "../gl_helpers.h"
 #include "../texture_cache.h"
+#include "../softbody.h"
+#include "../video_control_panel.h"
+
+#ifdef ICC_USE_DX11
+#include "../dx11_context.h"
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -23,6 +29,22 @@
 #include <fstream>
 
 namespace fs = std::filesystem;
+
+// ============================================================================
+// Helper: check if extension is supported by a plugin (for image_list.cpp)
+// ============================================================================
+bool isPluginImageFormat(const std::string& ext) {
+    return PluginHost::instance().isExtensionSupported(ext);
+}
+
+// ============================================================================
+// Helper: find file format plugin decoder for an extension
+// Returns const IccFileFormatPluginFuncs* or nullptr
+// ============================================================================
+const void* findPluginDecoder(const std::string& ext) {
+    auto* ff = PluginHost::instance().findFileFormatPlugin(ext.c_str());
+    return ff ? (const void*)ff : nullptr;
+}
 
 // ============================================================================
 // Static buffer for config string returns
@@ -326,8 +348,368 @@ static void cb_set_busy_state(const char* name, bool enabled) {
 }
 
 // ============================================================================
-// PluginHost implementation
+// v4 Host API callback implementations
 // ============================================================================
+
+// ---- Command line access ----
+static int cb_get_argc() {
+    return PluginHost::instance().getArgc();
+}
+static const char* cb_get_argv(int index) {
+    return PluginHost::instance().getArgv(index);
+}
+static bool cb_has_arg(const char* name) {
+    return PluginHost::instance().hasArg(name);
+}
+static const char* cb_get_arg_value(const char* key) {
+    return PluginHost::instance().getArgValue(key);
+}
+
+// ---- File format registration ----
+static bool cb_register_format(const char* ext, int category) {
+    if (!ext || !ext[0]) return false;
+    PluginHost::instance().registerExtension(ext);
+    dbgPrint("[Plugin] Registered format: %s (cat=%d)\n", ext, category);
+    return true;
+}
+static int cb_get_registered_formats(char* outBuf, int bufSize) {
+    if (!outBuf || bufSize <= 0) return 0;
+    std::string result;
+    for (auto& ext : PluginHost::instance().registeredExtensions()) {
+        if ((int)(result.size() + ext.size() + 2) >= bufSize) break;
+        result += ext + ";";
+    }
+    strncpy(outBuf, result.c_str(), bufSize - 1);
+    outBuf[bufSize - 1] = 0;
+    return (int)result.size();
+}
+static bool cb_is_format_supported(const char* ext) {
+    if (!ext) return false;
+    return PluginHost::instance().isExtensionSupported(ext);
+}
+
+// ---- Video control panel access ----
+extern bool renderVideoControlPanel();  // forward declare
+extern bool videoControlPanelVisible();
+extern void videoControlPanelRect(float& x, float& y, float& w, float& h);
+
+static void cb_video_panel_show(bool show) {
+    // Force panel visibility state — actual panel auto-shows on hover
+    // This sets a flag that the panel checks
+    // For now, trigger via viewer state
+    g_viewer.needsUpdate = true;
+}
+static bool cb_video_panel_is_visible() {
+    return videoControlPanelVisible();
+}
+static void cb_video_panel_get_rect(float* x, float* y, float* w, float* h) {
+    float rx, ry, rw, rh;
+    videoControlPanelRect(rx, ry, rw, rh);
+    if (x) *x = rx; if (y) *y = ry; if (w) *w = rw; if (h) *h = rh;
+}
+static void cb_video_set_speed(double speed) {
+    if (g_viewer.videoPlayer) g_viewer.videoPlayer->setSpeed(speed);
+}
+static double cb_video_get_speed() {
+    return g_viewer.videoPlayer ? g_viewer.videoPlayer->speed() : 1.0;
+}
+static void cb_video_set_loop(bool loop) {
+    if (g_viewer.videoPlayer) g_viewer.videoPlayer->setLoop(loop);
+}
+static bool cb_video_get_loop() {
+    return g_viewer.videoPlayer ? g_viewer.videoPlayer->loop() : false;
+}
+static void cb_video_set_paused(bool paused) {
+    if (g_viewer.videoPlayer) g_viewer.videoPlayer->setPaused(paused);
+}
+static bool cb_video_is_paused() {
+    return g_viewer.videoPlayer ? g_viewer.videoPlayer->isPaused() : false;
+}
+static void cb_video_frame_step(bool forward) {
+    if (g_viewer.videoPlayer) g_viewer.videoPlayer->frameStep(forward);
+}
+static void cb_video_get_frame_size(int* w, int* h) {
+    if (w) *w = g_viewer.videoPlayer ? g_viewer.videoPlayer->frameW() : 0;
+    if (h) *h = g_viewer.videoPlayer ? g_viewer.videoPlayer->frameH() : 0;
+}
+static int cb_video_track_count() {
+    return g_viewer.videoPlayer ? (int)g_viewer.videoPlayer->getTracks().size() : 0;
+}
+static bool cb_video_track_info(int idx, char* type, int type_sz, int* id,
+                                char* title, int title_sz, char* lang, int lang_sz, bool* selected) {
+    if (!g_viewer.videoPlayer) return false;
+    auto tracks = g_viewer.videoPlayer->getTracks();
+    if (idx < 0 || idx >= (int)tracks.size()) return false;
+    auto& t = tracks[idx];
+    if (type && type_sz > 0) { strncpy(type, t.type, type_sz - 1); type[type_sz-1] = 0; }
+    if (id) *id = t.id;
+    if (title && title_sz > 0) { strncpy(title, t.title, title_sz - 1); title[title_sz-1] = 0; }
+    if (lang && lang_sz > 0) { strncpy(lang, t.lang, lang_sz - 1); lang[lang_sz-1] = 0; }
+    if (selected) *selected = t.selected;
+    return true;
+}
+static void cb_video_set_sid(int id) { if (g_viewer.videoPlayer) g_viewer.videoPlayer->setSid(id); }
+static int cb_video_get_sid() { return g_viewer.videoPlayer ? g_viewer.videoPlayer->getSid() : 0; }
+static void cb_video_set_aid(int id) { if (g_viewer.videoPlayer) g_viewer.videoPlayer->setAid(id); }
+static int cb_video_get_aid() { return g_viewer.videoPlayer ? g_viewer.videoPlayer->getAid() : 0; }
+static const char* cb_video_tracks_json() {
+    static std::string json;
+    if (!g_viewer.videoPlayer) return "[]";
+    auto tracks = g_viewer.videoPlayer->getTracks();
+    json = "[";
+    for (size_t i = 0; i < tracks.size(); i++) {
+        auto& t = tracks[i];
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+            "%s{\"type\":\"%s\",\"id\":%d,\"title\":\"%s\",\"lang\":\"%s\",\"selected\":%s}",
+            i > 0 ? "," : "",
+            t.type, t.id, t.title, t.lang, t.selected ? "true" : "false");
+        json += buf;
+    }
+    json += "]";
+    return json.c_str();
+}
+
+// ---- Display content control ----
+static bool cb_set_display_override(const uint8_t* rgba, int w, int h) {
+    return PluginHost::instance().setDisplayOverride(rgba, w, h);
+}
+static void cb_clear_display_override() {
+    PluginHost::instance().clearDisplayOverride();
+}
+static bool cb_is_display_overridden() {
+    return PluginHost::instance().isDisplayOverridden();
+}
+// DX11 texture creation — these are implemented via the DX11 context
+#ifdef ICC_USE_DX11
+extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
+extern "C" void dx11DestroyTexture(uint32_t handle);
+#endif
+static unsigned int cb_create_dx11_texture(const uint8_t* rgba, int w, int h) {
+#ifdef ICC_USE_DX11
+    return dx11CreateTexture(rgba, w, h);
+#else
+    return 0;
+#endif
+}
+static void cb_destroy_texture(unsigned int handle) {
+#ifdef ICC_USE_DX11
+    dx11DestroyTexture(handle);
+#endif
+}
+static void cb_set_display_texture(unsigned int handle, int w, int h) {
+    PluginHost::instance().setDisplayTextureHandle(handle, w, h);
+}
+static void cb_get_dx11_device(void** device, void** context) {
+#ifdef ICC_USE_DX11
+    if (device) *device = (void*)g_dx11.device;
+    if (context) *context = (void*)g_dx11.context;
+#else
+    if (device) *device = nullptr;
+    if (context) *context = nullptr;
+#endif
+}
+
+// ---- Physics system access ----
+extern float g_sbGravity;
+extern float g_sbMass;
+extern float g_sbDamping;
+extern float g_sbStiffness;
+extern float g_sbSpringK;
+extern int g_physDiv;
+extern int g_particleCount;
+extern float* g_physPositions;
+extern float* g_physVelocities;
+// These are defined in softbody.cpp — provide weak fallbacks
+static void cb_physics_set_enabled(bool enabled) {
+    g_config.sbEnabled = enabled;
+}
+static bool cb_physics_is_enabled() {
+    return g_config.sbEnabled;
+}
+static void cb_physics_get_params(float* gravity, float* mass, float* damping,
+                                   float* stiffness, float* springK) {
+    if (gravity) *gravity = g_config.sbGravity;
+    if (mass) *mass = g_config.sbMass;
+    if (damping) *damping = g_config.sbDamping;
+    if (stiffness) *stiffness = g_config.sbStiffness;
+    if (springK) *springK = g_config.sbSpringK;
+}
+static void cb_physics_set_params(float gravity, float mass, float damping,
+                                   float stiffness, float springK) {
+    g_config.sbGravity = gravity;
+    g_config.sbMass = mass;
+    g_config.sbDamping = damping;
+    g_config.sbStiffness = stiffness;
+    g_config.sbSpringK = springK;
+}
+static int cb_physics_get_mesh_divisions() {
+    extern SoftBodyDeformer g_softbody;
+    return g_softbody.physDiv;
+}
+static int cb_physics_get_particle_count() {
+    extern SoftBodyDeformer g_softbody;
+    return g_softbody.particleCount;
+}
+static const float* cb_physics_get_positions() {
+    extern SoftBodyDeformer g_softbody;
+    if (g_softbody.particles.empty()) return nullptr;
+    return &g_softbody.particles[0].px;
+}
+static const float* cb_physics_get_velocities() {
+    // Velocities are computed from Verlet: v = (pos - prev) / dt
+    // Not directly stored, return nullptr for now
+    return nullptr;
+}
+static void cb_physics_apply_force(int idx, float fx, float fy) {
+    extern SoftBodyDeformer g_softbody;
+    if (idx < 0 || idx >= (int)g_softbody.particles.size()) return;
+    // Approximate: apply as position offset scaled by inverse mass
+    auto& p = g_softbody.particles[idx];
+    p.px += fx * p.invMass * 0.001f;
+    p.py += fy * p.invMass * 0.001f;
+}
+static void cb_physics_apply_impulse(int idx, float ix, float iy) {
+    extern SoftBodyDeformer g_softbody;
+    if (idx < 0 || idx >= (int)g_softbody.particles.size()) return;
+    auto& p = g_softbody.particles[idx];
+    // Apply impulse as position change (Verlet integration)
+    p.prevX -= ix * p.invMass;
+    p.prevY -= iy * p.invMass;
+}
+static void cb_physics_poke(float u, float v, float strength) {
+    extern SoftBodyDeformer g_softbody;
+    g_softbody.poke(u, v, strength);
+}
+static void cb_physics_reset() {
+    extern SoftBodyDeformer g_softbody;
+    g_softbody.reset();
+}
+static void cb_physics_set_wind(bool enabled, float force, float direction, float duration) {
+    g_config.windEnabled = enabled;
+    if (force > 0) { g_config.windForceMin = force; g_config.windForceMax = force; }
+    if (direction >= 0) g_config.windDirection = direction;
+    if (duration > 0) g_config.windDuration = duration;
+}
+static float cb_physics_max_displacement() {
+    extern SoftBodyDeformer g_softbody;
+    return g_softbody.maxDisplacement();
+}
+
+// ---- File operations ----
+#ifdef _WIN32
+#include <commdlg.h>
+#endif
+static thread_local std::string s_fileDialogBuf;
+static const char* cb_file_save_dialog(const char* filter, const char* defaultName) {
+#ifdef _WIN32
+    OPENFILENAMEA ofn = {};
+    char szFile[MAX_PATH] = "";
+    if (defaultName) strncpy(szFile, defaultName, MAX_PATH - 1);
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFile = szFile;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrFilter = filter ? filter : "All Files\0*.*\0";
+    ofn.nFilterIndex = 1;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (GetSaveFileNameA(&ofn)) {
+        s_fileDialogBuf = szFile;
+        return s_fileDialogBuf.c_str();
+    }
+#endif
+    return nullptr;
+}
+static const char* cb_file_open_dialog(const char* filter) {
+#ifdef _WIN32
+    OPENFILENAMEA ofn = {};
+    char szFile[MAX_PATH] = "";
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFile = szFile;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrFilter = filter ? filter : "All Files\0*.*\0";
+    ofn.nFilterIndex = 1;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (GetOpenFileNameA(&ofn)) {
+        s_fileDialogBuf = szFile;
+        return s_fileDialogBuf.c_str();
+    }
+#endif
+    return nullptr;
+}
+static const char* cb_get_current_file_path() {
+    return g_viewer.currentSource.c_str();
+}
+static void cb_navigate_file(int delta) {
+    // Trigger navigation via viewer
+    g_viewer.needsUpdate = true;
+}
+static int cb_get_file_count() {
+    return (int)g_viewer.images.size();
+}
+static int cb_get_current_file_index() {
+    return g_viewer.images.currentIndex();
+}
+
+// ---- Clipboard ----
+static bool cb_clipboard_copy_image(const uint8_t* rgba, int w, int h) {
+    // TODO: implement DIB clipboard copy
+    return false;
+}
+static void cb_clipboard_copy_text(const char* text) {
+#ifdef _WIN32
+    if (!text) return;
+    extern HWND g_hwnd;
+    if (!OpenClipboard(g_hwnd)) return;
+    EmptyClipboard();
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, strlen(text) + 1);
+    if (hMem) {
+        char* p = (char*)GlobalLock(hMem);
+        strcpy(p, text);
+        GlobalUnlock(hMem);
+        SetClipboardData(CF_TEXT, hMem);
+    }
+    CloseClipboard();
+#endif
+}
+static const char* cb_clipboard_get_text() {
+#ifdef _WIN32
+    extern HWND g_hwnd;
+    static std::string s_clipText;
+    if (!OpenClipboard(g_hwnd)) return nullptr;
+    HANDLE hData = GetClipboardData(CF_TEXT);
+    if (hData) {
+        char* pszText = (char*)GlobalLock(hData);
+        if (pszText) {
+            s_clipText = pszText;
+            GlobalUnlock(hData);
+            CloseClipboard();
+            return s_clipText.c_str();
+        }
+    }
+    CloseClipboard();
+#endif
+    return nullptr;
+}
+
+// ---- System info ----
+static const char* cb_get_icc_version() {
+    return "1.2.12";
+}
+static const char* cb_get_exe_dir() {
+    static std::string s_exeDir;
+    if (s_exeDir.empty()) {
+#ifdef _WIN32
+        char path[MAX_PATH];
+        if (GetModuleFileNameA(nullptr, path, MAX_PATH) > 0) {
+            s_exeDir = std::string(fs::path(path).parent_path().string());
+        }
+#endif
+    }
+    return s_exeDir.c_str();
+}
+static const char* cb_get_config_dir() {
+    return cb_get_exe_dir();  // Same as exe dir for now
+}
 
 PluginHost& PluginHost::instance() {
     static PluginHost inst;
@@ -412,6 +794,80 @@ void PluginHost::buildHostApi() {
     m_hostApi->get_plugin_name = cb_get_plugin_name;
     m_hostApi->get_original_pixels = cb_get_original_pixels;
     m_hostApi->set_busy_state = cb_set_busy_state;
+
+    // v4 additions — command line
+    m_hostApi->get_argc = cb_get_argc;
+    m_hostApi->get_argv = cb_get_argv;
+    m_hostApi->has_arg = cb_has_arg;
+    m_hostApi->get_arg_value = cb_get_arg_value;
+
+    // v4 — file format registration
+    m_hostApi->register_format = cb_register_format;
+    m_hostApi->get_registered_formats = cb_get_registered_formats;
+    m_hostApi->is_format_supported = cb_is_format_supported;
+
+    // v4 — video control panel
+    m_hostApi->video_panel_show = cb_video_panel_show;
+    m_hostApi->video_panel_is_visible = cb_video_panel_is_visible;
+    m_hostApi->video_panel_get_rect = cb_video_panel_get_rect;
+    m_hostApi->video_set_speed = cb_video_set_speed;
+    m_hostApi->video_get_speed = cb_video_get_speed;
+    m_hostApi->video_set_loop = cb_video_set_loop;
+    m_hostApi->video_get_loop = cb_video_get_loop;
+    m_hostApi->video_set_paused = cb_video_set_paused;
+    m_hostApi->video_is_paused = cb_video_is_paused;
+    m_hostApi->video_frame_step = cb_video_frame_step;
+    m_hostApi->video_get_frame_size = cb_video_get_frame_size;
+    m_hostApi->video_track_count = cb_video_track_count;
+    m_hostApi->video_track_info = cb_video_track_info;
+    m_hostApi->video_set_sid = cb_video_set_sid;
+    m_hostApi->video_get_sid = cb_video_get_sid;
+    m_hostApi->video_set_aid = cb_video_set_aid;
+    m_hostApi->video_get_aid = cb_video_get_aid;
+    m_hostApi->video_tracks_json = cb_video_tracks_json;
+
+    // v4 — display content control
+    m_hostApi->set_display_override = cb_set_display_override;
+    m_hostApi->clear_display_override = cb_clear_display_override;
+    m_hostApi->is_display_overridden = cb_is_display_overridden;
+    m_hostApi->create_dx11_texture = cb_create_dx11_texture;
+    m_hostApi->destroy_texture = cb_destroy_texture;
+    m_hostApi->set_display_texture = cb_set_display_texture;
+    m_hostApi->get_dx11_device = cb_get_dx11_device;
+
+    // v4 — physics system
+    m_hostApi->physics_set_enabled = cb_physics_set_enabled;
+    m_hostApi->physics_is_enabled = cb_physics_is_enabled;
+    m_hostApi->physics_get_params = cb_physics_get_params;
+    m_hostApi->physics_set_params = cb_physics_set_params;
+    m_hostApi->physics_get_mesh_divisions = cb_physics_get_mesh_divisions;
+    m_hostApi->physics_get_particle_count = cb_physics_get_particle_count;
+    m_hostApi->physics_get_positions = cb_physics_get_positions;
+    m_hostApi->physics_get_velocities = cb_physics_get_velocities;
+    m_hostApi->physics_apply_force = cb_physics_apply_force;
+    m_hostApi->physics_apply_impulse = cb_physics_apply_impulse;
+    m_hostApi->physics_poke = cb_physics_poke;
+    m_hostApi->physics_reset = cb_physics_reset;
+    m_hostApi->physics_set_wind = cb_physics_set_wind;
+    m_hostApi->physics_max_displacement = cb_physics_max_displacement;
+
+    // v4 — file operations
+    m_hostApi->file_save_dialog = cb_file_save_dialog;
+    m_hostApi->file_open_dialog = cb_file_open_dialog;
+    m_hostApi->get_current_file_path = cb_get_current_file_path;
+    m_hostApi->navigate_file = cb_navigate_file;
+    m_hostApi->get_file_count = cb_get_file_count;
+    m_hostApi->get_current_file_index = cb_get_current_file_index;
+
+    // v4 — clipboard
+    m_hostApi->clipboard_copy_image = cb_clipboard_copy_image;
+    m_hostApi->clipboard_copy_text = cb_clipboard_copy_text;
+    m_hostApi->clipboard_get_text = cb_clipboard_get_text;
+
+    // v4 — system info
+    m_hostApi->get_icc_version = cb_get_icc_version;
+    m_hostApi->get_exe_dir = cb_get_exe_dir;
+    m_hostApi->get_config_dir = cb_get_config_dir;
 }
 
 // ============================================================================
@@ -594,6 +1050,43 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         dbgPrint("[Plugin] Image processing plugin registered: %s\n", p.name.c_str());
     }
 
+    // v4: File format plugin
+    if (api->category == ICC_CAT_FILE_FORMAT && api->funcs) {
+        const auto* fff = static_cast<const IccFileFormatPluginFuncs*>(api->funcs);
+        m_fileFormatFuncs = std::make_unique<IccFileFormatPluginFuncs>(*fff);
+        // Query supported extensions from the plugin
+        // Common formats to probe:
+        static const char* probeExts[] = {
+            ".heic", ".heif", ".avif", ".jxl", ".hif", ".webp", ".webm",
+            ".flac", ".ape", ".alac", ".m4a", ".ogg", ".opus", ".wav",
+            ".pdf", ".psd", ".tiff", ".dds", ".exr", ".hdr", ".raw",
+            ".cr2", ".nef", ".arw", ".dng", ".rbg", ".xcf"
+        };
+        for (auto ext : probeExts) {
+            if (fff->can_handle && fff->can_handle(ext)) {
+                registerExtension(ext);
+                int idx = (int)m_plugins.size() - 1;
+                m_extToPluginIdx[ext] = idx;
+                dbgPrint("[Plugin] File format plugin supports: %s\n", ext);
+            }
+        }
+        dbgPrint("[Plugin] File format plugin registered: %s\n", p.name.c_str());
+    }
+
+    // v4: Display/rendering plugin
+    if (api->category == ICC_CAT_RENDERER && api->funcs) {
+        const auto* df = static_cast<const IccDisplayPluginFuncs*>(api->funcs);
+        m_displayFuncs = std::make_unique<IccDisplayPluginFuncs>(*df);
+        dbgPrint("[Plugin] Display/rendering plugin registered: %s\n", p.name.c_str());
+    }
+
+    // v4: Physics plugin
+    if ((api->category == ICC_CAT_PHYSICS || api->category == ICC_CAT_SOFTBODY) && api->funcs) {
+        const auto* pf = static_cast<const IccPhysicsPluginFuncs*>(api->funcs);
+        m_physicsFuncs = std::make_unique<IccPhysicsPluginFuncs>(*pf);
+        dbgPrint("[Plugin] Physics plugin registered: %s\n", p.name.c_str());
+    }
+
     return ok;
 #else
     return false;
@@ -740,6 +1233,15 @@ bool PluginHost::load(bool mpvEnabled) {
 
         // 3. Python bridge (non-blocking: just probe DLL availability)
         initPython();
+
+        // v4: Mark scanning complete (after all plugins loaded + formats registered)
+        m_pluginsScanned.store(true, std::memory_order_release);
+        if (!m_registeredExtensions.empty()) {
+            dbgPrint("[Plugin] Scan complete, %zu custom format(s) registered: ",
+                     m_registeredExtensions.size());
+            for (auto& ext : m_registeredExtensions) dbgPrint("%s ", ext.c_str());
+            dbgPrint("\n");
+        }
     });
     m_scanThread.detach();
 
@@ -765,6 +1267,13 @@ void PluginHost::unload() {
     m_mpvFailed.store(false, std::memory_order_release);
     m_videoFuncs.reset();
     m_imgProcFuncs.reset();
+    m_fileFormatFuncs.reset();
+    m_displayFuncs.reset();
+    m_physicsFuncs.reset();
+    m_registeredExtensions.clear();
+    m_extToPluginIdx.clear();
+    m_displayOverrideActive = false;
+    m_displayOverridePixels.clear();
 }
 
 void PluginHost::toggleMpv(bool enabled) {
@@ -794,6 +1303,186 @@ void PluginHost::toggleMpv(bool enabled) {
         m_videoFuncs.reset();
         m_videoHandle = nullptr;
         m_mpvLoaded.store(false, std::memory_order_release);
+    }
+}
+
+// ============================================================================
+// v4 PluginHost method implementations
+// ============================================================================
+
+const IccFileFormatPluginFuncs* PluginHost::fileFormatFuncs() const {
+    return m_fileFormatFuncs.get();
+}
+
+const IccDisplayPluginFuncs* PluginHost::displayFuncs() const {
+    return m_displayFuncs.get();
+}
+
+const IccPhysicsPluginFuncs* PluginHost::physicsFuncs() const {
+    return m_physicsFuncs.get();
+}
+
+const IccFileFormatPluginFuncs* PluginHost::findFileFormatPlugin(const char* ext) const {
+    if (!ext) return nullptr;
+    // Convert to lowercase with dot
+    std::string e = ext;
+    if (e.empty()) return nullptr;
+    if (e[0] != '.') e = "." + e;
+    for (auto& c : e) c = (char)tolower(c);
+
+    auto it = m_extToPluginIdx.find(e);
+    if (it == m_extToPluginIdx.end()) return nullptr;
+    int idx = it->second;
+    if (idx < 0 || idx >= (int)m_plugins.size()) return m_fileFormatFuncs.get();
+    // Return the funcs from the specific plugin
+    const auto& p = m_plugins[idx];
+    if (p.api && p.api->funcs && p.category == ICC_CAT_FILE_FORMAT) {
+        return static_cast<const IccFileFormatPluginFuncs*>(p.api->funcs);
+    }
+    return m_fileFormatFuncs.get();
+}
+
+bool PluginHost::isExtensionSupported(const std::string& ext) const {
+    std::string e = ext;
+    if (e.empty()) return false;
+    if (e[0] != '.') e = "." + e;
+    for (auto& c : e) c = (char)tolower(c);
+    for (auto& reg : m_registeredExtensions) {
+        if (reg == e) return true;
+    }
+    return false;
+}
+
+void PluginHost::registerExtension(const std::string& ext) {
+    std::string e = ext;
+    if (e.empty()) return;
+    if (e[0] != '.') e = "." + e;
+    for (auto& c : e) c = (char)tolower(c);
+    // Avoid duplicates
+    for (auto& reg : m_registeredExtensions) {
+        if (reg == e) return;
+    }
+    m_registeredExtensions.push_back(e);
+}
+
+void PluginHost::setCommandLine(int argc, char** argv) {
+    m_cmdLineArgs.clear();
+    m_cmdLineArgPtrs.clear();
+    for (int i = 0; i < argc && argv && argv[i]; i++) {
+        m_cmdLineArgs.push_back(argv[i]);
+    }
+    for (auto& s : m_cmdLineArgs) {
+        m_cmdLineArgPtrs.push_back(s.c_str());
+    }
+}
+
+int PluginHost::getArgc() const {
+    return (int)m_cmdLineArgPtrs.size();
+}
+
+const char* PluginHost::getArgv(int index) const {
+    if (index < 0 || index >= (int)m_cmdLineArgPtrs.size()) return nullptr;
+    return m_cmdLineArgPtrs[index];
+}
+
+bool PluginHost::hasArg(const char* name) const {
+    if (!name) return false;
+    std::string flag = name;
+    if (flag[0] != '-') flag = "--" + flag;
+    for (auto& arg : m_cmdLineArgs) {
+        // Match --flag or --flag=anything
+        if (arg == flag) return true;
+        if (arg.size() > flag.size() && arg.compare(0, flag.size(), flag) == 0
+            && arg[flag.size()] == '=') return true;
+    }
+    return false;
+}
+
+const char* PluginHost::getArgValue(const char* key) const {
+    if (!key) return nullptr;
+    std::string flag = key;
+    if (flag[0] != '-') flag = "--" + flag;
+    for (auto& arg : m_cmdLineArgs) {
+        // Match --key=value
+        if (arg.size() > flag.size() + 1
+            && arg.compare(0, flag.size(), flag) == 0
+            && arg[flag.size()] == '=') {
+            size_t valStart = flag.size() + 1;
+            // Return pointer into the stored string
+            // Need to find the value part in m_cmdLineArgs (which owns the data)
+            // This is safe as long as m_cmdLineArgs is not modified
+            static thread_local std::string s_val;
+            s_val = arg.substr(valStart);
+            return s_val.c_str();
+        }
+    }
+    return nullptr;
+}
+
+// ---- Display override support ----
+bool PluginHost::setDisplayOverride(const uint8_t* rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return false;
+    int size = w * h * 4;
+    m_displayOverridePixels.resize(size);
+    memcpy(m_displayOverridePixels.data(), rgba, size);
+    m_displayOverrideW = w;
+    m_displayOverrideH = h;
+    m_displayOverrideActive = true;
+    g_viewer.needsUpdate = true;
+    return true;
+}
+
+void PluginHost::clearDisplayOverride() {
+    m_displayOverrideActive = false;
+    m_displayOverridePixels.clear();
+    m_displayOverrideW = 0;
+    m_displayOverrideH = 0;
+    g_viewer.needsUpdate = true;
+}
+
+const uint8_t* PluginHost::displayOverridePixels(int* w, int* h) const {
+    if (!m_displayOverrideActive) return nullptr;
+    if (w) *w = m_displayOverrideW;
+    if (h) *h = m_displayOverrideH;
+    return m_displayOverridePixels.data();
+}
+
+void PluginHost::setDisplayTextureHandle(unsigned int handle, int w, int h) {
+    m_displayTexHandle = handle;
+    m_displayTexW = w;
+    m_displayTexH = h;
+    g_viewer.needsUpdate = true;
+}
+
+void PluginHost::getDisplayTextureHandle(unsigned int* handle, int* w, int* h) const {
+    if (handle) *handle = m_displayTexHandle;
+    if (w) *w = m_displayTexW;
+    if (h) *h = m_displayTexH;
+}
+
+// ---- Physics plugin hooks ----
+bool PluginHost::hasCustomPhysics() const {
+    return m_physicsFuncs && m_physicsFuncs->custom_step;
+}
+
+bool PluginHost::customPhysicsStep(double curTime, float dt) {
+    if (!hasCustomPhysics()) return false;
+    extern SoftBodyDeformer g_softbody;
+    float* positions = g_softbody.particles.empty() ? nullptr : &g_softbody.particles[0].px;
+    float* velocities = nullptr;  // Velocities computed implicitly in Verlet
+    return m_physicsFuncs->custom_step(curTime, dt, positions, velocities,
+                                       (int)g_softbody.particles.size());
+}
+
+void PluginHost::physicsPreUpdate(double curTime, float dt) {
+    if (m_physicsFuncs && m_physicsFuncs->pre_update) {
+        m_physicsFuncs->pre_update(curTime, dt);
+    }
+}
+
+void PluginHost::physicsPostUpdate(double curTime, float dt) {
+    if (m_physicsFuncs && m_physicsFuncs->post_update) {
+        m_physicsFuncs->post_update(curTime, dt);
     }
 }
 

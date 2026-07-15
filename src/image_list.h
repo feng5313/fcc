@@ -29,11 +29,22 @@ public:
 
     static bool isImageFile(const fs::path& p);
     static bool isVideoFile(const fs::path& p);
+    static bool isMusicFile(const fs::path& p);
 
     /// 控制视频文件是否视为"图片"加入列表
     /// MPV插件不可用时应设为 false
     static void setIncludeVideos(bool v) { s_includeVideos = v; }
     static bool includeVideos() { return s_includeVideos; }
+
+    /// 控制音乐文件是否加入列表
+    /// 根据命令行参数类型决定
+    static void setIncludeMusic(bool v) { s_includeMusic = v; }
+    static bool includeMusic() { return s_includeMusic; }
+
+    /// 音乐独占模式：仅音乐文件加入列表（不包含图片/视频）
+    /// 命令行参数为音乐文件时启用
+    static void setMusicOnly(bool v) { s_musicOnly = v; }
+    static bool musicOnly() { return s_musicOnly; }
 
     int currentIndex() const { return currentIdx; }
     int setCurrentIndex(int idx);
@@ -59,9 +70,20 @@ public:
     // 如果删除的是当前项，当前索引指向下一项（或回绕）
     int removeAt(int idx);
 
+    /// 增量添加目录中匹配插件扩展名的文件（v4）
+    /// extraExts: 额外支持的扩展名列表（如 ".heic", ".avif"）
+    /// inputDir: 要扫描的目录
+    /// 返回新增的文件数
+    int addPluginFiles(const fs::path& inputDir, const std::vector<std::string>& extraExts);
+
+    /// 检查是否已包含某个路径（去重用）
+    bool contains(const fs::path& p) const;
+
 private:
     std::vector<ImageEntry> entries;
     std::vector<std::string> sources;  // EUI-NEO 图像源的绝对路径字符串
     int currentIdx = 0;
     static bool s_includeVideos;  // 默认 true（向后兼容）
+    static bool s_includeMusic;   // 默认 false，按命令行参数类型决定
+    static bool s_musicOnly;      // 默认 false，音乐独占模式
 };

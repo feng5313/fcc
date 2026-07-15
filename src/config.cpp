@@ -57,7 +57,7 @@ void IccConfig::load(const std::string& path) {
         else if (match("fit_margin") || match("fitmargin"))
             fitMargin = std::clamp((float)std::atof(val.c_str()), 0.0f, 0.5f);
         else if (match("min_scale") || match("minscale"))
-            minScale = std::max(0.01f, (float)std::atof(val.c_str()));
+            minScale = std::max(0.0001f, (float)std::atof(val.c_str()));
         else if (match("zoom_speed_factor") || match("zoomspeedfactor"))
             zoomSpeedFactor = (float)std::atof(val.c_str());
         else if (match("wheel_zoom_factor") || match("wheelzoomfactor"))
@@ -90,6 +90,10 @@ void IccConfig::load(const std::string& path) {
             alwaysOnTop = (toLower(val) == "true" || val == "1");
         else if (match("vsync") || match("vsync"))
             vsync = (toLower(val) == "true" || val == "1");
+        else if (match("show_fps") || match("showfps"))
+            showFps = (toLower(val) == "true" || val == "1");
+        else if (match("max_fps") || match("maxfps"))
+            maxFps = std::clamp(std::atoi(val.c_str()), 0, 200);
         else if (match("small_image_skip_ratio") || match("smallimageskipratio"))
             smallImageSkipRatio = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
         else if (match("bezier_control_points") || match("beziercontrolpoints"))
@@ -226,6 +230,12 @@ void IccConfig::load(const std::string& path) {
             jpegQuality = std::clamp(std::atoi(val.c_str()), 1, 100);
         else if (match("video_panel_height") || match("videopanelheight"))
             videoPanelHeight = std::clamp(std::atoi(val.c_str()), 24, 200);
+        else if (match("music_panel_auto_hide") || match("musicpanelautohide"))
+            musicPanelAutoHide = (toLower(val) == "true" || val == "1");
+        else if (match("music_info_bar") || match("musicinfobar"))
+            musicInfoBar = (toLower(val) == "true" || val == "1");
+        else if (match("media_volume") || match("mediavolume"))
+            mediaVolume = std::clamp(std::atoi(val.c_str()), 0, 100);
         else if (match("cursor_hide_delay") || match("cursorhidedelay"))
             cursorHideDelay = std::max(0.0f, (float)std::atof(val.c_str()));
         // 文件关联
@@ -237,6 +247,10 @@ void IccConfig::load(const std::string& path) {
             associateVideos = (toLower(val) == "true" || val == "1");
         else if (match("auto_associate_videos") || match("autoassociatevideos"))
             autoAssociateVideos = (toLower(val) == "true" || val == "1");
+        else if (match("associate_music") || match("associatemusic"))
+            associateMusic = (toLower(val) == "true" || val == "1");
+        else if (match("auto_associate_music") || match("autoassociatemusic"))
+            autoAssociateMusic = (toLower(val) == "true" || val == "1");
 
     }
 }
@@ -264,6 +278,8 @@ void IccConfig::save(const std::string& path) const {
     file << "zoom_anim_duration = " << zoomAnimDuration << "\n";
     file << "always_on_top = " << (alwaysOnTop ? "true" : "false") << "\n";
     file << "vsync = " << (vsync ? "true" : "false") << "\n";
+    file << "show_fps = " << (showFps ? "true" : "false") << "\n";
+    file << "max_fps = " << maxFps << "\n";
     file << "small_image_skip_ratio = " << smallImageSkipRatio << "\n";
     file << "bezier_control_points = " << bezierControlPoints << "\n";
     file << "bezier_handle_radius = " << bezierHandleRadius << "\n";
@@ -329,11 +345,16 @@ void IccConfig::save(const std::string& path) const {
     file << "sr_scale_factor = " << srScaleFactor << "\n";
     file << "jpeg_quality = " << jpegQuality << "\n";
     file << "video_panel_height = " << videoPanelHeight << "\n";
+    file << "music_panel_auto_hide = " << (musicPanelAutoHide ? "true" : "false") << "\n";
+    file << "music_info_bar = " << (musicInfoBar ? "true" : "false") << "\n";
+    file << "media_volume = " << mediaVolume << "\n";
     file << "cursor_hide_delay = " << cursorHideDelay << "\n";
     file << "associate_images = " << (associateImages ? "true" : "false") << "\n";
     file << "auto_associate_images = " << (autoAssociateImages ? "true" : "false") << "\n";
     file << "associate_videos = " << (associateVideos ? "true" : "false") << "\n";
     file << "auto_associate_videos = " << (autoAssociateVideos ? "true" : "false") << "\n";
+    file << "associate_music = " << (associateMusic ? "true" : "false") << "\n";
+    file << "auto_associate_music = " << (autoAssociateMusic ? "true" : "false") << "\n";
 
 }
 

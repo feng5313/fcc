@@ -69,8 +69,8 @@ void showImage(int idx) {
     v.rotAnimating = false;
     dbgPrint("[显示图片] idx=%d 旋转=%.0f 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
 
-    // 切换前保存当前视频播放位置
-    if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer && !v.currentSource.empty()) {
+    // 切换前保存当前视频/音乐播放位置
+    if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer && !v.currentSource.empty()) {
         double pos = v.videoPlayer->position();
         if (pos > 0) {
             v.videoPositions[v.currentSource] = pos;
@@ -82,6 +82,7 @@ void showImage(int idx) {
     }
 
     bool isVideo = ImageList::isVideoFile(v.images.entry(idx).path);
+    bool isMusic = ImageList::isMusicFile(v.images.entry(idx).path);
     bool isGif = false;
     {
         std::string ext = v.images.entry(idx).path.extension().string();
@@ -89,7 +90,7 @@ void showImage(int idx) {
         isGif = (ext == ".gif");
     }
 
-    if (isVideo || isGif) {
+    if (isVideo || isGif || isMusic) {
         double startTime = -1.0;
         bool startPaused = false;
         auto it = v.videoPositions.find(newSource);
@@ -105,10 +106,10 @@ void showImage(int idx) {
             // MPV插件已确认加载失败（DLL缺失/配置关闭）— 标记失败，不设置pending
             if (plugins().mpvFailed()) {
                 v.images.entry(idx).loadFailed = true;
-                dbgPrint("[显示图片] MPV插件不可用，跳过视频: %s\n", newSource.c_str());
+                dbgPrint("[显示图片] MPV插件不可用，跳过媒体: %s\n", newSource.c_str());
                 return;
             }
-            // MPV仍在异步加载中 — 延迟视频初始化，不阻塞主线程
+            // MPV仍在异步加载中 — 延迟初始化，不阻塞主线程
             v.pendingVideoInit = true;
             v.pendingVideoPath = newSource;
             v.pendingVideoStartTime = startTime;
@@ -117,10 +118,11 @@ void showImage(int idx) {
             v.pendingVideoIsGif = isGif;
             v.isVideo = isVideo;
             v.isAnimatedGif = isGif;
+            v.isMusic = isMusic;
             v.currentSource = newSource;
             v.videoFullscreen = false;
             v.needsUpdate = true;
-            dbgPrint("[显示图片] MPV插件加载中，视频初始化已延迟: %s\n", newSource.c_str());
+            dbgPrint("[显示图片] MPV插件加载中，媒体初始化已延迟: %s\n", newSource.c_str());
             goto skipVideoInit;
         }
 
@@ -143,20 +145,22 @@ void showImage(int idx) {
             dbgPrint("[显示图片] loadFile 失败: %s\n", newSource.c_str());
             return;
         }
-        // 不清除旧纹理/尺寸 — 保留上一张画面显示，等视频首帧就绪后原子切换
+        // 不清除旧纹理/尺寸 — 保留上一张画面显示，等媒体首帧就绪后原子切换
         v.currentSource = newSource;
         v.images.entry(idx).loadFailed = false;
         v.imageDownsampled = false;
         v.isVideo = isVideo;
         v.isAnimatedGif = isGif;
+        v.isMusic = isMusic;
         v.videoFullscreen = false;
         v.needsUpdate = true;
-        dbgPrint("[显示图片] 视频 loadFile: %s\n", newSource.c_str());
+        dbgPrint("[显示图片] 媒体 loadFile: %s (music=%d)\n", newSource.c_str(), (int)isMusic);
     } else {
         GLTexture tex = loadTextureSync(newSource);
         if (tex.id) {
             v.isVideo = false;
             v.isAnimatedGif = false;
+            v.isMusic = false;
             v.pendingVideoInit = false;  // 取消延迟视频初始化
             if (v.videoPlayer) v.videoPlayer->setPaused(true);
             if (v.placeholderTexId) {
@@ -181,6 +185,7 @@ void showImage(int idx) {
         } else {
             v.isVideo = false;
             v.isAnimatedGif = false;
+            v.isMusic = false;
             v.pendingImagePath = newSource;
             v.pendingImageStartTime = v.currentTime;
             v.images.entry(idx).loadFailed = false;
@@ -225,7 +230,8 @@ void showImage(int idx) {
     auto preload = v.images.preloadOrder(dynPreload);
     for (int pidx : preload) enqueuePreload(v.images.source(pidx));
 
-    v.showInfoBar();
+    // 音乐文件不显示信息栏
+    if (!v.isMusic) v.showInfoBar();
 }
 
 void showImageSkipSmall(int direction) {
@@ -238,6 +244,16 @@ void showImageSkipSmall(int direction) {
 // ============================================================================
 // 缩放操作
 // ============================================================================
+
+// 面板最小宽度对应的最低缩放倍率：面板缩到只剩电源按钮（无留白）时不可再缩
+static float minPanelScale(const ViewerState& v) {
+    if (v.baseW <= 0) return g_config.minScale;
+    // 电源按钮宽度 ≈ btnS = panelH - (progH+5) = panelH - 8
+    float btnS = (float)g_config.videoPanelHeight - 8.0f;
+    float minPanelW = btnS + 16.0f; // 电源按钮 + 左右各8px边距
+    float s = minPanelW / v.baseW;
+    return std::max(s, g_config.minScale);
+}
 
 // 判断当前显示像素尺寸是否超过全屏，返回应限制的 scale
 static float clampZoomTarget(float from, float raw, const ViewerState& v) {
@@ -277,7 +293,7 @@ static float clampZoomTarget(float from, float raw, const ViewerState& v) {
 }
 
 void smoothZoomTo(float newTarget) {
-    newTarget = std::max(newTarget, g_config.minScale);
+    newTarget = std::max(newTarget, minPanelScale(g_viewer));
 
     auto& v = g_viewer;
     v.zoomAnimating = true; v.zoomAnimStartScale = v.scale; v.targetScale = newTarget;
@@ -293,7 +309,7 @@ void applyZoomFactor(float factor) {
     // 从实际 scale 出发计算，不用 targetScale（动画可能未到位）
     float raw = v.scale * factor;
     float target = clampZoomTarget(v.scale, raw, v);
-    target = std::max(target, g_config.minScale);
+    target = std::max(target, minPanelScale(v));
 
     v.zoomAnimStartScale = v.scale;
     v.targetScale = target;
@@ -308,7 +324,7 @@ void zoomAtMouse(float factor, double mouseX, double mouseY) {
     // 从实际 scale 出发计算，不用 targetScale（动画可能未到位）
     float raw = v.scale * factor;
     float targetScale = clampZoomTarget(v.scale, raw, v);
-    targetScale = std::max(targetScale, g_config.minScale);
+    targetScale = std::max(targetScale, minPanelScale(v));
 
 
     float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;
@@ -411,6 +427,7 @@ void tryCompletePendingVideo() {
 
     v.isVideo = v.pendingVideoIsVideo;
     v.isAnimatedGif = v.pendingVideoIsGif;
+    // 音乐状态保持不变（已由showImage设置）
     v.videoFullscreen = false;
     v.needsUpdate = true;
     v.pendingVideoInit = false;

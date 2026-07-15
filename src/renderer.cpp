@@ -11,8 +11,11 @@
 
 #include "plugins/plugin_host.h"
 #include "video_control_panel.h"
+#include "music_control_panel.h"
 #include "settings_ui.h"
 #include "i18n.h"
+#include "icc_png.h"
+#include "image_decoder.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -118,6 +121,9 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     if (!render::g_backend || g_mesh == render::INVALID_MESH) return;
     if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return;
     if (!v.textureId) return;
+
+    // 音乐模式：GPU shader 强制不透明（黑色区域不透明，忽略纹理alpha）
+    render::g_backend->setForceOpaque(v.isMusic);
 
     render::TexHandle tex = (render::TexHandle)(intptr_t)v.textureId;
     float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
@@ -298,14 +304,14 @@ void renderFrame() {
                      v.currentNaturalW, v.currentNaturalH);
         }
 
-        if (g_config.vsync) {
-            snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%%s%s",
-                     idx + 1, v.images.size(), fn.c_str(), typeTag,
-                     dimStr, actualZoom, volStr, posStr);
-        } else {
+        if (g_config.showFps) {
             snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%  %.0f FPS%s%s",
                      idx + 1, v.images.size(), fn.c_str(), typeTag,
                      dimStr, actualZoom, v.fps, volStr, posStr);
+        } else {
+            snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%%s%s",
+                     idx + 1, v.images.size(), fn.c_str(), typeTag,
+                     dimStr, actualZoom, volStr, posStr);
         }
         const char* resident = v.residentMode ? _(" [驻留]") : "";
         ImGui::GetWindowDrawList()->AddRectFilled(
@@ -408,10 +414,23 @@ void renderFrame() {
     ImGui::PopStyleVar(2);
 
     // 视频控制面板（独立窗口，在##icc End之后创建，确保z-order在##icc之上）
-    renderVideoControlPanel();
+    if (g_viewer.isMusic)
+        renderMusicControlPanel();
+    else
+        renderVideoControlPanel();
 
     // 设置窗口
     renderSettingsWindow();
+
+    // 音量持久化：运行时音量变化 → 异步保存到 icc.json（避免每帧写文件）
+    if (g_viewer.videoVolume != g_config.mediaVolume) {
+        g_config.mediaVolume = g_viewer.videoVolume;
+        static double s_lastVolSaveTime = 0;
+        if (g_viewer.currentTime - s_lastVolSaveTime > 1.0) { // 最多每秒保存一次
+            s_lastVolSaveTime = g_viewer.currentTime;
+            settingsSave();
+        }
+    }
 
     ImGui::Render();
 }
@@ -419,21 +438,84 @@ void renderFrame() {
 // ============================================================================
 // 视频帧渲染（mpv → GL 纹理 via FBO）
 // ============================================================================
+
+// ── 音乐默认显示纹理 (嵌入式 icc.png → 1280×720) ──
+#include "stb_image.h"
+
+static render::TexHandle s_musicDefaultTex = render::INVALID_TEX;
+static bool s_musicDefaultTried = false;
+
+static void ensureMusicDefaultTexture() {
+    if (s_musicDefaultTex != render::INVALID_TEX || s_musicDefaultTried) return;
+    s_musicDefaultTried = true;
+    if (!render::g_backend) return;
+
+    int w, h, ch;
+    stbi_uc* px = stbi_load_from_memory(icc_png_data, icc_png_size, &w, &h, &ch, 4);
+    if (!px) return;
+
+    const int dispW = 1280, dispH = 720;
+    std::vector<uint8_t> buf(dispW * dispH * 4, 0); // 黑色背景
+
+    // 按比例缩放并居中放置 icc.png
+    float scale = std::min((float)dispW / w, (float)dispH / h);
+    int sw = (int)(w * scale + 0.5f), sh = (int)(h * scale + 0.5f);
+    int ox = (dispW - sw) / 2, oy = (dispH - sh) / 2;
+    for (int y = 0; y < sh; y++) {
+        int sy = std::min((int)(y / scale), h - 1);
+        for (int x = 0; x < sw; x++) {
+            int sx = std::min((int)(x / scale), w - 1);
+            memcpy(&buf[(oy + y) * dispW * 4 + (ox + x) * 4],
+                   &px[sy * w * 4 + sx * 4], 4);
+        }
+    }
+    stbi_image_free(px);
+
+    s_musicDefaultTex = render::g_backend->createTexture(buf.data(), dispW, dispH);
+    dbgPrint("[音乐] 默认显示纹理已创建 (icc.png %dx%d → 1280x720)\n", w, h);
+}
+
+/// 设置音乐默认显示 (无封面时)
+static void setMusicDefaultDisplay(ViewerState& v) {
+    ensureMusicDefaultTexture();
+    if (s_musicDefaultTex == render::INVALID_TEX) return;
+
+    v.textureId = (ImTextureID)(uintptr_t)s_musicDefaultTex;
+    if (v.currentNaturalW != 1280 || v.currentNaturalH != 720) {
+        v.images.setDimensions(v.images.currentIndex(), 1280, 720);
+        if (!v.videoFullscreen) v.calcBaseSize(1280, 720);
+        v.currentTexW = 1280; v.currentTexH = 720;
+        v.currentNaturalW = 1280; v.currentNaturalH = 720;
+        v.imageDownsampled = false;
+    }
+    if (!v.dimsLoaded) { v.dimsLoaded = true; if (!v.isMusic) v.showInfoBar(); }
+    v.needsUpdate = true;
+}
+
 #ifdef ICC_USE_DX11
 // DX11 模式: 软件渲染 + 纹理上传
 void renderVideoFrame() {
     auto& v = g_viewer;
-    if (!v.videoPlayer || (!v.isVideo && !v.isAnimatedGif)) return;
+    if (!v.videoPlayer || (!v.isVideo && !v.isAnimatedGif && !v.isMusic)) return;
 
     int vw = v.videoPlayer->frameW();
     int vh = v.videoPlayer->frameH();
 
-    // 用视频尺寸确定 SW 渲染分辨率（尺寸未知时用临时值处理 mpv 事件）
-    int origW = vw > 0 ? vw : v.currentNaturalW;
-    int origH = vh > 0 ? vh : v.currentNaturalH;
-    int renderW = origW, renderH = origH;
-    if (origW <= 0 || origH <= 0) {
-        renderW = 1280; renderH = 720;  // 临时尺寸用于处理事件
+    // 渲染分辨率：使用帧原始尺寸（音乐封面也用原始分辨率，放大可见细节）
+    int renderW, renderH;
+    {
+        int origW = vw > 0 ? vw : v.currentNaturalW;
+        int origH = vh > 0 ? vh : v.currentNaturalH;
+        renderW = origW; renderH = origH;
+        if (origW <= 0 || origH <= 0) {
+            renderW = 1280; renderH = 720;  // 临时尺寸用于处理事件
+        }
+    }
+
+    // 安全上限：防止异常大的尺寸导致内存分配失败
+    if (renderW > 8192 || renderH > 8192) {
+        renderW = std::min(renderW, 8192);
+        renderH = std::min(renderH, 8192);
     }
 
     // 软件渲染缓冲区
@@ -441,11 +523,42 @@ void renderVideoFrame() {
     static render::TexHandle s_videoTex = render::INVALID_TEX;
     static int s_swW = 0, s_swH = 0;
 
-    if ((int)s_swPixels.size() < renderW * renderH * 4) {
-        s_swPixels.resize(renderW * renderH * 4);
+    // 音乐模式特殊处理：封面帧只渲染一次，之后不再覆盖
+    static bool s_musicHasCover = false;
+    static std::string s_musicCoverSource;
+    if (v.isMusic) {
+        // 切歌时重置封面状态
+        if (s_musicCoverSource != v.currentSource) {
+            s_musicHasCover = false;
+            s_musicCoverSource = v.currentSource;
+        }
+    } else {
+        s_musicHasCover = false;
+        s_musicCoverSource.clear();
     }
 
-    bool frameRendered = v.videoPlayer->renderToSW(s_swPixels.data(), renderW, renderH);
+    size_t needSize = (size_t)renderW * renderH * 4;
+    if (s_swPixels.size() < needSize) {
+        try {
+            s_swPixels.resize(needSize);
+        } catch (const std::exception& e) {
+            dbgPrint("[视频] SW缓冲区分配失败 %zux%u: %s\n", (size_t)renderW, (unsigned)renderH, e.what());
+            return;
+        }
+    }
+
+    bool frameRendered = false;
+    try {
+        frameRendered = v.videoPlayer->renderToSW(s_swPixels.data(), renderW, renderH);
+    } catch (const std::exception& e) {
+        dbgPrint("[视频] renderToSW 异常(已捕获): %s\n", e.what());
+    } catch (...) {
+        dbgPrint("[视频] renderToSW 未知异常(已捕获)\n");
+    }
+
+    if (v.isMusic && frameRendered) {
+        s_musicHasCover = true;
+    }
 
     if (frameRendered) {
         if (!render::g_backend) return;
@@ -457,10 +570,25 @@ void renderVideoFrame() {
         } else {
             render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
         }
-        // 原子切换：尺寸 + 纹理在同一帧更新，避免中间帧露出桌面
+        // 尺寸更新
         if (vw > 0 && vh > 0) {
-            // 只在视频尺寸真正变化时更新（不覆盖双击全屏的 baseW/baseH）
-            if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
+            if (v.isMusic) {
+                // 音乐模式：以1280x720为基准计算显示大小，保持封面长宽比
+                if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
+                    v.calcBaseSize(1280, 720);  // 基准显示大小（同原始行为）
+                    float coverAspect = (float)vw / (float)vh;
+                    float refAspect = v.baseW / v.baseH;
+                    if (coverAspect < refAspect)
+                        v.baseW = v.baseH * coverAspect;  // 封面更窄→缩窄宽度
+                    else
+                        v.baseH = v.baseW / coverAspect;  // 封面更宽→缩高度
+                    v.images.setDimensions(v.images.currentIndex(), vw, vh);
+                    v.currentTexW = vw; v.currentTexH = vh;
+                    v.currentNaturalW = vw; v.currentNaturalH = vh;
+                    v.imageDownsampled = false;
+                }
+            } else if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
+                // 视频：用实际帧尺寸
                 v.images.setDimensions(v.images.currentIndex(), vw, vh);
                 if (!v.videoFullscreen)
                     v.calcBaseSize(vw, vh);
@@ -472,23 +600,33 @@ void renderVideoFrame() {
         v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
         if (!v.dimsLoaded) {
             v.dimsLoaded = true;
-            v.showInfoBar();
+            if (!v.isMusic) v.showInfoBar();
         }
         v.needsUpdate = true;
+    } else if (v.isMusic && !s_musicHasCover) {
+        // 音乐文件无封面（mpv 无视频帧）→ 显示内联 icc.png
+        // 等待文件加载完成后再切换（duration > 0 表示已加载）
+        if (v.videoPlayer->duration() > 0) {
+            setMusicDefaultDisplay(v);
+        }
     }
 }
 #else
 void renderVideoFrame() {
     auto& v = g_viewer;
-    if (!v.videoPlayer || (!v.isVideo && !v.isAnimatedGif)) return;
+    if (!v.videoPlayer || (!v.isVideo && !v.isAnimatedGif && !v.isMusic)) return;
 
     int vw = v.videoPlayer->frameW();
     int vh = v.videoPlayer->frameH();
 
-    int renderW = vw > 0 ? vw : v.currentNaturalW;
-    int renderH = vh > 0 ? vh : v.currentNaturalH;
-    if (renderW <= 0 || renderH <= 0) {
-        renderW = 1280; renderH = 720;  // 临时尺寸用于处理 mpv 事件
+    // 渲染分辨率：使用帧原始尺寸（音乐封面也用原始分辨率）
+    int renderW, renderH;
+    {
+        renderW = vw > 0 ? vw : v.currentNaturalW;
+        renderH = vh > 0 ? vh : v.currentNaturalH;
+        if (renderW <= 0 || renderH <= 0) {
+            renderW = 1280; renderH = 720;
+        }
     }
 
     GLint prevViewport[4], prevTex2D, prevProg;
@@ -533,6 +671,20 @@ void renderVideoFrame() {
 
     bool frameRendered = v.videoPlayer->renderToFBO(renderFbo, renderW, renderH);
 
+    // 音乐模式特殊处理：封面帧只渲染一次，之后不再覆盖
+    static bool s_musicHasCoverGL = false;
+    static std::string s_musicCoverSourceGL;
+    if (v.isMusic) {
+        if (s_musicCoverSourceGL != v.currentSource) {
+            s_musicHasCoverGL = false;
+            s_musicCoverSourceGL = v.currentSource;
+        }
+        if (frameRendered) s_musicHasCoverGL = true;
+    } else {
+        s_musicHasCoverGL = false;
+        s_musicCoverSourceGL.clear();
+    }
+
     if (frameRendered) {
         if (stagingTex != 0) {
             if (s_videoTex) glDeleteTextures(1, &s_videoTex);
@@ -540,9 +692,25 @@ void renderVideoFrame() {
             s_videoTex = stagingTex; s_videoFbo = stagingFbo;
             s_videoW = renderW; s_videoH = renderH;
         }
-        // 原子切换：尺寸 + 纹理在同一帧更新
+        // 尺寸更新
         if (vw > 0 && vh > 0) {
-            if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
+            if (v.isMusic) {
+                // 音乐模式：以1280x720为基准计算显示大小，保持封面长宽比
+                if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
+                    v.calcBaseSize(1280, 720);
+                    float coverAspect = (float)vw / (float)vh;
+                    float refAspect = v.baseW / v.baseH;
+                    if (coverAspect < refAspect)
+                        v.baseW = v.baseH * coverAspect;
+                    else
+                        v.baseH = v.baseW / coverAspect;
+                    v.images.setDimensions(v.images.currentIndex(), vw, vh);
+                    v.currentTexW = vw; v.currentTexH = vh;
+                    v.currentNaturalW = vw; v.currentNaturalH = vh;
+                    v.imageDownsampled = false;
+                }
+            } else if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
+                // 视频：用实际帧尺寸
                 v.images.setDimensions(v.images.currentIndex(), vw, vh);
                 if (!v.videoFullscreen)
                     v.calcBaseSize(vw, vh);
@@ -554,12 +722,16 @@ void renderVideoFrame() {
         v.textureId = (ImTextureID)(intptr_t)s_videoTex;
         if (!v.dimsLoaded) {
             v.dimsLoaded = true;
-            v.showInfoBar();
+            if (!v.isMusic) v.showInfoBar();
         }
         v.needsUpdate = true;
     } else {
         if (stagingTex) glDeleteTextures(1, &stagingTex);
         if (stagingFbo) myGlDeleteFramebuffers(1, &stagingFbo);
+        // 音乐文件无封面 → 显示内联 icc.png
+        if (v.isMusic && !s_musicHasCoverGL && v.videoPlayer->duration() > 0) {
+            setMusicDefaultDisplay(v);
+        }
     }
 
     glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);

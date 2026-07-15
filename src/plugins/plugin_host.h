@@ -57,6 +57,24 @@ public:
     // Get image proc plugin funcs
     const IccImageProcPluginFuncs* imageProcFuncs() const;
 
+    // ---- v4: New plugin type accessors ----
+    // Get file format plugin funcs
+    const IccFileFormatPluginFuncs* fileFormatFuncs() const;
+    // Get display plugin funcs
+    const IccDisplayPluginFuncs* displayFuncs() const;
+    // Get physics plugin funcs
+    const IccPhysicsPluginFuncs* physicsFuncs() const;
+    // Find file format plugin that can handle a given extension
+    const IccFileFormatPluginFuncs* findFileFormatPlugin(const char* ext) const;
+    // Check if any plugin supports a given file extension
+    bool isExtensionSupported(const std::string& ext) const;
+    // Get all plugin-registered extensions
+    const std::vector<std::string>& registeredExtensions() const { return m_registeredExtensions; }
+    // Register a file extension (called by host API callback)
+    void registerExtension(const std::string& ext);
+    // Set command line arguments (called once at startup)
+    void setCommandLine(int argc, char** argv);
+
     // ---- Host API (for building callback table) ----
     const IccHostApi* hostApi() const { return m_hostApi.get(); }
 
@@ -141,6 +159,32 @@ public:
     void registerUIDraw(void(*callback)(void*), void* userdata);
     void registerInput(bool(*callback)(int,int,int,int,int,void*), void* userdata);
 
+    // ---- v4: Display override support ----
+    bool setDisplayOverride(const uint8_t* rgba, int w, int h);
+    void clearDisplayOverride();
+    bool isDisplayOverridden() const { return m_displayOverrideActive; }
+    const uint8_t* displayOverridePixels(int* w, int* h) const;
+    void setDisplayTextureHandle(unsigned int handle, int w, int h);
+    void getDisplayTextureHandle(unsigned int* handle, int* w, int* h) const;
+
+    // ---- v4: Physics plugin hooks ----
+    bool hasCustomPhysics() const;
+    bool customPhysicsStep(double curTime, float dt);
+    void physicsPreUpdate(double curTime, float dt);
+    void physicsPostUpdate(double curTime, float dt);
+
+    // ---- v4: Command line access ----
+    int getArgc() const;
+    const char* getArgv(int index) const;
+    bool hasArg(const char* name) const;
+    const char* getArgValue(const char* key) const;
+
+    // ---- v4: Plugin scan completion detection ----
+    // Returns true when async plugin scanning has finished (all DLLs loaded)
+    bool pluginsScanned() const { return m_pluginsScanned.load(std::memory_order_acquire); }
+    // Returns true if any file format plugin registered custom extensions
+    bool hasCustomFormats() const { return !m_registeredExtensions.empty(); }
+
 private:
     PluginHost();
     ~PluginHost();
@@ -169,11 +213,26 @@ private:
     // Image proc plugin state
     std::unique_ptr<IccImageProcPluginFuncs> m_imgProcFuncs;
 
+    // v4: New plugin type states
+    std::unique_ptr<IccFileFormatPluginFuncs> m_fileFormatFuncs;
+    std::unique_ptr<IccDisplayPluginFuncs> m_displayFuncs;
+    std::unique_ptr<IccPhysicsPluginFuncs> m_physicsFuncs;
+
+    // Plugin-registered file extensions
+    std::vector<std::string> m_registeredExtensions;
+    // Extension → plugin index mapping (for file format plugins)
+    std::unordered_map<std::string, int> m_extToPluginIdx;
+
+    // Command line arguments (stored at startup for plugin access)
+    std::vector<std::string> m_cmdLineArgs;
+    std::vector<const char*> m_cmdLineArgPtrs;
+
     // Legacy state
     std::atomic<bool> m_mpvLoaded{false};
     std::atomic<bool> m_mpvLoading{false};
     std::atomic<bool> m_mpvFailed{false};
     std::atomic<bool> m_pluginsScanning{false};
+    std::atomic<bool> m_pluginsScanned{false};  // v4: all DLL scanning complete
     std::thread m_mpvThread;
     std::thread m_scanThread;
     std::mutex m_pluginsMutex;
@@ -201,6 +260,15 @@ private:
 
     // Menu items from plugins
     std::vector<MenuItem> m_menuItems;
+
+    // v4: Display override state
+    bool m_displayOverrideActive = false;
+    std::vector<uint8_t> m_displayOverridePixels;
+    int m_displayOverrideW = 0;
+    int m_displayOverrideH = 0;
+    unsigned int m_displayTexHandle = 0;
+    int m_displayTexW = 0;
+    int m_displayTexH = 0;
 
     std::string m_lastError;
 

@@ -150,9 +150,10 @@ void VideoPlayer::shutdown() {
 
 bool VideoPlayer::loadFile(const std::string& path, double startTime, bool startPaused) {
     if (!m_mpv) return false;
-    m_frameW = 0; m_frameH = 0; m_position = 0;
+    m_frameW = 0; m_frameH = 0; m_position = 0; m_duration = 0;
     m_fileLoaded = false; m_firstFrameReady = false; m_videoReconfigured = false;
     m_paused = false; m_pendingSeek = startTime; m_pendingPause = startPaused;
+    m_hasVideo = false; m_hasAudio = false; m_speed = 1.0;
 
     int unpause = 0;
     mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &unpause);
@@ -331,10 +332,9 @@ void VideoPlayer::setPaused(bool paused) {
 // ---- Track list ----
 int VideoPlayer::trackCount() {
     if (!m_mpv) return 0;
-    mpv_node node;
-    if (mpv_get_property(m_mpv, "track-list/count", MPV_FORMAT_INT64, &node) < 0) return 0;
-    int cnt = (int)node.u.int64;
-    return cnt;
+    int64_t cnt = 0;
+    if (mpv_get_property(m_mpv, "track-list/count", MPV_FORMAT_INT64, &cnt) < 0) return 0;
+    return (int)cnt;
 }
 
 bool VideoPlayer::trackInfo(int idx, char* type, int type_sz, int* id,
@@ -348,7 +348,9 @@ bool VideoPlayer::trackInfo(int idx, char* type, int type_sz, int* id,
     else type[0] = 0;
     // id
     snprintf(prop, sizeof(prop), "track-list/%d/id", idx);
-    mpv_get_property(m_mpv, prop, MPV_FORMAT_INT64, id);
+    int64_t trackId = 0;
+    mpv_get_property(m_mpv, prop, MPV_FORMAT_INT64, &trackId);
+    if (id) *id = (int)trackId;
     // title
     snprintf(prop, sizeof(prop), "track-list/%d/title", idx);
     char* tval = mpv_get_property_string(m_mpv, prop);
@@ -375,9 +377,9 @@ void VideoPlayer::setSid(int id) {
 
 int VideoPlayer::getSid() {
     if (!m_mpv) return 0;
-    mpv_node node;
-    if (mpv_get_property(m_mpv, "sid", MPV_FORMAT_INT64, &node) < 0) return 0;
-    return (int)node.u.int64;
+    int64_t val = 0;
+    if (mpv_get_property(m_mpv, "sid", MPV_FORMAT_INT64, &val) < 0) return 0;
+    return (int)val;
 }
 
 void VideoPlayer::setAid(int id) {
@@ -388,9 +390,9 @@ void VideoPlayer::setAid(int id) {
 
 int VideoPlayer::getAid() {
     if (!m_mpv) return 0;
-    mpv_node node;
-    if (mpv_get_property(m_mpv, "aid", MPV_FORMAT_INT64, &node) < 0) return 0;
-    return (int)node.u.int64;
+    int64_t val = 0;
+    if (mpv_get_property(m_mpv, "aid", MPV_FORMAT_INT64, &val) < 0) return 0;
+    return (int)val;
 }
 
 // ── 声道 ──

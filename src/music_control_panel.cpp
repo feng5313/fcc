@@ -1,0 +1,829 @@
+// ============================================================================
+// icc — 音乐播放控制面板 (ImGui)
+// 参照视频控制面板，适配音乐播放场景
+// 包含音乐列表按钮和弹出选歌小窗，列表循环
+// ============================================================================
+#define IMGUI_DEFINE_MATH_OPERATORS
+#include "music_control_panel.h"
+#include "viewer.h"
+#include "config.h"
+#include "video_player.h"
+#include "image_ops.h"
+#include "image_list.h"
+#include "platform_win32.h"
+#include "log.h"
+#include "i18n.h"
+
+#include "imgui.h"
+#include "imgui_internal.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <cstring>
+#include <vector>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+// ── 状态 ──
+static float s_alpha = 0.0f;
+static float s_lastMX = 0, s_lastMY = 0;
+static double s_lastMoveT = 0;
+static float s_pX=0, s_pY=0, s_pW=0, s_pH=0;
+// 音乐默认列表循环
+static int s_loopMode = 2;       // 0=不循环, 1=文件循环, 2=列表循环
+static bool s_loopApplied = false;
+static bool s_seeking = false;
+static double s_seekTarget = 0;
+static int s_seekHoldFrames = 0;
+static bool s_listPopupOpen = false;
+
+// 面板操作后自动进入驻留模式
+static void setPanelResident(ViewerState& v){
+    if(!v.residentMode){
+        v.residentMode=true;
+        setResidentMode(true);
+    }
+}
+
+static void fmtTime(double sec, char* buf, int sz) {
+    if (sec<0) sec=0;
+    int m=(int)(sec/60), s=(int)sec%60;
+    if (m >= 60) {
+        int h=m/60; m%=60;
+        snprintf(buf, sz, "%d:%02d:%02d", h, m, s);
+    } else {
+        snprintf(buf, sz, "%d:%02d", m, s);
+    }
+}
+
+static ImU32 cIc(int a){return IM_COL32(210,210,215,a);}
+static ImU32 cIcHi(int a){return IM_COL32(180,180,190,a);}
+static ImU32 cHov(int a){return IM_COL32(255,255,255,a*40/255);}
+static ImU32 cAct(int a){return IM_COL32(255,255,255,a*70/255);}
+
+enum IC{IC_Play,IC_Pause,IC_Prev,IC_Next,IC_RW,IC_FF,
+        IC_LoopNone,IC_LoopFile,IC_LoopList,IC_Volume,IC_Mute,IC_List};
+
+static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
+    ImGuiWindow* w=ImGui::GetCurrentWindow();
+    if(w->SkipItems) return false;
+    ImGuiID gid=w->GetID(id);
+    ImRect bb(w->DC.CursorPos,{w->DC.CursorPos.x+sz.x,w->DC.CursorPos.y+sz.y});
+    ImGui::ItemSize(sz,0);
+    if(!ImGui::ItemAdd(bb,gid)) return false;
+    bool hov,held; bool p=ImGui::ButtonBehavior(bb,gid,&hov,&held);
+    ImU32 bg=p?cAct(a):(hov?cHov(a):0);
+    ImDrawList* dl=w->DrawList;
+    if(bg) dl->AddRectFilled(bb.Min,bb.Max,bg,3.0f);
+    ImU32 col=hl?cIcHi(a):cIc(a);
+    float cx=bb.GetCenter().x,cy=bb.GetCenter().y;
+    float s=std::min(sz.x,sz.y)*0.35f;
+
+    auto P=[&](float sx,float sy)->ImVec2{
+        return {cx+(sx-12.0f)/12.0f*s, cy+(sy-12.0f)/12.0f*s};
+    };
+    auto tri=[&](float ox,float oy,bool r){
+        float h=s*0.75f;
+        if(r) dl->AddTriangleFilled({ox-s*0.5f,oy-h},{ox-s*0.5f,oy+h},{ox+s*0.6f,oy},col);
+        else  dl->AddTriangleFilled({ox+s*0.5f,oy-h},{ox+s*0.5f,oy+h},{ox-s*0.6f,oy},col);
+    };
+    auto vb=[&](float x,float y,float h,float w){
+        dl->AddRectFilled({x-w*0.5f,y-h},{x+w*0.5f,y+h},col);
+    };
+    switch(ic){
+    case IC_Play: tri(cx,cy,true); break;
+    case IC_Pause: vb(cx-s*0.3f,cy,s*0.6f,s*0.2f); vb(cx+s*0.3f,cy,s*0.6f,s*0.2f); break;
+    case IC_Prev: vb(cx-s*0.6f,cy,s*0.6f,s*0.15f); tri(cx+s*0.2f,cy,false); break;
+    case IC_Next: vb(cx+s*0.6f,cy,s*0.6f,s*0.15f); tri(cx-s*0.2f,cy,true); break;
+    case IC_RW: tri(cx-s*0.25f,cy,false); tri(cx+s*0.25f,cy,false); break;
+    case IC_FF: tri(cx-s*0.25f,cy,true); tri(cx+s*0.25f,cy,true); break;
+    case IC_LoopNone:
+    case IC_LoopFile:
+    case IC_LoopList:{
+        dl->AddTriangleFilled(P(21,6),P(17,2),P(17,10),col);
+        dl->AddQuadFilled(P(5,5),P(17.15,5),P(17.15,7),P(5,7),col);
+        dl->AddQuadFilled(P(5,7),P(7,7),P(7,11),P(5,11),col);
+        dl->AddTriangleFilled(P(3,18),P(7,14),P(7,22),col);
+        dl->AddQuadFilled(P(6.85,17),P(19,17),P(19,19),P(6.85,19),col);
+        dl->AddQuadFilled(P(17,13),P(19,13),P(19,17),P(17,17),col);
+        if(ic==IC_LoopFile){
+            float tk=s*0.085f;
+            dl->AddLine(P(11.5,10.5),P(11.5,13.5),col,tk);
+            dl->AddLine(P(11.5,13.5),P(13,13.5),col,tk);
+        }
+        if(ic==IC_LoopNone){
+            ImU32 red=IM_COL32(255,90,90,a);
+            dl->AddLine(P(5,19),P(19,5),red,s*0.13f);
+        }
+        break;
+    }
+    case IC_Volume:{
+        float cy3=cy+3.0f;
+        auto P3=[&](float sx,float sy)->ImVec2{
+            return {cx+(sx-12.0f)/12.0f*s, cy3+(sy-12.0f)/12.0f*s};
+        };
+        ImVec2 spk[]={P3(3,15),P3(3,9),P3(7,9),P3(12,4),P3(12,20),P3(7,15)};
+        dl->AddConvexPolyFilled(spk,6,col);
+        int segs=6;
+        for(int i=0;i<segs;i++){
+            float a0=-0.5f+1.0f*i/segs, a1=-0.5f+1.0f*(i+1)/segs;
+            float r=s*0.42f;
+            ImVec2 c=P3(14.5,12);
+            dl->AddLine({c.x+cosf(a0)*r,c.y+sinf(a0)*r},
+                        {c.x+cosf(a1)*r,c.y+sinf(a1)*r},col,s*0.085f);
+        }
+        for(int i=0;i<segs;i++){
+            float a0=-0.5f+1.0f*i/segs, a1=-0.5f+1.0f*(i+1)/segs;
+            float r=s*0.75f;
+            ImVec2 c=P3(14.5,12);
+            dl->AddLine({c.x+cosf(a0)*r,c.y+sinf(a0)*r},
+                        {c.x+cosf(a1)*r,c.y+sinf(a1)*r},col,s*0.085f);
+        }
+        break;
+    }
+    case IC_Mute:{
+        float cy3=cy+3.0f;
+        auto P3=[&](float sx,float sy)->ImVec2{
+            return {cx+(sx-12.0f)/12.0f*s, cy3+(sy-12.0f)/12.0f*s};
+        };
+        ImVec2 spk[]={P3(3,15),P3(3,9),P3(7,9),P3(12,4),P3(12,20),P3(7,15)};
+        dl->AddConvexPolyFilled(spk,6,col);
+        float tk=s*0.11f;
+        dl->AddLine(P3(15,8),P3(20,16),col,tk);
+        dl->AddLine(P3(15,16),P3(20,8),col,tk);
+        break;
+    }
+    case IC_List:{
+        // Material Design "queue_music"：三横线 + 音符
+        float tk=s*0.10f;
+        // 三条横线（左侧）
+        dl->AddLine(P(4,7),P(12,7),col,tk);
+        dl->AddLine(P(4,12),P(12,12),col,tk);
+        dl->AddLine(P(4,17),P(12,17),col,tk);
+        // 音符竖线（右侧）
+        dl->AddLine(P(17,6),P(17,18),col,tk);
+        // 音符顶部横线（旗）
+        dl->AddLine(P(17,6),P(20,6),col,tk);
+        // 音符头部（椭圆）
+        dl->AddEllipseFilled(P(15,18),{s*0.18f,s*0.14f},col,6);
+        break;
+    }
+    }
+    return p;
+}
+
+// 进度条
+static bool seekBar(const char* id, ImVec2 sz, double pos, double dur, int a, double* outSeek) {
+    ImGuiWindow* w=ImGui::GetCurrentWindow();
+    if(w->SkipItems) return false;
+    ImGuiID gid=w->GetID(id);
+    ImVec2 p=w->DC.CursorPos;
+    ImRect bb({p.x,p.y-6},{p.x+sz.x,p.y+sz.y+6});
+    ImGui::ItemSize(sz,0);
+    if(!ImGui::ItemAdd(bb,gid)) return false;
+    bool hov,held;
+    ImGui::ButtonBehavior(bb,gid,&hov,&held);
+    ImDrawList* dl=w->DrawList;
+    float ratio=(dur>0)?(float)(pos/dur):0; ratio=std::clamp(ratio,0.0f,1.0f);
+    dl->AddRectFilled({p.x,p.y},{p.x+sz.x,p.y+sz.y},IM_COL32(60,60,70,a),sz.y*0.5f);
+    if(ratio>0) dl->AddRectFilled({p.x,p.y},{p.x+sz.x*ratio,p.y+sz.y},IM_COL32(180,180,190,a),sz.y*0.5f);
+    if(hov){float mx=ImGui::GetIO().MousePos.x;float hr=std::clamp((mx-p.x)/sz.x,0.0f,1.0f);
+        dl->AddRectFilled({p.x+sz.x*hr-1,p.y-3},{p.x+sz.x*hr+1,p.y+sz.y+3},IM_COL32(255,255,255,a*60/255));}
+    float kx=p.x+sz.x*ratio,kr=(hov||held)?sz.y*1.8f:sz.y*1.3f;
+    dl->AddCircleFilled({kx,p.y+sz.y*0.5f},kr,IM_COL32(230,230,235,a));
+    if(hov&&held&&dur>0&&outSeek){
+        float mx=ImGui::GetIO().MousePos.x;
+        *outSeek=std::clamp((mx-p.x)/sz.x,0.0f,1.0f)*dur;
+        return true;
+    }
+    return false;
+}
+
+// 三角形音量条
+static bool volTri(const char* id, ImVec2 sz, int vol, int a, int* outVol) {
+    ImGuiWindow* w=ImGui::GetCurrentWindow();
+    if(w->SkipItems) return false;
+    ImGuiID gid=w->GetID(id);
+    ImVec2 p=w->DC.CursorPos;
+    ImRect bb(p,{p.x+sz.x,p.y+sz.y});
+    ImGui::ItemSize(sz,0);
+    if(!ImGui::ItemAdd(bb,gid)) return false;
+    bool hov,held;
+    ImGui::ButtonBehavior(bb,gid,&hov,&held);
+    ImDrawList* dl=w->DrawList;
+    float ratio=vol/100.0f;
+    float topY=p.y+5, btm=p.y+sz.y-4;
+    dl->AddTriangleFilled({p.x+1,btm},{p.x+sz.x-1,topY},{p.x+sz.x-1,btm},IM_COL32(60,60,70,a));
+    float fx=p.x+1+(sz.x-2)*ratio;
+    float fillTopY=btm-(btm-topY)*ratio;
+    if(ratio>0.01f)
+        dl->AddTriangleFilled({p.x+1,btm},{fx,fillTopY},{fx,btm},IM_COL32(180,180,190,a));
+    if(held){
+        float mx=ImGui::GetIO().MousePos.x;
+        float nr=std::clamp((mx-p.x-1)/(sz.x-2),0.0f,1.0f);
+        int nv=(int)(nr*100);
+        if(nv!=vol&&outVol){*outVol=nv;return true;}
+    }
+    return false;
+}
+
+void musicControlPanelRect(float&ox,float&oy,float&ow,float&oh){ox=s_pX;oy=s_pY;ow=s_pW;oh=s_pH;}
+bool musicControlPanelVisible(){return s_alpha>0.01f;}
+
+// 收集所有音乐文件索引（带缓存，避免每帧遍历）
+static std::vector<int> s_cachedMusicIndices;
+static size_t s_cachedImageListSize = 0;
+
+static const std::vector<int>& getMusicIndices() {
+    auto& v = g_viewer;
+    size_t curSize = v.images.size();
+    if (s_cachedImageListSize != curSize) {
+        // 列表变化时重新扫描
+        s_cachedImageListSize = curSize;
+        s_cachedMusicIndices.clear();
+        int n = (int)curSize;
+        for (int i = 0; i < n; i++) {
+            if (ImageList::isMusicFile(v.images.entry(i).path))
+                s_cachedMusicIndices.push_back(i);
+        }
+    }
+    return s_cachedMusicIndices;
+}
+
+// 跳转到指定方向的音乐文件
+static void skipMusic(int direction) {
+    auto& v = g_viewer;
+    const auto& musicIdx = getMusicIndices();
+    if (musicIdx.empty()) { showImageSkipSmall(direction); return; }
+    int curIdx = v.images.currentIndex();
+    // 找到当前在音乐列表中的位置
+    int pos = -1;
+    for (int i = 0; i < (int)musicIdx.size(); i++) {
+        if (musicIdx[i] == curIdx) { pos = i; break; }
+    }
+    if (pos < 0) { // 当前不是音乐文件，直接播放第一个
+        showImage(musicIdx[0]);
+        return;
+    }
+    int n = (int)musicIdx.size();
+    int nextPos = ((pos + direction) % n + n) % n;
+    showImage(musicIdx[nextPos]);
+}
+
+bool renderMusicControlPanel() {
+    auto& v=g_viewer;
+    bool isMedia=v.isMusic&&v.videoPlayer;
+    if(!isMedia){s_alpha=0;s_loopApplied=false;s_listPopupOpen=false;return false;}
+
+    // 首次加载音乐时应用默认循环模式（默认列表循环）
+    if(!s_loopApplied){
+        v.videoPlayer->setLoop(s_loopMode==1);
+        s_loopApplied=true;
+    }
+
+    // 列表循环模式：音乐结束时自动跳到下一首
+    // 使用冷却时间防止 stale event 导致的帧间重复触发
+    static double s_lastSkipTime = -10.0;
+    if(s_loopMode==2){
+        double dur=v.videoPlayer->duration();
+        double pos=v.videoPlayer->position();
+        if(dur>0 && pos>=dur-0.1 && !v.videoPlayer->isPaused()
+           && (v.currentTime - s_lastSkipTime) > 0.5){
+            s_lastSkipTime = v.currentTime;
+            dbgPrint("[音乐面板] 列表循环：当前歌曲结束，跳到下一首\n");
+            skipMusic(1);
+        }
+    }
+    // 不循环模式：结束时暂停
+    if(s_loopMode==0){
+        double dur=v.videoPlayer->duration();
+        double pos=v.videoPlayer->position();
+        if(dur>0 && pos>=dur-0.1 && !v.videoPlayer->isPaused()
+           && (v.currentTime - s_lastSkipTime) > 0.5){
+            s_lastSkipTime = v.currentTime;
+            v.videoPlayer->setPaused(true);
+        }
+    }
+
+    // 计算面板位置（音乐显示区域底部）
+    float dispW=v.baseW*v.scale, dispH=v.baseH*v.scale;
+    float imgCX=v.screenW*0.5f+v.offsetX, imgCY=v.screenH*0.5f+v.offsetY;
+    // 面板宽度 = min(图片显示宽度, 屏幕宽度)，不设下限
+    float panelX=imgCX-dispW*0.5f, panelW=std::min(dispW,(float)v.screenW);
+    float panelY=imgCY+dispH*0.5f;
+    float panelH=(float)g_config.videoPanelHeight;
+
+    if(panelY+panelH>v.screenH) panelY=v.screenH-panelH;
+    if(panelY<0) panelY=0;
+    if(panelX<0){panelW+=panelX;panelX=0;}
+    if(panelX+panelW>v.screenW) panelW=v.screenW-panelX;
+    // 无任何面板最小宽度限制：跟随图片宽度自然缩小
+
+    s_pX=panelX; s_pY=panelY; s_pW=panelW; s_pH=panelH;
+
+    float mx=(float)v.lastMouseX, my=(float)v.lastMouseY;
+    float trigTop=panelY-panelH*0.8f;
+    bool mouseInTrig=(mx>=panelX&&mx<=panelX+panelW&&my>=trigTop&&my<=panelY+panelH);
+
+    if(std::abs(mx-s_lastMX)>1||std::abs(my-s_lastMY)>1) s_lastMoveT=v.currentTime;
+    s_lastMX=mx; s_lastMY=my;
+
+    // 音乐面板默认不自动隐藏（可配置）
+    bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    bool shouldShow;
+    if (g_config.musicPanelAutoHide) {
+        shouldShow = mouseInTrig;
+    } else if (lmbDown && s_alpha > 0.01f) {
+        shouldShow = false; // 按下鼠标拖拽时隐藏面板
+    } else {
+        shouldShow = true; // 默认始终显示
+    }
+    float tgt=shouldShow?1.0f:0.0f, spd=shouldShow?8.0f:4.0f;
+    s_alpha+=(tgt-s_alpha)*std::min(1.0f,spd*ImGui::GetIO().DeltaTime);
+    if(s_alpha<0.001f)s_alpha=0; if(s_alpha>0.999f)s_alpha=1;
+
+    static bool s_listPopupPrev=false;
+
+    float alpha=s_alpha;
+    int a=(int)(255*alpha);
+
+    bool invisible = (s_alpha < 0.01f) && !s_listPopupPrev;
+
+    ImGui::SetNextWindowPos({panelX, panelY});
+    ImGui::SetNextWindowSize({panelW, panelH});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
+
+    ImGuiWindowFlags panelFlags=
+        ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
+        ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar|
+        ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoCollapse|
+        ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoFocusOnAppearing|
+        ImGuiWindowFlags_NoBackground;
+    if(invisible) panelFlags|=ImGuiWindowFlags_NoMouseInputs;
+
+    ImGui::Begin("##mpanel", nullptr, panelFlags);
+
+    if(invisible){
+        ImGui::End();
+        ImGui::PopStyleVar(4);
+        return false;
+    }
+
+    s_listPopupPrev = ImGui::IsPopupOpen("##mlistpop");
+
+    if(s_listPopupPrev){
+        s_alpha=1.0f;
+        s_lastMoveT=v.currentTime;
+        a=255; alpha=1.0f;
+    }
+
+    ImDrawList* dl=ImGui::GetWindowDrawList();
+
+    // 背景
+    dl->AddRectFilled({panelX,panelY},{panelX+panelW,panelY+panelH},IM_COL32(10,10,15,(int)(220*alpha)));
+    dl->AddLine({panelX,panelY},{panelX+panelW,panelY},IM_COL32(80,80,90,(int)(120*alpha)),1.0f);
+
+    // ── 进度条 ──
+    float progY=panelY+3, progH=3, progPad=8;
+    float progW=panelW-progPad*2;
+
+    double dur=v.videoPlayer->duration();
+    double realPos=v.videoPlayer->position();
+    double curPos;
+    if(s_seeking){
+        curPos=s_seekTarget;
+    } else if(s_seekHoldFrames>0){
+        curPos=s_seekTarget;
+        s_seekHoldFrames--;
+        if(std::abs(realPos-s_seekTarget)<0.5) s_seekHoldFrames=0;
+    } else {
+        curPos=realPos;
+    }
+
+    ImGui::SetCursorScreenPos({panelX+progPad,progY});
+    double seekVal=-1;
+    if(seekBar("##msk",{progW,progH},curPos,dur,a,&seekVal)){
+        s_seeking=true; s_seekTarget=seekVal; setPanelResident(v);
+    }
+    if(s_seeking&&!ImGui::IsMouseDown(ImGuiMouseButton_Left)){
+        v.videoPlayer->seek(s_seekTarget);
+        s_seeking=false;
+        s_seekHoldFrames=10;
+        v.needsUpdate=true;
+        setPanelResident(v);
+    }
+
+    // ── 按钮行 ──
+    float availH=panelH-(progH+5);
+    float btnS=availH;
+    if(btnS<8) btnS=8;
+
+    // 字体大小跟随面板高度缩放（基准 btnS=32 → font 14/15/12）
+    float fontBase = std::max(8.0f, btnS*0.4375f);
+    float fontApp  = fontBase * 1.07f;
+    float fontVer  = fontBase * 0.857f;
+
+    float gap=2;
+    bool paused=v.videoPlayer->isPaused();
+
+    // ── 应用名+版本号 ──
+    std::string langCode = I18n::instance().currentLanguageCode();
+    const char* appName;
+    if (langCode == "zh_CN") appName = "爱看看";
+    else if (langCode == "zh_TW") appName = "愛看看";
+    else appName = "icc";
+    const char* appVer = "1.2.12";
+
+    ImGui::PushFont(nullptr, fontApp);
+    float appNameW = ImGui::CalcTextSize(appName).x;
+    ImGui::PopFont();
+    ImGui::PushFont(nullptr, fontVer);
+    float appVerW = ImGui::CalcTextSize(appVer).x;
+    ImGui::PopFont();
+    float appGap = ImGui::CalcTextSize(" ").x;
+    float appVerTotalW = appNameW + appGap + appVerW + 8.0f;
+
+    // ── 预计算各段宽度 ──
+    float volW=std::min(50.0f, std::max(30.0f, panelW*0.08f));
+    float pbS=btnS;
+    char t1[16],t2[16],tf[48]; fmtTime(curPos,t1,sizeof(t1)); fmtTime(dur,t2,sizeof(t2));
+    snprintf(tf,sizeof(tf),"%s/%s",t1,t2);
+    ImGui::PushFont(nullptr, fontBase);
+    ImFont* font=ImGui::GetFont();
+    float fs=ImGui::GetFontSize();
+    ImVec2 ts=font->CalcTextSizeA(fs,FLT_MAX,0.0f,tf);
+    float timeW=ts.x+8;
+    float fs2spd=fs;
+    ImVec2 maxSz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,"0.25x");
+    float spdBtnW=maxSz.x+16;
+    float powerBtnW = pbS;
+    float fs2=fs;
+    float appX = panelX + 8.0f;
+    float btnAreaW = panelX + panelW - 8.0f - appX;
+
+    // ══ 数据驱动响应式布局 ══
+    // 隐藏优先级：文件名(0) > 倍率(1) > 时间(2) > 快进快退(3) > 上一首下一首(4) > 循环(5) > 音量(6) > 静音(7) > 列表(8) > 应用名(9) > 所有空白(消除gap) > 播放/暂停(10) > 电源(永不隐藏)
+    struct Elem { int prio; float baseW; int gapCount; bool show; };
+    Elem elems[] = {
+        {3, btnS*2, 2, true},          // RW+FF
+        {4, btnS*2, 2, true},          // Prev+Next
+        {1, spdBtnW, 1, true},         // Speed
+        {2, timeW, 2, true},           // Time
+        {5, btnS, 1, true},            // Loop
+        {7, pbS, 1, true},             // Mute
+        {6, volW, 1, true},            // Volume
+        {8, pbS+8.0f, 1, true},        // List (+8 extra spacing)
+        {9, appVerTotalW, 0, true},    // App name+version
+        {10, pbS, 1, true},            // Play/Pause (最后隐藏)
+    };
+    float powerW = powerBtnW;
+
+    // 计算可见元素总宽度（给定gap值）
+    auto visWidth = [&](float g) {
+        float w = powerW;
+        for(auto& e : elems) if(e.show) w += e.baseW + e.gapCount * g;
+        return w;
+    };
+
+    // 文件名隐藏优先级最高：在贪心循环之前，用所有元素可见时的宽度判断
+    bool showFname = (btnAreaW - visWidth(gap)) >= 40;
+
+    // 阶段1：贪心隐藏普通元素 (prio 1~9)
+    for(int prio=1; prio<=9; prio++){
+        if(visWidth(gap) <= btnAreaW) break;
+        for(auto& e : elems) if(e.prio==prio){ e.show=false; break; }
+    }
+
+    // 阶段2：消除所有空白间隙（逐步减小gap到0）
+    if(visWidth(gap) > btnAreaW) {
+        if(visWidth(0) <= btnAreaW) {
+            float lo=0, hi=gap;
+            for(int i=0;i<12;i++){ float mid=(lo+hi)*0.5f; if(visWidth(mid)<=btnAreaW) lo=mid; else hi=mid; }
+            gap=lo;
+        } else { gap=0; }
+    }
+
+    // 阶段3：隐藏播放/暂停 (prio 10)
+    if(visWidth(gap) > btnAreaW) {
+        for(auto& e : elems) if(e.prio==10){ e.show=false; break; }
+    }
+
+    // 文件名可见宽度（showFname 已决定，不再重新评估）
+    float visFixedW = visWidth(gap);
+    float fnameMaxW = showFname ? (btnAreaW - visFixedW) : 0;
+
+    bool showAppName = elems[8].show;
+    float btnAreaStart = showAppName ? (appX + appVerTotalW) : appX;
+    float effAreaW = btnAreaW - (showAppName ? appVerTotalW : 0);
+    float totalW = visFixedW + (showFname ? std::min(fnameMaxW,270.0f) : 0);
+    float startX = btnAreaStart + (effAreaW - (totalW - (showAppName ? appVerTotalW : 0))) * 0.5f;
+    if(startX < btnAreaStart) startX = btnAreaStart;
+    float curX=startX;
+    float btnY=progY+progH+2;
+
+    // 提取可见性到命名变量（清晰可读）
+    bool showRwFf    = elems[0].show;
+    bool showPrevNext= elems[1].show;
+    bool showSpeed   = elems[2].show;
+    bool showTime    = elems[3].show;
+    bool showLoop    = elems[4].show;
+    bool showMute    = elems[5].show;
+    bool showVolume  = elems[6].show;
+    bool showList    = elems[7].show;
+    bool showPlay    = elems[9].show;
+
+    // ── 绘制应用名+版本号 ──
+    if(showAppName) {
+        float appY = btnY + btnS * 0.5f;
+        ImGui::PushFont(nullptr, fontApp);
+        float appNameH = ImGui::CalcTextSize(appName).y;
+        dl->AddText(ImGui::GetFont(), 15.0f, {appX, appY - appNameH * 0.5f}, IM_COL32(80, 220, 80, a), appName);
+        dl->AddText(ImGui::GetFont(), 15.0f, {appX + 1, appY - appNameH * 0.5f}, IM_COL32(80, 220, 80, a), appName);
+        ImGui::PopFont();
+        ImGui::PushFont(nullptr, fontVer);
+        float appVerH = ImGui::CalcTextSize(appVer).y;
+        dl->AddText(ImGui::GetFont(), 12.0f, {appX + appNameW + appGap, appY - appVerH * 0.5f}, IM_COL32(80, 160, 255, a), appVer);
+        ImGui::PopFont();
+    }
+
+    #define DO_BTN(nm,icon,act) { ImGui::SetCursorScreenPos({curX,btnY}); \
+        if(iconBtn(nm,icon,{btnS,btnS},a)){act;v.needsUpdate=true;setPanelResident(v);} curX+=btnS+gap; }
+
+    if(showPrevNext) DO_BTN("##mp",IC_Prev,skipMusic(-1))
+    if(showRwFf) DO_BTN("##mr",IC_RW,v.videoPlayer->seekRelative(-5.0))
+    // 播放/暂停
+    if(showPlay) {
+    ImGui::SetCursorScreenPos({curX,btnY});
+     if(iconBtn("##mpl",paused?IC_Play:IC_Pause,{pbS,pbS},a,paused)){v.videoPlayer->togglePause();v.needsUpdate=true;setPanelResident(v);}
+     curX+=pbS+gap;
+    }
+    if(showRwFf) DO_BTN("##mf",IC_FF,v.videoPlayer->seekRelative(5.0))
+    if(showPrevNext) DO_BTN("##mn",IC_Next,skipMusic(1))
+
+    // ── 时间 ──
+    if(showTime) {
+     curX+=gap;
+     dl->AddText(font,fs,{curX,btnY+btnS*0.5f-ts.y*0.5f},IM_COL32(190,190,200,a),tf);
+     curX+=timeW+gap;
+    }
+
+    // ── 速度 ──
+    if(showSpeed)
+    {static const double sp[]={0.25,0.5,0.75,1.0,1.25,1.5,2.0,3.0,4.0};
+     static const char* sl[]={"0.25x","0.50x","0.75x","1.00x","1.25x","1.50x","2.00x","3.00x","4.00x"};
+     double cur=v.videoPlayer->speed(); int si=3;
+     for(int i=0;i<9;i++)if(std::abs(cur-sp[i])<0.01){si=i;break;}
+     ImVec2 ssz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,sl[si]);
+     ImGuiID sgid=ImGui::GetID("##mspd");
+     ImRect sbb({curX,btnY},{curX+spdBtnW,btnY+btnS});
+     ImGui::ItemSize({spdBtnW,btnS},0);
+     if(ImGui::ItemAdd(sbb,sgid)){
+         bool shov,sheld; bool spressed=ImGui::ButtonBehavior(sbb,sgid,&shov,&sheld);
+         ImU32 sbg=spressed?cAct(a):(shov?cHov(a):0);
+         if(sbg) dl->AddRectFilled(sbb.Min,sbb.Max,sbg,3.0f);
+         dl->AddText(font,fs2spd,{curX+(spdBtnW-ssz.x)*0.5f,btnY+btnS*0.5f-ssz.y*0.5f},
+                     IM_COL32(190,190,200,a), sl[si]);
+         if(spressed) ImGui::OpenPopup("##mspdpop");
+     }
+     {float itemH=btnS; float popH=itemH*9;
+      ImGui::SetNextWindowPos({curX, btnY-popH}); ImGui::SetNextWindowSize({spdBtnW, popH});
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0}); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0); ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
+      ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
+      if(ImGui::BeginPopup("##mspdpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
+          for(int i=8;i>=0;i--){
+              bool isCur=(i==si);
+              ImVec2 ipos=ImGui::GetCursorScreenPos();
+              ImRect ibb(ipos,{ipos.x+spdBtnW,ipos.y+itemH});
+              ImGui::ItemSize({spdBtnW,itemH},0);
+              if(ImGui::ItemAdd(ibb,ImGui::GetID(sl[i]))){
+                  bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,ImGui::GetID(sl[i]),&ihov,&iheld);
+                  ImU32 ibg=iclicked?cAct(a):(ihov?cHov(a):0);
+                  ImDrawList* idl=ImGui::GetWindowDrawList();
+                  if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg);
+                  ImVec2 itsz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,sl[i]);
+                  ImU32 icol=isCur?IM_COL32(255,255,255,a):IM_COL32(190,190,200,a);
+                  idl->AddText(font,fs2spd,{ibb.Min.x+(spdBtnW-itsz.x)*0.5f,ibb.Min.y+itemH*0.5f-itsz.y*0.5f},icol,sl[i]);
+                  if(iclicked){v.videoPlayer->setSpeed(sp[i]);v.needsUpdate=true;ImGui::CloseCurrentPopup();setPanelResident(v);}
+              }
+          }
+          ImGui::EndPopup();
+      }
+      ImGui::PopStyleColor(); ImGui::PopStyleVar(4);}
+     curX+=spdBtnW+gap;}
+
+    // ── 循环按钮 ──
+    if(showLoop) {
+     IC loopIc = (s_loopMode==0)?IC_LoopNone:(s_loopMode==1)?IC_LoopFile:IC_LoopList;
+     ImGui::SetCursorScreenPos({curX,btnY});
+     if(iconBtn("##mlp",loopIc,{btnS,btnS},a,(s_loopMode>0))){
+         s_loopMode=(s_loopMode+1)%3;
+         v.videoPlayer->setLoop(s_loopMode==1);
+         v.needsUpdate=true;setPanelResident(v);
+     }
+     curX+=btnS+gap;
+    }
+
+    // ── 文件名 ──
+    if(showFname) {
+     const char* fname=v.currentSource.c_str();
+     const char* slash=strrchr(fname,'/');
+     const char* bslash=strrchr(fname,'\\');
+     if(bslash>slash) slash=bslash;
+     if(slash) fname=slash+1;
+     ImVec2 tsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,fname);
+     float maxW=fnameMaxW-4;
+     char disp[192];
+     if(tsz.x<=maxW){ strncpy(disp,fname,sizeof(disp)-1); disp[sizeof(disp)-1]=0; }
+     else {
+         float ellW=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,"...").x;
+         float avail=maxW-ellW; int len=(int)strlen(fname); int cutBytes=0;
+         for(int i=0;i<len;){
+             unsigned char c=(unsigned char)fname[i]; int charLen=1;
+             if(c>=0xF0)charLen=4; else if(c>=0xE0)charLen=3; else if(c>=0xC0)charLen=2;
+             if(i+charLen>len) break;
+             char tmp[192]; memcpy(tmp,fname,i+charLen); tmp[i+charLen]=0;
+             if(font->CalcTextSizeA(fs2,FLT_MAX,0.0f,tmp).x>avail) break;
+             cutBytes=i+charLen; i+=charLen;
+         }
+         snprintf(disp,sizeof(disp),"%.*s...",cutBytes,fname);
+     }
+     ImVec2 dsz=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,disp);
+     dl->AddText(font,fs2,{curX+2,btnY+btnS*0.5f-dsz.y*0.5f},IM_COL32(190,190,200,a),disp);
+     curX+=dsz.x+6;
+    }
+
+    // ── 静音 ──
+    if(showMute) {
+     ImGui::SetCursorScreenPos({curX,btnY});
+     if(iconBtn("##mmute",(v.videoVolume==0)?IC_Mute:IC_Volume,{pbS,pbS},a,(v.videoVolume==0))) {
+         if(v.videoVolume>0){v.videoVolume=0;v.videoPlayer->setVolume(0);}
+         else{v.videoVolume=50;v.videoPlayer->setVolume(50);}
+         v.needsUpdate=true;setPanelResident(v);
+     }
+     curX+=pbS+gap;
+    }
+    // ── 音量 ──
+    if(showVolume) {
+     ImGui::SetCursorScreenPos({curX,btnY});
+     {int newVol=-1;
+      volTri("##mvt",{volW,pbS},v.videoVolume,a,&newVol);
+      if(newVol>=0){v.videoVolume=newVol;v.videoPlayer->setVolume(newVol);v.needsUpdate=true;setPanelResident(v);}}
+     curX+=volW+gap;
+    }
+    // ── 列表 ──
+    if(showList) {
+     curX+=8.0f;
+     ImGui::SetCursorScreenPos({curX,btnY});
+     if(iconBtn("##ml",IC_List,{pbS,pbS},a)){ImGui::OpenPopup("##mlistpop");setPanelResident(v);}
+     curX+=pbS+gap;
+    }
+
+    // 电源按钮（红色字体，右对齐，点击退出）
+    {
+        float powerX = panelX + panelW - 8.0f - powerBtnW;
+        ImGui::SetCursorScreenPos({powerX, btnY});
+        ImGuiWindow* w = ImGui::GetCurrentWindow();
+        ImGuiID gid = w->GetID("##mpwr");
+        ImRect bb({powerX, btnY}, {powerX + powerBtnW, btnY + pbS});
+        ImGui::ItemSize({powerBtnW, pbS}, 0);
+        if (ImGui::ItemAdd(bb, gid)) {
+            bool hov, held; bool p = ImGui::ButtonBehavior(bb, gid, &hov, &held);
+            ImU32 bg = p ? cAct(a) : (hov ? cHov(a) : 0);
+            ImDrawList* dl2 = w->DrawList;
+            if (bg) dl2->AddRectFilled(bb.Min, bb.Max, bg, 3.0f);
+            float cx = bb.GetCenter().x, cy = bb.GetCenter().y;
+            float r = pbS * 0.252f;
+            ImU32 pwrCol = IM_COL32(178, 56, 56, a);
+            int segs = 24;
+            for (int i = 0; i < segs; i++) {
+                float a0 = -M_PI * 0.375f + M_PI * 1.75f * i / segs;
+                float a1 = -M_PI * 0.375f + M_PI * 1.75f * (i + 1) / segs;
+                dl2->AddLine({cx + cosf(a0) * r, cy + sinf(a0) * r},
+                             {cx + cosf(a1) * r, cy + sinf(a1) * r}, pwrCol, pbS * 0.08f);
+            }
+            dl2->AddLine({cx, cy - r * 0.35f}, {cx, cy - r * 1.2f}, pwrCol, pbS * 0.08f);
+            if (p) { v.shouldExit = true; }
+        }
+    }
+    ImGui::PopFont();
+
+    // ── 音乐列表面出小窗 ──
+    {
+     const auto& musicIdx = getMusicIndices();
+     int numMusic = (int)musicIdx.size();
+     if(numMusic > 0){
+          float popW = 280.0f;
+          float itemH = std::max(24.0f, btnS);
+          float popH = std::min(itemH * numMusic, itemH * 12.0f); // 最多12项可见
+          // 从列表按钮位置向上弹出，右对齐到列表按钮右侧
+          float popX = std::max(panelX + 8.0f, curX + pbS - popW);
+          float popY = btnY - popH - 2;
+          if(popY < 0) popY = panelY + panelH + 2; // 不够空间时向下弹出
+
+         ImGui::SetNextWindowPos({popX, popY});
+         ImGui::SetNextWindowSize({popW, popH});
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{4,2});
+         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,4);
+         ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(15,15,20,235));
+         if(ImGui::BeginPopup("##mlistpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
+              ImGuiWindowFlags_NoMove)){
+             ImFont* pfont=ImGui::GetFont();
+             float pfs=ImGui::GetFontSize();
+             int curIdx = v.images.currentIndex();
+             for(int mi : musicIdx){
+                 const char* fpath = v.images.source(mi).c_str();
+                 const char* slash=strrchr(fpath,'/');
+                 const char* bslash=strrchr(fpath,'\\');
+                 if(bslash>slash) slash=bslash;
+                 if(slash) fpath=slash+1;
+                 char label[256];
+                 snprintf(label,sizeof(label),"%s",fpath);
+                 bool isCur = (mi == curIdx);
+                 bool isPlaying = isCur && !paused;
+                 ImVec2 ipos=ImGui::GetCursorScreenPos();
+                 ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
+                 ImGuiID iid=ImGui::GetID((std::string("ml")+std::to_string(mi)).c_str());
+                 ImGui::ItemSize({popW-8,itemH},0);
+                 if(ImGui::ItemAdd(ibb,iid)){
+                     bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
+                     ImDrawList* idl=ImGui::GetWindowDrawList();
+                     ImU32 ibg;
+                     if(isCur) ibg=IM_COL32(40,60,100,200);
+                     else if(iclicked) ibg=cAct(255);
+                     else if(ihov) ibg=cHov(255);
+                     else ibg=0;
+                     if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
+                     // 播放图标
+                     float iconX = ibb.Min.x + 6;
+                     float iconCY = ibb.Min.y + itemH * 0.5f;
+                     ImU32 iconCol = isCur ? IM_COL32(80,220,80,255) : IM_COL32(160,160,170,255);
+                     if(isPlaying){
+                         // 撪放中：两条竖线
+                         idl->AddRectFilled({iconX,iconCY-5},{iconX+3,iconCY+5},iconCol);
+                         idl->AddRectFilled({iconX+5,iconCY-5},{iconX+8,iconCY+5},iconCol);
+                     } else if(isCur){
+                         // 当前但暂停：三角形
+                         idl->AddTriangleFilled({iconX,iconCY-5},{iconX,iconCY+5},{iconX+7,iconCY},iconCol);
+                     } else {
+                         // 未播放：小圆点
+                         idl->AddCircleFilled({iconX+3,iconCY},2,IM_COL32(120,120,130,200));
+                     }
+                     // 文件名
+                     ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,label);
+                     float maxTxtW = popW - 30;
+                     char dispLabel[256];
+                     if(tsz.x <= maxTxtW){
+                         strncpy(dispLabel,label,sizeof(dispLabel)-1);
+                         dispLabel[sizeof(dispLabel)-1]=0;
+                     } else {
+                         float ellW=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,"...").x;
+                         float avail=maxTxtW-ellW;
+                         int len=(int)strlen(label);
+                         int cutBytes=0;
+                         for(int i=0;i<len;){
+                             unsigned char c=(unsigned char)label[i];
+                             int charLen=1;
+                             if(c>=0xF0) charLen=4;
+                             else if(c>=0xE0) charLen=3;
+                             else if(c>=0xC0) charLen=2;
+                             if(i+charLen>len) break;
+                             char tmp[256]; memcpy(tmp,label,i+charLen); tmp[i+charLen]=0;
+                             if(pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,tmp).x>avail) break;
+                             cutBytes=i+charLen;
+                             i+=charLen;
+                         }
+                         snprintf(dispLabel,sizeof(dispLabel),"%.*s...",cutBytes,label);
+                     }
+                     ImU32 txtCol = isCur ? IM_COL32(80,220,80,255) : IM_COL32(190,190,200,255);
+                     idl->AddText(pfont,pfs,{iconX+16,iconCY-tsz.y*0.5f},txtCol,dispLabel);
+                     if(iclicked){
+                         showImage(mi);
+                         ImGui::CloseCurrentPopup();
+                         setPanelResident(v);
+                     }
+                 }
+             }
+             ImGui::EndPopup();
+         }
+         ImGui::PopStyleColor();
+         ImGui::PopStyleVar(4);
+     }
+    }
+
+    ImGui::End();
+    ImGui::PopStyleVar(4);
+
+    if(mouseInTrig){v.needsUpdate=true;s_lastMoveT=v.currentTime;}
+
+    return true;
+}

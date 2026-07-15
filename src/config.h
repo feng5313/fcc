@@ -8,7 +8,7 @@ struct IccConfig {
   float fitMargin = 0.1f; // 适配屏幕时的边距比例（0.1 = 90% 屏幕）
 
   // 缩放
-  float minScale = 0.1f;
+  float minScale = 0.001f;
   float zoomSpeedFactor = 1.03f;   // 滚轮缩放速度倍率
   float wheelZoomFactor = 1.15f;   // 滚轮缩放步进
   float keyboardZoomFactor = 1.2f; // 键盘缩放步进
@@ -33,6 +33,8 @@ struct IccConfig {
   // 窗口
   bool alwaysOnTop = false; // 窗口始终置顶
   bool vsync = true; // 垂直同步（true=开, false=关）
+  bool showFps = false; // 信息栏显示FPS
+  int maxFps = 60;      // 最大帧率（0或200=不限）
   float cursorHideDelay = 3.0f; // 鼠标静止后自动隐藏延迟（秒，0=禁用）
 
   // 小图跳过阈值（跳过小于当前图 50% 的图片）
@@ -105,6 +107,13 @@ struct IccConfig {
   // 视频控制面板高度（像素，鼠标悬停底部时显示）
   int videoPanelHeight = 32;
 
+  // 音乐控制面板自动隐藏（false=默认不隐藏）
+  bool musicPanelAutoHide = false;
+  bool musicInfoBar = true;       // 音乐模式显示信息栏（默认显示）
+
+  // 视频/音乐音量（持久化到 icc.json）
+  int mediaVolume = 50;
+
   // 驻留模式
   float residentHoldDuration = 0.5f; // 驻留模式左键长按触发时长(秒)
   float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按
@@ -145,6 +154,8 @@ struct IccConfig {
   bool autoAssociateImages = false; // 启动时自动注册图片关联
   bool associateVideos = false;   // 视频文件关联开关（即时生效，需MPV插件）
   bool autoAssociateVideos = false; // 启动时自动注册视频关联
+  bool associateMusic = false;   // 音乐文件关联开关（即时生效，需MPV插件）
+  bool autoAssociateMusic = false; // 启动时自动注册音乐关联
 
   void load(const std::string &path);
   void save(const std::string &path) const;

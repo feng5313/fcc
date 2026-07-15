@@ -45,14 +45,18 @@ VS_OUT main(VS_IN i, uint vid : SV_VertexID) {
 static const char* kPS = R"(
 Texture2D uTex : register(t0);
 SamplerState uSamp : register(s0);
-cbuffer PSConst : register(b0) { float uAlpha; float2 uShadowPad; float uShadowOpacity; };
+cbuffer PSConst : register(b0) { 
+    float uAlpha; float2 uShadowPad; float uShadowOpacity; 
+    float uForceOpaque; float3 _pad;
+};
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float4 main(PS_IN i) : SV_Target {
     float2 mn = uShadowPad; float2 mx = float2(1,1) - uShadowPad;
     bool in_ = (i.uv.x>=mn.x && i.uv.x<=mx.x && i.uv.y>=mn.y && i.uv.y<=mx.y);
     if (in_) {
         float2 tu = (i.uv - mn) / max(mx - mn, float2(0.0001,0.0001));
-        float4 c = uTex.Sample(uSamp, tu); float a = c.a * uAlpha;
+        float4 c = uTex.Sample(uSamp, tu);
+        float a = (uForceOpaque > 0.5) ? uAlpha : c.a * uAlpha;
         return float4(c.rgb * a, a);
     } else {
         float dx=0,dy=0;
@@ -117,6 +121,7 @@ public:
     void beginFrame() override { dx11BeginFrame(); }
     void endFrame() override {}
     void clear(float r, float g, float b, float a) override { dx11Clear(r, g, b, a); }
+    void setForceOpaque(bool v) override { m_forceOpaque = v ? 1.0f : 0.0f; }
 
     TexHandle createTexture(const uint8_t* rgba, int w, int h) override {
         if (!rgba || w <= 0 || h <= 0) return INVALID_TEX;
@@ -233,7 +238,7 @@ public:
         struct { float mvp[16]; } vsData; memcpy(vsData.mvp, mvp, 64);
         D3D11_MAPPED_SUBRESOURCE mp = {};
         if (SUCCEEDED(ctx->Map(m_cbufVS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &vsData, sizeof(vsData)); ctx->Unmap(m_cbufVS, 0); }
-        struct PSData { float a,padX,padY,so; } psData = { alpha, shadowPadX, shadowPadY, shadowOpacity };
+        struct PSData { float a,padX,padY,so,forceOpaque; float pad[3]; } psData = { alpha, shadowPadX, shadowPadY, shadowOpacity, m_forceOpaque };
         if (SUCCEEDED(ctx->Map(m_cbufPS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &psData, sizeof(psData)); ctx->Unmap(m_cbufPS, 0); }
 
         ctx->VSSetShader(m_vs, nullptr, 0); ctx->PSSetShader(m_ps, nullptr, 0);
@@ -293,6 +298,7 @@ private:
     ID3D11BlendState* m_blendState=nullptr; ID3D11SamplerState* m_samplerState=nullptr;
     ID3D11RasterizerState* m_rasterizerState=nullptr;
     ID3D11Buffer* m_cbufVS=nullptr; ID3D11Buffer* m_cbufPS=nullptr;
+    float m_forceOpaque = 0.0f;  // shader标志：强制不透明渲染
     std::unordered_map<MeshHandle, MeshInfo> m_meshes;
     std::unordered_map<MeshHandle, int> m_meshDiv;
     MeshHandle m_nextMeshId = 1;
@@ -321,7 +327,7 @@ private:
         cbd.Usage = D3D11_USAGE_DYNAMIC; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         cbd.ByteWidth = 64; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufVS);
-        cbd.ByteWidth = 16; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufPS);
+        cbd.ByteWidth = 32; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufPS);
         return true;
     }
 

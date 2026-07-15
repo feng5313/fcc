@@ -303,6 +303,11 @@ int main(int argc, char** argv) {
         }
     }
     ImageList::setIncludeVideos(mpvPluginAvailable);
+    // 音乐文件：仅当命令行参数是音乐文件时才加入列表
+    bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
+    ImageList::setIncludeMusic(mpvPluginAvailable && inputIsMusic);
+    // 音乐独占模式：不添加图片/视频到列表
+    ImageList::setMusicOnly(inputIsMusic);
 
     // ---- 图像列表 ----
     double tDirStart = platformGetTime();
@@ -321,8 +326,8 @@ int main(int argc, char** argv) {
     double tDirEnd = platformGetTime();
     if (g_viewer.images.empty()) {
         // 如果输入是视频文件且MPV不可用，给出明确提示
-        if (!mpvPluginAvailable && ImageList::isVideoFile(fs::path(pathArg)))
-            cliPrint("MPV插件不可用 (icc_mpv_plugin.dll)，无法播放视频: %s\n", pathArg.c_str());
+        if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) || ImageList::isMusicFile(utf8ToPath(pathArg))))
+            cliPrint("MPV插件不可用 (icc_mpv_plugin.dll)，无法播放媒体: %s\n", pathArg.c_str());
         else
             dbgPrint("未找到图片\n");
         return 1;
@@ -351,7 +356,8 @@ int main(int argc, char** argv) {
     startPreloader();
     std::string firstImageSource = g_viewer.images.source(g_viewer.images.currentIndex());
     bool firstIsVideo = ImageList::isVideoFile(g_viewer.images.entry(g_viewer.images.currentIndex()).path);
-    if (!firstIsVideo && !firstImageSource.empty()) {
+    bool firstIsMusic = ImageList::isMusicFile(g_viewer.images.entry(g_viewer.images.currentIndex()).path);
+    if (!firstIsVideo && !firstIsMusic && !firstImageSource.empty()) {
         enqueuePreload(firstImageSource);
     }
 
@@ -393,11 +399,6 @@ int main(int argc, char** argv) {
                  0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
 
-     // 应用 default_resident_mode 配置
-     if (g_config.defaultResidentMode) {
-         g_viewer.residentMode = true;
-         setResidentMode(true);
-     }
     // 注册原始鼠标滚轮输入
     RAWINPUTDEVICE rid = {};
     rid.usUsagePage = 0x01; rid.usUsage = 0x02;
@@ -470,6 +471,8 @@ int main(int argc, char** argv) {
     // ---- SR 超分辨率引擎 ----
     double tBackendEnd = platformGetTime();
     double tPluginStart = platformGetTime();
+    // Store command line arguments for plugin access (v4)
+    plugins().setCommandLine(argc, argv);
     plugins().load(g_config.mpvPluginEnabled);
 
     // ---- 多语言 + 设置UI初始化（轻量，不阻塞首图） ----
@@ -483,6 +486,20 @@ int main(int argc, char** argv) {
     }
 
     double tPluginEnd = platformGetTime();
+
+    // 应用驻留模式（必须在 settingsInit 之后，确保已从 icc.json 加载）
+    // 音乐文件默认开启驻留模式；或用户配置了 default_resident_mode
+    if (g_config.defaultResidentMode || inputIsMusic) {
+        g_viewer.residentMode = true;
+        setResidentMode(true);
+    }
+
+    // 音乐模式单实例：标记当前窗口为音乐模式，并终止其他音乐模式实例
+    if (inputIsMusic) {
+        SetPropW(g_hwnd, L"icc_music_mode", (HANDLE)1);
+        killMusicInstances();
+        dbgPrint("[icc] 音乐模式：已关闭其他音乐模式实例\n");
+    }
 
     // ---- 输入回调 ----
     registerInputCallbacks();
@@ -501,7 +518,7 @@ int main(int argc, char** argv) {
              (tLoadEnd - tStart) * 1000);
 
     if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty()
-        && !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
+        && !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic) {
         dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
         stopPreloader();
         return 1;
@@ -509,7 +526,7 @@ int main(int argc, char** argv) {
 
     g_viewer.startTime = platformGetTime();
     g_viewer.currentTime = g_viewer.startTime;
-    g_viewer.showInfoBar();
+    if (!inputIsMusic) g_viewer.showInfoBar();
 
     // ---- 文件关联注册（严格异步后台，绝不拖慢首图） ----
     // auto 开关是主动方：只要 auto=true 就注册，成功后回写 associate=true
@@ -543,6 +560,7 @@ int main(int argc, char** argv) {
     bool testOpenedSettings = false;
 
     while (running) {
+      try {
         double frameStart = platformGetTime();
 
         // Win32 消息泵
@@ -611,9 +629,55 @@ int main(int argc, char** argv) {
                     settingsSave();
                     dbgPrint("[关联] MPV插件加载失败，已自动取消视频关联\n");
                 }
+                if (g_config.associateMusic) {
+                    g_config.associateMusic = false;
+                    unregisterMusicFileAssociationsAsync();
+                    settingsSave();
+                    dbgPrint("[关联] MPV插件加载失败，已自动取消音乐关联\n");
+                }
             }
         }
 
+        // 音乐关联注册（与视频共用MPV检测状态）
+        static int s_musicAssocState = 0;
+        if (s_musicAssocState == 0 && s_mpvAssocState == 1) {
+            s_musicAssocState = 1;
+            if (g_config.autoAssociateMusic) {
+                std::string iccExe = getIccExePath();
+                if (!iccExe.empty()) {
+                    registerMusicFileAssociationsAsync(iccExe);
+                    if (!g_config.associateMusic) {
+                        g_config.associateMusic = true;
+                        settingsSave();
+                    }
+                }
+            }
+        }
+
+        // v4: Plugin file format integration — after plugins finish loading,
+        // scan directory for plugin-supported formats and add to image list
+        static bool s_pluginFormatsChecked = false;
+        if (!s_pluginFormatsChecked && plugins().pluginsScanned()) {
+            s_pluginFormatsChecked = true;
+            if (plugins().hasCustomFormats()) {
+                auto& registeredExts = plugins().registeredExtensions();
+                // Determine the directory to scan (same dir as the input file)
+                fs::path inputPath(pathArg);
+                fs::path scanDir;
+                if (fs::is_directory(inputPath)) {
+                    scanDir = inputPath;
+                } else {
+                    scanDir = inputPath.parent_path();
+                }
+                if (fs::is_directory(scanDir)) {
+                    int added = g_viewer.images.addPluginFiles(scanDir, registeredExts);
+                    if (added > 0) {
+                        dbgPrint("[icc] Plugin formats: added %d files from %s\n",
+                                 added, scanDir.string().c_str());
+                    }
+                }
+            }
+        }
         // 插件 update 回调
         if (!autoTest) plugins().update(curTime);
 
@@ -623,6 +687,7 @@ int main(int argc, char** argv) {
             if (tex.id) {
                 g_viewer.isVideo = false;
                 g_viewer.isAnimatedGif = false;
+                g_viewer.isMusic = false;
                 g_viewer.currentSource = g_viewer.pendingImagePath;
                 g_viewer.pendingImagePath.clear();
                 int idx = g_viewer.images.currentIndex();
@@ -652,7 +717,7 @@ int main(int argc, char** argv) {
             if (animating) g_viewer.showInfoBar();
             bool needsRefresh = g_viewer.infoBarVisible;
             bool pendingLoad = !g_viewer.pendingImagePath.empty();
-            bool videoPlaying = g_viewer.isVideo || g_viewer.isAnimatedGif;
+            bool videoPlaying = g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
             bool uiActive = isSettingsOpen();  // 设置窗口打开时必须持续渲染
             if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
                 !hasVisibleCurves && !needsRefresh && !pendingLoad && !softBodyActive && !videoPlaying && !uiActive) {
@@ -677,7 +742,14 @@ int main(int argc, char** argv) {
             if (frameDt > 0 && frameDt < 0.25f) {  // 限制最大步长防止卡顿后爆炸
                 s_physicsAccumulator += frameDt;
                 while (s_physicsAccumulator >= physicsFixedDt) {
-                    updateSoftBody((float)physicsFixedDt);
+                    // v4: Physics plugin pre-update hook
+                    plugins().physicsPreUpdate(curTime, (float)physicsFixedDt);
+                    // v4: Allow plugin to completely replace physics step
+                    if (!plugins().customPhysicsStep(curTime, (float)physicsFixedDt)) {
+                        updateSoftBody((float)physicsFixedDt);
+                    }
+                    // v4: Physics plugin post-update hook
+                    plugins().physicsPostUpdate(curTime, (float)physicsFixedDt);
                     s_physicsAccumulator -= physicsFixedDt;
                 }
             }
@@ -692,8 +764,30 @@ int main(int argc, char** argv) {
         dx11BeginFrame();
         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);  // 完全透明
 
-        // 视频：渲染 mpv 帧到纹理
-        if (g_viewer.videoPlayer && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+        // v4: Display plugin pre-render hook (can override display)
+        bool displayOverridden = plugins().isDisplayOverridden();
+        if (displayOverridden) {
+            int ovW, ovH;
+            const uint8_t* ovPixels = plugins().displayOverridePixels(&ovW, &ovH);
+            if (ovPixels && ovW > 0 && ovH > 0) {
+                // Upload override pixels as texture and display directly
+                GLTexture tex;
+                tex.w = ovW; tex.h = ovH;
+                tex.origW = ovW; tex.origH = ovH;
+                tex.id = dx11CreateTexture(ovPixels, ovW, ovH);
+                g_viewer.textureId = (ImTextureID)(intptr_t)tex.id;
+                g_viewer.currentTexW = ovW;
+                g_viewer.currentTexH = ovH;
+                g_viewer.imageDownsampled = false;
+                if (!g_viewer.dimsLoaded) {
+                    g_viewer.calcBaseSize(ovW, ovH);
+                    g_viewer.dimsLoaded = true;
+                }
+            }
+        }
+
+        // 媒体（视频/GIF/音乐）：渲染到纹理
+        if (!displayOverridden && g_viewer.videoPlayer && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
             renderVideoFrame();
         }
 
@@ -719,6 +813,27 @@ int main(int argc, char** argv) {
         // auto-test模式不等待vsync，最大化FPS
         if (g_config.vsync && !autoTest)
             dx11WaitForVBlank();
+
+        // 最大帧率限制（vsync之后，确保实际帧率不超maxFps）
+        // maxFps=0 或 200 表示不限帧率
+        if (!autoTest && !testAll && g_config.maxFps > 0 && g_config.maxFps < 200) {
+            double targetFrameTime = 1.0 / (double)g_config.maxFps;
+            double elapsed = platformGetTime() - frameStart;
+            if (elapsed < targetFrameTime) {
+                double sleepSec = targetFrameTime - elapsed;
+                std::this_thread::sleep_for(
+                    std::chrono::microseconds((long long)(sleepSec * 1e6)));
+            }
+        }
+      }  // end try
+      catch (const std::exception& e) {
+          dbgPrint("[icc] 主循环异常(已捕获): %s\n", e.what());
+          g_viewer.needsUpdate = true;  // 下一帧重试
+      }
+      catch (...) {
+          dbgPrint("[icc] 主循环未知异常(已捕获)\n");
+          g_viewer.needsUpdate = true;
+      }
     }
 
     // ============================================================================

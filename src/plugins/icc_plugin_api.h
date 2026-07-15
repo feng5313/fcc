@@ -1,21 +1,22 @@
 // ============================================================================
-// icc Plugin API v1 — Standard Third-Party Plugin Interface
+// icc Plugin API v4 - Standard Third-Party Plugin Interface
 //
 // Design principles:
-// 1. Pure DLL — no headers needed by plugin developers
+// 1. Pure DLL - no headers needed by plugin developers
 // 2. Plugin exports ONE function: icc_plugin_get_api() returning a struct
 // 3. Host provides an IccHostApi struct to the plugin for callbacks
 // 4. ABI stable via explicit C interface + version field
 //
 // Plugin lifecycle:
 //   1. Host LoadLibrary(plugin.dll)
-//   2. Host calls icc_plugin_get_api() → gets IccPluginApi struct
-//   3. Host calls api->init(hostApi) → plugin receives host callbacks
+//   2. Host calls icc_plugin_get_api() -> gets IccPluginApi struct
+//   3. Host calls api->init(hostApi) -> plugin receives host callbacks
 //   4. Host calls api->update() each frame (optional)
 //   5. Host calls api->shutdown() on unload
 //
 // Plugin categories (set via api->category field after init):
-//   video, image_processing, ui, input, softbody, renderer, custom
+//   video, image_processing, ui, input, softbody, renderer,
+//   python, file_format, audio, physics, custom
 // ============================================================================
 #pragma once
 #include <stdint.h>
@@ -28,7 +29,7 @@ extern "C" {
 // ============================================================================
 // API Version
 // ============================================================================
-#define ICC_PLUGIN_API_VERSION 3
+#define ICC_PLUGIN_API_VERSION 4
 
 // Plugin categories
 typedef enum {
@@ -40,6 +41,9 @@ typedef enum {
     ICC_CAT_SOFTBODY     = 5,   // Soft body physics
     ICC_CAT_RENDERER     = 6,   // Custom rendering hooks
     ICC_CAT_PYTHON       = 7,   // Python script bridge
+    ICC_CAT_FILE_FORMAT  = 8,   // File format decoder/encoder (images, docs, archives, etc.)
+    ICC_CAT_AUDIO        = 9,   // Audio playback/processing
+    ICC_CAT_PHYSICS      = 10,  // Full physics system takeover
     ICC_CAT_CUSTOM       = 99,  // Custom functionality
 } IccPluginCategory;
 
@@ -163,6 +167,134 @@ typedef struct IccHostApi {
     // name: identifier string, enables: true=busy/false=idle
     void (*set_busy_state)(const char* name, bool enabled);
 
+    // ---- v4 additions ----
+
+    // ---- Command line access ----
+    // Get number of command line arguments (including program path)
+    int  (*get_argc)();
+    // Get specific command line argument (index 0 = exe path), NULL if out of range
+    const char* (*get_argv)(int index);
+    // Check if a specific flag/option was passed (--flag or --flag=value)
+    bool (*has_arg)(const char* name);
+    // Get value for a --key=value style argument, NULL if not present
+    const char* (*get_arg_value)(const char* key);
+
+    // ---- File format registration ----
+    // Register a file extension as supported by this plugin
+    // ext: ".heic", ".avif", ".jxl" (with dot, case insensitive)
+    // category: 0=image, 1=video, 2=audio, 3=document/archive
+    // Returns true on success
+    bool (*register_format)(const char* ext, int category);
+    // Query all registered formats (returns count, fills buffer)
+    int  (*get_registered_formats)(char* outBuf, int bufSize);
+    // Check if a file extension is supported by any loaded plugin
+    bool (*is_format_supported)(const char* ext);
+
+    // ---- Video control panel access ----
+    // Show/hide the video control panel
+    void (*video_panel_show)(bool show);
+    // Check if video control panel is currently visible
+    bool (*video_panel_is_visible)();
+    // Get video panel rectangle (x, y, w, h on screen)
+    void (*video_panel_get_rect)(float* x, float* y, float* w, float* h);
+    // Set video player properties: speed, volume, loop, pause state
+    void (*video_set_speed)(double speed);
+    double (*video_get_speed)();
+    void (*video_set_loop)(bool loop);
+    bool (*video_get_loop)();
+    void (*video_set_paused)(bool paused);
+    bool (*video_is_paused)();
+    // Frame step (forward=true: next frame, false: previous frame)
+    void (*video_frame_step)(bool forward);
+    // Get video frame dimensions
+    void (*video_get_frame_size)(int* w, int* h);
+    // Get/set audio tracks
+    int  (*video_track_count)();
+    bool (*video_track_info)(int idx, char* type, int type_sz, int* id,
+                             char* title, int title_sz, char* lang, int lang_sz, bool* selected);
+    void (*video_set_sid)(int id);
+    int  (*video_get_sid)();
+    void (*video_set_aid)(int id);
+    int  (*video_get_aid)();
+    // Get all tracks as JSON string (caller must NOT free)
+    const char* (*video_tracks_json)();
+
+    // ---- Display content control ----
+    // Replace the current display texture with custom RGBA pixels
+    // This overrides the normal image display until clear_display_override is called
+    bool (*set_display_override)(const uint8_t* rgba, int w, int h);
+    // Clear display override, return to normal image display
+    void (*clear_display_override)();
+    // Check if display is currently overridden by a plugin
+    bool (*is_display_overridden)();
+    // Get DX11 texture handle for direct GPU texture manipulation
+    // Returns a handle that can be used with the renderer's texture system
+    unsigned int (*create_dx11_texture)(const uint8_t* rgba, int w, int h);
+    void (*destroy_texture)(unsigned int handle);
+    // Set the active display texture (from create_dx11_texture)
+    void (*set_display_texture)(unsigned int handle, int w, int h);
+    // Get current DX11 device and context (for advanced GPU operations)
+    // Returns void* pointers to ID3D11Device* and ID3D11DeviceContext*
+    void (*get_dx11_device)(void** device, void** context);
+
+    // ---- Physics system access ----
+    // Enable/disable physics
+    void (*physics_set_enabled)(bool enabled);
+    bool (*physics_is_enabled)();
+    // Get physics parameters (mass, gravity, damping, stiffness, springK)
+    void (*physics_get_params)(float* gravity, float* mass, float* damping,
+                               float* stiffness, float* springK);
+    // Set physics parameters at runtime
+    void (*physics_set_params)(float gravity, float mass, float damping,
+                               float stiffness, float springK);
+    // Get physics mesh info
+    int  (*physics_get_mesh_divisions)();
+    int  (*physics_get_particle_count)();
+    // Get particle positions (physical coordinates, meters)
+    // Returns pointer to array of [x,y] pairs, count = physics_get_particle_count()
+    const float* (*physics_get_positions)();
+    const float* (*physics_get_velocities)();
+    // Apply force/impulse to a particle by index
+    void (*physics_apply_force)(int particleIdx, float fx, float fy);
+    void (*physics_apply_impulse)(int particleIdx, float ix, float iy);
+    // Poke the physics surface at normalized UV coordinates
+    void (*physics_poke)(float u, float v, float strength);
+    // Reset physics to rest state
+    void (*physics_reset)();
+    // Set wind parameters
+    void (*physics_set_wind)(bool enabled, float force, float direction, float duration);
+    // Get max displacement (for detecting activity)
+    float (*physics_max_displacement)();
+
+    // ---- File operations ----
+    // Open a file dialog for saving (returns selected path or NULL)
+    const char* (*file_save_dialog)(const char* filter, const char* defaultName);
+    // Open a file dialog for opening (returns selected path or NULL)
+    const char* (*file_open_dialog)(const char* filter);
+    // Get the current image's file path
+    const char* (*get_current_file_path)();
+    // Navigate to next/previous file
+    void (*navigate_file)(int delta);
+    // Get total file count and current index
+    int  (*get_file_count)();
+    int  (*get_current_file_index)();
+
+    // ---- Clipboard ----
+    // Copy RGBA pixels to clipboard (as DIB)
+    bool (*clipboard_copy_image)(const uint8_t* rgba, int w, int h);
+    // Copy text to clipboard
+    void (*clipboard_copy_text)(const char* text);
+    // Get clipboard text (returns NULL if not text)
+    const char* (*clipboard_get_text)();
+
+    // ---- System info ----
+    // Get icc version string (e.g. "1.2.12")
+    const char* (*get_icc_version)();
+    // Get exe directory path
+    const char* (*get_exe_dir)();
+    // Get config directory path (where icc.ini is)
+    const char* (*get_config_dir)();
+
 } IccHostApi;
 
 // ============================================================================
@@ -186,8 +318,11 @@ typedef struct IccPluginApi {
     // ---- Category-specific function pointer table ----
     // The host interprets these based on category:
     //
-    // ICC_CAT_VIDEO: cast to IccVideoPluginFuncs*
-    // ICC_CAT_IMAGE_PROC: cast to IccImageProcPluginFuncs*
+    // ICC_CAT_VIDEO:        cast to IccVideoPluginFuncs*
+    // ICC_CAT_IMAGE_PROC:   cast to IccImageProcPluginFuncs*
+    // ICC_CAT_FILE_FORMAT:  cast to IccFileFormatPluginFuncs*
+    // ICC_CAT_RENDERER:     cast to IccDisplayPluginFuncs*
+    // ICC_CAT_PHYSICS:      cast to IccPhysicsPluginFuncs*
     // others: currently unused, set to NULL
     const void* funcs;
 
@@ -278,6 +413,85 @@ typedef struct IccImageProcPluginFuncs {
                             int regionX, int regionY, int regionW, int regionH,
                             char* outBuf, int outBufSize);
 } IccImageProcPluginFuncs;
+
+// ---- File format plugin functions (v4) ----
+// Plugins that provide custom file format support (images, audio, documents, etc.)
+typedef struct IccFileFormatPluginFuncs {
+    // Query if this plugin can handle a given file extension
+    // ext: lowercase with dot, e.g. ".heic", ".avif"
+    // Returns true if supported
+    bool (*can_handle)(const char* ext);
+    // Decode a file to RGBA pixels (image formats)
+    // Returns true on success. Caller must free *outPixels via free_pixels.
+    bool (*decode_image)(const char* path, uint8_t** outPixels,
+                         int* outW, int* outH, int* outOrigW, int* outOrigH);
+    // Free pixels allocated by decode_image
+    void (*free_pixels)(void* pixels);
+    // Encode RGBA pixels to a file in the plugin's format
+    // quality: 1-100 (format-dependent), -1=default
+    bool (*encode_image)(const char* path, const uint8_t* rgba,
+                         int w, int h, int quality);
+    // Get metadata for a file (EXIF, dimensions, etc.) as JSON string
+    // Returns true on success, fills outBuf
+    bool (*get_metadata)(const char* path, char* outBuf, int outBufSize);
+    // Create a thumbnail/preview for a file (decode at reduced resolution)
+    // maxDim: maximum width or height in pixels
+    bool (*create_thumbnail)(const char* path, uint8_t** outPixels,
+                             int* outW, int* outH, int maxDim);
+
+    // ---- Audio support ----
+    // Decode audio file to raw PCM samples (interleaved float32)
+    // Returns true on success
+    bool (*decode_audio)(const char* path, float** outSamples,
+                         int* outSampleRate, int* outChannels, int64_t* outFrameCount);
+    void (*free_audio)(void* samples);
+
+    // ---- File analysis/conversion ----
+    // Convert a file from one format to another
+    // srcPath: input file, dstPath: output file (extension determines format)
+    // options: JSON string with conversion options (quality, resize, etc.)
+    // progress: callback (0.0-1.0), can be NULL
+    bool (*convert_file)(const char* srcPath, const char* dstPath,
+                         const char* options, void (*progress)(float, void*), void* userdata);
+    // Extract specific content from a file (e.g. page from PDF, frame from video)
+    // pageIndex: 0-based page/frame index
+    bool (*extract_page)(const char* path, int pageIndex,
+                         uint8_t** outPixels, int* outW, int* outH);
+    // Get page/frame count for multi-page formats (PDF, TIFF, animated WEBP)
+    int (*page_count)(const char* path);
+} IccFileFormatPluginFuncs;
+
+// ---- Display/rendering plugin functions (v4) ----
+// Plugins that can modify or completely override the display output
+typedef struct IccDisplayPluginFuncs {
+    // Called before rendering each frame, plugin can provide custom pixels
+    // Return true to override the display with outRgba, false for normal rendering
+    // Called every frame, must be fast
+    bool (*pre_render)(double curTime, const uint8_t** outRgba, int* outW, int* outH);
+    // Called after rendering, plugin can post-process the FBO
+    // fboRgba: pointer to FBO pixel data (read-only, copy if needed)
+    void (*post_render)(double curTime, const uint8_t* fboRgba, int w, int h);
+    // Called when the display texture changes (new image loaded)
+    void (*on_texture_changed)(const char* source, int w, int h);
+} IccDisplayPluginFuncs;
+
+// ---- Physics plugin functions (v4) ----
+// Plugins that can take over or modify the physics simulation
+typedef struct IccPhysicsPluginFuncs {
+    // Called before each physics update step
+    // dt: delta time in seconds
+    // Can modify forces, apply impulses, etc. via host API callbacks
+    void (*pre_update)(double curTime, float dt);
+    // Called after each physics update step
+    void (*post_update)(double curTime, float dt);
+    // Custom physics step: completely replace the built-in physics
+    // Return true if handled (host skips its own physics), false to use built-in
+    bool (*custom_step)(double curTime, float dt,
+                        float* positions, float* velocities, int particleCount);
+    // Called when physics parameters change
+    void (*on_params_changed)(float gravity, float mass, float damping,
+                              float stiffness, float springK);
+} IccPhysicsPluginFuncs;
 
 // ============================================================================
 // Entry point: Every plugin DLL must export this function

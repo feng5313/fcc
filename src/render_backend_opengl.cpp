@@ -155,6 +155,7 @@ public:
         glClearColor(r, g, b, a);
         glClear(GL_COLOR_BUFFER_BIT);
     }
+    void setForceOpaque(bool v) override { /* TODO: GL shader */ }
 
     TexHandle createTexture(const uint8_t* rgba, int w, int h) override {
         if (!rgba || w <= 0 || h <= 0) return INVALID_TEX;

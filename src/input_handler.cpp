@@ -17,6 +17,7 @@
 #include "softbody_render.h"
 #include "test_runner.h" // 用于 cvScreenshotTest
 #include "video_control_panel.h"
+#include "music_control_panel.h"
 #include "video_player.h"
 #include "viewer.h"
 #include "settings_ui.h"
@@ -397,7 +398,7 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     v.needsUpdate = true;
     break;
   case GLFW_KEY_SPACE:
-    if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+    if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
       v.videoPlayer->togglePause();
     }
     break;
@@ -561,18 +562,18 @@ static void processRawInputImpl() {
             showImageSkipSmall(1);
           } else if (action == "prev_image") {
             showImageSkipSmall(-1);
-          } else if (action == "video_seek_fwd" && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+          } else if (action == "video_seek_fwd" && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
             if (g_viewer.videoPlayer) g_viewer.videoPlayer->seekRelative(5.0);
-          } else if (action == "video_seek_back" && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+          } else if (action == "video_seek_back" && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
             if (g_viewer.videoPlayer) g_viewer.videoPlayer->seekRelative(-5.0);
-          } else if (action == "volume_up" && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+          } else if (action == "volume_up" && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
             int nv = std::min(100, g_viewer.videoVolume + 5);
             if (nv != g_viewer.videoVolume) {
               g_viewer.videoVolume = nv;
               if (g_viewer.videoPlayer) g_viewer.videoPlayer->setVolume(nv);
               char m[64]; snprintf(m, sizeof(m), _("音量: %d%%"), nv); g_viewer.showToast(m);
             }
-          } else if (action == "volume_down" && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+          } else if (action == "volume_down" && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
             int nv = std::max(0, g_viewer.videoVolume - 5);
             if (nv != g_viewer.videoVolume) {
               g_viewer.videoVolume = nv;
@@ -713,7 +714,7 @@ static void processKeyboard(double curTime) {
         continue;
     }
     if (action == "toggle_pause") {
-      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer)
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer)
         v.videoPlayer->togglePause();
     } else if (action == "screenshot") {
       // 视频截帧（仅视频/GIF有效，看图时无效）
@@ -816,9 +817,9 @@ static void processKeyboard(double curTime) {
       }
     } else if (action == "save_image") {
       std::string src = v.images.source(v.images.currentIndex());
-      if (!src.empty() && !v.isVideo && !v.isAnimatedGif) {
+      if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
         showSaveAsDialog();
-      } else if (v.isVideo || v.isAnimatedGif) {
+      } else if (v.isVideo || v.isAnimatedGif || v.isMusic) {
         v.showToast(_("不支持视频格式转换"));
       }
     } else if (action == "resident_mode") {
@@ -932,21 +933,21 @@ static void processKeyboard(double curTime) {
       v.targetOffsetY += 60.0f;
       v.offsetAnimating = true; v.needsUpdate = true; v.showInfoBar();
     } else if (action == "video_seek_back") {
-      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
         v.videoPlayer->seekRelative(-5.0); v.showInfoBar();
       }
     } else if (action == "video_seek_fwd") {
-      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
         v.videoPlayer->seekRelative(5.0); v.showInfoBar();
       }
     } else if (action == "video_speed_up") {
-      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
         double sp = v.videoPlayer->speed() + 0.1;
         v.videoPlayer->setSpeed(sp);
         char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
       }
     } else if (action == "video_speed_dn") {
-      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
         double sp = v.videoPlayer->speed() - 0.1;
         v.videoPlayer->setSpeed(sp);
         char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
@@ -968,7 +969,7 @@ static void processKeyboard(double curTime) {
       v.imageRotations[normSrc] = rotVal;
       g_overlay.save(g_overlay.currentImage); v.showInfoBar();
     } else if (action == "volume_up") {
-      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
         int nv = std::min(100, v.videoVolume + 5);
         if (nv != v.videoVolume) {
           v.videoVolume = nv; v.videoPlayer->setVolume(nv);
@@ -976,7 +977,7 @@ static void processKeyboard(double curTime) {
         }
       }
     } else if (action == "volume_down") {
-      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
         int nv = std::max(0, v.videoVolume - 5);
         if (nv != v.videoVolume) {
           v.videoVolume = nv; v.videoPlayer->setVolume(nv);
@@ -984,7 +985,7 @@ static void processKeyboard(double curTime) {
         }
       }
     } else if (action == "volume_mute") {
-      if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
         static int s_mutedVolBackup = -1;
         if (v.videoVolume > 0) {
           s_mutedVolBackup = v.videoVolume;
@@ -1079,16 +1080,16 @@ static void processKeyboard(double curTime) {
           } else if (action == "nudge_down") {
             v.targetOffsetY += 60.0f; v.offsetAnimating = true; v.needsUpdate = true; v.showInfoBar();
           } else if (action == "video_seek_back") {
-            if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) { v.videoPlayer->seekRelative(-5.0); v.showInfoBar(); }
+            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) { v.videoPlayer->seekRelative(-5.0); v.showInfoBar(); }
           } else if (action == "video_seek_fwd") {
-            if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) { v.videoPlayer->seekRelative(5.0); v.showInfoBar(); }
+            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) { v.videoPlayer->seekRelative(5.0); v.showInfoBar(); }
           } else if (action == "video_speed_up") {
-            if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
               double sp = v.videoPlayer->speed() + 0.1; v.videoPlayer->setSpeed(sp);
               char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
             }
           } else if (action == "video_speed_dn") {
-            if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
+            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
               double sp = v.videoPlayer->speed() - 0.1; v.videoPlayer->setSpeed(sp);
               char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
             }
@@ -1163,10 +1164,9 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   // 鼠标穿透由 updateWindowHitRegion 处理（每帧更新窗口命中区域）
   bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
   if (v.residentMode) {
-    if (!onImg) {
+    if (!onImg && !v.isDragging) {
       v.mouseWasOnImage = false;
-      v.isDragging = false;
-      return; // 驻留模式：鼠标不在图片上→不处理后续鼠标逻辑
+      return; // 驻留模式：鼠标不在图片上且非拖拽中→不处理后续鼠标逻辑
     }
   }
   v.mouseOnImage = onImg;
@@ -1189,7 +1189,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
   // 视频控制面板区域不算"离开图片"（防止面板上移动鼠标导致退出）
   // 计算视频显示底部位置，面板在视频底部下方
-  bool isVideoMedia = (v.isVideo || v.isAnimatedGif);
+  bool isVideoMedia = (v.isVideo || v.isAnimatedGif || v.isMusic);
   bool mouseInPanel = false;
   if (isVideoMedia && v.dimsLoaded && v.baseW > 0) {
     float dispW = v.baseW * v.scale;
@@ -1513,10 +1513,10 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   if (panelY_x < 0)
     panelY_x = 0;
   float trigTop = panelY_x - panelH_x * 0.8f;
-  bool panelVisible = videoControlPanelVisible();
+  bool panelVisible = v.isMusic ? musicControlPanelVisible() : videoControlPanelVisible();
   // 面板可见时拦截区域=面板自身+上方0.8倍面板高度的触发区
   float panelTop = trigTop;
-  bool mouseOnPanel = (v.isVideo || v.isAnimatedGif) && panelVisible &&
+  bool mouseOnPanel = (v.isVideo || v.isAnimatedGif || v.isMusic) && panelVisible &&
                       cursorPos.x >= (long)panelX_x &&
                       cursorPos.x <= (long)(panelX_x + panelW_x) &&
                       cursorPos.y >= (long)panelTop &&

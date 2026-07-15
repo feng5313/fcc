@@ -46,21 +46,56 @@ static const char* videoExtensions[] = {
 };
 static constexpr int numVideoExtensions = sizeof(videoExtensions) / sizeof(videoExtensions[0]);
 
+static const char* musicExtensions[] = {
+    ".mp3", ".flac", ".wav", ".ogg", ".oga", ".m4a", ".aac", ".opus",
+    ".wma", ".ape", ".mka", ".aiff", ".aif", ".amr", ".mid", ".midi",
+    ".ac3", ".dts", ".alac", ".caf"
+};
+static constexpr int numMusicExtensions = sizeof(musicExtensions) / sizeof(musicExtensions[0]);
+
 static constexpr int numImageExtensions = sizeof(imageExtensions) / sizeof(imageExtensions[0]);
 
 // 默认 true（向后兼容：MPV可用时视频视为图片加入列表）
 bool ImageList::s_includeVideos = true;
+bool ImageList::s_includeMusic = false;
+bool ImageList::s_musicOnly = false;
 
 bool ImageList::isImageFile(const fs::path& p) {
     std::string ext = p.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    // 音乐独占模式：仅接受音乐文件
+    if (s_musicOnly) {
+        for (int i = 0; i < numMusicExtensions; ++i) {
+            if (ext == musicExtensions[i]) return true;
+        }
+        return false;
+    }
     for (int i = 0; i < numImageExtensions; ++i) {
         if (ext == imageExtensions[i]) return true;
+    }
+    // Check plugin-registered file formats
+    {
+        extern bool isPluginImageFormat(const std::string& ext);
+        if (isPluginImageFormat(ext)) return true;
     }
     if (!s_includeVideos) return false;  // MPV不可用时排除视频
     for (int i = 0; i < numVideoExtensions; ++i) {
         if (ext == videoExtensions[i]) return true;
+    }
+    if (!s_includeMusic) return false;  // 音乐文件按需加入列表
+    for (int i = 0; i < numMusicExtensions; ++i) {
+        if (ext == musicExtensions[i]) return true;
+    }
+    return false;
+}
+
+bool ImageList::isMusicFile(const fs::path& p) {
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (int i = 0; i < numMusicExtensions; ++i) {
+        if (ext == musicExtensions[i]) return true;
     }
     return false;
 }
@@ -224,4 +259,79 @@ int ImageList::removeAt(int idx) {
             currentIdx = 0;  // 回绕
     }
     return currentIdx;
+}
+
+// ============================================================================
+// v4: Incremental add of plugin-supported files from directory
+// ============================================================================
+bool ImageList::contains(const fs::path& p) const {
+    auto absP = fs::absolute(p);
+    for (const auto& e : entries) {
+        if (fs::absolute(e.path) == absP) return true;
+    }
+    return false;
+}
+
+static std::string extToLower(const fs::path& p) {
+    std::string ext = p.extension().string();
+    for (auto& c : ext) c = (char)std::tolower(c);
+    return ext;
+}
+
+int ImageList::addPluginFiles(const fs::path& inputDir,
+                              const std::vector<std::string>& extraExts) {
+    if (extraExts.empty()) return 0;
+    if (!fs::is_directory(inputDir)) return 0;
+
+    // Build a quick lookup set for extra extensions
+    std::vector<std::string> lowerExts;
+    for (auto& e : extraExts) {
+        std::string le = e;
+        if (le.empty()) continue;
+        if (le[0] != '.') le = "." + le;
+        for (auto& c : le) c = (char)std::tolower(c);
+        lowerExts.push_back(le);
+    }
+
+    int added = 0;
+    for (const auto& entry : fs::directory_iterator(inputDir)) {
+        if (!entry.is_regular_file()) continue;
+        std::string ext = extToLower(entry.path());
+        bool match = false;
+        for (auto& le : lowerExts) {
+            if (ext == le) { match = true; break; }
+        }
+        if (!match) continue;
+        if (contains(entry.path())) continue;  // deduplicate
+
+        ImageEntry e;
+        e.path = entry.path();
+        entries.push_back(e);
+        sources.push_back(pathToUtf8(fs::absolute(entry.path())));
+        added++;
+    }
+
+    if (added > 0) {
+        // Re-sort to maintain consistent ordering
+        int n = (int)entries.size();
+        std::vector<int> order(n);
+        for (int i = 0; i < n; i++) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+            return entries[a].path < entries[b].path;
+        });
+        std::vector<ImageEntry> newEntries(n);
+        std::vector<std::string> newSources(n);
+        int newCurrent = 0;
+        for (int i = 0; i < n; i++) {
+            newEntries[i] = std::move(entries[order[i]]);
+            newSources[i] = std::move(sources[order[i]]);
+            if (order[i] == currentIdx) newCurrent = i;
+        }
+        entries = std::move(newEntries);
+        sources = std::move(newSources);
+        currentIdx = newCurrent;
+
+        dbgPrint("[ImageList] Added %d plugin-format files from directory\n", added);
+    }
+    return added;
 }
