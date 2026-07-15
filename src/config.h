@@ -110,6 +110,7 @@ struct IccConfig {
   // 音乐控制面板自动隐藏（false=默认不隐藏）
   bool musicPanelAutoHide = false;
   bool musicInfoBar = true;       // 音乐模式显示信息栏（默认显示）
+  int musicCoverWidth = 1280;     // 音乐模式封面显示宽度（像素）
 
   // 视频/音乐音量（持久化到 icc.json）
   int mediaVolume = 50;

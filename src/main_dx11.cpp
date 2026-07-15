@@ -835,7 +835,7 @@ int main(int argc, char** argv) {
                     g_viewer.imageDownsampled = false;
                     // 音乐模式：保持宽度不变，高度跟随封面宽高比
                     if (g_viewer.baseW < 1.0f)
-                        g_viewer.baseW = std::min(1280.0f, (float)g_viewer.screenW * 0.95f);
+                        g_viewer.baseW = std::min((float)g_config.musicCoverWidth, (float)g_viewer.screenW * 0.95f);
                     g_viewer.baseH = g_viewer.baseW * (float)s_ovrTexH / (float)s_ovrTexW;
                     g_viewer.currentTexW = s_ovrTexW;
                     g_viewer.currentTexH = s_ovrTexH;

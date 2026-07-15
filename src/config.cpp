@@ -236,6 +236,8 @@ void IccConfig::load(const std::string& path) {
             musicPanelAutoHide = (toLower(val) == "true" || val == "1");
         else if (match("music_info_bar") || match("musicinfobar"))
             musicInfoBar = (toLower(val) == "true" || val == "1");
+        else if (match("music_cover_width") || match("musiccoverwidth"))
+            musicCoverWidth = std::max(100, std::atoi(val.c_str()));
         else if (match("media_volume") || match("mediavolume"))
             mediaVolume = std::clamp(std::atoi(val.c_str()), 0, 100);
         else if (match("cursor_hide_delay") || match("cursorhidedelay"))
@@ -350,6 +352,7 @@ void IccConfig::save(const std::string& path) const {
     file << "video_panel_height = " << videoPanelHeight << "\n";
     file << "music_panel_auto_hide = " << (musicPanelAutoHide ? "true" : "false") << "\n";
     file << "music_info_bar = " << (musicInfoBar ? "true" : "false") << "\n";
+    file << "music_cover_width = " << musicCoverWidth << "\n";
     file << "media_volume = " << mediaVolume << "\n";
     file << "cursor_hide_delay = " << cursorHideDelay << "\n";
     file << "associate_images = " << (associateImages ? "true" : "false") << "\n";
