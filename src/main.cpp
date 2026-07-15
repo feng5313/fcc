@@ -285,6 +285,12 @@ int main(int argc, char** argv) {
     ShowWindow(g_hwnd, SW_SHOWNORMAL);
     hideGlfwWindow(g_window);
 
+    // 应用 default_resident_mode 配置
+    if (g_config.defaultResidentMode) {
+        g_viewer.residentMode = true;
+        setResidentMode(true);
+    }
+
     // 注册原始鼠标滚轮输入
     RAWINPUTDEVICE rid = {};
     rid.usUsagePage = 0x01; rid.usUsage = 0x02;

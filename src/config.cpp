@@ -176,6 +176,8 @@ void IccConfig::load(const std::string& path) {
             rmbHoldDuration = std::max(0.1f, (float)std::atof(val.c_str()));
         else if (match("resident_hold_duration") || match("residen-tholdduration"))
             residentHoldDuration = std::max(0.1f, (float)std::atof(val.c_str()));
+        else if (match("default_resident_mode") || match("defaultresidentmode"))
+            defaultResidentMode = (toLower(val) == "true" || val == "1");
         else if (match("long_press_max_duration") || match("longpressmaxduration"))
             longPressMaxDuration = std::max(0.5f, (float)std::atof(val.c_str()));
         // EDSR超分辨率配置
@@ -305,6 +307,7 @@ void IccConfig::save(const std::string& path) const {
     file << "rmb_hold_duration = " << rmbHoldDuration << "\n";
     file << "resident_hold_duration = " << residentHoldDuration << "\n";
     file << "long_press_max_duration = " << longPressMaxDuration << "\n";
+    file << "default_resident_mode = " << (defaultResidentMode ? "true" : "false") << "\n";
     file << "sr_enabled = " << (srEnabled ? "true" : "false") << "\n";
     file << "sr_gpu_device = " << srGpuDevice << "\n";
     file << "sr_trigger_zoom_fullscreen = " << srTriggerZoomFullscreen << "\n";

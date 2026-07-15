@@ -1002,6 +1002,7 @@ void renderSettingsWindow() {
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.6f,0.8f,1,1), _("窗口"));
             configCheckbox(_("始终置顶"), &g_config.alwaysOnTop);
+            configCheckbox(_("默认驻留模式"), &g_config.defaultResidentMode);
             configCheckbox(_("垂直同步"), &g_config.vsync);
             configSliderFloat(_("鼠标隐藏延迟(秒)"), &g_config.cursorHideDelay, 0.0f, 10.0f, "%.1f");
 

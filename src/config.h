@@ -108,6 +108,7 @@ struct IccConfig {
   // 驻留模式
   float residentHoldDuration = 0.5f; // 驻留模式左键长按触发时长(秒)
   float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按
+  bool defaultResidentMode = false;  // 默认驻留模式（进入线框编辑时自动启用驻留）
 
   // EDSR 超分辨率放大
   bool srEnabled = true;                   // 超分辨率开关（默认开）

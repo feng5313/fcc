@@ -357,6 +357,24 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     break;
   case GLFW_KEY_B:
     g_overlay.toggleVisible();
+    if (g_overlay.visible) {
+      // 进入线框编辑：记录驻留状态，切换到驻留模式
+      v.savedResidentMode = v.residentMode;
+      if (!v.residentMode) {
+        v.residentMode = true;
+#ifdef _WIN32
+        setResidentMode(true);
+#endif
+      }
+    } else {
+      // 退出线框编辑：恢复驻留状态
+      if (v.residentMode != v.savedResidentMode) {
+        v.residentMode = v.savedResidentMode;
+#ifdef _WIN32
+        setResidentMode(v.residentMode);
+#endif
+      }
+    }
     v.showToast(g_overlay.visible ? _("线框编辑") : _("右键拖拽"));
     v.needsUpdate = true;
     break;
@@ -727,6 +745,22 @@ static void processKeyboard(double curTime) {
       v.showInfoBar();
     } else if (action == "toggle_overlay") {
       g_overlay.toggleVisible();
+      if (g_overlay.visible) {
+        v.savedResidentMode = v.residentMode;
+        if (!v.residentMode) {
+          v.residentMode = true;
+#ifdef _WIN32
+          setResidentMode(true);
+#endif
+        }
+      } else {
+        if (v.residentMode != v.savedResidentMode) {
+          v.residentMode = v.savedResidentMode;
+#ifdef _WIN32
+          setResidentMode(v.residentMode);
+#endif
+        }
+      }
       v.showToast(g_overlay.visible ? _("线框编辑") : _("右键拖拽"));
       v.needsUpdate = true;
     } else if (action == "toggle_wind") {
@@ -1388,6 +1422,22 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     // 右键长按触发（鼠标抬起时判定）
     if (s_rmbLongPressed) {
       g_overlay.toggleVisible();
+      if (g_overlay.visible) {
+        v.savedResidentMode = v.residentMode;
+        if (!v.residentMode) {
+          v.residentMode = true;
+#ifdef _WIN32
+          setResidentMode(true);
+#endif
+        }
+      } else {
+        if (v.residentMode != v.savedResidentMode) {
+          v.residentMode = v.savedResidentMode;
+#ifdef _WIN32
+          setResidentMode(v.residentMode);
+#endif
+        }
+      }
       v.showToast(g_overlay.visible ? _("线框编辑") : _("右键拖拽"));
       v.needsUpdate = true;
     } else {

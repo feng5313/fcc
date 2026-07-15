@@ -392,6 +392,12 @@ int main(int argc, char** argv) {
     SetWindowPos(g_hwnd, g_config.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
                  0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
+
+     // 应用 default_resident_mode 配置
+     if (g_config.defaultResidentMode) {
+         g_viewer.residentMode = true;
+         setResidentMode(true);
+     }
     // 注册原始鼠标滚轮输入
     RAWINPUTDEVICE rid = {};
     rid.usUsagePage = 0x01; rid.usUsage = 0x02;

@@ -299,6 +299,7 @@ void I18n::initDefaults() {
         t["设置改变即时生效，Esc关闭"] = "Changes apply instantly, Esc to close";
         t["垂直同步"] = "V-Sync";
         t["始终置顶"] = "Always on top";
+        t["默认驻留模式"] = "Default resident mode";
         t["鼠标隐藏延迟(秒)"] = "Cursor hide delay(s)";
         t["小图跳过阈值"] = "Small img skip ratio";
         t["右键长按判定(秒)"] = "RMB hold duration(s)";
@@ -630,6 +631,7 @@ void I18n::initDefaults() {
         t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] = "Esc: 設定画面を閉じる/プログラム終了（固定）";
         t["垂直同步"] = "垂直同期";
         t["始终置顶"] = "常に最前面";
+        t["默认驻留模式"] = "デフォルト常駐モード";
         t["鼠标隐藏延迟(秒)"] = "カーソル非表示遅延(秒)";
         t["小图跳过阈值"] = "小画像スキップ比";
         t["右键长按判定(秒)"] = "右長押し判定(秒)";
@@ -909,6 +911,7 @@ void I18n::initDefaults() {
         t["持续时间(秒)"] = "Duree(s)";
         t["垂直同步"] = "Sync. vertic.";
         t["始终置顶"] = "Toujours dessus";
+        t["默认驻留模式"] = "Mode résident par défaut";
         t["鼠标隐藏延迟(秒)"] = "Délai masquage souris(s)";
         t["小图跳过阈值"] = "Seuil img petite";
         t["右键长按判定(秒)"] = "Maintien clic droit(s)";
@@ -1215,6 +1218,7 @@ void I18n::initDefaults() {
         t["持续时间(秒)"] = "Dauer(s)";
         t["垂直同步"] = "V-Sync";
         t["始终置顶"] = "Immer oben";
+        t["默认驻留模式"] = "Standard-Verweilmodus";
         t["鼠标隐藏延迟(秒)"] = "Maus ausblenden Verz.(s)";
         t["小图跳过阈值"] = "Kleinbild überspringen";
         t["右键长按判定(秒)"] = "RMT Haltedauer(s)";
@@ -1521,6 +1525,7 @@ void I18n::initDefaults() {
         t["持续时间(秒)"] = "Duracion(s)";
         t["垂直同步"] = "Sincron. vert.";
         t["始终置顶"] = "Siempre arriba";
+        t["默认驻留模式"] = "Modo residente por defecto";
         t["鼠标隐藏延迟(秒)"] = "Retraso ocultar cursor(s)";
         t["小图跳过阈值"] = "Umbral img pequeña";
         t["右键长按判定(秒)"] = "Mantener clic der.(s)";
@@ -1831,6 +1836,7 @@ void I18n::initDefaults() {
         t["持续时间(秒)"] = "持續時間(秒)";
         t["垂直同步"] = "垂直同步";
         t["始终置顶"] = "始終置頂";
+        t["默认驻留模式"] = "預設駐留模式";
         t["鼠标隐藏延迟(秒)"] = "滑鼠隱藏延遲(秒)";
         t["小图跳过阈值"] = "小圖跳過閾值";
         t["右键长按判定(秒)"] = "右鍵長按判定(秒)";

@@ -75,6 +75,8 @@ struct ViewerState {
 
     // 驻留模式：鼠标在图片区域外透传给桌面，不被新icc进程杀死
     bool residentMode = false;
+    // 进入线框编辑前保存的驻留模式状态，退出时恢复
+    bool savedResidentMode = false;
 
     // 用于纹理的图像源
     std::string currentSource;
