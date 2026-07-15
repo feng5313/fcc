@@ -553,7 +553,7 @@ bool renderVideoControlPanel() {
     };
 
     // 文件名隐藏优先级最高：在贪心循环之前，用所有元素可见时的宽度判断
-    bool showFname = (btnAreaW - visWidth(gap)) >= 80; // 文件名两侧各预留20px空白
+    bool showFname = (btnAreaW - visWidth(gap)) >= 240; // 文件名区固定200px+余量
 
     // 阶段1：贪心隐藏普通元素 (prio 1~12)
     for(int prio=1; prio<=12; prio++){
@@ -577,37 +577,13 @@ bool renderVideoControlPanel() {
     }
 
     float visFixedW = visWidth(gap);
-    float fnamePad = 20.0f; // 文件名两侧各20px空白
-    float fnameMaxW = showFname ? (btnAreaW - visFixedW - fnamePad*2) : 0;
+    float fnamePad = 12.0f;         // 文件名两侧各12px空白
+    float fnameTotalW = 200.0f;     // 文件名+空白总宽度固定200px
+    float fnameMaxW = fnameTotalW - fnamePad*2; // 文本最大宽度176px
 
-    // 预计算文件名实际显示宽度（含两侧空白，用于精确居中）
+    // 预计算文件名显示宽度（固定200px用于居中）
     float fnameActualW = 0;
-    if(showFname) {
-        const char* fname=v.currentSource.c_str();
-        const char* slash=strrchr(fname,'/');
-        const char* bslash=strrchr(fname,'\\');
-        if(bslash>slash) slash=bslash;
-        if(slash) fname=slash+1;
-        ImFont* fnFont=ImGui::GetFont();
-        ImVec2 ftsz=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,fname);
-        float fmaxW=fnameMaxW-4;
-        if(ftsz.x<=fmaxW) fnameActualW=ftsz.x+6+fnamePad*2; // 含两侧空白用于居中
-        else {
-            float ellW=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,"...").x;
-            float avail=fmaxW-ellW; int len=(int)strlen(fname); int cutBytes=0;
-            for(int i=0;i<len;){
-                unsigned char c=(unsigned char)fname[i]; int charLen=1;
-                if(c>=0xF0)charLen=4; else if(c>=0xE0)charLen=3; else if(c>=0xC0)charLen=2;
-                if(i+charLen>len) break;
-                char tmp[192]; memcpy(tmp,fname,i+charLen); tmp[i+charLen]=0;
-                if(fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,tmp).x>avail) break;
-                cutBytes=i+charLen; i+=charLen;
-            }
-            char disp[192]; snprintf(disp,sizeof(disp),"%.*s...",cutBytes,fname);
-            ImVec2 dsz=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,disp);
-            fnameActualW=dsz.x+6+fnamePad*2; // 含两侧空白用于居中
-        }
-    }
+    if(showFname) fnameActualW = fnameTotalW;
 
     bool showAppName = elems[11].show;
     float btnAreaStart = showAppName ? (appX + appVerTotalW) : appX;
@@ -752,9 +728,9 @@ bool renderVideoControlPanel() {
          snprintf(disp,sizeof(disp),"%.*s...",cutBytes,fname);
      }
      ImVec2 dsz=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,disp);
-     dl->AddText(fnFont, fontVer, {curX+2+fnamePad,btnY+btnS*0.5f-dsz.y*0.5f}, IM_COL32(190,190,200,a), disp);
+     dl->AddText(fnFont, fontVer, {curX+fnamePad,btnY+btnS*0.5f-dsz.y*0.5f}, IM_COL32(190,190,200,a), disp);
      ImGui::PopFont();
-     curX+=dsz.x+6+fnamePad*2;
+     curX+=fnameTotalW;
     }
 
     // ── 字幕按钮 ──
