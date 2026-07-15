@@ -553,7 +553,7 @@ bool renderVideoControlPanel() {
     };
 
     // 文件名隐藏优先级最高：在贪心循环之前，用所有元素可见时的宽度判断
-    bool showFname = (btnAreaW - visWidth(gap)) >= 40;
+    bool showFname = (btnAreaW - visWidth(gap)) >= 80; // 文件名两侧各预留20px空白
 
     // 阶段1：贪心隐藏普通元素 (prio 1~12)
     for(int prio=1; prio<=12; prio++){
@@ -578,7 +578,7 @@ bool renderVideoControlPanel() {
 
     // 文件名可见宽度（showFname 已决定，不再重新评估）
     float visFixedW = visWidth(gap);
-    float fnameMaxW = showFname ? (btnAreaW - visFixedW) : 0;
+    float fnameMaxW = showFname ? (btnAreaW - visFixedW - 40.0f) : 0; // 两侧各预留20px空白
 
     // 预计算文件名实际显示宽度（用于精确居中）
     float fnameActualW = 0;

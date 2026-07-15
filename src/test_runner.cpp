@@ -81,12 +81,25 @@ static float s_refBaseW = 0, s_refBaseH = 0;
 
 static bool fboHasContent(const unsigned char* px, int w, int h) {
     if (!px || w <= 0 || h <= 0) return false;
-    int x0 = w / 5, x1 = w * 4 / 5;
-    int y0 = h / 5, y1 = h * 4 / 5;
+    // Sample center region proportional to displayed image area
+    // to handle small covers (e.g. 432x432 icc.png on 4K screen)
+    auto& v = g_viewer;
+    int cx = w / 2, cy = h / 2;
+    int halfW = w / 5, halfH = h / 5; // default: center 60%
+    if (v.baseW > 0 && v.baseH > 0 && v.scale > 0) {
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        halfW = (int)std::min((float)w / 5, dispW * 0.4f);
+        halfH = (int)std::min((float)h / 5, dispH * 0.4f);
+        if (halfW < 4) halfW = 4;
+        if (halfH < 4) halfH = 4;
+    }
+    int x0 = cx - halfW, x1 = cx + halfW;
+    int y0 = cy - halfH, y1 = cy + halfH;
     long long sum = 0;
     int cnt = 0;
-    for (int y = y0; y < y1; y += 4) {
-        for (int x = x0; x < x1; x += 4) {
+    for (int y = y0; y < y1; y += 2) {
+        for (int x = x0; x < x1; x += 2) {
             int idx = (y * w + x) * 4;
             sum += (px[idx] + px[idx+1] + px[idx+2]);
             cnt++;
@@ -182,25 +195,27 @@ void runAutoTest(double curTime) {
         }
 
         // Music mode: verify default cover rendering
-        // At index 0 (default), override should NOT be active
         CHECK(!plugins().isDisplayOverridden(), "no override at default");
-
         if (g_pixelBuffer && g_fboW > 0) {
             CHECK(fboHasContent(g_pixelBuffer, g_fboW, g_fboH), "FBO content at default");
         }
 
-        // Verify default cover is NOT stretched: display area fixed at 1280x720
-        CHECK(v.baseW == 1280 && v.baseH == 720,
-              "display area 1280x720 at default");
-        // Verify texture is NOT padded: currentTexW/H should be actual frame size (not 1280x720)
-        CHECK(v.currentTexW > 0 && v.currentTexH > 0, "texture has real dimensions");
-        dbgPrint("[test] texW=%d texH=%d (original resolution, no pixel padding)\n",
-                 v.currentTexW, v.currentTexH);
-
-        // Record display area AFTER rendering has happened
+        // Verify: width=1280, height follows cover aspect ratio
+        CHECK(v.baseW > 0 && v.baseH > 0, "has display size");
+        if (v.currentTexW > 0 && v.currentTexH > 0 && v.baseW > 0 && v.baseH > 0) {
+            float texAR = (float)v.currentTexW / (float)v.currentTexH;
+            float baseAR = v.baseW / v.baseH;
+            float arDiff = std::abs(texAR - baseAR) / std::max(texAR, baseAR);
+            char arMsg[256];
+            snprintf(arMsg, sizeof(arMsg),
+                     "default aspect ratio OK (tex %.3f vs base %.3f, diff=%.4f)",
+                     texAR, baseAR, arDiff);
+            CHECK(arDiff < 0.02f, arMsg);
+        }
+        dbgPrint("[test] default texW=%d texH=%d baseW=%.1f baseH=%.1f\n",
+                 v.currentTexW, v.currentTexH, v.baseW, v.baseH);
+        // Record width (must not change on cover switch)
         s_refBaseW = v.baseW;
-        s_refBaseH = v.baseH;
-        dbgPrint("[test] ref baseW=%.1f baseH=%.1f\n", s_refBaseW, s_refBaseH);
 
         // Navigate to cover #1
         dbgPrint("\n[test] --- navigate to cover #1 ---\n");
@@ -211,24 +226,32 @@ void runAutoTest(double curTime) {
         return;
     }
 
-    // Phase 3: Verify override active + content + fixed display area
+    // Phase 3: Verify override active + width unchanged + correct aspect ratio
     if (s_phase == 3) {
         if (elapsed < 0.5) return;
 
         CHECK(plugins().isDisplayOverridden(), "override active #1");
-
         if (g_pixelBuffer && g_fboW > 0) {
             CHECK(fboHasContent(g_pixelBuffer, g_fboW, g_fboH), "FBO content #1");
         } else {
             CHECK(false, "FBO pixels #1");
         }
 
-        // Verify display area completely unchanged (override is always 1280x720 padded)
-        char areaMsg[256];
-        snprintf(areaMsg, sizeof(areaMsg),
-                 "display area unchanged (baseW=%.1f ref=%.1f, baseH=%.1f ref=%.1f)",
-                 v.baseW, s_refBaseW, v.baseH, s_refBaseH);
-        CHECK(v.baseW == s_refBaseW && v.baseH == s_refBaseH, areaMsg);
+        // Width must NOT change on cover switch
+        CHECK(v.baseW == s_refBaseW, "width unchanged on switch");
+        // Height follows new cover aspect ratio
+        if (v.currentTexW > 0 && v.currentTexH > 0 && v.baseW > 0 && v.baseH > 0) {
+            float texAR = (float)v.currentTexW / (float)v.currentTexH;
+            float baseAR = v.baseW / v.baseH;
+            float arDiff = std::abs(texAR - baseAR) / std::max(texAR, baseAR);
+            char arMsg[256];
+            snprintf(arMsg, sizeof(arMsg),
+                     "cover#1 aspect ratio OK (tex %.3f vs base %.3f, diff=%.4f)",
+                     texAR, baseAR, arDiff);
+            CHECK(arDiff < 0.02f, arMsg);
+        }
+        dbgPrint("[test] cover#1 texW=%d texH=%d baseW=%.1f baseH=%.1f (refW=%.1f)\n",
+                 v.currentTexW, v.currentTexH, v.baseW, v.baseH, s_refBaseW);
 
         // Navigate back to default
         dbgPrint("\n[test] --- navigate back to default ---\n");

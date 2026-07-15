@@ -832,14 +832,15 @@ int main(int argc, char** argv) {
                 }
                 if (s_ovrTexId) {
                     g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;
+                    g_viewer.imageDownsampled = false;
+                    // 音乐模式：保持宽度不变，高度跟随封面宽高比
+                    if (g_viewer.baseW < 1.0f)
+                        g_viewer.baseW = std::min(1280.0f, (float)g_viewer.screenW * 0.95f);
+                    g_viewer.baseH = g_viewer.baseW * (float)s_ovrTexH / (float)s_ovrTexW;
                     g_viewer.currentTexW = s_ovrTexW;
                     g_viewer.currentTexH = s_ovrTexH;
-                    g_viewer.currentNaturalW = 1280;
-                    g_viewer.currentNaturalH = 720;
-                    g_viewer.imageDownsampled = false;
-                    // 显示区域固定1280x720，纹理保持原始分辨率
-                    // letterbox通过renderImage3D_Dynamic中的UV padding处理
-                    g_viewer.calcBaseSize(1280, 720);
+                    g_viewer.currentNaturalW = s_ovrTexW;
+                    g_viewer.currentNaturalH = s_ovrTexH;
                     g_viewer.dimsLoaded = true;
                 }
             }

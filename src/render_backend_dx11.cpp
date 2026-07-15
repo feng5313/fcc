@@ -59,10 +59,6 @@ float4 main(PS_IN i) : SV_Target {
         float a = (uForceOpaque > 0.5) ? uAlpha : c.a * uAlpha;
         return float4(c.rgb * a, a);
     } else {
-        // 音乐模式letterbox：强制不透明黑色（不渲染阴影）
-        if (uForceOpaque > 0.5) {
-            return float4(0, 0, 0, uAlpha);
-        }
         float dx=0,dy=0;
         if(i.uv.x<mn.x) dx=(mn.x-i.uv.x)/max(uShadowPad.x,0.0001);
         else if(i.uv.x>mx.x) dx=(i.uv.x-mx.x)/max(uShadowPad.x,0.0001);

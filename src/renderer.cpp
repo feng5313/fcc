@@ -122,7 +122,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return;
     if (!v.textureId) return;
 
-    // 音乐模式：GPU shader 强制不透明（黑色letterbox区域不透明，忽略纹理alpha）
+    // 音乐模式：shader强制不透明（忽略纹理alpha）
     render::g_backend->setForceOpaque(v.isMusic);
 
     render::TexHandle tex = (render::TexHandle)(intptr_t)v.textureId;
@@ -136,26 +136,6 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     float dispH = v.baseH * v.scale;
     float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
-
-    // 音乐模式letterbox：纹理保持原始分辨率，通过UV padding在shader中实现黑边
-    // currentTexW/H = 实际纹理尺寸，baseW/baseH = 显示区域(1280x720)
-    // 计算图片在显示区域内的letterbox比例
-    if (v.isMusic && v.currentTexW > 0 && v.currentTexH > 0) {
-        float imgAR = (float)v.currentTexW / (float)v.currentTexH;
-        float meshAR = v.baseW / v.baseH;
-        float lbPadX = 0.0f, lbPadY = 0.0f;
-        if (imgAR > meshAR) {
-            // 图片更宽：以宽度为准，上下留黑边
-            float fitH = v.baseW / imgAR;
-            lbPadY = (v.baseH - fitH) / (2.0f * v.baseH);
-        } else {
-            // 图片更高：以高度为准，左右留黑边
-            float fitW = v.baseH * imgAR;
-            lbPadX = (v.baseW - fitW) / (2.0f * v.baseW);
-        }
-        shadowPadX += lbPadX;
-        shadowPadY += lbPadY;
-    }
 
     render::g_backend->renderMesh(g_mesh, tex, mvp, 1.0f,
                           shadowPadX, shadowPadY,
@@ -466,6 +446,22 @@ static render::TexHandle s_musicDefaultTex = render::INVALID_TEX;
 static bool s_musicDefaultTried = false;
 int g_musicDefaultTexW = 0, g_musicDefaultTexH = 0;
 
+// 音乐模式：固定显示宽度，高度随封面宽高比变化
+// 切换封面时宽度不变，只调整高度
+static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
+    if (texW <= 0 || texH <= 0) return;
+    if (!v.dimsLoaded || v.baseW < 1.0f) {
+        // 启动：宽度1280，不超屏幕
+        v.baseW = std::min(1280.0f, (float)v.screenW * 0.95f);
+    }
+    // 高度 = 宽度 / 宽高比
+    v.baseH = v.baseW * (float)texH / (float)texW;
+    v.images.setDimensions(v.images.currentIndex(), texW, texH);
+    v.currentTexW = texW; v.currentTexH = texH;
+    v.currentNaturalW = texW; v.currentNaturalH = texH;
+    v.imageDownsampled = false;
+}
+
 static void ensureMusicDefaultTexture() {
     if (s_musicDefaultTex != render::INVALID_TEX || s_musicDefaultTried) return;
     s_musicDefaultTried = true;
@@ -488,14 +484,7 @@ static void setMusicDefaultDisplay(ViewerState& v) {
     if (s_musicDefaultTex == render::INVALID_TEX) return;
 
     v.textureId = (ImTextureID)(uintptr_t)s_musicDefaultTex;
-    // 纹理是原始icc.png尺寸，letterbox通过UV处理
-    v.images.setDimensions(v.images.currentIndex(), 1280, 720);
-    if (!v.videoFullscreen) v.calcBaseSize(1280, 720);
-    // 记录实际纹理尺寸供letterbox计算
-    extern int g_musicDefaultTexW, g_musicDefaultTexH;
-    v.currentTexW = g_musicDefaultTexW; v.currentTexH = g_musicDefaultTexH;
-    v.currentNaturalW = 1280; v.currentNaturalH = 720;
-    v.imageDownsampled = false;
+    applyMusicCoverSize(v, g_musicDefaultTexW, g_musicDefaultTexH);
     if (!v.dimsLoaded) { v.dimsLoaded = true; if (!v.isMusic) v.showInfoBar(); }
     v.needsUpdate = true;
 }
@@ -576,8 +565,7 @@ void renderVideoFrame() {
 
     if (frameRendered) {
         if (!render::g_backend) return;
-
-        // 纹理保持原始分辨率，letterbox通过UV映射在shader中处理（3D方式）
+        // 纹理保持原始分辨率
         if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
             if (s_videoTex != render::INVALID_TEX)
                 render::g_backend->destroyTexture(s_videoTex);
@@ -589,17 +577,8 @@ void renderVideoFrame() {
         // 尺寸更新
         if (vw > 0 && vh > 0) {
             if (v.isMusic) {
-                // 音乐模式：固定1280x720显示区域，纹理保持原始分辨率
-                // letterbox在renderImage3D_Dynamic中通过UV padding处理
-                if (vw != v.currentTexW || vh != v.currentTexH) {
-                    v.calcBaseSize(1280, 720);
-                    v.images.setDimensions(v.images.currentIndex(), vw, vh);
-                    v.currentTexW = vw; v.currentTexH = vh;
-                    v.currentNaturalW = 1280; v.currentNaturalH = 720;
-                    v.imageDownsampled = false;
-                }
+                applyMusicCoverSize(v, vw, vh);
             } else if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
-                // 视频：用实际帧尺寸
                 v.images.setDimensions(v.images.currentIndex(), vw, vh);
                 if (!v.videoFullscreen)
                     v.calcBaseSize(vw, vh);
@@ -614,10 +593,13 @@ void renderVideoFrame() {
             if (!v.isMusic) v.showInfoBar();
         }
         v.needsUpdate = true;
-    } else if (v.isMusic && !s_musicHasCover) {
-        // 音乐文件无封面（mpv 无视频帧）→ 显示内联 icc.png
-        // 等待文件加载完成后再切换（duration > 0 表示已加载）
-        if (v.videoPlayer->duration() > 0) {
+    } else if (v.isMusic) {
+        if (s_musicHasCover && s_videoTex != render::INVALID_TEX) {
+            // mpv暂停无新帧，但已有封面纹理：保持使用
+            v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
+            v.needsUpdate = true;
+        } else if (!s_musicHasCover && v.videoPlayer->duration() > 0) {
+            // 无封面 → 显示内联 icc.png
             setMusicDefaultDisplay(v);
         }
     }
@@ -700,26 +682,11 @@ void renderVideoFrame() {
     }
 
     if (frameRendered) {
-        if (stagingTex != 0) {
-            if (s_videoTex) glDeleteTextures(1, &s_videoTex);
-            if (s_videoFbo) myGlDeleteFramebuffers(1, &s_videoFbo);
-            s_videoTex = stagingTex; s_videoFbo = stagingFbo;
-            s_videoW = renderW; s_videoH = renderH;
-        }
         // 尺寸更新
         if (vw > 0 && vh > 0) {
             if (v.isMusic) {
-                // 音乐模式：固定1280x720显示区域，纹理保持原始分辨率
-                // letterbox在renderImage3D_Dynamic中通过UV padding处理
-                if (vw != v.currentTexW || vh != v.currentTexH) {
-                    v.calcBaseSize(1280, 720);
-                    v.images.setDimensions(v.images.currentIndex(), vw, vh);
-                    v.currentTexW = vw; v.currentTexH = vh;
-                    v.currentNaturalW = 1280; v.currentNaturalH = 720;
-                    v.imageDownsampled = false;
-                }
+                applyMusicCoverSize(v, vw, vh);
             } else if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
-                // 视频：用实际帧尺寸
                 v.images.setDimensions(v.images.currentIndex(), vw, vh);
                 if (!v.videoFullscreen)
                     v.calcBaseSize(vw, vh);
@@ -727,6 +694,12 @@ void renderVideoFrame() {
                 v.currentNaturalW = vw; v.currentNaturalH = vh;
                 v.imageDownsampled = false;
             }
+        }
+            if (!v.videoFullscreen)
+                v.calcBaseSize(vw, vh);
+            v.currentTexW = vw; v.currentTexH = vh;
+            v.currentNaturalW = vw; v.currentNaturalH = vh;
+            v.imageDownsampled = false;
         }
         v.textureId = (ImTextureID)(intptr_t)s_videoTex;
         if (!v.dimsLoaded) {
@@ -737,9 +710,13 @@ void renderVideoFrame() {
     } else {
         if (stagingTex) glDeleteTextures(1, &stagingTex);
         if (stagingFbo) myGlDeleteFramebuffers(1, &stagingFbo);
-        // 音乐文件无封面 → 显示内联 icc.png
-        if (v.isMusic && !s_musicHasCoverGL && v.videoPlayer->duration() > 0) {
-            setMusicDefaultDisplay(v);
+        if (v.isMusic) {
+            if (s_musicHasCoverGL && s_videoTex != 0) {
+                v.textureId = (ImTextureID)(intptr_t)s_videoTex;
+                v.needsUpdate = true;
+            } else if (!s_musicHasCoverGL && v.videoPlayer->duration() > 0) {
+                setMusicDefaultDisplay(v);
+            }
         }
     }
 

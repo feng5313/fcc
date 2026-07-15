@@ -456,9 +456,6 @@ static void std_plugin_update(double curTime) {
         s_hostApi->clear_display_override();
         s_coverOverrideActive = false;
         s_lastSentIdx = -2;
-        // Notify host to re-render mpv cover (it may have been skipped while overridden)
-        if (s_hostApi->invalidate_video_texture)
-            s_hostApi->invalidate_video_texture();
     }
 }
 

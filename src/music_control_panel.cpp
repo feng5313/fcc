@@ -172,9 +172,8 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
     case IC_List:{
         // Material Design "queue_music"：三横线 + 音符
         float s2=s*1.2f;
-        float cy3=cy+3.0f; // 下移3px
         auto PL=[&](float sx,float sy)->ImVec2{
-            return {cx+(sx-12.0f)/12.0f*s2, cy3+(sy-12.0f)/12.0f*s2};
+            return {cx+(sx-12.0f)/12.0f*s2, cy+(sy-12.0f)/12.0f*s2};
         };
         float tk=s2*0.10f;
         // 三条横线（左侧）
@@ -517,7 +516,7 @@ bool renderMusicControlPanel() {
     };
 
     // 文件名隐藏优先级最高：在贪心循环之前，用所有元素可见时的宽度判断
-    bool showFname = (btnAreaW - visWidth(gap)) >= 40;
+    bool showFname = (btnAreaW - visWidth(gap)) >= 80; // 文件名两侧各预留20px空白
 
     // 阶段1：贪心隐藏普通元素 (prio 1~9)
     for(int prio=1; prio<=9; prio++){
@@ -541,7 +540,7 @@ bool renderMusicControlPanel() {
 
     // 文件名可见宽度（showFname 已决定，不再重新评估）
     float visFixedW = visWidth(gap);
-    float fnameMaxW = showFname ? (btnAreaW - visFixedW) : 0;
+    float fnameMaxW = showFname ? (btnAreaW - visFixedW - 40.0f) : 0; // 两侧各预留20px空白
 
     // 预计算文件名实际显示宽度（用于精确居中）
     float fnameActualW = 0;
@@ -781,8 +780,8 @@ bool renderMusicControlPanel() {
           float popW = 280.0f;
           float itemH = std::max(24.0f, btnS);
           float popH = std::min(itemH * numMusic, itemH * 12.0f); // 最多12项可见
-          // 从列表按钮位置向上弹出，右对齐到列表按钮右侧
-          float popX = std::max(panelX + 8.0f, curX + pbS - popW);
+          // 从列表按钮位置向上弹出，横向以列表按钮为中心
+          float popX = std::clamp(curX + pbS*0.5f - popW*0.5f, panelX + 8.0f, panelX + panelW - popW - 8.0f);
           float popY = btnY - popH - 2;
           if(popY < 0) popY = panelY + panelH + 2; // 不够空间时向下弹出
 
