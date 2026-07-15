@@ -12,6 +12,10 @@ void tryCompletePendingVideo();
 /// 导航到上一张/下一张图像（循环环绕）
 void showImageSkipSmall(int direction);
 
+/// 音乐模式下切换封面图片（右键菜单调用）
+/// 非音乐模式或无封面时无操作
+void navigateMusicCover(int direction);
+
 // 缩放操作
 void smoothZoomTo(float newTarget);
 void applyZoomFactor(float factor);

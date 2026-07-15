@@ -579,15 +579,10 @@ void renderVideoFrame() {
         // 尺寸更新
         if (vw > 0 && vh > 0) {
             if (v.isMusic) {
-                // 音乐模式：以1280x720为基准计算显示大小，保持封面长宽比
+                // 音乐模式：固定1280x720显示区域，封面缩放到此区域内（黑边填充）
+                // 显示区域大小只能通过滚轮和上下键调节
                 if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
-                    v.calcBaseSize(1280, 720);  // 基准显示大小（同原始行为）
-                    float coverAspect = (float)vw / (float)vh;
-                    float refAspect = v.baseW / v.baseH;
-                    if (coverAspect < refAspect)
-                        v.baseW = v.baseH * coverAspect;  // 封面更窄→缩窄宽度
-                    else
-                        v.baseH = v.baseW / coverAspect;  // 封面更宽→缩高度
+                    v.calcBaseSize(1280, 720);
                     v.images.setDimensions(v.images.currentIndex(), vw, vh);
                     v.currentTexW = vw; v.currentTexH = vh;
                     v.currentNaturalW = vw; v.currentNaturalH = vh;
@@ -704,15 +699,9 @@ void renderVideoFrame() {
         // 尺寸更新
         if (vw > 0 && vh > 0) {
             if (v.isMusic) {
-                // 音乐模式：以1280x720为基准计算显示大小，保持封面长宽比
+                // 音乐模式：固定1280x720显示区域
                 if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
                     v.calcBaseSize(1280, 720);
-                    float coverAspect = (float)vw / (float)vh;
-                    float refAspect = v.baseW / v.baseH;
-                    if (coverAspect < refAspect)
-                        v.baseW = v.baseH * coverAspect;
-                    else
-                        v.baseH = v.baseW / coverAspect;
                     v.images.setDimensions(v.images.currentIndex(), vw, vh);
                     v.currentTexW = vw; v.currentTexH = vh;
                     v.currentNaturalW = vw; v.currentNaturalH = vh;

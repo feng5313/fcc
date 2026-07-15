@@ -239,19 +239,21 @@ void showImage(int idx) {
 }
 
 void showImageSkipSmall(int direction) {
-    // 音乐模式：切换封面图片而非音乐文件
-    if (g_viewer.isMusic && g_viewer.videoPlayer && g_viewer.videoPlayer->musicCoverAvailable()) {
-        int count = g_viewer.videoPlayer->musicCoverCount();
-        if (count > 1) {
-            g_viewer.videoPlayer->musicCoverNavigate(direction);
-            g_viewer.needsUpdate = true;
-            return;
-        }
-    }
     if (g_viewer.images.empty()) return;
     int n = (int)g_viewer.images.size();
     int nextIdx = ((g_viewer.images.currentIndex() + direction) % n + n) % n;
     showImage(nextIdx);
+}
+
+void navigateMusicCover(int direction) {
+    // 音乐模式下切换封面图片（右键菜单"上一张/下一张"调用）
+    if (!g_viewer.isMusic || !g_viewer.videoPlayer || !g_viewer.videoPlayer->musicCoverAvailable())
+        return;
+    int count = g_viewer.videoPlayer->musicCoverCount();
+    if (count > 1) {
+        g_viewer.videoPlayer->musicCoverNavigate(direction);
+        g_viewer.needsUpdate = true;
+    }
 }
 
 // ============================================================================

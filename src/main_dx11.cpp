@@ -834,10 +834,13 @@ int main(int argc, char** argv) {
                     g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;
                     g_viewer.currentTexW = s_ovrTexW;
                     g_viewer.currentTexH = s_ovrTexH;
+                    g_viewer.currentNaturalW = s_ovrTexW;
+                    g_viewer.currentNaturalH = s_ovrTexH;
                     g_viewer.imageDownsampled = false;
-                    // 不修改 baseW/baseH/currentNaturalW/H
-                    // 显示区域固定由音乐模式1280x720启动决定，只能通过滚轮/上下键调节
-                    // 纹理由渲染器自动缩放到固定显示区域内（保持长宽比）
+                    // Override 像素已经是 1280x720（黑边填充），所以 natural 尺寸 = 1280x720
+                    // calcBaseSize 根据当前 scale 重新计算 baseW/baseH
+                    // 这保证纹理不被拉伸（1280x720 纹理映射到 1280x720 比例区域）
+                    g_viewer.calcBaseSize(s_ovrTexW, s_ovrTexH);
                     g_viewer.dimsLoaded = true;
                 }
             }

@@ -522,7 +522,8 @@ void renderContextMenu() {
       if (sc.empty())
         sc = "→";
       if (ImGui::MenuItem(_("下一张"), sc.c_str())) {
-        showImageSkipSmall(1);
+        if (g_viewer.isMusic) navigateMusicCover(1);
+        else showImageSkipSmall(1);
         ImGui::CloseCurrentPopup();
       }
     }
@@ -531,7 +532,8 @@ void renderContextMenu() {
       if (sc.empty())
         sc = "←";
       if (ImGui::MenuItem(_("上一张"), sc.c_str())) {
-        showImageSkipSmall(-1);
+        if (g_viewer.isMusic) navigateMusicCover(-1);
+        else showImageSkipSmall(-1);
         ImGui::CloseCurrentPopup();
       }
     }
