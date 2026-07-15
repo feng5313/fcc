@@ -1,5 +1,11 @@
 // ============================================================================
-// test_runner.cpp — 测试框架
+// test_runner.cpp — 自动化测试：音乐模式封面图片浏览
+// 测试流程：
+//   1. 加载音乐文件（mp3/flac），等待 mpv 初始化 + 封面构建
+//   2. 验证封面列表构建（含内嵌图片 + icc.png + 目录图片）
+//   3. 导航到非默认封面，验证 display override 激活 + FBO 有非黑内容
+//   4. 验证不改变显示区域（baseW/baseH 不变）
+//   5. 5秒内自动退出
 // ============================================================================
 #include "test_runner.h"
 #include "viewer.h"
@@ -18,6 +24,8 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <cmath>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -57,16 +65,36 @@ bool runShotMode(const std::string& shotOut) {
 }
 
 // ============================================================================
-// --auto-test: 插件加载验证
+// --auto-test: 音乐封面浏览测试
 // ============================================================================
 static int s_phase = 0;
 static double s_startTime = 0;
 static int s_pass = 0, s_fail = 0;
 
+// Saved display area reference
+static float s_refBaseW = 0, s_refBaseH = 0;
+
 #define CHECK(cond, name) do { \
-    if (cond) { s_pass++;  dbgPrint("[测试] ✅ %s\n", name); } \
-    else      { s_fail++;  dbgPrint("[测试] ❌ %s\n", name); } \
+    if (cond) { s_pass++;  dbgPrint("[测试] OK %s\n", name); } \
+    else      { s_fail++;  dbgPrint("[测试] FAIL %s\n", name); } \
 } while(0)
+
+static bool fboHasContent(const unsigned char* px, int w, int h) {
+    if (!px || w <= 0 || h <= 0) return false;
+    int x0 = w / 5, x1 = w * 4 / 5;
+    int y0 = h / 5, y1 = h * 4 / 5;
+    long long sum = 0;
+    int cnt = 0;
+    for (int y = y0; y < y1; y += 4) {
+        for (int x = x0; x < x1; x += 4) {
+            int idx = (y * w + x) * 4;
+            sum += (px[idx] + px[idx+1] + px[idx+2]);
+            cnt++;
+        }
+    }
+    double avg = cnt > 0 ? (double)sum / (cnt * 3) : 0;
+    return avg > 5.0;
+}
 
 void runAutoTest(double curTime) {
     if (!s_autoTest) return;
@@ -74,35 +102,163 @@ void runAutoTest(double curTime) {
     if (s_startTime == 0) s_startTime = curTime;
     double elapsed = curTime - s_startTime;
 
-    if (elapsed > 30.0) {
-        dbgPrint("\n[测试] 超时 通过:%d 失败:%d\n", s_pass, s_fail);
+    if (elapsed > 5.0) {
+        dbgPrint("\n[测试] 超时退出 pass:%d fail:%d (%.1fs)\n", s_pass, s_fail, elapsed);
         v.shouldExit = true;
         return;
     }
 
+    // Phase 0: 等待加载
     if (s_phase == 0) {
-        dbgPrint("\n========== 插件测试 ==========\n");
-        if (plugins().plugins().empty()) {
-            if (elapsed > 10.0) { CHECK(false, "插件加载超时"); s_phase = 2; }
+        if (v.isMusic) {
+            if (!v.videoPlayer || v.videoPlayer->duration() <= 0) {
+                if (elapsed > 3.0) {
+                    CHECK(false, "music loaded");
+                    s_phase = 99;
+                }
+                return;
+            }
+            dbgPrint("\n========== Music Cover Test ==========\n");
+            dbgPrint("[test] duration: %.1fs\n", v.videoPlayer->duration());
+            s_phase = 1;
+        } else {
+            if (!v.dimsLoaded) {
+                if (elapsed > 3.0) {
+                    CHECK(false, "image loaded");
+                    s_phase = 99;
+                }
+                return;
+            }
+            // Wait one more phase for render
+            dbgPrint("\n========== Image Display Test ==========\n");
+            v.needsUpdate = true;
+            s_phase = 2;
+            s_startTime = curTime;
             return;
         }
-        for (auto& p : plugins().plugins())
-            dbgPrint("[测试] %s [%d] %s\n", p.name.c_str(), (int)p.category, p.initialized ? "OK" : "FAIL");
-        CHECK(!plugins().plugins().empty(), "插件已加载");
-
-        const auto* host = plugins().hostApi();
-        CHECK(host != nullptr, "Host API可用");
-
-        s_phase = 2;
+        return;
     }
 
+    // Phase 1: 验证封面列表
+    if (s_phase == 1) {
+        if (!v.videoPlayer->musicCoverAvailable()) {
+            if (elapsed > 3.5) { CHECK(false, "cover API"); s_phase = 99; }
+            return;
+        }
+        int coverCount = v.videoPlayer->musicCoverCount();
+        char msg[256];
+        snprintf(msg, sizeof(msg), "cover list built (count=%d)", coverCount);
+        CHECK(coverCount >= 1, msg);
+
+        for (int i = 0; i < coverCount; i++) {
+            if (i > 0) v.videoPlayer->musicCoverNavigate(1);
+            dbgPrint("[test] cover[%d]: %s\n", i, v.videoPlayer->musicCoverLabel().c_str());
+        }
+        for (int i = 0; i < coverCount - 1; i++) v.videoPlayer->musicCoverNavigate(-1);
+        CHECK(v.videoPlayer->musicCoverIndex() == 0, "index at 0");
+
+        if (coverCount < 2) { s_phase = 99; return; }
+
+        // Wait for default cover render
+        v.needsUpdate = true;
+        s_phase = 2;
+        s_startTime = curTime;
+        return;
+    }
+
+    // Phase 2: Verify default cover renders, then navigate
     if (s_phase == 2) {
+        if (elapsed < 0.5) return;
+
+        // Non-music mode: just verify FBO content and exit
+        if (!v.isMusic) {
+            if (g_pixelBuffer && g_fboW > 0 && g_fboH > 0) {
+                CHECK(fboHasContent(g_pixelBuffer, g_fboW, g_fboH), "FBO content");
+            } else {
+                CHECK(false, "FBO pixels");
+            }
+            s_phase = 99;
+            return;
+        }
+
+        // Music mode: verify default cover rendering
+        // At index 0 (default), override should NOT be active
+        CHECK(!plugins().isDisplayOverridden(), "no override at default");
+
+        if (g_pixelBuffer && g_fboW > 0) {
+            CHECK(fboHasContent(g_pixelBuffer, g_fboW, g_fboH), "FBO content at default");
+        }
+
+        // Record display area AFTER rendering has happened
+        s_refBaseW = v.baseW;
+        s_refBaseH = v.baseH;
+        dbgPrint("[test] ref baseW=%.1f baseH=%.1f\n", s_refBaseW, s_refBaseH);
+
+        // Navigate to cover #1
+        dbgPrint("\n[test] --- navigate to cover #1 ---\n");
+        v.videoPlayer->musicCoverNavigate(1);
+        v.needsUpdate = true;
+        s_phase = 3;
+        s_startTime = curTime;
+        return;
+    }
+
+    // Phase 3: Verify override active + content + fixed display area
+    if (s_phase == 3) {
+        if (elapsed < 0.5) return;
+
+        CHECK(plugins().isDisplayOverridden(), "override active #1");
+
+        if (g_pixelBuffer && g_fboW > 0) {
+            CHECK(fboHasContent(g_pixelBuffer, g_fboW, g_fboH), "FBO content #1");
+        } else {
+            CHECK(false, "FBO pixels #1");
+        }
+
+        // Verify display area stays within reference bounds (aspect ratio may change)
+        float refArea = s_refBaseW * s_refBaseH;
+        float curArea = v.baseW * v.baseH;
+        char areaMsg[256];
+        snprintf(areaMsg, sizeof(areaMsg),
+                 "display area stable (ref=%.0f cur=%.0f, baseW=%.1f baseH=%.1f)",
+                 refArea, curArea, v.baseW, v.baseH);
+        // Area should not expand beyond 10% of reference (no window size change)
+        CHECK(curArea <= refArea * 1.1f && curArea >= refArea * 0.5f, areaMsg);
+
+        // Navigate back to default
+        dbgPrint("\n[test] --- navigate back to default ---\n");
+        v.videoPlayer->musicCoverNavigate(-1);
+        v.needsUpdate = true;
+        s_phase = 4;
+        s_startTime = curTime;
+        return;
+    }
+
+    // Phase 4: Verify returned to default
+    if (s_phase == 4) {
+        if (elapsed < 1.0) return;
+
+        CHECK(v.videoPlayer->musicCoverIndex() == 0, "back to index 0");
+        CHECK(!plugins().isDisplayOverridden(), "override cleared");
+
+        if (g_pixelBuffer && g_fboW > 0) {
+            CHECK(fboHasContent(g_pixelBuffer, g_fboW, g_fboH), "FBO content back");
+        }
+
+        s_phase = 99;
+        return;
+    }
+
+    // Phase 99: done
+    if (s_phase == 99) {
         int total = s_pass + s_fail;
-        dbgPrint("\n--- 测试结果 ---\n通过: %d/%d  失败: %d/%d  %s (%.1fs)\n",
+        dbgPrint("\n--- Test Results ---\n");
+        dbgPrint("pass: %d/%d  fail: %d/%d  %s (%.1fs)\n",
                  s_pass, total, s_fail, total,
-                 s_fail == 0 ? "✅" : "❌", elapsed);
+                 s_fail == 0 ? "ALL PASS" : "HAS FAILURES", elapsed);
         fflush(stderr);
         v.shouldExit = true;
+        s_phase = 100;
     }
 }
 

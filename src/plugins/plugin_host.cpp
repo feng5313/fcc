@@ -480,6 +480,12 @@ static void cb_clear_display_override() {
 static bool cb_is_display_overridden() {
     return PluginHost::instance().isDisplayOverridden();
 }
+static void cb_invalidate_video_texture() {
+    // Reset music cover state so renderVideoFrame re-renders the mpv cover
+    extern void invalidateMusicCoverTexture();
+    invalidateMusicCoverTexture();
+    g_viewer.needsUpdate = true;
+}
 // DX11 texture creation — these are implemented via the DX11 context
 #ifdef ICC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
@@ -711,6 +717,18 @@ static const char* cb_get_config_dir() {
     return cb_get_exe_dir();  // Same as exe dir for now
 }
 
+// Embedded resources
+#include "../icc_png.h"
+static const uint8_t* cb_get_embedded_resource(const char* name, int* out_size) {
+    if (!name) { if (out_size) *out_size = 0; return nullptr; }
+    if (strcmp(name, "icc.png") == 0) {
+        if (out_size) *out_size = (int)icc_png_size;
+        return icc_png_data;
+    }
+    if (out_size) *out_size = 0;
+    return nullptr;
+}
+
 PluginHost& PluginHost::instance() {
     static PluginHost inst;
     return inst;
@@ -830,6 +848,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->set_display_override = cb_set_display_override;
     m_hostApi->clear_display_override = cb_clear_display_override;
     m_hostApi->is_display_overridden = cb_is_display_overridden;
+    m_hostApi->invalidate_video_texture = cb_invalidate_video_texture;
     m_hostApi->create_dx11_texture = cb_create_dx11_texture;
     m_hostApi->destroy_texture = cb_destroy_texture;
     m_hostApi->set_display_texture = cb_set_display_texture;
@@ -868,6 +887,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->get_icc_version = cb_get_icc_version;
     m_hostApi->get_exe_dir = cb_get_exe_dir;
     m_hostApi->get_config_dir = cb_get_config_dir;
+    m_hostApi->get_embedded_resource = cb_get_embedded_resource;
 }
 
 // ============================================================================
@@ -1035,6 +1055,16 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         BRIDGE_FN(set_audio_channels);
         BRIDGE_FN(audio_channel_mode);
         #undef BRIDGE_FN
+        // Music cover browsing functions — loaded via GetProcAddress (not in standard API struct)
+#ifdef _WIN32
+        m_mpvFuncs.music_cover_build = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_build), "vp_music_cover_build");
+        m_mpvFuncs.music_cover_navigate = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_navigate), "vp_music_cover_navigate");
+        m_mpvFuncs.music_cover_get_pixels = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_get_pixels), "vp_music_cover_get_pixels");
+        m_mpvFuncs.music_cover_index = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_index), "vp_music_cover_index");
+        m_mpvFuncs.music_cover_count = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_count), "vp_music_cover_count");
+        m_mpvFuncs.music_cover_label = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_label), "vp_music_cover_label");
+        m_mpvFuncs.music_cover_reset = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_reset), "vp_music_cover_reset");
+#endif
         m_mpvDll = dll;  // Keep DLL handle for cleanup
         // Immediately set loaded flags — don't wait for async thread continuation
         m_mpvLoaded.store(true, std::memory_order_release);
@@ -1436,6 +1466,7 @@ bool PluginHost::setDisplayOverride(const uint8_t* rgba, int w, int h) {
     m_displayOverrideW = w;
     m_displayOverrideH = h;
     m_displayOverrideActive = true;
+    m_displayOverrideVersion++;
     g_viewer.needsUpdate = true;
     return true;
 }
@@ -1445,6 +1476,7 @@ void PluginHost::clearDisplayOverride() {
     m_displayOverridePixels.clear();
     m_displayOverrideW = 0;
     m_displayOverrideH = 0;
+    m_displayOverrideVersion++;
     g_viewer.needsUpdate = true;
 }
 

@@ -70,6 +70,22 @@ int  vp_audio_channels(VideoPluginHandle* handle);
 void vp_set_audio_channels(VideoPluginHandle* handle, const char* mode);
 void vp_audio_channel_mode(VideoPluginHandle* handle, char* buf, int buf_sz);
 
+// ---- Music cover browsing ----
+// Build cover list for a music file. Returns total count (item 0 = mpv default).
+int  vp_music_cover_build(VideoPluginHandle* handle, const char* musicPath);
+// Navigate to next/prev cover, returns new index.
+int  vp_music_cover_navigate(VideoPluginHandle* handle, int direction);
+// Get current cover RGBA pixels (decoded). Returns false if current is mpv default.
+// Pixels valid until next navigate/build call. Caller must NOT free.
+bool vp_music_cover_get_pixels(VideoPluginHandle* handle, const uint8_t** outPx, int* outW, int* outH);
+// Current index and count
+int  vp_music_cover_index(VideoPluginHandle* handle);
+int  vp_music_cover_count(VideoPluginHandle* handle);
+// Current label (fills buf)
+void vp_music_cover_label(VideoPluginHandle* handle, char* buf, int buf_sz);
+// Reset cover browser
+void vp_music_cover_reset(VideoPluginHandle* handle);
+
 #ifdef __cplusplus
 }
 #endif

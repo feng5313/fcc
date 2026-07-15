@@ -3,10 +3,51 @@
 // This file is compiled into icc_mpv_plugin.dll
 // ============================================================================
 #include "mpv_plugin_api.h"
+#include "icc_plugin_api.h"
 #include "video_player.h"
+#include "music_cover.h"
 #include "../log.h"
 
 #include <exception>
+#include <cstdarg>
+#include <cstdio>
+
+// ============================================================================
+// 全局封面浏览器（单例：同一时间只有一个活跃的音乐播放器）
+// ============================================================================
+static MusicCover s_coverBrowser;
+static bool s_coverOverrideActive = false;
+static const IccHostApi* s_hostApi = nullptr;
+
+// Plugin logging via host API (DLL's own dbgPrint is inactive)
+void pluginLog(const char* fmt, ...) {
+    char buf[4096];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    // Direct stderr output (bypasses g_debugEnabled which is false in DLL)
+    fputs(buf, stderr);
+    fflush(stderr);
+    // Also via host API if available
+    if (s_hostApi && s_hostApi->log) {
+        s_hostApi->log("%s", buf);
+    }
+}
+
+// Get embedded icc.png data from host API
+bool getEmbeddedIccPng(const uint8_t** outData, int* outSize) {
+    if (!s_hostApi || !s_hostApi->get_embedded_resource) return false;
+    auto* data = s_hostApi->get_embedded_resource("icc.png", outSize);
+    if (data && outSize && *outSize > 0) {
+        *outData = data;
+        return true;
+    }
+    return false;
+}
+
+// Track the active VideoPlayer handle for plugin_update access
+// (reserved for future use)
 
 // VideoPluginHandle is just a wrapper around VideoPlayer*
 struct VideoPluginHandle {
@@ -215,15 +256,45 @@ void vp_audio_channel_mode(VideoPluginHandle* h, char* buf, int buf_sz) {
     } catch(...) { buf[0] = 0; }
 }
 
+// ---- Music cover browsing ----
+int vp_music_cover_build(VideoPluginHandle* h, const char* musicPath) {
+    if (!musicPath) return 0;
+    try { return s_coverBrowser.build(musicPath); }
+    catch(...) { return 0; }
+}
+int vp_music_cover_navigate(VideoPluginHandle* h, int direction) {
+    try { return s_coverBrowser.navigate(direction); }
+    catch(...) { return 0; }
+}
+bool vp_music_cover_get_pixels(VideoPluginHandle* h, const uint8_t** outPx, int* outW, int* outH) {
+    if (!outPx || !outW || !outH) return false;
+    try { return s_coverBrowser.getPixels(outPx, outW, outH); }
+    catch(...) { return false; }
+}
+int vp_music_cover_index(VideoPluginHandle* h) {
+    return s_coverBrowser.index();
+}
+int vp_music_cover_count(VideoPluginHandle* h) {
+    return s_coverBrowser.count();
+}
+void vp_music_cover_label(VideoPluginHandle* h, char* buf, int buf_sz) {
+    if (!buf || buf_sz <= 0) return;
+    try {
+        auto& s = s_coverBrowser.label();
+        strncpy(buf, s.c_str(), buf_sz-1); buf[buf_sz-1]=0;
+    } catch(...) { buf[0]=0; }
+}
+void vp_music_cover_reset(VideoPluginHandle* h) {
+    try { s_coverBrowser.reset(); }
+    catch(...) {}
+}
+
 } // extern "C"
 
 // ============================================================================
 // Standard icc Plugin API — icc_plugin_get_api()
 // Allows this DLL to be loaded as a standard third-party plugin
 // ============================================================================
-#include "icc_plugin_api.h"
-
-static const IccHostApi* s_hostApi = nullptr;
 
 // Standard API video funcs table — wraps the same VideoPlayer
 static void* std_create() {
@@ -363,7 +434,32 @@ static void std_plugin_shutdown() {
     s_hostApi = nullptr;
 }
 static void std_plugin_update(double curTime) {
-    // No per-frame update needed for mpv
+    if (!s_hostApi) return;
+    // 音乐封面覆盖：仅当浏览非默认封面时（index > 0）通过 host API 覆盖显示
+    // 索引 0 = 默认封面（由主程序 renderVideoFrame 正常渲染 mpv 封面/icc.png）
+    static int s_lastSentIdx = -2;
+
+    int curIdx = s_coverBrowser.index();
+    int curCount = s_coverBrowser.count();
+
+    if (curCount > 1 && curIdx > 0) {
+        if (curIdx != s_lastSentIdx) {
+            const uint8_t* px = nullptr;
+            int w = 0, h = 0;
+            if (s_coverBrowser.getPixels(&px, &w, &h) && px && w > 0 && h > 0) {
+                s_hostApi->set_display_override(px, w, h);
+                s_coverOverrideActive = true;
+            }
+            s_lastSentIdx = curIdx;
+        }
+    } else if (s_coverOverrideActive) {
+        s_hostApi->clear_display_override();
+        s_coverOverrideActive = false;
+        s_lastSentIdx = -2;
+        // Notify host to re-render mpv cover (it may have been skipped while overridden)
+        if (s_hostApi->invalidate_video_texture)
+            s_hostApi->invalidate_video_texture();
+    }
 }
 
 static IccPluginApi s_pluginApi = {

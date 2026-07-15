@@ -493,6 +493,13 @@ static void setMusicDefaultDisplay(ViewerState& v) {
 }
 
 #ifdef ICC_USE_DX11
+// File-level music cover state (resettable by plugin via invalidateMusicCoverTexture)
+static bool s_musicHasCover = false;
+
+void invalidateMusicCoverTexture() {
+    s_musicHasCover = false;
+}
+
 // DX11 模式: 软件渲染 + 纹理上传
 void renderVideoFrame() {
     auto& v = g_viewer;
@@ -524,7 +531,6 @@ void renderVideoFrame() {
     static int s_swW = 0, s_swH = 0;
 
     // 音乐模式特殊处理：封面帧只渲染一次，之后不再覆盖
-    static bool s_musicHasCover = false;
     static std::string s_musicCoverSource;
     if (v.isMusic) {
         // 切歌时重置封面状态
@@ -612,6 +618,10 @@ void renderVideoFrame() {
     }
 }
 #else
+static bool s_musicHasCoverGL = false;
+void invalidateMusicCoverTexture() {
+    s_musicHasCoverGL = false;
+}
 void renderVideoFrame() {
     auto& v = g_viewer;
     if (!v.videoPlayer || (!v.isVideo && !v.isAnimatedGif && !v.isMusic)) return;
@@ -672,7 +682,6 @@ void renderVideoFrame() {
     bool frameRendered = v.videoPlayer->renderToFBO(renderFbo, renderW, renderH);
 
     // 音乐模式特殊处理：封面帧只渲染一次，之后不再覆盖
-    static bool s_musicHasCoverGL = false;
     static std::string s_musicCoverSourceGL;
     if (v.isMusic) {
         if (s_musicCoverSourceGL != v.currentSource) {

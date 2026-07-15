@@ -268,3 +268,60 @@ std::string VideoPlayer::getAudioChannelMode() const {
     mpv->audio_channel_mode(m_handle, buf, sizeof(buf));
     return buf;
 }
+
+// ---- Music cover browsing ----
+bool VideoPlayer::musicCoverAvailable() const {
+    auto* mpv = plugins().mpv();
+    return mpv && mpv->music_cover_build;
+}
+
+int VideoPlayer::musicCoverBuild(const std::string& musicPath) {
+    if (!m_handle) return 0;
+    auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->music_cover_build) return 0;
+    return mpv->music_cover_build(m_handle, musicPath.c_str());
+}
+
+int VideoPlayer::musicCoverNavigate(int direction) {
+    if (!m_handle) return 0;
+    auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->music_cover_navigate) return 0;
+    return mpv->music_cover_navigate(m_handle, direction);
+}
+
+bool VideoPlayer::musicCoverGetPixels(const uint8_t** outPx, int* outW, int* outH) {
+    if (!m_handle) return false;
+    auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->music_cover_get_pixels) return false;
+    return mpv->music_cover_get_pixels(m_handle, outPx, outW, outH);
+}
+
+int VideoPlayer::musicCoverIndex() const {
+    if (!m_handle) return 0;
+    auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->music_cover_index) return 0;
+    return mpv->music_cover_index(m_handle);
+}
+
+int VideoPlayer::musicCoverCount() const {
+    if (!m_handle) return 0;
+    auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->music_cover_count) return 0;
+    return mpv->music_cover_count(m_handle);
+}
+
+std::string VideoPlayer::musicCoverLabel() const {
+    if (!m_handle) return "";
+    auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->music_cover_label) return "";
+    char buf[128];
+    mpv->music_cover_label(m_handle, buf, sizeof(buf));
+    return buf;
+}
+
+void VideoPlayer::musicCoverReset() {
+    if (!m_handle) return;
+    auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->music_cover_reset) return;
+    mpv->music_cover_reset(m_handle);
+}

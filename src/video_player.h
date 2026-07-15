@@ -74,6 +74,16 @@ public:
     void setAudioChannels(const char* mode);
     std::string getAudioChannelMode() const;
 
+    // ---- Music cover browsing ----
+    int musicCoverBuild(const std::string& musicPath);
+    int musicCoverNavigate(int direction);
+    bool musicCoverGetPixels(const uint8_t** outPx, int* outW, int* outH);
+    int musicCoverIndex() const;
+    int musicCoverCount() const;
+    std::string musicCoverLabel() const;
+    void musicCoverReset();
+    bool musicCoverAvailable() const;
+
     bool open(const std::string& path) { if (!init()) return false; return loadFile(path); }
     void close() {}
     bool isOpen() const { return m_handle != nullptr; }

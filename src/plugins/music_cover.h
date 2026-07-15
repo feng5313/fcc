@@ -1,0 +1,69 @@
+#pragma once
+// ============================================================================
+// icc MPV Plugin — 音乐封面图片提取与浏览
+// 从音乐文件中提取内嵌图片(ID3v2/FLAC/MP4/Vorbis/APE)，
+// 扫描同目录图片文件，管理封面列表导航。
+// ============================================================================
+#include <string>
+#include <vector>
+#include <cstdint>
+
+// Plugin logging via host API (defined in mpv_plugin_impl.cpp)
+void pluginLog(const char* fmt, ...);
+
+// Get embedded icc.png data from host (defined in mpv_plugin_impl.cpp)
+// Returns true if data available, fills outData/outSize
+bool getEmbeddedIccPng(const uint8_t** outData, int* outSize);
+
+class MusicCover {
+public:
+    /// 为音乐文件构建封面列表
+    /// 返回列表总数（item 0 始终为 MPV 默认封面）
+    int build(const std::string& musicPath);
+
+    /// 导航到上/下一张封面，返回新索引
+    int navigate(int direction);
+
+    /// 重置（切歌时调用）
+    void reset();
+
+    /// 当前索引
+    int index() const { return m_idx; }
+
+    /// 总数
+    int count() const { return (int)m_items.size(); }
+
+    /// 当前标签
+    const std::string& label() const;
+
+    /// 当前是否为 MPV 默认封面（非覆盖项）
+    bool isDefault() const { return m_idx == 0; }
+
+    /// 获取当前封面的 RGBA 像素（已解码）
+    /// 返回 false 表示当前为默认项（主程序自行渲染 mpv/icc.png）
+    /// 像素数据生命周期：在下一次 navigate/build/reset 之前有效
+    bool getPixels(const uint8_t** outPx, int* outW, int* outH);
+
+private:
+    enum class Source { DEFAULT, EMBEDDED, DIRECTORY_FILE };
+
+    struct Item {
+        Source source = Source::DEFAULT;
+        std::vector<uint8_t> rawData;   // EMBEDDED: 原始图片字节
+        std::string filePath;           // DIRECTORY_FILE: 文件路径
+        std::string itemLabel;
+        // 惰性解码缓存
+        std::vector<uint8_t> decodedRGBA;
+        int decW = 0, decH = 0;
+        bool decoded = false;
+    };
+
+    std::vector<Item> m_items;
+    int m_idx = 0;
+    std::string m_lastPath;
+    std::string m_emptyLabel;
+
+    void buildEmbedded(const std::string& musicPath);
+    void buildDirectory(const std::string& musicPath);
+    bool ensureDecoded(Item& item);
+};

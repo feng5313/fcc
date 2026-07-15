@@ -27,6 +27,7 @@
 #include "platform_time.h"
 #include "gl_helpers.h"  // g_pixelBuffer, g_fboW, g_fboH
 #include "file_association.h"
+#include "icc_png.h"
 
 #ifdef _WIN32
 #include "platform_win32.h"
@@ -319,8 +320,21 @@ int main(int argc, char** argv) {
     }
 
     if (pathArg.empty()) {
-        cliPrint("用法: icc [--auto-test] [--shot <输出.png>] [--convert <输出> --quality N] <图片路径 | 目录>\n");
-        return 1;
+        // No arguments: display embedded icc.png
+        char tempDir[MAX_PATH];
+        GetTempPathA(MAX_PATH, tempDir);
+        std::string tempPng = std::string(tempDir) + "icc_default.png";
+        FILE* f = fopen(tempPng.c_str(), "wb");
+        if (f) {
+            fwrite(icc_png_data, 1, icc_png_size, f);
+            fclose(f);
+            pathArg = tempPng;
+            dbgPrint("[icc] 无参数启动，显示内嵌 icc.png\n");
+        }
+        if (pathArg.empty()) {
+            cliPrint("用法: icc [--auto-test] [--shot <输出.png>] [--convert <输出> --quality N] <图片路径 | 目录>\n");
+            return 1;
+        }
     }
 
     setTestFlags(testAll, testDragMode, logPositions, noExit);
@@ -712,7 +726,7 @@ int main(int argc, char** argv) {
             }
         }
         // 插件 update 回调
-        if (!autoTest) plugins().update(curTime);
+        plugins().update(curTime);
 
         // 挂起的异步图像加载
         if (!g_viewer.pendingImagePath.empty()) {
@@ -798,25 +812,61 @@ int main(int argc, char** argv) {
         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);  // 完全透明
 
         // v4: Display plugin pre-render hook (can override display)
+        // Music cover override: only create texture when override version changes
+        static uint64_t s_lastOvrVer = 0;
+        static uint32_t s_ovrTexId = 0;
+        static int s_ovrTexW = 0, s_ovrTexH = 0;
+        // Reference display area (saved from music mode 1280x720 initialization)
+        static float s_refBaseW = 0, s_refBaseH = 0;
+
         bool displayOverridden = plugins().isDisplayOverridden();
         if (displayOverridden) {
+            uint64_t curVer = plugins().displayOverrideVersion();
             int ovW, ovH;
             const uint8_t* ovPixels = plugins().displayOverridePixels(&ovW, &ovH);
             if (ovPixels && ovW > 0 && ovH > 0) {
-                // Upload override pixels as texture and display directly
-                GLTexture tex;
-                tex.w = ovW; tex.h = ovH;
-                tex.origW = ovW; tex.origH = ovH;
-                tex.id = dx11CreateTexture(ovPixels, ovW, ovH);
-                g_viewer.textureId = (ImTextureID)(intptr_t)tex.id;
-                g_viewer.currentTexW = ovW;
-                g_viewer.currentTexH = ovH;
-                g_viewer.imageDownsampled = false;
-                if (!g_viewer.dimsLoaded) {
-                    g_viewer.calcBaseSize(ovW, ovH);
+                // Only create new texture when override data version changes
+                if (curVer != s_lastOvrVer) {
+                    if (s_ovrTexId) dx11DestroyTexture(s_ovrTexId);
+                    s_ovrTexId = dx11CreateTexture(ovPixels, ovW, ovH);
+                    s_ovrTexW = ovW;
+                    s_ovrTexH = ovH;
+                    s_lastOvrVer = curVer;
+                }
+                if (s_ovrTexId) {
+                    // Save reference area on first override (from music mode init)
+                    if (s_refBaseW <= 0 || s_refBaseH <= 0) {
+                        s_refBaseW = g_viewer.baseW;
+                        s_refBaseH = g_viewer.baseH;
+                    }
+                    g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;
+                    g_viewer.currentTexW = s_ovrTexW;
+                    g_viewer.currentTexH = s_ovrTexH;
+                    g_viewer.imageDownsampled = false;
+                    // Adjust baseW/baseH for correct aspect ratio within fixed reference area
+                    // (same logic as renderVideoFrame music mode)
+                    float coverAspect = (float)s_ovrTexW / (float)s_ovrTexH;
+                    float refAspect = s_refBaseW / s_refBaseH;
+                    if (coverAspect < refAspect)
+                        g_viewer.baseW = s_refBaseH * coverAspect;
+                    else
+                        g_viewer.baseH = s_refBaseW / coverAspect;
                     g_viewer.dimsLoaded = true;
                 }
             }
+        } else if (s_ovrTexId) {
+            // Override cleared — restore reference area and clean up
+            dx11DestroyTexture(s_ovrTexId);
+            s_ovrTexId = 0;
+            s_ovrTexW = 0;
+            s_ovrTexH = 0;
+            s_lastOvrVer = 0;
+            // Restore baseW/baseH to reference (will be re-adjusted by renderVideoFrame)
+            if (s_refBaseW > 0 && s_refBaseH > 0) {
+                g_viewer.baseW = s_refBaseW;
+                g_viewer.baseH = s_refBaseH;
+            }
+            g_viewer.needsUpdate = true;
         }
 
         // 媒体（视频/GIF/音乐）：渲染到纹理

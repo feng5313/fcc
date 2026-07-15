@@ -12,6 +12,7 @@ set(MPV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv")
 set(MPV_PLUGIN_SOURCES
     src/plugins/video_player.cpp
     src/plugins/mpv_plugin_impl.cpp
+    src/plugins/music_cover.cpp
     src/log.cpp
 )
 add_library(icc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})

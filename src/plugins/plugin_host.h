@@ -128,6 +128,14 @@ public:
         int    (*audio_channels)(VideoPluginHandle*);
         void   (*set_audio_channels)(VideoPluginHandle*, const char*);
         void   (*audio_channel_mode)(VideoPluginHandle*, char*, int);
+        // Music cover browsing
+        int    (*music_cover_build)(VideoPluginHandle*, const char*);
+        int    (*music_cover_navigate)(VideoPluginHandle*, int);
+        bool   (*music_cover_get_pixels)(VideoPluginHandle*, const uint8_t**, int*, int*);
+        int    (*music_cover_index)(VideoPluginHandle*);
+        int    (*music_cover_count)(VideoPluginHandle*);
+        void   (*music_cover_label)(VideoPluginHandle*, char*, int);
+        void   (*music_cover_reset)(VideoPluginHandle*);
     };
 
 
@@ -164,6 +172,7 @@ public:
     void clearDisplayOverride();
     bool isDisplayOverridden() const { return m_displayOverrideActive; }
     const uint8_t* displayOverridePixels(int* w, int* h) const;
+    uint64_t displayOverrideVersion() const { return m_displayOverrideVersion; }
     void setDisplayTextureHandle(unsigned int handle, int w, int h);
     void getDisplayTextureHandle(unsigned int* handle, int* w, int* h) const;
 
@@ -266,6 +275,7 @@ private:
     std::vector<uint8_t> m_displayOverridePixels;
     int m_displayOverrideW = 0;
     int m_displayOverrideH = 0;
+    uint64_t m_displayOverrideVersion = 0;  // incremented on each set/clear
     unsigned int m_displayTexHandle = 0;
     int m_displayTexW = 0;
     int m_displayTexH = 0;

@@ -227,6 +227,9 @@ typedef struct IccHostApi {
     void (*clear_display_override)();
     // Check if display is currently overridden by a plugin
     bool (*is_display_overridden)();
+    // Invalidate current video texture (forces re-render on next frame)
+    // Used by music cover browser when switching back to default cover
+    void (*invalidate_video_texture)();
     // Get DX11 texture handle for direct GPU texture manipulation
     // Returns a handle that can be used with the renderer's texture system
     unsigned int (*create_dx11_texture)(const uint8_t* rgba, int w, int h);
@@ -294,6 +297,12 @@ typedef struct IccHostApi {
     const char* (*get_exe_dir)();
     // Get config directory path (where icc.ini is)
     const char* (*get_config_dir)();
+
+    // ---- Embedded resources ----
+    // Get embedded resource data by name (e.g., "icc.png" → returns PNG file bytes)
+    // Returns pointer to data (NOT to be freed by caller), sets *out_size.
+    // Returns NULL if resource not found.
+    const uint8_t* (*get_embedded_resource)(const char* name, int* out_size);
 
 } IccHostApi;
 
