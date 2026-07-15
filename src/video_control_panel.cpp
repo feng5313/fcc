@@ -173,11 +173,12 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
         break;
     }
     case IC_Mute:{
-        float cy3=cy+3.0f; // 下移3像素
+        float s2=s*1.2f;
+        float cy3=cy+3.0f-3.0f; // 上移3px
         auto P3=[&](float sx,float sy)->ImVec2{
-            return {cx+(sx-12.0f)/12.0f*s, cy3+(sy-12.0f)/12.0f*s};
+            return {cx-3.0f+(sx-12.0f)/12.0f*s2, cy3+(sy-12.0f)/12.0f*s2};
         };
-        float tk=s*0.11f;
+        float tk=s2*0.11f;
         // 喇叭：2竖2斜直线组成对称梯形
         dl->AddLine(P3(8,10),P3(8,14),col,tk);      // 左竖
         dl->AddLine(P3(15,5),P3(15,19),col,tk);      // 右竖

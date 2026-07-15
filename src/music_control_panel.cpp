@@ -154,11 +154,12 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
         break;
     }
     case IC_Mute:{
-        float cy3=cy+3.0f;
+        float s2=s*1.2f;
+        float cy3=cy+3.0f-3.0f; // 上移3px
         auto P3=[&](float sx,float sy)->ImVec2{
-            return {cx+(sx-12.0f)/12.0f*s, cy3+(sy-12.0f)/12.0f*s};
+            return {cx-3.0f+(sx-12.0f)/12.0f*s2, cy3+(sy-12.0f)/12.0f*s2};
         };
-        float tk=s*0.11f;
+        float tk=s2*0.11f;
         // 喇叭：2竖2斜直线组成对称梯形
         dl->AddLine(P3(8,10),P3(8,14),col,tk);      // 左竖
         dl->AddLine(P3(15,5),P3(15,19),col,tk);      // 右竖
@@ -171,17 +172,22 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
     }
     case IC_List:{
         // Material Design "queue_music"：三横线 + 音符
-        float tk=s*0.10f;
+        float s2=s*1.2f;
+        float cy3=cy+3.0f; // 下移3px
+        auto PL=[&](float sx,float sy)->ImVec2{
+            return {cx+(sx-12.0f)/12.0f*s2, cy3+(sy-12.0f)/12.0f*s2};
+        };
+        float tk=s2*0.10f;
         // 三条横线（左侧）
-        dl->AddLine(P(4,7),P(12,7),col,tk);
-        dl->AddLine(P(4,12),P(12,12),col,tk);
-        dl->AddLine(P(4,17),P(12,17),col,tk);
+        dl->AddLine(PL(4,7),PL(12,7),col,tk);
+        dl->AddLine(PL(4,12),PL(12,12),col,tk);
+        dl->AddLine(PL(4,17),PL(12,17),col,tk);
         // 音符竖线（右侧）
-        dl->AddLine(P(17,6),P(17,18),col,tk);
+        dl->AddLine(PL(17,6),PL(17,18),col,tk);
         // 音符顶部横线（旗）
-        dl->AddLine(P(17,6),P(20,6),col,tk);
+        dl->AddLine(PL(17,6),PL(20,6),col,tk);
         // 音符头部（椭圆）
-        dl->AddEllipseFilled(P(15,18),{s*0.18f,s*0.14f},col,6);
+        dl->AddEllipseFilled(PL(15,18),{s2*0.18f,s2*0.14f},col,6);
         break;
     }
     }
