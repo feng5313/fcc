@@ -125,12 +125,12 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
         break;
     }
     case IC_Volume:{
-        float cy3=cy+3.0f;
+        float s2=s*1.44f;
         auto P3=[&](float sx,float sy)->ImVec2{
-            return {cx+(sx-12.0f)/12.0f*s, cy3+(sy-12.0f)/12.0f*s};
+            return {cx+(sx-15.0f)/12.0f*s2, cy+(sy-12.0f)/12.0f*s2};
         };
         // 喇叭：2竖2斜直线组成对称梯形
-        float tk=s*0.11f;
+        float tk=s2*0.11f;
         dl->AddLine(P3(8,10),P3(8,14),col,tk);      // 左竖
         dl->AddLine(P3(15,5),P3(15,19),col,tk);      // 右竖
         dl->AddLine(P3(8,10),P3(15,5),col,tk);       // 上斜
@@ -139,22 +139,22 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
         int segs=6;
         for(int i=0;i<segs;i++){
             float a0=-0.5f+1.0f*i/segs, a1=-0.5f+1.0f*(i+1)/segs;
-            float r=s*0.42f;
+            float r=s2*0.42f;
             ImVec2 c=P3(14.5,12);
             dl->AddLine({c.x+cosf(a0)*r,c.y+sinf(a0)*r},
-                        {c.x+cosf(a1)*r,c.y+sinf(a1)*r},col,s*0.085f);
+                        {c.x+cosf(a1)*r,c.y+sinf(a1)*r},col,s2*0.085f);
         }
         for(int i=0;i<segs;i++){
             float a0=-0.5f+1.0f*i/segs, a1=-0.5f+1.0f*(i+1)/segs;
-            float r=s*0.75f;
+            float r=s2*0.75f;
             ImVec2 c=P3(14.5,12);
             dl->AddLine({c.x+cosf(a0)*r,c.y+sinf(a0)*r},
-                        {c.x+cosf(a1)*r,c.y+sinf(a1)*r},col,s*0.085f);
+                        {c.x+cosf(a1)*r,c.y+sinf(a1)*r},col,s2*0.085f);
         }
         break;
     }
     case IC_Mute:{
-        float s2=s*1.8f;
+        float s2=s*1.44f;
         auto P3=[&](float sx,float sy)->ImVec2{
             return {cx+(sx-15.0f)/12.0f*s2, cy+(sy-12.0f)/12.0f*s2};
         };

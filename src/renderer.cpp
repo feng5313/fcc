@@ -122,7 +122,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return;
     if (!v.textureId) return;
 
-    // 音乐模式：GPU shader 强制不透明（黑色区域不透明，忽略纹理alpha）
+    // 音乐模式：GPU shader 强制不透明（黑色letterbox区域不透明，忽略纹理alpha）
     render::g_backend->setForceOpaque(v.isMusic);
 
     render::TexHandle tex = (render::TexHandle)(intptr_t)v.textureId;
@@ -136,6 +136,26 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     float dispH = v.baseH * v.scale;
     float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
+
+    // 音乐模式letterbox：纹理保持原始分辨率，通过UV padding在shader中实现黑边
+    // currentTexW/H = 实际纹理尺寸，baseW/baseH = 显示区域(1280x720)
+    // 计算图片在显示区域内的letterbox比例
+    if (v.isMusic && v.currentTexW > 0 && v.currentTexH > 0) {
+        float imgAR = (float)v.currentTexW / (float)v.currentTexH;
+        float meshAR = v.baseW / v.baseH;
+        float lbPadX = 0.0f, lbPadY = 0.0f;
+        if (imgAR > meshAR) {
+            // 图片更宽：以宽度为准，上下留黑边
+            float fitH = v.baseW / imgAR;
+            lbPadY = (v.baseH - fitH) / (2.0f * v.baseH);
+        } else {
+            // 图片更高：以高度为准，左右留黑边
+            float fitW = v.baseH * imgAR;
+            lbPadX = (v.baseW - fitW) / (2.0f * v.baseW);
+        }
+        shadowPadX += lbPadX;
+        shadowPadY += lbPadY;
+    }
 
     render::g_backend->renderMesh(g_mesh, tex, mvp, 1.0f,
                           shadowPadX, shadowPadY,
@@ -444,6 +464,7 @@ void renderFrame() {
 
 static render::TexHandle s_musicDefaultTex = render::INVALID_TEX;
 static bool s_musicDefaultTried = false;
+int g_musicDefaultTexW = 0, g_musicDefaultTexH = 0;
 
 static void ensureMusicDefaultTexture() {
     if (s_musicDefaultTex != render::INVALID_TEX || s_musicDefaultTried) return;
@@ -454,25 +475,11 @@ static void ensureMusicDefaultTexture() {
     stbi_uc* px = stbi_load_from_memory(icc_png_data, icc_png_size, &w, &h, &ch, 4);
     if (!px) return;
 
-    const int dispW = 1280, dispH = 720;
-    std::vector<uint8_t> buf(dispW * dispH * 4, 0); // 黑色背景
-
-    // 按比例缩放并居中放置 icc.png
-    float scale = std::min((float)dispW / w, (float)dispH / h);
-    int sw = (int)(w * scale + 0.5f), sh = (int)(h * scale + 0.5f);
-    int ox = (dispW - sw) / 2, oy = (dispH - sh) / 2;
-    for (int y = 0; y < sh; y++) {
-        int sy = std::min((int)(y / scale), h - 1);
-        for (int x = 0; x < sw; x++) {
-            int sx = std::min((int)(x / scale), w - 1);
-            memcpy(&buf[(oy + y) * dispW * 4 + (ox + x) * 4],
-                   &px[sy * w * 4 + sx * 4], 4);
-        }
-    }
+    // 纹理保持原始分辨率，letterbox通过UV映射在shader中处理
+    s_musicDefaultTex = render::g_backend->createTexture(px, w, h);
+    g_musicDefaultTexW = w; g_musicDefaultTexH = h;
     stbi_image_free(px);
-
-    s_musicDefaultTex = render::g_backend->createTexture(buf.data(), dispW, dispH);
-    dbgPrint("[音乐] 默认显示纹理已创建 (icc.png %dx%d → 1280x720)\n", w, h);
+    dbgPrint("[音乐] 默认显示纹理已创建 (icc.png %dx%d)\n", w, h);
 }
 
 /// 设置音乐默认显示 (无封面时)
@@ -481,13 +488,14 @@ static void setMusicDefaultDisplay(ViewerState& v) {
     if (s_musicDefaultTex == render::INVALID_TEX) return;
 
     v.textureId = (ImTextureID)(uintptr_t)s_musicDefaultTex;
-    if (v.currentNaturalW != 1280 || v.currentNaturalH != 720) {
-        v.images.setDimensions(v.images.currentIndex(), 1280, 720);
-        if (!v.videoFullscreen) v.calcBaseSize(1280, 720);
-        v.currentTexW = 1280; v.currentTexH = 720;
-        v.currentNaturalW = 1280; v.currentNaturalH = 720;
-        v.imageDownsampled = false;
-    }
+    // 纹理是原始icc.png尺寸，letterbox通过UV处理
+    v.images.setDimensions(v.images.currentIndex(), 1280, 720);
+    if (!v.videoFullscreen) v.calcBaseSize(1280, 720);
+    // 记录实际纹理尺寸供letterbox计算
+    extern int g_musicDefaultTexW, g_musicDefaultTexH;
+    v.currentTexW = g_musicDefaultTexW; v.currentTexH = g_musicDefaultTexH;
+    v.currentNaturalW = 1280; v.currentNaturalH = 720;
+    v.imageDownsampled = false;
     if (!v.dimsLoaded) { v.dimsLoaded = true; if (!v.isMusic) v.showInfoBar(); }
     v.needsUpdate = true;
 }
@@ -568,6 +576,8 @@ void renderVideoFrame() {
 
     if (frameRendered) {
         if (!render::g_backend) return;
+
+        // 纹理保持原始分辨率，letterbox通过UV映射在shader中处理（3D方式）
         if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
             if (s_videoTex != render::INVALID_TEX)
                 render::g_backend->destroyTexture(s_videoTex);
@@ -579,13 +589,13 @@ void renderVideoFrame() {
         // 尺寸更新
         if (vw > 0 && vh > 0) {
             if (v.isMusic) {
-                // 音乐模式：固定1280x720显示区域，封面缩放到此区域内（黑边填充）
-                // 显示区域大小只能通过滚轮和上下键调节
-                if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
+                // 音乐模式：固定1280x720显示区域，纹理保持原始分辨率
+                // letterbox在renderImage3D_Dynamic中通过UV padding处理
+                if (vw != v.currentTexW || vh != v.currentTexH) {
                     v.calcBaseSize(1280, 720);
                     v.images.setDimensions(v.images.currentIndex(), vw, vh);
                     v.currentTexW = vw; v.currentTexH = vh;
-                    v.currentNaturalW = vw; v.currentNaturalH = vh;
+                    v.currentNaturalW = 1280; v.currentNaturalH = 720;
                     v.imageDownsampled = false;
                 }
             } else if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
@@ -699,12 +709,13 @@ void renderVideoFrame() {
         // 尺寸更新
         if (vw > 0 && vh > 0) {
             if (v.isMusic) {
-                // 音乐模式：固定1280x720显示区域
-                if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
+                // 音乐模式：固定1280x720显示区域，纹理保持原始分辨率
+                // letterbox在renderImage3D_Dynamic中通过UV padding处理
+                if (vw != v.currentTexW || vh != v.currentTexH) {
                     v.calcBaseSize(1280, 720);
                     v.images.setDimensions(v.images.currentIndex(), vw, vh);
                     v.currentTexW = vw; v.currentTexH = vh;
-                    v.currentNaturalW = vw; v.currentNaturalH = vh;
+                    v.currentNaturalW = 1280; v.currentNaturalH = 720;
                     v.imageDownsampled = false;
                 }
             } else if (vw != v.currentNaturalW || vh != v.currentNaturalH) {

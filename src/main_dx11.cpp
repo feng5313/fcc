@@ -834,13 +834,12 @@ int main(int argc, char** argv) {
                     g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;
                     g_viewer.currentTexW = s_ovrTexW;
                     g_viewer.currentTexH = s_ovrTexH;
-                    g_viewer.currentNaturalW = s_ovrTexW;
-                    g_viewer.currentNaturalH = s_ovrTexH;
+                    g_viewer.currentNaturalW = 1280;
+                    g_viewer.currentNaturalH = 720;
                     g_viewer.imageDownsampled = false;
-                    // Override 像素已经是 1280x720（黑边填充），所以 natural 尺寸 = 1280x720
-                    // calcBaseSize 根据当前 scale 重新计算 baseW/baseH
-                    // 这保证纹理不被拉伸（1280x720 纹理映射到 1280x720 比例区域）
-                    g_viewer.calcBaseSize(s_ovrTexW, s_ovrTexH);
+                    // 显示区域固定1280x720，纹理保持原始分辨率
+                    // letterbox通过renderImage3D_Dynamic中的UV padding处理
+                    g_viewer.calcBaseSize(1280, 720);
                     g_viewer.dimsLoaded = true;
                 }
             }

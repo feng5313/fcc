@@ -56,8 +56,6 @@ private:
         std::vector<uint8_t> decodedRGBA;
         int decW = 0, decH = 0;
         bool decoded = false;
-        // 1280x720 黑边填充后的像素（getPixels 返回这个）
-        std::vector<uint8_t> paddedRGBA;
     };
 
     std::vector<Item> m_items;

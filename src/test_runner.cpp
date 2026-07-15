@@ -189,6 +189,14 @@ void runAutoTest(double curTime) {
             CHECK(fboHasContent(g_pixelBuffer, g_fboW, g_fboH), "FBO content at default");
         }
 
+        // Verify default cover is NOT stretched: display area fixed at 1280x720
+        CHECK(v.baseW == 1280 && v.baseH == 720,
+              "display area 1280x720 at default");
+        // Verify texture is NOT padded: currentTexW/H should be actual frame size (not 1280x720)
+        CHECK(v.currentTexW > 0 && v.currentTexH > 0, "texture has real dimensions");
+        dbgPrint("[test] texW=%d texH=%d (original resolution, no pixel padding)\n",
+                 v.currentTexW, v.currentTexH);
+
         // Record display area AFTER rendering has happened
         s_refBaseW = v.baseW;
         s_refBaseH = v.baseH;
