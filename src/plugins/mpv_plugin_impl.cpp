@@ -619,6 +619,7 @@ static void std_plugin_update(double curTime) {
     static int s_lastSentIdx = -2;
     static std::string s_lastMusicPath;
     static uint32_t s_lastBuildGen = 0;
+    static std::string s_lastFingerprint;  // 上次实际送显的封面指纹
 
     int curIdx = s_coverBrowser.index();
     int curCount = s_coverBrowser.count();
@@ -657,24 +658,38 @@ static void std_plugin_update(double curTime) {
 
     if (curCount >= 1) {
         if (needUpdate) {
-            const uint8_t* px = nullptr;
-            int w = 0, h = 0;
-            if (s_coverBrowser.getPixels(&px, &w, &h) && px && w > 0 && h > 0) {
-                s_hostApi->set_display_override(px, w, h);
-                s_coverOverrideActive = true;
-                pluginLog("[封面] 更新封面: idx=%d gen=%d pathChg=%d buildChg=%d label='%s' path='%s' %dx%d\n",
-                          curIdx, curBuildGen, (int)pathChanged, (int)buildChanged,
-                          curLabel.c_str(), curMusicPath.c_str(), w, h);
-                // 成功才更新跟踪变量：避免 getPixels 失败时 display override 永远不更新
+            // 指纹对比：如果新封面与当前显示的封面完全相同，跳过切图流程
+            const std::string& curFp = s_coverBrowser.fingerprint();
+            if (!s_lastFingerprint.empty() && curFp == s_lastFingerprint) {
+                pluginLog("[封面] 跳过切图(相同封面): fp='%s' idx=%d label='%s' path='%s'\n",
+                          curFp.c_str(), curIdx, curLabel.c_str(), curMusicPath.c_str());
+                // 封面未变，仅更新跟踪变量，不走 set_display_override
                 s_lastSentIdx = curIdx;
                 s_lastCount = curCount;
                 s_lastCoverPath = curLabel;
                 s_lastMusicPath = curMusicPath;
                 s_lastBuildGen = curBuildGen;
             } else {
-                pluginLog("[封面] getPixels失败: idx=%d gen=%d count=%d (不更新跟踪变量，下帧重试)\n",
-                          curIdx, curBuildGen, curCount);
-                // 不更新 s_lastMusicPath/s_lastBuildGen，下一帧自动重试
+                const uint8_t* px = nullptr;
+                int w = 0, h = 0;
+                if (s_coverBrowser.getPixels(&px, &w, &h) && px && w > 0 && h > 0) {
+                    s_hostApi->set_display_override(px, w, h);
+                    s_coverOverrideActive = true;
+                    s_lastFingerprint = curFp;
+                    pluginLog("[封面] 更新封面: idx=%d gen=%d pathChg=%d buildChg=%d label='%s' path='%s' %dx%d\n",
+                              curIdx, curBuildGen, (int)pathChanged, (int)buildChanged,
+                              curLabel.c_str(), curMusicPath.c_str(), w, h);
+                    // 成功才更新跟踪变量：避免 getPixels 失败时 display override 永远不更新
+                    s_lastSentIdx = curIdx;
+                    s_lastCount = curCount;
+                    s_lastCoverPath = curLabel;
+                    s_lastMusicPath = curMusicPath;
+                    s_lastBuildGen = curBuildGen;
+                } else {
+                    pluginLog("[封面] getPixels失败: idx=%d gen=%d count=%d (不更新跟踪变量，下帧重试)\n",
+                              curIdx, curBuildGen, curCount);
+                    // 不更新 s_lastMusicPath/s_lastBuildGen，下一帧自动重试
+                }
             }
         }
     } else if (s_coverOverrideActive) {
@@ -683,6 +698,7 @@ static void std_plugin_update(double curTime) {
         s_lastSentIdx = -2;
         s_lastMusicPath.clear();
         s_lastBuildGen = 0;
+        s_lastFingerprint.clear();
     }
 }
 

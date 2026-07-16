@@ -64,6 +64,10 @@ public:
     /// 返回 false 表示当前封面无原始编码数据（如 DIRECTORY_FILE 或 DEFAULT）
     bool getRawData(const uint8_t** outData, int* outSize) const;
 
+    /// 获取当前封面的指纹标识（用于快速判断两张封面是否相同）
+    /// 相同图片数据 → 相同指纹；不同图片 → 不同指纹
+    const std::string& fingerprint() const;
+
 private:
     enum class Source { DEFAULT, EMBEDDED, DIRECTORY_FILE };
 
@@ -82,9 +86,11 @@ private:
     int m_idx = 0;
     std::string m_lastPath;
     std::string m_emptyLabel;
+    std::string m_fingerprint;       // 缓存当前封面指纹（build/navigate 时更新）
     uint32_t m_buildGen = 0;
 
     void buildEmbedded(const std::string& musicPath);
     void buildDirectory(const std::string& musicPath);
     bool ensureDecoded(Item& item);
+    void updateFingerprint();  // 根据 m_idx 计算并缓存 m_fingerprint
 };

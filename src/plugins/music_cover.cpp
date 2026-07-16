@@ -376,6 +376,28 @@ static std::vector<std::vector<uint8_t>> extractAPEPictures(const std::vector<ui
 // MusicCover 实现
 // ============================================================================
 
+void MusicCover::updateFingerprint() {
+    if (m_idx < 0 || m_idx >= (int)m_items.size()) {
+        m_fingerprint.clear();
+        return;
+    }
+    const auto& item = m_items[m_idx];
+    if (item.source == Source::DIRECTORY_FILE) {
+        // 外部图片：同路径=同图片
+        m_fingerprint = "F:" + item.filePath;
+    } else if (item.source == Source::EMBEDDED && item.itemLabel == "icc.jpg") {
+        // 程序内嵌 icc.jpg：固定标识
+        m_fingerprint = "icc.jpg";
+    } else {
+        // 音乐内嵌封面：不比较，每次都视为不同
+        m_fingerprint.clear();
+    }
+}
+
+const std::string& MusicCover::fingerprint() const {
+    return m_fingerprint;
+}
+
 void MusicCover::buildEmbedded(const std::string& musicPath) {
     auto data = readFileAll(musicPath);
     if (data.empty()) return;
@@ -517,6 +539,7 @@ int MusicCover::build(const std::string& musicPath) {
     }
 
     pluginLog("[音乐封面] 封面列表构建完成: %zu 项\n", m_items.size());
+    updateFingerprint();
     return (int)m_items.size();
 }
 
@@ -524,6 +547,7 @@ int MusicCover::navigate(int direction) {
     if (m_items.size() <= 1) return m_idx;
     int n = (int)m_items.size();
     m_idx = ((m_idx + direction) % n + n) % n;
+    updateFingerprint();
     return m_idx;
 }
 
@@ -532,6 +556,7 @@ bool MusicCover::navigateToLabel(const std::string& label) {
     for (int i = 0; i < (int)m_items.size(); i++) {
         if (m_items[i].itemLabel == label) {
             m_idx = i;
+            updateFingerprint();
             return true;
         }
     }
@@ -540,6 +565,7 @@ bool MusicCover::navigateToLabel(const std::string& label) {
         for (int i = 0; i < (int)m_items.size(); i++) {
             if (m_items[i].itemLabel == "icc.jpg") {
                 m_idx = i;
+                updateFingerprint();
                 pluginLog("[封面] 兼容恢复: icc.png → icc.jpg\n");
                 return true;
             }
@@ -555,6 +581,7 @@ void MusicCover::reset() {
     m_items.clear();
     m_idx = 0;
     m_lastPath.clear();
+    m_fingerprint.clear();
 }
 
 const std::string& MusicCover::label() const {
