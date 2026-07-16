@@ -44,6 +44,7 @@ cbuffer CB : register(b0) {
     float4 p5;   // interactDragStr, sbScale, curveSpringK, curveGravity
     float4 p6;   // domeCount, curveDamping, imgAspect, stepIndex(0=first substep)
     float4 p7;   // windForceX, windForceY, windActive, pad
+    float4 p8;   // windWavelength, windFrequency, windTime, pad
 };
 RWStructuredBuffer<float4> bufPos  : register(u0); // xy=pos, z=bf, w=invMass
 RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
@@ -113,8 +114,21 @@ void main(uint3 tid : SV_DispatchThreadID) {
     if (p7.z > 0.5) {
         bool isSoftBody = (mode == 0) || (mode == 2 && bf > 0.0);
         if (isSoftBody) {
-            rawVel.x += p7.x * pos.w * p0.x;  // F * invMass * dt²
-            rawVel.y += p7.y * pos.w * p0.x;
+            // 波纹效果: 力度随粒子物理位置(米)+时间按正弦函数变化
+            // restXY本身就是物理坐标(米), 波长也是米
+            float2 windDir = float2(p7.x, p7.y);
+            float windLen = length(windDir);
+            float proj = 0;
+            if (windLen > 1e-6) proj = dot(restXY, windDir / windLen);
+            // 相位 = 空间波 + 时间行波
+            float wavelength = max(p8.x, 0.001);
+            float omega = 6.2831853 * p8.y;  // 2π * frequency
+            float k = 6.2831853 / wavelength; // 2π / wavelength
+            float phase = k * proj + omega * p8.z;
+            // 波纹系数 [0,1]: 0.5+0.5*sin → 力从0到max渐变, 形成行波涟漪
+            float ripple = 0.5 + 0.5 * sin(phase);
+            rawVel.x += p7.x * ripple * pos.w * p0.x;  // F * invMass * dt² * ripple
+            rawVel.y += p7.y * ripple * pos.w * p0.x;
         }
     }
 
@@ -541,7 +555,7 @@ bool initGPU() {
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    cbd.ByteWidth = 128; // 8 float4 (p0~p7)
+    cbd.ByteWidth = 144; // 9 float4 (p0~p8)
     g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufParams);
     cbd.ByteWidth = 32; // CBPBD: kcorr, maxStretchSB, maxStretchCloth, start, count + pad
     g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufPBD);
@@ -759,7 +773,7 @@ void stepPhysics(const GPUPhysicsParams& params) {
     auto* ctx = g_dx11.context;
 
     // 上传参数
-    struct CB { float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4], p7[4]; } cb;
+    struct CB { float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4], p7[4], p8[4]; } cb;
     cb.p0[0]=params.dt2; cb.p0[1]=params.damping; cb.p0[2]=params.gravity; cb.p0[3]=params.springK;
     cb.p1[0]=params.dragInf; cb.p1[1]=params.imageVelX; cb.p1[2]=params.imageVelY; cb.p1[3]=params.domeHeight;
     cb.p2[0]=params.invScale; cb.p2[1]=(float)params.gridDiv; cb.p2[2]=(float)params.physDiv; cb.p2[3]=(float)params.particleCount;
@@ -768,6 +782,7 @@ void stepPhysics(const GPUPhysicsParams& params) {
     cb.p5[0]=params.interactDragStr; cb.p5[1]=1.0f/params.invScale; cb.p5[2]=params.curveSpringK; cb.p5[3]=params.curveGravity;
     cb.p6[0]=(float)params.domeCount; cb.p6[1]=params.curveDamping; cb.p6[2]=params.imgAspect; cb.p6[3]=0; // stepIndex, updated per substep
     cb.p7[0]=params.windForceX; cb.p7[1]=params.windForceY; cb.p7[2]=params.windActive; cb.p7[3]=0;
+    cb.p8[0]=params.windWavelength; cb.p8[1]=params.windFrequency; cb.p8[2]=params.windTime; cb.p8[3]=0;
 
     float kcorr = 1.0f - powf(1.0f - params.stiffness, 1.0f / std::max(1, params.iterations));
     float kcorrCurve = 1.0f - powf(1.0f - params.curveStiffness, 1.0f / std::max(1, params.iterations));

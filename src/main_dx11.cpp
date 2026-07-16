@@ -27,7 +27,7 @@
 #include "platform_time.h"
 #include "gl_helpers.h"  // g_pixelBuffer, g_fboW, g_fboH
 #include "file_association.h"
-#include "icc_png.h"
+#include "icc_jpg.h"
 
 #ifdef _WIN32
 #include "platform_win32.h"
@@ -323,7 +323,7 @@ int main(int argc, char** argv) {
         std::string tempPng = std::string(tempDir) + "icc_default.png";
         FILE* f = fopen(tempPng.c_str(), "wb");
         if (f) {
-            fwrite(icc_png_data, 1, icc_png_size, f);
+            fwrite(icc_jpg_data, 1, icc_jpg_size, f);
             fclose(f);
             pathArg = tempPng;
             dbgPrint("[icc] 无参数启动，显示内嵌 icc.png\n");
@@ -862,6 +862,11 @@ int main(int argc, char** argv) {
             s_ovrTexH = 0;
             s_lastOvrVer = 0;
             g_viewer.needsUpdate = true;
+        }
+
+        // 音乐模式：display override 激活后，同步 overlay key（封面就绪后才能确定正确的 key）
+        if (g_viewer.isMusic && displayOverridden) {
+            syncMusicOverlayKey();
         }
 
         double t3DStart = platformGetTime();

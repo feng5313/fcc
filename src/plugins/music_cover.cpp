@@ -524,6 +524,18 @@ const std::string& MusicCover::label() const {
     return m_items[m_idx].itemLabel;
 }
 
+bool MusicCover::isDirectoryFile() const {
+    if (m_idx < 0 || m_idx >= (int)m_items.size()) return false;
+    return m_items[m_idx].source == Source::DIRECTORY_FILE;
+}
+
+const std::string& MusicCover::sourcePath() const {
+    static const std::string empty;
+    if (m_idx < 0 || m_idx >= (int)m_items.size()) return empty;
+    if (m_items[m_idx].source != Source::DIRECTORY_FILE) return empty;
+    return m_items[m_idx].filePath;
+}
+
 bool MusicCover::ensureDecoded(Item& item) {
     if (item.decoded) return item.decW > 0;
 

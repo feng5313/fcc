@@ -125,6 +125,35 @@ target_include_directories(imgui PUBLIC ${IMGUI_DIR}/misc/freetype)
 target_compile_definitions(imgui PUBLIC IMGUI_ENABLE_FREETYPE)
 target_link_libraries(imgui PUBLIC freetype)
 
+# ---- Auto-generate src/icc_jpg.h from res/icc.jpg ----
+# 嵌入式 icc.jpg: 每次 res/icc.jpg 更新时自动重新生成 C 数组头文件
+set(ICC_JPG_SRC "${CMAKE_CURRENT_SOURCE_DIR}/res/icc.jpg")
+set(ICC_JPG_HDR "${CMAKE_CURRENT_SOURCE_DIR}/src/icc_jpg.h")
+if(EXISTS "${ICC_JPG_SRC}")
+    add_custom_command(
+        OUTPUT "${ICC_JPG_HDR}"
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_icc_jpg.py"
+        DEPENDS "${ICC_JPG_SRC}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Regenerating src/icc_jpg.h from res/icc.jpg"
+        VERBATIM
+    )
+    # configure阶段首次运行，确保 icc_jpg.h 存在
+    execute_process(
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_icc_jpg.py"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        RESULT_VARIABLE ICC_JPG_GEN_RESULT
+    )
+    if(NOT ICC_JPG_GEN_RESULT EQUAL 0)
+        message(WARNING "Failed to generate src/icc_jpg.h")
+    endif()
+    # build阶段：res/icc.jpg 变化时自动重新生成
+    add_custom_target(icc_jpg_header ALL
+        DEPENDS "${ICC_JPG_HDR}"
+        SOURCES "${ICC_JPG_SRC}"
+    )
+endif()
+
 # icc executable
 # Resource file (icon + version info)
 if(WIN32)
@@ -197,6 +226,11 @@ add_executable(icc WIN32
     src/keybind_system.cpp
     src/file_association.cpp
 )
+
+# 确保 icc 编译前 icc_jpg.h 已从 res/icc.jpg 重新生成
+if(TARGET icc_jpg_header)
+    add_dependencies(icc icc_jpg_header)
+endif()
 
 # MSVC: WIN32子系统需要WinMain入口，但代码用main()
 # 设置入口点为mainCRTStartup

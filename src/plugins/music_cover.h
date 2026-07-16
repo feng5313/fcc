@@ -39,6 +39,12 @@ public:
     /// 当前是否为 MPV 默认封面（非覆盖项）
     bool isDefault() const { return m_idx == 0; }
 
+    /// 当前是否为外部目录文件
+    bool isDirectoryFile() const;
+
+    /// 当前封面源文件路径（仅 DIRECTORY_FILE 有效，否则返回空）
+    const std::string& sourcePath() const;
+
     /// 获取当前封面的 RGBA 像素（已解码）
     /// 返回 false 表示当前为默认项（主程序自行渲染 mpv/icc.png）
     /// 像素数据生命周期：在下一次 navigate/build/reset 之前有效

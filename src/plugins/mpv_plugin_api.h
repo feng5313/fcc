@@ -83,6 +83,10 @@ int  vp_music_cover_index(VideoPluginHandle* handle);
 int  vp_music_cover_count(VideoPluginHandle* handle);
 // Current label (fills buf)
 void vp_music_cover_label(VideoPluginHandle* handle, char* buf, int buf_sz);
+// Get current cover's source file path (for DIRECTORY_FILE items only).
+// Returns true and fills buf if current cover is an external directory file.
+// Returns false for EMBEDDED or DEFAULT items.
+bool vp_music_cover_source_path(VideoPluginHandle* handle, char* buf, int buf_sz);
 // Reset cover browser
 void vp_music_cover_reset(VideoPluginHandle* handle);
 

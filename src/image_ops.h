@@ -16,6 +16,10 @@ void showImageSkipSmall(int direction);
 /// 非音乐模式或无封面时无操作
 void navigateMusicCover(int direction);
 
+/// 音乐模式下根据封面类型同步 overlay key（封面加载完成后调用）
+/// DIRECTORY_FILE 封面使用图片实际路径，与图片模式共享线框数据
+void syncMusicOverlayKey();
+
 // 缩放操作
 void smoothZoomTo(float newTarget);
 void applyZoomFactor(float factor);

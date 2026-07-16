@@ -142,6 +142,8 @@ struct IccConfig {
   float windForceMax = 0.02f;        // 微风随机力最大值(牛顿)
   float windDuration = 1.0f;         // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
   float windDirection = 8.0f;        // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
+  float windWavelength = 0.4f;       // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
+  float windFrequency = 0.8f;        // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
 
   // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
   bool debug = true;

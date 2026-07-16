@@ -135,6 +135,7 @@ public:
         int    (*music_cover_index)(VideoPluginHandle*);
         int    (*music_cover_count)(VideoPluginHandle*);
         void   (*music_cover_label)(VideoPluginHandle*, char*, int);
+        bool   (*music_cover_source_path)(VideoPluginHandle*, char*, int);
         void   (*music_cover_reset)(VideoPluginHandle*);
     };
 
