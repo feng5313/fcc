@@ -834,9 +834,17 @@ int main(int argc, char** argv) {
                     g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;
                     g_viewer.imageDownsampled = false;
                     // 音乐模式：保持宽度不变，高度跟随封面宽高比
+                    // 同时补偿offsetY使图片底部（面板位置）不随高度变化而移动
                     if (g_viewer.baseW < 1.0f)
                         g_viewer.baseW = std::min((float)g_config.musicCoverWidth, (float)g_viewer.screenW * 0.95f);
-                    g_viewer.baseH = g_viewer.baseW * (float)s_ovrTexH / (float)s_ovrTexW;
+                    float newBaseH = g_viewer.baseW * (float)s_ovrTexH / (float)s_ovrTexW;
+                    // 补偿offsetY：dOffsetY = -(newBaseH - oldBaseH)*scale/2
+                    if (g_viewer.baseH > 0 && std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
+                        float dY = -(newBaseH - g_viewer.baseH) * g_viewer.scale * 0.5f;
+                        g_viewer.offsetY += dY;
+                        g_viewer.targetOffsetY = g_viewer.offsetY;
+                    }
+                    g_viewer.baseH = newBaseH;
                     g_viewer.currentTexW = s_ovrTexW;
                     g_viewer.currentTexH = s_ovrTexH;
                     g_viewer.currentNaturalW = s_ovrTexW;

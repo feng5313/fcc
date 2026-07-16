@@ -333,14 +333,15 @@ bool renderMusicControlPanel() {
         }
     }
 
-    // 计算面板位置（音乐显示区域底部）
-    // 面板位置在切歌/切封面时保持不变：使用固定的参考高度（= 配置宽度，即正方形最大高度）
+    // 计算面板位置（紧贴3D渲染的图片底部）
+    // 3D渲染中心 = (screenW/2 + offsetX, screenH/2 + offsetY)
+    // 图片底部 = center_y + baseH*scale/2
     float dispW=v.baseW*v.scale;
-    float refDispH = v.baseW * v.scale; // 参考高度=显示宽度（正方形），不随封面宽高比变化
-    float imgCX=v.screenW*0.5f+v.offsetX, imgCY=v.screenH*0.5f+v.offsetY;
+    float imgBottomY = v.screenH * 0.5f + v.offsetY + v.baseH * v.scale * 0.5f;
+    float imgCX=v.screenW*0.5f+v.offsetX;
     // 面板宽度 = min(图片显示宽度, 屏幕宽度)，不设下限
     float panelX=imgCX-dispW*0.5f, panelW=std::min(dispW,(float)v.screenW);
-    float panelY=imgCY+refDispH*0.5f;
+    float panelY=imgBottomY;
     float panelH=(float)g_config.videoPanelHeight;
 
     if(panelY+panelH>v.screenH) panelY=v.screenH-panelH;

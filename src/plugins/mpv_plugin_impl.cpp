@@ -435,14 +435,14 @@ static void std_plugin_shutdown() {
 }
 static void std_plugin_update(double curTime) {
     if (!s_hostApi) return;
-    // 音乐封面覆盖：仅当浏览非默认封面时（index > 0）通过 host API 覆盖显示
-    // 索引 0 = 默认封面（由主程序 renderVideoFrame 正常渲染 mpv 封面/icc.png）
+    // 音乐封面：所有封面（含内嵌图片）都通过 display override 显示
+    // 不再依赖 mpv 视频帧渲染（对音乐文件不可靠）
     static int s_lastSentIdx = -2;
 
     int curIdx = s_coverBrowser.index();
     int curCount = s_coverBrowser.count();
 
-    if (curCount > 1 && curIdx > 0) {
+    if (curCount >= 1) {
         if (curIdx != s_lastSentIdx) {
             const uint8_t* px = nullptr;
             int w = 0, h = 0;

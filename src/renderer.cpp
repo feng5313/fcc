@@ -448,6 +448,7 @@ int g_musicDefaultTexW = 0, g_musicDefaultTexH = 0;
 
 // 音乐模式：固定显示宽度，高度随封面宽高比变化
 // 切换封面时宽度不变，只调整高度
+// 同时补偿offsetY使图片底部（面板位置）不随高度变化而移动
 static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
     if (texW <= 0 || texH <= 0) return;
     if (!v.dimsLoaded || v.baseW < 1.0f) {
@@ -455,7 +456,16 @@ static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
         v.baseW = std::min((float)g_config.musicCoverWidth, (float)v.screenW * 0.95f);
     }
     // 高度 = 宽度 / 宽高比
-    v.baseH = v.baseW * (float)texH / (float)texW;
+    float newBaseH = v.baseW * (float)texH / (float)texW;
+    // 补偿offsetY：使图片底部位置不变（面板不随封面切换而移动）
+    // 图片底部 = screenH/2 + offsetY + baseH*scale/2
+    // 保持底部不变：dOffsetY = -(newBaseH - oldBaseH)*scale/2
+    if (v.dimsLoaded && v.baseH > 0 && std::abs(newBaseH - v.baseH) > 0.01f) {
+        float dY = -(newBaseH - v.baseH) * v.scale * 0.5f;
+        v.offsetY += dY;
+        v.targetOffsetY = v.offsetY;
+    }
+    v.baseH = newBaseH;
     v.images.setDimensions(v.images.currentIndex(), texW, texH);
     v.currentTexW = texW; v.currentTexH = texH;
     v.currentNaturalW = texW; v.currentNaturalH = texH;
@@ -529,11 +539,13 @@ void renderVideoFrame() {
 
     // 音乐模式特殊处理：封面帧只渲染一次，之后不再覆盖
     static std::string s_musicCoverSource;
+    static double s_musicLoadTime = 0;  // 记录音乐加载时间，用于宽限期
     if (v.isMusic) {
         // 切歌时重置封面状态
         if (s_musicCoverSource != v.currentSource) {
             s_musicHasCover = false;
             s_musicCoverSource = v.currentSource;
+            s_musicLoadTime = v.currentTime;
         }
     } else {
         s_musicHasCover = false;
@@ -598,8 +610,10 @@ void renderVideoFrame() {
             // mpv暂停无新帧，但已有封面纹理：保持使用
             v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
             v.needsUpdate = true;
-        } else if (!s_musicHasCover && v.videoPlayer->duration() > 0) {
-            // 无封面 → 显示内联 icc.png
+        } else if (!s_musicHasCover && v.videoPlayer->duration() > 0
+                   && (v.currentTime - s_musicLoadTime) > 2.0) {
+            // 宽限期2秒后仍无封面帧 → 显示内联 icc.png
+            // mpv异步加载：duration先到，封面帧后到，需等待
             setMusicDefaultDisplay(v);
         }
     }

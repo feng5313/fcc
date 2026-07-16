@@ -222,7 +222,7 @@ bool VideoPlayer::renderToFBO(unsigned int fbo, int w, int h) {
 
     bool rendered = false;
     uint64_t flags = mpv_render_context_update(m_mpvGl);
-    if (flags & MPV_RENDER_UPDATE_FRAME) {
+    if ((flags & MPV_RENDER_UPDATE_FRAME) && m_fileLoaded && m_frameW > 0 && m_frameH > 0 && m_videoReconfigured) {
         mpv_opengl_fbo mpvFbo;
         mpvFbo.fbo = (int)fbo; mpvFbo.w = w; mpvFbo.h = h; mpvFbo.internal_format = 0;
         int flipY = 0;
@@ -232,9 +232,7 @@ bool VideoPlayer::renderToFBO(unsigned int fbo, int w, int h) {
             {MPV_RENDER_PARAM_INVALID, nullptr}
         };
         mpv_render_context_render(m_mpvGl, renderParams);
-        if (m_fileLoaded && m_frameW > 0 && m_frameH > 0 && m_videoReconfigured) {
-            rendered = true; m_firstFrameReady = true;
-        }
+        rendered = true; m_firstFrameReady = true;
         m_fileChanged = false;
     }
     mpv_render_context_report_swap(m_mpvGl);
@@ -251,7 +249,7 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
 
     bool rendered = false;
     uint64_t flags = mpv_render_context_update(m_mpvGl);
-    if (flags & MPV_RENDER_UPDATE_FRAME) {
+    if ((flags & MPV_RENDER_UPDATE_FRAME) && m_fileLoaded && m_frameW > 0 && m_frameH > 0 && m_videoReconfigured) {
         int swSize[2] = {w, h};
         const char* swFormat = "rgba";
         size_t swStride = (size_t)w * 4;  // FIX: must be size_t for 64-bit
@@ -263,9 +261,7 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
             {MPV_RENDER_PARAM_INVALID, nullptr}
         };
         mpv_render_context_render(m_mpvGl, renderParams);
-        if (m_fileLoaded && m_frameW > 0 && m_frameH > 0 && m_videoReconfigured) {
-            rendered = true; m_firstFrameReady = true;
-        }
+        rendered = true; m_firstFrameReady = true;
         m_fileChanged = false;
     }
     mpv_render_context_report_swap(m_mpvGl);

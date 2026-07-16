@@ -655,8 +655,8 @@ static void processKeyboard(double curTime) {
     return;
   }
 
-  // 非置顶模式：如果前台不是我们的窗口，不处理键盘输入
-  if (!g_config.alwaysOnTop && GetForegroundWindow() != g_hwnd) {
+  // 如果输入焦点不在icc窗口上，不处理键盘输入
+  if (GetForegroundWindow() != g_hwnd) {
     // 驻留模式（含音乐模式）：窗口在后台时不响应任何退出键
     // 避免用户在其他应用中按ESC/Q/Enter时意外关闭icc（如关闭浏览器弹窗、游戏ESC等）
     if (!v.residentMode) {
@@ -673,35 +673,19 @@ static void processKeyboard(double curTime) {
     return;
   }
 
-  // 驻留模式：鼠标不在图片区域内时，所有键盘事件透传给桌面，不处理
-  if (v.residentMode) {
-    POINT cp;
-    GetCursorPos(&cp);
-    if (!v.isPointOnImage((float)cp.x, (float)cp.y)) {
-      // 但仍更新全局退出键状态，防止退出键残留
-      g_escWasDownGlobal = escNow;
-      g_enterWasDownGlobal = enterNow;
-      g_keyWasDown[81] = qNow;
-      return;
-    }
-  }
-
   // 退出键（使用全局边缘触发状态，防止设置关闭后重复触发）
-  // 音乐模式：不响应ESC/Q/Enter退出键（用户通过电源按钮或Alt+F4退出）
-  // 因为 GetAsyncKeyState 是全局键盘状态轮询，用户在其他应用中按这些键会被误捕获
-  if (!v.isMusic) {
-    if (escNow && !g_escWasDownGlobal) {
-      dbgPrint("[退出] ESC触发退出\n");
-      v.shouldExit = true;
-    }
-    if (enterNow && !g_enterWasDownGlobal) {
-      dbgPrint("[退出] Enter触发退出\n");
-      v.shouldExit = true;
-    }
-    if (qNow && !g_keyWasDown[81]) {
-      dbgPrint("[退出] Q键触发退出\n");
-      v.shouldExit = true;
-    }
+  // 此时已确保：设置未打开、输入焦点在icc窗口上
+  if (escNow && !g_escWasDownGlobal) {
+    dbgPrint("[退出] ESC触发退出\n");
+    v.shouldExit = true;
+  }
+  if (enterNow && !g_enterWasDownGlobal) {
+    dbgPrint("[退出] Enter触发退出\n");
+    v.shouldExit = true;
+  }
+  if (qNow && !g_keyWasDown[81]) {
+    dbgPrint("[退出] Q键触发退出\n");
+    v.shouldExit = true;
   }
   g_escWasDownGlobal = escNow;
   g_enterWasDownGlobal = enterNow;

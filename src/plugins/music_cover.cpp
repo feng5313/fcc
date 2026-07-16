@@ -394,6 +394,8 @@ void MusicCover::buildEmbedded(const std::string& musicPath) {
         pics = extractID3v2APIC(data);
     } else if (ext == ".flac") {
         pics = extractFLACPictures(data);
+        // Some FLAC files have ID3v2 tags prepended (no fLaC signature at start)
+        if (pics.empty()) pics = extractID3v2APIC(data);
     } else if (ext == ".ogg" || ext == ".oga" || ext == ".opus") {
         pics = extractVorbisPictures(data);
     } else if (ext == ".m4a" || ext == ".mp4" || ext == ".alac") {
@@ -468,15 +470,7 @@ int MusicCover::build(const std::string& musicPath) {
     reset();
     m_lastPath = musicPath;
 
-    // Item 0: DEFAULT — 主程序正常渲染 mpv 封面或 icc.png 回退
-    {
-        Item item;
-        item.source = Source::DEFAULT;
-        item.itemLabel = "Cover";
-        m_items.push_back(std::move(item));
-    }
-
-    // 1. Music's embedded images
+    // 1. Music's embedded images (提取后直接作为可显示封面，不依赖mpv渲染)
     buildEmbedded(musicPath);
 
     // 2. Program's embedded icc.png
@@ -494,6 +488,19 @@ int MusicCover::build(const std::string& musicPath) {
 
     // 3. Directory images
     buildDirectory(musicPath);
+
+    // 无任何封面时添加icc.png作为兜底
+    if (m_items.empty()) {
+        const uint8_t* pngData = nullptr;
+        int pngSize = 0;
+        if (getEmbeddedIccPng(&pngData, &pngSize) && pngData && pngSize > 0) {
+            Item item;
+            item.source = Source::EMBEDDED;
+            item.rawData.assign(pngData, pngData + pngSize);
+            item.itemLabel = "icc.png";
+            m_items.push_back(std::move(item));
+        }
+    }
 
     pluginLog("[音乐封面] 封面列表构建完成: %zu 项\n", m_items.size());
     return (int)m_items.size();
