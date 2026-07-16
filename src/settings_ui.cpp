@@ -1510,10 +1510,10 @@ void renderSettingsWindow() {
 
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1),
-                         "Plugin API Reference v4 (C Header)");
+                         "Plugin API Reference v5 (C Header)");
       static const char *s_apiRef =
           R"(// ============================================================================
-// icc Plugin API v4 - C Header (icc_plugin_api.h)
+// icc Plugin API v5 - C Header (icc_plugin_api.h)
 // ============================================================================
 #pragma once
 #include <stdint.h>
@@ -1523,7 +1523,22 @@ void renderSettingsWindow() {
 extern "C" {
 #endif
 
-#define ICC_PLUGIN_API_VERSION 4
+#define ICC_PLUGIN_API_VERSION 5
+
+// ---- Keybind constants (for keybind_register_binding) ----
+#define ICC_INPUT_KEYBOARD  0
+#define ICC_INPUT_MOUSE     1
+#define ICC_INPUT_WHEEL     2
+#define ICC_MOD_CTRL   1
+#define ICC_MOD_SHIFT  2
+#define ICC_MOD_ALT    4
+// Common key codes (match GLFW3):
+#define ICC_KEY_LEFT   263
+#define ICC_KEY_RIGHT  262
+#define ICC_KEY_UP     265
+#define ICC_KEY_DOWN   264
+#define ICC_KEY_SPACE  32
+// (A-Z = 65-90, 0-9 = 48-57, F1-F12 = 290-301, etc.)
 
 // ---- Plugin categories ----
 typedef enum {
@@ -1541,7 +1556,7 @@ typedef enum {
 } IccPluginCategory;
 
 // ============================================================================
-// IccHostApi - Host callbacks available to plugins (v4)
+// IccHostApi - Host callbacks available to plugins (v5)
 // ============================================================================
 typedef struct IccHostApi {
     uint32_t version;
@@ -1674,6 +1689,7 @@ typedef struct IccHostApi {
     bool         (*set_display_override)(const uint8_t* rgba, int w, int h);
     void         (*clear_display_override)();
     bool         (*is_display_overridden)();
+    void         (*invalidate_video_texture)();
     unsigned int (*create_dx11_texture)(const uint8_t* rgba, int w, int h);
     void         (*destroy_texture)(unsigned int handle);
     void         (*set_display_texture)(unsigned int handle, int w, int h);
@@ -1714,6 +1730,22 @@ typedef struct IccHostApi {
     const char* (*get_icc_version)();
     const char* (*get_exe_dir)();
     const char* (*get_config_dir)();
+
+    // ---- v4: Embedded resources ----
+    const uint8_t* (*get_embedded_resource)(const char* name, int* out_size);
+
+    // ---- v5: Keybind registration ----
+    // Register a custom keybind action (appears in keybind settings UI)
+    void (*keybind_register_action)(const char* action_id,
+                                    const char* label, const char* category,
+                                    void (*cb)(const char*, void*),
+                                    void* userdata);
+    // Register a default binding for a previously registered action
+    void (*keybind_register_binding)(const char* action_id, int inputType,
+                                     int key, int mods, const char* display);
+
+    // ---- v5: Music cover overlay sync ----
+    void (*sync_music_overlay)();
 
 } IccHostApi;
 
@@ -1810,7 +1842,6 @@ typedef struct IccImageProcPluginFuncs {
 
 // ============================================================================
 // IccFileFormatPluginFuncs - category=ICC_CAT_FILE_FORMAT (v4)
-// Supports: custom image/audio formats, file conversion, multi-page extraction
 // ============================================================================
 typedef struct IccFileFormatPluginFuncs {
     bool (*can_handle)(const char* ext);
@@ -1835,7 +1866,6 @@ typedef struct IccFileFormatPluginFuncs {
 
 // ============================================================================
 // IccDisplayPluginFuncs - category=ICC_CAT_RENDERER (v4)
-// Override or post-process the display output
 // ============================================================================
 typedef struct IccDisplayPluginFuncs {
     bool (*pre_render)(double t, const uint8_t** out, int* w, int* h);
@@ -1845,7 +1875,6 @@ typedef struct IccDisplayPluginFuncs {
 
 // ============================================================================
 // IccPhysicsPluginFuncs - category=ICC_CAT_PHYSICS (v4)
-// Take over or modify the soft body physics simulation
 // ============================================================================
 typedef struct IccPhysicsPluginFuncs {
     void (*pre_update)(double t, float dt);
@@ -1875,12 +1904,17 @@ const IccPluginApi* icc_plugin_get_api(void);
 //       g_host = h;
 //       h->log("my plugin loaded");
 //       h->register_format(".heic", 0);  // v4: register custom format
+//       // v5: register keybind actions
+//       h->keybind_register_action("my_action", "My Action",
+//                                  "Custom", myCallback, NULL);
+//       h->keybind_register_binding("my_action", ICC_INPUT_KEYBOARD,
+//                                   ICC_KEY_SPACE, ICC_MOD_CTRL, "Ctrl+Space");
 //       return true;
 //   }
 //   static void shutdown() { g_host->log("my plugin unloaded"); }
 //   static IccPluginApi api = {
-//       ICC_PLUGIN_API_VERSION, ICC_CAT_FILE_FORMAT,
-//       "my_plugin", "HEIC decoder",
+//       ICC_PLUGIN_API_VERSION, ICC_CAT_CUSTOM,
+//       "my_plugin", "Example plugin",
 //       init, shutdown, NULL, NULL
 //   };
 //   __declspec(dllexport)

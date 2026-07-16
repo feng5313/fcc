@@ -294,8 +294,9 @@ bool renderVideoControlPanel() {
     if(s_loopMode==2){
         double dur=media::duration();
         double pos=media::position();
-        if(dur>0 && pos>=dur-0.1 && !media::isPaused()){
-            dbgPrint("[面板] 列表循环：视频结束，跳到下一个视频\n");
+        bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1 && !media::isPaused());
+        if(atEnd){
+            dbgPrint("[面板] 列表循环：视频结束(eof=%d)，跳到下一个视频\n", (int)media::eofReached());
             // 找下一个视频文件（跳过图片）
             int n=(int)v.images.size();
             int curIdx=v.images.currentIndex();
@@ -312,7 +313,8 @@ bool renderVideoControlPanel() {
     if(s_loopMode==0){
         double dur=media::duration();
         double pos=media::position();
-        if(dur>0 && pos>=dur-0.1 && !media::isPaused()){
+        bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1 && !media::isPaused());
+        if(atEnd){
             media::setPaused(true);
         }
     }

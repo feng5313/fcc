@@ -311,15 +311,25 @@ bool renderMusicControlPanel() {
     }
 
     // 列表循环模式：音乐结束时自动跳到下一首
-    // 使用冷却时间防止 stale event 导致的帧间重复触发
+    // 使用 eof-reached 属性（可靠检测 keep-open 暂停的 EOF），辅以位置检测
     static double s_lastSkipTime = -10.0;
+    static double s_lastStatusLog = -10.0;
     if(s_loopMode==2){
         double dur=media::duration();
         double pos=media::position();
-        if(dur>0 && pos>=dur-0.1 && !media::isPaused()
+        bool eof = media::eofReached();
+        bool atEnd = eof || (dur>0 && pos>=dur-0.1 && !media::isPaused());
+        // 每秒输出一次状态用于调试
+        if(dur > 0 && pos > dur - 3.0 && (v.currentTime - s_lastStatusLog) > 1.0) {
+            s_lastStatusLog = v.currentTime;
+            dbgPrint("[音乐面板] 状态: eof=%d pos=%.2f dur=%.2f paused=%d atEnd=%d\n",
+                     (int)eof, pos, dur, (int)media::isPaused(), (int)atEnd);
+        }
+        if(atEnd
            && (v.currentTime - s_lastSkipTime) > 0.5){
             s_lastSkipTime = v.currentTime;
-            dbgPrint("[音乐面板] 列表循环：当前歌曲结束，跳到下一首\n");
+            dbgPrint("[音乐面板] 列表循环：当前歌曲结束(eof=%d,pos=%.2f,dur=%.2f)，跳到下一首\n",
+                     (int)eof, pos, dur);
             skipMusic(1);
         }
     }
@@ -327,7 +337,8 @@ bool renderMusicControlPanel() {
     if(s_loopMode==0){
         double dur=media::duration();
         double pos=media::position();
-        if(dur>0 && pos>=dur-0.1 && !media::isPaused()
+        bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1 && !media::isPaused());
+        if(atEnd
            && (v.currentTime - s_lastSkipTime) > 0.5){
             s_lastSkipTime = v.currentTime;
             media::setPaused(true);

@@ -131,6 +131,7 @@ bool VideoPlayer::init(bool useDx11) {
     mpv_observe_property(m_mpv, 4, "width", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 5, "height", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 6, "aid", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, 7, "eof-reached", MPV_FORMAT_FLAG);
 
     dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d)\n", useDx11);
     return true;
@@ -154,6 +155,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     m_fileLoaded = false; m_firstFrameReady = false; m_videoReconfigured = false;
     m_paused = false; m_pendingSeek = startTime; m_pendingPause = startPaused;
     m_hasVideo = false; m_hasAudio = false; m_speed = 1.0;
+    m_eofReached = false;
 
     int unpause = 0;
     mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &unpause);
@@ -173,7 +175,7 @@ static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
     bool& fileLoaded, bool& videoReconfigured, bool& firstFrameReady,
     bool& pendingPause, double& pendingSeek, double& duration,
     double& position, double& speed, int& frameW, int& frameH,
-    bool& hasVideo, bool& hasAudio, bool& paused) {
+    bool& hasVideo, bool& hasAudio, bool& paused, bool& eofReached) {
 
     while (mpv) {
         mpv_event* event = mpv_wait_event(mpv, 0);
@@ -209,6 +211,14 @@ static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 frameH = (int)*(int64_t*)prop->data;
             else if (strcmp(prop->name, "aid") == 0 && prop->format == MPV_FORMAT_FLAG)
                 hasAudio = *(int*)prop->data;
+            else if (strcmp(prop->name, "eof-reached") == 0 && prop->format == MPV_FORMAT_FLAG) {
+                bool newVal = *(int*)prop->data != 0;
+                if (newVal != eofReached) {
+                    dbgPrint("[视频] eof-reached 变化: %d -> %d (pos=%.2f, dur=%.2f)\n",
+                             (int)eofReached, (int)newVal, position, duration);
+                }
+                eofReached = newVal;
+            }
         }
     }
 }
@@ -218,7 +228,7 @@ bool VideoPlayer::renderToFBO(unsigned int fbo, int w, int h) {
 
     processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured, m_firstFrameReady,
         m_pendingPause, m_pendingSeek, m_duration, m_position, m_speed,
-        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused);
+        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached);
 
     bool rendered = false;
     uint64_t flags = mpv_render_context_update(m_mpvGl);
@@ -245,7 +255,7 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
 
     processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured, m_firstFrameReady,
         m_pendingPause, m_pendingSeek, m_duration, m_position, m_speed,
-        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused);
+        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached);
 
     bool rendered = false;
     uint64_t flags = mpv_render_context_update(m_mpvGl);

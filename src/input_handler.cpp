@@ -637,6 +637,13 @@ static void processRawInputImpl() {
 
           // Alt+拖拽曲线进行中 → 滚轮缩放曲线（上下文相关，不纳入keybind）
 
+          // 滚轮模式切换：无修饰键时，Switch模式下滚轮切图而非缩放
+          if (g_viewer.wheelMode == WheelMode::Switch &&
+              mods == BIND_MOD_NONE) {
+            showImageSkipSmall(wheelDir > 0 ? -1 : 1);
+            continue;
+          }
+
           // 通过keybind系统分发滚轮操作（支持多action）
           auto wheelActions =
               keybinds().findActions(BindInputType::Wheel, wheelDir, mods);
@@ -1939,7 +1946,9 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
       if (!v.hasDragged &&
           (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
         if ((curTime - v.lastClickTime) < 0.35) {
-          // 双击：切换全屏
+          // 双击：撤销第一次单击的滚轮模式切换，取消toast，改为切换全屏
+          toggleWheelMode();
+          v.pendingWheelToast = false;
           v.videoFullscreen = !v.videoFullscreen;
           if (v.videoFullscreen) {
             v.savedScale = v.scale;
@@ -1962,12 +1971,23 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           }
           v.targetScale = v.scale;
           v.needsUpdate = true;
+        } else {
+          // 单击：立即切换滚轮模式，toast延迟到确认不是双击后显示
+          toggleWheelMode();
+          v.pendingWheelToast = true;
+          v.pendingWheelToastTime = curTime;
         }
         v.lastClickTime = curTime;
       }
     }
   }
   v.lmbWasDown = lmbDown;
+
+  // 延迟显示滚轮模式toast（确认不是双击后才显示）
+  if (v.pendingWheelToast && (curTime - v.pendingWheelToastTime) > 0.35) {
+    v.pendingWheelToast = false;
+    v.showToast(_(v.wheelMode == WheelMode::Zoom ? "滚轮: 缩放" : "滚轮: 切换"));
+  }
 }
 
 void processRawInput() { processRawInputImpl(); }

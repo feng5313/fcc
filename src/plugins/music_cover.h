@@ -36,6 +36,9 @@ public:
     /// 当前标签
     const std::string& label() const;
 
+    /// 当前构建封面所用的音乐文件路径
+    const std::string& lastPath() const { return m_lastPath; }
+
     /// 当前是否为 MPV 默认封面（非覆盖项）
     bool isDefault() const { return m_idx == 0; }
 

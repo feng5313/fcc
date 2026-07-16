@@ -140,6 +140,12 @@ inline bool loop() {
     auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
     return vf && vh && vf->loop ? vf->loop(vh) : true;
 }
+inline bool eofReached() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->eof_reached) return false;
+    return mpv->eof_reached((VideoPluginHandle*)vh);
+}
 inline void frameStep(bool forward) {
     setPaused(true);
     seekRelative(forward ? (1.0/30.0) : (-1.0/30.0));

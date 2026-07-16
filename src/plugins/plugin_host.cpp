@@ -1097,6 +1097,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         BRIDGE_FN(position);
         BRIDGE_FN(set_loop);
         BRIDGE_FN(loop);
+        m_mpvFuncs.eof_reached = RESOLVE_FN(dll, decltype(m_mpvFuncs.eof_reached), "vp_eof_reached");
         BRIDGE_FN(track_count);
         BRIDGE_FN(track_info);
         BRIDGE_FN(set_sid);

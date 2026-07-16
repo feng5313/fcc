@@ -54,6 +54,7 @@ double vp_duration(VideoPluginHandle* handle);
 double vp_position(VideoPluginHandle* handle);
 void vp_set_loop(VideoPluginHandle* handle, bool loop);
 bool vp_loop(VideoPluginHandle* handle);
+bool vp_eof_reached(VideoPluginHandle* handle);
 
 // ---- Track list ----
 int  vp_track_count(VideoPluginHandle* handle);

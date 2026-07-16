@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include "curve.h"
 
+enum class WheelMode { Zoom, Switch };
+
 struct ViewerState {
     // 图像列表
     ImageList images;
@@ -29,6 +31,7 @@ struct ViewerState {
     int fixedRotation = -1; // -1 = 未设置，0/90/180/270 = 固定
 
     // 交互
+    WheelMode wheelMode = WheelMode::Zoom;
     bool isDragging = false;
     bool hasDragged = false;
     double mouseDownTime = 0;
@@ -128,6 +131,8 @@ struct ViewerState {
     // 按视频文件记住暂停状态，切换时可恢复
     std::unordered_map<std::string, bool> videoPaused;
     double lastClickTime = 0;           // 双击检测用
+    bool pendingWheelToast = false;     // 延迟显示滚轮模式toast（等双击确认）
+    double pendingWheelToastTime = 0;   // 延迟toast的时间
     float savedScale = 1.0f;            // 全屏恢复时保存的状态
     float savedOffsetX = 0;
     float savedOffsetY = 0;
@@ -143,6 +148,7 @@ struct ViewerState {
         rotation = 0;
         isDragging = false;
         hasDragged = false;
+        wheelMode = WheelMode::Zoom;
         zoomAnimating = false;
         dimsLoaded = false;
         currentNaturalW = 0;

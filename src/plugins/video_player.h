@@ -51,6 +51,7 @@ public:
 
     void setLoop(bool loop);
     bool loop() const { return m_loop; }
+    bool eofReached() const { return m_eofReached; }
 
     bool open(const std::string& path) { if (!init()) return false; return loadFile(path); }
     void close() { }
@@ -90,6 +91,7 @@ private:
     double m_pendingSeek = -1.0;
     bool m_paused = false;
     bool m_pendingPause = false;
+    bool m_eofReached = false;
 
     mpv_handle* m_mpv = nullptr;
     mpv_render_context* m_mpvGl = nullptr;

@@ -465,6 +465,8 @@ void MusicCover::buildDirectory(const std::string& musicPath) {
 }
 
 int MusicCover::build(const std::string& musicPath) {
+    pluginLog("[封面] build 调用: musicPath='%s' lastPath='%s' items=%zu\n",
+              musicPath.c_str(), m_lastPath.c_str(), m_items.size());
     if (musicPath == m_lastPath && !m_items.empty()) return (int)m_items.size();
 
     reset();

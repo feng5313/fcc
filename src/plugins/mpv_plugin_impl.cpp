@@ -212,6 +212,10 @@ bool vp_loop(VideoPluginHandle* h) {
     return h && h->player ? h->player->loop() : true;
 }
 
+bool vp_eof_reached(VideoPluginHandle* h) {
+    return h && h->player ? h->player->eofReached() : false;
+}
+
 // ---- Track list ----
 int vp_track_count(VideoPluginHandle* h) {
     if (!h || !h->player) return 0;
@@ -486,6 +490,7 @@ static void std_plugin_update(double curTime) {
     // 音乐封面：所有封面（含内嵌图片）都通过 display override 显示
     // 不再依赖 mpv 视频帧渲染（对音乐文件不可靠）
     static int s_lastSentIdx = -2;
+    static std::string s_lastMusicPath;  // 追踪音乐文件路径，检测切歌
 
     int curIdx = s_coverBrowser.index();
     int curCount = s_coverBrowser.count();
@@ -494,24 +499,30 @@ static void std_plugin_update(double curTime) {
     static int s_lastCount = -1;
     static std::string s_lastCoverPath;
     std::string curLabel = s_coverBrowser.label();
+    std::string curMusicPath = s_coverBrowser.lastPath();
     bool listChanged = (curCount != s_lastCount) || (curLabel != s_lastCoverPath);
+    bool pathChanged = (curMusicPath != s_lastMusicPath);
 
     if (curCount >= 1) {
-        if (curIdx != s_lastSentIdx || listChanged) {
+        if (curIdx != s_lastSentIdx || listChanged || pathChanged) {
             const uint8_t* px = nullptr;
             int w = 0, h = 0;
             if (s_coverBrowser.getPixels(&px, &w, &h) && px && w > 0 && h > 0) {
                 s_hostApi->set_display_override(px, w, h);
                 s_coverOverrideActive = true;
+                pluginLog("[封面] 更新封面: idx=%d pathChanged=%d label='%s' musicPath='%s' %dx%d\n",
+                          curIdx, (int)pathChanged, curLabel.c_str(), curMusicPath.c_str(), w, h);
             }
             s_lastSentIdx = curIdx;
             s_lastCount = curCount;
             s_lastCoverPath = curLabel;
+            s_lastMusicPath = curMusicPath;
         }
     } else if (s_coverOverrideActive) {
         s_hostApi->clear_display_override();
         s_coverOverrideActive = false;
         s_lastSentIdx = -2;
+        s_lastMusicPath.clear();
     }
 }
 

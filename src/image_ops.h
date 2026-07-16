@@ -26,6 +26,9 @@ void applyZoomFactor(float factor);
 void zoomAtMouse(float factor, double mouseX, double mouseY);
 void getZoomAnchor(double& outX, double& outY);
 
+/// 切换滚轮模式（缩放↔切图）
+void toggleWheelMode();
+
 // 旋转操作
 void smoothRotateTo(float newRot);
 void rotateBy90(float delta);
