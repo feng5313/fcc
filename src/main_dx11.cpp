@@ -818,6 +818,16 @@ int main(int argc, char** argv) {
         static int s_ovrTexW = 0, s_ovrTexH = 0;
 
         bool displayOverridden = plugins().isDisplayOverridden();
+
+        // 媒体（视频/GIF/音乐）：渲染到纹理
+        // 音乐模式下即使display override也要调用renderVideoFrame处理mpv事件
+        // （position/duration等属性更新依赖processMpvEvents，在renderToSW中调用）
+        bool skipVideoRender = displayOverridden && !g_viewer.isMusic;
+        if (!skipVideoRender && g_viewer.videoPlayer && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
+            renderVideoFrame();
+        }
+
+        // Display override（在renderVideoFrame之后，确保override纹理优先）
         if (displayOverridden) {
             uint64_t curVer = plugins().displayOverrideVersion();
             int ovW, ovH;
@@ -859,11 +869,6 @@ int main(int argc, char** argv) {
             s_ovrTexH = 0;
             s_lastOvrVer = 0;
             g_viewer.needsUpdate = true;
-        }
-
-        // 媒体（视频/GIF/音乐）：渲染到纹理
-        if (!displayOverridden && g_viewer.videoPlayer && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
-            renderVideoFrame();
         }
 
         double t3DStart = platformGetTime();

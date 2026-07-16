@@ -442,8 +442,14 @@ static void std_plugin_update(double curTime) {
     int curIdx = s_coverBrowser.index();
     int curCount = s_coverBrowser.count();
 
+    // 检测封面列表变化（切歌后build重建了列表）
+    static int s_lastCount = -1;
+    static std::string s_lastCoverPath;
+    std::string curLabel = s_coverBrowser.label();
+    bool listChanged = (curCount != s_lastCount) || (curLabel != s_lastCoverPath);
+
     if (curCount >= 1) {
-        if (curIdx != s_lastSentIdx) {
+        if (curIdx != s_lastSentIdx || listChanged) {
             const uint8_t* px = nullptr;
             int w = 0, h = 0;
             if (s_coverBrowser.getPixels(&px, &w, &h) && px && w > 0 && h > 0) {
@@ -451,6 +457,8 @@ static void std_plugin_update(double curTime) {
                 s_coverOverrideActive = true;
             }
             s_lastSentIdx = curIdx;
+            s_lastCount = curCount;
+            s_lastCoverPath = curLabel;
         }
     } else if (s_coverOverrideActive) {
         s_hostApi->clear_display_override();
