@@ -27,8 +27,8 @@
 #include "platform_time.h"
 #include "gl_helpers.h"  // g_pixelBuffer, g_fboW, g_fboH
 #include "file_association.h"
-<<<<<<< HEAD
 #include "icc_jpg.h"
+#include "icc_version.h"
 
 #ifdef _WIN32
 #include "platform_win32.h"

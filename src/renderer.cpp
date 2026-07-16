@@ -15,8 +15,8 @@
 #include "music_control_panel.h"
 #include "settings_ui.h"
 #include "i18n.h"
-<<<<<<< HEAD
 #include "icc_jpg.h"
+#include "icc_version.h"
 #include "image_decoder.h"
 
 #ifdef _WIN32
