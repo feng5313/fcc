@@ -425,6 +425,10 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
       closeSettings();
       break;
     }
+    if (isPhysicsParamsOpen()) {
+      closePhysicsParams();
+      break;
+    }
     // fallthrough to exit
   case GLFW_KEY_ENTER:
   case GLFW_KEY_Q:
@@ -569,8 +573,8 @@ static void processRawInputImpl() {
             (ri->data.mouse.usButtonFlags & RI_MOUSE_WHEEL)) {
           short delta = (short)ri->data.mouse.usButtonData;
 
-          // 设置窗口打开时：滚轮用于keybind捕获或交给ImGui滚动
-          if (isSettingsOpen()) {
+          // 设置窗口/物理参数窗口打开时：滚轮用于keybind捕获或交给ImGui滚动
+          if (isSettingsOpen() || isPhysicsParamsOpen()) {
             if (keybinds().isCapturing()) {
               int mods2 = getCurrentMods();
               int wheelDir = (delta > 0) ? ICC_WHEEL_UP : ICC_WHEEL_DOWN;
@@ -711,9 +715,9 @@ static void processKeyboard(double curTime) {
   bool f10Now = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
   bool qNow = (GetAsyncKeyState(0x51) & 0x8000) != 0;
 
-  // 设置窗口打开时：处理F1/Esc/按键捕获，其他键盘事件不透传到图片/视频
+  // 设置窗口/物理参数窗口打开时：处理F1/Esc/按键捕获，其他键盘事件不透传到图片/视频
   // 必须放在所有其他检查之前！
-  if (isSettingsOpen()) {
+  if (isSettingsOpen() || isPhysicsParamsOpen()) {
     // 如果按键绑定系统正在捕获：Esc取消捕获（不关闭设置），其他键被捕获
     if (keybinds().isCapturing()) {
       if (escNow && !g_escWasDownGlobal) {
@@ -828,6 +832,11 @@ static void processKeyboard(double curTime) {
     // 这样切换图片不会影响其他操作在同一张图片上执行
     std::string deferredNav; // "next_image" or "prev_image", 延迟执行
     for (auto &action : actions) {
+      // Plugin-registered actions: dispatch to plugin callback
+      if (keybinds().isPluginAction(action)) {
+        keybinds().executePluginAction(action);
+        continue;
+      }
       if (action == "next_image" || action == "prev_image") {
         deferredNav = action; // 延迟到循环结束后执行
         continue;
@@ -1054,10 +1063,6 @@ static void processKeyboard(double curTime) {
           v.showToast("重做");
           v.needsUpdate = true;
         }
-      } else if (action == "next_image") {
-        showImageSkipSmall(1);
-      } else if (action == "prev_image") {
-        showImageSkipSmall(-1);
       } else if (action == "zoom_in") {
         float step = g_config.keyboardZoomFactor;
         applyZoomFactor(step);
@@ -1197,7 +1202,8 @@ static void processKeyboard(double curTime) {
              action == "nudge_up" || action == "nudge_down" ||
              action == "video_seek_back" || action == "video_seek_fwd" ||
              action == "video_speed_up" || action == "video_speed_dn" ||
-             action == "rotate_cw_fine" || action == "rotate_ccw_fine";
+             action == "rotate_cw_fine" || action == "rotate_ccw_fine" ||
+             keybinds().isPluginAction(action);
     };
 
     // 用于长按repeat的状态
@@ -1246,7 +1252,9 @@ static void processKeyboard(double curTime) {
             curTime - st.lastRepeat >= 1.0 / g_config.keyRepeatRate) {
           // 执行所有匹配的repeatable action
           for (auto &action : repActions) {
-            if (action == "next_image")
+            if (keybinds().isPluginAction(action)) {
+              keybinds().executePluginAction(action);
+            } else if (action == "next_image")
               showImageSkipSmall(1);
             else if (action == "prev_image")
               showImageSkipSmall(-1);
@@ -1347,8 +1355,8 @@ static void processKeyboard(double curTime) {
 static void processMouse(double curTime, bool wasSettingsOpen = false) {
   auto &v = g_viewer;
 
-  // 设置窗口打开时（或本帧刚关闭）：鼠标退出逻辑不生效
-  bool settingsActive = isSettingsOpen() || wasSettingsOpen;
+  // 设置窗口/物理参数窗口打开时（或本帧刚关闭）：鼠标退出逻辑不生效
+  bool settingsActive = isSettingsOpen() || isPhysicsParamsOpen() || wasSettingsOpen;
 
   // 鼠标位置跟踪
   POINT cursorPos;
@@ -1399,9 +1407,9 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   }
   v.mouseOnImage = onImg;
 
-  // 设置窗口/右键菜单打开时：鼠标事件不透传到图片区域
+  // 设置窗口/物理参数窗口/右键菜单打开时：鼠标事件不透传到图片区域
   // 但点击设置窗口外的图片区域时关闭设置窗口
-  if (isSettingsOpen()) {
+  if (isSettingsOpen() || isPhysicsParamsOpen()) {
     v.isDragging = false;
     // 点击外部关闭设置窗口的逻辑已移至 renderSettingsWindow（ImGui渲染阶段）
     // 因为渲染阶段才有准确的设置窗口rect
@@ -1965,9 +1973,9 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
 void processRawInput() { processRawInputImpl(); }
 
 void processWin32Input(double curTime) {
-  // 在processKeyboard之前记录设置窗口状态
+  // 在processKeyboard之前记录设置窗口/物理参数窗口状态
   // 因为processKeyboard可能关闭设置窗口，processMouse不应该在同一帧因设置刚关闭而退出
-  bool wasSettingsOpen = isSettingsOpen();
+  bool wasSettingsOpen = isSettingsOpen() || isPhysicsParamsOpen();
   processKeyboard(curTime);
   processMouse(curTime, wasSettingsOpen);
 }

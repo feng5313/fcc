@@ -26,10 +26,93 @@
 extern "C" {
 #endif
 
+// Keybind input types (for keybind_register_binding)
+#define ICC_INPUT_KEYBOARD  0
+#define ICC_INPUT_MOUSE     1
+#define ICC_INPUT_WHEEL     2
+
+// Keybind modifier flags (for keybind_register_binding)
+#define ICC_MOD_CTRL   1
+#define ICC_MOD_SHIFT  2
+#define ICC_MOD_ALT    4
+
+// Common GLFW key codes (for keybind_register_binding inputType=ICC_INPUT_KEYBOARD)
+// These match GLFW3 key codes, allowing plugins to reference them without GLFW headers
+#define ICC_KEY_SPACE      32
+#define ICC_KEY_APOSTROPHE 39
+#define ICC_KEY_COMMA      44
+#define ICC_KEY_MINUS      45
+#define ICC_KEY_PERIOD     46
+#define ICC_KEY_SLASH      47
+#define ICC_KEY_0   48
+#define ICC_KEY_1   49
+#define ICC_KEY_2   50
+#define ICC_KEY_3   51
+#define ICC_KEY_4   52
+#define ICC_KEY_5   53
+#define ICC_KEY_6   54
+#define ICC_KEY_7   55
+#define ICC_KEY_8   56
+#define ICC_KEY_9   57
+#define ICC_KEY_SEMICOLON  59
+#define ICC_KEY_EQUAL      61
+#define ICC_KEY_A   65
+#define ICC_KEY_B   66
+#define ICC_KEY_C   67
+#define ICC_KEY_D   68
+#define ICC_KEY_E   69
+#define ICC_KEY_F   70
+#define ICC_KEY_G   71
+#define ICC_KEY_H   72
+#define ICC_KEY_I   73
+#define ICC_KEY_J   74
+#define ICC_KEY_K   75
+#define ICC_KEY_L   76
+#define ICC_KEY_M   77
+#define ICC_KEY_N   78
+#define ICC_KEY_O   79
+#define ICC_KEY_P   80
+#define ICC_KEY_Q   81
+#define ICC_KEY_R   82
+#define ICC_KEY_S   83
+#define ICC_KEY_T   84
+#define ICC_KEY_U   85
+#define ICC_KEY_V   86
+#define ICC_KEY_W   87
+#define ICC_KEY_X   88
+#define ICC_KEY_Y   89
+#define ICC_KEY_Z   90
+#define ICC_KEY_LEFT_BRACKET  91
+#define ICC_KEY_BACKSLASH     92
+#define ICC_KEY_RIGHT_BRACKET 93
+#define ICC_KEY_GRAVE_ACCENT  96
+#define ICC_KEY_ESCAPE   256
+#define ICC_KEY_ENTER    257
+#define ICC_KEY_TAB      258
+#define ICC_KEY_BACKSPACE 259
+#define ICC_KEY_INSERT   260
+#define ICC_KEY_DELETE   261
+#define ICC_KEY_RIGHT    262
+#define ICC_KEY_LEFT     263
+#define ICC_KEY_DOWN     264
+#define ICC_KEY_UP       265
+#define ICC_KEY_F1   290
+#define ICC_KEY_F2   291
+#define ICC_KEY_F3   292
+#define ICC_KEY_F4   293
+#define ICC_KEY_F5   294
+#define ICC_KEY_F6   295
+#define ICC_KEY_F7   296
+#define ICC_KEY_F8   297
+#define ICC_KEY_F9   298
+#define ICC_KEY_F10  299
+#define ICC_KEY_F11  300
+#define ICC_KEY_F12  301
+
 // ============================================================================
 // API Version
 // ============================================================================
-#define ICC_PLUGIN_API_VERSION 4
+#define ICC_PLUGIN_API_VERSION 5
 
 // Plugin categories
 typedef enum {
@@ -303,6 +386,29 @@ typedef struct IccHostApi {
     // Returns pointer to data (NOT to be freed by caller), sets *out_size.
     // Returns NULL if resource not found.
     const uint8_t* (*get_embedded_resource)(const char* name, int* out_size);
+
+    // ---- v5: Keybind registration ----
+    // Register a custom keybind action from a plugin.
+    // action_id: unique identifier (e.g. "music_next_cover")
+    // label: display name shown in keybind settings (will be i18n'd if translation exists)
+    // category: display category for grouping in settings (e.g. "音乐封面")
+    // callback: called when the action is triggered via keybind
+    // userdata: passed to callback
+    void (*keybind_register_action)(const char* action_id, const char* label,
+                                    const char* category,
+                                    void (*callback)(const char* action_id, void*),
+                                    void* userdata);
+    // Register a default binding for a previously registered action.
+    // inputType: 0=keyboard, 1=mouse, 2=wheel
+    // key: for keyboard = GLFW key code, for mouse = button (0=L,1=R,2=M), for wheel: 1=up, -1=down
+    // mods: bitmask: 1=Ctrl, 2=Shift, 4=Alt
+    // display: human-readable shortcut string (e.g. "Ctrl+Shift+→")
+    void (*keybind_register_binding)(const char* action_id, int inputType,
+                                     int key, int mods, const char* display);
+
+    // ---- v5: Music cover overlay sync ----
+    // Called by plugin after cover navigation to request host to sync overlay key + redraw.
+    void (*sync_music_overlay)();
 
 } IccHostApi;
 

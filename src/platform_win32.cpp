@@ -247,6 +247,24 @@ void updateWindowHitRegion() {
         }
     }
 
+    // 物理参数窗口打开时：合并窗口矩形到命中区域
+    if (isPhysicsParamsOpen()) {
+        float winLeft, winTop, winRight, winBottom;
+        if (getPhysicsParamsWindowRect(winLeft, winTop, winRight, winBottom)) {
+            HRGN ppRgn = CreateRectRgn(
+                (int)winLeft, (int)winTop,
+                (int)winRight, (int)winBottom);
+            CombineRgn(rgn, rgn, ppRgn, RGN_OR);
+            DeleteObject(ppRgn);
+        } else {
+            HRGN ppRgn = CreateRectRgn(
+                (int)(g_viewer.screenW * 0.15f), (int)(g_viewer.screenH * 0.15f),
+                (int)(g_viewer.screenW * 0.85f), (int)(g_viewer.screenH * 0.85f));
+            CombineRgn(rgn, rgn, ppRgn, RGN_OR);
+            DeleteObject(ppRgn);
+        }
+    }
+
     SetWindowRgn(g_hwnd, rgn, FALSE);
     // SetWindowRgn takes ownership, 不需要DeleteObject(rgn)
 }

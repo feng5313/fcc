@@ -11,6 +11,7 @@
 #include <exception>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 
 // ============================================================================
 // 全局封面浏览器（单例：同一时间只有一个活跃的音乐播放器）
@@ -444,6 +445,37 @@ static IccVideoPluginFuncs s_videoFuncs = {
 
 static bool std_plugin_init(const IccHostApi* host) {
     s_hostApi = host;
+
+    // Register plugin keybind actions for music cover navigation
+    if (host && host->keybind_register_action && host->keybind_register_binding) {
+        // Cover navigation callback
+        auto coverNavCb = [](const char* actionId, void* /*userdata*/) {
+            if (!s_hostApi) return;
+            if (s_coverBrowser.count() <= 1) return;
+            int dir = (strcmp(actionId, "music_next_cover") == 0) ? 1 : -1;
+            s_coverBrowser.navigate(dir);
+            // Ask host to sync overlay key + redraw
+            if (s_hostApi->sync_music_overlay)
+                s_hostApi->sync_music_overlay();
+        };
+
+        host->keybind_register_action(
+            "music_next_cover", "音乐模式下一张封面", "音乐封面",
+            coverNavCb, nullptr);
+        host->keybind_register_action(
+            "music_prev_cover", "音乐模式上一张封面", "音乐封面",
+            coverNavCb, nullptr);
+
+        // Default bindings: Ctrl+Shift+→ / Ctrl+Shift+←
+        // ICC_KEY_RIGHT=262, ICC_KEY_LEFT=263, ICC_MOD_CTRL=1, ICC_MOD_SHIFT=2
+        host->keybind_register_binding(
+            "music_next_cover", 0 /*ICC_INPUT_KEYBOARD*/,
+            262 /*ICC_KEY_RIGHT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x92"/*→*/);
+        host->keybind_register_binding(
+            "music_prev_cover", 0 /*ICC_INPUT_KEYBOARD*/,
+            263 /*ICC_KEY_LEFT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x90"/*←*/);
+    }
+
     return true;
 }
 static void std_plugin_shutdown() {

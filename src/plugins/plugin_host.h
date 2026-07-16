@@ -196,6 +196,15 @@ public:
     // Returns true if any file format plugin registered custom extensions
     bool hasCustomFormats() const { return !m_registeredExtensions.empty(); }
 
+    // ---- v5: Plugin keybind registration ----
+    // Called from host API callbacks, forwards to KeyBindSystem
+    void registerPluginKeybindAction(const char* actionId, const char* label,
+                                     const char* category,
+                                     void (*callback)(const char*, void*),
+                                     void* userdata);
+    void registerPluginKeybindBinding(const char* actionId, int inputType,
+                                      int key, int mods, const char* display);
+
 private:
     PluginHost();
     ~PluginHost();

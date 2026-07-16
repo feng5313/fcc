@@ -424,6 +424,9 @@ void renderFrame() {
     // 设置窗口
     renderSettingsWindow();
 
+    // 物理参数窗口 (per-image)
+    renderPhysicsParamsWindow();
+
     // 音量持久化：运行时音量变化 → 异步保存到 icc.json（避免每帧写文件）
     if (g_viewer.videoVolume != g_config.mediaVolume) {
         g_config.mediaVolume = g_viewer.videoVolume;

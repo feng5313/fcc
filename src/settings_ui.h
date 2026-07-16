@@ -52,6 +52,15 @@ std::string settingsJsonPath();
 // Returns true if the right-click context menu popup is currently open
 bool isContextMenuOpen();
 
+// ---- 物理参数窗口 (per-image) ----
+void openPhysicsParams();
+void closePhysicsParams();
+bool isPhysicsParamsOpen();
+bool isPointInPhysicsParamsWindow(float x, float y);
+bool getPhysicsParamsWindowRect(float &left, float &top, float &right, float &bottom);
+bool isPhysicsParamsWinValid();
+void renderPhysicsParamsWindow();
+
 // External flag: set by input handler when right-click is detected
 // (used to trigger context menu)
 extern bool g_contextMenuTriggered;

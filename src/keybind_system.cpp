@@ -4,6 +4,7 @@
 #include "keybind_system.h"
 #include "i18n.h"
 #include "settings_ui.h"
+#include "log.h"
 
 #include <algorithm>
 #include <cstring>
@@ -839,4 +840,59 @@ void KeyBindSystem::renderTab() {
   ImGui::TextWrapped(
       "- %s", _("Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"));
   ImGui::EndChild();
+}
+
+// ============================================================================
+// Plugin action support
+// ============================================================================
+void KeyBindSystem::registerPluginAction(const std::string& actionId,
+                                          const std::string& label,
+                                          const std::string& category,
+                                          void (*callback)(const char*, void*),
+                                          void* userdata) {
+  // Check if action already exists
+  for (auto& a : m_actions) {
+    if (a.name == actionId) {
+      // Update callback
+      m_pluginCallbacks[actionId] = {callback, userdata};
+      dbgPrint("[键鼠] 插件动作已更新: %s\n", actionId.c_str());
+      return;
+    }
+  }
+  // Add new action
+  m_actions.push_back({actionId, label, category, false});
+  m_pluginCallbacks[actionId] = {callback, userdata};
+  dbgPrint("[键鼠] 插件动作已注册: %s (%s)\n", actionId.c_str(), label.c_str());
+}
+
+void KeyBindSystem::registerPluginBinding(const std::string& actionId,
+                                           BindInputType inputType, int key,
+                                           int modifiers,
+                                           const std::string& display) {
+  // If user has already customized bindings for this action (loaded from JSON),
+  // don't add the default binding
+  bool hasExisting = false;
+  for (auto& b : m_bindings) {
+    if (b.action == actionId) {
+      hasExisting = true;
+      break;
+    }
+  }
+  if (hasExisting) return;  // User has customized, respect their settings
+
+  KeyBinding b{inputType, key, modifiers, actionId, display};
+  m_bindings.push_back(b);
+  dbgPrint("[键鼠] 插件绑定已注册: %s → %s\n", actionId.c_str(), display.c_str());
+}
+
+bool KeyBindSystem::executePluginAction(const std::string& actionId) {
+  auto it = m_pluginCallbacks.find(actionId);
+  if (it == m_pluginCallbacks.end()) return false;
+  if (!it->second.callback) return false;
+  it->second.callback(actionId.c_str(), it->second.userdata);
+  return true;
+}
+
+bool KeyBindSystem::isPluginAction(const std::string& actionId) const {
+  return m_pluginCallbacks.find(actionId) != m_pluginCallbacks.end();
 }

@@ -475,6 +475,44 @@ bool getSettingsWindowRect(float &left, float &top, float &right,
   return true;
 }
 
+// ============================================================================
+// 物理参数窗口 (per-image) — 仿照设置窗口流程
+// ============================================================================
+
+static bool s_physicsParamsOpen = false;
+static ImVec2 s_physicsParamsWinPos(0, 0);
+static ImVec2 s_physicsParamsWinSize(0, 0);
+static bool s_physicsParamsWinValid = false;
+
+void openPhysicsParams() { s_physicsParamsOpen = true; }
+void closePhysicsParams() {
+  s_physicsParamsOpen = false;
+  s_physicsParamsWinValid = false;
+}
+bool isPhysicsParamsOpen() { return s_physicsParamsOpen; }
+
+bool isPointInPhysicsParamsWindow(float x, float y) {
+  if (!s_physicsParamsWinValid)
+    return false;
+  return (x >= s_physicsParamsWinPos.x &&
+          x <= s_physicsParamsWinPos.x + s_physicsParamsWinSize.x &&
+          y >= s_physicsParamsWinPos.y &&
+          y <= s_physicsParamsWinPos.y + s_physicsParamsWinSize.y);
+}
+
+bool isPhysicsParamsWinValid() { return s_physicsParamsWinValid; }
+
+bool getPhysicsParamsWindowRect(float &left, float &top, float &right,
+                                float &bottom) {
+  if (!s_physicsParamsWinValid)
+    return false;
+  left = s_physicsParamsWinPos.x;
+  top = s_physicsParamsWinPos.y;
+  right = s_physicsParamsWinPos.x + s_physicsParamsWinSize.x;
+  bottom = s_physicsParamsWinPos.y + s_physicsParamsWinSize.y;
+  return true;
+}
+
 // Config dirty flag — set by context menu / settings UI to trigger auto-save
 static bool s_configDirty = false;
 
@@ -504,7 +542,7 @@ void settingsTryOpenContextMenu() {
 }
 
 // Check if any settings UI wants to capture mouse input
-bool settingsConsumesInput() { return s_settingsOpen; }
+bool settingsConsumesInput() { return s_settingsOpen || s_physicsParamsOpen; }
 
 // Returns true if context menu popup is currently open
 static bool s_contextMenuOpen = false;
@@ -523,27 +561,40 @@ void renderContextMenu() {
 
     // ---- 导航 ----
     {
-      std::string sc = keybinds().shortcutForAction("next_image");
-      if (sc.empty())
-        sc = "→";
-      if (ImGui::MenuItem(_("下一张"), sc.c_str())) {
-        if (g_viewer.isMusic)
+      // 音乐模式下显示封面切换快捷键，普通模式显示图片切换快捷键
+      if (g_viewer.isMusic) {
+        std::string sc = keybinds().shortcutForAction("music_next_cover");
+        if (sc.empty()) sc = "Ctrl+Shift+→";
+        if (ImGui::MenuItem(_("下一张"), sc.c_str())) {
           navigateMusicCover(1);
-        else
+          ImGui::CloseCurrentPopup();
+        }
+      } else {
+        std::string sc = keybinds().shortcutForAction("next_image");
+        if (sc.empty())
+          sc = "→";
+        if (ImGui::MenuItem(_("下一张"), sc.c_str())) {
           showImageSkipSmall(1);
-        ImGui::CloseCurrentPopup();
+          ImGui::CloseCurrentPopup();
+        }
       }
     }
     {
-      std::string sc = keybinds().shortcutForAction("prev_image");
-      if (sc.empty())
-        sc = "←";
-      if (ImGui::MenuItem(_("上一张"), sc.c_str())) {
-        if (g_viewer.isMusic)
+      if (g_viewer.isMusic) {
+        std::string sc = keybinds().shortcutForAction("music_prev_cover");
+        if (sc.empty()) sc = "Ctrl+Shift+←";
+        if (ImGui::MenuItem(_("上一张"), sc.c_str())) {
           navigateMusicCover(-1);
-        else
+          ImGui::CloseCurrentPopup();
+        }
+      } else {
+        std::string sc = keybinds().shortcutForAction("prev_image");
+        if (sc.empty())
+          sc = "←";
+        if (ImGui::MenuItem(_("上一张"), sc.c_str())) {
           showImageSkipSmall(-1);
-        ImGui::CloseCurrentPopup();
+          ImGui::CloseCurrentPopup();
+        }
       }
     }
 
@@ -697,6 +748,11 @@ void renderContextMenu() {
       v.showToast(enabled ? _("微风开") : _("微风关"));
       v.needsUpdate = true;
       s_configDirty = true;
+      ImGui::CloseCurrentPopup();
+    }
+    // 物理参数 (本图专用, 仅线框编辑模式显示)
+    if (g_overlay.visible && ImGui::MenuItem(_("物理参数"), nullptr)) {
+      openPhysicsParams();
       ImGui::CloseCurrentPopup();
     }
     {
@@ -1947,5 +2003,220 @@ const IccPluginApi* icc_plugin_get_api(void);
   if (s_configDirty) {
     s_configDirty = false;
     settingsSave();
+  }
+}
+
+// ============================================================================
+// 物理参数窗口渲染 (per-image) — 仿照设置窗口
+// ============================================================================
+
+void renderPhysicsParamsWindow() {
+  if (!s_physicsParamsOpen)
+    return;
+
+  // 点击窗口外部 → 关闭 (与设置窗口相同机制)
+  {
+    POINT cp;
+    if (GetCursorPos(&cp)) {
+      bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+      static bool s_ppLmbWasDown = false;
+      if (lmbDown && !s_ppLmbWasDown && s_physicsParamsWinValid) {
+        float mx = (float)cp.x, my = (float)cp.y;
+        bool inWindow =
+            (mx >= s_physicsParamsWinPos.x &&
+             mx <= s_physicsParamsWinPos.x + s_physicsParamsWinSize.x &&
+             my >= s_physicsParamsWinPos.y &&
+             my <= s_physicsParamsWinPos.y + s_physicsParamsWinSize.y);
+        // 也要排除设置窗口（两者可能同时打开）
+        bool inSettings = isPointInSettingsWindow(mx, my);
+        if (!inWindow && !inSettings) {
+          closePhysicsParams();
+          s_ppLmbWasDown = lmbDown;
+          return;
+        }
+      }
+      s_ppLmbWasDown = lmbDown;
+    }
+  }
+
+  s_physicsParamsWinValid = false;
+
+  auto &v = g_viewer;
+
+  // 获取/创建当前图片的物理参数
+  const std::string &imgPath = g_overlay.currentImage;
+  if (imgPath.empty()) {
+    closePhysicsParams();
+    return;
+  }
+
+  // 确保有PhysicsParams entry
+  auto &params = g_overlay.imagePhysics[imgPath];
+  if (!params.active) {
+    // 首次打开: 从当前g_config快照
+    params.snapshotFromConfig(g_config);
+    params.active = true;
+  }
+
+  float initW = 520.0f;
+  float initH = 600.0f;
+  float imgCX = v.screenW * 0.5f + v.offsetX;
+  float imgCY = v.screenH * 0.5f + v.offsetY;
+  ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(360, 300),
+                                      ImVec2(v.screenW, v.screenH));
+  ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
+                          ImGuiCond_FirstUseEver);
+
+  ImGuiWindowFlags flags =
+      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
+  std::string title = std::string(_("物理参数")) + "###PhysicsParamsWin";
+  bool open = s_physicsParamsOpen;
+  ImGui::Begin(title.c_str(), &open, flags);
+  s_physicsParamsOpen = open;
+  if (!s_physicsParamsOpen) {
+    ImGui::End();
+    s_physicsParamsWinValid = false;
+    return;
+  }
+
+  // 记录窗口位置/大小
+  s_physicsParamsWinPos = ImGui::GetWindowPos();
+  s_physicsParamsWinSize = ImGui::GetWindowSize();
+  s_physicsParamsWinValid = true;
+
+  // 编辑后的 dirty flag — 保存到overlay + 应用到config
+  static bool s_ppDirty = false;
+
+  float contentW = ImGui::GetWindowContentRegionMax().x -
+                   ImGui::GetWindowContentRegionMin().x;
+  ImGui::PushItemWidth(contentW * 0.5f);
+
+  // 标题提示
+  ImGui::TextDisabled("%s: %s", _("当前图片"),
+                      imgPath.substr(imgPath.find_last_of("\\/") + 1).c_str());
+
+  ImGui::Separator();
+  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料"));
+  if (ImGui::SliderFloat(_("物理缩放"), &params.sbScale, 0.01f, 0.53f, "%.3f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("布料质量"), &params.sbMass, 0.0f, 120.0f, "%.0f"))
+    s_ppDirty = true;
+  if (ImGui::SliderInt(_("约束迭代"), &params.sbIterations, 1, 7))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("阻尼比"), &params.sbDamping, 0.0f, 0.24f, "%.3f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("刚度"), &params.sbStiffness, 0.2f, 1.0f, "%.2f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("弹簧刚度"), &params.sbSpringK, 0.0f, 0.56f, "%.3f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("穹顶高度"), &params.sbDomeHeight, 0.0f, 0.086f,
+                         "%.3f"))
+    s_ppDirty = true;
+  if (ImGui::SliderInt(_("碰撞迭代"), &params.sbCollisionIterations, 0, 6))
+    s_ppDirty = true;
+
+  ImGui::Separator();
+  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料初始与交互"));
+  if (ImGui::SliderFloat(_("初始冲量"), &params.sbInitialImpulse, 0.0f, 0.02f,
+                         "%.4f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("戳刺力度"), &params.sbPokeStrength, 0.0f, 0.02f,
+                         "%.4f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("拖拽惯性"), &params.sbDragInfluence, 0.0f, 5.0f,
+                         "%.2f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("嵌套质量倍率"), &params.sbNestingMassMult, 1.0f,
+                         10.0f, "%.1f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("最大拉伸"), &params.sbMaxStretch, 1.0f, 2.0f,
+                         "%.2f"))
+    s_ppDirty = true;
+
+  ImGui::Separator();
+  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("全图布料"));
+  if (ImGui::SliderInt(_("全图布料网格"), &params.sbClothMeshDivisions, 8, 120))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("全图布料质量"), &params.sbClothMass, 0.01f, 0.55f,
+                         "%.3f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("全图布料阻尼"), &params.sbClothDamping, 0.0f, 0.56f,
+                         "%.3f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("全图布料刚度"), &params.sbClothStiffness, 0.6f,
+                         1.0f, "%.2f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("全图布料弹簧"), &params.sbClothSpringK, 0.0f, 1.32f,
+                         "%.3f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("全图布料拖拽惯性"), &params.sbClothDragInfluence,
+                         0.0f, 12.0f, "%.1f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("全图布料初始冲量"), &params.sbClothInitialImpulse,
+                         0.0f, 0.02f, "%.4f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("全图布料最大拉伸"), &params.sbClothMaxStretch, 1.0f,
+                         2.0f, "%.2f"))
+    s_ppDirty = true;
+
+  ImGui::Separator();
+  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("微风"));
+  if (ImGui::SliderFloat(_("间隔最小(秒)"), &params.windIntervalMin, 0.0f,
+                         60.0f, "%.1f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("间隔最大(秒)"), &params.windIntervalMax, 0.0f,
+                         60.0f, "%.1f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("力度最小"), &params.windForceMin, 0.0f, 0.05f,
+                         "%.4f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("力度最大"), &params.windForceMax, 0.0f, 0.05f,
+                         "%.4f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("持续时间(秒)"), &params.windDuration, 0.1f, 3.0f,
+                         "%.1f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("方向"), &params.windDirection, 0.0f, 12.0f, "%.0f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("波纹波长"), &params.windWavelength, 0.0f, 10.0f,
+                         "%.3f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("波纹频率"), &params.windFrequency, 0.0f, 3.0f,
+                         "%.2f"))
+    s_ppDirty = true;
+
+  ImGui::PopItemWidth();
+
+  // 按钮: 重置为全局默认 + 保存
+  ImGui::Separator();
+  if (ImGui::Button(_("重置为全局默认"), ImVec2(contentW * 0.5f, 0))) {
+    // 从当前全局config重新快照（用户可能在设置窗口中改过全局参数）
+    params.snapshotFromConfig(g_config);
+    params.active = true;
+    params.applyToConfig(g_config);
+    s_ppDirty = true;
+    v.needsUpdate = true;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button(_("清除本图参数"), ImVec2(contentW * 0.45f, 0))) {
+    params.active = false;
+    g_overlay.imagePhysics.erase(imgPath);
+    // 恢复全局默认值 (当前g_config中的值即为全局值)
+    g_overlay.save(imgPath);
+    v.needsUpdate = true;
+    closePhysicsParams();
+    ImGui::End();
+    return;
+  }
+
+  ImGui::End();
+
+  // 实时应用变更
+  if (s_ppDirty) {
+    s_ppDirty = false;
+    params.applyToConfig(g_config);
+    g_overlay.save(imgPath);
+    v.needsUpdate = true;
   }
 }

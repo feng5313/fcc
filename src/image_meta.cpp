@@ -85,6 +85,8 @@ bool supportsMetadata(const std::string& imagePath) {
 static std::string jpegReadMeta(const std::vector<uint8_t>& data) {
     if (data.size() < 4 || data[0] != 0xFF || data[1] != 0xD8) return "";
 
+    // 收集所有 ICCmeta APP2 段的 payload（支持多段拆分写入）
+    std::string result;
     size_t pos = 2; // skip SOI
     while (pos + 3 < data.size()) {
         if (data[pos] != 0xFF) { pos++; continue; }
@@ -111,44 +113,64 @@ static std::string jpegReadMeta(const std::vector<uint8_t>& data) {
             if (memcmp(&data[pos + 2], JPEG_MAGIC, 8) == 0) {
                 size_t dataStart = pos + 2 + 8;
                 size_t dataLen = segLen - 2 - 8;
-                return std::string((const char*)&data[dataStart], dataLen);
+                result.append((const char*)&data[dataStart], dataLen);
             }
         }
 
         pos += segLen;
     }
-    return "";
+    return result;
 }
 
 static std::vector<uint8_t> jpegWriteMeta(const std::vector<uint8_t>& src, const std::string& meta) {
     if (src.size() < 4 || src[0] != 0xFF || src[1] != 0xD8) return src;  // 非JPEG，原样返回
 
-    // Build the new APP2 segment
-    // segLen = 2 (length field) + 8 (magic) + meta.size()
-    // JPEG APP2 segment length is uint16_t, max 65533 bytes payload
+    // JPEG APP2 segment: segLen = 2 (length field) + 8 (magic) + payload
+    // 单段最大payload = 65533 - 8 = 65525 字节
+    // 支持多段拆分: 大于单段限制时自动拆分为多个APP2段，读取时按顺序合并
+    const size_t MAX_PAYLOAD_PER_SEG = 65533 - 8;
     size_t metaLen = meta.size();
-    if (metaLen > 65533 - 8) {
-        dbgPrint("[元数据] JPEG meta过大: %zu bytes (max %zu), 无法嵌入\n", metaLen, 65533 - 8);
-        return {};  // 返回空 → writeMeta返回false → 调用方回退到.icc.json
+
+    // 生成所有 ICCmeta APP2 段数据（可能多段）
+    std::vector<std::vector<uint8_t>> segments;
+    size_t offset = 0;
+    while (offset < metaLen) {
+        size_t chunkLen = std::min(metaLen - offset, MAX_PAYLOAD_PER_SEG);
+        uint16_t segLen = (uint16_t)(2 + 8 + chunkLen);
+
+        std::vector<uint8_t> segData;
+        segData.push_back(0xFF);
+        segData.push_back(0xE2); // APP2
+        segData.push_back((segLen >> 8) & 0xFF);
+        segData.push_back(segLen & 0xFF);
+        segData.insert(segData.end(), JPEG_MAGIC, JPEG_MAGIC + 8);
+        segData.insert(segData.end(), meta.begin() + offset, meta.begin() + offset + chunkLen);
+        segments.push_back(std::move(segData));
+
+        offset += chunkLen;
     }
-    uint16_t segLen = (uint16_t)(2 + 8 + metaLen);
 
-    std::vector<uint8_t> segData;
-    segData.push_back(0xFF);
-    segData.push_back(0xE2); // APP2
-    segData.push_back((segLen >> 8) & 0xFF);
-    segData.push_back(segLen & 0xFF);
-    segData.insert(segData.end(), JPEG_MAGIC, JPEG_MAGIC + 8);
-    segData.insert(segData.end(), meta.begin(), meta.end());
+    if (segments.empty()) {
+        // meta为空，仍写入一个空段以覆盖旧数据
+        std::vector<uint8_t> segData;
+        segData.push_back(0xFF);
+        segData.push_back(0xE2);
+        uint16_t segLen = 2 + 8; // length + magic, no payload
+        segData.push_back((segLen >> 8) & 0xFF);
+        segData.push_back(segLen & 0xFF);
+        segData.insert(segData.end(), JPEG_MAGIC, JPEG_MAGIC + 8);
+        segments.push_back(std::move(segData));
+    }
 
-    // Build output: SOI + our segment + rest (minus old magic segments)
+    // Build output: SOI + all our segments + rest (minus old magic segments)
     std::vector<uint8_t> out;
-    out.reserve(src.size() + segData.size());
+    out.reserve(src.size() + segments.size() * (65533 + 12));
     out.push_back(0xFF);
     out.push_back(0xD8); // SOI
 
-    // Insert our segment right after SOI
-    out.insert(out.end(), segData.begin(), segData.end());
+    // Insert all our segments right after SOI
+    for (const auto &seg : segments)
+        out.insert(out.end(), seg.begin(), seg.end());
 
     // Copy remaining segments, skipping old magic segments
     size_t pos = 2; // after SOI

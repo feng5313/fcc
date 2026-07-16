@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <unordered_map>
 
 // Input types
 enum class BindInputType {
@@ -124,6 +125,22 @@ public:
     // Called when a key/mouse is pressed during capture
     void onCaptureInput(BindInputType type, int key, int modifiers);
 
+    // ---- Plugin action support ----
+    // Register a plugin-defined keybind action with a callback
+    void registerPluginAction(const std::string& actionId,
+                              const std::string& label,
+                              const std::string& category,
+                              void (*callback)(const char*, void*),
+                              void* userdata);
+    // Register a default binding for a plugin action
+    void registerPluginBinding(const std::string& actionId,
+                               BindInputType inputType, int key,
+                               int modifiers, const std::string& display);
+    // Execute a plugin action callback if registered. Returns true if action was handled.
+    bool executePluginAction(const std::string& actionId);
+    // Check if an action is a plugin-registered action
+    bool isPluginAction(const std::string& actionId) const;
+
 private:
     KeyBindSystem();
     void initDefaults();
@@ -133,6 +150,13 @@ private:
 
     bool m_capturing = false;
     std::string m_capturingAction;
+
+    // Plugin action callbacks
+    struct PluginActionCallback {
+        void (*callback)(const char*, void*) = nullptr;
+        void* userdata = nullptr;
+    };
+    std::unordered_map<std::string, PluginActionCallback> m_pluginCallbacks;
 };
 
 // Global accessor

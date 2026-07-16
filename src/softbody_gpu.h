@@ -98,7 +98,7 @@ void uploadParticles(const GPUParticleInit *particles, int count, int gridDiv,
 void uploadDomeZ(const float *domeZ, int count);
 
 /// 上传穹顶曲线数据（rebuild时调用）
-/// 最多16条曲线, 每条= centerXY + radiusXY
+/// 每条= centerXY + radiusXY, 数量无固定上限
 void uploadDomeData(const float *domeData, int domeCount);
 
 /// 上传约束数据 + 贪心图着色（rebuild时调用）

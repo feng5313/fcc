@@ -11,6 +11,7 @@
 #include "../video_control_panel.h"
 #include "../media_api.h"
 #include "../icc_version.h"
+#include "../keybind_system.h"
 
 #ifdef ICC_USE_DX11
 #include "../dx11_context.h"
@@ -735,6 +736,27 @@ namespace icc_embedded {
     size_t jpgSize() { return icc_jpg_size; }
 }
 
+// ---- v5: Keybind registration callbacks ----
+static void cb_keybind_register_action(const char* actionId, const char* label,
+                                       const char* category,
+                                       void (*callback)(const char*, void*),
+                                       void* userdata) {
+    PluginHost::instance().registerPluginKeybindAction(actionId, label, category,
+                                                        callback, userdata);
+}
+static void cb_keybind_register_binding(const char* actionId, int inputType,
+                                        int key, int mods, const char* display) {
+    PluginHost::instance().registerPluginKeybindBinding(actionId, inputType,
+                                                         key, mods, display);
+}
+
+// ---- v5: Music cover overlay sync ----
+#include "../image_ops.h"
+static void cb_sync_music_overlay() {
+    syncMusicOverlayKey();
+    g_viewer.needsUpdate = true;
+}
+
 // 全局访问器: 供 curve.cpp 读取当前音乐内嵌封面的原始编码数据
 // 通过插件API获取当前封面(EMBEDDED类型)的JPEG/PNG字节，用于读取内嵌线框元数据
 namespace music_cover_meta {
@@ -913,6 +935,11 @@ void PluginHost::buildHostApi() {
     m_hostApi->get_exe_dir = cb_get_exe_dir;
     m_hostApi->get_config_dir = cb_get_config_dir;
     m_hostApi->get_embedded_resource = cb_get_embedded_resource;
+
+    // v5 — keybind registration
+    m_hostApi->keybind_register_action = cb_keybind_register_action;
+    m_hostApi->keybind_register_binding = cb_keybind_register_binding;
+    m_hostApi->sync_music_overlay = cb_sync_music_overlay;
 }
 
 // ============================================================================
@@ -1428,6 +1455,24 @@ void PluginHost::registerExtension(const std::string& ext) {
         if (reg == e) return;
     }
     m_registeredExtensions.push_back(e);
+}
+
+// ---- v5: Plugin keybind registration ----
+void PluginHost::registerPluginKeybindAction(const char* actionId, const char* label,
+                                              const char* category,
+                                              void (*callback)(const char*, void*),
+                                              void* userdata) {
+    if (!actionId || !label || !category) return;
+    keybinds().registerPluginAction(actionId, label, category, callback, userdata);
+}
+
+void PluginHost::registerPluginKeybindBinding(const char* actionId, int inputType,
+                                               int key, int mods, const char* display) {
+    if (!actionId || !display) return;
+    BindInputType bit = BindInputType::Keyboard;
+    if (inputType == 1) bit = BindInputType::Mouse;
+    else if (inputType == 2) bit = BindInputType::Wheel;
+    keybinds().registerPluginBinding(actionId, bit, key, mods, display);
 }
 
 void PluginHost::setCommandLine(int argc, char** argv) {

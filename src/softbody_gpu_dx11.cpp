@@ -699,7 +699,7 @@ void uploadParticles(const GPUParticleInit *particles, int count, int gridDiv,
 void uploadDomeData(const float *domeData, int domeCount) {
   if (!s_gpuReady)
     return;
-  s_domeCount = std::min(domeCount, 16);
+  s_domeCount = domeCount;
 
   if (s_bufDome) {
     s_bufDome->Release();
@@ -712,7 +712,7 @@ void uploadDomeData(const float *domeData, int domeCount) {
 
   if (s_domeCount > 0) {
     D3D11_BUFFER_DESC bd = {};
-    bd.ByteWidth = 16 * 16; // 16 curves max, float4 each
+    bd.ByteWidth = s_domeCount * 16; // 动态大小, 每条曲线 float4
     bd.Usage = D3D11_USAGE_DEFAULT;
     bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
@@ -720,7 +720,7 @@ void uploadDomeData(const float *domeData, int domeCount) {
     g_dx11.device->CreateBuffer(&bd, nullptr, &s_bufDome);
 
     // 上传数据
-    std::vector<f4> ddata(16, {0, 0, 0, 0});
+    std::vector<f4> ddata(s_domeCount, {0, 0, 0, 0});
     for (int i = 0; i < s_domeCount; i++)
       ddata[i] = {domeData[i * 4], domeData[i * 4 + 1], domeData[i * 4 + 2],
                   domeData[i * 4 + 3]};
@@ -729,7 +729,7 @@ void uploadDomeData(const float *domeData, int domeCount) {
 
     D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
     sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-    sd.Buffer.NumElements = 16;
+    sd.Buffer.NumElements = s_domeCount;
     g_dx11.device->CreateShaderResourceView(s_bufDome, &sd, &s_srvDome);
   }
 }

@@ -120,6 +120,12 @@ void I18n::initDefaults() {
     t["所有曲线已删除"] = "所有线框已删除";
     t["无曲线可复制"] = "无线框可复制";
     t["无曲线可剪切"] = "无线框可剪切";
+    // 物理参数面板 (zh_CN)
+    t["物理参数"] = "物理参数";
+    t["当前图片"] = "当前图片";
+    t["重置为全局默认"] = "重置为全局默认";
+    t["清除本图参数"] = "清除本图参数";
+    t["右键交互"] = "右键交互";
   }
 
   // Helper macro for concise translation tables
@@ -152,6 +158,12 @@ void I18n::initDefaults() {
     t["无曲线可剪切"] = "No curve to cut";
     t["已添加圆形"] = "Circle added";
     t["已添加曲线"] = "Curve added";
+    // 物理参数面板
+    t["物理参数"] = "Physics Parameters";
+    t["当前图片"] = "Current image";
+    t["重置为全局默认"] = "Reset to global default";
+    t["清除本图参数"] = "Clear per-image params";
+    t["右键交互"] = "Right-click interaction";
     t["无图片可保存"] = "No image to save";
     t["解码失败"] = "Decode failed";
     t["驻留模式: 开"] = "Resident: On";
@@ -368,6 +380,9 @@ void I18n::initDefaults() {
     // Keybind action descriptions
     t["导航到下一张图片"] = "Navigate to next image";
     t["导航到上一张图片"] = "Navigate to previous image";
+    t["音乐模式下一张封面"] = "Next music cover";
+    t["音乐模式上一张封面"] = "Previous music cover";
+    t["音乐封面"] = "Music Cover";
     t["放大图片"] = "Zoom in";
     t["缩小图片"] = "Zoom out";
     t["微调图片位置向左"] = "Nudge image left";
@@ -507,6 +522,12 @@ void I18n::initDefaults() {
     t["无曲线可剪切"] = "切り取る曲線がありません";
     t["已添加圆形"] = "円を追加しました";
     t["已添加曲线"] = "曲線を追加しました";
+    // 物理参数面板
+    t["物理参数"] = "物理パラメータ";
+    t["当前图片"] = "現在の画像";
+    t["重置为全局默认"] = "グローバル既定値にリセット";
+    t["清除本图参数"] = "この画像のパラメータをクリア";
+    t["右键交互"] = "右クリック操作";
     t["无图片可保存"] = "保存する画像がありません";
     t["解码失败"] = "デコード失敗";
     t["驻留模式: 开"] = "常駐: オン";
@@ -665,6 +686,9 @@ void I18n::initDefaults() {
     // Keybind action descriptions
     t["导航到下一张图片"] = "次の画像へ";
     t["导航到上一张图片"] = "前の画像へ";
+    t["音乐模式下一张封面"] = "次の音楽カバ";
+    t["音乐模式上一张封面"] = "前の音楽カバ";
+    t["音乐封面"] = "音楽カバー";
     t["放大图片"] = "拡大";
     t["缩小图片"] = "縮小";
     t["退出程序"] = "プログラム終了";
@@ -851,6 +875,12 @@ void I18n::initDefaults() {
     t["无曲线可剪切"] = "Aucune courbe à couper";
     t["已添加圆形"] = "Cercle ajouté";
     t["已添加曲线"] = "Courbe ajoutée";
+    // Panneau de paramètres physiques
+    t["物理参数"] = "Paramètres physiques";
+    t["当前图片"] = "Image actuelle";
+    t["重置为全局默认"] = "Réinitialiser aux valeurs globales";
+    t["清除本图参数"] = "Effacer les paramètres de cette image";
+    t["右键交互"] = "Interaction clic droit";
     t["无图片可保存"] = "Aucune image à enregistrer";
     t["解码失败"] = "Échec du décodage";
     t["驻留模式: 开"] = "Résident: Activé";
@@ -1125,6 +1155,9 @@ void I18n::initDefaults() {
     t["对布料/全图布料施加深度冲击"] = "Impulsion profondeur";
     t["右键拖拽布料/全图布料质点"] = "Glisser D. pour manipuler particules";
     t["导航到上一张图片"] = "Image precedente (Gauche)";
+    t["音乐模式下一张封面"] = "Pochette suivante";
+    t["音乐模式上一张封面"] = "Pochette precedente";
+    t["音乐封面"] = "Pochettes";
     t["导航到下一张图片"] = "Image suivante (Droite)";
     t["全图布料: 关"] = "Tissu: Off";
     t["全图布料: 开"] = "Tissu: On";
@@ -1202,6 +1235,12 @@ void I18n::initDefaults() {
     t["无曲线可剪切"] = "Keine Kurve auszuschneiden";
     t["已添加圆形"] = "Kreis hinzugefügt";
     t["已添加曲线"] = "Kurve hinzugefügt";
+    // Physik-Parameter Panel
+    t["物理参数"] = "Physikparameter";
+    t["当前图片"] = "Aktuelles Bild";
+    t["重置为全局默认"] = "Auf globale Standardwerte zurücksetzen";
+    t["清除本图参数"] = "Bildspezifische Parameter löschen";
+    t["右键交互"] = "Rechtsklick-Interaktion";
     t["无图片可保存"] = "Kein Bild zu speichern";
     t["解码失败"] = "Dekodierung fehlgeschlagen";
     t["驻留模式: 开"] = "Verweilmodus: An";
@@ -1476,6 +1515,9 @@ void I18n::initDefaults() {
     t["对布料/全图布料施加深度冲击"] = "Tiefenimpuls";
     t["右键拖拽布料/全图布料质点"] = "Rechts ziehen: Partikel manipulieren";
     t["导航到上一张图片"] = "Vorheriges Bild (Links)";
+    t["音乐模式下一张封面"] = "Naechstes Cover";
+    t["音乐模式上一张封面"] = "Vorheriges Cover";
+    t["音乐封面"] = "Cover";
     t["导航到下一张图片"] = "Naechstes Bild (Rechts)";
     t["全图布料: 关"] = "Stoff: Aus";
     t["全图布料: 开"] = "Stoff: Ein";
@@ -1553,6 +1595,12 @@ void I18n::initDefaults() {
     t["无曲线可剪切"] = "Sin curva para cortar";
     t["已添加圆形"] = "Círculo añadido";
     t["已添加曲线"] = "Curva añadida";
+    // Panel de parámetros físicos
+    t["物理参数"] = "Parámetros físicos";
+    t["当前图片"] = "Imagen actual";
+    t["重置为全局默认"] = "Restablecer a valores globales";
+    t["清除本图参数"] = "Borrar parámetros de esta imagen";
+    t["右键交互"] = "Interacción clic derecho";
     t["无图片可保存"] = "Sin imagen para guardar";
     t["解码失败"] = "Decodificación fallida";
     t["驻留模式: 开"] = "Residente: On";
@@ -1826,6 +1874,9 @@ void I18n::initDefaults() {
     t["对布料/全图布料施加深度冲击"] = "Impulso profundidad";
     t["右键拖拽布料/全图布料质点"] = "Arrastrar der. para manipular partículas";
     t["导航到上一张图片"] = "Imagen anterior (Izquierda)";
+    t["音乐模式下一张封面"] = "Portada siguiente";
+    t["音乐模式上一张封面"] = "Portada anterior";
+    t["音乐封面"] = "Portadas";
     t["导航到下一张图片"] = "Imagen siguiente (Derecha)";
     t["全图布料: 关"] = "Tela: No";
     t["全图布料: 开"] = "Tela: Si";
@@ -1903,6 +1954,12 @@ void I18n::initDefaults() {
     t["无曲线可剪切"] = "無線框可剪下";
     t["已添加圆形"] = "已新增圓形";
     t["已添加曲线"] = "已新增曲線";
+    // 物理參數面板
+    t["物理参数"] = "物理參數";
+    t["当前图片"] = "目前圖片";
+    t["重置为全局默认"] = "重設為全域預設";
+    t["清除本图参数"] = "清除本圖參數";
+    t["右键交互"] = "右鍵互動";
     t["无图片可保存"] = "無圖片可儲存";
     t["解码失败"] = "解碼失敗";
     t["驻留模式: 开"] = "駐留模式: 開";
@@ -2168,6 +2225,9 @@ void I18n::initDefaults() {
     t["对布料/全图布料施加深度冲击"] = "對布料/全圖布料施加深度衝擊";
     t["右键拖拽布料/全图布料质点"] = "右鍵拖曳操作布料/全圖布料質點";
     t["导航到上一张图片"] = "導航到上一張圖片";
+    t["音乐模式下一张封面"] = "音樂模式下一張封面";
+    t["音乐模式上一张封面"] = "音樂模式上一張封面";
+    t["音乐封面"] = "音樂封面";
     t["导航到下一张图片"] = "導航到下一張圖片";
     t["微调图片位置向上"] = "微調圖片位置向上";
     t["微调图片位置向下"] = "微調圖片位置向下";

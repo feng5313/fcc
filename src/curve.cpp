@@ -41,6 +41,188 @@ namespace fs = std::filesystem;
 OverlayState g_overlay;
 
 // ============================================================================
+// PhysicsParams 方法
+// ============================================================================
+
+// nlohmann/json + 工具函数 (在此提前声明, 正式定义在后面)
+using json = nlohmann::json;
+static double round6(float v);  // forward declare
+
+// 全局物理参数默认值快照 (首次使用时从 g_config 初始化)
+PhysicsParams s_physicsDefaults;
+bool s_physicsDefaultsInited = false;
+
+// 导出给 settings_ui.cpp 使用
+PhysicsParams g_globalPhysicsSnapshot;
+bool g_globalPhysicsInited = false;
+
+void ensureGlobalPhysicsDefaults() {
+  if (!s_physicsDefaultsInited) {
+    s_physicsDefaults.snapshotFromConfig(g_config);
+    s_physicsDefaults.active = false;
+    s_physicsDefaultsInited = true;
+    g_globalPhysicsSnapshot = s_physicsDefaults;
+    g_globalPhysicsInited = true;
+  }
+}
+
+static void ensurePhysicsDefaults() {
+  ensureGlobalPhysicsDefaults();
+}
+
+void PhysicsParams::snapshotFromConfig(const IccConfig &cfg) {
+  sbScale = cfg.sbScale;
+  sbMass = cfg.sbMass;
+  sbDamping = cfg.sbDamping;
+  sbStiffness = cfg.sbStiffness;
+  sbSpringK = cfg.sbSpringK;
+  sbDomeHeight = cfg.sbDomeHeight;
+  sbInitialImpulse = cfg.sbInitialImpulse;
+  sbPokeStrength = cfg.sbPokeStrength;
+  sbDragInfluence = cfg.sbDragInfluence;
+  sbNestingMassMult = cfg.sbNestingMassMult;
+  sbMaxStretch = cfg.sbMaxStretch;
+  sbIterations = cfg.sbIterations;
+  sbCollisionIterations = cfg.sbCollisionIterations;
+  // 全图布料
+  sbClothMeshDivisions = cfg.sbClothMeshDivisions;
+  sbClothMass = cfg.sbClothMass;
+  sbClothDamping = cfg.sbClothDamping;
+  sbClothSpringK = cfg.sbClothSpringK;
+  sbClothStiffness = cfg.sbClothStiffness;
+  sbClothDragInfluence = cfg.sbClothDragInfluence;
+  sbClothInitialImpulse = cfg.sbClothInitialImpulse;
+  sbClothMaxStretch = cfg.sbClothMaxStretch;
+  // 微风
+  windIntervalMin = cfg.windIntervalMin;
+  windIntervalMax = cfg.windIntervalMax;
+  windForceMin = cfg.windForceMin;
+  windForceMax = cfg.windForceMax;
+  windDuration = cfg.windDuration;
+  windDirection = cfg.windDirection;
+  windWavelength = cfg.windWavelength;
+  windFrequency = cfg.windFrequency;
+}
+
+void PhysicsParams::applyToConfig(IccConfig &cfg) const {
+  cfg.sbScale = sbScale;
+  cfg.sbMass = sbMass;
+  cfg.sbDamping = sbDamping;
+  cfg.sbStiffness = sbStiffness;
+  cfg.sbSpringK = sbSpringK;
+  cfg.sbDomeHeight = sbDomeHeight;
+  cfg.sbInitialImpulse = sbInitialImpulse;
+  cfg.sbPokeStrength = sbPokeStrength;
+  cfg.sbDragInfluence = sbDragInfluence;
+  cfg.sbNestingMassMult = sbNestingMassMult;
+  cfg.sbMaxStretch = sbMaxStretch;
+  cfg.sbIterations = sbIterations;
+  cfg.sbCollisionIterations = sbCollisionIterations;
+  // 全图布料
+  cfg.sbClothMeshDivisions = sbClothMeshDivisions;
+  cfg.sbClothMass = sbClothMass;
+  cfg.sbClothDamping = sbClothDamping;
+  cfg.sbClothSpringK = sbClothSpringK;
+  cfg.sbClothStiffness = sbClothStiffness;
+  cfg.sbClothDragInfluence = sbClothDragInfluence;
+  cfg.sbClothInitialImpulse = sbClothInitialImpulse;
+  cfg.sbClothMaxStretch = sbClothMaxStretch;
+  // 微风
+  cfg.windIntervalMin = windIntervalMin;
+  cfg.windIntervalMax = windIntervalMax;
+  cfg.windForceMin = windForceMin;
+  cfg.windForceMax = windForceMax;
+  cfg.windDuration = windDuration;
+  cfg.windDirection = windDirection;
+  cfg.windWavelength = windWavelength;
+  cfg.windFrequency = windFrequency;
+}
+
+std::string PhysicsParams::toJsonString() const {
+  json j;
+  j["active"] = active;
+  j["sbScale"] = round6(sbScale);
+  j["sbMass"] = round6(sbMass);
+  j["sbDamping"] = round6(sbDamping);
+  j["sbStiffness"] = round6(sbStiffness);
+  j["sbSpringK"] = round6(sbSpringK);
+  j["sbDomeHeight"] = round6(sbDomeHeight);
+  j["sbInitialImpulse"] = round6(sbInitialImpulse);
+  j["sbPokeStrength"] = round6(sbPokeStrength);
+  j["sbDragInfluence"] = round6(sbDragInfluence);
+  j["sbNestingMassMult"] = round6(sbNestingMassMult);
+  j["sbMaxStretch"] = round6(sbMaxStretch);
+  j["sbIterations"] = sbIterations;
+  j["sbCollisionIterations"] = sbCollisionIterations;
+  j["sbClothMeshDivisions"] = sbClothMeshDivisions;
+  j["sbClothMass"] = round6(sbClothMass);
+  j["sbClothDamping"] = round6(sbClothDamping);
+  j["sbClothSpringK"] = round6(sbClothSpringK);
+  j["sbClothStiffness"] = round6(sbClothStiffness);
+  j["sbClothDragInfluence"] = round6(sbClothDragInfluence);
+  j["sbClothInitialImpulse"] = round6(sbClothInitialImpulse);
+  j["sbClothMaxStretch"] = round6(sbClothMaxStretch);
+  j["windIntervalMin"] = round6(windIntervalMin);
+  j["windIntervalMax"] = round6(windIntervalMax);
+  j["windForceMin"] = round6(windForceMin);
+  j["windForceMax"] = round6(windForceMax);
+  j["windDuration"] = round6(windDuration);
+  j["windDirection"] = round6(windDirection);
+  j["windWavelength"] = round6(windWavelength);
+  j["windFrequency"] = round6(windFrequency);
+  return j.dump();
+}
+
+bool PhysicsParams::parseFromJson(const std::string &jsonStr) {
+  json j;
+  try {
+    j = json::parse(jsonStr);
+  } catch (...) {
+    return false;
+  }
+  if (!j.is_object())
+    return false;
+
+  if (j.contains("active")) active = j["active"].get<bool>();
+  auto getF = [&](const char *key, float def) -> float {
+    return j.contains(key) ? j[key].get<float>() : def;
+  };
+  auto getI = [&](const char *key, int def) -> int {
+    return j.contains(key) ? j[key].get<int>() : def;
+  };
+  sbScale = getF("sbScale", sbScale);
+  sbMass = getF("sbMass", sbMass);
+  sbDamping = getF("sbDamping", sbDamping);
+  sbStiffness = getF("sbStiffness", sbStiffness);
+  sbSpringK = getF("sbSpringK", sbSpringK);
+  sbDomeHeight = getF("sbDomeHeight", sbDomeHeight);
+  sbInitialImpulse = getF("sbInitialImpulse", sbInitialImpulse);
+  sbPokeStrength = getF("sbPokeStrength", sbPokeStrength);
+  sbDragInfluence = getF("sbDragInfluence", sbDragInfluence);
+  sbNestingMassMult = getF("sbNestingMassMult", sbNestingMassMult);
+  sbMaxStretch = getF("sbMaxStretch", sbMaxStretch);
+  sbIterations = getI("sbIterations", sbIterations);
+  sbCollisionIterations = getI("sbCollisionIterations", sbCollisionIterations);
+  sbClothMeshDivisions = getI("sbClothMeshDivisions", sbClothMeshDivisions);
+  sbClothMass = getF("sbClothMass", sbClothMass);
+  sbClothDamping = getF("sbClothDamping", sbClothDamping);
+  sbClothSpringK = getF("sbClothSpringK", sbClothSpringK);
+  sbClothStiffness = getF("sbClothStiffness", sbClothStiffness);
+  sbClothDragInfluence = getF("sbClothDragInfluence", sbClothDragInfluence);
+  sbClothInitialImpulse = getF("sbClothInitialImpulse", sbClothInitialImpulse);
+  sbClothMaxStretch = getF("sbClothMaxStretch", sbClothMaxStretch);
+  windIntervalMin = getF("windIntervalMin", windIntervalMin);
+  windIntervalMax = getF("windIntervalMax", windIntervalMax);
+  windForceMin = getF("windForceMin", windForceMin);
+  windForceMax = getF("windForceMax", windForceMax);
+  windDuration = getF("windDuration", windDuration);
+  windDirection = getF("windDirection", windDirection);
+  windWavelength = getF("windWavelength", windWavelength);
+  windFrequency = getF("windFrequency", windFrequency);
+  return true;
+}
+
+// ============================================================================
 // OverlayState 方法
 // ============================================================================
 
@@ -53,7 +235,15 @@ void OverlayState::setCurrentImage(const std::string &path) {
       c = '/';
   if (currentImage != normPath) {
     currentImage = normPath;
-    load(normPath); // load() 会恢复 undoStack/redoStack
+    load(normPath); // load() 会恢复 undoStack/redoStack + physics
+    // 应用本图物理参数覆盖 (或恢复全局默认值)
+    ensurePhysicsDefaults();
+    auto pit = imagePhysics.find(normPath);
+    if (pit != imagePhysics.end() && pit->second.active) {
+      pit->second.applyToConfig(g_config);
+    } else {
+      s_physicsDefaults.applyToConfig(g_config);
+    }
   }
 }
 
@@ -191,10 +381,10 @@ void OverlayState::cutCurves() {
 // JSON 持久化 (.icc.json) — 使用 nlohmann/json
 // ============================================================================
 
-using json = nlohmann::json;
+// (using json = nlohmann::json; 已在前面声明)
 
 // 将 float 四舍五入到6位小数（以double精度运算），用于紧凑JSON序列化
-// 避免 nlohmann/json 默认输出完整float精度(~18字符)，导致JPEG APP2段超限
+// 减小元数据体积, 提高读写效率
 static double round6(float v) {
   return std::round((double)v * 1e6) / 1e6;
 }
@@ -276,6 +466,9 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
   for (const auto &[p, _] : imageCurves)
     if (getDir(p) == dir)
       allFiles.insert(getFilename(p));
+  for (const auto &[p, _] : imagePhysics)
+    if (getDir(p) == dir)
+      allFiles.insert(getFilename(p));
 
   json root;
   root["images"] = json::object();
@@ -312,6 +505,45 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
         imgObj["redo"] = historyToJsonObj(redoStack);
         hasData = true;
       }
+    }
+
+    // physics (本图物理参数)
+    auto pit = imagePhysics.find(fullImgPath);
+    if (pit != imagePhysics.end() && pit->second.active) {
+      const auto &ph = pit->second;
+      json p;
+      p["active"] = true;
+      p["sbScale"] = round6(ph.sbScale);
+      p["sbMass"] = round6(ph.sbMass);
+      p["sbDamping"] = round6(ph.sbDamping);
+      p["sbStiffness"] = round6(ph.sbStiffness);
+      p["sbSpringK"] = round6(ph.sbSpringK);
+      p["sbDomeHeight"] = round6(ph.sbDomeHeight);
+      p["sbInitialImpulse"] = round6(ph.sbInitialImpulse);
+      p["sbPokeStrength"] = round6(ph.sbPokeStrength);
+      p["sbDragInfluence"] = round6(ph.sbDragInfluence);
+      p["sbNestingMassMult"] = round6(ph.sbNestingMassMult);
+      p["sbMaxStretch"] = round6(ph.sbMaxStretch);
+      p["sbIterations"] = ph.sbIterations;
+      p["sbCollisionIterations"] = ph.sbCollisionIterations;
+      p["sbClothMeshDivisions"] = ph.sbClothMeshDivisions;
+      p["sbClothMass"] = round6(ph.sbClothMass);
+      p["sbClothDamping"] = round6(ph.sbClothDamping);
+      p["sbClothSpringK"] = round6(ph.sbClothSpringK);
+      p["sbClothStiffness"] = round6(ph.sbClothStiffness);
+      p["sbClothDragInfluence"] = round6(ph.sbClothDragInfluence);
+      p["sbClothInitialImpulse"] = round6(ph.sbClothInitialImpulse);
+      p["sbClothMaxStretch"] = round6(ph.sbClothMaxStretch);
+      p["windIntervalMin"] = round6(ph.windIntervalMin);
+      p["windIntervalMax"] = round6(ph.windIntervalMax);
+      p["windForceMin"] = round6(ph.windForceMin);
+      p["windForceMax"] = round6(ph.windForceMax);
+      p["windDuration"] = round6(ph.windDuration);
+      p["windDirection"] = round6(ph.windDirection);
+      p["windWavelength"] = round6(ph.windWavelength);
+      p["windFrequency"] = round6(ph.windFrequency);
+      imgObj["physics"] = p;
+      hasData = true;
     }
 
     if (hasData)
@@ -396,6 +628,56 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
         }
       }
     }
+
+    // physics (本图物理参数)
+    if (imgObj.contains("physics")) {
+      const auto &p = imgObj["physics"];
+      if (p.is_object()) {
+        PhysicsParams pp;
+        pp.active = p.value("active", false);
+        if (pp.active) {
+          ensurePhysicsDefaults();
+          pp = s_physicsDefaults; // 从默认值开始
+          pp.active = true;
+          auto getF = [&](const char *key, float def) -> float {
+            return p.contains(key) ? p[key].get<float>() : def;
+          };
+          auto getI = [&](const char *key, int def) -> int {
+            return p.contains(key) ? p[key].get<int>() : def;
+          };
+          pp.sbScale = getF("sbScale", pp.sbScale);
+          pp.sbMass = getF("sbMass", pp.sbMass);
+          pp.sbDamping = getF("sbDamping", pp.sbDamping);
+          pp.sbStiffness = getF("sbStiffness", pp.sbStiffness);
+          pp.sbSpringK = getF("sbSpringK", pp.sbSpringK);
+          pp.sbDomeHeight = getF("sbDomeHeight", pp.sbDomeHeight);
+          pp.sbInitialImpulse = getF("sbInitialImpulse", pp.sbInitialImpulse);
+          pp.sbPokeStrength = getF("sbPokeStrength", pp.sbPokeStrength);
+          pp.sbDragInfluence = getF("sbDragInfluence", pp.sbDragInfluence);
+          pp.sbNestingMassMult = getF("sbNestingMassMult", pp.sbNestingMassMult);
+          pp.sbMaxStretch = getF("sbMaxStretch", pp.sbMaxStretch);
+          pp.sbIterations = getI("sbIterations", pp.sbIterations);
+          pp.sbCollisionIterations = getI("sbCollisionIterations", pp.sbCollisionIterations);
+          pp.sbClothMeshDivisions = getI("sbClothMeshDivisions", pp.sbClothMeshDivisions);
+          pp.sbClothMass = getF("sbClothMass", pp.sbClothMass);
+          pp.sbClothDamping = getF("sbClothDamping", pp.sbClothDamping);
+          pp.sbClothSpringK = getF("sbClothSpringK", pp.sbClothSpringK);
+          pp.sbClothStiffness = getF("sbClothStiffness", pp.sbClothStiffness);
+          pp.sbClothDragInfluence = getF("sbClothDragInfluence", pp.sbClothDragInfluence);
+          pp.sbClothInitialImpulse = getF("sbClothInitialImpulse", pp.sbClothInitialImpulse);
+          pp.sbClothMaxStretch = getF("sbClothMaxStretch", pp.sbClothMaxStretch);
+          pp.windIntervalMin = getF("windIntervalMin", pp.windIntervalMin);
+          pp.windIntervalMax = getF("windIntervalMax", pp.windIntervalMax);
+          pp.windForceMin = getF("windForceMin", pp.windForceMin);
+          pp.windForceMax = getF("windForceMax", pp.windForceMax);
+          pp.windDuration = getF("windDuration", pp.windDuration);
+          pp.windDirection = getF("windDirection", pp.windDirection);
+          pp.windWavelength = getF("windWavelength", pp.windWavelength);
+          pp.windFrequency = getF("windFrequency", pp.windFrequency);
+          imagePhysics[fullImgPath] = pp;
+        }
+      }
+    }
   }
 }
 
@@ -405,7 +687,8 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
 static std::string serializeSingleImage(
     int rotation, bool hasRotation, const std::vector<BezierCurve> *curves,
     const std::vector<std::vector<BezierCurve>> *undoHist = nullptr,
-    const std::vector<std::vector<BezierCurve>> *redoHist = nullptr) {
+    const std::vector<std::vector<BezierCurve>> *redoHist = nullptr,
+    const PhysicsParams *physics = nullptr) {
   json obj = json::object();
   if (hasRotation)
     obj["rotation"] = rotation;
@@ -415,6 +698,40 @@ static std::string serializeSingleImage(
     obj["undo"] = historyToJsonObj(*undoHist);
   if (redoHist && !redoHist->empty())
     obj["redo"] = historyToJsonObj(*redoHist);
+  if (physics && physics->active) {
+    json p;
+    p["active"] = true;
+    p["sbScale"] = round6(physics->sbScale);
+    p["sbMass"] = round6(physics->sbMass);
+    p["sbDamping"] = round6(physics->sbDamping);
+    p["sbStiffness"] = round6(physics->sbStiffness);
+    p["sbSpringK"] = round6(physics->sbSpringK);
+    p["sbDomeHeight"] = round6(physics->sbDomeHeight);
+    p["sbInitialImpulse"] = round6(physics->sbInitialImpulse);
+    p["sbPokeStrength"] = round6(physics->sbPokeStrength);
+    p["sbDragInfluence"] = round6(physics->sbDragInfluence);
+    p["sbNestingMassMult"] = round6(physics->sbNestingMassMult);
+    p["sbMaxStretch"] = round6(physics->sbMaxStretch);
+    p["sbIterations"] = physics->sbIterations;
+    p["sbCollisionIterations"] = physics->sbCollisionIterations;
+    p["sbClothMeshDivisions"] = physics->sbClothMeshDivisions;
+    p["sbClothMass"] = round6(physics->sbClothMass);
+    p["sbClothDamping"] = round6(physics->sbClothDamping);
+    p["sbClothSpringK"] = round6(physics->sbClothSpringK);
+    p["sbClothStiffness"] = round6(physics->sbClothStiffness);
+    p["sbClothDragInfluence"] = round6(physics->sbClothDragInfluence);
+    p["sbClothInitialImpulse"] = round6(physics->sbClothInitialImpulse);
+    p["sbClothMaxStretch"] = round6(physics->sbClothMaxStretch);
+    p["windIntervalMin"] = round6(physics->windIntervalMin);
+    p["windIntervalMax"] = round6(physics->windIntervalMax);
+    p["windForceMin"] = round6(physics->windForceMin);
+    p["windForceMax"] = round6(physics->windForceMax);
+    p["windDuration"] = round6(physics->windDuration);
+    p["windDirection"] = round6(physics->windDirection);
+    p["windWavelength"] = round6(physics->windWavelength);
+    p["windFrequency"] = round6(physics->windFrequency);
+    obj["physics"] = p;
+  }
   return obj.dump();
 }
 
@@ -423,7 +740,8 @@ static bool
 parseSingleImageMeta(const std::string &content, int &outRotation,
                      bool &outHasRotation, std::vector<BezierCurve> &outCurves,
                      std::vector<std::vector<BezierCurve>> *outUndo = nullptr,
-                     std::vector<std::vector<BezierCurve>> *outRedo = nullptr) {
+                     std::vector<std::vector<BezierCurve>> *outRedo = nullptr,
+                     PhysicsParams *outPhysics = nullptr) {
   json root;
   try {
     root = json::parse(content);
@@ -449,6 +767,49 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
   if (root.contains("redo") && outRedo && root["redo"].is_array()) {
     for (const auto &snap : root["redo"])
       outRedo->push_back(curvesFromJsonObj(snap));
+  }
+
+  // 物理参数
+  if (root.contains("physics") && outPhysics) {
+    const auto &p = root["physics"];
+    if (p.is_object()) {
+      outPhysics->active = p.value("active", false);
+      auto getF = [&](const char *key, float def) -> float {
+        return p.contains(key) ? p[key].get<float>() : def;
+      };
+      auto getI = [&](const char *key, int def) -> int {
+        return p.contains(key) ? p[key].get<int>() : def;
+      };
+      outPhysics->sbScale = getF("sbScale", outPhysics->sbScale);
+      outPhysics->sbMass = getF("sbMass", outPhysics->sbMass);
+      outPhysics->sbDamping = getF("sbDamping", outPhysics->sbDamping);
+      outPhysics->sbStiffness = getF("sbStiffness", outPhysics->sbStiffness);
+      outPhysics->sbSpringK = getF("sbSpringK", outPhysics->sbSpringK);
+      outPhysics->sbDomeHeight = getF("sbDomeHeight", outPhysics->sbDomeHeight);
+      outPhysics->sbInitialImpulse = getF("sbInitialImpulse", outPhysics->sbInitialImpulse);
+      outPhysics->sbPokeStrength = getF("sbPokeStrength", outPhysics->sbPokeStrength);
+      outPhysics->sbDragInfluence = getF("sbDragInfluence", outPhysics->sbDragInfluence);
+      outPhysics->sbNestingMassMult = getF("sbNestingMassMult", outPhysics->sbNestingMassMult);
+      outPhysics->sbMaxStretch = getF("sbMaxStretch", outPhysics->sbMaxStretch);
+      outPhysics->sbIterations = getI("sbIterations", outPhysics->sbIterations);
+      outPhysics->sbCollisionIterations = getI("sbCollisionIterations", outPhysics->sbCollisionIterations);
+      outPhysics->sbClothMeshDivisions = getI("sbClothMeshDivisions", outPhysics->sbClothMeshDivisions);
+      outPhysics->sbClothMass = getF("sbClothMass", outPhysics->sbClothMass);
+      outPhysics->sbClothDamping = getF("sbClothDamping", outPhysics->sbClothDamping);
+      outPhysics->sbClothSpringK = getF("sbClothSpringK", outPhysics->sbClothSpringK);
+      outPhysics->sbClothStiffness = getF("sbClothStiffness", outPhysics->sbClothStiffness);
+      outPhysics->sbClothDragInfluence = getF("sbClothDragInfluence", outPhysics->sbClothDragInfluence);
+      outPhysics->sbClothInitialImpulse = getF("sbClothInitialImpulse", outPhysics->sbClothInitialImpulse);
+      outPhysics->sbClothMaxStretch = getF("sbClothMaxStretch", outPhysics->sbClothMaxStretch);
+      outPhysics->windIntervalMin = getF("windIntervalMin", outPhysics->windIntervalMin);
+      outPhysics->windIntervalMax = getF("windIntervalMax", outPhysics->windIntervalMax);
+      outPhysics->windForceMin = getF("windForceMin", outPhysics->windForceMin);
+      outPhysics->windForceMax = getF("windForceMax", outPhysics->windForceMax);
+      outPhysics->windDuration = getF("windDuration", outPhysics->windDuration);
+      outPhysics->windDirection = getF("windDirection", outPhysics->windDirection);
+      outPhysics->windWavelength = getF("windWavelength", outPhysics->windWavelength);
+      outPhysics->windFrequency = getF("windFrequency", outPhysics->windFrequency);
+    }
   }
 
   return true;
@@ -493,10 +854,16 @@ void OverlayState::save(const std::string &imagePath) const {
     if (cit != imageCurves.end() && !cit->second.empty())
       curvesPtr = &cit->second;
 
+    const PhysicsParams *physicsPtr = nullptr;
+    auto pit = imagePhysics.find(imagePath);
+    if (pit != imagePhysics.end() && pit->second.active)
+      physicsPtr = &pit->second;
+
     std::string json =
         serializeSingleImage(rotation, hasRotation, curvesPtr,
                              imagePath == currentImage ? &undoStack : nullptr,
-                             imagePath == currentImage ? &redoStack : nullptr);
+                             imagePath == currentImage ? &redoStack : nullptr,
+                             physicsPtr);
     if (!image_meta::writeMeta(imagePath, json)) {
       dbgPrint("[元数据] 写入失败, 回退到 .icc.json: %s\n", imagePath.c_str());
       // 清除图片中残留的旧元数据，避免下次load读到过期数据
@@ -580,10 +947,13 @@ void OverlayState::load(const std::string &imagePath) {
         bool hasRotation = false;
         std::vector<BezierCurve> curves;
         std::vector<std::vector<BezierCurve>> undoHist, redoHist;
+        PhysicsParams loadedPhysics;
+        ensurePhysicsDefaults();
+        loadedPhysics = s_physicsDefaults;
         if (parseSingleImageMeta(meta, rotation, hasRotation, curves, &undoHist,
-                                 &redoHist)) {
+                                 &redoHist, &loadedPhysics)) {
           bool hasData = hasRotation || !curves.empty() || !undoHist.empty() ||
-                         !redoHist.empty();
+                         !redoHist.empty() || loadedPhysics.active;
           if (hasData) {
             dbgPrint("[元数据] 内嵌封面'%s': 从元数据加载成功 (curves=%zu undo=%zu)\n",
                      embeddedLabel.c_str(), curves.size(), undoHist.size());
@@ -600,6 +970,8 @@ void OverlayState::load(const std::string &imagePath) {
             }
             undoStack = std::move(undoHist);
             redoStack = std::move(redoHist);
+            if (loadedPhysics.active)
+              imagePhysics[imagePath] = loadedPhysics;
             return;
           }
         }
@@ -618,11 +990,14 @@ void OverlayState::load(const std::string &imagePath) {
       bool hasRotation = false;
       std::vector<BezierCurve> curves;
       std::vector<std::vector<BezierCurve>> undoHist, redoHist;
+      PhysicsParams loadedPhysics;
+      ensurePhysicsDefaults();
+      loadedPhysics = s_physicsDefaults;
       if (parseSingleImageMeta(meta, rotation, hasRotation, curves, &undoHist,
-                               &redoHist)) {
+                               &redoHist, &loadedPhysics)) {
         // 元数据为空（如 {}）说明数据已迁移到 .icc.json
         bool hasData = hasRotation || !curves.empty() || !undoHist.empty() ||
-                       !redoHist.empty();
+                       !redoHist.empty() || loadedPhysics.active;
         if (hasData) {
           if (hasRotation && rotations) {
             (*rotations)[imagePath] = rotation;
@@ -635,6 +1010,8 @@ void OverlayState::load(const std::string &imagePath) {
           if (!curves.empty()) {
             imageCurves[imagePath] = std::move(curves);
           }
+          if (loadedPhysics.active)
+            imagePhysics[imagePath] = loadedPhysics;
           undoStack = std::move(undoHist);
           redoStack = std::move(redoHist);
           return;

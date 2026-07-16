@@ -5,15 +5,19 @@ rem BUILD_CONFIG: Release / RelWithDebInfo / Debug
 rem Default: RelWithDebInfo (with debug symbols for crash callstack)
 if not defined BUILD_CONFIG set BUILD_CONFIG=RelWithDebInfo
 
-echo === Clean old build ===
-rem if exist build rmdir /s /q build
+echo === Regenerate icc_jpg.h from res/icc.jpg ===
+python res\gen_icc_jpg.py
+if errorlevel 1 (
+    echo FAILED: gen_icc_jpg.py
+    exit /b 1
+)
+
+echo === CMake configure (MSVC / DX11) ===
 mkdir build
 cd build
 
 echo === Copy resources ===
 copy ..\res\icc.ico .\ >nul 2>&1
-
-echo === CMake configure (MSVC / DX11) ===
 cmake .. -G "Visual Studio 18 2026" -A x64 -DICC_USE_DX11=ON
 if errorlevel 1 (
     echo CMAKE CONFIGURE FAILED

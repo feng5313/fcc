@@ -30,6 +30,59 @@ struct BezierCurve {
 };
 
 // ============================================================================
+// PhysicsParams: 本图专用物理参数 (覆盖全局默认值)
+// 持久化到图片元数据或 .icc.json
+// ============================================================================
+
+struct PhysicsParams {
+  bool active = false; // true = 此图有per-image物理参数覆盖
+
+  // 布料(曲线)物理
+  float sbScale = 0.27f;        // 物理缩放: 1 NDC = 此值米
+  float sbMass = 60.0f;         // 布料总质量(kg)
+  float sbDamping = 0.12f;      // 阻尼比zeta(0~1)
+  float sbStiffness = 0.6f;     // PBD约束刚度(0~1)
+  float sbSpringK = 0.28f;      // 位置弹簧刚度(N/m)
+  float sbDomeHeight = 0.043f;  // 穹顶中心高度(米)
+  float sbInitialImpulse = 0.0028f; // 初始冲量(米)
+  float sbPokeStrength = 0.004f;    // 戳刺力度(m)
+  float sbDragInfluence = 0.4f;     // 拖拽惯性(m/s²)
+  float sbNestingMassMult = 3.0f;   // 嵌套曲线质量倍率
+  float sbMaxStretch = 1.10f;       // 最大拉伸倍率
+  int sbIterations = 4;             // PBD距离约束迭代
+  int sbCollisionIterations = 3;    // 碰撞迭代次数
+
+  // 全图布料
+  int sbClothMeshDivisions = 64;      // 全图布料物理网格细分数
+  float sbClothMass = 0.28f;          // 全图布料总质量(kg)
+  float sbClothDamping = 0.28f;       // 全图布料阻尼比zeta
+  float sbClothSpringK = 0.66f;       // 全图布料弹簧刚度(N/m)
+  float sbClothStiffness = 0.80f;     // 全图布料PBD约束刚度(0~1)
+  float sbClothDragInfluence = 6.0f;  // 全图布料拖拽惯性
+  float sbClothInitialImpulse = 0.003f; // 全图布料初始冲量(米)
+  float sbClothMaxStretch = 1.10f;    // 全图布料质点间最大拉伸倍率
+
+  // 微风
+  float windIntervalMin = 30.0f;  // 微风随机间隔最小值(秒)
+  float windIntervalMax = 30.0f;  // 微风随机间隔最大值(秒)
+  float windForceMin = 0.01f;     // 微风随机力最小值(牛顿)
+  float windForceMax = 0.02f;     // 微风随机力最大值(牛顿)
+  float windDuration = 1.0f;      // 微风渐进渐消总时间(秒)
+  float windDirection = 8.0f;     // 微风方向: 0=随机, >0=几点钟方向
+  float windWavelength = 0.4f;    // 微风波纹波长(米)
+  float windFrequency = 0.8f;     // 微风波纹频率(Hz)
+
+  /// 从 IccConfig 快照当前值
+  void snapshotFromConfig(const struct IccConfig &cfg);
+  /// 应用到 IccConfig
+  void applyToConfig(struct IccConfig &cfg) const;
+  /// 序列化为 nlohmann::json 对象字符串
+  std::string toJsonString() const;
+  /// 从 JSON 对象解析
+  bool parseFromJson(const std::string &jsonStr);
+};
+
+// ============================================================================
 // OverlayState: 曲线框管理器 + 交互状态 + JSON持久化
 // ============================================================================
 
@@ -39,6 +92,9 @@ struct OverlayState {
 
   // 按图片绝对路径索引的旋转角度（由 ViewerState 拥有，此处仅持有指针）
   std::unordered_map<std::string, int> *rotations = nullptr;
+
+  // 按图片绝对路径索引的本图物理参数覆盖
+  std::unordered_map<std::string, PhysicsParams> imagePhysics;
 
   // 当前图片路径
   std::string currentImage;
