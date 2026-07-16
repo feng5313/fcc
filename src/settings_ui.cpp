@@ -1391,7 +1391,7 @@ void renderSettingsWindow() {
                         "%.1f");
       configSliderFloat(_("方向"), &g_config.windDirection, 0.0f, 12.0f,
                         "%.0f");
-      configSliderFloat(_("波纹波长"), &g_config.windWavelength, 0.01f, 2.0f,
+      configSliderFloat(_("波纹波长"), &g_config.windWavelength, 0.0f, 10.0f,
                         "%.3f");
       configSliderFloat(_("波纹频率"), &g_config.windFrequency, 0.0f, 3.0f,
                         "%.2f");

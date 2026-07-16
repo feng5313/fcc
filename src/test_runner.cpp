@@ -302,6 +302,59 @@ void runAutoTest(double curTime) {
         }
         CHECK(hasContent, "FBO 内容非空");
 
+        s_phase = 3;
+        s_startTime = curTime;  // 重置计时器
+        return;
+    }
+
+    // ---- Phase 3: overlay key + 线框读写验证 ----
+    if (s_phase == 3) {
+        // 验证 overlay key 已正确设置
+        const std::string& okey = g_overlay.currentImage;
+        dbgPrint("[test] overlay key: %s\n", okey.c_str());
+
+        bool keyValid = false;
+        std::string srcPath = media::musicCoverSourcePath();
+        if (!srcPath.empty()) {
+            // DIRECTORY_FILE: key 应为图片实际路径
+            std::string normSrc = srcPath;
+            for (auto& c : normSrc) if (c == '\\') c = '/';
+            keyValid = (okey == normSrc);
+            CHECK(keyValid, "overlay key=外部图片路径(DIRECTORY_FILE)");
+        } else {
+            // EMBEDDED/DEFAULT: key 应含 musicPath#label
+            keyValid = (okey.find('#') != std::string::npos);
+            CHECK(keyValid, "overlay key=musicPath#label(EMBEDDED)");
+        }
+
+        // 线框读写roundtrip: 添加一条测试曲线 → save → 清空 → reload → 验证
+        {
+            std::vector<ImVec2> normPoints;
+            // 一个简单的圆形
+            for (int i = 0; i <= 20; i++) {
+                float a = (float)i / 20.0f * 6.2831853f;
+                normPoints.push_back(ImVec2(0.5f + 0.2f * cosf(a), 0.5f + 0.2f * sinf(a)));
+            }
+            bool added = g_overlay.addCurveFromFreehand(normPoints, 8);
+            CHECK(added, "添加测试曲线");
+
+            size_t savedCount = g_overlay.currentCurves().size();
+            CHECK(savedCount >= 1, "曲线已添加到当前列表");
+
+            // 保存
+            g_overlay.save(g_overlay.currentImage);
+
+            // 重新加载（从元数据/json文件读回）
+            g_overlay.load(g_overlay.currentImage);
+            size_t loadedCount = g_overlay.currentCurves().size();
+            dbgPrint("[test] 曲线roundtrip: saved=%zu loaded=%zu\n", savedCount, loadedCount);
+            CHECK(loadedCount >= 1, "线框保存后重新加载成功");
+
+            // 清理测试曲线
+            g_overlay.deleteCurrentCurves();
+            g_overlay.save(g_overlay.currentImage);
+        }
+
         s_phase = 99;
         return;
     }
