@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <set>
 #include <string>
+#include <nlohmann/json.hpp>
 
 namespace fs = std::filesystem;
 
@@ -149,43 +150,13 @@ void OverlayState::cutCurves() {
     }
     save(currentImage);
 }
-
 // ============================================================================
-// JSON 持久化 (.icc.json) — 纯C++实现，Unicode安全
+// JSON 持久化 (icc.json) — 使用 nlohmann/json
 // ============================================================================
 
-// 序列化曲线数组为JSON字符串: [{"anchors": [[x,y],...]}, ...]
-static std::string curvesToJson(const std::vector<BezierCurve>& curves) {
-    std::ostringstream oss;
-    oss << "[";
-    for (size_t ci = 0; ci < curves.size(); ci++) {
-        if (ci > 0) oss << ", ";
-        oss << "{ \"anchors\": [";
-        for (size_t ai = 0; ai < curves[ci].anchors.size(); ai++) {
-            if (ai > 0) oss << ", ";
-            oss << std::fixed << std::setprecision(6)
-                << "[" << curves[ci].anchors[ai].x << ", " << curves[ci].anchors[ai].y << "]";
-        }
-        oss << "] }";
-    }
-    oss << "]";
-    return oss.str();
-}
+using json = nlohmann::json;
 
-// 序列化历史快照数组: [curves_array_1, curves_array_2, ...]
-static std::string historyToJson(const std::vector<std::vector<BezierCurve>>& hist) {
-    if (hist.empty()) return "[]";
-    std::ostringstream oss;
-    oss << "[";
-    for (size_t i = 0; i < hist.size(); i++) {
-        if (i > 0) oss << ", ";
-        oss << curvesToJson(hist[i]);
-    }
-    oss << "]";
-    return oss.str();
-}
-
-// 提取目录路径（不含文件名），纯字符串操作避免 fs::path locale 问题
+// 提取目录路径（不含文件名）
 static std::string getDir(const std::string& path) {
     size_t pos = path.find_last_of("\\/");
     return (pos != std::string::npos) ? path.substr(0, pos) : "";
@@ -197,24 +168,49 @@ static std::string getFilename(const std::string& path) {
     return (pos != std::string::npos) ? path.substr(pos + 1) : path;
 }
 
-// 构造 .icc.json 路径（与图片同目录）
+// 构造 icc.json 路径（与图片同目录，不加点前缀避免Windows权限问题）
 static std::string getIccJsonPath(const std::string& imagePath) {
     std::string dir = getDir(imagePath);
-    if (dir.empty()) return ".icc.json";
-    return dir + "/" + ".icc.json";
+    if (dir.empty()) return "icc.json";
+    return dir + "/" + "icc.json";
 }
 
-static std::string jsonEscape(const std::string& s) {
-    std::string out;
-    for (char c : s) {
-        if (c == '"') out += "\\\"";
-        else if (c == '\\') out += "\\\\";
-        else if (c == '\n') out += "\\n";
-        else if (c == '\r') out += "\\r";
-        else if (c == '\t') out += "\\t";
-        else out += c;
+// 序列化曲线数组
+static json curvesToJsonObj(const std::vector<BezierCurve>& curves) {
+    json arr = json::array();
+    for (const auto& c : curves) {
+        json anchors = json::array();
+        for (const auto& a : c.anchors)
+            anchors.push_back({a.x, a.y});
+        arr.push_back({{"anchors", anchors}});
     }
-    return out;
+    return arr;
+}
+
+// 反序列化曲线数组
+static std::vector<BezierCurve> curvesFromJsonObj(const json& j) {
+    std::vector<BezierCurve> curves;
+    if (!j.is_array()) return curves;
+    for (const auto& cj : j) {
+        BezierCurve curve;
+        if (cj.contains("anchors") && cj["anchors"].is_array()) {
+            for (const auto& pt : cj["anchors"]) {
+                if (pt.is_array() && pt.size() >= 2)
+                    curve.anchors.push_back(ImVec2(pt[0].get<float>(), pt[1].get<float>()));
+            }
+        }
+        if (!curve.anchors.empty())
+            curves.push_back(std::move(curve));
+    }
+    return curves;
+}
+
+// 序列化历史快照
+static json historyToJsonObj(const std::vector<std::vector<BezierCurve>>& hist) {
+    json arr = json::array();
+    for (const auto& snapshot : hist)
+        arr.push_back(curvesToJsonObj(snapshot));
+    return arr;
 }
 
 void OverlayState::saveToJson(const std::string& imagePath) const {
@@ -231,70 +227,55 @@ void OverlayState::saveToJson(const std::string& imagePath) const {
     for (const auto& [p, _] : imageCurves)
         if (getDir(p) == dir) allFiles.insert(getFilename(p));
 
-    // 用 ostringstream 构建 JSON
-    std::ostringstream oss;
-    oss << "{\n  \"images\": {\n";
+    json root;
+    root["images"] = json::object();
 
-    bool firstImage = true;
     for (const auto& fname : allFiles) {
         std::string fullImgPath = dir + "/" + fname;
 
-        int rotation = 0;
-        bool hasRotation = false;
+        json imgObj = json::object();
+        bool hasData = false;
+
+        // rotation
         if (rotations) {
             auto rit = rotations->find(fullImgPath);
             if (rit != rotations->end()) {
-                rotation = rit->second;
-                hasRotation = true;
+                imgObj["rotation"] = rit->second;
+                hasData = true;
             }
         }
 
-        const std::vector<BezierCurve>* curvesPtr = nullptr;
+        // curves
         auto cit = imageCurves.find(fullImgPath);
-        if (cit != imageCurves.end() && !cit->second.empty())
-            curvesPtr = &cit->second;
-
-        if (!hasRotation && !curvesPtr) continue;
-
-        if (!firstImage) oss << ",\n";
-        firstImage = false;
-
-        oss << "    \"" << jsonEscape(fname) << "\": {";
-        bool firstProp = true;
-
-        if (hasRotation) {
-            oss << "\"rotation\": " << rotation;
-            firstProp = false;
+        if (cit != imageCurves.end() && !cit->second.empty()) {
+            imgObj["curves"] = curvesToJsonObj(cit->second);
+            hasData = true;
         }
 
-        if (curvesPtr) {
-            if (!firstProp) oss << ", ";
-            oss << "\"curves\": " << curvesToJson(*curvesPtr);
-        }
-
-        // undo/redo 仅对当前图片持久化
+        // undo/redo (仅当前图片)
         if (fullImgPath == imagePath) {
             if (!undoStack.empty()) {
-                if (!firstProp) oss << ", ";
-                oss << "\"undo\": " << historyToJson(undoStack);
-                firstProp = false;
+                imgObj["undo"] = historyToJsonObj(undoStack);
+                hasData = true;
             }
             if (!redoStack.empty()) {
-                if (!firstProp) oss << ", ";
-                oss << "\"redo\": " << historyToJson(redoStack);
-                firstProp = false;
+                imgObj["redo"] = historyToJsonObj(redoStack);
+                hasData = true;
             }
         }
 
-        oss << "}";
+        if (hasData)
+            root["images"][fname] = imgObj;
     }
 
-    oss << "\n  }\n}\n";
-
-    // 用 fs::u8path 包装路径，确保 Windows 下正确处理中文/Unicode 路径
+    // 写文件 (fs::u8path 处理中文路径)
     std::ofstream f(fs::u8path(jsonPath));
-    if (!f) return;
-    f << oss.str();
+    if (!f) {
+        dbgPrint("[Overlay] saveToJson: FAILED to open %s\n", jsonPath.c_str());
+        return;
+    }
+    f << root.dump(2);
+    dbgPrint("[Overlay] saveToJson: wrote %s\n", jsonPath.c_str());
 }
 
 void OverlayState::loadFromJson(const std::string& imagePath) {
@@ -302,456 +283,110 @@ void OverlayState::loadFromJson(const std::string& imagePath) {
     std::string jsonPath = getIccJsonPath(imagePath);
     std::string dir = getDir(imagePath);
 
-    // 用 fs::u8path 包装路径，确保 Windows 下正确处理中文/Unicode 路径
     std::ifstream f(fs::u8path(jsonPath));
     if (!f) return;
 
-    // 读取整个文件
-    std::string content((std::istreambuf_iterator<char>(f)),
-                         std::istreambuf_iterator<char>());
-    if (content.empty() || content.size() > 1024 * 1024) return;
+    json root;
+    try {
+        f >> root;
+    } catch (...) {
+        return;
+    }
+    if (!root.is_object() || !root.contains("images")) return;
 
-    size_t pos = 0;
-    auto skipWs = [&]() {
-        while (pos < content.size() && (content[pos] == ' ' || content[pos] == '\t' ||
-               content[pos] == '\n' || content[pos] == '\r'))
-            pos++;
-    };
-    auto matchChar = [&](char c) -> bool {
-        skipWs();
-        if (pos < content.size() && content[pos] == c) { pos++; return true; }
-        return false;
-    };
-    auto parseString = [&](std::string& out) -> bool {
-        skipWs();
-        if (pos >= content.size() || content[pos] != '"') return false;
-        pos++;
-        out.clear();
-        while (pos < content.size() && content[pos] != '"') {
-            if (content[pos] == '\\' && pos + 1 < content.size()) {
-                char nc = content[pos + 1];
-                if (nc == '"') out += '"';
-                else if (nc == '\\') out += '\\';
-                else if (nc == 'n') out += '\n';
-                else if (nc == 'r') out += '\r';
-                else if (nc == 't') out += '\t';
-                else out += nc;
-                pos += 2;
-            } else {
-                out += content[pos++];
-            }
+    const auto& images = root["images"];
+    if (!images.is_object()) return;
+
+    for (auto it = images.begin(); it != images.end(); ++it) {
+        const std::string& fname = it.key();
+        const json& imgObj = it.value();
+        if (!imgObj.is_object()) continue;
+
+        std::string fullImgPath = dir + "/" + fname;
+
+        // rotation
+        if (imgObj.contains("rotation") && rotations) {
+            (*rotations)[fullImgPath] = imgObj["rotation"].get<int>();
         }
-        if (pos < content.size()) pos++;
-        return true;
-    };
-    auto parseNumber = [&](float& out) -> bool {
-        skipWs();
-        size_t start = pos;
-        if (pos < content.size() && (content[pos] == '-' || content[pos] == '+')) pos++;
-        while (pos < content.size() && ((content[pos] >= '0' && content[pos] <= '9') ||
-               content[pos] == '.' || content[pos] == 'e' || content[pos] == 'E' ||
-               content[pos] == '-' || content[pos] == '+'))
-            pos++;
-        if (pos == start) return false;
-        out = (float)atof(content.c_str() + start);
-        return true;
-    };
-    auto skipToClosingBrace = [&]() {
-        int depth = 1;
-        while (pos < content.size() && depth > 0) {
-            if (content[pos] == '{') depth++;
-            else if (content[pos] == '}') depth--;
-            if (depth > 0) pos++;
+
+        // curves
+        if (imgObj.contains("curves")) {
+            auto curves = curvesFromJsonObj(imgObj["curves"]);
+            if (!curves.empty())
+                imageCurves[fullImgPath] = std::move(curves);
         }
-    };
 
-    if (!matchChar('{')) return;
-    skipWs();
-    std::string key;
-    if (!parseString(key) || key != "images") return;
-    skipWs();
-    if (!matchChar(':')) return;
-    if (!matchChar('{')) return;
-
-    while (pos < content.size()) {
-        skipWs();
-        if (content[pos] == '}') { pos++; break; }
-        if (!parseString(key)) break;
-        skipWs();
-        if (!matchChar(':')) break;
-        skipWs();
-        if (!matchChar('{')) {
-            if (content[pos] == '[') {
-                int depth = 1; pos++;
-                while (pos < content.size() && depth > 0) {
-                    if (content[pos] == '[') depth++;
-                    else if (content[pos] == ']') depth--;
-                    pos++;
+        // undo/redo (仅当前图片)
+        if (fullImgPath == imagePath) {
+            if (imgObj.contains("undo")) {
+                const auto& undoArr = imgObj["undo"];
+                if (undoArr.is_array()) {
+                    for (const auto& snap : undoArr)
+                        undoStack.push_back(curvesFromJsonObj(snap));
                 }
             }
-            skipWs();
-            if (content[pos] == ',') pos++;
-            continue;
-        }
-
-        std::string fullImgPath = dir + "/" + key;
-        int rotation = 0;
-        bool hasRotation = false;
-        std::vector<BezierCurve> curves;
-
-        while (pos < content.size()) {
-            skipWs();
-            if (content[pos] == '}') { pos++; break; }
-
-            std::string propKey;
-            if (!parseString(propKey)) break;
-            skipWs();
-            if (!matchChar(':')) break;
-
-            if (propKey == "rotation") {
-                float val;
-                if (parseNumber(val)) {
-                    rotation = (int)val;
-                    hasRotation = true;
-                }
-            } else if (propKey == "curves") {
-                skipWs();
-                if (!matchChar('[')) break;
-                while (pos < content.size()) {
-                    skipWs();
-                    if (content[pos] == ']') { pos++; break; }
-                    if (!matchChar('{')) break;
-
-                    std::string ck;
-                    if (parseString(ck) && ck == "anchors") {
-                        skipWs();
-                        if (!matchChar(':')) break;
-                        skipWs();
-                        if (!matchChar('[')) break;
-                        BezierCurve curve;
-                        while (pos < content.size()) {
-                            skipWs();
-                            if (content[pos] == ']') { pos++; break; }
-                            if (!matchChar('[')) break;
-                            float x, y;
-                            if (!parseNumber(x)) break;
-                            if (!matchChar(',')) break;
-                            if (!parseNumber(y)) break;
-                            if (!matchChar(']')) break;
-                            curve.anchors.push_back(ImVec2(x, y));
-                            skipWs();
-                            if (content[pos] == ',') pos++;
-                        }
-                        curves.push_back(curve);
-                    }
-                    skipWs();
-                    while (pos < content.size() && content[pos] != '}') pos++;
-                    if (pos < content.size()) pos++;
-                    skipWs();
-                    if (content[pos] == ',') pos++;
-                }
-            } else if ((propKey == "undo" || propKey == "redo") && fullImgPath == imagePath) {
-                // 解析历史快照数组
-                skipWs();
-                if (!matchChar('[')) break;
-                while (pos < content.size()) {
-                    skipWs();
-                    if (content[pos] == ']') { pos++; break; }
-                    if (!matchChar('[')) break;
-                    std::vector<BezierCurve> snapshot;
-                    while (pos < content.size()) {
-                        skipWs();
-                        if (content[pos] == ']') { pos++; break; }
-                        if (!matchChar('{')) break;
-                        std::string ck;
-                        if (parseString(ck) && ck == "anchors") {
-                            skipWs();
-                            if (!matchChar(':')) break;
-                            skipWs();
-                            if (!matchChar('[')) break;
-                            BezierCurve curve;
-                            while (pos < content.size()) {
-                                skipWs();
-                                if (content[pos] == ']') { pos++; break; }
-                                if (!matchChar('[')) break;
-                                float x, y;
-                                if (!parseNumber(x)) break;
-                                if (!matchChar(',')) break;
-                                if (!parseNumber(y)) break;
-                                if (!matchChar(']')) break;
-                                curve.anchors.push_back(ImVec2(x, y));
-                                skipWs();
-                                if (content[pos] == ',') pos++;
-                            }
-                            snapshot.push_back(curve);
-                        }
-                        skipWs();
-                        while (pos < content.size() && content[pos] != '}') pos++;
-                        if (pos < content.size()) pos++;
-                        skipWs();
-                        if (content[pos] == ',') pos++;
-                    }
-                    if (propKey == "undo") undoStack.push_back(std::move(snapshot));
-                    else redoStack.push_back(std::move(snapshot));
-                    skipWs();
-                    if (content[pos] == ',') pos++;
-                }
-            } else {
-                skipWs();
-                if (content[pos] == '{') {
-                    pos++;
-                    skipToClosingBrace();
-                    if (pos < content.size()) pos++;
-                } else if (content[pos] == '[') {
-                    int depth = 1; pos++;
-                    while (pos < content.size() && depth > 0) {
-                        if (content[pos] == '[') depth++;
-                        else if (content[pos] == ']') depth--;
-                        pos++;
-                    }
-                } else {
-                    if (content[pos] == '"') {
-                        std::string dummy;
-                        parseString(dummy);
-                    } else {
-                        float dummy;
-                        parseNumber(dummy);
-                    }
+            if (imgObj.contains("redo")) {
+                const auto& redoArr = imgObj["redo"];
+                if (redoArr.is_array()) {
+                    for (const auto& snap : redoArr)
+                        redoStack.push_back(curvesFromJsonObj(snap));
                 }
             }
-            skipWs();
-            if (content[pos] == ',') pos++;
         }
-
-        if (hasRotation && rotations) {
-            (*rotations)[fullImgPath] = rotation;
-        }
-        if (!curves.empty()) {
-            imageCurves[fullImgPath] = std::move(curves);
-        }
-
-        skipWs();
-        if (content[pos] == ',') pos++;
     }
 }
 
-
-// ============================================================================
-// 元数据序列化 (单张图片)
+// 元数据序列化 (单张图片) — 使用 nlohmann/json
 // ============================================================================
 
 static std::string serializeSingleImage(int rotation, bool hasRotation,
                                          const std::vector<BezierCurve>* curves,
                                          const std::vector<std::vector<BezierCurve>>* undoHist = nullptr,
                                          const std::vector<std::vector<BezierCurve>>* redoHist = nullptr) {
-    std::ostringstream oss;
-    oss << "{";
-    bool first = true;
-    if (hasRotation) {
-        oss << "\"rotation\": " << rotation;
-        first = false;
-    }
-    if (curves && !curves->empty()) {
-        if (!first) oss << ", ";
-        oss << "\"curves\": " << curvesToJson(*curves);
-        first = false;
-    }
-    if (undoHist && !undoHist->empty()) {
-        if (!first) oss << ", ";
-        oss << "\"undo\": " << historyToJson(*undoHist);
-        first = false;
-    }
-    if (redoHist && !redoHist->empty()) {
-        if (!first) oss << ", ";
-        oss << "\"redo\": " << historyToJson(*redoHist);
-        first = false;
-    }
-    oss << "}";
-    return oss.str();
+    json obj = json::object();
+    if (hasRotation)
+        obj["rotation"] = rotation;
+    if (curves && !curves->empty())
+        obj["curves"] = curvesToJsonObj(*curves);
+    if (undoHist && !undoHist->empty())
+        obj["undo"] = historyToJsonObj(*undoHist);
+    if (redoHist && !redoHist->empty())
+        obj["redo"] = historyToJsonObj(*redoHist);
+    return obj.dump();
 }
 
-// 解析单张图片的元数据JSON: {"rotation": N, "curves": [...], "undo": [...], "redo": [...]}
+// 解析单张图片的元数据JSON
 static bool parseSingleImageMeta(const std::string& content, int& outRotation,
                                   bool& outHasRotation,
                                   std::vector<BezierCurve>& outCurves,
                                   std::vector<std::vector<BezierCurve>>* outUndo = nullptr,
                                   std::vector<std::vector<BezierCurve>>* outRedo = nullptr) {
-    size_t pos = 0;
-    auto skipWs = [&]() {
-        while (pos < content.size() && (content[pos] == ' ' || content[pos] == '\t' ||
-               content[pos] == '\n' || content[pos] == '\r'))
-            pos++;
-    };
-    auto matchChar = [&](char c) -> bool {
-        skipWs();
-        if (pos < content.size() && content[pos] == c) { pos++; return true; }
+    json root;
+    try {
+        root = json::parse(content);
+    } catch (...) {
         return false;
-    };
-    auto parseString = [&](std::string& out) -> bool {
-        skipWs();
-        if (pos >= content.size() || content[pos] != '"') return false;
-        pos++;
-        out.clear();
-        while (pos < content.size() && content[pos] != '"') {
-            if (content[pos] == '\\' && pos + 1 < content.size()) {
-                char nc = content[pos + 1];
-                if (nc == '"') out += '"';
-                else if (nc == '\\') out += '\\';
-                else if (nc == 'n') out += '\n';
-                else if (nc == 'r') out += '\r';
-                else if (nc == 't') out += '\t';
-                else out += nc;
-                pos += 2;
-            } else {
-                out += content[pos++];
-            }
-        }
-        if (pos < content.size()) pos++;
-        return true;
-    };
-    auto parseNumber = [&](float& out) -> bool {
-        skipWs();
-        size_t start = pos;
-        if (pos < content.size() && (content[pos] == '-' || content[pos] == '+')) pos++;
-        while (pos < content.size() && ((content[pos] >= '0' && content[pos] <= '9') ||
-               content[pos] == '.' || content[pos] == 'e' || content[pos] == 'E' ||
-               content[pos] == '-' || content[pos] == '+'))
-            pos++;
-        if (pos == start) return false;
-        out = (float)atof(content.c_str() + start);
-        return true;
-    };
-
-    if (!matchChar('{')) return false;
-
-    while (pos < content.size()) {
-        skipWs();
-        if (content[pos] == '}') break;
-
-        std::string key;
-        if (!parseString(key)) break;
-        skipWs();
-        if (!matchChar(':')) break;
-
-        if (key == "rotation") {
-            float val;
-            if (parseNumber(val)) {
-                outRotation = (int)val;
-                outHasRotation = true;
-            }
-        } else if (key == "curves") {
-            skipWs();
-            if (!matchChar('[')) break;
-            while (pos < content.size()) {
-                skipWs();
-                if (content[pos] == ']') { pos++; break; }
-                if (!matchChar('{')) break;
-
-                std::string ck;
-                if (parseString(ck) && ck == "anchors") {
-                    skipWs();
-                    if (!matchChar(':')) break;
-                    skipWs();
-                    if (!matchChar('[')) break;
-                    BezierCurve curve;
-                    while (pos < content.size()) {
-                        skipWs();
-                        if (content[pos] == ']') { pos++; break; }
-                        if (!matchChar('[')) break;
-                        float x, y;
-                        if (!parseNumber(x)) break;
-                        if (!matchChar(',')) break;
-                        if (!parseNumber(y)) break;
-                        if (!matchChar(']')) break;
-                        curve.anchors.push_back(ImVec2(x, y));
-                        skipWs();
-                        if (content[pos] == ',') pos++;
-                    }
-                    outCurves.push_back(curve);
-                }
-                skipWs();
-                while (pos < content.size() && content[pos] != '}') pos++;
-                if (pos < content.size()) pos++;
-                skipWs();
-                if (content[pos] == ',') pos++;
-            }
-        } else if ((key == "undo" || key == "redo") && (outUndo || outRedo)) {
-            // 解析历史快照: [curves_array, curves_array, ...]
-            auto* target = (key == "undo") ? outUndo : outRedo;
-            skipWs();
-            if (!matchChar('[')) break;
-            while (pos < content.size()) {
-                skipWs();
-                if (content[pos] == ']') { pos++; break; }
-                // 每个快照 = 一个曲线数组 [{"anchors": [[x,y],...]}, ...]
-                if (!matchChar('[')) break;
-                std::vector<BezierCurve> snapshot;
-                while (pos < content.size()) {
-                    skipWs();
-                    if (content[pos] == ']') { pos++; break; }
-                    if (!matchChar('{')) break;
-                    std::string ck;
-                    if (parseString(ck) && ck == "anchors") {
-                        skipWs();
-                        if (!matchChar(':')) break;
-                        skipWs();
-                        if (!matchChar('[')) break;
-                        BezierCurve curve;
-                        while (pos < content.size()) {
-                            skipWs();
-                            if (content[pos] == ']') { pos++; break; }
-                            if (!matchChar('[')) break;
-                            float x, y;
-                            if (!parseNumber(x)) break;
-                            if (!matchChar(',')) break;
-                            if (!parseNumber(y)) break;
-                            if (!matchChar(']')) break;
-                            curve.anchors.push_back(ImVec2(x, y));
-                            skipWs();
-                            if (content[pos] == ',') pos++;
-                        }
-                        snapshot.push_back(curve);
-                    }
-                    skipWs();
-                    while (pos < content.size() && content[pos] != '}') pos++;
-                    if (pos < content.size()) pos++;
-                    skipWs();
-                    if (content[pos] == ',') pos++;
-                }
-                if (target) target->push_back(std::move(snapshot));
-                skipWs();
-                if (content[pos] == ',') pos++;
-            }
-        } else {
-            skipWs();
-            if (pos < content.size() && content[pos] == '{') {
-                pos++;
-                int depth = 1;
-                while (pos < content.size() && depth > 0) {
-                    if (content[pos] == '{') depth++;
-                    else if (content[pos] == '}') depth--;
-                    if (depth > 0) pos++;
-                }
-                if (pos < content.size()) pos++;
-            } else if (pos < content.size() && content[pos] == '[') {
-                pos++;
-                int depth = 1;
-                while (pos < content.size() && depth > 0) {
-                    if (content[pos] == '[') depth++;
-                    else if (content[pos] == ']') depth--;
-                    pos++;
-                }
-            } else if (pos < content.size() && content[pos] == '"') {
-                std::string dummy;
-                parseString(dummy);
-            } else {
-                float dummy;
-                parseNumber(dummy);
-            }
-        }
-        skipWs();
-        if (content[pos] == ',') pos++;
     }
+    if (!root.is_object()) return false;
+
+    if (root.contains("rotation")) {
+        outRotation = root["rotation"].get<int>();
+        outHasRotation = true;
+    }
+
+    if (root.contains("curves")) {
+        outCurves = curvesFromJsonObj(root["curves"]);
+    }
+
+    if (root.contains("undo") && outUndo && root["undo"].is_array()) {
+        for (const auto& snap : root["undo"])
+            outUndo->push_back(curvesFromJsonObj(snap));
+    }
+    if (root.contains("redo") && outRedo && root["redo"].is_array()) {
+        for (const auto& snap : root["redo"])
+            outRedo->push_back(curvesFromJsonObj(snap));
+    }
+
     return true;
 }
 

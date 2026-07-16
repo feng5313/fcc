@@ -145,6 +145,8 @@ static json configToJson() {
   j["wind"]["force_max"] = g_config.windForceMax;
   j["wind"]["duration"] = g_config.windDuration;
   j["wind"]["direction"] = g_config.windDirection;
+  j["wind"]["wavelength"] = g_config.windWavelength;
+  j["wind"]["frequency"] = g_config.windFrequency;
   // Plugins
   j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
   j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
@@ -307,6 +309,8 @@ static void jsonToConfig(const json &j) {
   g_config.windForceMax = get("wind", "force_max", g_config.windForceMax);
   g_config.windDuration = get("wind", "duration", g_config.windDuration);
   g_config.windDirection = get("wind", "direction", g_config.windDirection);
+  g_config.windWavelength = get("wind", "wavelength", g_config.windWavelength);
+  g_config.windFrequency = get("wind", "frequency", g_config.windFrequency);
   // Plugins
   g_config.opencvPluginEnabled =
       get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);
@@ -1388,6 +1392,10 @@ void renderSettingsWindow() {
                         "%.1f");
       configSliderFloat(_("方向"), &g_config.windDirection, 0.0f, 12.0f,
                         "%.0f");
+      configSliderFloat(_("波纹波长"), &g_config.windWavelength, 0.0f, 10.0f,
+                        "%.3f");
+      configSliderFloat(_("波纹频率"), &g_config.windFrequency, 0.0f, 3.0f,
+                        "%.2f");
       ImGui::PopItemWidth();
       ImGui::EndTabItem();
     }

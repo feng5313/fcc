@@ -44,9 +44,27 @@ cbuffer CB : register(b0) {
     float4 p5;   // interactDragStr, sbScale, curveSpringK, curveGravity
     float4 p6;   // domeCount, curveDamping, imgAspect, stepIndex(0=first substep)
     float4 p7;   // windForceX, windForceY, windActive, pad
+    float4 p8;   // windWavelength, windFrequency, windTime, pad
 };
 RWStructuredBuffer<float4> bufPos  : register(u0); // xy=pos, z=bf, w=invMass
 RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
+
+// ---- Perlin 2D 噪声 (GPU实现, 波峰位置随机化) ----
+float2 hash22(float2 p) {
+    p = float2(dot(p, float2(127.1, 311.7)),
+              dot(p, float2(269.5, 183.3)));
+    return -1.0 + 2.0 * frac(sin(p) * 43758.5453123);
+}
+float perlin2D(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = dot(hash22(i + float2(0.0, 0.0)), f - float2(0.0, 0.0));
+    float b = dot(hash22(i + float2(1.0, 0.0)), f - float2(1.0, 0.0));
+    float c = dot(hash22(i + float2(0.0, 1.0)), f - float2(0.0, 1.0));
+    float d = dot(hash22(i + float2(1.0, 1.0)), f - float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
 
 [numthreads(64,1,1)]
 void main(uint3 tid : SV_DispatchThreadID) {
@@ -113,8 +131,35 @@ void main(uint3 tid : SV_DispatchThreadID) {
     if (p7.z > 0.5) {
         bool isSoftBody = (mode == 0) || (mode == 2 && bf > 0.0);
         if (isSoftBody) {
-            rawVel.x += p7.x * pos.w * p0.x;  // F * invMass * dt²
-            rawVel.y += p7.y * pos.w * p0.x;
+            // ============================================================
+            // 微风波纹力 — 全部GPU实现 (Perlin噪声 + 正弦行波)
+            // restXY = 物理坐标(米), 波长(米), 频率(Hz), 时间(秒)
+            // ============================================================
+            float wavelength = max(p8.x, 0.001);
+            float freq = max(p8.y, 0.0);
+            float timeVal = p8.z;
+
+            // 空间噪声采样: UV = 位置/波长, 随时间流动
+            float2 noiseUV = restXY / wavelength;
+            // 时间偏移噪声UV, 使波纹移动 (非整数偏移避免采样格点对齐)
+            float2 timeOffset = float2(timeVal * freq * 0.31, timeVal * freq * 0.17);
+            float n = perlin2D(noiseUV + timeOffset);  // [-1,1]
+
+            // 正弦行波沿风向传播 (提供周期性波纹结构)
+            float2 windDir = float2(p7.x, p7.y);
+            float windLen = length(windDir);
+            float proj = 0;
+            if (windLen > 1e-6) proj = dot(restXY, windDir / windLen);
+            float k = 6.2831853 / wavelength;
+            float omega = 6.2831853 * freq;
+            float sineWave = sin(k * proj + omega * timeVal);
+
+            // Perlin噪声调制正弦波: noise² 增强波峰对比度
+            // ripple ∈ [0,1]: 噪声决定波峰随机位置, 正弦波提供周期性结构
+            float ripple = 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
+
+            rawVel.x += p7.x * ripple * pos.w * p0.x;
+            rawVel.y += p7.y * ripple * pos.w * p0.x;
         }
     }
 
@@ -541,7 +586,7 @@ bool initGPU() {
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    cbd.ByteWidth = 128; // 8 float4 (p0~p7)
+    cbd.ByteWidth = 144; // 9 float4 (p0~p8)
     g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufParams);
     cbd.ByteWidth = 32; // CBPBD: kcorr, maxStretchSB, maxStretchCloth, start, count + pad
     g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufPBD);
@@ -759,7 +804,7 @@ void stepPhysics(const GPUPhysicsParams& params) {
     auto* ctx = g_dx11.context;
 
     // 上传参数
-    struct CB { float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4], p7[4]; } cb;
+    struct CB { float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4], p7[4], p8[4]; } cb;
     cb.p0[0]=params.dt2; cb.p0[1]=params.damping; cb.p0[2]=params.gravity; cb.p0[3]=params.springK;
     cb.p1[0]=params.dragInf; cb.p1[1]=params.imageVelX; cb.p1[2]=params.imageVelY; cb.p1[3]=params.domeHeight;
     cb.p2[0]=params.invScale; cb.p2[1]=(float)params.gridDiv; cb.p2[2]=(float)params.physDiv; cb.p2[3]=(float)params.particleCount;
@@ -768,6 +813,7 @@ void stepPhysics(const GPUPhysicsParams& params) {
     cb.p5[0]=params.interactDragStr; cb.p5[1]=1.0f/params.invScale; cb.p5[2]=params.curveSpringK; cb.p5[3]=params.curveGravity;
     cb.p6[0]=(float)params.domeCount; cb.p6[1]=params.curveDamping; cb.p6[2]=params.imgAspect; cb.p6[3]=0; // stepIndex, updated per substep
     cb.p7[0]=params.windForceX; cb.p7[1]=params.windForceY; cb.p7[2]=params.windActive; cb.p7[3]=0;
+    cb.p8[0]=params.windWavelength; cb.p8[1]=params.windFrequency; cb.p8[2]=params.windTime; cb.p8[3]=0;
 
     float kcorr = 1.0f - powf(1.0f - params.stiffness, 1.0f / std::max(1, params.iterations));
     float kcorrCurve = 1.0f - powf(1.0f - params.curveStiffness, 1.0f / std::max(1, params.iterations));

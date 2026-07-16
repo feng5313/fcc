@@ -607,6 +607,10 @@ void updateSoftBody(float dt) {
             params.windForceX = s_windActive ? windScaleX : 0.0f;
             params.windForceY = s_windActive ? windScaleY : 0.0f;
             params.windActive = s_windActive ? 1.0f : 0.0f;
+            // 微风波纹参数 (GPU内Perlin噪声+正弦波, 全部GPU实现)
+            params.windWavelength = g_config.windWavelength;
+            params.windFrequency = g_config.windFrequency;
+            params.windTime = (float)platformGetTime();
 
             // clothEnabled=false 纯布料: 不执行物理, 不绑定deform buffer → 完全用原始mesh顶点
             bool clothRigid = !g_config.clothEnabled && !g_softbody.hybridMode;

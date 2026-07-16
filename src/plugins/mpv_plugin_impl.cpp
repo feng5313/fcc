@@ -288,6 +288,16 @@ void vp_music_cover_reset(VideoPluginHandle* h) {
     try { s_coverBrowser.reset(); }
     catch(...) {}
 }
+bool vp_music_cover_source_path(VideoPluginHandle* h, char* buf, int buf_sz) {
+    if (!buf || buf_sz <= 0) return false;
+    try {
+        if (!s_coverBrowser.isDirectoryFile()) return false;
+        auto& s = s_coverBrowser.sourcePath();
+        if (s.empty()) return false;
+        strncpy(buf, s.c_str(), buf_sz-1); buf[buf_sz-1]=0;
+        return true;
+    } catch(...) { return false; }
+}
 
 } // extern "C"
 

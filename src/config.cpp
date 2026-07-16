@@ -228,6 +228,10 @@ void IccConfig::load(const std::string& path) {
             windDuration = std::max(0.1f, (float)std::atof(val.c_str()));
         else if (match("wind_direction") || match("winddirection"))
             windDirection = std::max(0.0f, (float)std::atof(val.c_str()));
+        else if (match("wind_wavelength") || match("windwavelength"))
+            windWavelength = std::max(0.001f, (float)std::atof(val.c_str()));
+        else if (match("wind_frequency") || match("windfrequency"))
+            windFrequency = std::max(0.0f, (float)std::atof(val.c_str()));
         else if (match("jpeg_quality") || match("jpegquality"))
             jpegQuality = std::clamp(std::atoi(val.c_str()), 1, 100);
         else if (match("video_panel_height") || match("videopanelheight"))
@@ -344,6 +348,8 @@ void IccConfig::save(const std::string& path) const {
     file << "wind_force_max = " << windForceMax << "\n";
     file << "wind_duration = " << windDuration << "\n";
     file << "wind_direction = " << windDirection << "\n";
+    file << "wind_wavelength = " << windWavelength << "\n";
+    file << "wind_frequency = " << windFrequency << "\n";
     file << "sr_tile_size = " << srTileSize << "\n";
     file << "sr_tile_overlap = " << srTileOverlap << "\n";
     file << "sr_memory_pct = " << srMemoryPct << "\n";

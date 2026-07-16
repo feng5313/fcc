@@ -291,6 +291,8 @@ void I18n::initDefaults() {
     t["力度最大"] = "Force max";
     t["持续时间(秒)"] = "Duration (s)";
     t["方向"] = "Direction";
+    t["波纹波长"] = "Ripple wavelength";
+    t["波纹频率"] = "Ripple frequency";
     t["插件开关"] = "Plugin switches";
     t["MPV视频插件"] = "MPV video plugin";
     t["OpenCV SR插件"] = "OpenCV SR plugin";
@@ -636,6 +638,8 @@ void I18n::initDefaults() {
     t["力度最大"] = "力 最大";
     t["持续时间(秒)"] = "持続時間(秒)";
     t["方向"] = "方向";
+    t["波纹波长"] = "波紋波長";
+    t["波纹频率"] = "波紋周波数";
     t["插件开关"] = "プラグイン切替";
     t["MPV视频插件"] = "MPV動画プラグイン";
     t["OpenCV SR插件"] = "OpenCV SRプラグイン";
@@ -983,6 +987,8 @@ void I18n::initDefaults() {
     t["布料右键拖拽力度"] = "Force glisser droit tissu";
     t["微风开关"] = "Vent";
     t["方向"] = "Direction";
+    t["波纹波长"] = "Longueur d'onde d'ondulation";
+    t["波纹频率"] = "Fréquence d'ondulation";
     t["已加载插件"] = "Plugins chargés";
     t["  无"] = "  Aucun";
     t["设置改变即时生效，Esc关闭"] = "Changements immédiats, Esc pour fermer";
@@ -1332,6 +1338,8 @@ void I18n::initDefaults() {
     t["布料右键拖拽力度"] = "Stoff-RKT-Ziehkraft";
     t["微风开关"] = "Wind";
     t["方向"] = "Richtung";
+    t["波纹波长"] = "Ripple-Wellenlänge";
+    t["波纹频率"] = "Ripple-Frequenz";
     t["已加载插件"] = "Geladene Plugins";
     t["  无"] = "  Keine";
     t["设置改变即时生效，Esc关闭"] = "Änderungen sofort, Esc zum Schließen";
@@ -1678,6 +1686,8 @@ void I18n::initDefaults() {
     t["布料右键拖拽力度"] = "Fuerza arrastre der. tela";
     t["微风开关"] = "Viento";
     t["方向"] = "Dirección";
+    t["波纹波长"] = "Longitud de onda de onda";
+    t["波纹频率"] = "Frecuencia de onda";
     t["已加载插件"] = "Plugins cargados";
     t["  无"] = "  Ninguno";
     t["设置改变即时生效，Esc关闭"] = "Cambios al instante, Esc para cerrar";
@@ -2027,6 +2037,8 @@ void I18n::initDefaults() {
     t["布料右键拖拽力度"] = "全圖布料右鍵拖曳力度";
     t["微风开关"] = "微風";
     t["方向"] = "方向";
+    t["波纹波长"] = "波紋波長";
+    t["波纹频率"] = "波紋頻率";
     t["已加载插件"] = "已載入外掛";
     t["  无"] = "  無";
     t["设置改变即时生效，Esc关闭"] = "設定即時生效，Esc關閉";

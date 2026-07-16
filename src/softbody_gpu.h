@@ -67,6 +67,10 @@ struct GPUPhysicsParams {
     float windForceX;       // 微风力X方向(牛顿, 每物理子步施加为加速度 F*invMass)
     float windForceY;       // 微风力Y方向(牛顿)
     float windActive;       // 1=本帧施加微风力, 0=不施加
+    // 微风波纹参数 (正弦波纹: 力度随位置+时间变化)
+    float windWavelength;   // 波纹波长(米): 正弦波空间周期
+    float windFrequency;    // 波纹频率(Hz): 时间变化速度
+    float windTime;         // 当前波纹时间(秒, 累积)
 };
 
 // ---- GPU引擎状态 ----

@@ -250,5 +250,14 @@ inline void musicCoverReset() {
     if (!mpv || !vh || !mpv->music_cover_reset) return;
     mpv->music_cover_reset((VideoPluginHandle*)vh);
 }
+inline std::string musicCoverSourcePath() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_cover_source_path) return "";
+    char buf[1024];
+    if (mpv->music_cover_source_path((VideoPluginHandle*)vh, buf, sizeof(buf)))
+        return buf;
+    return "";
+}
 
 } // namespace media

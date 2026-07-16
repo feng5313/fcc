@@ -27,8 +27,8 @@
 #include "platform_time.h"
 #include "gl_helpers.h"  // g_pixelBuffer, g_fboW, g_fboH
 #include "file_association.h"
-#include "icc_png.h"
-#include "icc_version.h"
+<<<<<<< HEAD
+#include "icc_jpg.h"
 
 #ifdef _WIN32
 #include "platform_win32.h"
@@ -324,7 +324,7 @@ int main(int argc, char** argv) {
         std::string tempPng = std::string(tempDir) + "icc_default.png";
         FILE* f = fopen(tempPng.c_str(), "wb");
         if (f) {
-            fwrite(icc_png_data, 1, icc_png_size, f);
+            fwrite(icc_jpg_data, 1, icc_jpg_size, f);
             fclose(f);
             pathArg = tempPng;
             dbgPrint("[icc] 无参数启动，显示内嵌 icc.png\n");

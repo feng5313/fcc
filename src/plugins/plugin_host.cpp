@@ -718,12 +718,12 @@ static const char* cb_get_config_dir() {
 }
 
 // Embedded resources
-#include "../icc_png.h"
+#include "../icc_jpg.h"
 static const uint8_t* cb_get_embedded_resource(const char* name, int* out_size) {
     if (!name) { if (out_size) *out_size = 0; return nullptr; }
     if (strcmp(name, "icc.png") == 0) {
-        if (out_size) *out_size = (int)icc_png_size;
-        return icc_png_data;
+        if (out_size) *out_size = (int)icc_jpg_size;
+        return icc_jpg_data;
     }
     if (out_size) *out_size = 0;
     return nullptr;
@@ -1063,6 +1063,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.music_cover_index = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_index), "vp_music_cover_index");
         m_mpvFuncs.music_cover_count = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_count), "vp_music_cover_count");
         m_mpvFuncs.music_cover_label = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_label), "vp_music_cover_label");
+        m_mpvFuncs.music_cover_source_path = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_source_path), "vp_music_cover_source_path");
         m_mpvFuncs.music_cover_reset = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_reset), "vp_music_cover_reset");
 #endif
         m_mpvDll = dll;  // Keep DLL handle for cleanup

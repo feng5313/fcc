@@ -251,6 +251,32 @@ void showImageSkipSmall(int direction) {
     showImage(nextIdx);
 }
 
+// 音乐模式下根据封面类型同步 overlay key：
+// - DIRECTORY_FILE (外部图片): 使用图片实际路径 → 线框读写图片元数据，与图片模式一致
+// - EMBEDDED (内嵌封面): 使用 musicPath#CoverLabel → 线框存在 .icc.json
+// - DEFAULT (icc.png): 使用 musicPath#icc.png → 线框存在 .icc.json
+// 返回 true 表示 overlay key 发生了变化（调用方据此决定是否 setCurrentImage）
+static std::string computeMusicOverlayKey() {
+    if (!g_viewer.isMusic || !media::available() || !media::musicCoverAvailable())
+        return g_overlay.currentImage;
+    // 优先检查是否为外部目录文件
+    std::string srcPath = media::musicCoverSourcePath();
+    if (!srcPath.empty()) {
+        return srcPath;  // 直接用图片路径，与图片模式共享线框数据
+    }
+    return g_viewer.currentSource + "#" + media::musicCoverLabel();
+}
+
+void syncMusicOverlayKey() {
+    std::string newKey = computeMusicOverlayKey();
+    // 归一化路径分隔符后比较
+    std::string normKey = newKey;
+    for (auto& c : normKey) if (c == '\\') c = '/';
+    if (g_overlay.currentImage != normKey) {
+        g_overlay.setCurrentImage(newKey);
+    }
+}
+
 void navigateMusicCover(int direction) {
     // 音乐模式下切换封面图片（右键菜单"上一张/下一张"调用）
     if (!g_viewer.isMusic || !media::available() || !media::musicCoverAvailable())
@@ -258,6 +284,7 @@ void navigateMusicCover(int direction) {
     int count = media::musicCoverCount();
     if (count > 1) {
         media::musicCoverNavigate(direction);
+        syncMusicOverlayKey();
         g_viewer.needsUpdate = true;
     }
 }
@@ -461,5 +488,7 @@ void tryCompletePendingVideo() {
     // 音乐模式：构建封面图片列表
     if (v.isMusic) {
         media::musicCoverBuild(v.currentSource);
+        // 封面列表构建完成，同步 overlay key（首次加载时正确设置线框数据源）
+        syncMusicOverlayKey();
     }
 }

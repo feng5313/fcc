@@ -15,8 +15,8 @@
 #include "music_control_panel.h"
 #include "settings_ui.h"
 #include "i18n.h"
-#include "icc_png.h"
-#include "icc_version.h"
+<<<<<<< HEAD
+#include "icc_jpg.h"
 #include "image_decoder.h"
 
 #ifdef _WIN32
@@ -480,7 +480,7 @@ static void ensureMusicDefaultTexture() {
     if (!render::g_backend) return;
 
     int w, h, ch;
-    stbi_uc* px = stbi_load_from_memory(icc_png_data, icc_png_size, &w, &h, &ch, 4);
+    stbi_uc* px = stbi_load_from_memory(icc_jpg_data, icc_jpg_size, &w, &h, &ch, 4);
     if (!px) return;
 
     // 纹理保持原始分辨率，letterbox通过UV映射在shader中处理
