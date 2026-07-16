@@ -1,10 +1,16 @@
 #pragma once
 // ============================================================================
-// icc — 版本号宏定义
-// ICC_VERSION 由 CMake 从 icc.ini 注入（编译时自动递增）
+// icc — 版本号与构建信息
+// 版本号由 icc_version_gen.cpp (CMake 自动生成) 提供，
+// 仅该文件受版本变化影响，避免全量重编译。
+// 所有代码通过 ICC_VERSION_STR 宏获取版本号字符串。
 // ============================================================================
-#ifndef ICC_VERSION
-#define ICC_VERSION "0.0.0"
-#endif
 
-#define ICC_VERSION_STR ICC_VERSION
+extern const char g_icc_version[];      // "1.2.13"
+extern const char g_icc_build_type[];   // "Release" / "RelWithDebInfo" / ...
+
+// 兼容宏接口：调用方代码无需修改
+#define ICC_VERSION_STR   g_icc_version
+#define ICC_BUILD_TYPE    g_icc_build_type
+#define ICC_BUILD_DATE    __DATE__
+#define ICC_BUILD_TIME    __TIME__

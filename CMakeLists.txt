@@ -8,10 +8,9 @@ project(icc LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# 构建信息注入代码
-add_compile_definitions(ICC_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
-add_compile_definitions(ICC_BUILD_DATE=__DATE__)
-add_compile_definitions(ICC_BUILD_TIME=__TIME__)
+# 构建信息：ICC_BUILD_TYPE / ICC_BUILD_DATE / ICC_BUILD_TIME 现已由
+# icc_version_gen.cpp 提供（见文件末尾 configure_file + target_sources），
+# 不再使用全局 add_compile_definitions 以避免全量重编译。
 
 # ============================================================================
 # 版本号自动递增：从 icc.ini 读取版本，递增编译号，写回，注入编译定义
@@ -45,7 +44,12 @@ else()
     set(ICC_VERSION "1.2.12")
     message(WARNING "icc.ini 不存在，使用默认版本号 ${ICC_VERSION}")
 endif()
-add_compile_definitions(ICC_VERSION="${ICC_VERSION}")
+# 生成版本信息源文件（仅此文件受版本变化影响，避免全量重编译）
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/icc_version_gen.cpp.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/icc_version_gen.cpp"
+    @ONLY
+)
 
 # Default build type: Release with debug info
 if(NOT CMAKE_BUILD_TYPE)
@@ -296,6 +300,8 @@ if(WIN32)
 endif()
 
 target_include_directories(icc PRIVATE src src/plugins 3rd)
+# 版本信息源文件（configure_file 生成，版本变更时仅重编译此文件）
+target_sources(icc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/icc_version_gen.cpp")
 # GLFW 头文件始终包含（即使 DX11 模式也需要 GLFWwindow 类型定义）
 target_include_directories(icc PRIVATE 3rd/glfw/include)
 target_link_libraries(icc PRIVATE imgui nlohmann_json::nlohmann_json)
