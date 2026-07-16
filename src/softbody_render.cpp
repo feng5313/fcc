@@ -109,7 +109,6 @@ namespace {
     float s_windForceX = 0;            // 微风目标力X(牛顿)
     float s_windForceY = 0;            // 微风目标力Y(牛顿)
     bool s_windActive = false;         // 当前微风是否正在施加
-    double s_windWaveTime = 0.0;       // 微风波纹累积时间(秒, 持续递增用于正弦相位)
 
 #ifdef ICC_USE_DX11
     bool s_useGPU = false;
@@ -400,8 +399,6 @@ void updateSoftBody(float dt) {
 
     // 微风定时触发逻辑 — 持续力模式, 仅对柔体(曲线)生效
     // 力度包络: sin(π·t), t∈[0,1] → 0→max→0 渐进渐消
-    // 波纹累积时间: 始终递增(即使微风间歇), 保证正弦相位连续
-    s_windWaveTime += dt;
     s_windActive = false;
     float windScaleX = 0, windScaleY = 0;
     bool windHasCurves = !g_overlay.currentCurves().empty();
@@ -610,10 +607,10 @@ void updateSoftBody(float dt) {
             params.windForceX = s_windActive ? windScaleX : 0.0f;
             params.windForceY = s_windActive ? windScaleY : 0.0f;
             params.windActive = s_windActive ? 1.0f : 0.0f;
-            // 微风波纹参数 (正弦波纹: 力度随位置+时间变化)
+            // 微风波纹参数 (GPU内Perlin噪声+正弦波, 全部GPU实现)
             params.windWavelength = g_config.windWavelength;
             params.windFrequency = g_config.windFrequency;
-            params.windTime = (float)s_windWaveTime;
+            params.windTime = (float)platformGetTime();
 
             // clothEnabled=false 纯布料: 不执行物理, 不绑定deform buffer → 完全用原始mesh顶点
             bool clothRigid = !g_config.clothEnabled && !g_softbody.hybridMode;

@@ -49,6 +49,23 @@ cbuffer CB : register(b0) {
 RWStructuredBuffer<float4> bufPos  : register(u0); // xy=pos, z=bf, w=invMass
 RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
 
+// ---- Perlin 2D 噪声 (GPU实现, 波峰位置随机化) ----
+float2 hash22(float2 p) {
+    p = float2(dot(p, float2(127.1, 311.7)),
+              dot(p, float2(269.5, 183.3)));
+    return -1.0 + 2.0 * frac(sin(p) * 43758.5453123);
+}
+float perlin2D(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = dot(hash22(i + float2(0.0, 0.0)), f - float2(0.0, 0.0));
+    float b = dot(hash22(i + float2(1.0, 0.0)), f - float2(1.0, 0.0));
+    float c = dot(hash22(i + float2(0.0, 1.0)), f - float2(0.0, 1.0));
+    float d = dot(hash22(i + float2(1.0, 1.0)), f - float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
 [numthreads(64,1,1)]
 void main(uint3 tid : SV_DispatchThreadID) {
     uint idx = tid.x;
@@ -114,20 +131,34 @@ void main(uint3 tid : SV_DispatchThreadID) {
     if (p7.z > 0.5) {
         bool isSoftBody = (mode == 0) || (mode == 2 && bf > 0.0);
         if (isSoftBody) {
-            // 波纹效果: 力度随粒子物理位置(米)+时间按正弦函数变化
-            // restXY本身就是物理坐标(米), 波长也是米
+            // ============================================================
+            // 微风波纹力 — 全部GPU实现 (Perlin噪声 + 正弦行波)
+            // restXY = 物理坐标(米), 波长(米), 频率(Hz), 时间(秒)
+            // ============================================================
+            float wavelength = max(p8.x, 0.001);
+            float freq = max(p8.y, 0.0);
+            float timeVal = p8.z;
+
+            // 空间噪声采样: UV = 位置/波长, 随时间流动
+            float2 noiseUV = restXY / wavelength;
+            // 时间偏移噪声UV, 使波纹移动 (非整数偏移避免采样格点对齐)
+            float2 timeOffset = float2(timeVal * freq * 0.31, timeVal * freq * 0.17);
+            float n = perlin2D(noiseUV + timeOffset);  // [-1,1]
+
+            // 正弦行波沿风向传播 (提供周期性波纹结构)
             float2 windDir = float2(p7.x, p7.y);
             float windLen = length(windDir);
             float proj = 0;
             if (windLen > 1e-6) proj = dot(restXY, windDir / windLen);
-            // 相位 = 空间波 + 时间行波
-            float wavelength = max(p8.x, 0.001);
-            float omega = 6.2831853 * p8.y;  // 2π * frequency
-            float k = 6.2831853 / wavelength; // 2π / wavelength
-            float phase = k * proj + omega * p8.z;
-            // 波纹系数 [0,1]: 0.5+0.5*sin → 力从0到max渐变, 形成行波涟漪
-            float ripple = 0.5 + 0.5 * sin(phase);
-            rawVel.x += p7.x * ripple * pos.w * p0.x;  // F * invMass * dt² * ripple
+            float k = 6.2831853 / wavelength;
+            float omega = 6.2831853 * freq;
+            float sineWave = sin(k * proj + omega * timeVal);
+
+            // Perlin噪声调制正弦波: noise² 增强波峰对比度
+            // ripple ∈ [0,1]: 噪声决定波峰随机位置, 正弦波提供周期性结构
+            float ripple = 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
+
+            rawVel.x += p7.x * ripple * pos.w * p0.x;
             rawVel.y += p7.y * ripple * pos.w * p0.x;
         }
     }
