@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// softbody_gpu.h — GPU 柔体物理引擎 (DX11 Compute Shader)
+// softbody_gpu.h — GPU 布料物理引擎 (DX11 Compute Shader)
 //
 // 将CPU PBD/Verlet物理迁移到GPU compute shader：
 //   - 粒子位置/速度/约束 全部驻留GPU显存
@@ -16,71 +16,71 @@ namespace sbgpu {
 
 // ---- GPU粒子数据 (上传到GPU的初始化数据) ----
 struct GPUParticleInit {
-    float px, py;          // 当前位置(物理空间, 米)
-    float prevX, prevY;    // 上一帧位置
-    float restX, restY;    // 静止位置
-    float ndcX, ndcY;      // 原始NDC坐标
-    float invMass;          // 逆质量(0=固定)
-    float boundaryFade;     // 边界衰减
-    uint32_t curveMask;     // 曲线归属位掩码
-    int32_t curveIdx;       // 所属曲线(-1=无)
-    float pad;              // 对齐
+  float px, py;       // 当前位置(物理空间, 米)
+  float prevX, prevY; // 上一帧位置
+  float restX, restY; // 静止位置
+  float ndcX, ndcY;   // 原始NDC坐标
+  float invMass;      // 逆质量(0=固定)
+  float boundaryFade; // 边界衰减
+  uint32_t curveMask; // 曲线归属位掩码
+  int32_t curveIdx;   // 所属曲线(-1=无)
+  float pad;          // 对齐
 };
 
 // ---- GPU配置参数 (每帧更新) ----
 struct GPUPhysicsParams {
-    float dt2;              // dt² (子步)
-    float damping;          // Verlet速度保留因子
-    float gravity;          // 重力(m/s²)
-    float springK;          // 弹簧刚度
-    float stiffness;        // PBD刚度修正
-    float dragInf;          // 拖拽惯性系数
-    float imageVelX;        // 图片拖拽速度X
-    float imageVelY;        // 图片拖拽速度Y
-    float domeHeight;       // 穹顶高度
-    float invScale;         // 1/sbScale
-    int gridDiv;            // 网格细分数
-    int physDiv;            // 物理网格细分数(全图模式)
-    int substeps;           // 物理子步数
-    int iterations;         // PBD迭代次数
-    int fullMeshMode;       // 1=全图布料模式
-    int particleCount;      // 活跃质点数
-    // GPU端交互参数 (每帧由CPU设置, Verlet CS直接读取)
-    int   interactType;     // 0=无, 1=pokeDepth(径向冲量), 2=drag(拖拽), 3=poke(戳刺)
-    float interactU;        // 交互位置U(归一化0~1)
-    float interactV;        // 交互位置V(归一化0~1)
-    float interactStrength; // 冲量强度(米)
-    float interactRadius;   // 影响半径(归一化)
-    float interactTargetX;  // drag目标X(物理空间米)
-    float interactTargetY;  // drag目标Y(物理空间米)
-    float interactDragStr;  // drag力度系数
-    float curveSpringK;     // 混合模式: 曲线内弹簧刚度(sbSpringK*sbStiffness)
-    float curveGravity;     // 混合模式: 曲线内重力
-    float curveDamping;     // 混合模式: 曲线内阻尼因子
-    int   domeCount;        // 穹顶曲线数量(0=无穹顶)
-    float maxStretchSB;     // 柔体最大拉伸倍率(restLen * 此值)
-    float maxStretchCloth;  // 布料最大拉伸倍率
-    float imgAspect;        // 图像长宽比(width/height), 用于冲击区域圆形修正
-    float curveStiffness;   // 混合模式: 曲线内PBD刚度(sbStiffness)
-    int   clothRigid;       // 1=布料刚性模式(跳过物理, 直接输出rest位置)
-    // 微风力 (每帧由CPU设置, 仅在windActive=1时施加)
-    float windForceX;       // 微风力X方向(牛顿, 每物理子步施加为加速度 F*invMass)
-    float windForceY;       // 微风力Y方向(牛顿)
-    float windActive;       // 1=本帧施加微风力, 0=不施加
-    // 微风波纹参数 (正弦波纹: 力度随位置+时间变化)
-    float windWavelength;   // 波纹波长(米): 正弦波空间周期
-    float windFrequency;    // 波纹频率(Hz): 时间变化速度
-    float windTime;         // 当前波纹时间(秒, 累积)
+  float dt2;         // dt² (子步)
+  float damping;     // Verlet速度保留因子
+  float gravity;     // 重力(m/s²)
+  float springK;     // 弹簧刚度
+  float stiffness;   // PBD刚度修正
+  float dragInf;     // 拖拽惯性系数
+  float imageVelX;   // 图片拖拽速度X
+  float imageVelY;   // 图片拖拽速度Y
+  float domeHeight;  // 穹顶高度
+  float invScale;    // 1/sbScale
+  int gridDiv;       // 网格细分数
+  int physDiv;       // 物理网格细分数(全图模式)
+  int substeps;      // 物理子步数
+  int iterations;    // PBD迭代次数
+  int fullMeshMode;  // 1=全图布料模式
+  int particleCount; // 活跃质点数
+  // GPU端交互参数 (每帧由CPU设置, Verlet CS直接读取)
+  int interactType; // 0=无, 1=pokeDepth(径向冲量), 2=drag(拖拽), 3=poke(戳刺)
+  float interactU;  // 交互位置U(归一化0~1)
+  float interactV;  // 交互位置V(归一化0~1)
+  float interactStrength; // 冲量强度(米)
+  float interactRadius;   // 影响半径(归一化)
+  float interactTargetX;  // drag目标X(物理空间米)
+  float interactTargetY;  // drag目标Y(物理空间米)
+  float interactDragStr;  // drag力度系数
+  float curveSpringK;     // 混合模式: 曲线内弹簧刚度(sbSpringK*sbStiffness)
+  float curveGravity;     // 混合模式: 曲线内重力
+  float curveDamping;     // 混合模式: 曲线内阻尼因子
+  int domeCount;          // 穹顶曲线数量(0=无穹顶)
+  float maxStretchSB;     // 布料最大拉伸倍率(restLen * 此值)
+  float maxStretchCloth;  // 全图布料最大拉伸倍率
+  float imgAspect;        // 图像长宽比(width/height), 用于冲击区域圆形修正
+  float curveStiffness;   // 混合模式: 曲线内PBD刚度(sbStiffness)
+  int clothRigid;         // 1=全图布料刚性模式(跳过物理, 直接输出rest位置)
+  // 微风力 (每帧由CPU设置, 仅在windActive=1时施加)
+  float windForceX; // 微风力X方向(牛顿, 每物理子步施加为加速度 F*invMass)
+  float windForceY; // 微风力Y方向(牛顿)
+  float windActive; // 1=本帧施加微风力, 0=不施加
+  // 微风波纹参数 (正弦波纹: 力度随位置+时间变化)
+  float windWavelength; // 波纹波长(米): 正弦波空间周期
+  float windFrequency;  // 波纹频率(Hz): 时间变化速度
+  float windTime;       // 当前波纹时间(秒, 累积)
 };
 
 // ---- GPU引擎状态 ----
 struct GPUState {
-    bool initialized = false;
-    bool active = false;
-    int gridDiv = 0;
-    int physDiv = 0;
-    int particleCount = 0;
-    std::vector<GPUParticleInit> particles;
+  bool initialized = false;
+  bool active = false;
+  int gridDiv = 0;
+  int physDiv = 0;
+  int particleCount = 0;
+  std::vector<GPUParticleInit> particles;
 };
 
 extern GPUState g_gpuState;
@@ -90,22 +90,23 @@ extern GPUState g_gpuState;
 bool initGPU();
 
 /// 上传粒子数据到GPU（rebuild时调用）
-void uploadParticles(const GPUParticleInit* particles, int count,
-                     int gridDiv, int physDiv, bool fullMeshMode);
+void uploadParticles(const GPUParticleInit *particles, int count, int gridDiv,
+                     int physDiv, bool fullMeshMode);
 
 /// 上传穹顶z数据(预计算, rebuild时调用一次)
 /// domeZ: 每个粒子的z高度, count=粒子数
-void uploadDomeZ(const float* domeZ, int count);
+void uploadDomeZ(const float *domeZ, int count);
 
 /// 上传穹顶曲线数据（rebuild时调用）
 /// 最多16条曲线, 每条= centerXY + radiusXY
-void uploadDomeData(const float* domeData, int domeCount);
+void uploadDomeData(const float *domeData, int domeCount);
 
 /// 上传约束数据 + 贪心图着色（rebuild时调用）
-void uploadConstraints(const int* conP0, const int* conP1, const float* conRest, int conCount);
+void uploadConstraints(const int *conP0, const int *conP1, const float *conRest,
+                       int conCount);
 
 /// GPU物理步进（每帧调用，替代CPU update）
-void stepPhysics(const GPUPhysicsParams& params);
+void stepPhysics(const GPUPhysicsParams &params);
 
 /// 清理GPU资源
 void shutdownGPU();
@@ -116,14 +117,15 @@ bool isAvailable();
 /// 回读渲染位置到CPU (用于填充vertexBuffer上传到VBO)
 /// outXyz: 每个渲染顶点的 [x,y,z] 三元组, count=gridDiv²
 /// 返回 true 表示成功
-bool readbackPositions(float* outXyz, int maxCount, int startIdx = 0);
+bool readbackPositions(float *outXyz, int maxCount, int startIdx = 0);
 
 /// 获取GPU渲染位置缓冲的SRV (供VS直接读取, 零CPU回读)
 /// 返回 void* 指针 (DX11为ID3D11ShaderResourceView*)
-void* getRenderSRV();
+void *getRenderSRV();
 
 /// 增量更新多个粒子的位置到GPU (poke/drag后调用)
 /// particles: 粒子数组(读取最新CPU值), indices: 受影响的粒子索引, count: 数量
-void updateParticlesGPU(const struct GPUParticleInit* particles, const int* indices, int count);
+void updateParticlesGPU(const struct GPUParticleInit *particles,
+                        const int *indices, int count);
 
 } // namespace sbgpu

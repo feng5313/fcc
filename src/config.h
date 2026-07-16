@@ -31,10 +31,10 @@ struct IccConfig {
   float zoomAnimDuration = 0.15f; // 平滑缩放动画时长（秒）
 
   // 窗口
-  bool alwaysOnTop = false; // 窗口始终置顶
-  bool vsync = true; // 垂直同步（true=开, false=关）
-  bool showFps = false; // 信息栏显示FPS
-  int maxFps = 60;      // 最大帧率（0或200=不限）
+  bool alwaysOnTop = false;     // 窗口始终置顶
+  bool vsync = true;            // 垂直同步（true=开, false=关）
+  bool showFps = false;         // 信息栏显示FPS
+  int maxFps = 60;              // 最大帧率（0或200=不限）
   float cursorHideDelay = 3.0f; // 鼠标静止后自动隐藏延迟（秒，0=禁用）
 
   // 小图跳过阈值（跳过小于当前图 50% 的图片）
@@ -47,59 +47,56 @@ struct IccConfig {
   // 物理
   float sbGravity = 9.8f; // 重力加速度(m/s²): 固定9.8
   int physicsFps = 90;    // 物理引擎固定迭代帧率(与显示帧率无关)
-  float sbScale = 0.27f;   // 物理缩放: 1 NDC = 此值米
-  float sbMass =
-      60.0f; // 柔体总质量(kg): 单质点质量 = sbMass / physDiv² (固定密度, 与曲线面积无关)
+  float sbScale = 0.27f;  // 物理缩放: 1 NDC = 此值米
+  float sbMass = 60.0f; // 布料总质量(kg): 单质点质量 = sbMass / physDiv²
+                        // (固定密度, 与曲线面积无关)
   int sbMeshDivisions = 256;
-  int meshDivisions = 512;         // 渲染网格细分数(物理网格≤256由bilinear插值)
-  int sbIterations = 4;            // PBD距离约束迭代
-  float sbDamping = 0.12f;        // 阻尼比zeta(0~1): 0.05=微弹, 0.15=果冻感, 0.3=较快恢复
-  float sbPokeStrength = 0.004f;   // 戳刺力度(m)
-  float sbStiffness = 0.6f;       // PBD约束刚度(0~1): 保持相邻间距
-  float sbSpringK = 0.28f;        // 位置弹簧刚度(N/m): rest=原图=重力平衡
+  int meshDivisions = 512; // 渲染网格细分数(物理网格≤256由bilinear插值)
+  int sbIterations = 4;    // PBD距离约束迭代
+  float sbDamping =
+      0.12f; // 阻尼比zeta(0~1): 0.05=微弹, 0.15=果冻感, 0.3=较快恢复
+  float sbPokeStrength = 0.004f;    // 戳刺力度(m)
+  float sbStiffness = 0.6f;         // PBD约束刚度(0~1): 保持相邻间距
+  float sbSpringK = 0.28f;          // 位置弹簧刚度(N/m): rest=原图=重力平衡
   float sbInitialImpulse = 0.0028f; // 初始冲量(米): prevY偏移, 模拟重力释放
-  float sbDragInfluence = 0.4f;   // 拖拽惯性(m/s²)
-  float sbNestingMassMult = 3.0f;  // 嵌套曲线质量倍率: 每嵌套层内框质量乘以此值
-  float sbDomeHeight = 0.043f; // 柔体穹顶中心高度(米): 线框范围内柔体凸出程度
+  float sbDragInfluence = 0.4f;     // 拖拽惯性(m/s²)
+  float sbNestingMassMult = 3.0f; // 嵌套曲线质量倍率: 每嵌套层内框质量乘以此值
+  float sbDomeHeight = 0.043f; // 布料穹顶中心高度(米): 线框范围内布料凸出程度
 
-  // 柔体间碰撞 (参考softbodies project)
+  // 布料间碰撞 (参考softbodies project)
   int sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
 
-  // 柔体物理全局开关
-  bool sbEnabled = true; // 柔体物理全局开关(默认开): false=禁用所有柔体物理
+  // 布料物理全局开关
+  bool sbEnabled = true; // 布料物理全局开关(默认开): false=禁用所有布料物理
 
-  // 全图布料模式 (无曲线时: 整张图片作为布料)
-  // 独立于曲线柔体参数, 模拟真实布料物理
-  bool clothEnabled = true;     // 全图布料开关(默认开)
-  int sbClothMeshDivisions = 64; // 布料物理网格细分数(64=64×64=4096质点)
-  float sbClothMass = 0.28f;      // 布料总质量(kg): 单质点质量 = sbClothMass /
-                                  // (sbClothMeshDivisions²)
-  float sbClothDamping =
-      0.28f; // 布料阻尼比zeta: 快速恢复(1-2秒停止)
-  float sbClothSpringK = 0.66f;   // 布料弹簧刚度(N/m): 回弹力
-  float sbClothStiffness = 0.80f; // 布料PBD约束刚度(0~1): 保持网格形状
-  float sbClothDragInfluence =
-      6.0f; // 布料拖拽惯性: 拖动时内部质点滞后程度
-  float sbClothInitialImpulse =
-      0.003f; // 布料初始冲量(米): 打开时轻微晃动
+  // 全图布料模式 (无曲线时: 整张图片作为全图布料)
+  // 独立于曲线布料参数, 模拟真实全图布料物理
+  bool clothEnabled = true;      // 全图布料开关(默认开)
+  int sbClothMeshDivisions = 64; // 全图布料物理网格细分数(64=64×64=4096质点)
+  float sbClothMass = 0.28f; // 全图布料总质量(kg): 单质点质量 = sbClothMass /
+                             // (sbClothMeshDivisions²)
+  float sbClothDamping = 0.28f;      // 全图布料阻尼比zeta: 快速恢复(1-2秒停止)
+  float sbClothSpringK = 0.66f;      // 全图布料弹簧刚度(N/m): 回弹力
+  float sbClothStiffness = 0.80f;    // 全图布料PBD约束刚度(0~1): 保持网格形状
+  float sbClothDragInfluence = 6.0f; // 全图布料拖拽惯性: 拖动时内部质点滞后程度
+  float sbClothInitialImpulse = 0.003f; // 全图布料初始冲量(米): 打开时轻微晃动
 
-  // 布料模式右键拖拽参数 (独立于曲线模式)
-  float sbClothRmbDragBreak = 0.0562f;  // 布料右键拖拽截断距离(米)
-  float sbClothRmbDragRadius = 0.08f;   // 布料右键拖拽影响半径(米)
-  float sbClothRmbDragStrength = 0.99f; // 布料右键拖拽力度(0~1)
-  float sbClothRmbImpulse = 0.008f;     // 布料右键单击冲量(米)
-  float sbClothRmbImpulseRadius =
-      0.036f;                // 布料右键单击影响半径(米)
-  float sbMaxStretch = 1.10f; // 柔体质点间最大拉伸倍率(相邻距离最多拉长此倍)
-  float sbClothMaxStretch = 1.10f; // 布料质点间最大拉伸倍率
+  // 全图布料模式右键拖拽参数 (独立于曲线模式)
+  float sbClothRmbDragBreak = 0.0562f;    // 全图布料右键拖拽截断距离(米)
+  float sbClothRmbDragRadius = 0.08f;     // 全图布料右键拖拽影响半径(米)
+  float sbClothRmbDragStrength = 0.99f;   // 全图布料右键拖拽力度(0~1)
+  float sbClothRmbImpulse = 0.008f;       // 全图布料右键单击冲量(米)
+  float sbClothRmbImpulseRadius = 0.036f; // 全图布料右键单击影响半径(米)
+  float sbMaxStretch = 1.10f; // 布料质点间最大拉伸倍率(相邻距离最多拉长此倍)
+  float sbClothMaxStretch = 1.10f; // 全图布料质点间最大拉伸倍率
 
   // 右键交互
-  float sbRmbImpulse = 0.013f;        // 右键单击冲量(米): 中心最大位移
-  float sbRmbImpulseRadius = 0.03f;   // 右键单击影响半径(米)
-  float sbRmbDragBreak = 0.160f;      // 右键拖拽截断距离(米): 超过则释放
-  float sbRmbDragRadius = 0.06f;      // 右键拖拽影响半径(米)
-  float sbRmbDragStrength = 1.9f;     // 右键拖拽力度(0~1): 每步追上目标
-  float rmbHoldDuration = 0.5f;    // 右键长按判定时长(秒): 按住超过此值触发切换
+  float sbRmbImpulse = 0.013f;      // 右键单击冲量(米): 中心最大位移
+  float sbRmbImpulseRadius = 0.03f; // 右键单击影响半径(米)
+  float sbRmbDragBreak = 0.160f;    // 右键拖拽截断距离(米): 超过则释放
+  float sbRmbDragRadius = 0.06f;    // 右键拖拽影响半径(米)
+  float sbRmbDragStrength = 1.9f;   // 右键拖拽力度(0~1): 每步追上目标
+  float rmbHoldDuration = 0.5f; // 右键长按判定时长(秒): 按住超过此值触发切换
 
   // 图片另存为
   int jpegQuality = 95; // JPEG 保存质量（1-100，默认95）
@@ -109,8 +106,8 @@ struct IccConfig {
 
   // 音乐控制面板自动隐藏（false=默认不隐藏）
   bool musicPanelAutoHide = false;
-  bool musicInfoBar = true;       // 音乐模式显示信息栏（默认显示）
-  int musicCoverWidth = 1280;     // 音乐模式封面显示宽度（像素）
+  bool musicInfoBar = true;   // 音乐模式显示信息栏（默认显示）
+  int musicCoverWidth = 1280; // 音乐模式封面显示宽度（像素）
 
   // 视频/音乐音量（持久化到 icc.json）
   int mediaVolume = 50;
@@ -118,7 +115,8 @@ struct IccConfig {
   // 驻留模式
   float residentHoldDuration = 0.5f; // 驻留模式左键长按触发时长(秒)
   float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按
-  bool defaultResidentMode = false;  // 默认驻留模式（进入线框编辑时自动启用驻留）
+  bool defaultResidentMode =
+      false; // 默认驻留模式（进入线框编辑时自动启用驻留）
 
   // EDSR 超分辨率放大
   bool srEnabled = true;                   // 超分辨率开关（默认开）
@@ -134,16 +132,18 @@ struct IccConfig {
   int srMemoryPct = 80;   // SR缓存内存预算（系统内存百分比）
   int srScaleFactor = 4;  // EDSR放大倍数（4=EDSR_x4）
 
-  // 微风 (Wind) — 随机向所有柔体施加持续力, 模拟微风拂面效果
-  bool windEnabled = true;           // 微风开关(默认开), 运行时按W键切换
-  float windIntervalMin = 30.0f;     // 微风随机间隔最小值(秒)
-  float windIntervalMax = 30.0f;     // 微风随机间隔最大值(秒)
-  float windForceMin = 0.01f;        // 微风随机力最小值(牛顿)
-  float windForceMax = 0.02f;        // 微风随机力最大值(牛顿)
-  float windDuration = 1.0f;         // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
-  float windDirection = 8.0f;        // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
-  float windWavelength = 0.4f;       // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
-  float windFrequency = 0.8f;        // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
+  // 微风 (Wind) — 随机向所有布料施加持续力, 模拟微风拂面效果
+  bool windEnabled = true;       // 微风开关(默认开), 运行时按W键切换
+  float windIntervalMin = 30.0f; // 微风随机间隔最小值(秒)
+  float windIntervalMax = 30.0f; // 微风随机间隔最大值(秒)
+  float windForceMin = 0.01f;    // 微风随机力最小值(牛顿)
+  float windForceMax = 0.02f;    // 微风随机力最大值(牛顿)
+  float windDuration = 1.0f;     // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
+  float windDirection =
+      8.0f; // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
+  float windWavelength =
+      0.4f; // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
+  float windFrequency = 0.8f; // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
 
   // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
   bool debug = true;
@@ -156,12 +156,12 @@ struct IccConfig {
   std::string videoFrameDir;
 
   // 文件关联
-  bool associateImages = false;   // 图片文件关联开关（即时生效）
+  bool associateImages = false;     // 图片文件关联开关（即时生效）
   bool autoAssociateImages = false; // 启动时自动注册图片关联
-  bool associateVideos = false;   // 视频文件关联开关（即时生效，需MPV插件）
+  bool associateVideos = false;     // 视频文件关联开关（即时生效，需MPV插件）
   bool autoAssociateVideos = false; // 启动时自动注册视频关联
-  bool associateMusic = false;   // 音乐文件关联开关（即时生效，需MPV插件）
-  bool autoAssociateMusic = false; // 启动时自动注册音乐关联
+  bool associateMusic = false;      // 音乐文件关联开关（即时生效，需MPV插件）
+  bool autoAssociateMusic = false;  // 启动时自动注册音乐关联
 
   void load(const std::string &path);
   void save(const std::string &path) const;

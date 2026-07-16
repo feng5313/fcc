@@ -1,5 +1,5 @@
 // ============================================================================
-// softbody_render.cpp — 柔体物理集成层 (纯GPU Compute Shader)
+// softbody_render.cpp — 布料物理集成层 (纯GPU Compute Shader)
 //
 // 架构:
 //   1. checkSoftBodyRebuild: CPU构建粒子/约束 → 上传到GPU (仅rebuild时)
@@ -10,13 +10,13 @@
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "softbody_render.h"
-#include "softbody.h"
-#include "curve.h"
-#include "viewer.h"
 #include "config.h"
+#include "curve.h"
+#include "log.h"
 #include "render_backend.h"
 #include "renderer.h"
-#include "log.h"
+#include "softbody.h"
+#include "viewer.h"
 
 #ifdef ICC_USE_DX11
 #include "softbody_gpu.h"
@@ -25,117 +25,140 @@
 #include "platform_time.h"
 
 #include "imgui.h"
-#include <cmath>
 #include <algorithm>
-#include <thread>
 #include <atomic>
-#include <mutex>
+#include <cmath>
 #include <cstdlib>
 #include <ctime>
+#include <mutex>
+#include <thread>
 
 // ============================================================================
 // 配置快照
 // ============================================================================
 struct SBConfigSnapshot {
-    float sbScale, sbMass, sbDamping, sbGravity, sbDragInfluence;
-    float sbStiffness, sbSpringK, sbInitialImpulse, sbPokeStrength, sbDomeHeight;
-    float shadowBlur, shadowSpread;
-    float sbClothMass, sbClothDamping, sbClothSpringK, sbClothStiffness;
-    float sbClothDragInfluence, sbClothInitialImpulse;
-    float sbClothRmbDragBreak, sbClothRmbDragRadius, sbClothRmbDragStrength;
-    float sbClothRmbImpulse, sbClothRmbImpulseRadius;
-    int sbMeshDivisions, sbIterations, sbCollisionIterations, sbClothMeshDivisions;
-    bool sbEnabled, clothEnabled;
+  float sbScale, sbMass, sbDamping, sbGravity, sbDragInfluence;
+  float sbStiffness, sbSpringK, sbInitialImpulse, sbPokeStrength, sbDomeHeight;
+  float shadowBlur, shadowSpread;
+  float sbClothMass, sbClothDamping, sbClothSpringK, sbClothStiffness;
+  float sbClothDragInfluence, sbClothInitialImpulse;
+  float sbClothRmbDragBreak, sbClothRmbDragRadius, sbClothRmbDragStrength;
+  float sbClothRmbImpulse, sbClothRmbImpulseRadius;
+  int sbMeshDivisions, sbIterations, sbCollisionIterations,
+      sbClothMeshDivisions;
+  bool sbEnabled, clothEnabled;
 
-    bool operator==(const SBConfigSnapshot& o) const {
-        return sbScale==o.sbScale && sbMass==o.sbMass &&
-               sbDamping==o.sbDamping && sbGravity==o.sbGravity &&
-               sbDragInfluence==o.sbDragInfluence && sbStiffness==o.sbStiffness &&
-               sbSpringK==o.sbSpringK && sbInitialImpulse==o.sbInitialImpulse &&
-               sbPokeStrength==o.sbPokeStrength && sbDomeHeight==o.sbDomeHeight &&
-               shadowBlur==o.shadowBlur && shadowSpread==o.shadowSpread &&
-               sbClothMass==o.sbClothMass && sbClothDamping==o.sbClothDamping &&
-               sbClothSpringK==o.sbClothSpringK && sbClothStiffness==o.sbClothStiffness &&
-               sbClothDragInfluence==o.sbClothDragInfluence &&
-               sbClothInitialImpulse==o.sbClothInitialImpulse &&
-               sbClothRmbDragBreak==o.sbClothRmbDragBreak &&
-               sbClothRmbDragRadius==o.sbClothRmbDragRadius &&
-               sbClothRmbDragStrength==o.sbClothRmbDragStrength &&
-               sbClothRmbImpulse==o.sbClothRmbImpulse &&
-               sbClothRmbImpulseRadius==o.sbClothRmbImpulseRadius &&
-               sbMeshDivisions==o.sbMeshDivisions && sbIterations==o.sbIterations &&
-               sbCollisionIterations==o.sbCollisionIterations &&
-               sbClothMeshDivisions==o.sbClothMeshDivisions &&
-               sbEnabled==o.sbEnabled && clothEnabled==o.clothEnabled;
-    }
+  bool operator==(const SBConfigSnapshot &o) const {
+    return sbScale == o.sbScale && sbMass == o.sbMass &&
+           sbDamping == o.sbDamping && sbGravity == o.sbGravity &&
+           sbDragInfluence == o.sbDragInfluence &&
+           sbStiffness == o.sbStiffness && sbSpringK == o.sbSpringK &&
+           sbInitialImpulse == o.sbInitialImpulse &&
+           sbPokeStrength == o.sbPokeStrength &&
+           sbDomeHeight == o.sbDomeHeight && shadowBlur == o.shadowBlur &&
+           shadowSpread == o.shadowSpread && sbClothMass == o.sbClothMass &&
+           sbClothDamping == o.sbClothDamping &&
+           sbClothSpringK == o.sbClothSpringK &&
+           sbClothStiffness == o.sbClothStiffness &&
+           sbClothDragInfluence == o.sbClothDragInfluence &&
+           sbClothInitialImpulse == o.sbClothInitialImpulse &&
+           sbClothRmbDragBreak == o.sbClothRmbDragBreak &&
+           sbClothRmbDragRadius == o.sbClothRmbDragRadius &&
+           sbClothRmbDragStrength == o.sbClothRmbDragStrength &&
+           sbClothRmbImpulse == o.sbClothRmbImpulse &&
+           sbClothRmbImpulseRadius == o.sbClothRmbImpulseRadius &&
+           sbMeshDivisions == o.sbMeshDivisions &&
+           sbIterations == o.sbIterations &&
+           sbCollisionIterations == o.sbCollisionIterations &&
+           sbClothMeshDivisions == o.sbClothMeshDivisions &&
+           sbEnabled == o.sbEnabled && clothEnabled == o.clothEnabled;
+  }
 };
 
 static SBConfigSnapshot snapshotConfig() {
-    return {g_config.sbScale, g_config.sbMass, g_config.sbDamping, g_config.sbGravity,
-            g_config.sbDragInfluence, g_config.sbStiffness, g_config.sbSpringK,
-            g_config.sbInitialImpulse, g_config.sbPokeStrength, g_config.sbDomeHeight,
-            g_config.shadowBlur, g_config.shadowSpread,
-            g_config.sbClothMass, g_config.sbClothDamping, g_config.sbClothSpringK,
-            g_config.sbClothStiffness, g_config.sbClothDragInfluence,
-            g_config.sbClothInitialImpulse, g_config.sbClothRmbDragBreak,
-            g_config.sbClothRmbDragRadius, g_config.sbClothRmbDragStrength,
-            g_config.sbClothRmbImpulse, g_config.sbClothRmbImpulseRadius,
-            g_config.sbMeshDivisions, g_config.sbIterations,
-            g_config.sbCollisionIterations, g_config.sbClothMeshDivisions,
-            g_config.sbEnabled, g_config.clothEnabled};
+  return {g_config.sbScale,
+          g_config.sbMass,
+          g_config.sbDamping,
+          g_config.sbGravity,
+          g_config.sbDragInfluence,
+          g_config.sbStiffness,
+          g_config.sbSpringK,
+          g_config.sbInitialImpulse,
+          g_config.sbPokeStrength,
+          g_config.sbDomeHeight,
+          g_config.shadowBlur,
+          g_config.shadowSpread,
+          g_config.sbClothMass,
+          g_config.sbClothDamping,
+          g_config.sbClothSpringK,
+          g_config.sbClothStiffness,
+          g_config.sbClothDragInfluence,
+          g_config.sbClothInitialImpulse,
+          g_config.sbClothRmbDragBreak,
+          g_config.sbClothRmbDragRadius,
+          g_config.sbClothRmbDragStrength,
+          g_config.sbClothRmbImpulse,
+          g_config.sbClothRmbImpulseRadius,
+          g_config.sbMeshDivisions,
+          g_config.sbIterations,
+          g_config.sbCollisionIterations,
+          g_config.sbClothMeshDivisions,
+          g_config.sbEnabled,
+          g_config.clothEnabled};
 }
 
 // ============================================================================
 // 内部状态
 // ============================================================================
 namespace {
-    bool s_initialized = false;
-    float s_prevOffX = 0, s_prevOffY = 0;
-    size_t s_lastCurveCount = (size_t)-1;
-    std::string s_lastImage;
-    int s_meshDiv = 0;
-    float s_smoothVelX = 0, s_smoothVelY = 0;
-    float s_lastScale = -1.0f;
-    ImTextureID s_lastTextureId = 0;
-    SBConfigSnapshot s_lastConfig = {};
-    bool s_configInitialized = false;
+bool s_initialized = false;
+float s_prevOffX = 0, s_prevOffY = 0;
+size_t s_lastCurveCount = (size_t)-1;
+std::string s_lastImage;
+int s_meshDiv = 0;
+float s_smoothVelX = 0, s_smoothVelY = 0;
+float s_lastScale = -1.0f;
+ImTextureID s_lastTextureId = 0;
+SBConfigSnapshot s_lastConfig = {};
+bool s_configInitialized = false;
 
-    // 微风(Wind)运行时状态
-    bool s_windRuntimeEnabled = true;  // 运行时开关(从config初始化, W键切换)
-    bool s_windConfigLoaded = false;   // 首次从config加载标记
-    double s_windNextTime = 0.0;       // 下次微风触发时间(秒)
-    double s_windStartTime = 0.0;      // 当前微风开始时间(秒)
-    double s_windEndTime = 0.0;        // 当前微风结束时间(秒)
-    float s_windForceX = 0;            // 微风目标力X(牛顿)
-    float s_windForceY = 0;            // 微风目标力Y(牛顿)
-    bool s_windActive = false;         // 当前微风是否正在施加
+// 微风(Wind)运行时状态
+bool s_windRuntimeEnabled = true; // 运行时开关(从config初始化, W键切换)
+bool s_windConfigLoaded = false;  // 首次从config加载标记
+double s_windNextTime = 0.0;      // 下次微风触发时间(秒)
+double s_windStartTime = 0.0;     // 当前微风开始时间(秒)
+double s_windEndTime = 0.0;       // 当前微风结束时间(秒)
+float s_windForceX = 0;           // 微风目标力X(牛顿)
+float s_windForceY = 0;           // 微风目标力Y(牛顿)
+bool s_windActive = false;        // 当前微风是否正在施加
 
 #ifdef ICC_USE_DX11
-    bool s_useGPU = false;
-    bool s_gpuUploaded = false;
-    bool s_gpuActive = false;  // GPU物理是否在本帧活跃
+bool s_useGPU = false;
+bool s_gpuUploaded = false;
+bool s_gpuActive = false; // GPU物理是否在本帧活跃
 
-    // 异步rebuild状态
-    std::atomic<bool> s_rebuildRunning{false};   // 后台线程正在执行
-    std::atomic<bool> s_rebuildPending{false};    // 有新的rebuild请求
-    std::mutex s_rebuildMutex;                    // 保护g_softbody在rebuild期间
-    bool s_rebuildResultReady = false;            // 后台完成，等待主线程GPU上传
+// 异步rebuild状态
+std::atomic<bool> s_rebuildRunning{false}; // 后台线程正在执行
+std::atomic<bool> s_rebuildPending{false}; // 有新的rebuild请求
+std::mutex s_rebuildMutex;                 // 保护g_softbody在rebuild期间
+bool s_rebuildResultReady = false;         // 后台完成，等待主线程GPU上传
 #endif
-}
+} // namespace
 
 void initSoftBodyRender() {
-    if (s_initialized) return;
-    s_initialized = true;
-    srand((unsigned)time(nullptr));  // 微风随机数种子
+  if (s_initialized)
+    return;
+  s_initialized = true;
+  srand((unsigned)time(nullptr)); // 微风随机数种子
 #ifdef ICC_USE_DX11
-    if (sbgpu::initGPU()) {
-        s_useGPU = true;
-        dbgPrint("[柔体渲染] GPU Compute Shader 模式\n");
-    } else {
-        dbgPrint("[柔体渲染] GPU初始化失败\n");
-    }
+  if (sbgpu::initGPU()) {
+    s_useGPU = true;
+    dbgPrint("[布料渲染] GPU Compute Shader 模式\n");
+  } else {
+    dbgPrint("[布料渲染] GPU初始化失败\n");
+  }
 #else
-    dbgPrint("[柔体渲染] CPU模式 (非DX11)\n");
+  dbgPrint("[布料渲染] CPU模式 (非DX11)\n");
 #endif
 }
 
@@ -144,61 +167,68 @@ void initSoftBodyRender() {
 // ============================================================================
 #ifdef ICC_USE_DX11
 static void uploadToGPU() {
-    if (!s_useGPU || !g_softbody.active) return;
+  if (!s_useGPU || !g_softbody.active)
+    return;
 
-    int count = g_softbody.particleCount;
-    std::vector<sbgpu::GPUParticleInit> gp(count);
-    for (int i = 0; i < count; i++) {
-        auto& p = g_softbody.particles[i];
-        gp[i].px = p.px;  gp[i].py = p.py;
-        gp[i].prevX = p.prevX;  gp[i].prevY = p.prevY;
-        gp[i].restX = p.restX;  gp[i].restY = p.restY;
-        gp[i].ndcX = p.ndcX;  gp[i].ndcY = p.ndcY;
-        // 混合模式: 曲线外粒子boundaryFade设负值标记(GPU shader用符号区分)
-        float bf = p.boundaryFade;
-        float invMass = p.invMass;
-        if (g_softbody.hybridMode && p.curveIdx < 0)
-            bf = -bf; // 布料粒子: 负值
-        // clothEnabled=false: 布料粒子固定(invMass=0), Verlet跳过, 布料零形变
-        // PBD中: 布料-布料约束两端都fixed→跳过; 布料-柔体约束保留→柔体边界锚定
-        // 保持bf负值标记, PBD混合模式判断(pa.z<0)正常工作
-        if (!g_config.clothEnabled && p.curveIdx < 0)
-            invMass = 0.0f;
-        gp[i].invMass = invMass;
-        gp[i].boundaryFade = bf;
-        gp[i].curveMask = p.curveMask;
-        gp[i].curveIdx = p.curveIdx;
+  int count = g_softbody.particleCount;
+  std::vector<sbgpu::GPUParticleInit> gp(count);
+  for (int i = 0; i < count; i++) {
+    auto &p = g_softbody.particles[i];
+    gp[i].px = p.px;
+    gp[i].py = p.py;
+    gp[i].prevX = p.prevX;
+    gp[i].prevY = p.prevY;
+    gp[i].restX = p.restX;
+    gp[i].restY = p.restY;
+    gp[i].ndcX = p.ndcX;
+    gp[i].ndcY = p.ndcY;
+    // 混合模式: 曲线外粒子boundaryFade设负值标记(GPU shader用符号区分)
+    float bf = p.boundaryFade;
+    float invMass = p.invMass;
+    if (g_softbody.hybridMode && p.curveIdx < 0)
+      bf = -bf; // 全图布料粒子: 负值
+    // clothEnabled=false: 全图布料粒子固定(invMass=0), Verlet跳过,
+    // 全图布料零形变 PBD中: 全图布料-全图布料约束两端都fixed→跳过;
+    // 全图布料-布料约束保留→布料边界锚定 保持bf负值标记,
+    // PBD混合模式判断(pa.z<0)正常工作
+    if (!g_config.clothEnabled && p.curveIdx < 0)
+      invMass = 0.0f;
+    gp[i].invMass = invMass;
+    gp[i].boundaryFade = bf;
+    gp[i].curveMask = p.curveMask;
+    gp[i].curveIdx = p.curveIdx;
+  }
+
+  int physDiv = g_softbody.fullMeshMode ? g_softbody.physDiv : s_meshDiv;
+  sbgpu::uploadParticles(gp.data(), count, s_meshDiv, physDiv,
+                         g_softbody.fullMeshMode);
+
+  int conCount = (int)g_softbody.constraints.size();
+  if (conCount > 0) {
+    std::vector<int> cp0(conCount), cp1(conCount);
+    std::vector<float> crest(conCount);
+    for (int i = 0; i < conCount; i++) {
+      cp0[i] = g_softbody.constraints[i].p0;
+      cp1[i] = g_softbody.constraints[i].p1;
+      crest[i] = g_softbody.constraints[i].restLength;
     }
+    sbgpu::uploadConstraints(cp0.data(), cp1.data(), crest.data(), conCount);
+  }
 
-    int physDiv = g_softbody.fullMeshMode ? g_softbody.physDiv : s_meshDiv;
-    sbgpu::uploadParticles(gp.data(), count, s_meshDiv, physDiv, g_softbody.fullMeshMode);
+  // 上传预计算的domeZ (rebuild时CPU算好, GPU Render shader直接读取)
+  std::vector<float> domeZ(g_softbody.particleCount, 0.0f);
+  for (int i = 0; i < g_softbody.particleCount; i++)
+    domeZ[i] = g_softbody.particles[i].domeZ;
+  sbgpu::uploadDomeZ(domeZ.data(), g_softbody.particleCount);
 
-    int conCount = (int)g_softbody.constraints.size();
-    if (conCount > 0) {
-        std::vector<int> cp0(conCount), cp1(conCount);
-        std::vector<float> crest(conCount);
-        for (int i = 0; i < conCount; i++) {
-            cp0[i] = g_softbody.constraints[i].p0;
-            cp1[i] = g_softbody.constraints[i].p1;
-            crest[i] = g_softbody.constraints[i].restLength;
-        }
-        sbgpu::uploadConstraints(cp0.data(), cp1.data(), crest.data(), conCount);
-    }
-
-    // 上传预计算的domeZ (rebuild时CPU算好, GPU Render shader直接读取)
-    std::vector<float> domeZ(g_softbody.particleCount, 0.0f);
-    for (int i = 0; i < g_softbody.particleCount; i++)
-        domeZ[i] = g_softbody.particles[i].domeZ;
-    sbgpu::uploadDomeZ(domeZ.data(), g_softbody.particleCount);
-
-    s_gpuUploaded = true;
+  s_gpuUploaded = true;
 }
 #endif
 
 // ============================================================================
 // GPU端交互参数 (替代CPU poke/drag + 全量同步)
 // ============================================================================
-static int   s_interactType = 0;
+static int s_interactType = 0;
 static float s_interactU = 0, s_interactV = 0;
 static float s_interactStrength = 0, s_interactRadius = 0;
 static float s_interactTargetX = 0, s_interactTargetY = 0;
@@ -206,175 +236,225 @@ static float s_interactDragStr = 0;
 
 void setGPUInteraction(int type, float u, float v, float strength, float radius,
                        float targetX, float targetY, float dragStr) {
-    s_interactType = type;
-    s_interactU = u; s_interactV = v;
-    s_interactStrength = strength;
-    s_interactRadius = radius;
-    s_interactTargetX = targetX;
-    s_interactTargetY = targetY;
-    s_interactDragStr = dragStr;
+  s_interactType = type;
+  s_interactU = u;
+  s_interactV = v;
+  s_interactStrength = strength;
+  s_interactRadius = radius;
+  s_interactTargetX = targetX;
+  s_interactTargetY = targetY;
+  s_interactDragStr = dragStr;
 }
 
-void clearGPUInteraction() {
-    s_interactType = 0;
-}
+void clearGPUInteraction() { s_interactType = 0; }
 
 // ============================================================================
 // checkSoftBodyRebuild
 // ============================================================================
 void checkSoftBodyRebuild() {
-    if (!s_initialized) initSoftBodyRender();
+  if (!s_initialized)
+    initSoftBodyRender();
 
-    // sbEnabled只控制柔体(曲线), 不控制布料
-    // sbEnabled=false: 跳过曲线柔体, 布料照常
-    const auto& curves = g_overlay.currentCurves();
-    bool sbOn = g_config.sbEnabled;
-    size_t curCount = sbOn ? curves.size() : 0;
-    bool imgChanged = g_overlay.currentImage != s_lastImage;
+  // sbEnabled只控制布料(曲线), 不控制全图布料
+  // sbEnabled=false: 跳过曲线布料, 全图布料照常
+  const auto &curves = g_overlay.currentCurves();
+  bool sbOn = g_config.sbEnabled;
+  size_t curCount = sbOn ? curves.size() : 0;
+  bool imgChanged = g_overlay.currentImage != s_lastImage;
 
-    SBConfigSnapshot curConfig = snapshotConfig();
-    if (!s_configInitialized) { s_lastConfig = curConfig; s_configInitialized = true; }
-    bool configChanged = !(curConfig == s_lastConfig);
-    if (configChanged) s_lastConfig = curConfig;
+  SBConfigSnapshot curConfig = snapshotConfig();
+  if (!s_configInitialized) {
+    s_lastConfig = curConfig;
+    s_configInitialized = true;
+  }
+  bool configChanged = !(curConfig == s_lastConfig);
+  if (configChanged)
+    s_lastConfig = curConfig;
 
-    auto computeImgBounds = [&]() {
-        auto& v = g_viewer;
-        float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
-        float dispW = v.baseW * v.scale, dispH = v.baseH * v.scale;
-        float totalW = dispW + shadowPx * 2.0f, totalH = dispH + shadowPx * 2.0f;
-        float padX = (totalW > 1.0f) ? shadowPx / totalW : 0.0f;
-        float padY = (totalH > 1.0f) ? shadowPx / totalH : 0.0f;
-        g_softbody.setImageBounds(padX, 1.0f - padX, padY, 1.0f - padY);
-    };
+  auto computeImgBounds = [&]() {
+    auto &v = g_viewer;
+    float shadowPx = g_config.shadowEnabled
+                         ? (g_config.shadowBlur + g_config.shadowSpread)
+                         : 0.0f;
+    float dispW = v.baseW * v.scale, dispH = v.baseH * v.scale;
+    float totalW = dispW + shadowPx * 2.0f, totalH = dispH + shadowPx * 2.0f;
+    float padX = (totalW > 1.0f) ? shadowPx / totalW : 0.0f;
+    float padY = (totalH > 1.0f) ? shadowPx / totalH : 0.0f;
+    g_softbody.setImageBounds(padX, 1.0f - padX, padY, 1.0f - padY);
+  };
 
-    // 缩放debounce
-    bool scaleChanged = false;
-    static double s_lastScaleChangeTime = 0;
-    static float s_pendingScale = -1.0f;
-    if (g_viewer.dimsLoaded && g_viewer.scale > 0) {
-        if (std::abs(g_viewer.scale - s_lastScale) > 0.001f) {
-            s_pendingScale = g_viewer.scale;
-            s_lastScaleChangeTime = g_viewer.currentTime;
+  // 缩放debounce
+  bool scaleChanged = false;
+  static double s_lastScaleChangeTime = 0;
+  static float s_pendingScale = -1.0f;
+  if (g_viewer.dimsLoaded && g_viewer.scale > 0) {
+    if (std::abs(g_viewer.scale - s_lastScale) > 0.001f) {
+      s_pendingScale = g_viewer.scale;
+      s_lastScaleChangeTime = g_viewer.currentTime;
+    }
+  }
+  if (s_pendingScale > 0 &&
+      g_viewer.currentTime - s_lastScaleChangeTime >= 0.1) {
+    s_lastScale = s_pendingScale;
+    s_pendingScale = -1.0f;
+    scaleChanged = true;
+  }
+
+  bool needRebuild = false;
+  if (curCount != s_lastCurveCount || imgChanged) {
+    s_lastCurveCount = curCount;
+    s_lastImage = g_overlay.currentImage;
+    needRebuild = true;
+  }
+  if (configChanged)
+    needRebuild = true;
+  if (scaleChanged)
+    needRebuild = true;
+
+  static double s_lastCurveChangeTime = 0;
+  static bool s_curveWasDragging = false;
+  bool curveDragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
+  if (curveDragging) {
+    s_lastCurveChangeTime = g_viewer.currentTime;
+    s_curveWasDragging = true;
+  } else if (s_curveWasDragging) {
+    if (g_viewer.currentTime - s_lastCurveChangeTime >= 0.3) {
+      needRebuild = true;
+      s_curveWasDragging = false;
+    }
+  }
+
+  bool textureChanged = (g_viewer.textureId != s_lastTextureId);
+  if (textureChanged) {
+    s_lastTextureId = g_viewer.textureId;
+    needRebuild = true;
+  }
+
+  if (needRebuild) {
+    // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从全图布料→混合)
+    static size_t s_prevCurveCount = 0;
+    bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);
+    s_prevCurveCount = curCount;
+    g_softbody.applyImpulse = imgChanged || textureChanged || curveJustAdded;
+
+    if (render::g_backend && g_mesh != render::INVALID_MESH)
+      s_meshDiv = render::g_backend->getMeshDivisions(g_mesh);
+    if (s_meshDiv < 16)
+      s_meshDiv = g_config.sbMeshDivisions;
+
+    bool hasCurves = curCount > 0;
+    bool clothActive = g_viewer.textureId != 0;
+
+    // 捕获rebuild参数（后台线程使用）
+    int meshDiv = s_meshDiv;
+    bool hybrid = hasCurves && clothActive;
+    bool hasC = hasCurves;
+    bool cloth = clothActive;
+    auto curvesCopy = curves;
+
+#ifdef ICC_USE_DX11
+    // 异步rebuild: CPU粒子构建在后台线程执行，主线程不阻塞
+    if (s_rebuildRunning.load(std::memory_order_acquire)) {
+      // 上一次rebuild还在跑，标记pending等待完成后重做
+      s_rebuildPending.store(true, std::memory_order_release);
+    } else {
+      s_rebuildRunning.store(true, std::memory_order_release);
+      s_rebuildPending.store(false, std::memory_order_release);
+      s_rebuildResultReady = false;
+
+      // 立即上传平坦VBO，避免异步rebuild期间用旧变形顶点渲染新纹理
+      // 生成标准平坦网格: [ndcX, ndcY, 0, u, v] × (meshDiv*meshDiv)
+      {
+        int div = meshDiv;
+        std::vector<float> flatVBO((size_t)div * div * 5);
+        for (int j = 0; j < div; j++) {
+          for (int i = 0; i < div; i++) {
+            float u = (div > 1) ? (float)i / (div - 1) : 0.0f;
+            float v = (div > 1) ? (float)j / (div - 1) : 0.0f;
+            size_t idx = (size_t)(j * div + i) * 5;
+            flatVBO[idx + 0] = u * 2.0f - 1.0f; // ndcX
+            flatVBO[idx + 1] = v * 2.0f - 1.0f; // ndcY
+            flatVBO[idx + 2] = 0.0f;            // z
+            flatVBO[idx + 3] = u;               // texU
+            flatVBO[idx + 4] = v;               // texV
+          }
         }
-    }
-    if (s_pendingScale > 0 && g_viewer.currentTime - s_lastScaleChangeTime >= 0.1) {
-        s_lastScale = s_pendingScale; s_pendingScale = -1.0f; scaleChanged = true;
-    }
-
-    bool needRebuild = false;
-    if (curCount != s_lastCurveCount || imgChanged) {
-        s_lastCurveCount = curCount; s_lastImage = g_overlay.currentImage;
-        needRebuild = true;
-    }
-    if (configChanged) needRebuild = true;
-    if (scaleChanged) needRebuild = true;
-
-    static double s_lastCurveChangeTime = 0;
-    static bool s_curveWasDragging = false;
-    bool curveDragging = g_overlay.isDraggingPoint || g_overlay.isDraggingCurve;
-    if (curveDragging) {
-        s_lastCurveChangeTime = g_viewer.currentTime; s_curveWasDragging = true;
-    } else if (s_curveWasDragging) {
-        if (g_viewer.currentTime - s_lastCurveChangeTime >= 0.3) {
-            needRebuild = true; s_curveWasDragging = false;
-        }
-    }
-
-    bool textureChanged = (g_viewer.textureId != s_lastTextureId);
-    if (textureChanged) {
-        s_lastTextureId = g_viewer.textureId; needRebuild = true;
-    }
-
-    if (needRebuild) {
-        // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从布料→混合)
-        static size_t s_prevCurveCount = 0;
-        bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);
-        s_prevCurveCount = curCount;
-        g_softbody.applyImpulse = imgChanged || textureChanged || curveJustAdded;
-
         if (render::g_backend && g_mesh != render::INVALID_MESH)
-            s_meshDiv = render::g_backend->getMeshDivisions(g_mesh);
-        if (s_meshDiv < 16) s_meshDiv = g_config.sbMeshDivisions;
+          render::g_backend->updateMeshVertices(g_mesh, flatVBO.data(),
+                                                div * div);
+      }
 
-        bool hasCurves = curCount > 0;
-        bool clothActive = g_viewer.textureId != 0;
+      std::thread([meshDiv, hybrid, hasC, cloth,
+                   curvesCopy = std::move(curvesCopy)]() {
+        std::lock_guard<std::mutex> lk(s_rebuildMutex);
 
-        // 捕获rebuild参数（后台线程使用）
-        int meshDiv = s_meshDiv;
-        bool hybrid = hasCurves && clothActive;
-        bool hasC = hasCurves;
-        bool cloth = clothActive;
-        auto curvesCopy = curves;
-
-#ifdef ICC_USE_DX11
-        // 异步rebuild: CPU粒子构建在后台线程执行，主线程不阻塞
-        if (s_rebuildRunning.load(std::memory_order_acquire)) {
-            // 上一次rebuild还在跑，标记pending等待完成后重做
-            s_rebuildPending.store(true, std::memory_order_release);
+        if (hybrid) {
+          g_softbody.hybridMode = true;
+          g_softbody.fullMeshMode = true;
+          g_softbody.setCurves(curvesCopy);
+          g_softbody.setImageBounds(
+              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
+              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
+          g_softbody.rebuild(meshDiv);
+        } else if (hasC) {
+          g_softbody.hybridMode = false;
+          g_softbody.fullMeshMode = false;
+          g_softbody.setCurves(curvesCopy);
+          g_softbody.setImageBounds(
+              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
+              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
+          g_softbody.rebuild(meshDiv);
+        } else if (cloth) {
+          g_softbody.hybridMode = false;
+          g_softbody.fullMeshMode = true;
+          g_softbody.setCurves({});
+          g_softbody.setImageBounds(
+              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
+              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
+          g_softbody.rebuild(meshDiv);
         } else {
-            s_rebuildRunning.store(true, std::memory_order_release);
-            s_rebuildPending.store(false, std::memory_order_release);
-            s_rebuildResultReady = false;
-
-            std::thread([meshDiv, hybrid, hasC, cloth, curvesCopy = std::move(curvesCopy)]() {
-                std::lock_guard<std::mutex> lk(s_rebuildMutex);
-
-                if (hybrid) {
-                    g_softbody.hybridMode = true;
-                    g_softbody.fullMeshMode = true;
-                    g_softbody.setCurves(curvesCopy);
-                    g_softbody.setImageBounds(
-                        std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-                        std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
-                        std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-                        std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
-                    g_softbody.rebuild(meshDiv);
-                } else if (hasC) {
-                    g_softbody.hybridMode = false;
-                    g_softbody.fullMeshMode = false;
-                    g_softbody.setCurves(curvesCopy);
-                    g_softbody.setImageBounds(
-                        std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-                        std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
-                        std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-                        std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
-                    g_softbody.rebuild(meshDiv);
-                } else if (cloth) {
-                    g_softbody.hybridMode = false;
-                    g_softbody.fullMeshMode = true;
-                    g_softbody.setCurves({});
-                    g_softbody.setImageBounds(
-                        std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-                        std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
-                        std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-                        std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
-                    g_softbody.rebuild(meshDiv);
-                } else {
-                    g_softbody.clear();
-                }
-                g_softbody.computeRenderVertices();
-
-                s_rebuildResultReady = true;
-                s_rebuildRunning.store(false, std::memory_order_release);
-            }).detach();
+          g_softbody.clear();
         }
-#endif // ICC_USE_DX11
+        g_softbody.computeRenderVertices();
+
+        s_rebuildResultReady = true;
+        s_rebuildRunning.store(false, std::memory_order_release);
+      }).detach();
     }
+#endif // ICC_USE_DX11
+  }
 
 #ifdef ICC_USE_DX11
-    // 主线程: 检查异步rebuild是否完成，完成则上传GPU
-    if (s_rebuildResultReady) {
-        std::lock_guard<std::mutex> lk(s_rebuildMutex);
-        s_rebuildResultReady = false;
-        s_gpuUploaded = false;
-        // 上传初始平坦VBO
-        if (render::g_backend && g_mesh != render::INVALID_MESH && g_softbody.vertexCount > 0)
-            render::g_backend->updateMeshVertices(g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+  // 主线程: 检查异步rebuild是否完成，完成则上传GPU
+  if (s_rebuildResultReady) {
+    std::lock_guard<std::mutex> lk(s_rebuildMutex);
+    s_rebuildResultReady = false;
+    // 如果rebuild期间又有新的变化需要重建，标记以在下一帧重做
+    // (s_rebuildPending由上面的rebuild逻辑设置)
+    if (s_rebuildPending.load(std::memory_order_acquire)) {
+      // 有pending请求：强制下一帧重新检测所有变化条件
+      // 通过重置s_lastTextureId和s_lastImage使textureChanged/imgChanged再次为true
+      s_rebuildPending.store(false, std::memory_order_release);
+      s_lastTextureId = (ImTextureID)0; // 强制textureChanged
+      // imgChanged/curCount由各自的状态跟踪，下次checkSoftBodyRebuild会重新评估
     }
-    if (s_useGPU && g_softbody.active && !s_gpuUploaded) {
-        std::lock_guard<std::mutex> lk(s_rebuildMutex);
-        uploadToGPU();
-    }
+    s_gpuUploaded = false;
+    // 上传初始平坦VBO
+    if (render::g_backend && g_mesh != render::INVALID_MESH &&
+        g_softbody.vertexCount > 0)
+      render::g_backend->updateMeshVertices(
+          g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+  }
+  if (s_useGPU && g_softbody.active && !s_gpuUploaded) {
+    std::lock_guard<std::mutex> lk(s_rebuildMutex);
+    uploadToGPU();
+  }
 #endif
 }
 
@@ -382,282 +462,296 @@ void checkSoftBodyRebuild() {
 // updateSoftBody — GPU物理步进 + 绑定deform buffer
 // ============================================================================
 void updateSoftBody(float dt) {
-    if (!s_initialized) initSoftBodyRender();
-    checkSoftBodyRebuild();
+  if (!s_initialized)
+    initSoftBodyRender();
+  checkSoftBodyRebuild();
 
-    // sbEnabled只控制柔体, 不影响布料 — 不在这里return
+  // sbEnabled只控制布料, 不影响全图布料 — 不在这里return
 
-    // 微风(Wind)初始化: 首次从config加载运行时开关
-    if (!s_windConfigLoaded) {
-        s_windRuntimeEnabled = g_config.windEnabled;
-        s_windConfigLoaded = true;
-        s_windNextTime = platformGetTime() +
-            g_config.windIntervalMin +
-            (g_config.windIntervalMax - g_config.windIntervalMin) *
-                ((float)rand() / (float)RAND_MAX);
+  // 微风(Wind)初始化: 首次从config加载运行时开关
+  if (!s_windConfigLoaded) {
+    s_windRuntimeEnabled = g_config.windEnabled;
+    s_windConfigLoaded = true;
+    s_windNextTime = platformGetTime() + g_config.windIntervalMin +
+                     (g_config.windIntervalMax - g_config.windIntervalMin) *
+                         ((float)rand() / (float)RAND_MAX);
+  }
+
+  // 微风定时触发逻辑 — 持续力模式, 仅对布料(曲线)生效
+  // 力度包络: sin(π·t), t∈[0,1] → 0→max→0 渐进渐消
+  s_windActive = false;
+  float windScaleX = 0, windScaleY = 0;
+  bool windHasCurves = !g_overlay.currentCurves().empty();
+  if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
+    double curTimeWind = platformGetTime();
+    // 检查是否需要触发新微风
+    if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
+      // 触发新微风: 计算随机力(牛顿)
+      float magnitude = g_config.windForceMin +
+                        (g_config.windForceMax - g_config.windForceMin) *
+                            ((float)rand() / (float)RAND_MAX);
+
+      // 方向计算
+      float dirX, dirY;
+      if (g_config.windDirection < 0.5f) {
+        // 随机方向
+        float angle = (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
+        dirX = sinf(angle);
+        dirY = cosf(angle);
+      } else {
+        // 几点钟方向: 12=上, 3=右, 6=下, 9=左
+        float hour = g_config.windDirection;
+        float angle = (hour / 12.0f) * 2.0f * 3.14159265f;
+        dirX = sinf(angle);
+        dirY = -cosf(angle); // 物理空间+Y=下, 12点钟=上=-Y
+      }
+
+      s_windForceX = dirX * magnitude;
+      s_windForceY = dirY * magnitude;
+      s_windStartTime = curTimeWind;
+      s_windEndTime = curTimeWind + g_config.windDuration;
+
+      // 设置下次触发时间 = 当前微风结束后 + 随机间隔
+      s_windNextTime = s_windEndTime + g_config.windIntervalMin +
+                       (g_config.windIntervalMax - g_config.windIntervalMin) *
+                           ((float)rand() / (float)RAND_MAX);
     }
 
-    // 微风定时触发逻辑 — 持续力模式, 仅对柔体(曲线)生效
-    // 力度包络: sin(π·t), t∈[0,1] → 0→max→0 渐进渐消
-    s_windActive = false;
-    float windScaleX = 0, windScaleY = 0;
-    bool windHasCurves = !g_overlay.currentCurves().empty();
-    if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
-        double curTimeWind = platformGetTime();
-        // 检查是否需要触发新微风
-        if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
-            // 触发新微风: 计算随机力(牛顿)
-            float magnitude = g_config.windForceMin +
-                (g_config.windForceMax - g_config.windForceMin) *
-                    ((float)rand() / (float)RAND_MAX);
-
-            // 方向计算
-            float dirX, dirY;
-            if (g_config.windDirection < 0.5f) {
-                // 随机方向
-                float angle = (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
-                dirX = sinf(angle);
-                dirY = cosf(angle);
-            } else {
-                // 几点钟方向: 12=上, 3=右, 6=下, 9=左
-                float hour = g_config.windDirection;
-                float angle = (hour / 12.0f) * 2.0f * 3.14159265f;
-                dirX = sinf(angle);
-                dirY = -cosf(angle);  // 物理空间+Y=下, 12点钟=上=-Y
-            }
-
-            s_windForceX = dirX * magnitude;
-            s_windForceY = dirY * magnitude;
-            s_windStartTime = curTimeWind;
-            s_windEndTime = curTimeWind + g_config.windDuration;
-
-            // 设置下次触发时间 = 当前微风结束后 + 随机间隔
-            s_windNextTime = s_windEndTime +
-                g_config.windIntervalMin +
-                (g_config.windIntervalMax - g_config.windIntervalMin) *
-                    ((float)rand() / (float)RAND_MAX);
-        }
-
-        // 微风持续中: 计算渐进渐消包络
-        if (curTimeWind < s_windEndTime && curTimeWind >= s_windStartTime) {
-            float t = (float)((curTimeWind - s_windStartTime) / g_config.windDuration);
-            t = std::clamp(t, 0.0f, 1.0f);
-            // sin(π·t): t=0→0, t=0.5→1(峰值), t=1→0
-            float envelope = sinf(3.14159265f * t);
-            windScaleX = s_windForceX * envelope;
-            windScaleY = s_windForceY * envelope;
-            s_windActive = true;
-        }
+    // 微风持续中: 计算渐进渐消包络
+    if (curTimeWind < s_windEndTime && curTimeWind >= s_windStartTime) {
+      float t =
+          (float)((curTimeWind - s_windStartTime) / g_config.windDuration);
+      t = std::clamp(t, 0.0f, 1.0f);
+      // sin(π·t): t=0→0, t=0.5→1(峰值), t=1→0
+      float envelope = sinf(3.14159265f * t);
+      windScaleX = s_windForceX * envelope;
+      windScaleY = s_windForceY * envelope;
+      s_windActive = true;
     }
+  }
 
-    auto& v = g_viewer;
+  auto &v = g_viewer;
 
-    // 拖拽速度 — 用图片对角线作为统一基准, 消除X/Y不对称
-    // 物理网格在NDC空间是正方形[-1,1], 但图片非正方形时
-    // 用baseW/baseH分别归一化会导致X/Y方向惯性力不等
-    // 竖图横向拖拽产生的imageVelX远大于纵向的imageVelY → 横向锯齿
-    float dragVelX = 0, dragVelY = 0;
-    float clampedDt = std::min(std::max(dt, 0.001f), 0.05f);
-    // 缩放动画期间，offset变化是zoom锚点补偿，不是真正的拖拽运动
-    // 不应产生惯性力 → 否则缩放会扰动布料物理
-    bool isZooming = v.zoomAnimating;
-    if (!isZooming && v.baseW > 0 && v.baseH > 0 && v.scale > 0) {
-        float dxScreen = v.offsetX - s_prevOffX;
-        float dyScreen = v.offsetY - s_prevOffY;
-        // 统一基准: 图片对角线的半长(像素), X和Y方向等价
-        float refSize = std::sqrt(v.baseW * v.baseW + v.baseH * v.baseH) * v.scale * 0.5f;
-        dragVelX = dxScreen / refSize / clampedDt;
-        dragVelY = dyScreen / refSize / clampedDt;
-        dragVelX = std::clamp(dragVelX, -3.0f, 3.0f);
-        dragVelY = std::clamp(dragVelY, -3.0f, 3.0f);
-        if (!std::isfinite(dragVelX)) dragVelX = 0;
-        if (!std::isfinite(dragVelY)) dragVelY = 0;
-    }
-    s_prevOffX = v.offsetX;
-    s_prevOffY = v.offsetY;
+  // 拖拽速度 — 用图片对角线作为统一基准, 消除X/Y不对称
+  // 物理网格在NDC空间是正方形[-1,1], 但图片非正方形时
+  // 用baseW/baseH分别归一化会导致X/Y方向惯性力不等
+  // 竖图横向拖拽产生的imageVelX远大于纵向的imageVelY → 横向锯齿
+  float dragVelX = 0, dragVelY = 0;
+  float clampedDt = std::min(std::max(dt, 0.001f), 0.05f);
+  // 缩放动画期间，offset变化是zoom锚点补偿，不是真正的拖拽运动
+  // 不应产生惯性力 → 否则缩放会扰动全图布料物理
+  bool isZooming = v.zoomAnimating;
+  if (!isZooming && v.baseW > 0 && v.baseH > 0 && v.scale > 0) {
+    float dxScreen = v.offsetX - s_prevOffX;
+    float dyScreen = v.offsetY - s_prevOffY;
+    // 统一基准: 图片对角线的半长(像素), X和Y方向等价
+    float refSize =
+        std::sqrt(v.baseW * v.baseW + v.baseH * v.baseH) * v.scale * 0.5f;
+    dragVelX = dxScreen / refSize / clampedDt;
+    dragVelY = dyScreen / refSize / clampedDt;
+    dragVelX = std::clamp(dragVelX, -3.0f, 3.0f);
+    dragVelY = std::clamp(dragVelY, -3.0f, 3.0f);
+    if (!std::isfinite(dragVelX))
+      dragVelX = 0;
+    if (!std::isfinite(dragVelY))
+      dragVelY = 0;
+  }
+  s_prevOffX = v.offsetX;
+  s_prevOffY = v.offsetY;
 
-    float smoothFactor = 0.3f;
-    s_smoothVelX = s_smoothVelX * (1.0f - smoothFactor) + dragVelX * smoothFactor;
-    s_smoothVelY = s_smoothVelY * (1.0f - smoothFactor) + dragVelY * smoothFactor;
+  float smoothFactor = 0.3f;
+  s_smoothVelX = s_smoothVelX * (1.0f - smoothFactor) + dragVelX * smoothFactor;
+  s_smoothVelY = s_smoothVelY * (1.0f - smoothFactor) + dragVelY * smoothFactor;
 
-    bool hasCurves = !g_overlay.currentCurves().empty();
+  bool hasCurves = !g_overlay.currentCurves().empty();
 
-    if (hasCurves || g_softbody.active) {
+  if (hasCurves || g_softbody.active) {
 #ifdef ICC_USE_DX11
-        // 等待异步rebuild完成再执行GPU物理（避免读写冲突）
-        if (s_rebuildRunning.load(std::memory_order_acquire)) return;
-        if (s_useGPU && s_gpuUploaded && g_softbody.active) {
-            // ====== 纯GPU物理路径 ======
-            float physMass, physDamping, physSpringK, physStiffness, physDragInf;
-            if (g_softbody.fullMeshMode) {
-                physMass = g_config.sbClothMass;
-                physDamping = g_config.sbClothDamping;
-                physSpringK = g_config.sbClothSpringK;
-                physStiffness = g_config.sbClothStiffness;
-                physDragInf = g_config.sbClothDragInfluence;
-            } else {
-                physMass = g_config.sbMass;
-                physDamping = g_config.sbDamping;
-                physSpringK = g_config.sbSpringK;
-                physStiffness = g_config.sbStiffness;
-                physDragInf = g_config.sbDragInfluence;
-            }
+    // 等待异步rebuild完成再执行GPU物理（避免读写冲突）
+    if (s_rebuildRunning.load(std::memory_order_acquire))
+      return;
+    if (s_useGPU && s_gpuUploaded && g_softbody.active) {
+      // ====== 纯GPU物理路径 ======
+      float physMass, physDamping, physSpringK, physStiffness, physDragInf;
+      if (g_softbody.fullMeshMode) {
+        physMass = g_config.sbClothMass;
+        physDamping = g_config.sbClothDamping;
+        physSpringK = g_config.sbClothSpringK;
+        physStiffness = g_config.sbClothStiffness;
+        physDragInf = g_config.sbClothDragInfluence;
+      } else {
+        physMass = g_config.sbMass;
+        physDamping = g_config.sbDamping;
+        physSpringK = g_config.sbSpringK;
+        physStiffness = g_config.sbStiffness;
+        physDragInf = g_config.sbDragInfluence;
+      }
 
-            // 曲线粒子计数用于hybrid模式判断
-            int curveFree = 0;
-            if (g_softbody.hybridMode) {
-                for (int idx : g_softbody.activeIndices) {
-                    if (g_softbody.particles[idx].invMass > 0 && g_softbody.particles[idx].curveIdx >= 0)
-                        curveFree++;
-                }
-            }
-            float gridCells = (float)(g_softbody.physDiv * g_softbody.physDiv);
-
-            // 布料弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
-            // 用户调参基准为REF_CLOTH_DIV, 改physDiv时自动补偿保持弹性一致
-            const float REF_CLOTH_DIV = 16.0f;
-            float clothSpringKScaled = physSpringK;
-            if (g_softbody.fullMeshMode && g_softbody.physDiv > 0) {
-                float scaleRatio = REF_CLOTH_DIV / (float)g_softbody.physDiv;
-                clothSpringKScaled = physSpringK * scaleRatio * scaleRatio;
-            }
-
-            float kEff = clothSpringKScaled * physStiffness;
-            float perParticleMass = physMass / gridCells;
-            float omega = sqrtf(kEff / std::max(perParticleMass, 1e-6f));
-
-            // 混合模式: 曲线omega可能更大, 取最大值决定子步数
-            float curveDampingVal = 0;
-            if (g_softbody.hybridMode && curveFree > 0) {
-                float curvePerMass = g_config.sbMass / gridCells;
-                float curveKEff = g_config.sbSpringK * g_config.sbStiffness;
-                float omegaCurve = sqrtf(curveKEff / std::max(curvePerMass, 1e-6f));
-                omega = std::max(omega, omegaCurve);
-                // 曲线damping
-                float zetaCurve = std::clamp(g_config.sbDamping, 0.0f, 1.0f);
-                // actualDt未知, 用近似dt先算, 精确值在下面重算
-                curveDampingVal = expf(-zetaCurve * omegaCurve * (dt / std::max(1, (int)std::ceil(dt / (1.0f/60.0f)))));
-            }
-
-            // 自适应子步: Verlet稳定性条件 omega*dt < 2.0, 取1.8留安全裕度
-            const float targetDt = 1.0f / 60.0f;
-            int SUBSTEPS = std::max(1, (int)std::ceil(dt / targetDt));
-            while (SUBSTEPS < 16 && omega * (dt / SUBSTEPS) > 1.8f) SUBSTEPS++;
-
-            float actualDt = dt / SUBSTEPS;
-
-            // 阻尼比zeta(无量纲): damping = exp(-zeta*omega*dt)
-            float zeta = std::clamp(physDamping, 0.0f, 1.0f);
-            float damping = expf(-zeta * omega * actualDt);
-
-            // 曲线damping用精确actualDt重算
-            if (g_softbody.hybridMode && curveFree > 0) {
-                float curvePerMass = g_config.sbMass / gridCells;
-                float curveKEff = g_config.sbSpringK * g_config.sbStiffness;
-                float omegaCurve = sqrtf(curveKEff / std::max(curvePerMass, 1e-6f));
-                float zetaCurve = std::clamp(g_config.sbDamping, 0.0f, 1.0f);
-                curveDampingVal = expf(-zetaCurve * omegaCurve * actualDt);
-            }
-
-            float grav = g_softbody.fullMeshMode ? 0.0f : g_config.sbGravity;
-
-            sbgpu::GPUPhysicsParams params = {};
-            params.dt2 = actualDt * actualDt;
-            params.damping = damping;
-            params.gravity = grav;
-            params.springK = clothSpringKScaled * physStiffness;
-            params.curveSpringK = g_config.sbSpringK * g_config.sbStiffness;
-            params.curveGravity = grav; // 全图/混合模式下grav=0, 曲线粒子也不受重力
-            params.curveDamping = g_softbody.hybridMode ? curveDampingVal : damping;
-            params.stiffness = physStiffness;
-            params.dragInf = physDragInf;
-            params.imageVelX = s_smoothVelX;
-            params.imageVelY = s_smoothVelY;
-            // 混合模式也需要穹顶效果(曲线内粒子凸起)
-            params.domeHeight = g_softbody.hybridMode ? g_config.sbDomeHeight :
-                                (g_softbody.fullMeshMode ? 0.0f : g_config.sbDomeHeight);
-            params.invScale = 1.0f / g_config.sbScale;
-            params.gridDiv = s_meshDiv;
-            params.physDiv = g_softbody.fullMeshMode ? g_softbody.physDiv : s_meshDiv;
-            params.substeps = SUBSTEPS;
-            params.iterations = g_config.sbIterations;
-            // fullMeshMode: 0=曲线模式, 1=纯布料, 2=混合模式(布料+曲线)
-            params.fullMeshMode = g_softbody.fullMeshMode ? (g_softbody.hybridMode ? 2 : 1) : 0;
-            params.particleCount = g_softbody.particleCount;
-            // GPU端交互参数
-            params.interactType = s_interactType;
-            params.interactU = s_interactU;
-            params.interactV = s_interactV;
-            params.interactStrength = s_interactStrength;
-            params.interactRadius = s_interactRadius;
-            params.interactTargetX = s_interactTargetX;
-            params.interactTargetY = s_interactTargetY;
-            params.interactDragStr = s_interactDragStr;
-            // 穹顶曲线数量 (有曲线就有穹顶, 不论是否hybrid)
-            params.domeCount = g_softbody.curves.empty() ? 0 : (int)g_softbody.curves.size();
-            params.maxStretchSB = g_config.sbMaxStretch;
-            params.maxStretchCloth = g_config.sbClothMaxStretch;
-            // 图像长宽比, 用于GPU端冲击区域圆形修正
-            params.imgAspect = (v.baseH > 0) ? (v.baseW / v.baseH) : 1.0f;
-            // 混合模式: 曲线柔体的PBD刚度(独立于布料stiffness)
-            params.curveStiffness = g_config.sbStiffness;
-            // clothEnabled=false 且纯布料: 刚性模式, GPU跳过物理直接输出rest
-            params.clothRigid = (!g_config.clothEnabled && !g_softbody.hybridMode) ? 1 : 0;
-            // 微风力参数 (已含sin(π·t)渐进渐消包络)
-            params.windForceX = s_windActive ? windScaleX : 0.0f;
-            params.windForceY = s_windActive ? windScaleY : 0.0f;
-            params.windActive = s_windActive ? 1.0f : 0.0f;
-            // 微风波纹参数 (GPU内Perlin噪声+正弦波, 全部GPU实现)
-            params.windWavelength = g_config.windWavelength;
-            params.windFrequency = g_config.windFrequency;
-            params.windTime = (float)platformGetTime();
-
-            // clothEnabled=false 纯布料: 不执行物理, 不绑定deform buffer → 完全用原始mesh顶点
-            bool clothRigid = !g_config.clothEnabled && !g_softbody.hybridMode;
-            if (clothRigid) {
-                clearGPUInteraction();
-                s_gpuActive = false;
-                if (render::g_backend) render::g_backend->setDeformBuffer(nullptr, 0);
-            } else {
-                sbgpu::stepPhysics(params);
-
-                // 交互是一次性的, 步进后清除 (drag每帧重新设置)
-                clearGPUInteraction();
-
-                // 绑定GPU输出缓冲到VS — 零CPU回读
-                int renderCount = s_meshDiv * s_meshDiv;
-                void* srv = sbgpu::getRenderSRV();
-                if (render::g_backend) render::g_backend->setDeformBuffer(srv, renderCount);
-                s_gpuActive = true;
-            }
+      // 曲线粒子计数用于hybrid模式判断
+      int curveFree = 0;
+      if (g_softbody.hybridMode) {
+        for (int idx : g_softbody.activeIndices) {
+          if (g_softbody.particles[idx].invMass > 0 &&
+              g_softbody.particles[idx].curveIdx >= 0)
+            curveFree++;
         }
-#endif
-    } else {
-#ifdef ICC_USE_DX11
-        if (s_gpuActive) {
-            s_gpuActive = false;
-            if (render::g_backend) render::g_backend->setDeformBuffer(nullptr, 0);
-        }
-#endif
+      }
+      float gridCells = (float)(g_softbody.physDiv * g_softbody.physDiv);
+
+      // 全图布料弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
+      // 用户调参基准为REF_CLOTH_DIV, 改physDiv时自动补偿保持弹性一致
+      const float REF_CLOTH_DIV = 16.0f;
+      float clothSpringKScaled = physSpringK;
+      if (g_softbody.fullMeshMode && g_softbody.physDiv > 0) {
+        float scaleRatio = REF_CLOTH_DIV / (float)g_softbody.physDiv;
+        clothSpringKScaled = physSpringK * scaleRatio * scaleRatio;
+      }
+
+      float kEff = clothSpringKScaled * physStiffness;
+      float perParticleMass = physMass / gridCells;
+      float omega = sqrtf(kEff / std::max(perParticleMass, 1e-6f));
+
+      // 混合模式: 曲线omega可能更大, 取最大值决定子步数
+      float curveDampingVal = 0;
+      if (g_softbody.hybridMode && curveFree > 0) {
+        float curvePerMass = g_config.sbMass / gridCells;
+        float curveKEff = g_config.sbSpringK * g_config.sbStiffness;
+        float omegaCurve = sqrtf(curveKEff / std::max(curvePerMass, 1e-6f));
+        omega = std::max(omega, omegaCurve);
+        // 曲线damping
+        float zetaCurve = std::clamp(g_config.sbDamping, 0.0f, 1.0f);
+        // actualDt未知, 用近似dt先算, 精确值在下面重算
+        curveDampingVal =
+            expf(-zetaCurve * omegaCurve *
+                 (dt / std::max(1, (int)std::ceil(dt / (1.0f / 60.0f)))));
+      }
+
+      // 自适应子步: Verlet稳定性条件 omega*dt < 2.0, 取1.8留安全裕度
+      const float targetDt = 1.0f / 60.0f;
+      int SUBSTEPS = std::max(1, (int)std::ceil(dt / targetDt));
+      while (SUBSTEPS < 16 && omega * (dt / SUBSTEPS) > 1.8f)
+        SUBSTEPS++;
+
+      float actualDt = dt / SUBSTEPS;
+
+      // 阻尼比zeta(无量纲): damping = exp(-zeta*omega*dt)
+      float zeta = std::clamp(physDamping, 0.0f, 1.0f);
+      float damping = expf(-zeta * omega * actualDt);
+
+      // 曲线damping用精确actualDt重算
+      if (g_softbody.hybridMode && curveFree > 0) {
+        float curvePerMass = g_config.sbMass / gridCells;
+        float curveKEff = g_config.sbSpringK * g_config.sbStiffness;
+        float omegaCurve = sqrtf(curveKEff / std::max(curvePerMass, 1e-6f));
+        float zetaCurve = std::clamp(g_config.sbDamping, 0.0f, 1.0f);
+        curveDampingVal = expf(-zetaCurve * omegaCurve * actualDt);
+      }
+
+      float grav = g_softbody.fullMeshMode ? 0.0f : g_config.sbGravity;
+
+      sbgpu::GPUPhysicsParams params = {};
+      params.dt2 = actualDt * actualDt;
+      params.damping = damping;
+      params.gravity = grav;
+      params.springK = clothSpringKScaled * physStiffness;
+      params.curveSpringK = g_config.sbSpringK * g_config.sbStiffness;
+      params.curveGravity = grav; // 全图/混合模式下grav=0, 曲线粒子也不受重力
+      params.curveDamping = g_softbody.hybridMode ? curveDampingVal : damping;
+      params.stiffness = physStiffness;
+      params.dragInf = physDragInf;
+      params.imageVelX = s_smoothVelX;
+      params.imageVelY = s_smoothVelY;
+      // 混合模式也需要穹顶效果(曲线内粒子凸起)
+      params.domeHeight =
+          g_softbody.hybridMode
+              ? g_config.sbDomeHeight
+              : (g_softbody.fullMeshMode ? 0.0f : g_config.sbDomeHeight);
+      params.invScale = 1.0f / g_config.sbScale;
+      params.gridDiv = s_meshDiv;
+      params.physDiv = g_softbody.fullMeshMode ? g_softbody.physDiv : s_meshDiv;
+      params.substeps = SUBSTEPS;
+      params.iterations = g_config.sbIterations;
+      // fullMeshMode: 0=曲线模式, 1=纯全图布料, 2=混合模式(全图布料+曲线)
+      params.fullMeshMode =
+          g_softbody.fullMeshMode ? (g_softbody.hybridMode ? 2 : 1) : 0;
+      params.particleCount = g_softbody.particleCount;
+      // GPU端交互参数
+      params.interactType = s_interactType;
+      params.interactU = s_interactU;
+      params.interactV = s_interactV;
+      params.interactStrength = s_interactStrength;
+      params.interactRadius = s_interactRadius;
+      params.interactTargetX = s_interactTargetX;
+      params.interactTargetY = s_interactTargetY;
+      params.interactDragStr = s_interactDragStr;
+      // 穹顶曲线数量 (有曲线就有穹顶, 不论是否hybrid)
+      params.domeCount =
+          g_softbody.curves.empty() ? 0 : (int)g_softbody.curves.size();
+      params.maxStretchSB = g_config.sbMaxStretch;
+      params.maxStretchCloth = g_config.sbClothMaxStretch;
+      // 图像长宽比, 用于GPU端冲击区域圆形修正
+      params.imgAspect = (v.baseH > 0) ? (v.baseW / v.baseH) : 1.0f;
+      // 混合模式: 曲线布料的PBD刚度(独立于全图布料stiffness)
+      params.curveStiffness = g_config.sbStiffness;
+      // clothEnabled=false 且纯全图布料: 刚性模式, GPU跳过物理直接输出rest
+      params.clothRigid =
+          (!g_config.clothEnabled && !g_softbody.hybridMode) ? 1 : 0;
+      // 微风力参数 (已含sin(π·t)渐进渐消包络)
+      params.windForceX = s_windActive ? windScaleX : 0.0f;
+      params.windForceY = s_windActive ? windScaleY : 0.0f;
+      params.windActive = s_windActive ? 1.0f : 0.0f;
+      // 微风波纹参数 (GPU内Perlin噪声+正弦波, 全部GPU实现)
+      params.windWavelength = g_config.windWavelength;
+      params.windFrequency = g_config.windFrequency;
+      params.windTime = (float)platformGetTime();
+
+      // clothEnabled=false 纯全图布料: 不执行物理, 不绑定deform buffer →
+      // 完全用原始mesh顶点
+      bool clothRigid = !g_config.clothEnabled && !g_softbody.hybridMode;
+      if (clothRigid) {
+        clearGPUInteraction();
+        s_gpuActive = false;
+        if (render::g_backend)
+          render::g_backend->setDeformBuffer(nullptr, 0);
+      } else {
+        sbgpu::stepPhysics(params);
+
+        // 交互是一次性的, 步进后清除 (drag每帧重新设置)
+        clearGPUInteraction();
+
+        // 绑定GPU输出缓冲到VS — 零CPU回读
+        int renderCount = s_meshDiv * s_meshDiv;
+        void *srv = sbgpu::getRenderSRV();
+        if (render::g_backend)
+          render::g_backend->setDeformBuffer(srv, renderCount);
+        s_gpuActive = true;
+      }
     }
+#endif
+  } else {
+#ifdef ICC_USE_DX11
+    if (s_gpuActive) {
+      s_gpuActive = false;
+      if (render::g_backend)
+        render::g_backend->setDeformBuffer(nullptr, 0);
+    }
+#endif
+  }
 }
 
 // ============================================================================
 // 微风(Wind)开关控制
 // ============================================================================
 bool toggleWind() {
-    s_windRuntimeEnabled = !s_windRuntimeEnabled;
-    if (s_windRuntimeEnabled) {
-        // 重新启用时重置定时器
-        s_windNextTime = platformGetTime() +
-            g_config.windIntervalMin +
-            (g_config.windIntervalMax - g_config.windIntervalMin) *
-                ((float)rand() / (float)RAND_MAX);
-        s_windActive = false;
-    }
-    return s_windRuntimeEnabled;
+  s_windRuntimeEnabled = !s_windRuntimeEnabled;
+  if (s_windRuntimeEnabled) {
+    // 重新启用时重置定时器
+    s_windNextTime = platformGetTime() + g_config.windIntervalMin +
+                     (g_config.windIntervalMax - g_config.windIntervalMin) *
+                         ((float)rand() / (float)RAND_MAX);
+    s_windActive = false;
+  }
+  return s_windRuntimeEnabled;
 }
 
-bool isWindEnabled() {
-    return s_windRuntimeEnabled;
-}
+bool isWindEnabled() { return s_windRuntimeEnabled; }

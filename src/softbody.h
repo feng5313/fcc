@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// softbody.h — CPU 质点-弹簧柔体物理引擎
+// softbody.h — CPU 质点-弹簧布料物理引擎
 //
 // 物理模型 (SI单位, 参照D:\work\softbodies的FEM方法):
 //   - 每个网格顶点 = 质点, 有质量(kg), 位置(m), 速度(m/s)
@@ -18,103 +18,106 @@
 // ============================================================================
 
 #include "imgui.h"
-#include <vector>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 // ---- 曲线区域信息 ----
 struct SoftBodyCurve {
-    std::vector<ImVec2> densePath;
-    ImVec2 bbMin, bbMax;
-    ImVec2 centroid;
-    float radiusX = 0, radiusY = 0;
-    ImVec2 centerNDC;
+  std::vector<ImVec2> densePath;
+  ImVec2 bbMin, bbMax;
+  ImVec2 centroid;
+  float radiusX = 0, radiusY = 0;
+  ImVec2 centerNDC;
 };
 
 // ---- 质点状态 (物理坐标=米, SI单位) ----
 struct SBParticle {
-    // 静止位置(物理空间, 米)
-    float restX, restY;
-    // 当前位置(物理空间, 米)
-    float px, py;
-    // 上一帧位置(Verlet)
-    float prevX, prevY;
-    // 逆质量(1/mass, 0=无穷大=固定)
-    float invMass;
-    // 静止NDC坐标(用于渲染)
-    float ndcX, ndcY;
-    // 所属曲线(-1=外部)
-    int curveIdx;
-    // 到曲线边界的归一化距离(0=边缘, 1=中心)
-    float boundaryFade;
-    // 预计算的穹顶z高度(rebuild时计算, 每帧不变)
-    float domeZ = 0;
-    // 曲线归属位掩码
-    uint32_t curveMask = 0;
+  // 静止位置(物理空间, 米)
+  float restX, restY;
+  // 当前位置(物理空间, 米)
+  float px, py;
+  // 上一帧位置(Verlet)
+  float prevX, prevY;
+  // 逆质量(1/mass, 0=无穷大=固定)
+  float invMass;
+  // 静止NDC坐标(用于渲染)
+  float ndcX, ndcY;
+  // 所属曲线(-1=外部)
+  int curveIdx;
+  // 到曲线边界的归一化距离(0=边缘, 1=中心)
+  float boundaryFade;
+  // 预计算的穹顶z高度(rebuild时计算, 每帧不变)
+  float domeZ = 0;
+  // 曲线归属位掩码
+  uint32_t curveMask = 0;
 };
 
 // ---- PBD距离约束 (2D, 保持相邻质点间距) ----
 struct SBConstraint {
-    int p0, p1;
-    float restLength;  // 静止距离(米)
+  int p0, p1;
+  float restLength; // 静止距离(米)
 };
 
 // ============================================================================
-// 柔体变形器
+// 布料变形器
 // ============================================================================
 struct SoftBodyDeformer {
-    int meshDiv = 0;          // 渲染网格细分数（可能=1024）
-    int vertexCount = 0;       // 渲染顶点数 = meshDiv²（vertexBuffer大小）
-    int physDiv = 0;           // 物理网格细分数（≤meshDiv，全图模式时子采样）
-    int particleCount = 0;     // 物理质点数 = physDiv²
+  int meshDiv = 0;       // 渲染网格细分数（可能=1024）
+  int vertexCount = 0;   // 渲染顶点数 = meshDiv²（vertexBuffer大小）
+  int physDiv = 0;       // 物理网格细分数（≤meshDiv，全图模式时子采样）
+  int particleCount = 0; // 物理质点数 = physDiv²
 
-    std::vector<SoftBodyCurve> curves;
-    bool active = false;
-    bool fullMeshMode = false; // 无曲线时: 整张图片mesh作为柔体(布料效果)
-    bool hybridMode = false;   // 有曲线+布料开关开: 曲线区域柔体 + 曲线外布料同时运行
-    bool applyImpulse = false; // 仅切图/首次加载时为true, 线框编辑触发的rebuild为false
+  std::vector<SoftBodyCurve> curves;
+  bool active = false;
+  bool fullMeshMode = false; // 无曲线时: 整张图片mesh作为布料(全图布料效果)
+  bool hybridMode =
+      false; // 有曲线+全图布料开关开: 曲线区域布料 + 曲线外全图布料同时运行
+  bool applyImpulse =
+      false; // 仅切图/首次加载时为true, 线框编辑触发的rebuild为false
 
-    std::vector<SBParticle> particles;  // [particleCount]
-    std::vector<SBConstraint> constraints;
-    std::vector<int> activeIndices;
+  std::vector<SBParticle> particles; // [particleCount]
+  std::vector<SBConstraint> constraints;
+  std::vector<int> activeIndices;
 
-    std::vector<float> vertexBuffer;  // [ndcX,ndcY,0,u,v]*vertexCount
+  std::vector<float> vertexBuffer; // [ndcX,ndcY,0,u,v]*vertexCount
 
-    // mesh UV ↔ 图片归一化坐标 转换参数
-    // mesh UV [0,1] 覆盖 图片+阴影区域；图片实际占 mesh UV [imgMinX, imgMaxX]
-    float imgMinX = 0.0f, imgMaxX = 1.0f;
-    float imgMinY = 0.0f, imgMaxY = 1.0f;
+  // mesh UV ↔ 图片归一化坐标 转换参数
+  // mesh UV [0,1] 覆盖 图片+阴影区域；图片实际占 mesh UV [imgMinX, imgMaxX]
+  float imgMinX = 0.0f, imgMaxX = 1.0f;
+  float imgMinY = 0.0f, imgMaxY = 1.0f;
 
-    void rebuild(int meshDiv);
-    void rebuildFullMesh();
-    void rebuildHybrid(int div);
-    void setCurves(const std::vector<struct BezierCurve>& inCurves);
-    void setImageBounds(float minX, float maxX, float minY, float maxY);
-    void update(float dt, float imageVelX, float imageVelY, float mouseU = -1.0f, float mouseV = -1.0f);
-    void poke(float normU, float normV, float strength);
-    void pokeDepth(float normU, float normV, float impulse);
-    // 右键拖拽质点 (overlay隐藏时) — 范围柔性拖动
-    int  grabNearest(float normU, float normV, float maxRadius);
-    void dragGrabbed(float normU, float normV);
-    void releaseGrabbed();
-    // 拖拽状态
-    int  draggedIdx = -1;       // 中心质点索引
-    float dragCenterU = 0;      // 抓取时的归一化UV
-    float dragCenterV = 0;
-    // 布料模式4个锚点索引(固定点)
-    int clothAnchors[4] = {-1, -1, -1, -1};
-    // 布料拖拽: 上一帧的累计位移(物理坐标), 用于实时更新rest
-    float clothDragLastX = 0;
-    float clothDragLastY = 0;
-    void reset();
-    void clear();
-    void initFlatMesh();
-    float maxDisplacement() const;
-    void computeRenderVertices();
-    void computeDomeZ();
-    void resolveCollisions();
+  void rebuild(int meshDiv);
+  void rebuildFullMesh();
+  void rebuildHybrid(int div);
+  void setCurves(const std::vector<struct BezierCurve> &inCurves);
+  void setImageBounds(float minX, float maxX, float minY, float maxY);
+  void update(float dt, float imageVelX, float imageVelY, float mouseU = -1.0f,
+              float mouseV = -1.0f);
+  void poke(float normU, float normV, float strength);
+  void pokeDepth(float normU, float normV, float impulse);
+  // 右键拖拽质点 (overlay隐藏时) — 范围柔性拖动
+  int grabNearest(float normU, float normV, float maxRadius);
+  void dragGrabbed(float normU, float normV);
+  void releaseGrabbed();
+  // 拖拽状态
+  int draggedIdx = -1;   // 中心质点索引
+  float dragCenterU = 0; // 抓取时的归一化UV
+  float dragCenterV = 0;
+  // 全图布料模式4个锚点索引(固定点)
+  int clothAnchors[4] = {-1, -1, -1, -1};
+  // 全图布料拖拽: 上一帧的累计位移(物理坐标), 用于实时更新rest
+  float clothDragLastX = 0;
+  float clothDragLastY = 0;
+  void reset();
+  void clear();
+  void initFlatMesh();
+  float maxDisplacement() const;
+  void computeRenderVertices();
+  void computeDomeZ();
+  void resolveCollisions();
 };
 
 extern SoftBodyDeformer g_softbody;
 
-bool pointInPolygon(float x, float y, const std::vector<ImVec2>& polygon);
+bool pointInPolygon(float x, float y, const std::vector<ImVec2> &polygon);

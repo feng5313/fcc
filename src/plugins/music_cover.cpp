@@ -577,3 +577,14 @@ bool MusicCover::getPixels(const uint8_t** outPx, int* outW, int* outH) {
     *outH = item.decH;
     return true;
 }
+
+bool MusicCover::getRawData(const uint8_t** outData, int* outSize) const {
+    if (!outData || !outSize) return false;
+    if (m_idx < 0 || m_idx >= (int)m_items.size()) return false;
+    const auto& item = m_items[m_idx];
+    if (item.source != Source::EMBEDDED) return false;
+    if (item.rawData.empty()) return false;
+    *outData = item.rawData.data();
+    *outSize = (int)item.rawData.size();
+    return true;
+}

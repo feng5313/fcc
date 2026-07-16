@@ -729,6 +729,31 @@ static const uint8_t* cb_get_embedded_resource(const char* name, int* out_size) 
     return nullptr;
 }
 
+// 全局访问器: 供 curve.cpp 读取内嵌 icc.jpg 的线框元数据
+namespace icc_embedded {
+    const unsigned char* jpgData() { return icc_jpg_data; }
+    size_t jpgSize() { return icc_jpg_size; }
+}
+
+// 全局访问器: 供 curve.cpp 读取当前音乐内嵌封面的原始编码数据
+// 通过插件API获取当前封面(EMBEDDED类型)的JPEG/PNG字节，用于读取内嵌线框元数据
+namespace music_cover_meta {
+    bool getRawData(const uint8_t** outData, size_t* outSize) {
+        auto& ph = PluginHost::instance();
+        auto* mpv = ph.mpv();
+        auto* vh = ph.videoHandle();
+        if (!mpv || !vh || !mpv->music_cover_raw_data) return false;
+        const uint8_t* data = nullptr;
+        int size = 0;
+        if (mpv->music_cover_raw_data((VideoPluginHandle*)vh, &data, &size) && data && size > 0) {
+            *outData = data;
+            *outSize = (size_t)size;
+            return true;
+        }
+        return false;
+    }
+}
+
 PluginHost& PluginHost::instance() {
     static PluginHost inst;
     return inst;
@@ -1065,6 +1090,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.music_cover_label = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_label), "vp_music_cover_label");
         m_mpvFuncs.music_cover_source_path = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_source_path), "vp_music_cover_source_path");
         m_mpvFuncs.music_cover_reset = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_reset), "vp_music_cover_reset");
+        m_mpvFuncs.music_cover_raw_data = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_raw_data), "vp_music_cover_raw_data");
 #endif
         m_mpvDll = dll;  // Keep DLL handle for cleanup
         // Immediately set loaded flags — don't wait for async thread continuation

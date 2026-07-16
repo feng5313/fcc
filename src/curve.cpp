@@ -12,6 +12,26 @@
 #include <sstream>
 #include <string>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+// 访问程序内嵌 icc.jpg 的数据 (定义在 icc_jpg.h, 由 plugin_host.cpp 提供)
+// 用于音乐模式下从内嵌默认封面读取线框元数据
+namespace icc_embedded {
+    const unsigned char* jpgData();
+    size_t jpgSize();
+}
+
+// 访问当前音乐内嵌封面的原始编码数据 (由 plugin_host.cpp 提供)
+// 用于音乐模式下从内嵌封面图片(如ID3v2/FLAC中提取的JPEG/PNG)读取线框元数据
+namespace music_cover_meta {
+    bool getRawData(const uint8_t** outData, size_t* outSize);
+}
+
 namespace fs = std::filesystem;
 
 // ============================================================================
@@ -173,6 +193,12 @@ void OverlayState::cutCurves() {
 
 using json = nlohmann::json;
 
+// 将 float 四舍五入到6位小数（以double精度运算），用于紧凑JSON序列化
+// 避免 nlohmann/json 默认输出完整float精度(~18字符)，导致JPEG APP2段超限
+static double round6(float v) {
+  return std::round((double)v * 1e6) / 1e6;
+}
+
 // 提取目录路径（不含文件名）
 static std::string getDir(const std::string &path) {
   size_t pos = path.find_last_of("\\/");
@@ -199,7 +225,7 @@ static json curvesToJsonObj(const std::vector<BezierCurve> &curves) {
   for (const auto &c : curves) {
     json anchors = json::array();
     for (const auto &a : c.anchors)
-      anchors.push_back({a.x, a.y});
+      anchors.push_back({round6(a.x), round6(a.y)});
     arr.push_back({{"anchors", anchors}});
   }
   return arr;
@@ -299,6 +325,14 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
     return;
   }
   f << root.dump(2);
+  // 设置隐藏属性，避免在文件管理器中干扰用户
+#ifdef _WIN32
+  SetFileAttributesW(fs::path(fs::u8path(jsonPath)).wstring().c_str(),
+                     FILE_ATTRIBUTE_HIDDEN);
+#else
+  std::error_code ec;
+  fs::permissions(fs::u8path(jsonPath), fs::perms::hidden, fs::perm_options::add, ec);
+#endif
   dbgPrint("[Overlay] saveToJson: wrote %s\n", jsonPath.c_str());
 }
 
@@ -428,6 +462,13 @@ void OverlayState::save(const std::string &imagePath) const {
   if (imagePath.empty())
     return;
 
+  // 内嵌封面(overlay key含'#'): 文件路径不存在，直接使用 .icc.json
+  bool isEmbeddedKey = imagePath.find('#') != std::string::npos;
+  if (isEmbeddedKey) {
+    saveToJson(imagePath);
+    return;
+  }
+
   if (image_meta::supportsMetadata(imagePath)) {
     // 元数据模式: 只保存当前图片的数据
     int rotation = 0;
@@ -458,6 +499,8 @@ void OverlayState::save(const std::string &imagePath) const {
                              imagePath == currentImage ? &redoStack : nullptr);
     if (!image_meta::writeMeta(imagePath, json)) {
       dbgPrint("[元数据] 写入失败, 回退到 .icc.json: %s\n", imagePath.c_str());
+      // 清除图片中残留的旧元数据，避免下次load读到过期数据
+      image_meta::writeMeta(imagePath, "{}");
       saveToJson(imagePath);
     }
   } else {
@@ -476,7 +519,98 @@ void OverlayState::load(const std::string &imagePath) {
   undoStack.clear();
   redoStack.clear();
 
-  // 1. 尝试从图片元数据读取
+  // 检查是否为内嵌封面 (overlay key含'#', 如 musicPath#CoverLabel 或 musicPath#icc.png)
+  bool isEmbedded = false;
+  std::string embeddedLabel;
+  {
+    size_t pos = imagePath.find('#');
+    if (pos != std::string::npos) {
+      isEmbedded = true;
+      embeddedLabel = imagePath.substr(pos + 1);
+    }
+  }
+
+  // 1a. 内嵌封面: .icc.json优先(用户编辑), 内嵌元数据回退(出厂默认)
+  if (isEmbedded) {
+    // 先检查 .icc.json 是否有当前图片的数据（用户编辑过的数据存这里）
+    bool hasJsonData = false;
+    {
+      std::string jsonPath = getIccJsonPath(imagePath);
+      std::string fname = getFilename(imagePath);
+      std::ifstream jf(fs::u8path(jsonPath));
+      if (jf) {
+        json jroot;
+        try { jf >> jroot; } catch(...) {}
+        if (jroot.is_object() && jroot.contains("images") && jroot["images"].is_object()) {
+          // fname 形如 "song.mp3#icc.png"
+          hasJsonData = jroot["images"].contains(fname);
+        }
+      }
+    }
+
+    if (hasJsonData) {
+      // .icc.json 有数据 → 用户编辑优先
+      dbgPrint("[元数据] 内嵌封面'%s': 使用.icc.json(用户编辑)\n", embeddedLabel.c_str());
+      loadFromJson(imagePath);
+      return;
+    }
+
+    // .icc.json 无数据 → 从内嵌元数据读取(出厂默认)
+    const uint8_t *data = nullptr;
+    size_t size = 0;
+
+    if (embeddedLabel == "icc.png") {
+      // 程序内嵌 icc.jpg
+      data = icc_embedded::jpgData();
+      size = icc_embedded::jpgSize();
+      dbgPrint("[元数据] 内嵌icc.png: data=%p size=%zu\n", (void*)data, size);
+    } else {
+      // 音乐文件内嵌封面 — 通过插件API获取当前封面的原始编码数据
+      bool ok = music_cover_meta::getRawData(&data, &size);
+      dbgPrint("[元数据] 内嵌封面'%s': getRawData=%d data=%p size=%zu\n",
+               embeddedLabel.c_str(), ok, (void*)data, size);
+    }
+
+    if (data && size > 0) {
+      std::string meta = image_meta::readMetaFromMemory(data, size);
+      dbgPrint("[元数据] readMetaFromMemory: meta.size()=%zu%s\n", meta.size(),
+               meta.empty() ? " (EMPTY)" : "");
+      if (!meta.empty() && meta != "{}") {
+        int rotation = 0;
+        bool hasRotation = false;
+        std::vector<BezierCurve> curves;
+        std::vector<std::vector<BezierCurve>> undoHist, redoHist;
+        if (parseSingleImageMeta(meta, rotation, hasRotation, curves, &undoHist,
+                                 &redoHist)) {
+          bool hasData = hasRotation || !curves.empty() || !undoHist.empty() ||
+                         !redoHist.empty();
+          if (hasData) {
+            dbgPrint("[元数据] 内嵌封面'%s': 从元数据加载成功 (curves=%zu undo=%zu)\n",
+                     embeddedLabel.c_str(), curves.size(), undoHist.size());
+            if (hasRotation && rotations) {
+              (*rotations)[imagePath] = rotation;
+              std::string rawKey = imagePath;
+              for (auto &c : rawKey)
+                if (c == '/')
+                  c = '\\';
+              (*rotations)[rawKey] = rotation;
+            }
+            if (!curves.empty()) {
+              imageCurves[imagePath] = std::move(curves);
+            }
+            undoStack = std::move(undoHist);
+            redoStack = std::move(redoHist);
+            return;
+          }
+        }
+      }
+    }
+    // 内嵌元数据也无数据 → 最后回退到 .icc.json
+    loadFromJson(imagePath);
+    return;
+  }
+
+  // 1b. 普通文件: 尝试从图片元数据读取
   if (image_meta::supportsMetadata(imagePath)) {
     std::string meta = image_meta::readMeta(imagePath);
     if (!meta.empty()) {
@@ -486,20 +620,26 @@ void OverlayState::load(const std::string &imagePath) {
       std::vector<std::vector<BezierCurve>> undoHist, redoHist;
       if (parseSingleImageMeta(meta, rotation, hasRotation, curves, &undoHist,
                                &redoHist)) {
-        if (hasRotation && rotations) {
-          (*rotations)[imagePath] = rotation;
-          std::string rawKey = imagePath;
-          for (auto &c : rawKey)
-            if (c == '/')
-              c = '\\';
-          (*rotations)[rawKey] = rotation;
+        // 元数据为空（如 {}）说明数据已迁移到 .icc.json
+        bool hasData = hasRotation || !curves.empty() || !undoHist.empty() ||
+                       !redoHist.empty();
+        if (hasData) {
+          if (hasRotation && rotations) {
+            (*rotations)[imagePath] = rotation;
+            std::string rawKey = imagePath;
+            for (auto &c : rawKey)
+              if (c == '/')
+                c = '\\';
+            (*rotations)[rawKey] = rotation;
+          }
+          if (!curves.empty()) {
+            imageCurves[imagePath] = std::move(curves);
+          }
+          undoStack = std::move(undoHist);
+          redoStack = std::move(redoHist);
+          return;
         }
-        if (!curves.empty()) {
-          imageCurves[imagePath] = std::move(curves);
-        }
-        undoStack = std::move(undoHist);
-        redoStack = std::move(redoHist);
-        return;
+        // 元数据无数据，继续尝试 .icc.json
       }
     }
   }

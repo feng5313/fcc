@@ -121,14 +121,15 @@ static std::string jpegReadMeta(const std::vector<uint8_t>& data) {
 }
 
 static std::vector<uint8_t> jpegWriteMeta(const std::vector<uint8_t>& src, const std::string& meta) {
-    if (src.size() < 4 || src[0] != 0xFF || src[1] != 0xD8) return src;
+    if (src.size() < 4 || src[0] != 0xFF || src[1] != 0xD8) return src;  // 非JPEG，原样返回
 
     // Build the new APP2 segment
     // segLen = 2 (length field) + 8 (magic) + meta.size()
+    // JPEG APP2 segment length is uint16_t, max 65533 bytes payload
     size_t metaLen = meta.size();
-    if (metaLen > 65000) {
-        dbgPrint("[元数据] JPEG meta过大: %zu bytes, 跳过\n", metaLen);
-        return src;
+    if (metaLen > 65533 - 8) {
+        dbgPrint("[元数据] JPEG meta过大: %zu bytes (max %zu), 无法嵌入\n", metaLen, 65533 - 8);
+        return {};  // 返回空 → writeMeta返回false → 调用方回退到.icc.json
     }
     uint16_t segLen = (uint16_t)(2 + 8 + metaLen);
 
@@ -325,14 +326,23 @@ static std::vector<uint8_t> pngWriteMeta(const std::vector<uint8_t>& src, const 
 std::string readMeta(const std::string& imagePath) {
     std::vector<uint8_t> data;
     if (!readFileAll(imagePath, data)) return "";
+    return readMetaFromMemory(data.data(), data.size());
+}
+
+std::string readMetaFromMemory(const uint8_t* data, size_t size) {
+    if (!data || size < 2) return "";
 
     // JPEG
-    if (data.size() >= 2 && data[0] == 0xFF && data[1] == 0xD8)
-        return jpegReadMeta(data);
+    if (data[0] == 0xFF && data[1] == 0xD8) {
+        std::vector<uint8_t> vec(data, data + size);
+        return jpegReadMeta(vec);
+    }
 
     // PNG
-    if (data.size() >= 8 && memcmp(data.data(), PNG_SIG, 8) == 0)
-        return pngReadMeta(data);
+    if (size >= 8 && memcmp(data, PNG_SIG, 8) == 0) {
+        std::vector<uint8_t> vec(data, data + size);
+        return pngReadMeta(vec);
+    }
 
     return "";
 }

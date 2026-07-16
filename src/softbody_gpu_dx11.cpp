@@ -1,5 +1,5 @@
 // ============================================================================
-// softbody_gpu_dx11.cpp — GPU柔体物理引擎 (DX11 Compute Shader)
+// softbody_gpu_dx11.cpp — GPU布料物理引擎 (DX11 Compute Shader)
 //
 // 核心技术:
 //   1. 粒子数据全部驻留GPU显存 (RWStructuredBuffer)
@@ -10,16 +10,16 @@
 // ============================================================================
 #ifdef ICC_USE_DX11
 
-#include "softbody_gpu.h"
 #include "dx11_context.h"
 #include "log.h"
+#include "softbody_gpu.h"
 
-#include <d3d11.h>
-#include <d3dcompiler.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <cmath>
-#include <algorithm>
+#include <d3d11.h>
+#include <d3dcompiler.h>
 #include <vector>
 
 namespace sbgpu {
@@ -27,14 +27,16 @@ namespace sbgpu {
 GPUState g_gpuState;
 
 // 通用float4结构
-struct f4 { float x, y, z, w; };
+struct f4 {
+  float x, y, z, w;
+};
 
 // ============================================================================
 // HLSL Compute Shaders
 // ============================================================================
 
 // CS1: Verlet积分 — 1线程/活跃粒子 + GPU端交互(poke/drag)
-static const char* kCS_Verlet = R"HLSL(
+static const char *kCS_Verlet = R"HLSL(
 cbuffer CB : register(b0) {
     float4 p0;   // dt2, damping, gravity, springK_eff
     float4 p1;   // dragEff_base, imageVelX, imageVelY, domeHeight
@@ -79,9 +81,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float mass = 1.0 / pos.w;
     float scale = p5.y; // sbScale
 
-    // 混合模式: 曲线和布料有各自的damping
+    // 混合模式: 曲线和全图布料有各自的damping
     int mode = (int)(p3.x + 0.5);  // 0=curve, 1=cloth-only, 2=hybrid
-    float dampFactor = p0.y;  // 默认=布料damping
+    float dampFactor = p0.y;  // 默认=全图布料damping
     if (mode == 2 && bf > 0.0) dampFactor = p6.y;  // 曲线damping
 
     // Verlet velocity with damping
@@ -92,7 +94,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float2 acc;
 
     if (mode == 2) {
-        // 混合模式: bf>0=曲线内, bf<0=布料(上传时取负)
+        // 混合模式: bf>0=曲线内, bf<0=全图布料(上传时取负)
         bool isCurve = (bf > 0.0);
         float realBf = abs(bf);
         float dragEff2 = p1.x * realBf;
@@ -104,12 +106,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
             acc.x = -kCurve * (pos.x - restXY.x) / mass - p1.y * dragEff2;
             acc.y = -kCurve * (pos.y - restXY.y) / mass + g - p1.z * dragEff2;
         } else {
-            // 布料: 标准弹簧
+            // 全图布料: 标准弹簧
             acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
             acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
         }
     } else if (mode == 1) {
-        // 纯布料: 无重力, 只弹簧+阻尼
+        // 纯全图布料: 无重力, 只弹簧+阻尼
         float dragEff2 = p1.x * bf;
         acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
         acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
@@ -123,8 +125,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
     // ================================================================
     // 微风力 — 持续力, 每个substep都施加
-    // 仅对柔体(曲线)粒子生效, 不影响布料粒子
-    // mode: 0=曲线, 1=纯布料, 2=混合(bf>0=曲线, bf<0=布料)
+    // 仅对布料(曲线)粒子生效, 不影响全图布料粒子
+    // mode: 0=曲线, 1=纯全图布料, 2=混合(bf>0=曲线, bf<0=全图布料)
     // 力→加速度: a = F * invMass, 通过Verlet: newPos += a * dt²
     // ================================================================
     float2 rawVel = vel + acc * p0.x;
@@ -177,12 +179,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
     // impulse/strength参数单位=米(物理位移), 方向用归一化坐标
     // ================================================================
     // GPU端交互力
-    // type编码: 1=pokeDepth布料, 2=drag布料, 3=poke布料
+    // type编码: 1=pokeDepth全图布料, 2=drag全图布料, 3=poke全图布料
     //          11=pokeDepth曲线, 12=drag曲线, 13=poke曲线
     // 混合模式区域隔离:
-    //   曲线交互(1x): 只影响曲线粒子(bf>0), 绝不直接影响布料(bf<0)
-    //   布料交互(0x): 影响布料(bf<0) + 曲线边缘(absBf<=0.6), 通过PBD单向传播到柔体
-    //   单向PBD: 布料可带动柔体, 柔体不可带动布料
+    //   曲线交互(1x): 只影响曲线粒子(bf>0), 绝不直接影响全图布料(bf<0)
+    //   全图布料交互(0x): 影响全图布料(bf<0) + 曲线边缘(absBf<=0.6), 通过PBD单向传播到布料
+    //   单向PBD: 全图布料可带动布料, 布料不可带动全图布料
     // ================================================================
     int iType = (int)p3.y;
     bool allowInteract = (iType > 0);
@@ -192,7 +194,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         int areaCode = iType / 10;
         // 曲线交互: 只影响曲线粒子
         if (areaCode == 1 && !isCurveParticle) allowInteract = false;
-        // 布料交互: 影响布料 + 曲线边缘(absBf<=0.6), 跳过曲线内部
+        // 全图布料交互: 影响全图布料 + 曲线边缘(absBf<=0.6), 跳过曲线内部
         if (areaCode == 0 && isCurveParticle && absBf > 0.6) allowInteract = false;
     }
 
@@ -279,7 +281,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
 // CS2: PBD距离约束 — 1线程/约束
 // 调用者保证同一次dispatch内的约束无共享粒子
-static const char* kCS_PBD = R"HLSL(
+static const char *kCS_PBD = R"HLSL(
 cbuffer CB : register(b0) {
     float4 p0;   // dt2, damping, gravity, springK_eff
     float4 p1;   // dragEff_base, imageVelX, imageVelY, domeHeight
@@ -287,10 +289,10 @@ cbuffer CB : register(b0) {
     float4 p3;   // fullMeshMode, particleCount, sbScale, pad3
 };
 cbuffer CBPBD : register(b1) {
-    float g_kcorr;           // 布料 Muller stiffness correction
-    float g_kcorrCurve;      // 柔体 Muller stiffness correction
-    float g_maxStretchSB;    // 柔体最大拉伸倍率
-    float g_maxStretchCloth; // 布料最大拉伸倍率
+    float g_kcorr;           // 全图布料 Muller stiffness correction
+    float g_kcorrCurve;      // 布料 Muller stiffness correction
+    float g_maxStretchSB;    // 布料最大拉伸倍率
+    float g_maxStretchCloth; // 全图布料最大拉伸倍率
     uint g_startIdx;         // 起始约束索引
     uint g_count;            // 约束数量
 };
@@ -317,16 +319,16 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float dist = sqrt(dx*dx + dy*dy);
     if (dist < 1e-10) return;
 
-    // 混合模式单向约束: z=0(布料,bf<0)永远不被z≠0(柔体,bf>0)通过PBD带动
-    // 但z≠0可以被z=0带动(拖布料→带动柔体)
+    // 混合模式单向约束: z=0(全图布料,bf<0)永远不被z≠0(布料,bf>0)通过PBD带动
+    // 但z≠0可以被z=0带动(拖全图布料→带动布料)
     float wa = pa.w;
     float wb = pb.w;
     int mode = (int)(p3.x + 0.5);
     if (mode == 2) {
         bool aIsCloth = (pa.z < 0.0);
         bool bIsCloth = (pb.z < 0.0);
-        if (aIsCloth && !bIsCloth) wa = 0.0;      // 布料不被柔体带动
-        else if (bIsCloth && !aIsCloth) wb = 0.0;  // 布料不被柔体带动
+        if (aIsCloth && !bIsCloth) wa = 0.0;      // 全图布料不被布料带动
+        else if (bIsCloth && !aIsCloth) wb = 0.0;  // 全图布料不被布料带动
     }
     float wSumDir = wa + wb;
     if (wSumDir < 1e-10) return;
@@ -356,13 +358,13 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
 
     // PBD刚度: 混合模式下根据粒子类型选择kcorr
-    // bf>0=柔体粒子, bf<0=布料粒子
+    // bf>0=布料粒子, bf<0=全图布料粒子
     float kEff = g_kcorr;
     if (mode == 2) {
         bool aIsCloth2 = (pa.z < 0.0);
         bool bIsCloth2 = (pb.z < 0.0);
-        if (!aIsCloth2 && !bIsCloth2) kEff = g_kcorrCurve;       // 柔体-柔体
-        else if (aIsCloth2 && bIsCloth2) kEff = g_kcorr;          // 布料-布料
+        if (!aIsCloth2 && !bIsCloth2) kEff = g_kcorrCurve;       // 布料-布料
+        else if (aIsCloth2 && bIsCloth2) kEff = g_kcorr;          // 全图布料-全图布料
         else kEff = (g_kcorr + g_kcorrCurve) * 0.5;               // 混合边界取平均
     }
 
@@ -376,7 +378,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
 )HLSL";
 
 // CS3: 渲染输出 — 物理坐标→NDC, z=预计算domeZ(从bufDomeZ直接读取)
-static const char* kCS_Render = R"HLSL(
+static const char *kCS_Render = R"HLSL(
 cbuffer CB : register(b0) {
     float4 p0; float4 p1; float4 p2; float4 p3;
 };
@@ -414,7 +416,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
 )HLSL";
 
 // CS3b: 全图布料双线性插值输出 (混合模式: physDiv < meshDiv)
-static const char* kCS_RenderBilinear = R"HLSL(
+static const char *kCS_RenderBilinear = R"HLSL(
 cbuffer CB : register(b0) {
     float4 p0; float4 p1; float4 p2; float4 p3;
 };
@@ -484,37 +486,37 @@ void main(uint3 tid : SV_DispatchThreadID) {
 // ============================================================================
 // DX11 资源
 // ============================================================================
-static ID3D11ComputeShader* s_csVerlet = nullptr;
-static ID3D11ComputeShader* s_csPBD = nullptr;
-static ID3D11ComputeShader* s_csRender = nullptr;
-static ID3D11ComputeShader* s_csRenderBilinear = nullptr;
+static ID3D11ComputeShader *s_csVerlet = nullptr;
+static ID3D11ComputeShader *s_csPBD = nullptr;
+static ID3D11ComputeShader *s_csRender = nullptr;
+static ID3D11ComputeShader *s_csRenderBilinear = nullptr;
 
-static ID3D11Buffer* s_bufPos = nullptr;
-static ID3D11Buffer* s_bufPrev = nullptr;
-static ID3D11Buffer* s_bufCon = nullptr;
-static ID3D11Buffer* s_bufRender = nullptr;
+static ID3D11Buffer *s_bufPos = nullptr;
+static ID3D11Buffer *s_bufPrev = nullptr;
+static ID3D11Buffer *s_bufCon = nullptr;
+static ID3D11Buffer *s_bufRender = nullptr;
 
-static ID3D11UnorderedAccessView* s_uavPos = nullptr;
-static ID3D11UnorderedAccessView* s_uavPrev = nullptr;
-static ID3D11UnorderedAccessView* s_uavRender = nullptr;
-static ID3D11ShaderResourceView* s_srvPos = nullptr;
-static ID3D11ShaderResourceView* s_srvPrev = nullptr;
-static ID3D11ShaderResourceView* s_srvCon = nullptr;
-static ID3D11ShaderResourceView* s_srvRender = nullptr;
-static ID3D11Buffer* s_bufDome = nullptr;
-static ID3D11ShaderResourceView* s_srvDome = nullptr;
+static ID3D11UnorderedAccessView *s_uavPos = nullptr;
+static ID3D11UnorderedAccessView *s_uavPrev = nullptr;
+static ID3D11UnorderedAccessView *s_uavRender = nullptr;
+static ID3D11ShaderResourceView *s_srvPos = nullptr;
+static ID3D11ShaderResourceView *s_srvPrev = nullptr;
+static ID3D11ShaderResourceView *s_srvCon = nullptr;
+static ID3D11ShaderResourceView *s_srvRender = nullptr;
+static ID3D11Buffer *s_bufDome = nullptr;
+static ID3D11ShaderResourceView *s_srvDome = nullptr;
 static int s_domeCount = 0;
-static ID3D11Buffer* s_bufDomeZ = nullptr;
-static ID3D11ShaderResourceView* s_srvDomeZ = nullptr;
+static ID3D11Buffer *s_bufDomeZ = nullptr;
+static ID3D11ShaderResourceView *s_srvDomeZ = nullptr;
 
-static ID3D11Buffer* s_cbufParams = nullptr;
-static ID3D11Buffer* s_cbufPBD = nullptr;
+static ID3D11Buffer *s_cbufParams = nullptr;
+static ID3D11Buffer *s_cbufPBD = nullptr;
 
 static int s_maxParticles = 0;
 static int s_maxConstraints = 0;
 static int s_bufRenderSize = 0;
 static bool s_gpuReady = false;
-static ID3D11Buffer* s_stagingBuf = nullptr;
+static ID3D11Buffer *s_stagingBuf = nullptr;
 static int s_stagingSize = 0;
 
 // 约束着色信息: colorStarts[c] = 约束缓冲中的起始索引, colorCounts[c] = 数量
@@ -525,488 +527,637 @@ static int s_numColors = 0;
 // ============================================================================
 // 工具函数
 // ============================================================================
-static ID3D11ComputeShader* compileCS(const char* src) {
-    ID3DBlob* blob = nullptr;
-    if (!dx11CompileShader(src, "main", "cs_5_0", &blob)) return nullptr;
-    ID3D11ComputeShader* cs = nullptr;
-    g_dx11.device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &cs);
-    blob->Release();
-    return cs;
+static ID3D11ComputeShader *compileCS(const char *src) {
+  ID3DBlob *blob = nullptr;
+  if (!dx11CompileShader(src, "main", "cs_5_0", &blob))
+    return nullptr;
+  ID3D11ComputeShader *cs = nullptr;
+  g_dx11.device->CreateComputeShader(blob->GetBufferPointer(),
+                                     blob->GetBufferSize(), nullptr, &cs);
+  blob->Release();
+  return cs;
 }
 
-static ID3D11Buffer* createSB(UINT count, UINT stride) {
-    D3D11_BUFFER_DESC bd = {};
-    bd.ByteWidth = count * stride;
-    bd.Usage = D3D11_USAGE_DEFAULT;
-    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
-    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-    bd.StructureByteStride = stride;
-    ID3D11Buffer* buf = nullptr;
-    g_dx11.device->CreateBuffer(&bd, nullptr, &buf);
-    return buf;
+static ID3D11Buffer *createSB(UINT count, UINT stride) {
+  D3D11_BUFFER_DESC bd = {};
+  bd.ByteWidth = count * stride;
+  bd.Usage = D3D11_USAGE_DEFAULT;
+  bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+  bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+  bd.StructureByteStride = stride;
+  ID3D11Buffer *buf = nullptr;
+  g_dx11.device->CreateBuffer(&bd, nullptr, &buf);
+  return buf;
 }
 
-static ID3D11UnorderedAccessView* createUAV(ID3D11Buffer* buf) {
-    D3D11_BUFFER_DESC bd; buf->GetDesc(&bd);
-    D3D11_UNORDERED_ACCESS_VIEW_DESC d = {};
-    d.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-    d.Buffer.NumElements = bd.ByteWidth / bd.StructureByteStride;
-    ID3D11UnorderedAccessView* uav = nullptr;
-    g_dx11.device->CreateUnorderedAccessView(buf, &d, &uav);
-    return uav;
+static ID3D11UnorderedAccessView *createUAV(ID3D11Buffer *buf) {
+  D3D11_BUFFER_DESC bd;
+  buf->GetDesc(&bd);
+  D3D11_UNORDERED_ACCESS_VIEW_DESC d = {};
+  d.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+  d.Buffer.NumElements = bd.ByteWidth / bd.StructureByteStride;
+  ID3D11UnorderedAccessView *uav = nullptr;
+  g_dx11.device->CreateUnorderedAccessView(buf, &d, &uav);
+  return uav;
 }
 
-static ID3D11ShaderResourceView* createSRV(ID3D11Buffer* buf) {
-    D3D11_BUFFER_DESC bd; buf->GetDesc(&bd);
-    D3D11_SHADER_RESOURCE_VIEW_DESC d = {};
-    d.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-    d.Buffer.NumElements = bd.ByteWidth / bd.StructureByteStride;
-    ID3D11ShaderResourceView* srv = nullptr;
-    g_dx11.device->CreateShaderResourceView(buf, &d, &srv);
-    return srv;
+static ID3D11ShaderResourceView *createSRV(ID3D11Buffer *buf) {
+  D3D11_BUFFER_DESC bd;
+  buf->GetDesc(&bd);
+  D3D11_SHADER_RESOURCE_VIEW_DESC d = {};
+  d.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+  d.Buffer.NumElements = bd.ByteWidth / bd.StructureByteStride;
+  ID3D11ShaderResourceView *srv = nullptr;
+  g_dx11.device->CreateShaderResourceView(buf, &d, &srv);
+  return srv;
 }
 
 // ============================================================================
 // initGPU
 // ============================================================================
 bool initGPU() {
-    if (s_gpuReady) return true;
-    if (!g_dx11.device) return false;
-
-    s_csVerlet = compileCS(kCS_Verlet);
-    s_csPBD = compileCS(kCS_PBD);
-    s_csRender = compileCS(kCS_Render);
-    s_csRenderBilinear = compileCS(kCS_RenderBilinear);
-    if (!s_csVerlet || !s_csPBD || !s_csRender || !s_csRenderBilinear) {
-        dbgPrint("[GPU柔体] CS编译失败\n");
-        return false;
-    }
-
-    D3D11_BUFFER_DESC cbd = {};
-    cbd.Usage = D3D11_USAGE_DYNAMIC;
-    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    cbd.ByteWidth = 144; // 9 float4 (p0~p8)
-    g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufParams);
-    cbd.ByteWidth = 32; // CBPBD: kcorr, maxStretchSB, maxStretchCloth, start, count + pad
-    g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufPBD);
-
-    s_gpuReady = true;
-    dbgPrint("[GPU柔体] DX11 Compute Shader 初始化成功\n");
+  if (s_gpuReady)
     return true;
+  if (!g_dx11.device)
+    return false;
+
+  s_csVerlet = compileCS(kCS_Verlet);
+  s_csPBD = compileCS(kCS_PBD);
+  s_csRender = compileCS(kCS_Render);
+  s_csRenderBilinear = compileCS(kCS_RenderBilinear);
+  if (!s_csVerlet || !s_csPBD || !s_csRender || !s_csRenderBilinear) {
+    dbgPrint("[GPU布料] CS编译失败\n");
+    return false;
+  }
+
+  D3D11_BUFFER_DESC cbd = {};
+  cbd.Usage = D3D11_USAGE_DYNAMIC;
+  cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+  cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+  cbd.ByteWidth = 144; // 9 float4 (p0~p8)
+  g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufParams);
+  cbd.ByteWidth =
+      32; // CBPBD: kcorr, maxStretchSB, maxStretchCloth, start, count + pad
+  g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufPBD);
+
+  s_gpuReady = true;
+  dbgPrint("[GPU布料] DX11 Compute Shader 初始化成功\n");
+  return true;
 }
 
 // ============================================================================
 // uploadParticles + uploadConstraints
 // ============================================================================
-void uploadParticles(const GPUParticleInit* particles, int count,
-                     int gridDiv, int physDiv, bool fullMeshMode) {
-    if (!s_gpuReady && !initGPU()) return;
+void uploadParticles(const GPUParticleInit *particles, int count, int gridDiv,
+                     int physDiv, bool fullMeshMode) {
+  if (!s_gpuReady && !initGPU())
+    return;
 
-    int need = fullMeshMode ? (physDiv * physDiv) : (gridDiv * gridDiv);
+  int need = fullMeshMode ? (physDiv * physDiv) : (gridDiv * gridDiv);
 
-    if (need > s_maxParticles) {
-        if (s_bufPos) { s_bufPos->Release(); s_bufPos = nullptr; }
-        if (s_bufPrev) { s_bufPrev->Release(); s_bufPrev = nullptr; }
-        if (s_uavPos) { s_uavPos->Release(); s_uavPos = nullptr; }
-        if (s_uavPrev) { s_uavPrev->Release(); s_uavPrev = nullptr; }
-        if (s_srvPos) { s_srvPos->Release(); s_srvPos = nullptr; }
-        if (s_srvPrev) { s_srvPrev->Release(); s_srvPrev = nullptr; }
-
-        s_bufPos = createSB(need, 16);
-        s_bufPrev = createSB(need, 16);
-        s_uavPos = createUAV(s_bufPos);
-        s_uavPrev = createUAV(s_bufPrev);
-        s_srvPos = createSRV(s_bufPos);
-        s_srvPrev = createSRV(s_bufPrev);
-        s_maxParticles = need;
+  if (need > s_maxParticles) {
+    if (s_bufPos) {
+      s_bufPos->Release();
+      s_bufPos = nullptr;
+    }
+    if (s_bufPrev) {
+      s_bufPrev->Release();
+      s_bufPrev = nullptr;
+    }
+    if (s_uavPos) {
+      s_uavPos->Release();
+      s_uavPos = nullptr;
+    }
+    if (s_uavPrev) {
+      s_uavPrev->Release();
+      s_uavPrev = nullptr;
+    }
+    if (s_srvPos) {
+      s_srvPos->Release();
+      s_srvPos = nullptr;
+    }
+    if (s_srvPrev) {
+      s_srvPrev->Release();
+      s_srvPrev = nullptr;
     }
 
-    int renderCount = gridDiv * gridDiv;
-    if (renderCount > s_bufRenderSize) {
-        if (s_bufRender) { s_bufRender->Release(); s_bufRender = nullptr; }
-        if (s_uavRender) { s_uavRender->Release(); s_uavRender = nullptr; }
-        if (s_srvRender) { s_srvRender->Release(); s_srvRender = nullptr; }
+    s_bufPos = createSB(need, 16);
+    s_bufPrev = createSB(need, 16);
+    s_uavPos = createUAV(s_bufPos);
+    s_uavPrev = createUAV(s_bufPrev);
+    s_srvPos = createSRV(s_bufPos);
+    s_srvPrev = createSRV(s_bufPrev);
+    s_maxParticles = need;
+  }
 
-        s_bufRender = createSB(renderCount, 16);
-        s_uavRender = createUAV(s_bufRender);
-        s_srvRender = createSRV(s_bufRender);
-        s_bufRenderSize = renderCount;
+  int renderCount = gridDiv * gridDiv;
+  if (renderCount > s_bufRenderSize) {
+    if (s_bufRender) {
+      s_bufRender->Release();
+      s_bufRender = nullptr;
+    }
+    if (s_uavRender) {
+      s_uavRender->Release();
+      s_uavRender = nullptr;
+    }
+    if (s_srvRender) {
+      s_srvRender->Release();
+      s_srvRender = nullptr;
     }
 
-    // 上传粒子数据 — 必须填充整个GPU缓冲区大小（pDstBox=nullptr时D3D11拷贝整个缓冲区）
-    int uploadCount = std::max(need, s_maxParticles);
-    std::vector<f4> posData(uploadCount), prevData(uploadCount);
-    for (int i = 0; i < uploadCount; i++) {
-        if (i < count) {
-            auto& p = particles[i];
-            posData[i] = {p.px, p.py, p.boundaryFade, p.invMass};
-            prevData[i] = {p.prevX, p.prevY, p.restX, p.restY};
-        } else {
-            posData[i] = {0,0,0,-1.0f};  // inactive
-            prevData[i] = {0,0,0,0};
-        }
-    }
-    g_dx11.context->UpdateSubresource(s_bufPos, 0, nullptr, posData.data(), 0, 0);
-    g_dx11.context->UpdateSubresource(s_bufPrev, 0, nullptr, prevData.data(), 0, 0);
+    s_bufRender = createSB(renderCount, 16);
+    s_uavRender = createUAV(s_bufRender);
+    s_srvRender = createSRV(s_bufRender);
+    s_bufRenderSize = renderCount;
+  }
 
-    g_gpuState.gridDiv = gridDiv;
-    g_gpuState.physDiv = fullMeshMode ? physDiv : gridDiv;
-    g_gpuState.particleCount = need;
-    g_gpuState.active = true;
+  // 上传粒子数据 —
+  // 必须填充整个GPU缓冲区大小（pDstBox=nullptr时D3D11拷贝整个缓冲区）
+  int uploadCount = std::max(need, s_maxParticles);
+  std::vector<f4> posData(uploadCount), prevData(uploadCount);
+  for (int i = 0; i < uploadCount; i++) {
+    if (i < count) {
+      auto &p = particles[i];
+      posData[i] = {p.px, p.py, p.boundaryFade, p.invMass};
+      prevData[i] = {p.prevX, p.prevY, p.restX, p.restY};
+    } else {
+      posData[i] = {0, 0, 0, -1.0f}; // inactive
+      prevData[i] = {0, 0, 0, 0};
+    }
+  }
+  g_dx11.context->UpdateSubresource(s_bufPos, 0, nullptr, posData.data(), 0, 0);
+  g_dx11.context->UpdateSubresource(s_bufPrev, 0, nullptr, prevData.data(), 0,
+                                    0);
+
+  g_gpuState.gridDiv = gridDiv;
+  g_gpuState.physDiv = fullMeshMode ? physDiv : gridDiv;
+  g_gpuState.particleCount = need;
+  g_gpuState.active = true;
 }
 
 // 穹顶数据上传: 每条曲线 = center.x, center.y, radiusX, radiusY (NDC)
-void uploadDomeData(const float* domeData, int domeCount) {
-    if (!s_gpuReady) return;
-    s_domeCount = std::min(domeCount, 16);
+void uploadDomeData(const float *domeData, int domeCount) {
+  if (!s_gpuReady)
+    return;
+  s_domeCount = std::min(domeCount, 16);
 
-    if (s_bufDome) { s_bufDome->Release(); s_bufDome = nullptr; }
-    if (s_srvDome) { s_srvDome->Release(); s_srvDome = nullptr; }
+  if (s_bufDome) {
+    s_bufDome->Release();
+    s_bufDome = nullptr;
+  }
+  if (s_srvDome) {
+    s_srvDome->Release();
+    s_srvDome = nullptr;
+  }
 
-    if (s_domeCount > 0) {
-        D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 16 * 16; // 16 curves max, float4 each
-        bd.Usage = D3D11_USAGE_DEFAULT;
-        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-        bd.StructureByteStride = 16;
-        g_dx11.device->CreateBuffer(&bd, nullptr, &s_bufDome);
-
-        // 上传数据
-        std::vector<f4> ddata(16, {0,0,0,0});
-        for (int i = 0; i < s_domeCount; i++)
-            ddata[i] = {domeData[i*4], domeData[i*4+1], domeData[i*4+2], domeData[i*4+3]};
-        g_dx11.context->UpdateSubresource(s_bufDome, 0, nullptr, ddata.data(), 0, 0);
-
-        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
-        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-        sd.Buffer.NumElements = 16;
-        g_dx11.device->CreateShaderResourceView(s_bufDome, &sd, &s_srvDome);
-    }
-}
-
-// 穹顶z预计算数据上传 (rebuild时调用)
-void uploadDomeZ(const float* domeZ, int count) {
-    if (!s_gpuReady || count <= 0) return;
-
-    if (s_bufDomeZ) { s_bufDomeZ->Release(); s_bufDomeZ = nullptr; }
-    if (s_srvDomeZ) { s_srvDomeZ->Release(); s_srvDomeZ = nullptr; }
-
+  if (s_domeCount > 0) {
     D3D11_BUFFER_DESC bd = {};
-    bd.ByteWidth = count * 4;  // float per particle
+    bd.ByteWidth = 16 * 16; // 16 curves max, float4 each
     bd.Usage = D3D11_USAGE_DEFAULT;
     bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-    bd.StructureByteStride = 4;
-    g_dx11.device->CreateBuffer(&bd, nullptr, &s_bufDomeZ);
-    g_dx11.context->UpdateSubresource(s_bufDomeZ, 0, nullptr, domeZ, 0, 0);
+    bd.StructureByteStride = 16;
+    g_dx11.device->CreateBuffer(&bd, nullptr, &s_bufDome);
+
+    // 上传数据
+    std::vector<f4> ddata(16, {0, 0, 0, 0});
+    for (int i = 0; i < s_domeCount; i++)
+      ddata[i] = {domeData[i * 4], domeData[i * 4 + 1], domeData[i * 4 + 2],
+                  domeData[i * 4 + 3]};
+    g_dx11.context->UpdateSubresource(s_bufDome, 0, nullptr, ddata.data(), 0,
+                                      0);
 
     D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
     sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-    sd.Buffer.NumElements = count;
-    g_dx11.device->CreateShaderResourceView(s_bufDomeZ, &sd, &s_srvDomeZ);
+    sd.Buffer.NumElements = 16;
+    g_dx11.device->CreateShaderResourceView(s_bufDome, &sd, &s_srvDome);
+  }
+}
+
+// 穹顶z预计算数据上传 (rebuild时调用)
+void uploadDomeZ(const float *domeZ, int count) {
+  if (!s_gpuReady || count <= 0)
+    return;
+
+  if (s_bufDomeZ) {
+    s_bufDomeZ->Release();
+    s_bufDomeZ = nullptr;
+  }
+  if (s_srvDomeZ) {
+    s_srvDomeZ->Release();
+    s_srvDomeZ = nullptr;
+  }
+
+  D3D11_BUFFER_DESC bd = {};
+  bd.ByteWidth = count * 4; // float per particle
+  bd.Usage = D3D11_USAGE_DEFAULT;
+  bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+  bd.StructureByteStride = 4;
+  g_dx11.device->CreateBuffer(&bd, nullptr, &s_bufDomeZ);
+  g_dx11.context->UpdateSubresource(s_bufDomeZ, 0, nullptr, domeZ, 0, 0);
+
+  D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+  sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+  sd.Buffer.NumElements = count;
+  g_dx11.device->CreateShaderResourceView(s_bufDomeZ, &sd, &s_srvDomeZ);
 }
 
 // 约束上传 + 图着色
 // constraints: 每个元素 = (p0, p1, restLength)
-void uploadConstraints(const int* conP0, const int* conP1, const float* conRest, int conCount) {
-    if (!s_gpuReady) return;
+void uploadConstraints(const int *conP0, const int *conP1, const float *conRest,
+                       int conCount) {
+  if (!s_gpuReady)
+    return;
 
-    // 1. 构建约束缓冲
-    if (conCount > s_maxConstraints) {
-        if (s_bufCon) { s_bufCon->Release(); s_bufCon = nullptr; }
-        if (s_srvCon) { s_srvCon->Release(); s_srvCon = nullptr; }
-        s_bufCon = createSB(conCount, 16);
-        s_srvCon = createSRV(s_bufCon);
-        s_maxConstraints = conCount;
+  // 1. 构建约束缓冲
+  if (conCount > s_maxConstraints) {
+    if (s_bufCon) {
+      s_bufCon->Release();
+      s_bufCon = nullptr;
     }
+    if (s_srvCon) {
+      s_srvCon->Release();
+      s_srvCon = nullptr;
+    }
+    s_bufCon = createSB(conCount, 16);
+    s_srvCon = createSRV(s_bufCon);
+    s_maxConstraints = conCount;
+  }
 
-    // 上传约束数据 float4(p0, p1, restLength, 0) — 必须填充整个GPU缓冲区大小
-    int uploadConCount = std::max(conCount > 0 ? conCount : 1, s_maxConstraints);
-    std::vector<f4> conData(uploadConCount);
-    for (int i = 0; i < uploadConCount; i++) {
-        if (i < conCount) {
-            conData[i] = {(float)conP0[i], (float)conP1[i], conRest[i], 0.0f};
-        } else {
-            conData[i] = {0, 0, 0, 0};  // dummy
-        }
+  // 上传约束数据 float4(p0, p1, restLength, 0) — 必须填充整个GPU缓冲区大小
+  int uploadConCount = std::max(conCount > 0 ? conCount : 1, s_maxConstraints);
+  std::vector<f4> conData(uploadConCount);
+  for (int i = 0; i < uploadConCount; i++) {
+    if (i < conCount) {
+      conData[i] = {(float)conP0[i], (float)conP1[i], conRest[i], 0.0f};
+    } else {
+      conData[i] = {0, 0, 0, 0}; // dummy
     }
-    if (conCount > 0) {
-        g_dx11.context->UpdateSubresource(s_bufCon, 0, nullptr, conData.data(), 0, 0);
-    }
+  }
+  if (conCount > 0) {
+    g_dx11.context->UpdateSubresource(s_bufCon, 0, nullptr, conData.data(), 0,
+                                      0);
+  }
 
-    // 2. 贪心图着色: 相邻约束(共享粒子)不同色
-    // 构建每个粒子的约束列表
-    int maxPidx = 0;
-    for (int i = 0; i < conCount; i++) {
-        maxPidx = std::max(maxPidx, std::max(conP0[i], conP1[i]));
-    }
-    std::vector<std::vector<int>> particleCons(maxPidx + 1);
-    for (int i = 0; i < conCount; i++) {
-        particleCons[conP0[i]].push_back(i);
-        particleCons[conP1[i]].push_back(i);
-    }
+  // 2. 贪心图着色: 相邻约束(共享粒子)不同色
+  // 构建每个粒子的约束列表
+  int maxPidx = 0;
+  for (int i = 0; i < conCount; i++) {
+    maxPidx = std::max(maxPidx, std::max(conP0[i], conP1[i]));
+  }
+  std::vector<std::vector<int>> particleCons(maxPidx + 1);
+  for (int i = 0; i < conCount; i++) {
+    particleCons[conP0[i]].push_back(i);
+    particleCons[conP1[i]].push_back(i);
+  }
 
-    std::vector<int> conColor(conCount, -1);
-    int maxColor = 0;
-    for (int ci = 0; ci < conCount; ci++) {
-        int p0 = conP0[ci], p1 = conP1[ci];
-        // 找出已被使用的颜色
-        bool used[16] = {};
-        for (int cj : particleCons[p0]) {
-            if (conColor[cj] >= 0 && conColor[cj] < 16) used[conColor[cj]] = true;
-        }
-        for (int cj : particleCons[p1]) {
-            if (conColor[cj] >= 0 && conColor[cj] < 16) used[conColor[cj]] = true;
-        }
-        // 分配最小可用颜色
-        int c = 0;
-        while (c < 16 && used[c]) c++;
-        conColor[ci] = c;
-        maxColor = std::max(maxColor, c);
+  std::vector<int> conColor(conCount, -1);
+  int maxColor = 0;
+  for (int ci = 0; ci < conCount; ci++) {
+    int p0 = conP0[ci], p1 = conP1[ci];
+    // 找出已被使用的颜色
+    bool used[16] = {};
+    for (int cj : particleCons[p0]) {
+      if (conColor[cj] >= 0 && conColor[cj] < 16)
+        used[conColor[cj]] = true;
     }
-    s_numColors = maxColor + 1;
-
-    // 3. 按颜色重排约束
-    s_colorStarts.assign(s_numColors, 0);
-    s_colorCounts.assign(s_numColors, 0);
-    for (int c = 0; c < s_numColors; c++)
-        s_colorCounts[c] = (int)std::count(conColor.begin(), conColor.end(), c);
-
-    s_colorStarts[0] = 0;
-    for (int c = 1; c < s_numColors; c++)
-        s_colorStarts[c] = s_colorStarts[c-1] + s_colorCounts[c-1];
-
-    std::vector<int> writePos(s_numColors, 0);
-    for (int c = 1; c < s_numColors; c++) writePos[c] = s_colorStarts[c];
-
-    // 按颜色重排约束 — 同样填充到GPU缓冲区大小
-    std::vector<f4> sortedCon(uploadConCount);
-    for (int i = 0; i < uploadConCount; i++) {
-        sortedCon[i] = {0, 0, 0, 0};  // dummy placeholder
+    for (int cj : particleCons[p1]) {
+      if (conColor[cj] >= 0 && conColor[cj] < 16)
+        used[conColor[cj]] = true;
     }
-    for (int ci = 0; ci < conCount; ci++) {
-        int c = conColor[ci];
-        int dst = writePos[c]++;
-        sortedCon[dst] = {(float)conP0[ci], (float)conP1[ci], conRest[ci], 0.0f};
-    }
-    if (conCount > 0) {
-        g_dx11.context->UpdateSubresource(s_bufCon, 0, nullptr, sortedCon.data(), 0, 0);
-    }
+    // 分配最小可用颜色
+    int c = 0;
+    while (c < 16 && used[c])
+      c++;
+    conColor[ci] = c;
+    maxColor = std::max(maxColor, c);
+  }
+  s_numColors = maxColor + 1;
+
+  // 3. 按颜色重排约束
+  s_colorStarts.assign(s_numColors, 0);
+  s_colorCounts.assign(s_numColors, 0);
+  for (int c = 0; c < s_numColors; c++)
+    s_colorCounts[c] = (int)std::count(conColor.begin(), conColor.end(), c);
+
+  s_colorStarts[0] = 0;
+  for (int c = 1; c < s_numColors; c++)
+    s_colorStarts[c] = s_colorStarts[c - 1] + s_colorCounts[c - 1];
+
+  std::vector<int> writePos(s_numColors, 0);
+  for (int c = 1; c < s_numColors; c++)
+    writePos[c] = s_colorStarts[c];
+
+  // 按颜色重排约束 — 同样填充到GPU缓冲区大小
+  std::vector<f4> sortedCon(uploadConCount);
+  for (int i = 0; i < uploadConCount; i++) {
+    sortedCon[i] = {0, 0, 0, 0}; // dummy placeholder
+  }
+  for (int ci = 0; ci < conCount; ci++) {
+    int c = conColor[ci];
+    int dst = writePos[c]++;
+    sortedCon[dst] = {(float)conP0[ci], (float)conP1[ci], conRest[ci], 0.0f};
+  }
+  if (conCount > 0) {
+    g_dx11.context->UpdateSubresource(s_bufCon, 0, nullptr, sortedCon.data(), 0,
+                                      0);
+  }
 }
 
 // ============================================================================
 // stepPhysics
 // ============================================================================
-void stepPhysics(const GPUPhysicsParams& params) {
-    if (!s_gpuReady || !g_gpuState.active) return;
-    auto* ctx = g_dx11.context;
+void stepPhysics(const GPUPhysicsParams &params) {
+  if (!s_gpuReady || !g_gpuState.active)
+    return;
+  auto *ctx = g_dx11.context;
 
-    // 上传参数
-    struct CB { float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4], p7[4], p8[4]; } cb;
-    cb.p0[0]=params.dt2; cb.p0[1]=params.damping; cb.p0[2]=params.gravity; cb.p0[3]=params.springK;
-    cb.p1[0]=params.dragInf; cb.p1[1]=params.imageVelX; cb.p1[2]=params.imageVelY; cb.p1[3]=params.domeHeight;
-    cb.p2[0]=params.invScale; cb.p2[1]=(float)params.gridDiv; cb.p2[2]=(float)params.physDiv; cb.p2[3]=(float)params.particleCount;
-    cb.p3[0]=(float)params.fullMeshMode; cb.p3[1]=(float)params.interactType; cb.p3[2]=params.interactU; cb.p3[3]=params.interactV;
-    cb.p4[0]=params.interactStrength; cb.p4[1]=params.interactRadius; cb.p4[2]=params.interactTargetX; cb.p4[3]=params.interactTargetY;
-    cb.p5[0]=params.interactDragStr; cb.p5[1]=1.0f/params.invScale; cb.p5[2]=params.curveSpringK; cb.p5[3]=params.curveGravity;
-    cb.p6[0]=(float)params.domeCount; cb.p6[1]=params.curveDamping; cb.p6[2]=params.imgAspect; cb.p6[3]=0; // stepIndex, updated per substep
-    cb.p7[0]=params.windForceX; cb.p7[1]=params.windForceY; cb.p7[2]=params.windActive; cb.p7[3]=0;
-    cb.p8[0]=params.windWavelength; cb.p8[1]=params.windFrequency; cb.p8[2]=params.windTime; cb.p8[3]=0;
+  // 上传参数
+  struct CB {
+    float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4], p7[4], p8[4];
+  } cb;
+  cb.p0[0] = params.dt2;
+  cb.p0[1] = params.damping;
+  cb.p0[2] = params.gravity;
+  cb.p0[3] = params.springK;
+  cb.p1[0] = params.dragInf;
+  cb.p1[1] = params.imageVelX;
+  cb.p1[2] = params.imageVelY;
+  cb.p1[3] = params.domeHeight;
+  cb.p2[0] = params.invScale;
+  cb.p2[1] = (float)params.gridDiv;
+  cb.p2[2] = (float)params.physDiv;
+  cb.p2[3] = (float)params.particleCount;
+  cb.p3[0] = (float)params.fullMeshMode;
+  cb.p3[1] = (float)params.interactType;
+  cb.p3[2] = params.interactU;
+  cb.p3[3] = params.interactV;
+  cb.p4[0] = params.interactStrength;
+  cb.p4[1] = params.interactRadius;
+  cb.p4[2] = params.interactTargetX;
+  cb.p4[3] = params.interactTargetY;
+  cb.p5[0] = params.interactDragStr;
+  cb.p5[1] = 1.0f / params.invScale;
+  cb.p5[2] = params.curveSpringK;
+  cb.p5[3] = params.curveGravity;
+  cb.p6[0] = (float)params.domeCount;
+  cb.p6[1] = params.curveDamping;
+  cb.p6[2] = params.imgAspect;
+  cb.p6[3] = 0; // stepIndex, updated per substep
+  cb.p7[0] = params.windForceX;
+  cb.p7[1] = params.windForceY;
+  cb.p7[2] = params.windActive;
+  cb.p7[3] = 0;
+  cb.p8[0] = params.windWavelength;
+  cb.p8[1] = params.windFrequency;
+  cb.p8[2] = params.windTime;
+  cb.p8[3] = 0;
 
-    float kcorr = 1.0f - powf(1.0f - params.stiffness, 1.0f / std::max(1, params.iterations));
-    float kcorrCurve = 1.0f - powf(1.0f - params.curveStiffness, 1.0f / std::max(1, params.iterations));
+  float kcorr = 1.0f - powf(1.0f - params.stiffness,
+                            1.0f / std::max(1, params.iterations));
+  float kcorrCurve = 1.0f - powf(1.0f - params.curveStiffness,
+                                 1.0f / std::max(1, params.iterations));
 
-    ID3D11UnorderedAccessView* nullUAVs2[] = {nullptr, nullptr};
-    ID3D11UnorderedAccessView* nullUAV1[] = {nullptr};
+  ID3D11UnorderedAccessView *nullUAVs2[] = {nullptr, nullptr};
+  ID3D11UnorderedAccessView *nullUAV1[] = {nullptr};
 
-    D3D11_MAPPED_SUBRESOURCE mp;
+  D3D11_MAPPED_SUBRESOURCE mp;
 
-    // clothRigid: 跳过所有物理计算, 直接渲染rest位置
-    if (!params.clothRigid) {
+  // clothRigid: 跳过所有物理计算, 直接渲染rest位置
+  if (!params.clothRigid) {
     for (int step = 0; step < params.substeps; step++) {
-        // 更新stepIndex到cbuffer (0=第一个substep, 冲量只在此步施加)
-        cb.p6[3] = (float)step;
-        if (SUCCEEDED(ctx->Map(s_cbufParams, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
-            memcpy(mp.pData, &cb, sizeof(cb)); ctx->Unmap(s_cbufParams, 0);
+      // 更新stepIndex到cbuffer (0=第一个substep, 冲量只在此步施加)
+      cb.p6[3] = (float)step;
+      if (SUCCEEDED(
+              ctx->Map(s_cbufParams, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+        memcpy(mp.pData, &cb, sizeof(cb));
+        ctx->Unmap(s_cbufParams, 0);
+      }
+      // === Verlet ===
+      ctx->CSSetShader(s_csVerlet, nullptr, 0);
+      ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
+      ID3D11UnorderedAccessView *uavs2[] = {s_uavPos, s_uavPrev};
+      ctx->CSSetUnorderedAccessViews(0, 2, uavs2, nullptr);
+      ctx->Dispatch((params.particleCount + 63) / 64, 1, 1);
+      ctx->CSSetUnorderedAccessViews(0, 2, nullUAVs2, nullptr);
+
+      // === PBD ===
+      for (int iter = 0; iter < params.iterations; iter++) {
+        for (int c = 0; c < s_numColors; c++) {
+          uint32_t cnt = s_colorCounts[c];
+          if (cnt == 0)
+            continue;
+
+          struct CBPBD {
+            float kcorr;
+            float kcorrCurve;
+            float maxStretchSB;
+            float maxStretchCloth;
+            uint32_t start;
+            uint32_t count;
+            float pad[2];
+          } pbdc;
+          pbdc.kcorr = kcorr;
+          pbdc.kcorrCurve = kcorrCurve;
+          pbdc.maxStretchSB = params.maxStretchSB;
+          pbdc.maxStretchCloth = params.maxStretchCloth;
+          pbdc.start = s_colorStarts[c];
+          pbdc.count = cnt;
+          if (SUCCEEDED(
+                  ctx->Map(s_cbufPBD, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, &pbdc, sizeof(pbdc));
+            ctx->Unmap(s_cbufPBD, 0);
+          }
+
+          ctx->CSSetShader(s_csPBD, nullptr, 0);
+          ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
+          ctx->CSSetConstantBuffers(1, 1, &s_cbufPBD);
+          ctx->CSSetShaderResources(0, 1, &s_srvCon);
+          ID3D11UnorderedAccessView *uav1[] = {s_uavPos};
+          ctx->CSSetUnorderedAccessViews(0, 1, uav1, nullptr);
+          ctx->Dispatch((cnt + 63) / 64, 1, 1);
+          ctx->CSSetUnorderedAccessViews(0, 1, nullUAV1, nullptr);
         }
-        // === Verlet ===
-        ctx->CSSetShader(s_csVerlet, nullptr, 0);
-        ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
-        ID3D11UnorderedAccessView* uavs2[] = {s_uavPos, s_uavPrev};
-        ctx->CSSetUnorderedAccessViews(0, 2, uavs2, nullptr);
-        ctx->Dispatch((params.particleCount + 63) / 64, 1, 1);
-        ctx->CSSetUnorderedAccessViews(0, 2, nullUAVs2, nullptr);
-
-        // === PBD ===
-        for (int iter = 0; iter < params.iterations; iter++) {
-            for (int c = 0; c < s_numColors; c++) {
-                uint32_t cnt = s_colorCounts[c];
-                if (cnt == 0) continue;
-
-                struct CBPBD { float kcorr; float kcorrCurve; float maxStretchSB; float maxStretchCloth; uint32_t start; uint32_t count; float pad[2]; } pbdc;
-                pbdc.kcorr = kcorr;
-                pbdc.kcorrCurve = kcorrCurve;
-                pbdc.maxStretchSB = params.maxStretchSB;
-                pbdc.maxStretchCloth = params.maxStretchCloth;
-                pbdc.start = s_colorStarts[c];
-                pbdc.count = cnt;
-                if (SUCCEEDED(ctx->Map(s_cbufPBD, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
-                    memcpy(mp.pData, &pbdc, sizeof(pbdc)); ctx->Unmap(s_cbufPBD, 0);
-                }
-
-                ctx->CSSetShader(s_csPBD, nullptr, 0);
-                ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
-                ctx->CSSetConstantBuffers(1, 1, &s_cbufPBD);
-                ctx->CSSetShaderResources(0, 1, &s_srvCon);
-                ID3D11UnorderedAccessView* uav1[] = {s_uavPos};
-                ctx->CSSetUnorderedAccessViews(0, 1, uav1, nullptr);
-                ctx->Dispatch((cnt + 63) / 64, 1, 1);
-                ctx->CSSetUnorderedAccessViews(0, 1, nullUAV1, nullptr);
-            }
-        }
+      }
     }
-    } // endif !clothRigid
+  } // endif !clothRigid
 
-    // === 渲染输出 ===
-    // mode 1(纯布料) 和 mode 2(混合) 都用Bilinear(physDiv可能<gridDiv)
-    bool useBilinear = (params.fullMeshMode > 0);
-    ctx->CSSetShader(useBilinear ? s_csRenderBilinear : s_csRender, nullptr, 0);
-    ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
-    ctx->CSSetShaderResources(0, 1, &s_srvPos);
-    ctx->CSSetShaderResources(1, 1, &s_srvPrev);
-    // t2 = 预计算的domeZ (rebuild时上传)
-    if (s_srvDomeZ)
-        ctx->CSSetShaderResources(2, 1, &s_srvDomeZ);
-    ID3D11UnorderedAccessView* outUAV[] = {s_uavRender};
-    ctx->CSSetUnorderedAccessViews(0, 1, outUAV, nullptr);
+  // === 渲染输出 ===
+  // mode 1(纯全图布料) 和 mode 2(混合) 都用Bilinear(physDiv可能<gridDiv)
+  bool useBilinear = (params.fullMeshMode > 0);
+  ctx->CSSetShader(useBilinear ? s_csRenderBilinear : s_csRender, nullptr, 0);
+  ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
+  ctx->CSSetShaderResources(0, 1, &s_srvPos);
+  ctx->CSSetShaderResources(1, 1, &s_srvPrev);
+  // t2 = 预计算的domeZ (rebuild时上传)
+  if (s_srvDomeZ)
+    ctx->CSSetShaderResources(2, 1, &s_srvDomeZ);
+  ID3D11UnorderedAccessView *outUAV[] = {s_uavRender};
+  ctx->CSSetUnorderedAccessViews(0, 1, outUAV, nullptr);
 
-    int rCount = params.gridDiv * params.gridDiv;
-    ctx->Dispatch((rCount + 63) / 64, 1, 1);
+  int rCount = params.gridDiv * params.gridDiv;
+  ctx->Dispatch((rCount + 63) / 64, 1, 1);
 
-    // 清理
-    ID3D11ShaderResourceView* nullSRVs[] = {nullptr, nullptr, nullptr};
-    ctx->CSSetShaderResources(0, 3, nullSRVs);
-    ctx->CSSetUnorderedAccessViews(0, 1, nullUAV1, nullptr);
-    ctx->CSSetShader(nullptr, nullptr, 0);
+  // 清理
+  ID3D11ShaderResourceView *nullSRVs[] = {nullptr, nullptr, nullptr};
+  ctx->CSSetShaderResources(0, 3, nullSRVs);
+  ctx->CSSetUnorderedAccessViews(0, 1, nullUAV1, nullptr);
+  ctx->CSSetShader(nullptr, nullptr, 0);
 }
 
 void shutdownGPU() {
-    #define REL(x) if(x){x->Release();x=nullptr;}
-    REL(s_csVerlet); REL(s_csPBD); REL(s_csRender); REL(s_csRenderBilinear);
-    REL(s_bufPos); REL(s_bufPrev); REL(s_bufCon); REL(s_bufRender); REL(s_bufDome); REL(s_bufDomeZ);
-    REL(s_uavPos); REL(s_uavPrev); REL(s_uavRender);
-    REL(s_srvPos); REL(s_srvPrev); REL(s_srvCon); REL(s_srvRender); REL(s_srvDome); REL(s_srvDomeZ);
-    REL(s_cbufParams); REL(s_cbufPBD);
-    if (s_stagingBuf) { s_stagingBuf->Release(); s_stagingBuf = nullptr; }
-    #undef REL
-    s_gpuReady = false;
-    s_maxParticles = s_maxConstraints = s_bufRenderSize = 0;
-    g_gpuState.active = false;
+#define REL(x)                                                                 \
+  if (x) {                                                                     \
+    x->Release();                                                              \
+    x = nullptr;                                                               \
+  }
+  REL(s_csVerlet);
+  REL(s_csPBD);
+  REL(s_csRender);
+  REL(s_csRenderBilinear);
+  REL(s_bufPos);
+  REL(s_bufPrev);
+  REL(s_bufCon);
+  REL(s_bufRender);
+  REL(s_bufDome);
+  REL(s_bufDomeZ);
+  REL(s_uavPos);
+  REL(s_uavPrev);
+  REL(s_uavRender);
+  REL(s_srvPos);
+  REL(s_srvPrev);
+  REL(s_srvCon);
+  REL(s_srvRender);
+  REL(s_srvDome);
+  REL(s_srvDomeZ);
+  REL(s_cbufParams);
+  REL(s_cbufPBD);
+  if (s_stagingBuf) {
+    s_stagingBuf->Release();
+    s_stagingBuf = nullptr;
+  }
+#undef REL
+  s_gpuReady = false;
+  s_maxParticles = s_maxConstraints = s_bufRenderSize = 0;
+  g_gpuState.active = false;
 }
 
 bool isAvailable() { return s_gpuReady; }
-void* getRenderSRV() { return (void*)s_srvRender; }
+void *getRenderSRV() { return (void *)s_srvRender; }
 
 // ============================================================================
 // readbackPositions — GPU→CPU回读渲染位置
 // ============================================================================
-bool readbackPositions(float* outXyz, int maxCount, int startIdx) {
-    if (!s_gpuReady || !s_bufRender) return false;
+bool readbackPositions(float *outXyz, int maxCount, int startIdx) {
+  if (!s_gpuReady || !s_bufRender)
+    return false;
 
-    int need = s_bufRenderSize;
-    if (need > maxCount) need = maxCount;
-    UINT byteSize = need * 16; // float4 per vertex
+  int need = s_bufRenderSize;
+  if (need > maxCount)
+    need = maxCount;
+  UINT byteSize = need * 16; // float4 per vertex
 
-    // 创建/重建staging buffer
-    if (!s_stagingBuf || s_stagingSize < (int)(s_bufRenderSize * 16)) {
-        if (s_stagingBuf) { s_stagingBuf->Release(); s_stagingBuf = nullptr; }
-        D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = s_bufRenderSize * 16;
-        bd.Usage = D3D11_USAGE_STAGING;
-        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        bd.MiscFlags = 0;
-        g_dx11.device->CreateBuffer(&bd, nullptr, &s_stagingBuf);
-        s_stagingSize = s_bufRenderSize * 16;
+  // 创建/重建staging buffer
+  if (!s_stagingBuf || s_stagingSize < (int)(s_bufRenderSize * 16)) {
+    if (s_stagingBuf) {
+      s_stagingBuf->Release();
+      s_stagingBuf = nullptr;
     }
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = s_bufRenderSize * 16;
+    bd.Usage = D3D11_USAGE_STAGING;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    bd.MiscFlags = 0;
+    g_dx11.device->CreateBuffer(&bd, nullptr, &s_stagingBuf);
+    s_stagingSize = s_bufRenderSize * 16;
+  }
 
-    // GPU→staging copy
-    g_dx11.context->CopyResource(s_stagingBuf, s_bufRender);
+  // GPU→staging copy
+  g_dx11.context->CopyResource(s_stagingBuf, s_bufRender);
 
-    // Map & read
-    D3D11_MAPPED_SUBRESOURCE mp;
-    if (FAILED(g_dx11.context->Map(s_stagingBuf, 0, D3D11_MAP_READ, 0, &mp))) {
-        return false;
-    }
+  // Map & read
+  D3D11_MAPPED_SUBRESOURCE mp;
+  if (FAILED(g_dx11.context->Map(s_stagingBuf, 0, D3D11_MAP_READ, 0, &mp))) {
+    return false;
+  }
 
-    const float* src = (const float*)mp.pData;
-    for (int i = 0; i < need; i++) {
-        int si = startIdx + i;
-        if (si >= s_bufRenderSize) break;
-        outXyz[i * 3 + 0] = src[si * 4 + 0];
-        outXyz[i * 3 + 1] = src[si * 4 + 1];
-        outXyz[i * 3 + 2] = src[si * 4 + 2];
-    }
-    g_dx11.context->Unmap(s_stagingBuf, 0);
-    return true;
+  const float *src = (const float *)mp.pData;
+  for (int i = 0; i < need; i++) {
+    int si = startIdx + i;
+    if (si >= s_bufRenderSize)
+      break;
+    outXyz[i * 3 + 0] = src[si * 4 + 0];
+    outXyz[i * 3 + 1] = src[si * 4 + 1];
+    outXyz[i * 3 + 2] = src[si * 4 + 2];
+  }
+  g_dx11.context->Unmap(s_stagingBuf, 0);
+  return true;
 }
 
 // ============================================================================
 // updateParticlesGPU — 批量增量更新粒子到GPU (poke/drag后调用)
 // 只更新受影响粒子的pos和prev, 不重置其他粒子的GPU物理状态
 // ============================================================================
-static ID3D11Buffer* s_batchStage = nullptr;
+static ID3D11Buffer *s_batchStage = nullptr;
 static int s_batchStageSize = 0;
 
-void updateParticlesGPU(const GPUParticleInit* particles, const int* indices, int count) {
-    if (!s_gpuReady || !s_bufPos || count <= 0) return;
+void updateParticlesGPU(const GPUParticleInit *particles, const int *indices,
+                        int count) {
+  if (!s_gpuReady || !s_bufPos || count <= 0)
+    return;
 
-    // 创建/重建staging buffer (够大就行)
-    int needSize = s_maxParticles * 16;
-    if (!s_batchStage || s_batchStageSize < needSize) {
-        if (s_batchStage) { s_batchStage->Release(); s_batchStage = nullptr; }
-        D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = needSize;
-        bd.Usage = D3D11_USAGE_STAGING;
-        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        g_dx11.device->CreateBuffer(&bd, nullptr, &s_batchStage);
-        s_batchStageSize = needSize;
+  // 创建/重建staging buffer (够大就行)
+  int needSize = s_maxParticles * 16;
+  if (!s_batchStage || s_batchStageSize < needSize) {
+    if (s_batchStage) {
+      s_batchStage->Release();
+      s_batchStage = nullptr;
     }
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = needSize;
+    bd.Usage = D3D11_USAGE_STAGING;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    g_dx11.device->CreateBuffer(&bd, nullptr, &s_batchStage);
+    s_batchStageSize = needSize;
+  }
 
-    // 读GPU当前pos
-    g_dx11.context->CopyResource(s_batchStage, s_bufPos);
-    D3D11_MAPPED_SUBRESOURCE mp;
-    if (FAILED(g_dx11.context->Map(s_batchStage, 0, D3D11_MAP_READ, 0, &mp))) return;
+  // 读GPU当前pos
+  g_dx11.context->CopyResource(s_batchStage, s_bufPos);
+  D3D11_MAPPED_SUBRESOURCE mp;
+  if (FAILED(g_dx11.context->Map(s_batchStage, 0, D3D11_MAP_READ, 0, &mp)))
+    return;
 
-    // 修改受影响粒子的pos.xy
-    f4* posData = (f4*)mp.pData;
+  // 修改受影响粒子的pos.xy
+  f4 *posData = (f4 *)mp.pData;
+  for (int i = 0; i < count; i++) {
+    int idx = indices[i];
+    if (idx < 0 || idx >= s_maxParticles)
+      continue;
+    posData[idx].x = particles[idx].px;
+    posData[idx].y = particles[idx].py;
+    // 保留z(boundaryFade)和w(invMass)
+  }
+  g_dx11.context->Unmap(s_batchStage, 0);
+
+  // 写回GPU pos
+  g_dx11.context->CopyResource(s_bufPos, s_batchStage);
+
+  // 同理更新prev
+  g_dx11.context->CopyResource(s_batchStage, s_bufPrev);
+  if (SUCCEEDED(g_dx11.context->Map(s_batchStage, 0, D3D11_MAP_READ, 0, &mp))) {
+    f4 *prevData = (f4 *)mp.pData;
     for (int i = 0; i < count; i++) {
-        int idx = indices[i];
-        if (idx < 0 || idx >= s_maxParticles) continue;
-        posData[idx].x = particles[idx].px;
-        posData[idx].y = particles[idx].py;
-        // 保留z(boundaryFade)和w(invMass)
+      int idx = indices[i];
+      if (idx < 0 || idx >= s_maxParticles)
+        continue;
+      prevData[idx].x = particles[idx].prevX;
+      prevData[idx].y = particles[idx].prevY;
+      // 保留zw(restXY)
     }
     g_dx11.context->Unmap(s_batchStage, 0);
-
-    // 写回GPU pos
-    g_dx11.context->CopyResource(s_bufPos, s_batchStage);
-
-    // 同理更新prev
-    g_dx11.context->CopyResource(s_batchStage, s_bufPrev);
-    if (SUCCEEDED(g_dx11.context->Map(s_batchStage, 0, D3D11_MAP_READ, 0, &mp))) {
-        f4* prevData = (f4*)mp.pData;
-        for (int i = 0; i < count; i++) {
-            int idx = indices[i];
-            if (idx < 0 || idx >= s_maxParticles) continue;
-            prevData[idx].x = particles[idx].prevX;
-            prevData[idx].y = particles[idx].prevY;
-            // 保留zw(restXY)
-        }
-        g_dx11.context->Unmap(s_batchStage, 0);
-    }
-    g_dx11.context->CopyResource(s_bufPrev, s_batchStage);
+  }
+  g_dx11.context->CopyResource(s_bufPrev, s_batchStage);
 }
 
 } // namespace sbgpu

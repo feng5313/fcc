@@ -137,6 +137,7 @@ public:
         void   (*music_cover_label)(VideoPluginHandle*, char*, int);
         bool   (*music_cover_source_path)(VideoPluginHandle*, char*, int);
         void   (*music_cover_reset)(VideoPluginHandle*);
+        bool   (*music_cover_raw_data)(VideoPluginHandle*, const uint8_t**, int*);
     };
 
 

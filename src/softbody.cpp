@@ -1,5 +1,5 @@
 // ============================================================================
-// softbody.cpp — CPU 质点-弹簧柔体物理引擎
+// softbody.cpp — CPU 质点-弹簧布料物理引擎
 //
 // SI单位物理: 位置=米, 质量=kg, 力=牛顿, 重力g=9.8m/s²
 // NDC↔米换算: meters = ndc * sbScale
@@ -16,10 +16,10 @@
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "softbody.h"
-#include "curve.h"
 #include "config.h"
-#include "viewer.h"
+#include "curve.h"
 #include "log.h"
+#include "viewer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -30,81 +30,89 @@ SoftBodyDeformer g_softbody;
 // 几何工具
 // ============================================================================
 
-bool pointInPolygon(float x, float y, const std::vector<ImVec2>& polygon) {
-    int n = (int)polygon.size();
-    if (n < 3) return false;
-    bool inside = false;
-    for (int i = 0, j = n - 1; i < n; j = i++) {
-        float yi = polygon[i].y, yj = polygon[j].y;
-        float xi = polygon[i].x, xj = polygon[j].x;
-        if ((yi > y) != (yj > y)) {
-            float xIntersect = (xj - xi) * (y - yi) / (yj - yi) + xi;
-            if (x < xIntersect) inside = !inside;
-        }
+bool pointInPolygon(float x, float y, const std::vector<ImVec2> &polygon) {
+  int n = (int)polygon.size();
+  if (n < 3)
+    return false;
+  bool inside = false;
+  for (int i = 0, j = n - 1; i < n; j = i++) {
+    float yi = polygon[i].y, yj = polygon[j].y;
+    float xi = polygon[i].x, xj = polygon[j].x;
+    if ((yi > y) != (yj > y)) {
+      float xIntersect = (xj - xi) * (y - yi) / (yj - yi) + xi;
+      if (x < xIntersect)
+        inside = !inside;
     }
-    return inside;
+  }
+  return inside;
 }
 
-static float distToPolygon(float x, float y, const std::vector<ImVec2>& polygon) {
-    float minDist2 = 1e9f;
-    int n = (int)polygon.size();
-    for (int i = 0, j = n - 1; i < n; j = i++) {
-        float ax = polygon[j].x, ay = polygon[j].y;
-        float bx = polygon[i].x, by = polygon[i].y;
-        float dx = bx - ax, dy = by - ay;
-        float len2 = dx * dx + dy * dy;
-        if (len2 < 1e-12f) continue;
-        float t = std::clamp(((x - ax) * dx + (y - ay) * dy) / len2, 0.0f, 1.0f);
-        float ppx = ax + t * dx, ppy = ay + t * dy;
-        float ddx = x - ppx, ddy = y - ppy;
-        float d2 = ddx * ddx + ddy * ddy;
-        if (d2 < minDist2) minDist2 = d2;
-    }
-    return sqrtf(minDist2);
+static float distToPolygon(float x, float y,
+                           const std::vector<ImVec2> &polygon) {
+  float minDist2 = 1e9f;
+  int n = (int)polygon.size();
+  for (int i = 0, j = n - 1; i < n; j = i++) {
+    float ax = polygon[j].x, ay = polygon[j].y;
+    float bx = polygon[i].x, by = polygon[i].y;
+    float dx = bx - ax, dy = by - ay;
+    float len2 = dx * dx + dy * dy;
+    if (len2 < 1e-12f)
+      continue;
+    float t = std::clamp(((x - ax) * dx + (y - ay) * dy) / len2, 0.0f, 1.0f);
+    float ppx = ax + t * dx, ppy = ay + t * dy;
+    float ddx = x - ppx, ddy = y - ppy;
+    float d2 = ddx * ddx + ddy * ddy;
+    if (d2 < minDist2)
+      minDist2 = d2;
+  }
+  return sqrtf(minDist2);
 }
 
 // 最近点投影: 返回多边形边界上离(x,y)最近的点(归一化坐标)
-static ImVec2 nearestPointOnPolygon(float x, float y, const std::vector<ImVec2>& polygon) {
-    float minDist2 = 1e9f;
-    ImVec2 best(x, y);
-    int n = (int)polygon.size();
-    for (int i = 0, j = n - 1; i < n; j = i++) {
-        float ax = polygon[j].x, ay = polygon[j].y;
-        float bx = polygon[i].x, by = polygon[i].y;
-        float dx = bx - ax, dy = by - ay;
-        float len2 = dx * dx + dy * dy;
-        if (len2 < 1e-12f) continue;
-        float t = std::clamp(((x - ax) * dx + (y - ay) * dy) / len2, 0.0f, 1.0f);
-        float ppx = ax + t * dx, ppy = ay + t * dy;
-        float ddx = x - ppx, ddy = y - ppy;
-        float d2 = ddx * ddx + ddy * ddy;
-        if (d2 < minDist2) {
-            minDist2 = d2;
-            best = ImVec2(ppx, ppy);
-        }
+static ImVec2 nearestPointOnPolygon(float x, float y,
+                                    const std::vector<ImVec2> &polygon) {
+  float minDist2 = 1e9f;
+  ImVec2 best(x, y);
+  int n = (int)polygon.size();
+  for (int i = 0, j = n - 1; i < n; j = i++) {
+    float ax = polygon[j].x, ay = polygon[j].y;
+    float bx = polygon[i].x, by = polygon[i].y;
+    float dx = bx - ax, dy = by - ay;
+    float len2 = dx * dx + dy * dy;
+    if (len2 < 1e-12f)
+      continue;
+    float t = std::clamp(((x - ax) * dx + (y - ay) * dy) / len2, 0.0f, 1.0f);
+    float ppx = ax + t * dx, ppy = ay + t * dy;
+    float ddx = x - ppx, ddy = y - ppy;
+    float d2 = ddx * ddx + ddy * ddy;
+    if (d2 < minDist2) {
+      minDist2 = d2;
+      best = ImVec2(ppx, ppy);
     }
-    return best;
+  }
+  return best;
 }
 
 // ============================================================================
 // initFlatMesh — 初始化平坦网格 (NDC坐标)
 // ============================================================================
 void SoftBodyDeformer::initFlatMesh() {
-    int div = meshDiv;
-    if (div < 2) return;
-    vertexBuffer.resize(vertexCount * 5);
-    for (int j = 0; j < div; j++) {
-        for (int i = 0; i < div; i++) {
-            int idx = (j * div + i) * 5;
-            float u = (float)i / (div - 1);
-            float v = (float)j / (div - 1);
-            vertexBuffer[idx + 0] = u * 2.0f - 1.0f;  // NDC x
-            vertexBuffer[idx + 1] = v * 2.0f - 1.0f;  // NDC y
-            vertexBuffer[idx + 2] = 0.0f;
-            vertexBuffer[idx + 3] = u;
-            vertexBuffer[idx + 4] = v;
-        }
+  int div = meshDiv;
+  if (div < 2)
+    return;
+  vertexBuffer.resize(vertexCount * 5);
+  for (int j = 0; j < div; j++) {
+    for (int i = 0; i < div; i++) {
+      int idx = (j * div + i) * 5;
+      float u = (float)i / (div - 1);
+      float v = (float)j / (div - 1);
+      vertexBuffer[idx + 0] = u * 2.0f - 1.0f; // NDC x
+      vertexBuffer[idx + 1] = v * 2.0f - 1.0f; // NDC y
+      vertexBuffer[idx + 2] = 0.0f;
+      vertexBuffer[idx + 3] = u;
+      vertexBuffer[idx + 4] = v;
     }
+  }
 }
 
 // ============================================================================
@@ -113,54 +121,62 @@ void SoftBodyDeformer::initFlatMesh() {
 // 重叠区域: 纺锤形(中线z=0, 边缘max, smoothstep过渡)
 // ============================================================================
 void SoftBodyDeformer::computeDomeZ() {
-    float h = g_config.sbDomeHeight;
-    if (h <= 0.0f || curves.empty()) {
-        for (int idx : activeIndices)
-            particles[idx].domeZ = 0.0f;
-        return;
+  float h = g_config.sbDomeHeight;
+  if (h <= 0.0f || curves.empty()) {
+    for (int idx : activeIndices)
+      particles[idx].domeZ = 0.0f;
+    return;
+  }
+  const float SPHERE_R = 0.1f;
+  const float R2 = SPHERE_R * SPHERE_R;
+  float scale = g_config.sbScale;
+
+  for (int idx : activeIndices) {
+    auto &p = particles[idx];
+    p.domeZ = 0.0f;
+    float bf = p.boundaryFade;
+    if (bf <= 0.01f)
+      continue;
+
+    // 用rest NDC位置计算(静态, 不随物理变形变化)
+    float ndcX = p.ndcX;
+    float ndcY = p.ndcY;
+
+    int hitCount = 0;
+    float dome1 = 0, distB1 = 0, dome2 = 0, distB2 = 0;
+    for (const auto &curve : curves) {
+      float ddx = ndcX - curve.centerNDC.x;
+      float ddy = ndcY - curve.centerNDC.y;
+      float dx_m = ddx * scale;
+      float dy_m = ddy * scale;
+      float r2 = dx_m * dx_m + dy_m * dy_m;
+      if (r2 >= R2)
+        continue;
+      float dome = (h - SPHERE_R) + sqrtf(R2 - r2);
+      if (dome <= 0.0f)
+        continue;
+      dome *= bf;
+      float rx = std::max(curve.radiusX * 2.0f, 1e-6f);
+      float ry = std::max(curve.radiusY * 2.0f, 1e-6f);
+      float dc = sqrtf((ddx / rx) * (ddx / rx) + (ddy / ry) * (ddy / ry));
+      float distB = 1.0f - std::min(dc, 1.0f);
+      hitCount++;
+      if (hitCount == 1) {
+        dome1 = dome;
+        distB1 = distB;
+      } else if (hitCount == 2) {
+        dome2 = dome;
+        distB2 = distB;
+      }
     }
-    const float SPHERE_R = 0.1f;
-    const float R2 = SPHERE_R * SPHERE_R;
-    float scale = g_config.sbScale;
-
-    for (int idx : activeIndices) {
-        auto& p = particles[idx];
-        p.domeZ = 0.0f;
-        float bf = p.boundaryFade;
-        if (bf <= 0.01f) continue;
-
-        // 用rest NDC位置计算(静态, 不随物理变形变化)
-        float ndcX = p.ndcX;
-        float ndcY = p.ndcY;
-
-        int hitCount = 0;
-        float dome1 = 0, distB1 = 0, dome2 = 0, distB2 = 0;
-        for (const auto& curve : curves) {
-            float ddx = ndcX - curve.centerNDC.x;
-            float ddy = ndcY - curve.centerNDC.y;
-            float dx_m = ddx * scale;
-            float dy_m = ddy * scale;
-            float r2 = dx_m * dx_m + dy_m * dy_m;
-            if (r2 >= R2) continue;
-            float dome = (h - SPHERE_R) + sqrtf(R2 - r2);
-            if (dome <= 0.0f) continue;
-            dome *= bf;
-            float rx = std::max(curve.radiusX * 2.0f, 1e-6f);
-            float ry = std::max(curve.radiusY * 2.0f, 1e-6f);
-            float dc = sqrtf((ddx/rx)*(ddx/rx) + (ddy/ry)*(ddy/ry));
-            float distB = 1.0f - std::min(dc, 1.0f);
-            hitCount++;
-            if (hitCount == 1) { dome1 = dome; distB1 = distB; }
-            else if (hitCount == 2) { dome2 = dome; distB2 = distB; }
-        }
-        if (hitCount <= 1) {
-            p.domeZ = dome1;
-        } else {
-            float t = fabsf(distB1 - distB2) / (distB1 + distB2 + 1e-6f);
-            float smoothT = t * t * (3.0f - 2.0f * t);
-            p.domeZ = std::max(dome1, dome2) * smoothT;
-        }
+    if (hitCount <= 1) {
+      p.domeZ = dome1;
+    } else {
+      float t = fabsf(distB1 - distB2) / (distB1 + distB2 + 1e-6f);
+      float smoothT = t * t * (3.0f - 2.0f * t);
+      p.domeZ = std::max(dome1, dome2) * smoothT;
     }
+  }
 }
 
 // ============================================================================
@@ -174,86 +190,94 @@ void SoftBodyDeformer::computeDomeZ() {
 //      效果: 中心区域纹理被放大 → 凸起视觉
 // ============================================================================
 void SoftBodyDeformer::computeRenderVertices() {
-    float* vb = vertexBuffer.data();
-    float invScale = 1.0f / g_config.sbScale;
-    float domeHeight = g_config.sbDomeHeight;
-    const float perspectiveDist = 3.0f;
+  float *vb = vertexBuffer.data();
+  float invScale = 1.0f / g_config.sbScale;
+  float domeHeight = g_config.sbDomeHeight;
+  const float perspectiveDist = 3.0f;
 
-    // ====================================================================
-    // 全图布料/混合模式: 物理网格 → 渲染网格 双线性插值
-    // ====================================================================
-    if ((fullMeshMode || hybridMode) && physDiv > 0 && physDiv < meshDiv) {
-        int pdiv = physDiv;
-        int rdiv = meshDiv;
+  // ====================================================================
+  // 全图布料/混合模式: 物理网格 → 渲染网格 双线性插值
+  // ====================================================================
+  if ((fullMeshMode || hybridMode) && physDiv > 0 && physDiv < meshDiv) {
+    int pdiv = physDiv;
+    int rdiv = meshDiv;
 
-        // 1. 计算每个物理质点的渲染NDC坐标
-        //    使用栈上数组避免每帧分配
-        static thread_local std::vector<float> pnx, pny;
-        pnx.resize(particleCount);
-        pny.resize(particleCount);
+    // 1. 计算每个物理质点的渲染NDC坐标
+    //    使用栈上数组避免每帧分配
+    static thread_local std::vector<float> pnx, pny;
+    pnx.resize(particleCount);
+    pny.resize(particleCount);
 
-        for (int idx : activeIndices) {
-            const auto& p = particles[idx];
-            float bf = p.boundaryFade;
-            float physNdcX = p.px * invScale;
-            float physNdcY = p.py * invScale;
-            if (p.invMass <= 0) {
-                // 锚点: 直接用rest NDC (不变形)
-                pnx[idx] = p.ndcX;
-                pny[idx] = p.ndcY;
-            } else {
-                // 自由质点: 按boundaryFade混合 (1.0=完全物理变形)
-                pnx[idx] = p.ndcX + (physNdcX - p.ndcX) * bf;
-                pny[idx] = p.ndcY + (physNdcY - p.ndcY) * bf;
-            }
-        }
-
-        // 2. 双线性插值填充整个渲染网格
-        float scaleF = (float)(pdiv - 1) / (float)(rdiv - 1);
-        for (int j = 0; j < rdiv; j++) {
-            for (int i = 0; i < rdiv; i++) {
-                float fx = (float)i * scaleF;
-                float fy = (float)j * scaleF;
-                int pix = (int)fx, piy = (int)fy;
-                float tx = fx - pix, ty = fy - piy;
-                if (pix >= pdiv - 1) { pix = pdiv - 2; tx = 1.0f; }
-                if (piy >= pdiv - 1) { piy = pdiv - 2; ty = 1.0f; }
-
-                int i00 = piy * pdiv + pix;
-                int i10 = piy * pdiv + (pix + 1);
-                int i01 = (piy + 1) * pdiv + pix;
-                int i11 = (piy + 1) * pdiv + (pix + 1);
-
-                float w00 = (1.0f - tx) * (1.0f - ty);
-                float w10 = tx * (1.0f - ty);
-                float w01 = (1.0f - tx) * ty;
-                float w11 = tx * ty;
-
-                int ridx = (j * rdiv + i) * 5;
-                vb[ridx + 0] = pnx[i00] * w00 + pnx[i10] * w10 + pnx[i01] * w01 + pnx[i11] * w11;
-                vb[ridx + 1] = pny[i00] * w00 + pny[i10] * w10 + pny[i01] * w01 + pny[i11] * w11;
-                vb[ridx + 2] = 0.0f;
-            }
-        }
-        return;
-    }
-
-    // ====================================================================
-    // 曲线模式: 1:1 映射 (物理顶点 = 渲染顶点)
-    // z = 预计算的domeZ (rebuild时算好, 每帧不变)
-    // ====================================================================
     for (int idx : activeIndices) {
-        const auto& p = particles[idx];
-        float bf = p.boundaryFade;
-        float physNdcX = p.px * invScale;
-        float physNdcY = p.py * invScale;
-        float ndcX = p.ndcX + (physNdcX - p.ndcX) * bf;
-        float ndcY = p.ndcY + (physNdcY - p.ndcY) * bf;
-
-        vb[idx * 5 + 0] = ndcX;
-        vb[idx * 5 + 1] = ndcY;
-        vb[idx * 5 + 2] = p.domeZ;
+      const auto &p = particles[idx];
+      float bf = p.boundaryFade;
+      float physNdcX = p.px * invScale;
+      float physNdcY = p.py * invScale;
+      if (p.invMass <= 0) {
+        // 锚点: 直接用rest NDC (不变形)
+        pnx[idx] = p.ndcX;
+        pny[idx] = p.ndcY;
+      } else {
+        // 自由质点: 按boundaryFade混合 (1.0=完全物理变形)
+        pnx[idx] = p.ndcX + (physNdcX - p.ndcX) * bf;
+        pny[idx] = p.ndcY + (physNdcY - p.ndcY) * bf;
+      }
     }
+
+    // 2. 双线性插值填充整个渲染网格
+    float scaleF = (float)(pdiv - 1) / (float)(rdiv - 1);
+    for (int j = 0; j < rdiv; j++) {
+      for (int i = 0; i < rdiv; i++) {
+        float fx = (float)i * scaleF;
+        float fy = (float)j * scaleF;
+        int pix = (int)fx, piy = (int)fy;
+        float tx = fx - pix, ty = fy - piy;
+        if (pix >= pdiv - 1) {
+          pix = pdiv - 2;
+          tx = 1.0f;
+        }
+        if (piy >= pdiv - 1) {
+          piy = pdiv - 2;
+          ty = 1.0f;
+        }
+
+        int i00 = piy * pdiv + pix;
+        int i10 = piy * pdiv + (pix + 1);
+        int i01 = (piy + 1) * pdiv + pix;
+        int i11 = (piy + 1) * pdiv + (pix + 1);
+
+        float w00 = (1.0f - tx) * (1.0f - ty);
+        float w10 = tx * (1.0f - ty);
+        float w01 = (1.0f - tx) * ty;
+        float w11 = tx * ty;
+
+        int ridx = (j * rdiv + i) * 5;
+        vb[ridx + 0] =
+            pnx[i00] * w00 + pnx[i10] * w10 + pnx[i01] * w01 + pnx[i11] * w11;
+        vb[ridx + 1] =
+            pny[i00] * w00 + pny[i10] * w10 + pny[i01] * w01 + pny[i11] * w11;
+        vb[ridx + 2] = 0.0f;
+      }
+    }
+    return;
+  }
+
+  // ====================================================================
+  // 曲线模式: 1:1 映射 (物理顶点 = 渲染顶点)
+  // z = 预计算的domeZ (rebuild时算好, 每帧不变)
+  // ====================================================================
+  for (int idx : activeIndices) {
+    const auto &p = particles[idx];
+    float bf = p.boundaryFade;
+    float physNdcX = p.px * invScale;
+    float physNdcY = p.py * invScale;
+    float ndcX = p.ndcX + (physNdcX - p.ndcX) * bf;
+    float ndcY = p.ndcY + (physNdcY - p.ndcY) * bf;
+
+    vb[idx * 5 + 0] = ndcX;
+    vb[idx * 5 + 1] = ndcY;
+    vb[idx * 5 + 2] = p.domeZ;
+  }
 }
 
 // ============================================================================
@@ -263,9 +287,12 @@ void SoftBodyDeformer::computeRenderVertices() {
 // 图片实际占据 mesh UV [imgMinX, imgMaxX] × [imgMinY, imgMaxY]
 // 图片归一化坐标 c ↔ mesh UV: meshUV = imgMin + c * (imgMax - imgMin)
 // ============================================================================
-void SoftBodyDeformer::setImageBounds(float minX, float maxX, float minY, float maxY) {
-    imgMinX = minX; imgMaxX = maxX;
-    imgMinY = minY; imgMaxY = maxY;
+void SoftBodyDeformer::setImageBounds(float minX, float maxX, float minY,
+                                      float maxY) {
+  imgMinX = minX;
+  imgMaxX = maxX;
+  imgMinY = minY;
+  imgMaxY = maxY;
 }
 
 // ============================================================================
@@ -281,856 +308,930 @@ void SoftBodyDeformer::setImageBounds(float minX, float maxX, float minY, float 
 // 4. PBD距离约束: 相邻质点, restLength=物理距离(米)
 // ============================================================================
 void SoftBodyDeformer::rebuild(int div) {
-    meshDiv = div;
-    vertexCount = div * div;
+  meshDiv = div;
+  vertexCount = div * div;
 
-    // 物理网格分辨率: 不超过256 (更高分辨率由渲染网格bilinear插值覆盖)
-    // 物理在256×256=65536粒子已经足够精确, 渲染用1024×1024产生平滑视觉效果
-    if (fullMeshMode && curves.empty()) {
-        physDiv = g_config.sbClothMeshDivisions;
-    } else {
-        physDiv = std::min(div, 256);
+  // 物理网格分辨率: 不超过256 (更高分辨率由渲染网格bilinear插值覆盖)
+  // 物理在256×256=65536粒子已经足够精确, 渲染用1024×1024产生平滑视觉效果
+  if (fullMeshMode && curves.empty()) {
+    physDiv = g_config.sbClothMeshDivisions;
+  } else {
+    physDiv = std::min(div, 256);
+  }
+  particleCount = physDiv * physDiv;
+
+  vertexBuffer.resize(vertexCount * 5);
+  initFlatMesh();
+  particles.resize(particleCount);
+
+  float scale = g_config.sbScale;
+
+  // 初始化所有质点为不活跃，但设置正确的NDC坐标(用于GPU渲染输出)
+  for (int j2 = 0; j2 < physDiv; j2++) {
+    for (int i2 = 0; i2 < physDiv; i2++) {
+      int idx = j2 * physDiv + i2;
+      float u2 = (float)i2 / (physDiv - 1);
+      float v2 = (float)j2 / (physDiv - 1);
+      float ndcX2 = u2 * 2.0f - 1.0f;
+      float ndcY2 = v2 * 2.0f - 1.0f;
+      float mx2 = ndcX2 * scale;
+      float my2 = ndcY2 * scale;
+      particles[idx].invMass = 0;
+      particles[idx].curveIdx = -1;
+      particles[idx].restX = mx2; // 正确的静止位置
+      particles[idx].restY = my2;
+      particles[idx].px = mx2;
+      particles[idx].py = my2;
+      particles[idx].prevX = mx2;
+      particles[idx].prevY = my2;
+      particles[idx].ndcX = ndcX2;
+      particles[idx].ndcY = ndcY2;
+      particles[idx].curveMask = 0;
+      particles[idx].boundaryFade = 0;
     }
-    particleCount = physDiv * physDiv;
+  }
+  activeIndices.clear();
 
-    vertexBuffer.resize(vertexCount * 5);
-    initFlatMesh();
-    particles.resize(particleCount);
-
-    float scale = g_config.sbScale;
-
-    // 初始化所有质点为不活跃，但设置正确的NDC坐标(用于GPU渲染输出)
-    for (int j2 = 0; j2 < physDiv; j2++) {
-        for (int i2 = 0; i2 < physDiv; i2++) {
-            int idx = j2 * physDiv + i2;
-            float u2 = (float)i2 / (physDiv - 1);
-            float v2 = (float)j2 / (physDiv - 1);
-            float ndcX2 = u2 * 2.0f - 1.0f;
-            float ndcY2 = v2 * 2.0f - 1.0f;
-            float mx2 = ndcX2 * scale;
-            float my2 = ndcY2 * scale;
-            particles[idx].invMass = 0;
-            particles[idx].curveIdx = -1;
-            particles[idx].restX = mx2;  // 正确的静止位置
-            particles[idx].restY = my2;
-            particles[idx].px = mx2;
-            particles[idx].py = my2;
-            particles[idx].prevX = mx2;
-            particles[idx].prevY = my2;
-            particles[idx].ndcX = ndcX2;
-            particles[idx].ndcY = ndcY2;
-            particles[idx].curveMask = 0;
-            particles[idx].boundaryFade = 0;
-        }
+  if (curves.empty()) {
+    if (fullMeshMode) {
+      rebuildFullMesh();
+      return;
     }
-    activeIndices.clear();
-
-    if (curves.empty()) {
-        if (fullMeshMode) {
-            rebuildFullMesh();
-            return;
-        }
-        active = false;
-        constraints.clear();
-        return;
-    }
-
-    // 混合模式: 有曲线 + fullMeshMode=true → 曲线柔体 + 布料同时运行
-    if (hybridMode && fullMeshMode) {
-        rebuildHybrid(div);
-        return;
-    }
-
-    // mesh UV → 图片坐标 转换参数
-    float rangeX = imgMaxX - imgMinX;
-    float rangeY = imgMaxY - imgMinY;
-    if (rangeX < 1e-6f) rangeX = 1e-6f;
-    if (rangeY < 1e-6f) rangeY = 1e-6f;
-
-    int pdiv = physDiv;  // 物理网格细分
-    bool needBilinear = (pdiv < div); // 物理网格<渲染网格时需要双线性插值
-
-    // 遍历物理网格, 在物理网格上做曲线相交测试
-    for (int j = 0; j < pdiv; j++) {
-        for (int i = 0; i < pdiv; i++) {
-            int idx = j * pdiv + i;
-            // mesh UV (物理网格坐标 → 映射到渲染网格UV范围)
-            float mu = (float)i / (pdiv - 1);
-            float mv = (float)j / (pdiv - 1);
-            // 转换为图片归一化坐标 (用于曲线相交测试)
-            float iu = (mu - imgMinX) / rangeX;
-            float iv = (mv - imgMinY) / rangeY;
-
-            bool insideAny = false;
-            float ndcX = mu * 2.0f - 1.0f;
-            float ndcY = mv * 2.0f - 1.0f;
-            float mx = ndcX * scale;
-            float my = ndcY * scale;
-            int bestCurve = -1;
-            float bestDistB = -1.0f;
-            uint32_t mask = 0;
-
-            // 混合模式: 曲线外的粒子也激活(作为布料)
-            bool activateAsCloth = hybridMode;
-
-            for (int ci = 0; ci < (int)curves.size(); ci++) {
-                const auto& curve = curves[ci];
-                if (iu < curve.bbMin.x || iu > curve.bbMax.x ||
-                    iv < curve.bbMin.y || iv > curve.bbMax.y)
-                    continue;
-                if (!pointInPolygon(iu, iv, curve.densePath))
-                    continue;
-
-                insideAny = true;
-                mask |= (1u << ci);
-                float dB = distToPolygon(iu, iv, curve.densePath);
-                if (dB > bestDistB) {
-                    bestDistB = dB;
-                    bestCurve = ci;
-                }
-            }
-
-            if (insideAny || activateAsCloth) {
-                auto& p = particles[idx];
-                p.ndcX = ndcX;
-                p.ndcY = ndcY;
-                p.restX = mx;
-                p.restY = my;
-                p.px = mx;
-                p.py = my;
-                p.prevX = mx;
-                p.prevY = my;
-                p.curveIdx = bestCurve;
-                p.boundaryFade = 0;
-                p.curveMask = mask;
-
-                // 混合模式: 布料锚点
-                if (hybridMode && !insideAny) {
-                    p.curveMask = 1; // 全局布料mask
-                }
-
-                activeIndices.push_back(idx);
-            }
-        }
-    }
-
-    // ================================================================
-    // 边缘检测: 邻居不活跃(不在任何曲线内) = 边缘
-    // ================================================================
-    auto isEdgeVertex = [&](int i, int j) -> bool {
-        auto checkNeighbor = [&](int ni, int nj) -> bool {
-            if (ni < 0 || ni >= pdiv || nj < 0 || nj >= pdiv) return true;
-            return particles[nj * pdiv + ni].curveMask == 0;
-        };
-        return checkNeighbor(i-1, j) || checkNeighbor(i+1, j) ||
-               checkNeighbor(i, j-1) || checkNeighbor(i, j+1);
-    };
-
-    // ================================================================
-    // 初始冲量随机方向 (XY平面, 每次rebuild随机一次)
-    // ================================================================
-    static unsigned int s_rngCurve = 67890;
-    s_rngCurve ^= s_rngCurve << 13; s_rngCurve ^= s_rngCurve >> 17; s_rngCurve ^= s_rngCurve << 5;
-    float impulseAngle = (s_rngCurve / 4294967296.0f) * 6.2831853f;
-
-    // ================================================================
-    // 标记边缘/内部
-    // ================================================================
-    int freeCount = 0;
-    int snappedCount = 0;
-
-    // 混合模式布料锚点
-    int clothAx0 = 0, clothAx1 = 0, clothAy0 = 0, clothAy1 = 0;
-    if (hybridMode) {
-        float shrinkRatio = 0.60f;
-        clothAx0 = (int)std::round((0.5f - 0.5f * shrinkRatio) * pdiv);
-        clothAx1 = (int)std::round((0.5f + 0.5f * shrinkRatio) * pdiv);
-        clothAy0 = (int)std::round((0.5f - 0.5f * shrinkRatio) * pdiv);
-        clothAy1 = (int)std::round((0.5f + 0.5f * shrinkRatio) * pdiv);
-    }
-
-    for (int idx : activeIndices) {
-        int j = idx / pdiv;
-        int i = idx % pdiv;
-        auto& p = particles[idx];
-        float mu = (float)i / (pdiv - 1);
-        float mv = (float)j / (pdiv - 1);
-        float iu = (mu - imgMinX) / rangeX;
-        float iv = (mv - imgMinY) / rangeY;
-
-        // 混合模式: 布料粒子(curveIdx<0)使用布料锚点逻辑
-        if (hybridMode && p.curveIdx < 0) {
-            bool isAnchor = ((i == clothAx0 || i == clothAx1) && (j == clothAy0 || j == clothAy1));
-            if (isAnchor) {
-                p.invMass = 0;
-                p.boundaryFade = 0;
-            } else {
-                p.invMass = 1.0f;
-                freeCount++;
-                p.boundaryFade = -1.0f; // 待计算
-            }
-            continue;
-        }
-
-        // 曲线内粒子: 重叠区域取各曲线fade的平均值
-        float fadeSum = 0;
-        int curveHitCount = 0;
-        float edgeRatioSum = 0;
-        for (int ci2 = 0; ci2 < (int)curves.size(); ci2++) {
-            const auto& curve2 = curves[ci2];
-            if (iu < curve2.bbMin.x || iu > curve2.bbMax.x ||
-                iv < curve2.bbMin.y || iv > curve2.bbMax.y)
-                continue;
-            if (!pointInPolygon(iu, iv, curve2.densePath))
-                continue;
-            float dB2 = distToPolygon(iu, iv, curve2.densePath);
-            float refR2 = std::max(curve2.radiusX, curve2.radiusY);
-            float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
-            float fadeRange2 = std::max(refR2 * 0.5f, cellSizeImg * 24.0f);
-            float rawFade2 = std::min(dB2 / fadeRange2, 1.0f);
-            fadeSum += rawFade2 * rawFade2 * (3.0f - 2.0f * rawFade2);
-            edgeRatioSum += std::min(dB2 / refR2, 1.0f);
-            curveHitCount++;
-        }
-        if (curveHitCount > 0) {
-            p.boundaryFade = fadeSum / curveHitCount;
-            p.invMass = 1.0f;
-            freeCount++;
-            // 初始冲量: XY平面随机方向, 全值不衰减
-            if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
-                p.prevX = p.restX - cosf(impulseAngle) * g_config.sbInitialImpulse;
-                p.prevY = p.restY - sinf(impulseAngle) * g_config.sbInitialImpulse * 0.5f;
-            }
-        }
-    }
-
-    // 混合模式: 计算布料粒子的boundaryFade (到锚点距离)
-    if (hybridMode) {
-        float anchorNdcX[4], anchorNdcY[4];
-        int validAnchors = 0;
-        for (int a = 0; a < 4; a++) {
-            int ai = clothAnchors[a];
-            if (ai >= 0 && ai < particleCount) {
-                anchorNdcX[validAnchors] = particles[ai].ndcX;
-                anchorNdcY[validAnchors] = particles[ai].ndcY;
-                validAnchors++;
-            }
-        }
-        float maxAnchorDist = 1e-6f;
-        for (int idx : activeIndices) {
-            if (particles[idx].boundaryFade < 0) {
-                auto& p = particles[idx];
-                float minD2 = 1e9f;
-                for (int a = 0; a < validAnchors; a++) {
-                    float dx = p.ndcX - anchorNdcX[a];
-                    float dy = p.ndcY - anchorNdcY[a];
-                    float d2 = dx*dx + dy*dy;
-                    if (d2 < minD2) minD2 = d2;
-                }
-                float dist = sqrtf(minD2);
-                if (dist > maxAnchorDist) maxAnchorDist = dist;
-            }
-        }
-        for (int idx : activeIndices) {
-            if (particles[idx].boundaryFade < 0) {
-                auto& p = particles[idx];
-                float minD2 = 1e9f;
-                for (int a = 0; a < validAnchors; a++) {
-                    float dx = p.ndcX - anchorNdcX[a];
-                    float dy = p.ndcY - anchorNdcY[a];
-                    float d2 = dx*dx + dy*dy;
-                    if (d2 < minD2) minD2 = d2;
-                }
-                float normDist = std::min(sqrtf(minD2) / maxAnchorDist, 1.0f);
-                p.boundaryFade = std::max(0.05f, normDist * normDist * (3.0f - 2.0f * normDist));
-            }
-        }
-    }
-
-    // 质量设置: 嵌套曲线 — 内框粒子总质量 = mult × 外框粒子总质量(基础)
-    // 平滑过渡最后计算, 只增加不减小: 每层独立贡献, 取max
-    float gridCells = (float)(physDiv * physDiv);
-    float massPerCurve = g_config.sbMass / gridCells;
-    float massPerCloth = g_config.sbClothMass / gridCells;
-    float invMassCloth = 1.0f / massPerCloth;
-
-    // 预计算每条曲线的粒子数
-    int curveParticleCount[32] = {};
-    for (int idx : activeIndices) {
-        uint32_t mask = particles[idx].curveMask;
-        for (int ci = 0; ci < (int)curves.size() && ci < 32; ci++)
-            if (mask & (1u << ci)) curveParticleCount[ci]++;
-    }
-
-    // 嵌套质量倍率: 每个内层曲线独立计算贡献, 取max
-    // layer_ratio = 1.0 + fade_k * (target_k - 1.0)
-    // target_k = mult * N_{k-1} / N_k (外层基础粒子数, 非递归)
-    auto nestingMassRatio = [&](int idx) -> float {
-        auto& p = particles[idx];
-        float mu = p.ndcX * 0.5f + 0.5f;
-        float mv = p.ndcY * 0.5f + 0.5f;
-        float iu = (mu - imgMinX) / rangeX;
-        float iv = (mv - imgMinY) / rangeY;
-
-        struct Entry { float fade; int count; };
-        Entry entries[32];
-        int n = 0;
-        for (int ci = 0; ci < (int)curves.size() && n < 32; ci++) {
-            const auto& c = curves[ci];
-            if (iu < c.bbMin.x || iu > c.bbMax.x || iv < c.bbMin.y || iv > c.bbMax.y) continue;
-            if (!pointInPolygon(iu, iv, c.densePath)) continue;
-            float dB = distToPolygon(iu, iv, c.densePath);
-            float refR = std::max(c.radiusX, c.radiusY);
-            float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
-            float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
-            float raw = std::min(dB / fadeRange, 1.0f);
-            entries[n].fade = raw * raw * (3.0f - 2.0f * raw);
-            entries[n].count = curveParticleCount[ci];
-            n++;
-        }
-        if (n <= 1) return 1.0f;
-        // 按粒子数降序 (外层在前)
-        std::sort(entries, entries + n, [](const Entry& a, const Entry& b) { return a.count > b.count; });
-        // 每个内层独立贡献, 取max — 只增加不减小
-        float ratio = 1.0f;
-        float mult = g_config.sbNestingMassMult;
-        for (int k = 1; k < n; k++) {
-            float N_outer = (float)entries[k - 1].count;
-            float N_inner = (float)entries[k].count;
-            if (N_inner < 1.0f) continue;
-            float targetRatio = mult * N_outer / N_inner;
-            float layerRatio = 1.0f + entries[k].fade * (targetRatio - 1.0f);
-            ratio = std::max(ratio, layerRatio);
-        }
-        return ratio;
-    };
-
-    for (int idx : activeIndices) {
-        if (particles[idx].invMass > 0) {
-            if (hybridMode && particles[idx].curveIdx < 0)
-                particles[idx].invMass = invMassCloth;
-            else
-                particles[idx].invMass = 1.0f / (massPerCurve * nestingMassRatio(idx));
-        }
-    }
-
-    // PBD距离约束: 所有活跃粒子相邻即连接 (一个mesh一个整体)
+    active = false;
     constraints.clear();
-    for (int j = 0; j < pdiv; j++) {
-        for (int i = 0; i < pdiv; i++) {
-            int idx = j * pdiv + i;
-            if (particles[idx].curveMask == 0) continue;
+    return;
+  }
 
-            auto addCon = [&](int i2, int j2) {
-                if (i2 < 0 || i2 >= pdiv || j2 < 0 || j2 >= pdiv) return;
-                int idx2 = j2 * pdiv + i2;
-                if (particles[idx2].curveMask == 0) return;
-                float dx = particles[idx2].restX - particles[idx].restX;
-                float dy = particles[idx2].restY - particles[idx].restY;
-                float dist = sqrtf(dx * dx + dy * dy);
-                if (dist > 1e-8f)
-                    constraints.push_back({idx, idx2, dist});
-            };
-            addCon(i + 1, j);
-            addCon(i, j + 1);
-            addCon(i + 1, j + 1);
-            addCon(i - 1, j + 1);
+  // 混合模式: 有曲线 + fullMeshMode=true → 曲线布料 + 全图布料同时运行
+  if (hybridMode && fullMeshMode) {
+    rebuildHybrid(div);
+    return;
+  }
+
+  // mesh UV → 图片坐标 转换参数
+  float rangeX = imgMaxX - imgMinX;
+  float rangeY = imgMaxY - imgMinY;
+  if (rangeX < 1e-6f)
+    rangeX = 1e-6f;
+  if (rangeY < 1e-6f)
+    rangeY = 1e-6f;
+
+  int pdiv = physDiv;               // 物理网格细分
+  bool needBilinear = (pdiv < div); // 物理网格<渲染网格时需要双线性插值
+
+  // 遍历物理网格, 在物理网格上做曲线相交测试
+  for (int j = 0; j < pdiv; j++) {
+    for (int i = 0; i < pdiv; i++) {
+      int idx = j * pdiv + i;
+      // mesh UV (物理网格坐标 → 映射到渲染网格UV范围)
+      float mu = (float)i / (pdiv - 1);
+      float mv = (float)j / (pdiv - 1);
+      // 转换为图片归一化坐标 (用于曲线相交测试)
+      float iu = (mu - imgMinX) / rangeX;
+      float iv = (mv - imgMinY) / rangeY;
+
+      bool insideAny = false;
+      float ndcX = mu * 2.0f - 1.0f;
+      float ndcY = mv * 2.0f - 1.0f;
+      float mx = ndcX * scale;
+      float my = ndcY * scale;
+      int bestCurve = -1;
+      float bestDistB = -1.0f;
+      uint32_t mask = 0;
+
+      // 混合模式: 曲线外的粒子也激活(作为全图布料)
+      bool activateAsCloth = hybridMode;
+
+      for (int ci = 0; ci < (int)curves.size(); ci++) {
+        const auto &curve = curves[ci];
+        if (iu < curve.bbMin.x || iu > curve.bbMax.x || iv < curve.bbMin.y ||
+            iv > curve.bbMax.y)
+          continue;
+        if (!pointInPolygon(iu, iv, curve.densePath))
+          continue;
+
+        insideAny = true;
+        mask |= (1u << ci);
+        float dB = distToPolygon(iu, iv, curve.densePath);
+        if (dB > bestDistB) {
+          bestDistB = dB;
+          bestCurve = ci;
         }
+      }
+
+      if (insideAny || activateAsCloth) {
+        auto &p = particles[idx];
+        p.ndcX = ndcX;
+        p.ndcY = ndcY;
+        p.restX = mx;
+        p.restY = my;
+        p.px = mx;
+        p.py = my;
+        p.prevX = mx;
+        p.prevY = my;
+        p.curveIdx = bestCurve;
+        p.boundaryFade = 0;
+        p.curveMask = mask;
+
+        // 混合模式: 全图布料锚点
+        if (hybridMode && !insideAny) {
+          p.curveMask = 1; // 全局全图布料mask
+        }
+
+        activeIndices.push_back(idx);
+      }
     }
+  }
 
-    active = !constraints.empty();
-    computeDomeZ();
-    computeRenderVertices();
-    dbgPrint("[柔体] rebuild: pdiv=%d(渲染=%d), 质点=%zu(自由=%d), 约束=%zu, hybrid=%d\n",
-             pdiv, div, activeIndices.size(), freeCount, constraints.size(), hybridMode ? 1 : 0);
-}
-// ============================================================================
-// rebuildHybrid — 混合模式: 曲线柔体 + 全图布料同时运行
-//
-// 所有粒子活跃(布料), 曲线内粒子额外标记curveMask
-// 布料锚点在中心, 曲线边缘不固定(与布料共享PBD约束)
-// 右键交互: 曲线内影响柔体参数, 曲线外影响布料参数
-// ============================================================================
-void SoftBodyDeformer::rebuildHybrid(int div) {
-    int pdiv = physDiv;
-    if (pdiv < 4) { active = false; return; }
+  // ================================================================
+  // 边缘检测: 邻居不活跃(不在任何曲线内) = 边缘
+  // ================================================================
+  auto isEdgeVertex = [&](int i, int j) -> bool {
+    auto checkNeighbor = [&](int ni, int nj) -> bool {
+      if (ni < 0 || ni >= pdiv || nj < 0 || nj >= pdiv)
+        return true;
+      return particles[nj * pdiv + ni].curveMask == 0;
+    };
+    return checkNeighbor(i - 1, j) || checkNeighbor(i + 1, j) ||
+           checkNeighbor(i, j - 1) || checkNeighbor(i, j + 1);
+  };
 
-    float scale = g_config.sbScale;
-    int freeCount = 0;
+  // ================================================================
+  // 初始冲量随机方向 (XY平面, 每次rebuild随机一次)
+  // ================================================================
+  static unsigned int s_rngCurve = 67890;
+  s_rngCurve ^= s_rngCurve << 13;
+  s_rngCurve ^= s_rngCurve >> 17;
+  s_rngCurve ^= s_rngCurve << 5;
+  float impulseAngle = (s_rngCurve / 4294967296.0f) * 6.2831853f;
 
-    // 初始冲量随机方向 (XY平面, 每次rebuild随机一次)
-    static unsigned int s_rngHybrid = 24680;
-    s_rngHybrid ^= s_rngHybrid << 13; s_rngHybrid ^= s_rngHybrid >> 17; s_rngHybrid ^= s_rngHybrid << 5;
-    float hybridImpulseAngle = (s_rngHybrid / 4294967296.0f) * 6.2831853f;
+  // ================================================================
+  // 标记边缘/内部
+  // ================================================================
+  int freeCount = 0;
+  int snappedCount = 0;
 
-    // 布料锚点: 图片中心区域
+  // 混合模式全图布料锚点
+  int clothAx0 = 0, clothAx1 = 0, clothAy0 = 0, clothAy1 = 0;
+  if (hybridMode) {
     float shrinkRatio = 0.60f;
-    int ax0 = (int)std::round((0.5f - 0.5f * shrinkRatio) * pdiv);
-    int ax1 = (int)std::round((0.5f + 0.5f * shrinkRatio) * pdiv);
-    int ay0 = (int)std::round((0.5f - 0.5f * shrinkRatio) * pdiv);
-    int ay1 = (int)std::round((0.5f + 0.5f * shrinkRatio) * pdiv);
+    clothAx0 = (int)std::round((0.5f - 0.5f * shrinkRatio) * pdiv);
+    clothAx1 = (int)std::round((0.5f + 0.5f * shrinkRatio) * pdiv);
+    clothAy0 = (int)std::round((0.5f - 0.5f * shrinkRatio) * pdiv);
+    clothAy1 = (int)std::round((0.5f + 0.5f * shrinkRatio) * pdiv);
+  }
 
-    // mesh UV → 图片坐标
-    float rangeX = imgMaxX - imgMinX;
-    float rangeY = imgMaxY - imgMinY;
-    if (rangeX < 1e-6f) rangeX = 1e-6f;
-    if (rangeY < 1e-6f) rangeY = 1e-6f;
+  for (int idx : activeIndices) {
+    int j = idx / pdiv;
+    int i = idx % pdiv;
+    auto &p = particles[idx];
+    float mu = (float)i / (pdiv - 1);
+    float mv = (float)j / (pdiv - 1);
+    float iu = (mu - imgMinX) / rangeX;
+    float iv = (mv - imgMinY) / rangeY;
 
-    for (int pj = 0; pj < pdiv; pj++) {
-        for (int pi = 0; pi < pdiv; pi++) {
-            int idx = pj * pdiv + pi;
-            float u = (float)pi / (pdiv - 1);
-            float v = (float)pj / (pdiv - 1);
-            float ndcX = u * 2.0f - 1.0f;
-            float ndcY = v * 2.0f - 1.0f;
-            float mx = ndcX * scale;
-            float my = ndcY * scale;
-
-            auto& p = particles[idx];
-            p.ndcX = ndcX;
-            p.ndcY = ndcY;
-            p.restX = mx;  p.restY = my;
-            p.px = mx;     p.py = my;
-            p.prevX = mx;  p.prevY = my;
-            p.curveIdx = -1;
-            p.curveMask = 1u; // bit 0 = 全局布料flag
-
-            // 检查是否在曲线内 — 重叠区域融合(平均值)
-            float iu = (u - imgMinX) / rangeX;
-            float iv = (v - imgMinY) / rangeY;
-            uint32_t mask = 0;
-            int bestCurve = -1;
-            float bestDistB = -1.0f;
-            int curveHitCount = 0;
-            float maxEdgeRatio = 0;  // 重叠区域取最大边距比=最强冲量
-
-            for (int ci = 0; ci < (int)curves.size(); ci++) {
-                const auto& curve = curves[ci];
-                if (iu < curve.bbMin.x || iu > curve.bbMax.x ||
-                    iv < curve.bbMin.y || iv > curve.bbMax.y) continue;
-                if (!pointInPolygon(iu, iv, curve.densePath)) continue;
-                // 曲线bit从bit 1开始, bit 0保留给布料flag (避免冲突)
-                mask |= (1u << (ci + 1));
-                float dB = distToPolygon(iu, iv, curve.densePath);
-                float refR = std::max(curves[ci].radiusX, curves[ci].radiusY);
-                float er = std::min(dB / std::max(1e-6f, refR), 1.0f);
-                if (er > maxEdgeRatio) maxEdgeRatio = er;
-                curveHitCount++;
-                if (dB > bestDistB) {
-                    bestDistB = dB;
-                    bestCurve = ci;
-                }
-            }
-
-            p.curveMask |= mask;
-            p.curveIdx = bestCurve;
-
-            // 边缘判定: 邻居法 — 4邻居中有布料粒子(curveIdx<0)或越界则为曲线边缘
-            // 比minNormDist更准确: 重叠区域中靠近某曲线边界但深处另一曲线的粒子不会被误判为边缘
-            auto checkNbEdge = [&](int ni, int nj) -> bool {
-                if (ni < 0 || ni >= pdiv || nj < 0 || nj >= pdiv) return true;
-                return particles[nj * pdiv + ni].curveIdx < 0;
-            };
-            bool isCurveEdge = (curveHitCount > 0 &&
-                (checkNbEdge(pi-1, pj) || checkNbEdge(pi+1, pj) ||
-                 checkNbEdge(pi, pj-1) || checkNbEdge(pi, pj+1)));
-
-            // 布料锚点: 图片中心区域四角
-            bool isAnchor = ((pi == ax0 || pi == ax1) && (pj == ay0 || pj == ay1));
-            if (isAnchor) {
-                p.invMass = 0;
-                p.boundaryFade = 0;
-                int anchorSlot = (pi == ax0 ? 0 : 1) + (pj == ay0 ? 0 : 2);
-                if (anchorSlot >= 0 && anchorSlot < 4)
-                    clothAnchors[anchorSlot] = idx;
-            } else if (isCurveEdge) {
-                // 曲线边缘: 正常柔体质量, 中等bf使PBD位移可见
-                p.invMass = 1.0f;
-                freeCount++;
-                p.boundaryFade = 0.5f;
-                if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
-                    p.prevX = p.restX - cosf(hybridImpulseAngle) * g_config.sbInitialImpulse;
-                    p.prevY = p.restY - sinf(hybridImpulseAngle) * g_config.sbInitialImpulse * 0.5f;
-                }
-            } else {
-                p.invMass = 1.0f;
-                freeCount++;
-                p.boundaryFade = -1.0f; // 待计算
-
-                // 初始冲量: XY平面随机方向, 水平方向概率提高50%(Y分量减半)
-                if (curveHitCount > 0) {
-                    if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
-                        p.prevX = p.restX - cosf(hybridImpulseAngle) * g_config.sbInitialImpulse;
-                        p.prevY = p.restY - sinf(hybridImpulseAngle) * g_config.sbInitialImpulse * 0.5f;
-                    }
-                } else if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
-                    p.prevX = p.restX - cosf(hybridImpulseAngle) * g_config.sbClothInitialImpulse;
-                    p.prevY = p.restY - sinf(hybridImpulseAngle) * g_config.sbClothInitialImpulse * 0.5f;
-                }
-            }
-
-            activeIndices.push_back(idx);
-        }
+    // 混合模式: 全图布料粒子(curveIdx<0)使用全图布料锚点逻辑
+    if (hybridMode && p.curveIdx < 0) {
+      bool isAnchor = ((i == clothAx0 || i == clothAx1) &&
+                       (j == clothAy0 || j == clothAy1));
+      if (isAnchor) {
+        p.invMass = 0;
+        p.boundaryFade = 0;
+      } else {
+        p.invMass = 1.0f;
+        freeCount++;
+        p.boundaryFade = -1.0f; // 待计算
+      }
+      continue;
     }
-    // 计算boundaryFade: 到锚点距离 (布料) 或到曲线边界距离 (柔体)
+
+    // 曲线内粒子: 重叠区域取各曲线fade的平均值
+    float fadeSum = 0;
+    int curveHitCount = 0;
+    float edgeRatioSum = 0;
+    for (int ci2 = 0; ci2 < (int)curves.size(); ci2++) {
+      const auto &curve2 = curves[ci2];
+      if (iu < curve2.bbMin.x || iu > curve2.bbMax.x || iv < curve2.bbMin.y ||
+          iv > curve2.bbMax.y)
+        continue;
+      if (!pointInPolygon(iu, iv, curve2.densePath))
+        continue;
+      float dB2 = distToPolygon(iu, iv, curve2.densePath);
+      float refR2 = std::max(curve2.radiusX, curve2.radiusY);
+      float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
+      float fadeRange2 = std::max(refR2 * 0.5f, cellSizeImg * 24.0f);
+      float rawFade2 = std::min(dB2 / fadeRange2, 1.0f);
+      fadeSum += rawFade2 * rawFade2 * (3.0f - 2.0f * rawFade2);
+      edgeRatioSum += std::min(dB2 / refR2, 1.0f);
+      curveHitCount++;
+    }
+    if (curveHitCount > 0) {
+      p.boundaryFade = fadeSum / curveHitCount;
+      p.invMass = 1.0f;
+      freeCount++;
+      // 初始冲量: XY平面随机方向, 全值不衰减
+      if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
+        p.prevX = p.restX - cosf(impulseAngle) * g_config.sbInitialImpulse;
+        p.prevY =
+            p.restY - sinf(impulseAngle) * g_config.sbInitialImpulse * 0.5f;
+      }
+    }
+  }
+
+  // 混合模式: 计算全图布料粒子的boundaryFade (到锚点距离)
+  if (hybridMode) {
     float anchorNdcX[4], anchorNdcY[4];
     int validAnchors = 0;
     for (int a = 0; a < 4; a++) {
-        int ai = clothAnchors[a];
-        if (ai >= 0 && ai < particleCount) {
-            anchorNdcX[validAnchors] = particles[ai].ndcX;
-            anchorNdcY[validAnchors] = particles[ai].ndcY;
-            validAnchors++;
-        }
+      int ai = clothAnchors[a];
+      if (ai >= 0 && ai < particleCount) {
+        anchorNdcX[validAnchors] = particles[ai].ndcX;
+        anchorNdcY[validAnchors] = particles[ai].ndcY;
+        validAnchors++;
+      }
     }
     float maxAnchorDist = 1e-6f;
     for (int idx : activeIndices) {
-        auto& p = particles[idx];
-        if (p.boundaryFade < 0) {
-            float minD2 = 1e9f;
-            for (int a = 0; a < validAnchors; a++) {
-                float dx = p.ndcX - anchorNdcX[a];
-                float dy = p.ndcY - anchorNdcY[a];
-                float d2 = dx*dx + dy*dy;
-                if (d2 < minD2) minD2 = d2;
-            }
-            float dist = sqrtf(minD2);
-            if (dist > maxAnchorDist) maxAnchorDist = dist;
+      if (particles[idx].boundaryFade < 0) {
+        auto &p = particles[idx];
+        float minD2 = 1e9f;
+        for (int a = 0; a < validAnchors; a++) {
+          float dx = p.ndcX - anchorNdcX[a];
+          float dy = p.ndcY - anchorNdcY[a];
+          float d2 = dx * dx + dy * dy;
+          if (d2 < minD2)
+            minD2 = d2;
         }
+        float dist = sqrtf(minD2);
+        if (dist > maxAnchorDist)
+          maxAnchorDist = dist;
+      }
     }
     for (int idx : activeIndices) {
-        auto& p = particles[idx];
-        if (p.boundaryFade < 0) {
-            if (p.curveIdx >= 0) {
-                // 曲线内粒子: bf=到曲线边界的smoothstep(重叠区域取平均值=融合)
-                float iu = (p.ndcX * 0.5f + 0.5f - imgMinX) / rangeX;
-                float iv = (p.ndcY * 0.5f + 0.5f - imgMinY) / rangeY;
-                float fadeSum = 0;
-                int hitCount = 0;
-                for (int ci = 0; ci < (int)curves.size(); ci++) {
-                    if (iu < curves[ci].bbMin.x || iu > curves[ci].bbMax.x ||
-                        iv < curves[ci].bbMin.y || iv > curves[ci].bbMax.y) continue;
-                    if (!pointInPolygon(iu, iv, curves[ci].densePath)) continue;
-                    float dB = distToPolygon(iu, iv, curves[ci].densePath);
-                    float refR = std::max(curves[ci].radiusX, curves[ci].radiusY);
-                    float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
-                    float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
-                    float rawFade = std::min(dB / fadeRange, 1.0f);
-                    fadeSum += rawFade * rawFade * (3.0f - 2.0f * rawFade);
-                    hitCount++;
-                }
-                p.boundaryFade = hitCount > 0 ? std::max(0.05f, fadeSum / hitCount) : 0.05f;
-            } else {
-                // 布料粒子: 用到锚点距离做bf
-                float minD2 = 1e9f;
-                for (int a = 0; a < validAnchors; a++) {
-                    float dx = p.ndcX - anchorNdcX[a];
-                    float dy = p.ndcY - anchorNdcY[a];
-                    float d2 = dx*dx + dy*dy;
-                    if (d2 < minD2) minD2 = d2;
-                }
-                float dist = sqrtf(minD2);
-                float normDist = std::min(dist / maxAnchorDist, 1.0f);
-                float fade = normDist * normDist * (3.0f - 2.0f * normDist);
-                p.boundaryFade = std::max(0.05f, fade);
-            }
+      if (particles[idx].boundaryFade < 0) {
+        auto &p = particles[idx];
+        float minD2 = 1e9f;
+        for (int a = 0; a < validAnchors; a++) {
+          float dx = p.ndcX - anchorNdcX[a];
+          float dy = p.ndcY - anchorNdcY[a];
+          float d2 = dx * dx + dy * dy;
+          if (d2 < minD2)
+            minD2 = d2;
         }
+        float normDist = std::min(sqrtf(minD2) / maxAnchorDist, 1.0f);
+        p.boundaryFade =
+            std::max(0.05f, normDist * normDist * (3.0f - 2.0f * normDist));
+      }
     }
+  }
 
-    // 质量设置: 嵌套曲线 — 内框粒子总质量 = mult × 外框粒子总质量(基础)
-    float gridCells = (float)(physDiv * physDiv);
-    float massPerCurve = g_config.sbMass / gridCells;
-    float massPerCloth = g_config.sbClothMass / gridCells;
-    float invMassCloth = 1.0f / massPerCloth;
+  // 质量设置: 嵌套曲线 — 内框粒子总质量 = mult × 外框粒子总质量(基础)
+  // 平滑过渡最后计算, 只增加不减小: 每层独立贡献, 取max
+  float gridCells = (float)(physDiv * physDiv);
+  float massPerCurve = g_config.sbMass / gridCells;
+  float massPerCloth = g_config.sbClothMass / gridCells;
+  float invMassCloth = 1.0f / massPerCloth;
 
-    // 预计算每条曲线的粒子数
-    int curveParticleCountH[32] = {};
-    for (int idx : activeIndices) {
-        uint32_t mask = particles[idx].curveMask;
-        for (int ci = 0; ci < (int)curves.size() && ci < 31; ci++)
-            if (mask & (1u << (ci + 1))) curveParticleCountH[ci]++;
-    }
+  // 预计算每条曲线的粒子数
+  int curveParticleCount[32] = {};
+  for (int idx : activeIndices) {
+    uint32_t mask = particles[idx].curveMask;
+    for (int ci = 0; ci < (int)curves.size() && ci < 32; ci++)
+      if (mask & (1u << ci))
+        curveParticleCount[ci]++;
+  }
 
-    auto nestingMassRatioH = [&](int idx) -> float {
-        auto& p = particles[idx];
-        float mu = p.ndcX * 0.5f + 0.5f;
-        float mv = p.ndcY * 0.5f + 0.5f;
-        float iu = (mu - imgMinX) / rangeX;
-        float iv = (mv - imgMinY) / rangeY;
+  // 嵌套质量倍率: 每个内层曲线独立计算贡献, 取max
+  // layer_ratio = 1.0 + fade_k * (target_k - 1.0)
+  // target_k = mult * N_{k-1} / N_k (外层基础粒子数, 非递归)
+  auto nestingMassRatio = [&](int idx) -> float {
+    auto &p = particles[idx];
+    float mu = p.ndcX * 0.5f + 0.5f;
+    float mv = p.ndcY * 0.5f + 0.5f;
+    float iu = (mu - imgMinX) / rangeX;
+    float iv = (mv - imgMinY) / rangeY;
 
-        struct Entry { float fade; int count; };
-        Entry entries[32];
-        int n = 0;
-        for (int ci = 0; ci < (int)curves.size() && n < 32; ci++) {
-            const auto& c = curves[ci];
-            if (iu < c.bbMin.x || iu > c.bbMax.x || iv < c.bbMin.y || iv > c.bbMax.y) continue;
-            if (!pointInPolygon(iu, iv, c.densePath)) continue;
-            float dB = distToPolygon(iu, iv, c.densePath);
-            float refR = std::max(c.radiusX, c.radiusY);
-            float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
-            float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
-            float raw = std::min(dB / fadeRange, 1.0f);
-            entries[n].fade = raw * raw * (3.0f - 2.0f * raw);
-            entries[n].count = curveParticleCountH[ci];
-            n++;
-        }
-        if (n <= 1) return 1.0f;
-        std::sort(entries, entries + n, [](const Entry& a, const Entry& b) { return a.count > b.count; });
-        float ratio = 1.0f;
-        float mult = g_config.sbNestingMassMult;
-        for (int k = 1; k < n; k++) {
-            float N_outer = (float)entries[k - 1].count;
-            float N_inner = (float)entries[k].count;
-            if (N_inner < 1.0f) continue;
-            float targetRatio = mult * N_outer / N_inner;
-            float layerRatio = 1.0f + entries[k].fade * (targetRatio - 1.0f);
-            ratio = std::max(ratio, layerRatio);
-        }
-        return ratio;
+    struct Entry {
+      float fade;
+      int count;
     };
-
-    for (int idx : activeIndices) {
-        if (particles[idx].invMass > 0) {
-            if (particles[idx].curveIdx >= 0)
-                particles[idx].invMass = 1.0f / (massPerCurve * nestingMassRatioH(idx));
-            else
-                particles[idx].invMass = invMassCloth;
-        }
+    Entry entries[32];
+    int n = 0;
+    for (int ci = 0; ci < (int)curves.size() && n < 32; ci++) {
+      const auto &c = curves[ci];
+      if (iu < c.bbMin.x || iu > c.bbMax.x || iv < c.bbMin.y || iv > c.bbMax.y)
+        continue;
+      if (!pointInPolygon(iu, iv, c.densePath))
+        continue;
+      float dB = distToPolygon(iu, iv, c.densePath);
+      float refR = std::max(c.radiusX, c.radiusY);
+      float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
+      float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
+      float raw = std::min(dB / fadeRange, 1.0f);
+      entries[n].fade = raw * raw * (3.0f - 2.0f * raw);
+      entries[n].count = curveParticleCount[ci];
+      n++;
     }
-
-    // PBD约束: 全网格相邻
-    constraints.clear();
-    for (int pj = 0; pj < pdiv; pj++) {
-        for (int pi = 0; pi < pdiv; pi++) {
-            int idx = pj * pdiv + pi;
-            auto addCon = [&](int pi2, int pj2) {
-                if (pi2 < 0 || pi2 >= pdiv || pj2 < 0 || pj2 >= pdiv) return;
-                int idx2 = pj2 * pdiv + pi2;
-                float dx = particles[idx2].restX - particles[idx].restX;
-                float dy = particles[idx2].restY - particles[idx].restY;
-                float dist = sqrtf(dx*dx + dy*dy);
-                if (dist > 1e-8f)
-                    constraints.push_back({idx, idx2, dist});
-            };
-            addCon(pi + 1, pj);
-            addCon(pi, pj + 1);
-            addCon(pi + 1, pj + 1);
-            addCon(pi - 1, pj + 1);
-        }
+    if (n <= 1)
+      return 1.0f;
+    // 按粒子数降序 (外层在前)
+    std::sort(entries, entries + n,
+              [](const Entry &a, const Entry &b) { return a.count > b.count; });
+    // 每个内层独立贡献, 取max — 只增加不减小
+    float ratio = 1.0f;
+    float mult = g_config.sbNestingMassMult;
+    for (int k = 1; k < n; k++) {
+      float N_outer = (float)entries[k - 1].count;
+      float N_inner = (float)entries[k].count;
+      if (N_inner < 1.0f)
+        continue;
+      float targetRatio = mult * N_outer / N_inner;
+      float layerRatio = 1.0f + entries[k].fade * (targetRatio - 1.0f);
+      ratio = std::max(ratio, layerRatio);
     }
+    return ratio;
+  };
 
-    active = !constraints.empty();
-    computeDomeZ();
-    computeRenderVertices();
-    dbgPrint("[混合] rebuildHybrid: physDiv=%d, 质点=%zu(自由=%d), 约束=%zu, 曲线=%zu\n",
-             pdiv, activeIndices.size(), freeCount, constraints.size(), curves.size());
+  for (int idx : activeIndices) {
+    if (particles[idx].invMass > 0) {
+      if (hybridMode && particles[idx].curveIdx < 0)
+        particles[idx].invMass = invMassCloth;
+      else
+        particles[idx].invMass = 1.0f / (massPerCurve * nestingMassRatio(idx));
+    }
+  }
+
+  // PBD距离约束: 所有活跃粒子相邻即连接 (一个mesh一个整体)
+  constraints.clear();
+  for (int j = 0; j < pdiv; j++) {
+    for (int i = 0; i < pdiv; i++) {
+      int idx = j * pdiv + i;
+      if (particles[idx].curveMask == 0)
+        continue;
+
+      auto addCon = [&](int i2, int j2) {
+        if (i2 < 0 || i2 >= pdiv || j2 < 0 || j2 >= pdiv)
+          return;
+        int idx2 = j2 * pdiv + i2;
+        if (particles[idx2].curveMask == 0)
+          return;
+        float dx = particles[idx2].restX - particles[idx].restX;
+        float dy = particles[idx2].restY - particles[idx].restY;
+        float dist = sqrtf(dx * dx + dy * dy);
+        if (dist > 1e-8f)
+          constraints.push_back({idx, idx2, dist});
+      };
+      addCon(i + 1, j);
+      addCon(i, j + 1);
+      addCon(i + 1, j + 1);
+      addCon(i - 1, j + 1);
+    }
+  }
+
+  active = !constraints.empty();
+  computeDomeZ();
+  computeRenderVertices();
+  dbgPrint("[布料] rebuild: pdiv=%d(渲染=%d), 质点=%zu(自由=%d), 约束=%zu, "
+           "hybrid=%d\n",
+           pdiv, div, activeIndices.size(), freeCount, constraints.size(),
+           hybridMode ? 1 : 0);
+}
+// ============================================================================
+// rebuildHybrid — 混合模式: 曲线布料 + 全图布料同时运行
+//
+// 所有粒子活跃(全图布料), 曲线内粒子额外标记curveMask
+// 全图布料锚点在中心, 曲线边缘不固定(与全图布料共享PBD约束)
+// 右键交互: 曲线内影响布料参数, 曲线外影响全图布料参数
+// ============================================================================
+void SoftBodyDeformer::rebuildHybrid(int div) {
+  int pdiv = physDiv;
+  if (pdiv < 4) {
+    active = false;
+    return;
+  }
+
+  float scale = g_config.sbScale;
+  int freeCount = 0;
+
+  // 初始冲量随机方向 (XY平面, 每次rebuild随机一次)
+  static unsigned int s_rngHybrid = 24680;
+  s_rngHybrid ^= s_rngHybrid << 13;
+  s_rngHybrid ^= s_rngHybrid >> 17;
+  s_rngHybrid ^= s_rngHybrid << 5;
+  float hybridImpulseAngle = (s_rngHybrid / 4294967296.0f) * 6.2831853f;
+
+  // 全图布料锚点: 图片中心区域
+  float shrinkRatio = 0.60f;
+  int ax0 = (int)std::round((0.5f - 0.5f * shrinkRatio) * pdiv);
+  int ax1 = (int)std::round((0.5f + 0.5f * shrinkRatio) * pdiv);
+  int ay0 = (int)std::round((0.5f - 0.5f * shrinkRatio) * pdiv);
+  int ay1 = (int)std::round((0.5f + 0.5f * shrinkRatio) * pdiv);
+
+  // mesh UV → 图片坐标
+  float rangeX = imgMaxX - imgMinX;
+  float rangeY = imgMaxY - imgMinY;
+  if (rangeX < 1e-6f)
+    rangeX = 1e-6f;
+  if (rangeY < 1e-6f)
+    rangeY = 1e-6f;
+
+  for (int pj = 0; pj < pdiv; pj++) {
+    for (int pi = 0; pi < pdiv; pi++) {
+      int idx = pj * pdiv + pi;
+      float u = (float)pi / (pdiv - 1);
+      float v = (float)pj / (pdiv - 1);
+      float ndcX = u * 2.0f - 1.0f;
+      float ndcY = v * 2.0f - 1.0f;
+      float mx = ndcX * scale;
+      float my = ndcY * scale;
+
+      auto &p = particles[idx];
+      p.ndcX = ndcX;
+      p.ndcY = ndcY;
+      p.restX = mx;
+      p.restY = my;
+      p.px = mx;
+      p.py = my;
+      p.prevX = mx;
+      p.prevY = my;
+      p.curveIdx = -1;
+      p.curveMask = 1u; // bit 0 = 全局全图布料flag
+
+      // 检查是否在曲线内 — 重叠区域融合(平均值)
+      float iu = (u - imgMinX) / rangeX;
+      float iv = (v - imgMinY) / rangeY;
+      uint32_t mask = 0;
+      int bestCurve = -1;
+      float bestDistB = -1.0f;
+      int curveHitCount = 0;
+      float maxEdgeRatio = 0; // 重叠区域取最大边距比=最强冲量
+
+      for (int ci = 0; ci < (int)curves.size(); ci++) {
+        const auto &curve = curves[ci];
+        if (iu < curve.bbMin.x || iu > curve.bbMax.x || iv < curve.bbMin.y ||
+            iv > curve.bbMax.y)
+          continue;
+        if (!pointInPolygon(iu, iv, curve.densePath))
+          continue;
+        // 曲线bit从bit 1开始, bit 0保留给全图布料flag (避免冲突)
+        mask |= (1u << (ci + 1));
+        float dB = distToPolygon(iu, iv, curve.densePath);
+        float refR = std::max(curves[ci].radiusX, curves[ci].radiusY);
+        float er = std::min(dB / std::max(1e-6f, refR), 1.0f);
+        if (er > maxEdgeRatio)
+          maxEdgeRatio = er;
+        curveHitCount++;
+        if (dB > bestDistB) {
+          bestDistB = dB;
+          bestCurve = ci;
+        }
+      }
+
+      p.curveMask |= mask;
+      p.curveIdx = bestCurve;
+
+      // 边缘判定: 邻居法 — 4邻居中有全图布料粒子(curveIdx<0)或越界则为曲线边缘
+      // 比minNormDist更准确:
+      // 重叠区域中靠近某曲线边界但深处另一曲线的粒子不会被误判为边缘
+      auto checkNbEdge = [&](int ni, int nj) -> bool {
+        if (ni < 0 || ni >= pdiv || nj < 0 || nj >= pdiv)
+          return true;
+        return particles[nj * pdiv + ni].curveIdx < 0;
+      };
+      bool isCurveEdge = (curveHitCount > 0 &&
+                          (checkNbEdge(pi - 1, pj) || checkNbEdge(pi + 1, pj) ||
+                           checkNbEdge(pi, pj - 1) || checkNbEdge(pi, pj + 1)));
+
+      // 全图布料锚点: 图片中心区域四角
+      bool isAnchor = ((pi == ax0 || pi == ax1) && (pj == ay0 || pj == ay1));
+      if (isAnchor) {
+        p.invMass = 0;
+        p.boundaryFade = 0;
+        int anchorSlot = (pi == ax0 ? 0 : 1) + (pj == ay0 ? 0 : 2);
+        if (anchorSlot >= 0 && anchorSlot < 4)
+          clothAnchors[anchorSlot] = idx;
+      } else if (isCurveEdge) {
+        // 曲线边缘: 正常布料质量, 中等bf使PBD位移可见
+        p.invMass = 1.0f;
+        freeCount++;
+        p.boundaryFade = 0.5f;
+        if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
+          p.prevX =
+              p.restX - cosf(hybridImpulseAngle) * g_config.sbInitialImpulse;
+          p.prevY = p.restY -
+                    sinf(hybridImpulseAngle) * g_config.sbInitialImpulse * 0.5f;
+        }
+      } else {
+        p.invMass = 1.0f;
+        freeCount++;
+        p.boundaryFade = -1.0f; // 待计算
+
+        // 初始冲量: XY平面随机方向, 水平方向概率提高50%(Y分量减半)
+        if (curveHitCount > 0) {
+          if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
+            p.prevX =
+                p.restX - cosf(hybridImpulseAngle) * g_config.sbInitialImpulse;
+            p.prevY = p.restY - sinf(hybridImpulseAngle) *
+                                    g_config.sbInitialImpulse * 0.5f;
+          }
+        } else if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
+          p.prevX = p.restX -
+                    cosf(hybridImpulseAngle) * g_config.sbClothInitialImpulse;
+          p.prevY = p.restY - sinf(hybridImpulseAngle) *
+                                  g_config.sbClothInitialImpulse * 0.5f;
+        }
+      }
+
+      activeIndices.push_back(idx);
+    }
+  }
+  // 计算boundaryFade: 到锚点距离 (全图布料) 或到曲线边界距离 (布料)
+  float anchorNdcX[4], anchorNdcY[4];
+  int validAnchors = 0;
+  for (int a = 0; a < 4; a++) {
+    int ai = clothAnchors[a];
+    if (ai >= 0 && ai < particleCount) {
+      anchorNdcX[validAnchors] = particles[ai].ndcX;
+      anchorNdcY[validAnchors] = particles[ai].ndcY;
+      validAnchors++;
+    }
+  }
+  float maxAnchorDist = 1e-6f;
+  for (int idx : activeIndices) {
+    auto &p = particles[idx];
+    if (p.boundaryFade < 0) {
+      float minD2 = 1e9f;
+      for (int a = 0; a < validAnchors; a++) {
+        float dx = p.ndcX - anchorNdcX[a];
+        float dy = p.ndcY - anchorNdcY[a];
+        float d2 = dx * dx + dy * dy;
+        if (d2 < minD2)
+          minD2 = d2;
+      }
+      float dist = sqrtf(minD2);
+      if (dist > maxAnchorDist)
+        maxAnchorDist = dist;
+    }
+  }
+  for (int idx : activeIndices) {
+    auto &p = particles[idx];
+    if (p.boundaryFade < 0) {
+      if (p.curveIdx >= 0) {
+        // 曲线内粒子: bf=到曲线边界的smoothstep(重叠区域取平均值=融合)
+        float iu = (p.ndcX * 0.5f + 0.5f - imgMinX) / rangeX;
+        float iv = (p.ndcY * 0.5f + 0.5f - imgMinY) / rangeY;
+        float fadeSum = 0;
+        int hitCount = 0;
+        for (int ci = 0; ci < (int)curves.size(); ci++) {
+          if (iu < curves[ci].bbMin.x || iu > curves[ci].bbMax.x ||
+              iv < curves[ci].bbMin.y || iv > curves[ci].bbMax.y)
+            continue;
+          if (!pointInPolygon(iu, iv, curves[ci].densePath))
+            continue;
+          float dB = distToPolygon(iu, iv, curves[ci].densePath);
+          float refR = std::max(curves[ci].radiusX, curves[ci].radiusY);
+          float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
+          float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
+          float rawFade = std::min(dB / fadeRange, 1.0f);
+          fadeSum += rawFade * rawFade * (3.0f - 2.0f * rawFade);
+          hitCount++;
+        }
+        p.boundaryFade =
+            hitCount > 0 ? std::max(0.05f, fadeSum / hitCount) : 0.05f;
+      } else {
+        // 全图布料粒子: 用到锚点距离做bf
+        float minD2 = 1e9f;
+        for (int a = 0; a < validAnchors; a++) {
+          float dx = p.ndcX - anchorNdcX[a];
+          float dy = p.ndcY - anchorNdcY[a];
+          float d2 = dx * dx + dy * dy;
+          if (d2 < minD2)
+            minD2 = d2;
+        }
+        float dist = sqrtf(minD2);
+        float normDist = std::min(dist / maxAnchorDist, 1.0f);
+        float fade = normDist * normDist * (3.0f - 2.0f * normDist);
+        p.boundaryFade = std::max(0.05f, fade);
+      }
+    }
+  }
+
+  // 质量设置: 嵌套曲线 — 内框粒子总质量 = mult × 外框粒子总质量(基础)
+  float gridCells = (float)(physDiv * physDiv);
+  float massPerCurve = g_config.sbMass / gridCells;
+  float massPerCloth = g_config.sbClothMass / gridCells;
+  float invMassCloth = 1.0f / massPerCloth;
+
+  // 预计算每条曲线的粒子数
+  int curveParticleCountH[32] = {};
+  for (int idx : activeIndices) {
+    uint32_t mask = particles[idx].curveMask;
+    for (int ci = 0; ci < (int)curves.size() && ci < 31; ci++)
+      if (mask & (1u << (ci + 1)))
+        curveParticleCountH[ci]++;
+  }
+
+  auto nestingMassRatioH = [&](int idx) -> float {
+    auto &p = particles[idx];
+    float mu = p.ndcX * 0.5f + 0.5f;
+    float mv = p.ndcY * 0.5f + 0.5f;
+    float iu = (mu - imgMinX) / rangeX;
+    float iv = (mv - imgMinY) / rangeY;
+
+    struct Entry {
+      float fade;
+      int count;
+    };
+    Entry entries[32];
+    int n = 0;
+    for (int ci = 0; ci < (int)curves.size() && n < 32; ci++) {
+      const auto &c = curves[ci];
+      if (iu < c.bbMin.x || iu > c.bbMax.x || iv < c.bbMin.y || iv > c.bbMax.y)
+        continue;
+      if (!pointInPolygon(iu, iv, c.densePath))
+        continue;
+      float dB = distToPolygon(iu, iv, c.densePath);
+      float refR = std::max(c.radiusX, c.radiusY);
+      float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
+      float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
+      float raw = std::min(dB / fadeRange, 1.0f);
+      entries[n].fade = raw * raw * (3.0f - 2.0f * raw);
+      entries[n].count = curveParticleCountH[ci];
+      n++;
+    }
+    if (n <= 1)
+      return 1.0f;
+    std::sort(entries, entries + n,
+              [](const Entry &a, const Entry &b) { return a.count > b.count; });
+    float ratio = 1.0f;
+    float mult = g_config.sbNestingMassMult;
+    for (int k = 1; k < n; k++) {
+      float N_outer = (float)entries[k - 1].count;
+      float N_inner = (float)entries[k].count;
+      if (N_inner < 1.0f)
+        continue;
+      float targetRatio = mult * N_outer / N_inner;
+      float layerRatio = 1.0f + entries[k].fade * (targetRatio - 1.0f);
+      ratio = std::max(ratio, layerRatio);
+    }
+    return ratio;
+  };
+
+  for (int idx : activeIndices) {
+    if (particles[idx].invMass > 0) {
+      if (particles[idx].curveIdx >= 0)
+        particles[idx].invMass = 1.0f / (massPerCurve * nestingMassRatioH(idx));
+      else
+        particles[idx].invMass = invMassCloth;
+    }
+  }
+
+  // PBD约束: 全网格相邻
+  constraints.clear();
+  for (int pj = 0; pj < pdiv; pj++) {
+    for (int pi = 0; pi < pdiv; pi++) {
+      int idx = pj * pdiv + pi;
+      auto addCon = [&](int pi2, int pj2) {
+        if (pi2 < 0 || pi2 >= pdiv || pj2 < 0 || pj2 >= pdiv)
+          return;
+        int idx2 = pj2 * pdiv + pi2;
+        float dx = particles[idx2].restX - particles[idx].restX;
+        float dy = particles[idx2].restY - particles[idx].restY;
+        float dist = sqrtf(dx * dx + dy * dy);
+        if (dist > 1e-8f)
+          constraints.push_back({idx, idx2, dist});
+      };
+      addCon(pi + 1, pj);
+      addCon(pi, pj + 1);
+      addCon(pi + 1, pj + 1);
+      addCon(pi - 1, pj + 1);
+    }
+  }
+
+  active = !constraints.empty();
+  computeDomeZ();
+  computeRenderVertices();
+  dbgPrint("[混合] rebuildHybrid: physDiv=%d, 质点=%zu(自由=%d), 约束=%zu, "
+           "曲线=%zu\n",
+           pdiv, activeIndices.size(), freeCount, constraints.size(),
+           curves.size());
 }
 
 // ============================================================================
-// rebuildFullMesh — 无曲线时: 整张图片作为布料柔体
+// rebuildFullMesh — 无曲线时: 整张图片作为全图布料布料
 //
 // 物理网格 sbClothMeshDivisions × sbClothMeshDivisions
 // 渲染网格 meshDiv × meshDiv (通过双线性插值从物理网格生成)
 //
-// 全部质点自由 — 无边固定, 整体像一块布料
+// 全部质点自由 — 无边固定, 整体像一块全图布料
 // boundaryFade: 所有质点=1.0 (全部自由变形)
 // ============================================================================
 void SoftBodyDeformer::rebuildFullMesh() {
-    int pdiv = physDiv;
-    if (pdiv < 4) { active = false; return; }
+  int pdiv = physDiv;
+  if (pdiv < 4) {
+    active = false;
+    return;
+  }
 
-    float scale = g_config.sbScale;
-    int freeCount = 0;
+  float scale = g_config.sbScale;
+  int freeCount = 0;
 
-    // 整体随机方向: 所有质点共用同一个冲量方向（每次rebuild随机一次）
-    static unsigned int s_rngState = 12345;
-    s_rngState ^= s_rngState << 13; s_rngState ^= s_rngState >> 17; s_rngState ^= s_rngState << 5;
-    float clothImpulseAngle = (s_rngState / 4294967296.0f) * 6.2831853f;
+  // 整体随机方向: 所有质点共用同一个冲量方向（每次rebuild随机一次）
+  static unsigned int s_rngState = 12345;
+  s_rngState ^= s_rngState << 13;
+  s_rngState ^= s_rngState >> 17;
+  s_rngState ^= s_rngState << 5;
+  float clothImpulseAngle = (s_rngState / 4294967296.0f) * 6.2831853f;
 
-    for (int pj = 0; pj < pdiv; pj++) {
-        for (int pi = 0; pi < pdiv; pi++) {
-            int idx = pj * pdiv + pi;
-            float u = (float)pi / (pdiv - 1);
-            float v = (float)pj / (pdiv - 1);
-            float ndcX = u * 2.0f - 1.0f;
-            float ndcY = v * 2.0f - 1.0f;
-            float mx = ndcX * scale;
-            float my = ndcY * scale;
+  for (int pj = 0; pj < pdiv; pj++) {
+    for (int pi = 0; pi < pdiv; pi++) {
+      int idx = pj * pdiv + pi;
+      float u = (float)pi / (pdiv - 1);
+      float v = (float)pj / (pdiv - 1);
+      float ndcX = u * 2.0f - 1.0f;
+      float ndcY = v * 2.0f - 1.0f;
+      float mx = ndcX * scale;
+      float my = ndcY * scale;
 
-            auto& p = particles[idx];
-            p.ndcX = ndcX;
-            p.ndcY = ndcY;
-            p.restX = mx;
-            p.restY = my;
-            p.px = mx;
-            p.py = my;
-            p.prevX = mx;
-            p.prevY = my;
-            p.curveIdx = -1;  // 无曲线
-            p.curveMask = 1;  // 单一柔体
+      auto &p = particles[idx];
+      p.ndcX = ndcX;
+      p.ndcY = ndcY;
+      p.restX = mx;
+      p.restY = my;
+      p.px = mx;
+      p.py = my;
+      p.prevX = mx;
+      p.prevY = my;
+      p.curveIdx = -1; // 无曲线
+      p.curveMask = 1; // 单一布料
 
-            // 4个锚点固定: 图片矩形以中心缩小15%后的4个顶点
-            // 防止整体漂移，同时允许更自然的布料变形
-            float shrinkRatio = 0.60f;  // 锚点向内移动20% (中心60%区域的四角)
-            float bx0 = (0.5f - 0.5f * shrinkRatio) * pdiv;
-            float bx1 = (0.5f + 0.5f * shrinkRatio) * pdiv;
-            float by0 = (0.5f - 0.5f * shrinkRatio) * pdiv;
-            float by1 = (0.5f + 0.5f * shrinkRatio) * pdiv;
-            // 取最近的网格点作为锚点
-            int ax0 = (int)std::round(bx0), ax1 = (int)std::round(bx1);
-            int ay0 = (int)std::round(by0), ay1 = (int)std::round(by1);
-            bool isAnchor = ((pi == ax0 || pi == ax1) && (pj == ay0 || pj == ay1));
-            if (isAnchor) {
-                p.invMass = 0;  // 固定锚点
-                p.boundaryFade = 0;  // 固定点不变形
-                // 记录4个锚点索引
-                int anchorSlot = (pi == ax0 ? 0 : 1) + (pj == ay0 ? 0 : 2);
-                if (anchorSlot >= 0 && anchorSlot < 4)
-                    clothAnchors[anchorSlot] = idx;
-            } else {
-                p.invMass = 1.0f;
-                freeCount++;
-                // boundaryFade临时设为-1标记"待计算"，后面统一根据到锚点距离设置
-                p.boundaryFade = -1.0f;
+      // 4个锚点固定: 图片矩形以中心缩小15%后的4个顶点
+      // 防止整体漂移，同时允许更自然的全图布料变形
+      float shrinkRatio = 0.60f; // 锚点向内移动20% (中心60%区域的四角)
+      float bx0 = (0.5f - 0.5f * shrinkRatio) * pdiv;
+      float bx1 = (0.5f + 0.5f * shrinkRatio) * pdiv;
+      float by0 = (0.5f - 0.5f * shrinkRatio) * pdiv;
+      float by1 = (0.5f + 0.5f * shrinkRatio) * pdiv;
+      // 取最近的网格点作为锚点
+      int ax0 = (int)std::round(bx0), ax1 = (int)std::round(bx1);
+      int ay0 = (int)std::round(by0), ay1 = (int)std::round(by1);
+      bool isAnchor = ((pi == ax0 || pi == ax1) && (pj == ay0 || pj == ay1));
+      if (isAnchor) {
+        p.invMass = 0;      // 固定锚点
+        p.boundaryFade = 0; // 固定点不变形
+        // 记录4个锚点索引
+        int anchorSlot = (pi == ax0 ? 0 : 1) + (pj == ay0 ? 0 : 2);
+        if (anchorSlot >= 0 && anchorSlot < 4)
+          clothAnchors[anchorSlot] = idx;
+      } else {
+        p.invMass = 1.0f;
+        freeCount++;
+        // boundaryFade临时设为-1标记"待计算"，后面统一根据到锚点距离设置
+        p.boundaryFade = -1.0f;
 
-                // 初始冲量: 直接物理位移(米), 随机方向, 水平概率提高50%(Y减半)
-                if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
-                    p.prevX = p.restX - cosf(clothImpulseAngle) * g_config.sbClothInitialImpulse;
-                    p.prevY = p.restY - sinf(clothImpulseAngle) * g_config.sbClothInitialImpulse * 0.5f;
-                }
-            }
-
-            activeIndices.push_back(idx);
+        // 初始冲量: 直接物理位移(米), 随机方向, 水平概率提高50%(Y减半)
+        if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
+          p.prevX = p.restX -
+                    cosf(clothImpulseAngle) * g_config.sbClothInitialImpulse;
+          p.prevY = p.restY - sinf(clothImpulseAngle) *
+                                  g_config.sbClothInitialImpulse * 0.5f;
         }
+      }
+
+      activeIndices.push_back(idx);
     }
+  }
 
-    // ================================================================
-    // 计算每个自由质点到最近锚点的归一化距离 → boundaryFade
-    // 近锚点 boundaryFade≈0: 渲染位置≈rest（跟随锚点，不变形）
-    // 远锚点 boundaryFade≈1: 渲染位置≈physics（自由变形，产生波浪感）
-    // 这使力从锚点向外波浪式传播，而非整块铁板一起动
-    // ================================================================
-    {
-        // 计算所有锚点的NDC坐标
-        float anchorNdcX[4], anchorNdcY[4];
-        int validAnchors = 0;
-        for (int a = 0; a < 4; a++) {
-            int ai = clothAnchors[a];
-            if (ai >= 0 && ai < particleCount) {
-                anchorNdcX[validAnchors] = particles[ai].ndcX;
-                anchorNdcY[validAnchors] = particles[ai].ndcY;
-                validAnchors++;
-            }
-        }
-        // 找最大距离作为归一化分母
-        float maxAnchorDist = 1e-6f;
-        for (int idx : activeIndices) {
-            auto& p = particles[idx];
-            if (p.boundaryFade < 0) {  // 自由质点
-                float minD2 = 1e9f;
-                for (int a = 0; a < validAnchors; a++) {
-                    float dx = p.ndcX - anchorNdcX[a];
-                    float dy = p.ndcY - anchorNdcY[a];
-                    float d2 = dx * dx + dy * dy;
-                    if (d2 < minD2) minD2 = d2;
-                }
-                float dist = sqrtf(minD2);
-                p.curveIdx = -2;  // 临时存储距离值（滥用curveIdx字段）
-                if (dist > maxAnchorDist) maxAnchorDist = dist;
-            }
-        }
-        // 归一化 + smoothstep平滑
-        for (int idx : activeIndices) {
-            auto& p = particles[idx];
-            if (p.boundaryFade < 0) {
-                float dist = (p.curveIdx == -2) ? sqrtf(
-                    [&]() {
-                        float minD2 = 1e9f;
-                        for (int a = 0; a < validAnchors; a++) {
-                            float dx = p.ndcX - anchorNdcX[a];
-                            float dy = p.ndcY - anchorNdcY[a];
-                            float d2 = dx * dx + dy * dy;
-                            if (d2 < minD2) minD2 = d2;
-                        }
-                        return minD2;
-                    }()
-                ) : 0;
-                p.curveIdx = -1;  // 恢复
-                float normDist = std::min(dist / maxAnchorDist, 1.0f);
-                // smoothstep使过渡更自然
-                float fade = normDist * normDist * (3.0f - 2.0f * normDist);
-                p.boundaryFade = std::max(0.05f, fade);  // 最小0.05保证一定变形
-            }
-        }
+  // ================================================================
+  // 计算每个自由质点到最近锚点的归一化距离 → boundaryFade
+  // 近锚点 boundaryFade≈0: 渲染位置≈rest（跟随锚点，不变形）
+  // 远锚点 boundaryFade≈1: 渲染位置≈physics（自由变形，产生波浪感）
+  // 这使力从锚点向外波浪式传播，而非整块铁板一起动
+  // ================================================================
+  {
+    // 计算所有锚点的NDC坐标
+    float anchorNdcX[4], anchorNdcY[4];
+    int validAnchors = 0;
+    for (int a = 0; a < 4; a++) {
+      int ai = clothAnchors[a];
+      if (ai >= 0 && ai < particleCount) {
+        anchorNdcX[validAnchors] = particles[ai].ndcX;
+        anchorNdcY[validAnchors] = particles[ai].ndcY;
+        validAnchors++;
+      }
     }
-
-    // 设置每质点质量: 基于固定物理网格密度
-    float gridCells = (float)(physDiv * physDiv);
-    float massPer = g_config.sbClothMass / gridCells;
-    float invMassPerParticle = 1.0f / massPer;
+    // 找最大距离作为归一化分母
+    float maxAnchorDist = 1e-6f;
     for (int idx : activeIndices) {
-        if (particles[idx].invMass > 0)
-            particles[idx].invMass = invMassPerParticle;
-    }
-
-    // PBD距离约束: 物理网格相邻质点
-    constraints.clear();
-    for (int pj = 0; pj < pdiv; pj++) {
-        for (int pi = 0; pi < pdiv; pi++) {
-            int idx = pj * pdiv + pi;
-            auto addCon = [&](int pi2, int pj2) {
-                if (pi2 < 0 || pi2 >= pdiv || pj2 < 0 || pj2 >= pdiv) return;
-                int idx2 = pj2 * pdiv + pi2;
-                float dx = particles[idx2].restX - particles[idx].restX;
-                float dy = particles[idx2].restY - particles[idx].restY;
-                float dist = sqrtf(dx * dx + dy * dy);
-                if (dist > 1e-8f)
-                    constraints.push_back({idx, idx2, dist});
-            };
-            addCon(pi + 1, pj);       // 右
-            addCon(pi, pj + 1);       // 下
-            addCon(pi + 1, pj + 1);   // 右下对角
-            addCon(pi - 1, pj + 1);   // 左下对角
+      auto &p = particles[idx];
+      if (p.boundaryFade < 0) { // 自由质点
+        float minD2 = 1e9f;
+        for (int a = 0; a < validAnchors; a++) {
+          float dx = p.ndcX - anchorNdcX[a];
+          float dy = p.ndcY - anchorNdcY[a];
+          float d2 = dx * dx + dy * dy;
+          if (d2 < minD2)
+            minD2 = d2;
         }
+        float dist = sqrtf(minD2);
+        p.curveIdx = -2; // 临时存储距离值（滥用curveIdx字段）
+        if (dist > maxAnchorDist)
+          maxAnchorDist = dist;
+      }
     }
+    // 归一化 + smoothstep平滑
+    for (int idx : activeIndices) {
+      auto &p = particles[idx];
+      if (p.boundaryFade < 0) {
+        float dist = (p.curveIdx == -2) ? sqrtf([&]() {
+          float minD2 = 1e9f;
+          for (int a = 0; a < validAnchors; a++) {
+            float dx = p.ndcX - anchorNdcX[a];
+            float dy = p.ndcY - anchorNdcY[a];
+            float d2 = dx * dx + dy * dy;
+            if (d2 < minD2)
+              minD2 = d2;
+          }
+          return minD2;
+        }())
+                                        : 0;
+        p.curveIdx = -1; // 恢复
+        float normDist = std::min(dist / maxAnchorDist, 1.0f);
+        // smoothstep使过渡更自然
+        float fade = normDist * normDist * (3.0f - 2.0f * normDist);
+        p.boundaryFade = std::max(0.05f, fade); // 最小0.05保证一定变形
+      }
+    }
+  }
 
-    active = !constraints.empty();
-    computeRenderVertices();
-    dbgPrint("[布料] rebuildFullMesh: physDiv=%d, 质点=%zu(全部自由), 约束=%zu, scale=%.3f, renderDiv=%d\n",
-             pdiv, activeIndices.size(), constraints.size(), scale, meshDiv);
+  // 设置每质点质量: 基于固定物理网格密度
+  float gridCells = (float)(physDiv * physDiv);
+  float massPer = g_config.sbClothMass / gridCells;
+  float invMassPerParticle = 1.0f / massPer;
+  for (int idx : activeIndices) {
+    if (particles[idx].invMass > 0)
+      particles[idx].invMass = invMassPerParticle;
+  }
+
+  // PBD距离约束: 物理网格相邻质点
+  constraints.clear();
+  for (int pj = 0; pj < pdiv; pj++) {
+    for (int pi = 0; pi < pdiv; pi++) {
+      int idx = pj * pdiv + pi;
+      auto addCon = [&](int pi2, int pj2) {
+        if (pi2 < 0 || pi2 >= pdiv || pj2 < 0 || pj2 >= pdiv)
+          return;
+        int idx2 = pj2 * pdiv + pi2;
+        float dx = particles[idx2].restX - particles[idx].restX;
+        float dy = particles[idx2].restY - particles[idx].restY;
+        float dist = sqrtf(dx * dx + dy * dy);
+        if (dist > 1e-8f)
+          constraints.push_back({idx, idx2, dist});
+      };
+      addCon(pi + 1, pj);     // 右
+      addCon(pi, pj + 1);     // 下
+      addCon(pi + 1, pj + 1); // 右下对角
+      addCon(pi - 1, pj + 1); // 左下对角
+    }
+  }
+
+  active = !constraints.empty();
+  computeRenderVertices();
+  dbgPrint("[全图布料] rebuildFullMesh: physDiv=%d, 质点=%zu(全部自由), "
+           "约束=%zu, scale=%.3f, renderDiv=%d\n",
+           pdiv, activeIndices.size(), constraints.size(), scale, meshDiv);
 }
-
-
 
 // ============================================================================
 // setCurves
 // ============================================================================
-void SoftBodyDeformer::setCurves(const std::vector<BezierCurve>& inCurves) {
-    curves.clear();
-    for (const auto& c : inCurves) {
-        if (c.anchors.size() < 3) continue;
-        SoftBodyCurve sc;
-        sc.densePath = sampleClosedCurve(c.anchors, 16);
-        sc.bbMin = ImVec2(1e9f, 1e9f);
-        sc.bbMax = ImVec2(-1e9f, -1e9f);
-        sc.centroid = ImVec2(0, 0);
-        for (const auto& a : c.anchors) {
-            sc.bbMin.x = std::min(sc.bbMin.x, a.x);
-            sc.bbMax.x = std::max(sc.bbMax.x, a.x);
-            sc.bbMin.y = std::min(sc.bbMin.y, a.y);
-            sc.bbMax.y = std::max(sc.bbMax.y, a.y);
-            sc.centroid.x += a.x;
-            sc.centroid.y += a.y;
-        }
-        int n = (int)c.anchors.size();
-        sc.centroid.x /= n;
-        sc.centroid.y /= n;
-        sc.radiusX = (sc.bbMax.x - sc.bbMin.x) * 0.5f;
-        sc.radiusY = (sc.bbMax.y - sc.bbMin.y) * 0.5f;
-        sc.centerNDC = ImVec2(sc.centroid.x * 2.0f - 1.0f,
-                              sc.centroid.y * 2.0f - 1.0f);
-        curves.push_back(std::move(sc));
+void SoftBodyDeformer::setCurves(const std::vector<BezierCurve> &inCurves) {
+  curves.clear();
+  for (const auto &c : inCurves) {
+    if (c.anchors.size() < 3)
+      continue;
+    SoftBodyCurve sc;
+    sc.densePath = sampleClosedCurve(c.anchors, 16);
+    sc.bbMin = ImVec2(1e9f, 1e9f);
+    sc.bbMax = ImVec2(-1e9f, -1e9f);
+    sc.centroid = ImVec2(0, 0);
+    for (const auto &a : c.anchors) {
+      sc.bbMin.x = std::min(sc.bbMin.x, a.x);
+      sc.bbMax.x = std::max(sc.bbMax.x, a.x);
+      sc.bbMin.y = std::min(sc.bbMin.y, a.y);
+      sc.bbMax.y = std::max(sc.bbMax.y, a.y);
+      sc.centroid.x += a.x;
+      sc.centroid.y += a.y;
     }
+    int n = (int)c.anchors.size();
+    sc.centroid.x /= n;
+    sc.centroid.y /= n;
+    sc.radiusX = (sc.bbMax.x - sc.bbMin.x) * 0.5f;
+    sc.radiusY = (sc.bbMax.y - sc.bbMin.y) * 0.5f;
+    sc.centerNDC =
+        ImVec2(sc.centroid.x * 2.0f - 1.0f, sc.centroid.y * 2.0f - 1.0f);
+    curves.push_back(std::move(sc));
+  }
 }
 
 // ============================================================================
@@ -1148,256 +1249,281 @@ void SoftBodyDeformer::setCurves(const std::vector<BezierCurve>& inCurves) {
 //     拖拽时内部质点滞后于边缘 → 变形
 //     停止时弹簧拉回rest → 振荡衰减
 // ============================================================================
-void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY, float mouseU, float mouseV) {
-    if (!active || meshDiv < 2) {
-        initFlatMesh();
-        return;
-    }
+void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
+                              float mouseU, float mouseV) {
+  if (!active || meshDiv < 2) {
+    initFlatMesh();
+    return;
+  }
 
-    // 固定时间步长(物理稳定性), 限制子步数避免卡顿
-    const float targetDt = 1.0f / 60.0f;  // 60Hz物理
-    int SUBSTEPS = std::max(1, (int)std::ceil(frameDt / targetDt));
-    if (SUBSTEPS > 4) SUBSTEPS = 4;  // 最多4子步
-    const float actualDt = frameDt / SUBSTEPS;
-    const float dt2 = actualDt * actualDt;
+  // 固定时间步长(物理稳定性), 限制子步数避免卡顿
+  const float targetDt = 1.0f / 60.0f; // 60Hz物理
+  int SUBSTEPS = std::max(1, (int)std::ceil(frameDt / targetDt));
+  if (SUBSTEPS > 4)
+    SUBSTEPS = 4; // 最多4子步
+  const float actualDt = frameDt / SUBSTEPS;
+  const float dt2 = actualDt * actualDt;
 
-    // sb_damping是真正的阻尼系数(0=无阻尼/永振荡, 1=临界阻尼/瞬间停止)
-    // 转换为Verlet速度保留因子: retention = 1 - damping
-    // mass影响有效阻尼: mass越大 → 阻尼越低 → 振荡越多恢复越慢
-    // 这样mass参数有实际效果且不会导致数值不稳定
-    // 全图布料模式: 使用独立布料参数
-    float clothMass, clothDamping, clothSpringK, clothStiffness, clothDragInf;
-    if (fullMeshMode) {
-        clothMass = g_config.sbClothMass;
-        clothDamping = g_config.sbClothDamping;
-        clothSpringK = g_config.sbClothSpringK;
-        clothStiffness = g_config.sbClothStiffness;
-        clothDragInf = g_config.sbClothDragInfluence;
-    } else {
-        clothMass = g_config.sbMass;
-        clothDamping = g_config.sbDamping;
-        clothSpringK = g_config.sbSpringK;
-        clothStiffness = g_config.sbStiffness;
-        clothDragInf = g_config.sbDragInfluence;
-    }
+  // sb_damping是真正的阻尼系数(0=无阻尼/永振荡, 1=临界阻尼/瞬间停止)
+  // 转换为Verlet速度保留因子: retention = 1 - damping
+  // mass影响有效阻尼: mass越大 → 阻尼越低 → 振荡越多恢复越慢
+  // 这样mass参数有实际效果且不会导致数值不稳定
+  // 全图布料模式: 使用独立全图布料参数
+  float clothMass, clothDamping, clothSpringK, clothStiffness, clothDragInf;
+  if (fullMeshMode) {
+    clothMass = g_config.sbClothMass;
+    clothDamping = g_config.sbClothDamping;
+    clothSpringK = g_config.sbClothSpringK;
+    clothStiffness = g_config.sbClothStiffness;
+    clothDragInf = g_config.sbClothDragInfluence;
+  } else {
+    clothMass = g_config.sbMass;
+    clothDamping = g_config.sbDamping;
+    clothSpringK = g_config.sbSpringK;
+    clothStiffness = g_config.sbStiffness;
+    clothDragInf = g_config.sbDragInfluence;
+  }
 
-    // 每质点质量基于固定物理网格密度, 与曲线面积无关
-    float perParticleMass = clothMass / (float)(physDiv * physDiv);
+  // 每质点质量基于固定物理网格密度, 与曲线面积无关
+  float perParticleMass = clothMass / (float)(physDiv * physDiv);
 
-    // 布料弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
-    const float REF_CLOTH_DIV = 16.0f;
-    float clothSpringKScaled = clothSpringK;
-    if (fullMeshMode && physDiv > 0) {
-        float scaleRatio = REF_CLOTH_DIV / (float)physDiv;
-        clothSpringKScaled = clothSpringK * scaleRatio * scaleRatio;
-    }
+  // 全图布料弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
+  const float REF_CLOTH_DIV = 16.0f;
+  float clothSpringKScaled = clothSpringK;
+  if (fullMeshMode && physDiv > 0) {
+    float scaleRatio = REF_CLOTH_DIV / (float)physDiv;
+    clothSpringKScaled = clothSpringK * scaleRatio * scaleRatio;
+  }
 
-    // 物理: omega = sqrt(k_eff/mass), damping = exp(-zeta*omega*dt)
-    float kEffCPU = clothSpringKScaled * clothStiffness;
-    float omegaCPU = sqrtf(kEffCPU / std::max(perParticleMass, 1e-6f));
-    float zetaCPU = std::clamp(clothDamping, 0.0f, 1.0f);
-    float damping = expf(-zetaCPU * omegaCPU * actualDt);
-    float g = (fullMeshMode || hybridMode) ? 0.0f : g_config.sbGravity;
-    int iterations = g_config.sbIterations;
-    float stiffness = clothStiffness;
-    float scale = g_config.sbScale;
-    float dragInf = clothDragInf;
-    float domeHeight = (fullMeshMode || hybridMode) ? 0.0f : g_config.sbDomeHeight;
+  // 物理: omega = sqrt(k_eff/mass), damping = exp(-zeta*omega*dt)
+  float kEffCPU = clothSpringKScaled * clothStiffness;
+  float omegaCPU = sqrtf(kEffCPU / std::max(perParticleMass, 1e-6f));
+  float zetaCPU = std::clamp(clothDamping, 0.0f, 1.0f);
+  float damping = expf(-zetaCPU * omegaCPU * actualDt);
+  float g = (fullMeshMode || hybridMode) ? 0.0f : g_config.sbGravity;
+  int iterations = g_config.sbIterations;
+  float stiffness = clothStiffness;
+  float scale = g_config.sbScale;
+  float dragInf = clothDragInf;
+  float domeHeight =
+      (fullMeshMode || hybridMode) ? 0.0f : g_config.sbDomeHeight;
 
-    // 混合模式: 布料参数(曲线外)和柔体参数(曲线内)各自独立
-    // 布料弹簧刚度已按网格分辨率缩放(见上面clothSpringKScaled)
-    float clothSpringK_h = clothSpringKScaled;
-    float clothStiffness_h = g_config.sbClothStiffness;
-    float clothMass_h = g_config.sbClothMass;
-    float clothDamping_h = g_config.sbClothDamping;
-    float clothDragInf_h = g_config.sbClothDragInfluence;
+  // 混合模式: 全图布料参数(曲线外)和布料参数(曲线内)各自独立
+  // 全图布料弹簧刚度已按网格分辨率缩放(见上面clothSpringKScaled)
+  float clothSpringK_h = clothSpringKScaled;
+  float clothStiffness_h = g_config.sbClothStiffness;
+  float clothMass_h = g_config.sbClothMass;
+  float clothDamping_h = g_config.sbClothDamping;
+  float clothDragInf_h = g_config.sbClothDragInfluence;
 
-    // Müller et al. 2008 刚度映射: 使stiffness与迭代次数无关
-    // 直接用stiffness做每次迭代乘数时: N次迭代后总效果 = 1-(1-s)^N
-    //   例如 s=0.5,N=6 → 总效果=98.4%, 几乎等于s=1.0, 参数失效
-    // 正确做法: k_corr = 1-(1-s)^(1/N), 使总效果恰好=s
-    float k_corr = 1.0f - powf(1.0f - stiffness, 1.0f / std::max(1, iterations));
+  // Müller et al. 2008 刚度映射: 使stiffness与迭代次数无关
+  // 直接用stiffness做每次迭代乘数时: N次迭代后总效果 = 1-(1-s)^N
+  //   例如 s=0.5,N=6 → 总效果=98.4%, 几乎等于s=1.0, 参数失效
+  // 正确做法: k_corr = 1-(1-s)^(1/N), 使总效果恰好=s
+  float k_corr = 1.0f - powf(1.0f - stiffness, 1.0f / std::max(1, iterations));
 
-    for (int step = 0; step < SUBSTEPS; step++) {
-        // ================================================================
-        // 步骤1: Verlet积分
-        // ================================================================
-        for (int idx : activeIndices) {
-            if (particles[idx].invMass <= 0) continue;
-            auto& p = particles[idx];
-
-            // Verlet速度: v = (pos - prevPos) * damping
-            float vx = (p.px - p.prevX) * damping;
-            float vy = (p.py - p.prevY) * damping;
-
-            float mass = 1.0f / p.invMass;
-
-            // ================================================================
-            // 布料模式: 弱弹簧恢复 + 拖拽惯性力 + PBD约束
-            // 图片位置由offsetX/offsetY驱动, 布料物理叠加惯性变形
-            // 拖拽时: 速度力使质点滞后于图片位移 → 布料变形
-            // 释放后: 弱弹簧拉回rest → 布料回弹
-            // ================================================================
-            // 混合模式: 曲线外粒子用布料物理, 曲线内粒子用柔体物理(下面的curve分支)
-            // 纯布料模式: 全部用布料物理
-            if ((fullMeshMode && !hybridMode) || (hybridMode && p.curveIdx < 0)) {
-                // 布料模式: 弱弹簧恢复 + 拖拽惯性力
-                float k = clothSpringK_h * clothStiffness_h;
-                float dragEff = clothDragInf_h * p.boundaryFade;
-                float ax = -k * (p.px - p.restX) / mass - imageVelX * dragEff;
-                float ay = -k * (p.py - p.restY) / mass - imageVelY * dragEff;
-                p.prevX = p.px;
-                p.prevY = p.py;
-                p.px += vx + ax * dt2;
-                p.py += vy + ay * dt2;
-                continue;
-            }
-
-            // ================================================================
-            // 曲线模式: 位置弹簧 + 重力 + 拖拽惯性力（果冻效果）
-            // 弹簧力统一k, 不用bf/dome调制
-            // 重力直接施加, 不用gravityOffset预补偿
-            // ================================================================
-
-            float k_curve = clothSpringK * stiffness;
-            float g_curve = g;
-
-            float dragEff = dragInf * p.boundaryFade;
-
-            float ax = -k_curve * (p.px - p.restX) / mass - imageVelX * dragEff;
-            float ay = -k_curve * (p.py - p.restY) / mass + g_curve - imageVelY * dragEff;
-
-            p.prevX = p.px;
-            p.prevY = p.py;
-            p.px += vx + ax * dt2;
-            p.py += vy + ay * dt2;
-        }
-
-        // ================================================================
-        // 步骤2: PBD距离约束 (保持相邻质点间距)
-        // 单向约束: 混合模式下z=0(布料)不被z≠0(柔体)带动, 反向可以
-        // ================================================================
-        for (int iter = 0; iter < iterations; iter++) {
-            for (const auto& c : constraints) {
-                auto& pa = particles[c.p0];
-                auto& pb = particles[c.p1];
-
-                float dx = pb.px - pa.px;
-                float dy = pb.py - pa.py;
-                float dist = sqrtf(dx * dx + dy * dy);
-                if (dist < 1e-10f) continue;
-
-                float wa = pa.invMass;
-                float wb = pb.invMass;
-
-                // 混合模式单向: 布料不被柔体通过PBD带动, 反向可以
-                if (hybridMode) {
-                    bool aIsCloth = (pa.boundaryFade < 0);
-                    bool bIsCloth = (pb.boundaryFade < 0);
-                    if (aIsCloth && !bIsCloth) wa = 0;
-                    else if (bIsCloth && !aIsCloth) wb = 0;
-                }
-
-                float wSum = wa + wb;
-                if (wSum < 1e-10f) continue;
-                wa /= wSum;
-                wb /= wSum;
-
-                // 最大拉伸限制: 选择对应类型的maxStretch
-                float maxStretch = g_config.sbMaxStretch;
-                if (fullMeshMode && !hybridMode) {
-                    maxStretch = g_config.sbClothMaxStretch;
-                } else if (hybridMode) {
-                    bool aIsCloth = (pa.boundaryFade < 0);
-                    bool bIsCloth = (pb.boundaryFade < 0);
-                    if (aIsCloth && bIsCloth) maxStretch = g_config.sbClothMaxStretch;
-                    else if (aIsCloth || bIsCloth) maxStretch = std::min(g_config.sbMaxStretch, g_config.sbClothMaxStretch);
-                } else if (fullMeshMode) {
-                    maxStretch = g_config.sbClothMaxStretch;
-                }
-
-                // 拉伸超过上限时硬性钳制
-                float maxLen = c.restLength * maxStretch;
-                if (dist > maxLen) {
-                    float correction = (dist - maxLen) / dist;
-                    pa.px += dx * correction * wa;
-                    pa.py += dy * correction * wa;
-                    pb.px -= dx * correction * wb;
-                    pb.py -= dy * correction * wb;
-                    continue;
-                }
-
-                float correction = (dist - c.restLength) / dist * k_corr;
-
-                pa.px += dx * correction * wa;
-                pa.py += dy * correction * wa;
-                pb.px -= dx * correction * wb;
-                pb.py -= dy * correction * wb;
-            }
-        }
-    }
-
+  for (int step = 0; step < SUBSTEPS; step++) {
     // ================================================================
-    // 柔体间碰撞 (参考 softbodies project solveCollisions)
+    // 步骤1: Verlet积分
     // ================================================================
-    resolveCollisions();
-
-    // NaN保护
     for (int idx : activeIndices) {
-        auto& p = particles[idx];
-        if (!std::isfinite(p.px)) { p.px = p.restX; p.prevX = p.restX; }
-        if (!std::isfinite(p.py)) { p.py = p.restY; p.prevY = p.restY; }
+      if (particles[idx].invMass <= 0)
+        continue;
+      auto &p = particles[idx];
+
+      // Verlet速度: v = (pos - prevPos) * damping
+      float vx = (p.px - p.prevX) * damping;
+      float vy = (p.py - p.prevY) * damping;
+
+      float mass = 1.0f / p.invMass;
+
+      // ================================================================
+      // 全图布料模式: 弱弹簧恢复 + 拖拽惯性力 + PBD约束
+      // 图片位置由offsetX/offsetY驱动, 全图布料物理叠加惯性变形
+      // 拖拽时: 速度力使质点滞后于图片位移 → 全图布料变形
+      // 释放后: 弱弹簧拉回rest → 全图布料回弹
+      // ================================================================
+      // 混合模式: 曲线外粒子用全图布料物理,
+      // 曲线内粒子用布料物理(下面的curve分支) 纯全图布料模式:
+      // 全部用全图布料物理
+      if ((fullMeshMode && !hybridMode) || (hybridMode && p.curveIdx < 0)) {
+        // 全图布料模式: 弱弹簧恢复 + 拖拽惯性力
+        float k = clothSpringK_h * clothStiffness_h;
+        float dragEff = clothDragInf_h * p.boundaryFade;
+        float ax = -k * (p.px - p.restX) / mass - imageVelX * dragEff;
+        float ay = -k * (p.py - p.restY) / mass - imageVelY * dragEff;
+        p.prevX = p.px;
+        p.prevY = p.py;
+        p.px += vx + ax * dt2;
+        p.py += vy + ay * dt2;
+        continue;
+      }
+
+      // ================================================================
+      // 曲线模式: 位置弹簧 + 重力 + 拖拽惯性力（果冻效果）
+      // 弹簧力统一k, 不用bf/dome调制
+      // 重力直接施加, 不用gravityOffset预补偿
+      // ================================================================
+
+      float k_curve = clothSpringK * stiffness;
+      float g_curve = g;
+
+      float dragEff = dragInf * p.boundaryFade;
+
+      float ax = -k_curve * (p.px - p.restX) / mass - imageVelX * dragEff;
+      float ay =
+          -k_curve * (p.py - p.restY) / mass + g_curve - imageVelY * dragEff;
+
+      p.prevX = p.px;
+      p.prevY = p.py;
+      p.px += vx + ax * dt2;
+      p.py += vy + ay * dt2;
     }
 
-    computeRenderVertices();
+    // ================================================================
+    // 步骤2: PBD距离约束 (保持相邻质点间距)
+    // 单向约束: 混合模式下z=0(全图布料)不被z≠0(布料)带动, 反向可以
+    // ================================================================
+    for (int iter = 0; iter < iterations; iter++) {
+      for (const auto &c : constraints) {
+        auto &pa = particles[c.p0];
+        auto &pb = particles[c.p1];
 
-    static int s_dbgCount = 0;
-    if (s_dbgCount++ % 300 == 0) {
-        float maxD = maxDisplacement();
-        dbgPrint("[柔体DBG] maxDisp=%.5f米(%.3fNDC) vel=(%.2f,%.2f) 质点=%zu dt=%.4fs\n",
-                 maxD, maxD / scale, imageVelX, imageVelY,
-                 activeIndices.size(), frameDt);
+        float dx = pb.px - pa.px;
+        float dy = pb.py - pa.py;
+        float dist = sqrtf(dx * dx + dy * dy);
+        if (dist < 1e-10f)
+          continue;
+
+        float wa = pa.invMass;
+        float wb = pb.invMass;
+
+        // 混合模式单向: 全图布料不被布料通过PBD带动, 反向可以
+        if (hybridMode) {
+          bool aIsCloth = (pa.boundaryFade < 0);
+          bool bIsCloth = (pb.boundaryFade < 0);
+          if (aIsCloth && !bIsCloth)
+            wa = 0;
+          else if (bIsCloth && !aIsCloth)
+            wb = 0;
+        }
+
+        float wSum = wa + wb;
+        if (wSum < 1e-10f)
+          continue;
+        wa /= wSum;
+        wb /= wSum;
+
+        // 最大拉伸限制: 选择对应类型的maxStretch
+        float maxStretch = g_config.sbMaxStretch;
+        if (fullMeshMode && !hybridMode) {
+          maxStretch = g_config.sbClothMaxStretch;
+        } else if (hybridMode) {
+          bool aIsCloth = (pa.boundaryFade < 0);
+          bool bIsCloth = (pb.boundaryFade < 0);
+          if (aIsCloth && bIsCloth)
+            maxStretch = g_config.sbClothMaxStretch;
+          else if (aIsCloth || bIsCloth)
+            maxStretch =
+                std::min(g_config.sbMaxStretch, g_config.sbClothMaxStretch);
+        } else if (fullMeshMode) {
+          maxStretch = g_config.sbClothMaxStretch;
+        }
+
+        // 拉伸超过上限时硬性钳制
+        float maxLen = c.restLength * maxStretch;
+        if (dist > maxLen) {
+          float correction = (dist - maxLen) / dist;
+          pa.px += dx * correction * wa;
+          pa.py += dy * correction * wa;
+          pb.px -= dx * correction * wb;
+          pb.py -= dy * correction * wb;
+          continue;
+        }
+
+        float correction = (dist - c.restLength) / dist * k_corr;
+
+        pa.px += dx * correction * wa;
+        pa.py += dy * correction * wa;
+        pb.px -= dx * correction * wb;
+        pb.py -= dy * correction * wb;
+      }
     }
+  }
+
+  // ================================================================
+  // 布料间碰撞 (参考 softbodies project solveCollisions)
+  // ================================================================
+  resolveCollisions();
+
+  // NaN保护
+  for (int idx : activeIndices) {
+    auto &p = particles[idx];
+    if (!std::isfinite(p.px)) {
+      p.px = p.restX;
+      p.prevX = p.restX;
+    }
+    if (!std::isfinite(p.py)) {
+      p.py = p.restY;
+      p.prevY = p.restY;
+    }
+  }
+
+  computeRenderVertices();
+
+  static int s_dbgCount = 0;
+  if (s_dbgCount++ % 300 == 0) {
+    float maxD = maxDisplacement();
+    dbgPrint(
+        "[布料DBG] maxDisp=%.5f米(%.3fNDC) vel=(%.2f,%.2f) 质点=%zu dt=%.4fs\n",
+        maxD, maxD / scale, imageVelX, imageVelY, activeIndices.size(),
+        frameDt);
+  }
 }
 
 // ============================================================================
 // poke — 点击施加冲量 (在物理空间位移prev位置 → Verlet速度)
 // ============================================================================
 void SoftBodyDeformer::poke(float normU, float normV, float strength) {
-    if (!active || strength <= 0) return;
-    float force = g_config.sbPokeStrength * strength;
+  if (!active || strength <= 0)
+    return;
+  float force = g_config.sbPokeStrength * strength;
 
-    // 混合模式: 判断点击位置
-    bool clickInCurve = false;
-    if (hybridMode) {
-        for (int idx : activeIndices) {
-            float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
-            float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
-            if (du*du + dv*dv < 0.001f && particles[idx].curveIdx >= 0) {
-                clickInCurve = true; break;
-            }
-        }
-    }
-
+  // 混合模式: 判断点击位置
+  bool clickInCurve = false;
+  if (hybridMode) {
     for (int idx : activeIndices) {
-        if (particles[idx].invMass <= 0) continue;
-        auto& p = particles[idx];
-        // 混合模式: 只影响对应区域 (布料交互允许影响曲线边缘 bf<=0.6)
-        if (hybridMode) {
-            if (clickInCurve && p.curveIdx < 0) continue;
-            if (!clickInCurve && p.curveIdx >= 0 && p.boundaryFade > 0.6f) continue;
-        }
-        float du = p.ndcX * 0.5f + 0.5f - normU;
-        float dv = p.ndcY * 0.5f + 0.5f - normV;
-        float dist = sqrtf(du * du + dv * dv);
-        float radius = 0.15f;
-        float falloff = expf(-(dist * dist) / (radius * radius * 0.5f));
-        // impulse单位=米, 用单位方向
-        if (dist > 1e-10f) {
-            p.prevX += (du / dist) * force * falloff;
-            p.prevY += (dv / dist) * force * falloff;
-        }
+      float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
+      float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
+      if (du * du + dv * dv < 0.001f && particles[idx].curveIdx >= 0) {
+        clickInCurve = true;
+        break;
+      }
     }
+  }
+
+  for (int idx : activeIndices) {
+    if (particles[idx].invMass <= 0)
+      continue;
+    auto &p = particles[idx];
+    // 混合模式: 只影响对应区域 (全图布料交互允许影响曲线边缘 bf<=0.6)
+    if (hybridMode) {
+      if (clickInCurve && p.curveIdx < 0)
+        continue;
+      if (!clickInCurve && p.curveIdx >= 0 && p.boundaryFade > 0.6f)
+        continue;
+    }
+    float du = p.ndcX * 0.5f + 0.5f - normU;
+    float dv = p.ndcY * 0.5f + 0.5f - normV;
+    float dist = sqrtf(du * du + dv * dv);
+    float radius = 0.15f;
+    float falloff = expf(-(dist * dist) / (radius * radius * 0.5f));
+    // impulse单位=米, 用单位方向
+    if (dist > 1e-10f) {
+      p.prevX += (du / dist) * force * falloff;
+      p.prevY += (dv / dist) * force * falloff;
+    }
+  }
 }
 
 // ============================================================================
@@ -1405,59 +1531,67 @@ void SoftBodyDeformer::poke(float normU, float normV, float strength) {
 // 模拟从屏幕背后戳入 → 质点从点击点向四周散开 → 局部凸起
 // ============================================================================
 void SoftBodyDeformer::pokeDepth(float normU, float normV, float impulse) {
-    if (!active || impulse <= 0) return;
+  if (!active || impulse <= 0)
+    return;
 
-    // 混合模式: 判断点击位置在曲线内还是曲线外
-    // 曲线内→只影响柔体粒子(curveIdx>=0), 曲线外→只影响布料粒子(curveIdx<0)
-    bool clickInCurve = false;
-    if (hybridMode) {
-        for (int idx : activeIndices) {
-            float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
-            float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
-            if (du*du + dv*dv < 0.001f && particles[idx].curveIdx >= 0) {
-                clickInCurve = true; break;
-            }
-        }
-    }
-
+  // 混合模式: 判断点击位置在曲线内还是曲线外
+  // 曲线内→只影响布料粒子(curveIdx>=0), 曲线外→只影响全图布料粒子(curveIdx<0)
+  bool clickInCurve = false;
+  if (hybridMode) {
     for (int idx : activeIndices) {
-        if (particles[idx].invMass <= 0) continue;
-        auto& p = particles[idx];
-
-        // 混合模式: 只影响对应区域的粒子
-        if (hybridMode) {
-            if (clickInCurve && p.curveIdx < 0) continue; // 点在曲线内, 跳过布料粒子
-            if (!clickInCurve && p.curveIdx >= 0) continue; // 点在曲线外, 跳过柔体粒子
-        }
-
-        float du = p.ndcX * 0.5f + 0.5f - normU;
-        float dv = p.ndcY * 0.5f + 0.5f - normV;
-        float dist = sqrtf(du * du + dv * dv);
-        // 混合模式下根据点击区域选择参数 (曲线内→柔体, 曲线外→布料)
-        float radius;
-        if (hybridMode) {
-            radius = clickInCurve ? g_config.sbRmbImpulseRadius : g_config.sbClothRmbImpulseRadius;
-        } else {
-            radius = fullMeshMode ? g_config.sbClothRmbImpulseRadius : g_config.sbRmbImpulseRadius;
-        }
-        // 圆形修正: 按图像长宽比缩放du, 使冲击区域在屏幕上为圆形
-        float imgAspect = 1.0f;
-        if (g_viewer.baseH > 0) imgAspect = g_viewer.baseW / g_viewer.baseH;
-        float duScaled = du * imgAspect;
-        float distCircular = sqrtf(duScaled * duScaled + dv * dv);
-        // radius单位=米, 平顶衰减 (1-(d/r)^2)
-        float sbScale = g_config.sbScale;
-        float distPhys = distCircular * 2.0f * sbScale;
-        float radiusM = radius;
-        float dOverR = std::clamp(distPhys / std::max(radiusM, 1e-8f), 0.0f, 1.0f);
-        float falloff = 1.0f - dOverR * dOverR;
-        // 冲量=位移, 直接修改prev产生Verlet速度
-        float disp = impulse * falloff;
-        if (dist > 1e-10f) {
-            p.prevX = p.px + (du / dist) * disp;
-            p.prevY = p.py + (dv / dist) * disp;
-        }
+      float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
+      float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
+      if (du * du + dv * dv < 0.001f && particles[idx].curveIdx >= 0) {
+        clickInCurve = true;
+        break;
+      }
     }
+  }
+
+  for (int idx : activeIndices) {
+    if (particles[idx].invMass <= 0)
+      continue;
+    auto &p = particles[idx];
+
+    // 混合模式: 只影响对应区域的粒子
+    if (hybridMode) {
+      if (clickInCurve && p.curveIdx < 0)
+        continue; // 点在曲线内, 跳过全图布料粒子
+      if (!clickInCurve && p.curveIdx >= 0)
+        continue; // 点在曲线外, 跳过布料粒子
+    }
+
+    float du = p.ndcX * 0.5f + 0.5f - normU;
+    float dv = p.ndcY * 0.5f + 0.5f - normV;
+    float dist = sqrtf(du * du + dv * dv);
+    // 混合模式下根据点击区域选择参数 (曲线内→布料, 曲线外→全图布料)
+    float radius;
+    if (hybridMode) {
+      radius = clickInCurve ? g_config.sbRmbImpulseRadius
+                            : g_config.sbClothRmbImpulseRadius;
+    } else {
+      radius = fullMeshMode ? g_config.sbClothRmbImpulseRadius
+                            : g_config.sbRmbImpulseRadius;
+    }
+    // 圆形修正: 按图像长宽比缩放du, 使冲击区域在屏幕上为圆形
+    float imgAspect = 1.0f;
+    if (g_viewer.baseH > 0)
+      imgAspect = g_viewer.baseW / g_viewer.baseH;
+    float duScaled = du * imgAspect;
+    float distCircular = sqrtf(duScaled * duScaled + dv * dv);
+    // radius单位=米, 平顶衰减 (1-(d/r)^2)
+    float sbScale = g_config.sbScale;
+    float distPhys = distCircular * 2.0f * sbScale;
+    float radiusM = radius;
+    float dOverR = std::clamp(distPhys / std::max(radiusM, 1e-8f), 0.0f, 1.0f);
+    float falloff = 1.0f - dOverR * dOverR;
+    // 冲量=位移, 直接修改prev产生Verlet速度
+    float disp = impulse * falloff;
+    if (dist > 1e-10f) {
+      p.prevX = p.px + (du / dist) * disp;
+      p.prevY = p.py + (dv / dist) * disp;
+    }
+  }
 }
 
 // ============================================================================
@@ -1465,37 +1599,45 @@ void SoftBodyDeformer::pokeDepth(float normU, float normV, float impulse) {
 // 返回质点索引, -1=未找到
 // ============================================================================
 int SoftBodyDeformer::grabNearest(float normU, float normV, float maxRadius) {
-    if (!active) return -1;
-    // 混合模式: 判断点击位置在曲线内还是曲线外
-    bool clickInCurve = false;
-    if (hybridMode) {
-        for (int idx : activeIndices) {
-            float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
-            float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
-            if (du*du + dv*dv < 0.001f && particles[idx].curveIdx >= 0) {
-                clickInCurve = true; break;
-            }
-        }
-    }
-
-    float bestDist2 = maxRadius * maxRadius;
-    int bestIdx = -1;
+  if (!active)
+    return -1;
+  // 混合模式: 判断点击位置在曲线内还是曲线外
+  bool clickInCurve = false;
+  if (hybridMode) {
     for (int idx : activeIndices) {
-        if (particles[idx].invMass <= 0) continue;
-        // 混合模式: 只抓取对应区域的粒子
-        if (hybridMode) {
-            if (clickInCurve && particles[idx].curveIdx < 0) continue;
-            if (!clickInCurve && particles[idx].curveIdx >= 0) continue;
-        }
-        float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
-        float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
-        float d2 = du * du + dv * dv;
-        if (d2 < bestDist2) { bestDist2 = d2; bestIdx = idx; }
+      float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
+      float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
+      if (du * du + dv * dv < 0.001f && particles[idx].curveIdx >= 0) {
+        clickInCurve = true;
+        break;
+      }
     }
-    draggedIdx = bestIdx;
-    dragCenterU = normU;
-    dragCenterV = normV;
-    return bestIdx;
+  }
+
+  float bestDist2 = maxRadius * maxRadius;
+  int bestIdx = -1;
+  for (int idx : activeIndices) {
+    if (particles[idx].invMass <= 0)
+      continue;
+    // 混合模式: 只抓取对应区域的粒子
+    if (hybridMode) {
+      if (clickInCurve && particles[idx].curveIdx < 0)
+        continue;
+      if (!clickInCurve && particles[idx].curveIdx >= 0)
+        continue;
+    }
+    float du = particles[idx].ndcX * 0.5f + 0.5f - normU;
+    float dv = particles[idx].ndcY * 0.5f + 0.5f - normV;
+    float d2 = du * du + dv * dv;
+    if (d2 < bestDist2) {
+      bestDist2 = d2;
+      bestIdx = idx;
+    }
+  }
+  draggedIdx = bestIdx;
+  dragCenterU = normU;
+  dragCenterV = normV;
+  return bestIdx;
 }
 
 // ============================================================================
@@ -1503,157 +1645,173 @@ int SoftBodyDeformer::grabNearest(float normU, float normV, float maxRadius) {
 // 与GPU drag一致: pin半径=2-3网格单元, 不再对整个dragRadius施加刚性位移
 // ============================================================================
 void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
-    if (draggedIdx < 0 || draggedIdx >= (int)particles.size()) { draggedIdx = -1; return; }
+  if (draggedIdx < 0 || draggedIdx >= (int)particles.size()) {
+    draggedIdx = -1;
+    return;
+  }
 
-    float scale = g_config.sbScale;
-    float targetX = (normU * 2.0f - 1.0f) * scale;
-    float targetY = (normV * 2.0f - 1.0f) * scale;
+  float scale = g_config.sbScale;
+  float targetX = (normU * 2.0f - 1.0f) * scale;
+  float targetY = (normV * 2.0f - 1.0f) * scale;
 
-    auto& center = particles[draggedIdx];
-    if (center.invMass <= 0) { draggedIdx = -1; return; }
+  auto &center = particles[draggedIdx];
+  if (center.invMass <= 0) {
+    draggedIdx = -1;
+    return;
+  }
 
-    // 拖拽参数
-    bool dragInCurve = hybridMode && center.curveIdx >= 0;
-    float dragBreak;
-    if (dragInCurve) {
-        dragBreak = g_config.sbRmbDragBreak;
-    } else if (fullMeshMode || (hybridMode && center.curveIdx < 0)) {
-        dragBreak = g_config.sbClothRmbDragBreak;
-    } else {
-        dragBreak = g_config.sbRmbDragBreak;
+  // 拖拽参数
+  bool dragInCurve = hybridMode && center.curveIdx >= 0;
+  float dragBreak;
+  if (dragInCurve) {
+    dragBreak = g_config.sbRmbDragBreak;
+  } else if (fullMeshMode || (hybridMode && center.curveIdx < 0)) {
+    dragBreak = g_config.sbClothRmbDragBreak;
+  } else {
+    dragBreak = g_config.sbRmbDragBreak;
+  }
+
+  // 截断检查
+  float grabX = (dragCenterU * 2.0f - 1.0f) * scale;
+  float grabY = (dragCenterV * 2.0f - 1.0f) * scale;
+  float dragDX = targetX - grabX;
+  float dragDY = targetY - grabY;
+  float dispNDC = sqrtf(dragDX * dragDX + dragDY * dragDY) / scale;
+  if (dispNDC > dragBreak) {
+    draggedIdx = -1;
+    return;
+  }
+
+  // 拖拽参数: 全半径smoothstep位移 + 中心pin + 速度传播
+  // (与GPU Verlet shader一致)
+  // 使用物理网格间距(physDiv)而非渲染网格(meshDiv)
+  float gridSpacing = scale * 2.0f / std::max(1, physDiv);
+  float pinRadius = gridSpacing * 3.0f;
+  float pinRadius2 = pinRadius * pinRadius;
+
+  // 全拖拽半径(物理空间): 从配置的归一化半径转换
+  float dragRadiusNDC = 0;
+  float dragStrength;
+  if (dragInCurve) {
+    dragRadiusNDC = g_config.sbRmbDragRadius;
+    dragStrength = g_config.sbRmbDragStrength;
+  } else if (fullMeshMode) {
+    dragRadiusNDC = g_config.sbClothRmbDragRadius;
+    dragStrength = g_config.sbClothRmbDragStrength;
+  } else {
+    dragRadiusNDC = g_config.sbRmbDragRadius;
+    dragStrength = g_config.sbRmbDragStrength;
+  }
+  float dragRadiusPhys = dragRadiusNDC * 2.0f * scale; // 归一化→物理空间
+  float dragRadiusPhys2 = dragRadiusPhys * dragRadiusPhys;
+
+  for (int idx : activeIndices) {
+    if (particles[idx].invMass <= 0)
+      continue;
+    auto &p = particles[idx];
+
+    // 混合模式: 只拖动同区域的粒子
+    if (hybridMode) {
+      if (dragInCurve && p.curveIdx < 0)
+        continue;
+      // 全图布料拖动: 允许影响曲线边缘粒子(bf<=0.6), 跳过曲线内部(bf>0.6)
+      if (!dragInCurve && p.curveIdx >= 0 && p.boundaryFade > 0.6f)
+        continue;
     }
 
-    // 截断检查
-    float grabX = (dragCenterU * 2.0f - 1.0f) * scale;
-    float grabY = (dragCenterV * 2.0f - 1.0f) * scale;
-    float dragDX = targetX - grabX;
-    float dragDY = targetY - grabY;
-    float dispNDC = sqrtf(dragDX * dragDX + dragDY * dragDY) / scale;
-    if (dispNDC > dragBreak) { draggedIdx = -1; return; }
+    // 粒子到抓取中心的物理空间距离(用rest位置, 稳定不变)
+    float dx = p.restX - grabX;
+    float dy = p.restY - grabY;
+    float dist2 = dx * dx + dy * dy;
+    if (dist2 > dragRadiusPhys2)
+      continue; // drag半径外不拖动
 
-    // 拖拽参数: 全半径smoothstep位移 + 中心pin + 速度传播
-    // (与GPU Verlet shader一致)
-    // 使用物理网格间距(physDiv)而非渲染网格(meshDiv)
-    float gridSpacing = scale * 2.0f / std::max(1, physDiv);
-    float pinRadius = gridSpacing * 3.0f;
-    float pinRadius2 = pinRadius * pinRadius;
+    // smoothstep权重: 中心=1, 边缘=0
+    float distVal = sqrtf(dist2);
+    float t = 1.0f - distVal / dragRadiusPhys;
+    float w = t * t * (3.0f - 2.0f * t);
 
-    // 全拖拽半径(物理空间): 从配置的归一化半径转换
-    float dragRadiusNDC = 0;
-    float dragStrength;
-    if (dragInCurve) {
-        dragRadiusNDC = g_config.sbRmbDragRadius;
-        dragStrength = g_config.sbRmbDragStrength;
-    } else if (fullMeshMode) {
-        dragRadiusNDC = g_config.sbClothRmbDragRadius;
-        dragStrength = g_config.sbClothRmbDragStrength;
-    } else {
-        dragRadiusNDC = g_config.sbRmbDragRadius;
-        dragStrength = g_config.sbRmbDragStrength;
+    // 目标 = rest + 拖拽位移 * 权重
+    float goalX = p.restX + dragDX * w;
+    float goalY = p.restY + dragDY * w;
+
+    // 限制每帧移动量
+    float maxStep = scale * 0.05f;
+    float toGoalX = goalX - p.px;
+    float toGoalY = goalY - p.py;
+    float toGoalLen = sqrtf(toGoalX * toGoalX + toGoalY * toGoalY);
+    if (toGoalLen > maxStep) {
+      toGoalX *= maxStep / toGoalLen;
+      toGoalY *= maxStep / toGoalLen;
     }
-    float dragRadiusPhys = dragRadiusNDC * 2.0f * scale;  // 归一化→物理空间
-    float dragRadiusPhys2 = dragRadiusPhys * dragRadiusPhys;
 
-    for (int idx : activeIndices) {
-        if (particles[idx].invMass <= 0) continue;
-        auto& p = particles[idx];
-
-        // 混合模式: 只拖动同区域的粒子
-        if (hybridMode) {
-            if (dragInCurve && p.curveIdx < 0) continue;
-            // 布料拖动: 允许影响曲线边缘粒子(bf<=0.6), 跳过曲线内部(bf>0.6)
-            if (!dragInCurve && p.curveIdx >= 0 && p.boundaryFade > 0.6f) continue;
-        }
-
-        // 粒子到抓取中心的物理空间距离(用rest位置, 稳定不变)
-        float dx = p.restX - grabX;
-        float dy = p.restY - grabY;
-        float dist2 = dx * dx + dy * dy;
-        if (dist2 > dragRadiusPhys2) continue;  // drag半径外不拖动
-
-        // smoothstep权重: 中心=1, 边缘=0
-        float distVal = sqrtf(dist2);
-        float t = 1.0f - distVal / dragRadiusPhys;
-        float w = t * t * (3.0f - 2.0f * t);
-
-        // 目标 = rest + 拖拽位移 * 权重
-        float goalX = p.restX + dragDX * w;
-        float goalY = p.restY + dragDY * w;
-
-        // 限制每帧移动量
-        float maxStep = scale * 0.05f;
-        float toGoalX = goalX - p.px;
-        float toGoalY = goalY - p.py;
-        float toGoalLen = sqrtf(toGoalX * toGoalX + toGoalY * toGoalY);
-        if (toGoalLen > maxStep) {
-            toGoalX *= maxStep / toGoalLen;
-            toGoalY *= maxStep / toGoalLen;
-        }
-
-        // 安全钳制: 乘以dragStrength后位移可能极大(如28.8→0.388m/帧)
-        // 限制为2个物理网格单元/帧, 防止PBD约束系统被极端拉伸击溃
-        float dispX = toGoalX * dragStrength;
-        float dispY = toGoalY * dragStrength;
-        float physGridSpacing = scale * 2.0f / std::max(1, physDiv);
-        float maxDisp = physGridSpacing * 2.0f;
-        float dispLen = sqrtf(dispX * dispX + dispY * dispY);
-        if (dispLen > maxDisp) {
-            dispX *= maxDisp / dispLen;
-            dispY *= maxDisp / dispLen;
-        }
-
-        // 移动粒子
-        p.px += dispX;
-        p.py += dispY;
-
-        // 中心pin(3格): 零速度, 精确跟随鼠标
-        float dxCur = p.restX - grabX;
-        float dyCur = p.restY - grabY;
-        if (dxCur * dxCur + dyCur * dyCur < pinRadius2) {
-            p.prevX = p.px;  // pinned: zero velocity
-            p.prevY = p.py;
-        }
-        // else: 保留prev(由update()设置), 速度传播→弹簧网络波动
+    // 安全钳制: 乘以dragStrength后位移可能极大(如28.8→0.388m/帧)
+    // 限制为2个物理网格单元/帧, 防止PBD约束系统被极端拉伸击溃
+    float dispX = toGoalX * dragStrength;
+    float dispY = toGoalY * dragStrength;
+    float physGridSpacing = scale * 2.0f / std::max(1, physDiv);
+    float maxDisp = physGridSpacing * 2.0f;
+    float dispLen = sqrtf(dispX * dispX + dispY * dispY);
+    if (dispLen > maxDisp) {
+      dispX *= maxDisp / dispLen;
+      dispY *= maxDisp / dispLen;
     }
+
+    // 移动粒子
+    p.px += dispX;
+    p.py += dispY;
+
+    // 中心pin(3格): 零速度, 精确跟随鼠标
+    float dxCur = p.restX - grabX;
+    float dyCur = p.restY - grabY;
+    if (dxCur * dxCur + dyCur * dyCur < pinRadius2) {
+      p.prevX = p.px; // pinned: zero velocity
+      p.prevY = p.py;
+    }
+    // else: 保留prev(由update()设置), 速度传播→弹簧网络波动
+  }
 }
 
 // ============================================================================
 // releaseGrabbed — 释放被拖拽的质点
 // ============================================================================
-void SoftBodyDeformer::releaseGrabbed() {
-    draggedIdx = -1;
-}
+void SoftBodyDeformer::releaseGrabbed() { draggedIdx = -1; }
 
 // ============================================================================
 // reset
 // ============================================================================
 void SoftBodyDeformer::reset() {
-    for (int idx : activeIndices) {
-        auto& p = particles[idx];
-        p.px = p.restX; p.py = p.restY;
-        p.prevX = p.restX; p.prevY = p.restY;
-    }
-    computeRenderVertices();
+  for (int idx : activeIndices) {
+    auto &p = particles[idx];
+    p.px = p.restX;
+    p.py = p.restY;
+    p.prevX = p.restX;
+    p.prevY = p.restY;
+  }
+  computeRenderVertices();
 }
 
 // ============================================================================
 // clear
 // ============================================================================
 void SoftBodyDeformer::clear() {
-    curves.clear();
-    constraints.clear();
-    activeIndices.clear();
-    active = false;
-    fullMeshMode = false;
-    hybridMode = false;
-    if (meshDiv > 0) {
-        for (auto& p : particles) { p.invMass = 0; p.curveIdx = -1; }
-        initFlatMesh();
+  curves.clear();
+  constraints.clear();
+  activeIndices.clear();
+  active = false;
+  fullMeshMode = false;
+  hybridMode = false;
+  if (meshDiv > 0) {
+    for (auto &p : particles) {
+      p.invMass = 0;
+      p.curveIdx = -1;
     }
+    initFlatMesh();
+  }
 }
 
 // ============================================================================
-// resolveCollisions — 柔体间碰撞 (参考 softbodies solveCollisions)
+// resolveCollisions — 布料间碰撞 (参考 softbodies solveCollisions)
 //
 // 算法:
 //   1. 构建均匀空间哈希网格 (物理坐标空间)
@@ -1662,109 +1820,120 @@ void SoftBodyDeformer::clear() {
 //   4. 迭代求解提高稳定性
 // ============================================================================
 void SoftBodyDeformer::resolveCollisions() {
-    if (curves.size() < 2 || activeIndices.empty()) return;
-    if (g_config.sbCollisionIterations <= 0) return;
+  if (curves.size() < 2 || activeIndices.empty())
+    return;
+  if (g_config.sbCollisionIterations <= 0)
+    return;
 
-    const int CGRID = 48;
-    const float scale = g_config.sbScale;
-    const float invScale = 1.0f / scale;
-    const float cCellNDC = 2.0f / CGRID;
-    const float meshCellPhys = (2.0f / (meshDiv - 1)) * scale;
-    const float collRadius = meshCellPhys * 1.5f;
-    const float minDist = collRadius * 2.0f;
-    const float minDist2 = minDist * minDist;
+  const int CGRID = 48;
+  const float scale = g_config.sbScale;
+  const float invScale = 1.0f / scale;
+  const float cCellNDC = 2.0f / CGRID;
+  const float meshCellPhys = (2.0f / (meshDiv - 1)) * scale;
+  const float collRadius = meshCellPhys * 1.5f;
+  const float minDist = collRadius * 2.0f;
+  const float minDist2 = minDist * minDist;
 
-    // 复用静态缓冲区避免每帧分配
-    static std::vector<int> cellHead;
-    static std::vector<int> cellNext;
-    cellHead.assign(CGRID * CGRID, -1);
-    cellNext.assign(activeIndices.size(), -1);
+  // 复用静态缓冲区避免每帧分配
+  static std::vector<int> cellHead;
+  static std::vector<int> cellNext;
+  cellHead.assign(CGRID * CGRID, -1);
+  cellNext.assign(activeIndices.size(), -1);
 
-    for (int iter = 0; iter < g_config.sbCollisionIterations; iter++) {
-        // 构建空间哈希
-        std::fill(cellHead.begin(), cellHead.end(), -1);
-        for (int i = 0; i < (int)activeIndices.size(); i++) {
-            const auto& p = particles[activeIndices[i]];
-            int cx = (int)((p.px * invScale + 1.0f) / cCellNDC);
-            int cy = (int)((p.py * invScale + 1.0f) / cCellNDC);
-            cx = std::clamp(cx, 0, CGRID - 1);
-            cy = std::clamp(cy, 0, CGRID - 1);
-            int h = cy * CGRID + cx;
-            cellNext[i] = cellHead[h];
-            cellHead[h] = i;
-        }
-
-        // 碰撞检测与响应
-        for (int i = 0; i < (int)activeIndices.size(); i++) {
-            int idx = activeIndices[i];
-            const auto& pa = particles[idx];
-            if (pa.invMass <= 0 && iter == 0) {} // 固定点也参与(推对方)
-
-            int cx = (int)((pa.px * invScale + 1.0f) / cCellNDC);
-            int cy = (int)((pa.py * invScale + 1.0f) / cCellNDC);
-            cx = std::clamp(cx, 0, CGRID - 1);
-            cy = std::clamp(cy, 0, CGRID - 1);
-
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dx = -1; dx <= 1; dx++) {
-                    int nx = cx + dx, ny = cy + dy;
-                    if (nx < 0 || nx >= CGRID || ny < 0 || ny >= CGRID) continue;
-                    int h = ny * CGRID + nx;
-                    for (int j = cellHead[h]; j >= 0; j = cellNext[j]) {
-                        if (j <= i) continue;  // 避免重复检测
-                        int idx2 = activeIndices[j];
-                        const auto& pb = particles[idx2];
-
-                        // 跳过共享曲线的对(同柔体或重叠融合区)
-                        if ((pa.curveMask & pb.curveMask) != 0) continue;
-
-                        float ddx = pb.px - pa.px;
-                        float ddy = pb.py - pa.py;
-                        float d2 = ddx * ddx + ddy * ddy;
-                        if (d2 >= minDist2 || d2 < 1e-12f) continue;
-
-                        float d = sqrtf(d2);
-                        float overlap = (minDist - d) * 0.5f;
-                        float dirX = ddx / d, dirY = ddy / d;
-
-                        float w0 = pa.invMass;
-                        float w1 = pb.invMass;
-                        float wSum = w0 + w1;
-                        if (wSum < 1e-10f) continue;
-
-                        float pushA = overlap * (w0 / wSum);
-                        float pushB = overlap * (w1 / wSum);
-
-                        particles[idx].px -= dirX * pushA;
-                        particles[idx].py -= dirY * pushA;
-                        particles[idx2].px += dirX * pushB;
-                        particles[idx2].py += dirY * pushB;
-                    }
-                }
-            }
-        }
+  for (int iter = 0; iter < g_config.sbCollisionIterations; iter++) {
+    // 构建空间哈希
+    std::fill(cellHead.begin(), cellHead.end(), -1);
+    for (int i = 0; i < (int)activeIndices.size(); i++) {
+      const auto &p = particles[activeIndices[i]];
+      int cx = (int)((p.px * invScale + 1.0f) / cCellNDC);
+      int cy = (int)((p.py * invScale + 1.0f) / cCellNDC);
+      cx = std::clamp(cx, 0, CGRID - 1);
+      cy = std::clamp(cy, 0, CGRID - 1);
+      int h = cy * CGRID + cx;
+      cellNext[i] = cellHead[h];
+      cellHead[h] = i;
     }
 
-    static int s_collDbg = 0;
-    if (s_collDbg++ % 120 == 0) {
-        dbgPrint("[碰撞DBG] iters=%d, 顶点=%zu, cellSize=%.4fNDC, collRadius=%.5fm\n",
-                 g_config.sbCollisionIterations, activeIndices.size(),
-                 cCellNDC, collRadius);
+    // 碰撞检测与响应
+    for (int i = 0; i < (int)activeIndices.size(); i++) {
+      int idx = activeIndices[i];
+      const auto &pa = particles[idx];
+      if (pa.invMass <= 0 && iter == 0) {
+      } // 固定点也参与(推对方)
+
+      int cx = (int)((pa.px * invScale + 1.0f) / cCellNDC);
+      int cy = (int)((pa.py * invScale + 1.0f) / cCellNDC);
+      cx = std::clamp(cx, 0, CGRID - 1);
+      cy = std::clamp(cy, 0, CGRID - 1);
+
+      for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+          int nx = cx + dx, ny = cy + dy;
+          if (nx < 0 || nx >= CGRID || ny < 0 || ny >= CGRID)
+            continue;
+          int h = ny * CGRID + nx;
+          for (int j = cellHead[h]; j >= 0; j = cellNext[j]) {
+            if (j <= i)
+              continue; // 避免重复检测
+            int idx2 = activeIndices[j];
+            const auto &pb = particles[idx2];
+
+            // 跳过共享曲线的对(同布料或重叠融合区)
+            if ((pa.curveMask & pb.curveMask) != 0)
+              continue;
+
+            float ddx = pb.px - pa.px;
+            float ddy = pb.py - pa.py;
+            float d2 = ddx * ddx + ddy * ddy;
+            if (d2 >= minDist2 || d2 < 1e-12f)
+              continue;
+
+            float d = sqrtf(d2);
+            float overlap = (minDist - d) * 0.5f;
+            float dirX = ddx / d, dirY = ddy / d;
+
+            float w0 = pa.invMass;
+            float w1 = pb.invMass;
+            float wSum = w0 + w1;
+            if (wSum < 1e-10f)
+              continue;
+
+            float pushA = overlap * (w0 / wSum);
+            float pushB = overlap * (w1 / wSum);
+
+            particles[idx].px -= dirX * pushA;
+            particles[idx].py -= dirY * pushA;
+            particles[idx2].px += dirX * pushB;
+            particles[idx2].py += dirY * pushB;
+          }
+        }
+      }
     }
+  }
+
+  static int s_collDbg = 0;
+  if (s_collDbg++ % 120 == 0) {
+    dbgPrint(
+        "[碰撞DBG] iters=%d, 顶点=%zu, cellSize=%.4fNDC, collRadius=%.5fm\n",
+        g_config.sbCollisionIterations, activeIndices.size(), cCellNDC,
+        collRadius);
+  }
 }
 
 // ============================================================================
 // maxDisplacement — 最大物理位移(米)
 // ============================================================================
 float SoftBodyDeformer::maxDisplacement() const {
-    float maxD = 0;
-    for (int idx : activeIndices) {
-        const auto& p = particles[idx];
-        float dx = p.px - p.restX;
-        float dy = p.py - p.restY;
-        if (!std::isfinite(dx) || !std::isfinite(dy)) continue;
-        float d = sqrtf(dx * dx + dy * dy);
-        if (d > maxD) maxD = d;
-    }
-    return maxD;
+  float maxD = 0;
+  for (int idx : activeIndices) {
+    const auto &p = particles[idx];
+    float dx = p.px - p.restX;
+    float dy = p.py - p.restY;
+    if (!std::isfinite(dx) || !std::isfinite(dy))
+      continue;
+    float d = sqrtf(dx * dx + dy * dy);
+    if (d > maxD)
+      maxD = d;
+  }
+  return maxD;
 }

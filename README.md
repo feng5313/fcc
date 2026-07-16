@@ -11,11 +11,11 @@
 - **图片格式**：JPEG/PNG/GIF/WebP/BMP/TGA/TIFF/ICO/SVG/PCX（stb_image 解码，罕见格式通过 ffmpeg）
 - **大图降采样**：box-filter 区域平均，自动适配 GPU 纹理尺寸限制
 
-### 柔体物理引擎
+### 布料物理引擎
 - **Verlet 积分 + PBD 约束**：质点-弹簧模型，SI 单位物理参数
 - **固定步长迭代**：`physics_fps=90`，不受显示帧率波动影响
-- **曲线柔体**：在图片上绘制贝塞尔曲线，曲线区域内图片产生 3D 果冻变形
-- **全图布料模式**：无曲线时整张图片作为布料柔体（`cloth_enabled` 开关，默认关）
+- **曲线布料**：在图片上绘制贝塞尔曲线，曲线区域内图片产生 3D 果冻变形
+- **全图布料模式**：无曲线时整张图片作为全图布料（`cloth_enabled` 开关，默认关）
 - **交互变形**：右键戳刺、拖拽质点，Shift+左键施加冲量
 
 ### 渲染架构
@@ -23,7 +23,7 @@
   - **DX11 后端**：D3D11 + DirectComposition 透明窗口，GPU 全管线，零 CPU 回读
   - **OpenGL 后端**：GLFW + UpdateLayeredWindow，逐像素 Alpha 合成
   - 预留 GLES 3.0 / Vulkan 接口
-- **网格变形**：256×256 细分网格，GPU 着色器 MVP 变换，逐顶点柔体位移
+- **网格变形**：256×256 细分网格，GPU 着色器 MVP 变换，逐顶点布料位移
 
 ## 构建
 
@@ -73,8 +73,8 @@ icc/
 │   ├── image_meta.cpp/.h   # 元数据读写 (旋转+Curve)
 │   ├── texture_cache.cpp   # GPU 纹理缓存
 │   ├── preloader.cpp       # 多线程后台预加载
-│   ├── softbody.cpp/.h     # 柔体物理 (Verlet+PBD)
-│   ├── softbody_render.cpp # 柔体渲染集成
+│   ├── softbody.cpp/.h     # 布料物理 (Verlet+PBD)
+│   ├── softbody_render.cpp # 布料渲染集成
 │   ├── curve.cpp/.h        # 贝塞尔曲线编辑
 │   ├── video_player.cpp/.h # mpv 视频播放
 │   ├── platform_win32.cpp  # 窗口创建/鼠标穿透/驻留模式
@@ -110,8 +110,8 @@ icc --shot output.png image.jpg
 | **方向键 ↑/↓** | 放大/缩小（短按一步，长按连续缩放） |
 | **滚轮** | 鼠标位置缩放 / 切换图片（可切换模式） |
 | **左键拖拽** | 移动图片 |
-| **右键单击** | 戳刺柔体变形（线框隐藏时） |
-| **右键拖拽** | 拖拽柔体质点 / 绘制曲线（线框可见时） |
+| **右键单击** | 戳刺布料变形（线框隐藏时） |
+| **右键拖拽** | 拖拽布料质点 / 绘制曲线（线框可见时） |
 | **右键长按** | 切换曲线线框显示 |
 | **Ctrl+←/→** | 逆时针/顺时针旋转 90° |
 | **R** | 顺时针旋转 90°（保存到元数据） |
@@ -147,14 +147,14 @@ icc --shot output.png image.jpg
 | `always_on_top` | false | 窗口始终置顶 |
 | `vsync` | true | 垂直同步（关=最高帧率） |
 | `physics_fps` | 90 | 物理引擎固定迭代帧率 |
-| `cloth_enabled` | false | 全图布料柔体开关 |
+| `cloth_enabled` | false | 全图布料开关 |
 | `key_hold_delay` | 0.3 | 长按切图延迟（秒） |
 | `key_repeat_rate` | 10 | 连续切图速率（张/秒） |
 | `preload_count` | 20 | 后台预加载数量 |
 | `small_image_skip_ratio` | 0.36 | 跳过小图阈值 |
-| `sb_mesh_divisions` | 256 | 柔体网格细分度 |
-| `sb_spring_k` | 2.8 | 柔体弹簧刚度 (N/m) |
-| `sb_damping` | 0.002 | 柔体阻尼系数 |
+| `sb_mesh_divisions` | 256 | 布料网格细分度 |
+| `sb_spring_k` | 2.8 | 布料弹簧刚度 (N/m) |
+| `sb_damping` | 0.002 | 布料阻尼系数 |
 
 完整参数及详细注释见 `icc.ini`。
 

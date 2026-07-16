@@ -1,21 +1,21 @@
 #pragma once
 // ============================================================================
-// softbody_render.h — 柔体变形集成层
+// softbody_render.h — 布料变形集成层
 //
 // 在渲染图片之前调用 updateSoftBody() 修改图片网格顶点。
-// 图片渲染网格直接被柔体变形，不需要额外Mesh。
+// 图片渲染网格直接被布料变形，不需要额外Mesh。
 // ============================================================================
 #include "render_backend.h"
 
 struct ViewerState;
 
-/// 初始化柔体渲染（获取网格信息，初始化deformer）
+/// 初始化布料渲染（获取网格信息，初始化deformer）
 void initSoftBodyRender();
 
 /// 每帧调用：物理步进 + 更新图片网格VBO
 void updateSoftBody(float dt);
 
-/// 渲染前检查：曲线变更时重建柔体
+/// 渲染前检查：曲线变更时重建布料
 void checkSoftBodyRebuild();
 
 /// 设置GPU端交互参数 (每帧调用, 由input_handler设置)

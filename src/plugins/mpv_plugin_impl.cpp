@@ -298,6 +298,12 @@ bool vp_music_cover_source_path(VideoPluginHandle* h, char* buf, int buf_sz) {
         return true;
     } catch(...) { return false; }
 }
+bool vp_music_cover_raw_data(VideoPluginHandle* h, const uint8_t** outData, int* outSize) {
+    if (!outData || !outSize) return false;
+    try {
+        return s_coverBrowser.getRawData(outData, outSize);
+    } catch(...) { return false; }
+}
 
 } // extern "C"
 

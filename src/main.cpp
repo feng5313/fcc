@@ -1,34 +1,34 @@
 // ============================================================================
-// icc �?极简图片浏览工具
-// 架构：ImGui + GLFW/OpenGL 渲染�?FBO �?像素 �?各平台呈�?
-//   Windows: UpdateLayeredWindow（可靠的逐像�?Alpha�?
-//   Linux/macOS: GLFW_TRANSPARENT_FRAMEBUFFER（原生透明�?
+// icc ???极简图片浏览工具
+// 架构：ImGui + GLFW/OpenGL 渲染???FBO ???像素 ???各平台呈???
+//   Windows: UpdateLayeredWindow（可靠的逐像???Alpha???
+//   Linux/macOS: GLFW_TRANSPARENT_FRAMEBUFFER（原生透明???
 //
-// 入口点：参数解析 �?初始�?�?主循�?�?清理
-// 所有子系统逻辑委托给模块化组件�?
+// 入口点：参数解析 ???初始??????主循??????清理
+// 所有子系统逻辑委托给模块化组件???
 // ============================================================================
 #include "backward.hpp"
 
 #include "config.h"
-#include "icc_version.h"
-#include "viewer.h"
-#include "image_list.h"
 #include "curve.h"
-#include "softbody.h"
-#include "softbody_render.h"
+#include "icc_version.h"
+#include "image_list.h"
 #include "media_api.h"
 #include "render_backend.h"
+#include "softbody.h"
+#include "softbody_render.h"
+#include "viewer.h"
 
-#include "log.h"
+#include "file_association.h"
 #include "gl_helpers.h"
-#include "renderer.h"
-#include "texture_cache.h"
-#include "preloader.h"
 #include "image_ops.h"
 #include "input_handler.h"
-#include "test_runner.h"
-#include "file_association.h"
+#include "log.h"
+#include "preloader.h"
+#include "renderer.h"
 #include "settings_ui.h"
+#include "test_runner.h"
+#include "texture_cache.h"
 
 #ifdef _WIN32
 #include "platform_win32.h"
@@ -50,27 +50,26 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <chrono>
-#include <thread>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 
-// 全局查看器状态（在此定义，在 viewer.h 中声明为 extern�?
+// 全局查看器状态（在此定义，在 viewer.h 中声明为 extern???
 ViewerState g_viewer;
 
 #include "plugins/plugin_host.h"
-
 
 // ============================================================================
 // 视频纹理管理的前向声明（主循环本地使用）
 // ============================================================================
 #ifdef _WIN32
-// 视频 FBO �?GL 常量
+// 视频 FBO ???GL 常量
 #ifndef GL_FRAMEBUFFER
 #define GL_FRAMEBUFFER 0x8D40
 #endif
@@ -83,462 +82,538 @@ ViewerState g_viewer;
 #endif
 
 // ============================================================================
-// 主函�?
+// 主函???
 // ============================================================================
-int main(int argc, char** argv) {
-    backward::SignalHandling sh;
+int main(int argc, char **argv) {
+  backward::SignalHandling sh;
 
 #ifdef _WIN32
-    SetConsoleOutputCP(CP_UTF8);
-    killExistingInstance();
+  SetConsoleOutputCP(CP_UTF8);
+  killExistingInstance();
 
-    // �?Unicode 安全�?UTF-8 参数替换 argv
-    auto utf8Argv = getUtf8Argv();
-    int realArgc = (int)utf8Argv.size();
-    std::vector<char*> argvPtrs;
-    for (auto& s : utf8Argv) argvPtrs.push_back(s.data());
-    argvPtrs.push_back(nullptr);
-    argv = argvPtrs.data();
-    argc = realArgc;
+  // ???Unicode 安全???UTF-8 参数替换 argv
+  auto utf8Argv = getUtf8Argv();
+  int realArgc = (int)utf8Argv.size();
+  std::vector<char *> argvPtrs;
+  for (auto &s : utf8Argv)
+    argvPtrs.push_back(s.data());
+  argvPtrs.push_back(nullptr);
+  argv = argvPtrs.data();
+  argc = realArgc;
 #endif
 
-    // ---- 解析命令�?----
-    std::string pathArg;
-    bool debugMode = false, autoTest = false, testAll = false;
-    bool shotMode = false, testDragMode = false, logPositions = false, noExit = false;
-    std::string shotOut;
+  // ---- 解析命令???----
+  std::string pathArg;
+  bool debugMode = false, autoTest = false, testAll = false;
+  bool shotMode = false, testDragMode = false, logPositions = false,
+       noExit = false;
+  std::string shotOut;
 
-    if (argc < 2) {
-        dbgPrint("用法: icc [--debug] [--auto-test] [--test-all] [--shot <输出.png>] <图片路径 | 目录>\n");
-        return 1;
-    }
-    for (int i = 1; i < argc; i++) {
-        if      (strcmp(argv[i], "--debug") == 0)       debugMode = true;
-        else if (strcmp(argv[i], "--auto-test") == 0)   autoTest = true;
-        else if (strcmp(argv[i], "--test-all") == 0)    testAll = true;
-        else if (strcmp(argv[i], "--test-drag") == 0)   { testAll = true; testDragMode = true; }
-        else if (strcmp(argv[i], "--log-positions") == 0) { logPositions = true; noExit = true; }
-        else if (strcmp(argv[i], "--shot") == 0) {
-            shotMode = true;
-            if (i + 1 < argc && argv[i+1][0] != '-') shotOut = argv[++i];
-        }
-        else pathArg = argv[i];
-    }
-    if (pathArg.empty()) { dbgPrint("未指定路径\n"); return 1; }
+  if (argc < 2) {
+    dbgPrint("用法: icc [--debug] [--auto-test] [--test-all] [--shot "
+             "<输出.png>] <图片路径 | 目录>\n");
+    return 1;
+  }
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--debug") == 0)
+      debugMode = true;
+    else if (strcmp(argv[i], "--auto-test") == 0)
+      autoTest = true;
+    else if (strcmp(argv[i], "--test-all") == 0)
+      testAll = true;
+    else if (strcmp(argv[i], "--test-drag") == 0) {
+      testAll = true;
+      testDragMode = true;
+    } else if (strcmp(argv[i], "--log-positions") == 0) {
+      logPositions = true;
+      noExit = true;
+    } else if (strcmp(argv[i], "--shot") == 0) {
+      shotMode = true;
+      if (i + 1 < argc && argv[i + 1][0] != '-')
+        shotOut = argv[++i];
+    } else
+      pathArg = argv[i];
+  }
+  if (pathArg.empty()) {
+    dbgPrint("未指定路径\n");
+    return 1;
+  }
 
-    setTestFlags(testAll, testDragMode, logPositions, noExit);
-    initTestRunner(testAll, autoTest, shotMode);
+  setTestFlags(testAll, testDragMode, logPositions, noExit);
+  initTestRunner(testAll, autoTest, shotMode);
 
-    // ---- 配置 ----
-    std::string configPathStr;
-    {
-        fs::path configPath;
+  // ---- 配置 ----
+  std::string configPathStr;
+  {
+    fs::path configPath;
 #ifdef _WIN32
-        char exePath[MAX_PATH];
-        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-            fs::path exeDir = fs::path(exePath).parent_path();
-            // 优先上层目录，没有则�?exe 同目�?
-            fs::path parentIni = exeDir.parent_path() / "icc.ini";
-            configPath = fs::exists(parentIni) ? parentIni : (exeDir / "icc.ini");
-        } else
-            configPath = "icc.ini";
+    char exePath[MAX_PATH];
+    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+      fs::path exeDir = fs::path(exePath).parent_path();
+      // 优先上层目录，没有则???exe 同目???
+      fs::path parentIni = exeDir.parent_path() / "icc.ini";
+      configPath = fs::exists(parentIni) ? parentIni : (exeDir / "icc.ini");
+    } else
+      configPath = "icc.ini";
 #else
-        configPath = "icc.ini";
+    configPath = "icc.ini";
 #endif
-        if (!fs::exists(configPath)) g_config.save(configPath.string());
-        g_config.load(configPath.string());
-        configPathStr = configPath.string();
-    }
+    if (!fs::exists(configPath))
+      g_config.save(configPath.string());
+    g_config.load(configPath.string());
+    configPathStr = configPath.string();
+  }
 
-    // 音乐文件：设置独占模式（不添加图�?视频到列表）
-    bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
-    ImageList::setMusicOnly(inputIsMusic);
-    ImageList::setIncludeMusic(inputIsMusic);
+  // 音乐文件：设置独占模式（不添加图???视频到列表）
+  bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
+  ImageList::setMusicOnly(inputIsMusic);
+  ImageList::setIncludeMusic(inputIsMusic);
 
-    // ---- 图像列表 ----
-    // Windows: UTF-8路径字符串需要正确转换为fs::path
+  // ---- 图像列表 ----
+  // Windows: UTF-8路径字符串需要正确转换为fs::path
 #ifdef _WIN32
-    {
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, pathArg.c_str(), -1, nullptr, 0);
-        std::wstring wpath(wlen, 0);
-        MultiByteToWideChar(CP_UTF8, 0, pathArg.c_str(), -1, wpath.data(), wlen);
-        if (wlen > 0 && wpath.back() == L'\0') wpath.pop_back();
-        g_viewer.images.build(fs::path(wpath));
-    }
+  {
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, pathArg.c_str(), -1, nullptr, 0);
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, pathArg.c_str(), -1, wpath.data(), wlen);
+    if (wlen > 0 && wpath.back() == L'\0')
+      wpath.pop_back();
+    g_viewer.images.build(fs::path(wpath));
+  }
 #else
-    g_viewer.images.build(fs::path(pathArg));
+  g_viewer.images.build(fs::path(pathArg));
 #endif
-    if (g_viewer.images.empty()) { dbgPrint("未找到图片\n"); return 1; }
-    dbgPrint("[icc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
-             g_viewer.images.currentIndex(), g_viewer.images.source(g_viewer.images.currentIndex()).c_str());
+  if (g_viewer.images.empty()) {
+    dbgPrint("未找到图片\n");
+    return 1;
+  }
+  dbgPrint("[icc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
+           g_viewer.images.currentIndex(),
+           g_viewer.images.source(g_viewer.images.currentIndex()).c_str());
 
-    // 加载覆盖层状态（旋转 + 来自 .icc.json 的曲线）
-    g_overlay.rotations = &g_viewer.imageRotations;
-    g_overlay.setCurrentImage(g_viewer.images.source(g_viewer.images.currentIndex()));
+  // 加载覆盖层状态（旋转 + 来自 .icc.json 的曲线）
+  g_overlay.rotations = &g_viewer.imageRotations;
+  g_overlay.setCurrentImage(
+      g_viewer.images.source(g_viewer.images.currentIndex()));
 
-    // ---- GLFW 窗口（隐�?�?�?GL 上下文）----
-    if (!glfwInit()) return -1;
+  // ---- GLFW 窗口（隐?????????GL 上下文）----
+  if (!glfwInit())
+    return -1;
 
-    GLFWmonitor* monitor = glfwGetPrimaryMonitor();
-    const GLFWvidmode* mode = glfwGetVideoMode(monitor);
+  GLFWmonitor *monitor = glfwGetPrimaryMonitor();
+  const GLFWvidmode *mode = glfwGetVideoMode(monitor);
 
 #ifdef _WIN32
-    glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER, GLFW_FALSE);
+  glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER, GLFW_FALSE);
 #else
-    glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER, GLFW_TRUE);
+  glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER, GLFW_TRUE);
 #endif
-    glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
-    glfwWindowHint(GLFW_FLOATING, GLFW_TRUE);
-    glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
-    glfwWindowHint(GLFW_ALPHA_BITS, 8);
-    glfwWindowHint(GLFW_RED_BITS, mode->redBits);
-    glfwWindowHint(GLFW_GREEN_BITS, mode->greenBits);
-    glfwWindowHint(GLFW_BLUE_BITS, mode->blueBits);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+  glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
+  glfwWindowHint(GLFW_FLOATING, GLFW_TRUE);
+  glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+  glfwWindowHint(GLFW_ALPHA_BITS, 8);
+  glfwWindowHint(GLFW_RED_BITS, mode->redBits);
+  glfwWindowHint(GLFW_GREEN_BITS, mode->greenBits);
+  glfwWindowHint(GLFW_BLUE_BITS, mode->blueBits);
+  glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
 
-    g_window = glfwCreateWindow(64, 64, "icc", nullptr, nullptr);
-    if (!g_window) { glfwTerminate(); return -1; }
-
-#ifdef _WIN32
-    // 立即从任务栏隐藏 GLFW 窗口
-    {
-        HWND glfwHwnd = glfwGetWin32Window(g_window);
-        if (glfwHwnd) {
-            LONG_PTR ex = GetWindowLongPtr(glfwHwnd, GWL_EXSTYLE);
-            SetWindowLongPtr(glfwHwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW);
-            SetWindowPos(glfwHwnd, nullptr, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        }
-    }
-#endif
-    glfwMakeContextCurrent(g_window);
-    glfwSwapInterval(g_config.vsync ? 1 : 0);
-    initFBOFuncs();
-
-    int fbW = mode->width, fbH = mode->height;
-    g_viewer.screenW = (float)fbW;
-    g_viewer.screenH = (float)fbH;
-
-    // ---- ImGui ----
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr;
-#ifdef _WIN32
-    {
-        const wchar_t* fontPaths[] = {
-            L"C:\\Windows\\Fonts\\msyh.ttc",
-            L"C:\\Windows\\Fonts\\simhei.ttf",
-            L"C:\\Windows\\Fonts\\simsun.ttc",
-        };
-        bool fontLoaded = false;
-        for (auto fp : fontPaths) {
-            if (GetFileAttributesW(fp) != INVALID_FILE_ATTRIBUTES) {
-                char utf8Path[MAX_PATH];
-                WideCharToMultiByte(CP_UTF8, 0, fp, -1, utf8Path, MAX_PATH, nullptr, nullptr);
-                ImFontConfig cfg; cfg.OversampleH = 2; cfg.OversampleV = 1;
-                io.Fonts->AddFontFromFileTTF(utf8Path, 18.0f, &cfg,
-                    io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-                fontLoaded = true;
-                break;
-            }
-        }
-        if (!fontLoaded) io.Fonts->AddFontDefault();
-    }
-#else
-    io.Fonts->AddFontDefault();
-#endif
-    ImGui_ImplGlfw_InitForOpenGL(g_window, true);
-    ImGui_ImplOpenGL3_Init();
-
-    // 查询 GPU 最大纹理尺寸（必须�?GL 函数加载后）
-    {
-        GLint maxTexSize = 0;
-        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
-        if (maxTexSize > 0) g_maxTextureSize = maxTexSize;
-        dbgPrint("[icc] GL_MAX_TEXTURE_SIZE = %d\n", g_maxTextureSize);
-    }
-
-    // ---- 3D 渲染后端 ----
-    render::g_backend = render::createBackend();
-    render::BackendConfig beCfg;
-    beCfg.screenW = fbW; beCfg.screenH = fbH;
-    beCfg.meshDivisions = 256;
-    beCfg.debug = false;
-    if (!render::g_backend->init(g_window, beCfg)) { dbgPrint("3D 渲染后端初始化失败\n"); return -1; }
-    g_mesh = render::g_backend->createMesh();
-    dbgPrint("[icc] 3D 后端初始�? %dx%d 网格=%d\n", fbW, fbH, beCfg.meshDivisions);
-
-    // ---- 加载插件 DLL ----
-    plugins().setCommandLine(argc, argv);
-    plugins().load(g_config.mpvPluginEnabled);
-
-    // ---- Windows 分层窗口 ----
-#ifdef _WIN32
-    // 加载图标
-    HICON hIcon = (HICON)LoadImageW(GetModuleHandle(nullptr), MAKEINTRESOURCEW(101),
-                                     IMAGE_ICON, 32, 32, LR_SHARED);
-    if (!hIcon)
-        hIcon = (HICON)LoadImageW(GetModuleHandle(nullptr), MAKEINTRESOURCEW(101),
-                                   IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
-    registerWindowClass(hIcon);
-
-    if (!createLayeredWindow(fbW, fbH)) {
-        dbgPrint("创建分层窗口失败\n");
-        stopPreloader();
-        return 1;
-    }
-    ShowWindow(g_hwnd, SW_SHOWNORMAL);
-    hideGlfwWindow(g_window);
-
-    // 注册原始鼠标滚轮输入
-    RAWINPUTDEVICE rid = {};
-    rid.usUsagePage = 0x01; rid.usUsage = 0x02;
-    rid.dwFlags = RIDEV_INPUTSINK; rid.hwndTarget = g_hwnd;
-    if (!RegisterRawInputDevices(&rid, 1, sizeof(rid)))
-        dbgPrint("[icc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
-#endif
-
-    // ---- FBO ----
-    if (!ensureFBO(fbW, fbH)) { dbgPrint("创建 FBO 失败\n"); stopPreloader(); return 1; }
-
-    // ---- 输入回调 ----
-    registerInputCallbacks();
-
-    // 应用驻留模式（在 config.load 之后生效�?
-    // 音乐文件默认开启驻留模式；或用户配置了 default_resident_mode
-    if (g_config.defaultResidentMode || inputIsMusic) {
-        g_viewer.residentMode = true;
-        setResidentMode(true);
-    }
-
-    // ---- 启动预加载器 + 加载第一张图�?----
-    startPreloader();
-    showImage(g_viewer.images.currentIndex());
-
-    if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty()
-        && !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
-        dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
-        stopPreloader();
-        return 1;
-    }
-
-    g_viewer.startTime = glfwGetTime();
-    g_viewer.currentTime = g_viewer.startTime;
-    if (!inputIsMusic) g_viewer.showInfoBar();
-
-    // ---- 文件关联注册（严格异步后台，绝不拖慢首图�?----
-    // auto 开关是主动方：只要 auto=true 就注册，成功后回�?associate=true
-    {
-        std::string iccExe = getIccExePath();
-        if (!iccExe.empty() && g_config.autoAssociateImages) {
-            registerImageFileAssociationsAsync(iccExe);
-            if (!g_config.associateImages) {
-                g_config.associateImages = true;
-                settingsSave();
-            }
-        }
-    }
-
-    // ============================================================================
-    // 主循�?
-    // ============================================================================
-    static double s_lastFrameTime = 0;
-    while (!glfwWindowShouldClose(g_window)) {
-        double frameStart = glfwGetTime();
-
-#ifdef _WIN32
-        // �?glfwPollEvents 之前处理 WM_INPUT（GLFW 会吃�?WM_INPUT 消息�?
-        processRawInput();
-#endif
-
-        glfwPollEvents();
-        if (g_viewer.shouldExit) break;
-
-        double curTime = glfwGetTime();
-
-        // 配置热重载（用户编辑 icc.ini 后自动生效）
-        if (g_config.hotReload(configPathStr)) {
-            dbgPrint("[配置] icc.ini 已热重载\n");
-            g_viewer.needsUpdate = true;
-        }
-
-#ifdef _WIN32
-        processWin32Input(curTime);
-        maybeDebugCvTest(curTime, debugMode);
-        runAutoTest(curTime);
-
-        // 延迟视频初始化（等待MPV插件异步加载完成�?
-        tryCompletePendingVideo();
-
-        // MPV加载状态检测：注册或取消视频关联（一次性）
-        static int s_mpvAssocState = 0; // 0=未检�? 1=已注�? 2=已取�?
-        if (s_mpvAssocState == 0) {
-            if (plugins().mpvAvailable()) {
-                s_mpvAssocState = 1;
-                if (g_config.autoAssociateVideos) {
-                    std::string iccExe = getIccExePath();
-                    if (!iccExe.empty()) {
-                        registerVideoFileAssociationsAsync(iccExe);
-                        if (!g_config.associateVideos) {
-                            g_config.associateVideos = true;
-                            settingsSave();
-                        }
-                    }
-                }
-            } else if (plugins().mpvFailed()) {
-                s_mpvAssocState = 2;
-                if (g_config.associateVideos) {
-                    g_config.associateVideos = false;
-                    unregisterVideoFileAssociationsAsync();
-                    settingsSave();
-                    dbgPrint("[关联] MPV插件加载失败，已自动取消视频关联\n");
-                }
-            }
-        }
-
-        // 插件 update 回调
-        plugins().update(curTime);
-#endif
-
-        // 检查挂起的异步图像加载是否完成
-        if (!g_viewer.pendingImagePath.empty()) {
-            // 图片切换
-            static std::string s_lastSource;
-            if (s_lastSource != g_viewer.pendingImagePath && s_lastSource != g_viewer.currentSource) {
-                s_lastSource = g_viewer.pendingImagePath;
-            }
-            GLTexture tex = loadTexture(g_viewer.pendingImagePath);
-            if (tex.id) {
-                g_viewer.isVideo = false;
-                g_viewer.isAnimatedGif = false;
-                g_viewer.currentSource = g_viewer.pendingImagePath;
-                g_viewer.pendingImagePath.clear();
-                int idx = g_viewer.images.currentIndex();
-                g_viewer.images.setDimensions(idx, tex.origW, tex.origH);
-                g_viewer.images.entry(idx).loadFailed = false;
-                g_viewer.calcBaseSize(tex.origW, tex.origH);
-                g_viewer.dimsLoaded = true;
-                g_viewer.textureId = (ImTextureID)(intptr_t)tex.id;
-                g_viewer.currentTexW = tex.w;
-                g_viewer.currentTexH = tex.h;
-                g_viewer.imageDownsampled = tex.downsampled;
-                g_viewer.needsUpdate = true;
-                g_viewer.showInfoBar();
-                dbgPrint("[异步] 挂起加载完成: %s %dx%d (原始 %dx%d)\n",
-                         g_viewer.currentSource.c_str(), tex.w, tex.h, tex.origW, tex.origH);
-            }
-        }
-
-        // 脏标志优化：图像静止时跳�?GPU 管线
-        {
-            bool animating = g_viewer.zoomAnimating || g_viewer.rotAnimating || g_viewer.isDragging;
-            bool overlayActive = g_overlay.isDrawing || g_overlay.isDraggingPoint ||
-                                 g_overlay.isDraggingCurve || g_overlay.hoverCurveIdx >= 0;
-            bool hasVisibleCurves = !g_overlay.currentCurves().empty();  // 有曲线就有柔体，不管visible
-            bool softBodyActive = hasVisibleCurves;  // 柔体活跃=有曲线数�?
-            if (animating) g_viewer.showInfoBar();
-            bool needsRefresh = g_viewer.infoBarVisible;
-            bool videoActive = (g_viewer.mediaInitialized || g_viewer.pendingVideoInit) && (g_viewer.isVideo || g_viewer.isAnimatedGif);
-            bool pendingLoad = !g_viewer.pendingImagePath.empty();
-            if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
-                !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad &&
-                !softBodyActive) {
-                std::this_thread::sleep_for(std::chrono::microseconds(500));
-                continue;
-            }
-            g_viewer.needsUpdate = false;
-        }
-
-        // 视频：渲�?mpv 帧到纹理
-        if (g_viewer.mediaInitialized && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
-            renderVideoFrame();
-        }
-
-        renderFrame();
-
-        // 记录位置用于外部分析
-        if (g_logPositions && g_viewer.dimsLoaded) {
-            float cx, cy;
-            g_viewer.imageCenter(cx, cy);
-            dbgPrint("[POS] %.2f %.2f %.4f\n", cx, cy, glfwGetTime());
-        }
-
-        // 全屏 FBO 渲染
-        if (!ensureFBO((int)g_viewer.screenW, (int)g_viewer.screenH)) { glfwPollEvents(); continue; }
-
-        myGlBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
-        glViewport(0, 0, g_fboW, g_fboH);
-        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-
-        // 柔体物理更新（在渲染图片之前，直接修改图片网格顶点）
-        {
-            float frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
-            if (frameDt > 0) updateSoftBody(frameDt);
-            s_lastFrameTime = curTime;
-        }
-
-        renderImage3D_Dynamic(0, 0, g_fboW, g_fboH);
-
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-
-        auto pglFinish = (void(*)())glfwGetProcAddress("glFinish");
-        if (pglFinish) pglFinish();
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, g_fboW, g_fboH, 0x80E1, GL_UNSIGNED_BYTE, g_pixelBuffer);
-        myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-        // 截图模式
-        if (shotMode && g_viewer.dimsLoaded && g_pixelBuffer) {
-            if (runShotMode(shotOut)) g_viewer.shouldExit = true;
-        }
-
-        // 测试模式
-        if (g_testDragMode && g_viewer.dimsLoaded) runDragTest(curTime);
-        if (testAll && g_viewer.dimsLoaded) runTestAll(curTime);
-
-        // 呈现
-#ifdef _WIN32
-        if (g_hwnd && IsWindow(g_hwnd)) {
-            presentLayeredWindow();
-            if (!IsWindow(g_hwnd)) { g_hwnd = nullptr; break; }
-        } else break;
-#else
-        glfwSwapBuffers(g_window);
-#endif
-
-        std::this_thread::sleep_for(std::chrono::microseconds(500));
-    }
-
-    // ============================================================================
-    // 清理
-    // ============================================================================
-    dbgPrint("[icc] 清理开始\n");
-    plugins().unload();
-    if (g_viewer.mediaInitialized) { media::shutdown(); g_viewer.mediaInitialized = false; }
-    stopPreloader();
-    dbgPrint("[icc] 预加载器已停止\n");
-
-    if (render::g_backend) {
-        if (g_mesh != render::INVALID_MESH) render::g_backend->destroyMesh(g_mesh);
-        render::g_backend->shutdown();
-        render::destroyBackend(render::g_backend);
-        render::g_backend = nullptr;
-    }
-    for (auto& [k, t] : g_textureCache) if (t.id) glDeleteTextures(1, &t.id);
-
-    if (g_fbo) myGlDeleteFramebuffers(1, &g_fbo);
-    if (g_fboTexture) glDeleteTextures(1, &g_fboTexture);
-    ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
-    ImGui::DestroyContext();
-    delete[] g_pixelBuffer;
-
-#ifdef _WIN32
-    cleanupPlatformWin32();
-#endif
-    glfwDestroyWindow(g_window);
+  g_window = glfwCreateWindow(64, 64, "icc", nullptr, nullptr);
+  if (!g_window) {
     glfwTerminate();
-    return 0;
+    return -1;
+  }
+
+#ifdef _WIN32
+  // 立即从任务栏隐藏 GLFW 窗口
+  {
+    HWND glfwHwnd = glfwGetWin32Window(g_window);
+    if (glfwHwnd) {
+      LONG_PTR ex = GetWindowLongPtr(glfwHwnd, GWL_EXSTYLE);
+      SetWindowLongPtr(glfwHwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW);
+      SetWindowPos(glfwHwnd, nullptr, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                       SWP_FRAMECHANGED);
+    }
+  }
+#endif
+  glfwMakeContextCurrent(g_window);
+  glfwSwapInterval(g_config.vsync ? 1 : 0);
+  initFBOFuncs();
+
+  int fbW = mode->width, fbH = mode->height;
+  g_viewer.screenW = (float)fbW;
+  g_viewer.screenH = (float)fbH;
+
+  // ---- ImGui ----
+  IMGUI_CHECKVERSION();
+  ImGui::CreateContext();
+  ImGuiIO &io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+#ifdef _WIN32
+  {
+    const wchar_t *fontPaths[] = {
+        L"C:\\Windows\\Fonts\\msyh.ttc",
+        L"C:\\Windows\\Fonts\\simhei.ttf",
+        L"C:\\Windows\\Fonts\\simsun.ttc",
+    };
+    bool fontLoaded = false;
+    for (auto fp : fontPaths) {
+      if (GetFileAttributesW(fp) != INVALID_FILE_ATTRIBUTES) {
+        char utf8Path[MAX_PATH];
+        WideCharToMultiByte(CP_UTF8, 0, fp, -1, utf8Path, MAX_PATH, nullptr,
+                            nullptr);
+        ImFontConfig cfg;
+        cfg.OversampleH = 2;
+        cfg.OversampleV = 1;
+        io.Fonts->AddFontFromFileTTF(
+            utf8Path, 18.0f, &cfg,
+            io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+        fontLoaded = true;
+        break;
+      }
+    }
+    if (!fontLoaded)
+      io.Fonts->AddFontDefault();
+  }
+#else
+  io.Fonts->AddFontDefault();
+#endif
+  ImGui_ImplGlfw_InitForOpenGL(g_window, true);
+  ImGui_ImplOpenGL3_Init();
+
+  // 查询 GPU 最大纹理尺寸（必须???GL 函数加载后）
+  {
+    GLint maxTexSize = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
+    if (maxTexSize > 0)
+      g_maxTextureSize = maxTexSize;
+    dbgPrint("[icc] GL_MAX_TEXTURE_SIZE = %d\n", g_maxTextureSize);
+  }
+
+  // ---- 3D 渲染后端 ----
+  render::g_backend = render::createBackend();
+  render::BackendConfig beCfg;
+  beCfg.screenW = fbW;
+  beCfg.screenH = fbH;
+  beCfg.meshDivisions = 256;
+  beCfg.debug = false;
+  if (!render::g_backend->init(g_window, beCfg)) {
+    dbgPrint("3D 渲染后端初始化失败\n");
+    return -1;
+  }
+  g_mesh = render::g_backend->createMesh();
+  dbgPrint("[icc] 3D 后端初始??? %dx%d 网格=%d\n", fbW, fbH,
+           beCfg.meshDivisions);
+
+  // ---- 加载插件 DLL ----
+  plugins().setCommandLine(argc, argv);
+  plugins().load(g_config.mpvPluginEnabled);
+
+  // ---- Windows 分层窗口 ----
+#ifdef _WIN32
+  // 加载图标
+  HICON hIcon =
+      (HICON)LoadImageW(GetModuleHandle(nullptr), MAKEINTRESOURCEW(101),
+                        IMAGE_ICON, 32, 32, LR_SHARED);
+  if (!hIcon)
+    hIcon = (HICON)LoadImageW(GetModuleHandle(nullptr), MAKEINTRESOURCEW(101),
+                              IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
+  registerWindowClass(hIcon);
+
+  if (!createLayeredWindow(fbW, fbH)) {
+    dbgPrint("创建分层窗口失败\n");
+    stopPreloader();
+    return 1;
+  }
+  ShowWindow(g_hwnd, SW_SHOWNORMAL);
+  hideGlfwWindow(g_window);
+
+  // 注册原始鼠标滚轮输入
+  RAWINPUTDEVICE rid = {};
+  rid.usUsagePage = 0x01;
+  rid.usUsage = 0x02;
+  rid.dwFlags = RIDEV_INPUTSINK;
+  rid.hwndTarget = g_hwnd;
+  if (!RegisterRawInputDevices(&rid, 1, sizeof(rid)))
+    dbgPrint("[icc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
+#endif
+
+  // ---- FBO ----
+  if (!ensureFBO(fbW, fbH)) {
+    dbgPrint("创建 FBO 失败\n");
+    stopPreloader();
+    return 1;
+  }
+
+  // ---- 输入回调 ----
+  registerInputCallbacks();
+
+  // 应用驻留模式（在 config.load 之后生效???
+  // 音乐文件默认开启驻留模式；或用户配置了 default_resident_mode
+  if (g_config.defaultResidentMode || inputIsMusic) {
+    g_viewer.residentMode = true;
+    setResidentMode(true);
+  }
+
+  // ---- 启动预加载器 + 加载第一张图???----
+  startPreloader();
+  showImage(g_viewer.images.currentIndex());
+
+  if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty() &&
+      !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
+    dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
+    stopPreloader();
+    return 1;
+  }
+
+  g_viewer.startTime = glfwGetTime();
+  g_viewer.currentTime = g_viewer.startTime;
+  if (!inputIsMusic)
+    g_viewer.showInfoBar();
+
+  // ---- 文件关联注册（严格异步后台，绝不拖慢首图???----
+  // auto 开关是主动方：只要 auto=true 就注册，成功后回???associate=true
+  {
+    std::string iccExe = getIccExePath();
+    if (!iccExe.empty() && g_config.autoAssociateImages) {
+      registerImageFileAssociationsAsync(iccExe);
+      if (!g_config.associateImages) {
+        g_config.associateImages = true;
+        settingsSave();
+      }
+    }
+  }
+
+  // ============================================================================
+  // 主循???
+  // ============================================================================
+  static double s_lastFrameTime = 0;
+  while (!glfwWindowShouldClose(g_window)) {
+    double frameStart = glfwGetTime();
+
+#ifdef _WIN32
+    // ???glfwPollEvents 之前处理 WM_INPUT（GLFW 会吃???WM_INPUT 消息???
+    processRawInput();
+#endif
+
+    glfwPollEvents();
+    if (g_viewer.shouldExit)
+      break;
+
+    double curTime = glfwGetTime();
+
+    // 配置热重载（用户编辑 icc.ini 后自动生效）
+    if (g_config.hotReload(configPathStr)) {
+      dbgPrint("[配置] icc.ini 已热重载\n");
+      g_viewer.needsUpdate = true;
+    }
+
+#ifdef _WIN32
+    processWin32Input(curTime);
+    maybeDebugCvTest(curTime, debugMode);
+    runAutoTest(curTime);
+
+    // 延迟视频初始化（等待MPV插件异步加载完成???
+    tryCompletePendingVideo();
+
+    // MPV加载状态检测：注册或取消视频关联（一次性）
+    static int s_mpvAssocState = 0; // 0=未检??? 1=已注??? 2=已取???
+    if (s_mpvAssocState == 0) {
+      if (plugins().mpvAvailable()) {
+        s_mpvAssocState = 1;
+        if (g_config.autoAssociateVideos) {
+          std::string iccExe = getIccExePath();
+          if (!iccExe.empty()) {
+            registerVideoFileAssociationsAsync(iccExe);
+            if (!g_config.associateVideos) {
+              g_config.associateVideos = true;
+              settingsSave();
+            }
+          }
+        }
+      } else if (plugins().mpvFailed()) {
+        s_mpvAssocState = 2;
+        if (g_config.associateVideos) {
+          g_config.associateVideos = false;
+          unregisterVideoFileAssociationsAsync();
+          settingsSave();
+          dbgPrint("[关联] MPV插件加载失败，已自动取消视频关联\n");
+        }
+      }
+    }
+
+    // 插件 update 回调
+    plugins().update(curTime);
+#endif
+
+    // 检查挂起的异步图像加载是否完成
+    if (!g_viewer.pendingImagePath.empty()) {
+      // 图片切换
+      static std::string s_lastSource;
+      if (s_lastSource != g_viewer.pendingImagePath &&
+          s_lastSource != g_viewer.currentSource) {
+        s_lastSource = g_viewer.pendingImagePath;
+      }
+      GLTexture tex = loadTexture(g_viewer.pendingImagePath);
+      if (tex.id) {
+        g_viewer.isVideo = false;
+        g_viewer.isAnimatedGif = false;
+        g_viewer.currentSource = g_viewer.pendingImagePath;
+        g_viewer.pendingImagePath.clear();
+        int idx = g_viewer.images.currentIndex();
+        g_viewer.images.setDimensions(idx, tex.origW, tex.origH);
+        g_viewer.images.entry(idx).loadFailed = false;
+        g_viewer.calcBaseSize(tex.origW, tex.origH);
+        g_viewer.dimsLoaded = true;
+        g_viewer.textureId = (ImTextureID)(intptr_t)tex.id;
+        g_viewer.currentTexW = tex.w;
+        g_viewer.currentTexH = tex.h;
+        g_viewer.imageDownsampled = tex.downsampled;
+        g_viewer.needsUpdate = true;
+        g_viewer.showInfoBar();
+        dbgPrint("[异步] 挂起加载完成: %s %dx%d (原始 %dx%d)\n",
+                 g_viewer.currentSource.c_str(), tex.w, tex.h, tex.origW,
+                 tex.origH);
+      }
+    }
+
+    // 脏标志优化：图像静止时跳???GPU 管线
+    {
+      bool animating = g_viewer.zoomAnimating || g_viewer.rotAnimating ||
+                       g_viewer.isDragging;
+      bool overlayActive = g_overlay.isDrawing || g_overlay.isDraggingPoint ||
+                           g_overlay.isDraggingCurve ||
+                           g_overlay.hoverCurveIdx >= 0;
+      bool hasVisibleCurves =
+          !g_overlay.currentCurves().empty(); // 有曲线就有布料，不管visible
+      bool softBodyActive = hasVisibleCurves; // 布料活跃=有曲线数???
+      if (animating)
+        g_viewer.showInfoBar();
+      bool needsRefresh = g_viewer.infoBarVisible;
+      bool videoActive =
+          (g_viewer.mediaInitialized || g_viewer.pendingVideoInit) &&
+          (g_viewer.isVideo || g_viewer.isAnimatedGif);
+      bool pendingLoad = !g_viewer.pendingImagePath.empty();
+      if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
+          !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad &&
+          !softBodyActive) {
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+        continue;
+      }
+      g_viewer.needsUpdate = false;
+    }
+
+    // 视频：渲???mpv 帧到纹理
+    if (g_viewer.mediaInitialized &&
+        (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+      renderVideoFrame();
+    }
+
+    renderFrame();
+
+    // 记录位置用于外部分析
+    if (g_logPositions && g_viewer.dimsLoaded) {
+      float cx, cy;
+      g_viewer.imageCenter(cx, cy);
+      dbgPrint("[POS] %.2f %.2f %.4f\n", cx, cy, glfwGetTime());
+    }
+
+    // 全屏 FBO 渲染
+    if (!ensureFBO((int)g_viewer.screenW, (int)g_viewer.screenH)) {
+      glfwPollEvents();
+      continue;
+    }
+
+    myGlBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    glViewport(0, 0, g_fboW, g_fboH);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    // 布料物理更新（在渲染图片之前，直接修改图片网格顶点）
+    {
+      float frameDt =
+          (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
+      if (frameDt > 0)
+        updateSoftBody(frameDt);
+      s_lastFrameTime = curTime;
+    }
+
+    renderImage3D_Dynamic(0, 0, g_fboW, g_fboH);
+
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+    auto pglFinish = (void (*)())glfwGetProcAddress("glFinish");
+    if (pglFinish)
+      pglFinish();
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, g_fboW, g_fboH, 0x80E1, GL_UNSIGNED_BYTE, g_pixelBuffer);
+    myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    // 截图模式
+    if (shotMode && g_viewer.dimsLoaded && g_pixelBuffer) {
+      if (runShotMode(shotOut))
+        g_viewer.shouldExit = true;
+    }
+
+    // 测试模式
+    if (g_testDragMode && g_viewer.dimsLoaded)
+      runDragTest(curTime);
+    if (testAll && g_viewer.dimsLoaded)
+      runTestAll(curTime);
+
+    // 呈现
+#ifdef _WIN32
+    if (g_hwnd && IsWindow(g_hwnd)) {
+      presentLayeredWindow();
+      if (!IsWindow(g_hwnd)) {
+        g_hwnd = nullptr;
+        break;
+      }
+    } else
+      break;
+#else
+    glfwSwapBuffers(g_window);
+#endif
+
+    std::this_thread::sleep_for(std::chrono::microseconds(500));
+  }
+
+  // ============================================================================
+  // 清理
+  // ============================================================================
+  dbgPrint("[icc] 清理开始\n");
+  plugins().unload();
+  if (g_viewer.mediaInitialized) {
+    media::shutdown();
+    g_viewer.mediaInitialized = false;
+  }
+  stopPreloader();
+  dbgPrint("[icc] 预加载器已停止\n");
+
+  if (render::g_backend) {
+    if (g_mesh != render::INVALID_MESH)
+      render::g_backend->destroyMesh(g_mesh);
+    render::g_backend->shutdown();
+    render::destroyBackend(render::g_backend);
+    render::g_backend = nullptr;
+  }
+  for (auto &[k, t] : g_textureCache)
+    if (t.id)
+      glDeleteTextures(1, &t.id);
+
+  if (g_fbo)
+    myGlDeleteFramebuffers(1, &g_fbo);
+  if (g_fboTexture)
+    glDeleteTextures(1, &g_fboTexture);
+  ImGui_ImplOpenGL3_Shutdown();
+  ImGui_ImplGlfw_Shutdown();
+  ImGui::DestroyContext();
+  delete[] g_pixelBuffer;
+
+#ifdef _WIN32
+  cleanupPlatformWin32();
+#endif
+  glfwDestroyWindow(g_window);
+  glfwTerminate();
+  return 0;
 }

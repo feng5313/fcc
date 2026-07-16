@@ -90,6 +90,12 @@ bool vp_music_cover_source_path(VideoPluginHandle* handle, char* buf, int buf_sz
 // Reset cover browser
 void vp_music_cover_reset(VideoPluginHandle* handle);
 
+// Get current cover's raw encoded bytes (JPEG/PNG/etc).
+// Only valid for EMBEDDED items (covers extracted from music files or icc.png).
+// Returns false for DIRECTORY_FILE or DEFAULT items.
+// Data valid until next navigate/build/reset. Caller must NOT free.
+bool vp_music_cover_raw_data(VideoPluginHandle* handle, const uint8_t** outData, int* outSize);
+
 #ifdef __cplusplus
 }
 #endif

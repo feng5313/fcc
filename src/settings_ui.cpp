@@ -4,17 +4,17 @@
 #include "settings_ui.h"
 #include "file_association.h"
 #include "i18n.h"
+#include "icc_version.h"
 #include "image_ops.h"
 #include "image_save.h"
 #include "input_handler.h" // saveVideoFrame
 #include "keybind_system.h"
 #include "log.h"
-#include "plugins/plugin_host.h"
 #include "media_api.h"
+#include "plugins/plugin_host.h"
 #include "softbody_render.h"
 #include "test_runner.h"
 #include "viewer.h"
-#include "icc_version.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -210,8 +210,7 @@ static void jsonToConfig(const json &j) {
       get("display", "video_panel_height", g_config.videoPanelHeight);
   g_config.musicPanelAutoHide =
       get("display", "music_panel_auto_hide", g_config.musicPanelAutoHide);
-  g_config.mediaVolume =
-      get("display", "media_volume", g_config.mediaVolume);
+  g_config.mediaVolume = get("display", "media_volume", g_config.mediaVolume);
   // Shadow
   g_config.shadowEnabled = get("shadow", "enabled", g_config.shadowEnabled);
   g_config.shadowBlur = get("shadow", "blur", g_config.shadowBlur);
@@ -347,8 +346,8 @@ static void jsonToConfig(const json &j) {
                                       g_config.residentHoldDuration);
   g_config.longPressMaxDuration = get("interaction", "long_press_max_duration",
                                       g_config.longPressMaxDuration);
-  g_config.defaultResidentMode = get("interaction", "default_resident_mode",
-                                     g_config.defaultResidentMode);
+  g_config.defaultResidentMode =
+      get("interaction", "default_resident_mode", g_config.defaultResidentMode);
   // File association
   g_config.associateImages =
       get("association", "associate_images", g_config.associateImages);
@@ -528,8 +527,10 @@ void renderContextMenu() {
       if (sc.empty())
         sc = "→";
       if (ImGui::MenuItem(_("下一张"), sc.c_str())) {
-        if (g_viewer.isMusic) navigateMusicCover(1);
-        else showImageSkipSmall(1);
+        if (g_viewer.isMusic)
+          navigateMusicCover(1);
+        else
+          showImageSkipSmall(1);
         ImGui::CloseCurrentPopup();
       }
     }
@@ -538,8 +539,10 @@ void renderContextMenu() {
       if (sc.empty())
         sc = "←";
       if (ImGui::MenuItem(_("上一张"), sc.c_str())) {
-        if (g_viewer.isMusic) navigateMusicCover(-1);
-        else showImageSkipSmall(-1);
+        if (g_viewer.isMusic)
+          navigateMusicCover(-1);
+        else
+          showImageSkipSmall(-1);
         ImGui::CloseCurrentPopup();
       }
     }
@@ -669,20 +672,21 @@ void renderContextMenu() {
       }
     }
 
-    // ---- 柔体/布料/微风 ----
+    // ---- 布料/全图布料/微风 ----
     ImGui::Separator();
-    if (ImGui::MenuItem(_("柔体开关"),
+    if (ImGui::MenuItem(_("布料开关"),
                         g_config.sbEnabled ? _("ON") : nullptr)) {
       g_config.sbEnabled = !g_config.sbEnabled;
-      v.showToast(g_config.sbEnabled ? _("柔体: 开") : _("柔体: 关"));
+      v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
       v.needsUpdate = true;
       s_configDirty = true;
       ImGui::CloseCurrentPopup();
     }
-    if (ImGui::MenuItem(_("布料开关"),
+    if (ImGui::MenuItem(_("全图布料开关"),
                         g_config.clothEnabled ? _("ON") : nullptr)) {
       g_config.clothEnabled = !g_config.clothEnabled;
-      v.showToast(g_config.clothEnabled ? _("布料: 开") : _("布料: 关"));
+      v.showToast(g_config.clothEnabled ? _("全图布料: 开")
+                                        : _("全图布料: 关"));
       v.needsUpdate = true;
       s_configDirty = true;
       ImGui::CloseCurrentPopup();
@@ -1045,8 +1049,8 @@ void renderSettingsWindow() {
       appName = "愛看看";
     else
       appName = "icc";
-    std::string title =
-        std::string(_("设置")) + " — " + appName + " " + ICC_VERSION_STR + "###SettingsWin";
+    std::string title = std::string(_("设置")) + " — " + appName + " " +
+                        ICC_VERSION_STR + "###SettingsWin";
     ImGui::Begin(title.c_str(), &s_settingsOpen, flags);
   }
 
@@ -1286,7 +1290,7 @@ void renderSettingsWindow() {
       ImGui::EndTabItem();
     }
 
-    // ---- 物理相关 (柔体+布料+微风) ----
+    // ---- 物理相关 (布料+全图布料+微风) ----
     if (ImGui::BeginTabItem(
             _("物理"), nullptr,
             (s_forceTabSwitch && s_currentTab == SettingsTab::Physics)
@@ -1298,14 +1302,14 @@ void renderSettingsWindow() {
       float contentW2 = ImGui::GetWindowContentRegionMax().x -
                         ImGui::GetWindowContentRegionMin().x;
       ImGui::PushItemWidth(contentW2 * 0.5f);
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("柔体"));
-      configCheckbox(_("柔体开关"), &g_config.sbEnabled);
+      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料"));
+      configCheckbox(_("布料开关"), &g_config.sbEnabled);
       configSliderFloat(_("重力加速度"), &g_config.sbGravity, 0.0f, 19.6f,
                         "%.1f");
       configSliderInt(_("物理帧率"), &g_config.physicsFps, 30, 150);
       configSliderFloat(_("物理缩放"), &g_config.sbScale, 0.01f, 0.53f, "%.3f");
-      configSliderFloat(_("柔体质量"), &g_config.sbMass, 0.0f, 120.0f, "%.0f");
-      configSliderInt(_("柔体网格"), &g_config.sbMeshDivisions, 0, 512);
+      configSliderFloat(_("布料质量"), &g_config.sbMass, 0.0f, 120.0f, "%.0f");
+      configSliderInt(_("布料网格"), &g_config.sbMeshDivisions, 0, 512);
       configSliderInt(_("约束迭代"), &g_config.sbIterations, 1, 7);
       configSliderFloat(_("阻尼比"), &g_config.sbDamping, 0.0f, 0.24f, "%.3f");
       configSliderFloat(_("刚度"), &g_config.sbStiffness, 0.2f, 1.0f, "%.2f");
@@ -1316,7 +1320,7 @@ void renderSettingsWindow() {
       configSliderInt(_("碰撞迭代"), &g_config.sbCollisionIterations, 0, 6);
 
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("柔体初始与交互"));
+      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料初始与交互"));
       configSliderFloat(_("初始冲量"), &g_config.sbInitialImpulse, 0.0f, 0.02f,
                         "%.4f");
       configSliderFloat(_("戳刺力度"), &g_config.sbPokeStrength, 0.0f, 0.02f,
@@ -1339,36 +1343,37 @@ void renderSettingsWindow() {
                         3.0f, "%.2f");
 
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料"));
-      configCheckbox(_("布料开关"), &g_config.clothEnabled);
-      configSliderInt(_("布料网格"), &g_config.sbClothMeshDivisions, 8, 120);
-      configSliderFloat(_("布料质量"), &g_config.sbClothMass, 0.01f, 0.55f,
+      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("全图布料"));
+      configCheckbox(_("全图布料开关"), &g_config.clothEnabled);
+      configSliderInt(_("全图布料网格"), &g_config.sbClothMeshDivisions, 8,
+                      120);
+      configSliderFloat(_("全图布料质量"), &g_config.sbClothMass, 0.01f, 0.55f,
                         "%.3f");
-      configSliderFloat(_("布料阻尼"), &g_config.sbClothDamping, 0.0f, 0.56f,
-                        "%.3f");
-      configSliderFloat(_("布料刚度"), &g_config.sbClothStiffness, 0.6f, 1.0f,
-                        "%.2f");
-      configSliderFloat(_("布料弹簧"), &g_config.sbClothSpringK, 0.0f, 1.32f,
-                        "%.3f");
-      configSliderFloat(_("布料拖拽惯性"), &g_config.sbClothDragInfluence, 0.0f,
-                        12.0f, "%.1f");
+      configSliderFloat(_("全图布料阻尼"), &g_config.sbClothDamping, 0.0f,
+                        0.56f, "%.3f");
+      configSliderFloat(_("全图布料刚度"), &g_config.sbClothStiffness, 0.6f,
+                        1.0f, "%.2f");
+      configSliderFloat(_("全图布料弹簧"), &g_config.sbClothSpringK, 0.0f,
+                        1.32f, "%.3f");
+      configSliderFloat(_("全图布料拖拽惯性"), &g_config.sbClothDragInfluence,
+                        0.0f, 12.0f, "%.1f");
 
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料初始与交互"));
-      configSliderFloat(_("布料初始冲量"), &g_config.sbClothInitialImpulse,
+      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("全图布料初始与交互"));
+      configSliderFloat(_("全图布料初始冲量"), &g_config.sbClothInitialImpulse,
                         0.0f, 0.02f, "%.4f");
-      configSliderFloat(_("布料最大拉伸"), &g_config.sbClothMaxStretch, 1.0f,
-                        2.0f, "%.2f");
-      configSliderFloat(_("布料右键单击冲量"), &g_config.sbClothRmbImpulse,
+      configSliderFloat(_("全图布料最大拉伸"), &g_config.sbClothMaxStretch,
+                        1.0f, 2.0f, "%.2f");
+      configSliderFloat(_("全图布料右键单击冲量"), &g_config.sbClothRmbImpulse,
                         0.0f, 0.05f, "%.4f");
-      configSliderFloat(_("布料右键冲量半径"),
+      configSliderFloat(_("全图布料右键冲量半径"),
                         &g_config.sbClothRmbImpulseRadius, 0.01f, 0.1f, "%.4f");
-      configSliderFloat(_("布料右键拖拽截断"), &g_config.sbClothRmbDragBreak,
-                        0.02f, 0.15f, "%.4f");
-      configSliderFloat(_("布料右键拖拽半径"), &g_config.sbClothRmbDragRadius,
-                        0.02f, 0.2f, "%.4f");
-      configSliderFloat(_("布料右键拖拽力度"), &g_config.sbClothRmbDragStrength,
-                        0.0f, 1.5f, "%.2f");
+      configSliderFloat(_("全图布料右键拖拽截断"),
+                        &g_config.sbClothRmbDragBreak, 0.02f, 0.15f, "%.4f");
+      configSliderFloat(_("全图布料右键拖拽半径"),
+                        &g_config.sbClothRmbDragRadius, 0.02f, 0.2f, "%.4f");
+      configSliderFloat(_("全图布料右键拖拽力度"),
+                        &g_config.sbClothRmbDragStrength, 0.0f, 1.5f, "%.2f");
 
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("微风"));
@@ -1867,7 +1872,8 @@ const IccPluginApi* icc_plugin_get_api(void);
         ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s", appName);
         ImGui::SameLine();
         ImGui::PushFont(nullptr, 16.0f);
-        ImGui::TextColored(ImVec4(0.31f, 0.63f, 1.0f, 1.0f), " %s", ICC_VERSION_STR);
+        ImGui::TextColored(ImVec4(0.31f, 0.63f, 1.0f, 1.0f), " %s",
+                           ICC_VERSION_STR);
         ImGui::PopFont();
         ImGui::PopFont();
       }
@@ -1879,9 +1885,10 @@ const IccPluginApi* icc_plugin_get_api(void);
       // 软件简介
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1.0f), _("软件简介"));
       ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
-      ImGui::TextUnformatted(_(
-          "爱看看是一款高性能图片查看器，支持柔体物理、布料模拟、微风效果、视频"
-          "播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"));
+      ImGui::TextUnformatted(
+          _("爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果"
+            "、视频"
+            "播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"));
       ImGui::PopTextWrapPos();
 
       ImGui::Dummy(ImVec2(0, 6));
@@ -1889,7 +1896,7 @@ const IccPluginApi* icc_plugin_get_api(void);
       // 主要特性
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1.0f), _("主要特性"));
       const char *features[] = {_("高性能图片浏览，后台预加载"),
-                                _("柔体物理引擎，果冻质感交互"),
+                                _("布料物理引擎，果冻质感交互"),
                                 _("全图布料模拟，真实拖拽惯性"),
                                 _("微风效果，随机力模拟自然风"),
                                 _("MPV视频播放，支持字幕/音轨/声道"),
@@ -1923,8 +1930,8 @@ const IccPluginApi* icc_plugin_get_api(void);
       ImGui::Dummy(ImVec2(0, 4));
 
       // 构建信息
-      ImGui::TextDisabled(_("版本: %s  编译时间: %s %s"), ICC_VERSION_STR, __DATE__,
-                          __TIME__);
+      ImGui::TextDisabled(_("版本: %s  编译时间: %s %s"), ICC_VERSION_STR,
+                          __DATE__, __TIME__);
 
       ImGui::EndTabItem();
     }

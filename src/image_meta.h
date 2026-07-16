@@ -9,6 +9,7 @@
 // 不支持的格式返回 false / 空字符串, 调用方回退到 .icc.json
 // ============================================================================
 #include <string>
+#include <cstdint>
 
 namespace image_meta {
 
@@ -18,6 +19,10 @@ bool supportsMetadata(const std::string& imagePath);
 /// 从图片文件读取icc元数据JSON字符串
 /// 返回空字符串表示无数据或读取失败
 std::string readMeta(const std::string& imagePath);
+
+/// 从内存中的图片数据读取icc元数据JSON字符串
+/// 用于内嵌图片(如程序内置icc.jpg)无法通过文件路径访问的场景
+std::string readMetaFromMemory(const uint8_t* data, size_t size);
 
 /// 将icc元数据JSON字符串写入图片文件
 /// 返回 true 表示成功

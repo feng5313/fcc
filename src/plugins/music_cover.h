@@ -50,6 +50,11 @@ public:
     /// 像素数据生命周期：在下一次 navigate/build/reset 之前有效
     bool getPixels(const uint8_t** outPx, int* outW, int* outH);
 
+    /// 获取当前封面的原始编码数据（JPEG/PNG字节）
+    /// 仅 EMBEDDED 类型有效，返回指针生命周期同 getPixels
+    /// 返回 false 表示当前封面无原始编码数据（如 DIRECTORY_FILE 或 DEFAULT）
+    bool getRawData(const uint8_t** outData, int* outSize) const;
+
 private:
     enum class Source { DEFAULT, EMBEDDED, DIRECTORY_FILE };
 

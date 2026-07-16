@@ -43,35 +43,35 @@ void I18n::initDefaults() {
     t["OK"] = "正常";
     t["FAIL"] = "失败";
     t["视图变换"] = "旋转缩放";
-    // 柔体→挂件 (zh_CN only)
-    t["柔体"] = "挂件";
-    t["柔体开关"] = "挂件模拟";
-    t["柔体: 开"] = "挂件: 开";
-    t["柔体: 关"] = "挂件: 关";
-    t["柔体质量"] = "挂件质量";
-    t["柔体网格"] = "挂件网格";
-    t["柔体初始与交互"] = "挂件初始与交互";
-    t["切换柔体物理开关"] = "切换挂件物理开关";
-    // 布料→全图布料 (zh_CN only)
-    t["布料"] = "全图布料";
-    t["布料开关"] = "全图布料";
-    t["布料: 开"] = "全图布料: 开";
-    t["布料: 关"] = "全图布料: 关";
-    t["布料网格"] = "全图布料网格";
-    t["布料质量"] = "全图布料质量";
-    t["布料阻尼"] = "全图布料阻尼";
-    t["布料刚度"] = "全图布料刚度";
-    t["布料弹簧"] = "全图布料弹簧";
-    t["布料拖拽惯性"] = "全图布料拖拽惯性";
-    t["布料初始与交互"] = "全图布料初始与交互";
-    t["布料初始冲量"] = "全图布料初始冲量";
-    t["布料最大拉伸"] = "全图布料最大拉伸";
-    t["布料右键单击冲量"] = "全图布料右键单击冲量";
-    t["布料右键冲量半径"] = "全图布料右键冲量半径";
-    t["布料右键拖拽截断"] = "全图布料右键拖拽截断";
-    t["布料右键拖拽半径"] = "全图布料右键拖拽半径";
-    t["布料右键拖拽力度"] = "全图布料右键拖拽力度";
-    t["切换布料物理开关"] = "切换全图布料物理开关";
+    // 布料→布料 (zh_CN only)
+    t["布料"] = "布料";
+    t["布料开关"] = "布料模拟";
+    t["布料: 开"] = "布料: 开";
+    t["布料: 关"] = "布料: 关";
+    t["布料质量"] = "布料质量";
+    t["布料网格"] = "布料网格";
+    t["布料初始与交互"] = "布料初始与交互";
+    t["切换布料物理开关"] = "切换布料物理开关";
+    // 全图布料→全图布料 (zh_CN only)
+    t["全图布料"] = "全图布料";
+    t["全图布料开关"] = "全图布料";
+    t["全图布料: 开"] = "全图布料: 开";
+    t["全图布料: 关"] = "全图布料: 关";
+    t["全图布料网格"] = "全图布料网格";
+    t["全图布料质量"] = "全图布料质量";
+    t["全图布料阻尼"] = "全图布料阻尼";
+    t["全图布料刚度"] = "全图布料刚度";
+    t["全图布料弹簧"] = "全图布料弹簧";
+    t["全图布料拖拽惯性"] = "全图布料拖拽惯性";
+    t["全图布料初始与交互"] = "全图布料初始与交互";
+    t["全图布料初始冲量"] = "全图布料初始冲量";
+    t["全图布料最大拉伸"] = "全图布料最大拉伸";
+    t["全图布料右键单击冲量"] = "全图布料右键单击冲量";
+    t["全图布料右键冲量半径"] = "全图布料右键冲量半径";
+    t["全图布料右键拖拽截断"] = "全图布料右键拖拽截断";
+    t["全图布料右键拖拽半径"] = "全图布料右键拖拽半径";
+    t["全图布料右键拖拽力度"] = "全图布料右键拖拽力度";
+    t["切换全图布料物理开关"] = "切换全图布料物理开关";
     // 软体编辑→线框编辑 (zh_CN)
     t["线框编辑"] = "线框编辑";
     t["隐藏线框编辑"] = "隐藏线框编辑";
@@ -80,12 +80,14 @@ void I18n::initDefaults() {
     t["软件简介"] = "软件简介";
     t["主要特性"] = "主要特性";
     t["版权声明"] = "版权声明";
-    t["爱看看是一款高性能图片查看器，支持柔体物理、布料模拟、微风效果、视频播放"
+    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+      "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "爱看看是一款高性能图片查看器，支持柔体物理、布料模拟、微风效果、视频播"
+        "爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视"
+        "频播"
         "放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。";
     t["高性能图片浏览，后台预加载"] = "高性能图片浏览，后台预加载";
-    t["柔体物理引擎，果冻质感交互"] = "柔体物理引擎，果冻质感交互";
+    t["布料物理引擎，果冻质感交互"] = "布料物理引擎，果冻质感交互";
     t["全图布料模拟，真实拖拽惯性"] = "全图布料模拟，真实拖拽惯性";
     t["微风效果，随机力模拟自然风"] = "微风效果，随机力模拟自然风";
     t["MPV视频播放，支持字幕/音轨/声道"] = "MPV视频播放，支持字幕/音轨/声道";
@@ -177,8 +179,8 @@ void I18n::initDefaults() {
     t["窗口"] = "Window";
     t["插件"] = "Plugins";
     t["视频"] = "Video";
-    t["柔体"] = "Soft body";
-    t["布料"] = "Cloth";
+    t["布料"] = "Soft body";
+    t["全图布料"] = "Cloth";
     t["物理"] = "Physics";
     t["微风"] = "Wind";
     t["导航"] = "Navigation";
@@ -246,19 +248,19 @@ void I18n::initDefaults() {
     t["连续切图速率"] = "Repeat rate";
     t["JPEG质量"] = "JPEG quality";
     t["面板高度"] = "Panel height";
-    t["柔体开关"] = "Soft body";
+    t["布料开关"] = "Soft body";
     t["重力加速度"] = "Gravity";
     t["物理帧率"] = "Physics FPS";
     t["物理缩放"] = "Physics scale";
-    t["柔体质量"] = "Soft body mass";
-    t["柔体网格"] = "Soft body mesh";
+    t["布料质量"] = "Soft body mass";
+    t["布料网格"] = "Soft body mesh";
     t["约束迭代"] = "Constraint iter";
     t["阻尼比"] = "Damping";
     t["刚度"] = "Stiffness";
     t["弹簧刚度"] = "Spring K";
     t["穹顶高度"] = "Dome height";
     t["碰撞迭代"] = "Collision iter";
-    t["柔体初始与交互"] = "Soft body impulse & interaction";
+    t["布料初始与交互"] = "Soft body impulse & interaction";
     t["初始冲量"] = "Initial impulse";
     t["戳刺力度"] = "Poke strength";
     t["拖拽惯性"] = "Drag inertia";
@@ -269,21 +271,21 @@ void I18n::initDefaults() {
     t["右键拖拽截断"] = "RMB drag break";
     t["右键拖拽半径"] = "RMB drag radius";
     t["右键拖拽力度"] = "RMB drag strength";
-    t["布料开关"] = "Cloth";
-    t["布料网格"] = "Cloth mesh";
-    t["布料质量"] = "Cloth mass";
-    t["布料阻尼"] = "Cloth damping";
-    t["布料刚度"] = "Cloth stiffness";
-    t["布料弹簧"] = "Cloth spring";
-    t["布料拖拽惯性"] = "Cloth drag inertia";
-    t["布料初始与交互"] = "Cloth impulse & interaction";
-    t["布料初始冲量"] = "Cloth initial impulse";
-    t["布料最大拉伸"] = "Cloth max stretch";
-    t["布料右键单击冲量"] = "Cloth RMB click impulse";
-    t["布料右键冲量半径"] = "Cloth RMB impulse radius";
-    t["布料右键拖拽截断"] = "Cloth RMB drag break";
-    t["布料右键拖拽半径"] = "Cloth RMB drag radius";
-    t["布料右键拖拽力度"] = "Cloth RMB drag strength";
+    t["全图布料开关"] = "Cloth";
+    t["全图布料网格"] = "Cloth mesh";
+    t["全图布料质量"] = "Cloth mass";
+    t["全图布料阻尼"] = "Cloth damping";
+    t["全图布料刚度"] = "Cloth stiffness";
+    t["全图布料弹簧"] = "Cloth spring";
+    t["全图布料拖拽惯性"] = "Cloth drag inertia";
+    t["全图布料初始与交互"] = "Cloth impulse & interaction";
+    t["全图布料初始冲量"] = "Cloth initial impulse";
+    t["全图布料最大拉伸"] = "Cloth max stretch";
+    t["全图布料右键单击冲量"] = "Cloth RMB click impulse";
+    t["全图布料右键冲量半径"] = "Cloth RMB impulse radius";
+    t["全图布料右键拖拽截断"] = "Cloth RMB drag break";
+    t["全图布料右键拖拽半径"] = "Cloth RMB drag radius";
+    t["全图布料右键拖拽力度"] = "Cloth RMB drag strength";
     t["微风开关"] = "Wind";
     t["间隔最小(秒)"] = "Interval min (s)";
     t["间隔最大(秒)"] = "Interval max (s)";
@@ -326,14 +328,15 @@ void I18n::initDefaults() {
     t["软件简介"] = "Overview";
     t["主要特性"] = "Key Features";
     t["版权声明"] = "Copyright";
-    t["爱看看是一款高性能图片查看器，支持柔体物理、布料模拟、微风效果、视频播放"
+    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+      "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
         "icc is a high-performance image viewer featuring soft body physics, "
         "cloth simulation, wind effects, and video playback. Built on ImGui "
         "and DirectX 11 for a smooth interactive experience.";
     t["高性能图片浏览，后台预加载"] =
         "High-performance image browsing with background preloading";
-    t["柔体物理引擎，果冻质感交互"] =
+    t["布料物理引擎，果冻质感交互"] =
         "Soft body physics engine with jelly-like interaction";
     t["全图布料模拟，真实拖拽惯性"] =
         "Full-image cloth simulation with realistic drag inertia";
@@ -393,18 +396,18 @@ void I18n::initDefaults() {
     t["移动当前文件到回收站"] = "Move file to recycle bin (Delete)";
     t["切换曲线覆盖层显示"] = "Toggle curve overlay (B)";
     t["切换微风效果"] = "Toggle wind effect (W)";
-    t["切换柔体物理开关"] = "Toggle soft body physics";
-    t["切换布料物理开关"] = "Toggle cloth physics";
-    t["柔体: 开"] = "Soft body: On";
-    t["柔体: 关"] = "Soft body: Off";
-    t["布料: 开"] = "Cloth: On";
-    t["布料: 关"] = "Cloth: Off";
+    t["切换布料物理开关"] = "Toggle soft body physics";
+    t["切换全图布料物理开关"] = "Toggle cloth physics";
+    t["布料: 开"] = "Soft body: On";
+    t["布料: 关"] = "Soft body: Off";
+    t["全图布料: 开"] = "Cloth: On";
+    t["全图布料: 关"] = "Cloth: Off";
     t["视频截帧保存到图片目录"] = "Save video frame to Pictures";
     t["视频暂停/播放切换"] = "Video play/pause toggle (Space)";
     t["拖拽整条曲线而非单个控制点"] =
         "Drag entire curve instead of single point";
-    t["对柔体/布料施加深度冲击"] = "Apply depth impulse to soft body/cloth";
-    t["右键拖拽柔体/布料质点"] = "RMB drag soft body/cloth particles";
+    t["对布料/全图布料施加深度冲击"] = "Apply depth impulse to soft body/cloth";
+    t["右键拖拽布料/全图布料质点"] = "RMB drag soft body/cloth particles";
     t["媒体键：播放/暂停"] = "Media key: Play/Pause";
     t["媒体键：后退5秒"] = "Media key: Seek back 5s";
     t["媒体键：前进5秒"] = "Media key: Seek forward 5s";
@@ -526,8 +529,8 @@ void I18n::initDefaults() {
     t["窗口"] = "ウィンドウ";
     t["插件"] = "プラグイン";
     t["视频"] = "動画";
-    t["柔体"] = "ソフト";
-    t["布料"] = "クロス";
+    t["布料"] = "ソフト";
+    t["全图布料"] = "クロス";
     t["物理"] = "物理";
     t["微风"] = "風";
     t["导航"] = "ナビ";
@@ -593,19 +596,19 @@ void I18n::initDefaults() {
     t["连续切图速率"] = "連続切替速率";
     t["JPEG质量"] = "JPEG品質";
     t["面板高度"] = "パネル高さ";
-    t["柔体开关"] = "ソフトボディ";
+    t["布料开关"] = "ソフトボディ";
     t["重力加速度"] = "重力";
     t["物理帧率"] = "物理FPS";
     t["物理缩放"] = "物理スケール";
-    t["柔体质量"] = "ソフト質量";
-    t["柔体网格"] = "ソフトメッシュ";
+    t["布料质量"] = "ソフト質量";
+    t["布料网格"] = "ソフトメッシュ";
     t["约束迭代"] = "制約迭代";
     t["阻尼比"] = "ダンピング";
     t["刚度"] = "剛性";
     t["弹簧刚度"] = "スプリングK";
     t["穹顶高度"] = "ドーム高さ";
     t["碰撞迭代"] = "衝突迭代";
-    t["柔体初始与交互"] = "ソフトボディ初期・相互作用";
+    t["布料初始与交互"] = "ソフトボディ初期・相互作用";
     t["初始冲量"] = "初期インパルス";
     t["戳刺力度"] = "ポーク強度";
     t["拖拽惯性"] = "ドラッグ慣性";
@@ -616,21 +619,21 @@ void I18n::initDefaults() {
     t["右键拖拽截断"] = "右ドラッグ切断";
     t["右键拖拽半径"] = "右ドラッグ半径";
     t["右键拖拽力度"] = "右ドラッグ強度";
-    t["布料开关"] = "クロス";
-    t["布料网格"] = "クロスメッシュ";
-    t["布料质量"] = "クロス質量";
-    t["布料阻尼"] = "クロスダンピング";
-    t["布料刚度"] = "クロス剛性";
-    t["布料弹簧"] = "クロススプリング";
-    t["布料拖拽惯性"] = "クロスドラッグ慣性";
-    t["布料初始与交互"] = "クロス初期・相互作用";
-    t["布料初始冲量"] = "クロス初期インパルス";
-    t["布料最大拉伸"] = "クロス最大伸び";
-    t["布料右键单击冲量"] = "クロス右クリックインパルス";
-    t["布料右键冲量半径"] = "クロス右クリックインパルス半径";
-    t["布料右键拖拽截断"] = "クロス右ドラッグ切断";
-    t["布料右键拖拽半径"] = "クロス右ドラッグ半径";
-    t["布料右键拖拽力度"] = "クロス右ドラッグ強度";
+    t["全图布料开关"] = "クロス";
+    t["全图布料网格"] = "クロスメッシュ";
+    t["全图布料质量"] = "クロス質量";
+    t["全图布料阻尼"] = "クロスダンピング";
+    t["全图布料刚度"] = "クロス剛性";
+    t["全图布料弹簧"] = "クロススプリング";
+    t["全图布料拖拽惯性"] = "クロスドラッグ慣性";
+    t["全图布料初始与交互"] = "クロス初期・相互作用";
+    t["全图布料初始冲量"] = "クロス初期インパルス";
+    t["全图布料最大拉伸"] = "クロス最大伸び";
+    t["全图布料右键单击冲量"] = "クロス右クリックインパルス";
+    t["全图布料右键冲量半径"] = "クロス右クリックインパルス半径";
+    t["全图布料右键拖拽截断"] = "クロス右ドラッグ切断";
+    t["全图布料右键拖拽半径"] = "クロス右ドラッグ半径";
+    t["全图布料右键拖拽力度"] = "クロス右ドラッグ強度";
     t["微风开关"] = "風";
     t["间隔最小(秒)"] = "間隔最小(秒)";
     t["间隔最大(秒)"] = "間隔最大(秒)";
@@ -711,14 +714,15 @@ void I18n::initDefaults() {
     t["软件简介"] = "ソフトウェア概要";
     t["主要特性"] = "主な機能";
     t["版权声明"] = "著作権";
-    t["爱看看是一款高性能图片查看器，支持柔体物理、布料模拟、微风效果、视频播放"
+    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+      "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
         "iccは高性能画像ビューアーで、ソフトボディ物理、クロスシミュレーション"
         "、風効果、動画再生などの高度な機能を備えています。ImGuiとDirectX "
         "11に基づき、スムーズな操作性を提供します。";
     t["高性能图片浏览，后台预加载"] =
         "高性能画像閲覧、バックグラウンドプリロード";
-    t["柔体物理引擎，果冻质感交互"] =
+    t["布料物理引擎，果冻质感交互"] =
         "ソフトボディ物理エンジン、ゼリー質感インタラクション";
     t["全图布料模拟，真实拖拽惯性"] =
         "全画像クロスシミュレーション、リアルなドラッグ慣性";
@@ -743,8 +747,7 @@ void I18n::initDefaults() {
         "本ソフトウェアは「現状のまま」提供され、明示または黙示の保証はありませ"
         "ん。本ソフトウェアの使用から生じる直接的または間接的損害について、作者"
         "は一切の責任を負いません。";
-    t["版本: %s  编译时间: %s %s"] =
-        "バージョン: %s  ビルド日時: %s %s";
+    t["版本: %s  编译时间: %s %s"] = "バージョン: %s  ビルド日時: %s %s";
     t["移动当前文件到回收站"] = "ファイルをごみ箱へ";
     t["粘贴曲线"] = "カーブ貼付";
     t["视频减速10%"] = "動画減速10%";
@@ -774,20 +777,20 @@ void I18n::initDefaults() {
     t["媒体键：静音切换"] = "メディア: ミュート切替";
     t["媒体键：音量减小"] = "メディア: 音量下げる";
     t["媒体键：音量增大"] = "メディア: 音量上げる";
-    t["对柔体/布料施加深度冲击"] = "ソフト/クロス深度impulse";
-    t["右键拖拽柔体/布料质点"] = "右ドラッグでソフト/クロス質点操作";
-    t["布料: 关"] = "クロス: オフ";
-    t["布料: 开"] = "クロス: オン";
+    t["对布料/全图布料施加深度冲击"] = "ソフト/クロス深度impulse";
+    t["右键拖拽布料/全图布料质点"] = "右ドラッグでソフト/クロス質点操作";
+    t["全图布料: 关"] = "クロス: オフ";
+    t["全图布料: 开"] = "クロス: オン";
     t["微调图片位置向上"] = "位置微調上";
     t["微调图片位置向下"] = "位置微調下";
     t["微调图片位置向右"] = "位置微調右";
     t["微调图片位置向左"] = "位置微調左";
-    t["柔体: 关"] = "ソフト: オフ";
-    t["柔体: 开"] = "ソフト: オン";
-    t["切换布料物理开关"] = "クロス物理切替";
+    t["布料: 关"] = "ソフト: オフ";
+    t["布料: 开"] = "ソフト: オン";
+    t["切换全图布料物理开关"] = "クロス物理切替";
     t["切换微风效果"] = "風効果切替";
     t["切换曲线覆盖层显示"] = "カーブoverlay切替";
-    t["切换柔体物理开关"] = "ソフト物理切替";
+    t["切换布料物理开关"] = "ソフト物理切替";
     t["删除所有曲线"] = "全カーブ削除";
     t["删除选中曲线"] = "カーブ削除";
     t["删除曲线"] = "カーブ削除";
@@ -870,8 +873,8 @@ void I18n::initDefaults() {
     t["窗口"] = "Fenêtre";
     t["插件"] = "Plugins";
     t["视频"] = "Vidéo";
-    t["柔体"] = "Corps mou";
-    t["布料"] = "Tissu";
+    t["布料"] = "Corps mou";
+    t["全图布料"] = "Tissu";
     t["物理"] = "Physique";
     t["微风"] = "Vent";
     t["导航"] = "Navigation";
@@ -947,19 +950,19 @@ void I18n::initDefaults() {
         "Esc: Fermer paramètres ou quitter (fixe)";
     t["阴影开关"] = "Ombre";
     t["预加载数量"] = "Préchargement";
-    t["柔体开关"] = "Corps mou";
+    t["布料开关"] = "Corps mou";
     t["重力加速度"] = "Gravité";
     t["物理帧率"] = "FPS physique";
     t["物理缩放"] = "Échelle physique";
-    t["柔体质量"] = "Masse corps mou";
-    t["柔体网格"] = "Maillage corps mou";
+    t["布料质量"] = "Masse corps mou";
+    t["布料网格"] = "Maillage corps mou";
     t["约束迭代"] = "Itér. contrainte";
     t["阻尼比"] = "Amortissement";
     t["刚度"] = "Rigidité";
     t["弹簧刚度"] = "Raideur ressort";
     t["穹顶高度"] = "Hauteur dôme";
     t["碰撞迭代"] = "Itér. collision";
-    t["柔体初始与交互"] = "Corps mou: impulsion & interaction";
+    t["布料初始与交互"] = "Corps mou: impulsion & interaction";
     t["初始冲量"] = "Impulsion initiale";
     t["戳刺力度"] = "Force de poussée";
     t["拖拽惯性"] = "Inertie de glissement";
@@ -970,21 +973,21 @@ void I18n::initDefaults() {
     t["右键拖拽截断"] = "Rupture glisser droit";
     t["右键拖拽半径"] = "Rayon glisser droit";
     t["右键拖拽力度"] = "Force glisser droit";
-    t["布料开关"] = "Tissu";
-    t["布料网格"] = "Maillage tissu";
-    t["布料质量"] = "Masse tissu";
-    t["布料阻尼"] = "Amortissement tissu";
-    t["布料刚度"] = "Rigidité tissu";
-    t["布料弹簧"] = "Ressort tissu";
-    t["布料拖拽惯性"] = "Inertie glisser tissu";
-    t["布料初始与交互"] = "Tissu: impulsion & interaction";
-    t["布料初始冲量"] = "Impulsion initiale tissu";
-    t["布料最大拉伸"] = "Étirement max tissu";
-    t["布料右键单击冲量"] = "Impulsion clic droit tissu";
-    t["布料右键冲量半径"] = "Rayon impulsion droite tissu";
-    t["布料右键拖拽截断"] = "Rupture glisser droit tissu";
-    t["布料右键拖拽半径"] = "Rayon glisser droit tissu";
-    t["布料右键拖拽力度"] = "Force glisser droit tissu";
+    t["全图布料开关"] = "Tissu";
+    t["全图布料网格"] = "Maillage tissu";
+    t["全图布料质量"] = "Masse tissu";
+    t["全图布料阻尼"] = "Amortissement tissu";
+    t["全图布料刚度"] = "Rigidité tissu";
+    t["全图布料弹簧"] = "Ressort tissu";
+    t["全图布料拖拽惯性"] = "Inertie glisser tissu";
+    t["全图布料初始与交互"] = "Tissu: impulsion & interaction";
+    t["全图布料初始冲量"] = "Impulsion initiale tissu";
+    t["全图布料最大拉伸"] = "Étirement max tissu";
+    t["全图布料右键单击冲量"] = "Impulsion clic droit tissu";
+    t["全图布料右键冲量半径"] = "Rayon impulsion droite tissu";
+    t["全图布料右键拖拽截断"] = "Rupture glisser droit tissu";
+    t["全图布料右键拖拽半径"] = "Rayon glisser droit tissu";
+    t["全图布料右键拖拽力度"] = "Force glisser droit tissu";
     t["微风开关"] = "Vent";
     t["方向"] = "Direction";
     t["波纹波长"] = "Longueur d'onde d'ondulation";
@@ -1032,14 +1035,15 @@ void I18n::initDefaults() {
     t["软件简介"] = "Aperçu";
     t["主要特性"] = "Fonctionnalités";
     t["版权声明"] = "Droits d'auteur";
-    t["爱看看是一款高性能图片查看器，支持柔体物理、布料模拟、微风效果、视频播放"
+    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+      "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
         "icc est une visionneuse d'images haute performance avec physique de "
         "corps mou, simulation de tissu, effets de vent et lecture vidéo. Basé "
         "sur ImGui et DirectX 11 pour une expérience interactive fluide.";
     t["高性能图片浏览，后台预加载"] =
         "Navigation d'images haute performance, préchargement en arrière-plan";
-    t["柔体物理引擎，果冻质感交互"] =
+    t["布料物理引擎，果冻质感交互"] =
         "Moteur physique corps mou, interaction type gelée";
     t["全图布料模拟，真实拖拽惯性"] =
         "Simulation de tissu pleine image, inertie de glissement réaliste";
@@ -1065,8 +1069,7 @@ void I18n::initDefaults() {
         "Ce logiciel est fourni « tel quel » sans aucune garantie expresse ou "
         "implicite. L'auteur ne peut être tenu responsable de tout dommage "
         "direct ou indirect résultant de l'utilisation de ce logiciel.";
-    t["版本: %s  编译时间: %s %s"] =
-        "Version : %s  Compilation : %s %s";
+    t["版本: %s  编译时间: %s %s"] = "Version : %s  Compilation : %s %s";
     t["最小缩放"] = "Zoom min";
     t["模糊半径"] = "Rayon flou";
     t["滚轮: 切换"] = "Molette: Commuter";
@@ -1119,22 +1122,22 @@ void I18n::initDefaults() {
     t["媒体键：静音切换"] = "Media: Muet";
     t["媒体键：音量减小"] = "Media: Vol-";
     t["媒体键：音量增大"] = "Media: Vol+";
-    t["对柔体/布料施加深度冲击"] = "Impulsion profondeur";
-    t["右键拖拽柔体/布料质点"] = "Glisser D. pour manipuler particules";
+    t["对布料/全图布料施加深度冲击"] = "Impulsion profondeur";
+    t["右键拖拽布料/全图布料质点"] = "Glisser D. pour manipuler particules";
     t["导航到上一张图片"] = "Image precedente (Gauche)";
     t["导航到下一张图片"] = "Image suivante (Droite)";
-    t["布料: 关"] = "Tissu: Off";
-    t["布料: 开"] = "Tissu: On";
+    t["全图布料: 关"] = "Tissu: Off";
+    t["全图布料: 开"] = "Tissu: On";
     t["微调图片位置向上"] = "Ajuster haut";
     t["微调图片位置向下"] = "Ajuster bas";
     t["微调图片位置向右"] = "Ajuster droite";
     t["微调图片位置向左"] = "Ajuster gauche";
-    t["柔体: 关"] = "Corps mou: Off";
-    t["柔体: 开"] = "Corps mou: On";
-    t["切换布料物理开关"] = "Basculer tissu";
+    t["布料: 关"] = "Corps mou: Off";
+    t["布料: 开"] = "Corps mou: On";
+    t["切换全图布料物理开关"] = "Basculer tissu";
     t["切换微风效果"] = "Basculer vent (W)";
     t["切换曲线覆盖层显示"] = "Basculer courbes (B)";
-    t["切换柔体物理开关"] = "Basculer corps mou";
+    t["切换布料物理开关"] = "Basculer corps mou";
     t["切换驻留模式"] = "Mode resident (S)";
     t["删除所有曲线"] = "Suppr. toutes courbes";
     t["删除选中曲线"] = "Suppr. courbe (D)";
@@ -1221,8 +1224,8 @@ void I18n::initDefaults() {
     t["窗口"] = "Fenster";
     t["插件"] = "Plugins";
     t["视频"] = "Video";
-    t["柔体"] = "Weichkörper";
-    t["布料"] = "Stoff";
+    t["布料"] = "Weichkörper";
+    t["全图布料"] = "Stoff";
     t["物理"] = "Physik";
     t["微风"] = "Wind";
     t["导航"] = "Navigation";
@@ -1298,19 +1301,19 @@ void I18n::initDefaults() {
         "Esc: Einstellungen schließen oder beenden (fest)";
     t["阴影开关"] = "Schatten";
     t["预加载数量"] = "Vorladen";
-    t["柔体开关"] = "Weichkörper";
+    t["布料开关"] = "Weichkörper";
     t["重力加速度"] = "Schwerkraft";
     t["物理帧率"] = "Physik FPS";
     t["物理缩放"] = "Physik-Skala";
-    t["柔体质量"] = "Weichkörpermasse";
-    t["柔体网格"] = "Weichkörper-Netz";
+    t["布料质量"] = "Weichkörpermasse";
+    t["布料网格"] = "Weichkörper-Netz";
     t["约束迭代"] = "Einschränkung Iter.";
     t["阻尼比"] = "Dämpfung";
     t["刚度"] = "Steifigkeit";
     t["弹簧刚度"] = "Federkonstante";
     t["穹顶高度"] = "Kuppelhöhe";
     t["碰撞迭代"] = "Kollision Iter.";
-    t["柔体初始与交互"] = "Weichkörper: Impuls & Interaktion";
+    t["布料初始与交互"] = "Weichkörper: Impuls & Interaktion";
     t["初始冲量"] = "Anfangsimpuls";
     t["戳刺力度"] = "Poke-Stärke";
     t["拖拽惯性"] = "Zieh-Trägheit";
@@ -1321,21 +1324,21 @@ void I18n::initDefaults() {
     t["右键拖拽截断"] = "RKT-Ziehabbruch";
     t["右键拖拽半径"] = "RKT-Ziehradius";
     t["右键拖拽力度"] = "RKT-Ziehkraft";
-    t["布料开关"] = "Stoff";
-    t["布料网格"] = "Stoff-Netz";
-    t["布料质量"] = "Stoffmasse";
-    t["布料阻尼"] = "Stoffdämpfung";
-    t["布料刚度"] = "Stoffsteifigkeit";
-    t["布料弹簧"] = "Stofffeder";
-    t["布料拖拽惯性"] = "Stoff-Ziehträgheit";
-    t["布料初始与交互"] = "Stoff: Impuls & Interaktion";
-    t["布料初始冲量"] = "Stoff-Anfangsimpuls";
-    t["布料最大拉伸"] = "Stoff-Max. Dehnung";
-    t["布料右键单击冲量"] = "Stoff-RKT-Klickimpuls";
-    t["布料右键冲量半径"] = "Stoff-RKT-Impulsradius";
-    t["布料右键拖拽截断"] = "Stoff-RKT-Ziehabbruch";
-    t["布料右键拖拽半径"] = "Stoff-RKT-Ziehradius";
-    t["布料右键拖拽力度"] = "Stoff-RKT-Ziehkraft";
+    t["全图布料开关"] = "Stoff";
+    t["全图布料网格"] = "Stoff-Netz";
+    t["全图布料质量"] = "Stoffmasse";
+    t["全图布料阻尼"] = "Stoffdämpfung";
+    t["全图布料刚度"] = "Stoffsteifigkeit";
+    t["全图布料弹簧"] = "Stofffeder";
+    t["全图布料拖拽惯性"] = "Stoff-Ziehträgheit";
+    t["全图布料初始与交互"] = "Stoff: Impuls & Interaktion";
+    t["全图布料初始冲量"] = "Stoff-Anfangsimpuls";
+    t["全图布料最大拉伸"] = "Stoff-Max. Dehnung";
+    t["全图布料右键单击冲量"] = "Stoff-RKT-Klickimpuls";
+    t["全图布料右键冲量半径"] = "Stoff-RKT-Impulsradius";
+    t["全图布料右键拖拽截断"] = "Stoff-RKT-Ziehabbruch";
+    t["全图布料右键拖拽半径"] = "Stoff-RKT-Ziehradius";
+    t["全图布料右键拖拽力度"] = "Stoff-RKT-Ziehkraft";
     t["微风开关"] = "Wind";
     t["方向"] = "Richtung";
     t["波纹波长"] = "Ripple-Wellenlänge";
@@ -1383,14 +1386,15 @@ void I18n::initDefaults() {
     t["软件简介"] = "Überblick";
     t["主要特性"] = "Hauptfunktionen";
     t["版权声明"] = "Urheberrecht";
-    t["爱看看是一款高性能图片查看器，支持柔体物理、布料模拟、微风效果、视频播放"
+    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+      "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
         "icc ist ein hochleistungs Bildbetrachter mit Weichkörperphysik, "
         "Stoffsimulation, Windeffekten und Videowiedergabe. Basiert auf ImGui "
         "und DirectX 11 für ein flüssiges interaktives Erlebnis.";
     t["高性能图片浏览，后台预加载"] =
         "Hochleistungs-Bildbetrachtung, Hintergrund-Vorladen";
-    t["柔体物理引擎，果冻质感交互"] =
+    t["布料物理引擎，果冻质感交互"] =
         "Weichkörper-Physikengine, Gelee-artige Interaktion";
     t["全图布料模拟，真实拖拽惯性"] =
         "Vollbild-Stoffsimulation, realistische Ziehträgheit";
@@ -1469,22 +1473,22 @@ void I18n::initDefaults() {
     t["媒体键：静音切换"] = "Media: Stumm";
     t["媒体键：音量减小"] = "Media: Leiser";
     t["媒体键：音量增大"] = "Media: Lauter";
-    t["对柔体/布料施加深度冲击"] = "Tiefenimpuls";
-    t["右键拖拽柔体/布料质点"] = "Rechts ziehen: Partikel manipulieren";
+    t["对布料/全图布料施加深度冲击"] = "Tiefenimpuls";
+    t["右键拖拽布料/全图布料质点"] = "Rechts ziehen: Partikel manipulieren";
     t["导航到上一张图片"] = "Vorheriges Bild (Links)";
     t["导航到下一张图片"] = "Naechstes Bild (Rechts)";
-    t["布料: 关"] = "Stoff: Aus";
-    t["布料: 开"] = "Stoff: Ein";
+    t["全图布料: 关"] = "Stoff: Aus";
+    t["全图布料: 开"] = "Stoff: Ein";
     t["微调图片位置向上"] = "Pos. fein hoch";
     t["微调图片位置向下"] = "Pos. fein runter";
     t["微调图片位置向右"] = "Pos. fein rechts";
     t["微调图片位置向左"] = "Pos. fein links";
-    t["柔体: 关"] = "Weichk.: Aus";
-    t["柔体: 开"] = "Weichk.: Ein";
-    t["切换布料物理开关"] = "Stoff umschalten";
+    t["布料: 关"] = "Weichk.: Aus";
+    t["布料: 开"] = "Weichk.: Ein";
+    t["切换全图布料物理开关"] = "Stoff umschalten";
     t["切换微风效果"] = "Wind umschalten (W)";
     t["切换曲线覆盖层显示"] = "Kurven-Overlay umsch. (B)";
-    t["切换柔体物理开关"] = "Weichkoerper umsch.";
+    t["切换布料物理开关"] = "Weichkoerper umsch.";
     t["切换驻留模式"] = "Verweilmodus (S)";
     t["删除所有曲线"] = "Alle Kurven loesch.";
     t["删除选中曲线"] = "Kurve loesch. (D)";
@@ -1569,8 +1573,8 @@ void I18n::initDefaults() {
     t["窗口"] = "Ventana";
     t["插件"] = "Plugins";
     t["视频"] = "Video";
-    t["柔体"] = "Cuerpo blando";
-    t["布料"] = "Tela";
+    t["布料"] = "Cuerpo blando";
+    t["全图布料"] = "Tela";
     t["物理"] = "Física";
     t["微风"] = "Viento";
     t["导航"] = "Navegación";
@@ -1646,19 +1650,19 @@ void I18n::initDefaults() {
         "Esc: Cerrar ajustes o salir (fijo)";
     t["阴影开关"] = "Sombra";
     t["预加载数量"] = "Precarga";
-    t["柔体开关"] = "Cuerpo blando";
+    t["布料开关"] = "Cuerpo blando";
     t["重力加速度"] = "Gravedad";
     t["物理帧率"] = "FPS física";
     t["物理缩放"] = "Escala física";
-    t["柔体质量"] = "Masa cuerpo blando";
-    t["柔体网格"] = "Malla cuerpo blando";
+    t["布料质量"] = "Masa cuerpo blando";
+    t["布料网格"] = "Malla cuerpo blando";
     t["约束迭代"] = "Iter. restricción";
     t["阻尼比"] = "Amortiguación";
     t["刚度"] = "Rigidez";
     t["弹簧刚度"] = "Constante resorte";
     t["穹顶高度"] = "Altura cúpula";
     t["碰撞迭代"] = "Iter. colisión";
-    t["柔体初始与交互"] = "Cuerpo blando: impulso e interacción";
+    t["布料初始与交互"] = "Cuerpo blando: impulso e interacción";
     t["初始冲量"] = "Impulso inicial";
     t["戳刺力度"] = "Fuerza de empuje";
     t["拖拽惯性"] = "Inercia de arrastre";
@@ -1669,21 +1673,21 @@ void I18n::initDefaults() {
     t["右键拖拽截断"] = "Corte arrastre der.";
     t["右键拖拽半径"] = "Radio arrastre der.";
     t["右键拖拽力度"] = "Fuerza arrastre der.";
-    t["布料开关"] = "Tela";
-    t["布料网格"] = "Malla tela";
-    t["布料质量"] = "Masa tela";
-    t["布料阻尼"] = "Amortiguación tela";
-    t["布料刚度"] = "Rigidez tela";
-    t["布料弹簧"] = "Resorte tela";
-    t["布料拖拽惯性"] = "Inercia arrastre tela";
-    t["布料初始与交互"] = "Tela: impulso e interacción";
-    t["布料初始冲量"] = "Impulso inicial tela";
-    t["布料最大拉伸"] = "Estiramiento máx. tela";
-    t["布料右键单击冲量"] = "Impulso clic der. tela";
-    t["布料右键冲量半径"] = "Radio impulso der. tela";
-    t["布料右键拖拽截断"] = "Corte arrastre der. tela";
-    t["布料右键拖拽半径"] = "Radio arrastre der. tela";
-    t["布料右键拖拽力度"] = "Fuerza arrastre der. tela";
+    t["全图布料开关"] = "Tela";
+    t["全图布料网格"] = "Malla tela";
+    t["全图布料质量"] = "Masa tela";
+    t["全图布料阻尼"] = "Amortiguación tela";
+    t["全图布料刚度"] = "Rigidez tela";
+    t["全图布料弹簧"] = "Resorte tela";
+    t["全图布料拖拽惯性"] = "Inercia arrastre tela";
+    t["全图布料初始与交互"] = "Tela: impulso e interacción";
+    t["全图布料初始冲量"] = "Impulso inicial tela";
+    t["全图布料最大拉伸"] = "Estiramiento máx. tela";
+    t["全图布料右键单击冲量"] = "Impulso clic der. tela";
+    t["全图布料右键冲量半径"] = "Radio impulso der. tela";
+    t["全图布料右键拖拽截断"] = "Corte arrastre der. tela";
+    t["全图布料右键拖拽半径"] = "Radio arrastre der. tela";
+    t["全图布料右键拖拽力度"] = "Fuerza arrastre der. tela";
     t["微风开关"] = "Viento";
     t["方向"] = "Dirección";
     t["波纹波长"] = "Longitud de onda de onda";
@@ -1731,7 +1735,8 @@ void I18n::initDefaults() {
     t["软件简介"] = "Descripción";
     t["主要特性"] = "Características";
     t["版权声明"] = "Derechos de autor";
-    t["爱看看是一款高性能图片查看器，支持柔体物理、布料模拟、微风效果、视频播放"
+    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+      "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
         "icc es un visor de imágenes de alto rendimiento con física de cuerpo "
         "blando, simulación de tela, efectos de viento y reproducción de "
@@ -1739,7 +1744,7 @@ void I18n::initDefaults() {
         "fluida.";
     t["高性能图片浏览，后台预加载"] =
         "Navegación de imágenes de alto rendimiento, precarga en segundo plano";
-    t["柔体物理引擎，果冻质感交互"] =
+    t["布料物理引擎，果冻质感交互"] =
         "Motor de física de cuerpo blando, interacción tipo gelatina";
     t["全图布料模拟，真实拖拽惯性"] =
         "Simulación de tela de imagen completa, inercia de arrastre realista";
@@ -1818,22 +1823,22 @@ void I18n::initDefaults() {
     t["媒体键：静音切换"] = "Media: Silencio";
     t["媒体键：音量减小"] = "Media: Vol-";
     t["媒体键：音量增大"] = "Media: Vol+";
-    t["对柔体/布料施加深度冲击"] = "Impulso profundidad";
-    t["右键拖拽柔体/布料质点"] = "Arrastrar der. para manipular partículas";
+    t["对布料/全图布料施加深度冲击"] = "Impulso profundidad";
+    t["右键拖拽布料/全图布料质点"] = "Arrastrar der. para manipular partículas";
     t["导航到上一张图片"] = "Imagen anterior (Izquierda)";
     t["导航到下一张图片"] = "Imagen siguiente (Derecha)";
-    t["布料: 关"] = "Tela: No";
-    t["布料: 开"] = "Tela: Si";
+    t["全图布料: 关"] = "Tela: No";
+    t["全图布料: 开"] = "Tela: Si";
     t["微调图片位置向上"] = "Ajustar arriba";
     t["微调图片位置向下"] = "Ajustar abajo";
     t["微调图片位置向右"] = "Ajustar der.";
     t["微调图片位置向左"] = "Ajustar izq.";
-    t["柔体: 关"] = "Cuerpo blando: No";
-    t["柔体: 开"] = "Cuerpo blando: Si";
-    t["切换布料物理开关"] = "Alternar tela";
+    t["布料: 关"] = "Cuerpo blando: No";
+    t["布料: 开"] = "Cuerpo blando: Si";
+    t["切换全图布料物理开关"] = "Alternar tela";
     t["切换微风效果"] = "Alternar viento (W)";
     t["切换曲线覆盖层显示"] = "Alternar curvas (B)";
-    t["切换柔体物理开关"] = "Alternar cuerpo blando";
+    t["切换布料物理开关"] = "Alternar cuerpo blando";
     t["切换驻留模式"] = "Modo residente (S)";
     t["删除所有曲线"] = "Eliminar todas curvas";
     t["删除选中曲线"] = "Eliminar curva (D)";
@@ -1918,8 +1923,8 @@ void I18n::initDefaults() {
     t["窗口"] = "視窗";
     t["插件"] = "外掛";
     t["视频"] = "影片";
-    t["柔体"] = "掛件";
-    t["布料"] = "全圖布料";
+    t["布料"] = "布料";
+    t["全图布料"] = "全圖布料";
     t["物理"] = "物理";
     t["微风"] = "微風";
     t["导航"] = "導航";
@@ -1961,10 +1966,10 @@ void I18n::initDefaults() {
     t["删除文件"] = "刪除檔案";
     t["已复制"] = "已複製";
     t["已删除"] = "已刪除";
-    t["柔体: 开"] = "掛件: 開";
-    t["柔体: 关"] = "掛件: 關";
-    t["布料: 开"] = "全圖布料: 開";
-    t["布料: 关"] = "全圖布料: 關";
+    t["布料: 开"] = "布料: 開";
+    t["布料: 关"] = "布料: 關";
+    t["全图布料: 开"] = "全圖布料: 開";
+    t["全图布料: 关"] = "全圖布料: 關";
     t["设置"] = "設定";
     t["添加"] = "新增";
     t["删除"] = "刪除";
@@ -1997,19 +2002,19 @@ void I18n::initDefaults() {
         "Esc: 設定視窗開啟時關閉視窗，否則結束程式（不可修改）";
     t["阴影开关"] = "陰影";
     t["预加载数量"] = "預載入數量";
-    t["柔体开关"] = "掛件模擬";
+    t["布料开关"] = "布料模擬";
     t["重力加速度"] = "重力加速度";
     t["物理帧率"] = "物理幀率";
     t["物理缩放"] = "物理縮放";
-    t["柔体质量"] = "掛件質量";
-    t["柔体网格"] = "掛件網格";
+    t["布料质量"] = "布料質量";
+    t["布料网格"] = "布料網格";
     t["约束迭代"] = "約束迭代";
     t["阻尼比"] = "阻尼比";
     t["刚度"] = "剛度";
     t["弹簧刚度"] = "彈簧剛度";
     t["穹顶高度"] = "穹頂高度";
     t["碰撞迭代"] = "碰撞迭代";
-    t["柔体初始与交互"] = "掛件初始與互動";
+    t["布料初始与交互"] = "布料初始與互動";
     t["初始冲量"] = "初始衝量";
     t["戳刺力度"] = "戳刺力度";
     t["拖拽惯性"] = "拖曳慣性";
@@ -2020,21 +2025,21 @@ void I18n::initDefaults() {
     t["右键拖拽截断"] = "右鍵拖曳截斷";
     t["右键拖拽半径"] = "右鍵拖曳半徑";
     t["右键拖拽力度"] = "右鍵拖曳力度";
-    t["布料开关"] = "全圖布料";
-    t["布料网格"] = "全圖布料網格";
-    t["布料质量"] = "全圖布料質量";
-    t["布料阻尼"] = "全圖布料阻尼";
-    t["布料刚度"] = "全圖布料剛度";
-    t["布料弹簧"] = "全圖布料彈簧";
-    t["布料拖拽惯性"] = "全圖布料拖曳慣性";
-    t["布料初始与交互"] = "全圖布料初始與互動";
-    t["布料初始冲量"] = "全圖布料初始衝量";
-    t["布料最大拉伸"] = "全圖布料最大拉伸";
-    t["布料右键单击冲量"] = "全圖布料右鍵點擊衝量";
-    t["布料右键冲量半径"] = "全圖布料右鍵衝量半徑";
-    t["布料右键拖拽截断"] = "全圖布料右鍵拖曳截斷";
-    t["布料右键拖拽半径"] = "全圖布料右鍵拖曳半徑";
-    t["布料右键拖拽力度"] = "全圖布料右鍵拖曳力度";
+    t["全图布料开关"] = "全圖布料";
+    t["全图布料网格"] = "全圖布料網格";
+    t["全图布料质量"] = "全圖布料質量";
+    t["全图布料阻尼"] = "全圖布料阻尼";
+    t["全图布料刚度"] = "全圖布料剛度";
+    t["全图布料弹簧"] = "全圖布料彈簧";
+    t["全图布料拖拽惯性"] = "全圖布料拖曳慣性";
+    t["全图布料初始与交互"] = "全圖布料初始與互動";
+    t["全图布料初始冲量"] = "全圖布料初始衝量";
+    t["全图布料最大拉伸"] = "全圖布料最大拉伸";
+    t["全图布料右键单击冲量"] = "全圖布料右鍵點擊衝量";
+    t["全图布料右键冲量半径"] = "全圖布料右鍵衝量半徑";
+    t["全图布料右键拖拽截断"] = "全圖布料右鍵拖曳截斷";
+    t["全图布料右键拖拽半径"] = "全圖布料右鍵拖曳半徑";
+    t["全图布料右键拖拽力度"] = "全圖布料右鍵拖曳力度";
     t["微风开关"] = "微風";
     t["方向"] = "方向";
     t["波纹波长"] = "波紋波長";
@@ -2082,12 +2087,14 @@ void I18n::initDefaults() {
     t["软件简介"] = "軟體簡介";
     t["主要特性"] = "主要特性";
     t["版权声明"] = "版權聲明";
-    t["爱看看是一款高性能图片查看器，支持柔体物理、布料模拟、微风效果、视频播放"
+    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+      "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "愛看看是一款高效能圖片檢視器，支援柔體物理、布料模擬、微風效果、影片播"
+        "愛看看是一款高效能圖片檢視器，支援柔體物理、全图布料模擬、微風效果、影"
+        "片播"
         "放等進階功能。基於ImGui和DirectX 11渲染，提供流暢的互動體驗。";
     t["高性能图片浏览，后台预加载"] = "高效能圖片瀏覽，背景預載入";
-    t["柔体物理引擎，果冻质感交互"] = "柔體物理引擎，果凍質感互動";
+    t["布料物理引擎，果冻质感交互"] = "柔體物理引擎，果凍質感互動";
     t["全图布料模拟，真实拖拽惯性"] = "全圖布料模擬，真實拖曳慣性";
     t["微风效果，随机力模拟自然风"] = "微風效果，隨機力模擬自然風";
     t["MPV视频播放，支持字幕/音轨/声道"] = "MPV影片播放，支援字幕/音軌/聲道";
@@ -2158,18 +2165,18 @@ void I18n::initDefaults() {
     t["媒体键：静音切换"] = "媒體鍵：靜音切換";
     t["媒体键：音量减小"] = "媒體鍵：音量減小";
     t["媒体键：音量增大"] = "媒體鍵：音量增大";
-    t["对柔体/布料施加深度冲击"] = "對掛件/全圖布料施加深度衝擊";
-    t["右键拖拽柔体/布料质点"] = "右鍵拖曳操作掛件/全圖布料質點";
+    t["对布料/全图布料施加深度冲击"] = "對布料/全圖布料施加深度衝擊";
+    t["右键拖拽布料/全图布料质点"] = "右鍵拖曳操作布料/全圖布料質點";
     t["导航到上一张图片"] = "導航到上一張圖片";
     t["导航到下一张图片"] = "導航到下一張圖片";
     t["微调图片位置向上"] = "微調圖片位置向上";
     t["微调图片位置向下"] = "微調圖片位置向下";
     t["微调图片位置向右"] = "微調圖片位置向右";
     t["微调图片位置向左"] = "微調圖片位置向左";
-    t["切换布料物理开关"] = "切換全圖布料物理開關";
+    t["切换全图布料物理开关"] = "切換全圖布料物理開關";
     t["切换微风效果"] = "切換微風效果";
     t["切换曲线覆盖层显示"] = "切換曲線覆蓋層顯示";
-    t["切换柔体物理开关"] = "切換掛件物理開關";
+    t["切换布料物理开关"] = "切換布料物理開關";
     t["切换驻留模式"] = "切換駐留模式";
     t["删除所有曲线"] = "刪除所有線框";
     t["删除选中曲线"] = "刪除選中線框";
