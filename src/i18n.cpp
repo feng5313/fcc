@@ -103,7 +103,7 @@ void I18n::initDefaults() {
       "产生的任何直接或间接损失承担责任。"] =
         "本软件按\"原样\"提供，不附带任何明示或暗示的担保。作者不对因使用本软件"
         "而产生的任何直接或间接损失承担责任。";
-    t["版本: 1.2.12  编译时间: %s %s"] = "版本: 1.2.12  编译时间: %s %s";
+    t["版本: %s  编译时间: %s %s"] = "版本: %s  编译时间: %s %s";
     // 右键菜单：曲线→线框 (zh_CN only)
     t["复制曲线"] = "复制线框";
     t["剪切曲线"] = "剪切线框";
@@ -357,7 +357,7 @@ void I18n::initDefaults() {
         "This software is provided \"as is\" without any express or implied "
         "warranty. The author shall not be liable for any direct or indirect "
         "damages arising from the use of this software.";
-    t["版本: 1.2.12  编译时间: %s %s"] = "Version: 1.2.12  Built: %s %s";
+    t["版本: %s  编译时间: %s %s"] = "Version: %s  Built: %s %s";
     // Keybind categories
     t["鼠标"] = "Mouse";
     // Keybind action descriptions
@@ -739,8 +739,8 @@ void I18n::initDefaults() {
         "本ソフトウェアは「現状のまま」提供され、明示または黙示の保証はありませ"
         "ん。本ソフトウェアの使用から生じる直接的または間接的損害について、作者"
         "は一切の責任を負いません。";
-    t["版本: 1.2.12  编译时间: %s %s"] =
-        "バージョン: 1.2.12  ビルド日時: %s %s";
+    t["版本: %s  编译时间: %s %s"] =
+        "バージョン: %s  ビルド日時: %s %s";
     t["移动当前文件到回收站"] = "ファイルをごみ箱へ";
     t["粘贴曲线"] = "カーブ貼付";
     t["视频减速10%"] = "動画減速10%";
@@ -1059,8 +1059,8 @@ void I18n::initDefaults() {
         "Ce logiciel est fourni « tel quel » sans aucune garantie expresse ou "
         "implicite. L'auteur ne peut être tenu responsable de tout dommage "
         "direct ou indirect résultant de l'utilisation de ce logiciel.";
-    t["版本: 1.2.12  编译时间: %s %s"] =
-        "Version : 1.2.12  Compilation : %s %s";
+    t["版本: %s  编译时间: %s %s"] =
+        "Version : %s  Compilation : %s %s";
     t["最小缩放"] = "Zoom min";
     t["模糊半径"] = "Rayon flou";
     t["滚轮: 切换"] = "Molette: Commuter";
@@ -1408,7 +1408,7 @@ void I18n::initDefaults() {
         "Diese Software wird \"wie besehen\" ohne ausdrückliche oder "
         "stillschweigende Garantie bereitgestellt. Der Autor haftet nicht für "
         "direkte oder indirekte Schäden aus der Nutzung dieser Software.";
-    t["版本: 1.2.12  编译时间: %s %s"] = "Version: 1.2.12  Build: %s %s";
+    t["版本: %s  编译时间: %s %s"] = "Version: %s  Build: %s %s";
     t["最小缩放"] = "Min. Zoom";
     t["模糊半径"] = "Unschaerferadius";
     t["滚轮: 切换"] = "Rad: Wechseln";
@@ -1755,7 +1755,7 @@ void I18n::initDefaults() {
         "Este software se proporciona \"tal cual\" sin garantía expresa o "
         "implícita. El autor no se responsabiliza de daños directos o "
         "indirectos derivados del uso de este software.";
-    t["版本: 1.2.12  编译时间: %s %s"] = "Versión: 1.2.12  Compilación: %s %s";
+    t["版本: %s  编译时间: %s %s"] = "Versión: %s  Compilación: %s %s";
     t["最小缩放"] = "Zoom min.";
     t["模糊半径"] = "Radio desenfoque";
     t["滚轮: 切换"] = "Rueda: Cambiar";
@@ -2093,7 +2093,7 @@ void I18n::initDefaults() {
       "产生的任何直接或间接损失承担责任。"] =
         "本軟體按「原樣」提供，不附帶任何明示或暗示的擔保。作者不對因使用本軟體"
         "而產生的任何直接或間接損失承擔責任。";
-    t["版本: 1.2.12  编译时间: %s %s"] = "版本: 1.2.12  編譯時間: %s %s";
+    t["版本: %s  编译时间: %s %s"] = "版本: %s  編譯時間: %s %s";
     t["最小缩放"] = "最小縮放";
     t["模糊半径"] = "模糊半徑";
     t["滚轮: 切换"] = "滾輪: 切換";

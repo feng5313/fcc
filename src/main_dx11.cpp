@@ -28,6 +28,7 @@
 #include "gl_helpers.h"  // g_pixelBuffer, g_fboW, g_fboH
 #include "file_association.h"
 #include "icc_png.h"
+#include "icc_version.h"
 
 #ifdef _WIN32
 #include "platform_win32.h"
@@ -279,8 +280,8 @@ int main(int argc, char** argv) {
     }
 
     std::string pathArg = ap.get<std::string>("path");
-    dbgPrint("[icc] 版本: 1.2.12 构建类型: %s 调试信息: %s 编译时间: %s %s\n",
-             ICC_BUILD_TYPE, ICC_DEBUG_INFO, ICC_BUILD_DATE, ICC_BUILD_TIME);
+    dbgPrint("[icc] 版本: %s 构建类型: %s 调试信息: %s 编译时间: %s %s\n",
+             ICC_VERSION_STR, ICC_BUILD_TYPE, ICC_DEBUG_INFO, ICC_BUILD_DATE, ICC_BUILD_TIME);
     dbgPrint("[icc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), 0, pathArg.c_str());
     bool autoTest     = ap.get<bool>("--auto-test");
     bool testAll      = ap.get<bool>("--test-all");

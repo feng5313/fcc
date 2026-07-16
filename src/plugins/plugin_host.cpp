@@ -10,6 +10,7 @@
 #include "../softbody.h"
 #include "../video_control_panel.h"
 #include "../media_api.h"
+#include "../icc_version.h"
 
 #ifdef ICC_USE_DX11
 #include "../dx11_context.h"
@@ -698,7 +699,7 @@ static const char* cb_clipboard_get_text() {
 
 // ---- System info ----
 static const char* cb_get_icc_version() {
-    return "1.2.12";
+    return ICC_VERSION_STR;
 }
 static const char* cb_get_exe_dir() {
     static std::string s_exeDir;

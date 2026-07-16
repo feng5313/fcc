@@ -10,6 +10,7 @@
 #include "backward.hpp"
 
 #include "config.h"
+#include "icc_version.h"
 #include "viewer.h"
 #include "image_list.h"
 #include "curve.h"

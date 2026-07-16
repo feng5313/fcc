@@ -12,6 +12,7 @@
 #include "platform_win32.h"
 #include "log.h"
 #include "i18n.h"
+#include "icc_version.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -450,7 +451,7 @@ bool renderVideoControlPanel() {
     if (langCode == "zh_CN") appName = "爱看看";
     else if (langCode == "zh_TW") appName = "愛看看";
     else appName = "icc";
-    const char* appVer = "1.2.12";
+    const char* appVer = ICC_VERSION_STR;
 
     // 计算应用名+版本号宽度
     ImGui::PushFont(nullptr, fontApp);

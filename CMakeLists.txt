@@ -13,6 +13,40 @@ add_compile_definitions(ICC_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
 add_compile_definitions(ICC_BUILD_DATE=__DATE__)
 add_compile_definitions(ICC_BUILD_TIME=__TIME__)
 
+# ============================================================================
+# 版本号自动递增：从 icc.ini 读取版本，递增编译号，写回，注入编译定义
+# 格式: major.minor.build (如 1.2.12)
+# 规则: 每次编译 build+1，build 达到 99 时归 1 并 minor+1
+# ============================================================================
+set(ICC_INI "${CMAKE_CURRENT_SOURCE_DIR}/icc.ini")
+if(EXISTS "${ICC_INI}")
+    file(READ "${ICC_INI}" _ini_content)
+    string(REGEX MATCH "app_version[ \t]*=[ \t]*([0-9]+)\\.([0-9]+)\\.([0-9]+)" _ver_match "${_ini_content}")
+    if(_ver_match)
+        set(_ver_major ${CMAKE_MATCH_1})
+        set(_ver_minor ${CMAKE_MATCH_2})
+        set(_ver_build ${CMAKE_MATCH_3})
+        math(EXPR _ver_new_build "${_ver_build} + 1")
+        if(_ver_new_build GREATER 99)
+            set(_ver_new_build 1)
+            math(EXPR _ver_minor "${_ver_minor} + 1")
+        endif()
+        set(ICC_VERSION "${_ver_major}.${_ver_minor}.${_ver_new_build}")
+        # 写回 icc.ini
+        string(REGEX REPLACE "app_version[ \t]*=[ \t]*[0-9]+\\.[0-9]+\\.[0-9]+"
+               "app_version = ${ICC_VERSION}" _ini_updated "${_ini_content}")
+        file(WRITE "${ICC_INI}" "${_ini_updated}")
+        message(STATUS "版本号: ${_ver_major}.${_ver_minor}.${_ver_build} -> ${ICC_VERSION}")
+    else()
+        set(ICC_VERSION "1.2.12")
+        message(WARNING "无法从 icc.ini 解析版本号，使用默认 ${ICC_VERSION}")
+    endif()
+else()
+    set(ICC_VERSION "1.2.12")
+    message(WARNING "icc.ini 不存在，使用默认版本号 ${ICC_VERSION}")
+endif()
+add_compile_definitions(ICC_VERSION="${ICC_VERSION}")
+
 # Default build type: Release with debug info
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)

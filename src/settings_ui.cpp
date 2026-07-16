@@ -14,6 +14,7 @@
 #include "softbody_render.h"
 #include "test_runner.h"
 #include "viewer.h"
+#include "icc_version.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -1041,7 +1042,7 @@ void renderSettingsWindow() {
     else
       appName = "icc";
     std::string title =
-        std::string(_("设置")) + " — " + appName + " 1.2.12###SettingsWin";
+        std::string(_("设置")) + " — " + appName + " " + ICC_VERSION_STR + "###SettingsWin";
     ImGui::Begin(title.c_str(), &s_settingsOpen, flags);
   }
 
@@ -1858,7 +1859,7 @@ const IccPluginApi* icc_plugin_get_api(void);
         ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s", appName);
         ImGui::SameLine();
         ImGui::PushFont(nullptr, 16.0f);
-        ImGui::TextColored(ImVec4(0.31f, 0.63f, 1.0f, 1.0f), " 1.2.12");
+        ImGui::TextColored(ImVec4(0.31f, 0.63f, 1.0f, 1.0f), " %s", ICC_VERSION_STR);
         ImGui::PopFont();
         ImGui::PopFont();
       }
@@ -1914,7 +1915,7 @@ const IccPluginApi* icc_plugin_get_api(void);
       ImGui::Dummy(ImVec2(0, 4));
 
       // 构建信息
-      ImGui::TextDisabled(_("版本: 1.2.12  编译时间: %s %s"), __DATE__,
+      ImGui::TextDisabled(_("版本: %s  编译时间: %s %s"), ICC_VERSION_STR, __DATE__,
                           __TIME__);
 
       ImGui::EndTabItem();

@@ -16,6 +16,7 @@
 #include "settings_ui.h"
 #include "i18n.h"
 #include "icc_png.h"
+#include "icc_version.h"
 #include "image_decoder.h"
 
 #ifdef _WIN32
@@ -328,7 +329,7 @@ void renderFrame() {
         else appName = "icc";
 
         // 版本号（蓝色，字体12）
-        const char* ver = "1.2.12";
+        const char* ver = ICC_VERSION_STR;
 
         // 信息提示
         char center[800];

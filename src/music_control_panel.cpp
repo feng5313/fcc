@@ -13,6 +13,7 @@
 #include "platform_win32.h"
 #include "log.h"
 #include "i18n.h"
+#include "icc_version.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -465,7 +466,7 @@ bool renderMusicControlPanel() {
     if (langCode == "zh_CN") appName = "爱看看";
     else if (langCode == "zh_TW") appName = "愛看看";
     else appName = "icc";
-    const char* appVer = "1.2.12";
+    const char* appVer = ICC_VERSION_STR;
 
     ImGui::PushFont(nullptr, fontApp);
     float appNameW = ImGui::CalcTextSize(appName).x;
