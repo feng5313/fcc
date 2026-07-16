@@ -864,11 +864,6 @@ int main(int argc, char** argv) {
             g_viewer.needsUpdate = true;
         }
 
-        // 音乐模式：display override 激活后，同步 overlay key（封面就绪后才能确定正确的 key）
-        if (g_viewer.isMusic && displayOverridden) {
-            syncMusicOverlayKey();
-        }
-
         double t3DStart = platformGetTime();
         renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
