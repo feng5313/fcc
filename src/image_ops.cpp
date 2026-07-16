@@ -255,18 +255,26 @@ void showImageSkipSmall(int direction) {
 // - DIRECTORY_FILE (外部图片): 使用图片实际路径 → 线框读写图片元数据，与图片模式一致
 // - EMBEDDED (内嵌封面): 使用 musicPath#CoverLabel → 线框存在 .icc.json
 // - DEFAULT (icc.png): 使用 musicPath#icc.png → 线框存在 .icc.json
-void syncMusicOverlayKey() {
+// 返回 true 表示 overlay key 发生了变化（调用方据此决定是否 setCurrentImage）
+static std::string computeMusicOverlayKey() {
     if (!g_viewer.isMusic || !media::available() || !media::musicCoverAvailable())
-        return;
-    std::string newKey;
+        return g_overlay.currentImage;
     // 优先检查是否为外部目录文件
     std::string srcPath = media::musicCoverSourcePath();
     if (!srcPath.empty()) {
-        newKey = srcPath;  // 直接用图片路径，与图片模式共享线框数据
-    } else {
-        newKey = g_viewer.currentSource + "#" + media::musicCoverLabel();
+        return srcPath;  // 直接用图片路径，与图片模式共享线框数据
     }
-    g_overlay.setCurrentImage(newKey);
+    return g_viewer.currentSource + "#" + media::musicCoverLabel();
+}
+
+void syncMusicOverlayKey() {
+    std::string newKey = computeMusicOverlayKey();
+    // 归一化路径分隔符后比较
+    std::string normKey = newKey;
+    for (auto& c : normKey) if (c == '\\') c = '/';
+    if (g_overlay.currentImage != normKey) {
+        g_overlay.setCurrentImage(newKey);
+    }
 }
 
 void navigateMusicCover(int direction) {
