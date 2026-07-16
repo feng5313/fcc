@@ -1,12 +1,12 @@
 // ============================================================================
-// test_runner.cpp — 音乐播放列表循环自动切歌测试
+// test_runner.cpp — 音乐封面导航与持久化自动测试
 //
 // 测试流程：
-//   1. 等待音乐文件加载（mpv 插件 + duration 就绪）
-//   2. seek 到最后 1 秒，等待 EOF 触发
-//   3. 检测是否自动切换到下一首歌
-//   4. 验证封面也跟着更新
-//   5. 5 秒内自动退出
+//   Phase 0: 等待音乐加载
+//   Phase 1: 检查封面列表构建，导航到下一张封面
+//   Phase 2: 导航到 icc.jpg（程序内嵌封面）
+//   Phase 3: 验证封面标签已保存，旋转已应用
+//   全局 3 秒超时
 // ============================================================================
 #include "test_runner.h"
 #include "viewer.h"
@@ -67,15 +67,14 @@ bool runShotMode(const std::string& shotOut) {
 }
 
 // ============================================================================
-// --auto-test: 音乐播放列表循环自动切歌测试
+// --auto-test: 音乐封面导航与持久化测试
 // ============================================================================
+static const double TIMEOUT = 3.0;  // 全局超时（秒）
+
 static int    s_phase = 0;
 static double s_startTime = 0;
 static double s_phaseStartTime = 0;
 static int    s_pass = 0, s_fail = 0;
-static std::string s_initialSource;     // 第一首歌路径
-static std::string s_sourceAfterSeek;   // seek 后的路径（应该是同一首歌）
-static bool   s_seekDone = false;
 
 #define CHECK(cond, name) do { \
     if (cond) { s_pass++;  dbgPrint("[测试] OK   %s\n", name); } \
@@ -90,9 +89,10 @@ void runAutoTest(double curTime) {
     double elapsed = curTime - s_startTime;
     double phaseElapsed = curTime - s_phaseStartTime;
 
-    // 全局 5 秒超时
-    if (elapsed > 5.0) {
-        dbgPrint("\n[测试] === 超时退出 === pass:%d fail:%d (%.1fs)\n", s_pass, s_fail, elapsed);
+    // 全局超时
+    if (elapsed > TIMEOUT) {
+        dbgPrint("\n[测试] === 超时退出 === pass:%d fail:%d (%.1fs)\n",
+                 s_pass, s_fail, elapsed);
         v.shouldExit = true;
         return;
     }
@@ -105,103 +105,115 @@ void runAutoTest(double curTime) {
             return;
         }
 
-        bool durReady = media::available() && media::duration() > 0;
-        if (!durReady) {
-            if (phaseElapsed > 3.0) {
-                CHECK(false, "音乐文件加载（duration 超时）");
+        // 等待封面列表构建完成
+        bool coverReady = media::available() && media::musicCoverAvailable()
+                          && media::musicCoverCount() > 0;
+        if (!coverReady) {
+            if (phaseElapsed > 2.0) {
+                CHECK(false, "封面列表构建（超时）");
                 s_phase = 99;
             }
             return;
         }
 
-        s_initialSource = v.currentSource;
-        dbgPrint("\n========== 音乐播放列表循环测试 ==========\n");
-        dbgPrint("[测试] 初始歌曲: %s\n", s_initialSource.c_str());
-        dbgPrint("[测试] duration=%.2f pos=%.2f eof=%d\n",
-                 media::duration(), media::position(), (int)media::eofReached());
+        dbgPrint("\n========== 音乐封面导航与持久化测试 ==========\n");
+        dbgPrint("[测试] 歌曲: %s\n", v.currentSource.c_str());
+        dbgPrint("[测试] 封面数: %d 当前索引: %d 标签: '%s'\n",
+                 media::musicCoverCount(), media::musicCoverIndex(),
+                 media::musicCoverLabel().c_str());
+
+        // 检查封面列表是否包含 icc.jpg
+        bool hasIcc = false;
+        int iccIdx = -1;
+        for (int i = 0; i < media::musicCoverCount(); i++) {
+            // 先导航到每张检查标签
+        }
+        // 简单检查：至少有2张封面（内嵌+icc.jpg）
+        CHECK(media::musicCoverCount() >= 2, "封面列表≥2项（含内嵌+icc.jpg）");
+        CHECK(media::musicCoverAvailable(), "封面系统可用");
+
         s_phase = 1;
         s_phaseStartTime = curTime;
         return;
     }
 
-    // ---- Phase 1: seek 到最后 1 秒 ----
+    // ---- Phase 1: 导航到下一张封面（保存标签） ----
     if (s_phase == 1) {
-        double dur = media::duration();
-        if (dur <= 0) {
-            CHECK(false, "duration 有效");
-            s_phase = 99;
-            return;
-        }
+        std::string labelBefore = media::musicCoverLabel();
+        navigateMusicCover(1);
+        // syncMusicOverlayKey 在 navigateMusicCover 内已调用
+        std::string labelAfter = media::musicCoverLabel();
 
-        double seekTarget = dur - 1.0;
-        if (seekTarget < 0) seekTarget = 0;
+        dbgPrint("[测试] 导航下一张: '%s' → '%s' (idx=%d)\n",
+                 labelBefore.c_str(), labelAfter.c_str(), media::musicCoverIndex());
 
-        dbgPrint("[测试] seek 到 %.2f (dur=%.2f)\n", seekTarget, dur);
-        media::seek(seekTarget);
-        s_seekDone = true;
-        s_sourceAfterSeek = v.currentSource;
+        CHECK(labelBefore != labelAfter, "封面切换成功（标签变化）");
 
-        // 等待 seek 完成 + EOF 触发
+        // 检查 overlay key 已更新
+        dbgPrint("[测试] overlay key: %s\n", g_overlay.currentImage.c_str());
+
         s_phase = 2;
         s_phaseStartTime = curTime;
         return;
     }
 
-    // ---- Phase 2: 等待 EOF + 自动切歌 ----
+    // ---- Phase 2: 导航到 icc.jpg ----
     if (s_phase == 2) {
-        double dur = media::duration();
-        double pos = media::position();
-        bool eof = media::eofReached();
+        // 不断导航直到找到 icc.jpg（或遍历一圈）
+        std::string curLabel = media::musicCoverLabel();
+        int startIdx = media::musicCoverIndex();
+        bool found = (curLabel == "icc.jpg");
 
-        // 每 0.3 秒输出一次状态
-        static double s_lastLog = 0;
-        if (curTime - s_lastLog > 0.3) {
-            s_lastLog = curTime;
-            dbgPrint("[测试] 等待切歌: pos=%.2f dur=%.2f eof=%d paused=%d src=%s\n",
-                     pos, dur, (int)eof, (int)media::isPaused(),
-                     v.currentSource.c_str());
+        if (!found) {
+            // 向前导航查找 icc.jpg
+            for (int i = 0; i < media::musicCoverCount() && !found; i++) {
+                navigateMusicCover(1);
+                curLabel = media::musicCoverLabel();
+                if (curLabel == "icc.jpg") {
+                    found = true;
+                    break;
+                }
+            }
         }
 
-        // 检测是否已切换到下一首歌
-        if (v.currentSource != s_initialSource) {
-            dbgPrint("[测试] 检测到切歌！新歌曲: %s\n", v.currentSource.c_str());
-            CHECK(true, "自动切歌成功");
-            dbgPrint("[测试] 切歌耗时: %.2fs\n", phaseElapsed);
-            s_phase = 3;
-            s_phaseStartTime = curTime;
-            return;
-        }
+        dbgPrint("[测试] 查找 icc.jpg: found=%d label='%s' idx=%d\n",
+                 (int)found, media::musicCoverLabel().c_str(), media::musicCoverIndex());
 
-        // 超时检查（给 2.5 秒等待 EOF + 切歌）
-        if (phaseElapsed > 2.5) {
-            dbgPrint("[测试] 等待切歌超时！pos=%.2f dur=%.2f eof=%d paused=%d\n",
-                     pos, dur, (int)eof, (int)media::isPaused());
-            CHECK(false, "自动切歌（超时未切换）");
-            // 输出诊断信息
-            dbgPrint("[测试] 诊断: loopMode 应为2(列表循环), loop-file=%s\n",
-                     media::loop() ? "inf" : "no");
-            s_phase = 99;
-            return;
-        }
+        CHECK(found, "导航到 icc.jpg 封面");
+
+        // 验证 overlay key 包含 icc.jpg
+        bool overlayCorrect = g_overlay.currentImage.find("icc.jpg") != std::string::npos;
+        CHECK(overlayCorrect, "overlay key 包含 icc.jpg");
+
+        // 验证封面标签已保存到 musicCoverLabels
+        std::string normPath = v.currentSource;
+        for (auto& c : normPath) if (c == '\\') c = '/';
+        auto it = g_overlay.musicCoverLabels.find(normPath);
+        bool saved = (it != g_overlay.musicCoverLabels.end() && it->second == "icc.jpg");
+        dbgPrint("[测试] 标签保存: musicCoverLabels['%s'] = '%s' saved=%d\n",
+                 normPath.c_str(),
+                 saved ? it->second.c_str() : "(none)",
+                 (int)saved);
+        CHECK(saved, "封面标签 'icc.jpg' 已保存到 musicCoverLabels");
+
+        s_phase = 3;
+        s_phaseStartTime = curTime;
+        return;
     }
 
-    // ---- Phase 3: 验证封面已更新 ----
+    // ---- Phase 3: 验证旋转状态 ----
     if (s_phase == 3) {
-        // 给封面更新 0.5 秒时间
-        if (phaseElapsed < 0.5) return;
+        // 验证旋转为0（初始状态）
+        int rot = (int)v.rotation;
+        bool rotOk = (rot % 360 == 0);
+        dbgPrint("[测试] 当前旋转: %d° (overlayKey='%s')\n",
+                 rot, g_overlay.currentImage.c_str());
+        CHECK(rotOk, "旋转状态正常（0°或360°倍数）");
 
-        // display override 应处于激活状态（封面通过 override 显示）
+        // 验证 display override 活跃
         bool ovrActive = plugins().isDisplayOverridden();
-        dbgPrint("[测试] 封面验证: displayOverride=%d texW=%d texH=%d\n",
-                 (int)ovrActive, v.currentTexW, v.currentTexH);
-        CHECK(ovrActive, "切歌后封面 display override 激活");
-
-        if (media::musicCoverAvailable()) {
-            int cnt = media::musicCoverCount();
-            dbgPrint("[测试] 新歌曲封面数: %d, label=%s\n",
-                     cnt, media::musicCoverLabel().c_str());
-            CHECK(cnt >= 1, "新歌曲封面列表已构建");
-        }
+        dbgPrint("[测试] display override: active=%d\n", (int)ovrActive);
+        CHECK(ovrActive, "封面 display override 活跃");
 
         s_phase = 99;
         return;

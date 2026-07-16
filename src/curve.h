@@ -96,6 +96,9 @@ struct OverlayState {
   // 按图片绝对路径索引的本图物理参数覆盖
   std::unordered_map<std::string, PhysicsParams> imagePhysics;
 
+  // 音乐文件路径 → 封面标签（记住用户最后查看的封面）
+  std::unordered_map<std::string, std::string> musicCoverLabels;
+
   // 当前图片路径
   std::string currentImage;
 

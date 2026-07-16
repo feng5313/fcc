@@ -126,6 +126,7 @@ struct ViewerState {
     bool pendingVideoIsGif = false;
     int videoVolume = 50;
     bool videoFullscreen = false;       // 双击切换全屏视频
+    bool musicFullscreen = false;      // 音乐模式双击全屏（插件管理）
     // 按视频文件记住播放位置，切换时可续播
     std::unordered_map<std::string, double> videoPositions;
     // 按视频文件记住暂停状态，切换时可恢复

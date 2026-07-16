@@ -13,6 +13,7 @@
 
 #include "media_api.h"
 #include "music_control_panel.h"
+#include "plugins/plugin_host.h"
 #include "renderer.h" // 用于 g_window
 #include "settings_ui.h"
 #include "softbody.h"
@@ -871,9 +872,10 @@ static void processKeyboard(double curTime) {
       } else if (action == "rotate_right") {
         rotateBy90(90);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string src = v.images.source(v.images.currentIndex());
-        v.imageRotations[src] = rotVal;
-        std::string normSrc = src;
+        // 音乐模式下旋转存储在 overlay key (含封面标签)，普通模式存储在图片路径
+        std::string rotKey = v.isMusic ? g_overlay.currentImage : v.images.source(v.images.currentIndex());
+        v.imageRotations[rotKey] = rotVal;
+        std::string normSrc = rotKey;
         for (auto &c : normSrc)
           if (c == '\\')
             c = '/';
@@ -883,9 +885,9 @@ static void processKeyboard(double curTime) {
       } else if (action == "rotate_left") {
         rotateBy90(-90);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string src = v.images.source(v.images.currentIndex());
-        v.imageRotations[src] = rotVal;
-        std::string normSrc = src;
+        std::string rotKey = v.isMusic ? g_overlay.currentImage : v.images.source(v.images.currentIndex());
+        v.imageRotations[rotKey] = rotVal;
+        std::string normSrc = rotKey;
         for (auto &c : normSrc)
           if (c == '\\')
             c = '/';
@@ -1125,9 +1127,9 @@ static void processKeyboard(double curTime) {
       } else if (action == "rotate_cw_fine") {
         rotateBy(10);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string src = v.images.source(v.images.currentIndex());
-        v.imageRotations[src] = rotVal;
-        std::string normSrc = src;
+        std::string rotKey = v.isMusic ? g_overlay.currentImage : v.images.source(v.images.currentIndex());
+        v.imageRotations[rotKey] = rotVal;
+        std::string normSrc = rotKey;
         for (auto &c : normSrc)
           if (c == '\\')
             c = '/';
@@ -1137,9 +1139,9 @@ static void processKeyboard(double curTime) {
       } else if (action == "rotate_ccw_fine") {
         rotateBy(-10);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string src = v.images.source(v.images.currentIndex());
-        v.imageRotations[src] = rotVal;
-        std::string normSrc = src;
+        std::string rotKey = v.isMusic ? g_overlay.currentImage : v.images.source(v.images.currentIndex());
+        v.imageRotations[rotKey] = rotVal;
+        std::string normSrc = rotKey;
         for (auto &c : normSrc)
           if (c == '\\')
             c = '/';
@@ -1328,9 +1330,9 @@ static void processKeyboard(double curTime) {
             } else if (action == "rotate_cw_fine") {
               rotateBy(10);
               int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-              std::string src = v.images.source(v.images.currentIndex());
-              v.imageRotations[src] = rotVal;
-              std::string normSrc = src;
+              std::string rotKey = v.isMusic ? g_overlay.currentImage : v.images.source(v.images.currentIndex());
+              v.imageRotations[rotKey] = rotVal;
+              std::string normSrc = rotKey;
               for (auto &c : normSrc)
                 if (c == '\\')
                   c = '/';
@@ -1340,9 +1342,9 @@ static void processKeyboard(double curTime) {
             } else if (action == "rotate_ccw_fine") {
               rotateBy(-10);
               int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-              std::string src = v.images.source(v.images.currentIndex());
-              v.imageRotations[src] = rotVal;
-              std::string normSrc = src;
+              std::string rotKey = v.isMusic ? g_overlay.currentImage : v.images.source(v.images.currentIndex());
+              v.imageRotations[rotKey] = rotVal;
+              std::string normSrc = rotKey;
               for (auto &c : normSrc)
                 if (c == '\\')
                   c = '/';
@@ -1950,7 +1952,11 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           toggleWheelMode();
           v.pendingWheelToast = false;
           v.videoFullscreen = !v.videoFullscreen;
-          if (v.videoFullscreen) {
+          if (v.isMusic) {
+            // 音乐模式双击：由插件处理（通过 broadcastInputEvent）
+            // 撤回 videoFullscreen，插件会自行管理
+            v.videoFullscreen = !v.videoFullscreen;
+          } else if (v.videoFullscreen) {
             v.savedScale = v.scale;
             v.savedOffsetX = v.offsetX;
             v.savedOffsetY = v.offsetY;
@@ -1979,6 +1985,16 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
         }
         v.lastClickTime = curTime;
       }
+    }
+  }
+  // 广播鼠标事件到插件（event_type: 3=mouse_down, 4=mouse_up）
+  {
+    static bool s_lastLmb = false;
+    if (lmbDown != s_lastLmb) {
+      int mods = getCurrentMods();
+      plugins().broadcastInputEvent(lmbDown ? 3 : 4, 0 /*LMB*/,
+                                    (int)v.lastMouseX, (int)v.lastMouseY, mods);
+      s_lastLmb = lmbDown;
     }
   }
   v.lmbWasDown = lmbDown;

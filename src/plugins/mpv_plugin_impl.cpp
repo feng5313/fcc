@@ -36,10 +36,10 @@ void pluginLog(const char* fmt, ...) {
     }
 }
 
-// Get embedded icc.png data from host API
+// Get embedded icc.jpg data from host API
 bool getEmbeddedIccPng(const uint8_t** outData, int* outSize) {
     if (!s_hostApi || !s_hostApi->get_embedded_resource) return false;
-    auto* data = s_hostApi->get_embedded_resource("icc.png", outSize);
+    auto* data = s_hostApi->get_embedded_resource("icc.jpg", outSize);
     if (data && outSize && *outSize > 0) {
         *outData = data;
         return true;
@@ -447,6 +447,91 @@ static IccVideoPluginFuncs s_videoFuncs = {
     std_audio_channels, std_set_audio_channels, std_audio_channel_mode
 };
 
+// ============================================================================
+// 音乐模式双击：三态切换 — 全屏 / 图片原尺寸 / 默认宽度(music_cover_width)
+// ============================================================================
+static int s_musicDisplayMode = 0; // 0=默认宽度, 1=原尺寸, 2=全屏
+// 保存双击前的原始位置（用户进入音乐模式的初始面板位置）
+static bool s_homeSaved = false;
+static float s_homeOffsetX = 0.0f, s_homeOffsetY = 0.0f;
+static float s_homeScale = 1.0f;
+
+static void handleMusicDoubleClick() {
+    if (!s_hostApi) return;
+
+    int screenW = 0, screenH = 0;
+    s_hostApi->viewer_get_screen_size(&screenW, &screenH);
+
+    int imgW = 0, imgH = 0;
+    s_hostApi->viewer_get_image_size(&imgW, &imgH);
+
+    if (imgW <= 0 || imgH <= 0) return;
+
+    // 从默认宽度离开时：保存当前位置作为"home"，这样用户拖动后下次恢复的是最新位置
+    if (s_musicDisplayMode == 0) {
+        s_homeOffsetX = s_hostApi->viewer_get_offset_x ? s_hostApi->viewer_get_offset_x() : 0.0f;
+        s_homeOffsetY = s_hostApi->viewer_get_offset_y ? s_hostApi->viewer_get_offset_y() : 0.0f;
+        s_homeScale = s_hostApi->viewer_get_scale ? s_hostApi->viewer_get_scale() : 1.0f;
+        s_homeSaved = true;
+    }
+
+    // 三态循环: 默认宽度(0) → 原尺寸(1) → 全屏(2) → 默认宽度(0)
+    s_musicDisplayMode = (s_musicDisplayMode + 1) % 3;
+
+    float newBaseW = 0, newBaseH = 0;
+
+    if (s_musicDisplayMode == 0) {
+        // 默认宽度 (music_cover_width)
+        int coverW = s_hostApi->config_get_int ?
+                     s_hostApi->config_get_int("music_cover_width") : 1280;
+        newBaseW = std::min((float)coverW, (float)screenW * 0.95f);
+        newBaseH = newBaseW * (float)imgH / (float)imgW;
+    } else if (s_musicDisplayMode == 1) {
+        // 图片原尺寸（如果超出屏幕则缩放到适合）
+        newBaseW = (float)imgW;
+        newBaseH = (float)imgH;
+        float maxW = (float)screenW * 0.95f;
+        float maxH = (float)screenH * 0.82f;
+        if (newBaseW > maxW || newBaseH > maxH) {
+            float ratio = std::min(maxW / newBaseW, maxH / newBaseH);
+            newBaseW *= ratio;
+            newBaseH *= ratio;
+        }
+    } else {
+        // 全屏：宽度填满屏幕宽度
+        float maxW = (float)screenW * 0.95f;
+        float ratio = maxW / (float)imgW;
+        newBaseW = (float)imgW * ratio;
+        newBaseH = (float)imgH * ratio;
+    }
+    s_hostApi->viewer_set_base_size(newBaseW, newBaseH);
+    // 默认宽度：恢复双击前的初始面板位置；原尺寸：保留用户当前偏移；全屏：居中
+    if (s_musicDisplayMode == 0) {
+        // 恢复初始位置（直接设scale不走动画，避免动画期间offset被篡改）
+        if (s_hostApi->viewer_set_scale_direct)
+            s_hostApi->viewer_set_scale_direct(s_homeScale);
+        else
+            s_hostApi->viewer_set_scale(s_homeScale);
+        s_hostApi->viewer_set_offset(s_homeOffsetX, s_homeOffsetY);
+    } else if (s_musicDisplayMode == 2) {
+        s_hostApi->viewer_set_scale(1.0f);
+        s_hostApi->viewer_set_offset(0.0f, 0.0f);
+    } else {
+        // 原尺寸：保留当前偏移
+        s_hostApi->viewer_set_scale(1.0f);
+    }
+
+    // 验证实际值
+    float verW = 0, verH = 0;
+    s_hostApi->viewer_get_base_size(&verW, &verH);
+
+    pluginLog("[音乐] 双击: mode=%d screen=%dx%d img=%dx%d setBase=%.0fx%.0f verBase=%.0fx%.0f offset=(%.1f,%.1f)\n",
+              s_musicDisplayMode, screenW, screenH, imgW, imgH,
+              newBaseW, newBaseH, verW, verH,
+              s_musicDisplayMode == 0 ? s_homeOffsetX : 0.0f,
+              s_musicDisplayMode == 0 ? s_homeOffsetY : 0.0f);
+}
+
 static bool std_plugin_init(const IccHostApi* host) {
     s_hostApi = host;
 
@@ -458,6 +543,13 @@ static bool std_plugin_init(const IccHostApi* host) {
             if (s_coverBrowser.count() <= 1) return;
             int dir = (strcmp(actionId, "music_next_cover") == 0) ? 1 : -1;
             s_coverBrowser.navigate(dir);
+            // Save cover label for this song
+            if (s_hostApi->set_music_cover_label && !s_coverBrowser.lastPath().empty()) {
+                pluginLog("[封面] 保存标签: path='%s' label='%s'\n",
+                          s_coverBrowser.lastPath().c_str(), s_coverBrowser.label().c_str());
+                s_hostApi->set_music_cover_label(s_coverBrowser.lastPath().c_str(),
+                                                 s_coverBrowser.label().c_str());
+            }
             // Ask host to sync overlay key + redraw
             if (s_hostApi->sync_music_overlay)
                 s_hostApi->sync_music_overlay();
@@ -480,6 +572,43 @@ static bool std_plugin_init(const IccHostApi* host) {
             263 /*ICC_KEY_LEFT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x90"/*←*/);
     }
 
+    // Register input callback for music mode double-click detection
+    if (host && host->input_register) {
+        host->input_register([](int eventType, int key, int x, int y,
+                                int modifiers, void* /*userdata*/) -> bool {
+            if (!s_hostApi) return false;
+            // event_type 3 = mouse_down, 4 = mouse_up; key 0 = LMB
+            if (key != 0) return false;
+            // Only handle in music mode
+            if (!s_hostApi->viewer_get_is_music ||
+                !s_hostApi->viewer_get_is_music()) return false;
+
+            if (eventType == 4) { // mouse_up (click complete)
+                float now = s_hostApi->ui_get_time ? s_hostApi->ui_get_time() : 0;
+
+                static float s_lastClickTime = 0;
+                static float s_lastClickX = 0, s_lastClickY = 0;
+                float prevTime = s_lastClickTime;
+                s_lastClickTime = now;
+
+                // Double-click: same position within 350ms
+                bool isDouble = (now - prevTime > 0 && now - prevTime < 0.35f) &&
+                                std::abs((float)x - s_lastClickX) < 10 &&
+                                std::abs((float)y - s_lastClickY) < 10;
+                s_lastClickX = (float)x;
+                s_lastClickY = (float)y;
+
+                if (isDouble) {
+                    // Reset to avoid triple-click triggering twice
+                    s_lastClickTime = 0;
+                    handleMusicDoubleClick();
+                    return true; // consume the event
+                }
+            }
+            return false; // let host handle single click
+        }, nullptr);
+    }
+
     return true;
 }
 static void std_plugin_shutdown() {
@@ -487,42 +616,73 @@ static void std_plugin_shutdown() {
 }
 static void std_plugin_update(double curTime) {
     if (!s_hostApi) return;
-    // 音乐封面：所有封面（含内嵌图片）都通过 display override 显示
-    // 不再依赖 mpv 视频帧渲染（对音乐文件不可靠）
     static int s_lastSentIdx = -2;
-    static std::string s_lastMusicPath;  // 追踪音乐文件路径，检测切歌
+    static std::string s_lastMusicPath;
+    static uint32_t s_lastBuildGen = 0;
 
     int curIdx = s_coverBrowser.index();
     int curCount = s_coverBrowser.count();
+    uint32_t curBuildGen = s_coverBrowser.buildGen();
 
-    // 检测封面列表变化（切歌后build重建了列表）
     static int s_lastCount = -1;
     static std::string s_lastCoverPath;
     std::string curLabel = s_coverBrowser.label();
     std::string curMusicPath = s_coverBrowser.lastPath();
-    bool listChanged = (curCount != s_lastCount) || (curLabel != s_lastCoverPath);
     bool pathChanged = (curMusicPath != s_lastMusicPath);
+    bool buildChanged = (curBuildGen != s_lastBuildGen);
+    bool listChanged = (curCount != s_lastCount) || (curLabel != s_lastCoverPath);
+    bool needUpdate = (curIdx != s_lastSentIdx) || listChanged || pathChanged || buildChanged;
+
+    // 切歌后恢复用户上次查看的封面
+    if ((pathChanged || buildChanged) && !curMusicPath.empty() && curCount > 1) {
+        if (s_hostApi->get_music_cover_label) {
+            char savedLabel[256];
+            bool found = s_hostApi->get_music_cover_label(curMusicPath.c_str(), savedLabel, sizeof(savedLabel));
+            pluginLog("[封面] 恢复检查: pathChg=%d buildChg=%d path='%s' found=%d label='%s'\n",
+                      (int)pathChanged, (int)buildChanged, curMusicPath.c_str(), (int)found,
+                      found ? savedLabel : "(none)");
+            if (found) {
+                if (s_coverBrowser.navigateToLabel(savedLabel)) {
+                    pluginLog("[封面] 恢复上次封面: '%s'\n", savedLabel);
+                    curIdx = s_coverBrowser.index();
+                    curLabel = s_coverBrowser.label();
+                    needUpdate = true;
+                    // 封面已恢复 → 通知本体更新 overlay key + 旋转状态
+                    if (s_hostApi->sync_music_overlay)
+                        s_hostApi->sync_music_overlay();
+                }
+            }
+        }
+    }
 
     if (curCount >= 1) {
-        if (curIdx != s_lastSentIdx || listChanged || pathChanged) {
+        if (needUpdate) {
             const uint8_t* px = nullptr;
             int w = 0, h = 0;
             if (s_coverBrowser.getPixels(&px, &w, &h) && px && w > 0 && h > 0) {
                 s_hostApi->set_display_override(px, w, h);
                 s_coverOverrideActive = true;
-                pluginLog("[封面] 更新封面: idx=%d pathChanged=%d label='%s' musicPath='%s' %dx%d\n",
-                          curIdx, (int)pathChanged, curLabel.c_str(), curMusicPath.c_str(), w, h);
+                pluginLog("[封面] 更新封面: idx=%d gen=%d pathChg=%d buildChg=%d label='%s' path='%s' %dx%d\n",
+                          curIdx, curBuildGen, (int)pathChanged, (int)buildChanged,
+                          curLabel.c_str(), curMusicPath.c_str(), w, h);
+                // 成功才更新跟踪变量：避免 getPixels 失败时 display override 永远不更新
+                s_lastSentIdx = curIdx;
+                s_lastCount = curCount;
+                s_lastCoverPath = curLabel;
+                s_lastMusicPath = curMusicPath;
+                s_lastBuildGen = curBuildGen;
+            } else {
+                pluginLog("[封面] getPixels失败: idx=%d gen=%d count=%d (不更新跟踪变量，下帧重试)\n",
+                          curIdx, curBuildGen, curCount);
+                // 不更新 s_lastMusicPath/s_lastBuildGen，下一帧自动重试
             }
-            s_lastSentIdx = curIdx;
-            s_lastCount = curCount;
-            s_lastCoverPath = curLabel;
-            s_lastMusicPath = curMusicPath;
         }
     } else if (s_coverOverrideActive) {
         s_hostApi->clear_display_override();
         s_coverOverrideActive = false;
         s_lastSentIdx = -2;
         s_lastMusicPath.clear();
+        s_lastBuildGen = 0;
     }
 }
 

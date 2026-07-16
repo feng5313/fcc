@@ -411,14 +411,25 @@ void MusicCover::buildEmbedded(const std::string& musicPath) {
         if (pics.empty()) pics = extractAPEPictures(data);
     }
 
+    int validCount = 0;
     for (size_t i = 0; i < pics.size(); i++) {
+        size_t rawSize = pics[i].size();
         Item item;
         item.source = Source::EMBEDDED;
         item.rawData = std::move(pics[i]);
-        item.itemLabel = "Cover " + std::to_string(i + 1);
-        m_items.push_back(std::move(item));
+        item.itemLabel = "Cover " + std::to_string(validCount + 1);
+        // 立即验证可解码性：跳过损坏/不支持格式的内嵌图片
+        // 避免后续 getPixels 失败导致 display override 永远不更新
+        if (ensureDecoded(item)) {
+            m_items.push_back(std::move(item));
+            validCount++;
+        } else {
+            pluginLog("[音乐封面] 跳过无法解码的内嵌图片 (%zu bytes, %s)\n",
+                      rawSize, ext.c_str());
+        }
     }
-    pluginLog("[音乐封面] 提取到 %zu 张内嵌图片 (%s)\n", pics.size(), ext.c_str());
+    pluginLog("[音乐封面] 提取到 %zu 张内嵌图片 (%s)，有效 %d 张\n",
+              pics.size(), ext.c_str(), validCount);
 }
 
 void MusicCover::buildDirectory(const std::string& musicPath) {
@@ -471,19 +482,20 @@ int MusicCover::build(const std::string& musicPath) {
 
     reset();
     m_lastPath = musicPath;
+    m_buildGen++;
 
     // 1. Music's embedded images (提取后直接作为可显示封面，不依赖mpv渲染)
     buildEmbedded(musicPath);
 
-    // 2. Program's embedded icc.png
+    // 2. Program's embedded icc.jpg
     {
-        const uint8_t* pngData = nullptr;
-        int pngSize = 0;
-        if (getEmbeddedIccPng(&pngData, &pngSize) && pngData && pngSize > 0) {
+        const uint8_t* jpgData = nullptr;
+        int jpgSize = 0;
+        if (getEmbeddedIccPng(&jpgData, &jpgSize) && jpgData && jpgSize > 0) {
             Item item;
             item.source = Source::EMBEDDED;
-            item.rawData.assign(pngData, pngData + pngSize);
-            item.itemLabel = "icc.png";
+            item.rawData.assign(jpgData, jpgData + jpgSize);
+            item.itemLabel = "icc.jpg";
             m_items.push_back(std::move(item));
         }
     }
@@ -491,15 +503,15 @@ int MusicCover::build(const std::string& musicPath) {
     // 3. Directory images
     buildDirectory(musicPath);
 
-    // 无任何封面时添加icc.png作为兜底
+    // 无任何封面时添加icc.jpg作为兜底
     if (m_items.empty()) {
-        const uint8_t* pngData = nullptr;
-        int pngSize = 0;
-        if (getEmbeddedIccPng(&pngData, &pngSize) && pngData && pngSize > 0) {
+        const uint8_t* jpgData = nullptr;
+        int jpgSize = 0;
+        if (getEmbeddedIccPng(&jpgData, &jpgSize) && jpgData && jpgSize > 0) {
             Item item;
             item.source = Source::EMBEDDED;
-            item.rawData.assign(pngData, pngData + pngSize);
-            item.itemLabel = "icc.png";
+            item.rawData.assign(jpgData, jpgData + jpgSize);
+            item.itemLabel = "icc.jpg";
             m_items.push_back(std::move(item));
         }
     }
@@ -513,6 +525,30 @@ int MusicCover::navigate(int direction) {
     int n = (int)m_items.size();
     m_idx = ((m_idx + direction) % n + n) % n;
     return m_idx;
+}
+
+bool MusicCover::navigateToLabel(const std::string& label) {
+    if (label.empty()) return false;
+    for (int i = 0; i < (int)m_items.size(); i++) {
+        if (m_items[i].itemLabel == label) {
+            m_idx = i;
+            return true;
+        }
+    }
+    // Backward compat: icc.png → icc.jpg rename
+    if (label == "icc.png") {
+        for (int i = 0; i < (int)m_items.size(); i++) {
+            if (m_items[i].itemLabel == "icc.jpg") {
+                m_idx = i;
+                pluginLog("[封面] 兼容恢复: icc.png → icc.jpg\n");
+                return true;
+            }
+        }
+    }
+    pluginLog("[封面] navigateToLabel('%s') 未找到匹配 (count=%zu idx0='%s')\n",
+              label.c_str(), m_items.size(),
+              m_items.empty() ? "" : m_items[0].itemLabel.c_str());
+    return false;
 }
 
 void MusicCover::reset() {

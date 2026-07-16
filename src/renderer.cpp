@@ -444,7 +444,7 @@ void renderFrame() {
 // 视频帧渲染（mpv → GL 纹理 via FBO）
 // ============================================================================
 
-// ── 音乐默认显示纹理 (嵌入式 icc.png → 1280×720) ──
+// ── 音乐默认显示纹理 (嵌入式 icc.jpg → 1280×720) ──
 #include "stb_image.h"
 
 static render::TexHandle s_musicDefaultTex = render::INVALID_TEX;
@@ -490,7 +490,7 @@ static void ensureMusicDefaultTexture() {
     s_musicDefaultTex = render::g_backend->createTexture(px, w, h);
     g_musicDefaultTexW = w; g_musicDefaultTexH = h;
     stbi_image_free(px);
-    dbgPrint("[音乐] 默认显示纹理已创建 (icc.png %dx%d)\n", w, h);
+    dbgPrint("[音乐] 默认显示纹理已创建 (icc.jpg %dx%d)\n", w, h);
 }
 
 /// 设置音乐默认显示 (无封面时)
@@ -617,7 +617,7 @@ void renderVideoFrame() {
             v.needsUpdate = true;
         } else if (!s_musicHasCover && media::duration() > 0
                    && (v.currentTime - s_musicLoadTime) > 2.0) {
-            // 宽限期2秒后仍无封面帧 → 显示内联 icc.png
+            // 宽限期2秒后仍无封面帧 → 显示内联 icc.jpg
             // mpv异步加载：duration先到，封面帧后到，需等待
             setMusicDefaultDisplay(v);
         }

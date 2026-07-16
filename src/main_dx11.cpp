@@ -334,7 +334,7 @@ int main(int argc, char **argv) {
   }
 
   if (pathArg.empty()) {
-    // No arguments: display embedded icc.png
+    // No arguments: display embedded icc.jpg
     char tempDir[MAX_PATH];
     GetTempPathA(MAX_PATH, tempDir);
     std::string tempPng = std::string(tempDir) + "icc_default.png";
@@ -343,7 +343,7 @@ int main(int argc, char **argv) {
       fwrite(icc_jpg_data, 1, icc_jpg_size, f);
       fclose(f);
       pathArg = tempPng;
-      dbgPrint("[icc] 无参数启动，显示内嵌 icc.png\n");
+      dbgPrint("[icc] 无参数启动，显示内嵌 icc.jpg\n");
     }
     if (pathArg.empty()) {
       cliPrint("用法: icc [--auto-test] [--shot <输出.png>] [--convert <输出> "

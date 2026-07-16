@@ -150,6 +150,7 @@ typedef struct IccHostApi {
     // ---- Viewer / Display state ----
     float (*viewer_get_scale)();
     void  (*viewer_set_scale)(float s);
+    void  (*viewer_set_scale_direct)(float s); // 直接设置scale不走动画
     float (*viewer_get_offset_x)();
     float (*viewer_get_offset_y)();
     void  (*viewer_set_offset)(float x, float y);
@@ -159,6 +160,17 @@ typedef struct IccHostApi {
     void  (*viewer_get_image_size)(int* w, int* h);
     const char* (*viewer_get_current_source)();
     void  (*viewer_navigate)(int delta);  // +1 next, -1 prev
+
+    // ---- Music display size control ----
+    // Get/set the base display size (baseW, baseH) for music cover display.
+    // Used by plugin to toggle between fullscreen and default music_cover_width.
+    void  (*viewer_get_base_size)(float* w, float* h);
+    void  (*viewer_set_base_size)(float w, float h);
+    // Get/set music fullscreen state (independent from videoFullscreen).
+    bool  (*viewer_get_music_fullscreen)();
+    void  (*viewer_set_music_fullscreen)(bool fullscreen);
+    // Check if current mode is music
+    bool  (*viewer_get_is_music)();
 
     // ---- Texture access ----
     // Returns current texture pixel data (RGBA, CPU-side)
@@ -382,7 +394,7 @@ typedef struct IccHostApi {
     const char* (*get_config_dir)();
 
     // ---- Embedded resources ----
-    // Get embedded resource data by name (e.g., "icc.png" → returns PNG file bytes)
+    // Get embedded resource data by name (e.g., "icc.jpg" → returns JPEG file bytes)
     // Returns pointer to data (NOT to be freed by caller), sets *out_size.
     // Returns NULL if resource not found.
     const uint8_t* (*get_embedded_resource)(const char* name, int* out_size);
@@ -409,6 +421,13 @@ typedef struct IccHostApi {
     // ---- v5: Music cover overlay sync ----
     // Called by plugin after cover navigation to request host to sync overlay key + redraw.
     void (*sync_music_overlay)();
+
+    // ---- v5: Music cover label persistence ----
+    // Get the saved cover label for a music file (from .icc.json).
+    // Returns true if a saved label was found, fills buf. Returns false if no saved label.
+    bool (*get_music_cover_label)(const char* musicPath, char* buf, int bufSize);
+    // Set the current cover label for a music file (saved to .icc.json).
+    void (*set_music_cover_label)(const char* musicPath, const char* label);
 
 } IccHostApi;
 

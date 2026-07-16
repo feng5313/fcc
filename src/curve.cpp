@@ -469,6 +469,9 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
   for (const auto &[p, _] : imagePhysics)
     if (getDir(p) == dir)
       allFiles.insert(getFilename(p));
+  for (const auto &[p, _] : musicCoverLabels)
+    if (getDir(p) == dir)
+      allFiles.insert(getFilename(p));
 
   json root;
   root["images"] = json::object();
@@ -546,17 +549,40 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
       hasData = true;
     }
 
+    // music cover label (记住用户最后查看的封面)
+    auto mit = musicCoverLabels.find(fullImgPath);
+    if (mit != musicCoverLabels.end() && !mit->second.empty()) {
+      imgObj["music_cover_label"] = mit->second;
+      hasData = true;
+    }
+
     if (hasData)
       root["images"][fname] = imgObj;
   }
 
-  // 写文件 (fs::u8path 处理中文路径)
-  std::ofstream f(fs::u8path(jsonPath));
+  // 写文件 (使用 Windows wide string 处理中文路径)
+#ifdef _WIN32
+  {
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+    // 先清除隐藏属性，否则 ofstream 无法打开已有的 Hidden 文件
+    SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_NORMAL);
+    std::ofstream f(wpath);
+    if (!f) {
+      dbgPrint("[Overlay] saveToJson: FAILED to open %s (wide len=%d)\n", jsonPath.c_str(), wlen);
+      return;
+    }
+    f << root.dump(2);
+  }
+#else
+  std::ofstream f(jsonPath);
   if (!f) {
     dbgPrint("[Overlay] saveToJson: FAILED to open %s\n", jsonPath.c_str());
     return;
   }
   f << root.dump(2);
+#endif
   // 设置隐藏属性，避免在文件管理器中干扰用户
 #ifdef _WIN32
   SetFileAttributesW(fs::path(fs::u8path(jsonPath)).wstring().c_str(),
@@ -574,7 +600,17 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
   std::string jsonPath = getIccJsonPath(imagePath);
   std::string dir = getDir(imagePath);
 
-  std::ifstream f(fs::u8path(jsonPath));
+#ifdef _WIN32
+  std::ifstream f;
+  {
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+    f.open(wpath);
+  }
+#else
+  std::ifstream f(jsonPath);
+#endif
   if (!f)
     return;
 
@@ -677,6 +713,11 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
           imagePhysics[fullImgPath] = pp;
         }
       }
+    }
+
+    // music cover label
+    if (imgObj.contains("music_cover_label")) {
+      musicCoverLabels[fullImgPath] = imgObj["music_cover_label"].get<std::string>();
     }
   }
 }
@@ -886,7 +927,7 @@ void OverlayState::load(const std::string &imagePath) {
   undoStack.clear();
   redoStack.clear();
 
-  // 检查是否为内嵌封面 (overlay key含'#', 如 musicPath#CoverLabel 或 musicPath#icc.png)
+  // 检查是否为内嵌封面 (overlay key含'#', 如 musicPath#CoverLabel 或 musicPath#icc.jpg)
   bool isEmbedded = false;
   std::string embeddedLabel;
   {
@@ -904,12 +945,22 @@ void OverlayState::load(const std::string &imagePath) {
     {
       std::string jsonPath = getIccJsonPath(imagePath);
       std::string fname = getFilename(imagePath);
-      std::ifstream jf(fs::u8path(jsonPath));
+#ifdef _WIN32
+      std::ifstream jf;
+      {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+        std::wstring wpath(wlen - 1, 0);
+        MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+        jf.open(wpath);
+      }
+#else
+      std::ifstream jf(jsonPath);
+#endif
       if (jf) {
         json jroot;
         try { jf >> jroot; } catch(...) {}
         if (jroot.is_object() && jroot.contains("images") && jroot["images"].is_object()) {
-          // fname 形如 "song.mp3#icc.png"
+          // fname 形如 "song.mp3#icc.jpg"
           hasJsonData = jroot["images"].contains(fname);
         }
       }
@@ -926,11 +977,11 @@ void OverlayState::load(const std::string &imagePath) {
     const uint8_t *data = nullptr;
     size_t size = 0;
 
-    if (embeddedLabel == "icc.png") {
+    if (embeddedLabel == "icc.jpg") {
       // 程序内嵌 icc.jpg
       data = icc_embedded::jpgData();
       size = icc_embedded::jpgSize();
-      dbgPrint("[元数据] 内嵌icc.png: data=%p size=%zu\n", (void*)data, size);
+      dbgPrint("[元数据] 内嵌icc.jpg: data=%p size=%zu\n", (void*)data, size);
     } else {
       // 音乐文件内嵌封面 — 通过插件API获取当前封面的原始编码数据
       bool ok = music_cover_meta::getRawData(&data, &size);

@@ -167,6 +167,13 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     const char* cmd[] = {"loadfile", path.c_str(), nullptr};
     int err = mpv_command(m_mpv, cmd);
     if (err < 0) { dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err)); return false; }
+
+    // loop-file 是 mpv 的 file-local option：每次加载新文件时重置为 init() 中设置的默认值(inf)。
+    // 必须在 loadfile 后重新应用当前循环设置，否则列表循环模式下新歌曲会以 loop-file=inf 播放，
+    // 导致歌曲无限循环而非触发 EOF 切换下一首。
+    const char* loopVal = m_loop ? "inf" : "no";
+    mpv_set_property_string(m_mpv, "loop-file", loopVal);
+
     m_needRender.store(true); m_fileChanged = true;
     return true;
 }
@@ -182,7 +189,15 @@ static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
         if (event->event_id == MPV_EVENT_NONE) break;
         if (event->event_id == MPV_EVENT_FILE_LOADED) {
             fileLoaded = true;
-            if (pendingPause) { paused = true; int flag=1; mpv_set_property(mpv,"pause",MPV_FORMAT_FLAG,&flag); pendingPause=false; }
+            if (pendingPause) {
+                paused = true; int flag=1; mpv_set_property(mpv,"pause",MPV_FORMAT_FLAG,&flag); pendingPause=false;
+                dbgPrint("[视频] FILE_LOADED: 暂停播放 (pendingPause)\n");
+            } else {
+                // Explicitly unpause: when transitioning from keep-open EOF state,
+                // mpv may inherit the paused state. Force unpause to start playback.
+                paused = false; int flag=0; mpv_set_property(mpv,"pause",MPV_FORMAT_FLAG,&flag);
+                dbgPrint("[视频] FILE_LOADED: 强制取消暂停（确保新文件开始播放）\n");
+            }
         }
         else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
             videoReconfigured = true;

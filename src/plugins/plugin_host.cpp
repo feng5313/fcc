@@ -137,6 +137,7 @@ static int cb_config_get_int(const char* key) {
     if (strcmp(key, "sbIterations") == 0) return g_config.sbIterations;
     if (strcmp(key, "sbCollisionIterations") == 0) return g_config.sbCollisionIterations;
     if (strcmp(key, "sbClothMeshDivisions") == 0) return g_config.sbClothMeshDivisions;
+    if (strcmp(key, "music_cover_width") == 0) return g_config.musicCoverWidth;
     return 0;
 }
 static bool cb_config_get_bool(const char* key) {
@@ -160,9 +161,15 @@ static void cb_config_set_bool(const char* key, bool val) {
 // Viewer callbacks
 static float cb_viewer_get_scale() { return g_viewer.scale; }
 static void  cb_viewer_set_scale(float s) { g_viewer.targetScale = s; g_viewer.zoomAnimating = true; }
+static void  cb_viewer_set_scale_direct(float s) { g_viewer.scale = s; g_viewer.targetScale = s; g_viewer.zoomAnimating = false; }
 static float cb_viewer_get_offset_x() { return g_viewer.offsetX; }
 static float cb_viewer_get_offset_y() { return g_viewer.offsetY; }
-static void  cb_viewer_set_offset(float x, float y) { g_viewer.offsetX = x; g_viewer.offsetY = y; g_viewer.needsUpdate = true; }
+static void  cb_viewer_set_offset(float x, float y) {
+    g_viewer.offsetX = x; g_viewer.offsetY = y;
+    g_viewer.targetOffsetX = x; g_viewer.targetOffsetY = y;
+    g_viewer.offsetAnimating = false;
+    g_viewer.needsUpdate = true;
+}
 static int   cb_viewer_get_rotation() { return g_viewer.rotation; }
 static void  cb_viewer_set_rotation(int r) { g_viewer.rotation = r; g_viewer.needsUpdate = true; }
 static void  cb_viewer_get_screen_size(int* w, int* h) { *w = (int)g_viewer.screenW; *h = (int)g_viewer.screenH; }
@@ -174,6 +181,12 @@ static void  cb_viewer_navigate(int delta) {
         // Will be handled by main loop
     }
 }
+// Music display size control
+static void  cb_viewer_get_base_size(float* w, float* h) { *w = g_viewer.baseW; *h = g_viewer.baseH; }
+static void  cb_viewer_set_base_size(float w, float h) { g_viewer.baseW = w; g_viewer.baseH = h; g_viewer.needsUpdate = true; }
+static bool  cb_viewer_get_music_fullscreen() { return g_viewer.musicFullscreen; }
+static void  cb_viewer_set_music_fullscreen(bool fs) { g_viewer.musicFullscreen = fs; g_viewer.needsUpdate = true; }
+static bool  cb_viewer_get_is_music() { return g_viewer.isMusic; }
 
 // Texture callbacks
 static const uint8_t* cb_get_texture_pixels(int* w, int* h) {
@@ -722,7 +735,7 @@ static const char* cb_get_config_dir() {
 #include "../icc_jpg.h"
 static const uint8_t* cb_get_embedded_resource(const char* name, int* out_size) {
     if (!name) { if (out_size) *out_size = 0; return nullptr; }
-    if (strcmp(name, "icc.png") == 0) {
+    if (strcmp(name, "icc.jpg") == 0) {
         if (out_size) *out_size = (int)icc_jpg_size;
         return icc_jpg_data;
     }
@@ -755,6 +768,29 @@ static void cb_keybind_register_binding(const char* actionId, int inputType,
 static void cb_sync_music_overlay() {
     syncMusicOverlayKey();
     g_viewer.needsUpdate = true;
+}
+
+// ---- v5: Music cover label persistence ----
+#include "../curve.h"
+static bool cb_get_music_cover_label(const char* musicPath, char* buf, int bufSize) {
+    if (!musicPath || !buf || bufSize <= 0) return false;
+    std::string normPath = musicPath;
+    for (auto& c : normPath) if (c == '\\') c = '/';
+    auto it = g_overlay.musicCoverLabels.find(normPath);
+    if (it == g_overlay.musicCoverLabels.end() || it->second.empty()) return false;
+    strncpy(buf, it->second.c_str(), bufSize - 1);
+    buf[bufSize - 1] = 0;
+    return true;
+}
+static void cb_set_music_cover_label(const char* musicPath, const char* label) {
+    if (!musicPath || !label) return;
+    std::string normPath = musicPath;
+    for (auto& c : normPath) if (c == '\\') c = '/';
+    g_overlay.musicCoverLabels[normPath] = label;
+    // Persist: saveToJson rewrites entire .icc.json for the directory.
+    // Use the overlay key path if current (includes cover label), to also persist rotation.
+    // Otherwise save via the music path (falls to saveToJson for non-image files).
+    g_overlay.saveToJson(normPath);
 }
 
 // 全局访问器: 供 curve.cpp 读取当前音乐内嵌封面的原始编码数据
@@ -801,6 +837,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->config_set_bool = cb_config_set_bool;
     m_hostApi->viewer_get_scale = cb_viewer_get_scale;
     m_hostApi->viewer_set_scale = cb_viewer_set_scale;
+    m_hostApi->viewer_set_scale_direct = cb_viewer_set_scale_direct;
     m_hostApi->viewer_get_offset_x = cb_viewer_get_offset_x;
     m_hostApi->viewer_get_offset_y = cb_viewer_get_offset_y;
     m_hostApi->viewer_set_offset = cb_viewer_set_offset;
@@ -810,6 +847,11 @@ void PluginHost::buildHostApi() {
     m_hostApi->viewer_get_image_size = cb_viewer_get_image_size;
     m_hostApi->viewer_get_current_source = cb_viewer_get_current_source;
     m_hostApi->viewer_navigate = cb_viewer_navigate;
+    m_hostApi->viewer_get_base_size = cb_viewer_get_base_size;
+    m_hostApi->viewer_set_base_size = cb_viewer_set_base_size;
+    m_hostApi->viewer_get_music_fullscreen = cb_viewer_get_music_fullscreen;
+    m_hostApi->viewer_set_music_fullscreen = cb_viewer_set_music_fullscreen;
+    m_hostApi->viewer_get_is_music = cb_viewer_get_is_music;
     m_hostApi->get_texture_pixels = cb_get_texture_pixels;
     m_hostApi->upload_texture = cb_upload_texture;
     m_hostApi->free_texture = cb_free_texture;
@@ -940,6 +982,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->keybind_register_action = cb_keybind_register_action;
     m_hostApi->keybind_register_binding = cb_keybind_register_binding;
     m_hostApi->sync_music_overlay = cb_sync_music_overlay;
+    m_hostApi->get_music_cover_label = cb_get_music_cover_label;
+    m_hostApi->set_music_cover_label = cb_set_music_cover_label;
 }
 
 // ============================================================================

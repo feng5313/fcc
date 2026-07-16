@@ -11,7 +11,7 @@
 // Plugin logging via host API (defined in mpv_plugin_impl.cpp)
 void pluginLog(const char* fmt, ...);
 
-// Get embedded icc.png data from host (defined in mpv_plugin_impl.cpp)
+// Get embedded icc.jpg data from host (defined in mpv_plugin_impl.cpp)
 // Returns true if data available, fills outData/outSize
 bool getEmbeddedIccPng(const uint8_t** outData, int* outSize);
 
@@ -24,6 +24,9 @@ public:
     /// 导航到上/下一张封面，返回新索引
     int navigate(int direction);
 
+    /// 导航到指定标签的封面（用于恢复上次查看的封面），返回是否成功
+    bool navigateToLabel(const std::string& label);
+
     /// 重置（切歌时调用）
     void reset();
 
@@ -33,11 +36,14 @@ public:
     /// 总数
     int count() const { return (int)m_items.size(); }
 
+    /// 当前音乐文件路径
+    const std::string& lastPath() const { return m_lastPath; }
+
+    /// Build generation counter (increments on every successful build, not early-return)
+    uint32_t buildGen() const { return m_buildGen; }
+
     /// 当前标签
     const std::string& label() const;
-
-    /// 当前构建封面所用的音乐文件路径
-    const std::string& lastPath() const { return m_lastPath; }
 
     /// 当前是否为 MPV 默认封面（非覆盖项）
     bool isDefault() const { return m_idx == 0; }
@@ -49,7 +55,7 @@ public:
     const std::string& sourcePath() const;
 
     /// 获取当前封面的 RGBA 像素（已解码）
-    /// 返回 false 表示当前为默认项（主程序自行渲染 mpv/icc.png）
+    /// 返回 false 表示当前为默认项（主程序自行渲染 mpv/icc.jpg）
     /// 像素数据生命周期：在下一次 navigate/build/reset 之前有效
     bool getPixels(const uint8_t** outPx, int* outW, int* outH);
 
@@ -76,6 +82,7 @@ private:
     int m_idx = 0;
     std::string m_lastPath;
     std::string m_emptyLabel;
+    uint32_t m_buildGen = 0;
 
     void buildEmbedded(const std::string& musicPath);
     void buildDirectory(const std::string& musicPath);

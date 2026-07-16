@@ -331,6 +331,18 @@ void checkSoftBodyRebuild() {
   }
 
   if (needRebuild) {
+    // 立即清除GPU deform buffer，防止异步rebuild期间VS着色器
+    // 读取上一帧的物理变形数据导致乱模。
+    // 上传的平坦VBO提供正确的静止顶点位置，deform buffer清除后
+    // VS着色器会使用VBO位置而非旧的物理输出。
+#ifdef ICC_USE_DX11
+    if (s_gpuActive) {
+      s_gpuActive = false;
+      if (render::g_backend)
+        render::g_backend->setDeformBuffer(nullptr, 0);
+    }
+#endif
+
     // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从全图布料→混合)
     static size_t s_prevCurveCount = 0;
     bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);

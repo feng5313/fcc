@@ -69,8 +69,8 @@ void showImage(int idx) {
     v.rotAnimating = false;
     dbgPrint("[显示图片] idx=%d 旋转=%.0f 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
 
-    // 切换前保存当前视频/音乐播放位置
-    if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available() && !v.currentSource.empty()) {
+    // 切换前保存当前视频/音乐播放位置（音乐不保存，始终从头播放）
+    if ((v.isVideo || v.isAnimatedGif) && media::available() && !v.currentSource.empty()) {
         double pos = media::position();
         if (pos > 0) {
             v.videoPositions[v.currentSource] = pos;
@@ -79,6 +79,10 @@ void showImage(int idx) {
         v.videoPaused[v.currentSource] = media::isPaused();
         media::setPaused(true);
         dbgPrint("[显示图片] 已暂停视频音频 %s\n", v.currentSource.c_str());
+    }
+    // 音乐模式：暂停旧歌曲但不保存位置（始终从头播放）
+    if (v.isMusic && media::available() && !v.currentSource.empty()) {
+        media::setPaused(true);
     }
 
     bool isVideo = ImageList::isVideoFile(v.images.entry(idx).path);
@@ -93,13 +97,16 @@ void showImage(int idx) {
     if (isVideo || isGif || isMusic) {
         double startTime = -1.0;
         bool startPaused = false;
-        auto it = v.videoPositions.find(newSource);
-        if (it != v.videoPositions.end()) {
-            startTime = it->second;
-            dbgPrint("[显示图片] 续播 %s 从 %.2f\n", newSource.c_str(), startTime);
+        // 音乐模式：始终从头播放，不恢复上次位置
+        if (!isMusic) {
+            auto it = v.videoPositions.find(newSource);
+            if (it != v.videoPositions.end()) {
+                startTime = it->second;
+                dbgPrint("[显示图片] 续播 %s 从 %.2f\n", newSource.c_str(), startTime);
+            }
+            auto pit = v.videoPaused.find(newSource);
+            if (pit != v.videoPaused.end()) startPaused = pit->second;
         }
-        auto pit = v.videoPaused.find(newSource);
-        if (pit != v.videoPaused.end()) startPaused = pit->second;
 
         // 检查MPV插件是否已加载完成
         if (!plugins().mpvAvailable()) {
@@ -254,7 +261,7 @@ void showImageSkipSmall(int direction) {
 // 音乐模式下根据封面类型同步 overlay key：
 // - DIRECTORY_FILE (外部图片): 使用图片实际路径 → 线框读写图片元数据，与图片模式一致
 // - EMBEDDED (内嵌封面): 使用 musicPath#CoverLabel → 线框存在 .icc.json
-// - DEFAULT (icc.png): 使用 musicPath#icc.png → 线框存在 .icc.json
+// - DEFAULT (icc.jpg): 使用 musicPath#icc.jpg → 线框存在 .icc.json
 // 返回 true 表示 overlay key 发生了变化（调用方据此决定是否 setCurrentImage）
 static std::string computeMusicOverlayKey() {
     if (!g_viewer.isMusic || !media::available() || !media::musicCoverAvailable())
@@ -275,6 +282,16 @@ void syncMusicOverlayKey() {
     if (g_overlay.currentImage != normKey) {
         g_overlay.setCurrentImage(newKey);
     }
+    // 音乐模式下：切换封面后应用旋转状态（每个封面可有独立旋转）
+    // overlay key 包含封面标签（如 song.mp3#Cover 1），旋转已从 .icc.json 加载
+    if (g_viewer.isMusic) {
+        auto it = g_viewer.imageRotations.find(normKey);
+        int rot = (it != g_viewer.imageRotations.end()) ? it->second : 0;
+        g_viewer.rotation = (float)rot;
+        g_viewer.rotAnimTarget = (float)rot;
+        g_viewer.rotAnimStartRot = (float)rot;
+        g_viewer.rotAnimating = false;
+    }
 }
 
 void navigateMusicCover(int direction) {
@@ -284,6 +301,13 @@ void navigateMusicCover(int direction) {
     int count = media::musicCoverCount();
     if (count > 1) {
         media::musicCoverNavigate(direction);
+        // 保存当前封面标签到 .icc.json
+        if (!g_viewer.currentSource.empty()) {
+            std::string normPath = g_viewer.currentSource;
+            for (auto& c : normPath) if (c == '\\') c = '/';
+            g_overlay.musicCoverLabels[normPath] = media::musicCoverLabel();
+            g_overlay.saveToJson(normPath);
+        }
         syncMusicOverlayKey();
         g_viewer.needsUpdate = true;
     }
