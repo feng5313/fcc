@@ -6,7 +6,7 @@
 #include "video_control_panel.h"
 #include "viewer.h"
 #include "config.h"
-#include "video_player.h"
+#include "media_api.h"
 #include "image_ops.h"
 #include "image_list.h"
 #include "platform_win32.h"
@@ -277,7 +277,7 @@ static void toggleFS(){
 
 bool renderVideoControlPanel() {
     auto& v=g_viewer;
-    bool isMedia=(v.isVideo||v.isAnimatedGif)&&v.videoPlayer;
+    bool isMedia=(v.isVideo||v.isAnimatedGif)&&media::available();
     if(!isMedia){s_alpha=0;s_loopApplied=false;s_popupRectValid=false;return false;}
     // 注：s_anyPopupPrev 不在这里重置，因为需要保证 Begin/End 执行来关闭弹出框
     // 重置弹出框跟踪（在渲染过程中重新设置）
@@ -285,15 +285,15 @@ bool renderVideoControlPanel() {
 
     // 首次加载视频时应用默认循环模式（文件循环）
     if(!s_loopApplied){
-        v.videoPlayer->setLoop(s_loopMode==1);
+        media::setLoop(s_loopMode==1);
         s_loopApplied=true;
     }
 
     // 列表循环模式：视频结束时自动跳到下一个视频（跳过图片）
     if(s_loopMode==2){
-        double dur=v.videoPlayer->duration();
-        double pos=v.videoPlayer->position();
-        if(dur>0 && pos>=dur-0.1 && !v.videoPlayer->isPaused()){
+        double dur=media::duration();
+        double pos=media::position();
+        if(dur>0 && pos>=dur-0.1 && !media::isPaused()){
             dbgPrint("[面板] 列表循环：视频结束，跳到下一个视频\n");
             // 找下一个视频文件（跳过图片）
             int n=(int)v.images.size();
@@ -309,10 +309,10 @@ bool renderVideoControlPanel() {
     }
     // 不循环模式：视频结束时暂停在最后一帧
     if(s_loopMode==0){
-        double dur=v.videoPlayer->duration();
-        double pos=v.videoPlayer->position();
-        if(dur>0 && pos>=dur-0.1 && !v.videoPlayer->isPaused()){
-            v.videoPlayer->setPaused(true);
+        double dur=media::duration();
+        double pos=media::position();
+        if(dur>0 && pos>=dur-0.1 && !media::isPaused()){
+            media::setPaused(true);
         }
     }
 
@@ -402,8 +402,8 @@ bool renderVideoControlPanel() {
     float progW=panelW-progPad*2;
 
     // 修复闪烁：seek后保持显示seekTarget直到position()追上
-    double dur=v.videoPlayer->duration();
-    double realPos=v.videoPlayer->position();
+    double dur=media::duration();
+    double realPos=media::position();
     double curPos;
     if(s_seeking){
         curPos=s_seekTarget;
@@ -423,7 +423,7 @@ bool renderVideoControlPanel() {
         s_seeking=true; s_seekTarget=seekVal; setPanelResident(v);
     }
     if(s_seeking&&!ImGui::IsMouseDown(ImGuiMouseButton_Left)){
-        v.videoPlayer->seek(s_seekTarget);
+        media::seek(s_seekTarget);
         s_seeking=false;
         s_seekHoldFrames=10;
         v.needsUpdate=true;
@@ -442,7 +442,7 @@ bool renderVideoControlPanel() {
     float fontVer  = std::round(fontBase * 0.857f);
 
     float gap=2;
-    bool paused=v.videoPlayer->isPaused();
+    bool paused=media::isPaused();
 
     // ── 应用名+版本号（面板左侧，参照信息栏样式）──
     std::string langCode = I18n::instance().currentLanguageCode();
@@ -478,17 +478,17 @@ bool renderVideoControlPanel() {
     float fs2=fs;
 
     // 获取轨道信息
-    auto tracks = v.videoPlayer->getTracks();
+    auto tracks = media::getTracks();
     int subCount=0, audioCount=0;
     for(auto& t: tracks){
         if(strcmp(t.type,"sub")==0) subCount++;
         else if(strcmp(t.type,"audio")==0) audioCount++;
     }
-    int audioCh = v.videoPlayer->getAudioChannels();
+    int audioCh = media::getAudioChannels();
     bool hasMultiChannel = (audioCh > 2);
-    std::string curChMode = v.videoPlayer->getAudioChannelMode();
-    int curAid = v.videoPlayer->getAid();
-    int curSid = v.videoPlayer->getSid();
+    std::string curChMode = media::getAudioChannelMode();
+    int curAid = media::getAid();
+    int curSid = media::getSid();
 
     char subLabel[80];
     if(curSid<=0) snprintf(subLabel,sizeof(subLabel),_("字幕: 关闭"));
@@ -620,18 +620,18 @@ bool renderVideoControlPanel() {
 
     if(showPrevNext) DO_BTN("##vp",IC_Prev,showImageSkipSmall(-1))
     if(showRwFf) {
-        DO_BTN("##vr",IC_RW,v.videoPlayer->seekRelative(-5.0))
-        DO_BTN("##vfb",IC_FB,v.videoPlayer->frameStep(false))
+        DO_BTN("##vr",IC_RW,media::seekRelative(-5.0))
+        DO_BTN("##vfb",IC_FB,media::frameStep(false))
     }
     // 播放/暂停
     if(showPlay) {
     ImGui::SetCursorScreenPos({curX,btnY});
-     if(iconBtn("##vpl",paused?IC_Play:IC_Pause,{pbS,pbS},a,paused)){v.videoPlayer->togglePause();v.needsUpdate=true;setPanelResident(v);}
+     if(iconBtn("##vpl",paused?IC_Play:IC_Pause,{pbS,pbS},a,paused)){media::togglePause();v.needsUpdate=true;setPanelResident(v);}
      curX+=pbS+gap;
     }
     if(showRwFf) {
-        DO_BTN("##vfd",IC_FD,v.videoPlayer->frameStep(true))
-        DO_BTN("##vff",IC_FF,v.videoPlayer->seekRelative(5.0))
+        DO_BTN("##vfd",IC_FD,media::frameStep(true))
+        DO_BTN("##vff",IC_FF,media::seekRelative(5.0))
     }
     if(showPrevNext) DO_BTN("##vn",IC_Next,showImageSkipSmall(1))
 
@@ -646,7 +646,7 @@ bool renderVideoControlPanel() {
     if(showSpeed)
     {static const double sp[]={0.25,0.5,0.75,1.0,1.25,1.5,2.0,3.0,4.0};
      static const char* sl[]={"0.25x","0.50x","0.75x","1.00x","1.25x","1.50x","2.00x","3.00x","4.00x"};
-     double cur=v.videoPlayer->speed(); int si=3;
+     double cur=media::speed(); int si=3;
      for(int i=0;i<9;i++)if(std::abs(cur-sp[i])<0.01){si=i;break;}
      ImVec2 ssz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,sl[si]);
      ImGuiID sgid=ImGui::GetID("##vspd");
@@ -680,7 +680,7 @@ bool renderVideoControlPanel() {
                   ImVec2 itsz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,sl[i]);
                   ImU32 icol=(i==si)?IM_COL32(255,255,255,a):IM_COL32(190,190,200,a);
                   idl->AddText(font,fs2spd,{ibb.Min.x+(spdBtnW-itsz.x)*0.5f,ibb.Min.y+itemH*0.5f-itsz.y*0.5f},icol,sl[i]);
-                  if(iclicked){v.videoPlayer->setSpeed(sp[i]);v.needsUpdate=true;ImGui::CloseCurrentPopup();setPanelResident(v);}
+                  if(iclicked){media::setSpeed(sp[i]);v.needsUpdate=true;ImGui::CloseCurrentPopup();setPanelResident(v);}
               }
           }
           ImGui::EndPopup();
@@ -694,7 +694,7 @@ bool renderVideoControlPanel() {
      ImGui::SetCursorScreenPos({curX,btnY});
      if(iconBtn("##vlp",loopIc,{btnS,btnS},a,(s_loopMode>0))){
          s_loopMode=(s_loopMode+1)%3;
-         v.videoPlayer->setLoop(s_loopMode==1);
+         media::setLoop(s_loopMode==1);
          v.needsUpdate=true;setPanelResident(v);
      }
      curX+=btnS+gap;
@@ -766,7 +766,7 @@ bool renderVideoControlPanel() {
                ImVec2 o2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,offTxt);
                i2dl->AddText(font,fs2,{ib2.Min.x+(popW2-o2s.x)*0.5f,ib2.Min.y+itemH2*0.5f-o2s.y*0.5f},
                    curSid<=0?IM_COL32(255,255,255,a):txtCol,offTxt);
-               if(c2){v.videoPlayer->setSid(0);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
+               if(c2){media::setSid(0);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
            }}
           for(auto& t: tracks){ if(strcmp(t.type,"sub")!=0) continue;
               ImVec2 ip2=ImGui::GetCursorScreenPos(); ImRect ib2(ip2,{ip2.x+popW2,ip2.y+itemH2});
@@ -784,7 +784,7 @@ bool renderVideoControlPanel() {
                   ImVec2 l2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,label);
                   i2dl->AddText(font,fs2,{ib2.Min.x+5,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
                       t.selected?IM_COL32(255,255,255,a):txtCol,label);
-                  if(c2){v.videoPlayer->setSid(t.id);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
+                  if(c2){media::setSid(t.id);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
               }
           }
           ImGui::EndPopup();
@@ -830,7 +830,7 @@ bool renderVideoControlPanel() {
                   ImVec2 l2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,label);
                   i2dl->AddText(font,fs2,{ib2.Min.x+5,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
                       t.selected?IM_COL32(255,255,255,a):txtCol,label);
-                  if(c2){v.videoPlayer->setAid(t.id);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
+                  if(c2){media::setAid(t.id);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
               }
           }
           ImGui::EndPopup();
@@ -875,7 +875,7 @@ bool renderVideoControlPanel() {
                   ImVec2 l2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,chLabels[i]);
                   i2dl->AddText(font,fs2,{ib2.Min.x+(80-l2s.x)*0.5f,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
                       isCur?IM_COL32(255,255,255,a):txtCol,chLabels[i]);
-                  if(c2){v.videoPlayer->setAudioChannels(chModes[i]);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
+                  if(c2){media::setAudioChannels(chModes[i]);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
               }
           }
           ImGui::EndPopup();
@@ -888,8 +888,8 @@ bool renderVideoControlPanel() {
     if(showMute) {
      ImGui::SetCursorScreenPos({curX,btnY});
      if(iconBtn("##vmute",(v.videoVolume==0)?IC_Mute:IC_Volume,{pbS,pbS},a,(v.videoVolume==0))) {
-         if(v.videoVolume>0){v.videoVolume=0;v.videoPlayer->setVolume(0);}
-         else{v.videoVolume=50;v.videoPlayer->setVolume(50);}
+         if(v.videoVolume>0){v.videoVolume=0;media::setVolume(0);}
+         else{v.videoVolume=50;media::setVolume(50);}
          v.needsUpdate=true;setPanelResident(v);
      }
      curX+=pbS+gap;
@@ -898,7 +898,7 @@ bool renderVideoControlPanel() {
      ImGui::SetCursorScreenPos({curX,btnY});
      {int newVol=-1;
       volTri("##vt",{volW,pbS},v.videoVolume,a,&newVol);
-      if(newVol>=0){v.videoVolume=newVol;v.videoPlayer->setVolume(newVol);v.needsUpdate=true;setPanelResident(v);}}
+      if(newVol>=0){v.videoVolume=newVol;media::setVolume(newVol);v.needsUpdate=true;setPanelResident(v);}}
      curX+=volW+gap;
     }
     if(showFS) {

@@ -10,6 +10,7 @@
 #include "gl_helpers.h"
 
 #include "plugins/plugin_host.h"
+#include "media_api.h"
 #include "video_control_panel.h"
 #include "music_control_panel.h"
 #include "settings_ui.h"
@@ -266,19 +267,19 @@ void renderFrame() {
         char volStr[32] = "";
         if (v.isVideo) { typeTag = _(" [视频]"); }
         else if (v.isAnimatedGif) { typeTag = _(" [动图]"); }
-        if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer && v.videoPlayer->hasAudio()) {
+        if ((v.isVideo || v.isAnimatedGif) && media::available() && media::hasAudio()) {
             snprintf(volStr, sizeof(volStr), _("  音量:%d%%"), v.videoVolume);
         }
         char posStr[64] = "";
-        if ((v.isVideo || v.isAnimatedGif) && v.videoPlayer) {
-            double pos = v.videoPlayer->position();
-            double dur = v.videoPlayer->duration();
+        if ((v.isVideo || v.isAnimatedGif) && media::available()) {
+            double pos = media::position();
+            double dur = media::duration();
             if (dur > 0) {
                 int pct = (int)(pos / dur * 100);
                 if (pct < 0) pct = 0; if (pct > 100) pct = 100;
                 snprintf(posStr, sizeof(posStr), _("  %.1f/%.1f秒 (%d%%)"), pos, dur, pct);
             }
-            double spd = v.videoPlayer->speed();
+            double spd = media::speed();
             if (std::abs(spd - 1.0) > 0.01) {
                 char spdStr[32]; snprintf(spdStr, sizeof(spdStr), _("  速度:%.0f%%"), spd * 100);
                 strcat(posStr, spdStr);
@@ -510,10 +511,10 @@ void invalidateMusicCoverTexture() {
 // DX11 模式: 软件渲染 + 纹理上传
 void renderVideoFrame() {
     auto& v = g_viewer;
-    if (!v.videoPlayer || (!v.isVideo && !v.isAnimatedGif && !v.isMusic)) return;
+    if (!media::available() || (!v.isVideo && !v.isAnimatedGif && !v.isMusic)) return;
 
-    int vw = v.videoPlayer->frameW();
-    int vh = v.videoPlayer->frameH();
+    int vw = media::frameW();
+    int vh = media::frameH();
 
     // 渲染分辨率：使用帧原始尺寸（音乐封面也用原始分辨率，放大可见细节）
     int renderW, renderH;
@@ -564,7 +565,7 @@ void renderVideoFrame() {
 
     bool frameRendered = false;
     try {
-        frameRendered = v.videoPlayer->renderToSW(s_swPixels.data(), renderW, renderH);
+        frameRendered = media::renderToSW(s_swPixels.data(), renderW, renderH);
     } catch (const std::exception& e) {
         dbgPrint("[视频] renderToSW 异常(已捕获): %s\n", e.what());
     } catch (...) {
@@ -610,7 +611,7 @@ void renderVideoFrame() {
             // mpv暂停无新帧，但已有封面纹理：保持使用
             v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
             v.needsUpdate = true;
-        } else if (!s_musicHasCover && v.videoPlayer->duration() > 0
+        } else if (!s_musicHasCover && media::duration() > 0
                    && (v.currentTime - s_musicLoadTime) > 2.0) {
             // 宽限期2秒后仍无封面帧 → 显示内联 icc.png
             // mpv异步加载：duration先到，封面帧后到，需等待
@@ -625,10 +626,10 @@ void invalidateMusicCoverTexture() {
 }
 void renderVideoFrame() {
     auto& v = g_viewer;
-    if (!v.videoPlayer || (!v.isVideo && !v.isAnimatedGif && !v.isMusic)) return;
+    if (!media::available() || (!v.isVideo && !v.isAnimatedGif && !v.isMusic)) return;
 
-    int vw = v.videoPlayer->frameW();
-    int vh = v.videoPlayer->frameH();
+    int vw = media::frameW();
+    int vh = media::frameH();
 
     // 渲染分辨率：使用帧原始尺寸（音乐封面也用原始分辨率）
     int renderW, renderH;
@@ -680,7 +681,7 @@ void renderVideoFrame() {
         renderTex = stagingTex; renderFbo = stagingFbo;
     }
 
-    bool frameRendered = v.videoPlayer->renderToFBO(renderFbo, renderW, renderH);
+    bool frameRendered = media::renderToFBO(renderFbo, renderW, renderH);
 
     // 音乐模式特殊处理：封面帧只渲染一次，之后不再覆盖
     static std::string s_musicCoverSourceGL;
@@ -728,7 +729,7 @@ void renderVideoFrame() {
             if (s_musicHasCoverGL && s_videoTex != 0) {
                 v.textureId = (ImTextureID)(intptr_t)s_videoTex;
                 v.needsUpdate = true;
-            } else if (!s_musicHasCoverGL && v.videoPlayer->duration() > 0) {
+            } else if (!s_musicHasCoverGL && media::duration() > 0) {
                 setMusicDefaultDisplay(v);
             }
         }

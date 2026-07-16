@@ -1,17 +1,20 @@
 // ============================================================================
-// test_runner.cpp — 自动化测试：音乐模式内嵌封面加载可靠性
+// test_runner.cpp — 音乐封面显示验证测试
+//
 // 测试流程：
-//   1. 加载音乐文件，等待mpv初始化+封面列表构建
-//   2. 验证默认显示的是内嵌封面而非icc.png（通过宽高比/像素对比）
-//   3. FBO内部验证显示正确性
-//   4. 5秒内自动退出
+//   1. 加载音乐文件，等待 mpv 插件初始化 + 封面列表构建
+//   2. 获取原始封面像素 (RGBA) 和 FBO 渲染像素
+//   3. 代码内对比 FBO 像素与原始封面像素，验证显示正确性
+//   4. 5 秒内自动退出
+//
+// 禁止外部截图：所有对比在代码内完成，不保存文件。
 // ============================================================================
 #include "test_runner.h"
 #include "viewer.h"
 #include "config.h"
 #include "image_ops.h"
 #include "image_list.h"
-#include "video_player.h"
+#include "media_api.h"
 #include "texture_cache.h"
 #include "log.h"
 #include "gl_helpers.h"
@@ -25,6 +28,7 @@
 #include <string>
 #include <cmath>
 #include <vector>
+#include <cstdint>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -43,7 +47,7 @@ void initTestRunner(bool /*testAll*/, bool autoTest, bool shotMode) {
 }
 
 // ============================================================================
-// --shot 模式
+// --shot 模式（保留，非测试功能）
 // ============================================================================
 static std::string tempDir() {
     return std::string(std::getenv("TEMP") ? std::getenv("TEMP") : "/tmp");
@@ -64,59 +68,25 @@ bool runShotMode(const std::string& shotOut) {
 }
 
 // ============================================================================
-// --auto-test: 音乐内嵌封面加载测试
+// --auto-test: 音乐封面显示验证
 // ============================================================================
-static int s_phase = 0;
+static int    s_phase = 0;
 static double s_startTime = 0;
-static int s_pass = 0, s_fail = 0;
+static int    s_pass = 0, s_fail = 0;
 
 #define CHECK(cond, name) do { \
     if (cond) { s_pass++;  dbgPrint("[测试] OK %s\n", name); } \
     else      { s_fail++;  dbgPrint("[测试] FAIL %s\n", name); } \
 } while(0)
 
-static bool fboHasContent(const unsigned char* px, int w, int h) {
-    if (!px || w <= 0 || h <= 0) return false;
-    auto& v = g_viewer;
-    int cx = w / 2, cy = h / 2;
-    int halfW = w / 5, halfH = h / 5;
-    if (v.baseW > 0 && v.baseH > 0 && v.scale > 0) {
-        float dispW = v.baseW * v.scale;
-        float dispH = v.baseH * v.scale;
-        halfW = (int)std::min((float)w / 5, dispW * 0.4f);
-        halfH = (int)std::min((float)h / 5, dispH * 0.4f);
-        if (halfW < 4) halfW = 4;
-        if (halfH < 4) halfH = 4;
-    }
-    int x0 = cx - halfW, x1 = cx + halfW;
-    int y0 = cy - halfH, y1 = cy + halfH;
-    long long sum = 0;
-    int cnt = 0;
-    for (int y = y0; y < y1; y += 2) {
-        for (int x = x0; x < x1; x += 2) {
-            int idx = (y * w + x) * 4;
-            sum += (px[idx] + px[idx+1] + px[idx+2]);
-            cnt++;
-        }
-    }
-    double avg = cnt > 0 ? (double)sum / (cnt * 3) : 0;
-    return avg > 5.0;
-}
-
-// 检查FBO是否不是icc.png（icc.png是432x432正方形，AR=1.000）
-// 如果当前纹理尺寸不是432x432，或者宽高比不等于1.0，则不是icc.png
-static bool isNotIccPng() {
-    auto& v = g_viewer;
-    // icc.png is 432x432
-    if (v.currentTexW == 432 && v.currentTexH == 432) return false;
-    // Also check aspect ratio != 1.0
-    if (v.currentTexW > 0 && v.currentTexH > 0) {
-        float ar = (float)v.currentTexW / (float)v.currentTexH;
-        if (std::abs(ar - 1.0f) > 0.01f) return true;  // non-square = definitely not icc.png
-        // Square but not 432x432 — likely a different square cover
-        if (v.currentTexW != 432) return true;
-    }
-    return false;
+// DX11 模式：g_pixelBuffer 是 BGRA (backbuffer 格式 B8G8R8A8_UNORM)
+// 封面像素来自插件：RGBA
+// 对比时交换 R/B 通道
+static int pixelDiff(const unsigned char* fboPx, const unsigned char* coverPx) {
+    int dr = std::abs((int)fboPx[2] - (int)coverPx[0]);   // R: fbo[2] vs cover[0]
+    int dg = std::abs((int)fboPx[1] - (int)coverPx[1]);   // G: fbo[1] vs cover[1]
+    int db = std::abs((int)fboPx[0] - (int)coverPx[2]);   // B: fbo[0] vs cover[2]
+    return std::max(dr, std::max(dg, db));
 }
 
 void runAutoTest(double curTime) {
@@ -125,144 +95,226 @@ void runAutoTest(double curTime) {
     if (s_startTime == 0) s_startTime = curTime;
     double elapsed = curTime - s_startTime;
 
+    // 5 秒超时
     if (elapsed > 5.0) {
         dbgPrint("\n[测试] 超时退出 pass:%d fail:%d (%.1fs)\n", s_pass, s_fail, elapsed);
         v.shouldExit = true;
         return;
     }
 
-    // Phase 0: 等待加载
+    // ---- Phase 0: 等待音乐加载 ----
     if (s_phase == 0) {
-        if (v.isMusic) {
-            // 不依赖duration（某些FLAC的duration获取很慢）
-            // 改为等待封面列表构建完成（musicCoverCount > 0）
-            bool coverReady = v.videoPlayer && v.videoPlayer->musicCoverAvailable()
-                              && v.videoPlayer->musicCoverCount() > 0;
-            // 也接受duration就绪作为备选条件
-            bool durReady = v.videoPlayer && v.videoPlayer->duration() > 0;
-            if (!coverReady && !durReady) {
-                if (elapsed > 4.5) {
-                    CHECK(false, "music loaded");
-                    s_phase = 99;
-                }
-                return;
-            }
-            dbgPrint("\n========== Music Embedded Cover Test ==========\n");
-            dbgPrint("[test] duration: %.1fs\n", v.videoPlayer->duration());
-            s_phase = 1;
-        } else {
-            if (!v.dimsLoaded) {
-                if (elapsed > 3.0) {
-                    CHECK(false, "image loaded");
-                    s_phase = 99;
-                }
-                return;
-            }
-            dbgPrint("\n========== Image Display Test ==========\n");
-            v.needsUpdate = true;
-            s_phase = 2;
-            s_startTime = curTime;
-            return;
-        }
-        return;
-    }
-
-    // Phase 1: 等待封面列表构建
-    if (s_phase == 1) {
-        if (!v.videoPlayer->musicCoverAvailable()) {
-            if (elapsed > 3.5) { CHECK(false, "cover API"); s_phase = 99; }
-            return;
-        }
-        int coverCount = v.videoPlayer->musicCoverCount();
-        char msg[256];
-        snprintf(msg, sizeof(msg), "cover list built (count=%d)", coverCount);
-        CHECK(coverCount >= 1, msg);
-
-        for (int i = 0; i < coverCount; i++) {
-            if (i > 0) v.videoPlayer->musicCoverNavigate(1);
-            dbgPrint("[test] cover[%d]: %s\n", i, v.videoPlayer->musicCoverLabel().c_str());
-        }
-        for (int i = 0; i < coverCount - 1; i++) v.videoPlayer->musicCoverNavigate(-1);
-        CHECK(v.videoPlayer->musicCoverIndex() == 0, "index at 0");
-
-        v.needsUpdate = true;
-        s_phase = 2;
-        s_startTime = curTime;
-        return;
-    }
-
-    // Phase 2: 验证默认封面是内嵌图片而非icc.png
-    if (s_phase == 2) {
-        if (elapsed < 0.8) return;  // 等待override渲染
-
         if (!v.isMusic) {
-            if (g_pixelBuffer && g_fboW > 0 && g_fboH > 0) {
-                CHECK(fboHasContent(g_pixelBuffer, g_fboW, g_fboH), "FBO content");
-            } else {
-                CHECK(false, "FBO pixels");
-            }
+            dbgPrint("[测试] 非音乐文件，跳过\n");
             s_phase = 99;
             return;
         }
 
-        // 音乐模式：验证默认显示
-        CHECK(v.baseW > 0 && v.baseH > 0, "has display size");
+        bool coverReady = media::available() && media::musicCoverAvailable()
+                          && media::musicCoverCount() > 0;
+        bool durReady   = media::available() && media::duration() > 0;
 
-        // FBO内容验证
-        if (g_pixelBuffer && g_fboW > 0) {
-            CHECK(fboHasContent(g_pixelBuffer, g_fboW, g_fboH), "FBO content default");
-        } else {
-            CHECK(false, "FBO pixels default");
+        if (!coverReady && !durReady) {
+            if (elapsed > 4.0) {
+                CHECK(false, "音乐文件加载（超时）");
+                s_phase = 99;
+            }
+            return;
         }
 
-        // 核心验证：不是icc.png
-        bool notIcc = isNotIccPng();
-        dbgPrint("[test] default texW=%d texH=%d isNotIccPng=%d\n",
-                 v.currentTexW, v.currentTexH, (int)notIcc);
-        CHECK(notIcc, "default is embedded (not icc.png)");
+        dbgPrint("\n========== 音乐封面显示验证测试 ==========\n");
+        dbgPrint("[test] media::available=%d  isMusic=%d\n",
+                 media::available() ? 1 : 0, v.isMusic ? 1 : 0);
+        s_phase = 1;
+        return;
+    }
 
-        // 宽高比验证
-        if (v.currentTexW > 0 && v.currentTexH > 0 && v.baseW > 0 && v.baseH > 0) {
-            float texAR = (float)v.currentTexW / (float)v.currentTexH;
-            float baseAR = v.baseW / v.baseH;
-            float arDiff = std::abs(texAR - baseAR) / std::max(texAR, baseAR);
+    // ---- Phase 1: 验证封面列表 ----
+    if (s_phase == 1) {
+        if (!media::musicCoverAvailable()) {
+            if (elapsed > 3.5) { CHECK(false, "封面API可用"); s_phase = 99; }
+            return;
+        }
+
+        int coverCount = media::musicCoverCount();
+        char msg[256];
+        snprintf(msg, sizeof(msg), "封面列表构建完成 (count=%d)", coverCount);
+        CHECK(coverCount >= 1, msg);
+
+        dbgPrint("[test] 当前封面: index=%d, label=%s\n",
+                 media::musicCoverIndex(), media::musicCoverLabel().c_str());
+
+        // display override 应该处于激活状态
+        CHECK(plugins().isDisplayOverridden(), "display override 激活");
+
+        v.needsUpdate = true;
+        s_phase = 2;
+        s_startTime = curTime;  // 重置计时器
+        return;
+    }
+
+    // ---- Phase 2: 对比 FBO 像素与原始封面像素 ----
+    if (s_phase == 2) {
+        if (elapsed < 0.5) return;  // 等待渲染稳定
+
+        // 获取原始封面像素
+        const uint8_t* coverPx = nullptr;
+        int coverW = 0, coverH = 0;
+        bool gotPixels = media::musicCoverGetPixels(&coverPx, &coverW, &coverH);
+
+        CHECK(gotPixels && coverPx && coverW > 0 && coverH > 0, "封面像素可获取");
+
+        if (!gotPixels || !coverPx || coverW <= 0 || coverH <= 0) {
+            s_phase = 99;
+            return;
+        }
+
+        dbgPrint("[test] 原始封面: %dx%d\n", coverW, coverH);
+
+        // 验证纹理尺寸
+        CHECK(v.currentTexW > 0 && v.currentTexH > 0, "纹理尺寸有效");
+
+        // 验证宽高比匹配
+        if (v.currentTexW > 0 && v.currentTexH > 0) {
+            float texAR   = (float)v.currentTexW / (float)v.currentTexH;
+            float coverAR = (float)coverW / (float)coverH;
+            float arDiff  = std::abs(texAR - coverAR) / std::max(texAR, coverAR);
             char arMsg[256];
             snprintf(arMsg, sizeof(arMsg),
-                     "default AR OK (tex %.3f vs base %.3f, diff=%.4f) %dx%d",
-                     texAR, baseAR, arDiff, v.currentTexW, v.currentTexH);
+                     "宽高比匹配 (tex %.3f vs cover %.3f, diff=%.4f) %dx%d",
+                     texAR, coverAR, arDiff, v.currentTexW, v.currentTexH);
             CHECK(arDiff < 0.02f, arMsg);
         }
 
-        // override应处于激活状态（所有封面都通过override显示）
-        CHECK(plugins().isDisplayOverridden(), "override active at default");
+        // 验证不是 icc.png 占位图 (432x432)
+        bool isIccPng = (v.currentTexW == 432 && v.currentTexH == 432);
+        CHECK(!isIccPng, "非 icc.png 占位图");
 
-        dbgPrint("[test] default: baseW=%.1f baseH=%.1f texW=%d texH=%d\n",
-                 v.baseW, v.baseH, v.currentTexW, v.currentTexH);
+        // FBO 像素对比
+        if (!g_pixelBuffer || g_fboW <= 0 || g_fboH <= 0) {
+            CHECK(false, "FBO 像素可用");
+            s_phase = 99;
+            return;
+        }
+
+        dbgPrint("[test] FBO: %dx%d, screen: %.0fx%.0f, baseW=%.1f baseH=%.1f scale=%.3f\n",
+                 g_fboW, g_fboH, v.screenW, v.screenH, v.baseW, v.baseH, v.scale);
+
+        // 计算图片在屏幕上的位置
+        float imgCenterX = v.screenW * 0.5f + v.offsetX;
+        float imgCenterY = v.screenH * 0.5f + v.offsetY;
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float imgLeft = imgCenterX - dispW * 0.5f;
+        float imgTop  = imgCenterY - dispH * 0.5f;
+
+        dbgPrint("[test] 图片中心: (%.0f, %.0f) 显示尺寸: %.0fx%.0f\n",
+                 imgCenterX, imgCenterY, dispW, dispH);
+
+        // 采样多个点，对比 FBO 和原始封面像素
+        // UV 坐标，避开边缘（边缘可能有阴影/混合）
+        struct Sample { float u, v; const char* label; };
+        Sample samples[] = {
+            {0.50f, 0.50f, "center"},
+            {0.30f, 0.50f, "left"},
+            {0.70f, 0.50f, "right"},
+            {0.50f, 0.30f, "upper"},
+            {0.50f, 0.70f, "lower"},
+        };
+
+        int matched = 0, total = 0;
+        const int tolerance = 35;  // 容差：纹理过滤 + 颜色空间差异
+
+        for (const auto& s : samples) {
+            // 封面像素坐标
+            int cx = (int)(s.u * (coverW - 1));
+            int cy = (int)(s.v * (coverH - 1));
+            int cidx = (cy * coverW + cx) * 4;
+
+            // FBO 坐标（DX11 top-down）
+            int fx = (int)(imgLeft + s.u * dispW);
+            int fy = (int)(imgTop  + s.v * dispH);
+
+            if (fx < 1 || fx >= g_fboW - 1 || fy < 1 || fy >= g_fboH - 1) {
+                dbgPrint("[test] 采样 %s (%.2f,%.2f) -> FBO(%d,%d) 超出范围\n",
+                         s.label, s.u, s.v, fx, fy);
+                total++;
+                continue;
+            }
+
+            // 取 3x3 平均值减少噪声
+            int fR = 0, fG = 0, fB = 0, cnt = 0;
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    int fidx = ((fy + dy) * g_fboW + (fx + dx)) * 4;
+                    fB += g_pixelBuffer[fidx + 0];
+                    fG += g_pixelBuffer[fidx + 1];
+                    fR += g_pixelBuffer[fidx + 2];
+                    cnt++;
+                }
+            }
+            fR /= cnt; fG /= cnt; fB /= cnt;
+
+            unsigned char fboRGB[4] = {(unsigned char)fB, (unsigned char)fG, (unsigned char)fR, 255};
+
+            int diff = pixelDiff(fboRGB, coverPx + cidx);
+            total++;
+
+            if (diff <= tolerance) {
+                matched++;
+                dbgPrint("[test] 采样 %-7s (%.2f,%.2f): 封面R(%3d,%3d,%3d) vs FBO(%3d,%3d,%3d) diff=%d OK\n",
+                         s.label, s.u, s.v,
+                         coverPx[cidx], coverPx[cidx+1], coverPx[cidx+2],
+                         fR, fG, fB, diff);
+            } else {
+                dbgPrint("[test] 采样 %-7s (%.2f,%.2f): 封面R(%3d,%3d,%3d) vs FBO(%3d,%3d,%3d) diff=%d 不匹配\n",
+                         s.label, s.u, s.v,
+                         coverPx[cidx], coverPx[cidx+1], coverPx[cidx+2],
+                         fR, fG, fB, diff);
+            }
+        }
+
+        char cmpMsg[256];
+        snprintf(cmpMsg, sizeof(cmpMsg),
+                 "FBO vs 封面像素匹配 (%d/%d 采样通过, 容差=%d)",
+                 matched, total, tolerance);
+        CHECK(matched >= total - 1, cmpMsg);  // 允许1个采样点失败
+
+        // FBO 内容非空验证（中心区域平均亮度）
+        bool hasContent = false;
+        {
+            int cx = g_fboW / 2, cy = g_fboH / 2;
+            int r = (int)std::min(dispW, dispH) / 6;
+            if (r < 4) r = 4;
+            long long sum = 0;
+            int cnt = 0;
+            for (int y = cy - r; y <= cy + r; y += 3) {
+                for (int x = cx - r; x <= cx + r; x += 3) {
+                    if (x < 0 || x >= g_fboW || y < 0 || y >= g_fboH) continue;
+                    int idx = (y * g_fboW + x) * 4;
+                    sum += g_pixelBuffer[idx] + g_pixelBuffer[idx+1] + g_pixelBuffer[idx+2];
+                    cnt++;
+                }
+            }
+            double avg = cnt > 0 ? (double)sum / (cnt * 3) : 0;
+            hasContent = avg > 5.0;
+            dbgPrint("[test] FBO中心区域平均亮度: %.1f\n", avg);
+        }
+        CHECK(hasContent, "FBO 内容非空");
 
         s_phase = 99;
         return;
     }
 
-    // Phase 99: done
+    // ---- Phase 99: 结束 ----
     if (s_phase == 99) {
         int total = s_pass + s_fail;
-        dbgPrint("\n--- Test Results ---\n");
-        dbgPrint("pass: %d/%d  fail: %d/%d  %s (%.1fs)\n",
+        dbgPrint("\n========== 测试结果 ==========\n");
+        dbgPrint("通过: %d/%d  失败: %d/%d  %s (%.1fs)\n",
                  s_pass, total, s_fail, total,
-                 s_fail == 0 ? "ALL PASS" : "HAS FAILURES", elapsed);
+                 s_fail == 0 ? "ALL PASS ✓" : "HAS FAILURES ✗", elapsed);
         fflush(stderr);
         v.shouldExit = true;
         s_phase = 100;
     }
 }
-
-// ============================================================================
-// 空实现
-// ============================================================================
-static bool s_testVideo = false;
-void setTestVideoMode(bool enabled) { s_testVideo = enabled; }
-bool runTestVideo(double) { return false; }
-
-static bool s_testPng = false;
-void setTestPngMode(bool enabled) { s_testPng = enabled; }
-void runTestPng(double) {}

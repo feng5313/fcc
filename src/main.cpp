@@ -1,11 +1,11 @@
 // ============================================================================
-// icc — 极简图片浏览工具
-// 架构：ImGui + GLFW/OpenGL 渲染到 FBO → 像素 → 各平台呈现
-//   Windows: UpdateLayeredWindow（可靠的逐像素 Alpha）
-//   Linux/macOS: GLFW_TRANSPARENT_FRAMEBUFFER（原生透明）
+// icc �?极简图片浏览工具
+// 架构：ImGui + GLFW/OpenGL 渲染�?FBO �?像素 �?各平台呈�?
+//   Windows: UpdateLayeredWindow（可靠的逐像�?Alpha�?
+//   Linux/macOS: GLFW_TRANSPARENT_FRAMEBUFFER（原生透明�?
 //
-// 入口点：参数解析 → 初始化 → 主循环 → 清理
-// 所有子系统逻辑委托给模块化组件。
+// 入口点：参数解析 �?初始�?�?主循�?�?清理
+// 所有子系统逻辑委托给模块化组件�?
 // ============================================================================
 #include "backward.hpp"
 
@@ -15,7 +15,7 @@
 #include "curve.h"
 #include "softbody.h"
 #include "softbody_render.h"
-#include "video_player.h"
+#include "media_api.h"
 #include "render_backend.h"
 
 #include "log.h"
@@ -59,7 +59,7 @@
 
 namespace fs = std::filesystem;
 
-// 全局查看器状态（在此定义，在 viewer.h 中声明为 extern）
+// 全局查看器状态（在此定义，在 viewer.h 中声明为 extern�?
 ViewerState g_viewer;
 
 #include "plugins/plugin_host.h"
@@ -69,7 +69,7 @@ ViewerState g_viewer;
 // 视频纹理管理的前向声明（主循环本地使用）
 // ============================================================================
 #ifdef _WIN32
-// 视频 FBO 的 GL 常量
+// 视频 FBO �?GL 常量
 #ifndef GL_FRAMEBUFFER
 #define GL_FRAMEBUFFER 0x8D40
 #endif
@@ -82,7 +82,7 @@ ViewerState g_viewer;
 #endif
 
 // ============================================================================
-// 主函数
+// 主函�?
 // ============================================================================
 int main(int argc, char** argv) {
     backward::SignalHandling sh;
@@ -91,7 +91,7 @@ int main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
     killExistingInstance();
 
-    // 用 Unicode 安全的 UTF-8 参数替换 argv
+    // �?Unicode 安全�?UTF-8 参数替换 argv
     auto utf8Argv = getUtf8Argv();
     int realArgc = (int)utf8Argv.size();
     std::vector<char*> argvPtrs;
@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
     argc = realArgc;
 #endif
 
-    // ---- 解析命令行 ----
+    // ---- 解析命令�?----
     std::string pathArg;
     bool debugMode = false, autoTest = false, testAll = false;
     bool shotMode = false, testDragMode = false, logPositions = false, noExit = false;
@@ -136,7 +136,7 @@ int main(int argc, char** argv) {
         char exePath[MAX_PATH];
         if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
             fs::path exeDir = fs::path(exePath).parent_path();
-            // 优先上层目录，没有则用 exe 同目录
+            // 优先上层目录，没有则�?exe 同目�?
             fs::path parentIni = exeDir.parent_path() / "icc.ini";
             configPath = fs::exists(parentIni) ? parentIni : (exeDir / "icc.ini");
         } else
@@ -149,7 +149,7 @@ int main(int argc, char** argv) {
         configPathStr = configPath.string();
     }
 
-    // 音乐文件：设置独占模式（不添加图片/视频到列表）
+    // 音乐文件：设置独占模式（不添加图�?视频到列表）
     bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
     ImageList::setMusicOnly(inputIsMusic);
     ImageList::setIncludeMusic(inputIsMusic);
@@ -175,7 +175,7 @@ int main(int argc, char** argv) {
     g_overlay.rotations = &g_viewer.imageRotations;
     g_overlay.setCurrentImage(g_viewer.images.source(g_viewer.images.currentIndex()));
 
-    // ---- GLFW 窗口（隐藏 — 仅 GL 上下文）----
+    // ---- GLFW 窗口（隐�?�?�?GL 上下文）----
     if (!glfwInit()) return -1;
 
     GLFWmonitor* monitor = glfwGetPrimaryMonitor();
@@ -250,7 +250,7 @@ int main(int argc, char** argv) {
     ImGui_ImplGlfw_InitForOpenGL(g_window, true);
     ImGui_ImplOpenGL3_Init();
 
-    // 查询 GPU 最大纹理尺寸（必须在 GL 函数加载后）
+    // 查询 GPU 最大纹理尺寸（必须�?GL 函数加载后）
     {
         GLint maxTexSize = 0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
@@ -266,7 +266,7 @@ int main(int argc, char** argv) {
     beCfg.debug = false;
     if (!render::g_backend->init(g_window, beCfg)) { dbgPrint("3D 渲染后端初始化失败\n"); return -1; }
     g_mesh = render::g_backend->createMesh();
-    dbgPrint("[icc] 3D 后端初始化: %dx%d 网格=%d\n", fbW, fbH, beCfg.meshDivisions);
+    dbgPrint("[icc] 3D 后端初始�? %dx%d 网格=%d\n", fbW, fbH, beCfg.meshDivisions);
 
     // ---- 加载插件 DLL ----
     plugins().setCommandLine(argc, argv);
@@ -304,14 +304,14 @@ int main(int argc, char** argv) {
     // ---- 输入回调 ----
     registerInputCallbacks();
 
-    // 应用驻留模式（在 config.load 之后生效）
+    // 应用驻留模式（在 config.load 之后生效�?
     // 音乐文件默认开启驻留模式；或用户配置了 default_resident_mode
     if (g_config.defaultResidentMode || inputIsMusic) {
         g_viewer.residentMode = true;
         setResidentMode(true);
     }
 
-    // ---- 启动预加载器 + 加载第一张图片 ----
+    // ---- 启动预加载器 + 加载第一张图�?----
     startPreloader();
     showImage(g_viewer.images.currentIndex());
 
@@ -326,8 +326,8 @@ int main(int argc, char** argv) {
     g_viewer.currentTime = g_viewer.startTime;
     if (!inputIsMusic) g_viewer.showInfoBar();
 
-    // ---- 文件关联注册（严格异步后台，绝不拖慢首图） ----
-    // auto 开关是主动方：只要 auto=true 就注册，成功后回写 associate=true
+    // ---- 文件关联注册（严格异步后台，绝不拖慢首图�?----
+    // auto 开关是主动方：只要 auto=true 就注册，成功后回�?associate=true
     {
         std::string iccExe = getIccExePath();
         if (!iccExe.empty() && g_config.autoAssociateImages) {
@@ -340,14 +340,14 @@ int main(int argc, char** argv) {
     }
 
     // ============================================================================
-    // 主循环
+    // 主循�?
     // ============================================================================
     static double s_lastFrameTime = 0;
     while (!glfwWindowShouldClose(g_window)) {
         double frameStart = glfwGetTime();
 
 #ifdef _WIN32
-        // 在 glfwPollEvents 之前处理 WM_INPUT（GLFW 会吃掉 WM_INPUT 消息）
+        // �?glfwPollEvents 之前处理 WM_INPUT（GLFW 会吃�?WM_INPUT 消息�?
         processRawInput();
 #endif
 
@@ -367,11 +367,11 @@ int main(int argc, char** argv) {
         maybeDebugCvTest(curTime, debugMode);
         runAutoTest(curTime);
 
-        // 延迟视频初始化（等待MPV插件异步加载完成）
+        // 延迟视频初始化（等待MPV插件异步加载完成�?
         tryCompletePendingVideo();
 
         // MPV加载状态检测：注册或取消视频关联（一次性）
-        static int s_mpvAssocState = 0; // 0=未检测, 1=已注册, 2=已取消
+        static int s_mpvAssocState = 0; // 0=未检�? 1=已注�? 2=已取�?
         if (s_mpvAssocState == 0) {
             if (plugins().mpvAvailable()) {
                 s_mpvAssocState = 1;
@@ -429,16 +429,16 @@ int main(int argc, char** argv) {
             }
         }
 
-        // 脏标志优化：图像静止时跳过 GPU 管线
+        // 脏标志优化：图像静止时跳�?GPU 管线
         {
             bool animating = g_viewer.zoomAnimating || g_viewer.rotAnimating || g_viewer.isDragging;
             bool overlayActive = g_overlay.isDrawing || g_overlay.isDraggingPoint ||
                                  g_overlay.isDraggingCurve || g_overlay.hoverCurveIdx >= 0;
             bool hasVisibleCurves = !g_overlay.currentCurves().empty();  // 有曲线就有柔体，不管visible
-            bool softBodyActive = hasVisibleCurves;  // 柔体活跃=有曲线数据
+            bool softBodyActive = hasVisibleCurves;  // 柔体活跃=有曲线数�?
             if (animating) g_viewer.showInfoBar();
             bool needsRefresh = g_viewer.infoBarVisible;
-            bool videoActive = (g_viewer.videoPlayer != nullptr || g_viewer.pendingVideoInit) && (g_viewer.isVideo || g_viewer.isAnimatedGif);
+            bool videoActive = (g_viewer.mediaInitialized || g_viewer.pendingVideoInit) && (g_viewer.isVideo || g_viewer.isAnimatedGif);
             bool pendingLoad = !g_viewer.pendingImagePath.empty();
             if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
                 !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad &&
@@ -449,8 +449,8 @@ int main(int argc, char** argv) {
             g_viewer.needsUpdate = false;
         }
 
-        // 视频：渲染 mpv 帧到纹理
-        if (g_viewer.videoPlayer && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
+        // 视频：渲�?mpv 帧到纹理
+        if (g_viewer.mediaInitialized && (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
             renderVideoFrame();
         }
 
@@ -515,11 +515,7 @@ int main(int argc, char** argv) {
     // ============================================================================
     dbgPrint("[icc] 清理开始\n");
     plugins().unload();
-    if (g_viewer.videoPlayer) {
-        g_viewer.videoPlayer->close();
-        delete g_viewer.videoPlayer;
-        g_viewer.videoPlayer = nullptr;
-    }
+    if (g_viewer.mediaInitialized) { media::shutdown(); g_viewer.mediaInitialized = false; }
     stopPreloader();
     dbgPrint("[icc] 预加载器已停止\n");
 

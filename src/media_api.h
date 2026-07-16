@@ -1,0 +1,254 @@
+#pragma once
+// ============================================================================
+// icc — Media playback API
+//
+// Thin accessor layer over PluginHost's video function table.
+// Replaces direct g_viewer.videoPlayer access.
+// Used by control panels, input handler, test runner, etc.
+//
+// The main body does NOT have a VideoPlayer class. All video/music playback
+// is handled by the plugin DLL. This header provides a clean C++ interface
+// to the plugin's video functions.
+// ============================================================================
+#include "plugins/plugin_host.h"
+#include "plugins/icc_plugin_api.h"
+#include "plugins/mpv_plugin_api.h"
+#include <string>
+#include <vector>
+#include <cstdint>
+
+namespace media {
+
+// ---- Availability ----
+inline bool available() {
+    return plugins().videoFuncs() != nullptr && plugins().videoHandle() != nullptr;
+}
+
+// ---- Lifecycle ----
+inline bool init(bool useDx11) {
+    auto* vf = plugins().videoFuncs();
+    auto* vh = plugins().videoHandle();
+    return vf && vh && vf->init ? vf->init(vh, useDx11) : false;
+}
+
+inline void shutdown() {
+    auto* vf = plugins().videoFuncs();
+    auto* vh = plugins().videoHandle();
+    if (vf && vh && vf->shutdown) vf->shutdown(vh);
+}
+
+// ---- File loading ----
+inline bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false) {
+    auto* vf = plugins().videoFuncs();
+    auto* vh = plugins().videoHandle();
+    return vf && vh && vf->load_file ? vf->load_file(vh, path.c_str(), startTime, startPaused) : false;
+}
+
+// ---- Rendering ----
+inline bool renderToFBO(unsigned int fbo, int w, int hgt) {
+    auto* vf = plugins().videoFuncs();
+    auto* vh = plugins().videoHandle();
+    return vf && vh && vf->render_to_fbo ? vf->render_to_fbo(vh, fbo, w, hgt) : false;
+}
+
+inline bool renderToSW(uint8_t* outPixels, int w, int hgt) {
+    auto* vf = plugins().videoFuncs();
+    auto* vh = plugins().videoHandle();
+    return vf && vh && vf->render_to_sw ? vf->render_to_sw(vh, outPixels, w, hgt) : false;
+}
+
+// ---- State queries ----
+inline bool isReady() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->is_ready ? vf->is_ready(vh) : false;
+}
+inline bool hasVideo() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->has_video ? vf->has_video(vh) : false;
+}
+inline bool hasAudio() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->has_audio ? vf->has_audio(vh) : false;
+}
+inline bool fileChanged() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->file_changed ? vf->file_changed(vh) : false;
+}
+inline bool firstFrameReady() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->first_frame_ready ? vf->first_frame_ready(vh) : false;
+}
+inline int frameW() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->frame_w ? vf->frame_w(vh) : 0;
+}
+inline int frameH() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->frame_h ? vf->frame_h(vh) : 0;
+}
+
+// ---- Controls ----
+inline void setVolume(int vol) {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    if (vf && vh && vf->set_volume) vf->set_volume(vh, vol);
+}
+inline int volume() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->volume ? vf->volume(vh) : 0;
+}
+inline void seek(double seconds) {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    if (vf && vh && vf->seek) vf->seek(vh, seconds);
+}
+inline void seekRelative(double delta) {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    if (vf && vh && vf->seek_relative) vf->seek_relative(vh, delta);
+}
+inline void setSpeed(double spd) {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    if (vf && vh && vf->set_speed) vf->set_speed(vh, spd);
+}
+inline double speed() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->speed ? vf->speed(vh) : 1.0;
+}
+inline void togglePause() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    if (vf && vh && vf->toggle_pause) vf->toggle_pause(vh);
+}
+inline void setPaused(bool paused) {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    if (vf && vh && vf->set_paused) vf->set_paused(vh, paused);
+}
+inline bool isPaused() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->is_paused ? vf->is_paused(vh) : false;
+}
+inline double duration() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->duration ? vf->duration(vh) : 0;
+}
+inline double position() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->position ? vf->position(vh) : 0;
+}
+inline void setLoop(bool lp) {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    if (vf && vh && vf->set_loop) vf->set_loop(vh, lp);
+}
+inline bool loop() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->loop ? vf->loop(vh) : true;
+}
+inline void frameStep(bool forward) {
+    setPaused(true);
+    seekRelative(forward ? (1.0/30.0) : (-1.0/30.0));
+}
+
+// ---- Track list ----
+struct TrackInfo {
+    char type[8]{};
+    int id = 0;
+    char title[64]{};
+    char lang[16]{};
+    bool selected = false;
+};
+inline std::vector<TrackInfo> getTracks() {
+    std::vector<TrackInfo> result;
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    if (!vf || !vh || !vf->track_count) return result;
+    int cnt = vf->track_count(vh);
+    for (int i = 0; i < cnt; i++) {
+        TrackInfo ti;
+        if (vf->track_info(vh, i, ti.type, sizeof(ti.type), &ti.id,
+                           ti.title, sizeof(ti.title), ti.lang, sizeof(ti.lang), &ti.selected))
+            result.push_back(ti);
+    }
+    return result;
+}
+inline void setSid(int id) {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    if (vf && vh && vf->set_sid) vf->set_sid(vh, id);
+}
+inline int getSid() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->get_sid ? vf->get_sid(vh) : 0;
+}
+inline void setAid(int id) {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    if (vf && vh && vf->set_aid) vf->set_aid(vh, id);
+}
+inline int getAid() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->get_aid ? vf->get_aid(vh) : 0;
+}
+
+// ---- Audio channels ----
+inline int getAudioChannels() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->audio_channels ? vf->audio_channels(vh) : 2;
+}
+inline void setAudioChannels(const char* mode) {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    if (vf && vh && vf->set_audio_channels) vf->set_audio_channels(vh, mode);
+}
+inline std::string getAudioChannelMode() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    if (!vf || !vh || !vf->audio_channel_mode) return "stereo";
+    char buf[32];
+    vf->audio_channel_mode(vh, buf, sizeof(buf));
+    return buf;
+}
+
+// ---- Music cover browsing (delegates to plugin legacy API) ----
+// Legacy mpv() funcs use VideoPluginHandle*, which is ABI-compatible with void*
+inline bool musicCoverAvailable() {
+    auto* mpv = plugins().mpv();
+    return mpv && mpv->music_cover_build;
+}
+inline int musicCoverBuild(const std::string& musicPath) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_cover_build) return 0;
+    return mpv->music_cover_build((VideoPluginHandle*)vh, musicPath.c_str());
+}
+inline int musicCoverNavigate(int direction) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_cover_navigate) return 0;
+    return mpv->music_cover_navigate((VideoPluginHandle*)vh, direction);
+}
+inline bool musicCoverGetPixels(const uint8_t** outPx, int* outW, int* outH) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_cover_get_pixels) return false;
+    return mpv->music_cover_get_pixels((VideoPluginHandle*)vh, outPx, outW, outH);
+}
+inline int musicCoverIndex() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_cover_index) return 0;
+    return mpv->music_cover_index((VideoPluginHandle*)vh);
+}
+inline int musicCoverCount() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_cover_count) return 0;
+    return mpv->music_cover_count((VideoPluginHandle*)vh);
+}
+inline std::string musicCoverLabel() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_cover_label) return "";
+    char buf[128];
+    mpv->music_cover_label((VideoPluginHandle*)vh, buf, sizeof(buf));
+    return buf;
+}
+inline void musicCoverReset() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_cover_reset) return;
+    mpv->music_cover_reset((VideoPluginHandle*)vh);
+}
+
+} // namespace media

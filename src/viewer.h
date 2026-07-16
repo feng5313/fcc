@@ -6,7 +6,6 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
-#include "video_player.h"
 #include "curve.h"
 
 struct ViewerState {
@@ -108,9 +107,9 @@ struct ViewerState {
     double fpsUpdateTime = 0;
     int frameCount = 0;
 
-    // 视频播放器（持久 — 整个会话一个实例）
-    VideoPlayer* videoPlayer = nullptr;
-    VideoPlayer* oldVideoPlayer = nullptr; // 不再使用，为兼容保留
+    // 视频播放器（已移除——播放由MPV插件处理）
+    // mediaInitialized: 标记插件video handle是否已init
+    bool mediaInitialized = false;
     bool isVideo = false;
     bool isAnimatedGif = false;
     bool isMusic = false;  // 音乐播放模式

@@ -189,7 +189,6 @@ add_executable(icc WIN32
     src/image_meta.cpp
     src/config.cpp
     src/image_list.cpp
-    src/video_player.cpp
     src/video_control_panel.cpp
     src/music_control_panel.cpp
     src/plugins/plugin_host.cpp

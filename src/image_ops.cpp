@@ -7,7 +7,7 @@
 #include "curve.h"
 #include "texture_cache.h"
 #include "preloader.h"
-#include "video_player.h"
+#include "media_api.h"
 #include "image_list.h"
 #include "log.h"
 #include "platform_time.h"
@@ -70,14 +70,14 @@ void showImage(int idx) {
     dbgPrint("[显示图片] idx=%d 旋转=%.0f 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
 
     // 切换前保存当前视频/音乐播放位置
-    if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer && !v.currentSource.empty()) {
-        double pos = v.videoPlayer->position();
+    if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available() && !v.currentSource.empty()) {
+        double pos = media::position();
         if (pos > 0) {
             v.videoPositions[v.currentSource] = pos;
             dbgPrint("[显示图片] 已保存位置 %.2f 至 %s\n", pos, v.currentSource.c_str());
         }
-        v.videoPaused[v.currentSource] = v.videoPlayer->isPaused();
-        v.videoPlayer->setPaused(true);
+        v.videoPaused[v.currentSource] = media::isPaused();
+        media::setPaused(true);
         dbgPrint("[显示图片] 已暂停视频音频 %s\n", v.currentSource.c_str());
     }
 
@@ -126,21 +126,24 @@ void showImage(int idx) {
             goto skipVideoInit;
         }
 
-        if (!v.videoPlayer) {
-            v.videoPlayer = new VideoPlayer();
-            v.videoPlayer->setLoop(true);
-            v.videoPlayer->setVolume(v.videoVolume);
-            if (!v.videoPlayer->init()) {
-                delete v.videoPlayer;
-                v.videoPlayer = nullptr;
+        if (!v.mediaInitialized) {
+            // Initialize plugin video handle (DX11 or OpenGL)
+#ifdef ICC_USE_DX11
+            if (!media::init(true)) {
+#else
+            if (!media::init(false)) {
+#endif
                 v.images.entry(idx).loadFailed = true;
-                dbgPrint("[显示图片] VideoPlayer 初始化失败\n");
+                dbgPrint("[显示图片] media::init 失败\n");
                 return;
             }
-            dbgPrint("[显示图片] VideoPlayer 已初始化（持久）\n");
+            media::setLoop(true);
+            media::setVolume(v.videoVolume);
+            v.mediaInitialized = true;
+            dbgPrint("[显示图片] 媒体播放器已初始化（持久）\n");
         }
 
-        if (!v.videoPlayer->loadFile(newSource, startTime, startPaused)) {
+        if (!media::loadFile(newSource, startTime, startPaused)) {
             v.images.entry(idx).loadFailed = true;
             dbgPrint("[显示图片] loadFile 失败: %s\n", newSource.c_str());
             return;
@@ -156,8 +159,8 @@ void showImage(int idx) {
         v.needsUpdate = true;
         dbgPrint("[显示图片] 媒体 loadFile: %s (music=%d)\n", newSource.c_str(), (int)isMusic);
         // 音乐模式：构建封面图片列表
-        if (isMusic && v.videoPlayer) {
-            v.videoPlayer->musicCoverBuild(newSource);
+        if (isMusic) {
+            media::musicCoverBuild(newSource);
         }
     } else {
         GLTexture tex = loadTextureSync(newSource);
@@ -166,7 +169,7 @@ void showImage(int idx) {
             v.isAnimatedGif = false;
             v.isMusic = false;
             v.pendingVideoInit = false;  // 取消延迟视频初始化
-            if (v.videoPlayer) v.videoPlayer->setPaused(true);
+            if (media::available()) media::setPaused(true);
             if (v.placeholderTexId) {
 #ifdef ICC_USE_DX11
                 dx11DestroyTexture(v.placeholderTexId);
@@ -250,11 +253,11 @@ void showImageSkipSmall(int direction) {
 
 void navigateMusicCover(int direction) {
     // 音乐模式下切换封面图片（右键菜单"上一张/下一张"调用）
-    if (!g_viewer.isMusic || !g_viewer.videoPlayer || !g_viewer.videoPlayer->musicCoverAvailable())
+    if (!g_viewer.isMusic || !media::available() || !media::musicCoverAvailable())
         return;
-    int count = g_viewer.videoPlayer->musicCoverCount();
+    int count = media::musicCoverCount();
     if (count > 1) {
-        g_viewer.videoPlayer->musicCoverNavigate(direction);
+        media::musicCoverNavigate(direction);
         g_viewer.needsUpdate = true;
     }
 }
@@ -427,21 +430,23 @@ void tryCompletePendingVideo() {
     // MPV已就绪，完成视频初始化
     dbgPrint("[视频] MPV插件已就绪，完成延迟视频初始化: %s\n", v.pendingVideoPath.c_str());
 
-    if (!v.videoPlayer) {
-        v.videoPlayer = new VideoPlayer();
-        v.videoPlayer->setLoop(true);
-        v.videoPlayer->setVolume(v.videoVolume);
-        if (!v.videoPlayer->init()) {
-            delete v.videoPlayer;
-            v.videoPlayer = nullptr;
+    if (!v.mediaInitialized) {
+#ifdef ICC_USE_DX11
+        if (!media::init(true)) {
+#else
+        if (!media::init(false)) {
+#endif
             v.pendingVideoInit = false;
-            dbgPrint("[视频] 延迟初始化失败: VideoPlayer init 失败\n");
+            dbgPrint("[视频] 延迟初始化失败: media::init 失败\n");
             return;
         }
-        dbgPrint("[视频] VideoPlayer 已初始化（延迟）\n");
+        media::setLoop(true);
+        media::setVolume(v.videoVolume);
+        v.mediaInitialized = true;
+        dbgPrint("[视频] 媒体播放器已初始化（延迟）\n");
     }
 
-    if (!v.videoPlayer->loadFile(v.pendingVideoPath, v.pendingVideoStartTime, v.pendingVideoStartPaused)) {
+    if (!media::loadFile(v.pendingVideoPath, v.pendingVideoStartTime, v.pendingVideoStartPaused)) {
         dbgPrint("[视频] 延迟 loadFile 失败: %s\n", v.pendingVideoPath.c_str());
     }
 
@@ -454,7 +459,7 @@ void tryCompletePendingVideo() {
     v.pendingVideoPath.clear();
     dbgPrint("[视频] 延迟视频初始化完成\n");
     // 音乐模式：构建封面图片列表
-    if (v.isMusic && v.videoPlayer) {
-        v.videoPlayer->musicCoverBuild(v.currentSource);
+    if (v.isMusic) {
+        media::musicCoverBuild(v.currentSource);
     }
 }

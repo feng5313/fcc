@@ -65,6 +65,7 @@ namespace fs = std::filesystem;
 ViewerState g_viewer;
 
 #include "plugins/plugin_host.h"
+#include "media_api.h"
 
 
 // DX11 后端实例（g_mesh 定义在 renderer.cpp 中）
@@ -261,8 +262,6 @@ int main(int argc, char** argv) {
     ap.add_argument("--log-positions").flag().help("记录位置");
     ap.add_argument("--shot").help("截图输出路径");
     ap.add_argument("--no-exit").flag().help("不自动退出");
-    ap.add_argument("--test-video").flag().help("视频播放测试");
-    ap.add_argument("--test-png").flag().help("PNG图片加载测试");
 
     // 格式转换模式
     ap.add_argument("--convert")
@@ -288,8 +287,6 @@ int main(int argc, char** argv) {
     bool testDragMode = ap.get<bool>("--test-drag");
     bool logPositions = ap.get<bool>("--log-positions");
     bool noExit       = ap.get<bool>("--no-exit");
-    bool testVideo    = ap.get<bool>("--test-video");
-    bool testPng      = ap.get<bool>("--test-png");
     bool shotMode     = ap.is_used("--shot");
     std::string shotOut = ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
 
@@ -339,8 +336,6 @@ int main(int argc, char** argv) {
 
     setTestFlags(testAll, testDragMode, logPositions, noExit);
     initTestRunner(testAll, autoTest, shotMode);
-    setTestVideoMode(testVideo);
-    setTestPngMode(testPng);
     // ---- 启动计时 ----
     double tStart = platformGetTime();
 
@@ -640,8 +635,6 @@ int main(int argc, char** argv) {
 
         if (!autoTest) processWin32Input(curTime);
         runAutoTest(curTime);
-        runTestVideo(curTime);
-        runTestPng(curTime);
 
         // 延迟视频初始化（等待MPV插件异步加载完成）
         tryCompletePendingVideo();
@@ -823,7 +816,7 @@ int main(int argc, char** argv) {
         // 音乐模式下即使display override也要调用renderVideoFrame处理mpv事件
         // （position/duration等属性更新依赖processMpvEvents，在renderToSW中调用）
         bool skipVideoRender = displayOverridden && !g_viewer.isMusic;
-        if (!skipVideoRender && g_viewer.videoPlayer && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
+        if (!skipVideoRender && g_viewer.mediaInitialized && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
             renderVideoFrame();
         }
 
@@ -879,7 +872,7 @@ int main(int argc, char** argv) {
 
         // 测试回读 — 必须在 Present 之前读取 backbuffer
         // （FLIP_DISCARD swap chain 在 Present 后 backbuffer 内容未定义）
-        if ((shotMode || testAll || autoTest || testVideo || testPng) && g_viewer.dimsLoaded) {
+        if ((shotMode || testAll || autoTest) && g_viewer.dimsLoaded) {
             dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
         }
 
@@ -920,10 +913,10 @@ int main(int argc, char** argv) {
     // 清理
     // ============================================================================
     dbgPrint("[icc] 清理开始\n");
-    // 先删除videoPlayer（它需要调用mpv插件函数），再卸载插件
-    if (g_viewer.videoPlayer) {
-        delete g_viewer.videoPlayer;
-        g_viewer.videoPlayer = nullptr;
+    // 先关闭媒体播放（需要调用mpv插件函数），再卸载插件
+    if (g_viewer.mediaInitialized) {
+        media::shutdown();
+        g_viewer.mediaInitialized = false;
     }
     plugins().unload();
     stopPreloader();

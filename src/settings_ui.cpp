@@ -10,6 +10,7 @@
 #include "keybind_system.h"
 #include "log.h"
 #include "plugins/plugin_host.h"
+#include "media_api.h"
 #include "softbody_render.h"
 #include "test_runner.h"
 #include "viewer.h"
@@ -600,16 +601,16 @@ void renderContextMenu() {
     }
 
     // ---- 视频控制（仅视频时显示） ----
-    if (isVid && v.videoPlayer) {
+    if (isVid && media::available()) {
       ImGui::Separator();
       if (ImGui::BeginMenu(_("视频控制"))) {
         {
           std::string sc = keybinds().shortcutForAction("toggle_pause");
           if (sc.empty())
             sc = "Space";
-          if (ImGui::MenuItem(v.videoPlayer->isPaused() ? _("播放") : _("暂停"),
+          if (ImGui::MenuItem(media::isPaused() ? _("播放") : _("暂停"),
                               sc.c_str())) {
-            v.videoPlayer->togglePause();
+            media::togglePause();
             ImGui::CloseCurrentPopup();
           }
         }
@@ -619,7 +620,7 @@ void renderContextMenu() {
           if (sc.empty())
             sc = "Shift+←";
           if (ImGui::MenuItem(_("后退 5秒"), sc.c_str())) {
-            v.videoPlayer->seekRelative(-5.0);
+            media::seekRelative(-5.0);
             ImGui::CloseCurrentPopup();
           }
         }
@@ -628,7 +629,7 @@ void renderContextMenu() {
           if (sc.empty())
             sc = "Shift+→";
           if (ImGui::MenuItem(_("前进 5秒"), sc.c_str())) {
-            v.videoPlayer->seekRelative(5.0);
+            media::seekRelative(5.0);
             ImGui::CloseCurrentPopup();
           }
         }
@@ -638,8 +639,8 @@ void renderContextMenu() {
           if (sc.empty())
             sc = "Shift+↑";
           if (ImGui::MenuItem(_("加速"), sc.c_str())) {
-            double sp = v.videoPlayer->speed() + 0.1;
-            v.videoPlayer->setSpeed(sp);
+            double sp = media::speed() + 0.1;
+            media::setSpeed(sp);
             char m[32];
             snprintf(m, sizeof(m), "%.0f%%", sp * 100);
             v.showToast(m);
@@ -651,8 +652,8 @@ void renderContextMenu() {
           if (sc.empty())
             sc = "Shift+↓";
           if (ImGui::MenuItem(_("减速"), sc.c_str())) {
-            double sp = v.videoPlayer->speed() - 0.1;
-            v.videoPlayer->setSpeed(sp);
+            double sp = media::speed() - 0.1;
+            media::setSpeed(sp);
             char m[32];
             snprintf(m, sizeof(m), "%.0f%%", sp * 100);
             v.showToast(m);

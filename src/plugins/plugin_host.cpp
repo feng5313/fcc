@@ -9,6 +9,7 @@
 #include "../texture_cache.h"
 #include "../softbody.h"
 #include "../video_control_panel.h"
+#include "../media_api.h"
 
 #ifdef ICC_USE_DX11
 #include "../dx11_context.h"
@@ -193,23 +194,23 @@ static void cb_get_fbo_size(int* w, int* h) { *w = g_fboW; *h = g_fboH; }
 // Video control
 static void cb_video_play(const char* path) {}
 static void cb_video_pause() {
-    if (g_viewer.videoPlayer) g_viewer.videoPlayer->setPaused(true);
+    media::setPaused(true);
 }
 static void cb_video_resume() {
-    if (g_viewer.videoPlayer) g_viewer.videoPlayer->setPaused(false);
+    media::setPaused(false);
 }
 static void cb_video_seek(double s) {
-    if (g_viewer.videoPlayer) g_viewer.videoPlayer->seek(s);
+    media::seek(s);
 }
 static double cb_video_position() {
-    return g_viewer.videoPlayer ? g_viewer.videoPlayer->position() : 0;
+    return media::position();
 }
 static double cb_video_duration() {
-    return g_viewer.videoPlayer ? g_viewer.videoPlayer->duration() : 0;
+    return media::duration();
 }
 static void cb_video_set_volume(int vol) {
     g_viewer.videoVolume = vol;
-    if (g_viewer.videoPlayer) g_viewer.videoPlayer->setVolume(vol);
+    media::setVolume(vol);
 }
 
 // Soft body
@@ -408,37 +409,36 @@ static void cb_video_panel_get_rect(float* x, float* y, float* w, float* h) {
     if (x) *x = rx; if (y) *y = ry; if (w) *w = rw; if (h) *h = rh;
 }
 static void cb_video_set_speed(double speed) {
-    if (g_viewer.videoPlayer) g_viewer.videoPlayer->setSpeed(speed);
+    media::setSpeed(speed);
 }
 static double cb_video_get_speed() {
-    return g_viewer.videoPlayer ? g_viewer.videoPlayer->speed() : 1.0;
+    return media::speed();
 }
 static void cb_video_set_loop(bool loop) {
-    if (g_viewer.videoPlayer) g_viewer.videoPlayer->setLoop(loop);
+    media::setLoop(loop);
 }
 static bool cb_video_get_loop() {
-    return g_viewer.videoPlayer ? g_viewer.videoPlayer->loop() : false;
+    return media::loop();
 }
 static void cb_video_set_paused(bool paused) {
-    if (g_viewer.videoPlayer) g_viewer.videoPlayer->setPaused(paused);
+    media::setPaused(paused);
 }
 static bool cb_video_is_paused() {
-    return g_viewer.videoPlayer ? g_viewer.videoPlayer->isPaused() : false;
+    return media::isPaused();
 }
 static void cb_video_frame_step(bool forward) {
-    if (g_viewer.videoPlayer) g_viewer.videoPlayer->frameStep(forward);
+    media::frameStep(forward);
 }
 static void cb_video_get_frame_size(int* w, int* h) {
-    if (w) *w = g_viewer.videoPlayer ? g_viewer.videoPlayer->frameW() : 0;
-    if (h) *h = g_viewer.videoPlayer ? g_viewer.videoPlayer->frameH() : 0;
+    if (w) *w = media::frameW();
+    if (h) *h = media::frameH();
 }
 static int cb_video_track_count() {
-    return g_viewer.videoPlayer ? (int)g_viewer.videoPlayer->getTracks().size() : 0;
+    return (int)media::getTracks().size();
 }
 static bool cb_video_track_info(int idx, char* type, int type_sz, int* id,
                                 char* title, int title_sz, char* lang, int lang_sz, bool* selected) {
-    if (!g_viewer.videoPlayer) return false;
-    auto tracks = g_viewer.videoPlayer->getTracks();
+    auto tracks = media::getTracks();
     if (idx < 0 || idx >= (int)tracks.size()) return false;
     auto& t = tracks[idx];
     if (type && type_sz > 0) { strncpy(type, t.type, type_sz - 1); type[type_sz-1] = 0; }
@@ -448,14 +448,13 @@ static bool cb_video_track_info(int idx, char* type, int type_sz, int* id,
     if (selected) *selected = t.selected;
     return true;
 }
-static void cb_video_set_sid(int id) { if (g_viewer.videoPlayer) g_viewer.videoPlayer->setSid(id); }
-static int cb_video_get_sid() { return g_viewer.videoPlayer ? g_viewer.videoPlayer->getSid() : 0; }
-static void cb_video_set_aid(int id) { if (g_viewer.videoPlayer) g_viewer.videoPlayer->setAid(id); }
-static int cb_video_get_aid() { return g_viewer.videoPlayer ? g_viewer.videoPlayer->getAid() : 0; }
+static void cb_video_set_sid(int id) { media::setSid(id); }
+static int cb_video_get_sid() { return media::getSid(); }
+static void cb_video_set_aid(int id) { media::setAid(id); }
+static int cb_video_get_aid() { return media::getAid(); }
 static const char* cb_video_tracks_json() {
     static std::string json;
-    if (!g_viewer.videoPlayer) return "[]";
-    auto tracks = g_viewer.videoPlayer->getTracks();
+    auto tracks = media::getTracks();
     json = "[";
     for (size_t i = 0; i < tracks.size(); i++) {
         auto& t = tracks[i];

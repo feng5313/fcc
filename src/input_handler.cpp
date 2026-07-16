@@ -18,7 +18,7 @@
 #include "test_runner.h" // 用于 cvScreenshotTest
 #include "video_control_panel.h"
 #include "music_control_panel.h"
-#include "video_player.h"
+#include "media_api.h"
 #include "viewer.h"
 #include "settings_ui.h"
 
@@ -102,18 +102,18 @@ static void stbiWriteCallback(void *context, void *data, int size) {
 
 void saveVideoFrame() {
     auto& v = g_viewer;
-    if (!v.videoPlayer || !v.videoPlayer->isOpen()) return;
-    int fw = v.videoPlayer->frameW();
-    int fh = v.videoPlayer->frameH();
+    if (!media::available()) return;
+    int fw = media::frameW();
+    int fh = media::frameH();
     if (fw <= 0 || fh <= 0) return;
     std::vector<uint8_t> pixels(fw * fh * 4);
-    if (!v.videoPlayer->renderToSW(pixels.data(), fw, fh)) return;
+    if (!media::renderToSW(pixels.data(), fw, fh)) return;
 
     std::string dir = getVideoFrameSaveDir();
     std::wstring wDir = utf8ToWide(dir);
     std::filesystem::create_directories(std::filesystem::path(wDir));
     std::string stem = fs::path(v.images.source(v.images.currentIndex())).stem().string();
-    double pos = v.videoPlayer->position();
+    double pos = media::position();
     int totalMs = (int)(pos * 1000);
     char timeStr[32];
     snprintf(timeStr, sizeof(timeStr), "%02d_%02d_%03d", totalMs / 60000, (totalMs / 1000) % 60, totalMs % 1000);
@@ -398,8 +398,8 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     v.needsUpdate = true;
     break;
   case GLFW_KEY_SPACE:
-    if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
-      v.videoPlayer->togglePause();
+    if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+      media::togglePause();
     }
     break;
   }
@@ -573,21 +573,21 @@ static void processRawInputImpl() {
           } else if (action == "prev_image") {
             showImageSkipSmall(-1);
           } else if (action == "video_seek_fwd" && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
-            if (g_viewer.videoPlayer) g_viewer.videoPlayer->seekRelative(5.0);
+            if (media::available()) media::seekRelative(5.0);
           } else if (action == "video_seek_back" && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
-            if (g_viewer.videoPlayer) g_viewer.videoPlayer->seekRelative(-5.0);
+            if (media::available()) media::seekRelative(-5.0);
           } else if (action == "volume_up" && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
             int nv = std::min(100, g_viewer.videoVolume + 5);
             if (nv != g_viewer.videoVolume) {
               g_viewer.videoVolume = nv;
-              if (g_viewer.videoPlayer) g_viewer.videoPlayer->setVolume(nv);
+              if (media::available()) media::setVolume(nv);
               char m[64]; snprintf(m, sizeof(m), _("音量: %d%%"), nv); g_viewer.showToast(m);
             }
           } else if (action == "volume_down" && (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
             int nv = std::max(0, g_viewer.videoVolume - 5);
             if (nv != g_viewer.videoVolume) {
               g_viewer.videoVolume = nv;
-              if (g_viewer.videoPlayer) g_viewer.videoPlayer->setVolume(nv);
+              if (media::available()) media::setVolume(nv);
               char m[64]; snprintf(m, sizeof(m), _("音量: %d%%"), nv); g_viewer.showToast(m);
             }
           }
@@ -724,8 +724,8 @@ static void processKeyboard(double curTime) {
         continue;
     }
     if (action == "toggle_pause") {
-      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer)
-        v.videoPlayer->togglePause();
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available())
+        media::togglePause();
     } else if (action == "screenshot") {
       // 视频截帧（仅视频/GIF有效，看图时无效）
       if (v.isVideo || v.isAnimatedGif) saveVideoFrame();
@@ -948,23 +948,23 @@ static void processKeyboard(double curTime) {
       v.targetOffsetY += 60.0f;
       v.offsetAnimating = true; v.needsUpdate = true; v.showInfoBar();
     } else if (action == "video_seek_back") {
-      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
-        v.videoPlayer->seekRelative(-5.0); v.showInfoBar();
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+        media::seekRelative(-5.0); v.showInfoBar();
       }
     } else if (action == "video_seek_fwd") {
-      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
-        v.videoPlayer->seekRelative(5.0); v.showInfoBar();
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+        media::seekRelative(5.0); v.showInfoBar();
       }
     } else if (action == "video_speed_up") {
-      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
-        double sp = v.videoPlayer->speed() + 0.1;
-        v.videoPlayer->setSpeed(sp);
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+        double sp = media::speed() + 0.1;
+        media::setSpeed(sp);
         char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
       }
     } else if (action == "video_speed_dn") {
-      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
-        double sp = v.videoPlayer->speed() - 0.1;
-        v.videoPlayer->setSpeed(sp);
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+        double sp = media::speed() - 0.1;
+        media::setSpeed(sp);
         char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
       }
     } else if (action == "rotate_cw_fine") {
@@ -984,31 +984,31 @@ static void processKeyboard(double curTime) {
       v.imageRotations[normSrc] = rotVal;
       g_overlay.save(g_overlay.currentImage); v.showInfoBar();
     } else if (action == "volume_up") {
-      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
         int nv = std::min(100, v.videoVolume + 5);
         if (nv != v.videoVolume) {
-          v.videoVolume = nv; v.videoPlayer->setVolume(nv);
+          v.videoVolume = nv; media::setVolume(nv);
           char m[64]; snprintf(m, sizeof(m), _("音量: %d%%"), nv); v.showToast(m);
         }
       }
     } else if (action == "volume_down") {
-      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
         int nv = std::max(0, v.videoVolume - 5);
         if (nv != v.videoVolume) {
-          v.videoVolume = nv; v.videoPlayer->setVolume(nv);
+          v.videoVolume = nv; media::setVolume(nv);
           char m[64]; snprintf(m, sizeof(m), _("音量: %d%%"), nv); v.showToast(m);
         }
       }
     } else if (action == "volume_mute") {
-      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
+      if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
         static int s_mutedVolBackup = -1;
         if (v.videoVolume > 0) {
           s_mutedVolBackup = v.videoVolume;
-          v.videoVolume = 0; v.videoPlayer->setVolume(0);
+          v.videoVolume = 0; media::setVolume(0);
           v.showToast("静音");
         } else {
           v.videoVolume = s_mutedVolBackup > 0 ? s_mutedVolBackup : 50;
-          v.videoPlayer->setVolume(v.videoVolume);
+          media::setVolume(v.videoVolume);
           char m[64]; snprintf(m, sizeof(m), _("音量: %d%%"), v.videoVolume); v.showToast(m);
         }
       }
@@ -1095,17 +1095,17 @@ static void processKeyboard(double curTime) {
           } else if (action == "nudge_down") {
             v.targetOffsetY += 60.0f; v.offsetAnimating = true; v.needsUpdate = true; v.showInfoBar();
           } else if (action == "video_seek_back") {
-            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) { v.videoPlayer->seekRelative(-5.0); v.showInfoBar(); }
+            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) { media::seekRelative(-5.0); v.showInfoBar(); }
           } else if (action == "video_seek_fwd") {
-            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) { v.videoPlayer->seekRelative(5.0); v.showInfoBar(); }
+            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) { media::seekRelative(5.0); v.showInfoBar(); }
           } else if (action == "video_speed_up") {
-            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
-              double sp = v.videoPlayer->speed() + 0.1; v.videoPlayer->setSpeed(sp);
+            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+              double sp = media::speed() + 0.1; media::setSpeed(sp);
               char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
             }
           } else if (action == "video_speed_dn") {
-            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.videoPlayer) {
-              double sp = v.videoPlayer->speed() - 0.1; v.videoPlayer->setSpeed(sp);
+            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+              double sp = media::speed() - 0.1; media::setSpeed(sp);
               char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100); v.showToast(m);
             }
           } else if (action == "rotate_cw_fine") {

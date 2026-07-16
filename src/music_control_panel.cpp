@@ -7,7 +7,7 @@
 #include "music_control_panel.h"
 #include "viewer.h"
 #include "config.h"
-#include "video_player.h"
+#include "media_api.h"
 #include "image_ops.h"
 #include "image_list.h"
 #include "platform_win32.h"
@@ -297,7 +297,7 @@ static void skipMusic(int direction) {
 
 bool renderMusicControlPanel() {
     auto& v=g_viewer;
-    bool isMedia=v.isMusic&&v.videoPlayer;
+    bool isMedia=v.isMusic&&media::available();
     if(!isMedia){s_alpha=0;s_loopApplied=false;s_listPopupOpen=false;s_popupRectValid=false;return false;}
 
     // 重置弹出框跟踪（在渲染过程中重新设置）
@@ -305,7 +305,7 @@ bool renderMusicControlPanel() {
 
     // 首次加载音乐时应用默认循环模式（默认列表循环）
     if(!s_loopApplied){
-        v.videoPlayer->setLoop(s_loopMode==1);
+        media::setLoop(s_loopMode==1);
         s_loopApplied=true;
     }
 
@@ -313,9 +313,9 @@ bool renderMusicControlPanel() {
     // 使用冷却时间防止 stale event 导致的帧间重复触发
     static double s_lastSkipTime = -10.0;
     if(s_loopMode==2){
-        double dur=v.videoPlayer->duration();
-        double pos=v.videoPlayer->position();
-        if(dur>0 && pos>=dur-0.1 && !v.videoPlayer->isPaused()
+        double dur=media::duration();
+        double pos=media::position();
+        if(dur>0 && pos>=dur-0.1 && !media::isPaused()
            && (v.currentTime - s_lastSkipTime) > 0.5){
             s_lastSkipTime = v.currentTime;
             dbgPrint("[音乐面板] 列表循环：当前歌曲结束，跳到下一首\n");
@@ -324,12 +324,12 @@ bool renderMusicControlPanel() {
     }
     // 不循环模式：结束时暂停
     if(s_loopMode==0){
-        double dur=v.videoPlayer->duration();
-        double pos=v.videoPlayer->position();
-        if(dur>0 && pos>=dur-0.1 && !v.videoPlayer->isPaused()
+        double dur=media::duration();
+        double pos=media::position();
+        if(dur>0 && pos>=dur-0.1 && !media::isPaused()
            && (v.currentTime - s_lastSkipTime) > 0.5){
             s_lastSkipTime = v.currentTime;
-            v.videoPlayer->setPaused(true);
+            media::setPaused(true);
         }
     }
 
@@ -419,8 +419,8 @@ bool renderMusicControlPanel() {
     float progY=panelY+3, progH=3, progPad=8;
     float progW=panelW-progPad*2;
 
-    double dur=v.videoPlayer->duration();
-    double realPos=v.videoPlayer->position();
+    double dur=media::duration();
+    double realPos=media::position();
     double curPos;
     if(s_seeking){
         curPos=s_seekTarget;
@@ -438,7 +438,7 @@ bool renderMusicControlPanel() {
         s_seeking=true; s_seekTarget=seekVal; setPanelResident(v);
     }
     if(s_seeking&&!ImGui::IsMouseDown(ImGuiMouseButton_Left)){
-        v.videoPlayer->seek(s_seekTarget);
+        media::seek(s_seekTarget);
         s_seeking=false;
         s_seekHoldFrames=10;
         v.needsUpdate=true;
@@ -457,7 +457,7 @@ bool renderMusicControlPanel() {
     float fontVer  = std::round(fontBase * 0.857f);
 
     float gap=2;
-    bool paused=v.videoPlayer->isPaused();
+    bool paused=media::isPaused();
 
     // ── 应用名+版本号 ──
     std::string langCode = I18n::instance().currentLanguageCode();
@@ -589,14 +589,14 @@ bool renderMusicControlPanel() {
         if(iconBtn(nm,icon,{btnS,btnS},a)){act;v.needsUpdate=true;setPanelResident(v);} curX+=btnS+gap; }
 
     if(showPrevNext) DO_BTN("##mp",IC_Prev,skipMusic(-1))
-    if(showRwFf) DO_BTN("##mr",IC_RW,v.videoPlayer->seekRelative(-5.0))
+    if(showRwFf) DO_BTN("##mr",IC_RW,media::seekRelative(-5.0))
     // 播放/暂停
     if(showPlay) {
     ImGui::SetCursorScreenPos({curX,btnY});
-     if(iconBtn("##mpl",paused?IC_Play:IC_Pause,{pbS,pbS},a,paused)){v.videoPlayer->togglePause();v.needsUpdate=true;setPanelResident(v);}
+     if(iconBtn("##mpl",paused?IC_Play:IC_Pause,{pbS,pbS},a,paused)){media::togglePause();v.needsUpdate=true;setPanelResident(v);}
      curX+=pbS+gap;
     }
-    if(showRwFf) DO_BTN("##mf",IC_FF,v.videoPlayer->seekRelative(5.0))
+    if(showRwFf) DO_BTN("##mf",IC_FF,media::seekRelative(5.0))
     if(showPrevNext) DO_BTN("##mn",IC_Next,skipMusic(1))
 
     // ── 时间 ──
@@ -610,7 +610,7 @@ bool renderMusicControlPanel() {
     if(showSpeed)
     {static const double sp[]={0.25,0.5,0.75,1.0,1.25,1.5,2.0,3.0,4.0};
      static const char* sl[]={"0.25x","0.50x","0.75x","1.00x","1.25x","1.50x","2.00x","3.00x","4.00x"};
-     double cur=v.videoPlayer->speed(); int si=3;
+     double cur=media::speed(); int si=3;
      for(int i=0;i<9;i++)if(std::abs(cur-sp[i])<0.01){si=i;break;}
      ImVec2 ssz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,sl[si]);
      ImGuiID sgid=ImGui::GetID("##mspd");
@@ -645,7 +645,7 @@ bool renderMusicControlPanel() {
                   ImVec2 itsz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,sl[i]);
                   ImU32 icol=isCur?IM_COL32(255,255,255,a):IM_COL32(190,190,200,a);
                   idl->AddText(font,fs2spd,{ibb.Min.x+(spdBtnW-itsz.x)*0.5f,ibb.Min.y+itemH*0.5f-itsz.y*0.5f},icol,sl[i]);
-                  if(iclicked){v.videoPlayer->setSpeed(sp[i]);v.needsUpdate=true;ImGui::CloseCurrentPopup();setPanelResident(v);}
+                  if(iclicked){media::setSpeed(sp[i]);v.needsUpdate=true;ImGui::CloseCurrentPopup();setPanelResident(v);}
               }
           }
           ImGui::EndPopup();
@@ -659,7 +659,7 @@ bool renderMusicControlPanel() {
      ImGui::SetCursorScreenPos({curX,btnY});
      if(iconBtn("##mlp",loopIc,{btnS,btnS},a,(s_loopMode>0))){
          s_loopMode=(s_loopMode+1)%3;
-         v.videoPlayer->setLoop(s_loopMode==1);
+         media::setLoop(s_loopMode==1);
          v.needsUpdate=true;setPanelResident(v);
      }
      curX+=btnS+gap;
@@ -701,8 +701,8 @@ bool renderMusicControlPanel() {
     if(showMute) {
      ImGui::SetCursorScreenPos({curX,btnY});
      if(iconBtn("##mmute",(v.videoVolume==0)?IC_Mute:IC_Volume,{pbS,pbS},a,(v.videoVolume==0))) {
-         if(v.videoVolume>0){v.videoVolume=0;v.videoPlayer->setVolume(0);}
-         else{v.videoVolume=50;v.videoPlayer->setVolume(50);}
+         if(v.videoVolume>0){v.videoVolume=0;media::setVolume(0);}
+         else{v.videoVolume=50;media::setVolume(50);}
          v.needsUpdate=true;setPanelResident(v);
      }
      curX+=pbS+gap;
@@ -712,7 +712,7 @@ bool renderMusicControlPanel() {
      ImGui::SetCursorScreenPos({curX,btnY});
      {int newVol=-1;
       volTri("##mvt",{volW,pbS},v.videoVolume,a,&newVol);
-      if(newVol>=0){v.videoVolume=newVol;v.videoPlayer->setVolume(newVol);v.needsUpdate=true;setPanelResident(v);}}
+      if(newVol>=0){v.videoVolume=newVol;media::setVolume(newVol);v.needsUpdate=true;setPanelResident(v);}}
      curX+=volW+gap;
     }
     // ── 列表 ──
