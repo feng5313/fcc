@@ -357,6 +357,17 @@ int main(int argc, char **argv) {
   // ---- 启动计时 ----
   double tStart = platformGetTime();
 
+  // ---- 多语言 + 设置初始化（必须尽早执行，mpvPluginEnabled 等配置在此加载） ----
+  I18n::instance().init();
+  {
+    char exePathBuf[MAX_PATH];
+    GetModuleFileNameA(nullptr, exePathBuf, MAX_PATH);
+    char *s = strrchr(exePathBuf, '\\');
+    if (s)
+      *s = '\0';
+    settingsInit(exePathBuf);
+  }
+
   // ---- MPV插件可用性检查（用于决定视频是否进入图片列表） ----
   bool mpvPluginAvailable = false;
   if (g_config.mpvPluginEnabled) {
@@ -379,7 +390,17 @@ int main(int argc, char **argv) {
   bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
   ImageList::setIncludeMusic(mpvPluginAvailable && inputIsMusic);
   // 音乐独占模式：不添加图片/视频到列表
-  ImageList::setMusicOnly(inputIsMusic);
+  // 仅当MPV可用时才启用音乐独占模式，否则会导致音乐文件无法播放却卡死
+  ImageList::setMusicOnly(inputIsMusic && mpvPluginAvailable);
+
+  // 如果输入是媒体文件但MPV不可用，直接退出
+  if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
+                              inputIsMusic)) {
+    cliPrint("MPV插件不可用 (icc_mpv_plugin.dll)，无法播放媒体: %s\n"
+             "请在设置中启用MPV插件后重启程序。\n",
+             pathArg.c_str());
+    return 1;
+  }
 
   // ---- 图像列表 ----
   double tDirStart = platformGetTime();
@@ -568,22 +589,11 @@ int main(int argc, char **argv) {
 
   // ---- SR 超分辨率引擎 ----
   double tBackendEnd = platformGetTime();
+
+  // ---- 加载插件 DLL（此时 g_config 已从 icc.json 加载完毕） ----
   double tPluginStart = platformGetTime();
-  // Store command line arguments for plugin access (v4)
   plugins().setCommandLine(argc, argv);
   plugins().load(g_config.mpvPluginEnabled);
-
-  // ---- 多语言 + 设置UI初始化（轻量，不阻塞首图） ----
-  I18n::instance().init(); // creates/loads language.json
-  {
-    char exePathBuf[MAX_PATH];
-    GetModuleFileNameA(nullptr, exePathBuf, MAX_PATH);
-    char *s = strrchr(exePathBuf, '\\');
-    if (s)
-      *s = '\0';
-    settingsInit(exePathBuf);
-  }
-
   double tPluginEnd = platformGetTime();
 
   // 应用驻留模式（必须在 settingsInit 之后，确保已从 icc.json 加载）

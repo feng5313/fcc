@@ -1026,6 +1026,12 @@ void PluginHost::scanPlugins(const std::string& dir) {
         // Check if name starts with "icc_"
         if (name.find("icc_") != 0) continue;
 
+        // Skip mpv plugin when disabled (checked via g_config)
+        if (name.find("mpv") != std::string::npos && !g_config.mpvPluginEnabled) {
+            dbgPrint("[Plugin] Skipping %s (mpv disabled in config)\n", name.c_str());
+            continue;
+        }
+
         loadStandardPlugin(entry.path().string());
     }
 }

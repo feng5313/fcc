@@ -54,6 +54,7 @@ static json s_userSettings;        // user overrides from icc.json
 enum class SettingsTab { General, Physics, Input, Plugins, About };
 static SettingsTab s_currentTab = SettingsTab::General;
 static bool s_forceTabSwitch = false; // one-shot: force switch next frame
+static bool s_pluginSettingsChanged = false; // 插件设置已变更，需重启生效
 
 // Public version: open settings to a specific tab
 void openSettingsToTab(int tab) {
@@ -1485,8 +1486,13 @@ void renderSettingsWindow() {
         s_currentTab = SettingsTab::Plugins;
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("插件开关"));
       if (ImGui::Checkbox(_("MPV视频插件"), &g_config.mpvPluginEnabled)) {
-        plugins().toggleMpv(g_config.mpvPluginEnabled);
         settingsSave();
+        s_pluginSettingsChanged = true;
+      }
+      if (s_pluginSettingsChanged) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
+        ImGui::TextWrapped("%s", _("插件设置已更改，重启程序后生效"));
+        ImGui::PopStyleColor();
       }
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("已加载插件"));

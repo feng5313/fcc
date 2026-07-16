@@ -873,7 +873,9 @@ static void processKeyboard(double curTime) {
         rotateBy90(90);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
         // 音乐模式下旋转存储在 overlay key (含封面标签)，普通模式存储在图片路径
-        std::string rotKey = v.isMusic ? g_overlay.currentImage : v.images.source(v.images.currentIndex());
+        std::string rotKey = v.isMusic
+                                 ? g_overlay.currentImage
+                                 : v.images.source(v.images.currentIndex());
         v.imageRotations[rotKey] = rotVal;
         std::string normSrc = rotKey;
         for (auto &c : normSrc)
@@ -885,7 +887,9 @@ static void processKeyboard(double curTime) {
       } else if (action == "rotate_left") {
         rotateBy90(-90);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string rotKey = v.isMusic ? g_overlay.currentImage : v.images.source(v.images.currentIndex());
+        std::string rotKey = v.isMusic
+                                 ? g_overlay.currentImage
+                                 : v.images.source(v.images.currentIndex());
         v.imageRotations[rotKey] = rotVal;
         std::string normSrc = rotKey;
         for (auto &c : normSrc)
@@ -1127,7 +1131,9 @@ static void processKeyboard(double curTime) {
       } else if (action == "rotate_cw_fine") {
         rotateBy(10);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string rotKey = v.isMusic ? g_overlay.currentImage : v.images.source(v.images.currentIndex());
+        std::string rotKey = v.isMusic
+                                 ? g_overlay.currentImage
+                                 : v.images.source(v.images.currentIndex());
         v.imageRotations[rotKey] = rotVal;
         std::string normSrc = rotKey;
         for (auto &c : normSrc)
@@ -1139,7 +1145,9 @@ static void processKeyboard(double curTime) {
       } else if (action == "rotate_ccw_fine") {
         rotateBy(-10);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string rotKey = v.isMusic ? g_overlay.currentImage : v.images.source(v.images.currentIndex());
+        std::string rotKey = v.isMusic
+                                 ? g_overlay.currentImage
+                                 : v.images.source(v.images.currentIndex());
         v.imageRotations[rotKey] = rotVal;
         std::string normSrc = rotKey;
         for (auto &c : normSrc)
@@ -1330,7 +1338,9 @@ static void processKeyboard(double curTime) {
             } else if (action == "rotate_cw_fine") {
               rotateBy(10);
               int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-              std::string rotKey = v.isMusic ? g_overlay.currentImage : v.images.source(v.images.currentIndex());
+              std::string rotKey =
+                  v.isMusic ? g_overlay.currentImage
+                            : v.images.source(v.images.currentIndex());
               v.imageRotations[rotKey] = rotVal;
               std::string normSrc = rotKey;
               for (auto &c : normSrc)
@@ -1342,7 +1352,9 @@ static void processKeyboard(double curTime) {
             } else if (action == "rotate_ccw_fine") {
               rotateBy(-10);
               int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-              std::string rotKey = v.isMusic ? g_overlay.currentImage : v.images.source(v.images.currentIndex());
+              std::string rotKey =
+                  v.isMusic ? g_overlay.currentImage
+                            : v.images.source(v.images.currentIndex());
               v.imageRotations[rotKey] = rotVal;
               std::string normSrc = rotKey;
               for (auto &c : normSrc)
@@ -1365,7 +1377,8 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   auto &v = g_viewer;
 
   // 设置窗口/物理参数窗口打开时（或本帧刚关闭）：鼠标退出逻辑不生效
-  bool settingsActive = isSettingsOpen() || isPhysicsParamsOpen() || wasSettingsOpen;
+  bool settingsActive =
+      isSettingsOpen() || isPhysicsParamsOpen() || wasSettingsOpen;
 
   // 鼠标位置跟踪
   POINT cursorPos;
@@ -2002,7 +2015,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   // 延迟显示滚轮模式toast（确认不是双击后才显示）
   if (v.pendingWheelToast && (curTime - v.pendingWheelToastTime) > 0.35) {
     v.pendingWheelToast = false;
-    v.showToast(_(v.wheelMode == WheelMode::Zoom ? "滚轮: 缩放" : "滚轮: 切换"));
+    v.showToast(_(v.wheelMode == WheelMode::Zoom ? "滚轮缩放" : "滚轮切换"));
   }
 }
 

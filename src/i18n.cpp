@@ -168,8 +168,8 @@ void I18n::initDefaults() {
     t["解码失败"] = "Decode failed";
     t["驻留模式: 开"] = "Resident: On";
     t["驻留模式: 关"] = "Resident: Off";
-    t["滚轮: 缩放"] = "Wheel: Zoom";
-    t["滚轮: 切换"] = "Wheel: Switch";
+    t["滚轮缩放"] = "Wheel: Zoom";
+    t["滚轮切换"] = "Wheel: Switch";
     // Common UI
     t["设置"] = "Settings";
     t["关闭"] = "Close";
@@ -309,6 +309,8 @@ void I18n::initDefaults() {
     t["波纹频率"] = "Ripple frequency";
     t["插件开关"] = "Plugin switches";
     t["MPV视频插件"] = "MPV video plugin";
+    t["插件设置已更改，重启程序后生效"] =
+        "Plugin settings changed. Restart to take effect.";
     t["OpenCV SR插件"] = "OpenCV SR plugin";
     t["已加载插件"] = "Loaded plugins";
     t["  无"] = "  None";
@@ -532,8 +534,8 @@ void I18n::initDefaults() {
     t["解码失败"] = "デコード失敗";
     t["驻留模式: 开"] = "常駐: オン";
     t["驻留模式: 关"] = "常駐: オフ";
-    t["滚轮: 缩放"] = "ホイール: ズーム";
-    t["滚轮: 切换"] = "ホイール: 切替";
+    t["滚轮缩放"] = "ホイール: ズーム";
+    t["滚轮切换"] = "ホイール: 切替";
     t["设置"] = "設定";
     t["关闭"] = "閉じる";
     t["语言"] = "言語";
@@ -666,6 +668,8 @@ void I18n::initDefaults() {
     t["波纹频率"] = "波紋周波数";
     t["插件开关"] = "プラグイン切替";
     t["MPV视频插件"] = "MPV動画プラグイン";
+    t["插件设置已更改，重启程序后生效"] =
+        "プラグイン設定が変更されました。再起動後に反映されます。";
     t["OpenCV SR插件"] = "OpenCV SRプラグイン";
     t["已加载插件"] = "読込済みプラグイン";
     t["  无"] = "  なし";
@@ -1040,6 +1044,8 @@ void I18n::initDefaults() {
     t["Ctrl缩放速度"] = "Vitesse zoom Ctrl";
     t["JPEG质量"] = "Qualite JPEG";
     t["MPV视频插件"] = "Plugin video MPV";
+    t["插件设置已更改，重启程序后生效"] =
+        "Les parametres des plugins ont change. Redemarrez pour appliquer.";
     t["OpenCV SR插件"] = "Plugin OpenCV SR";
     t["不透明度"] = "Opacite";
     t["信息栏时长(ms)"] = "Duree barre info(ms)";
@@ -1102,8 +1108,8 @@ void I18n::initDefaults() {
     t["版本: %s  编译时间: %s %s"] = "Version : %s  Compilation : %s %s";
     t["最小缩放"] = "Zoom min";
     t["模糊半径"] = "Rayon flou";
-    t["滚轮: 切换"] = "Molette: Commuter";
-    t["滚轮: 缩放"] = "Molette: Zoom";
+    t["滚轮切换"] = "Molette: Commuter";
+    t["滚轮缩放"] = "Molette: Zoom";
     t["滚轮步进"] = "Pas molette";
     t["点击阈值(ms)"] = "Seuil clic(ms)";
     t["移动当前文件到回收站"] = "Corbeille (Suppr)";
@@ -1400,6 +1406,8 @@ void I18n::initDefaults() {
     t["Ctrl缩放速度"] = "Ctrl-Zoomgeschw.";
     t["JPEG质量"] = "JPEG-Qualitaet";
     t["MPV视频插件"] = "MPV-Video-Plugin";
+    t["插件设置已更改，重启程序后生效"] =
+        "Plugin-Einstellungen geaendert. Neustart erforderlich.";
     t["OpenCV SR插件"] = "OpenCV SR-Plugin";
     t["不透明度"] = "Deckkraft";
     t["信息栏时长(ms)"] = "Infobd. dauer(ms)";
@@ -1462,8 +1470,8 @@ void I18n::initDefaults() {
     t["版本: %s  编译时间: %s %s"] = "Version: %s  Build: %s %s";
     t["最小缩放"] = "Min. Zoom";
     t["模糊半径"] = "Unschaerferadius";
-    t["滚轮: 切换"] = "Rad: Wechseln";
-    t["滚轮: 缩放"] = "Rad: Zoom";
+    t["滚轮切换"] = "Rad: Wechseln";
+    t["滚轮缩放"] = "Rad: Zoom";
     t["滚轮步进"] = "Rad-Schritt";
     t["点击阈值(ms)"] = "Klick-Schwelle(ms)";
     t["移动当前文件到回收站"] = "Papierkorb (Entf)";
@@ -1758,6 +1766,8 @@ void I18n::initDefaults() {
     t["Ctrl缩放速度"] = "Velocidad zoom Ctrl";
     t["JPEG质量"] = "Calidad JPEG";
     t["MPV视频插件"] = "Plugin de video MPV";
+    t["插件设置已更改，重启程序后生效"] =
+        "Configuracion de plugins cambiada. Reinicie para aplicar.";
     t["OpenCV SR插件"] = "Plugin OpenCV SR";
     t["不透明度"] = "Opacidad";
     t["信息栏时长(ms)"] = "Dur. barra info(ms)";
@@ -1821,8 +1831,8 @@ void I18n::initDefaults() {
     t["版本: %s  编译时间: %s %s"] = "Versión: %s  Compilación: %s %s";
     t["最小缩放"] = "Zoom min.";
     t["模糊半径"] = "Radio desenfoque";
-    t["滚轮: 切换"] = "Rueda: Cambiar";
-    t["滚轮: 缩放"] = "Rueda: Zoom";
+    t["滚轮切换"] = "Rueda: Cambiar";
+    t["滚轮缩放"] = "Rueda: Zoom";
     t["滚轮步进"] = "Paso rueda";
     t["点击阈值(ms)"] = "Umbral clic(ms)";
     t["移动当前文件到回收站"] = "Papelera (Supr)";
@@ -2119,6 +2129,7 @@ void I18n::initDefaults() {
     t["Ctrl缩放速度"] = "Ctrl縮放速度";
     t["JPEG质量"] = "JPEG品質";
     t["MPV视频插件"] = "MPV影片外掛";
+    t["插件设置已更改，重启程序后生效"] = "外掛設定已變更，重新啟動程式後生效";
     t["OpenCV SR插件"] = "OpenCV SR外掛";
     t["不透明度"] = "不透明度";
     t["信息栏时长(ms)"] = "資訊列時長(ms)";
@@ -2172,8 +2183,8 @@ void I18n::initDefaults() {
     t["版本: %s  编译时间: %s %s"] = "版本: %s  編譯時間: %s %s";
     t["最小缩放"] = "最小縮放";
     t["模糊半径"] = "模糊半徑";
-    t["滚轮: 切换"] = "滾輪: 切換";
-    t["滚轮: 缩放"] = "滾輪: 縮放";
+    t["滚轮切换"] = "滾輪切換";
+    t["滚轮缩放"] = "滾輪縮放";
     t["滚轮步进"] = "滾輪步進";
     t["点击阈值(ms)"] = "點擊閾值(ms)";
     t["移动当前文件到回收站"] = "移動檔案到資源回收筒";

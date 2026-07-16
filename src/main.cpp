@@ -305,6 +305,16 @@ int main(int argc, char **argv) {
   dbgPrint("[icc] 3D 后端初始??? %dx%d 网格=%d\n", fbW, fbH,
            beCfg.meshDivisions);
 
+  // ---- 加载配置（必须在插件加载之前） ----
+  {
+    char exePathBuf[MAX_PATH];
+    GetModuleFileNameA(nullptr, exePathBuf, MAX_PATH);
+    char *s = strrchr(exePathBuf, '\\');
+    if (s)
+      *s = '\0';
+    settingsInit(exePathBuf);
+  }
+
   // ---- 加载插件 DLL ----
   plugins().setCommandLine(argc, argv);
   plugins().load(g_config.mpvPluginEnabled);
