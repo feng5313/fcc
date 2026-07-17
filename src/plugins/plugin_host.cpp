@@ -1183,6 +1183,13 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.music_cover_source_path = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_source_path), "vp_music_cover_source_path");
         m_mpvFuncs.music_cover_reset = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_reset), "vp_music_cover_reset");
         m_mpvFuncs.music_cover_raw_data = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_raw_data), "vp_music_cover_raw_data");
+        // Music lyrics functions
+        m_mpvFuncs.music_lyrics_build = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_build), "vp_music_lyrics_build");
+        m_mpvFuncs.music_lyrics_has = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_has), "vp_music_lyrics_has");
+        m_mpvFuncs.music_lyrics_synced = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_synced), "vp_music_lyrics_synced");
+        m_mpvFuncs.music_lyrics_count = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_count), "vp_music_lyrics_count");
+        m_mpvFuncs.music_lyrics_current_line = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_current_line), "vp_music_lyrics_current_line");
+        m_mpvFuncs.music_lyrics_line_at_offset = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_line_at_offset), "vp_music_lyrics_line_at_offset");
 #endif
         m_mpvDll = dll;  // Keep DLL handle for cleanup
         // Immediately set loaded flags — don't wait for async thread continuation

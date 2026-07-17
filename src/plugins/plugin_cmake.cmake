@@ -13,6 +13,7 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/video_player.cpp
     src/plugins/mpv_plugin_impl.cpp
     src/plugins/music_cover.cpp
+    src/plugins/music_lyrics.cpp
     src/log.cpp
 )
 add_library(fcc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})

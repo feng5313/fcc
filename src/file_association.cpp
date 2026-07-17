@@ -206,45 +206,291 @@ static void deleteUserChoice(const std::wstring& ext) {
 }
 
 // ============================================================================
-// 使用 SetUserFTA.exe 设置 UserChoice（含正确的 Windows Hash）
+// Windows UserChoice Hash 计算（逆向自 SetUserFTA.exe / windows.storage.dll）
 //
 // Windows 10/11 的 UserChoice 包含 Hash 字段，Hash 由 Windows 内部算法生成。
-// 算法在 windows.storage.dll 中，未公开，无法通过官方 API 设置。
-// SetUserFTA.exe (作者 Christoph Kolbicz) 已逆向该算法。
-// 参考博客: https://kolbi.cz/blog/2017/10/25/setuserfta-userchoice-hash-defeated-set-file-type-associations-per-user/
+// 以下实现直接内联了该算法，无需依赖外部 SetUserFTA.exe。
+//
+// 算法流程：
+//   1. 构建 hash input: (ext + sid + progid + timestamp + magic).lower()
+//   2. 转为 UTF-16LE + null terminator
+//   3. MD5 hash
+//   4. 两个自定义 hash 函数 (A, B)，以 MD5 前 8 字节为种子
+//   5. XOR 两个结果，Base64 编码
 // ============================================================================
-static void setUserChoiceWithTool(const std::wstring& ext, const std::wstring& progId) {
-    // 获取 SetUserFTA.exe 路径（与 fcc.exe 同目录）
-    wchar_t exeDir[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exeDir, MAX_PATH);
-    wchar_t* lastSlash = wcsrchr(exeDir, L'\\');
-    if (lastSlash) *lastSlash = 0;
 
-    std::wstring toolPath = std::wstring(exeDir) + L"\\SetUserFTA.exe";
-    std::wstring dotExt = L"." + ext;
+// --- Compact MD5 ---
+struct MD5Ctx { uint32_t a,b,c,d; uint64_t len; uint8_t buf[64]; int blen; };
+static const uint32_t md5K[64] = {
+0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
+0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
+0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
+0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
+0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,
+0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
+0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,
+0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391
+};
+static const int md5S[64] = {
+7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
+};
+#define MD5_ROL(x,n) (((x)<<(n))|((x)>>(32-(n))))
 
-    // 构建命令行: SetUserFTA.exe .ext fcc.ext
-    std::wstring cmd = L"\"" + toolPath + L"\" " + dotExt + L" " + progId;
-
-    // 创建进程并等待
-    STARTUPINFOW si = {};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi = {};
-
-    // CreateProcess 需要可写缓冲区
-    std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
-    cmdBuf.push_back(0);
-
-    if (CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, FALSE,
-                       CREATE_NO_WINDOW, nullptr, exeDir, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, 5000); // 最多等5秒
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-    } else {
-        dbgPrint("[关联] SetUserFTA.exe 未找到或执行失败: %S\n", toolPath.c_str());
+static void md5Block(MD5Ctx*m, const uint8_t*p){
+    uint32_t M[16], a=m->a,b=m->b,c=m->c,d=m->d;
+    for(int i=0;i<16;i++) M[i]=(uint32_t)p[i*4]|((uint32_t)p[i*4+1]<<8)|((uint32_t)p[i*4+2]<<16)|((uint32_t)p[i*4+3]<<24);
+    for(int i=0;i<64;i++){
+        uint32_t f; int g;
+        if(i<16){f=(b&c)|(~b&d);g=i;}
+        else if(i<32){f=(d&b)|(~d&c);g=(5*i+1)%16;}
+        else if(i<48){f=b^c^d;g=(3*i+5)%16;}
+        else{f=c^(b|~d);g=(7*i)%16;}
+        f=f+a+md5K[i]+M[g];a=d;d=c;c=b;b=b+MD5_ROL(f,md5S[i]);
     }
+    m->a+=a;m->b+=b;m->c+=c;m->d+=d;
+}
+
+static void md5Hash(const uint8_t*data, int len, uint8_t out[16]){
+    MD5Ctx m={0x67452301,0xefcdab89,0x98badcfe,0x10325476,0,{},0};
+    m.len=len;
+    while(len>=64){md5Block(&m,data);data+=64;len-=64;}
+    memcpy(m.buf,data,len);
+    m.blen=len;
+    m.buf[m.blen++]=0x80;
+    if(m.blen>56){memset(m.buf+m.blen,0,64-m.blen);md5Block(&m,m.buf);m.blen=0;}
+    memset(m.buf+m.blen,0,56-m.blen);
+    uint64_t bits=(uint64_t)m.len*8;
+    memcpy(m.buf+56,&bits,8);
+    md5Block(&m,m.buf);
+    memcpy(out,&m.a,16);
+}
+
+// --- Hash function A (0x401fc0 in SetUserFTA.exe) ---
+static void hashFuncA(const uint32_t* data, int count, const uint32_t* md5, uint32_t* out) {
+    if (count <= 1 || (count & 1)) { out[0]=out[1]=0; return; }
+    uint32_t seed1 = (md5[0] | 1) + 0x69fb0000;
+    uint32_t seed2 = (md5[1] | 1) + 0x13db0000;
+    int iterations = ((count - 2) >> 1) + 1;
+    uint32_t esi = 0, eax = 0;
+    for (int i = 0; i < iterations; i++) {
+        eax += data[i * 2];
+        uint32_t edx = (eax >> 16) * 0x10fa9605;
+        eax = eax * seed1; eax -= edx;
+        edx = eax >> 16; eax = eax * 0x79f8a395;
+        edx = edx * 0x689b6b9f; edx += eax;
+        eax = edx * 0xea970001; edx = (edx >> 16) * 0x3c101569; eax -= edx;
+        esi += eax;
+        eax += data[i * 2 + 1];
+        edx = (eax >> 16) * 0x3ce8ec25; eax = eax * seed2; eax -= edx;
+        edx = eax * 0x59c3af2d; eax = (eax >> 16) * 0x2232e0f1; edx -= eax;
+        eax = (edx >> 16) * 0x35bd1ec9; edx = edx * 0x1ec90001; eax += edx;
+        esi += eax;
+    }
+    out[0] = eax; out[1] = esi;
+}
+
+// --- Hash function B (0x402140 in SetUserFTA.exe) ---
+static void hashFuncB(const uint32_t* data, int count, const uint32_t* md5, uint32_t* out) {
+    if (count <= 1 || (count & 1)) { out[0]=out[1]=0; return; }
+    uint32_t s1 = md5[0] | 1, s2 = md5[1] | 1;
+    uint32_t s1p = s1 * 0xb1110000, s2p = s2 * 0x16f50000;
+    int iterations = ((count - 2) >> 1) + 1;
+    uint32_t regEdx = 0, regEbp = 0;
+    for (int i = 0; i < iterations; i++) {
+        regEdx += data[i * 2];
+        uint32_t eax = s1p * regEdx;
+        uint32_t t = (regEdx * s1) >> 16; t *= 0x30674eef; eax -= t;
+        t = eax >> 16; uint32_t esi = t * 0x78f7a461;
+        eax = eax * 0x5b9f0000; t = t * 0xe9b30000;
+        eax -= esi; eax >>= 16; eax *= 0x12ceb96d; eax += t;
+        regEdx = data[i * 2 + 1];
+        esi = eax >> 16; eax = eax * 0x1d830000;
+        esi = esi * 0x257e1d83; esi += eax;
+        regEdx += esi;
+        eax = s2p * regEdx; t = (regEdx * s2) >> 16; t *= 0x5d8be90b; eax -= t;
+        uint32_t edi = eax >> 16; t = edi * 0x2c7c6901;
+        eax = eax * 0x96ff0000; edi = edi * 0x5c890000; eax -= t;
+        eax >>= 16; t = eax * 0xf2310000; eax = eax * 0x7c932b89; eax -= edi;
+        regEbp += esi; eax >>= 16; eax *= 0x405b6097; t -= eax; regEbp += t;
+        regEdx = t;
+    }
+    out[0] = regEdx; out[1] = regEbp;
+}
+
+// --- Base64 encode ---
+static const char b64Table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static void base64Encode(const uint8_t* data, int len, char* out) {
+    int i, j = 0;
+    for (i = 0; i + 2 < len; i += 3) {
+        out[j++] = b64Table[data[i] >> 2];
+        out[j++] = b64Table[((data[i] & 3) << 4) | (data[i+1] >> 4)];
+        out[j++] = b64Table[((data[i+1] & 0xf) << 2) | (data[i+2] >> 6)];
+        out[j++] = b64Table[data[i+2] & 0x3f];
+    }
+    int rem = len - i;
+    if (rem == 1) {
+        out[j++] = b64Table[data[i] >> 2];
+        out[j++] = b64Table[(data[i] & 3) << 4];
+        out[j++] = '='; out[j++] = '=';
+    } else if (rem == 2) {
+        out[j++] = b64Table[data[i] >> 2];
+        out[j++] = b64Table[((data[i] & 3) << 4) | (data[i+1] >> 4)];
+        out[j++] = b64Table[(data[i+1] & 0xf) << 2];
+        out[j++] = '=';
+    }
+    out[j] = 0;
+}
+
+// --- 获取当前用户 SID 字符串 ---
+static std::string getUserSidString() {
+    std::string result;
+    HANDLE hToken = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken)) {
+        DWORD len = 0;
+        GetTokenInformation(hToken, TokenUser, nullptr, 0, &len);
+        if (len > 0) {
+            std::vector<uint8_t> buf(len);
+            if (GetTokenInformation(hToken, TokenUser, buf.data(), len, &len)) {
+                TOKEN_USER* tu = (TOKEN_USER*)buf.data();
+                LPWSTR sidStr = nullptr;
+                if (ConvertSidToStringSidW(tu->User.Sid, &sidStr)) {
+                    // Convert wide SID to narrow string
+                    int narrowLen = WideCharToMultiByte(CP_UTF8, 0, sidStr, -1, nullptr, 0, nullptr, nullptr);
+                    result.resize(narrowLen - 1);
+                    WideCharToMultiByte(CP_UTF8, 0, sidStr, -1, result.data(), narrowLen, nullptr, nullptr);
+                    LocalFree(sidStr);
+                }
+            }
+        }
+        CloseHandle(hToken);
+    }
+    return result;
+}
+
+// --- 获取 UserChoice 注册表键的时间戳（归一化：清零秒和毫秒） ---
+static std::string getUserChoiceTimestamp(HKEY hKey) {
+    FILETIME ftLastWrite;
+    if (RegQueryInfoKeyW(hKey, nullptr, nullptr, nullptr, nullptr, nullptr,
+                         nullptr, nullptr, nullptr, nullptr, nullptr, &ftLastWrite) != ERROR_SUCCESS)
+        return "";
+
+    SYSTEMTIME st;
+    FileTimeToSystemTime(&ftLastWrite, &st);
+    st.wSecond = 0;
+    st.wMilliseconds = 0;
+    FILETIME ftNorm;
+    SystemTimeToFileTime(&st, &ftNorm);
+
+    char ts[32];
+    snprintf(ts, sizeof(ts), "%08x%08x",
+             (unsigned)ftNorm.dwHighDateTime, (unsigned)ftNorm.dwLowDateTime);
+    return std::string(ts);
+}
+
+// --- 计算 UserChoice Hash ---
+static std::string computeUserChoiceHash(const std::string& ext,
+                                          const std::string& sid,
+                                          const std::string& progid,
+                                          const std::string& timestamp) {
+    const char* magic = "user choice set via windows user experience {d18b6dd5-6124-4341-9318-804003bafa0b}";
+
+    // Build hash input: ext + sid + progid + timestamp + magic (lowercased)
+    std::string input = ext + sid + progid + timestamp + magic;
+    for (char& c : input) c = (char)tolower((unsigned char)c);
+
+    // Convert to UTF-16LE + null terminator
+    int wlen = (int)input.size();
+    std::vector<uint8_t> wide((wlen + 1) * 2);
+    for (int i = 0; i <= wlen; i++) {
+        wide[i * 2] = (uint8_t)input[i];
+        wide[i * 2 + 1] = 0;
+    }
+    int wideBytes = (wlen + 1) * 2;
+
+    // MD5
+    uint8_t md5Out[16];
+    md5Hash(wide.data(), wideBytes, md5Out);
+    uint32_t md5Dwords[4];
+    memcpy(md5Dwords, md5Out, 16);
+
+    // DWORD count (round down to even)
+    int numDwords = wideBytes / 4;
+    int count = numDwords;
+    if (count & 1) count--;
+
+    // Hash functions
+    uint32_t outA[2], outB[2];
+    hashFuncA((uint32_t*)wide.data(), count, md5Dwords, outA);
+    hashFuncB((uint32_t*)wide.data(), count, md5Dwords, outB);
+
+    // XOR
+    uint32_t xorLo = outA[0] ^ outB[0];
+    uint32_t xorHi = outA[1] ^ outB[1];
+
+    // Base64
+    uint8_t xorBytes[8];
+    memcpy(xorBytes, &xorLo, 4);
+    memcpy(xorBytes + 4, &xorHi, 4);
+    char hashStr[32];
+    base64Encode(xorBytes, 8, hashStr);
+    return std::string(hashStr);
+}
+
+// --- 设置 UserChoice（内联 Hash 计算，无需外部工具） ---
+static void setUserChoiceWithHash(const std::wstring& ext, const std::wstring& progId) {
+    std::wstring ucPath = getUserChoicePath(ext);
+
+    // 1. 删除已存在的 UserChoice（Windows ACL 保护，需要 take ownership）
+    deleteUserChoice(ext);
+
+    // 2. 创建新的 UserChoice 键
+    HKEY hKey;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, ucPath.c_str(), 0, nullptr, 0,
+                        KEY_READ | KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
+        dbgPrint("[关联] 无法创建 UserChoice 键: %S\n", ucPath.c_str());
+        return;
+    }
+
+    // 3. 获取时间戳（归一化：清零秒和毫秒）
+    std::string timestamp = getUserChoiceTimestamp(hKey);
+    if (timestamp.empty()) {
+        dbgPrint("[关联] 无法获取 UserChoice 时间戳\n");
+        RegCloseKey(hKey);
+        return;
+    }
+
+    // 4. 获取 SID
+    std::string sid = getUserSidString();
+    if (sid.empty()) {
+        dbgPrint("[关联] 无法获取用户 SID\n");
+        RegCloseKey(hKey);
+        return;
+    }
+
+    // 5. 将 ext 和 progId 转为窄字符串
+    std::string extStr(ext.begin(), ext.end());
+    extStr = "." + extStr;
+    std::string progIdStr(progId.begin(), progId.end());
+
+    // 6. 计算 Hash
+    std::string hash = computeUserChoiceHash(extStr, sid, progIdStr, timestamp);
+
+    // 7. 写入 Hash 值
+    std::wstring hashW(hash.begin(), hash.end());
+    RegSetValueExW(hKey, L"Hash", 0, REG_SZ,
+                   reinterpret_cast<const BYTE*>(hashW.c_str()),
+                   (DWORD)((hashW.size() + 1) * sizeof(wchar_t)));
+
+    // 8. 写入 ProgId 值
+    RegSetValueExW(hKey, L"ProgId", 0, REG_SZ,
+                   reinterpret_cast<const BYTE*>(progId.c_str()),
+                   (DWORD)((progId.size() + 1) * sizeof(wchar_t)));
+
+    RegCloseKey(hKey);
+    dbgPrint("[关联] UserChoice Hash 已计算并设置: %s\n", hash.c_str());
 }
 
 // 将 ProgID 添加到 OpenWithProgids（出现在"打开方式"列表中）
@@ -386,15 +632,15 @@ void addShellExtensionInfo(const std::wstring& ext,
 
     std::wstring progId = getProgIdForExt(ext);
 
-    // ★ 使用 SetUserFTA.exe 设置 UserChoice（包含正确的 Windows Hash）
-    // UserChoice 的 Hash 由 Windows 内部算法生成，无法伪造
-    // SetUserFTA (作者 Kolbicz) 已逆向该算法，是目前唯一可靠的程序化设置方式
-    setUserChoiceWithTool(ext, progId);
+    // ★ 内联计算并设置 UserChoice Hash（逆向自 windows.storage.dll）
+    // Windows 10/11 的 UserChoice Hash 由内部算法生成
+    // 我们已从 SetUserFTA.exe 逆向出完整算法，直接内联实现
+    setUserChoiceWithHash(ext, progId);
 
     // 添加到"打开方式"列表
     addToOpenWithProgids(ext, progId);
 
-    dbgPrint("[关联] %S → %S (UserChoice set via SetUserFTA)\n", ext.c_str(), progId.c_str());
+    dbgPrint("[关联] %S → %S (UserChoice Hash inline)\n", ext.c_str(), progId.c_str());
 }
 
 // ============================================================================

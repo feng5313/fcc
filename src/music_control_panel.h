@@ -17,3 +17,6 @@ void musicControlPanelRect(float& outX, float& outY, float& outW, float& outH);
 
 /// 检查鼠标是否在音乐面板的弹出框上
 bool isMouseOnMusicPopup(float mx, float my);
+
+/// 渲染音乐歌词叠加层（在控制面板上方，画面底部）
+void renderMusicLyrics();

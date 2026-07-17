@@ -416,8 +416,10 @@ void renderFrame() {
     ImGui::PopStyleVar(2);
 
     // 视频控制面板（独立窗口，在##fcc End之后创建，确保z-order在##fcc之上）
-    if (g_viewer.isMusic)
+    if (g_viewer.isMusic) {
+        renderMusicLyrics();
         renderMusicControlPanel();
+    }
     else
         renderVideoControlPanel();
 

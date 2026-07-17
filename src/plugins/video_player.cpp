@@ -448,3 +448,31 @@ std::string VideoPlayer::getAudioChannelMode() {
     mpv_free(s);
     return r;
 }
+
+// 获取内嵌歌词（从mpv metadata中查找含"lyric"的键值）
+std::string VideoPlayer::getLyricsMetadata() {
+    if (!m_mpv) return "";
+    mpv_node node;
+    std::string result;
+    if (mpv_get_property(m_mpv, "metadata", MPV_FORMAT_NODE, &node) >= 0) {
+        if (node.format == MPV_FORMAT_NODE_MAP && node.u.list) {
+            for (int i = 0; i < node.u.list->num; i++) {
+                const char* key = node.u.list->keys[i];
+                if (!key) continue;
+                // 检查键名是否包含 "lyric"（大小写不敏感）
+                std::string upperKey;
+                for (const char* p = key; *p; p++)
+                    upperKey.push_back((char)toupper((unsigned char)*p));
+                if (upperKey.find("LYRIC") != std::string::npos) {
+                    mpv_node& val = node.u.list->values[i];
+                    if (val.format == MPV_FORMAT_STRING && val.u.string && val.u.string[0]) {
+                        result = val.u.string;
+                        break;
+                    }
+                }
+            }
+        }
+        mpv_free_node_contents(&node);
+    }
+    return result;
+}

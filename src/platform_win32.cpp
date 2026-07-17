@@ -10,6 +10,7 @@
 #include "viewer.h"
 #include "config.h"
 #include "settings_ui.h"
+#include "font_registry.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -225,6 +226,17 @@ void updateWindowHitRegion() {
                                        (int)(panelX + panelW), trigY2);
             CombineRgn(rgn, rgn, panel, RGN_OR);
             DeleteObject(panel);
+            // 歌词区域：面板顶部上方，全屏宽度（歌词可能比图片宽）
+            // 使用实际歌词显示高度（动态计算），fallback=50px
+            float lyricH = g_lyricsDisplayHeight > 0 ? g_lyricsDisplayHeight : 50.0f;
+            int lyricTop = std::max(0, (int)(panelY - 10.0f - lyricH));
+            int lyricBot = std::min((int)g_viewer.screenH, (int)(panelY - 10.0f));
+            if (lyricBot > lyricTop) {
+                HRGN lyric = CreateRectRgn(0, lyricTop,
+                                           (int)g_viewer.screenW, lyricBot);
+                CombineRgn(rgn, rgn, lyric, RGN_OR);
+                DeleteObject(lyric);
+            }
         }
     }
     // 设置窗口/右键菜单打开时：命中区域 = 图片区域 ∪ 设置窗口矩形

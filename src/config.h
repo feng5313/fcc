@@ -117,6 +117,16 @@ struct FccConfig {
   bool musicInfoBar = true;   // 音乐模式显示信息栏（默认显示）
   int musicCoverWidth = 1280; // 音乐模式封面显示宽度（像素）
 
+  // 歌词显示设置
+  int  lyricsFontSize = 18;       // 歌词字号（像素）
+  int  lyricsFontFamily = 0;      // 歌词字体Family索引（0=默认/跟随系统）
+  int  lyricsColorR = 255;        // 歌词前景色 R (0-255)
+  int  lyricsColorG = 215;        // 歌词前景色 G
+  int  lyricsColorB = 0;          // 歌词前景色 B
+  int  lyricsShadowR = 0;         // 歌词阴影色 R
+  int  lyricsShadowG = 0;         // 歌词阴影色 G
+  int  lyricsShadowB = 0;         // 歌词阴影色 B
+
   // 视频/音乐音量（持久化到 fcc.json）
   int mediaVolume = 50;
 

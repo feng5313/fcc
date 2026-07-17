@@ -168,6 +168,7 @@ void showImage(int idx) {
         // 音乐模式：构建封面图片列表
         if (isMusic) {
             media::musicCoverBuild(newSource);
+            media::musicLyricsBuild(newSource);
         }
     } else {
         GLTexture tex = loadTextureSync(newSource);
@@ -521,6 +522,7 @@ void tryCompletePendingVideo() {
     // 音乐模式：构建封面图片列表
     if (v.isMusic) {
         media::musicCoverBuild(v.currentSource);
+        media::musicLyricsBuild(v.currentSource);
         // 封面列表构建完成，同步 overlay key（首次加载时正确设置线框数据源）
         syncMusicOverlayKey();
     }

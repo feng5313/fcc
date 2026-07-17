@@ -15,6 +15,7 @@
 #include "softbody_render.h"
 #include "test_runner.h"
 #include "viewer.h"
+#include "font_registry.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -81,6 +82,15 @@ static json configToJson() {
   j["display"]["video_panel_height"] = g_config.videoPanelHeight;
   j["display"]["music_panel_auto_hide"] = g_config.musicPanelAutoHide;
   j["display"]["media_volume"] = g_config.mediaVolume;
+  // Lyrics
+  j["display"]["lyrics_font_size"] = g_config.lyricsFontSize;
+  j["display"]["lyrics_font_family"] = g_config.lyricsFontFamily;
+  j["display"]["lyrics_color_r"] = g_config.lyricsColorR;
+  j["display"]["lyrics_color_g"] = g_config.lyricsColorG;
+  j["display"]["lyrics_color_b"] = g_config.lyricsColorB;
+  j["display"]["lyrics_shadow_r"] = g_config.lyricsShadowR;
+  j["display"]["lyrics_shadow_g"] = g_config.lyricsShadowG;
+  j["display"]["lyrics_shadow_b"] = g_config.lyricsShadowB;
   // Shadow
   j["shadow"]["enabled"] = g_config.shadowEnabled;
   j["shadow"]["blur"] = g_config.shadowBlur;
@@ -218,6 +228,22 @@ static void jsonToConfig(const json &j) {
       get("display", "video_panel_height", g_config.videoPanelHeight);
   g_config.musicPanelAutoHide =
       get("display", "music_panel_auto_hide", g_config.musicPanelAutoHide);
+  g_config.lyricsFontSize =
+      get("display", "lyrics_font_size", g_config.lyricsFontSize);
+  g_config.lyricsFontFamily =
+      get("display", "lyrics_font_family", g_config.lyricsFontFamily);
+  g_config.lyricsColorR =
+      get("display", "lyrics_color_r", g_config.lyricsColorR);
+  g_config.lyricsColorG =
+      get("display", "lyrics_color_g", g_config.lyricsColorG);
+  g_config.lyricsColorB =
+      get("display", "lyrics_color_b", g_config.lyricsColorB);
+  g_config.lyricsShadowR =
+      get("display", "lyrics_shadow_r", g_config.lyricsShadowR);
+  g_config.lyricsShadowG =
+      get("display", "lyrics_shadow_g", g_config.lyricsShadowG);
+  g_config.lyricsShadowB =
+      get("display", "lyrics_shadow_b", g_config.lyricsShadowB);
   g_config.mediaVolume = get("display", "media_volume", g_config.mediaVolume);
   // Shadow
   g_config.shadowEnabled = get("shadow", "enabled", g_config.shadowEnabled);
@@ -1194,6 +1220,73 @@ void renderSettingsWindow() {
       configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
       configCheckbox(_("音乐面板自动隐藏"), &g_config.musicPanelAutoHide);
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
+
+      // ---- 歌词显示（仅MPV插件有效时显示） ----
+      if (media::available()) {
+        ImGui::Separator();
+        ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("歌词显示"));
+        configSliderInt(_("歌词字号"), &g_config.lyricsFontSize, 10, 48);
+
+        // 字体Family下拉选择
+        if (!g_fontFamilies.empty()) {
+          ImGui::AlignTextToFramePadding();
+          ImGui::TextUnformatted(_("歌词字体"));
+          ImGui::SameLine();
+          ImGui::SetNextItemWidth(contentW * 0.4f);
+          const char* curName = (g_config.lyricsFontFamily >= 0 &&
+                                 g_config.lyricsFontFamily < (int)g_fontFamilies.size())
+                                ? g_fontFamilies[g_config.lyricsFontFamily].name.c_str() : "Default";
+          if (ImGui::BeginCombo("##lyrFont", curName)) {
+            for (int i = 0; i < (int)g_fontFamilies.size(); i++) {
+              bool isSelected = (g_config.lyricsFontFamily == i);
+              if (ImGui::Selectable(g_fontFamilies[i].name.c_str(), isSelected))
+                g_config.lyricsFontFamily = i;
+              if (isSelected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+          }
+        }
+
+        // 歌词颜色
+        {
+          ImVec4 curCol = ImVec4(
+              g_config.lyricsColorR / 255.0f,
+              g_config.lyricsColorG / 255.0f,
+              g_config.lyricsColorB / 255.0f, 1.0f);
+          ImGuiColorEditFlags flags = ImGuiColorEditFlags_NoAlpha |
+              ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel |
+              ImGuiColorEditFlags_NoTooltip;
+          ImGui::AlignTextToFramePadding();
+          ImGui::TextUnformatted(_("歌词颜色"));
+          ImGui::SameLine();
+          if (ImGui::ColorEdit3("##lyrColor", (float*)&curCol, flags)) {
+            g_config.lyricsColorR = (int)(curCol.x * 255);
+            g_config.lyricsColorG = (int)(curCol.y * 255);
+            g_config.lyricsColorB = (int)(curCol.z * 255);
+            s_configDirty = true;
+          }
+        }
+
+        // 阴影颜色
+        {
+          ImVec4 shCol = ImVec4(
+              g_config.lyricsShadowR / 255.0f,
+              g_config.lyricsShadowG / 255.0f,
+              g_config.lyricsShadowB / 255.0f, 1.0f);
+          ImGuiColorEditFlags flags = ImGuiColorEditFlags_NoAlpha |
+              ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel |
+              ImGuiColorEditFlags_NoTooltip;
+          ImGui::AlignTextToFramePadding();
+          ImGui::TextUnformatted(_("阴影颜色"));
+          ImGui::SameLine();
+          if (ImGui::ColorEdit3("##lyrShadow", (float*)&shCol, flags)) {
+            g_config.lyricsShadowR = (int)(shCol.x * 255);
+            g_config.lyricsShadowG = (int)(shCol.y * 255);
+            g_config.lyricsShadowB = (int)(shCol.z * 255);
+            s_configDirty = true;
+          }
+        }
+      }
 
       // ---- 阴影 ----
       ImGui::Separator();

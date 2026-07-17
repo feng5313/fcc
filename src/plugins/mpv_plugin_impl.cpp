@@ -6,6 +6,7 @@
 #include "fcc_plugin_api.h"
 #include "video_player.h"
 #include "music_cover.h"
+#include "music_lyrics.h"
 #include "../log.h"
 
 #include <exception>
@@ -17,6 +18,8 @@
 // 全局封面浏览器（单例：同一时间只有一个活跃的音乐播放器）
 // ============================================================================
 static MusicCover s_coverBrowser;
+static MusicLyrics s_lyrics;
+static VideoPluginHandle* s_activeHandle = nullptr;
 static bool s_coverOverrideActive = false;
 static const FccHostApi* s_hostApi = nullptr;
 
@@ -60,6 +63,7 @@ extern "C" {
 VideoPluginHandle* vp_create() {
     auto* h = new VideoPluginHandle;
     h->player = new VideoPlayer();
+    s_activeHandle = h;
     return h;
 }
 
@@ -308,6 +312,43 @@ bool vp_music_cover_raw_data(VideoPluginHandle* h, const uint8_t** outData, int*
     try {
         return s_coverBrowser.getRawData(outData, outSize);
     } catch(...) { return false; }
+}
+
+// ---- Music lyrics ----
+bool vp_music_lyrics_build(VideoPluginHandle* h, const char* musicPath) {
+    if (!musicPath) return false;
+    try {
+        VideoPlayer* player = (h && h->player) ? h->player : nullptr;
+        s_lyrics.build(musicPath, player);
+        return s_lyrics.hasLyrics();
+    } catch(...) { return false; }
+}
+bool vp_music_lyrics_has(VideoPluginHandle* h) {
+    return s_lyrics.hasLyrics();
+}
+bool vp_music_lyrics_synced(VideoPluginHandle* h) {
+    return s_lyrics.isSynced();
+}
+int vp_music_lyrics_count(VideoPluginHandle* h) {
+    return s_lyrics.count();
+}
+void vp_music_lyrics_current_line(VideoPluginHandle* h, double pos, char* buf, int buf_sz) {
+    if (!buf || buf_sz <= 0) return;
+    buf[0] = 0;
+    try {
+        std::string line = s_lyrics.currentLine(pos);
+        strncpy(buf, line.c_str(), buf_sz - 1);
+        buf[buf_sz - 1] = 0;
+    } catch(...) {}
+}
+void vp_music_lyrics_line_at_offset(VideoPluginHandle* h, double pos, int offset, char* buf, int buf_sz) {
+    if (!buf || buf_sz <= 0) return;
+    buf[0] = 0;
+    try {
+        std::string line = s_lyrics.lineAtOffset(pos, offset);
+        strncpy(buf, line.c_str(), buf_sz - 1);
+        buf[buf_sz - 1] = 0;
+    } catch(...) {}
 }
 
 } // extern "C"
@@ -699,6 +740,11 @@ static void std_plugin_update(double curTime) {
         s_lastMusicPath.clear();
         s_lastBuildGen = 0;
         s_lastFingerprint.clear();
+    }
+
+    // ── 歌词重试：mpv metadata可能延迟可用 ──
+    if (s_lyrics.needsRetry() && s_activeHandle && s_activeHandle->player) {
+        s_lyrics.tryEmbedded(s_activeHandle->player);
     }
 }
 

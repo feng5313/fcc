@@ -29,6 +29,7 @@
 #include "settings_ui.h"
 #include "test_runner.h"
 #include "texture_cache.h"
+#include "font_registry.h"
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -56,6 +57,7 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 #include <io.h>
 #include <iostream>
 #include <string>
+#include <set>
 #include <thread>
 
 #include "argparse.hpp"
@@ -64,6 +66,15 @@ namespace fs = std::filesystem;
 
 // 全局查看器状态
 ViewerState g_viewer;
+
+// 字体注册表全局变量
+std::vector<FontFamily> g_fontFamilies;
+float g_lyricsDisplayHeight = 0.0f;
+ImFont* getLyricsFont() {
+    if (g_config.lyricsFontFamily >= 0 && g_config.lyricsFontFamily < (int)g_fontFamilies.size())
+        return g_fontFamilies[g_config.lyricsFontFamily].font;
+    return nullptr; // nullptr = use default font
+}
 
 #include "media_api.h"
 #include "plugins/plugin_host.h"
@@ -555,22 +566,23 @@ int main(int argc, char **argv) {
   io.Fonts->FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
                               ImGuiFreeTypeLoaderFlags_Monochrome |
                               ImGuiFreeTypeLoaderFlags_MonoHinting;
+  // 主字体：加载第一个可用字体（作为全局默认）
   {
-    const wchar_t *fontPaths[] = {
-        L"C:\\Windows\\Fonts\\simsun.ttc",
-        L"C:\\Windows\\Fonts\\msyh.ttc",
-        L"C:\\Windows\\Fonts\\simhei.ttf",
+    struct FontEntry { const wchar_t* path; const char* name; int fontNo; };
+    FontEntry primaryFonts[] = {
+        { L"C:\\Windows\\Fonts\\simsun.ttc", "NSimSun", 1 },  // 新宋体
+        { L"C:\\Windows\\Fonts\\msyh.ttc",   "YaHei",   0 },  // 微软雅黑
+        { L"C:\\Windows\\Fonts\\simhei.ttf", "SimHei",  0 },  // 黑体
     };
     bool fontLoaded = false;
-    for (auto fp : fontPaths) {
-      if (GetFileAttributesW(fp) != INVALID_FILE_ATTRIBUTES) {
+    for (auto& fe : primaryFonts) {
+      if (GetFileAttributesW(fe.path) != INVALID_FILE_ATTRIBUTES) {
         char utf8Path[MAX_PATH];
-        WideCharToMultiByte(CP_UTF8, 0, fp, -1, utf8Path, MAX_PATH, nullptr,
-                            nullptr);
+        WideCharToMultiByte(CP_UTF8, 0, fe.path, -1, utf8Path, MAX_PATH, nullptr, nullptr);
         ImFontConfig cfg;
         cfg.OversampleH = 1;
         cfg.OversampleV = 1;
-        cfg.FontNo = (wcsstr(fp, L"simsun.ttc")) ? 1 : 0; // 新宋体NSimSun
+        cfg.FontNo = fe.fontNo;
         cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
                               ImGuiFreeTypeLoaderFlags_Monochrome |
                               ImGuiFreeTypeLoaderFlags_MonoHinting;
@@ -583,6 +595,50 @@ int main(int argc, char **argv) {
     }
     if (!fontLoaded)
       io.Fonts->AddFontDefault();
+  }
+  // 加载额外字体Family供歌词等功能选用（不设为默认）
+  // 加载成功后存入 g_fontFamilies
+  {
+    struct FontEntry { const wchar_t* path; const char* name; int fontNo; };
+    FontEntry extraFonts[] = {
+        { L"C:\\Windows\\Fonts\\simsun.ttc", "SimSun",          0 }, // 宋体
+        { L"C:\\Windows\\Fonts\\simsun.ttc", "NSimSun",         1 }, // 新宋体
+        { L"C:\\Windows\\Fonts\\msyh.ttc",   "Microsoft YaHei", 0 }, // 微软雅黑
+        { L"C:\\Windows\\Fonts\\simhei.ttf", "SimHei",          0 }, // 黑体
+        { L"C:\\Windows\\Fonts\\Deng.ttf",   "DengXian",        0 }, // 等线
+        { L"C:\\Windows\\Fonts\\simkai.ttf", "KaiTi",           0 }, // 楷体
+        { L"C:\\Windows\\Fonts\\SIMFANG.TTF","FangSong",        0 }, // 仿宋
+    };
+    // 记录已加载的文件+fontNo，避免重复
+    std::set<std::string> loadedKeys;
+    for (auto& fe : extraFonts) {
+      if (GetFileAttributesW(fe.path) == INVALID_FILE_ATTRIBUTES) continue;
+      char key[256];
+      snprintf(key, sizeof(key), "%ls:%d", fe.path, fe.fontNo);
+      if (loadedKeys.count(key)) continue;
+      loadedKeys.insert(key);
+
+      char utf8Path[MAX_PATH];
+      WideCharToMultiByte(CP_UTF8, 0, fe.path, -1, utf8Path, MAX_PATH, nullptr, nullptr);
+      ImFontConfig cfg;
+      cfg.OversampleH = 1;
+      cfg.OversampleV = 1;
+      cfg.FontNo = fe.fontNo;
+      cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
+                            ImGuiFreeTypeLoaderFlags_Monochrome |
+                            ImGuiFreeTypeLoaderFlags_MonoHinting;
+      ImFont* font = io.Fonts->AddFontFromFileTTF(
+          utf8Path, 0.0f, &cfg,
+          io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+      if (font) {
+        g_fontFamilies.push_back({fe.name, font});
+        dbgPrint("[字体] 加载Family: %s (idx=%zu)\n", fe.name, g_fontFamilies.size() - 1);
+      }
+    }
+    // 如果没有加载到任何额外字体，至少加入默认字体
+    if (g_fontFamilies.empty()) {
+      g_fontFamilies.push_back({"Default", io.Fonts->Fonts[0]});
+    }
   }
   style.FontSizeBase = 15.0f;
   dbgPrint("[字体] FontLoaderName=%s FontLoaderFlags=0x%x\n",

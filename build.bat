@@ -36,8 +36,7 @@ echo === Copy to C:\Tools\fcc ===
 if not exist "C:\Tools\fcc" mkdir "C:\Tools\fcc"
 copy /y %BUILD_CONFIG%\fcc.exe "C:\Tools\fcc\" >nul
 copy /y %BUILD_CONFIG%\fcc.pdb "C:\Tools\fcc\" >nul 2>&1
-rem SetUserFTA.exe ??UserChoice hash tool for file association
-copy /y ..\res\SetUserFTA.exe "C:\Tools\fcc\" >nul 2>&1
+rem SetUserFTA.exe no longer needed - hash algorithm is now inline in file_association.cpp
 rem Plugin DLLs + dependencies go to plugins subdirectory
 if not exist "C:\Tools\fcc\plugins" mkdir "C:\Tools\fcc\plugins"
 copy /y %BUILD_CONFIG%\fcc_mpv_plugin.dll "C:\Tools\fcc\plugins\" >nul 2>&1

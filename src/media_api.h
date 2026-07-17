@@ -266,4 +266,46 @@ inline std::string musicCoverSourcePath() {
     return "";
 }
 
+// ---- Music lyrics ----
+inline bool musicLyricsBuild(const std::string& musicPath) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_lyrics_build) return false;
+    return mpv->music_lyrics_build((VideoPluginHandle*)vh, musicPath.c_str());
+}
+inline bool musicLyricsHas() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_lyrics_has) return false;
+    return mpv->music_lyrics_has((VideoPluginHandle*)vh);
+}
+inline bool musicLyricsSynced() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_lyrics_synced) return false;
+    return mpv->music_lyrics_synced((VideoPluginHandle*)vh);
+}
+inline int musicLyricsCount() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_lyrics_count) return 0;
+    return mpv->music_lyrics_count((VideoPluginHandle*)vh);
+}
+inline std::string musicLyricsCurrentLine(double pos) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_lyrics_current_line) return "";
+    char buf[1024];
+    mpv->music_lyrics_current_line((VideoPluginHandle*)vh, pos, buf, sizeof(buf));
+    return buf;
+}
+inline std::string musicLyricsLineAtOffset(double pos, int offset) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_lyrics_line_at_offset) return "";
+    char buf[1024];
+    mpv->music_lyrics_line_at_offset((VideoPluginHandle*)vh, pos, offset, buf, sizeof(buf));
+    return buf;
+}
+
 } // namespace media

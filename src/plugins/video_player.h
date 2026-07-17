@@ -72,6 +72,10 @@ public:
     void setAudioChannels(const char* mode);
     std::string getAudioChannelMode();
 
+    // Metadata: get lyrics from embedded metadata tags
+    // Searches for keys containing "lyric" (case-insensitive)
+    std::string getLyricsMetadata();
+
 private:
     bool m_hasVideo = false;
     bool m_hasAudio = false;

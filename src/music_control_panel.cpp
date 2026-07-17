@@ -14,6 +14,7 @@
 #include "log.h"
 #include "i18n.h"
 #include "fcc_version.h"
+#include "font_registry.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -41,6 +42,9 @@ static bool s_seeking = false;
 static double s_seekTarget = 0;
 static int s_seekHoldFrames = 0;
 static bool s_listPopupOpen = false;
+
+// 歌词显示开关（默认开启）
+static bool s_lyricsVisible = true;
 
 // 弹出框矩形跟踪（用于输入拦截）
 static float s_popupX=0, s_popupY=0, s_popupW=0, s_popupH=0;
@@ -71,7 +75,8 @@ static ImU32 cHov(int a){return IM_COL32(255,255,255,a*40/255);}
 static ImU32 cAct(int a){return IM_COL32(255,255,255,a*70/255);}
 
 enum IC{IC_Play,IC_Pause,IC_Prev,IC_Next,IC_RW,IC_FF,
-        IC_LoopNone,IC_LoopFile,IC_LoopList,IC_Volume,IC_Mute,IC_List};
+        IC_LoopNone,IC_LoopFile,IC_LoopList,IC_Volume,IC_Mute,IC_List,
+        IC_Lyrics};
 
 static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
     ImGuiWindow* w=ImGui::GetCurrentWindow();
@@ -187,6 +192,23 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
         dl->AddLine(PL(17,6),PL(20,6),col,tk);
         // 音符头部（椭圆）
         dl->AddEllipseFilled(PL(15,18),{s2*0.18f,s2*0.14f},col,6);
+        break;
+    }
+    case IC_Lyrics:{
+        // 歌词图标：文本行 + 音符
+        float s2=s*1.15f;
+        auto PL=[&](float sx,float sy)->ImVec2{
+            return {cx+(sx-12.0f)/12.0f*s2, cy+(sy-12.0f)/12.0f*s2};
+        };
+        float tk=s2*0.09f;
+        // 三条文本行（左侧）
+        dl->AddLine(PL(4,8),PL(12,8),col,tk);
+        dl->AddLine(PL(4,12),PL(12,12),col,tk);
+        dl->AddLine(PL(4,16),PL(10,16),col,tk);
+        // 音符竖线（右侧）
+        dl->AddLine(PL(16,5),PL(16,15),col,tk);
+        // 音符头部（椭圆）
+        dl->AddEllipseFilled(PL(14,15),{s2*0.15f,s2*0.11f},col,5);
         break;
     }
     }
@@ -507,7 +529,7 @@ bool renderMusicControlPanel() {
     float btnAreaW = panelX + panelW - 8.0f - appX;
 
     // ══ 数据驱动响应式布局 ══
-    // 隐藏优先级：文件名(0) > 倍率(1) > 时间(2) > 快进快退(3) > 上一首下一首(4) > 循环(5) > 音量(6) > 静音(7) > 列表(8) > 应用名(9) > 所有空白(消除gap) > 播放/暂停(10) > 电源(永不隐藏)
+    // 隐藏优先级：文件名(0) > 倍率(1) > 时间(2) > 快进快退(3) > 上一首下一首(4) > 循环(5) > 歌词(6) > 音量(7) > 静音(8) > 列表(9) > 应用名(10) > 所有空白(消除gap) > 播放/暂停(11) > 电源(永不隐藏)
     struct Elem { int prio; float baseW; int gapCount; bool show; };
     Elem elems[] = {
         {3, btnS*2, 2, true},          // RW+FF
@@ -515,11 +537,12 @@ bool renderMusicControlPanel() {
         {1, spdBtnW, 1, true},         // Speed
         {2, timeW, 2, true},           // Time
         {5, btnS, 1, true},            // Loop
-        {7, pbS, 1, true},             // Mute
-        {6, volW, 1, true},            // Volume
-        {8, pbS+8.0f, 1, true},        // List (+8 extra spacing)
-        {9, appVerTotalW, 0, true},    // App name+version
-        {10, pbS, 1, true},            // Play/Pause (最后隐藏)
+        {6, pbS, 1, true},             // Lyrics (在静音键左侧，隐藏优先级低于静音)
+        {7, volW, 1, true},            // Volume
+        {8, pbS, 1, true},             // Mute
+        {9, pbS+8.0f, 1, true},        // List (+8 extra spacing)
+        {10, appVerTotalW, 0, true},   // App name+version
+        {11, pbS, 1, true},            // Play/Pause (最后隐藏)
     };
     float powerW = powerBtnW;
 
@@ -533,8 +556,8 @@ bool renderMusicControlPanel() {
     // 文件名隐藏优先级最高：在贪心循环之前，用所有元素可见时的宽度判断
     bool showFname = (btnAreaW - visWidth(gap)) >= 240; // 文件名区固定200px+余量
 
-    // 阶段1：贪心隐藏普通元素 (prio 1~9)
-    for(int prio=1; prio<=9; prio++){
+    // 阶段1：贪心隐藏普通元素 (prio 1~10)
+    for(int prio=1; prio<=10; prio++){
         if(visWidth(gap) <= btnAreaW) break;
         for(auto& e : elems) if(e.prio==prio){ e.show=false; break; }
     }
@@ -548,9 +571,9 @@ bool renderMusicControlPanel() {
         } else { gap=0; }
     }
 
-    // 阶段3：隐藏播放/暂停 (prio 10)
+    // 阶段3：隐藏播放/暂停 (prio 11)
     if(visWidth(gap) > btnAreaW) {
-        for(auto& e : elems) if(e.prio==10){ e.show=false; break; }
+        for(auto& e : elems) if(e.prio==11){ e.show=false; break; }
     }
 
     // 文件名可见宽度（showFname 已决定，不再重新评估）
@@ -563,7 +586,7 @@ bool renderMusicControlPanel() {
     float fnameActualW = 0;
     if(showFname) fnameActualW = fnameTotalW;
 
-    bool showAppName = elems[8].show;
+    bool showAppName = elems[9].show;
     float btnAreaStart = showAppName ? (appX + appVerTotalW) : appX;
     float effAreaW = btnAreaW - (showAppName ? appVerTotalW : 0);
     float totalW = visFixedW + fnameActualW;
@@ -578,10 +601,11 @@ bool renderMusicControlPanel() {
     bool showSpeed   = elems[2].show;
     bool showTime    = elems[3].show;
     bool showLoop    = elems[4].show;
-    bool showMute    = elems[5].show;
+    bool showLyrics  = elems[5].show;
     bool showVolume  = elems[6].show;
-    bool showList    = elems[7].show;
-    bool showPlay    = elems[9].show;
+    bool showMute    = elems[7].show;
+    bool showList    = elems[8].show;
+    bool showPlay    = elems[10].show;
 
     // ── 绘制应用名+版本号 ──
     if(showAppName) {
@@ -707,6 +731,16 @@ bool renderMusicControlPanel() {
      dl->AddText(fnFont, fontVer, {curX+fnamePad,btnY+btnS*0.5f-dsz.y*0.5f}, IM_COL32(190,190,200,a), disp);
      ImGui::PopFont();
      curX+=fnameTotalW;
+    }
+
+    // ── 歌词开关 ──
+    if(showLyrics) {
+     ImGui::SetCursorScreenPos({curX,btnY});
+     if(iconBtn("##mlyr",IC_Lyrics,{pbS,pbS},a,s_lyricsVisible)){
+         s_lyricsVisible=!s_lyricsVisible;
+         v.needsUpdate=true;setPanelResident(v);
+     }
+     curX+=pbS+gap;
     }
 
     // ── 静音 ──
@@ -878,3 +912,134 @@ bool renderMusicControlPanel() {
 
     return true;
 }
+
+// ============================================================================
+// 歌词叠加层渲染 — 画面底部，字号18，黄色字体黑色阴影
+// 横向跟随图片中心，底部对齐图片底部（=面板顶部）
+// ============================================================================
+void renderMusicLyrics() {
+    auto& v = g_viewer;
+
+    // 仅在音乐模式且歌词开关开启时渲染
+    if (!v.isMusic || !media::available()) { g_lyricsDisplayHeight = 0; return; }
+    if (!s_lyricsVisible) { g_lyricsDisplayHeight = 0; return; }
+    if (!media::musicLyricsHas()) { g_lyricsDisplayHeight = 0; return; }
+
+    // 获取当前播放位置
+    double pos = media::position();
+    if (pos < 0) pos = 0;
+
+    // 获取当前歌词行和下一行
+    std::string curLine = media::musicLyricsCurrentLine(pos);
+    std::string nextLine = media::musicLyricsLineAtOffset(pos, 1);
+
+    // trim
+    auto trimStr = [](const std::string& s) -> std::string {
+        size_t st = 0, en = s.size();
+        while (st < en && (s[st] == ' ' || s[st] == '\t')) st++;
+        while (en > st && (s[en-1] == ' ' || s[en-1] == '\t')) en--;
+        return s.substr(st, en - st);
+    };
+    curLine = trimStr(curLine);
+    nextLine = trimStr(nextLine);
+
+    if (curLine.empty() && nextLine.empty()) return;
+
+    // ── 位置计算（与 renderMusicControlPanel 完全一致）──
+    // 图片底部 = 面板顶部
+    float imgBottomY = v.screenH * 0.5f + v.offsetY + v.baseH * v.scale * 0.5f;
+    float imgCX = v.screenW * 0.5f + v.offsetX;  // 图片中心X，跟随拖动
+
+    float panelH = (float)g_config.videoPanelHeight;
+    float panelY = imgBottomY;
+    if (panelY + panelH > v.screenH) panelY = v.screenH - panelH;
+    if (panelY < 0) panelY = 0;
+
+    // 歌词区域底部 = 面板顶部再上移10px，避免与进度条/面板重叠
+    float lyricsBottomY = panelY - 10.0f;
+
+    // 字体/颜色来自配置
+    const float fontSize = (float)g_config.lyricsFontSize;
+    const float nextFontSize = fontSize * 0.83f;
+    ImU32 mainCol = IM_COL32(g_config.lyricsColorR, g_config.lyricsColorG, g_config.lyricsColorB, 255);
+    ImU32 nextCol = IM_COL32(
+        (int)(g_config.lyricsColorR * 0.78f),
+        (int)(g_config.lyricsColorG * 0.78f),
+        (int)(g_config.lyricsColorB * 0.78f), 150);  // 下一行较暗半透明
+    ImU32 shadowCol = IM_COL32(g_config.lyricsShadowR, g_config.lyricsShadowG, g_config.lyricsShadowB, 220);
+
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+
+    // 选择歌词字体（使用配置的FontFamily，nullptr=默认字体）
+    ImFont* lyricsFont = getLyricsFont();
+    ImGui::PushFont(lyricsFont, fontSize);
+    ImFont* font = ImGui::GetFont();
+
+    // 从底部向上排列：
+    //   panel top (=imgBottom)
+    //   ↑ 4px gap
+    //   nextLine (dim, smaller) — 底部对齐
+    //   ↑ 2px gap
+    //   curLine (bright) — 底部对齐
+    float gap = 4.0f;
+
+    if (!nextLine.empty() && curLine.empty()) {
+        // 只有下一行 → 作为当前行显示
+        curLine = nextLine;
+        nextLine.clear();
+    }
+
+    // 计算各行 Y 坐标（AddText 的 y 是文字顶部位置）
+    float curTextH = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, "Ay").y;
+    float nextTextH = font->CalcTextSizeA(nextFontSize, FLT_MAX, 0.0f, "Ay").y;
+
+    float nextY = lyricsBottomY - gap - nextTextH;        // nextLine 顶部
+    float curY  = nextY - 2.0f - curTextH;                 // curLine 顶部（在nextLine上方2px）
+    if (nextLine.empty()) {
+        // 只有一行：底部紧贴 lyricsBottomY
+        curY = lyricsBottomY - gap - curTextH;
+    }
+
+    // 绘制当前行（跟随图片中心居中）
+    if (!curLine.empty()) {
+        ImVec2 ts = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, curLine.c_str());
+        float x = imgCX - ts.x * 0.5f;
+        float y = curY;
+        // 黑色阴影（5x5 偏移圆环）
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dy = -2; dy <= 2; dy++) {
+                if (dx == 0 && dy == 0) continue;
+                dl->AddText(font, fontSize, {x + (float)dx, y + (float)dy}, shadowCol, curLine.c_str());
+            }
+        }
+        // 黄色主体
+        dl->AddText(font, fontSize, {x, y}, mainCol, curLine.c_str());
+    }
+
+    // 绘制下一行（较暗）
+    if (!nextLine.empty()) {
+        ImVec2 ts = font->CalcTextSizeA(nextFontSize, FLT_MAX, 0.0f, nextLine.c_str());
+        float x = imgCX - ts.x * 0.5f;
+        float y = nextY;
+        // 阴影
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                if (dx == 0 && dy == 0) continue;
+                dl->AddText(font, nextFontSize, {x + (float)dx, y + (float)dy}, IM_COL32(0, 0, 0, 150), nextLine.c_str());
+            }
+        }
+        dl->AddText(font, nextFontSize, {x, y}, nextCol, nextLine.c_str());
+    }
+
+    ImGui::PopFont();
+
+    // 计算歌词区域实际高度（供窗口裁剪区域使用）
+    float topY = curY;
+    if (!nextLine.empty()) topY = std::min(topY, nextY);
+    float actualH = (lyricsBottomY - topY) + 10.0f;  // 含gap+阴影余量
+    g_lyricsDisplayHeight = std::max(actualH, 30.0f);
+
+    // 歌词变化时触发重绘
+    v.needsUpdate = true;
+}
+

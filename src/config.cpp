@@ -258,6 +258,22 @@ void FccConfig::load(const std::string &path) {
       musicInfoBar = (toLower(val) == "true" || val == "1");
     else if (match("music_cover_width") || match("musfccoverwidth"))
       musicCoverWidth = std::max(100, std::atoi(val.c_str()));
+    else if (match("lyrics_font_size") || match("lyricsfontsize"))
+      lyricsFontSize = std::clamp(std::atoi(val.c_str()), 10, 48);
+    else if (match("lyrics_font_family") || match("lyricsfontfamily"))
+      lyricsFontFamily = std::atoi(val.c_str());
+    else if (match("lyrics_color_r") || match("lyricscolorr"))
+      lyricsColorR = std::clamp(std::atoi(val.c_str()), 0, 255);
+    else if (match("lyrics_color_g") || match("lyricscolorg"))
+      lyricsColorG = std::clamp(std::atoi(val.c_str()), 0, 255);
+    else if (match("lyrics_color_b") || match("lyricscolorb"))
+      lyricsColorB = std::clamp(std::atoi(val.c_str()), 0, 255);
+    else if (match("lyrics_shadow_r") || match("lyricsshadowr"))
+      lyricsShadowR = std::clamp(std::atoi(val.c_str()), 0, 255);
+    else if (match("lyrics_shadow_g") || match("lyricsshadowg"))
+      lyricsShadowG = std::clamp(std::atoi(val.c_str()), 0, 255);
+    else if (match("lyrics_shadow_b") || match("lyricsshadowb"))
+      lyricsShadowB = std::clamp(std::atoi(val.c_str()), 0, 255);
     else if (match("embedded_display_width") || match("embeddeddisplaywidth"))
       embeddedDisplayWidth = std::max(100, std::atoi(val.c_str()));
     else if (match("media_volume") || match("mediavolume"))
@@ -385,6 +401,14 @@ void FccConfig::save(const std::string &path) const {
        << "\n";
   file << "music_info_bar = " << (musicInfoBar ? "true" : "false") << "\n";
   file << "music_cover_width = " << musicCoverWidth << "\n";
+  file << "lyrics_font_size = " << lyricsFontSize << "\n";
+  file << "lyrics_font_family = " << lyricsFontFamily << "\n";
+  file << "lyrics_color_r = " << lyricsColorR << "\n";
+  file << "lyrics_color_g = " << lyricsColorG << "\n";
+  file << "lyrics_color_b = " << lyricsColorB << "\n";
+  file << "lyrics_shadow_r = " << lyricsShadowR << "\n";
+  file << "lyrics_shadow_g = " << lyricsShadowG << "\n";
+  file << "lyrics_shadow_b = " << lyricsShadowB << "\n";
   file << "embedded_display_width = " << embeddedDisplayWidth << "\n";
   file << "media_volume = " << mediaVolume << "\n";
   file << "cursor_hide_delay = " << cursorHideDelay << "\n";

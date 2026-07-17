@@ -97,6 +97,20 @@ void vp_music_cover_reset(VideoPluginHandle* handle);
 // Data valid until next navigate/build/reset. Caller must NOT free.
 bool vp_music_cover_raw_data(VideoPluginHandle* handle, const uint8_t** outData, int* outSize);
 
+// ---- Music lyrics ----
+// Build lyrics for a music file (tries LRC file then embedded metadata)
+bool vp_music_lyrics_build(VideoPluginHandle* handle, const char* musicPath);
+// Whether lyrics are available for current song
+bool vp_music_lyrics_has(VideoPluginHandle* handle);
+// Whether lyrics are synchronized (have timestamps)
+bool vp_music_lyrics_synced(VideoPluginHandle* handle);
+// Number of lyric lines
+int  vp_music_lyrics_count(VideoPluginHandle* handle);
+// Get current lyric line text for playback position (fills buf)
+void vp_music_lyrics_current_line(VideoPluginHandle* handle, double pos, char* buf, int buf_sz);
+// Get lyric line at offset from current position (0=current, 1=next, -1=prev)
+void vp_music_lyrics_line_at_offset(VideoPluginHandle* handle, double pos, int offset, char* buf, int buf_sz);
+
 #ifdef __cplusplus
 }
 #endif
