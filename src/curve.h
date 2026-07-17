@@ -31,7 +31,7 @@ struct BezierCurve {
 
 // ============================================================================
 // PhysicsParams: 本图专用物理参数 (覆盖全局默认值)
-// 持久化到图片元数据或 .icc.json
+// 持久化到图片元数据或 .fcc.json
 // ============================================================================
 
 struct PhysicsParams {
@@ -72,10 +72,10 @@ struct PhysicsParams {
   float windWavelength = 0.4f;    // 微风波纹波长(米)
   float windFrequency = 0.8f;     // 微风波纹频率(Hz)
 
-  /// 从 IccConfig 快照当前值
-  void snapshotFromConfig(const struct IccConfig &cfg);
-  /// 应用到 IccConfig
-  void applyToConfig(struct IccConfig &cfg) const;
+  /// 从 FccConfig 快照当前值
+  void snapshotFromConfig(const struct FccConfig &cfg);
+  /// 应用到 FccConfig
+  void applyToConfig(struct FccConfig &cfg) const;
   /// 序列化为 nlohmann::json 对象字符串
   std::string toJsonString() const;
   /// 从 JSON 对象解析
@@ -165,7 +165,7 @@ struct OverlayState {
   void cutCurves();                     // 剪切悬停曲线（无悬停则剪切全部）
   void load(const std::string &imagePath);
   void save(const std::string &imagePath) const;
-  // 内部方法: .icc.json 持久化
+  // 内部方法: .fcc.json 持久化
   void saveToJson(const std::string &imagePath) const;
   void loadFromJson(const std::string &imagePath);
 

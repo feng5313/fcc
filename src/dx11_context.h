@@ -1,9 +1,9 @@
 #pragma once
 // ============================================================================
-// icc — DX11 渲染上下文：D3D11 设备 + 合成交换链 + DirectComposition
+// fcc — DX11 渲染上下文：D3D11 设备 + 合成交换链 + DirectComposition
 // 全 GPU 管线，零 CPU 回读，DWM 原生 Alpha 合成
 // ============================================================================
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
 
 #include <cstdint>
 #include <d3d11.h>
@@ -70,4 +70,4 @@ void dx11Readback(uint8_t* buffer, int w, int h);
 bool dx11CompileShader(const char* src, const char* entry, const char* target,
                        ID3DBlob** outBlob);
 
-#endif // ICC_USE_DX11
+#endif // FCC_USE_DX11

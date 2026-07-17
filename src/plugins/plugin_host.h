@@ -1,14 +1,14 @@
 // ============================================================================
-// icc Plugin Manager — loads standard third-party plugins
+// fcc Plugin Manager — loads standard third-party plugins
 //
 // Features:
 // 1. Scans plugin directory for *.dll files
-// 2. Each DLL exports icc_plugin_get_api()
-// 3. Plugin receives IccHostApi callbacks for full control
+// 2. Each DLL exports fcc_plugin_get_api()
+// 3. Plugin receives FccHostApi callbacks for full control
 // 4. Supports Python bridge plugins
 // ============================================================================
 #pragma once
-#include "icc_plugin_api.h"
+#include "fcc_plugin_api.h"
 #include "mpv_plugin_api.h"   // backward compat
 #include <string>
 #include <vector>
@@ -26,8 +26,8 @@ struct LoadedPlugin {
     std::string dllPath;
     std::string name;
     std::string description;
-    IccPluginCategory category;
-    const IccPluginApi* api = nullptr;
+    FccPluginCategory category;
+    const FccPluginApi* api = nullptr;
     void* dllHandle = nullptr;
     bool initialized = false;
 };
@@ -48,24 +48,24 @@ public:
     const std::vector<LoadedPlugin>& plugins() const { return m_plugins; }
 
     // Find plugin by category
-    const LoadedPlugin* findByCategory(IccPluginCategory cat) const;
+    const LoadedPlugin* findByCategory(FccPluginCategory cat) const;
 
     // Get video plugin funcs (from standard API or legacy)
-    const IccVideoPluginFuncs* videoFuncs() const;
+    const FccVideoPluginFuncs* videoFuncs() const;
     void* videoHandle() const { return m_videoHandle; }
 
     // Get image proc plugin funcs
-    const IccImageProcPluginFuncs* imageProcFuncs() const;
+    const FccImageProcPluginFuncs* imageProcFuncs() const;
 
     // ---- v4: New plugin type accessors ----
     // Get file format plugin funcs
-    const IccFileFormatPluginFuncs* fileFormatFuncs() const;
+    const FccFileFormatPluginFuncs* fileFormatFuncs() const;
     // Get display plugin funcs
-    const IccDisplayPluginFuncs* displayFuncs() const;
+    const FccDisplayPluginFuncs* displayFuncs() const;
     // Get physics plugin funcs
-    const IccPhysicsPluginFuncs* physicsFuncs() const;
+    const FccPhysicsPluginFuncs* physicsFuncs() const;
     // Find file format plugin that can handle a given extension
-    const IccFileFormatPluginFuncs* findFileFormatPlugin(const char* ext) const;
+    const FccFileFormatPluginFuncs* findFileFormatPlugin(const char* ext) const;
     // Check if any plugin supports a given file extension
     bool isExtensionSupported(const std::string& ext) const;
     // Get all plugin-registered extensions
@@ -76,7 +76,7 @@ public:
     void setCommandLine(int argc, char** argv);
 
     // ---- Host API (for building callback table) ----
-    const IccHostApi* hostApi() const { return m_hostApi.get(); }
+    const FccHostApi* hostApi() const { return m_hostApi.get(); }
 
     // ---- Update all plugins (called each frame) ----
     void update(double curTime);
@@ -235,19 +235,19 @@ private:
     void initPython();
 
     std::vector<LoadedPlugin> m_plugins;
-    std::unique_ptr<IccHostApi> m_hostApi;
+    std::unique_ptr<FccHostApi> m_hostApi;
 
     // Video plugin state (standard or legacy)
     void* m_videoHandle = nullptr;
-    std::unique_ptr<IccVideoPluginFuncs> m_videoFuncs;
+    std::unique_ptr<FccVideoPluginFuncs> m_videoFuncs;
 
     // Image proc plugin state
-    std::unique_ptr<IccImageProcPluginFuncs> m_imgProcFuncs;
+    std::unique_ptr<FccImageProcPluginFuncs> m_imgProcFuncs;
 
     // v4: New plugin type states
-    std::unique_ptr<IccFileFormatPluginFuncs> m_fileFormatFuncs;
-    std::unique_ptr<IccDisplayPluginFuncs> m_displayFuncs;
-    std::unique_ptr<IccPhysicsPluginFuncs> m_physicsFuncs;
+    std::unique_ptr<FccFileFormatPluginFuncs> m_fileFormatFuncs;
+    std::unique_ptr<FccDisplayPluginFuncs> m_displayFuncs;
+    std::unique_ptr<FccPhysicsPluginFuncs> m_physicsFuncs;
 
     // Plugin-registered file extensions
     std::vector<std::string> m_registeredExtensions;

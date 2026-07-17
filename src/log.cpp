@@ -1,6 +1,6 @@
 // ============================================================================
-// icc — 统一日志实现
-// debug 模式下写入 icc_log.txt + stderr + OutputDebugString
+// fcc — 统一日志实现
+// debug 模式下写入 fcc_log.txt + stderr + OutputDebugString
 // 支持Unicode路径（emoji等特殊字符）
 // ============================================================================
 #include "log.h"
@@ -41,7 +41,7 @@ void setDebugEnabled(bool enabled, const std::string& logDir) {
         if (len > 0) g_logDir = tmp;
     }
     if (!g_logDir.empty()) {
-        g_logPath = (fs::path(g_logDir) / "icc_log.txt").string();
+        g_logPath = (fs::path(g_logDir) / "fcc_log.txt").string();
         // 追加模式打开，写入分隔线（不清空旧日志，保留崩溃前记录）
         int wlen = MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, nullptr, 0);
         if (wlen > 0) {
@@ -63,7 +63,7 @@ void setDebugEnabled(bool enabled, const std::string& logDir) {
                 localtime_s(&lt, &now);
                 char header[128];
                 int hn = snprintf(header, sizeof(header),
-                    "\n======== icc session %04d-%02d-%02d %02d:%02d:%02d ========\n",
+                    "\n======== fcc session %04d-%02d-%02d %02d:%02d:%02d ========\n",
                     lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
                     lt.tm_hour, lt.tm_min, lt.tm_sec);
                 if (hn > 0) {

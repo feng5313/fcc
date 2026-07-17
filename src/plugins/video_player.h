@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// icc VideoPlayer — Plugin DLL implementation (compiled into icc_mpv_plugin.dll)
+// fcc VideoPlayer — Plugin DLL implementation (compiled into fcc_mpv_plugin.dll)
 // ============================================================================
 
 #include <string>

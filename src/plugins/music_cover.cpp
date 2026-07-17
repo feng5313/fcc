@@ -1,5 +1,5 @@
 // ============================================================================
-// icc MPV Plugin — 音乐封面图片提取与浏览 实现
+// fcc MPV Plugin — 音乐封面图片提取与浏览 实现
 // ============================================================================
 #include "music_cover.h"
 
@@ -385,9 +385,9 @@ void MusicCover::updateFingerprint() {
     if (item.source == Source::DIRECTORY_FILE) {
         // 外部图片：同路径=同图片
         m_fingerprint = "F:" + item.filePath;
-    } else if (item.source == Source::EMBEDDED && item.itemLabel == "icc.jpg") {
-        // 程序内嵌 icc.jpg：固定标识
-        m_fingerprint = "icc.jpg";
+    } else if (item.source == Source::EMBEDDED && item.itemLabel == "fcc.jpg") {
+        // 程序内嵌 fcc.jpg：固定标识
+        m_fingerprint = "fcc.jpg";
     } else {
         // 音乐内嵌封面：不比较，每次都视为不同
         m_fingerprint.clear();
@@ -509,15 +509,15 @@ int MusicCover::build(const std::string& musicPath) {
     // 1. Music's embedded images (提取后直接作为可显示封面，不依赖mpv渲染)
     buildEmbedded(musicPath);
 
-    // 2. Program's embedded icc.jpg
+    // 2. Program's embedded fcc.jpg
     {
         const uint8_t* jpgData = nullptr;
         int jpgSize = 0;
-        if (getEmbeddedIccPng(&jpgData, &jpgSize) && jpgData && jpgSize > 0) {
+        if (getEmbeddedFccPng(&jpgData, &jpgSize) && jpgData && jpgSize > 0) {
             Item item;
             item.source = Source::EMBEDDED;
             item.rawData.assign(jpgData, jpgData + jpgSize);
-            item.itemLabel = "icc.jpg";
+            item.itemLabel = "fcc.jpg";
             m_items.push_back(std::move(item));
         }
     }
@@ -525,15 +525,15 @@ int MusicCover::build(const std::string& musicPath) {
     // 3. Directory images
     buildDirectory(musicPath);
 
-    // 无任何封面时添加icc.jpg作为兜底
+    // 无任何封面时添加fcc.jpg作为兜底
     if (m_items.empty()) {
         const uint8_t* jpgData = nullptr;
         int jpgSize = 0;
-        if (getEmbeddedIccPng(&jpgData, &jpgSize) && jpgData && jpgSize > 0) {
+        if (getEmbeddedFccPng(&jpgData, &jpgSize) && jpgData && jpgSize > 0) {
             Item item;
             item.source = Source::EMBEDDED;
             item.rawData.assign(jpgData, jpgData + jpgSize);
-            item.itemLabel = "icc.jpg";
+            item.itemLabel = "fcc.jpg";
             m_items.push_back(std::move(item));
         }
     }
@@ -560,13 +560,13 @@ bool MusicCover::navigateToLabel(const std::string& label) {
             return true;
         }
     }
-    // Backward compat: icc.png → icc.jpg rename
-    if (label == "icc.png") {
+    // Backward compat: fcc.png → fcc.jpg rename
+    if (label == "fcc.png") {
         for (int i = 0; i < (int)m_items.size(); i++) {
-            if (m_items[i].itemLabel == "icc.jpg") {
+            if (m_items[i].itemLabel == "fcc.jpg") {
                 m_idx = i;
                 updateFingerprint();
-                pluginLog("[封面] 兼容恢复: icc.png → icc.jpg\n");
+                pluginLog("[封面] 兼容恢复: fcc.png → fcc.jpg\n");
                 return true;
             }
         }

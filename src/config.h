@@ -4,7 +4,7 @@
 #include <map>
 #include <set>
 
-struct IccConfig {
+struct FccConfig {
   // 图像显示
   int preloadCount = 20;  // 后台预加载数量
   float fitMargin = 0.1f; // 适配屏幕时的边距比例（0.1 = 90% 屏幕）
@@ -103,7 +103,7 @@ struct IccConfig {
   float sbRmbDragStrength = 1.9f;   // 右键拖拽力度(0~1): 每步追上目标
   float rmbHoldDuration = 0.5f; // 右键长按判定时长(秒): 按住超过此值触发切换
 
-  // 内嵌图片显示宽度（无参数启动时，icc.jpg 的显示宽度，像素）
+  // 内嵌图片显示宽度（无参数启动时，fcc.jpg 的显示宽度，像素）
   int embeddedDisplayWidth = 1280;
 
   // 图片另存为
@@ -117,7 +117,7 @@ struct IccConfig {
   bool musicInfoBar = true;   // 音乐模式显示信息栏（默认显示）
   int musicCoverWidth = 1280; // 音乐模式封面显示宽度（像素）
 
-  // 视频/音乐音量（持久化到 icc.json）
+  // 视频/音乐音量（持久化到 fcc.json）
   int mediaVolume = 50;
 
   // 驻留模式
@@ -159,7 +159,7 @@ struct IccConfig {
   // 插件动态加载
   bool opencvPluginEnabled = true; // OpenCV SR插件开关（默认开）
   bool mpvPluginEnabled = true;    // MPV视频插件开关（默认开）
-  // 通用插件开关：key=DLL文件名(如"icc_python_plugin.dll"), value=启用
+  // 通用插件开关：key=DLL文件名(如"fcc_python_plugin.dll"), value=启用
   std::map<std::string, bool> pluginSwitches;
 
   // 视频截帧保存目录（空=用户图片目录）
@@ -182,4 +182,4 @@ struct IccConfig {
   bool hotReload(const std::string &configPath);
 };
 
-extern IccConfig g_config;
+extern FccConfig g_config;

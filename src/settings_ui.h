@@ -1,16 +1,16 @@
 // ============================================================================
-// icc Settings UI — Right-click menu + Settings window
-// Based on ImGui. Config changes are immediate. Persisted to icc.json.
-// icc.ini is read-only.
+// fcc Settings UI — Right-click menu + Settings window
+// Based on ImGui. Config changes are immediate. Persisted to fcc.json.
+// fcc.ini is read-only.
 // ============================================================================
 #pragma once
 #include "config.h"
 #include <string>
 
-// Initialize settings system (loads icc.json if exists)
+// Initialize settings system (loads fcc.json if exists)
 void settingsInit(const std::string& exeDir);
 
-// Save settings to icc.json
+// Save settings to fcc.json
 void settingsSave();
 
 // Render right-click context menu (call inside ImGui frame)
@@ -46,7 +46,7 @@ void openSettingsToTab(int tab);
 // Returns true if mouse/keyboard should be consumed by settings UI
 bool settingsConsumesInput();
 
-// Get the path to icc.json (for cleanup in tests)
+// Get the path to fcc.json (for cleanup in tests)
 std::string settingsJsonPath();
 
 // Returns true if the right-click context menu popup is currently open

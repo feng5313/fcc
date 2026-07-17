@@ -1,9 +1,9 @@
 // ============================================================================
-// icc Key/Mouse Binding System
+// fcc Key/Mouse Binding System
 // 参考 Blender 的按键自定义系统：
 // - 每个操作(Action)可以有多个按键/鼠标绑定
 // - 操作说明足够详细，起到帮助作用
-// - 持久化到 icc.json
+// - 持久化到 fcc.json
 // - F1固定绑定设置界面，不可修改
 // ============================================================================
 #pragma once
@@ -29,16 +29,16 @@ enum BindModifier : int {
 
 // Extended key codes for media keys (beyond GLFW range)
 // These use VK codes directly with 0x1000 offset to avoid collision
-#define ICC_KEY_MEDIA_PLAY_PAUSE  0x1100  // VK_MEDIA_PLAY_PAUSE
-#define ICC_KEY_MEDIA_PREV_TRACK  0x1101  // VK_MEDIA_PREV_TRACK
-#define ICC_KEY_MEDIA_NEXT_TRACK  0x1102  // VK_MEDIA_NEXT_TRACK
-#define ICC_KEY_VOLUME_UP         0x1103  // VK_VOLUME_UP
-#define ICC_KEY_VOLUME_DOWN       0x1104  // VK_VOLUME_DOWN
-#define ICC_KEY_VOLUME_MUTE       0x1105  // VK_VOLUME_MUTE
+#define FCC_KEY_MEDIA_PLAY_PAUSE  0x1100  // VK_MEDIA_PLAY_PAUSE
+#define FCC_KEY_MEDIA_PREV_TRACK  0x1101  // VK_MEDIA_PREV_TRACK
+#define FCC_KEY_MEDIA_NEXT_TRACK  0x1102  // VK_MEDIA_NEXT_TRACK
+#define FCC_KEY_VOLUME_UP         0x1103  // VK_VOLUME_UP
+#define FCC_KEY_VOLUME_DOWN       0x1104  // VK_VOLUME_DOWN
+#define FCC_KEY_VOLUME_MUTE       0x1105  // VK_VOLUME_MUTE
 
 // Wheel direction codes (used as 'key' value with BindInputType::Wheel)
-#define ICC_WHEEL_UP    1    // 滚轮向上滚动
-#define ICC_WHEEL_DOWN  -1   // 滚轮向下滚动
+#define FCC_WHEEL_UP    1    // 滚轮向上滚动
+#define FCC_WHEEL_DOWN  -1   // 滚轮向下滚动
 
 // A single binding: input type + key/button + modifiers
 struct KeyBinding {
@@ -64,7 +64,7 @@ public:
     // Initialize with default bindings
     void init();
 
-    // Load/save from icc.json (the "keybindings" section)
+    // Load/save from fcc.json (the "keybindings" section)
     void loadFromJson(const std::string& jsonPath);
     void saveToJson(const std::string& jsonPath);
 

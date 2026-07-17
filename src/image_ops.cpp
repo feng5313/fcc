@@ -1,5 +1,5 @@
 // ============================================================================
-// icc — 图像显示操作实现
+// fcc — 图像显示操作实现
 // ============================================================================
 #include "image_ops.h"
 #include "viewer.h"
@@ -13,7 +13,7 @@
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
 
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
 extern "C" void dx11DestroyTexture(uint32_t);
 #else
 #include "imgui_impl_opengl3_loader.h"
@@ -135,7 +135,7 @@ void showImage(int idx) {
 
         if (!v.mediaInitialized) {
             // Initialize plugin video handle (DX11 or OpenGL)
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
             if (!media::init(true)) {
 #else
             if (!media::init(false)) {
@@ -178,7 +178,7 @@ void showImage(int idx) {
             v.pendingVideoInit = false;  // 取消延迟视频初始化
             if (media::available()) media::setPaused(true);
             if (v.placeholderTexId) {
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
                 dx11DestroyTexture(v.placeholderTexId);
 #else
                 glDeleteTextures(1, &v.placeholderTexId);
@@ -260,8 +260,8 @@ void showImageSkipSmall(int direction) {
 
 // 音乐模式下根据封面类型同步 overlay key：
 // - DIRECTORY_FILE (外部图片): 使用图片实际路径 → 线框读写图片元数据，与图片模式一致
-// - EMBEDDED (内嵌封面): 使用 musicPath#CoverLabel → 线框存在 .icc.json
-// - DEFAULT (icc.jpg): 使用 musicPath#icc.jpg → 线框存在 .icc.json
+// - EMBEDDED (内嵌封面): 使用 musicPath#CoverLabel → 线框存在 .fcc.json
+// - DEFAULT (fcc.jpg): 使用 musicPath#fcc.jpg → 线框存在 .fcc.json
 // 返回 true 表示 overlay key 发生了变化（调用方据此决定是否 setCurrentImage）
 static std::string computeMusicOverlayKey() {
     if (!g_viewer.isMusic || !media::available() || !media::musicCoverAvailable())
@@ -283,7 +283,7 @@ void syncMusicOverlayKey() {
         g_overlay.setCurrentImage(newKey);
     }
     // 音乐模式下：切换封面后应用旋转状态（每个封面可有独立旋转）
-    // overlay key 包含封面标签（如 song.mp3#Cover 1），旋转已从 .icc.json 加载
+    // overlay key 包含封面标签（如 song.mp3#Cover 1），旋转已从 .fcc.json 加载
     if (g_viewer.isMusic) {
         auto it = g_viewer.imageRotations.find(normKey);
         int rot = (it != g_viewer.imageRotations.end()) ? it->second : 0;
@@ -301,7 +301,7 @@ void navigateMusicCover(int direction) {
     int count = media::musicCoverCount();
     if (count > 1) {
         media::musicCoverNavigate(direction);
-        // 保存当前封面标签到 .icc.json
+        // 保存当前封面标签到 .fcc.json
         if (!g_viewer.currentSource.empty()) {
             std::string normPath = g_viewer.currentSource;
             for (auto& c : normPath) if (c == '\\') c = '/';
@@ -491,7 +491,7 @@ void tryCompletePendingVideo() {
     dbgPrint("[视频] MPV插件已就绪，完成延迟视频初始化: %s\n", v.pendingVideoPath.c_str());
 
     if (!v.mediaInitialized) {
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
         if (!media::init(true)) {
 #else
         if (!media::init(false)) {

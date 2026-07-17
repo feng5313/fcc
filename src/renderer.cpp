@@ -1,5 +1,5 @@
 // ============================================================================
-// icc — 渲染管线实现
+// fcc — 渲染管线实现
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "renderer.h"
@@ -15,8 +15,8 @@
 #include "music_control_panel.h"
 #include "settings_ui.h"
 #include "i18n.h"
-#include "icc_jpg.h"
-#include "icc_version.h"
+#include "fcc_jpg.h"
+#include "fcc_version.h"
 #include "image_decoder.h"
 
 #ifdef _WIN32
@@ -37,7 +37,7 @@ static std::string pathFilenameToUtf8(const fs::path& p) { return p.filename().s
 #include "imgui.h"
 #include "imgui_internal.h"
 
-#ifndef ICC_USE_DX11
+#ifndef FCC_USE_DX11
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_opengl3_loader.h"
@@ -67,7 +67,7 @@ static std::string pathFilenameToUtf8(const fs::path& p) { return p.filename().s
 // 本模块拥有的全局变量
 // g_backend 已移至 render_backend.h 中声明
 render::MeshHandle g_mesh = render::INVALID_MESH;
-#ifndef ICC_USE_DX11
+#ifndef FCC_USE_DX11
 GLFWwindow* g_window = nullptr;
 #endif
 
@@ -209,7 +209,7 @@ void renderFrame() {
     }
 
     // ImGui 帧
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
     extern void ImGui_ImplWin32_NewFrame();
     extern void ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
@@ -233,7 +233,7 @@ void renderFrame() {
     ImGui::SetNextWindowSize(ImVec2(v.screenW, v.screenH));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::Begin("##icc", nullptr, flags);
+    ImGui::Begin("##fcc", nullptr, flags);
 
     if (v.dimsLoaded && v.baseW > 0 && v.baseH > 0 && v.textureId) {
         float imgX = (v.screenW - v.baseW) * 0.5f;
@@ -321,15 +321,15 @@ void renderFrame() {
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
 
-        // 应用名（中文爱看看/繁体愛看看/非中文icc，绿色，字体15）
+        // 应用名（中文风吹吹/繁体風吹吹/非中文Flow See See，绿色，字体15）
         std::string code = I18n::instance().currentLanguageCode();
         const char* appName;
-        if (code == "zh_CN") appName = "爱看看";
-        else if (code == "zh_TW") appName = "愛看看";
-        else appName = "icc";
+        if (code == "zh_CN") appName = "风吹吹";
+        else if (code == "zh_HK") appName = "風吹吹";
+        else appName = "Flow See See";
 
         // 版本号（蓝色，字体12）
-        const char* ver = ICC_VERSION_STR;
+        const char* ver = FCC_VERSION_STR;
 
         // 信息提示
         char center[800];
@@ -403,7 +403,7 @@ void renderFrame() {
         ImGui::PopStyleColor();
     }
 
-    // 右键菜单（OpenPopup + BeginPopup + 菜单项必须全部在##icc End之前）
+    // 右键菜单（OpenPopup + BeginPopup + 菜单项必须全部在##fcc End之前）
     extern void settingsTryOpenContextMenu();
     settingsTryOpenContextMenu();
     extern void renderContextMenu();
@@ -415,7 +415,7 @@ void renderFrame() {
     ImGui::End();
     ImGui::PopStyleVar(2);
 
-    // 视频控制面板（独立窗口，在##icc End之后创建，确保z-order在##icc之上）
+    // 视频控制面板（独立窗口，在##fcc End之后创建，确保z-order在##fcc之上）
     if (g_viewer.isMusic)
         renderMusicControlPanel();
     else
@@ -427,7 +427,7 @@ void renderFrame() {
     // 物理参数窗口 (per-image)
     renderPhysicsParamsWindow();
 
-    // 音量持久化：运行时音量变化 → 异步保存到 icc.json（避免每帧写文件）
+    // 音量持久化：运行时音量变化 → 异步保存到 fcc.json（避免每帧写文件）
     if (g_viewer.videoVolume != g_config.mediaVolume) {
         g_config.mediaVolume = g_viewer.videoVolume;
         static double s_lastVolSaveTime = 0;
@@ -444,7 +444,7 @@ void renderFrame() {
 // 视频帧渲染（mpv → GL 纹理 via FBO）
 // ============================================================================
 
-// ── 音乐默认显示纹理 (嵌入式 icc.jpg → 1280×720) ──
+// ── 音乐默认显示纹理 (嵌入式 fcc.jpg → 1280×720) ──
 #include "stb_image.h"
 
 static render::TexHandle s_musicDefaultTex = render::INVALID_TEX;
@@ -483,14 +483,14 @@ static void ensureMusicDefaultTexture() {
     if (!render::g_backend) return;
 
     int w, h, ch;
-    stbi_uc* px = stbi_load_from_memory(icc_jpg_data, icc_jpg_size, &w, &h, &ch, 4);
+    stbi_uc* px = stbi_load_from_memory(fcc_jpg_data, fcc_jpg_size, &w, &h, &ch, 4);
     if (!px) return;
 
     // 纹理保持原始分辨率，letterbox通过UV映射在shader中处理
     s_musicDefaultTex = render::g_backend->createTexture(px, w, h);
     g_musicDefaultTexW = w; g_musicDefaultTexH = h;
     stbi_image_free(px);
-    dbgPrint("[音乐] 默认显示纹理已创建 (icc.jpg %dx%d)\n", w, h);
+    dbgPrint("[音乐] 默认显示纹理已创建 (fcc.jpg %dx%d)\n", w, h);
 }
 
 /// 设置音乐默认显示 (无封面时)
@@ -504,7 +504,7 @@ static void setMusicDefaultDisplay(ViewerState& v) {
     v.needsUpdate = true;
 }
 
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
 // File-level music cover state (resettable by plugin via invalidateMusicCoverTexture)
 static bool s_musicHasCover = false;
 
@@ -617,7 +617,7 @@ void renderVideoFrame() {
             v.needsUpdate = true;
         } else if (!s_musicHasCover && media::duration() > 0
                    && (v.currentTime - s_musicLoadTime) > 2.0) {
-            // 宽限期2秒后仍无封面帧 → 显示内联 icc.jpg
+            // 宽限期2秒后仍无封面帧 → 显示内联 fcc.jpg
             // mpv异步加载：duration先到，封面帧后到，需等待
             setMusicDefaultDisplay(v);
         }
@@ -746,4 +746,4 @@ void renderVideoFrame() {
     if (prevBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
     if (prevScissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
 }
-#endif // ICC_USE_DX11
+#endif // FCC_USE_DX11

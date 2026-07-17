@@ -1,18 +1,18 @@
 #!/usr/bin/env python
-"""Convert res/icc.jpg -> src/icc_jpg.h (C byte array for embedding)"""
+"""Convert res/fcc.jpg -> src/fcc_jpg.h (C byte array for embedding)"""
 import sys, os
 
-src = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'res', 'icc.jpg'))
-dst = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'src', 'icc_jpg.h'))
+src = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'res', 'fcc.jpg'))
+dst = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'src', 'fcc_jpg.h'))
 
 with open(src, 'rb') as f:
     data = f.read()
 
 lines = []
 lines.append('#pragma once')
-lines.append('// Auto-generated from res/icc.jpg -- DO NOT EDIT')
+lines.append('// Auto-generated from res/fcc.jpg -- DO NOT EDIT')
 lines.append(f'// Size: {len(data)} bytes')
-lines.append(f'static const unsigned char icc_jpg_data[{len(data)}] = {{')
+lines.append(f'static const unsigned char fcc_jpg_data[{len(data)}] = {{')
 
 for i in range(0, len(data), 16):
     chunk = data[i:i+16]
@@ -24,7 +24,7 @@ if lines[-1].endswith(','):
     lines[-1] = lines[-1][:-1]
 
 lines.append('};')
-lines.append(f'static constexpr size_t icc_jpg_size = sizeof(icc_jpg_data);')
+lines.append(f'static constexpr size_t fcc_jpg_size = sizeof(fcc_jpg_data);')
 
 content = '\n'.join(lines) + '\n'
 

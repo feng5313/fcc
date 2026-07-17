@@ -7,7 +7,7 @@
 //   3. Verify display override is active (image was upscaled)
 //   4. Exit within 3 seconds
 //
-// Usage: icc --auto-test d:\downloads\coins2.png
+// Usage: fcc --auto-test d:\downloads\coins2.png
 // ============================================================================
 #include "test_runner.h"
 #include "viewer.h"
@@ -52,7 +52,7 @@ bool runShotMode(const std::string& shotOut) {
     int maxWait = (g_viewer.isVideo || g_viewer.isAnimatedGif) ? 30 : 0;
     if (s_shotWaitFrames < maxWait) { s_shotWaitFrames++; return false; }
     int w = g_fboW, h = g_fboH;
-    std::string outFile = shotOut.empty() ? tempDir() + "\\icc_shot.png" : shotOut;
+    std::string outFile = shotOut.empty() ? tempDir() + "\\fcc_shot.png" : shotOut;
     std::vector<unsigned char> flipped(w * h * 4);
     for (int y = 0; y < h; y++)
         memcpy(flipped.data() + y * w * 4, g_pixelBuffer + (h - 1 - y) * w * 4, w * 4);

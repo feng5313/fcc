@@ -1,5 +1,5 @@
 ﻿// ============================================================================
-// icc i18n — Multi-language implementation
+// fcc i18n — Multi-language implementation
 // ============================================================================
 #include "i18n.h"
 #include "log.h"
@@ -80,10 +80,10 @@ void I18n::initDefaults() {
     t["软件简介"] = "软件简介";
     t["主要特性"] = "主要特性";
     t["版权声明"] = "版权声明";
-    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
       "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视"
+        "风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视"
         "频播"
         "放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。";
     t["高性能图片浏览，后台预加载"] = "高性能图片浏览，后台预加载";
@@ -95,8 +95,8 @@ void I18n::initDefaults() {
         "多语言界面（中/英/日/法/德/西/繁）";
     t["插件系统，纯DLL第三方扩展"] = "插件系统，纯DLL第三方扩展";
     t["文件关联，支持图片和视频格式"] = "文件关联，支持图片和视频格式";
-    t["版权所有 © 2024-2026 爱看看 (icc)。保留所有权利。"] =
-        "版权所有 © 2024-2026 爱看看 (icc)。保留所有权利。";
+    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
+        "版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
@@ -318,7 +318,7 @@ void I18n::initDefaults() {
     t["插件由独立DLL提供，放于exe同目录plugins子目录"] =
         "Plugins are separate DLLs in the plugins subdirectory";
     t["插件API参考 v1"] = "Plugin API Reference v1";
-    t["供第三方开发者参考 —— 纯DLL插件，无需icc头文件"] =
+    t["供第三方开发者参考 —— 纯DLL插件，无需fcc头文件"] =
         "For third-party developers — pure DLL plugins";
     t["入口函数"] = "Entry Point";
     t["插件分类"] = "Plugin Categories";
@@ -343,10 +343,10 @@ void I18n::initDefaults() {
     t["软件简介"] = "Overview";
     t["主要特性"] = "Key Features";
     t["版权声明"] = "Copyright";
-    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
       "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "icc is a high-performance image viewer featuring soft body physics, "
+        "Flow See See is a high-performance image viewer featuring soft body physics, "
         "cloth simulation, wind effects, and video playback. Built on ImGui "
         "and DirectX 11 for a smooth interactive experience.";
     t["高性能图片浏览，后台预加载"] =
@@ -365,8 +365,8 @@ void I18n::initDefaults() {
         "Plugin system with pure DLL third-party extensions";
     t["文件关联，支持图片和视频格式"] =
         "File association for image and video formats";
-    t["版权所有 © 2024-2026 爱看看 (icc)。保留所有权利。"] =
-        "Copyright © 2024-2026 icc. All rights reserved.";
+    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
+        "Copyright © 2024-2026 Flow See See. All rights reserved.";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "This software uses the following open-source libraries: ImGui, GLFW, "
@@ -478,7 +478,7 @@ void I18n::initDefaults() {
       "D:删除  Esc:退出"] =
         "Wheel:Zoom  L/R:Navigate  RMB:Draw  LMB:Drag  S:Resident  R:Rotate  "
         "B:Toggle  D:Delete  Esc:Exit";
-    t["爱看看 v1.0"] = "icc v1.0";
+    t["风吹吹 v1.0"] = "Flow See See v1.0";
     t["音量: %d%%"] = "Vol: %d%%";
     t["字幕: 关闭"] = "Sub: Off";
     t["字幕: 未知"] = "Sub: Unknown";
@@ -678,8 +678,8 @@ void I18n::initDefaults() {
     t["插件由独立DLL提供，放于exe同目录plugins子目录"] =
         "プラグインは独立DLLで、pluginsサブディレクトリに配置";
     t["插件API参考 v1"] = "プラグインAPIリファレンス v1";
-    t["供第三方开发者参考 —— 纯DLL插件，无需icc头文件"] =
-        "サードパーティ開発者向け — 純粋DLL、iccヘッダ不要";
+    t["供第三方开发者参考 —— 纯DLL插件，无需fcc头文件"] =
+        "サードパーティ開発者向け — 純粋DLL、fccヘッダ不要";
     t["入口函数"] = "エントリポイント";
     t["插件分类"] = "プラグイン分類";
     t["宿主回调"] = "ホストコールバック";
@@ -744,10 +744,10 @@ void I18n::initDefaults() {
     t["软件简介"] = "ソフトウェア概要";
     t["主要特性"] = "主な機能";
     t["版权声明"] = "著作権";
-    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
       "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "iccは高性能画像ビューアーで、ソフトボディ物理、クロスシミュレーション"
+        "Flow See Seeは高性能画像ビューアーで、ソフトボディ物理、クロスシミュレーション"
         "、風効果、動画再生などの高度な機能を備えています。ImGuiとDirectX "
         "11に基づき、スムーズな操作性を提供します。";
     t["高性能图片浏览，后台预加载"] =
@@ -765,8 +765,8 @@ void I18n::initDefaults() {
     t["插件系统，纯DLL第三方扩展"] =
         "プラグインシステム、純DLLサードパーティ拡張";
     t["文件关联，支持图片和视频格式"] = "ファイル関連付け、画像・動画形式対応";
-    t["版权所有 © 2024-2026 爱看看 (icc)。保留所有权利。"] =
-        "Copyright © 2024-2026 icc. All rights reserved.";
+    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
+        "Copyright © 2024-2026 Flow See See. All rights reserved.";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "本ソフトウェアは以下のオープンソースライブラリを使用しています：ImGui"
@@ -836,7 +836,7 @@ void I18n::initDefaults() {
     t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] = "ホイール:ズーム  ←→:ナビ  右:曲線  左:ドラッグ  "
                             "S:常駐  R:回転  B:表示  D:削除  Esc:終了";
-    t["爱看看 v1.0"] = "icc v1.0";
+    t["风吹吹 v1.0"] = "Flow See See v1.0";
     t["音量: %d%%"] = "音量: %d%%";
     t["字幕: 关闭"] = "字幕: オフ";
     t["字幕: 未知"] = "字幕: 不明";
@@ -1035,8 +1035,8 @@ void I18n::initDefaults() {
     t["打开/关闭设置界面"] = "Ouvrir/fermer les paramètres";
     t["打开键鼠设置界面"] = "Ouvrir/fermer les paramètres clavier/souris";
     t["插件API参考 v1"] = "Référence API Plugins v1";
-    t["供第三方开发者参考 —— 纯DLL插件，无需icc头文件"] =
-        "Pour développeurs tiers — DLL pure, sans en-têtes icc";
+    t["供第三方开发者参考 —— 纯DLL插件，无需fcc头文件"] =
+        "Pour développeurs tiers — DLL pure, sans en-têtes fcc";
     t["入口函数"] = "Point d'entrée";
     t["插件分类"] = "Catégories de plugins";
     t["宿主回调"] = "Callbacks hôte";
@@ -1073,10 +1073,10 @@ void I18n::initDefaults() {
     t["软件简介"] = "Aperçu";
     t["主要特性"] = "Fonctionnalités";
     t["版权声明"] = "Droits d'auteur";
-    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
       "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "icc est une visionneuse d'images haute performance avec physique de "
+        "Flow See See est une visionneuse d'images haute performance avec physique de "
         "corps mou, simulation de tissu, effets de vent et lecture vidéo. Basé "
         "sur ImGui et DirectX 11 pour une expérience interactive fluide.";
     t["高性能图片浏览，后台预加载"] =
@@ -1095,8 +1095,8 @@ void I18n::initDefaults() {
         "Système de plugins, extensions DLL pures tierces";
     t["文件关联，支持图片和视频格式"] =
         "Association de fichiers, formats image et vidéo";
-    t["版权所有 © 2024-2026 爱看看 (icc)。保留所有权利。"] =
-        "Copyright © 2024-2026 icc. Tous droits réservés.";
+    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
+        "Copyright © 2024-2026 Flow See See. Tous droits réservés.";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "Ce logiciel utilise les bibliothèques open-source suivantes : ImGui, "
@@ -1197,7 +1197,7 @@ void I18n::initDefaults() {
       "D:删除  Esc:退出"] =
         "Molette:Zoom  ←→:Navig  D:Courbe  G:Glisser  S:Résident  R:Rotation  "
         "B:Afficher  D:Suppr  Esc:Quitter";
-    t["爱看看 v1.0"] = "icc v1.0";
+    t["风吹吹 v1.0"] = "Flow See See v1.0";
     t["音量: %d%%"] = "Vol: %d%%";
     t["字幕: 关闭"] = "Sous-titres: Désactivés";
     t["字幕: 未知"] = "Sous-titres: Inconnu";
@@ -1398,8 +1398,8 @@ void I18n::initDefaults() {
     t["打开/关闭设置界面"] = "Einstellungen öffnen/schließen";
     t["打开键鼠设置界面"] = "Tasten/Maus-Einstellungen öffnen/schließen";
     t["插件API参考 v1"] = "Plugin-API-Referenz v1";
-    t["供第三方开发者参考 —— 纯DLL插件，无需icc头文件"] =
-        "Für Drittentwickler — reine DLL, keine icc-Header nötig";
+    t["供第三方开发者参考 —— 纯DLL插件，无需fcc头文件"] =
+        "Für Drittentwickler — reine DLL, keine fcc-Header nötig";
     t["入口函数"] = "Einstiegspunkt";
     t["插件分类"] = "Plugin-Kategorien";
     t["宿主回调"] = "Host-Callbacks";
@@ -1436,10 +1436,10 @@ void I18n::initDefaults() {
     t["软件简介"] = "Überblick";
     t["主要特性"] = "Hauptfunktionen";
     t["版权声明"] = "Urheberrecht";
-    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
       "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "icc ist ein hochleistungs Bildbetrachter mit Weichkörperphysik, "
+        "Flow See See ist ein hochleistungs Bildbetrachter mit Weichkörperphysik, "
         "Stoffsimulation, Windeffekten und Videowiedergabe. Basiert auf ImGui "
         "und DirectX 11 für ein flüssiges interaktives Erlebnis.";
     t["高性能图片浏览，后台预加载"] =
@@ -1458,8 +1458,8 @@ void I18n::initDefaults() {
         "Plugin-System, reine DLL-Erweiterungen von Drittanbietern";
     t["文件关联，支持图片和视频格式"] =
         "Dateizuordnung, Bild- und Videoformate";
-    t["版权所有 © 2024-2026 爱看看 (icc)。保留所有权利。"] =
-        "Copyright © 2024-2026 icc. Alle Rechte vorbehalten.";
+    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
+        "Copyright © 2024-2026 Flow See See. Alle Rechte vorbehalten.";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "Diese Software verwendet folgende Open-Source-Bibliotheken: ImGui, "
@@ -1560,7 +1560,7 @@ void I18n::initDefaults() {
       "D:删除  Esc:退出"] =
         "Rad:Zoom  ←→:Navig  RMT:Kurve  LMT:Ziehen  S:Verweilen  R:Rotieren  "
         "B:Anzeigen  D:Löschen  Esc:Ende";
-    t["爱看看 v1.0"] = "icc v1.0";
+    t["风吹吹 v1.0"] = "Flow See See v1.0";
     t["音量: %d%%"] = "Lautst: %d%%";
     t["字幕: 关闭"] = "Untertitel: Aus";
     t["字幕: 未知"] = "Untertitel: Unbekannt";
@@ -1716,7 +1716,7 @@ void I18n::initDefaults() {
     t["物理缩放"] = "Escala física";
     t["布料质量"] = "Masa cuerpo blando";
     t["布料网格"] = "Malla cuerpo blando";
-    t["约束迭代"] = "Iter. restricción";
+    t["约束迭代"] = "Iter. restrfcción";
     t["阻尼比"] = "Amortiguación";
     t["刚度"] = "Rigidez";
     t["弹簧刚度"] = "Constante resorte";
@@ -1759,8 +1759,8 @@ void I18n::initDefaults() {
     t["打开/关闭设置界面"] = "Abrir/cerrar ajustes";
     t["打开键鼠设置界面"] = "Abrir/cerrar ajustes de teclado/ratón";
     t["插件API参考 v1"] = "Referencia API de Plugins v1";
-    t["供第三方开发者参考 —— 纯DLL插件，无需icc头文件"] =
-        "Para desarrolladores — DLL pura, sin cabeceras icc";
+    t["供第三方开发者参考 —— 纯DLL插件，无需fcc头文件"] =
+        "Para desarrolladores — DLL pura, sin cabeceras fcc";
     t["入口函数"] = "Punto de entrada";
     t["插件分类"] = "Categorías de plugins";
     t["宿主回调"] = "Callbacks del host";
@@ -1797,10 +1797,10 @@ void I18n::initDefaults() {
     t["软件简介"] = "Descripción";
     t["主要特性"] = "Características";
     t["版权声明"] = "Derechos de autor";
-    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
       "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "icc es un visor de imágenes de alto rendimiento con física de cuerpo "
+        "Flow See See es un visor de imágenes de alto rendimiento con física de cuerpo "
         "blando, simulación de tela, efectos de viento y reproducción de "
         "vídeo. Basado en ImGui y DirectX 11 para una experiencia interactiva "
         "fluida.";
@@ -1820,8 +1820,8 @@ void I18n::initDefaults() {
         "Sistema de plugins, extensiones DLL puras de terceros";
     t["文件关联，支持图片和视频格式"] =
         "Asociación de archivos, formatos de imagen y vídeo";
-    t["版权所有 © 2024-2026 爱看看 (icc)。保留所有权利。"] =
-        "Copyright © 2024-2026 icc. Todos los derechos reservados.";
+    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
+        "Copyright © 2024-2026 Flow See See. Todos los derechos reservados.";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "Este software usa las siguientes bibliotecas de código abierto: "
@@ -1922,7 +1922,7 @@ void I18n::initDefaults() {
       "D:删除  Esc:退出"] =
         "Rueda:Zoom  ←→:Naveg  Der:Curva  Izq:Arrastrar  S:Residente  R:Rotar  "
         "B:Mostrar  D:Borrar  Esc:Salir";
-    t["爱看看 v1.0"] = "icc v1.0";
+    t["风吹吹 v1.0"] = "Flow See See v1.0";
     t["音量: %d%%"] = "Vol: %d%%";
     t["字幕: 关闭"] = "Subtítulos: No";
     t["字幕: 未知"] = "Subtítulos: Desconocido";
@@ -1941,10 +1941,10 @@ void I18n::initDefaults() {
     t["立体声 2.0"] = "Estéreo 2.0";
   }
 
-  // ---- 繁體中文 (zh_TW) ----
+  // ---- 繁體中文 (zh_HK) ----
   {
-    LanguageData &ld = m_languages["zh_TW"];
-    ld.code = "zh_TW";
+    LanguageData &ld = m_languages["zh_HK"];
+    ld.code = "zh_HK";
     ld.name = "繁體中文";
     auto &t = ld.translations;
     t["已保存"] = "已儲存";
@@ -2123,8 +2123,8 @@ void I18n::initDefaults() {
     t["打开/关闭设置界面"] = "開啟/關閉設定介面";
     t["打开键鼠设置界面"] = "開啟鍵鼠設定介面";
     t["插件API参考 v1"] = "外掛API參考 v1";
-    t["供第三方开发者参考 —— 纯DLL插件，无需icc头文件"] =
-        "供第三方開發者參考 — 純DLL外掛，無需icc標頭檔";
+    t["供第三方开发者参考 —— 纯DLL插件，无需fcc头文件"] =
+        "供第三方開發者參考 — 純DLL外掛，無需fcc標頭檔";
     t["入口函数"] = "進入點";
     t["插件分类"] = "外掛分類";
     t["宿主回调"] = "宿主回呼";
@@ -2160,10 +2160,10 @@ void I18n::initDefaults() {
     t["软件简介"] = "軟體簡介";
     t["主要特性"] = "主要特性";
     t["版权声明"] = "版權聲明";
-    t["爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
+    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
       "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "愛看看是一款高效能圖片檢視器，支援柔體物理、全图布料模擬、微風效果、影"
+        "風吹吹是一款高效能圖片檢視器，支援柔體物理、全图布料模擬、微風效果、影"
         "片播"
         "放等進階功能。基於ImGui和DirectX 11渲染，提供流暢的互動體驗。";
     t["高性能图片浏览，后台预加载"] = "高效能圖片瀏覽，背景預載入";
@@ -2175,8 +2175,8 @@ void I18n::initDefaults() {
         "多語言介面（中/英/日/法/德/西/繁）";
     t["插件系统，纯DLL第三方扩展"] = "外掛系統，純DLL第三方擴充";
     t["文件关联，支持图片和视频格式"] = "檔案關聯，支援圖片和影片格式";
-    t["版权所有 © 2024-2026 爱看看 (icc)。保留所有权利。"] =
-        "版權所有 © 2024-2026 愛看看 (icc)。保留所有權利。";
+    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
+        "版權所有 © 2024-2026 風吹吹 (Flow See See)。保留所有權利。";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "本軟體使用以下開源庫：ImGui、GLFW、FreeType、nlohmann/"
@@ -2270,7 +2270,7 @@ void I18n::initDefaults() {
     t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] = "滾輪:縮放  左右:導航  右鍵:畫曲線  左鍵:控制點  "
                             "S:駐留  R:旋轉  B:顯隱  D:刪除  Esc:退出";
-    t["爱看看 v1.0"] = "icc v1.0";
+    t["风吹吹 v1.0"] = "Flow See See v1.0";
     t["音量: %d%%"] = "音量: %d%%";
     t["字幕: 关闭"] = "字幕: 關閉";
     t["字幕: 未知"] = "字幕: 未知";
@@ -2293,7 +2293,7 @@ void I18n::initDefaults() {
   m_availableList.clear();
   m_availableList.push_back({"en_US", "English"});
   m_availableList.push_back({"zh_CN", "简体中文"});
-  m_availableList.push_back({"zh_TW", "繁體中文"});
+  m_availableList.push_back({"zh_HK", "繁體中文"});
   m_availableList.push_back({"ja_JP", "日本語"});
   m_availableList.push_back({"fr_FR", "Français"});
   m_availableList.push_back({"de_DE", "Deutsch"});
@@ -2314,7 +2314,7 @@ void I18n::init() {
       if (sub == SUBLANG_CHINESE_SINGAPORE)
         m_currentCode = "zh_CN";
       else
-        m_currentCode = "zh_TW";
+        m_currentCode = "zh_HK";
     } else {
       m_currentCode = "zh_CN";
     }
@@ -2366,7 +2366,7 @@ void I18n::load(const std::string &path) {
     ifs.close();
 
     // NOTE: current_language is intentionally NOT read from language.json.
-    // Language selection is stored ONLY in icc.json (by settingsInit).
+    // Language selection is stored ONLY in fcc.json (by settingsInit).
     // language.json stores custom translations only.
 
     // Load custom languages (merge over defaults)
@@ -2408,7 +2408,7 @@ void I18n::save(const std::string &path) const {
   try {
     json j;
     // NOTE: current_language is intentionally NOT written to language.json.
-    // Language selection is stored ONLY in icc.json.
+    // Language selection is stored ONLY in fcc.json.
     // language.json stores custom translations only.
     j["languages"] = json::object();
 
@@ -2447,8 +2447,8 @@ void I18n::setLanguage(Language lang) {
   case Language::zh_CN:
     m_currentCode = "zh_CN";
     break;
-  case Language::zh_TW:
-    m_currentCode = "zh_TW";
+  case Language::zh_HK:
+    m_currentCode = "zh_HK";
     break;
   case Language::ja_JP:
     m_currentCode = "ja_JP";

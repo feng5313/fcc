@@ -1,13 +1,13 @@
 
 # ============================================================================
-# Plugin DLLs: icc_mpv_plugin.dll
+# Plugin DLLs: fcc_mpv_plugin.dll
 # ============================================================================
 
 # ---- Shared plugin variables ----
 set(MPV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv")
 
 # ============================================================================
-# icc_mpv_plugin.dll — Video playback via libmpv
+# fcc_mpv_plugin.dll — Video playback via libmpv
 # ============================================================================
 set(MPV_PLUGIN_SOURCES
     src/plugins/video_player.cpp
@@ -15,12 +15,12 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/music_cover.cpp
     src/log.cpp
 )
-add_library(icc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})
-target_include_directories(icc_mpv_plugin PRIVATE src 3rd 3rd/mpv/include)
-set_target_properties(icc_mpv_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+add_library(fcc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})
+target_include_directories(fcc_mpv_plugin PRIVATE src 3rd 3rd/mpv/include)
+set_target_properties(fcc_mpv_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
 if(MSVC)
-    target_compile_options(icc_mpv_plugin PRIVATE /utf-8 /W1 /bigobj)
+    target_compile_options(fcc_mpv_plugin PRIVATE /utf-8 /W1 /bigobj)
     add_compile_definitions(NOMINMAX)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 endif()
@@ -29,50 +29,50 @@ endif()
 if(EXISTS "${MPV_DIR}/include/mpv/client.h")
     if(MSVC)
         if(EXISTS "${MPV_DIR}/lib/mpv.lib")
-            target_link_directories(icc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
-            target_link_libraries(icc_mpv_plugin PRIVATE mpv)
+            target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
+            target_link_libraries(fcc_mpv_plugin PRIVATE mpv)
         elseif(EXISTS "${MPV_DIR}/lib/libmpv.lib")
-            target_link_directories(icc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
-            target_link_libraries(icc_mpv_plugin PRIVATE libmpv)
+            target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
+            target_link_libraries(fcc_mpv_plugin PRIVATE libmpv)
         else()
-            target_link_libraries(icc_mpv_plugin PRIVATE "${MPV_DIR}/dll/libmpv-2.dll")
+            target_link_libraries(fcc_mpv_plugin PRIVATE "${MPV_DIR}/dll/libmpv-2.dll")
         endif()
     else()
-        target_link_directories(icc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
-        target_link_libraries(icc_mpv_plugin PRIVATE "${MPV_DIR}/lib/libmpv.dll.a")
+        target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
+        target_link_libraries(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib/libmpv.dll.a")
     endif()
-    message(STATUS "icc_mpv_plugin: libmpv linked")
+    message(STATUS "fcc_mpv_plugin: libmpv linked")
 endif()
 
 if(WIN32)
-    target_link_libraries(icc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32)
-    if(NOT ICC_USE_DX11)
+    target_link_libraries(fcc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32)
+    if(NOT FCC_USE_DX11)
         find_package(OpenGL REQUIRED)
         if(OPENGL_FOUND)
-            target_link_libraries(icc_mpv_plugin PRIVATE ${OPENGL_gl_LIBRARY})
+            target_link_libraries(fcc_mpv_plugin PRIVATE ${OPENGL_gl_LIBRARY})
         endif()
     endif()
 endif()
 
 # Copy MPV plugin DLL next to exe
-add_custom_command(TARGET icc_mpv_plugin POST_BUILD
+add_custom_command(TARGET fcc_mpv_plugin POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    $<TARGET_FILE:icc_mpv_plugin> $<TARGET_FILE_DIR:icc>)
+    $<TARGET_FILE:fcc_mpv_plugin> $<TARGET_FILE_DIR:fcc>)
 
 # Copy libmpv-2.dll for the plugin (runtime dependency)
 if(EXISTS "${MPV_DIR}/dll/libmpv-2.dll")
-    add_custom_command(TARGET icc_mpv_plugin POST_BUILD
+    add_custom_command(TARGET fcc_mpv_plugin POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${MPV_DIR}/dll/libmpv-2.dll" $<TARGET_FILE_DIR:icc>)
+        "${MPV_DIR}/dll/libmpv-2.dll" $<TARGET_FILE_DIR:fcc>)
 endif()
 
 # ============================================================================
-# icc_python_plugin.dll — Python scripting bridge (CPython embedding)
-# Disabled by default to speed up builds. Enable with -DICC_BUILD_PYTHON_PLUGIN=ON
+# fcc_python_plugin.dll — Python scripting bridge (CPython embedding)
+# Disabled by default to speed up builds. Enable with -DFCC_BUILD_PYTHON_PLUGIN=ON
 # ============================================================================
-option(ICC_BUILD_PYTHON_PLUGIN "Build Python scripting bridge plugin (requires CPython)" OFF)
+option(FCC_BUILD_PYTHON_PLUGIN "Build Python scripting bridge plugin (requires CPython)" OFF)
 
-if(ICC_BUILD_PYTHON_PLUGIN)
+if(FCC_BUILD_PYTHON_PLUGIN)
 
 # Find CPython installation
 set(PYTHON_SEARCH_DIRS
@@ -117,35 +117,35 @@ if(PYTHON_FOUND)
     set(PYTHON_PLUGIN_SOURCES
         src/plugins/python_plugin.cpp
     )
-    add_library(icc_python_plugin SHARED ${PYTHON_PLUGIN_SOURCES})
-    target_include_directories(icc_python_plugin PRIVATE
+    add_library(fcc_python_plugin SHARED ${PYTHON_PLUGIN_SOURCES})
+    target_include_directories(fcc_python_plugin PRIVATE
         src src/plugins 3rd "${PYTHON_HOME}/Include")
-    set_target_properties(icc_python_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    set_target_properties(fcc_python_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
     if(MSVC)
-        target_compile_options(icc_python_plugin PRIVATE /utf-8 /W1 /bigobj /EHa)
+        target_compile_options(fcc_python_plugin PRIVATE /utf-8 /W1 /bigobj /EHa)
         add_compile_definitions(NOMINMAX)
         # Python plugin uses /MD (MultiThreadedDLL) to match CPython runtime
-        set_target_properties(icc_python_plugin PROPERTIES
+        set_target_properties(fcc_python_plugin PROPERTIES
             MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
     endif()
 
     # Link against CPython (static link — DLL resolves at LoadLibrary time)
-    target_link_directories(icc_python_plugin PRIVATE "${PYTHON_HOME}/libs")
+    target_link_directories(fcc_python_plugin PRIVATE "${PYTHON_HOME}/libs")
     if(EXISTS "${PYTHON_HOME}/libs/python312.lib")
-        target_link_libraries(icc_python_plugin PRIVATE python312)
+        target_link_libraries(fcc_python_plugin PRIVATE python312)
     elseif(EXISTS "${PYTHON_HOME}/libs/python311.lib")
-        target_link_libraries(icc_python_plugin PRIVATE python311)
+        target_link_libraries(fcc_python_plugin PRIVATE python311)
     else()
-        target_link_libraries(icc_python_plugin PRIVATE python3)
+        target_link_libraries(fcc_python_plugin PRIVATE python3)
     endif()
 
-    message(STATUS "icc_python_plugin: CPython linked")
+    message(STATUS "fcc_python_plugin: CPython linked")
 
     # Copy plugin DLL to plugins/ directory (NOT next to exe — host scans both)
-    add_custom_command(TARGET icc_python_plugin POST_BUILD
+    add_custom_command(TARGET fcc_python_plugin POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        $<TARGET_FILE:icc_python_plugin> "$<TARGET_FILE_DIR:icc>/plugins/")
+        $<TARGET_FILE:fcc_python_plugin> "$<TARGET_FILE_DIR:fcc>/plugins/")
 
     # ---- Bundle Python runtime into plugins/python/ ----
     # This makes the plugin self-contained (no external Python installation needed).
@@ -154,14 +154,14 @@ if(PYTHON_FOUND)
     #     python312.dll, python3.dll     — CPython runtime
     #     python312.zip                  — Standard library (frozen)
     #     Lib/site-packages/             — User extensions (Pillow, numpy, etc.)
-    set(PY_PLUGIN_DIR "$<TARGET_FILE_DIR:icc>/plugins/python")
-    add_custom_command(TARGET icc_python_plugin POST_BUILD
+    set(PY_PLUGIN_DIR "$<TARGET_FILE_DIR:fcc>/plugins/python")
+    add_custom_command(TARGET fcc_python_plugin POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "${PY_PLUGIN_DIR}")
 
     # Copy Python DLLs
     foreach(PY_DLL python3.dll python312.dll python311.dll)
         if(EXISTS "${PYTHON_HOME}/${PY_DLL}")
-            add_custom_command(TARGET icc_python_plugin POST_BUILD
+            add_custom_command(TARGET fcc_python_plugin POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${PYTHON_HOME}/${PY_DLL}" "${PY_PLUGIN_DIR}")
         endif()
@@ -172,14 +172,14 @@ if(PYTHON_FOUND)
     if(EXISTS "${PYTHON_HOME}/DLLs")
         file(GLOB PY_PYD_FILES "${PYTHON_HOME}/DLLs/*.pyd")
         foreach(PYD ${PY_PYD_FILES})
-            add_custom_command(TARGET icc_python_plugin POST_BUILD
+            add_custom_command(TARGET fcc_python_plugin POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${PYD}" "${PY_PLUGIN_DIR}")
         endforeach()
         # Copy native dependency DLLs (libffi, sqlite3, etc.)
         file(GLOB PY_NATIVE_DLLS "${PYTHON_HOME}/DLLs/*.dll")
         foreach(NATIVE_DLL ${PY_NATIVE_DLLS})
-            add_custom_command(TARGET icc_python_plugin POST_BUILD
+            add_custom_command(TARGET fcc_python_plugin POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${NATIVE_DLL}" "${PY_PLUGIN_DIR}")
         endforeach()
@@ -191,29 +191,29 @@ if(PYTHON_FOUND)
     set(PY_STDLIB_SOURCE "${PYTHON_HOME}/Lib")
     # Use a Python script to create the zip (filters out unnecessary modules)
     set(PY_ZIP_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_pystdlib_zip.py")
-    add_custom_command(TARGET icc_python_plugin POST_BUILD
+    add_custom_command(TARGET fcc_python_plugin POST_BUILD
         COMMAND python "${PY_ZIP_SCRIPT}" "${PY_STDLIB_SOURCE}" "${PY_PLUGIN_DIR}/python312.zip"
         COMMENT "Bundling Python stdlib → python312.zip")
 
     # Create Lib/site-packages directory for user extensions
-    add_custom_command(TARGET icc_python_plugin POST_BUILD
+    add_custom_command(TARGET fcc_python_plugin POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory
         "${PY_PLUGIN_DIR}/Lib/site-packages")
 
     # Create scripts directory and copy all example scripts
     file(GLOB PY_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*.py")
-    add_custom_command(TARGET icc_python_plugin POST_BUILD
+    add_custom_command(TARGET fcc_python_plugin POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory
-        "$<TARGET_FILE_DIR:icc>/scripts")
+        "$<TARGET_FILE_DIR:fcc>/scripts")
     foreach(SCRIPT ${PY_SCRIPTS})
-        add_custom_command(TARGET icc_python_plugin POST_BUILD
+        add_custom_command(TARGET fcc_python_plugin POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${SCRIPT}" "$<TARGET_FILE_DIR:icc>/scripts/")
+            "${SCRIPT}" "$<TARGET_FILE_DIR:fcc>/scripts/")
     endforeach()
 else()
-    message(WARNING "CPython not found — icc_python_plugin will not be built")
+    message(WARNING "CPython not found — fcc_python_plugin will not be built")
 endif()
 
 else()
-    message(STATUS "ICC_BUILD_PYTHON_PLUGIN is OFF — skipping Python plugin build")
+    message(STATUS "FCC_BUILD_PYTHON_PLUGIN is OFF — skipping Python plugin build")
 endif()

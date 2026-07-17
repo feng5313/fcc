@@ -1,5 +1,5 @@
 // ============================================================================
-// icc VideoPlayer — Plugin DLL implementation (compiled into icc_mpv_plugin.dll)
+// fcc VideoPlayer — Plugin DLL implementation (compiled into fcc_mpv_plugin.dll)
 // Supports both DX11 (SW rendering) and OpenGL (FBO rendering) backends.
 // ============================================================================
 #include "video_player.h"

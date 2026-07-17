@@ -1,10 +1,10 @@
 // ============================================================================
-// icc — 图像解码管线实现
+// fcc — 图像解码管线实现
 // ============================================================================
 #include "image_decoder.h"
 #include "image_list.h"  // utf8ToPath
 #include "log.h"
-#include "plugins/icc_plugin_api.h"
+#include "plugins/fcc_plugin_api.h"
 
 #include <algorithm>
 #include <cmath>
@@ -244,7 +244,7 @@ PixelData decodeViaPlugin(const std::string& path, const std::string& ext) {
     auto* funcs = findPluginDecoder(ext);
     if (!funcs) return result;
 
-    auto* ff = (const IccFileFormatPluginFuncs*)funcs;
+    auto* ff = (const FccFileFormatPluginFuncs*)funcs;
     if (!ff->decode_image || !ff->free_pixels) return result;
 
     uint8_t* pixels = nullptr;

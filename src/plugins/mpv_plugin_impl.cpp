@@ -1,9 +1,9 @@
 // ============================================================================
-// icc MPV Plugin Implementation — wraps VideoPlayer with C API
-// This file is compiled into icc_mpv_plugin.dll
+// fcc MPV Plugin Implementation — wraps VideoPlayer with C API
+// This file is compiled into fcc_mpv_plugin.dll
 // ============================================================================
 #include "mpv_plugin_api.h"
-#include "icc_plugin_api.h"
+#include "fcc_plugin_api.h"
 #include "video_player.h"
 #include "music_cover.h"
 #include "../log.h"
@@ -18,7 +18,7 @@
 // ============================================================================
 static MusicCover s_coverBrowser;
 static bool s_coverOverrideActive = false;
-static const IccHostApi* s_hostApi = nullptr;
+static const FccHostApi* s_hostApi = nullptr;
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
 void pluginLog(const char* fmt, ...) {
@@ -36,10 +36,10 @@ void pluginLog(const char* fmt, ...) {
     }
 }
 
-// Get embedded icc.jpg data from host API
-bool getEmbeddedIccPng(const uint8_t** outData, int* outSize) {
+// Get embedded fcc.jpg data from host API
+bool getEmbeddedFccPng(const uint8_t** outData, int* outSize) {
     if (!s_hostApi || !s_hostApi->get_embedded_resource) return false;
-    auto* data = s_hostApi->get_embedded_resource("icc.jpg", outSize);
+    auto* data = s_hostApi->get_embedded_resource("fcc.jpg", outSize);
     if (data && outSize && *outSize > 0) {
         *outData = data;
         return true;
@@ -313,7 +313,7 @@ bool vp_music_cover_raw_data(VideoPluginHandle* h, const uint8_t** outData, int*
 } // extern "C"
 
 // ============================================================================
-// Standard icc Plugin API — icc_plugin_get_api()
+// Standard fcc Plugin API — fcc_plugin_get_api()
 // Allows this DLL to be loaded as a standard third-party plugin
 // ============================================================================
 
@@ -429,7 +429,7 @@ static void std_audio_channel_mode(void* handle, char* buf, int sz) {
     vp_audio_channel_mode((VideoPluginHandle*)handle, buf, sz);
 }
 
-static IccVideoPluginFuncs s_videoFuncs = {
+static FccVideoPluginFuncs s_videoFuncs = {
     std_create, std_destroy, std_init, std_shutdown,
     std_load_file, std_render_to_sw, std_render_to_fbo,
     std_is_ready, std_has_video, std_has_audio,
@@ -532,7 +532,7 @@ static void handleMusicDoubleClick() {
               s_musicDisplayMode == 0 ? s_homeOffsetY : 0.0f);
 }
 
-static bool std_plugin_init(const IccHostApi* host) {
+static bool std_plugin_init(const FccHostApi* host) {
     s_hostApi = host;
 
     // Register plugin keybind actions for music cover navigation
@@ -563,13 +563,13 @@ static bool std_plugin_init(const IccHostApi* host) {
             coverNavCb, nullptr);
 
         // Default bindings: Ctrl+Shift+→ / Ctrl+Shift+←
-        // ICC_KEY_RIGHT=262, ICC_KEY_LEFT=263, ICC_MOD_CTRL=1, ICC_MOD_SHIFT=2
+        // FCC_KEY_RIGHT=262, FCC_KEY_LEFT=263, FCC_MOD_CTRL=1, FCC_MOD_SHIFT=2
         host->keybind_register_binding(
-            "music_next_cover", 0 /*ICC_INPUT_KEYBOARD*/,
-            262 /*ICC_KEY_RIGHT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x92"/*→*/);
+            "music_next_cover", 0 /*FCC_INPUT_KEYBOARD*/,
+            262 /*FCC_KEY_RIGHT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x92"/*→*/);
         host->keybind_register_binding(
-            "music_prev_cover", 0 /*ICC_INPUT_KEYBOARD*/,
-            263 /*ICC_KEY_LEFT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x90"/*←*/);
+            "music_prev_cover", 0 /*FCC_INPUT_KEYBOARD*/,
+            263 /*FCC_KEY_LEFT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x90"/*←*/);
     }
 
     // Register input callback for music mode double-click detection
@@ -702,9 +702,9 @@ static void std_plugin_update(double curTime) {
     }
 }
 
-static IccPluginApi s_pluginApi = {
-    ICC_PLUGIN_API_VERSION,
-    ICC_CAT_VIDEO,
+static FccPluginApi s_pluginApi = {
+    FCC_PLUGIN_API_VERSION,
+    FCC_CAT_VIDEO,
     "mpv_player",
     "MPV-based video playback plugin (standard API)",
     std_plugin_init,
@@ -716,7 +716,7 @@ static IccPluginApi s_pluginApi = {
 };
 
 extern "C" {
-const IccPluginApi* icc_plugin_get_api(void) {
+const FccPluginApi* fcc_plugin_get_api(void) {
     return &s_pluginApi;
 }
 } // extern "C"

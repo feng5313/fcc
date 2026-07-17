@@ -1,9 +1,9 @@
 // ============================================================================
-// icc — DX11 渲染上下文实现（C++ COM 虚函数调用）
+// fcc — DX11 渲染上下文实现（C++ COM 虚函数调用）
 // ============================================================================
 #include "dx11_context.h"
 
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
 
 #include "config.h"
 #include "log.h"
@@ -359,4 +359,4 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
     return true;
 }
 
-#endif // ICC_USE_DX11
+#endif // FCC_USE_DX11

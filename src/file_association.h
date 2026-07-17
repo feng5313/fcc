@@ -1,13 +1,13 @@
 // ============================================================================
-// icc — 系统文件关联注册（Windows）
+// fcc — 系统文件关联注册（Windows）
 // 参考 7-Zip (RegistryAssociations.cpp) 的实现方式
 // ============================================================================
 #pragma once
 #include <string>
 #include <vector>
 
-// 获取 icc.exe 的完整路径
-std::string getIccExePath();
+// 获取 fcc.exe 的完整路径
+std::string getFccExePath();
 
 // 扩展名类别
 enum class AssocCategory {
@@ -25,19 +25,22 @@ const std::vector<std::string>& getMusicExts();
 // 获取扩展名的类别
 AssocCategory getExtCategory(const std::string& ext);
 
-// 获取扩展名对应的 ProgID (如 "icc.image")
+// 获取扩展名对应的 ProgID (如 "fcc.image")
 std::string getExtProgId(const std::string& ext);
 
-// 查询某扩展名当前是否关联到 icc（检查 HKCU\Software\Classes\.ext 默认值）
-bool isExtAssociatedWithIcc(const std::string& ext);
+// 查询某扩展名当前是否关联到 fcc（检查 HKCU\Software\Classes\.ext 默认值）
+bool isExtAssociatedWithFcc(const std::string& ext);
 
-// 注册单个扩展名关联到 icc
+// 注册单个扩展名关联到 fcc
 void registerOneExtension(const std::string& exePath, const std::string& ext);
 
 // 取消单个扩展名关联
 void unregisterOneExtension(const std::string& ext);
 
-// 注册/取消右键上下文菜单（"用 icc 打开"）
+// 清理旧版 icc.* 注册表残留（icc→fcc 改名兼容，启动时调用一次）
+void cleanupLegacyAssociations();
+
+// 注册/取消右键上下文菜单（"用 fcc 打开"）
 // 注册到所有支持的媒体文件类型上
 void registerContextMenu(const std::string& exePath);
 void unregisterContextMenu();

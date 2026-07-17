@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// icc — Media playback API
+// fcc — Media playback API
 //
 // Thin accessor layer over PluginHost's video function table.
 // Replaces direct g_viewer.videoPlayer access.
@@ -11,7 +11,7 @@
 // to the plugin's video functions.
 // ============================================================================
 #include "plugins/plugin_host.h"
-#include "plugins/icc_plugin_api.h"
+#include "plugins/fcc_plugin_api.h"
 #include "plugins/mpv_plugin_api.h"
 #include <string>
 #include <vector>

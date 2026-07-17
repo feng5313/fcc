@@ -1,5 +1,5 @@
 // ============================================================================
-// icc — 输入处理实现：GLFW 回调 + Win32 原始输入
+// fcc — 输入处理实现：GLFW 回调 + Win32 原始输入
 // ============================================================================
 #include "input_handler.h"
 #include "config.h"
@@ -27,7 +27,7 @@
 #include "platform_win32.h"
 #endif
 
-#ifndef ICC_USE_DX11
+#ifndef FCC_USE_DX11
 #include "imgui_impl_opengl3_loader.h"
 #endif
 
@@ -250,13 +250,13 @@ static const VKMapEntry g_vkToGlfw[] = {
     {0xDC, 92},
     {0xDD, 93},
     {0xC0, 96},
-    // Media keys (VK -> ICC extended key codes)
-    {VK_MEDIA_PLAY_PAUSE, ICC_KEY_MEDIA_PLAY_PAUSE},
-    {VK_MEDIA_PREV_TRACK, ICC_KEY_MEDIA_PREV_TRACK},
-    {VK_MEDIA_NEXT_TRACK, ICC_KEY_MEDIA_NEXT_TRACK},
-    {VK_VOLUME_UP, ICC_KEY_VOLUME_UP},
-    {VK_VOLUME_DOWN, ICC_KEY_VOLUME_DOWN},
-    {VK_VOLUME_MUTE, ICC_KEY_VOLUME_MUTE},
+    // Media keys (VK -> FCC extended key codes)
+    {VK_MEDIA_PLAY_PAUSE, FCC_KEY_MEDIA_PLAY_PAUSE},
+    {VK_MEDIA_PREV_TRACK, FCC_KEY_MEDIA_PREV_TRACK},
+    {VK_MEDIA_NEXT_TRACK, FCC_KEY_MEDIA_NEXT_TRACK},
+    {VK_VOLUME_UP, FCC_KEY_VOLUME_UP},
+    {VK_VOLUME_DOWN, FCC_KEY_VOLUME_DOWN},
+    {VK_VOLUME_MUTE, FCC_KEY_VOLUME_MUTE},
 };
 static constexpr int g_vkToGlfwCount =
     sizeof(g_vkToGlfw) / sizeof(g_vkToGlfw[0]);
@@ -542,7 +542,7 @@ static void scrollCallback(GLFWwindow *window, double xoff, double yoff) {
 }
 
 void registerInputCallbacks() {
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
   // DX11 模式：输入通过 imgui_impl_win32 的 WndProc 处理
   // 不需要 GLFW 回调注册
 #else
@@ -578,7 +578,7 @@ static void processRawInputImpl() {
           if (isSettingsOpen() || isPhysicsParamsOpen()) {
             if (keybinds().isCapturing()) {
               int mods2 = getCurrentMods();
-              int wheelDir = (delta > 0) ? ICC_WHEEL_UP : ICC_WHEEL_DOWN;
+              int wheelDir = (delta > 0) ? FCC_WHEEL_UP : FCC_WHEEL_DOWN;
               keybinds().onCaptureInput(BindInputType::Wheel, wheelDir, mods2);
               settingsSave();
             }
@@ -606,7 +606,7 @@ static void processRawInputImpl() {
           }
 
           int mods = getCurrentMods();
-          int wheelDir = (delta > 0) ? ICC_WHEEL_UP : ICC_WHEEL_DOWN;
+          int wheelDir = (delta > 0) ? FCC_WHEEL_UP : FCC_WHEEL_DOWN;
 
           // Alt+拖拽曲线进行中 → 滚轮缩放曲线（保留，不纳入keybind）
           if (g_overlay.isDraggingCurve) {
@@ -772,10 +772,10 @@ static void processKeyboard(double curTime) {
     return;
   }
 
-  // 如果输入焦点不在icc窗口上，不处理键盘输入
+  // 如果输入焦点不在fcc窗口上，不处理键盘输入
   if (GetForegroundWindow() != g_hwnd) {
     // 驻留模式（含音乐模式）：窗口在后台时不响应任何退出键
-    // 避免用户在其他应用中按ESC/Q/Enter时意外关闭icc（如关闭浏览器弹窗、游戏ESC等）
+    // 避免用户在其他应用中按ESC/Q/Enter时意外关闭fcc（如关闭浏览器弹窗、游戏ESC等）
     if (!v.residentMode) {
       if (escNow && !g_escWasDownGlobal) {
         dbgPrint("[退出] 非前台ESC触发退出\n");
@@ -791,7 +791,7 @@ static void processKeyboard(double curTime) {
   }
 
   // 退出键（使用全局边缘触发状态，防止设置关闭后重复触发）
-  // 此时已确保：设置未打开、输入焦点在icc窗口上
+  // 此时已确保：设置未打开、输入焦点在fcc窗口上
   if (escNow && !g_escWasDownGlobal) {
     dbgPrint("[退出] ESC触发退出\n");
     v.shouldExit = true;
@@ -1386,7 +1386,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     return;
 
   // 检查鼠标是否真的在我们的窗口上（而非上层窗口）
-  // always_on_top=false时，其他窗口可能在icc上面
+  // always_on_top=false时，其他窗口可能在fcc上面
   HWND hwndUnderCursor = WindowFromPoint(cursorPos);
   bool mouseOnOurWindow = (hwndUnderCursor == g_hwnd);
 

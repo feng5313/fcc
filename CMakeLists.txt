@@ -3,23 +3,23 @@ cmake_minimum_required(VERSION 3.15)
 # 在 project() 之前启用 CMP0091，使 MSVC 运行时库由抽象变量控制
 cmake_policy(SET CMP0091 NEW)
 
-project(icc LANGUAGES C CXX)
+project(fcc LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# 构建信息：ICC_BUILD_TYPE / ICC_BUILD_DATE / ICC_BUILD_TIME 现已由
-# icc_version_gen.cpp 提供（见文件末尾 configure_file + target_sources），
+# 构建信息：FCC_BUILD_TYPE / FCC_BUILD_DATE / FCC_BUILD_TIME 现已由
+# fcc_version_gen.cpp 提供（见文件末尾 configure_file + target_sources），
 # 不再使用全局 add_compile_definitions 以避免全量重编译。
 
 # ============================================================================
-# 版本号自动递增：从 icc.ini 读取版本，递增编译号，写回，注入编译定义
+# 版本号自动递增：从 fcc.ini 读取版本，递增编译号，写回，注入编译定义
 # 格式: major.minor.build (如 1.2.12)
 # 规则: 每次编译 build+1，build 达到 99 时归 1 并 minor+1
 # ============================================================================
-set(ICC_INI "${CMAKE_CURRENT_SOURCE_DIR}/icc.ini")
-if(EXISTS "${ICC_INI}")
-    file(READ "${ICC_INI}" _ini_content)
+set(FCC_INI "${CMAKE_CURRENT_SOURCE_DIR}/fcc.ini")
+if(EXISTS "${FCC_INI}")
+    file(READ "${FCC_INI}" _ini_content)
     string(REGEX MATCH "app_version[ \t]*=[ \t]*([0-9]+)\\.([0-9]+)\\.([0-9]+)" _ver_match "${_ini_content}")
     if(_ver_match)
         set(_ver_major ${CMAKE_MATCH_1})
@@ -30,24 +30,24 @@ if(EXISTS "${ICC_INI}")
             set(_ver_new_build 1)
             math(EXPR _ver_minor "${_ver_minor} + 1")
         endif()
-        set(ICC_VERSION "${_ver_major}.${_ver_minor}.${_ver_new_build}")
-        # 写回 icc.ini
+        set(FCC_VERSION "${_ver_major}.${_ver_minor}.${_ver_new_build}")
+        # 写回 fcc.ini
         string(REGEX REPLACE "app_version[ \t]*=[ \t]*[0-9]+\\.[0-9]+\\.[0-9]+"
-               "app_version = ${ICC_VERSION}" _ini_updated "${_ini_content}")
-        file(WRITE "${ICC_INI}" "${_ini_updated}")
-        message(STATUS "版本号: ${_ver_major}.${_ver_minor}.${_ver_build} -> ${ICC_VERSION}")
+               "app_version = ${FCC_VERSION}" _ini_updated "${_ini_content}")
+        file(WRITE "${FCC_INI}" "${_ini_updated}")
+        message(STATUS "版本号: ${_ver_major}.${_ver_minor}.${_ver_build} -> ${FCC_VERSION}")
     else()
-        set(ICC_VERSION "1.2.12")
-        message(WARNING "无法从 icc.ini 解析版本号，使用默认 ${ICC_VERSION}")
+        set(FCC_VERSION "1.2.12")
+        message(WARNING "无法从 fcc.ini 解析版本号，使用默认 ${FCC_VERSION}")
     endif()
 else()
-    set(ICC_VERSION "1.2.12")
-    message(WARNING "icc.ini 不存在，使用默认版本号 ${ICC_VERSION}")
+    set(FCC_VERSION "1.2.12")
+    message(WARNING "fcc.ini 不存在，使用默认版本号 ${FCC_VERSION}")
 endif()
 # 生成版本信息源文件（仅此文件受版本变化影响，避免全量重编译）
 configure_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/icc_version_gen.cpp.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/icc_version_gen.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_version_gen.cpp.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp"
     @ONLY
 )
 
@@ -101,11 +101,11 @@ if(MSVC)
 endif()
 
 # ---- 渲染后端选择 ----
-option(ICC_USE_DX11 "使用 DX11 + DirectComposition 后端（仅 Windows）" OFF)
+option(FCC_USE_DX11 "使用 DX11 + DirectComposition 后端（仅 Windows）" OFF)
 
 # ImGui
 set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/3rd/imgui)
-if(ICC_USE_DX11 AND WIN32)
+if(FCC_USE_DX11 AND WIN32)
     set(IMGUI_BACKEND_SOURCES
         ${IMGUI_DIR}/imgui.cpp
         ${IMGUI_DIR}/imgui_draw.cpp
@@ -163,41 +163,41 @@ target_include_directories(imgui PUBLIC ${IMGUI_DIR}/misc/freetype)
 target_compile_definitions(imgui PUBLIC IMGUI_ENABLE_FREETYPE)
 target_link_libraries(imgui PUBLIC freetype)
 
-# ---- Auto-generate src/icc_jpg.h from res/icc.jpg ----
-# 嵌入式 icc.jpg: 每次 res/icc.jpg 更新时自动重新生成 C 数组头文件
-set(ICC_JPG_SRC "${CMAKE_CURRENT_SOURCE_DIR}/res/icc.jpg")
-set(ICC_JPG_HDR "${CMAKE_CURRENT_SOURCE_DIR}/src/icc_jpg.h")
-if(EXISTS "${ICC_JPG_SRC}")
+# ---- Auto-generate src/fcc_jpg.h from res/fcc.jpg ----
+# 嵌入式 fcc.jpg: 每次 res/fcc.jpg 更新时自动重新生成 C 数组头文件
+set(FCC_JPG_SRC "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.jpg")
+set(FCC_JPG_HDR "${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_jpg.h")
+if(EXISTS "${FCC_JPG_SRC}")
     add_custom_command(
-        OUTPUT "${ICC_JPG_HDR}"
-        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_icc_jpg.py"
-        DEPENDS "${ICC_JPG_SRC}"
+        OUTPUT "${FCC_JPG_HDR}"
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_fcc_jpg.py"
+        DEPENDS "${FCC_JPG_SRC}"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        COMMENT "Regenerating src/icc_jpg.h from res/icc.jpg"
+        COMMENT "Regenerating src/fcc_jpg.h from res/fcc.jpg"
         VERBATIM
     )
-    # configure阶段首次运行，确保 icc_jpg.h 存在
+    # configure阶段首次运行，确保 fcc_jpg.h 存在
     execute_process(
-        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_icc_jpg.py"
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_fcc_jpg.py"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        RESULT_VARIABLE ICC_JPG_GEN_RESULT
+        RESULT_VARIABLE FCC_JPG_GEN_RESULT
     )
-    if(NOT ICC_JPG_GEN_RESULT EQUAL 0)
-        message(WARNING "Failed to generate src/icc_jpg.h")
+    if(NOT FCC_JPG_GEN_RESULT EQUAL 0)
+        message(WARNING "Failed to generate src/fcc_jpg.h")
     endif()
-    # build阶段：res/icc.jpg 变化时自动重新生成
-    add_custom_target(icc_jpg_header ALL
-        DEPENDS "${ICC_JPG_HDR}"
-        SOURCES "${ICC_JPG_SRC}"
+    # build阶段：res/fcc.jpg 变化时自动重新生成
+    add_custom_target(fcc_jpg_header ALL
+        DEPENDS "${FCC_JPG_HDR}"
+        SOURCES "${FCC_JPG_SRC}"
     )
 endif()
 
-# icc executable
+# fcc executable
 # Resource file (icon + version info)
 if(WIN32)
-    # Convert res/images.png → icc.ico (NEVER modifies images.png)
+    # Convert res/images.png → fcc.ico (NEVER modifies images.png)
     set(ICO_PNG "${CMAKE_CURRENT_SOURCE_DIR}/res/images.png")
-    set(ICO_DST "${CMAKE_CURRENT_BINARY_DIR}/icc.ico")
+    set(ICO_DST "${CMAKE_CURRENT_BINARY_DIR}/fcc.ico")
     if(EXISTS "${ICO_PNG}")
         execute_process(
             COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_icon.py"
@@ -205,15 +205,15 @@ if(WIN32)
             RESULT_VARIABLE ICO_RESULT
         )
         if(NOT ICO_RESULT EQUAL 0)
-            message(WARNING "Failed to convert images.png to icc.ico")
+            message(WARNING "Failed to convert images.png to fcc.ico")
         endif()
     else()
-        message(STATUS "res/images.png not found, using existing icc.ico if available")
+        message(STATUS "res/images.png not found, using existing fcc.ico if available")
     endif()
-    # 始终将 icc.ico 复制到 build 目录，并设置 RC 模板变量
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/res/icc.ico")
-        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/res/icc.ico" "${ICO_DST}" COPYONLY)
-        set(ICC_ICO_FULL_PATH "${ICO_DST}")
+    # 始终将 fcc.ico 复制到 build 目录，并设置 RC 模板变量
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico")
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${ICO_DST}" COPYONLY)
+        set(FCC_ICO_FULL_PATH "${ICO_DST}")
     endif()
     if(MSVC)
         # MSVC: use .rc file with RC compiler
@@ -230,18 +230,18 @@ if(WIN32)
     endif()
 endif()
 
-# ---- icc 源文件 ----
-if(ICC_USE_DX11 AND WIN32)
-    set(ICC_RENDER_BACKEND_SRC src/render_backend_dx11.cpp src/dx11_context.cpp)
-    set(ICC_COMPILE_DEFS ICC_USE_DX11)
-    message(STATUS "icc 渲染后端: DX11 + DirectComposition")
+# ---- fcc 源文件 ----
+if(FCC_USE_DX11 AND WIN32)
+    set(FCC_RENDER_BACKEND_SRC src/render_backend_dx11.cpp src/dx11_context.cpp)
+    set(FCC_COMPILE_DEFS FCC_USE_DX11)
+    message(STATUS "fcc 渲染后端: DX11 + DirectComposition")
 else()
-    set(ICC_RENDER_BACKEND_SRC src/render_backend_opengl.cpp src/gl_helpers.cpp)
-    set(ICC_COMPILE_DEFS "")
-    message(STATUS "icc 渲染后端: OpenGL + UpdateLayeredWindow")
+    set(FCC_RENDER_BACKEND_SRC src/render_backend_opengl.cpp src/gl_helpers.cpp)
+    set(FCC_COMPILE_DEFS "")
+    message(STATUS "fcc 渲染后端: OpenGL + UpdateLayeredWindow")
 endif()
 
-add_executable(icc WIN32
+add_executable(fcc WIN32
     src/image_decoder.cpp
     src/image_save.cpp
     src/texture_cache.cpp
@@ -265,67 +265,67 @@ add_executable(icc WIN32
     src/file_association.cpp
 )
 
-# 确保 icc 编译前 icc_jpg.h 已从 res/icc.jpg 重新生成
-if(TARGET icc_jpg_header)
-    add_dependencies(icc icc_jpg_header)
+# 确保 fcc 编译前 fcc_jpg.h 已从 res/fcc.jpg 重新生成
+if(TARGET fcc_jpg_header)
+    add_dependencies(fcc fcc_jpg_header)
 endif()
 
 # MSVC: WIN32子系统需要WinMain入口，但代码用main()
 # 设置入口点为mainCRTStartup
 if(MSVC)
-    set_target_properties(icc PROPERTIES LINK_FLAGS "/ENTRY:mainCRTStartup /STACK:8388608")
+    set_target_properties(fcc PROPERTIES LINK_FLAGS "/ENTRY:mainCRTStartup /STACK:8388608")
 endif()
 
 # backward.cpp: MinGW 用，MSVC 用自己的 SEH 处理
 if(NOT MSVC)
-    target_sources(icc PRIVATE src/backward.cpp)
+    target_sources(fcc PRIVATE src/backward.cpp)
 endif()
 
-if(ICC_USE_DX11 AND WIN32)
-    target_sources(icc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/log.cpp src/gl_helpers.cpp src/softbody_gpu_dx11.cpp)
+if(FCC_USE_DX11 AND WIN32)
+    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/log.cpp src/gl_helpers.cpp src/softbody_gpu_dx11.cpp)
 else()
-    target_sources(icc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp)
+    target_sources(fcc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp)
 endif()
 
 if(WIN32)
-    target_sources(icc PRIVATE src/platform_win32.cpp)
+    target_sources(fcc PRIVATE src/platform_win32.cpp)
 endif()
 
 if(WIN32)
     if(MSVC AND EXISTS "${RC_FILE}")
-        target_sources(icc PRIVATE "${RC_FILE}")
+        target_sources(fcc PRIVATE "${RC_FILE}")
     elseif(EXISTS "${RC_OUTPUT}")
-        target_sources(icc PRIVATE "${RC_OUTPUT}")
+        target_sources(fcc PRIVATE "${RC_OUTPUT}")
     endif()
 endif()
 
-target_include_directories(icc PRIVATE src src/plugins 3rd)
+target_include_directories(fcc PRIVATE src src/plugins 3rd)
 # 版本信息源文件（configure_file 生成，版本变更时仅重编译此文件）
-target_sources(icc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/icc_version_gen.cpp")
+target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
 # GLFW 头文件始终包含（即使 DX11 模式也需要 GLFWwindow 类型定义）
-target_include_directories(icc PRIVATE 3rd/glfw/include)
-target_link_libraries(icc PRIVATE imgui nlohmann_json::nlohmann_json)
-if(NOT (ICC_USE_DX11 AND WIN32))
-    target_link_libraries(icc PRIVATE glfw)
+target_include_directories(fcc PRIVATE 3rd/glfw/include)
+target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
+if(NOT (FCC_USE_DX11 AND WIN32))
+    target_link_libraries(fcc PRIVATE glfw)
 endif()
 
-if(ICC_COMPILE_DEFS)
-    target_compile_definitions(icc PRIVATE ${ICC_COMPILE_DEFS})
+if(FCC_COMPILE_DEFS)
+    target_compile_definitions(fcc PRIVATE ${FCC_COMPILE_DEFS})
 endif()
 
 # ============================================================================
 # Windows 系统库
 # ============================================================================
 if(WIN32)
-    target_link_libraries(icc PRIVATE gdi32 user32 psapi comdlg32)
+    target_link_libraries(fcc PRIVATE gdi32 user32 psapi comdlg32)
     
     if(NOT MSVC)
-        target_link_libraries(icc PRIVATE dbghelp)
-        target_link_options(icc PRIVATE -mwindows)
+        target_link_libraries(fcc PRIVATE dbghelp)
+        target_link_options(fcc PRIVATE -mwindows)
     endif()
 
-    if(ICC_USE_DX11)
-        target_link_libraries(icc PRIVATE d3d11 dxgi dcomp d3dcompiler)
+    if(FCC_USE_DX11)
+        target_link_libraries(fcc PRIVATE d3d11 dxgi dcomp d3dcompiler)
         message(STATUS "链接: d3d11 dxgi dcomp")
         
         # DELAYLOAD: 延迟加载低频DLL — 首次调用时才加载,不阻塞启动
@@ -334,22 +334,22 @@ if(WIN32)
         #   且代码中有 #pragma comment(lib,"psapi.lib") 强制直接链接,
         #   无法延迟加载,故直接链接。
         if(MSVC)
-            target_link_options(icc PRIVATE 
+            target_link_options(fcc PRIVATE 
                 "/DELAYLOAD:comdlg32.dll"
             )
-            target_link_libraries(icc PRIVATE delayimp)
+            target_link_libraries(fcc PRIVATE delayimp)
             message(STATUS "DELAYLOAD: comdlg32.dll")
         endif()
     else()
         find_package(OpenGL REQUIRED)
         if(OPENGL_FOUND)
-            target_link_libraries(icc PRIVATE ${OPENGL_gl_LIBRARY})
+            target_link_libraries(fcc PRIVATE ${OPENGL_gl_LIBRARY})
         endif()
     endif()
 endif()
 
 # ============================================================================
-# Plugin DLLs (icc_mpv_plugin.dll)
+# Plugin DLLs (fcc_mpv_plugin.dll)
 # Main exe does NOT link libmpv directly — it loads the plugin at runtime.
 # ============================================================================
 include(src/plugins/plugin_cmake.cmake)

@@ -19,9 +19,9 @@
 #include <windows.h>
 #endif
 
-// 访问程序内嵌 icc.jpg 的数据 (定义在 icc_jpg.h, 由 plugin_host.cpp 提供)
+// 访问程序内嵌 fcc.jpg 的数据 (定义在 fcc_jpg.h, 由 plugin_host.cpp 提供)
 // 用于音乐模式下从内嵌默认封面读取线框元数据
-namespace icc_embedded {
+namespace fcc_embedded {
     const unsigned char* jpgData();
     size_t jpgSize();
 }
@@ -70,7 +70,7 @@ static void ensurePhysicsDefaults() {
   ensureGlobalPhysicsDefaults();
 }
 
-void PhysicsParams::snapshotFromConfig(const IccConfig &cfg) {
+void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   sbScale = cfg.sbScale;
   sbMass = cfg.sbMass;
   sbDamping = cfg.sbDamping;
@@ -104,7 +104,7 @@ void PhysicsParams::snapshotFromConfig(const IccConfig &cfg) {
   windFrequency = cfg.windFrequency;
 }
 
-void PhysicsParams::applyToConfig(IccConfig &cfg) const {
+void PhysicsParams::applyToConfig(FccConfig &cfg) const {
   cfg.sbScale = sbScale;
   cfg.sbMass = sbMass;
   cfg.sbDamping = sbDamping;
@@ -378,7 +378,7 @@ void OverlayState::cutCurves() {
   save(currentImage);
 }
 // ============================================================================
-// JSON 持久化 (.icc.json) — 使用 nlohmann/json
+// JSON 持久化 (.fcc.json) — 使用 nlohmann/json
 // ============================================================================
 
 // (using json = nlohmann::json; 已在前面声明)
@@ -401,12 +401,12 @@ static std::string getFilename(const std::string &path) {
   return (pos != std::string::npos) ? path.substr(pos + 1) : path;
 }
 
-// 构造 icc.json 路径（与图片同目录，不加点前缀避免Windows权限问题）
-static std::string getIccJsonPath(const std::string &imagePath) {
+// 构造 fcc.json 路径（与图片同目录，不加点前缀避免Windows权限问题）
+static std::string getFccJsonPath(const std::string &imagePath) {
   std::string dir = getDir(imagePath);
   if (dir.empty())
-    return ".icc.json";
-  return dir + "/" + ".icc.json";
+    return ".fcc.json";
+  return dir + "/" + ".fcc.json";
 }
 
 // 序列化曲线数组
@@ -453,7 +453,7 @@ historyToJsonObj(const std::vector<std::vector<BezierCurve>> &hist) {
 void OverlayState::saveToJson(const std::string &imagePath) const {
   if (imagePath.empty())
     return;
-  std::string jsonPath = getIccJsonPath(imagePath);
+  std::string jsonPath = getFccJsonPath(imagePath);
   std::string dir = getDir(imagePath);
 
   // 收集同目录下所有有数据的文件名
@@ -597,22 +597,36 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
 void OverlayState::loadFromJson(const std::string &imagePath) {
   if (imagePath.empty())
     return;
-  std::string jsonPath = getIccJsonPath(imagePath);
+  std::string jsonPath = getFccJsonPath(imagePath);
   std::string dir = getDir(imagePath);
 
+  // 向后兼容：如果 .fcc.json 不存在，尝试读取旧版 .icc.json
+  auto tryOpenFile = [](const std::string &path) -> std::ifstream {
 #ifdef _WIN32
-  std::ifstream f;
-  {
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
     std::wstring wpath(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-    f.open(wpath);
-  }
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    return std::ifstream(wpath);
 #else
-  std::ifstream f(jsonPath);
+    return std::ifstream(path);
 #endif
-  if (!f)
-    return;
+  };
+
+  std::ifstream f = tryOpenFile(jsonPath);
+  bool isLegacy = false;
+  if (!f) {
+    // 尝试旧版 .icc.json
+    std::string legacyPath;
+    if (dir.empty())
+      legacyPath = ".icc.json";
+    else
+      legacyPath = dir + "/.icc.json";
+    f = tryOpenFile(legacyPath);
+    if (!f)
+      return;
+    isLegacy = true;
+    dbgPrint("[Overlay] 从旧版 %s 迁移数据\n", legacyPath.c_str());
+  }
 
   json root;
   try {
@@ -719,6 +733,12 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
     if (imgObj.contains("music_cover_label")) {
       musicCoverLabels[fullImgPath] = imgObj["music_cover_label"].get<std::string>();
     }
+  }
+
+  // 如果从旧版 .icc.json 加载，将数据保存到新 .fcc.json（自动迁移）
+  if (isLegacy) {
+    saveToJson(imagePath);
+    dbgPrint("[Overlay] 已将旧版 .icc.json 数据迁移到 .fcc.json\n");
   }
 }
 
@@ -857,14 +877,14 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
 }
 
 // ============================================================================
-// save — 元数据优先, .icc.json回退
+// save — 元数据优先, .fcc.json回退
 // ============================================================================
 
 void OverlayState::save(const std::string &imagePath) const {
   if (imagePath.empty())
     return;
 
-  // 内嵌封面(overlay key含'#'): 文件路径不存在，直接使用 .icc.json
+  // 内嵌封面(overlay key含'#'): 文件路径不存在，直接使用 .fcc.json
   bool isEmbeddedKey = imagePath.find('#') != std::string::npos;
   if (isEmbeddedKey) {
     saveToJson(imagePath);
@@ -906,19 +926,19 @@ void OverlayState::save(const std::string &imagePath) const {
                              imagePath == currentImage ? &redoStack : nullptr,
                              physicsPtr);
     if (!image_meta::writeMeta(imagePath, json)) {
-      dbgPrint("[元数据] 写入失败, 回退到 .icc.json: %s\n", imagePath.c_str());
+      dbgPrint("[元数据] 写入失败, 回退到 .fcc.json: %s\n", imagePath.c_str());
       // 清除图片中残留的旧元数据，避免下次load读到过期数据
       image_meta::writeMeta(imagePath, "{}");
       saveToJson(imagePath);
     }
   } else {
-    // 不支持的格式: 使用 .icc.json
+    // 不支持的格式: 使用 .fcc.json
     saveToJson(imagePath);
   }
 }
 
 // ============================================================================
-// load — 元数据优先, .icc.json回退
+// load — 元数据优先, .fcc.json回退
 // ============================================================================
 
 void OverlayState::load(const std::string &imagePath) {
@@ -927,7 +947,7 @@ void OverlayState::load(const std::string &imagePath) {
   undoStack.clear();
   redoStack.clear();
 
-  // 检查是否为内嵌封面 (overlay key含'#', 如 musicPath#CoverLabel 或 musicPath#icc.jpg)
+  // 检查是否为内嵌封面 (overlay key含'#', 如 musicPath#CoverLabel 或 musicPath#fcc.jpg)
   bool isEmbedded = false;
   std::string embeddedLabel;
   {
@@ -938,12 +958,12 @@ void OverlayState::load(const std::string &imagePath) {
     }
   }
 
-  // 1a. 内嵌封面: .icc.json优先(用户编辑), 内嵌元数据回退(出厂默认)
+  // 1a. 内嵌封面: .fcc.json优先(用户编辑), 内嵌元数据回退(出厂默认)
   if (isEmbedded) {
-    // 先检查 .icc.json 是否有当前图片的数据（用户编辑过的数据存这里）
+    // 先检查 .fcc.json 是否有当前图片的数据（用户编辑过的数据存这里）
     bool hasJsonData = false;
     {
-      std::string jsonPath = getIccJsonPath(imagePath);
+      std::string jsonPath = getFccJsonPath(imagePath);
       std::string fname = getFilename(imagePath);
 #ifdef _WIN32
       std::ifstream jf;
@@ -960,28 +980,28 @@ void OverlayState::load(const std::string &imagePath) {
         json jroot;
         try { jf >> jroot; } catch(...) {}
         if (jroot.is_object() && jroot.contains("images") && jroot["images"].is_object()) {
-          // fname 形如 "song.mp3#icc.jpg"
+          // fname 形如 "song.mp3#fcc.jpg"
           hasJsonData = jroot["images"].contains(fname);
         }
       }
     }
 
     if (hasJsonData) {
-      // .icc.json 有数据 → 用户编辑优先
-      dbgPrint("[元数据] 内嵌封面'%s': 使用.icc.json(用户编辑)\n", embeddedLabel.c_str());
+      // .fcc.json 有数据 → 用户编辑优先
+      dbgPrint("[元数据] 内嵌封面'%s': 使用.fcc.json(用户编辑)\n", embeddedLabel.c_str());
       loadFromJson(imagePath);
       return;
     }
 
-    // .icc.json 无数据 → 从内嵌元数据读取(出厂默认)
+    // .fcc.json 无数据 → 从内嵌元数据读取(出厂默认)
     const uint8_t *data = nullptr;
     size_t size = 0;
 
-    if (embeddedLabel == "icc.jpg") {
-      // 程序内嵌 icc.jpg
-      data = icc_embedded::jpgData();
-      size = icc_embedded::jpgSize();
-      dbgPrint("[元数据] 内嵌icc.jpg: data=%p size=%zu\n", (void*)data, size);
+    if (embeddedLabel == "fcc.jpg") {
+      // 程序内嵌 fcc.jpg
+      data = fcc_embedded::jpgData();
+      size = fcc_embedded::jpgSize();
+      dbgPrint("[元数据] 内嵌fcc.jpg: data=%p size=%zu\n", (void*)data, size);
     } else {
       // 音乐文件内嵌封面 — 通过插件API获取当前封面的原始编码数据
       bool ok = music_cover_meta::getRawData(&data, &size);
@@ -1028,7 +1048,7 @@ void OverlayState::load(const std::string &imagePath) {
         }
       }
     }
-    // 内嵌元数据也无数据 → 最后回退到 .icc.json
+    // 内嵌元数据也无数据 → 最后回退到 .fcc.json
     loadFromJson(imagePath);
     return;
   }
@@ -1046,7 +1066,7 @@ void OverlayState::load(const std::string &imagePath) {
       loadedPhysics = s_physicsDefaults;
       if (parseSingleImageMeta(meta, rotation, hasRotation, curves, &undoHist,
                                &redoHist, &loadedPhysics)) {
-        // 元数据为空（如 {}）说明数据已迁移到 .icc.json
+        // 元数据为空（如 {}）说明数据已迁移到 .fcc.json
         bool hasData = hasRotation || !curves.empty() || !undoHist.empty() ||
                        !redoHist.empty() || loadedPhysics.active;
         if (hasData) {
@@ -1067,12 +1087,12 @@ void OverlayState::load(const std::string &imagePath) {
           redoStack = std::move(redoHist);
           return;
         }
-        // 元数据无数据，继续尝试 .icc.json
+        // 元数据无数据，继续尝试 .fcc.json
       }
     }
   }
 
-  // 2. 回退到 .icc.json
+  // 2. 回退到 .fcc.json
   loadFromJson(imagePath);
 }
 

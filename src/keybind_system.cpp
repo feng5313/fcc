@@ -1,5 +1,5 @@
 // ============================================================================
-// icc Key/Mouse Binding System Implementation
+// fcc Key/Mouse Binding System Implementation
 // ============================================================================
 #include "keybind_system.h"
 #include "i18n.h"
@@ -192,20 +192,20 @@ void KeyBindSystem::initDefaults() {
       {BindInputType::Keyboard, GLFW_KEY_UP, BIND_MOD_ALT, "nudge_up", "Alt+↑"},
       {BindInputType::Keyboard, GLFW_KEY_DOWN, BIND_MOD_ALT, "nudge_down",
        "Alt+↓"},
-      {BindInputType::Wheel, ICC_WHEEL_UP, BIND_MOD_NONE, "zoom_in", "滚轮上"},
-      {BindInputType::Wheel, ICC_WHEEL_DOWN, BIND_MOD_NONE, "zoom_out",
+      {BindInputType::Wheel, FCC_WHEEL_UP, BIND_MOD_NONE, "zoom_in", "滚轮上"},
+      {BindInputType::Wheel, FCC_WHEEL_DOWN, BIND_MOD_NONE, "zoom_out",
        "滚轮下"},
-      {BindInputType::Wheel, ICC_WHEEL_UP, BIND_MOD_CTRL, "prev_image",
+      {BindInputType::Wheel, FCC_WHEEL_UP, BIND_MOD_CTRL, "prev_image",
        "Ctrl+滚轮上"},
-      {BindInputType::Wheel, ICC_WHEEL_DOWN, BIND_MOD_CTRL, "next_image",
+      {BindInputType::Wheel, FCC_WHEEL_DOWN, BIND_MOD_CTRL, "next_image",
        "Ctrl+滚轮下"},
-      {BindInputType::Wheel, ICC_WHEEL_UP, BIND_MOD_SHIFT, "volume_up",
+      {BindInputType::Wheel, FCC_WHEEL_UP, BIND_MOD_SHIFT, "volume_up",
        "Shift+滚轮上"},
-      {BindInputType::Wheel, ICC_WHEEL_DOWN, BIND_MOD_SHIFT, "volume_down",
+      {BindInputType::Wheel, FCC_WHEEL_DOWN, BIND_MOD_SHIFT, "volume_down",
        "Shift+滚轮下"},
-      {BindInputType::Wheel, ICC_WHEEL_UP, BIND_MOD_ALT, "video_seek_back",
+      {BindInputType::Wheel, FCC_WHEEL_UP, BIND_MOD_ALT, "video_seek_back",
        "Alt+滚轮上"},
-      {BindInputType::Wheel, ICC_WHEEL_DOWN, BIND_MOD_ALT, "video_seek_fwd",
+      {BindInputType::Wheel, FCC_WHEEL_DOWN, BIND_MOD_ALT, "video_seek_fwd",
        "Alt+滚轮下"},
       {BindInputType::Keyboard, GLFW_KEY_LEFT, BIND_MOD_SHIFT,
        "video_seek_back", "Shift+←"},
@@ -265,17 +265,17 @@ void KeyBindSystem::initDefaults() {
 
       // Media keys (merged: MediaPlay→toggle_pause, MediaPrev→video_seek_back,
       // MediaNext→video_seek_fwd)
-      {BindInputType::Keyboard, ICC_KEY_MEDIA_PLAY_PAUSE, BIND_MOD_NONE,
+      {BindInputType::Keyboard, FCC_KEY_MEDIA_PLAY_PAUSE, BIND_MOD_NONE,
        "toggle_pause", "MediaPlay"},
-      {BindInputType::Keyboard, ICC_KEY_MEDIA_PREV_TRACK, BIND_MOD_NONE,
+      {BindInputType::Keyboard, FCC_KEY_MEDIA_PREV_TRACK, BIND_MOD_NONE,
        "video_seek_back", "MediaPrev"},
-      {BindInputType::Keyboard, ICC_KEY_MEDIA_NEXT_TRACK, BIND_MOD_NONE,
+      {BindInputType::Keyboard, FCC_KEY_MEDIA_NEXT_TRACK, BIND_MOD_NONE,
        "video_seek_fwd", "MediaNext"},
-      {BindInputType::Keyboard, ICC_KEY_VOLUME_UP, BIND_MOD_NONE, "volume_up",
+      {BindInputType::Keyboard, FCC_KEY_VOLUME_UP, BIND_MOD_NONE, "volume_up",
        "VolUp"},
-      {BindInputType::Keyboard, ICC_KEY_VOLUME_DOWN, BIND_MOD_NONE,
+      {BindInputType::Keyboard, FCC_KEY_VOLUME_DOWN, BIND_MOD_NONE,
        "volume_down", "VolDown"},
-      {BindInputType::Keyboard, ICC_KEY_VOLUME_MUTE, BIND_MOD_NONE,
+      {BindInputType::Keyboard, FCC_KEY_VOLUME_MUTE, BIND_MOD_NONE,
        "volume_mute", "VolMute"},
 
       // Window
@@ -480,7 +480,7 @@ std::string KeyBindSystem::formatBinding(const KeyBinding &b) {
   } else if (b.inputType == BindInputType::Mouse) {
     s += mouseButtonName(b.key);
   } else if (b.inputType == BindInputType::Wheel) {
-    s += (b.key == ICC_WHEEL_UP) ? _("滚轮上") : _("滚轮下");
+    s += (b.key == FCC_WHEEL_UP) ? _("滚轮上") : _("滚轮下");
   }
   return s;
 }
@@ -536,17 +536,17 @@ const char *KeyBindSystem::keyName(int glfwKey) {
     return "End";
   case GLFW_KEY_CAPS_LOCK:
     return "CapsLock";
-  case ICC_KEY_MEDIA_PLAY_PAUSE:
+  case FCC_KEY_MEDIA_PLAY_PAUSE:
     return "MediaPlay";
-  case ICC_KEY_MEDIA_PREV_TRACK:
+  case FCC_KEY_MEDIA_PREV_TRACK:
     return "MediaPrev";
-  case ICC_KEY_MEDIA_NEXT_TRACK:
+  case FCC_KEY_MEDIA_NEXT_TRACK:
     return "MediaNext";
-  case ICC_KEY_VOLUME_UP:
+  case FCC_KEY_VOLUME_UP:
     return "VolUp";
-  case ICC_KEY_VOLUME_DOWN:
+  case FCC_KEY_VOLUME_DOWN:
     return "VolDown";
-  case ICC_KEY_VOLUME_MUTE:
+  case FCC_KEY_VOLUME_MUTE:
     return "VolMute";
   default:
     return "?";

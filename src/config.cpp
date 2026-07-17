@@ -7,7 +7,7 @@
 #include <sstream>
 #include <sys/stat.h>
 
-IccConfig g_config;
+FccConfig g_config;
 
 static std::string trim(const std::string &s) {
   size_t start = s.find_first_not_of(" \t\r\n");
@@ -25,7 +25,7 @@ static std::string toLower(const std::string &s) {
   return result;
 }
 
-void IccConfig::load(const std::string &path) {
+void FccConfig::load(const std::string &path) {
   std::ifstream file(path);
   if (!file.is_open())
     return;
@@ -256,7 +256,7 @@ void IccConfig::load(const std::string &path) {
       musicPanelAutoHide = (toLower(val) == "true" || val == "1");
     else if (match("music_info_bar") || match("musicinfobar"))
       musicInfoBar = (toLower(val) == "true" || val == "1");
-    else if (match("music_cover_width") || match("musiccoverwidth"))
+    else if (match("music_cover_width") || match("musfccoverwidth"))
       musicCoverWidth = std::max(100, std::atoi(val.c_str()));
     else if (match("embedded_display_width") || match("embeddeddisplaywidth"))
       embeddedDisplayWidth = std::max(100, std::atoi(val.c_str()));
@@ -284,11 +284,11 @@ void IccConfig::load(const std::string &path) {
   }
 }
 
-void IccConfig::save(const std::string &path) const {
+void FccConfig::save(const std::string &path) const {
   std::ofstream file(path);
   if (!file.is_open())
     return;
-  file << "[icc]\n";
+  file << "[fcc]\n";
   file << "preload_count = " << preloadCount << "\n";
   file << "fit_margin = " << fitMargin << "\n";
   file << "min_scale = " << minScale << "\n";
@@ -411,7 +411,7 @@ static time_t getFileMTime(const std::string &path) {
   return st.st_mtime;
 }
 
-bool IccConfig::hotReload(const std::string &configPath) {
+bool FccConfig::hotReload(const std::string &configPath) {
   static time_t s_lastMTime = 0;
   static std::string s_lastPath;
   static bool s_firstCall = true;

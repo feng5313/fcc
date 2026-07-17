@@ -1,5 +1,5 @@
 // ============================================================================
-// icc — 音乐播放控制面板 (ImGui)
+// fcc — 音乐播放控制面板 (ImGui)
 // 参照视频控制面板，适配音乐播放场景
 // 包含音乐列表按钮和弹出选歌小窗，列表循环
 // ============================================================================
@@ -13,7 +13,7 @@
 #include "platform_win32.h"
 #include "log.h"
 #include "i18n.h"
-#include "icc_version.h"
+#include "fcc_version.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -474,10 +474,10 @@ bool renderMusicControlPanel() {
     // ── 应用名+版本号 ──
     std::string langCode = I18n::instance().currentLanguageCode();
     const char* appName;
-    if (langCode == "zh_CN") appName = "爱看看";
-    else if (langCode == "zh_TW") appName = "愛看看";
-    else appName = "icc";
-    const char* appVer = ICC_VERSION_STR;
+    if (langCode == "zh_CN") appName = "风吹吹";
+    else if (langCode == "zh_HK") appName = "風吹吹";
+    else appName = "Flow See See";
+    const char* appVer = FCC_VERSION_STR;
 
     ImGui::PushFont(nullptr, fontApp);
     float appNameW = ImGui::CalcTextSize(appName).x;

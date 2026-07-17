@@ -1,5 +1,5 @@
 // ============================================================================
-// icc — Windows 平台层实现
+// fcc — Windows 平台层实现
 // ============================================================================
 #include "platform_win32.h"
 
@@ -20,7 +20,7 @@
 #include <shellapi.h>
 #include <tlhelp32.h>
 
-#ifndef ICC_USE_DX11
+#ifndef FCC_USE_DX11
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
 #endif
@@ -82,21 +82,21 @@ void killExistingInstance() {
         pe.dwSize = sizeof(pe);
         if (Process32FirstW(snap, &pe)) {
             do {
-                if (_wcsicmp(pe.szExeFile, L"icc.exe") == 0 && pe.th32ProcessID != myPid) {
+                if (_wcsicmp(pe.szExeFile, L"fcc.exe") == 0 && pe.th32ProcessID != myPid) {
                     // 检查目标进程是否受保护（驻留模式 或 插件忙碌）
                     bool isProtected = false;
                     HWND hw = nullptr;
-                    while ((hw = FindWindowExW(nullptr, hw, L"iccWindow", nullptr)) != nullptr) {
+                    while ((hw = FindWindowExW(nullptr, hw, L"fccWindow", nullptr)) != nullptr) {
                         DWORD wndPid = 0;
                         GetWindowThreadProcessId(hw, &wndPid);
                         if (wndPid != pe.th32ProcessID) continue;
                         // 驻留模式
-                        if (GetPropW(hw, L"icc_resident")) { isProtected = true; break; }
-                        // 插件忙碌（任意 icc_plugin_* 属性）
-                        if (GetPropW(hw, L"icc_plugin_busy")) { isProtected = true; break; }
+                        if (GetPropW(hw, L"fcc_resident")) { isProtected = true; break; }
+                        // 插件忙碌（任意 fcc_plugin_* 属性）
+                        if (GetPropW(hw, L"fcc_plugin_busy")) { isProtected = true; break; }
                     }
                     if (isProtected) {
-                        dbgPrint("[icc] 跳过受保护实例 PID=%lu\n", pe.th32ProcessID);
+                        dbgPrint("[fcc] 跳过受保护实例 PID=%lu\n", pe.th32ProcessID);
                         continue;
                     }
                     HANDLE hProc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
@@ -104,7 +104,7 @@ void killExistingInstance() {
                         TerminateProcess(hProc, 0);
                         WaitForSingleObject(hProc, 2000);
                         CloseHandle(hProc);
-                        dbgPrint("[icc] 已终止非驻留实例 PID=%lu\n", pe.th32ProcessID);
+                        dbgPrint("[fcc] 已终止非驻留实例 PID=%lu\n", pe.th32ProcessID);
                     }
                 }
             } while (Process32NextW(snap, &pe));
@@ -114,23 +114,23 @@ void killExistingInstance() {
 }
 
 // ============================================================================
-// 音乐模式单实例：终止其他音乐模式的 icc.exe 进程（即使驻留模式也终止）
+// 音乐模式单实例：终止其他音乐模式的 fcc.exe 进程（即使驻留模式也终止）
 // ============================================================================
 void killMusicInstances() {
     DWORD myPid = GetCurrentProcessId();
     HWND hw = nullptr;
-    while ((hw = FindWindowExW(nullptr, hw, L"iccWindow", nullptr)) != nullptr) {
+    while ((hw = FindWindowExW(nullptr, hw, L"fccWindow", nullptr)) != nullptr) {
         DWORD wndPid = 0;
         GetWindowThreadProcessId(hw, &wndPid);
         if (wndPid == myPid || wndPid == 0) continue;
-        // 只终止标记了 icc_music_mode 的实例
-        if (!GetPropW(hw, L"icc_music_mode")) continue;
+        // 只终止标记了 fcc_music_mode 的实例
+        if (!GetPropW(hw, L"fcc_music_mode")) continue;
         HANDLE hProc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, wndPid);
         if (hProc) {
             TerminateProcess(hProc, 0);
             WaitForSingleObject(hProc, 2000);
             CloseHandle(hProc);
-            dbgPrint("[icc] 已终止音乐模式实例 PID=%lu\n", wndPid);
+            dbgPrint("[fcc] 已终止音乐模式实例 PID=%lu\n", wndPid);
         }
     }
 }
@@ -145,10 +145,10 @@ static HRGN s_lastRgn = nullptr;
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
     if (enabled) {
-        SetPropW(g_hwnd, L"icc_resident", (HANDLE)1);
+        SetPropW(g_hwnd, L"fcc_resident", (HANDLE)1);
         dbgPrint("[驻留] 已启用\n");
     } else {
-        RemovePropW(g_hwnd, L"icc_resident");
+        RemovePropW(g_hwnd, L"fcc_resident");
         dbgPrint("[驻留] 已禁用\n");
     }
 }
@@ -284,7 +284,7 @@ static void setAppUserModelID(const wchar_t* appId) {
 }
 
 void registerWindowClass(HICON hIcon) {
-    setAppUserModelID(L"Peng.icc");
+    setAppUserModelID(L"Peng.fcc");
 
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
@@ -293,20 +293,20 @@ void registerWindowClass(HICON hIcon) {
     wc.hIcon = hIcon;
     wc.hIconSm = hIcon;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"iccWindow";
+    wc.lpszClassName = L"fccWindow";
     ATOM atom = RegisterClassExW(&wc);
-    dbgPrint("[icc] RegisterClass: atom=%u 错误=%lu\n", atom, GetLastError());
+    dbgPrint("[fcc] RegisterClass: atom=%u 错误=%lu\n", atom, GetLastError());
 }
 
 // ============================================================================
 // 分层窗口创建
 // ============================================================================
 HWND createLayeredWindow(int width, int height) {
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
     // DX11 模式：WS_EX_NOREDIRECTIONBITMAP（DirectComposition 管理合成）
     g_hwnd = CreateWindowExW(
         WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_APPWINDOW,
-        L"iccWindow", L"icc",
+        L"fccWindow", L"fcc",
         WS_POPUP,
         0, 0, width, height,
         nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
@@ -314,7 +314,7 @@ HWND createLayeredWindow(int width, int height) {
     // OpenGL 模式：使用 WS_EX_LAYERED（UpdateLayeredWindow 管理合成）
     g_hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_APPWINDOW,
-        L"iccWindow", L"icc",
+        L"fccWindow", L"fcc",
         WS_POPUP,
         0, 0, width, height,
         nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
@@ -329,7 +329,7 @@ HWND createLayeredWindow(int width, int height) {
 // ============================================================================
 // 隐藏 GLFW 窗口（使其完全透明）— 仅 OpenGL 模式
 // ============================================================================
-#ifndef ICC_USE_DX11
+#ifndef FCC_USE_DX11
 void hideGlfwWindow(GLFWwindow* win) {
     HWND glfwHwnd = glfwGetWin32Window(win);
     if (glfwHwnd) {
@@ -400,13 +400,13 @@ void presentLayeredWindow() {
         g_hwnd = nullptr;
     }
 }
-#endif // !ICC_USE_DX11
+#endif // !FCC_USE_DX11
 
 // ============================================================================
 // 清理（关闭时调用）
 // ============================================================================
 void cleanupPlatformWin32() {
-#ifndef ICC_USE_DX11
+#ifndef FCC_USE_DX11
     for (int i = 0; i < 2; i++) {
         if (g_offscreenBmp[i]) DeleteObject(g_offscreenBmp[i]);
         if (g_offscreenDC[i]) DeleteDC(g_offscreenDC[i]);

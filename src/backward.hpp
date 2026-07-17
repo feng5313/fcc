@@ -4502,16 +4502,16 @@ private:
     printer.address = true;
     printer.print(st, std::cerr);
 
-    // ── icc 定制：同时写入崩溃日志文件 ──
+    // ── fcc 定制：同时写入崩溃日志文件 ──
 #ifdef _WIN32
     {
       char tmp[512];
       DWORD len = GetTempPathA(sizeof(tmp), tmp);
       if (len > 0) {
-        std::string crashPath = std::string(tmp) + "icc_crash.txt";
+        std::string crashPath = std::string(tmp) + "fcc_crash.txt";
         FILE* f = fopen(crashPath.c_str(), "w");
         if (f) {
-          fprintf(f, "=== icc crash trace ===\n");
+          fprintf(f, "=== fcc crash trace ===\n");
           printer.print(st, f);
           fflush(f);
           fclose(f);

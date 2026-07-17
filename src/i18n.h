@@ -1,5 +1,5 @@
 // ============================================================================
-// icc i18n — 多语言支持
+// fcc i18n — 多语言支持
 // 参考 GNU gettext / Qt tr() / Unity I2Loc 的设计
 // 多语言数据持久化到 language.json
 // 默认English, 支持简体中文, 日本語, Français, Deutsch, Español, 繁體中文 + 自定义扩展
@@ -18,7 +18,7 @@ enum class Language {
     fr_FR = 3,   // Français
     de_DE = 4,   // Deutsch
     es_ES = 5,   // Español
-    zh_TW = 6,   // 繁體中文
+    zh_HK = 6,   // 繁體中文
     custom = 99, // 用户自定义
 };
 

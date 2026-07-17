@@ -1,15 +1,15 @@
 // ============================================================================
-// icc Plugin API v4 - Standard Third-Party Plugin Interface
+// fcc Plugin API v4 - Standard Third-Party Plugin Interface
 //
 // Design principles:
 // 1. Pure DLL - no headers needed by plugin developers
-// 2. Plugin exports ONE function: icc_plugin_get_api() returning a struct
-// 3. Host provides an IccHostApi struct to the plugin for callbacks
+// 2. Plugin exports ONE function: fcc_plugin_get_api() returning a struct
+// 3. Host provides an FccHostApi struct to the plugin for callbacks
 // 4. ABI stable via explicit C interface + version field
 //
 // Plugin lifecycle:
 //   1. Host LoadLibrary(plugin.dll)
-//   2. Host calls icc_plugin_get_api() -> gets IccPluginApi struct
+//   2. Host calls fcc_plugin_get_api() -> gets FccPluginApi struct
 //   3. Host calls api->init(hostApi) -> plugin receives host callbacks
 //   4. Host calls api->update() each frame (optional)
 //   5. Host calls api->shutdown() on unload
@@ -27,113 +27,113 @@ extern "C" {
 #endif
 
 // Keybind input types (for keybind_register_binding)
-#define ICC_INPUT_KEYBOARD  0
-#define ICC_INPUT_MOUSE     1
-#define ICC_INPUT_WHEEL     2
+#define FCC_INPUT_KEYBOARD  0
+#define FCC_INPUT_MOUSE     1
+#define FCC_INPUT_WHEEL     2
 
 // Keybind modifier flags (for keybind_register_binding)
-#define ICC_MOD_CTRL   1
-#define ICC_MOD_SHIFT  2
-#define ICC_MOD_ALT    4
+#define FCC_MOD_CTRL   1
+#define FCC_MOD_SHIFT  2
+#define FCC_MOD_ALT    4
 
-// Common GLFW key codes (for keybind_register_binding inputType=ICC_INPUT_KEYBOARD)
+// Common GLFW key codes (for keybind_register_binding inputType=FCC_INPUT_KEYBOARD)
 // These match GLFW3 key codes, allowing plugins to reference them without GLFW headers
-#define ICC_KEY_SPACE      32
-#define ICC_KEY_APOSTROPHE 39
-#define ICC_KEY_COMMA      44
-#define ICC_KEY_MINUS      45
-#define ICC_KEY_PERIOD     46
-#define ICC_KEY_SLASH      47
-#define ICC_KEY_0   48
-#define ICC_KEY_1   49
-#define ICC_KEY_2   50
-#define ICC_KEY_3   51
-#define ICC_KEY_4   52
-#define ICC_KEY_5   53
-#define ICC_KEY_6   54
-#define ICC_KEY_7   55
-#define ICC_KEY_8   56
-#define ICC_KEY_9   57
-#define ICC_KEY_SEMICOLON  59
-#define ICC_KEY_EQUAL      61
-#define ICC_KEY_A   65
-#define ICC_KEY_B   66
-#define ICC_KEY_C   67
-#define ICC_KEY_D   68
-#define ICC_KEY_E   69
-#define ICC_KEY_F   70
-#define ICC_KEY_G   71
-#define ICC_KEY_H   72
-#define ICC_KEY_I   73
-#define ICC_KEY_J   74
-#define ICC_KEY_K   75
-#define ICC_KEY_L   76
-#define ICC_KEY_M   77
-#define ICC_KEY_N   78
-#define ICC_KEY_O   79
-#define ICC_KEY_P   80
-#define ICC_KEY_Q   81
-#define ICC_KEY_R   82
-#define ICC_KEY_S   83
-#define ICC_KEY_T   84
-#define ICC_KEY_U   85
-#define ICC_KEY_V   86
-#define ICC_KEY_W   87
-#define ICC_KEY_X   88
-#define ICC_KEY_Y   89
-#define ICC_KEY_Z   90
-#define ICC_KEY_LEFT_BRACKET  91
-#define ICC_KEY_BACKSLASH     92
-#define ICC_KEY_RIGHT_BRACKET 93
-#define ICC_KEY_GRAVE_ACCENT  96
-#define ICC_KEY_ESCAPE   256
-#define ICC_KEY_ENTER    257
-#define ICC_KEY_TAB      258
-#define ICC_KEY_BACKSPACE 259
-#define ICC_KEY_INSERT   260
-#define ICC_KEY_DELETE   261
-#define ICC_KEY_RIGHT    262
-#define ICC_KEY_LEFT     263
-#define ICC_KEY_DOWN     264
-#define ICC_KEY_UP       265
-#define ICC_KEY_F1   290
-#define ICC_KEY_F2   291
-#define ICC_KEY_F3   292
-#define ICC_KEY_F4   293
-#define ICC_KEY_F5   294
-#define ICC_KEY_F6   295
-#define ICC_KEY_F7   296
-#define ICC_KEY_F8   297
-#define ICC_KEY_F9   298
-#define ICC_KEY_F10  299
-#define ICC_KEY_F11  300
-#define ICC_KEY_F12  301
+#define FCC_KEY_SPACE      32
+#define FCC_KEY_APOSTROPHE 39
+#define FCC_KEY_COMMA      44
+#define FCC_KEY_MINUS      45
+#define FCC_KEY_PERIOD     46
+#define FCC_KEY_SLASH      47
+#define FCC_KEY_0   48
+#define FCC_KEY_1   49
+#define FCC_KEY_2   50
+#define FCC_KEY_3   51
+#define FCC_KEY_4   52
+#define FCC_KEY_5   53
+#define FCC_KEY_6   54
+#define FCC_KEY_7   55
+#define FCC_KEY_8   56
+#define FCC_KEY_9   57
+#define FCC_KEY_SEMICOLON  59
+#define FCC_KEY_EQUAL      61
+#define FCC_KEY_A   65
+#define FCC_KEY_B   66
+#define FCC_KEY_C   67
+#define FCC_KEY_D   68
+#define FCC_KEY_E   69
+#define FCC_KEY_F   70
+#define FCC_KEY_G   71
+#define FCC_KEY_H   72
+#define FCC_KEY_I   73
+#define FCC_KEY_J   74
+#define FCC_KEY_K   75
+#define FCC_KEY_L   76
+#define FCC_KEY_M   77
+#define FCC_KEY_N   78
+#define FCC_KEY_O   79
+#define FCC_KEY_P   80
+#define FCC_KEY_Q   81
+#define FCC_KEY_R   82
+#define FCC_KEY_S   83
+#define FCC_KEY_T   84
+#define FCC_KEY_U   85
+#define FCC_KEY_V   86
+#define FCC_KEY_W   87
+#define FCC_KEY_X   88
+#define FCC_KEY_Y   89
+#define FCC_KEY_Z   90
+#define FCC_KEY_LEFT_BRACKET  91
+#define FCC_KEY_BACKSLASH     92
+#define FCC_KEY_RIGHT_BRACKET 93
+#define FCC_KEY_GRAVE_ACCENT  96
+#define FCC_KEY_ESCAPE   256
+#define FCC_KEY_ENTER    257
+#define FCC_KEY_TAB      258
+#define FCC_KEY_BACKSPACE 259
+#define FCC_KEY_INSERT   260
+#define FCC_KEY_DELETE   261
+#define FCC_KEY_RIGHT    262
+#define FCC_KEY_LEFT     263
+#define FCC_KEY_DOWN     264
+#define FCC_KEY_UP       265
+#define FCC_KEY_F1   290
+#define FCC_KEY_F2   291
+#define FCC_KEY_F3   292
+#define FCC_KEY_F4   293
+#define FCC_KEY_F5   294
+#define FCC_KEY_F6   295
+#define FCC_KEY_F7   296
+#define FCC_KEY_F8   297
+#define FCC_KEY_F9   298
+#define FCC_KEY_F10  299
+#define FCC_KEY_F11  300
+#define FCC_KEY_F12  301
 
 // ============================================================================
 // API Version
 // ============================================================================
-#define ICC_PLUGIN_API_VERSION 5
+#define FCC_PLUGIN_API_VERSION 5
 
 // Plugin categories
 typedef enum {
-    ICC_CAT_UNKNOWN      = 0,
-    ICC_CAT_VIDEO        = 1,   // Video playback (like mpv)
-    ICC_CAT_IMAGE_PROC   = 2,   // Image processing (like OpenCV/SR)
-    ICC_CAT_UI           = 3,   // UI elements (menus, panels, overlays)
-    ICC_CAT_INPUT        = 4,   // Input handling (keyboard/mouse hooks)
-    ICC_CAT_SOFTBODY     = 5,   // Soft body physics
-    ICC_CAT_RENDERER     = 6,   // Custom rendering hooks
-    ICC_CAT_PYTHON       = 7,   // Python script bridge
-    ICC_CAT_FILE_FORMAT  = 8,   // File format decoder/encoder (images, docs, archives, etc.)
-    ICC_CAT_AUDIO        = 9,   // Audio playback/processing
-    ICC_CAT_PHYSICS      = 10,  // Full physics system takeover
-    ICC_CAT_CUSTOM       = 99,  // Custom functionality
-} IccPluginCategory;
+    FCC_CAT_UNKNOWN      = 0,
+    FCC_CAT_VIDEO        = 1,   // Video playback (like mpv)
+    FCC_CAT_IMAGE_PROC   = 2,   // Image processing (like OpenCV/SR)
+    FCC_CAT_UI           = 3,   // UI elements (menus, panels, overlays)
+    FCC_CAT_INPUT        = 4,   // Input handling (keyboard/mouse hooks)
+    FCC_CAT_SOFTBODY     = 5,   // Soft body physics
+    FCC_CAT_RENDERER     = 6,   // Custom rendering hooks
+    FCC_CAT_PYTHON       = 7,   // Python script bridge
+    FCC_CAT_FILE_FORMAT  = 8,   // File format decoder/encoder (images, docs, archives, etc.)
+    FCC_CAT_AUDIO        = 9,   // Audio playback/processing
+    FCC_CAT_PHYSICS      = 10,  // Full physics system takeover
+    FCC_CAT_CUSTOM       = 99,  // Custom functionality
+} FccPluginCategory;
 
 // ============================================================================
-// Host API — callbacks the plugin can call to control icc
+// Host API — callbacks the plugin can call to control fcc
 // ============================================================================
-typedef struct IccHostApi {
+typedef struct FccHostApi {
     uint32_t version;
 
     // ---- Config access ----
@@ -386,15 +386,15 @@ typedef struct IccHostApi {
     const char* (*clipboard_get_text)();
 
     // ---- System info ----
-    // Get icc version string (e.g. "1.2.12")
-    const char* (*get_icc_version)();
+    // Get fcc version string (e.g. "1.2.12")
+    const char* (*get_fcc_version)();
     // Get exe directory path
     const char* (*get_exe_dir)();
-    // Get config directory path (where icc.ini is)
+    // Get config directory path (where fcc.ini is)
     const char* (*get_config_dir)();
 
     // ---- Embedded resources ----
-    // Get embedded resource data by name (e.g., "icc.jpg" → returns JPEG file bytes)
+    // Get embedded resource data by name (e.g., "fcc.jpg" → returns JPEG file bytes)
     // Returns pointer to data (NOT to be freed by caller), sets *out_size.
     // Returns NULL if resource not found.
     const uint8_t* (*get_embedded_resource)(const char* name, int* out_size);
@@ -423,26 +423,26 @@ typedef struct IccHostApi {
     void (*sync_music_overlay)();
 
     // ---- v5: Music cover label persistence ----
-    // Get the saved cover label for a music file (from .icc.json).
+    // Get the saved cover label for a music file (from .fcc.json).
     // Returns true if a saved label was found, fills buf. Returns false if no saved label.
     bool (*get_music_cover_label)(const char* musicPath, char* buf, int bufSize);
-    // Set the current cover label for a music file (saved to .icc.json).
+    // Set the current cover label for a music file (saved to .fcc.json).
     void (*set_music_cover_label)(const char* musicPath, const char* label);
 
     // ---- v6: Console output ----
-    // Write raw bytes to the console (cmd.exe). Same mechanism as icc --help output.
+    // Write raw bytes to the console (cmd.exe). Same mechanism as fcc --help output.
     // Uses the host's static CRT fd table which is already fixed via _dup2.
     // Returns number of bytes written, or -1 on error (no console attached).
     int (*console_write)(const char* data, int len);
 
-} IccHostApi;
+} FccHostApi;
 
 // ============================================================================
 // Plugin API — functions the plugin must implement
 // ============================================================================
-typedef struct IccPluginApi {
+typedef struct FccPluginApi {
     uint32_t version;
-    IccPluginCategory category;
+    FccPluginCategory category;
 
     // Plugin name (e.g. "mpv_player", "opencv_sr", "my_plugin")
     const char* name;
@@ -450,7 +450,7 @@ typedef struct IccPluginApi {
     const char* description;
 
     // Lifecycle
-    bool (*init)(const IccHostApi* host);
+    bool (*init)(const FccHostApi* host);
     void (*shutdown)();
     // Called every frame (optional, can be NULL)
     void (*update)(double curTime);
@@ -458,16 +458,16 @@ typedef struct IccPluginApi {
     // ---- Category-specific function pointer table ----
     // The host interprets these based on category:
     //
-    // ICC_CAT_VIDEO:        cast to IccVideoPluginFuncs*
-    // ICC_CAT_IMAGE_PROC:   cast to IccImageProcPluginFuncs*
-    // ICC_CAT_FILE_FORMAT:  cast to IccFileFormatPluginFuncs*
-    // ICC_CAT_RENDERER:     cast to IccDisplayPluginFuncs*
-    // ICC_CAT_PHYSICS:      cast to IccPhysicsPluginFuncs*
+    // FCC_CAT_VIDEO:        cast to FccVideoPluginFuncs*
+    // FCC_CAT_IMAGE_PROC:   cast to FccImageProcPluginFuncs*
+    // FCC_CAT_FILE_FORMAT:  cast to FccFileFormatPluginFuncs*
+    // FCC_CAT_RENDERER:     cast to FccDisplayPluginFuncs*
+    // FCC_CAT_PHYSICS:      cast to FccPhysicsPluginFuncs*
     // others: currently unused, set to NULL
     const void* funcs;
 
     // ---- Command-line subcommand handler ----
-    // Called when user invokes: icc <subcommand> [args...]
+    // Called when user invokes: fcc <subcommand> [args...]
     // argc/argv are the full command line (argv[0]=exe, argv[1]=subcommand)
     // Returns 0 if handled, -1 if not recognized
     int (*handle_command)(int argc, char** argv);
@@ -475,14 +475,14 @@ typedef struct IccPluginApi {
     // Reserved for future use
     void* reserved[7];
 
-} IccPluginApi;
+} FccPluginApi;
 
 // ============================================================================
 // Category-specific function tables
 // ============================================================================
 
 // ---- Video plugin functions ----
-typedef struct IccVideoPluginFuncs {
+typedef struct FccVideoPluginFuncs {
     void*  (*create)();
     void   (*destroy)(void* handle);
     bool   (*init)(void* handle, bool useDx11);
@@ -521,10 +521,10 @@ typedef struct IccVideoPluginFuncs {
     int    (*audio_channels)(void* handle);
     void   (*set_audio_channels)(void* handle, const char* mode);
     void   (*audio_channel_mode)(void* handle, char* buf, int sz);
-} IccVideoPluginFuncs;
+} FccVideoPluginFuncs;
 
 // ---- Image processing plugin functions ----
-typedef struct IccImageProcPluginFuncs {
+typedef struct FccImageProcPluginFuncs {
     bool   (*init)(const char* modelPath, const char* gpuDevice,
                    int tileSize, int tileOverlap, int memoryPct);
     void   (*shutdown)();
@@ -558,11 +558,11 @@ typedef struct IccImageProcPluginFuncs {
                             const uint8_t* srRgba, int srW, int srH,
                             int regionX, int regionY, int regionW, int regionH,
                             char* outBuf, int outBufSize);
-} IccImageProcPluginFuncs;
+} FccImageProcPluginFuncs;
 
 // ---- File format plugin functions (v4) ----
 // Plugins that provide custom file format support (images, audio, documents, etc.)
-typedef struct IccFileFormatPluginFuncs {
+typedef struct FccFileFormatPluginFuncs {
     // Query if this plugin can handle a given file extension
     // ext: lowercase with dot, e.g. ".heic", ".avif"
     // Returns true if supported
@@ -605,11 +605,11 @@ typedef struct IccFileFormatPluginFuncs {
                          uint8_t** outPixels, int* outW, int* outH);
     // Get page/frame count for multi-page formats (PDF, TIFF, animated WEBP)
     int (*page_count)(const char* path);
-} IccFileFormatPluginFuncs;
+} FccFileFormatPluginFuncs;
 
 // ---- Display/rendering plugin functions (v4) ----
 // Plugins that can modify or completely override the display output
-typedef struct IccDisplayPluginFuncs {
+typedef struct FccDisplayPluginFuncs {
     // Called before rendering each frame, plugin can provide custom pixels
     // Return true to override the display with outRgba, false for normal rendering
     // Called every frame, must be fast
@@ -619,11 +619,11 @@ typedef struct IccDisplayPluginFuncs {
     void (*post_render)(double curTime, const uint8_t* fboRgba, int w, int h);
     // Called when the display texture changes (new image loaded)
     void (*on_texture_changed)(const char* source, int w, int h);
-} IccDisplayPluginFuncs;
+} FccDisplayPluginFuncs;
 
 // ---- Physics plugin functions (v4) ----
 // Plugins that can take over or modify the physics simulation
-typedef struct IccPhysicsPluginFuncs {
+typedef struct FccPhysicsPluginFuncs {
     // Called before each physics update step
     // dt: delta time in seconds
     // Can modify forces, apply impulses, etc. via host API callbacks
@@ -637,13 +637,13 @@ typedef struct IccPhysicsPluginFuncs {
     // Called when physics parameters change
     void (*on_params_changed)(float gravity, float mass, float damping,
                               float stiffness, float springK);
-} IccPhysicsPluginFuncs;
+} FccPhysicsPluginFuncs;
 
 // ============================================================================
 // Entry point: Every plugin DLL must export this function
-// Returns pointer to static IccPluginApi struct, or NULL on failure
+// Returns pointer to static FccPluginApi struct, or NULL on failure
 // ============================================================================
-const IccPluginApi* icc_plugin_get_api(void);
+const FccPluginApi* fcc_plugin_get_api(void);
 
 #ifdef __cplusplus
 }

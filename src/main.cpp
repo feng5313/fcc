@@ -1,5 +1,5 @@
 // ============================================================================
-// icc ???极简图片浏览工具
+// fcc ???极简图片浏览工具
 // 架构：ImGui + GLFW/OpenGL 渲染???FBO ???像素 ???各平台呈???
 //   Windows: UpdateLayeredWindow（可靠的逐像???Alpha???
 //   Linux/macOS: GLFW_TRANSPARENT_FRAMEBUFFER（原生透明???
@@ -11,7 +11,7 @@
 
 #include "config.h"
 #include "curve.h"
-#include "icc_version.h"
+#include "fcc_version.h"
 #include "image_list.h"
 #include "media_api.h"
 #include "render_backend.h"
@@ -110,7 +110,7 @@ int main(int argc, char **argv) {
   std::string shotOut;
 
   if (argc < 2) {
-    dbgPrint("用法: icc [--debug] [--auto-test] [--test-all] [--shot "
+    dbgPrint("用法: fcc [--debug] [--auto-test] [--test-all] [--shot "
              "<输出.png>] <图片路径 | 目录>\n");
     return 1;
   }
@@ -151,12 +151,12 @@ int main(int argc, char **argv) {
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
       fs::path exeDir = fs::path(exePath).parent_path();
       // 优先上层目录，没有则???exe 同目???
-      fs::path parentIni = exeDir.parent_path() / "icc.ini";
-      configPath = fs::exists(parentIni) ? parentIni : (exeDir / "icc.ini");
+      fs::path parentIni = exeDir.parent_path() / "fcc.ini";
+      configPath = fs::exists(parentIni) ? parentIni : (exeDir / "fcc.ini");
     } else
-      configPath = "icc.ini";
+      configPath = "fcc.ini";
 #else
-    configPath = "icc.ini";
+    configPath = "fcc.ini";
 #endif
     if (!fs::exists(configPath))
       g_config.save(configPath.string());
@@ -187,11 +187,11 @@ int main(int argc, char **argv) {
     dbgPrint("未找到图片\n");
     return 1;
   }
-  dbgPrint("[icc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
+  dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
            g_viewer.images.currentIndex(),
            g_viewer.images.source(g_viewer.images.currentIndex()).c_str());
 
-  // 加载覆盖层状态（旋转 + 来自 .icc.json 的曲线）
+  // 加载覆盖层状态（旋转 + 来自 .fcc.json 的曲线）
   g_overlay.rotations = &g_viewer.imageRotations;
   g_overlay.setCurrentImage(
       g_viewer.images.source(g_viewer.images.currentIndex()));
@@ -217,7 +217,7 @@ int main(int argc, char **argv) {
   glfwWindowHint(GLFW_BLUE_BITS, mode->blueBits);
   glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
 
-  g_window = glfwCreateWindow(64, 64, "icc", nullptr, nullptr);
+  g_window = glfwCreateWindow(64, 64, "fcc", nullptr, nullptr);
   if (!g_window) {
     glfwTerminate();
     return -1;
@@ -287,7 +287,7 @@ int main(int argc, char **argv) {
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
     if (maxTexSize > 0)
       g_maxTextureSize = maxTexSize;
-    dbgPrint("[icc] GL_MAX_TEXTURE_SIZE = %d\n", g_maxTextureSize);
+    dbgPrint("[fcc] GL_MAX_TEXTURE_SIZE = %d\n", g_maxTextureSize);
   }
 
   // ---- 3D 渲染后端 ----
@@ -302,7 +302,7 @@ int main(int argc, char **argv) {
     return -1;
   }
   g_mesh = render::g_backend->createMesh();
-  dbgPrint("[icc] 3D 后端初始??? %dx%d 网格=%d\n", fbW, fbH,
+  dbgPrint("[fcc] 3D 后端初始??? %dx%d 网格=%d\n", fbW, fbH,
            beCfg.meshDivisions);
 
   // ---- 加载配置（必须在插件加载之前） ----
@@ -345,7 +345,7 @@ int main(int argc, char **argv) {
   rid.dwFlags = RIDEV_INPUTSINK;
   rid.hwndTarget = g_hwnd;
   if (!RegisterRawInputDevices(&rid, 1, sizeof(rid)))
-    dbgPrint("[icc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
+    dbgPrint("[fcc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
 #endif
 
   // ---- FBO ----
@@ -381,15 +381,19 @@ int main(int argc, char **argv) {
   if (!inputIsMusic)
     g_viewer.showInfoBar();
 
-  // ---- 文件关联注册（严格异步后台，绝不拖慢首图???----
-  // auto 开关是主动方：只要 auto=true 就注册，成功后回???associate=true
+  // ---- 文件关联注册（严格异步后台，绝不拖慢首图） ----
+  // 首先清理旧版 icc.* 注册表残留（icc→fcc 改名兼容），然后注册新关联
+  // auto 开关是主动方：只要 auto=true 就注册，成功后回写 associate=true
   {
-    std::string iccExe = getIccExePath();
-    if (!iccExe.empty() && g_config.autoAssociateImages) {
-      registerImageFileAssociationsAsync(iccExe);
-      if (!g_config.associateImages) {
-        g_config.associateImages = true;
-        settingsSave();
+    std::string fccExe = getFccExePath();
+    if (!fccExe.empty()) {
+      cleanupLegacyAssociations();
+      if (g_config.autoAssociateImages) {
+        registerImageFileAssociationsAsync(fccExe);
+        if (!g_config.associateImages) {
+          g_config.associateImages = true;
+          settingsSave();
+        }
       }
     }
   }
@@ -412,9 +416,9 @@ int main(int argc, char **argv) {
 
     double curTime = glfwGetTime();
 
-    // 配置热重载（用户编辑 icc.ini 后自动生效）
+    // 配置热重载（用户编辑 fcc.ini 后自动生效）
     if (g_config.hotReload(configPathStr)) {
-      dbgPrint("[配置] icc.ini 已热重载\n");
+      dbgPrint("[配置] fcc.ini 已热重载\n");
       g_viewer.needsUpdate = true;
     }
 
@@ -432,9 +436,9 @@ int main(int argc, char **argv) {
       if (plugins().mpvAvailable()) {
         s_mpvAssocState = 1;
         if (g_config.autoAssociateVideos) {
-          std::string iccExe = getIccExePath();
-          if (!iccExe.empty()) {
-            registerVideoFileAssociationsAsync(iccExe);
+          std::string fccExe = getFccExePath();
+          if (!fccExe.empty()) {
+            registerVideoFileAssociationsAsync(fccExe);
             if (!g_config.associateVideos) {
               g_config.associateVideos = true;
               settingsSave();
@@ -591,14 +595,14 @@ int main(int argc, char **argv) {
   // ============================================================================
   // 清理
   // ============================================================================
-  dbgPrint("[icc] 清理开始\n");
+  dbgPrint("[fcc] 清理开始\n");
   plugins().unload();
   if (g_viewer.mediaInitialized) {
     media::shutdown();
     g_viewer.mediaInitialized = false;
   }
   stopPreloader();
-  dbgPrint("[icc] 预加载器已停止\n");
+  dbgPrint("[fcc] 预加载器已停止\n");
 
   if (render::g_backend) {
     if (g_mesh != render::INVALID_MESH)

@@ -1,5 +1,5 @@
 // ============================================================================
-// icc Plugin Host — Standard plugin loading + legacy compatibility
+// fcc Plugin Host — Standard plugin loading + legacy compatibility
 // ============================================================================
 #include "plugin_host.h"
 #include "../log.h"
@@ -10,10 +10,10 @@
 #include "../softbody.h"
 #include "../video_control_panel.h"
 #include "../media_api.h"
-#include "../icc_version.h"
+#include "../fcc_version.h"
 #include "../keybind_system.h"
 
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
 #include "../dx11_context.h"
 #endif
 
@@ -42,7 +42,7 @@ bool isPluginImageFormat(const std::string& ext) {
 
 // ============================================================================
 // Helper: find file format plugin decoder for an extension
-// Returns const IccFileFormatPluginFuncs* or nullptr
+// Returns const FccFileFormatPluginFuncs* or nullptr
 // ============================================================================
 const void* findPluginDecoder(const std::string& ext) {
     auto* ff = PluginHost::instance().findFileFormatPlugin(ext.c_str());
@@ -329,12 +329,12 @@ static float cb_ui_get_time() { return (float)ImGui::GetTime(); }
 
 // ---- v3: plugin interop ----
 static const void* cb_find_plugin_funcs(int category) {
-    auto* p = PluginHost::instance().findByCategory((IccPluginCategory)category);
+    auto* p = PluginHost::instance().findByCategory((FccPluginCategory)category);
     if (!p || !p->api) return nullptr;
     return p->api->funcs;
 }
 static const char* cb_get_plugin_name(int category) {
-    auto* p = PluginHost::instance().findByCategory((IccPluginCategory)category);
+    auto* p = PluginHost::instance().findByCategory((FccPluginCategory)category);
     if (!p) return nullptr;
     return p->name.c_str();
 }
@@ -350,14 +350,14 @@ static const uint8_t* cb_get_original_pixels(int* w, int* h) {
 static void cb_set_busy_state(const char* name, bool enabled) {
 #ifdef _WIN32
     // 通过窗口属性实现进程间可见的忙碌状态
-    // 单实例检测(killExistingInstance)检查 icc_plugin_busy 属性跳过杀进程
+    // 单实例检测(killExistingInstance)检查 fcc_plugin_busy 属性跳过杀进程
     extern HWND g_hwnd;
     if (!g_hwnd) return;
     if (enabled) {
-        SetPropW(g_hwnd, L"icc_plugin_busy", (HANDLE)1);
+        SetPropW(g_hwnd, L"fcc_plugin_busy", (HANDLE)1);
         dbgPrint("[Plugin] busy state ON: %s\n", name ? name : "?");
     } else {
-        RemovePropW(g_hwnd, L"icc_plugin_busy");
+        RemovePropW(g_hwnd, L"fcc_plugin_busy");
         dbgPrint("[Plugin] busy state OFF: %s\n", name ? name : "?");
     }
 #endif
@@ -501,19 +501,19 @@ static void cb_invalidate_video_texture() {
     g_viewer.needsUpdate = true;
 }
 // DX11 texture creation — these are implemented via the DX11 context
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t handle);
 #endif
 static unsigned int cb_create_dx11_texture(const uint8_t* rgba, int w, int h) {
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
     return dx11CreateTexture(rgba, w, h);
 #else
     return 0;
 #endif
 }
 static void cb_destroy_texture(unsigned int handle) {
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
     dx11DestroyTexture(handle);
 #endif
 }
@@ -521,7 +521,7 @@ static void cb_set_display_texture(unsigned int handle, int w, int h) {
     PluginHost::instance().setDisplayTextureHandle(handle, w, h);
 }
 static void cb_get_dx11_device(void** device, void** context) {
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
     if (device) *device = (void*)g_dx11.device;
     if (context) *context = (void*)g_dx11.context;
 #else
@@ -712,8 +712,8 @@ static const char* cb_clipboard_get_text() {
 }
 
 // ---- System info ----
-static const char* cb_get_icc_version() {
-    return ICC_VERSION_STR;
+static const char* cb_get_fcc_version() {
+    return FCC_VERSION_STR;
 }
 static const char* cb_get_exe_dir() {
     static std::string s_exeDir;
@@ -732,21 +732,21 @@ static const char* cb_get_config_dir() {
 }
 
 // Embedded resources
-#include "../icc_jpg.h"
+#include "../fcc_jpg.h"
 static const uint8_t* cb_get_embedded_resource(const char* name, int* out_size) {
     if (!name) { if (out_size) *out_size = 0; return nullptr; }
-    if (strcmp(name, "icc.jpg") == 0) {
-        if (out_size) *out_size = (int)icc_jpg_size;
-        return icc_jpg_data;
+    if (strcmp(name, "fcc.jpg") == 0) {
+        if (out_size) *out_size = (int)fcc_jpg_size;
+        return fcc_jpg_data;
     }
     if (out_size) *out_size = 0;
     return nullptr;
 }
 
-// 全局访问器: 供 curve.cpp 读取内嵌 icc.jpg 的线框元数据
-namespace icc_embedded {
-    const unsigned char* jpgData() { return icc_jpg_data; }
-    size_t jpgSize() { return icc_jpg_size; }
+// 全局访问器: 供 curve.cpp 读取内嵌 fcc.jpg 的线框元数据
+namespace fcc_embedded {
+    const unsigned char* jpgData() { return fcc_jpg_data; }
+    size_t jpgSize() { return fcc_jpg_size; }
 }
 
 // ---- v5: Keybind registration callbacks ----
@@ -788,7 +788,7 @@ static void cb_set_music_cover_label(const char* musicPath, const char* label) {
     std::string normPath = musicPath;
     for (auto& c : normPath) if (c == '\\') c = '/';
     g_overlay.musicCoverLabels[normPath] = label;
-    // Persist: saveToJson rewrites entire .icc.json for the directory.
+    // Persist: saveToJson rewrites entire .fcc.json for the directory.
     // Use the overlay key path if current (includes cover label), to also persist rotation.
     // Otherwise save via the music path (falls to saveToJson for non-image files).
     g_overlay.saveToJson(normPath);
@@ -827,8 +827,8 @@ PluginHost::~PluginHost() {
 }
 
 void PluginHost::buildHostApi() {
-    m_hostApi = std::make_unique<IccHostApi>();
-    m_hostApi->version = ICC_PLUGIN_API_VERSION;
+    m_hostApi = std::make_unique<FccHostApi>();
+    m_hostApi->version = FCC_PLUGIN_API_VERSION;
     m_hostApi->config_get_string = cb_config_get_string;
     m_hostApi->config_get_float = cb_config_get_float;
     m_hostApi->config_get_int = cb_config_get_int;
@@ -974,7 +974,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->clipboard_get_text = cb_clipboard_get_text;
 
     // v4 — system info
-    m_hostApi->get_icc_version = cb_get_icc_version;
+    m_hostApi->get_fcc_version = cb_get_fcc_version;
     m_hostApi->get_exe_dir = cb_get_exe_dir;
     m_hostApi->get_config_dir = cb_get_config_dir;
     m_hostApi->get_embedded_resource = cb_get_embedded_resource;
@@ -1027,8 +1027,8 @@ void PluginHost::scanPlugins(const std::string& dir) {
         // Skip runtime dependency DLLs
         if (name.find("libmpv") != std::string::npos) continue;
 
-        // Check if name starts with "icc_"
-        if (name.find("icc_") != 0) continue;
+        // Check if name starts with "fcc_"
+        if (name.find("fcc_") != 0) continue;
 
         // Record discovered plugin for settings UI
         m_discoveredDLLs.push_back(name);
@@ -1084,20 +1084,20 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     }
 
     // Find entry point
-    typedef const IccPluginApi* (*GetApiFn)();
-    auto getApi = (GetApiFn)GetProcAddress(dll, "icc_plugin_get_api");
+    typedef const FccPluginApi* (*GetApiFn)();
+    auto getApi = (GetApiFn)GetProcAddress(dll, "fcc_plugin_get_api");
     if (!getApi) {
-        dbgPrint("[Plugin] %s: missing icc_plugin_get_api export, not a standard plugin\n",
+        dbgPrint("[Plugin] %s: missing fcc_plugin_get_api export, not a standard plugin\n",
                  fs::path(path).filename().string().c_str());
         FreeLibrary(dll);
         return false;
     }
 
-    const IccPluginApi* api = getApi();
-    if (!api || api->version != ICC_PLUGIN_API_VERSION) {
+    const FccPluginApi* api = getApi();
+    if (!api || api->version != FCC_PLUGIN_API_VERSION) {
         dbgPrint("[Plugin] %s: API version mismatch (got %u, expected %d)\n",
                  fs::path(path).filename().string().c_str(),
-                 api ? api->version : 0, ICC_PLUGIN_API_VERSION);
+                 api ? api->version : 0, FCC_PLUGIN_API_VERSION);
         FreeLibrary(dll);
         return false;
     }
@@ -1124,9 +1124,9 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     m_plugins.push_back(std::move(p));
 
     // If it's a video plugin, capture its funcs and bridge to legacy table
-    if (api->category == ICC_CAT_VIDEO && api->funcs) {
-        const auto* vf = static_cast<const IccVideoPluginFuncs*>(api->funcs);
-        m_videoFuncs = std::make_unique<IccVideoPluginFuncs>(*vf);
+    if (api->category == FCC_CAT_VIDEO && api->funcs) {
+        const auto* vf = static_cast<const FccVideoPluginFuncs*>(api->funcs);
+        m_videoFuncs = std::make_unique<FccVideoPluginFuncs>(*vf);
         // Create video handle
         if (m_videoFuncs->create) {
             m_videoHandle = m_videoFuncs->create();
@@ -1193,16 +1193,16 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     }
 
     // Image processing plugin
-    if (api->category == ICC_CAT_IMAGE_PROC && api->funcs) {
-        const auto* ipf = static_cast<const IccImageProcPluginFuncs*>(api->funcs);
-        m_imgProcFuncs = std::make_unique<IccImageProcPluginFuncs>(*ipf);
+    if (api->category == FCC_CAT_IMAGE_PROC && api->funcs) {
+        const auto* ipf = static_cast<const FccImageProcPluginFuncs*>(api->funcs);
+        m_imgProcFuncs = std::make_unique<FccImageProcPluginFuncs>(*ipf);
         dbgPrint("[Plugin] Image processing plugin registered: %s\n", p.name.c_str());
     }
 
     // v4: File format plugin
-    if (api->category == ICC_CAT_FILE_FORMAT && api->funcs) {
-        const auto* fff = static_cast<const IccFileFormatPluginFuncs*>(api->funcs);
-        m_fileFormatFuncs = std::make_unique<IccFileFormatPluginFuncs>(*fff);
+    if (api->category == FCC_CAT_FILE_FORMAT && api->funcs) {
+        const auto* fff = static_cast<const FccFileFormatPluginFuncs*>(api->funcs);
+        m_fileFormatFuncs = std::make_unique<FccFileFormatPluginFuncs>(*fff);
         // Query supported extensions from the plugin
         // Common formats to probe:
         static const char* probeExts[] = {
@@ -1223,16 +1223,16 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     }
 
     // v4: Display/rendering plugin
-    if (api->category == ICC_CAT_RENDERER && api->funcs) {
-        const auto* df = static_cast<const IccDisplayPluginFuncs*>(api->funcs);
-        m_displayFuncs = std::make_unique<IccDisplayPluginFuncs>(*df);
+    if (api->category == FCC_CAT_RENDERER && api->funcs) {
+        const auto* df = static_cast<const FccDisplayPluginFuncs*>(api->funcs);
+        m_displayFuncs = std::make_unique<FccDisplayPluginFuncs>(*df);
         dbgPrint("[Plugin] Display/rendering plugin registered: %s\n", p.name.c_str());
     }
 
     // v4: Physics plugin
-    if ((api->category == ICC_CAT_PHYSICS || api->category == ICC_CAT_SOFTBODY) && api->funcs) {
-        const auto* pf = static_cast<const IccPhysicsPluginFuncs*>(api->funcs);
-        m_physicsFuncs = std::make_unique<IccPhysicsPluginFuncs>(*pf);
+    if ((api->category == FCC_CAT_PHYSICS || api->category == FCC_CAT_SOFTBODY) && api->funcs) {
+        const auto* pf = static_cast<const FccPhysicsPluginFuncs*>(api->funcs);
+        m_physicsFuncs = std::make_unique<FccPhysicsPluginFuncs>(*pf);
         dbgPrint("[Plugin] Physics plugin registered: %s\n", p.name.c_str());
     }
 
@@ -1252,7 +1252,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
 
 void PluginHost::initPython() {
     // Python is NOT loaded by main exe — it's a plugin's responsibility.
-    // icc main exe must NOT depend on Python DLLs to avoid startup overhead.
+    // fcc main exe must NOT depend on Python DLLs to avoid startup overhead.
     m_pythonInitialized = false;
 }
 
@@ -1317,18 +1317,18 @@ void PluginHost::registerInput(bool(*callback)(int,int,int,int,int,void*), void*
 // Lookup helpers
 // ============================================================================
 
-const LoadedPlugin* PluginHost::findByCategory(IccPluginCategory cat) const {
+const LoadedPlugin* PluginHost::findByCategory(FccPluginCategory cat) const {
     for (auto& p : m_plugins) {
         if (p.category == cat && p.initialized) return &p;
     }
     return nullptr;
 }
 
-const IccVideoPluginFuncs* PluginHost::videoFuncs() const {
+const FccVideoPluginFuncs* PluginHost::videoFuncs() const {
     return m_videoFuncs.get();
 }
 
-const IccImageProcPluginFuncs* PluginHost::imageProcFuncs() const {
+const FccImageProcPluginFuncs* PluginHost::imageProcFuncs() const {
     return m_imgProcFuncs.get();
 }
 
@@ -1449,7 +1449,7 @@ void PluginHost::toggleMpv(bool enabled) {
         }
         // Unload mpv plugin
         for (auto it = m_plugins.begin(); it != m_plugins.end(); ) {
-            if (it->category == ICC_CAT_VIDEO) {
+            if (it->category == FCC_CAT_VIDEO) {
                 if (it->initialized && it->api && it->api->shutdown)
                     it->api->shutdown();
                 if (it->dllHandle) FreeLibrary((HMODULE)it->dllHandle);
@@ -1467,19 +1467,19 @@ void PluginHost::toggleMpv(bool enabled) {
 // v4 PluginHost method implementations
 // ============================================================================
 
-const IccFileFormatPluginFuncs* PluginHost::fileFormatFuncs() const {
+const FccFileFormatPluginFuncs* PluginHost::fileFormatFuncs() const {
     return m_fileFormatFuncs.get();
 }
 
-const IccDisplayPluginFuncs* PluginHost::displayFuncs() const {
+const FccDisplayPluginFuncs* PluginHost::displayFuncs() const {
     return m_displayFuncs.get();
 }
 
-const IccPhysicsPluginFuncs* PluginHost::physicsFuncs() const {
+const FccPhysicsPluginFuncs* PluginHost::physicsFuncs() const {
     return m_physicsFuncs.get();
 }
 
-const IccFileFormatPluginFuncs* PluginHost::findFileFormatPlugin(const char* ext) const {
+const FccFileFormatPluginFuncs* PluginHost::findFileFormatPlugin(const char* ext) const {
     if (!ext) return nullptr;
     // Convert to lowercase with dot
     std::string e = ext;
@@ -1493,8 +1493,8 @@ const IccFileFormatPluginFuncs* PluginHost::findFileFormatPlugin(const char* ext
     if (idx < 0 || idx >= (int)m_plugins.size()) return m_fileFormatFuncs.get();
     // Return the funcs from the specific plugin
     const auto& p = m_plugins[idx];
-    if (p.api && p.api->funcs && p.category == ICC_CAT_FILE_FORMAT) {
-        return static_cast<const IccFileFormatPluginFuncs*>(p.api->funcs);
+    if (p.api && p.api->funcs && p.category == FCC_CAT_FILE_FORMAT) {
+        return static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
     }
     return m_fileFormatFuncs.get();
 }

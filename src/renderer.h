@@ -1,11 +1,11 @@
 #pragma once
 // ============================================================================
-// icc — 渲染管线：MVP 构建、3D 网格渲染、ImGui 帧
+// fcc — 渲染管线：MVP 构建、3D 网格渲染、ImGui 帧
 // ============================================================================
 
 #include "render_backend.h"
 
-#ifndef ICC_USE_DX11
+#ifndef FCC_USE_DX11
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
 #endif
@@ -29,7 +29,7 @@ void renderVideoFrame();
 // renderer 模块拥有的全局变量
 // 注意：g_backend 已移至 render_backend.h，由所有渲染消费者共享
 extern render::MeshHandle g_mesh;
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
 // DX11 模式：没有 GLFW 窗口
 #else
 extern GLFWwindow* g_window;

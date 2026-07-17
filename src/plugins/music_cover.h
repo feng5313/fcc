@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// icc MPV Plugin — 音乐封面图片提取与浏览
+// fcc MPV Plugin — 音乐封面图片提取与浏览
 // 从音乐文件中提取内嵌图片(ID3v2/FLAC/MP4/Vorbis/APE)，
 // 扫描同目录图片文件，管理封面列表导航。
 // ============================================================================
@@ -11,9 +11,9 @@
 // Plugin logging via host API (defined in mpv_plugin_impl.cpp)
 void pluginLog(const char* fmt, ...);
 
-// Get embedded icc.jpg data from host (defined in mpv_plugin_impl.cpp)
+// Get embedded fcc.jpg data from host (defined in mpv_plugin_impl.cpp)
 // Returns true if data available, fills outData/outSize
-bool getEmbeddedIccPng(const uint8_t** outData, int* outSize);
+bool getEmbeddedFccPng(const uint8_t** outData, int* outSize);
 
 class MusicCover {
 public:
@@ -55,7 +55,7 @@ public:
     const std::string& sourcePath() const;
 
     /// 获取当前封面的 RGBA 像素（已解码）
-    /// 返回 false 表示当前为默认项（主程序自行渲染 mpv/icc.jpg）
+    /// 返回 false 表示当前为默认项（主程序自行渲染 mpv/fcc.jpg）
     /// 像素数据生命周期：在下一次 navigate/build/reset 之前有效
     bool getPixels(const uint8_t** outPx, int* outW, int* outH);
 

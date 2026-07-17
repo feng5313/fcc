@@ -1,5 +1,5 @@
 // ============================================================================
-// icc — DX11 + DirectComposition 透明窗口入口
+// fcc — DX11 + DirectComposition 透明窗口入口
 // 全 GPU 管线：D3D11 渲染 → SwapChain → DirectComposition → DWM
 // 零 CPU 像素回读（测试模式用 staging texture 回读）
 // ============================================================================
@@ -15,8 +15,8 @@
 #include "file_association.h"
 #include "gl_helpers.h" // g_pixelBuffer, g_fboW, g_fboH
 #include "i18n.h"
-#include "icc_jpg.h"
-#include "icc_version.h"
+#include "fcc_jpg.h"
+#include "fcc_version.h"
 #include "image_ops.h"
 #include "image_save.h"
 #include "input_handler.h"
@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
     DWORD len = GetTempPathA(sizeof(tmp), tmp);
     if (len > 0) {
       char path[MAX_PATH];
-      snprintf(path, sizeof(path), "%sicc_crash.txt", tmp);
+      snprintf(path, sizeof(path), "%sfcc_crash.txt", tmp);
       FILE *f = fopen(path, "a");
       if (f) {
         fprintf(f, "\n!!! VEH CAUGHT CRASH !!!\n");
@@ -160,28 +160,28 @@ int main(int argc, char **argv) {
     std::string configPathStr;
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
       fs::path exeDir = fs::path(exePath).parent_path();
-      fs::path parentIni = exeDir.parent_path() / "icc.ini";
+      fs::path parentIni = exeDir.parent_path() / "fcc.ini";
       configPathStr = fs::exists(parentIni) ? parentIni.string()
-                                            : (exeDir / "icc.ini").string();
+                                            : (exeDir / "fcc.ini").string();
     } else {
-      configPathStr = "icc.ini";
+      configPathStr = "fcc.ini";
     }
     if (!fs::exists(configPathStr))
       g_config.save(configPathStr);
     g_config.load(configPathStr);
     // 日志写到 TEMP 目录
     setDebugEnabled(g_config.debug, "");
-    dbgPrint("[icc] main 入口, argc=%d\n", argc);
+    dbgPrint("[fcc] main 入口, argc=%d\n", argc);
     for (int i = 0; i < argc; i++)
-      dbgPrint("[icc] argv[%d]=%s\n", i, argv[i]);
+      dbgPrint("[fcc] argv[%d]=%s\n", i, argv[i]);
   }
 
 #if defined(NDEBUG) && defined(_DEBUG)
-#define ICC_DEBUG_INFO "Debug"
+#define FCC_DEBUG_INFO "Debug"
 #elif defined(NDEBUG)
-#define ICC_DEBUG_INFO "无调试信息"
+#define FCC_DEBUG_INFO "无调试信息"
 #else
-#define ICC_DEBUG_INFO "带调试信息"
+#define FCC_DEBUG_INFO "带调试信息"
 #endif
 
   // 全局启动时间戳（从main入口开始计时）
@@ -247,10 +247,10 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
       cliPrint(
-          "icc %s (%s) — 极简图片浏览工具\n\n"
+          "fcc %s (%s) — 极简图片浏览工具\n\n"
           "用法:\n"
-          "  icc <图片路径|目录> [选项]\n"
-          "  icc python <command>     Python脚本/pip管理\n\n"
+          "  fcc <图片路径|目录> [选项]\n"
+          "  fcc python <command>     Python脚本/pip管理\n\n"
           "选项:\n"
           "  --convert <输出路径>    格式转换（无UI），扩展名决定格式\n"
           "  --quality <N>           JPEG/WebP 质量 1-100（默认95，读 ini）\n"
@@ -261,7 +261,7 @@ int main(int argc, char **argv) {
           "  --no-exit               不自动退出\n"
           "  -h, --help              显示帮助\n\n"
           "支持格式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n",
-          ICC_VERSION_STR, ICC_BUILD_TYPE);
+          FCC_VERSION_STR, FCC_BUILD_TYPE);
       return 0;
     }
   }
@@ -279,11 +279,11 @@ int main(int argc, char **argv) {
 #endif
 
   // ---- Plugin subcommand dispatch ----
-  // e.g. "icc python pip install numpy" → python plugin handles it
+  // e.g. "fcc python pip install numpy" → python plugin handles it
   if (plugins().tryCommand(argc, argv)) return 0;
 
   // ---- argparse 命令行解析 ----
-  argparse::ArgumentParser ap("icc", "1.0", argparse::default_arguments::none);
+  argparse::ArgumentParser ap("fcc", "1.0", argparse::default_arguments::none);
 
   ap.add_argument("path")
       .help("图片路径或目录")
@@ -313,10 +313,10 @@ int main(int argc, char **argv) {
   }
 
   std::string pathArg = ap.get<std::string>("path");
-  dbgPrint("[icc] 版本: %s 构建类型: %s 调试信息: %s 编译时间: %s %s\n",
-           ICC_VERSION_STR, ICC_BUILD_TYPE, ICC_DEBUG_INFO, ICC_BUILD_DATE,
-           ICC_BUILD_TIME);
-  dbgPrint("[icc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), 0,
+  dbgPrint("[fcc] 版本: %s 构建类型: %s 调试信息: %s 编译时间: %s %s\n",
+           FCC_VERSION_STR, FCC_BUILD_TYPE, FCC_DEBUG_INFO, FCC_BUILD_DATE,
+           FCC_BUILD_TIME);
+  dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), 0,
            pathArg.c_str());
   bool autoTest = ap.get<bool>("--auto-test");
   bool testAll = ap.get<bool>("--test-all");
@@ -334,10 +334,10 @@ int main(int argc, char **argv) {
     char exePath[MAX_PATH];
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
       fs::path exeDir = fs::path(exePath).parent_path();
-      fs::path parentIni = exeDir.parent_path() / "icc.ini";
-      configPath = fs::exists(parentIni) ? parentIni : (exeDir / "icc.ini");
+      fs::path parentIni = exeDir.parent_path() / "fcc.ini";
+      configPath = fs::exists(parentIni) ? parentIni : (exeDir / "fcc.ini");
     } else
-      configPath = "icc.ini";
+      configPath = "fcc.ini";
     configPathStr = configPath.string();
   }
 
@@ -354,20 +354,20 @@ int main(int argc, char **argv) {
   }
 
   if (pathArg.empty()) {
-    // No arguments: display embedded icc.jpg
+    // No arguments: display embedded fcc.jpg
     char tempDir[MAX_PATH];
     GetTempPathA(MAX_PATH, tempDir);
-    std::string tempPng = std::string(tempDir) + "icc_default.png";
+    std::string tempPng = std::string(tempDir) + "fcc_default.png";
     FILE *f = fopen(tempPng.c_str(), "wb");
     if (f) {
-      fwrite(icc_jpg_data, 1, icc_jpg_size, f);
+      fwrite(fcc_jpg_data, 1, fcc_jpg_size, f);
       fclose(f);
       pathArg = tempPng;
       g_viewer.embeddedDisplay = true;
-      dbgPrint("[icc] 无参数启动，显示内嵌 icc.jpg\n");
+      dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg\n");
     }
     if (pathArg.empty()) {
-      cliPrint("用法: icc [--auto-test] [--shot <输出.png>] [--convert <输出> "
+      cliPrint("用法: fcc [--auto-test] [--shot <输出.png>] [--convert <输出> "
                "--quality N] <图片路径 | 目录>\n");
       return 1;
     }
@@ -399,8 +399,8 @@ int main(int argc, char **argv) {
         *slash = '\0';
       std::string exeDir(exeDirBuf);
       // 检查 exe 目录、plugins 子目录
-      std::string dllPath1 = exeDir + "\\icc_mpv_plugin.dll";
-      std::string dllPath2 = exeDir + "\\plugins\\icc_mpv_plugin.dll";
+      std::string dllPath1 = exeDir + "\\fcc_mpv_plugin.dll";
+      std::string dllPath2 = exeDir + "\\plugins\\fcc_mpv_plugin.dll";
       mpvPluginAvailable =
           (GetFileAttributesA(dllPath1.c_str()) != INVALID_FILE_ATTRIBUTES ||
            GetFileAttributesA(dllPath2.c_str()) != INVALID_FILE_ATTRIBUTES);
@@ -417,7 +417,7 @@ int main(int argc, char **argv) {
   // 如果输入是媒体文件但MPV不可用，直接退出
   if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
                               inputIsMusic)) {
-    cliPrint("MPV插件不可用 (icc_mpv_plugin.dll)，无法播放媒体: %s\n"
+    cliPrint("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"
              "请在设置中启用MPV插件后重启程序。\n",
              pathArg.c_str());
     return 1;
@@ -443,13 +443,13 @@ int main(int argc, char **argv) {
     // 如果输入是视频文件且MPV不可用，给出明确提示
     if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
                                 ImageList::isMusicFile(utf8ToPath(pathArg))))
-      cliPrint("MPV插件不可用 (icc_mpv_plugin.dll)，无法播放媒体: %s\n",
+      cliPrint("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n",
                pathArg.c_str());
     else
       dbgPrint("未找到图片\n");
     return 1;
   }
-  dbgPrint("[icc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
+  dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
            g_viewer.images.currentIndex(),
            g_viewer.images.source(g_viewer.images.currentIndex()).c_str());
   dbgPrint("[启动] 目录扫描: %.0fms (%zu 张图片)\n",
@@ -499,7 +499,7 @@ int main(int argc, char **argv) {
       auto pfn = (SetAppIDProc)GetProcAddress(
           hShell, "SetCurrentProcessExplicitAppUserModelID");
       if (pfn)
-        pfn(L"Peng.icc");
+        pfn(L"Peng.fcc");
       FreeLibrary(hShell);
     }
     WNDCLASSEXW wc = {};
@@ -509,7 +509,7 @@ int main(int argc, char **argv) {
     wc.hIcon = hIcon;
     wc.hIconSm = hIcon;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"iccWindow";
+    wc.lpszClassName = L"fccWindow";
     RegisterClassExW(&wc);
   }
 
@@ -530,7 +530,7 @@ int main(int argc, char **argv) {
   rid.dwFlags = RIDEV_INPUTSINK;
   rid.hwndTarget = g_hwnd;
   if (!RegisterRawInputDevices(&rid, 1, sizeof(rid)))
-    dbgPrint("[icc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
+    dbgPrint("[fcc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
 
   // ---- DX11 初始化 ----
   double tDx11Start = platformGetTime();
@@ -602,7 +602,7 @@ int main(int argc, char **argv) {
     return -1;
   }
   g_mesh = render::g_backend->createMesh();
-  dbgPrint("[icc] DX11 后端初始化: %dx%d 网格=%d\n", fbW, fbH,
+  dbgPrint("[fcc] DX11 后端初始化: %dx%d 网格=%d\n", fbW, fbH,
            beCfg.meshDivisions);
 
   // 预初始化布料GPU渲染（避免首帧117ms延迟）
@@ -611,13 +611,13 @@ int main(int argc, char **argv) {
   // ---- SR 超分辨率引擎 ----
   double tBackendEnd = platformGetTime();
 
-  // ---- 加载插件 DLL（此时 g_config 已从 icc.json 加载完毕） ----
+  // ---- 加载插件 DLL（此时 g_config 已从 fcc.json 加载完毕） ----
   double tPluginStart = platformGetTime();
   plugins().setCommandLine(argc, argv);
   plugins().load(g_config.mpvPluginEnabled);
   double tPluginEnd = platformGetTime();
 
-  // 应用驻留模式（必须在 settingsInit 之后，确保已从 icc.json 加载）
+  // 应用驻留模式（必须在 settingsInit 之后，确保已从 fcc.json 加载）
   // 音乐文件默认开启驻留模式；或用户配置了 default_resident_mode
   if (g_config.defaultResidentMode || inputIsMusic) {
     g_viewer.residentMode = true;
@@ -626,9 +626,9 @@ int main(int argc, char **argv) {
 
   // 音乐模式单实例：标记当前窗口为音乐模式，并终止其他音乐模式实例
   if (inputIsMusic) {
-    SetPropW(g_hwnd, L"icc_music_mode", (HANDLE)1);
+    SetPropW(g_hwnd, L"fcc_music_mode", (HANDLE)1);
     killMusicInstances();
-    dbgPrint("[icc] 音乐模式：已关闭其他音乐模式实例\n");
+    dbgPrint("[fcc] 音乐模式：已关闭其他音乐模式实例\n");
   }
 
   // ---- 输入回调 ----
@@ -661,17 +661,23 @@ int main(int argc, char **argv) {
     g_viewer.showInfoBar();
 
   // ---- 文件关联注册（严格异步后台，绝不拖慢首图） ----
+  // 首先清理旧版 icc.* 注册表残留（icc→fcc 改名兼容），然后注册新关联
   // auto 开关是主动方：只要 auto=true 就注册，成功后回写 associate=true
   {
-    std::string iccExe = getIccExePath();
-    if (!iccExe.empty()) {
-      if (g_config.autoAssociateImages) {
-        registerImageFileAssociationsAsync(iccExe);
-        if (!g_config.associateImages) {
-          g_config.associateImages = true;
-          settingsSave();
+    std::string fccExe = getFccExePath();
+    if (!fccExe.empty()) {
+      // 异步清理旧版 icc.* 残留 + 注册新关联
+      std::thread([fccExe]() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        cleanupLegacyAssociations();
+        if (g_config.autoAssociateImages) {
+          registerImageFileAssociationsAsync(fccExe);
+          if (!g_config.associateImages) {
+            g_config.associateImages = true;
+            settingsSave();
+          }
         }
-      }
+      }).detach();
     }
   }
 
@@ -711,7 +717,7 @@ int main(int argc, char **argv) {
 
       // 配置热重载
       if (g_config.hotReload(configPathStr)) {
-        dbgPrint("[配置] icc.ini 已热重载\n");
+        dbgPrint("[配置] fcc.ini 已热重载\n");
         // 热重载 debug 开关
         setDebugEnabled(g_config.debug, "");
         SetWindowPos(g_hwnd,
@@ -734,9 +740,9 @@ int main(int argc, char **argv) {
           s_mpvAssocState = 1;
           // auto 开关是主动方：只要 auto=true 就注册，成功后回写 associate=true
           if (g_config.autoAssociateVideos) {
-            std::string iccExe = getIccExePath();
-            if (!iccExe.empty()) {
-              registerVideoFileAssociationsAsync(iccExe);
+            std::string fccExe = getFccExePath();
+            if (!fccExe.empty()) {
+              registerVideoFileAssociationsAsync(fccExe);
               if (!g_config.associateVideos) {
                 g_config.associateVideos = true;
                 settingsSave();
@@ -760,7 +766,7 @@ int main(int argc, char **argv) {
           }
           // MPV加载失败且当前文件是媒体（视频/音乐）→ 无法播放，直接退出
           if (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic) {
-            dbgPrint("[icc] MPV插件加载失败，无法播放媒体文件，退出程序\n");
+            dbgPrint("[fcc] MPV插件加载失败，无法播放媒体文件，退出程序\n");
             g_viewer.shouldExit = true;
           }
         }
@@ -771,9 +777,9 @@ int main(int argc, char **argv) {
       if (s_musicAssocState == 0 && s_mpvAssocState == 1) {
         s_musicAssocState = 1;
         if (g_config.autoAssociateMusic) {
-          std::string iccExe = getIccExePath();
-          if (!iccExe.empty()) {
-            registerMusicFileAssociationsAsync(iccExe);
+          std::string fccExe = getFccExePath();
+          if (!fccExe.empty()) {
+            registerMusicFileAssociationsAsync(fccExe);
             if (!g_config.associateMusic) {
               g_config.associateMusic = true;
               settingsSave();
@@ -800,7 +806,7 @@ int main(int argc, char **argv) {
           if (fs::is_directory(scanDir)) {
             int added = g_viewer.images.addPluginFiles(scanDir, registeredExts);
             if (added > 0) {
-              dbgPrint("[icc] Plugin formats: added %d files from %s\n", added,
+              dbgPrint("[fcc] Plugin formats: added %d files from %s\n", added,
                        scanDir.string().c_str());
             }
           }
@@ -1020,10 +1026,10 @@ int main(int argc, char **argv) {
       }
     } // end try
     catch (const std::exception &e) {
-      dbgPrint("[icc] 主循环异常(已捕获): %s\n", e.what());
+      dbgPrint("[fcc] 主循环异常(已捕获): %s\n", e.what());
       g_viewer.needsUpdate = true; // 下一帧重试
     } catch (...) {
-      dbgPrint("[icc] 主循环未知异常(已捕获)\n");
+      dbgPrint("[fcc] 主循环未知异常(已捕获)\n");
       g_viewer.needsUpdate = true;
     }
   }
@@ -1031,7 +1037,7 @@ int main(int argc, char **argv) {
   // ============================================================================
   // 清理
   // ============================================================================
-  dbgPrint("[icc] 清理开始\n");
+  dbgPrint("[fcc] 清理开始\n");
   // 先关闭媒体播放（需要调用mpv插件函数），再卸载插件
   if (g_viewer.mediaInitialized) {
     media::shutdown();
@@ -1039,7 +1045,7 @@ int main(int argc, char **argv) {
   }
   plugins().unload();
   stopPreloader();
-  dbgPrint("[icc] 预加载器已停止\n");
+  dbgPrint("[fcc] 预加载器已停止\n");
 
   if (render::g_backend) {
     if (g_mesh != render::INVALID_MESH)

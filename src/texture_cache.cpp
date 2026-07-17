@@ -1,5 +1,5 @@
 // ============================================================================
-// icc — 纹理 + 像素缓存管理实现
+// fcc — 纹理 + 像素缓存管理实现
 // ============================================================================
 #include "texture_cache.h"
 #include "render_backend.h"
@@ -8,7 +8,7 @@
 #include "config.h"
 #include "gl_helpers.h"  // g_maxTextureSize
 
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t*, int, int);
 extern "C" void dx11DestroyTexture(uint32_t);
 #else
@@ -84,7 +84,7 @@ size_t estimatePixelCacheSize() {
 // 跨后端纹理创建/销毁
 // ============================================================================
 static unsigned int gpuCreateTexture(const uint8_t* rgba, int w, int h) {
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
     return dx11CreateTexture(rgba, w, h);
 #else
     unsigned int tex;
@@ -102,7 +102,7 @@ static unsigned int gpuCreateTexture(const uint8_t* rgba, int w, int h) {
 
 static void gpuDestroyTexture(unsigned int id) {
     if (!id) return;
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
     dx11DestroyTexture(id);
 #else
     glDeleteTextures(1, &id);

@@ -2,7 +2,7 @@
 Generate python312.zip — a frozen Python standard library for embedding.
 
 Filters out unnecessary modules (tests, tkinter, turtle, etc.) to reduce size.
-Also bundles pip from the source Python's site-packages for `icc python pip`.
+Also bundles pip from the source Python's site-packages for `fcc python pip`.
 
 Usage: python gen_pystdlib_zip.py <source_lib_dir> <output_zip_path>
 """
@@ -115,7 +115,7 @@ def main():
                 except Exception as e:
                     print(f"  skip {arc_name}: {e}", file=sys.stderr)
 
-        # Bundle pip from site-packages (for `icc python pip install`)
+        # Bundle pip from site-packages (for `fcc python pip install`)
         # pip is stored under site-packages/ in the source, but we need it
         # at the TOP level of the zip so zipimport can find it as `import pip`.
         site_packages = os.path.join(src_dir, 'site-packages')

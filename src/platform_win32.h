@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// icc — Windows 平台层：分层窗口、呈现、argv、单实例
+// fcc — Windows 平台层：分层窗口、呈现、argv、单实例
 // ============================================================================
 
 #ifdef _WIN32
@@ -14,10 +14,10 @@ struct GLFWwindow;
 /// 从 Windows 命令行获取 Unicode 安全的 UTF-8 argv
 std::vector<std::string> getUtf8Argv();
 
-/// 终止已存在的 icc.exe 进程（单实例强制）
+/// 终止已存在的 fcc.exe 进程（单实例强制）
 void killExistingInstance();
 
-/// 终止其他音乐模式 icc.exe 进程（即使处于驻留模式也终止）
+/// 终止其他音乐模式 fcc.exe 进程（即使处于驻留模式也终止）
 void killMusicInstances();
 
 /// 注册窗口类 + 设置过程 AppUserModelID 用于任务栏

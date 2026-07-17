@@ -18,7 +18,7 @@
 #include "softbody.h"
 #include "viewer.h"
 
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
 #include "softbody_gpu.h"
 #endif
 
@@ -133,7 +133,7 @@ float s_windForceX = 0;           // 微风目标力X(牛顿)
 float s_windForceY = 0;           // 微风目标力Y(牛顿)
 bool s_windActive = false;        // 当前微风是否正在施加
 
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
 bool s_useGPU = false;
 bool s_gpuUploaded = false;
 bool s_gpuActive = false; // GPU物理是否在本帧活跃
@@ -151,7 +151,7 @@ void initSoftBodyRender() {
     return;
   s_initialized = true;
   srand((unsigned)time(nullptr)); // 微风随机数种子
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
   if (sbgpu::initGPU()) {
     s_useGPU = true;
     dbgPrint("[布料渲染] GPU Compute Shader 模式\n");
@@ -166,7 +166,7 @@ void initSoftBodyRender() {
 // ============================================================================
 // GPU上传 (rebuild时)
 // ============================================================================
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
 static void uploadToGPU() {
   if (!s_useGPU || !g_softbody.active)
     return;
@@ -358,7 +358,7 @@ void checkSoftBodyRebuild() {
     // 读取上一帧的物理变形数据导致乱模。
     // 上传的平坦VBO提供正确的静止顶点位置，deform buffer清除后
     // VS着色器会使用VBO位置而非旧的物理输出。
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
     if (s_gpuActive) {
       s_gpuActive = false;
       if (render::g_backend)
@@ -404,7 +404,7 @@ void checkSoftBodyRebuild() {
     bool cloth = clothActive;
     auto curvesCopy = curves;
 
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
     // 异步rebuild: CPU粒子构建在后台线程执行，主线程不阻塞
     if (s_rebuildRunning.load(std::memory_order_acquire)) {
       // 上一次rebuild还在跑，标记pending等待完成后重做
@@ -479,10 +479,10 @@ void checkSoftBodyRebuild() {
         s_rebuildRunning.store(false, std::memory_order_release);
       }).detach();
     }
-#endif // ICC_USE_DX11
+#endif // FCC_USE_DX11
   }
 
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
   // 主线程: 检查异步rebuild是否完成，完成则上传GPU
   if (s_rebuildResultReady) {
     std::lock_guard<std::mutex> lk(s_rebuildMutex);
@@ -618,7 +618,7 @@ void updateSoftBody(float dt) {
   bool hasCurves = !g_overlay.currentCurves().empty();
 
   if (hasCurves || g_softbody.active) {
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
     // 等待异步rebuild完成再执行GPU物理（避免读写冲突）
     if (s_rebuildRunning.load(std::memory_order_acquire))
       return;
@@ -781,7 +781,7 @@ void updateSoftBody(float dt) {
     }
 #endif
   } else {
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
     if (s_gpuActive) {
       s_gpuActive = false;
       if (render::g_backend)

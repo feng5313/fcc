@@ -1,8 +1,8 @@
 // ============================================================================
 // image_meta.cpp — 图片元数据读写实现
 //
-// JPEG: 在SOI后插入自定义APP2段 [FF E2] [len] "ICCmeta\0" [JSON data]
-// PNG:  在IEND前插入 tEXt chunk [len] "tEXt" "icc-meta\0" [JSON data] [CRC]
+// JPEG: 在SOI后插入自定义APP2段 [FF E2] [len] "FCCmeta\0" [JSON data]
+// PNG:  在IEND前插入 tEXt chunk [len] "tEXt" "fcc-meta\0" [JSON data] [CRC]
 // ============================================================================
 #include "image_meta.h"
 #include "log.h"
@@ -15,11 +15,11 @@
 namespace fs = std::filesystem;
 namespace image_meta {
 
-// JPEG magic: "ICCmeta\0" (8 bytes)
+// JPEG magic: "FCCmeta\0" (8 bytes)
 static const uint8_t JPEG_MAGIC[8] = {'I', 'C', 'C', 'm', 'e', 't', 'a', 0};
 
 // PNG text keyword
-static const char* PNG_KEYWORD = "icc-meta";
+static const char* PNG_KEYWORD = "fcc-meta";
 
 // PNG signature
 static const uint8_t PNG_SIG[8] = {137, 80, 78, 71, 13, 10, 26, 10};
@@ -85,7 +85,7 @@ bool supportsMetadata(const std::string& imagePath) {
 static std::string jpegReadMeta(const std::vector<uint8_t>& data) {
     if (data.size() < 4 || data[0] != 0xFF || data[1] != 0xD8) return "";
 
-    // 收集所有 ICCmeta APP2 段的 payload（支持多段拆分写入）
+    // 收集所有 FCCmeta APP2 段的 payload（支持多段拆分写入）
     std::string result;
     size_t pos = 2; // skip SOI
     while (pos + 3 < data.size()) {
@@ -131,7 +131,7 @@ static std::vector<uint8_t> jpegWriteMeta(const std::vector<uint8_t>& src, const
     const size_t MAX_PAYLOAD_PER_SEG = 65533 - 8;
     size_t metaLen = meta.size();
 
-    // 生成所有 ICCmeta APP2 段数据（可能多段）
+    // 生成所有 FCCmeta APP2 段数据（可能多段）
     std::vector<std::vector<uint8_t>> segments;
     size_t offset = 0;
     while (offset < metaLen) {
@@ -299,7 +299,7 @@ static std::vector<uint8_t> pngWriteMeta(const std::vector<uint8_t>& src, const 
     newChunk.push_back((crc >> 8) & 0xFF);
     newChunk.push_back(crc & 0xFF);
 
-    // Rebuild PNG: copy all chunks except old "icc-meta" tEXt, insert new before IEND
+    // Rebuild PNG: copy all chunks except old "fcc-meta" tEXt, insert new before IEND
     std::vector<uint8_t> out;
     out.reserve(src.size() + newChunk.size());
     out.insert(out.end(), PNG_SIG, PNG_SIG + 8); // signature
@@ -322,7 +322,7 @@ static std::vector<uint8_t> pngWriteMeta(const std::vector<uint8_t>& src, const 
             out.insert(out.end(), newChunk.begin(), newChunk.end());
         }
 
-        // Skip old "icc-meta" tEXt chunks
+        // Skip old "fcc-meta" tEXt chunks
         if (strcmp(type, "tEXt") == 0 && chunkLen >= kw.size() + 1) {
             const uint8_t* cd = &src[pos + 8];
             if (memcmp(cd, kw.data(), kw.size()) == 0 && cd[kw.size()] == 0) {

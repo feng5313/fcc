@@ -1,10 +1,10 @@
 // ============================================================================
-// icc DX11 渲染后端 — render::Backend 实现
+// fcc DX11 渲染后端 — render::Backend 实现
 // D3D11 HLSL 着色器, 纹理/网格管理, 预乘 Alpha 混合
 // ============================================================================
 #include "render_backend.h"
 
-#ifdef ICC_USE_DX11
+#ifdef FCC_USE_DX11
 
 #include "dx11_context.h"
 #include "log.h"
@@ -365,4 +365,4 @@ extern "C" void dx11DestroyTexture(uint32_t h) {
     if (render::g_backend) render::g_backend->destroyTexture((render::TexHandle)h);
 }
 
-#endif // ICC_USE_DX11
+#endif // FCC_USE_DX11

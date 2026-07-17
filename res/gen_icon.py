@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""Convert res/icc.png to res/icc.ico (multi-size ICO)"""
+"""Convert res/fcc.png to res/fcc.ico (multi-size ICO)"""
 from PIL import Image
 import sys
 
-png_path = 'D:/work/icc/res/icc.png'
-ico_path = 'D:/work/icc/res/icc.ico'
+png_path = 'D:/work/fcc/res/fcc.png'
+ico_path = 'D:/work/fcc/res/fcc.ico'
 
 try:
     img = Image.open(png_path)

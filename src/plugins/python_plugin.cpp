@@ -1,18 +1,18 @@
 // ============================================================================
-// icc Python Plugin — Embeds CPython and exposes icc API to Python scripts
+// fcc Python Plugin — Embeds CPython and exposes fcc API to Python scripts
 //
 // Features:
 // 1. Embeds CPython 3.12 interpreter
-// 2. Creates 'icc' Python module wrapping all IccHostApi callbacks
+// 2. Creates 'fcc' Python module wrapping all FccHostApi callbacks
 // 3. Auto-loads scripts from <exe_dir>/scripts/*.py
 // 4. Supports event callbacks: on_update(time), on_image_loaded(source, w, h)
-// 5. Category: ICC_CAT_PYTHON
+// 5. Category: FCC_CAT_PYTHON
 //
 // Build: Links against CPython (python312.lib), runtime needs python312.dll
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
 #define PY_SSIZE_T_CLEAN
-#include "icc_plugin_api.h"
+#include "fcc_plugin_api.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -45,7 +45,7 @@ namespace fs = std::filesystem;
 // ============================================================================
 // Global state
 // ============================================================================
-static const IccHostApi* g_host = nullptr;
+static const FccHostApi* g_host = nullptr;
 static bool g_pythonReady = false;
 static PyThreadState* g_mainThreadState = nullptr;
 static std::string g_pythonHome;  // bundled python runtime directory
@@ -60,18 +60,18 @@ static std::vector<std::thread> g_scriptThreads;
 static std::mutex g_callbackMutex;
 
 // Forward declarations
-static PyObject* createIccModule();
+static PyObject* createFccModule();
 static void loadAutoScripts();
 static void checkImageChanged(double curTime);
 
-// Get user-writable site-packages directory: %LOCALAPPDATA%\icc-python\site-packages
-// This avoids permission issues when icc.exe is installed in protected locations.
+// Get user-writable site-packages directory: %LOCALAPPDATA%\fcc-python\site-packages
+// This avoids permission issues when fcc.exe is installed in protected locations.
 static std::string getUserSitePackages() {
 #ifdef _WIN32
     char buf[MAX_PATH];
     DWORD len = GetEnvironmentVariableA("LOCALAPPDATA", buf, MAX_PATH);
     if (len > 0 && len < MAX_PATH) {
-        std::string dir = std::string(buf) + "\\icc-python\\site-packages";
+        std::string dir = std::string(buf) + "\\fcc-python\\site-packages";
         // Ensure directory exists
         fs::create_directories(dir);
         return dir;
@@ -86,7 +86,7 @@ static std::wstring getUserSitePackagesW() {
 }
 
 // ============================================================================
-// Python error handler — print traceback to icc log
+// Python error handler — print traceback to fcc log
 // ============================================================================
 static void handlePyError(const char* context) {
     if (!PyErr_Occurred()) return;
@@ -142,7 +142,7 @@ static inline PyObject* strOrNull(const char* s) {
 }
 
 // ============================================================================
-// Python 'icc' module method implementations
+// Python 'fcc' module method implementations
 // ============================================================================
 
 // ---- Config access ----
@@ -478,8 +478,8 @@ static PyObject* py_get_current_file_index(PyObject*, PyObject*) {
 }
 
 // ---- System info ----
-static PyObject* py_get_icc_version(PyObject*, PyObject*) {
-    return strOrNull(g_host->get_icc_version());
+static PyObject* py_get_fcc_version(PyObject*, PyObject*) {
+    return strOrNull(g_host->get_fcc_version());
 }
 static PyObject* py_get_exe_dir(PyObject*, PyObject*) {
     return strOrNull(g_host->get_exe_dir());
@@ -650,7 +650,7 @@ static PyObject* py_get_console_write_addr(PyObject*, PyObject*) {
 // ============================================================================
 // Module method table
 // ============================================================================
-static PyMethodDef icc_methods[] = {
+static PyMethodDef fcc_methods[] = {
     // Config
     {"config_get",    (PyCFunction)py_config_get,    METH_VARARGS | METH_KEYWORDS, "Get config value: config_get(key, type='string')"},
     {"config_set",    (PyCFunction)py_config_set,    METH_VARARGS | METH_KEYWORDS, "Set config value: config_set(key, value)"},
@@ -745,7 +745,7 @@ static PyMethodDef icc_methods[] = {
     {"get_file_count",           py_get_file_count,           METH_NOARGS,  "Get total file count"},
     {"get_current_file_index",   py_get_current_file_index,   METH_NOARGS,  "Get current file index"},
     // System
-    {"get_icc_version",          py_get_icc_version,          METH_NOARGS,  "Get icc version string"},
+    {"get_fcc_version",          py_get_fcc_version,          METH_NOARGS,  "Get fcc version string"},
     {"get_exe_dir",              py_get_exe_dir,              METH_NOARGS,  "Get exe directory"},
     {"get_config_dir",           py_get_config_dir,           METH_NOARGS,  "Get config directory"},
     // Command line
@@ -763,17 +763,17 @@ static PyMethodDef icc_methods[] = {
     {NULL, NULL, 0, NULL}
 };
 
-static struct PyModuleDef icc_module_def = {
+static struct PyModuleDef fcc_module_def = {
     PyModuleDef_HEAD_INIT,
-    "icc",                                  // module name
-    "icc image viewer Python API module",   // doc
+    "fcc",                                  // module name
+    "fcc image viewer Python API module",   // doc
     -1,                                     // module size
-    icc_methods,
+    fcc_methods,
     NULL, NULL, NULL, NULL
 };
 
-static PyObject* createIccModule() {
-    return PyModule_Create(&icc_module_def);
+static PyObject* createFccModule() {
+    return PyModule_Create(&fcc_module_def);
 }
 
 // ============================================================================
@@ -948,8 +948,8 @@ static void loadAutoScripts() {
 // ============================================================================
 // Plugin lifecycle
 // ============================================================================
-static const IccPluginApi* s_api = nullptr;
-static IccPluginApi s_pluginApi;
+static const FccPluginApi* s_api = nullptr;
+static FccPluginApi s_pluginApi;
 
 // Determine bundled Python home directory.
 // Returns empty string if the runtime is not found (plugin will skip init).
@@ -964,7 +964,7 @@ static std::string findPythonHome(const char* exeDir) {
     return "";  // Runtime not bundled — plugin disabled
 }
 
-static bool pluginInit(const IccHostApi* host) {
+static bool pluginInit(const FccHostApi* host) {
     g_host = host;
     if (!host) return false;
 
@@ -1021,9 +1021,9 @@ static bool pluginInit(const IccHostApi* host) {
     // instead of calling abort()/exit() on failure.
     bool initOk = false;
     if (!Py_IsInitialized()) {
-        // Register icc module BEFORE Py_Initialize
-        if (PyImport_AppendInittab("icc", createIccModule) != 0) {
-            host->log("[Python] Failed to register icc module in inittab");
+        // Register fcc module BEFORE Py_Initialize
+        if (PyImport_AppendInittab("fcc", createFccModule) != 0) {
+            host->log("[Python] Failed to register fcc module in inittab");
             return false;
         }
 
@@ -1038,7 +1038,7 @@ static bool pluginInit(const IccHostApi* host) {
         // Set home and program name
         std::wstring whome(g_pythonHome.begin(), g_pythonHome.end());
         std::wstring wexeDir(exeDir, exeDir + strlen(exeDir));
-        std::wstring wprogram = wexeDir + L"\\icc.exe";
+        std::wstring wprogram = wexeDir + L"\\fcc.exe";
 
         PyStatus status = PyStatus_Ok();
         status = PyConfig_SetString(&config, &config.home, whome.c_str());
@@ -1052,7 +1052,7 @@ static bool pluginInit(const IccHostApi* host) {
                 whome + L"\\python312.zip",          // frozen stdlib
                 whome + L"\\Lib",                     // extracted Lib
                 whome + L"\\Lib\\site-packages",      // bundled extensions
-                wuserSite,                            // user-writable site-packages (%LOCALAPPDATA%\icc-python)
+                wuserSite,                            // user-writable site-packages (%LOCALAPPDATA%\fcc-python)
                 wexeDir + L"\\scripts",               // scripts dir
             };
             for (auto& p : paths) {
@@ -1226,7 +1226,7 @@ static void checkImageChanged(double curTime) {
 }
 
 // ============================================================================
-// Command-line subcommand handler: icc python <subcmd> [args...]
+// Command-line subcommand handler: fcc python <subcmd> [args...]
 // argv[1]="python" matches our plugin name "python_bridge" (contains "python")
 // Supports: pip install/list/uninstall, -c <code>, -m <module>, version
 // ============================================================================
@@ -1247,8 +1247,8 @@ static int pluginCommand(int argc, char** argv) {
         std::string exeDir = exePath.parent_path().string();
         g_pythonHome = findPythonHome(exeDir.c_str());
         if (g_pythonHome.empty()) {
-            fprintf(stderr, "[icc python] Runtime not found.\n");
-            fprintf(stderr, "[icc python] plugins/python/ directory missing. Cannot run.\n");
+            fprintf(stderr, "[fcc python] Runtime not found.\n");
+            fprintf(stderr, "[fcc python] plugins/python/ directory missing. Cannot run.\n");
             return 1;
         }
 
@@ -1257,7 +1257,7 @@ static int pluginCommand(int argc, char** argv) {
         AddDllDirectory(wPyHome.c_str());
 #endif
 
-        PyImport_AppendInittab("icc", createIccModule);
+        PyImport_AppendInittab("fcc", createFccModule);
 
         PyConfig config;
         PyConfig_InitPythonConfig(&config);
@@ -1269,7 +1269,7 @@ static int pluginCommand(int argc, char** argv) {
 
         std::wstring whome(g_pythonHome.begin(), g_pythonHome.end());
         std::wstring wexeDir(exeDir.begin(), exeDir.end());
-        std::wstring wprogram = wexeDir + L"\\icc.exe";
+        std::wstring wprogram = wexeDir + L"\\fcc.exe";
 
         PyStatus status = PyStatus_Ok();
         status = PyConfig_SetString(&config, &config.home, whome.c_str());
@@ -1297,14 +1297,14 @@ static int pluginCommand(int argc, char** argv) {
         PyConfig_Clear(&config);
 
         if (PyStatus_Exception(status)) {
-            fprintf(stderr, "[icc python] CPython init failed.\n");
+            fprintf(stderr, "[fcc python] CPython init failed.\n");
             return 1;
         }
 
         g_pythonReady = true;
-        fprintf(stderr, "[icc python] CPython %s\n", Py_GetVersion());
+        fprintf(stderr, "[fcc python] CPython %s\n", Py_GetVersion());
     }
-    // CRITICAL: icc is -mwindows (static CRT /MT), Python plugin uses dynamic CRT (/MD).
+    // CRITICAL: fcc is -mwindows (static CRT /MT), Python plugin uses dynamic CRT (/MD).
     // Two CRTs = two independent fd tables. We fix BOTH:
     //   1. C-level: fix UCRT fd 1/2 (so Python print() and pip work natively)
     //   2. API-level: console_write with WriteFile (bypasses CRT, ultimate fallback)
@@ -1340,7 +1340,7 @@ static int pluginCommand(int argc, char** argv) {
 
     // No subcommand after "python" → show help
     if (argc < 3) {
-        printf("icc python <command> [args...]\n\n");
+        printf("fcc python <command> [args...]\n\n");
         printf("Commands:\n");
         printf("  pip install <pkg>...    Install packages\n");
         printf("  pip uninstall <pkg>...  Remove packages\n");
@@ -1389,16 +1389,16 @@ static int pluginCommand(int argc, char** argv) {
 
     if (cmd == "pip") {
         // Run pip as a module with proper argv
-        // User packages go to %LOCALAPPDATA%\icc-python\site-packages (user-writable)
+        // User packages go to %LOCALAPPDATA%\fcc-python\site-packages (user-writable)
         std::string userSite = getUserSitePackages();
         std::string subpip = (argc >= 4) ? argv[3] : "";
 
         // Pre-set environment and patch platformdirs to avoid registry access
         std::string prelude = "import os, sys\n";
         // Remove bundled site-packages from sys.path to avoid PermissionError
-        // when icc is installed in a protected directory (e.g. C:\Tools).
-        // User packages live in %LOCALAPPDATA%\icc-python\site-packages instead.
-        prelude += "sys.path = [p for p in sys.path if 'site-packages' not in p or 'icc-python' in p or 'python312.zip' in p]\n";
+        // when fcc is installed in a protected directory (e.g. C:\Tools).
+        // User packages live in %LOCALAPPDATA%\fcc-python\site-packages instead.
+        prelude += "sys.path = [p for p in sys.path if 'site-packages' not in p or 'fcc-python' in p or 'python312.zip' in p]\n";
         // Add user-writable site-packages explicitly
         prelude += "_usite = r'" + userSite + "'\n";
         prelude += "if _usite not in sys.path:\n";
@@ -1447,12 +1447,12 @@ static int pluginCommand(int argc, char** argv) {
 
         int r = PyRun_SimpleString(code.c_str());
         PyGILState_Release(gil);
-        if (r != 0) fprintf(stderr, "[icc python] pip returned error code %d\n", r);
+        if (r != 0) fprintf(stderr, "[fcc python] pip returned error code %d\n", r);
         return r;
     }
 
     // Unknown subcommand
-    fprintf(stderr, "[icc python] Unknown command: %s\n", cmd.c_str());
+    fprintf(stderr, "[fcc python] Unknown command: %s\n", cmd.c_str());
     fprintf(stderr, "Available: pip, -c, -m, version\n");
     PyGILState_Release(gil);
     return 1;
@@ -1461,13 +1461,13 @@ static int pluginCommand(int argc, char** argv) {
 // ============================================================================
 // Plugin entry point
 // ============================================================================
-const IccPluginApi* icc_plugin_get_api(void) {
+const FccPluginApi* fcc_plugin_get_api(void) {
     if (s_api) return s_api;
 
-    s_pluginApi.version = ICC_PLUGIN_API_VERSION;
-    s_pluginApi.category = ICC_CAT_PYTHON;
+    s_pluginApi.version = FCC_PLUGIN_API_VERSION;
+    s_pluginApi.category = FCC_CAT_PYTHON;
     s_pluginApi.name = "python_bridge";
-    s_pluginApi.description = "CPython 3.12 embedded interpreter for icc scripting";
+    s_pluginApi.description = "CPython 3.12 embedded interpreter for fcc scripting";
     s_pluginApi.init = pluginInit;
     s_pluginApi.shutdown = pluginShutdown;
     s_pluginApi.update = [](double t) {

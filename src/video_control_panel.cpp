@@ -1,5 +1,5 @@
 // ============================================================================
-// icc — 视频播放控制面板 (ImGui)
+// fcc — 视频播放控制面板 (ImGui)
 // 独立ImGui窗口，定位在视频底部，避免与InvisibleButton冲突
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
@@ -12,7 +12,7 @@
 #include "platform_win32.h"
 #include "log.h"
 #include "i18n.h"
-#include "icc_version.h"
+#include "fcc_version.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -356,7 +356,7 @@ bool renderVideoControlPanel() {
     bool invisible = (s_alpha < 0.01f) && !s_anyPopupPrev;
 
     // ════════════════════════════════════════════════════
-    // 使用独立ImGui窗口绘制面板（避免与##icc的InvisibleButton冲突）
+    // 使用独立ImGui窗口绘制面板（避免与##fcc的InvisibleButton冲突）
     // 窗口始终保持在正确位置，invisible时仅添加NoMouseInputs标志
     // ════════════════════════════════════════════════════
     ImGui::SetNextWindowPos({panelX, panelY});
@@ -450,10 +450,10 @@ bool renderVideoControlPanel() {
     // ── 应用名+版本号（面板左侧，参照信息栏样式）──
     std::string langCode = I18n::instance().currentLanguageCode();
     const char* appName;
-    if (langCode == "zh_CN") appName = "爱看看";
-    else if (langCode == "zh_TW") appName = "愛看看";
-    else appName = "icc";
-    const char* appVer = ICC_VERSION_STR;
+    if (langCode == "zh_CN") appName = "风吹吹";
+    else if (langCode == "zh_HK") appName = "風吹吹";
+    else appName = "Flow See See";
+    const char* appVer = FCC_VERSION_STR;
 
     // 计算应用名+版本号宽度
     ImGui::PushFont(nullptr, fontApp);

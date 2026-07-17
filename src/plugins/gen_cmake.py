@@ -1,7 +1,7 @@
 # Generate the plugin-related CMake additions
 print(r'''
 # ============================================================================
-# Plugin DLLs: icc_sr_plugin.dll + icc_mpv_plugin.dll
+# Plugin DLLs: fcc_sr_plugin.dll + fcc_mpv_plugin.dll
 # ============================================================================
 
 # ---- Shared plugin variables ----
@@ -11,18 +11,18 @@ set(MPV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv")
 set(CUDA_LIB_DIR "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/lib/x64")
 
 # ============================================================================
-# icc_mpv_plugin.dll — Video playback via libmpv
+# fcc_mpv_plugin.dll — Video playback via libmpv
 # ============================================================================
 set(MPV_PLUGIN_SOURCES
     src/plugins/video_player.cpp
     src/plugins/mpv_plugin_impl.cpp
     src/log.cpp
 )
-add_library(icc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})
-target_include_directories(icc_mpv_plugin PRIVATE src 3rd 3rd/mpv/include)
+add_library(fcc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})
+target_include_directories(fcc_mpv_plugin PRIVATE src 3rd 3rd/mpv/include)
 
 if(MSVC)
-    target_compile_options(icc_mpv_plugin PRIVATE /utf-8 /W1 /bigobj)
+    target_compile_options(fcc_mpv_plugin PRIVATE /utf-8 /W1 /bigobj)
     add_compile_definitions(NOMINMAX)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 endif()
@@ -31,45 +31,45 @@ endif()
 if(EXISTS "${MPV_DIR}/include/mpv/client.h")
     if(MSVC)
         if(EXISTS "${MPV_DIR}/lib/mpv.lib")
-            target_link_directories(icc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
-            target_link_libraries(icc_mpv_plugin PRIVATE mpv)
+            target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
+            target_link_libraries(fcc_mpv_plugin PRIVATE mpv)
         elseif(EXISTS "${MPV_DIR}/lib/libmpv.lib")
-            target_link_directories(icc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
-            target_link_libraries(icc_mpv_plugin PRIVATE libmpv)
+            target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
+            target_link_libraries(fcc_mpv_plugin PRIVATE libmpv)
         else()
-            target_link_libraries(icc_mpv_plugin PRIVATE "${MPV_DIR}/dll/libmpv-2.dll")
+            target_link_libraries(fcc_mpv_plugin PRIVATE "${MPV_DIR}/dll/libmpv-2.dll")
         endif()
     else()
-        target_link_directories(icc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
-        target_link_libraries(icc_mpv_plugin PRIVATE "${MPV_DIR}/lib/libmpv.dll.a")
+        target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
+        target_link_libraries(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib/libmpv.dll.a")
     endif()
-    message(STATUS "icc_mpv_plugin: libmpv linked")
+    message(STATUS "fcc_mpv_plugin: libmpv linked")
 endif()
 
 if(WIN32)
-    target_link_libraries(icc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32)
-    if(NOT ICC_USE_DX11)
+    target_link_libraries(fcc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32)
+    if(NOT FCC_USE_DX11)
         find_package(OpenGL REQUIRED)
         if(OPENGL_FOUND)
-            target_link_libraries(icc_mpv_plugin PRIVATE ${OPENGL_gl_LIBRARY})
+            target_link_libraries(fcc_mpv_plugin PRIVATE ${OPENGL_gl_LIBRARY})
         endif()
     endif()
 endif()
 
 # ============================================================================
-# icc_sr_plugin.dll — EDSR super-resolution via OpenCV DNN (+CUDA)
+# fcc_sr_plugin.dll — EDSR super-resolution via OpenCV DNN (+CUDA)
 # ============================================================================
 set(SR_PLUGIN_SOURCES
     src/sr_engine.cpp
     src/plugins/sr_plugin_impl.cpp
     src/log.cpp
 )
-add_library(icc_sr_plugin SHARED ${SR_PLUGIN_SOURCES})
-target_compile_definitions(icc_sr_plugin PRIVATE ICC_HAS_OPENCV)
-target_include_directories(icc_sr_plugin PRIVATE src 3rd)
+add_library(fcc_sr_plugin SHARED ${SR_PLUGIN_SOURCES})
+target_compile_definitions(fcc_sr_plugin PRIVATE FCC_HAS_OPENCV)
+target_include_directories(fcc_sr_plugin PRIVATE src 3rd)
 
 if(MSVC)
-    target_compile_options(icc_sr_plugin PRIVATE /utf-8 /W1 /bigobj)
+    target_compile_options(fcc_sr_plugin PRIVATE /utf-8 /W1 /bigobj)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
     add_compile_definitions(NOMINMAX)
 endif()
@@ -87,19 +87,19 @@ if(MSVC)
         set(OPENCV_DIR ${OPENCV_CUDA_DIR})
         set(OPENCV_LIB_DIR ${OPENCV_CUDA_LIB_DIR})
         set(OPENCV_BIN_DIR ${OPENCV_CUDA_BIN_DIR})
-        message(STATUS "icc_sr_plugin: OpenCV (CUDA) ${OPENCV_CUDA_DIR}")
+        message(STATUS "fcc_sr_plugin: OpenCV (CUDA) ${OPENCV_CUDA_DIR}")
     elseif(EXISTS "${OPENCV_MSVC_LIB_DIR}/opencv_imgcodecs4110.lib")
         set(OPENCV_USE_CUDA FALSE)
         set(OPENCV_DIR ${OPENCV_MSVC_DIR})
         set(OPENCV_LIB_DIR ${OPENCV_MSVC_LIB_DIR})
-        message(STATUS "icc_sr_plugin: OpenCV (CPU) ${OPENCV_MSVC_DIR}")
+        message(STATUS "fcc_sr_plugin: OpenCV (CPU) ${OPENCV_MSVC_DIR}")
     else()
         set(OPENCV_DIR "")
-        message(WARNING "icc_sr_plugin: OpenCV not found")
+        message(WARNING "fcc_sr_plugin: OpenCV not found")
     endif()
 
     if(OPENCV_DIR)
-        target_include_directories(icc_sr_plugin PRIVATE
+        target_include_directories(fcc_sr_plugin PRIVATE
             "${OPENCV_INCLUDE_DIR}"
             "${OPENCV_SRC_DIR}/modules/core/include"
             "${OPENCV_SRC_DIR}/modules/imgproc/include"
@@ -107,37 +107,37 @@ if(MSVC)
             "${OPENCV_SRC_DIR}/modules/dnn/include"
             "${OPENCV_DIR}"
         )
-        target_link_directories(icc_sr_plugin PRIVATE "${OPENCV_LIB_DIR}")
-        target_link_libraries(icc_sr_plugin PRIVATE
+        target_link_directories(fcc_sr_plugin PRIVATE "${OPENCV_LIB_DIR}")
+        target_link_libraries(fcc_sr_plugin PRIVATE
             opencv_dnn4110 opencv_imgcodecs4110 opencv_imgproc4110 opencv_core4110
         )
         if(OPENCV_USE_CUDA)
-            target_link_libraries(icc_sr_plugin PRIVATE
+            target_link_libraries(fcc_sr_plugin PRIVATE
                 opencv_cudev4110 opencv_cudaarithm4110 opencv_cudawarping4110
             )
-            target_compile_definitions(icc_sr_plugin PRIVATE ICC_OPENCV_CUDA=1)
-            target_link_directories(icc_sr_plugin PRIVATE "${CUDA_LIB_DIR}")
-            target_link_libraries(icc_sr_plugin PRIVATE
+            target_compile_definitions(fcc_sr_plugin PRIVATE FCC_OPENCV_CUDA=1)
+            target_link_directories(fcc_sr_plugin PRIVATE "${CUDA_LIB_DIR}")
+            target_link_libraries(fcc_sr_plugin PRIVATE
                 cudart cudnn64_9 cublas cufft
-                nppc nppial nppicc nppidei nppif nppig nppim nppist nppisu nppitc npps
+                nppc nppial nppfcc nppidei nppif nppig nppim nppist nppisu nppitc npps
             )
         endif()
     endif()
 endif()
 
 # Copy plugin DLLs next to exe
-add_custom_command(TARGET icc_mpv_plugin POST_BUILD
+add_custom_command(TARGET fcc_mpv_plugin POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    $<TARGET_FILE:icc_mpv_plugin> $<TARGET_FILE_DIR:icc>)
-add_custom_command(TARGET icc_sr_plugin POST_BUILD
+    $<TARGET_FILE:fcc_mpv_plugin> $<TARGET_FILE_DIR:fcc>)
+add_custom_command(TARGET fcc_sr_plugin POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    $<TARGET_FILE:icc_sr_plugin> $<TARGET_FILE_DIR:icc>)
+    $<TARGET_FILE:fcc_sr_plugin> $<TARGET_FILE_DIR:fcc>)
 
 # Also copy mpv DLL for the plugin
 if(EXISTS "${MPV_DIR}/dll/libmpv-2.dll")
-    add_custom_command(TARGET icc_mpv_plugin POST_BUILD
+    add_custom_command(TARGET fcc_mpv_plugin POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${MPV_DIR}/dll/libmpv-2.dll" $<TARGET_FILE_DIR:icc>)
+        "${MPV_DIR}/dll/libmpv-2.dll" $<TARGET_FILE_DIR:fcc>)
 endif()
 
 # Copy OpenCV DLLs for SR plugin
@@ -145,20 +145,20 @@ if(MSVC AND OPENCV_DIR)
     if(OPENCV_USE_CUDA)
         set(CUDA_BIN_DIR "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/bin")
         foreach(_dll cudnn64_9 cudnn_cnn64_9 cudnn_engines_precompiled64_9 cudnn_engines_runtime_compiled64_9 cudnn_graph64_9 cudnn_heuristic64_9 cudnn_ops64_9 cudnn_adv64_9 cudart64_12 cublas64_12 cufft64_11 nppc64_12)
-            add_custom_command(TARGET icc_sr_plugin POST_BUILD
+            add_custom_command(TARGET fcc_sr_plugin POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CUDA_BIN_DIR}/${_dll}.dll" $<TARGET_FILE_DIR:icc>)
+                "${CUDA_BIN_DIR}/${_dll}.dll" $<TARGET_FILE_DIR:fcc>)
         endforeach()
         foreach(_mod core imgproc imgcodecs dnn cudev cudaarithm cudawarping)
-            add_custom_command(TARGET icc_sr_plugin POST_BUILD
+            add_custom_command(TARGET fcc_sr_plugin POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${OPENCV_BIN_DIR}/opencv_${_mod}4110.dll" $<TARGET_FILE_DIR:icc>)
+                "${OPENCV_BIN_DIR}/opencv_${_mod}4110.dll" $<TARGET_FILE_DIR:fcc>)
         endforeach()
     else()
         foreach(_mod core imgproc imgcodecs dnn)
-            add_custom_command(TARGET icc_sr_plugin POST_BUILD
+            add_custom_command(TARGET fcc_sr_plugin POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${OPENCV_BIN_DIR}/opencv_${_mod}4110.dll" $<TARGET_FILE_DIR:icc>)
+                "${OPENCV_BIN_DIR}/opencv_${_mod}4110.dll" $<TARGET_FILE_DIR:fcc>)
         endforeach()
     endif()
 endif()

@@ -1,10 +1,10 @@
 // ============================================================================
-// icc Settings UI Implementation
+// fcc Settings UI Implementation
 // ============================================================================
 #include "settings_ui.h"
 #include "file_association.h"
 #include "i18n.h"
-#include "icc_version.h"
+#include "fcc_version.h"
 #include "image_ops.h"
 #include "image_save.h"
 #include "input_handler.h" // saveVideoFrame
@@ -46,9 +46,9 @@ static int s_menuCurveIdx = -1;      // 触发时悬停的曲线索引
 static ImVec2 s_menuMouseNorm(0, 0); // 触发时的归一化鼠标坐标
 
 static bool s_settingsOpen = false;
-static std::string s_jsonPath;     // icc.json path
+static std::string s_jsonPath;     // fcc.json path
 static std::string s_langJsonPath; // language.json path
-static json s_userSettings;        // user overrides from icc.json
+static json s_userSettings;        // user overrides from fcc.json
 
 // Tab selection
 enum class SettingsTab { General, Physics, Input, Plugins, About };
@@ -65,7 +65,7 @@ void openSettingsToTab(int tab) {
 // Note: tab index 0=General, 1=Physics, 2=Input, 3=Plugins, 4=About
 
 // ============================================================================
-// Load / Save icc.json
+// Load / Save fcc.json
 // ============================================================================
 // Serialize g_config into JSON
 static json configToJson() {
@@ -384,10 +384,21 @@ static void jsonToConfig(const json &j) {
 }
 
 void settingsInit(const std::string &exeDir) {
-  s_jsonPath = exeDir + "\\icc.json";
+  s_jsonPath = exeDir + "\\fcc.json";
   s_langJsonPath = exeDir + "\\language.json";
 
-  // Load icc.json (user config overrides)
+  // 向后兼容：fcc.json 不存在时，尝试从旧版 icc.json 迁移
+  if (!std::filesystem::exists(s_jsonPath)) {
+    std::string legacyPath = exeDir + "\\icc.json";
+    if (std::filesystem::exists(legacyPath)) {
+      try {
+        std::filesystem::copy_file(legacyPath, s_jsonPath);
+        dbgPrint("[设置] 已从旧版 icc.json 迁移到 fcc.json\n");
+      } catch (...) {}
+    }
+  }
+
+  // Load fcc.json (user config overrides)
   if (std::filesystem::exists(s_jsonPath)) {
     try {
       std::ifstream ifs(s_jsonPath);
@@ -396,15 +407,15 @@ void settingsInit(const std::string &exeDir) {
     }
   }
 
-  // Apply config overrides from icc.json to g_config
+  // Apply config overrides from fcc.json to g_config
   jsonToConfig(s_userSettings);
 
-  // icc.json有language字段→使用该语言, 否则保持系统检测语言
+  // fcc.json有language字段→使用该语言, 否则保持系统检测语言
   if (s_userSettings.contains("language")) {
     I18n::instance().setLanguage(s_userSettings["language"].get<std::string>());
   }
 
-  // Initialize key binding system and load from icc.json
+  // Initialize key binding system and load from fcc.json
   keybinds().init();
   keybinds().loadFromJson(s_jsonPath);
 }
@@ -440,7 +451,7 @@ void settingsSave() {
   }
 }
 
-// Helper: get/set config value in icc.json
+// Helper: get/set config value in fcc.json
 template <typename T> static T getUserValue(const char *key, T defaultVal) {
   if (s_userSettings.contains(key))
     return s_userSettings[key].get<T>();
@@ -538,7 +549,7 @@ static bool s_configDirty = false;
 // Right-click context menu
 // ============================================================================
 // External flag: set by input handler when right-click is detected
-// Called from inside the main ##icc ImGui window to open the popup properly
+// Called from inside the main ##fcc ImGui window to open the popup properly
 void settingsTryOpenContextMenu() {
   if (g_contextMenuTriggered) {
     // 快照右键菜单触发时的上下文（弹出后 hoverCurveIdx 会失效）
@@ -1037,10 +1048,10 @@ static void configCheckbox(const char *label, bool *v) {
 }
 
 // ============================================================================
-// Restore ALL settings to defaults — delete icc.json, reload everything
+// Restore ALL settings to defaults — delete fcc.json, reload everything
 // ============================================================================
 static void restoreAllDefaults() {
-  // 1. Delete icc.json so all user overrides are gone
+  // 1. Delete fcc.json so all user overrides are gone
   if (!s_jsonPath.empty()) {
     std::error_code ec;
     std::filesystem::remove(s_jsonPath, ec);
@@ -1049,7 +1060,7 @@ static void restoreAllDefaults() {
   s_userSettings.clear();
 
   // 3. Reset g_config to compiled-in defaults (re-construct)
-  g_config = IccConfig{};
+  g_config = FccConfig{};
 
   // 4. Re-initialize key bindings to defaults
   keybinds().init();
@@ -1068,7 +1079,7 @@ void renderSettingsWindow() {
 
   // 检测点击设置窗口外部 → 关闭设置窗口
   // 使用 GetCursorPos (屏幕坐标) 与记录的设置窗口rect比较
-  // 这种方式不依赖 ImGui 的 WantCaptureMouse (因为 ##icc 全屏窗口总是捕获)
+  // 这种方式不依赖 ImGui 的 WantCaptureMouse (因为 ##fcc 全屏窗口总是捕获)
   {
     POINT cp;
     if (GetCursorPos(&cp)) {
@@ -1100,7 +1111,7 @@ void renderSettingsWindow() {
 
   auto &v = g_viewer;
 
-  // 设置窗口宽高：从 icc.ini 读取，默认 800x800
+  // 设置窗口宽高：从 fcc.ini 读取，默认 800x800
   float initW = (float)g_config.settingsWindowWidth;
   float initH = (float)g_config.settingsWindowHeight;
   float imgCX = v.screenW * 0.5f + v.offsetX;
@@ -1118,13 +1129,13 @@ void renderSettingsWindow() {
     std::string langCode = I18n::instance().currentLanguageCode();
     const char *appName;
     if (langCode == "zh_CN")
-      appName = "爱看看";
-    else if (langCode == "zh_TW")
-      appName = "愛看看";
+      appName = "风吹吹";
+    else if (langCode == "zh_HK")
+      appName = "風吹吹";
     else
-      appName = "icc";
+      appName = "Flow See See";
     std::string title = std::string(_("设置")) + " — " + appName + " " +
-                        ICC_VERSION_STR + "###SettingsWin";
+                        FCC_VERSION_STR + "###SettingsWin";
     ImGui::Begin(title.c_str(), &s_settingsOpen, flags);
   }
 
@@ -1302,7 +1313,7 @@ void renderSettingsWindow() {
       {
         static std::string s_exePath;
         static bool s_exeInit = false;
-        if (!s_exeInit) { s_exePath = getIccExePath(); s_exeInit = true; }
+        if (!s_exeInit) { s_exePath = getFccExePath(); s_exeInit = true; }
 
         const ImVec4 catColor[3] = {
           ImVec4(0.5f, 0.8f, 0.5f, 1),
@@ -1330,7 +1341,7 @@ void renderSettingsWindow() {
           ImGui::SameLine();
           ImGui::PushID((std::string("all_") + g.name).c_str());
           bool allOn = true;
-          for (auto& e : g.exts) if (!isExtAssociatedWithIcc(e)) { allOn = false; break; }
+          for (auto& e : g.exts) if (!isExtAssociatedWithFcc(e)) { allOn = false; break; }
           if (ImGui::Checkbox(_("全部"), &allOn)) {
             if (allOn) {
               if (g.cat == AssocCategory::Image) registerImageFileAssociationsAsync(s_exePath);
@@ -1350,7 +1361,7 @@ void renderSettingsWindow() {
           float availW = ImGui::GetContentRegionAvail().x * 0.9f;
           float lineW = 0;
           for (auto& ext : g.exts) {
-            bool on = isExtAssociatedWithIcc(ext);
+            bool on = isExtAssociatedWithFcc(ext);
             ImGui::PushID(ext.c_str());
             if (ImGui::Checkbox(ext.c_str(), &on)) {
               if (on) registerOneExtension(s_exePath, ext);
@@ -1614,7 +1625,7 @@ void renderSettingsWindow() {
                          "Plugin API Reference v5 (C Header)");
       static const char *s_apiRef =
           R"(// ============================================================================
-// icc Plugin API v5 - Standard Third-Party Plugin Interface
+// fcc Plugin API v5 - Standard Third-Party Plugin Interface
 // ============================================================================
 #pragma once
 #include <stdint.h>
@@ -1625,91 +1636,91 @@ extern "C" {
 #endif
 
 // Keybind input types
-#define ICC_INPUT_KEYBOARD  0
-#define ICC_INPUT_MOUSE     1
-#define ICC_INPUT_WHEEL     2
+#define FCC_INPUT_KEYBOARD  0
+#define FCC_INPUT_MOUSE     1
+#define FCC_INPUT_WHEEL     2
 
 // Keybind modifier flags
-#define ICC_MOD_CTRL   1
-#define ICC_MOD_SHIFT  2
-#define ICC_MOD_ALT    4
+#define FCC_MOD_CTRL   1
+#define FCC_MOD_SHIFT  2
+#define FCC_MOD_ALT    4
 
 // Common key codes (match GLFW3)
-#define ICC_KEY_SPACE      32
-#define ICC_KEY_A   65
-#define ICC_KEY_B   66
-#define ICC_KEY_C   67
-#define ICC_KEY_D   68
-#define ICC_KEY_E   69
-#define ICC_KEY_F   70
-#define ICC_KEY_G   71
-#define ICC_KEY_H   72
-#define ICC_KEY_I   73
-#define ICC_KEY_J   74
-#define ICC_KEY_K   75
-#define ICC_KEY_L   76
-#define ICC_KEY_M   77
-#define ICC_KEY_N   78
-#define ICC_KEY_O   79
-#define ICC_KEY_P   80
-#define ICC_KEY_Q   81
-#define ICC_KEY_R   82
-#define ICC_KEY_S   83
-#define ICC_KEY_T   84
-#define ICC_KEY_U   85
-#define ICC_KEY_V   86
-#define ICC_KEY_W   87
-#define ICC_KEY_X   88
-#define ICC_KEY_Y   89
-#define ICC_KEY_Z   90
-#define ICC_KEY_ESCAPE   256
-#define ICC_KEY_ENTER    257
-#define ICC_KEY_TAB      258
-#define ICC_KEY_BACKSPACE 259
-#define ICC_KEY_INSERT   260
-#define ICC_KEY_DELETE   261
-#define ICC_KEY_RIGHT    262
-#define ICC_KEY_LEFT     263
-#define ICC_KEY_DOWN     264
-#define ICC_KEY_UP       265
-#define ICC_KEY_F1   290
-#define ICC_KEY_F2   291
-#define ICC_KEY_F3   292
-#define ICC_KEY_F4   293
-#define ICC_KEY_F5   294
-#define ICC_KEY_F6   295
-#define ICC_KEY_F7   296
-#define ICC_KEY_F8   297
-#define ICC_KEY_F9   298
-#define ICC_KEY_F10  299
-#define ICC_KEY_F11  300
-#define ICC_KEY_F12  301
+#define FCC_KEY_SPACE      32
+#define FCC_KEY_A   65
+#define FCC_KEY_B   66
+#define FCC_KEY_C   67
+#define FCC_KEY_D   68
+#define FCC_KEY_E   69
+#define FCC_KEY_F   70
+#define FCC_KEY_G   71
+#define FCC_KEY_H   72
+#define FCC_KEY_I   73
+#define FCC_KEY_J   74
+#define FCC_KEY_K   75
+#define FCC_KEY_L   76
+#define FCC_KEY_M   77
+#define FCC_KEY_N   78
+#define FCC_KEY_O   79
+#define FCC_KEY_P   80
+#define FCC_KEY_Q   81
+#define FCC_KEY_R   82
+#define FCC_KEY_S   83
+#define FCC_KEY_T   84
+#define FCC_KEY_U   85
+#define FCC_KEY_V   86
+#define FCC_KEY_W   87
+#define FCC_KEY_X   88
+#define FCC_KEY_Y   89
+#define FCC_KEY_Z   90
+#define FCC_KEY_ESCAPE   256
+#define FCC_KEY_ENTER    257
+#define FCC_KEY_TAB      258
+#define FCC_KEY_BACKSPACE 259
+#define FCC_KEY_INSERT   260
+#define FCC_KEY_DELETE   261
+#define FCC_KEY_RIGHT    262
+#define FCC_KEY_LEFT     263
+#define FCC_KEY_DOWN     264
+#define FCC_KEY_UP       265
+#define FCC_KEY_F1   290
+#define FCC_KEY_F2   291
+#define FCC_KEY_F3   292
+#define FCC_KEY_F4   293
+#define FCC_KEY_F5   294
+#define FCC_KEY_F6   295
+#define FCC_KEY_F7   296
+#define FCC_KEY_F8   297
+#define FCC_KEY_F9   298
+#define FCC_KEY_F10  299
+#define FCC_KEY_F11  300
+#define FCC_KEY_F12  301
 
 // ============================================================================
 // API Version
 // ============================================================================
-#define ICC_PLUGIN_API_VERSION 5
+#define FCC_PLUGIN_API_VERSION 5
 
 // Plugin categories
 typedef enum {
-    ICC_CAT_UNKNOWN      = 0,
-    ICC_CAT_VIDEO        = 1,
-    ICC_CAT_IMAGE_PROC   = 2,
-    ICC_CAT_UI           = 3,
-    ICC_CAT_INPUT        = 4,
-    ICC_CAT_SOFTBODY     = 5,
-    ICC_CAT_RENDERER     = 6,
-    ICC_CAT_PYTHON       = 7,
-    ICC_CAT_FILE_FORMAT  = 8,
-    ICC_CAT_AUDIO        = 9,
-    ICC_CAT_PHYSICS      = 10,
-    ICC_CAT_CUSTOM       = 99,
-} IccPluginCategory;
+    FCC_CAT_UNKNOWN      = 0,
+    FCC_CAT_VIDEO        = 1,
+    FCC_CAT_IMAGE_PROC   = 2,
+    FCC_CAT_UI           = 3,
+    FCC_CAT_INPUT        = 4,
+    FCC_CAT_SOFTBODY     = 5,
+    FCC_CAT_RENDERER     = 6,
+    FCC_CAT_PYTHON       = 7,
+    FCC_CAT_FILE_FORMAT  = 8,
+    FCC_CAT_AUDIO        = 9,
+    FCC_CAT_PHYSICS      = 10,
+    FCC_CAT_CUSTOM       = 99,
+} FccPluginCategory;
 
 // ============================================================================
-// IccHostApi - Host callbacks available to plugins
+// FccHostApi - Host callbacks available to plugins
 // ============================================================================
-typedef struct IccHostApi {
+typedef struct FccHostApi {
     uint32_t version;
 
     // ---- Config access ----
@@ -1878,7 +1889,7 @@ typedef struct IccHostApi {
     const char*  (*clipboard_get_text)();
 
     // ---- v4: System info ----
-    const char* (*get_icc_version)();
+    const char* (*get_fcc_version)();
     const char* (*get_exe_dir)();
     const char* (*get_config_dir)();
 
@@ -1896,27 +1907,27 @@ typedef struct IccHostApi {
     // ---- v5: Music cover overlay sync ----
     void (*sync_music_overlay)();
 
-} IccHostApi;
+} FccHostApi;
 
 // ============================================================================
-// IccPluginApi - Plugin interface (implemented by plugin DLL)
+// FccPluginApi - Plugin interface (implemented by plugin DLL)
 // ============================================================================
-typedef struct IccPluginApi {
+typedef struct FccPluginApi {
     uint32_t version;
-    IccPluginCategory category;
+    FccPluginCategory category;
     const char* name;
     const char* description;
-    bool  (*init)(const IccHostApi* host);
+    bool  (*init)(const FccHostApi* host);
     void  (*shutdown)();
     void  (*update)(double curTime);
     const void* funcs;
     void* reserved[8];
-} IccPluginApi;
+} FccPluginApi;
 
 // ============================================================================
-// IccVideoPluginFuncs - category=ICC_CAT_VIDEO
+// FccVideoPluginFuncs - category=FCC_CAT_VIDEO
 // ============================================================================
-typedef struct IccVideoPluginFuncs {
+typedef struct FccVideoPluginFuncs {
     void*  (*create)();
     void   (*destroy)(void* handle);
     bool   (*init)(void* handle, bool useDx11);
@@ -1956,12 +1967,12 @@ typedef struct IccVideoPluginFuncs {
     int    (*audio_channels)(void* handle);
     void   (*set_audio_channels)(void* handle, const char* mode);
     void   (*audio_channel_mode)(void* handle, char* buf, int sz);
-} IccVideoPluginFuncs;
+} FccVideoPluginFuncs;
 
 // ============================================================================
-// IccImageProcPluginFuncs - category=ICC_CAT_IMAGE_PROC
+// FccImageProcPluginFuncs - category=FCC_CAT_IMAGE_PROC
 // ============================================================================
-typedef struct IccImageProcPluginFuncs {
+typedef struct FccImageProcPluginFuncs {
     bool   (*init)(const char* modelPath, const char* gpuDevice,
                    int tileSize, int tileOverlap, int memoryPct);
     void   (*shutdown)();
@@ -1987,12 +1998,12 @@ typedef struct IccImageProcPluginFuncs {
                               const uint8_t* sr, int sw, int sh,
                               int rx, int ry, int rw, int rh,
                               char* outBuf, int outBufSize);
-} IccImageProcPluginFuncs;
+} FccImageProcPluginFuncs;
 
 // ============================================================================
-// IccFileFormatPluginFuncs - category=ICC_CAT_FILE_FORMAT (v4)
+// FccFileFormatPluginFuncs - category=FCC_CAT_FILE_FORMAT (v4)
 // ============================================================================
-typedef struct IccFileFormatPluginFuncs {
+typedef struct FccFileFormatPluginFuncs {
     bool (*can_handle)(const char* ext);
     bool (*decode_image)(const char* path, uint8_t** outPixels,
                          int* w, int* h, int* origW, int* origH);
@@ -2011,33 +2022,33 @@ typedef struct IccFileFormatPluginFuncs {
     bool (*extract_page)(const char* path, int page,
                          uint8_t** out, int* w, int* h);
     int  (*page_count)(const char* path);
-} IccFileFormatPluginFuncs;
+} FccFileFormatPluginFuncs;
 
 // ============================================================================
-// IccDisplayPluginFuncs - category=ICC_CAT_RENDERER (v4)
+// FccDisplayPluginFuncs - category=FCC_CAT_RENDERER (v4)
 // ============================================================================
-typedef struct IccDisplayPluginFuncs {
+typedef struct FccDisplayPluginFuncs {
     bool (*pre_render)(double t, const uint8_t** out, int* w, int* h);
     void (*post_render)(double t, const uint8_t* fbo, int w, int h);
     void (*on_texture_changed)(const char* src, int w, int h);
-} IccDisplayPluginFuncs;
+} FccDisplayPluginFuncs;
 
 // ============================================================================
-// IccPhysicsPluginFuncs - category=ICC_CAT_PHYSICS (v4)
+// FccPhysicsPluginFuncs - category=FCC_CAT_PHYSICS (v4)
 // ============================================================================
-typedef struct IccPhysicsPluginFuncs {
+typedef struct FccPhysicsPluginFuncs {
     void (*pre_update)(double t, float dt);
     void (*post_update)(double t, float dt);
     bool (*custom_step)(double t, float dt,
                         float* pos, float* vel, int count);
     void (*on_params_changed)(float grav, float mass, float damp,
                               float stiff, float springK);
-} IccPhysicsPluginFuncs;
+} FccPhysicsPluginFuncs;
 
 // ============================================================================
 // Entry point - every plugin DLL MUST export this function
 // ============================================================================
-const IccPluginApi* icc_plugin_get_api(void);
+const FccPluginApi* fcc_plugin_get_api(void);
 
 #ifdef __cplusplus
 }
@@ -2045,28 +2056,28 @@ const IccPluginApi* icc_plugin_get_api(void);
 
 // ============================================================================
 // Minimal example (my_plugin.c):
-//   cl /LD my_plugin.c /Fe:icc_my_plugin.dll
+//   cl /LD my_plugin.c /Fe:fcc_my_plugin.dll
 // ----------------------------------------------------------------------------
-//   #include "icc_plugin_api.h"
-//   static const IccHostApi* g_host;
-//   static bool init(const IccHostApi* h) {
+//   #include "fcc_plugin_api.h"
+//   static const FccHostApi* g_host;
+//   static bool init(const FccHostApi* h) {
 //       g_host = h;
 //       h->log("my plugin loaded");
 //       h->register_format(".heic", 0);
 //       h->keybind_register_action("my_action", "My Action",
 //                                  "Custom", myCallback, NULL);
-//       h->keybind_register_binding("my_action", ICC_INPUT_KEYBOARD,
-//                                   ICC_KEY_SPACE, ICC_MOD_CTRL, "Ctrl+Space");
+//       h->keybind_register_binding("my_action", FCC_INPUT_KEYBOARD,
+//                                   FCC_KEY_SPACE, FCC_MOD_CTRL, "Ctrl+Space");
 //       return true;
 //   }
 //   static void shutdown() { g_host->log("my plugin unloaded"); }
-//   static IccPluginApi api = {
-//       ICC_PLUGIN_API_VERSION, ICC_CAT_CUSTOM,
+//   static FccPluginApi api = {
+//       FCC_PLUGIN_API_VERSION, FCC_CAT_CUSTOM,
 //       "my_plugin", "Example plugin",
 //       init, shutdown, NULL, NULL
 //   };
 //   __declspec(dllexport)
-//   const IccPluginApi* icc_plugin_get_api(void) { return &api; }
+//   const FccPluginApi* fcc_plugin_get_api(void) { return &api; }
 // ============================================================================
 )";
       // 文本框高度自适应：填满标签页剩余空间（减去后续分隔线+提示文字的高度）
@@ -2099,11 +2110,11 @@ const IccPluginApi* icc_plugin_get_api(void);
         std::string langCode = I18n::instance().currentLanguageCode();
         const char *appName;
         if (langCode == "zh_CN")
-          appName = "爱看看";
-        else if (langCode == "zh_TW")
-          appName = "愛看看";
+          appName = "风吹吹";
+        else if (langCode == "zh_HK")
+          appName = "風吹吹";
         else
-          appName = "icc";
+          appName = "Flow See See";
 
         ImGui::Dummy(ImVec2(0, 10));
         ImGui::PushFont(nullptr, 24.0f);
@@ -2111,7 +2122,7 @@ const IccPluginApi* icc_plugin_get_api(void);
         ImGui::SameLine();
         ImGui::PushFont(nullptr, 16.0f);
         ImGui::TextColored(ImVec4(0.31f, 0.63f, 1.0f, 1.0f), " %s",
-                           ICC_VERSION_STR);
+                           FCC_VERSION_STR);
         ImGui::PopFont();
         ImGui::PopFont();
       }
@@ -2124,7 +2135,7 @@ const IccPluginApi* icc_plugin_get_api(void);
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1.0f), _("软件简介"));
       ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
       ImGui::TextUnformatted(
-          _("爱看看是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果"
+          _("风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果"
             "、视频"
             "播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"));
       ImGui::PopTextWrapPos();
@@ -2154,7 +2165,7 @@ const IccPluginApi* icc_plugin_get_api(void);
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1.0f), _("版权声明"));
       ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
       ImGui::TextUnformatted(
-          _("版权所有 © 2024-2026 爱看看 (icc)。保留所有权利。"));
+          _("版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"));
       ImGui::TextUnformatted(
           _("本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
             "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"));
@@ -2168,7 +2179,7 @@ const IccPluginApi* icc_plugin_get_api(void);
       ImGui::Dummy(ImVec2(0, 4));
 
       // 构建信息
-      ImGui::TextDisabled(_("版本: %s  编译时间: %s %s"), ICC_VERSION_STR,
+      ImGui::TextDisabled(_("版本: %s  编译时间: %s %s"), FCC_VERSION_STR,
                           __DATE__, __TIME__);
 
       ImGui::EndTabItem();
@@ -2181,7 +2192,7 @@ const IccPluginApi* icc_plugin_get_api(void);
 
   ImGui::End();
 
-  // Auto-save: any slider/checkbox change writes to icc.json immediately
+  // Auto-save: any slider/checkbox change writes to fcc.json immediately
   if (s_configDirty) {
     s_configDirty = false;
     settingsSave();
