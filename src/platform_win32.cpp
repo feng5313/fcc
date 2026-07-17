@@ -277,6 +277,24 @@ void updateWindowHitRegion() {
         }
     }
 
+    // 线框物理参数窗口打开时：合并窗口矩形到命中区域
+    if (isCurvePhysicsOpen()) {
+        float winLeft, winTop, winRight, winBottom;
+        if (getCurvePhysicsWindowRect(winLeft, winTop, winRight, winBottom)) {
+            HRGN cpRgn = CreateRectRgn(
+                (int)winLeft, (int)winTop,
+                (int)winRight, (int)winBottom);
+            CombineRgn(rgn, rgn, cpRgn, RGN_OR);
+            DeleteObject(cpRgn);
+        } else {
+            HRGN cpRgn = CreateRectRgn(
+                (int)(g_viewer.screenW * 0.2f), (int)(g_viewer.screenH * 0.2f),
+                (int)(g_viewer.screenW * 0.8f), (int)(g_viewer.screenH * 0.8f));
+            CombineRgn(rgn, rgn, cpRgn, RGN_OR);
+            DeleteObject(cpRgn);
+        }
+    }
+
     SetWindowRgn(g_hwnd, rgn, FALSE);
     // SetWindowRgn takes ownership, 不需要DeleteObject(rgn)
 }

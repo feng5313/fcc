@@ -430,6 +430,10 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
       closePhysicsParams();
       break;
     }
+    if (isCurvePhysicsOpen()) {
+      closeCurvePhysicsParams();
+      break;
+    }
     // fallthrough to exit
   case GLFW_KEY_ENTER:
   case GLFW_KEY_Q:
@@ -575,7 +579,8 @@ static void processRawInputImpl() {
           short delta = (short)ri->data.mouse.usButtonData;
 
           // 设置窗口/物理参数窗口打开时：滚轮用于keybind捕获或交给ImGui滚动
-          if (isSettingsOpen() || isPhysicsParamsOpen()) {
+          if (isSettingsOpen() || isPhysicsParamsOpen() ||
+              isCurvePhysicsOpen()) {
             if (keybinds().isCapturing()) {
               int mods2 = getCurrentMods();
               int wheelDir = (delta > 0) ? FCC_WHEEL_UP : FCC_WHEEL_DOWN;
@@ -725,7 +730,7 @@ static void processKeyboard(double curTime) {
 
   // 设置窗口/物理参数窗口打开时：处理F1/Esc/按键捕获，其他键盘事件不透传到图片/视频
   // 必须放在所有其他检查之前！
-  if (isSettingsOpen() || isPhysicsParamsOpen()) {
+  if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen()) {
     // 如果按键绑定系统正在捕获：Esc取消捕获（不关闭设置），其他键被捕获
     if (keybinds().isCapturing()) {
       if (escNow && !g_escWasDownGlobal) {
@@ -761,9 +766,16 @@ static void processKeyboard(double curTime) {
       return;
     }
 
-    // 非捕获模式：Esc关闭设置（F1/F10由keybind dispatch处理）
+    // 非捕获模式：Esc关闭窗口（按优先级：线框物理 → 图片物理 → 设置）
+    // F1/F10由keybind dispatch处理
     if (escNow && !g_escWasDownGlobal) {
-      closeSettings();
+      if (isCurvePhysicsOpen()) {
+        closeCurvePhysicsParams();
+      } else if (isPhysicsParamsOpen()) {
+        closePhysicsParams();
+      } else {
+        closeSettings();
+      }
     }
     g_escWasDownGlobal = escNow;
     g_enterWasDownGlobal = enterNow;
@@ -942,6 +954,16 @@ static void processKeyboard(double curTime) {
           v.showToast(_("所有曲线已删除"));
         }
         v.needsUpdate = true;
+      } else if (action == "edit_curve_physics") {
+        // 鼠标在控制点上时打开局部物体参数窗口
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          openCurvePhysicsParams(g_overlay.hoverCurveIdx);
+        }
+      } else if (action == "open_image_physics") {
+        // 打开全图物理参数窗口（仅线框编辑模式）
+        if (g_overlay.visible)
+          openPhysicsParams();
       } else if (action == "delete_all_curves") {
         g_overlay.deleteCurrentCurves();
         v.showToast(_("所有曲线已删除"));
@@ -1083,21 +1105,25 @@ static void processKeyboard(double curTime) {
         float step = g_config.keyboardZoomFactor;
         applyZoomFactor(1.0f / step);
       } else if (action == "nudge_left") {
+        breakDisplayMode();
         v.targetOffsetX -= 60.0f;
         v.offsetAnimating = true;
         v.needsUpdate = true;
         v.showInfoBar();
       } else if (action == "nudge_right") {
+        breakDisplayMode();
         v.targetOffsetX += 60.0f;
         v.offsetAnimating = true;
         v.needsUpdate = true;
         v.showInfoBar();
       } else if (action == "nudge_up") {
+        breakDisplayMode();
         v.targetOffsetY -= 60.0f;
         v.offsetAnimating = true;
         v.needsUpdate = true;
         v.showInfoBar();
       } else if (action == "nudge_down") {
+        breakDisplayMode();
         v.targetOffsetY += 60.0f;
         v.offsetAnimating = true;
         v.needsUpdate = true;
@@ -1285,21 +1311,25 @@ static void processKeyboard(double curTime) {
                 step = 1.0f + (step - 1.0f) * g_config.ctrlZoomSpeed;
               applyZoomFactor(1.0f / step);
             } else if (action == "nudge_left") {
+              breakDisplayMode();
               v.targetOffsetX -= 60.0f;
               v.offsetAnimating = true;
               v.needsUpdate = true;
               v.showInfoBar();
             } else if (action == "nudge_right") {
+              breakDisplayMode();
               v.targetOffsetX += 60.0f;
               v.offsetAnimating = true;
               v.needsUpdate = true;
               v.showInfoBar();
             } else if (action == "nudge_up") {
+              breakDisplayMode();
               v.targetOffsetY -= 60.0f;
               v.offsetAnimating = true;
               v.needsUpdate = true;
               v.showInfoBar();
             } else if (action == "nudge_down") {
+              breakDisplayMode();
               v.targetOffsetY += 60.0f;
               v.offsetAnimating = true;
               v.needsUpdate = true;
@@ -1377,7 +1407,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
 
   // 设置窗口/物理参数窗口打开时（或本帧刚关闭）：鼠标退出逻辑不生效
   bool settingsActive =
-      isSettingsOpen() || isPhysicsParamsOpen() || wasSettingsOpen;
+      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || wasSettingsOpen;
 
   // 鼠标位置跟踪
   POINT cursorPos;
@@ -1430,7 +1460,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
 
   // 设置窗口/物理参数窗口/右键菜单打开时：鼠标事件不透传到图片区域
   // 但点击设置窗口外的图片区域时关闭设置窗口
-  if (isSettingsOpen() || isPhysicsParamsOpen()) {
+  if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen()) {
     v.isDragging = false;
     // 点击外部关闭设置窗口的逻辑已移至 renderSettingsWindow（ImGui渲染阶段）
     // 因为渲染阶段才有准确的设置窗口rect
@@ -1491,6 +1521,10 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     double dy = cursorPos.y - v.dragStartY;
     if (std::abs(dx) > g_config.dragThreshold ||
         std::abs(dy) > g_config.dragThreshold) {
+      if (!v.hasDragged) {
+        // 首次拖动：如果在全屏/原始尺寸模式下，退出到"当前尺寸"
+        breakDisplayMode();
+      }
       v.hasDragged = true;
       v.needsUpdate = true;
     }
@@ -1509,6 +1543,8 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   static bool s_rmbDraggingParticle = false;
   static bool s_rmbLongPressed = false; // 长按已触发(防止松开时再触发单击)
   static bool s_dragInCurve = false;    // 拖动起点在曲线内
+  static bool s_rmbOnControlPoint = false;     // 右键按下时在控制点上
+  static int s_rmbControlPointCurveIdx = -1;   // 控制点所属曲线索引
 
   auto screenToNorm = [&](POINT cp) -> ImVec2 {
     float dispW = v.baseW * v.scale;
@@ -1526,6 +1562,23 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     s_rmbDraggingParticle = false;
     s_rmbLongPressed = false;
     s_dragInCurve = false;
+    s_rmbOnControlPoint = false;
+    s_rmbControlPointCurveIdx = -1;
+
+    // 线框可见时: 检测右键是否在控制点上 → 不启动绘制
+    if (g_overlay.visible && v.dimsLoaded) {
+      float dispW_cp = v.baseW * v.scale;
+      float dispH_cp = v.baseH * v.scale;
+      float cx_cp = v.screenW * 0.5f + v.offsetX;
+      float cy_cp = v.screenH * 0.5f + v.offsetY;
+      int ci_cp, ai_cp;
+      if (findNearestAnchor((float)cursorPos.x, (float)cursorPos.y, cx_cp,
+                            cy_cp, dispW_cp, dispH_cp, (float)v.rotation,
+                            g_config.bezierHandleRadius, ci_cp, ai_cp)) {
+        s_rmbOnControlPoint = true;
+        s_rmbControlPointCurveIdx = ci_cp;
+      }
+    }
 
     // 右键拖拽质点: 通过keybind检查（默认右键 → rmb_drag_particle）
     // 仅线框隐藏时生效(线框可见时用于绘制曲线)
@@ -1552,8 +1605,8 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
         }
       }
     }
-    // 线框可见时同时可以绘制曲线
-    if (g_overlay.visible && v.dimsLoaded &&
+    // 线框可见时同时可以绘制曲线 (但右键在控制点上时不绘制)
+    if (g_overlay.visible && v.dimsLoaded && !s_rmbOnControlPoint &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
       g_overlay.isDrawing = true;
       g_overlay.drawPoints.clear();
@@ -1708,7 +1761,13 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
       float moveDist = releaseMoveDist;
       if (pressDur < 0.3 && moveDist < g_config.dragThreshold && !wasDragged &&
           !g_overlay.isDrawing) {
+        // 设置控制点信息到全局变量（供右键菜单使用）
+        extern int g_contextMenuCtrlPtCurve;
+        g_contextMenuCtrlPtCurve =
+            s_rmbOnControlPoint ? s_rmbControlPointCurveIdx : -1;
+
         // 通过keybind判断右键单击的所有操作（允许一个按键触发多个操作）
+        {
         int rmbMods = getCurrentMods();
         auto rmbActions =
             keybinds().findActions(BindInputType::Mouse, 1, rmbMods);
@@ -1759,6 +1818,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           g_contextMenuX = (float)cursorPos.x;
           g_contextMenuY = (float)cursorPos.y;
         }
+        } // end block
       }
     }
   }
@@ -1963,29 +2023,51 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           // 双击：撤销第一次单击的滚轮模式切换，取消toast，改为切换全屏
           toggleWheelMode();
           v.pendingWheelToast = false;
-          v.videoFullscreen = !v.videoFullscreen;
           if (v.isMusic) {
             // 音乐模式双击：由插件处理（通过 broadcastInputEvent）
-            // 撤回 videoFullscreen，插件会自行管理
-            v.videoFullscreen = !v.videoFullscreen;
-          } else if (v.videoFullscreen) {
-            v.savedScale = v.scale;
-            v.savedOffsetX = v.offsetX;
-            v.savedOffsetY = v.offsetY;
-            v.scale = 1.0f;
-            v.offsetY = 0;
-            if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-              float maxW = v.screenW, maxH = v.screenH;
-              float ratio =
-                  std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
-              v.baseW = (float)v.currentNaturalW * ratio;
-              v.baseH = (float)v.currentNaturalH * ratio;
-            }
           } else {
-            v.scale = v.savedScale;
-            v.offsetX = v.savedOffsetX;
-            v.offsetY = v.savedOffsetY;
-            v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+            // 三态循环：当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
+            if (v.displayMode == 0) {
+              // 当前尺寸 → 全屏：保存状态
+              v.savedScale = v.scale;
+              v.savedOffsetX = v.offsetX;
+              v.savedOffsetY = v.offsetY;
+              v.scale = 1.0f;
+              v.offsetY = 0;
+              if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
+                float maxW = v.screenW, maxH = v.screenH;
+                float ratio =
+                    std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
+                v.baseW = (float)v.currentNaturalW * ratio;
+                v.baseH = (float)v.currentNaturalH * ratio;
+              }
+              v.displayMode = 1;
+              v.videoFullscreen = true;
+            } else if (v.displayMode == 1) {
+              // 全屏 → 原始尺寸（超屏则等比缩小）
+              if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
+                v.baseW = (float)v.currentNaturalW;
+                v.baseH = (float)v.currentNaturalH;
+                float maxW = v.screenW * 0.95f;
+                float maxH = v.screenH * 0.82f;
+                if (v.baseW > maxW || v.baseH > maxH) {
+                  float ratio = std::min(maxW / v.baseW, maxH / v.baseH);
+                  v.baseW *= ratio;
+                  v.baseH *= ratio;
+                }
+              }
+              v.scale = 1.0f;
+              v.displayMode = 2;
+              v.videoFullscreen = true;
+            } else {
+              // 原始尺寸 → 当前尺寸：恢复保存的状态
+              v.scale = v.savedScale;
+              v.offsetX = v.savedOffsetX;
+              v.offsetY = v.savedOffsetY;
+              v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+              v.displayMode = 0;
+              v.videoFullscreen = false;
+            }
           }
           v.targetScale = v.scale;
           v.needsUpdate = true;
@@ -2023,9 +2105,21 @@ void processRawInput() { processRawInputImpl(); }
 void processWin32Input(double curTime) {
   // 在processKeyboard之前记录设置窗口/物理参数窗口状态
   // 因为processKeyboard可能关闭设置窗口，processMouse不应该在同一帧因设置刚关闭而退出
-  bool wasSettingsOpen = isSettingsOpen() || isPhysicsParamsOpen();
+  bool wasSettingsOpen =
+      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
   processKeyboard(curTime);
   processMouse(curTime, wasSettingsOpen);
+
+  // displayMode 0（当前尺寸）时：持续追踪用户的缩放和偏移，
+  // 这样双击循环回到"当前尺寸"时恢复的是最新位置
+  {
+    auto& v = g_viewer;
+    if (v.displayMode == 0) {
+      v.savedScale = v.scale;
+      v.savedOffsetX = v.offsetX;
+      v.savedOffsetY = v.offsetY;
+    }
+  }
 }
 
 #else

@@ -71,6 +71,12 @@ struct GPUPhysicsParams {
   float windWavelength; // 波纹波长(米): 正弦波空间周期
   float windFrequency;  // 波纹频率(Hz): 时间变化速度
   float windTime;       // 当前波纹时间(秒, 累积)
+  // per-curve physics params (最多8条曲线)
+  int curvePhysCount;         // 有效曲线数
+  bool curvePhysActive[8];    // 每条曲线是否有自定义参数
+  float curvePhysSpringK[8];  // per-curve springK_eff
+  float curvePhysDamping[8];  // per-curve damping factor
+  float curvePhysGravity[8];  // per-curve gravity
 };
 
 // ---- GPU引擎状态 ----

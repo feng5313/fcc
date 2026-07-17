@@ -41,10 +41,12 @@ using json = nlohmann::json;
 // Globals
 bool g_contextMenuTriggered = false;
 float g_contextMenuX = 0, g_contextMenuY = 0;
+int g_contextMenuCtrlPtCurve = -1;
 
 // 右键菜单触发时的上下文快照（菜单弹出后 hoverCurveIdx 会失效）
 static int s_menuCurveIdx = -1;      // 触发时悬停的曲线索引
 static ImVec2 s_menuMouseNorm(0, 0); // 触发时的归一化鼠标坐标
+static int s_menuCtrlPtCurve = -1;   // 触发时控制点所属曲线索引(-1=不在控制点上)
 
 static bool s_settingsOpen = false;
 static std::string s_jsonPath;     // fcc.json path
@@ -539,6 +541,13 @@ static ImVec2 s_physicsParamsWinPos(0, 0);
 static ImVec2 s_physicsParamsWinSize(0, 0);
 static bool s_physicsParamsWinValid = false;
 
+// 线框独立物理参数窗口状态 (前向声明, 定义在文件末尾)
+static bool s_curvePhysicsOpen = false;
+static int s_curvePhysicsCurveIdx = -1;
+static ImVec2 s_curvePhysicsWinPos(0, 0);
+static ImVec2 s_curvePhysicsWinSize(0, 0);
+static bool s_curvePhysicsWinValid = false;
+
 void openPhysicsParams() { s_physicsParamsOpen = true; }
 void closePhysicsParams() {
   s_physicsParamsOpen = false;
@@ -580,6 +589,7 @@ void settingsTryOpenContextMenu() {
   if (g_contextMenuTriggered) {
     // 快照右键菜单触发时的上下文（弹出后 hoverCurveIdx 会失效）
     s_menuCurveIdx = g_overlay.hoverCurveIdx;
+    s_menuCtrlPtCurve = g_contextMenuCtrlPtCurve;
     // 用触发时的屏幕坐标计算归一化坐标（粘贴位置基准）
     {
       auto &v = g_viewer;
@@ -597,7 +607,9 @@ void settingsTryOpenContextMenu() {
 }
 
 // Check if any settings UI wants to capture mouse input
-bool settingsConsumesInput() { return s_settingsOpen || s_physicsParamsOpen; }
+bool settingsConsumesInput() {
+  return s_settingsOpen || s_physicsParamsOpen;
+}
 
 // Returns true if context menu popup is currently open
 static bool s_contextMenuOpen = false;
@@ -694,20 +706,51 @@ void renderContextMenu() {
           ImGui::CloseCurrentPopup();
         }
       }
-      if (ImGui::MenuItem(_("适应窗口"), nullptr)) {
-        v.targetScale = 0; // 触发auto-fit
-        v.offsetAnimating = true;
-        v.targetOffsetX = 0;
-        v.targetOffsetY = 0;
+      if (ImGui::MenuItem(_("切换全屏"), nullptr)) {
+        // 和双击切换全屏一样的逻辑
+        v.videoFullscreen = !v.videoFullscreen;
+        if (v.videoFullscreen) {
+          v.displayMode = 1;
+          v.savedScale = v.scale;
+          v.savedOffsetX = v.offsetX;
+          v.savedOffsetY = v.offsetY;
+          v.scale = 1.0f;
+          v.offsetX = 0;
+          v.offsetY = 0;
+          if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
+            float r = std::min(v.screenW / v.currentNaturalW,
+                               v.screenH / v.currentNaturalH);
+            v.baseW = (float)v.currentNaturalW * r;
+            v.baseH = (float)v.currentNaturalH * r;
+          }
+        } else {
+          v.displayMode = 0;
+          v.scale = v.savedScale;
+          v.offsetX = v.savedOffsetX;
+          v.offsetY = v.savedOffsetY;
+          v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+        }
+        v.targetScale = v.scale;
         v.needsUpdate = true;
         ImGui::CloseCurrentPopup();
       }
-      if (ImGui::MenuItem(_("实际像素 1:1"), nullptr)) {
-        v.targetScale = 1.0f;
+      if (ImGui::MenuItem(_("原始尺寸"), nullptr)) {
+        // 缩放100%，1像素=1像素（超屏缩小）
+        v.videoFullscreen = true;
+        v.displayMode = 2;
         v.scale = 1.0f;
-        v.targetOffsetX = 0;
-        v.targetOffsetY = 0;
-        v.offsetAnimating = true;
+        v.targetScale = 1.0f;
+        if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
+          v.baseW = (float)v.currentNaturalW;
+          v.baseH = (float)v.currentNaturalH;
+          float maxW = v.screenW * 0.95f;
+          float maxH = v.screenH * 0.82f;
+          if (v.baseW > maxW || v.baseH > maxH) {
+            float r = std::min(maxW / v.baseW, maxH / v.baseH);
+            v.baseW *= r;
+            v.baseH *= r;
+          }
+        }
         v.needsUpdate = true;
         ImGui::CloseCurrentPopup();
       }
@@ -805,10 +848,25 @@ void renderContextMenu() {
       s_configDirty = true;
       ImGui::CloseCurrentPopup();
     }
-    // 物理参数 (本图专用, 仅线框编辑模式显示)
-    if (g_overlay.visible && ImGui::MenuItem(_("物理参数"), nullptr)) {
-      openPhysicsParams();
-      ImGui::CloseCurrentPopup();
+    // 全图物理参数 (本图专用, 仅线框编辑模式显示)
+    {
+      std::string ipSc = keybinds().shortcutForAction("open_image_physics");
+      if (g_overlay.visible &&
+          ImGui::MenuItem(_("全图物理参数"),
+                          ipSc.empty() ? nullptr : ipSc.c_str())) {
+        openPhysicsParams();
+        ImGui::CloseCurrentPopup();
+      }
+    }
+    // 局部物体参数（仅线框可见且右键点击控制点时可用）
+    {
+      std::string cpSc = keybinds().shortcutForAction("edit_curve_physics");
+      if (g_overlay.visible &&
+          ImGui::MenuItem(_("局部物体参数"), cpSc.empty() ? nullptr : cpSc.c_str(),
+                          false, s_menuCtrlPtCurve >= 0)) {
+        openCurvePhysicsParams(s_menuCtrlPtCurve);
+        ImGui::CloseCurrentPopup();
+      }
     }
     {
       std::string sc = keybinds().shortcutForAction("toggle_overlay");
@@ -921,7 +979,11 @@ void renderContextMenu() {
 
     // ---- 文件操作 ----
     ImGui::Separator();
-    if (ImGui::MenuItem(_("复制文件"), nullptr)) {
+    {
+      std::string sc = keybinds().shortcutForAction("copy_curve");
+      if (sc.empty())
+        sc = "Ctrl+C";
+      if (ImGui::MenuItem(_("复制文件"), sc.c_str())) {
       std::string path = v.images.source(v.images.currentIndex());
       if (!path.empty()) {
         int wlen =
@@ -951,6 +1013,7 @@ void renderContextMenu() {
         }
       }
       ImGui::CloseCurrentPopup();
+      }
     }
     if (!isVid) {
       std::string sc = keybinds().shortcutForAction("save_image");
@@ -1159,7 +1222,7 @@ void renderSettingsWindow() {
     else if (langCode == "zh_HK")
       appName = "風吹吹";
     else
-      appName = "Flow See See";
+      appName = "FCC";
     std::string title = std::string(_("设置")) + " — " + appName + " " +
                         FCC_VERSION_STR + "###SettingsWin";
     ImGui::Begin(title.c_str(), &s_settingsOpen, flags);
@@ -2210,7 +2273,7 @@ const FccPluginApi* fcc_plugin_get_api(void);
         else if (langCode == "zh_HK")
           appName = "風吹吹";
         else
-          appName = "Flow See See";
+          appName = "FCC";
 
         ImGui::Dummy(ImVec2(0, 10));
         ImGui::PushFont(nullptr, 24.0f);
@@ -2316,9 +2379,10 @@ void renderPhysicsParamsWindow() {
              mx <= s_physicsParamsWinPos.x + s_physicsParamsWinSize.x &&
              my >= s_physicsParamsWinPos.y &&
              my <= s_physicsParamsWinPos.y + s_physicsParamsWinSize.y);
-        // 也要排除设置窗口（两者可能同时打开）
+        // 也要排除设置窗口和线框物理参数窗口（多个窗口可能同时打开）
         bool inSettings = isPointInSettingsWindow(mx, my);
-        if (!inWindow && !inSettings) {
+        bool inCurvePhysics = isPointInCurvePhysicsWindow(mx, my);
+        if (!inWindow && !inSettings && !inCurvePhysics) {
           closePhysicsParams();
           s_ppLmbWasDown = lmbDown;
           return;
@@ -2506,6 +2570,188 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = false;
     params.applyToConfig(g_config);
     g_overlay.save(imgPath);
+    v.needsUpdate = true;
+  }
+}
+
+// ============================================================================
+// 线框独立物理参数窗口 (per-curve) — 仿照物理参数窗口
+// ============================================================================
+
+void openCurvePhysicsParams(int curveIdx) {
+  s_curvePhysicsOpen = true;
+  s_curvePhysicsCurveIdx = curveIdx;
+}
+void closeCurvePhysicsParams() {
+  s_curvePhysicsOpen = false;
+  s_curvePhysicsWinValid = false;
+  s_curvePhysicsCurveIdx = -1;
+}
+bool isCurvePhysicsOpen() { return s_curvePhysicsOpen; }
+
+bool getCurvePhysicsWindowRect(float &left, float &top, float &right,
+                               float &bottom) {
+  if (!s_curvePhysicsWinValid)
+    return false;
+  left = s_curvePhysicsWinPos.x;
+  top = s_curvePhysicsWinPos.y;
+  right = s_curvePhysicsWinPos.x + s_curvePhysicsWinSize.x;
+  bottom = s_curvePhysicsWinPos.y + s_curvePhysicsWinSize.y;
+  return true;
+}
+
+bool isPointInCurvePhysicsWindow(float x, float y) {
+  if (!s_curvePhysicsWinValid)
+    return false;
+  return (x >= s_curvePhysicsWinPos.x &&
+          x <= s_curvePhysicsWinPos.x + s_curvePhysicsWinSize.x &&
+          y >= s_curvePhysicsWinPos.y &&
+          y <= s_curvePhysicsWinPos.y + s_curvePhysicsWinSize.y);
+}
+
+void renderCurvePhysicsWindow() {
+  if (!s_curvePhysicsOpen)
+    return;
+
+  auto &v = g_viewer;
+
+  // 点击窗口外部 → 关闭
+  {
+    POINT cp;
+    if (GetCursorPos(&cp)) {
+      bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+      static bool s_cpLmbWasDown = false;
+      if (lmbDown && !s_cpLmbWasDown && s_curvePhysicsWinValid) {
+        float mx = (float)cp.x, my = (float)cp.y;
+        bool inWindow =
+            (mx >= s_curvePhysicsWinPos.x &&
+             mx <= s_curvePhysicsWinPos.x + s_curvePhysicsWinSize.x &&
+             my >= s_curvePhysicsWinPos.y &&
+             my <= s_curvePhysicsWinPos.y + s_curvePhysicsWinSize.y);
+        bool inSettings = isPointInSettingsWindow(mx, my);
+        bool inPhysics = isPointInPhysicsParamsWindow(mx, my);
+        if (!inWindow && !inSettings && !inPhysics) {
+          closeCurvePhysicsParams();
+          s_cpLmbWasDown = lmbDown;
+          return;
+        }
+      }
+      s_cpLmbWasDown = lmbDown;
+    }
+  }
+
+  s_curvePhysicsWinValid = false;
+
+  // 验证曲线索引有效
+  auto &curves = g_overlay.currentCurves();
+  if (s_curvePhysicsCurveIdx < 0 ||
+      s_curvePhysicsCurveIdx >= (int)curves.size()) {
+    closeCurvePhysicsParams();
+    return;
+  }
+
+  auto &curvePhys = curves[s_curvePhysicsCurveIdx].physics;
+
+  float initW = 400.0f;
+  float initH = 320.0f;
+  float imgCX = v.screenW * 0.5f + v.offsetX;
+  float imgCY = v.screenH * 0.5f + v.offsetY;
+  ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(320, 250),
+                                      ImVec2(v.screenW, v.screenH));
+  ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
+                          ImGuiCond_FirstUseEver);
+
+  ImGuiWindowFlags flags =
+      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
+  char title[128];
+  snprintf(title, sizeof(title), "%s #%d###CurvePhysicsWin",
+           _("线框物理参数"), s_curvePhysicsCurveIdx + 1);
+  bool open = s_curvePhysicsOpen;
+  ImGui::Begin(title, &open, flags);
+  s_curvePhysicsOpen = open;
+  if (!s_curvePhysicsOpen) {
+    ImGui::End();
+    s_curvePhysicsWinValid = false;
+    return;
+  }
+
+  s_curvePhysicsWinPos = ImGui::GetWindowPos();
+  s_curvePhysicsWinSize = ImGui::GetWindowSize();
+  s_curvePhysicsWinValid = true;
+
+  static bool s_cpDirty = false;
+
+  float contentW = ImGui::GetWindowContentRegionMax().x -
+                   ImGui::GetWindowContentRegionMin().x;
+  ImGui::PushItemWidth(contentW * 0.5f);
+
+  // 标题提示
+  ImGui::TextDisabled("%s #%d", _("线框"),
+                      s_curvePhysicsCurveIdx + 1);
+
+  ImGui::Separator();
+
+  // 启用开关
+  bool wasActive = curvePhys.active;
+  if (ImGui::Checkbox(_("启用独立物理参数"), &curvePhys.active)) {
+    if (curvePhys.active && !wasActive) {
+      // 首次启用: 从当前全局参数初始化
+      curvePhys.massMult = 1.0f;
+      curvePhys.damping = g_config.sbDamping;
+      curvePhys.stiffness = g_config.sbStiffness;
+      curvePhys.springK = g_config.sbSpringK;
+    }
+    s_cpDirty = true;
+  }
+
+  if (curvePhys.active) {
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("线框物理参数"));
+    if (ImGui::SliderFloat(_("质量系数"), &curvePhys.massMult, -2.0f, 2.0f, "%.1f")) {
+      curvePhys.massMult = roundf(curvePhys.massMult * 10.0f) / 10.0f;
+      s_cpDirty = true;
+    }
+    if (ImGui::SliderFloat(_("阻尼"), &curvePhys.damping, 0.0f, 1.0f, "%.3f"))
+      s_cpDirty = true;
+    if (ImGui::SliderFloat(_("距离刚度"), &curvePhys.stiffness, 0.0f, 1.0f,
+                           "%.2f"))
+      s_cpDirty = true;
+    if (ImGui::SliderFloat(_("弹簧刚度"), &curvePhys.springK, 0.0f, 1.0f,
+                           "%.3f"))
+      s_cpDirty = true;
+  } else {
+    ImGui::Separator();
+    ImGui::TextDisabled("%s", _("未启用独立参数，使用全局/本图设置"));
+  }
+
+  ImGui::PopItemWidth();
+
+  // 按钮
+  ImGui::Separator();
+  if (ImGui::Button(_("清除"), ImVec2(contentW * 0.45f, 0))) {
+    curvePhys.active = false;
+    s_cpDirty = true;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button(_("关闭"), ImVec2(contentW * 0.45f, 0))) {
+    // 先保存再关闭
+    if (s_cpDirty) {
+      s_cpDirty = false;
+      g_overlay.save(g_overlay.currentImage);
+      v.needsUpdate = true;
+    }
+    closeCurvePhysicsParams();
+    ImGui::End();
+    return;
+  }
+
+  ImGui::End();
+
+  // 实时应用变更
+  if (s_cpDirty) {
+    s_cpDirty = false;
+    g_overlay.save(g_overlay.currentImage);
     v.needsUpdate = true;
   }
 }

@@ -61,7 +61,16 @@ bool getPhysicsParamsWindowRect(float &left, float &top, float &right, float &bo
 bool isPhysicsParamsWinValid();
 void renderPhysicsParamsWindow();
 
+// ---- 线框独立物理参数窗口 (per-curve) ----
+void openCurvePhysicsParams(int curveIdx);
+void closeCurvePhysicsParams();
+bool isCurvePhysicsOpen();
+bool isPointInCurvePhysicsWindow(float x, float y);
+bool getCurvePhysicsWindowRect(float &left, float &top, float &right, float &bottom);
+void renderCurvePhysicsWindow();
+
 // External flag: set by input handler when right-click is detected
 // (used to trigger context menu)
 extern bool g_contextMenuTriggered;
 extern float g_contextMenuX, g_contextMenuY;
+extern int g_contextMenuCtrlPtCurve; // 右键菜单触发时控制点所属曲线索引(-1=不在控制点上)

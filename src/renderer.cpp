@@ -321,12 +321,12 @@ void renderFrame() {
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
 
-        // 应用名（中文风吹吹/繁体風吹吹/非中文Flow See See，绿色，字体15）
+        // 应用名（中文风吹吹/繁体風吹吹/非中文FCC，绿色，字体15）
         std::string code = I18n::instance().currentLanguageCode();
         const char* appName;
         if (code == "zh_CN") appName = "风吹吹";
         else if (code == "zh_HK") appName = "風吹吹";
-        else appName = "Flow See See";
+        else appName = "FCC";
 
         // 版本号（蓝色，字体12）
         const char* ver = FCC_VERSION_STR;
@@ -428,6 +428,9 @@ void renderFrame() {
 
     // 物理参数窗口 (per-image)
     renderPhysicsParamsWindow();
+
+    // 线框独立物理参数窗口 (per-curve)
+    renderCurvePhysicsWindow();
 
     // 音量持久化：运行时音量变化 → 异步保存到 fcc.json（避免每帧写文件）
     if (g_viewer.videoVolume != g_config.mediaVolume) {

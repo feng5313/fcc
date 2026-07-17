@@ -147,6 +147,8 @@ void KeyBindSystem::initDefaults() {
       {"redo", "重做操作", "编辑", false},
       {"delete_curve", "删除选中曲线", "编辑", false},
       {"delete_all_curves", "删除所有曲线", "编辑", false},
+      {"edit_curve_physics", "鼠标在控制点上时打开局部物体参数", "编辑", false},
+      {"open_image_physics", "打开全图物理参数", "编辑", false},
       {"delete_file", "移动当前文件到回收站", "编辑", false},
 
       // Display
@@ -245,6 +247,10 @@ void KeyBindSystem::initDefaults() {
       {BindInputType::Keyboard, GLFW_KEY_D, BIND_MOD_NONE, "delete_curve", "D"},
       {BindInputType::Keyboard, GLFW_KEY_D, BIND_MOD_SHIFT, "delete_all_curves",
        "Shift+D"},
+      {BindInputType::Keyboard, GLFW_KEY_E, BIND_MOD_NONE, "edit_curve_physics",
+       "E"},
+      {BindInputType::Keyboard, GLFW_KEY_T, BIND_MOD_NONE, "open_image_physics",
+       "T"},
       {BindInputType::Keyboard, GLFW_KEY_DELETE, BIND_MOD_NONE, "delete_file",
        "Del"},
 

@@ -17,6 +17,7 @@
 // 渲染: NDC = physMeters / sbScale, 直接写入顶点缓冲
 // ============================================================================
 
+#include "curve.h" // CurvePhysicsParams
 #include "imgui.h"
 #include <cmath>
 #include <cstdint>
@@ -29,6 +30,7 @@ struct SoftBodyCurve {
   ImVec2 centroid;
   float radiusX = 0, radiusY = 0;
   ImVec2 centerNDC;
+  CurvePhysicsParams physics; // 线框独立物理参数
 };
 
 // ---- 质点状态 (物理坐标=米, SI单位) ----
@@ -57,6 +59,7 @@ struct SBParticle {
 struct SBConstraint {
   int p0, p1;
   float restLength; // 静止距离(米)
+  float kCorr;      // 预计算的PBD刚度修正因子(rebuild时计算)
 };
 
 // ============================================================================

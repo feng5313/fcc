@@ -47,9 +47,19 @@ cbuffer CB : register(b0) {
     float4 p6;   // domeCount, curveDamping, imgAspect, stepIndex(0=first substep)
     float4 p7;   // windForceX, windForceY, windActive, pad
     float4 p8;   // windWavelength, windFrequency, windTime, pad
+    // per-curve physics: up to 8 curves [springK_eff, damping, gravity, active]
+    float4 cp0;  // curve 0: springK_eff, damping, gravity, active(1=use)
+    float4 cp1;  // curve 1
+    float4 cp2;  // curve 2
+    float4 cp3;  // curve 3
+    float4 cp4;  // curve 4
+    float4 cp5;  // curve 5
+    float4 cp6;  // curve 6
+    float4 cp7;  // curve 7
 };
 RWStructuredBuffer<float4> bufPos  : register(u0); // xy=pos, z=bf, w=invMass
 RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
+StructuredBuffer<int> bufCurveIdx : register(t2);  // per-particle curveIdx
 
 // ---- Perlin 2D 噪声 (GPU实现, 波峰位置随机化) ----
 float2 hash22(float2 p) {
@@ -81,10 +91,24 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float mass = 1.0 / pos.w;
     float scale = p5.y; // sbScale
 
+    // 查找per-curve物理参数
+    int curveIdx = bufCurveIdx[idx];
+    float4 cp = float4(-1,-1,-1,-1); // inactive
+    if (curveIdx == 0) cp = cp0;
+    else if (curveIdx == 1) cp = cp1;
+    else if (curveIdx == 2) cp = cp2;
+    else if (curveIdx == 3) cp = cp3;
+    else if (curveIdx == 4) cp = cp4;
+    else if (curveIdx == 5) cp = cp5;
+    else if (curveIdx == 6) cp = cp6;
+    else if (curveIdx == 7) cp = cp7;
+    bool hasCurvePhys = (cp.w > 0.5);
+
     // 混合模式: 曲线和全图布料有各自的damping
     int mode = (int)(p3.x + 0.5);  // 0=curve, 1=cloth-only, 2=hybrid
     float dampFactor = p0.y;  // 默认=全图布料damping
     if (mode == 2 && bf > 0.0) dampFactor = p6.y;  // 曲线damping
+    if (hasCurvePhys) dampFactor = cp.y;  // per-curve damping override
 
     // Verlet velocity with damping
     float2 vel = (pos.xy - prev.xy) * dampFactor;
@@ -100,9 +124,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float dragEff2 = p1.x * realBf;
         if (isCurve) {
             // 曲线内: 弹簧+重力, 统一刚度, 穹顶不参与物理
-            float kCurve = p5.z;
-            float g = p5.w;  // curveGravity
-            float dragEff2 = p1.x * realBf;
+            float kCurve = hasCurvePhys ? cp.x : p5.z;
+            float g = hasCurvePhys ? cp.z : p5.w;  // curveGravity
             acc.x = -kCurve * (pos.x - restXY.x) / mass - p1.y * dragEff2;
             acc.y = -kCurve * (pos.y - restXY.y) / mass + g - p1.z * dragEff2;
         } else {
@@ -116,12 +139,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
         acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
         acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
     } else {
-        // 曲线模式: 弹簧+重力+拖拽惯性, 统一刚度
-        // 穹顶不参与物理力计算, 只影响渲染z高度
-        float g = p0.z;
+        // 曲线模式: 弹簧+重力+拖拽惯性
+        float kUse = hasCurvePhys ? cp.x : k;
+        float gUse = hasCurvePhys ? cp.z : p0.z;
         float dragEff = p1.x * bf;
-        acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff;
-        acc.y = -k * (pos.y - restXY.y) / mass + g - p1.z * dragEff;
+        acc.x = -kUse * (pos.x - restXY.x) / mass - p1.y * dragEff;
+        acc.y = -kUse * (pos.y - restXY.y) / mass + gUse - p1.z * dragEff;
     }
     // ================================================================
     // 微风力 — 持续力, 每个substep都施加
@@ -434,22 +457,26 @@ void main(uint3 tid : SV_DispatchThreadID) {
 static const char *kCS_RenderBilinear = R"HLSL(
 cbuffer CB : register(b0) {
     float4 p0; float4 p1; float4 p2; float4 p3;
+    float4 p4; float4 p5;
 };
 StructuredBuffer<float4> bufPos  : register(t0);
 StructuredBuffer<float4> bufPrev : register(t1);
 StructuredBuffer<float>  bufDomeZ : register(t2); // 预计算z, rebuild时上传
 RWStructuredBuffer<float4> outPos : register(u0);
 
-float2 getNDC(float4 pos, float4 prev, float invScale, float gravity, float springK) {
+float2 getNDC(float4 pos, float4 prev, float invScale, float gravity, float springK,
+              float curveGravity, float curveSpringK) {
     float restNx = prev.z * invScale;
     float restNy = prev.w * invScale;
     if (pos.w <= 0.0) return float2(restNx, restNy);
     float physNx = pos.x * invScale;
-    // 重力补偿: 减去稳态下垂偏移 g*mass/k
     float physNy = pos.y * invScale;
-    if (springK > 1e-8) {
+    // 重力补偿: 曲线粒子(bf>0)用curveGravity/curveSpringK, 全图布料(bf<0)用gravity/springK
+    float g = (pos.z > 0.0) ? curveGravity : gravity;
+    float k = (pos.z > 0.0) ? curveSpringK : springK;
+    if (k > 1e-8) {
         float mass = 1.0 / pos.w;
-        float gravOffsetY = gravity * mass / springK;
+        float gravOffsetY = g * mass / k;
         physNy = (pos.y - gravOffsetY) * invScale;
     }
     float bf = abs(pos.z);
@@ -485,10 +512,10 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float w01 = (1.0-tx)*ty;
     float w11 = tx*ty;
 
-    float2 n00 = getNDC(bufPos[i00], bufPrev[i00], invScale, p0.z, p0.w);
-    float2 n10 = getNDC(bufPos[i10], bufPrev[i10], invScale, p0.z, p0.w);
-    float2 n01 = getNDC(bufPos[i01], bufPrev[i01], invScale, p0.z, p0.w);
-    float2 n11 = getNDC(bufPos[i11], bufPrev[i11], invScale, p0.z, p0.w);
+    float2 n00 = getNDC(bufPos[i00], bufPrev[i00], invScale, p0.z, p0.w, p5.z, p5.w);
+    float2 n10 = getNDC(bufPos[i10], bufPrev[i10], invScale, p0.z, p0.w, p5.z, p5.w);
+    float2 n01 = getNDC(bufPos[i01], bufPrev[i01], invScale, p0.z, p0.w, p5.z, p5.w);
+    float2 n11 = getNDC(bufPos[i11], bufPrev[i11], invScale, p0.z, p0.w, p5.z, p5.w);
 
     float ndcX = n00.x*w00 + n10.x*w10 + n01.x*w01 + n11.x*w11;
     float ndcY = n00.y*w00 + n10.y*w10 + n01.y*w01 + n11.y*w11;
@@ -529,6 +556,9 @@ static ID3D11ShaderResourceView *s_srvDome = nullptr;
 static int s_domeCount = 0;
 static ID3D11Buffer *s_bufDomeZ = nullptr;
 static ID3D11ShaderResourceView *s_srvDomeZ = nullptr;
+// per-particle curveIdx buffer
+static ID3D11Buffer *s_bufCurveIdx = nullptr;
+static ID3D11ShaderResourceView *s_srvCurveIdx = nullptr;
 
 static ID3D11Buffer *s_cbufParams = nullptr;
 static ID3D11Buffer *s_cbufPBD = nullptr;
@@ -615,7 +645,7 @@ bool initGPU() {
   cbd.Usage = D3D11_USAGE_DYNAMIC;
   cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
   cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-  cbd.ByteWidth = 144; // 9 float4 (p0~p8)
+  cbd.ByteWidth = 272; // 17 float4 (p0~p8 + cp0~cp7)
   g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufParams);
   cbd.ByteWidth =
       32; // CBPBD: kcorr, maxStretchSB, maxStretchCloth, start, count + pad
@@ -709,6 +739,29 @@ void uploadParticles(const GPUParticleInit *particles, int count, int gridDiv,
   g_dx11.context->UpdateSubresource(s_bufPos, 0, nullptr, posData.data(), 0, 0);
   g_dx11.context->UpdateSubresource(s_bufPrev, 0, nullptr, prevData.data(), 0,
                                     0);
+
+  // 上传per-particle curveIdx
+  {
+    int curveIdxCount = std::max(uploadCount, 1);
+    if (!s_bufCurveIdx) {
+      s_bufCurveIdx = createSB(curveIdxCount, 4);
+      s_srvCurveIdx = createSRV(s_bufCurveIdx);
+    } else {
+      D3D11_BUFFER_DESC bd;
+      s_bufCurveIdx->GetDesc(&bd);
+      if ((int)bd.ByteWidth / 4 < curveIdxCount) {
+        if (s_bufCurveIdx) { s_bufCurveIdx->Release(); s_bufCurveIdx = nullptr; }
+        if (s_srvCurveIdx) { s_srvCurveIdx->Release(); s_srvCurveIdx = nullptr; }
+        s_bufCurveIdx = createSB(curveIdxCount, 4);
+        s_srvCurveIdx = createSRV(s_bufCurveIdx);
+      }
+    }
+    std::vector<int> curveIdxData(curveIdxCount, -1);
+    for (int i = 0; i < count && i < curveIdxCount; i++)
+      curveIdxData[i] = particles[i].curveIdx;
+    g_dx11.context->UpdateSubresource(s_bufCurveIdx, 0, nullptr,
+                                      curveIdxData.data(), 0, 0);
+  }
 
   g_gpuState.gridDiv = gridDiv;
   g_gpuState.physDiv = fullMeshMode ? physDiv : gridDiv;
@@ -897,6 +950,7 @@ void stepPhysics(const GPUPhysicsParams &params) {
   // 上传参数
   struct CB {
     float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4], p7[4], p8[4];
+    float cp0[4], cp1[4], cp2[4], cp3[4], cp4[4], cp5[4], cp6[4], cp7[4];
   } cb;
   cb.p0[0] = params.dt2;
   cb.p0[1] = params.damping;
@@ -935,6 +989,23 @@ void stepPhysics(const GPUPhysicsParams &params) {
   cb.p8[2] = params.windTime;
   cb.p8[3] = 0;
 
+  // per-curve physics params (cp0~cp7)
+  {
+    float *cps[] = {cb.cp0, cb.cp1, cb.cp2, cb.cp3,
+                    cb.cp4, cb.cp5, cb.cp6, cb.cp7};
+    for (int i = 0; i < 8; i++) {
+      if (i < params.curvePhysCount && params.curvePhysActive[i]) {
+        cps[i][0] = params.curvePhysSpringK[i]; // springK_eff
+        cps[i][1] = params.curvePhysDamping[i]; // damping factor
+        cps[i][2] = params.curvePhysGravity[i]; // gravity
+        cps[i][3] = 1.0f; // active
+      } else {
+        cps[i][0] = cps[i][1] = cps[i][2] = 0.0f;
+        cps[i][3] = -1.0f; // inactive
+      }
+    }
+  }
+
   float kcorr = 1.0f - powf(1.0f - params.stiffness,
                             1.0f / std::max(1, params.iterations));
   float kcorrCurve = 1.0f - powf(1.0f - params.curveStiffness,
@@ -960,8 +1031,14 @@ void stepPhysics(const GPUPhysicsParams &params) {
       ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
       ID3D11UnorderedAccessView *uavs2[] = {s_uavPos, s_uavPrev};
       ctx->CSSetUnorderedAccessViews(0, 2, uavs2, nullptr);
+      // Bind curveIdx SRV at register t2
+      ID3D11ShaderResourceView *srvCurveIdx = s_srvCurveIdx;
+      if (srvCurveIdx)
+        ctx->CSSetShaderResources(2, 1, &srvCurveIdx);
       ctx->Dispatch((params.particleCount + 63) / 64, 1, 1);
       ctx->CSSetUnorderedAccessViews(0, 2, nullUAVs2, nullptr);
+      ID3D11ShaderResourceView *nullSRV = nullptr;
+      ctx->CSSetShaderResources(2, 1, &nullSRV);
 
       // === PBD ===
       for (int iter = 0; iter < params.iterations; iter++) {
@@ -1052,6 +1129,8 @@ void shutdownGPU() {
   REL(s_srvRender);
   REL(s_srvDome);
   REL(s_srvDomeZ);
+  REL(s_bufCurveIdx);
+  REL(s_srvCurveIdx);
   REL(s_cbufParams);
   REL(s_cbufPBD);
   if (s_stagingBuf) {

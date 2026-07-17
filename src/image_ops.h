@@ -29,6 +29,10 @@ void getZoomAnchor(double& outX, double& outY);
 /// 切换滚轮模式（缩放↔切图）
 void toggleWheelMode();
 
+/// 退出全屏/原始尺寸模式，切换到"当前尺寸"模式（displayMode→0）
+/// 保存当前位置和缩放作为恢复点。在拖拽/缩放交互时调用。
+void breakDisplayMode();
+
 // 旋转操作
 void smoothRotateTo(float newRot);
 void rotateBy90(float delta);

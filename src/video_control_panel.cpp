@@ -263,6 +263,7 @@ static void toggleFS(){
     auto& v=g_viewer;
     v.videoFullscreen=!v.videoFullscreen;
     if(v.videoFullscreen){
+        v.displayMode=1;
         v.savedScale=v.scale;v.savedOffsetX=v.offsetX;v.savedOffsetY=v.offsetY;
         v.scale=1.0f;v.offsetX=0;v.offsetY=0;
         if(v.currentNaturalW>0&&v.currentNaturalH>0){
@@ -270,6 +271,7 @@ static void toggleFS(){
             v.baseW=(float)v.currentNaturalW*r;v.baseH=(float)v.currentNaturalH*r;
         }
     }else{
+        v.displayMode=0;
         v.scale=v.savedScale;v.offsetX=v.savedOffsetX;v.offsetY=v.savedOffsetY;
         v.calcBaseSize(v.currentNaturalW,v.currentNaturalH);
     }
@@ -452,7 +454,7 @@ bool renderVideoControlPanel() {
     const char* appName;
     if (langCode == "zh_CN") appName = "风吹吹";
     else if (langCode == "zh_HK") appName = "風吹吹";
-    else appName = "Flow See See";
+    else appName = "FCC";
     const char* appVer = FCC_VERSION_STR;
 
     // 计算应用名+版本号宽度

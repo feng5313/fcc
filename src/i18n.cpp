@@ -113,6 +113,8 @@ void I18n::initDefaults() {
     t["删除曲线"] = "删除线框";
     t["删除选中曲线"] = "删除选中线框";
     t["删除所有曲线"] = "删除所有线框";
+    t["鼠标在控制点上时打开局部物体参数"] = "鼠标在控制点上时打开局部物体参数";
+    t["打开全图物理参数"] = "打开全图物理参数";
     t["已复制曲线"] = "已复制线框";
     t["已剪切曲线"] = "已剪切线框";
     t["已粘贴曲线"] = "已粘贴线框";
@@ -122,10 +124,21 @@ void I18n::initDefaults() {
     t["无曲线可剪切"] = "无线框可剪切";
     // 物理参数面板 (zh_CN)
     t["物理参数"] = "物理参数";
+    t["全图物理参数"] = "全图物理参数";
     t["当前图片"] = "当前图片";
     t["重置为全局默认"] = "重置为全局默认";
     t["清除本图参数"] = "清除本图参数";
     t["右键交互"] = "右键交互";
+    // 线框独立物理参数窗口
+    t["线框物理参数"] = "线框物理参数";
+    t["局部物体参数"] = "局部物体参数";
+    t["线框"] = "线框";
+    t["启用独立物理参数"] = "启用独立物理参数";
+    t["质量系数"] = "质量系数";
+    t["阻尼"] = "阻尼";
+    t["距离刚度"] = "距离刚度";
+    t["清除"] = "清除";
+    t["未启用独立参数，使用全局/本图设置"] = "未启用独立参数，使用全局/本图设置";
   }
 
   // Helper macro for concise translation tables
@@ -160,10 +173,21 @@ void I18n::initDefaults() {
     t["已添加曲线"] = "Curve added";
     // 物理参数面板
     t["物理参数"] = "Physics Parameters";
+    t["全图物理参数"] = "Global Physics";
     t["当前图片"] = "Current image";
     t["重置为全局默认"] = "Reset to global default";
     t["清除本图参数"] = "Clear per-image params";
     t["右键交互"] = "Right-click interaction";
+    // 线框独立物理参数窗口
+    t["线框物理参数"] = "Curve Physics";
+    t["局部物体参数"] = "Local Object Params";
+    t["线框"] = "Curve";
+    t["启用独立物理参数"] = "Enable independent physics";
+    t["质量系数"] = "Mass factor";
+    t["阻尼"] = "Damping";
+    t["距离刚度"] = "Distance stiffness";
+    t["清除"] = "Clear";
+    t["未启用独立参数，使用全局/本图设置"] = "Independent params disabled, using global/per-image settings";
     t["无图片可保存"] = "No image to save";
     t["解码失败"] = "Decode failed";
     t["驻留模式: 开"] = "Resident: On";
@@ -210,8 +234,8 @@ void I18n::initDefaults() {
     t["逆时针旋转90°"] = "Rotate CCW 90°";
     t["放大"] = "Zoom In";
     t["缩小"] = "Zoom Out";
-    t["适应窗口"] = "Fit to Window";
-    t["实际像素 1:1"] = "Actual Pixels 1:1";
+    t["切换全屏"] = "Toggle Fullscreen";
+    t["原始尺寸"] = "Original Size";
     t["视频控制"] = "Video Controls";
     t["播放"] = "Play";
     t["暂停"] = "Pause";
@@ -409,6 +433,7 @@ void I18n::initDefaults() {
     t["逆时针旋转90度-Ctrl方向键左"] = "Rotate 90° counter-clockwise";
     t["另存为/格式转换"] = "Save as / convert format";
     t["复制曲线/文件到剪贴板"] = "Copy curve/file to clipboard";
+    t["复制曲线"] = "Copy curve";
     t["剪切曲线"] = "Cut curve";
     t["粘贴曲线"] = "Paste curve";
     t["撤销操作"] = "Undo";
@@ -416,6 +441,8 @@ void I18n::initDefaults() {
     t["删除选中曲线"] = "Delete selected curve (D)";
     t["删除曲线"] = "Delete Curve";
     t["删除所有曲线"] = "Delete all curves";
+    t["鼠标在控制点上时打开局部物体参数"] = "Open local object params (hover over control point)";
+    t["打开全图物理参数"] = "Open global physics params";
     t["移动当前文件到回收站"] = "Move file to recycle bin (Delete)";
     t["切换曲线覆盖层显示"] = "Toggle curve overlay (B)";
     t["切换微风效果"] = "Toggle wind effect (W)";
@@ -532,10 +559,21 @@ void I18n::initDefaults() {
     t["已添加曲线"] = "曲線を追加しました";
     // 物理参数面板
     t["物理参数"] = "物理パラメータ";
+    t["全图物理参数"] = "全体物理パラメータ";
     t["当前图片"] = "現在の画像";
     t["重置为全局默认"] = "グローバル既定値にリセット";
     t["清除本图参数"] = "この画像のパラメータをクリア";
     t["右键交互"] = "右クリック操作";
+    // 线框独立物理参数窗口
+    t["线框物理参数"] = "曲線物理パラメータ";
+    t["局部物体参数"] = "ローカル物体パラメータ";
+    t["线框"] = "曲線";
+    t["启用独立物理参数"] = "独立物理パラメータを有効化";
+    t["质量系数"] = "質量係数";
+    t["阻尼"] = "ダンピング";
+    t["距离刚度"] = "距離剛性";
+    t["清除"] = "クリア";
+    t["未启用独立参数，使用全局/本图设置"] = "独立パラメータ無効、グローバル/画像設定を使用";
     t["无图片可保存"] = "保存する画像がありません";
     t["解码失败"] = "デコード失敗";
     t["驻留模式: 开"] = "常駐: オン";
@@ -576,8 +614,8 @@ void I18n::initDefaults() {
     t["逆时针旋转90°"] = "反時計回り90°";
     t["放大"] = "拡大";
     t["缩小"] = "縮小";
-    t["适应窗口"] = "ウィンドウに合わせる";
-    t["实际像素 1:1"] = "実際のサイズ 1:1";
+    t["切换全屏"] = "フルスクリーン切替";
+    t["原始尺寸"] = "元のサイズ";
     t["视频控制"] = "動画コントロール";
     t["播放"] = "再生";
     t["暂停"] = "一時停止";
@@ -811,6 +849,7 @@ void I18n::initDefaults() {
     t["应用"] = "適用";
     t["另存为/格式转换"] = "名前を付けて保存";
     t["复制曲线/文件到剪贴板"] = "カーブ/ファイルcopy";
+    t["复制曲线"] = "カーブコピー";
     t["媒体键：前进5秒"] = "メディア: 5秒早送り";
     t["媒体键：后退5秒"] = "メディア: 5秒戻し";
     t["媒体键：播放/暂停"] = "メディア: 再生/一時停止";
@@ -832,6 +871,8 @@ void I18n::initDefaults() {
     t["切换曲线覆盖层显示"] = "カーブoverlay切替";
     t["切换布料物理开关"] = "ソフト物理切替";
     t["删除所有曲线"] = "全カーブ削除";
+    t["鼠标在控制点上时打开局部物体参数"] = "制御点上でローカル物体パラメータを開く";
+    t["打开全图物理参数"] = "全体物理パラメータを開く";
     t["删除选中曲线"] = "カーブ削除";
     t["删除曲线"] = "カーブ削除";
     t["剪切曲线"] = "カーブ切取";
@@ -893,10 +934,21 @@ void I18n::initDefaults() {
     t["已添加曲线"] = "Courbe ajoutée";
     // Panneau de paramètres physiques
     t["物理参数"] = "Paramètres physiques";
+    t["全图物理参数"] = "Paramètres physiques globaux";
     t["当前图片"] = "Image actuelle";
     t["重置为全局默认"] = "Réinitialiser aux valeurs globales";
     t["清除本图参数"] = "Effacer les paramètres de cette image";
     t["右键交互"] = "Interaction clic droit";
+    // 线框独立物理参数窗口
+    t["线框物理参数"] = "Physique de courbe";
+    t["局部物体参数"] = "Paramètres objet local";
+    t["线框"] = "Courbe";
+    t["启用独立物理参数"] = "Activer physique indépendante";
+    t["质量系数"] = "Facteur de masse";
+    t["阻尼"] = "Amortissement";
+    t["距离刚度"] = "Rigidité distance";
+    t["清除"] = "Effacer";
+    t["未启用独立参数，使用全局/本图设置"] = "Paramètres indépendants désactivés, utilisation des paramètres globaux/image";
     t["无图片可保存"] = "Aucune image à enregistrer";
     t["解码失败"] = "Échec du décodage";
     t["驻留模式: 开"] = "Résident: Activé";
@@ -937,8 +989,8 @@ void I18n::initDefaults() {
     t["逆时针旋转90°"] = "Rotation anti-horaire 90°";
     t["放大"] = "Agrandir";
     t["缩小"] = "Réduire";
-    t["适应窗口"] = "Ajuster à la fenêtre";
-    t["实际像素 1:1"] = "Pixels réels 1:1";
+    t["切换全屏"] = "Plein écran";
+    t["原始尺寸"] = "Taille d'origine";
     t["视频控制"] = "Contrôles vidéo";
     t["播放"] = "Lire";
     t["暂停"] = "Pause";
@@ -1170,6 +1222,7 @@ void I18n::initDefaults() {
     t["应用"] = "Appliquer";
     t["另存为/格式转换"] = "Enregistrer sous";
     t["复制曲线/文件到剪贴板"] = "Copier courbe/fichier";
+    t["复制曲线"] = "Copier courbe";
     t["媒体键：前进5秒"] = "Media: +5s";
     t["媒体键：后退5秒"] = "Media: -5s";
     t["媒体键：播放/暂停"] = "Media: Lecture/Pause";
@@ -1197,6 +1250,8 @@ void I18n::initDefaults() {
     t["切换布料物理开关"] = "Basculer corps mou";
     t["切换驻留模式"] = "Mode resident (S)";
     t["删除所有曲线"] = "Suppr. toutes courbes";
+    t["鼠标在控制点上时打开局部物体参数"] = "Ouvrir paramètres objet local (sur point de contrôle)";
+    t["打开全图物理参数"] = "Ouvrir paramètres physiques globaux";
     t["删除选中曲线"] = "Suppr. courbe (D)";
     t["删除曲线"] = "Supprimer courbe";
     t["剪切曲线"] = "Couper courbe";
@@ -1261,10 +1316,21 @@ void I18n::initDefaults() {
     t["已添加曲线"] = "Kurve hinzugefügt";
     // Physik-Parameter Panel
     t["物理参数"] = "Physikparameter";
+    t["全图物理参数"] = "Globale Physikparameter";
     t["当前图片"] = "Aktuelles Bild";
     t["重置为全局默认"] = "Auf globale Standardwerte zurücksetzen";
     t["清除本图参数"] = "Bildspezifische Parameter löschen";
     t["右键交互"] = "Rechtsklick-Interaktion";
+    // 线框独立物理参数窗口
+    t["线框物理参数"] = "Kurvenphysik";
+    t["局部物体参数"] = "Lokale Objektparameter";
+    t["线框"] = "Kurve";
+    t["启用独立物理参数"] = "Unabhängige Physik aktivieren";
+    t["质量系数"] = "Massenfaktor";
+    t["阻尼"] = "Dämpfung";
+    t["距离刚度"] = "Abstandssteifigkeit";
+    t["清除"] = "Löschen";
+    t["未启用独立参数，使用全局/本图设置"] = "Unabhängige Parameter deaktiviert, globale/bildspezifische Einstellungen verwendet";
     t["无图片可保存"] = "Kein Bild zu speichern";
     t["解码失败"] = "Dekodierung fehlgeschlagen";
     t["驻留模式: 开"] = "Verweilmodus: An";
@@ -1305,8 +1371,8 @@ void I18n::initDefaults() {
     t["逆时针旋转90°"] = "Gegen Uhrzeiger 90°";
     t["放大"] = "Vergrößern";
     t["缩小"] = "Verkleinern";
-    t["适应窗口"] = "An Fenster anpassen";
-    t["实际像素 1:1"] = "Tatsächliche Pixel 1:1";
+    t["切换全屏"] = "Vollbild umschalten";
+    t["原始尺寸"] = "Originalgröße";
     t["视频控制"] = "Video-Steuerelemente";
     t["播放"] = "Wiedergabe";
     t["暂停"] = "Pause";
@@ -1538,6 +1604,7 @@ void I18n::initDefaults() {
     t["应用"] = "Anwenden";
     t["另存为/格式转换"] = "Speichern unter";
     t["复制曲线/文件到剪贴板"] = "Kurve/Datei kopieren";
+    t["复制曲线"] = "Kurve kopieren";
     t["媒体键：前进5秒"] = "Media: +5s";
     t["媒体键：后退5秒"] = "Media: -5s";
     t["媒体键：播放/暂停"] = "Media: Play/Pause";
@@ -1565,6 +1632,8 @@ void I18n::initDefaults() {
     t["切换布料物理开关"] = "Weichkoerper umsch.";
     t["切换驻留模式"] = "Verweilmodus (S)";
     t["删除所有曲线"] = "Alle Kurven loesch.";
+    t["鼠标在控制点上时打开局部物体参数"] = "Lokale Objektparameter öffnen (auf Kontrollpunkt)";
+    t["打开全图物理参数"] = "Globale Physikparameter öffnen";
     t["删除选中曲线"] = "Kurve loesch. (D)";
     t["删除曲线"] = "Kurve löschen";
     t["剪切曲线"] = "Kurve ausschneiden";
@@ -1629,10 +1698,21 @@ void I18n::initDefaults() {
     t["已添加曲线"] = "Curva añadida";
     // Panel de parámetros físicos
     t["物理参数"] = "Parámetros físicos";
+    t["全图物理参数"] = "Parámetros físicos globales";
     t["当前图片"] = "Imagen actual";
     t["重置为全局默认"] = "Restablecer a valores globales";
     t["清除本图参数"] = "Borrar parámetros de esta imagen";
     t["右键交互"] = "Interacción clic derecho";
+    // 线框独立物理参数窗口
+    t["线框物理参数"] = "Física de curva";
+    t["局部物体参数"] = "Parámetros de objeto local";
+    t["线框"] = "Curva";
+    t["启用独立物理参数"] = "Activar física independiente";
+    t["质量系数"] = "Factor de masa";
+    t["阻尼"] = "Amortiguación";
+    t["距离刚度"] = "Rigidez de distancia";
+    t["清除"] = "Borrar";
+    t["未启用独立参数，使用全局/本图设置"] = "Parámetros independientes desactivados, usando ajustes globales/imagen";
     t["无图片可保存"] = "Sin imagen para guardar";
     t["解码失败"] = "Decodificación fallida";
     t["驻留模式: 开"] = "Residente: On";
@@ -1671,8 +1751,8 @@ void I18n::initDefaults() {
     t["逆时针旋转90°"] = "Rotar antihorario 90°";
     t["放大"] = "Ampliar";
     t["缩小"] = "Reducir";
-    t["适应窗口"] = "Ajustar a ventana";
-    t["实际像素 1:1"] = "Píxeles reales 1:1";
+    t["切换全屏"] = "Pantalla completa";
+    t["原始尺寸"] = "Tamaño original";
     t["视频控制"] = "Controles de vídeo";
     t["播放"] = "Reproducir";
     t["暂停"] = "Pausa";
@@ -1905,6 +1985,7 @@ void I18n::initDefaults() {
     t["应用"] = "Aplicar";
     t["另存为/格式转换"] = "Guardar como";
     t["复制曲线/文件到剪贴板"] = "Copiar curva/archivo";
+    t["复制曲线"] = "Copiar curva";
     t["媒体键：前进5秒"] = "Media: +5s";
     t["媒体键：后退5秒"] = "Media: -5s";
     t["媒体键：播放/暂停"] = "Media: Reproducir/Pausa";
@@ -1932,6 +2013,8 @@ void I18n::initDefaults() {
     t["切换布料物理开关"] = "Alternar cuerpo blando";
     t["切换驻留模式"] = "Modo residente (S)";
     t["删除所有曲线"] = "Eliminar todas curvas";
+    t["鼠标在控制点上时打开局部物体参数"] = "Abrir parámetros de objeto local (sobre punto de control)";
+    t["打开全图物理参数"] = "Abrir parámetros físicos globales";
     t["删除选中曲线"] = "Eliminar curva (D)";
     t["删除曲线"] = "Eliminar curva";
     t["剪切曲线"] = "Cortar curva";
@@ -1996,10 +2079,21 @@ void I18n::initDefaults() {
     t["已添加曲线"] = "已新增曲線";
     // 物理參數面板
     t["物理参数"] = "物理參數";
+    t["全图物理参数"] = "全圖物理參數";
     t["当前图片"] = "目前圖片";
     t["重置为全局默认"] = "重設為全域預設";
     t["清除本图参数"] = "清除本圖參數";
     t["右键交互"] = "右鍵互動";
+    // 線框獨立物理參數視窗
+    t["线框物理参数"] = "線框物理參數";
+    t["局部物体参数"] = "局部物件參數";
+    t["线框"] = "線框";
+    t["启用独立物理参数"] = "啟用獨立物理參數";
+    t["质量系数"] = "質量係數";
+    t["阻尼"] = "阻尼";
+    t["距离刚度"] = "距離剛度";
+    t["清除"] = "清除";
+    t["未启用独立参数，使用全局/本图设置"] = "未啟用獨立參數，使用全域/本圖設定";
     t["无图片可保存"] = "無圖片可儲存";
     t["解码失败"] = "解碼失敗";
     t["驻留模式: 开"] = "駐留模式: 開";
@@ -2038,8 +2132,8 @@ void I18n::initDefaults() {
     t["逆时针旋转90°"] = "逆時針旋轉90°";
     t["放大"] = "放大";
     t["缩小"] = "縮小";
-    t["适应窗口"] = "適應視窗";
-    t["实际像素 1:1"] = "實際像素 1:1";
+    t["切换全屏"] = "切換全螢幕";
+    t["原始尺寸"] = "原始尺寸";
     t["视频控制"] = "影片控制";
     t["播放"] = "播放";
     t["暂停"] = "暫停";
@@ -2263,6 +2357,7 @@ void I18n::initDefaults() {
     t["应用"] = "套用";
     t["另存为/格式转换"] = "另存為/格式轉換";
     t["复制曲线/文件到剪贴板"] = "複製曲線/檔案到剪貼簿";
+    t["复制曲线"] = "複製線框";
     t["媒体键：前进5秒"] = "媒體鍵：前進5秒";
     t["媒体键：后退5秒"] = "媒體鍵：後退5秒";
     t["媒体键：播放/暂停"] = "媒體鍵：播放/暫停";
@@ -2286,6 +2381,8 @@ void I18n::initDefaults() {
     t["切换布料物理开关"] = "切換布料物理開關";
     t["切换驻留模式"] = "切換駐留模式";
     t["删除所有曲线"] = "刪除所有線框";
+    t["鼠标在控制点上时打开局部物体参数"] = "滑鼠在控制點上時開啟局部物件參數";
+    t["打开全图物理参数"] = "開啟全圖物理參數";
     t["删除选中曲线"] = "刪除選中線框";
     t["删除曲线"] = "刪除線框";
     t["剪切曲线"] = "剪下線框";

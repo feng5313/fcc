@@ -17,6 +17,7 @@
 #include "renderer.h"
 #include "softbody.h"
 #include "viewer.h"
+#include "settings_ui.h" // isCurvePhysicsOpen
 
 #ifdef FCC_USE_DX11
 #include "softbody_gpu.h"
@@ -333,6 +334,24 @@ void checkSoftBodyRebuild() {
     needRebuild = true;
   if (scaleChanged)
     needRebuild = true;
+
+  // 线框独立物理参数变化检测: 比较当前所有曲线的physics参数快照
+  {
+    static std::string s_lastCurvePhysicsHash;
+    std::string curHash;
+    for (size_t ci = 0; ci < curves.size(); ci++) {
+      const auto &ph = curves[ci].physics;
+      char buf[128];
+      snprintf(buf, sizeof(buf), "%d:%.4f:%.4f:%.4f:%.4f|",
+               ph.active ? 1 : 0, ph.massMult, ph.damping, ph.stiffness,
+               ph.springK);
+      curHash += buf;
+    }
+    if (curHash != s_lastCurvePhysicsHash) {
+      s_lastCurvePhysicsHash = curHash;
+      needRebuild = true;
+    }
+  }
 
   static double s_lastCurveChangeTime = 0;
   static bool s_curveWasDragging = false;
@@ -683,6 +702,20 @@ void updateSoftBody(float dt) {
                  (dt / std::max(1, (int)std::ceil(dt / (1.0f / 60.0f)))));
       }
 
+      // Per-curve独立物理参数: 纳入omega最大值确保Verlet稳定性
+      // massMult改变粒子质量 → omega=sqrt(k/m)变化 → 需要更多substep
+      for (size_t ci = 0; ci < g_softbody.curves.size() && ci < 8; ci++) {
+        if (g_softbody.curves[ci].physics.active) {
+          const auto &cpp = g_softbody.curves[ci].physics;
+          float cEffMult = fabsf(cpp.massMult);
+          if (cEffMult < 0.1f) cEffMult = 0.1f;
+          float cPerMass = fabsf(g_config.sbMass) * cEffMult / gridCells;
+          float cKEff = cpp.springK * cpp.stiffness;
+          float cOmega = sqrtf(cKEff / std::max(cPerMass, 1e-6f));
+          omega = std::max(omega, cOmega);
+        }
+      }
+
       // 自适应子步: Verlet稳定性条件 omega*dt < 2.0, 取1.8留安全裕度
       const float targetDt = 1.0f / 60.0f;
       int SUBSTEPS = std::max(1, (int)std::ceil(dt / targetDt));
@@ -704,7 +737,7 @@ void updateSoftBody(float dt) {
         curveDampingVal = expf(-zetaCurve * omegaCurve * actualDt);
       }
 
-      // 重力: 曲线模式有效, 全图布料/混合模式=0
+      // 重力: 曲线粒子始终有重力, 全图布料模式=0
       // 负质量→浮力: 重力反转(向上)
       float massSign = (g_config.sbMass >= 0.0f) ? 1.0f : -1.0f;
       float grav = g_softbody.fullMeshMode ? 0.0f
@@ -716,7 +749,7 @@ void updateSoftBody(float dt) {
       params.gravity = grav;
       params.springK = clothSpringKScaled * physStiffness;
       params.curveSpringK = g_config.sbSpringK * g_config.sbStiffness;
-      params.curveGravity = grav; // 全图/混合模式下grav=0, 曲线粒子也不受重力
+      params.curveGravity = g_config.sbGravity * massSign; // 曲线粒子始终有重力(含hybrid模式)
       params.curveDamping = g_softbody.hybridMode ? curveDampingVal : damping;
       params.stiffness = physStiffness;
       params.dragInf = physDragInf;
@@ -775,6 +808,38 @@ void updateSoftBody(float dt) {
         if (render::g_backend)
           render::g_backend->setDeformBuffer(nullptr, 0);
       } else {
+        // 填充per-curve物理参数 (GPU shader根据curveIdx查找)
+        {
+          int nCurves = (int)g_softbody.curves.size();
+          params.curvePhysCount = std::min(nCurves, 8);
+          for (int i = 0; i < 8; i++) {
+            if (i < params.curvePhysCount &&
+                g_softbody.curves[i].physics.active) {
+              const auto &cp = g_softbody.curves[i].physics;
+              // 钳制最小质量倍率, 防止近零质量导致数值爆炸
+              float cEffMult = fabsf(cp.massMult);
+              if (cEffMult < 0.1f) cEffMult = 0.1f;
+              float cPerMass = fabsf(g_config.sbMass) * cEffMult / gridCells;
+              float cKEff = cp.springK * cp.stiffness;
+              float cOmega = sqrtf(cKEff / std::max(cPerMass, 1e-6f));
+              float cZeta = std::clamp(cp.damping, 0.0f, 1.0f);
+              float cDamping = expf(-cZeta * cOmega * actualDt);
+              // per-curve重力 = sbGravity * 质量符号
+              // 质量系数通过改变质量影响稳态下垂量(g*mass/k):
+              //   massMult>1 → 质量大 → 下垂大
+              //   massMult<0 → 负质量 → 重力反转 → 上浮
+              float cMassSign = (g_config.sbMass * cp.massMult >= 0.0f) ? 1.0f : -1.0f;
+              float cGrav = g_config.sbGravity * cMassSign;
+              params.curvePhysActive[i] = true;
+              params.curvePhysSpringK[i] = cKEff;
+              params.curvePhysDamping[i] = cDamping;
+              params.curvePhysGravity[i] = cGrav;
+            } else {
+              params.curvePhysActive[i] = false;
+            }
+          }
+        }
+
         sbgpu::stepPhysics(params);
 
         // 交互是一次性的, 步进后清除 (drag每帧重新设置)

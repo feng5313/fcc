@@ -128,6 +128,7 @@ void showImage(int idx) {
             v.isMusic = isMusic;
             v.currentSource = newSource;
             v.videoFullscreen = false;
+            v.displayMode = 0;
             v.needsUpdate = true;
             dbgPrint("[显示图片] MPV插件加载中，媒体初始化已延迟: %s\n", newSource.c_str());
             goto skipVideoInit;
@@ -163,6 +164,7 @@ void showImage(int idx) {
         v.isAnimatedGif = isGif;
         v.isMusic = isMusic;
         v.videoFullscreen = false;
+        v.displayMode = 0;
         v.needsUpdate = true;
         dbgPrint("[显示图片] 媒体 loadFile: %s (music=%d)\n", newSource.c_str(), (int)isMusic);
         // 音乐模式：构建封面图片列表
@@ -220,7 +222,7 @@ void showImage(int idx) {
         v.offsetX = 0;
         v.offsetY = 0;
         v.firstFit = false;
-    } else if (v.videoFullscreen && v.currentNaturalW > 0 && v.currentNaturalH > 0) {
+    } else if (v.displayMode == 1 && v.currentNaturalW > 0 && v.currentNaturalH > 0) {
         // 全屏模式切换图片：按全屏（无margin）重新计算baseW/baseH
         float maxW = v.screenW, maxH = v.screenH;
         float ratio = std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
@@ -230,6 +232,19 @@ void showImage(int idx) {
         v.targetScale = 1.0f;
         v.offsetX = 0;
         v.offsetY = 0;
+    } else if (v.displayMode == 2 && v.currentNaturalW > 0 && v.currentNaturalH > 0) {
+        // 原始尺寸模式切换图片：按原始像素计算（超屏缩小）
+        v.baseW = (float)v.currentNaturalW;
+        v.baseH = (float)v.currentNaturalH;
+        float maxW = v.screenW * 0.95f;
+        float maxH = v.screenH * 0.82f;
+        if (v.baseW > maxW || v.baseH > maxH) {
+            float ratio = std::min(maxW / v.baseW, maxH / v.baseH);
+            v.baseW *= ratio;
+            v.baseH *= ratio;
+        }
+        v.scale = 1.0f;
+        v.targetScale = 1.0f;
     }
     v.targetScale = v.scale;
     v.zoomAnimating = false;
@@ -376,6 +391,7 @@ void smoothZoomTo(float newTarget) {
 
 void applyZoomFactor(float factor) {
     auto& v = g_viewer;
+    breakDisplayMode();
     v.zoomAnimMouseX = v.screenW * 0.5 + v.offsetX;
     v.zoomAnimMouseY = v.screenH * 0.5 + v.offsetY;
 
@@ -393,6 +409,7 @@ void applyZoomFactor(float factor) {
 
 void zoomAtMouse(float factor, double mouseX, double mouseY) {
     auto& v = g_viewer;
+    breakDisplayMode();
 
     // 从实际 scale 出发计算，不用 targetScale（动画可能未到位）
     float raw = v.scale * factor;
@@ -461,6 +478,21 @@ void rotateBy(float delta) {
 }
 
 // ============================================================================
+// 退出全屏/原始尺寸模式 — 用户拖拽或缩放时自动切换到"当前尺寸"
+// ============================================================================
+void breakDisplayMode() {
+    auto& v = g_viewer;
+    if (v.displayMode != 0) {
+        // 保存当前状态（含全屏/原始尺寸下的 baseW/baseH 和 scale/offset）
+        v.savedScale = v.scale;
+        v.savedOffsetX = v.offsetX;
+        v.savedOffsetY = v.offsetY;
+        v.displayMode = 0;
+        v.videoFullscreen = false;
+    }
+}
+
+// ============================================================================
 // 滚轮模式切换
 // ============================================================================
 void toggleWheelMode() {
@@ -515,6 +547,7 @@ void tryCompletePendingVideo() {
     v.isAnimatedGif = v.pendingVideoIsGif;
     // 音乐状态保持不变（已由showImage设置）
     v.videoFullscreen = false;
+    v.displayMode = 0;
     v.needsUpdate = true;
     v.pendingVideoInit = false;
     v.pendingVideoPath.clear();

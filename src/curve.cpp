@@ -357,6 +357,7 @@ bool OverlayState::pasteCurves(const ImVec2 &mouseNorm) {
     nc.anchors.reserve(c.anchors.size());
     for (const auto &a : c.anchors)
       nc.anchors.push_back(ImVec2(a.x + offset.x, a.y + offset.y));
+    nc.physics = c.physics; // 复制线框独立物理参数
     currentCurves().push_back(std::move(nc));
   }
   save(currentImage);
@@ -416,7 +417,18 @@ static json curvesToJsonObj(const std::vector<BezierCurve> &curves) {
     json anchors = json::array();
     for (const auto &a : c.anchors)
       anchors.push_back({round6(a.x), round6(a.y)});
-    arr.push_back({{"anchors", anchors}});
+    json cobj = {{"anchors", anchors}};
+    // 线框独立物理参数
+    if (c.physics.active) {
+      json ph;
+      ph["active"] = true;
+      ph["massMult"] = round6(c.physics.massMult);
+      ph["damping"] = round6(c.physics.damping);
+      ph["stiffness"] = round6(c.physics.stiffness);
+      ph["springK"] = round6(c.physics.springK);
+      cobj["physics"] = ph;
+    }
+    arr.push_back(cobj);
   }
   return arr;
 }
@@ -433,6 +445,17 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
         if (pt.is_array() && pt.size() >= 2)
           curve.anchors.push_back(
               ImVec2(pt[0].get<float>(), pt[1].get<float>()));
+      }
+    }
+    // 线框独立物理参数
+    if (cj.contains("physics") && cj["physics"].is_object()) {
+      const auto &ph = cj["physics"];
+      curve.physics.active = ph.value("active", false);
+      if (curve.physics.active) {
+        curve.physics.massMult = ph.value("massMult", 1.0f);
+        curve.physics.damping = ph.value("damping", 0.12f);
+        curve.physics.stiffness = ph.value("stiffness", 0.6f);
+        curve.physics.springK = ph.value("springK", 0.28f);
       }
     }
     if (!curve.anchors.empty())

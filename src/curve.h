@@ -21,9 +21,20 @@
 // 曲线框数据结构
 // ============================================================================
 
+// 线框独立物理参数 (覆盖全局/本图参数)
+struct CurvePhysicsParams {
+  bool active = false;       // true = 此线框有独立物理参数
+  float massMult = 1.0f;     // 质量系数(-100~100): 重建时原质量×此值
+  float damping = 0.12f;     // 阻尼比zeta(0~1)
+  float stiffness = 0.6f;    // PBD距离约束刚度(0~1)
+  float springK = 0.28f;     // 位置弹簧刚度(N/m)
+};
+
 struct BezierCurve {
   // 锚点：归一化图像坐标 [0,1]²
   std::vector<ImVec2> anchors;
+  // 线框独立物理参数
+  CurvePhysicsParams physics;
 
   bool empty() const { return anchors.empty(); }
   size_t size() const { return anchors.size(); }

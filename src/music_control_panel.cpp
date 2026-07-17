@@ -502,7 +502,7 @@ bool renderMusicControlPanel() {
     const char* appName;
     if (langCode == "zh_CN") appName = "风吹吹";
     else if (langCode == "zh_HK") appName = "風吹吹";
-    else appName = "Flow See See";
+    else appName = "FCC";
     const char* appVer = FCC_VERSION_STR;
 
     ImGui::PushFont(nullptr, fontApp);

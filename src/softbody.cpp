@@ -281,9 +281,20 @@ void SoftBodyDeformer::computeRenderVertices() {
     float physNdcX = p.px * invScale;
     // 重力补偿: 自由质点减去稳态下垂偏移
     float physNdcY = p.py * invScale;
-    if (p.invMass > 0.0f && k_curve > 1e-8f) {
+
+    // 线框独立物理参数: per-curve 重力补偿
+    float pKEff = k_curve;
+    float pMassSign = massSign;
+    int ci = p.curveIdx;
+    if (ci >= 0 && ci < (int)curves.size() && curves[ci].physics.active) {
+      pKEff = curves[ci].physics.springK * curves[ci].physics.stiffness;
+      pMassSign = (curves[ci].physics.massMult >= 0.0f) ? 1.0f : -1.0f;
+    }
+    float pGravEff = g_config.sbGravity * pMassSign;
+
+    if (p.invMass > 0.0f && pKEff > 1e-8f) {
       float mass = 1.0f / p.invMass;
-      float gravOffsetY = gravEff * mass / k_curve;
+      float gravOffsetY = pGravEff * mass / pKEff;
       physNdcY = (p.py - gravOffsetY) * invScale;
     }
     float ndcX = p.ndcX + (physNdcX - p.ndcX) * bf;
@@ -671,10 +682,36 @@ void SoftBodyDeformer::rebuild(int div) {
     if (particles[idx].invMass > 0) {
       if (hybridMode && particles[idx].curveIdx < 0)
         particles[idx].invMass = invMassCloth;
-      else
-        particles[idx].invMass = 1.0f / (massPerCurve * nestingMassRatio(idx));
+      else {
+        // 线框独立物理参数: 覆盖嵌套质量叠加规则
+        int ci = particles[idx].curveIdx;
+        if (ci >= 0 && ci < (int)curves.size() &&
+            curves[ci].physics.active) {
+          float cMassMult = curves[ci].physics.massMult;
+          float cEffMult = fabsf(cMassMult);
+          if (cEffMult < 0.1f) cEffMult = 0.1f; // 防止近零质量爆炸
+          float cMass =
+              massPerCurve * nestingMassRatio(idx) * cEffMult;
+          if (cMass < 1e-8f) cMass = 1e-8f;
+          particles[idx].invMass = 1.0f / cMass;
+        } else {
+          particles[idx].invMass =
+              1.0f / (massPerCurve * nestingMassRatio(idx));
+        }
+      }
     }
   }
+
+  // PBD kCorr 预计算表: 每条曲线独立stiffness → kCorr
+  int sbIters = std::max(1, g_config.sbIterations);
+  float kCorrTable[33]; // [0]=global, [ci+1]=curve ci
+  kCorrTable[0] =
+      1.0f - powf(1.0f - g_config.sbStiffness, 1.0f / sbIters);
+  for (size_t ci = 0; ci < curves.size() && ci < 32; ci++)
+    kCorrTable[ci + 1] = curves[ci].physics.active
+                             ? 1.0f - powf(1.0f - curves[ci].physics.stiffness,
+                                           1.0f / sbIters)
+                             : kCorrTable[0];
 
   // PBD距离约束: 所有活跃粒子相邻即连接 (一个mesh一个整体)
   constraints.clear();
@@ -693,8 +730,15 @@ void SoftBodyDeformer::rebuild(int div) {
         float dx = particles[idx2].restX - particles[idx].restX;
         float dy = particles[idx2].restY - particles[idx].restY;
         float dist = sqrtf(dx * dx + dy * dy);
-        if (dist > 1e-8f)
-          constraints.push_back({idx, idx2, dist});
+        if (dist > 1e-8f) {
+          // per-constraint kCorr: 同曲线且有自定义参数→用该曲线stiffness
+          float conKCorr = kCorrTable[0];
+          int ci = particles[idx].curveIdx;
+          if (ci >= 0 && ci == particles[idx2].curveIdx &&
+              ci < 32 && curves[ci].physics.active)
+            conKCorr = kCorrTable[ci + 1];
+          constraints.push_back({idx, idx2, dist, conKCorr});
+        }
       };
       addCon(i + 1, j);
       addCon(i, j + 1);
@@ -994,12 +1038,36 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
 
   for (int idx : activeIndices) {
     if (particles[idx].invMass > 0) {
-      if (particles[idx].curveIdx >= 0)
-        particles[idx].invMass = 1.0f / (massPerCurve * nestingMassRatioH(idx));
-      else
+      if (particles[idx].curveIdx >= 0) {
+        // 线框独立物理参数: 覆盖嵌套质量叠加规则
+        int ci = particles[idx].curveIdx;
+        if (ci < (int)curves.size() && curves[ci].physics.active) {
+          float cMassMult = curves[ci].physics.massMult;
+          float cEffMult = fabsf(cMassMult);
+          if (cEffMult < 0.1f) cEffMult = 0.1f; // 防止近零质量爆炸
+          float cMass =
+              massPerCurve * nestingMassRatioH(idx) * cEffMult;
+          if (cMass < 1e-8f) cMass = 1e-8f;
+          particles[idx].invMass = 1.0f / cMass;
+        } else {
+          particles[idx].invMass =
+              1.0f / (massPerCurve * nestingMassRatioH(idx));
+        }
+      } else
         particles[idx].invMass = invMassCloth;
     }
   }
+
+  // PBD kCorr 预计算表
+  int sbIters = std::max(1, g_config.sbIterations);
+  float kCorrTable[33];
+  kCorrTable[0] =
+      1.0f - powf(1.0f - g_config.sbStiffness, 1.0f / sbIters);
+  for (size_t ci = 0; ci < curves.size() && ci < 32; ci++)
+    kCorrTable[ci + 1] = curves[ci].physics.active
+                             ? 1.0f - powf(1.0f - curves[ci].physics.stiffness,
+                                           1.0f / sbIters)
+                             : kCorrTable[0];
 
   // PBD约束: 全网格相邻
   constraints.clear();
@@ -1013,8 +1081,14 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
         float dx = particles[idx2].restX - particles[idx].restX;
         float dy = particles[idx2].restY - particles[idx].restY;
         float dist = sqrtf(dx * dx + dy * dy);
-        if (dist > 1e-8f)
-          constraints.push_back({idx, idx2, dist});
+        if (dist > 1e-8f) {
+          float conKCorr = kCorrTable[0];
+          int ci = particles[idx].curveIdx;
+          if (ci >= 0 && ci == particles[idx2].curveIdx &&
+              ci < 32 && curves[ci].physics.active)
+            conKCorr = kCorrTable[ci + 1];
+          constraints.push_back({idx, idx2, dist, conKCorr});
+        }
       };
       addCon(pi + 1, pj);
       addCon(pi, pj + 1);
@@ -1189,6 +1263,9 @@ void SoftBodyDeformer::rebuildFullMesh() {
   }
 
   // PBD距离约束: 物理网格相邻质点
+  int sbItersFM = std::max(1, g_config.sbIterations);
+  float kCorrFM =
+      1.0f - powf(1.0f - g_config.sbClothStiffness, 1.0f / sbItersFM);
   constraints.clear();
   for (int pj = 0; pj < pdiv; pj++) {
     for (int pi = 0; pi < pdiv; pi++) {
@@ -1201,7 +1278,7 @@ void SoftBodyDeformer::rebuildFullMesh() {
         float dy = particles[idx2].restY - particles[idx].restY;
         float dist = sqrtf(dx * dx + dy * dy);
         if (dist > 1e-8f)
-          constraints.push_back({idx, idx2, dist});
+          constraints.push_back({idx, idx2, dist, kCorrFM});
       };
       addCon(pi + 1, pj);     // 右
       addCon(pi, pj + 1);     // 下
@@ -1226,6 +1303,7 @@ void SoftBodyDeformer::setCurves(const std::vector<BezierCurve> &inCurves) {
     if (c.anchors.size() < 3)
       continue;
     SoftBodyCurve sc;
+    sc.physics = c.physics; // 复制线框独立物理参数
     sc.densePath = sampleClosedCurve(c.anchors, 16);
     sc.bbMin = ImVec2(1e9f, 1e9f);
     sc.bbMax = ImVec2(-1e9f, -1e9f);
@@ -1319,7 +1397,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   // 重力: 曲线模式有效, 全图布料/混合模式=0
   // 负质量→浮力: 重力反转(向上)
   float massSign = (clothMass >= 0.0f) ? 1.0f : -1.0f;
-  float g = (fullMeshMode || hybridMode) ? 0.0f
+  float g = (fullMeshMode && !hybridMode) ? 0.0f
                                          : g_config.sbGravity * massSign;
   int iterations = g_config.sbIterations;
   float stiffness = clothStiffness;
@@ -1342,6 +1420,35 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   // 正确做法: k_corr = 1-(1-s)^(1/N), 使总效果恰好=s
   float k_corr = 1.0f - powf(1.0f - stiffness, 1.0f / std::max(1, iterations));
 
+  // 线框独立物理参数: 预计算每条曲线的damping/springK/massSign
+  struct CurvePhysCache {
+    float damping;
+    float kEff;     // springK * stiffness
+    float massSign;
+    bool active;
+  };
+  CurvePhysCache curvePhys[32];
+  for (int ci = 0; ci < (int)curves.size() && ci < 32; ci++) {
+    if (curves[ci].physics.active) {
+      float cMass = fabsf(curves[ci].physics.massMult);
+      float cPerMass = cMass * fabsf(g_config.sbMass) / (float)(physDiv * physDiv);
+      float cSpringK = curves[ci].physics.springK;
+      float cStiffness = curves[ci].physics.stiffness;
+      float cKEff = cSpringK * cStiffness;
+      float cOmega = sqrtf(cKEff / std::max(cPerMass, 1e-6f));
+      float cZeta = std::clamp(curves[ci].physics.damping, 0.0f, 1.0f);
+      curvePhys[ci].damping = expf(-cZeta * cOmega * actualDt);
+      curvePhys[ci].kEff = cKEff;
+      curvePhys[ci].massSign = (curves[ci].physics.massMult >= 0.0f) ? 1.0f : -1.0f;
+      curvePhys[ci].active = true;
+    } else {
+      curvePhys[ci].damping = damping;
+      curvePhys[ci].kEff = clothSpringK * stiffness;
+      curvePhys[ci].massSign = massSign;
+      curvePhys[ci].active = false;
+    }
+  }
+
   for (int step = 0; step < SUBSTEPS; step++) {
     // ================================================================
     // 步骤1: Verlet积分
@@ -1351,9 +1458,21 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
         continue;
       auto &p = particles[idx];
 
+      // 线框独立物理参数: 查找当前粒子所属曲线的自定义参数
+      float pDamping = damping;
+      float pKEff = clothSpringK * stiffness;
+      float pMassSign = massSign;
+      int ci = p.curveIdx;
+      if (ci >= 0 && ci < 32 && ci < (int)curves.size() &&
+          curvePhys[ci].active) {
+        pDamping = curvePhys[ci].damping;
+        pKEff = curvePhys[ci].kEff;
+        pMassSign = curvePhys[ci].massSign;
+      }
+
       // Verlet速度: v = (pos - prevPos) * damping
-      float vx = (p.px - p.prevX) * damping;
-      float vy = (p.py - p.prevY) * damping;
+      float vx = (p.px - p.prevX) * pDamping;
+      float vy = (p.py - p.prevY) * pDamping;
 
       float mass = 1.0f / p.invMass;
 
@@ -1383,10 +1502,13 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
       // 曲线模式: 位置弹簧 + 重力 + 拖拽惯性力（果冻效果）
       // 弹簧力统一k, 不用bf/dome调制
       // 重力直接施加, 不用gravityOffset预补偿
+      // 线框独立物理参数: pKEff/pMassSign 已按曲线覆盖
       // ================================================================
 
-      float k_curve = clothSpringK * stiffness;
-      float g_curve = g;
+      float k_curve = pKEff;
+      float g_curve = (fullMeshMode && !hybridMode)
+                          ? 0.0f
+                          : g_config.sbGravity * pMassSign;
 
       float dragEff = dragInf * p.boundaryFade;
 
@@ -1461,7 +1583,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
           continue;
         }
 
-        float correction = (dist - c.restLength) / dist * k_corr;
+        float correction = (dist - c.restLength) / dist * c.kCorr;
 
         pa.px += dx * correction * wa;
         pa.py += dy * correction * wa;
