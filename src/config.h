@@ -53,8 +53,8 @@ struct FccConfig {
   float sbGravity = 9.8f; // 重力加速度(m/s²): 固定9.8
   int physicsFps = 90;    // 物理引擎固定迭代帧率(与显示帧率无关)
   float sbScale = 0.27f;  // 物理缩放: 1 NDC = 此值米
-  float sbMass = 60.0f; // 布料总质量(kg): 单质点质量 = sbMass / physDiv²
-                        // (固定密度, 与曲线面积无关)
+  float sbMass = 60.0f; // 布料总质量(kg): 单质点质量 = |sbMass| / physDiv²
+                        // 负值=浮力效果(重力反转, 粒子向上飘浮)
   int sbMeshDivisions = 256;
   int meshDivisions = 512; // 渲染网格细分数(物理网格≤256由bilinear插值)
   int sbIterations = 4;    // PBD距离约束迭代

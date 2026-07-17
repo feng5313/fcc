@@ -378,6 +378,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
 )HLSL";
 
 // CS3: 渲染输出 — 物理坐标→NDC, z=预计算domeZ(从bufDomeZ直接读取)
+// 重力补偿: 自由质点的稳态下垂 offsetY=g*mass/k 在渲染时减去
 static const char *kCS_Render = R"HLSL(
 cbuffer CB : register(b0) {
     float4 p0; float4 p1; float4 p2; float4 p3;
@@ -413,7 +414,13 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float bf = pos.z;
 
     float physNdcX = pos.x * invScale;
+    // 重力补偿: 减去稳态下垂偏移 g*mass/k (仅自由质点, p0.z=gravity, p0.w=springK)
     float physNdcY = pos.y * invScale;
+    if (pos.w > 0.0 && p0.w > 1e-8) {
+        float mass = 1.0 / pos.w;
+        float gravOffsetY = p0.z * mass / p0.w;
+        physNdcY = (pos.y - gravOffsetY) * invScale;
+    }
     float restNdcX = prev.z * invScale;
     float restNdcY = prev.w * invScale;
 
@@ -433,12 +440,18 @@ StructuredBuffer<float4> bufPrev : register(t1);
 StructuredBuffer<float>  bufDomeZ : register(t2); // 预计算z, rebuild时上传
 RWStructuredBuffer<float4> outPos : register(u0);
 
-float2 getNDC(float4 pos, float4 prev, float invScale) {
+float2 getNDC(float4 pos, float4 prev, float invScale, float gravity, float springK) {
     float restNx = prev.z * invScale;
     float restNy = prev.w * invScale;
     if (pos.w <= 0.0) return float2(restNx, restNy);
     float physNx = pos.x * invScale;
+    // 重力补偿: 减去稳态下垂偏移 g*mass/k
     float physNy = pos.y * invScale;
+    if (springK > 1e-8) {
+        float mass = 1.0 / pos.w;
+        float gravOffsetY = gravity * mass / springK;
+        physNy = (pos.y - gravOffsetY) * invScale;
+    }
     float bf = abs(pos.z);
     return float2(restNx + (physNx - restNx) * bf,
                   restNy + (physNy - restNy) * bf);
@@ -472,10 +485,10 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float w01 = (1.0-tx)*ty;
     float w11 = tx*ty;
 
-    float2 n00 = getNDC(bufPos[i00], bufPrev[i00], invScale);
-    float2 n10 = getNDC(bufPos[i10], bufPrev[i10], invScale);
-    float2 n01 = getNDC(bufPos[i01], bufPrev[i01], invScale);
-    float2 n11 = getNDC(bufPos[i11], bufPrev[i11], invScale);
+    float2 n00 = getNDC(bufPos[i00], bufPrev[i00], invScale, p0.z, p0.w);
+    float2 n10 = getNDC(bufPos[i10], bufPrev[i10], invScale, p0.z, p0.w);
+    float2 n01 = getNDC(bufPos[i01], bufPrev[i01], invScale, p0.z, p0.w);
+    float2 n11 = getNDC(bufPos[i11], bufPrev[i11], invScale, p0.z, p0.w);
 
     float ndcX = n00.x*w00 + n10.x*w10 + n01.x*w01 + n11.x*w11;
     float ndcY = n00.y*w00 + n10.y*w10 + n01.y*w01 + n11.y*w11;

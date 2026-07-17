@@ -265,12 +265,27 @@ void SoftBodyDeformer::computeRenderVertices() {
   // ====================================================================
   // 曲线模式: 1:1 映射 (物理顶点 = 渲染顶点)
   // z = 预计算的domeZ (rebuild时算好, 每帧不变)
+  //
+  // 重力补偿: 物理空间中粒子受重力下垂 offsetY = g*mass/k
+  // 渲染时从py减去offsetY → 静止时渲染=原图(无永久下垂)
+  // 动态交互时重力仍影响运动(果冻效果), 仅补偿稳态偏移
+  // 负质量(sbMass<0): 重力反转=浮力, offsetY为负→粒子上浮
   // ====================================================================
+  float massSign = (g_config.sbMass >= 0.0f) ? 1.0f : -1.0f;
+  float k_curve = g_config.sbSpringK * g_config.sbStiffness;
+  float gravEff = g_config.sbGravity * massSign;
+
   for (int idx : activeIndices) {
     const auto &p = particles[idx];
     float bf = p.boundaryFade;
     float physNdcX = p.px * invScale;
+    // 重力补偿: 自由质点减去稳态下垂偏移
     float physNdcY = p.py * invScale;
+    if (p.invMass > 0.0f && k_curve > 1e-8f) {
+      float mass = 1.0f / p.invMass;
+      float gravOffsetY = gravEff * mass / k_curve;
+      physNdcY = (p.py - gravOffsetY) * invScale;
+    }
     float ndcX = p.ndcX + (physNdcX - p.ndcX) * bf;
     float ndcY = p.ndcY + (physNdcY - p.ndcY) * bf;
 
@@ -588,7 +603,7 @@ void SoftBodyDeformer::rebuild(int div) {
   // 质量设置: 嵌套曲线 — 内框粒子总质量 = mult × 外框粒子总质量(基础)
   // 平滑过渡最后计算, 只增加不减小: 每层独立贡献, 取max
   float gridCells = (float)(physDiv * physDiv);
-  float massPerCurve = g_config.sbMass / gridCells;
+  float massPerCurve = fabsf(g_config.sbMass) / gridCells;
   float massPerCloth = g_config.sbClothMass / gridCells;
   float invMassCloth = 1.0f / massPerCloth;
 
@@ -918,7 +933,7 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
 
   // 质量设置: 嵌套曲线 — 内框粒子总质量 = mult × 外框粒子总质量(基础)
   float gridCells = (float)(physDiv * physDiv);
-  float massPerCurve = g_config.sbMass / gridCells;
+  float massPerCurve = fabsf(g_config.sbMass) / gridCells;
   float massPerCloth = g_config.sbClothMass / gridCells;
   float invMassCloth = 1.0f / massPerCloth;
 
@@ -1285,7 +1300,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   }
 
   // 每质点质量基于固定物理网格密度, 与曲线面积无关
-  float perParticleMass = clothMass / (float)(physDiv * physDiv);
+  // 负质量: 用绝对值计算物理质量(保证invMass>0), 用符号控制重力方向
+  float perParticleMass = fabsf(clothMass) / (float)(physDiv * physDiv);
 
   // 全图布料弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
   const float REF_CLOTH_DIV = 16.0f;
@@ -1300,7 +1316,11 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   float omegaCPU = sqrtf(kEffCPU / std::max(perParticleMass, 1e-6f));
   float zetaCPU = std::clamp(clothDamping, 0.0f, 1.0f);
   float damping = expf(-zetaCPU * omegaCPU * actualDt);
-  float g = (fullMeshMode || hybridMode) ? 0.0f : g_config.sbGravity;
+  // 重力: 曲线模式有效, 全图布料/混合模式=0
+  // 负质量→浮力: 重力反转(向上)
+  float massSign = (clothMass >= 0.0f) ? 1.0f : -1.0f;
+  float g = (fullMeshMode || hybridMode) ? 0.0f
+                                         : g_config.sbGravity * massSign;
   int iterations = g_config.sbIterations;
   float stiffness = clothStiffness;
   float scale = g_config.sbScale;

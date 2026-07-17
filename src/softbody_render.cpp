@@ -665,13 +665,13 @@ void updateSoftBody(float dt) {
       }
 
       float kEff = clothSpringKScaled * physStiffness;
-      float perParticleMass = physMass / gridCells;
+      float perParticleMass = fabsf(physMass) / gridCells;
       float omega = sqrtf(kEff / std::max(perParticleMass, 1e-6f));
 
       // 混合模式: 曲线omega可能更大, 取最大值决定子步数
       float curveDampingVal = 0;
       if (g_softbody.hybridMode && curveFree > 0) {
-        float curvePerMass = g_config.sbMass / gridCells;
+        float curvePerMass = fabsf(g_config.sbMass) / gridCells;
         float curveKEff = g_config.sbSpringK * g_config.sbStiffness;
         float omegaCurve = sqrtf(curveKEff / std::max(curvePerMass, 1e-6f));
         omega = std::max(omega, omegaCurve);
@@ -697,14 +697,18 @@ void updateSoftBody(float dt) {
 
       // 曲线damping用精确actualDt重算
       if (g_softbody.hybridMode && curveFree > 0) {
-        float curvePerMass = g_config.sbMass / gridCells;
+        float curvePerMass = fabsf(g_config.sbMass) / gridCells;
         float curveKEff = g_config.sbSpringK * g_config.sbStiffness;
         float omegaCurve = sqrtf(curveKEff / std::max(curvePerMass, 1e-6f));
         float zetaCurve = std::clamp(g_config.sbDamping, 0.0f, 1.0f);
         curveDampingVal = expf(-zetaCurve * omegaCurve * actualDt);
       }
 
-      float grav = g_softbody.fullMeshMode ? 0.0f : g_config.sbGravity;
+      // 重力: 曲线模式有效, 全图布料/混合模式=0
+      // 负质量→浮力: 重力反转(向上)
+      float massSign = (g_config.sbMass >= 0.0f) ? 1.0f : -1.0f;
+      float grav = g_softbody.fullMeshMode ? 0.0f
+                                           : g_config.sbGravity * massSign;
 
       sbgpu::GPUPhysicsParams params = {};
       params.dt2 = actualDt * actualDt;

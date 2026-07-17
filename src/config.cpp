@@ -115,7 +115,9 @@ void FccConfig::load(const std::string &path) {
     else if (match("sb_scale") || match("sbscale"))
       sbScale = std::max(0.001f, (float)std::atof(val.c_str()));
     else if (match("sb_mass") || match("sbmass"))
-      sbMass = std::max(0.001f, (float)std::atof(val.c_str()));
+      sbMass = (float)std::atof(val.c_str());
+      if (sbMass > -0.001f && sbMass < 0.001f)
+        sbMass = 0.001f; // 避免零质量, 但允许负值(浮力)
     else if (match("sb_mesh_divisions") || match("sbmeshdivisions"))
       sbMeshDivisions = std::clamp(std::atoi(val.c_str()), 16, 512);
     else if (match("mesh_divisions") || match("meshdivisions"))

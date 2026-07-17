@@ -1519,7 +1519,7 @@ void renderSettingsWindow() {
                         "%.1f");
       configSliderInt(_("物理帧率"), &g_config.physicsFps, 30, 150);
       configSliderFloat(_("物理缩放"), &g_config.sbScale, 0.01f, 0.53f, "%.3f");
-      configSliderFloat(_("布料质量"), &g_config.sbMass, 0.0f, 120.0f, "%.0f");
+      configSliderFloat(_("布料质量"), &g_config.sbMass, -120.0f, 120.0f, "%.0f");
       configSliderInt(_("布料网格"), &g_config.sbMeshDivisions, 0, 512);
       configSliderInt(_("约束迭代"), &g_config.sbIterations, 1, 7);
       configSliderFloat(_("阻尼比"), &g_config.sbDamping, 0.0f, 0.24f, "%.3f");
@@ -2389,7 +2389,7 @@ void renderPhysicsParamsWindow() {
   ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料"));
   if (ImGui::SliderFloat(_("物理缩放"), &params.sbScale, 0.01f, 0.53f, "%.3f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("布料质量"), &params.sbMass, 0.0f, 120.0f, "%.0f"))
+  if (ImGui::SliderFloat(_("布料质量"), &params.sbMass, -120.0f, 120.0f, "%.0f"))
     s_ppDirty = true;
   if (ImGui::SliderInt(_("约束迭代"), &params.sbIterations, 1, 7))
     s_ppDirty = true;
