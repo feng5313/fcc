@@ -23,3 +23,6 @@ void cliPrint(const char* fmt, ...);
 
 /// 设置 CLI 输出句柄（由 main 在 AttachConsole 后调用）
 void setCliOutput(void* handle);
+
+/// 写原始字节到控制台（供插件API使用，与cliPrint共用同一fd）
+int consoleWrite(const char* data, int len);

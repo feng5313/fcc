@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <map>
 
 struct IccConfig {
   // 图像显示
@@ -151,6 +152,8 @@ struct IccConfig {
   // 插件动态加载
   bool opencvPluginEnabled = true; // OpenCV SR插件开关（默认开）
   bool mpvPluginEnabled = true;    // MPV视频插件开关（默认开）
+  // 通用插件开关：key=DLL文件名(如"icc_python_plugin.dll"), value=启用
+  std::map<std::string, bool> pluginSwitches;
 
   // 视频截帧保存目录（空=用户图片目录）
   std::string videoFrameDir;

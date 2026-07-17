@@ -207,22 +207,36 @@ int main(int argc, char **argv) {
         isCli = true;
       }
     }
+    // Plugin subcommand mode: ONLY exact known plugin names trigger CLI console.
+    // A picture path like "d:\img.png" must NOT trigger this.
+    if (argc >= 2 && argv[1][0] != '-' && !strchr(argv[1], '\\') &&
+        !strchr(argv[1], '/') && !strchr(argv[1], '.')) {
+      isCli = true;
+    }
     if (isCli) {
       // -mwindows 程序无控制台：AttachConsole 挂接父进程(cmd)控制台
-      BOOL ac = AttachConsole(ATTACH_PARENT_PROCESS);
-      if (!ac)
-        ac = AllocConsole();
-      if (ac) {
-        SetConsoleOutputCP(CP_UTF8);
-        HANDLE hCon = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE,
-                                  FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                  OPEN_EXISTING, 0, nullptr);
-        if (hCon && hCon != INVALID_HANDLE_VALUE) {
-          int fdCon = _open_osfhandle((intptr_t)hCon, _O_TEXT);
-          if (fdCon >= 0) {
-            _dup2(fdCon, 1);
-            _dup2(fdCon, 2);
-            setCliOutput((void *)(intptr_t)fdCon);
+      // But only if stdout/stderr are not already valid (e.g. piped or redirected)
+      HANDLE hStdOut = GetStdHandle(STD_OUTPUT_HANDLE);
+      DWORD ft = hStdOut ? GetFileType(hStdOut) : FILE_TYPE_UNKNOWN;
+      bool stdoutValid = (ft == FILE_TYPE_CHAR || ft == FILE_TYPE_PIPE || ft == FILE_TYPE_DISK);
+      if (!stdoutValid) {
+        // Try to attach to parent process console (cmd.exe).
+        // NEVER AllocConsole — that would pop up an ugly window for GUI usage.
+        BOOL ac = AttachConsole(ATTACH_PARENT_PROCESS);
+        if (ac) {
+          SetConsoleOutputCP(CP_UTF8);
+          HANDLE hCon = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                    OPEN_EXISTING, 0, nullptr);
+          if (hCon && hCon != INVALID_HANDLE_VALUE) {
+            SetStdHandle(STD_OUTPUT_HANDLE, hCon);
+            SetStdHandle(STD_ERROR_HANDLE, hCon);
+            int fdCon = _open_osfhandle((intptr_t)hCon, _O_TEXT);
+            if (fdCon >= 0) {
+              _dup2(fdCon, 1);
+              _dup2(fdCon, 2);
+              setCliOutput((void *)(intptr_t)fdCon);
+            }
           }
         }
       }
@@ -233,9 +247,10 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
       cliPrint(
-          "icc — 极简图片浏览工具\n\n"
+          "icc %s (%s) — 极简图片浏览工具\n\n"
           "用法:\n"
-          "  icc <图片路径|目录> [选项]\n\n"
+          "  icc <图片路径|目录> [选项]\n"
+          "  icc python <command>     Python脚本/pip管理\n\n"
           "选项:\n"
           "  --convert <输出路径>    格式转换（无UI），扩展名决定格式\n"
           "  --quality <N>           JPEG/WebP 质量 1-100（默认95，读 ini）\n"
@@ -245,7 +260,8 @@ int main(int argc, char **argv) {
           "  --log-positions         记录位置\n"
           "  --no-exit               不自动退出\n"
           "  -h, --help              显示帮助\n\n"
-          "支持格式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n");
+          "支持格式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n",
+          ICC_VERSION_STR, ICC_BUILD_TYPE);
       return 0;
     }
   }
@@ -261,6 +277,10 @@ int main(int argc, char **argv) {
   argv = argvPtrs.data();
   argc = realArgc;
 #endif
+
+  // ---- Plugin subcommand dispatch ----
+  // e.g. "icc python pip install numpy" → python plugin handles it
+  if (plugins().tryCommand(argc, argv)) return 0;
 
   // ---- argparse 命令行解析 ----
   argparse::ArgumentParser ap("icc", "1.0", argparse::default_arguments::none);
@@ -901,12 +921,25 @@ int main(int argc, char **argv) {
         const uint8_t *ovPixels = plugins().displayOverridePixels(&ovW, &ovH);
         if (ovPixels && ovW > 0 && ovH > 0) {
           if (curVer != s_lastOvrVer) {
+            // Remember old texture size for proportional display resize
+            int oldTexW = g_viewer.currentTexW;
+            int oldTexH = g_viewer.currentTexH;
             if (s_ovrTexId)
               dx11DestroyTexture(s_ovrTexId);
             s_ovrTexId = dx11CreateTexture(ovPixels, ovW, ovH);
             s_ovrTexW = ovW;
             s_ovrTexH = ovH;
             s_lastOvrVer = curVer;
+            // Non-music: adjust display size proportionally to texture size change
+            // This makes upscaled images actually appear LARGER on screen
+            if (!g_viewer.isMusic && oldTexW > 0 && oldTexH > 0) {
+              float ratioW = (float)s_ovrTexW / (float)oldTexW;
+              float ratioH = (float)s_ovrTexH / (float)oldTexH;
+              if (ratioW > 0.01f && ratioH > 0.01f) {
+                g_viewer.baseW *= ratioW;
+                g_viewer.baseH *= ratioH;
+              }
+            }
           }
           if (s_ovrTexId) {
             g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;

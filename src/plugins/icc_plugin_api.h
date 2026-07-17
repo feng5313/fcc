@@ -429,6 +429,12 @@ typedef struct IccHostApi {
     // Set the current cover label for a music file (saved to .icc.json).
     void (*set_music_cover_label)(const char* musicPath, const char* label);
 
+    // ---- v6: Console output ----
+    // Write raw bytes to the console (cmd.exe). Same mechanism as icc --help output.
+    // Uses the host's static CRT fd table which is already fixed via _dup2.
+    // Returns number of bytes written, or -1 on error (no console attached).
+    int (*console_write)(const char* data, int len);
+
 } IccHostApi;
 
 // ============================================================================
@@ -460,8 +466,14 @@ typedef struct IccPluginApi {
     // others: currently unused, set to NULL
     const void* funcs;
 
+    // ---- Command-line subcommand handler ----
+    // Called when user invokes: icc <subcommand> [args...]
+    // argc/argv are the full command line (argv[0]=exe, argv[1]=subcommand)
+    // Returns 0 if handled, -1 if not recognized
+    int (*handle_command)(int argc, char** argv);
+
     // Reserved for future use
-    void* reserved[8];
+    void* reserved[7];
 
 } IccPluginApi;
 

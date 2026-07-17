@@ -772,6 +772,7 @@ static void cb_sync_music_overlay() {
 
 // ---- v5: Music cover label persistence ----
 #include "../curve.h"
+#include "../image_save.h"
 static bool cb_get_music_cover_label(const char* musicPath, char* buf, int bufSize) {
     if (!musicPath || !buf || bufSize <= 0) return false;
     std::string normPath = musicPath;
@@ -984,6 +985,9 @@ void PluginHost::buildHostApi() {
     m_hostApi->sync_music_overlay = cb_sync_music_overlay;
     m_hostApi->get_music_cover_label = cb_get_music_cover_label;
     m_hostApi->set_music_cover_label = cb_set_music_cover_label;
+
+    // v6 — console output (same fd as cliPrint, bypasses CRT mismatch)
+    m_hostApi->console_write = consoleWrite;
 }
 
 // ============================================================================
@@ -1026,9 +1030,19 @@ void PluginHost::scanPlugins(const std::string& dir) {
         // Check if name starts with "icc_"
         if (name.find("icc_") != 0) continue;
 
-        // Skip mpv plugin when disabled (checked via g_config)
-        if (name.find("mpv") != std::string::npos && !g_config.mpvPluginEnabled) {
-            dbgPrint("[Plugin] Skipping %s (mpv disabled in config)\n", name.c_str());
+        // Record discovered plugin for settings UI
+        m_discoveredDLLs.push_back(name);
+
+        // Check if this plugin is disabled via generic plugin switches
+        auto it = g_config.pluginSwitches.find(name);
+        bool enabled = (it == g_config.pluginSwitches.end()) ? true : it->second;
+
+        // Backward compat: old mpv_enabled flag
+        if (name.find("mpv") != std::string::npos && !g_config.mpvPluginEnabled)
+            enabled = false;
+
+        if (!enabled) {
+            dbgPrint("[Plugin] Skipping %s (disabled in settings)\n", name.c_str());
             continue;
         }
 
@@ -1647,6 +1661,54 @@ void PluginHost::physicsPostUpdate(double curTime, float dt) {
     if (m_physicsFuncs && m_physicsFuncs->post_update) {
         m_physicsFuncs->post_update(curTime, dt);
     }
+}
+
+// ---- v6: Command dispatch ----
+bool PluginHost::tryCommand(int argc, char** argv) {
+    if (argc < 2 || argv[1][0] == '-') return false;
+
+    std::string subcmd = argv[1];
+    // A subcommand has no path separators and no dot (not a filename)
+    if (subcmd.find('/') != std::string::npos ||
+        subcmd.find('\\') != std::string::npos ||
+        subcmd.find('.') != std::string::npos)
+        return false;
+
+    // Synchronous plugin scan for command mode (no async thread, no window)
+    setCommandLine(argc, argv);
+    std::string exeDir = getExeDir();
+    scanPlugins(exeDir);
+    std::string pluginsDir = exeDir + "\\plugins";
+    scanPluginsRecursive(pluginsDir, 1);
+
+    // Try each plugin's handle_command
+    int r = dispatchCommand(argc, argv);
+    if (r >= 0) {
+        // Shutdown any initialized plugins
+        for (auto& p : m_plugins) {
+            if (p.initialized && p.api && p.api->shutdown)
+                p.api->shutdown();
+        }
+        m_plugins.clear();
+        return true;
+    }
+
+    // Not handled — clean up and fall through to normal launch
+    for (auto& p : m_plugins) {
+        if (p.initialized && p.api && p.api->shutdown)
+            p.api->shutdown();
+    }
+    m_plugins.clear();
+    return false;
+}
+
+int PluginHost::dispatchCommand(int argc, char** argv) {
+    for (auto& p : m_plugins) {
+        if (!p.api || !p.api->handle_command) continue;
+        int r = p.api->handle_command(argc, argv);
+        if (r >= 0) return r;  // handled (0=success, >0=error but recognized)
+    }
+    return -1;  // no plugin handled it
 }
 
 #endif

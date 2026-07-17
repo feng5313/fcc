@@ -151,6 +151,9 @@ static json configToJson() {
   // Plugins
   j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
   j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
+  // Generic plugin switches (key=DLL filename, value=enabled)
+  for (auto& [k, v] : g_config.pluginSwitches)
+      j["plugins"]["switches"][k] = v;
   j["video"]["frame_dir"] = g_config.videoFrameDir;
   // SR
   j["sr"]["enabled"] = g_config.srEnabled;
@@ -316,6 +319,11 @@ static void jsonToConfig(const json &j) {
       get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);
   g_config.mpvPluginEnabled =
       get("plugins", "mpv_enabled", g_config.mpvPluginEnabled);
+  // Generic plugin switches
+  if (j.contains("plugins") && j["plugins"].contains("switches")) {
+      for (auto& [k, v] : j["plugins"]["switches"].items())
+          g_config.pluginSwitches[k] = v.get<bool>();
+  }
   g_config.videoFrameDir = get("video", "frame_dir", g_config.videoFrameDir);
   // SR
   g_config.srEnabled = get("sr", "enabled", g_config.srEnabled);
@@ -1485,9 +1493,56 @@ void renderSettingsWindow() {
       if (!s_forceTabSwitch)
         s_currentTab = SettingsTab::Plugins;
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("插件开关"));
-      if (ImGui::Checkbox(_("MPV视频插件"), &g_config.mpvPluginEnabled)) {
-        settingsSave();
-        s_pluginSettingsChanged = true;
+      // Auto-generate toggle for each discovered plugin DLL
+      auto& dlls = plugins().discoveredPluginDLLs();
+      if (dlls.empty()) {
+        ImGui::TextDisabled(_("  未发现插件"));
+      } else {
+        for (auto& dllName : dlls) {
+          // Get enabled state from config (default: true)
+          bool enabled = true;
+          auto it = g_config.pluginSwitches.find(dllName);
+          if (it != g_config.pluginSwitches.end()) enabled = it->second;
+          // Backward compat: old mpv_enabled flag
+          if (dllName.find("mpv") != std::string::npos)
+            enabled = enabled && g_config.mpvPluginEnabled;
+
+          // Find loaded plugin info for nicer display
+          std::string label = dllName.c_str();
+          bool isLoaded = false;
+          for (auto& p : plugins().plugins()) {
+            if (p.dllPath.find(dllName) != std::string::npos) {
+              label = std::string(p.name) + " (" + p.description + ")";
+              isLoaded = p.initialized;
+              break;
+            }
+          }
+
+          bool newEnabled = enabled;
+          if (ImGui::Checkbox(label.c_str(), &newEnabled)) {
+            g_config.pluginSwitches[dllName] = newEnabled;
+            // Sync old mpv flag for backward compat
+            if (dllName.find("mpv") != std::string::npos)
+              g_config.mpvPluginEnabled = newEnabled;
+            settingsSave();
+            s_pluginSettingsChanged = true;
+          }
+          // Show status badge
+          ImGui::SameLine();
+          if (isLoaded) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+            ImGui::Text("%s", _("已启用"));
+            ImGui::PopStyleColor();
+          } else if (enabled) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.3f, 1));
+            ImGui::Text("%s", _("加载失败"));
+            ImGui::PopStyleColor();
+          } else {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1));
+            ImGui::Text("%s", _("已禁用"));
+            ImGui::PopStyleColor();
+          }
+        }
       }
       if (s_pluginSettingsChanged) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));

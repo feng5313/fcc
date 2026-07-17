@@ -3,7 +3,7 @@
 from PIL import Image
 import sys
 
-png_path = 'D:/work/icc/res/images.png'
+png_path = 'D:/work/icc/res/icc.png'
 ico_path = 'D:/work/icc/res/icc.ico'
 
 try:

@@ -196,6 +196,8 @@ public:
     bool pluginsScanned() const { return m_pluginsScanned.load(std::memory_order_acquire); }
     // Returns true if any file format plugin registered custom extensions
     bool hasCustomFormats() const { return !m_registeredExtensions.empty(); }
+    // Get all discovered plugin DLL filenames (including disabled ones)
+    const std::vector<std::string>& discoveredPluginDLLs() const { return m_discoveredDLLs; }
 
     // ---- v5: Plugin keybind registration ----
     // Called from host API callbacks, forwards to KeyBindSystem
@@ -206,6 +208,14 @@ public:
     void registerPluginKeybindBinding(const char* actionId, int inputType,
                                       int key, int mods, const char* display);
 
+
+    // ---- v6: Command dispatch ----
+    // Check if argv[1] is a plugin subcommand (e.g. "python", "mpv").
+    // If so, load plugins, dispatch command, unload, return true (caller should exit).
+    // If not a subcommand or no plugin handled it, return false (normal launch).
+    bool tryCommand(int argc, char** argv);
+    // Direct dispatch to plugins (low-level, for advanced use)
+    int dispatchCommand(int argc, char** argv);
 private:
     PluginHost();
     ~PluginHost();
@@ -293,6 +303,9 @@ private:
     int m_displayTexH = 0;
 
     std::string m_lastError;
+
+    // Discovered plugin DLL filenames (for settings UI)
+    std::vector<std::string> m_discoveredDLLs;
 
 #ifdef _WIN32
     void* m_mpvDll = nullptr;

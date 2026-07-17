@@ -61,6 +61,33 @@ void cliPrint(const char* fmt, ...) {
         fflush(stdout);
     }
 }
+
+// Called by plugins (via API) to write to console — bypasses ALL CRT entirely.
+// Uses WriteFile with the Windows console handle directly, same as _write does
+// internally. This is CRT-agnostic: works regardless of which CRT the caller uses.
+int consoleWrite(const char* data, int len) {
+#ifdef _WIN32
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (h && h != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(h, data, (DWORD)len, &written, NULL);
+        return (int)written;
+    }
+    // Fallback: try CONOUT$ directly
+    HANDLE hCon = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_EXISTING, 0, nullptr);
+    if (hCon && hCon != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(hCon, data, (DWORD)len, &written, NULL);
+        CloseHandle(hCon);
+        return (int)written;
+    }
+#endif
+    fwrite(data, 1, (size_t)len, stdout);
+    fflush(stdout);
+    return len;
+}
 #else
 void setCliOutput(void*) {}
 void cliPrint(const char* fmt, ...) {

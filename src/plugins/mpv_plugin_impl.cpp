@@ -711,7 +711,8 @@ static IccPluginApi s_pluginApi = {
     std_plugin_shutdown,
     std_plugin_update,
     &s_videoFuncs,
-    {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}
+    nullptr,  // handle_command (mpv doesn't handle CLI subcommands)
+    {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}
 };
 
 extern "C" {
