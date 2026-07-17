@@ -1,17 +1,16 @@
 // ============================================================================
 // icc — 系统文件关联注册（Windows）
-// 后台线程异步注册，使用 HKEY_CURRENT_USER 避免需要管理员权限
+// 完全参考 7-Zip RegistryAssociations.cpp
 //
-// 核心机制（经验证可行）:
-// 1. 注册 ProgID: HKCU\Software\Classes\icc.image / icc.video
-// 2. 关联扩展名: HKCU\Software\Classes\.ext → ProgID
-// 3. 设置 UserChoice: HKCU\...\FileExts\.ext\UserChoice\Progid
-//    - 通过 Phase 0-4 四步操作绕过 Windows 保护
-//    - Phase 0: WRITE_DAC 清除 Deny 规则
-//    - Phase 1: WRITE_OWNER 取得所有权
-//    - Phase 2: SET_ACCESS 完全控制
-//    - Phase 3: 删除旧值 → 写入新 Progid（不写 Hash）
-//    - Phase 4: DENY write + GRANT read 锁定键
+// AddShellExtensionInfo: 写 HKCU + HKLM
+//   .ext                    → "icc.ext" (ProgID)
+//   icc.ext                 → "ext File"
+//   icc.ext\DefaultIcon     → "exePath,0"
+//   icc.ext\shell           → ""
+//   icc.ext\shell\open      → ""
+//   icc.ext\shell\open\command → "exePath \"%1\""
+//
+// DeleteShellExtensionInfo: 递归删除 .ext 键 + ProgID键
 // ============================================================================
 #include "file_association.h"
 #include "log.h"
@@ -24,453 +23,226 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <aclapi.h>
-#include <sddl.h>
 #include <string>
 #include <thread>
-#include <vector>
-
-#pragma comment(lib, "advapi32.lib")
 
 // ============================================================================
-// 辅助函数
+// 扩展名定义（无前导点，与7-Zip一致）
 // ============================================================================
-static PSID getCurrentUserSid() {
-    HANDLE hToken = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken)) return nullptr;
-    DWORD len = 0;
-    GetTokenInformation(hToken, TokenUser, nullptr, 0, &len);
-    if (len == 0) { CloseHandle(hToken); return nullptr; }
-    auto* buf = new BYTE[len];
-    if (!GetTokenInformation(hToken, TokenUser, buf, len, &len)) {
-        delete[] buf; CloseHandle(hToken); return nullptr;
-    }
-    CloseHandle(hToken);
-    auto* tu = reinterpret_cast<TOKEN_USER*>(buf);
-    DWORD sidLen = GetLengthSid(tu->User.Sid);
-    PSID result = static_cast<PSID>(new BYTE[sidLen]);
-    CopySid(sidLen, result, tu->User.Sid);
-    delete[] buf;
-    return result;
+static const char* kImageExts[] = {
+    "jpg", "jpeg", "png", "gif", "webp", "bmp", "tga",
+    "tif", "tiff", "ico", "svg", "pcx"
+};
+static constexpr int kNumImageExts = sizeof(kImageExts) / sizeof(kImageExts[0]);
+
+static const char* kVideoExts[] = {
+    "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm",
+    "m4v", "mpg", "mpeg", "ts", "m2ts", "3gp", "vob", "ogv", "mts"
+};
+static constexpr int kNumVideoExts = sizeof(kVideoExts) / sizeof(kVideoExts[0]);
+
+static const char* kMusicExts[] = {
+    "mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "opus",
+    "wma", "ape", "mka", "aiff", "aif", "amr", "mid", "midi",
+    "ac3", "dts", "alac", "caf"
+};
+static constexpr int kNumMusicExts = sizeof(kMusicExts) / sizeof(kMusicExts[0]);
+
+// ============================================================================
+// 辅助
+// ============================================================================
+static std::wstring toWStr(const std::string& s) {
+    return std::wstring(s.begin(), s.end());
 }
 
-static void freeLocalSid(PSID sid) { delete[] reinterpret_cast<BYTE*>(sid); }
-
-// 设置注册表键的 DACL（完全控制当前用户）
-static void setFullControlDacl(HKEY hKey, PSID userSid) {
-    SECURITY_DESCRIPTOR sd;
-    InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION);
-    EXPLICIT_ACCESS_W ea;
-    memset(&ea, 0, sizeof(ea));
-    ea.grfAccessPermissions = KEY_ALL_ACCESS;
-    ea.grfAccessMode = SET_ACCESS;
-    ea.grfInheritance = NO_INHERITANCE;
-    ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
-    ea.Trustee.ptstrName = reinterpret_cast<LPWSTR>(userSid);
-    PACL dacl = nullptr;
-    SetEntriesInAclW(1, &ea, nullptr, &dacl);
-    SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE);
-    RegSetKeySecurity(hKey, DACL_SECURITY_INFORMATION, &sd);
-    LocalFree(dacl);
+// 7-Zip: GetExtProgramKeyName(ext) = prefix + ext
+static std::wstring getProgIdForExt(const std::wstring& ext) {
+    return L"icc." + ext;
 }
 
-// 锁定注册表键：Deny write for 当前用户+SYSTEM，Allow read for Everyone
-static void lockKeyDacl(HKEY hKey, PSID userSid) {
-    PSID systemSid = static_cast<PSID>(new BYTE[SECURITY_MAX_SID_SIZE]);
-    DWORD sidSize = SECURITY_MAX_SID_SIZE;
-    CreateWellKnownSid(WinLocalSystemSid, nullptr, systemSid, &sidSize);
-
-    EXPLICIT_ACCESS_W ea[3];
-    memset(ea, 0, sizeof(ea));
-    // Deny: 当前用户写入/删除/改DACL
-    ea[0].grfAccessPermissions = KEY_SET_VALUE | KEY_CREATE_SUB_KEY | DELETE | WRITE_DAC;
-    ea[0].grfAccessMode = DENY_ACCESS;
-    ea[0].grfInheritance = NO_INHERITANCE;
-    ea[0].Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    ea[0].Trustee.TrusteeType = TRUSTEE_IS_USER;
-    ea[0].Trustee.ptstrName = reinterpret_cast<LPWSTR>(userSid);
-    // Deny: SYSTEM 写入
-    ea[1].grfAccessPermissions = KEY_SET_VALUE | KEY_CREATE_SUB_KEY | DELETE | WRITE_DAC;
-    ea[1].grfAccessMode = DENY_ACCESS;
-    ea[1].grfInheritance = NO_INHERITANCE;
-    ea[1].Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    ea[1].Trustee.TrusteeType = TRUSTEE_IS_USER;
-    ea[1].Trustee.ptstrName = reinterpret_cast<LPWSTR>(systemSid);
-    // Allow: Everyone 只读
-    ea[2].grfAccessPermissions = KEY_READ;
-    ea[2].grfAccessMode = GRANT_ACCESS;
-    ea[2].grfInheritance = NO_INHERITANCE;
-    ea[2].Trustee.TrusteeForm = TRUSTEE_IS_NAME;
-    ea[2].Trustee.TrusteeType = TRUSTEE_IS_GROUP;
-    ea[2].Trustee.ptstrName = reinterpret_cast<LPWSTR>(L"Everyone");
-
-    PACL dacl = nullptr;
-    SetEntriesInAclW(3, ea, nullptr, &dacl);
-    SECURITY_DESCRIPTOR sd;
-    InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION);
-    SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE);
-    RegSetKeySecurity(hKey, DACL_SECURITY_INFORMATION, &sd);
-    LocalFree(dacl);
-    delete[] reinterpret_cast<BYTE*>(systemSid);
+static void regSetString(HKEY hKey, const wchar_t* name, const wchar_t* data) {
+    RegSetValueExW(hKey, name, 0, REG_SZ,
+        reinterpret_cast<const BYTE*>(data),
+        static_cast<DWORD>((wcslen(data) + 1) * sizeof(wchar_t)));
 }
 
 // ============================================================================
-// 核心：设置 UserChoice（五阶段操作）
+// DeleteShellExtensionInfo — 对应 7-Zip 同名函数
+// 对 HKCU 和 HKLM 都执行（HKLM 无权限时静默失败）
 // ============================================================================
-static bool setUserChoice(const std::wstring& ext, const std::wstring& progId, PSID userSid) {
-    std::wstring ucPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\"
-                         + ext + L"\\UserChoice";
+static void deleteShellExtensionInfoHKEY(HKEY root, const std::wstring& ext) {
+    std::wstring extPath = L"Software\\Classes\\." + ext;
+    RegDeleteTreeW(root, extPath.c_str());
+    std::wstring progIdPath = L"Software\\Classes\\" + getProgIdForExt(ext);
+    RegDeleteTreeW(root, progIdPath.c_str());
+}
 
-    // Phase 0: 用 WRITE_DAC 打开，清除可能存在的 Deny 规则
-    // （Deny KEY_WRITE 不阻止 WRITE_DAC，因为 WRITE_DAC = 0x40000 不在 KEY_WRITE 范围内）
-    {
-        HKEY hKey;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, ucPath.c_str(), 0, WRITE_DAC | READ_CONTROL, &hKey) == ERROR_SUCCESS) {
-            setFullControlDacl(hKey, userSid);
-            RegCloseKey(hKey);
-        }
-    }
-
-    // Phase 1: 取得所有权
-    {
-        HKEY hKey;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, ucPath.c_str(), 0, WRITE_OWNER | READ_CONTROL, &hKey) == ERROR_SUCCESS) {
-            SECURITY_DESCRIPTOR sd;
-            InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION);
-            SetSecurityDescriptorOwner(&sd, userSid, FALSE);
-            RegSetKeySecurity(hKey, OWNER_SECURITY_INFORMATION, &sd);
-            RegCloseKey(hKey);
-        }
-    }
-
-    // Phase 2: SET_ACCESS 完全控制（清除所有 Deny）
-    {
-        HKEY hKey;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, ucPath.c_str(), 0, WRITE_DAC | READ_CONTROL, &hKey) == ERROR_SUCCESS) {
-            setFullControlDacl(hKey, userSid);
-            RegCloseKey(hKey);
-        }
-    }
-
-    // Phase 3: 删除旧值 → 写入新 Progid
-    bool written = false;
-    {
-        HKEY hKey;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, ucPath.c_str(), 0, KEY_WRITE | KEY_READ, &hKey) == ERROR_SUCCESS) {
-            RegDeleteValueW(hKey, L"Progid");
-            RegDeleteValueW(hKey, L"Hash");
-            LONG r = RegSetValueExW(hKey, L"Progid", 0, REG_SZ,
-                reinterpret_cast<const BYTE*>(progId.c_str()),
-                static_cast<DWORD>((progId.size() + 1) * sizeof(wchar_t)));
-            written = (r == ERROR_SUCCESS);
-            RegCloseKey(hKey);
-        }
-    }
-
-    // 如果 UserChoice 键不存在（某些扩展名可能从未被关联过），创建它
-    if (!written) {
-        HKEY hKey;
-        DWORD disp = 0;
-        if (RegCreateKeyExW(HKEY_CURRENT_USER, ucPath.c_str(), 0, nullptr, 0,
-                             KEY_WRITE, nullptr, &hKey, &disp) == ERROR_SUCCESS) {
-            LONG r = RegSetValueExW(hKey, L"Progid", 0, REG_SZ,
-                reinterpret_cast<const BYTE*>(progId.c_str()),
-                static_cast<DWORD>((progId.size() + 1) * sizeof(wchar_t)));
-            written = (r == ERROR_SUCCESS);
-            RegCloseKey(hKey);
-        }
-    }
-
-    if (!written) {
-        dbgPrint("[关联] %S: 无法写入 UserChoice\n", ext.c_str());
-        return false;
-    }
-
-    // Phase 4: 锁定键（Deny write + Allow read）
-    {
-        HKEY hKey;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, ucPath.c_str(), 0, WRITE_DAC | READ_CONTROL, &hKey) == ERROR_SUCCESS) {
-            lockKeyDacl(hKey, userSid);
-            RegCloseKey(hKey);
-        }
-    }
-
-    return true;
+void deleteShellExtensionInfo(const std::wstring& ext) {
+    deleteShellExtensionInfoHKEY(HKEY_CURRENT_USER, ext);
+    deleteShellExtensionInfoHKEY(HKEY_LOCAL_MACHINE, ext);
 }
 
 // ============================================================================
-// 注册 ProgID 并关联所有扩展名
+// AddShellExtensionInfo — 完全对应 7-Zip 同名函数
+// 对 HKCU 和 HKLM 都执行（HKLM 无权限时静默失败，与 7-Zip 一致）
 // ============================================================================
-static bool registerProgIDAndExtensions(const std::string& exePath,
-                                          const wchar_t* progId,
-                                          const wchar_t* friendlyName,
-                                          const char* const* extensions,
-                                          int numExtensions) {
-    std::wstring wExePath(exePath.begin(), exePath.end());
-    std::wstring command = L"\"" + wExePath + L"\" \"%1\"";
-    std::wstring icon = L"\"" + wExePath + L"\",0";
+static LONG addShellExtensionInfoHKEY(HKEY root,
+                                       const std::wstring& ext,
+                                       const std::wstring& programTitle,
+                                       const std::wstring& programOpenCommand,
+                                       const std::wstring& iconPath,
+                                       int iconIndex) {
+    // 1. 先删除旧关联
+    deleteShellExtensionInfoHKEY(root, ext);
 
-    // ---- 1. 注册 ProgID: HKCU\Software\Classes\<progId> ----
-    std::wstring progIdPath = L"Software\\Classes\\" + std::wstring(progId);
+    std::wstring progIdName = getProgIdForExt(ext);
 
-    HKEY hProgId = nullptr;
-    RegCreateKeyExW(HKEY_CURRENT_USER, progIdPath.c_str(), 0, nullptr, 0,
-                     KEY_WRITE, nullptr, &hProgId, nullptr);
-    if (hProgId) {
-        RegSetValueExW(hProgId, nullptr, 0, REG_SZ,
-            reinterpret_cast<const BYTE*>(friendlyName),
-            static_cast<DWORD>((wcslen(friendlyName) + 1) * sizeof(wchar_t)));
+    // 2. 创建 .ext 键，默认值 = ProgID
+    {
+        std::wstring extPath = L"Software\\Classes\\." + ext;
+        HKEY hExt;
+        LONG r = RegCreateKeyExW(root, extPath.c_str(), 0, nullptr, 0,
+                                 KEY_WRITE, nullptr, &hExt, nullptr);
+        if (r != ERROR_SUCCESS) return r;
+        regSetString(hExt, nullptr, progIdName.c_str());
+        RegCloseKey(hExt);
+    }
 
-        // DefaultIcon
-        HKEY hIcon = nullptr;
-        RegCreateKeyExW(hProgId, L"DefaultIcon", 0, nullptr, 0, KEY_WRITE, nullptr, &hIcon, nullptr);
-        if (hIcon) {
-            RegSetValueExW(hIcon, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(icon.c_str()),
-                static_cast<DWORD>((icon.size() + 1) * sizeof(wchar_t)));
+    // 3. 创建 ProgID 键
+    std::wstring progIdPath = L"Software\\Classes\\" + progIdName;
+    HKEY hProgId;
+    LONG r = RegCreateKeyExW(root, progIdPath.c_str(), 0, nullptr, 0,
+                             KEY_WRITE, nullptr, &hProgId, nullptr);
+    if (r != ERROR_SUCCESS) return r;
+
+    regSetString(hProgId, nullptr, programTitle.c_str());
+
+    // 4. DefaultIcon
+    {
+        HKEY hIcon;
+        if (RegCreateKeyExW(hProgId, L"DefaultIcon", 0, nullptr, 0,
+                            KEY_WRITE, nullptr, &hIcon, nullptr) == ERROR_SUCCESS) {
+            std::wstring iconStr = iconPath + L"," + std::to_wstring(iconIndex);
+            regSetString(hIcon, nullptr, iconStr.c_str());
             RegCloseKey(hIcon);
         }
+    }
 
-        // shell\open\command
-        HKEY hShell = nullptr;
-        RegCreateKeyExW(hProgId, L"shell", 0, nullptr, 0, KEY_WRITE, nullptr, &hShell, nullptr);
-        if (hShell) {
-            HKEY hOpen = nullptr;
-            RegCreateKeyExW(hShell, L"open", 0, nullptr, 0, KEY_WRITE, nullptr, &hOpen, nullptr);
-            if (hOpen) {
-                HKEY hCmd = nullptr;
-                RegCreateKeyExW(hOpen, L"command", 0, nullptr, 0, KEY_WRITE, nullptr, &hCmd, nullptr);
-                if (hCmd) {
-                    RegSetValueExW(hCmd, nullptr, 0, REG_SZ,
-                        reinterpret_cast<const BYTE*>(command.c_str()),
-                        static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+    // 5. shell\open\command
+    {
+        HKEY hShell;
+        if (RegCreateKeyExW(hProgId, L"shell", 0, nullptr, 0,
+                            KEY_WRITE, nullptr, &hShell, nullptr) == ERROR_SUCCESS) {
+            regSetString(hShell, nullptr, L"");
+            HKEY hOpen;
+            if (RegCreateKeyExW(hShell, L"open", 0, nullptr, 0,
+                                KEY_WRITE, nullptr, &hOpen, nullptr) == ERROR_SUCCESS) {
+                regSetString(hOpen, nullptr, L"");
+                HKEY hCmd;
+                if (RegCreateKeyExW(hOpen, L"command", 0, nullptr, 0,
+                                    KEY_WRITE, nullptr, &hCmd, nullptr) == ERROR_SUCCESS) {
+                    regSetString(hCmd, nullptr, programOpenCommand.c_str());
                     RegCloseKey(hCmd);
                 }
                 RegCloseKey(hOpen);
             }
             RegCloseKey(hShell);
         }
-        RegCloseKey(hProgId);
     }
 
-    // ---- 2. 关联扩展名 + 设置 UserChoice ----
-    PSID userSid = getCurrentUserSid();
-    if (!userSid) return false;
+    RegCloseKey(hProgId);
+    return ERROR_SUCCESS;
+}
 
-    int associated = 0;
-    for (int i = 0; i < numExtensions; i++) {
-        std::string ext(extensions[i]);
-        std::wstring wExt(ext.begin(), ext.end());
-
-        // 2a. HKCU\Software\Classes\.ext → ProgID
-        std::wstring extClassPath = L"Software\\Classes\\" + wExt;
-        HKEY hExt = nullptr;
-        if (RegCreateKeyExW(HKEY_CURRENT_USER, extClassPath.c_str(), 0, nullptr, 0,
-                             KEY_WRITE, nullptr, &hExt, nullptr) == ERROR_SUCCESS) {
-            RegSetValueExW(hExt, nullptr, 0, REG_SZ,
-                reinterpret_cast<const BYTE*>(progId),
-                static_cast<DWORD>((wcslen(progId) + 1) * sizeof(wchar_t)));
-            RegCloseKey(hExt);
-        }
-
-        // 2b. OpenWithProgIDs
-        std::wstring owpPath = extClassPath + L"\\OpenWithProgIDs";
-        HKEY hOWP = nullptr;
-        if (RegCreateKeyExW(HKEY_CURRENT_USER, owpPath.c_str(), 0, nullptr, 0,
-                             KEY_WRITE, nullptr, &hOWP, nullptr) == ERROR_SUCCESS) {
-            RegSetValueExW(hOWP, progId, 0, REG_NONE, nullptr, 0);
-            RegCloseKey(hOWP);
-        }
-
-        // 2c. UserChoice (Phase 0-4)
-        if (setUserChoice(wExt, progId, userSid)) {
-            associated++;
-        }
-    }
-
-    freeLocalSid(userSid);
-    dbgPrint("[关联] %S: 关联了 %d/%d 个扩展名\n", progId, associated, numExtensions);
-    return associated > 0;
+void addShellExtensionInfo(const std::wstring& ext,
+                           const std::wstring& programTitle,
+                           const std::wstring& programOpenCommand,
+                           const std::wstring& iconPath,
+                           int iconIndex) {
+    // 对应 7-Zip: group==0 → HKCU, group==1 → HKLM
+    addShellExtensionInfoHKEY(HKEY_CURRENT_USER, ext, programTitle,
+                              programOpenCommand, iconPath, iconIndex);
+    addShellExtensionInfoHKEY(HKEY_LOCAL_MACHINE, ext, programTitle,
+                              programOpenCommand, iconPath, iconIndex);
+    dbgPrint("[关联] %S → %S\n", ext.c_str(), getProgIdForExt(ext).c_str());
 }
 
 // ============================================================================
-// 通知 Shell 刷新
+// SHChangeNotify
 // ============================================================================
-static void notifyShellAssociationChanged() {
+static void notifyShell() {
     typedef void (WINAPI* PFN_SHChangeNotify)(LONG, UINT, LPCVOID, LPCVOID);
     HMODULE hShell32 = LoadLibraryW(L"shell32.dll");
     if (hShell32) {
         auto pfn = reinterpret_cast<PFN_SHChangeNotify>(GetProcAddress(hShell32, "SHChangeNotify"));
-        if (pfn) {
-            // SHCNE_ASSOCCHANGED = 0x08000000
-            pfn(0x08000000, 0x0000, nullptr, nullptr);
-        }
+        if (pfn) pfn(0x08000000, 0x0000, nullptr, nullptr);
         FreeLibrary(hShell32);
     }
 }
 
-// ---- 支持的扩展名列表 ----
-static const char* imageExts[] = {
-    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tga",
-    ".tif", ".tiff", ".ico", ".svg", ".pcx"
-};
-static constexpr int numImageExts = sizeof(imageExts) / sizeof(imageExts[0]);
+// ============================================================================
+// 查询/注册/取消 — UI 直接调用
+// ext 参数带 . 前缀（如 ".jpg"）
+// ============================================================================
 
-static const char* videoExts[] = {
-    ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm",
-    ".m4v", ".mpg", ".mpeg", ".ts", ".m2ts", ".3gp", ".vob", ".ogv", ".mts"
-};
-static constexpr int numVideoExts = sizeof(videoExts) / sizeof(videoExts[0]);
+// 对应 7-Zip CShellExtInfo::ReadFromRegistry + IsIt7Zip
+bool isExtAssociatedWithIcc(const std::string& ext) {
+    std::string extNoDot = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
+    std::wstring wExt = toWStr(extNoDot);
+    std::wstring extPath = L"Software\\Classes\\." + wExt;
 
-static const char* musicExts[] = {
-    ".mp3", ".flac", ".wav", ".ogg", ".oga", ".m4a", ".aac", ".opus",
-    ".wma", ".ape", ".mka", ".aiff", ".aif", ".amr", ".mid", ".midi",
-    ".ac3", ".dts", ".alac", ".caf"
-};
-static constexpr int numMusicExts = sizeof(musicExts) / sizeof(musicExts[0]);
+    HKEY hKey;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, extPath.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        wchar_t val[256] = {};
+        DWORD len = sizeof(val);
+        DWORD type = 0;
+        bool result = false;
+        if (RegQueryValueExW(hKey, nullptr, nullptr, &type,
+                             reinterpret_cast<BYTE*>(val), &len) == ERROR_SUCCESS) {
+            result = (_wcsnicmp(val, L"icc.", 4) == 0);
+        }
+        RegCloseKey(hKey);
+        return result;
+    }
+    // 也检查 HKLM
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, extPath.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        wchar_t val[256] = {};
+        DWORD len = sizeof(val);
+        DWORD type = 0;
+        bool result = false;
+        if (RegQueryValueExW(hKey, nullptr, nullptr, &type,
+                             reinterpret_cast<BYTE*>(val), &len) == ERROR_SUCCESS) {
+            result = (_wcsnicmp(val, L"icc.", 4) == 0);
+        }
+        RegCloseKey(hKey);
+        return result;
+    }
+    return false;
+}
+
+void registerOneExtension(const std::string& exePath, const std::string& ext) {
+    std::string extNoDot = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
+    std::wstring wExt = toWStr(extNoDot);
+    std::wstring wExe = toWStr(exePath);
+    std::wstring command = L"\"" + wExe + L"\" \"%1\"";
+
+    std::wstring title = wExt + L" File";
+    if (!title.empty()) title[0] = towupper(title[0]);
+
+    addShellExtensionInfo(wExt, title, command, wExe, 0);
+    notifyShell();
+}
+
+void unregisterOneExtension(const std::string& ext) {
+    std::string extNoDot = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
+    deleteShellExtensionInfo(toWStr(extNoDot));
+    notifyShell();
+    dbgPrint("[关联] 取消 %s\n", ext.c_str());
+}
 
 // ============================================================================
-// 取消关联：解锁 UserChoice → 删除值 → 删除键
+// getIccExePath
 // ============================================================================
-static bool unsetUserChoice(const std::wstring& ext, PSID userSid) {
-    std::wstring ucPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\"
-                         + ext + L"\\UserChoice";
-
-    // Phase 0-2: 解锁（同 setUserChoice 的前半部分）
-    {
-        HKEY hKey;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, ucPath.c_str(), 0, WRITE_DAC | READ_CONTROL, &hKey) == ERROR_SUCCESS) {
-            setFullControlDacl(hKey, userSid);
-            RegCloseKey(hKey);
-        }
-    }
-    {
-        HKEY hKey;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, ucPath.c_str(), 0, WRITE_OWNER | READ_CONTROL, &hKey) == ERROR_SUCCESS) {
-            SECURITY_DESCRIPTOR sd;
-            InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION);
-            SetSecurityDescriptorOwner(&sd, userSid, FALSE);
-            RegSetKeySecurity(hKey, OWNER_SECURITY_INFORMATION, &sd);
-            RegCloseKey(hKey);
-        }
-    }
-    {
-        HKEY hKey;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, ucPath.c_str(), 0, WRITE_DAC | READ_CONTROL, &hKey) == ERROR_SUCCESS) {
-            setFullControlDacl(hKey, userSid);
-            RegCloseKey(hKey);
-        }
-    }
-
-    // Phase 3: 删除 UserChoice 键
-    std::wstring parentPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" + ext;
-    HKEY hParent;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, parentPath.c_str(), 0, DELETE, &hParent) == ERROR_SUCCESS) {
-        RegDeleteKeyW(hParent, L"UserChoice");
-        RegCloseKey(hParent);
-    }
-
-    return true;
-}
-
-static bool unregisterProgIDAndExtensions(const wchar_t* progId,
-                                            const char* const* extensions,
-                                            int numExtensions) {
-    PSID userSid = getCurrentUserSid();
-    if (!userSid) return false;
-
-    int removed = 0;
-    for (int i = 0; i < numExtensions; i++) {
-        std::string ext(extensions[i]);
-        std::wstring wExt(ext.begin(), ext.end());
-
-        // 删除 UserChoice
-        unsetUserChoice(wExt, userSid);
-
-        // 删除 HKCU\Software\Classes\.ext 默认值
-        std::wstring extClassPath = L"Software\\Classes\\" + wExt;
-        HKEY hExt;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, extClassPath.c_str(), 0, KEY_WRITE | KEY_READ, &hExt) == ERROR_SUCCESS) {
-            // 只清除默认值（如果是我们设的）
-            wchar_t curVal[256] = {};
-            DWORD valLen = sizeof(curVal);
-            DWORD type = 0;
-            if (RegQueryValueExW(hExt, nullptr, nullptr, &type, reinterpret_cast<BYTE*>(curVal), &valLen) == ERROR_SUCCESS) {
-                if (wcscmp(curVal, progId) == 0) {
-                    RegDeleteValueW(hExt, nullptr);
-                }
-            }
-            RegCloseKey(hExt);
-        }
-
-        // 删除 OpenWithProgIDs 中的 ProgID 条目
-        std::wstring owpPath = extClassPath + L"\\OpenWithProgIDs";
-        HKEY hOWP;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, owpPath.c_str(), 0, KEY_WRITE | KEY_READ, &hOWP) == ERROR_SUCCESS) {
-            RegDeleteValueW(hOWP, progId);
-            RegCloseKey(hOWP);
-        }
-        removed++;
-    }
-
-    // 删除 ProgID 本身
-    std::wstring progIdPath = L"Software\\Classes\\" + std::wstring(progId);
-    // 递归删除 ProgID 键（包含 DefaultIcon, shell 等子键）
-    typedef LONG (WINAPI* PFN_RegDeleteTreeW)(HKEY, const wchar_t*);
-    HMODULE hAdvapi32 = GetModuleHandleW(L"advapi32.dll");
-    if (hAdvapi32) {
-        auto pfn = reinterpret_cast<PFN_RegDeleteTreeW>(GetProcAddress(hAdvapi32, "RegDeleteTreeW"));
-        if (pfn) {
-            pfn(HKEY_CURRENT_USER, progIdPath.c_str());
-        }
-    }
-
-    freeLocalSid(userSid);
-    dbgPrint("[关联] %S: 取消了 %d/%d 个扩展名\n", progId, removed, numExtensions);
-    return removed > 0;
-}
-
-// ---- 后台线程实现 ----
-static void doRegisterImages(const std::string& exePath) {
-    registerProgIDAndExtensions(exePath, L"icc.image", L"icc Image File",
-                                 imageExts, numImageExts);
-    notifyShellAssociationChanged();
-    dbgPrint("[关联] 图片文件关联注册完成\n");
-}
-
-static void doRegisterVideos(const std::string& exePath) {
-    registerProgIDAndExtensions(exePath, L"icc.video", L"icc Video File",
-                                 videoExts, numVideoExts);
-    notifyShellAssociationChanged();
-    dbgPrint("[关联] 视频文件关联注册完成\n");
-}
-
-static void doRegisterMusic(const std::string& exePath) {
-    registerProgIDAndExtensions(exePath, L"icc.music", L"icc Music File",
-                                 musicExts, numMusicExts);
-    notifyShellAssociationChanged();
-    dbgPrint("[关联] 音乐文件关联注册完成\n");
-}
-
-static void doUnregisterImages() {
-    unregisterProgIDAndExtensions(L"icc.image", imageExts, numImageExts);
-    notifyShellAssociationChanged();
-    dbgPrint("[关联] 图片文件关联已取消\n");
-}
-
-static void doUnregisterVideos() {
-    unregisterProgIDAndExtensions(L"icc.video", videoExts, numVideoExts);
-    notifyShellAssociationChanged();
-    dbgPrint("[关联] 视频文件关联已取消\n");
-}
-
-static void doUnregisterMusic() {
-    unregisterProgIDAndExtensions(L"icc.music", musicExts, numMusicExts);
-    notifyShellAssociationChanged();
-    dbgPrint("[关联] 音乐文件关联已取消\n");
-}
-
-// ---- 公开 API ----
 std::string getIccExePath() {
     wchar_t exeBuf[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
@@ -480,51 +252,143 @@ std::string getIccExePath() {
     return result;
 }
 
+// ============================================================================
+// 扩展名列表 API
+// ============================================================================
+const std::vector<std::string>& getImageExts() {
+    static std::vector<std::string> v;
+    if (v.empty())
+        for (int i = 0; i < kNumImageExts; i++)
+            v.push_back(std::string(".") + kImageExts[i]);
+    return v;
+}
+const std::vector<std::string>& getVideoExts() {
+    static std::vector<std::string> v;
+    if (v.empty())
+        for (int i = 0; i < kNumVideoExts; i++)
+            v.push_back(std::string(".") + kVideoExts[i]);
+    return v;
+}
+const std::vector<std::string>& getMusicExts() {
+    static std::vector<std::string> v;
+    if (v.empty())
+        for (int i = 0; i < kNumMusicExts; i++)
+            v.push_back(std::string(".") + kMusicExts[i]);
+    return v;
+}
+const std::vector<std::string>& getAllSupportedExts() {
+    static std::vector<std::string> v;
+    if (v.empty()) {
+        v.insert(v.end(), getImageExts().begin(), getImageExts().end());
+        v.insert(v.end(), getVideoExts().begin(), getVideoExts().end());
+        v.insert(v.end(), getMusicExts().begin(), getMusicExts().end());
+    }
+    return v;
+}
+
+AssocCategory getExtCategory(const std::string& ext) {
+    std::string e = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
+    for (int i = 0; i < kNumImageExts; i++) if (e == kImageExts[i]) return AssocCategory::Image;
+    for (int i = 0; i < kNumVideoExts; i++) if (e == kVideoExts[i]) return AssocCategory::Video;
+    return AssocCategory::Music;
+}
+
+std::string getExtProgId(const std::string& ext) {
+    return "icc." + ((ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext);
+}
+
+// ============================================================================
+// 批量异步注册/取消
+// ============================================================================
+static void doRegisterBatch(const std::string& exePath, const char* const* exts, int count) {
+    std::wstring wExe = toWStr(exePath);
+    std::wstring command = L"\"" + wExe + L"\" \"%1\"";
+    int registered = 0;
+    for (int i = 0; i < count; i++) {
+        std::string dotExt = std::string(".") + exts[i];
+        // 只注册尚未关联到 icc 的扩展名
+        if (isExtAssociatedWithIcc(dotExt))
+            continue;
+        std::wstring wExt = toWStr(exts[i]);
+        std::wstring title = wExt + L" File";
+        if (!title.empty()) title[0] = towupper(title[0]);
+        addShellExtensionInfo(wExt, title, command, wExe, 0);
+        registered++;
+    }
+    if (registered > 0)
+        notifyShell();
+    dbgPrint("[关联] 注册了 %d/%d 个新扩展名\n", registered, count);
+}
+
+static void doUnregisterBatch(const char* const* exts, int count) {
+    for (int i = 0; i < count; i++)
+        deleteShellExtensionInfo(toWStr(exts[i]));
+    notifyShell();
+}
+
 void registerImageFileAssociationsAsync(const std::string& exePath) {
     std::thread([exePath]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-        doRegisterImages(exePath);
+        doRegisterBatch(exePath, kImageExts, kNumImageExts);
+        dbgPrint("[关联] 图片关联完成\n");
     }).detach();
 }
-
 void registerVideoFileAssociationsAsync(const std::string& exePath) {
     std::thread([exePath]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-        doRegisterVideos(exePath);
+        doRegisterBatch(exePath, kVideoExts, kNumVideoExts);
+        dbgPrint("[关联] 视频关联完成\n");
     }).detach();
 }
-
-void unregisterImageFileAssociationsAsync() {
-    std::thread([]() {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-        doUnregisterImages();
-    }).detach();
-}
-
-void unregisterVideoFileAssociationsAsync() {
-    std::thread([]() {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-        doUnregisterVideos();
-    }).detach();
-}
-
 void registerMusicFileAssociationsAsync(const std::string& exePath) {
     std::thread([exePath]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-        doRegisterMusic(exePath);
+        doRegisterBatch(exePath, kMusicExts, kNumMusicExts);
+        dbgPrint("[关联] 音乐关联完成\n");
     }).detach();
 }
-
+void unregisterImageFileAssociationsAsync() {
+    std::thread([]() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        doUnregisterBatch(kImageExts, kNumImageExts);
+        dbgPrint("[关联] 图片关联已取消\n");
+    }).detach();
+}
+void unregisterVideoFileAssociationsAsync() {
+    std::thread([]() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        doUnregisterBatch(kVideoExts, kNumVideoExts);
+        dbgPrint("[关联] 视频关联已取消\n");
+    }).detach();
+}
 void unregisterMusicFileAssociationsAsync() {
     std::thread([]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-        doUnregisterMusic();
+        doUnregisterBatch(kMusicExts, kNumMusicExts);
+        dbgPrint("[关联] 音乐关联已取消\n");
     }).detach();
 }
 
-#else // 非 Windows 平台 — 空操作
+// 7-Zip 不在关联模块处理右键菜单
+void registerContextMenu(const std::string&) {}
+void unregisterContextMenu() {}
+bool isContextMenuRegistered() { return false; }
+
+#else // 非 Windows
 
 std::string getIccExePath() { return {}; }
+const std::vector<std::string>& getImageExts() { static std::vector<std::string> e; return e; }
+const std::vector<std::string>& getVideoExts() { static std::vector<std::string> e; return e; }
+const std::vector<std::string>& getMusicExts() { static std::vector<std::string> e; return e; }
+const std::vector<std::string>& getAllSupportedExts() { static std::vector<std::string> e; return e; }
+AssocCategory getExtCategory(const std::string&) { return AssocCategory::Image; }
+std::string getExtProgId(const std::string&) { return {}; }
+bool isExtAssociatedWithIcc(const std::string&) { return false; }
+void registerOneExtension(const std::string&, const std::string&) {}
+void unregisterOneExtension(const std::string&) {}
+void registerContextMenu(const std::string&) {}
+void unregisterContextMenu() {}
+bool isContextMenuRegistered() { return false; }
 void registerImageFileAssociationsAsync(const std::string&) {}
 void registerVideoFileAssociationsAsync(const std::string&) {}
 void registerMusicFileAssociationsAsync(const std::string&) {}

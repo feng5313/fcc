@@ -68,7 +68,11 @@ endif()
 
 # ============================================================================
 # icc_python_plugin.dll — Python scripting bridge (CPython embedding)
+# Disabled by default to speed up builds. Enable with -DICC_BUILD_PYTHON_PLUGIN=ON
 # ============================================================================
+option(ICC_BUILD_PYTHON_PLUGIN "Build Python scripting bridge plugin (requires CPython)" OFF)
+
+if(ICC_BUILD_PYTHON_PLUGIN)
 
 # Find CPython installation
 set(PYTHON_SEARCH_DIRS
@@ -208,4 +212,8 @@ if(PYTHON_FOUND)
     endforeach()
 else()
     message(WARNING "CPython not found — icc_python_plugin will not be built")
+endif()
+
+else()
+    message(STATUS "ICC_BUILD_PYTHON_PLUGIN is OFF — skipping Python plugin build")
 endif()

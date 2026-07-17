@@ -92,6 +92,7 @@ struct ViewerState {
     int currentTexH = 0;          // 纹理实际高度（降采样后）
     bool imageDownsampled = false; // 当前纹理是否被降采样
     bool firstFit = true; // 启动首图：100%或全屏适应
+    bool embeddedDisplay = false; // 无参数启动：内嵌图片按配置宽度显示
 
     // 变更标志，触发重绘
     bool needsUpdate = true;
@@ -161,11 +162,17 @@ struct ViewerState {
 
     void calcBaseSize(int natW, int natH) {
         if (firstFit) {
-            // 启动首图：原始尺寸能放进屏幕则100%，否则全屏适应（无margin）
-            if (natW <= (int)screenW && natH <= (int)screenH) {
+            if (embeddedDisplay && g_config.embeddedDisplayWidth > 0) {
+                // 无参数启动：按配置宽度等比缩放
+                float ratio = (float)g_config.embeddedDisplayWidth / natW;
+                baseW = (float)g_config.embeddedDisplayWidth;
+                baseH = (float)natH * ratio;
+            } else if (natW <= (int)screenW && natH <= (int)screenH) {
+                // 启动首图：原始尺寸能放进屏幕则100%
                 baseW = (float)natW;
                 baseH = (float)natH;
             } else {
+                // 否则全屏适应（无margin）
                 float ratio = std::min(screenW / natW, screenH / natH);
                 baseW = (float)natW * ratio;
                 baseH = (float)natH * ratio;
@@ -226,7 +233,7 @@ struct ViewerState {
 
     void showToast(const std::string& text) {
         toastText = text;
-        toastHideTime = currentTime + 0.8;
+        toastHideTime = currentTime + g_config.toastDuration;
         toastX = lastMouseX;
         toastY = lastMouseY;
         needsUpdate = true;

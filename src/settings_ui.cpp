@@ -93,6 +93,8 @@ static json configToJson() {
   j["zoom"]["keyboard_factor"] = g_config.keyboardZoomFactor;
   j["zoom"]["ctrl_speed"] = g_config.ctrlZoomSpeed;
   j["zoom"]["anim_duration"] = g_config.zoomAnimDuration;
+  // Toast
+  j["display"]["toast_duration"] = g_config.toastDuration;
   // Interaction
   j["interaction"]["click_threshold_ms"] = g_config.clickThresholdMs;
   j["interaction"]["drag_threshold"] = g_config.dragThreshold;
@@ -172,6 +174,8 @@ static json configToJson() {
   j["window"]["show_fps"] = g_config.showFps;
   j["window"]["max_fps"] = g_config.maxFps;
   j["window"]["cursor_hide_delay"] = g_config.cursorHideDelay;
+  j["window"]["settings_width"] = g_config.settingsWindowWidth;
+  j["window"]["settings_height"] = g_config.settingsWindowHeight;
   // Bezier
   j["bezier"]["control_points"] = g_config.bezierControlPoints;
   j["bezier"]["handle_radius"] = g_config.bezierHandleRadius;
@@ -231,6 +235,7 @@ static void jsonToConfig(const json &j) {
   g_config.ctrlZoomSpeed = get("zoom", "ctrl_speed", g_config.ctrlZoomSpeed);
   g_config.zoomAnimDuration =
       get("zoom", "anim_duration", g_config.zoomAnimDuration);
+  g_config.toastDuration = get("display", "toast_duration", g_config.toastDuration);
   // Interaction
   g_config.clickThresholdMs =
       get("interaction", "click_threshold_ms", g_config.clickThresholdMs);
@@ -345,6 +350,10 @@ static void jsonToConfig(const json &j) {
   g_config.maxFps = get("window", "max_fps", g_config.maxFps);
   g_config.cursorHideDelay =
       get("window", "cursor_hide_delay", g_config.cursorHideDelay);
+  g_config.settingsWindowWidth =
+      get("window", "settings_width", g_config.settingsWindowWidth);
+  g_config.settingsWindowHeight =
+      get("window", "settings_height", g_config.settingsWindowHeight);
   // Bezier
   g_config.bezierControlPoints =
       get("bezier", "control_points", g_config.bezierControlPoints);
@@ -1091,9 +1100,9 @@ void renderSettingsWindow() {
 
   auto &v = g_viewer;
 
-  // 宽度默认800像素，高度默认1280像素，可调节
-  float initW = 800.0f;
-  float initH = 1280.0f;
+  // 设置窗口宽高：从 icc.ini 读取，默认 800x800
+  float initW = (float)g_config.settingsWindowWidth;
+  float initH = (float)g_config.settingsWindowHeight;
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
@@ -1140,10 +1149,28 @@ void renderSettingsWindow() {
                 : 0)) {
       if (!s_forceTabSwitch)
         s_currentTab = SettingsTab::General;
+      // 内层滚动区域（内容超出时自动显示滚动条）
+      ImGui::BeginChild("##general_scroll", ImVec2(0, 0), false);
+
       // 滑动条宽度=内容区50%
       float contentW = ImGui::GetWindowContentRegionMax().x -
                        ImGui::GetWindowContentRegionMin().x;
       ImGui::PushItemWidth(contentW * 0.5f);
+
+      // ---- 语言 ----
+      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("语言"));
+      auto &langs = I18n::instance().availableLanguages();
+      for (auto &[code, name] : langs) {
+        bool selected = (I18n::instance().currentLanguageCode() == code);
+        if (ImGui::RadioButton(name.c_str(), selected)) {
+          I18n::instance().setLanguage(code);
+          s_userSettings["language"] = code;
+          settingsSave();
+          I18n::instance().save(s_langJsonPath);
+        }
+        ImGui::SameLine();
+      }
+      ImGui::NewLine();
 
       // ---- 显示 ----
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("显示"));
@@ -1155,6 +1182,7 @@ void renderSettingsWindow() {
       configSliderInt(_("JPEG质量"), &g_config.jpegQuality, 90, 100);
       configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
       configCheckbox(_("音乐面板自动隐藏"), &g_config.musicPanelAutoHide);
+      configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
 
       // ---- 阴影 ----
       ImGui::Separator();
@@ -1267,77 +1295,85 @@ void renderSettingsWindow() {
       configSliderFloat(_("鼠标隐藏延迟(秒)"), &g_config.cursorHideDelay, 0.0f,
                         10.0f, "%.1f");
 
-      // ---- 文件关联 ----
+      // ---- 文件关联（完全参考 7-Zip SystemPage）----
+      // 从注册表读取真实状态，直接操作注册表，无中间 config 覆盖
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("文件关联"));
       {
-        // 图片关联（即时生效）
-        bool imgAssoc = g_config.associateImages;
-        if (ImGui::Checkbox(_("关联图片文件"), &imgAssoc)) {
-          g_config.associateImages = imgAssoc;
-          s_configDirty = true;
-          if (imgAssoc) {
-            registerImageFileAssociationsAsync(getIccExePath());
-          } else {
-            unregisterImageFileAssociationsAsync();
+        static std::string s_exePath;
+        static bool s_exeInit = false;
+        if (!s_exeInit) { s_exePath = getIccExePath(); s_exeInit = true; }
+
+        const ImVec4 catColor[3] = {
+          ImVec4(0.5f, 0.8f, 0.5f, 1),
+          ImVec4(0.8f, 0.6f, 0.3f, 1),
+          ImVec4(0.6f, 0.7f, 1.0f, 1),
+        };
+
+        struct Group { const char* name; const std::vector<std::string>& exts; AssocCategory cat; };
+        Group groups[] = {
+          {_("图片"), getImageExts(), AssocCategory::Image},
+          {_("视频"), getVideoExts(), AssocCategory::Video},
+          {_("音乐"), getMusicExts(), AssocCategory::Music},
+        };
+
+        for (auto& g : groups) {
+          if (g.cat != AssocCategory::Image && !plugins().mpvAvailable())
+            continue;
+
+          ImGui::Dummy(ImVec2(0, 2));
+          ImGui::PushStyleColor(ImGuiCol_Text, catColor[(int)g.cat]);
+          ImGui::TextUnformatted(g.name);
+          ImGui::PopStyleColor();
+
+          // 分类"全部"勾选：注册/取消整组（7-Zip IDB_SYSTEM_CURRENT 按钮）
+          ImGui::SameLine();
+          ImGui::PushID((std::string("all_") + g.name).c_str());
+          bool allOn = true;
+          for (auto& e : g.exts) if (!isExtAssociatedWithIcc(e)) { allOn = false; break; }
+          if (ImGui::Checkbox(_("全部"), &allOn)) {
+            if (allOn) {
+              if (g.cat == AssocCategory::Image) registerImageFileAssociationsAsync(s_exePath);
+              else if (g.cat == AssocCategory::Video) registerVideoFileAssociationsAsync(s_exePath);
+              else registerMusicFileAssociationsAsync(s_exePath);
+            } else {
+              if (g.cat == AssocCategory::Image) unregisterImageFileAssociationsAsync();
+              else if (g.cat == AssocCategory::Video) unregisterVideoFileAssociationsAsync();
+              else unregisterMusicFileAssociationsAsync();
+            }
+            s_configDirty = true;
           }
+          ImGui::PopID();
+
+          // 每个扩展名：从注册表读取状态（7-Zip ReadFromRegistry）
+          ImGui::Indent(16);
+          float availW = ImGui::GetContentRegionAvail().x * 0.9f;
+          float lineW = 0;
+          for (auto& ext : g.exts) {
+            bool on = isExtAssociatedWithIcc(ext);
+            ImGui::PushID(ext.c_str());
+            if (ImGui::Checkbox(ext.c_str(), &on)) {
+              if (on) registerOneExtension(s_exePath, ext);
+              else unregisterOneExtension(ext);
+              s_configDirty = true;
+            }
+            ImGui::PopID();
+            float w = ImGui::GetItemRectSize().x + ImGui::GetStyle().ItemSpacing.x;
+            lineW += w;
+            if (lineW < availW) ImGui::SameLine();
+            else lineW = 0;
+          }
+          ImGui::Unindent(16);
         }
-        // 图片自动（启动时注册）
+
+        // 启动时自动注册
+        ImGui::Dummy(ImVec2(0, 2));
         bool imgAuto = g_config.autoAssociateImages;
-        if (ImGui::Checkbox(_("启动时自动注册图片关联"), &imgAuto)) {
+        if (ImGui::Checkbox(_("启动时自动注册"), &imgAuto)) {
           g_config.autoAssociateImages = imgAuto;
           s_configDirty = true;
         }
       }
-      // 视频开关：仅MPV插件成功加载后才显示
-      if (plugins().mpvAvailable()) {
-        bool vidAssoc = g_config.associateVideos;
-        if (ImGui::Checkbox(_("关联视频文件"), &vidAssoc)) {
-          g_config.associateVideos = vidAssoc;
-          s_configDirty = true;
-          if (vidAssoc) {
-            registerVideoFileAssociationsAsync(getIccExePath());
-          } else {
-            unregisterVideoFileAssociationsAsync();
-          }
-        }
-        bool vidAuto = g_config.autoAssociateVideos;
-        if (ImGui::Checkbox(_("启动时自动注册视频关联"), &vidAuto)) {
-          g_config.autoAssociateVideos = vidAuto;
-          s_configDirty = true;
-        }
-        // 音乐文件关联
-        bool musAssoc = g_config.associateMusic;
-        if (ImGui::Checkbox(_("关联音乐文件"), &musAssoc)) {
-          g_config.associateMusic = musAssoc;
-          s_configDirty = true;
-          if (musAssoc) {
-            registerMusicFileAssociationsAsync(getIccExePath());
-          } else {
-            unregisterMusicFileAssociationsAsync();
-          }
-        }
-        bool musAuto = g_config.autoAssociateMusic;
-        if (ImGui::Checkbox(_("启动时自动注册音乐关联"), &musAuto)) {
-          g_config.autoAssociateMusic = musAuto;
-          s_configDirty = true;
-        }
-      }
-
-      ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("语言"));
-      auto &langs = I18n::instance().availableLanguages();
-      for (auto &[code, name] : langs) {
-        bool selected = (I18n::instance().currentLanguageCode() == code);
-        if (ImGui::RadioButton(name.c_str(), selected)) {
-          I18n::instance().setLanguage(code);
-          s_userSettings["language"] = code;
-          settingsSave();
-          I18n::instance().save(s_langJsonPath);
-        }
-        ImGui::SameLine();
-      }
-      ImGui::NewLine();
 
       // 恢复默认按钮
       ImGui::Separator();
@@ -1352,6 +1388,7 @@ void renderSettingsWindow() {
       }
 
       ImGui::PopItemWidth();
+      ImGui::EndChild();
       ImGui::EndTabItem();
     }
 
@@ -1363,6 +1400,8 @@ void renderSettingsWindow() {
                 : 0)) {
       if (!s_forceTabSwitch)
         s_currentTab = SettingsTab::Physics;
+      // 内层滚动区域（内容超出时自动显示滚动条）
+      ImGui::BeginChild("##physics_scroll", ImVec2(0, 0), false);
       // 滑动条宽度=内容区50%
       float contentW2 = ImGui::GetWindowContentRegionMax().x -
                         ImGui::GetWindowContentRegionMin().x;
@@ -1467,6 +1506,7 @@ void renderSettingsWindow() {
       configSliderFloat(_("波纹频率"), &g_config.windFrequency, 0.0f, 3.0f,
                         "%.2f");
       ImGui::PopItemWidth();
+      ImGui::EndChild();
       ImGui::EndTabItem();
     }
 

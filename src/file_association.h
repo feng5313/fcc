@@ -1,27 +1,53 @@
 // ============================================================================
 // icc — 系统文件关联注册（Windows）
-// 在后台线程中异步注册，不阻塞首图显示
+// 参考 7-Zip (RegistryAssociations.cpp) 的实现方式
 // ============================================================================
 #pragma once
 #include <string>
+#include <vector>
 
-// 获取 icc.exe 的完整路径（模块加载时缓存一次）
+// 获取 icc.exe 的完整路径
 std::string getIccExePath();
 
-// 在后台线程中注册图片文件关联
+// 扩展名类别
+enum class AssocCategory {
+    Image,
+    Video,
+    Music
+};
+
+// 获取某类别下所有支持的扩展名
+const std::vector<std::string>& getAllSupportedExts();
+const std::vector<std::string>& getImageExts();
+const std::vector<std::string>& getVideoExts();
+const std::vector<std::string>& getMusicExts();
+
+// 获取扩展名的类别
+AssocCategory getExtCategory(const std::string& ext);
+
+// 获取扩展名对应的 ProgID (如 "icc.image")
+std::string getExtProgId(const std::string& ext);
+
+// 查询某扩展名当前是否关联到 icc（检查 HKCU\Software\Classes\.ext 默认值）
+bool isExtAssociatedWithIcc(const std::string& ext);
+
+// 注册单个扩展名关联到 icc
+void registerOneExtension(const std::string& exePath, const std::string& ext);
+
+// 取消单个扩展名关联
+void unregisterOneExtension(const std::string& ext);
+
+// 注册/取消右键上下文菜单（"用 icc 打开"）
+// 注册到所有支持的媒体文件类型上
+void registerContextMenu(const std::string& exePath);
+void unregisterContextMenu();
+bool isContextMenuRegistered();
+
+// ---- 批量操作（内部遍历，异步执行）----
+// 注册所有图片/视频/音乐扩展名
 void registerImageFileAssociationsAsync(const std::string& exePath);
-
-// 在后台线程中注册视频文件关联
 void registerVideoFileAssociationsAsync(const std::string& exePath);
-
-// 在后台线程中注册音乐文件关联
 void registerMusicFileAssociationsAsync(const std::string& exePath);
-
-// 在后台线程中取消图片文件关联（清除UserChoice，恢复系统默认）
 void unregisterImageFileAssociationsAsync();
-
-// 在后台线程中取消视频文件关联
 void unregisterVideoFileAssociationsAsync();
-
-// 在后台线程中取消音乐文件关联
 void unregisterMusicFileAssociationsAsync();

@@ -260,6 +260,7 @@ void I18n::initDefaults() {
     t["连续切图速率"] = "Repeat rate";
     t["JPEG质量"] = "JPEG quality";
     t["面板高度"] = "Panel height";
+    t["弹出提示时长(秒)"] = "Toast duration(s)";
     t["布料开关"] = "Soft body";
     t["重力加速度"] = "Gravity";
     t["物理帧率"] = "Physics FPS";
@@ -619,6 +620,7 @@ void I18n::initDefaults() {
     t["连续切图速率"] = "連続切替速率";
     t["JPEG质量"] = "JPEG品質";
     t["面板高度"] = "パネル高さ";
+    t["弹出提示时长(秒)"] = "トースト時間(秒)";
     t["布料开关"] = "ソフトボディ";
     t["重力加速度"] = "重力";
     t["物理帧率"] = "物理FPS";
@@ -1136,6 +1138,7 @@ void I18n::initDefaults() {
     t["间隔最大(秒)"] = "Intervalle max(s)";
     t["间隔最小(秒)"] = "Intervalle min(s)";
     t["面板高度"] = "Hauteur panneau";
+    t["弹出提示时长(秒)"] = "Durée toast(s)";
     t["顺时针微调10度"] = "Affiner hor. 10°";
     t["顺时针旋转90度-Ctrl方向键右"] = "Rot. hor. 90°";
     t["顺时针旋转90度"] = "Rot. hor. 90° (R)";
@@ -1498,6 +1501,7 @@ void I18n::initDefaults() {
     t["间隔最大(秒)"] = "Intervall max(s)";
     t["间隔最小(秒)"] = "Intervall min(s)";
     t["面板高度"] = "Panelhoehe";
+    t["弹出提示时长(秒)"] = "Toast-Dauer(s)";
     t["顺时针微调10度"] = "UZ fein 10°";
     t["顺时针旋转90度-Ctrl方向键右"] = "UZ 90°";
     t["顺时针旋转90度"] = "UZ 90° (R)";
@@ -1859,6 +1863,7 @@ void I18n::initDefaults() {
     t["间隔最大(秒)"] = "Intervalo max.(s)";
     t["间隔最小(秒)"] = "Intervalo min.(s)";
     t["面板高度"] = "Altura panel";
+    t["弹出提示时长(秒)"] = "Dur. notificación(s)";
     t["顺时针微调10度"] = "Hor. fino 10°";
     t["顺时针旋转90度-Ctrl方向键右"] = "Rot. hor. 90°";
     t["顺时针旋转90度"] = "Rot. hor. 90° (R)";
@@ -2211,6 +2216,7 @@ void I18n::initDefaults() {
     t["间隔最大(秒)"] = "間隔最大(秒)";
     t["间隔最小(秒)"] = "間隔最小(秒)";
     t["面板高度"] = "面板高度";
+    t["弹出提示时长(秒)"] = "彈出提示時長(秒)";
     t["顺时针微调10度"] = "順時針微調10度";
     t["顺时针旋转90度-Ctrl方向键右"] = "順時針旋轉90度";
     t["顺时针旋转90度"] = "順時針旋轉90度";

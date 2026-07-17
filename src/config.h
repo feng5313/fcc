@@ -2,6 +2,7 @@
 
 #include <string>
 #include <map>
+#include <set>
 
 struct IccConfig {
   // 图像显示
@@ -30,6 +31,7 @@ struct IccConfig {
   // UI
   int infoBarDurationMs = 1000;   // 信息栏可见持续时间（毫秒）
   float zoomAnimDuration = 0.15f; // 平滑缩放动画时长（秒）
+  float toastDuration = 3.0f;     // Toast 显示时长（秒）
 
   // 窗口
   bool alwaysOnTop = false;     // 窗口始终置顶
@@ -37,6 +39,8 @@ struct IccConfig {
   bool showFps = false;         // 信息栏显示FPS
   int maxFps = 60;              // 最大帧率（0或200=不限）
   float cursorHideDelay = 3.0f; // 鼠标静止后自动隐藏延迟（秒，0=禁用）
+  int settingsWindowWidth = 800;  // 设置窗口宽度（像素）
+  int settingsWindowHeight = 800; // 设置窗口高度（像素）
 
   // 小图跳过阈值（跳过小于当前图 50% 的图片）
   float smallImageSkipRatio = 0.36f;
@@ -98,6 +102,9 @@ struct IccConfig {
   float sbRmbDragRadius = 0.06f;    // 右键拖拽影响半径(米)
   float sbRmbDragStrength = 1.9f;   // 右键拖拽力度(0~1): 每步追上目标
   float rmbHoldDuration = 0.5f; // 右键长按判定时长(秒): 按住超过此值触发切换
+
+  // 内嵌图片显示宽度（无参数启动时，icc.jpg 的显示宽度，像素）
+  int embeddedDisplayWidth = 1280;
 
   // 图片另存为
   int jpegQuality = 95; // JPEG 保存质量（1-100，默认95）

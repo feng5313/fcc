@@ -363,6 +363,7 @@ int main(int argc, char **argv) {
       fwrite(icc_jpg_data, 1, icc_jpg_size, f);
       fclose(f);
       pathArg = tempPng;
+      g_viewer.embeddedDisplay = true;
       dbgPrint("[icc] 无参数启动，显示内嵌 icc.jpg\n");
     }
     if (pathArg.empty()) {
@@ -661,15 +662,15 @@ int main(int argc, char **argv) {
 
   // ---- 文件关联注册（严格异步后台，绝不拖慢首图） ----
   // auto 开关是主动方：只要 auto=true 就注册，成功后回写 associate=true
-  // 图片关联在启动时即可注册（不依赖MPV）
-  // 视频关联在主循环中检测MPV加载完成后触发
   {
     std::string iccExe = getIccExePath();
-    if (!iccExe.empty() && g_config.autoAssociateImages) {
-      registerImageFileAssociationsAsync(iccExe);
-      if (!g_config.associateImages) {
-        g_config.associateImages = true;
-        settingsSave();
+    if (!iccExe.empty()) {
+      if (g_config.autoAssociateImages) {
+        registerImageFileAssociationsAsync(iccExe);
+        if (!g_config.associateImages) {
+          g_config.associateImages = true;
+          settingsSave();
+        }
       }
     }
   }
@@ -930,6 +931,12 @@ int main(int argc, char **argv) {
             s_ovrTexW = ovW;
             s_ovrTexH = ovH;
             s_lastOvrVer = curVer;
+            // 新override纹理创建时，立即清除物理变形缓冲。
+            // checkSoftBodyRebuild()在DX11渲染之前运行，无法检测到本帧
+            // textureId的变化。如果不清除，renderImage3D_Dynamic会用旧
+            // 物理变形数据渲染新纹理，导致前几帧mesh乱模。
+            if (render::g_backend)
+              render::g_backend->setDeformBuffer(nullptr, 0);
             // Non-music: adjust display size proportionally to texture size change
             // This makes upscaled images actually appear LARGER on screen
             if (!g_viewer.isMusic && oldTexW > 0 && oldTexH > 0) {

@@ -40,8 +40,10 @@ rem Plugin DLLs + dependencies go to plugins subdirectory
 if not exist "C:\Tools\icc\plugins" mkdir "C:\Tools\icc\plugins"
 copy /y %BUILD_CONFIG%\icc_mpv_plugin.dll "C:\Tools\icc\plugins\" >nul 2>&1
 copy /y "..\3rd\mpv\dll\libmpv-2.dll" "C:\Tools\icc\plugins\" >nul 2>&1
-rem Python plugin
-copy /y %BUILD_CONFIG%\icc_python_plugin.dll "C:\Tools\icc\plugins\" >nul 2>&1
+rem Python plugin (disabled by default; enable with -DICC_BUILD_PYTHON_PLUGIN=ON in cmake)
+if exist "%BUILD_CONFIG%\plugins\icc_python_plugin.dll" (
+    copy /y %BUILD_CONFIG%\plugins\icc_python_plugin.dll "C:\Tools\icc\plugins\" >nul 2>&1
+)
 if exist "%BUILD_CONFIG%\plugins\python" (
     xcopy /y /s /i "%BUILD_CONFIG%\plugins\python" "C:\Tools\icc\plugins\python\" >nul 2>&1
 )

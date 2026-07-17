@@ -23,6 +23,7 @@
 #endif
 
 #include "platform_time.h"
+#include "plugins/plugin_host.h"
 
 #include "imgui.h"
 #include <algorithm>
@@ -300,6 +301,28 @@ void checkSoftBodyRebuild() {
     scaleChanged = true;
   }
 
+  // ── 音乐模式封面变更检测 ──
+  // checkSoftBodyRebuild() 在 DX11 渲染之前运行，无法通过 textureId 变化
+  // 检测到本帧 override 纹理的更新。直接比较 displayOverrideVersion：
+  //   版本变化 → 新封面 → 强制 rebuild（等同于 textureChanged）
+  //   版本不变 → 相同封面（切歌）→ 抑制 imgChanged，避免不必要 rebuild
+  if (g_viewer.isMusic) {
+    static uint64_t s_musicOvrVer = 0;
+    static bool s_musicOvrInit = false;
+    if (plugins().isDisplayOverridden()) {
+      uint64_t curOvrVer = plugins().displayOverrideVersion();
+      if (s_musicOvrInit && curOvrVer == s_musicOvrVer && imgChanged) {
+        // 版本不变 + imgChanged → 切歌相同封面，抑制
+        dbgPrint("[音乐物理] 抑制imgChanged(相同封面): img='%s'\n",
+                 g_overlay.currentImage.c_str());
+        imgChanged = false;
+        s_lastImage = g_overlay.currentImage;
+      }
+      s_musicOvrVer = curOvrVer;
+    }
+    s_musicOvrInit = true;
+  }
+
   bool needRebuild = false;
   if (curCount != s_lastCurveCount || imgChanged) {
     s_lastCurveCount = curCount;
@@ -347,7 +370,24 @@ void checkSoftBodyRebuild() {
     static size_t s_prevCurveCount = 0;
     bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);
     s_prevCurveCount = curCount;
-    g_softbody.applyImpulse = imgChanged || textureChanged || curveJustAdded;
+    bool impulseTrigger = imgChanged || textureChanged || curveJustAdded;
+
+    // 音乐模式默认不施加初始冲量，除非该封面有专有物理参数覆盖
+    if (g_viewer.isMusic && impulseTrigger) {
+      auto it = g_overlay.imagePhysics.find(g_overlay.currentImage);
+      bool hasImagePhysics = (it != g_overlay.imagePhysics.end() && it->second.active);
+      if (!hasImagePhysics)
+        impulseTrigger = false;
+    }
+
+    g_softbody.applyImpulse = impulseTrigger;
+
+    dbgPrint("[物理rebuild] imgChg=%d texChg=%d cfgChg=%d scaleChg=%d curveChg=%d "
+             "impulse=%d img='%s'\n",
+             (int)imgChanged, (int)textureChanged, (int)configChanged,
+             (int)scaleChanged, (int)(curCount != s_lastCurveCount),
+             (int)g_softbody.applyImpulse,
+             g_overlay.currentImage.c_str());
 
     if (render::g_backend && g_mesh != render::INVALID_MESH)
       s_meshDiv = render::g_backend->getMeshDivisions(g_mesh);

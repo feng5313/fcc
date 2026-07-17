@@ -91,6 +91,8 @@ void IccConfig::load(const std::string &path) {
       infoBarDurationMs = std::max(100, std::atoi(val.c_str()));
     else if (match("zoom_anim_duration") || match("zoomanimduration"))
       zoomAnimDuration = std::max(0.01f, (float)std::atof(val.c_str()));
+    else if (match("toast_duration") || match("toastduration"))
+      toastDuration = std::clamp((float)std::atof(val.c_str()), 0.5f, 10.0f);
     else if (match("always_on_top") || match("alwaysontop"))
       alwaysOnTop = (toLower(val) == "true" || val == "1");
     else if (match("vsync") || match("vsync"))
@@ -256,10 +258,16 @@ void IccConfig::load(const std::string &path) {
       musicInfoBar = (toLower(val) == "true" || val == "1");
     else if (match("music_cover_width") || match("musiccoverwidth"))
       musicCoverWidth = std::max(100, std::atoi(val.c_str()));
+    else if (match("embedded_display_width") || match("embeddeddisplaywidth"))
+      embeddedDisplayWidth = std::max(100, std::atoi(val.c_str()));
     else if (match("media_volume") || match("mediavolume"))
       mediaVolume = std::clamp(std::atoi(val.c_str()), 0, 100);
     else if (match("cursor_hide_delay") || match("cursorhidedelay"))
       cursorHideDelay = std::max(0.0f, (float)std::atof(val.c_str()));
+    else if (match("settings_window_width") || match("settingswindowwidth"))
+      settingsWindowWidth = std::clamp(std::atoi(val.c_str()), 400, 4096);
+    else if (match("settings_window_height") || match("settingswindowheight"))
+      settingsWindowHeight = std::clamp(std::atoi(val.c_str()), 300, 4096);
     // 文件关联
     else if (match("associate_images") || match("associateimages"))
       associateImages = (toLower(val) == "true" || val == "1");
@@ -298,6 +306,7 @@ void IccConfig::save(const std::string &path) const {
   file << "key_repeat_rate = " << keyRepeatRate << "\n";
   file << "info_bar_duration_ms = " << infoBarDurationMs << "\n";
   file << "zoom_anim_duration = " << zoomAnimDuration << "\n";
+  file << "toast_duration = " << toastDuration << "\n";
   file << "always_on_top = " << (alwaysOnTop ? "true" : "false") << "\n";
   file << "vsync = " << (vsync ? "true" : "false") << "\n";
   file << "show_fps = " << (showFps ? "true" : "false") << "\n";
@@ -376,8 +385,11 @@ void IccConfig::save(const std::string &path) const {
        << "\n";
   file << "music_info_bar = " << (musicInfoBar ? "true" : "false") << "\n";
   file << "music_cover_width = " << musicCoverWidth << "\n";
+  file << "embedded_display_width = " << embeddedDisplayWidth << "\n";
   file << "media_volume = " << mediaVolume << "\n";
   file << "cursor_hide_delay = " << cursorHideDelay << "\n";
+  file << "settings_window_width = " << settingsWindowWidth << "\n";
+  file << "settings_window_height = " << settingsWindowHeight << "\n";
   file << "associate_images = " << (associateImages ? "true" : "false") << "\n";
   file << "auto_associate_images = " << (autoAssociateImages ? "true" : "false")
        << "\n";
