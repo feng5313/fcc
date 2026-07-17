@@ -491,17 +491,22 @@ void checkSoftBodyRebuild() {
     // (s_rebuildPending由上面的rebuild逻辑设置)
     if (s_rebuildPending.load(std::memory_order_acquire)) {
       // 有pending请求：强制下一帧重新检测所有变化条件
-      // 通过重置s_lastTextureId和s_lastImage使textureChanged/imgChanged再次为true
+      // 通过重置s_lastTextureId使textureChanged再次为true
       s_rebuildPending.store(false, std::memory_order_release);
       s_lastTextureId = (ImTextureID)0; // 强制textureChanged
-      // imgChanged/curCount由各自的状态跟踪，下次checkSoftBodyRebuild会重新评估
+      // 旧rebuild结果已过时(参数不匹配当前状态)：跳过上传，
+      // 保持s_gpuUploaded=true以阻止uploadToGPU()和stepPhysics()。
+      // deform buffer已在needRebuild段被清除，VBO已是平坦网格，
+      // 下一帧的新rebuild会用正确参数重建。
+      s_gpuUploaded = true;
+    } else {
+      s_gpuUploaded = false;
+      // 上传初始平坦VBO
+      if (render::g_backend && g_mesh != render::INVALID_MESH &&
+          g_softbody.vertexCount > 0)
+        render::g_backend->updateMeshVertices(
+            g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
     }
-    s_gpuUploaded = false;
-    // 上传初始平坦VBO
-    if (render::g_backend && g_mesh != render::INVALID_MESH &&
-        g_softbody.vertexCount > 0)
-      render::g_backend->updateMeshVertices(
-          g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
   }
   if (s_useGPU && g_softbody.active && !s_gpuUploaded) {
     std::lock_guard<std::mutex> lk(s_rebuildMutex);

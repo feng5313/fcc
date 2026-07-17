@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // fcc MPV Plugin — 音乐歌词加载与同步显示
-// 支持内嵌歌词(mpv metadata)和外部LRC文件
+// 支持内嵌歌词(mpv metadata)和外部LRC文件，多源切换
 // ============================================================================
 #include <string>
 #include <vector>
@@ -15,7 +15,7 @@ void pluginLog(const char* fmt, ...);
 
 class MusicLyrics {
 public:
-    /// 为音乐文件构建歌词：先尝试外部LRC文件，再尝试内嵌歌词
+    /// 为音乐文件构建歌词：检测所有可用源（外部LRC + 内嵌）
     void build(const std::string& musicPath, VideoPlayer* player);
 
     /// 获取当前播放位置对应的歌词行（二分查找）
@@ -24,14 +24,14 @@ public:
     /// 获取指定偏移量的歌词行（0=当前行，1=下一行，-1=上一行）
     std::string lineAtOffset(double pos, int offset) const;
 
-    /// 是否有歌词
-    bool hasLyrics() const { return m_hasLyrics; }
+    /// 当前选中的源是否有歌词
+    bool hasLyrics() const;
 
     /// 是否为同步歌词（有时间戳）
     bool isSynced() const { return m_synced; }
 
     /// 歌词行数
-    int count() const { return (int)m_lines.size(); }
+    int count() const;
 
     /// 重置
     void reset();
@@ -42,8 +42,21 @@ public:
     /// 构建代号（每次build+1）
     uint32_t buildGen() const { return m_buildGen; }
 
+    // ── 多源管理 ──
+    /// 源总数（含"无歌词"项 = 实际源数 + 1）
+    int sourceCount() const;
+
+    /// 获取源标签（idx 0="无歌词"，1+=实际源）
+    std::string sourceLabel(int idx) const;
+
+    /// 当前选中的源索引
+    int selectedSource() const { return m_selectedSource; }
+
+    /// 选择源（0=无歌词，1+=实际源）
+    void selectSource(int idx);
+
     /// 是否需要重试加载内嵌歌词（metadata延迟可用）
-    bool needsRetry() const { return m_needRetry && m_retryCount < m_maxRetry; }
+    bool needsRetry() const;
 
     /// 重试加载内嵌歌词
     void tryEmbedded(VideoPlayer* player);
@@ -54,21 +67,31 @@ private:
         std::string text;
     };
 
+    struct Source {
+        std::string label;          // 显示名称
+        std::vector<LyricLine> lines;
+        bool synced = false;
+    };
+
+    std::vector<Source> m_sources;  // 检测到的歌词源（不含"无歌词"）
+    int m_selectedSource = 0;       // 0=无歌词，1+=m_sources索引+1
+
+    // 当前激活的缓存（由 m_selectedSource 映射）
     std::vector<LyricLine> m_lines;
-    std::string m_lastPath;
-    bool m_hasLyrics = false;
     bool m_synced = false;
+
+    std::string m_lastPath;
     uint32_t m_buildGen = 0;
 
-    // 重试机制：mpv metadata 可能延迟可用
+    // 重试机制
     bool m_needRetry = false;
     int m_retryCount = 0;
-    static constexpr int m_maxRetry = 150; // ~2.5秒 @60fps
+    static constexpr int m_maxRetry = 150;
 
-    void parseLRC(const std::string& content);
-    bool loadFromLRCFile(const std::string& musicPath);
-    void loadFromEmbedded(VideoPlayer* player);
-
-    /// 查找当前播放位置对应的行索引（-1=未找到）
+    // 内部方法
+    void refreshActiveLines();
+    bool parseLRCInto(Source& dst, const std::string& content);
+    bool detectLRCFile(const std::string& musicPath);
+    void detectEmbedded(VideoPlayer* player);
     int findLineIndex(double pos) const;
 };

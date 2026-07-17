@@ -1,6 +1,6 @@
 // ============================================================================
 // fcc MPV Plugin — 音乐歌词加载与同步显示
-// 支持内嵌歌词(mpv metadata)和外部LRC文件
+// 支持内嵌歌词(mpv metadata)和外部LRC文件，多源切换
 // ============================================================================
 #include "music_lyrics.h"
 #include "video_player.h"
@@ -35,24 +35,18 @@ static std::string trimUTF8(const std::string& s) {
     return s.substr(start, end - start);
 }
 
-// ── LRC格式解析 ──
-// 格式：[mm:ss.xx]歌词文本，支持同一行多个时间戳
-// 元数据标签：[ti:标题], [ar:歌手], [al:专辑], [by:制作], [offset:偏移]
-void MusicLyrics::parseLRC(const std::string& content) {
-    m_lines.clear();
-    m_synced = false;
-
-    // 解析 offset 标签（毫秒偏移，正值提前，负值延后）
+// ── LRC格式解析到指定Source ──
+bool MusicLyrics::parseLRCInto(Source& dst, const std::string& content) {
+    dst.lines.clear();
+    dst.synced = false;
     double offset = 0.0;
 
     std::istringstream iss(content);
     std::string line;
     while (std::getline(iss, line)) {
-        // 去除行尾 \r
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
 
-        // 解析 [tag] 前缀
         std::vector<double> timestamps;
         std::string text;
         size_t pos = 0;
@@ -60,66 +54,54 @@ void MusicLyrics::parseLRC(const std::string& content) {
         while (pos < line.size() && line[pos] == '[') {
             size_t closePos = line.find(']', pos);
             if (closePos == std::string::npos) break;
-
             std::string tag = line.substr(pos + 1, closePos - pos - 1);
             pos = closePos + 1;
 
-            // 尝试解析为时间戳 [mm:ss.xx] 或 [mm:ss]
             int mm = 0;
             double ss = 0.0;
             if (sscanf(tag.c_str(), "%d:%lf", &mm, &ss) == 2) {
                 timestamps.push_back(mm * 60.0 + ss);
-                m_synced = true;
+                dst.synced = true;
             } else {
-                // 非时间戳标签：检查是否为 offset
                 if (tag.compare(0, 7, "offset:") == 0 ||
                     tag.compare(0, 7, "Offset:") == 0) {
-                    offset = atof(tag.c_str() + 7) / 1000.0; // 转为秒
+                    offset = atof(tag.c_str() + 7) / 1000.0;
                 }
-                // 其他元数据标签（ti, ar, al, by 等）跳过
             }
         }
 
-        // 剩余部分为歌词文本
         text = trimUTF8(line.substr(pos));
         if (text.empty() && timestamps.empty()) continue;
 
         if (timestamps.empty()) {
-            // 无时间戳：如果是同步歌词中的无时间行，跳过
-            // 如果整体是非同步的，存储为-1
-            if (!m_synced && !text.empty()) {
-                m_lines.push_back({-1.0, text});
-            }
+            if (!dst.synced && !text.empty())
+                dst.lines.push_back({-1.0, text});
         } else {
-            for (double ts : timestamps) {
-                m_lines.push_back({ts + offset, text});
+            // 跳过带时间戳但文字为空的条目
+            // （LRC中这类行是间奏/排版标记，加入会污染歌词列表，
+            //   导致"下一行"预览频繁返回空字符串）
+            if (!text.empty()) {
+                for (double ts : timestamps)
+                    dst.lines.push_back({ts + offset, text});
             }
         }
     }
 
-    // 按时间戳排序
-    if (m_synced) {
-        std::sort(m_lines.begin(), m_lines.end(),
-            [](const LyricLine& a, const LyricLine& b) {
-                return a.time < b.time;
-            });
+    if (dst.synced) {
+        std::sort(dst.lines.begin(), dst.lines.end(),
+            [](const LyricLine& a, const LyricLine& b) { return a.time < b.time; });
     }
-
-    m_hasLyrics = !m_lines.empty();
+    return !dst.lines.empty();
 }
 
-// ── 从外部LRC文件加载 ──
-bool MusicLyrics::loadFromLRCFile(const std::string& musicPath) {
-    // 替换扩展名为 .lrc
+// ── 检测外部LRC文件 ──
+bool MusicLyrics::detectLRCFile(const std::string& musicPath) {
     size_t dotPos = musicPath.rfind('.');
     size_t sepPos = musicPath.find_last_of("/\\");
-    // 确保dotPos在最后一个分隔符之后（是文件扩展名而非目录中的点）
-    if (dotPos == std::string::npos || (sepPos != std::string::npos && dotPos < sepPos)) {
+    if (dotPos == std::string::npos || (sepPos != std::string::npos && dotPos < sepPos))
         dotPos = musicPath.size();
-    }
     std::string basePath = musicPath.substr(0, dotPos);
 
-    // 尝试 .lrc（小写）和 .LRC（大写）
     const char* exts[] = {".lrc", ".LRC", ".Lrc"};
     for (int i = 0; i < 3; i++) {
         std::string lrcPath = basePath + exts[i];
@@ -151,44 +133,48 @@ bool MusicLyrics::loadFromLRCFile(const std::string& musicPath) {
         if (content.size() >= 3 &&
             (unsigned char)content[0] == 0xEF &&
             (unsigned char)content[1] == 0xBB &&
-            (unsigned char)content[2] == 0xBF) {
+            (unsigned char)content[2] == 0xBF)
             content = content.substr(3);
-        }
 
-        pluginLog("[歌词] 从LRC文件加载: %s (%zu bytes)\n", lrcPath.c_str(), content.size());
-        parseLRC(content);
-        return m_hasLyrics;
+        Source src;
+        src.label = "LRC";
+        if (parseLRCInto(src, content)) {
+            pluginLog("[歌词] 检测到外部LRC: %s (%d 行)\n", lrcPath.c_str(), (int)src.lines.size());
+            m_sources.push_back(std::move(src));
+            return true;
+        }
     }
     return false;
 }
 
-// ── 从内嵌metadata加载 ──
-void MusicLyrics::loadFromEmbedded(VideoPlayer* player) {
+// ── 检测内嵌歌词 ──
+void MusicLyrics::detectEmbedded(VideoPlayer* player) {
     if (!player) return;
     std::string lyrics = player->getLyricsMetadata();
     if (lyrics.empty()) return;
-    pluginLog("[歌词] 从内嵌metadata加载 (%zu bytes)\n", lyrics.size());
-    parseLRC(lyrics);
-}
-
-// ── 重试内嵌歌词 ──
-void MusicLyrics::tryEmbedded(VideoPlayer* player) {
-    m_retryCount++;
-    if (m_hasLyrics) { m_needRetry = false; return; }
-    if (!player) { m_needRetry = false; return; }
-
-    loadFromEmbedded(player);
-    if (m_hasLyrics) {
-        pluginLog("[歌词] 内嵌歌词重试成功 (retry=%d)\n", m_retryCount);
-        m_needRetry = false;
+    Source src;
+    src.label = "Embedded";
+    if (parseLRCInto(src, lyrics)) {
+        pluginLog("[歌词] 检测到内嵌歌词 (%d 行)\n", (int)src.lines.size());
+        m_sources.push_back(std::move(src));
     }
-    // 未成功则保持 m_needRetry=true，下帧继续
 }
 
-// ── 构建歌词 ──
-void MusicLyrics::build(const std::string& musicPath, VideoPlayer* player) {
+// ── 刷新当前激活的歌词行 ──
+void MusicLyrics::refreshActiveLines() {
     m_lines.clear();
-    m_hasLyrics = false;
+    m_synced = false;
+    if (m_selectedSource >= 1 && m_selectedSource <= (int)m_sources.size()) {
+        m_lines = m_sources[m_selectedSource - 1].lines;
+        m_synced = m_sources[m_selectedSource - 1].synced;
+    }
+}
+
+// ── 构建歌词：检测所有源 ──
+void MusicLyrics::build(const std::string& musicPath, VideoPlayer* player) {
+    m_sources.clear();
+    m_selectedSource = 0;
+    m_lines.clear();
     m_synced = false;
     m_lastPath = musicPath;
     m_buildGen++;
@@ -197,30 +183,89 @@ void MusicLyrics::build(const std::string& musicPath, VideoPlayer* player) {
 
     if (musicPath.empty()) return;
 
-    // 1. 先尝试外部LRC文件（通常质量更高）
-    if (loadFromLRCFile(musicPath)) {
-        pluginLog("[歌词] 使用外部LRC文件: %d 行, synced=%d\n",
-                  (int)m_lines.size(), (int)m_synced);
-        return;
-    }
+    // 检测外部LRC
+    detectLRCFile(musicPath);
 
-    // 2. 尝试内嵌歌词
-    loadFromEmbedded(player);
-    if (m_hasLyrics) {
-        pluginLog("[歌词] 使用内嵌歌词: %d 行, synced=%d\n",
-                  (int)m_lines.size(), (int)m_synced);
-        return;
-    }
+    // 检测内嵌歌词
+    detectEmbedded(player);
 
-    // 3. 内嵌歌词暂时不可用（metadata可能延迟），标记重试
-    m_needRetry = true;
-    pluginLog("[歌词] 无LRC文件，内嵌歌词暂不可用，将重试\n");
+    // 默认选中第一个源
+    if (!m_sources.empty()) {
+        m_selectedSource = 1;
+        refreshActiveLines();
+        pluginLog("[歌词] 默认选中源: %s (共 %d 源)\n",
+                  m_sources[0].label.c_str(), (int)m_sources.size());
+    } else {
+        // 内嵌歌词可能延迟可用
+        m_needRetry = true;
+        pluginLog("[歌词] 无可用源，内嵌歌词将重试\n");
+    }
+}
+
+// ── 重试内嵌歌词 ──
+void MusicLyrics::tryEmbedded(VideoPlayer* player) {
+    m_retryCount++;
+    // 已经有内嵌源了就不需要重试
+    for (auto& s : m_sources)
+        if (s.label == "Embedded") { m_needRetry = false; return; }
+
+    if (!player) { m_needRetry = false; return; }
+
+    // 检测内嵌
+    int prevCount = (int)m_sources.size();
+    detectEmbedded(player);
+
+    if ((int)m_sources.size() > prevCount) {
+        // 新检测到内嵌源
+        pluginLog("[歌词] 内嵌歌词重试成功 (retry=%d)\n", m_retryCount);
+        m_needRetry = false;
+        // 如果当前选中的是无歌词(0)，自动切到新源
+        if (m_selectedSource == 0 && !m_sources.empty()) {
+            m_selectedSource = (int)m_sources.size(); // 选最新加入的内嵌源
+            refreshActiveLines();
+        }
+    }
+}
+
+// ── 多源管理 ──
+bool MusicLyrics::needsRetry() const {
+    return m_needRetry && m_retryCount < m_maxRetry;
+}
+
+int MusicLyrics::sourceCount() const {
+    return (int)m_sources.size() + 1; // +1 for "无歌词"
+}
+
+std::string MusicLyrics::sourceLabel(int idx) const {
+    if (idx == 0) return "No Lyrics";  // UI层会i18n
+    int srcIdx = idx - 1;
+    if (srcIdx >= 0 && srcIdx < (int)m_sources.size())
+        return m_sources[srcIdx].label;
+    return "";
+}
+
+void MusicLyrics::selectSource(int idx) {
+    if (idx >= 0 && idx <= (int)m_sources.size()) {
+        m_selectedSource = idx;
+        refreshActiveLines();
+        pluginLog("[歌词] 切换到源: %d (%s)\n", idx,
+                  idx == 0 ? "无歌词" : sourceLabel(idx).c_str());
+    }
+}
+
+bool MusicLyrics::hasLyrics() const {
+    return !m_lines.empty();
+}
+
+int MusicLyrics::count() const {
+    return (int)m_lines.size();
 }
 
 void MusicLyrics::reset() {
+    m_sources.clear();
     m_lines.clear();
-    m_hasLyrics = false;
     m_synced = false;
+    m_selectedSource = 0;
     m_lastPath.clear();
     m_needRetry = false;
     m_retryCount = 0;

@@ -1180,14 +1180,13 @@ static void processKeyboard(double curTime) {
         }
       } else if (action == "volume_mute") {
         if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
-          static int s_mutedVolBackup = -1;
           if (v.videoVolume > 0) {
-            s_mutedVolBackup = v.videoVolume;
+            v.mutedVolumeBackup = v.videoVolume;
             v.videoVolume = 0;
             media::setVolume(0);
             v.showToast("静音");
           } else {
-            v.videoVolume = s_mutedVolBackup > 0 ? s_mutedVolBackup : 50;
+            v.videoVolume = v.mutedVolumeBackup > 0 ? v.mutedVolumeBackup : 50;
             media::setVolume(v.videoVolume);
             char m[64];
             snprintf(m, sizeof(m), _("音量: %d%%"), v.videoVolume);

@@ -261,7 +261,7 @@ void FccConfig::load(const std::string &path) {
     else if (match("lyrics_font_size") || match("lyricsfontsize"))
       lyricsFontSize = std::clamp(std::atoi(val.c_str()), 10, 48);
     else if (match("lyrics_font_family") || match("lyricsfontfamily"))
-      lyricsFontFamily = std::atoi(val.c_str());
+      lyricsFontName = val;
     else if (match("lyrics_color_r") || match("lyricscolorr"))
       lyricsColorR = std::clamp(std::atoi(val.c_str()), 0, 255);
     else if (match("lyrics_color_g") || match("lyricscolorg"))
@@ -402,7 +402,7 @@ void FccConfig::save(const std::string &path) const {
   file << "music_info_bar = " << (musicInfoBar ? "true" : "false") << "\n";
   file << "music_cover_width = " << musicCoverWidth << "\n";
   file << "lyrics_font_size = " << lyricsFontSize << "\n";
-  file << "lyrics_font_family = " << lyricsFontFamily << "\n";
+  file << "lyrics_font_family = " << lyricsFontName << "\n";
   file << "lyrics_color_r = " << lyricsColorR << "\n";
   file << "lyrics_color_g = " << lyricsColorG << "\n";
   file << "lyrics_color_b = " << lyricsColorB << "\n";

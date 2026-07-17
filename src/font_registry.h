@@ -1,23 +1,43 @@
 #pragma once
 // ============================================================================
 // fcc — 字体注册表
-// 启动时加载多个字体Family，供歌词等功能选用
+// 后台异步枚举系统字体，主线程增量加载到ImGui
+// 非bitmap字体开启AA
 // ============================================================================
 #include "imgui.h"
 #include <string>
 #include <vector>
+#include <atomic>
+#include <mutex>
 
 struct FontFamily {
-    std::string name;     // 显示名称
+    std::string name;       // 显示名称
+    std::string filePath;   // TTF/TTC文件路径
+    int         fontNo = 0; // TTC中的字体索引
+    bool        hasBitmap = false; // 是否有内嵌位图strikes
     ImFont*     font = nullptr;
 };
 
-// 全局字体注册表
+// 已加载到ImGui的字体注册表
 extern std::vector<FontFamily> g_fontFamilies;
 
 // 获取当前歌词使用的字体（根据 g_config.lyricsFontFamily）
-// 返回 nullptr 表示使用默认字体（ImGui::GetFont()）
 ImFont* getLyricsFont();
 
 // 歌词显示区域的实际高度（动态计算，供窗口裁剪区域使用）
 extern float g_lyricsDisplayHeight;
+
+// ── 异步字体扫描 ──
+
+/// 启动后台线程枚举系统字体
+void startFontScan();
+
+/// 每帧调用：检查后台扫描结果，增量加载新字体到ImGui
+/// 返回 true 如果有新字体被加载（需要重建atlas）
+bool pollFontLoading();
+
+/// 后台扫描是否已完成
+bool fontScanComplete();
+
+/// 根据配置的字体名称查找ImFont（加载完成后自动匹配）
+void refreshLyricsFontSelection();

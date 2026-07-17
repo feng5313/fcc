@@ -1190,6 +1190,10 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.music_lyrics_count = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_count), "vp_music_lyrics_count");
         m_mpvFuncs.music_lyrics_current_line = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_current_line), "vp_music_lyrics_current_line");
         m_mpvFuncs.music_lyrics_line_at_offset = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_line_at_offset), "vp_music_lyrics_line_at_offset");
+        m_mpvFuncs.music_lyrics_source_count = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_source_count), "vp_music_lyrics_source_count");
+        m_mpvFuncs.music_lyrics_source_label = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_source_label), "vp_music_lyrics_source_label");
+        m_mpvFuncs.music_lyrics_selected_source = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_selected_source), "vp_music_lyrics_selected_source");
+        m_mpvFuncs.music_lyrics_select_source = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_select_source), "vp_music_lyrics_select_source");
 #endif
         m_mpvDll = dll;  // Keep DLL handle for cleanup
         // Immediately set loaded flags — don't wait for async thread continuation

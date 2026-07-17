@@ -146,6 +146,11 @@ public:
         int    (*music_lyrics_count)(VideoPluginHandle*);
         void   (*music_lyrics_current_line)(VideoPluginHandle*, double, char*, int);
         void   (*music_lyrics_line_at_offset)(VideoPluginHandle*, double, int, char*, int);
+        // Music lyrics multi-source
+        int    (*music_lyrics_source_count)(VideoPluginHandle*);
+        void   (*music_lyrics_source_label)(VideoPluginHandle*, int, char*, int);
+        int    (*music_lyrics_selected_source)(VideoPluginHandle*);
+        void   (*music_lyrics_select_source)(VideoPluginHandle*, int);
     };
 
 

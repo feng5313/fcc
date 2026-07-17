@@ -67,14 +67,8 @@ namespace fs = std::filesystem;
 // 全局查看器状态
 ViewerState g_viewer;
 
-// 字体注册表全局变量
-std::vector<FontFamily> g_fontFamilies;
-float g_lyricsDisplayHeight = 0.0f;
-ImFont* getLyricsFont() {
-    if (g_config.lyricsFontFamily >= 0 && g_config.lyricsFontFamily < (int)g_fontFamilies.size())
-        return g_fontFamilies[g_config.lyricsFontFamily].font;
-    return nullptr; // nullptr = use default font
-}
+// 字体注册表全局变量（定义在font_registry.cpp中）
+// g_fontFamilies, g_lyricsDisplayHeight, getLyricsFont 均在 font_registry.cpp
 
 #include "media_api.h"
 #include "plugins/plugin_host.h"
@@ -596,50 +590,8 @@ int main(int argc, char **argv) {
     if (!fontLoaded)
       io.Fonts->AddFontDefault();
   }
-  // 加载额外字体Family供歌词等功能选用（不设为默认）
-  // 加载成功后存入 g_fontFamilies
-  {
-    struct FontEntry { const wchar_t* path; const char* name; int fontNo; };
-    FontEntry extraFonts[] = {
-        { L"C:\\Windows\\Fonts\\simsun.ttc", "SimSun",          0 }, // 宋体
-        { L"C:\\Windows\\Fonts\\simsun.ttc", "NSimSun",         1 }, // 新宋体
-        { L"C:\\Windows\\Fonts\\msyh.ttc",   "Microsoft YaHei", 0 }, // 微软雅黑
-        { L"C:\\Windows\\Fonts\\simhei.ttf", "SimHei",          0 }, // 黑体
-        { L"C:\\Windows\\Fonts\\Deng.ttf",   "DengXian",        0 }, // 等线
-        { L"C:\\Windows\\Fonts\\simkai.ttf", "KaiTi",           0 }, // 楷体
-        { L"C:\\Windows\\Fonts\\SIMFANG.TTF","FangSong",        0 }, // 仿宋
-    };
-    // 记录已加载的文件+fontNo，避免重复
-    std::set<std::string> loadedKeys;
-    for (auto& fe : extraFonts) {
-      if (GetFileAttributesW(fe.path) == INVALID_FILE_ATTRIBUTES) continue;
-      char key[256];
-      snprintf(key, sizeof(key), "%ls:%d", fe.path, fe.fontNo);
-      if (loadedKeys.count(key)) continue;
-      loadedKeys.insert(key);
-
-      char utf8Path[MAX_PATH];
-      WideCharToMultiByte(CP_UTF8, 0, fe.path, -1, utf8Path, MAX_PATH, nullptr, nullptr);
-      ImFontConfig cfg;
-      cfg.OversampleH = 1;
-      cfg.OversampleV = 1;
-      cfg.FontNo = fe.fontNo;
-      cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
-                            ImGuiFreeTypeLoaderFlags_Monochrome |
-                            ImGuiFreeTypeLoaderFlags_MonoHinting;
-      ImFont* font = io.Fonts->AddFontFromFileTTF(
-          utf8Path, 0.0f, &cfg,
-          io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-      if (font) {
-        g_fontFamilies.push_back({fe.name, font});
-        dbgPrint("[字体] 加载Family: %s (idx=%zu)\n", fe.name, g_fontFamilies.size() - 1);
-      }
-    }
-    // 如果没有加载到任何额外字体，至少加入默认字体
-    if (g_fontFamilies.empty()) {
-      g_fontFamilies.push_back({"Default", io.Fonts->Fonts[0]});
-    }
-  }
+  // 启动后台异步扫描系统字体（供歌词等功能选用）
+  startFontScan();
   style.FontSizeBase = 15.0f;
   dbgPrint("[字体] FontLoaderName=%s FontLoaderFlags=0x%x\n",
            io.Fonts->FontLoaderName ? io.Fonts->FontLoaderName : "NULL",
@@ -895,6 +847,12 @@ int main(int argc, char **argv) {
           dbgPrint("[异步] 挂起加载完成: %s %dx%d\n",
                    g_viewer.currentSource.c_str(), tex.w, tex.h);
         }
+      }
+
+      // 增量加载后台扫描到的系统字体
+      if (pollFontLoading()) {
+          // 新字体加载成功，强制刷新
+          g_viewer.needsUpdate = true;
       }
 
       // 脏标志优化

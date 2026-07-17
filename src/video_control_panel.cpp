@@ -891,8 +891,8 @@ bool renderVideoControlPanel() {
     if(showMute) {
      ImGui::SetCursorScreenPos({curX,btnY});
      if(iconBtn("##vmute",(v.videoVolume==0)?IC_Mute:IC_Volume,{pbS,pbS},a,(v.videoVolume==0))) {
-         if(v.videoVolume>0){v.videoVolume=0;media::setVolume(0);}
-         else{v.videoVolume=50;media::setVolume(50);}
+         if(v.videoVolume>0){v.mutedVolumeBackup=v.videoVolume;v.videoVolume=0;media::setVolume(0);}
+         else{v.videoVolume=v.mutedVolumeBackup>0?v.mutedVolumeBackup:50;media::setVolume(v.videoVolume);}
          v.needsUpdate=true;setPanelResident(v);
      }
      curX+=pbS+gap;

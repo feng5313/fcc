@@ -351,6 +351,26 @@ void vp_music_lyrics_line_at_offset(VideoPluginHandle* h, double pos, int offset
     } catch(...) {}
 }
 
+// ---- Music lyrics multi-source ----
+int vp_music_lyrics_source_count(VideoPluginHandle* h) {
+    return s_lyrics.sourceCount();
+}
+void vp_music_lyrics_source_label(VideoPluginHandle* h, int idx, char* buf, int buf_sz) {
+    if (!buf || buf_sz <= 0) return;
+    buf[0] = 0;
+    try {
+        std::string label = s_lyrics.sourceLabel(idx);
+        strncpy(buf, label.c_str(), buf_sz - 1);
+        buf[buf_sz - 1] = 0;
+    } catch(...) {}
+}
+int vp_music_lyrics_selected_source(VideoPluginHandle* h) {
+    return s_lyrics.selectedSource();
+}
+void vp_music_lyrics_select_source(VideoPluginHandle* h, int idx) {
+    s_lyrics.selectSource(idx);
+}
+
 } // extern "C"
 
 // ============================================================================

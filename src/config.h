@@ -119,7 +119,7 @@ struct FccConfig {
 
   // 歌词显示设置
   int  lyricsFontSize = 18;       // 歌词字号（像素）
-  int  lyricsFontFamily = 0;      // 歌词字体Family索引（0=默认/跟随系统）
+  std::string lyricsFontName;     // 歌词字体Family名称（空=默认字体）
   int  lyricsColorR = 255;        // 歌词前景色 R (0-255)
   int  lyricsColorG = 215;        // 歌词前景色 G
   int  lyricsColorB = 0;          // 歌词前景色 B

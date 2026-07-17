@@ -263,6 +263,7 @@ add_executable(fcc WIN32
     src/settings_ui.cpp
     src/keybind_system.cpp
     src/file_association.cpp
+    src/font_registry.cpp
 )
 
 # 确保 fcc 编译前 fcc_jpg.h 已从 res/fcc.jpg 重新生成

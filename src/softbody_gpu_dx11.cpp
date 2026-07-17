@@ -394,23 +394,31 @@ void main(uint3 tid : SV_DispatchThreadID) {
     if (idx >= div * div) return;
 
     float4 pos = bufPos[idx];
-    float4 prev = bufPrev[idx];
     float invScale = p2.x;
+
+    // 非活跃质点(pos.w<=0): prev.zw可能为0(inactive填充)，
+    // 直接从网格索引计算平坦NDC坐标，避免所有非活跃顶点坍塌到(0,0)导致乱模。
+    // 这发生在曲线模式: particleCount(physDiv²) < gridDiv²(meshDiv²)，
+    // uploadParticles为超出particleCount的条目填充了inactive数据。
+    if (pos.w <= 0.0) {
+        uint j = idx / div;
+        uint i = idx % div;
+        float u = (div > 1) ? (float)i / (float)(div - 1) : 0.0;
+        float v = (div > 1) ? (float)j / (float)(div - 1) : 0.0;
+        outPos[idx] = float4(u * 2.0 - 1.0, v * 2.0 - 1.0, 0.0, 1.0);
+        return;
+    }
+
+    float4 prev = bufPrev[idx];
     float bf = pos.z;
 
     float physNdcX = pos.x * invScale;
     float physNdcY = pos.y * invScale;
     float restNdcX = prev.z * invScale;
     float restNdcY = prev.w * invScale;
-    float ndcX, ndcY;
 
-    if (pos.w <= 0.0) {
-        ndcX = restNdcX;
-        ndcY = restNdcY;
-    } else {
-        ndcX = restNdcX + (physNdcX - restNdcX) * bf;
-        ndcY = restNdcY + (physNdcY - restNdcY) * bf;
-    }
+    float ndcX = restNdcX + (physNdcX - restNdcX) * bf;
+    float ndcY = restNdcY + (physNdcY - restNdcY) * bf;
     outPos[idx] = float4(ndcX, ndcY, bufDomeZ[idx], 1.0);
 }
 )HLSL";

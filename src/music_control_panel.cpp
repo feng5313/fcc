@@ -195,20 +195,24 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
         break;
     }
     case IC_Lyrics:{
-        // 歌词图标：文本行 + 音符
-        float s2=s*1.15f;
-        auto PL=[&](float sx,float sy)->ImVec2{
-            return {cx+(sx-12.0f)/12.0f*s2, cy+(sy-12.0f)/12.0f*s2};
-        };
-        float tk=s2*0.09f;
-        // 三条文本行（左侧）
-        dl->AddLine(PL(4,8),PL(12,8),col,tk);
-        dl->AddLine(PL(4,12),PL(12,12),col,tk);
-        dl->AddLine(PL(4,16),PL(10,16),col,tk);
-        // 音符竖线（右侧）
-        dl->AddLine(PL(16,5),PL(16,15),col,tk);
-        // 音符头部（椭圆）
-        dl->AddEllipseFilled(PL(14,15),{s2*0.15f,s2*0.11f},col,5);
+        // 歌词图标：中间三个大点（横向撑满），下方三个小点
+        float s2=s*1.35f;                  // 缩小10%（原1.5f→1.35f）
+        float bigR = s2 * 0.16f;           // 大点半径
+        float smallR = s2 * 0.09f;         // 小点半径
+        float spreadBig = s2 * 0.55f;      // 大点横向间距（撑满按钮）
+        float spreadSmall = s2 * 0.55f * 0.67f; // 小点间距缩小33%
+        float yTop = cy - s2 * 0.10f + 1.0f;
+        float yBot = cy + s2 * 0.30f + 1.0f;
+        // 三个大点
+        for(int i=0;i<3;i++){
+            float dx = (i-1)*spreadBig;
+            dl->AddCircleFilled({cx+dx, yTop}, bigR, col, 8);
+        }
+        // 三个小点
+        for(int i=0;i<3;i++){
+            float dx = (i-1)*spreadSmall;
+            dl->AddCircleFilled({cx+dx, yBot}, smallR, col, 6);
+        }
         break;
     }
     }
@@ -736,8 +740,15 @@ bool renderMusicControlPanel() {
     // ── 歌词开关 ──
     if(showLyrics) {
      ImGui::SetCursorScreenPos({curX,btnY});
-     if(iconBtn("##mlyr",IC_Lyrics,{pbS,pbS},a,s_lyricsVisible)){
-         s_lyricsVisible=!s_lyricsVisible;
+     if(iconBtn("##mlyr",IC_Lyrics,{pbS,pbS},s_lyricsVisible?a:(a/2),s_lyricsVisible)){
+         int srcCount = media::musicLyricsSourceCount();
+         if(srcCount > 2) {
+             // 多源：弹出选择列表
+             ImGui::OpenPopup("##mlyrpop");
+         } else {
+             // 单源或无源：切换显示
+             s_lyricsVisible=!s_lyricsVisible;
+         }
          v.needsUpdate=true;setPanelResident(v);
      }
      curX+=pbS+gap;
@@ -747,8 +758,8 @@ bool renderMusicControlPanel() {
     if(showMute) {
      ImGui::SetCursorScreenPos({curX,btnY});
      if(iconBtn("##mmute",(v.videoVolume==0)?IC_Mute:IC_Volume,{pbS,pbS},a,(v.videoVolume==0))) {
-         if(v.videoVolume>0){v.videoVolume=0;media::setVolume(0);}
-         else{v.videoVolume=50;media::setVolume(50);}
+         if(v.videoVolume>0){v.mutedVolumeBackup=v.videoVolume;v.videoVolume=0;media::setVolume(0);}
+         else{v.videoVolume=v.mutedVolumeBackup>0?v.mutedVolumeBackup:50;media::setVolume(v.videoVolume);}
          v.needsUpdate=true;setPanelResident(v);
      }
      curX+=pbS+gap;
@@ -903,6 +914,105 @@ bool renderMusicControlPanel() {
          ImGui::PopStyleColor();
          ImGui::PopStyleVar(4);
      }
+    }
+
+    // ── 歌词源选择弹出小窗 ──
+    {
+        int srcCount = media::musicLyricsSourceCount();
+        if(srcCount > 2) {
+            int curSrc = media::musicLyricsSelectedSource();
+            float popW = 200.0f;
+            float itemH = std::max(24.0f, btnS);
+            // +1 for "显示/隐藏歌词" toggle item
+            float popH = itemH * (srcCount + 1);
+            float popX = std::clamp(s_pX + panelW * 0.5f - popW * 0.5f, s_pX + 8.0f, s_pX + s_pW - popW - 8.0f);
+            float popY = btnY - popH - 2;
+            if(popY < 0) popY = s_pY + s_pH + 2;
+
+            ImGui::SetNextWindowPos({popX, popY});
+            ImGui::SetNextWindowSize({popW, popH});
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{4,2});
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,4);
+            ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(15,15,20,235));
+            if(ImGui::BeginPopup("##mlyrpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
+                  ImGuiWindowFlags_NoMove)){
+                {ImRect pr=ImGui::GetCurrentWindow()->Rect();
+                 s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
+                ImFont* pfont=ImGui::GetFont();
+                float pfs=ImGui::GetFontSize();
+
+                // 显示/隐藏歌词开关
+                {
+                    const char* toggleLabel = s_lyricsVisible ? "Hide Lyrics" : "Show Lyrics";
+                    ImVec2 ipos=ImGui::GetCursorScreenPos();
+                    ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
+                    ImGuiID iid=ImGui::GetID("##mlyrtoggle");
+                    ImGui::ItemSize({popW-8,itemH},0);
+                    if(ImGui::ItemAdd(ibb,iid)){
+                        bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
+                        ImDrawList* idl=ImGui::GetWindowDrawList();
+                        ImU32 ibg=iclicked?cAct(255):(ihov?cHov(255):0);
+                        if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
+                        ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,toggleLabel);
+                        ImU32 icol = IM_COL32(100,200,255,255);
+                        idl->AddText(pfont,pfs,{ibb.Min.x+10,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},icol,toggleLabel);
+                        if(iclicked){
+                            s_lyricsVisible=!s_lyricsVisible;
+                            ImGui::CloseCurrentPopup();
+                            setPanelResident(v);
+                        }
+                    }
+                }
+
+                // 分隔线
+                {
+                    ImVec2 sp=ImGui::GetCursorScreenPos();
+                    ImDrawList* idl=ImGui::GetWindowDrawList();
+                    idl->AddLine({sp.x,sp.y},{sp.x+popW-8,sp.y},IM_COL32(60,60,70,200),1.0f);
+                    ImGui::ItemSize({popW-8,2},0);
+                }
+
+                // 歌词源列表
+                for(int si=0; si<srcCount; si++){
+                    std::string lbl = media::musicLyricsSourceLabel(si);
+                    if(si==0) lbl = "No Lyrics";  // i18n fallback
+                    bool isCur = (si == curSrc);
+                    ImVec2 ipos=ImGui::GetCursorScreenPos();
+                    ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
+                    ImGuiID iid=ImGui::GetID((std::string("mlyrs")+std::to_string(si)).c_str());
+                    ImGui::ItemSize({popW-8,itemH},0);
+                    if(ImGui::ItemAdd(ibb,iid)){
+                        bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
+                        ImDrawList* idl=ImGui::GetWindowDrawList();
+                        ImU32 ibg;
+                        if(isCur) ibg=IM_COL32(40,60,100,200);
+                        else if(iclicked) ibg=cAct(255);
+                        else if(ihov) ibg=cHov(255);
+                        else ibg=0;
+                        if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
+                        // 选中标记
+                        if(isCur){
+                            float dotX=ibb.Min.x+6, dotY=ibb.Min.y+itemH*0.5f;
+                            idl->AddCircleFilled({dotX,dotY},3,IM_COL32(80,220,80,255),6);
+                        }
+                        ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,lbl.c_str());
+                        ImU32 icol=isCur?IM_COL32(80,220,80,255):IM_COL32(190,190,200,255);
+                        idl->AddText(pfont,pfs,{ibb.Min.x+16,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},icol,lbl.c_str());
+                        if(iclicked){
+                            media::musicLyricsSelectSource(si);
+                            s_lyricsVisible = (si != 0); // 选"无歌词"时关闭显示
+                            ImGui::CloseCurrentPopup();
+                            setPanelResident(v);
+                        }
+                    }
+                }
+                ImGui::EndPopup();
+            }
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar(4);
+        }
     }
 
     ImGui::End();

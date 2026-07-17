@@ -308,4 +308,32 @@ inline std::string musicLyricsLineAtOffset(double pos, int offset) {
     return buf;
 }
 
+// ---- Music lyrics multi-source ----
+inline int musicLyricsSourceCount() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_lyrics_source_count) return 1;
+    return mpv->music_lyrics_source_count((VideoPluginHandle*)vh);
+}
+inline std::string musicLyricsSourceLabel(int idx) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_lyrics_source_label) return idx == 0 ? "No Lyrics" : "";
+    char buf[128];
+    mpv->music_lyrics_source_label((VideoPluginHandle*)vh, idx, buf, sizeof(buf));
+    return buf;
+}
+inline int musicLyricsSelectedSource() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_lyrics_selected_source) return 0;
+    return mpv->music_lyrics_selected_source((VideoPluginHandle*)vh);
+}
+inline void musicLyricsSelectSource(int idx) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->music_lyrics_select_source) return;
+    mpv->music_lyrics_select_source((VideoPluginHandle*)vh, idx);
+}
+
 } // namespace media

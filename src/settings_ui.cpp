@@ -84,7 +84,7 @@ static json configToJson() {
   j["display"]["media_volume"] = g_config.mediaVolume;
   // Lyrics
   j["display"]["lyrics_font_size"] = g_config.lyricsFontSize;
-  j["display"]["lyrics_font_family"] = g_config.lyricsFontFamily;
+  j["display"]["lyrics_font_family"] = g_config.lyricsFontName;
   j["display"]["lyrics_color_r"] = g_config.lyricsColorR;
   j["display"]["lyrics_color_g"] = g_config.lyricsColorG;
   j["display"]["lyrics_color_b"] = g_config.lyricsColorB;
@@ -230,8 +230,8 @@ static void jsonToConfig(const json &j) {
       get("display", "music_panel_auto_hide", g_config.musicPanelAutoHide);
   g_config.lyricsFontSize =
       get("display", "lyrics_font_size", g_config.lyricsFontSize);
-  g_config.lyricsFontFamily =
-      get("display", "lyrics_font_family", g_config.lyricsFontFamily);
+  g_config.lyricsFontName =
+      get("display", "lyrics_font_family", g_config.lyricsFontName);
   g_config.lyricsColorR =
       get("display", "lyrics_color_r", g_config.lyricsColorR);
   g_config.lyricsColorG =
@@ -1233,14 +1233,17 @@ void renderSettingsWindow() {
           ImGui::TextUnformatted(_("歌词字体"));
           ImGui::SameLine();
           ImGui::SetNextItemWidth(contentW * 0.4f);
-          const char* curName = (g_config.lyricsFontFamily >= 0 &&
-                                 g_config.lyricsFontFamily < (int)g_fontFamilies.size())
-                                ? g_fontFamilies[g_config.lyricsFontFamily].name.c_str() : "Default";
+          const char* curName = "Default";
+          for (auto& ff : g_fontFamilies) {
+            if (ff.name == g_config.lyricsFontName) { curName = ff.name.c_str(); break; }
+          }
           if (ImGui::BeginCombo("##lyrFont", curName)) {
             for (int i = 0; i < (int)g_fontFamilies.size(); i++) {
-              bool isSelected = (g_config.lyricsFontFamily == i);
-              if (ImGui::Selectable(g_fontFamilies[i].name.c_str(), isSelected))
-                g_config.lyricsFontFamily = i;
+              bool isSelected = (g_fontFamilies[i].name == g_config.lyricsFontName);
+              if (ImGui::Selectable(g_fontFamilies[i].name.c_str(), isSelected)) {
+                g_config.lyricsFontName = g_fontFamilies[i].name;
+                s_configDirty = true;
+              }
               if (isSelected) ImGui::SetItemDefaultFocus();
             }
             ImGui::EndCombo();

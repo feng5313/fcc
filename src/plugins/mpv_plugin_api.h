@@ -111,6 +111,16 @@ void vp_music_lyrics_current_line(VideoPluginHandle* handle, double pos, char* b
 // Get lyric line at offset from current position (0=current, 1=next, -1=prev)
 void vp_music_lyrics_line_at_offset(VideoPluginHandle* handle, double pos, int offset, char* buf, int buf_sz);
 
+// ---- Music lyrics multi-source ----
+// Total source count (includes "No Lyrics" as item 0)
+int  vp_music_lyrics_source_count(VideoPluginHandle* handle);
+// Get source label by index (0="No Lyrics", 1+=actual sources)
+void vp_music_lyrics_source_label(VideoPluginHandle* handle, int idx, char* buf, int buf_sz);
+// Get currently selected source index
+int  vp_music_lyrics_selected_source(VideoPluginHandle* handle);
+// Select a source (0=No Lyrics, 1+=actual sources)
+void vp_music_lyrics_select_source(VideoPluginHandle* handle, int idx);
+
 #ifdef __cplusplus
 }
 #endif
