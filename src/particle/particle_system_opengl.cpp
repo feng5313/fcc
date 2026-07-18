@@ -578,9 +578,9 @@ void ParticleSystem::update(float dt) {
     envUBO.frameParams[0] = dt;
     envUBO.frameParams[1] = (float)maxParticles_;
     envUBO.frameParams[2] = envUBO.frameParams[3] = 0;
-    envUBO.collision[0] = 0.1f;
-    envUBO.collision[1] = 0.3f;
-    envUBO.collision[2] = 0.7f;
+    envUBO.collision[0] = 0.05f; // luminance threshold
+    envUBO.collision[1] = 0.3f;  // bounce factor
+    envUBO.collision[2] = 0.7f;  // friction
     envUBO.collision[3] = (float)screenW_;
     envUBO.collision2[0] = (float)screenH_;
     envUBO.collision2[1] = (float)winX_;

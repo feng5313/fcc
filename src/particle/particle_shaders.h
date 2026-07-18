@@ -35,7 +35,7 @@ layout(std140, binding = 2) buffer Counters { uint freeCount; uint aliveCount; }
 
 layout(std140) uniform Env {
     vec4 uWindBase, uWindParams, uGround, uBoundsMin, uBoundsMax, uFrameParams;
-    vec4 uCollision; // x=alphaThreshold, y=bounce, z=friction, w=screenW
+    vec4 uCollision; // x=luminanceThreshold, y=bounce, z=friction, w=screenW
     vec4 uCollision2; // x=screenH, y=windowX, z=windowY, w=enablePixelCollision
 };
 // 背景碰撞纹理 (FBO alpha通道)
@@ -138,23 +138,35 @@ void main(){
         life-=dt*3.0;
     }
 
-    // === 背景像素碰撞检测 (2D障碍→3D粒子可绕过) ===
+    // === 背景像素边界碰撞检测 (亮度梯度Sobel边缘分析) ===
+    // 机制: 类似像素分析识别线框 — 不检测alpha, 而是通过亮度梯度检测图像边界
     // 屏幕平面碰撞只造成阻顿: XY方向减速+向Z方向推开
     // 粒子是3D的, 障碍物是2D的, 所以粒子可以通过Z轴绕过
     if(uCollision2.w>0.5) {
         vec2 screenUV = (pos.xy / vec2(uCollision.w, uCollision2.x)) + 0.5;
         screenUV.y = 1.0 - screenUV.y;
         if(screenUV.x>=0.0 && screenUV.x<=1.0 && screenUV.y>=0.0 && screenUV.y<=1.0) {
-            float pixelAlpha = texture(uCollisionTex, screenUV).r;
-            if(pixelAlpha > uCollision.x) {
-                float eps = 1.0/uCollision.w;
-                float ax = texture(uCollisionTex, screenUV+vec2(eps,0)).r;
-                float ay = texture(uCollisionTex, screenUV+vec2(0,eps)).r;
-                vec2 grad = vec2(ax-pixelAlpha, ay-pixelAlpha);
+            // 采样亮度 (RGBA→Luminance, ITU-R BT.601)
+            vec2 eps = 1.0 / vec2(uCollision.w, uCollision2.x);
+            vec4 c0 = texture(uCollisionTex, screenUV);
+            float lum0 = dot(c0.rgb, vec3(0.299, 0.587, 0.114)) * c0.a;
+            // 亮度 > 阈值 = 像素被占据 (有图像内容)
+            if(lum0 > uCollision.x) {
+                // Sobel梯度: 3x3采样计算亮度梯度方向
+                vec4 cR = texture(uCollisionTex, screenUV + vec2(eps.x, 0.0));
+                vec4 cL = texture(uCollisionTex, screenUV - vec2(eps.x, 0.0));
+                vec4 cU = texture(uCollisionTex, screenUV + vec2(0.0, eps.y));
+                vec4 cD = texture(uCollisionTex, screenUV - vec2(0.0, eps.y));
+                float lumR = dot(cR.rgb, vec3(0.299,0.587,0.114)) * cR.a;
+                float lumL = dot(cL.rgb, vec3(0.299,0.587,0.114)) * cL.a;
+                float lumU = dot(cU.rgb, vec3(0.299,0.587,0.114)) * cU.a;
+                float lumD = dot(cD.rgb, vec3(0.299,0.587,0.114)) * cD.a;
+                // 梯度向量 (指向亮度增加方向)
+                vec2 grad = vec2(lumR - lumL, lumU - lumD);
                 float glen = length(grad);
-                if(glen > 0.001) {
+                if(glen > 0.005) {
+                    // 法线 = 梯度反方向 (指向空白区域)
                     vec2 normal2d = -grad / glen;
-                    // 2D碰撞→3D阻顿: XY方向反弹(弱), Z方向推开(粒子绕过障碍)
                     float vdotn2d = dot(vel.xy, normal2d);
                     if(vdotn2d < 0.0) {
                         // XY方向: 部分反弹(阻顿, 非完全停止)
@@ -162,19 +174,40 @@ void main(){
                         // 切向摩擦
                         vec2 tangent2d = vel.xy - dot(vel.xy, normal2d)*normal2d;
                         vel.xy -= tangent2d * (1.0-uCollision.z) * 0.5;
-                        // Z方向: 推离屏幕平面 (粒子3D绕过障碍)
+                        // Z方向: 推离屏幕平面 (粒子3D绕过2D障碍)
                         vel.z += abs(vdotn2d) * 0.3 + 5.0;
                     }
-                    // 轻微推离边界
-                    pos.xy += normal2d * 1.0;
+                    // 沿法线推离边界
+                    pos.xy += normal2d * 1.5;
                 }
             }
         }
     }
 
-    // === 窗口边界碰撞 ===
-    // pos是居中坐标, 窗口边界 = ±screenW/2, ±screenH/2
-    // (已由 uBoundsMin/uBoundsMax 处理)
+    // === 窗口边界碰撞 (CPU GetWindowRect获取, 阻顿非停止) ===
+    // 窗口边缘是2D障碍, 粒子3D可绕过 → 只阻顿, 不停止
+    {
+        vec2 halfScreen = vec2(uCollision.w, uCollision2.x) * 0.5;
+        // 左边界
+        if(pos.x < -halfScreen.x && vel.x < 0.0) {
+            vel.x = -vel.x * (0.3 + uCollision.y * 0.3); // 弱反弹
+            vel.z += abs(vel.x) * 0.2 + 3.0; // Z推开
+            pos.x = -halfScreen.x;
+        }
+        // 右边界
+        if(pos.x > halfScreen.x && vel.x > 0.0) {
+            vel.x = -vel.x * (0.3 + uCollision.y * 0.3);
+            vel.z += abs(vel.x) * 0.2 + 3.0;
+            pos.x = halfScreen.x;
+        }
+        // 上边界
+        if(pos.y > halfScreen.y && vel.y > 0.0) {
+            vel.y = -vel.y * (0.3 + uCollision.y * 0.3);
+            vel.z += abs(vel.y) * 0.2 + 3.0;
+            pos.y = halfScreen.y;
+        }
+        // 注: 下边界=地面碰撞(uGround), 可完全反弹/停止
+    }
 
     bool oob=pos.x<uBoundsMin.x||pos.x>uBoundsMax.x||pos.y<uBoundsMin.y||pos.y>uBoundsMax.y||pos.z<uBoundsMin.z||pos.z>uBoundsMax.z;
     if(life<=0.0||oob){

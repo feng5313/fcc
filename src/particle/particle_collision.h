@@ -4,17 +4,20 @@
 //
 // 三层碰撞检测:
 //   1. 窗口边界: CPU通过 GetWindowRect 获取窗口位置/大小 → 传入GPU uniform
-//   2. 背景像素边界: GPU读取已渲染FBO的alpha通道作为碰撞纹理
-//      → compute shader采样alpha判断粒子是否碰到图像区域
-//      (类似像素分析识别线框的机制)
+//   2. 背景像素边界: GPU亮度梯度边缘检测 (类似像素分析识别线框)
+//      → 捕获FBO RGBA内容, Compute Shader计算亮度 L=0.299R+0.587G+0.114B
+//      → Sobel梯度检测图像边界和法线方向
+//      → 非简单alpha检测: 通过实际像素内容分析边界
 //   3. 地面+边界框: 基础碰撞平面
+//
+// 屏幕碰撞响应: 只造成阻顿(XY减速+Z推开), 粒子3D可绕过2D障碍
+//   地面碰撞除外(可完全反弹/停止)
 //
 // 工作流程:
 //   每帧:
 //     CPU: GetWindowRect → 更新windowBounds uniform
-//     CPU: 将FBO颜色纹理绑定到compute shader (作为sampler)
-//     GPU: physics CS采样碰撞纹理, alpha>阈值=碰撞
-//     GPU: 碰撞响应: 反弹+能量损失+滑动
+//     CPU: 将FBO颜色纹理拷贝到碰撞纹理 (RGBA8)
+//     GPU: physics CS采样碰撞纹理, 计算亮度→梯度→法线→碰撞响应
 // ============================================================================
 #include "particle_system.h"
 #include <cstdint>
@@ -33,7 +36,7 @@ public:
     bool init(int fboW, int fboH);
     void shutdown();
 
-    // 每帧调用: 从当前FBO拷贝alpha通道到碰撞纹理
+    // 每帧调用: 从当前FBO拷贝RGBA到碰撞纹理
     // 在图像渲染完成后、粒子物理步进前调用
     void captureFromFBO(uint32_t fbo, int fboW, int fboH);
 
@@ -47,14 +50,14 @@ public:
     uint32_t getCollisionTextureUnit() const { return 4; } // t4 slot
 
     // 碰撞参数
-    float alphaThreshold = 0.1f;  // alpha > 此值=实体
-    float bounceFactor = 0.3f;    // 碰撞反弹系数
-    float frictionFactor = 0.7f;  // 碰撞后切向摩擦
+    float luminanceThreshold = 0.05f;  // 亮度 > 此值=有图像内容
+    float bounceFactor = 0.3f;         // 碰撞反弹系数 (XY方向)
+    float frictionFactor = 0.7f;       // 碰撞后切向摩擦
 
     bool isReady() const { return collisionTex_ != 0; }
 
 private:
-    uint32_t collisionTex_ = 0; // GL_R8 纹理, 存储alpha碰撞图
+    uint32_t collisionTex_ = 0; // GL_RGBA8 纹理, 存储完整FBO颜色供亮度分析
     int texW_ = 0, texH_ = 0;
 
     // 窗口边界 (屏幕坐标)

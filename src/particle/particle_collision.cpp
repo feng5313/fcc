@@ -1,4 +1,10 @@
 // particle_collision.cpp — GPU碰撞检测系统实现
+//
+// 碰撞检测机制: 亮度梯度边缘检测 (类似像素分析识别线框)
+//   - 捕获FBO RGBA内容到碰撞纹理
+//   - Compute Shader采样RGBA,计算亮度 L=0.299R+0.587G+0.114B
+//   - 通过亮度梯度(Sobel)检测图像边界和法线方向
+//   - 非简单alpha检测: 即使半透明区域也能通过亮度检测到边界
 #include "particle_collision.h"
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -10,11 +16,9 @@
 namespace particles {
 
 CollisionSystem* g_collisionSystem = nullptr;
-#ifndef GL_RED
-#define GL_RED 0x1903
-#endif
-#ifndef GL_R8
-#define GL_R8 0x8229
+
+#ifndef GL_RGBA8
+#define GL_RGBA8 0x8058
 #endif
 #ifndef GL_READ_FRAMEBUFFER
 #define GL_READ_FRAMEBUFFER 0x8CA8
@@ -35,7 +39,8 @@ bool CollisionSystem::init(int fboW, int fboH) {
     texW_ = fboW; texH_ = fboH;
     glGenTextures(1, &collisionTex_);
     glBindTexture(GL_TEXTURE_2D, collisionTex_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, texW_, texH_, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+    // RGBA8: 捕获完整颜色信息供亮度分析 (非仅alpha)
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, texW_, texH_, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -57,16 +62,16 @@ void CollisionSystem::captureFromFBO(uint32_t fbo, int fboW, int fboH) {
     if (fboW != texW_ || fboH != texH_) {
         texW_ = fboW; texH_ = fboH;
         glBindTexture(GL_TEXTURE_2D, collisionTex_);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, texW_, texH_, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, texW_, texH_, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     }
     // 绑定源FBO为读取目标
     pBindFB(GL_READ_FRAMEBUFFER, fbo);
-    // 拷贝颜色缓冲到碰撞纹理
+    // 拷贝颜色缓冲(完整RGBA)到碰撞纹理
     glActiveTexture(GL_TEXTURE0 + getCollisionTextureUnit());
     glBindTexture(GL_TEXTURE_2D, collisionTex_);
     pCopyTex2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, texW_, texH_);
     glBindTexture(GL_TEXTURE_2D, 0);
-    // 恢复: 解绑读取帧缓冲 (不绑定回fbo, 避免干扰后续渲染状态)
+    // 恢复: 解绑读取帧缓冲
     pBindFB(GL_READ_FRAMEBUFFER, 0);
 }
 
