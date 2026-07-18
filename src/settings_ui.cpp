@@ -2205,6 +2205,7 @@ typedef struct FccHostApi {
     int    (*video_get_sid)();
     void   (*video_set_aid)(int id);
     int    (*video_get_aid)();
+)";      static const char* s_apiRef2 = R"(
     const char* (*video_tracks_json)();
 
     // ---- v4: Display content control ----
@@ -2454,8 +2455,10 @@ const FccPluginApi* fcc_plugin_get_api(void);
                      + ImGui::GetTextLineHeightWithSpacing(); // 提示文字
       float apiTextH = std::max(150.0f, availH - afterH);
       ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(30, 30, 35, 255));
-      ImGui::InputTextMultiline("##apiRef", const_cast<char *>(s_apiRef),
-                                strlen(s_apiRef), ImVec2(-1, apiTextH),
+      // 合并两个字符串(绕过MSVC 16384字符限制)
+      static std::string s_apiFull = std::string(s_apiRef) + s_apiRef2;
+      ImGui::InputTextMultiline("##apiRef", const_cast<char *>(s_apiFull.c_str()),
+                                s_apiFull.length(), ImVec2(-1, apiTextH),
                                 ImGuiInputTextFlags_ReadOnly);
       ImGui::PopStyleColor();
 

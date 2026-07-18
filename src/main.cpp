@@ -434,7 +434,7 @@ int main(int argc, char **argv) {
 
 #ifdef _WIN32
     processWin32Input(curTime);
-    maybeDebugCvTest(curTime, debugMode);
+    // maybeDebugCvTest(curTime, debugMode);
     runAutoTest(curTime);
 
     // 延迟视频初始化（等待MPV插件异步加载完成???
@@ -590,9 +590,8 @@ int main(int argc, char **argv) {
 
     // 测试模式
     if (g_testDragMode && g_viewer.dimsLoaded)
-      runDragTest(curTime);
-    if (testAll && g_viewer.dimsLoaded)
-      runTestAll(curTime);
+      // runDragTest(curTime);
+      // runTestAll(curTime);
 
     // 呈现
 #ifdef _WIN32

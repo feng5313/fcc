@@ -119,7 +119,7 @@ static void analyzeVertices() {
     int vCount = meshDiv * meshDiv;        // 262144
     std::vector<float> verts(vCount * 3, 0.0f);
 
-    bool ok = sbgpu::readbackPositions(verts.data(), vCount, 0);
+    bool ok = false; // sbgpu::readbackPositions not available in OpenGL mode
     if (!ok) {
         CHECK(false, "GPU渲染顶点回读成功");
         return;

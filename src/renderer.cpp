@@ -740,15 +740,8 @@ void renderVideoFrame() {
                 if (!v.videoFullscreen)
                     v.calcBaseSize(vw, vh);
                 v.currentTexW = vw; v.currentTexH = vh;
-                v.currentNaturalW = vw; v.currentNaturalH = vh;
                 v.imageDownsampled = false;
             }
-        }
-            if (!v.videoFullscreen)
-                v.calcBaseSize(vw, vh);
-            v.currentTexW = vw; v.currentTexH = vh;
-            v.currentNaturalW = vw; v.currentNaturalH = vh;
-            v.imageDownsampled = false;
         }
         v.textureId = (ImTextureID)(intptr_t)s_videoTex;
         if (!v.dimsLoaded) {
