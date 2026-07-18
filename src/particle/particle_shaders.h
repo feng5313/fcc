@@ -324,7 +324,7 @@ void main(){
     else if(h<3.0/6.0)rgb=vec3(0,c6,x6);else if(h<4.0/6.0)rgb=vec3(0,x6,c6);
     else if(h<5.0/6.0)rgb=vec3(x6,0,c6);else rgb=vec3(c6,0,x6);
     vColor=vec4(rgb+lit*0.3,1.0);
-    uint type=uint(p.typeColor.x); vGlow=0.0;
+    vGlow=0.0;
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
     else if(type==10u)vGlow=0.8;else if(type==13u)vGlow=1.5;
 }
