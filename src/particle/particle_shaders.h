@@ -263,27 +263,27 @@ void main(){
     float life=e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y;
     float psize=e.lifeParams.z+(rnd()-0.5)*2.0*e.lifeParams.w;
     uint pt=uint(e.typeParams.x);
-    float flat=0,irv=0,ipv=0;
+    float flatVal=0,irv=0,ipv=0;
     switch(pt){
-        case 0:flat=1.0;irv=(rnd()-0.5)*4.0;ipv=(rnd()-0.5)*3.0;break;
-        case 1:flat=1.0;irv=(rnd()-0.5)*3.0;ipv=(rnd()-0.5)*2.0;break;
-        case 2:flat=0.8;irv=(rnd()-0.5)*1.0;ipv=(rnd()-0.5)*1.0;break;
-        case 3:flat=1.0;irv=(rnd()-0.5)*6.0;ipv=(rnd()-0.5)*4.0;break;
-        case 4:flat=0.0;irv=(rnd()-0.5)*2.0;break;
-        case 5:flat=0.3;break;
-        case 6:flat=0.9;irv=(rnd()-0.5)*1.0;break;
-        case 7:flat=0.0;irv=0.0;break;
-        case 8:flat=0.2;break;
-        case 9:flat=0.0;irv=0.0;break;
-        case 10:flat=0.5;irv=(rnd()-0.5)*2.0;ipv=(rnd()-0.5)*1.0;break;
-        case 11:flat=0.6;irv=(rnd()-0.5)*1.0;break;
-        case 12:flat=0.7;irv=(rnd()-0.5)*0.5;break;
-        case 13:flat=0.0;irv=(rnd()-0.5)*8.0;break;
+        case 0:flatVal=1.0;irv=(rnd()-0.5)*4.0;ipv=(rnd()-0.5)*3.0;break;
+        case 1:flatVal=1.0;irv=(rnd()-0.5)*3.0;ipv=(rnd()-0.5)*2.0;break;
+        case 2:flatVal=0.8;irv=(rnd()-0.5)*1.0;ipv=(rnd()-0.5)*1.0;break;
+        case 3:flatVal=1.0;irv=(rnd()-0.5)*6.0;ipv=(rnd()-0.5)*4.0;break;
+        case 4:flatVal=0.0;irv=(rnd()-0.5)*2.0;break;
+        case 5:flatVal=0.3;break;
+        case 6:flatVal=0.9;irv=(rnd()-0.5)*1.0;break;
+        case 7:flatVal=0.0;irv=0.0;break;
+        case 8:flatVal=0.2;break;
+        case 9:flatVal=0.0;irv=0.0;break;
+        case 10:flatVal=0.5;irv=(rnd()-0.5)*2.0;ipv=(rnd()-0.5)*1.0;break;
+        case 11:flatVal=0.6;irv=(rnd()-0.5)*1.0;break;
+        case 12:flatVal=0.7;irv=(rnd()-0.5)*0.5;break;
+        case 13:flatVal=0.0;irv=(rnd()-0.5)*8.0;break;
     }
     Particle p;
     p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
     p.rotation=vec4(rnd()*6.2832,rnd()*3.14159,life,irv);
-    p.angVel=vec4(ipv,rnd()*1000.0,flat,0.0);
+    p.angVel=vec4(ipv,rnd()*1000.0,flatVal,0.0);
     p.typeColor=vec4(e.typeParams.x,e.typeParams.y,e.typeParams.z,e.typeParams.w);
     particles[pi]=p;
 }
@@ -302,14 +302,14 @@ out float vLifeRatio; out float vGlow; out float vFlipScale;
 void main(){
     int pi=gl_InstanceID, vi=gl_VertexID;
     Particle p=particles[pi];
-    if(p.velLife.w<=0.0){gl_Position=vec4(0,-10,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;}
+    if(p.velLife.w<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;}
     uint type=uint(p.typeColor.x);
     // 类型0-3(叶/花瓣/蒲公英/纸),6(雪),7(雨),8(冰雹)有3D mesh → billboard跳过
     if(uSkipMeshTypes==1&&(type<=3u||type==6u||type==7u||type==8u)){
-        gl_Position=vec4(0,-10,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
     }
     vec3 pos=p.posSize.xyz; float size=p.posSize.w;
-    float roll=p.rotation.x, pitch=p.rotation.y, flat=p.angVel.z;
+    float roll=p.rotation.x, pitch=p.rotation.y, flatVal=p.angVel.z;
     float depthF=1.0+pos.z*0.001; float rs=size*depthF;
     float flipSY=max(abs(cos(pitch)),0.05);
     float flipS=cos(pitch);
@@ -378,11 +378,11 @@ void main(){
 int pi=gl_InstanceID;
 Particle p=particles[pi];
 if(p.velLife.w<=0.0||int(p.typeColor.x)!=uCurrentType){
-gl_Position=vec4(0,-10,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;
 vLifeRatio=0;vGlow=0;vLight=0;vRim=0;return;}
 int ti=clamp(uCurrentType,0,15);
 int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
-if(nv<=0){gl_Position=vec4(0,-10,1);return;}
+if(nv<=0){gl_Position=vec4(0,-10,1,1);return;}
 int vi=gl_VertexID;
 vec4 d0=meshVerts[(sv+vi)*2];
 vec4 d1=meshVerts[(sv+vi)*2+1];

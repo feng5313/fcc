@@ -51,7 +51,6 @@ typedef void (*PFN_UNIFORM4FV)(GLint, GLsizei, const GLfloat*);
 typedef void (*PFN_DEPTHMASK)(GLboolean);
 typedef void (*PFN_DEPTHFUNC)(GLenum);
 typedef GLint (*PFN_GETUNIFORMLOCATION)(GLuint, const GLchar*);
-typedef GLint (*PFN_GETUNIFORMLOCATION)(GLuint, const GLchar*);
 
 static PFN_DISPATCHCOMPUTE    myDispatchCompute = nullptr;
 static PFN_MEMORYBARRIER      myMemoryBarrier = nullptr;
@@ -112,7 +111,6 @@ static PFN_UNIFORM4FV       myUniform4fv = nullptr;
 #define GL_COMPILE_STATUS 0x8B81
 #endif
 #ifndef GL_LINK_STATUS
-#define GL_LINK_STATUS 0x8B82
 #define GL_LINK_STATUS 0x8B82
 #endif
 #ifndef GL_TEXTURE_FETCH_BARRIER_BIT
