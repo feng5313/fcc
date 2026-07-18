@@ -963,8 +963,23 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
           fadeSum += rawFade * rawFade * (3.0f - 2.0f * rawFade);
           hitCount++;
         }
-        p.boundaryFade =
-            hitCount > 0 ? std::max(0.05f, fadeSum / hitCount) : 0.05f;
+        float curveBF =
+            hitCount > 0 ? fadeSum / hitCount : 0.0f;
+        // 混合模式: 曲线粒子bf不低于同位置的布料bf
+        // 确保布料晃动通过PBD传播到曲线后, 渲染能正确显示位移
+        // 否则曲线边缘bf过低(0.05) → 抑制95%的布料传播位移 → 可见错位
+        float minD2c = 1e9f;
+        for (int a = 0; a < validAnchors; a++) {
+          float dx = p.ndcX - anchorNdcX[a];
+          float dy = p.ndcY - anchorNdcY[a];
+          float d2 = dx * dx + dy * dy;
+          if (d2 < minD2c)
+            minD2c = d2;
+        }
+        float distC = sqrtf(minD2c);
+        float normDistC = std::min(distC / maxAnchorDist, 1.0f);
+        float clothBF = normDistC * normDistC * (3.0f - 2.0f * normDistC);
+        p.boundaryFade = std::max(curveBF, clothBF);
       } else {
         // 全图布料粒子: 用到锚点距离做bf
         float minD2 = 1e9f;
