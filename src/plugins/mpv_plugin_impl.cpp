@@ -7,12 +7,14 @@
 #include "video_player.h"
 #include "music_cover.h"
 #include "music_lyrics.h"
+#include "airwave.h"
 #include "../log.h"
 
 #include <exception>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 
 // ============================================================================
 // 全局封面浏览器（单例：同一时间只有一个活跃的音乐播放器）
@@ -630,6 +632,35 @@ static bool std_plugin_init(const FccHostApi* host) {
     if (host && host->config_get_bool)
         s_coverForceNone = host->config_get_bool("musicCoverForceNone");
 
+    // 气浪系统初始化
+    if (host) {
+        // 从配置加载参数
+        bool awEnabled = host->config_get_bool ? host->config_get_bool("airwaveEnabled") : true;
+        float awBeat = host->config_get_float ? host->config_get_float("airwaveBeatMult") : 10.0f;
+        float awClimax = host->config_get_float ? host->config_get_float("airwaveClimaxMult") : 50.0f;
+        float awBass = host->config_get_float ? host->config_get_float("airwaveBassMult") : 200.0f;
+        float awIdle = host->config_get_float ? host->config_get_float("airwaveIdleMult") : 2.0f;
+
+        airwave::g_airwave.setEnabled(awEnabled);
+        airwave::g_airwave.setMultipliers(awBeat, awClimax, awBass, awIdle);
+        airwave::g_airwave.setHostApi(host);
+
+        // 设置基础微风力度 = windForceMax × forceFactor
+        float windForceMax = host->config_get_float ? host->config_get_float("windForceMax") : 0.3f;
+        float forceFactor = host->config_get_float ? host->config_get_float("forceFactor") : 0.001f;
+        airwave::g_airwave.setBaseWindForce(windForceMax * forceFactor);
+
+        // GPU 初始化 (获取 DX11 device)
+        if (host->get_dx11_device) {
+            void* device = nullptr;
+            void* context = nullptr;
+            host->get_dx11_device(&device, &context);
+            if (device && context) {
+                airwave::g_airwave.init(device, context);
+            }
+        }
+    }
+
     // Register plugin keybind actions for music cover navigation
     if (host && host->keybind_register_action && host->keybind_register_binding) {
         // Cover navigation callback
@@ -704,9 +735,102 @@ static bool std_plugin_init(const FccHostApi* host) {
         }, nullptr);
     }
 
+    // 注册气浪设置 UI (仅音乐模式下显示)
+    if (host && host->ui_register_draw) {
+        host->ui_register_draw([](void* /*userdata*/) {
+            if (!s_hostApi) return;
+            // 仅音乐模式下显示
+            if (!s_hostApi->viewer_get_is_music || !s_hostApi->viewer_get_is_music())
+                return;
+
+            if (!s_hostApi->ui_begin) return;
+
+            // 气浪设置面板
+            if (s_hostApi->ui_begin("气浪设置##airwave", 20, 100, 300, 0,
+                                    1 /*NoResize*/ | 2 /*NoCollapse*/)) {
+                // 气浪开关
+                bool awEnabled = airwave::g_airwave.isEnabled();
+                if (s_hostApi->ui_checkbox("气浪系统", &awEnabled)) {
+                    airwave::g_airwave.setEnabled(awEnabled);
+                    if (s_hostApi->config_set_bool)
+                        s_hostApi->config_set_bool("airwaveEnabled", awEnabled);
+                }
+
+                if (awEnabled) {
+                    s_hostApi->ui_separator();
+
+                    // 力度倍率设置
+                    float beatMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveBeatMult") : 10.0f;
+                    if (s_hostApi->ui_slider_float("节拍力度", &beatMult, 0, 100)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveBeatMult", beatMult);
+                    }
+                    float climaxMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveClimaxMult") : 50.0f;
+                    if (s_hostApi->ui_slider_float("高潮力度", &climaxMult, 0, 200)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveClimaxMult", climaxMult);
+                    }
+                    float bassMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveBassMult") : 200.0f;
+                    if (s_hostApi->ui_slider_float("重低音力度", &bassMult, 0, 500)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveBassMult", bassMult);
+                    }
+                    float idleMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveIdleMult") : 2.0f;
+                    if (s_hostApi->ui_slider_float("背景扰动", &idleMult, 0, 20)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveIdleMult", idleMult);
+                    }
+
+                    // 更新到气浪系统
+                    airwave::g_airwave.setMultipliers(beatMult, climaxMult, bassMult, idleMult);
+
+                    s_hostApi->ui_separator();
+
+                    // 实时状态显示
+                    if (airwave::g_airwave.isDecoding()) {
+                        s_hostApi->ui_text_colored(1.0f, 1.0f, 0.0f, 1.0f, "正在解码音频...");
+                    } else if (airwave::g_airwave.isPCMReady()) {
+                        s_hostApi->ui_text_colored(0.0f, 1.0f, 0.0f, 1.0f, "PCM 就绪");
+                    } else {
+                        s_hostApi->ui_text_colored(0.6f, 0.6f, 0.6f, 1.0f, "等待音频...");
+                    }
+
+                    // 实时强度条
+                    auto analysis = airwave::g_airwave.getAnalysis();
+                    if (s_hostApi->ui_progress) {
+                        char buf[128];
+                        snprintf(buf, sizeof(buf), "Bass: %.3f", analysis.bassEnergy);
+                        s_hostApi->ui_text(buf);
+                        s_hostApi->ui_progress(std::min(analysis.bassEnergy, 1.0f));
+                        snprintf(buf, sizeof(buf), "Mid: %.3f", analysis.midEnergy);
+                        s_hostApi->ui_text(buf);
+                        s_hostApi->ui_progress(std::min(analysis.midEnergy, 1.0f));
+                        snprintf(buf, sizeof(buf), "Treble: %.3f", analysis.trebleEnergy);
+                        s_hostApi->ui_text(buf);
+                        s_hostApi->ui_progress(std::min(analysis.trebleEnergy, 1.0f));
+                    }
+
+                    // 当前事件类型
+                    const char* eventNames[] = {"背景", "节拍", "高潮", "重低音爆发"};
+                    int evIdx = (int)airwave::g_airwave.getCurrentEvent();
+                    char evBuf[128];
+                    snprintf(evBuf, sizeof(evBuf), "当前: %s (%.1fx)",
+                             eventNames[evIdx], airwave::g_airwave.getCurrentMultiplier());
+                    float colors[][4] = {
+                        {0.5f, 0.5f, 0.5f, 1.0f},  // idle
+                        {0.2f, 0.8f, 1.0f, 1.0f},  // beat
+                        {1.0f, 0.4f, 0.8f, 1.0f},  // climax
+                        {1.0f, 0.2f, 0.1f, 1.0f},  // bass burst
+                    };
+                    s_hostApi->ui_text_colored(colors[evIdx][0], colors[evIdx][1],
+                                               colors[evIdx][2], colors[evIdx][3], evBuf);
+                }
+
+                s_hostApi->ui_end();
+            }
+        }, nullptr);
+    }
+
     return true;
 }
 static void std_plugin_shutdown() {
+    airwave::g_airwave.shutdown();
     s_hostApi = nullptr;
 }
 static void std_plugin_update(double curTime) {
@@ -809,6 +933,54 @@ static void std_plugin_update(double curTime) {
     // ── 歌词重试：mpv metadata可能延迟可用 ──
     if (s_lyrics.needsRetry() && s_activeHandle && s_activeHandle->player) {
         s_lyrics.tryEmbedded(s_activeHandle->player);
+    }
+
+    // ── 气浪系统更新 ──
+    // 仅在音乐模式下运行 (有音频播放器且当前为音乐模式)
+    static std::string s_lastAirwavePath;
+    static double s_lastUpdateTime = 0;
+    if (s_hostApi && s_hostApi->viewer_get_is_music && s_hostApi->viewer_get_is_music()) {
+        // 获取当前播放器状态
+        if (s_activeHandle && s_activeHandle->player) {
+            bool isPaused = false;
+            try { isPaused = s_activeHandle->player->isPaused(); } catch(...) {}
+
+            // 获取当前音乐文件路径
+            const char* curSource = nullptr;
+            if (s_hostApi->get_current_file_path)
+                curSource = s_hostApi->get_current_file_path();
+
+            if (curSource && !isPaused) {
+                std::string musicPath(curSource);
+                // 文件变化时重新解码
+                if (musicPath != s_lastAirwavePath) {
+                    s_lastAirwavePath = musicPath;
+                    airwave::g_airwave.loadMusic(musicPath);
+                }
+
+                // 每帧更新气浪 (获取播放位置)
+                double playPos = 0;
+                try { playPos = s_activeHandle->player->position(); } catch(...) {}
+
+                float dt = 1.0f / 60.0f; // 默认 60fps
+                double curTime = s_hostApi->ui_get_time ? s_hostApi->ui_get_time() : 0;
+                if (s_lastUpdateTime > 0)
+                    dt = std::clamp((float)(curTime - s_lastUpdateTime), 0.001f, 0.05f);
+                s_lastUpdateTime = curTime;
+
+                airwave::g_airwave.update(playPos, dt);
+            } else {
+                // 暂停时关闭直接风力
+                if (s_hostApi->physics_set_direct_wind)
+                    s_hostApi->physics_set_direct_wind(false, 0, 0);
+            }
+        }
+    } else {
+        // 非音乐模式: 关闭直接风力, 清除路径
+        if (s_hostApi && s_hostApi->physics_set_direct_wind)
+            s_hostApi->physics_set_direct_wind(false, 0, 0);
+        s_lastAirwavePath.clear();
+        s_lastUpdateTime = 0;
     }
 }
 

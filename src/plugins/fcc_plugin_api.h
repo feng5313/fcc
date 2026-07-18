@@ -363,7 +363,10 @@ typedef struct FccHostApi {
     void (*physics_set_wind)(bool enabled, float force, float direction, float duration);
     // Get max displacement (for detecting activity)
     float (*physics_max_displacement)();
-
+    // Direct wind override (for plugin audio-driven wind system)
+    // When active=true, bypasses normal wind timing logic and uses forceX/forceY directly
+    // When active=false, restores normal wind behavior
+    void (*physics_set_direct_wind)(bool active, float forceX, float forceY);
     // ---- File operations ----
     // Open a file dialog for saving (returns selected path or NULL)
     const char* (*file_save_dialog)(const char* filter, const char* defaultName);

@@ -253,6 +253,17 @@ void FccConfig::load(const std::string &path) {
       windWavelength = std::max(0.001f, (float)std::atof(val.c_str()));
     else if (match("wind_frequency") || match("windfrequency"))
       windFrequency = std::max(0.0f, (float)std::atof(val.c_str()));
+    // 气浪 (AirWave)
+    else if (match("airwave_enabled") || match("airwaveenabled"))
+      airwaveEnabled = (toLower(val) == "true" || val == "1");
+    else if (match("airwave_beat_mult") || match("airwavebeatmult"))
+      airwaveBeatMult = std::max(0.0f, (float)std::atof(val.c_str()));
+    else if (match("airwave_climax_mult") || match("airwaveclimaxmult"))
+      airwaveClimaxMult = std::max(0.0f, (float)std::atof(val.c_str()));
+    else if (match("airwave_bass_mult") || match("airwavebassmult"))
+      airwaveBassMult = std::max(0.0f, (float)std::atof(val.c_str()));
+    else if (match("airwave_idle_mult") || match("airwaveidlemult"))
+      airwaveIdleMult = std::max(0.0f, (float)std::atof(val.c_str()));
     else if (match("jpeg_quality") || match("jpegquality"))
       jpegQuality = std::clamp(std::atoi(val.c_str()), 1, 100);
     else if (match("video_panel_height") || match("videopanelheight"))
@@ -401,6 +412,11 @@ void FccConfig::save(const std::string &path) const {
   file << "wind_direction = " << windDirection << "\n";
   file << "wind_wavelength = " << windWavelength << "\n";
   file << "wind_frequency = " << windFrequency << "\n";
+  file << "airwave_enabled = " << (airwaveEnabled ? "true" : "false") << "\n";
+  file << "airwave_beat_mult = " << airwaveBeatMult << "\n";
+  file << "airwave_climax_mult = " << airwaveClimaxMult << "\n";
+  file << "airwave_bass_mult = " << airwaveBassMult << "\n";
+  file << "airwave_idle_mult = " << airwaveIdleMult << "\n";
   file << "sr_tile_size = " << srTileSize << "\n";
   file << "sr_tile_overlap = " << srTileOverlap << "\n";
   file << "sr_memory_pct = " << srMemoryPct << "\n";

@@ -134,6 +134,11 @@ float s_windForceX = 0;           // 微风目标力X(牛顿)
 float s_windForceY = 0;           // 微风目标力Y(牛顿)
 bool s_windActive = false;        // 当前微风是否正在施加
 
+// 直接风力覆盖 (插件气浪系统): 优先于微风随机触发
+bool s_directWindActive = false;  // 是否启用直接风力
+float s_directWindForceX = 0;     // 直接风力X(牛顿)
+float s_directWindForceY = 0;     // 直接风力Y(牛顿)
+
 #ifdef FCC_USE_DX11
 bool s_useGPU = false;
 bool s_gpuUploaded = false;
@@ -550,7 +555,13 @@ void updateSoftBody(float dt) {
   s_windActive = false;
   float windScaleX = 0, windScaleY = 0;
   bool windHasCurves = !g_overlay.currentCurves().empty();
-  if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
+  
+  // 直接风力覆盖模式 (插件气浪系统): 优先于微风随机触发
+  if (s_directWindActive && g_softbody.active && windHasCurves) {
+    s_windActive = true;
+    windScaleX = s_directWindForceX;
+    windScaleY = s_directWindForceY;
+  } else if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
     double curTimeWind = platformGetTime();
     // 检查是否需要触发新微风
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
@@ -909,3 +920,12 @@ bool toggleWind() {
 }
 
 bool isWindEnabled() { return s_windRuntimeEnabled; }
+
+// ============================================================================
+// 直接风力覆盖 (插件气浪系统)
+// ============================================================================
+void setDirectWind(bool active, float forceX, float forceY) {
+  s_directWindActive = active;
+  s_directWindForceX = forceX;
+  s_directWindForceY = forceY;
+}

@@ -1475,6 +1475,16 @@ void renderSettingsWindow() {
           ImGui::PopStyleColor();
           ImGui::PopStyleVar();
         }
+
+        // ---- 气浪系统 ----
+        ImGui::Dummy(ImVec2(0, 4));
+        configCheckbox(_("气浪系统"), &g_config.airwaveEnabled);
+        if (g_config.airwaveEnabled) {
+          configSliderFloat(_("节拍力度倍率"), &g_config.airwaveBeatMult, 0, 100, "%.1f");
+          configSliderFloat(_("高潮力度倍率"), &g_config.airwaveClimaxMult, 0, 200, "%.1f");
+          configSliderFloat(_("重低音力度倍率"), &g_config.airwaveBassMult, 0, 500, "%.1f");
+          configSliderFloat(_("背景扰动倍率"), &g_config.airwaveIdleMult, 0, 20, "%.1f");
+        }
       }
 
       // ---- 阴影 ----

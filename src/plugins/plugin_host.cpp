@@ -8,6 +8,7 @@
 #include "../gl_helpers.h"
 #include "../texture_cache.h"
 #include "../softbody.h"
+#include "../softbody_render.h"
 #include "../video_control_panel.h"
 #include "../media_api.h"
 #include "../fcc_version.h"
@@ -67,6 +68,8 @@ static thread_local std::string s_configStrBuf;
 // Host API callback implementations
 // ============================================================================
 
+static std::string s_configPath; // set during host API setup
+
 static const char* cb_config_get_string(const char* key) {
     s_configStrBuf = "";
     return s_configStrBuf.c_str();
@@ -122,6 +125,12 @@ static float cb_config_get_float(const char* key) {
     if (strcmp(key, "sbClothRmbImpulse") == 0) return g_config.sbClothRmbImpulse;
     if (strcmp(key, "sbClothRmbImpulseRadius") == 0) return g_config.sbClothRmbImpulseRadius;
     if (strcmp(key, "sbClothMaxStretch") == 0) return g_config.sbClothMaxStretch;
+    // AirWave
+    if (strcmp(key, "airwaveBeatMult") == 0) return g_config.airwaveBeatMult;
+    if (strcmp(key, "airwaveClimaxMult") == 0) return g_config.airwaveClimaxMult;
+    if (strcmp(key, "airwaveBassMult") == 0) return g_config.airwaveBassMult;
+    if (strcmp(key, "airwaveIdleMult") == 0) return g_config.airwaveIdleMult;
+    if (strcmp(key, "forceFactor") == 0) return g_config.forceFactor;
     return 0.0f;
 }
 static int cb_config_get_int(const char* key) {
@@ -149,21 +158,27 @@ static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "windEnabled") == 0) return g_config.windEnabled;
     if (strcmp(key, "mpvPluginEnabled") == 0) return g_config.mpvPluginEnabled;
     if (strcmp(key, "musicCoverForceNone") == 0) return g_config.musicCoverForceNone;
+    if (strcmp(key, "airwaveEnabled") == 0) return g_config.airwaveEnabled;
     return false;
 }
 static void cb_config_set_float(const char* key, float val) {
-    // Runtime config mutation — to be wired in task 6
+    if (strcmp(key, "airwaveBeatMult") == 0) g_config.airwaveBeatMult = val;
+    else if (strcmp(key, "airwaveClimaxMult") == 0) g_config.airwaveClimaxMult = val;
+    else if (strcmp(key, "airwaveBassMult") == 0) g_config.airwaveBassMult = val;
+    else if (strcmp(key, "airwaveIdleMult") == 0) g_config.airwaveIdleMult = val;
+    if (!s_configPath.empty()) g_config.save(s_configPath);
 }
 static void cb_config_set_int(const char* key, int val) {
 }
-static std::string s_configPath; // set during host API setup
 
 static void cb_config_set_bool(const char* key, bool val) {
     if (strcmp(key, "musicCoverForceNone") == 0) {
         g_config.musicCoverForceNone = val;
-        if (!s_configPath.empty())
-            g_config.save(s_configPath);
+    } else if (strcmp(key, "airwaveEnabled") == 0) {
+        g_config.airwaveEnabled = val;
     }
+    if (!s_configPath.empty())
+        g_config.save(s_configPath);
 }
 
 // Viewer callbacks
@@ -623,6 +638,9 @@ static float cb_physics_max_displacement() {
     extern SoftBodyDeformer g_softbody;
     return g_softbody.maxDisplacement();
 }
+static void cb_physics_set_direct_wind(bool active, float forceX, float forceY) {
+    setDirectWind(active, forceX, forceY);
+}
 
 // ---- File operations ----
 #ifdef _WIN32
@@ -969,6 +987,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->physics_reset = cb_physics_reset;
     m_hostApi->physics_set_wind = cb_physics_set_wind;
     m_hostApi->physics_max_displacement = cb_physics_max_displacement;
+    m_hostApi->physics_set_direct_wind = cb_physics_set_direct_wind;
 
     // v4 — file operations
     m_hostApi->file_save_dialog = cb_file_save_dialog;
