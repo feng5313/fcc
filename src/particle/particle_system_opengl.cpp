@@ -49,6 +49,8 @@ typedef void (*PFN_UNIFORMMATRIX4FV)(GLint, GLsizei, GLboolean, const GLfloat*);
 typedef void (*PFN_BLENDFUNC)(GLenum, GLenum);
 typedef void (*PFN_UNIFORM4FV)(GLint, GLsizei, const GLfloat*);
 typedef void (*PFN_DEPTHMASK)(GLboolean);
+typedef void (*PFN_DEPTHFUNC)(GLenum);
+typedef GLint (*PFN_GETUNIFORMLOCATION)(GLuint, const GLchar*);
 typedef GLint (*PFN_GETUNIFORMLOCATION)(GLuint, const GLchar*);
 
 static PFN_DISPATCHCOMPUTE    myDispatchCompute = nullptr;
@@ -68,6 +70,7 @@ static PFN_UNIFORM1I       myUniform1i = nullptr;
 static PFN_UNIFORMMATRIX4FV myUniformMatrix4fv = nullptr;
 static PFN_BLENDFUNC       myBlendFunc = nullptr;
 static PFN_DEPTHMASK       myDepthMask = nullptr;
+static PFN_DEPTHFUNC       myDepthFunc = nullptr;
 static PFN_GETUNIFORMLOCATION myGetUniformLocation = nullptr;
 static PFN_UNIFORM4FV       myUniform4fv = nullptr;
 
@@ -124,6 +127,12 @@ static PFN_UNIFORM4FV       myUniform4fv = nullptr;
 #ifndef GL_TRIANGLES
 #define GL_TRIANGLES 0x0004
 #endif
+#ifndef GL_LEQUAL
+#define GL_LEQUAL 0x0103
+#endif
+#ifndef GL_DEPTH_TEST
+#define GL_DEPTH_TEST 0x0B71
+#endif
 
 static bool glFuncsLoaded = false;
 
@@ -150,7 +159,7 @@ static bool loadGLFuncs() {
     myUniformMatrix4fv = (PFN_UNIFORMMATRIX4FV)getGLFunc("glUniformMatrix4fv");
     myBlendFunc = (PFN_BLENDFUNC)getGLFunc("glBlendFunc");
     myDepthMask = (PFN_DEPTHMASK)getGLFunc("glDepthMask");
-    myGetUniformLocation = (PFN_GETUNIFORMLOCATION)getGLFunc("glGetUniformLocation");
+    myDepthFunc = (PFN_DEPTHFUNC)getGLFunc("glDepthFunc");
     myGetUniformLocation = (PFN_GETUNIFORMLOCATION)getGLFunc("glGetUniformLocation");
     myUniform4fv = (PFN_UNIFORM4FV)getGLFunc("glUniform4fv");
 
@@ -638,6 +647,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     GLint loc;
     glEnable(GL_BLEND);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_DEPTH_TEST);
+    myDepthFunc(GL_LEQUAL);
     myDepthMask(GL_FALSE);
 
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
@@ -691,6 +702,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 
     myDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
     glUseProgram(0);
 }
 } // namespace particles
