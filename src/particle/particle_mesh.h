@@ -1,0 +1,104 @@
+#pragma once
+// ============================================================================
+// particle_mesh.h — 程序化粒子3D模型生成器
+//
+// 为每种粒子类型生成程序化3D网格模型:
+//   - 树叶: 弯曲叶片网格 (非平面, 有弧度和厚度)
+//   - 花瓣: 卷曲曲面网格
+//   - 蒲公英: 球体+辐射线
+//   - 纸片: 微弯四边形
+//   - 雪花: 六臂分形
+//   - 火星/萤火虫: 小球+光晕
+//   - 雨滴: 泪滴形
+//   - 冰雹: 不规则球体
+//
+// 每个模型包含: 顶点数组 + UV + 法线 + 索引
+// 模型数据上传到GPU SSBO, 渲染时用实例化绘制
+// ============================================================================
+
+#include <cstdint>
+#include <vector>
+
+namespace ptex { struct Color; }
+
+namespace particles {
+
+// ============================================================================
+// 3D网格模型
+// ============================================================================
+struct MeshVertex {
+    float x, y, z;    // 位置
+    float u, v;       // UV
+    float nx, ny, nz; // 法线
+};
+
+struct ParticleMesh {
+    std::vector<MeshVertex> vertices;
+    std::vector<uint16_t> indices;
+    int textureIndex = 0;
+
+    bool valid() const { return !vertices.empty() && !indices.empty(); }
+};
+
+// ============================================================================
+// 程序化模型生成函数
+// ============================================================================
+
+// 树叶模型: 弯曲椭圆叶片
+//   - 叶身弯曲(弧形z位移)
+//   - 叶尖收窄
+//   - 叶脉凹槽(法线变化)
+//   subdivisions: 细分数 (横向×纵向)
+ParticleMesh generateLeafMesh(int subdivX = 12, int subdivY = 8,
+                              float curl = 0.3f, float aspectRatio = 0.5f,
+                              int seed = 1);
+
+// 花瓣模型: 卷曲水滴形曲面
+ParticleMesh generatePetalMesh(int subdivX = 10, int subdivY = 8,
+                               float curl = 0.4f, int seed = 1);
+
+// 蒲公英种子: 小球+辐射毛
+ParticleMesh generateDandelionMesh(int rays = 12, float rayLength = 0.8f,
+                                    int seed = 1);
+
+// 纸片模型: 微弯四边形
+ParticleMesh generatePaperMesh(float bend = 0.1f, int seed = 1);
+
+// 雪花模型: 六臂分形结构 (3D)
+ParticleMesh generateSnowflakeMesh(int branches = 6, int depth = 3,
+                                    float radius = 0.5f, int seed = 1);
+
+// 火星/光点模型: 小球
+ParticleMesh generateSparkMesh(float radius = 0.3f, int subdiv = 8);
+
+// 雨滴模型: 泪滴形
+ParticleMesh generateRaindropMesh(int subdiv = 10);
+
+// 冰雹模型: 不规则球体
+ParticleMesh generateHailMesh(float radius = 0.4f, int subdiv = 8, int seed = 1);
+
+// 通用四边形 (用于火焰/蒸汽/烟雾等不需要特定形状的)
+ParticleMesh generateQuadMesh(float w = 1.0f, float h = 1.0f);
+
+// ============================================================================
+// 模型库: 所有粒子类型的3D模型
+// ============================================================================
+class ParticleMeshLibrary {
+public:
+    bool init();
+    void shutdown() { meshes.clear(); }
+
+    const ParticleMesh& getMesh(int type) const { return meshes[type]; }
+    int getMeshCount() const { return (int)meshes.size(); }
+
+private:
+    std::vector<ParticleMesh> meshes;
+};
+
+// 全局模型库
+extern ParticleMeshLibrary* g_particleMeshes;
+
+bool initParticleMeshes();
+void shutdownParticleMeshes();
+
+} // namespace particles

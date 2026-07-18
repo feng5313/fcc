@@ -30,6 +30,9 @@
 #include "test_runner.h"
 #include "texture_cache.h"
 
+// 粒子系统
+#include "particle/particle_demo.h"
+
 #ifdef _WIN32
 #include "platform_win32.h"
 #endif
@@ -305,6 +308,13 @@ int main(int argc, char **argv) {
   dbgPrint("[fcc] 3D 后端初始??? %dx%d 网格=%d\n", fbW, fbH,
            beCfg.meshDivisions);
 
+  // ---- 粒子系统初始化 ----
+  if (particles::initParticleDemo(fbW, fbH)) {
+    dbgPrint("[fcc] 粒子系统初始化成功\n");
+  } else {
+    dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
+  }
+
   // ---- 加载配置（必须在插件加载之前） ----
   {
     char exePathBuf[MAX_PATH];
@@ -554,6 +564,15 @@ int main(int argc, char **argv) {
 
     renderImage3D_Dynamic(0, 0, g_fboW, g_fboH);
 
+    // 粒子系统更新+渲染
+    if (particles::g_particleDemo) {
+      float particleDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
+      // 设置碰撞FBO (捕获当前渲染的图像alpha作为碰撞边界)
+      particles::g_particleDemo->setCollisionFBO((uint32_t)g_fbo, g_fboW, g_fboH);
+      if (particleDt > 0.0f && particleDt < 0.1f)
+        particles::g_particleDemo->updateAndRender(particleDt);
+    }
+
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
     auto pglFinish = (void (*)())glfwGetProcAddress("glFinish");
@@ -596,6 +615,7 @@ int main(int argc, char **argv) {
   // 清理
   // ============================================================================
   dbgPrint("[fcc] 清理开始\n");
+  particles::shutdownParticleDemo();
   plugins().unload();
   if (g_viewer.mediaInitialized) {
     media::shutdown();

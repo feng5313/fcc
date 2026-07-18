@@ -23,6 +23,9 @@
 #include "viewer.h"
 #include <imgui.h>
 
+// 粒子系统
+#include "particle/particle_demo.h"
+
 #ifdef _WIN32
 #include "platform_win32.h"
 #endif
@@ -444,6 +447,14 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     toggleSettings();
     v.showToast(isSettingsOpen() ? "设置" : "关闭");
     break;
+  case GLFW_KEY_F4: {
+    // F4 toggles particle system UI
+    if (particles::g_particleDemo) {
+      particles::g_particleDemo->toggleUI();
+      v.showToast(particles::g_particleDemo->isUIVisible() ? "粒子系统" : "关闭");
+    }
+    break;
+  }
   case GLFW_KEY_B:
     g_overlay.toggleVisible();
     if (g_overlay.visible) {

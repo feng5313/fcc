@@ -1,0 +1,308 @@
+#pragma once
+// ============================================================================
+// particle_shaders.h — GPU粒子系统GLSL着色器 (v2: 3D空气动力学)
+//
+// v2核心改进:
+//   - 粒子数据扩展为5×vec4=80字节 (增加3D旋转+角速度)
+//   - 扁平粒子(树叶/花瓣/纸片)的完整空气动力学:
+//     * 迎风角(AOA): pitch角定义叶片倾角
+//     * 变阻力: 刀刃切风(低阻) → 钝体(高阻)
+//     * 升力: 倾斜叶片产生侧向力
+//     * 气动扭矩 → 颤振(tumbling) → 螺旋下降
+//   - 3D Perlin风场+湍流
+//   - 地面碰撞反弹
+//
+// 数据布局 (每粒子5*vec4=80字节):
+//   posSize    xyz=3D pos, w=size
+//   velLife    xyz=3D vel, w=life
+//   rotation   x=roll, y=pitch, z=initLife, w=rollVel
+//   angVel     x=pitchVel, y=seed, z=flatness, w=yawVel
+//   typeColor  x=type, y=texIdx, z=hue, w=lightness
+// ============================================================================
+
+namespace particles {
+
+// === Compute Shader: 3D空气动力学物理步进 ===
+static const char* kCS_Physics = R"GLSL(#version 430 core
+layout(local_size_x = 64) in;
+
+struct Particle {
+    vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor;
+};
+layout(std140, binding = 0) buffer ParticleBuffer { Particle particles[]; };
+layout(std140, binding = 1) buffer FreeList { uint freeIndices[]; };
+layout(std140, binding = 2) buffer Counters { uint freeCount; uint aliveCount; };
+
+layout(std140) uniform Env {
+    vec4 uWindBase, uWindParams, uGround, uBoundsMin, uBoundsMax, uFrameParams;
+    vec4 uCollision; // x=alphaThreshold, y=bounce, z=friction, w=screenW
+    vec4 uCollision2; // x=screenH, y=windowX, z=windowY, w=enablePixelCollision
+};
+// 背景碰撞纹理 (FBO alpha通道)
+uniform sampler2D uCollisionTex;
+
+vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
+float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
+float fbm3(vec3 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*perlin3D(p);p*=2.0;a*=0.5;}return v;}
+
+void main(){
+    uint idx=gl_GlobalInvocationID.x;
+    if(idx>=uint(uFrameParams.y))return;
+    Particle p=particles[idx];
+    if(p.velLife.w<=0.0)return;
+
+    float dt=uFrameParams.x;
+    uint type=uint(p.typeColor.x);
+    float seed=p.angVel.y;
+    float flatness=p.angVel.z;
+    vec3 pos=p.posSize.xyz; vec3 vel=p.velLife.xyz;
+    float life=p.velLife.w, initLife=p.rotation.z, size=p.posSize.w;
+    float roll=p.rotation.x, pitch=p.rotation.y;
+    float rollVel=p.rotation.w, pitchVel=p.angVel.x, yawVel=p.angVel.w;
+
+    // 类型物理参数
+    float gravity=9.8,drag=0.5,windFactor=1.0,buoyancy=0.0,turbFactor=1.0;
+    switch(type){
+        case 0:gravity=2.0;drag=0.15;windFactor=2.5;turbFactor=1.5;break; //Leaf
+        case 1:gravity=1.2;drag=0.10;windFactor=3.5;turbFactor=2.5;break; //Petal
+        case 2:gravity=0.3;drag=0.08;windFactor=5.0;turbFactor=3.0;break; //Dandelion
+        case 3:gravity=3.0;drag=0.25;windFactor=2.0;turbFactor=1.0;break; //Paper
+        case 4:gravity=5.0;drag=0.3;windFactor=0.5;turbFactor=0.5;break;  //Spark
+        case 5:gravity=0.0;drag=0.5;windFactor=0.3;turbFactor=2.0;break;  //Firefly
+        case 6:gravity=1.0;drag=0.12;windFactor=1.5;turbFactor=1.2;break; //Snow
+        case 7:gravity=15.0;drag=0.05;windFactor=0.5;turbFactor=0.2;break;//Rain
+        case 8:gravity=20.0;drag=0.1;windFactor=0.3;turbFactor=0.3;break; //Hail
+        case 9:gravity=0.0;drag=0.0;windFactor=0.0;turbFactor=0.0;break;  //Lightning
+        case 10:gravity=-3.0;drag=0.5;windFactor=1.0;buoyancy=3.0;turbFactor=2.5;break;//Fire
+        case 11:gravity=-1.0;drag=0.8;windFactor=1.5;buoyancy=2.0;turbFactor=2.0;break;//Steam
+        case 12:gravity=-0.5;drag=0.7;windFactor=2.0;buoyancy=1.5;turbFactor=1.5;break;//Smoke
+        case 13:gravity=5.0;drag=0.3;windFactor=0.5;turbFactor=0.5;break; //Firework
+    }
+
+    float speed=length(vel);
+    vec3 velDir=speed>0.01?vel/speed:vec3(0,-1,0);
+
+    // === 3D空气动力学 (仅扁平粒子) ===
+    float dragCoeff=drag; vec3 aeroForce=vec3(0);
+    float aeroTorqueRoll=0.0, aeroTorquePitch=0.0;
+
+    if(flatness>0.1&&speed>0.1){
+        float sinP=sin(pitch),cosP=cos(pitch);
+        float aoa=abs(sinP);
+        float effArea=flatness*aoa+(1.0-flatness)*0.3;
+        // 变阻力: 刀刃(低)→钝体(高)
+        dragCoeff=drag*(0.08+1.12*effArea);
+        // 升力: 倾斜叶片产生侧向力
+        float cl=sin(2.0*aoa)*flatness*0.5;
+        vec3 up=vec3(0,1,0);
+        vec3 ln=normalize(cross(cross(velDir,up),velDir));
+        if(length(ln)>0.01) aeroForce+=ln*cl*speed*speed*0.02;
+        // 颤振漂移: perlin噪声推力
+        vec3 dn=vec3(fbm3(pos*0.05+uWindParams.z),fbm3(pos*0.05+uWindParams.z+50.0),fbm3(pos*0.05+uWindParams.z+100.0));
+        aeroForce+=dn*speed*flatness*turbFactor*2.0;
+        // 气动扭矩→翻转
+        float sf=min(speed*0.3,3.0);
+        float pn=perlin3D(vec3(seed,uWindParams.z*0.5,pos.y*0.01));
+        aeroTorquePitch=(gravity*0.3-cosP*sf*0.5)*flatness+pn*turbFactor*2.0;
+        float rn=perlin3D(vec3(seed*2.0,uWindParams.z*0.3,pos.x*0.01));
+        aeroTorqueRoll=rn*sf*flatness*0.8;
+        aeroTorquePitch+=sin(uWindParams.z*1.5+seed*10.0)*flatness*0.3;
+    }
+
+    // === 风场(3D Perlin) ===
+    vec3 wp=pos*uWindParams.x+vec3(0,uWindParams.z*uWindParams.y,0);
+    vec3 wn=vec3(perlin3D(wp),perlin3D(wp+vec3(100)),perlin3D(wp+vec3(200)));
+    vec3 windForce=(uWindBase.xyz+wn*uWindBase.w*turbFactor)*windFactor;
+
+    // === 合力 ===
+    vec3 accel=vec3(0);
+    accel.y-=gravity; accel+=windForce; accel.y+=buoyancy; accel+=aeroForce;
+    accel-=velDir*dragCoeff*speed; // 二次阻力
+    vec3 turb=vec3(perlin3D(pos*0.03+uWindParams.z),perlin3D(pos*0.03+uWindParams.z+30.0),perlin3D(pos*0.03+uWindParams.z+60.0))*turbFactor;
+    accel+=turb;
+
+    // 积分
+    vel+=accel*dt; pos+=vel*dt;
+
+    // 旋转积分
+    float pitchDamp=flatness>0.1?0.92:0.5;
+    pitchVel+=aeroTorquePitch*dt; pitchVel*=pitchDamp;
+    pitch+=pitchVel*dt; pitch=mod(pitch+3.14159265,6.2831853)-3.14159265;
+    rollVel+=aeroTorqueRoll*dt; rollVel*=0.95; roll+=rollVel*dt;
+
+    life-=dt;
+    if(pos.y<uGround.x){
+        pos.y=uGround.x;
+        if(uGround.y>0.0){vel.y=-vel.y*uGround.y;vel.x*=0.6;vel.z*=0.6;pitchVel*=0.3;rollVel*=0.3;}
+        else vel=vec3(0);
+        life-=dt*3.0;
+    }
+
+    // === 背景像素碰撞检测 ===
+    // 采样FBO alpha纹理: alpha>阈值=实体边界
+    if(uCollision2.w>0.5) {
+        // 将粒子位置映射到碰撞纹理UV
+        // pos是屏幕坐标(像素), 居中于(0,0)
+        vec2 screenUV = (pos.xy / vec2(uCollision.w, uCollision2.x)) + 0.5;
+        // Y翻转 (FBO是bottom-up)
+        screenUV.y = 1.0 - screenUV.y;
+        if(screenUV.x>=0.0 && screenUV.x<=1.0 && screenUV.y>=0.0 && screenUV.y<=1.0) {
+            float pixelAlpha = texture(uCollisionTex, screenUV).r;
+            if(pixelAlpha > uCollision.x) {
+                // 碰撞! 计算法线 (采样邻近像素梯度)
+                float eps = 1.0/uCollision.w;
+                float ax = texture(uCollisionTex, screenUV+vec2(eps,0)).r;
+                float ay = texture(uCollisionTex, screenUV+vec2(0,eps)).r;
+                vec2 grad = vec2(ax-pixelAlpha, ay-pixelAlpha);
+                float glen = length(grad);
+                if(glen > 0.001) {
+                    vec2 normal2d = -grad / glen;
+                    vec3 normal3d = vec3(normal2d.x, -normal2d.y, 0.0);
+                    // 反弹: v - 2*(v·n)*n
+                    float vdotn = dot(vel, normal3d);
+                    if(vdotn < 0.0) {
+                        vel -= (1.0+uCollision.y) * vdotn * normal3d;
+                        // 切向摩擦
+                        vec3 tangent = vel - dot(vel,normal3d)*normal3d;
+                        vel -= tangent * (1.0-uCollision.z);
+                    }
+                    // 推离边界
+                    pos.xy += normal2d * 2.0;
+                }
+            }
+        }
+    }
+
+    // === 窗口边界碰撞 ===
+    // pos是居中坐标, 窗口边界 = ±screenW/2, ±screenH/2
+    // (已由 uBoundsMin/uBoundsMax 处理)
+
+    bool oob=pos.x<uBoundsMin.x||pos.x>uBoundsMax.x||pos.y<uBoundsMin.y||pos.y>uBoundsMax.y||pos.z<uBoundsMin.z||pos.z>uBoundsMax.z;
+    if(life<=0.0||oob){
+        uint slot=atomicAdd(freeCount,1);
+        if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
+        atomicAdd(aliveCount,1u); p.velLife.w=0.0;
+    } else {
+        p.posSize=vec4(pos,size); p.velLife=vec4(vel,life);
+        p.rotation=vec4(roll,pitch,initLife,rollVel);
+        p.angVel.x=pitchVel; p.angVel.w=yawVel;
+    }
+    particles[idx]=p;
+}
+)GLSL";
+
+// === Compute Shader: 粒子发射 (v2: 3D旋转初始化) ===
+static const char* kCS_Emit = R"GLSL(#version 430 core
+layout(local_size_x=64) in;
+struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor;};
+layout(std140,binding=0) buffer ParticleBuffer{Particle particles[];};
+layout(std140,binding=1) buffer FreeList{uint freeIndices[];};
+layout(std140,binding=2) buffer Counters{uint freeCount;uint aliveCount;};
+struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone;};
+layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uPad0,uPad1;};
+layout(std140,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
+uint rngState;
+uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
+float rnd(){return float(xs())/4294967296.0;}
+void main(){
+    uint ei=gl_GlobalInvocationID.x; uint acc=0; int em=-1; uint li=0;
+    for(uint i=0;i<uEmitterCount;i++){uint c=uint(emitters[i].emitParams.x);if(ei<acc+c){em=int(i);li=ei-acc;break;}acc+=c;}
+    if(em<0)return;
+    uint slot=atomicAdd(freeCount,1u)-1u;
+    if(slot>=uMaxParticles||int(slot)<0){atomicAdd(freeCount,1u);return;}
+    uint pi=freeIndices[slot]; if(pi>=uMaxParticles)return;
+    EmitterGPU e=emitters[em];
+    rngState=uint(pi*2654435761u+ei*40503u+li*65521u+12345u);
+    vec3 pos=e.posShape.xyz; uint sh=uint(e.posShape.w); vec3 sz=e.sizeDir.xyz;
+    if(sh==1)pos+=vec3((rnd()-0.5)*sz.x,(rnd()-0.5)*sz.y,(rnd()-0.5)*sz.z);
+    else if(sh==2){float t=rnd()*6.2832,ph=acos(2.0*rnd()-1.0),r=pow(rnd(),1.0/3.0);pos+=vec3(r*sin(ph)*cos(t)*sz.x,r*sin(ph)*sin(t)*sz.y,r*cos(ph)*sz.z);}
+    else if(sh==3){float a=rnd()*6.2832,r=sqrt(rnd());pos+=vec3(cos(a)*r*sz.x,0,sin(a)*r*sz.z);}
+    else if(sh==5){float a=rnd()*e.dirCone.w,az=rnd()*6.2832,r=tan(a)*sz.y;pos+=vec3(cos(az)*r,0,sin(az)*r);}
+    vec3 dir=e.dirCone.xyz; float cr=e.dirCone.w;
+    if(cr>0.0){float t=rnd()*cr,ph=rnd()*6.2832;dir=normalize(dir+vec3(sin(t)*cos(ph),sin(t)*sin(ph),cos(t))*0.5);}
+    float sp=e.emitParams.y+(rnd()-0.5)*2.0*e.emitParams.z;
+    vec3 vel=dir*sp;
+    float life=e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y;
+    float psize=e.lifeParams.z+(rnd()-0.5)*2.0*e.lifeParams.w;
+    uint pt=uint(e.typeParams.x);
+    float flat=0,irv=0,ipv=0;
+    switch(pt){
+        case 0:flat=1.0;irv=(rnd()-0.5)*4.0;ipv=(rnd()-0.5)*3.0;break;
+        case 1:flat=1.0;irv=(rnd()-0.5)*3.0;ipv=(rnd()-0.5)*2.0;break;
+        case 2:flat=0.8;irv=(rnd()-0.5)*1.0;ipv=(rnd()-0.5)*1.0;break;
+        case 3:flat=1.0;irv=(rnd()-0.5)*6.0;ipv=(rnd()-0.5)*4.0;break;
+        case 5:flat=0.3;break;
+        case 6:flat=0.9;irv=(rnd()-0.5)*1.0;break;
+        case 8:flat=0.2;break;
+        case 10:flat=0.5;break;
+        case 11:flat=0.6;break;
+        case 12:flat=0.7;break;
+    }
+    Particle p;
+    p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
+    p.rotation=vec4(rnd()*6.2832,rnd()*3.14159,life,irv);
+    p.angVel=vec4(ipv,rnd()*1000.0,flat,0.0);
+    p.typeColor=vec4(e.typeParams.x,e.typeParams.y,e.typeParams.z,e.typeParams.w);
+    particles[pi]=p;
+}
+)GLSL";
+
+// === 渲染VS: 3D billboard + 翻转效果 ===
+static const char* kVS_Particle = R"GLSL(#version 430 core
+struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor;};
+layout(std140,binding=0) readonly buffer ParticleBuffer{Particle particles[];};
+vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
+vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
+uniform vec2 uScreenSize;
+out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
+out float vLifeRatio; out float vGlow; out float vFlipScale;
+void main(){
+    int pi=gl_InstanceID, vi=gl_VertexID;
+    Particle p=particles[pi];
+    if(p.velLife.w<=0.0){gl_Position=vec4(0,-10,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;}
+    vec3 pos=p.posSize.xyz; float size=p.posSize.w;
+    float roll=p.rotation.x, pitch=p.rotation.y, flat=p.angVel.z;
+    float depthF=1.0+pos.z*0.001; float rs=size*depthF;
+    float flipSY=max(abs(cos(pitch)),0.05);
+    float flipS=cos(pitch);
+    vec2 off=qo[vi];
+    float c=cos(roll),s=sin(roll);
+    vec2 rot=vec2(off.x*c-off.y*s,off.x*s+off.y*c);
+    vec2 po=rot*vec2(rs,rs*flipSY);
+    vec2 ndc=(pos.xy+po)/(uScreenSize*0.5)-1.0;
+    gl_Position=vec4(ndc,0,1); vUV=qu[vi]; vTexIdx=int(p.typeColor.y);
+    vLifeRatio=p.velLife.w/p.rotation.z; vFlipScale=flipS;
+    float hue=p.typeColor.z, lit=p.typeColor.w;
+    float h=hue/360.0,c6=lit,x6=c6*(1.0-abs(mod(h*6.0,2.0)-1.0));
+    vec3 rgb;
+    if(h<1.0/6.0)rgb=vec3(c6,x6,0);else if(h<2.0/6.0)rgb=vec3(x6,c6,0);
+    else if(h<3.0/6.0)rgb=vec3(0,c6,x6);else if(h<4.0/6.0)rgb=vec3(0,x6,c6);
+    else if(h<5.0/6.0)rgb=vec3(x6,0,c6);else rgb=vec3(c6,0,x6);
+    vColor=vec4(rgb+lit*0.3,1.0);
+    uint type=uint(p.typeColor.x); vGlow=0.0;
+    if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
+    else if(type==10u)vGlow=0.8;else if(type==13u)vGlow=1.5;
+}
+)GLSL";
+
+// === 渲染FS ===
+static const char* kFS_Particle = R"GLSL(#version 430 core
+in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
+in float vLifeRatio; in float vGlow; in float vFlipScale;
+uniform sampler2D uTextureAtlas;
+uniform vec4 uAtlasUVs[16]; uniform int uAtlasCount;
+out vec4 fragColor;
+void main(){
+    if(vLifeRatio<=0.0)discard;
+    vec2 uv=vUV;
+    if(vFlipScale<0.0)uv.x=1.0-uv.x;
+    if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 a=uAtlasUVs[vTexIdx];uv=mix(a.xy,a.zw,uv);}
+    vec4 tc=texture(uTextureAtlas,uv);
+    float a=tc.a*vColor.a*smoothstep(0.0,0.2,vLifeRatio);
+    vec3 col=tc.rgb*vColor.rgb;
+    if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3*a;}
+    fragColor=vec4(col*a,a);
+}
+)GLSL";
+
+} // namespace particles

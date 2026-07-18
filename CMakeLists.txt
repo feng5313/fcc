@@ -288,6 +288,20 @@ else()
     target_sources(fcc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp)
 endif()
 
+# ---- 粒子系统 + 程序化贴图系统 ----
+target_sources(fcc PRIVATE
+    src/particle/procedural_textures.cpp
+    src/particle/procedural_textures2.cpp
+    src/particle/procedural_textures3.cpp
+    src/particle/particle_system.cpp
+    src/particle/particle_system_opengl.cpp
+    src/particle/particle_textures.cpp
+    src/particle/particle_demo.cpp
+    src/particle/particle_mesh.cpp
+    src/particle/particle_collision.cpp
+)
+message(STATUS "粒子系统: 已启用 (纯GPU Compute Shader + 程序化贴图)")
+
 if(WIN32)
     target_sources(fcc PRIVATE src/platform_win32.cpp)
 endif()
@@ -300,7 +314,7 @@ if(WIN32)
     endif()
 endif()
 
-target_include_directories(fcc PRIVATE src src/plugins 3rd)
+target_include_directories(fcc PRIVATE src src/plugins src/particle 3rd)
 # 版本信息源文件（configure_file 生成，版本变更时仅重编译此文件）
 target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
 # GLFW 头文件始终包含（即使 DX11 模式也需要 GLFWwindow 类型定义）
