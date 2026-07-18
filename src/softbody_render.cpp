@@ -600,10 +600,19 @@ void updateSoftBody(float dt) {
 
   auto &v = g_viewer;
 
-  // 拖拽速度 — 用图片对角线作为统一基准, 消除X/Y不对称
-  // 物理网格在NDC空间是正方形[-1,1], 但图片非正方形时
-  // 用baseW/baseH分别归一化会导致X/Y方向惯性力不等
-  // 竖图横向拖拽产生的imageVelX远大于纵向的imageVelY → 横向锯齿
+  // 拖拽速度 — 分辨率/宽高比无关的归一化
+  //
+  // 根因分析:
+  //   像素形变量 = NDC形变 × 显示尺寸/2
+  //   NDC形变 ∝ dragVel = screenDrag / (diag * scale * 0.5) / dt
+  //   像素形变 ∝ dragVel × baseW × scale / 2 ∝ baseW / diag
+  //   baseW/diag 随宽高比变化 → 不同图片柔软度不同!
+  //   例: 标准图(9:16)=0.49, 方图(1:1)=0.71(多44%), 横图(16:9)=0.87(多78%)
+  //
+  // 修复: 宽高比修正因子
+  //   corrX = (refW/refDiag) / (baseW/diag) = refW*diag / (refDiag*baseW)
+  //   标准图(1080×1920): corrX=1.0 (行为不变)
+  //   其他图片: 修正后像素形变与标准图一致
   float dragVelX = 0, dragVelY = 0;
   float clampedDt = std::min(std::max(dt, 0.001f), 0.05f);
   // 缩放动画期间，offset变化是zoom锚点补偿，不是真正的拖拽运动
@@ -612,13 +621,29 @@ void updateSoftBody(float dt) {
   if (!isZooming && v.baseW > 0 && v.baseH > 0 && v.scale > 0) {
     float dxScreen = v.offsetX - s_prevOffX;
     float dyScreen = v.offsetY - s_prevOffY;
-    // 统一基准: 图片对角线的半长(像素), X和Y方向等价
-    float refSize =
-        std::sqrt(v.baseW * v.baseW + v.baseH * v.baseH) * v.scale * 0.5f;
-    dragVelX = dxScreen / refSize / clampedDt;
-    dragVelY = dyScreen / refSize / clampedDt;
-    dragVelX = std::clamp(dragVelX, -3.0f, 3.0f);
-    dragVelY = std::clamp(dragVelY, -3.0f, 3.0f);
+
+    // 参考基准: 1080×1920在当前屏幕上的显示尺寸
+    constexpr float REF_NAT_W = 1080.0f;
+    constexpr float REF_NAT_H = 1920.0f;
+    float refFit =
+        std::min({v.screenW / REF_NAT_W, v.screenH / REF_NAT_H, 1.0f});
+    float refW = REF_NAT_W * refFit;
+    float refH = REF_NAT_H * refFit;
+    float refDiag = std::sqrt(refW * refW + refH * refH);
+
+    // 当前图片显示对角线
+    float imgDiag =
+        std::sqrt(v.baseW * v.baseW + v.baseH * v.baseH);
+    float refSize = imgDiag * v.scale * 0.5f;
+
+    // 宽高比修正: 使像素级形变量与标准图一致
+    float corrX = refW * imgDiag / (refDiag * v.baseW);
+    float corrY = refH * imgDiag / (refDiag * v.baseH);
+
+    dragVelX = dxScreen / refSize / clampedDt * corrX;
+    dragVelY = dyScreen / refSize / clampedDt * corrY;
+    dragVelX = std::clamp(dragVelX, -30.0f, 30.0f);
+    dragVelY = std::clamp(dragVelY, -30.0f, 30.0f);
     if (!std::isfinite(dragVelX))
       dragVelX = 0;
     if (!std::isfinite(dragVelY))
