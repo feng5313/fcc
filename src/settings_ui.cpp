@@ -1141,6 +1141,74 @@ static void configCheckbox(const char *label, bool *v) {
 // ============================================================================
 // Restore ALL settings to defaults — delete fcc.json, reload everything
 // ============================================================================
+// Copy physics + bezier fields from src to dst
+static void copyPhysicsBezier(const FccConfig& src, FccConfig& dst) {
+  dst.gravityFactor = src.gravityFactor;
+  dst.forceFactor = src.forceFactor;
+  // Cloth
+  dst.sbEnabled = src.sbEnabled;
+  dst.sbGravity = src.sbGravity;
+  dst.physicsFps = src.physicsFps;
+  dst.sbScale = src.sbScale;
+  dst.sbMass = src.sbMass;
+  dst.sbMinMass = src.sbMinMass;
+  dst.sbMeshDivisions = src.sbMeshDivisions;
+  dst.sbIterations = src.sbIterations;
+  dst.sbDamping = src.sbDamping;
+  dst.sbStiffness = src.sbStiffness;
+  dst.sbSpringK = src.sbSpringK;
+  dst.sbDomeHeight = src.sbDomeHeight;
+  dst.sbCollisionIterations = src.sbCollisionIterations;
+  dst.sbInitialImpulse = src.sbInitialImpulse;
+  dst.sbPokeStrength = src.sbPokeStrength;
+  dst.sbDragInfluence = src.sbDragInfluence;
+  dst.sbNestingMassMult = src.sbNestingMassMult;
+  dst.sbMaxStretch = src.sbMaxStretch;
+  dst.sbRmbImpulse = src.sbRmbImpulse;
+  dst.sbRmbImpulseRadius = src.sbRmbImpulseRadius;
+  dst.sbRmbDragBreak = src.sbRmbDragBreak;
+  dst.sbRmbDragRadius = src.sbRmbDragRadius;
+  dst.sbRmbDragStrength = src.sbRmbDragStrength;
+  dst.rmbHoldDuration = src.rmbHoldDuration;
+  // Full cloth
+  dst.clothEnabled = src.clothEnabled;
+  dst.sbClothMeshDivisions = src.sbClothMeshDivisions;
+  dst.sbClothMass = src.sbClothMass;
+  dst.sbClothDamping = src.sbClothDamping;
+  dst.sbClothStiffness = src.sbClothStiffness;
+  dst.sbClothSpringK = src.sbClothSpringK;
+  dst.sbClothDragInfluence = src.sbClothDragInfluence;
+  dst.sbClothInitialImpulse = src.sbClothInitialImpulse;
+  dst.sbClothMaxStretch = src.sbClothMaxStretch;
+  dst.sbClothRmbDragBreak = src.sbClothRmbDragBreak;
+  dst.sbClothRmbDragRadius = src.sbClothRmbDragRadius;
+  dst.sbClothRmbDragStrength = src.sbClothRmbDragStrength;
+  dst.sbClothRmbImpulse = src.sbClothRmbImpulse;
+  dst.sbClothRmbImpulseRadius = src.sbClothRmbImpulseRadius;
+  // Wind
+  dst.windEnabled = src.windEnabled;
+  dst.windIntervalMin = src.windIntervalMin;
+  dst.windIntervalMax = src.windIntervalMax;
+  dst.windForceMin = src.windForceMin;
+  dst.windForceMax = src.windForceMax;
+  dst.windDuration = src.windDuration;
+  dst.windDirection = src.windDirection;
+  dst.windWavelength = src.windWavelength;
+  dst.windFrequency = src.windFrequency;
+  // Bezier
+  dst.bezierControlPoints = src.bezierControlPoints;
+  dst.bezierHandleRadius = src.bezierHandleRadius;
+}
+
+// Restore general (non-physics, non-bezier) settings to defaults
+// (forward declaration — restoreAllDefaults defined below)
+static void restoreAllDefaults();
+static void restoreGeneralDefaults() {
+  FccConfig saved = g_config;
+  restoreAllDefaults();
+  copyPhysicsBezier(saved, g_config);
+}
+
 static void restoreAllDefaults() {
   // 1. Delete fcc.json so all user overrides are gone
   if (!s_jsonPath.empty()) {
@@ -1278,19 +1346,32 @@ void renderSettingsWindow() {
       // ---- 显示 ----
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("显示"));
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
-      configSliderFloat(_("边距比例"), &g_config.fitMargin, 0.0f, 0.2f, "%.2f");
-      configSliderInt(_("网格细分"), &g_config.meshDivisions, 0, 1024);
       configSliderInt(_("信息栏时长(ms)"), &g_config.infoBarDurationMs, 0,
                       2000);
-      configSliderInt(_("JPEG质量"), &g_config.jpegQuality, 90, 100);
       configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
-      configCheckbox(_("音乐面板自动隐藏"), &g_config.musicPanelAutoHide);
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
+      configCheckbox(_("始终置顶"), &g_config.alwaysOnTop);
+      configCheckbox(_("默认驻留模式"), &g_config.defaultResidentMode);
+      configCheckbox(_("垂直同步"), &g_config.vsync);
+      configCheckbox(_("信息栏显示FPS"), &g_config.showFps);
+      {
+        int fpsVal = g_config.maxFps;
+        if (ImGui::SliderInt(_("最大帧率(200=不限)"), &fpsVal, 0, 200)) {
+          g_config.maxFps = std::clamp(fpsVal, 0, 200);
+          s_configDirty = true;
+        }
+      }
+      configSliderFloat(_("鼠标隐藏延迟(秒,最大=不隐藏)"), &g_config.cursorHideDelay, 0.0f,
+                        10.0f, "%.1f");
 
-      // ---- 歌词显示（仅MPV插件有效时显示） ----
+      // ---- 音乐（仅MPV插件加载成功时显示） ----
       if (media::available()) {
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("歌词显示"));
+        ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("音乐"));
+
+        // ---- 歌词显示 ----
+        ImGui::Dummy(ImVec2(0, 2));
+        configCheckbox(_("音乐面板自动隐藏"), &g_config.musicPanelAutoHide);
         configSliderInt(_("歌词字号"), &g_config.lyricsFontSize, 10, 48);
 
         // 字体Family下拉选择
@@ -1316,44 +1397,40 @@ void renderSettingsWindow() {
           }
         }
 
-        // 歌词颜色
+        // 歌词颜色 + 阴影颜色（同一行）
         {
+          ImGuiColorEditFlags flags = ImGuiColorEditFlags_NoAlpha |
+              ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel |
+              ImGuiColorEditFlags_NoTooltip;
+          // 两个色块统一边框：1像素宽，灰度50%
+          ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+          ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.5f, 0.5f, 0.5f, 1.0f));
+          ImGui::AlignTextToFramePadding();
+          ImGui::TextUnformatted(_("歌词颜色"));
+          ImGui::SameLine();
           ImVec4 curCol = ImVec4(
               g_config.lyricsColorR / 255.0f,
               g_config.lyricsColorG / 255.0f,
               g_config.lyricsColorB / 255.0f, 1.0f);
-          ImGuiColorEditFlags flags = ImGuiColorEditFlags_NoAlpha |
-              ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel |
-              ImGuiColorEditFlags_NoTooltip;
-          ImGui::AlignTextToFramePadding();
-          ImGui::TextUnformatted(_("歌词颜色"));
-          ImGui::SameLine();
           if (ImGui::ColorEdit3("##lyrColor", (float*)&curCol, flags)) {
             g_config.lyricsColorR = (int)(curCol.x * 255);
             g_config.lyricsColorG = (int)(curCol.y * 255);
             g_config.lyricsColorB = (int)(curCol.z * 255);
             s_configDirty = true;
           }
-        }
-
-        // 阴影颜色
-        {
+          ImGui::SameLine();
           ImVec4 shCol = ImVec4(
               g_config.lyricsShadowR / 255.0f,
               g_config.lyricsShadowG / 255.0f,
               g_config.lyricsShadowB / 255.0f, 1.0f);
-          ImGuiColorEditFlags flags = ImGuiColorEditFlags_NoAlpha |
-              ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel |
-              ImGuiColorEditFlags_NoTooltip;
-          ImGui::AlignTextToFramePadding();
-          ImGui::TextUnformatted(_("阴影颜色"));
-          ImGui::SameLine();
           if (ImGui::ColorEdit3("##lyrShadow", (float*)&shCol, flags)) {
             g_config.lyricsShadowR = (int)(shCol.x * 255);
             g_config.lyricsShadowG = (int)(shCol.y * 255);
             g_config.lyricsShadowB = (int)(shCol.z * 255);
             s_configDirty = true;
           }
+          ImGui::PopStyleColor();
+          ImGui::PopStyleVar();
         }
       }
 
@@ -1402,14 +1479,6 @@ void renderSettingsWindow() {
       configSliderFloat(_("长按上限(秒)"), &g_config.longPressMaxDuration, 0.5f,
                         5.0f, "%.1f");
 
-      // ---- 曲线 ----
-      ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("贝塞尔曲线"));
-      configSliderInt(_("贝塞尔控制点数"), &g_config.bezierControlPoints, 3,
-                      64);
-      configSliderFloat(_("控制点半径"), &g_config.bezierHandleRadius, 4.0f,
-                        30.0f, "%.0f");
-
       // ---- 视频截帧 ----
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("视频截帧"));
@@ -1451,22 +1520,6 @@ void renderSettingsWindow() {
 #endif
         }
       }
-
-      ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("窗口"));
-      configCheckbox(_("始终置顶"), &g_config.alwaysOnTop);
-      configCheckbox(_("默认驻留模式"), &g_config.defaultResidentMode);
-      configCheckbox(_("垂直同步"), &g_config.vsync);
-      configCheckbox(_("信息栏显示FPS"), &g_config.showFps);
-      {
-        int fpsVal = g_config.maxFps;
-        if (ImGui::SliderInt(_("最大帧率(200=不限)"), &fpsVal, 0, 200)) {
-          g_config.maxFps = std::clamp(fpsVal, 0, 200);
-          s_configDirty = true;
-        }
-      }
-      configSliderFloat(_("鼠标隐藏延迟(秒)"), &g_config.cursorHideDelay, 0.0f,
-                        10.0f, "%.1f");
 
       // ---- 文件关联（完全参考 7-Zip SystemPage）----
       // 从注册表读取真实状态，直接操作注册表，无中间 config 覆盖
@@ -1557,7 +1610,7 @@ void renderSettingsWindow() {
       float cursorX = ImGui::GetWindowContentRegionMax().x - btnW;
       ImGui::SetCursorPosX(cursorX);
       if (ImGui::Button(_("恢复默认"), ImVec2(btnW, 0))) {
-        restoreAllDefaults();
+        restoreGeneralDefaults();
       }
 
       ImGui::PopItemWidth();
@@ -1580,11 +1633,25 @@ void renderSettingsWindow() {
                         ImGui::GetWindowContentRegionMin().x;
       ImGui::PushItemWidth(contentW2 * 0.5f);
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料"));
+      {
+        ImGui::SameLine(0, 20);
+        if (ImGui::SmallButton(_("恢复默认##cloth"))) {
+          FccConfig d{};
+          g_config.sbEnabled = d.sbEnabled; g_config.sbGravity = d.sbGravity;
+          g_config.physicsFps = d.physicsFps;
+          g_config.sbMass = d.sbMass; g_config.sbMinMass = d.sbMinMass;
+          g_config.sbMeshDivisions = d.sbMeshDivisions; g_config.sbIterations = d.sbIterations;
+          g_config.sbDamping = d.sbDamping; g_config.sbStiffness = d.sbStiffness;
+          g_config.sbSpringK = d.sbSpringK;
+          g_config.sbCollisionIterations = d.sbCollisionIterations;
+          s_configDirty = true; g_viewer.needsUpdate = true;
+        }
+      }
       configCheckbox(_("布料开关"), &g_config.sbEnabled);
       configSliderFloat(_("重力加速度"), &g_config.sbGravity, 0.0f, 19.6f,
                         "%.1f");
       configSliderInt(_("物理帧率"), &g_config.physicsFps, 30, 150);
-      configSliderFloat(_("物理缩放"), &g_config.sbScale, 0.01f, 0.53f, "%.3f");
+
       configSliderFloat(_("布料质量"), &g_config.sbMass, -120.0f, 120.0f, "%.0f");
       configSliderInt(_("布料网格"), &g_config.sbMeshDivisions, 0, 512);
       configSliderInt(_("约束迭代"), &g_config.sbIterations, 1, 7);
@@ -1592,16 +1659,24 @@ void renderSettingsWindow() {
       configSliderFloat(_("距离刚度"), &g_config.sbStiffness, 0.2f, 1.0f, "%.2f");
       configSliderFloat(_("弹簧刚度"), &g_config.sbSpringK, 0.0f, 36.0f,
                         "%.3f");
-      configSliderFloat(_("穹顶高度"), &g_config.sbDomeHeight, 0.0f, 0.086f,
-                        "%.3f");
       configSliderInt(_("碰撞迭代"), &g_config.sbCollisionIterations, 0, 6);
 
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料初始与交互"));
+      {
+        ImGui::SameLine(0, 20);
+        if (ImGui::SmallButton(_("恢复默认##cloth_inter"))) {
+          FccConfig d{};
+          g_config.sbInitialImpulse = d.sbInitialImpulse;
+          g_config.sbDragInfluence = d.sbDragInfluence; g_config.sbNestingMassMult = d.sbNestingMassMult;
+          g_config.sbMaxStretch = d.sbMaxStretch; g_config.sbRmbImpulse = d.sbRmbImpulse;
+          g_config.sbRmbImpulseRadius = d.sbRmbImpulseRadius; g_config.sbRmbDragBreak = d.sbRmbDragBreak;
+          g_config.sbRmbDragRadius = d.sbRmbDragRadius; g_config.sbRmbDragStrength = d.sbRmbDragStrength;
+          s_configDirty = true; g_viewer.needsUpdate = true;
+        }
+      }
       configSliderFloat(_("初始冲量"), &g_config.sbInitialImpulse, 0.0f, 0.02f,
                         "%.4f");
-      configSliderFloat(_("戳刺力度"), &g_config.sbPokeStrength, 0.0f, 30.0f,
-                       "%.2f");
       configSliderFloat(_("拖拽惯性"), &g_config.sbDragInfluence, 0.0f, 5.0f,
                         "%.2f");
       configSliderFloat(_("嵌套质量倍率"), &g_config.sbNestingMassMult, 1.0f,
@@ -1621,6 +1696,17 @@ void renderSettingsWindow() {
 
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("全图布料"));
+      {
+        ImGui::SameLine(0, 20);
+        if (ImGui::SmallButton(_("恢复默认##fullcloth"))) {
+          FccConfig d{};
+          g_config.clothEnabled = d.clothEnabled; g_config.sbClothMeshDivisions = d.sbClothMeshDivisions;
+          g_config.sbClothMass = d.sbClothMass; g_config.sbClothDamping = d.sbClothDamping;
+          g_config.sbClothStiffness = d.sbClothStiffness; g_config.sbClothSpringK = d.sbClothSpringK;
+          g_config.sbClothDragInfluence = d.sbClothDragInfluence;
+          s_configDirty = true; g_viewer.needsUpdate = true;
+        }
+      }
       configCheckbox(_("全图布料开关"), &g_config.clothEnabled);
       configSliderInt(_("全图布料网格"), &g_config.sbClothMeshDivisions, 8,
                       120);
@@ -1637,6 +1723,17 @@ void renderSettingsWindow() {
 
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("全图布料初始与交互"));
+      {
+        ImGui::SameLine(0, 20);
+        if (ImGui::SmallButton(_("恢复默认##fullcloth_inter"))) {
+          FccConfig d{};
+          g_config.sbClothInitialImpulse = d.sbClothInitialImpulse; g_config.sbClothMaxStretch = d.sbClothMaxStretch;
+          g_config.sbClothRmbImpulse = d.sbClothRmbImpulse; g_config.sbClothRmbImpulseRadius = d.sbClothRmbImpulseRadius;
+          g_config.sbClothRmbDragBreak = d.sbClothRmbDragBreak; g_config.sbClothRmbDragRadius = d.sbClothRmbDragRadius;
+          g_config.sbClothRmbDragStrength = d.sbClothRmbDragStrength;
+          s_configDirty = true; g_viewer.needsUpdate = true;
+        }
+      }
       configSliderFloat(_("全图布料初始冲量"), &g_config.sbClothInitialImpulse,
                        0.0f, 5.0f, "%.2f");
       configSliderFloat(_("全图布料最大拉伸"), &g_config.sbClothMaxStretch,
@@ -1654,6 +1751,17 @@ void renderSettingsWindow() {
 
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("微风"));
+      {
+        ImGui::SameLine(0, 20);
+        if (ImGui::SmallButton(_("恢复默认##wind"))) {
+          FccConfig d{};
+          g_config.windIntervalMin = d.windIntervalMin; g_config.windIntervalMax = d.windIntervalMax;
+          g_config.windForceMin = d.windForceMin; g_config.windForceMax = d.windForceMax;
+          g_config.windDuration = d.windDuration; g_config.windDirection = d.windDirection;
+          g_config.windWavelength = d.windWavelength; g_config.windFrequency = d.windFrequency;
+          s_configDirty = true; g_viewer.needsUpdate = true;
+        }
+      }
       {
         bool windOn = isWindEnabled();
         if (ImGui::Checkbox(_("微风开关"), &windOn)) {
@@ -1678,6 +1786,23 @@ void renderSettingsWindow() {
                         "%.3f");
       configSliderFloat(_("波纹频率"), &g_config.windFrequency, 0.0f, 3.0f,
                         "%.2f");
+
+      // ---- 贝塞尔曲线 ----
+      ImGui::Separator();
+      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("贝塞尔曲线"));
+      {
+        ImGui::SameLine(0, 20);
+        if (ImGui::SmallButton(_("恢复默认##bezier"))) {
+          FccConfig d{};
+          g_config.bezierControlPoints = d.bezierControlPoints;
+          g_config.bezierHandleRadius = d.bezierHandleRadius;
+          s_configDirty = true;
+        }
+      }
+      configSliderInt(_("贝塞尔控制点数"), &g_config.bezierControlPoints, 3,
+                      64);
+      configSliderFloat(_("控制点半径"), &g_config.bezierHandleRadius, 4.0f,
+                        30.0f, "%.0f");
       ImGui::PopItemWidth();
       ImGui::EndChild();
       ImGui::EndTabItem();
@@ -1747,8 +1872,9 @@ void renderSettingsWindow() {
             ImGui::Text("%s", _("已启用"));
             ImGui::PopStyleColor();
           } else if (enabled) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.3f, 1));
-            ImGui::Text("%s", _("加载失败"));
+            // 已勾选但未加载：需重启生效，不是加载失败
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
+            ImGui::Text("%s", _("重启后生效"));
             ImGui::PopStyleColor();
           } else {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1));

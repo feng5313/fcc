@@ -359,7 +359,7 @@ void I18n::initDefaults() {
     t["垂直同步"] = "V-Sync";
     t["信息栏显示FPS"] = "Show FPS in info bar";
     t["最大帧率(200=不限)"] = "Max FPS (200=unlimited)";
-    t["鼠标隐藏延迟(秒)"] = "Cursor hide delay(s)";
+    t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Cursor hide delay(s,max=never)";
     t["小图跳过阈值"] = "Small img skip ratio";
     t["右键长按判定(秒)"] = "RMB hold duration(s)";
     t["贝塞尔控制点数"] = "Bezier control pts";
@@ -779,7 +779,7 @@ void I18n::initDefaults() {
     t["最大帧率(200=不限)"] = "最大FPS(200=無制限)";
     t["默认驻留模式"] = "デフォルト常駐モード";
     t["最大帧率(200=不限)"] = "最大FPS(200=無制限)";
-    t["鼠标隐藏延迟(秒)"] = "カーソル非表示遅延(秒)";
+    t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "カーソル非表示遅延(秒,最大=非表示)";
     t["小图跳过阈值"] = "小画像スキップ比";
     t["右键长按判定(秒)"] = "右長押し判定(秒)";
     t["贝塞尔控制点数"] = "ベジェ制御点数";
@@ -1122,7 +1122,7 @@ void I18n::initDefaults() {
     t["信息栏显示FPS"] = "FPS dans barre info";
     t["默认驻留模式"] = "Mode résident par défaut";
     t["最大帧率(200=不限)"] = "FPS max(200=illimité)";
-    t["鼠标隐藏延迟(秒)"] = "Délai masquage souris(s)";
+    t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Délai masquage souris(s,max=jamais)";
     t["小图跳过阈值"] = "Seuil img petite";
     t["右键长按判定(秒)"] = "Maintien clic droit(s)";
     t["贝塞尔控制点数"] = "Points Bézier";
@@ -1504,7 +1504,7 @@ void I18n::initDefaults() {
     t["信息栏显示FPS"] = "FPS in Infoleiste";
     t["最大帧率(200=不限)"] = "Max FPS(200=unbegrenzt)";
     t["默认驻留模式"] = "Standard-Verweilmodus";
-    t["鼠标隐藏延迟(秒)"] = "Maus ausblenden Verz.(s)";
+    t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Maus ausblenden Verz.(s,max=nie)";
     t["小图跳过阈值"] = "Kleinbild überspringen";
     t["右键长按判定(秒)"] = "RMT Haltedauer(s)";
     t["贝塞尔控制点数"] = "Bézier-Punkte";
@@ -1884,7 +1884,7 @@ void I18n::initDefaults() {
     t["最大帧率(200=不限)"] = "FPS máx(200=sin límite)";
     t["信息栏显示FPS"] = "FPS en barra info";
     t["默认驻留模式"] = "Modo residente por defecto";
-    t["鼠标隐藏延迟(秒)"] = "Retraso ocultar cursor(s)";
+    t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Retraso ocultar cursor(s,máx=nunca)";
     t["小图跳过阈值"] = "Umbral img pequeña";
     t["右键长按判定(秒)"] = "Mantener clic der.(s)";
     t["贝塞尔控制点数"] = "Puntos Bézier";
@@ -2266,7 +2266,7 @@ void I18n::initDefaults() {
     t["垂直同步"] = "垂直同步";
     t["信息栏显示FPS"] = "資訊列顯示FPS";
     t["默认驻留模式"] = "預設駐留模式";
-    t["鼠标隐藏延迟(秒)"] = "滑鼠隱藏延遲(秒)";
+    t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "滑鼠隱藏延遲(秒,最大=不隱藏)";
     t["小图跳过阈值"] = "小圖跳過閾值";
     t["右键长按判定(秒)"] = "右鍵長按判定(秒)";
     t["贝塞尔控制点数"] = "貝茲控制點數";

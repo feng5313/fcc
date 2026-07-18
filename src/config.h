@@ -38,7 +38,7 @@ struct FccConfig {
   bool vsync = false;           // 垂直同步（true=开, false=关）
   bool showFps = false;         // 信息栏显示FPS
   int maxFps = 60;              // 最大帧率（0或200=不限）
-  float cursorHideDelay = 3.0f; // 鼠标静止后自动隐藏延迟（秒，0=禁用）
+  float cursorHideDelay = 10.0f; // 鼠标静止后自动隐藏延迟（秒，10.0=不隐藏）
   int settingsWindowWidth = 800;  // 设置窗口宽度（像素）
   int settingsWindowHeight = 800; // 设置窗口高度（像素）
 

@@ -1438,7 +1438,8 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
                 (newMouseY - v.lastMouseY) * (newMouseY - v.lastMouseY));
 
   // 鼠标静止自动隐藏：移动时显示，静止超过配置延迟后隐藏
-  if (g_config.cursorHideDelay > 0.0f) {
+  // cursorHideDelay = 10.0 (最大值) 表示不隐藏
+  if (g_config.cursorHideDelay < 10.0f) {
     if (mouseMoveDist > 1.0) {
       // 鼠标移动了：显示光标
       if (v.cursorHidden) {
