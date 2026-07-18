@@ -87,7 +87,7 @@ public:
     
     void setMultipliers(float beat, float climax, float bass, float idle);
     
-    // 设置基础风力 (来自 config windForceMax, direct_wind不经forceFactor缩放)
+    // 设置基础风力 (来自 config windForceMax × forceFactor)
     void setBaseWindForce(float force) { m_baseWindForce = force; }
     
     // 设置声浪总体参数
