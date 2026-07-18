@@ -208,9 +208,11 @@ void main(){
     uint ei=gl_GlobalInvocationID.x; uint acc=0; int em=-1; uint li=0;
     for(uint i=0;i<uEmitterCount;i++){uint c=uint(emitters[i].emitParams.x);if(ei<acc+c){em=int(i);li=ei-acc;break;}acc+=c;}
     if(em<0)return;
-    uint slot=atomicAdd(freeCount,1u)-1u;
-    if(slot>=uMaxParticles||int(slot)<0){atomicAdd(freeCount,1u);return;}
-    uint pi=freeIndices[slot]; if(pi>=uMaxParticles)return;
+    // 从空闲栈pop: 原子递减freeCount, 取栈顶索引
+    // freeCount=空闲粒子数, freeIndices[0..freeCount-1]=可用索引
+    uint prevFree=atomicAdd(freeCount,0xFFFFFFFFu); // 原子递减
+    if(prevFree==0u||prevFree>uMaxParticles){atomicAdd(freeCount,1u);return;} // 栈空或下溢
+    uint pi=freeIndices[prevFree-1u]; if(pi>=uMaxParticles){atomicAdd(freeCount,1u);return;}
     EmitterGPU e=emitters[em];
     rngState=uint(pi*2654435761u+ei*40503u+li*65521u+12345u);
     vec3 pos=e.posShape.xyz; uint sh=uint(e.posShape.w); vec3 sz=e.sizeDir.xyz;

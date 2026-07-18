@@ -46,6 +46,7 @@ typedef void (*PFN_UNIFORM2F)(GLint, GLfloat, GLfloat);
 typedef void (*PFN_UNIFORM1I)(GLint, GLint);
 typedef void (*PFN_UNIFORMMATRIX4FV)(GLint, GLsizei, GLboolean, const GLfloat*);
 typedef void (*PFN_BLENDFUNC)(GLenum, GLenum);
+typedef void (*PFN_UNIFORM4FV)(GLint, GLsizei, const GLfloat*);
 typedef void (*PFN_DEPTHMASK)(GLboolean);
 typedef GLint (*PFN_GETUNIFORMLOCATION)(GLuint, const GLchar*);
 
@@ -67,6 +68,7 @@ static PFN_UNIFORMMATRIX4FV myUniformMatrix4fv = nullptr;
 static PFN_BLENDFUNC       myBlendFunc = nullptr;
 static PFN_DEPTHMASK       myDepthMask = nullptr;
 static PFN_GETUNIFORMLOCATION myGetUniformLocation = nullptr;
+static PFN_UNIFORM4FV       myUniform4fv = nullptr;
 
 // 缺失的GL常量
 #ifndef GL_COMPUTE_SHADER
@@ -107,6 +109,13 @@ static PFN_GETUNIFORMLOCATION myGetUniformLocation = nullptr;
 #endif
 #ifndef GL_LINK_STATUS
 #define GL_LINK_STATUS 0x8B82
+#define GL_LINK_STATUS 0x8B82
+#endif
+#ifndef GL_TEXTURE_FETCH_BARRIER_BIT
+#define GL_TEXTURE_FETCH_BARRIER_BIT 0x0008
+#endif
+#ifndef GL_TEXTURE_UPDATE_BARRIER_BIT
+#define GL_TEXTURE_UPDATE_BARRIER_BIT 0x0100
 #endif
 
 static bool glFuncsLoaded = false;
@@ -135,6 +144,8 @@ static bool loadGLFuncs() {
     myBlendFunc = (PFN_BLENDFUNC)getGLFunc("glBlendFunc");
     myDepthMask = (PFN_DEPTHMASK)getGLFunc("glDepthMask");
     myGetUniformLocation = (PFN_GETUNIFORMLOCATION)getGLFunc("glGetUniformLocation");
+    myGetUniformLocation = (PFN_GETUNIFORMLOCATION)getGLFunc("glGetUniformLocation");
+    myUniform4fv = (PFN_UNIFORM4FV)getGLFunc("glUniform4fv");
 
     if (!myDispatchCompute || !myMemoryBarrier || !myBindBufferBase) {
         fprintf(stderr, "[particles] GL 4.3 compute shader not available\n");
@@ -298,11 +309,33 @@ void ParticleSystem::shutdown() {
         delete gpu_;
         gpu_ = nullptr;
     }
+    if (envUBO_) { glDeleteBuffers(1, &envUBO_); envUBO_ = 0; }
+    if (emitUBO_) { glDeleteBuffers(1, &emitUBO_); emitUBO_ = 0; }
     initialized_ = false;
     emitters_.clear();
     emitterFreeList_.clear();
 }
 
+void ParticleSystem::ensureUBO() {
+    if (!envUBO_) {
+        glGenBuffers(1, &envUBO_);
+        glBindBuffer(GL_UNIFORM_BUFFER, envUBO_);
+        glBufferData(GL_UNIFORM_BUFFER, 128, nullptr, GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+    }
+    if (!emitUBO_) {
+        glGenBuffers(1, &emitUBO_);
+        glBindBuffer(GL_UNIFORM_BUFFER, emitUBO_);
+        glBufferData(GL_UNIFORM_BUFFER, 16, nullptr, GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+    }
+}
+
+void ParticleSystem::setAtlasUVs(const float* uvs, int count) {
+    if (count > 16) count = 16;
+    memcpy(atlasUVs_, uvs, count * 4 * sizeof(float));
+    atlasCount_ = count;
+}
 int ParticleSystem::addEmitter(const EmitterConfig& config) {
     int id;
     if (!emitterFreeList_.empty()) {
@@ -364,7 +397,7 @@ void ParticleSystem::uploadEmitterData() {
         g.posShape[3] = (float)em.shape;
         g.sizeDir[0] = em.sizeX; g.sizeDir[1] = em.sizeY; g.sizeDir[2] = em.sizeZ;
         g.typeParams[0] = (float)em.type;
-        g.typeParams[1] = (float)em.textureIndex;
+        g.typeParams[1] = (float)(em.textureIndex >= 0 ? em.textureIndex : tp.textureIndex);
         g.typeParams[2] = em.colorHue >= 0 ? em.colorHue : 
                          (em.type == ParticleType::Leaf ? 90.0f :
                           em.type == ParticleType::Petal ? 340.0f :
@@ -376,9 +409,11 @@ void ParticleSystem::uploadEmitterData() {
         g.lifeParams[2] = tp.sizeBase;
         g.lifeParams[3] = tp.sizeVariance;
 
-        // 本帧发射数量 = emitRate * dt
-        float emitThisFrame = em.emitRate * env_.deltaTime;
-        g.emitParams[0] = emitThisFrame;
+        // 本帧发射数量 = emitRate * dt + 小数累积 (防止低发射率丢帧)
+        em.emitAccumulator += em.emitRate * env_.deltaTime;
+        int emitThisFrame = (int)em.emitAccumulator;
+        em.emitAccumulator -= (float)emitThisFrame;
+        g.emitParams[0] = (float)emitThisFrame;
         g.emitParams[1] = tp.speedBase;
         g.emitParams[2] = tp.speedVariance;
         g.emitParams[3] = tp.gravity;
@@ -417,30 +452,13 @@ void ParticleSystem::update(float dt) {
     env_.deltaTime = dt;
     env_.time += dt;
 
-    // 上传发射器数据
+    ensureUBO();
     uploadEmitterData();
 
     // ---- Pass 1: 物理步进 ----
     glUseProgram(gpu_->physicsProgram);
 
-    // 设置环境uniform
-    GLint loc;
-    glUseProgram(gpu_->physicsProgram);
-
-    // UBO: 环境参数 (std140 uniform block "Env")
-    // 我们用 uniform 变量直接设置
-    // 实际上, GLSL中用了 layout(std140) uniform, 需要用UBO或单独设置uniform
-    // 为了简化, 我们改用单独的uniform位置
-    // 但上面的shader用了 uniform block, 让我改用直接uniform
-
-    // 由于着色器使用了 uniform block, 我们需要创建一个UBO
-    // 或者改用非block uniform
-    // 让我用一个简化的方式: 直接设置各个uniform
-
-    // 重新设计: 着色器中改用单独uniform更简单
-    // 但已经写成了 uniform block... 让我创建UBO
-
-    // 环境参数布局 (std140, 5*vec4 = 80 bytes)
+    // 环境参数布局 (std140, 8*vec4 = 128 bytes)
     struct EnvUBO {
         float windBase[4];
         float windParams[4];
@@ -448,8 +466,8 @@ void ParticleSystem::update(float dt) {
         float boundsMin[4];
         float boundsMax[4];
         float frameParams[4];
-        float collision[4];   // x=alphaThreshold, y=bounce, z=friction, w=screenW
-        float collision2[4];  // x=screenH, y=windowX, z=windowY, w=enablePixelCollision
+        float collision[4];
+        float collision2[4];
     } envUBO;
 
     envUBO.windBase[0] = env_.windBaseX;
@@ -474,37 +492,29 @@ void ParticleSystem::update(float dt) {
     envUBO.frameParams[0] = dt;
     envUBO.frameParams[1] = (float)maxParticles_;
     envUBO.frameParams[2] = envUBO.frameParams[3] = 0;
-    // 碰撞参数
-    envUBO.collision[0] = 0.1f;   // alphaThreshold
-    envUBO.collision[1] = 0.3f;   // bounce
-    envUBO.collision[2] = 0.7f;   // friction
+    envUBO.collision[0] = 0.1f;
+    envUBO.collision[1] = 0.3f;
+    envUBO.collision[2] = 0.7f;
     envUBO.collision[3] = (float)screenW_;
     envUBO.collision2[0] = (float)screenH_;
-    envUBO.collision2[1] = 0; // windowX (由demo更新)
-    envUBO.collision2[2] = 0; // windowY
+    envUBO.collision2[1] = (float)winX_;
+    envUBO.collision2[2] = (float)winY_;
     envUBO.collision2[3] = enablePixelCollision_ ? 1.0f : 0.0f;
 
-    // 用 glBufferData 创建临时UBO并绑定到该block
-    // 更简单: 使用单独uniform代替UBO
-    // 由于我们的着色器声明了 layout(std140) uniform Env, 编译器会分配一个binding point
-    // 我们需要查询block index和binding point
+    // 更新预创建UBO (避免每帧alloc/free)
+    glBindBuffer(GL_UNIFORM_BUFFER, envUBO_);
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(envUBO), &envUBO);
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
 
-    // 查询Env block index
     GLuint envBlockIdx = myGetUniformBlockIndex(gpu_->physicsProgram, "Env");
     if (envBlockIdx != GL_INVALID_INDEX) {
-        GLuint envUBOName;
-        glGenBuffers(1, &envUBOName);
-        glBindBuffer(GL_UNIFORM_BUFFER, envUBOName);
-        glBufferData(GL_UNIFORM_BUFFER, sizeof(envUBO), &envUBO, GL_DYNAMIC_DRAW);
-        myBindBufferBase(GL_UNIFORM_BUFFER, 0, envUBOName); // binding=0
         myUniformBlockBinding(gpu_->physicsProgram, envBlockIdx, 0);
+        myBindBufferBase(GL_UNIFORM_BUFFER, 0, envUBO_);
 
-        // 绑定SSBOs
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
 
-        // 绑定碰撞纹理 (如果有)
         if (collisionTexture_ && enablePixelCollision_) {
             glActiveTexture(GL_TEXTURE0 + 4);
             glBindTexture(GL_TEXTURE_2D, collisionTexture_);
@@ -512,48 +522,34 @@ void ParticleSystem::update(float dt) {
             if (colLoc >= 0) myUniform1i(colLoc, 4);
         }
 
-        // Dispatch
         int numGroups = (maxParticles_ + 63) / 64;
         myDispatchCompute(numGroups, 1, 1);
-
-        // 等待完成
-        myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_UNIFORM_BARRIER_BIT);
-
-        // 清理临时UBO
-        glBindBuffer(GL_UNIFORM_BUFFER, 0);
-        glDeleteBuffers(1, &envUBOName);
+        myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     }
 
     // ---- Pass 2: 粒子发射 ----
-    // 计算总发射数
     int totalEmit = stats_.emitAccumulator;
     if (totalEmit > 0) {
         glUseProgram(gpu_->emitProgram);
 
-        // 设置发射uniform
         GLuint emitBlockIdx = myGetUniformBlockIndex(gpu_->emitProgram, "EmitUniform");
         if (emitBlockIdx != GL_INVALID_INDEX) {
             struct EmitUBO {
-                uint32_t emitterCount;
-                uint32_t maxParticles;
-                uint32_t pad0, pad1;
+                uint32_t emitterCount, maxParticles, pad0, pad1;
             } emitUBO;
-            // 计算活跃发射器数
             emitUBO.emitterCount = 0;
-            for (auto& em : emitters_) {
+            for (auto& em : emitters_)
                 if (em.type < ParticleType::Count) emitUBO.emitterCount++;
-            }
             emitUBO.maxParticles = (uint32_t)maxParticles_;
             emitUBO.pad0 = emitUBO.pad1 = 0;
 
-            GLuint emitUBOName;
-            glGenBuffers(1, &emitUBOName);
-            glBindBuffer(GL_UNIFORM_BUFFER, emitUBOName);
-            glBufferData(GL_UNIFORM_BUFFER, sizeof(emitUBO), &emitUBO, GL_DYNAMIC_DRAW);
-            myBindBufferBase(GL_UNIFORM_BUFFER, 0, emitUBOName);
-            myUniformBlockBinding(gpu_->emitProgram, emitBlockIdx, 0);
+            glBindBuffer(GL_UNIFORM_BUFFER, emitUBO_);
+            glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(emitUBO), &emitUBO);
+            glBindBuffer(GL_UNIFORM_BUFFER, 0);
 
-            // 绑定SSBOs
+            myUniformBlockBinding(gpu_->emitProgram, emitBlockIdx, 0);
+            myBindBufferBase(GL_UNIFORM_BUFFER, 0, emitUBO_);
+
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
@@ -562,23 +558,18 @@ void ParticleSystem::update(float dt) {
             int emitGroups = (totalEmit + 63) / 64;
             myDispatchCompute(emitGroups, 1, 1);
             myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-            glBindBuffer(GL_UNIFORM_BUFFER, 0);
-            glDeleteBuffers(1, &emitUBOName);
         }
     }
 
-    // ---- 重置计数器 (下一帧开始前) ----
     // 读取统计信息
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
     uint32_t* cntPtr = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
     if (cntPtr) {
-        // freeCount = 空闲槽位数, aliveCount = 本帧死亡数
-        stats_.activeParticles = maxParticles_ - (int)cntPtr[0];
+        int fc = (int)cntPtr[0];
+        stats_.activeParticles = (fc >= 0 && fc <= maxParticles_) ? (maxParticles_ - fc) : 0;
         myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
     }
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-
     glUseProgram(0);
 }
 
@@ -593,19 +584,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     // 设置uniforms
     GLint loc;
 
-    // 投影矩阵 (正交, 屏幕→NDC)
-    // 简单的正交投影: [-screenW/2, screenW/2] × [-screenH/2, screenH/2]
-    float proj[16] = {0};
-    proj[0] = 2.0f / screenW_; proj[5] = 2.0f / screenH_;
-    proj[10] = -1.0f; proj[15] = 1.0f;
-    loc = myGetUniformLocation(gpu_->renderProgram, "uProjection");
-    myUniformMatrix4fv(loc, 1, GL_FALSE, proj);
-
     loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
     myUniform2f(loc, (float)screenW_, (float)screenH_);
-
-    loc = myGetUniformLocation(gpu_->renderProgram, "uMaxParticles");
-    myUniform1i(loc, maxParticles_);
 
     // 绑定纹理图集
     glActiveTexture(GL_TEXTURE0);
@@ -613,11 +593,12 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     loc = myGetUniformLocation(gpu_->renderProgram, "uTextureAtlas");
     myUniform1i(loc, 0);
 
-    // 设置图集UV (默认全图)
-    float atlasUVs[16 * 4] = {0};
-    atlasUVs[0] = 0; atlasUVs[1] = 0; atlasUVs[2] = 1; atlasUVs[3] = 1;
+    // 上传图集UV (使用setAtlasUVs设置的14槽位)
     loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasCount");
-    myUniform1i(loc, 1);
+    myUniform1i(loc, atlasCount_ > 0 ? atlasCount_ : 1);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasUVs[0]");
+    if (loc >= 0 && atlasCount_ > 0)
+        myUniform4fv(loc, atlasCount_, atlasUVs_);
 
     // 混合模式
     glEnable(GL_BLEND);

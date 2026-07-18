@@ -70,7 +70,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedBase = 0.2f;
             p.rotationSpeed = 1.0f;
             p.turbulenceFactor = 3.0f;
-            p.textureIndex = 1;
+            p.textureIndex = 5; // TEX_DANDELION
             break;
         case ParticleType::Paper:
             p.gravity = 3.0f;
@@ -97,7 +97,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 3.0f;
             p.glowIntensity = 1.0f;
             p.buoyancy = -1.0f;     // 向上发射后受重力下落
-            p.textureIndex = 3;
+            p.textureIndex = 10; // TEX_SPARK
             break;
         case ParticleType::Firefly:
             p.gravity = 0.0f;
@@ -111,7 +111,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.rotationSpeed = 0.0f;
             p.glowIntensity = 1.0f;
             p.turbulenceFactor = 2.0f;
-            p.textureIndex = 0;
+            p.textureIndex = 10; // TEX_SPARK (发光点)
             break;
         case ParticleType::Snow:
             p.gravity = 1.0f;
@@ -205,7 +205,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.buoyancy = 1.5f;
             p.rotationSpeed = 0.3f;
             p.turbulenceFactor = 1.5f;
-            p.textureIndex = 12; // 烟雾使用类似蒸汽但更暗
+            p.textureIndex = 11; // TEX_SMOKE
             break;
         case ParticleType::Firework:
             p.gravity = 5.0f;
@@ -219,7 +219,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 4.0f;
             p.glowIntensity = 1.5f;
             p.rotationSpeed = 0.0f;
-            p.textureIndex = 3;
+            p.textureIndex = 10; // TEX_SPARK (发光)
             break;
         default:
             break;

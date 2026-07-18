@@ -119,11 +119,13 @@ struct EmitterConfig {
     float sizeOverride = -1.0f;
     float lifeOverride = -1.0f;
     // 纹理
-    int textureIndex = 0;
+    int textureIndex = -1; // -1=使用类型默认纹理
     // 颜色 (HSL)
     float colorHue = -1.0f;        // 负值=使用默认
     float colorSaturation = -1.0f;
     float colorLightness = -1.0f;
+    // 发射小数累积器 (CPU端维护, 防止低发射率丢帧)
+    float emitAccumulator = 0.0f;
 };
 
 // ============================================================================
@@ -200,6 +202,10 @@ public:
     void setWindowBounds(int x, int y, int w, int h) {
         winX_=x; winY_=y; winW_=w; winH_=h;
     }
+    // 设置纹理图集UV (每次纹理更新后调用)
+    void setAtlasUVs(const float* uvs, int count);
+    // 复用UBO
+    void ensureUBO();
 
     // 每帧更新: GPU物理步进
     void update(float dt);
@@ -238,6 +244,13 @@ private:
     uint32_t collisionTexture_ = 0;
     bool enablePixelCollision_ = false;
     int winX_ = 0, winY_ = 0, winW_ = 0, winH_ = 0;
+
+    // 纹理图集UV数据
+    float atlasUVs_[16 * 4] = {}; // 最多16个槽位, 每个(u0,v0,u1,v1)
+    int atlasCount_ = 0;
+    // 复用UBO
+    uint32_t envUBO_ = 0;
+    uint32_t emitUBO_ = 0;
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();

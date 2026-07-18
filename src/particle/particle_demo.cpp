@@ -42,6 +42,11 @@ bool ParticleDemo::init(int screenW, int screenH) {
         fprintf(stderr, "[particle_demo] Failed to init meshes (non-fatal)\n");
     }
     g_particleSystem->setScreenSize(screenW, screenH);
+    // 上传图集UV到粒子系统供渲染使用
+    if (g_particleTextures) {
+        g_particleSystem->setAtlasUVs(g_particleTextures->getAtlasUVs(),
+                                       g_particleTextures->getAtlasCount());
+    }
     return true;
 }
 
