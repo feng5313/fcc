@@ -231,6 +231,7 @@ private:
     // 事件冷却 (防止连续触发)
     float m_beatCooldown = 0;
     float m_bassBurstCooldown = 0;
+    float m_idleTimer = 0;  // Idle随机触发计时器
 };
 
 // 全局实例

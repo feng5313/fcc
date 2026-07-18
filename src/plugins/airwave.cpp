@@ -328,6 +328,9 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     m_energyPrev = 0;
     m_climaxEnergy = 0;
 
+    // 重置idle计时器
+    m_idleTimer = 1.0f;
+
     // 启动后台解码线程
     m_decodeThread = std::thread(&AirWaveSystem::decodeThreadFunc, this, path);
 }
@@ -570,18 +573,30 @@ void AirWaveSystem::computeIntensity(float dt) {
     }
 
     // 确定事件类型和力度倍率
+    // 只在事件触发的那一帧设置力度, 之后由applyForces的衰减逻辑自然消退
+    // Idle(背景)不每帧施力, 而是极低概率随机触发(模拟微风间隔效果)
+    m_currentEvent = EventType::Idle;
+    m_currentMult = 0; // 默认无力度
+
     if (m_analysis.bassBurstFlag && m_bassBurstCooldown <= 0.001f) {
         m_currentEvent = EventType::BassBurst;
         m_currentMult = m_bassMult;
-    } else if (m_analysis.climaxFlag) {
-        m_currentEvent = EventType::Climax;
-        m_currentMult = m_climaxMult;
     } else if (m_analysis.beatFlag) {
         m_currentEvent = EventType::Beat;
         m_currentMult = m_beatMult;
+    } else if (m_analysis.climaxFlag && m_beatCooldown <= 0.001f) {
+        // 高潮期间没有beat时施加中等的持续推力
+        m_currentEvent = EventType::Climax;
+        m_currentMult = m_climaxMult;
     } else {
-        m_currentEvent = EventType::Idle;
-        m_currentMult = m_idleMult;
+        // Idle: 极低概率随机触发轻微扰动 (类似微风间隔效果)
+        // 平均约每2秒触发一次
+        m_idleTimer -= dt;
+        if (m_idleTimer <= 0) {
+            m_idleTimer = 1.5f + (float)(rand() % 100) / 100.0f * 2.0f; // 1.5~3.5秒
+            m_currentEvent = EventType::Idle;
+            m_currentMult = m_idleMult;
+        }
     }
 
     // UI 强度 (仅基于bass)
@@ -594,23 +609,28 @@ void AirWaveSystem::applyForces(float dt) {
     auto* host = (const FccHostApi*)m_hostApi;
     if (!host->physics_set_direct_wind) return;
 
-    // 方向随机化
-    m_dirTimer -= dt;
-    if (m_dirTimer <= 0) {
-        m_dirTimer = 0.3f + (float)(rand() % 100) / 100.0f * 0.5f;
-        float baseAngle = ((rand() % 2) ? 0.0f : 3.14159265f) +
-                          ((float)(rand() % 100) / 100.0f - 0.5f) * 0.8f;
-        m_dirX = sinf(baseAngle);
-        m_dirY = cosf(baseAngle) * 0.3f;
+    // 仅在事件帧设置新的目标力度, 非事件帧target=0让力自然衰减
+    if (m_currentMult > 0) {
+        // 方向随机化 (仅事件触发时换方向)
+        m_dirTimer -= dt;
+        if (m_dirTimer <= 0) {
+            m_dirTimer = 0.3f + (float)(rand() % 100) / 100.0f * 0.5f;
+            float baseAngle = ((rand() % 2) ? 0.0f : 3.14159265f) +
+                              ((float)(rand() % 100) / 100.0f - 0.5f) * 0.8f;
+            m_dirX = sinf(baseAngle);
+            m_dirY = cosf(baseAngle) * 0.3f;
+        }
+
+        float forceMag = m_baseWindForce * m_currentMult * m_volume;
+        m_forceTargetX = m_dirX * forceMag;
+        m_forceTargetY = m_dirY * forceMag;
+    } else {
+        // 非事件帧: 目标归零, 让力衰减
+        m_forceTargetX = 0;
+        m_forceTargetY = 0;
     }
 
-    // 计算目标力度: baseWindForce × 事件倍率 × 整体系数(volume)
-    float forceMag = m_baseWindForce * m_currentMult * m_volume;
-    m_forceTargetX = m_dirX * forceMag;
-    m_forceTargetY = m_dirY * forceMag;
-
     // 非对称平滑: attack 快速响应, decay 由 m_duration 控制
-    // decayRate = 1/duration, duration 越大衰减越慢, 持续越久
     float decayRate = 1.0f / m_duration;
     float attackRate;
     switch (m_currentEvent) {
@@ -627,9 +647,9 @@ void AirWaveSystem::applyForces(float dt) {
     m_forceDecayX += (m_forceTargetX - m_forceDecayX) * alphaX;
     m_forceDecayY += (m_forceTargetY - m_forceDecayY) * alphaY;
 
-    // 施加力 + 波纹参数
-    bool hasForce = (std::abs(m_forceDecayX) > 1e-6f || std::abs(m_forceDecayY) > 1e-6f);
-    if (m_enabled && hasForce) {
+    // 施加力 + 波纹参数 (有力度时才施力, 衰减到接近0时关闭)
+    float forceMag = std::sqrt(m_forceDecayX * m_forceDecayX + m_forceDecayY * m_forceDecayY);
+    if (m_enabled && forceMag > 1e-5f) {
         host->physics_set_direct_wind(true, m_forceDecayX, m_forceDecayY,
                                       m_wavelength, m_frequency);
     } else {
