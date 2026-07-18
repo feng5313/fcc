@@ -261,26 +261,41 @@ void ParticleDemo::updateAndRender(float dt) {
 
 void ParticleDemo::renderUI() {
     if (!showUI_) return;
-    ImGui::SetNextWindowSize(ImVec2(360, 480), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Particle System###ParticleUI", &showUI_)) {
+
+    // 继承物理参数窗口风格: 居中定位
+    float initW = 380.0f, initH = 640.0f;
+    ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(320, 400), ImVec2(600, 1200));
+    ImGui::SetNextWindowPos(ImVec2(screenW_ - initW - 20, 80), ImGuiCond_FirstUseEver);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
+    if (!ImGui::Begin(u8"粒子效果###ParticleUI", &showUI_, flags)) {
         ImGui::End(); return;
     }
 
-    ImGui::Checkbox("Active", &active_);
-    ImGui::Separator();
-    ImGui::Text("Preset Effects");
+    float contentW = ImGui::GetWindowContentRegionMax().x -
+                     ImGui::GetWindowContentRegionMin().x;
+    ImGui::PushItemWidth(contentW * 0.5f);
 
+    // === 状态 ===
+    ImGui::Checkbox(u8"激活", &active_);
+    ImGui::SameLine();
+    if (ImGui::Button(u8"全部清除", ImVec2(contentW * 0.35f, 0))) {
+        clearEmitters(); active_ = false;
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"预设效果");
     struct { const char* name; PresetEffect p; } presets[] = {
-        {"Autumn Leaves", PresetEffect::AutumnLeaves},
-        {"Cherry Blossom", PresetEffect::CherryBlossom},
-        {"Snowfall", PresetEffect::Snowfall},
-        {"Rainstorm", PresetEffect::Rainstorm},
-        {"Campfire", PresetEffect::Campfire},
-        {"Fireworks", PresetEffect::Fireworks},
-        {"Fireflies", PresetEffect::Fireflies},
-        {"Steam", PresetEffect::SteamEffect},
-        {"Dandelion", PresetEffect::DandelionField},
+        {u8"秋日落叶", PresetEffect::AutumnLeaves},
+        {u8"樱花飞舞", PresetEffect::CherryBlossom},
+        {u8"雪景", PresetEffect::Snowfall},
+        {u8"暴雨", PresetEffect::Rainstorm},
+        {u8"篝火", PresetEffect::Campfire},
+        {u8"烟花", PresetEffect::Fireworks},
+        {u8"萤火虫", PresetEffect::Fireflies},
+        {u8"蒸汽", PresetEffect::SteamEffect},
+        {u8"蒲公英", PresetEffect::DandelionField},
     };
     for (auto& pr : presets) {
         if (ImGui::Button(pr.name, ImVec2(-1, 0))) {
@@ -289,23 +304,91 @@ void ParticleDemo::renderUI() {
     }
 
     ImGui::Separator();
-    ImGui::Text("Parameters");
-    ImGui::SliderFloat("Wind Strength", &windStrength_, 0.0f, 5.0f);
-    ImGui::SliderFloat("Wind Direction", &windDirection_, -180.0f, 180.0f);
-    ImGui::SliderFloat("Turbulence", &turbulence_, 0.0f, 2.0f);
-    if (ImGui::SliderInt("Max Particles", &particleCount_, 100, 20000)) {
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"单粒子类型测试");
+    // 14种粒子类型选择
+    const char* typeNames[] = {
+        u8"落叶",u8"花瓣",u8"蒲公英",u8"纸片",u8"火星",u8"萤火虫",
+        u8"雪花",u8"雨",u8"冰雹",u8"闪电",u8"火焰",u8"蒸汽",u8"烟雾",u8"烟花"
+    };
+    for (int i = 0; i < 14; i++) {
+        if (i > 0 && i % 4 != 0) ImGui::SameLine();
+        bool sel = (selectedType_ == i);
+        if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.3f,0.6f,1.0f,1.0f));
+        if (ImGui::Button(typeNames[i], ImVec2(contentW*0.22f, 0))) {
+            selectedType_ = i;
+            clearEmitters();
+            EmitterConfig e;
+            e.type = (ParticleType)i;
+            e.shape = EmitterShape::Box;
+            e.posX = 0; e.posY = screenH_*0.4f; e.posZ = 0;
+            e.sizeX = screenW_*0.5f; e.sizeY = 80; e.sizeZ = 200;
+            e.emitRate = paramEmitRate_;
+            e.dirY = (i >= 10 && i <= 12) ? 1.0f : -1.0f;
+            e.colorHue = paramHue_;
+            e.colorLightness = paramLightness_;
+            if (useCustomParams_) {
+                e.gravityOverride = paramGravity_;
+                e.windFactorOverride = paramWindFactor_;
+                e.sizeOverride = paramSize_;
+                e.lifeOverride = paramLife_;
+            }
+            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+            active_ = true;
+        }
+        if (sel) ImGui::PopStyleColor();
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"环境参数");
+    ImGui::SliderFloat(u8"风力", &windStrength_, 0.0f, 5.0f, "%.1f");
+    ImGui::SliderFloat(u8"风向(度)", &windDirection_, -180.0f, 180.0f, "%.0f");
+    ImGui::SliderFloat(u8"湍流", &turbulence_, 0.0f, 2.0f, "%.2f");
+    if (ImGui::SliderInt(u8"最大粒子数", &particleCount_, 100, 20000)) {
         if (currentPreset_ != PresetEffect::None) applyPreset();
     }
 
     ImGui::Separator();
-    ImGui::Text("Collision");
-    ImGui::Checkbox("Pixel Collision (bounce off image)", &pixelCollision_);
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"粒子参数");
+    ImGui::Checkbox(u8"自定义参数(关闭=类型默认)", &useCustomParams_);
+    if (useCustomParams_) {
+        ImGui::SliderFloat(u8"重力", &paramGravity_, -5.0f, 25.0f, "%.1f");
+        ImGui::SliderFloat(u8"阻力", &paramDrag_, 0.0f, 3.0f, "%.2f");
+        ImGui::SliderFloat(u8"风感度", &paramWindFactor_, 0.0f, 5.0f, "%.1f");
+        ImGui::SliderFloat(u8"大小", &paramSize_, 2.0f, 50.0f, "%.1f");
+        ImGui::SliderFloat(u8"寿命(秒)", &paramLife_, 0.3f, 30.0f, "%.1f");
+        ImGui::SliderFloat(u8"发射率(/秒)", &paramEmitRate_, 1.0f, 500.0f, "%.0f");
+        ImGui::SliderFloat(u8"初速", &paramSpeed_, 0.0f, 10.0f, "%.1f");
+        ImGui::SliderFloat(u8"色相", &paramHue_, 0.0f, 360.0f, "%.0f");
+        ImGui::SliderFloat(u8"亮度", &paramLightness_, 0.1f, 1.0f, "%.2f");
+        ImGui::SliderFloat(u8"反弹", &paramBounce_, 0.0f, 1.0f, "%.2f");
+
+        // 实时更新当前发射器
+        if (!emitterIds_.empty() && g_particleSystem) {
+            for (int id : emitterIds_) {
+                EmitterConfig& em = g_particleSystem->getEmitter(id);
+                em.gravityOverride = paramGravity_;
+                em.windFactorOverride = paramWindFactor_;
+                em.sizeOverride = paramSize_;
+                em.lifeOverride = paramLife_;
+                em.emitRate = paramEmitRate_;
+                em.colorHue = paramHue_;
+                em.colorLightness = paramLightness_;
+            }
+        }
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"碰撞");
+    ImGui::Checkbox(u8"像素碰撞(反弹图像边界)", &pixelCollision_);
 
     ImGui::Separator();
     if (g_particleSystem) {
         const SystemStats& stats = g_particleSystem->getStats();
-        ImGui::Text("Active: %d / %d", stats.activeParticles, stats.maxParticles);
+        ImGui::Text(u8"活跃粒子: %d / %d", stats.activeParticles, stats.maxParticles);
+        ImGui::Text(u8"发射累积: %d", stats.emitAccumulator);
     }
+
+    ImGui::PopItemWidth();
     ImGui::End();
 }
 

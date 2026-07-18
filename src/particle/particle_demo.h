@@ -82,7 +82,21 @@ private:
     float turbulence_ = 0.5f;
     int particleCount_ = 2000;
     bool showUI_ = false;
-    bool pixelCollision_ = true; // 像素碰撞开关
+    bool pixelCollision_ = true;
+
+    // 单粒子类型实时参数 (用于UI调节)
+    int selectedType_ = 0;          // 当前选中的粒子类型 (0-13)
+    float paramGravity_ = 2.0f;
+    float paramDrag_ = 0.5f;
+    float paramWindFactor_ = 2.0f;
+    float paramSize_ = 20.0f;
+    float paramLife_ = 10.0f;
+    float paramEmitRate_ = 50.0f;
+    float paramSpeed_ = 1.0f;
+    float paramHue_ = 90.0f;
+    float paramLightness_ = 0.5f;
+    float paramBounce_ = 0.3f;
+    bool useCustomParams_ = false;   // 是否使用自定义参数(而非类型默认)
 
     // 碰撞FBO句柄 (由外部设置)
     uint32_t collisionFBO_ = 0;
