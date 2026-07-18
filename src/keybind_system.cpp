@@ -896,16 +896,8 @@ void KeyBindSystem::registerPluginBinding(const std::string& actionId,
 
 bool KeyBindSystem::executePluginAction(const std::string& actionId) {
   auto it = m_pluginCallbacks.find(actionId);
-  if (it == m_pluginCallbacks.end()) {
-    dbgPrint("[键鼠] executePluginAction: '%s' 未找到callback (已注册: %zu)\n",
-             actionId.c_str(), m_pluginCallbacks.size());
+  if (it == m_pluginCallbacks.end() || !it->second.callback)
     return false;
-  }
-  if (!it->second.callback) {
-    dbgPrint("[键鼠] executePluginAction: '%s' callback为null\n", actionId.c_str());
-    return false;
-  }
-  dbgPrint("[键鼠] executePluginAction: '%s' 调用callback\n", actionId.c_str());
   it->second.callback(actionId.c_str(), it->second.userdata);
   return true;
 }

@@ -770,18 +770,27 @@ static bool std_plugin_init(const FccHostApi* host) {
             if (!s_hostApi->ui_begin) return;
 
             // 贴着图片右侧边缘显示
-            float panelX = 20, panelY = 100;
             float panelW = 320;
+            float panelX = 20, panelY = 100;
+            float screenW = 1920;
+            if (s_hostApi->viewer_get_screen_size) {
+                int sw, sh;
+                s_hostApi->viewer_get_screen_size(&sw, &sh);
+                screenW = (float)sw;
+            }
             if (s_hostApi->image_get_rect) {
                 float imgX, imgY, imgW, imgH;
                 s_hostApi->image_get_rect(&imgX, &imgY, &imgW, &imgH);
-                // 面板放在图片右侧, 顶部对齐
+                // 默认放图片右侧, 顶部对齐
                 panelX = imgX + imgW + 8;
-                // 如果右侧空间不够, 放在左侧
-                if (panelX + panelW > 1920) panelX = imgX - panelW - 8;
                 panelY = imgY;
-                if (panelY < 10) panelY = 10;
+                // 如果右侧空间不够, 放左侧
+                if (panelX + panelW > screenW) {
+                    panelX = imgX - panelW - 8;
+                    if (panelX < 4) panelX = 4;
+                }
             }
+            if (panelY < 4) panelY = 4;
 
             // 气浪面板 (设置+监控合一)
             if (s_hostApi->ui_begin("气浪##airwave", panelX, panelY, 320, 0,

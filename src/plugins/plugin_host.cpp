@@ -333,8 +333,8 @@ static ImGuiWindowFlags decodeWinFlags(int flags) {
 }
 
 static bool cb_ui_begin(const char* title, float x, float y, float w, float h, int flags) {
-    // 参照设置窗口: 位置用FirstUseEver, 大小用Appearing, 有大小约束
-    if (x >= 0 && y >= 0) ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
+    // 位置每帧更新（Always），大小仅首次设置（FirstUseEver/Appearing）
+    if (x >= 0 && y >= 0) ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
     if (w > 0 && h > 0) {
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Appearing);
         ImGui::SetNextWindowSizeConstraints(ImVec2(200, 150), ImVec2(4096, 4096));
@@ -461,9 +461,16 @@ static void cb_video_panel_get_rect(float* x, float* y, float* w, float* h) {
     if (x) *x = rx; if (y) *y = ry; if (w) *w = rw; if (h) *h = rh;
 }
 static void cb_image_get_rect(float* x, float* y, float* w, float* h) {
-    float rx, ry, rw, rh;
-    g_viewer.imageRect(rx, ry, rw, rh);
-    if (x) *x = rx; if (y) *y = ry; if (w) *w = rw; if (h) *h = rh;
+    // 返回图片实际显示区域（屏幕坐标，含scale/offset）
+    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+    float dispW = g_viewer.baseW * g_viewer.scale;
+    float dispH = g_viewer.baseH * g_viewer.scale;
+    if (g_viewer.rotation == 90 || g_viewer.rotation == 270) std::swap(dispW, dispH);
+    if (x) *x = cx - dispW * 0.5f;
+    if (y) *y = cy - dispH * 0.5f;
+    if (w) *w = dispW;
+    if (h) *h = dispH;
 }
 static void cb_video_set_speed(double speed) {
     media::setSpeed(speed);

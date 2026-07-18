@@ -421,11 +421,11 @@ void renderFrame() {
     extern void renderContextMenu();
     renderContextMenu();
 
-    // 插件UI绘制回调（在ImGui上下文中）
-    plugins().broadcastUIDraw();
-
     ImGui::End();
     ImGui::PopStyleVar(2);
+
+    // 插件UI绘制回调（在##fcc窗口外部，作为独立顶层窗口）
+    plugins().broadcastUIDraw();
 
     // 视频控制面板（独立窗口，在##fcc End之后创建，确保z-order在##fcc之上）
     if (g_viewer.isMusic) {
