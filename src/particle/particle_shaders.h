@@ -95,8 +95,12 @@ void main(){
         // 升力: 倾斜叶片产生侧向力
         float cl=sin(2.0*aoa)*flatness*0.5;
         vec3 up=vec3(0,1,0);
-        vec3 ln=normalize(cross(cross(velDir,up),velDir));
-        if(length(ln)>0.01) aeroForce+=ln*cl*speed*speed*0.02;
+        vec3 cross1=cross(velDir,up);
+        float cross1Len=length(cross1);
+        if(cross1Len>0.01){
+            vec3 ln=normalize(cross(cross1/cross1Len,velDir));
+            aeroForce+=ln*cl*speed*speed*0.02;
+        }
         // 颤振漂移: perlin噪声推力
         vec3 dn=vec3(fbm3(pos*0.05+uWindParams.z),fbm3(pos*0.05+uWindParams.z+50.0),fbm3(pos*0.05+uWindParams.z+100.0));
         aeroForce+=dn*speed*flatness*turbFactor*2.0;
