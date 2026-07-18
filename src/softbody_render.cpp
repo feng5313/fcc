@@ -552,14 +552,15 @@ void updateSoftBody(float dt) {
                          ((float)rand() / (float)RAND_MAX);
   }
 
-  // 微风定时触发逻辑 — 持续力模式, 仅对布料(曲线)生效
+  // 微风定时触发逻辑 — 持续力模式, 对布料(曲线)和全图布料生效
   // 力度包络: sin(π·t), t∈[0,1] → 0→max→0 渐进渐消
   s_windActive = false;
   float windScaleX = 0, windScaleY = 0;
   bool windHasCurves = !g_overlay.currentCurves().empty();
   
   // 直接风力覆盖模式 (插件气浪系统): 优先于微风随机触发
-  if (s_directWindActive && g_softbody.active && windHasCurves) {
+  // 气浪可作用于全图布料(无需曲线)，只要柔体活跃即可
+  if (s_directWindActive && g_softbody.active) {
     s_windActive = true;
     windScaleX = s_directWindForceX;
     windScaleY = s_directWindForceY;

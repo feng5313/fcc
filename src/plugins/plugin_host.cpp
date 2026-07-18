@@ -356,6 +356,12 @@ static bool cb_ui_slider_float(const char* label, float* v, float min, float max
 static bool cb_ui_slider_int(const char* label, int* v, int min, int max) {
     return ImGui::SliderInt(label, v, min, max);
 }
+static void cb_ui_plot_lines(const char* label, const float* values, int values_count,
+                             float scale_min, float scale_max,
+                             const char* overlay_text, int values_offset) {
+    ImGui::PlotLines(label, values, values_count, values_offset,
+                     overlay_text, scale_min, scale_max, ImVec2(0, 60));
+}
 static float cb_ui_get_time() { return (float)ImGui::GetTime(); }
 
 // ---- v3: plugin interop ----
@@ -933,6 +939,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_slider_float = cb_ui_slider_float;
     m_hostApi->ui_slider_int = cb_ui_slider_int;
     m_hostApi->ui_get_time = cb_ui_get_time;
+    m_hostApi->ui_plot_lines = cb_ui_plot_lines;
 
     // v3 plugin interop
     m_hostApi->find_plugin_funcs = cb_find_plugin_funcs;

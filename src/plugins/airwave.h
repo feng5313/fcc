@@ -105,6 +105,15 @@ public:
     // 获取当前力度倍率
     float getCurrentMultiplier() const { return m_currentMult; }
 
+    // ---- 实时监控数据 (供气浪面板绘制曲线) ----
+    static constexpr int HISTORY_LEN = 256;
+    const float* getBassHistory() const { return m_bassHist; }
+    const float* getForceHistory() const { return m_forceHist; }
+    const float* getIntensityHistory() const { return m_intensityHist; }
+    int getHistoryCount() const { return HISTORY_LEN; }
+    int getHistoryOffset() const { return m_histOffset; }
+    float getCurrentForceMag() const { return std::abs(m_forceDecayX) + std::abs(m_forceDecayY); }
+
     // PCM 是否已就绪
     bool isPCMReady() const { return m_pcmReady; }
     
@@ -212,6 +221,12 @@ private:
     // 高潮检测
     float m_climaxEnergy = 0;
     float m_climaxTimer = 0;
+
+    // 实时监控历史数据 (环形缓冲区)
+    float m_bassHist[HISTORY_LEN] = {};
+    float m_forceHist[HISTORY_LEN] = {};
+    float m_intensityHist[HISTORY_LEN] = {};
+    int m_histOffset = 0;
 
     // 事件冷却 (防止连续触发)
     float m_beatCooldown = 0;

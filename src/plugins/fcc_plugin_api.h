@@ -251,6 +251,12 @@ typedef struct FccHostApi {
     bool  (*ui_slider_float)(const char* label, float* v, float min, float max);
     bool  (*ui_slider_int)(const char* label, int* v, int min, int max);
     float (*ui_get_time)();  // current ImGui time
+    // Plot a line graph (like ImGui::PlotLines)
+    // label: plot title, values: float array, values_count: number of points
+    // values_offset: ring buffer offset, overlay_text: text shown on top
+    void (*ui_plot_lines)(const char* label, const float* values, int values_count,
+                          float scale_min, float scale_max,
+                          const char* overlay_text, int values_offset);
 
     // ---- v3 additions: plugin interop ----
     // Find another plugin's function table by category.

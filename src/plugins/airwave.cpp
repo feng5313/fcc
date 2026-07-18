@@ -658,6 +658,12 @@ void AirWaveSystem::update(double playbackPos, float dt) {
 
     computeIntensity(dt);
     applyForces(dt);
+
+    // 记录历史数据 (环形缓冲区)
+    m_bassHist[m_histOffset] = m_analysis.bassEnergy;
+    m_forceHist[m_histOffset] = getCurrentForceMag();
+    m_intensityHist[m_histOffset] = m_analysis.intensity;
+    m_histOffset = (m_histOffset + 1) % HISTORY_LEN;
 }
 
 void AirWaveSystem::shutdown() {

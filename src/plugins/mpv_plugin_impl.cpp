@@ -25,6 +25,7 @@ static VideoPluginHandle* s_activeHandle = nullptr;
 static bool s_coverOverrideActive = false;
 static bool s_coverForceNone = false;
 static const FccHostApi* s_hostApi = nullptr;
+static bool s_airwavePanelOpen = false; // J键切换气浪监控面板
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
 void pluginLog(const char* fmt, ...) {
@@ -706,11 +707,20 @@ static bool std_plugin_init(const FccHostApi* host) {
             263 /*FCC_KEY_LEFT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x90"/*←*/);
     }
 
-    // Register input callback for music mode double-click detection
+    // Register input callback for music mode double-click + J键气浪面板
     if (host && host->input_register) {
         host->input_register([](int eventType, int key, int x, int y,
                                 int modifiers, void* /*userdata*/) -> bool {
             if (!s_hostApi) return false;
+
+            // J键 (GLFW_KEY_J=74) 切换气浪面板 (仅音乐模式)
+            if (eventType == 0 /*key_down*/ && key == 74 /*J*/) {
+                if (s_hostApi->viewer_get_is_music && s_hostApi->viewer_get_is_music()) {
+                    s_airwavePanelOpen = !s_airwavePanelOpen;
+                    return true;
+                }
+            }
+
             // event_type 3 = mouse_down, 4 = mouse_up; key 0 = LMB
             if (key != 0) return false;
             // Only handle in music mode
@@ -849,6 +859,78 @@ static bool std_plugin_init(const FccHostApi* host) {
                 }
 
                 s_hostApi->ui_end();
+            }
+
+            // ════════════════════════════════════════════════════════
+            // 气浪监控面板 (J键切换)
+            // ════════════════════════════════════════════════════════
+            if (s_airwavePanelOpen && s_hostApi->ui_begin) {
+                if (s_hostApi->ui_begin("气浪监控##airwave_monitor", 340, 100, 420, 0,
+                                        2 /*NoCollapse*/)) {
+                    // 状态信息
+                    if (airwave::g_airwave.isDecoding()) {
+                        s_hostApi->ui_text("正在解码音频...");
+                    } else if (!airwave::g_airwave.isPCMReady()) {
+                        s_hostApi->ui_text("等待音频数据...");
+                    } else if (!airwave::g_airwave.isGPUAvailable()) {
+                        s_hostApi->ui_text("GPU不可用");
+                    } else {
+                        char info[256];
+                        snprintf(info, sizeof(info), "PCM: %.1fs @ %dHz  GPU: OK",
+                                 (float)airwave::g_airwave.getPCMFrameCount() /
+                                     airwave::g_airwave.getPCMSampleRate(),
+                                 airwave::g_airwave.getPCMSampleRate());
+                        s_hostApi->ui_text(info);
+                    }
+
+                    s_hostApi->ui_separator();
+
+                    // 实时曲线图: Bass能量
+                    if (s_hostApi->ui_plot_lines) {
+                        auto analysis = airwave::g_airwave.getAnalysis();
+                        int histCount = airwave::g_airwave.getHistoryCount();
+                        int histOff = airwave::g_airwave.getHistoryOffset();
+
+                        char overlay[64];
+                        snprintf(overlay, sizeof(overlay), "%.4f", analysis.bassEnergy);
+                        s_hostApi->ui_plot_lines("Bass能量", airwave::g_airwave.getBassHistory(),
+                                                 histCount, 0.0f, 0.01f, overlay, histOff);
+
+                        snprintf(overlay, sizeof(overlay), "%.5f", airwave::g_airwave.getCurrentForceMag());
+                        s_hostApi->ui_plot_lines("气浪力度", airwave::g_airwave.getForceHistory(),
+                                                 histCount, 0.0f, 0.001f, overlay, histOff);
+
+                        snprintf(overlay, sizeof(overlay), "%.2f", analysis.intensity);
+                        s_hostApi->ui_plot_lines("综合强度", airwave::g_airwave.getIntensityHistory(),
+                                                 histCount, 0.0f, 1.0f, overlay, histOff);
+                    }
+
+                    s_hostApi->ui_separator();
+
+                    // 当前事件状态
+                    const char* eventNames[] = {"背景", "节拍", "高潮", "重低音爆发"};
+                    int evIdx = (int)airwave::g_airwave.getCurrentEvent();
+                    char evBuf[128];
+                    snprintf(evBuf, sizeof(evBuf), "当前: %s (%.1fx)",
+                             eventNames[evIdx], airwave::g_airwave.getCurrentMultiplier());
+                    float colors[][4] = {
+                        {0.5f, 0.5f, 0.5f, 1.0f},  // idle
+                        {0.2f, 0.8f, 1.0f, 1.0f},  // beat
+                        {1.0f, 0.4f, 0.8f, 1.0f},  // climax
+                        {1.0f, 0.2f, 0.1f, 1.0f},  // bass burst
+                    };
+                    s_hostApi->ui_text_colored(colors[evIdx][0], colors[evIdx][1],
+                                               colors[evIdx][2], colors[evIdx][3], evBuf);
+
+                    auto analysis = airwave::g_airwave.getAnalysis();
+                    char detail[256];
+                    snprintf(detail, sizeof(detail),
+                             "Bass: %.4f  Mid: %.4f  Treble: %.4f",
+                             analysis.bassEnergy, analysis.midEnergy, analysis.trebleEnergy);
+                    s_hostApi->ui_text(detail);
+
+                    s_hostApi->ui_end();
+                }
             }
         }, nullptr);
     }
