@@ -184,7 +184,7 @@ private:
     float m_currentMult = 2.0f;
 
     // 能量历史 (用于节拍检测)
-    static constexpr int HISTORY_SIZE = 43; // ~1秒的历史 (43帧 @ 43fps physics)
+    static constexpr int HISTORY_SIZE = 256; // ~4秒的历史 (@60fps), 提供稳定基线
     float m_bassHistory[HISTORY_SIZE] = {};
     float m_energyHistory[HISTORY_SIZE] = {};
     int m_historyIdx = 0;

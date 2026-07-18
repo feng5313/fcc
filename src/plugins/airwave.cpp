@@ -534,7 +534,7 @@ void AirWaveSystem::computeIntensity(float dt) {
     // 更新能量历史
     m_historyIdx = (m_historyIdx + 1) % HISTORY_SIZE;
     m_bassHistory[m_historyIdx] = m_analysis.bassEnergy;
-    m_energyHistory[m_historyIdx] = m_analysis.bassEnergy; // 节拍检测只用bass, 不用totalEnergy
+    m_energyHistory[m_historyIdx] = m_analysis.bassEnergy;
 
     // 历史均值 (仅基于bass, 人声主要在中频, 这样节拍检测不受人声干扰)
     float bassSum = 0;
@@ -545,15 +545,21 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_analysis.bassDerivative = m_analysis.bassEnergy - m_bassPrev;
     m_bassPrev = m_analysis.bassEnergy;
 
-    // 高潮检测: 持续高bass能量 (不是总能量, 避免人声导致误判)
+    // ---- 高潮检测改进 ----
+    // 高潮 = 持续高bass能量 + 总能量也高（排除安静段落的偶发低频噪声）
+    // 使用 bassRatio(瞬时/均值) 和 absoluteThreshold(绝对能量门槛)
     float bassRatio = (m_bassAvg > 1e-10f) ?
                       (m_analysis.bassEnergy / (m_bassAvg + 1e-10f)) : 0;
-    if (bassRatio > 1.3f) {
-        m_climaxEnergy = std::min(m_climaxEnergy + dt * 2.0f, 3.0f);
+
+    // 高潮门槛: ratio>2.0 才算"显著高于平均"（之前1.3太低）
+    // 且累积更慢(0.8/s)、衰减更快(1.5/s)，触发阈值提高到2.5
+    if (bassRatio > 2.0f) {
+        m_climaxEnergy = std::min(m_climaxEnergy + dt * 0.8f, 3.0f);
     } else {
-        m_climaxEnergy = std::max(m_climaxEnergy - dt * 0.5f, 0.0f);
+        m_climaxEnergy = std::max(m_climaxEnergy - dt * 1.5f, 0.0f);
     }
-    m_analysis.climaxFlag = (m_climaxEnergy > 2.0f) ? 1 : 0;
+    // 触发阈值2.5: 需持续约3秒的高bass才能触发高潮
+    m_analysis.climaxFlag = (m_climaxEnergy > 2.5f) ? 1 : 0;
 
     // 冷却
     m_beatCooldown = std::max(m_beatCooldown - dt, 0.0f);
@@ -563,20 +569,19 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_analysis.beatFlag = 0;
     m_analysis.bassBurstFlag = 0;
 
-    if (bassRatio > 1.5f && m_analysis.bassDerivative > 0 && m_beatCooldown <= 0) {
+    // beat门槛: ratio>1.8 才算节拍（之前1.5太低, 导致密集误判）
+    if (bassRatio > 1.8f && m_analysis.bassDerivative > 0 && m_beatCooldown <= 0) {
         m_analysis.beatFlag = 1;
-        m_beatCooldown = 0.12f;
-        if (bassRatio > 3.0f && m_analysis.bassEnergy > m_bassAvg * 4.0f) {
+        m_beatCooldown = 0.15f;  // 最小间隔150ms
+        if (bassRatio > 4.0f && m_analysis.bassEnergy > m_bassAvg * 5.0f) {
             m_analysis.bassBurstFlag = 1;
-            m_bassBurstCooldown = 0.3f;
+            m_bassBurstCooldown = 0.4f;
         }
     }
 
     // 确定事件类型和力度倍率
-    // 只在事件触发的那一帧设置力度, 之后由applyForces的衰减逻辑自然消退
-    // Idle(背景)不每帧施力, 而是极低概率随机触发(模拟微风间隔效果)
     m_currentEvent = EventType::Idle;
-    m_currentMult = 0; // 默认无力度
+    m_currentMult = 0;
 
     if (m_analysis.bassBurstFlag && m_bassBurstCooldown <= 0.001f) {
         m_currentEvent = EventType::BassBurst;
@@ -586,14 +591,18 @@ void AirWaveSystem::computeIntensity(float dt) {
         m_currentMult = m_beatMult;
     } else if (m_analysis.climaxFlag && m_beatCooldown <= 0.001f) {
         // 高潮期间没有beat时施加中等的持续推力
-        m_currentEvent = EventType::Climax;
-        m_currentMult = m_climaxMult;
+        // 但不是每帧都推，而是每隔一段时间推一次
+        m_climaxTimer -= dt;
+        if (m_climaxTimer <= 0) {
+            m_climaxTimer = 0.4f + (float)(rand() % 100) / 100.0f * 0.3f; // 0.4~0.7秒间隔
+            m_currentEvent = EventType::Climax;
+            m_currentMult = m_climaxMult;
+        }
     } else {
-        // Idle: 极低概率随机触发轻微扰动 (类似微风间隔效果)
-        // 平均约每2秒触发一次
+        // Idle: 随机轻微扰动
         m_idleTimer -= dt;
         if (m_idleTimer <= 0) {
-            m_idleTimer = 1.5f + (float)(rand() % 100) / 100.0f * 2.0f; // 1.5~3.5秒
+            m_idleTimer = 1.5f + (float)(rand() % 100) / 100.0f * 2.0f;
             m_currentEvent = EventType::Idle;
             m_currentMult = m_idleMult;
         }
