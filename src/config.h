@@ -123,6 +123,11 @@ struct FccConfig {
   bool musicPanelAutoHide = false;
   bool musicInfoBar = true;   // 音乐模式显示信息栏（默认显示）
   int musicCoverWidth = 800; // 音乐模式封面显示宽度（像素）
+  bool musicCoverForceNone = false; // 音乐封面"无"模式：切歌时始终使用内嵌fcc.jpg
+
+  // UI字体设置（影响除歌词外的所有UI文本）
+  std::string uiFontName;         // 界面字体Family名称（空=默认字体）
+  int uiFontSize = 15;            // 界面字号（0=使用默认15px）
 
   // 歌词显示设置
   int  lyricsFontSize = 18;       // 歌词字号（像素）

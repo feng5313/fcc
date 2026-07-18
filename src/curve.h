@@ -181,6 +181,8 @@ struct OverlayState {
   // 内部方法: .fcc.json 持久化
   void saveToJson(const std::string &imagePath) const;
   void loadFromJson(const std::string &imagePath);
+  // 仅从 .fcc.json 加载 undo/redo (用于元数据加载curves后补充undo/redo)
+  void loadUndoRedoFromJson(const std::string &imagePath);
 
   void resetInteraction() {
     isDrawing = false;

@@ -577,6 +577,41 @@ bool MusicCover::navigateToLabel(const std::string& label) {
     return false;
 }
 
+bool MusicCover::select(int idx) {
+    if (idx < 0 || idx >= (int)m_items.size()) return false;
+    m_idx = idx;
+    updateFingerprint();
+    return true;
+}
+
+int MusicCover::itemSourceAt(int idx) const {
+    if (idx < 0 || idx >= (int)m_items.size()) return 0;
+    return (int)m_items[idx].source;
+}
+
+const std::string& MusicCover::itemLabelAt(int idx) const {
+    if (idx < 0 || idx >= (int)m_items.size()) return m_emptyLabel;
+    return m_items[idx].itemLabel;
+}
+
+bool MusicCover::loadExternalFile(const std::string& path) {
+    if (path.empty()) return false;
+    Item item;
+    item.source = Source::DIRECTORY_FILE;
+    item.filePath = path;
+    size_t lastSlash = path.find_last_of("/\\");
+    item.itemLabel = (lastSlash != std::string::npos) ? path.substr(lastSlash + 1) : path;
+    if (!ensureDecoded(item)) {
+        pluginLog("[音乐封面] 加载外部文件解码失败: %s\n", path.c_str());
+        return false;
+    }
+    m_items.push_back(std::move(item));
+    m_idx = (int)m_items.size() - 1;
+    updateFingerprint();
+    pluginLog("[音乐封面] 加载外部文件: %s (idx=%d)\n", path.c_str(), m_idx);
+    return true;
+}
+
 void MusicCover::reset() {
     m_items.clear();
     m_idx = 0;

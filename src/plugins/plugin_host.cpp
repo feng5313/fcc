@@ -148,6 +148,7 @@ static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "clothEnabled") == 0) return g_config.clothEnabled;
     if (strcmp(key, "windEnabled") == 0) return g_config.windEnabled;
     if (strcmp(key, "mpvPluginEnabled") == 0) return g_config.mpvPluginEnabled;
+    if (strcmp(key, "musicCoverForceNone") == 0) return g_config.musicCoverForceNone;
     return false;
 }
 static void cb_config_set_float(const char* key, float val) {
@@ -155,7 +156,14 @@ static void cb_config_set_float(const char* key, float val) {
 }
 static void cb_config_set_int(const char* key, int val) {
 }
+static std::string s_configPath; // set during host API setup
+
 static void cb_config_set_bool(const char* key, bool val) {
+    if (strcmp(key, "musicCoverForceNone") == 0) {
+        g_config.musicCoverForceNone = val;
+        if (!s_configPath.empty())
+            g_config.save(s_configPath);
+    }
 }
 
 // Viewer callbacks
@@ -829,6 +837,8 @@ PluginHost::~PluginHost() {
 void PluginHost::buildHostApi() {
     m_hostApi = std::make_unique<FccHostApi>();
     m_hostApi->version = FCC_PLUGIN_API_VERSION;
+    // Set config path for runtime config saves
+    s_configPath = std::string(cb_get_exe_dir()) + "\\fcc.ini";
     m_hostApi->config_get_string = cb_config_get_string;
     m_hostApi->config_get_float = cb_config_get_float;
     m_hostApi->config_get_int = cb_config_get_int;
@@ -1183,6 +1193,12 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.music_cover_source_path = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_source_path), "vp_music_cover_source_path");
         m_mpvFuncs.music_cover_reset = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_reset), "vp_music_cover_reset");
         m_mpvFuncs.music_cover_raw_data = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_raw_data), "vp_music_cover_raw_data");
+        m_mpvFuncs.music_cover_select = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_select), "vp_music_cover_select");
+        m_mpvFuncs.music_cover_item_source = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_item_source), "vp_music_cover_item_source");
+        m_mpvFuncs.music_cover_item_label = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_item_label), "vp_music_cover_item_label");
+        m_mpvFuncs.music_cover_load_file = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_load_file), "vp_music_cover_load_file");
+        m_mpvFuncs.music_cover_set_none_mode = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_set_none_mode), "vp_music_cover_set_none_mode");
+        m_mpvFuncs.music_cover_get_none_mode = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_get_none_mode), "vp_music_cover_get_none_mode");
         // Music lyrics functions
         m_mpvFuncs.music_lyrics_build = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_build), "vp_music_lyrics_build");
         m_mpvFuncs.music_lyrics_has = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_has), "vp_music_lyrics_has");

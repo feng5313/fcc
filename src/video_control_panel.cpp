@@ -443,8 +443,8 @@ bool renderVideoControlPanel() {
     // 字体大小跟随面板高度缩放（基准 btnS=32 → font 15/16/13）
     // bitmap字体禁止缩放，字号必须取整以匹配位图strike
     float fontBase = std::max(8.0f, std::round(btnS*18.0f/32.0f));
-    float fontApp  = std::round(fontBase * 1.07f);
-    float fontVer  = std::round(fontBase * 0.857f);
+    float fontApp  = fontBase;
+    float fontVer  = std::max(8.0f, std::round(fontBase * 0.857f));
 
     float gap=2;
     bool paused=media::isPaused();
@@ -453,7 +453,6 @@ bool renderVideoControlPanel() {
     std::string langCode = I18n::instance().currentLanguageCode();
     const char* appName;
     if (langCode == "zh_CN") appName = "风吹吹";
-    else if (langCode == "zh_HK") appName = "風吹吹";
     else appName = "FCC";
     const char* appVer = FCC_VERSION_STR;
 
@@ -611,12 +610,11 @@ bool renderVideoControlPanel() {
         float appY = btnY + btnS * 0.5f;
         ImGui::PushFont(nullptr, fontApp);
         float appNameH = ImGui::CalcTextSize(appName).y;
-        dl->AddText(ImGui::GetFont(), fontApp, {appX, appY-appNameH*0.5f}, IM_COL32(80,220,80,a), appName);
-        dl->AddText(ImGui::GetFont(), fontApp, {appX+1, appY-appNameH*0.5f}, IM_COL32(80,220,80,a), appName);
+        dl->AddText(ImGui::GetFont(), fontApp, {appX, appY-appNameH*0.5f}, IM_COL32(60,165,60,a), appName);
         ImGui::PopFont();
         ImGui::PushFont(nullptr, fontVer);
         float appVerH = ImGui::CalcTextSize(appVer).y;
-        dl->AddText(ImGui::GetFont(), fontVer, {appX+appNameW+appGap, appY-appVerH*0.5f}, IM_COL32(80,160,255,a), appVer);
+        dl->AddText(ImGui::GetFont(), fontVer, {appX+appNameW+appGap, appY-appVerH*0.5f}, IM_COL32(128,128,128,a), appVer);
         ImGui::PopFont();
     }
 
@@ -708,7 +706,7 @@ bool renderVideoControlPanel() {
     // ── 文件名 ──
     ImU32 txtCol=IM_COL32(160,160,170,a);
     if(showFname) {
-     ImGui::PushFont(nullptr, fontVer);
+     ImGui::PushFont(nullptr, fontBase);
      ImFont* fnFont=ImGui::GetFont();
      const char* fname=v.currentSource.c_str();
      const char* slash=strrchr(fname,'/');

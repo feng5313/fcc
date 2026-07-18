@@ -18,6 +18,7 @@
 #include "fcc_jpg.h"
 #include "fcc_version.h"
 #include "image_decoder.h"
+#include "font_registry.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -223,6 +224,17 @@ void renderFrame() {
     io.MousePos = ImVec2(v.lastMouseX, v.lastMouseY);
     ImGui::NewFrame();
 
+    // 每帧NewFrame后立即设置字号（直接修改当前帧生效的值）
+    float uiSize = (float)g_config.uiFontSize;
+    ImGui::GetStyle().FontSizeBase = uiSize;
+    // 通过PushFont(nullptr, size)强制将新字号应用到当前帧字体栈
+    ImGui::PushFont(nullptr, uiSize);
+
+    // 全局UI字体：若用户选择了非默认字体，应用到整个UI（歌词除外，歌词有自己的字体选择）
+    ImFont* uiFont = getUIFont();
+    if (uiFont)
+        ImGui::PushFont(uiFont, (float)g_config.uiFontSize);
+
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
         ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse |
@@ -321,11 +333,10 @@ void renderFrame() {
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
 
-        // 应用名（中文风吹吹/繁体風吹吹/非中文FCC，绿色，字体15）
+        // 应用名（中文风吹吹/非中文FCC，绿色，字体15）
         std::string code = I18n::instance().currentLanguageCode();
         const char* appName;
         if (code == "zh_CN") appName = "风吹吹";
-        else if (code == "zh_HK") appName = "風吹吹";
         else appName = "FCC";
 
         // 版本号（蓝色，字体12）
@@ -336,13 +347,14 @@ void renderFrame() {
         snprintf(center, sizeof(center), "%s%s", info, resident);
 
         // 计算总宽度：appName + ver + 4空格 + center
-        ImGui::PushFont(nullptr, 15.0f);
+        float baseSize = ImGui::GetStyle().FontSizeBase;
+        ImGui::PushFont(nullptr, baseSize);
         float appW = ImGui::CalcTextSize(appName).x;
         ImGui::PopFont();
-        ImGui::PushFont(nullptr, 12.0f);
+        ImGui::PushFont(nullptr, baseSize * 0.8f);
         float verW = ImGui::CalcTextSize(ver).x;
         ImGui::PopFont();
-        ImGui::PushFont(nullptr, 14.0f);
+        ImGui::PushFont(nullptr, baseSize * 0.93f);
         float centerW = ImGui::CalcTextSize(center).x;
         ImGui::PopFont();
         float spacerW = ImGui::CalcTextSize("    ").x;
@@ -353,7 +365,7 @@ void renderFrame() {
         // 绘制：appName(绿15粗体) + ver(蓝12) + 4空格 + center(白14)
         float curX = startX;
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 220, 80, (int)(255 * alpha)));
-        ImGui::PushFont(nullptr, 15.0f);
+        ImGui::PushFont(nullptr, baseSize);
         // 粗体：绘制两次偏移1px
         ImGui::SetCursorScreenPos(ImVec2(curX, 3));
         ImGui::TextUnformatted(appName);
@@ -364,14 +376,14 @@ void renderFrame() {
         curX += appW + ImGui::CalcTextSize(" ").x;
 
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 160, 255, (int)(255 * alpha)));
-        ImGui::PushFont(nullptr, 12.0f);
+        ImGui::PushFont(nullptr, baseSize * 0.8f);
         ImGui::SetCursorScreenPos(ImVec2(curX, 5));
         ImGui::TextUnformatted(ver);
         ImGui::PopFont();
         ImGui::PopStyleColor();
         curX += verW + spacerW;
 
-        ImGui::PushFont(nullptr, 14.0f);
+        ImGui::PushFont(nullptr, baseSize * 0.93f);
         ImGui::SetCursorScreenPos(ImVec2(curX, 4));
         ImGui::TextUnformatted(center);
         ImGui::PopFont();
@@ -441,6 +453,12 @@ void renderFrame() {
             settingsSave();
         }
     }
+
+    // 弹出全局UI字体
+    if (uiFont)
+        ImGui::PopFont();
+    // 弹出字号PushFont
+    ImGui::PopFont();
 
     ImGui::Render();
 }

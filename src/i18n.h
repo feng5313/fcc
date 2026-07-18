@@ -2,7 +2,7 @@
 // fcc i18n — 多语言支持
 // 参考 GNU gettext / Qt tr() / Unity I2Loc 的设计
 // 多语言数据持久化到 language.json
-// 默认English, 支持简体中文, 日本語, Français, Deutsch, Español, 繁體中文 + 自定义扩展
+// 默认English, 支持中文, 日本語, Français, Deutsch, Español + 自定义扩展
 // ============================================================================
 #pragma once
 #include <string>
@@ -13,19 +13,18 @@
 // Supported languages
 enum class Language {
     en_US = 0,   // English (默认)
-    zh_CN = 1,   // 简体中文
+    zh_CN = 1,   // 中文
     ja_JP = 2,   // 日本語
     fr_FR = 3,   // Français
     de_DE = 4,   // Deutsch
     es_ES = 5,   // Español
-    zh_HK = 6,   // 繁體中文
     custom = 99, // 用户自定义
 };
 
 // Translation entry: key → translated text
 struct LanguageData {
     std::string code;      // e.g. "zh_CN", "en_US"
-    std::string name;      // e.g. "简体中文", "English"
+    std::string name;      // e.g. "中文", "English"
     std::unordered_map<std::string, std::string> translations;
 };
 

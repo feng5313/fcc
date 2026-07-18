@@ -87,6 +87,8 @@ static json configToJson() {
   // Lyrics
   j["display"]["lyrics_font_size"] = g_config.lyricsFontSize;
   j["display"]["lyrics_font_family"] = g_config.lyricsFontName;
+  j["display"]["ui_font_family"] = g_config.uiFontName;
+  j["display"]["ui_font_size"] = g_config.uiFontSize;
   j["display"]["lyrics_color_r"] = g_config.lyricsColorR;
   j["display"]["lyrics_color_g"] = g_config.lyricsColorG;
   j["display"]["lyrics_color_b"] = g_config.lyricsColorB;
@@ -235,6 +237,10 @@ static void jsonToConfig(const json &j) {
       get("display", "lyrics_font_size", g_config.lyricsFontSize);
   g_config.lyricsFontName =
       get("display", "lyrics_font_family", g_config.lyricsFontName);
+  g_config.uiFontName =
+      get("display", "ui_font_family", g_config.uiFontName);
+  g_config.uiFontSize =
+      get("display", "ui_font_size", g_config.uiFontSize);
   g_config.lyricsColorR =
       get("display", "lyrics_color_r", g_config.lyricsColorR);
   g_config.lyricsColorG =
@@ -1290,8 +1296,6 @@ void renderSettingsWindow() {
     const char *appName;
     if (langCode == "zh_CN")
       appName = "风吹吹";
-    else if (langCode == "zh_HK")
-      appName = "風吹吹";
     else
       appName = "FCC";
     std::string title = std::string(_("设置")) + " — " + appName + " " +
@@ -1363,6 +1367,45 @@ void renderSettingsWindow() {
       }
       configSliderFloat(_("鼠标隐藏延迟(秒,最大=不隐藏)"), &g_config.cursorHideDelay, 0.0f,
                         10.0f, "%.1f");
+
+      // ---- UI字体选择 ----
+      if (!g_fontFamilies.empty()) {
+        ImGui::Dummy(ImVec2(0, 2));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(_("界面字体"));
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(contentW * 0.4f);
+        const char* curUiFont = "Default";
+        for (auto& ff : g_fontFamilies) {
+          if (ff.name == g_config.uiFontName) { curUiFont = ff.name.c_str(); break; }
+        }
+        if (ImGui::BeginCombo("##uiFont", curUiFont)) {
+          // 默认字体选项
+          if (ImGui::Selectable("Default", g_config.uiFontName.empty())) {
+            g_config.uiFontName.clear();
+            s_configDirty = true;
+          }
+          if (g_config.uiFontName.empty()) ImGui::SetItemDefaultFocus();
+          for (int i = 0; i < (int)g_fontFamilies.size(); i++) {
+            bool isSelected = (g_fontFamilies[i].name == g_config.uiFontName);
+            if (ImGui::Selectable(g_fontFamilies[i].name.c_str(), isSelected)) {
+              g_config.uiFontName = g_fontFamilies[i].name;
+              s_configDirty = true;
+            }
+            if (isSelected) ImGui::SetItemDefaultFocus();
+          }
+          ImGui::EndCombo();
+        }
+      }
+
+      // ---- UI字号 ----
+      {
+        int sz = g_config.uiFontSize;
+        if (ImGui::SliderInt(_("界面字号"), &sz, 10, 32)) {
+          g_config.uiFontSize = sz;
+          s_configDirty = true;
+        }
+      }
 
       // ---- 音乐（仅MPV插件加载成功时显示） ----
       if (media::available()) {
@@ -1910,10 +1953,10 @@ void renderSettingsWindow() {
 
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1),
-                         "Plugin API Reference v5 (C Header)");
+                         "Plugin API Reference (C Header)");
       static const char *s_apiRef =
           R"(// ============================================================================
-// fcc Plugin API v5 - Standard Third-Party Plugin Interface
+// fcc Plugin API - Standard Third-Party Plugin Interface
 // ============================================================================
 #pragma once
 #include <stdint.h>
@@ -1935,6 +1978,23 @@ extern "C" {
 
 // Common key codes (match GLFW3)
 #define FCC_KEY_SPACE      32
+#define FCC_KEY_APOSTROPHE 39
+#define FCC_KEY_COMMA      44
+#define FCC_KEY_MINUS      45
+#define FCC_KEY_PERIOD     46
+#define FCC_KEY_SLASH      47
+#define FCC_KEY_0   48
+#define FCC_KEY_1   49
+#define FCC_KEY_2   50
+#define FCC_KEY_3   51
+#define FCC_KEY_4   52
+#define FCC_KEY_5   53
+#define FCC_KEY_6   54
+#define FCC_KEY_7   55
+#define FCC_KEY_8   56
+#define FCC_KEY_9   57
+#define FCC_KEY_SEMICOLON  59
+#define FCC_KEY_EQUAL      61
 #define FCC_KEY_A   65
 #define FCC_KEY_B   66
 #define FCC_KEY_C   67
@@ -1961,6 +2021,10 @@ extern "C" {
 #define FCC_KEY_X   88
 #define FCC_KEY_Y   89
 #define FCC_KEY_Z   90
+#define FCC_KEY_LEFT_BRACKET  91
+#define FCC_KEY_BACKSLASH     92
+#define FCC_KEY_RIGHT_BRACKET 93
+#define FCC_KEY_GRAVE_ACCENT  96
 #define FCC_KEY_ESCAPE   256
 #define FCC_KEY_ENTER    257
 #define FCC_KEY_TAB      258
@@ -2023,6 +2087,7 @@ typedef struct FccHostApi {
     // ---- Viewer / Display ----
     float (*viewer_get_scale)();
     void  (*viewer_set_scale)(float s);
+    void  (*viewer_set_scale_direct)(float s); // 直接设置scale不走动画
     float (*viewer_get_offset_x)();
     float (*viewer_get_offset_y)();
     void  (*viewer_set_offset)(float x, float y);
@@ -2032,6 +2097,13 @@ typedef struct FccHostApi {
     void  (*viewer_get_image_size)(int* w, int* h);
     const char* (*viewer_get_current_source)();
     void  (*viewer_navigate)(int delta);
+
+    // ---- Music display size control ----
+    void  (*viewer_get_base_size)(float* w, float* h);
+    void  (*viewer_set_base_size)(float w, float h);
+    bool  (*viewer_get_music_fullscreen)();
+    void  (*viewer_set_music_fullscreen)(bool fullscreen);
+    bool  (*viewer_get_is_music)();
 
     // ---- Texture access ----
     const uint8_t* (*get_texture_pixels)(int* w, int* h);
@@ -2195,6 +2267,13 @@ typedef struct FccHostApi {
     // ---- v5: Music cover overlay sync ----
     void (*sync_music_overlay)();
 
+    // ---- v5: Music cover label persistence ----
+    bool (*get_music_cover_label)(const char* musicPath, char* buf, int bufSize);
+    void (*set_music_cover_label)(const char* musicPath, const char* label);
+
+    // ---- v6: Console output ----
+    int (*console_write)(const char* data, int len);
+
 } FccHostApi;
 
 // ============================================================================
@@ -2209,7 +2288,8 @@ typedef struct FccPluginApi {
     void  (*shutdown)();
     void  (*update)(double curTime);
     const void* funcs;
-    void* reserved[8];
+    int (*handle_command)(int argc, char** argv);
+    void* reserved[7];
 } FccPluginApi;
 
 // ============================================================================
@@ -2362,7 +2442,7 @@ const FccPluginApi* fcc_plugin_get_api(void);
 //   static FccPluginApi api = {
 //       FCC_PLUGIN_API_VERSION, FCC_CAT_CUSTOM,
 //       "my_plugin", "Example plugin",
-//       init, shutdown, NULL, NULL
+//       init, shutdown, NULL, NULL, NULL
 //   };
 //   __declspec(dllexport)
 //   const FccPluginApi* fcc_plugin_get_api(void) { return &api; }
@@ -2399,16 +2479,15 @@ const FccPluginApi* fcc_plugin_get_api(void);
         const char *appName;
         if (langCode == "zh_CN")
           appName = "风吹吹";
-        else if (langCode == "zh_HK")
-          appName = "風吹吹";
         else
           appName = "FCC";
 
         ImGui::Dummy(ImVec2(0, 10));
-        ImGui::PushFont(nullptr, 24.0f);
+        float aboutBase = ImGui::GetStyle().FontSizeBase;
+        ImGui::PushFont(nullptr, aboutBase * 1.6f);
         ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s", appName);
         ImGui::SameLine();
-        ImGui::PushFont(nullptr, 16.0f);
+        ImGui::PushFont(nullptr, aboutBase * 1.07f);
         ImGui::TextColored(ImVec4(0.31f, 0.63f, 1.0f, 1.0f), " %s",
                            FCC_VERSION_STR);
         ImGui::PopFont();

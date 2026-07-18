@@ -263,6 +263,8 @@ void FccConfig::load(const std::string &path) {
       musicInfoBar = (toLower(val) == "true" || val == "1");
     else if (match("music_cover_width") || match("musfccoverwidth"))
       musicCoverWidth = std::max(100, std::atoi(val.c_str()));
+    else if (match("music_cover_force_none") || match("musiccoverforcenone"))
+      musicCoverForceNone = (toLower(val) == "true" || val == "1");
     else if (match("lyrics_font_size") || match("lyricsfontsize"))
       lyricsFontSize = std::clamp(std::atoi(val.c_str()), 10, 48);
     else if (match("lyrics_font_family") || match("lyricsfontfamily"))
@@ -409,6 +411,7 @@ void FccConfig::save(const std::string &path) const {
        << "\n";
   file << "music_info_bar = " << (musicInfoBar ? "true" : "false") << "\n";
   file << "music_cover_width = " << musicCoverWidth << "\n";
+  file << "music_cover_force_none = " << (musicCoverForceNone ? "true" : "false") << "\n";
   file << "lyrics_font_size = " << lyricsFontSize << "\n";
   file << "lyrics_font_family = " << lyricsFontName << "\n";
   file << "lyrics_color_r = " << lyricsColorR << "\n";

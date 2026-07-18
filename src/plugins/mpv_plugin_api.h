@@ -97,6 +97,20 @@ void vp_music_cover_reset(VideoPluginHandle* handle);
 // Data valid until next navigate/build/reset. Caller must NOT free.
 bool vp_music_cover_raw_data(VideoPluginHandle* handle, const uint8_t** outData, int* outSize);
 
+// Select cover by index (for popup-based selection).
+void vp_music_cover_select(VideoPluginHandle* handle, int idx);
+// Get source type of item at index: 0=DEFAULT, 1=EMBEDDED, 2=DIRECTORY_FILE
+int  vp_music_cover_item_source(VideoPluginHandle* handle, int idx);
+// Get label of item at index (fills buf).
+void vp_music_cover_item_label(VideoPluginHandle* handle, int idx, char* buf, int buf_sz);
+// Load an external file as cover (adds to list, selects it, triggers display update).
+// Returns false if file cannot be decoded.
+bool vp_music_cover_load_file(VideoPluginHandle* handle, const char* path);
+// Set "none" mode: when true, song switches keep fcc.jpg (no cover auto-restore).
+void vp_music_cover_set_none_mode(VideoPluginHandle* handle, bool enabled);
+// Get current "none" mode state.
+bool vp_music_cover_get_none_mode(VideoPluginHandle* handle);
+
 // ---- Music lyrics ----
 // Build lyrics for a music file (tries LRC file then embedded metadata)
 bool vp_music_lyrics_build(VideoPluginHandle* handle, const char* musicPath);

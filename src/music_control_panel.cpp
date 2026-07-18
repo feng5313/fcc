@@ -16,6 +16,10 @@
 #include "fcc_version.h"
 #include "font_registry.h"
 
+#ifdef _WIN32
+#include <commdlg.h>
+#endif
+
 #include "imgui.h"
 #include "imgui_internal.h"
 
@@ -50,6 +54,11 @@ static bool s_lyricsVisible = true;
 static float s_popupX=0, s_popupY=0, s_popupW=0, s_popupH=0;
 static bool s_popupRectValid = false;
 
+// 延迟打开封面文件选择对话框
+static bool s_pendingCoverFileDlg = false;
+// 封面按钮屏幕位置（用于弹出框居中基准）
+static float s_coverBtnX = 0, s_coverBtnW = 0;
+
 // 面板操作后自动进入驻留模式
 static void setPanelResident(ViewerState& v){
     if(!v.residentMode){
@@ -76,7 +85,7 @@ static ImU32 cAct(int a){return IM_COL32(255,255,255,a*70/255);}
 
 enum IC{IC_Play,IC_Pause,IC_Prev,IC_Next,IC_RW,IC_FF,
         IC_LoopNone,IC_LoopFile,IC_LoopList,IC_Volume,IC_Mute,IC_List,
-        IC_Lyrics};
+        IC_Lyrics,IC_Cover};
 
 static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
     ImGuiWindow* w=ImGui::GetCurrentWindow();
@@ -213,6 +222,22 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
             float dx = (i-1)*spreadSmall;
             dl->AddCircleFilled({cx+dx, yBot}, smallR, col, 6);
         }
+        break;
+    }
+    case IC_Cover:{
+        // 封面图标：图片框 + 山 + 太阳
+        float s2=s*1.25f;
+        auto PC=[&](float sx,float sy)->ImVec2{
+            return {cx+(sx-12.0f)/12.0f*s2, cy+(sy-12.0f)/12.0f*s2};
+        };
+        float tk=s2*0.09f;
+        // 外框
+        dl->AddRect(PC(5,4),PC(19,20),col,0.0f,0,tk);
+        // 太阳（右上小圆）
+        dl->AddCircleFilled(PC(15,8),s2*0.10f,col,6);
+        // 山峰（两个三角形）
+        dl->AddTriangleFilled(PC(6,19),PC(10,13),PC(13,19),col);
+        dl->AddTriangleFilled(PC(10,19),PC(14,11),PC(18,19),col);
         break;
     }
     }
@@ -439,7 +464,7 @@ bool renderMusicControlPanel() {
         return false;
     }
 
-    s_listPopupPrev = ImGui::IsPopupOpen("##mlistpop");
+    s_listPopupPrev = ImGui::IsPopupOpen("##mlistpop") || ImGui::IsPopupOpen("##mcoverpop");
 
     if(s_listPopupPrev){
         s_alpha=1.0f;
@@ -491,8 +516,8 @@ bool renderMusicControlPanel() {
     // 字体大小跟随面板高度缩放（基准 btnS=32 → font 15/16/13）
     // bitmap字体禁止缩放，字号必须取整以匹配位图strike
     float fontBase = std::max(8.0f, std::round(btnS*18.0f/32.0f));
-    float fontApp  = std::round(fontBase * 1.07f);
-    float fontVer  = std::round(fontBase * 0.857f);
+    float fontApp  = fontBase;
+    float fontVer  = std::max(8.0f, std::round(fontBase * 0.857f));
 
     float gap=2;
     bool paused=media::isPaused();
@@ -501,7 +526,6 @@ bool renderMusicControlPanel() {
     std::string langCode = I18n::instance().currentLanguageCode();
     const char* appName;
     if (langCode == "zh_CN") appName = "风吹吹";
-    else if (langCode == "zh_HK") appName = "風吹吹";
     else appName = "FCC";
     const char* appVer = FCC_VERSION_STR;
 
@@ -533,7 +557,7 @@ bool renderMusicControlPanel() {
     float btnAreaW = panelX + panelW - 8.0f - appX;
 
     // ══ 数据驱动响应式布局 ══
-    // 隐藏优先级：文件名(0) > 倍率(1) > 时间(2) > 快进快退(3) > 上一首下一首(4) > 循环(5) > 歌词(6) > 音量(7) > 静音(8) > 列表(9) > 应用名(10) > 所有空白(消除gap) > 播放/暂停(11) > 电源(永不隐藏)
+    // 隐藏优先级：文件名(0) > 倍率(1) > 时间(2) > 快进快退(3) > 上一首下一首(4) > 循环(5) > 封面(6) > 歌词(7) > 音量(8) > 静音(9) > 列表(10) > 应用名(11) > 所有空白(消除gap) > 播放/暂停(12) > 电源(永不隐藏)
     struct Elem { int prio; float baseW; int gapCount; bool show; };
     Elem elems[] = {
         {3, btnS*2, 2, true},          // RW+FF
@@ -541,12 +565,13 @@ bool renderMusicControlPanel() {
         {1, spdBtnW, 1, true},         // Speed
         {2, timeW, 2, true},           // Time
         {5, btnS, 1, true},            // Loop
-        {6, pbS, 1, true},             // Lyrics (在静音键左侧，隐藏优先级低于静音)
-        {7, volW, 1, true},            // Volume
-        {8, pbS, 1, true},             // Mute
-        {9, pbS+8.0f, 1, true},        // List (+8 extra spacing)
-        {10, appVerTotalW, 0, true},   // App name+version
-        {11, pbS, 1, true},            // Play/Pause (最后隐藏)
+        {6, pbS, 1, true},             // Cover (在歌词左侧)
+        {7, pbS, 1, true},             // Lyrics
+        {8, volW, 1, true},            // Volume
+        {9, pbS, 1, true},             // Mute
+        {10, pbS+8.0f, 1, true},       // List (+8 extra spacing)
+        {11, appVerTotalW, 0, true},   // App name+version
+        {12, pbS, 1, true},            // Play/Pause (最后隐藏)
     };
     float powerW = powerBtnW;
 
@@ -560,8 +585,8 @@ bool renderMusicControlPanel() {
     // 文件名隐藏优先级最高：在贪心循环之前，用所有元素可见时的宽度判断
     bool showFname = (btnAreaW - visWidth(gap)) >= 240; // 文件名区固定200px+余量
 
-    // 阶段1：贪心隐藏普通元素 (prio 1~10)
-    for(int prio=1; prio<=10; prio++){
+    // 阶段1：贪心隐藏普通元素 (prio 1~11)
+    for(int prio=1; prio<=11; prio++){
         if(visWidth(gap) <= btnAreaW) break;
         for(auto& e : elems) if(e.prio==prio){ e.show=false; break; }
     }
@@ -575,9 +600,9 @@ bool renderMusicControlPanel() {
         } else { gap=0; }
     }
 
-    // 阶段3：隐藏播放/暂停 (prio 11)
+    // 阶段3：隐藏播放/暂停 (prio 12)
     if(visWidth(gap) > btnAreaW) {
-        for(auto& e : elems) if(e.prio==11){ e.show=false; break; }
+        for(auto& e : elems) if(e.prio==12){ e.show=false; break; }
     }
 
     // 文件名可见宽度（showFname 已决定，不再重新评估）
@@ -590,7 +615,7 @@ bool renderMusicControlPanel() {
     float fnameActualW = 0;
     if(showFname) fnameActualW = fnameTotalW;
 
-    bool showAppName = elems[9].show;
+    bool showAppName = elems[10].show;
     float btnAreaStart = showAppName ? (appX + appVerTotalW) : appX;
     float effAreaW = btnAreaW - (showAppName ? appVerTotalW : 0);
     float totalW = visFixedW + fnameActualW;
@@ -605,23 +630,23 @@ bool renderMusicControlPanel() {
     bool showSpeed   = elems[2].show;
     bool showTime    = elems[3].show;
     bool showLoop    = elems[4].show;
-    bool showLyrics  = elems[5].show;
-    bool showVolume  = elems[6].show;
-    bool showMute    = elems[7].show;
-    bool showList    = elems[8].show;
-    bool showPlay    = elems[10].show;
+    bool showCover   = elems[5].show;
+    bool showLyrics  = elems[6].show;
+    bool showVolume  = elems[7].show;
+    bool showMute    = elems[8].show;
+    bool showList    = elems[9].show;
+    bool showPlay    = elems[11].show;
 
     // ── 绘制应用名+版本号 ──
     if(showAppName) {
         float appY = btnY + btnS * 0.5f;
         ImGui::PushFont(nullptr, fontApp);
         float appNameH = ImGui::CalcTextSize(appName).y;
-        dl->AddText(ImGui::GetFont(), fontApp, {appX, appY - appNameH * 0.5f}, IM_COL32(80, 220, 80, a), appName);
-        dl->AddText(ImGui::GetFont(), fontApp, {appX + 1, appY - appNameH * 0.5f}, IM_COL32(80, 220, 80, a), appName);
+        dl->AddText(ImGui::GetFont(), fontApp, {appX, appY - appNameH * 0.5f}, IM_COL32(60, 165, 60, a), appName);
         ImGui::PopFont();
         ImGui::PushFont(nullptr, fontVer);
         float appVerH = ImGui::CalcTextSize(appVer).y;
-        dl->AddText(ImGui::GetFont(), fontVer, {appX + appNameW + appGap, appY - appVerH * 0.5f}, IM_COL32(80, 160, 255, a), appVer);
+        dl->AddText(ImGui::GetFont(), fontVer, {appX + appNameW + appGap, appY - appVerH * 0.5f}, IM_COL32(128, 128, 128, a), appVer);
         ImGui::PopFont();
     }
 
@@ -707,7 +732,7 @@ bool renderMusicControlPanel() {
 
     // ── 文件名 ──
     if(showFname) {
-     ImGui::PushFont(nullptr, fontVer);
+     ImGui::PushFont(nullptr, fontBase);
      ImFont* fnFont=ImGui::GetFont();
      const char* fname=v.currentSource.c_str();
      const char* slash=strrchr(fname,'/');
@@ -736,6 +761,18 @@ bool renderMusicControlPanel() {
      ImGui::PopFont();
      curX+=fnameTotalW;
     }
+
+     // ── 封面选择 ──
+     if(showCover) {
+      s_coverBtnX = curX;
+      s_coverBtnW = pbS;
+      ImGui::SetCursorScreenPos({curX,btnY});
+      if(iconBtn("##mcov",IC_Cover,{pbS,pbS},a)){
+          ImGui::OpenPopup("##mcoverpop");
+          setPanelResident(v);
+      }
+      curX+=pbS+gap;
+     }
 
     // ── 歌词开关 ──
     if(showLyrics) {
@@ -945,7 +982,7 @@ bool renderMusicControlPanel() {
 
                 // 显示/隐藏歌词开关
                 {
-                    const char* toggleLabel = s_lyricsVisible ? "Hide Lyrics" : "Show Lyrics";
+                    const char* toggleLabel = s_lyricsVisible ? _("隐藏歌词") : _("显示歌词");
                     ImVec2 ipos=ImGui::GetCursorScreenPos();
                     ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
                     ImGuiID iid=ImGui::GetID("##mlyrtoggle");
@@ -977,7 +1014,7 @@ bool renderMusicControlPanel() {
                 // 歌词源列表
                 for(int si=0; si<srcCount; si++){
                     std::string lbl = media::musicLyricsSourceLabel(si);
-                    if(si==0) lbl = "No Lyrics";  // i18n fallback
+                    if(si==0) lbl = _("无歌词");  // i18n
                     bool isCur = (si == curSrc);
                     ImVec2 ipos=ImGui::GetCursorScreenPos();
                     ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
@@ -1015,8 +1052,245 @@ bool renderMusicControlPanel() {
         }
     }
 
+    // ── 封面选择弹出小窗 ──
+    {
+        // 确保封面列表已构建
+        int coverCount = media::musicCoverCount();
+        int curCoverIdx = media::musicCoverIndex();
+
+        // 收集分类信息
+        struct CoverItem { int idx; std::string label; int source; };
+        std::vector<CoverItem> noneItems;    // fcc.jpg (source=EMBEDDED, label=fcc.jpg)
+        std::vector<CoverItem> embeddedItems; // 其他内嵌
+        std::vector<CoverItem> externalItems; // 目录文件
+
+        bool hasCover = media::musicCoverAvailable() && coverCount > 0;
+        if(hasCover) {
+            for(int i=0; i<coverCount; i++) {
+                CoverItem ci;
+                ci.idx = i;
+                ci.label = media::musicCoverItemLabel(i);
+                ci.source = media::musicCoverItemSource(i);
+                if(ci.source == 1) { // EMBEDDED
+                    if(ci.label == "fcc.jpg" || ci.label == "fcc.png")
+                        noneItems.push_back(ci);
+                    else
+                        embeddedItems.push_back(ci);
+                } else if(ci.source == 2) { // DIRECTORY_FILE
+                    externalItems.push_back(ci);
+                }
+            }
+        }
+
+        // cover优先排序辅助
+        auto coverSort = [](std::vector<CoverItem>& items) {
+            std::stable_sort(items.begin(), items.end(), [](const CoverItem& a, const CoverItem& b) {
+                auto hasCover = [](const std::string& s) -> bool {
+                    std::string lower = s;
+                    for(auto& c : lower) c = (char)tolower(c);
+                    return lower.find("cover") != std::string::npos;
+                };
+                return hasCover(a.label) && !hasCover(b.label);
+            });
+        };
+        coverSort(embeddedItems);
+        coverSort(externalItems);
+
+        // 计算弹出框大小
+        float popW = 240.0f;
+        float itemH = std::max(24.0f, btnS);
+        // 弹出框高度估算：各 items + "风吹吹"选项 + "加载..."选项
+        float popH = itemH; // "风吹吹" (单行选项)
+        popH += embeddedItems.size() * itemH;
+        popH += externalItems.size() * itemH;
+        popH += itemH; // 加载...
+        popH = std::min(popH, itemH * 14.0f);
+
+        float popX = std::clamp(s_coverBtnX + s_coverBtnW*0.5f - popW*0.5f, s_pX + 8.0f, s_pX + s_pW - popW - 8.0f);
+        float popY = btnY - popH - 2;
+        if(popY < 0) popY = s_pY + s_pH + 2;
+
+        ImGui::SetNextWindowPos({popX, popY});
+        ImGui::SetNextWindowSize({popW, popH});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{4,2});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,4);
+        ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(15,15,20,235));
+        if(ImGui::BeginPopup("##mcoverpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
+              ImGuiWindowFlags_NoMove)){
+            {ImRect pr=ImGui::GetCurrentWindow()->Rect();
+             s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
+            ImFont* pfont=ImGui::GetFont();
+            float pfs=ImGui::GetFontSize();
+
+
+            auto drawItem=[&](const CoverItem& ci)->bool{
+                bool isCur = (ci.idx == curCoverIdx);
+                ImVec2 ipos=ImGui::GetCursorScreenPos();
+                ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
+                ImGuiID iid=ImGui::GetID((std::string("mcov")+std::to_string(ci.idx)).c_str());
+                ImGui::ItemSize({popW-8,itemH},0);
+                bool clicked=false;
+                if(ImGui::ItemAdd(ibb,iid)){
+                    bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
+                    ImDrawList* idl=ImGui::GetWindowDrawList();
+                    ImU32 ibg;
+                    if(isCur) ibg=IM_COL32(40,60,100,200);
+                    else if(iclicked) ibg=cAct(255);
+                    else if(ihov) ibg=cHov(255);
+                    else ibg=0;
+                    if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
+                    if(isCur){
+                        float dotX=ibb.Min.x+6, dotY=ibb.Min.y+itemH*0.5f;
+                        idl->AddCircleFilled({dotX,dotY},3,IM_COL32(80,220,80,255),6);
+                    }
+                    // 文件名截断
+                    const char* lbl=ci.label.c_str();
+                    ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,lbl);
+                    float maxTxtW=popW-30;
+                    char dispLabel[256];
+                    if(tsz.x<=maxTxtW){ strncpy(dispLabel,lbl,sizeof(dispLabel)-1); dispLabel[sizeof(dispLabel)-1]=0; }
+                    else {
+                        float ellW=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,"...").x;
+                        float avail=maxTxtW-ellW; int len=(int)strlen(lbl); int cutBytes=0;
+                        for(int i=0;i<len;){
+                            unsigned char c=(unsigned char)lbl[i]; int charLen=1;
+                            if(c>=0xF0) charLen=4; else if(c>=0xE0) charLen=3; else if(c>=0xC0) charLen=2;
+                            if(i+charLen>len) break;
+                            char tmp[256]; memcpy(tmp,lbl,i+charLen); tmp[i+charLen]=0;
+                            if(pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,tmp).x>avail) break;
+                            cutBytes=i+charLen; i+=charLen;
+                        }
+                        snprintf(dispLabel,sizeof(dispLabel),"%.*s...",cutBytes,lbl);
+                    }
+                    ImU32 txtCol=isCur?IM_COL32(80,220,80,255):IM_COL32(190,190,200,255);
+                    idl->AddText(pfont,pfs,{ibb.Min.x+16,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},txtCol,dispLabel);
+                    if(iclicked) clicked=true;
+                }
+                return clicked;
+            };
+
+            // ── 无 (使用内嵌fcc.jpg，切歌不切图) ──
+            {
+                bool noneMode = media::musicCoverGetNoneMode();
+                // 找到 fcc.jpg 的索引
+                int fccIdx = -1;
+                for(auto& ci : noneItems) { fccIdx = ci.idx; break; }
+                bool isCur = noneMode || (hasCover && fccIdx >= 0 && fccIdx == curCoverIdx);
+                const char* noneLabel = _("风吹吹");  // app name as cover source
+                ImVec2 ipos=ImGui::GetCursorScreenPos();
+                ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
+                ImGuiID iid=ImGui::GetID("##mcovnone");
+                ImGui::ItemSize({popW-8,itemH},0);
+                if(ImGui::ItemAdd(ibb,iid)){
+                    bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
+                    ImDrawList* idl=ImGui::GetWindowDrawList();
+                    ImU32 ibg;
+                    if(isCur) ibg=IM_COL32(40,60,100,200);
+                    else if(iclicked) ibg=cAct(255);
+                    else if(ihov) ibg=cHov(255);
+                    else ibg=0;
+                    if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
+                    if(isCur){
+                        float dotX=ibb.Min.x+6, dotY=ibb.Min.y+itemH*0.5f;
+                        idl->AddCircleFilled({dotX,dotY},3,IM_COL32(80,220,80,255),6);
+                    }
+                    ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,noneLabel);
+                    ImU32 txtCol=isCur?IM_COL32(80,220,80,255):IM_COL32(190,190,200,255);
+                    idl->AddText(pfont,pfs,{ibb.Min.x+16,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},txtCol,noneLabel);
+                    if(iclicked){
+                        // 启用 none 模式：切歌时始终保持 fcc.jpg
+                        media::musicCoverSetNoneMode(true);
+                        if(fccIdx >= 0) media::musicCoverSelect(fccIdx);
+                        ImGui::CloseCurrentPopup();
+                        setPanelResident(v);
+                    }
+                }
+            }
+
+            // ── 内嵌封面（无header） ──
+            if(!embeddedItems.empty()) {
+                for(auto& ci : embeddedItems) {
+                    if(drawItem(ci)) {
+                        media::musicCoverSetNoneMode(false);
+                        media::musicCoverSelect(ci.idx);
+                        ImGui::CloseCurrentPopup();
+                        setPanelResident(v);
+                    }
+                }
+            }
+
+            // ── 外部图片（无header） ──
+            if(!externalItems.empty()) {
+                for(auto& ci : externalItems) {
+                    if(drawItem(ci)) {
+                        media::musicCoverSetNoneMode(false);
+                        media::musicCoverSelect(ci.idx);
+                        ImGui::CloseCurrentPopup();
+                        setPanelResident(v);
+                    }
+                }
+            }
+
+            // ── 加载... ──
+            {
+                const char* loadLabel = _("加载...");
+                ImVec2 ipos=ImGui::GetCursorScreenPos();
+                ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
+                ImGuiID iid=ImGui::GetID("##mcovload");
+                ImGui::ItemSize({popW-8,itemH},0);
+                if(ImGui::ItemAdd(ibb,iid)){
+                    bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
+                    ImDrawList* idl=ImGui::GetWindowDrawList();
+                    ImU32 ibg=iclicked?cAct(255):(ihov?cHov(255):0);
+                    if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
+                    // 分隔线
+                    idl->AddLine({ibb.Min.x,ibb.Min.y},{ibb.Min.x+popW-8,ibb.Min.y},
+                                 IM_COL32(60,60,70,200),1.0f);
+                    ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,loadLabel);
+                    idl->AddText(pfont,pfs,{ibb.Min.x+(popW-8-tsz.x)*0.5f,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},
+                                 IM_COL32(100,200,255,255),loadLabel);
+                    if(iclicked){
+                        media::musicCoverSetNoneMode(false);
+                        ImGui::CloseCurrentPopup();
+                        setPanelResident(v);
+                        // 延迟到下一帧打开文件对话框（在popup外调用）
+                        s_pendingCoverFileDlg = true;
+                    }
+                }
+            }
+
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(4);
+    }
+
+
     ImGui::End();
     ImGui::PopStyleVar(4);
+
+    // 延迟处理封面文件选择对话框（必须在ImGui frame外调用，避免阻塞渲染）
+    if(s_pendingCoverFileDlg){
+        s_pendingCoverFileDlg = false;
+#ifdef _WIN32
+        OPENFILENAMEA ofn = {};
+        char szFile[MAX_PATH] = "";
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = g_hwnd;
+        ofn.lpstrFile = szFile;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrFilter = "Images\0*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp;*.tif;*.tiff\0All Files\0*.*\0";
+        ofn.nFilterIndex = 1;
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        if(GetOpenFileNameA(&ofn)){
+            media::musicCoverLoadFile(szFile);
+            v.needsUpdate = true;
+            setPanelResident(v);
+        }
+#endif
+    }
 
     if(mouseInTrig){v.needsUpdate=true;s_lastMoveT=v.currentTime;}
 
@@ -1078,7 +1352,7 @@ void renderMusicLyrics() {
         (int)(g_config.lyricsColorB * 0.78f), 150);  // 下一行较暗半透明
     ImU32 shadowCol = IM_COL32(g_config.lyricsShadowR, g_config.lyricsShadowG, g_config.lyricsShadowB, 220);
 
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
 
     // 选择歌词字体（使用配置的FontFamily，nullptr=默认字体）
     ImFont* lyricsFont = getLyricsFont();

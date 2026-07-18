@@ -2,7 +2,9 @@
 // ============================================================================
 // fcc — 字体注册表
 // 后台异步枚举系统字体，主线程增量加载到ImGui
-// 非bitmap字体开启AA
+// 所有字体都用 Bitmap|LightHinting flags：
+// 有内嵌位图strike的字号（如SimSun 12/14/16px）→ FreeType自动用位图（像素点对点，无AA）
+// 无匹配strike的字号 → TrueType轮廓渲染+AA
 // ============================================================================
 #include "imgui.h"
 #include <string>
@@ -23,6 +25,9 @@ extern std::vector<FontFamily> g_fontFamilies;
 
 // 获取当前歌词使用的字体（根据 g_config.lyricsFontFamily）
 ImFont* getLyricsFont();
+
+// 获取当前UI使用的字体（根据 g_config.uiFontName，空=默认字体nullptr）
+ImFont* getUIFont();
 
 // 歌词显示区域的实际高度（动态计算，供窗口裁剪区域使用）
 extern float g_lyricsDisplayHeight;

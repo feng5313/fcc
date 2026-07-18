@@ -45,6 +45,19 @@ public:
     /// 当前标签
     const std::string& label() const;
 
+    /// 跳转到指定索引（用于封面弹出框选择）
+    bool select(int idx);
+
+    /// 获取指定索引项的来源类型 (0=DEFAULT, 1=EMBEDDED, 2=DIRECTORY_FILE)
+    int itemSourceAt(int idx) const;
+
+    /// 获取指定索引项的标签
+    const std::string& itemLabelAt(int idx) const;
+
+    /// 加载外部文件作为封面（添加到列表末尾并选中）
+    /// 返回 false 表示文件无法解码
+    bool loadExternalFile(const std::string& path);
+
     /// 当前是否为 MPV 默认封面（非覆盖项）
     bool isDefault() const { return m_idx == 0; }
 

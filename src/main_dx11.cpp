@@ -44,6 +44,7 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
 #include "imgui_freetype.h"
+
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
 
@@ -548,12 +549,9 @@ int main(int argc, char **argv) {
   ImGuiStyle &style = ImGui::GetStyle();
   style.AntiAliasedLinesUseTex = false;
   io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines;
-  // FreeType：优先使用字体内置bitmap
-  // strikes（新宋体NSimSun有12-16px嵌入式位图），效果最佳
-  // Bitmap=优先内嵌位图，Monochrome=关闭AA，MonoHinting=强对齐网格
-  io.Fonts->FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
-                              ImGuiFreeTypeLoaderFlags_Monochrome |
-                              ImGuiFreeTypeLoaderFlags_MonoHinting;
+  // 注意：不设全局 io.Fonts->FontLoaderFlags，
+  // 因为全局flags会通过OR操作覆盖font_registry.cpp中per-font的flags设置。
+  // bitmap/monochrome flags只在主字体(NSimSun)的per-font config中设置。
   // 主字体：加载第一个可用字体（作为全局默认）
   {
     struct FontEntry { const wchar_t* path; const char* name; int fontNo; };
@@ -567,13 +565,17 @@ int main(int argc, char **argv) {
       if (GetFileAttributesW(fe.path) != INVALID_FILE_ATTRIBUTES) {
         char utf8Path[MAX_PATH];
         WideCharToMultiByte(CP_UTF8, 0, fe.path, -1, utf8Path, MAX_PATH, nullptr, nullptr);
+
+        // 与Windows系统行为一致：始终允许FreeType使用内嵌位图strikes
+        // Bitmap flag → 不设FT_LOAD_NO_BITMAP → FreeType自动在有匹配strike的字号使用位图（像素点对点）
+        //               同时设 FT_SIZE_REQUEST_TYPE_NOMINAL → 位图strike正确匹配
+        // LightHinting → 无位图strike的字号用轮廓渲染+AA
         ImFontConfig cfg;
         cfg.OversampleH = 1;
         cfg.OversampleV = 1;
         cfg.FontNo = fe.fontNo;
         cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
-                              ImGuiFreeTypeLoaderFlags_Monochrome |
-                              ImGuiFreeTypeLoaderFlags_MonoHinting;
+                              ImGuiFreeTypeLoaderFlags_LightHinting;
         io.Fonts->AddFontFromFileTTF(
             utf8Path, 0.0f, &cfg,
             io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
@@ -586,7 +588,7 @@ int main(int argc, char **argv) {
   }
   // 启动后台异步扫描系统字体（供歌词等功能选用）
   startFontScan();
-  style.FontSizeBase = 15.0f;
+  style.FontSizeBase = (float)g_config.uiFontSize;
   dbgPrint("[字体] FontLoaderName=%s FontLoaderFlags=0x%x\n",
            io.Fonts->FontLoaderName ? io.Fonts->FontLoaderName : "NULL",
            io.Fonts->FontLoaderFlags);

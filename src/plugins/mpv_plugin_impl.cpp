@@ -21,6 +21,7 @@ static MusicCover s_coverBrowser;
 static MusicLyrics s_lyrics;
 static VideoPluginHandle* s_activeHandle = nullptr;
 static bool s_coverOverrideActive = false;
+static bool s_coverForceNone = false;
 static const FccHostApi* s_hostApi = nullptr;
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
@@ -313,6 +314,35 @@ bool vp_music_cover_raw_data(VideoPluginHandle* h, const uint8_t** outData, int*
         return s_coverBrowser.getRawData(outData, outSize);
     } catch(...) { return false; }
 }
+void vp_music_cover_select(VideoPluginHandle* h, int idx) {
+    try { s_coverBrowser.select(idx); }
+    catch(...) {}
+}
+int vp_music_cover_item_source(VideoPluginHandle* h, int idx) {
+    try { return s_coverBrowser.itemSourceAt(idx); }
+    catch(...) { return 0; }
+}
+void vp_music_cover_item_label(VideoPluginHandle* h, int idx, char* buf, int buf_sz) {
+    if (!buf || buf_sz <= 0) return;
+    try {
+        auto& s = s_coverBrowser.itemLabelAt(idx);
+        strncpy(buf, s.c_str(), buf_sz-1); buf[buf_sz-1]=0;
+    } catch(...) { buf[0]=0; }
+}
+bool vp_music_cover_load_file(VideoPluginHandle* h, const char* path) {
+    if (!path) return false;
+    try { return s_coverBrowser.loadExternalFile(path); }
+    catch(...) { return false; }
+}
+void vp_music_cover_set_none_mode(VideoPluginHandle* h, bool enabled) {
+    s_coverForceNone = enabled;
+    // Persist to config
+    if (s_hostApi && s_hostApi->config_set_bool)
+        s_hostApi->config_set_bool("musicCoverForceNone", enabled);
+}
+bool vp_music_cover_get_none_mode(VideoPluginHandle* h) {
+    return s_coverForceNone;
+}
 
 // ---- Music lyrics ----
 bool vp_music_lyrics_build(VideoPluginHandle* h, const char* musicPath) {
@@ -596,6 +626,10 @@ static void handleMusicDoubleClick() {
 static bool std_plugin_init(const FccHostApi* host) {
     s_hostApi = host;
 
+    // Restore persisted cover "none" mode
+    if (host && host->config_get_bool)
+        s_coverForceNone = host->config_get_bool("musicCoverForceNone");
+
     // Register plugin keybind actions for music cover navigation
     if (host && host->keybind_register_action && host->keybind_register_binding) {
         // Cover navigation callback
@@ -697,7 +731,17 @@ static void std_plugin_update(double curTime) {
 
     // 切歌后恢复用户上次查看的封面
     if ((pathChanged || buildChanged) && !curMusicPath.empty() && curCount > 1) {
-        if (s_hostApi->get_music_cover_label) {
+        if (s_coverForceNone) {
+            // "无"模式：切歌时始终选中 fcc.jpg，不恢复上次封面
+            if (s_coverBrowser.navigateToLabel("fcc.jpg")) {
+                pluginLog("[封面] none模式: 切歌选中 fcc.jpg\n");
+                curIdx = s_coverBrowser.index();
+                curLabel = s_coverBrowser.label();
+                needUpdate = true;
+                if (s_hostApi->sync_music_overlay)
+                    s_hostApi->sync_music_overlay();
+            }
+        } else if (s_hostApi->get_music_cover_label) {
             char savedLabel[256];
             bool found = s_hostApi->get_music_cover_label(curMusicPath.c_str(), savedLabel, sizeof(savedLabel));
             pluginLog("[封面] 恢复检查: pathChg=%d buildChg=%d path='%s' found=%d label='%s'\n",

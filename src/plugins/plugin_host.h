@@ -139,6 +139,12 @@ public:
         bool   (*music_cover_source_path)(VideoPluginHandle*, char*, int);
         void   (*music_cover_reset)(VideoPluginHandle*);
         bool   (*music_cover_raw_data)(VideoPluginHandle*, const uint8_t**, int*);
+        void   (*music_cover_select)(VideoPluginHandle*, int);
+        int    (*music_cover_item_source)(VideoPluginHandle*, int);
+        void   (*music_cover_item_label)(VideoPluginHandle*, int, char*, int);
+        bool   (*music_cover_load_file)(VideoPluginHandle*, const char*);
+        void   (*music_cover_set_none_mode)(VideoPluginHandle*, bool);
+        bool   (*music_cover_get_none_mode)(VideoPluginHandle*);
         // Music lyrics
         bool   (*music_lyrics_build)(VideoPluginHandle*, const char*);
         bool   (*music_lyrics_has)(VideoPluginHandle*);

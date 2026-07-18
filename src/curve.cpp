@@ -765,23 +765,64 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
   }
 }
 
+// 仅从 .fcc.json 加载当前图片的 undo/redo
+void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
+  if (imagePath.empty())
+    return;
+  std::string jsonPath = getFccJsonPath(imagePath);
+  std::string fname = getFilename(imagePath);
+  std::string dir = getDir(imagePath);
+
+#ifdef _WIN32
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+  std::wstring wpath(wlen - 1, 0);
+  MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+  std::ifstream f(wpath);
+#else
+  std::ifstream f(jsonPath);
+#endif
+  if (!f)
+    return;
+
+  json root;
+  try {
+    f >> root;
+  } catch (...) {
+    return;
+  }
+  if (!root.is_object() || !root.contains("images"))
+    return;
+  const auto &images = root["images"];
+  if (!images.is_object() || !images.contains(fname))
+    return;
+  const auto &imgObj = images[fname];
+  if (!imgObj.is_object())
+    return;
+
+  if (imgObj.contains("undo") && imgObj["undo"].is_array()) {
+    for (const auto &snap : imgObj["undo"])
+      undoStack.push_back(curvesFromJsonObj(snap));
+  }
+  if (imgObj.contains("redo") && imgObj["redo"].is_array()) {
+    for (const auto &snap : imgObj["redo"])
+      redoStack.push_back(curvesFromJsonObj(snap));
+  }
+  dbgPrint("[Overlay] loadUndoRedoFromJson: undo=%zu redo=%zu for %s\n",
+           undoStack.size(), redoStack.size(), fname.c_str());
+}
+
 // 元数据序列化 (单张图片) — 使用 nlohmann/json
 // ============================================================================
 
 static std::string serializeSingleImage(
     int rotation, bool hasRotation, const std::vector<BezierCurve> *curves,
-    const std::vector<std::vector<BezierCurve>> *undoHist = nullptr,
-    const std::vector<std::vector<BezierCurve>> *redoHist = nullptr,
     const PhysicsParams *physics = nullptr) {
   json obj = json::object();
   if (hasRotation)
     obj["rotation"] = rotation;
   if (curves && !curves->empty())
     obj["curves"] = curvesToJsonObj(*curves);
-  if (undoHist && !undoHist->empty())
-    obj["undo"] = historyToJsonObj(*undoHist);
-  if (redoHist && !redoHist->empty())
-    obj["redo"] = historyToJsonObj(*redoHist);
+  // 注意: undo/redo 不写入图片元数据, 仅持久化到 .fcc.json
   if (physics && physics->active) {
     json p;
     p["active"] = true;
@@ -820,6 +861,7 @@ static std::string serializeSingleImage(
 }
 
 // 解析单张图片的元数据JSON
+// outUndo/outRedo 保留用于检测并迁移旧版元数据中的 undo/redo
 static bool
 parseSingleImageMeta(const std::string &content, int &outRotation,
                      bool &outHasRotation, std::vector<BezierCurve> &outCurves,
@@ -907,8 +949,9 @@ void OverlayState::save(const std::string &imagePath) const {
   if (imagePath.empty())
     return;
 
-  // 内嵌封面(overlay key含'#'): 文件路径不存在，直接使用 .fcc.json
-  bool isEmbeddedKey = imagePath.find('#') != std::string::npos;
+  // 内嵌封面(overlay key含'#'或embedded://协议): 文件路径不存在，直接使用 .fcc.json
+  bool isEmbeddedKey = imagePath.find('#') != std::string::npos ||
+                       imagePath.find("embedded://") == 0;
   if (isEmbeddedKey) {
     saveToJson(imagePath);
     return;
@@ -944,14 +987,14 @@ void OverlayState::save(const std::string &imagePath) const {
       physicsPtr = &pit->second;
 
     std::string json =
-        serializeSingleImage(rotation, hasRotation, curvesPtr,
-                             imagePath == currentImage ? &undoStack : nullptr,
-                             imagePath == currentImage ? &redoStack : nullptr,
-                             physicsPtr);
+        serializeSingleImage(rotation, hasRotation, curvesPtr, physicsPtr);
     if (!image_meta::writeMeta(imagePath, json)) {
       dbgPrint("[元数据] 写入失败, 回退到 .fcc.json: %s\n", imagePath.c_str());
       // 清除图片中残留的旧元数据，避免下次load读到过期数据
       image_meta::writeMeta(imagePath, "{}");
+      saveToJson(imagePath);
+    } else {
+      // 元数据写入成功后, 仍需保存 undo/redo 到 .fcc.json
       saveToJson(imagePath);
     }
   } else {
@@ -970,7 +1013,9 @@ void OverlayState::load(const std::string &imagePath) {
   undoStack.clear();
   redoStack.clear();
 
-  // 检查是否为内嵌封面 (overlay key含'#', 如 musicPath#CoverLabel 或 dir/#fcc.jpg)
+  // 检查是否为内嵌封面:
+  //   overlay key含'#', 如 musicPath#CoverLabel 或 dir/#fcc.jpg
+  //   或 embedded:// 协议路径, 如 embedded://fcc.jpg (无参数启动)
   bool isEmbedded = false;
   std::string embeddedLabel;
   {
@@ -978,6 +1023,13 @@ void OverlayState::load(const std::string &imagePath) {
     if (pos != std::string::npos) {
       isEmbedded = true;
       embeddedLabel = imagePath.substr(pos + 1);
+    }
+    // embedded:// 协议路径 (无参数启动时的内嵌显示)
+    static const std::string EMBEDDED_PROTO = "embedded://";
+    if (!isEmbedded && imagePath.size() > EMBEDDED_PROTO.size() &&
+        imagePath.compare(0, EMBEDDED_PROTO.size(), EMBEDDED_PROTO) == 0) {
+      isEmbedded = true;
+      embeddedLabel = imagePath.substr(EMBEDDED_PROTO.size());
     }
   }
 
@@ -1004,7 +1056,14 @@ void OverlayState::load(const std::string &imagePath) {
         try { jf >> jroot; } catch(...) {}
         if (jroot.is_object() && jroot.contains("images") && jroot["images"].is_object()) {
           // fname 形如 "Cover 1" 或 "#fcc.jpg"
-          hasJsonData = jroot["images"].contains(fname);
+          // 只有当 .fcc.json 中实际包含线框相关数据时才认为"有用户编辑"
+          // music_cover_label 只是辅助信息，不应阻止从内嵌元数据读取出厂默认线框
+          auto it = jroot["images"].find(fname);
+          if (it != jroot["images"].end() && it->is_object()) {
+            hasJsonData = it->contains("curves") || it->contains("rotation") ||
+                          it->contains("physics") || it->contains("undo") ||
+                          it->contains("redo");
+          }
         }
       }
     }
@@ -1040,17 +1099,16 @@ void OverlayState::load(const std::string &imagePath) {
         int rotation = 0;
         bool hasRotation = false;
         std::vector<BezierCurve> curves;
-        std::vector<std::vector<BezierCurve>> undoHist, redoHist;
         PhysicsParams loadedPhysics;
         ensurePhysicsDefaults();
         loadedPhysics = s_physicsDefaults;
-        if (parseSingleImageMeta(meta, rotation, hasRotation, curves, &undoHist,
-                                 &redoHist, &loadedPhysics)) {
-          bool hasData = hasRotation || !curves.empty() || !undoHist.empty() ||
-                         !redoHist.empty() || loadedPhysics.active;
+        if (parseSingleImageMeta(meta, rotation, hasRotation, curves, nullptr,
+                                 nullptr, &loadedPhysics)) {
+          bool hasData = hasRotation || !curves.empty() ||
+                         loadedPhysics.active;
           if (hasData) {
-            dbgPrint("[元数据] 内嵌封面'%s': 从元数据加载成功 (curves=%zu undo=%zu)\n",
-                     embeddedLabel.c_str(), curves.size(), undoHist.size());
+            dbgPrint("[元数据] 内嵌封面'%s': 从元数据加载成功 (curves=%zu)\n",
+                     embeddedLabel.c_str(), curves.size());
             if (hasRotation && rotations) {
               (*rotations)[imagePath] = rotation;
               std::string rawKey = imagePath;
@@ -1062,8 +1120,8 @@ void OverlayState::load(const std::string &imagePath) {
             if (!curves.empty()) {
               imageCurves[imagePath] = std::move(curves);
             }
-            undoStack = std::move(undoHist);
-            redoStack = std::move(redoHist);
+            // undo/redo 不从内嵌元数据加载, 而是从 .fcc.json 加载
+            loadUndoRedoFromJson(imagePath);
             if (loadedPhysics.active)
               imagePhysics[imagePath] = loadedPhysics;
             return;
@@ -1076,14 +1134,15 @@ void OverlayState::load(const std::string &imagePath) {
     return;
   }
 
-  // 1b. 普通文件: 尝试从图片元数据读取
+  // 1b. 普通文件: 尝试从图片元数据读取 (curves/rotation/physics)
+  //     undo/redo 不从元数据读取, 而是从 .fcc.json 读取
   if (image_meta::supportsMetadata(imagePath)) {
     std::string meta = image_meta::readMeta(imagePath);
     if (!meta.empty()) {
       int rotation = 0;
       bool hasRotation = false;
       std::vector<BezierCurve> curves;
-      std::vector<std::vector<BezierCurve>> undoHist, redoHist;
+      std::vector<std::vector<BezierCurve>> undoHist, redoHist; // 仅用于迁移检测
       PhysicsParams loadedPhysics;
       ensurePhysicsDefaults();
       loadedPhysics = s_physicsDefaults;
@@ -1106,8 +1165,44 @@ void OverlayState::load(const std::string &imagePath) {
           }
           if (loadedPhysics.active)
             imagePhysics[imagePath] = loadedPhysics;
-          undoStack = std::move(undoHist);
-          redoStack = std::move(redoHist);
+
+          // undo/redo 从 .fcc.json 加载
+          loadUndoRedoFromJson(imagePath);
+
+          // 迁移: 如果元数据中有旧版 undo/redo, 转移到 .fcc.json 并清理元数据
+          if (!undoHist.empty() || !redoHist.empty()) {
+            dbgPrint("[元数据] 检测到旧版 undo/redo, 正在迁移到 .fcc.json\n");
+            // 如果 .fcc.json 没有数据, 使用元数据中的旧版 undo/redo
+            if (undoStack.empty() && !undoHist.empty())
+              undoStack = std::move(undoHist);
+            if (redoStack.empty() && !redoHist.empty())
+              redoStack = std::move(redoHist);
+            // 持久化 undo/redo 到 .fcc.json
+            saveToJson(imagePath);
+            // 重新写入元数据(不含 undo/redo), 清理旧数据
+            int rot = 0;
+            bool hasRot = false;
+            if (rotations) {
+              auto rit = rotations->find(imagePath);
+              if (rit != rotations->end()) {
+                rot = rit->second;
+                hasRot = true;
+              }
+            }
+            const std::vector<BezierCurve> *curvesPtr = nullptr;
+            auto cit = imageCurves.find(imagePath);
+            if (cit != imageCurves.end() && !cit->second.empty())
+              curvesPtr = &cit->second;
+            const PhysicsParams *physicsPtr = nullptr;
+            auto pit = imagePhysics.find(imagePath);
+            if (pit != imagePhysics.end() && pit->second.active)
+              physicsPtr = &pit->second;
+            std::string cleanMeta =
+                serializeSingleImage(rot, hasRot, curvesPtr, physicsPtr);
+            image_meta::writeMeta(imagePath, cleanMeta);
+            dbgPrint("[元数据] 已清理元数据中的 undo/redo\n");
+          }
+
           return;
         }
         // 元数据无数据，继续尝试 .fcc.json
