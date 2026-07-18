@@ -33,6 +33,9 @@
 // 粒子系统
 #include "particle/particle_demo.h"
 
+// 内嵌图片数据 (res/fcc.jpg)
+#include "fcc_jpg.h"
+
 #ifdef _WIN32
 #include "platform_win32.h"
 #endif
@@ -113,9 +116,9 @@ int main(int argc, char **argv) {
   std::string shotOut;
 
   if (argc < 2) {
-    dbgPrint("用法: fcc [--debug] [--auto-test] [--test-all] [--shot "
-             "<输出.png>] <图片路径 | 目录>\n");
-    return 1;
+    // 无参数运行: 使用内嵌fcc.jpg
+    dbgPrint("[fcc] 无参数运行，加载内嵌图片\n");
+    pathArg = "__embedded__";
   }
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--debug") == 0)
@@ -138,8 +141,9 @@ int main(int argc, char **argv) {
       pathArg = argv[i];
   }
   if (pathArg.empty()) {
-    dbgPrint("未指定路径\n");
-    return 1;
+    // 无路径参数(如仅--debug): 使用内嵌fcc.jpg
+    dbgPrint("[fcc] 未指定路径，加载内嵌图片\n");
+    pathArg = "__embedded__";
   }
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);
@@ -167,7 +171,25 @@ int main(int argc, char **argv) {
     configPathStr = configPath.string();
   }
 
-  // 音乐文件：设置独占模式（不添加图???视频到列表）
+  // ---- 内嵌图片: 无参数运行时加载 fcc.jpg ----
+  if (pathArg == "__embedded__") {
+    // 写入临时文件
+    char tmpDir[MAX_PATH];
+    GetTempPathA(MAX_PATH, tmpDir);
+    std::string embeddedPath = std::string(tmpDir) + "fcc_embedded.jpg";
+    FILE* f = fopen(embeddedPath.c_str(), "wb");
+    if (f) {
+      fwrite(fcc_jpg_data, 1, fcc_jpg_size, f);
+      fclose(f);
+      pathArg = embeddedPath;
+      dbgPrint("[fcc] 内嵌图片写入: %s (%zu bytes)\n", embeddedPath.c_str(), fcc_jpg_size);
+    } else {
+      dbgPrint("[fcc] 无法写入临时文件\n");
+      return 1;
+    }
+  }
+
+  // 音乐文件：设置独占模式（不添加图片/视频到列表）
   bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
   ImageList::setMusicOnly(inputIsMusic);
   ImageList::setIncludeMusic(inputIsMusic);
