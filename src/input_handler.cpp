@@ -823,7 +823,7 @@ static void processKeyboard(double curTime) {
   if (GetForegroundWindow() != g_hwnd) {
     // 驻留模式（含音乐模式）：窗口在后台时不响应任何退出键
     // 避免用户在其他应用中按ESC/Q/Enter时意外关闭fcc（如关闭浏览器弹窗、游戏ESC等）
-    if (!v.residentMode) {
+    if (!v.residentMode && !g_noExit) {
       if (escNow && !g_escWasDownGlobal) {
         dbgPrint("[退出] 非前台ESC触发退出\n");
         v.shouldExit = true;
@@ -839,17 +839,19 @@ static void processKeyboard(double curTime) {
 
   // 退出键（使用全局边缘触发状态，防止设置关闭后重复触发）
   // 此时已确保：设置未打开、输入焦点在fcc窗口上
-  if (escNow && !g_escWasDownGlobal) {
-    dbgPrint("[退出] ESC触发退出\n");
-    v.shouldExit = true;
-  }
-  if (enterNow && !g_enterWasDownGlobal) {
-    dbgPrint("[退出] Enter触发退出\n");
-    v.shouldExit = true;
-  }
-  if (qNow && !g_keyWasDown[81]) {
-    dbgPrint("[退出] Q键触发退出\n");
-    v.shouldExit = true;
+  if (!g_noExit) {
+    if (escNow && !g_escWasDownGlobal) {
+      dbgPrint("[退出] ESC触发退出\n");
+      v.shouldExit = true;
+    }
+    if (enterNow && !g_enterWasDownGlobal) {
+      dbgPrint("[退出] Enter触发退出\n");
+      v.shouldExit = true;
+    }
+    if (qNow && !g_keyWasDown[81]) {
+      dbgPrint("[退出] Q键触发退出\n");
+      v.shouldExit = true;
+    }
   }
   g_escWasDownGlobal = escNow;
   g_enterWasDownGlobal = enterNow;

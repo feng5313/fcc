@@ -628,11 +628,6 @@ int main(int argc, char **argv) {
       // runDragTest(curTime);
       // runTestAll(curTime);
 
-    // 更新窗口命中区域（控制鼠标穿透）
-#ifdef _WIN32
-    updateWindowHitRegion();
-#endif
-
     // 呈现
 #ifdef _WIN32
     s_frameCount++;

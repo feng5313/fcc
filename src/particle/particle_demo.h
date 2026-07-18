@@ -99,8 +99,6 @@ private:
     bool pixelCollision_ = true;
     Scope scope_ = Scope::FullScreen; // 粒子显示范围：全屏 or 图片区域
     bool followImage_ = true;          // 面板跟随图片
-    float panelOffsetX_ = 20.0f;       // 面板相对图片边缘的水平偏移
-    float panelOffsetY_ = 0.0f;        // 面板相对图片中心的垂直偏移
 
     // 单粒子类型实时参数 (用于UI调节)
     int selectedType_ = 0;          // 当前选中的粒子类型 (0-13)
