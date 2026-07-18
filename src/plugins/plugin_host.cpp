@@ -166,26 +166,28 @@ static bool cb_config_get_bool(const char* key) {
     return false;
 }
 static void cb_config_set_float(const char* key, float val) {
-    if (strcmp(key, "airwaveVolume") == 0) g_config.airwaveVolume = val;
-    else if (strcmp(key, "airwaveDuration") == 0) g_config.airwaveDuration = val;
-    else if (strcmp(key, "airwaveWavelength") == 0) g_config.airwaveWavelength = val;
-    else if (strcmp(key, "airwaveFrequency") == 0) g_config.airwaveFrequency = val;
-    else if (strcmp(key, "airwaveBeatMult") == 0) g_config.airwaveBeatMult = val;
-    else if (strcmp(key, "airwaveClimaxMult") == 0) g_config.airwaveClimaxMult = val;
-    else if (strcmp(key, "airwaveBassMult") == 0) g_config.airwaveBassMult = val;
-    else if (strcmp(key, "airwaveIdleMult") == 0) g_config.airwaveIdleMult = val;
-    if (!s_configPath.empty()) g_config.save(s_configPath);
+    bool changed = false;
+    if (strcmp(key, "airwaveVolume") == 0) { g_config.airwaveVolume = val; changed = true; }
+    else if (strcmp(key, "airwaveDuration") == 0) { g_config.airwaveDuration = val; changed = true; }
+    else if (strcmp(key, "airwaveWavelength") == 0) { g_config.airwaveWavelength = val; changed = true; }
+    else if (strcmp(key, "airwaveFrequency") == 0) { g_config.airwaveFrequency = val; changed = true; }
+    else if (strcmp(key, "airwaveBeatMult") == 0) { g_config.airwaveBeatMult = val; changed = true; }
+    else if (strcmp(key, "airwaveClimaxMult") == 0) { g_config.airwaveClimaxMult = val; changed = true; }
+    else if (strcmp(key, "airwaveBassMult") == 0) { g_config.airwaveBassMult = val; changed = true; }
+    else if (strcmp(key, "airwaveIdleMult") == 0) { g_config.airwaveIdleMult = val; changed = true; }
+    if (changed && !s_configPath.empty()) g_config.save(s_configPath);
 }
 static void cb_config_set_int(const char* key, int val) {
 }
 
 static void cb_config_set_bool(const char* key, bool val) {
+    bool changed = false;
     if (strcmp(key, "musicCoverForceNone") == 0) {
-        g_config.musicCoverForceNone = val;
+        g_config.musicCoverForceNone = val; changed = true;
     } else if (strcmp(key, "airwaveEnabled") == 0) {
-        g_config.airwaveEnabled = val;
+        g_config.airwaveEnabled = val; changed = true;
     }
-    if (!s_configPath.empty())
+    if (changed && !s_configPath.empty())
         g_config.save(s_configPath);
 }
 
