@@ -165,6 +165,16 @@ static json configToJson() {
   j["wind"]["direction"] = g_config.windDirection;
   j["wind"]["wavelength"] = g_config.windWavelength;
   j["wind"]["frequency"] = g_config.windFrequency;
+  // AirWave
+  j["airwave"]["enabled"] = g_config.airwaveEnabled;
+  j["airwave"]["volume"] = g_config.airwaveVolume;
+  j["airwave"]["duration"] = g_config.airwaveDuration;
+  j["airwave"]["wavelength"] = g_config.airwaveWavelength;
+  j["airwave"]["frequency"] = g_config.airwaveFrequency;
+  j["airwave"]["beat_mult"] = g_config.airwaveBeatMult;
+  j["airwave"]["climax_mult"] = g_config.airwaveClimaxMult;
+  j["airwave"]["bass_mult"] = g_config.airwaveBassMult;
+  j["airwave"]["idle_mult"] = g_config.airwaveIdleMult;
   // Plugins
   j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
   j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
@@ -355,6 +365,16 @@ static void jsonToConfig(const json &j) {
   g_config.windDirection = get("wind", "direction", g_config.windDirection);
   g_config.windWavelength = get("wind", "wavelength", g_config.windWavelength);
   g_config.windFrequency = get("wind", "frequency", g_config.windFrequency);
+  // AirWave
+  g_config.airwaveEnabled = get("airwave", "enabled", g_config.airwaveEnabled);
+  g_config.airwaveVolume = get("airwave", "volume", g_config.airwaveVolume);
+  g_config.airwaveDuration = get("airwave", "duration", g_config.airwaveDuration);
+  g_config.airwaveWavelength = get("airwave", "wavelength", g_config.airwaveWavelength);
+  g_config.airwaveFrequency = get("airwave", "frequency", g_config.airwaveFrequency);
+  g_config.airwaveBeatMult = get("airwave", "beat_mult", g_config.airwaveBeatMult);
+  g_config.airwaveClimaxMult = get("airwave", "climax_mult", g_config.airwaveClimaxMult);
+  g_config.airwaveBassMult = get("airwave", "bass_mult", g_config.airwaveBassMult);
+  g_config.airwaveIdleMult = get("airwave", "idle_mult", g_config.airwaveIdleMult);
   // Plugins
   g_config.opencvPluginEnabled =
       get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);
