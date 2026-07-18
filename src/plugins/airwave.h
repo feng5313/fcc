@@ -89,6 +89,12 @@ public:
     
     // 设置基础微风力度 (来自 config windForceMax × forceFactor)
     void setBaseWindForce(float force) { m_baseWindForce = force; }
+    
+    // 设置声浪总体参数
+    void setVolume(float vol) { m_volume = vol; }
+    void setDuration(float dur) { m_duration = dur; }
+    void setWavelength(float wl) { m_wavelength = wl; }
+    void setFrequency(float freq) { m_frequency = freq; }
 
     // 获取当前分析结果 (供 UI 显示)
     AnalysisResult getAnalysis() const;
@@ -190,6 +196,10 @@ private:
     float m_bassMult = 200.0f;
     float m_idleMult = 2.0f;
     float m_baseWindForce = 0.3f; // 默认微风力度
+    float m_volume = 0.2f;        // 整体声浪力度系数
+    float m_duration = 0.5f;      // 声浪持续时间(秒)
+    float m_wavelength = 0.4f;    // 气浪波纹波长(米)
+    float m_frequency = 2.0f;     // 气浪波纹频率(Hz)
 
     // 方向 (随机化)
     float m_dirX = 1.0f;

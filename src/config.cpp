@@ -253,18 +253,26 @@ void FccConfig::load(const std::string &path) {
       windWavelength = std::max(0.001f, (float)std::atof(val.c_str()));
     else if (match("wind_frequency") || match("windfrequency"))
       windFrequency = std::max(0.0f, (float)std::atof(val.c_str()));
-    // 气浪 (AirWave)
-    else if (match("airwave_enabled") || match("airwaveenabled"))
-      airwaveEnabled = (toLower(val) == "true" || val == "1");
-    else if (match("airwave_beat_mult") || match("airwavebeatmult"))
-      airwaveBeatMult = std::max(0.0f, (float)std::atof(val.c_str()));
-    else if (match("airwave_climax_mult") || match("airwaveclimaxmult"))
-      airwaveClimaxMult = std::max(0.0f, (float)std::atof(val.c_str()));
-    else if (match("airwave_bass_mult") || match("airwavebassmult"))
-      airwaveBassMult = std::max(0.0f, (float)std::atof(val.c_str()));
-    else if (match("airwave_idle_mult") || match("airwaveidlemult"))
-      airwaveIdleMult = std::max(0.0f, (float)std::atof(val.c_str()));
-    else if (match("jpeg_quality") || match("jpegquality"))
+    // 气浪 (AirWave) — 独立 if 避免嵌套过深 (MSVC C1061)
+    if (match("airwave_enabled") || match("airwaveenabled"))
+      { airwaveEnabled = (toLower(val) == "true" || val == "1"); return; }
+    if (match("airwave_volume") || match("airwavevolume"))
+      { airwaveVolume = std::max(0.0f, (float)std::atof(val.c_str())); return; }
+    if (match("airwave_duration") || match("airwaveduration"))
+      { airwaveDuration = std::max(0.01f, (float)std::atof(val.c_str())); return; }
+    if (match("airwave_wavelength") || match("airwavewavelength"))
+      { airwaveWavelength = std::max(0.001f, (float)std::atof(val.c_str())); return; }
+    if (match("airwave_frequency") || match("airwavefrequency"))
+      { airwaveFrequency = std::max(0.0f, (float)std::atof(val.c_str())); return; }
+    if (match("airwave_beat_mult") || match("airwavebeatmult"))
+      { airwaveBeatMult = std::max(0.0f, (float)std::atof(val.c_str())); return; }
+    if (match("airwave_climax_mult") || match("airwaveclimaxmult"))
+      { airwaveClimaxMult = std::max(0.0f, (float)std::atof(val.c_str())); return; }
+    if (match("airwave_bass_mult") || match("airwavebassmult"))
+      { airwaveBassMult = std::max(0.0f, (float)std::atof(val.c_str())); return; }
+    if (match("airwave_idle_mult") || match("airwaveidlemult"))
+      { airwaveIdleMult = std::max(0.0f, (float)std::atof(val.c_str())); return; }
+    if (match("jpeg_quality") || match("jpegquality"))
       jpegQuality = std::clamp(std::atoi(val.c_str()), 1, 100);
     else if (match("video_panel_height") || match("videopanelheight"))
       videoPanelHeight = std::clamp(std::atoi(val.c_str()), 24, 200);
@@ -413,6 +421,10 @@ void FccConfig::save(const std::string &path) const {
   file << "wind_wavelength = " << windWavelength << "\n";
   file << "wind_frequency = " << windFrequency << "\n";
   file << "airwave_enabled = " << (airwaveEnabled ? "true" : "false") << "\n";
+  file << "airwave_volume = " << airwaveVolume << "\n";
+  file << "airwave_duration = " << airwaveDuration << "\n";
+  file << "airwave_wavelength = " << airwaveWavelength << "\n";
+  file << "airwave_frequency = " << airwaveFrequency << "\n";
   file << "airwave_beat_mult = " << airwaveBeatMult << "\n";
   file << "airwave_climax_mult = " << airwaveClimaxMult << "\n";
   file << "airwave_bass_mult = " << airwaveBassMult << "\n";

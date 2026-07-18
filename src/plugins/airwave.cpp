@@ -531,27 +531,21 @@ void AirWaveSystem::computeIntensity(float dt) {
     // 更新能量历史
     m_historyIdx = (m_historyIdx + 1) % HISTORY_SIZE;
     m_bassHistory[m_historyIdx] = m_analysis.bassEnergy;
-    m_energyHistory[m_historyIdx] = m_analysis.totalEnergy;
+    m_energyHistory[m_historyIdx] = m_analysis.bassEnergy; // 节拍检测只用bass, 不用totalEnergy
 
-    // 历史均值
-    float bassSum = 0, energySum = 0;
-    for (int i = 0; i < HISTORY_SIZE; i++) {
-        bassSum += m_bassHistory[i];
-        energySum += m_energyHistory[i];
-    }
+    // 历史均值 (仅基于bass, 人声主要在中频, 这样节拍检测不受人声干扰)
+    float bassSum = 0;
+    for (int i = 0; i < HISTORY_SIZE; i++) bassSum += m_bassHistory[i];
     m_bassAvg = bassSum / HISTORY_SIZE;
-    m_energyAvg = energySum / HISTORY_SIZE;
 
-    // 能量变化率
+    // 能量变化率 (仅bass)
     m_analysis.bassDerivative = m_analysis.bassEnergy - m_bassPrev;
-    m_analysis.energyDerivative = m_analysis.totalEnergy - m_energyPrev;
     m_bassPrev = m_analysis.bassEnergy;
-    m_energyPrev = m_analysis.totalEnergy;
 
-    // 高潮检测: 持续高能量
-    float energyRatio = (m_energyAvg > 1e-10f) ?
-                        (m_analysis.totalEnergy / (m_energyAvg + 1e-10f)) : 0;
-    if (energyRatio > 1.5f && m_analysis.totalEnergy > m_energyAvg * 1.3f) {
+    // 高潮检测: 持续高bass能量 (不是总能量, 避免人声导致误判)
+    float bassRatio = (m_bassAvg > 1e-10f) ?
+                      (m_analysis.bassEnergy / (m_bassAvg + 1e-10f)) : 0;
+    if (bassRatio > 1.3f) {
         m_climaxEnergy = std::min(m_climaxEnergy + dt * 2.0f, 3.0f);
     } else {
         m_climaxEnergy = std::max(m_climaxEnergy - dt * 0.5f, 0.0f);
@@ -562,9 +556,7 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_beatCooldown = std::max(m_beatCooldown - dt, 0.0f);
     m_bassBurstCooldown = std::max(m_bassBurstCooldown - dt, 0.0f);
 
-    // 节拍检测
-    float bassRatio = (m_bassAvg > 1e-10f) ?
-                      (m_analysis.bassEnergy / (m_bassAvg + 1e-10f)) : 0;
+    // 节拍检测: bass能量显著高于历史均值且导数为正
     m_analysis.beatFlag = 0;
     m_analysis.bassBurstFlag = 0;
 
@@ -592,10 +584,8 @@ void AirWaveSystem::computeIntensity(float dt) {
         m_currentMult = m_idleMult;
     }
 
-    // UI 强度
-    float bassNorm = std::min(m_analysis.bassEnergy / (m_bassAvg + 1e-6f), 3.0f) / 3.0f;
-    float totalNorm = std::min(m_analysis.totalEnergy / (m_energyAvg + 1e-6f), 3.0f) / 3.0f;
-    m_analysis.intensity = std::clamp(bassNorm * 0.6f + totalNorm * 0.4f, 0.0f, 1.0f);
+    // UI 强度 (仅基于bass)
+    m_analysis.intensity = std::clamp(bassRatio / 3.0f, 0.0f, 1.0f);
 }
 
 void AirWaveSystem::applyForces(float dt) {
@@ -614,18 +604,20 @@ void AirWaveSystem::applyForces(float dt) {
         m_dirY = cosf(baseAngle) * 0.3f;
     }
 
-    // 计算目标力度
-    float forceMag = m_baseWindForce * m_currentMult;
+    // 计算目标力度: baseWindForce × 事件倍率 × 整体系数(volume)
+    float forceMag = m_baseWindForce * m_currentMult * m_volume;
     m_forceTargetX = m_dirX * forceMag;
     m_forceTargetY = m_dirY * forceMag;
 
-    // 非对称平滑
-    float attackRate, decayRate;
+    // 非对称平滑: attack 快速响应, decay 由 m_duration 控制
+    // decayRate = 1/duration, duration 越大衰减越慢, 持续越久
+    float decayRate = 1.0f / m_duration;
+    float attackRate;
     switch (m_currentEvent) {
-        case EventType::BassBurst:  attackRate = 25.0f; decayRate = 3.0f;  break;
-        case EventType::Climax:     attackRate = 15.0f; decayRate = 2.0f;  break;
-        case EventType::Beat:       attackRate = 20.0f; decayRate = 4.0f;  break;
-        default:                    attackRate = 8.0f;  decayRate = 8.0f;  break;
+        case EventType::BassBurst:  attackRate = 30.0f; break;
+        case EventType::Climax:     attackRate = 15.0f; break;
+        case EventType::Beat:       attackRate = 25.0f; break;
+        default:                    attackRate = 8.0f;  break;
     }
 
     float rateX = (std::abs(m_forceTargetX) > std::abs(m_forceDecayX)) ? attackRate : decayRate;
@@ -635,12 +627,13 @@ void AirWaveSystem::applyForces(float dt) {
     m_forceDecayX += (m_forceTargetX - m_forceDecayX) * alphaX;
     m_forceDecayY += (m_forceTargetY - m_forceDecayY) * alphaY;
 
-    // 施加力
+    // 施加力 + 波纹参数
     bool hasForce = (std::abs(m_forceDecayX) > 1e-6f || std::abs(m_forceDecayY) > 1e-6f);
     if (m_enabled && hasForce) {
-        host->physics_set_direct_wind(true, m_forceDecayX, m_forceDecayY);
+        host->physics_set_direct_wind(true, m_forceDecayX, m_forceDecayY,
+                                      m_wavelength, m_frequency);
     } else {
-        host->physics_set_direct_wind(false, 0, 0);
+        host->physics_set_direct_wind(false, 0, 0, 0, 0);
     }
 }
 
@@ -649,7 +642,7 @@ void AirWaveSystem::update(double playbackPos, float dt) {
         if (m_hostApi) {
             auto* host = (const FccHostApi*)m_hostApi;
             if (host->physics_set_direct_wind)
-                host->physics_set_direct_wind(false, 0, 0);
+                host->physics_set_direct_wind(false, 0, 0, 0, 0);
         }
         return;
     }

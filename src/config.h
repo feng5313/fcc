@@ -177,6 +177,10 @@ struct FccConfig {
 
   // 气浪 (AirWave) — 音乐实时音频驱动的柔体力系统 (mpv插件)
   bool airwaveEnabled = true;        // 气浪开关(默认开)
+  float airwaveVolume = 0.2f;        // 整体声浪力度系数(乘到所有力度上)
+  float airwaveDuration = 0.5f;      // 声浪持续时间(秒): 力度从峰值衰减的时间常数
+  float airwaveWavelength = 0.4f;    // 气浪波纹波长(米): 正弦波空间周期
+  float airwaveFrequency = 2.0f;     // 气浪波纹频率(Hz): 波纹随时间移动的速度
   float airwaveBeatMult = 10.0f;     // 节拍点力度倍率(微风力度×此值)
   float airwaveClimaxMult = 50.0f;   // 高潮点力度倍率
   float airwaveBassMult = 200.0f;    // 重低音爆发力度倍率

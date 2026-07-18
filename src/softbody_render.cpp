@@ -138,6 +138,8 @@ bool s_windActive = false;        // 当前微风是否正在施加
 bool s_directWindActive = false;  // 是否启用直接风力
 float s_directWindForceX = 0;     // 直接风力X(牛顿)
 float s_directWindForceY = 0;     // 直接风力Y(牛顿)
+float s_directWindWavelength = 0; // 直接风力波纹波长 (0=使用微风默认)
+float s_directWindFrequency = 0;  // 直接风力波纹频率 (0=使用微风默认)
 
 #ifdef FCC_USE_DX11
 bool s_useGPU = false;
@@ -833,8 +835,11 @@ void updateSoftBody(float dt) {
       params.windForceY = s_windActive ? windScaleY : 0.0f;
       params.windActive = s_windActive ? 1.0f : 0.0f;
       // 微风波纹参数 (GPU内Perlin噪声+正弦波, 全部GPU实现)
-      params.windWavelength = g_config.windWavelength;
-      params.windFrequency = g_config.windFrequency;
+      // 直接风力覆盖时可使用气浪系统自定义的波纹参数
+      params.windWavelength = (s_directWindActive && s_directWindWavelength > 0)
+                                  ? s_directWindWavelength : g_config.windWavelength;
+      params.windFrequency = (s_directWindActive && s_directWindFrequency > 0)
+                                 ? s_directWindFrequency : g_config.windFrequency;
       params.windTime = (float)platformGetTime();
 
       // clothEnabled=false 且无曲线: 不执行物理, 不绑定deform buffer →
@@ -924,8 +929,11 @@ bool isWindEnabled() { return s_windRuntimeEnabled; }
 // ============================================================================
 // 直接风力覆盖 (插件气浪系统)
 // ============================================================================
-void setDirectWind(bool active, float forceX, float forceY) {
+void setDirectWind(bool active, float forceX, float forceY,
+                   float wavelength, float frequency) {
   s_directWindActive = active;
   s_directWindForceX = forceX;
   s_directWindForceY = forceY;
+  s_directWindWavelength = wavelength;
+  s_directWindFrequency = frequency;
 }

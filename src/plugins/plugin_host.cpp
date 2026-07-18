@@ -126,6 +126,10 @@ static float cb_config_get_float(const char* key) {
     if (strcmp(key, "sbClothRmbImpulseRadius") == 0) return g_config.sbClothRmbImpulseRadius;
     if (strcmp(key, "sbClothMaxStretch") == 0) return g_config.sbClothMaxStretch;
     // AirWave
+    if (strcmp(key, "airwaveVolume") == 0) return g_config.airwaveVolume;
+    if (strcmp(key, "airwaveDuration") == 0) return g_config.airwaveDuration;
+    if (strcmp(key, "airwaveWavelength") == 0) return g_config.airwaveWavelength;
+    if (strcmp(key, "airwaveFrequency") == 0) return g_config.airwaveFrequency;
     if (strcmp(key, "airwaveBeatMult") == 0) return g_config.airwaveBeatMult;
     if (strcmp(key, "airwaveClimaxMult") == 0) return g_config.airwaveClimaxMult;
     if (strcmp(key, "airwaveBassMult") == 0) return g_config.airwaveBassMult;
@@ -162,7 +166,11 @@ static bool cb_config_get_bool(const char* key) {
     return false;
 }
 static void cb_config_set_float(const char* key, float val) {
-    if (strcmp(key, "airwaveBeatMult") == 0) g_config.airwaveBeatMult = val;
+    if (strcmp(key, "airwaveVolume") == 0) g_config.airwaveVolume = val;
+    else if (strcmp(key, "airwaveDuration") == 0) g_config.airwaveDuration = val;
+    else if (strcmp(key, "airwaveWavelength") == 0) g_config.airwaveWavelength = val;
+    else if (strcmp(key, "airwaveFrequency") == 0) g_config.airwaveFrequency = val;
+    else if (strcmp(key, "airwaveBeatMult") == 0) g_config.airwaveBeatMult = val;
     else if (strcmp(key, "airwaveClimaxMult") == 0) g_config.airwaveClimaxMult = val;
     else if (strcmp(key, "airwaveBassMult") == 0) g_config.airwaveBassMult = val;
     else if (strcmp(key, "airwaveIdleMult") == 0) g_config.airwaveIdleMult = val;
@@ -638,8 +646,9 @@ static float cb_physics_max_displacement() {
     extern SoftBodyDeformer g_softbody;
     return g_softbody.maxDisplacement();
 }
-static void cb_physics_set_direct_wind(bool active, float forceX, float forceY) {
-    setDirectWind(active, forceX, forceY);
+static void cb_physics_set_direct_wind(bool active, float forceX, float forceY,
+                                        float wavelength, float frequency) {
+    setDirectWind(active, forceX, forceY, wavelength, frequency);
 }
 
 // ---- File operations ----
