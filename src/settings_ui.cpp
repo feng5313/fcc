@@ -119,6 +119,7 @@ static json configToJson() {
   j["softbody"]["physics_fps"] = g_config.physicsFps;
   j["softbody"]["scale"] = g_config.sbScale;
   j["softbody"]["mass"] = g_config.sbMass;
+  j["softbody"]["min_mass"] = g_config.sbMinMass;
   j["softbody"]["mesh_divisions"] = g_config.sbMeshDivisions;
   j["softbody"]["iterations"] = g_config.sbIterations;
   j["softbody"]["damping"] = g_config.sbDamping;
@@ -281,6 +282,7 @@ static void jsonToConfig(const json &j) {
   g_config.physicsFps = get("softbody", "physics_fps", g_config.physicsFps);
   g_config.sbScale = get("softbody", "scale", g_config.sbScale);
   g_config.sbMass = get("softbody", "mass", g_config.sbMass);
+  g_config.sbMinMass = get("softbody", "min_mass", g_config.sbMinMass);
   g_config.sbMeshDivisions =
       get("softbody", "mesh_divisions", g_config.sbMeshDivisions);
   g_config.sbIterations = get("softbody", "iterations", g_config.sbIterations);
@@ -1585,9 +1587,9 @@ void renderSettingsWindow() {
       configSliderFloat(_("布料质量"), &g_config.sbMass, -120.0f, 120.0f, "%.0f");
       configSliderInt(_("布料网格"), &g_config.sbMeshDivisions, 0, 512);
       configSliderInt(_("约束迭代"), &g_config.sbIterations, 1, 7);
-      configSliderFloat(_("阻尼比"), &g_config.sbDamping, 0.0f, 0.24f, "%.3f");
+      configSliderFloat(_("阻尼比"), &g_config.sbDamping, 0.0f, 2000.0f, "%.0f");
       configSliderFloat(_("刚度"), &g_config.sbStiffness, 0.2f, 1.0f, "%.2f");
-      configSliderFloat(_("弹簧刚度"), &g_config.sbSpringK, 0.0f, 0.56f,
+      configSliderFloat(_("弹簧刚度"), &g_config.sbSpringK, 0.0f, 36.0f,
                         "%.3f");
       configSliderFloat(_("穹顶高度"), &g_config.sbDomeHeight, 0.0f, 0.086f,
                         "%.3f");
@@ -1597,16 +1599,16 @@ void renderSettingsWindow() {
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料初始与交互"));
       configSliderFloat(_("初始冲量"), &g_config.sbInitialImpulse, 0.0f, 0.02f,
                         "%.4f");
-      configSliderFloat(_("戳刺力度"), &g_config.sbPokeStrength, 0.0f, 0.02f,
-                        "%.4f");
+      configSliderFloat(_("戳刺力度"), &g_config.sbPokeStrength, 0.0f, 30.0f,
+                       "%.2f");
       configSliderFloat(_("拖拽惯性"), &g_config.sbDragInfluence, 0.0f, 5.0f,
                         "%.2f");
       configSliderFloat(_("嵌套质量倍率"), &g_config.sbNestingMassMult, 1.0f,
                         10.0f, "%.1f");
       configSliderFloat(_("最大拉伸"), &g_config.sbMaxStretch, 1.0f, 2.0f,
                         "%.2f");
-      configSliderFloat(_("右键单击冲量"), &g_config.sbRmbImpulse, 0.0f, 0.05f,
-                        "%.4f");
+      configSliderFloat(_("右键单击冲量"), &g_config.sbRmbImpulse, 0.0f, 50.0f,
+                       "%.2f");
       configSliderFloat(_("右键冲量半径"), &g_config.sbRmbImpulseRadius, 0.01f,
                         0.1f, "%.4f");
       configSliderFloat(_("右键拖拽截断"), &g_config.sbRmbDragBreak, 0.05f,
@@ -1621,25 +1623,25 @@ void renderSettingsWindow() {
       configCheckbox(_("全图布料开关"), &g_config.clothEnabled);
       configSliderInt(_("全图布料网格"), &g_config.sbClothMeshDivisions, 8,
                       120);
-      configSliderFloat(_("全图布料质量"), &g_config.sbClothMass, 0.01f, 0.55f,
-                        "%.3f");
+      configSliderFloat(_("全图布料质量"), &g_config.sbClothMass, 0.01f, 30.0f,
+                       "%.2f");
       configSliderFloat(_("全图布料阻尼"), &g_config.sbClothDamping, 0.0f,
-                        0.56f, "%.3f");
+                        2000.0f, "%.0f");
       configSliderFloat(_("全图布料刚度"), &g_config.sbClothStiffness, 0.6f,
                         1.0f, "%.2f");
       configSliderFloat(_("全图布料弹簧"), &g_config.sbClothSpringK, 0.0f,
-                        1.32f, "%.3f");
+                        36.0f, "%.3f");
       configSliderFloat(_("全图布料拖拽惯性"), &g_config.sbClothDragInfluence,
                         0.0f, 12.0f, "%.1f");
 
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("全图布料初始与交互"));
       configSliderFloat(_("全图布料初始冲量"), &g_config.sbClothInitialImpulse,
-                        0.0f, 0.02f, "%.4f");
+                       0.0f, 5.0f, "%.2f");
       configSliderFloat(_("全图布料最大拉伸"), &g_config.sbClothMaxStretch,
                         1.0f, 2.0f, "%.2f");
       configSliderFloat(_("全图布料右键单击冲量"), &g_config.sbClothRmbImpulse,
-                        0.0f, 0.05f, "%.4f");
+                       0.0f, 20.0f, "%.2f");
       configSliderFloat(_("全图布料右键冲量半径"),
                         &g_config.sbClothRmbImpulseRadius, 0.01f, 0.1f, "%.4f");
       configSliderFloat(_("全图布料右键拖拽截断"),
@@ -1663,10 +1665,10 @@ void renderSettingsWindow() {
                         60.0f, "%.1f");
       configSliderFloat(_("间隔最大(秒)"), &g_config.windIntervalMax, 0.0f,
                         60.0f, "%.1f");
-      configSliderFloat(_("力度最小"), &g_config.windForceMin, 0.0f, 0.05f,
-                        "%.4f");
-      configSliderFloat(_("力度最大"), &g_config.windForceMax, 0.0f, 0.05f,
-                        "%.4f");
+      configSliderFloat(_("力度最小"), &g_config.windForceMin, 0.0f, 1.0f,
+                       "%.3f");
+      configSliderFloat(_("力度最大"), &g_config.windForceMax, 0.0f, 1.0f,
+                       "%.3f");
       configSliderFloat(_("持续时间(秒)"), &g_config.windDuration, 0.1f, 3.0f,
                         "%.1f");
       configSliderFloat(_("方向"), &g_config.windDirection, 0.0f, 12.0f,
@@ -2457,11 +2459,11 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = true;
   if (ImGui::SliderInt(_("约束迭代"), &params.sbIterations, 1, 7))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("阻尼比"), &params.sbDamping, 0.0f, 0.24f, "%.3f"))
+  if (ImGui::SliderFloat(_("阻尼比"), &params.sbDamping, 0.0f, 2000.0f, "%.0f"))
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("刚度"), &params.sbStiffness, 0.2f, 1.0f, "%.2f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("弹簧刚度"), &params.sbSpringK, 0.0f, 0.56f, "%.3f"))
+  if (ImGui::SliderFloat(_("弹簧刚度"), &params.sbSpringK, 0.0f, 36.0f, "%.3f"))
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("穹顶高度"), &params.sbDomeHeight, 0.0f, 0.086f,
                          "%.3f"))
@@ -2474,8 +2476,8 @@ void renderPhysicsParamsWindow() {
   if (ImGui::SliderFloat(_("初始冲量"), &params.sbInitialImpulse, 0.0f, 0.02f,
                          "%.4f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("戳刺力度"), &params.sbPokeStrength, 0.0f, 0.02f,
-                         "%.4f"))
+  if (ImGui::SliderFloat(_("戳刺力度"), &params.sbPokeStrength, 0.0f, 30.0f,
+                         "%.2f"))
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("拖拽惯性"), &params.sbDragInfluence, 0.0f, 5.0f,
                          "%.2f"))
@@ -2491,23 +2493,23 @@ void renderPhysicsParamsWindow() {
   ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("全图布料"));
   if (ImGui::SliderInt(_("全图布料网格"), &params.sbClothMeshDivisions, 8, 120))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("全图布料质量"), &params.sbClothMass, 0.01f, 0.55f,
-                         "%.3f"))
+  if (ImGui::SliderFloat(_("全图布料质量"), &params.sbClothMass, 0.01f, 30.0f,
+                         "%.2f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("全图布料阻尼"), &params.sbClothDamping, 0.0f, 0.56f,
-                         "%.3f"))
+  if (ImGui::SliderFloat(_("全图布料阻尼"), &params.sbClothDamping, 0.0f, 2000.0f,
+                         "%.0f"))
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("全图布料刚度"), &params.sbClothStiffness, 0.6f,
                          1.0f, "%.2f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("全图布料弹簧"), &params.sbClothSpringK, 0.0f, 1.32f,
+  if (ImGui::SliderFloat(_("全图布料弹簧"), &params.sbClothSpringK, 0.0f, 36.0f,
                          "%.3f"))
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("全图布料拖拽惯性"), &params.sbClothDragInfluence,
                          0.0f, 12.0f, "%.1f"))
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("全图布料初始冲量"), &params.sbClothInitialImpulse,
-                         0.0f, 0.02f, "%.4f"))
+                         0.0f, 5.0f, "%.2f"))
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("全图布料最大拉伸"), &params.sbClothMaxStretch, 1.0f,
                          2.0f, "%.2f"))
@@ -2521,16 +2523,14 @@ void renderPhysicsParamsWindow() {
   if (ImGui::SliderFloat(_("间隔最大(秒)"), &params.windIntervalMax, 0.0f,
                          60.0f, "%.1f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("力度最小"), &params.windForceMin, 0.0f, 0.05f,
-                         "%.4f"))
+  if (ImGui::SliderFloat(_("力度最小"), &params.windForceMin, 0.0f, 1.0f,
+                         "%.3f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("力度最大"), &params.windForceMax, 0.0f, 0.05f,
-                         "%.4f"))
+  if (ImGui::SliderFloat(_("力度最大"), &params.windForceMax, 0.0f, 1.0f,
+                         "%.3f"))
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("持续时间(秒)"), &params.windDuration, 0.1f, 3.0f,
                          "%.1f"))
-    s_ppDirty = true;
-  if (ImGui::SliderFloat(_("方向"), &params.windDirection, 0.0f, 12.0f, "%.0f"))
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("波纹波长"), &params.windWavelength, 0.0f, 10.0f,
                          "%.3f"))
@@ -2712,12 +2712,12 @@ void renderCurvePhysicsWindow() {
       curvePhys.massMult = roundf(curvePhys.massMult * 10.0f) / 10.0f;
       s_cpDirty = true;
     }
-    if (ImGui::SliderFloat(_("阻尼"), &curvePhys.damping, 0.0f, 1.0f, "%.3f"))
+    if (ImGui::SliderFloat(_("阻尼"), &curvePhys.damping, 0.0f, 2000.0f, "%.0f"))
       s_cpDirty = true;
     if (ImGui::SliderFloat(_("距离刚度"), &curvePhys.stiffness, 0.0f, 1.0f,
                            "%.2f"))
       s_cpDirty = true;
-    if (ImGui::SliderFloat(_("弹簧刚度"), &curvePhys.springK, 0.0f, 1.0f,
+    if (ImGui::SliderFloat(_("弹簧刚度"), &curvePhys.springK, 0.0f, 36.0f,
                            "%.3f"))
       s_cpDirty = true;
   } else {

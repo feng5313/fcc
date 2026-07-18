@@ -276,9 +276,9 @@ void showImageSkipSmall(int direction) {
 
 // 音乐模式下根据封面类型同步 overlay key：
 // - DIRECTORY_FILE (外部图片): 使用图片实际路径 → 线框读写图片元数据，与图片模式一致
-// - EMBEDDED (内嵌封面): 使用 musicPath#CoverLabel → 线框存在 .fcc.json
-// - DEFAULT (fcc.jpg): 使用 musicPath#fcc.jpg → 线框存在 .fcc.json
-// 返回 true 表示 overlay key 发生了变化（调用方据此决定是否 setCurrentImage）
+// - EMBEDDED (音乐内嵌封面): 使用 musicPath#CoverLabel → 线框存在 .fcc.json
+// - DEFAULT (fcc.jpg): 使用 dir/#fcc.jpg → 线框存在 .fcc.json，不绑定音乐文件名
+//   （所有同目录的歌曲共享同一份 fcc.jpg 物理参数/旋转/线框数据）
 static std::string computeMusicOverlayKey() {
     if (!g_viewer.isMusic || !media::available() || !media::musicCoverAvailable())
         return g_overlay.currentImage;
@@ -287,7 +287,19 @@ static std::string computeMusicOverlayKey() {
     if (!srcPath.empty()) {
         return srcPath;  // 直接用图片路径，与图片模式共享线框数据
     }
-    return g_viewer.currentSource + "#" + media::musicCoverLabel();
+    std::string label = media::musicCoverLabel();
+    // fcc.jpg (程序内嵌默认图片): 使用 dir/#fcc.jpg，不绑定音乐文件名
+    // 这样同一目录的所有歌曲共享 fcc.jpg 的物理参数/旋转/线框数据
+    if (label == "fcc.jpg") {
+        std::string musicPath = g_viewer.currentSource;
+        for (auto& c : musicPath) if (c == '\\') c = '/';
+        size_t pos = musicPath.find_last_of('/');
+        std::string dir = (pos != std::string::npos) ? musicPath.substr(0, pos) : "";
+        if (!dir.empty())
+            return dir + "/#fcc.jpg";
+        return "#fcc.jpg";
+    }
+    return g_viewer.currentSource + "#" + label;
 }
 
 void syncMusicOverlayKey() {

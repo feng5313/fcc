@@ -1792,15 +1792,15 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
             }
             float impulse, radius;
             if (g_softbody.hybridMode && clickInCurve) {
-              impulse = g_config.sbRmbImpulse;
+              impulse = g_config.sbRmbImpulse * g_config.forceFactor;
               radius = g_config.sbRmbImpulseRadius;
             } else if (g_softbody.fullMeshMode) {
               impulse = (!g_config.clothEnabled && !g_softbody.hybridMode)
                             ? 0.0f
-                            : g_config.sbClothRmbImpulse;
+                            : g_config.sbClothRmbImpulse * g_config.forceFactor;
               radius = g_config.sbClothRmbImpulseRadius;
             } else {
-              impulse = g_config.sbRmbImpulse;
+              impulse = g_config.sbRmbImpulse * g_config.forceFactor;
               radius = g_config.sbRmbImpulseRadius;
             }
             int pokeType = (g_softbody.hybridMode && clickInCurve) ? 11 : 1;

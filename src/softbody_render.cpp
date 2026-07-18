@@ -555,9 +555,9 @@ void updateSoftBody(float dt) {
     // 检查是否需要触发新微风
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
       // 触发新微风: 计算随机力(牛顿)
-      float magnitude = g_config.windForceMin +
+      float magnitude = (g_config.windForceMin +
                         (g_config.windForceMax - g_config.windForceMin) *
-                            ((float)rand() / (float)RAND_MAX);
+                            ((float)rand() / (float)RAND_MAX)) * g_config.forceFactor;
 
       // 方向计算
       float dirX, dirY;
@@ -643,13 +643,13 @@ void updateSoftBody(float dt) {
       float physMass, physDamping, physSpringK, physStiffness, physDragInf;
       if (g_softbody.fullMeshMode) {
         physMass = g_config.sbClothMass;
-        physDamping = g_config.sbClothDamping;
+        physDamping = g_config.sbClothDamping * g_config.forceFactor;
         physSpringK = g_config.sbClothSpringK;
         physStiffness = g_config.sbClothStiffness;
         physDragInf = g_config.sbClothDragInfluence;
       } else {
         physMass = g_config.sbMass;
-        physDamping = g_config.sbDamping;
+        physDamping = g_config.sbDamping * g_config.forceFactor;
         physSpringK = g_config.sbSpringK;
         physStiffness = g_config.sbStiffness;
         physDragInf = g_config.sbDragInfluence;
@@ -668,25 +668,26 @@ void updateSoftBody(float dt) {
 
       // 弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
       const float REF_DIV_GPU = 16.0f;
-      float clothSpringKScaled = physSpringK;
-      if (g_softbody.physDiv > 0) {
-        float scaleRatio = REF_DIV_GPU / (float)g_softbody.physDiv;
-        clothSpringKScaled = physSpringK * scaleRatio * scaleRatio;
-      }
+      float sbScaleRatio = (g_softbody.physDiv > 0)
+                               ? (REF_DIV_GPU / (float)g_softbody.physDiv)
+                               : 1.0f;
+      float clothSpringKScaled = physSpringK * sbScaleRatio * sbScaleRatio;
 
       float kEff = clothSpringKScaled * physStiffness;
-      float perParticleMass = fabsf(physMass) / gridCells;
-      float omega = sqrtf(kEff / std::max(perParticleMass, 1e-6f));
+      float perParticleMass = std::max(fabsf(physMass), g_config.sbMinMass) / gridCells;
+      float omegaCloth = sqrtf(kEff / perParticleMass);
+      float omega = omegaCloth; // max(omegaCloth, omegaCurve) for substep stability
 
       // 混合模式: 曲线omega可能更大, 取最大值决定子步数
       float curveDampingVal = 0;
+      float curveSpringKScaled = g_config.sbSpringK * sbScaleRatio * sbScaleRatio;
       if (g_softbody.hybridMode && curveFree > 0) {
-        float curvePerMass = fabsf(g_config.sbMass) / gridCells;
-        float curveKEff = g_config.sbSpringK * g_config.sbStiffness;
-        float omegaCurve = sqrtf(curveKEff / std::max(curvePerMass, 1e-6f));
+        float curvePerMass = std::max(fabsf(g_config.sbMass), g_config.sbMinMass) / gridCells;
+        float curveKEff = curveSpringKScaled * g_config.sbStiffness;
+        float omegaCurve = sqrtf(curveKEff / curvePerMass);
         omega = std::max(omega, omegaCurve);
         // 曲线damping
-        float zetaCurve = std::clamp(g_config.sbDamping, 0.0f, 1.0f);
+        float zetaCurve = std::clamp(g_config.sbDamping * g_config.forceFactor, 0.0f, 1.0f);
         // actualDt未知, 用近似dt先算, 精确值在下面重算
         curveDampingVal =
             expf(-zetaCurve * omegaCurve *
@@ -699,10 +700,10 @@ void updateSoftBody(float dt) {
         if (g_softbody.curves[ci].physics.active) {
           const auto &cpp = g_softbody.curves[ci].physics;
           float cEffMult = fabsf(cpp.massMult);
-          if (cEffMult < 0.1f) cEffMult = 0.1f;
-          float cPerMass = fabsf(g_config.sbMass) * cEffMult / gridCells;
-          float cKEff = cpp.springK * cpp.stiffness;
-          float cOmega = sqrtf(cKEff / std::max(cPerMass, 1e-6f));
+          float cPerMass = std::max(fabsf(g_config.sbMass) * cEffMult, g_config.sbMinMass) / gridCells;
+          float cSpringKScaled = cpp.springK * sbScaleRatio * sbScaleRatio;
+          float cKEff = cSpringKScaled * cpp.stiffness;
+          float cOmega = sqrtf(cKEff / cPerMass);
           omega = std::max(omega, cOmega);
         }
       }
@@ -716,15 +717,16 @@ void updateSoftBody(float dt) {
       float actualDt = dt / SUBSTEPS;
 
       // 阻尼比zeta(无量纲): damping = exp(-zeta*omega*dt)
+      // 布料阻尼只用布料自身的omega, 不受曲线omega影响
       float zeta = std::clamp(physDamping, 0.0f, 1.0f);
-      float damping = expf(-zeta * omega * actualDt);
+      float damping = expf(-zeta * omegaCloth * actualDt);
 
       // 曲线damping用精确actualDt重算
       if (g_softbody.hybridMode && curveFree > 0) {
-        float curvePerMass = fabsf(g_config.sbMass) / gridCells;
-        float curveKEff = g_config.sbSpringK * g_config.sbStiffness;
-        float omegaCurve = sqrtf(curveKEff / std::max(curvePerMass, 1e-6f));
-        float zetaCurve = std::clamp(g_config.sbDamping, 0.0f, 1.0f);
+        float curvePerMass = std::max(fabsf(g_config.sbMass), g_config.sbMinMass) / gridCells;
+        float curveKEff = curveSpringKScaled * g_config.sbStiffness;
+        float omegaCurve = sqrtf(curveKEff / curvePerMass);
+        float zetaCurve = std::clamp(g_config.sbDamping * g_config.forceFactor, 0.0f, 1.0f);
         curveDampingVal = expf(-zetaCurve * omegaCurve * actualDt);
       }
 
@@ -732,7 +734,7 @@ void updateSoftBody(float dt) {
       // 负质量→浮力: 重力反转(向上)
       float massSign = (g_config.sbMass >= 0.0f) ? 1.0f : -1.0f;
       float grav = g_softbody.fullMeshMode ? 0.0f
-                                           : g_config.sbGravity * massSign;
+                                           : g_config.sbGravity * g_config.gravityFactor * massSign;
 
       sbgpu::GPUPhysicsParams params = {};
       params.dt2 = actualDt * actualDt;
@@ -742,13 +744,12 @@ void updateSoftBody(float dt) {
       // 曲线内弹簧: hybrid模式下使用柔体参数(sbSpringK, 不是cloth的K)
       // 柔体=软果冻(低K), 全图布料=钢丝网(高K)
       if (g_softbody.hybridMode) {
-        float sbScaleRatio = REF_DIV_GPU / (float)g_softbody.physDiv;
         float sbSpringKScaled = g_config.sbSpringK * sbScaleRatio * sbScaleRatio;
         params.curveSpringK = sbSpringKScaled * g_config.sbStiffness;
       } else {
         params.curveSpringK = clothSpringKScaled * physStiffness;
       }
-      params.curveGravity = g_config.sbGravity * massSign; // 曲线粒子始终有重力(含hybrid模式)
+      params.curveGravity = g_config.sbGravity * g_config.gravityFactor * massSign; // 曲线粒子始终有重力(含hybrid模式)
       params.curveDamping = g_softbody.hybridMode ? curveDampingVal : damping;
       params.stiffness = physStiffness;
       params.dragInf = physDragInf;
@@ -819,20 +820,19 @@ void updateSoftBody(float dt) {
             if (i < params.curvePhysCount &&
                 g_softbody.curves[i].physics.active) {
               const auto &cp = g_softbody.curves[i].physics;
-              // 钳制最小质量倍率, 防止近零质量导致数值爆炸
               float cEffMult = fabsf(cp.massMult);
-              if (cEffMult < 0.1f) cEffMult = 0.1f;
-              float cPerMass = fabsf(g_config.sbMass) * cEffMult / gridCells;
-              float cKEff = cp.springK * cp.stiffness;
-              float cOmega = sqrtf(cKEff / std::max(cPerMass, 1e-6f));
-              float cZeta = std::clamp(cp.damping, 0.0f, 1.0f);
+              float cPerMass = std::max(fabsf(g_config.sbMass) * cEffMult, g_config.sbMinMass) / gridCells;
+              float cSpringKScaled2 = cp.springK * sbScaleRatio * sbScaleRatio;
+              float cKEff = cSpringKScaled2 * cp.stiffness;
+              float cOmega = sqrtf(cKEff / cPerMass);
+              float cZeta = std::clamp(cp.damping * g_config.forceFactor, 0.0f, 1.0f);
               float cDamping = expf(-cZeta * cOmega * actualDt);
               // per-curve重力 = sbGravity * 质量符号
               // 质量系数通过改变质量影响稳态下垂量(g*mass/k):
               //   massMult>1 → 质量大 → 下垂大
               //   massMult<0 → 负质量 → 重力反转 → 上浮
               float cMassSign = (g_config.sbMass * cp.massMult >= 0.0f) ? 1.0f : -1.0f;
-              float cGrav = g_config.sbGravity * cMassSign;
+              float cGrav = g_config.sbGravity * g_config.gravityFactor * cMassSign;
               params.curvePhysActive[i] = true;
               params.curvePhysSpringK[i] = cKEff;
               params.curvePhysDamping[i] = cDamping;

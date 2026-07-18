@@ -57,7 +57,11 @@ void FccConfig::load(const std::string &path) {
 
     auto match = [&](const char *k) { return key == k; };
 
-    if (match("preload_count") || match("preloadcount"))
+    if (match("gravity_factor") || match("gravityfactor"))
+      gravityFactor = std::max(0.0f, (float)std::atof(val.c_str()));
+    else if (match("force_factor") || match("forcefactor"))
+      forceFactor = std::max(0.0f, (float)std::atof(val.c_str()));
+    else if (match("preload_count") || match("preloadcount"))
       preloadCount = std::max(0, std::atoi(val.c_str()));
     else if (match("fit_margin") || match("fitmargin"))
       fitMargin = std::clamp((float)std::atof(val.c_str()), 0.0f, 0.5f);
@@ -116,8 +120,8 @@ void FccConfig::load(const std::string &path) {
       sbScale = std::max(0.001f, (float)std::atof(val.c_str()));
     else if (match("sb_mass") || match("sbmass"))
       sbMass = (float)std::atof(val.c_str());
-      if (sbMass > -0.001f && sbMass < 0.001f)
-        sbMass = 0.001f; // 避免零质量, 但允许负值(浮力)
+    else if (match("sb_min_mass") || match("sbminmass"))
+      sbMinMass = std::max(1e-6f, (float)std::atof(val.c_str()));
     else if (match("sb_mesh_divisions") || match("sbmeshdivisions"))
       sbMeshDivisions = std::clamp(std::atoi(val.c_str()), 16, 512);
     else if (match("mesh_divisions") || match("meshdivisions"))
@@ -125,7 +129,7 @@ void FccConfig::load(const std::string &path) {
     else if (match("sb_iterations") || match("sbiterations"))
       sbIterations = std::clamp(std::atoi(val.c_str()), 1, 32);
     else if (match("sb_damping") || match("sbdamping"))
-      sbDamping = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
+      sbDamping = std::max(0.0f, (float)std::atof(val.c_str()));
     else if (match("sb_drag_influence") || match("sbdraginfluence"))
       sbDragInfluence = (float)std::atof(val.c_str());
     else if (match("sb_nesting_mass_mult") || match("sbnestingmassmult"))
@@ -153,7 +157,7 @@ void FccConfig::load(const std::string &path) {
     else if (match("sb_cloth_mass") || match("sbclothmass"))
       sbClothMass = std::max(0.001f, (float)std::atof(val.c_str()));
     else if (match("sb_cloth_damping") || match("sbclothdamping"))
-      sbClothDamping = std::clamp((float)std::atof(val.c_str()), 0.0f, 1.0f);
+      sbClothDamping = std::max(0.0f, (float)std::atof(val.c_str()));
     else if (match("sb_cloth_spring_k") || match("sbclothspringk"))
       sbClothSpringK = std::max(0.0f, (float)std::atof(val.c_str()));
     else if (match("sb_cloth_stiffness") || match("sbclothstiffness"))
@@ -190,8 +194,7 @@ void FccConfig::load(const std::string &path) {
     else if (match("sb_rmb_drag_radius") || match("sbrmbdragradius"))
       sbRmbDragRadius = std::max(0.01f, (float)std::atof(val.c_str()));
     else if (match("sb_rmb_drag_strength") || match("sbrmbdragstrength"))
-      sbRmbDragStrength =
-          std::clamp((float)std::atof(val.c_str()), 0.01f, 1.0f);
+      sbRmbDragStrength = std::max(0.01f, (float)std::atof(val.c_str()));
     else if (match("rmb_hold_duration") || match("rmbholdduration"))
       rmbHoldDuration = std::max(0.1f, (float)std::atof(val.c_str()));
     else if (match("resident_hold_duration") || match("residen-tholdduration"))
@@ -234,7 +237,7 @@ void FccConfig::load(const std::string &path) {
     else if (match("wind_enabled") || match("windenabled"))
       windEnabled = (toLower(val) == "true" || val == "1");
     else if (match("wind_interval_min") || match("windintervalmin"))
-      windIntervalMin = std::max(0.1f, (float)std::atof(val.c_str()));
+      windIntervalMin = std::max(0.0f, (float)std::atof(val.c_str()));
     else if (match("wind_interval_max") || match("windintervalmax"))
       windIntervalMax =
           std::max(windIntervalMin, (float)std::atof(val.c_str()));
@@ -307,6 +310,8 @@ void FccConfig::save(const std::string &path) const {
   if (!file.is_open())
     return;
   file << "[fcc]\n";
+  file << "gravity_factor = " << gravityFactor << "\n";
+  file << "force_factor = " << forceFactor << "\n";
   file << "preload_count = " << preloadCount << "\n";
   file << "fit_margin = " << fitMargin << "\n";
   file << "min_scale = " << minScale << "\n";
@@ -336,6 +341,7 @@ void FccConfig::save(const std::string &path) const {
   file << "physics_fps = " << physicsFps << "\n";
   file << "sb_scale = " << sbScale << "\n";
   file << "sb_mass = " << sbMass << "\n";
+  file << "sb_min_mass = " << sbMinMass << "\n";
   file << "sb_mesh_divisions = " << sbMeshDivisions << "\n";
   file << "mesh_divisions = " << meshDivisions << "\n";
   file << "sb_iterations = " << sbIterations << "\n";

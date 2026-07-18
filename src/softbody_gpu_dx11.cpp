@@ -90,7 +90,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float4 prev = bufPrev[idx];
     float2 restXY = prev.zw;
     float bf = pos.z;
-    float mass = 1.0 / pos.w;
+    float invM = pos.w; // invMass直接使用, 不做1/invMass往返
     float scale = p5.y; // sbScale
 
     // 查找per-curve物理参数
@@ -136,9 +136,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
             float curZ = bufPz[idx].x;
             float prevZ = bufPz[idx].y;
             // 3D弹簧力
-            float fx = -kCurve * (pos.x - restXY.x) / mass;
-            float fy = -kCurve * (pos.y - restXY.y) / mass + g;
-            float fz = -kCurve * (curZ - restZ) / mass;
+            float fx = -kCurve * (pos.x - restXY.x) * invM;
+            float fy = -kCurve * (pos.y - restXY.y) * invM + g;
+            float fz = -kCurve * (curZ - restZ) * invM;
             acc.x = fx - p1.y * dragEff2;
             acc.y = fy - p1.z * dragEff2;
             // z方向Verlet积分 (无外力, 只有弹簧)
@@ -148,14 +148,14 @@ void main(uint3 tid : SV_DispatchThreadID) {
             bufPz[idx].x = newZ; // update current z
         } else {
             // 全图布料: 标准弹簧
-            acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
-            acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
+            acc.x = -k * (pos.x - restXY.x) * invM - p1.y * dragEff2;
+            acc.y = -k * (pos.y - restXY.y) * invM - p1.z * dragEff2;
         }
     } else if (mode == 1) {
         // 纯全图布料: 无重力, 只弹簧+阻尼
         float dragEff2 = p1.x * bf;
-        acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
-        acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
+        acc.x = -k * (pos.x - restXY.x) * invM - p1.y * dragEff2;
+        acc.y = -k * (pos.y - restXY.y) * invM - p1.z * dragEff2;
     } else {
         // 曲线模式: 3D弹簧(同混合模式曲线逻辑)
         float kUse = hasCurvePhys ? cp.x : k;
@@ -163,9 +163,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float restZ0 = bufDomeZ[idx];
         float curZ0 = bufPz[idx].x;
         float prevZ0 = bufPz[idx].y;
-        float fx0 = -kUse * (pos.x - restXY.x) / mass;
-        float fy0 = -kUse * (pos.y - restXY.y) / mass + gUse;
-        float fz0 = -kUse * (curZ0 - restZ0) / mass;
+        float fx0 = -kUse * (pos.x - restXY.x) * invM;
+        float fy0 = -kUse * (pos.y - restXY.y) * invM + gUse;
+        float fz0 = -kUse * (curZ0 - restZ0) * invM;
         acc.x = fx0 - p1.y * (p1.x * bf);
         acc.y = fy0 - p1.z * (p1.x * bf);
         float velZ0 = (curZ0 - prevZ0) * dampFactor;
@@ -202,10 +202,17 @@ void main(uint3 tid : SV_DispatchThreadID) {
     // 速度clamp: 限制最大位移/步, 防止数值爆炸导致破面
     float maxStep = scale * 0.5; // 单步最大移动=半个物理尺度
     float velLen = length(rawVel);
-    if (velLen > maxStep) rawVel = rawVel * (maxStep / velLen);
+    if (isnan(velLen) || isinf(velLen)) {
+        // NaN/Inf保护: 重置到rest位置
+        rawVel = float2(0.0, 0.0);
+    } else if (velLen > maxStep) {
+        rawVel = rawVel * (maxStep / velLen);
+    }
 
     bufPrev[idx].xy = pos.xy;
     float2 newPos = pos.xy + rawVel;
+    // NaN保护: 确保位置始终有效
+    if (isnan(newPos.x) || isnan(newPos.y)) newPos = restXY;
     bufPos[idx].xy = newPos;
 
     // ================================================================

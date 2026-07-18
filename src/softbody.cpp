@@ -279,7 +279,7 @@ void SoftBodyDeformer::computeRenderVertices() {
     float sr = 16.0f / (float)physDiv;
     k_curve = k_curve_ref * sr * sr;
   }
-  float gravEff = g_config.sbGravity * massSign;
+  float gravEff = g_config.sbGravity * g_config.gravityFactor * massSign;
 
   for (int idx : activeIndices) {
     const auto &p = particles[idx];
@@ -554,9 +554,10 @@ void SoftBodyDeformer::rebuild(int div) {
         freeCount++;
         // 初始冲量: XY平面随机方向, 全值不衰减
         if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
-          p.prevX = p.restX - cosf(impulseAngle) * g_config.sbInitialImpulse;
+          float imp = g_config.sbInitialImpulse * g_config.forceFactor;
+          p.prevX = p.restX - cosf(impulseAngle) * imp;
           p.prevY =
-              p.restY - sinf(impulseAngle) * g_config.sbInitialImpulse * 0.5f;
+              p.restY - sinf(impulseAngle) * imp * 0.5f;
         }
       }
     }
@@ -612,8 +613,9 @@ void SoftBodyDeformer::rebuild(int div) {
   // 质量设置: 嵌套曲线 — 内框粒子总质量 = mult × 外框粒子总质量(基础)
   // 平滑过渡最后计算, 只增加不减小: 每层独立贡献, 取max
   float gridCells = (float)(physDiv * physDiv);
-  float massPerCurve = fabsf(g_config.sbMass) / gridCells;
-  float massPerCloth = g_config.sbClothMass / gridCells;
+  // sbMinMass钳制总质量(除以gridCells之前), 保证每粒子质量 = max(|总质量|,sbMinMass)/gridCells
+  float massPerCurve = std::max(fabsf(g_config.sbMass), g_config.sbMinMass) / gridCells;
+  float massPerCloth = std::max(g_config.sbClothMass, g_config.sbMinMass) / gridCells;
   float invMassCloth = 1.0f / massPerCloth;
 
   // 预计算每条曲线的粒子数
@@ -687,14 +689,12 @@ void SoftBodyDeformer::rebuild(int div) {
             curves[ci].physics.active) {
           float cMassMult = curves[ci].physics.massMult;
           float cEffMult = fabsf(cMassMult);
-          if (cEffMult < 0.1f) cEffMult = 0.1f; // 防止近零质量爆炸
           float cMass =
-              massPerCurve * nestingMassRatio(idx) * cEffMult;
-          if (cMass < 1e-8f) cMass = 1e-8f;
+              std::max(massPerCurve * nestingMassRatio(idx) * cEffMult, g_config.sbMinMass / gridCells);
           particles[idx].invMass = 1.0f / cMass;
         } else {
-          particles[idx].invMass =
-              1.0f / (massPerCurve * nestingMassRatio(idx));
+          float curveMass = massPerCurve * nestingMassRatio(idx);
+          particles[idx].invMass = 1.0f / curveMass;
         }
       }
     }
@@ -875,12 +875,14 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
 
         if (curveHitCount > 0) {
           if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
-            p.prevX = p.restX - cosf(hybridImpulseAngle) * g_config.sbInitialImpulse;
-            p.prevY = p.restY - sinf(hybridImpulseAngle) * g_config.sbInitialImpulse * 0.5f;
+            float imp = g_config.sbInitialImpulse * g_config.forceFactor;
+            p.prevX = p.restX - cosf(hybridImpulseAngle) * imp;
+            p.prevY = p.restY - sinf(hybridImpulseAngle) * imp * 0.5f;
           }
         } else if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
-          p.prevX = p.restX - cosf(hybridImpulseAngle) * g_config.sbClothInitialImpulse;
-          p.prevY = p.restY - sinf(hybridImpulseAngle) * g_config.sbClothInitialImpulse * 0.5f;
+          float imp = g_config.sbClothInitialImpulse * g_config.forceFactor;
+          p.prevX = p.restX - cosf(hybridImpulseAngle) * imp;
+          p.prevY = p.restY - sinf(hybridImpulseAngle) * imp * 0.5f;
         }
       }
 
@@ -1000,8 +1002,8 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
 
   // 质量设置: 嵌套曲线 — 内框粒子总质量 = mult × 外框粒子总质量(基础)
   float gridCells = (float)(physDiv * physDiv);
-  float massPerCurve = fabsf(g_config.sbMass) / gridCells;
-  float massPerCloth = g_config.sbClothMass / gridCells;
+  float massPerCurve = std::max(fabsf(g_config.sbMass), g_config.sbMinMass) / gridCells;
+  float massPerCloth = std::max(g_config.sbClothMass, g_config.sbMinMass) / gridCells;
   float invMassCloth = 1.0f / massPerCloth;
 
   // 预计算每条曲线的粒子数
@@ -1067,14 +1069,12 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
         if (ci < (int)curves.size() && curves[ci].physics.active) {
           float cMassMult = curves[ci].physics.massMult;
           float cEffMult = fabsf(cMassMult);
-          if (cEffMult < 0.1f) cEffMult = 0.1f; // 防止近零质量爆炸
           float cMass =
-              massPerCurve * nestingMassRatioH(idx) * cEffMult;
-          if (cMass < 1e-8f) cMass = 1e-8f;
+              std::max(massPerCurve * nestingMassRatioH(idx) * cEffMult, g_config.sbMinMass / gridCells);
           particles[idx].invMass = 1.0f / cMass;
         } else {
-          particles[idx].invMass =
-              1.0f / (massPerCurve * nestingMassRatioH(idx));
+          float curveMass = massPerCurve * nestingMassRatioH(idx);
+          particles[idx].invMass = 1.0f / curveMass;
         }
       } else
         particles[idx].invMass = invMassCloth;
@@ -1209,10 +1209,11 @@ void SoftBodyDeformer::rebuildFullMesh() {
 
         // 初始冲量: 直接物理位移(米), 随机方向, 水平概率提高50%(Y减半)
         if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
+          float imp = g_config.sbClothInitialImpulse * g_config.forceFactor;
           p.prevX = p.restX -
-                    cosf(clothImpulseAngle) * g_config.sbClothInitialImpulse;
+                    cosf(clothImpulseAngle) * imp;
           p.prevY = p.restY - sinf(clothImpulseAngle) *
-                                  g_config.sbClothInitialImpulse * 0.5f;
+                                  imp * 0.5f;
         }
       }
 
@@ -1284,7 +1285,7 @@ void SoftBodyDeformer::rebuildFullMesh() {
 
   // 设置每质点质量: 基于固定物理网格密度
   float gridCells = (float)(physDiv * physDiv);
-  float massPer = g_config.sbClothMass / gridCells;
+  float massPer = std::max(g_config.sbClothMass, g_config.sbMinMass) / gridCells;
   float invMassPerParticle = 1.0f / massPer;
   for (int idx : activeIndices) {
     if (particles[idx].invMass > 0)
@@ -1394,13 +1395,13 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   float clothMass, clothDamping, clothSpringK, clothStiffness, clothDragInf;
   if (fullMeshMode) {
     clothMass = g_config.sbClothMass;
-    clothDamping = g_config.sbClothDamping;
+    clothDamping = g_config.sbClothDamping * g_config.forceFactor;
     clothSpringK = g_config.sbClothSpringK;
     clothStiffness = g_config.sbClothStiffness;
     clothDragInf = g_config.sbClothDragInfluence;
   } else {
     clothMass = g_config.sbMass;
-    clothDamping = g_config.sbDamping;
+    clothDamping = g_config.sbDamping * g_config.forceFactor;
     clothSpringK = g_config.sbSpringK;
     clothStiffness = g_config.sbStiffness;
     clothDragInf = g_config.sbDragInfluence;
@@ -1408,7 +1409,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
 
   // 每质点质量基于固定物理网格密度, 与曲线面积无关
   // 负质量: 用绝对值计算物理质量(保证invMass>0), 用符号控制重力方向
-  float perParticleMass = fabsf(clothMass) / (float)(physDiv * physDiv);
+  float perParticleMass = std::max(fabsf(clothMass), g_config.sbMinMass) / (float)(physDiv * physDiv);
 
   // 弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
   // 参考分辨率=16 (即16x16网格), 实际physDiv越大每个粒子质量越小,
@@ -1424,14 +1425,14 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
 
   // 物理: omega = sqrt(k_eff/mass), damping = exp(-zeta*omega*dt)
   float kEffCPU = clothSpringKScaled * clothStiffness;
-  float omegaCPU = sqrtf(kEffCPU / std::max(perParticleMass, 1e-6f));
+  float omegaCPU = sqrtf(kEffCPU / perParticleMass);
   float zetaCPU = std::clamp(clothDamping, 0.0f, 1.0f);
   float damping = expf(-zetaCPU * omegaCPU * actualDt);
   // 重力: 曲线模式有效, 全图布料/混合模式=0
   // 负质量→浮力: 重力反转(向上)
   float massSign = (clothMass >= 0.0f) ? 1.0f : -1.0f;
   float g = (fullMeshMode && !hybridMode) ? 0.0f
-                                         : g_config.sbGravity * massSign;
+                                         : g_config.sbGravity * g_config.gravityFactor * massSign;
   int iterations = g_config.sbIterations;
   float stiffness = clothStiffness;
   float scale = g_config.sbScale;
@@ -1444,7 +1445,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   float clothSpringK_h = clothSpringKScaled;
   float clothStiffness_h = g_config.sbClothStiffness;
   float clothMass_h = g_config.sbClothMass;
-  float clothDamping_h = g_config.sbClothDamping;
+  float clothDamping_h = g_config.sbClothDamping * g_config.forceFactor;
   float clothDragInf_h = g_config.sbClothDragInfluence;
 
   // Müller et al. 2008 刚度映射: 使stiffness与迭代次数无关
@@ -1464,7 +1465,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   for (int ci = 0; ci < (int)curves.size() && ci < 32; ci++) {
     if (curves[ci].physics.active) {
       float cMass = fabsf(curves[ci].physics.massMult);
-      float cPerMass = cMass * fabsf(g_config.sbMass) / (float)(physDiv * physDiv);
+      float cPerMass = std::max(cMass * fabsf(g_config.sbMass), g_config.sbMinMass) / (float)(physDiv * physDiv);
       float cSpringK = curves[ci].physics.springK;
       // 线框独立参数也需网格分辨率缩放
       if (physDiv > 0) {
@@ -1473,8 +1474,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
       }
       float cStiffness = curves[ci].physics.stiffness;
       float cKEff = cSpringK * cStiffness;
-      float cOmega = sqrtf(cKEff / std::max(cPerMass, 1e-6f));
-      float cZeta = std::clamp(curves[ci].physics.damping, 0.0f, 1.0f);
+      float cOmega = sqrtf(cKEff / cPerMass);
+      float cZeta = std::clamp(curves[ci].physics.damping * g_config.forceFactor, 0.0f, 1.0f);
       curvePhys[ci].damping = expf(-cZeta * cOmega * actualDt);
       curvePhys[ci].kEff = cKEff;
       curvePhys[ci].massSign = (curves[ci].physics.massMult >= 0.0f) ? 1.0f : -1.0f;
@@ -1512,7 +1513,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
       float vx = (p.px - p.prevX) * pDamping;
       float vy = (p.py - p.prevY) * pDamping;
 
-      float mass = 1.0f / p.invMass;
+      float invM = p.invMass;
 
       // ================================================================
       // 全图布料模式: 弱弹簧恢复 + 拖拽惯性力 + PBD约束
@@ -1527,8 +1528,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
         // 全图布料模式: 弱弹簧恢复 + 拖拽惯性力
         float k = clothSpringK_h * clothStiffness_h;
         float dragEff = clothDragInf_h * p.boundaryFade;
-        float ax = -k * (p.px - p.restX) / mass - imageVelX * dragEff;
-        float ay = -k * (p.py - p.restY) / mass - imageVelY * dragEff;
+        float ax = -k * (p.px - p.restX) * invM - imageVelX * dragEff;
+        float ay = -k * (p.py - p.restY) * invM - imageVelY * dragEff;
         p.prevX = p.px;
         p.prevY = p.py;
         p.px += vx + ax * dt2;
@@ -1550,7 +1551,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
       float k_curve = pKEff;
       float g_curve = (fullMeshMode && !hybridMode)
                           ? 0.0f
-                          : g_config.sbGravity * pMassSign;
+                          : g_config.sbGravity * g_config.gravityFactor * pMassSign;
 
       // Z依赖边缘支撑: domeHeight越小, domeInv越大 → 边缘支撑越强
       // domeHeight=0 → domeInv=1.0 (全支撑); domeHeight=0.10 → domeInv≈0.5
@@ -1560,9 +1561,9 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
 
       float dragEff = dragInf * p.boundaryFade;
 
-      float ax = -k_curve * (p.px - p.restX) / mass - imageVelX * dragEff;
+      float ax = -k_curve * (p.px - p.restX) * invM - imageVelX * dragEff;
       float ay =
-          -k_curve * (p.py - p.restY) / mass + g_curve - imageVelY * dragEff;
+          -k_curve * (p.py - p.restY) * invM + g_curve - imageVelY * dragEff;
 
       p.prevX = p.px;
       p.prevY = p.py;
@@ -1677,7 +1678,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
 void SoftBodyDeformer::poke(float normU, float normV, float strength) {
   if (!active || strength <= 0)
     return;
-  float force = g_config.sbPokeStrength * strength;
+  float force = g_config.sbPokeStrength * g_config.forceFactor * strength;
 
   // 混合模式: 判断点击位置
   bool clickInCurve = false;

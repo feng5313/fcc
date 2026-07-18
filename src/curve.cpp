@@ -453,9 +453,9 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
       curve.physics.active = ph.value("active", false);
       if (curve.physics.active) {
         curve.physics.massMult = ph.value("massMult", 1.0f);
-        curve.physics.damping = ph.value("damping", 0.12f);
-        curve.physics.stiffness = ph.value("stiffness", 0.6f);
-        curve.physics.springK = ph.value("springK", 0.28f);
+        curve.physics.damping = ph.value("damping", 160.0f);
+        curve.physics.stiffness = ph.value("stiffness", 0.66f);
+        curve.physics.springK = ph.value("springK", 16.0f);
       }
     }
     if (!curve.anchors.empty())
@@ -970,7 +970,7 @@ void OverlayState::load(const std::string &imagePath) {
   undoStack.clear();
   redoStack.clear();
 
-  // 检查是否为内嵌封面 (overlay key含'#', 如 musicPath#CoverLabel 或 musicPath#fcc.jpg)
+  // 检查是否为内嵌封面 (overlay key含'#', 如 musicPath#CoverLabel 或 dir/#fcc.jpg)
   bool isEmbedded = false;
   std::string embeddedLabel;
   {
@@ -1003,7 +1003,7 @@ void OverlayState::load(const std::string &imagePath) {
         json jroot;
         try { jf >> jroot; } catch(...) {}
         if (jroot.is_object() && jroot.contains("images") && jroot["images"].is_object()) {
-          // fname 形如 "song.mp3#fcc.jpg"
+          // fname 形如 "Cover 1" 或 "#fcc.jpg"
           hasJsonData = jroot["images"].contains(fname);
         }
       }

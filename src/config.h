@@ -35,7 +35,7 @@ struct FccConfig {
 
   // 窗口
   bool alwaysOnTop = false;     // 窗口始终置顶
-  bool vsync = true;            // 垂直同步（true=开, false=关）
+  bool vsync = false;           // 垂直同步（true=开, false=关）
   bool showFps = false;         // 信息栏显示FPS
   int maxFps = 60;              // 最大帧率（0或200=不限）
   float cursorHideDelay = 3.0f; // 鼠标静止后自动隐藏延迟（秒，0=禁用）
@@ -50,23 +50,28 @@ struct FccConfig {
   float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
 
   // 物理
+  float gravityFactor = 0.05f;  // 重力系数: sbGravity * gravityFactor = 实际参与计算的重力
+  float forceFactor = 0.001f; // 力度系数: 力/冲量/阻尼参数 * forceFactor = 实际值
   float sbGravity = 9.8f; // 重力加速度(m/s²): 固定9.8
   int physicsFps = 90;    // 物理引擎固定迭代帧率(与显示帧率无关)
   float sbScale = 0.27f;  // 物理缩放: 1 NDC = 此值米
-  float sbMass = 36.0f; // 布料总质量(kg): 单质点质量 = |sbMass| / physDiv²
+  float sbMass = 16.0f; // 布料总质量(kg): 单质点质量 = |sbMass| / physDiv²
                         // 负值=浮力效果(重力反转, 粒子向上飘浮)
+  float sbMinMass = 0.001f; // 弹簧固有质量(kg): 粒子质量最小值，防止零质量导致数值不稳定
   int sbMeshDivisions = 256;
   int meshDivisions = 512; // 渲染网格细分数(物理网格≤256由bilinear插值)
   int sbIterations = 4;    // PBD距离约束迭代
   float sbDamping =
-      0.12f; // 阻尼比zeta(0~1): 0.05=微弹, 0.15=果冻感, 0.3=较快恢复
-  float sbPokeStrength = 0.004f;    // 戳刺力度(m)
+      160.0f; // 阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼, >1000=过阻尼)
+              // 实际zeta = sbDamping * forceFactor(0.001)
+              // 5=振荡, 160=果冻感, 300=较快恢复(1-2秒), 1000=临界(不振荡), 1600=重阻尼
+  float sbPokeStrength = 9.0f;     // 戳刺力度(m)
   float sbStiffness = 0.66f;        // PBD约束刚度(0~1): 保持相邻间距
-  float sbSpringK = 50.0f;          // 位置弹簧刚度(N/m): rest=原图=重力平衡
+  float sbSpringK = 16.0f;          // 位置弹簧刚度(N/m): rest=原图=重力平衡
   float sbInitialImpulse = 0.0f;    // 初始冲量(米): prevY偏移, 模拟重力释放
   float sbDragInfluence = 0.4f;     // 拖拽惯性(m/s²)
   float sbNestingMassMult = 3.0f; // 嵌套曲线质量倍率: 每嵌套层内框质量乘以此值
-  float sbDomeHeight = 0.10f; // 布料穹顶中心高度(米): 线框范围内布料凸出程度
+  float sbDomeHeight = 0.02f; // 布料穹顶中心高度(米): 线框范围内布料凸出程度
 
   // 布料间碰撞 (参考softbodies project)
   int sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
@@ -78,29 +83,31 @@ struct FccConfig {
   // 独立于曲线布料参数, 模拟真实全图布料物理
   bool clothEnabled = true;      // 全图布料开关(默认开)
   int sbClothMeshDivisions = 64; // 全图布料物理网格细分数(64=64×64=4096质点)
-  float sbClothMass = 0.56f; // 全图布料总质量(kg): 单质点质量 = sbClothMass /
+  float sbClothMass = 10.0f; // 全图布料总质量(kg): 单质点质量 = sbClothMass /
                              // (sbClothMeshDivisions²)
-  float sbClothDamping = 0.28f;      // 全图布料阻尼比zeta: 快速恢复(1-2秒停止)
-  float sbClothSpringK = 80.0f;     // 全图布料弹簧刚度(N/m): 回弹力
+  float sbClothDamping = 300.0f;     // 全图布料阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
+              // 实际zeta = sbClothDamping * forceFactor(0.001)
+              // 5=振荡, 160=果冻感, 300=较快恢复(1-2秒), 1000=临界(不振荡), 1600=重阻尼
+  float sbClothSpringK = 15.0f;     // 全图布料弹簧刚度(N/m): 回弹力
   float sbClothStiffness = 0.95f;    // 全图布料PBD约束刚度(0~1): 保持网格形状
-  float sbClothDragInfluence = 6.0f; // 全图布料拖拽惯性: 拖动时内部质点滞后程度
-  float sbClothInitialImpulse = 0.0f; // 全图布料初始冲量(米): 打开时轻微晃动
+  float sbClothDragInfluence = 1.8f; // 全图布料拖拽惯性: 拖动时内部质点滞后程度
+  float sbClothInitialImpulse = 1.0f; // 全图布料初始冲量(米): 打开时轻微晃动
 
   // 全图布料模式右键拖拽参数 (独立于曲线模式)
   float sbClothRmbDragBreak = 0.0562f;    // 全图布料右键拖拽截断距离(米)
-  float sbClothRmbDragRadius = 0.08f;     // 全图布料右键拖拽影响半径(米)
+  float sbClothRmbDragRadius = 0.12f;     // 全图布料右键拖拽影响半径(米)
   float sbClothRmbDragStrength = 0.99f;   // 全图布料右键拖拽力度(0~1)
-  float sbClothRmbImpulse = 0.008f;       // 全图布料右键单击冲量(米)
+  float sbClothRmbImpulse = 8.0f;       // 全图布料右键单击冲量(米)
   float sbClothRmbImpulseRadius = 0.036f; // 全图布料右键单击影响半径(米)
-  float sbMaxStretch = 1.20f; // 布料质点间最大拉伸倍率(相邻距离最多拉长此倍)
-  float sbClothMaxStretch = 1.05f; // 全图布料质点间最大拉伸倍率
+  float sbMaxStretch = 1.16f; // 布料质点间最大拉伸倍率(相邻距离最多拉长此倍)
+  float sbClothMaxStretch = 1.15f; // 全图布料质点间最大拉伸倍率
 
   // 右键交互
-  float sbRmbImpulse = 0.013f;      // 右键单击冲量(米): 中心最大位移
-  float sbRmbImpulseRadius = 0.03f; // 右键单击影响半径(米)
-  float sbRmbDragBreak = 0.160f;    // 右键拖拽截断距离(米): 超过则释放
-  float sbRmbDragRadius = 0.06f;    // 右键拖拽影响半径(米)
-  float sbRmbDragStrength = 1.9f;   // 右键拖拽力度(0~1): 每步追上目标
+  float sbRmbImpulse = 28.0f;     // 右键单击冲量(米): 中心最大位移
+  float sbRmbImpulseRadius = 0.016f; // 右键单击影响半径(米)
+  float sbRmbDragBreak = 0.260f;    // 右键拖拽截断距离(米): 超过则释放
+  float sbRmbDragRadius = 0.03f;    // 右键拖拽影响半径(米)
+  float sbRmbDragStrength = 1.2f;   // 右键拖拽力度(0~1): 每步追上目标
   float rmbHoldDuration = 0.5f; // 右键长按判定时长(秒): 按住超过此值触发切换
 
   // 内嵌图片显示宽度（无参数启动时，fcc.jpg 的显示宽度，像素）
@@ -154,8 +161,8 @@ struct FccConfig {
   bool windEnabled = true;      // 微风开关(默认开), 运行时按W键切换
   float windIntervalMin = 0.0f; // 微风随机间隔最小值(秒)
   float windIntervalMax = 0.1f; // 微风随机间隔最大值(秒)
-  float windForceMin = 0.0001f; // 微风随机力最小值(牛顿)
-  float windForceMax = 0.0003f; // 微风随机力最大值(牛顿)
+  float windForceMin = 0.1f; // 微风随机力最小值(牛顿)
+  float windForceMax = 0.3f; // 微风随机力最大值(牛顿)
   float windDuration = 0.3f;    // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
   float windDirection =
       8.0f; // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
