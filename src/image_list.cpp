@@ -110,6 +110,23 @@ bool ImageList::isVideoFile(const fs::path& p) {
     return false;
 }
 
+void ImageList::buildSingle(const fs::path& inputPath) {
+    entries.clear();
+    sources.clear();
+    currentIdx = 0;
+
+    ImageEntry e;
+    e.path = inputPath;
+    entries.push_back(e);
+    sources.push_back(pathToUtf8(fs::absolute(inputPath)));
+
+    // 虚拟路径（embedded://）保持原样
+    std::string s = pathToUtf8(inputPath);
+    if (s.substr(0, 10) == "embedded:/") {
+        sources.back() = s;
+    }
+}
+
 void ImageList::build(const fs::path& inputPath) {
     entries.clear();
     sources.clear();

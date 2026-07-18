@@ -954,6 +954,52 @@ static void processKeyboard(double curTime) {
         v.showToast(g_config.clothEnabled ? _("全图布料: 开")
                                           : _("全图布料: 关"));
         v.needsUpdate = true;
+      } else if (action == "toggle_fullscreen") {
+        // 三态循环：当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
+        // 功能等同鼠标左键双击
+        if (v.displayMode == 0) {
+          // 当前尺寸 → 全屏：保存状态
+          v.savedScale = v.scale;
+          v.savedOffsetX = v.offsetX;
+          v.savedOffsetY = v.offsetY;
+          v.scale = 1.0f;
+          v.offsetY = 0;
+          if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
+            float maxW = v.screenW, maxH = v.screenH;
+            float ratio =
+                std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
+            v.baseW = (float)v.currentNaturalW * ratio;
+            v.baseH = (float)v.currentNaturalH * ratio;
+          }
+          v.displayMode = 1;
+          v.videoFullscreen = true;
+        } else if (v.displayMode == 1) {
+          // 全屏 → 原始尺寸（超屏则等比缩小）
+          if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
+            v.baseW = (float)v.currentNaturalW;
+            v.baseH = (float)v.currentNaturalH;
+            float maxW = v.screenW * 0.95f;
+            float maxH = v.screenH * 0.82f;
+            if (v.baseW > maxW || v.baseH > maxH) {
+              float ratio = std::min(maxW / v.baseW, maxH / v.baseH);
+              v.baseW *= ratio;
+              v.baseH *= ratio;
+            }
+          }
+          v.scale = 1.0f;
+          v.displayMode = 2;
+          v.videoFullscreen = true;
+        } else {
+          // 原始尺寸 → 当前尺寸：恢复保存的状态
+          v.scale = v.savedScale;
+          v.offsetX = v.savedOffsetX;
+          v.offsetY = v.savedOffsetY;
+          v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+          v.displayMode = 0;
+          v.videoFullscreen = false;
+        }
+        v.targetScale = v.scale;
+        v.needsUpdate = true;
       } else if (action == "delete_curve") {
         if (g_overlay.hoverCurveIdx >= 0) {
           g_overlay.deleteCurve(g_overlay.hoverCurveIdx);

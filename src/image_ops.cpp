@@ -509,6 +509,12 @@ void breakDisplayMode() {
 // ============================================================================
 void toggleWheelMode() {
     auto& v = g_viewer;
+    // 图片列表为空或只有一张时，禁用滚轮切换模式，强制滚轮缩放
+    if (v.images.size() <= 1) {
+        v.wheelMode = WheelMode::Zoom;
+        v.needsUpdate = true;
+        return;
+    }
     v.wheelMode = (v.wheelMode == WheelMode::Zoom) ? WheelMode::Switch : WheelMode::Zoom;
     v.needsUpdate = true;
 }

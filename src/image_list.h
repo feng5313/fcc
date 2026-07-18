@@ -24,6 +24,9 @@ public:
     // anchorFile 决定排序顺序（按距离排列）
     void build(const fs::path& inputPath);
 
+    // 仅加载单个文件，不扫描同目录（用于无参数启动内嵌图片）
+    void buildSingle(const fs::path& inputPath);
+
     bool empty() const { return entries.empty(); }
     size_t size() const { return entries.size(); }
 

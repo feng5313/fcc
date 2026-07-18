@@ -267,6 +267,11 @@ PixelData decodeViaPlugin(const std::string& path, const std::string& ext) {
 // ============================================================================
 PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
     PixelData result;
+
+    // 内嵌图片由 loadTextureSync 直接从内存处理，不走文件解码
+    if (path.substr(0, 10) == "embedded:/")
+        return result;
+
     fs::path fp = utf8ToPath(path);
     std::string ext = fp.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);

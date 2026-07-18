@@ -708,7 +708,7 @@ void renderContextMenu() {
           ImGui::CloseCurrentPopup();
         }
       }
-      if (ImGui::MenuItem(_("切换全屏"), nullptr)) {
+      if (ImGui::MenuItem(_("切换全屏"), keybinds().shortcutForAction("toggle_fullscreen").c_str())) {
         // 和双击切换全屏一样的逻辑
         v.videoFullscreen = !v.videoFullscreen;
         if (v.videoFullscreen) {

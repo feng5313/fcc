@@ -359,23 +359,10 @@ int main(int argc, char **argv) {
   }
 
   if (pathArg.empty()) {
-    // No arguments: display embedded fcc.jpg
-    char tempDir[MAX_PATH];
-    GetTempPathA(MAX_PATH, tempDir);
-    std::string tempPng = std::string(tempDir) + "fcc_default.png";
-    FILE *f = fopen(tempPng.c_str(), "wb");
-    if (f) {
-      fwrite(fcc_jpg_data, 1, fcc_jpg_size, f);
-      fclose(f);
-      pathArg = tempPng;
-      g_viewer.embeddedDisplay = true;
-      dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg\n");
-    }
-    if (pathArg.empty()) {
-      cliPrint("用法: fcc [--auto-test] [--shot <输出.png>] [--convert <输出> "
-               "--quality N] <图片路径 | 目录>\n");
-      return 1;
-    }
+    // No arguments: display embedded fcc.jpg directly from memory
+    g_viewer.embeddedDisplay = true;
+    pathArg = "embedded://fcc.jpg";
+    dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg（内存解码）\n");
   }
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);
@@ -438,10 +425,17 @@ int main(int argc, char **argv) {
     MultiByteToWideChar(CP_UTF8, 0, pathArg.c_str(), -1, wpath.data(), wlen);
     if (wlen > 0 && wpath.back() == L'\0')
       wpath.pop_back();
-    g_viewer.images.build(fs::path(wpath));
+    // 无参数启动（内嵌图片）只加载单文件，不扫描临时目录
+    if (g_viewer.embeddedDisplay)
+      g_viewer.images.buildSingle(fs::path(wpath));
+    else
+      g_viewer.images.build(fs::path(wpath));
   }
 #else
-  g_viewer.images.build(fs::path(pathArg));
+  if (g_viewer.embeddedDisplay)
+    g_viewer.images.buildSingle(fs::path(pathArg));
+  else
+    g_viewer.images.build(fs::path(pathArg));
 #endif
   double tDirEnd = platformGetTime();
   if (g_viewer.images.empty()) {
@@ -667,6 +661,10 @@ int main(int argc, char **argv) {
   g_viewer.currentTime = g_viewer.startTime;
   if (!inputIsMusic)
     g_viewer.showInfoBar();
+
+  // 无参数启动时默认打开设置窗口
+  if (g_viewer.embeddedDisplay)
+    openSettings();
 
   // ---- 文件关联注册（严格异步后台，绝不拖慢首图） ----
   // 首先清理旧版 icc.* 注册表残留（icc→fcc 改名兼容），然后注册新关联
