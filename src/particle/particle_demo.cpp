@@ -352,15 +352,14 @@ void ParticleDemo::renderUI() {
     ImGui::Checkbox(u8"自定义参数(关闭=类型默认)", &useCustomParams_);
     if (useCustomParams_) {
         ImGui::SliderFloat(u8"重力", &paramGravity_, -5.0f, 25.0f, "%.1f");
-        ImGui::SliderFloat(u8"阻力", &paramDrag_, 0.0f, 3.0f, "%.2f");
         ImGui::SliderFloat(u8"风感度", &paramWindFactor_, 0.0f, 5.0f, "%.1f");
         ImGui::SliderFloat(u8"大小", &paramSize_, 2.0f, 50.0f, "%.1f");
         ImGui::SliderFloat(u8"寿命(秒)", &paramLife_, 0.3f, 30.0f, "%.1f");
         ImGui::SliderFloat(u8"发射率(/秒)", &paramEmitRate_, 1.0f, 500.0f, "%.0f");
-        ImGui::SliderFloat(u8"初速", &paramSpeed_, 0.0f, 10.0f, "%.1f");
         ImGui::SliderFloat(u8"色相", &paramHue_, 0.0f, 360.0f, "%.0f");
         ImGui::SliderFloat(u8"亮度", &paramLightness_, 0.1f, 1.0f, "%.2f");
-        ImGui::SliderFloat(u8"反弹", &paramBounce_, 0.0f, 1.0f, "%.2f");
+        // 阻力/初速/反弹为类型固有参数(在GPU着色器中硬编码), 无法按发射器覆盖
+        // 如需修改, 应修改 particle_shaders.h kCS_Physics 中的 switch(type) 参数
 
         // 实时更新当前发射器
         if (!emitterIds_.empty() && g_particleSystem) {
