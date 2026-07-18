@@ -125,6 +125,9 @@ bool isAvailable();
 /// 返回 true 表示成功
 bool readbackPositions(float *outXyz, int maxCount, int startIdx = 0);
 
+/// Debug: read back raw physics particle positions (px, py, boundaryFade, invMass)
+bool readbackParticles(float *outXYZW, int maxCount);
+
 /// 获取GPU渲染位置缓冲的SRV (供VS直接读取, 零CPU回读)
 /// 返回 void* 指针 (DX11为ID3D11ShaderResourceView*)
 void *getRenderSRV();

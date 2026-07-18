@@ -414,13 +414,13 @@ void checkSoftBodyRebuild() {
       s_meshDiv = g_config.sbMeshDivisions;
 
     bool hasCurves = curCount > 0;
-    bool clothActive = g_viewer.textureId != 0;
+    bool clothActive = g_viewer.textureId != 0 && g_config.clothEnabled;
 
-    // 捕获rebuild参数（后台线程使用）
+    // 曲线存在时永远混合模式(曲线=柔体 + 曲线外=布料)
+    // 无曲线时纯布料模式
     int meshDiv = s_meshDiv;
-    bool hybrid = hasCurves && clothActive;
-    bool hasC = hasCurves;
-    bool cloth = clothActive;
+    bool hybrid = hasCurves;
+    bool cloth = !hasCurves && clothActive;
     auto curvesCopy = curves;
 
 #ifdef FCC_USE_DX11
@@ -455,11 +455,12 @@ void checkSoftBodyRebuild() {
                                                 div * div);
       }
 
-      std::thread([meshDiv, hybrid, hasC, cloth,
+      std::thread([meshDiv, hybrid, cloth,
                    curvesCopy = std::move(curvesCopy)]() {
         std::lock_guard<std::mutex> lk(s_rebuildMutex);
 
         if (hybrid) {
+          // 混合模式: 曲线=柔体(边缘固定, 重力下垂) + 曲线外=布料
           g_softbody.hybridMode = true;
           g_softbody.fullMeshMode = true;
           g_softbody.setCurves(curvesCopy);
@@ -469,17 +470,8 @@ void checkSoftBodyRebuild() {
               std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
               std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
           g_softbody.rebuild(meshDiv);
-        } else if (hasC) {
-          g_softbody.hybridMode = false;
-          g_softbody.fullMeshMode = false;
-          g_softbody.setCurves(curvesCopy);
-          g_softbody.setImageBounds(
-              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
-              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
-          g_softbody.rebuild(meshDiv);
         } else if (cloth) {
+          // 无曲线纯布料模式
           g_softbody.hybridMode = false;
           g_softbody.fullMeshMode = true;
           g_softbody.setCurves({});
@@ -674,12 +666,11 @@ void updateSoftBody(float dt) {
       }
       float gridCells = (float)(g_softbody.physDiv * g_softbody.physDiv);
 
-      // 全图布料弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
-      // 用户调参基准为REF_CLOTH_DIV, 改physDiv时自动补偿保持弹性一致
-      const float REF_CLOTH_DIV = 16.0f;
+      // 弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
+      const float REF_DIV_GPU = 16.0f;
       float clothSpringKScaled = physSpringK;
-      if (g_softbody.fullMeshMode && g_softbody.physDiv > 0) {
-        float scaleRatio = REF_CLOTH_DIV / (float)g_softbody.physDiv;
+      if (g_softbody.physDiv > 0) {
+        float scaleRatio = REF_DIV_GPU / (float)g_softbody.physDiv;
         clothSpringKScaled = physSpringK * scaleRatio * scaleRatio;
       }
 
@@ -748,7 +739,15 @@ void updateSoftBody(float dt) {
       params.damping = damping;
       params.gravity = grav;
       params.springK = clothSpringKScaled * physStiffness;
-      params.curveSpringK = g_config.sbSpringK * g_config.sbStiffness;
+      // 曲线内弹簧: hybrid模式下使用柔体参数(sbSpringK, 不是cloth的K)
+      // 柔体=软果冻(低K), 全图布料=钢丝网(高K)
+      if (g_softbody.hybridMode) {
+        float sbScaleRatio = REF_DIV_GPU / (float)g_softbody.physDiv;
+        float sbSpringKScaled = g_config.sbSpringK * sbScaleRatio * sbScaleRatio;
+        params.curveSpringK = sbSpringKScaled * g_config.sbStiffness;
+      } else {
+        params.curveSpringK = clothSpringKScaled * physStiffness;
+      }
       params.curveGravity = g_config.sbGravity * massSign; // 曲线粒子始终有重力(含hybrid模式)
       params.curveDamping = g_softbody.hybridMode ? curveDampingVal : damping;
       params.stiffness = physStiffness;
@@ -785,11 +784,13 @@ void updateSoftBody(float dt) {
       params.maxStretchCloth = g_config.sbClothMaxStretch;
       // 图像长宽比, 用于GPU端冲击区域圆形修正
       params.imgAspect = (v.baseH > 0) ? (v.baseW / v.baseH) : 1.0f;
-      // 混合模式: 曲线布料的PBD刚度(独立于全图布料stiffness)
-      params.curveStiffness = g_config.sbStiffness;
-      // clothEnabled=false 且纯全图布料: 刚性模式, GPU跳过物理直接输出rest
+      // 混合模式: 曲线布料的PBD刚度=低(允许弯曲→穹顶), 全图布料=高(刚性网格)
+      params.curveStiffness = g_config.sbStiffness; // 曲线PBD=用户配置值(弹性恢复)
+      // clothEnabled=false 且无曲线: 刚性模式, GPU跳过物理直接输出rest
+      // 有曲线时即使cloth关闭也要运行柔体物理
       params.clothRigid =
-          (!g_config.clothEnabled && !g_softbody.hybridMode) ? 1 : 0;
+          (!g_config.clothEnabled && !g_softbody.hybridMode &&
+           g_softbody.curves.empty()) ? 1 : 0;
       // 微风力参数 (已含sin(π·t)渐进渐消包络)
       params.windForceX = s_windActive ? windScaleX : 0.0f;
       params.windForceY = s_windActive ? windScaleY : 0.0f;
@@ -799,9 +800,11 @@ void updateSoftBody(float dt) {
       params.windFrequency = g_config.windFrequency;
       params.windTime = (float)platformGetTime();
 
-      // clothEnabled=false 纯全图布料: 不执行物理, 不绑定deform buffer →
+      // clothEnabled=false 且无曲线: 不执行物理, 不绑定deform buffer →
       // 完全用原始mesh顶点
-      bool clothRigid = !g_config.clothEnabled && !g_softbody.hybridMode;
+      // 有曲线时即使cloth关闭也要运行柔体物理
+      bool clothRigid = !g_config.clothEnabled && !g_softbody.hybridMode &&
+                        g_softbody.curves.empty();
       if (clothRigid) {
         clearGPUInteraction();
         s_gpuActive = false;

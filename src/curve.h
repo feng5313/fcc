@@ -26,8 +26,8 @@ struct CurvePhysicsParams {
   bool active = false;       // true = 此线框有独立物理参数
   float massMult = 1.0f;     // 质量系数(-100~100): 重建时原质量×此值
   float damping = 0.12f;     // 阻尼比zeta(0~1)
-  float stiffness = 0.6f;    // PBD距离约束刚度(0~1)
-  float springK = 0.28f;     // 位置弹簧刚度(N/m)
+  float stiffness = 0.66f;   // PBD距离约束刚度(0~1)
+  float springK = 50.0f;     // 位置弹簧刚度(N/m)
 };
 
 struct BezierCurve {
@@ -50,35 +50,35 @@ struct PhysicsParams {
 
   // 布料(曲线)物理
   float sbScale = 0.27f;        // 物理缩放: 1 NDC = 此值米
-  float sbMass = 60.0f;         // 布料总质量(kg)
+  float sbMass = 36.0f;         // 布料总质量(kg)
   float sbDamping = 0.12f;      // 阻尼比zeta(0~1)
-  float sbStiffness = 0.6f;     // PBD约束刚度(0~1)
-  float sbSpringK = 0.28f;      // 位置弹簧刚度(N/m)
-  float sbDomeHeight = 0.043f;  // 穹顶中心高度(米)
-  float sbInitialImpulse = 0.0028f; // 初始冲量(米)
+  float sbStiffness = 0.66f;    // PBD约束刚度(0~1)
+  float sbSpringK = 50.0f;      // 位置弹簧刚度(N/m)
+  float sbDomeHeight = 0.10f;   // 穹顶中心高度(米)
+  float sbInitialImpulse = 0.0f;    // 初始冲量(米)
   float sbPokeStrength = 0.004f;    // 戳刺力度(m)
   float sbDragInfluence = 0.4f;     // 拖拽惯性(m/s²)
   float sbNestingMassMult = 3.0f;   // 嵌套曲线质量倍率
-  float sbMaxStretch = 1.10f;       // 最大拉伸倍率
+  float sbMaxStretch = 1.20f;       // 最大拉伸倍率
   int sbIterations = 4;             // PBD距离约束迭代
   int sbCollisionIterations = 3;    // 碰撞迭代次数
 
   // 全图布料
   int sbClothMeshDivisions = 64;      // 全图布料物理网格细分数
-  float sbClothMass = 0.28f;          // 全图布料总质量(kg)
+  float sbClothMass = 0.56f;           // 全图布料总质量(kg)
   float sbClothDamping = 0.28f;       // 全图布料阻尼比zeta
-  float sbClothSpringK = 0.66f;       // 全图布料弹簧刚度(N/m)
-  float sbClothStiffness = 0.80f;     // 全图布料PBD约束刚度(0~1)
+  float sbClothSpringK = 80.0f;      // 全图布料弹簧刚度(N/m)
+  float sbClothStiffness = 0.95f;     // 全图布料PBD约束刚度(0~1)
   float sbClothDragInfluence = 6.0f;  // 全图布料拖拽惯性
-  float sbClothInitialImpulse = 0.003f; // 全图布料初始冲量(米)
-  float sbClothMaxStretch = 1.10f;    // 全图布料质点间最大拉伸倍率
+  float sbClothInitialImpulse = 0.0f; // 全图布料初始冲量(米)
+  float sbClothMaxStretch = 1.05f;    // 全图布料质点间最大拉伸倍率
 
   // 微风
-  float windIntervalMin = 30.0f;  // 微风随机间隔最小值(秒)
-  float windIntervalMax = 30.0f;  // 微风随机间隔最大值(秒)
-  float windForceMin = 0.01f;     // 微风随机力最小值(牛顿)
-  float windForceMax = 0.02f;     // 微风随机力最大值(牛顿)
-  float windDuration = 1.0f;      // 微风渐进渐消总时间(秒)
+  float windIntervalMin = 0.0f;  // 微风随机间隔最小值(秒)
+  float windIntervalMax = 0.1f;  // 微风随机间隔最大值(秒)
+  float windForceMin = 0.0001f;  // 微风随机力最小值(牛顿)
+  float windForceMax = 0.0003f;  // 微风随机力最大值(牛顿)
+  float windDuration = 0.3f;     // 微风渐进渐消总时间(秒)
   float windDirection = 8.0f;     // 微风方向: 0=随机, >0=几点钟方向
   float windWavelength = 0.4f;    // 微风波纹波长(米)
   float windFrequency = 0.8f;     // 微风波纹频率(Hz)

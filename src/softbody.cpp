@@ -272,31 +272,22 @@ void SoftBodyDeformer::computeRenderVertices() {
   // 负质量(sbMass<0): 重力反转=浮力, offsetY为负→粒子上浮
   // ====================================================================
   float massSign = (g_config.sbMass >= 0.0f) ? 1.0f : -1.0f;
-  float k_curve = g_config.sbSpringK * g_config.sbStiffness;
+  // 弹簧刚度按网格分辨率缩放 (与update()一致)
+  float k_curve_ref = g_config.sbSpringK * g_config.sbStiffness;
+  float k_curve = k_curve_ref;
+  if (physDiv > 0) {
+    float sr = 16.0f / (float)physDiv;
+    k_curve = k_curve_ref * sr * sr;
+  }
   float gravEff = g_config.sbGravity * massSign;
 
   for (int idx : activeIndices) {
     const auto &p = particles[idx];
     float bf = p.boundaryFade;
     float physNdcX = p.px * invScale;
-    // 重力补偿: 自由质点减去稳态下垂偏移
+    // 不做重力补偿: 让重力下垂在稳态时可见 (果冻/布料自然下垂效果)
     float physNdcY = p.py * invScale;
 
-    // 线框独立物理参数: per-curve 重力补偿
-    float pKEff = k_curve;
-    float pMassSign = massSign;
-    int ci = p.curveIdx;
-    if (ci >= 0 && ci < (int)curves.size() && curves[ci].physics.active) {
-      pKEff = curves[ci].physics.springK * curves[ci].physics.stiffness;
-      pMassSign = (curves[ci].physics.massMult >= 0.0f) ? 1.0f : -1.0f;
-    }
-    float pGravEff = g_config.sbGravity * pMassSign;
-
-    if (p.invMass > 0.0f && pKEff > 1e-8f) {
-      float mass = 1.0f / p.invMass;
-      float gravOffsetY = pGravEff * mass / pKEff;
-      physNdcY = (p.py - gravOffsetY) * invScale;
-    }
     float ndcX = p.ndcX + (physNdcX - p.ndcX) * bf;
     float ndcY = p.ndcY + (physNdcY - p.ndcY) * bf;
 
@@ -545,7 +536,7 @@ void SoftBodyDeformer::rebuild(int div) {
       float dB2 = distToPolygon(iu, iv, curve2.densePath);
       float refR2 = std::max(curve2.radiusX, curve2.radiusY);
       float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
-      float fadeRange2 = std::max(refR2 * 0.5f, cellSizeImg * 24.0f);
+      float fadeRange2 = std::max(refR2 * 0.3f, cellSizeImg * 12.0f);
       float rawFade2 = std::min(dB2 / fadeRange2, 1.0f);
       fadeSum += rawFade2 * rawFade2 * (3.0f - 2.0f * rawFade2);
       edgeRatioSum += std::min(dB2 / refR2, 1.0f);
@@ -553,13 +544,20 @@ void SoftBodyDeformer::rebuild(int div) {
     }
     if (curveHitCount > 0) {
       p.boundaryFade = fadeSum / curveHitCount;
-      p.invMass = 1.0f;
-      freeCount++;
-      // 初始冲量: XY平面随机方向, 全值不衰减
-      if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
-        p.prevX = p.restX - cosf(impulseAngle) * g_config.sbInitialImpulse;
-        p.prevY =
-            p.restY - sinf(impulseAngle) * g_config.sbInitialImpulse * 0.5f;
+      // 物理边界条件: 边缘粒子(bf低)固定(invMass=0)
+      // 形成四面均匀的边界框架，中心粒子在重力下弯曲变形
+      float edgeThreshold = 0.05f;
+      if (p.boundaryFade < edgeThreshold) {
+        p.invMass = 0.0f; // 固定: 边缘框架不动
+      } else {
+        p.invMass = 1.0f;
+        freeCount++;
+        // 初始冲量: XY平面随机方向, 全值不衰减
+        if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
+          p.prevX = p.restX - cosf(impulseAngle) * g_config.sbInitialImpulse;
+          p.prevY =
+              p.restY - sinf(impulseAngle) * g_config.sbInitialImpulse * 0.5f;
+        }
       }
     }
   }
@@ -652,7 +650,7 @@ void SoftBodyDeformer::rebuild(int div) {
       float dB = distToPolygon(iu, iv, c.densePath);
       float refR = std::max(c.radiusX, c.radiusY);
       float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
-      float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
+      float fadeRange = std::max(refR * 0.3f, cellSizeImg * 12.0f);
       float raw = std::min(dB / fadeRange, 1.0f);
       entries[n].fade = raw * raw * (3.0f - 2.0f * raw);
       entries[n].count = curveParticleCount[ci];
@@ -794,6 +792,7 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
   if (rangeY < 1e-6f)
     rangeY = 1e-6f;
 
+  // Pass 1: Mark curveIdx for ALL particles (must complete before edge detection)
   for (int pj = 0; pj < pdiv; pj++) {
     for (int pi = 0; pi < pdiv; pi++) {
       int idx = pj * pdiv + pi;
@@ -816,14 +815,11 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
       p.curveIdx = -1;
       p.curveMask = 1u; // bit 0 = 全局全图布料flag
 
-      // 检查是否在曲线内 — 重叠区域融合(平均值)
       float iu = (u - imgMinX) / rangeX;
       float iv = (v - imgMinY) / rangeY;
       uint32_t mask = 0;
       int bestCurve = -1;
       float bestDistB = -1.0f;
-      int curveHitCount = 0;
-      float maxEdgeRatio = 0; // 重叠区域取最大边距比=最强冲量
 
       for (int ci = 0; ci < (int)curves.size(); ci++) {
         const auto &curve = curves[ci];
@@ -832,14 +828,8 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
           continue;
         if (!pointInPolygon(iu, iv, curve.densePath))
           continue;
-        // 曲线bit从bit 1开始, bit 0保留给全图布料flag (避免冲突)
         mask |= (1u << (ci + 1));
         float dB = distToPolygon(iu, iv, curve.densePath);
-        float refR = std::max(curves[ci].radiusX, curves[ci].radiusY);
-        float er = std::min(dB / std::max(1e-6f, refR), 1.0f);
-        if (er > maxEdgeRatio)
-          maxEdgeRatio = er;
-        curveHitCount++;
         if (dB > bestDistB) {
           bestDistB = dB;
           bestCurve = ci;
@@ -848,10 +838,16 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
 
       p.curveMask |= mask;
       p.curveIdx = bestCurve;
+    }
+  }
 
-      // 边缘判定: 邻居法 — 4邻居中有全图布料粒子(curveIdx<0)或越界则为曲线边缘
-      // 比minNormDist更准确:
-      // 重叠区域中靠近某曲线边界但深处另一曲线的粒子不会被误判为边缘
+  // Pass 2: Edge detection + invMass/bf assignment
+  for (int pj = 0; pj < pdiv; pj++) {
+    for (int pi = 0; pi < pdiv; pi++) {
+      int idx = pj * pdiv + pi;
+      auto &p = particles[idx];
+      int curveHitCount = (p.curveIdx >= 0) ? 1 : 0;
+
       auto checkNbEdge = [&](int ni, int nj) -> bool {
         if (ni < 0 || ni >= pdiv || nj < 0 || nj >= pdiv)
           return true;
@@ -861,7 +857,6 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
                           (checkNbEdge(pi - 1, pj) || checkNbEdge(pi + 1, pj) ||
                            checkNbEdge(pi, pj - 1) || checkNbEdge(pi, pj + 1)));
 
-      // 全图布料锚点: 图片中心区域四角
       bool isAnchor = ((pi == ax0 || pi == ax1) && (pj == ay0 || pj == ay1));
       if (isAnchor) {
         p.invMass = 0;
@@ -870,34 +865,22 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
         if (anchorSlot >= 0 && anchorSlot < 4)
           clothAnchors[anchorSlot] = idx;
       } else if (isCurveEdge) {
-        // 曲线边缘: 正常布料质量, 中等bf使PBD位移可见
-        p.invMass = 1.0f;
-        freeCount++;
-        p.boundaryFade = 0.5f;
-        if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
-          p.prevX =
-              p.restX - cosf(hybridImpulseAngle) * g_config.sbInitialImpulse;
-          p.prevY = p.restY -
-                    sinf(hybridImpulseAngle) * g_config.sbInitialImpulse * 0.5f;
-        }
+        // 曲线边缘: 固定(invMass=0), 形成刚性线框边界
+        p.invMass = 0.0f;
+        p.boundaryFade = 0.0f;
       } else {
         p.invMass = 1.0f;
         freeCount++;
         p.boundaryFade = -1.0f; // 待计算
 
-        // 初始冲量: XY平面随机方向, 水平方向概率提高50%(Y分量减半)
         if (curveHitCount > 0) {
           if (applyImpulse && g_config.sbInitialImpulse > 0.0f) {
-            p.prevX =
-                p.restX - cosf(hybridImpulseAngle) * g_config.sbInitialImpulse;
-            p.prevY = p.restY - sinf(hybridImpulseAngle) *
-                                    g_config.sbInitialImpulse * 0.5f;
+            p.prevX = p.restX - cosf(hybridImpulseAngle) * g_config.sbInitialImpulse;
+            p.prevY = p.restY - sinf(hybridImpulseAngle) * g_config.sbInitialImpulse * 0.5f;
           }
         } else if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
-          p.prevX = p.restX -
-                    cosf(hybridImpulseAngle) * g_config.sbClothInitialImpulse;
-          p.prevY = p.restY - sinf(hybridImpulseAngle) *
-                                  g_config.sbClothInitialImpulse * 0.5f;
+          p.prevX = p.restX - cosf(hybridImpulseAngle) * g_config.sbClothInitialImpulse;
+          p.prevY = p.restY - sinf(hybridImpulseAngle) * g_config.sbClothInitialImpulse * 0.5f;
         }
       }
 
@@ -950,7 +933,7 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
           float dB = distToPolygon(iu, iv, curves[ci].densePath);
           float refR = std::max(curves[ci].radiusX, curves[ci].radiusY);
           float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
-          float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
+          float fadeRange = std::max(refR * 0.3f, cellSizeImg * 12.0f);
           float rawFade = std::min(dB / fadeRange, 1.0f);
           fadeSum += rawFade * rawFade * (3.0f - 2.0f * rawFade);
           hitCount++;
@@ -1012,7 +995,7 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
       float dB = distToPolygon(iu, iv, c.densePath);
       float refR = std::max(c.radiusX, c.radiusY);
       float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
-      float fadeRange = std::max(refR * 0.5f, cellSizeImg * 24.0f);
+      float fadeRange = std::max(refR * 0.3f, cellSizeImg * 12.0f);
       float raw = std::min(dB / fadeRange, 1.0f);
       entries[n].fade = raw * raw * (3.0f - 2.0f * raw);
       entries[n].count = curveParticleCountH[ci];
@@ -1059,22 +1042,24 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
   }
 
   // PBD kCorr 预计算表
+  // 曲线内约束使用低刚度(允许弯曲→穹顶形), 全图布料使用高刚度(刚性网格)
   int sbIters = std::max(1, g_config.sbIterations);
+  float clothStiffEff = g_config.sbClothStiffness; // 高: 全图布料=钢丝网
+  float curveStiffEff = g_config.sbStiffness; // 曲线PBD刚度=用户配置值
   float kCorrTable[33];
-  kCorrTable[0] =
-      1.0f - powf(1.0f - g_config.sbStiffness, 1.0f / sbIters);
+  kCorrTable[0] = 1.0f - powf(1.0f - clothStiffEff, 1.0f / sbIters); // 全图布料
   for (size_t ci = 0; ci < curves.size() && ci < 32; ci++)
     kCorrTable[ci + 1] = curves[ci].physics.active
                              ? 1.0f - powf(1.0f - curves[ci].physics.stiffness,
                                            1.0f / sbIters)
-                             : kCorrTable[0];
+                             : 1.0f - powf(1.0f - curveStiffEff, 1.0f / sbIters);
 
   // PBD约束: 全网格相邻
   constraints.clear();
   for (int pj = 0; pj < pdiv; pj++) {
     for (int pi = 0; pi < pdiv; pi++) {
       int idx = pj * pdiv + pi;
-      auto addCon = [&](int pi2, int pj2) {
+      auto addCon = [&](int pi2, int pj2, bool isDiag) {
         if (pi2 < 0 || pi2 >= pdiv || pj2 < 0 || pj2 >= pdiv)
           return;
         int idx2 = pj2 * pdiv + pi2;
@@ -1087,13 +1072,17 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
           if (ci >= 0 && ci == particles[idx2].curveIdx &&
               ci < 32 && curves[ci].physics.active)
             conKCorr = kCorrTable[ci + 1];
+          // 对角约束(bending)弱于对齐约束(stretch):
+          // stretch保持距离, bending允许弯曲 → 穹顶形变形
+          // 两者都rigid → 平底锅(刚性网格)
+          if (isDiag) conKCorr *= 0.15f;
           constraints.push_back({idx, idx2, dist, conKCorr});
         }
       };
-      addCon(pi + 1, pj);
-      addCon(pi, pj + 1);
-      addCon(pi + 1, pj + 1);
-      addCon(pi - 1, pj + 1);
+      addCon(pi + 1, pj, false);   // horizontal stretch
+      addCon(pi, pj + 1, false);   // vertical stretch
+      addCon(pi + 1, pj + 1, true);  // diagonal bending
+      addCon(pi - 1, pj + 1, true);  // diagonal bending
     }
   }
 
@@ -1381,13 +1370,17 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   // 负质量: 用绝对值计算物理质量(保证invMass>0), 用符号控制重力方向
   float perParticleMass = fabsf(clothMass) / (float)(physDiv * physDiv);
 
-  // 全图布料弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
-  const float REF_CLOTH_DIV = 16.0f;
-  float clothSpringKScaled = clothSpringK;
-  if (fullMeshMode && physDiv > 0) {
-    float scaleRatio = REF_CLOTH_DIV / (float)physDiv;
-    clothSpringKScaled = clothSpringK * scaleRatio * scaleRatio;
+  // 弹簧刚度按网格分辨率缩放: 使omega=sqrt(k/m)与physDiv无关
+  // 参考分辨率=16 (即16x16网格), 实际physDiv越大每个粒子质量越小,
+  // 弹簧k需要按 (ref/div)² 缩放才能保持相同的振荡频率
+  const float REF_DIV = 16.0f;
+  float springKScaled = clothSpringK;
+  if (physDiv > 0) {
+    float scaleRatio = REF_DIV / (float)physDiv;
+    springKScaled = clothSpringK * scaleRatio * scaleRatio;
   }
+  // 保留旧的clothSpringKScaled名给全图布料用
+  float clothSpringKScaled = springKScaled;
 
   // 物理: omega = sqrt(k_eff/mass), damping = exp(-zeta*omega*dt)
   float kEffCPU = clothSpringKScaled * clothStiffness;
@@ -1433,6 +1426,11 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
       float cMass = fabsf(curves[ci].physics.massMult);
       float cPerMass = cMass * fabsf(g_config.sbMass) / (float)(physDiv * physDiv);
       float cSpringK = curves[ci].physics.springK;
+      // 线框独立参数也需网格分辨率缩放
+      if (physDiv > 0) {
+        float sr = REF_DIV / (float)physDiv;
+        cSpringK *= sr * sr;
+      }
       float cStiffness = curves[ci].physics.stiffness;
       float cKEff = cSpringK * cStiffness;
       float cOmega = sqrtf(cKEff / std::max(cPerMass, 1e-6f));
@@ -1443,7 +1441,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
       curvePhys[ci].active = true;
     } else {
       curvePhys[ci].damping = damping;
-      curvePhys[ci].kEff = clothSpringK * stiffness;
+      curvePhys[ci].kEff = springKScaled * stiffness;
       curvePhys[ci].massSign = massSign;
       curvePhys[ci].active = false;
     }
@@ -1460,7 +1458,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
 
       // 线框独立物理参数: 查找当前粒子所属曲线的自定义参数
       float pDamping = damping;
-      float pKEff = clothSpringK * stiffness;
+      float pKEff = springKScaled * stiffness;
       float pMassSign = massSign;
       int ci = p.curveIdx;
       if (ci >= 0 && ci < 32 && ci < (int)curves.size() &&
@@ -1503,12 +1501,22 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
       // 弹簧力统一k, 不用bf/dome调制
       // 重力直接施加, 不用gravityOffset预补偿
       // 线框独立物理参数: pKEff/pMassSign 已按曲线覆盖
+      //
+      // Z依赖边缘支撑: domeHeight(→domeZ)越小, 边缘xy支撑越强
+      // 物理意义: 平坦布料边缘支撑好(不易下垂), 凸起布料边缘支撑差
+      // 实现: 近边缘粒子(bf低)获得额外弹簧刚度, 增量与domeHeight反比
       // ================================================================
 
       float k_curve = pKEff;
       float g_curve = (fullMeshMode && !hybridMode)
                           ? 0.0f
                           : g_config.sbGravity * pMassSign;
+
+      // Z依赖边缘支撑: domeHeight越小, domeInv越大 → 边缘支撑越强
+      // domeHeight=0 → domeInv=1.0 (全支撑); domeHeight=0.10 → domeInv≈0.5
+      float domeInv = 1.0f / (1.0f + domeHeight * 10.0f);
+      float edgeSupport = 1.0f + (1.0f - p.boundaryFade) * domeInv;
+      k_curve *= edgeSupport;
 
       float dragEff = dragInf * p.boundaryFade;
 

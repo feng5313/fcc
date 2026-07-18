@@ -59,7 +59,9 @@ cbuffer CB : register(b0) {
 };
 RWStructuredBuffer<float4> bufPos  : register(u0); // xy=pos, z=bf, w=invMass
 RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
+RWStructuredBuffer<float4> bufPz   : register(u2); // x=curZ, y=prevZ (3D Verlet)
 StructuredBuffer<int> bufCurveIdx : register(t2);  // per-particle curveIdx
+StructuredBuffer<float> bufDomeZ  : register(t3);  // per-particle domeZ (rest z)
 
 // ---- Perlin 2D 噪声 (GPU实现, 波峰位置随机化) ----
 float2 hash22(float2 p) {
@@ -123,11 +125,27 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float realBf = abs(bf);
         float dragEff2 = p1.x * realBf;
         if (isCurve) {
-            // 曲线内: 弹簧+重力, 统一刚度, 穹顶不参与物理
+            // 曲线内: 3D弹簧+重力 (z坐标参与Verlet积分)
+            // 弹簧锚点: (restX, restY, restZ=domeZ)
+            // 粒子3D位置: (pos.x, pos.y, curZ)
+            // 重力Y方向, 弹簧恢复力3D → XY和Z都积分
+            // z高(restZ大)的粒子: 重力Y不变, 弹簧Z分量大→Z被拉回→XY更容易偏移
             float kCurve = hasCurvePhys ? cp.x : p5.z;
-            float g = hasCurvePhys ? cp.z : p5.w;  // curveGravity
-            acc.x = -kCurve * (pos.x - restXY.x) / mass - p1.y * dragEff2;
-            acc.y = -kCurve * (pos.y - restXY.y) / mass + g - p1.z * dragEff2;
+            float g = hasCurvePhys ? cp.z : p5.w;
+            float restZ = bufDomeZ[idx];
+            float curZ = bufPz[idx].x;
+            float prevZ = bufPz[idx].y;
+            // 3D弹簧力
+            float fx = -kCurve * (pos.x - restXY.x) / mass;
+            float fy = -kCurve * (pos.y - restXY.y) / mass + g;
+            float fz = -kCurve * (curZ - restZ) / mass;
+            acc.x = fx - p1.y * dragEff2;
+            acc.y = fy - p1.z * dragEff2;
+            // z方向Verlet积分 (无外力, 只有弹簧)
+            float velZ = (curZ - prevZ) * dampFactor;
+            float newZ = curZ + velZ + fz * p0.x;
+            bufPz[idx].y = curZ; // prevZ = current
+            bufPz[idx].x = newZ; // update current z
         } else {
             // 全图布料: 标准弹簧
             acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
@@ -139,50 +157,43 @@ void main(uint3 tid : SV_DispatchThreadID) {
         acc.x = -k * (pos.x - restXY.x) / mass - p1.y * dragEff2;
         acc.y = -k * (pos.y - restXY.y) / mass - p1.z * dragEff2;
     } else {
-        // 曲线模式: 弹簧+重力+拖拽惯性
+        // 曲线模式: 3D弹簧(同混合模式曲线逻辑)
         float kUse = hasCurvePhys ? cp.x : k;
         float gUse = hasCurvePhys ? cp.z : p0.z;
-        float dragEff = p1.x * bf;
-        acc.x = -kUse * (pos.x - restXY.x) / mass - p1.y * dragEff;
-        acc.y = -kUse * (pos.y - restXY.y) / mass + gUse - p1.z * dragEff;
+        float restZ0 = bufDomeZ[idx];
+        float curZ0 = bufPz[idx].x;
+        float prevZ0 = bufPz[idx].y;
+        float fx0 = -kUse * (pos.x - restXY.x) / mass;
+        float fy0 = -kUse * (pos.y - restXY.y) / mass + gUse;
+        float fz0 = -kUse * (curZ0 - restZ0) / mass;
+        acc.x = fx0 - p1.y * (p1.x * bf);
+        acc.y = fy0 - p1.z * (p1.x * bf);
+        float velZ0 = (curZ0 - prevZ0) * dampFactor;
+        float newZ0 = curZ0 + velZ0 + fz0 * p0.x;
+        bufPz[idx].y = curZ0;
+        bufPz[idx].x = newZ0;
     }
     // ================================================================
     // 微风力 — 持续力, 每个substep都施加
-    // 仅对布料(曲线)粒子生效, 不影响全图布料粒子
-    // mode: 0=曲线, 1=纯全图布料, 2=混合(bf>0=曲线, bf<0=全图布料)
-    // 力→加速度: a = F * invMass, 通过Verlet: newPos += a * dt²
     // ================================================================
     float2 rawVel = vel + acc * p0.x;
     if (p7.z > 0.5) {
         bool isSoftBody = (mode == 0) || (mode == 2 && bf > 0.0);
         if (isSoftBody) {
-            // ============================================================
-            // 微风波纹力 — 全部GPU实现 (Perlin噪声 + 正弦行波)
-            // restXY = 物理坐标(米), 波长(米), 频率(Hz), 时间(秒)
-            // ============================================================
             float wavelength = max(p8.x, 0.001);
             float freq = max(p8.y, 0.0);
             float timeVal = p8.z;
-
-            // 空间噪声采样: UV = 位置/波长, 随时间流动
             float2 noiseUV = restXY / wavelength;
-            // 时间偏移噪声UV, 使波纹移动 (非整数偏移避免采样格点对齐)
             float2 timeOffset = float2(timeVal * freq * 0.31, timeVal * freq * 0.17);
-            float n = perlin2D(noiseUV + timeOffset);  // [-1,1]
-
-            // 正弦行波沿风向传播 (提供周期性波纹结构)
+            float n = perlin2D(noiseUV + timeOffset);
             float2 windDir = float2(p7.x, p7.y);
             float windLen = length(windDir);
             float proj = 0;
             if (windLen > 1e-6) proj = dot(restXY, windDir / windLen);
-            float k = 6.2831853 / wavelength;
+            float kWave = 6.2831853 / wavelength;
             float omega = 6.2831853 * freq;
-            float sineWave = sin(k * proj + omega * timeVal);
-
-            // Perlin噪声调制正弦波: noise² 增强波峰对比度
-            // ripple ∈ [0,1]: 噪声决定波峰随机位置, 正弦波提供周期性结构
+            float sineWave = sin(kWave * proj + omega * timeVal);
             float ripple = 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
-
             rawVel.x += p7.x * ripple * pos.w * p0.x;
             rawVel.y += p7.y * ripple * pos.w * p0.x;
         }
@@ -339,6 +350,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     float dx = pb.x - pa.x;
     float dy = pb.y - pa.y;
+    // 2D距离: PBD只管XY平面网格结构, z由Verlet弹簧独立积分
     float dist = sqrt(dx*dx + dy*dy);
     if (dist < 1e-10) return;
 
@@ -381,16 +393,16 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
 
     // PBD刚度: 混合模式下根据粒子类型选择kcorr
-    // bf>0=布料粒子, bf<0=全图布料粒子
     float kEff = g_kcorr;
     if (mode == 2) {
         bool aIsCloth2 = (pa.z < 0.0);
         bool bIsCloth2 = (pb.z < 0.0);
-        if (!aIsCloth2 && !bIsCloth2) kEff = g_kcorrCurve;       // 布料-布料
-        else if (aIsCloth2 && bIsCloth2) kEff = g_kcorr;          // 全图布料-全图布料
-        else kEff = (g_kcorr + g_kcorrCurve) * 0.5;               // 混合边界取平均
+        if (!aIsCloth2 && !bIsCloth2) kEff = g_kcorrCurve;
+        else if (aIsCloth2 && bIsCloth2) kEff = g_kcorr;
+        else kEff = (g_kcorr + g_kcorrCurve) * 0.5;
     }
 
+    // 3D PBD correction: 用3D restLength, 但只修正XY (z不积分)
     float correction = (dist - restLen) / dist * kEff;
 
     bufPos[ia].x += dx * correction * wa;
@@ -437,13 +449,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float bf = pos.z;
 
     float physNdcX = pos.x * invScale;
-    // 重力补偿: 减去稳态下垂偏移 g*mass/k (仅自由质点, p0.z=gravity, p0.w=springK)
+    // 不做重力补偿: 让重力下垂在稳态时可见 (果冻/布料自然下垂效果)
     float physNdcY = pos.y * invScale;
-    if (pos.w > 0.0 && p0.w > 1e-8) {
-        float mass = 1.0 / pos.w;
-        float gravOffsetY = p0.z * mass / p0.w;
-        physNdcY = (pos.y - gravOffsetY) * invScale;
-    }
     float restNdcX = prev.z * invScale;
     float restNdcY = prev.w * invScale;
 
@@ -469,16 +476,9 @@ float2 getNDC(float4 pos, float4 prev, float invScale, float gravity, float spri
     float restNx = prev.z * invScale;
     float restNy = prev.w * invScale;
     if (pos.w <= 0.0) return float2(restNx, restNy);
+    // 不做重力补偿: 让重力下垂在稳态时可见
     float physNx = pos.x * invScale;
     float physNy = pos.y * invScale;
-    // 重力补偿: 曲线粒子(bf>0)用curveGravity/curveSpringK, 全图布料(bf<0)用gravity/springK
-    float g = (pos.z > 0.0) ? curveGravity : gravity;
-    float k = (pos.z > 0.0) ? curveSpringK : springK;
-    if (k > 1e-8) {
-        float mass = 1.0 / pos.w;
-        float gravOffsetY = g * mass / k;
-        physNy = (pos.y - gravOffsetY) * invScale;
-    }
     float bf = abs(pos.z);
     return float2(restNx + (physNx - restNx) * bf,
                   restNy + (physNy - restNy) * bf);
@@ -559,6 +559,10 @@ static ID3D11ShaderResourceView *s_srvDomeZ = nullptr;
 // per-particle curveIdx buffer
 static ID3D11Buffer *s_bufCurveIdx = nullptr;
 static ID3D11ShaderResourceView *s_srvCurveIdx = nullptr;
+// per-particle dynamic z buffer (3D Verlet integration)
+static ID3D11Buffer *s_bufPz = nullptr;
+static ID3D11UnorderedAccessView *s_uavPz = nullptr;
+static ID3D11ShaderResourceView *s_srvPz = nullptr;
 
 static ID3D11Buffer *s_cbufParams = nullptr;
 static ID3D11Buffer *s_cbufPBD = nullptr;
@@ -578,10 +582,12 @@ static int s_numColors = 0;
 // ============================================================================
 // 工具函数
 // ============================================================================
-static ID3D11ComputeShader *compileCS(const char *src) {
+static ID3D11ComputeShader *compileCS(const char *src, const char *name) {
   ID3DBlob *blob = nullptr;
-  if (!dx11CompileShader(src, "main", "cs_5_0", &blob))
+  if (!dx11CompileShader(src, "main", "cs_5_0", &blob)) {
+    dbgPrint("[GPU布料] CS编译失败: %s\n", name);
     return nullptr;
+  }
   ID3D11ComputeShader *cs = nullptr;
   g_dx11.device->CreateComputeShader(blob->GetBufferPointer(),
                                      blob->GetBufferSize(), nullptr, &cs);
@@ -632,10 +638,10 @@ bool initGPU() {
   if (!g_dx11.device)
     return false;
 
-  s_csVerlet = compileCS(kCS_Verlet);
-  s_csPBD = compileCS(kCS_PBD);
-  s_csRender = compileCS(kCS_Render);
-  s_csRenderBilinear = compileCS(kCS_RenderBilinear);
+  s_csVerlet = compileCS(kCS_Verlet, "Verlet");
+  s_csPBD = compileCS(kCS_PBD, "PBD");
+  s_csRender = compileCS(kCS_Render, "Render");
+  s_csRenderBilinear = compileCS(kCS_RenderBilinear, "RenderBilinear");
   if (!s_csVerlet || !s_csPBD || !s_csRender || !s_csRenderBilinear) {
     dbgPrint("[GPU布料] CS编译失败\n");
     return false;
@@ -740,27 +746,41 @@ void uploadParticles(const GPUParticleInit *particles, int count, int gridDiv,
   g_dx11.context->UpdateSubresource(s_bufPrev, 0, nullptr, prevData.data(), 0,
                                     0);
 
-  // 上传per-particle curveIdx
+  // 上传per-particle curveIdx + dynamic z (bufPz)
   {
-    int curveIdxCount = std::max(uploadCount, 1);
+    int metaCount = std::max(uploadCount, 1);
+    // curveIdx
     if (!s_bufCurveIdx) {
-      s_bufCurveIdx = createSB(curveIdxCount, 4);
+      s_bufCurveIdx = createSB(metaCount, 4);
       s_srvCurveIdx = createSRV(s_bufCurveIdx);
     } else {
       D3D11_BUFFER_DESC bd;
       s_bufCurveIdx->GetDesc(&bd);
-      if ((int)bd.ByteWidth / 4 < curveIdxCount) {
+      if ((int)bd.ByteWidth / 4 < metaCount) {
         if (s_bufCurveIdx) { s_bufCurveIdx->Release(); s_bufCurveIdx = nullptr; }
         if (s_srvCurveIdx) { s_srvCurveIdx->Release(); s_srvCurveIdx = nullptr; }
-        s_bufCurveIdx = createSB(curveIdxCount, 4);
+        s_bufCurveIdx = createSB(metaCount, 4);
         s_srvCurveIdx = createSRV(s_bufCurveIdx);
       }
     }
-    std::vector<int> curveIdxData(curveIdxCount, -1);
-    for (int i = 0; i < count && i < curveIdxCount; i++)
+    std::vector<int> curveIdxData(metaCount, -1);
+    for (int i = 0; i < count && i < metaCount; i++)
       curveIdxData[i] = particles[i].curveIdx;
     g_dx11.context->UpdateSubresource(s_bufCurveIdx, 0, nullptr,
                                       curveIdxData.data(), 0, 0);
+
+    // bufPz: dynamic z-coordinate, initialized to domeZ (rest z)
+    if (!s_bufPz || s_maxParticles < metaCount) {
+      if (s_bufPz) { s_bufPz->Release(); s_bufPz = nullptr; }
+      if (s_uavPz) { s_uavPz->Release(); s_uavPz = nullptr; }
+      if (s_srvPz) { s_srvPz->Release(); s_srvPz = nullptr; }
+    }
+    if (!s_bufPz) {
+      s_bufPz = createSB(metaCount, 4);
+      s_uavPz = createUAV(s_bufPz);
+      s_srvPz = createSRV(s_bufPz);
+    }
+    // pz data uploaded from uploadDomeZ (called after uploadParticles)
   }
 
   g_gpuState.gridDiv = gridDiv;
@@ -835,6 +855,15 @@ void uploadDomeZ(const float *domeZ, int count) {
   sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
   sd.Buffer.NumElements = count;
   g_dx11.device->CreateShaderResourceView(s_bufDomeZ, &sd, &s_srvDomeZ);
+
+  // Initialize bufPz with domeZ values (rest z = initial z position)
+  if (s_bufPz) {
+    // Pack domeZ into float4 (only x used, yzw=0)
+    std::vector<f4> pzData(count);
+    for (int i = 0; i < count; i++)
+      pzData[i] = {domeZ[i], domeZ[i], 0.0f, 0.0f}; // x=current z, y=prev z
+    g_dx11.context->UpdateSubresource(s_bufPz, 0, nullptr, pzData.data(), 0, 0);
+  }
 }
 
 // 约束上传 + 图着色
@@ -1029,16 +1058,19 @@ void stepPhysics(const GPUPhysicsParams &params) {
       // === Verlet ===
       ctx->CSSetShader(s_csVerlet, nullptr, 0);
       ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
-      ID3D11UnorderedAccessView *uavs2[] = {s_uavPos, s_uavPrev};
-      ctx->CSSetUnorderedAccessViews(0, 2, uavs2, nullptr);
-      // Bind curveIdx SRV at register t2
+      // UAV: u0=pos, u1=prev, u2=pz
+      ID3D11UnorderedAccessView *uavs3[] = {s_uavPos, s_uavPrev, s_uavPz};
+      ctx->CSSetUnorderedAccessViews(0, 3, uavs3, nullptr);
       ID3D11ShaderResourceView *srvCurveIdx = s_srvCurveIdx;
       if (srvCurveIdx)
         ctx->CSSetShaderResources(2, 1, &srvCurveIdx);
+      ID3D11ShaderResourceView *srvDomeZ = s_srvDomeZ;
+      if (srvDomeZ)
+        ctx->CSSetShaderResources(3, 1, &srvDomeZ);
       ctx->Dispatch((params.particleCount + 63) / 64, 1, 1);
-      ctx->CSSetUnorderedAccessViews(0, 2, nullUAVs2, nullptr);
-      ID3D11ShaderResourceView *nullSRV = nullptr;
-      ctx->CSSetShaderResources(2, 1, &nullSRV);
+      ID3D11UnorderedAccessView *nullUAVs3[] = {nullptr, nullptr, nullptr};
+      ctx->CSSetUnorderedAccessViews(0, 3, nullUAVs3, nullptr);
+      ID3D11ShaderResourceView *nullSRVs2[] = {nullptr, nullptr};
 
       // === PBD ===
       for (int iter = 0; iter < params.iterations; iter++) {
@@ -1130,6 +1162,9 @@ void shutdownGPU() {
   REL(s_srvDome);
   REL(s_srvDomeZ);
   REL(s_bufCurveIdx);
+  REL(s_bufPz);
+  REL(s_uavPz);
+  REL(s_srvPz);
   REL(s_srvCurveIdx);
   REL(s_cbufParams);
   REL(s_cbufPBD);
@@ -1190,6 +1225,35 @@ bool readbackPositions(float *outXyz, int maxCount, int startIdx) {
     outXyz[i * 3 + 0] = src[si * 4 + 0];
     outXyz[i * 3 + 1] = src[si * 4 + 1];
     outXyz[i * 3 + 2] = src[si * 4 + 2];
+  }
+  g_dx11.context->Unmap(s_stagingBuf, 0);
+  return true;
+}
+
+// Debug: read back raw physics particle data (bufPos) for diagnostics
+bool readbackParticles(float *outXYZW, int maxCount) {
+  if (!s_gpuReady || !s_bufPos)
+    return false;
+  int count = std::min(maxCount, s_maxParticles);
+  if (!s_stagingBuf || s_stagingSize < (int)(s_maxParticles * 16)) {
+    if (s_stagingBuf) { s_stagingBuf->Release(); s_stagingBuf = nullptr; }
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = s_maxParticles * 16;
+    bd.Usage = D3D11_USAGE_STAGING;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    g_dx11.device->CreateBuffer(&bd, nullptr, &s_stagingBuf);
+    s_stagingSize = s_maxParticles * 16;
+  }
+  g_dx11.context->CopyResource(s_stagingBuf, s_bufPos);
+  D3D11_MAPPED_SUBRESOURCE mp;
+  if (FAILED(g_dx11.context->Map(s_stagingBuf, 0, D3D11_MAP_READ, 0, &mp)))
+    return false;
+  const float *src = (const float *)mp.pData;
+  for (int i = 0; i < count; i++) {
+    outXYZW[i*4+0] = src[i*4+0]; // px
+    outXYZW[i*4+1] = src[i*4+1]; // py
+    outXYZW[i*4+2] = src[i*4+2]; // boundaryFade
+    outXYZW[i*4+3] = src[i*4+3]; // invMass
   }
   g_dx11.context->Unmap(s_stagingBuf, 0);
   return true;
