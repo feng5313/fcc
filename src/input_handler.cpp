@@ -554,9 +554,16 @@ void registerInputCallbacks() {
   // DX11 模式：输入通过 imgui_impl_win32 的 WndProc 处理
   // 不需要 GLFW 回调注册
 #else
+  // OpenGL 模式：ImGui_ImplGlfw 已安装GLFW回调
+  // 我们的mouseButtonCallback/cursorPosCallback在Win32下是空操作
+  // 且会覆盖ImGui的回调导致按钮无响应
+  // 修复：不覆盖ImGui的回调，鼠标/键盘事件由Win32原生处理(processMouse/processKeyboard)
+  // GLFW回调仅用于非Win32平台
+# ifndef _WIN32
   glfwSetKeyCallback(g_window, keyCallback);
   glfwSetMouseButtonCallback(g_window, mouseButtonCallback);
   glfwSetCursorPosCallback(g_window, cursorPosCallback);
+# endif
 #endif
 }
 
@@ -743,8 +750,9 @@ static void processKeyboard(double curTime) {
   bool f10Now = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
   bool qNow = (GetAsyncKeyState(0x51) & 0x8000) != 0;
 
-  // 设置窗口/物理参数窗口打开时：处理F1/Esc/按键捕获，其他键盘事件不透传到图片/视频
+  // 设置窗口/物理参数窗口/粒子面板打开时：处理Esc关闭，其他键盘事件不透传到图片/视频
   // 必须放在所有其他检查之前！
+  bool particlePanelOpen = (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen());
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen()) {
     // 如果按键绑定系统正在捕获：Esc取消捕获（不关闭设置），其他键被捕获
     if (keybinds().isCapturing()) {
@@ -791,6 +799,18 @@ static void processKeyboard(double curTime) {
       } else {
         closeSettings();
       }
+    }
+    g_escWasDownGlobal = escNow;
+    g_enterWasDownGlobal = enterNow;
+    g_f1WasDownGlobal = f1Now;
+    g_f10WasDownGlobal = f10Now;
+    return;
+  }
+
+  // 粒子面板打开时（无其他设置窗口）：ESC关闭面板，不退出程序
+  if (particlePanelOpen) {
+    if (escNow && !g_escWasDownGlobal) {
+      particles::g_particleDemo->toggleUI();
     }
     g_escWasDownGlobal = escNow;
     g_enterWasDownGlobal = enterNow;
@@ -1471,9 +1491,10 @@ static void processKeyboard(double curTime) {
 static void processMouse(double curTime, bool wasSettingsOpen = false) {
   auto &v = g_viewer;
 
-  // 设置窗口/物理参数窗口打开时（或本帧刚关闭）：鼠标退出逻辑不生效
+  // 设置窗口/物理参数窗口/粒子面板打开时（或本帧刚关闭）：鼠标退出逻辑不生效
+  bool particlePanelOpen = (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen());
   bool settingsActive =
-      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || wasSettingsOpen;
+      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || wasSettingsOpen || particlePanelOpen;
 
   // 鼠标位置跟踪
   POINT cursorPos;
@@ -1525,7 +1546,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   }
   v.mouseOnImage = onImg;
 
-  // 设置窗口/物理参数窗口/右键菜单打开时：鼠标事件不透传到图片区域
+  // 设置窗口/物理参数窗口/右键菜单/粒子面板打开时：鼠标事件不透传到图片区域
   // 但点击设置窗口外的图片区域时关闭设置窗口
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen()) {
     v.isDragging = false;
@@ -1538,6 +1559,11 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     bool rmbDownNow = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
     static bool s_settingsRmbWasDown = false;
     s_settingsRmbWasDown = rmbDownNow;
+    return;
+  }
+  // 粒子面板打开时：鼠标事件交给ImGui处理，不透传到图片区域
+  if (particlePanelOpen) {
+    v.isDragging = false;
     return;
   }
   bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;

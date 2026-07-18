@@ -15,6 +15,8 @@
 #include "image_list.h"
 #include "media_api.h"
 #include "render_backend.h"
+#include "dx11_context.h" // DX11 Present (FCC_USE_DX11模式)
+#include "particle/particle_demo.h"
 #include "softbody.h"
 #include "softbody_render.h"
 #include "viewer.h"
@@ -133,6 +135,8 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[i], "--log-positions") == 0) {
       logPositions = true;
       noExit = true;
+    } else if (strcmp(argv[i], "--no-exit") == 0) {
+      noExit = true;
     } else if (strcmp(argv[i], "--shot") == 0) {
       shotMode = true;
       if (i + 1 < argc && argv[i + 1][0] != '-')
@@ -148,6 +152,10 @@ int main(int argc, char **argv) {
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);
   initTestRunner(testAll, autoTest, shotMode);
+
+  // 启用调试日志
+  if (debugMode || autoTest || testAll)
+    setDebugEnabled(true, "");
 
   // ---- 配置 ----
   std::string configPathStr;
@@ -431,9 +439,12 @@ int main(int argc, char **argv) {
   }
 
   // ============================================================================
-  // 主循???
+  // 主循环
   // ============================================================================
+  dbgPrint("[fcc] 进入主循环: hwnd=%p IsWindow=%d dimsLoaded=%d\n",
+           (void*)g_hwnd, g_hwnd?(int)IsWindow(g_hwnd):-1, (int)g_viewer.dimsLoaded);
   static double s_lastFrameTime = 0;
+  static int s_frameCount = 0;
   while (!glfwWindowShouldClose(g_window)) {
     double frameStart = glfwGetTime();
 
@@ -540,9 +551,12 @@ int main(int argc, char **argv) {
           (g_viewer.mediaInitialized || g_viewer.pendingVideoInit) &&
           (g_viewer.isVideo || g_viewer.isAnimatedGif);
       bool pendingLoad = !g_viewer.pendingImagePath.empty();
+      bool particleActive = (particles::g_particleDemo &&
+                             (particles::g_particleDemo->isActive() ||
+                              particles::g_particleDemo->isPanelOpen()));
       if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
           !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad &&
-          !softBodyActive) {
+          !softBodyActive && !particleActive) {
         std::this_thread::sleep_for(std::chrono::microseconds(500));
         continue;
       }
@@ -614,16 +628,31 @@ int main(int argc, char **argv) {
       // runDragTest(curTime);
       // runTestAll(curTime);
 
+    // 更新窗口命中区域（控制鼠标穿透）
+#ifdef _WIN32
+    updateWindowHitRegion();
+#endif
+
     // 呈现
 #ifdef _WIN32
+    s_frameCount++;
+    if (s_frameCount <= 3)
+      dbgPrint("[fcc] 帧#%d: hwnd=%p IsWindow=%d present前\n", s_frameCount, (void*)g_hwnd, g_hwnd?(int)IsWindow(g_hwnd):-1);
     if (g_hwnd && IsWindow(g_hwnd)) {
+#ifdef FCC_USE_DX11
+      dx11Present();
+#else
       presentLayeredWindow();
+#endif
       if (!IsWindow(g_hwnd)) {
+        dbgPrint("[fcc] 窗口在present后被销毁! 退出主循环\n");
         g_hwnd = nullptr;
         break;
       }
-    } else
+    } else {
+      dbgPrint("[fcc] 窗口无效! g_hwnd=%p 退出主循环\n", (void*)g_hwnd);
       break;
+    }
 #else
     glfwSwapBuffers(g_window);
 #endif

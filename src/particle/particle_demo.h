@@ -61,6 +61,20 @@ public:
     // UI可见性
     void toggleUI() { showUI_ = !showUI_; }
     bool isUIVisible() const { return showUI_; }
+    bool isPanelOpen() const { return showUI_; }
+
+    // 面板位置（屏幕坐标）— 供 updateWindowHitRegion 使用
+    void getPanelRect(float& left, float& top, float& right, float& bottom) const {
+        left = panelLeft_; top = panelTop_; right = panelRight_; bottom = panelBottom_;
+    }
+    bool isPanelRectValid() const { return panelRectValid_; }
+
+    // 粒子显示范围模式
+    enum class Scope { FullScreen = 0, ImageArea = 1 };
+    Scope getScope() const { return scope_; }
+    // 获取当前显示范围（屏幕坐标系：左、上、右、下）
+    // FullScreen: 整个屏幕; ImageArea: 当前图片的AABB
+    void getScopeRect(float& left, float& top, float& right, float& bottom) const;
 
     // 碰撞FBO设置 (由main.cpp调用)
     void setCollisionFBO(uint32_t fbo, int w, int h) {
@@ -83,6 +97,10 @@ private:
     int particleCount_ = 2000;
     bool showUI_ = false;
     bool pixelCollision_ = true;
+    Scope scope_ = Scope::FullScreen; // 粒子显示范围：全屏 or 图片区域
+    bool followImage_ = true;          // 面板跟随图片
+    float panelOffsetX_ = 20.0f;       // 面板相对图片边缘的水平偏移
+    float panelOffsetY_ = 0.0f;        // 面板相对图片中心的垂直偏移
 
     // 单粒子类型实时参数 (用于UI调节)
     int selectedType_ = 0;          // 当前选中的粒子类型 (0-13)
@@ -101,6 +119,10 @@ private:
     // 碰撞FBO句柄 (由外部设置)
     uint32_t collisionFBO_ = 0;
     int collisionFBOW_ = 0, collisionFBOH_ = 0;
+
+    // 面板矩形（屏幕坐标）— 每帧由 renderUI 更新
+    float panelLeft_ = 0, panelTop_ = 0, panelRight_ = 0, panelBottom_ = 0;
+    bool panelRectValid_ = false;
 
     // 发射器ID列表 (用于清除旧预设)
     std::vector<int> emitterIds_;

@@ -11,6 +11,7 @@
 #include "config.h"
 #include "settings_ui.h"
 #include "font_registry.h"
+#include "particle/particle_demo.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -292,6 +293,24 @@ void updateWindowHitRegion() {
                 (int)(g_viewer.screenW * 0.8f), (int)(g_viewer.screenH * 0.8f));
             CombineRgn(rgn, rgn, cpRgn, RGN_OR);
             DeleteObject(cpRgn);
+        }
+    }
+
+    // 粒子面板打开时：合并面板矩形到命中区域
+    if (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen()) {
+        float pl, pt, pr, pb;
+        particles::g_particleDemo->getPanelRect(pl, pt, pr, pb);
+        if (particles::g_particleDemo->isPanelRectValid() && pr > pl && pb > pt) {
+            HRGN particleRgn = CreateRectRgn((int)pl, (int)pt, (int)pr, (int)pb);
+            CombineRgn(rgn, rgn, particleRgn, RGN_OR);
+            DeleteObject(particleRgn);
+        } else {
+            // 首帧还没有有效rect，用估算区域
+            HRGN particleRgn = CreateRectRgn(
+                (int)(g_viewer.screenW * 0.6f), (int)(g_viewer.screenH * 0.1f),
+                (int)(g_viewer.screenW * 0.95f), (int)(g_viewer.screenH * 0.9f));
+            CombineRgn(rgn, rgn, particleRgn, RGN_OR);
+            DeleteObject(particleRgn);
         }
     }
 

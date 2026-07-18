@@ -4,6 +4,7 @@
 #include "particle_demo.h"
 #include "particle_collision.h"
 #include "particle_mesh.h"
+#include "viewer.h"  // g_viewer
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -17,6 +18,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+
+#include "imgui_impl_opengl3_loader.h"
 
 namespace particles {
 
@@ -224,6 +227,26 @@ void ParticleDemo::setPreset(PresetEffect preset) {
     applyPreset();
 }
 
+void ParticleDemo::getScopeRect(float& left, float& top, float& right, float& bottom) const {
+    if (scope_ == Scope::FullScreen || !g_viewer.dimsLoaded) {
+        left = 0; top = 0; right = (float)screenW_; bottom = (float)screenH_;
+        return;
+    }
+    // ImageArea: 图片AABB
+    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+    float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+    float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+    float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
+    float bbHalfW = halfW * c + halfH * s;
+    float bbHalfH = halfW * s + halfH * c;
+    left   = cx - bbHalfW;
+    top    = cy - bbHalfH;
+    right  = cx + bbHalfW;
+    bottom = cy + bbHalfH;
+}
+
 void ParticleDemo::updateAndRender(float dt) {
     if (!active_ || !g_particleSystem) return;
 
@@ -253,34 +276,124 @@ void ParticleDemo::updateAndRender(float dt) {
     env.windBaseZ = sinf(windRad) * windStrength_ * 0.5f;
     env.windTurbulence = turbulence_;
 
+    // 显示范围：ImageArea模式下限制发射器位置和边界到图片区域
+    float scopeL, scopeT, scopeR, scopeB;
+    getScopeRect(scopeL, scopeT, scopeR, scopeB);
+    if (scope_ == Scope::ImageArea) {
+        // 将屏幕坐标转为以屏幕中心为原点的世界坐标
+        float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
+        env.boundMinX = scopeL - wcx;
+        env.boundMaxX = scopeR - wcx;
+        env.boundMinY = wcy - scopeB; // Y翻转: 屏幕Y向下, 世界Y向上
+        env.boundMaxY = wcy - scopeT;
+    } else {
+        env.boundMinX = -screenW_ * 0.5f - 100;
+        env.boundMaxX = screenW_ * 0.5f + 100;
+        env.boundMinY = -screenH_ * 0.5f - 100;
+        env.boundMaxY = screenH_ * 0.5f + 100;
+    }
+
     g_particleSystem->update(dt);
+
+    // ImageArea模式: 用GL scissor裁剪渲染区域
+    if (scope_ == Scope::ImageArea) {
+        // scissor使用屏幕坐标（左下角原点），FBO渲染时Y是从下到上
+        glEnable(GL_SCISSOR_TEST);
+        glScissor((int)scopeL, (int)((float)screenH_ - scopeB),
+                  (int)(scopeR - scopeL), (int)(scopeB - scopeT));
+    }
 
     if (g_particleTextures)
         g_particleSystem->render(g_particleTextures->getTextureHandle());
+
+    if (scope_ == Scope::ImageArea) {
+        glDisable(GL_SCISSOR_TEST);
+    }
 }
 
 void ParticleDemo::renderUI() {
-    if (!showUI_) return;
+    if (!showUI_) { panelRectValid_ = false; return; }
 
-    // 继承物理参数窗口风格: 居中定位
-    float initW = 380.0f, initH = 640.0f;
-    ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_FirstUseEver);
+    float panelW = 380.0f, panelH = 640.0f;
+
+    // 面板跟随图片定位
+    if (followImage_) {
+        float imgCX = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+        float imgCY = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+        float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+        float cosA = fabsf(cosf(rad)), sinA = fabsf(sinf(rad));
+        float bbHalfW = halfW * cosA + halfH * sinA;
+
+        float imgRightEdge = imgCX + bbHalfW;
+        float imgLeftEdge = imgCX - bbHalfW;
+        float panelX, panelY;
+
+        if (imgRightEdge + 20.0f + panelW <= (float)screenW_) {
+            panelX = imgRightEdge + 20.0f;
+        } else if (imgLeftEdge - 20.0f - panelW >= 0.0f) {
+            panelX = imgLeftEdge - 20.0f - panelW;
+        } else {
+            panelX = (float)screenW_ - panelW - 20.0f;
+        }
+        panelY = imgCY - panelH * 0.5f;
+        if (panelY < 20.0f) panelY = 20.0f;
+        if (panelY + panelH > (float)screenH_)
+            panelY = (float)screenH_ - panelH - 20.0f;
+
+        ImGui::SetNextWindowPos(ImVec2(panelX, panelY), ImGuiCond_Always);
+    }
+
+    ImGui::SetNextWindowSize(ImVec2(panelW, panelH), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSizeConstraints(ImVec2(320, 400), ImVec2(600, 1200));
-    ImGui::SetNextWindowPos(ImVec2(screenW_ - initW - 20, 80), ImGuiCond_FirstUseEver);
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
+
     if (!ImGui::Begin(u8"粒子效果###ParticleUI", &showUI_, flags)) {
+        panelRectValid_ = false;
         ImGui::End(); return;
+    }
+
+    // 检测用户拖动标题栏 → 关闭跟随
+    if (followImage_ && ImGui::IsWindowFocused() &&
+        ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        ImVec2 mp = ImGui::GetIO().MousePos;
+        ImVec2 wp = ImGui::GetWindowPos();
+        // 标题栏高度 = 字号 + padding
+        float titleH = ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y;
+        if (mp.y >= wp.y && mp.y < wp.y + titleH) {
+            followImage_ = false;
+        }
     }
 
     float contentW = ImGui::GetWindowContentRegionMax().x -
                      ImGui::GetWindowContentRegionMin().x;
     ImGui::PushItemWidth(contentW * 0.5f);
 
+    // === 面板控制 ===
+    ImGui::Checkbox(u8"跟随图片", &followImage_);
+    if (!followImage_) {
+        ImGui::SameLine();
+        if (ImGui::Button(u8"重新吸附##reattach")) {
+            followImage_ = true;
+        }
+    }
+
+    // 显示范围
+    {
+        int scopeIdx = (scope_ == Scope::FullScreen) ? 0 : 1;
+        ImGui::RadioButton(u8"全屏范围##fs", &scopeIdx, 0); ImGui::SameLine();
+        ImGui::RadioButton(u8"图片区域##ia", &scopeIdx, 1);
+        scope_ = (scopeIdx == 0) ? Scope::FullScreen : Scope::ImageArea;
+    }
+
+    ImGui::Separator();
+
     // === 状态 ===
-    ImGui::Checkbox(u8"激活", &active_);
+    ImGui::Checkbox(u8"激活##active", &active_);
     ImGui::SameLine();
-    if (ImGui::Button(u8"全部清除", ImVec2(contentW * 0.35f, 0))) {
+    if (ImGui::Button(u8"全部清除##clear")) {
         clearEmitters(); active_ = false;
     }
 
@@ -297,15 +410,16 @@ void ParticleDemo::renderUI() {
         {u8"蒸汽", PresetEffect::SteamEffect},
         {u8"蒲公英", PresetEffect::DandelionField},
     };
-    for (auto& pr : presets) {
-        if (ImGui::Button(pr.name, ImVec2(-1, 0))) {
-            setPreset(pr.p); active_ = true;
+    for (int i = 0; i < 9; i++) {
+        char btnId[128];
+        snprintf(btnId, sizeof(btnId), "%s###preset%d", presets[i].name, i);
+        if (ImGui::Button(btnId, ImVec2(-1, 0))) {
+            setPreset(presets[i].p); active_ = true;
         }
     }
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"单粒子类型测试");
-    // 14种粒子类型选择
     const char* typeNames[] = {
         u8"落叶",u8"花瓣",u8"蒲公英",u8"纸片",u8"火星",u8"萤火虫",
         u8"雪花",u8"雨",u8"冰雹",u8"闪电",u8"火焰",u8"蒸汽",u8"烟雾",u8"烟花"
@@ -314,7 +428,9 @@ void ParticleDemo::renderUI() {
         if (i > 0 && i % 4 != 0) ImGui::SameLine();
         bool sel = (selectedType_ == i);
         if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.3f,0.6f,1.0f,1.0f));
-        if (ImGui::Button(typeNames[i], ImVec2(contentW*0.22f, 0))) {
+        char btnId[128];
+        snprintf(btnId, sizeof(btnId), "%s###type%d", typeNames[i], i);
+        if (ImGui::Button(btnId, ImVec2(contentW*0.22f, 0))) {
             selectedType_ = i;
             clearEmitters();
             EmitterConfig e;
@@ -340,28 +456,25 @@ void ParticleDemo::renderUI() {
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"环境参数");
-    ImGui::SliderFloat(u8"风力", &windStrength_, 0.0f, 5.0f, "%.1f");
-    ImGui::SliderFloat(u8"风向(度)", &windDirection_, -180.0f, 180.0f, "%.0f");
-    ImGui::SliderFloat(u8"湍流", &turbulence_, 0.0f, 2.0f, "%.2f");
-    if (ImGui::SliderInt(u8"最大粒子数", &particleCount_, 100, 20000)) {
+    ImGui::SliderFloat(u8"风力##wind", &windStrength_, 0.0f, 5.0f, "%.1f");
+    ImGui::SliderFloat(u8"风向(度)##dir", &windDirection_, -180.0f, 180.0f, "%.0f");
+    ImGui::SliderFloat(u8"湍流##turb", &turbulence_, 0.0f, 2.0f, "%.2f");
+    if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 100, 20000)) {
         if (currentPreset_ != PresetEffect::None) applyPreset();
     }
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"粒子参数");
-    ImGui::Checkbox(u8"自定义参数(关闭=类型默认)", &useCustomParams_);
+    ImGui::Checkbox(u8"自定义参数(关闭=类型默认)##custom", &useCustomParams_);
     if (useCustomParams_) {
-        ImGui::SliderFloat(u8"重力", &paramGravity_, -5.0f, 25.0f, "%.1f");
-        ImGui::SliderFloat(u8"风感度", &paramWindFactor_, 0.0f, 5.0f, "%.1f");
-        ImGui::SliderFloat(u8"大小", &paramSize_, 2.0f, 50.0f, "%.1f");
-        ImGui::SliderFloat(u8"寿命(秒)", &paramLife_, 0.3f, 30.0f, "%.1f");
-        ImGui::SliderFloat(u8"发射率(/秒)", &paramEmitRate_, 1.0f, 500.0f, "%.0f");
-        ImGui::SliderFloat(u8"色相", &paramHue_, 0.0f, 360.0f, "%.0f");
-        ImGui::SliderFloat(u8"亮度", &paramLightness_, 0.1f, 1.0f, "%.2f");
-        // 阻力/初速/反弹为类型固有参数(在GPU着色器中硬编码), 无法按发射器覆盖
-        // 如需修改, 应修改 particle_shaders.h kCS_Physics 中的 switch(type) 参数
+        ImGui::SliderFloat(u8"重力##grav", &paramGravity_, -5.0f, 25.0f, "%.1f");
+        ImGui::SliderFloat(u8"风感度##windf", &paramWindFactor_, 0.0f, 5.0f, "%.1f");
+        ImGui::SliderFloat(u8"大小##size", &paramSize_, 2.0f, 50.0f, "%.1f");
+        ImGui::SliderFloat(u8"寿命(秒)##life", &paramLife_, 0.3f, 30.0f, "%.1f");
+        ImGui::SliderFloat(u8"发射率(/秒)##emit", &paramEmitRate_, 1.0f, 500.0f, "%.0f");
+        ImGui::SliderFloat(u8"色相##hue", &paramHue_, 0.0f, 360.0f, "%.0f");
+        ImGui::SliderFloat(u8"亮度##light", &paramLightness_, 0.1f, 1.0f, "%.2f");
 
-        // 实时更新当前发射器
         if (!emitterIds_.empty() && g_particleSystem) {
             for (int id : emitterIds_) {
                 EmitterConfig& em = g_particleSystem->getEmitter(id);
@@ -378,7 +491,7 @@ void ParticleDemo::renderUI() {
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"碰撞");
-    ImGui::Checkbox(u8"像素碰撞(反弹图像边界)", &pixelCollision_);
+    ImGui::Checkbox(u8"像素碰撞(反弹图像边界)##pcoll", &pixelCollision_);
 
     ImGui::Separator();
     if (g_particleSystem) {
@@ -388,6 +501,16 @@ void ParticleDemo::renderUI() {
     }
 
     ImGui::PopItemWidth();
+
+    // 在End()之前获取面板实际渲染矩形（供 updateWindowHitRegion 使用）
+    ImVec2 wpos = ImGui::GetWindowPos();
+    ImVec2 wsize = ImGui::GetWindowSize();
+    panelLeft_ = wpos.x;
+    panelTop_ = wpos.y;
+    panelRight_ = wpos.x + wsize.x;
+    panelBottom_ = wpos.y + wsize.y;
+    panelRectValid_ = true;
+
     ImGui::End();
 }
 

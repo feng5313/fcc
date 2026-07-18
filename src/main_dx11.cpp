@@ -30,6 +30,7 @@
 #include "test_runner.h"
 #include "texture_cache.h"
 #include "font_registry.h"
+#include "particle/particle_demo.h"
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -871,7 +872,8 @@ int main(int argc, char **argv) {
         bool videoPlaying =
             g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
         bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() ||
-                        isCurvePhysicsOpen(); // 设置/物理参数/线框物理窗口打开时必须持续渲染
+                        isCurvePhysicsOpen() ||
+                        (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen());
         if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad &&
             !softBodyActive && !videoPlaying && !uiActive) {
