@@ -1028,6 +1028,23 @@ static void std_plugin_update(double curTime) {
     static std::string s_lastAirwavePath;
     static double s_lastUpdateTime = 0;
     if (s_hostApi && s_hostApi->viewer_get_is_music && s_hostApi->viewer_get_is_music()) {
+        // 每帧从g_config同步参数到气浪系统（设置窗口中的修改也生效）
+        if (s_hostApi->config_get_float && s_hostApi->config_get_bool) {
+            airwave::g_airwave.setEnabled(s_hostApi->config_get_bool("airwaveEnabled"));
+            airwave::g_airwave.setVolume(s_hostApi->config_get_float("airwaveVolume"));
+            airwave::g_airwave.setDuration(s_hostApi->config_get_float("airwaveDuration"));
+            airwave::g_airwave.setWavelength(s_hostApi->config_get_float("airwaveWavelength"));
+            airwave::g_airwave.setFrequency(s_hostApi->config_get_float("airwaveFrequency"));
+            airwave::g_airwave.setMultipliers(
+                s_hostApi->config_get_float("airwaveBeatMult"),
+                s_hostApi->config_get_float("airwaveClimaxMult"),
+                s_hostApi->config_get_float("airwaveBassMult"),
+                s_hostApi->config_get_float("airwaveIdleMult"));
+            float windForceMax = s_hostApi->config_get_float("windForceMax");
+            float forceFactor = s_hostApi->config_get_float("forceFactor");
+            airwave::g_airwave.setBaseWindForce(windForceMax * forceFactor);
+        }
+
         // 获取当前播放器状态
         if (s_activeHandle && s_activeHandle->player) {
             bool isPaused = false;
