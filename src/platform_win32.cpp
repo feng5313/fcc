@@ -295,6 +295,33 @@ void updateWindowHitRegion() {
         }
     }
 
+    // 插件UI窗口（如气浪面板）：合并所有可见的非主窗口ImGui窗口到命中区域
+    // 参照物理参数窗口的合并机制，确保插件面板能完整显示和交互
+    {
+        ImGuiContext& g = *GImGui;
+        for (ImGuiWindow* window : g.Windows) {
+            if (!window->Active || window->Hidden) continue;
+            if (window->Flags & ImGuiWindowFlags_ChildWindow) continue;
+            const char* name = window->Name;
+            if (!name) continue;
+            // 跳过本体窗口
+            if (strcmp(name, "##fcc") == 0) continue;
+            if (strstr(name, "Raw GLFW events") != nullptr) continue;
+            // 设置窗口、物理参数窗口等已单独处理，跳过
+            if (strstr(name, "###Settings") != nullptr) continue;
+            if (strstr(name, "###PhysicsParamsWin") != nullptr) continue;
+            if (strstr(name, "###CurvePhysics") != nullptr) continue;
+            // 合并窗口区域（含标题栏）
+            ImVec2 pos = window->Pos;
+            ImVec2 size = window->Size;
+            HRGN pluginRgn = CreateRectRgn(
+                (int)pos.x, (int)pos.y,
+                (int)(pos.x + size.x), (int)(pos.y + size.y));
+            CombineRgn(rgn, rgn, pluginRgn, RGN_OR);
+            DeleteObject(pluginRgn);
+        }
+    }
+
     SetWindowRgn(g_hwnd, rgn, FALSE);
     // SetWindowRgn takes ownership, 不需要DeleteObject(rgn)
 }
