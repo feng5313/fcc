@@ -887,6 +887,31 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
       activeIndices.push_back(idx);
     }
   }
+  // Pass 2b: 曲线边缘粒子转为布料类型 — 跟随全图布料晃动
+  // 原设计: 边缘粒子固定(invMass=0) → 布料晃动时边缘不动 → 可见错位
+  // 修复: 边缘粒子作为布料类型参与物理, 跟随全图布料位移
+  //   curveIdx=-1 → uploadToGPU中bf取负 → GPU端识别为布料(无重力,布料弹簧)
+  //   PBD单向约束: 布料(边缘)不被曲线带动, 但曲线可被边缘带动
+  //   → 布料晃动 → 边缘跟随 → 曲线内部通过PBD跟随边缘
+  for (int pj = 0; pj < pdiv; pj++) {
+    for (int pi = 0; pi < pdiv; pi++) {
+      int idx = pj * pdiv + pi;
+      auto &p = particles[idx];
+      // 锚点保持固定
+      bool isAnchor = false;
+      for (int a = 0; a < 4; a++) {
+        if (clothAnchors[a] == idx) { isAnchor = true; break; }
+      }
+      if (isAnchor) continue;
+      // 曲线边缘粒子: invMass=0, bf=0, curveIdx>=0 (Pass 2设置)
+      if (p.invMass <= 0.0f && p.boundaryFade == 0.0f && p.curveIdx >= 0) {
+        p.curveIdx = -1;       // 布料类型
+        p.invMass = 1.0f;      // 动态(后续设为布料质量)
+        p.boundaryFade = -1.0f; // 待计算(布料类型bf)
+        freeCount++;
+      }
+    }
+  }
   // 计算boundaryFade: 到锚点距离 (全图布料) 或到曲线边界距离 (布料)
   float anchorNdcX[4], anchorNdcY[4];
   int validAnchors = 0;
