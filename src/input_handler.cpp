@@ -447,14 +447,7 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     toggleSettings();
     v.showToast(isSettingsOpen() ? "设置" : "关闭");
     break;
-  case GLFW_KEY_F4: {
-    // F4 toggles particle system UI
-    if (particles::g_particleDemo) {
-      particles::g_particleDemo->toggleUI();
-      v.showToast(particles::g_particleDemo->isUIVisible() ? "粒子系统" : "关闭");
-    }
-    break;
-  }
+  case GLFW_KEY_F4: break; // F4不再硬编码, 粒子面板通过keybind系统处理(默认P键)
   case GLFW_KEY_B:
     g_overlay.toggleVisible();
     if (g_overlay.visible) {
@@ -960,6 +953,11 @@ static void processKeyboard(double curTime) {
         g_config.sbEnabled = !g_config.sbEnabled;
         v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
         v.needsUpdate = true;
+      } else if (action == "toggle_particle_panel") {
+        if (particles::g_particleDemo) {
+          particles::g_particleDemo->toggleUI();
+          v.showToast(particles::g_particleDemo->isUIVisible() ? "粒子系统" : "关闭");
+        }
       } else if (action == "toggle_cloth") {
         g_config.clothEnabled = !g_config.clothEnabled;
         v.showToast(g_config.clothEnabled ? _("全图布料: 开")
