@@ -312,8 +312,8 @@ void main(){
     vec4 tc=texture(uTextureAtlas,uv);
     float a=tc.a*vColor.a*smoothstep(0.0,0.15,vLifeRatio)*smoothstep(0.0,0.1,1.0-vLifeRatio);
     vec3 col=tc.rgb*vColor.rgb;
-    if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3*a;}
-    fragColor=vec4(col*a,a);
+    if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3;}
+    fragColor=vec4(col,a);
 }
 )GLSL";
 
@@ -385,8 +385,8 @@ vec4 tc=texture(uTextureAtlas,uv);
 float endFade=smoothstep(0.0,0.15,vLifeRatio)*smoothstep(0.0,0.1,1.0-vLifeRatio);
 float a=tc.a*vColor.a*endFade;
 vec3 col=tc.rgb*vColor.rgb*(vLight+vRim);
-if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3*a;}
-fragColor=vec4(col*a,a);
+if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3;}
+fragColor=vec4(col,a);
 }
 )GLSL";
 

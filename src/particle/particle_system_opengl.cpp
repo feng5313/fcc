@@ -522,10 +522,12 @@ void ParticleSystem::uploadEmitterData() {
 
     stats_.emitAccumulator = (int)totalEmit;
 
-    // 上传发射器数据
+    // 上传发射器数据 (上限32个, 与预分配缓冲匹配)
+    int emitCount = (int)gpuEmitters.size();
+    if (emitCount > 32) emitCount = 32;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
-                    gpuEmitters.size() * sizeof(EmitterGPUData),
+                    emitCount * sizeof(EmitterGPUData),
                     gpuEmitters.data());
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
@@ -665,11 +667,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     if (!initialized_ || !gpu_) return;
 
     GLint loc;
+    // FBO无深度缓冲。使用标准Alpha混合:
+    // 实心粒子(叶/花瓣等)正确遮挡, 发光粒子(spark/firefly)通过FS的glow产生明亮效果
     glEnable(GL_BLEND);
-    myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST);
-    myDepthFunc(GL_LEQUAL);
-    myDepthMask(GL_FALSE);
+    myBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_DEPTH_TEST); // 无深度缓冲, 禁用深度测试
 
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
 
@@ -723,9 +725,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
     myBindVertexArray(0);
 
-    myDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
     glUseProgram(0);
 }
 } // namespace particles
