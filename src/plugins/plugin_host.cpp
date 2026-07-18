@@ -460,6 +460,11 @@ static void cb_video_panel_get_rect(float* x, float* y, float* w, float* h) {
     videoControlPanelRect(rx, ry, rw, rh);
     if (x) *x = rx; if (y) *y = ry; if (w) *w = rw; if (h) *h = rh;
 }
+static void cb_image_get_rect(float* x, float* y, float* w, float* h) {
+    float rx, ry, rw, rh;
+    g_viewer.imageRect(rx, ry, rw, rh);
+    if (x) *x = rx; if (y) *y = ry; if (w) *w = rw; if (h) *h = rh;
+}
 static void cb_video_set_speed(double speed) {
     media::setSpeed(speed);
 }
@@ -962,6 +967,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->video_panel_show = cb_video_panel_show;
     m_hostApi->video_panel_is_visible = cb_video_panel_is_visible;
     m_hostApi->video_panel_get_rect = cb_video_panel_get_rect;
+    m_hostApi->image_get_rect = cb_image_get_rect;
     m_hostApi->video_set_speed = cb_video_set_speed;
     m_hostApi->video_get_speed = cb_video_get_speed;
     m_hostApi->video_set_loop = cb_video_set_loop;
@@ -1352,6 +1358,10 @@ void PluginHost::broadcastInputEvent(int eventType, int key, int x, int y, int m
             break;  // Plugin consumed the event
         }
     }
+}
+
+void PluginHost::toggleAirwavePanel() {
+    keybinds().executePluginAction("toggle_airwave_panel");
 }
 
 void PluginHost::broadcastUIDraw() {

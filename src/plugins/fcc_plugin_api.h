@@ -298,6 +298,8 @@ typedef struct FccHostApi {
     bool (*video_panel_is_visible)();
     // Get video panel rectangle (x, y, w, h on screen)
     void (*video_panel_get_rect)(float* x, float* y, float* w, float* h);
+    // Get current image display rectangle (x, y, w, h on screen)
+    void (*image_get_rect)(float* x, float* y, float* w, float* h);
     // Set video player properties: speed, volume, loop, pause state
     void (*video_set_speed)(double speed);
     double (*video_get_speed)();

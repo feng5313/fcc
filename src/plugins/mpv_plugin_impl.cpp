@@ -709,6 +709,7 @@ static bool std_plugin_init(const FccHostApi* host) {
         // 气浪监控面板切换: J键
         auto airwavePanelCb = [](const char* /*actionId*/, void* /*userdata*/) {
             s_airwavePanelOpen = !s_airwavePanelOpen;
+            pluginLog("[气浪] J键回调: 面板%s\n", s_airwavePanelOpen ? "打开" : "关闭");
         };
         host->keybind_register_action(
             "toggle_airwave_panel", "气浪监控面板", "音乐封面",
@@ -768,18 +769,19 @@ static bool std_plugin_init(const FccHostApi* host) {
             if (!s_airwavePanelOpen) return;
             if (!s_hostApi->ui_begin) return;
 
-            // 贴着图片右侧边缘显示: 通过 host API 获取图片位置
-            float imgX = 0, imgY = 0, imgW = 0, imgH = 0;
+            // 贴着图片右侧边缘显示
             float panelX = 20, panelY = 100;
-            if (s_hostApi->video_panel_get_rect) {
-                // 用视频面板位置估算图片区域底部
-                float vpX, vpY, vpW, vpH;
-                s_hostApi->video_panel_get_rect(&vpX, &vpY, &vpW, &vpH);
-                panelY = vpY - 420; // 面板高约400, 放在面板上方
+            float panelW = 320;
+            if (s_hostApi->image_get_rect) {
+                float imgX, imgY, imgW, imgH;
+                s_hostApi->image_get_rect(&imgX, &imgY, &imgW, &imgH);
+                // 面板放在图片右侧, 顶部对齐
+                panelX = imgX + imgW + 8;
+                // 如果右侧空间不够, 放在左侧
+                if (panelX + panelW > 1920) panelX = imgX - panelW - 8;
+                panelY = imgY;
                 if (panelY < 10) panelY = 10;
             }
-            // 默认贴右侧
-            panelX = 20;
 
             // 气浪面板 (设置+监控合一)
             if (s_hostApi->ui_begin("气浪##airwave", panelX, panelY, 320, 0,

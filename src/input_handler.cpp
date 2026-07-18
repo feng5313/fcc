@@ -856,8 +856,13 @@ static void processKeyboard(double curTime) {
     // 查找此按键+modifier对应的所有action（允许一个按键触发多个操作）
     auto actions =
         keybinds().findActions(BindInputType::Keyboard, glfwKey, mods);
+
     if (actions.empty())
       continue;
+    // 调试: J键(74)日志
+    if (glfwKey == 74) {
+      dbgPrint("[键盘] J键按下: actions=%zu mods=%d\n", actions.size(), mods);
+    }
 
     // 执行所有匹配的action（先执行非切换图片的操作，最后执行图片切换）
     // 这样切换图片不会影响其他操作在同一张图片上执行

@@ -174,6 +174,9 @@ public:
     // ---- Input event broadcast to plugins ----
     void broadcastInputEvent(int eventType, int key, int x, int y, int modifiers);
 
+    // ---- Airwave panel toggle (J key, called from input_handler) ----
+    void toggleAirwavePanel();
+
     // ---- UI draw callback broadcast ----
     void broadcastUIDraw();
 
