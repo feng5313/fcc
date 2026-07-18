@@ -87,7 +87,7 @@ public:
     
     void setMultipliers(float beat, float climax, float bass, float idle);
     
-    // 设置基础微风力度 (来自 config windForceMax × forceFactor)
+    // 设置基础风力 (来自 config windForceMax, direct_wind不经forceFactor缩放)
     void setBaseWindForce(float force) { m_baseWindForce = force; }
     
     // 设置声浪总体参数
@@ -198,6 +198,7 @@ private:
     float m_forceDecayY = 0;
     float m_forceTargetX = 0;
     float m_forceTargetY = 0;
+    float m_forceHoldTimer = 0;  // 事件触发后维持施力的计时器(秒)
 
     // 配置
     float m_beatMult = 10.0f;

@@ -536,7 +536,7 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_bassHistory[m_historyIdx] = m_analysis.bassEnergy;
     m_energyHistory[m_historyIdx] = m_analysis.bassEnergy;
 
-    // 历史均值 (仅基于bass, 人声主要在中频, 这样节拍检测不受人声干扰)
+    // 历史均值 (仅基于bass)
     float bassSum = 0;
     for (int i = 0; i < HISTORY_SIZE; i++) bassSum += m_bassHistory[i];
     m_bassAvg = bassSum / HISTORY_SIZE;
@@ -545,66 +545,69 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_analysis.bassDerivative = m_analysis.bassEnergy - m_bassPrev;
     m_bassPrev = m_analysis.bassEnergy;
 
-    // ---- 高潮检测改进 ----
-    // 高潮 = 持续高bass能量 + 总能量也高（排除安静段落的偶发低频噪声）
-    // 使用 bassRatio(瞬时/均值) 和 absoluteThreshold(绝对能量门槛)
     float bassRatio = (m_bassAvg > 1e-10f) ?
                       (m_analysis.bassEnergy / (m_bassAvg + 1e-10f)) : 0;
 
-    // 高潮门槛: ratio>2.0 才算"显著高于平均"（之前1.3太低）
-    // 且累积更慢(0.8/s)、衰减更快(1.5/s)，触发阈值提高到2.5
-    if (bassRatio > 2.0f) {
-        m_climaxEnergy = std::min(m_climaxEnergy + dt * 0.8f, 3.0f);
+    // ---- 高潮检测 ----
+    // 高潮 = 副歌/间奏段, bass AND mid 都显著高于均值
+    // 仅bass高而mid不高 → 可能是低频噪声/鼓机, 不是真正的高潮
+    float midAvg = m_analysis.midEnergy; // 当前帧mid作为粗略参考
+    bool bassHigh = bassRatio > 2.5f;
+    bool midAlsoHigh = m_analysis.totalEnergy > m_bassAvg * 2.0f;
+    if (bassHigh && midAlsoHigh) {
+        m_climaxEnergy = std::min(m_climaxEnergy + dt * 0.6f, 3.0f);
+    } else if (bassRatio < 1.5f) {
+        m_climaxEnergy = std::max(m_climaxEnergy - dt * 2.0f, 0.0f);
     } else {
-        m_climaxEnergy = std::max(m_climaxEnergy - dt * 1.5f, 0.0f);
+        // 中间地带: 缓慢衰减
+        m_climaxEnergy = std::max(m_climaxEnergy - dt * 0.8f, 0.0f);
     }
-    // 触发阈值2.5: 需持续约3秒的高bass才能触发高潮
-    m_analysis.climaxFlag = (m_climaxEnergy > 2.5f) ? 1 : 0;
+    // 触发阈值3.0: 几乎需要持续高能量才能维持高潮
+    m_analysis.climaxFlag = (m_climaxEnergy > 3.0f) ? 1 : 0;
 
     // 冷却
     m_beatCooldown = std::max(m_beatCooldown - dt, 0.0f);
     m_bassBurstCooldown = std::max(m_bassBurstCooldown - dt, 0.0f);
 
-    // 节拍检测: bass能量显著高于历史均值且导数为正
+    // 节拍检测
     m_analysis.beatFlag = 0;
     m_analysis.bassBurstFlag = 0;
 
-    // beat门槛: ratio>1.8 才算节拍（之前1.5太低, 导致密集误判）
     if (bassRatio > 1.8f && m_analysis.bassDerivative > 0 && m_beatCooldown <= 0) {
         m_analysis.beatFlag = 1;
-        m_beatCooldown = 0.15f;  // 最小间隔150ms
+        m_beatCooldown = 0.15f;
         if (bassRatio > 4.0f && m_analysis.bassEnergy > m_bassAvg * 5.0f) {
             m_analysis.bassBurstFlag = 1;
             m_bassBurstCooldown = 0.4f;
         }
     }
 
-    // 确定事件类型和力度倍率
-    m_currentEvent = EventType::Idle;
-    m_currentMult = 0;
-
+    // ---- 力度持续模型 ----
+    // 事件触发后, m_forceHoldTimer 维持施力一段时间, 而非只1帧
+    // 这样力能真正施加到柔体上
     if (m_analysis.bassBurstFlag && m_bassBurstCooldown <= 0.001f) {
         m_currentEvent = EventType::BassBurst;
         m_currentMult = m_bassMult;
+        m_forceHoldTimer = m_duration; // 重低音: 维持duration秒
     } else if (m_analysis.beatFlag) {
         m_currentEvent = EventType::Beat;
         m_currentMult = m_beatMult;
+        m_forceHoldTimer = m_duration * 0.6f; // 节拍: 维持较短
     } else if (m_analysis.climaxFlag && m_beatCooldown <= 0.001f) {
-        // 高潮期间没有beat时施加中等的持续推力
-        // 但不是每帧都推，而是每隔一段时间推一次
         m_climaxTimer -= dt;
         if (m_climaxTimer <= 0) {
-            m_climaxTimer = 0.4f + (float)(rand() % 100) / 100.0f * 0.3f; // 0.4~0.7秒间隔
+            m_climaxTimer = 0.5f + (float)(rand() % 100) / 100.0f * 0.5f;
             m_currentEvent = EventType::Climax;
             m_currentMult = m_climaxMult;
+            m_forceHoldTimer = m_duration * 0.8f;
         }
     } else {
-        // Idle: 随机轻微扰动
         m_idleTimer -= dt;
         if (m_idleTimer <= 0) {
             m_idleTimer = 1.5f + (float)(rand() % 100) / 100.0f * 2.0f;
             m_currentEvent = EventType::Idle;
             m_currentMult = m_idleMult;
+            m_forceHoldTimer = m_duration * 0.3f;
         }
     }
 
@@ -618,12 +621,15 @@ void AirWaveSystem::applyForces(float dt) {
     auto* host = (const FccHostApi*)m_hostApi;
     if (!host->physics_set_direct_wind) return;
 
-    // 仅在事件帧设置新的目标力度, 非事件帧target=0让力自然衰减
-    if (m_currentMult > 0) {
-        // 方向随机化 (仅事件触发时换方向)
+    // 力度持续模型: 事件触发后维持施力 m_forceHoldTimer 秒
+    // 维持期间持续施力, 计时器到期后target归零进入衰减
+    bool forceActive = (m_forceHoldTimer > 0);
+    if (forceActive) {
+        m_forceHoldTimer -= dt;
+        // 方向随机化 (施力期间定期换方向, 产生摆动效果)
         m_dirTimer -= dt;
         if (m_dirTimer <= 0) {
-            m_dirTimer = 0.3f + (float)(rand() % 100) / 100.0f * 0.5f;
+            m_dirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.3f;
             float baseAngle = ((rand() % 2) ? 0.0f : 3.14159265f) +
                               ((float)(rand() % 100) / 100.0f - 0.5f) * 0.8f;
             m_dirX = sinf(baseAngle);
@@ -634,20 +640,14 @@ void AirWaveSystem::applyForces(float dt) {
         m_forceTargetX = m_dirX * forceMag;
         m_forceTargetY = m_dirY * forceMag;
     } else {
-        // 非事件帧: 目标归零, 让力衰减
+        // 非施力期间: target归零, 让力衰减
         m_forceTargetX = 0;
         m_forceTargetY = 0;
     }
 
     // 非对称平滑: attack 快速响应, decay 由 m_duration 控制
     float decayRate = 1.0f / m_duration;
-    float attackRate;
-    switch (m_currentEvent) {
-        case EventType::BassBurst:  attackRate = 30.0f; break;
-        case EventType::Climax:     attackRate = 15.0f; break;
-        case EventType::Beat:       attackRate = 25.0f; break;
-        default:                    attackRate = 8.0f;  break;
-    }
+    float attackRate = forceActive ? 20.0f : decayRate; // 施力期间快速响应, 衰减期间慢速
 
     float rateX = (std::abs(m_forceTargetX) > std::abs(m_forceDecayX)) ? attackRate : decayRate;
     float rateY = (std::abs(m_forceTargetY) > std::abs(m_forceDecayY)) ? attackRate : decayRate;

@@ -654,10 +654,9 @@ static bool std_plugin_init(const FccHostApi* host) {
         airwave::g_airwave.setFrequency(awFreq);
         airwave::g_airwave.setHostApi(host);
 
-        // 设置基础微风力度 = windForceMax × forceFactor
-        float windForceMax = host->config_get_float ? host->config_get_float("windForceMax") : 0.3f;
-        float forceFactor = host->config_get_float ? host->config_get_float("forceFactor") : 0.001f;
-        airwave::g_airwave.setBaseWindForce(windForceMax * forceFactor);
+        // 气浪基础力度 = windForceMax (不乘forceFactor, 因为direct_wind不经过缩放)
+        float windForceMax = s_hostApi->config_get_float ? s_hostApi->config_get_float("windForceMax") : 0.3f;
+        airwave::g_airwave.setBaseWindForce(windForceMax);
 
         // GPU 初始化 (获取 DX11 device)
         if (host->get_dx11_device) {
@@ -1040,9 +1039,9 @@ static void std_plugin_update(double curTime) {
                 s_hostApi->config_get_float("airwaveClimaxMult"),
                 s_hostApi->config_get_float("airwaveBassMult"),
                 s_hostApi->config_get_float("airwaveIdleMult"));
+            // 气浪基础力度 = windForceMax (direct_wind不经过forceFactor缩放)
             float windForceMax = s_hostApi->config_get_float("windForceMax");
-            float forceFactor = s_hostApi->config_get_float("forceFactor");
-            airwave::g_airwave.setBaseWindForce(windForceMax * forceFactor);
+            airwave::g_airwave.setBaseWindForce(windForceMax);
         }
 
         // 获取当前播放器状态
