@@ -757,22 +757,36 @@ static bool std_plugin_init(const FccHostApi* host) {
         }, nullptr);
     }
 
-    // 注册气浪设置 UI (仅音乐模式下显示)
+    // 注册气浪面板 UI (仅音乐模式下, J键开关)
     if (host && host->ui_register_draw) {
         host->ui_register_draw([](void* /*userdata*/) {
             if (!s_hostApi) return;
             // 仅音乐模式下显示
             if (!s_hostApi->viewer_get_is_music || !s_hostApi->viewer_get_is_music())
                 return;
-
+            // J键控制开关
+            if (!s_airwavePanelOpen) return;
             if (!s_hostApi->ui_begin) return;
 
-            // 气浪设置面板
-            if (s_hostApi->ui_begin("气浪设置##airwave", 20, 100, 300, 0,
-                                    1 /*NoResize*/ | 2 /*NoCollapse*/)) {
+            // 贴着图片右侧边缘显示: 通过 host API 获取图片位置
+            float imgX = 0, imgY = 0, imgW = 0, imgH = 0;
+            float panelX = 20, panelY = 100;
+            if (s_hostApi->video_panel_get_rect) {
+                // 用视频面板位置估算图片区域底部
+                float vpX, vpY, vpW, vpH;
+                s_hostApi->video_panel_get_rect(&vpX, &vpY, &vpW, &vpH);
+                panelY = vpY - 420; // 面板高约400, 放在面板上方
+                if (panelY < 10) panelY = 10;
+            }
+            // 默认贴右侧
+            panelX = 20;
+
+            // 气浪面板 (设置+监控合一)
+            if (s_hostApi->ui_begin("气浪##airwave", panelX, panelY, 320, 0,
+                                    2 /*NoCollapse*/)) {
                 // 气浪开关
                 bool awEnabled = airwave::g_airwave.isEnabled();
-                if (s_hostApi->ui_checkbox("气浪系统", &awEnabled)) {
+                if (s_hostApi->ui_checkbox("气浪系统 (J键开关本面板)", &awEnabled)) {
                     airwave::g_airwave.setEnabled(awEnabled);
                     if (s_hostApi->config_set_bool)
                         s_hostApi->config_set_bool("airwaveEnabled", awEnabled);
@@ -822,13 +836,11 @@ static bool std_plugin_init(const FccHostApi* host) {
                     if (s_hostApi->ui_slider_float("背景扰动", &idleMult, 0, 20)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveIdleMult", idleMult);
                     }
-
-                    // 更新到气浪系统
                     airwave::g_airwave.setMultipliers(beatMult, climaxMult, bassMult, idleMult);
 
                     s_hostApi->ui_separator();
 
-                    // 实时状态显示
+                    // ── 实时监控 ──
                     if (airwave::g_airwave.isDecoding()) {
                         s_hostApi->ui_text_colored(1.0f, 1.0f, 0.0f, 1.0f, "正在解码音频...");
                     } else if (airwave::g_airwave.isPCMReady()) {
@@ -837,59 +849,7 @@ static bool std_plugin_init(const FccHostApi* host) {
                         s_hostApi->ui_text_colored(0.6f, 0.6f, 0.6f, 1.0f, "等待音频...");
                     }
 
-                    // 实时强度条 (仅bass)
-                    auto analysis = airwave::g_airwave.getAnalysis();
-                    if (s_hostApi->ui_progress) {
-                        char buf[128];
-                        snprintf(buf, sizeof(buf), "Bass: %.4f", analysis.bassEnergy);
-                        s_hostApi->ui_text(buf);
-                        s_hostApi->ui_progress(std::min(analysis.bassEnergy, 1.0f));
-                    }
-
-                    // 当前事件类型
-                    const char* eventNames[] = {"背景", "节拍", "高潮", "重低音爆发"};
-                    int evIdx = (int)airwave::g_airwave.getCurrentEvent();
-                    char evBuf[128];
-                    snprintf(evBuf, sizeof(evBuf), "当前: %s (%.1fx)",
-                             eventNames[evIdx], airwave::g_airwave.getCurrentMultiplier());
-                    float colors[][4] = {
-                        {0.5f, 0.5f, 0.5f, 1.0f},  // idle
-                        {0.2f, 0.8f, 1.0f, 1.0f},  // beat
-                        {1.0f, 0.4f, 0.8f, 1.0f},  // climax
-                        {1.0f, 0.2f, 0.1f, 1.0f},  // bass burst
-                    };
-                    s_hostApi->ui_text_colored(colors[evIdx][0], colors[evIdx][1],
-                                               colors[evIdx][2], colors[evIdx][3], evBuf);
-                }
-
-                s_hostApi->ui_end();
-            }
-
-            // ════════════════════════════════════════════════════════
-            // 气浪监控面板 (J键切换)
-            // ════════════════════════════════════════════════════════
-            if (s_airwavePanelOpen && s_hostApi->ui_begin) {
-                if (s_hostApi->ui_begin("气浪监控##airwave_monitor", 340, 100, 420, 0,
-                                        2 /*NoCollapse*/)) {
-                    // 状态信息
-                    if (airwave::g_airwave.isDecoding()) {
-                        s_hostApi->ui_text("正在解码音频...");
-                    } else if (!airwave::g_airwave.isPCMReady()) {
-                        s_hostApi->ui_text("等待音频数据...");
-                    } else if (!airwave::g_airwave.isGPUAvailable()) {
-                        s_hostApi->ui_text("GPU不可用");
-                    } else {
-                        char info[256];
-                        snprintf(info, sizeof(info), "PCM: %.1fs @ %dHz  GPU: OK",
-                                 (float)airwave::g_airwave.getPCMFrameCount() /
-                                     airwave::g_airwave.getPCMSampleRate(),
-                                 airwave::g_airwave.getPCMSampleRate());
-                        s_hostApi->ui_text(info);
-                    }
-
-                    s_hostApi->ui_separator();
-
-                    // 实时曲线图: Bass能量
+                    // 实时曲线图
                     if (s_hostApi->ui_plot_lines) {
                         auto analysis = airwave::g_airwave.getAnalysis();
                         int histCount = airwave::g_airwave.getHistoryCount();
@@ -909,8 +869,6 @@ static bool std_plugin_init(const FccHostApi* host) {
                                                  histCount, 0.0f, 1.0f, overlay, histOff);
                     }
 
-                    s_hostApi->ui_separator();
-
                     // 当前事件状态
                     const char* eventNames[] = {"背景", "节拍", "高潮", "重低音爆发"};
                     int evIdx = (int)airwave::g_airwave.getCurrentEvent();
@@ -925,16 +883,9 @@ static bool std_plugin_init(const FccHostApi* host) {
                     };
                     s_hostApi->ui_text_colored(colors[evIdx][0], colors[evIdx][1],
                                                colors[evIdx][2], colors[evIdx][3], evBuf);
-
-                    auto analysis = airwave::g_airwave.getAnalysis();
-                    char detail[256];
-                    snprintf(detail, sizeof(detail),
-                             "Bass: %.4f  Mid: %.4f  Treble: %.4f",
-                             analysis.bassEnergy, analysis.midEnergy, analysis.trebleEnergy);
-                    s_hostApi->ui_text(detail);
-
-                    s_hostApi->ui_end();
                 }
+
+                s_hostApi->ui_end();
             }
         }, nullptr);
     }
