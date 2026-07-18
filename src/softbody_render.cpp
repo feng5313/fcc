@@ -558,13 +558,17 @@ void updateSoftBody(float dt) {
   float windScaleX = 0, windScaleY = 0;
   bool windHasCurves = !g_overlay.currentCurves().empty();
   
+  // 音乐模式下微风被完全抑制: 气浪是唯一风力来源
+  // 气浪开→由directWind驱动; 气浪关→无风力→稳定
+  bool breezeSuppressed = g_viewer.isMusic;
+  
   // 直接风力覆盖模式 (插件气浪系统): 优先于微风随机触发
   // 气浪可作用于全图布料(无需曲线)，只要柔体活跃即可
   if (s_directWindActive && g_softbody.active) {
     s_windActive = true;
     windScaleX = s_directWindForceX;
     windScaleY = s_directWindForceY;
-  } else if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
+  } else if (s_windRuntimeEnabled && g_softbody.active && windHasCurves && !breezeSuppressed) {
     double curTimeWind = platformGetTime();
     // 检查是否需要触发新微风
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {

@@ -705,21 +705,25 @@ static bool std_plugin_init(const FccHostApi* host) {
         host->keybind_register_binding(
             "music_prev_cover", 0 /*FCC_INPUT_KEYBOARD*/,
             263 /*FCC_KEY_LEFT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x90"/*←*/);
+
+        // 气浪监控面板切换: J键
+        auto airwavePanelCb = [](const char* /*actionId*/, void* /*userdata*/) {
+            s_airwavePanelOpen = !s_airwavePanelOpen;
+        };
+        host->keybind_register_action(
+            "toggle_airwave_panel", "气浪监控面板", "音乐封面",
+            airwavePanelCb, nullptr);
+        // GLFW_KEY_J = 74, no mods
+        host->keybind_register_binding(
+            "toggle_airwave_panel", 0 /*FCC_INPUT_KEYBOARD*/,
+            74 /*J*/, 0 /*no mods*/, "J");
     }
 
-    // Register input callback for music mode double-click + J键气浪面板
+    // Register input callback for music mode double-click detection
     if (host && host->input_register) {
         host->input_register([](int eventType, int key, int x, int y,
                                 int modifiers, void* /*userdata*/) -> bool {
             if (!s_hostApi) return false;
-
-            // J键 (GLFW_KEY_J=74) 切换气浪面板 (仅音乐模式)
-            if (eventType == 0 /*key_down*/ && key == 74 /*J*/) {
-                if (s_hostApi->viewer_get_is_music && s_hostApi->viewer_get_is_music()) {
-                    s_airwavePanelOpen = !s_airwavePanelOpen;
-                    return true;
-                }
-            }
 
             // event_type 3 = mouse_down, 4 = mouse_up; key 0 = LMB
             if (key != 0) return false;
