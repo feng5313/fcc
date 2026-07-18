@@ -138,18 +138,15 @@ void main(){
         life-=dt*3.0;
     }
 
-    // === 背景像素碰撞检测 ===
-    // 采样FBO alpha纹理: alpha>阈值=实体边界
+    // === 背景像素碰撞检测 (2D障碍→3D粒子可绕过) ===
+    // 屏幕平面碰撞只造成阻顿: XY方向减速+向Z方向推开
+    // 粒子是3D的, 障碍物是2D的, 所以粒子可以通过Z轴绕过
     if(uCollision2.w>0.5) {
-        // 将粒子位置映射到碰撞纹理UV
-        // pos是屏幕坐标(像素), 居中于(0,0)
         vec2 screenUV = (pos.xy / vec2(uCollision.w, uCollision2.x)) + 0.5;
-        // Y翻转 (FBO是bottom-up)
         screenUV.y = 1.0 - screenUV.y;
         if(screenUV.x>=0.0 && screenUV.x<=1.0 && screenUV.y>=0.0 && screenUV.y<=1.0) {
             float pixelAlpha = texture(uCollisionTex, screenUV).r;
             if(pixelAlpha > uCollision.x) {
-                // 碰撞! 计算法线 (采样邻近像素梯度)
                 float eps = 1.0/uCollision.w;
                 float ax = texture(uCollisionTex, screenUV+vec2(eps,0)).r;
                 float ay = texture(uCollisionTex, screenUV+vec2(0,eps)).r;
@@ -157,17 +154,19 @@ void main(){
                 float glen = length(grad);
                 if(glen > 0.001) {
                     vec2 normal2d = -grad / glen;
-                    vec3 normal3d = vec3(normal2d.x, -normal2d.y, 0.0);
-                    // 反弹: v - 2*(v·n)*n
-                    float vdotn = dot(vel, normal3d);
-                    if(vdotn < 0.0) {
-                        vel -= (1.0+uCollision.y) * vdotn * normal3d;
+                    // 2D碰撞→3D阻顿: XY方向反弹(弱), Z方向推开(粒子绕过障碍)
+                    float vdotn2d = dot(vel.xy, normal2d);
+                    if(vdotn2d < 0.0) {
+                        // XY方向: 部分反弹(阻顿, 非完全停止)
+                        vel.xy -= (0.5+uCollision.y*0.5) * vdotn2d * normal2d;
                         // 切向摩擦
-                        vec3 tangent = vel - dot(vel,normal3d)*normal3d;
-                        vel -= tangent * (1.0-uCollision.z);
+                        vec2 tangent2d = vel.xy - dot(vel.xy, normal2d)*normal2d;
+                        vel.xy -= tangent2d * (1.0-uCollision.z) * 0.5;
+                        // Z方向: 推离屏幕平面 (粒子3D绕过障碍)
+                        vel.z += abs(vdotn2d) * 0.3 + 5.0;
                     }
-                    // 推离边界
-                    pos.xy += normal2d * 2.0;
+                    // 轻微推离边界
+                    pos.xy += normal2d * 1.0;
                 }
             }
         }
@@ -233,12 +232,16 @@ void main(){
         case 1:flat=1.0;irv=(rnd()-0.5)*3.0;ipv=(rnd()-0.5)*2.0;break;
         case 2:flat=0.8;irv=(rnd()-0.5)*1.0;ipv=(rnd()-0.5)*1.0;break;
         case 3:flat=1.0;irv=(rnd()-0.5)*6.0;ipv=(rnd()-0.5)*4.0;break;
+        case 4:flat=0.0;irv=(rnd()-0.5)*2.0;break;
         case 5:flat=0.3;break;
         case 6:flat=0.9;irv=(rnd()-0.5)*1.0;break;
+        case 7:flat=0.0;irv=0.0;break;
         case 8:flat=0.2;break;
-        case 10:flat=0.5;break;
-        case 11:flat=0.6;break;
-        case 12:flat=0.7;break;
+        case 9:flat=0.0;irv=0.0;break;
+        case 10:flat=0.5;irv=(rnd()-0.5)*2.0;ipv=(rnd()-0.5)*1.0;break;
+        case 11:flat=0.6;irv=(rnd()-0.5)*1.0;break;
+        case 12:flat=0.7;irv=(rnd()-0.5)*0.5;break;
+        case 13:flat=0.0;irv=(rnd()-0.5)*8.0;break;
     }
     Particle p;
     p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
@@ -300,10 +303,82 @@ void main(){
     if(vFlipScale<0.0)uv.x=1.0-uv.x;
     if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 a=uAtlasUVs[vTexIdx];uv=mix(a.xy,a.zw,uv);}
     vec4 tc=texture(uTextureAtlas,uv);
-    float a=tc.a*vColor.a*smoothstep(0.0,0.2,vLifeRatio);
+    float a=tc.a*vColor.a*smoothstep(0.0,0.15,vLifeRatio)*smoothstep(0.0,0.1,1.0-vLifeRatio);
     vec3 col=tc.rgb*vColor.rgb;
     if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3*a;}
     fragColor=vec4(col*a,a);
+}
+)GLSL";
+
+
+// ============================================================================
+// Mesh渲染: 使用3D网格顶点 (SSBO binding=4,5)
+// ============================================================================
+static const char* kVS_ParticleMesh = R"GLSL(#version 430 core
+struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor;};
+layout(std140,binding=0) readonly buffer ParticleBuffer{Particle particles[];};
+layout(std140,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
+layout(std140,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[16];};
+uniform vec2 uScreenSize;
+uniform int uCurrentType;
+uniform vec3 uLightDir;
+out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
+out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
+vec3 hsv2rgb(float h,float l){
+float c6=l,x6=c6*(1.0-abs(mod(h*6.0,2.0)-1.0));
+if(h<1.0/6.0)return vec3(c6,x6,0);else if(h<2.0/6.0)return vec3(x6,c6,0);
+else if(h<3.0/6.0)return vec3(0,c6,x6);else if(h<4.0/6.0)return vec3(0,x6,c6);
+else if(h<5.0/6.0)return vec3(x6,0,c6);else return vec3(c6,0,x6);
+}
+void main(){
+int pi=gl_InstanceID;
+Particle p=particles[pi];
+if(p.velLife.w<=0.0||int(p.typeColor.x)!=uCurrentType){
+gl_Position=vec4(0,-10,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;
+vLifeRatio=0;vGlow=0;vLight=0;vRim=0;return;}
+int ti=clamp(uCurrentType,0,15);
+int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
+if(nv<=0){gl_Position=vec4(0,-10,1);return;}
+int vi=gl_VertexID;
+vec4 d0=meshVerts[(sv+vi)*2];
+vec4 d1=meshVerts[(sv+vi)*2+1];
+vec3 mpos=d0.xyz; vec2 muv=vec2(d0.w,d1.x); vec3 mnor=d1.yzw;
+vec3 pos=p.posSize.xyz; float size=p.posSize.w;
+float roll=p.rotation.x,pitch=p.rotation.y;
+vLifeRatio=p.velLife.w/p.rotation.z;
+float cr=cos(roll),sr=sin(roll),cp=cos(pitch),sp=sin(pitch);
+mat3 mx=mat3(1,0,0,0,cp,-sp,0,sp,cp);
+mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);
+vec3 rp=mz*mx*mpos; vec3 rn=mz*mx*mnor;
+float dF=1.0+pos.z*0.001;
+vec2 sp2=pos.xy+rp.xy*size*dF;
+gl_Position=vec4(sp2/(uScreenSize*0.5)-1.0,0.0,1.0);
+vUV=muv; vTexIdx=int(p.typeColor.y);
+vColor=vec4(hsv2rgb(mod(p.typeColor.z,360.0)/360.0,p.typeColor.w)+p.typeColor.w*0.3,1.0);
+vec3 L=normalize(vec3(0.3,0.4,0.8));
+vLight=0.4+max(0.0,dot(rn,L))*0.6;
+vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
+uint type=uint(p.typeColor.x); vGlow=0.0;
+if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
+else if(type==10u)vGlow=0.8;else if(type==13u)vGlow=1.5;
+}
+)GLSL";
+static const char* kFS_ParticleMesh = R"GLSL(#version 430 core
+in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
+in float vLifeRatio; in float vGlow; in float vLight; in float vRim;
+uniform sampler2D uTextureAtlas;
+uniform vec4 uAtlasUVs[16]; uniform int uAtlasCount;
+out vec4 fragColor;
+void main(){
+if(vLifeRatio<=0.0)discard;
+vec2 uv=vUV;
+if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 a=uAtlasUVs[vTexIdx];uv=mix(a.xy,a.zw,uv);}
+vec4 tc=texture(uTextureAtlas,uv);
+float endFade=smoothstep(0.0,0.15,vLifeRatio)*smoothstep(0.0,0.1,1.0-vLifeRatio);
+float a=tc.a*vColor.a*endFade;
+vec3 col=tc.rgb*vColor.rgb*(vLight+vRim);
+if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3*a;}
+fragColor=vec4(col*a,a);
 }
 )GLSL";
 

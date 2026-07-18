@@ -7,6 +7,10 @@
 #include <cmath>
 #include <algorithm>
 #include <functional>
+#include "particle_system.h"
+#include <cmath>
+#include <algorithm>
+#include <functional>
 
 namespace particles {
 

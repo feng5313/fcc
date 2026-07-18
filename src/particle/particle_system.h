@@ -20,8 +20,11 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include <vector>
 
 namespace particles {
+
+struct ParticleMesh; // 前向声明
 
 // ============================================================================
 // 粒子类型枚举
@@ -204,6 +207,8 @@ public:
     }
     // 设置纹理图集UV (每次纹理更新后调用)
     void setAtlasUVs(const float* uvs, int count);
+    // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
+    void setMeshData(const struct ParticleMesh* meshes, int count);
     // 复用UBO
     void ensureUBO();
 
@@ -251,6 +256,9 @@ private:
     // 复用UBO
     uint32_t envUBO_ = 0;
     uint32_t emitUBO_ = 0;
+
+    uint32_t meshVertSSBO_=0, meshInfoSSBO_=0, meshProgram_=0;
+    int meshTotalVerts_=0, meshOffsets_[16]={}, meshCounts_[16]={};
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();

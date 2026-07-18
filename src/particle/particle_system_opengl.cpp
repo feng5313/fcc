@@ -10,6 +10,7 @@
 // ============================================================================
 #include "particle_system.h"
 #include "particle_shaders.h"
+#include "particle_mesh.h"
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -116,6 +117,12 @@ static PFN_UNIFORM4FV       myUniform4fv = nullptr;
 #endif
 #ifndef GL_TEXTURE_UPDATE_BARRIER_BIT
 #define GL_TEXTURE_UPDATE_BARRIER_BIT 0x0100
+#endif
+#ifndef GL_STATIC_DRAW
+#define GL_STATIC_DRAW 0x88E4
+#endif
+#ifndef GL_TRIANGLES
+#define GL_TRIANGLES 0x0004
 #endif
 
 static bool glFuncsLoaded = false;
@@ -311,6 +318,9 @@ void ParticleSystem::shutdown() {
     }
     if (envUBO_) { glDeleteBuffers(1, &envUBO_); envUBO_ = 0; }
     if (emitUBO_) { glDeleteBuffers(1, &emitUBO_); emitUBO_ = 0; }
+    if (meshVertSSBO_) { glDeleteBuffers(1, &meshVertSSBO_); meshVertSSBO_ = 0; }
+    if (meshInfoSSBO_) { glDeleteBuffers(1, &meshInfoSSBO_); meshInfoSSBO_ = 0; }
+    if (meshProgram_) { glDeleteProgram(meshProgram_); meshProgram_ = 0; }
     initialized_ = false;
     emitters_.clear();
     emitterFreeList_.clear();
@@ -335,6 +345,55 @@ void ParticleSystem::setAtlasUVs(const float* uvs, int count) {
     if (count > 16) count = 16;
     memcpy(atlasUVs_, uvs, count * 4 * sizeof(float));
     atlasCount_ = count;
+}
+
+void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
+    if (!meshes || count <= 0) return;
+    // 展平所有mesh顶点到一个大SSBO
+    // 每顶点: 2个vec4 = [xyz, u] [v, nx, ny, nz]
+    struct GPUMeshVert { float x,y,z,u,v,nx,ny,nz; };
+    std::vector<float> flatData;
+    int totalVerts = 0;
+
+    for (int i = 0; i < count && i < 16; i++) {
+        meshOffsets_[i] = totalVerts;
+        meshCounts_[i] = (int)meshes[i].vertices.size();
+        for (auto& v : meshes[i].vertices) {
+            flatData.push_back(v.x); flatData.push_back(v.y); flatData.push_back(v.z);
+            flatData.push_back(v.u);
+            flatData.push_back(v.v); flatData.push_back(v.nx); flatData.push_back(v.ny);
+            flatData.push_back(v.nz);
+        }
+        totalVerts += meshCounts_[i];
+    }
+    meshTotalVerts_ = totalVerts;
+
+    // 创建/更新顶点SSBO
+    if (!meshVertSSBO_) glGenBuffers(1, &meshVertSSBO_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, meshVertSSBO_);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, flatData.size() * sizeof(float),
+                 flatData.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    // 创建/更新meshInfo SSBO (16个ivec4)
+    if (!meshInfoSSBO_) glGenBuffers(1, &meshInfoSSBO_);
+    int info[16*4] = {};
+    for (int i = 0; i < 16; i++) {
+        info[i*4]   = meshOffsets_[i];
+        info[i*4+1] = meshCounts_[i];
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, meshInfoSSBO_);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(info), info, GL_STATIC_DRAW);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    // 编译mesh渲染着色器 (如果还没编译)
+    if (!meshProgram_) {
+        GLuint vs = compileShader(GL_VERTEX_SHADER, kVS_ParticleMesh);
+        GLuint fs = compileShader(GL_FRAGMENT_SHADER, kFS_ParticleMesh);
+        if (vs && fs) {
+            meshProgram_ = linkProgram({vs, fs});
+        }
+    }
 }
 int ParticleSystem::addEmitter(const EmitterConfig& config) {
     int id;
@@ -576,36 +635,56 @@ void ParticleSystem::update(float dt) {
 void ParticleSystem::render(uint32_t textureAtlas) {
     if (!initialized_ || !gpu_) return;
 
-    glUseProgram(gpu_->renderProgram);
+    GLint loc;
+    glEnable(GL_BLEND);
+    myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    myDepthMask(GL_FALSE);
 
-    // 绑定粒子SSBO
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
 
-    // 设置uniforms
-    GLint loc;
-
-    loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
-    myUniform2f(loc, (float)screenW_, (float)screenH_);
-
-    // 绑定纹理图集
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureAtlas);
+
+    // ===== Pass 1: 3D Mesh渲染 (有mesh数据的类型) =====
+    if (meshProgram_ && meshVertSSBO_ && meshTotalVerts_ > 0) {
+        glUseProgram(meshProgram_);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, meshVertSSBO_);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, meshInfoSSBO_);
+
+        loc = myGetUniformLocation(meshProgram_, "uScreenSize");
+        myUniform2f(loc, (float)screenW_, (float)screenH_);
+        loc = myGetUniformLocation(meshProgram_, "uTextureAtlas");
+        myUniform1i(loc, 0);
+        loc = myGetUniformLocation(meshProgram_, "uAtlasCount");
+        myUniform1i(loc, atlasCount_ > 0 ? atlasCount_ : 1);
+        loc = myGetUniformLocation(meshProgram_, "uAtlasUVs[0]");
+        if (loc >= 0 && atlasCount_ > 0)
+            myUniform4fv(loc, atlasCount_, atlasUVs_);
+        // uLightDir在着色器中已硬编码
+
+        // 按类型分组渲染: 每种类型一次drawcall
+        myBindVertexArray(gpu_->dummyVAO);
+        for (int t = 0; t < 16; t++) {
+            if (meshCounts_[t] <= 0) continue;
+            loc = myGetUniformLocation(meshProgram_, "uCurrentType");
+            myUniform1i(loc, t);
+            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], maxParticles_);
+        }
+        myBindVertexArray(0);
+    }
+
+    // ===== Pass 2: Billboard渲染 (火焰/蒸汽/烟雾/闪电等无mesh类型) =====
+    glUseProgram(gpu_->renderProgram);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
+    myUniform2f(loc, (float)screenW_, (float)screenH_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uTextureAtlas");
     myUniform1i(loc, 0);
-
-    // 上传图集UV (使用setAtlasUVs设置的14槽位)
     loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasCount");
     myUniform1i(loc, atlasCount_ > 0 ? atlasCount_ : 1);
     loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasUVs[0]");
     if (loc >= 0 && atlasCount_ > 0)
         myUniform4fv(loc, atlasCount_, atlasUVs_);
 
-    // 混合模式
-    glEnable(GL_BLEND);
-    myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); // 预乘alpha
-    myDepthMask(GL_FALSE); // 不写深度
-
-    // 实例化渲染: 每粒子4个顶点 (quad)
     myBindVertexArray(gpu_->dummyVAO);
     myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
     myBindVertexArray(0);
@@ -614,5 +693,4 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     glDisable(GL_BLEND);
     glUseProgram(0);
 }
-
 } // namespace particles

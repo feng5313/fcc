@@ -15,11 +15,9 @@
 // 每个模型包含: 顶点数组 + UV + 法线 + 索引
 // 模型数据上传到GPU SSBO, 渲染时用实例化绘制
 // ============================================================================
-
+#include <cmath>
 #include <cstdint>
 #include <vector>
-
-namespace ptex { struct Color; }
 
 namespace particles {
 
@@ -90,6 +88,7 @@ public:
 
     const ParticleMesh& getMesh(int type) const { return meshes[type]; }
     int getMeshCount() const { return (int)meshes.size(); }
+    const ParticleMesh* getAllMeshes() const { return meshes.data(); }
 
 private:
     std::vector<ParticleMesh> meshes;
