@@ -578,6 +578,17 @@ static void processRawInputImpl() {
             (ri->data.mouse.usButtonFlags & RI_MOUSE_WHEEL)) {
           short delta = (short)ri->data.mouse.usButtonData;
 
+          // 鼠标在其他应用窗口上时，滚轮不透传给fcc（避免误触发缩放/切图）
+          {
+            POINT cp;
+            if (GetCursorPos(&cp)) {
+              HWND hwndUnder = WindowFromPoint(cp);
+              if (hwndUnder != g_hwnd) {
+                continue;
+              }
+            }
+          }
+
           // 设置窗口/物理参数窗口打开时：滚轮用于keybind捕获或交给ImGui滚动
           if (isSettingsOpen() || isPhysicsParamsOpen() ||
               isCurvePhysicsOpen()) {

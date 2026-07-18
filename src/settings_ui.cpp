@@ -1183,12 +1183,13 @@ void renderSettingsWindow() {
       static bool s_lmbWasDown = false;
       if (lmbDown && !s_lmbWasDown && s_settingsWinValid) {
         // 鼠标按下的位置不在设置窗口内 → 关闭
+        // 但只有点击在图片区域内时才关闭，点击图片外部区域不关闭
         float mx = (float)cp.x, my = (float)cp.y;
         bool inWindow = (mx >= s_settingsWinPos.x &&
                          mx <= s_settingsWinPos.x + s_settingsWinSize.x &&
                          my >= s_settingsWinPos.y &&
                          my <= s_settingsWinPos.y + s_settingsWinSize.y);
-        if (!inWindow) {
+        if (!inWindow && g_viewer.isPointOnImage(mx, my)) {
           closeSettings();
           s_lmbWasDown = lmbDown;
           return; // 窗口已关闭，不需要渲染
@@ -1588,7 +1589,7 @@ void renderSettingsWindow() {
       configSliderInt(_("布料网格"), &g_config.sbMeshDivisions, 0, 512);
       configSliderInt(_("约束迭代"), &g_config.sbIterations, 1, 7);
       configSliderFloat(_("阻尼比"), &g_config.sbDamping, 0.0f, 2000.0f, "%.0f");
-      configSliderFloat(_("刚度"), &g_config.sbStiffness, 0.2f, 1.0f, "%.2f");
+      configSliderFloat(_("距离刚度"), &g_config.sbStiffness, 0.2f, 1.0f, "%.2f");
       configSliderFloat(_("弹簧刚度"), &g_config.sbSpringK, 0.0f, 36.0f,
                         "%.3f");
       configSliderFloat(_("穹顶高度"), &g_config.sbDomeHeight, 0.0f, 0.086f,
@@ -2384,7 +2385,9 @@ void renderPhysicsParamsWindow() {
         // 也要排除设置窗口和线框物理参数窗口（多个窗口可能同时打开）
         bool inSettings = isPointInSettingsWindow(mx, my);
         bool inCurvePhysics = isPointInCurvePhysicsWindow(mx, my);
-        if (!inWindow && !inSettings && !inCurvePhysics) {
+        // 只有点击在图片区域内时才关闭，点击图片外部区域不关闭
+        if (!inWindow && !inSettings && !inCurvePhysics &&
+            g_viewer.isPointOnImage(mx, my)) {
           closePhysicsParams();
           s_ppLmbWasDown = lmbDown;
           return;
@@ -2461,7 +2464,7 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("阻尼比"), &params.sbDamping, 0.0f, 2000.0f, "%.0f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("刚度"), &params.sbStiffness, 0.2f, 1.0f, "%.2f"))
+  if (ImGui::SliderFloat(_("距离刚度"), &params.sbStiffness, 0.2f, 1.0f, "%.2f"))
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("弹簧刚度"), &params.sbSpringK, 0.0f, 36.0f, "%.3f"))
     s_ppDirty = true;
@@ -2630,7 +2633,9 @@ void renderCurvePhysicsWindow() {
              my <= s_curvePhysicsWinPos.y + s_curvePhysicsWinSize.y);
         bool inSettings = isPointInSettingsWindow(mx, my);
         bool inPhysics = isPointInPhysicsParamsWindow(mx, my);
-        if (!inWindow && !inSettings && !inPhysics) {
+        // 只有点击在图片区域内时才关闭，点击图片外部区域不关闭
+        if (!inWindow && !inSettings && !inPhysics &&
+            g_viewer.isPointOnImage(mx, my)) {
           closeCurvePhysicsParams();
           s_cpLmbWasDown = lmbDown;
           return;
