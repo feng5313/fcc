@@ -259,12 +259,18 @@ layout(std140,binding=0) readonly buffer ParticleBuffer{Particle particles[];};
 vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
 vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
 uniform vec2 uScreenSize;
+uniform int uSkipMeshTypes; // 1=跳过有3D mesh的类型(避免双重渲染)
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vFlipScale;
 void main(){
     int pi=gl_InstanceID, vi=gl_VertexID;
     Particle p=particles[pi];
     if(p.velLife.w<=0.0){gl_Position=vec4(0,-10,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;}
+    uint type=uint(p.typeColor.x);
+    // 类型0-3(叶/花瓣/蒲公英/纸),6(雪),7(雨),8(冰雹)有3D mesh → billboard跳过
+    if(uSkipMeshTypes==1&&(type<=3u||type==6u||type==7u||type==8u)){
+        gl_Position=vec4(0,-10,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
+    }
     vec3 pos=p.posSize.xyz; float size=p.posSize.w;
     float roll=p.rotation.x, pitch=p.rotation.y, flat=p.angVel.z;
     float depthF=1.0+pos.z*0.001; float rs=size*depthF;

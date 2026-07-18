@@ -259,6 +259,7 @@ private:
 
     uint32_t meshVertSSBO_=0, meshInfoSSBO_=0, meshProgram_=0;
     int meshTotalVerts_=0, meshOffsets_[16]={}, meshCounts_[16]={};
+    int statsReadbackCounter_ = 0; // 统计信息回读帧计数器
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();

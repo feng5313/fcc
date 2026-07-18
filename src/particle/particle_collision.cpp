@@ -52,19 +52,22 @@ void CollisionSystem::captureFromFBO(uint32_t fbo, int fboW, int fboH) {
     if (!collisionTex_ || !fbo) return;
     if (!pCopyTex2D) pCopyTex2D = (PFN_CTS2D)glfwGetProcAddress("glCopyTexSubImage2D");
     if (!pBindFB) pBindFB = (PFN_BFB)glfwGetProcAddress("glBindFramebuffer");
-    if (!pCopyTex2D) return;
+    if (!pCopyTex2D || !pBindFB) return;
 
     if (fboW != texW_ || fboH != texH_) {
         texW_ = fboW; texH_ = fboH;
         glBindTexture(GL_TEXTURE_2D, collisionTex_);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, texW_, texH_, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
     }
-    if (pBindFB) pBindFB(GL_READ_FRAMEBUFFER, fbo);
+    // 绑定源FBO为读取目标
+    pBindFB(GL_READ_FRAMEBUFFER, fbo);
+    // 拷贝颜色缓冲到碰撞纹理
     glActiveTexture(GL_TEXTURE0 + getCollisionTextureUnit());
     glBindTexture(GL_TEXTURE_2D, collisionTex_);
     pCopyTex2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, texW_, texH_);
     glBindTexture(GL_TEXTURE_2D, 0);
-    if (pBindFB) pBindFB(GL_FRAMEBUFFER, fbo);
+    // 恢复: 解绑读取帧缓冲 (不绑定回fbo, 避免干扰后续渲染状态)
+    pBindFB(GL_READ_FRAMEBUFFER, 0);
 }
 
 bool initCollisionSystem(int fboW, int fboH) {

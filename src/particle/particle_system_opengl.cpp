@@ -366,12 +366,28 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
 
     for (int i = 0; i < count && i < 16; i++) {
         meshOffsets_[i] = totalVerts;
-        meshCounts_[i] = (int)meshes[i].vertices.size();
-        for (auto& v : meshes[i].vertices) {
-            flatData.push_back(v.x); flatData.push_back(v.y); flatData.push_back(v.z);
-            flatData.push_back(v.u);
-            flatData.push_back(v.v); flatData.push_back(v.nx); flatData.push_back(v.ny);
-            flatData.push_back(v.nz);
+        // 按索引展开为flat non-indexed顶点 (glDrawArraysInstanced需要)
+        const auto& mesh = meshes[i];
+        if (!mesh.indices.empty()) {
+            meshCounts_[i] = (int)mesh.indices.size();
+            for (uint16_t idx : mesh.indices) {
+                if (idx < mesh.vertices.size()) {
+                    auto& v = mesh.vertices[idx];
+                    flatData.push_back(v.x); flatData.push_back(v.y); flatData.push_back(v.z);
+                    flatData.push_back(v.u);
+                    flatData.push_back(v.v); flatData.push_back(v.nx); flatData.push_back(v.ny);
+                    flatData.push_back(v.nz);
+                }
+            }
+        } else {
+            // 无索引: 直接按顶点顺序
+            meshCounts_[i] = (int)mesh.vertices.size();
+            for (auto& v : mesh.vertices) {
+                flatData.push_back(v.x); flatData.push_back(v.y); flatData.push_back(v.z);
+                flatData.push_back(v.u);
+                flatData.push_back(v.v); flatData.push_back(v.nx); flatData.push_back(v.ny);
+                flatData.push_back(v.nz);
+            }
         }
         totalVerts += meshCounts_[i];
     }
@@ -629,15 +645,19 @@ void ParticleSystem::update(float dt) {
         }
     }
 
-    // 读取统计信息
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-    uint32_t* cntPtr = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
-    if (cntPtr) {
-        int fc = (int)cntPtr[0];
-        stats_.activeParticles = (fc >= 0 && fc <= maxParticles_) ? (maxParticles_ - fc) : 0;
-        myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    // 读取统计信息 (每15帧读一次, 避免GPU管线stall)
+    statsReadbackCounter_++;
+    if (statsReadbackCounter_ >= 15) {
+        statsReadbackCounter_ = 0;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+        uint32_t* cntPtr = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+        if (cntPtr) {
+            int fc = (int)cntPtr[0];
+            stats_.activeParticles = (fc >= 0 && fc <= maxParticles_) ? (maxParticles_ - fc) : 0;
+            myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+        }
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     glUseProgram(0);
 }
 
@@ -695,6 +715,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasUVs[0]");
     if (loc >= 0 && atlasCount_ > 0)
         myUniform4fv(loc, atlasCount_, atlasUVs_);
+    // 跳过有3D mesh的类型, 避免双重渲染
+    loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
+    myUniform1i(loc, meshTotalVerts_ > 0 ? 1 : 0);
 
     myBindVertexArray(gpu_->dummyVAO);
     myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);

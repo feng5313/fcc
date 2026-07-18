@@ -7,10 +7,6 @@
 #include <cmath>
 #include <algorithm>
 #include <functional>
-#include "particle_system.h"
-#include <cmath>
-#include <algorithm>
-#include <functional>
 
 namespace particles {
 
@@ -131,18 +127,25 @@ ParticleMesh generateDandelionMesh(int rays, float rayLen, int seed) {
             pushTri(m.indices, b, c, d);
         }
     }
-    // 辐射毛 (细线段)
-    uint16_t baseIdx = (uint16_t)m.vertices.size();
+    // 辐射毛 (thin quads from center outward)
     for (int i = 0; i < rays; i++) {
         float theta = (float)i/rays * 6.28318f;
         float phi = ptex::hash01(seed + i*7) * 3.14159f;
         float dx = sinf(phi)*cosf(theta), dy = cosf(phi), dz = sinf(phi)*sinf(theta);
-        // 起点(球面)和终点(远端)
-        MeshVertex v0 = {dx*0.1f, dy*0.1f, dz*0.1f, 0, 0, dx, dy, dz};
-        MeshVertex v1 = {dx*rayLen, dy*rayLen, dz*rayLen, 1, 0, dx, dy, dz};
-        m.vertices.push_back(v0);
-        m.vertices.push_back(v1);
-        pushTri(m.indices, baseIdx + i*2, baseIdx + i*2, baseIdx + i*2 + 1); // 退化三角(线)
+        float w = 0.012f;
+        // Perpendicular vector in XY
+        float ox = -dy, oy = dx, oz = 0.0f;
+        float ol = sqrtf(ox*ox+oy*oy+oz*oz);
+        if (ol > 0.001f) { ox/=ol; oy/=ol; }
+        uint16_t baseIdx = (uint16_t)m.vertices.size();
+        MeshVertex v0 = {dx*0.1f - ox*w, dy*0.1f - oy*w, dz*0.1f, 0, 0, dx, dy, dz};
+        MeshVertex v1 = {dx*0.1f + ox*w, dy*0.1f + oy*w, dz*0.1f, 0, 0, dx, dy, dz};
+        MeshVertex v2 = {dx*rayLen + ox*w, dy*rayLen + oy*w, dz*rayLen, 1, 0, dx, dy, dz};
+        MeshVertex v3 = {dx*rayLen - ox*w, dy*rayLen - oy*w, dz*rayLen, 1, 0, dx, dy, dz};
+        m.vertices.push_back(v0); m.vertices.push_back(v1);
+        m.vertices.push_back(v2); m.vertices.push_back(v3);
+        pushTri(m.indices, baseIdx, baseIdx+1, baseIdx+2);
+        pushTri(m.indices, baseIdx, baseIdx+2, baseIdx+3);
     }
     m.textureIndex = 5;
     return m;
@@ -182,11 +185,18 @@ ParticleMesh generateSnowflakeMesh(int branches, int depth, float radius, int se
     ParticleMesh m;
     ptex::PerlinNoise2D perlin(seed);
     auto addLine = [&](float x0,float y0,float z0, float x1,float y1,float z1) {
+        float dx=x1-x0, dy=y1-y0, dz=z1-z0;
+        float len=sqrtf(dx*dx+dy*dy+dz*dz);
+        if(len<0.001f) return;
+        float w = 0.025f;
+        float px = -dy/len * w, py = dx/len * w;
         uint16_t base = (uint16_t)m.vertices.size();
-        MeshVertex v0={x0,y0,z0,0,0,0,0,1}, v1={x1,y1,z1,1,0,0,0,1};
-        m.vertices.push_back(v0); m.vertices.push_back(v1);
-        // 用退化三角画线
-        m.indices.push_back(base); m.indices.push_back(base); m.indices.push_back(base+1);
+        m.vertices.push_back({x0-px,y0-py,z0, 0,0, 0,0,1});
+        m.vertices.push_back({x0+px,y0+py,z0, 1,0, 0,0,1});
+        m.vertices.push_back({x1+px,y1+py,z1, 1,1, 0,0,1});
+        m.vertices.push_back({x1-px,y1-py,z1, 0,1, 0,0,1});
+        pushTri(m.indices, base, base+1, base+2);
+        pushTri(m.indices, base, base+2, base+3);
     };
     std::function<void(float,float,float,float,float,float,int)> branch;
     branch = [&](float x,float y,float z, float dx,float dy,float dz, int d) {
@@ -318,20 +328,16 @@ ParticleMesh generateQuadMesh(float w, float h) {
 // ============================================================================
 bool ParticleMeshLibrary::init() {
     meshes.resize((int)ParticleType::Count);
+    // 只为需要真实3D形状的类型生成网格:
+    // 叶(0), 花瓣(1), 蒲公英(2), 纸片(3), 雪花(6), 雨滴(7), 冰雹(8)
+    // 其余类型(火星/萤火虫/闪电/火/蒸汽/烟/烟花)使用billboard渲染(效果更好)
     meshes[0]  = generateLeafMesh(12, 8, 0.3f, 0.5f);
     meshes[1]  = generatePetalMesh(10, 8, 0.4f);
     meshes[2]  = generateDandelionMesh(12, 0.8f);
     meshes[3]  = generatePaperMesh(0.1f);
-    meshes[4]  = generateSparkMesh(0.3f);
-    meshes[5]  = generateSparkMesh(0.2f); // Firefly
     meshes[6]  = generateSnowflakeMesh(6, 3, 0.5f);
     meshes[7]  = generateRaindropMesh(8);
     meshes[8]  = generateHailMesh(0.4f, 8);
-    meshes[9]  = generateQuadMesh(1.0f, 2.0f); // Lightning
-    meshes[10] = generateQuadMesh(1.0f, 1.0f); // Fire
-    meshes[11] = generateQuadMesh(1.5f, 1.5f); // Steam
-    meshes[12] = generateQuadMesh(1.2f, 1.2f); // Smoke
-    meshes[13] = generateSparkMesh(0.15f);      // Firework
     return true;
 }
 

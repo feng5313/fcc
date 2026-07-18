@@ -554,9 +554,9 @@ int main(int argc, char **argv) {
     glClear(GL_COLOR_BUFFER_BIT);
 
     // 布料物理更新（在渲染图片之前，直接修改图片网格顶点）
+    float frameDt = 0.0f;
     {
-      float frameDt =
-          (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
+      frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
       if (frameDt > 0)
         updateSoftBody(frameDt);
       s_lastFrameTime = curTime;
@@ -566,11 +566,10 @@ int main(int argc, char **argv) {
 
     // 粒子系统更新+渲染
     if (particles::g_particleDemo) {
-      float particleDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
       // 设置碰撞FBO (捕获当前渲染的图像alpha作为碰撞边界)
       particles::g_particleDemo->setCollisionFBO((uint32_t)g_fbo, g_fboW, g_fboH);
-      if (particleDt > 0.0f && particleDt < 0.1f)
-        particles::g_particleDemo->updateAndRender(particleDt);
+      if (frameDt > 0.0f && frameDt < 0.1f)
+        particles::g_particleDemo->updateAndRender(frameDt);
     }
 
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
