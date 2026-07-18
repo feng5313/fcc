@@ -548,10 +548,13 @@ void AirWaveSystem::computeIntensity(float dt) {
     float bassRatio = (m_bassAvg > 1e-10f) ?
                       (m_analysis.bassEnergy / (m_bassAvg + 1e-10f)) : 0;
 
-    // ---- 高潮检测 ----
-    // 高潮 = 副歌/间奏段, bass AND mid 都显著高于均值
-    // 仅bass高而mid不高 → 可能是低频噪声/鼓机, 不是真正的高潮
-    float midAvg = m_analysis.midEnergy; // 当前帧mid作为粗略参考
+    // ---- 连续强度 (直接作为力度基础) ----
+    // intensity 是 bassRatio 的连续映射, 范围0~1
+    // 这就是气浪力度的核心驱动量, 始终连续不断
+    m_analysis.intensity = std::clamp(bassRatio / 3.0f, 0.0f, 1.0f);
+
+    // ---- 事件检测 (仅作为倍率放大器) ----
+    // 高潮检测: 持续高bass且totalEnergy也高
     bool bassHigh = bassRatio > 2.5f;
     bool midAlsoHigh = m_analysis.totalEnergy > m_bassAvg * 2.0f;
     if (bassHigh && midAlsoHigh) {
@@ -559,10 +562,8 @@ void AirWaveSystem::computeIntensity(float dt) {
     } else if (bassRatio < 1.5f) {
         m_climaxEnergy = std::max(m_climaxEnergy - dt * 2.0f, 0.0f);
     } else {
-        // 中间地带: 缓慢衰减
         m_climaxEnergy = std::max(m_climaxEnergy - dt * 0.8f, 0.0f);
     }
-    // 触发阈值3.0: 几乎需要持续高能量才能维持高潮
     m_analysis.climaxFlag = (m_climaxEnergy > 3.0f) ? 1 : 0;
 
     // 冷却
@@ -582,37 +583,28 @@ void AirWaveSystem::computeIntensity(float dt) {
         }
     }
 
-    // ---- 力度持续模型 ----
-    // 事件触发后, m_forceHoldTimer 维持施力一段时间, 而非只1帧
-    // 这样力能真正施加到柔体上
+    // ---- 连续力度倍率计算 ----
+    // 基础力度 = intensity (连续, 始终有值)
+    // 事件触发时叠加额外倍率 (平滑过渡, 不是阶跃)
+    float eventBoost = 1.0f; // 默认: 仅idle倍率
+    
     if (m_analysis.bassBurstFlag && m_bassBurstCooldown <= 0.001f) {
         m_currentEvent = EventType::BassBurst;
-        m_currentMult = m_bassMult;
-        m_forceHoldTimer = m_duration; // 重低音: 维持duration秒
+        eventBoost = m_bassMult;
     } else if (m_analysis.beatFlag) {
         m_currentEvent = EventType::Beat;
-        m_currentMult = m_beatMult;
-        m_forceHoldTimer = m_duration * 0.6f; // 节拍: 维持较短
-    } else if (m_analysis.climaxFlag && m_beatCooldown <= 0.001f) {
-        m_climaxTimer -= dt;
-        if (m_climaxTimer <= 0) {
-            m_climaxTimer = 0.5f + (float)(rand() % 100) / 100.0f * 0.5f;
-            m_currentEvent = EventType::Climax;
-            m_currentMult = m_climaxMult;
-            m_forceHoldTimer = m_duration * 0.8f;
-        }
+        eventBoost = m_beatMult;
+    } else if (m_analysis.climaxFlag) {
+        m_currentEvent = EventType::Climax;
+        eventBoost = m_climaxMult;
     } else {
-        m_idleTimer -= dt;
-        if (m_idleTimer <= 0) {
-            m_idleTimer = 1.5f + (float)(rand() % 100) / 100.0f * 2.0f;
-            m_currentEvent = EventType::Idle;
-            m_currentMult = m_idleMult;
-            m_forceHoldTimer = m_duration * 0.3f;
-        }
+        m_currentEvent = EventType::Idle;
+        eventBoost = m_idleMult;
     }
 
-    // UI 强度 (仅基于bass)
-    m_analysis.intensity = std::clamp(bassRatio / 3.0f, 0.0f, 1.0f);
+    // 连续力度 = baseWindForce * intensity * eventBoost * volume
+    // intensity保证连续性(0~1), eventBoost提供事件放大
+    m_currentMult = eventBoost;
 }
 
 void AirWaveSystem::applyForces(float dt) {
@@ -621,34 +613,27 @@ void AirWaveSystem::applyForces(float dt) {
     auto* host = (const FccHostApi*)m_hostApi;
     if (!host->physics_set_direct_wind) return;
 
-    // 力度持续模型: 事件触发后维持施力 m_forceHoldTimer 秒
-    // 维持期间持续施力, 计时器到期后target归零进入衰减
-    bool forceActive = (m_forceHoldTimer > 0);
-    if (forceActive) {
-        m_forceHoldTimer -= dt;
-        // 方向随机化 (施力期间定期换方向, 产生摆动效果)
-        m_dirTimer -= dt;
-        if (m_dirTimer <= 0) {
-            m_dirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.3f;
-            float baseAngle = ((rand() % 2) ? 0.0f : 3.14159265f) +
-                              ((float)(rand() % 100) / 100.0f - 0.5f) * 0.8f;
-            m_dirX = sinf(baseAngle);
-            m_dirY = cosf(baseAngle) * 0.3f;
-        }
+    // ---- 连续力度模型 ----
+    // 力度始终跟随 intensity (0~1), 乘以事件倍率
+    // intensity 是连续的, 所以力度曲线连续波动(像综合强度曲线)
+    float forceMag = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
 
-        float forceMag = m_baseWindForce * m_currentMult * m_volume;
-        m_forceTargetX = m_dirX * forceMag;
-        m_forceTargetY = m_dirY * forceMag;
-    } else {
-        // 非施力期间: target归零, 让力衰减
-        m_forceTargetX = 0;
-        m_forceTargetY = 0;
+    // 方向: 定期随机变化, 产生摆动效果
+    m_dirTimer -= dt;
+    if (m_dirTimer <= 0) {
+        m_dirTimer = 0.15f + (float)(rand() % 100) / 100.0f * 0.25f;
+        float baseAngle = ((rand() % 2) ? 0.0f : 3.14159265f) +
+                          ((float)(rand() % 100) / 100.0f - 0.5f) * 0.8f;
+        m_dirX = sinf(baseAngle);
+        m_dirY = cosf(baseAngle) * 0.3f;
     }
 
-    // 非对称平滑: attack 快速响应, decay 由 m_duration 控制
-    float decayRate = 1.0f / m_duration;
-    float attackRate = forceActive ? 20.0f : decayRate; // 施力期间快速响应, 衰减期间慢速
+    m_forceTargetX = m_dirX * forceMag;
+    m_forceTargetY = m_dirY * forceMag;
 
+    // 平滑: 快速attack, 慢速decay (保留duration控制衰减感)
+    float decayRate = 1.0f / m_duration;
+    float attackRate = 20.0f;
     float rateX = (std::abs(m_forceTargetX) > std::abs(m_forceDecayX)) ? attackRate : decayRate;
     float rateY = (std::abs(m_forceTargetY) > std::abs(m_forceDecayY)) ? attackRate : decayRate;
     float alphaX = 1.0f - expf(-rateX * dt);
@@ -656,9 +641,9 @@ void AirWaveSystem::applyForces(float dt) {
     m_forceDecayX += (m_forceTargetX - m_forceDecayX) * alphaX;
     m_forceDecayY += (m_forceTargetY - m_forceDecayY) * alphaY;
 
-    // 施加力 + 波纹参数 (有力度时才施力, 衰减到接近0时关闭)
-    float forceMag = std::sqrt(m_forceDecayX * m_forceDecayX + m_forceDecayY * m_forceDecayY);
-    if (m_enabled && forceMag > 1e-5f) {
+    // 施加力 (力度>阈值时)
+    float finalMag = std::sqrt(m_forceDecayX * m_forceDecayX + m_forceDecayY * m_forceDecayY);
+    if (m_enabled && finalMag > 1e-7f) {
         host->physics_set_direct_wind(true, m_forceDecayX, m_forceDecayY,
                                       m_wavelength, m_frequency);
     } else {

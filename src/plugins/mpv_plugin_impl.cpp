@@ -867,13 +867,23 @@ static bool std_plugin_init(const FccHostApi* host) {
                         int histOff = airwave::g_airwave.getHistoryOffset();
 
                         char overlay[64];
-                        snprintf(overlay, sizeof(overlay), "%.4f", analysis.bassEnergy);
+                        // Bass能量: 用科学计数法显示, scale自动找最大值
+                        float maxBass = 0;
+                        for (int i = 0; i < histCount; i++)
+                            maxBass = std::max(maxBass, airwave::g_airwave.getBassHistory()[i]);
+                        if (maxBass < 1e-10f) maxBass = 1e-4f;
+                        snprintf(overlay, sizeof(overlay), "%.2e", analysis.bassEnergy);
                         s_hostApi->ui_plot_lines("Bass能量", airwave::g_airwave.getBassHistory(),
-                                                 histCount, 0.0f, 0.01f, overlay, histOff);
+                                                 histCount, 0.0f, maxBass * 1.2f, overlay, histOff);
 
-                        snprintf(overlay, sizeof(overlay), "%.5f", airwave::g_airwave.getCurrentForceMag());
+                        // 气浪力度: 自动scale
+                        float maxForce = 0;
+                        for (int i = 0; i < histCount; i++)
+                            maxForce = std::max(maxForce, airwave::g_airwave.getForceHistory()[i]);
+                        if (maxForce < 1e-10f) maxForce = 1e-5f;
+                        snprintf(overlay, sizeof(overlay), "%.2e", airwave::g_airwave.getCurrentForceMag());
                         s_hostApi->ui_plot_lines("气浪力度", airwave::g_airwave.getForceHistory(),
-                                                 histCount, 0.0f, 0.001f, overlay, histOff);
+                                                 histCount, 0.0f, maxForce * 1.2f, overlay, histOff);
 
                         snprintf(overlay, sizeof(overlay), "%.2f", analysis.intensity);
                         s_hostApi->ui_plot_lines("综合强度", airwave::g_airwave.getIntensityHistory(),
