@@ -918,7 +918,13 @@ static void std_plugin_update(double curTime) {
             if (!s_lastFingerprint.empty() && curFp == s_lastFingerprint) {
                 pluginLog("[封面] 跳过切图(相同封面): fp='%s' idx=%d label='%s' path='%s'\n",
                           curFp.c_str(), curIdx, curLabel.c_str(), curMusicPath.c_str());
-                // 封面未变，仅更新跟踪变量，不走 set_display_override
+                // 封面像素未变，但 label/path 可能变了 → 仍需同步 overlay key
+                // 以确保正确的物理曲线(.fcc.json)被加载
+                if (s_hostApi->sync_music_overlay)
+                    s_hostApi->sync_music_overlay();
+                // 持久化封面标签
+                if (s_hostApi->set_music_cover_label && !curMusicPath.empty() && !curLabel.empty())
+                    s_hostApi->set_music_cover_label(curMusicPath.c_str(), curLabel.c_str());
                 s_lastSentIdx = curIdx;
                 s_lastCount = curCount;
                 s_lastCoverPath = curLabel;
@@ -934,6 +940,14 @@ static void std_plugin_update(double curTime) {
                     pluginLog("[封面] 更新封面: idx=%d gen=%d pathChg=%d buildChg=%d label='%s' path='%s' %dx%d\n",
                               curIdx, curBuildGen, (int)pathChanged, (int)buildChanged,
                               curLabel.c_str(), curMusicPath.c_str(), w, h);
+                    // 同步 overlay key: 更新 g_overlay.currentImage 为封面对应的 key
+                    // → 触发 checkSoftBodyRebuild() 从 .fcc.json 加载物理曲线
+                    // → 柔体重建 → 气浪 physics_set_direct_wind 才能生效
+                    if (s_hostApi->sync_music_overlay)
+                        s_hostApi->sync_music_overlay();
+                    // 持久化封面标签 (与键盘导航行为一致)
+                    if (s_hostApi->set_music_cover_label && !curMusicPath.empty() && !curLabel.empty())
+                        s_hostApi->set_music_cover_label(curMusicPath.c_str(), curLabel.c_str());
                     // 成功才更新跟踪变量：避免 getPixels 失败时 display override 永远不更新
                     s_lastSentIdx = curIdx;
                     s_lastCount = curCount;
