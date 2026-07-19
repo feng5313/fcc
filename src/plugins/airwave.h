@@ -232,6 +232,9 @@ private:
     float m_beatCooldown = 0;
     float m_bassBurstCooldown = 0;
 
+    // 节拍检测历史采样累加器 (fps解耦, 固定60采样/秒)
+    float m_beatAccumulator = 0;
+
     // 布料override状态跟踪
     bool m_clothOverrideActive = false;
 };

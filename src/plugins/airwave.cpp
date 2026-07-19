@@ -338,6 +338,7 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     m_currentEvent = EventType::Idle;
     m_currentMult = m_idleMult;
     m_dirTimer = 0;
+    m_beatAccumulator = 0;
 
     // 启动后台解码线程
     m_decodeThread = std::thread(&AirWaveSystem::decodeThreadFunc, this, path);
@@ -540,10 +541,16 @@ void AirWaveSystem::runAnalysisShader(double playbackPos) {
 // 分析逻辑: 节拍检测 + 力度计算
 // ============================================================================
 void AirWaveSystem::computeIntensity(float dt) {
-    // 更新能量历史
-    m_historyIdx = (m_historyIdx + 1) % HISTORY_SIZE;
-    m_bassHistory[m_historyIdx] = m_analysis.bassEnergy;
-    m_energyHistory[m_historyIdx] = m_analysis.totalEnergy;
+    // 固定时间间隔采样能量历史 (与面板曲线一样, fps解耦)
+    // 这样HISTORY_SIZE=256在任何fps下都覆盖相同的时间窗口(~4.3秒 @60采样/秒)
+    m_beatAccumulator += dt;
+    constexpr float BEAT_SAMPLE_INTERVAL = 1.0f / 60.0f;
+    while (m_beatAccumulator >= BEAT_SAMPLE_INTERVAL) {
+        m_beatAccumulator -= BEAT_SAMPLE_INTERVAL;
+        m_historyIdx = (m_historyIdx + 1) % HISTORY_SIZE;
+        m_bassHistory[m_historyIdx] = m_analysis.bassEnergy;
+        m_energyHistory[m_historyIdx] = m_analysis.totalEnergy;
+    }
 
     // 历史均值 (bass + total energy)
     float bassSum = 0, energySum = 0;
