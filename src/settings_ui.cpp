@@ -1519,7 +1519,7 @@ void renderSettingsWindow() {
           configSliderFloat(_("节拍力度倍率"), &g_config.airwaveBeatMult, 0, 100, "%.1f");
           configSliderFloat(_("高潮力度倍率"), &g_config.airwaveClimaxMult, 0, 200, "%.1f");
           configSliderFloat(_("重低音力度倍率"), &g_config.airwaveBassMult, 0, 1000, "%.1f");
-          configSliderFloat(_("背景扰动倍率"), &g_config.airwaveIdleMult, 0, 20, "%.1f");
+          configSliderFloat(_("背景扰动倍率"), &g_config.airwaveIdleMult, 0, 5, "%.2f");
         }
       }
 

@@ -80,6 +80,9 @@ public:
     // 清理
     void shutdown();
 
+    // 恢复布料override (非音乐模式/暂停时调用)
+    void restoreClothOverride();
+
     // ---- 配置 ----
     void setEnabled(bool enabled);
     bool isEnabled() const { return m_enabled; }
@@ -200,7 +203,7 @@ private:
     float m_beatMult = 20.0f;
     float m_climaxMult = 100.0f;
     float m_bassMult = 500.0f;
-    float m_idleMult = 2.0f;
+    float m_idleMult = 0.1f;
     float m_baseWindForce = 0.3f; // 默认微风力度
     float m_volume = 1.0f;        // 整体声浪力度系数
     float m_duration = 0.5f;      // 声浪持续时间(秒)
@@ -228,6 +231,9 @@ private:
     // 事件冷却 (防止连续触发)
     float m_beatCooldown = 0;
     float m_bassBurstCooldown = 0;
+
+    // 布料override状态跟踪
+    bool m_clothOverrideActive = false;
 };
 
 // 全局实例

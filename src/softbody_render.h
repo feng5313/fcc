@@ -36,3 +36,7 @@ bool isWindEnabled();
 /// wavelength/frequency: 声浪波纹参数 (<=0 表示使用微风默认值)
 void setDirectWind(bool active, float forceX, float forceY,
                    float wavelength = 0, float frequency = 0);
+
+/// Force-enable full-image cloth (plugin airwave system)
+/// When true, cloth is active even if clothEnabled=false and no curves exist
+void setClothOverride(bool enabled);

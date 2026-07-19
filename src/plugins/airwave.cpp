@@ -670,13 +670,28 @@ void AirWaveSystem::applyForces(float dt) {
 }
 
 void AirWaveSystem::update(double playbackPos, float dt) {
+    auto* host = (const FccHostApi*)m_hostApi;
+
     if (!m_enabled) {
-        if (m_hostApi) {
-            auto* host = (const FccHostApi*)m_hostApi;
+        if (host) {
             if (host->physics_set_direct_wind)
                 host->physics_set_direct_wind(false, 0, 0, 0, 0);
+            // 恢复布料override
+            if (m_clothOverrideActive && host->physics_set_cloth_override) {
+                host->physics_set_cloth_override(false);
+                m_clothOverrideActive = false;
+            }
         }
         return;
+    }
+
+    // 声浪启用且idleMult>0时: 强制启用全图布料(背景扰动需要)
+    bool needOverride = (m_idleMult > 0.0f);
+    if (needOverride != m_clothOverrideActive) {
+        if (host && host->physics_set_cloth_override) {
+            host->physics_set_cloth_override(needOverride);
+            m_clothOverrideActive = needOverride;
+        }
     }
 
     if (!m_pcmReady || m_decoding) return;
@@ -709,9 +724,22 @@ void AirWaveSystem::shutdown() {
     if (m_decodeThread.joinable()) m_decodeThread.join();
     m_decodeCancel.store(false);
 
+    // 恢复布料override
+    restoreClothOverride();
+
     releaseGPU();
     m_pcmData.clear();
     m_pcmReady = false;
+}
+
+void AirWaveSystem::restoreClothOverride() {
+    if (m_clothOverrideActive && m_hostApi) {
+        auto* host = (const FccHostApi*)m_hostApi;
+        if (host->physics_set_cloth_override) {
+            host->physics_set_cloth_override(false);
+            m_clothOverrideActive = false;
+        }
+    }
 }
 
 void AirWaveSystem::setEnabled(bool enabled) {

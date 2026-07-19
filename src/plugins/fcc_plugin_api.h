@@ -257,6 +257,10 @@ typedef struct FccHostApi {
     void (*ui_plot_lines)(const char* label, const float* values, int values_count,
                           float scale_min, float scale_max,
                           const char* overlay_text, int values_offset);
+    void (*ui_same_line)();
+    void (*ui_get_window_pos)(float* x, float* y);
+    void (*ui_get_window_size)(float* w, float* h);
+    bool (*ui_is_window_dragging)();
 
     // ---- v3 additions: plugin interop ----
     // Find another plugin's function table by category.
@@ -377,6 +381,11 @@ typedef struct FccHostApi {
     // wavelength/frequency: ripple params (<=0 means use global wind defaults)
     void (*physics_set_direct_wind)(bool active, float forceX, float forceY,
                                     float wavelength, float frequency);
+    // Force-enable full-image cloth even when clothEnabled=false
+    // For plugin use (airwave background perturbation needs cloth active)
+    // When override=true: cloth is activated regardless of config
+    // When override=false: restores original config-driven behavior
+    void (*physics_set_cloth_override)(bool override_enabled);
     // ---- File operations ----
     // Open a file dialog for saving (returns selected path or NULL)
     const char* (*file_save_dialog)(const char* filter, const char* defaultName);

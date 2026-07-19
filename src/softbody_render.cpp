@@ -141,6 +141,10 @@ float s_directWindForceY = 0;     // 直接风力Y(牛顿)
 float s_directWindWavelength = 0; // 直接风力波纹波长 (0=使用微风默认)
 float s_directWindFrequency = 0;  // 直接风力波纹频率 (0=使用微风默认)
 
+// 布料强制覆盖 (插件声浪系统): 即使 clothEnabled=false 也启用全图布料
+bool s_clothOverride = false;
+bool s_prevClothOverride = false; // 用于检测变化触发rebuild
+
 #ifdef FCC_USE_DX11
 bool s_useGPU = false;
 bool s_gpuUploaded = false;
@@ -200,7 +204,8 @@ static void uploadToGPU() {
     // 全图布料零形变 PBD中: 全图布料-全图布料约束两端都fixed→跳过;
     // 全图布料-布料约束保留→布料边界锚定 保持bf负值标记,
     // PBD混合模式判断(pa.z<0)正常工作
-    if (!g_config.clothEnabled && p.curveIdx < 0)
+    // s_clothOverride: 声浪系统要求强制启用全图布料
+    if (!g_config.clothEnabled && !s_clothOverride && p.curveIdx < 0)
       invMass = 0.0f;
     gp[i].invMass = invMass;
     gp[i].boundaryFade = bf;
@@ -341,6 +346,11 @@ void checkSoftBodyRebuild() {
     needRebuild = true;
   if (scaleChanged)
     needRebuild = true;
+  // cloth override 变化时触发rebuild
+  if (s_clothOverride != s_prevClothOverride) {
+    s_prevClothOverride = s_clothOverride;
+    needRebuild = true;
+  }
 
   // 线框独立物理参数变化检测: 比较当前所有曲线的physics参数快照
   {
@@ -421,7 +431,8 @@ void checkSoftBodyRebuild() {
       s_meshDiv = g_config.sbMeshDivisions;
 
     bool hasCurves = curCount > 0;
-    bool clothActive = g_viewer.textureId != 0 && g_config.clothEnabled;
+    bool clothActive = g_viewer.textureId != 0 &&
+                       (g_config.clothEnabled || s_clothOverride);
 
     // 曲线存在时永远混合模式(曲线=柔体 + 曲线外=布料)
     // 无曲线时纯布料模式
@@ -558,17 +569,14 @@ void updateSoftBody(float dt) {
   float windScaleX = 0, windScaleY = 0;
   bool windHasCurves = !g_overlay.currentCurves().empty();
   
-  // 音乐模式下微风被完全抑制: 声浪是唯一风力来源
-  // 声浪开→由directWind驱动; 声浪关→无风力→稳定
-  bool breezeSuppressed = g_viewer.isMusic;
-  
   // 直接风力覆盖模式 (插件声浪系统): 优先于微风随机触发
   // 声浪可作用于全图布料(无需曲线)，只要柔体活跃即可
+  // 注意: 不再自动关闭微风 — 声浪和微风可以同时作用
   if (s_directWindActive && g_softbody.active) {
     s_windActive = true;
     windScaleX = s_directWindForceX;
     windScaleY = s_directWindForceY;
-  } else if (s_windRuntimeEnabled && g_softbody.active && windHasCurves && !breezeSuppressed) {
+  } else if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
     double curTimeWind = platformGetTime();
     // 检查是否需要触发新微风
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
@@ -832,8 +840,9 @@ void updateSoftBody(float dt) {
       params.curveStiffness = g_config.sbStiffness; // 曲线PBD=用户配置值(弹性恢复)
       // clothEnabled=false 且无曲线: 刚性模式, GPU跳过物理直接输出rest
       // 有曲线时即使cloth关闭也要运行柔体物理
+      // s_clothOverride: 声浪系统强制启用全图布料
       params.clothRigid =
-          (!g_config.clothEnabled && !g_softbody.hybridMode &&
+          (!g_config.clothEnabled && !s_clothOverride && !g_softbody.hybridMode &&
            g_softbody.curves.empty()) ? 1 : 0;
       // 微风力参数 (已含sin(π·t)渐进渐消包络)
       params.windForceX = s_windActive ? windScaleX : 0.0f;
@@ -850,7 +859,9 @@ void updateSoftBody(float dt) {
       // clothEnabled=false 且无曲线: 不执行物理, 不绑定deform buffer →
       // 完全用原始mesh顶点
       // 有曲线时即使cloth关闭也要运行柔体物理
-      bool clothRigid = !g_config.clothEnabled && !g_softbody.hybridMode &&
+      // s_clothOverride: 声浪系统强制启用全图布料
+      bool clothRigid = !g_config.clothEnabled && !s_clothOverride &&
+                        !g_softbody.hybridMode &&
                         g_softbody.curves.empty();
       if (clothRigid) {
         clearGPUInteraction();
@@ -941,4 +952,8 @@ void setDirectWind(bool active, float forceX, float forceY,
   s_directWindForceY = forceY;
   s_directWindWavelength = wavelength;
   s_directWindFrequency = frequency;
+}
+
+void setClothOverride(bool enabled) {
+  s_clothOverride = enabled;
 }

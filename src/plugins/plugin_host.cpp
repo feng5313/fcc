@@ -338,8 +338,15 @@ static ImGuiWindowFlags decodeWinFlags(int flags) {
 }
 
 static bool cb_ui_begin(const char* title, float x, float y, float w, float h, int flags) {
-    // 位置每帧更新（Always），大小仅首次设置（FirstUseEver/Appearing）
-    if (x >= 0 && y >= 0) ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
+    // bit32(=flag value 32): 首次设置位置(FirstUseEver), 之后用户可拖动
+    // 否则: 每帧强制位置(Always)
+    bool firstUsePos = (flags & 32) != 0;
+    if (x >= 0 && y >= 0) {
+        if (firstUsePos)
+            ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
+        else
+            ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
+    }
     if (w > 0 && h > 0) {
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Appearing);
         ImGui::SetNextWindowSizeConstraints(ImVec2(200, 150), ImVec2(4096, 4096));
@@ -368,6 +375,20 @@ static void cb_ui_plot_lines(const char* label, const float* values, int values_
                      overlay_text, scale_min, scale_max, ImVec2(0, 60));
 }
 static float cb_ui_get_time() { return (float)ImGui::GetTime(); }
+static void cb_ui_same_line() { ImGui::SameLine(); }
+static void cb_ui_get_window_pos(float* x, float* y) {
+    ImVec2 p = ImGui::GetWindowPos();
+    if (x) *x = p.x;
+    if (y) *y = p.y;
+}
+static void cb_ui_get_window_size(float* w, float* h) {
+    ImVec2 s = ImGui::GetWindowSize();
+    if (w) *w = s.x;
+    if (h) *h = s.y;
+}
+static bool cb_ui_is_window_dragging() {
+    return ImGui::IsWindowFocused() && ImGui::IsMouseDragging(ImGuiMouseButton_Left);
+}
 
 // ---- v3: plugin interop ----
 static const void* cb_find_plugin_funcs(int category) {
@@ -673,6 +694,9 @@ static void cb_physics_set_direct_wind(bool active, float forceX, float forceY,
                                         float wavelength, float frequency) {
     setDirectWind(active, forceX, forceY, wavelength, frequency);
 }
+static void cb_physics_set_cloth_override(bool override_enabled) {
+    setClothOverride(override_enabled);
+}
 
 // ---- File operations ----
 #ifdef _WIN32
@@ -957,6 +981,10 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_slider_int = cb_ui_slider_int;
     m_hostApi->ui_get_time = cb_ui_get_time;
     m_hostApi->ui_plot_lines = cb_ui_plot_lines;
+    m_hostApi->ui_same_line = cb_ui_same_line;
+    m_hostApi->ui_get_window_pos = cb_ui_get_window_pos;
+    m_hostApi->ui_get_window_size = cb_ui_get_window_size;
+    m_hostApi->ui_is_window_dragging = cb_ui_is_window_dragging;
 
     // v3 plugin interop
     m_hostApi->find_plugin_funcs = cb_find_plugin_funcs;
@@ -1022,6 +1050,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->physics_set_wind = cb_physics_set_wind;
     m_hostApi->physics_max_displacement = cb_physics_max_displacement;
     m_hostApi->physics_set_direct_wind = cb_physics_set_direct_wind;
+    m_hostApi->physics_set_cloth_override = cb_physics_set_cloth_override;
 
     // v4 — file operations
     m_hostApi->file_save_dialog = cb_file_save_dialog;

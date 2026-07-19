@@ -640,7 +640,7 @@ static bool std_plugin_init(const FccHostApi* host) {
         float awBeat = host->config_get_float ? host->config_get_float("airwaveBeatMult") : 20.0f;
         float awClimax = host->config_get_float ? host->config_get_float("airwaveClimaxMult") : 100.0f;
         float awBass = host->config_get_float ? host->config_get_float("airwaveBassMult") : 500.0f;
-        float awIdle = host->config_get_float ? host->config_get_float("airwaveIdleMult") : 2.0f;
+        float awIdle = host->config_get_float ? host->config_get_float("airwaveIdleMult") : 0.1f;
         float awVol = host->config_get_float ? host->config_get_float("airwaveVolume") : 1.0f;
         float awDur = host->config_get_float ? host->config_get_float("airwaveDuration") : 0.5f;
         float awWL = host->config_get_float ? host->config_get_float("airwaveWavelength") : 0.4f;
@@ -769,32 +769,57 @@ static bool std_plugin_init(const FccHostApi* host) {
             if (!s_airwavePanelOpen) return;
             if (!s_hostApi->ui_begin) return;
 
-            // 贴着图片右侧边缘显示
-            float panelW = 320;
-            float panelX = 20, panelY = 100;
-            float screenW = 1920;
+            // ── 面板定位: 拖拽感知 + 图片边缘吸附 ──
+            static float s_savedX = -1, s_savedY = -1;  // 用户拖拽后的位置
+            static bool s_userDragged = false;
+
+            // 获取图片位置
+            float imgX = 20, imgY = 100, imgW = 300, imgH = 400;
+            if (s_hostApi->image_get_rect)
+                s_hostApi->image_get_rect(&imgX, &imgY, &imgW, &imgH);
+            float screenW = 1920, screenH = 1080;
             if (s_hostApi->viewer_get_screen_size) {
                 int sw, sh;
                 s_hostApi->viewer_get_screen_size(&sw, &sh);
                 screenW = (float)sw;
+                screenH = (float)sh;
             }
-            if (s_hostApi->image_get_rect) {
-                float imgX, imgY, imgW, imgH;
-                s_hostApi->image_get_rect(&imgX, &imgY, &imgW, &imgH);
-                // 默认放图片右侧, 顶部对齐
-                panelX = imgX + imgW + 8;
-                panelY = imgY;
-                // 如果右侧空间不够, 放左侧
-                if (panelX + panelW > screenW) {
-                    panelX = imgX - panelW - 8;
-                    if (panelX < 4) panelX = 4;
+
+            // 首次: 放图片右侧
+            if (s_savedX < 0) {
+                s_savedX = imgX + imgW + 8;
+                s_savedY = imgY;
+                if (s_savedX + 300 > screenW) {
+                    s_savedX = imgX - 308;
+                    if (s_savedX < 4) s_savedX = 4;
                 }
             }
+
+            // 计算面板位置: 未拖拽时贴图片边缘, 拖拽后自由+吸附
+            float panelX = s_savedX, panelY = s_savedY;
+            if (!s_userDragged) {
+                // 跟随图片边缘
+                panelX = imgX + imgW + 8;
+                panelY = imgY;
+                if (panelX + 300 > screenW) {
+                    panelX = imgX - 308;
+                    if (panelX < 4) panelX = 4;
+                }
+                if (panelY < 4) panelY = 4;
+                s_savedX = panelX;
+                s_savedY = panelY;
+            }
+
             if (panelY < 4) panelY = 4;
 
-            // 声浪面板 (设置+监控合一)
-            if (s_hostApi->ui_begin("声浪##airwave", panelX, panelY, 320, 0,
-                                     2 /*NoCollapse*/)) {
+            // 声浪面板: w=0,h=0 自动适配内容宽度, flags=2|8|32
+            //   2=NoCollapse, 8=AlwaysAutoResize, 32=FirstUseEver(不覆盖位置)
+            if (s_hostApi->ui_begin("声浪##airwave", panelX, panelY, 0, 0,
+                                     2 | 8)) {
+                // 检测拖拽: 如果窗口被拖动, 记录新位置并切换到自由模式
+                if (s_hostApi->ui_is_window_dragging && s_hostApi->ui_is_window_dragging()) {
+                    s_userDragged = true;
+                }
                 // 声浪开关
                 bool awEnabled = airwave::g_airwave.isEnabled();
                 if (s_hostApi->ui_checkbox("声浪系统 (J键开关本面板)", &awEnabled)) {
@@ -843,8 +868,8 @@ static bool std_plugin_init(const FccHostApi* host) {
                     if (s_hostApi->ui_slider_float("重低音力度", &bassMult, 0, 1000)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveBassMult", bassMult);
                     }
-                    float idleMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveIdleMult") : 2.0f;
-                    if (s_hostApi->ui_slider_float("背景扰动", &idleMult, 0, 20)) {
+                    float idleMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveIdleMult") : 0.1f;
+                    if (s_hostApi->ui_slider_float("背景扰动", &idleMult, 0, 5)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveIdleMult", idleMult);
                     }
                     airwave::g_airwave.setMultipliers(beatMult, climaxMult, bassMult, idleMult);
@@ -890,34 +915,50 @@ static bool std_plugin_init(const FccHostApi* host) {
                                                  histCount, 0.0f, 1.0f, overlay, histOff);
                     }
 
-                    // 当前事件状态 (平滑显示: 事件保持0.3秒避免闪烁)
-                    static int s_dispEvIdx = 0;
-                    static float s_dispMult = 2.0f;
-                    static double s_lastEvTime = 0;
+                    // 事件指示器: 节拍 / 重低音 固定位置并排显示
+                    // 有事件→亮色, 无事件→暗色 (0.3秒平滑消退)
+                    static double s_beatFlashTime = -10;
+                    static double s_bassFlashTime = -10;
                     airwave::EventType curEv = airwave::g_airwave.getCurrentEvent();
                     double nowT = s_hostApi->ui_get_time ? s_hostApi->ui_get_time() : 0;
-                    if (curEv != airwave::EventType::Idle || s_dispEvIdx == 0) {
-                        // 有事件或当前显示Idle时, 更新
-                        s_dispEvIdx = (int)curEv;
-                        s_dispMult = airwave::g_airwave.getCurrentMultiplier();
-                        s_lastEvTime = nowT;
-                    } else if (nowT - s_lastEvTime > 0.3) {
-                        // 0.3秒后回到Idle显示
-                        s_dispEvIdx = 0;
-                        s_dispMult = airwave::g_airwave.getCurrentMultiplier();
+                    if (curEv == airwave::EventType::Beat)
+                        s_beatFlashTime = nowT;
+                    if (curEv == airwave::EventType::BassBurst)
+                        s_bassFlashTime = nowT;
+
+                    float beatAlpha = std::max(0.0f, 1.0f - (float)(nowT - s_beatFlashTime) / 0.3f);
+                    float bassAlpha = std::max(0.0f, 1.0f - (float)(nowT - s_bassFlashTime) / 0.3f);
+                    // 节拍: 暗→亮 (0.2*0.4=暗灰 → 0.2*1=青蓝)
+                    s_hostApi->ui_text_colored(0.2f * (0.4f + 0.6f * beatAlpha),
+                                                0.8f * (0.4f + 0.6f * beatAlpha),
+                                                1.0f * (0.4f + 0.6f * beatAlpha), 1.0f, "节拍");
+                    if (s_hostApi->ui_same_line) s_hostApi->ui_same_line();
+                    // 重低音: 暗→亮 (1.0*0.4=暗红 → 1.0*1=红)
+                    s_hostApi->ui_text_colored(1.0f * (0.4f + 0.6f * bassAlpha),
+                                                0.2f * (0.4f + 0.6f * bassAlpha),
+                                                0.1f * (0.4f + 0.6f * bassAlpha), 1.0f, "重低音");
+                }
+
+                // 拖拽结束后: 检测是否接近图片边缘→吸附跟随
+                if (s_userDragged && s_hostApi->ui_get_window_pos) {
+                    float curWX, curWY;
+                    s_hostApi->ui_get_window_pos(&curWX, &curWY);
+                    float curWW = 300, curWH = 200;
+                    if (s_hostApi->ui_get_window_size)
+                        s_hostApi->ui_get_window_size(&curWW, &curWH);
+
+                    // 计算面板边缘到图片边缘的距离
+                    float distRight = std::abs((imgX + imgW + 8) - curWX);
+                    float distLeft = std::abs((imgX - 8) - (curWX + curWW));
+
+                    // 距离<30px时吸附
+                    if (distRight < 30 && curWY + curWH > imgY && curWY < imgY + imgH) {
+                        s_userDragged = false; // 回到跟随模式
+                    } else if (distLeft < 30 && curWY + curWH > imgY && curWY < imgY + imgH) {
+                        s_userDragged = false;
                     }
-                    const char* eventNames[] = {"背景", "节拍", "高潮", "重低音爆发"};
-                    char evBuf[128];
-                    snprintf(evBuf, sizeof(evBuf), "当前: %s (%.1fx)",
-                             eventNames[s_dispEvIdx], s_dispMult);
-                    float colors[][4] = {
-                        {0.5f, 0.5f, 0.5f, 1.0f},  // idle
-                        {0.2f, 0.8f, 1.0f, 1.0f},  // beat
-                        {1.0f, 0.4f, 0.8f, 1.0f},  // climax
-                        {1.0f, 0.2f, 0.1f, 1.0f},  // bass burst
-                    };
-                    s_hostApi->ui_text_colored(colors[s_dispEvIdx][0], colors[s_dispEvIdx][1],
-                                               colors[s_dispEvIdx][2], colors[s_dispEvIdx][3], evBuf);
+                    s_savedX = curWX;
+                    s_savedY = curWY;
                 }
 
                 s_hostApi->ui_end();
@@ -1102,15 +1143,19 @@ static void std_plugin_update(double curTime) {
 
                 airwave::g_airwave.update(playPos, dt);
             } else {
-                // 暂停时关闭直接风力
+                // 暂停时: 关闭直接风力, 但仍需处理cloth override状态变化
                 if (s_hostApi->physics_set_direct_wind)
                     s_hostApi->physics_set_direct_wind(false, 0, 0, 0, 0);
+                // 暂停时也调用update以处理cloth override (idleMult=0时关闭布料)
+                airwave::g_airwave.update(0.0, 0.0f);
             }
         }
     } else {
-        // 非音乐模式: 关闭直接风力, 清除路径
+        // 非音乐模式: 关闭直接风力, 恢复布料override, 清除路径
         if (s_hostApi && s_hostApi->physics_set_direct_wind)
             s_hostApi->physics_set_direct_wind(false, 0, 0, 0, 0);
+        // 恢复布料override (airwave不活跃时应该恢复原状)
+        airwave::g_airwave.restoreClothOverride();
         s_lastAirwavePath.clear();
         s_lastUpdateTime = 0;
     }
