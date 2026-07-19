@@ -260,7 +260,8 @@ typedef struct FccHostApi {
     void (*ui_same_line)();
     void (*ui_get_window_pos)(float* x, float* y);
     void (*ui_get_window_size)(float* w, float* h);
-    bool (*ui_is_window_dragging)();
+    void (*ui_set_window_pos)(float x, float y);
+    bool (*ui_is_window_hovered)();
 
     // ---- v3 additions: plugin interop ----
     // Find another plugin's function table by category.

@@ -769,75 +769,56 @@ static bool std_plugin_init(const FccHostApi* host) {
             if (!s_airwavePanelOpen) return;
             if (!s_hostApi->ui_begin) return;
 
-            // ── 面板定位: 拖拽感知 + 图片边缘吸附 ──
-            static float s_savedX = -1, s_savedY = -1;  // 用户拖拽后的位置
+            // ── 面板定位: 跟随图片 + 可拖拽 + 边缘吸附 ──
+            // 策略: ui_begin 用flag32(不设位置), Begin之后手动管理位置
+            //   - 未拖拽: SetWindowPos到图片边缘(跟随)
+            //   - 拖拽中: 不设位置(ImGui自由管理)
+            //   - 接近图片边缘: 吸附恢复跟随
+            static float s_freeX = -1, s_freeY = -1;
             static bool s_userDragged = false;
 
-            // 获取图片位置
             float imgX = 20, imgY = 100, imgW = 300, imgH = 400;
             if (s_hostApi->image_get_rect)
                 s_hostApi->image_get_rect(&imgX, &imgY, &imgW, &imgH);
-            float screenW = 1920, screenH = 1080;
+            float screenW = 1920;
             if (s_hostApi->viewer_get_screen_size) {
                 int sw, sh;
                 s_hostApi->viewer_get_screen_size(&sw, &sh);
                 screenW = (float)sw;
-                screenH = (float)sh;
             }
-
-            // 计算图片右/左侧的目标位置
             float followX = imgX + imgW + 8;
             float followY = imgY;
-            bool followRight = true;
-            if (followX + 300 > screenW) {
-                followX = imgX - 308;
-                followRight = false;
-                if (followX < 4) followX = 4;
-            }
+            if (followX + 300 > screenW) { followX = imgX - 308; if (followX < 4) followX = 4; }
             if (followY < 4) followY = 4;
+            if (s_freeX < 0) { s_freeX = followX; s_freeY = followY; }
 
-            // 首次: 放图片右侧
-            if (s_savedX < 0) {
-                s_savedX = followX;
-                s_savedY = followY;
-            }
-
-            // 声浪面板: w=0,h=0, flags=2|8 (NoCollapse+AlwaysAutoResize)
-            // 位置策略: 总是 FirstUseEver(32), 让ImGui管理位置(可拖动)
-            // 跟随逻辑: 未拖拽时每帧用SetNextWindowPos覆盖到图片边缘
-            //           拖拽后停止覆盖(自由位置), 接近边缘时恢复跟随
-            float panelX, panelY;
-            if (!s_userDragged) {
-                panelX = followX;
-                panelY = followY;
-                s_savedX = followX;
-                s_savedY = followY;
-            } else {
-                // 检测是否接近图片边缘→吸附
-                float distToFollow = std::sqrt(
-                    (s_savedX - followX) * (s_savedX - followX) +
-                    (s_savedY - followY) * (s_savedY - followY));
-                if (distToFollow < 30) {
-                    s_userDragged = false;
-                    panelX = followX;
-                    panelY = followY;
-                } else {
-                    panelX = s_savedX;
-                    panelY = s_savedY;
-                }
-            }
-
-            if (s_hostApi->ui_begin("声浪##airwave", panelX, panelY, 0, 0,
-                                     2 | 8 | 32)) {
-                // 检测拖拽: FirstUseEver模式下, ImGui自由管理位置
-                // 比较 ImGui 实际位置与我们的设定: 如果差异大说明用户拖了标题栏
+            // ui_begin: flag32=不设位置, 让ImGui完全管理窗口位置
+            if (s_hostApi->ui_begin("声浪##airwave", 0, 0, 0, 0, 2 | 8 | 32)) {
+                // Begin之后: 检测拖拽 + 设置位置
                 if (s_hostApi->ui_get_window_pos) {
                     float curWX, curWY;
                     s_hostApi->ui_get_window_pos(&curWX, &curWY);
-                    if (std::abs(curWX - panelX) > 5 || std::abs(curWY - panelY) > 5) {
-                        s_userDragged = true;
-                        s_savedX = curWX;
-                        s_savedY = curWY;
+
+                    if (s_userDragged) {
+                        // 自由模式: 更新位置, 检测吸附
+                        s_freeX = curWX;
+                        s_freeY = curWY;
+                        float dx = curWX - followX, dy = curWY - followY;
+                        if (dx*dx + dy*dy < 30*30)
+                            s_userDragged = false;
+                    }
+
+                    if (!s_userDragged) {
+                        // 跟随模式: 检测用户是否拖了标题栏
+                        if (std::abs(curWX - followX) > 5 || std::abs(curWY - followY) > 5) {
+                            s_userDragged = true;
+                            s_freeX = curWX;
+                            s_freeY = curWY;
+                        } else {
+                            // 强制跟随图片位置
+                            if (s_hostApi->ui_set_window_pos)
+                                s_hostApi->ui_set_window_pos(followX, followY);
+                        }
                     }
                 }
                 // 声浪开关

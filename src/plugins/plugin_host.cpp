@@ -338,15 +338,11 @@ static ImGuiWindowFlags decodeWinFlags(int flags) {
 }
 
 static bool cb_ui_begin(const char* title, float x, float y, float w, float h, int flags) {
-    // bit32(=flag value 32): 首次设置位置(FirstUseEver), 之后用户可拖动
-    // 否则: 每帧强制位置(Always)
-    bool firstUsePos = (flags & 32) != 0;
-    if (x >= 0 && y >= 0) {
-        if (firstUsePos)
-            ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
-        else
-            ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
-    }
+    // flags: 1=NoResize, 2=NoCollapse, 4=NoMove, 8=AlwaysAutoResize, 16=NoScrollbar
+    //        32=不设置位置(让ImGui完全自管理, 已有窗口位置保持不变)
+    bool noSetPos = (flags & 32) != 0;
+    if (!noSetPos && x >= 0 && y >= 0)
+        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
     if (w > 0 && h > 0) {
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Appearing);
         ImGui::SetNextWindowSizeConstraints(ImVec2(200, 150), ImVec2(4096, 4096));
@@ -386,8 +382,11 @@ static void cb_ui_get_window_size(float* w, float* h) {
     if (w) *w = s.x;
     if (h) *h = s.y;
 }
-static bool cb_ui_is_window_dragging() {
-    return ImGui::IsWindowFocused() && ImGui::IsMouseDragging(ImGuiMouseButton_Left);
+static void cb_ui_set_window_pos(float x, float y) {
+    ImGui::SetWindowPos(ImVec2(x, y));
+}
+static bool cb_ui_is_window_hovered() {
+    return ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
 }
 
 // ---- v3: plugin interop ----
@@ -984,7 +983,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_same_line = cb_ui_same_line;
     m_hostApi->ui_get_window_pos = cb_ui_get_window_pos;
     m_hostApi->ui_get_window_size = cb_ui_get_window_size;
-    m_hostApi->ui_is_window_dragging = cb_ui_is_window_dragging;
+    m_hostApi->ui_set_window_pos = cb_ui_set_window_pos;
+    m_hostApi->ui_is_window_hovered = cb_ui_is_window_hovered;
 
     // v3 plugin interop
     m_hostApi->find_plugin_funcs = cb_find_plugin_funcs;
