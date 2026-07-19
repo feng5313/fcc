@@ -144,6 +144,10 @@ float s_directWindFrequency = 0;  // 直接风力波纹频率 (0=使用微风默
 // 布料强制覆盖 (插件声浪系统): 即使 clothEnabled=false 也启用全图布料
 bool s_clothOverride = false;
 bool s_prevClothOverride = false; // 用于检测变化触发rebuild
+// 布料强制禁用 (插件声浪系统): 即使 clothEnabled=true 也禁用全图布料
+// 用于有线框时声浪 idleMult=0 → 冻结外层布料粒子
+bool s_clothForceDisable = false;
+bool s_prevClothForceDisable = false;
 
 #ifdef FCC_USE_DX11
 bool s_useGPU = false;
@@ -205,7 +209,8 @@ static void uploadToGPU() {
     // 全图布料-布料约束保留→布料边界锚定 保持bf负值标记,
     // PBD混合模式判断(pa.z<0)正常工作
     // s_clothOverride: 声浪系统要求强制启用全图布料
-    if (!g_config.clothEnabled && !s_clothOverride && p.curveIdx < 0)
+    // s_clothForceDisable: 声浪系统要求强制禁用全图布料(有线框时idleMult=0)
+    if (((!g_config.clothEnabled && !s_clothOverride) || s_clothForceDisable) && p.curveIdx < 0)
       invMass = 0.0f;
     gp[i].invMass = invMass;
     gp[i].boundaryFade = bf;
@@ -346,9 +351,10 @@ void checkSoftBodyRebuild() {
     needRebuild = true;
   if (scaleChanged)
     needRebuild = true;
-  // cloth override 变化时触发rebuild
-  if (s_clothOverride != s_prevClothOverride) {
+  // cloth override/forceDisable 变化时触发rebuild
+  if (s_clothOverride != s_prevClothOverride || s_clothForceDisable != s_prevClothForceDisable) {
     s_prevClothOverride = s_clothOverride;
+    s_prevClothForceDisable = s_clothForceDisable;
     needRebuild = true;
   }
 
@@ -432,7 +438,8 @@ void checkSoftBodyRebuild() {
 
     bool hasCurves = curCount > 0;
     bool clothActive = g_viewer.textureId != 0 &&
-                       (g_config.clothEnabled || s_clothOverride);
+                       (g_config.clothEnabled || s_clothOverride) &&
+                       !s_clothForceDisable;
 
     // 曲线存在时永远混合模式(曲线=柔体 + 曲线外=布料)
     // 无曲线时纯布料模式
@@ -840,10 +847,13 @@ void updateSoftBody(float dt) {
       params.curveStiffness = g_config.sbStiffness; // 曲线PBD=用户配置值(弹性恢复)
       // clothEnabled=false 且无曲线: 刚性模式, GPU跳过物理直接输出rest
       // 有曲线时即使cloth关闭也要运行柔体物理
+      // clothRigid: 无曲线时是否完全跳过物理(不变形)
+      // 条件: (clothEnabled=false 且 无override) 或 forceDisable, 且无曲线无hybrid
       // s_clothOverride: 声浪系统强制启用全图布料
-      params.clothRigid =
-          (!g_config.clothEnabled && !s_clothOverride && !g_softbody.hybridMode &&
-           g_softbody.curves.empty()) ? 1 : 0;
+      // s_clothForceDisable: 声浪系统强制禁用全图布料
+      bool noCloth = (!g_config.clothEnabled && !s_clothOverride) || s_clothForceDisable;
+      params.clothRigid = (noCloth && !g_softbody.hybridMode &&
+                           g_softbody.curves.empty()) ? 1 : 0;
       // 微风力参数 (已含sin(π·t)渐进渐消包络)
       params.windForceX = s_windActive ? windScaleX : 0.0f;
       params.windForceY = s_windActive ? windScaleY : 0.0f;
@@ -860,7 +870,9 @@ void updateSoftBody(float dt) {
       // 完全用原始mesh顶点
       // 有曲线时即使cloth关闭也要运行柔体物理
       // s_clothOverride: 声浪系统强制启用全图布料
-      bool clothRigid = !g_config.clothEnabled && !s_clothOverride &&
+      // s_clothForceDisable: 声浪系统强制禁用全图布料(有线框时idleMult=0)
+      bool noClothExec = (!g_config.clothEnabled && !s_clothOverride) || s_clothForceDisable;
+      bool clothRigid = noClothExec &&
                         !g_softbody.hybridMode &&
                         g_softbody.curves.empty();
       if (clothRigid) {
@@ -956,4 +968,8 @@ void setDirectWind(bool active, float forceX, float forceY,
 
 void setClothOverride(bool enabled) {
   s_clothOverride = enabled;
+}
+
+void setClothForceDisable(bool disabled) {
+  s_clothForceDisable = disabled;
 }

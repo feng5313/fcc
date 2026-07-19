@@ -1150,20 +1150,12 @@ static void std_plugin_update(double curTime) {
             airwave::g_airwave.setDuration(s_hostApi->config_get_float("airwaveDuration"));
             airwave::g_airwave.setWavelength(s_hostApi->config_get_float("airwaveWavelength"));
             airwave::g_airwave.setFrequency(s_hostApi->config_get_float("airwaveFrequency"));
-            // 全图气动(idleMult): 每帧根据线框状态决定值
-            // 有线框→默认0, 无线框→用户配置值(若未配置默认1)
-            // 线框状态变化时写入新默认值到config
+            // 全图气动(idleMult): 根据线框状态决定
+            // 有线框→idleMult=0(冻结外层布料), 无线框→用户配置值(默认1)
+            // 不写config文件(避免每帧磁盘IO卡顿), 直接传递给airwave
             bool hasCurves = s_hostApi->physics_has_curves ? s_hostApi->physics_has_curves() : false;
-            float idleMult = s_hostApi->config_get_float("airwaveIdleMult");
-            static int s_prevHasCurves = -1; // -1=未初始化, 确保首次运行触发
-            int curHasCurves = hasCurves ? 1 : 0;
-            if (s_prevHasCurves == -1 || curHasCurves != s_prevHasCurves) {
-                // 首次或线框状态变化: 设置默认值
-                idleMult = hasCurves ? 0.0f : 1.0f;
-                if (s_hostApi->config_set_float)
-                    s_hostApi->config_set_float("airwaveIdleMult", idleMult);
-                s_prevHasCurves = curHasCurves;
-            }
+            float userIdleMult = s_hostApi->config_get_float("airwaveIdleMult");
+            float idleMult = hasCurves ? 0.0f : userIdleMult;
             airwave::g_airwave.setMultipliers(
                 s_hostApi->config_get_float("airwaveBeatMult"),
                 s_hostApi->config_get_float("airwaveClimaxMult"),
@@ -1214,11 +1206,13 @@ static void std_plugin_update(double curTime) {
             }
         }
     } else {
-        // 非音乐模式: 关闭直接风力, 恢复布料override, 清除路径
+        // 非音乐模式: 关闭直接风力, 恢复布料override和forceDisable, 清除路径
         if (s_hostApi && s_hostApi->physics_set_direct_wind)
             s_hostApi->physics_set_direct_wind(false, 0, 0, 0, 0);
-        // 恢复布料override (airwave不活跃时应该恢复原状)
+        // 恢复布料override和forceDisable (airwave不活跃时应该恢复原状)
         airwave::g_airwave.restoreClothOverride();
+        if (s_hostApi && s_hostApi->physics_set_cloth_force_disable)
+            s_hostApi->physics_set_cloth_force_disable(false);
         s_lastAirwavePath.clear();
         s_lastUpdateTime = 0;
     }

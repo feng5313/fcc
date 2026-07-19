@@ -731,6 +731,9 @@ static void cb_physics_set_direct_wind(bool active, float forceX, float forceY,
 static void cb_physics_set_cloth_override(bool override_enabled) {
     setClothOverride(override_enabled);
 }
+static void cb_physics_set_cloth_force_disable(bool disabled) {
+    setClothForceDisable(disabled);
+}
 
 // ---- File operations ----
 #ifdef _WIN32
@@ -1086,6 +1089,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->physics_max_displacement = cb_physics_max_displacement;
     m_hostApi->physics_set_direct_wind = cb_physics_set_direct_wind;
     m_hostApi->physics_set_cloth_override = cb_physics_set_cloth_override;
+    m_hostApi->physics_set_cloth_force_disable = cb_physics_set_cloth_force_disable;
     m_hostApi->physics_has_curves = cb_physics_has_curves;
 
     // v4 — file operations

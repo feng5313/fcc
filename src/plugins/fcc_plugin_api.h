@@ -387,6 +387,10 @@ typedef struct FccHostApi {
     // When override=true: cloth is activated regardless of config
     // When override=false: restores original config-driven behavior
     void (*physics_set_cloth_override)(bool override_enabled);
+    // Force-disable cloth (freeze all non-curve particles)
+    // When disabled=true: cloth particles become rigid regardless of config
+    // Used by airwave system when idleMult=0 (curves exist, no full-image cloth needed)
+    void (*physics_set_cloth_force_disable)(bool disabled);
     // Check if the current image has user-drawn softbody curves (wireframes)
     // Returns true if curves exist (curve-based softbody), false if no curves (cloth-only)
     bool (*physics_has_curves)();

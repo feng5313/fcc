@@ -40,3 +40,8 @@ void setDirectWind(bool active, float forceX, float forceY,
 /// Force-enable full-image cloth (plugin airwave system)
 /// When true, cloth is active even if clothEnabled=false and no curves exist
 void setClothOverride(bool enabled);
+
+/// Force-disable full-image cloth (plugin airwave system)
+/// When true, cloth particles are frozen even if clothEnabled=true
+/// Used when airwave idleMult=0 (e.g. curves exist → no full-image cloth needed)
+void setClothForceDisable(bool disabled);
