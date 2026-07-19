@@ -420,6 +420,13 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
     ID3D11ShaderResourceView* srv = (ID3D11ShaderResourceView*)dx11GetTextureSRV(texId);
     if (!srv) return;
 
+    // 确保viewport覆盖全屏 (image渲染可能改了viewport)
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)g_dx11.width;
+    vp.Height = (float)g_dx11.height;
+    vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+
     // 设置渲染状态
     g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     g_dx11.context->IASetInputLayout(nullptr); // 无顶点输入
@@ -458,6 +465,10 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
 
     // 绘制全屏 quad (4 vertices, triangle strip)
     g_dx11.context->Draw(4, 0);
+
+    // 解绑SRV，避免后续渲染状态污染
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    g_dx11.context->PSSetShaderResources(0, 1, &nullSrv);
 }
 
 #endif // FCC_USE_DX11
