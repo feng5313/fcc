@@ -890,20 +890,34 @@ static bool std_plugin_init(const FccHostApi* host) {
                                                  histCount, 0.0f, 1.0f, overlay, histOff);
                     }
 
-                    // 当前事件状态
+                    // 当前事件状态 (平滑显示: 事件保持0.3秒避免闪烁)
+                    static int s_dispEvIdx = 0;
+                    static float s_dispMult = 2.0f;
+                    static double s_lastEvTime = 0;
+                    airwave::EventType curEv = airwave::g_airwave.getCurrentEvent();
+                    double nowT = s_hostApi->ui_get_time ? s_hostApi->ui_get_time() : 0;
+                    if (curEv != airwave::EventType::Idle || s_dispEvIdx == 0) {
+                        // 有事件或当前显示Idle时, 更新
+                        s_dispEvIdx = (int)curEv;
+                        s_dispMult = airwave::g_airwave.getCurrentMultiplier();
+                        s_lastEvTime = nowT;
+                    } else if (nowT - s_lastEvTime > 0.3) {
+                        // 0.3秒后回到Idle显示
+                        s_dispEvIdx = 0;
+                        s_dispMult = airwave::g_airwave.getCurrentMultiplier();
+                    }
                     const char* eventNames[] = {"背景", "节拍", "高潮", "重低音爆发"};
-                    int evIdx = (int)airwave::g_airwave.getCurrentEvent();
                     char evBuf[128];
                     snprintf(evBuf, sizeof(evBuf), "当前: %s (%.1fx)",
-                             eventNames[evIdx], airwave::g_airwave.getCurrentMultiplier());
+                             eventNames[s_dispEvIdx], s_dispMult);
                     float colors[][4] = {
                         {0.5f, 0.5f, 0.5f, 1.0f},  // idle
                         {0.2f, 0.8f, 1.0f, 1.0f},  // beat
                         {1.0f, 0.4f, 0.8f, 1.0f},  // climax
                         {1.0f, 0.2f, 0.1f, 1.0f},  // bass burst
                     };
-                    s_hostApi->ui_text_colored(colors[evIdx][0], colors[evIdx][1],
-                                               colors[evIdx][2], colors[evIdx][3], evBuf);
+                    s_hostApi->ui_text_colored(colors[s_dispEvIdx][0], colors[s_dispEvIdx][1],
+                                               colors[s_dispEvIdx][2], colors[s_dispEvIdx][3], evBuf);
                 }
 
                 s_hostApi->ui_end();
