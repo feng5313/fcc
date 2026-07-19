@@ -1068,7 +1068,10 @@ int main(int argc, char **argv) {
         static bool s_fboFuncsInit = false;
         if (!s_fboFuncsInit) { initFBOFuncs(); s_fboFuncsInit = true; }
 
-        float particleDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
+        static double s_lastParticleTime = 0;
+        float particleDt = (float)(curTime - (s_lastParticleTime > 0 ? s_lastParticleTime : curTime));
+        if (particleDt > 0.25f) particleDt = 0.016f; // 首帧或卡顿后使用默认值
+        s_lastParticleTime = curTime;
         bool rendered = particles::g_particleDemo->renderToPixels(g_pixelBuffer, g_dx11.width, g_dx11.height, particleDt);
 
         if (rendered) {

@@ -11,6 +11,7 @@
 #include "particle_system.h"
 #include "particle_shaders.h"
 #include "particle_mesh.h"
+#include "log.h"
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -161,8 +162,20 @@ static bool loadGLFuncs() {
     myGetUniformLocation = (PFN_GETUNIFORMLOCATION)getGLFunc("glGetUniformLocation");
     myUniform4fv = (PFN_UNIFORM4FV)getGLFunc("glUniform4fv");
 
+    dbgPrint("[particles] GL funcs: dispatch=%d barrier=%d bindBase=%d drawInst=%d vao=%d mapBuf=%d uniBlock=%d uniLoc=%d\n",
+             (int)(myDispatchCompute!=nullptr), (int)(myMemoryBarrier!=nullptr),
+             (int)(myBindBufferBase!=nullptr), (int)(myDrawArraysInstanced!=nullptr),
+             (int)(myGenVertexArrays!=nullptr), (int)(myMapBuffer!=nullptr),
+             (int)(myGetUniformBlockIndex!=nullptr), (int)(myGetUniformLocation!=nullptr));
+
+    dbgPrint("[particles] GL funcs: dispatch=%d barrier=%d bindBase=%d drawInst=%d vao=%d mapBuf=%d uniBlock=%d uniLoc=%d\n",
+             (int)(myDispatchCompute!=nullptr), (int)(myMemoryBarrier!=nullptr),
+             (int)(myBindBufferBase!=nullptr), (int)(myDrawArraysInstanced!=nullptr),
+             (int)(myGenVertexArrays!=nullptr), (int)(myMapBuffer!=nullptr),
+             (int)(myGetUniformBlockIndex!=nullptr), (int)(myGetUniformLocation!=nullptr));
+
     if (!myDispatchCompute || !myMemoryBarrier || !myBindBufferBase) {
-        fprintf(stderr, "[particles] GL 4.3 compute shader not available\n");
+        dbgPrint("[particles] GL 4.3 compute shader not available\n");
         return false;
     }
     glFuncsLoaded = true;
@@ -181,7 +194,7 @@ static GLuint compileShader(GLenum type, const char* src) {
     if (!ok) {
         char log[2048];
         glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
-        fprintf(stderr, "[particles] Shader compile error:\n%s\n", log);
+        dbgPrint("[particles] Shader compile error:\n%s\n", log);
         glDeleteShader(shader);
         return 0;
     }
@@ -197,7 +210,7 @@ static GLuint linkProgram(std::initializer_list<GLuint> shaders) {
     if (!ok) {
         char log[2048];
         glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
-        fprintf(stderr, "[particles] Program link error:\n%s\n", log);
+        dbgPrint("[particles] Program link error:\n%s\n", log);
         glDeleteProgram(prog);
         prog = 0;
     }
@@ -658,6 +671,7 @@ void ParticleSystem::update(float dt) {
         }
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
+
     glUseProgram(0);
 }
 

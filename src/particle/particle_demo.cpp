@@ -6,6 +6,7 @@
 #include "particle_mesh.h"
 #include "viewer.h"  // g_viewer
 #include "gl_helpers.h"  // ensureFBO, g_fbo, myGl*
+#include "log.h"
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -32,18 +33,18 @@ bool ParticleDemo::init(int screenW, int screenH) {
     screenW_ = screenW;
     screenH_ = screenH;
     if (!initParticleTextures()) {
-        fprintf(stderr, "[particle_demo] Failed to init textures\n");
+        dbgPrint("[particle_demo] Failed to init textures\n");
         return false;
     }
     if (!initParticleSystem(20000)) {
-        fprintf(stderr, "[particle_demo] Failed to init particle system\n");
+        dbgPrint("[particle_demo] Failed to init particle system\n");
         return false;
     }
     if (!initCollisionSystem(screenW, screenH)) {
-        fprintf(stderr, "[particle_demo] Failed to init collision system (non-fatal)\n");
+        dbgPrint("[particle_demo] Failed to init collision system (non-fatal)\n");
     }
     if (!initParticleMeshes()) {
-        fprintf(stderr, "[particle_demo] Failed to init meshes (non-fatal)\n");
+        dbgPrint("[particle_demo] Failed to init meshes (non-fatal)\n");
     }
     g_particleSystem->setScreenSize(screenW, screenH);
     if (g_particleTextures) {
@@ -251,7 +252,7 @@ void ParticleDemo::getScopeRect(float& left, float& top, float& right, float& bo
 void ParticleDemo::updateAndRender(float dt) {
     if (!active_ || !g_particleSystem) return;
 
-    // 像素碰撞: 从FBO捕获背景alpha
+    // 像素碰撞: 从FBO捕获背景 (渲染前FBO是空的,碰撞实际在第二帧生效)
     if (pixelCollision_ && g_collisionSystem && collisionFBO_) {
         g_collisionSystem->captureFromFBO(collisionFBO_, collisionFBOW_, collisionFBOH_);
         g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
@@ -585,8 +586,11 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     setCollisionFBO(s_fbo, w, h);
     updateAndRender(dt);
 
+    // captureFromFBO可能解绑了READ_FRAMEBUFFER, 重新绑定确保后续操作正确
+    pBindFBO(GL_FRAMEBUFFER, s_fbo);
+
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadPixels(0, 0, w, h, 0x80E1, GL_UNSIGNED_BYTE, pixelBuffer);
+    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer); // GL_RGBA
     pBindFBO(GL_FRAMEBUFFER, 0);
     return true;
 #else

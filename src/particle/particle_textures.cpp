@@ -3,6 +3,7 @@
 // ============================================================================
 #include "particle_textures.h"
 #include "noise_engine.h"
+#include "log.h"
 
 using ptex::clamp01;
 using ptex::packRGBA;
@@ -25,6 +26,8 @@ static PFN_GENMIPMAP pglGenerateMipmap = nullptr;
 static void ensureGenMipmap() {
     if (!pglGenerateMipmap)
         pglGenerateMipmap = (PFN_GENMIPMAP)glfwGetProcAddress("glGenerateMipmap");
+    if (!pglGenerateMipmap)
+        dbgPrint("[particle_textures] glGenerateMipmap not available!\n");
 }
 
 // 缺失的GL常量
@@ -225,7 +228,7 @@ void ParticleTextureManager::uploadToGPU() {
     ensureGenMipmap();
     glGenTextures(1, &atlasTexture_);
     glBindTexture(GL_TEXTURE_2D, atlasTexture_);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
