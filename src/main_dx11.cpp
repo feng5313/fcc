@@ -1083,6 +1083,9 @@ int main(int argc, char **argv) {
           } else {
             dx11UpdateTexture(s_particleTex, g_pixelBuffer, g_dx11.width, g_dx11.height);
           }
+        } else {
+          // 粒子未激活：销毁旧纹理，避免残留最后一帧
+          if (s_particleTex) { dx11DestroyTexture(s_particleTex); s_particleTex = 0; }
         }
         glfwMakeContextCurrent(nullptr);
       }
