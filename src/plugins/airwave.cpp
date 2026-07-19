@@ -484,7 +484,11 @@ void AirWaveSystem::checkPendingUpload() {
     std::lock_guard<std::mutex> lock(m_pcmMutex);
     if (m_pcmFrameCount > 0 && !m_pcmData.empty()) {
         uploadPCMToGPU(m_pcmData.data(), m_pcmFrameCount);
-        pluginLog("[声浪] PCM 已上传GPU\n");
+        // 上传GPU成功后释放RAM中的PCM副本(数据已在GPU ImmutableBuffer中)
+        // 对于5分钟歌曲可释放~50MB, 1小时歌曲~635MB
+        m_pcmData.clear();
+        m_pcmData.shrink_to_fit();
+        pluginLog("[声浪] PCM 已上传GPU, RAM副本已释放\n");
     }
 }
 
