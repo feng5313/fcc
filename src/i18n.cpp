@@ -349,12 +349,13 @@ void I18n::initDefaults() {
     t["波纹波长"] = "Ripple wavelength";
     t["波纹频率"] = "Ripple frequency";
     t["声浪系统"] = "Sound wave system";
+    t["声浪基础力度"] = "Sound wave base force";
     t["声浪力度系数"] = "Sound wave force factor";
     t["声浪持续时间"] = "Sound wave duration";
     t["声浪波纹波长"] = "Sound wave ripple wavelength";
     t["声浪波纹频率"] = "Sound wave ripple frequency";
-    t["节拍力度倍率"] = "Beat force multiplier";
-    t["高潮力度倍率"] = "Climax force multiplier";
+    t["律动力度倍率"] = "Groove force multiplier";
+
     t["重低音力度倍率"] = "Bass force multiplier";
     t["全图气动倍率"] = "Full-image air drive multiplier";
     t["声浪开关"] = "Sound wave toggle";
@@ -364,15 +365,15 @@ void I18n::initDefaults() {
     t["持续时间"] = "Duration";
     t["波纹波长"] = "Ripple wavelength";
     t["方向"] = "Direction";
-    t["Bass能量"] = "Bass energy";
+    t["低音能量"] = "Bass energy";
     t["声浪力度"] = "Sound wave force";
     t["综合强度"] = "Overall intensity";
-    t["节拍"] = "Beat";
+    t["律动"] = "Groove";
     t["重低音"] = "Bass burst";
     t["声浪监控面板"] = "Sound wave monitor panel";
     t["声浪方向"] = "Sound wave direction";
-    t["节拍力度"] = "Beat force";
-    t["高潮力度"] = "Climax force";
+    t["律动力度"] = "Groove force";
+
     t["重低音力度"] = "Bass force";
     t["波纹频率"] = "Ripple frequency";
     t["插件开关"] = "Plugin switches";
@@ -767,12 +768,13 @@ void I18n::initDefaults() {
     t["波纹波长"] = "波紋波長";
     t["波纹频率"] = "波紋周波数";
     t["声浪系统"] = "音波システム";
+    t["声浪基础力度"] = "音波基礎力";
     t["声浪力度系数"] = "音波力係数";
     t["声浪持续时间"] = "音波持続時間";
     t["声浪波纹波长"] = "音波波紋波長";
     t["声浪波纹频率"] = "音波波紋周波数";
-    t["节拍力度倍率"] = "ビート力倍率";
-    t["高潮力度倍率"] = "クライマックス力倍率";
+    t["律动力度倍率"] = "律動力倍率";
+
     t["重低音力度倍率"] = "重低音力倍率";
     t["全图气动倍率"] = "全面画像空気駆動倍率";
     t["声浪开关"] = "音波スイッチ";
@@ -782,15 +784,15 @@ void I18n::initDefaults() {
     t["持续时间"] = "持続時間";
     t["波纹波长"] = "波紋波長";
     t["方向"] = "方向";
-    t["Bass能量"] = "ベースエネルギー";
+    t["低音能量"] = "ベースエネルギー";
     t["声浪力度"] = "音波の力";
     t["综合强度"] = "総合強度";
-    t["节拍"] = "ビート";
+    t["律动"] = "律動";
     t["重低音"] = "重低音";
     t["声浪监控面板"] = "音波モニターパネル";
     t["声浪方向"] = "音波方向";
-    t["节拍力度"] = "ビート力";
-    t["高潮力度"] = "クライマックス力";
+    t["律动力度"] = "律動力";
+
     t["重低音力度"] = "重低音力";
     t["波纹频率"] = "波紋周波数";
     t["插件开关"] = "プラグイン切替";
@@ -1179,12 +1181,13 @@ void I18n::initDefaults() {
     t["波纹波长"] = "Longueur d'onde d'ondulation";
     t["波纹频率"] = "Fréquence d'ondulation";
     t["声浪系统"] = "Système d'onde sonore";
+    t["声浪基础力度"] = "Force de base sonore";
     t["声浪力度系数"] = "Coefficient de force sonore";
     t["声浪持续时间"] = "Durée d'onde sonore";
     t["声浪波纹波长"] = "Longueur d'onde d'ondulation sonore";
     t["声浪波纹频率"] = "Fréquence d'ondulation sonore";
-    t["节拍力度倍率"] = "Mult. force de battement";
-    t["高潮力度倍率"] = "Mult. force de climax";
+    t["律动力度倍率"] = "Mult. force de groove";
+
     t["重低音力度倍率"] = "Mult. force de basses";
     t["全图气动倍率"] = "Mult. entraînement air global";
     t["声浪开关"] = "Commutateur d'onde sonore";
@@ -1194,15 +1197,15 @@ void I18n::initDefaults() {
     t["持续时间"] = "Durée";
     t["波纹波长"] = "Longueur d'onde d'ondulation";
     t["方向"] = "Direction";
-    t["Bass能量"] = "Énergie basses";
+    t["低音能量"] = "Énergie basses";
     t["声浪力度"] = "Force d'onde sonore";
     t["综合强度"] = "Intensité globale";
-    t["节拍"] = "Battement";
+    t["律动"] = "Groove";
     t["重低音"] = "Explosion de basses";
     t["声浪监控面板"] = "Panneau de surveillance d'onde sonore";
     t["声浪方向"] = "Direction d'onde sonore";
-    t["节拍力度"] = "Force de battement";
-    t["高潮力度"] = "Force de climax";
+    t["律动力度"] = "Force de groove";
+
     t["重低音力度"] = "Force de basses";
     t["波纹频率"] = "Fréquence d'ondulation";
     t["已加载插件"] = "Plugins chargés";
@@ -1602,11 +1605,12 @@ void I18n::initDefaults() {
     t["波纹频率"] = "Ripple-Frequenz";
     t["声浪系统"] = "Schallwellensystem";
     t["声浪力度系数"] = "Schallwellen-Kraftkoeffizient";
+    t["声浪基础力度"] = "Schallwellen-Basiskraft";
     t["声浪持续时间"] = "Schallwellendauer";
     t["声浪波纹波长"] = "Schallwellen-Ripple-Wellenlänge";
     t["声浪波纹频率"] = "Schallwellen-Ripple-Frequenz";
-    t["节拍力度倍率"] = "Beat-Kraftmultiplikator";
-    t["高潮力度倍率"] = "Höhepunkt-Kraftmultiplikator";
+    t["律动力度倍率"] = "Groove-Kraftmultiplikator";
+
     t["重低音力度倍率"] = "Bass-Kraftmultiplikator";
     t["全图气动倍率"] = "Vollbild-Luftantrieb-Multiplikator";
     t["声浪开关"] = "Schallwellen-Schalter";
@@ -1616,15 +1620,15 @@ void I18n::initDefaults() {
     t["持续时间"] = "Dauer";
     t["波纹波长"] = "Ripple-Wellenlänge";
     t["方向"] = "Richtung";
-    t["Bass能量"] = "Bass-Energie";
+    t["低音能量"] = "Bass-Energie";
     t["声浪力度"] = "Schallwellenkraft";
     t["综合强度"] = "Gesamtintensität";
-    t["节拍"] = "Beat";
+    t["律动"] = "Groove";
     t["重低音"] = "Bass-Ausbruch";
     t["声浪监控面板"] = "Schallwellen-Monitor-Panel";
     t["声浪方向"] = "Schallwellen-Richtung";
-    t["节拍力度"] = "Beat-Kraft";
-    t["高潮力度"] = "Höhepunkt-Kraft";
+    t["律动力度"] = "Groove-Kraft";
+
     t["重低音力度"] = "Bass-Kraft";
     t["波纹频率"] = "Ripple-Frequenz";
     t["已加载插件"] = "Geladene Plugins";
@@ -2022,11 +2026,12 @@ void I18n::initDefaults() {
     t["波纹频率"] = "Frecuencia de onda";
     t["声浪系统"] = "Sistema de onda sonora";
     t["声浪力度系数"] = "Coeficiente de fuerza sonora";
+    t["声浪基础力度"] = "Fuerza base de onda sonora";
     t["声浪持续时间"] = "Duración de onda sonora";
     t["声浪波纹波长"] = "Longitud de onda de ondulación sonora";
     t["声浪波纹频率"] = "Frecuencia de ondulación sonora";
-    t["节拍力度倍率"] = "Mult. fuerza de compás";
-    t["高潮力度倍率"] = "Mult. fuerza de clímax";
+    t["律动力度倍率"] = "Mult. fuerza de groove";
+
     t["重低音力度倍率"] = "Mult. fuerza de bajos";
     t["全图气动倍率"] = "Mult. impulso aéreo global";
     t["声浪开关"] = "Interruptor de onda sonora";
@@ -2036,15 +2041,15 @@ void I18n::initDefaults() {
     t["持续时间"] = "Duración";
     t["波纹波长"] = "Longitud de onda de ondulación";
     t["方向"] = "Dirección";
-    t["Bass能量"] = "Energía de bajos";
+    t["低音能量"] = "Energía de bajos";
     t["声浪力度"] = "Fuerza de onda sonora";
     t["综合强度"] = "Intensidad general";
-    t["节拍"] = "Compás";
+    t["律动"] = "Groove";
     t["重低音"] = "Explosión de bajos";
     t["声浪监控面板"] = "Panel de monitoreo de onda sonora";
     t["声浪方向"] = "Dirección de onda sonora";
-    t["节拍力度"] = "Fuerza de compás";
-    t["高潮力度"] = "Fuerza de clímax";
+    t["律动力度"] = "Fuerza de groove";
+
     t["重低音力度"] = "Fuerza de bajos";
     t["波纹频率"] = "Frecuencia de ondulación";
     t["已加载插件"] = "Plugins cargados";

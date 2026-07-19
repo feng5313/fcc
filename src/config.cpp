@@ -256,6 +256,8 @@ void FccConfig::load(const std::string &path) {
     // 声浪 (AirWave) — 独立 if 避免嵌套过深 (MSVC C1061)
     if (match("airwave_enabled") || match("airwaveenabled"))
       { airwaveEnabled = (toLower(val) == "true" || val == "1"); return; }
+    if (match("airwave_base_force") || match("airwavebaseforce"))
+      { airwaveBaseForce = std::max(0.0f, (float)std::atof(val.c_str())); return; }
     if (match("airwave_volume") || match("airwavevolume"))
       { airwaveVolume = std::max(0.0f, (float)std::atof(val.c_str())); return; }
     if (match("airwave_duration") || match("airwaveduration"))
@@ -266,14 +268,14 @@ void FccConfig::load(const std::string &path) {
       { airwaveFrequency = std::max(0.0f, (float)std::atof(val.c_str())); return; }
     if (match("airwave_beat_mult") || match("airwavebeatmult"))
       { airwaveBeatMult = std::max(0.0f, (float)std::atof(val.c_str())); return; }
-    if (match("airwave_climax_mult") || match("airwaveclimaxmult"))
-      { airwaveClimaxMult = std::max(0.0f, (float)std::atof(val.c_str())); return; }
     if (match("airwave_bass_mult") || match("airwavebassmult"))
       { airwaveBassMult = std::max(0.0f, (float)std::atof(val.c_str())); return; }
     if (match("airwave_idle_mult") || match("airwaveidlemult"))
       { airwaveIdleMult = std::max(0.0f, (float)std::atof(val.c_str())); return; }
     if (match("airwave_direction") || match("airwavedirection"))
       { airwaveDirection = std::max(0.0f, (float)std::atof(val.c_str())); return; }
+    if (match("airwave_cloth_boost") || match("airwaveclothboost"))
+      { airwaveClothBoost = std::max(0.0f, (float)std::atof(val.c_str())); return; }
     if (match("jpeg_quality") || match("jpegquality"))
       jpegQuality = std::clamp(std::atoi(val.c_str()), 1, 100);
     else if (match("video_panel_height") || match("videopanelheight"))
@@ -424,14 +426,15 @@ void FccConfig::save(const std::string &path) const {
   file << "wind_frequency = " << windFrequency << "\n";
   file << "airwave_enabled = " << (airwaveEnabled ? "true" : "false") << "\n";
   file << "airwave_volume = " << airwaveVolume << "\n";
+  file << "airwave_base_force = " << airwaveBaseForce << "\n";
   file << "airwave_duration = " << airwaveDuration << "\n";
   file << "airwave_wavelength = " << airwaveWavelength << "\n";
   file << "airwave_frequency = " << airwaveFrequency << "\n";
   file << "airwave_beat_mult = " << airwaveBeatMult << "\n";
-  file << "airwave_climax_mult = " << airwaveClimaxMult << "\n";
   file << "airwave_bass_mult = " << airwaveBassMult << "\n";
   file << "airwave_idle_mult = " << airwaveIdleMult << "\n";
   file << "airwave_direction = " << airwaveDirection << "\n";
+  file << "airwave_cloth_boost = " << airwaveClothBoost << "\n";
   file << "sr_tile_size = " << srTileSize << "\n";
   file << "sr_tile_overlap = " << srTileOverlap << "\n";
   file << "sr_memory_pct = " << srMemoryPct << "\n";

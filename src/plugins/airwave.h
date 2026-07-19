@@ -5,13 +5,12 @@
 // 工作流程:
 //   1. 后台线程异步解码完整音频为单声道 float32 PCM (使用 ffmpeg.exe 或 mpv)
 //   2. PCM 数据上传到 GPU (DX11 StructuredBuffer)
-//   3. 每帧 GPU compute shader 分析当前播放位置的频段能量 + 节拍检测
-//   4. 根据分析结果计算声浪力度 U (节拍/高潮/重低音爆发/背景扰动)
+//   3. 每帧 GPU compute shader 分析当前播放位置的频段能量 + 律动检测
+//   4. 根据分析结果计算声浪力度 U (律动/重低音爆发/背景扰动)
 //   5. 通过 host API physics_set_direct_wind 施加力到柔体
 //
 // 触发类型:
-//   - 节拍点 (beat):     微风力度 × airwaveBeatMult (默认20)
-//   - 高潮点 (climax):   微风力度 × airwaveClimaxMult (默认100)
+//   - 律动 (beat):       声浪基础力度 × airwaveBeatMult (默认50)
 //   - 重低音爆发 (bass): 微风力度 × airwaveBassMult (默认500)
 //   - 背景扰动 (idle):   微风力度 × airwaveIdleMult (默认2)
 // ============================================================================
@@ -42,18 +41,17 @@ struct AnalysisResult {
     float midEnergy = 0;        // 中频能量 (250-4000Hz)
     float trebleEnergy = 0;     // 高频能量 (4000-20000Hz)
     float totalEnergy = 0;      // 总能量
-    float bassDerivative = 0;   // 低频能量变化率 (用于节拍检测)
-    int   beatFlag = 0;         // 节拍标志 (1=当前帧有节拍)
+    float bassDerivative = 0;   // 低频能量变化率 (用于bassBurst检测)
+    float totalDerivative = 0;  // 全频能量变化率 (用于律动检测)
+    int   beatFlag = 0;         // 律动标志 (1=当前帧有律动脉冲)
     int   bassBurstFlag = 0;    // 重低音爆发标志
-    int   climaxFlag = 0;       // 高潮标志
-    float intensity = 0;        // 综合声浪强度 (0~1)
+    float intensity = 0;        // 综合声浪强度 (0~1, 全频驱动)
 };
 
 // ---- 声浪事件类型 ----
 enum class EventType {
     Idle = 0,       // 背景扰动
-    Beat = 1,       // 节拍点
-    Climax = 2,     // 高潮点
+    Beat = 1,       // 律动脉冲
     BassBurst = 3,  // 重低音爆发
 };
 
@@ -87,9 +85,9 @@ public:
     void setEnabled(bool enabled);
     bool isEnabled() const { return m_enabled; }
     
-    void setMultipliers(float beat, float climax, float bass, float idle);
+    void setMultipliers(float beat, float bass, float idle);
     
-    // 设置基础风力 (来自 config windForceMax × forceFactor)
+    // 设置基础力度 (来自 config airwaveBaseForce × forceFactor)
     void setBaseWindForce(float force) { m_baseWindForce = force; }
     
     // 设置声浪总体参数
@@ -185,7 +183,7 @@ private:
     EventType m_currentEvent = EventType::Idle;
     float m_currentMult = 2.0f;
 
-    // 能量历史 (用于节拍检测)
+    // 能量历史 (用于律动检测)
     static constexpr int HISTORY_SIZE = 256; // ~4秒的历史 (@60fps), 提供稳定基线
     float m_bassHistory[HISTORY_SIZE] = {};
     float m_energyHistory[HISTORY_SIZE] = {};
@@ -193,6 +191,7 @@ private:
     float m_bassAvg = 0;
     float m_energyAvg = 0;
     float m_bassPrev = 0;
+    float m_totalPrev = 0;
 
     // 力度衰减状态
     float m_forceDecayX = 0;
@@ -202,10 +201,9 @@ private:
 
     // 配置
     float m_beatMult = 50.0f;
-    float m_climaxMult = 100.0f;
     float m_bassMult = 500.0f;
     float m_idleMult = 1.0f;   // 默认: 无线框时1.0, 有线框时运行时设为0
-    float m_baseWindForce = 0.3f; // 默认微风力度
+    float m_baseWindForce = 0.00003f; // 默认声浪基础力度 (0.03 × 0.001)
     float m_volume = 1.0f;        // 整体声浪力度系数
     float m_duration = 0.5f;      // 声浪持续时间(秒)
     float m_wavelength = 0.4f;    // 声浪波纹波长(米)
@@ -220,8 +218,6 @@ private:
     // host API
     const void* m_hostApi = nullptr;
 
-    // 高潮检测
-    float m_climaxEnergy = 0;
 
     // 实时监控历史数据 (环形缓冲区)
     float m_bassHist[HISTORY_LEN] = {};
@@ -234,7 +230,7 @@ private:
     float m_beatCooldown = 0;
     float m_bassBurstCooldown = 0;
 
-    // 节拍检测历史采样累加器 (fps解耦, 固定60采样/秒)
+    // 律动检测历史采样累加器 (fps解耦, 固定60采样/秒)
     float m_beatAccumulator = 0;
 
     // 布料override状态跟踪

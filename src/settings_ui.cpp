@@ -166,14 +166,14 @@ static json configToJson() {
   j["wind"]["wavelength"] = g_config.windWavelength;
   j["wind"]["frequency"] = g_config.windFrequency;
   // AirWave
-  j["airwave"]["version"] = 2;  // v2: 修正默认值(volume=1.0, beat=20, climax=100, bass=500)
+  j["airwave"]["version"] = 3;  // v3: 删除climax_mult, 新增base_force
   j["airwave"]["enabled"] = g_config.airwaveEnabled;
+  j["airwave"]["base_force"] = g_config.airwaveBaseForce;
   j["airwave"]["volume"] = g_config.airwaveVolume;
   j["airwave"]["duration"] = g_config.airwaveDuration;
   j["airwave"]["wavelength"] = g_config.airwaveWavelength;
   j["airwave"]["frequency"] = g_config.airwaveFrequency;
   j["airwave"]["beat_mult"] = g_config.airwaveBeatMult;
-  j["airwave"]["climax_mult"] = g_config.airwaveClimaxMult;
   j["airwave"]["bass_mult"] = g_config.airwaveBassMult;
   j["airwave"]["idle_mult"] = g_config.airwaveIdleMult;
   j["airwave"]["direction"] = g_config.airwaveDirection;
@@ -372,16 +372,19 @@ static void jsonToConfig(const json &j) {
       int awVer = get("airwave", "version", 0);
       // 先从JSON加载所有值（用户自定义值保留）
       g_config.airwaveVolume = get("airwave", "volume", g_config.airwaveVolume);
+      g_config.airwaveBaseForce = get("airwave", "base_force", g_config.airwaveBaseForce);
       g_config.airwaveBeatMult = get("airwave", "beat_mult", g_config.airwaveBeatMult);
-      g_config.airwaveClimaxMult = get("airwave", "climax_mult", g_config.airwaveClimaxMult);
       g_config.airwaveBassMult = get("airwave", "bass_mult", g_config.airwaveBassMult);
       // v1→v2: 恰好等于旧默认值的, 替换为新默认值
       if (awVer < 2) {
           if (g_config.airwaveVolume == 0.2f)   g_config.airwaveVolume = 1.0f;
           if (g_config.airwaveBeatMult == 10.0f) g_config.airwaveBeatMult = 20.0f;
-          if (g_config.airwaveClimaxMult == 50.0f) g_config.airwaveClimaxMult = 100.0f;
-          if (g_config.airwaveBassMult == 200.0f) g_config.airwaveBassMult = 500.0f;
           if (g_config.airwaveIdleMult == 2.0f)   g_config.airwaveIdleMult = 1.0f;
+      }
+      // v3: bass_mult旧默认500→新默认100, duration旧默认0.5→新默认0.16
+      if (awVer < 3) {
+          if (g_config.airwaveBassMult == 500.0f) g_config.airwaveBassMult = 100.0f;
+          if (g_config.airwaveDuration == 0.5f)   g_config.airwaveDuration = 0.16f;
       }
   }
   g_config.airwaveEnabled = get("airwave", "enabled", g_config.airwaveEnabled);
@@ -1515,15 +1518,16 @@ void renderSettingsWindow() {
         ImGui::Dummy(ImVec2(0, 4));
         configCheckbox(_("声浪系统"), &g_config.airwaveEnabled);
         if (g_config.airwaveEnabled) {
+          configSliderFloat(_("声浪基础力度"), &g_config.airwaveBaseForce, 0.0f, 0.2f, "%.3f");
           configSliderFloat(_("声浪力度系数"), &g_config.airwaveVolume, 0, 2, "%.2f");
-          configSliderFloat(_("声浪持续时间"), &g_config.airwaveDuration, 0.05f, 3.0f, "%.2f");
+          configSliderFloat(_("声浪持续时间"), &g_config.airwaveDuration, 0.0f, 0.5f, "%.2f");
           configSliderFloat(_("声浪波纹波长"), &g_config.airwaveWavelength, 0.01f, 2.0f, "%.2f");
           configSliderFloat(_("声浪波纹频率"), &g_config.airwaveFrequency, 0, 10, "%.1f");
-          configSliderFloat(_("节拍力度倍率"), &g_config.airwaveBeatMult, 0, 100, "%.1f");
-          configSliderFloat(_("高潮力度倍率"), &g_config.airwaveClimaxMult, 0, 200, "%.1f");
-          configSliderFloat(_("重低音力度倍率"), &g_config.airwaveBassMult, 0, 1000, "%.1f");
+          configSliderFloat(_("律动力度倍率"), &g_config.airwaveBeatMult, 0, 100, "%.1f");
+          configSliderFloat(_("重低音力度倍率"), &g_config.airwaveBassMult, 0, 200, "%.1f");
           configSliderFloat(_("全图气动倍率"), &g_config.airwaveIdleMult, 0, 2, "%.2f");
           configSliderFloat(_("声浪方向"), &g_config.airwaveDirection, 0, 12, "%.1f");
+          configSliderFloat(_("全图布料增强"), &g_config.airwaveClothBoost, 1, 50, "%.1f");
         }
       }
 

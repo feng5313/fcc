@@ -131,14 +131,15 @@ static float cb_config_get_float(const char* key) {
     if (strcmp(key, "sbClothMaxStretch") == 0) return g_config.sbClothMaxStretch;
     // AirWave
     if (strcmp(key, "airwaveVolume") == 0) return g_config.airwaveVolume;
+    if (strcmp(key, "airwaveBaseForce") == 0) return g_config.airwaveBaseForce;
     if (strcmp(key, "airwaveDuration") == 0) return g_config.airwaveDuration;
     if (strcmp(key, "airwaveWavelength") == 0) return g_config.airwaveWavelength;
     if (strcmp(key, "airwaveFrequency") == 0) return g_config.airwaveFrequency;
     if (strcmp(key, "airwaveBeatMult") == 0) return g_config.airwaveBeatMult;
-    if (strcmp(key, "airwaveClimaxMult") == 0) return g_config.airwaveClimaxMult;
     if (strcmp(key, "airwaveBassMult") == 0) return g_config.airwaveBassMult;
     if (strcmp(key, "airwaveIdleMult") == 0) return g_config.airwaveIdleMult;
     if (strcmp(key, "airwaveDirection") == 0) return g_config.airwaveDirection;
+    if (strcmp(key, "airwaveClothBoost") == 0) return g_config.airwaveClothBoost;
     if (strcmp(key, "forceFactor") == 0) return g_config.forceFactor;
     return 0.0f;
 }
@@ -173,14 +174,15 @@ static bool cb_config_get_bool(const char* key) {
 static void cb_config_set_float(const char* key, float val) {
     bool changed = false;
     if (strcmp(key, "airwaveVolume") == 0) { g_config.airwaveVolume = val; changed = true; }
+    else if (strcmp(key, "airwaveBaseForce") == 0) { g_config.airwaveBaseForce = val; changed = true; }
     else if (strcmp(key, "airwaveDuration") == 0) { g_config.airwaveDuration = val; changed = true; }
     else if (strcmp(key, "airwaveWavelength") == 0) { g_config.airwaveWavelength = val; changed = true; }
     else if (strcmp(key, "airwaveFrequency") == 0) { g_config.airwaveFrequency = val; changed = true; }
     else if (strcmp(key, "airwaveBeatMult") == 0) { g_config.airwaveBeatMult = val; changed = true; }
-    else if (strcmp(key, "airwaveClimaxMult") == 0) { g_config.airwaveClimaxMult = val; changed = true; }
     else if (strcmp(key, "airwaveBassMult") == 0) { g_config.airwaveBassMult = val; changed = true; }
     else if (strcmp(key, "airwaveIdleMult") == 0) { g_config.airwaveIdleMult = val; changed = true; }
     else if (strcmp(key, "airwaveDirection") == 0) { g_config.airwaveDirection = val; changed = true; }
+    else if (strcmp(key, "airwaveClothBoost") == 0) { g_config.airwaveClothBoost = val; changed = true; }
     if (changed && !s_configPath.empty()) g_config.save(s_configPath);
     if (changed) settingsSave();  // 同步到fcc.json（与设置窗口一致：每次修改都保存）
 }

@@ -195,8 +195,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
             float omega = 6.2831853 * freq;
             float sineWave = sin(kWave * proj + omega * timeVal);
             float ripple = 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
-            rawVel.x += p7.x * ripple * pos.w * p0.x;
-            rawVel.y += p7.y * ripple * pos.w * p0.x;
+            // 全图布料粒子获得额外倍率(p7.w), 曲线柔体粒子不受影响
+            // mode==0: 曲线模式(全曲线, 无boost); mode==1: 纯布料(全boost); mode==2: bf>0=曲线, bf<=0=布料
+            bool isCurveParticle = (mode == 0) || (mode == 2 && bf > 0.0);
+            float clothBoost = isCurveParticle ? 1.0 : max(p7.w, 1.0);
+            rawVel.x += p7.x * clothBoost * ripple * pos.w * p0.x;
+            rawVel.y += p7.y * clothBoost * ripple * pos.w * p0.x;
         }
     }
 
@@ -1020,7 +1024,7 @@ void stepPhysics(const GPUPhysicsParams &params) {
   cb.p7[0] = params.windForceX;
   cb.p7[1] = params.windForceY;
   cb.p7[2] = params.windActive;
-  cb.p7[3] = 0;
+  cb.p7[3] = params.windClothBoost;
   cb.p8[0] = params.windWavelength;
   cb.p8[1] = params.windFrequency;
   cb.p8[2] = params.windTime;

@@ -332,7 +332,7 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     m_bassAvg = 0;
     m_energyAvg = 0;
     m_bassPrev = 0;
-    m_climaxEnergy = 0;
+    m_totalPrev = 0;
     m_beatCooldown = 0;
     m_bassBurstCooldown = 0;
     m_currentEvent = EventType::Idle;
@@ -542,7 +542,7 @@ void AirWaveSystem::runAnalysisShader(double playbackPos) {
 }
 
 // ============================================================================
-// 分析逻辑: 节拍检测 + 力度计算
+// 分析逻辑: 律动检测 + 力度计算
 // ============================================================================
 void AirWaveSystem::computeIntensity(float dt) {
     // 固定时间间隔采样能量历史 (与面板曲线一样, fps解耦)
@@ -565,73 +565,57 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_bassAvg = bassSum / HISTORY_SIZE;
     m_energyAvg = energySum / HISTORY_SIZE;
 
-    // 能量变化率 (仅bass)
+    // 能量变化率
     m_analysis.bassDerivative = m_analysis.bassEnergy - m_bassPrev;
     m_bassPrev = m_analysis.bassEnergy;
+    m_analysis.totalDerivative = m_analysis.totalEnergy - m_totalPrev;
+    m_totalPrev = m_analysis.totalEnergy;
 
     float bassRatio = (m_bassAvg > 1e-10f) ?
                       (m_analysis.bassEnergy / (m_bassAvg + 1e-10f)) : 0;
+    float totalRatio = (m_energyAvg > 1e-10f) ?
+                       (m_analysis.totalEnergy / (m_energyAvg + 1e-10f)) : 0;
 
-    // ---- 连续强度 (直接作为力度基础) ----
-    // intensity 是 bassRatio 的连续映射, 范围0~1
-    // 这就是声浪力度的核心驱动量, 始终连续不断
-    m_analysis.intensity = std::clamp(bassRatio / 3.0f, 0.0f, 1.0f);
-
-    // ---- 事件检测 (仅作为倍率放大器) ----
-    // 高潮检测: bass和total energy同时显著高于各自历史均值
-    // (区分: 仅bass高=鼓机/节拍, 全频段高=真正的高潮段落)
-    bool bassHigh = bassRatio > 2.0f;
-    float energyRatio = (m_energyAvg > 1e-10f) ?
-                         (m_analysis.totalEnergy / (m_energyAvg + 1e-10f)) : 0;
-    bool energyAlsoHigh = energyRatio > 1.5f;
-    if (bassHigh && energyAlsoHigh) {
-        m_climaxEnergy = std::min(m_climaxEnergy + dt * 1.5f, 4.0f);
-    } else if (bassRatio < 1.5f) {
-        m_climaxEnergy = std::max(m_climaxEnergy - dt * 2.0f, 0.0f);
-    } else {
-        m_climaxEnergy = std::max(m_climaxEnergy - dt * 1.0f, 0.0f);
-    }
-    m_analysis.climaxFlag = (m_climaxEnergy > 3.0f) ? 1 : 0;
+    // ---- 连续强度 (全频驱动) ----
+    // intensity 由全频能量比值映射, 范围0~1
+    m_analysis.intensity = std::clamp(totalRatio / 3.0f, 0.0f, 1.0f);
 
     // 冷却
     m_beatCooldown = std::max(m_beatCooldown - dt, 0.0f);
     m_bassBurstCooldown = std::max(m_bassBurstCooldown - dt, 0.0f);
 
-    // 节拍检测
+    // 律动检测 — 独立, 基于全频能量
     m_analysis.beatFlag = 0;
     m_analysis.bassBurstFlag = 0;
 
-    if (bassRatio > 1.8f && m_analysis.bassDerivative > 0 && m_beatCooldown <= 0) {
+    if (totalRatio > 1.44f && m_analysis.totalDerivative > 0 && m_beatCooldown <= 0) {
         m_analysis.beatFlag = 1;
         m_beatCooldown = 0.15f;
-        // 重低音爆发: 独立冷却门控 (不依赖beat cooldown)
-        if (bassRatio > 4.0f && m_analysis.bassEnergy > m_bassAvg * 5.0f
-            && m_bassBurstCooldown <= 0) {
-            m_analysis.bassBurstFlag = 1;
-            m_bassBurstCooldown = 0.4f;
-        }
     }
 
-    // ---- 连续力度倍率计算 ----
+    // 重低音爆发 — 独立检测, 基于bass频段 (与律动独立, 可同时触发)
+    // bassRatio = bassEnergy / bassAvg, 阈值2.5倍即可
+    if (bassRatio > 2.5f && m_analysis.bassDerivative > 0 && m_bassBurstCooldown <= 0) {
+        m_analysis.bassBurstFlag = 1;
+        m_bassBurstCooldown = 0.4f;
+    }
+
+    // ---- 力度倍率叠加 (不互斥) ----
     // 基础力度 = intensity (连续, 始终有值)
-    // 事件触发时叠加额外倍率 (平滑过渡, 不是阶跃)
-    float eventBoost = 1.0f; // 默认: 仅idle倍率
-    
-    if (m_analysis.bassBurstFlag) {
-        m_currentEvent = EventType::BassBurst;
-        eventBoost = m_bassMult;
-    } else if (m_analysis.beatFlag) {
-        m_currentEvent = EventType::Beat;
-        eventBoost = m_beatMult;
-    } else if (m_analysis.climaxFlag) {
-        m_currentEvent = EventType::Climax;
-        eventBoost = m_climaxMult;
-    } else {
-        m_currentEvent = EventType::Idle;
-        eventBoost = m_idleMult;
-    }
+    // 律动和重低音独立触发, 倍率可叠加
+    float eventBoost = m_idleMult;
+    if (m_analysis.beatFlag) eventBoost += m_beatMult;
+    if (m_analysis.bassBurstFlag) eventBoost += m_bassMult;
 
-    // 连续力度 = baseWindForce * intensity * eventBoost * volume
+    // 事件类型记录 (仅用于面板UI指示器显示)
+    if (m_analysis.bassBurstFlag)
+        m_currentEvent = EventType::BassBurst;
+    else if (m_analysis.beatFlag)
+        m_currentEvent = EventType::Beat;
+    else
+        m_currentEvent = EventType::Idle;
+
+    // 连续力度 = baseWindForce * intensity(全频) * eventBoost * volume
     // intensity保证连续性(0~1), eventBoost提供事件放大
     m_currentMult = eventBoost;
 }
@@ -785,9 +769,8 @@ void AirWaveSystem::setEnabled(bool enabled) {
     }
 }
 
-void AirWaveSystem::setMultipliers(float beat, float climax, float bass, float idle) {
+void AirWaveSystem::setMultipliers(float beat, float bass, float idle) {
     m_beatMult = beat;
-    m_climaxMult = climax;
     m_bassMult = bass;
     m_idleMult = idle;
 }
