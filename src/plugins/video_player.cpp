@@ -87,7 +87,10 @@ bool VideoPlayer::init(bool useDx11) {
     mpv_set_option_string(m_mpv, "audio-pitch-correction", "yes");
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
     mpv_set_option_string(m_mpv, "video-timing-offset", "0");
-    mpv_set_option_string(m_mpv, "loop-file", "inf");
+    // 默认 loop-file=no（安全默认值）：mpv 加载新文件时将 file-local option 重置为此全局默认值。
+    // 设为 no 确保：即使 FILE_LOADED 事件处理器未及时执行，新文件也不会以 inf 循环。
+    // 文件循环模式通过 FILE_LOADED 事件和 setLoop() 显式设置 loop-file=inf。
+    mpv_set_option_string(m_mpv, "loop-file", "no");
     mpv_set_option_string(m_mpv, "audio-wait-open", "1");
 
     int err = mpv_initialize(m_mpv);
@@ -168,9 +171,9 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     int err = mpv_command(m_mpv, cmd);
     if (err < 0) { dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err)); return false; }
 
-    // loop-file 是 mpv 的 file-local option：每次加载新文件时重置为 init() 中设置的默认值(inf)。
-    // 必须在 loadfile 后重新应用当前循环设置，否则列表循环模式下新歌曲会以 loop-file=inf 播放，
-    // 导致歌曲无限循环而非触发 EOF 切换下一首。
+    // loop-file 是 mpv 的 file-local option：加载新文件时会重置为全局默认值(no)。
+    // 此处设置的 loop-file 作用于旧文件，会被新文件的加载覆盖。
+    // 真正生效的设置在 processMpvEvents 的 FILE_LOADED 事件中执行。
     const char* loopVal = m_loop ? "inf" : "no";
     mpv_set_property_string(m_mpv, "loop-file", loopVal);
 
@@ -182,13 +185,16 @@ static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
     bool& fileLoaded, bool& videoReconfigured, bool& firstFrameReady,
     bool& pendingPause, double& pendingSeek, double& duration,
     double& position, double& speed, int& frameW, int& frameH,
-    bool& hasVideo, bool& hasAudio, bool& paused, bool& eofReached) {
+    bool& hasVideo, bool& hasAudio, bool& paused, bool& eofReached,
+    bool loop) {
 
     while (mpv) {
         mpv_event* event = mpv_wait_event(mpv, 0);
         if (event->event_id == MPV_EVENT_NONE) break;
         if (event->event_id == MPV_EVENT_FILE_LOADED) {
             fileLoaded = true;
+            // 清除残留的 EOF 状态（防止上一首的 eof-reached 导致误触发切换）
+            eofReached = false;
             if (pendingPause) {
                 paused = true; int flag=1; mpv_set_property(mpv,"pause",MPV_FORMAT_FLAG,&flag); pendingPause=false;
                 dbgPrint("[视频] FILE_LOADED: 暂停播放 (pendingPause)\n");
@@ -198,6 +204,14 @@ static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 paused = false; int flag=0; mpv_set_property(mpv,"pause",MPV_FORMAT_FLAG,&flag);
                 dbgPrint("[视频] FILE_LOADED: 强制取消暂停（确保新文件开始播放）\n");
             }
+            // 关键修复：在 FILE_LOADED 时重新应用 loop-file。
+            // mpv 加载新文件时会将所有 file-local option 重置为全局默认值（init 中设为 no）。
+            // loadFile() 中在 loadfile 命令后立即设置的 loop-file 作用于旧文件，会被新文件覆盖。
+            // 必须在此事件中（文件已完全加载、选项已重置后）重新设置，
+            // 确保文件循环模式(loop=inf)正确生效，列表循环模式(loop=no)正确触发 EOF 切歌。
+            const char* loopVal = loop ? "inf" : "no";
+            mpv_set_property_string(mpv, "loop-file", loopVal);
+            dbgPrint("[视频] FILE_LOADED: 重新应用 loop-file=%s\n", loopVal);
         }
         else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
             videoReconfigured = true;
@@ -243,7 +257,8 @@ bool VideoPlayer::renderToFBO(unsigned int fbo, int w, int h) {
 
     processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured, m_firstFrameReady,
         m_pendingPause, m_pendingSeek, m_duration, m_position, m_speed,
-        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached);
+        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached,
+        m_loop);
 
     bool rendered = false;
     uint64_t flags = mpv_render_context_update(m_mpvGl);
@@ -270,7 +285,8 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
 
     processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured, m_firstFrameReady,
         m_pendingPause, m_pendingSeek, m_duration, m_position, m_speed,
-        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached);
+        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached,
+        m_loop);
 
     bool rendered = false;
     uint64_t flags = mpv_render_context_update(m_mpvGl);

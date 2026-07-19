@@ -1387,7 +1387,6 @@ void renderSettingsWindow() {
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
       configSliderInt(_("信息栏时长(ms)"), &g_config.infoBarDurationMs, 0,
                       2000);
-      configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
       configCheckbox(_("始终置顶"), &g_config.alwaysOnTop);
       configCheckbox(_("默认驻留模式"), &g_config.defaultResidentMode);
@@ -1450,6 +1449,7 @@ void renderSettingsWindow() {
         // ---- 歌词显示 ----
         ImGui::Dummy(ImVec2(0, 2));
         configCheckbox(_("音乐面板自动隐藏"), &g_config.musicPanelAutoHide);
+        configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
         configSliderInt(_("歌词字号"), &g_config.lyricsFontSize, 10, 48);
 
         // 字体Family下拉选择

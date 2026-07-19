@@ -79,7 +79,7 @@ public:
 private:
     bool m_hasVideo = false;
     bool m_hasAudio = false;
-    bool m_loop = true;
+    bool m_loop = false;
     bool m_fileChanged = false;
     bool m_fileLoaded = false;
     bool m_firstFrameReady = false;

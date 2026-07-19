@@ -166,11 +166,11 @@ struct FccConfig {
   bool windEnabled = true;      // 微风开关(默认开), 运行时按W键切换
   float windIntervalMin = 0.0f; // 微风随机间隔最小值(秒)
   float windIntervalMax = 0.1f; // 微风随机间隔最大值(秒)
-  float windForceMin = 0.1f; // 微风随机力最小值(牛顿)
-  float windForceMax = 0.3f; // 微风随机力最大值(牛顿)
+  float windForceMin = 0.0f; // 微风随机力最小值(牛顿)
+  float windForceMax = 0.1f; // 微风随机力最大值(牛顿)
   float windDuration = 0.3f;    // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
   float windDirection =
-      8.0f; // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
+      0.0f; // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
   float windWavelength =
       0.4f; // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
   float windFrequency = 0.8f; // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
@@ -181,11 +181,11 @@ struct FccConfig {
   float airwaveDuration = 0.5f;      // 声浪持续时间(秒): 力度从峰值衰减的时间常数
   float airwaveWavelength = 0.4f;    // 声浪波纹波长(米): 正弦波空间周期
   float airwaveFrequency = 2.0f;     // 声浪波纹频率(Hz): 波纹随时间移动的速度
-  float airwaveBeatMult = 20.0f;     // 节拍点力度倍率(微风力度×此值)
+  float airwaveBeatMult = 50.0f;     // 节拍点力度倍率(微风力度×此值)
   float airwaveClimaxMult = 100.0f;  // 高潮点力度倍率
   float airwaveBassMult = 500.0f;    // 重低音爆发力度倍率
   float airwaveIdleMult = 1.0f;       // 全图气动: 有线框→0, 无线框→1 (运行时自动设置)
-  float airwaveDirection = 12.0f;    // 声浪方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
+  float airwaveDirection = 11.0f;    // 声浪方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
 
   // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
   bool debug = true;

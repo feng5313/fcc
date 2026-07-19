@@ -638,7 +638,7 @@ static bool std_plugin_init(const FccHostApi* host) {
     if (host) {
         // 从配置加载参数
         bool awEnabled = host->config_get_bool ? host->config_get_bool("airwaveEnabled") : true;
-        float awBeat = host->config_get_float ? host->config_get_float("airwaveBeatMult") : 20.0f;
+        float awBeat = host->config_get_float ? host->config_get_float("airwaveBeatMult") : 50.0f;
         float awClimax = host->config_get_float ? host->config_get_float("airwaveClimaxMult") : 100.0f;
         float awBass = host->config_get_float ? host->config_get_float("airwaveBassMult") : 500.0f;
         float awIdle = host->config_get_float ? host->config_get_float("airwaveIdleMult") : 1.0f;
@@ -708,11 +708,24 @@ static bool std_plugin_init(const FccHostApi* host) {
             263 /*FCC_KEY_LEFT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x90"/*←*/);
 
         // 声浪监控面板切换: J键
+        // J键行为: 如果声浪已开→仅切换面板; 如果声浪关→开启声浪+面板
         auto airwavePanelCb = [](const char* /*actionId*/, void* /*userdata*/) {
-            s_airwavePanelOpen = !s_airwavePanelOpen;
+            bool awEn = s_hostApi && s_hostApi->config_get_bool &&
+                        s_hostApi->config_get_bool("airwaveEnabled");
+            if (!awEn) {
+                // 声浪关闭时, J键强制开启声浪+面板
+                if (s_hostApi && s_hostApi->config_set_bool)
+                    s_hostApi->config_set_bool("airwaveEnabled", true);
+                s_airwavePanelOpen = true;
+            } else {
+                // 声浪已开, J键切换面板显示/隐藏
+                s_airwavePanelOpen = !s_airwavePanelOpen;
+            }
             if (s_airwavePanelOpen)
-                s_airwavePanelJustOpened = true; // 标记: UI lambda需重置到跟随模式
-            pluginLog("[声浪] J键回调: 面板%s\n", s_airwavePanelOpen ? "打开" : "关闭");
+                s_airwavePanelJustOpened = true;
+            pluginLog("[声浪] J键回调: 声浪=%s 面板=%s\n",
+                      (s_hostApi && s_hostApi->config_get_bool && s_hostApi->config_get_bool("airwaveEnabled")) ? "开" : "关",
+                      s_airwavePanelOpen ? "打开" : "关闭");
         };
         host->keybind_register_action(
             "toggle_airwave_panel", "声浪监控面板", "音乐封面",
@@ -768,7 +781,11 @@ static bool std_plugin_init(const FccHostApi* host) {
             // 仅音乐模式下显示
             if (!s_hostApi->viewer_get_is_music || !s_hostApi->viewer_get_is_music())
                 return;
-            // J键控制开关
+            // 面板跟随声浪开关: airwaveEnabled状态决定面板可见性
+            if (s_hostApi->config_get_bool) {
+                bool awEn = s_hostApi->config_get_bool("airwaveEnabled");
+                if (!awEn) s_airwavePanelOpen = false;
+            }
             if (!s_airwavePanelOpen) return;
             if (!s_hostApi->ui_begin) return;
 
@@ -866,10 +883,7 @@ static bool std_plugin_init(const FccHostApi* host) {
                 }
                 if (s_hostApi->ui_same_line) s_hostApi->ui_same_line();
                 if (s_hostApi->ui_button("恢复默认")) {
-                    // 全图气动默认值: 有线框→0, 无线框→1
-                    bool hasCurves = s_hostApi->physics_has_curves ? s_hostApi->physics_has_curves() : false;
-                    float idleDef = hasCurves ? 0.0f : 1.0f;
-                    const float defs[] = {1.0f, 0.5f, 0.4f, 2.0f, 20.0f, 100.0f, 500.0f, idleDef, 12.0f};
+                    const float defs[] = {1.0f, 0.5f, 0.4f, 2.0f, 50.0f, 100.0f, 500.0f, 1.0f, 11.0f};
                     const char* keys[] = {"airwaveVolume","airwaveDuration","airwaveWavelength","airwaveFrequency","airwaveBeatMult","airwaveClimaxMult","airwaveBassMult","airwaveIdleMult","airwaveDirection"};
                     for (int i = 0; i < 9; i++)
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float(keys[i], defs[i]);
@@ -877,8 +891,8 @@ static bool std_plugin_init(const FccHostApi* host) {
                     airwave::g_airwave.setDuration(0.5f);
                     airwave::g_airwave.setWavelength(0.4f);
                     airwave::g_airwave.setFrequency(2.0f);
-                    airwave::g_airwave.setMultipliers(20.0f, 100.0f, 500.0f, idleDef);
-                    airwave::g_airwave.setDirection(12.0f);
+                    airwave::g_airwave.setMultipliers(50.0f, 100.0f, 500.0f, 1.0f);
+                    airwave::g_airwave.setDirection(11.0f);
                 }
 
                 if (awEnabled) {
@@ -909,7 +923,7 @@ static bool std_plugin_init(const FccHostApi* host) {
                     s_hostApi->ui_separator();
 
                     // 力度倍率设置
-                    float beatMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveBeatMult") : 20.0f;
+                    float beatMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveBeatMult") : 50.0f;
                     if (s_hostApi->ui_slider_float("节拍力度", &beatMult, 0, 100)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveBeatMult", beatMult);
                     }
@@ -921,13 +935,15 @@ static bool std_plugin_init(const FccHostApi* host) {
                     if (s_hostApi->ui_slider_float("重低音力度", &bassMult, 0, 1000)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveBassMult", bassMult);
                     }
+                    // 全图气动: 始终可调, 有线框默认0但允许用户手动改
                     float idleMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveIdleMult") : 1.0f;
                     if (s_hostApi->ui_slider_float("全图气动", &idleMult, 0, 2)) {
-                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveIdleMult", idleMult);
+                        if (s_hostApi->config_set_float)
+                            s_hostApi->config_set_float("airwaveIdleMult", idleMult);
                     }
                     airwave::g_airwave.setMultipliers(beatMult, climaxMult, bassMult, idleMult);
 
-                    float awDir = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveDirection") : 12.0f;
+                    float awDir = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveDirection") : 11.0f;
                     if (s_hostApi->ui_slider_float("方向", &awDir, 0, 12)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDirection", awDir);
                         airwave::g_airwave.setDirection(awDir);
@@ -1116,7 +1132,17 @@ static void std_plugin_update(double curTime) {
     // 仅在音乐模式下运行 (有音频播放器且当前为音乐模式)
     static std::string s_lastAirwavePath;
     static double s_lastUpdateTime = 0;
+    static bool s_prevAirwaveEnabled = false;
     if (s_hostApi && s_hostApi->viewer_get_is_music && s_hostApi->viewer_get_is_music()) {
+        // 检测airwaveEnabled变化: false→true时自动打开面板
+        if (s_hostApi->config_get_bool) {
+            bool curEn = s_hostApi->config_get_bool("airwaveEnabled");
+            if (curEn && !s_prevAirwaveEnabled) {
+                s_airwavePanelOpen = true;
+                s_airwavePanelJustOpened = true;
+            }
+            s_prevAirwaveEnabled = curEn;
+        }
         // 每帧从g_config同步参数到声浪系统（设置窗口中的修改也生效）
         if (s_hostApi->config_get_float && s_hostApi->config_get_bool) {
             airwave::g_airwave.setEnabled(s_hostApi->config_get_bool("airwaveEnabled"));
@@ -1124,11 +1150,25 @@ static void std_plugin_update(double curTime) {
             airwave::g_airwave.setDuration(s_hostApi->config_get_float("airwaveDuration"));
             airwave::g_airwave.setWavelength(s_hostApi->config_get_float("airwaveWavelength"));
             airwave::g_airwave.setFrequency(s_hostApi->config_get_float("airwaveFrequency"));
+            // 全图气动(idleMult): 每帧根据线框状态决定值
+            // 有线框→默认0, 无线框→用户配置值(若未配置默认1)
+            // 线框状态变化时写入新默认值到config
+            bool hasCurves = s_hostApi->physics_has_curves ? s_hostApi->physics_has_curves() : false;
+            float idleMult = s_hostApi->config_get_float("airwaveIdleMult");
+            static int s_prevHasCurves = -1; // -1=未初始化, 确保首次运行触发
+            int curHasCurves = hasCurves ? 1 : 0;
+            if (s_prevHasCurves == -1 || curHasCurves != s_prevHasCurves) {
+                // 首次或线框状态变化: 设置默认值
+                idleMult = hasCurves ? 0.0f : 1.0f;
+                if (s_hostApi->config_set_float)
+                    s_hostApi->config_set_float("airwaveIdleMult", idleMult);
+                s_prevHasCurves = curHasCurves;
+            }
             airwave::g_airwave.setMultipliers(
                 s_hostApi->config_get_float("airwaveBeatMult"),
                 s_hostApi->config_get_float("airwaveClimaxMult"),
                 s_hostApi->config_get_float("airwaveBassMult"),
-                s_hostApi->config_get_float("airwaveIdleMult"));
+                idleMult);
             // 声浪基础力度 = windForceMax × forceFactor (与微风系统一致)
             float windForceMax = s_hostApi->config_get_float("windForceMax");
             float forceFactor = s_hostApi->config_get_float("forceFactor");
@@ -1152,16 +1192,6 @@ static void std_plugin_update(double curTime) {
                 if (musicPath != s_lastAirwavePath) {
                     s_lastAirwavePath = musicPath;
                     airwave::g_airwave.loadMusic(musicPath);
-                    // 全图气动默认值: 有柔体线框→0, 无线框→1
-                    bool hasCurves = s_hostApi->physics_has_curves ? s_hostApi->physics_has_curves() : false;
-                    float idleDefault = hasCurves ? 0.0f : 1.0f;
-                    if (s_hostApi->config_set_float)
-                        s_hostApi->config_set_float("airwaveIdleMult", idleDefault);
-                    airwave::g_airwave.setMultipliers(
-                        s_hostApi->config_get_float("airwaveBeatMult"),
-                        s_hostApi->config_get_float("airwaveClimaxMult"),
-                        s_hostApi->config_get_float("airwaveBassMult"),
-                        idleDefault);
                 }
 
                 // 每帧更新声浪 (获取播放位置)
