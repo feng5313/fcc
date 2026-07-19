@@ -149,7 +149,6 @@ private:
 
     // ---- 成员变量 ----
     bool m_enabled = true;
-    bool m_initialized = false;
     bool m_gpuReady = false;
     bool m_pcmReady = false;
     bool m_decoding = false;

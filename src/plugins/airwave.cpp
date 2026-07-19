@@ -136,7 +136,6 @@ void AirWaveSystem::init(void* dx11Device, void* dx11Context) {
     m_context = (ID3D11DeviceContext*)dx11Context;
     if (m_device && m_context) {
         initGPU();
-        m_initialized = true;
     }
 #endif
 }
@@ -706,7 +705,6 @@ void AirWaveSystem::shutdown() {
     releaseGPU();
     m_pcmData.clear();
     m_pcmReady = false;
-    m_initialized = false;
 }
 
 void AirWaveSystem::setEnabled(bool enabled) {
