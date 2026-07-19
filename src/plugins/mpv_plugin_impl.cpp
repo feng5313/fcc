@@ -770,63 +770,81 @@ static bool std_plugin_init(const FccHostApi* host) {
             if (!s_hostApi->ui_begin) return;
 
             // ── 面板定位: 跟随图片 + 可拖拽 + 边缘吸附 ──
-            // 策略: ui_begin 用flag32(不设位置), Begin之后手动管理位置
-            //   - 未拖拽: SetWindowPos到图片边缘(跟随)
-            //   - 拖拽中: 不设位置(ImGui自由管理)
-            //   - 接近图片边缘: 吸附恢复跟随
-            static float s_freeX = -1, s_freeY = -1;
+            // 核心原理: 区分"用户拖拽面板" vs "图片移动导致跟随目标变化"
+            //   记录每帧SetWindowPos设置的坐标(lastSetX/Y), 下一帧比较面板实际位置:
+            //   - 实际位置 ≈ lastSet → 无人拖面板 → 继续跟随(即使图片在快速移动)
+            //   - 实际位置 ≠ lastSet → 用户拖了面板 → 切换自由模式
+            static float s_lastSetX = -1e9f, s_lastSetY = -1e9f;
             static bool s_userDragged = false;
 
             float imgX = 20, imgY = 100, imgW = 300, imgH = 400;
             if (s_hostApi->image_get_rect)
                 s_hostApi->image_get_rect(&imgX, &imgY, &imgW, &imgH);
-            float screenW = 1920;
+            float screenW = 1920, screenH = 1080;
             if (s_hostApi->viewer_get_screen_size) {
                 int sw, sh;
                 s_hostApi->viewer_get_screen_size(&sw, &sh);
                 screenW = (float)sw;
+                screenH = (float)sh;
             }
-            float followX = imgX + imgW + 8;
-            float followY = imgY;
-            if (followX + 300 > screenW) { followX = imgX - 308; if (followX < 4) followX = 4; }
-            if (followY < 4) followY = 4;
-            if (s_freeX < 0) { s_freeX = followX; s_freeY = followY; }
 
-            // ui_begin: flag32=不设位置, 让ImGui完全管理窗口位置
+            // ui_begin: flag32=不设位置, Begin之后手动管理
             bool panelOpen = s_hostApi->ui_begin("声浪##airwave", 0, 0, 0, 0, 2 | 8 | 32);
             if (!panelOpen) {
-                // Begin返回false时, cb_ui_begin内部已处理End
-                // 但如果是因为X关闭(p_open=false), 需要同步s_airwavePanelOpen
                 s_airwavePanelOpen = false;
                 return;
             }
-            // Begin之后: 检测拖拽 + 设置位置
-                if (s_hostApi->ui_get_window_pos) {
-                    float curWX, curWY;
-                    s_hostApi->ui_get_window_pos(&curWX, &curWY);
 
-                    if (s_userDragged) {
-                        // 自由模式: 更新位置, 检测吸附
-                        s_freeX = curWX;
-                        s_freeY = curWY;
-                        float dx = curWX - followX, dy = curWY - followY;
-                        if (dx*dx + dy*dy < 100*100)  // 吸附半径100px
-                            s_userDragged = false;
-                    }
+            // 获取面板实际宽度 (用于精确计算跟随位置)
+            float panelW = 280;
+            if (s_hostApi->ui_get_window_size) {
+                float pw, ph;
+                s_hostApi->ui_get_window_size(&pw, &ph);
+                if (pw > 50) panelW = pw;
+            }
 
-                    if (!s_userDragged) {
-                        // 跟随模式: 检测用户是否拖了标题栏
-                        if (std::abs(curWX - followX) > 5 || std::abs(curWY - followY) > 5) {
+            // 跟随位置: 图片右侧优先, 空间不足放左侧
+            float followX = imgX + imgW + 8;
+            float followY = imgY;
+            if (followX + panelW > screenW) {
+                followX = imgX - panelW - 8;
+                if (followX < 4) followX = 4;
+            }
+            if (followY < 4) followY = 4;
+            if (followY + 200 > screenH) followY = screenH - 200;
+
+            // ── 位置管理 ──
+            if (s_hostApi->ui_get_window_pos && s_hostApi->ui_set_window_pos) {
+                float curWX, curWY;
+                s_hostApi->ui_get_window_pos(&curWX, &curWY);
+
+                if (!s_userDragged) {
+                    // 跟随模式: 检测用户是否拖拽了面板标题栏
+                    // 比较 curWX vs 上次设置的跟随位置(lastSetX), 不是当前followX
+                    // → 图片移动只改变followX, 不影响curWX, 因此不会误判
+                    if (s_lastSetX > -1e8f) {
+                        float dx = curWX - s_lastSetX;
+                        float dy = curWY - s_lastSetY;
+                        if (dx * dx + dy * dy > 10 * 10)
                             s_userDragged = true;
-                            s_freeX = curWX;
-                            s_freeY = curWY;
-                        } else {
-                            // 强制跟随图片位置
-                            if (s_hostApi->ui_set_window_pos)
-                                s_hostApi->ui_set_window_pos(followX, followY);
-                        }
+                    }
+                    if (!s_userDragged) {
+                        s_hostApi->ui_set_window_pos(followX, followY);
+                        s_lastSetX = followX;
+                        s_lastSetY = followY;
+                    }
+                } else {
+                    // 自由模式: 检测面板是否被拖回图片附近 → 吸附恢复跟随
+                    float dx = curWX - followX;
+                    float dy = curWY - followY;
+                    if (dx * dx + dy * dy < 120 * 120) {
+                        s_userDragged = false;
+                        s_hostApi->ui_set_window_pos(followX, followY);
+                        s_lastSetX = followX;
+                        s_lastSetY = followY;
                     }
                 }
+            }
                 // 声浪开关
                 bool awEnabled = airwave::g_airwave.isEnabled();
                 if (s_hostApi->ui_checkbox("声浪系统 (J键开关本面板)", &awEnabled)) {
