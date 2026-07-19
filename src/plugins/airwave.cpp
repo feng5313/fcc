@@ -472,6 +472,7 @@ void AirWaveSystem::uploadPCMToGPU(const float* pcm, int64_t sampleCount) {
 void AirWaveSystem::checkPendingUpload() {
     if (!m_gpuUploadPending || !m_gpuReady) return;
     m_gpuUploadPending = false;
+    std::lock_guard<std::mutex> lock(m_pcmMutex);
     if (m_pcmFrameCount > 0 && !m_pcmData.empty()) {
         uploadPCMToGPU(m_pcmData.data(), m_pcmFrameCount);
         pluginLog("[声浪] PCM 已上传GPU\n");
