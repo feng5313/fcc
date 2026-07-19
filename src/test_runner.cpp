@@ -225,30 +225,54 @@ static const CollisionTestCfg s_colCfg[3] = {
     { 1, 340.0f, 0.70f,  0, 280, 100, 200.0f, 4.0f },
 };
 
-// 生成碰撞背景RGBA数据 (与main_dx11.cpp的测试图片一致: 黑底+白色障碍物)
-// 输出: 左上角原点, RGBA, 与shader的screenUV.y = 1.0 - uv 配合
-static std::vector<uint8_t> genCollisionBg(int w, int h) {
-    std::vector<uint8_t> rgba((size_t)w * h * 4, 0); // 全黑 alpha=0
-    auto setPx = [&](int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-        if (x < 0 || x >= w || y < 0 || y >= h) return;
-        // 左上角原点: row 0 = top
-        int idx = (y * w + x) * 4;
-        rgba[idx + 0] = r;
-        rgba[idx + 1] = g;
-        rgba[idx + 2] = b;
-        rgba[idx + 3] = a;
+// 生成碰撞背景RGBA数据, 按降采样分辨率避免大内存开销
+// 图片800x600中的障碍物按比例映射到碰撞纹理
+static std::vector<uint8_t> genCollisionBgScreen(int screenW, int screenH) {
+    // 降采样: 碰撞纹理使用1/4分辨率, 足够检测障碍物边界
+    int colW = screenW / 4, colH = screenH / 4;
+    if (colW < 200) colW = 200;
+    if (colH < 150) colH = 150;
+
+    int imgW = 800, imgH = 600;
+    float scaleX = (float)colW / imgW;
+    float scaleY = (float)colH / imgH;
+    // 图片在屏幕中等比缩放(contain), 碰撞纹理也用同样的比例
+    float screenScale = std::min((float)screenW / imgW, (float)screenH / imgH);
+    float dispW = imgW * screenScale, dispH = imgH * screenScale;
+    float offX = (screenW - dispW) * 0.5f;
+    float offY = (screenH - dispH) * 0.5f;
+    // 转换到碰撞纹理坐标 (1/4分辨率)
+    float colScaleX = (float)colW / screenW;
+    float colScaleY = (float)colH / screenH;
+
+    struct Rect { int x0, y0, x1, y1; };
+    Rect obstacles[] = {
+        {200, 250, 600, 270},  // 水平白条 (中间)
+        {100, 150, 120, 450},  // 垂直白条 (左侧)
+        {300, 400, 700, 420},  // 水平白条 (下方)
     };
-    auto fillRect = [&](int x0, int y0, int x1, int y1) {
-        for (int y = y0; y < y1; y++)
-            for (int x = x0; x < x1; x++)
-                setPx(x, y, 255, 255, 255, 255);
+    std::vector<uint8_t> rgba((size_t)colW * colH * 4, 0); // 全黑 alpha=0
+    auto fillRect = [&](float sx0, float sy0, float sx1, float sy1) {
+        int ix0 = std::max(0, (int)(sx0 * colScaleX));
+        int iy0 = std::max(0, (int)(sy0 * colScaleY));
+        int ix1 = std::min(colW, (int)(sx1 * colScaleX));
+        int iy1 = std::min(colH, (int)(sy1 * colScaleY));
+        for (int y = iy0; y < iy1; y++)
+            for (int x = ix0; x < ix1; x++) {
+                int idx = (y * colW + x) * 4; // top-down
+                rgba[idx+0] = 255; rgba[idx+1] = 255;
+                rgba[idx+2] = 255; rgba[idx+3] = 255;
+            }
     };
-    // 与main_dx11.cpp中BMP生成的障碍物完全一致 (图片坐标系: 0,0=左上)
-    fillRect(200, 250, 600, 270);   // 水平白条 (中间)
-    fillRect(100, 150, 120, 450);   // 垂直白条 (左侧)
-    fillRect(300, 400, 700, 420);   // 水平白条 (下方)
+    for (auto& obs : obstacles) {
+        fillRect(offX + obs.x0 * screenScale, offY + obs.y0 * screenScale,
+                 offX + obs.x1 * screenScale, offY + obs.y1 * screenScale);
+    }
+    dbgPrint("[测试] 碰撞背景: 碰撞纹理=%dx%d (屏幕=%dx%d的1/4)\n",
+             colW, colH, screenW, screenH);
     return rgba;
 }
+
 
 static void activateTestItem(const TestItem& item) {
     auto* demo = particles::g_particleDemo;
@@ -322,12 +346,17 @@ static void activateTestItem(const TestItem& item) {
             particles::g_particleSystem->addEmitter(e);
         }
         // 启用碰撞 + 设置风力
+        // 碰撞背景按屏幕分辨率生成 (避免昂贵的DX11 readback)
         demo->setPixelCollisionEnabled(true);
         demo->setWind(cc.windDir, cc.windStrength);
-        // 上传碰撞背景 (与测试图片中的障碍物一致)
-        // 使用图片原始尺寸 800x600
-        std::vector<uint8_t> bg = genCollisionBg(800, 600);
-        demo->setCollisionBackground(bg.data(), 800, 600);
+        {
+            auto& v = g_viewer;
+            int sw = (int)v.screenW, sh = (int)v.screenH;
+            if (sw > 0 && sh > 0) {
+                std::vector<uint8_t> bg = genCollisionBgScreen(sw, sh);
+                demo->setCollisionBackground(bg.data(), sw, sh);
+            }
+        }
         dbgPrint("[测试] 碰撞测试: type=%d 风向=%.0f 风力=%.1f 碰撞=ON\n",
                  cc.particleType, cc.windDir, cc.windStrength);
     }

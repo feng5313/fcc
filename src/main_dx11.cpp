@@ -1109,6 +1109,7 @@ int main(int argc, char **argv) {
       // 粒子系统渲染 (OpenGL FBO → 像素读回 → DX11纹理 → 全屏叠加)
       static uint32_t s_particleTex = 0;
       static int s_particleTexW = 0, s_particleTexH = 0;
+      // 碰撞背景由test_runner通过setCollisionBackground直接设置 (无需DX11 readback)
       if (particles::g_particleDemo && glParticleCtx) {
         glfwMakeContextCurrent(glParticleCtx);
         static bool s_fboFuncsInit = false;

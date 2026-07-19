@@ -602,10 +602,22 @@ void shutdownParticleDemo() {
     }
 }
 
-void ParticleDemo::setCollisionBackground(const uint8_t* rgba, int w, int h) {
-    if (!rgba || w <= 0 || h <= 0) return;
-    pendingCollisionBg_.resize((size_t)w * h * 4);
-    memcpy(pendingCollisionBg_.data(), rgba, (size_t)w * h * 4);
+void ParticleDemo::setCollisionBackground(const uint8_t* data, int w, int h, bool bgra) {
+    if (!data || w <= 0 || h <= 0) return;
+    size_t sz = (size_t)w * h * 4;
+    pendingCollisionBg_.resize(sz);
+    if (bgra) {
+        // BGRA → RGBA 转换
+        for (size_t i = 0; i < sz; i += 4) {
+            pendingCollisionBg_[i+0] = data[i+2]; // R←B
+            pendingCollisionBg_[i+1] = data[i+1]; // G
+            pendingCollisionBg_[i+2] = data[i+0]; // B←R
+            // Alpha: DX11 backbuffer格式为B8G8R8A8, alpha通常为255
+            pendingCollisionBg_[i+3] = data[i+3];
+        }
+    } else {
+        memcpy(pendingCollisionBg_.data(), data, sz);
+    }
     pendingCollisionBgW_ = w;
     pendingCollisionBgH_ = h;
     hasPendingCollisionBg_ = true;

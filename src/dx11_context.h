@@ -66,6 +66,10 @@ void dx11WaitForVBlank();
 /// 回读像素（仅测试用：staging texture）
 void dx11Readback(uint8_t* buffer, int w, int h);
 
+// 从DX11 MSAA RT直接捕获当前背景到staging buffer (不修改backbuffer, 不影响后续Present)
+// 用于粒子碰撞: 在图片渲染后、粒子渲染前调用
+void dx11CaptureBackground(uint8_t* buffer, int w, int h);
+
 /// HLSL 着色器编译辅助
 bool dx11CompileShader(const char* src, const char* entry, const char* target,
                        ID3DBlob** outBlob);

@@ -92,8 +92,10 @@ public:
 
     // === 碰撞+风力测试控制 (由test_runner调用) ===
     // 上传碰撞背景数据 (RGBA, 左上角原点), 会在renderToPixels时延迟上传到GL
-    void setCollisionBackground(const uint8_t* rgba, int w, int h);
+    // bgra=true时自动将BGRA→RGBA转换 (DX11 backbuffer格式)
+    void setCollisionBackground(const uint8_t* rgba, int w, int h, bool bgra = false);
     void setPixelCollisionEnabled(bool en) { pixelCollision_ = en; }
+    bool isPixelCollisionEnabled() const { return pixelCollision_; }
     void setWind(float direction, float strength) {
         windDirection_ = direction; windStrength_ = strength;
     }

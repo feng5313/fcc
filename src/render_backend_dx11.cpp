@@ -403,6 +403,10 @@ float4 main(PS_IN i) : SV_Target {
 void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
     if (!g_dx11.context || !g_dx11.rtv) return;
 
+    // 恢复渲染目标 (dx11CaptureBackground/dx11Readback可能解绑了RTV)
+    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+
     // 首次编译 shader
     if (!s_overlayVS) {
         ID3DBlob* vsBlob = nullptr, *psBlob = nullptr;

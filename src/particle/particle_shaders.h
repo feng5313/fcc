@@ -147,8 +147,11 @@ void main(){
     // 屏幕平面碰撞只造成阻顿: XY方向减速+向Z方向推开
     // 粒子是3D的, 障碍物是2D的, 所以粒子可以通过Z轴绕过
     if(uCollision2.w>0.5) {
+        // 粒子坐标: 原点屏幕中心, +Y向上
+        // 碰撞纹理: uploadBackground做Y翻转 → GL v=1.0=screen top, v=0=screen bottom
+        // 所以: v = pos.y/screenH + 0.5 (pos.y>0=upper screen → v>0.5 → texture top = screen top ✓)
         vec2 screenUV = (pos.xy / vec2(uCollision.w, uCollision2.x)) + 0.5;
-        screenUV.y = 1.0 - screenUV.y;
+        // 不翻转Y: uploadBackground已处理Y方向
         if(screenUV.x>=0.0 && screenUV.x<=1.0 && screenUV.y>=0.0 && screenUV.y<=1.0) {
             // 采样亮度 (RGBA→Luminance, ITU-R BT.601)
             vec2 eps = 1.0 / vec2(uCollision.w, uCollision2.x);

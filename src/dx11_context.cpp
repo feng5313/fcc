@@ -313,6 +313,31 @@ void dx11WaitForVBlank() {
     }
 }
 
+// 共用: 从staging纹理读取像素到buffer
+static void readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w, int h) {
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+        int rowBytes = w * 4;
+        for (int y = 0; y < h; y++)
+            memcpy(buffer + y * rowBytes, (uint8_t*)mapped.pData + y * mapped.RowPitch, rowBytes);
+        g_dx11.context->Unmap(staging, 0);
+    }
+}
+
+// 共用: 创建staging纹理
+static ID3D11Texture2D* createStaging(int w, int h) {
+    D3D11_TEXTURE2D_DESC sd = {};
+    sd.Width = w; sd.Height = h;
+    sd.MipLevels = 1; sd.ArraySize = 1;
+    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.SampleDesc.Count = 1;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* staging = nullptr;
+    g_dx11.device->CreateTexture2D(&sd, nullptr, &staging);
+    return staging;
+}
+
 void dx11Readback(uint8_t* buffer, int w, int h) {
     if (!buffer || !g_dx11.swapChain) return;
 
@@ -330,27 +355,64 @@ void dx11Readback(uint8_t* buffer, int w, int h) {
                                            DXGI_FORMAT_B8G8R8A8_UNORM);
     }
 
-    D3D11_TEXTURE2D_DESC sd = {};
-    sd.Width = w; sd.Height = h;
-    sd.MipLevels = 1; sd.ArraySize = 1;
-    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    sd.SampleDesc.Count = 1;
-    sd.Usage = D3D11_USAGE_STAGING;
-    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-
-    ID3D11Texture2D* staging = nullptr;
-    if (SUCCEEDED(g_dx11.device->CreateTexture2D(&sd, nullptr, &staging))) {
+    ID3D11Texture2D* staging = createStaging(w, h);
+    if (staging) {
         g_dx11.context->CopyResource(staging, backBuf);
-        D3D11_MAPPED_SUBRESOURCE mapped = {};
-        if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
-            int rowBytes = w * 4;
-            for (int y = 0; y < h; y++)
-                memcpy(buffer + y * rowBytes, (uint8_t*)mapped.pData + y * mapped.RowPitch, rowBytes);
-            g_dx11.context->Unmap(staging, 0);
-        }
+        readbackFromStaging(staging, buffer, w, h);
         staging->Release();
     }
     backBuf->Release();
+}
+
+// 从MSAA RT直接捕获背景, 不修改backbuffer (用于碰撞检测)
+// 使用缓存纹理避免每帧分配, 低频更新避免GPU stall
+void dx11CaptureBackground(uint8_t* buffer, int w, int h) {
+    if (!buffer || !g_dx11.device) return;
+
+    // 缓存纹理 (尺寸变化时重建)
+    static ID3D11Texture2D* s_resolveTex = nullptr;
+    static ID3D11Texture2D* s_stagingTex = nullptr;
+    static int s_texW = 0, s_texH = 0;
+
+    if (s_texW != w || s_texH != h) {
+        SAFE_RELEASE(s_resolveTex);
+        SAFE_RELEASE(s_stagingTex);
+        s_texW = w; s_texH = h;
+
+        D3D11_TEXTURE2D_DESC rd = {};
+        rd.Width = w; rd.Height = h;
+        rd.MipLevels = 1; rd.ArraySize = 1;
+        rd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        rd.SampleDesc.Count = 1;
+        rd.Usage = D3D11_USAGE_DEFAULT;
+        g_dx11.device->CreateTexture2D(&rd, nullptr, &s_resolveTex);
+
+        rd.Usage = D3D11_USAGE_STAGING;
+        rd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        g_dx11.device->CreateTexture2D(&rd, nullptr, &s_stagingTex);
+    }
+    if (!s_resolveTex || !s_stagingTex) return;
+
+    // 解绑RTV (resolve要求源不被绑定为RTV)
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+    // 从MSAA RT resolve到缓存纹理 (不碰backbuffer)
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+        g_dx11.context->ResolveSubresource(s_resolveTex, 0, g_dx11.msaaTex, 0,
+                                           DXGI_FORMAT_B8G8R8A8_UNORM);
+    } else {
+        ID3D11Texture2D* backBuf = nullptr;
+        g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+        if (backBuf) {
+            g_dx11.context->CopyResource(s_resolveTex, backBuf);
+            backBuf->Release();
+        }
+    }
+
+    // 复制到staging并读取
+    g_dx11.context->CopyResource(s_stagingTex, s_resolveTex);
+    readbackFromStaging(s_stagingTex, buffer, w, h);
 }
 
 bool dx11CompileShader(const char* src, const char* entry, const char* target,
