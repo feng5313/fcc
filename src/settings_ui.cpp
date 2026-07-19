@@ -369,23 +369,17 @@ static void jsonToConfig(const json &j) {
   // AirWave — 版本迁移: v1(旧默认值)→v2(新默认值)
   {
       int awVer = get("airwave", "version", 0);
+      // 先从JSON加载所有值（用户自定义值保留）
+      g_config.airwaveVolume = get("airwave", "volume", g_config.airwaveVolume);
+      g_config.airwaveBeatMult = get("airwave", "beat_mult", g_config.airwaveBeatMult);
+      g_config.airwaveClimaxMult = get("airwave", "climax_mult", g_config.airwaveClimaxMult);
+      g_config.airwaveBassMult = get("airwave", "bass_mult", g_config.airwaveBassMult);
+      // v1→v2: 恰好等于旧默认值的, 替换为新默认值
       if (awVer < 2) {
-          // v1→v2: 旧默认值被新默认值覆盖
-          // 用户自定义值(与旧默认不同)保留
-          float oldVol = get("airwave", "volume", -1.0f);
-          float oldBeat = get("airwave", "beat_mult", -1.0f);
-          float oldClimax = get("airwave", "climax_mult", -1.0f);
-          float oldBass = get("airwave", "bass_mult", -1.0f);
-          if (oldVol == 0.2f)   g_config.airwaveVolume = 1.0f;
-          if (oldBeat == 10.0f) g_config.airwaveBeatMult = 20.0f;
-          if (oldClimax == 50.0f) g_config.airwaveClimaxMult = 100.0f;
-          if (oldBass == 200.0f) g_config.airwaveBassMult = 500.0f;
-      } else {
-          // v2+: 正常加载
-          g_config.airwaveVolume = get("airwave", "volume", g_config.airwaveVolume);
-          g_config.airwaveBeatMult = get("airwave", "beat_mult", g_config.airwaveBeatMult);
-          g_config.airwaveClimaxMult = get("airwave", "climax_mult", g_config.airwaveClimaxMult);
-          g_config.airwaveBassMult = get("airwave", "bass_mult", g_config.airwaveBassMult);
+          if (g_config.airwaveVolume == 0.2f)   g_config.airwaveVolume = 1.0f;
+          if (g_config.airwaveBeatMult == 10.0f) g_config.airwaveBeatMult = 20.0f;
+          if (g_config.airwaveClimaxMult == 50.0f) g_config.airwaveClimaxMult = 100.0f;
+          if (g_config.airwaveBassMult == 200.0f) g_config.airwaveBassMult = 500.0f;
       }
   }
   g_config.airwaveEnabled = get("airwave", "enabled", g_config.airwaveEnabled);
