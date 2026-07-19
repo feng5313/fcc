@@ -119,7 +119,7 @@ void ParticleDemo::applyPreset() {
         e.type = ParticleType::Leaf; e.shape = EmitterShape::Box;
         e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
         e.sizeX = sw; e.sizeY = sh * 0.1f; e.sizeZ = 200;
-        e.emitRate = particleCount_ / 10.0f;
+        e.emitRate = particleCount_ / 3.0f;
         e.maxParticles = particleCount_;
         e.dirY = -1.0f; e.colorHue = 30.0f;
         e.colorSaturation = 0.8f; e.colorLightness = 0.4f;
@@ -131,7 +131,7 @@ void ParticleDemo::applyPreset() {
         e.type = ParticleType::Petal; e.shape = EmitterShape::Box;
         e.posX = offX; e.posY = offY + sh * 0.4f; e.posZ = 0;
         e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
-        e.emitRate = particleCount_ / 8.0f;
+        e.emitRate = particleCount_ / 3.0f;
         e.maxParticles = particleCount_;
         e.dirY = -1.0f; e.colorHue = 340.0f;
         e.colorSaturation = 0.7f; e.colorLightness = 0.7f;

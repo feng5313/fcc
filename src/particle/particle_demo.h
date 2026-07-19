@@ -107,7 +107,7 @@ private:
     float windStrength_ = 0.5f;
     float windDirection_ = 0.0f; // 度
     float turbulence_ = 0.5f;
-    int particleCount_ = 2000;
+    int particleCount_ = 5000;
     bool showUI_ = false;
     bool panelJustOpened_ = false;    // 面板刚打开, 需重置拖拽状态
     bool pixelCollision_ = false; // DX11模式下默认关闭（FBO无背景内容可捕获）
