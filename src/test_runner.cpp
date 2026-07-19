@@ -168,7 +168,7 @@ void runAutoTest(double curTime) {
         }
         s_testFrame++;
 
-        if (waitTime < 3.0) return;
+        if (waitTime < 5.0) return;
 
         dbgPrint("[测试] 发射完成, 开始像素分析...\n");
         s_testFrame = 0;

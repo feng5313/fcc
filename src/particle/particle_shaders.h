@@ -60,23 +60,23 @@ void main(){
     float roll=p.rotation.x, pitch=p.rotation.y;
     float rollVel=p.rotation.w, pitchVel=p.angVel.x, yawVel=p.angVel.w;
 
-    // 类型物理参数
-    float gravity=9.8,drag=0.5,windFactor=1.0,buoyancy=0.0,turbFactor=1.0;
+    // 类型物理参数 (pixels/s², 适配4K屏幕)
+    float gravity=490.0,drag=0.5,windFactor=1.0,buoyancy=0.0,turbFactor=1.0;
     switch(type){
-        case 0:gravity=2.0;drag=0.15;windFactor=2.5;turbFactor=1.5;break; //Leaf
-        case 1:gravity=1.2;drag=0.10;windFactor=3.5;turbFactor=2.5;break; //Petal
-        case 2:gravity=0.3;drag=0.08;windFactor=5.0;turbFactor=3.0;break; //Dandelion
-        case 3:gravity=3.0;drag=0.25;windFactor=2.0;turbFactor=1.0;break; //Paper
-        case 4:gravity=5.0;drag=0.3;windFactor=0.5;turbFactor=0.5;break;  //Spark
-        case 5:gravity=0.0;drag=0.5;windFactor=0.3;turbFactor=2.0;break;  //Firefly
-        case 6:gravity=1.0;drag=0.12;windFactor=1.5;turbFactor=1.2;break; //Snow
-        case 7:gravity=15.0;drag=0.05;windFactor=0.5;turbFactor=0.2;break;//Rain
-        case 8:gravity=20.0;drag=0.1;windFactor=0.3;turbFactor=0.3;break; //Hail
-        case 9:gravity=0.0;drag=0.0;windFactor=0.0;turbFactor=0.0;break;  //Lightning
-        case 10:gravity=-3.0;drag=0.5;windFactor=1.0;buoyancy=3.0;turbFactor=2.5;break;//Fire
-        case 11:gravity=-1.0;drag=0.8;windFactor=1.5;buoyancy=2.0;turbFactor=2.0;break;//Steam
-        case 12:gravity=-0.5;drag=0.7;windFactor=2.0;buoyancy=1.5;turbFactor=1.5;break;//Smoke
-        case 13:gravity=5.0;drag=0.3;windFactor=0.5;turbFactor=0.5;break; //Firework
+        case 0:gravity=500.0;drag=1.0;windFactor=2.5;turbFactor=1.5;break;   //Leaf: ~300px/s终端速度
+        case 1:gravity=300.0;drag=1.2;windFactor=3.5;turbFactor=2.5;break;    //Petal: 轻柔飘落
+        case 2:gravity=80.0;drag=2.0;windFactor=5.0;turbFactor=3.0;break;     //Dandelion: 极轻
+        case 3:gravity=800.0;drag=0.8;windFactor=2.0;turbFactor=1.0;break;   //Paper: 较重翻滚
+        case 4:gravity=1200.0;drag=0.3;windFactor=0.5;turbFactor=0.5;break;   //Spark: 快速飞溅
+        case 5:gravity=0.0;drag=0.5;windFactor=0.3;turbFactor=2.0;break;      //Firefly: 悬浮
+        case 6:gravity=250.0;drag=0.6;windFactor=1.5;turbFactor=1.2;break;   //Snow: 缓慢
+        case 7:gravity=3000.0;drag=0.05;windFactor=0.5;turbFactor=0.2;break;  //Rain: 极快
+        case 8:gravity=4000.0;drag=0.1;windFactor=0.3;turbFactor=0.3;break;   //Hail: 暴力下落
+        case 9:gravity=0.0;drag=0.0;windFactor=0.0;turbFactor=0.0;break;      //Lightning
+        case 10:gravity=-800.0;drag=0.5;windFactor=1.0;buoyancy=800.0;turbFactor=2.5;break; //Fire: 上升
+        case 11:gravity=-300.0;drag=0.8;windFactor=1.5;buoyancy=500.0;turbFactor=2.0;break;  //Steam
+        case 12:gravity=-150.0;drag=0.7;windFactor=2.0;buoyancy=400.0;turbFactor=1.5;break;  //Smoke
+        case 13:gravity=1200.0;drag=0.3;windFactor=0.5;turbFactor=0.5;break;  //Firework
     }
 
     float speed=length(vel);
