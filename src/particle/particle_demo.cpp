@@ -537,9 +537,6 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
 
 #ifdef FCC_USE_DX11
     // DX11模式: 使用独立GL上下文的FBO
-    if (!ensureFBO(w, h)) return false;
-    // DX11空壳ensureFBO只分配pixelBuffer，没有实际GL FBO
-    // 需要用GL函数直接操作
     #ifndef GL_FRAMEBUFFER
     #define GL_FRAMEBUFFER          0x8D40
     #endif
@@ -549,20 +546,23 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     #ifndef GL_FRAMEBUFFER_COMPLETE
     #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
     #endif
-    // 动态加载GL函数
-    static unsigned int s_fbo = 0, s_fboTex = 0;
-    static int s_fboW = 0, s_fboH = 0;
     typedef void (*GLGenFramebuffersProc)(int, unsigned int*);
+    typedef void (*GLDeleteFramebuffersProc)(int, const unsigned int*);
     typedef void (*GLBindFramebufferProc)(unsigned int, unsigned int);
     typedef void (*GLFramebufferTexture2DProc)(unsigned int, unsigned int, unsigned int, unsigned int, int);
     static GLGenFramebuffersProc pGenFBO = (GLGenFramebuffersProc)glfwGetProcAddress("glGenFramebuffers");
+    static GLDeleteFramebuffersProc pDelFBO = (GLDeleteFramebuffersProc)glfwGetProcAddress("glDeleteFramebuffers");
     static GLBindFramebufferProc pBindFBO = (GLBindFramebufferProc)glfwGetProcAddress("glBindFramebuffer");
     static GLFramebufferTexture2DProc pFBOTexture = (GLFramebufferTexture2DProc)glfwGetProcAddress("glFramebufferTexture2D");
-    if (!pGenFBO || !pBindFBO) return false;
+    if (!pGenFBO || !pBindFBO || !pFBOTexture) return false;
 
+    static unsigned int s_fbo = 0, s_fboTex = 0;
+    static int s_fboW = 0, s_fboH = 0;
+
+    // 尺寸变化时重建FBO
     if (s_fboW != w || s_fboH != h) {
         if (s_fboTex) { glDeleteTextures(1, &s_fboTex); s_fboTex = 0; }
-        if (s_fbo) { pGenFBO(1, &s_fbo); } // 不对, 应该删除再创建
+        if (s_fbo && pDelFBO) { pDelFBO(1, &s_fbo); s_fbo = 0; }
     }
     if (!s_fbo) {
         pGenFBO(1, &s_fbo);
