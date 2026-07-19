@@ -680,10 +680,19 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     // 确保compute shader写入对vertex shader可见
     myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
+    // 诊断: 检查GL错误 + 验证纹理
+    static int s_renderDiagCounter = 0;
+    s_renderDiagCounter++;
+    bool doDiag = (s_renderDiagCounter % 120 == 1);
+
+    if (doDiag) {
+        GLenum err = glGetError(); // 清除之前的错误
+        dbgPrint("[particle_render] diag start: texAtlas=%d screenW=%d screenH=%d maxP=%d\n",
+                 textureAtlas, screenW_, screenH_, maxParticles_);
+    }
+
     GLint loc;
     glEnable(GL_BLEND);
-    // 使用预乘alpha混合: FS输出预乘后的RGB + coverage alpha
-    // FBO累积正确的预乘结果, 供DX11 overlay直接使用
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_DEPTH_TEST);
 
@@ -735,6 +744,23 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     myBindVertexArray(gpu_->dummyVAO);
     myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
     myBindVertexArray(0);
+
+    if (doDiag) {
+        GLenum err = glGetError();
+        GLint samples[1] = {0};
+        // 回读一个粒子看是否有life>0
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+        float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+        if (ptr) {
+            int alive = 0;
+            for (int i = 0; i < maxParticles_ && i < 200; i++) {
+                if (ptr[i*20+7] > 0.0f) alive++;
+            }
+            dbgPrint("[particle_render] glErr=0x%x alive200=%d/%d\n", err, alive, maxParticles_);
+            myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+        }
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
 
     glDisable(GL_BLEND);
     glUseProgram(0);

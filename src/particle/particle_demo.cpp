@@ -552,7 +552,7 @@ void ParticleDemo::renderUI() {
     panelBottom_ = finalPos.y + finalSize.y;
     panelRectValid_ = true;
 
-
+    ImGui::End();
 }
 
 bool initParticleDemo(int screenW, int screenH) {
