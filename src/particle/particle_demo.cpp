@@ -95,14 +95,30 @@ void ParticleDemo::applyPreset() {
     env.windBaseY = sinf(windRad) * windStrength_ * 0.3f;
     env.windBaseZ = sinf(windRad) * windStrength_ * 0.5f;
 
+    // ImageArea模式: 发射器位置/大小基于图片区域而非全屏
     float sw = (float)screenW_, sh = (float)screenH_;
+    float offX = 0.0f, offY = 0.0f; // 发射器中心偏移(世界坐标)
+    if (scope_ == Scope::ImageArea) {
+        float scopeL, scopeT, scopeR, scopeB;
+        getScopeRect(scopeL, scopeT, scopeR, scopeB);
+        float imgW = scopeR - scopeL, imgH = scopeB - scopeT;
+        // 图片中心在屏幕坐标系中的位置
+        float imgCx = (scopeL + scopeR) * 0.5f;
+        float imgCy = (scopeT + scopeB) * 0.5f;
+        // 转为世界坐标(屏幕中心为原点, Y轴翻转: 世界Y向上=屏幕Y向下)
+        float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
+        offX = imgCx - wcx;
+        offY = wcy - imgCy; // Y翻转
+        sw = imgW;
+        sh = imgH;
+    }
 
     switch (currentPreset_) {
     case PresetEffect::AutumnLeaves: {
         EmitterConfig e;
         e.type = ParticleType::Leaf; e.shape = EmitterShape::Box;
-        e.posX = 0; e.posY = sh * 0.5f; e.posZ = 0;
-        e.sizeX = sw; e.sizeY = 50; e.sizeZ = 200;
+        e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
+        e.sizeX = sw; e.sizeY = sh * 0.1f; e.sizeZ = 200;
         e.emitRate = particleCount_ / 10.0f;
         e.maxParticles = particleCount_;
         e.dirY = -1.0f; e.colorHue = 30.0f;
@@ -113,8 +129,8 @@ void ParticleDemo::applyPreset() {
     case PresetEffect::CherryBlossom: {
         EmitterConfig e;
         e.type = ParticleType::Petal; e.shape = EmitterShape::Box;
-        e.posX = 0; e.posY = sh * 0.4f; e.posZ = 0;
-        e.sizeX = sw; e.sizeY = 100; e.sizeZ = 200;
+        e.posX = offX; e.posY = offY + sh * 0.4f; e.posZ = 0;
+        e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
         e.emitRate = particleCount_ / 8.0f;
         e.maxParticles = particleCount_;
         e.dirY = -1.0f; e.colorHue = 340.0f;
@@ -125,7 +141,7 @@ void ParticleDemo::applyPreset() {
     case PresetEffect::Snowfall: {
         EmitterConfig e;
         e.type = ParticleType::Snow; e.shape = EmitterShape::Box;
-        e.posX = 0; e.posY = sh * 0.5f; e.posZ = 0;
+        e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
         e.sizeX = sw + 200; e.sizeY = 50; e.sizeZ = 300;
         e.emitRate = particleCount_ / 5.0f;
         e.maxParticles = particleCount_; e.dirY = -1.0f;
@@ -135,7 +151,7 @@ void ParticleDemo::applyPreset() {
     case PresetEffect::Rainstorm: {
         EmitterConfig e;
         e.type = ParticleType::Rain; e.shape = EmitterShape::Box;
-        e.posX = 0; e.posY = sh * 0.5f; e.posZ = 0;
+        e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
         e.sizeX = sw + 400; e.sizeY = 50; e.sizeZ = 300;
         e.emitRate = particleCount_ * 2.0f;
         e.maxParticles = particleCount_ * 3;
@@ -146,7 +162,7 @@ void ParticleDemo::applyPreset() {
     case PresetEffect::Campfire: {
         EmitterConfig fire; fire.type = ParticleType::Fire;
         fire.shape = EmitterShape::Disk;
-        fire.posX = 0; fire.posY = -sh * 0.2f; fire.posZ = 0;
+        fire.posX = offX; fire.posY = offY - sh * 0.2f; fire.posZ = 0;
         fire.sizeX = 60; fire.sizeY = 60; fire.sizeZ = 60;
         fire.emitRate = 200; fire.maxParticles = 1000;
         fire.dirY = 1.0f; fire.sizeOverride = 25;
@@ -154,7 +170,7 @@ void ParticleDemo::applyPreset() {
 
         EmitterConfig spark; spark.type = ParticleType::Spark;
         spark.shape = EmitterShape::Disk;
-        spark.posX = 0; spark.posY = -sh * 0.15f; spark.posZ = 0;
+        spark.posX = offX; spark.posY = offY - sh * 0.15f; spark.posZ = 0;
         spark.sizeX = 30; spark.sizeY = 30; spark.sizeZ = 30;
         spark.emitRate = 30; spark.maxParticles = 300;
         spark.dirY = 1.0f; spark.coneAngle = 30;
@@ -162,7 +178,7 @@ void ParticleDemo::applyPreset() {
 
         EmitterConfig smoke; smoke.type = ParticleType::Smoke;
         smoke.shape = EmitterShape::Disk;
-        smoke.posX = 0; smoke.posY = -sh * 0.1f; smoke.posZ = 0;
+        smoke.posX = offX; smoke.posY = offY - sh * 0.1f; smoke.posZ = 0;
         smoke.sizeX = 50; smoke.sizeY = 50; smoke.sizeZ = 50;
         smoke.emitRate = 15; smoke.maxParticles = 200; smoke.dirY = 1.0f;
         emitterIds_.push_back(g_particleSystem->addEmitter(smoke));
@@ -173,8 +189,8 @@ void ParticleDemo::applyPreset() {
             EmitterConfig e; e.type = ParticleType::Firework;
             e.shape = EmitterShape::Sphere;
             float angle = i * 2.094f;
-            e.posX = cosf(angle) * sw * 0.25f;
-            e.posY = sinf(angle) * sh * 0.15f + sh * 0.1f;
+            e.posX = offX + cosf(angle) * sw * 0.25f;
+            e.posY = offY + sinf(angle) * sh * 0.15f + sh * 0.1f;
             e.posZ = 0; e.sizeX = e.sizeY = e.sizeZ = 10;
             e.emitRate = 10; e.maxParticles = particleCount_ / 3;
             e.dirX = 0; e.dirY = 1; e.dirZ = 0; e.coneAngle = 45;
@@ -186,7 +202,7 @@ void ParticleDemo::applyPreset() {
     case PresetEffect::Fireflies: {
         EmitterConfig e; e.type = ParticleType::Firefly;
         e.shape = EmitterShape::Box;
-        e.posX = 0; e.posY = 0; e.posZ = 0;
+        e.posX = offX; e.posY = offY; e.posZ = 0;
         e.sizeX = sw * 0.8f; e.sizeY = sh * 0.6f; e.sizeZ = 200;
         e.emitRate = particleCount_ / 30.0f; e.maxParticles = particleCount_;
         e.colorHue = 60.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.7f;
@@ -196,7 +212,7 @@ void ParticleDemo::applyPreset() {
     case PresetEffect::SteamEffect: {
         EmitterConfig e; e.type = ParticleType::Steam;
         e.shape = EmitterShape::Disk;
-        e.posX = 0; e.posY = -sh * 0.3f; e.posZ = 0;
+        e.posX = offX; e.posY = offY - sh * 0.3f; e.posZ = 0;
         e.sizeX = 80; e.sizeY = 80; e.sizeZ = 80;
         e.emitRate = 50; e.maxParticles = 500; e.dirY = 1.0f;
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
@@ -205,7 +221,7 @@ void ParticleDemo::applyPreset() {
     case PresetEffect::DandelionField: {
         EmitterConfig e; e.type = ParticleType::Dandelion;
         e.shape = EmitterShape::Box;
-        e.posX = 0; e.posY = 0; e.posZ = 0;
+        e.posX = offX; e.posY = offY; e.posZ = 0;
         e.sizeX = sw; e.sizeY = sh; e.sizeZ = 200;
         e.emitRate = particleCount_ / 20.0f; e.maxParticles = particleCount_;
         e.colorHue = 60.0f; e.colorSaturation = 0.3f; e.colorLightness = 0.9f;

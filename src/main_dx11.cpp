@@ -381,7 +381,7 @@ int main(int argc, char **argv) {
       {
         FILE* fp = fopen(pathArg.c_str(), "wb");
         if (fp) {
-          int w = 256, h = 256;
+          int w = 800, h = 600;
           int rowSize = ((w * 3 + 3) / 4) * 4;
           uint8_t hdr[54] = {};
           hdr[0]='B'; hdr[1]='M';

@@ -79,6 +79,7 @@ public:
     // 粒子显示范围模式
     enum class Scope { FullScreen = 0, ImageArea = 1 };
     Scope getScope() const { return scope_; }
+    void setScope(Scope s) { scope_ = s; }
     // 获取当前显示范围（屏幕坐标系：左、上、右、下）
     // FullScreen: 整个屏幕; ImageArea: 当前图片的AABB
     void getScopeRect(float& left, float& top, float& right, float& bottom) const;

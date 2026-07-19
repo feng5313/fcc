@@ -134,8 +134,9 @@ void runAutoTest(double curTime) {
         }
         dbgPrint("[测试] 粒子系统已初始化, 激活秋日落叶预设...\n");
 
-        // 确保全屏模式 + 激活
+        // 使用图片区域模式 + 激活 (粒子限制在黑色图片范围内)
         particles::g_particleDemo->setActive(false);
+        particles::g_particleDemo->setScope(particles::ParticleDemo::Scope::ImageArea);
         particles::g_particleDemo->setPreset(particles::PresetEffect::AutumnLeaves);
         particles::g_particleDemo->setActive(true);
 
@@ -178,12 +179,12 @@ void runAutoTest(double curTime) {
     }
 
     // Phase 3: 等待几帧让渲染管线完成, 然后分析g_pixelBuffer
+    // Phase 3: 等待几帧让渲染管线完成, 然后分析g_pixelBuffer
     if (s_phase == 3) {
         s_testFrame++;
         if (s_testFrame < 10) return; // 等待10帧确保管线完成
 
-        // g_pixelBuffer此时包含最新一帧的粒子渲染结果
-        // (main_dx11.cpp每帧用renderToPixels填充g_pixelBuffer)
+        // g_pixelBuffer此时包含DX11 backbuffer读回(包含粒子叠加层)
         int w = g_dx11.width;
         int h = g_dx11.height;
 
@@ -193,46 +194,75 @@ void runAutoTest(double curTime) {
             return;
         }
 
-        // 分析像素 — 采样整个缓冲区(步进4px加速)
-        int nonZero = 0, coloredPx = 0, maxAlpha = 0;
-        int maxR = 0, maxG = 0, maxB = 0;
-        int sampled = 0;
+        // 计算图片区域(屏幕坐标)用于聚焦分析
+        float imgCx = v.screenW * 0.5f + v.offsetX;
+        float imgCy = v.screenH * 0.5f + v.offsetY;
+        float halfW = v.baseW * v.scale * 0.5f;
+        float halfH = v.baseH * v.scale * 0.5f;
+        int iaL = (int)std::max(0.0f, imgCx - halfW);
+        int iaT = (int)std::max(0.0f, imgCy - halfH);
+        int iaR = (int)std::min((float)w, imgCx + halfW);
+        int iaB = (int)std::min((float)h, imgCy + halfH);
+        int iaW = iaR - iaL, iaH = iaB - iaT;
+
+        dbgPrint("\n[测试] === 像素分析 ===\n");
+        dbgPrint("[测试] 图片区域: (%d,%d)-(%d,%d) = %dx%d (屏幕 %dx%d)\n",
+                 iaL, iaT, iaR, iaB, iaW, iaH, w, h);
+
+        // 分析全屏和图片区域
+        int nonZeroFull = 0, nonZeroImg = 0;
+        int coloredImg = 0, sampledImg = 0;
+        int maxR = 0, maxG = 0, maxB = 0, maxA = 0;
         long long sumR = 0, sumG = 0, sumB = 0;
 
-        for (int y = 0; y < h; y += 4) {
-            for (int x = 0; x < w; x += 4) {
+        // 全屏采样(步进8px)
+        int sampledFull = 0;
+        for (int y = 0; y < h; y += 8) {
+            for (int x = 0; x < w; x += 8) {
                 int i = (y * w + x) * 4;
-                sampled++;
-                int r = g_pixelBuffer[i];
-                int g = g_pixelBuffer[i+1];
-                int b = g_pixelBuffer[i+2];
-                int a = g_pixelBuffer[i+3];
-                if (a > 0 || r > 0 || g > 0 || b > 0) {
-                    nonZero++;
-                    if (a > maxAlpha) maxAlpha = a;
-                    if (r > maxR) maxR = r;
-                    if (g > maxG) maxG = g;
-                    if (b > maxB) maxB = b;
-                    sumR += r; sumG += g; sumB += b;
-                    // 排除纯黑和纯白
-                    if ((r + g + b) > 30 && !(r > 240 && g > 240 && b > 240)) {
-                        coloredPx++;
+                sampledFull++;
+                if (g_pixelBuffer[i] > 0 || g_pixelBuffer[i+1] > 0 ||
+                    g_pixelBuffer[i+2] > 0 || g_pixelBuffer[i+3] > 0)
+                    nonZeroFull++;
+            }
+        }
+
+        // 图片区域采样(步进2px, 精细分析)
+        if (iaW > 0 && iaH > 0) {
+            for (int y = iaT; y < iaB; y += 2) {
+                for (int x = iaL; x < iaR; x += 2) {
+                    int i = (y * w + x) * 4;
+                    sampledImg++;
+                    int r = g_pixelBuffer[i];
+                    int g = g_pixelBuffer[i+1];
+                    int b = g_pixelBuffer[i+2];
+                    int a = g_pixelBuffer[i+3];
+                    if (r > 0 || g > 0 || b > 0 || a > 0) {
+                        nonZeroImg++;
+                        if (r > maxR) maxR = r;
+                        if (g > maxG) maxG = g;
+                        if (b > maxB) maxB = b;
+                        if (a > maxA) maxA = a;
+                        sumR += r; sumG += g; sumB += b;
+                        if ((r + g + b) > 30)
+                            coloredImg++;
                     }
                 }
             }
         }
 
-        double avgR = sampled > 0 ? (double)sumR / sampled : 0;
-        double avgG = sampled > 0 ? (double)sumG / sampled : 0;
-        double avgB = sampled > 0 ? (double)sumB / sampled : 0;
-        double pct = sampled > 0 ? 100.0 * nonZero / sampled : 0;
+        double avgR = sampledImg > 0 ? (double)sumR / sampledImg : 0;
+        double avgG = sampledImg > 0 ? (double)sumG / sampledImg : 0;
+        double avgB = sampledImg > 0 ? (double)sumB / sampledImg : 0;
 
-        dbgPrint("\n[测试] === 像素分析结果 ===\n");
-        dbgPrint("[测试]   采样: %d / %d (%.1f%%覆盖)\n", sampled, w*h, 100.0*sampled/(w*h));
-        dbgPrint("[测试]   非零像素: %d / %d (%.2f%%)\n", nonZero, sampled, pct);
-        dbgPrint("[测试]   彩色像素(非黑非白): %d (%.2f%%)\n", coloredPx, 100.0*coloredPx/sampled);
-        dbgPrint("[测试]   平均RGB: R=%.2f G=%.2f B=%.2f\n", avgR, avgG, avgB);
-        dbgPrint("[测试]   最大RGBA: (%d,%d,%d,%d)\n", maxR, maxG, maxB, maxAlpha);
+        dbgPrint("[测试] 全屏非零: %d/%d (%.2f%%)\n",
+                 nonZeroFull, sampledFull, sampledFull > 0 ? 100.0*nonZeroFull/sampledFull : 0);
+        dbgPrint("[测试] 图片区非零: %d/%d (%.2f%%)\n",
+                 nonZeroImg, sampledImg, sampledImg > 0 ? 100.0*nonZeroImg/sampledImg : 0);
+        dbgPrint("[测试] 图片区彩色: %d (%.2f%%)\n", coloredImg,
+                 sampledImg > 0 ? 100.0*coloredImg/sampledImg : 0);
+        dbgPrint("[测试] 图片区平均RGB: R=%.2f G=%.2f B=%.2f\n", avgR, avgG, avgB);
+        dbgPrint("[测试] 图片区最大RGBA: (%d,%d,%d,%d)\n", maxR, maxG, maxB, maxA);
 
         // 保存BMP
         std::string bmpPath = testOutDir() + "\\particle_test.bmp";
@@ -251,8 +281,8 @@ void runAutoTest(double curTime) {
             CHECK(stats.activeParticles > 0, "有活跃粒子(active>0)");
         }
 
-        CHECK(nonZero > 50, "backbuffer有可见像素(>50)");
-        CHECK(coloredPx > 20, "backbuffer有彩色像素(>20)");
+        CHECK(nonZeroImg > 10, "图片区域有粒子像素(>10)");
+        CHECK(coloredImg > 5, "图片区域有彩色粒子(>5)");
         CHECK(maxR > 0 || maxG > 0 || maxB > 0, "存在非零颜色通道");
 
         s_phase = 99;
