@@ -408,11 +408,9 @@ Texture generatePetal(const PetalParams& p) {
             float edgeDark = clamp01(sdf * 5.0f);
             light *= 0.6f + 0.4f * edgeDark;
 
-            // === 半透明感(花瓣特有) ===
-            float translucency = 0.85f + n1 * 0.1f;
-
+            // 花瓣是实物, 不应过度半透明
             Color c = hsl2rgb(hue, sat, clamp01(light));
-            c.a = aa * translucency;
+            c.a = aa;
             packRGBA(t.pixel(x, y), c);
         }
     }
