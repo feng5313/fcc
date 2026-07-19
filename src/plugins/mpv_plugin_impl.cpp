@@ -26,6 +26,7 @@ static bool s_coverOverrideActive = false;
 static bool s_coverForceNone = false;
 static const FccHostApi* s_hostApi = nullptr;
 static bool s_airwavePanelOpen = false; // J键切换声浪监控面板
+static bool s_airwavePanelJustOpened = false; // J键打开时标记, 通知UI lambda重置位置到跟随模式
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
 void pluginLog(const char* fmt, ...) {
@@ -709,6 +710,8 @@ static bool std_plugin_init(const FccHostApi* host) {
         // 声浪监控面板切换: J键
         auto airwavePanelCb = [](const char* /*actionId*/, void* /*userdata*/) {
             s_airwavePanelOpen = !s_airwavePanelOpen;
+            if (s_airwavePanelOpen)
+                s_airwavePanelJustOpened = true; // 标记: UI lambda需重置到跟随模式
             pluginLog("[声浪] J键回调: 面板%s\n", s_airwavePanelOpen ? "打开" : "关闭");
         };
         host->keybind_register_action(
@@ -776,6 +779,14 @@ static bool std_plugin_init(const FccHostApi* host) {
             //   - 实际位置 ≠ lastSet → 用户拖了面板 → 切换自由模式
             static float s_lastSetX = -1e9f, s_lastSetY = -1e9f;
             static bool s_userDragged = false;
+
+            // J键刚打开: 重置到跟随模式 (面板初始位置在图片右侧)
+            if (s_airwavePanelJustOpened) {
+                s_airwavePanelJustOpened = false;
+                s_userDragged = false;
+                s_lastSetX = -1e9f;
+                s_lastSetY = -1e9f;
+            }
 
             float imgX = 20, imgY = 100, imgW = 300, imgH = 400;
             if (s_hostApi->image_get_rect)
