@@ -101,7 +101,7 @@ private:
     float turbulence_ = 0.5f;
     int particleCount_ = 2000;
     bool showUI_ = false;
-    bool pixelCollision_ = true;
+    bool pixelCollision_ = false; // DX11模式下默认关闭（FBO无背景内容可捕获）
     Scope scope_ = Scope::FullScreen; // 粒子显示范围：全屏 or 图片区域
     bool followImage_ = true;          // 面板跟随图片
 

@@ -252,7 +252,10 @@ void ParticleDemo::getScopeRect(float& left, float& top, float& right, float& bo
 void ParticleDemo::updateAndRender(float dt) {
     if (!active_ || !g_particleSystem) return;
 
-    // 像素碰撞: 从FBO捕获背景 (渲染前FBO是空的,碰撞实际在第二帧生效)
+    // 像素碰撞: 从FBO捕获背景
+    // 注意: DX11模式下粒子FBO刚被clear为透明, 无背景内容可捕获
+    //       captureFromFBO仅在有实际背景内容时有效
+    //       当前架构下pixelCollision_默认false(DX11模式)
     if (pixelCollision_ && g_collisionSystem && collisionFBO_) {
         g_collisionSystem->captureFromFBO(collisionFBO_, collisionFBOW_, collisionFBOH_);
         g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
@@ -569,7 +572,7 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
         pGenFBO(1, &s_fbo);
         glGenTextures(1, &s_fboTex);
         glBindTexture(GL_TEXTURE_2D, s_fboTex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr); // GL_RGBA8
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         pBindFBO(GL_FRAMEBUFFER, s_fbo);
@@ -586,9 +589,7 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     setCollisionFBO(s_fbo, w, h);
     updateAndRender(dt);
 
-    // captureFromFBO可能解绑了READ_FRAMEBUFFER, 重新绑定确保后续操作正确
     pBindFBO(GL_FRAMEBUFFER, s_fbo);
-
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer); // GL_RGBA
     pBindFBO(GL_FRAMEBUFFER, 0);

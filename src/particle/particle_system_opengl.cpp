@@ -120,6 +120,9 @@ static PFN_UNIFORM4FV       myUniform4fv = nullptr;
 #ifndef GL_TEXTURE_UPDATE_BARRIER_BIT
 #define GL_TEXTURE_UPDATE_BARRIER_BIT 0x0100
 #endif
+#ifndef GL_DYNAMIC_READ
+#define GL_DYNAMIC_READ 0x88E9
+#endif
 #ifndef GL_STATIC_DRAW
 #define GL_STATIC_DRAW 0x88E4
 #endif
@@ -168,14 +171,10 @@ static bool loadGLFuncs() {
              (int)(myGenVertexArrays!=nullptr), (int)(myMapBuffer!=nullptr),
              (int)(myGetUniformBlockIndex!=nullptr), (int)(myGetUniformLocation!=nullptr));
 
-    dbgPrint("[particles] GL funcs: dispatch=%d barrier=%d bindBase=%d drawInst=%d vao=%d mapBuf=%d uniBlock=%d uniLoc=%d\n",
-             (int)(myDispatchCompute!=nullptr), (int)(myMemoryBarrier!=nullptr),
-             (int)(myBindBufferBase!=nullptr), (int)(myDrawArraysInstanced!=nullptr),
-             (int)(myGenVertexArrays!=nullptr), (int)(myMapBuffer!=nullptr),
-             (int)(myGetUniformBlockIndex!=nullptr), (int)(myGetUniformLocation!=nullptr));
-
-    if (!myDispatchCompute || !myMemoryBarrier || !myBindBufferBase) {
-        dbgPrint("[particles] GL 4.3 compute shader not available\n");
+    if (!myDispatchCompute || !myMemoryBarrier || !myBindBufferBase ||
+        !myDrawArraysInstanced || !myGenVertexArrays || !myBindVertexArray ||
+        !myGetUniformLocation || !myUniform1i || !myUniform2f || !myBlendFunc) {
+        dbgPrint("[particles] GL 4.3 required functions not available\n");
         return false;
     }
     glFuncsLoaded = true;
@@ -678,15 +677,17 @@ void ParticleSystem::update(float dt) {
 void ParticleSystem::render(uint32_t textureAtlas) {
     if (!initialized_ || !gpu_) return;
 
+    // 确保compute shader写入对vertex shader可见
+    myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
     GLint loc;
-    // FBO无深度缓冲。使用标准Alpha混合:
-    // 实心粒子(叶/花瓣等)正确遮挡, 发光粒子(spark/firefly)通过FS的glow产生明亮效果
     glEnable(GL_BLEND);
-    myBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDisable(GL_DEPTH_TEST); // 无深度缓冲, 禁用深度测试
+    // 使用预乘alpha混合: FS输出预乘后的RGB + coverage alpha
+    // FBO累积正确的预乘结果, 供DX11 overlay直接使用
+    myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_DEPTH_TEST);
 
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
-
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureAtlas);
 
@@ -705,9 +706,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         loc = myGetUniformLocation(meshProgram_, "uAtlasUVs[0]");
         if (loc >= 0 && atlasCount_ > 0)
             myUniform4fv(loc, atlasCount_, atlasUVs_);
-        // uLightDir在着色器中已硬编码
 
-        // 按类型分组渲染: 每种类型一次drawcall
         myBindVertexArray(gpu_->dummyVAO);
         for (int t = 0; t < 16; t++) {
             if (meshCounts_[t] <= 0) continue;
@@ -718,7 +717,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         myBindVertexArray(0);
     }
 
-    // ===== Pass 2: Billboard渲染 (火焰/蒸汽/烟雾/闪电等无mesh类型) =====
+    // ===== Pass 2: Billboard渲染 (无mesh的类型) =====
     glUseProgram(gpu_->renderProgram);
     loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
     myUniform2f(loc, (float)screenW_, (float)screenH_);
@@ -729,9 +728,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasUVs[0]");
     if (loc >= 0 && atlasCount_ > 0)
         myUniform4fv(loc, atlasCount_, atlasUVs_);
-    // 跳过有3D mesh的类型, 避免双重渲染
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
-    myUniform1i(loc, meshTotalVerts_ > 0 ? 1 : 0);
+    // 只有mesh pass真正可用时才跳过billboard中的这些类型
+    myUniform1i(loc, (meshTotalVerts_ > 0 && meshProgram_) ? 1 : 0);
 
     myBindVertexArray(gpu_->dummyVAO);
     myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);

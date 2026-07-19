@@ -49,11 +49,13 @@ public:
     const ptex::AtlasEntry& getAtlasEntry(int slot) const {
         return atlas_.entries[slot];
     }
-    const float* getAtlasUVs() const { return (const float*)atlas_.entries.data(); }
+    // 返回紧凑的float数组: 每个entry 4个float [u0,v0,u1,v1]
+    const float* getAtlasUVs() const { return atlasUVData_.data(); }
     int getAtlasCount() const { return (int)atlas_.entries.size(); }
 
 private:
     ptex::TextureAtlas atlas_;
+    std::vector<float> atlasUVData_; // 紧凑UV数组: [u0,v0,u1,v1] × count
     uint32_t atlasTexture_ = 0; // GL纹理句柄
     bool initialized_ = false;
 

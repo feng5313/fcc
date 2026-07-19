@@ -807,17 +807,9 @@ static void processKeyboard(double curTime) {
     return;
   }
 
-  // 粒子面板打开时（无其他设置窗口）：ESC关闭面板，不退出程序
-  if (particlePanelOpen) {
-    if (escNow && !g_escWasDownGlobal) {
-      particles::g_particleDemo->toggleUI();
-    }
-    g_escWasDownGlobal = escNow;
-    g_enterWasDownGlobal = enterNow;
-    g_f1WasDownGlobal = f1Now;
-    g_f10WasDownGlobal = f10Now;
-    return;
-  }
+  // 粒子面板打开时：不阻止键盘操作！
+  // ESC关闭面板的逻辑在下面的退出处理中统一处理
+  // 所有其他按键继续走keybind dispatch（粒子面板不阻止图片操作）
 
   // 如果输入焦点不在fcc窗口上，不处理键盘输入
   if (GetForegroundWindow() != g_hwnd) {
@@ -837,20 +829,28 @@ static void processKeyboard(double curTime) {
     return;
   }
 
+  // ESC处理: 粒子面板优先（不受g_noExit影响，因为关闭面板不是退出程序）
+  if (escNow && !g_escWasDownGlobal && particlePanelOpen) {
+    particles::g_particleDemo->toggleUI();
+  }
+
   // 退出键（使用全局边缘触发状态，防止设置关闭后重复触发）
   // 此时已确保：设置未打开、输入焦点在fcc窗口上
   if (!g_noExit) {
-    if (escNow && !g_escWasDownGlobal) {
+    if (escNow && !g_escWasDownGlobal && !particlePanelOpen) {
       dbgPrint("[退出] ESC触发退出\n");
       v.shouldExit = true;
     }
-    if (enterNow && !g_enterWasDownGlobal) {
-      dbgPrint("[退出] Enter触发退出\n");
-      v.shouldExit = true;
-    }
-    if (qNow && !g_keyWasDown[81]) {
-      dbgPrint("[退出] Q键触发退出\n");
-      v.shouldExit = true;
+    // 粒子面板打开时Enter/Q不触发退出（但仍走keybind dispatch执行绑定操作）
+    if (!particlePanelOpen) {
+      if (enterNow && !g_enterWasDownGlobal) {
+        dbgPrint("[退出] Enter触发退出\n");
+        v.shouldExit = true;
+      }
+      if (qNow && !g_keyWasDown[81]) {
+        dbgPrint("[退出] Q键触发退出\n");
+        v.shouldExit = true;
+      }
     }
   }
   g_escWasDownGlobal = escNow;
@@ -1563,11 +1563,9 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     s_settingsRmbWasDown = rmbDownNow;
     return;
   }
-  // 粒子面板打开时：鼠标事件交给ImGui处理，不透传到图片区域
-  if (particlePanelOpen) {
-    v.isDragging = false;
-    return;
-  }
+  // 粒子面板打开时不阻止鼠标操作！
+  // ImGui面板自动捕获其窗口区域内的鼠标，面板外的鼠标事件正常透传到图片区域
+  // 注意：settingsActive 已包含 particlePanelOpen，不会因鼠标离开图片而触发退出
   bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
   // 视频控制面板区域不算"离开图片"（防止面板上移动鼠标导致退出）
   // 计算视频显示底部位置，面板在视频底部下方

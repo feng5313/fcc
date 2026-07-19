@@ -221,6 +221,16 @@ void ParticleTextureManager::generateAll() {
 
     // 构建图集
     atlas_ = ptex::TextureAtlas::build(textures, TEX_COUNT, 2);
+
+    // 构建紧凑UV数组 [u0,v0,u1,v1] × count
+    atlasUVData_.resize(atlas_.entries.size() * 4);
+    for (size_t i = 0; i < atlas_.entries.size(); i++) {
+        const auto& e = atlas_.entries[i];
+        atlasUVData_[i*4+0] = e.u0;
+        atlasUVData_[i*4+1] = e.v0;
+        atlasUVData_[i*4+2] = e.u1;
+        atlasUVData_[i*4+3] = e.v1;
+    }
 }
 
 void ParticleTextureManager::uploadToGPU() {

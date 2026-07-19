@@ -381,7 +381,10 @@ VS_OUT main(uint vid : SV_VertexID) {
     VS_OUT o;
     // 全屏三角形 strip: 4 corners
     float2 pts[4] = { float2(-1,-1), float2(1,-1), float2(-1,1), float2(1,1) };
-    float2 uvs[4] = { float2(0,1), float2(1,1), float2(0,0), float2(1,0) };
+    // UV V翻转: GL FBO数据是bottom-to-top, DX11纹理top-to-top加载
+    // glReadPixels row0 = GL底部 → DX11纹理row0 = top
+    // 所以需要翻转V使屏幕底部采样纹理top(=GL底部)
+    float2 uvs[4] = { float2(0,0), float2(1,0), float2(0,1), float2(1,1) };
     o.pos = float4(pts[vid], 0, 1);
     o.uv = uvs[vid];
     return o;

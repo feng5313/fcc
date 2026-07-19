@@ -164,6 +164,15 @@ void updateMousePassthrough(bool mouseOnImage) {
 void updateWindowHitRegion() {
     if (!g_hwnd || !g_viewer.dimsLoaded) return;
 
+    // 粒子系统激活或面板打开时：命中区域 = 全屏
+    // 粒子在全屏范围渲染, 面板需要接收鼠标输入, 全屏区域不阻断键盘
+    if (particles::g_particleDemo &&
+        (particles::g_particleDemo->isActive() || particles::g_particleDemo->isPanelOpen())) {
+        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+        SetWindowRgn(g_hwnd, fullRgn, FALSE);
+        return;
+    }
+
     // 右键菜单打开时：命中区域 = 全屏（菜单项/子菜单可能出现在图片外区域）
     if (isContextMenuOpen()) {
         HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);

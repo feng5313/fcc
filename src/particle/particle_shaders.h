@@ -291,25 +291,40 @@ void main(){
 
 // === 渲染VS: 3D billboard + 翻转效果 ===
 static const char* kVS_Particle = R"GLSL(#version 430 core
-struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor;};
-layout(std140,binding=0) readonly buffer ParticleBuffer{Particle particles[];};
+// 不用struct, 直接flat float数组 — 避免std140 struct padding歧义
+// 每粒子 20 floats = 5 vec4 = 80 bytes
+layout(std140, binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
 vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
 vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
 uniform vec2 uScreenSize;
-uniform int uSkipMeshTypes; // 1=跳过有3D mesh的类型(避免双重渲染)
+uniform int uSkipMeshTypes;
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vFlipScale;
 void main(){
     int pi=gl_InstanceID, vi=gl_VertexID;
-    Particle p=particles[pi];
-    if(p.velLife.w<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;}
-    uint type=uint(p.typeColor.x);
-    // 类型0-3(叶/花瓣/蒲公英/纸),6(雪),7(雨),8(冰雹)有3D mesh → billboard跳过
+    int base=pi*20;
+    // posSize: xyz=pos, w=size  [0..3]
+    vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
+    float size=particleData[base+3];
+    // velLife: xyz=vel, w=life   [4..7]
+    float life=particleData[base+7];
+    // rotation: x=roll, y=pitch, z=initLife, w=rollVel  [8..11]
+    float roll=particleData[base+8];
+    float pitch=particleData[base+9];
+    float initLife=particleData[base+10];
+    // angVel: x=pitchVel, y=seed, z=flatness, w=yawVel  [12..15]
+    float flatVal=particleData[base+14];
+    // typeColor: x=type, y=texIdx, z=hue, w=lightness  [16..19]
+    float typeF=particleData[base+16];
+    float texIdxF=particleData[base+17];
+    float hue=particleData[base+18];
+    float lit=particleData[base+19];
+
+    if(life<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;}
+    uint type=uint(typeF);
     if(uSkipMeshTypes==1&&(type<=3u||type==6u||type==7u||type==8u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
     }
-    vec3 pos=p.posSize.xyz; float size=p.posSize.w;
-    float roll=p.rotation.x, pitch=p.rotation.y, flatVal=p.angVel.z;
     float depthF=1.0+pos.z*0.001; float rs=size*depthF;
     float flipSY=max(abs(cos(pitch)),0.05);
     float flipS=cos(pitch);
@@ -317,17 +332,17 @@ void main(){
     float c=cos(roll),s=sin(roll);
     vec2 rot=vec2(off.x*c-off.y*s,off.x*s+off.y*c);
     vec2 po=rot*vec2(rs,rs*flipSY);
-    vec2 ndc=(pos.xy+po)/(uScreenSize*0.5)-1.0;
+    vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);
     float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
     gl_Position=vec4(ndc,depthNDC*2.0-1.0,1.0);
-    vLifeRatio=p.velLife.w/p.rotation.z; vFlipScale=flipS;
-    float hue=p.typeColor.z, lit=p.typeColor.w;
-    float h=hue/360.0,c6=lit,x6=c6*(1.0-abs(mod(h*6.0,2.0)-1.0));
+    vLifeRatio=life/initLife; vFlipScale=flipS;
+    float h=hue/360.0,cl=lit,xl=cl*(1.0-abs(mod(h*6.0,2.0)-1.0));
     vec3 rgb;
-    if(h<1.0/6.0)rgb=vec3(c6,x6,0);else if(h<2.0/6.0)rgb=vec3(x6,c6,0);
-    else if(h<3.0/6.0)rgb=vec3(0,c6,x6);else if(h<4.0/6.0)rgb=vec3(0,x6,c6);
-    else if(h<5.0/6.0)rgb=vec3(x6,0,c6);else rgb=vec3(c6,0,x6);
+    if(h<1.0/6.0)rgb=vec3(cl,xl,0);else if(h<2.0/6.0)rgb=vec3(xl,cl,0);
+    else if(h<3.0/6.0)rgb=vec3(0,cl,xl);else if(h<4.0/6.0)rgb=vec3(0,xl,cl);
+    else if(h<5.0/6.0)rgb=vec3(xl,0,cl);else rgb=vec3(cl,0,xl);
     vColor=vec4(rgb+lit*0.3,1.0);
+    vTexIdx=int(texIdxF);
     vGlow=0.0;
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
     else if(type==10u)vGlow=0.8;else if(type==13u)vGlow=1.5;
@@ -347,10 +362,12 @@ void main(){
     if(vFlipScale<0.0)uv.x=1.0-uv.x;
     if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 a=uAtlasUVs[vTexIdx];uv=mix(a.xy,a.zw,uv);}
     vec4 tc=texture(uTextureAtlas,uv);
-    float a=tc.a*vColor.a*smoothstep(0.0,0.15,vLifeRatio)*smoothstep(0.0,0.1,1.0-vLifeRatio);
+    float a=tc.a*vColor.a*smoothstep(0.0,0.1,vLifeRatio);
+    if(a<0.01)discard;
     vec3 col=tc.rgb*vColor.rgb;
     if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3;}
-    fragColor=vec4(col,a);
+    // 预乘alpha输出: RGB*alpha + coverage=alpha
+    fragColor=vec4(col*a,a);
 }
 )GLSL";
 
@@ -359,13 +376,11 @@ void main(){
 // Mesh渲染: 使用3D网格顶点 (SSBO binding=4,5)
 // ============================================================================
 static const char* kVS_ParticleMesh = R"GLSL(#version 430 core
-struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor;};
-layout(std140,binding=0) readonly buffer ParticleBuffer{Particle particles[];};
+layout(std140,binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
 layout(std140,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
 layout(std140,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[16];};
 uniform vec2 uScreenSize;
 uniform int uCurrentType;
-uniform vec3 uLightDir;
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
 vec3 hsv2rgb(float h,float l){
@@ -376,8 +391,11 @@ else if(h<5.0/6.0)return vec3(x6,0,c6);else return vec3(c6,0,x6);
 }
 void main(){
 int pi=gl_InstanceID;
-Particle p=particles[pi];
-if(p.velLife.w<=0.0||int(p.typeColor.x)!=uCurrentType){
+int base=pi*20;
+float typeF=particleData[base+16];
+float life=particleData[base+7];
+float initLife=particleData[base+10];
+if(life<=0.0||int(typeF)!=uCurrentType){
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;
 vLifeRatio=0;vGlow=0;vLight=0;vRim=0;return;}
 int ti=clamp(uCurrentType,0,15);
@@ -387,9 +405,10 @@ int vi=gl_VertexID;
 vec4 d0=meshVerts[(sv+vi)*2];
 vec4 d1=meshVerts[(sv+vi)*2+1];
 vec3 mpos=d0.xyz; vec2 muv=vec2(d0.w,d1.x); vec3 mnor=d1.yzw;
-vec3 pos=p.posSize.xyz; float size=p.posSize.w;
-float roll=p.rotation.x,pitch=p.rotation.y;
-vLifeRatio=p.velLife.w/p.rotation.z;
+vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
+float size=particleData[base+3];
+float roll=particleData[base+8],pitch=particleData[base+9];
+vLifeRatio=life/initLife;
 float cr=cos(roll),sr=sin(roll),cp=cos(pitch),sp=sin(pitch);
 mat3 mx=mat3(1,0,0,0,cp,-sp,0,sp,cp);
 mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);
@@ -397,13 +416,14 @@ vec3 rp=mz*mx*mpos; vec3 rn=mz*mx*mnor;
 float dF=1.0+pos.z*0.001;
 vec2 sp2=pos.xy+rp.xy*size*dF;
 float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
-gl_Position=vec4(sp2/(uScreenSize*0.5)-1.0,depthNDC*2.0-1.0,1.0);
-vUV=muv; vTexIdx=int(p.typeColor.y);
-vColor=vec4(hsv2rgb(mod(p.typeColor.z,360.0)/360.0,p.typeColor.w)+p.typeColor.w*0.3,1.0);
+gl_Position=vec4(sp2/(uScreenSize*0.5),depthNDC*2.0-1.0,1.0);
+vUV=muv; vTexIdx=int(particleData[base+17]);
+float hue=particleData[base+18],lit=particleData[base+19];
+vColor=vec4(hsv2rgb(mod(hue,360.0)/360.0,lit)+lit*0.3,1.0);
 vec3 L=normalize(vec3(0.3,0.4,0.8));
 vLight=0.4+max(0.0,dot(rn,L))*0.6;
 vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
-uint type=uint(p.typeColor.x); vGlow=0.0;
+uint type=uint(typeF); vGlow=0.0;
 if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
 else if(type==10u)vGlow=0.8;else if(type==13u)vGlow=1.5;
 }
@@ -419,11 +439,12 @@ if(vLifeRatio<=0.0)discard;
 vec2 uv=vUV;
 if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 a=uAtlasUVs[vTexIdx];uv=mix(a.xy,a.zw,uv);}
 vec4 tc=texture(uTextureAtlas,uv);
-float endFade=smoothstep(0.0,0.15,vLifeRatio)*smoothstep(0.0,0.1,1.0-vLifeRatio);
+float endFade=smoothstep(0.0,0.1,vLifeRatio);
 float a=tc.a*vColor.a*endFade;
 vec3 col=tc.rgb*vColor.rgb*(vLight+vRim);
 if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3;}
-fragColor=vec4(col,a);
+// 预乘alpha输出
+fragColor=vec4(col*a,a);
 }
 )GLSL";
 
