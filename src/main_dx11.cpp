@@ -313,6 +313,7 @@ int main(int argc, char **argv) {
   ap.add_argument("--log-positions").flag().help("记录位置");
   ap.add_argument("--shot").help("截图输出路径");
   ap.add_argument("--no-exit").flag().help("不自动退出");
+  ap.add_argument("--particle").flag().help("启动时自动打开粒子面板");
 
   // 格式转换模式
   ap.add_argument("--convert")
@@ -343,6 +344,7 @@ int main(int argc, char **argv) {
   bool shotMode = ap.is_used("--shot");
   std::string shotOut =
       ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
+  bool openParticle = ap.get<bool>("--particle");
 
   // ---- 配置（已在 main 入口处加载，这里获取路径供热重载用） ----
   std::string configPathStr;
@@ -636,10 +638,17 @@ int main(int argc, char **argv) {
       glParticleCtx = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
       if (glParticleCtx) {
         glfwMakeContextCurrent(glParticleCtx);
-        // 初始化OpenGL函数加载器
-        if (imgl3wInit()) {
+        // 初始化OpenGL函数加载器 (imgl3wInit返回0=成功, 非0=失败)
+        if (imgl3wInit() == 0) {
           if (particles::initParticleDemo(fbW, fbH)) {
             dbgPrint("[fcc] 粒子系统初始化成功 (DX11+OpenGL interop)\n");
+            if (openParticle) {
+              particles::g_particleDemo->toggleUI();
+              // 自动启动秋日落叶预设效果用于验证
+              particles::g_particleDemo->setPreset(particles::PresetEffect::AutumnLeaves);
+              particles::g_particleDemo->setActive(true);
+              dbgPrint("[fcc] --particle: 粒子面板已自动打开, 秋日落叶预设已激活\n");
+            }
           } else {
             dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
           }
@@ -1075,13 +1084,12 @@ int main(int argc, char **argv) {
         glfwMakeContextCurrent(nullptr);
       }
 
-      // ImGui 渲染
-      ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-
-      // 粒子纹理全屏叠加（在ImGui之后，Present之前）
+      // 粒子纹理全屏叠加（在ImGui之前，粒子在图片上方但UI面板下方）
       if (s_particleTex) {
         dx11DrawFullscreen(s_particleTex, true);
       }
+
+      // ImGui 渲染（最上层）
       ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
       // 测试回读 — 必须在 Present 之前读取 backbuffer
