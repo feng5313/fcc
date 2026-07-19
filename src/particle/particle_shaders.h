@@ -360,10 +360,9 @@ void main(){
     }
     float lifeAlpha=smoothstep(0.0,0.1,vLifeRatio);
     float a=tc.a*vColor.a*lifeAlpha;
-    // 纹理alpha为0时回退到纯色billboard
-    if(tc.a<0.01) a=0.7*vColor.a*lifeAlpha;
+    // 纹理alpha为0时直接discard, 不渲染方块
     if(a<0.01) discard;
-    vec3 col=(tc.a>0.01)?tc.rgb*vColor.rgb:vColor.rgb;
+    vec3 col=tc.rgb*vColor.rgb;
     if(vGlow>0.0){
         float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));
         col+=vec3(1,0.9,0.6)*g*0.3;

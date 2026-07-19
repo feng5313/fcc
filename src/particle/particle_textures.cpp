@@ -222,6 +222,21 @@ void ParticleTextureManager::generateAll() {
     // 构建图集
     atlas_ = ptex::TextureAtlas::build(textures, TEX_COUNT, 2);
 
+    // 诊断: 检查每个贴图槽位的alpha分布
+    for (int i = 0; i < TEX_COUNT && i < (int)atlas_.entries.size(); i++) {
+        const auto& e = atlas_.entries[i];
+        int nonZero = 0, total = 0, maxA = 0;
+        for (int y = 0; y < e.h && (e.y + y) < atlas_.texture.height; y++) {
+            for (int x = 0; x < e.w && (e.x + x) < atlas_.texture.width; x++) {
+                const uint8_t* px = atlas_.texture.pixel(e.x + x, e.y + y);
+                total++;
+                if (px[3] > 0) { nonZero++; if (px[3] > maxA) maxA = px[3]; }
+            }
+        }
+        dbgPrint("[particle_tex] slot=%d atlas(%d,%d %dx%d) alphaNonZero=%d/%d maxA=%d\n",
+                 i, e.x, e.y, e.w, e.h, nonZero, total, maxA);
+    }
+
     // 构建紧凑UV数组 [u0,v0,u1,v1] × count
     atlasUVData_.resize(atlas_.entries.size() * 4);
     for (size_t i = 0; i < atlas_.entries.size(); i++) {

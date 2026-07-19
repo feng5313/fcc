@@ -305,12 +305,12 @@ inline Color hsl2rgb(float h, float s, float l, float a = 1.0f) {
     return {r1 + m, g1 + m, b1 + m, a};
 }
 
-// RGBA 字节打包
+// RGBA 字节打包 (Color分量范围0.0~1.0, 转为0~255字节)
 inline void packRGBA(uint8_t* dst, const Color& c) {
-    dst[0] = (uint8_t)clamp01(c.r * 255.0f + 0.5f);
-    dst[1] = (uint8_t)clamp01(c.g * 255.0f + 0.5f);
-    dst[2] = (uint8_t)clamp01(c.b * 255.0f + 0.5f);
-    dst[3] = (uint8_t)clamp01(c.a * 255.0f + 0.5f);
+    dst[0] = (uint8_t)(clamp01(c.r) * 255.0f + 0.5f);
+    dst[1] = (uint8_t)(clamp01(c.g) * 255.0f + 0.5f);
+    dst[2] = (uint8_t)(clamp01(c.b) * 255.0f + 0.5f);
+    dst[3] = (uint8_t)(clamp01(c.a) * 255.0f + 0.5f);
 }
 
 } // namespace ptex

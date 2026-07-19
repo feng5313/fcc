@@ -730,8 +730,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     if (loc >= 0 && atlasCount_ > 0)
         myUniform4fv(loc, atlasCount_, atlasUVs_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
-    // billboard pass始终渲染全部类型, mesh pass是可选增强
-    myUniform1i(loc, 0);
+    // 有mesh数据时, billboard跳过mesh类型(避免双重渲染闪烁)
+    // 无mesh数据时, billboard渲染全部类型
+    myUniform1i(loc, meshTotalVerts_ > 0 ? 1 : 0);
 
     myBindVertexArray(gpu_->dummyVAO);
     myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
