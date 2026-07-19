@@ -360,9 +360,10 @@ void main(){
     }
     float lifeAlpha=smoothstep(0.0,0.1,vLifeRatio);
     float a=tc.a*vColor.a*lifeAlpha;
-    // 纹理alpha为0时直接discard, 不渲染方块
     if(a<0.01) discard;
-    vec3 col=tc.rgb*vColor.rgb;
+    // 纹理只提供亮度细节, 颜色由VS的vColor控制
+    float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
+    vec3 col=vColor.rgb*texLum;
     if(vGlow>0.0){
         float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));
         col+=vec3(1,0.9,0.6)*g*0.3;
@@ -442,7 +443,9 @@ if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 a=uAtlasUVs[vTexIdx];uv=mix(a.xy,a.zw,u
 vec4 tc=texture(uTextureAtlas,uv);
 float endFade=smoothstep(0.0,0.1,vLifeRatio);
 float a=tc.a*vColor.a*endFade;
-vec3 col=tc.rgb*vColor.rgb*(vLight+vRim);
+// 纹理只提供亮度细节(叶脉/阴影/高光), 颜色由VS的vColor控制
+float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
+vec3 col=vColor.rgb*texLum*(vLight+vRim);
 if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3;}
 // 预乘alpha输出
 fragColor=vec4(col*a,a);
