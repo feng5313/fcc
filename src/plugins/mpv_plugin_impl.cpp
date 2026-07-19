@@ -812,10 +812,12 @@ static bool std_plugin_init(const FccHostApi* host) {
 
             if (panelY < 4) panelY = 4;
 
-            // 声浪面板: w=0,h=0 自动适配内容宽度, flags=2|8|32
-            //   2=NoCollapse, 8=AlwaysAutoResize, 32=FirstUseEver(不覆盖位置)
+            // 声浪面板: w=0,h=0 自动适配内容宽度
+            //   未拖拽: flags=2|8 (NoCollapse+AlwaysAutoResize), 位置Always(跟随图片)
+            //   已拖拽: flags=2|8|32 (加FirstUseEver), 位置不覆盖(自由拖动)
+            int panelFlags = 2 | 8 | (s_userDragged ? 32 : 0);
             if (s_hostApi->ui_begin("声浪##airwave", panelX, panelY, 0, 0,
-                                     2 | 8)) {
+                                     panelFlags)) {
                 // 检测拖拽: 如果窗口被拖动, 记录新位置并切换到自由模式
                 if (s_hostApi->ui_is_window_dragging && s_hostApi->ui_is_window_dragging()) {
                     s_userDragged = true;
