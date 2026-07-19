@@ -145,28 +145,54 @@ void AirWaveSystem::setHostApi(const void* hostApi) {
 }
 
 // ============================================================================
-// 音频解码 — 使用 mpv 实例 (ao=pcm) 后台异步解码
+// 音频解码 — 使用 mpv 实例 (ao=pcm) 后台异步分段解码
+// 单一持久 mpv 实例完成全部分段解码, 避免反复 create/destroy 的开销
 // ============================================================================
-bool AirWaveSystem::decodeWithMPV(const std::string& path,
-                                   std::vector<float>& outPCM,
-                                   int& outSampleRate,
-                                   int64_t& outFrameCount) {
-    // 创建临时 PCM 文件路径
+
+// 读取 raw float32 PCM 文件
+static bool readPCMFile(const char* path, std::vector<float>& outPCM) {
+    HANDLE hFile = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ,
+                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) return false;
+
+    LARGE_INTEGER fileSize;
+    GetFileSizeEx(hFile, &fileSize);
+    size_t totalBytes = (size_t)fileSize.QuadPart;
+    size_t totalSamples = totalBytes / sizeof(float);
+
+    if (totalSamples == 0) {
+        CloseHandle(hFile);
+        return false;
+    }
+
+    outPCM.resize(totalSamples);
+    DWORD bytesRead = 0;
+    bool ok = ReadFile(hFile, outPCM.data(), (DWORD)totalBytes, &bytesRead, NULL) &&
+              bytesRead == totalBytes;
+    CloseHandle(hFile);
+    if (!ok) outPCM.clear();
+    return ok;
+}
+
+void AirWaveSystem::decodeThreadFunc(const std::string path) {
+    m_decoding = true;
+    pluginLog("[声浪] 开始分段解码: %s\n", path.c_str());
+
+    constexpr double SEGMENT_SEC = 10.0;
+    constexpr int SAMPLE_RATE = 44100;
+
     char tempDir[MAX_PATH];
     GetTempPathA(MAX_PATH, tempDir);
     std::string pcmFile = std::string(tempDir) + "fcc_airwave_pcm.raw";
 
-    // 删除可能残留的旧文件
-    DeleteFileA(pcmFile.c_str());
-
-    // 创建独立的 mpv 实例用于解码
+    // ---- 单一 mpv 实例用于全部分段 ----
     mpv_handle* decMpv = mpv_create();
     if (!decMpv) {
         pluginLog("[声浪] mpv_create 失败\n");
-        return false;
+        m_decoding = false;
+        return;
     }
 
-    // 配置 mpv: 仅解码音频到 PCM 文件
     mpv_set_option_string(decMpv, "vo", "null");
     mpv_set_option_string(decMpv, "ao", "pcm");
     mpv_set_option_string(decMpv, "ao-pcm-file", pcmFile.c_str());
@@ -183,125 +209,165 @@ bool AirWaveSystem::decodeWithMPV(const std::string& path,
     mpv_set_option_string(decMpv, "audio-buffer", "0.2");
     mpv_set_option_string(decMpv, "cache", "no");
 
-    int err = mpv_initialize(decMpv);
-    if (err < 0) {
-        pluginLog("[声浪] mpv_initialize 失败: %s\n", mpv_error_string(err));
+    if (mpv_initialize(decMpv) < 0) {
+        pluginLog("[声浪] mpv_initialize 失败\n");
         mpv_destroy(decMpv);
-        return false;
+        m_decoding = false;
+        return;
     }
 
-    outSampleRate = 44100;
+    // ---- Phase 1: 加载首段 (0-10s), 同时获取时长 ----
+    DeleteFileA(pcmFile.c_str());
 
-    // 加载文件
-    const char* cmd[] = {"loadfile", path.c_str(), NULL};
-    err = mpv_command(decMpv, cmd);
-    if (err < 0) {
-        pluginLog("[声浪] loadfile 失败: %s\n", mpv_error_string(err));
+    char startStr0[64], endStr0[64];
+    snprintf(startStr0, sizeof(startStr0), "%.3f", 0.0);
+    snprintf(endStr0, sizeof(endStr0), "%.3f", SEGMENT_SEC);
+    mpv_set_property_string(decMpv, "start", startStr0);
+    mpv_set_property_string(decMpv, "end", endStr0);
+
+    const char* loadCmd[] = {"loadfile", path.c_str(), NULL};
+    if (mpv_command(decMpv, loadCmd) < 0) {
+        pluginLog("[声浪] loadfile 失败\n");
+        mpv_set_property_string(decMpv, "start", "0");
+        mpv_set_property_string(decMpv, "end", "0");
         mpv_terminate_destroy(decMpv);
-        return false;
+        m_decoding = false;
+        return;
     }
 
-    // 等待播放结束 (EOF 或错误)
-    bool eof = false;
+    // 等待 FILE_LOADED (获取 duration) → 继续 END_FILE (PCM 写入完成)
+    double duration = -1.0;
     bool decodeError = false;
     while (!m_decodeCancel.load()) {
         mpv_event* event = mpv_wait_event(decMpv, 0.5);
-        if (event->event_id == MPV_EVENT_END_FILE) {
+        if (event->event_id == MPV_EVENT_FILE_LOADED) {
+            mpv_get_property(decMpv, "duration", MPV_FORMAT_DOUBLE, &duration);
+        } else if (event->event_id == MPV_EVENT_END_FILE) {
             auto* ef = (mpv_event_end_file*)event->data;
-            if (ef->reason == MPV_END_FILE_REASON_EOF) {
-                eof = true;
-            } else if (ef->reason == MPV_END_FILE_REASON_ERROR) {
+            if (ef->reason == MPV_END_FILE_REASON_ERROR) {
                 decodeError = true;
-                pluginLog("[声浪] mpv解码错误: %s\n", mpv_error_string(ef->error));
+                pluginLog("[声浪] 首段解码错误: %s\n", mpv_error_string(ef->error));
             }
             break;
-        }
-        if (event->event_id == MPV_EVENT_SHUTDOWN) {
+        } else if (event->event_id == MPV_EVENT_SHUTDOWN) {
             break;
         }
     }
 
-    mpv_terminate_destroy(decMpv);
-
     if (m_decodeCancel.load()) {
+        mpv_set_property_string(decMpv, "start", "0");
+        mpv_set_property_string(decMpv, "end", "0");
+        mpv_terminate_destroy(decMpv);
+        pluginLog("[声浪] 解码被取消\n");
+        m_decoding = false;
+        return;
+    }
+
+    if (duration <= 0 || decodeError) {
+        pluginLog("[声浪] 无法获取时长或解码失败 (dur=%.1f err=%d)\n", duration, (int)decodeError);
+        mpv_set_property_string(decMpv, "start", "0");
+        mpv_set_property_string(decMpv, "end", "0");
+        mpv_terminate_destroy(decMpv);
+        m_decoding = false;
+        return;
+    }
+
+    int64_t totalSamples = (int64_t)(duration * SAMPLE_RATE * 1.01);
+    int totalSegments = (int)std::ceil(duration / SEGMENT_SEC);
+
+    pluginLog("[声浪] 时长 %.1f秒, %d段, 总采样 %lld\n",
+              duration, totalSegments, (long long)totalSamples);
+
+    // 通知主线程预分配 GPU 缓冲 (不等待, 段会在 GPU 就绪后上传)
+    m_gpuAllocSamples = totalSamples;
+    m_gpuAllocPending = true;
+
+    // 读取首段 PCM 并推入队列
+    std::vector<float> seg0PCM;
+    if (readPCMFile(pcmFile.c_str(), seg0PCM) && !seg0PCM.empty()) {
+        SegmentData sdata;
+        sdata.pcm = std::move(seg0PCM);
+        sdata.offsetSamples = 0;
+        {
+            std::lock_guard<std::mutex> lock(m_segmentMutex);
+            m_pendingSegments.push_back(std::move(sdata));
+        }
+        m_pcmReady = true;
+        pluginLog("[声浪] 首段就绪 (0-10s), 开始声浪分析\n");
+    } else {
+        pluginLog("[声浪] 首段 PCM 为空\n");
+    }
+
+    // ---- Phase 2: 解码剩余分段 (复用同一 mpv 实例) ----
+    for (int seg = 1; seg < totalSegments; seg++) {
+        if (m_decodeCancel.load()) {
+            pluginLog("[声浪] 解码在第%d段被取消\n", seg);
+            break;
+        }
+
+        double segStart = seg * SEGMENT_SEC;
+        double segEnd = std::min(segStart + SEGMENT_SEC, duration);
+
         DeleteFileA(pcmFile.c_str());
-        pluginLog("[声浪] 解码已取消\n");
-        return false;
+
+        char startStr[64], endStr[64];
+        snprintf(startStr, sizeof(startStr), "%.3f", segStart);
+        snprintf(endStr, sizeof(endStr), "%.3f", segEnd);
+        mpv_set_property_string(decMpv, "start", startStr);
+        mpv_set_property_string(decMpv, "end", endStr);
+
+        const char* cmd[] = {"loadfile", path.c_str(), NULL};
+        if (mpv_command(decMpv, cmd) < 0) {
+            pluginLog("[声浪] 第%d段 loadfile 失败\n", seg);
+            continue;
+        }
+
+        bool segError = false;
+        while (!m_decodeCancel.load()) {
+            mpv_event* event = mpv_wait_event(decMpv, 0.5);
+            if (event->event_id == MPV_EVENT_END_FILE) {
+                auto* ef = (mpv_event_end_file*)event->data;
+                if (ef->reason == MPV_END_FILE_REASON_ERROR) segError = true;
+                break;
+            }
+            if (event->event_id == MPV_EVENT_SHUTDOWN) break;
+        }
+
+        if (m_decodeCancel.load()) break;
+        if (segError) {
+            pluginLog("[声浪] 第%d段解码失败, 跳过\n", seg);
+            continue;
+        }
+
+        std::vector<float> segPCM;
+        if (readPCMFile(pcmFile.c_str(), segPCM) && !segPCM.empty()) {
+            int64_t offsetSamples = (int64_t)(segStart * SAMPLE_RATE);
+            size_t segSampleCount = segPCM.size();
+            SegmentData sdata;
+            sdata.pcm = std::move(segPCM);
+            sdata.offsetSamples = offsetSamples;
+            {
+                std::lock_guard<std::mutex> lock(m_segmentMutex);
+                m_pendingSegments.push_back(std::move(sdata));
+            }
+            pluginLog("[声浪] 第%d/%d段 (%.0f-%.0fs) %lld samples @ %lld\n",
+                      seg + 1, totalSegments, segStart, segEnd,
+                      (long long)segSampleCount, (long long)offsetSamples);
+        }
     }
 
-    if (decodeError || !eof) {
-        DeleteFileA(pcmFile.c_str());
-        return false;
-    }
-
-    // 读取 PCM 文件 (raw float32, mono, 44100Hz)
-    HANDLE hFile = CreateFileA(pcmFile.c_str(), GENERIC_READ, FILE_SHARE_READ,
-                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hFile == INVALID_HANDLE_VALUE) {
-        pluginLog("[声浪] 无法打开PCM文件\n");
-        return false;
-    }
-
-    LARGE_INTEGER fileSize;
-    GetFileSizeEx(hFile, &fileSize);
-    size_t totalBytes = (size_t)fileSize.QuadPart;
-    size_t totalSamples = totalBytes / sizeof(float);
-
-    if (totalSamples == 0) {
-        CloseHandle(hFile);
-        DeleteFileA(pcmFile.c_str());
-        pluginLog("[声浪] PCM文件为空\n");
-        return false;
-    }
-
-    outPCM.resize(totalSamples);
-    DWORD bytesRead = 0;
-    if (!ReadFile(hFile, outPCM.data(), (DWORD)totalBytes, &bytesRead, NULL) ||
-        bytesRead != totalBytes) {
-        CloseHandle(hFile);
-        DeleteFileA(pcmFile.c_str());
-        pluginLog("[声浪] 读取PCM文件失败\n");
-        return false;
-    }
-    CloseHandle(hFile);
+    // 清理 mpv
+    mpv_set_property_string(decMpv, "start", "0");
+    mpv_set_property_string(decMpv, "end", "0");
+    mpv_terminate_destroy(decMpv);
     DeleteFileA(pcmFile.c_str());
 
-    outFrameCount = (int64_t)totalSamples;
-    pluginLog("[声浪] mpv解码完成: %lld 采样, %.1f秒, %.1fMB\n",
-              (long long)outFrameCount,
-              (double)outFrameCount / outSampleRate,
-              totalBytes / (1024.0 * 1024.0));
-
-    return true;
-}
-
-void AirWaveSystem::decodeThreadFunc(const std::string path) {
-    m_decoding = true;
-    pluginLog("[声浪] 开始解码: %s\n", path.c_str());
-
-    std::vector<float> pcm;
-    int sampleRate = 44100;
-    int64_t frameCount = 0;
-
-    if (decodeWithMPV(path, pcm, sampleRate, frameCount) && !m_decodeCancel.load()) {
-        {
-            std::lock_guard<std::mutex> lock(m_pcmMutex);
-            m_pcmData = std::move(pcm);
-            m_sampleRate = sampleRate;
-            m_pcmFrameCount = frameCount;
-        }
-        // 不在解码线程中上传 GPU (DX11 context 非线程安全)
-        // 标记为待上传, 主线程 update 时处理
-        m_gpuUploadPending = true;
-        m_pcmReady = true;
-        pluginLog("[声浪] PCM 解码完成: %lld 帧 @ %dHz (等待GPU上传)\n",
-                  (long long)m_pcmFrameCount, m_sampleRate);
-    } else {
-        pluginLog("[声浪] 解码失败\n");
-    }
-
     m_decoding = false;
+    if (!m_decodeCancel.load()) {
+        pluginLog("[声浪] 全部分段解码完成\n");
+    }
 }
+
 
 void AirWaveSystem::loadMusic(const std::string& path) {
     if (path == m_currentPath && m_pcmReady) return;
@@ -313,11 +379,16 @@ void AirWaveSystem::loadMusic(const std::string& path) {
 
     m_currentPath = path;
     m_pcmReady = false;
-    m_gpuUploadPending = false;
-    m_forceDecayX = 0;
-    m_forceDecayY = 0;
-    m_forceTargetX = 0;
-    m_forceTargetY = 0;
+    m_gpuAllocPending = false;
+    m_gpuAllocSamples = 0;
+    m_gpuUploadedSamples = 0;
+    m_pcmFrameCount = 0;
+
+    // 清除待上传分段
+    {
+        std::lock_guard<std::mutex> lock(m_segmentMutex);
+        m_pendingSegments.clear();
+    }
 
     // 清除分析结果和历史
     m_analysis = AnalysisResult{};
@@ -340,7 +411,16 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     m_dirTimer = 0;
     m_beatAccumulator = 0;
 
-    // 启动后台解码线程
+    // 释放旧 GPU PCM 缓冲
+    if (m_pcmSRV) { m_pcmSRV->Release(); m_pcmSRV = nullptr; }
+    if (m_pcmBuffer) { m_pcmBuffer->Release(); m_pcmBuffer = nullptr; }
+
+    m_forceDecayX = 0;
+    m_forceDecayY = 0;
+    m_forceTargetX = 0;
+    m_forceTargetY = 0;
+
+    // 启动后台分段解码线程
     m_decodeThread = std::thread(&AirWaveSystem::decodeThreadFunc, this, path);
 }
 
@@ -439,26 +519,24 @@ void AirWaveSystem::releaseGPU() {
 #endif
 }
 
-void AirWaveSystem::uploadPCMToGPU(const float* pcm, int64_t sampleCount) {
+void AirWaveSystem::allocatePCMGPUBuffer(int64_t totalSamples) {
 #ifdef _WIN32
-    if (!m_device || !pcm || sampleCount <= 0) return;
+    if (!m_device || totalSamples <= 0) return;
 
+    // 释放旧缓冲
     if (m_pcmSRV) { m_pcmSRV->Release(); m_pcmSRV = nullptr; }
     if (m_pcmBuffer) { m_pcmBuffer->Release(); m_pcmBuffer = nullptr; }
 
     D3D11_BUFFER_DESC bd = {};
-    bd.Usage = D3D11_USAGE_IMMUTABLE;
-    bd.ByteWidth = (UINT)(sampleCount * sizeof(float));
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.ByteWidth = (UINT)(totalSamples * sizeof(float));
     bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
     bd.StructureByteStride = sizeof(float);
 
-    D3D11_SUBRESOURCE_DATA initData = {};
-    initData.pSysMem = pcm;
-
-    HRESULT hr = m_device->CreateBuffer(&bd, &initData, &m_pcmBuffer);
+    HRESULT hr = m_device->CreateBuffer(&bd, nullptr, &m_pcmBuffer);
     if (FAILED(hr)) {
-        pluginLog("[声浪] 创建PCM缓冲失败: 0x%08X\n", hr);
+        pluginLog("[声浪] GPU预分配缓冲失败: 0x%08X (%lld samples)\n", hr, (long long)totalSamples);
         return;
     }
 
@@ -466,44 +544,79 @@ void AirWaveSystem::uploadPCMToGPU(const float* pcm, int64_t sampleCount) {
     srvDesc.Format = DXGI_FORMAT_UNKNOWN;
     srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
     srvDesc.Buffer.FirstElement = 0;
-    srvDesc.Buffer.NumElements = (UINT)sampleCount;
+    srvDesc.Buffer.NumElements = (UINT)totalSamples;
     hr = m_device->CreateShaderResourceView(m_pcmBuffer, &srvDesc, &m_pcmSRV);
     if (FAILED(hr)) {
         pluginLog("[声浪] 创建PCM SRV失败\n");
         return;
     }
 
-    pluginLog("[声浪] PCM上传GPU: %lld float (%.1fMB)\n",
-              (long long)sampleCount, sampleCount * 4.0 / (1024*1024));
+    m_pcmFrameCount = totalSamples;
+    m_gpuUploadedSamples = 0;
+    pluginLog("[声浪] GPU预分配缓冲: %lld samples (%.1fMB)\n",
+              (long long)totalSamples, totalSamples * 4.0 / (1024 * 1024));
 #endif
 }
 
-void AirWaveSystem::checkPendingUpload() {
-    if (!m_gpuUploadPending || !m_gpuReady) return;
-    m_gpuUploadPending = false;
-    std::lock_guard<std::mutex> lock(m_pcmMutex);
-    if (m_pcmFrameCount > 0 && !m_pcmData.empty()) {
-        uploadPCMToGPU(m_pcmData.data(), m_pcmFrameCount);
-        // 上传GPU成功后释放RAM中的PCM副本(数据已在GPU ImmutableBuffer中)
-        // 对于5分钟歌曲可释放~50MB, 1小时歌曲~635MB
-        m_pcmData.clear();
-        m_pcmData.shrink_to_fit();
-        pluginLog("[声浪] PCM 已上传GPU, RAM副本已释放\n");
+void AirWaveSystem::uploadSegmentToGPU(const float* pcm, int64_t sampleCount, int64_t offset) {
+#ifdef _WIN32
+    if (!m_context || !m_pcmBuffer || !pcm || sampleCount <= 0) return;
+
+    D3D11_BOX box;
+    box.left = (UINT)(offset * sizeof(float));
+    box.right = (UINT)((offset + sampleCount) * sizeof(float));
+    box.top = 0;
+    box.bottom = 1;
+    box.front = 0;
+    box.back = 1;
+
+    m_context->UpdateSubresource(m_pcmBuffer, 0, &box, pcm, 0, 0);
+
+    m_gpuUploadedSamples = std::max(m_gpuUploadedSamples, offset + sampleCount);
+#endif
+}
+
+void AirWaveSystem::checkGPUAllocation() {
+    if (!m_gpuAllocPending || !m_gpuReady) return;
+
+    allocatePCMGPUBuffer(m_gpuAllocSamples);
+    m_gpuAllocPending = false;
+    m_gpuAllocSamples = 0;
+}
+
+void AirWaveSystem::processPendingSegments() {
+    if (!m_gpuReady || !m_pcmBuffer) return;
+
+    std::vector<SegmentData> segments;
+    {
+        std::lock_guard<std::mutex> lock(m_segmentMutex);
+        if (m_pendingSegments.empty()) return;
+        segments.swap(m_pendingSegments);
+    }
+
+    for (auto& seg : segments) {
+        uploadSegmentToGPU(seg.pcm.data(), (int64_t)seg.pcm.size(), seg.offsetSamples);
+        pluginLog("[声浪] 段上传GPU: %lld samples @ offset %lld (总已上传 %lld/%lld)\n",
+                  (long long)seg.pcm.size(), (long long)seg.offsetSamples,
+                  (long long)m_gpuUploadedSamples, (long long)m_pcmFrameCount);
     }
 }
 
 void AirWaveSystem::runAnalysisShader(double playbackPos) {
 #ifdef _WIN32
     if (!m_gpuReady || !m_context || !m_pcmSRV) return;
+    if (m_gpuUploadedSamples <= 0) return;  // 还没有任何数据上传
 
     float samplePos = (float)(playbackPos * m_sampleRate);
-    samplePos = std::clamp(samplePos, 0.0f, (float)(m_pcmFrameCount - 1));
+    samplePos = std::clamp(samplePos, 0.0f, (float)(m_gpuUploadedSamples - 1));
 
+    // 分析使用的 frameCount = 当前已上传的采样数 (而非总缓冲大小)
+    // 这样避免 shader 读取尚未上传的未初始化区域
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(m_context->Map(m_constBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
         AnalysisCB* cb = (AnalysisCB*)mapped.pData;
         cb->sampleRate = (float)m_sampleRate;
-        cb->frameCount = (float)m_pcmFrameCount;
+        cb->frameCount = (float)m_gpuUploadedSamples;
         cb->playPos = samplePos;
         cb->windowSize = 4096.0f;
         m_context->Unmap(m_constBuffer, 0);
@@ -705,7 +818,14 @@ void AirWaveSystem::update(double playbackPos, float dt) {
     if (host && host->physics_set_cloth_force_disable)
         host->physics_set_cloth_force_disable(m_idleMult <= 0.0f);
 
-    if (!m_pcmReady || m_decoding) return;
+    // 主线程: GPU 预分配 + 增量上传已解码的分段
+    // 必须在 m_pcmReady 检查之前执行, 否则死锁:
+    //   解码线程等 GPU 预分配完成 → 但 update 因 m_pcmReady=false 直接 return
+    checkGPUAllocation();
+    processPendingSegments();
+
+    // 至少有首段PCM就绪才能分析
+    if (!m_pcmReady) return;
 
     // dt<=0 表示暂停或无时间推进: 仅维护cloth override, 不分析不施力
     if (dt <= 0.0f) {
@@ -714,10 +834,7 @@ void AirWaveSystem::update(double playbackPos, float dt) {
         return;
     }
 
-    // 主线程: 检查并上传待上传的 PCM 数据
-    checkPendingUpload();
-
-    if (m_gpuReady) {
+    if (m_gpuReady && m_gpuUploadedSamples > 0) {
         runAnalysisShader(playbackPos);
     }
 
@@ -746,7 +863,10 @@ void AirWaveSystem::shutdown() {
     restoreClothOverride();
 
     releaseGPU();
-    m_pcmData.clear();
+    {
+        std::lock_guard<std::mutex> lock(m_segmentMutex);
+        m_pendingSegments.clear();
+    }
     m_pcmReady = false;
 }
 

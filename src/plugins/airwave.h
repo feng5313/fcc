@@ -55,6 +55,12 @@ enum class EventType {
     BassBurst = 3,  // 重低音爆发
 };
 
+// ---- 分段PCM数据 (解码线程→主线程传递) ----
+struct SegmentData {
+    std::vector<float> pcm;
+    int64_t offsetSamples = 0;  // 在完整PCM中的偏移量
+};
+
 // ---- 声浪系统核心类 ----
 class AirWaveSystem {
 public:
@@ -115,11 +121,8 @@ public:
     int getHistoryOffset() const { return m_histOffset; }
     float getCurrentForceMag() const { return std::abs(m_forceDecayX) + std::abs(m_forceDecayY); }
 
-    // PCM 是否已就绪
+    // PCM 是否已就绪 (至少首段已解码)
     bool isPCMReady() const { return m_pcmReady; }
-    
-    // PCM 待上传标记 (主线程检测)
-    bool needGPUUpload() const { return m_gpuUploadPending; }
 
     // 是否正在解码
     bool isDecoding() const { return m_decoding; }
@@ -134,16 +137,16 @@ public:
 private:
     // ---- 音频解码 ----
     void decodeThreadFunc(const std::string path);
-    // 使用 mpv 实例解码完整音频为单声道 float32 PCM
-    bool decodeWithMPV(const std::string& path, std::vector<float>& outPCM,
-                       int& outSampleRate, int64_t& outFrameCount);
+    // 使用 mpv 实例分段解码 (单一持久实例, 内部完成时长查询+分段解码)
 
     // ---- GPU 资源管理 ----
     bool initGPU();
     void releaseGPU();
-    void uploadPCMToGPU(const float* pcm, int64_t sampleCount);  // 主线程调用
-    void runAnalysisShader(double playbackPos);                   // 主线程调用
-    void checkPendingUpload();  // 主线程: 检查并上传待上传的 PCM
+    void allocatePCMGPUBuffer(int64_t totalSamples);   // 主线程: 预分配全尺寸GPU缓冲
+    void uploadSegmentToGPU(const float* pcm, int64_t sampleCount, int64_t offset); // 主线程: 增量上传
+    void runAnalysisShader(double playbackPos);                    // 主线程调用
+    void checkGPUAllocation();      // 主线程: 检查并执行预分配
+    void processPendingSegments();  // 主线程: 上传已解码的段到GPU
 
     // ---- 分析逻辑 ----
     void computeIntensity(float dt);
@@ -152,14 +155,15 @@ private:
     // ---- 成员变量 ----
     bool m_enabled = true;
     bool m_gpuReady = false;
-    bool m_pcmReady = false;
+    bool m_pcmReady = false;         // 至少首段已解码并可分析
     bool m_decoding = false;
-    bool m_gpuUploadPending = false;  // PCM 解码完成, 等待主线程 GPU 上传
+    bool m_gpuAllocPending = false;  // 解码线程请求主线程预分配GPU缓冲
+    int64_t m_gpuAllocSamples = 0;   // 需要分配的总采样数
 
     // DX11
     ID3D11Device* m_device = nullptr;
     ID3D11DeviceContext* m_context = nullptr;
-    ID3D11Buffer* m_pcmBuffer = nullptr;           // StructuredBuffer<float>
+    ID3D11Buffer* m_pcmBuffer = nullptr;           // StructuredBuffer<float> (预分配全尺寸)
     ID3D11ShaderResourceView* m_pcmSRV = nullptr;
     ID3D11Buffer* m_resultBuffer = nullptr;         // UAV output
     ID3D11UnorderedAccessView* m_resultUAV = nullptr;
@@ -167,15 +171,18 @@ private:
     ID3D11Buffer* m_constBuffer = nullptr;          // Constants for compute shader
     ID3D11ComputeShader* m_analysisShader = nullptr;
 
-    // PCM 数据
-    std::vector<float> m_pcmData;
+    // PCM 元数据
     int m_sampleRate = 44100;
-    int64_t m_pcmFrameCount = 0;
+    int64_t m_pcmFrameCount = 0;       // 完整PCM总帧数 (由时长计算)
+    int64_t m_gpuUploadedSamples = 0;  // 已实际上传到GPU的采样数 (≤m_pcmFrameCount)
     std::string m_currentPath;
+
+    // 分段解码队列 (解码线程→主线程)
+    std::vector<SegmentData> m_pendingSegments;
+    std::mutex m_segmentMutex;
 
     // 解码线程
     std::thread m_decodeThread;
-    std::mutex m_pcmMutex;
     std::atomic<bool> m_decodeCancel{false};
 
     // 分析结果
