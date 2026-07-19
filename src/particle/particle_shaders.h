@@ -285,11 +285,16 @@ void main(){
         case 12:flatVal=0.7;irv=(rnd()-0.5)*0.5;break;
         case 13:flatVal=0.0;irv=(rnd()-0.5)*8.0;break;
     }
+    // 叶/花瓣/纸: 随机选择6种变体之一的textureIndex
+    float texIdx = e.typeParams.y; // 默认纹理
+    if(pt<=3u){ // Leaf(0),Petal(1),Dandelion(2),Paper(3)
+        texIdx = e.typeParams.y + floor(rnd()*6.0); // 随机+0~5偏移
+    }
     Particle p;
     p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
     p.rotation=vec4(rnd()*6.2832,rnd()*3.14159,life,irv);
     p.angVel=vec4(ipv,rnd()*1000.0,flatVal,0.0);
-    p.typeColor=vec4(e.typeParams.x,e.typeParams.y,e.typeParams.z,e.typeParams.w);
+    p.typeColor=vec4(e.typeParams.x,texIdx,e.typeParams.z,e.typeParams.w);
     particles[pi]=p;
 }
 )GLSL";
@@ -362,7 +367,7 @@ static const char* kFS_Particle = R"GLSL(#version 430 core
 in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vFlipScale;
 uniform sampler2D uTextureAtlas;
-uniform vec4 uAtlasUVs[16]; uniform int uAtlasCount;
+uniform vec4 uAtlasUVs[32]; uniform int uAtlasCount;
 out vec4 fragColor;
 void main(){
     if(vLifeRatio<=0.0) discard;
@@ -461,7 +466,7 @@ static const char* kFS_ParticleMesh = R"GLSL(#version 430 core
 in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vLight; in float vRim;
 uniform sampler2D uTextureAtlas;
-uniform vec4 uAtlasUVs[16]; uniform int uAtlasCount;
+uniform vec4 uAtlasUVs[32]; uniform int uAtlasCount;
 out vec4 fragColor;
 void main(){
 if(vLifeRatio<=0.0)discard;

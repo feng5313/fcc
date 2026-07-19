@@ -60,30 +60,68 @@ void ParticleTextureManager::shutdown() {
 }
 
 void ParticleTextureManager::generateAll() {
-    // 生成所有14种贴图
+    // 生成所有贴图 (18种叶/花瓣/纸变体 + 其他类型)
     ptex::Texture textures[TEX_COUNT];
 
-    // 0. 树叶 (绿色)
-    {
-        ptex::LeafParams p;
-        p.width = 128; p.height = 128;
-        p.hue = 90.0f; p.saturation = 0.7f; p.lightness = 0.35f;
-        textures[TEX_LEAF] = ptex::generateLeaf(p);
-    }
-    // 1. 花瓣 (粉红色)
-    {
-        ptex::PetalParams p;
-        p.width = 128; p.height = 128;
-        p.hue1 = 340.0f; p.hue2 = 300.0f;
-        p.saturation = 0.8f; p.lightness = 0.6f;
-        textures[TEX_PETAL] = ptex::generatePetal(p);
-    }
-    // 2. 纸张
-    {
-        ptex::PaperParams p;
-        p.width = 128; p.height = 128;
-        textures[TEX_PAPER] = ptex::generatePaper(p);
-    }
+    // === 6种树叶变体 ===
+    // 叶1: 绿色宽叶 (经典)
+    { ptex::LeafParams p; p.width=128; p.height=128; p.hue=90; p.saturation=0.7f; p.lightness=0.35f;
+      p.aspectRatio=0.65f; p.serration=0.3f; p.veins=7; textures[TEX_LEAF1]=ptex::generateLeaf(p); }
+    // 叶2: 黄色椭圆叶 (银杏风)
+    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=2; p.hue=50; p.saturation=0.85f; p.lightness=0.5f;
+      p.aspectRatio=0.8f; p.serration=0.1f; p.veins=9; p.veinContrast=0.5f; textures[TEX_LEAF2]=ptex::generateLeaf(p); }
+    // 叶3: 橙色锯齿叶 (枫叶风)
+    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=3; p.hue=30; p.saturation=0.9f; p.lightness=0.45f;
+      p.aspectRatio=0.7f; p.serration=0.6f; p.veins=5; textures[TEX_LEAF3]=ptex::generateLeaf(p); }
+    // 叶4: 红色掌状叶 (红枫)
+    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=4; p.hue=5; p.saturation=0.85f; p.lightness=0.4f;
+      p.aspectRatio=0.9f; p.serration=0.5f; p.veins=5; p.veinContrast=0.5f; textures[TEX_LEAF4]=ptex::generateLeaf(p); }
+    // 叶5: 棕色针叶 (松针)
+    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=5; p.hue=25; p.saturation=0.5f; p.lightness=0.3f;
+      p.aspectRatio=0.25f; p.serration=0.0f; p.veins=3; textures[TEX_LEAF5]=ptex::generateLeaf(p); }
+    // 叶6: 紫色心形叶 (紫叶李)
+    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=6; p.hue=320; p.saturation=0.6f; p.lightness=0.35f;
+      p.aspectRatio=0.7f; p.serration=0.15f; p.veins=7; textures[TEX_LEAF6]=ptex::generateLeaf(p); }
+
+    // === 6种花瓣变体 ===
+    // 瓣1: 粉色圆瓣 (樱花)
+    { ptex::PetalParams p; p.width=128; p.height=128; p.hue1=340; p.hue2=320; p.saturation=0.8f; p.lightness=0.7f;
+      p.curl=0.15f; textures[TEX_PETAL1]=ptex::generatePetal(p); }
+    // 瓣2: 红色尖瓣 (玫瑰)
+    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=2; p.hue1=0; p.hue2=350; p.saturation=0.9f; p.lightness=0.5f;
+      p.curl=0.3f; textures[TEX_PETAL2]=ptex::generatePetal(p); }
+    // 瓣3: 白色波浪瓣 (茉莉)
+    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=3; p.hue1=50; p.hue2=40; p.saturation=0.15f; p.lightness=0.9f;
+      p.curl=0.4f; textures[TEX_PETAL3]=ptex::generatePetal(p); }
+    // 瓣4: 黄色匙形瓣 (向日葵)
+    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=4; p.hue1=50; p.hue2=30; p.saturation=0.95f; p.lightness=0.6f;
+      p.curl=0.2f; textures[TEX_PETAL4]=ptex::generatePetal(p); }
+    // 瓣5: 紫色蝶形瓣 (蝴蝶兰)
+    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=5; p.hue1=280; p.hue2=260; p.saturation=0.7f; p.lightness=0.55f;
+      p.curl=0.25f; textures[TEX_PETAL5]=ptex::generatePetal(p); }
+    // 瓣6: 蓝色心形瓣 (勿忘我)
+    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=6; p.hue1=210; p.hue2=230; p.saturation=0.7f; p.lightness=0.6f;
+      p.curl=0.1f; textures[TEX_PETAL6]=ptex::generatePetal(p); }
+
+    // === 6种纸张变体 ===
+    // 纸1: 白色光滑纸 (A4)
+    { ptex::PaperParams p; p.width=128; p.height=128; p.hue=0; p.saturation=0.02f; p.lightness=0.92f;
+      p.fiberDensity=15; textures[TEX_PAPER1]=ptex::generatePaper(p); }
+    // 纸2: 米黄粗糙纸 (牛皮纸)
+    { ptex::PaperParams p; p.width=128; p.height=128; p.seed=2; p.hue=35; p.saturation=0.2f; p.lightness=0.7f;
+      p.fiberDensity=40; textures[TEX_PAPER2]=ptex::generatePaper(p); }
+    // 纸3: 灰色纤维纸 (再生纸)
+    { ptex::PaperParams p; p.width=128; p.height=128; p.seed=3; p.hue=220; p.saturation=0.05f; p.lightness=0.6f;
+      p.fiberDensity=50; textures[TEX_PAPER3]=ptex::generatePaper(p); }
+    // 纸4: 棕色包装纸
+    { ptex::PaperParams p; p.width=128; p.height=128; p.seed=4; p.hue=25; p.saturation=0.3f; p.lightness=0.5f;
+      p.fiberDensity=35; textures[TEX_PAPER4]=ptex::generatePaper(p); }
+    // 纸5: 蓝色网格纸 (方格纸)
+    { ptex::PaperParams p; p.width=128; p.height=128; p.seed=5; p.hue=210; p.saturation=0.1f; p.lightness=0.85f;
+      p.fiberDensity=20; textures[TEX_PAPER5]=ptex::generatePaper(p); }
+    // 纸6: 粉色旧纸 (信纸)
+    { ptex::PaperParams p; p.width=128; p.height=128; p.seed=6; p.hue=340; p.saturation=0.1f; p.lightness=0.8f;
+      p.fiberDensity=25; textures[TEX_PAPER6]=ptex::generatePaper(p); }
     // 3. 火焰
     {
         ptex::FireParams p;

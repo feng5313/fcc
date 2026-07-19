@@ -13,21 +13,41 @@
 namespace particles {
 
 // 纹理槽位索引 (与粒子类型默认textureIndex对应)
+// 叶/花瓣/纸各6种变体 (不同颜色+形状)
 enum TexSlot : int {
-    TEX_LEAF = 0,       // 树叶
-    TEX_PETAL,          // 花瓣
-    TEX_PAPER,          // 纸张
-    TEX_FIRE,           // 火焰
-    TEX_SNOWFLAKE,      // 雪花
-    TEX_DANDELION,      // 蒲公英 (用花瓣形状)
-    TEX_RAIN,           // 雨滴
-    TEX_LIGHTNING,      // 闪电
-    TEX_ICE,            // 冰
-    TEX_STEAM,          // 蒸汽
-    TEX_SPARK,          // 火星 (小亮点)
-    TEX_SMOKE,          // 烟雾
-    TEX_LASER,          // 激光
-    TEX_INK,            // 墨渍
+    // 树叶变体 (6种)
+    TEX_LEAF1 = 0,      // 绿色宽叶
+    TEX_LEAF2,          // 黄色椭圆叶
+    TEX_LEAF3,          // 橙色锯齿叶
+    TEX_LEAF4,          // 红色掌状叶
+    TEX_LEAF5,          // 棕色针叶
+    TEX_LEAF6,          // 紫色心形叶
+    // 花瓣变体 (6种)
+    TEX_PETAL1,         // 粉色圆瓣
+    TEX_PETAL2,         // 红色尖瓣
+    TEX_PETAL3,         // 白色波浪瓣
+    TEX_PETAL4,         // 黄色匙形瓣
+    TEX_PETAL5,         // 紫色蝶形瓣
+    TEX_PETAL6,         // 蓝色心形瓣
+    // 纸张变体 (6种)
+    TEX_PAPER1,         // 白色光滑纸
+    TEX_PAPER2,         // 米黄粗糙纸
+    TEX_PAPER3,         // 灰色纤维纸
+    TEX_PAPER4,         // 棕色牛皮纸
+    TEX_PAPER5,         // 蓝色网格纸
+    TEX_PAPER6,         // 粉色旧纸
+    // 其他粒子类型贴图
+    TEX_FIRE,
+    TEX_SNOWFLAKE,
+    TEX_DANDELION,
+    TEX_RAIN,
+    TEX_LIGHTNING,
+    TEX_ICE,
+    TEX_STEAM,
+    TEX_SPARK,
+    TEX_SMOKE,
+    TEX_LASER,
+    TEX_INK,
     TEX_COUNT
 };
 
