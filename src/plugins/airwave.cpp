@@ -536,10 +536,14 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_bassHistory[m_historyIdx] = m_analysis.bassEnergy;
     m_energyHistory[m_historyIdx] = m_analysis.totalEnergy;
 
-    // 历史均值 (仅基于bass)
-    float bassSum = 0;
-    for (int i = 0; i < HISTORY_SIZE; i++) bassSum += m_bassHistory[i];
+    // 历史均值 (bass + total energy)
+    float bassSum = 0, energySum = 0;
+    for (int i = 0; i < HISTORY_SIZE; i++) {
+        bassSum += m_bassHistory[i];
+        energySum += m_energyHistory[i];
+    }
     m_bassAvg = bassSum / HISTORY_SIZE;
+    m_energyAvg = energySum / HISTORY_SIZE;
 
     // 能量变化率 (仅bass)
     m_analysis.bassDerivative = m_analysis.bassEnergy - m_bassPrev;
@@ -554,12 +558,13 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_analysis.intensity = std::clamp(bassRatio / 3.0f, 0.0f, 1.0f);
 
     // ---- 事件检测 (仅作为倍率放大器) ----
-    // 高潮检测: 持续高bass且中频也高 (全频段能量提升, 而非仅bass鼓)
+    // 高潮检测: bass和total energy同时显著高于各自历史均值
+    // (区分: 仅bass高=鼓机/节拍, 全频段高=真正的高潮段落)
     bool bassHigh = bassRatio > 2.0f;
-    float midRatio = (m_bassAvg > 1e-10f) ?
-                      (m_analysis.midEnergy / (m_bassAvg + 1e-10f)) : 0;
-    bool midAlsoHigh = midRatio > 1.5f;
-    if (bassHigh && midAlsoHigh) {
+    float energyRatio = (m_energyAvg > 1e-10f) ?
+                         (m_analysis.totalEnergy / (m_energyAvg + 1e-10f)) : 0;
+    bool energyAlsoHigh = energyRatio > 1.5f;
+    if (bassHigh && energyAlsoHigh) {
         m_climaxEnergy = std::min(m_climaxEnergy + dt * 1.5f, 4.0f);
     } else if (bassRatio < 1.5f) {
         m_climaxEnergy = std::max(m_climaxEnergy - dt * 2.0f, 0.0f);
