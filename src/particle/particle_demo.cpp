@@ -303,15 +303,23 @@ void ParticleDemo::updateAndRender(float dt) {
     if (scope_ == Scope::ImageArea) {
         // 将屏幕坐标转为以屏幕中心为原点的世界坐标
         float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
-        env.boundMinX = scopeL - wcx;
-        env.boundMaxX = scopeR - wcx;
-        env.boundMinY = wcy - scopeB; // Y翻转: 屏幕Y向下, 世界Y向上
-        env.boundMaxY = wcy - scopeT;
+        float imgBoundMinX = scopeL - wcx;
+        float imgBoundMaxX = scopeR - wcx;
+        float imgBoundMinY = wcy - scopeB; // Y翻转: 屏幕Y向下, 世界Y向上
+        float imgBoundMaxY = wcy - scopeT;
+        // 边界略大于图片区域, 让粒子有缓冲空间
+        env.boundMinX = imgBoundMinX - 200;
+        env.boundMaxX = imgBoundMaxX + 200;
+        env.boundMinY = imgBoundMinY - 200;
+        env.boundMaxY = imgBoundMaxY + 200;
+        // 地面=图片底部, 粒子在此弹跳而非被OOB杀死
+        env.groundY = imgBoundMinY;
     } else {
         env.boundMinX = -screenW_ * 0.5f - 100;
         env.boundMaxX = screenW_ * 0.5f + 100;
         env.boundMinY = -screenH_ * 0.5f - 100;
         env.boundMaxY = screenH_ * 0.5f + 100;
+        env.groundY = -screenH_ * 0.5f;
     }
 
     g_particleSystem->update(dt);

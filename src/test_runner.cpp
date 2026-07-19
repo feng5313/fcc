@@ -51,7 +51,8 @@ static std::string testOutDir() {
     return d;
 }
 
-static void saveBMP(const char* path, const uint8_t* rgba, int w, int h) {
+// 保存BMP — 输入为BGRA字节序 (来自dx11Readback的DXGI_FORMAT_B8G8R8A8_UNORM)
+static void saveBMP(const char* path, const uint8_t* bgra, int w, int h) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return;
     int rowSize = ((w * 3 + 3) / 4) * 4;
@@ -64,8 +65,9 @@ static void saveBMP(const char* path, const uint8_t* rgba, int w, int h) {
     std::vector<uint8_t> row(rowSize,0);
     for (int y=h-1;y>=0;y--) {
         for (int x=0;x<w;x++) {
-            const uint8_t* px = rgba+(y*w+x)*4;
-            row[x*3]=px[2]; row[x*3+1]=px[1]; row[x*3+2]=px[0];
+            const uint8_t* px = bgra+(y*w+x)*4;
+            // BMP存储BGR, 输入也是BGRA → 直接复制前3字节
+            row[x*3]=px[0]; row[x*3+1]=px[1]; row[x*3+2]=px[2];
         }
         fwrite(row.data(),1,rowSize,fp);
     }
@@ -179,12 +181,13 @@ void runAutoTest(double curTime) {
     }
 
     // Phase 3: 等待几帧让渲染管线完成, 然后分析g_pixelBuffer
-    // Phase 3: 等待几帧让渲染管线完成, 然后分析g_pixelBuffer
     if (s_phase == 3) {
         s_testFrame++;
         if (s_testFrame < 10) return; // 等待10帧确保管线完成
 
         // g_pixelBuffer此时包含DX11 backbuffer读回(包含粒子叠加层)
+        // 注意: dx11Readback 使用 DXGI_FORMAT_B8G8R8A8_UNORM
+        // 所以 g_pixelBuffer 字节序是 BGRA, 不是 RGBA
         int w = g_dx11.width;
         int h = g_dx11.height;
 
@@ -215,7 +218,7 @@ void runAutoTest(double curTime) {
         int maxR = 0, maxG = 0, maxB = 0, maxA = 0;
         long long sumR = 0, sumG = 0, sumB = 0;
 
-        // 全屏采样(步进8px)
+        // 全屏采样(步进8px) — 只检测非零
         int sampledFull = 0;
         for (int y = 0; y < h; y += 8) {
             for (int x = 0; x < w; x += 8) {
@@ -227,15 +230,16 @@ void runAutoTest(double curTime) {
             }
         }
 
-        // 图片区域采样(步进2px, 精细分析)
+        // 图片区域采样(步进2px, 精细分析) — BGRA字节序
         if (iaW > 0 && iaH > 0) {
             for (int y = iaT; y < iaB; y += 2) {
                 for (int x = iaL; x < iaR; x += 2) {
                     int i = (y * w + x) * 4;
                     sampledImg++;
-                    int r = g_pixelBuffer[i];
+                    // BGRA → RGB
+                    int b = g_pixelBuffer[i];
                     int g = g_pixelBuffer[i+1];
-                    int b = g_pixelBuffer[i+2];
+                    int r = g_pixelBuffer[i+2];
                     int a = g_pixelBuffer[i+3];
                     if (r > 0 || g > 0 || b > 0 || a > 0) {
                         nonZeroImg++;
