@@ -37,14 +37,15 @@ Texture generateSteam(const SteamParams& p) {
             billow = billow * 0.5f + 0.5f;
             float billow2 = fbm2D(perlin2, fx * p.billowScale * 2.0f + 10.0f,
                                   fy * p.billowScale, 4) * 0.5f + 0.5f;
-            // 合成
-            float density = column * billow * billow2;
+            // 合成 — 提高整体密度确保可见性
+            float density = column * (0.3f + billow * 0.7f) * (0.3f + billow2 * 0.7f);
             // 底部浓, 顶部淡
-            density *= (1.0f - fy * 0.4f);
+            density *= (1.0f - fy * 0.3f);
             density *= p.softness;
-            // 柔化边缘
-            density = powf(clamp01(density), 1.5f);
-            Color c = {0.9f, 0.92f, 0.95f, density * 0.7f};
+            // 柔化边缘但保持可见
+            density = powf(clamp01(density), 1.2f);
+            density = clamp01(density * 2.0f); // 整体提亮
+            Color c = {0.9f, 0.92f, 0.95f, density};
             packRGBA(t.pixel(x, y), c);
         }
     }

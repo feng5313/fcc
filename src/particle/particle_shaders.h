@@ -327,11 +327,23 @@ void main(){
     float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
     gl_Position=vec4(ndc,depthNDC*2.0-1.0,1.0);
     vLifeRatio=life/max(initLife,0.001); vFlipScale=flipS;
-    float h=hue/360.0,cl=lit,xl=cl*(1.0-abs(mod(h*6.0,2.0)-1.0));
+    // Per-type saturation: Snow/Steam/Smoke need S≈0 for white/gray
+    float sat=0.8;
+    if(type==0u)sat=0.7; else if(type==1u)sat=0.8; else if(type==2u)sat=0.3;
+    else if(type==3u)sat=0.2; else if(type==4u)sat=0.8; else if(type==5u)sat=1.0;
+    else if(type==6u)sat=0.05; else if(type==7u)sat=0.3; else if(type==8u)sat=0.2;
+    else if(type==9u)sat=0.1; else if(type==10u)sat=0.9; else if(type==11u)sat=0.0;
+    else if(type==12u)sat=0.0; else if(type==13u)sat=1.0;
+    // HSL→RGB with variable saturation
+    float h=hue/360.0;
+    float C=(1.0-abs(2.0*lit-1.0))*sat;
+    float X=C*(1.0-abs(mod(h*6.0,2.0)-1.0));
+    float M=lit-C*0.5;
     vec3 rgb;
-    if(h<1.0/6.0)rgb=vec3(cl,xl,0);else if(h<2.0/6.0)rgb=vec3(xl,cl,0);
-    else if(h<3.0/6.0)rgb=vec3(0,cl,xl);else if(h<4.0/6.0)rgb=vec3(0,xl,cl);
-    else if(h<5.0/6.0)rgb=vec3(xl,0,cl);else rgb=vec3(cl,0,xl);
+    if(h<1.0/6.0)rgb=vec3(C,X,0);else if(h<2.0/6.0)rgb=vec3(X,C,0);
+    else if(h<3.0/6.0)rgb=vec3(0,C,X);else if(h<4.0/6.0)rgb=vec3(0,X,C);
+    else if(h<5.0/6.0)rgb=vec3(X,0,C);else rgb=vec3(C,0,X);
+    rgb+=M;
     vColor=vec4(rgb*(1.0+lit*0.5),1.0);
     vTexIdx=int(texIdxF);
     vGlow=0.0;
@@ -361,9 +373,10 @@ void main(){
     float lifeAlpha=smoothstep(0.0,0.1,vLifeRatio);
     float a=tc.a*vColor.a*lifeAlpha;
     if(a<0.01) discard;
-    // 纹理只提供亮度细节, 颜色由VS的vColor控制
+    // 纹理提供亮度细节(叶脉/阴影/高光), 颜色由VS的vColor控制
+    // 亮度调制: texLum=0→50%亮度, texLum=1→150%亮度, 避免直接乘法压暗
     float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
-    vec3 col=vColor.rgb*texLum;
+    vec3 col=vColor.rgb*(0.5+texLum);
     if(vGlow>0.0){
         float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));
         col+=vec3(1,0.9,0.6)*g*0.3;
@@ -385,11 +398,13 @@ uniform vec2 uScreenSize;
 uniform int uCurrentType;
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
-vec3 hsv2rgb(float h,float l){
-float c6=l,x6=c6*(1.0-abs(mod(h*6.0,2.0)-1.0));
-if(h<1.0/6.0)return vec3(c6,x6,0);else if(h<2.0/6.0)return vec3(x6,c6,0);
-else if(h<3.0/6.0)return vec3(0,c6,x6);else if(h<4.0/6.0)return vec3(0,x6,c6);
-else if(h<5.0/6.0)return vec3(x6,0,c6);else return vec3(c6,0,x6);
+vec3 hsl2rgb(float h,float l,float s){
+float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
+vec3 rgb;
+if(h<1.0/6.0)rgb=vec3(C,X,0);else if(h<2.0/6.0)rgb=vec3(X,C,0);
+else if(h<3.0/6.0)rgb=vec3(0,C,X);else if(h<4.0/6.0)rgb=vec3(0,X,C);
+else if(h<5.0/6.0)rgb=vec3(X,0,C);else rgb=vec3(C,0,X);
+return rgb+M;
 }
 void main(){
 int pi=gl_InstanceID;
@@ -421,11 +436,18 @@ float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
 gl_Position=vec4(sp2/(uScreenSize*0.5),depthNDC*2.0-1.0,1.0);
 vUV=muv; vTexIdx=int(particleData[base+17]);
 float hue=particleData[base+18],lit=particleData[base+19];
-vColor=vec4(hsv2rgb(mod(hue,360.0)/360.0,lit)*(1.0+lit*0.5),1.0);
+uint type=uint(typeF);
+float sat=0.8;
+if(type==0u)sat=0.7;else if(type==1u)sat=0.8;else if(type==2u)sat=0.3;
+else if(type==3u)sat=0.2;else if(type==4u)sat=0.8;else if(type==5u)sat=1.0;
+else if(type==6u)sat=0.05;else if(type==7u)sat=0.3;else if(type==8u)sat=0.2;
+else if(type==9u)sat=0.1;else if(type==10u)sat=0.9;else if(type==11u)sat=0.0;
+else if(type==12u)sat=0.0;else if(type==13u)sat=1.0;
+vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,lit,sat)*(1.0+lit*0.5),1.0);
 vec3 L=normalize(vec3(0.3,0.4,0.8));
 vLight=0.4+max(0.0,dot(rn,L))*0.6;
 vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
-uint type=uint(typeF); vGlow=0.0;
+vGlow=0.0;
 if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
 else if(type==10u)vGlow=0.8;else if(type==13u)vGlow=1.5;
 }
@@ -443,9 +465,10 @@ if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 a=uAtlasUVs[vTexIdx];uv=mix(a.xy,a.zw,u
 vec4 tc=texture(uTextureAtlas,uv);
 float endFade=smoothstep(0.0,0.1,vLifeRatio);
 float a=tc.a*vColor.a*endFade;
-// 纹理只提供亮度细节(叶脉/阴影/高光), 颜色由VS的vColor控制
-float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
-vec3 col=vColor.rgb*texLum*(vLight+vRim);
+ // 纹理提供亮度细节(叶脉/阴影/高光), 颜色由VS的vColor控制
+ // 亮度调制: texLum=0→50%亮度, texLum=1→150%亮度, 避免直接乘法压暗
+ float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
+ vec3 col=vColor.rgb*(0.5+texLum)*(vLight+vRim);
 if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3;}
 // 预乘alpha输出
 fragColor=vec4(col*a,a);

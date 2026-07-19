@@ -183,6 +183,7 @@ public:
     void shutdown();
 
     // 添加发射器, 返回发射器ID
+    void killAllParticles(); // 杀死所有活跃粒子, 重建空闲列表
     int addEmitter(const EmitterConfig& config);
 
     // 移除发射器
@@ -218,8 +219,6 @@ public:
     // 渲染粒子 (使用当前绑定的渲染后端)
     // textureAtlas: 纹理图集的GPU纹理句柄
     void render(uint32_t textureAtlas);
-
-    // 获取统计信息
     const SystemStats& getStats() const { return stats_; }
 
     // 是否已初始化

@@ -456,6 +456,30 @@ void ParticleSystem::clearEmitters() {
     emitterFreeList_.clear();
 }
 
+void ParticleSystem::killAllParticles() {
+    if (!gpu_) return;
+    // 重建空闲列表: 所有粒子都可用
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->freeListSSBO);
+    std::vector<uint32_t> freeIndices(maxParticles_);
+    for (int i = 0; i < maxParticles_; i++) freeIndices[i] = i;
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                    maxParticles_ * sizeof(uint32_t), freeIndices.data());
+
+    // 重置计数器: freeCount=maxParticles, aliveCount=0
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+    uint32_t counters[4] = {(uint32_t)maxParticles_, 0, 0, 0};
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(counters), counters);
+
+    // 清零粒子数据 (life=0 → 死亡状态)
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    std::vector<uint8_t> zeroData((size_t)maxParticles_ * 80, 0);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroData.size(), zeroData.data());
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    stats_.activeParticles = 0;
+    stats_.emitAccumulator = 0;
+}
+
 void ParticleSystem::uploadEmitterData() {
     if (!gpu_ || emitters_.empty()) return;
 
@@ -492,11 +516,27 @@ void ParticleSystem::uploadEmitterData() {
         g.sizeDir[0] = em.sizeX; g.sizeDir[1] = em.sizeY; g.sizeDir[2] = em.sizeZ;
         g.typeParams[0] = (float)em.type;
         g.typeParams[1] = (float)(em.textureIndex >= 0 ? em.textureIndex : tp.textureIndex);
-        g.typeParams[2] = em.colorHue >= 0 ? em.colorHue : 
-                         (em.type == ParticleType::Leaf ? 90.0f :
-                          em.type == ParticleType::Petal ? 340.0f :
-                          em.type == ParticleType::Fire ? 25.0f : 0.0f);
-        g.typeParams[3] = em.colorLightness >= 0 ? em.colorLightness : 0.5f;
+        // 每种类型的默认颜色 (hue/lightness)
+        float defHue = 90.0f, defLit = 0.5f;
+        switch (em.type) {
+            case ParticleType::Leaf:      defHue=90.0f;  defLit=0.45f; break;
+            case ParticleType::Petal:     defHue=340.0f; defLit=0.70f; break;
+            case ParticleType::Dandelion: defHue=60.0f;  defLit=0.90f; break;
+            case ParticleType::Paper:     defHue=40.0f;  defLit=0.80f; break;
+            case ParticleType::Spark:     defHue=30.0f;  defLit=0.60f; break;
+            case ParticleType::Firefly:   defHue=60.0f;  defLit=0.80f; break;
+            case ParticleType::Snow:      defHue=0.0f;   defLit=0.95f; break;
+            case ParticleType::Rain:      defHue=210.0f; defLit=0.70f; break;
+            case ParticleType::Hail:      defHue=200.0f; defLit=0.80f; break;
+            case ParticleType::Lightning: defHue=240.0f; defLit=0.90f; break;
+            case ParticleType::Fire:      defHue=25.0f;  defLit=0.60f; break;
+            case ParticleType::Steam:     defHue=0.0f;   defLit=0.90f; break;
+            case ParticleType::Smoke:     defHue=0.0f;   defLit=0.30f; break;
+            case ParticleType::Firework:  defHue=0.0f;   defLit=0.65f; break;
+            default: break;
+        }
+        g.typeParams[2] = em.colorHue >= 0 ? em.colorHue : defHue;
+        g.typeParams[3] = em.colorLightness >= 0 ? em.colorLightness : defLit;
 
         g.lifeParams[0] = tp.lifeBase;
         g.lifeParams[1] = tp.lifeVariance;

@@ -55,7 +55,7 @@ Texture generateFire(const FireParams& p) {
             } else {
                 c = {intensity * 2.0f, intensity * 0.3f, 0.0f, intensity};
             }
-            c.a = intensity * intensity; // 透明度快速衰减
+            c.a = clamp01(intensity * 0.9f + 0.1f); // 保证火焰可见
             packRGBA(t.pixel(x, y), c);
         }
     }

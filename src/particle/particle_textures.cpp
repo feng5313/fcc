@@ -199,11 +199,13 @@ void ParticleTextureManager::generateAll() {
         p.width = 128; p.height = 128;
         p.seed = 99;
         textures[TEX_SMOKE] = ptex::generateSteam(p);
-        // 调暗烟雾
-        for (size_t i = 0; i < textures[TEX_SMOKE].data.size(); i++) {
-            if (i % 4 < 3) {
-                textures[TEX_SMOKE].data[i] = (uint8_t)(textures[TEX_SMOKE].data[i] * 0.4f);
-            }
+        // 烟雾: 调暗颜色, alpha保持高以确保可见
+        for (size_t i = 0; i < textures[TEX_SMOKE].data.size(); i += 4) {
+            textures[TEX_SMOKE].data[i]   = (uint8_t)(textures[TEX_SMOKE].data[i]   * 0.25f);
+            textures[TEX_SMOKE].data[i+1] = (uint8_t)(textures[TEX_SMOKE].data[i+1] * 0.25f);
+            textures[TEX_SMOKE].data[i+2] = (uint8_t)(textures[TEX_SMOKE].data[i+2] * 0.25f);
+            // alpha提升到至少60%
+            textures[TEX_SMOKE].data[i+3] = (uint8_t)std::max((int)textures[TEX_SMOKE].data[i+3], (int)(textures[TEX_SMOKE].data[i+3] * 0.4f + 153));
         }
     }
     // 12. 激光

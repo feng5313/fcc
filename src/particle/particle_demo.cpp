@@ -187,14 +187,14 @@ void ParticleDemo::applyPreset() {
     case PresetEffect::Fireworks: {
         for (int i = 0; i < 3; i++) {
             EmitterConfig e; e.type = ParticleType::Firework;
-            e.shape = EmitterShape::Sphere;
+            e.shape = EmitterShape::Cone;
             float angle = i * 2.094f;
             e.posX = offX + cosf(angle) * sw * 0.25f;
             e.posY = offY + sinf(angle) * sh * 0.15f + sh * 0.1f;
             e.posZ = 0; e.sizeX = e.sizeY = e.sizeZ = 10;
-            e.emitRate = 10; e.maxParticles = particleCount_ / 3;
+            e.emitRate = 30; e.maxParticles = particleCount_ / 3;
             e.dirX = 0; e.dirY = 1; e.dirZ = 0; e.coneAngle = 45;
-            e.colorHue = i * 120.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.6f;
+            e.colorHue = i * 120.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.7f;
             emitterIds_.push_back(g_particleSystem->addEmitter(e));
         }
         break;
@@ -203,18 +203,20 @@ void ParticleDemo::applyPreset() {
         EmitterConfig e; e.type = ParticleType::Firefly;
         e.shape = EmitterShape::Box;
         e.posX = offX; e.posY = offY; e.posZ = 0;
-        e.sizeX = sw * 0.8f; e.sizeY = sh * 0.6f; e.sizeZ = 200;
-        e.emitRate = particleCount_ / 30.0f; e.maxParticles = particleCount_;
-        e.colorHue = 60.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.7f;
+        e.sizeX = sw * 0.6f; e.sizeY = sh * 0.4f; e.sizeZ = 200;
+        e.emitRate = particleCount_ / 5.0f; e.maxParticles = particleCount_;
+        e.colorHue = 60.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.8f;
+        e.sizeOverride = 10.0f;
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
         break;
     }
     case PresetEffect::SteamEffect: {
         EmitterConfig e; e.type = ParticleType::Steam;
-        e.shape = EmitterShape::Disk;
+        e.shape = EmitterShape::Cone;
         e.posX = offX; e.posY = offY - sh * 0.3f; e.posZ = 0;
         e.sizeX = 80; e.sizeY = 80; e.sizeZ = 80;
-        e.emitRate = 50; e.maxParticles = 500; e.dirY = 1.0f;
+        e.emitRate = 150; e.maxParticles = 2000; e.dirY = 1.0f; e.coneAngle = 30.0f;
+        e.colorHue = 0.0f; e.colorLightness = 0.9f;
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
         break;
     }

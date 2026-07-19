@@ -272,9 +272,11 @@ void dx11Clear(float r, float g, float b, float a) {
 }
 
 void dx11Present() {
-    // MSAA resolve: 将MSAA渲染目标降采样到backbuffer
+    // MSAA resolve已在dx11Readback中完成(如有)
+    // 仅当readback未执行时(正常渲染模式)需要在此resolve
     if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
-        // 先解绑MSAA RTV (resolve要求源纹理不被绑定为RTV)
+        // 检查MSAA RTV是否已解绑(readback会先解绑)
+        // 安全起见仍然执行resolve, 重复resolve不影响正确性
         ID3D11RenderTargetView* nullRtv = nullptr;
         g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
@@ -314,9 +316,19 @@ void dx11WaitForVBlank() {
 void dx11Readback(uint8_t* buffer, int w, int h) {
     if (!buffer || !g_dx11.swapChain) return;
 
+    // 先解绑MSAA RTV (resolve要求源纹理不被绑定为RTV)
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+    // MSAA resolve: 将当前帧的MSAA渲染目标降采样到backbuffer
     ID3D11Texture2D* backBuf = nullptr;
     g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
     if (!backBuf) return;
+
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+        g_dx11.context->ResolveSubresource(backBuf, 0, g_dx11.msaaTex, 0,
+                                           DXGI_FORMAT_B8G8R8A8_UNORM);
+    }
 
     D3D11_TEXTURE2D_DESC sd = {};
     sd.Width = w; sd.Height = h;
