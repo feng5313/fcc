@@ -54,7 +54,7 @@ cbuffer AnalysisCB : register(b0) {
 static const float freqs[32] = {
     30, 40, 50, 60, 70, 80, 100, 120, 150, 180, 220, 250,
     300, 400, 500, 700, 1000, 1500, 2000, 2500, 3000, 3500, 4000,
-    5000, 6000, 8000, 10000, 12000, 15000, 18000, 20000, 16000
+    5000, 6000, 8000, 10000, 12000, 14000, 16000, 18000, 20000
 };
 
 groupshared float s_energy[32];
@@ -534,7 +534,7 @@ void AirWaveSystem::computeIntensity(float dt) {
     // 更新能量历史
     m_historyIdx = (m_historyIdx + 1) % HISTORY_SIZE;
     m_bassHistory[m_historyIdx] = m_analysis.bassEnergy;
-    m_energyHistory[m_historyIdx] = m_analysis.bassEnergy;
+    m_energyHistory[m_historyIdx] = m_analysis.totalEnergy;
 
     // 历史均值 (仅基于bass)
     float bassSum = 0;
@@ -554,15 +554,17 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_analysis.intensity = std::clamp(bassRatio / 3.0f, 0.0f, 1.0f);
 
     // ---- 事件检测 (仅作为倍率放大器) ----
-    // 高潮检测: 持续高bass且totalEnergy也高
-    bool bassHigh = bassRatio > 2.5f;
-    bool midAlsoHigh = m_analysis.totalEnergy > m_bassAvg * 2.0f;
+    // 高潮检测: 持续高bass且中频也高 (全频段能量提升, 而非仅bass鼓)
+    bool bassHigh = bassRatio > 2.0f;
+    float midRatio = (m_bassAvg > 1e-10f) ?
+                      (m_analysis.midEnergy / (m_bassAvg + 1e-10f)) : 0;
+    bool midAlsoHigh = midRatio > 1.5f;
     if (bassHigh && midAlsoHigh) {
-        m_climaxEnergy = std::min(m_climaxEnergy + dt * 0.6f, 3.0f);
+        m_climaxEnergy = std::min(m_climaxEnergy + dt * 1.5f, 4.0f);
     } else if (bassRatio < 1.5f) {
         m_climaxEnergy = std::max(m_climaxEnergy - dt * 2.0f, 0.0f);
     } else {
-        m_climaxEnergy = std::max(m_climaxEnergy - dt * 0.8f, 0.0f);
+        m_climaxEnergy = std::max(m_climaxEnergy - dt * 1.0f, 0.0f);
     }
     m_analysis.climaxFlag = (m_climaxEnergy > 3.0f) ? 1 : 0;
 
@@ -577,7 +579,9 @@ void AirWaveSystem::computeIntensity(float dt) {
     if (bassRatio > 1.8f && m_analysis.bassDerivative > 0 && m_beatCooldown <= 0) {
         m_analysis.beatFlag = 1;
         m_beatCooldown = 0.15f;
-        if (bassRatio > 4.0f && m_analysis.bassEnergy > m_bassAvg * 5.0f) {
+        // 重低音爆发: 独立冷却门控 (不依赖beat cooldown)
+        if (bassRatio > 4.0f && m_analysis.bassEnergy > m_bassAvg * 5.0f
+            && m_bassBurstCooldown <= 0) {
             m_analysis.bassBurstFlag = 1;
             m_bassBurstCooldown = 0.4f;
         }
@@ -588,7 +592,7 @@ void AirWaveSystem::computeIntensity(float dt) {
     // 事件触发时叠加额外倍率 (平滑过渡, 不是阶跃)
     float eventBoost = 1.0f; // 默认: 仅idle倍率
     
-    if (m_analysis.bassBurstFlag && m_bassBurstCooldown <= 0.001f) {
+    if (m_analysis.bassBurstFlag) {
         m_currentEvent = EventType::BassBurst;
         eventBoost = m_bassMult;
     } else if (m_analysis.beatFlag) {
