@@ -1372,10 +1372,6 @@ void PluginHost::broadcastInputEvent(int eventType, int key, int x, int y, int m
     }
 }
 
-void PluginHost::toggleAirwavePanel() {
-    keybinds().executePluginAction("toggle_airwave_panel");
-}
-
 void PluginHost::broadcastUIDraw() {
     for (auto& cb : m_uiDrawCallbacks) {
         cb.callback(cb.userdata);
