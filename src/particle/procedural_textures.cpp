@@ -65,17 +65,20 @@ static float leafOvate(float nx, float ny, float aspect, float serration, float 
 // 心形叶: 基部有凹陷
 static float leafCordate(float nx, float ny, float aspect, float serration, float seed) {
     float ax = nx / aspect;
-    // 心形: 底部(负y)两侧外凸+中央凹陷
+    // 心形: 顶部圆润, 底部中央有V形凹陷(茎部)
     float r = sqrtf(ax * ax + ny * ny);
-    // 基部凹陷: y<-0.5时中央变窄
-    float notchDist = sqrtf(nx * nx + std::max(0.0f, -(ny + 0.6f)) * std::max(0.0f, -(ny + 0.6f)) * 4.0f);
-    float notch = 1.0f - clamp01(1.0f - notchDist * 2.0f) * 0.5f;
-    // 顶部收尖
-    float tipNarrow = 1.0f - std::max(0.0f, ny) * 0.35f;
+    // 底部凹陷: ny < -0.3时, 中央(nx≈0)位置内凹
+    float bottomNotch = 0.0f;
+    if (ny < -0.2f) {
+        float notchDepth = clamp01((-ny - 0.2f) / 0.8f); // 0→1, 越靠底部越深
+        bottomNotch = clamp01(1.0f - fabsf(nx) * 4.0f) * notchDepth * 0.5f;
+    }
+    // 顶部稍尖
+    float tipNarrow = 1.0f - std::max(0.0f, ny - 0.5f) * 0.3f;
     // 轻微锯齿
     float angle = atan2f(ny, ax + 0.001f);
     float teeth = sinf(angle * 8.0f + seed) * serration * 0.05f;
-    float shape = tipNarrow * notch + teeth;
+    float shape = tipNarrow - bottomNotch + teeth;
     return shape - r;
 }
 
@@ -85,19 +88,19 @@ static float leafPalmate(float nx, float ny, float aspect, float serration, floa
     float r = sqrtf(ax * ax + ny * ny);
     // 极坐标
     float angle = atan2f(ny, ax + 0.001f);
-    // 5个裂片: 在特定角度增加半径
+    // 5个裂片: 上方3个(中+左上+右上) + 下方2个(左下+右下), 像真实枫叶
     float lobePattern = 0.0f;
-    float lobes[5] = {0.0f, 0.5f, -0.5f, 1.2f, -1.2f};
+    // 裂片角度: 0(正上), ±0.6(上侧), ±1.2(下侧)
+    float lobes[5] = {0.0f, 0.6f, -0.6f, 1.2f, -1.2f};
+    float lobeStrengths[5] = {0.28f, 0.25f, 0.25f, 0.20f, 0.20f};
     for (int i = 0; i < 5; i++) {
         float da = angle - lobes[i];
-        da = atan2f(sinf(da), cosf(da)); // 归一化到[-pi,pi]
-        float w = 0.35f; // 裂片宽度
-        lobePattern += std::max(0.0f, 1.0f - fabsf(da) / w) * 0.22f;
+        da = atan2f(sinf(da), cosf(da));
+        float w = 0.32f;
+        lobePattern += std::max(0.0f, 1.0f - fabsf(da) / w) * lobeStrengths[i];
     }
-    // 裂片间凹陷
-    float shape = 0.75f + lobePattern;
-    // 锯齿
-    float teeth = sinf(angle * 15.0f + seed) * serration * 0.04f;
+    float shape = 0.65f + lobePattern;
+    float teeth = sinf(angle * 14.0f + seed) * serration * 0.04f;
     shape += teeth;
     return shape - r;
 }
