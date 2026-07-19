@@ -48,6 +48,11 @@ enum TexSlot : int {
     TEX_SMOKE,
     TEX_LASER,
     TEX_INK,
+    // 静态效果贴图 (需求要求生成, 供UI/特殊效果使用)
+    TEX_WATER,
+    TEX_FROSTED_GLASS,
+    TEX_CRACK,
+    TEX_PERLIN,
     TEX_COUNT
 };
 

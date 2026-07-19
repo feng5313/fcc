@@ -258,6 +258,28 @@ void ParticleTextureManager::generateAll() {
         p.width = 128; p.height = 128;
         textures[TEX_INK] = ptex::generateInk(p);
     }
+    // 14. 水纹
+    {
+        ptex::WaterParams p;
+        p.width = 128; p.height = 128;
+        textures[TEX_WATER] = ptex::generateWater(p);
+    }
+    // 15. 毛玻璃
+    {
+        ptex::FrostedGlassParams p;
+        p.width = 128; p.height = 128;
+        textures[TEX_FROSTED_GLASS] = ptex::generateFrostedGlass(p);
+    }
+    // 16. 裂纹
+    {
+        ptex::CrackParams p;
+        p.width = 128; p.height = 128;
+        textures[TEX_CRACK] = ptex::generateCrack(p);
+    }
+    // 17. 柏林噪音
+    {
+        textures[TEX_PERLIN] = ptex::generatePerlin(128, 128, 42, 4.0f, 5);
+    }
 
     // 构建图集
     atlas_ = ptex::TextureAtlas::build(textures, TEX_COUNT, 2);

@@ -370,7 +370,7 @@ in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vFlipScale;
 flat in uint vType;
 uniform sampler2D uTextureAtlas;
-uniform vec4 uAtlasUVs[32]; uniform int uAtlasCount;
+uniform vec4 uAtlasUVs[64]; uniform int uAtlasCount;
 out vec4 fragColor;
 void main(){
     if(vLifeRatio<=0.0) discard;
@@ -483,7 +483,7 @@ in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vLight; in float vRim;
 flat in uint vType;
 uniform sampler2D uTextureAtlas;
-uniform vec4 uAtlasUVs[32]; uniform int uAtlasCount;
+uniform vec4 uAtlasUVs[64]; uniform int uAtlasCount;
 out vec4 fragColor;
 void main(){
 if(vLifeRatio<=0.0)discard;
