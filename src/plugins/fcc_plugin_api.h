@@ -387,6 +387,9 @@ typedef struct FccHostApi {
     // When override=true: cloth is activated regardless of config
     // When override=false: restores original config-driven behavior
     void (*physics_set_cloth_override)(bool override_enabled);
+    // Check if the current image has user-drawn softbody curves (wireframes)
+    // Returns true if curves exist (curve-based softbody), false if no curves (cloth-only)
+    bool (*physics_has_curves)();
     // ---- File operations ----
     // Open a file dialog for saving (returns selected path or NULL)
     const char* (*file_save_dialog)(const char* filter, const char* defaultName);

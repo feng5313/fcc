@@ -204,13 +204,13 @@ private:
     float m_beatMult = 20.0f;
     float m_climaxMult = 100.0f;
     float m_bassMult = 500.0f;
-    float m_idleMult = 0.1f;
+    float m_idleMult = 1.0f;   // 默认: 无线框时1.0, 有线框时运行时设为0
     float m_baseWindForce = 0.3f; // 默认微风力度
     float m_volume = 1.0f;        // 整体声浪力度系数
     float m_duration = 0.5f;      // 声浪持续时间(秒)
     float m_wavelength = 0.4f;    // 声浪波纹波长(米)
     float m_frequency = 2.0f;     // 声浪波纹频率(Hz)
-    float m_direction = 9.0f;     // 声浪方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
+    float m_direction = 12.0f;    // 声浪方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
 
     // 方向 (固定或随机化)
     float m_dirX = -1.0f;  // 默认9点=向左

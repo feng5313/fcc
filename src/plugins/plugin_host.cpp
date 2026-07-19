@@ -14,6 +14,7 @@
 #include "../fcc_version.h"
 #include "../keybind_system.h"
 #include "../settings_ui.h"
+#include "../i18n.h"
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -377,24 +378,24 @@ static bool cb_ui_begin(const char* title, float x, float y, float w, float h, i
     return ImGui::Begin(title, nullptr, decodeWinFlags(flags));
 }
 static void cb_ui_end() { ImGui::End(); }
-static void cb_ui_text(const char* text) { ImGui::TextUnformatted(text); }
+static void cb_ui_text(const char* text) { ImGui::TextUnformatted(_(text)); }
 static void cb_ui_text_colored(float r, float g, float b, float a, const char* text) {
-    ImGui::TextColored(ImVec4(r, g, b, a), "%s", text);
+    ImGui::TextColored(ImVec4(r, g, b, a), "%s", _(text));
 }
-static bool cb_ui_button(const char* label) { return ImGui::Button(label); }
+static bool cb_ui_button(const char* label) { return ImGui::Button(_(label)); }
 static void cb_ui_separator() { ImGui::Separator(); }
 static void cb_ui_progress(float frac) { ImGui::ProgressBar(frac); }
-static bool cb_ui_checkbox(const char* label, bool* v) { return ImGui::Checkbox(label, v); }
+static bool cb_ui_checkbox(const char* label, bool* v) { return ImGui::Checkbox(_(label), v); }
 static bool cb_ui_slider_float(const char* label, float* v, float min, float max) {
-    return ImGui::SliderFloat(label, v, min, max);
+    return ImGui::SliderFloat(_(label), v, min, max);
 }
 static bool cb_ui_slider_int(const char* label, int* v, int min, int max) {
-    return ImGui::SliderInt(label, v, min, max);
+    return ImGui::SliderInt(_(label), v, min, max);
 }
 static void cb_ui_plot_lines(const char* label, const float* values, int values_count,
                              float scale_min, float scale_max,
                              const char* overlay_text, int values_offset) {
-    ImGui::PlotLines(label, values, values_count, values_offset,
+    ImGui::PlotLines(_(label), values, values_count, values_offset,
                      overlay_text, scale_min, scale_max, ImVec2(0, 60));
 }
 static float cb_ui_get_time() { return (float)ImGui::GetTime(); }
@@ -671,6 +672,9 @@ static void cb_physics_set_params(float gravity, float mass, float damping,
 static int cb_physics_get_mesh_divisions() {
     extern SoftBodyDeformer g_softbody;
     return g_softbody.physDiv;
+}
+static bool cb_physics_has_curves() {
+    return !g_overlay.currentCurves().empty();
 }
 static int cb_physics_get_particle_count() {
     extern SoftBodyDeformer g_softbody;
@@ -1082,6 +1086,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->physics_max_displacement = cb_physics_max_displacement;
     m_hostApi->physics_set_direct_wind = cb_physics_set_direct_wind;
     m_hostApi->physics_set_cloth_override = cb_physics_set_cloth_override;
+    m_hostApi->physics_has_curves = cb_physics_has_curves;
 
     // v4 — file operations
     m_hostApi->file_save_dialog = cb_file_save_dialog;

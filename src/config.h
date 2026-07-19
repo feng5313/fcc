@@ -184,8 +184,8 @@ struct FccConfig {
   float airwaveBeatMult = 20.0f;     // 节拍点力度倍率(微风力度×此值)
   float airwaveClimaxMult = 100.0f;  // 高潮点力度倍率
   float airwaveBassMult = 500.0f;    // 重低音爆发力度倍率
-  float airwaveIdleMult = 0.1f;      // 其他时间力度倍率(背景扰动)
-  float airwaveDirection = 9.0f;     // 声浪方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
+  float airwaveIdleMult = 1.0f;       // 全图气动: 有线框→0, 无线框→1 (运行时自动设置)
+  float airwaveDirection = 12.0f;    // 声浪方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
 
   // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
   bool debug = true;

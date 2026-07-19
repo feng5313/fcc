@@ -13,6 +13,7 @@
 #include "platform_win32.h"
 #include "log.h"
 #include "i18n.h"
+#include "keybind_system.h"
 #include "fcc_version.h"
 #include "font_registry.h"
 
@@ -576,7 +577,7 @@ bool renderMusicControlPanel() {
     float btnAreaW = panelX + panelW - 8.0f - appX;
 
     // ══ 数据驱动响应式布局 ══
-    // 隐藏优先级：文件名(0) > 倍率(1) > 时间(2) > 快进快退(3) > 上一首下一首(4) > 循环(5) > 封面(6) > 声浪(6.5,高于歌词) > 歌词(7) > 音量(8) > 静音(9) > 列表(10) > 应用名(11) > 所有空白(消除gap) > 播放/暂停(12) > 电源(永不隐藏)
+    // 隐藏优先级：文件名(0) > 倍率(1) > 时间(2) > 快进快退(3) > 上一首下一首(4) > 循环(5) > 封面(6) > 歌词(6.5) > 声浪(7) > 音量(8) > 静音(9) > 列表(10) > 应用名(11) > 所有空白(消除gap) > 播放/暂停(12) > 电源(永不隐藏)
     struct Elem { float prio; float baseW; int gapCount; bool show; };
     Elem elems[] = {
         {3, btnS*2, 2, true},          // RW+FF
@@ -584,9 +585,9 @@ bool renderMusicControlPanel() {
         {1, spdBtnW, 1, true},         // Speed
         {2, timeW, 2, true},           // Time
         {5, btnS, 1, true},            // Loop
-        {6, pbS, 1, true},             // Cover (在歌词左侧)
-        {6.5f, pbS, 1, true},          // AirWave (在静音左侧, 隐藏优先级高于歌词)
-        {7, pbS, 1, true},             // Lyrics
+        {6, pbS, 1, true},             // Cover
+        {6.5f, pbS, 1, true},          // Lyrics (在声浪左侧)
+        {7, pbS, 1, true},             // AirWave (在歌词右侧)
         {8, volW, 1, true},            // Volume
         {9, pbS, 1, true},             // Mute
         {10, pbS+8.0f, 1, true},       // List (+8 extra spacing)
@@ -636,7 +637,7 @@ bool renderMusicControlPanel() {
     float fnameActualW = 0;
     if(showFname) fnameActualW = fnameTotalW;
 
-    bool showAppName = elems[10].show;
+    bool showAppName = elems[11].show;
     float btnAreaStart = showAppName ? (appX + appVerTotalW) : appX;
     float effAreaW = btnAreaW - (showAppName ? appVerTotalW : 0);
     float totalW = visFixedW + fnameActualW;
@@ -653,10 +654,11 @@ bool renderMusicControlPanel() {
     bool showLoop    = elems[4].show;
     bool showCover   = elems[5].show;
     bool showLyrics  = elems[6].show;
-    bool showVolume  = elems[7].show;
-    bool showMute    = elems[8].show;
-    bool showList    = elems[9].show;
-    bool showPlay    = elems[11].show;
+    bool showAirWave = elems[7].show;
+    bool showVolume  = elems[8].show;
+    bool showMute    = elems[9].show;
+    bool showList    = elems[10].show;
+    bool showPlay    = elems[12].show;
 
     // ── 绘制应用名+版本号 ──
     if(showAppName) {
@@ -810,6 +812,17 @@ bool renderMusicControlPanel() {
          v.needsUpdate=true;setPanelResident(v);
      }
      curX+=pbS+gap;
+    }
+
+    // ── 声浪面板开关 ──
+    if(showAirWave) {
+        ImGui::SetCursorScreenPos({curX,btnY});
+        bool awOn = g_config.airwaveEnabled;
+        if(iconBtn("##maw",IC_AirWave,{pbS,pbS},awOn?a:(a/2),awOn)){
+            keybinds().executePluginAction("toggle_airwave_panel");
+            v.needsUpdate=true;setPanelResident(v);
+        }
+        curX+=pbS+gap;
     }
 
     // ── 静音 ──
