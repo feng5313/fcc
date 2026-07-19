@@ -13,6 +13,7 @@
 #include "../media_api.h"
 #include "../fcc_version.h"
 #include "../keybind_system.h"
+#include "../settings_ui.h"
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -176,6 +177,7 @@ static void cb_config_set_float(const char* key, float val) {
     else if (strcmp(key, "airwaveBassMult") == 0) { g_config.airwaveBassMult = val; changed = true; }
     else if (strcmp(key, "airwaveIdleMult") == 0) { g_config.airwaveIdleMult = val; changed = true; }
     if (changed && !s_configPath.empty()) g_config.save(s_configPath);
+    if (changed) settingsSave();  // 同步到fcc.json，避免下次启动被旧值覆盖
 }
 static void cb_config_set_int(const char* key, int val) {
 }
@@ -189,6 +191,7 @@ static void cb_config_set_bool(const char* key, bool val) {
     }
     if (changed && !s_configPath.empty())
         g_config.save(s_configPath);
+    if (changed) settingsSave();  // 同步到fcc.json
 }
 
 // Viewer callbacks
