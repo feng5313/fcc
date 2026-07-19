@@ -175,15 +175,15 @@ struct FccConfig {
       0.4f; // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
   float windFrequency = 0.8f; // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
 
-  // 气浪 (AirWave) — 音乐实时音频驱动的柔体力系统 (mpv插件)
-  bool airwaveEnabled = true;        // 气浪开关(默认开)
-  float airwaveVolume = 0.2f;        // 整体声浪力度系数(乘到所有力度上)
+  // 声浪 (AirWave) — 音乐实时音频驱动的柔体力系统 (mpv插件)
+  bool airwaveEnabled = true;        // 声浪开关(默认开)
+  float airwaveVolume = 1.0f;        // 整体声浪力度系数(乘到所有力度上)
   float airwaveDuration = 0.5f;      // 声浪持续时间(秒): 力度从峰值衰减的时间常数
-  float airwaveWavelength = 0.4f;    // 气浪波纹波长(米): 正弦波空间周期
-  float airwaveFrequency = 2.0f;     // 气浪波纹频率(Hz): 波纹随时间移动的速度
-  float airwaveBeatMult = 10.0f;     // 节拍点力度倍率(微风力度×此值)
-  float airwaveClimaxMult = 50.0f;   // 高潮点力度倍率
-  float airwaveBassMult = 200.0f;    // 重低音爆发力度倍率
+  float airwaveWavelength = 0.4f;    // 声浪波纹波长(米): 正弦波空间周期
+  float airwaveFrequency = 2.0f;     // 声浪波纹频率(Hz): 波纹随时间移动的速度
+  float airwaveBeatMult = 20.0f;     // 节拍点力度倍率(微风力度×此值)
+  float airwaveClimaxMult = 100.0f;  // 高潮点力度倍率
+  float airwaveBassMult = 500.0f;    // 重低音爆发力度倍率
   float airwaveIdleMult = 2.0f;      // 其他时间力度倍率(背景扰动)
 
   // 调试日志（默认开：输出运行日志+崩溃callstack到文件）

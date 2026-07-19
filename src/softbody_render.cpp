@@ -134,7 +134,7 @@ float s_windForceX = 0;           // 微风目标力X(牛顿)
 float s_windForceY = 0;           // 微风目标力Y(牛顿)
 bool s_windActive = false;        // 当前微风是否正在施加
 
-// 直接风力覆盖 (插件气浪系统): 优先于微风随机触发
+// 直接风力覆盖 (插件声浪系统): 优先于微风随机触发
 bool s_directWindActive = false;  // 是否启用直接风力
 float s_directWindForceX = 0;     // 直接风力X(牛顿)
 float s_directWindForceY = 0;     // 直接风力Y(牛顿)
@@ -558,12 +558,12 @@ void updateSoftBody(float dt) {
   float windScaleX = 0, windScaleY = 0;
   bool windHasCurves = !g_overlay.currentCurves().empty();
   
-  // 音乐模式下微风被完全抑制: 气浪是唯一风力来源
-  // 气浪开→由directWind驱动; 气浪关→无风力→稳定
+  // 音乐模式下微风被完全抑制: 声浪是唯一风力来源
+  // 声浪开→由directWind驱动; 声浪关→无风力→稳定
   bool breezeSuppressed = g_viewer.isMusic;
   
-  // 直接风力覆盖模式 (插件气浪系统): 优先于微风随机触发
-  // 气浪可作用于全图布料(无需曲线)，只要柔体活跃即可
+  // 直接风力覆盖模式 (插件声浪系统): 优先于微风随机触发
+  // 声浪可作用于全图布料(无需曲线)，只要柔体活跃即可
   if (s_directWindActive && g_softbody.active) {
     s_windActive = true;
     windScaleX = s_directWindForceX;
@@ -840,7 +840,7 @@ void updateSoftBody(float dt) {
       params.windForceY = s_windActive ? windScaleY : 0.0f;
       params.windActive = s_windActive ? 1.0f : 0.0f;
       // 微风波纹参数 (GPU内Perlin噪声+正弦波, 全部GPU实现)
-      // 直接风力覆盖时可使用气浪系统自定义的波纹参数
+      // 直接风力覆盖时可使用声浪系统自定义的波纹参数
       params.windWavelength = (s_directWindActive && s_directWindWavelength > 0)
                                   ? s_directWindWavelength : g_config.windWavelength;
       params.windFrequency = (s_directWindActive && s_directWindFrequency > 0)
@@ -932,7 +932,7 @@ bool toggleWind() {
 bool isWindEnabled() { return s_windRuntimeEnabled; }
 
 // ============================================================================
-// 直接风力覆盖 (插件气浪系统)
+// 直接风力覆盖 (插件声浪系统)
 // ============================================================================
 void setDirectWind(bool active, float forceX, float forceY,
                    float wavelength, float frequency) {

@@ -1,5 +1,5 @@
 // ============================================================================
-// airwave.cpp — 音乐实时音频驱动的气浪系统实现
+// airwave.cpp — 音乐实时音频驱动的声浪系统实现
 // 使用 mpv 插件自身解码音频, GPU compute shader 频域分析
 // ============================================================================
 #include "airwave.h"
@@ -31,7 +31,7 @@ namespace airwave {
 // HLSL Compute Shader: Goertzel 频率分析
 // ============================================================================
 static const char* s_analysisCS = R"HLSL(
-#define WINDOW_SIZE 1024
+#define WINDOW_SIZE 4096
 #define NUM_BINS 32
 
 struct AnalysisOutput {
@@ -164,7 +164,7 @@ bool AirWaveSystem::decodeWithMPV(const std::string& path,
     // 创建独立的 mpv 实例用于解码
     mpv_handle* decMpv = mpv_create();
     if (!decMpv) {
-        pluginLog("[气浪] mpv_create 失败\n");
+        pluginLog("[声浪] mpv_create 失败\n");
         return false;
     }
 
@@ -187,7 +187,7 @@ bool AirWaveSystem::decodeWithMPV(const std::string& path,
 
     int err = mpv_initialize(decMpv);
     if (err < 0) {
-        pluginLog("[气浪] mpv_initialize 失败: %s\n", mpv_error_string(err));
+        pluginLog("[声浪] mpv_initialize 失败: %s\n", mpv_error_string(err));
         mpv_destroy(decMpv);
         return false;
     }
@@ -198,7 +198,7 @@ bool AirWaveSystem::decodeWithMPV(const std::string& path,
     const char* cmd[] = {"loadfile", path.c_str(), NULL};
     err = mpv_command(decMpv, cmd);
     if (err < 0) {
-        pluginLog("[气浪] loadfile 失败: %s\n", mpv_error_string(err));
+        pluginLog("[声浪] loadfile 失败: %s\n", mpv_error_string(err));
         mpv_terminate_destroy(decMpv);
         return false;
     }
@@ -214,7 +214,7 @@ bool AirWaveSystem::decodeWithMPV(const std::string& path,
                 eof = true;
             } else if (ef->reason == MPV_END_FILE_REASON_ERROR) {
                 decodeError = true;
-                pluginLog("[气浪] mpv解码错误: %s\n", mpv_error_string(ef->error));
+                pluginLog("[声浪] mpv解码错误: %s\n", mpv_error_string(ef->error));
             }
             break;
         }
@@ -227,7 +227,7 @@ bool AirWaveSystem::decodeWithMPV(const std::string& path,
 
     if (m_decodeCancel.load()) {
         DeleteFileA(pcmFile.c_str());
-        pluginLog("[气浪] 解码已取消\n");
+        pluginLog("[声浪] 解码已取消\n");
         return false;
     }
 
@@ -240,7 +240,7 @@ bool AirWaveSystem::decodeWithMPV(const std::string& path,
     HANDLE hFile = CreateFileA(pcmFile.c_str(), GENERIC_READ, FILE_SHARE_READ,
                                NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hFile == INVALID_HANDLE_VALUE) {
-        pluginLog("[气浪] 无法打开PCM文件\n");
+        pluginLog("[声浪] 无法打开PCM文件\n");
         return false;
     }
 
@@ -252,7 +252,7 @@ bool AirWaveSystem::decodeWithMPV(const std::string& path,
     if (totalSamples == 0) {
         CloseHandle(hFile);
         DeleteFileA(pcmFile.c_str());
-        pluginLog("[气浪] PCM文件为空\n");
+        pluginLog("[声浪] PCM文件为空\n");
         return false;
     }
 
@@ -262,14 +262,14 @@ bool AirWaveSystem::decodeWithMPV(const std::string& path,
         bytesRead != totalBytes) {
         CloseHandle(hFile);
         DeleteFileA(pcmFile.c_str());
-        pluginLog("[气浪] 读取PCM文件失败\n");
+        pluginLog("[声浪] 读取PCM文件失败\n");
         return false;
     }
     CloseHandle(hFile);
     DeleteFileA(pcmFile.c_str());
 
     outFrameCount = (int64_t)totalSamples;
-    pluginLog("[气浪] mpv解码完成: %lld 采样, %.1f秒, %.1fMB\n",
+    pluginLog("[声浪] mpv解码完成: %lld 采样, %.1f秒, %.1fMB\n",
               (long long)outFrameCount,
               (double)outFrameCount / outSampleRate,
               totalBytes / (1024.0 * 1024.0));
@@ -279,7 +279,7 @@ bool AirWaveSystem::decodeWithMPV(const std::string& path,
 
 void AirWaveSystem::decodeThreadFunc(const std::string path) {
     m_decoding = true;
-    pluginLog("[气浪] 开始解码: %s\n", path.c_str());
+    pluginLog("[声浪] 开始解码: %s\n", path.c_str());
 
     std::vector<float> pcm;
     int sampleRate = 44100;
@@ -296,10 +296,10 @@ void AirWaveSystem::decodeThreadFunc(const std::string path) {
         // 标记为待上传, 主线程 update 时处理
         m_gpuUploadPending = true;
         m_pcmReady = true;
-        pluginLog("[气浪] PCM 解码完成: %lld 帧 @ %dHz (等待GPU上传)\n",
+        pluginLog("[声浪] PCM 解码完成: %lld 帧 @ %dHz (等待GPU上传)\n",
                   (long long)m_pcmFrameCount, m_sampleRate);
     } else {
-        pluginLog("[气浪] 解码失败\n");
+        pluginLog("[声浪] 解码失败\n");
     }
 
     m_decoding = false;
@@ -356,7 +356,7 @@ bool AirWaveSystem::initGPU() {
                     "main", "cs_5_0", 0, 0, &shaderCode, &errorMsg);
     if (FAILED(hr)) {
         if (errorMsg) {
-            pluginLog("[气浪] Shader编译失败: %s\n", (char*)errorMsg->GetBufferPointer());
+            pluginLog("[声浪] Shader编译失败: %s\n", (char*)errorMsg->GetBufferPointer());
             errorMsg->Release();
         }
         return false;
@@ -367,7 +367,7 @@ bool AirWaveSystem::initGPU() {
                                         nullptr, &m_analysisShader);
     shaderCode->Release();
     if (FAILED(hr)) {
-        pluginLog("[气浪] 创建ComputeShader失败: 0x%08X\n", hr);
+        pluginLog("[声浪] 创建ComputeShader失败: 0x%08X\n", hr);
         return false;
     }
 
@@ -409,7 +409,7 @@ bool AirWaveSystem::initGPU() {
     if (FAILED(hr)) return false;
 
     m_gpuReady = true;
-    pluginLog("[气浪] GPU 资源初始化成功\n");
+    pluginLog("[声浪] GPU 资源初始化成功\n");
     return true;
 #else
     return false;
@@ -449,7 +449,7 @@ void AirWaveSystem::uploadPCMToGPU(const float* pcm, int64_t sampleCount) {
 
     HRESULT hr = m_device->CreateBuffer(&bd, &initData, &m_pcmBuffer);
     if (FAILED(hr)) {
-        pluginLog("[气浪] 创建PCM缓冲失败: 0x%08X\n", hr);
+        pluginLog("[声浪] 创建PCM缓冲失败: 0x%08X\n", hr);
         return;
     }
 
@@ -460,11 +460,11 @@ void AirWaveSystem::uploadPCMToGPU(const float* pcm, int64_t sampleCount) {
     srvDesc.Buffer.NumElements = (UINT)sampleCount;
     hr = m_device->CreateShaderResourceView(m_pcmBuffer, &srvDesc, &m_pcmSRV);
     if (FAILED(hr)) {
-        pluginLog("[气浪] 创建PCM SRV失败\n");
+        pluginLog("[声浪] 创建PCM SRV失败\n");
         return;
     }
 
-    pluginLog("[气浪] PCM上传GPU: %lld float (%.1fMB)\n",
+    pluginLog("[声浪] PCM上传GPU: %lld float (%.1fMB)\n",
               (long long)sampleCount, sampleCount * 4.0 / (1024*1024));
 #endif
 }
@@ -474,7 +474,7 @@ void AirWaveSystem::checkPendingUpload() {
     m_gpuUploadPending = false;
     if (m_pcmFrameCount > 0 && !m_pcmData.empty()) {
         uploadPCMToGPU(m_pcmData.data(), m_pcmFrameCount);
-        pluginLog("[气浪] PCM 已上传GPU\n");
+        pluginLog("[声浪] PCM 已上传GPU\n");
     }
 }
 
@@ -491,7 +491,7 @@ void AirWaveSystem::runAnalysisShader(double playbackPos) {
         cb->sampleRate = (float)m_sampleRate;
         cb->frameCount = (float)m_pcmFrameCount;
         cb->playPos = samplePos;
-        cb->windowSize = 1024.0f;
+        cb->windowSize = 4096.0f;
         m_context->Unmap(m_constBuffer, 0);
     }
 
@@ -550,7 +550,7 @@ void AirWaveSystem::computeIntensity(float dt) {
 
     // ---- 连续强度 (直接作为力度基础) ----
     // intensity 是 bassRatio 的连续映射, 范围0~1
-    // 这就是气浪力度的核心驱动量, 始终连续不断
+    // 这就是声浪力度的核心驱动量, 始终连续不断
     m_analysis.intensity = std::clamp(bassRatio / 3.0f, 0.0f, 1.0f);
 
     // ---- 事件检测 (仅作为倍率放大器) ----

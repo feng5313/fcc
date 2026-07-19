@@ -1,18 +1,18 @@
 #pragma once
 // ============================================================================
-// airwave.h — 音乐实时音频驱动的气浪系统
+// airwave.h — 音乐实时音频驱动的声浪系统
 //
 // 工作流程:
 //   1. 后台线程异步解码完整音频为单声道 float32 PCM (使用 ffmpeg.exe 或 mpv)
 //   2. PCM 数据上传到 GPU (DX11 StructuredBuffer)
 //   3. 每帧 GPU compute shader 分析当前播放位置的频段能量 + 节拍检测
-//   4. 根据分析结果计算气浪力度 U (节拍/高潮/重低音爆发/背景扰动)
+//   4. 根据分析结果计算声浪力度 U (节拍/高潮/重低音爆发/背景扰动)
 //   5. 通过 host API physics_set_direct_wind 施加力到柔体
 //
 // 触发类型:
-//   - 节拍点 (beat):     微风力度 × airwaveBeatMult (默认10)
-//   - 高潮点 (climax):   微风力度 × airwaveClimaxMult (默认50)
-//   - 重低音爆发 (bass): 微风力度 × airwaveBassMult (默认200)
+//   - 节拍点 (beat):     微风力度 × airwaveBeatMult (默认20)
+//   - 高潮点 (climax):   微风力度 × airwaveClimaxMult (默认100)
+//   - 重低音爆发 (bass): 微风力度 × airwaveBassMult (默认500)
 //   - 背景扰动 (idle):   微风力度 × airwaveIdleMult (默认2)
 // ============================================================================
 #include <string>
@@ -47,10 +47,10 @@ struct AnalysisResult {
     int   beatFlag = 0;         // 节拍标志 (1=当前帧有节拍)
     int   bassBurstFlag = 0;    // 重低音爆发标志
     int   climaxFlag = 0;       // 高潮标志
-    float intensity = 0;        // 综合气浪强度 (0~1)
+    float intensity = 0;        // 综合声浪强度 (0~1)
 };
 
-// ---- 气浪事件类型 ----
+// ---- 声浪事件类型 ----
 enum class EventType {
     Idle = 0,       // 背景扰动
     Beat = 1,       // 节拍点
@@ -58,7 +58,7 @@ enum class EventType {
     BassBurst = 3,  // 重低音爆发
 };
 
-// ---- 气浪系统核心类 ----
+// ---- 声浪系统核心类 ----
 class AirWaveSystem {
 public:
     AirWaveSystem();
@@ -105,7 +105,7 @@ public:
     // 获取当前力度倍率
     float getCurrentMultiplier() const { return m_currentMult; }
 
-    // ---- 实时监控数据 (供气浪面板绘制曲线) ----
+    // ---- 实时监控数据 (供声浪面板绘制曲线) ----
     static constexpr int HISTORY_LEN = 256;
     const float* getBassHistory() const { return m_bassHist; }
     const float* getForceHistory() const { return m_forceHist; }
@@ -201,15 +201,15 @@ private:
     float m_forceHoldTimer = 0;  // 事件触发后维持施力的计时器(秒)
 
     // 配置
-    float m_beatMult = 10.0f;
-    float m_climaxMult = 50.0f;
-    float m_bassMult = 200.0f;
+    float m_beatMult = 20.0f;
+    float m_climaxMult = 100.0f;
+    float m_bassMult = 500.0f;
     float m_idleMult = 2.0f;
     float m_baseWindForce = 0.3f; // 默认微风力度
-    float m_volume = 0.2f;        // 整体声浪力度系数
+    float m_volume = 1.0f;        // 整体声浪力度系数
     float m_duration = 0.5f;      // 声浪持续时间(秒)
-    float m_wavelength = 0.4f;    // 气浪波纹波长(米)
-    float m_frequency = 2.0f;     // 气浪波纹频率(Hz)
+    float m_wavelength = 0.4f;    // 声浪波纹波长(米)
+    float m_frequency = 2.0f;     // 声浪波纹频率(Hz)
 
     // 方向 (随机化)
     float m_dirX = 1.0f;

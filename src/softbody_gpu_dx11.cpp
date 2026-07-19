@@ -179,7 +179,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float2 rawVel = vel + acc * p0.x;
     if (p7.z > 0.5) {
         // 风力对所有活跃粒子生效(曲线柔体+全图布料)
-        // 气浪系统需要能驱动无曲线的全图布料
+        // 声浪系统需要能驱动无曲线的全图布料
         if (true) {
             float wavelength = max(p8.x, 0.001);
             float freq = max(p8.y, 0.0);

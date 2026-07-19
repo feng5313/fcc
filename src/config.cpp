@@ -253,7 +253,7 @@ void FccConfig::load(const std::string &path) {
       windWavelength = std::max(0.001f, (float)std::atof(val.c_str()));
     else if (match("wind_frequency") || match("windfrequency"))
       windFrequency = std::max(0.0f, (float)std::atof(val.c_str()));
-    // 气浪 (AirWave) — 独立 if 避免嵌套过深 (MSVC C1061)
+    // 声浪 (AirWave) — 独立 if 避免嵌套过深 (MSVC C1061)
     if (match("airwave_enabled") || match("airwaveenabled"))
       { airwaveEnabled = (toLower(val) == "true" || val == "1"); return; }
     if (match("airwave_volume") || match("airwavevolume"))

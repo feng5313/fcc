@@ -30,9 +30,9 @@ bool toggleWind();
 /// 获取微风运行时开关状态
 bool isWindEnabled();
 
-/// 设置直接风力覆盖 (插件气浪系统调用)
+/// 设置直接风力覆盖 (插件声浪系统调用)
 /// 当 active=true 时, 跳过微风随机触发逻辑, 直接使用 forceX/forceY 作为风力
 /// 当 active=false 时, 恢复微风正常逻辑
-/// wavelength/frequency: 气浪波纹参数 (<=0 表示使用微风默认值)
+/// wavelength/frequency: 声浪波纹参数 (<=0 表示使用微风默认值)
 void setDirectWind(bool active, float forceX, float forceY,
                    float wavelength = 0, float frequency = 0);

@@ -295,7 +295,7 @@ void updateWindowHitRegion() {
         }
     }
 
-    // 插件UI窗口（如气浪面板）：合并所有可见的非主窗口ImGui窗口到命中区域
+    // 插件UI窗口（如声浪面板）：合并所有可见的非主窗口ImGui窗口到命中区域
     // 参照物理参数窗口的合并机制，确保插件面板能完整显示和交互
     {
         ImGuiContext& g = *GImGui;
