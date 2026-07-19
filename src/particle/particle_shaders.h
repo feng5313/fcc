@@ -308,6 +308,7 @@ uniform vec2 uScreenSize;
 uniform int uSkipMeshTypes;
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vFlipScale;
+flat out uint vType;
 void main(){
     int pi=gl_InstanceID, vi=gl_VertexID;
     int base=pi*20;
@@ -320,8 +321,9 @@ void main(){
     float texIdxF=particleData[base+17];
     float hue=particleData[base+18],lit=particleData[base+19];
 
-    if(life<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;}
+    if(life<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vType=99u;return;}
     uint type=uint(typeF);
+    vType=type;
     if(uSkipMeshTypes==1&&(type<=3u||type==6u||type==7u||type==8u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
     }
@@ -366,6 +368,7 @@ void main(){
 static const char* kFS_Particle = R"GLSL(#version 430 core
 in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vFlipScale;
+flat in uint vType;
 uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[32]; uniform int uAtlasCount;
 out vec4 fragColor;
@@ -383,10 +386,21 @@ void main(){
     float lifeAlpha=smoothstep(0.0,0.1,vLifeRatio);
     float a=tc.a*vColor.a*lifeAlpha;
     if(a<0.01) discard;
-    // 纹理提供完整颜色和细节(叶脉/阴影/高光/色调)
-    // vColor提供每粒子亮度变化(基于per-particle hue/lightness)
-    float vBright = dot(vColor.rgb, vec3(0.333));
-    vec3 col = tc.rgb * (1.0 + vBright * 1.5);
+    // 颜色混合策略:
+    // Leaf/Petal/Paper/Dandelion/Snow(0-3,6): 纹理提供完整色彩, vColor微调亮度
+    // Spark/Firefly/Firework/Lightning(4,5,9,13): vColor提供色调(每粒子不同色)
+    // Fire/Steam/Smoke/Rain/Hail(7,8,10,11,12): 纹理主色+vColor亮度
+    vec3 col;
+    bool useVColor = (vType==4u||vType==5u||vType==9u||vType==13u);
+    if(useVColor){
+        // 发光类: vColor色调用纹理亮度细节
+        float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
+        col=vColor.rgb*(0.5+texLum);
+    } else {
+        // 物理粒子类: 纹理原色 + vColor亮度变化
+        float vBright=dot(vColor.rgb,vec3(0.333));
+        col=tc.rgb*(1.0+vBright*1.2);
+    }
     if(vGlow>0.0){
         float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));
         col+=vec3(1,0.9,0.6)*g*0.3;
@@ -408,6 +422,7 @@ uniform vec2 uScreenSize;
 uniform int uCurrentType;
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
+flat out uint vType;
 vec3 hsl2rgb(float h,float l,float s){
 float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
 vec3 rgb;
@@ -424,7 +439,7 @@ float life=particleData[base+7];
 float initLife=particleData[base+10];
 if(life<=0.0||int(typeF)!=uCurrentType){
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;
-vLifeRatio=0;vGlow=0;vLight=0;vRim=0;return;}
+vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vType=99u;return;}
 int ti=clamp(uCurrentType,0,15);
 int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
 if(nv<=0){gl_Position=vec4(0,-10,1,1);return;}
@@ -460,11 +475,13 @@ vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
 vGlow=0.0;
 if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
 else if(type==10u)vGlow=0.8;else if(type==13u)vGlow=1.5;
+vType=type;
 }
 )GLSL";
 static const char* kFS_ParticleMesh = R"GLSL(#version 430 core
 in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vLight; in float vRim;
+flat in uint vType;
 uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[32]; uniform int uAtlasCount;
 out vec4 fragColor;
@@ -475,9 +492,15 @@ if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 a=uAtlasUVs[vTexIdx];uv=mix(a.xy,a.zw,u
 vec4 tc=texture(uTextureAtlas,uv);
  float endFade=smoothstep(0.0,0.1,vLifeRatio);
  float a=tc.a*vColor.a*endFade;
- // 纹理提供完整颜色和细节, vColor提供per-particle亮度变化
- float vBright=dot(vColor.rgb,vec3(0.333));
- vec3 col=tc.rgb*(1.0+vBright*1.5)*(vLight+vRim);
+ vec3 col;
+ bool useVColor=(vType==4u||vType==5u||vType==9u||vType==13u);
+ if(useVColor){
+   float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
+   col=vColor.rgb*(0.5+texLum)*(vLight+vRim);
+ } else {
+   float vBright=dot(vColor.rgb,vec3(0.333));
+   col=tc.rgb*(1.0+vBright*1.2)*(vLight+vRim);
+ }
 if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3;}
 // 预乘alpha输出
 fragColor=vec4(col*a,a);
