@@ -57,6 +57,16 @@ struct GenParams {
 // ============================================================================
 // 各贴图类型的专属参数
 // ============================================================================
+// 叶形枚举
+enum LeafShape {
+    LEAF_OVATE,       // 卵形(标准阔叶, 如橡树/桦树)
+    LEAF_CORDATE,     // 心形(如紫叶李/菩提)
+    LEAF_PALMATE,     // 掌状(如枫叶, 5裂)
+    LEAF_LANCEOLATE,  // 披针形(如柳叶, 窄长)
+    LEAF_FAN,         // 扇形(如银杏)
+    LEAF_NEEDLE       // 针形(如松针)
+};
+
 struct LeafParams {
     int width = 128, height = 128;
     uint32_t seed = 1;
@@ -67,13 +77,25 @@ struct LeafParams {
     int veins = 7;            // 侧脉数量
     float veinContrast = 0.4f;
     // 叶形
+    LeafShape shape = LEAF_OVATE;
     float aspectRatio = 0.6f; // 宽/高
     float serration = 0.3f;   // 锯齿程度
+};
+
+// 花瓣形状枚举
+enum PetalShape {
+    PETAL_ROUND,      // 圆形(樱花)
+    PETAL_POINTED,    // 尖形(玫瑰)
+    PETAL_WAVY,       // 波浪边缘(茉莉)
+    PETAL_SPATULATE,  // 匙形(向日葵)
+    PETAL_BUTTERFLY,  // 蝶形(蝴蝶兰)
+    PETAL_NOTCHED     // 心形凹缺(勿忘我)
 };
 
 struct PetalParams {
     int width = 128, height = 128;
     uint32_t seed = 1;
+    PetalShape shape = PETAL_ROUND;
     float hue1 = 340.0f;      // 渐变色1 (基部)
     float hue2 = 300.0f;      // 渐变色2 (尖端)
     float saturation = 0.8f;

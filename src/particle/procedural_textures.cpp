@@ -1,5 +1,6 @@
 // ============================================================================
-// procedural_textures.cpp — 程序化贴图生成器实现 (Part 1: 基础+树叶+花瓣+纸张)
+// procedural_textures.cpp — 程序化贴图生成器实现 (Part 1: 树叶+花瓣+纸张)
+// 高质量真实感生成器, 使用SDF形状函数+植物学叶脉模式
 // ============================================================================
 #include "procedural_textures.h"
 #include "noise_engine.h"
@@ -41,118 +42,375 @@ Texture generatePerlin(int w, int h, uint32_t seed, float scale, int octaves) {
 }
 
 // ============================================================================
-// 树叶纹理
+// 叶形SDF (Signed Distance Field) — 返回正值=内部, 负值=外部
+// 归一化坐标 nx,ny ∈ [-1,1], y正方向=叶尖方向
+// ============================================================================
+
+// 卵形叶(标准阔叶): 基部圆, 逐渐变尖
+static float leafOvate(float nx, float ny, float aspect, float serration, float seed) {
+    float ax = nx / aspect; // 宽方向缩放
+    // 基础椭圆
+    float r = sqrtf(ax * ax + ny * ny);
+    // 顶部收尖: y>0时宽度收窄
+    float tipNarrow = 1.0f - std::max(0.0f, ny) * 0.5f;
+    // 基部微圆: y<0时略宽
+    float baseWide = 1.0f + std::max(0.0f, -ny) * 0.15f;
+    // 锯齿边缘: 沿角度方向波动
+    float angle = atan2f(ny, ax + 0.001f);
+    float teeth = sinf(angle * 12.0f + seed) * serration * 0.08f;
+    float shape = tipNarrow * baseWide + teeth;
+    return shape - r;
+}
+
+// 心形叶: 基部有凹陷
+static float leafCordate(float nx, float ny, float aspect, float serration, float seed) {
+    float ax = nx / aspect;
+    // 心形: 底部(负y)两侧外凸+中央凹陷
+    float r = sqrtf(ax * ax + ny * ny);
+    // 基部凹陷: y<-0.5时中央变窄
+    float notchDist = sqrtf(nx * nx + std::max(0.0f, -(ny + 0.6f)) * std::max(0.0f, -(ny + 0.6f)) * 4.0f);
+    float notch = 1.0f - clamp01(1.0f - notchDist * 2.0f) * 0.5f;
+    // 顶部收尖
+    float tipNarrow = 1.0f - std::max(0.0f, ny) * 0.35f;
+    // 轻微锯齿
+    float angle = atan2f(ny, ax + 0.001f);
+    float teeth = sinf(angle * 8.0f + seed) * serration * 0.05f;
+    float shape = tipNarrow * notch + teeth;
+    return shape - r;
+}
+
+// 掌状叶(枫叶): 5裂
+static float leafPalmate(float nx, float ny, float aspect, float serration, float seed) {
+    float ax = nx / aspect;
+    float r = sqrtf(ax * ax + ny * ny);
+    // 极坐标
+    float angle = atan2f(ny, ax + 0.001f);
+    // 5个裂片: 在特定角度增加半径
+    float lobePattern = 0.0f;
+    float lobes[5] = {0.0f, 0.5f, -0.5f, 1.2f, -1.2f};
+    for (int i = 0; i < 5; i++) {
+        float da = angle - lobes[i];
+        da = atan2f(sinf(da), cosf(da)); // 归一化到[-pi,pi]
+        float w = 0.35f; // 裂片宽度
+        lobePattern += std::max(0.0f, 1.0f - fabsf(da) / w) * 0.22f;
+    }
+    // 裂片间凹陷
+    float shape = 0.75f + lobePattern;
+    // 锯齿
+    float teeth = sinf(angle * 15.0f + seed) * serration * 0.04f;
+    shape += teeth;
+    return shape - r;
+}
+
+// 披针形叶(柳叶): 窄长
+static float leafLanceolate(float nx, float ny, float aspect, float serration, float seed) {
+    float ax = nx / (aspect * 0.5f); // 更窄
+    float r = sqrtf(ax * ax + ny * ny);
+    // 两端收尖
+    float tipNarrow = 1.0f - fabsf(ny) * 0.3f;
+    // 全缘(无锯齿或微锯齿)
+    float angle = atan2f(ny, ax + 0.001f);
+    float teeth = sinf(angle * 20.0f + seed) * serration * 0.03f;
+    float shape = tipNarrow + teeth;
+    return shape - r;
+}
+
+// 扇形叶(银杏)
+static float leafFan(float nx, float ny, float aspect, float serration, float seed) {
+    // 银杏: 底部窄(茎), 顶部宽扇形
+    float r = sqrtf(nx * nx + ny * ny);
+    // 极坐标
+    float angle = atan2f(ny, nx + 0.001f);
+    // 扇形: 底部窄, 顶部展开
+    float fanWidth = 0.3f + std::max(0.0f, ny) * 1.2f; // y越大越宽
+    float shape = fanWidth;
+    // 顶部中央凹陷(银杏特征)
+    float topCenter = sqrtf(nx * nx * 8.0f + std::max(0.0f, ny - 0.5f) * std::max(0.0f, ny - 0.5f) * 16.0f);
+    shape -= clamp01(1.0f - topCenter * 2.5f) * 0.25f;
+    // 波浪边缘
+    float edge = sinf(angle * 10.0f + seed) * serration * 0.05f;
+    shape += edge;
+    return shape - r;
+}
+
+// 针形叶(松针): 窄线形
+static float leafNeedle(float nx, float ny, float aspect, float serration, float seed) {
+    // 松针: 窄椭圆, 两端尖
+    float ax = nx / (aspect * 0.35f);
+    float r = sqrtf(ax * ax + ny * ny);
+    float tipNarrow = 1.0f - fabsf(ny) * 0.3f;
+    return tipNarrow - r;
+}
+
+// 通用叶形SDF dispatcher
+static float leafSDF(float nx, float ny, const LeafParams& p) {
+    switch (p.shape) {
+        case LEAF_OVATE:       return leafOvate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_CORDATE:     return leafCordate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_PALMATE:     return leafPalmate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_LANCEOLATE:  return leafLanceolate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_FAN:         return leafFan(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_NEEDLE:      return leafNeedle(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        default:               return leafOvate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+    }
+}
+
+// ============================================================================
+// 叶脉计算 — 返回距最近叶脉的距离 [0,1], 0=叶脉上
+// ============================================================================
+
+// 羽状脉序(主脉+侧脉): 大多数阔叶
+static float venationPinnate(float nx, float ny, int numVeins, float seed) {
+    float minDist = 1e10f;
+    // 主脉(中央竖线)
+    minDist = std::min(minDist, fabsf(nx) * 10.0f);
+    // 侧脉: 从主脉向两侧斜上方分支
+    for (int v = 1; v <= numVeins; v++) {
+        float vy = -0.85f + (float)v / (numVeins + 1) * 1.6f; // 沿主脉分布
+        float sign1 = 1.0f, sign2 = -1.0f;
+        for (int side = 0; side < 2; side++) {
+            float s = side == 0 ? sign1 : sign2;
+            // 侧脉从(0,vy)出发, 向(s方向, 叶尖方向)延伸
+            float dx = nx - 0.0f;
+            float dy = ny - vy;
+            // 侧脉角度 ~45度
+            float veinLen = sqrtf(dx * dx + dy * dy);
+            // 投影到侧脉方向
+            float angle = 0.6f + (float)v * 0.02f; // 基础角度~35-45度
+            float vdx = s * cosf(angle);
+            float vdy = sinf(angle);
+            // 点到线段距离
+            float proj = dx * vdx + dy * vdy;
+            proj = std::max(0.0f, std::min(proj, 1.0f - fabsf(vy)));
+            float px = proj * vdx;
+            float py = proj * vdy;
+            float dist = sqrtf((dx - px) * (dx - px) + (dy - py) * (dy - py));
+            minDist = std::min(minDist, dist * 12.0f);
+        }
+    }
+    // 三级脉(细密网格)
+    float tertiary = turbulence2D(PerlinNoise2D((uint32_t)(seed * 7 + 13)), nx * 15.0f, ny * 15.0f, 3);
+    minDist = std::min(minDist * 0.7f, 0.3f + tertiary * 0.3f);
+    return clamp01(minDist);
+}
+
+// 掌状脉序(从基部辐射): 枫叶/葡萄叶
+static float venationPalmate(float nx, float ny, int numVeins, float seed) {
+    float minDist = 1e10f;
+    // 从底部(0,-0.8)辐射出5条主脉
+    float ox = 0.0f, oy = -0.8f;
+    float angles[5] = {0.0f, 0.55f, -0.55f, 1.1f, -1.1f};
+    for (int v = 0; v < 5; v++) {
+        float dx = nx - ox, dy = ny - oy;
+        float vdx = sinf(angles[v]), vdy = cosf(angles[v]);
+        float proj = dx * vdx + dy * vdy;
+        proj = std::max(0.0f, std::min(proj, 1.8f));
+        float px = ox + proj * vdx;
+        float py = oy + proj * vdy;
+        float dist = sqrtf((nx - px) * (nx - px) + (ny - py) * (ny - py));
+        minDist = std::min(minDist, dist * 10.0f);
+    }
+    // 三级脉
+    float tertiary = turbulence2D(PerlinNoise2D((uint32_t)(seed * 7 + 13)), nx * 18.0f, ny * 18.0f, 3);
+    minDist = std::min(minDist * 0.7f, 0.35f + tertiary * 0.3f);
+    return clamp01(minDist);
+}
+
+// 平行脉序(针叶/草): 沿叶长方向的平行线
+static float venationParallel(float nx, float ny, int numVeins, float seed) {
+    float minDist = fabsf(nx) * 10.0f; // 中央脉
+    // 平行侧脉
+    float spacing = 0.15f;
+    for (int v = 1; v <= numVeins; v++) {
+        float offset = v * spacing;
+        minDist = std::min(minDist, fabsf(fabsf(nx) - offset) * 15.0f);
+    }
+    return clamp01(minDist);
+}
+
+// ============================================================================
+// 树叶纹理 — 高质量生成
 // ============================================================================
 Texture generateLeaf(const LeafParams& p) {
     int w = p.width, h = p.height;
     Texture t = makeTex(w, h);
     PerlinNoise2D perlin(p.seed);
     PerlinNoise2D perlin2(p.seed + 100);
+    PerlinNoise2D perlin3(p.seed + 200);
 
     float cx = w * 0.5f, cy = h * 0.5f;
-    float halfW = w * 0.5f * p.aspectRatio;
-    float halfH = h * 0.5f;
 
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
-            float dx = (x - cx) / halfW;
-            float dy = (y - cy) / halfH;
+            // 归一化坐标 [-1,1], y轴向上=叶尖
+            float nx = (x - cx) / (w * 0.5f);
+            float ny = -(y - cy) / (h * 0.5f); // 翻转Y使正方向为叶尖
 
-            // 叶形: 椭圆 + 尖端收窄 (橡树叶/普通叶混合)
-            float r = sqrtf(dx * dx + dy * dy);
-            // 叶尖形状: |y|越大越窄
-            float leafShape = 1.0f - dy * dy * 0.8f;
-            // 底部(茎部)收窄
-            float stemNarrow = 1.0f - std::max(0.0f, -dy) * 0.5f;
+            // 叶形SDF
+            float sdf = leafSDF(nx, ny, p);
+            float aa = clamp01(sdf * 8.0f); // 抗锯齿边缘
+            if (aa < 0.01f) continue;
 
-            // 锯齿边缘
-            float angle = atan2f(dy, dx);
-            float serration = 1.0f + sinf(angle * p.veins * 2.0f) * p.serration * 0.1f;
+            // === 叶面颜色 ===
+            // 多层噪声: 粗粒度色斑 + 细粒度纹理
+            float n1 = fbm2D(perlin, nx * 3.0f + 5.0f, ny * 3.0f + 5.0f, 4) * 0.5f + 0.5f;
+            float n2 = turbulence2D(perlin2, nx * 8.0f, ny * 8.0f, 3);
+            float n3 = perlin3.noise(nx * 20.0f, ny * 20.0f) * 0.5f + 0.5f;
 
-            float inLeaf = (r < leafShape * stemNarrow * serration) ? 1.0f : 0.0f;
-            // 抗锯齿边缘
-            float edgeDist = leafShape * stemNarrow * serration - r;
-            float aa = clamp01(edgeDist * 8.0f);
-            inLeaf = aa;
+            // 色调变化(模拟叶绿素分布不均)
+            float hueVar = p.hue + n1 * 12.0f - 6.0f + n3 * 4.0f;
+            float satVar = p.saturation * (0.8f + n1 * 0.2f);
+            float lightVar = p.lightness + n1 * 0.08f - 0.04f + n2 * 0.04f;
 
-            if (aa > 0.01f) {
-                // 颜色变化: FBM噪声
-                float n = fbm2D(perlin, dx * 3.0f, dy * 3.0f, 4) * 0.5f + 0.5f;
-                float hueVar = p.hue + n * 15.0f - 7.5f;
-                float lightVar = p.lightness + n * 0.1f - 0.05f;
-                Color c = hsl2rgb(hueVar, p.saturation * (0.8f + n * 0.2f), lightVar);
-
-                // 叶脉
-                float veinDist = 1e10f;
-                // 主脉
-                float mainVein = fabsf(dx) * 8.0f;
-                veinDist = std::min(veinDist, mainVein);
-                // 侧脉
-                for (int v = 1; v <= p.veins; v++) {
-                    float vy = (float)v / (p.veins + 1) * 2.0f - 1.0f;
-                    // 侧脉方向
-                    float vAngle = atan2f(dy - vy, dx);
-                    float vDist = fabsf(sinf(vAngle - (v > p.veins/2 ? 0.4f : -0.4f))) * 
-                                  fabsf(dy - vy) * (p.veins * 2.0f);
-                    veinDist = std::min(veinDist, vDist);
-                }
-
-                float veinFactor = clamp01(veinDist * 0.5f);
-                float veinDark = 1.0f - p.veinContrast * (1.0f - veinFactor);
-                c.r *= veinDark; c.g *= veinDark; c.b *= veinDark;
-
-                // 边缘暗化
-                float edgeDark = clamp01(edgeDist * 4.0f);
-                c.r *= 0.5f + 0.5f * edgeDark;
-                c.g *= 0.5f + 0.5f * edgeDark;
-                c.b *= 0.5f + 0.5f * edgeDark;
-
-                c.a = aa;
-                packRGBA(t.pixel(x, y), c);
+            // === 叶脉 ===
+            float veinDist;
+            if (p.shape == LEAF_PALMATE) {
+                veinDist = venationPalmate(nx, ny, p.veins, (float)p.seed);
+            } else if (p.shape == LEAF_NEEDLE || p.shape == LEAF_LANCEOLATE) {
+                veinDist = venationParallel(nx, ny, p.veins, (float)p.seed);
+            } else {
+                veinDist = venationPinnate(nx, ny, p.veins, (float)p.seed);
             }
+            float veinFactor = clamp01(veinDist);
+            float veinDark = 1.0f - p.veinContrast * (1.0f - veinFactor);
+            lightVar *= veinDark;
+
+            // === 边缘暗化 ===
+            float edgeDark = clamp01(sdf * 4.0f);
+            lightVar *= 0.55f + 0.45f * edgeDark;
+
+            // === 高光(模拟叶片表面反射) ===
+            float highlight = std::max(0.0f, n2 - 0.6f) * 0.15f;
+            lightVar += highlight;
+
+            Color c = hsl2rgb(hueVar, satVar, clamp01(lightVar));
+            c.a = aa;
+            packRGBA(t.pixel(x, y), c);
         }
     }
     return t;
 }
 
 // ============================================================================
-// 花瓣纹理
+// 花瓣形状SDF
+// ============================================================================
+
+// 圆形花瓣(樱花): 上部圆, 下部稍窄
+static float petalRound(float nx, float ny, float curl) {
+    float r = sqrtf(nx * nx + ny * ny);
+    float shape = 1.0f - std::max(0.0f, -ny) * 0.3f; // 底部微收
+    // 顶部微凹(樱花特征)
+    shape -= std::max(0.0f, ny - 0.7f) * std::max(0.0f, ny - 0.7f) * 2.0f;
+    return shape - r;
+}
+
+// 尖形花瓣(玫瑰): 底部宽, 顶部尖
+static float petalPointed(float nx, float ny, float curl) {
+    float r = sqrtf(nx * nx + ny * ny);
+    float shape = 1.0f - std::max(0.0f, ny) * 0.6f; // 顶部强收窄
+    return shape - r;
+}
+
+// 波浪边缘花瓣(茉莉)
+static float petalWavy(float nx, float ny, float curl) {
+    float r = sqrtf(nx * nx + ny * ny);
+    // 波浪边缘: 角度调制
+    float angle = atan2f(ny, nx + 0.001f);
+    float wave = sinf(angle * 6.0f) * curl * 0.15f;
+    float shape = 1.0f + wave;
+    shape -= std::max(0.0f, ny) * 0.2f;
+    return shape - r;
+}
+
+// 匙形花瓣(向日葵): 底部窄, 中间宽, 顶部圆
+static float petalSpatulate(float nx, float ny, float curl) {
+    float r = sqrtf(nx * nx + ny * ny);
+    float shape = 0.5f + std::max(0.0f, ny) * 0.5f; // 底部窄→顶部宽
+    shape -= std::max(0.0f, ny - 0.7f) * 0.8f; // 顶部收圆
+    return shape - r;
+}
+
+// 蝶形花瓣(蝴蝶兰): 两侧扩展
+static float petalButterfly(float nx, float ny, float curl) {
+    float r = sqrtf(nx * nx + ny * ny);
+    // 中部最宽
+    float width = 1.0f - fabsf(ny) * 0.3f;
+    // 两侧翅膀
+    float wing = sinf(ny * 3.14159f) * 0.2f;
+    float shape = width + wing;
+    return shape - r;
+}
+
+// 心形凹缺花瓣(勿忘我): 顶部有凹陷
+static float petalNotched(float nx, float ny, float curl) {
+    float r = sqrtf(nx * nx + ny * ny);
+    float shape = 1.0f - std::max(0.0f, -ny) * 0.2f;
+    // 顶部凹缺
+    float topNotch = sqrtf(nx * nx * 4.0f + std::max(0.0f, ny - 0.6f) * std::max(0.0f, ny - 0.6f) * 12.0f);
+    shape -= clamp01(1.0f - topNotch * 2.0f) * 0.3f;
+    return shape - r;
+}
+
+static float petalSDF(float nx, float ny, PetalShape shape, float curl) {
+    switch (shape) {
+        case PETAL_ROUND:     return petalRound(nx, ny, curl);
+        case PETAL_POINTED:   return petalPointed(nx, ny, curl);
+        case PETAL_WAVY:      return petalWavy(nx, ny, curl);
+        case PETAL_SPATULATE: return petalSpatulate(nx, ny, curl);
+        case PETAL_BUTTERFLY: return petalButterfly(nx, ny, curl);
+        case PETAL_NOTCHED:   return petalNotched(nx, ny, curl);
+        default:              return petalRound(nx, ny, curl);
+    }
+}
+
+// ============================================================================
+// 花瓣纹理 — 高质量生成
 // ============================================================================
 Texture generatePetal(const PetalParams& p) {
     int w = p.width, h = p.height;
     Texture t = makeTex(w, h);
     PerlinNoise2D perlin(p.seed);
     PerlinNoise2D perlin2(p.seed + 77);
+    PerlinNoise2D perlin3(p.seed + 177);
 
     float cx = w * 0.5f, cy = h * 0.5f;
 
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             float nx = (x - cx) / (w * 0.5f);
-            float ny = (y - cy) / (h * 0.5f);
+            float ny = -(y - cy) / (h * 0.5f); // 正方向=花瓣尖端
 
-            // 花瓣形状: 水滴形 (底部宽圆, 尖端窄)
-            float r = sqrtf(nx * nx + ny * ny);
-            float shape = 1.0f - std::max(0.0f, ny) * 0.5f;
-            // 卷曲
-            float curlWave = sinf(ny * 3.14159f) * p.curl;
-            shape *= (1.0f + curlWave * fabsf(nx));
+            float sdf = petalSDF(nx, ny, p.shape, p.curl);
+            float aa = clamp01(sdf * 10.0f);
+            if (aa < 0.01f) continue;
 
-            float aa = clamp01((shape - r) * 10.0f);
+            // === 花瓣渐变色 ===
+            float gradient = (ny + 1.0f) * 0.5f; // 0=基部, 1=尖端
+            float hue = lerp(p.hue1, p.hue2, gradient);
 
-            if (aa > 0.01f) {
-                // 渐变色: 基部→尖端
-                float gradient = (ny + 1.0f) * 0.5f;
-                float hue = lerp(p.hue1, p.hue2, gradient);
-                // 噪声纹理
-                float n = fbm2D(perlin, nx * 4.0f, ny * 4.0f, 3) * 0.5f + 0.5f;
-                float n2 = turbulence2D(perlin2, nx * 8.0f, ny * 8.0f, 3);
-                hue += n * 10.0f - 5.0f;
-                float light = p.lightness + n * 0.08f - 0.04f + n2 * 0.05f;
-                Color c = hsl2rgb(hue, p.saturation * (0.85f + n * 0.15f), light);
-                c.a = aa;
-                packRGBA(t.pixel(x, y), c);
-            }
+            // 噪声纹理(模拟花瓣细胞结构)
+            float n1 = fbm2D(perlin, nx * 5.0f, ny * 5.0f, 3) * 0.5f + 0.5f;
+            float n2 = turbulence2D(perlin2, nx * 12.0f, ny * 12.0f, 2);
+            hue += n1 * 8.0f - 4.0f;
+
+            float sat = p.saturation * (0.85f + n1 * 0.15f);
+            float light = p.lightness + n1 * 0.06f - 0.03f + n2 * 0.04f;
+
+            // === 中央脉线(花瓣中脉) ===
+            float centerVein = fabsf(nx) * 8.0f;
+            float veinFactor = clamp01(centerVein);
+            light *= 0.85f + 0.15f * veinFactor; // 中脉稍亮
+
+            // === 边缘暗化 ===
+            float edgeDark = clamp01(sdf * 5.0f);
+            light *= 0.6f + 0.4f * edgeDark;
+
+            // === 半透明感(花瓣特有) ===
+            float translucency = 0.85f + n1 * 0.1f;
+
+            Color c = hsl2rgb(hue, sat, clamp01(light));
+            c.a = aa * translucency;
+            packRGBA(t.pixel(x, y), c);
         }
     }
     return t;
@@ -170,9 +428,9 @@ Texture generatePaper(const PaperParams& p) {
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             float fx = (float)x / w, fy = (float)y / h;
-            // 基础色
+            // 基础色变化
             float n = fbm2D(perlin, fx * 3.0f, fy * 3.0f, 5) * 0.5f + 0.5f;
-            // 纤维纹理 (高频条纹)
+            // 纤维纹理(各向异性条纹)
             float fiberAngle = fbm2D(perlin2, fx * 2.0f, fy * 2.0f, 3) * 3.14159f;
             float fx2 = cosf(fiberAngle) * p.fiberDensity;
             float fy2 = sinf(fiberAngle) * p.fiberDensity;

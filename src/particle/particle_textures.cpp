@@ -64,44 +64,44 @@ void ParticleTextureManager::generateAll() {
     ptex::Texture textures[TEX_COUNT];
 
     // === 6种树叶变体 ===
-    // 叶1: 绿色宽叶 (经典)
-    { ptex::LeafParams p; p.width=128; p.height=128; p.hue=90; p.saturation=0.7f; p.lightness=0.35f;
-      p.aspectRatio=0.65f; p.serration=0.3f; p.veins=7; textures[TEX_LEAF1]=ptex::generateLeaf(p); }
-    // 叶2: 黄色椭圆叶 (银杏风)
-    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=2; p.hue=50; p.saturation=0.85f; p.lightness=0.5f;
-      p.aspectRatio=0.8f; p.serration=0.1f; p.veins=9; p.veinContrast=0.5f; textures[TEX_LEAF2]=ptex::generateLeaf(p); }
-    // 叶3: 橙色锯齿叶 (枫叶风)
-    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=3; p.hue=30; p.saturation=0.9f; p.lightness=0.45f;
-      p.aspectRatio=0.7f; p.serration=0.6f; p.veins=5; textures[TEX_LEAF3]=ptex::generateLeaf(p); }
-    // 叶4: 红色掌状叶 (红枫)
-    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=4; p.hue=5; p.saturation=0.85f; p.lightness=0.4f;
-      p.aspectRatio=0.9f; p.serration=0.5f; p.veins=5; p.veinContrast=0.5f; textures[TEX_LEAF4]=ptex::generateLeaf(p); }
-    // 叶5: 棕色针叶 (松针)
-    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=5; p.hue=25; p.saturation=0.5f; p.lightness=0.3f;
-      p.aspectRatio=0.25f; p.serration=0.0f; p.veins=3; textures[TEX_LEAF5]=ptex::generateLeaf(p); }
-    // 叶6: 紫色心形叶 (紫叶李)
-    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=6; p.hue=320; p.saturation=0.6f; p.lightness=0.35f;
-      p.aspectRatio=0.7f; p.serration=0.15f; p.veins=7; textures[TEX_LEAF6]=ptex::generateLeaf(p); }
+    // 叶1: 绿色卵形阔叶 (标准树叶)
+    { ptex::LeafParams p; p.width=128; p.height=128; p.hue=95; p.saturation=0.72f; p.lightness=0.35f;
+      p.shape=ptex::LEAF_OVATE; p.aspectRatio=0.62f; p.serration=0.25f; p.veins=7; textures[TEX_LEAF1]=ptex::generateLeaf(p); }
+    // 叶2: 黄色银杏(扇形)
+    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=2; p.hue=50; p.saturation=0.88f; p.lightness=0.52f;
+      p.shape=ptex::LEAF_FAN; p.aspectRatio=0.9f; p.serration=0.15f; p.veins=5; p.veinContrast=0.45f; textures[TEX_LEAF2]=ptex::generateLeaf(p); }
+    // 叶3: 橙色锯齿枫叶(掌状)
+    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=3; p.hue=28; p.saturation=0.92f; p.lightness=0.45f;
+      p.shape=ptex::LEAF_PALMATE; p.aspectRatio=0.85f; p.serration=0.3f; p.veins=5; p.veinContrast=0.5f; textures[TEX_LEAF3]=ptex::generateLeaf(p); }
+    // 叶4: 红色掌状叶(红枫, 更深裂)
+    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=4; p.hue=5; p.saturation=0.88f; p.lightness=0.4f;
+      p.shape=ptex::LEAF_PALMATE; p.aspectRatio=0.8f; p.serration=0.35f; p.veins=5; p.veinContrast=0.55f; textures[TEX_LEAF4]=ptex::generateLeaf(p); }
+    // 叶5: 棕色窄叶(柳叶, 披针形)
+    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=5; p.hue=75; p.saturation=0.5f; p.lightness=0.3f;
+      p.shape=ptex::LEAF_LANCEOLATE; p.aspectRatio=0.45f; p.serration=0.1f; p.veins=5; p.veinContrast=0.3f; textures[TEX_LEAF5]=ptex::generateLeaf(p); }
+    // 叶6: 紫色心形叶(紫叶李)
+    { ptex::LeafParams p; p.width=128; p.height=128; p.seed=6; p.hue=315; p.saturation=0.55f; p.lightness=0.32f;
+      p.shape=ptex::LEAF_CORDATE; p.aspectRatio=0.75f; p.serration=0.1f; p.veins=7; p.veinContrast=0.4f; textures[TEX_LEAF6]=ptex::generateLeaf(p); }
 
     // === 6种花瓣变体 ===
-    // 瓣1: 粉色圆瓣 (樱花)
-    { ptex::PetalParams p; p.width=128; p.height=128; p.hue1=340; p.hue2=320; p.saturation=0.8f; p.lightness=0.7f;
-      p.curl=0.15f; textures[TEX_PETAL1]=ptex::generatePetal(p); }
-    // 瓣2: 红色尖瓣 (玫瑰)
-    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=2; p.hue1=0; p.hue2=350; p.saturation=0.9f; p.lightness=0.5f;
-      p.curl=0.3f; textures[TEX_PETAL2]=ptex::generatePetal(p); }
-    // 瓣3: 白色波浪瓣 (茉莉)
-    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=3; p.hue1=50; p.hue2=40; p.saturation=0.15f; p.lightness=0.9f;
-      p.curl=0.4f; textures[TEX_PETAL3]=ptex::generatePetal(p); }
-    // 瓣4: 黄色匙形瓣 (向日葵)
-    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=4; p.hue1=50; p.hue2=30; p.saturation=0.95f; p.lightness=0.6f;
-      p.curl=0.2f; textures[TEX_PETAL4]=ptex::generatePetal(p); }
-    // 瓣5: 紫色蝶形瓣 (蝴蝶兰)
-    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=5; p.hue1=280; p.hue2=260; p.saturation=0.7f; p.lightness=0.55f;
-      p.curl=0.25f; textures[TEX_PETAL5]=ptex::generatePetal(p); }
-    // 瓣6: 蓝色心形瓣 (勿忘我)
-    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=6; p.hue1=210; p.hue2=230; p.saturation=0.7f; p.lightness=0.6f;
-      p.curl=0.1f; textures[TEX_PETAL6]=ptex::generatePetal(p); }
+    // 瓣1: 粉色圆瓣(樱花)
+    { ptex::PetalParams p; p.width=128; p.height=128; p.shape=ptex::PETAL_ROUND;
+      p.hue1=340; p.hue2=320; p.saturation=0.8f; p.lightness=0.72f; p.curl=0.15f; textures[TEX_PETAL1]=ptex::generatePetal(p); }
+    // 瓣2: 红色尖瓣(玫瑰)
+    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=2; p.shape=ptex::PETAL_POINTED;
+      p.hue1=355; p.hue2=340; p.saturation=0.92f; p.lightness=0.5f; p.curl=0.3f; textures[TEX_PETAL2]=ptex::generatePetal(p); }
+    // 瓣3: 白色波浪瓣(茉莉)
+    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=3; p.shape=ptex::PETAL_WAVY;
+      p.hue1=50; p.hue2=45; p.saturation=0.18f; p.lightness=0.9f; p.curl=0.4f; textures[TEX_PETAL3]=ptex::generatePetal(p); }
+    // 瓣4: 黄色匙形瓣(向日葵)
+    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=4; p.shape=ptex::PETAL_SPATULATE;
+      p.hue1=50; p.hue2=35; p.saturation=0.95f; p.lightness=0.6f; p.curl=0.2f; textures[TEX_PETAL4]=ptex::generatePetal(p); }
+    // 瓣5: 紫色蝶形瓣(蝴蝶兰)
+    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=5; p.shape=ptex::PETAL_BUTTERFLY;
+      p.hue1=280; p.hue2=265; p.saturation=0.7f; p.lightness=0.55f; p.curl=0.25f; textures[TEX_PETAL5]=ptex::generatePetal(p); }
+    // 瓣6: 蓝色凹缺瓣(勿忘我)
+    { ptex::PetalParams p; p.width=128; p.height=128; p.seed=6; p.shape=ptex::PETAL_NOTCHED;
+      p.hue1=210; p.hue2=235; p.saturation=0.72f; p.lightness=0.6f; p.curl=0.1f; textures[TEX_PETAL6]=ptex::generatePetal(p); }
 
     // === 6种纸张变体 ===
     // 纸1: 白色光滑纸 (A4)
