@@ -13,7 +13,7 @@
 #include "viewer.h"
 
 #include "file_association.h"
-#include "gl_helpers.h" // g_pixelBuffer, g_fboW, g_fboH
+#include "gl_helpers.h" // g_pixelBuffer, g_fboW, g_fboH, ensureFBO, initFBOFuncs
 #include "i18n.h"
 #include "fcc_jpg.h"
 #include "fcc_version.h"
@@ -41,6 +41,9 @@
 extern "C" void *dx11GetTextureSRV(uint32_t handle);
 extern "C" uint32_t dx11CreateTexture(const uint8_t *rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t handle);
+extern "C" void dx11UpdateTexture(uint32_t handle, const uint8_t *rgba, int w, int h);
+// 全屏alpha blend叠加（定义在 render_backend_dx11.cpp 中）
+void dx11DrawFullscreen(uint32_t texId, bool alphaBlend);
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -48,6 +51,11 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
+
+#ifndef GLFW_INCLUDE_NONE
+#define GLFW_INCLUDE_NONE
+#endif
+#include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <chrono>
@@ -613,6 +621,32 @@ int main(int argc, char **argv) {
   // 预初始化布料GPU渲染（避免首帧117ms延迟）
   initSoftBodyRender();
 
+  // ---- 粒子系统：创建隐藏 OpenGL 上下文（粒子系统使用 OpenGL Compute Shader） ----
+  GLFWwindow* glParticleCtx = nullptr;
+  {
+    if (!glfwInit()) {
+      dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n");
+    } else {
+      glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+      glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+      glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+      glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+      glParticleCtx = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
+      if (glParticleCtx) {
+        glfwMakeContextCurrent(glParticleCtx);
+        if (particles::initParticleDemo(fbW, fbH)) {
+          dbgPrint("[fcc] 粒子系统初始化成功 (DX11+OpenGL interop)\n");
+        } else {
+          dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
+        }
+        glfwMakeContextCurrent(nullptr);
+      } else {
+        dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
+      }
+      glfwDefaultWindowHints();
+    }
+  }
+
   // ---- SR 超分辨率引擎 ----
   double tBackendEnd = platformGetTime();
 
@@ -1008,7 +1042,37 @@ int main(int argc, char **argv) {
       double t3DStart = platformGetTime();
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
+      // 粒子系统渲染 (OpenGL FBO → 像素读回 → DX11纹理 → 全屏叠加)
+      static uint32_t s_particleTex = 0;
+      static int s_particleTexW = 0, s_particleTexH = 0;
+      if (particles::g_particleDemo && glParticleCtx) {
+        glfwMakeContextCurrent(glParticleCtx);
+        static bool s_fboFuncsInit = false;
+        if (!s_fboFuncsInit) { initFBOFuncs(); s_fboFuncsInit = true; }
+
+        float particleDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
+        bool rendered = particles::g_particleDemo->renderToPixels(g_pixelBuffer, g_dx11.width, g_dx11.height, particleDt);
+
+        if (rendered) {
+          if (s_particleTexW != g_dx11.width || s_particleTexH != g_dx11.height) {
+            if (s_particleTex) dx11DestroyTexture(s_particleTex);
+            s_particleTex = dx11CreateTexture(g_pixelBuffer, g_dx11.width, g_dx11.height);
+            s_particleTexW = g_dx11.width;
+            s_particleTexH = g_dx11.height;
+          } else {
+            dx11UpdateTexture(s_particleTex, g_pixelBuffer, g_dx11.width, g_dx11.height);
+          }
+        }
+        glfwMakeContextCurrent(nullptr);
+      }
+
       // ImGui 渲染
+      ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+
+      // 粒子纹理全屏叠加（在ImGui之后，Present之前）
+      if (s_particleTex) {
+        dx11DrawFullscreen(s_particleTex, true);
+      }
       ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
       // 测试回读 — 必须在 Present 之前读取 backbuffer

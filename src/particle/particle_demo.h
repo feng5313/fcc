@@ -81,6 +81,11 @@ public:
         collisionFBO_ = fbo; collisionFBOW_ = w; collisionFBOH_ = h;
     }
 
+    // DX11模式: 在GL上下文中渲染粒子到FBO并读回像素
+    // 调用前需已 glfwMakeContextCurrent 到GL窗口
+    // 输出: pixelBuffer (RGBA, w*h*4)
+    bool renderToPixels(unsigned char* pixelBuffer, int w, int h, float dt);
+
 private:
 
     void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }

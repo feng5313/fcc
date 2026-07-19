@@ -352,7 +352,6 @@ void destroyBackend(Backend* b) { delete b; }
 
 } // namespace render
 
-// 供 texture_cache.cpp 使用的全局接口
 extern "C" void* dx11GetTextureSRV(uint32_t handle) {
     auto it = render::g_dx11Textures.find(handle);
     return it != render::g_dx11Textures.end() ? (void*)it->second.srv : nullptr;
@@ -363,6 +362,99 @@ extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h) {
 }
 extern "C" void dx11DestroyTexture(uint32_t h) {
     if (render::g_backend) render::g_backend->destroyTexture((render::TexHandle)h);
+}
+extern "C" void dx11UpdateTexture(uint32_t handle, const uint8_t* rgba, int w, int h) {
+    if (render::g_backend) render::g_backend->updateTextureData((render::TexHandle)handle, rgba, w, h);
+}
+
+// ============================================================================
+// 全屏 alpha-blend 叠加渲染（粒子系统用）
+// 简单的三角形 strip 覆盖全屏，采样纹理 + premultiplied alpha 混合
+// ============================================================================
+static ID3D11VertexShader* s_overlayVS = nullptr;
+static ID3D11PixelShader* s_overlayPS = nullptr;
+static ID3D11InputLayout* s_overlayIL = nullptr;
+
+static const char* kOverlayVS = R"(
+struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+VS_OUT main(uint vid : SV_VertexID) {
+    VS_OUT o;
+    // 全屏三角形 strip: 4 corners
+    float2 pts[4] = { float2(-1,-1), float2(1,-1), float2(-1,1), float2(1,1) };
+    float2 uvs[4] = { float2(0,1), float2(1,1), float2(0,0), float2(1,0) };
+    o.pos = float4(pts[vid], 0, 1);
+    o.uv = uvs[vid];
+    return o;
+}
+)";
+static const char* kOverlayPS = R"(
+Texture2D uTex : register(t0);
+SamplerState uSamp : register(s0);
+struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float4 main(PS_IN i) : SV_Target {
+    float4 c = uTex.Sample(uSamp, i.uv);
+    return c; // premultiplied alpha (粒子系统已预乘)
+}
+)";
+
+void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
+    if (!g_dx11.context || !g_dx11.rtv) return;
+
+    // 首次编译 shader
+    if (!s_overlayVS) {
+        ID3DBlob* vsBlob = nullptr, *psBlob = nullptr;
+        D3DCompile(kOverlayVS, strlen(kOverlayVS), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vsBlob, nullptr);
+        D3DCompile(kOverlayPS, strlen(kOverlayPS), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &psBlob, nullptr);
+        if (vsBlob) g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &s_overlayVS);
+        if (psBlob) g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &s_overlayPS);
+        // 无输入layout — 使用 SV_VertexID
+        if (vsBlob) vsBlob->Release();
+        if (psBlob) psBlob->Release();
+    }
+    if (!s_overlayVS || !s_overlayPS) return;
+
+    // 获取纹理SRV
+    ID3D11ShaderResourceView* srv = (ID3D11ShaderResourceView*)dx11GetTextureSRV(texId);
+    if (!srv) return;
+
+    // 设置渲染状态
+    g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_dx11.context->IASetInputLayout(nullptr); // 无顶点输入
+    g_dx11.context->VSSetShader(s_overlayVS, nullptr, 0);
+    g_dx11.context->PSSetShader(s_overlayPS, nullptr, 0);
+    g_dx11.context->PSSetShaderResources(0, 1, &srv);
+
+    // 采样器 (复用已有或创建)
+    static ID3D11SamplerState* s_overlaySamp = nullptr;
+    if (!s_overlaySamp) {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        g_dx11.device->CreateSamplerState(&sd, &s_overlaySamp);
+    }
+    g_dx11.context->PSSetSamplers(0, 1, &s_overlaySamp);
+
+    // Alpha blend 状态
+    static ID3D11BlendState* s_overlayBlend = nullptr;
+    if (alphaBlend && !s_overlayBlend) {
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].BlendEnable = TRUE;
+        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        g_dx11.device->CreateBlendState(&bd, &s_overlayBlend);
+    }
+    if (s_overlayBlend) {
+        g_dx11.context->OMSetBlendState(s_overlayBlend, nullptr, 0xFFFFFFFF);
+    }
+
+    // 绘制全屏 quad (4 vertices, triangle strip)
+    g_dx11.context->Draw(4, 0);
 }
 
 #endif // FCC_USE_DX11

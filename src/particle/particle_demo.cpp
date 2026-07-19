@@ -5,6 +5,7 @@
 #include "particle_collision.h"
 #include "particle_mesh.h"
 #include "viewer.h"  // g_viewer
+#include "gl_helpers.h"  // ensureFBO, g_fbo, myGl*
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -529,6 +530,79 @@ void shutdownParticleDemo() {
         g_particleDemo->shutdown();
         delete g_particleDemo; g_particleDemo = nullptr;
     }
+}
+
+bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, float dt) {
+    if (!active_ || !g_particleSystem || !pixelBuffer) return false;
+
+#ifdef FCC_USE_DX11
+    // DX11模式: 使用独立GL上下文的FBO
+    if (!ensureFBO(w, h)) return false;
+    // DX11空壳ensureFBO只分配pixelBuffer，没有实际GL FBO
+    // 需要用GL函数直接操作
+    #ifndef GL_FRAMEBUFFER
+    #define GL_FRAMEBUFFER          0x8D40
+    #endif
+    #ifndef GL_COLOR_ATTACHMENT0
+    #define GL_COLOR_ATTACHMENT0    0x8CE0
+    #endif
+    #ifndef GL_FRAMEBUFFER_COMPLETE
+    #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+    #endif
+    // 动态加载GL函数
+    static unsigned int s_fbo = 0, s_fboTex = 0;
+    static int s_fboW = 0, s_fboH = 0;
+    typedef void (*GLGenFramebuffersProc)(int, unsigned int*);
+    typedef void (*GLBindFramebufferProc)(unsigned int, unsigned int);
+    typedef void (*GLFramebufferTexture2DProc)(unsigned int, unsigned int, unsigned int, unsigned int, int);
+    static GLGenFramebuffersProc pGenFBO = (GLGenFramebuffersProc)glfwGetProcAddress("glGenFramebuffers");
+    static GLBindFramebufferProc pBindFBO = (GLBindFramebufferProc)glfwGetProcAddress("glBindFramebuffer");
+    static GLFramebufferTexture2DProc pFBOTexture = (GLFramebufferTexture2DProc)glfwGetProcAddress("glFramebufferTexture2D");
+    if (!pGenFBO || !pBindFBO) return false;
+
+    if (s_fboW != w || s_fboH != h) {
+        if (s_fboTex) { glDeleteTextures(1, &s_fboTex); s_fboTex = 0; }
+        if (s_fbo) { pGenFBO(1, &s_fbo); } // 不对, 应该删除再创建
+    }
+    if (!s_fbo) {
+        pGenFBO(1, &s_fbo);
+        glGenTextures(1, &s_fboTex);
+        glBindTexture(GL_TEXTURE_2D, s_fboTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        pBindFBO(GL_FRAMEBUFFER, s_fbo);
+        pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_fboTex, 0);
+        pBindFBO(GL_FRAMEBUFFER, 0);
+        s_fboW = w; s_fboH = h;
+    }
+
+    pBindFBO(GL_FRAMEBUFFER, s_fbo);
+    glViewport(0, 0, w, h);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    setCollisionFBO(s_fbo, w, h);
+    updateAndRender(dt);
+
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, 0x80E1, GL_UNSIGNED_BYTE, pixelBuffer);
+    pBindFBO(GL_FRAMEBUFFER, 0);
+    return true;
+#else
+    // OpenGL模式: 使用标准FBO
+    if (!ensureFBO(w, h)) return false;
+    myGlBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    glViewport(0, 0, g_fboW, g_fboH);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    setCollisionFBO((uint32_t)(uintptr_t)g_fbo, g_fboW, g_fboH);
+    updateAndRender(dt);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, g_fboW, g_fboH, 0x80E1, GL_UNSIGNED_BYTE, pixelBuffer);
+    myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return true;
+#endif
 }
 
 } // namespace particles

@@ -219,12 +219,13 @@ void renderFrame() {
     ImGui_ImplWin32_NewFrame();
     ImGui_ImplDX11_NewFrame();
 #else
+    extern void ImGui_ImplGlfw_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
     ImGui_ImplOpenGL3_NewFrame();
 #endif
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(v.screenW, v.screenH);
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
-    io.MousePos = ImVec2(v.lastMouseX, v.lastMouseY);
     ImGui::NewFrame();
 
     // 每帧NewFrame后立即设置字号（直接修改当前帧生效的值）
