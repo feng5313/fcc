@@ -793,8 +793,10 @@ static bool std_plugin_init(const FccHostApi* host) {
             if (s_freeX < 0) { s_freeX = followX; s_freeY = followY; }
 
             // ui_begin: flag32=不设位置, 让ImGui完全管理窗口位置
-            if (!s_hostApi->ui_begin("声浪##airwave", 0, 0, 0, 0, 2 | 8 | 32)) {
-                // 窗口被X关闭 → 同步s_airwavePanelOpen
+            bool panelOpen = s_hostApi->ui_begin("声浪##airwave", 0, 0, 0, 0, 2 | 8 | 32);
+            if (!panelOpen) {
+                // Begin返回false时, cb_ui_begin内部已处理End
+                // 但如果是因为X关闭(p_open=false), 需要同步s_airwavePanelOpen
                 s_airwavePanelOpen = false;
                 return;
             }
@@ -808,7 +810,7 @@ static bool std_plugin_init(const FccHostApi* host) {
                         s_freeX = curWX;
                         s_freeY = curWY;
                         float dx = curWX - followX, dy = curWY - followY;
-                        if (dx*dx + dy*dy < 30*30)
+                        if (dx*dx + dy*dy < 100*100)  // 吸附半径100px
                             s_userDragged = false;
                     }
 

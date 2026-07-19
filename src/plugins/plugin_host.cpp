@@ -360,7 +360,12 @@ static bool cb_ui_begin(const char* title, float x, float y, float w, float h, i
             it = s_windowOpen.find(title);
         }
         bool ret = ImGui::Begin(title, &it->second, decodeWinFlags(flags));
-        return ret && it->second;
+        if (!it->second) {
+            // 用户点了X → 窗口标记关闭, Begin返回true(本帧), 必须调End
+            ImGui::End();
+            return false;
+        }
+        return ret;
     }
     return ImGui::Begin(title, nullptr, decodeWinFlags(flags));
 }
