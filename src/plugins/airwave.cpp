@@ -648,13 +648,31 @@ void AirWaveSystem::applyForces(float dt) {
     float forceMag = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
 
     // 方向: 定期随机变化, 产生摆动效果
+    // 重低音爆发: 固定方向(强冲击感), 持续时间稍长
+    // 节拍: 倾向左右交替(模拟摇摆), 间隔较短
+    // 背景/高潮: 随机方向(自然飘动感)
     m_dirTimer -= dt;
     if (m_dirTimer <= 0) {
-        m_dirTimer = 0.15f + (float)(rand() % 100) / 100.0f * 0.25f;
-        float baseAngle = ((rand() % 2) ? 0.0f : 3.14159265f) +
-                          ((float)(rand() % 100) / 100.0f - 0.5f) * 0.8f;
-        m_dirX = sinf(baseAngle);
-        m_dirY = cosf(baseAngle) * 0.3f;
+        if (m_currentEvent == EventType::BassBurst) {
+            // 重低音: 固定水平方向 + 小幅Y, 0.2~0.4秒持续(冲击感)
+            m_dirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.2f;
+            float sign = (rand() % 2) ? 1.0f : -1.0f;
+            m_dirX = sign * (0.85f + (float)(rand() % 100) / 100.0f * 0.15f);
+            m_dirY = ((float)(rand() % 100) / 100.0f - 0.5f) * 0.3f;
+        } else if (m_currentEvent == EventType::Beat) {
+            // 节拍: 左右交替(摇摆感), 0.12~0.25秒间隔
+            m_dirTimer = 0.12f + (float)(rand() % 100) / 100.0f * 0.13f;
+            float sign = (rand() % 2) ? 1.0f : -1.0f;
+            m_dirX = sign * (0.7f + (float)(rand() % 100) / 100.0f * 0.3f);
+            m_dirY = ((float)(rand() % 100) / 100.0f - 0.5f) * 0.4f;
+        } else {
+            // 背景/高潮: 随机方向(自然飘动), 0.15~0.4秒间隔
+            m_dirTimer = 0.15f + (float)(rand() % 100) / 100.0f * 0.25f;
+            float baseAngle = ((rand() % 2) ? 0.0f : 3.14159265f) +
+                              ((float)(rand() % 100) / 100.0f - 0.5f) * 0.8f;
+            m_dirX = sinf(baseAngle);
+            m_dirY = cosf(baseAngle) * 0.3f;
+        }
     }
 
     m_forceTargetX = m_dirX * forceMag;
