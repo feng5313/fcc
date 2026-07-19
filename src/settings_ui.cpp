@@ -380,6 +380,7 @@ static void jsonToConfig(const json &j) {
           if (g_config.airwaveBeatMult == 10.0f) g_config.airwaveBeatMult = 20.0f;
           if (g_config.airwaveClimaxMult == 50.0f) g_config.airwaveClimaxMult = 100.0f;
           if (g_config.airwaveBassMult == 200.0f) g_config.airwaveBassMult = 500.0f;
+          if (g_config.airwaveIdleMult == 2.0f)   g_config.airwaveIdleMult = 0.1f;
       }
   }
   g_config.airwaveEnabled = get("airwave", "enabled", g_config.airwaveEnabled);
