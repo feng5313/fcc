@@ -227,11 +227,12 @@ static const CollisionTestCfg s_colCfg[3] = {
 
 // 生成碰撞背景RGBA数据, 按降采样分辨率避免大内存开销
 // 图片800x600中的障碍物按比例映射到碰撞纹理
-static std::vector<uint8_t> genCollisionBgScreen(int screenW, int screenH) {
-    // 降采样: 碰撞纹理使用1/4分辨率, 足够检测障碍物边界
-    int colW = screenW / 4, colH = screenH / 4;
+static std::vector<uint8_t> genCollisionBgScreen(int screenW, int screenH, int& outW, int& outH) {
+    // 降采样: 碰撞纹理使用1/8分辨率, 足够检测障碍物边界
+    int colW = screenW / 8, colH = screenH / 8;
     if (colW < 200) colW = 200;
     if (colH < 150) colH = 150;
+    outW = colW; outH = colH;
 
     int imgW = 800, imgH = 600;
     float scaleX = (float)colW / imgW;
@@ -353,8 +354,9 @@ static void activateTestItem(const TestItem& item) {
             auto& v = g_viewer;
             int sw = (int)v.screenW, sh = (int)v.screenH;
             if (sw > 0 && sh > 0) {
-                std::vector<uint8_t> bg = genCollisionBgScreen(sw, sh);
-                demo->setCollisionBackground(bg.data(), sw, sh);
+                int bgW = 0, bgH = 0;
+                std::vector<uint8_t> bg = genCollisionBgScreen(sw, sh, bgW, bgH);
+                demo->setCollisionBackground(bg.data(), bgW, bgH);
             }
         }
         dbgPrint("[测试] 碰撞测试: type=%d 风向=%.0f 风力=%.1f 碰撞=ON\n",
