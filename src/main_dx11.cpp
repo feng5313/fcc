@@ -44,6 +44,8 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 extern "C" void dx11UpdateTexture(uint32_t handle, const uint8_t *rgba, int w, int h);
 // 全屏alpha blend叠加（定义在 render_backend_dx11.cpp 中）
 void dx11DrawFullscreen(uint32_t texId, bool alphaBlend);
+// OpenGL函数加载器初始化（定义在 imgui_impl_opengl3.cpp 中）
+extern "C" int imgl3wInit(void);
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -634,10 +636,15 @@ int main(int argc, char **argv) {
       glParticleCtx = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
       if (glParticleCtx) {
         glfwMakeContextCurrent(glParticleCtx);
-        if (particles::initParticleDemo(fbW, fbH)) {
-          dbgPrint("[fcc] 粒子系统初始化成功 (DX11+OpenGL interop)\n");
+        // 初始化OpenGL函数加载器
+        if (imgl3wInit()) {
+          if (particles::initParticleDemo(fbW, fbH)) {
+            dbgPrint("[fcc] 粒子系统初始化成功 (DX11+OpenGL interop)\n");
+          } else {
+            dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
+          }
         } else {
-          dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
+          dbgPrint("[fcc] OpenGL函数加载失败，粒子系统不可用\n");
         }
         glfwMakeContextCurrent(nullptr);
       } else {
