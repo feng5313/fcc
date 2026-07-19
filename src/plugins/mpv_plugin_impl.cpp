@@ -1153,14 +1153,16 @@ static void std_plugin_update(double curTime) {
             // 全图气动(idleMult): 根据线框状态设置默认值
             // 线框状态变化时: 有线框→默认0(关闭全图布料), 无线框→默认1(开启)
             // 用户可通过面板slider手动修改为非0来强制开启全图布料(即使有线框)
-            // 不写config文件(避免每帧磁盘IO卡顿)
+            // 仅在线框状态变化时写config(一次性磁盘IO, 不卡顿), 非每帧写
             bool hasCurves = s_hostApi->physics_has_curves ? s_hostApi->physics_has_curves() : false;
             float idleMult = s_hostApi->config_get_float("airwaveIdleMult");
             static int s_prevHasCurves = -1; // -1=未初始化
             int curHasCurves = hasCurves ? 1 : 0;
             if (s_prevHasCurves == -1 || curHasCurves != s_prevHasCurves) {
-                // 首次或线框状态变化: 仅更新内存值, 不写磁盘
+                // 线框状态变化: 写默认值到config(仅此一次磁盘IO)
                 idleMult = hasCurves ? 0.0f : 1.0f;
+                if (s_hostApi->config_set_float)
+                    s_hostApi->config_set_float("airwaveIdleMult", idleMult);
                 s_prevHasCurves = curHasCurves;
             }
             airwave::g_airwave.setMultipliers(
