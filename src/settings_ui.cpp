@@ -166,6 +166,7 @@ static json configToJson() {
   j["wind"]["wavelength"] = g_config.windWavelength;
   j["wind"]["frequency"] = g_config.windFrequency;
   // AirWave
+  j["airwave"]["version"] = 2;  // v2: 修正默认值(volume=1.0, beat=20, climax=100, bass=500)
   j["airwave"]["enabled"] = g_config.airwaveEnabled;
   j["airwave"]["volume"] = g_config.airwaveVolume;
   j["airwave"]["duration"] = g_config.airwaveDuration;
@@ -365,15 +366,32 @@ static void jsonToConfig(const json &j) {
   g_config.windDirection = get("wind", "direction", g_config.windDirection);
   g_config.windWavelength = get("wind", "wavelength", g_config.windWavelength);
   g_config.windFrequency = get("wind", "frequency", g_config.windFrequency);
-  // AirWave
+  // AirWave — 版本迁移: v1(旧默认值)→v2(新默认值)
+  {
+      int awVer = get("airwave", "version", 0);
+      if (awVer < 2) {
+          // v1→v2: 旧默认值被新默认值覆盖
+          // 用户自定义值(与旧默认不同)保留
+          float oldVol = get("airwave", "volume", -1.0f);
+          float oldBeat = get("airwave", "beat_mult", -1.0f);
+          float oldClimax = get("airwave", "climax_mult", -1.0f);
+          float oldBass = get("airwave", "bass_mult", -1.0f);
+          if (oldVol == 0.2f)   g_config.airwaveVolume = 1.0f;
+          if (oldBeat == 10.0f) g_config.airwaveBeatMult = 20.0f;
+          if (oldClimax == 50.0f) g_config.airwaveClimaxMult = 100.0f;
+          if (oldBass == 200.0f) g_config.airwaveBassMult = 500.0f;
+      } else {
+          // v2+: 正常加载
+          g_config.airwaveVolume = get("airwave", "volume", g_config.airwaveVolume);
+          g_config.airwaveBeatMult = get("airwave", "beat_mult", g_config.airwaveBeatMult);
+          g_config.airwaveClimaxMult = get("airwave", "climax_mult", g_config.airwaveClimaxMult);
+          g_config.airwaveBassMult = get("airwave", "bass_mult", g_config.airwaveBassMult);
+      }
+  }
   g_config.airwaveEnabled = get("airwave", "enabled", g_config.airwaveEnabled);
-  g_config.airwaveVolume = get("airwave", "volume", g_config.airwaveVolume);
   g_config.airwaveDuration = get("airwave", "duration", g_config.airwaveDuration);
   g_config.airwaveWavelength = get("airwave", "wavelength", g_config.airwaveWavelength);
   g_config.airwaveFrequency = get("airwave", "frequency", g_config.airwaveFrequency);
-  g_config.airwaveBeatMult = get("airwave", "beat_mult", g_config.airwaveBeatMult);
-  g_config.airwaveClimaxMult = get("airwave", "climax_mult", g_config.airwaveClimaxMult);
-  g_config.airwaveBassMult = get("airwave", "bass_mult", g_config.airwaveBassMult);
   g_config.airwaveIdleMult = get("airwave", "idle_mult", g_config.airwaveIdleMult);
   // Plugins
   g_config.opencvPluginEnabled =
