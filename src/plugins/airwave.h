@@ -97,6 +97,7 @@ public:
     void setDuration(float dur) { m_duration = dur; }
     void setWavelength(float wl) { m_wavelength = wl; }
     void setFrequency(float freq) { m_frequency = freq; }
+    void setDirection(float dir) { m_direction = dir; }
 
     // 获取当前分析结果 (供 UI 显示)
     AnalysisResult getAnalysis() const;
@@ -209,9 +210,10 @@ private:
     float m_duration = 0.5f;      // 声浪持续时间(秒)
     float m_wavelength = 0.4f;    // 声浪波纹波长(米)
     float m_frequency = 2.0f;     // 声浪波纹频率(Hz)
+    float m_direction = 9.0f;     // 声浪方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
 
-    // 方向 (随机化)
-    float m_dirX = 1.0f;
+    // 方向 (固定或随机化)
+    float m_dirX = -1.0f;  // 默认9点=向左
     float m_dirY = 0.0f;
     float m_dirTimer = 0;
 

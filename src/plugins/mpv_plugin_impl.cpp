@@ -806,23 +806,24 @@ static bool std_plugin_init(const FccHostApi* host) {
                 return;
             }
 
-            // 获取面板实际宽度 (用于精确计算跟随位置)
-            float panelW = 280;
+            // 获取面板实际宽高 (用于精确计算跟随位置)
+            float panelW = 280, panelH = 400;
             if (s_hostApi->ui_get_window_size) {
                 float pw, ph;
                 s_hostApi->ui_get_window_size(&pw, &ph);
                 if (pw > 50) panelW = pw;
+                if (ph > 50) panelH = ph;
             }
 
-            // 跟随位置: 图片右侧优先, 空间不足放左侧
+            // 跟随位置: 图片右侧优先, 空间不足放左侧, 底部对齐
             float followX = imgX + imgW + 8;
-            float followY = imgY;
+            float followY = imgY + imgH - panelH;  // 底部对齐
             if (followX + panelW > screenW) {
                 followX = imgX - panelW - 8;
                 if (followX < 4) followX = 4;
             }
             if (followY < 4) followY = 4;
-            if (followY + 200 > screenH) followY = screenH - 200;
+            if (followY + panelH > screenH) followY = screenH - panelH - 4;
 
             // ── 位置管理 ──
             if (s_hostApi->ui_get_window_pos && s_hostApi->ui_set_window_pos) {
@@ -909,6 +910,12 @@ static bool std_plugin_init(const FccHostApi* host) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveIdleMult", idleMult);
                     }
                     airwave::g_airwave.setMultipliers(beatMult, climaxMult, bassMult, idleMult);
+
+                    float awDir = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveDirection") : 9.0f;
+                    if (s_hostApi->ui_slider_float("方向(点钟)", &awDir, 0, 12)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDirection", awDir);
+                        airwave::g_airwave.setDirection(awDir);
+                    }
 
                     s_hostApi->ui_separator();
 
@@ -1124,6 +1131,7 @@ static void std_plugin_update(double curTime) {
             float windForceMax = s_hostApi->config_get_float("windForceMax");
             float forceFactor = s_hostApi->config_get_float("forceFactor");
             airwave::g_airwave.setBaseWindForce(windForceMax * forceFactor);
+            airwave::g_airwave.setDirection(s_hostApi->config_get_float("airwaveDirection"));
         }
 
         // 获取当前播放器状态

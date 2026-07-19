@@ -176,6 +176,7 @@ static json configToJson() {
   j["airwave"]["climax_mult"] = g_config.airwaveClimaxMult;
   j["airwave"]["bass_mult"] = g_config.airwaveBassMult;
   j["airwave"]["idle_mult"] = g_config.airwaveIdleMult;
+  j["airwave"]["direction"] = g_config.airwaveDirection;
   // Plugins
   j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
   j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
@@ -388,6 +389,7 @@ static void jsonToConfig(const json &j) {
   g_config.airwaveWavelength = get("airwave", "wavelength", g_config.airwaveWavelength);
   g_config.airwaveFrequency = get("airwave", "frequency", g_config.airwaveFrequency);
   g_config.airwaveIdleMult = get("airwave", "idle_mult", g_config.airwaveIdleMult);
+  g_config.airwaveDirection = get("airwave", "direction", g_config.airwaveDirection);
   // Plugins
   g_config.opencvPluginEnabled =
       get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);
@@ -1521,6 +1523,7 @@ void renderSettingsWindow() {
           configSliderFloat(_("高潮力度倍率"), &g_config.airwaveClimaxMult, 0, 200, "%.1f");
           configSliderFloat(_("重低音力度倍率"), &g_config.airwaveBassMult, 0, 1000, "%.1f");
           configSliderFloat(_("背景扰动倍率"), &g_config.airwaveIdleMult, 0, 5, "%.2f");
+          configSliderFloat(_("声浪方向"), &g_config.airwaveDirection, 0, 12, "%.1f");
         }
       }
 

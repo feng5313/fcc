@@ -272,6 +272,8 @@ void FccConfig::load(const std::string &path) {
       { airwaveBassMult = std::max(0.0f, (float)std::atof(val.c_str())); return; }
     if (match("airwave_idle_mult") || match("airwaveidlemult"))
       { airwaveIdleMult = std::max(0.0f, (float)std::atof(val.c_str())); return; }
+    if (match("airwave_direction") || match("airwavedirection"))
+      { airwaveDirection = std::max(0.0f, (float)std::atof(val.c_str())); return; }
     if (match("jpeg_quality") || match("jpegquality"))
       jpegQuality = std::clamp(std::atoi(val.c_str()), 1, 100);
     else if (match("video_panel_height") || match("videopanelheight"))
@@ -429,6 +431,7 @@ void FccConfig::save(const std::string &path) const {
   file << "airwave_climax_mult = " << airwaveClimaxMult << "\n";
   file << "airwave_bass_mult = " << airwaveBassMult << "\n";
   file << "airwave_idle_mult = " << airwaveIdleMult << "\n";
+  file << "airwave_direction = " << airwaveDirection << "\n";
   file << "sr_tile_size = " << srTileSize << "\n";
   file << "sr_tile_overlap = " << srTileOverlap << "\n";
   file << "sr_memory_pct = " << srMemoryPct << "\n";
