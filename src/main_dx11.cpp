@@ -373,10 +373,34 @@ int main(int argc, char **argv) {
   }
 
   if (pathArg.empty()) {
-    // No arguments: display embedded fcc.jpg directly from memory
-    g_viewer.embeddedDisplay = true;
-    pathArg = "embedded://fcc.jpg";
-    dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg（内存解码）\n");
+    if (autoTest) {
+      // auto-test模式: 生成256x256纯黑BMP用于粒子测试
+      std::string testDir = "D:\\work\\fcc\\temp";
+      CreateDirectoryA(testDir.c_str(), nullptr);
+      pathArg = testDir + "\\particle_test.bmp";
+      {
+        FILE* fp = fopen(pathArg.c_str(), "wb");
+        if (fp) {
+          int w = 256, h = 256;
+          int rowSize = ((w * 3 + 3) / 4) * 4;
+          uint8_t hdr[54] = {};
+          hdr[0]='B'; hdr[1]='M';
+          *(int*)(hdr+2)=54+rowSize*h; *(int*)(hdr+10)=54;
+          *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
+          *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
+          fwrite(hdr,1,54,fp);
+          std::vector<uint8_t> row(rowSize, 0); // 纯黑
+          for (int y = 0; y < h; y++) fwrite(row.data(), 1, rowSize, fp);
+          fclose(fp);
+        }
+      }
+      dbgPrint("[fcc] auto-test: 生成黑色测试图片 %s\n", pathArg.c_str());
+    } else {
+      // No arguments: display embedded fcc.jpg directly from memory
+      g_viewer.embeddedDisplay = true;
+      pathArg = "embedded://fcc.jpg";
+      dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg（内存解码）\n");
+    }
   }
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);

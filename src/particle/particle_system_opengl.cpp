@@ -680,22 +680,14 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     // 确保compute shader写入对vertex shader可见
     myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-    // 诊断: 检查GL错误 + 验证纹理
-    static int s_renderDiagCounter = 0;
-    s_renderDiagCounter++;
-    bool doDiag = (s_renderDiagCounter % 120 == 1);
-
-    if (doDiag) {
-        GLenum err = glGetError(); // 清除之前的错误
-        dbgPrint("[particle_render] diag start: texAtlas=%d screenW=%d screenH=%d maxP=%d\n",
-                 textureAtlas, screenW_, screenH_, maxParticles_);
-    }
-
-    GLint loc;
+    // 设置渲染状态
+    glViewport(0, 0, screenW_, screenH_);
     glEnable(GL_BLEND);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE); // 确保双面渲染
 
+    GLint loc;
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureAtlas);
@@ -738,28 +730,20 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     if (loc >= 0 && atlasCount_ > 0)
         myUniform4fv(loc, atlasCount_, atlasUVs_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
-    // 只有mesh pass真正可用时才跳过billboard中的这些类型
-    myUniform1i(loc, (meshTotalVerts_ > 0 && meshProgram_) ? 1 : 0);
+    // billboard pass始终渲染全部类型, mesh pass是可选增强
+    myUniform1i(loc, 0);
 
     myBindVertexArray(gpu_->dummyVAO);
     myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
     myBindVertexArray(0);
 
-    if (doDiag) {
+    // 轻量诊断: 每120帧输出一次渲染状态
+    static int s_renderDiagCounter = 0;
+    s_renderDiagCounter++;
+    if (s_renderDiagCounter % 120 == 0) {
         GLenum err = glGetError();
-        GLint samples[1] = {0};
-        // 回读一个粒子看是否有life>0
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
-        float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
-        if (ptr) {
-            int alive = 0;
-            for (int i = 0; i < maxParticles_ && i < 200; i++) {
-                if (ptr[i*20+7] > 0.0f) alive++;
-            }
-            dbgPrint("[particle_render] glErr=0x%x alive200=%d/%d\n", err, alive, maxParticles_);
-            myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
-        }
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        dbgPrint("[particle_render] tex=%d screen=%dx%d maxP=%d atlasCount=%d glErr=0x%x\n",
+                 textureAtlas, screenW_, screenH_, maxParticles_, atlasCount_, err);
     }
 
     glDisable(GL_BLEND);

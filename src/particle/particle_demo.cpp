@@ -622,6 +622,14 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
 
+    // 关键: 确保粒子系统的屏幕尺寸与FBO匹配!
+    // render()中的VS使用uScreenSize计算NDC坐标:
+    //   ndc = (pos.xy + offset) / (uScreenSize * 0.5)
+    // 如果screenW_/screenH_与FBO不一致, 粒子NDC坐标会出错 → 渲染到屏幕外
+    g_particleSystem->setScreenSize(w, h);
+    screenW_ = w;
+    screenH_ = h;
+
     setCollisionFBO(s_fbo, w, h);
     updateAndRender(dt);
 
@@ -630,18 +638,31 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer); // GL_RGBA
     pBindFBO(GL_FRAMEBUFFER, 0);
 
-    // 诊断: 每60帧输出一次渲染状态
+    // 轻量诊断: 每120帧采样几个像素检查渲染输出
     static int s_diagFrame = 0;
     s_diagFrame++;
-    if (s_diagFrame % 60 == 0) {
+    if (s_diagFrame % 120 == 0) {
         const SystemStats& stats = g_particleSystem->getStats();
-        int nonZero = 0;
-        for (int i = 0; i < w * h * 4; i += 4) {
-            if (pixelBuffer[i+3] > 0) { nonZero++; if (nonZero > 5) break; }
+        // 只扫描部分像素(步进16x), 避免全帧扫描开销
+        int nonZero = 0, maxR = 0, maxG = 0, maxB = 0, maxA = 0;
+        int sampled = 0;
+        for (int y = 0; y < h; y += 16) {
+            for (int x = 0; x < w; x += 16) {
+                int i = (y * w + x) * 4;
+                sampled++;
+                if (pixelBuffer[i+3] > 0 || pixelBuffer[i] > 0 || 
+                    pixelBuffer[i+1] > 0 || pixelBuffer[i+2] > 0) {
+                    nonZero++;
+                    if (pixelBuffer[i] > maxR) maxR = pixelBuffer[i];
+                    if (pixelBuffer[i+1] > maxG) maxG = pixelBuffer[i+1];
+                    if (pixelBuffer[i+2] > maxB) maxB = pixelBuffer[i+2];
+                    if (pixelBuffer[i+3] > maxA) maxA = pixelBuffer[i+3];
+                }
+            }
         }
-        dbgPrint("[particle_diag] frame=%d active=%d/%d emit=%d dt=%.4f nonZeroPx=%d\n",
+        dbgPrint("[particle_diag] frame=%d active=%d/%d emit=%d dt=%.4f nonZero=%d/%d maxRGBA=(%d,%d,%d,%d)\n",
                  s_diagFrame, stats.activeParticles, stats.maxParticles,
-                 stats.emitAccumulator, dt, nonZero);
+                 stats.emitAccumulator, dt, nonZero, sampled, maxR, maxG, maxB, maxA);
     }
 
     return true;

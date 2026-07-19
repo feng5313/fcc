@@ -291,8 +291,6 @@ void main(){
 
 // === 渲染VS: 3D billboard + 翻转效果 ===
 static const char* kVS_Particle = R"GLSL(#version 430 core
-// flat float数组 — 必须用std430! std140会把每个float padded到16字节
-// 每粒子 20 floats = 5 vec4 = 80 bytes
 layout(std430, binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
 vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
 vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
@@ -303,29 +301,22 @@ out float vLifeRatio; out float vGlow; out float vFlipScale;
 void main(){
     int pi=gl_InstanceID, vi=gl_VertexID;
     int base=pi*20;
-    // posSize: xyz=pos, w=size  [0..3]
     vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
     float size=particleData[base+3];
-    // velLife: xyz=vel, w=life   [4..7]
     float life=particleData[base+7];
-    // rotation: x=roll, y=pitch, z=initLife, w=rollVel  [8..11]
-    float roll=particleData[base+8];
-    float pitch=particleData[base+9];
+    float roll=particleData[base+8],pitch=particleData[base+9];
     float initLife=particleData[base+10];
-    // angVel: x=pitchVel, y=seed, z=flatness, w=yawVel  [12..15]
-    float flatVal=particleData[base+14];
-    // typeColor: x=type, y=texIdx, z=hue, w=lightness  [16..19]
     float typeF=particleData[base+16];
     float texIdxF=particleData[base+17];
-    float hue=particleData[base+18];
-    float lit=particleData[base+19];
+    float hue=particleData[base+18],lit=particleData[base+19];
 
     if(life<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;}
     uint type=uint(typeF);
     if(uSkipMeshTypes==1&&(type<=3u||type==6u||type==7u||type==8u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
     }
-    float depthF=1.0+pos.z*0.001; float rs=size*depthF;
+    float depthF=1.0+pos.z*0.001;
+    float rs=max(size,2.0)*depthF;
     float flipSY=max(abs(cos(pitch)),0.05);
     float flipS=cos(pitch);
     vec2 off=qo[vi];
@@ -335,7 +326,7 @@ void main(){
     vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);
     float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
     gl_Position=vec4(ndc,depthNDC*2.0-1.0,1.0);
-    vLifeRatio=life/initLife; vFlipScale=flipS;
+    vLifeRatio=life/max(initLife,0.001); vFlipScale=flipS;
     float h=hue/360.0,cl=lit,xl=cl*(1.0-abs(mod(h*6.0,2.0)-1.0));
     vec3 rgb;
     if(h<1.0/6.0)rgb=vec3(cl,xl,0);else if(h<2.0/6.0)rgb=vec3(xl,cl,0);
@@ -357,19 +348,30 @@ uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[16]; uniform int uAtlasCount;
 out vec4 fragColor;
 void main(){
-    if(vLifeRatio<=0.0)discard;
+    if(vLifeRatio<=0.0) discard;
     vec2 uv=vUV;
-    if(vFlipScale<0.0)uv.x=1.0-uv.x;
-    if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 a=uAtlasUVs[vTexIdx];uv=mix(a.xy,a.zw,uv);}
-    vec4 tc=texture(uTextureAtlas,uv);
-    float a=tc.a*vColor.a*smoothstep(0.0,0.1,vLifeRatio);
-    if(a<0.01)discard;
-    vec3 col=tc.rgb*vColor.rgb;
-    if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3;}
-    // 预乘alpha输出: RGB*alpha + coverage=alpha
+    if(vFlipScale<0.0) uv.x=1.0-uv.x;
+    // 采样纹理图集
+    vec4 tc=vec4(1.0);
+    if(vTexIdx>=0 && vTexIdx<uAtlasCount){
+        vec4 a=uAtlasUVs[vTexIdx];
+        uv=mix(a.xy,a.zw,uv);
+        tc=texture(uTextureAtlas,uv);
+    }
+    float lifeAlpha=smoothstep(0.0,0.1,vLifeRatio);
+    float a=tc.a*vColor.a*lifeAlpha;
+    // 纹理alpha为0时回退到纯色billboard
+    if(tc.a<0.01) a=0.7*vColor.a*lifeAlpha;
+    if(a<0.01) discard;
+    vec3 col=(tc.a>0.01)?tc.rgb*vColor.rgb:vColor.rgb;
+    if(vGlow>0.0){
+        float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));
+        col+=vec3(1,0.9,0.6)*g*0.3;
+    }
     fragColor=vec4(col*a,a);
 }
 )GLSL";
+
 
 
 // ============================================================================
