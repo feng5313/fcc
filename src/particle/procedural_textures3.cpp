@@ -230,20 +230,20 @@ TextureAtlas TextureAtlas::build(const Texture* textures, int count, int padding
     }
     totalW += padding; // 右边距
 
-    atlas.texture = makeTex(totalW, maxH);
+    atlas.texture = makeTex(totalW, maxH + padding * 2);
     int curX = padding;
     for (int i = 0; i < count; i++) {
         const Texture& src = textures[i];
         AtlasEntry e;
         e.x = curX; e.y = padding;
         e.w = src.width; e.h = src.height;
-        e.u0 = (float)curX / totalW;
-        e.v0 = 0.0f;
-        e.u1 = (float)(curX + src.width) / totalW;
-        e.v1 = (float)src.height / maxH;
-        // 拷贝像素
+        e.u0 = (float)curX / (float)atlas.texture.width;
+        e.v0 = (float)padding / (float)atlas.texture.height;
+        e.u1 = (float)(curX + src.width) / (float)atlas.texture.width;
+        e.v1 = (float)(padding + src.height) / (float)atlas.texture.height;
+        // 拷贝像素 (从 padding 行开始)
         for (int y = 0; y < src.height; y++) {
-            memcpy(atlas.texture.pixel(curX, y), src.pixel(0, y), src.width * 4);
+            memcpy(atlas.texture.pixel(curX, padding + y), src.pixel(0, y), src.width * 4);
         }
         atlas.entries.push_back(e);
         curX += src.width + padding;
