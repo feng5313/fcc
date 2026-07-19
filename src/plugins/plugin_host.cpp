@@ -30,6 +30,8 @@
 #endif
 
 #include <cstring>
+#include <string>
+#include <unordered_map>
 #include <filesystem>
 #include <fstream>
 
@@ -339,13 +341,26 @@ static ImGuiWindowFlags decodeWinFlags(int flags) {
 
 static bool cb_ui_begin(const char* title, float x, float y, float w, float h, int flags) {
     // flags: 1=NoResize, 2=NoCollapse, 4=NoMove, 8=AlwaysAutoResize, 16=NoScrollbar
-    //        32=不设置位置(让ImGui完全自管理, 已有窗口位置保持不变)
+    //        32=不设置位置(让ImGui完全自管理)
     bool noSetPos = (flags & 32) != 0;
     if (!noSetPos && x >= 0 && y >= 0)
         ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
     if (w > 0 && h > 0) {
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Appearing);
         ImGui::SetNextWindowSizeConstraints(ImVec2(200, 150), ImVec2(4096, 4096));
+    }
+    // 用静态map存储每个窗口的open状态, 使X关闭按钮可用
+    // 仅对插件窗口(含##)启用, 本体窗口保持原行为
+    static std::unordered_map<std::string, bool> s_windowOpen;
+    bool isPluginWin = (strchr(title, '#') != nullptr);
+    if (isPluginWin) {
+        auto it = s_windowOpen.find(title);
+        if (it == s_windowOpen.end()) {
+            s_windowOpen[title] = true;
+            it = s_windowOpen.find(title);
+        }
+        bool ret = ImGui::Begin(title, &it->second, decodeWinFlags(flags));
+        return ret && it->second;
     }
     return ImGui::Begin(title, nullptr, decodeWinFlags(flags));
 }

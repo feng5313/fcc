@@ -793,8 +793,12 @@ static bool std_plugin_init(const FccHostApi* host) {
             if (s_freeX < 0) { s_freeX = followX; s_freeY = followY; }
 
             // ui_begin: flag32=不设位置, 让ImGui完全管理窗口位置
-            if (s_hostApi->ui_begin("声浪##airwave", 0, 0, 0, 0, 2 | 8 | 32)) {
-                // Begin之后: 检测拖拽 + 设置位置
+            if (!s_hostApi->ui_begin("声浪##airwave", 0, 0, 0, 0, 2 | 8 | 32)) {
+                // 窗口被X关闭 → 同步s_airwavePanelOpen
+                s_airwavePanelOpen = false;
+                return;
+            }
+            // Begin之后: 检测拖拽 + 设置位置
                 if (s_hostApi->ui_get_window_pos) {
                     float curWX, curWY;
                     s_hostApi->ui_get_window_pos(&curWX, &curWY);
@@ -941,7 +945,6 @@ static bool std_plugin_init(const FccHostApi* host) {
                 }
 
                 s_hostApi->ui_end();
-            }
         }, nullptr);
     }
 
