@@ -116,27 +116,51 @@ void ParticleDemo::applyPreset() {
 
     switch (currentPreset_) {
     case PresetEffect::AutumnLeaves: {
-        EmitterConfig e;
-        e.type = ParticleType::Leaf; e.shape = EmitterShape::Box;
-        e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
-        e.sizeX = sw; e.sizeY = sh * 0.1f; e.sizeZ = 200;
-        e.emitRate = particleCount_ / 3.0f;
-        e.maxParticles = particleCount_;
-        e.dirY = -1.0f; e.colorHue = 30.0f;
-        e.colorSaturation = 0.8f; e.colorLightness = 0.55f;
-        emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        // 多个发射器: 不同叶色(绿/黄/橙/红/棕)
+        struct LeafVariant { float hue, sat, lit; };
+        LeafVariant variants[] = {
+            {95, 0.72f, 0.35f},   // 绿色阔叶
+            {50, 0.88f, 0.52f},   // 黄色银杏
+            {28, 0.92f, 0.45f},   // 橙色枫叶
+            {5, 0.88f, 0.40f},    // 红色红枫
+            {75, 0.50f, 0.30f},   // 绿色柳叶
+            {315, 0.55f, 0.32f},  // 紫色心形叶
+        };
+        for (auto& v : variants) {
+            EmitterConfig e;
+            e.type = ParticleType::Leaf; e.shape = EmitterShape::Box;
+            e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
+            e.sizeX = sw; e.sizeY = sh * 0.1f; e.sizeZ = 200;
+            e.emitRate = particleCount_ / 18.0f;
+            e.maxParticles = particleCount_ / 6;
+            e.dirY = -1.0f; e.colorHue = v.hue;
+            e.colorSaturation = v.sat; e.colorLightness = v.lit;
+            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        }
         break;
     }
     case PresetEffect::CherryBlossom: {
-        EmitterConfig e;
-        e.type = ParticleType::Petal; e.shape = EmitterShape::Box;
-        e.posX = offX; e.posY = offY + sh * 0.4f; e.posZ = 0;
-        e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
-        e.emitRate = particleCount_ / 3.0f;
-        e.maxParticles = particleCount_;
-        e.dirY = -1.0f; e.colorHue = 340.0f;
-        e.colorSaturation = 0.7f; e.colorLightness = 0.7f;
-        emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        // 多色花瓣: 粉/白/红/紫
+        struct PetalVariant { float hue, sat, lit; };
+        PetalVariant variants[] = {
+            {340, 0.8f, 0.72f},   // 粉色樱花
+            {350, 0.15f, 0.90f},  // 白色茉莉
+            {0, 0.92f, 0.50f},    // 红色玫瑰
+            {50, 0.95f, 0.60f},   // 黄色向日葵
+            {280, 0.70f, 0.55f},  // 紫色蝴蝶兰
+            {210, 0.72f, 0.60f},  // 蓝色勿忘我
+        };
+        for (auto& v : variants) {
+            EmitterConfig e;
+            e.type = ParticleType::Petal; e.shape = EmitterShape::Box;
+            e.posX = offX; e.posY = offY + sh * 0.4f; e.posZ = 0;
+            e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
+            e.emitRate = particleCount_ / 18.0f;
+            e.maxParticles = particleCount_ / 6;
+            e.dirY = -1.0f; e.colorHue = v.hue;
+            e.colorSaturation = v.sat; e.colorLightness = v.lit;
+            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        }
         break;
     }
     case PresetEffect::Snowfall: {
