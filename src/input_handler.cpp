@@ -22,6 +22,7 @@
 #include "video_control_panel.h"
 #include "viewer.h"
 #include <imgui.h>
+#include "imgui_internal.h"
 
 #ifdef _WIN32
 #include "platform_win32.h"
@@ -1931,14 +1932,37 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     return; // 面板区域不处理后续
   }
 
-  // ImGui窗口(声浪面板等插件窗口)正在捕获鼠标时, 不处理图片交互
-  if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) ||
-      ImGui::GetIO().WantCaptureMouse) {
-    if (!lmbDown && v.lmbWasDown) {
-      v.isDragging = false;
+  // ImGui插件窗口(声浪面板等)正在捕获鼠标时, 不处理图片交互
+  // 注意: 不能用WantCaptureMouse, 因为全屏主窗口##fcc也会设置它
+  // 用IsWindowHovered(AnyWindow)+排除主窗口来检测插件窗口hover
+  {
+    bool pluginWindowHovered = false;
+    ImGuiContext& g = *GImGui;
+    for (ImGuiWindow* window : g.Windows) {
+      if (!window->Active || window->Hidden) continue;
+      if (window->Flags & ImGuiWindowFlags_ChildWindow) continue;
+      if (strcmp(window->Name, "##fcc") == 0) continue;
+      if (strstr(window->Name, "Raw GLFW events") != nullptr) continue;
+      if (strstr(window->Name, "###Settings") != nullptr) continue;
+      if (strstr(window->Name, "###PhysicsParamsWin") != nullptr) continue;
+      if (strstr(window->Name, "###CurvePhysics") != nullptr) continue;
+      // 设置/物理参数窗口已有独立拦截逻辑, 跳过
+      // 检查鼠标是否在此窗口上
+      ImVec2 pos = window->Pos;
+      ImVec2 size = window->Size;
+      if (cursorPos.x >= pos.x && cursorPos.x <= pos.x + size.x &&
+          cursorPos.y >= pos.y && cursorPos.y <= pos.y + size.y) {
+        pluginWindowHovered = true;
+        break;
+      }
     }
-    v.lmbWasDown = lmbDown;
-    return;
+    if (pluginWindowHovered) {
+      if (!lmbDown && v.lmbWasDown) {
+        v.isDragging = false;
+      }
+      v.lmbWasDown = lmbDown;
+      return;
+    }
   }
 
   if (lmbDown && !v.lmbWasDown) {
