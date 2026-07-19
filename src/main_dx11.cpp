@@ -914,7 +914,9 @@ int main(int argc, char **argv) {
             g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
         bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() ||
                         isCurvePhysicsOpen() ||
-                        (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen());
+                        (particles::g_particleDemo &&
+                         (particles::g_particleDemo->isPanelOpen() ||
+                          particles::g_particleDemo->isActive()));
         if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad &&
             !softBodyActive && !videoPlaying && !uiActive) {
