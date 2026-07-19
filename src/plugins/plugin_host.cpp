@@ -327,6 +327,7 @@ static void cb_window_invalidate() { g_viewer.needsUpdate = true; }
 // Must be called within broadcastUIDraw (inside ImGui frame)
 // ============================================================================
 #include "imgui.h"
+#include "imgui_internal.h"
 
 // Window flags: 1=NoResize, 2=NoCollapse, 4=NoMove, 8=AlwaysAutoResize, 16=NoScrollbar
 static ImGuiWindowFlags decodeWinFlags(int flags) {
@@ -407,6 +408,10 @@ static void cb_ui_get_window_size(float* w, float* h) {
     if (h) *h = s.y;
 }
 static void cb_ui_set_window_pos(float x, float y) {
+    // 用户正在拖拽当前窗口时, 不覆盖位置 — 让ImGui自由管理拖拽
+    // 这样面板在跟随模式下也能被用户拖走(SetWindowPos不会与ImGui拖拽冲突)
+    ImGuiWindow* win = ImGui::GetCurrentWindowRead();
+    if (win && GImGui->MovingWindow == win) return;
     ImGui::SetWindowPos(ImVec2(x, y));
 }
 static bool cb_ui_is_window_hovered() {
