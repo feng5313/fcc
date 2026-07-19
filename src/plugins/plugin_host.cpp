@@ -359,6 +359,10 @@ static bool cb_ui_begin(const char* title, float x, float y, float w, float h, i
             s_windowOpen[title] = true;
             it = s_windowOpen.find(title);
         }
+        // 插件显式调用ui_begin = 要显示窗口. 重置open=true.
+        // X按钮关闭时返回false → 插件停止调用ui_begin → 窗口自然消失.
+        // 下次插件再次调用ui_begin(如J键)时, 此处重置为true → 面板重新显示.
+        it->second = true;
         bool ret = ImGui::Begin(title, &it->second, decodeWinFlags(flags));
         if (!it->second) {
             // 用户点了X → 窗口标记关闭, Begin返回true(本帧), 必须调End
