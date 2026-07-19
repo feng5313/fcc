@@ -319,90 +319,126 @@ void ParticleDemo::updateAndRender(float dt) {
 void ParticleDemo::renderUI() {
     if (!showUI_) { panelRectValid_ = false; return; }
 
-    float panelW = 380.0f, panelH = 640.0f;
+    // ── 面板定位: 跟随图片 + 可拖拽 + 边缘吸附 (参考blow分支声浪面板) ──
+    // 核心原理: 区分"用户拖拽面板" vs "图片移动导致跟随目标变化"
+    //   记录每帧SetWindowPos设置的坐标(lastSetX/Y), 下一帧比较面板实际位置:
+    //   - 实际位置 ≈ lastSet → 无人拖面板 → 继续跟随(即使图片在快速移动)
+    //   - 实际位置 ≠ lastSet → 用户拖了面板 → 切换自由模式
+    static float s_lastSetX = -1e9f, s_lastSetY = -1e9f;
+    static bool s_userDragged = false;
 
-    // 面板跟随图片定位
-    if (followImage_) {
-        float imgCX = g_viewer.screenW * 0.5f + g_viewer.offsetX;
-        float imgCY = g_viewer.screenH * 0.5f + g_viewer.offsetY;
-        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
-        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-        float rad = g_viewer.rotation * 3.14159265f / 180.0f;
-        float cosA = fabsf(cosf(rad)), sinA = fabsf(sinf(rad));
-        float bbHalfW = halfW * cosA + halfH * sinA;
-
-        float imgRightEdge = imgCX + bbHalfW;
-        float imgLeftEdge = imgCX - bbHalfW;
-        float panelX, panelY;
-
-        if (imgRightEdge + 20.0f + panelW <= (float)screenW_) {
-            panelX = imgRightEdge + 20.0f;
-        } else if (imgLeftEdge - 20.0f - panelW >= 0.0f) {
-            panelX = imgLeftEdge - 20.0f - panelW;
-        } else {
-            panelX = (float)screenW_ - panelW - 20.0f;
-        }
-        panelY = imgCY - panelH * 0.5f;
-        if (panelY < 20.0f) panelY = 20.0f;
-        if (panelY + panelH > (float)screenH_)
-            panelY = (float)screenH_ - panelH - 20.0f;
-
-        ImGui::SetNextWindowPos(ImVec2(panelX, panelY), ImGuiCond_Always);
+    // 面板刚打开: 重置到跟随模式
+    if (panelJustOpened_) {
+        panelJustOpened_ = false;
+        s_userDragged = false;
+        s_lastSetX = -1e9f;
+        s_lastSetY = -1e9f;
     }
 
-    ImGui::SetNextWindowSize(ImVec2(panelW, panelH), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(320, 400), ImVec2(600, 1200));
+    ImGui::SetNextWindowSize(ImVec2(340, 560), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(300, 400), ImVec2(500, 1000));
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
 
+    // 不设位置, Begin之后手动管理 (参考blow: ui_begin无位置参数)
     if (!ImGui::Begin(u8"粒子效果###ParticleUI", &showUI_, flags)) {
         panelRectValid_ = false;
         ImGui::End(); return;
     }
 
-    // 检测用户拖动标题栏 → 关闭跟随
-    if (followImage_ && ImGui::IsWindowFocused() &&
-        ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-        ImVec2 mp = ImGui::GetIO().MousePos;
-        ImVec2 wp = ImGui::GetWindowPos();
-        // 标题栏高度 = 字号 + padding
-        float titleH = ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y;
-        if (mp.y >= wp.y && mp.y < wp.y + titleH) {
-            followImage_ = false;
+    // 获取面板实际宽高 (用于精确计算跟随位置)
+    ImVec2 winPos = ImGui::GetWindowPos();
+    ImVec2 winSize = ImGui::GetWindowSize();
+    float panelW = winSize.x;
+    float panelH = winSize.y;
+
+    // 图片矩形 (屏幕坐标)
+    float imgX = 20, imgY = 100, imgW = 300, imgH = 400;
+    if (g_viewer.dimsLoaded) {
+        float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+        float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+        float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+        float cosA = fabsf(cosf(rad)), sinA = fabsf(sinf(rad));
+        float bbHalfW = halfW * cosA + halfH * sinA;
+        float bbHalfH = halfW * sinA + halfH * cosA;
+        imgX = cx - bbHalfW;
+        imgY = cy - bbHalfH;
+        imgW = bbHalfW * 2;
+        imgH = bbHalfH * 2;
+    }
+
+    // 跟随位置: 图片右侧优先, 空间不足放左侧, 底部对齐
+    float followX = imgX + imgW + 8;
+    float followY = imgY + imgH - panelH;
+    if (followX + panelW > (float)screenW_) {
+        followX = imgX - panelW - 8;
+        if (followX < 4) followX = 4;
+    }
+    if (followY < 4) followY = 4;
+    if (followY + panelH > (float)screenH_) followY = (float)screenH_ - panelH - 4;
+
+    // ── 位置管理 (参考blow分支的拖拽检测) ──
+    {
+        float curWX = winPos.x, curWY = winPos.y;
+
+        if (!s_userDragged) {
+            // 跟随模式: 检测用户是否拖拽了面板标题栏
+            // 比较 curWX vs 上次设置的跟随位置(lastSetX)
+            // → 图片移动只改变followX, 不影响curWX, 因此不会误判
+            if (s_lastSetX > -1e8f) {
+                float dx = curWX - s_lastSetX;
+                float dy = curWY - s_lastSetY;
+                if (dx * dx + dy * dy > 10 * 10)
+                    s_userDragged = true;
+            }
+            if (!s_userDragged) {
+                ImGui::SetWindowPos(ImVec2(followX, followY));
+                s_lastSetX = followX;
+                s_lastSetY = followY;
+            }
+        } else {
+            // 自由模式: 检测面板是否被拖回图片附近 → 吸附恢复跟随
+            float dx = curWX - followX;
+            float dy = curWY - followY;
+            if (dx * dx + dy * dy < 120 * 120) {
+                s_userDragged = false;
+                ImGui::SetWindowPos(ImVec2(followX, followY));
+                s_lastSetX = followX;
+                s_lastSetY = followY;
+            }
         }
     }
+
+    // 更新面板实际位置 (可能在SetWindowPos后变化)
+    winPos = ImGui::GetWindowPos();
 
     float contentW = ImGui::GetWindowContentRegionMax().x -
                      ImGui::GetWindowContentRegionMin().x;
     ImGui::PushItemWidth(contentW * 0.5f);
 
-    // === 面板控制 ===
-    ImGui::Checkbox(u8"跟随图片", &followImage_);
-    if (!followImage_) {
-        ImGui::SameLine();
-        if (ImGui::Button(u8"重新吸附##reattach")) {
-            followImage_ = true;
-        }
+    // === 状态控制 ===
+    ImGui::Checkbox(u8"激活##active", &active_);
+    ImGui::SameLine();
+    if (ImGui::Button(u8"全部清除##clear")) {
+        clearEmitters(); active_ = false;
     }
+    // 显示当前模式(跟随/自由)
+    ImGui::TextColored(s_userDragged ? ImVec4(0.8f,0.6f,0.2f,1) : ImVec4(0.4f,0.8f,0.4f,1),
+                       s_userDragged ? u8"模式: 自由(拖回吸附)" : u8"模式: 跟随图片");
 
     // 显示范围
     {
         int scopeIdx = (scope_ == Scope::FullScreen) ? 0 : 1;
-        ImGui::RadioButton(u8"全屏范围##fs", &scopeIdx, 0); ImGui::SameLine();
+        ImGui::RadioButton(u8"全屏##fs", &scopeIdx, 0); ImGui::SameLine();
         ImGui::RadioButton(u8"图片区域##ia", &scopeIdx, 1);
         scope_ = (scopeIdx == 0) ? Scope::FullScreen : Scope::ImageArea;
     }
 
     ImGui::Separator();
 
-    // === 状态 ===
-    ImGui::Checkbox(u8"激活##active", &active_);
-    ImGui::SameLine();
-    if (ImGui::Button(u8"全部清除##clear")) {
-        clearEmitters(); active_ = false;
-    }
-
-    ImGui::Separator();
+    // === 预设效果 ===
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"预设效果");
     struct { const char* name; PresetEffect p; } presets[] = {
         {u8"秋日落叶", PresetEffect::AutumnLeaves},
@@ -508,15 +544,15 @@ void ParticleDemo::renderUI() {
     ImGui::PopItemWidth();
 
     // 在End()之前获取面板实际渲染矩形（供 updateWindowHitRegion 使用）
-    ImVec2 wpos = ImGui::GetWindowPos();
-    ImVec2 wsize = ImGui::GetWindowSize();
-    panelLeft_ = wpos.x;
-    panelTop_ = wpos.y;
-    panelRight_ = wpos.x + wsize.x;
-    panelBottom_ = wpos.y + wsize.y;
+    ImVec2 finalPos = ImGui::GetWindowPos();
+    ImVec2 finalSize = ImGui::GetWindowSize();
+    panelLeft_ = finalPos.x;
+    panelTop_ = finalPos.y;
+    panelRight_ = finalPos.x + finalSize.x;
+    panelBottom_ = finalPos.y + finalSize.y;
     panelRectValid_ = true;
 
-    ImGui::End();
+
 }
 
 bool initParticleDemo(int screenW, int screenH) {
@@ -593,6 +629,21 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer); // GL_RGBA
     pBindFBO(GL_FRAMEBUFFER, 0);
+
+    // 诊断: 每60帧输出一次渲染状态
+    static int s_diagFrame = 0;
+    s_diagFrame++;
+    if (s_diagFrame % 60 == 0) {
+        const SystemStats& stats = g_particleSystem->getStats();
+        int nonZero = 0;
+        for (int i = 0; i < w * h * 4; i += 4) {
+            if (pixelBuffer[i+3] > 0) { nonZero++; if (nonZero > 5) break; }
+        }
+        dbgPrint("[particle_diag] frame=%d active=%d/%d emit=%d dt=%.4f nonZeroPx=%d\n",
+                 s_diagFrame, stats.activeParticles, stats.maxParticles,
+                 stats.emitAccumulator, dt, nonZero);
+    }
+
     return true;
 #else
     // OpenGL模式: 使用标准FBO

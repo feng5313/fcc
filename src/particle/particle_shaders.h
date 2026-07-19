@@ -29,9 +29,9 @@ layout(local_size_x = 64) in;
 struct Particle {
     vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor;
 };
-layout(std140, binding = 0) buffer ParticleBuffer { Particle particles[]; };
-layout(std140, binding = 1) buffer FreeList { uint freeIndices[]; };
-layout(std140, binding = 2) buffer Counters { uint freeCount; uint aliveCount; };
+layout(std430, binding = 0) buffer ParticleBuffer { Particle particles[]; };
+layout(std430, binding = 1) buffer FreeList { uint freeIndices[]; };
+layout(std430, binding = 2) buffer Counters { uint freeCount; uint aliveCount; };
 
 layout(std140) uniform Env {
     vec4 uWindBase, uWindParams, uGround, uBoundsMin, uBoundsMax, uFrameParams;
@@ -231,12 +231,12 @@ void main(){
 static const char* kCS_Emit = R"GLSL(#version 430 core
 layout(local_size_x=64) in;
 struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor;};
-layout(std140,binding=0) buffer ParticleBuffer{Particle particles[];};
-layout(std140,binding=1) buffer FreeList{uint freeIndices[];};
-layout(std140,binding=2) buffer Counters{uint freeCount;uint aliveCount;};
+layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
+layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
+layout(std430,binding=2) buffer Counters{uint freeCount;uint aliveCount;};
 struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone;};
 layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uPad0,uPad1;};
-layout(std140,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
+layout(std430,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
 uint rngState;
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
 float rnd(){return float(xs())/4294967296.0;}
@@ -291,9 +291,9 @@ void main(){
 
 // === 渲染VS: 3D billboard + 翻转效果 ===
 static const char* kVS_Particle = R"GLSL(#version 430 core
-// 不用struct, 直接flat float数组 — 避免std140 struct padding歧义
+// flat float数组 — 必须用std430! std140会把每个float padded到16字节
 // 每粒子 20 floats = 5 vec4 = 80 bytes
-layout(std140, binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
+layout(std430, binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
 vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
 vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
 uniform vec2 uScreenSize;
@@ -376,9 +376,9 @@ void main(){
 // Mesh渲染: 使用3D网格顶点 (SSBO binding=4,5)
 // ============================================================================
 static const char* kVS_ParticleMesh = R"GLSL(#version 430 core
-layout(std140,binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
-layout(std140,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
-layout(std140,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[16];};
+layout(std430,binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
+layout(std430,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
+layout(std430,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[16];};
 uniform vec2 uScreenSize;
 uniform int uCurrentType;
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;

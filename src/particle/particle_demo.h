@@ -59,7 +59,14 @@ public:
     bool isActive() const { return active_; }
 
     // UI可见性
-    void toggleUI() { showUI_ = !showUI_; }
+    void toggleUI() {
+        showUI_ = !showUI_;
+        if (showUI_) panelJustOpened_ = true;
+    }
+    void setUIVisible(bool v) {
+        if (v && !showUI_) panelJustOpened_ = true;
+        showUI_ = v;
+    }
     bool isUIVisible() const { return showUI_; }
     bool isPanelOpen() const { return showUI_; }
 
@@ -101,6 +108,7 @@ private:
     float turbulence_ = 0.5f;
     int particleCount_ = 2000;
     bool showUI_ = false;
+    bool panelJustOpened_ = false;    // 面板刚打开, 需重置拖拽状态
     bool pixelCollision_ = false; // DX11模式下默认关闭（FBO无背景内容可捕获）
     Scope scope_ = Scope::FullScreen; // 粒子显示范围：全屏 or 图片区域
     bool followImage_ = true;          // 面板跟随图片
