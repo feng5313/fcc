@@ -1931,6 +1931,16 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     return; // 面板区域不处理后续
   }
 
+  // ImGui窗口(声浪面板等插件窗口)正在捕获鼠标时, 不处理图片交互
+  if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) ||
+      ImGui::GetIO().WantCaptureMouse) {
+    if (!lmbDown && v.lmbWasDown) {
+      v.isDragging = false;
+    }
+    v.lmbWasDown = lmbDown;
+    return;
+  }
+
   if (lmbDown && !v.lmbWasDown) {
     bool startedAnchorDrag = false;
     if (v.dimsLoaded && g_overlay.visible) {
