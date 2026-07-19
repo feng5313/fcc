@@ -75,6 +75,35 @@ void CollisionSystem::captureFromFBO(uint32_t fbo, int fboW, int fboH) {
     pBindFB(GL_READ_FRAMEBUFFER, 0);
 }
 
+void CollisionSystem::uploadBackground(const uint8_t* rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return;
+
+    if (!collisionTex_) {
+        // 首次创建
+        texW_ = w; texH_ = h;
+        glGenTextures(1, &collisionTex_);
+        glBindTexture(GL_TEXTURE_2D, collisionTex_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    } else {
+        if (w != texW_ || h != texH_) {
+            // 尺寸变化: 重新分配
+            texW_ = w; texH_ = h;
+            glBindTexture(GL_TEXTURE_2D, collisionTex_);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        } else {
+            // 尺寸不变: 子纹理更新
+            glBindTexture(GL_TEXTURE_2D, collisionTex_);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+}
+
 bool initCollisionSystem(int fboW, int fboH) {
     if (g_collisionSystem) return true;
     g_collisionSystem = new CollisionSystem();

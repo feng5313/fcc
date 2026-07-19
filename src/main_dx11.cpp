@@ -374,7 +374,8 @@ int main(int argc, char **argv) {
 
   if (pathArg.empty()) {
     if (autoTest) {
-      // auto-test模式: 生成256x256纯黑BMP用于粒子测试
+      // auto-test模式: 生成800x600 BMP, 黑色背景 + 白色碰撞几何体(障碍物)
+      // 障碍物: 横条(模拟墙壁/平台), 用于测试碰撞检测+风力效果
       std::string testDir = "D:\\work\\fcc\\temp";
       CreateDirectoryA(testDir.c_str(), nullptr);
       pathArg = testDir + "\\particle_test.bmp";
@@ -389,12 +390,33 @@ int main(int argc, char **argv) {
           *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
           *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
           fwrite(hdr,1,54,fp);
-          std::vector<uint8_t> row(rowSize, 0); // 纯黑
-          for (int y = 0; y < h; y++) fwrite(row.data(), 1, rowSize, fp);
+          // 像素缓冲 (BGR, bottom-up for BMP)
+          // BMP rows stored bottom-to-top: row 0 in file = bottom of image
+          std::vector<uint8_t> img(rowSize * h, 0); // 黑色背景
+          auto setPx = [&](int x, int y, uint8_t r, uint8_t g, uint8_t b) {
+            if (x < 0 || x >= w || y < 0 || y >= h) return;
+            // BMP: row 0 in file = bottom scanline, so flip Y
+            int rowIdx = (h - 1 - y);
+            img[rowIdx * rowSize + x * 3 + 0] = b;
+            img[rowIdx * rowSize + x * 3 + 1] = g;
+            img[rowIdx * rowSize + x * 3 + 2] = r;
+          };
+          auto fillRect = [&](int x0, int y0, int x1, int y1, uint8_t r, uint8_t g, uint8_t b) {
+            for (int y = y0; y < y1; y++)
+              for (int x = x0; x < x1; x++)
+                setPx(x, y, r, g, b);
+          };
+          // 障碍物1: 水平白条 (中间, 模拟墙壁)
+          fillRect(200, 250, 600, 270, 255, 255, 255);
+          // 障碍物2: 垂直白条 (左侧偏中, 模拟柱子)
+          fillRect(100, 150, 120, 450, 255, 255, 255);
+          // 障碍物3: 水平白条 (下方, 模拟平台)
+          fillRect(300, 400, 700, 420, 255, 255, 255);
+          fwrite(img.data(), 1, rowSize * h, fp);
           fclose(fp);
         }
       }
-      dbgPrint("[fcc] auto-test: 生成黑色测试图片 %s\n", pathArg.c_str());
+      dbgPrint("[fcc] auto-test: 生成碰撞测试图片 %s (黑底+白色障碍物)\n", pathArg.c_str());
     } else {
       // No arguments: display embedded fcc.jpg directly from memory
       g_viewer.embeddedDisplay = true;

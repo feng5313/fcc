@@ -87,7 +87,7 @@ bool runShotMode(const std::string& shotOut) {
 // ============================================================================
 struct TestItem {
     const char* name;
-    int kind;   // 0=preset, 1=type
+    int kind;   // 0=preset, 1=type, 2=collision+wind
     int value;
 };
 
@@ -104,6 +104,10 @@ static const TestItem s_testItems[] = {
     {"T:Snow",   1, 6},  {"T:Rain",    1, 7},  {"T:Hail",     1, 8},
     {"T:Lightning",1, 9},{"T:Fire",    1,10},  {"T:Steam",    1,11},
     {"T:Smoke",  1,12},  {"T:Firework",1,13},
+    // collision+wind tests (3 items)
+    {"C:LeafWind",   2, 0},  // 落叶+横向风+碰撞: 树叶被风推动, 撞到障碍物阻顿
+    {"C:SnowWind",   2, 1},  // 雪花+横向风+碰撞: 雪花被风斜吹, 遇障碍物绕过
+    {"C:PetalWind",  2, 2},  // 花瓣+横向风+碰撞: 花瓣被风卷起, 碰撞翻转
 };
 static const int s_numTestItems = sizeof(s_testItems)/sizeof(s_testItems[0]);
 
@@ -203,6 +207,49 @@ static const TypeTestCfg s_typeCfg[14] = {
     {0.0f,   0.70f,    0,  0.0f, 60},   // Firework: 多彩, 中位置, 高发射率
 };
 
+// 碰撞+风力测试配置
+struct CollisionTestCfg {
+    int particleType;   // ParticleType
+    float hue, lightness;
+    float posX, posY;   // 发射器位置
+    float emitRate;
+    float windDir;      // 风方向(度, 0=右, 90=上)
+    float windStrength; // 风力强度
+};
+static const CollisionTestCfg s_colCfg[3] = {
+    // LeafWind: 橙色秋叶从顶部下落, 右→左横向风(180度), 被障碍物阻顿
+    { 0, 30.0f, 0.55f,   0, 280, 120, 180.0f, 3.0f },
+    // SnowWind: 白色雪花从顶部下落, 左→右斜风(45度), 遇障碍物绕过
+    { 6, 0.0f,  1.00f,   0, 280, 150,  45.0f, 2.0f },
+    // PetalWind: 粉色花瓣从顶部下落, 右→左横向风(180度), 碰撞翻转
+    { 1, 340.0f, 0.70f,  0, 280, 100, 200.0f, 4.0f },
+};
+
+// 生成碰撞背景RGBA数据 (与main_dx11.cpp的测试图片一致: 黑底+白色障碍物)
+// 输出: 左上角原点, RGBA, 与shader的screenUV.y = 1.0 - uv 配合
+static std::vector<uint8_t> genCollisionBg(int w, int h) {
+    std::vector<uint8_t> rgba((size_t)w * h * 4, 0); // 全黑 alpha=0
+    auto setPx = [&](int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+        if (x < 0 || x >= w || y < 0 || y >= h) return;
+        // 左上角原点: row 0 = top
+        int idx = (y * w + x) * 4;
+        rgba[idx + 0] = r;
+        rgba[idx + 1] = g;
+        rgba[idx + 2] = b;
+        rgba[idx + 3] = a;
+    };
+    auto fillRect = [&](int x0, int y0, int x1, int y1) {
+        for (int y = y0; y < y1; y++)
+            for (int x = x0; x < x1; x++)
+                setPx(x, y, 255, 255, 255, 255);
+    };
+    // 与main_dx11.cpp中BMP生成的障碍物完全一致 (图片坐标系: 0,0=左上)
+    fillRect(200, 250, 600, 270);   // 水平白条 (中间)
+    fillRect(100, 150, 120, 450);   // 垂直白条 (左侧)
+    fillRect(300, 400, 700, 420);   // 水平白条 (下方)
+    return rgba;
+}
+
 static void activateTestItem(const TestItem& item) {
     auto* demo = particles::g_particleDemo;
     if (!demo) return;
@@ -215,10 +262,14 @@ static void activateTestItem(const TestItem& item) {
     }
     demo->setScope(particles::ParticleDemo::Scope::ImageArea);
 
+    // 默认: 关闭碰撞, 重置风
+    demo->setPixelCollisionEnabled(false);
+    demo->setWind(0.0f, 0.5f);
+
     if (item.kind == 0) {
         // Preset
         demo->setPreset((particles::PresetEffect)item.value);
-    } else {
+    } else if (item.kind == 1) {
         // Single type
         demo->setPreset(particles::PresetEffect::None);
         if (particles::g_particleSystem) {
@@ -253,6 +304,32 @@ static void activateTestItem(const TestItem& item) {
             }
             particles::g_particleSystem->addEmitter(e);
         }
+    } else if (item.kind == 2) {
+        // 碰撞+风力测试
+        demo->setPreset(particles::PresetEffect::None);
+        const CollisionTestCfg& cc = s_colCfg[item.value];
+        if (particles::g_particleSystem) {
+            particles::EmitterConfig e;
+            e.type = (particles::ParticleType)cc.particleType;
+            e.shape = particles::EmitterShape::Box;
+            e.posX = cc.posX; e.posY = cc.posY; e.posZ = 0;
+            e.sizeX = 500; e.sizeY = 60; e.sizeZ = 200;
+            e.emitRate = cc.emitRate;
+            e.maxParticles = 5000;
+            e.dirY = -1.0f;
+            e.colorHue = cc.hue;
+            e.colorLightness = cc.lightness;
+            particles::g_particleSystem->addEmitter(e);
+        }
+        // 启用碰撞 + 设置风力
+        demo->setPixelCollisionEnabled(true);
+        demo->setWind(cc.windDir, cc.windStrength);
+        // 上传碰撞背景 (与测试图片中的障碍物一致)
+        // 使用图片原始尺寸 800x600
+        std::vector<uint8_t> bg = genCollisionBg(800, 600);
+        demo->setCollisionBackground(bg.data(), 800, 600);
+        dbgPrint("[测试] 碰撞测试: type=%d 风向=%.0f 风力=%.1f 碰撞=ON\n",
+                 cc.particleType, cc.windDir, cc.windStrength);
     }
     demo->setActive(true);
 }
@@ -279,7 +356,7 @@ void runAutoTest(double curTime) {
         dbgPrint("[测试] 图片: %s  尺寸: %dx%d  屏幕: %dx%d\n",
                  v.currentSource.c_str(), v.currentNaturalW, v.currentNaturalH,
                  (int)v.screenW, (int)v.screenH);
-        dbgPrint("[测试] 共 %d 个测试项 (9种预设 + 14种粒子类型)\n", s_numTestItems);
+        dbgPrint("[测试] 共 %d 个测试项 (9种预设 + 14种粒子类型 + 3种碰撞风测)\n", s_numTestItems);
         if (particles::g_particleTextures) {
             dbgPrint("[测试] 纹理atlas: handle=%u count=%d\n",
                      particles::g_particleTextures->getTextureHandle(),

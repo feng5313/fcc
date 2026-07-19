@@ -178,11 +178,13 @@ void main(){
                         // 切向摩擦
                         vec2 tangent2d = vel.xy - dot(vel.xy, normal2d)*normal2d;
                         vel.xy -= tangent2d * (1.0-uCollision.z) * 0.5;
-                        // Z方向: 推离屏幕平面 (粒子3D绕过2D障碍)
-                        vel.z += abs(vdotn2d) * 0.3 + 5.0;
+                        // Z方向: 轻柔推离屏幕平面 (粒子3D绕过2D障碍)
+                        // 不用常量+5.0, 改为纯比例推力 + Z阻尼, 避免累积导致粒子飞出Z边界
+                        vel.z += abs(vdotn2d) * 0.15;
+                        vel.z = clamp(vel.z, -150.0, 150.0); // Z速度上限
                     }
-                    // 沿法线推离边界
-                    pos.xy += normal2d * 1.5;
+                    // 沿法线推离边界 (微调, 避免振荡)
+                    pos.xy += normal2d * 0.8;
                 }
             }
         }
@@ -195,19 +197,22 @@ void main(){
         // 左边界
         if(pos.x < -halfScreen.x && vel.x < 0.0) {
             vel.x = -vel.x * (0.3 + uCollision.y * 0.3); // 弱反弹
-            vel.z += abs(vel.x) * 0.2 + 3.0; // Z推开
+            vel.z += abs(vel.x) * 0.1; // 轻柔Z推开
+            vel.z = clamp(vel.z, -150.0, 150.0);
             pos.x = -halfScreen.x;
         }
         // 右边界
         if(pos.x > halfScreen.x && vel.x > 0.0) {
             vel.x = -vel.x * (0.3 + uCollision.y * 0.3);
-            vel.z += abs(vel.x) * 0.2 + 3.0;
+            vel.z += abs(vel.x) * 0.1;
+            vel.z = clamp(vel.z, -150.0, 150.0);
             pos.x = halfScreen.x;
         }
         // 上边界
         if(pos.y > halfScreen.y && vel.y > 0.0) {
             vel.y = -vel.y * (0.3 + uCollision.y * 0.3);
-            vel.z += abs(vel.y) * 0.2 + 3.0;
+            vel.z += abs(vel.y) * 0.1;
+            vel.z = clamp(vel.z, -150.0, 150.0);
             pos.y = halfScreen.y;
         }
         // 注: 下边界=地面碰撞(uGround), 可完全反弹/停止

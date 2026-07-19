@@ -16,6 +16,7 @@
 #include "imgui.h"
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -270,12 +271,10 @@ void ParticleDemo::getScopeRect(float& left, float& top, float& right, float& bo
 void ParticleDemo::updateAndRender(float dt) {
     if (!active_ || !g_particleSystem) return;
 
-    // 像素碰撞: 从FBO捕获背景
-    // 注意: DX11模式下粒子FBO刚被clear为透明, 无背景内容可捕获
-    //       captureFromFBO仅在有实际背景内容时有效
-    //       当前架构下pixelCollision_默认false(DX11模式)
-    if (pixelCollision_ && g_collisionSystem && collisionFBO_) {
-        g_collisionSystem->captureFromFBO(collisionFBO_, collisionFBOW_, collisionFBOH_);
+    // 像素碰撞: 使用预上传的碰撞纹理 (不依赖FBO捕获)
+    // DX11模式下粒子FBO被清除为透明, 无背景内容可捕获
+    // 碰撞背景通过 setCollisionBackground() → uploadBackground() 直接上传
+    if (pixelCollision_ && g_collisionSystem) {
         g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
     }
     g_particleSystem->setPixelCollisionEnabled(pixelCollision_);
@@ -314,6 +313,9 @@ void ParticleDemo::updateAndRender(float dt) {
         env.boundMaxX = imgBoundMaxX + 200;
         env.boundMinY = imgBoundMinY - 200;
         env.boundMaxY = imgBoundMaxY + 200;
+        // Z边界: 足够大, 让粒子碰撞后可绕过障碍物而不被OOB杀死
+        env.boundMinZ = -800.0f;
+        env.boundMaxZ = 800.0f;
         // 地面=图片底部, 粒子在此弹跳而非被OOB杀死
         env.groundY = imgBoundMinY;
     } else {
@@ -321,6 +323,8 @@ void ParticleDemo::updateAndRender(float dt) {
         env.boundMaxX = screenW_ * 0.5f + 100;
         env.boundMinY = -screenH_ * 0.5f - 100;
         env.boundMaxY = screenH_ * 0.5f + 100;
+        env.boundMinZ = -800.0f;
+        env.boundMaxZ = 800.0f;
         env.groundY = -screenH_ * 0.5f;
     }
 
@@ -598,6 +602,15 @@ void shutdownParticleDemo() {
     }
 }
 
+void ParticleDemo::setCollisionBackground(const uint8_t* rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return;
+    pendingCollisionBg_.resize((size_t)w * h * 4);
+    memcpy(pendingCollisionBg_.data(), rgba, (size_t)w * h * 4);
+    pendingCollisionBgW_ = w;
+    pendingCollisionBgH_ = h;
+    hasPendingCollisionBg_ = true;
+}
+
 bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, float dt) {
     if (!active_ || !g_particleSystem || !pixelBuffer) return false;
 
@@ -655,6 +668,14 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     g_particleSystem->setScreenSize(w, h);
     screenW_ = w;
     screenH_ = h;
+
+    // 延迟上传碰撞背景数据 (在GL上下文中执行)
+    if (hasPendingCollisionBg_ && g_collisionSystem) {
+        g_collisionSystem->uploadBackground(pendingCollisionBg_.data(),
+                                             pendingCollisionBgW_,
+                                             pendingCollisionBgH_);
+        hasPendingCollisionBg_ = false;
+    }
 
     setCollisionFBO(s_fbo, w, h);
     updateAndRender(dt);
