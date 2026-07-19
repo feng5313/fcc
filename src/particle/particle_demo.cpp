@@ -122,7 +122,7 @@ void ParticleDemo::applyPreset() {
         e.emitRate = particleCount_ / 3.0f;
         e.maxParticles = particleCount_;
         e.dirY = -1.0f; e.colorHue = 30.0f;
-        e.colorSaturation = 0.8f; e.colorLightness = 0.4f;
+        e.colorSaturation = 0.8f; e.colorLightness = 0.55f;
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
         break;
     }

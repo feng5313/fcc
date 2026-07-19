@@ -332,7 +332,7 @@ void main(){
     if(h<1.0/6.0)rgb=vec3(cl,xl,0);else if(h<2.0/6.0)rgb=vec3(xl,cl,0);
     else if(h<3.0/6.0)rgb=vec3(0,cl,xl);else if(h<4.0/6.0)rgb=vec3(0,xl,cl);
     else if(h<5.0/6.0)rgb=vec3(xl,0,cl);else rgb=vec3(cl,0,xl);
-    vColor=vec4(rgb+lit*0.3,1.0);
+    vColor=vec4(rgb*(1.0+lit*0.5),1.0);
     vTexIdx=int(texIdxF);
     vGlow=0.0;
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
@@ -421,7 +421,7 @@ float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
 gl_Position=vec4(sp2/(uScreenSize*0.5),depthNDC*2.0-1.0,1.0);
 vUV=muv; vTexIdx=int(particleData[base+17]);
 float hue=particleData[base+18],lit=particleData[base+19];
-vColor=vec4(hsv2rgb(mod(hue,360.0)/360.0,lit)+lit*0.3,1.0);
+vColor=vec4(hsv2rgb(mod(hue,360.0)/360.0,lit)*(1.0+lit*0.5),1.0);
 vec3 L=normalize(vec3(0.3,0.4,0.8));
 vLight=0.4+max(0.0,dot(rn,L))*0.6;
 vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
