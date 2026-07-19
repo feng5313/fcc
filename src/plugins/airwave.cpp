@@ -32,7 +32,6 @@ namespace airwave {
 // ============================================================================
 static const char* s_analysisCS = R"HLSL(
 #define WINDOW_SIZE 4096
-#define NUM_BINS 32
 
 struct AnalysisOutput {
     float bassEnergy;
@@ -318,18 +317,27 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     m_gpuUploadPending = false;
     m_forceDecayX = 0;
     m_forceDecayY = 0;
+    m_forceTargetX = 0;
+    m_forceTargetY = 0;
 
-    // 清除能量历史
+    // 清除分析结果和历史
+    m_analysis = AnalysisResult{};
     memset(m_bassHistory, 0, sizeof(m_bassHistory));
     memset(m_energyHistory, 0, sizeof(m_energyHistory));
+    memset(m_bassHist, 0, sizeof(m_bassHist));
+    memset(m_forceHist, 0, sizeof(m_forceHist));
+    memset(m_intensityHist, 0, sizeof(m_intensityHist));
+    m_histOffset = 0;
+    m_historyIdx = 0;
     m_bassAvg = 0;
     m_energyAvg = 0;
     m_bassPrev = 0;
-    m_energyPrev = 0;
     m_climaxEnergy = 0;
-
-    // 重置idle计时器
-    m_idleTimer = 1.0f;
+    m_beatCooldown = 0;
+    m_bassBurstCooldown = 0;
+    m_currentEvent = EventType::Idle;
+    m_currentMult = m_idleMult;
+    m_dirTimer = 0;
 
     // 启动后台解码线程
     m_decodeThread = std::thread(&AirWaveSystem::decodeThreadFunc, this, path);

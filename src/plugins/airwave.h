@@ -43,7 +43,6 @@ struct AnalysisResult {
     float trebleEnergy = 0;     // 高频能量 (4000-20000Hz)
     float totalEnergy = 0;      // 总能量
     float bassDerivative = 0;   // 低频能量变化率 (用于节拍检测)
-    float energyDerivative = 0; // 总能量变化率
     int   beatFlag = 0;         // 节拍标志 (1=当前帧有节拍)
     int   bassBurstFlag = 0;    // 重低音爆发标志
     int   climaxFlag = 0;       // 高潮标志
@@ -191,14 +190,12 @@ private:
     float m_bassAvg = 0;
     float m_energyAvg = 0;
     float m_bassPrev = 0;
-    float m_energyPrev = 0;
 
     // 力度衰减状态
     float m_forceDecayX = 0;
     float m_forceDecayY = 0;
     float m_forceTargetX = 0;
     float m_forceTargetY = 0;
-    float m_forceHoldTimer = 0;  // 事件触发后维持施力的计时器(秒)
 
     // 配置
     float m_beatMult = 20.0f;
@@ -221,7 +218,6 @@ private:
 
     // 高潮检测
     float m_climaxEnergy = 0;
-    float m_climaxTimer = 0;
 
     // 实时监控历史数据 (环形缓冲区)
     float m_bassHist[HISTORY_LEN] = {};
@@ -232,7 +228,6 @@ private:
     // 事件冷却 (防止连续触发)
     float m_beatCooldown = 0;
     float m_bassBurstCooldown = 0;
-    float m_idleTimer = 0;  // Idle随机触发计时器
 };
 
 // 全局实例
