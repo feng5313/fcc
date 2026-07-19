@@ -177,7 +177,7 @@ static void cb_config_set_float(const char* key, float val) {
     else if (strcmp(key, "airwaveBassMult") == 0) { g_config.airwaveBassMult = val; changed = true; }
     else if (strcmp(key, "airwaveIdleMult") == 0) { g_config.airwaveIdleMult = val; changed = true; }
     if (changed && !s_configPath.empty()) g_config.save(s_configPath);
-    if (changed) settingsSave();  // 同步到fcc.json，避免下次启动被旧值覆盖
+    if (changed) settingsSave();  // 同步到fcc.json（与设置窗口一致：每次修改都保存）
 }
 static void cb_config_set_int(const char* key, int val) {
 }
