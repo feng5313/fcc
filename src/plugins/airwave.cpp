@@ -703,6 +703,13 @@ void AirWaveSystem::update(double playbackPos, float dt) {
 
     if (!m_pcmReady || m_decoding) return;
 
+    // dt<=0 表示暂停或无时间推进: 仅维护cloth override, 不分析不施力
+    if (dt <= 0.0f) {
+        if (host && host->physics_set_direct_wind)
+            host->physics_set_direct_wind(false, 0, 0, 0, 0);
+        return;
+    }
+
     // 主线程: 检查并上传待上传的 PCM 数据
     checkPendingUpload();
 
