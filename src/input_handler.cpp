@@ -2114,8 +2114,11 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
         if ((curTime - v.lastClickTime) < 0.35) {
           // 双击：撤销第一次单击的滚轮模式切换，取消toast，改为切换全屏
-          toggleWheelMode();
-          v.pendingWheelToast = false;
+          // 音乐模式单击不切换滚轮模式，故双击无需撤销
+          if (!v.isMusic) {
+            toggleWheelMode();
+            v.pendingWheelToast = false;
+          }
           if (v.isMusic) {
             // 音乐模式双击：由插件处理（通过 broadcastInputEvent）
           } else {
@@ -2166,9 +2169,12 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           v.needsUpdate = true;
         } else {
           // 单击：立即切换滚轮模式，toast延迟到确认不是双击后显示
-          toggleWheelMode();
-          v.pendingWheelToast = true;
-          v.pendingWheelToastTime = curTime;
+          // 音乐模式：禁用滚轮切换，单击不触发模式切换
+          if (!v.isMusic) {
+            toggleWheelMode();
+            v.pendingWheelToast = true;
+            v.pendingWheelToastTime = curTime;
+          }
         }
         v.lastClickTime = curTime;
       }

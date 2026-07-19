@@ -145,7 +145,7 @@ void showImage(int idx) {
                 dbgPrint("[显示图片] media::init 失败\n");
                 return;
             }
-            media::setLoop(true);
+            media::setLoop(false);  // 默认不循环；面板的 s_loopApplied 逻辑会按循环模式重新设置
             media::setVolume(v.videoVolume);
             v.mediaInitialized = true;
             dbgPrint("[显示图片] 媒体播放器已初始化（持久）\n");
@@ -509,6 +509,11 @@ void breakDisplayMode() {
 // ============================================================================
 void toggleWheelMode() {
     auto& v = g_viewer;
+    // 音乐模式：强制滚轮缩放，禁用切换
+    if (v.isMusic) {
+        v.wheelMode = WheelMode::Zoom;
+        return;
+    }
     // 图片列表为空或只有一张时，禁用滚轮切换模式，强制滚轮缩放
     if (v.images.size() <= 1) {
         v.wheelMode = WheelMode::Zoom;
@@ -551,7 +556,7 @@ void tryCompletePendingVideo() {
             dbgPrint("[视频] 延迟初始化失败: media::init 失败\n");
             return;
         }
-        media::setLoop(true);
+        media::setLoop(false);  // 默认不循环；面板的 s_loopApplied 逻辑会按循环模式重新设置
         media::setVolume(v.videoVolume);
         v.mediaInitialized = true;
         dbgPrint("[视频] 媒体播放器已初始化（延迟）\n");
