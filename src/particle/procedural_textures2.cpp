@@ -273,7 +273,7 @@ Texture generateWater(const WaterParams& p) {
             c.r += caustic * 0.2f;
             c.g += caustic * 0.25f;
             c.b += caustic * 0.3f;
-            c.a = 200;
+            c.a = 0.8f;
             packRGBA(t.pixel(x, y), c);
         }
     }
@@ -316,7 +316,7 @@ Texture generateIce(const IceParams& p) {
             // 折射纹理
             c.r += refract * 0.1f;
             c.g += refract * 0.08f;
-            c.a = (uint8_t)(220 + edge * 35);
+            c.a = clamp01(0.86f + edge * 0.14f);
             packRGBA(t.pixel(x, y), c);
         }
     }

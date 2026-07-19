@@ -186,7 +186,7 @@ Texture generatePaper(const PaperParams& p) {
             if (spot > 0.55f) {
                 c.r *= 0.92f; c.g *= 0.92f; c.b *= 0.88f;
             }
-            c.a = 255;
+            c.a = 1.0f;
             packRGBA(t.pixel(x, y), c);
         }
     }
