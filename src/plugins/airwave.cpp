@@ -327,6 +327,7 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     memset(m_forceHist, 0, sizeof(m_forceHist));
     memset(m_intensityHist, 0, sizeof(m_intensityHist));
     m_histOffset = 0;
+    m_histAccumulator = 0;
     m_historyIdx = 0;
     m_bassAvg = 0;
     m_energyAvg = 0;
@@ -690,11 +691,17 @@ void AirWaveSystem::update(double playbackPos, float dt) {
     computeIntensity(dt);
     applyForces(dt);
 
-    // 记录历史数据 (环形缓冲区)
-    m_bassHist[m_histOffset] = m_analysis.bassEnergy;
-    m_forceHist[m_histOffset] = getCurrentForceMag();
-    m_intensityHist[m_histOffset] = m_analysis.intensity;
-    m_histOffset = (m_histOffset + 1) % HISTORY_LEN;
+    // 记录历史数据 (环形缓冲区) — 固定时间间隔采样, 与fps无关
+    // 每1/60秒采样一次, 这样256点始终覆盖约4.3秒
+    m_histAccumulator += dt;
+    constexpr float HIST_SAMPLE_INTERVAL = 1.0f / 60.0f;
+    while (m_histAccumulator >= HIST_SAMPLE_INTERVAL) {
+        m_histAccumulator -= HIST_SAMPLE_INTERVAL;
+        m_bassHist[m_histOffset] = m_analysis.bassEnergy;
+        m_forceHist[m_histOffset] = getCurrentForceMag();
+        m_intensityHist[m_histOffset] = m_analysis.intensity;
+        m_histOffset = (m_histOffset + 1) % HISTORY_LEN;
+    }
 }
 
 void AirWaveSystem::shutdown() {
