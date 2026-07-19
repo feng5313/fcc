@@ -785,42 +785,60 @@ static bool std_plugin_init(const FccHostApi* host) {
                 screenH = (float)sh;
             }
 
+            // 计算图片右/左侧的目标位置
+            float followX = imgX + imgW + 8;
+            float followY = imgY;
+            bool followRight = true;
+            if (followX + 300 > screenW) {
+                followX = imgX - 308;
+                followRight = false;
+                if (followX < 4) followX = 4;
+            }
+            if (followY < 4) followY = 4;
+
             // 首次: 放图片右侧
             if (s_savedX < 0) {
-                s_savedX = imgX + imgW + 8;
-                s_savedY = imgY;
-                if (s_savedX + 300 > screenW) {
-                    s_savedX = imgX - 308;
-                    if (s_savedX < 4) s_savedX = 4;
-                }
+                s_savedX = followX;
+                s_savedY = followY;
             }
 
-            // 计算面板位置: 未拖拽时贴图片边缘, 拖拽后自由+吸附
-            float panelX = s_savedX, panelY = s_savedY;
+            // 声浪面板: w=0,h=0, flags=2|8 (NoCollapse+AlwaysAutoResize)
+            // 位置策略: 总是 FirstUseEver(32), 让ImGui管理位置(可拖动)
+            // 跟随逻辑: 未拖拽时每帧用SetNextWindowPos覆盖到图片边缘
+            //           拖拽后停止覆盖(自由位置), 接近边缘时恢复跟随
+            float panelX, panelY;
             if (!s_userDragged) {
-                // 跟随图片边缘
-                panelX = imgX + imgW + 8;
-                panelY = imgY;
-                if (panelX + 300 > screenW) {
-                    panelX = imgX - 308;
-                    if (panelX < 4) panelX = 4;
+                panelX = followX;
+                panelY = followY;
+                s_savedX = followX;
+                s_savedY = followY;
+            } else {
+                // 检测是否接近图片边缘→吸附
+                float distToFollow = std::sqrt(
+                    (s_savedX - followX) * (s_savedX - followX) +
+                    (s_savedY - followY) * (s_savedY - followY));
+                if (distToFollow < 30) {
+                    s_userDragged = false;
+                    panelX = followX;
+                    panelY = followY;
+                } else {
+                    panelX = s_savedX;
+                    panelY = s_savedY;
                 }
-                if (panelY < 4) panelY = 4;
-                s_savedX = panelX;
-                s_savedY = panelY;
             }
 
-            if (panelY < 4) panelY = 4;
-
-            // 声浪面板: w=0,h=0 自动适配内容宽度
-            //   未拖拽: flags=2|8 (NoCollapse+AlwaysAutoResize), 位置Always(跟随图片)
-            //   已拖拽: flags=2|8|32 (加FirstUseEver), 位置不覆盖(自由拖动)
-            int panelFlags = 2 | 8 | (s_userDragged ? 32 : 0);
             if (s_hostApi->ui_begin("声浪##airwave", panelX, panelY, 0, 0,
-                                     panelFlags)) {
-                // 检测拖拽: 如果窗口被拖动, 记录新位置并切换到自由模式
-                if (s_hostApi->ui_is_window_dragging && s_hostApi->ui_is_window_dragging()) {
-                    s_userDragged = true;
+                                     2 | 8 | 32)) {
+                // 检测拖拽: FirstUseEver模式下, ImGui自由管理位置
+                // 比较 ImGui 实际位置与我们的设定: 如果差异大说明用户拖了标题栏
+                if (s_hostApi->ui_get_window_pos) {
+                    float curWX, curWY;
+                    s_hostApi->ui_get_window_pos(&curWX, &curWY);
+                    if (std::abs(curWX - panelX) > 5 || std::abs(curWY - panelY) > 5) {
+                        s_userDragged = true;
+                        s_savedX = curWX;
+                        s_savedY = curWY;
+                    }
                 }
                 // 声浪开关
                 bool awEnabled = airwave::g_airwave.isEnabled();
@@ -939,28 +957,6 @@ static bool std_plugin_init(const FccHostApi* host) {
                     s_hostApi->ui_text_colored(1.0f * (0.4f + 0.6f * bassAlpha),
                                                 0.2f * (0.4f + 0.6f * bassAlpha),
                                                 0.1f * (0.4f + 0.6f * bassAlpha), 1.0f, "重低音");
-                }
-
-                // 拖拽结束后: 检测是否接近图片边缘→吸附跟随
-                if (s_userDragged && s_hostApi->ui_get_window_pos) {
-                    float curWX, curWY;
-                    s_hostApi->ui_get_window_pos(&curWX, &curWY);
-                    float curWW = 300, curWH = 200;
-                    if (s_hostApi->ui_get_window_size)
-                        s_hostApi->ui_get_window_size(&curWW, &curWH);
-
-                    // 计算面板边缘到图片边缘的距离
-                    float distRight = std::abs((imgX + imgW + 8) - curWX);
-                    float distLeft = std::abs((imgX - 8) - (curWX + curWW));
-
-                    // 距离<30px时吸附
-                    if (distRight < 30 && curWY + curWH > imgY && curWY < imgY + imgH) {
-                        s_userDragged = false; // 回到跟随模式
-                    } else if (distLeft < 30 && curWY + curWH > imgY && curWY < imgY + imgH) {
-                        s_userDragged = false;
-                    }
-                    s_savedX = curWX;
-                    s_savedY = curWY;
                 }
 
                 s_hostApi->ui_end();
