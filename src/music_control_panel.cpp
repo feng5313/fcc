@@ -85,7 +85,7 @@ static ImU32 cAct(int a){return IM_COL32(255,255,255,a*70/255);}
 
 enum IC{IC_Play,IC_Pause,IC_Prev,IC_Next,IC_RW,IC_FF,
         IC_LoopNone,IC_LoopFile,IC_LoopList,IC_Volume,IC_Mute,IC_List,
-        IC_Lyrics,IC_Cover};
+        IC_Lyrics,IC_Cover,IC_AirWave};
 
 static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
     ImGuiWindow* w=ImGui::GetCurrentWindow();
@@ -238,6 +238,25 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
         // 山峰（两个三角形）
         dl->AddTriangleFilled(PC(6,19),PC(10,13),PC(13,19),col);
         dl->AddTriangleFilled(PC(10,19),PC(14,11),PC(18,19),col);
+        break;
+    }
+    case IC_AirWave:{
+        // 声浪图标：三条波浪线(从左到右, 由小到大)
+        float s2=s*1.3f;
+        float tk=s2*0.09f;
+        for(int row=0;row<3;row++){
+            float yOff=(row-1)*s2*0.28f;
+            float amp=s2*(0.06f+row*0.04f);
+            int segs=12;
+            ImVec2 prev={cx-s2*0.6f, cy+yOff};
+            for(int i=1;i<=segs;i++){
+                float t=(float)i/segs;
+                float x=cx-s2*0.6f+t*s2*1.2f;
+                float y=cy+yOff+sinf(t*3.14159f*3.0f)*amp;
+                dl->AddLine(prev,{x,y},col,tk);
+                prev={x,y};
+            }
+        }
         break;
     }
     }
@@ -557,8 +576,8 @@ bool renderMusicControlPanel() {
     float btnAreaW = panelX + panelW - 8.0f - appX;
 
     // ══ 数据驱动响应式布局 ══
-    // 隐藏优先级：文件名(0) > 倍率(1) > 时间(2) > 快进快退(3) > 上一首下一首(4) > 循环(5) > 封面(6) > 歌词(7) > 音量(8) > 静音(9) > 列表(10) > 应用名(11) > 所有空白(消除gap) > 播放/暂停(12) > 电源(永不隐藏)
-    struct Elem { int prio; float baseW; int gapCount; bool show; };
+    // 隐藏优先级：文件名(0) > 倍率(1) > 时间(2) > 快进快退(3) > 上一首下一首(4) > 循环(5) > 封面(6) > 声浪(6.5,高于歌词) > 歌词(7) > 音量(8) > 静音(9) > 列表(10) > 应用名(11) > 所有空白(消除gap) > 播放/暂停(12) > 电源(永不隐藏)
+    struct Elem { float prio; float baseW; int gapCount; bool show; };
     Elem elems[] = {
         {3, btnS*2, 2, true},          // RW+FF
         {4, btnS*2, 2, true},          // Prev+Next
@@ -566,6 +585,7 @@ bool renderMusicControlPanel() {
         {2, timeW, 2, true},           // Time
         {5, btnS, 1, true},            // Loop
         {6, pbS, 1, true},             // Cover (在歌词左侧)
+        {6.5f, pbS, 1, true},          // AirWave (在静音左侧, 隐藏优先级高于歌词)
         {7, pbS, 1, true},             // Lyrics
         {8, volW, 1, true},            // Volume
         {9, pbS, 1, true},             // Mute
@@ -585,10 +605,11 @@ bool renderMusicControlPanel() {
     // 文件名隐藏优先级最高：在贪心循环之前，用所有元素可见时的宽度判断
     bool showFname = (btnAreaW - visWidth(gap)) >= 240; // 文件名区固定200px+余量
 
-    // 阶段1：贪心隐藏普通元素 (prio 1~11)
-    for(int prio=1; prio<=11; prio++){
+    // 阶段1：贪心隐藏普通元素 (prio 1~11, 含0.5步进)
+    float prios[] = {1,2,3,4,5,6,6.5f,7,8,9,10,11};
+    for(int pi=0; pi<12; pi++){
         if(visWidth(gap) <= btnAreaW) break;
-        for(auto& e : elems) if(e.prio==prio){ e.show=false; break; }
+        for(auto& e : elems) if(e.prio==prios[pi]){ e.show=false; break; }
     }
 
     // 阶段2：消除所有空白间隙（逐步减小gap到0）

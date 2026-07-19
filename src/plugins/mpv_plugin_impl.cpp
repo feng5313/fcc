@@ -815,8 +815,8 @@ static bool std_plugin_init(const FccHostApi* host) {
                 if (ph > 50) panelH = ph;
             }
 
-            // 跟随位置: 图片右侧优先, 空间不足放左侧, 底部对齐
-            float followX = imgX + imgW + 8;
+            // 跟随位置: 图片右侧优先, 空间不足放左侧, 底部对齐, 紧贴图片无缝隙
+            float followX = imgX + imgW;
             float followY = imgY + imgH - panelH;  // 底部对齐
             if (followX + panelW > screenW) {
                 followX = imgX - panelW - 8;
@@ -857,12 +857,25 @@ static bool std_plugin_init(const FccHostApi* host) {
                     }
                 }
             }
-                // 声浪开关
+                // 声浪开关 + 恢复默认
                 bool awEnabled = airwave::g_airwave.isEnabled();
-                if (s_hostApi->ui_checkbox("声浪系统 (J键开关本面板)", &awEnabled)) {
+                if (s_hostApi->ui_checkbox("\xe5\xa3\xb0\xe6\xb5\xaa\xe5\xbc\x80\xe5\x85\xb3", &awEnabled)) {
                     airwave::g_airwave.setEnabled(awEnabled);
                     if (s_hostApi->config_set_bool)
                         s_hostApi->config_set_bool("airwaveEnabled", awEnabled);
+                }
+                if (s_hostApi->ui_same_line) s_hostApi->ui_same_line();
+                if (s_hostApi->ui_button("\xe6\x81\xa2\xe5\xa4\x8d\xe9\xbb\x98\xe8\xae\xa4")) {
+                    const float defs[] = {1.0f, 0.5f, 0.4f, 2.0f, 20.0f, 100.0f, 500.0f, 0.1f, 9.0f};
+                    const char* keys[] = {"airwaveVolume","airwaveDuration","airwaveWavelength","airwaveFrequency","airwaveBeatMult","airwaveClimaxMult","airwaveBassMult","airwaveIdleMult","airwaveDirection"};
+                    for (int i = 0; i < 9; i++)
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float(keys[i], defs[i]);
+                    airwave::g_airwave.setVolume(1.0f);
+                    airwave::g_airwave.setDuration(0.5f);
+                    airwave::g_airwave.setWavelength(0.4f);
+                    airwave::g_airwave.setFrequency(2.0f);
+                    airwave::g_airwave.setMultipliers(20.0f, 100.0f, 500.0f, 0.1f);
+                    airwave::g_airwave.setDirection(9.0f);
                 }
 
                 if (awEnabled) {
@@ -870,22 +883,22 @@ static bool std_plugin_init(const FccHostApi* host) {
 
                     // 声浪总体参数
                     float awVol = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveVolume") : 1.0f;
-                    if (s_hostApi->ui_slider_float("力度系数", &awVol, 0, 5)) {
+                    if (s_hostApi->ui_slider_float("\xe5\x8a\x9b\xe5\xba\xa6\xe7\xb3\xbb\xe6\x95\xb0", &awVol, 0, 5)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveVolume", awVol);
                         airwave::g_airwave.setVolume(awVol);
                     }
                     float awDur = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveDuration") : 0.5f;
-                    if (s_hostApi->ui_slider_float("持续时间(秒)", &awDur, 0.05f, 3.0f)) {
+                    if (s_hostApi->ui_slider_float("\xe6\x8c\x81\xe7\xbb\xad\xe6\x97\xb6\xe9\x97\xb4", &awDur, 0.05f, 3.0f)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDuration", awDur);
                         airwave::g_airwave.setDuration(awDur);
                     }
                     float awWL = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveWavelength") : 0.4f;
-                    if (s_hostApi->ui_slider_float("波纹波长", &awWL, 0.01f, 2.0f)) {
+                    if (s_hostApi->ui_slider_float("\xe6\xb3\xa2\xe7\xba\xb9\xe6\xb3\xa2\xe9\x95\xbf", &awWL, 0.01f, 2.0f)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveWavelength", awWL);
                         airwave::g_airwave.setWavelength(awWL);
                     }
                     float awFreq = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveFrequency") : 2.0f;
-                    if (s_hostApi->ui_slider_float("波纹频率", &awFreq, 0, 10)) {
+                    if (s_hostApi->ui_slider_float("\xe6\xb3\xa2\xe7\xba\xb9\xe9\xa2\x91\xe7\x8e\x87", &awFreq, 0, 10)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveFrequency", awFreq);
                         airwave::g_airwave.setFrequency(awFreq);
                     }
@@ -894,25 +907,25 @@ static bool std_plugin_init(const FccHostApi* host) {
 
                     // 力度倍率设置
                     float beatMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveBeatMult") : 20.0f;
-                    if (s_hostApi->ui_slider_float("节拍力度", &beatMult, 0, 100)) {
+                    if (s_hostApi->ui_slider_float("\xe8\x8a\x82\xe6\x8b\x8d\xe5\x8a\x9b\xe5\xba\xa6", &beatMult, 0, 100)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveBeatMult", beatMult);
                     }
                     float climaxMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveClimaxMult") : 100.0f;
-                    if (s_hostApi->ui_slider_float("高潮力度", &climaxMult, 0, 200)) {
+                    if (s_hostApi->ui_slider_float("\xe9\xab\x98\xe6\xbd\xae\xe5\x8a\x9b\xe5\xba\xa6", &climaxMult, 0, 200)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveClimaxMult", climaxMult);
                     }
                     float bassMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveBassMult") : 500.0f;
-                    if (s_hostApi->ui_slider_float("重低音力度", &bassMult, 0, 1000)) {
+                    if (s_hostApi->ui_slider_float("\xe9\x87\x8d\xe4\xbd\x8e\xe9\x9f\xb3\xe5\x8a\x9b\xe5\xba\xa6", &bassMult, 0, 1000)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveBassMult", bassMult);
                     }
                     float idleMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveIdleMult") : 0.1f;
-                    if (s_hostApi->ui_slider_float("背景扰动", &idleMult, 0, 5)) {
+                    if (s_hostApi->ui_slider_float("\xe8\x83\x8c\xe6\x99\xaf\xe6\x89\xb0\xe5\x8a\xa8", &idleMult, 0, 5)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveIdleMult", idleMult);
                     }
                     airwave::g_airwave.setMultipliers(beatMult, climaxMult, bassMult, idleMult);
 
                     float awDir = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveDirection") : 9.0f;
-                    if (s_hostApi->ui_slider_float("方向(点钟)", &awDir, 0, 12)) {
+                    if (s_hostApi->ui_slider_float("\xe6\x96\xb9\xe5\x90\x91", &awDir, 0, 12)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDirection", awDir);
                         airwave::g_airwave.setDirection(awDir);
                     }
