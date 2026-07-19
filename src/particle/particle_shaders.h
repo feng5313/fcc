@@ -402,8 +402,12 @@ void main(){
         col=tc.rgb*(1.0+vBright*1.2);
     }
     if(vGlow>0.0){
-        float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));
-        col+=vec3(1,0.9,0.6)*g*0.3;
+        // 萤火虫: 慢闪烁; 火星/烟花: 快速闪烁; 闪电: 强烈
+        float blinkFreq = (vType==5u) ? 8.0 : 25.0; // Firefly慢闪, 其他快闪
+        float blink = 0.3 + 0.7 * (0.5 + 0.5 * sin(vLifeRatio * blinkFreq * 6.2832));
+        float g = vGlow * blink;
+        vec3 glowCol = (vType==5u) ? vec3(1.0, 0.95, 0.5) : vec3(1.0, 0.85, 0.5);
+        col += glowCol * g * 0.5;
     }
     fragColor=vec4(col*a,a);
 }
@@ -501,7 +505,7 @@ vec4 tc=texture(uTextureAtlas,uv);
    float vBright=dot(vColor.rgb,vec3(0.333));
    col=tc.rgb*(1.0+vBright*1.2)*(vLight+vRim);
  }
-if(vGlow>0.0){float g=vGlow*(0.5+0.5*sin(vLifeRatio*30.0));col+=vec3(1,0.9,0.6)*g*0.3;}
+ if(vGlow>0.0){float bf=(vType==5u)?8.0:25.0;float bl=0.3+0.7*(0.5+0.5*sin(vLifeRatio*bf*6.2832));float g=vGlow*bl;vec3 gc=(vType==5u)?vec3(1,0.95,0.5):vec3(1,0.85,0.5);col+=gc*g*0.5;}
 // 预乘alpha输出
 fragColor=vec4(col*a,a);
 }
