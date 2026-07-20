@@ -804,10 +804,10 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     #define GL_READ_ONLY_ARB     0x88BA
     #endif
 
-    // glMapBuffer / glUnmapBuffer 需要动态加载(DX11构建中非静态可用)
+    // glMapBufferRange需要正确的64位签名: offset=GLintptr, length=GLsizeiptr (64-bit on x64)
     typedef void* (*PFN_MAPBUFFER_PBO)(unsigned int, unsigned int);
     typedef bool  (*PFN_UNMAPBUFFER_PBO)(unsigned int);
-    typedef void* (*PFN_MAPBUFFERRANGE_PBO)(unsigned int, int, int, unsigned int);
+    typedef void* (*PFN_MAPBUFFERRANGE_PBO)(unsigned int, long long, long long, unsigned int);
     static PFN_MAPBUFFER_PBO   pMapBuf = (PFN_MAPBUFFER_PBO)glfwGetProcAddress("glMapBuffer");
     static PFN_UNMAPBUFFER_PBO pUnmapBuf = (PFN_UNMAPBUFFER_PBO)glfwGetProcAddress("glUnmapBuffer");
     static PFN_MAPBUFFERRANGE_PBO pMapRange = (PFN_MAPBUFFERRANGE_PBO)glfwGetProcAddress("glMapBufferRange");
@@ -822,15 +822,56 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     size_t frameSize = (size_t)w * h * 4;
 
     if (pMapRange && pUnmapBuf) {
-        // PBO双缓冲 + glMapBufferRange(GL_MAP_UNSYNCHRONIZED_BIT)
-        // glMapBufferRange with UNSYNCHRONIZED_BIT: 不等待GPU完成对该buffer的写入
-        // 配合PBO双缓冲(读上一帧的PBO)，上一帧的glReadPixels已有1帧时间完成
+        // PBO双缓冲 + glMapBufferRange
+        // 使用GL_MAP_READ_BIT (不带UNSYNCHRONIZED): 驱动会等待GPU完成对该PBO的写入
+        // PBO双缓冲保证读的是上一帧的数据(已有1帧时间), stall概率低
         static unsigned int s_pbo[2] = {0, 0};
         static int s_pboIdx = 0;
         static int s_pboReady = 0;     // 已发起readback的帧数
-        static size_t s_pboSize = 0;   // PBO当前分配大小
+        static long long s_pboSize = 0;   // PBO当前分配大小
 
         // 尺寸变化时重建PBO
+        if (s_pboSize != (long long)frameSize) {
+            for (int i = 0; i < 2; i++) {
+                if (s_pbo[i]) { glDeleteBuffers(1, &s_pbo[i]); s_pbo[i] = 0; }
+                glGenBuffers(1, &s_pbo[i]);
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[i]);
+                glBufferData(GL_PIXEL_PACK_BUFFER, frameSize, nullptr, GL_STREAM_READ);
+            }
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            s_pboSize = (long long)frameSize;
+            s_pboReady = 0;
+        }
+
+        // 1. 异步发起: GPU完成渲染后将FBO像素复制到PBO[current]
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[s_pboIdx]);
+        glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr); // GL_RGBA, nullptr=写入PBO
+
+        if (s_pboReady > 0) {
+            // 2. 读取上一帧的PBO (GPU已有1+帧时间完成写入)
+            int prev = 1 - s_pboIdx;
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[prev]);
+            void* ptr = pMapRange(GL_PIXEL_PACK_BUFFER, 0, (long long)frameSize,
+                                  GL_MAP_READ_BIT);
+            if (ptr) {
+                memcpy(pixelBuffer, ptr, frameSize);
+                pUnmapBuf(GL_PIXEL_PACK_BUFFER);
+            } else {
+                memset(pixelBuffer, 0, frameSize);
+            }
+        } else {
+            // 首帧: 无历史数据, 输出透明帧
+            memset(pixelBuffer, 0, frameSize);
+        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        s_pboIdx = 1 - s_pboIdx;
+        s_pboReady++;
+    } else if (pMapBuf && pUnmapBuf) {
+        // 回退: PBO双缓冲 + glMapBuffer (同步但正确)
+        static unsigned int s_pbo[2] = {0, 0};
+        static int s_pboIdx = 0;
+        static int s_pboReady = 0;
+        static size_t s_pboSize = 0;
         if (s_pboSize != frameSize) {
             for (int i = 0; i < 2; i++) {
                 if (s_pbo[i]) { glDeleteBuffers(1, &s_pbo[i]); s_pbo[i] = 0; }
@@ -842,31 +883,24 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
             s_pboSize = frameSize;
             s_pboReady = 0;
         }
-
-        // 1. 异步发起: GPU完成渲染后将FBO像素复制到PBO[current]
         glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[s_pboIdx]);
-        glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr); // GL_RGBA, nullptr=写入PBO
-
+        glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr);
         if (s_pboReady > 0) {
-            // 2. 读取上一帧的PBO (GPU已有1+帧时间完成写入)
-            // glMapBufferRange + GL_MAP_UNSYNCHRONIZED_BIT: 避免GPU管线stall
             int prev = 1 - s_pboIdx;
             glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[prev]);
-            void* ptr = pMapRange(GL_PIXEL_PACK_BUFFER, 0, (int)frameSize,
-                                  GL_MAP_READ_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+            void* ptr = pMapBuf(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY_ARB);
             if (ptr) {
                 memcpy(pixelBuffer, ptr, frameSize);
                 pUnmapBuf(GL_PIXEL_PACK_BUFFER);
             }
         } else {
-            // 首帧: 无历史数据, 输出透明帧
             memset(pixelBuffer, 0, frameSize);
         }
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         s_pboIdx = 1 - s_pboIdx;
         s_pboReady++;
     } else {
-        // 回退: 同步读取 (GL 4.3上下文应该支持PBO, 不应到达此处)
+        // 最终回退: 同步glReadPixels
         glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
     }
 

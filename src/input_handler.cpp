@@ -1504,9 +1504,11 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     return;
 
   // 检查鼠标是否真的在我们的窗口上（而非上层窗口）
-  // always_on_top=false时，其他窗口可能在fcc上面
+  // 注意: WM_NCHITTEST返回HTTRANSPARENT时WindowFromPoint会跳过我们的窗口返回桌面
+  // 所以不能仅依赖WindowFromPoint, 还需检查isPointOnImage
+  bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
   HWND hwndUnderCursor = WindowFromPoint(cursorPos);
-  bool mouseOnOurWindow = (hwndUnderCursor == g_hwnd);
+  bool mouseOnOurWindow = (hwndUnderCursor == g_hwnd) || onImg;
 
   // 更新鼠标位置（无论在哪个窗口上都需要跟踪）
   double newMouseX = (double)cursorPos.x;
@@ -1539,7 +1541,6 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   v.lastMouseY = newMouseY;
 
   // 鼠标穿透由 updateWindowHitRegion 处理（每帧更新窗口命中区域）
-  bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
   if (v.residentMode) {
     if (!onImg && !v.isDragging) {
       v.mouseWasOnImage = false;
@@ -1605,7 +1606,8 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     v.shouldExit = true;
   }
 
-  // 鼠标不在我们的窗口上（被其他窗口遮挡或已穿透到桌面）→ 不处理拖拽等交互
+  // 鼠标不在我们的窗口上（被其他窗口遮挡）→ 不处理拖拽等交互
+  // mouseOnOurWindow 已包含 onImg 检查(HTTRANSPARENT穿透后WindowFromPoint返回桌面)
   if (!mouseOnOurWindow && !v.isDragging) {
     return;
   }
