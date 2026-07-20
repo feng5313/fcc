@@ -16,6 +16,7 @@
 #include "keybind_system.h"
 #include "fcc_version.h"
 #include "font_registry.h"
+#include "plugins/plugin_host.h"
 
 #ifdef _WIN32
 #include <commdlg.h>
@@ -819,7 +820,12 @@ bool renderMusicControlPanel() {
         ImGui::SetCursorScreenPos({curX,btnY});
         bool awOn = g_config.airwaveEnabled;  // 图标亮/暗由声浪开关决定
         if(iconBtn("##maw",IC_AirWave,{pbS,pbS},awOn?a:(a/2),awOn)){
-            g_config.airwavePanelOpen = !g_config.airwavePanelOpen;  // 仅切换面板
+            // 与J键行为一致: 通过config API切换面板
+            const auto* api = plugins().hostApi();
+            if (api && api->config_get_bool && api->config_set_bool) {
+                bool panelOpen = api->config_get_bool("airwavePanelOpen");
+                api->config_set_bool("airwavePanelOpen", !panelOpen);
+            }
             v.needsUpdate=true;setPanelResident(v);
         }
         curX+=pbS+gap;
