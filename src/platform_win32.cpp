@@ -163,6 +163,10 @@ void updateMousePassthrough(bool mouseOnImage) {
     // 已由 updateWindowHitRegion 中的 SetWindowRgn 替代
 }
 
+// 鼠标位置缓存 (由 WM_MOUSEMOVE 更新, 供 updateWindowHitRegion 使用)
+static POINT s_lastMouseMove = {0, 0};
+static bool s_hasMousePos = false;
+
 static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_NCHITTEST) {
         // 强制HTCLIENT: 菜单/拖拽/设置窗口/物理参数窗口打开时
@@ -175,16 +179,13 @@ static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ScreenToClient(hwnd, &pt);
         bool inRegion = s_interactiveRgn && PtInRegion(s_interactiveRgn, pt.x, pt.y);
         
-        // 调试: 每60帧输出一次NCHITTEST状态
-        static int s_htCount = 0;
-        if (++s_htCount % 600 == 0) {
-            dbgPrint("[NCHITTEST] pt=(%d,%d) rgn=%d inRegion=%d forceClient=%d\n",
-                     pt.x, pt.y, s_interactiveRgn?1:0, inRegion?1:0, forceClient?1:0);
-        }
-        
         if (inRegion)
             return HTCLIENT;
         return HTTRANSPARENT;
+    }
+    if (msg == WM_MOUSEMOVE) {
+        s_lastMouseMove = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        s_hasMousePos = true;
     }
     return g_origWndProc ? CallWindowProc(g_origWndProc, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -286,20 +287,36 @@ void updateWindowHitRegion() {
         }
     }
 
-    // === 纯 WM_NCHITTEST 鼠标透传 (不使用SetWindowRgn!) ===
-    // SetWindowRgn 会裁剪 DX11/DComp 渲染 — 绝对不能用于 NOREDIRECTIONBITMAP 窗口!
-    // WM_NCHITTEST 是 per-event 的, 每个鼠标事件都调用, 无竞态
-    // s_interactiveRgn 供 fccWndProc 和 main_dx11 WndProc 共享
+    // === 鼠标透传: WM_NCHITTEST + WS_EX_TRANSPARENT 双重机制 ===
+    // WM_NCHITTEST: per-event 精确判断, 区域内HTCLIENT / 区域外HTTRANSPARENT
+    //   注意: HTTRANSPARENT 对 TOPMOST 窗口可能不穿透到桌面(只在 TOPMOST 层查找)
+    // WS_EX_TRANSPARENT: 窗口级透传, 弥补 HTTRANSPARENT 对 TOPMOST 的不足
+    //   动态切换: 鼠标在交互区域内→移除(可接收事件), 外→添加(穿透)
+    //   使用 WM_MOUSEMOVE 缓存的位置(s_lastMouseMove), 避免GetCursorPos竞态
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
     s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
     DeleteObject(rgn);
 
-    // 确保 WS_EX_TRANSPARENT 从未被设置
+    // WS_EX_TRANSPARENT 动态切换 (使用 WM_MOUSEMOVE 位置, 非GetCursorPos)
     {
+        bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
+                           isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
+        bool inInteractive = false;
+        if (s_hasMousePos && s_interactiveRgn) {
+            POINT clientPt = s_lastMouseMove;
+            ScreenToClient(g_hwnd, &clientPt);
+            inInteractive = PtInRegion(s_interactiveRgn, clientPt.x, clientPt.y) != 0;
+        }
+        bool wantReceive = inInteractive || forceClient;
+
         LONG_PTR exStyle = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
-        if (exStyle & WS_EX_TRANSPARENT) {
+        bool currentlyTransparent = (exStyle & WS_EX_TRANSPARENT) != 0;
+
+        if (wantReceive && currentlyTransparent) {
             SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
+        } else if (!wantReceive && !currentlyTransparent) {
+            SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT);
         }
     }
 }
