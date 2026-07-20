@@ -655,8 +655,12 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);return;}
     mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);
     vec3 rp=mz*mx*mpos; vec3 rn=mz*mx*mnor;
     float dF=1.0+pos.z*0.001;
-    vec2 sp2=pos.xy+rp.xy*size*dF;
-    float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
+    // 屏幕位置: mesh的Z轻微影响XY (透视收缩模拟)
+    float perspShrink = 1.0 - rp.z * 0.03;
+    vec2 sp2=pos.xy+rp.xy*size*dF*perspShrink;
+    // 深度: 粒子世界Z + mesh顶点Z贡献 → 正确的3D深度排序和z-buffer分析
+    float meshZContrib = rp.z * size * 0.08;
+    float depthNDC=clamp((pos.z + meshZContrib)*0.0005,0.0,0.99);
     gl_Position=vec4(sp2/(uScreenSize*0.5),depthNDC*2.0-1.0,1.0);
 vUV=muv; vTexIdx=int(particleData[base+17]);
 float hue=particleData[base+18],lit=particleData[base+19];
