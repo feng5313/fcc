@@ -406,6 +406,10 @@ void checkSoftBodyRebuild() {
       if (render::g_backend)
         render::g_backend->setDeformBuffer(nullptr, 0);
     }
+    // 重置旧重建结果标记：防止后续 s_rebuildResultReady 检测
+    // 将上次重建（已过时）的顶点缓冲上传覆盖刚写入的平坦VBO，
+    // 导致渲染首帧使用错误顶点而乱模。
+    s_rebuildResultReady = false;
 #endif
 
     // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从全图布料→混合)

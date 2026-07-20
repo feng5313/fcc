@@ -72,42 +72,49 @@ static std::vector<uint8_t> readFileAll(const std::string& path) {
 #include <wincodec.h>
 #include <objbase.h>
 
-struct WICCOMAutoInit {
-    bool doUninit = false;
-    WICCOMAutoInit() {
+// COM 初始化辅助（线程安全，仅首次调用时初始化）
+static bool ensureCOM() {
+    static bool s_comInitialized = []() {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        doUninit = (hr == S_OK); // S_OK=本次初始化, S_FALSE=已初始化
-    }
-    ~WICCOMAutoInit() {
-        if (doUninit) CoUninitialize();
-    }
-};
+        return (hr == S_OK || hr == S_FALSE);
+    }();
+    return s_comInitialized;
+}
+
+// WIC 工厂单例：避免每次解码都创建 COM factory
+static IWICImagingFactory* getWICFactory() {
+    static IWICImagingFactory* s_factory = []() -> IWICImagingFactory* {
+        if (!ensureCOM()) return nullptr;
+        IWICImagingFactory* factory = nullptr;
+        HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                      CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+        return SUCCEEDED(hr) ? factory : nullptr;
+    }();
+    return s_factory;
+}
 
 static bool decodeViaWIC(const uint8_t* data, size_t size,
                          std::vector<uint8_t>& outRGBA, int& outW, int& outH) {
-    WICCOMAutoInit comGuard;
-
-    IWICImagingFactory* factory = nullptr;
-    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,
-                                  CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
-    if (FAILED(hr) || !factory) return false;
+    if (!ensureCOM()) return false;
+    IWICImagingFactory* factory = getWICFactory();
+    if (!factory) return false;
 
     IWICStream* stream = nullptr;
-    hr = factory->CreateStream(&stream);
-    if (FAILED(hr) || !stream) { factory->Release(); return false; }
+    HRESULT hr = factory->CreateStream(&stream);
+    if (FAILED(hr) || !stream) return false;
 
     hr = stream->InitializeFromMemory(const_cast<BYTE*>(data), (DWORD)size);
-    if (FAILED(hr)) { stream->Release(); factory->Release(); return false; }
+    if (FAILED(hr)) { stream->Release(); return false; }
 
     IWICBitmapDecoder* pDecoder = nullptr;
     hr = factory->CreateDecoderFromStream(stream, nullptr,
           WICDecodeMetadataCacheOnDemand, &pDecoder);
-    if (FAILED(hr) || !pDecoder) { stream->Release(); factory->Release(); return false; }
+    if (FAILED(hr) || !pDecoder) { stream->Release(); return false; }
 
     IWICBitmapFrameDecode* pFrame = nullptr;
     hr = pDecoder->GetFrame(0, &pFrame);
     if (FAILED(hr) || !pFrame) {
-        pDecoder->Release(); stream->Release(); factory->Release();
+        pDecoder->Release(); stream->Release();
         return false;
     }
 
@@ -115,7 +122,7 @@ static bool decodeViaWIC(const uint8_t* data, size_t size,
     pFrame->GetSize(&w, &h);
     if (w == 0 || h == 0 || w > 65535 || h > 65535) {
         pFrame->Release(); pDecoder->Release();
-        stream->Release(); factory->Release();
+        stream->Release();
         return false;
     }
 
@@ -123,7 +130,7 @@ static bool decodeViaWIC(const uint8_t* data, size_t size,
     hr = factory->CreateFormatConverter(&pConv);
     if (FAILED(hr) || !pConv) {
         pFrame->Release(); pDecoder->Release();
-        stream->Release(); factory->Release();
+        stream->Release();
         return false;
     }
 
@@ -132,7 +139,7 @@ static bool decodeViaWIC(const uint8_t* data, size_t size,
                            WICBitmapPaletteTypeCustom);
     if (FAILED(hr)) {
         pConv->Release(); pFrame->Release(); pDecoder->Release();
-        stream->Release(); factory->Release();
+        stream->Release();
         return false;
     }
 
@@ -140,7 +147,7 @@ static bool decodeViaWIC(const uint8_t* data, size_t size,
     hr = pConv->CopyPixels(nullptr, w * 4, (UINT)outRGBA.size(), outRGBA.data());
 
     pConv->Release(); pFrame->Release(); pDecoder->Release();
-    stream->Release(); factory->Release();
+    stream->Release();
 
     if (FAILED(hr)) { outRGBA.clear(); return false; }
 
@@ -700,14 +707,22 @@ void MusicCover::buildDirectory(const std::string& musicPath) {
     }
     std::sort(dirImages.begin(), dirImages.end());
 
+    int validCount = 0;
     for (const auto& imgPath : dirImages) {
         Item item;
         item.source = Source::DIRECTORY_FILE;
         item.filePath = pathToUtf8(imgPath);
         item.itemLabel = imgPath.filename().string();
-        m_items.push_back(std::move(item));
+        // 立即预解码验证：避免后续 navigate/select 时在主线程惰性解码，
+        // 防止 WIC COM 创建/ffmpeg 管道子进程阻塞主线程导致卡住十几秒。
+        if (ensureDecoded(item)) {
+            m_items.push_back(std::move(item));
+            validCount++;
+        } else {
+            pluginLog("[音乐封面] 跳过无法解码的目录图片: %s\n", item.filePath.c_str());
+        }
     }
-    pluginLog("[音乐封面] 目录图片: %zu 张\n", dirImages.size());
+    pluginLog("[音乐封面] 目录图片: %zu 张，有效 %d 张\n", dirImages.size(), validCount);
 }
 
 int MusicCover::build(const std::string& musicPath) {
@@ -731,7 +746,10 @@ int MusicCover::build(const std::string& musicPath) {
             item.source = Source::EMBEDDED;
             item.rawData.assign(jpgData, jpgData + jpgSize);
             item.itemLabel = "fcc.jpg";
-            m_items.push_back(std::move(item));
+            // 立即预解码：避免首次导航到 fcc.jpg 时触发惰性解码阻塞主线程
+            if (ensureDecoded(item)) {
+                m_items.push_back(std::move(item));
+            }
         }
     }
 
@@ -747,7 +765,9 @@ int MusicCover::build(const std::string& musicPath) {
             item.source = Source::EMBEDDED;
             item.rawData.assign(jpgData, jpgData + jpgSize);
             item.itemLabel = "fcc.jpg";
-            m_items.push_back(std::move(item));
+            if (ensureDecoded(item)) {
+                m_items.push_back(std::move(item));
+            }
         }
     }
 
