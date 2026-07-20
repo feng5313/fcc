@@ -244,25 +244,25 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
     // 10种形态定义
     static const DandelionCfg cfgs[10] = {
         // 0: 球形中等长度绒毛, 带柄
-        {"SphereMed+Stem",  80, 0.34f, 0.6f, 0.12f, false, false, 3.14f, true,  false, 0},
+        {"SphereMed+Stem",  120,0.36f, 1.2f, 0.10f, false, false, 3.14f, true,  false, 0},
         // 1: 半球长绒毛, 带柄
-        {"HemiLong+Stem",   60, 0.42f, 0.55f,0.18f, true,  false, 3.14f, true,  false, 0},
+        {"HemiLong+Stem",   90, 0.44f, 1.1f, 0.15f, true,  false, 3.14f, true,  false, 0},
         // 2: 盘形稀疏长绒毛, 带柄
-        {"DiscSparse+Stem", 35, 0.40f, 0.7f, 0.08f, true,  false, 3.14f, true,  false, 0},
+        {"DiscSparse+Stem", 55, 0.42f, 1.3f, 0.06f, true,  false, 3.14f, true,  false, 0},
         // 3: 扇形稀疏长绒毛, 中心卵形种子
-        {"FanSparse+Seed",  40, 0.38f, 0.65f,0.06f, true,  true,  1.2f,  false, true,  0.09f},
+        {"FanSparse+Seed",  60, 0.40f, 1.2f, 0.05f, true,  true,  1.2f,  false, true,  0.12f},
         // 4: 球形稀疏长绒毛
-        {"SphereSparse",    45, 0.40f, 0.7f, 0.10f, false, false, 3.14f, false, false, 0},
+        {"SphereSparse",    70, 0.42f, 1.3f, 0.08f, false, false, 3.14f, false, false, 0},
         // 5: 团状杂乱绒毛
-        {"ClumpMessy",      90, 0.30f, 0.5f, 0.35f, false, false, 3.14f, false, false, 0},
+        {"ClumpMessy",      140,0.32f, 1.0f, 0.30f, false, false, 3.14f, false, false, 0},
         // 6: 中心辐射密绒毛
-        {"Dense",           130,0.28f, 0.4f, 0.15f, false, false, 3.14f, false, false, 0},
+        {"Dense",           200,0.30f, 0.8f, 0.12f, false, false, 3.14f, false, false, 0},
         // 7: 扇形稀疏长绒毛无种子, 宽扇
-        {"FanWide_NoSeed",  35, 0.38f, 0.6f, 0.08f, true,  true,  1.4f,  false, false, 0},
+        {"FanWide_NoSeed",  55, 0.40f, 1.1f, 0.07f, true,  true,  1.4f,  false, false, 0},
         // 8: 扇形稀疏长绒毛无种子, 中扇
-        {"FanMid_NoSeed",   30, 0.38f, 0.65f,0.06f, true,  true,  0.9f,  false, false, 0},
+        {"FanMid_NoSeed",   48, 0.40f, 1.2f, 0.05f, true,  true,  0.9f,  false, false, 0},
         // 9: 扇形稀疏长绒毛无种子, 窄扇
-        {"FanNarrow_NoSeed",25, 0.38f, 0.7f, 0.04f, true,  true,  0.5f,  false, false, 0},
+        {"FanNarrow_NoSeed",40, 0.40f, 1.3f, 0.04f, true,  true,  0.5f,  false, false, 0},
     };
     const DandelionCfg& cfg = cfgs[variant];
     float maxLen = cfg.maxLen * sz;
@@ -354,15 +354,21 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
         }
     }
 
-    // 中心卵形种子
-    if(cfg.hasSeed){
-        float seedR=cfg.seedSize*sz;
+    // 中心核心: 所有蒲公英都有一个中心结构(种子头/花托)
+    {
+        float coreR = cfg.hasSeed ? cfg.seedSize*sz : sz*0.05f;
         for(int y=0;y<sz;y++)for(int x=0;x<sz;x++){
-            float dx=(x-cx)/(seedR*0.7f), dy=(y-cy)/(seedR*1.1f);
+            float dx=(float)(x-cx), dy=(float)(y-cy);
             float d=sqrtf(dx*dx+dy*dy);
-            if(d<1.0f){
-                float a=clamp01(1.0f-d);
+            if(d<coreR){
+                float a=clamp01(1.0f-d/coreR);
                 uint8_t*p=&t.data[(y*sz+x)*4];
+                if(cfg.hasSeed){
+                    // 卵形种子: 暖色
+                    float ox=dx/(coreR*0.7f), oy=dy/(coreR*1.1f);
+                    float od=sqrtf(ox*ox+oy*oy);
+                    if(od<1.0f) a=clamp01(1.0f-od);
+                }
                 p[0]=(uint8_t)std::min(255.0f,p[0]+200*a);
                 p[1]=(uint8_t)std::min(255.0f,p[1]+170*a);
                 p[2]=(uint8_t)std::min(255.0f,p[2]+110*a);

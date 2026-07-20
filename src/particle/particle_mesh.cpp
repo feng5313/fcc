@@ -23,6 +23,7 @@ static void pushTri(std::vector<uint16_t>& idx, uint16_t a, uint16_t b, uint16_t
 ParticleMesh generateLeafMesh(int sx, int sy, float curl, float aspect, int seed) {
     ParticleMesh m;
     ptex::PerlinNoise2D perlin(seed);
+    ptex::PerlinNoise2D perlin2(seed+17);
     // 顶点: 椭圆参数化网格, 添加z弯曲和叶尖收窄
     for (int j = 0; j <= sy; j++) {
         for (int i = 0; i <= sx; i++) {
@@ -32,22 +33,27 @@ ParticleMesh generateLeafMesh(int sx, int sy, float curl, float aspect, int seed
             float taper = sqrtf(std::max(0.0f, 1.0f - v*v*0.7f));
             float px = u * aspect * taper;
             float py = v;
-            // Z方向弯曲: 中间凸起+边缘下垂
-            float r = sqrtf(px*px + py*py);
-            float pz = (1.0f - r*r) * curl;
-            // 噪声微变形
-            float n = perlin.noise(u*3, v*3) * 0.03f;
-            pz += n;
+            // Z方向弯曲组合:
+            // 1. 横向卷曲: 沿中脉(u=0)折叠, 两侧翘起 (真实叶子的主形态)
+            // 2. 纵向弯曲: 叶尖向下垂 (v>0方向)
+            // 3. 边缘波纹: perlin噪声微变形
+            float crossCurl = u * u * curl * 1.5f;           // 横向卷曲
+            float tipDrop  = (v > 0.0f) ? v*v * curl * 0.6f : 0.0f; // 叶尖下垂
+            float edgeWave = perlin.noise(u*4, v*4) * 0.04f;
+            float midrib   = perlin2.noise(u*8, v*3) * 0.02f; // 叶脉纹理
+            float pz = crossCurl + tipDrop + edgeWave + midrib;
             MeshVertex vtx;
             vtx.x = px; vtx.y = py; vtx.z = pz;
             vtx.u = (u + 1.0f) * 0.5f;
             vtx.v = (v + 1.0f) * 0.5f;
-            // 法线 (近似)
-            float dzdu = -2.0f*px*curl;
-            float dzdv = -2.0f*py*curl;
+            // 法线 (解析导数)
+            float dzdu = 2.0f*u*curl*1.5f;
+            float dzdv = (v > 0.0f) ? 2.0f*v*curl*0.6f : 0.0f;
             vtx.nx = -dzdu; vtx.ny = -dzdv; vtx.nz = 1.0f;
             float nlen = sqrtf(vtx.nx*vtx.nx + vtx.ny*vtx.ny + vtx.nz*vtx.nz);
-            vtx.nx /= nlen; vtx.ny /= nlen; vtx.nz /= nlen;
+            if (nlen > 0.001f) {
+                vtx.nx /= nlen; vtx.ny /= nlen; vtx.nz /= nlen;
+            }
             m.vertices.push_back(vtx);
         }
     }
@@ -72,6 +78,7 @@ ParticleMesh generateLeafMesh(int sx, int sy, float curl, float aspect, int seed
 ParticleMesh generatePetalMesh(int sx, int sy, float curl, int seed) {
     ParticleMesh m;
     ptex::PerlinNoise2D perlin(seed);
+    ptex::PerlinNoise2D perlin2(seed+23);
     for (int j = 0; j <= sy; j++) {
         for (int i = 0; i <= sx; i++) {
             float u = (float)i / sx * 2.0f - 1.0f;
@@ -80,13 +87,24 @@ ParticleMesh generatePetalMesh(int sx, int sy, float curl, int seed) {
             float shape = 1.0f - std::max(0.0f, v) * 0.6f;
             float px = u * shape;
             float py = v;
-            // 卷曲: 两侧向上翘起
-            float pz = u * u * curl + (v > 0.5f ? (v-0.5f)*0.3f : 0);
-            pz += perlin.noise(u*4, v*4) * 0.02f;
-            MeshVertex vtx = {px, py, pz, (u+1)*0.5f, (v+1)*0.5f};
+            // 卷曲组合:
+            // 1. 两侧向中心折叠 (内卷)
+            // 2. 尖端反向弯曲 (花瓣尖端外翻)
+            // 3. 边缘波浪
+            float sideCurl = u * u * curl;
+            float tipCurl = (v > 0.3f) ? -(v - 0.3f) * curl * 0.8f : 0.0f;
+            float edgeWave = perlin.noise(u*5, v*5) * 0.03f;
+            float pz = sideCurl + tipCurl + edgeWave;
+            pz += perlin2.noise(u*3, v*3) * 0.015f;
+            MeshVertex vtx;
+            vtx.x = px; vtx.y = py; vtx.z = pz;
+            vtx.u = (u + 1.0f) * 0.5f;
+            vtx.v = (v + 1.0f) * 0.5f;
             float dzdu = 2.0f*u*curl;
-            vtx.nx = -dzdu; vtx.ny = 0; vtx.nz = 1;
-            float nl = sqrtf(dzdu*dzdu+1); vtx.nx/=nl; vtx.nz/=nl;
+            float dzdv = (v > 0.3f) ? -curl*0.8f : 0.0f;
+            vtx.nx = -dzdu; vtx.ny = -dzdv; vtx.nz = 1;
+            float nl = sqrtf(dzdu*dzdu + dzdv*dzdv + 1.0f);
+            vtx.nx /= nl; vtx.ny /= nl; vtx.nz /= nl;
             m.vertices.push_back(vtx);
         }
     }
@@ -331,13 +349,13 @@ bool ParticleMeshLibrary::init() {
     // 只为需要真实3D形状的类型生成网格:
     // 叶(0), 花瓣(1), 蒲公英(2), 纸片(3), 雪花(6), 雨滴(7), 冰雹(8)
     // 其余类型(火星/萤火虫/闪电/火/蒸汽/烟/烟花)使用billboard渲染(效果更好)
-    meshes[0]  = generateLeafMesh(12, 8, 0.3f, 0.5f);
-    meshes[1]  = generatePetalMesh(10, 8, 0.4f);
-    meshes[2]  = generateDandelionMesh(12, 0.8f);
-    meshes[3]  = generatePaperMesh(0.1f);
-    meshes[6]  = generateSnowflakeMesh(6, 3, 0.5f);
-    meshes[7]  = generateRaindropMesh(8);
-    meshes[8]  = generateHailMesh(0.4f, 8);
+    meshes[0]  = generateLeafMesh(14, 10, 0.45f, 0.55f);   // Leaf: 更大卷曲+更多顶点
+    meshes[1]  = generatePetalMesh(12, 10, 0.6f);            // Petal: 显著卷曲
+    meshes[2]  = generateDandelionMesh(16, 0.8f);            // Dandelion: 更多辐射毛
+    meshes[3]  = generatePaperMesh(0.15f);                   // Paper: 微弯
+    meshes[6]  = generateSnowflakeMesh(6, 3, 0.5f);          // Snowflake
+    meshes[7]  = generateRaindropMesh(8);                    // Rain
+    meshes[8]  = generateHailMesh(0.4f, 8);                  // Hail
     return true;
 }
 

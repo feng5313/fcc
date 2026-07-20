@@ -357,6 +357,24 @@ void ParticleDemo::updateAndRender(float dt) {
             applyPreset();
     }
 
+    // === ImageArea模式: 图片缩放变化时重新应用预设 ===
+    // 发射器位置/大小基于图片区域, 缩放变化时需重新设置
+    static float s_lastImgScale = -1.0f;
+    static float s_lastImgW = 0, s_lastImgH = 0;
+    if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
+        float curScale = g_viewer.scale;
+        float curW = g_viewer.baseW, curH = g_viewer.baseH;
+        if (s_lastImgScale < 0) { s_lastImgScale = curScale; s_lastImgW = curW; s_lastImgH = curH; }
+        // 缩放变化>5%或图片尺寸变化时重新应用
+        if (fabsf(curScale - s_lastImgScale) / std::max(s_lastImgScale, 0.001f) > 0.05f ||
+            curW != s_lastImgW || curH != s_lastImgH) {
+            s_lastImgScale = curScale;
+            s_lastImgW = curW; s_lastImgH = curH;
+            if (currentPreset_ != PresetEffect::None)
+                applyPreset();
+        }
+    }
+
     // 显示范围：ImageArea模式下限制发射器位置和边界到图片区域
     float scopeL, scopeT, scopeR, scopeB;
     getScopeRect(scopeL, scopeT, scopeR, scopeB);
