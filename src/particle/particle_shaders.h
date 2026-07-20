@@ -554,23 +554,21 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);return;}
     float seed=particleData[base+13];       // angVel.y = seed
     vLifeRatio=life/initLife;
     // === Per-particle shape deformation ===
-    // 根据shapeParam(aspect ratio)动态变形mesh顶点
     uint type=uint(typeF);
     if(type<=1u){
         // 叶子/花瓣: shapeParam=aspect ratio(width/length)
-        // 沿X轴拉伸/压缩 → 不同长宽比
-        float aspect = clamp(shapeParam, 0.08, 1.5);
+        // 基础mesh aspect=1.0, VS中直接设置最终宽高比
+        float aspect = clamp(shapeParam, 0.1, 1.5);
         mpos.x *= aspect;
-        // 卷曲随seed变化: 不同叶子有不同的弯曲程度
+        // 卷曲随seed变化: 每个粒子有不同的卷曲度
         float seedN = fract(sin(seed*0.013)*43758.5453);
-        float curlVar = 0.6 + seedN * 0.8; // 0.6~1.4倍卷曲
+        float curlVar = 0.5 + seedN * 1.0; // 0.5~1.5倍卷曲
         mpos.z *= curlVar;
-        // 法线Z也随卷曲变化
-        mnor.xy *= curlVar;
-        // 细长叶增加纵向波浪 (柳叶/竹叶特有的飘带感)
-        if(aspect < 0.3){
-            float wave = sin(muv.y*6.28 + seedN*6.28) * 0.05;
-            mpos.z += wave * (1.0-aspect/0.3);
+        mnor = normalize(vec3(mnor.xy * curlVar, mnor.z));
+        // 细长叶增加纵向波浪
+        if(aspect < 0.35){
+            float wave = sin(muv.y*6.28 + seedN*6.28) * 0.08;
+            mpos.z += wave * (1.0-aspect/0.35);
         }
     }
     float cr=cos(roll),sr=sin(roll),cp=cos(pitch),sp=sin(pitch);

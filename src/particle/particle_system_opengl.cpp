@@ -899,27 +899,38 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     particle[9] = 0.0f;       // pitch = 0 (正面朝向)
     particle[10] = 100.0f;    // initLife
     particle[11] = 0.0f;      // rollVel = 0
-    // flatness per type
-    float flatness = 0.0f;
+    // shapeParam per type: 对叶子/花瓣=aspect ratio, 其他=flatness
+    float shapeParam = 0.0f;
     switch (type) {
-        case 0: flatness = 1.0f; break;  // Leaf
-        case 1: flatness = 1.0f; break;  // Petal
-        case 2: flatness = 0.3f; break;  // Dandelion
-        case 3: flatness = 1.0f; break;  // Paper
-        case 4: flatness = 0.0f; break;  // Spark
-        case 5: flatness = 0.0f; break;  // Firefly
-        case 6: flatness = 0.9f; break;  // Snow
-        case 7: flatness = 0.0f; break;  // Rain
-        case 8: flatness = 0.2f; break;  // Hail
-        case 9: flatness = 0.0f; break;  // Lightning
-        case 10: flatness = 0.5f; break; // Fire
-        case 11: flatness = 0.6f; break; // Steam
-        case 12: flatness = 0.7f; break; // Smoke
-        case 13: flatness = 0.0f; break; // Firework
+        case 0: { // Leaf: 根据texIdx查aspect ratio
+            float la[11]={0.15f,0.85f,0.65f,0.10f,0.80f,0.75f,1.1f,0.60f,0.70f,0.55f,0.50f};
+            int vi = texIdx; // 0-10 对应11种叶子
+            shapeParam = (vi >= 0 && vi < 11) ? la[vi] : 0.55f;
+            break;
+        }
+        case 1: { // Petal
+            float pa[12]={0.45f,0.7f,0.6f,0.9f,0.5f,0.55f,0.35f,0.8f,0.5f,0.7f,0.65f,0.5f};
+            int vi = texIdx - 11;
+            shapeParam = (vi >= 0 && vi < 12) ? pa[vi] : 0.6f;
+            break;
+        }
+        case 2: shapeParam = 0.3f; break;  // Dandelion
+        case 3: shapeParam = 1.0f; break;  // Paper
+        case 4: shapeParam = 0.0f; break;  // Spark
+    particle[12] = 0.0f;      // pitchVel = 0
+    particle[13] = 42.0f;     // seed
+    particle[14] = shapeParam; // shapeParam (aspect ratio for leaf/petal, flatness for others)
+    particle[15] = 0.0f;      // yawVel
+        case 8: shapeParam = 0.2f; break;  // Hail
+        case 9: shapeParam = 0.0f; break;  // Lightning
+        case 10: shapeParam = 0.5f; break; // Fire
+        case 11: shapeParam = 0.6f; break; // Steam
+        case 12: shapeParam = 0.7f; break; // Smoke
+        case 13: shapeParam = 0.0f; break; // Firework
     }
     particle[12] = 0.0f;      // pitchVel = 0
     particle[13] = 42.0f;     // seed
-    particle[14] = flatness;  // flatness
+    particle[14] = shapeParam; // shapeParam (aspect/flatness)
     particle[15] = 0.0f;      // yawVel
     particle[16] = (float)type;
     particle[17] = (float)texIdx;

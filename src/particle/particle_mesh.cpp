@@ -349,8 +349,8 @@ bool ParticleMeshLibrary::init() {
     // 只为需要真实3D形状的类型生成网格:
     // 叶(0), 花瓣(1), 蒲公英(2), 纸片(3), 雪花(6), 雨滴(7), 冰雹(8)
     // 其余类型(火星/萤火虫/闪电/火/蒸汽/烟/烟花)使用billboard渲染(效果更好)
-    meshes[0]  = generateLeafMesh(14, 10, 0.45f, 0.55f);   // Leaf: 更大卷曲+更多顶点
-    meshes[1]  = generatePetalMesh(12, 10, 0.6f);            // Petal: 显著卷曲
+    meshes[0]  = generateLeafMesh(14, 10, 0.45f, 1.0f);   // Leaf: base aspect=1.0, VS sets actual
+    meshes[1]  = generatePetalMesh(12, 10, 0.6f);          // Petal
     meshes[2]  = generateDandelionMesh(16, 0.8f);            // Dandelion: 更多辐射毛
     meshes[3]  = generatePaperMesh(0.15f);                   // Paper: 微弯
     meshes[6]  = generateSnowflakeMesh(6, 3, 0.5f);          // Snowflake
