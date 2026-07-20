@@ -1201,14 +1201,18 @@ void OverlayState::load(const std::string &imagePath) {
                 c = '\\';
             (*rotations)[rawKey] = rotation;
           }
-          if (!curves.empty()) {
-            imageCurves[imagePath] = std::move(curves);
+          if (!curves.empty() || loadedPhysics.active) {
+            // 元数据有 curves/physics → 使用元数据，从 .fcc.json 补充 undo/redo
+            if (!curves.empty())
+              imageCurves[imagePath] = std::move(curves);
+            if (loadedPhysics.active)
+              imagePhysics[imagePath] = loadedPhysics;
+            loadUndoRedoFromJson(imagePath);
+          } else {
+            // 元数据只有 rotation → curves/physics/undo/redo 都在 .fcc.json
+            // loadFromJson 加载全部（含 undo/redo），不再单独加载 undo/redo
+            loadFromJson(imagePath);
           }
-          if (loadedPhysics.active)
-            imagePhysics[imagePath] = loadedPhysics;
-
-          // undo/redo 从 .fcc.json 加载
-          loadUndoRedoFromJson(imagePath);
 
           // 迁移: 如果元数据中有旧版 undo/redo, 转移到 .fcc.json
           // (不修改图片文件，只将 undo/redo 持久化到 .fcc.json)

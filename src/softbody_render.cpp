@@ -867,6 +867,9 @@ void updateSoftBody(float dt) {
       params.windTime = (float)platformGetTime();
       // 声浪对全图布料的额外倍率(仅影响布料粒子, 不影响曲线柔体)
       params.windClothBoost = g_config.airwaveClothBoost;
+      // 微风(非directWind)仅作用于曲线柔体粒子, 不影响全图布料
+      // 声浪(directWind)可作用于全部粒子(声浪自行通过cloth_force_disable控制)
+      params.windAffectsCloth = s_directWindActive ? 1.0f : 0.0f;
 
       // clothEnabled=false 且无曲线: 不执行物理, 不绑定deform buffer →
       // 完全用原始mesh顶点

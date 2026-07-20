@@ -45,14 +45,17 @@ if exist "%BUILD_CONFIG%\plugins\fcc_python_plugin.dll" (
     copy /y %BUILD_CONFIG%\plugins\fcc_python_plugin.dll "C:\Tools\fcc\plugins\" >nul 2>&1
 )
 if exist "%BUILD_CONFIG%\plugins\python" (
+    echo copy python plugin
     xcopy /y /s /i "%BUILD_CONFIG%\plugins\python" "C:\Tools\fcc\plugins\python\" >nul 2>&1
 )
 rem Scripts directory
 if exist "%BUILD_CONFIG%\scripts" (
+    echo copy python scripts 
     xcopy /y /s /i "%BUILD_CONFIG%\scripts" "C:\Tools\fcc\scripts\" >nul 2>&1
 ) else if exist "scripts" (
+    echo copy python scripts 
     xcopy /y /s /i "scripts" "C:\Tools\fcc\scripts\" >nul 2>&1
-
+  )
 echo.
 if exist "C:\Tools\fcc\fcc.exe" (echo BUILD OK - C:\Tools\fcc\fcc.exe [%BUILD_CONFIG%]) else (echo BUILD FAILED)
 

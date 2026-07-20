@@ -72,6 +72,7 @@ struct GPUPhysicsParams {
   float windFrequency;  // 波纹频率(Hz): 时间变化速度
   float windTime;       // 当前波纹时间(秒, 累积)
   float windClothBoost; // 声浪对全图布料的额外倍率(不影响曲线柔体)
+  float windAffectsCloth; // 1=风力作用于全图布料粒子(声浪模式), 0=仅作用于曲线柔体(微风模式)
   // per-curve physics params (最多8条曲线)
   int curvePhysCount;         // 有效曲线数
   bool curvePhysActive[8];    // 每条曲线是否有自定义参数

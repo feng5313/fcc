@@ -46,7 +46,7 @@ cbuffer CB : register(b0) {
     float4 p5;   // interactDragStr, sbScale, curveSpringK, curveGravity
     float4 p6;   // domeCount, curveDamping, imgAspect, stepIndex(0=first substep)
     float4 p7;   // windForceX, windForceY, windActive, pad
-    float4 p8;   // windWavelength, windFrequency, windTime, pad
+    float4 p8;   // windWavelength, windFrequency, windTime, windAffectsCloth
     // per-curve physics: up to 8 curves [springK_eff, damping, gravity, active]
     float4 cp0;  // curve 0: springK_eff, damping, gravity, active(1=use)
     float4 cp1;  // curve 1
@@ -175,12 +175,15 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
     // ================================================================
     // 微风力 — 持续力, 每个substep都施加
+    // windAffectsCloth (p8.w): 0=微风(仅曲线柔体), 1=声浪(全部粒子)
     // ================================================================
     float2 rawVel = vel + acc * p0.x;
     if (p7.z > 0.5) {
-        // 风力对所有活跃粒子生效(曲线柔体+全图布料)
-        // 声浪系统需要能驱动无曲线的全图布料
-        if (true) {
+        bool isCurveParticle = (mode == 0) || (mode == 2 && bf > 0.0);
+        // 微风(p8.w<0.5): 仅作用于曲线柔体粒子, 不影响全图布料
+        // 声浪(p8.w>0.5): 作用于全部粒子(声浪系统自行通过cloth_force_disable控制)
+        bool windAppliesHere = isCurveParticle || (p8.w > 0.5);
+        if (windAppliesHere) {
             float wavelength = max(p8.x, 0.001);
             float freq = max(p8.y, 0.0);
             float timeVal = p8.z;
@@ -197,7 +200,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
             float ripple = 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
             // 全图布料粒子获得额外倍率(p7.w), 曲线柔体粒子不受影响
             // mode==0: 曲线模式(全曲线, 无boost); mode==1: 纯布料(全boost); mode==2: bf>0=曲线, bf<=0=布料
-            bool isCurveParticle = (mode == 0) || (mode == 2 && bf > 0.0);
+            // isCurveParticle已在上面(p8.w判断前)计算, 此处复用
             float clothBoost = isCurveParticle ? 1.0 : max(p7.w, 1.0);
             rawVel.x += p7.x * clothBoost * ripple * pos.w * p0.x;
             rawVel.y += p7.y * clothBoost * ripple * pos.w * p0.x;
@@ -1041,7 +1044,7 @@ void stepPhysics(const GPUPhysicsParams &params) {
   cb.p8[0] = params.windWavelength;
   cb.p8[1] = params.windFrequency;
   cb.p8[2] = params.windTime;
-  cb.p8[3] = 0;
+  cb.p8[3] = params.windAffectsCloth;
 
   // per-curve physics params (cp0~cp7)
   {
