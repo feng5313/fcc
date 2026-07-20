@@ -173,7 +173,16 @@ static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         
         POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         ScreenToClient(hwnd, &pt);
-        if (s_interactiveRgn && PtInRegion(s_interactiveRgn, pt.x, pt.y))
+        bool inRegion = s_interactiveRgn && PtInRegion(s_interactiveRgn, pt.x, pt.y);
+        
+        // 调试: 每60帧输出一次NCHITTEST状态
+        static int s_htCount = 0;
+        if (++s_htCount % 600 == 0) {
+            dbgPrint("[NCHITTEST] pt=(%d,%d) rgn=%d inRegion=%d forceClient=%d\n",
+                     pt.x, pt.y, s_interactiveRgn?1:0, inRegion?1:0, forceClient?1:0);
+        }
+        
+        if (inRegion)
             return HTCLIENT;
         return HTTRANSPARENT;
     }
