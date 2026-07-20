@@ -178,6 +178,7 @@ static json configToJson() {
   j["airwave"]["bass_mult"] = g_config.airwaveBassMult;
   j["airwave"]["idle_mult"] = g_config.airwaveIdleMult;
   j["airwave"]["direction"] = g_config.airwaveDirection;
+  j["airwave"]["cloth_boost"] = g_config.airwaveClothBoost;
   // Plugins
   j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
   j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
@@ -394,6 +395,7 @@ static void jsonToConfig(const json &j) {
   g_config.airwaveFrequency = get("airwave", "frequency", g_config.airwaveFrequency);
   g_config.airwaveIdleMult = get("airwave", "idle_mult", g_config.airwaveIdleMult);
   g_config.airwaveDirection = get("airwave", "direction", g_config.airwaveDirection);
+  g_config.airwaveClothBoost = get("airwave", "cloth_boost", g_config.airwaveClothBoost);
   // Plugins
   g_config.opencvPluginEnabled =
       get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);
