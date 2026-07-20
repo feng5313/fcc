@@ -418,7 +418,13 @@ void main(){
     if(life<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vType=99u;return;}
     uint type=uint(typeF);
     vType=type;
-    if(uSkipMeshTypes==1&&(type<=3u||type==6u||type==7u||type==8u)){
+    // 禁止billboard fallback: Leaf(0)/Petal(1)/Dandelion(2)/Paper(3) 必须用3D mesh
+    // 无条件跳过, 不依赖uSkipMeshTypes标志 — 防止mesh失败时静默回退到billboard
+    if(type<=3u){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
+    }
+    // Snow(6)/Rain(7)/Hail(8): 有mesh数据时跳过billboard
+    if(uSkipMeshTypes==1&&(type==6u||type==7u||type==8u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
     }
     float depthF=1.0+pos.z*0.001;

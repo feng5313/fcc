@@ -806,8 +806,18 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     glBindTexture(GL_TEXTURE_2D, textureAtlas);
 
     // ===== Pass 1: 3D Mesh渲染 (有mesh数据的类型) =====
-    if (meshProgram_ && meshVertSSBO_ && meshTotalVerts_ > 0) {
-        glUseProgram(meshProgram_);
+    // 严格模式: Leaf/Petal/Dandelion/Paper 必须走mesh路径, 不允许billboard fallback
+    if (!meshProgram_ || !meshVertSSBO_ || meshTotalVerts_ <= 0) {
+        // mesh渲染管线未就绪 — 这是严重错误!
+        static int s_meshErrReported = 0;
+        if (s_meshErrReported < 3) {
+            s_meshErrReported++;
+            dbgPrint("[particle_render] !!! MESH PIPELINE BROKEN: prog=%d ssbo=%d verts=%d — Leaf/Petal/Paper will be INVISIBLE!\n",
+                     (int)meshProgram_, (int)meshVertSSBO_, meshTotalVerts_);
+        }
+        // 不回退到billboard — 让问题暴露
+    } else {
+    glUseProgram(meshProgram_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, meshVertSSBO_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, meshInfoSSBO_);
 
@@ -829,13 +839,6 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], maxParticles_);
         }
         myBindVertexArray(0);
-    } else {
-        // 轻量诊断: 仅每120帧报告一次
-        static int s_meshDiagCnt = 0;
-        if (++s_meshDiagCnt % 120 == 0) {
-            dbgPrint("[particle_render] !!! MESH DISABLED: prog=%d ssbo=%d verts=%d\n",
-                     (int)meshProgram_, (int)meshVertSSBO_, meshTotalVerts_);
-        }
     }
 
     // ===== Pass 2: Billboard渲染 (无mesh的类型) =====
@@ -948,8 +951,10 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     glBindTexture(GL_TEXTURE_2D, textureAtlas);
 
     // ===== Pass 1: 3D Mesh渲染 =====
-    if (meshProgram_ && meshVertSSBO_ && meshTotalVerts_ > 0) {
-        glUseProgram(meshProgram_);
+    if (!meshProgram_ || !meshVertSSBO_ || meshTotalVerts_ <= 0) {
+        dbgPrint("[particle_render] !!! renderOnly: MESH PIPELINE BROKEN!\n");
+    } else {
+    glUseProgram(meshProgram_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, meshVertSSBO_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, meshInfoSSBO_);
         loc = myGetUniformLocation(meshProgram_, "uScreenSize");
@@ -984,7 +989,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (loc >= 0 && atlasCount_ > 0)
         myUniform4fv(loc, atlasCount_, atlasUVs_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
-    myUniform1i(loc, meshTotalVerts_ > 0 ? 1 : 0);
+    myUniform1i(loc, 1); // Leaf/Petal/Dandelion/Paper在VS中硬编码跳过
 
     myBindVertexArray(gpu_->dummyVAO);
     myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
