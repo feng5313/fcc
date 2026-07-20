@@ -548,6 +548,9 @@ void ParticleSystem::uploadEmitterData() {
             default: break;
         }
         g.typeParams[2] = em.colorHue >= 0 ? em.colorHue : defHue;
+        // 饱和度编码到hue的小数部分: typeColor.z = hue(int) + saturation(0-0.99)
+        if (em.colorSaturation >= 0 && g.typeParams[2] >= 0)
+            g.typeParams[2] = floor(g.typeParams[2]) + std::min(em.colorSaturation, 0.99f);
         g.typeParams[3] = em.colorLightness >= 0 ? em.colorLightness : defLit;
 
         g.lifeParams[0] = tp.lifeBase;
@@ -759,11 +762,12 @@ void ParticleSystem::update(float dt) {
             for (auto& em : emitters_)
                 if (em.type < ParticleType::Count) emitUBO.emitterCount++;
             emitUBO.maxParticles = (uint32_t)maxParticles_;
-            // aliveLimit: 所有发射器maxParticles的总和(限制活跃粒子总数)
+            // aliveLimit: 取所有发射器maxParticles的最大值(限制活跃粒子总数)
+            // 每个发射器的maxParticles表示"该类型期望的总粒子数"，多个发射器共享这个上限
             uint32_t aliveLimit = 0;
             for (auto& em : emitters_)
-                if (em.type < ParticleType::Count && em.maxParticles > 0)
-                    aliveLimit += (uint32_t)em.maxParticles;
+                if (em.type < ParticleType::Count && (uint32_t)em.maxParticles > aliveLimit)
+                    aliveLimit = (uint32_t)em.maxParticles;
             emitUBO.aliveLimit = aliveLimit;
             emitUBO.pad1 = 0;
 

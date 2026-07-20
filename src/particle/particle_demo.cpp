@@ -245,7 +245,7 @@ void ParticleDemo::applyPreset() {
             e.posX = offX + v.posX * sw;
             e.posY = offY + v.posY * sh;
             e.posZ = 0; e.sizeX = e.sizeY = e.sizeZ = 50;
-            e.emitRate = 90; e.maxParticles = particleCount_ / 10;
+            e.emitRate = 90; e.maxParticles = particleCount_;
             e.dirX = v.dx; e.dirY = v.dy; e.dirZ = 0;
             e.colorHue = v.hue; e.colorSaturation = 1.0f;
             e.colorLightness = v.lit;
@@ -299,6 +299,7 @@ namespace particles {
 
 void ParticleDemo::setPreset(PresetEffect preset) {
     currentPreset_ = preset;
+    pendingKillAll_ = true;  // 先清除所有旧粒子，再重新发射
     applyPreset();
 }
 
@@ -323,6 +324,12 @@ void ParticleDemo::getScopeRect(float& left, float& top, float& right, float& bo
 }
 
 void ParticleDemo::updateAndRender(float dt) {
+    // 延迟GPU操作: 在GL context内执行killAllParticles (即使active_=false也要执行)
+    if (pendingKillAll_) {
+        if (g_particleSystem) g_particleSystem->killAllParticles();
+        pendingKillAll_ = false;
+    }
+
     if (!active_ || !g_particleSystem) return;
 
     // 像素碰撞: 使用预上传的碰撞纹理 (不依赖FBO捕获)
@@ -459,18 +466,25 @@ void ParticleDemo::renderUI() {
     if (!showUI_) { panelRectValid_ = false; return; }
 
     // ── 面板: 固定宽度，高度自适应 ──
-    // 首次打开: 定位到图片右边
+    // 首次打开: 定位到图片右边，底部与图片底部对齐
     static bool s_firstOpen = true;
     if (s_firstOpen) {
-        float imgR = screenW_ * 0.5f + 50; // 默认图片右边
+        float imgR = screenW_ * 0.5f + 50;
+        float panelY = 50;
+        float panelH = 600; // 预估面板高度
         if (g_viewer.dimsLoaded) {
             float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+            float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
             float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+            float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
             imgR = cx + halfW + 20;
+            float imgBottom = cy + halfH;
+            panelY = imgBottom - panelH; // 底部对齐
+            if (panelY < 50) panelY = 50; // 不超出屏幕顶部
             if (imgR + 340 > screenW_) imgR = screenW_ - 360; // 防溢出
         }
-        ImGui::SetNextWindowPos(ImVec2(imgR, 50), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(340, 0), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowPos(ImVec2(imgR, panelY), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(340, panelH), ImGuiCond_FirstUseEver);
         s_firstOpen = false;
     }
     ImGui::SetNextWindowSizeConstraints(ImVec2(300, 100), ImVec2(500, 2000));
@@ -492,8 +506,8 @@ void ParticleDemo::renderUI() {
     ImGui::Checkbox(u8"激活##active", &active_);
     ImGui::SameLine();
     if (ImGui::Button(u8"全部清除##clear")) {
-        clearEmitters(); 
-        if (g_particleSystem) g_particleSystem->killAllParticles();
+        clearEmitters();
+        pendingKillAll_ = true;  // 延迟到GL context内执行
         currentPreset_ = PresetEffect::None;
         active_ = false;
     }
@@ -544,6 +558,7 @@ void ParticleDemo::renderUI() {
         if (ImGui::Button(btnId, ImVec2(contentW*0.22f, 0))) {
             selectedType_ = i;
             clearEmitters();
+            pendingKillAll_ = true;
             EmitterConfig e;
             e.type = (ParticleType)i;
             e.shape = EmitterShape::Box;
@@ -584,13 +599,30 @@ void ParticleDemo::renderUI() {
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"粒子参数");
     ImGui::Checkbox(u8"自定义参数(关闭=类型默认)##custom", &useCustomParams_);
     if (useCustomParams_) {
+        // 贴图选择
+        {
+            const char* texNames[] = {u8"默认",u8"变体1",u8"变体2",u8"变体3",u8"变体4",u8"变体5",
+                                      u8"变体6",u8"变体7",u8"变体8",u8"变体9",u8"变体10"};
+            ImGui::SliderInt(u8"贴图##tex", &paramTexIdx_, 0, 10, texNames[paramTexIdx_ > 10 ? 0 : paramTexIdx_]);
+        }
+        // 模型/形状选择
+        {
+            const char* shapeNames[] = {u8"方块(Box)",u8"球体(Sphere)",u8"圆盘(Disk)",u8"锥体(Cone)"};
+            int shapeIdx = paramMeshIdx_;
+            ImGui::SliderInt(u8"发射形状##shape", &shapeIdx, 0, 3, shapeNames[shapeIdx > 3 ? 0 : shapeIdx]);
+            paramMeshIdx_ = shapeIdx;
+        }
         ImGui::SliderFloat(u8"重力##grav", &paramGravity_, -5.0f, 25.0f, "%.1f");
         ImGui::SliderFloat(u8"风感度##windf", &paramWindFactor_, 0.0f, 5.0f, "%.1f");
         ImGui::SliderFloat(u8"大小##size", &paramSize_, 2.0f, 50.0f, "%.1f");
         ImGui::SliderFloat(u8"寿命(秒)##life", &paramLife_, 0.3f, 30.0f, "%.1f");
         ImGui::SliderFloat(u8"发射率(/秒)##emit", &paramEmitRate_, 1.0f, 500.0f, "%.0f");
-        ImGui::SliderFloat(u8"色相##hue", &paramHue_, 0.0f, 360.0f, "%.0f");
-        ImGui::SliderFloat(u8"亮度##light", &paramLightness_, 0.1f, 1.0f, "%.2f");
+        // 颜色: HSL完整3项
+        ImGui::Separator();
+        ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1), u8"颜色 (HSL)");
+        ImGui::SliderFloat(u8"色相(H)##hue", &paramHue_, 0.0f, 360.0f, "%.0f");
+        ImGui::SliderFloat(u8"饱和度(S)##sat", &paramSaturation_, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat(u8"亮度(L)##light", &paramLightness_, 0.0f, 1.0f, "%.2f");
 
         if (!emitterIds_.empty() && g_particleSystem) {
             for (int id : emitterIds_) {
@@ -601,7 +633,14 @@ void ParticleDemo::renderUI() {
                 em.lifeOverride = paramLife_;
                 em.emitRate = paramEmitRate_;
                 em.colorHue = paramHue_;
+                em.colorSaturation = paramSaturation_;
                 em.colorLightness = paramLightness_;
+                em.textureIndex = paramTexIdx_;
+                // 更新发射形状
+                if (paramMeshIdx_ == 0) em.shape = EmitterShape::Box;
+                else if (paramMeshIdx_ == 1) em.shape = EmitterShape::Sphere;
+                else if (paramMeshIdx_ == 2) em.shape = EmitterShape::Disk;
+                else if (paramMeshIdx_ == 3) em.shape = EmitterShape::Cone;
             }
         }
     }
@@ -670,7 +709,10 @@ void ParticleDemo::setCollisionBackground(const uint8_t* data, int w, int h, boo
 }
 
 bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, float dt) {
-    if (!active_ || !g_particleSystem || !pixelBuffer) return false;
+    if (!g_particleSystem || !pixelBuffer) return false;
+
+    // 即使active_=false, 如有pendingKillAll仍需执行(GPU清零)
+    if (!active_ && !pendingKillAll_) return false;
 
 #ifdef FCC_USE_DX11
     // DX11模式: 使用独立GL上下文的FBO
@@ -771,8 +813,10 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
 
     size_t frameSize = (size_t)w * h * 4;
 
-    if (pMapBuf && pUnmapBuf) {
-        // PBO双缓冲
+    if (pMapRange && pUnmapBuf) {
+        // PBO双缓冲 + glMapBufferRange(GL_MAP_UNSYNCHRONIZED_BIT)
+        // glMapBufferRange with UNSYNCHRONIZED_BIT: 不等待GPU完成对该buffer的写入
+        // 配合PBO双缓冲(读上一帧的PBO)，上一帧的glReadPixels已有1帧时间完成
         static unsigned int s_pbo[2] = {0, 0};
         static int s_pboIdx = 0;
         static int s_pboReady = 0;     // 已发起readback的帧数
@@ -796,10 +840,12 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
         glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr); // GL_RGBA, nullptr=写入PBO
 
         if (s_pboReady > 0) {
-            // 2. 读取上一帧的PBO (GPU已有1+帧时间完成写入, 无stall)
+            // 2. 读取上一帧的PBO (GPU已有1+帧时间完成写入)
+            // glMapBufferRange + GL_MAP_UNSYNCHRONIZED_BIT: 避免GPU管线stall
             int prev = 1 - s_pboIdx;
             glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[prev]);
-            void* ptr = pMapBuf(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY_ARB);
+            void* ptr = pMapRange(GL_PIXEL_PACK_BUFFER, 0, (int)frameSize,
+                                  GL_MAP_READ_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
             if (ptr) {
                 memcpy(pixelBuffer, ptr, frameSize);
                 pUnmapBuf(GL_PIXEL_PACK_BUFFER);

@@ -551,12 +551,18 @@ void main(){
     vUV=qu[vi];  // 设置纹理坐标! (之前缺失导致billboard纹理采样全部失败)
     vLifeRatio=life/max(initLife,0.001); vFlipScale=flipS;
     // Per-type saturation: Snow/Steam/Smoke need S≈0 for white/gray
+    // typeColor.z 编码: 整数部分=hue(0-360), 小数部分=saturation override(0-0.99)
+    // satOverride>0 时使用自定义饱和度, 否则使用类型默认
+    float satOverride = fract(hue);
+    float hueInt = floor(hue);
+    hue = hueInt;
     float sat=0.8;
     if(type==0u)sat=0.7; else if(type==1u)sat=0.8; else if(type==2u)sat=0.3;
     else if(type==3u)sat=0.2; else if(type==4u)sat=0.8; else if(type==5u)sat=1.0;
     else if(type==6u)sat=0.05; else if(type==7u)sat=0.3; else if(type==8u)sat=0.2;
     else if(type==9u)sat=0.1; else if(type==10u)sat=0.9; else if(type==11u)sat=0.0;
     else if(type==12u)sat=0.0; else if(type==13u)sat=1.0;
+    if(satOverride > 0.001) sat = satOverride;
     // HSL→RGB with variable saturation
     float h=hue/360.0;
     float C=(1.0-abs(2.0*lit-1.0))*sat;
@@ -825,12 +831,16 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);return;}
     gl_Position=vec4(sp2/(uScreenSize*0.5),depthNDC*2.0-1.0,1.0);
 vUV=muv; vTexIdx=int(particleData[base+17]);
 float hue=particleData[base+18],lit=particleData[base+19];
+// typeColor.z 编码: 整数部分=hue, 小数部分=saturation override
+float satOverride = fract(hue);
+hue = floor(hue);
 float sat=0.8;
 if(type==0u)sat=0.7;else if(type==1u)sat=0.8;else if(type==2u)sat=0.3;
 else if(type==3u)sat=0.2;else if(type==4u)sat=0.8;else if(type==5u)sat=1.0;
 else if(type==6u)sat=0.05;else if(type==7u)sat=0.3;else if(type==8u)sat=0.2;
 else if(type==9u)sat=0.1;else if(type==10u)sat=0.9;else if(type==11u)sat=0.0;
 else if(type==12u)sat=0.0;else if(type==13u)sat=1.0;
+if(satOverride > 0.001) sat = satOverride;
 vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,lit,sat)*(1.0+lit*0.5),1.0);
 vec3 L=normalize(vec3(0.3,0.4,0.8));
 vLight=0.4+max(0.0,dot(rn,L))*0.6;

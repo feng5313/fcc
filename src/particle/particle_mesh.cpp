@@ -427,7 +427,8 @@ bool ParticleMeshLibrary::init() {
     meshes[2]  = generateDandelionMesh(7);               // Dandelion: superset mesh, VS按variant变形
     meshes[3]  = generatePaperMesh(0.15f);                   // Paper: 微弯
     meshes[6]  = generateSnowflakeMesh(6, 3, 0.5f);          // Snowflake
-    meshes[7]  = generateRaindropMesh(8);                    // Rain
+    // meshes[7] removed — Rain uses billboard (streak texture) not 3D mesh
+    // 3D mesh makes rain look like blue petals falling; billboard streaks look like real rain
     meshes[8]  = generateHailMesh(0.4f, 8);                  // Hail
     return true;
 }

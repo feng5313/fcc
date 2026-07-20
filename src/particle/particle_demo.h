@@ -138,6 +138,14 @@ private:
     float paramBounce_ = 0.3f;
     bool useCustomParams_ = false;   // 是否使用自定义参数(而非类型默认)
 
+    // 自定义参数: 贴图/模型选择
+    int paramTexIdx_ = 0;       // 贴图索引 (0-based, 每类型有不同变体数)
+    int paramMeshIdx_ = 0;      // 模型/形状索引
+    float paramSaturation_ = 1.0f; // 饱和度 (HSL中的S)
+
+    // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
+    bool pendingKillAll_ = false;  // 需要killAllParticles
+
     // 碰撞FBO句柄 (由外部设置)
     uint32_t collisionFBO_ = 0;
     int collisionFBOW_ = 0, collisionFBOH_ = 0;
