@@ -411,18 +411,23 @@ void checkSoftBodyRebuild() {
     // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从全图布料→混合)
     static size_t s_prevCurveCount = 0;
     bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);
+    bool curveJustRemoved = (curCount == 0 && s_prevCurveCount > 0);
     s_prevCurveCount = curCount;
 
-    // 全图气动(idleMult)自动默认: 线框状态首次变化时(从无→有 或 有→无)
+    // 全图气动(idleMult)自动默认: 线框状态首次变化时
     // 有线框 + 无持久化声浪设置 → idleMult=0 (关闭全图布料效果)
-    // 无线框 + 无持久化声浪设置 → idleMult=全局默认值
+    // 无线框 + 无持久化声浪设置 → idleMult=1.0 (启用全图布料效果)
     {
       auto awIt = g_overlay.imagePhysics.find(g_overlay.currentImage);
       bool hasAirwaveOverride =
           (awIt != g_overlay.imagePhysics.end() && awIt->second.airwaveActive);
-      if (curveJustAdded && !hasAirwaveOverride) {
-        // 首次出现线框: idleMult→0
-        g_config.airwaveIdleMult = 0.0f;
+      if (!hasAirwaveOverride) {
+        if (curveJustAdded) {
+          g_config.airwaveIdleMult = 0.0f;
+        } else if (curveJustRemoved) {
+          // 曲线被删除: 从有→无，恢复 idleMult=1.0
+          g_config.airwaveIdleMult = 1.0f;
+        }
       }
     }
 

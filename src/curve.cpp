@@ -82,6 +82,11 @@ void updateGlobalPhysicsDefaults() {
   bool hasImagePhysics = (pit != g_overlay.imagePhysics.end() && pit->second.active);
   bool hasImageAirwave = (pit != g_overlay.imagePhysics.end() && pit->second.airwaveActive);
   if (!hasImagePhysics && !hasImageAirwave) {
+    // idleMult=0可能是由曲线图片自动设置的(非用户选择)
+    // 快照前恢复为1.0，防止污染全局默认值
+    bool hasCurves = !g_overlay.currentCurves().empty();
+    if (hasCurves)
+      g_config.airwaveIdleMult = 1.0f;
     s_physicsDefaults.snapshotFromConfig(g_config);
     s_physicsDefaults.active = false;
   }
@@ -299,6 +304,11 @@ void OverlayState::setCurrentImage(const std::string &path) {
       // 只有当当前图片既无物理参数覆盖也无声浪参数覆盖时，
       // g_config代表全局值→更新默认值快照
       if (!prevHasPhysics && !prevHasAirwave) {
+        // idleMult=0可能是由曲线图片自动设置的(非用户选择)
+        // 快照前恢复为1.0，防止污染全局默认值
+        bool prevHadCurves = !currentCurves().empty();
+        if (prevHadCurves)
+          g_config.airwaveIdleMult = 1.0f;
         ensurePhysicsDefaults();
         s_physicsDefaults.snapshotFromConfig(g_config);
         s_physicsDefaults.active = false;
@@ -330,11 +340,16 @@ void OverlayState::setCurrentImage(const std::string &path) {
 
     // 全图气动(idleMult)自动默认逻辑:
     // 当前图片有柔体线框数据 + 无持久化声浪设置 → idleMult=0(关闭全图布料效果)
+    // 当前图片无线框 + 无持久化声浪设置 → idleMult=1.0(启用全图布料效果)
     // 用户可通过声浪面板修改idleMult为非0并持久化(此时airwaveActive=true)
     bool hasCurves = !currentCurves().empty();
     bool hasAirwaveOverride = (pit != imagePhysics.end() && pit->second.airwaveActive);
-    if (hasCurves && !hasAirwaveOverride) {
+    if (hasAirwaveOverride) {
+      // idleMult已在上面从per-image覆盖中设置
+    } else if (hasCurves) {
       g_config.airwaveIdleMult = 0.0f;
+    } else {
+      g_config.airwaveIdleMult = 1.0f;
     }
   }
 }
