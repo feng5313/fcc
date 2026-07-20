@@ -445,7 +445,13 @@ void main(){
             break;
         }
         case 2: shapeParam=0.3; irv=(rnd()-0.5)*1.5; ipv=(rnd()-0.5)*1.0; iyv=(rnd()-0.5)*2.0; break;
-        case 3: shapeParam=1.0; irv=(rnd()-0.5)*8.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*3.0; break;
+        case 3: { // Paper: shapeParam varies by variant for mesh VS deformation
+            // aspect ratios matching kVS_ParticleMesh paspect array
+            float pa[10]=float[10](1.4,0.7,1.0,0.5,1.2,0.9,0.3,1.5,0.6,0.25);
+            shapeParam = pa[min(variant,9u)];
+            irv=(rnd()-0.5)*8.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*3.0;
+            break;
+        }
         case 4: shapeParam=0.0; irv=(rnd()-0.5)*2.0; break;
         case 5: shapeParam=0.3; iyv=(rnd()-0.5)*1.0; break;
         case 6: shapeParam=0.9; irv=(rnd()-0.5)*1.0; break;
@@ -728,6 +734,48 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);return;}
             vLifeRatio=0; vGlow=0; vLight=0; vRim=0; vType=99u;
             return;
         }
+    }
+
+    if(type==3u){
+        // === Paper: 10种形状变体, 从报纸到小纸屑 ===
+        // variant = texIdx - TEX_PAPER_BASE(33), range 0~9
+        int pvariant = clamp(int(texIdxF) - 33, 0, 9);
+        // per-variant aspect ratio + shape mode
+        // mode 0=rectangle, 1=triangle, 2=torn, 3=small scrap
+        int pmode[10] = int[10](0,0,1,1,2,0,3,2,1,3);       // shape modes
+        float paspect[10] = float[10](1.4,0.7,1.0,0.5,1.2,0.9,0.3,1.5,0.6,0.25);
+        float pscale[10] = float[10](1.0,0.85,0.95,0.7,1.1,0.8,0.35,1.0,0.55,0.25);
+        
+        float asp = paspect[pvariant];
+        float scl = pscale[pvariant];
+        int mode = pmode[pvariant];
+        
+        mpos.x *= asp;
+        mpos.xy *= scl;
+        mpos.z *= (0.3 + seedN * 0.5);
+        
+        if(mode==1){
+            // Triangle: cut one corner
+            float cutDir = mod(float(pvariant), 2.0) > 0.5 ? 1.0 : -1.0;
+            if(muv.y > 0.7 && muv.x * cutDir > 0.0){
+                // clip upper-right or upper-left corner
+                float t = (muv.y - 0.7) / 0.3;
+                mpos.x -= sign(mpos.x) * t * scl * 0.5;
+            }
+        } else if(mode==2){
+            // Torn edges: irregular boundary
+            float tear = perlin3D(vec3(muv.x*8.0, muv.y*8.0, seed*0.1)) * 0.15;
+            mpos.x += tear;
+            mpos.y += perlin3D(vec3(muv.x*6.0+17.0, muv.y*6.0, seed*0.1)) * 0.1;
+        } else if(mode==3){
+            // Small scrap: crumpled
+            mpos.z += perlin3D(vec3(muv.x*12.0, muv.y*12.0, seed*0.2)) * 0.2;
+            mpos.x += perlin3D(vec3(muv.x*10.0+5.0, muv.y*10.0, seed*0.2)) * 0.08;
+        }
+        // Slight random bend for all
+        float bendV = muv.y*2.0-1.0;
+        mpos.z += bendV*bendV * (0.1 + seedN*0.2);
+        mnor = normalize(vec3(mnor.xy, mnor.z + 0.3));
     }
 
     float cr=cos(roll),sr=sin(roll),cp=cos(pitch),sp=sin(pitch);

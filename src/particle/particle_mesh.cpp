@@ -244,6 +244,8 @@ ParticleMesh generateDandelionMesh(int seed) {
 // 纸片模型: 微弯四边形
 // ============================================================================
 ParticleMesh generatePaperMesh(float bend, int seed) {
+    // Paper mesh: a unit quad, shape variation done in VS via shapeParam/texIdx
+    // VS reads shapeParam (angVel.z) and applies per-variant aspect ratio + shape
     ParticleMesh m;
     ptex::PerlinNoise2D perlin(seed);
     int sx = 4, sy = 4;
