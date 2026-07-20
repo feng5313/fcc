@@ -9,12 +9,8 @@
 #include <filesystem>
 
 // stb_image for decoding embedded picture data — plugin-local implementation
+// No STBI_ONLY_* defines: let stb handle all its supported formats (JPEG, PNG, BMP, GIF, PSD, HDR, TGA, PIC, PNM)
 #define STB_IMAGE_IMPLEMENTATION
-#define STBI_ONLY_JPEG
-#define STBI_ONLY_PNG
-#define STBI_ONLY_BMP
-#define STBI_ONLY_GIF
-#define STBI_ONLY_PSD
 #define STBI_NO_STDIO
 #include "stb_image.h"
 
