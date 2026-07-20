@@ -160,39 +160,51 @@ void updateMousePassthrough(bool mouseOnImage) {
     // 不再使用 — 由 updateWindowHitRegion 替代
 }
 
-// 更新窗口命中区域为图片矩形+阴影，区域外鼠标穿透到桌面
-// 注意：SetWindowRgn会裁剪DComp渲染，因此窗口区域必须包含所有可见渲染区域(含阴影)
-// 粒子全屏模式: 必须合并全屏矩形使粒子可见, 同时通过WM_NCHITTEST实现区域外透传
+// 更新窗口命中区域为图片矩形+阴影+UI面板，区域外鼠标穿透到桌面
+// 核心原理: s_interactiveRgn定义交互区域
+//   fccWndProc中WM_NCHITTEST检查鼠标是否在此区域内
+//   不再使用SetWindowRgn(会裁剪DComp渲染)
+// 全屏粒子模式: s_interactiveRgn=图片+面板区域, 鼠标在外部→HTTRANSPARENT透传
+//   SetWindowRgn不设置(=NULL=全屏窗口), DComp全屏渲染粒子可见
+// 非粒子模式: SetWindowRgn=图片区域(优化, 减少非图片区域的重绘)
+// ============================================================================
+// WM_NCHITTEST鼠标透传机制
+// s_interactiveRgn定义交互区域(图片+面板)
+// fccWndProc中WM_NCHITTEST: 鼠标在区域内→HTCLIENT, 外→HTTRANSPARENT(穿透到桌面)
+// ============================================================================
 
-// 交互区域RGN (不含粒子全屏), 用于WM_NCHITTEST判定
-static HRGN s_interactiveRgn = nullptr;
+static WNDPROC g_origWndProc = nullptr;
+static HRGN s_interactiveRgn = nullptr; // 交互区域，由updateWindowHitRegion维护
+
+static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCHITTEST) {
+        // 强制HTCLIENT的情况: 菜单/拖拽/设置窗口打开
+        bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
+                           isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
+        if (forceClient)
+            return CallWindowProc(g_origWndProc, hwnd, msg, wp, lp);
+
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        ScreenToClient(hwnd, &pt);
+        // 鼠标在交互区域(图片+面板)内 → HTCLIENT(接收事件)
+        // 鼠标在交互区域外 → HTTRANSPARENT(透传到桌面)
+        // 交互区域为NULL时(未初始化) → 也透传(安全默认值)
+        if (s_interactiveRgn && PtInRegion(s_interactiveRgn, pt.x, pt.y))
+            return HTCLIENT;
+        return HTTRANSPARENT; // 透传到桌面!
+    }
+    return g_origWndProc ? CallWindowProc(g_origWndProc, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
+}
 
 void updateWindowHitRegion() {
     if (!g_hwnd || !g_viewer.dimsLoaded) return;
-    
-    // 右键菜单打开时：命中区域 = 全屏
-    if (isContextMenuOpen()) {
-        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
-        SetWindowRgn(g_hwnd, fullRgn, FALSE);
-        if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
-        return;
-    }
 
-    // 拖拽中：命中区域 = 全屏
-    if (g_viewer.isDragging) {
-        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
-        SetWindowRgn(g_hwnd, fullRgn, FALSE);
-        if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
-        return;
-    }
-
+    // 构建交互区域 (图片 + UI面板)
     float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
     float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
     float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
     float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-    // 阴影扩展：SetWindowRgn会裁剪DComp渲染，区域必须包含阴影区域
     float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
-    // 任意角度的轴对齐包围盒：bbHalfW = |halfW*cos| + |halfH*sin|
     float rad = g_viewer.rotation * 3.14159265f / 180.0f;
     float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
     float bbHalfW = halfW * c + halfH * s;
@@ -203,14 +215,13 @@ void updateWindowHitRegion() {
     int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
     if (x2 <= x1 || y2 <= y1) return;
     HRGN rgn = CreateRectRgn(x1, y1, x2, y2);
-    // 信息栏可见时，合并顶部条带（DComp渲染需要窗口区域覆盖）
+    // 信息栏
     if (g_viewer.infoBarVisible) {
         HRGN bar = CreateRectRgn(0, 0, (int)g_viewer.screenW, 40);
         CombineRgn(rgn, rgn, bar, RGN_OR);
         DeleteObject(bar);
     }
-    // 视频播放时，合并面板触发区域（确保鼠标能进入面板区域）
-    // 面板不可见时也需要包含触发区域，否则鼠标穿透到桌面导致面板永远无法显示
+    // 视频面板触发区域
     {
         bool isVideoMedia = (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic);
         if (isVideoMedia && g_viewer.dimsLoaded && g_viewer.baseW > 0) {
@@ -221,154 +232,91 @@ void updateWindowHitRegion() {
             float imgCY = g_viewer.screenH * 0.5f + g_viewer.offsetY;
             float panelX = imgCX - dispW * 0.5f;
             float panelW = dispW;
-            float panelY = imgCY + dispH * 0.5f; // 视频底部
-            if (panelY + panelH > g_viewer.screenH)
-                panelY = g_viewer.screenH - panelH;
+            float panelY = imgCY + dispH * 0.5f;
+            if (panelY + panelH > g_viewer.screenH) panelY = g_viewer.screenH - panelH;
             if (panelY < 0) panelY = 0;
             if (panelX < 0) { panelW += panelX; panelX = 0; }
             if (panelX + panelW > g_viewer.screenW) panelW = g_viewer.screenW - panelX;
-            // 触发区域：面板位置向上扩展 panelH*0.8
             int trigY1 = (int)(panelY - panelH * 0.8f);
             int trigY2 = (int)(panelY + panelH);
             if (trigY1 < 0) trigY1 = 0;
-            HRGN panel = CreateRectRgn((int)panelX, trigY1,
-                                       (int)(panelX + panelW), trigY2);
+            HRGN panel = CreateRectRgn((int)panelX, trigY1, (int)(panelX + panelW), trigY2);
             CombineRgn(rgn, rgn, panel, RGN_OR);
             DeleteObject(panel);
-            // 歌词区域：面板顶部上方，全屏宽度（歌词可能比图片宽）
-            // 使用实际歌词显示高度（动态计算），fallback=50px
             float lyricH = g_lyricsDisplayHeight > 0 ? g_lyricsDisplayHeight : 50.0f;
             int lyricTop = std::max(0, (int)(panelY - 10.0f - lyricH));
             int lyricBot = std::min((int)g_viewer.screenH, (int)(panelY - 10.0f));
             if (lyricBot > lyricTop) {
-                HRGN lyric = CreateRectRgn(0, lyricTop,
-                                           (int)g_viewer.screenW, lyricBot);
+                HRGN lyric = CreateRectRgn(0, lyricTop, (int)g_viewer.screenW, lyricBot);
                 CombineRgn(rgn, rgn, lyric, RGN_OR);
                 DeleteObject(lyric);
             }
         }
     }
-    // 设置窗口/右键菜单打开时：命中区域 = 图片区域 ∪ 设置窗口矩形
-    // 设置窗口内鼠标由ImGui处理(不透传到图片)，设置窗口外的非图片区域仍透传到桌面
+    // 设置窗口
     if (isSettingsOpen()) {
         float winLeft, winTop, winRight, winBottom;
         if (getSettingsWindowRect(winLeft, winTop, winRight, winBottom)) {
-            HRGN settingsRgn = CreateRectRgn(
-                (int)winLeft, (int)winTop,
-                (int)winRight, (int)winBottom);
-            CombineRgn(rgn, rgn, settingsRgn, RGN_OR);
-            DeleteObject(settingsRgn);
+            HRGN sr = CreateRectRgn((int)winLeft, (int)winTop, (int)winRight, (int)winBottom);
+            CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
         } else {
-            // Fallback: 设置窗口刚开始还没渲染, 用估算区域
-            HRGN settingsRgn = CreateRectRgn(
-                (int)(g_viewer.screenW * 0.1f), (int)(g_viewer.screenH * 0.1f),
-                (int)(g_viewer.screenW * 0.9f), (int)(g_viewer.screenH * 0.9f));
-            CombineRgn(rgn, rgn, settingsRgn, RGN_OR);
-            DeleteObject(settingsRgn);
+            HRGN sr = CreateRectRgn((int)(g_viewer.screenW*0.1f), (int)(g_viewer.screenH*0.1f),
+                                    (int)(g_viewer.screenW*0.9f), (int)(g_viewer.screenH*0.9f));
+            CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
         }
     }
-
-    // 物理参数窗口打开时：合并窗口矩形到命中区域
     if (isPhysicsParamsOpen()) {
         float winLeft, winTop, winRight, winBottom;
         if (getPhysicsParamsWindowRect(winLeft, winTop, winRight, winBottom)) {
-            HRGN ppRgn = CreateRectRgn(
-                (int)winLeft, (int)winTop,
-                (int)winRight, (int)winBottom);
-            CombineRgn(rgn, rgn, ppRgn, RGN_OR);
-            DeleteObject(ppRgn);
-        } else {
-            HRGN ppRgn = CreateRectRgn(
-                (int)(g_viewer.screenW * 0.15f), (int)(g_viewer.screenH * 0.15f),
-                (int)(g_viewer.screenW * 0.85f), (int)(g_viewer.screenH * 0.85f));
-            CombineRgn(rgn, rgn, ppRgn, RGN_OR);
-            DeleteObject(ppRgn);
+            HRGN sr = CreateRectRgn((int)winLeft, (int)winTop, (int)winRight, (int)winBottom);
+            CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
         }
     }
-
-    // 线框物理参数窗口打开时：合并窗口矩形到命中区域
     if (isCurvePhysicsOpen()) {
         float winLeft, winTop, winRight, winBottom;
         if (getCurvePhysicsWindowRect(winLeft, winTop, winRight, winBottom)) {
-            HRGN cpRgn = CreateRectRgn(
-                (int)winLeft, (int)winTop,
-                (int)winRight, (int)winBottom);
-            CombineRgn(rgn, rgn, cpRgn, RGN_OR);
-            DeleteObject(cpRgn);
-        } else {
-            HRGN cpRgn = CreateRectRgn(
-                (int)(g_viewer.screenW * 0.2f), (int)(g_viewer.screenH * 0.2f),
-                (int)(g_viewer.screenW * 0.8f), (int)(g_viewer.screenH * 0.8f));
-            CombineRgn(rgn, rgn, cpRgn, RGN_OR);
-            DeleteObject(cpRgn);
+            HRGN sr = CreateRectRgn((int)winLeft, (int)winTop, (int)winRight, (int)winBottom);
+            CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
         }
     }
-
-    // 粒子面板打开时：合并面板矩形到命中区域
+    // 粒子面板
     if (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen()) {
         float pl, pt, pr, pb;
         particles::g_particleDemo->getPanelRect(pl, pt, pr, pb);
         if (particles::g_particleDemo->isPanelRectValid() && pr > pl && pb > pt) {
-            HRGN particleRgn = CreateRectRgn((int)pl, (int)pt, (int)pr, (int)pb);
-            CombineRgn(rgn, rgn, particleRgn, RGN_OR);
-            DeleteObject(particleRgn);
+            HRGN pr2 = CreateRectRgn((int)pl, (int)pt, (int)pr, (int)pb);
+            CombineRgn(rgn, rgn, pr2, RGN_OR); DeleteObject(pr2);
         } else {
-            // 首帧还没有有效rect，用估算区域
-            HRGN particleRgn = CreateRectRgn(
-                (int)(g_viewer.screenW * 0.6f), (int)(g_viewer.screenH * 0.1f),
-                (int)(g_viewer.screenW * 0.95f), (int)(g_viewer.screenH * 0.9f));
-            CombineRgn(rgn, rgn, particleRgn, RGN_OR);
-            DeleteObject(particleRgn);
+            HRGN pr2 = CreateRectRgn((int)(g_viewer.screenW*0.6f), (int)(g_viewer.screenH*0.1f),
+                                     (int)(g_viewer.screenW*0.95f), (int)(g_viewer.screenH*0.9f));
+            CombineRgn(rgn, rgn, pr2, RGN_OR); DeleteObject(pr2);
         }
     }
 
-    // 保存交互区域 (不含粒子全屏), 用于WM_NCHITTEST透传判定
-    // 先创建rgn的副本
+    // === 更新交互区域 (供WM_NCHITTEST使用) ===
+    // 不使用WS_EX_TRANSPARENT — 它对WS_EX_NOREDIRECTIONBITMAP窗口不可靠
+    // 纯WM_NCHITTEST方案: 区域内→HTCLIENT, 区域外→HTTRANSPARENT(透传到桌面)
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
+    s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
+    CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
+    DeleteObject(rgn);
 
-    // 粒子全屏模式: 合并全屏矩形到渲染区域, 使粒子在图片外也可见
-    // SetWindowRgn会裁剪DComp渲染, 必须覆盖全屏才能看到全屏粒子
-    // 交互区域(rgn)已保存副本供WM_NCHITTEST使用, 非交互区域鼠标透传到桌面
-    bool particleFullscreen = (particles::g_particleDemo &&
-                               particles::g_particleDemo->isActive() &&
-                               particles::g_particleDemo->getScope() == particles::ParticleDemo::Scope::FullScreen);
-    if (particleFullscreen) {
-        // 保存交互区域副本 (用于WM_NCHITTEST)
-        s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
-        CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
-        // 合并全屏矩形
-        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
-        CombineRgn(rgn, rgn, fullRgn, RGN_OR);
-        DeleteObject(fullRgn);
-    }
-
-    SetWindowRgn(g_hwnd, rgn, FALSE);
-    // SetWindowRgn takes ownership, 不需要DeleteObject(rgn)
-}
-
-// ============================================================================
-// 自定义窗口过程: 处理WM_NCHITTEST实现区域外鼠标透传
-// 当粒子全屏模式激活时, 窗口区域=全屏(粒子需要可见), 但非交互区域
-// (图片/面板/信息栏等之外)的鼠标事件需透传到桌面
-// ============================================================================
-static WNDPROC g_origWndProc = nullptr;
-
-static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_NCHITTEST && s_interactiveRgn) {
-        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-        // 屏幕坐标 → 窗口坐标
-        if (ScreenToClient(hwnd, &pt)) {
-            // 注意: 我们的窗口是POPUP全屏, 客户区=窗口区=屏幕区
-            // ScreenToClient对于(0,0)起源的窗口等于不变
-            if (PtInRegion(s_interactiveRgn, pt.x, pt.y)) {
-                return HTCLIENT; // 在交互区域内 → 接收鼠标
+    // 一次性清理: 确保WS_EX_TRANSPARENT不被设置(之前的代码可能设置过)
+    {
+        static bool s_cleanedTransparent = false;
+        if (!s_cleanedTransparent) {
+            s_cleanedTransparent = true;
+            LONG_PTR exStyle = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
+            if (exStyle & WS_EX_TRANSPARENT) {
+                SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
+                SetWindowPos(g_hwnd, nullptr, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                dbgPrint("[fcc] 已清除WS_EX_TRANSPARENT (对NOREDIRECTIONBITMAP窗口无效)\n");
             }
         }
-        // 交互区域外 → 透传到桌面
-        return HTTRANSPARENT;
     }
-    return g_origWndProc ? CallWindowProc(g_origWndProc, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
 }
+
 
 // ============================================================================
 // 窗口类注册 + AppUserModelID

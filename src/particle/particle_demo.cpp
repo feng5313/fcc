@@ -96,10 +96,19 @@ void ParticleDemo::applyPreset() {
     env.windScale = 0.1f;
     env.windTimeScale = 0.3f;
 
-    float windRad = windDirection_ * 3.14159265f / 180.0f;
+    // 风向: 0=随机, 1-12=点钟方向 (3=右→X+, 6=下→Y-, 9=左→X-, 12=上→Y+)
+    // 世界坐标: +Y=上, -Y=下, +X=右, -X=左
+    // 映射: angle = (3 - clock) * 30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
+    float windAngleDeg;
+    if (windDirection_ < 0.5f) {
+        windAngleDeg = (float)(rand() % 360);
+    } else {
+        windAngleDeg = (3.0f - windDirection_) * 30.0f;
+    }
+    float windRad = windAngleDeg * 3.14159265f / 180.0f;
     env.windBaseX = cosf(windRad) * windStrength_;
-    env.windBaseY = sinf(windRad) * windStrength_ * 0.3f;
-    env.windBaseZ = sinf(windRad) * windStrength_ * 0.5f;
+    env.windBaseY = sinf(windRad) * windStrength_;
+    env.windBaseZ = 0.0f;
 
     // ImageArea模式: 发射器位置/大小基于图片区域而非全屏
     float sw = (float)screenW_, sh = (float)screenH_;
@@ -321,10 +330,17 @@ void ParticleDemo::updateAndRender(float dt) {
 #endif
 
     Environment& env = g_particleSystem->getEnvironment();
-    float windRad = windDirection_ * 3.14159265f / 180.0f;
+    // 风向: (3-clock)*30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
+    float windAngleDeg;
+    if (windDirection_ < 0.5f) {
+        windAngleDeg = (float)(rand() % 360);
+    } else {
+        windAngleDeg = (3.0f - windDirection_) * 30.0f;
+    }
+    float windRad = windAngleDeg * 3.14159265f / 180.0f;
     env.windBaseX = cosf(windRad) * windStrength_;
-    env.windBaseY = sinf(windRad) * windStrength_ * 0.3f;
-    env.windBaseZ = sinf(windRad) * windStrength_ * 0.5f;
+    env.windBaseY = sinf(windRad) * windStrength_;
+    env.windBaseZ = 0.0f;
     env.windTurbulence = turbulence_;
 
     // === 视图增量: ImageArea模式下粒子跟随图片拖动/缩放 ===
@@ -535,7 +551,10 @@ void ParticleDemo::renderUI() {
     ImGui::Checkbox(u8"激活##active", &active_);
     ImGui::SameLine();
     if (ImGui::Button(u8"全部清除##clear")) {
-        clearEmitters(); active_ = false;
+        clearEmitters(); 
+        if (g_particleSystem) g_particleSystem->killAllParticles();
+        currentPreset_ = PresetEffect::None;
+        active_ = false;
     }
     // 显示当前模式(跟随/自由)
     ImGui::TextColored(s_userDragged ? ImVec4(0.8f,0.6f,0.2f,1) : ImVec4(0.4f,0.8f,0.4f,1),
@@ -611,7 +630,13 @@ void ParticleDemo::renderUI() {
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"环境参数");
     ImGui::SliderFloat(u8"风力##wind", &windStrength_, 0.0f, 5.0f, "%.1f");
-    ImGui::SliderFloat(u8"风向(度)##dir", &windDirection_, -180.0f, 180.0f, "%.0f");
+    {
+        // 风向: 0-12点钟方向 (0=随机, 3=右, 6=下, 9=左, 12=上)
+        int windClock = (int)windDirection_;
+        const char* dirNames[] = {u8"随机",u8"1",u8"2",u8"3→",u8"4",u8"5",u8"6↓",u8"7",u8"8",u8"9←",u8"10",u8"11",u8"12↑"};
+        ImGui::SliderInt(u8"风向(点)##dir", &windClock, 0, 12, dirNames[windClock > 12 ? 0 : windClock]);
+        windDirection_ = (float)windClock;
+    }
     ImGui::SliderFloat(u8"湍流##turb", &turbulence_, 0.0f, 2.0f, "%.2f");
     if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 100, 20000)) {
         if (currentPreset_ != PresetEffect::None) applyPreset();

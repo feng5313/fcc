@@ -426,7 +426,7 @@ int main(int argc, char **argv) {
   }
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);
-  initTestRunner(testAll, autoTest, shotMode);
+  initTestRunner(autoTest);
   // ---- 启动计时 ----
   double tStart = platformGetTime();
 
@@ -1019,7 +1019,7 @@ int main(int argc, char **argv) {
         physicsFixedDt = 1.0 / g_config.physicsFps;
       }
 
-      // 更新窗口命中区域（控制鼠标穿透）
+      // 更新窗口交互区域（控制鼠标穿透，通过WM_NCHITTEST实现）
       updateWindowHitRegion();
 
       // ---- DX11 渲染 ----
@@ -1116,8 +1116,27 @@ int main(int argc, char **argv) {
       // 粒子系统渲染 (OpenGL FBO → 像素读回 → DX11纹理 → 全屏叠加)
       static uint32_t s_particleTex = 0;
       static int s_particleTexW = 0, s_particleTexH = 0;
-      // 碰撞背景由test_runner通过setCollisionBackground直接设置 (无需DX11 readback)
+      // 碰撞背景上传: DX11模式下从backbuffer捕获图像内容
+      static int s_collisionUploadCounter = 0;
       if (particles::g_particleDemo && glParticleCtx) {
+        // 每隔~10帧上传碰撞背景 (低频更新, 避免每帧GPU stall)
+        s_collisionUploadCounter++;
+        if (particles::g_particleDemo->isPixelCollisionEnabled() && 
+            g_viewer.dimsLoaded && s_collisionUploadCounter >= 10) {
+          s_collisionUploadCounter = 0;
+          static uint8_t* s_collisionBuf = nullptr;
+          static int s_collisionBufSize = 0;
+          int needSize = g_dx11.width * g_dx11.height * 4;
+          if (needSize > s_collisionBufSize) {
+            delete[] s_collisionBuf;
+            s_collisionBuf = new uint8_t[needSize];
+            s_collisionBufSize = needSize;
+          }
+          dx11CaptureBackground(s_collisionBuf, g_dx11.width, g_dx11.height);
+          // BGRA格式 (DX11 backbuffer), setCollisionBackground会转RGBA
+          particles::g_particleDemo->setCollisionBackground(s_collisionBuf, g_dx11.width, g_dx11.height, true);
+        }
+
         glfwMakeContextCurrent(glParticleCtx);
         static bool s_fboFuncsInit = false;
         if (!s_fboFuncsInit) { initFBOFuncs(); s_fboFuncsInit = true; }
@@ -1140,6 +1159,7 @@ int main(int argc, char **argv) {
         } else {
           // 粒子未激活：销毁旧纹理，避免残留最后一帧
           if (s_particleTex) { dx11DestroyTexture(s_particleTex); s_particleTex = 0; }
+          s_particleTexW = 0; s_particleTexH = 0; // 重置尺寸，确保下次激活时重建纹理
         }
         glfwMakeContextCurrent(nullptr);
       }

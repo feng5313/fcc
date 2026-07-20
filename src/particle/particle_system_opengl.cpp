@@ -274,8 +274,11 @@ bool ParticleSystem::init(int maxParticles) {
     glGenBuffers(1, &gpu_->freeListSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->freeListSSBO);
     // 初始空闲列表包含所有粒子索引
+    // 反序初始化: freeIndices[0]=N-1, ..., freeIndices[N-1]=0
+    // emit从栈末尾pop → 第一个分配的是freeIndices[N-1]=0 (索引0)
+    // 这样活跃粒子聚集在低索引, 提高遍历效率(test_runner/render)
     std::vector<uint32_t> freeIndices(maxParticles);
-    for (int i = 0; i < maxParticles; i++) freeIndices[i] = i;
+    for (int i = 0; i < maxParticles; i++) freeIndices[i] = maxParticles - 1 - i;
     glBufferData(GL_SHADER_STORAGE_BUFFER, maxParticles * sizeof(uint32_t),
                  freeIndices.data(), GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
@@ -468,8 +471,9 @@ void ParticleSystem::killAllParticles() {
     if (!gpu_) return;
     // 重建空闲列表: 所有粒子都可用
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->freeListSSBO);
+    // 反序初始化: 与init()一致, 第一个分配的是索引0
     std::vector<uint32_t> freeIndices(maxParticles_);
-    for (int i = 0; i < maxParticles_; i++) freeIndices[i] = i;
+    for (int i = 0; i < maxParticles_; i++) freeIndices[i] = maxParticles_ - 1 - i;
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     maxParticles_ * sizeof(uint32_t), freeIndices.data());
 
@@ -648,22 +652,27 @@ void ParticleSystem::update(float dt) {
     envUBO.collision2[3] = enablePixelCollision_ ? 1.0f : 0.0f;
 
     // 每类型物理参数 (gravity, drag, windFactor, turbFactor)
-    // gravity正值=下落, 负值=上升(含buoyancy)
+    // gravity: 正=下落, 负=上升 (px/s²)
+    // drag: 二次阻力系数k (accel_drag = k * v²), 终端速度 v_t = sqrt(g/k)
+    //   drag=0.015, g=400 → v_t=163px/s (落叶缓慢飘落)
+    //   drag=0.040, g=250 → v_t=79px/s (花瓣极慢飘落)
+    //   drag=0.025, g=150 → v_t=77px/s (雪缓慢飘落)
+    //   drag=0.002, g=2000 → v_t=1000px/s (雨快速)
     static const float typePhys[14][4] = {
-        {500.0f,  1.0f, 2.5f, 1.5f},  // Leaf
-        {300.0f,  1.2f, 3.5f, 2.5f},  // Petal
-        {80.0f,   2.0f, 5.0f, 3.0f},  // Dandelion
-        {800.0f,  0.8f, 2.0f, 1.0f},  // Paper
-        {1200.0f, 0.3f, 0.5f, 0.5f},  // Spark
-        {0.0f,    0.5f, 0.3f, 2.0f},  // Firefly
-        {250.0f,  0.6f, 1.5f, 1.2f},  // Snow
-        {3000.0f, 0.05f,0.5f, 0.2f},  // Rain
-        {4000.0f, 0.1f, 0.3f, 0.3f},  // Hail
-        {0.0f,    0.0f, 0.0f, 0.0f},  // Lightning
-        {-800.0f, 0.5f, 1.0f, 2.5f},  // Fire (gravity<0 = 上升)
-        {-300.0f, 0.8f, 1.5f, 2.0f},  // Steam
-        {-150.0f, 0.7f, 2.0f, 1.5f},  // Smoke
-        {1200.0f, 0.3f, 0.5f, 0.5f},  // Firework
+        {400.0f,  0.015f, 2.5f, 1.5f},  // Leaf: v_t≈163
+        {250.0f,  0.040f, 3.5f, 2.5f},  // Petal: v_t≈79
+        {80.0f,   0.030f, 5.0f, 3.0f},  // Dandelion: v_t≈52 (极轻, 随风飘)
+        {600.0f,  0.010f, 2.0f, 1.0f},  // Paper: v_t≈245
+        {1200.0f, 0.005f, 0.5f, 0.5f},  // Spark: v_t≈490
+        {0.0f,    0.010f, 0.3f, 2.0f},  // Firefly: 无重力, 悬浮
+        {150.0f,  0.025f, 1.5f, 1.2f},  // Snow: v_t≈77
+        {2000.0f, 0.002f, 0.5f, 0.2f},  // Rain: v_t≈1000
+        {3000.0f, 0.0015f,0.3f, 0.3f},  // Hail: v_t≈1414
+        {0.0f,    0.0f,   0.0f, 0.0f},  // Lightning
+        {-800.0f, 0.010f, 1.0f, 2.5f},  // Fire (上升)
+        {-300.0f, 0.015f, 1.5f, 2.0f},  // Steam
+        {-150.0f, 0.020f, 2.0f, 1.5f},  // Smoke
+        {1200.0f, 0.005f, 0.5f, 0.5f},  // Firework
     };
     // 检查emitter的override参数, 覆盖默认物理参数
     bool hasOverride[16] = {};
@@ -744,13 +753,19 @@ void ParticleSystem::update(float dt) {
         GLuint emitBlockIdx = myGetUniformBlockIndex(gpu_->emitProgram, "EmitUniform");
         if (emitBlockIdx != GL_INVALID_INDEX) {
             struct EmitUBO {
-                uint32_t emitterCount, maxParticles, pad0, pad1;
+                uint32_t emitterCount, maxParticles, aliveLimit, pad1;
             } emitUBO;
             emitUBO.emitterCount = 0;
             for (auto& em : emitters_)
                 if (em.type < ParticleType::Count) emitUBO.emitterCount++;
             emitUBO.maxParticles = (uint32_t)maxParticles_;
-            emitUBO.pad0 = emitUBO.pad1 = 0;
+            // aliveLimit: 各发射器maxParticles的最大值(限制活跃粒子总数)
+            uint32_t aliveLimit = 0;
+            for (auto& em : emitters_)
+                if (em.type < ParticleType::Count && em.maxParticles > 0)
+                    aliveLimit = std::max(aliveLimit, (uint32_t)em.maxParticles);
+            emitUBO.aliveLimit = aliveLimit;
+            emitUBO.pad1 = 0;
 
             glBindBuffer(GL_UNIFORM_BUFFER, emitUBO_);
             glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(emitUBO), &emitUBO);
@@ -1012,6 +1027,46 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     glDisable(GL_DEPTH_TEST);
     if (myDepthMask) myDepthMask(GL_TRUE);
     glUseProgram(0);
+}
+
+uint32_t ParticleSystem::getParticleSSBO() const {
+    if (!gpu_) return 0;
+    return gpu_->particleSSBO;
+}
+
+int ParticleSystem::readFirstAliveParticle(float out[20], int maxSearch) const {
+    if (!gpu_ || !initialized_ || !myMapBuffer) return -1;
+
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+    if (!ptr) {
+        dbgPrint("[readFirstAlive] mapBuffer returned NULL!\n");
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        return -1;
+    }
+    // Search ALL particles (emit pops from freeList end, particle may be at index maxP-1)
+    int mapCount = maxParticles_;
+    if (maxSearch > 0) mapCount = std::min(maxSearch, maxParticles_);
+    int foundIdx = -1;
+    // Scan particles[0..maxSearch-1] for first with life>0
+    // Particle layout: 20 floats per particle, life = float[7]
+    for (int i = 0; i < mapCount; i++) {
+        float life = ptr[i * 20 + 7];
+        if (life > 0.0f) {
+            memcpy(out, &ptr[i * 20], 80);
+            foundIdx = i;
+            break;
+        }
+    }
+    if (foundIdx < 0 && mapCount > 0) {
+        static int s_noAliveCount = 0;
+        s_noAliveCount++;
+        if (s_noAliveCount <= 2 || s_noAliveCount % 200 == 0)
+            dbgPrint("[readFirstAlive] no alive found (%d times)\n", s_noAliveCount);
+    }
+    if (myUnmapBuffer) myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    return foundIdx;
 }
 
 } // namespace particles

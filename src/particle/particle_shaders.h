@@ -22,7 +22,13 @@
 
 namespace particles {
 
-// === Compute Shader: 3D空气动力学物理步进 ===
+// === Compute Shader: 3D空气动力学物理步进 (v3: 真实落叶物理) ===
+// v3核心改进:
+//   1. 朝向相关阻力: pitch决定迎风面积, 平展=高阻(慢), 竖立=低阻(快) → 间歇性下落
+//   2. 动态压力驱动力矩: torque∝v², 旋转随下落加速 → 自动翻滚(autorotation)
+//   3. 翻滚升力: 旋转产生侧向力 → 滑翔/飘移
+//   4. 快湍流: 时间频率提高10x → 可见飘动
+//   5. 地面柔和消亡: 近地面减速+淡出, 不弹跳
 static const char* kCS_Physics = R"GLSL(#version 430 core
 layout(local_size_x = 64) in;
 
@@ -35,11 +41,10 @@ layout(std430, binding = 2) buffer Counters { uint freeCount; uint aliveCount; }
 
 layout(std140) uniform Env {
     vec4 uWindBase, uWindParams, uGround, uBoundsMin, uBoundsMax, uFrameParams;
-    vec4 uCollision; // x=luminanceThreshold, y=bounce, z=friction, w=screenW
-    vec4 uCollision2; // x=screenH, y=windowX, z=windowY, w=enablePixelCollision
-    vec4 uTypePhysics[16]; // per type: x=gravity, y=drag, z=windFactor, w=turbFactor
+    vec4 uCollision;
+    vec4 uCollision2;
+    vec4 uTypePhysics[16];
 };
-// 背景碰撞纹理 (FBO alpha通道)
 uniform sampler2D uCollisionTex;
 
 vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
@@ -53,185 +58,254 @@ void main(){
     if(p.velLife.w<=0.0)return;
 
     float dt=uFrameParams.x;
+    float time=uWindParams.z;
     uint type=uint(p.typeColor.x);
     float seed=p.angVel.y;
-    float shapeParam=p.angVel.z;  // 叶子=aspect ratio, 其他=flatness
+    float shapeParam=p.angVel.z;
     vec3 pos=p.posSize.xyz; vec3 vel=p.velLife.xyz;
     float life=p.velLife.w, initLife=p.rotation.z, size=p.posSize.w;
     float roll=p.rotation.x, pitch=p.rotation.y;
     float rollVel=p.rotation.w, pitchVel=p.angVel.x, yawVel=p.angVel.w;
 
-    // 类型物理参数
+    // === 类型物理参数 ===
     vec4 tp = uTypePhysics[min(type, 15u)];
     float gravity = tp.x;
     float drag = tp.y;
     float windFactor = tp.z;
     float turbFactor = tp.w;
 
-    // === 每粒子独立随机参数 ===
+    // === 每粒子随机参数 ===
     float seedA = fract(sin(seed * 0.013) * 43758.5453);
     float seedB = fract(sin(seed * 0.0291) * 16384.0 + 0.5);
     float seedC = fract(sin(seed * 0.0737) * 8192.0 + 0.3);
     vec3 noiseOffset = vec3(seedA*500.0, seedB*500.0, seedC*500.0);
-    float flutterFreq = 2.0 + seedA * 5.0 + seedB * 3.0;
-    float massInv = 0.5 + seedB * 1.5;
-    gravity *= (0.5 + seedA * 1.0);
-    drag *= (0.6 + seedB * 0.8);
-    windFactor *= (0.4 + seedC * 1.4);
-    turbFactor *= (0.5 + seedA * 1.2);
+
+    // 质量倒数: 轻粒子风感度高
+    float typeMassInv[14] = float[14](
+        1.5, 2.0, 3.0, 1.0, 0.8, 2.0, 1.5, 0.3, 0.2, 1.0, 2.5, 2.5, 2.5, 1.0
+    );
+    float massInv = typeMassInv[min(type, 13u)] * (0.7 + seedB * 0.6);
+
+    // 微调
+    gravity *= (0.8 + seedA * 0.4);
+    turbFactor *= (0.6 + seedC * 0.8);
 
     float speed=length(vel);
     vec3 velDir=speed>0.01?vel/speed:vec3(0,-1,0);
 
-    // === 形状参数化空气动力学 ===
-    // shapeParam含义:
-    //   type=0(Leaf)/1(Petal): aspect ratio = width/length
-    //     <0.3 = 细长叶(柳/竹): 偏航摆动+侧滑, 低翻滚
-    //     0.3~0.8 = 中等叶: 混合运动
-    //     >0.8 = 宽叶(枫/银杏): 端对端翻滚+螺旋下降
-    //   type>=2: flatness (0=非扁平, 1=扁平)
+    // === 形状分类 ===
     float aspectOrFlat = shapeParam;
-    bool isFlat = aspectOrFlat > 0.1;
-    // 对叶子/花瓣: 提取aspect ratio和flatness
-    float aspect = (type<=1u) ? aspectOrFlat : 1.0;  // aspect ratio
-    float flatNess = (type<=1u) ? 1.0 : aspectOrFlat; // 其他类型用flatness
+    bool isFlat = aspectOrFlat > 0.1;  // 叶/花瓣/蒲公英/纸/雪等
+    bool isLight = (type<=2u || type==6u); // Leaf/Petal/Dandelion/Snow
+    float aspect = shapeParam; // 叶子=长宽比
 
-    float dragCoeff=drag; vec3 aeroForce=vec3(0);
-    float aeroTorqueRoll=0.0, aeroTorquePitch=0.0, aeroTorqueYaw=0.0;
+    // ================================================================
+    // 力计算
+    // ================================================================
+    vec3 accel = vec3(0);
 
-    if(isFlat && speed>0.1){
-        float sinP=sin(pitch), cosP=cos(pitch);
+    // --- 屏幕尺度补偿: 4K屏幕上同样的绝对像素加速度视觉效果小7倍 ---
+    // 所有力按1080p基准归一化, 让物理效果在不同分辨率下视觉一致
+    float screenScale = max(uCollision.w, uCollision2.x) / 1080.0;
 
-        // === 阻力: 随迎风面积变化 ===
-        float aoa = abs(sinP); // 迎角=|sin(pitch)|
-        // 细长叶: 边缘对风时阻力极低(流线型), 正面时阻力中等
-        // 宽叶: 边缘对风时阻力低, 正面时阻力高
-        float edgeDrag = mix(0.04, 0.15, aspect);   // 细长=0.04, 宽=0.15
-        float faceDrag = mix(0.4, 1.2, aspect);     // 细长=0.4, 宽=1.2
-        dragCoeff = drag * mix(edgeDrag, faceDrag, aoa);
+    // --- 1. 重力 ---
+    accel.y -= gravity;
 
-        // === 升力: 宽叶有显著升力(滑翔), 细长叶升力小 ===
-        float cl = sin(2.0*aoa) * mix(0.1, 0.8, aspect);
-        vec3 up=vec3(0,1,0);
-        vec3 cross1=cross(velDir,up);
-        float cross1Len=length(cross1);
-        if(cross1Len>0.01){
-            vec3 ln=normalize(cross(cross1/cross1Len,velDir));
-            aeroForce += ln * cl * speed * speed * 0.03;
-        }
-
-        // === 滑翔效应: 宽叶在低速时滑翔, 产生向上力对抗重力 ===
-        float glide = mix(0.0, 0.5, aspect) * max(0.0, cosP) * min(speed*0.01, 1.0);
-        aeroForce.y += gravity * glide; // 对抗部分重力
-
-        // === 不规则漂移: stall-glide-stall循环 ===
-        // 真实落叶: 加速→失速→滑翔→再加速, 周期约2-4秒
-        float stallPhase = sin(uWindParams.z * (1.0 + seedA*0.5) + seed*5.0);
-        float stallFactor = 0.5 + 0.5 * stallPhase; // 0~1
-        // 失速时: 大幅横向漂移(用fbm噪声方向)
-        vec3 stallDir = vec3(
-            fbm3(pos*0.02 + noiseOffset + uWindParams.z*0.3),
-            fbm3(pos*0.02 + noiseOffset + uWindParams.z*0.3 + 30.0),
-            fbm3(pos*0.02 + noiseOffset + uWindParams.z*0.3 + 60.0)
-        );
-        aeroForce += stallDir * stallFactor * speed * turbFactor * 5.0 * massInv;
-        // 滑翔时: 小幅修正(回到稳定)
-        aeroForce -= stallDir * (1.0-stallFactor) * speed * 0.5;
-
-        // === 湍流推力: 每粒子独立噪声 ===
-        vec3 np = pos*0.04 + noiseOffset + uWindParams.z;
-        vec3 dn = vec3(fbm3(np), fbm3(np+50.0), fbm3(np+100.0));
-        aeroForce += dn * speed * turbFactor * 4.0 * massInv;
-
-        // === 气动扭矩: 形状决定旋转模式 ===
-        float sf = min(speed*0.3, 3.0);
-        if(type<=1u && aspect < 0.3){
-            // === 细长叶(柳/竹): 偏航摆动为主, 像钟摆/旗帜 ===
-            // 偏航: 垂直于下落方向的左右摆动
-            float yawDrive = sin(uWindParams.z * flutterFreq + seed*10.0) * 3.0;
-            float yawNoise = perlin3D(vec3(seed*0.1, uWindParams.z*0.8, pos.y*0.005) + noiseOffset*0.01);
-            aeroTorqueYaw = yawDrive + yawNoise * turbFactor * 4.0;
-            // 微弱pitch(不翻滚, 只是微微俯仰)
-            aeroTorquePitch = cosP * sf * 0.2 + sin(uWindParams.z*flutterFreq*0.5+seed)*0.3;
-            // 几乎不roll
-            aeroTorqueRoll = perlin3D(vec3(seed*0.3, uWindParams.z*0.2, pos.x*0.01))*0.3;
-        } else if(type<=1u && aspect > 0.8){
-            // === 宽叶(枫/银杏): 端对端翻滚+螺旋 ===
-            // 宽叶fall like coins: pitch翻滚 + yaw自旋 = 螺旋下降
-            float tumble = perlin3D(vec3(seed*0.1, uWindParams.z*0.5, pos.y*0.01) + noiseOffset*0.01);
-            aeroTorquePitch = (gravity*0.4 - cosP*sf*0.6) + tumble*turbFactor*4.0;
-            aeroTorqueYaw = sin(uWindParams.z*2.0 + seed*8.0) * 2.0; // 自旋
-            aeroTorqueRoll = perlin3D(vec3(seed*0.2, uWindParams.z*0.3, pos.x*0.01) + noiseOffset*0.02) * sf * 1.0;
-            // 颤振
-            aeroTorquePitch += sin(uWindParams.z*flutterFreq+seed*10.0)*0.4;
-        } else {
-            // === 中等叶/花瓣/其他: 混合运动 ===
-            float pn = perlin3D(vec3(seed*0.1, uWindParams.z*0.5, pos.y*0.01) + noiseOffset*0.01);
-            aeroTorquePitch = (gravity*0.3 - cosP*sf*0.5) + pn*turbFactor*3.0;
-            float rn = perlin3D(vec3(seed*0.2, uWindParams.z*0.3, pos.x*0.01) + noiseOffset*0.02);
-            aeroTorqueRoll = rn * sf * 1.0;
-            aeroTorqueYaw = sin(uWindParams.z*flutterFreq*0.6 + seed*12.0) * 1.5;
-            aeroTorquePitch += sin(uWindParams.z*flutterFreq+seed*10.0)*0.4;
-        }
-    }
-
-    // === 风场(3D Perlin) + 每粒子独立噪声 ===
-    vec3 wp = pos*uWindParams.x + vec3(0, uWindParams.z*uWindParams.y, 0) + noiseOffset*0.1;
+    // --- 2. 风场(3D Perlin) ---
+    vec3 wp = pos*uWindParams.x + vec3(0, time*uWindParams.y, 0) + noiseOffset*0.1;
     vec3 wn = vec3(perlin3D(wp), perlin3D(wp+vec3(100)), perlin3D(wp+vec3(200)));
     vec3 windForce = (uWindBase.xyz*100.0 + wn*uWindBase.w*50.0*turbFactor) * windFactor;
-
-    // === 合力 ===
-    vec3 accel=vec3(0);
-    accel.y -= gravity;
     accel += windForce * massInv;
-    accel += aeroForce;
-    accel -= velDir * dragCoeff * speed;
-    vec3 turbPos = pos*0.03 + noiseOffset + uWindParams.z;
-    vec3 turb = vec3(perlin3D(turbPos), perlin3D(turbPos+30.0), perlin3D(turbPos+60.0)) * turbFactor;
-    accel += turb * massInv;
 
-    // 积分
-    vel += accel*dt; pos += vel*dt;
+    // --- 3. 多尺度湍流飘移 (v4: 大幅增强, 加入阵风和多层频率) ---
+    // 三层频率叠加:
+    //   低频: 阵风事件(2-5s周期), 改变整体飘移方向 → 大幅S形轨迹
+    //   中频: 可见飘动(0.5-1s周期), 产生曲线飘落路径
+    //   高频: 细微抖动(0.1-0.2s周期), 翅膀般颤动
+    float turbUI = max(uWindBase.w, 0.2);
+    
+    // 低频: 阵风方向变化 (每粒子不同相位)
+    vec3 gustDir = vec3(
+        perlin3D(vec3(seed*0.1, time*0.3, 0.0) + noiseOffset*0.01),
+        perlin3D(vec3(seed*0.1, time*0.3, 50.0) + noiseOffset*0.01) * 0.2,
+        perlin3D(vec3(seed*0.1, time*0.3, 100.0) + noiseOffset*0.01) * 0.5
+    );
+    
+    // 中频: 可见飘移
+    vec3 dp = pos*0.015 + noiseOffset + vec3(time*2.5, -time*1.5, time*1.2);
+    vec3 driftForce = vec3(
+        fbm3(dp),
+        fbm3(dp + vec3(17.3, 0, 0)),
+        fbm3(dp + vec3(0, 0, 43.7)) * 0.4
+    );
+    
+    // 高频: 细微颤动 (仅轻粒子)
+    vec3 dp2 = pos*0.05 + noiseOffset*2.0 + vec3(time*12.0, -time*8.0, time*6.0);
+    vec3 jitter = vec3(
+        perlin3D(dp2),
+        perlin3D(dp2 + vec3(5.0, 0, 0)),
+        perlin3D(dp2 + vec3(0, 0, 13.0))
+    );
+    
+    // 合并三层: 低频0.6 + 中频1.0 + 高频0.3
+    vec3 totalDrift = gustDir * 0.6 + driftForce + jitter * 0.3;
+    
+    // 飘移强度: 对轻粒子大幅增强(下落速度的80-150%), 屏幕尺度补偿
+    float driftMag = abs(gravity) * 1.2 * max(turbFactor, 0.3) * turbUI * massInv * screenScale;
+    if(abs(gravity) < 1.0) driftMag = 150.0 * turbFactor * turbUI * massInv * screenScale;
+    totalDrift.y *= 0.2; // 飘移主要是横向+Z深度
+    accel += totalDrift * driftMag;
+
+    // --- 4. 朝向相关阻力 (v3核心改进!) ---
+    // 对扁平粒子: pitch≈0(平展) → 迎风面积最大 → 高阻力 → 慢速下落
+    //             pitch≈π/2(竖立) → 迎风面积最小 → 低阻力 → 快速下落
+    // 这个振荡产生落叶特有的"快-慢-快-慢"间歇性下落模式
+    float dragK;
+    if(isFlat) {
+        float projArea = abs(cos(pitch)); // 投影面积: 1=平展, 0=竖立
+        // drag倍率: 平展=1.0, 竖立=0.12 → 终端速度比≈3:1
+        float dragMul = mix(1.0, 0.12, 1.0 - projArea*projArea);
+        dragK = drag * dragMul;
+    } else {
+        dragK = drag;
+    }
+    accel -= velDir * dragK * speed * speed;
+
+    // --- 5. 翻滚升力 (v4: 大幅增强!) ---
+    // 翻转的叶片产生侧向气动力 → 滑翔/蛇形轨迹效果
+    if(isFlat && speed > 5.0) {
+        float liftC = sin(pitch) * cos(pitch) * 2.0; // [-1,1], 45°时最大
+        vec2 perp = vec2(-velDir.y, velDir.x);
+        // 升力系数从0.15提高到0.5, 轻粒子升力更显著
+        float liftMag = speed * abs(liftC) * massInv * 0.5 * screenScale;
+        liftMag *= (0.5 + min(abs(pitchVel) * 0.1, 1.0));
+        accel.x += perp.x * liftMag * sign(liftC);
+        accel.y += perp.y * liftMag * sign(liftC);
+    }
+
+    // === 积分 ===
+    vel += accel*dt;
+    // 速度上限(防止异常)
+    float maxSpeed = 2000.0;
+    if(dot(vel,vel) > maxSpeed*maxSpeed) vel = normalize(vel)*maxSpeed;
+    pos += vel*dt;
 
     // 视图跟随
     pos.xy += uFrameParams.zw;
 
-    // === 旋转积分: 3轴完整旋转 ===
-    float pitchDamp = isFlat ? mix(0.88, 0.96, seedB) : 0.5;
-    pitchVel += aeroTorquePitch*dt; pitchVel *= pitchDamp;
-    pitch += pitchVel*dt; pitch = mod(pitch+3.14159265, 6.2831853)-3.14159265;
+    // ================================================================
+    // 旋转力矩 (v4: 大幅增强随机性和混乱度)
+    // 加入随机方向突变: 每粒子不同频率+相位的噪声力矩
+    // 目标: 每片叶子/花瓣都有独特的翻滚节奏, 时快时慢, 方向随机变化
+    // ================================================================
+    float flutterFreq = 2.0 + seedA * 3.0 + seedB * 2.0;
+    float dynamicPress = speed * speed * 0.0002;
+    float pitchNoise = perlin3D(vec3(seed*0.1, time*0.8, pos.y*0.008) + noiseOffset*0.01);
+    // 随机扰动: 周期性力矩突变 (模拟阵风冲击)
+    float gustImpulse = perlin3D(vec3(seed*0.05, time*0.5, seed*0.3) + noiseOffset*0.02);
 
-    float rollDamp = mix(0.92, 0.97, seedC);
-    rollVel += aeroTorqueRoll*dt; rollVel *= rollDamp; roll += rollVel*dt;
+    float aeroTorquePitch = 0.0;
+    float aeroTorqueRoll = 0.0;
+    float aeroTorqueYaw = 0.0;
 
-    // Yaw旋转 (独立积分, 投影到billboard的roll上)
-    float yawDamp = mix(0.90, 0.96, seedA);
-    yawVel += aeroTorqueYaw*dt; yawVel *= yawDamp;
-    roll += yawVel*dt * 0.3;  // yaw投影到billboard的roll上 (不修改rollVel, 避免耦合)
+    if(type<=1u) {
+        // === 叶子/花瓣: 翻滚(tumbling) + 随机突变 ===
+        float rotDir = pitchVel >= 0.0 ? 1.0 : -1.0;
+        if(abs(pitchVel) < 0.1) rotDir = (sin(seed*10.0) >= 0.0) ? 1.0 : -1.0;
 
-    life-=dt;
-    if(pos.y<uGround.x){
-        pos.y=uGround.x;
-        if(uGround.y>0.0){vel.y=-vel.y*uGround.y;vel.x*=0.6;vel.z*=0.6;pitchVel*=0.3;rollVel*=0.3;}
-        else vel=vec3(0);
-        life-=dt*3.0;
+        if(aspect < 0.3) {
+            // 细长叶(柳/竹): 钟摆式yaw摆动, 像旗帜飘动
+            aeroTorqueYaw = sin(time * flutterFreq + seed*10.0) * 40.0
+                          + pitchNoise * turbFactor * 30.0
+                          + gustImpulse * 25.0;
+            aeroTorquePitch = sin(time * flutterFreq * 0.7 + seed*5.0) * 15.0
+                            + rotDir * dynamicPress * massInv * 0.3;
+            aeroTorqueRoll = perlin3D(vec3(seed*0.3, time*0.5, pos.x*0.01)) * 12.0;
+        } else {
+            // 宽叶/中等叶: autorotation翻滚 + 阵风扰动
+            aeroTorquePitch = rotDir * dynamicPress * massInv * 0.4
+                            + sin(time * flutterFreq + seed*8.0) * 35.0
+                            + pitchNoise * turbFactor * 25.0
+                            + gustImpulse * 30.0; // 阵风冲击: 随机改变翻滚速度
+            // yaw自旋 + 阵风
+            aeroTorqueYaw = sin(time * 1.5 + seed*8.0) * 12.0
+                          + gustImpulse * 8.0;
+            aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.4, pos.x*0.01)) * 12.0;
+        }
+    } else if(type==2u) {
+        // 蒲公英: 极轻, 缓慢摇摆 + 阵风
+        aeroTorquePitch = pitchNoise * turbFactor * 15.0 + sin(time*1.5+seed*5.0)*10.0
+                        + gustImpulse * 12.0;
+        aeroTorqueYaw = sin(time + seed*15.0) * 10.0 + gustImpulse * 8.0;
+        aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.3, pos.x*0.01)) * 8.0;
+    } else if(type==3u) {
+        // 纸片: 翻滚最明显 + 随机突变
+        float rotDir = pitchVel >= 0.0 ? 1.0 : -1.0;
+        if(abs(pitchVel) < 0.1) rotDir = (sin(seed*10.0) >= 0.0) ? 1.0 : -1.0;
+        aeroTorquePitch = rotDir * dynamicPress * massInv * 0.5
+                        + sin(time * flutterFreq * 1.5 + seed*8.0) * 45.0
+                        + gustImpulse * 35.0;
+        aeroTorqueYaw = sin(time * 2.0 + seed*8.0) * 8.0;
+    } else if(isFlat) {
+        // 雪/其他扁平粒子: 随机旋转 + 阵风
+        aeroTorquePitch = pitchNoise * turbFactor * 12.0 + gustImpulse * 15.0;
+        aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.3, pos.x*0.01)) * 8.0;
+        aeroTorqueYaw = sin(time * 0.8 + seed*15.0) * 8.0;
     }
 
-    // === 背景像素边界碰撞检测 (亮度梯度Sobel边缘分析) ===
-    // 机制: 类似像素分析识别线框 — 不检测alpha, 而是通过亮度梯度检测图像边界
-    // 屏幕平面碰撞只造成阻顿: XY方向减速+向Z方向推开
-    // 粒子是3D的, 障碍物是2D的, 所以粒子可以通过Z轴绕过
-    if(uCollision2.w>0.5) {
+    // 旋转积分
+    float pitchDamp = isFlat ? mix(0.86, 0.94, seedB) : 0.5;
+    pitchVel += aeroTorquePitch*dt; pitchVel *= pitchDamp;
+    // 限制最大角速度
+    pitchVel = clamp(pitchVel, -20.0, 20.0);
+    pitch += pitchVel*dt; pitch = mod(pitch+3.14159265, 6.2831853)-3.14159265;
+
+    float rollDamp = mix(0.90, 0.96, seedC);
+    rollVel += aeroTorqueRoll*dt; rollVel *= rollDamp; roll += rollVel*dt;
+
+    float yawDamp = mix(0.88, 0.95, seedA);
+    yawVel += aeroTorqueYaw*dt; yawVel *= yawDamp;
+    roll += yawVel*dt * 0.3; // yaw投影到billboard的roll上
+
+    // === 寿命 ===
+    life -= dt;
+
+    // === 地面碰撞 ===
+    if(pos.y < uGround.x) {
+        pos.y = uGround.x;
+        if(isLight) {
+            // 轻粒子(叶/花瓣/蒲公英/雪): 柔和着陆, 不弹跳
+            vel = vec3(vel.x*0.05, 0.0, vel.z*0.05);
+            pitchVel *= 0.1; rollVel *= 0.1;
+            life -= dt * 4.0; // 快速消亡
+        } else {
+            float groundBounce = uGround.y;
+            if(groundBounce > 0.0) {
+                vel.y = -vel.y * groundBounce; vel.x *= 0.6; vel.z *= 0.6;
+                pitchVel *= 0.3; rollVel *= 0.3;
+            } else {
+                vel = vec3(0);
+            }
+            life -= dt * 3.0;
+        }
+    }
+
+    // === 近地面减速带 (轻粒子柔和接近地面) ===
+    if(isLight && pos.y < uGround.x + 40.0 && pos.y > uGround.x) {
+        float proximity = 1.0 - (pos.y - uGround.x) / 40.0;
+        vel *= mix(1.0, 0.3, proximity);
+        pitchVel *= mix(1.0, 0.2, proximity);
+    }
+
+    // === 背景像素边界碰撞检测 ===
+    if(uCollision2.w > 0.5) {
         vec2 screenUV = (pos.xy / vec2(uCollision.w, uCollision2.x)) + 0.5;
         screenUV.y = 1.0 - screenUV.y;
         if(screenUV.x>=0.0 && screenUV.x<=1.0 && screenUV.y>=0.0 && screenUV.y<=1.0) {
-            // 采样亮度 (RGBA→Luminance, ITU-R BT.601)
             vec2 eps = 1.0 / vec2(uCollision.w, uCollision2.x);
             vec4 c0 = texture(uCollisionTex, screenUV);
             float lum0 = dot(c0.rgb, vec3(0.299, 0.587, 0.114)) * c0.a;
-            // 亮度 > 阈值 = 像素被占据 (有图像内容)
             if(lum0 > uCollision.x) {
-                // Sobel梯度: 3x3采样计算亮度梯度方向
                 vec4 cR = texture(uCollisionTex, screenUV + vec2(eps.x, 0.0));
                 vec4 cL = texture(uCollisionTex, screenUV - vec2(eps.x, 0.0));
                 vec4 cU = texture(uCollisionTex, screenUV + vec2(0.0, eps.y));
@@ -240,59 +314,45 @@ void main(){
                 float lumL = dot(cL.rgb, vec3(0.299,0.587,0.114)) * cL.a;
                 float lumU = dot(cU.rgb, vec3(0.299,0.587,0.114)) * cU.a;
                 float lumD = dot(cD.rgb, vec3(0.299,0.587,0.114)) * cD.a;
-                // 梯度向量 (指向亮度增加方向)
                 vec2 grad = vec2(lumR - lumL, lumU - lumD);
                 float glen = length(grad);
                 if(glen > 0.005) {
-                    // 法线 = 梯度反方向 (指向空白区域)
                     vec2 normal2d = -grad / glen;
                     float vdotn2d = dot(vel.xy, normal2d);
                     if(vdotn2d < 0.0) {
-                        // XY方向: 部分反弹(阻顿, 非完全停止)
                         vel.xy -= (0.5+uCollision.y*0.5) * vdotn2d * normal2d;
-                        // 切向摩擦
                         vec2 tangent2d = vel.xy - dot(vel.xy, normal2d)*normal2d;
                         vel.xy -= tangent2d * (1.0-uCollision.z) * 0.5;
-                        // Z方向: 轻柔推离屏幕平面 (粒子3D绕过2D障碍)
-                        // 不用常量+5.0, 改为纯比例推力 + Z阻尼, 避免累积导致粒子飞出Z边界
                         vel.z += abs(vdotn2d) * 0.15;
-                        vel.z = clamp(vel.z, -150.0, 150.0); // Z速度上限
+                        vel.z = clamp(vel.z, -150.0, 150.0);
                     }
-                    // 沿法线推离边界 (微调, 避免振荡)
                     pos.xy += normal2d * 0.8;
                 }
             }
         }
     }
 
-    // === 窗口边界碰撞 (CPU GetWindowRect获取, 阻顿非停止) ===
-    // 窗口边缘是2D障碍, 粒子3D可绕过 → 只阻顿, 不停止
+    // === 窗口边界碰撞 ===
     {
         vec2 halfScreen = vec2(uCollision.w, uCollision2.x) * 0.5;
-        // 左边界
         if(pos.x < -halfScreen.x && vel.x < 0.0) {
-            vel.x = -vel.x * (0.3 + uCollision.y * 0.3); // 弱反弹
-            vel.z += abs(vel.x) * 0.1; // 轻柔Z推开
-            vel.z = clamp(vel.z, -150.0, 150.0);
+            vel.x = -vel.x * (0.3 + uCollision.y * 0.3);
+            vel.z += abs(vel.x) * 0.1; vel.z = clamp(vel.z, -150.0, 150.0);
             pos.x = -halfScreen.x;
         }
-        // 右边界
         if(pos.x > halfScreen.x && vel.x > 0.0) {
             vel.x = -vel.x * (0.3 + uCollision.y * 0.3);
-            vel.z += abs(vel.x) * 0.1;
-            vel.z = clamp(vel.z, -150.0, 150.0);
+            vel.z += abs(vel.x) * 0.1; vel.z = clamp(vel.z, -150.0, 150.0);
             pos.x = halfScreen.x;
         }
-        // 上边界
         if(pos.y > halfScreen.y && vel.y > 0.0) {
             vel.y = -vel.y * (0.3 + uCollision.y * 0.3);
-            vel.z += abs(vel.y) * 0.1;
-            vel.z = clamp(vel.z, -150.0, 150.0);
+            vel.z += abs(vel.y) * 0.1; vel.z = clamp(vel.z, -150.0, 150.0);
             pos.y = halfScreen.y;
         }
-        // 注: 下边界=地面碰撞(uGround), 可完全反弹/停止
     }
 
+    // === 回收死亡/越界粒子 ===
     bool oob=pos.x<uBoundsMin.x||pos.x>uBoundsMax.x||pos.y<uBoundsMin.y||pos.y>uBoundsMax.y||pos.z<uBoundsMin.z||pos.z>uBoundsMax.z;
     if(life<=0.0||oob){
         uint slot=atomicAdd(freeCount,1);
@@ -315,7 +375,7 @@ layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
 layout(std430,binding=2) buffer Counters{uint freeCount;uint aliveCount;};
 struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone;};
-layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uPad0,uPad1;};
+layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uPad1;};
 layout(std430,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
 uint rngState;
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
@@ -324,6 +384,12 @@ void main(){
     uint ei=gl_GlobalInvocationID.x; uint acc=0; int em=-1; uint li=0;
     for(uint i=0;i<uEmitterCount;i++){uint c=uint(emitters[i].emitParams.x);if(ei<acc+c){em=int(i);li=ei-acc;break;}acc+=c;}
     if(em<0)return;
+    // === 活跃上限检查: 超过aliveLimit不发射 ===
+    // uAliveLimit=0表示不限制(使用全部maxParticles)
+    if(uAliveLimit>0u){
+        uint aliveNow=uMaxParticles-atomicAdd(freeCount,0u); // 非修改性原子读
+        if(aliveNow>=uAliveLimit)return;
+    }
     // 从空闲栈pop: 原子递减freeCount, 取栈顶索引
     // freeCount=空闲粒子数, freeIndices[0..freeCount-1]=可用索引
     uint prevFree=atomicAdd(freeCount,0xFFFFFFFFu); // 原子递减

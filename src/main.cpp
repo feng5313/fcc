@@ -151,7 +151,7 @@ int main(int argc, char **argv) {
   }
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);
-  initTestRunner(testAll, autoTest, shotMode);
+  initTestRunner(autoTest);
 
   // 启用调试日志
   if (debugMode || autoTest || testAll)

@@ -233,6 +233,14 @@ public:
     // 仅渲染(不执行update/physics/emit)
     void renderOnly(uint32_t textureAtlas);
 
+    // 获取particleSSBO句柄 (供test_runner直接读回粒子数据)
+    uint32_t getParticleSSBO() const;
+
+    // 读取第一个存活粒子的数据 (供test_runner使用)
+    // out: 20 floats (posSize, velLife, rotation, angVel, typeColor)
+    // 返回粒子索引, -1=没有存活粒子
+    int readFirstAliveParticle(float out[20], int maxSearch = 0) const;
+
     // 是否已初始化
     bool isReady() const { return initialized_; }
 
