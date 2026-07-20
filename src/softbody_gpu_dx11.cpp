@@ -382,23 +382,19 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float dist = sqrt(dx*dx + dy*dy);
     if (dist < 1e-10) return;
 
-    // 混合模式单向约束: z=0(全图布料,bf<0)永远不被z≠0(布料,bf>0)通过PBD带动
-    // 但z≠0可以被z=0带动(拖全图布料→带动布料)
-    // 注意: 固定粒子(invMass=0, bf=0)不参与单向逻辑 — 它是锚点/边缘,
-    //       不应导致另一端权重被清零(否则约束完全失效→布料无约束乱晃)
+    // 混合模式单向约束: bf<0(全图布料)不被bf>0(曲线柔体)通过PBD带动
+    // 但bf>0可以被bf<0带动(拖全图布料→带动布料)
+    // 锚点粒子(bf=0,invMass=0)不参与单向逻辑: 布料-锚点约束应正常工作
     float wa = pa.w;
     float wb = pb.w;
     int mode = (int)(p3.x + 0.5);
-    if (mode == 2) {
+    bool aFixed = (pa.w <= 0.0);
+    bool bFixed = (pb.w <= 0.0);
+    if (mode == 2 && !aFixed && !bFixed) {
         bool aIsCloth = (pa.z < 0.0);
         bool bIsCloth = (pb.z < 0.0);
-        bool aFixed = (pa.w <= 0.0);
-        bool bFixed = (pb.w <= 0.0);
-        // 仅当两端都不是固定粒子时才应用单向逻辑
-        if (!aFixed && !bFixed) {
-            if (aIsCloth && !bIsCloth) wa = 0.0;      // 全图布料不被曲线柔体带动
-            else if (bIsCloth && !aIsCloth) wb = 0.0;  // 全图布料不被曲线柔体带动
-        }
+        if (aIsCloth && !bIsCloth) wa = 0.0;      // 全图布料不被布料带动
+        else if (bIsCloth && !aIsCloth) wb = 0.0;  // 全图布料不被布料带动
     }
     float wSumDir = wa + wb;
     if (wSumDir < 1e-10) return;
@@ -412,8 +408,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
     } else if (mode == 2) {
         bool aIsCloth = (pa.z < 0.0);
         bool bIsCloth = (pb.z < 0.0);
-        if (aIsCloth && bIsCloth) maxStretch = g_maxStretchCloth;
-        else if (aIsCloth || bIsCloth) maxStretch = min(g_maxStretchSB, g_maxStretchCloth);
+        // bf=0(锚点/固定)的粒子按布料处理
+        bool aIsNonCloth = (pa.z >= 0.0) && (pa.w > 0.0);  // 曲线粒子(非固定, 非布料)
+        bool bIsNonCloth = (pb.z >= 0.0) && (pb.w > 0.0);
+        if (!aIsNonCloth && !bIsNonCloth) maxStretch = g_maxStretchCloth;
+        else if (aIsNonCloth || bIsNonCloth) maxStretch = min(g_maxStretchSB, g_maxStretchCloth);
     }
 
     // 拉伸超过上限时硬性钳制(而非断开约束)
@@ -428,13 +427,14 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
 
     // PBD刚度: 混合模式下根据粒子类型选择kcorr
+    // 曲线粒子(bf>0, invMass>0)用曲线刚度; 其他(布料bf<0, 锚点bf=0)用布料刚度
     float kEff = g_kcorr;
     if (mode == 2) {
-        bool aIsCloth2 = (pa.z < 0.0);
-        bool bIsCloth2 = (pb.z < 0.0);
-        if (!aIsCloth2 && !bIsCloth2) kEff = g_kcorrCurve;
-        else if (aIsCloth2 && bIsCloth2) kEff = g_kcorr;
-        else kEff = (g_kcorr + g_kcorrCurve) * 0.25; // 跨类型: 减弱能量传递, 防止布料振荡注入曲线共振
+        bool aIsNonCloth2 = (pa.z >= 0.0) && (pa.w > 0.0);  // 曲线粒子
+        bool bIsNonCloth2 = (pb.z >= 0.0) && (pb.w > 0.0);  // 曲线粒子
+        if (aIsNonCloth2 && bIsNonCloth2) kEff = g_kcorrCurve;
+        else if (!aIsNonCloth2 && !bIsNonCloth2) kEff = g_kcorr;
+        else kEff = (g_kcorr + g_kcorrCurve) * 0.25; // 跨类型: 减弱能量传递
     }
 
     // 3D PBD correction: 用3D restLength, 但只修正XY (z不积分)
