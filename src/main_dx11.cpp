@@ -859,6 +859,9 @@ int main(int argc, char **argv) {
         g_viewer.needsUpdate = true;
       }
 
+      // 更新窗口交互区域(必须在processWin32Input之前,确保WindowFromPoint查询时区域已更新)
+      updateWindowHitRegion();
+
       if (!autoTest)
         processWin32Input(curTime);
       runAutoTest(curTime);
@@ -1039,9 +1042,6 @@ int main(int argc, char **argv) {
         // 热重载后更新固定步长
         physicsFixedDt = 1.0 / g_config.physicsFps;
       }
-
-      // 更新窗口交互区域（控制鼠标穿透，通过WM_NCHITTEST实现）
-      updateWindowHitRegion();
 
       // ---- DX11 渲染 ----
       dx11BeginFrame();

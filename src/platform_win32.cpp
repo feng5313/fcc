@@ -287,44 +287,21 @@ void updateWindowHitRegion() {
         }
     }
 
-    // === 鼠标透传: WM_NCHITTEST + WS_EX_TRANSPARENT 双重机制 ===
+    // === 鼠标透传: 纯 WM_NCHITTEST 机制 ===
     // WM_NCHITTEST: per-event 精确判断, 区域内HTCLIENT / 区域外HTTRANSPARENT
-    //   注意: HTTRANSPARENT 对 TOPMOST 窗口可能不穿透到桌面(只在 TOPMOST 层查找)
-    // WS_EX_TRANSPARENT: 窗口级透传, 弥补 HTTRANSPARENT 对 TOPMOST 的不足
-    //   动态切换: 鼠标在交互区域内→移除(可接收事件), 外→添加(穿透)
-    //   使用 WM_MOUSEMOVE 缓存的位置(s_lastMouseMove), 避免GetCursorPos竞态
+    // WS_EX_NOREDIRECTIONBITMAP + WM_NCHITTEST HTTRANSPARENT → 系统将事件传给下层窗口(桌面)
+    // 永不使用 WS_EX_TRANSPARENT (会导致窗口对鼠标完全不可见, 连WM_NCHITTEST都不调用)
+    // 永不使用 SetWindowRgn (会裁剪 DComp 渲染)
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
     s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
     DeleteObject(rgn);
 
-    // WS_EX_TRANSPARENT 动态切换
-    // 关键: WS_EX_TRANSPARENT启用时窗口收不到任何鼠标事件(包括WM_MOUSEMOVE)!
-    // 所以必须用GetCursorPos(而非WM_MOUSEMOVE缓存)来判断鼠标位置
-    // 并且: 面板/设置打开时永远不启用WS_EX_TRANSPARENT(否则面板按钮失效)
+    // 确保 WS_EX_TRANSPARENT 始终未设置
     {
-        bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
-                           isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
-        // 粒子面板打开时不启用透明
-        bool panelOpen = (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen());
-        
-        bool inInteractive = false;
-        if (s_interactiveRgn) {
-            POINT curPt;
-            GetCursorPos(&curPt);
-            ScreenToClient(g_hwnd, &curPt);
-            inInteractive = PtInRegion(s_interactiveRgn, curPt.x, curPt.y) != 0;
-        }
-        // wantReceive: 鼠标在交互区域内, 或有强制接收的情况, 或面板打开
-        bool wantReceive = inInteractive || forceClient || panelOpen;
-
         LONG_PTR exStyle = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
-        bool currentlyTransparent = (exStyle & WS_EX_TRANSPARENT) != 0;
-
-        if (wantReceive && currentlyTransparent) {
+        if (exStyle & WS_EX_TRANSPARENT) {
             SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
-        } else if (!wantReceive && !currentlyTransparent) {
-            SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT);
         }
     }
 }
