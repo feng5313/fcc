@@ -298,17 +298,25 @@ void updateWindowHitRegion() {
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
     DeleteObject(rgn);
 
-    // WS_EX_TRANSPARENT 动态切换 (使用 WM_MOUSEMOVE 位置, 非GetCursorPos)
+    // WS_EX_TRANSPARENT 动态切换
+    // 关键: WS_EX_TRANSPARENT启用时窗口收不到任何鼠标事件(包括WM_MOUSEMOVE)!
+    // 所以必须用GetCursorPos(而非WM_MOUSEMOVE缓存)来判断鼠标位置
+    // 并且: 面板/设置打开时永远不启用WS_EX_TRANSPARENT(否则面板按钮失效)
     {
         bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
                            isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
+        // 粒子面板打开时不启用透明
+        bool panelOpen = (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen());
+        
         bool inInteractive = false;
-        if (s_hasMousePos && s_interactiveRgn) {
-            POINT clientPt = s_lastMouseMove;
-            ScreenToClient(g_hwnd, &clientPt);
-            inInteractive = PtInRegion(s_interactiveRgn, clientPt.x, clientPt.y) != 0;
+        if (s_interactiveRgn) {
+            POINT curPt;
+            GetCursorPos(&curPt);
+            ScreenToClient(g_hwnd, &curPt);
+            inInteractive = PtInRegion(s_interactiveRgn, curPt.x, curPt.y) != 0;
         }
-        bool wantReceive = inInteractive || forceClient;
+        // wantReceive: 鼠标在交互区域内, 或有强制接收的情况, 或面板打开
+        bool wantReceive = inInteractive || forceClient || panelOpen;
 
         LONG_PTR exStyle = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
         bool currentlyTransparent = (exStyle & WS_EX_TRANSPARENT) != 0;
