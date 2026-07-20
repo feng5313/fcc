@@ -122,11 +122,16 @@ void ParticleTextureManager::generateAll() {
     // 纸6: 粉色旧纸 (信纸)
     { ptex::PaperParams p; p.width=128; p.height=128; p.seed=6; p.hue=340; p.saturation=0.1f; p.lightness=0.8f;
       p.fiberDensity=25; textures[TEX_PAPER6]=ptex::generatePaper(p); }
-    // 3. 火焰
+    // 3. 火焰 — 加大尺寸+提升alpha
     {
         ptex::FireParams p;
-        p.width = 128; p.height = 128;
+        p.width = 128; p.height = 256;
         textures[TEX_FIRE] = ptex::generateFire(p);
+        // 提升火焰alpha到255
+        for (size_t i = 0; i < textures[TEX_FIRE].data.size(); i += 4) {
+            uint8_t& a = textures[TEX_FIRE].data[i+3];
+            a = (uint8_t)std::min(255, (int)(a * 1.4f + 40));
+        }
     }
     // 4. 雪花
     {
@@ -135,58 +140,60 @@ void ParticleTextureManager::generateAll() {
         p.thickness = 1.5f;
         textures[TEX_SNOWFLAKE] = ptex::generateSnowflake(p);
     }
-    // 5. 蒲公英 (小圆球+毛绒)
+    // 5. 蒲公英 — 加大到128x128, 提升alpha
     {
         ptex::Texture t;
-        t.width = 64; t.height = 64;
-        t.data.resize(64 * 64 * 4, 0);
-        // 简单圆球 + 周围辐射线
-        float cx = 32, cy = 32;
-        for (int y = 0; y < 64; y++) {
-            for (int x = 0; x < 64; x++) {
+        t.width = 128; t.height = 128;
+        t.data.resize(128 * 128 * 4, 0);
+        float cx = 64, cy = 64;
+        for (int y = 0; y < 128; y++) {
+            for (int x = 0; x < 128; x++) {
                 float dx = x - cx, dy = y - cy;
                 float r = sqrtf(dx*dx + dy*dy);
-                // 中心球
-                float core = clamp01(1.0f - r / 6.0f) * 0.8f;
-                // 辐射线
+                // 中心球 (大)
+                float core = clamp01(1.0f - r / 12.0f);
+                // 辐射线 (蒲公英种子的毛绒)
                 float angle = atan2f(dy, dx);
                 float ray = 0;
-                for (int i = 0; i < 12; i++) {
-                    float a = i * 3.14159f / 6.0f;
+                for (int i = 0; i < 16; i++) {
+                    float a = i * 3.14159f / 8.0f;
                     float da = fabsf(angle - a);
                     da = fminf(da, 2*3.14159f - da);
-                    if (da < 0.1f && r > 5 && r < 28) {
-                        ray += (1.0f - r / 28.0f) * (1.0f - da / 0.1f);
+                    if (da < 0.12f && r > 10 && r < 56) {
+                        ray += (1.0f - r / 56.0f) * (1.0f - da / 0.12f);
                     }
                 }
-                float alpha = std::max(core, clamp01(ray) * 0.5f);
-                uint8_t* px = &t.data[(y * 64 + x) * 4];
-                px[0] = (uint8_t)(240 * alpha);
-                px[1] = (uint8_t)(240 * alpha);
-                px[2] = (uint8_t)(200 * alpha);
+                // 柔光扩散
+                float halo = clamp01(1.0f - r / 60.0f) * 0.15f;
+                float alpha = std::max({core, clamp01(ray) * 0.6f, halo});
+                uint8_t* px = &t.data[(y * 128 + x) * 4];
+                px[0] = (uint8_t)(255 * alpha);
+                px[1] = (uint8_t)(255 * alpha);
+                px[2] = (uint8_t)(220 * alpha);
                 px[3] = (uint8_t)(255 * alpha);
             }
         }
         textures[TEX_DANDELION] = t;
     }
-    // 6. 雨滴 (细长椭圆)
+    // 6. 雨滴 — 加宽+提高alpha
     {
         ptex::Texture t;
-        t.width = 16; t.height = 64;
-        t.data.resize(16 * 64 * 4, 0);
+        t.width = 32; t.height = 64;
+        t.data.resize(32 * 64 * 4, 0);
         for (int y = 0; y < 64; y++) {
-            for (int x = 0; x < 16; x++) {
-                float dx = (x - 8) / 4.0f;
+            for (int x = 0; x < 32; x++) {
+                float dx = (x - 16) / 8.0f;
                 float dy = (y - 32) / 28.0f;
                 float r = sqrtf(dx*dx*4.0f + dy*dy);
-                float alpha = clamp01(1.0f - r) * 0.8f;
-                // 顶部尖
+                float alpha = clamp01(1.0f - r);
+                // 顶部渐细
                 if (dy < -0.5f) alpha *= clamp01((dy + 1.0f) * 2.0f);
-                uint8_t* px = &t.data[(y * 16 + x) * 4];
+                alpha = clamp01(alpha * 1.2f);
+                uint8_t* px = &t.data[(y * 32 + x) * 4];
                 px[0] = (uint8_t)(180 * alpha);
-                px[1] = (uint8_t)(200 * alpha);
+                px[1] = (uint8_t)(210 * alpha);
                 px[2] = (uint8_t)(255 * alpha);
-                px[3] = (uint8_t)(200 * alpha);
+                px[3] = (uint8_t)(240 * alpha);
             }
         }
         textures[TEX_RAIN] = t;
@@ -203,47 +210,58 @@ void ParticleTextureManager::generateAll() {
         p.width = 128; p.height = 128;
         textures[TEX_ICE] = ptex::generateIce(p);
     }
-    // 9. 蒸汽
+    // 9. 蒸汽 — 提升alpha和亮度
     {
         ptex::SteamParams p;
         p.width = 128; p.height = 128;
         textures[TEX_STEAM] = ptex::generateSteam(p);
+        // 提升蒸汽alpha — 从maxA=123提升到maxA=255
+        for (size_t i = 0; i < textures[TEX_STEAM].data.size(); i += 4) {
+            uint8_t& a = textures[TEX_STEAM].data[i+3];
+            a = (uint8_t)std::min(255, (int)(a * 2.0f + 60));
+            // 提升RGB亮度
+            textures[TEX_STEAM].data[i] = (uint8_t)std::min(255, (int)(textures[TEX_STEAM].data[i] * 1.3f + 30));
+            textures[TEX_STEAM].data[i+1] = (uint8_t)std::min(255, (int)(textures[TEX_STEAM].data[i+1] * 1.3f + 30));
+            textures[TEX_STEAM].data[i+2] = (uint8_t)std::min(255, (int)(textures[TEX_STEAM].data[i+2] * 1.3f + 30));
+        }
     }
-    // 10. 火星 (小光点 + 辉光)
+    // 10. 火星 — 加大到64x64, 更亮辉光
     {
         ptex::Texture t;
-        t.width = 32; t.height = 32;
-        t.data.resize(32 * 32 * 4, 0);
-        for (int y = 0; y < 32; y++) {
-            for (int x = 0; x < 32; x++) {
-                float dx = x - 16, dy = y - 16;
+        t.width = 64; t.height = 64;
+        t.data.resize(64 * 64 * 4, 0);
+        for (int y = 0; y < 64; y++) {
+            for (int x = 0; x < 64; x++) {
+                float dx = x - 32, dy = y - 32;
                 float r = sqrtf(dx*dx + dy*dy);
-                float core = clamp01(1.0f - r / 3.0f);
-                float glow = clamp01(1.0f - r / 16.0f);
-                glow = powf(glow, 2.0f);
-                float alpha = std::max(core, glow * 0.5f);
-                uint8_t* px = &t.data[(y * 32 + x) * 4];
+                // 明亮核心
+                float core = clamp01(1.0f - r / 5.0f);
+                // 大范围辉光
+                float glow = clamp01(1.0f - r / 30.0f);
+                glow = powf(glow, 1.5f);
+                float alpha = std::max(core, glow * 0.8f);
+                uint8_t* px = &t.data[(y * 64 + x) * 4];
                 px[0] = (uint8_t)(255 * alpha);
-                px[1] = (uint8_t)(200 * alpha);
-                px[2] = (uint8_t)(50 * alpha);
+                px[1] = (uint8_t)(220 * alpha);
+                px[2] = (uint8_t)(80 * alpha);
                 px[3] = (uint8_t)(255 * alpha);
             }
         }
         textures[TEX_SPARK] = t;
     }
-    // 11. 烟雾
+    // 11. 烟雾 — 提升alpha确保可见
     {
         ptex::SteamParams p;
         p.width = 128; p.height = 128;
         p.seed = 99;
         textures[TEX_SMOKE] = ptex::generateSteam(p);
-        // 烟雾: 调暗颜色, alpha保持高以确保可见
+        // 烟雾: 调灰, 但确保alpha足够高
         for (size_t i = 0; i < textures[TEX_SMOKE].data.size(); i += 4) {
-            textures[TEX_SMOKE].data[i]   = (uint8_t)(textures[TEX_SMOKE].data[i]   * 0.25f);
-            textures[TEX_SMOKE].data[i+1] = (uint8_t)(textures[TEX_SMOKE].data[i+1] * 0.25f);
-            textures[TEX_SMOKE].data[i+2] = (uint8_t)(textures[TEX_SMOKE].data[i+2] * 0.25f);
-            // alpha提升到至少60%
-            textures[TEX_SMOKE].data[i+3] = (uint8_t)std::max((int)textures[TEX_SMOKE].data[i+3], (int)(textures[TEX_SMOKE].data[i+3] * 0.4f + 153));
+            textures[TEX_SMOKE].data[i]   = (uint8_t)(textures[TEX_SMOKE].data[i]   * 0.35f);
+            textures[TEX_SMOKE].data[i+1] = (uint8_t)(textures[TEX_SMOKE].data[i+1] * 0.35f);
+            textures[TEX_SMOKE].data[i+2] = (uint8_t)(textures[TEX_SMOKE].data[i+2] * 0.35f);
+            // alpha提升: 原来maxA=206→提升到255
+            textures[TEX_SMOKE].data[i+3] = (uint8_t)std::min(255, (int)(textures[TEX_SMOKE].data[i+3] * 1.3f + 30));
         }
     }
     // 12. 激光
