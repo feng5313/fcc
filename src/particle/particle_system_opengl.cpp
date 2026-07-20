@@ -349,7 +349,7 @@ void ParticleSystem::ensureUBO() {
     if (!envUBO_) {
         glGenBuffers(1, &envUBO_);
         glBindBuffer(GL_UNIFORM_BUFFER, envUBO_);
-        glBufferData(GL_UNIFORM_BUFFER, 128, nullptr, GL_DYNAMIC_DRAW);
+        glBufferData(GL_UNIFORM_BUFFER, 384, nullptr, GL_DYNAMIC_DRAW);
         glBindBuffer(GL_UNIFORM_BUFFER, 0);
     }
     if (!emitUBO_) {
@@ -361,7 +361,7 @@ void ParticleSystem::ensureUBO() {
 }
 
 void ParticleSystem::setAtlasUVs(const float* uvs, int count) {
-    if (count > 16) count = 16;
+    if (count > 64) count = 64;
     memcpy(atlasUVs_, uvs, count * 4 * sizeof(float));
     atlasCount_ = count;
 }
@@ -594,7 +594,7 @@ void ParticleSystem::update(float dt) {
     // ---- Pass 1: 物理步进 ----
     glUseProgram(gpu_->physicsProgram);
 
-    // 环境参数布局 (std140, 8*vec4 = 128 bytes)
+    // 环境参数布局 (std140, 8*vec4 + 16*vec4 = 384 bytes)
     struct EnvUBO {
         float windBase[4];
         float windParams[4];
@@ -604,6 +604,7 @@ void ParticleSystem::update(float dt) {
         float frameParams[4];
         float collision[4];
         float collision2[4];
+        float typePhysics[16*4]; // per type: x=gravity, y=drag, z=windFactor, w=turbFactor
     } envUBO;
 
     envUBO.windBase[0] = env_.windBaseX;
@@ -627,7 +628,8 @@ void ParticleSystem::update(float dt) {
     envUBO.boundsMax[3] = 0;
     envUBO.frameParams[0] = dt;
     envUBO.frameParams[1] = (float)maxParticles_;
-    envUBO.frameParams[2] = envUBO.frameParams[3] = 0;
+    envUBO.frameParams[2] = env_.viewDeltaX; // 视图偏移增量X (图片拖动)
+    envUBO.frameParams[3] = env_.viewDeltaY; // 视图偏移增量Y
     envUBO.collision[0] = 0.05f; // luminance threshold
     envUBO.collision[1] = 0.3f;  // bounce factor
     envUBO.collision[2] = 0.7f;  // friction
@@ -636,6 +638,69 @@ void ParticleSystem::update(float dt) {
     envUBO.collision2[1] = (float)winX_;
     envUBO.collision2[2] = (float)winY_;
     envUBO.collision2[3] = enablePixelCollision_ ? 1.0f : 0.0f;
+
+    // 每类型物理参数 (gravity, drag, windFactor, turbFactor)
+    // gravity正值=下落, 负值=上升(含buoyancy)
+    static const float typePhys[14][4] = {
+        {500.0f,  1.0f, 2.5f, 1.5f},  // Leaf
+        {300.0f,  1.2f, 3.5f, 2.5f},  // Petal
+        {80.0f,   2.0f, 5.0f, 3.0f},  // Dandelion
+        {800.0f,  0.8f, 2.0f, 1.0f},  // Paper
+        {1200.0f, 0.3f, 0.5f, 0.5f},  // Spark
+        {0.0f,    0.5f, 0.3f, 2.0f},  // Firefly
+        {250.0f,  0.6f, 1.5f, 1.2f},  // Snow
+        {3000.0f, 0.05f,0.5f, 0.2f},  // Rain
+        {4000.0f, 0.1f, 0.3f, 0.3f},  // Hail
+        {0.0f,    0.0f, 0.0f, 0.0f},  // Lightning
+        {-800.0f, 0.5f, 1.0f, 2.5f},  // Fire (gravity<0 = 上升)
+        {-300.0f, 0.8f, 1.5f, 2.0f},  // Steam
+        {-150.0f, 0.7f, 2.0f, 1.5f},  // Smoke
+        {1200.0f, 0.3f, 0.5f, 0.5f},  // Firework
+    };
+    // 检查emitter的override参数, 覆盖默认物理参数
+    bool hasOverride[16] = {};
+    float overridePhys[16][4] = {};
+    for (auto& em : emitters_) {
+        if (em.type >= ParticleType::Count) continue;
+        int ti = (int)em.type;
+        if (ti < 0 || ti >= 16) continue;
+        // 第一次遇到该类型: 复制默认值
+        if (!hasOverride[ti]) {
+            if (ti < 14) {
+                overridePhys[ti][0] = typePhys[ti][0];
+                overridePhys[ti][1] = typePhys[ti][1];
+                overridePhys[ti][2] = typePhys[ti][2];
+                overridePhys[ti][3] = typePhys[ti][3];
+            }
+            hasOverride[ti] = true;
+        }
+        // 应用override
+        if (em.gravityOverride >= 0) {
+            overridePhys[ti][0] = em.gravityOverride * 100.0f; // UI使用0-25, 放大到像素空间
+        }
+        if (em.windFactorOverride >= 0) {
+            overridePhys[ti][2] = em.windFactorOverride;
+        }
+    }
+    // 填充到UBO
+    for (int i = 0; i < 16; i++) {
+        if (i < 14 && hasOverride[i]) {
+            envUBO.typePhysics[i*4+0] = overridePhys[i][0];
+            envUBO.typePhysics[i*4+1] = overridePhys[i][1];
+            envUBO.typePhysics[i*4+2] = overridePhys[i][2];
+            envUBO.typePhysics[i*4+3] = overridePhys[i][3];
+        } else if (i < 14) {
+            envUBO.typePhysics[i*4+0] = typePhys[i][0];
+            envUBO.typePhysics[i*4+1] = typePhys[i][1];
+            envUBO.typePhysics[i*4+2] = typePhys[i][2];
+            envUBO.typePhysics[i*4+3] = typePhys[i][3];
+        } else {
+            envUBO.typePhysics[i*4+0] = 0;
+            envUBO.typePhysics[i*4+1] = 0;
+            envUBO.typePhysics[i*4+2] = 0;
+            envUBO.typePhysics[i*4+3] = 0;
+        }
+    }
 
     // 更新预创建UBO (避免每帧alloc/free)
     glBindBuffer(GL_UNIFORM_BUFFER, envUBO_);

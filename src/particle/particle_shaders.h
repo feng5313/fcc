@@ -37,6 +37,7 @@ layout(std140) uniform Env {
     vec4 uWindBase, uWindParams, uGround, uBoundsMin, uBoundsMax, uFrameParams;
     vec4 uCollision; // x=luminanceThreshold, y=bounce, z=friction, w=screenW
     vec4 uCollision2; // x=screenH, y=windowX, z=windowY, w=enablePixelCollision
+    vec4 uTypePhysics[16]; // per type: x=gravity, y=drag, z=windFactor, w=turbFactor
 };
 // 背景碰撞纹理 (FBO alpha通道)
 uniform sampler2D uCollisionTex;
@@ -60,24 +61,20 @@ void main(){
     float roll=p.rotation.x, pitch=p.rotation.y;
     float rollVel=p.rotation.w, pitchVel=p.angVel.x, yawVel=p.angVel.w;
 
-    // 类型物理参数 (pixels/s², 适配4K屏幕)
-    float gravity=490.0,drag=0.5,windFactor=1.0,buoyancy=0.0,turbFactor=1.0;
-    switch(type){
-        case 0:gravity=500.0;drag=1.0;windFactor=2.5;turbFactor=1.5;break;   //Leaf: ~300px/s终端速度
-        case 1:gravity=300.0;drag=1.2;windFactor=3.5;turbFactor=2.5;break;    //Petal: 轻柔飘落
-        case 2:gravity=80.0;drag=2.0;windFactor=5.0;turbFactor=3.0;break;     //Dandelion: 极轻
-        case 3:gravity=800.0;drag=0.8;windFactor=2.0;turbFactor=1.0;break;   //Paper: 较重翻滚
-        case 4:gravity=1200.0;drag=0.3;windFactor=0.5;turbFactor=0.5;break;   //Spark: 快速飞溅
-        case 5:gravity=0.0;drag=0.5;windFactor=0.3;turbFactor=2.0;break;      //Firefly: 悬浮
-        case 6:gravity=250.0;drag=0.6;windFactor=1.5;turbFactor=1.2;break;   //Snow: 缓慢
-        case 7:gravity=3000.0;drag=0.05;windFactor=0.5;turbFactor=0.2;break;  //Rain: 极快
-        case 8:gravity=4000.0;drag=0.1;windFactor=0.3;turbFactor=0.3;break;   //Hail: 暴力下落
-        case 9:gravity=0.0;drag=0.0;windFactor=0.0;turbFactor=0.0;break;      //Lightning
-        case 10:gravity=-800.0;drag=0.5;windFactor=1.0;buoyancy=800.0;turbFactor=2.5;break; //Fire: 上升
-        case 11:gravity=-300.0;drag=0.8;windFactor=1.5;buoyancy=500.0;turbFactor=2.0;break;  //Steam
-        case 12:gravity=-150.0;drag=0.7;windFactor=2.0;buoyancy=400.0;turbFactor=1.5;break;  //Smoke
-        case 13:gravity=1200.0;drag=0.3;windFactor=0.5;turbFactor=0.5;break;  //Firework
-    }
+    // 类型物理参数 — 从CPU UBO读取, 支持运行时override
+    vec4 tp = uTypePhysics[min(type, 15u)];
+    float gravity = tp.x;
+    float drag = tp.y;
+    float windFactor = tp.z;
+    float turbFactor = tp.w;
+
+    // 每粒子行为差异: 用seed驱动±30%物理参数变化
+    // 使同类型粒子运动形态各不相同 (如树叶各自旋转飘落)
+    float seedN = fract(sin(seed * 0.013) * 43758.5453);
+    float pvar = 0.7 + 0.6 * seedN; // 0.7~1.3
+    gravity *= pvar;
+    drag *= (0.8 + 0.4 * seedN);
+    windFactor *= (0.6 + 0.8 * seedN);
 
     float speed=length(vel);
     vec3 velDir=speed>0.01?vel/speed:vec3(0,-1,0);
@@ -113,20 +110,24 @@ void main(){
         aeroTorquePitch+=sin(uWindParams.z*1.5+seed*10.0)*flatness*0.3;
     }
 
-    // === 风场(3D Perlin) ===
+    // === 风场(3D Perlin) — 放大100倍使风力可与重力匹敌 ===
     vec3 wp=pos*uWindParams.x+vec3(0,uWindParams.z*uWindParams.y,0);
     vec3 wn=vec3(perlin3D(wp),perlin3D(wp+vec3(100)),perlin3D(wp+vec3(200)));
-    vec3 windForce=(uWindBase.xyz+wn*uWindBase.w*turbFactor)*windFactor;
+    vec3 windForce=(uWindBase.xyz*100.0+wn*uWindBase.w*50.0*turbFactor)*windFactor;
 
-    // === 合力 ===
+    // === 合力 (buoyancy已折叠进gravity) ===
     vec3 accel=vec3(0);
-    accel.y-=gravity; accel+=windForce; accel.y+=buoyancy; accel+=aeroForce;
+    accel.y-=gravity; accel+=windForce; accel+=aeroForce;
     accel-=velDir*dragCoeff*speed; // 二次阻力
     vec3 turb=vec3(perlin3D(pos*0.03+uWindParams.z),perlin3D(pos*0.03+uWindParams.z+30.0),perlin3D(pos*0.03+uWindParams.z+60.0))*turbFactor;
     accel+=turb;
 
     // 积分
     vel+=accel*dt; pos+=vel*dt;
+
+    // 视图跟随: 当图片拖动/缩放时, 粒子坐标空间跟随移动
+    // uFrameParams.zw = 本帧视图偏移增量(deltaX, deltaY)
+    pos.xy += uFrameParams.zw;
 
     // 旋转积分
     float pitchDamp=flatness>0.1?0.92:0.5;

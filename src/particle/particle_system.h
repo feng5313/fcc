@@ -158,6 +158,10 @@ struct Environment {
     // 时间
     float time = 0.0f;
     float deltaTime = 0.016f;
+
+    // 视图增量 (每帧图片拖动/缩放产生的坐标空间偏移)
+    float viewDeltaX = 0.0f;
+    float viewDeltaY = 0.0f;
 };
 
 // ============================================================================
@@ -192,6 +196,7 @@ public:
 
     // 获取发射器配置 (可修改)
     EmitterConfig& getEmitter(int id) { return emitters_[id]; }
+    int getEmitterCount() const { return (int)emitters_.size(); }
 
     // 设置环境参数
     void setEnvironment(const Environment& env) { env_ = env; }

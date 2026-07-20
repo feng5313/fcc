@@ -322,6 +322,62 @@ void ParticleDemo::updateAndRender(float dt) {
     env.windBaseZ = sinf(windRad) * windStrength_ * 0.5f;
     env.windTurbulence = turbulence_;
 
+    // === 视图增量: ImageArea模式下粒子跟随图片拖动/缩放 ===
+    static float s_lastImgCx = 0, s_lastImgCy = 0;
+    if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
+        float imgCx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+        float imgCy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+        // 计算图片中心在世界坐标系中的位移增量
+        // 世界坐标系: 屏幕中心为原点, Y向上
+        float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
+        float curWorldX = imgCx - wcx;
+        float curWorldY = wcy - imgCy;
+        // 增量 = 当前位置 - 上一帧位置 (世界坐标)
+        env.viewDeltaX = curWorldX - s_lastImgCx;
+        env.viewDeltaY = curWorldY - s_lastImgCy;
+        s_lastImgCx = curWorldX;
+        s_lastImgCy = curWorldY;
+    } else {
+        env.viewDeltaX = 0.0f;
+        env.viewDeltaY = 0.0f;
+        s_lastImgCx = 0;
+        s_lastImgCy = 0;
+    }
+
+    // === 每帧同步发射器位置到当前scope范围 ===
+    // 这解决: FullScreen模式下发射器位置不匹配屏幕的问题
+    // 以及 ImageArea→FullScreen 切换时发射器位置不更新的问题
+    {
+        float sw = (float)screenW_, sh = (float)screenH_;
+        float offX = 0.0f, offY = 0.0f;
+        if (scope_ == Scope::ImageArea) {
+            float scopeL2, scopeT2, scopeR2, scopeB2;
+            getScopeRect(scopeL2, scopeT2, scopeR2, scopeB2);
+            float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
+            offX = (scopeL2 + scopeR2) * 0.5f - wcx;
+            offY = wcy - (scopeT2 + scopeB2) * 0.5f; // Y翻转
+            sw = scopeR2 - scopeL2;
+            sh = scopeB2 - scopeT2;
+        }
+        for (int id : emitterIds_) {
+            if (id < 0 || id >= (int)g_particleSystem->getEmitterCount()) continue;
+            EmitterConfig& em = g_particleSystem->getEmitter(id);
+            // 只更新位置偏移, 保留其他参数
+            // 判断emitter的初始Y: 大部分粒子从上方发射( posY = offY + sh*0.x )
+            // 火焰/蒸汽/烟从下方发射 ( posX = offX, posY = offY - sh*0.x )
+            // 简单策略: 根据type决定Y位置
+            bool isUpward = ((int)em.type >= 10 && (int)em.type <= 12);
+            if (isUpward) {
+                em.posX = offX;
+                em.posY = offY - sh * 0.2f;
+            } else {
+                em.posX = offX;
+                em.posY = offY + sh * 0.45f;
+            }
+            em.sizeX = sw;
+        }
+    }
+
     // 显示范围：ImageArea模式下限制发射器位置和边界到图片区域
     float scopeL, scopeT, scopeR, scopeB;
     getScopeRect(scopeL, scopeT, scopeR, scopeB);
@@ -433,18 +489,24 @@ void ParticleDemo::renderUI() {
     if (followY < 4) followY = 4;
     if (followY + panelH > (float)screenH_) followY = (float)screenH_ - panelH - 4;
 
-    // ── 位置管理 (参考blow分支的拖拽检测) ──
+    // ── 位置管理: 迟滞(hysteresis)避免闪烁 ──
+    // 跟随→自由: 面板连续帧位置与上一帧偏差>30px (排除ImGui重排)
+    // 自由→跟随: 面板距离跟随目标<25px (精确吸附)
     {
         float curWX = winPos.x, curWY = winPos.y;
 
         if (!s_userDragged) {
-            // 跟随模式: 检测用户是否拖拽了面板标题栏
-            // 比较 curWX vs 上次设置的跟随位置(lastSetX)
-            // → 图片移动只改变followX, 不影响curWX, 因此不会误判
+            // 跟随模式: 每帧设置位置, 同时检测用户是否拖拽
+            // 用连续帧winPos变化检测拖拽 (不受SetWindowPos影响, 因为imgui在Begin后用本帧pos)
             if (s_lastSetX > -1e8f) {
+                // 计算面板实际位置与上一帧实际位置的偏差
+                // 注意: s_lastSetX记录的是上一帧followX, 而不是面板实际渲染位置
+                // 真正的拖拽检测: 比较面板当前位置 vs 上一帧面板实际位置
+                // 但如果上一帧设了SetWindowPos, 本帧winPos应该≈s_lastSetX
+                // 所以偏差>30px意味着imgui没遵守SetWindowPos → 用户在拖
                 float dx = curWX - s_lastSetX;
                 float dy = curWY - s_lastSetY;
-                if (dx * dx + dy * dy > 10 * 10)
+                if (dx * dx + dy * dy > 30.0f * 30.0f)
                     s_userDragged = true;
             }
             if (!s_userDragged) {
@@ -453,10 +515,10 @@ void ParticleDemo::renderUI() {
                 s_lastSetY = followY;
             }
         } else {
-            // 自由模式: 检测面板是否被拖回图片附近 → 吸附恢复跟随
+            // 自由模式: 只有面板非常接近跟随目标才吸附 (<25px)
             float dx = curWX - followX;
             float dy = curWY - followY;
-            if (dx * dx + dy * dy < 120 * 120) {
+            if (dx * dx + dy * dy < 25.0f * 25.0f) {
                 s_userDragged = false;
                 ImGui::SetWindowPos(ImVec2(followX, followY));
                 s_lastSetX = followX;
