@@ -1595,9 +1595,12 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   } else if ((onImg || mouseInPanel) && mouseOnOurWindow) {
     v.mouseWasOnImage = true;
   } else if (!g_testAll && !g_noExit && !v.residentMode && !v.isMusic &&
-             !settingsActive && v.mouseWasOnImage && !v.isDragging &&
-             !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
-             !g_overlay.isDraggingCurve && mouseMoveDist > 1.0) {
+              !settingsActive && v.mouseWasOnImage && !v.isDragging &&
+              !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
+              !g_overlay.isDraggingCurve && mouseMoveDist > 1.0 &&
+              !(particles::g_particleDemo &&
+                (particles::g_particleDemo->isPanelOpen() ||
+                 particles::g_particleDemo->isActive()))) {
     dbgPrint("[退出] 鼠标移出图片区域触发退出\n");
     v.shouldExit = true;
   }
