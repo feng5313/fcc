@@ -1,12 +1,12 @@
 // ============================================================================
-// particle_system.cpp �?粒子系统公共代码 + 默认参数
+// particle_system.cpp - particle system common code + default params
 // ============================================================================
 #include "particle_system.h"
 #include "particle_textures.h"
 
 namespace particles {
 
-// 全局实例
+// global instance
 ParticleSystem* g_particleSystem = nullptr;
 
 bool initParticleSystem(int maxParticles) {
@@ -29,25 +29,24 @@ void shutdownParticleSystem() {
 }
 
 // ============================================================================
-// 默认物理参数 (每种粒子类型)
+// Default physics params per particle type
 // ============================================================================
 TypeParams getDefaultParams(ParticleType type) {
-    // 速度参数使用像素空间(与compute shader中gravity等一�?
     TypeParams p;
     switch (type) {
         case ParticleType::Leaf:
-            p.gravity = 2.0f;       // 缓慢下落(仅用于speedBase参�?
+            p.gravity = 2.0f;
             p.drag = 1.5f;
             p.windFactor = 2.5f;
             p.sizeBase = 35.0f;
             p.sizeVariance = 12.0f;
             p.lifeBase = 12.0f;
             p.lifeVariance = 5.0f;
-            p.speedBase = 15.0f;     // px/s 轻微初始速度
+            p.speedBase = 15.0f;
             p.speedVariance = 10.0f;
             p.rotationSpeed = 2.0f;
             p.turbulenceFactor = 1.5f;
-            p.textureIndex = TEX_LEAF_BASE; // emit shader随机+0~9
+            p.textureIndex = TEX_LEAF_BASE;
             break;
         case ParticleType::Petal:
             p.gravity = 1.5f;
@@ -61,7 +60,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 5.0f;
             p.rotationSpeed = 3.0f;
             p.turbulenceFactor = 2.0f;
-            p.textureIndex = TEX_PETAL_BASE; // emit shader随机+0~9
+            p.textureIndex = TEX_PETAL_BASE;
             break;
         case ParticleType::Dandelion:
             p.gravity = 0.5f;
@@ -99,7 +98,8 @@ TypeParams getDefaultParams(ParticleType type) {
             p.sizeVariance = 2.0f;
             p.lifeBase = 2.0f;
             p.lifeVariance = 1.0f;
-            p.speedBase = 150.0f;     // px/s 高速飞�?            p.speedVariance = 80.0f;
+            p.speedBase = 150.0f;
+            p.speedVariance = 80.0f;
             p.glowIntensity = 1.0f;
             p.buoyancy = -1.0f;
             p.textureIndex = TEX_SPARK_BASE;
@@ -108,8 +108,8 @@ TypeParams getDefaultParams(ParticleType type) {
             p.gravity = 0.0f;
             p.drag = 0.5f;
             p.windFactor = 0.3f;
-            p.sizeBase = 6.0f;
-            p.sizeVariance = 2.0f;
+            p.sizeBase = 8.0f;
+            p.sizeVariance = 3.0f;
             p.lifeBase = 30.0f;
             p.lifeVariance = 10.0f;
             p.speedBase = 15.0f;
@@ -137,11 +137,12 @@ TypeParams getDefaultParams(ParticleType type) {
             p.gravity = 15.0f;
             p.drag = 0.1f;
             p.windFactor = 0.5f;
-            p.sizeBase = 2.0f;
-            p.sizeVariance = 1.0f;
-            p.lifeBase = 3.0f;
-            p.lifeVariance = 1.0f;
-            p.speedBase = 80.0f;     // px/s 快速下�?            p.speedVariance = 30.0f;
+            p.sizeBase = 8.0f;
+            p.sizeVariance = 3.0f;
+            p.lifeBase = 4.0f;
+            p.lifeVariance = 1.5f;
+            p.speedBase = 80.0f;
+            p.speedVariance = 30.0f;
             p.rotationSpeed = 0.0f;
             p.turbulenceFactor = 0.2f;
             p.textureIndex = TEX_RAIN_BASE;
@@ -226,10 +227,11 @@ TypeParams getDefaultParams(ParticleType type) {
             p.sizeVariance = 3.0f;
             p.lifeBase = 3.0f;
             p.lifeVariance = 1.0f;
-            p.speedBase = 250.0f;    // px/s 爆炸初�?            p.speedVariance = 100.0f;
+            p.speedBase = 250.0f;
+            p.speedVariance = 100.0f;
             p.glowIntensity = 1.5f;
             p.rotationSpeed = 0.0f;
-            p.textureIndex = TEX_FW_BASE; // Firework
+            p.textureIndex = TEX_FW_BASE;
             break;
         default:
             break;

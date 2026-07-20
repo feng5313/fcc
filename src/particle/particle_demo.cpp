@@ -224,16 +224,17 @@ void ParticleDemo::applyPreset() {
         break;
     }
     case PresetEffect::Fireworks: {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             EmitterConfig e; e.type = ParticleType::Firework;
             e.shape = EmitterShape::Cone;
-            float angle = i * 2.094f;
-            e.posX = offX + cosf(angle) * sw * 0.25f;
-            e.posY = offY + sinf(angle) * sh * 0.15f + sh * 0.1f;
-            e.posZ = 0; e.sizeX = e.sizeY = e.sizeZ = 10;
-            e.emitRate = 30; e.maxParticles = particleCount_ / 3;
-            e.dirX = 0; e.dirY = 1; e.dirZ = 0; e.coneAngle = 45;
-            e.colorHue = i * 120.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.7f;
+            float angle = i * 1.5708f + 0.3f;
+            e.posX = offX + cosf(angle) * sw * 0.15f;
+            e.posY = offY + sh * 0.2f;
+            e.posZ = 0; e.sizeX = e.sizeY = e.sizeZ = 5;
+            e.emitRate = 60; e.maxParticles = particleCount_ / 4;
+            e.dirX = cosf(angle) * 0.3f; e.dirY = 1.0f; e.dirZ = 0; e.coneAngle = 60;
+            e.colorHue = i * 90.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.7f;
+            e.sizeOverride = 12.0f;
             emitterIds_.push_back(g_particleSystem->addEmitter(e));
         }
         break;
@@ -242,10 +243,10 @@ void ParticleDemo::applyPreset() {
         EmitterConfig e; e.type = ParticleType::Firefly;
         e.shape = EmitterShape::Box;
         e.posX = offX; e.posY = offY; e.posZ = 0;
-        e.sizeX = sw * 0.6f; e.sizeY = sh * 0.4f; e.sizeZ = 200;
+        e.sizeX = sw; e.sizeY = sh; e.sizeZ = 300;
         e.emitRate = particleCount_ / 5.0f; e.maxParticles = particleCount_;
-        e.colorHue = 60.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.8f;
-        e.sizeOverride = 10.0f;
+        e.colorHue = 55.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.75f;
+        e.sizeOverride = 8.0f;
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
         break;
     }
@@ -442,106 +443,19 @@ void ParticleDemo::updateAndRender(float dt) {
 void ParticleDemo::renderUI() {
     if (!showUI_) { panelRectValid_ = false; return; }
 
-    // ── 面板定位: 跟随图片 + 可拖拽 + 边缘吸附 (参考blow分支声浪面板) ──
-    // 核心原理: 区分"用户拖拽面板" vs "图片移动导致跟随目标变化"
-    //   记录每帧SetWindowPos设置的坐标(lastSetX/Y), 下一帧比较面板实际位置:
-    //   - 实际位置 ≈ lastSet → 无人拖面板 → 继续跟随(即使图片在快速移动)
-    //   - 实际位置 ≠ lastSet → 用户拖了面板 → 切换自由模式
-    static float s_lastSetX = -1e9f, s_lastSetY = -1e9f;
-    static bool s_userDragged = false;
-
-    // 面板刚打开: 重置到跟随模式
-    if (panelJustOpened_) {
-        panelJustOpened_ = false;
-        s_userDragged = false;
-        s_lastSetX = -1e9f;
-        s_lastSetY = -1e9f;
-    }
-
-    ImGui::SetNextWindowSize(ImVec2(340, 560), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(300, 400), ImVec2(500, 1000));
+    // ── 面板: 固定宽度，高度自适应 ──
+    // 宽度固定340px, 高度不设限制让ImGui自动计算内容高度
+    ImGui::SetNextWindowSize(ImVec2(340, 0), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(300, 100), ImVec2(500, 2000));
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
 
-    // 不设位置, Begin之后手动管理 (参考blow: ui_begin无位置参数)
     if (!ImGui::Begin(u8"粒子效果###ParticleUI", &showUI_, flags)) {
         panelRectValid_ = false;
         ImGui::End(); return;
     }
 
-    // 获取面板实际宽高 (用于精确计算跟随位置)
     ImVec2 winPos = ImGui::GetWindowPos();
-    ImVec2 winSize = ImGui::GetWindowSize();
-    float panelW = winSize.x;
-    float panelH = winSize.y;
-
-    // 图片矩形 (屏幕坐标)
-    float imgX = 20, imgY = 100, imgW = 300, imgH = 400;
-    if (g_viewer.dimsLoaded) {
-        float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
-        float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
-        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
-        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-        float rad = g_viewer.rotation * 3.14159265f / 180.0f;
-        float cosA = fabsf(cosf(rad)), sinA = fabsf(sinf(rad));
-        float bbHalfW = halfW * cosA + halfH * sinA;
-        float bbHalfH = halfW * sinA + halfH * cosA;
-        imgX = cx - bbHalfW;
-        imgY = cy - bbHalfH;
-        imgW = bbHalfW * 2;
-        imgH = bbHalfH * 2;
-    }
-
-    // 跟随位置: 图片右侧优先, 空间不足放左侧, 底部对齐
-    float followX = imgX + imgW + 8;
-    float followY = imgY + imgH - panelH;
-    if (followX + panelW > (float)screenW_) {
-        followX = imgX - panelW - 8;
-        if (followX < 4) followX = 4;
-    }
-    if (followY < 4) followY = 4;
-    if (followY + panelH > (float)screenH_) followY = (float)screenH_ - panelH - 4;
-
-    // ── 位置管理: 迟滞(hysteresis)避免闪烁 ──
-    // 跟随→自由: 面板连续帧位置与上一帧偏差>30px (排除ImGui重排)
-    // 自由→跟随: 面板距离跟随目标<25px (精确吸附)
-    {
-        float curWX = winPos.x, curWY = winPos.y;
-
-        if (!s_userDragged) {
-            // 跟随模式: 每帧设置位置, 同时检测用户是否拖拽
-            // 用连续帧winPos变化检测拖拽 (不受SetWindowPos影响, 因为imgui在Begin后用本帧pos)
-            if (s_lastSetX > -1e8f) {
-                // 计算面板实际位置与上一帧实际位置的偏差
-                // 注意: s_lastSetX记录的是上一帧followX, 而不是面板实际渲染位置
-                // 真正的拖拽检测: 比较面板当前位置 vs 上一帧面板实际位置
-                // 但如果上一帧设了SetWindowPos, 本帧winPos应该≈s_lastSetX
-                // 所以偏差>30px意味着imgui没遵守SetWindowPos → 用户在拖
-                float dx = curWX - s_lastSetX;
-                float dy = curWY - s_lastSetY;
-                if (dx * dx + dy * dy > 30.0f * 30.0f)
-                    s_userDragged = true;
-            }
-            if (!s_userDragged) {
-                ImGui::SetWindowPos(ImVec2(followX, followY));
-                s_lastSetX = followX;
-                s_lastSetY = followY;
-            }
-        } else {
-            // 自由模式: 只有面板非常接近跟随目标才吸附 (<25px)
-            float dx = curWX - followX;
-            float dy = curWY - followY;
-            if (dx * dx + dy * dy < 25.0f * 25.0f) {
-                s_userDragged = false;
-                ImGui::SetWindowPos(ImVec2(followX, followY));
-                s_lastSetX = followX;
-                s_lastSetY = followY;
-            }
-        }
-    }
-
-    // 更新面板实际位置 (可能在SetWindowPos后变化)
-    winPos = ImGui::GetWindowPos();
 
     float contentW = ImGui::GetWindowContentRegionMax().x -
                      ImGui::GetWindowContentRegionMin().x;
@@ -556,9 +470,6 @@ void ParticleDemo::renderUI() {
         currentPreset_ = PresetEffect::None;
         active_ = false;
     }
-    // 显示当前模式(跟随/自由)
-    ImGui::TextColored(s_userDragged ? ImVec4(0.8f,0.6f,0.2f,1) : ImVec4(0.4f,0.8f,0.4f,1),
-                       s_userDragged ? u8"模式: 自由(拖回吸附)" : u8"模式: 跟随图片");
 
     // 显示范围
     {
@@ -638,7 +549,7 @@ void ParticleDemo::renderUI() {
         windDirection_ = (float)windClock;
     }
     ImGui::SliderFloat(u8"湍流##turb", &turbulence_, 0.0f, 2.0f, "%.2f");
-    if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 100, 20000)) {
+    if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 1, 20000)) {
         if (currentPreset_ != PresetEffect::None) applyPreset();
     }
 

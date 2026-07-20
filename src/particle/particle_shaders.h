@@ -95,9 +95,9 @@ void main(){
 
     // === 形状分类 ===
     float aspectOrFlat = shapeParam;
-    bool isFlat = aspectOrFlat > 0.1;  // 叶/花瓣/蒲公英/纸/雪等
-    bool isLight = (type<=2u || type==6u); // Leaf/Petal/Dandelion/Snow
-    float aspect = shapeParam; // 叶子=长宽比
+    bool isFlat = aspectOrFlat > 0.1;  // Leaf/Petal/Dandelion/Paper/Snow
+    bool isLight = (type<=2u || type==6u || type==7u); // Leaf/Petal/Dandelion/Snow/Rain: no bounce on ground
+    float aspect = shapeParam; // leaf=aspect ratio
 
     // ================================================================
     // 力计算
@@ -297,37 +297,43 @@ void main(){
         pitchVel *= mix(1.0, 0.2, proximity);
     }
 
-    // === 背景像素边界碰撞检测 ===
+    // === 背景像素边界碰撞检测 (v4: Sobel边缘检测, 参考OpenCV Canny简化) ===
+    // 旧方案: luminance > threshold → 视为障碍 → 真实照片每个像素都超阈值
+    // 新方案: 只在Sobel梯度大的位置(边缘)碰撞, 内部平坦区域不碰撞
+    // uCollision.x = 梯度阈值(代替旧的亮度阈值), 范围0~1
     if(uCollision2.w > 0.5) {
         vec2 screenUV = (pos.xy / vec2(uCollision.w, uCollision2.x)) + 0.5;
         screenUV.y = 1.0 - screenUV.y;
-        if(screenUV.x>=0.0 && screenUV.x<=1.0 && screenUV.y>=0.0 && screenUV.y<=1.0) {
+        if(screenUV.x>=0.02 && screenUV.x<=0.98 && screenUV.y>=0.02 && screenUV.y<=0.98) {
+            // Sobel: 使用3x3邻域计算梯度
             vec2 eps = 1.0 / vec2(uCollision.w, uCollision2.x);
-            vec4 c0 = texture(uCollisionTex, screenUV);
-            float lum0 = dot(c0.rgb, vec3(0.299, 0.587, 0.114)) * c0.a;
-            if(lum0 > uCollision.x) {
-                vec4 cR = texture(uCollisionTex, screenUV + vec2(eps.x, 0.0));
-                vec4 cL = texture(uCollisionTex, screenUV - vec2(eps.x, 0.0));
-                vec4 cU = texture(uCollisionTex, screenUV + vec2(0.0, eps.y));
-                vec4 cD = texture(uCollisionTex, screenUV - vec2(0.0, eps.y));
-                float lumR = dot(cR.rgb, vec3(0.299,0.587,0.114)) * cR.a;
-                float lumL = dot(cL.rgb, vec3(0.299,0.587,0.114)) * cL.a;
-                float lumU = dot(cU.rgb, vec3(0.299,0.587,0.114)) * cU.a;
-                float lumD = dot(cD.rgb, vec3(0.299,0.587,0.114)) * cD.a;
-                vec2 grad = vec2(lumR - lumL, lumU - lumD);
-                float glen = length(grad);
-                if(glen > 0.005) {
-                    vec2 normal2d = -grad / glen;
-                    float vdotn2d = dot(vel.xy, normal2d);
-                    if(vdotn2d < 0.0) {
-                        vel.xy -= (0.5+uCollision.y*0.5) * vdotn2d * normal2d;
-                        vec2 tangent2d = vel.xy - dot(vel.xy, normal2d)*normal2d;
-                        vel.xy -= tangent2d * (1.0-uCollision.z) * 0.5;
-                        vel.z += abs(vdotn2d) * 0.15;
-                        vel.z = clamp(vel.z, -150.0, 150.0);
-                    }
-                    pos.xy += normal2d * 0.8;
+            // Sobel X kernel: [-1,0,1; -2,0,2; -1,0,1] / Sobel Y: [-1,-2,-1; 0,0,0; 1,2,1]
+            float sX = 0.0, sY = 0.0;
+            // 采样3x3邻域亮度
+            float lumTL = dot(texture(uCollisionTex, screenUV + vec2(-eps.x,-eps.y)).rgb, vec3(0.299,0.587,0.114));
+            float lumTC = dot(texture(uCollisionTex, screenUV + vec2( 0.0, -eps.y)).rgb, vec3(0.299,0.587,0.114));
+            float lumTR = dot(texture(uCollisionTex, screenUV + vec2( eps.x,-eps.y)).rgb, vec3(0.299,0.587,0.114));
+            float lumML = dot(texture(uCollisionTex, screenUV + vec2(-eps.x, 0.0)).rgb, vec3(0.299,0.587,0.114));
+            float lumMR = dot(texture(uCollisionTex, screenUV + vec2( eps.x, 0.0)).rgb, vec3(0.299,0.587,0.114));
+            float lumBL = dot(texture(uCollisionTex, screenUV + vec2(-eps.x, eps.y)).rgb, vec3(0.299,0.587,0.114));
+            float lumBC = dot(texture(uCollisionTex, screenUV + vec2( 0.0,  eps.y)).rgb, vec3(0.299,0.587,0.114));
+            float lumBR = dot(texture(uCollisionTex, screenUV + vec2( eps.x, eps.y)).rgb, vec3(0.299,0.587,0.114));
+            sX = (lumTR + 2.0*lumMR + lumBR) - (lumTL + 2.0*lumML + lumBL);
+            sY = (lumBL + 2.0*lumBC + lumBR) - (lumTL + 2.0*lumTC + lumTR);
+            float gradMag = sqrt(sX*sX + sY*sY);
+            // 只在梯度大的边缘碰撞 (threshold由uCollision.x控制)
+            if(gradMag > uCollision.x) {
+                vec2 normal2d = vec2(-sY, sX) / max(gradMag, 0.001);
+                float vdotn2d = dot(vel.xy, normal2d);
+                if(vdotn2d < 0.0) {
+                    // 从边缘法线反弹
+                    vel.xy -= (0.5 + uCollision.y * 0.5) * vdotn2d * normal2d;
+                    vec2 tangent2d = vel.xy - dot(vel.xy, normal2d)*normal2d;
+                    vel.xy -= tangent2d * (1.0-uCollision.z) * 0.5;
+                    vel.z += abs(vdotn2d) * 0.15;
+                    vel.z = clamp(vel.z, -150.0, 150.0);
                 }
+                pos.xy += normal2d * 1.5; // 推离边缘
             }
         }
     }

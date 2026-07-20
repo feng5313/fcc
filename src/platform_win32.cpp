@@ -188,10 +188,9 @@ static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ScreenToClient(hwnd, &pt);
         // 鼠标在交互区域(图片+面板)内 → HTCLIENT(接收事件)
         // 鼠标在交互区域外 → HTTRANSPARENT(透传到桌面)
-        // 交互区域为NULL时(未初始化) → 也透传(安全默认值)
         if (s_interactiveRgn && PtInRegion(s_interactiveRgn, pt.x, pt.y))
             return HTCLIENT;
-        return HTTRANSPARENT; // 透传到桌面!
+        return HTTRANSPARENT;
     }
     return g_origWndProc ? CallWindowProc(g_origWndProc, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -293,26 +292,33 @@ void updateWindowHitRegion() {
         }
     }
 
-    // === 更新交互区域 (供WM_NCHITTEST使用) ===
-    // 不使用WS_EX_TRANSPARENT — 它对WS_EX_NOREDIRECTIONBITMAP窗口不可靠
-    // 纯WM_NCHITTEST方案: 区域内→HTCLIENT, 区域外→HTTRANSPARENT(透传到桌面)
+    // === 双重鼠标透传机制 ===
+    // 1. WM_NCHITTEST: 精确区域判断 (fccWndProc中使用s_interactiveRgn)
+    // 2. WS_EX_TRANSPARENT: 窗口级别的粗粒度透传 (辅助HTTRANSPARENT在TOPMOST窗口上的可靠性)
+    // 两层同时工作，互相补强
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
     s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
     DeleteObject(rgn);
 
-    // 一次性清理: 确保WS_EX_TRANSPARENT不被设置(之前的代码可能设置过)
+    // WS_EX_TRANSPARENT动态切换: 鼠标在交互区域内→移除(接收事件), 外→添加(透传)
     {
-        static bool s_cleanedTransparent = false;
-        if (!s_cleanedTransparent) {
-            s_cleanedTransparent = true;
-            LONG_PTR exStyle = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
-            if (exStyle & WS_EX_TRANSPARENT) {
-                SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
-                SetWindowPos(g_hwnd, nullptr, 0, 0, 0, 0,
-                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-                dbgPrint("[fcc] 已清除WS_EX_TRANSPARENT (对NOREDIRECTIONBITMAP窗口无效)\n");
-            }
+        POINT curPt;
+        GetCursorPos(&curPt);
+        ScreenToClient(g_hwnd, &curPt);
+        bool inInteractive = s_interactiveRgn && PtInRegion(s_interactiveRgn, curPt.x, curPt.y) != 0;
+
+        bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
+                           isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
+        bool wantReceive = inInteractive || forceClient;
+
+        LONG_PTR exStyle = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
+        bool currentlyTransparent = (exStyle & WS_EX_TRANSPARENT) != 0;
+
+        if (wantReceive && currentlyTransparent) {
+            SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
+        } else if (!wantReceive && !currentlyTransparent) {
+            SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT);
         }
     }
 }

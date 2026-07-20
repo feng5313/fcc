@@ -642,7 +642,7 @@ void ParticleSystem::update(float dt) {
     envUBO.frameParams[1] = (float)maxParticles_;
     envUBO.frameParams[2] = env_.viewDeltaX; // 视图偏移增量X (图片拖动)
     envUBO.frameParams[3] = env_.viewDeltaY; // 视图偏移增量Y
-    envUBO.collision[0] = 0.05f; // luminance threshold
+    envUBO.collision[0] = 0.15f; // Sobel梯度阈值 (越大=只碰撞越强的边缘)
     envUBO.collision[1] = 0.3f;  // bounce factor
     envUBO.collision[2] = 0.7f;  // friction
     envUBO.collision[3] = (float)screenW_;
@@ -666,7 +666,7 @@ void ParticleSystem::update(float dt) {
         {1200.0f, 0.005f, 0.5f, 0.5f},  // Spark: v_t≈490
         {0.0f,    0.010f, 0.3f, 2.0f},  // Firefly: 无重力, 悬浮
         {150.0f,  0.025f, 1.5f, 1.2f},  // Snow: v_t≈77
-        {2000.0f, 0.002f, 0.5f, 0.2f},  // Rain: v_t≈1000
+        {800.0f,  0.003f, 0.5f, 0.1f},  // Rain: v_t≈516 (适中, 不弹跳)
         {3000.0f, 0.0015f,0.3f, 0.3f},  // Hail: v_t≈1414
         {0.0f,    0.0f,   0.0f, 0.0f},  // Lightning
         {-800.0f, 0.010f, 1.0f, 2.5f},  // Fire (上升)
