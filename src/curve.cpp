@@ -70,6 +70,22 @@ static void ensurePhysicsDefaults() {
   ensureGlobalPhysicsDefaults();
 }
 
+const PhysicsParams &getGlobalPhysicsDefaults() {
+  ensurePhysicsDefaults();
+  return s_physicsDefaults;
+}
+
+void updateGlobalPhysicsDefaults() {
+  ensurePhysicsDefaults();
+  // 仅当当前图片无专有物理参数时，g_config才代表全局值
+  auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
+  bool hasImagePhysics = (pit != g_overlay.imagePhysics.end() && pit->second.active);
+  if (!hasImagePhysics) {
+    s_physicsDefaults.snapshotFromConfig(g_config);
+    s_physicsDefaults.active = false;
+  }
+}
+
 void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   sbScale = cfg.sbScale;
   sbMass = cfg.sbMass;
@@ -234,6 +250,17 @@ void OverlayState::setCurrentImage(const std::string &path) {
     if (c == '\\')
       c = '/';
   if (currentImage != normPath) {
+    // 切换前: 如果当前图片无专有物理参数，g_config代表全局值→更新默认值快照
+    // 这样用户在设置面板修改的全局参数不会因切换图片而丢失
+    if (!currentImage.empty()) {
+      auto prevPit = imagePhysics.find(currentImage);
+      bool prevHasPhysics = (prevPit != imagePhysics.end() && prevPit->second.active);
+      if (!prevHasPhysics) {
+        ensurePhysicsDefaults();
+        s_physicsDefaults.snapshotFromConfig(g_config);
+        s_physicsDefaults.active = false;
+      }
+    }
     currentImage = normPath;
     load(normPath); // load() 会恢复 undoStack/redoStack + physics
     // 应用本图物理参数覆盖 (或恢复全局默认值)

@@ -95,6 +95,14 @@ struct PhysicsParams {
   bool parseFromJson(const std::string &jsonStr);
 };
 
+/// 获取全局物理参数默认值 (从首次启动时的g_config快照)
+/// 用于"清除本图参数"/"重置为全局默认"时恢复g_config
+const PhysicsParams &getGlobalPhysicsDefaults();
+
+/// 更新全局物理参数默认值 (当用户在设置面板修改全局参数时调用)
+/// 仅当当前图片无专有物理参数时才更新，避免覆盖
+void updateGlobalPhysicsDefaults();
+
 // ============================================================================
 // OverlayState: 曲线框管理器 + 交互状态 + JSON持久化
 // ============================================================================

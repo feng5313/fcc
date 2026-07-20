@@ -2637,6 +2637,8 @@ const FccPluginApi* fcc_plugin_get_api(void);
   if (s_configDirty) {
     s_configDirty = false;
     settingsSave();
+    // 全局参数变化时更新物理参数默认值快照 (仅当前图片无专有参数时)
+    updateGlobalPhysicsDefaults();
   }
 }
 
@@ -2826,8 +2828,8 @@ void renderPhysicsParamsWindow() {
   // 按钮: 重置为全局默认 + 保存
   ImGui::Separator();
   if (ImGui::Button(_("重置为全局默认"), ImVec2(contentW * 0.5f, 0))) {
-    // 从当前全局config重新快照（用户可能在设置窗口中改过全局参数）
-    params.snapshotFromConfig(g_config);
+    // 从全局默认值恢复 (不能用当前g_config，因为可能已被本图参数覆盖)
+    params = getGlobalPhysicsDefaults();
     params.active = true;
     params.applyToConfig(g_config);
     s_ppDirty = true;
@@ -2837,7 +2839,8 @@ void renderPhysicsParamsWindow() {
   if (ImGui::Button(_("清除本图参数"), ImVec2(contentW * 0.45f, 0))) {
     params.active = false;
     g_overlay.imagePhysics.erase(imgPath);
-    // 恢复全局默认值 (当前g_config中的值即为全局值)
+    // 恢复全局默认值 (不能用当前g_config，因为可能已被本图参数覆盖)
+    getGlobalPhysicsDefaults().applyToConfig(g_config);
     g_overlay.save(imgPath);
     v.needsUpdate = true;
     closePhysicsParams();
