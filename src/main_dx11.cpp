@@ -55,9 +55,11 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <io.h>
 #include <iostream>
 #include <string>
+#include <nlohmann/json.hpp>
 #include <set>
 #include <thread>
 
@@ -161,21 +163,25 @@ int main(int argc, char **argv) {
   AddVectoredExceptionHandler(1, (PVECTORED_EXCEPTION_HANDLER)s_vehHandler);
 
   // 尽早加载配置，读取 debug 开关决定是否启用日志
+  // 配置由 settingsInit 从 fcc.json 加载，debug 开关需尽早读取
   {
     char exePath[MAX_PATH];
-    std::string configPathStr;
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-      fs::path exeDir = fs::path(exePath).parent_path();
-      fs::path parentIni = exeDir.parent_path() / "fcc.ini";
-      configPathStr = fs::exists(parentIni) ? parentIni.string()
-                                            : (exeDir / "fcc.ini").string();
-    } else {
-      configPathStr = "fcc.ini";
+      std::string exeDir = std::string(exePath);
+      size_t pos = exeDir.find_last_of('\\');
+      if (pos != std::string::npos)
+        exeDir = exeDir.substr(0, pos);
+      std::string jsonPath = exeDir + "\\fcc.json";
+      try {
+        if (std::filesystem::exists(jsonPath)) {
+          std::ifstream ifs(jsonPath);
+          nlohmann::json j;
+          ifs >> j;
+          if (j.contains("debug") && j["debug"].is_boolean())
+            g_config.debug = j["debug"].get<bool>();
+        }
+      } catch (...) {}
     }
-    if (!fs::exists(configPathStr))
-      g_config.save(configPathStr);
-    g_config.load(configPathStr);
-    // 日志写到 TEMP 目录
     setDebugEnabled(g_config.debug, "");
     dbgPrint("[fcc] main 入口, argc=%d\n", argc);
     for (int i = 0; i < argc; i++)
@@ -259,7 +265,7 @@ int main(int argc, char **argv) {
           "  fcc python <command>     Python脚本/pip管理\n\n"
           "选项:\n"
           "  --convert <输出路径>    格式转换（无UI），扩展名决定格式\n"
-          "  --quality <N>           JPEG/WebP 质量 1-100（默认95，读 ini）\n"
+          "  --quality <N>           JPEG/WebP 质量 1-100（默认95）\n"
           "  --shot <输出.png>       截图模式\n"
           "  --auto-test             自动化测试\n"
           "  --test-all              全量测试\n"
@@ -333,19 +339,7 @@ int main(int argc, char **argv) {
   std::string shotOut =
       ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
 
-  // ---- 配置（已在 main 入口处加载，这里获取路径供热重载用） ----
-  std::string configPathStr;
-  {
-    fs::path configPath;
-    char exePath[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-      fs::path exeDir = fs::path(exePath).parent_path();
-      fs::path parentIni = exeDir.parent_path() / "fcc.ini";
-      configPath = fs::exists(parentIni) ? parentIni : (exeDir / "fcc.ini");
-    } else
-      configPath = "fcc.ini";
-    configPathStr = configPath.string();
-  }
+  // ---- 配置已由 settingsInit 从 fcc.json 加载 ----
 
   // ---- 命令行转换模式：无 UI，直接转换后退出 ----
   if (ap.is_used("--convert")) {
@@ -723,16 +717,6 @@ int main(int argc, char **argv) {
 
       double curTime = platformGetTime();
 
-      // 配置热重载
-      if (g_config.hotReload(configPathStr)) {
-        dbgPrint("[配置] fcc.ini 已热重载\n");
-        // 热重载 debug 开关
-        setDebugEnabled(g_config.debug, "");
-        SetWindowPos(g_hwnd,
-                     g_config.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0,
-                     0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        g_viewer.needsUpdate = true;
-      }
 
       if (!autoTest)
         processWin32Input(curTime);

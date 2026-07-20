@@ -72,7 +72,6 @@ static thread_local std::string s_configStrBuf;
 // Host API callback implementations
 // ============================================================================
 
-static std::string s_configPath; // set during host API setup
 
 static const char* cb_config_get_string(const char* key) {
     s_configStrBuf = "";
@@ -184,7 +183,6 @@ static void cb_config_set_float(const char* key, float val) {
     else if (strcmp(key, "airwaveIdleMult") == 0) { g_config.airwaveIdleMult = val; changed = true; }
     else if (strcmp(key, "airwaveDirection") == 0) { g_config.airwaveDirection = val; changed = true; }
     else if (strcmp(key, "airwaveClothBoost") == 0) { g_config.airwaveClothBoost = val; changed = true; }
-    if (changed && !s_configPath.empty()) g_config.save(s_configPath);
     if (changed) settingsSave();  // 同步到fcc.json（与设置窗口一致：每次修改都保存）
 }
 static void cb_config_set_int(const char* key, int val) {
@@ -200,8 +198,6 @@ static void cb_config_set_bool(const char* key, bool val) {
     } else if (strcmp(key, "airwavePanelOpen") == 0) {
         g_config.airwavePanelOpen = val; changed = true; persist = false;
     }
-    if (changed && persist && !s_configPath.empty())
-        g_config.save(s_configPath);
     if (changed && persist) settingsSave();  // 同步到fcc.json
 }
 
@@ -955,9 +951,7 @@ void PluginHost::buildHostApi() {
     m_hostApi = std::make_unique<FccHostApi>();
     m_hostApi->version = FCC_PLUGIN_API_VERSION;
     // Set config path for runtime config saves
-    s_configPath = std::string(cb_get_exe_dir()) + "\\fcc.ini";
-    m_hostApi->config_get_string = cb_config_get_string;
-    m_hostApi->config_get_float = cb_config_get_float;
+    m_hostApi->version = FCC_PLUGIN_API_VERSION;
     m_hostApi->config_get_int = cb_config_get_int;
     m_hostApi->config_get_bool = cb_config_get_bool;
     m_hostApi->config_set_float = cb_config_set_float;

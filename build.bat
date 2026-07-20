@@ -30,7 +30,6 @@ if errorlevel 1 (
     echo BUILD FAILED
     exit /b 1
 )
-copy /y ..\fcc.ini .\%BUILD_CONFIG% >nul 2>&1
 echo.
 echo === Copy to C:\Tools\fcc ===
 if not exist "C:\Tools\fcc" mkdir "C:\Tools\fcc"
@@ -53,8 +52,6 @@ if exist "%BUILD_CONFIG%\scripts" (
     xcopy /y /s /i "%BUILD_CONFIG%\scripts" "C:\Tools\fcc\scripts\" >nul 2>&1
 ) else if exist "scripts" (
     xcopy /y /s /i "scripts" "C:\Tools\fcc\scripts\" >nul 2>&1
-)
-copy /y ..\fcc.ini "C:\Tools\fcc\" >nul
 
 echo.
 if exist "C:\Tools\fcc\fcc.exe" (echo BUILD OK - C:\Tools\fcc\fcc.exe [%BUILD_CONFIG%]) else (echo BUILD FAILED)

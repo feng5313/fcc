@@ -1335,7 +1335,7 @@ void renderSettingsWindow() {
 
   auto &v = g_viewer;
 
-  // 设置窗口宽高：从 fcc.ini 读取，默认 800x800
+  // 设置窗口宽高：从 fcc.json 读取，默认 800x800
   float initW = (float)g_config.settingsWindowWidth;
   float initH = (float)g_config.settingsWindowHeight;
   float imgCX = v.screenW * 0.5f + v.offsetX;

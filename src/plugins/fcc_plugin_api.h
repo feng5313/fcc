@@ -420,7 +420,7 @@ typedef struct FccHostApi {
     const char* (*get_fcc_version)();
     // Get exe directory path
     const char* (*get_exe_dir)();
-    // Get config directory path (where fcc.ini is)
+    // Get config directory path (where fcc.json is)
     const char* (*get_config_dir)();
 
     // ---- Embedded resources ----

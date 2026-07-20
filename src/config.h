@@ -209,13 +209,6 @@ struct FccConfig {
   bool associateMusic = false;      // 音乐文件关联开关（即时生效，需MPV插件）
   bool autoAssociateMusic = false;  // 启动时自动注册音乐关联
 
-  void load(const std::string &path);
-  void save(const std::string &path) const;
-
-  // 热重载：如果 ini 文件被修改，则自动重新加载
-  // configPath: ini 文件路径
-  // 返回 true 如果发生了重载
-  bool hotReload(const std::string &configPath);
 };
 
 extern FccConfig g_config;
