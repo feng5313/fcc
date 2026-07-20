@@ -152,6 +152,8 @@ void killMusicInstances() {
 static WNDPROC g_origWndProc = nullptr;
 static HRGN s_interactiveRgn = nullptr;
 
+HRGN getInteractiveRgn() { return s_interactiveRgn; }
+
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
     if (enabled) SetPropW(g_hwnd, L"fcc_resident", (HANDLE)1);
@@ -275,24 +277,20 @@ void updateWindowHitRegion() {
         }
     }
 
-    // === SetWindowRgn 鼠标透传 ===
-    // s_interactiveRgn: 用于 WM_NCHITTEST 和 SetWindowRgn
+    // === 纯 WM_NCHITTEST 鼠标透传 (不使用SetWindowRgn!) ===
+    // SetWindowRgn 会裁剪 DX11/DComp 渲染 — 绝对不能用于 NOREDIRECTIONBITMAP 窗口!
+    // WM_NCHITTEST 是 per-event 的, 每个鼠标事件都调用, 无竞态
+    // s_interactiveRgn 供 fccWndProc 和 main_dx11 WndProc 共享
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
     s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
-    
-    // SetWindowRgn: 系统级命中区域 → 区域外鼠标自动透传到桌面
-    // rgn 所有权通过 SetWindowRgn(TRUE) 转移给系统
-    SetWindowRgn(g_hwnd, rgn, TRUE);
+    DeleteObject(rgn);
 
-    // 强制移除 WS_EX_TRANSPARENT (防止历史残留)
+    // 确保 WS_EX_TRANSPARENT 从未被设置
     {
         LONG_PTR exStyle = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
         if (exStyle & WS_EX_TRANSPARENT) {
             SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
-            SetWindowPos(g_hwnd, nullptr, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-                         SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
     }
 }

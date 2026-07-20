@@ -48,4 +48,7 @@ void setResidentMode(bool enabled);
 /// 粒子全屏模式下不使用SetWindowRgn(避免裁剪DComp渲染), 改用WM_NCHITTEST
 void updateWindowHitRegion();
 
+/// 获取当前交互区域 (供main_dx11 WndProc的WM_NCHITTEST使用)
+HRGN getInteractiveRgn();
+
 #endif // _WIN32
