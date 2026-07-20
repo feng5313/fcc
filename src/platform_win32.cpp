@@ -139,55 +139,38 @@ void killMusicInstances() {
 }
 
 // ============================================================================
-// 鼠标穿透：通过 SetWindowRgn 设置窗口命中区域为图片矩形
-// 对于 WS_EX_NOREDIRECTIONBITMAP 窗口，DComp渲染不受region影响
-// region只控制鼠标命中区域
+// 鼠标穿透：SetWindowRgn (系统级命中区域) + WM_NCHITTEST (per-event回退)
+//
+// 对于 WS_EX_NOREDIRECTIONBITMAP 窗口, SetWindowRgn 只控制命中测试区域
+// DComp visual tree 在区域外继续渲染(若为true)
+//
+// 策略:
+//   1. SetWindowRgn 设置交互区域(图片+UI面板) → 系统自动将区域外鼠标透传到桌面
+//   2. WM_NCHITTEST 作为 per-event 回退 (forceClient时强制HTCLIENT)
+//   3. 永不使用 WS_EX_TRANSPARENT (会导致窗口对鼠标完全不可见, 连WM_NCHITTEST都不调用)
 // ============================================================================
-static HRGN s_lastRgn = nullptr;
+static WNDPROC g_origWndProc = nullptr;
+static HRGN s_interactiveRgn = nullptr;
 
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
-    if (enabled) {
-        SetPropW(g_hwnd, L"fcc_resident", (HANDLE)1);
-        dbgPrint("[驻留] 已启用\n");
-    } else {
-        RemovePropW(g_hwnd, L"fcc_resident");
-        dbgPrint("[驻留] 已禁用\n");
-    }
+    if (enabled) SetPropW(g_hwnd, L"fcc_resident", (HANDLE)1);
+    else RemovePropW(g_hwnd, L"fcc_resident");
 }
-
 void updateMousePassthrough(bool mouseOnImage) {
-    // 不再使用 — 由 updateWindowHitRegion 替代
+    // 已由 updateWindowHitRegion 中的 SetWindowRgn 替代
 }
-
-// 更新窗口命中区域为图片矩形+阴影+UI面板，区域外鼠标穿透到桌面
-// 核心原理: s_interactiveRgn定义交互区域
-//   fccWndProc中WM_NCHITTEST检查鼠标是否在此区域内
-//   不再使用SetWindowRgn(会裁剪DComp渲染)
-// 全屏粒子模式: s_interactiveRgn=图片+面板区域, 鼠标在外部→HTTRANSPARENT透传
-//   SetWindowRgn不设置(=NULL=全屏窗口), DComp全屏渲染粒子可见
-// 非粒子模式: SetWindowRgn=图片区域(优化, 减少非图片区域的重绘)
-// ============================================================================
-// WM_NCHITTEST鼠标透传机制
-// s_interactiveRgn定义交互区域(图片+面板)
-// fccWndProc中WM_NCHITTEST: 鼠标在区域内→HTCLIENT, 外→HTTRANSPARENT(穿透到桌面)
-// ============================================================================
-
-static WNDPROC g_origWndProc = nullptr;
-static HRGN s_interactiveRgn = nullptr; // 交互区域，由updateWindowHitRegion维护
 
 static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_NCHITTEST) {
-        // 强制HTCLIENT的情况: 菜单/拖拽/设置窗口打开
+        // 强制HTCLIENT: 菜单/拖拽/设置窗口/物理参数窗口打开时
         bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
                            isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
         if (forceClient)
-            return CallWindowProc(g_origWndProc, hwnd, msg, wp, lp);
-
+            return HTCLIENT;
+        
         POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         ScreenToClient(hwnd, &pt);
-        // 鼠标在交互区域(图片+面板)内 → HTCLIENT(接收事件)
-        // 鼠标在交互区域外 → HTTRANSPARENT(透传到桌面)
         if (s_interactiveRgn && PtInRegion(s_interactiveRgn, pt.x, pt.y))
             return HTCLIENT;
         return HTTRANSPARENT;
@@ -292,20 +275,15 @@ void updateWindowHitRegion() {
         }
     }
 
-    // === 纯 WM_NCHITTEST 鼠标透传机制 ===
-    // 核心原理: fccWndProc 中 WM_NCHITTEST 按 s_interactiveRgn 判断交互区域
-    //   - 区域内→HTCLIENT(接收鼠标事件)  区域外→HTTRANSPARENT(透传到桌面)
-    //
-    // 注意: 不再使用 WS_EX_TRANSPARENT 动态切换!
-    //   原因: WS_EX_TRANSPARENT 让窗口完全不可见鼠标, 连 WM_NCHITTEST 都不会被调用
-    //   而 WS_EX_TRANSPARENT 切换只在帧更新时(GetCursorPos)发生, 与鼠标移动不同步
-    //   → 竞态: 鼠标移入交互区域时若 WS_EX_TRANSPARENT 仍开着, 窗口收不到事件
-    //
-    //   WM_NCHITTEST 是 per-event 的, 每个鼠标事件都会调用, 无竞态
+    // === SetWindowRgn 鼠标透传 ===
+    // s_interactiveRgn: 用于 WM_NCHITTEST 和 SetWindowRgn
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
     s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
-    DeleteObject(rgn);
+    
+    // SetWindowRgn: 系统级命中区域 → 区域外鼠标自动透传到桌面
+    // rgn 所有权通过 SetWindowRgn(TRUE) 转移给系统
+    SetWindowRgn(g_hwnd, rgn, TRUE);
 
     // 强制移除 WS_EX_TRANSPARENT (防止历史残留)
     {
