@@ -425,10 +425,18 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     if (!meshProgram_) {
         GLuint vs = compileShader(GL_VERTEX_SHADER, kVS_ParticleMesh);
         GLuint fs = compileShader(GL_FRAGMENT_SHADER, kFS_ParticleMesh);
+        dbgPrint("[particles] mesh shader: vs=%d fs=%d\n", (int)vs, (int)fs);
         if (vs && fs) {
             meshProgram_ = linkProgram({vs, fs});
+            dbgPrint("[particles] mesh program: %d\n", (int)meshProgram_);
         }
     }
+    // 打印mesh数据统计
+    for (int i = 0; i < 16; i++) {
+        if (meshCounts_[i] > 0)
+            dbgPrint("[particles] mesh[%d]: offset=%d count=%d\n", i, meshOffsets_[i], meshCounts_[i]);
+    }
+    dbgPrint("[particles] mesh total verts=%d\n", meshTotalVerts_);
 }
 int ParticleSystem::addEmitter(const EmitterConfig& config) {
     int id;
@@ -821,6 +829,13 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], maxParticles_);
         }
         myBindVertexArray(0);
+    } else {
+        // 轻量诊断: 仅每120帧报告一次
+        static int s_meshDiagCnt = 0;
+        if (++s_meshDiagCnt % 120 == 0) {
+            dbgPrint("[particle_render] !!! MESH DISABLED: prog=%d ssbo=%d verts=%d\n",
+                     (int)meshProgram_, (int)meshVertSSBO_, meshTotalVerts_);
+        }
     }
 
     // ===== Pass 2: Billboard渲染 (无mesh的类型) =====

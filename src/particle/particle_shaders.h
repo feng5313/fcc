@@ -55,100 +55,159 @@ void main(){
     float dt=uFrameParams.x;
     uint type=uint(p.typeColor.x);
     float seed=p.angVel.y;
-    float flatness=p.angVel.z;
+    float shapeParam=p.angVel.z;  // 叶子=aspect ratio, 其他=flatness
     vec3 pos=p.posSize.xyz; vec3 vel=p.velLife.xyz;
     float life=p.velLife.w, initLife=p.rotation.z, size=p.posSize.w;
     float roll=p.rotation.x, pitch=p.rotation.y;
     float rollVel=p.rotation.w, pitchVel=p.angVel.x, yawVel=p.angVel.w;
 
-    // 类型物理参数 — 从CPU UBO读取, 支持运行时override
+    // 类型物理参数
     vec4 tp = uTypePhysics[min(type, 15u)];
     float gravity = tp.x;
     float drag = tp.y;
     float windFactor = tp.z;
     float turbFactor = tp.w;
 
-    // === 每粒子行为差异: 两个独立随机种子使参数不相关 ===
-    // 同类型粒子(如树叶)各自有不同的重力/阻力/风感度组合 → 运动形态各异
+    // === 每粒子独立随机参数 ===
     float seedA = fract(sin(seed * 0.013) * 43758.5453);
     float seedB = fract(sin(seed * 0.0291) * 16384.0 + 0.5);
     float seedC = fract(sin(seed * 0.0737) * 8192.0 + 0.3);
-    // 每粒子独立噪声偏移: 使相邻粒子体验完全不同的湍流场
     vec3 noiseOffset = vec3(seedA*500.0, seedB*500.0, seedC*500.0);
-    // 每粒子自然颤振频率 (真实叶片的振动频率各不相同)
-    float flutterFreq = 2.0 + seedA * 6.0 + seedB * 3.0;
-    // 质量代理: 影响对风力变化的响应速度
-    float massInv = 0.5 + seedB * 1.5; // 0.5~2.0 (轻→重)
-
-    // 参数变化范围: ±50% (原±30%不够)
-    gravity *= (0.5 + seedA * 1.0);       // 0.5~1.5
-    drag *= (0.6 + seedB * 0.8);          // 0.6~1.4
-    windFactor *= (0.4 + seedC * 1.4);    // 0.4~1.8
-    turbFactor *= (0.5 + seedA * 1.2);    // 0.5~1.7
+    float flutterFreq = 2.0 + seedA * 5.0 + seedB * 3.0;
+    float massInv = 0.5 + seedB * 1.5;
+    gravity *= (0.5 + seedA * 1.0);
+    drag *= (0.6 + seedB * 0.8);
+    windFactor *= (0.4 + seedC * 1.4);
+    turbFactor *= (0.5 + seedA * 1.2);
 
     float speed=length(vel);
     vec3 velDir=speed>0.01?vel/speed:vec3(0,-1,0);
 
-    // === 3D空气动力学 (仅扁平粒子: 树叶/花瓣/纸片) ===
-    float dragCoeff=drag; vec3 aeroForce=vec3(0);
-    float aeroTorqueRoll=0.0, aeroTorquePitch=0.0;
+    // === 形状参数化空气动力学 ===
+    // shapeParam含义:
+    //   type=0(Leaf)/1(Petal): aspect ratio = width/length
+    //     <0.3 = 细长叶(柳/竹): 偏航摆动+侧滑, 低翻滚
+    //     0.3~0.8 = 中等叶: 混合运动
+    //     >0.8 = 宽叶(枫/银杏): 端对端翻滚+螺旋下降
+    //   type>=2: flatness (0=非扁平, 1=扁平)
+    float aspectOrFlat = shapeParam;
+    bool isFlat = aspectOrFlat > 0.1;
+    // 对叶子/花瓣: 提取aspect ratio和flatness
+    float aspect = (type<=1u) ? aspectOrFlat : 1.0;  // aspect ratio
+    float flatNess = (type<=1u) ? 1.0 : aspectOrFlat; // 其他类型用flatness
 
-    if(flatness>0.1&&speed>0.1){
-        float sinP=sin(pitch),cosP=cos(pitch);
-        float aoa=abs(sinP);
-        float effArea=flatness*aoa+(1.0-flatness)*0.3;
-        // 变阻力: 刀刃(低阻)→钝体(高阻)
-        dragCoeff=drag*(0.08+1.12*effArea);
-        // 升力: 倾斜叶片产生侧向力 (系数随粒子而异)
-        float cl=sin(2.0*aoa)*flatness*(0.3+seedB*0.4);
+    float dragCoeff=drag; vec3 aeroForce=vec3(0);
+    float aeroTorqueRoll=0.0, aeroTorquePitch=0.0, aeroTorqueYaw=0.0;
+
+    if(isFlat && speed>0.1){
+        float sinP=sin(pitch), cosP=cos(pitch);
+
+        // === 阻力: 随迎风面积变化 ===
+        float aoa = abs(sinP); // 迎角=|sin(pitch)|
+        // 细长叶: 边缘对风时阻力极低(流线型), 正面时阻力中等
+        // 宽叶: 边缘对风时阻力低, 正面时阻力高
+        float edgeDrag = mix(0.04, 0.15, aspect);   // 细长=0.04, 宽=0.15
+        float faceDrag = mix(0.4, 1.2, aspect);     // 细长=0.4, 宽=1.2
+        dragCoeff = drag * mix(edgeDrag, faceDrag, aoa);
+
+        // === 升力: 宽叶有显著升力(滑翔), 细长叶升力小 ===
+        float cl = sin(2.0*aoa) * mix(0.1, 0.8, aspect);
         vec3 up=vec3(0,1,0);
         vec3 cross1=cross(velDir,up);
         float cross1Len=length(cross1);
         if(cross1Len>0.01){
             vec3 ln=normalize(cross(cross1/cross1Len,velDir));
-            aeroForce+=ln*cl*speed*speed*0.02;
+            aeroForce += ln * cl * speed * speed * 0.03;
         }
-        // 颤振漂移: 每粒子独立噪声偏移, 使相邻叶片运动完全不同
-        vec3 np = pos*0.05 + noiseOffset + uWindParams.z;
-        vec3 dn=vec3(fbm3(np),fbm3(np+vec3(50.0)),fbm3(np+vec3(100.0)));
-        aeroForce+=dn*speed*flatness*turbFactor*3.0*massInv;
-        // 气动扭矩→翻转: 每粒子有独立的随机扰动
-        float sf=min(speed*0.3,3.0);
-        float pn=perlin3D(vec3(seed*0.1,uWindParams.z*0.5,pos.y*0.01)+noiseOffset*0.01);
-        aeroTorquePitch=(gravity*0.3-cosP*sf*0.5)*flatness+pn*turbFactor*3.0;
-        float rn=perlin3D(vec3(seed*0.2,uWindParams.z*0.3,pos.x*0.01)+noiseOffset*0.02);
-        aeroTorqueRoll=rn*sf*flatness*1.2;
-        // 自然颤振: 每叶片有独立振动频率和相位
-        aeroTorquePitch+=sin(uWindParams.z*flutterFreq+seed*10.0)*flatness*0.5;
-        aeroTorqueRoll+=cos(uWindParams.z*flutterFreq*0.7+seed*15.0)*flatness*0.4;
+
+        // === 滑翔效应: 宽叶在低速时滑翔, 产生向上力对抗重力 ===
+        float glide = mix(0.0, 0.5, aspect) * max(0.0, cosP) * min(speed*0.01, 1.0);
+        aeroForce.y += gravity * glide; // 对抗部分重力
+
+        // === 不规则漂移: stall-glide-stall循环 ===
+        // 真实落叶: 加速→失速→滑翔→再加速, 周期约2-4秒
+        float stallPhase = sin(uWindParams.z * (1.0 + seedA*0.5) + seed*5.0);
+        float stallFactor = 0.5 + 0.5 * stallPhase; // 0~1
+        // 失速时: 大幅横向漂移(用fbm噪声方向)
+        vec3 stallDir = vec3(
+            fbm3(pos*0.02 + noiseOffset + uWindParams.z*0.3),
+            fbm3(pos*0.02 + noiseOffset + uWindParams.z*0.3 + 30.0),
+            fbm3(pos*0.02 + noiseOffset + uWindParams.z*0.3 + 60.0)
+        );
+        aeroForce += stallDir * stallFactor * speed * turbFactor * 5.0 * massInv;
+        // 滑翔时: 小幅修正(回到稳定)
+        aeroForce -= stallDir * (1.0-stallFactor) * speed * 0.5;
+
+        // === 湍流推力: 每粒子独立噪声 ===
+        vec3 np = pos*0.04 + noiseOffset + uWindParams.z;
+        vec3 dn = vec3(fbm3(np), fbm3(np+50.0), fbm3(np+100.0));
+        aeroForce += dn * speed * turbFactor * 4.0 * massInv;
+
+        // === 气动扭矩: 形状决定旋转模式 ===
+        float sf = min(speed*0.3, 3.0);
+        if(type<=1u && aspect < 0.3){
+            // === 细长叶(柳/竹): 偏航摆动为主, 像钟摆/旗帜 ===
+            // 偏航: 垂直于下落方向的左右摆动
+            float yawDrive = sin(uWindParams.z * flutterFreq + seed*10.0) * 3.0;
+            float yawNoise = perlin3D(vec3(seed*0.1, uWindParams.z*0.8, pos.y*0.005) + noiseOffset*0.01);
+            aeroTorqueYaw = yawDrive + yawNoise * turbFactor * 4.0;
+            // 微弱pitch(不翻滚, 只是微微俯仰)
+            aeroTorquePitch = cosP * sf * 0.2 + sin(uWindParams.z*flutterFreq*0.5+seed)*0.3;
+            // 几乎不roll
+            aeroTorqueRoll = perlin3D(vec3(seed*0.3, uWindParams.z*0.2, pos.x*0.01))*0.3;
+        } else if(type<=1u && aspect > 0.8){
+            // === 宽叶(枫/银杏): 端对端翻滚+螺旋 ===
+            // 宽叶fall like coins: pitch翻滚 + yaw自旋 = 螺旋下降
+            float tumble = perlin3D(vec3(seed*0.1, uWindParams.z*0.5, pos.y*0.01) + noiseOffset*0.01);
+            aeroTorquePitch = (gravity*0.4 - cosP*sf*0.6) + tumble*turbFactor*4.0;
+            aeroTorqueYaw = sin(uWindParams.z*2.0 + seed*8.0) * 2.0; // 自旋
+            aeroTorqueRoll = perlin3D(vec3(seed*0.2, uWindParams.z*0.3, pos.x*0.01) + noiseOffset*0.02) * sf * 1.0;
+            // 颤振
+            aeroTorquePitch += sin(uWindParams.z*flutterFreq+seed*10.0)*0.4;
+        } else {
+            // === 中等叶/花瓣/其他: 混合运动 ===
+            float pn = perlin3D(vec3(seed*0.1, uWindParams.z*0.5, pos.y*0.01) + noiseOffset*0.01);
+            aeroTorquePitch = (gravity*0.3 - cosP*sf*0.5) + pn*turbFactor*3.0;
+            float rn = perlin3D(vec3(seed*0.2, uWindParams.z*0.3, pos.x*0.01) + noiseOffset*0.02);
+            aeroTorqueRoll = rn * sf * 1.0;
+            aeroTorqueYaw = sin(uWindParams.z*flutterFreq*0.6 + seed*12.0) * 1.5;
+            aeroTorquePitch += sin(uWindParams.z*flutterFreq+seed*10.0)*0.4;
+        }
     }
 
-    // === 风场(3D Perlin) + 每粒子独立噪声偏移 ===
-    vec3 wp=pos*uWindParams.x+vec3(0,uWindParams.z*uWindParams.y,0)+noiseOffset*0.1;
-    vec3 wn=vec3(perlin3D(wp),perlin3D(wp+vec3(100)),perlin3D(wp+vec3(200)));
-    vec3 windForce=(uWindBase.xyz*100.0+wn*uWindBase.w*50.0*turbFactor)*windFactor;
+    // === 风场(3D Perlin) + 每粒子独立噪声 ===
+    vec3 wp = pos*uWindParams.x + vec3(0, uWindParams.z*uWindParams.y, 0) + noiseOffset*0.1;
+    vec3 wn = vec3(perlin3D(wp), perlin3D(wp+vec3(100)), perlin3D(wp+vec3(200)));
+    vec3 windForce = (uWindBase.xyz*100.0 + wn*uWindBase.w*50.0*turbFactor) * windFactor;
 
     // === 合力 ===
     vec3 accel=vec3(0);
-    accel.y-=gravity; accel+=windForce*massInv; accel+=aeroForce;
-    accel-=velDir*dragCoeff*speed; // 二次阻力
-    // 湍流: 每粒子独立偏移
-    vec3 turbPos=pos*0.03+noiseOffset+uWindParams.z;
-    vec3 turb=vec3(perlin3D(turbPos),perlin3D(turbPos+vec3(30.0)),perlin3D(turbPos+vec3(60.0)))*turbFactor;
-    accel+=turb*massInv;
+    accel.y -= gravity;
+    accel += windForce * massInv;
+    accel += aeroForce;
+    accel -= velDir * dragCoeff * speed;
+    vec3 turbPos = pos*0.03 + noiseOffset + uWindParams.z;
+    vec3 turb = vec3(perlin3D(turbPos), perlin3D(turbPos+30.0), perlin3D(turbPos+60.0)) * turbFactor;
+    accel += turb * massInv;
 
     // 积分
-    vel+=accel*dt; pos+=vel*dt;
+    vel += accel*dt; pos += vel*dt;
 
-    // 视图跟随: 当图片拖动/缩放时, 粒子坐标空间跟随移动
-    // uFrameParams.zw = 本帧视图偏移增量(deltaX, deltaY)
+    // 视图跟随
     pos.xy += uFrameParams.zw;
 
-    // 旋转积分 — 阻尼也随粒子变化
-    float pitchDamp=flatness>0.1 ? mix(0.88,0.96,seedB) : 0.5;
-    pitchVel+=aeroTorquePitch*dt; pitchVel*=pitchDamp;
-    pitch+=pitchVel*dt; pitch=mod(pitch+3.14159265,6.2831853)-3.14159265;
-    float rollDamp=mix(0.92,0.97,seedC);
+    // === 旋转积分: 3轴完整旋转 ===
+    float pitchDamp = isFlat ? mix(0.88, 0.96, seedB) : 0.5;
+    pitchVel += aeroTorquePitch*dt; pitchVel *= pitchDamp;
+    pitch += pitchVel*dt; pitch = mod(pitch+3.14159265, 6.2831853)-3.14159265;
+
+    float rollDamp = mix(0.92, 0.97, seedC);
+    rollVel += aeroTorqueRoll*dt; rollVel *= rollDamp; roll += rollVel*dt;
+
+    // Yaw旋转 (之前完全缺失!)
+    float yawDamp = mix(0.90, 0.96, seedA);
+    yawVel += aeroTorqueYaw*dt; yawVel *= yawDamp;
+    roll += yawVel*dt * 0.3;  // yaw投影到billboard的roll上
     rollVel+=aeroTorqueRoll*dt; rollVel*=rollDamp; roll+=rollVel*dt;
 
     life-=dt;
@@ -285,29 +344,50 @@ void main(){
     float life=e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y;
     float psize=e.lifeParams.z+(rnd()-0.5)*2.0*e.lifeParams.w;
     uint pt=uint(e.typeParams.x);
-    float flatVal=0,irv=0,ipv=0;
+    // shapeParam编码: angVel.z
+    // 对于叶子/花瓣: shapeParam = aspect ratio (length/width ratio, <1=长条, >1=宽圆)
+    // 对于其他类型: shapeParam = flatness (0=非扁平, 1=扁平)
+    float shapeParam=0, irv=0, ipv=0, iyv=0;
+    // texIdx先计算(需要用于形状参数)
+    float texIdx = e.typeParams.y + floor(rnd()*10.0);
+    uint variant = uint(max(0.0, texIdx - e.typeParams.y));
     switch(pt){
-        case 0:flatVal=1.0;irv=(rnd()-0.5)*6.0;ipv=(rnd()-0.5)*5.0;break;  // Leaf: 高旋转
-        case 1:flatVal=1.0;irv=(rnd()-0.5)*4.0;ipv=(rnd()-0.5)*3.0;break;  // Petal
-        case 2:flatVal=0.3;irv=(rnd()-0.5)*1.5;ipv=(rnd()-0.5)*1.0;break;  // Dandelion: 轻飘
-        case 3:flatVal=1.0;irv=(rnd()-0.5)*8.0;ipv=(rnd()-0.5)*5.0;break;  // Paper: 高翻滚
-        case 4:flatVal=0.0;irv=(rnd()-0.5)*2.0;break;
-        case 5:flatVal=0.3;break;
-        case 6:flatVal=0.9;irv=(rnd()-0.5)*1.0;break;
-        case 7:flatVal=0.0;irv=0.0;break;
-        case 8:flatVal=0.2;break;
-        case 9:flatVal=0.0;irv=0.0;break;
-        case 10:flatVal=0.5;irv=(rnd()-0.5)*2.0;ipv=(rnd()-0.5)*1.0;break;
-        case 11:flatVal=0.6;irv=(rnd()-0.5)*1.0;break;
-        case 12:flatVal=0.7;irv=(rnd()-0.5)*0.5;break;
-        case 13:flatVal=0.0;irv=(rnd()-0.5)*8.0;break;
+        case 0: { // Leaf — aspect ratio决定空气动力学行为
+            // 0=Willow(0.15), 1=Maple(0.85), 2=Camphor(0.65), 3=Bamboo(0.10),
+            // 4=Sycamore(0.80), 5=Ivy(0.75), 6=Ginkgo(1.1), 7=Mulberry(0.60),
+            // 8=Cherry(0.70), 9=Oak(0.55), 10=Birch(0.50)
+            float la[11]=float[11](0.15,0.85,0.65,0.10,0.80,0.75,1.1,0.60,0.70,0.55,0.50);
+            shapeParam = la[min(variant,10u)];
+            if(shapeParam<0.3){ // 细长叶: 偏航摆动为主, 不翻滚
+                irv=(rnd()-0.5)*1.0; ipv=(rnd()-0.5)*0.5; iyv=(rnd()-0.5)*4.0;
+            } else { // 宽叶: 翻滚+偏航
+                irv=(rnd()-0.5)*5.0; ipv=(rnd()-0.5)*4.0; iyv=(rnd()-0.5)*2.0;
+            }
+            break;
+        }
+        case 1: { // Petal — 花瓣aspect ratio
+            float pa[12]=float[12](0.45,0.7,0.6,0.9,0.5,0.55,0.35,0.8,0.5,0.7,0.65,0.5);
+            shapeParam = pa[min(variant,11u)];
+            irv=(rnd()-0.5)*3.0; ipv=(rnd()-0.5)*2.0; iyv=(rnd()-0.5)*3.0;
+            break;
+        }
+        case 2: shapeParam=0.3; irv=(rnd()-0.5)*1.5; ipv=(rnd()-0.5)*1.0; iyv=(rnd()-0.5)*2.0; break;
+        case 3: shapeParam=1.0; irv=(rnd()-0.5)*8.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*3.0; break;
+        case 4: shapeParam=0.0; irv=(rnd()-0.5)*2.0; break;
+        case 5: shapeParam=0.3; iyv=(rnd()-0.5)*1.0; break;
+        case 6: shapeParam=0.9; irv=(rnd()-0.5)*1.0; break;
+        case 7: shapeParam=0.0; irv=0.0; break;
+        case 8: shapeParam=0.2; break;
+        case 9: shapeParam=0.0; irv=0.0; break;
+        case 10: shapeParam=0.5; irv=(rnd()-0.5)*2.0; ipv=(rnd()-0.5)*1.0; break;
+        case 11: shapeParam=0.6; irv=(rnd()-0.5)*1.0; break;
+        case 12: shapeParam=0.7; irv=(rnd()-0.5)*0.5; break;
+        case 13: shapeParam=0.0; irv=(rnd()-0.5)*8.0; break;
     }
-    // 所有粒子类型: 10种变体随机
-    float texIdx = e.typeParams.y + floor(rnd()*10.0); // 随机+0~9
     Particle p;
     p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
     p.rotation=vec4(rnd()*6.2832,rnd()*3.14159,life,irv);
-    p.angVel=vec4(ipv,rnd()*1000.0,flatVal,0.0);
+    p.angVel=vec4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel
     p.typeColor=vec4(e.typeParams.x,texIdx,e.typeParams.z,e.typeParams.w);
     particles[pi]=p;
 }
@@ -457,25 +537,46 @@ vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vType=99u;return;}
 int ti=clamp(uCurrentType,0,15);
 int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
 if(nv<=0){gl_Position=vec4(0,-10,1,1);return;}
-int vi=gl_VertexID;
-vec4 d0=meshVerts[(sv+vi)*2];
-vec4 d1=meshVerts[(sv+vi)*2+1];
-vec3 mpos=d0.xyz; vec2 muv=vec2(d0.w,d1.x); vec3 mnor=d1.yzw;
-vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
-float size=particleData[base+3];
-float roll=particleData[base+8],pitch=particleData[base+9];
-vLifeRatio=life/initLife;
-float cr=cos(roll),sr=sin(roll),cp=cos(pitch),sp=sin(pitch);
-mat3 mx=mat3(1,0,0,0,cp,-sp,0,sp,cp);
-mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);
-vec3 rp=mz*mx*mpos; vec3 rn=mz*mx*mnor;
-float dF=1.0+pos.z*0.001;
-vec2 sp2=pos.xy+rp.xy*size*dF;
-float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
-gl_Position=vec4(sp2/(uScreenSize*0.5),depthNDC*2.0-1.0,1.0);
+    int vi=gl_VertexID;
+    vec4 d0=meshVerts[(sv+vi)*2];
+    vec4 d1=meshVerts[(sv+vi)*2+1];
+    vec3 mpos=d0.xyz; vec2 muv=vec2(d0.w,d1.x); vec3 mnor=d1.yzw;
+    vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
+    float size=particleData[base+3];
+    float roll=particleData[base+8],pitch=particleData[base+9];
+    float shapeParam=particleData[base+14]; // angVel.z = aspect ratio or flatness
+    float seed=particleData[base+13];       // angVel.y = seed
+    vLifeRatio=life/initLife;
+    // === Per-particle shape deformation ===
+    // 根据shapeParam(aspect ratio)动态变形mesh顶点
+    uint type=uint(typeF);
+    if(type<=1u){
+        // 叶子/花瓣: shapeParam=aspect ratio(width/length)
+        // 沿X轴拉伸/压缩 → 不同长宽比
+        float aspect = clamp(shapeParam, 0.08, 1.5);
+        mpos.x *= aspect;
+        // 卷曲随seed变化: 不同叶子有不同的弯曲程度
+        float seedN = fract(sin(seed*0.013)*43758.5453);
+        float curlVar = 0.6 + seedN * 0.8; // 0.6~1.4倍卷曲
+        mpos.z *= curlVar;
+        // 法线Z也随卷曲变化
+        mnor.xy *= curlVar;
+        // 细长叶增加纵向波浪 (柳叶/竹叶特有的飘带感)
+        if(aspect < 0.3){
+            float wave = sin(muv.y*6.28 + seedN*6.28) * 0.05;
+            mpos.z += wave * (1.0-aspect/0.3);
+        }
+    }
+    float cr=cos(roll),sr=sin(roll),cp=cos(pitch),sp=sin(pitch);
+    mat3 mx=mat3(1,0,0,0,cp,-sp,0,sp,cp);
+    mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);
+    vec3 rp=mz*mx*mpos; vec3 rn=mz*mx*mnor;
+    float dF=1.0+pos.z*0.001;
+    vec2 sp2=pos.xy+rp.xy*size*dF;
+    float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
+    gl_Position=vec4(sp2/(uScreenSize*0.5),depthNDC*2.0-1.0,1.0);
 vUV=muv; vTexIdx=int(particleData[base+17]);
 float hue=particleData[base+18],lit=particleData[base+19];
-uint type=uint(typeF);
 float sat=0.8;
 if(type==0u)sat=0.7;else if(type==1u)sat=0.8;else if(type==2u)sat=0.3;
 else if(type==3u)sat=0.2;else if(type==4u)sat=0.8;else if(type==5u)sat=1.0;
