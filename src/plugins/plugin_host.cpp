@@ -455,6 +455,19 @@ static void cb_ui_plot_lines(const char* label, const float* values, int values_
     ImGui::PlotLines(_(label), values, values_count, values_offset,
                      overlay_text, scale_min, scale_max, ImVec2(0, 60));
 }
+static void cb_ui_get_content_region_avail(float* w, float* h) {
+    ImVec2 sz = ImGui::GetContentRegionAvail();
+    if (w) *w = sz.x;
+    if (h) *h = sz.y;
+}
+static void cb_ui_plot_lines_sized(const char* label, const float* values, int values_count,
+                                   float scale_min, float scale_max,
+                                   const char* overlay_text, int values_offset,
+                                   float height) {
+    float h = (height > 0) ? height : 60.0f;
+    ImGui::PlotLines(_(label), values, values_count, values_offset,
+                     overlay_text, scale_min, scale_max, ImVec2(0, h));
+}
 static float cb_ui_get_time() { return (float)ImGui::GetTime(); }
 static void cb_ui_same_line() { ImGui::SameLine(); }
 static void cb_ui_get_window_pos(float* x, float* y) {
@@ -1182,6 +1195,10 @@ void PluginHost::buildHostApi() {
 
     // v6 — console output (same fd as cliPrint, bypasses CRT mismatch)
     m_hostApi->console_write = consoleWrite;
+
+    // v7 — advanced UI helpers
+    m_hostApi->ui_get_content_region_avail = cb_ui_get_content_region_avail;
+    m_hostApi->ui_plot_lines_sized = cb_ui_plot_lines_sized;
 }
 
 // ============================================================================

@@ -122,7 +122,7 @@ struct FccConfig {
   // 音乐控制面板自动隐藏（false=默认不隐藏）
   bool musicPanelAutoHide = false;
   bool musicInfoBar = true;   // 音乐模式显示信息栏（默认显示）
-  int musicCoverWidth = 800; // 音乐模式封面显示宽度（像素）
+  int musicCoverWidth = 1280; // 音乐模式封面显示宽度（像素）
   bool musicCoverForceNone = false; // 音乐封面"无"模式：切歌时始终使用内嵌fcc.jpg
 
   // UI字体设置（影响除歌词外的所有UI文本）

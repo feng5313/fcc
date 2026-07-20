@@ -471,6 +471,15 @@ typedef struct FccHostApi {
     // Returns number of bytes written, or -1 on error (no console attached).
     int (*console_write)(const char* data, int len);
 
+    // ---- v7: Advanced UI helpers ----
+    // Get remaining available content region size in the current window
+    void (*ui_get_content_region_avail)(float* w, float* h);
+    // Plot lines with explicit height (0=use default height)
+    void (*ui_plot_lines_sized)(const char* label, const float* values, int values_count,
+                                float scale_min, float scale_max,
+                                const char* overlay_text, int values_offset,
+                                float height);
+
 } FccHostApi;
 
 // ============================================================================

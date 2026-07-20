@@ -803,8 +803,8 @@ static bool std_plugin_init(const FccHostApi* host) {
                 screenH = (float)sh;
             }
 
-            // ui_begin: flag32=不设位置, flag8=AlwaysAutoResize, flag2=NoCollapse
-            bool panelOpen = s_hostApi->ui_begin("声浪##airwave", 0, 0, 280, 450, 2 | 8 | 32);
+            // ui_begin: flag32=不设位置, flag2=NoCollapse, 宽280×高720(含标题栏)
+            bool panelOpen = s_hostApi->ui_begin("声浪##airwave", 0, 0, 280, 720, 2 | 32);
             if (!panelOpen) {
                 if (s_hostApi->config_set_bool)
                     s_hostApi->config_set_bool("airwavePanelOpen", false);
@@ -812,7 +812,7 @@ static bool std_plugin_init(const FccHostApi* host) {
             }
 
             // 获取面板实际宽高 (用于精确计算跟随位置)
-            float panelW = 280, panelH = 450;
+            float panelW = 280, panelH = 720;
             if (s_hostApi->ui_get_window_size) {
                 float pw, ph;
                 s_hostApi->ui_get_window_size(&pw, &ph);
@@ -937,12 +937,43 @@ static bool std_plugin_init(const FccHostApi* host) {
 
                     s_hostApi->ui_separator();
 
-                    // 实时曲线图（无数字overlay）
-                    if (s_hostApi->ui_plot_lines) {
+                    // 实时曲线图 — 自适应高度: 填满面板剩余空间
+                    // 底部需预留约30px给"律动 重低音"指示器
+                    if (s_hostApi->ui_plot_lines_sized && s_hostApi->ui_get_content_region_avail) {
                         int histCount = airwave::g_airwave.getHistoryCount();
                         int histOff = airwave::g_airwave.getHistoryOffset();
 
+                        // 计算自适应高度: 可用高度 / 3个曲线, 预留底部指示器空间
+                        float availW, availH;
+                        s_hostApi->ui_get_content_region_avail(&availW, &availH);
+                        float reservedBottom = 30.0f; // 律动/重低音指示器
+                        float usableH = availH - reservedBottom;
+                        float plotH = usableH / 3.0f;
+                        if (plotH < 30.0f) plotH = 30.0f; // 最低30px
+
                         // 低音能量: scale自动找最大值
+                        float maxBass = 0;
+                        for (int i = 0; i < histCount; i++)
+                            maxBass = std::max(maxBass, airwave::g_airwave.getBassHistory()[i]);
+                        if (maxBass < 1e-10f) maxBass = 1e-4f;
+                        s_hostApi->ui_plot_lines_sized("低音能量", airwave::g_airwave.getBassHistory(),
+                                                 histCount, 0.0f, maxBass * 1.2f, nullptr, histOff, plotH);
+
+                        // 声浪力度: 自动scale
+                        float maxForce = 0;
+                        for (int i = 0; i < histCount; i++)
+                            maxForce = std::max(maxForce, airwave::g_airwave.getForceHistory()[i]);
+                        if (maxForce < 1e-10f) maxForce = 1e-5f;
+                        s_hostApi->ui_plot_lines_sized("声浪力度", airwave::g_airwave.getForceHistory(),
+                                                 histCount, 0.0f, maxForce * 1.2f, nullptr, histOff, plotH);
+
+                        s_hostApi->ui_plot_lines_sized("综合强度", airwave::g_airwave.getIntensityHistory(),
+                                                 histCount, 0.0f, 1.0f, nullptr, histOff, plotH);
+                    } else if (s_hostApi->ui_plot_lines) {
+                        // 回退: 旧API固定高度60px
+                        int histCount = airwave::g_airwave.getHistoryCount();
+                        int histOff = airwave::g_airwave.getHistoryOffset();
+
                         float maxBass = 0;
                         for (int i = 0; i < histCount; i++)
                             maxBass = std::max(maxBass, airwave::g_airwave.getBassHistory()[i]);
@@ -950,7 +981,6 @@ static bool std_plugin_init(const FccHostApi* host) {
                         s_hostApi->ui_plot_lines("低音能量", airwave::g_airwave.getBassHistory(),
                                                  histCount, 0.0f, maxBass * 1.2f, nullptr, histOff);
 
-                        // 声浪力度: 自动scale
                         float maxForce = 0;
                         for (int i = 0; i < histCount; i++)
                             maxForce = std::max(maxForce, airwave::g_airwave.getForceHistory()[i]);
