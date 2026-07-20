@@ -434,27 +434,47 @@ Texture generateSmokeVariant(int variant, uint32_t seed) {
 // 萤火虫变体 — 10种不同发光形态
 // ============================================================================
 Texture generateFireflyVariant(int variant, uint32_t seed) {
+    // Firefly: glowing dot with soft radial falloff + subtle wing shimmer
+    // All variants are natural firefly glows, varying size/hue/intensity
     int sz=64; Texture t=makeTex(sz,sz);
     float cx=sz*0.5f, cy=sz*0.5f;
     PerlinNoise2D perlin(seed+variant*37);
+
+    // Per-variant parameters: core size, glow size, color
+    float coreR, glowR;
+    float R=255, G=255, B=120;
+    switch(variant){
+        case 0: coreR=2.5f; glowR=12.0f; break;                      // standard yellow-green
+        case 1: coreR=2.0f; glowR=10.0f; R=200; G=255; B=80; break;  // bright green
+        case 2: coreR=3.0f; glowR=15.0f; R=255; G=240; B=100; break; // large warm
+        case 3: coreR=2.2f; glowR=11.0f; R=255; G=220; B=150; break; // amber
+        case 4: coreR=1.8f; glowR=9.0f;  R=180; G=255; B=120; break; // small bright
+        case 5: coreR=2.8f; glowR=14.0f; R=100; G=255; B=200; break; // cyan-tinted (rare)
+        case 6: coreR=2.3f; glowR=11.0f; R=255; G=200; B=80; break;  // orange (rare)
+        case 7: coreR=2.6f; glowR=13.0f; R=255; G=255; B=180; break; // warm white
+        case 8: coreR=1.5f; glowR=8.0f;  R=200; G=255; B=100; break; // tiny
+        default: coreR=2.5f; glowR=12.0f; break;                      // standard
+    }
+
     for(int y=0;y<sz;y++)for(int x=0;x<sz;x++){
-        float dx=x-cx, dy=y-cy; float r=sqrtf(dx*dx+dy*dy);
-        float alpha=0, R=255, G=255, B=100;
-        switch(variant){
-            case 0: alpha=clamp01(1.0f-r/6.0f)*0.9f+clamp01(1.0f-r/20.0f)*0.3f; break; // 圆光黄绿
-            case 1: {float a=atan2f(dy,dx); alpha=clamp01(1.0f-r/5.0f)*0.8f+clamp01(1.0f-r/18.0f)*fabsf(cosf(a*3.0f))*0.4f;} R=200;G=255;B=50; break; // 脉冲星
-            case 2: alpha=clamp01(1.0f-r/4.0f)+clamp01(1.0f-fabsf(r-14.0f)/3.0f)*0.5f; break; // 双环
-            case 3: {float a=atan2f(dy,dx); alpha=clamp01(1.0f-r/5.0f)*0.7f+clamp01(1.0f-r/22.0f)*fabsf(cosf(a*4.0f))*0.5f;} R=255;G=200;B=255; break; // 八角星芒
-            case 4: {float spiral=sinf(atan2f(dy,dx)*3.0f+r*0.3f); alpha=clamp01(1.0f-r/5.0f)+clamp01(1.0f-r/18.0f)*(0.5f+spiral*0.5f)*0.5f;} break; // 螺旋
-            case 5: alpha=clamp01(1.0f-r/6.0f); R=100;G=255;B=200; break; // 青蓝光
-            case 6: alpha=clamp01(1.0f-r/4.0f)*0.9f; R=255;G=150;B=50; break; // 橙红光
-            case 7: {float a=atan2f(dy,dx); float arms=fabsf(cosf(a*2.0f)); alpha=clamp01(1.0f-r/4.0f)+clamp01(1.0f-r/(18.0f*arms+4.0f))*0.5f;} R=255;G=255;B=200; break; // 四角十字
-            case 8: {alpha=clamp01(1.0f-r/5.0f)*0.7f; for(int i=0;i<4;i++){float sa=i*1.57f; float sd=10.0f; float sr=sqrtf((dx-cosf(sa)*sd)*(dx-cosf(sa)*sd)+(dy-sinf(sa)*sd)*(dy-sinf(sa)*sd)); alpha=std::max(alpha,clamp01(1.0f-sr/3.0f)*0.4f);}} break; // 链式四点
-            case 9: alpha=clamp01(1.0f-r/7.0f)*0.8f+clamp01(1.0f-r/25.0f)*0.2f; R=200;G=255;B=255; break; // 柔光大水母
-        }
-        alpha=clamp01(alpha);
+        float dx=x-cx, dy=y-cy;
+        float r=sqrtf(dx*dx+dy*dy);
+        // Core: bright solid center
+        float core = clamp01(1.0f - r/coreR);
+        // Glow: soft exponential falloff
+        float glow = expf(-r*r / (glowR*glowR*0.5f)) * 0.6f;
+        // Subtle shimmer from noise (not rings or geometric patterns)
+        float shimmer = perlin.noise(x*0.15f, y*0.15f) * 0.08f;
+        float alpha = clamp01(core + glow + shimmer);
+        if(alpha < 0.01f) continue;
+
         uint8_t*p=&t.data[(y*sz+x)*4];
-        p[0]=(uint8_t)R;p[1]=(uint8_t)G;p[2]=(uint8_t)B;p[3]=(uint8_t)(255*alpha);
+        // Brightness: core is full bright, glow fades
+        float brightness = core + glow*0.5f;
+        p[0]=(uint8_t)(R * brightness);
+        p[1]=(uint8_t)(G * brightness);
+        p[2]=(uint8_t)(B * brightness);
+        p[3]=(uint8_t)(255*alpha);
     }
     return t;
 }
