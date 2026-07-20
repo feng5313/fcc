@@ -384,14 +384,21 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     // 混合模式单向约束: z=0(全图布料,bf<0)永远不被z≠0(布料,bf>0)通过PBD带动
     // 但z≠0可以被z=0带动(拖全图布料→带动布料)
+    // 注意: 固定粒子(invMass=0, bf=0)不参与单向逻辑 — 它是锚点/边缘,
+    //       不应导致另一端权重被清零(否则约束完全失效→布料无约束乱晃)
     float wa = pa.w;
     float wb = pb.w;
     int mode = (int)(p3.x + 0.5);
     if (mode == 2) {
         bool aIsCloth = (pa.z < 0.0);
         bool bIsCloth = (pb.z < 0.0);
-        if (aIsCloth && !bIsCloth) wa = 0.0;      // 全图布料不被布料带动
-        else if (bIsCloth && !aIsCloth) wb = 0.0;  // 全图布料不被布料带动
+        bool aFixed = (pa.w <= 0.0);
+        bool bFixed = (pb.w <= 0.0);
+        // 仅当两端都不是固定粒子时才应用单向逻辑
+        if (!aFixed && !bFixed) {
+            if (aIsCloth && !bIsCloth) wa = 0.0;      // 全图布料不被曲线柔体带动
+            else if (bIsCloth && !aIsCloth) wb = 0.0;  // 全图布料不被曲线柔体带动
+        }
     }
     float wSumDir = wa + wb;
     if (wSumDir < 1e-10) return;
