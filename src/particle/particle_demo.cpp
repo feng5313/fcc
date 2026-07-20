@@ -225,25 +225,28 @@ void ParticleDemo::applyPreset() {
         break;
     }
     case PresetEffect::Fireworks: {
-        // 烟火爆发效果: 球体发射, 全方向喷射
-        // 多色爆发: 红 黄 绿 蓝 紫 橙
-        struct FwVariant { float hue; float lit; float angleX; float angleY; };
+        // 10种烟火: 不同颜色+位置+爆发模式
+        struct FwVariant { float hue; float lit; float posX; float posY; float dx; float dy; };
         FwVariant variants[] = {
-            {0.0f,   0.75f, 0.0f,     1.0f},     // 红 - 向上
-            {30.0f,  0.80f, 0.5f,     0.8f},     // 橙 - 右上
-            {55.0f,  0.85f, -0.5f,    0.8f},     // 黄 - 左上
-            {120.0f, 0.75f, 0.3f,     0.6f},     // 绿 - 右下
-            {240.0f, 0.80f, -0.3f,    0.6f},     // 蓝 - 左下
-            {280.0f, 0.75f, 0.0f,     0.5f},     // 紫 - 中间
+            {0.0f,   0.75f, -0.25f, 0.2f,  0.0f,  1.0f},  // 红 左上 向上
+            {30.0f,  0.80f,  0.25f, 0.25f, 0.3f,  0.9f},  // 橙 右上 右倾
+            {55.0f,  0.85f,  0.0f,  0.35f, 0.0f,  1.0f},  // 黄 正中 向上
+            {120.0f, 0.75f, -0.15f,-0.05f,-0.2f,  0.7f},  // 绿 左下 左倾
+            {200.0f, 0.80f,  0.2f,  0.0f,  0.4f,  0.8f},  // 青 右中 右倾
+            {240.0f, 0.80f, -0.3f,  0.15f,-0.3f,  0.9f},  // 蓝 左上 左倾
+            {280.0f, 0.75f,  0.1f,  0.3f,  0.1f,  1.0f},  // 紫 右上 向上
+            {340.0f, 0.85f, -0.05f, 0.1f,  0.0f,  0.6f},  // 粉 中下 散射
+            {160.0f, 0.80f,  0.3f,  0.2f,  0.2f,  1.0f},  // 翠绿 右上
+            {45.0f,  0.90f, -0.2f,  0.3f, -0.15f, 0.85f}, // 金 左上
         };
         for (auto& v : variants) {
             EmitterConfig e; e.type = ParticleType::Firework;
             e.shape = EmitterShape::Sphere;
-            e.posX = offX + v.angleX * sw * 0.15f;
-            e.posY = offY + sh * 0.15f;
-            e.posZ = 0; e.sizeX = e.sizeY = e.sizeZ = 40;
-            e.emitRate = 80; e.maxParticles = particleCount_ / 6;
-            e.dirX = v.angleX * 0.5f; e.dirY = v.angleY; e.dirZ = 0;
+            e.posX = offX + v.posX * sw;
+            e.posY = offY + v.posY * sh;
+            e.posZ = 0; e.sizeX = e.sizeY = e.sizeZ = 50;
+            e.emitRate = 90; e.maxParticles = particleCount_ / 10;
+            e.dirX = v.dx; e.dirY = v.dy; e.dirZ = 0;
             e.colorHue = v.hue; e.colorSaturation = 1.0f;
             e.colorLightness = v.lit;
             e.sizeOverride = 30.0f;
@@ -258,7 +261,7 @@ void ParticleDemo::applyPreset() {
         e.sizeX = sw; e.sizeY = sh; e.sizeZ = 300;
         e.emitRate = particleCount_ / 5.0f; e.maxParticles = particleCount_;
         e.colorHue = 55.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.75f;
-        e.sizeOverride = 8.0f;
+        e.sizeOverride = 28.0f;
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
         break;
     }
@@ -456,8 +459,20 @@ void ParticleDemo::renderUI() {
     if (!showUI_) { panelRectValid_ = false; return; }
 
     // ── 面板: 固定宽度，高度自适应 ──
-    // 宽度固定340px, 高度不设限制让ImGui自动计算内容高度
-    ImGui::SetNextWindowSize(ImVec2(340, 0), ImGuiCond_FirstUseEver);
+    // 首次打开: 定位到图片右边
+    static bool s_firstOpen = true;
+    if (s_firstOpen) {
+        float imgR = screenW_ * 0.5f + 50; // 默认图片右边
+        if (g_viewer.dimsLoaded) {
+            float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+            float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+            imgR = cx + halfW + 20;
+            if (imgR + 340 > screenW_) imgR = screenW_ - 360; // 防溢出
+        }
+        ImGui::SetNextWindowPos(ImVec2(imgR, 50), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(340, 0), ImGuiCond_FirstUseEver);
+        s_firstOpen = false;
+    }
     ImGui::SetNextWindowSizeConstraints(ImVec2(300, 100), ImVec2(500, 2000));
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;

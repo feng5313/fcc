@@ -759,11 +759,11 @@ void ParticleSystem::update(float dt) {
             for (auto& em : emitters_)
                 if (em.type < ParticleType::Count) emitUBO.emitterCount++;
             emitUBO.maxParticles = (uint32_t)maxParticles_;
-            // aliveLimit: 各发射器maxParticles的最大值(限制活跃粒子总数)
+            // aliveLimit: 所有发射器maxParticles的总和(限制活跃粒子总数)
             uint32_t aliveLimit = 0;
             for (auto& em : emitters_)
                 if (em.type < ParticleType::Count && em.maxParticles > 0)
-                    aliveLimit = std::max(aliveLimit, (uint32_t)em.maxParticles);
+                    aliveLimit += (uint32_t)em.maxParticles;
             emitUBO.aliveLimit = aliveLimit;
             emitUBO.pad1 = 0;
 
@@ -857,6 +857,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     }
 
     // ===== Pass 2: Billboard渲染 (无mesh的类型) =====
+    // 分两遍: 1)非发光类型(normal alpha blend) 2)发光类型(additive blend)
     glUseProgram(gpu_->renderProgram);
     loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
     myUniform2f(loc, (float)screenW_, (float)screenH_);
@@ -868,10 +869,19 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     if (loc >= 0 && atlasCount_ > 0)
         myUniform4fv(loc, atlasCount_, atlasUVs_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
-    // 有mesh数据时, billboard跳过mesh类型(避免双重渲染闪烁)
-    // 无mesh数据时, billboard渲染全部类型
     myUniform1i(loc, meshTotalVerts_ > 0 ? 1 : 0);
 
+    // Pass 2a: 非发光类型 (Steam=11, Smoke=12 使用normal alpha blend)
+    myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    myBindVertexArray(gpu_->dummyVAO);
+    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
+    myBindVertexArray(0);
+
+    // Pass 2b: 发光类型 — additive blending叠加
+    // 使用uniform控制只渲染发光类型
+    loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
+    myUniform1i(loc, 2); // 2=只渲染发光billboard类型
+    myBlendFunc(GL_SRC_ALPHA, GL_ONE); // additive
     myBindVertexArray(gpu_->dummyVAO);
     myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
     myBindVertexArray(0);

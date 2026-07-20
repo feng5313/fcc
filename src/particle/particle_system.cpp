@@ -108,8 +108,8 @@ TypeParams getDefaultParams(ParticleType type) {
             p.gravity = 0.0f;
             p.drag = 0.5f;
             p.windFactor = 0.3f;
-            p.sizeBase = 8.0f;
-            p.sizeVariance = 3.0f;
+            p.sizeBase = 24.0f;
+            p.sizeVariance = 8.0f;
             p.lifeBase = 30.0f;
             p.lifeVariance = 10.0f;
             p.speedBase = 15.0f;

@@ -506,6 +506,14 @@ void main(){
     if(uSkipMeshTypes==1&&(type==6u||type==7u||type==8u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
     }
+    // uSkipMeshTypes==2: 只渲染发光类型(Spark=4/Firefly=5/Lightning=9/Fire=10/Firework=13)
+    if(uSkipMeshTypes==2 && !(type==4u||type==5u||type==9u||type==10u||type==13u)){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
+    }
+    // uSkipMeshTypes==0或1: 非发光pass — 跳过发光类型(它们在additive pass渲染)
+    if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==9u||type==10u||type==13u)){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
+    }
     float depthF=1.0+pos.z*0.001;
     float rs=max(size,2.0)*depthF;
     float flipSY=max(abs(cos(pitch)),0.05);
