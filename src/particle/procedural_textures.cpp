@@ -551,13 +551,37 @@ Texture generatePaper(const PaperParams& p) {
     Texture t = makeTex(w, h);
     PerlinNoise2D perlin(p.seed);
     PerlinNoise2D perlin2(p.seed + 999);
+    PerlinNoise2D perlin3(p.seed + 555);
+
+    float cx = w * 0.5f, cy = h * 0.5f;
+    // 随机旋转角度让每片碎纸方向不同
+    float rotAngle = (perlin.noise(0.5f, 0.5f)) * 0.6f;
+    float cosA = cosf(rotAngle), sinA = sinf(rotAngle);
 
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
+            // 归一化坐标
+            float nx = (x - cx) / (w * 0.5f);
+            float ny = (y - cy) / (h * 0.5f);
+            // 旋转
+            float rx = nx * cosA - ny * sinA;
+            float ry = nx * sinA + ny * cosA;
+
+            // 撕裂不规则边缘: 用多频噪声扰动圆形/矩形SDF
+            float edgeNoise = fbm2D(perlin, rx * 3.0f, ry * 3.0f, 4) * 0.18f;
+            float tearNoise = turbulence2D(perlin3, rx * 6.0f, ry * 6.0f, 3) * 0.1f;
+            // 基础形状: 略带圆角的不规则四边形 (宽高比随机)
+            float aspect = 0.6f + fabsf(perlin2.noise(1.0f, 2.0f)) * 0.4f;
+            float ax = rx / aspect;
+            float r = sqrtf(ax * ax * 0.8f + ry * ry * 1.2f);
+            float shape = 0.72f + edgeNoise + tearNoise - r;
+            float aa = clamp01(shape * 8.0f);
+            if (aa < 0.01f) continue;
+
             float fx = (float)x / w, fy = (float)y / h;
             // 基础色变化
             float n = fbm2D(perlin, fx * 3.0f, fy * 3.0f, 5) * 0.5f + 0.5f;
-            // 纤维纹理(各向异性条纹)
+            // 纤维纹理
             float fiberAngle = fbm2D(perlin2, fx * 2.0f, fy * 2.0f, 3) * 3.14159f;
             float fx2 = cosf(fiberAngle) * p.fiberDensity;
             float fy2 = sinf(fiberAngle) * p.fiberDensity;
@@ -565,13 +589,16 @@ Texture generatePaper(const PaperParams& p) {
             fiber = powf(fiber, 3.0f);
 
             float light = p.lightness + n * 0.06f - 0.03f - fiber * 0.1f;
+            // 边缘暗化
+            light *= 0.65f + 0.35f * clamp01(shape * 4.0f);
+            // 折痕
+            float crease = perlin2.noise(rx * 4.0f, ry * 4.0f);
+            if (fabsf(crease) < 0.05f) light *= 0.85f;
+
             Color c = hsl2rgb(p.hue, p.saturation, clamp01(light));
-            // 添加细微的色斑
             float spot = turbulence2D(perlin2, fx * 12.0f, fy * 12.0f, 3);
-            if (spot > 0.55f) {
-                c.r *= 0.92f; c.g *= 0.92f; c.b *= 0.88f;
-            }
-            c.a = 1.0f;
+            if (spot > 0.55f) { c.r *= 0.92f; c.g *= 0.92f; c.b *= 0.88f; }
+            c.a = aa;
             packRGBA(t.pixel(x, y), c);
         }
     }

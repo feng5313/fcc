@@ -33,20 +33,25 @@ ParticleDemo::~ParticleDemo() { shutdown(); }
 bool ParticleDemo::init(int screenW, int screenH) {
     screenW_ = screenW;
     screenH_ = screenH;
+    dbgPrint("[particle_demo] init(%d,%d): initParticleTextures...\n", screenW, screenH); fflush(stderr);
     if (!initParticleTextures()) {
         dbgPrint("[particle_demo] Failed to init textures\n");
         return false;
     }
+    dbgPrint("[particle_demo] textures OK, initParticleSystem...\n"); fflush(stderr);
     if (!initParticleSystem(20000)) {
         dbgPrint("[particle_demo] Failed to init particle system\n");
         return false;
     }
+    dbgPrint("[particle_demo] system OK, initCollisionSystem...\n"); fflush(stderr);
     if (!initCollisionSystem(screenW, screenH)) {
         dbgPrint("[particle_demo] Failed to init collision system (non-fatal)\n");
     }
+    dbgPrint("[particle_demo] collision OK, initParticleMeshes...\n"); fflush(stderr);
     if (!initParticleMeshes()) {
         dbgPrint("[particle_demo] Failed to init meshes (non-fatal)\n");
     }
+    dbgPrint("[particle_demo] meshes OK, finalizing...\n"); fflush(stderr);
     g_particleSystem->setScreenSize(screenW, screenH);
     if (g_particleTextures) {
         g_particleSystem->setAtlasUVs(g_particleTextures->getAtlasUVs(),

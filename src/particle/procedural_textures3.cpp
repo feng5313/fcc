@@ -17,35 +17,32 @@ static Texture makeTex(int w, int h) {
 }
 
 // ============================================================================
-// 蒸汽纹理
+// 蒸汽粒子贴图 — 单个雾气球/蒸汽团 (非预乘alpha)
+// 整体蒸汽效果由粒子系统发射大量蒸汽团形成
 // ============================================================================
 Texture generateSteam(const SteamParams& p) {
     int w = p.width, h = p.height;
     Texture t = makeTex(w, h);
     PerlinNoise2D perlin(p.seed);
     PerlinNoise2D perlin2(p.seed + 30);
+    float cx = w * 0.5f, cy = h * 0.5f;
 
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
-            float fx = (float)x / w, fy = (float)y / h;
-            // 蒸汽柱形 (底部窄, 顶部扩散)
-            float centerDist = fabsf(fx - 0.5f);
-            float spread = 0.15f + fy * 0.3f;
-            float column = clamp01(1.0f - centerDist / spread);
-            // 湍流 (FBM + 时间变化感)
-            float billow = fbm2D(perlin, fx * p.billowScale, fy * p.billowScale * 0.5f, 5);
-            billow = billow * 0.5f + 0.5f;
-            float billow2 = fbm2D(perlin2, fx * p.billowScale * 2.0f + 10.0f,
-                                  fy * p.billowScale, 4) * 0.5f + 0.5f;
-            // 合成 — 提高整体密度确保可见性
-            float density = column * (0.3f + billow * 0.7f) * (0.3f + billow2 * 0.7f);
-            // 底部浓, 顶部淡
-            density *= (1.0f - fy * 0.3f);
-            density *= p.softness;
-            // 柔化边缘但保持可见
-            density = powf(clamp01(density), 1.2f);
-            density = clamp01(density * 2.0f); // 整体提亮
-            Color c = {0.9f, 0.92f, 0.95f, density};
+            float nx = (x - cx) / (w * 0.5f);
+            float ny = (y - cy) / (h * 0.5f);
+            float r = sqrtf(nx * nx + ny * ny);
+            // 雾气球形状: 有机blob, 边缘用噪声扰动
+            float edgeWarp = fbm2D(perlin, nx * 2.5f, ny * 2.5f, 4) * 0.2f;
+            float blob = p.softness * 0.7f + edgeWarp - r;
+            float aa = clamp01(blob * 3.0f);
+            if (aa < 0.01f) continue;
+            // 内部湍流: 蒸汽翻滚感
+            float billow = turbulence2D(perlin2, nx * p.billowScale, ny * p.billowScale, 5);
+            float density = aa * (0.4f + billow * 0.5f);
+            density = clamp01(density);
+            // 白色蒸汽, 非预乘
+            Color c = {0.92f, 0.94f, 0.97f, density};
             packRGBA(t.pixel(x, y), c);
         }
     }
@@ -217,37 +214,52 @@ Texture generateCrack(const CrackParams& p) {
 }
 
 // ============================================================================
-// 纹理图集构建
+// 纹理图集构建 — 2D网格布局 (支持140+贴图)
 // ============================================================================
 TextureAtlas TextureAtlas::build(const Texture* textures, int count, int padding) {
     TextureAtlas atlas;
     if (count <= 0) return atlas;
 
-    // 简单水平排列
-    int totalW = 0, maxH = 0;
+    // 找出最大宽高 → 用作网格cell尺寸
+    int cellW = 0, cellH = 0;
     for (int i = 0; i < count; i++) {
-        totalW += textures[i].width + padding;
-        maxH = std::max(maxH, textures[i].height);
+        cellW = std::max(cellW, textures[i].width);
+        cellH = std::max(cellH, textures[i].height);
     }
-    totalW += padding; // 右边距
+    cellW += padding * 2;
+    cellH += padding * 2;
 
-    atlas.texture = makeTex(totalW, maxH + padding * 2);
-    int curX = padding;
+    // 计算网格列数: 目标接近正方形
+    int cols = (int)std::ceil(std::sqrt((float)count));
+    int rows = (int)std::ceil((float)count / cols);
+
+    int atlasW = cols * cellW;
+    int atlasH = rows * cellH;
+
+    // GPU最大纹理尺寸通常8192-16384, 限制
+    if (atlasW > 8192) { cols = 8192 / cellW; rows = (count + cols - 1) / cols; atlasW = cols * cellW; atlasH = rows * cellH; }
+
+    atlas.texture = makeTex(atlasW, atlasH);
+
     for (int i = 0; i < count; i++) {
         const Texture& src = textures[i];
+        int col = i % cols;
+        int row = i / cols;
+        int px = col * cellW + padding + (cellW - padding * 2 - src.width) / 2; // 居中
+        int py = row * cellH + padding + (cellH - padding * 2 - src.height) / 2;
+
         AtlasEntry e;
-        e.x = curX; e.y = padding;
+        e.x = px; e.y = py;
         e.w = src.width; e.h = src.height;
-        e.u0 = (float)curX / (float)atlas.texture.width;
-        e.v0 = (float)padding / (float)atlas.texture.height;
-        e.u1 = (float)(curX + src.width) / (float)atlas.texture.width;
-        e.v1 = (float)(padding + src.height) / (float)atlas.texture.height;
-        // 拷贝像素 (从 padding 行开始)
+        e.u0 = (float)px / (float)atlasW;
+        e.v0 = (float)py / (float)atlasH;
+        e.u1 = (float)(px + src.width) / (float)atlasW;
+        e.v1 = (float)(py + src.height) / (float)atlasH;
+
         for (int y = 0; y < src.height; y++) {
-            memcpy(atlas.texture.pixel(curX, padding + y), src.pixel(0, y), src.width * 4);
+            memcpy(atlas.texture.pixel(px, py + y), src.pixel(0, y), src.width * 4);
         }
         atlas.entries.push_back(e);
-        curX += src.width + padding;
     }
     return atlas;
 }

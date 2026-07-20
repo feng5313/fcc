@@ -17,45 +17,51 @@ static Texture makeTex(int w, int h) {
 }
 
 // ============================================================================
-// 火焰纹理
+// 火焰粒子贴图 — 单个火舌/火苗元素 (非预乘alpha)
+// 整体火焰效果由粒子系统发射大量火舌粒子形成
 // ============================================================================
 Texture generateFire(const FireParams& p) {
     int w = p.width, h = p.height;
     Texture t = makeTex(w, h);
     PerlinNoise2D perlin(p.seed);
-    PerlinNoise3D perlin3D(p.seed + 50);
+    PerlinNoise2D perlin2(p.seed + 50);
+    float cx = w * 0.5f, cy = h * 0.5f;
 
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
-            float fx = (float)x / w, fy = (float)y / h;
-            // 火焰高度因子 (底部=1, 顶部=0)
-            float heightFactor = 1.0f - fy;
-            // 水平扰动 (火焰向上飘)
-            float warp = (fbm2D(perlin, fx * p.turbulenceScale, fy * p.turbulenceScale - 0.5f, 4) * 0.5f + 0.5f);
-            float distFromCenter = fabsf(fx - 0.5f - (warp - 0.5f) * 0.3f) * 2.0f;
-            // 火焰形状
-            float flameShape = 1.0f - distFromCenter * (0.5f + fy * 0.5f);
-            flameShape = std::max(0.0f, flameShape);
-            // 湍流噪声
-            float turb = turbulence2D(perlin, fx * p.turbulenceScale * 1.5f, fy * p.turbulenceScale * 1.5f, 5);
-            // 火焰强度
-            float intensity = flameShape * heightFactor * (0.5f + turb * 0.5f) * p.intensity;
+            // 归一化坐标: nx左右, ny上下(正=上=火焰尖端)
+            float nx = (x - cx) / (w * 0.5f);
+            float ny = -(y - cy) / (h * 0.5f); // 翻转Y: 上=正
+            // 火舌形状: 水滴形, 底圆顶尖
+            float tipNarrow = 1.0f - std::max(0.0f, ny) * 0.7f;
+            float ax = nx / std::max(tipNarrow, 0.15f);
+            float r = sqrtf(ax * ax + ny * ny);
+            // 边缘噪声扰动 (火舌不规则边缘)
+            float edgeWarp = fbm2D(perlin, nx * 3.0f, ny * 3.0f, 3) * 0.15f;
+            float shape = 0.85f + edgeWarp - r;
+            float aa = clamp01(shape * 5.0f);
+            if (aa < 0.02f) continue;
+            // 内部湍流纹理
+            float turb = turbulence2D(perlin2, nx * 5.0f, ny * 5.0f, 3);
+            float intensity = aa * (0.6f + turb * 0.4f) * p.intensity;
             intensity = clamp01(intensity);
-
-            // 颜色: 底部白热→中部黄橙→顶部红色→透明
+            // 颜色: 底部(ny<0)白热→黄, 尖端(ny>0)橙→红→暗红
+            float t1 = clamp01((ny + 1.0f) * 0.5f); // 0=底 1=尖
             Color c;
-            if (intensity > 0.8f) {
-                c = {1.0f, 0.95f, 0.7f, intensity};
-            } else if (intensity > 0.5f) {
-                float t = (intensity - 0.5f) / 0.3f;
-                c = {1.0f, lerp(0.6f, 0.95f, t), lerp(0.1f, 0.7f, t), intensity};
-            } else if (intensity > 0.2f) {
-                float t = (intensity - 0.2f) / 0.3f;
-                c = {lerp(0.8f, 1.0f, t), lerp(0.2f, 0.6f, t), 0.05f, intensity};
+            if (t1 < 0.3f) {
+                // 底部: 白热→黄
+                float ft = t1 / 0.3f;
+                c = {1.0f, lerp(0.95f, 0.8f, ft), lerp(0.85f, 0.2f, ft), intensity};
+            } else if (t1 < 0.7f) {
+                // 中部: 黄→橙
+                float ft = (t1 - 0.3f) / 0.4f;
+                c = {1.0f, lerp(0.8f, 0.35f, ft), lerp(0.2f, 0.02f, ft), intensity};
             } else {
-                c = {intensity * 2.0f, intensity * 0.3f, 0.0f, intensity};
+                // 尖端: 橙→暗红
+                float ft = (t1 - 0.7f) / 0.3f;
+                c = {lerp(1.0f, 0.5f, ft), lerp(0.35f, 0.05f, ft), 0.02f, intensity};
             }
-            c.a = clamp01(intensity * 0.9f + 0.1f); // 保证火焰可见
+            // 非预乘alpha: RGB保持原色, alpha单独控制
             packRGBA(t.pixel(x, y), c);
         }
     }
@@ -160,75 +166,77 @@ Texture generateLightning(const LightningParams& p) {
     PerlinNoise2D perlin(p.seed);
     PerlinNoise2D perlin2(p.seed + 200);
 
-    // 生成主闪电路径 (中点位移)
-    int segments = 32;
+    // 主闪电路径: 中点位移法, 更大锯齿
+    int segments = 48;
     std::vector<float> pathX(segments + 1);
     for (int i = 0; i <= segments; i++) {
-        pathX[i] = 0.5f + perlin.noise(i * 0.5f, p.seed) * 0.15f;
+        pathX[i] = 0.5f + perlin.noise(i * 0.3f, p.seed * 0.1f) * 0.12f;
     }
-    // 中点位移 (增加锯齿)
-    for (int iter = 0; iter < 4; iter++) {
+    // 中点位移
+    for (int iter = 0; iter < 5; iter++) {
         for (int i = segments; i > 0; i--) {
             pathX[i] = (pathX[i] + pathX[i-1]) * 0.5f +
-                       perlin2.noise(i * 3.0f + iter * 10, 0) * p.jaggedness * 0.1f;
+                       perlin2.noise(i * 3.0f + iter * 17, iter) * p.jaggedness * 0.15f;
         }
     }
 
-    auto drawGlow = [&](float fx0, float fy0, float fx1, float fy1, float glowW) {
+    auto drawBolt = [&](float fx0, float fy0, float fx1, float fy1, float coreW, float glowW) {
         float dx = fx1 - fx0, dy = fy1 - fy0;
         float len = sqrtf(dx*dx + dy*dy);
         if (len < 0.001f) return;
-        float nx = -dy / len, ny = dx / len;
-        int minX = std::max(0, (int)(std::min(fx0, fx1) * w - glowW * w * 0.5f));
-        int maxX = std::min(w-1, (int)(std::max(fx0, fx1) * w + glowW * w * 0.5f));
-        int minY = std::max(0, (int)(std::min(fy0, fy1) * h - glowW * h * 0.5f));
-        int maxY = std::min(h-1, (int)(std::max(fy0, fy1) * h + glowW * h * 0.5f));
+        int minX = std::max(0, (int)(std::min(fx0, fx1) * w - glowW * w * 0.5f) - 1);
+        int maxX = std::min(w-1, (int)(std::max(fx0, fx1) * w + glowW * w * 0.5f) + 1);
+        int minY = std::max(0, (int)(std::min(fy0, fy1) * h - glowW * h * 0.5f) - 1);
+        int maxY = std::min(h-1, (int)(std::max(fy0, fy1) * h + glowW * h * 0.5f) + 1);
         for (int py = minY; py <= maxY; py++) {
             for (int px = minX; px <= maxX; px++) {
                 float wx = (float)px / w, wy = (float)py / h;
-                // 点到线段距离
                 float lt = ((wx - fx0) * dx + (wy - fy0) * dy) / (len * len);
                 lt = clamp01(lt);
                 float projX = lerp(fx0, fx1, lt);
                 float projY = lerp(fy0, fy1, lt);
                 float ddx = wx - projX, ddy = wy - projY;
                 float dist = sqrtf(ddx * w * ddx * w + ddy * h * ddy * h) / w;
-                // 核心白热 + 外部蓝光晕
-                float core = clamp01(1.0f - dist / (glowW * 0.3f));
+                // 极细白热核心 + 外部蓝白光晕
+                float core = clamp01(1.0f - dist / (coreW * 0.5f));
+                core = powf(core, 0.5f); // 更锐利
                 float glow = clamp01(1.0f - dist / glowW);
-                float alpha = std::max(core, glow * 0.4f);
+                float alpha = std::max(core, glow * 0.35f);
+                if (alpha < 0.02f) continue;
                 uint8_t* p4 = t.pixel(px, py);
-                float r = core * 1.0f + glow * 0.3f;
-                float g = core * 0.95f + glow * 0.5f;
+                float r = core * 1.0f + glow * 0.4f;
+                float g = core * 0.98f + glow * 0.5f;
                 float b = core * 1.0f + glow * 1.0f;
-                p4[0] = (uint8_t)std::max((float)p4[0], r * 255 * alpha);
-                p4[1] = (uint8_t)std::max((float)p4[1], g * 255 * alpha);
-                p4[2] = (uint8_t)std::max((float)p4[2], b * 255 * alpha);
-                p4[3] = (uint8_t)std::max((float)p4[3], alpha * 255);
+                p4[0] = (uint8_t)std::min(255.0f, p4[0] + r * 255 * alpha);
+                p4[1] = (uint8_t)std::min(255.0f, p4[1] + g * 255 * alpha);
+                p4[2] = (uint8_t)std::min(255.0f, p4[2] + b * 255 * alpha);
+                p4[3] = (uint8_t)std::min(255.0f, p4[3] + alpha * 255);
             }
         }
     };
 
-    // 主干
+    // 主干: 细核心+光晕
+    float coreWidth = p.glowWidth * 0.15f;
+    float glowWidth = p.glowWidth * 0.8f;
     for (int i = 0; i < segments; i++) {
         float fy0 = (float)i / segments, fy1 = (float)(i+1) / segments;
-        drawGlow(pathX[i], fy0, pathX[i+1], fy1, p.glowWidth / w * 10.0f);
+        drawBolt(pathX[i], fy0, pathX[i+1], fy1, coreWidth / w * 8.0f, glowWidth / w * 8.0f);
     }
-    // 分支
+    // 分支: 更细
     for (int b = 0; b < p.branches; b++) {
         int startSeg = (int)(perlin.noise(b * 7.3f, 0) * 0.5f + 0.5f) * segments;
         if (startSeg < 1 || startSeg >= segments) startSeg = segments / 2;
         float bx = pathX[startSeg], by = (float)startSeg / segments;
         float bDir = (perlin2.noise(b * 5.1f, 1) > 0) ? 1.0f : -1.0f;
-        float bLen = 0.15f + perlin.noise(b * 3.7f, 2) * 0.1f;
-        float segs = 8;
-        for (int s = 0; s < segs; s++) {
-            float t0 = (float)s / segs, t1 = (float)(s+1) / segs;
-            float x0 = bx + bDir * t0 * bLen + perlin2.noise(s * 2 + b, 3) * 0.03f;
-            float y0 = by + t0 * bLen;
-            float x1 = bx + bDir * t1 * bLen + perlin2.noise((s+1) * 2 + b, 3) * 0.03f;
-            float y1 = by + t1 * bLen;
-            drawGlow(x0, y0, x1, y1, p.glowWidth / w * 5.0f);
+        float bLen = 0.12f + perlin.noise(b * 3.7f, 2) * 0.08f;
+        int segs = 8;
+        float prevX = bx, prevY = by;
+        for (int s = 1; s <= segs; s++) {
+            float ft = (float)s / segs;
+            float cx = bx + bDir * ft * bLen + perlin2.noise(s * 2 + b, 3) * 0.02f;
+            float cy = by + ft * bLen * 0.5f;
+            drawBolt(prevX, prevY, cx, cy, coreWidth / w * 4.0f, glowWidth / w * 4.0f);
+            prevX = cx; prevY = cy;
         }
     }
     return t;

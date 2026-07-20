@@ -262,7 +262,7 @@ private:
     int winX_ = 0, winY_ = 0, winW_ = 0, winH_ = 0;
 
     // 纹理图集UV数据
-    float atlasUVs_[64 * 4] = {}; // 最多64个槽位, 每个(u0,v0,u1,v1)
+    float atlasUVs_[256 * 4] = {}; // 最多256个槽位, 每个(u0,v0,u1,v1)
     int atlasCount_ = 0;
     // 复用UBO
     uint32_t envUBO_ = 0;

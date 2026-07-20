@@ -361,7 +361,7 @@ void ParticleSystem::ensureUBO() {
 }
 
 void ParticleSystem::setAtlasUVs(const float* uvs, int count) {
-    if (count > 64) count = 64;
+    if (count > 256) count = 256;
     memcpy(atlasUVs_, uvs, count * 4 * sizeof(float));
     atlasCount_ = count;
 }

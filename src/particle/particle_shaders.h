@@ -286,14 +286,8 @@ void main(){
         case 12:flatVal=0.7;irv=(rnd()-0.5)*0.5;break;
         case 13:flatVal=0.0;irv=(rnd()-0.5)*8.0;break;
     }
-    // 叶/花瓣/纸: 随机选择变体之一的textureIndex
-    float texIdx = e.typeParams.y; // 默认纹理
-    if(pt==0u||pt==1u){ // Leaf(0),Petal(1): 10种变体
-        texIdx = e.typeParams.y + floor(rnd()*10.0); // 随机+0~9偏移
-    }
-    if(pt==3u){ // Paper(3): 6种变体
-        texIdx = e.typeParams.y + floor(rnd()*6.0); // 随机+0~5偏移
-    }
+    // 所有粒子类型: 10种变体随机
+    float texIdx = e.typeParams.y + floor(rnd()*10.0); // 随机+0~9
     Particle p;
     p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
     p.rotation=vec4(rnd()*6.2832,rnd()*3.14159,life,irv);
@@ -342,6 +336,7 @@ void main(){
     vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);
     float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
     gl_Position=vec4(ndc,depthNDC*2.0-1.0,1.0);
+    vUV=qu[vi];  // 设置纹理坐标! (之前缺失导致billboard纹理采样全部失败)
     vLifeRatio=life/max(initLife,0.001); vFlipScale=flipS;
     // Per-type saturation: Snow/Steam/Smoke need S≈0 for white/gray
     float sat=0.8;
@@ -374,7 +369,7 @@ in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vFlipScale;
 flat in uint vType;
 uniform sampler2D uTextureAtlas;
-uniform vec4 uAtlasUVs[64]; uniform int uAtlasCount;
+uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
 out vec4 fragColor;
 void main(){
     if(vLifeRatio<=0.0) discard;
@@ -389,21 +384,24 @@ void main(){
     }
     float lifeAlpha=smoothstep(0.0,0.1,vLifeRatio);
     float a=tc.a*vColor.a*lifeAlpha;
-    if(a<0.01) discard;
-    // 颜色混合策略:
-    // 所有类型: vColor提供色调(HSL→RGB), 纹理提供形态亮度细节
-    // 发光类(4,5,9,13): vColor色调×纹理亮度 + glow
-    // 物理类(其他): vColor色调×纹理亮度 (改变hue即改变整体色调)
+    if(a<0.005) discard;
+    // 颜色策略:
+    // 发光类(4=Spark,5=Firefly,9=Lightning,10=Fire,13=Firework): 直接使用纹理RGB颜色
+    // 物理类(其他): vColor色调×纹理亮度
     vec3 col;
-    float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-    col = vColor.rgb * (0.35 + texLum * 0.65);
     if(vGlow>0.0){
-        // 萤火虫: 慢闪烁; 火星/烟花: 快速闪烁; 闪电: 强烈
-        float blinkFreq = (vType==5u) ? 8.0 : 25.0; // Firefly慢闪, 其他快闪
+        // 发光类型: 纹理自带颜色, 用vColor做轻微色调偏移
+        col = tc.rgb * (0.7 + dot(vColor.rgb, vec3(0.299,0.587,0.114)) * 0.3);
+        // 闪烁
+        float blinkFreq = (vType==5u) ? 8.0 : 25.0;
         float blink = 0.3 + 0.7 * (0.5 + 0.5 * sin(vLifeRatio * blinkFreq * 6.2832));
-        float g = vGlow * blink;
-        vec3 glowCol = (vType==5u) ? vec3(1.0, 0.95, 0.5) : vec3(1.0, 0.85, 0.5);
-        col += glowCol * g * 0.5;
+        col *= (0.5 + blink * 0.5);
+        // 发光增强
+        col += tc.rgb * vGlow * 0.3;
+    } else {
+        // 物理类型: vColor提供色调, 纹理提供形态亮度
+        float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+        col = vColor.rgb * (0.35 + texLum * 0.65);
     }
     fragColor=vec4(col*a,a);
 }
@@ -483,7 +481,7 @@ in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vLight; in float vRim;
 flat in uint vType;
 uniform sampler2D uTextureAtlas;
-uniform vec4 uAtlasUVs[64]; uniform int uAtlasCount;
+uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
 out vec4 fragColor;
 void main(){
 if(vLifeRatio<=0.0)discard;
@@ -492,10 +490,17 @@ if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 a=uAtlasUVs[vTexIdx];uv=mix(a.xy,a.zw,u
 vec4 tc=texture(uTextureAtlas,uv);
  float endFade=smoothstep(0.0,0.1,vLifeRatio);
  float a=tc.a*vColor.a*endFade;
- float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
- vec3 col=vColor.rgb*(0.35+texLum*0.65)*(vLight+vRim);
- if(vGlow>0.0){float bf=(vType==5u)?8.0:25.0;float bl=0.3+0.7*(0.5+0.5*sin(vLifeRatio*bf*6.2832));float g=vGlow*bl;vec3 gc=(vType==5u)?vec3(1,0.95,0.5):vec3(1,0.85,0.5);col+=gc*g*0.5;}
-fragColor=vec4(col*a,a);
+ if(a<0.005)discard;
+ vec3 col;
+ if(vGlow>0.0){
+  col=tc.rgb*(0.7+dot(vColor.rgb,vec3(0.299,0.587,0.114))*0.3);
+  float bf=(vType==5u)?8.0:25.0;float bl=0.3+0.7*(0.5+0.5*sin(vLifeRatio*bf*6.2832));
+  col*=(0.5+bl*0.5);col+=tc.rgb*vGlow*0.3;
+ }else{
+  float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
+  col=vColor.rgb*(0.35+texLum*0.65)*(vLight+vRim);
+ }
+ fragColor=vec4(col*a,a);
 }
 )GLSL";
 

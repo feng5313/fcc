@@ -672,25 +672,32 @@ int main(int argc, char **argv) {
   initSoftBodyRender();
 
   // ---- 粒子系统：创建隐藏 OpenGL 上下文（粒子系统使用 OpenGL Compute Shader） ----
+  dbgPrint("[fcc] >>> 粒子系统初始化开始\n"); fflush(stderr);
   GLFWwindow* glParticleCtx = nullptr;
   {
     if (!glfwInit()) {
-      dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n");
+      dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n"); fflush(stderr);
     } else {
+      dbgPrint("[fcc] GLFW OK, 创建隐藏窗口...\n"); fflush(stderr);
       glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
       glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
       glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
       glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
       glParticleCtx = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
+      dbgPrint("[fcc] 隐藏窗口创建: %s\n", glParticleCtx ? "OK" : "FAIL"); fflush(stderr);
       if (glParticleCtx) {
         glfwMakeContextCurrent(glParticleCtx);
+        dbgPrint("[fcc] GL ctx current, loading funcs...\n"); fflush(stderr);
         // 初始化OpenGL函数加载器 (imgl3wInit返回0=成功, 非0=失败)
-        if (imgl3wInit() == 0) {
+        int glInitRet = imgl3wInit();
+        dbgPrint("[fcc] imgl3wInit=%d\n", glInitRet); fflush(stderr);
+        if (glInitRet == 0) {
+          dbgPrint("[fcc] initParticleDemo(%d,%d)...\n", fbW, fbH); fflush(stderr);
           if (particles::initParticleDemo(fbW, fbH)) {
             dbgPrint("[fcc] 粒子系统初始化成功 (DX11+OpenGL interop)\n");
+            setTestRunnerGLContext(glParticleCtx);
             if (openParticle) {
               particles::g_particleDemo->toggleUI();
-              // 自动启动秋日落叶预设效果用于验证
               particles::g_particleDemo->setPreset(particles::PresetEffect::AutumnLeaves);
               particles::g_particleDemo->setActive(true);
               dbgPrint("[fcc] --particle: 粒子面板已自动打开, 秋日落叶预设已激活\n");

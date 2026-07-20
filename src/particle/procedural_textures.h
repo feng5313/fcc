@@ -217,6 +217,18 @@ Texture generateFrostedGlass(const FrostedGlassParams& p);
 Texture generateCrack(const CrackParams& p);
 
 // ============================================================================
+// 参数化变体生成器 — 每种类型10种完全不同的形态
+// ============================================================================
+Texture generateSparkVariant(int variant, uint32_t seed);
+Texture generateSnowflakeVariant(int variant, uint32_t seed);
+Texture generateRainVariant(int variant, uint32_t seed);
+Texture generateDandelionVariant(int variant, uint32_t seed);
+Texture generateSmokeVariant(int variant, uint32_t seed);
+Texture generateFireflyVariant(int variant, uint32_t seed);
+Texture generateFireworkVariant(int variant, uint32_t seed);
+Texture generateHailVariant(int variant, uint32_t seed);
+
+// ============================================================================
 // 纹理图集 (Atlas) — 将多个贴图打包到一个大贴图中
 // ============================================================================
 struct AtlasEntry {

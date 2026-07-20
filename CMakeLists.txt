@@ -295,6 +295,7 @@ target_sources(fcc PRIVATE
     src/particle/procedural_textures.cpp
     src/particle/procedural_textures2.cpp
     src/particle/procedural_textures3.cpp
+    src/particle/procedural_textures4.cpp
     src/particle/particle_system.cpp
     src/particle/particle_system_opengl.cpp
     src/particle/particle_textures.cpp
