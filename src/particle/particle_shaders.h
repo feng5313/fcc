@@ -502,9 +502,15 @@ void main(){
         // 发光增强
         col += tc.rgb * vGlow * 0.3;
     } else {
-        // 物理类型: vColor提供色调, 纹理提供形态亮度
+        // 物理类型: vColor提供色调, 纹理提供形态和细节
+        // 保留纹理的亮度变化(叶脉、阴影、渐变) + vColor的色调
         float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-        col = vColor.rgb * (0.35 + texLum * 0.65);
+        // 纹理的局部对比度: 提取高频细节
+        float texDetail = texLum; // 0~1的亮度值
+        // vColor色调 × (纹理亮度 + 环境光), 让纹理细节可见
+        col = vColor.rgb * (0.25 + texDetail * 0.75);
+        // 叠加纹理自身的颜色偏差 (叶脉偏暗, 边缘偏亮等)
+        col = mix(col, tc.rgb * vColor.rgb * 2.0, 0.3);
     }
     fragColor=vec4(col*a,a);
 }
@@ -703,8 +709,10 @@ vec4 tc=texture(uTextureAtlas,uv);
   float bf=(vType==5u)?8.0:25.0;float bl=0.3+0.7*(0.5+0.5*sin(vLifeRatio*bf*6.2832));
   col*=(0.5+bl*0.5);col+=tc.rgb*vGlow*0.3;
  }else{
+  // 物理类型: vColor提供色调, 纹理提供形态和细节, 光照提供3D感
   float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
-  col=vColor.rgb*(0.35+texLum*0.65)*(vLight+vRim);
+  col=vColor.rgb*(0.25+texLum*0.75)*(vLight+vRim);
+  col=mix(col,tc.rgb*vColor.rgb*2.0,0.3);
  }
  fragColor=vec4(col*a,a);
 }
