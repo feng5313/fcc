@@ -21,6 +21,7 @@
 #include <cmath>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <windowsx.h>
 
 #ifndef FCC_USE_DX11
 #ifndef GLFW_INCLUDE_NONE
@@ -161,25 +162,27 @@ void updateMousePassthrough(bool mouseOnImage) {
 
 // 更新窗口命中区域为图片矩形+阴影，区域外鼠标穿透到桌面
 // 注意：SetWindowRgn会裁剪DComp渲染，因此窗口区域必须包含所有可见渲染区域(含阴影)
+// 粒子全屏模式: 必须合并全屏矩形使粒子可见, 同时通过WM_NCHITTEST实现区域外透传
+
+// 交互区域RGN (不含粒子全屏), 用于WM_NCHITTEST判定
+static HRGN s_interactiveRgn = nullptr;
+
 void updateWindowHitRegion() {
     if (!g_hwnd || !g_viewer.dimsLoaded) return;
-
-    // 粒子系统激活或面板打开时：不设全屏命中区域
-    // 粒子在DComp层渲染, 透明区域鼠标自动透传到桌面
-    // 面板矩形在下方与图片区域合并 (同设置窗口的逻辑)
-    // 注意: 仅在拖拽粒子面板标题栏时临时设全屏(防止拖拽中断)
     
-    // 右键菜单打开时：命中区域 = 全屏（菜单项/子菜单可能出现在图片外区域）
+    // 右键菜单打开时：命中区域 = 全屏
     if (isContextMenuOpen()) {
         HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
         SetWindowRgn(g_hwnd, fullRgn, FALSE);
+        if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
         return;
     }
 
-    // 拖拽中：命中区域 = 全屏（防止鼠标移出小图片时穿透桌面导致拖拽中断）
+    // 拖拽中：命中区域 = 全屏
     if (g_viewer.isDragging) {
         HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
         SetWindowRgn(g_hwnd, fullRgn, FALSE);
+        if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
         return;
     }
 
@@ -319,8 +322,52 @@ void updateWindowHitRegion() {
         }
     }
 
+    // 保存交互区域 (不含粒子全屏), 用于WM_NCHITTEST透传判定
+    // 先创建rgn的副本
+    if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
+
+    // 粒子全屏模式: 合并全屏矩形到渲染区域, 使粒子在图片外也可见
+    // SetWindowRgn会裁剪DComp渲染, 必须覆盖全屏才能看到全屏粒子
+    // 交互区域(rgn)已保存副本供WM_NCHITTEST使用, 非交互区域鼠标透传到桌面
+    bool particleFullscreen = (particles::g_particleDemo &&
+                               particles::g_particleDemo->isActive() &&
+                               particles::g_particleDemo->getScope() == particles::ParticleDemo::Scope::FullScreen);
+    if (particleFullscreen) {
+        // 保存交互区域副本 (用于WM_NCHITTEST)
+        s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
+        CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
+        // 合并全屏矩形
+        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+        CombineRgn(rgn, rgn, fullRgn, RGN_OR);
+        DeleteObject(fullRgn);
+    }
+
     SetWindowRgn(g_hwnd, rgn, FALSE);
     // SetWindowRgn takes ownership, 不需要DeleteObject(rgn)
+}
+
+// ============================================================================
+// 自定义窗口过程: 处理WM_NCHITTEST实现区域外鼠标透传
+// 当粒子全屏模式激活时, 窗口区域=全屏(粒子需要可见), 但非交互区域
+// (图片/面板/信息栏等之外)的鼠标事件需透传到桌面
+// ============================================================================
+static WNDPROC g_origWndProc = nullptr;
+
+static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCHITTEST && s_interactiveRgn) {
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        // 屏幕坐标 → 窗口坐标
+        if (ScreenToClient(hwnd, &pt)) {
+            // 注意: 我们的窗口是POPUP全屏, 客户区=窗口区=屏幕区
+            // ScreenToClient对于(0,0)起源的窗口等于不变
+            if (PtInRegion(s_interactiveRgn, pt.x, pt.y)) {
+                return HTCLIENT; // 在交互区域内 → 接收鼠标
+            }
+        }
+        // 交互区域外 → 透传到桌面
+        return HTTRANSPARENT;
+    }
+    return g_origWndProc ? CallWindowProc(g_origWndProc, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 // ============================================================================
@@ -376,6 +423,9 @@ HWND createLayeredWindow(int width, int height) {
 
     if (!g_hwnd) {
         dbgPrint("创建分层窗口失败: 错误 %lu\n", GetLastError());
+    } else {
+        // 子类化窗口过程: 安装自定义WM_NCHITTEST处理器
+        g_origWndProc = (WNDPROC)SetWindowLongPtr(g_hwnd, GWLP_WNDPROC, (LONG_PTR)fccWndProc);
     }
     return g_hwnd;
 }
