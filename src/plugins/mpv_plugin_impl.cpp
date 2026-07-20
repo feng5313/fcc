@@ -803,8 +803,8 @@ static bool std_plugin_init(const FccHostApi* host) {
                 screenH = (float)sh;
             }
 
-            // ui_begin: flag32=不设位置, Begin之后手动管理
-            bool panelOpen = s_hostApi->ui_begin("声浪##airwave", 0, 0, 280, 720, 2 | 32);
+            // ui_begin: flag32=不设位置, flag8=AlwaysAutoResize, flag2=NoCollapse
+            bool panelOpen = s_hostApi->ui_begin("声浪##airwave", 0, 0, 280, 450, 2 | 8 | 32);
             if (!panelOpen) {
                 if (s_hostApi->config_set_bool)
                     s_hostApi->config_set_bool("airwavePanelOpen", false);
@@ -812,7 +812,7 @@ static bool std_plugin_init(const FccHostApi* host) {
             }
 
             // 获取面板实际宽高 (用于精确计算跟随位置)
-            float panelW = 280, panelH = 720;
+            float panelW = 280, panelH = 450;
             if (s_hostApi->ui_get_window_size) {
                 float pw, ph;
                 s_hostApi->ui_get_window_size(&pw, &ph);
