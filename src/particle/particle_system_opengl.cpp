@@ -642,7 +642,7 @@ void ParticleSystem::update(float dt) {
     envUBO.frameParams[1] = (float)maxParticles_;
     envUBO.frameParams[2] = env_.viewDeltaX; // 视图偏移增量X (图片拖动)
     envUBO.frameParams[3] = env_.viewDeltaY; // 视图偏移增量Y
-    envUBO.collision[0] = 0.15f; // Sobel梯度阈值 (越大=只碰撞越强的边缘)
+    envUBO.collision[0] = 0.25f; // 多尺度Sobel梯度阈值 (v5: 多尺度+alpha, 需更高阈值)
     envUBO.collision[1] = 0.3f;  // bounce factor
     envUBO.collision[2] = 0.7f;  // friction
     envUBO.collision[3] = (float)screenW_;
