@@ -891,7 +891,17 @@ void updateSoftBody(float dt) {
       // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响曲线柔体)
       // idleMult乘入clothBoost: GPU shader中曲线粒子clothBoost恒为1.0, 不受idleMult影响
       // idleMult=0 → 布料粒子力=0(冻结), 曲线粒子力不变
-      params.windClothBoost = g_config.airwaveClothBoost * g_config.airwaveIdleMult;
+      // physDiv缩放: 不同physDiv下invMass不同(invMass=physDiv²/mass),
+      // GPU风力公式: rawVel += windForce × clothBoost × invMass × dt²
+      // 纯布料physDiv=64, 混合physDiv=256, invMass差16倍
+      // 用sbClothMeshDivisions/physDiv比例缩放clothBoost, 使clothBoost×invMass一致
+      float clothBoostScaled = g_config.airwaveClothBoost * g_config.airwaveIdleMult;
+      float refPhysDiv = (float)g_config.sbClothMeshDivisions;
+      float curPhysDiv = (float)g_softbody.physDiv;
+      if (curPhysDiv > 0 && curPhysDiv != refPhysDiv) {
+        clothBoostScaled *= (refPhysDiv * refPhysDiv) / (curPhysDiv * curPhysDiv);
+      }
+      params.windClothBoost = clothBoostScaled;
       // 微风(非directWind)仅作用于曲线柔体粒子, 不影响全图布料
       // 声浪(directWind)可作用于全部粒子(声浪自行通过cloth_force_disable控制)
       params.windAffectsCloth = s_directWindActive ? 1.0f : 0.0f;
@@ -926,10 +936,6 @@ void updateSoftBody(float dt) {
               float cOmega = sqrtf(cKEff / cPerMass);
               float cZeta = std::clamp(cp.damping * g_config.forceFactor, 0.0f, 1.0f);
               float cDamping = expf(-cZeta * cOmega * actualDt);
-              // per-curve重力 = sbGravity * 质量符号
-              // 质量系数通过改变质量影响稳态下垂量(g*mass/k):
-              //   massMult>1 → 质量大 → 下垂大
-              //   massMult<0 → 负质量 → 重力反转 → 上浮
               float cMassSign = (g_config.sbMass * cp.massMult >= 0.0f) ? 1.0f : -1.0f;
               float cGrav = g_config.sbGravity * g_config.gravityFactor * cMassSign;
               params.curvePhysActive[i] = true;
