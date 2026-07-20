@@ -328,6 +328,11 @@ static void activateTestItem(const TestItem& item) {
                 e.lifeOverride = 1.0f;
             }
             particles::g_particleSystem->addEmitter(e);
+
+            // 打印该类型使用的纹理索引
+            particles::TypeParams tp = particles::getDefaultParams((particles::ParticleType)item.value);
+            dbgPrint("[测试]   类型%d 纹理索引=%d 大小=%.0f 寿命=%.1f 重力=%.1f\n",
+                     item.value, tp.textureIndex, tp.sizeBase, tp.lifeBase, tp.gravity);
         }
     } else if (item.kind == 2) {
         // 碰撞+风力测试
@@ -392,6 +397,8 @@ void runAutoTest(double curTime) {
             dbgPrint("[测试] 纹理atlas: handle=%u count=%d\n",
                      particles::g_particleTextures->getTextureHandle(),
                      particles::g_particleTextures->getAtlasCount());
+            // 保存所有贴图为PNG供视觉验证
+            particles::g_particleTextures->saveAtlasPNGs(testOutDir().c_str());
         }
         s_phaseTime = curTime;
         s_phase = 1;

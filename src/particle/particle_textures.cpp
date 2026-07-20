@@ -363,6 +363,50 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 }
 
 // 全局实例管理
+
+// stb_image_write声明 (实现已在test_runner.cpp中)
+#include "stb_image_write.h"
+
+void ParticleTextureManager::saveAtlasPNGs(const char* dir) const {
+    if (!atlas_.texture.valid()) return;
+    // 1. 保存完整atlas
+    std::string atlasPath = std::string(dir) + "\\particle_atlas_full.png";
+    // atlas数据是RGBA, stb_image_write要求RGBA, 但注意Y方向(bottom-to-top)
+    stbi_write_png(atlasPath.c_str(), atlas_.texture.width, atlas_.texture.height,
+                   4, atlas_.texture.data.data(), atlas_.texture.width * 4);
+    dbgPrint("[particle_tex] 保存atlas: %s (%dx%d %d槽位)\n",
+             atlasPath.c_str(), atlas_.texture.width, atlas_.texture.height,
+             (int)atlas_.entries.size());
+
+    // 2. 保存每个槽位单独PNG
+    static const char* slotNames[] = {
+        "Leaf1_Ovate", "Leaf2_Fan_Ginkgo", "Leaf3_Palmate_Maple", "Leaf4_Palmate_RedMaple",
+        "Leaf5_Lanceolate_Willow", "Leaf6_Cordate_Purple",
+        "Petal1_Round_Cherry", "Petal2_Pointed_Rose", "Petal3_Wavy_Jasmine",
+        "Petal4_Spatulate_Sunflower", "Petal5_Butterfly_Orchid", "Petal6_Notched_Forgetme",
+        "Paper1_White", "Paper2_Kraft", "Paper3_Recycle", "Paper4_Brown",
+        "Paper5_BlueGrid", "Paper6_PinkOld",
+        "Fire", "Snowflake", "Dandelion", "Rain", "Lightning", "Ice",
+        "Steam", "Spark", "Smoke", "Laser", "Ink", "Water",
+        "FrostedGlass", "Crack", "Perlin"
+    };
+    for (size_t i = 0; i < atlas_.entries.size() && i < 33; i++) {
+        const auto& e = atlas_.entries[i];
+        // 从atlas中提取子区域
+        std::vector<uint8_t> subData((size_t)e.w * e.h * 4);
+        for (int y = 0; y < e.h; y++) {
+            memcpy(&subData[(size_t)y * e.w * 4],
+                   atlas_.texture.pixel(e.x, e.y + y),
+                   (size_t)e.w * 4);
+        }
+        char path[512];
+        snprintf(path, sizeof(path), "%s\\tex_%02zd_%s.png",
+                 dir, i, i < 33 ? slotNames[i] : "Unknown");
+        stbi_write_png(path, e.w, e.h, 4, subData.data(), e.w * 4);
+    }
+    dbgPrint("[particle_tex] 保存了 %d 张单独贴图PNG\n", (int)atlas_.entries.size());
+}
+
 bool initParticleTextures() {
     if (g_particleTextures) return true;
     g_particleTextures = new ParticleTextureManager();

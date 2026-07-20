@@ -78,6 +78,9 @@ public:
     const float* getAtlasUVs() const { return atlasUVData_.data(); }
     int getAtlasCount() const { return (int)atlas_.entries.size(); }
 
+    // 保存atlas和各贴图槽位为PNG (用于视觉验证)
+    void saveAtlasPNGs(const char* dir) const;
+
 private:
     ptex::TextureAtlas atlas_;
     std::vector<float> atlasUVData_; // 紧凑UV数组: [u0,v0,u1,v1] × count
