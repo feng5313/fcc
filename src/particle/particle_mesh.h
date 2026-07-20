@@ -55,9 +55,9 @@ ParticleMesh generateLeafMesh(int subdivX = 12, int subdivY = 8,
 ParticleMesh generatePetalMesh(int subdivX = 10, int subdivY = 8,
                                float curl = 0.4f, int seed = 1);
 
-// 蒲公英种子: 小球+辐射毛
-ParticleMesh generateDandelionMesh(int rays = 12, float rayLength = 0.8f,
-                                    int seed = 1);
+// 蒲公英种子: superset mesh (core+stem+seed+120 filaments)
+// VS根据texIdx变体(0-9)选择性和变形渲染8+种形态
+ParticleMesh generateDandelionMesh(int seed = 1);
 
 // 纸片模型: 微弯四边形
 ParticleMesh generatePaperMesh(float bend = 0.1f, int seed = 1);

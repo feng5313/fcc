@@ -204,11 +204,10 @@ void main(){
     float rollDamp = mix(0.92, 0.97, seedC);
     rollVel += aeroTorqueRoll*dt; rollVel *= rollDamp; roll += rollVel*dt;
 
-    // Yaw旋转 (之前完全缺失!)
+    // Yaw旋转 (独立积分, 投影到billboard的roll上)
     float yawDamp = mix(0.90, 0.96, seedA);
     yawVel += aeroTorqueYaw*dt; yawVel *= yawDamp;
-    roll += yawVel*dt * 0.3;  // yaw投影到billboard的roll上
-    rollVel+=aeroTorqueRoll*dt; rollVel*=rollDamp; roll+=rollVel*dt;
+    roll += yawVel*dt * 0.3;  // yaw投影到billboard的roll上 (不修改rollVel, 避免耦合)
 
     life-=dt;
     if(pos.y<uGround.x){
@@ -353,10 +352,10 @@ void main(){
     uint variant = uint(max(0.0, texIdx - e.typeParams.y));
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为
-            // 0=Willow(0.15), 1=Maple(0.85), 2=Camphor(0.65), 3=Bamboo(0.10),
+            // 0=Willow(0.25), 1=Maple(0.85), 2=Camphor(0.65), 3=Bamboo(0.20),
             // 4=Sycamore(0.80), 5=Ivy(0.75), 6=Ginkgo(1.1), 7=Mulberry(0.60),
             // 8=Cherry(0.70), 9=Oak(0.55), 10=Birch(0.50)
-            float la[11]=float[11](0.15,0.85,0.65,0.10,0.80,0.75,1.1,0.60,0.70,0.55,0.50);
+            float la[11]=float[11](0.25,0.85,0.65,0.20,0.80,0.75,1.1,0.60,0.70,0.55,0.50);
             shapeParam = la[min(variant,10u)];
             if(shapeParam<0.3){ // 细长叶: 偏航摆动为主, 不翻滚
                 irv=(rnd()-0.5)*1.0; ipv=(rnd()-0.5)*0.5; iyv=(rnd()-0.5)*4.0;
@@ -555,22 +554,102 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);return;}
     vLifeRatio=life/initLife;
     // === Per-particle shape deformation ===
     uint type=uint(typeF);
+    float texIdxF = particleData[base+17];
+    float seedN = fract(sin(seed*0.013)*43758.5453);
+
     if(type<=1u){
         // 叶子/花瓣: shapeParam=aspect ratio(width/length)
-        // 基础mesh aspect=1.0, VS中直接设置最终宽高比
         float aspect = clamp(shapeParam, 0.1, 1.5);
         mpos.x *= aspect;
-        // 卷曲随seed变化: 每个粒子有不同的卷曲度
-        float seedN = fract(sin(seed*0.013)*43758.5453);
-        float curlVar = 0.5 + seedN * 1.0; // 0.5~1.5倍卷曲
+        // 卷曲随seed变化: 每个粒子有不同的卷曲度 (0.5~1.8倍)
+        float curlVar = 0.5 + seedN * 1.3;
         mpos.z *= curlVar;
-        mnor = normalize(vec3(mnor.xy * curlVar, mnor.z));
+        // 纵向弯曲: 叶尖更明显下垂 (宽叶比细长叶下垂更显著)
+        float bendV = muv.y*2.0-1.0;
+        float longBend = bendV*bendV * (0.3 + seedN*0.5) * mix(0.4, 1.0, smoothstep(0.2, 0.8, aspect));
+        mpos.z += longBend;
+        // 横向不对称卷曲 (模拟叶子自然一侧弯曲更多)
+        float asymCurl = (seedN-0.5) * 0.15;
+        mpos.z += muv.x * asymCurl * 2.0;
+        // 扭曲: 沿长度方向轻微扭转 (真实落叶特征)
+        float twist = sin(muv.y*3.14 + seedN*6.28) * 0.05;
+        mpos.x += twist * (1.0-aspect*0.5);
+        mnor = normalize(vec3(mnor.xy * curlVar, mnor.z + longBend*0.3));
         // 细长叶增加纵向波浪
         if(aspect < 0.35){
-            float wave = sin(muv.y*6.28 + seedN*6.28) * 0.08;
+            float wave = sin(muv.y*6.28 + seedN*6.28) * 0.10;
             mpos.z += wave * (1.0-aspect/0.35);
         }
     }
+
+    if(type==2u){
+        // === 蒲公英: 8+种形态, 根据texIdx变体变形 ===
+        // 变体= texIdx - TEX_DAND_BASE(23), 取值0~9
+        int variant = clamp(int(texIdxF) - 23, 0, 9);
+
+        // 变体配置:
+        // 0: 球形中等绒毛+柄  1: 半球长绒毛+柄  2: 盘形稀疏长绒毛+柄
+        // 3: 伞形稀疏+种子     4: 球形稀疏      5: 团状杂乱
+        // 6: 密绒毛            7: 宽伞无种子    8: 中伞无种子  9: 窄伞无种子
+        int showStemArr[10] = int[10](1,1,1,0,0,0,0,0,0,0);
+        int showSeedArr[10] = int[10](0,0,0,1,0,0,0,0,0,0);
+        int modeArr[10]     = int[10](0,1,2,3,0,0,0,3,3,3);
+        float fanAngArr[10] = float[10](3.14,3.14,3.14,1.2,3.14,3.14,3.14,1.4,0.9,0.5);
+        float skipArr[10]   = float[10](0.0,0.0,0.3,0.3,0.4,0.0,0.0,0.3,0.3,0.3);
+        float lenArr[10]    = float[10](0.8,1.0,1.0,0.9,1.0,0.7,0.6,0.9,0.9,0.9);
+        float bendArr[10]   = float[10](0.05,0.08,0.03,0.03,0.04,0.2,0.08,0.04,0.03,0.03);
+
+        bool vis = true;
+        float utag = muv.x;
+
+        if(utag <= 1.0){
+            // === 绒毛顶点 (u=0基部 ~ u=1末端) ===
+            vec3 ndir = normalize(mnor);
+            int mode = modeArr[variant];
+
+            if(mode==1){ // hemisphere: 仅上半球
+                if(ndir.y < -0.1) vis=false;
+            } else if(mode==2){ // disc: 赤道带
+                if(abs(ndir.y) > 0.35) vis=false;
+            } else if(mode==3){ // fan: 锥形
+                if(ndir.y < cos(fanAngArr[variant])) vis=false;
+            }
+
+            // 稀疏过滤: 使用确定性hash
+            if(vis && skipArr[variant] > 0.01){
+                float fh = fract(sin(dot(ndir, vec3(127.1,311.7,74.7))) * 43758.5453);
+                if(fh < skipArr[variant]) vis=false;
+            }
+
+            if(vis){
+                // 长度缩放: 沿径向方向缩放, 保持绒毛宽度不变
+                // 分解mpos为径向分量和切向分量(宽度)
+                vec3 radial = ndir * dot(mpos, ndir);  // 径向(沿绒毛长度方向)
+                vec3 tangent = mpos - radial;           // 切向(绒毛宽度方向)
+                mpos = radial * lenArr[variant] + tangent;
+                // 弯曲: 末端横向偏移
+                float bendN = sin(muv.x*4.0 + seedN*8.0) * bendArr[variant];
+                vec3 perp = normalize(cross(ndir, vec3(0.01,1.0,0.01)));
+                mpos += perp * bendN * muv.x;
+                mnor = normalize(mpos + vec3(0.001));
+            }
+        } else if(utag >= 2.0 && utag < 3.0){
+            // === 柄 ===
+            if(showStemArr[variant] == 0) vis=false;
+        } else if(utag >= 3.0){
+            // === 种子 ===
+            if(showSeedArr[variant] == 0) vis=false;
+        }
+        // 核心(utag~1.5): 始终可见
+
+        if(!vis){
+            gl_Position = vec4(0,-10,1,1);
+            vUV=vec2(0); vColor=vec4(0); vTexIdx=0;
+            vLifeRatio=0; vGlow=0; vLight=0; vRim=0; vType=99u;
+            return;
+        }
+    }
+
     float cr=cos(roll),sr=sin(roll),cp=cos(pitch),sp=sin(pitch);
     mat3 mx=mat3(1,0,0,0,cp,-sp,0,sp,cp);
     mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);

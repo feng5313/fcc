@@ -903,7 +903,7 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     float shapeParam = 0.0f;
     switch (type) {
         case 0: { // Leaf: 根据texIdx查aspect ratio
-            float la[11]={0.15f,0.85f,0.65f,0.10f,0.80f,0.75f,1.1f,0.60f,0.70f,0.55f,0.50f};
+            float la[11]={0.25f,0.85f,0.65f,0.20f,0.80f,0.75f,1.1f,0.60f,0.70f,0.55f,0.50f};
             int vi = texIdx; // 0-10 对应11种叶子
             shapeParam = (vi >= 0 && vi < 11) ? la[vi] : 0.55f;
             break;
@@ -917,10 +917,9 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
         case 2: shapeParam = 0.3f; break;  // Dandelion
         case 3: shapeParam = 1.0f; break;  // Paper
         case 4: shapeParam = 0.0f; break;  // Spark
-    particle[12] = 0.0f;      // pitchVel = 0
-    particle[13] = 42.0f;     // seed
-    particle[14] = shapeParam; // shapeParam (aspect ratio for leaf/petal, flatness for others)
-    particle[15] = 0.0f;      // yawVel
+        case 5: shapeParam = 0.0f; break;  // Firefly
+        case 6: shapeParam = 0.9f; break;  // Snow
+        case 7: shapeParam = 0.0f; break;  // Rain
         case 8: shapeParam = 0.2f; break;  // Hail
         case 9: shapeParam = 0.0f; break;  // Lightning
         case 10: shapeParam = 0.5f; break; // Fire
@@ -954,8 +953,11 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     glViewport(0, 0, screenW_, screenH_);
     glEnable(GL_BLEND);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
+    // 启用深度测试: mesh pass需要写入z-buffer用于3D验证
+    glEnable(GL_DEPTH_TEST);
+    if (myDepthFunc) myDepthFunc(GL_LEQUAL);
+    if (myDepthMask) myDepthMask(GL_TRUE);
 
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
     glActiveTexture(GL_TEXTURE0);
@@ -965,7 +967,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (!meshProgram_ || !meshVertSSBO_ || meshTotalVerts_ <= 0) {
         dbgPrint("[particle_render] !!! renderOnly: MESH PIPELINE BROKEN!\n");
     } else {
-    glUseProgram(meshProgram_);
+        glUseProgram(meshProgram_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, meshVertSSBO_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, meshInfoSSBO_);
         loc = myGetUniformLocation(meshProgram_, "uScreenSize");
@@ -982,13 +984,13 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
             if (meshCounts_[t] <= 0) continue;
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
-            // 只渲染maxParticles_个实例 (但只有粒子0有效)
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], maxParticles_);
         }
         myBindVertexArray(0);
     }
 
-    // ===== Pass 2: Billboard渲染 =====
+    // ===== Pass 2: Billboard渲染 (禁用深度写入, 仅深度测试) =====
+    if (myDepthMask) myDepthMask(GL_FALSE); // billboard不写深度, 只测试
     glUseProgram(gpu_->renderProgram);
     loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
     myUniform2f(loc, (float)screenW_, (float)screenH_);
@@ -1000,13 +1002,15 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (loc >= 0 && atlasCount_ > 0)
         myUniform4fv(loc, atlasCount_, atlasUVs_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
-    myUniform1i(loc, 1); // Leaf/Petal/Dandelion/Paper在VS中硬编码跳过
+    myUniform1i(loc, 1);
 
     myBindVertexArray(gpu_->dummyVAO);
     myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
     myBindVertexArray(0);
 
     glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    if (myDepthMask) myDepthMask(GL_TRUE);
     glUseProgram(0);
 }
 

@@ -120,51 +120,122 @@ ParticleMesh generatePetalMesh(int sx, int sy, float curl, int seed) {
 }
 
 // ============================================================================
-// 蒲公英种子: 球体 + 辐射毛
+// 蒲公英种子: 丰富superset mesh (8+形态, VS按variant变形)
+//
+// 部位编码(在u坐标中):
+//   u ∈ [0,1):  绒毛顶点, u=0基部 u=1末端
+//   u = 1.5:    核心球
+//   u = 2.5:    柄
+//   u = 3.5:    种子
+// 绒毛方向编码在法线(nx,ny,nz)中
 // ============================================================================
-ParticleMesh generateDandelionMesh(int rays, float rayLen, int seed) {
+ParticleMesh generateDandelionMesh(int seed) {
     ParticleMesh m;
-    // 中心球 (低面数)
-    int seg = 6;
-    for (int j = 0; j <= seg; j++) {
-        for (int i = 0; i <= seg; i++) {
-            float phi = (float)j/seg * 3.14159f;
-            float theta = (float)i/seg * 6.28318f;
-            float r = 0.1f;
+    ptex::PerlinNoise2D perlin(seed);
+    const float PI = 3.14159265f;
+
+    // --- 核心球 (小, 低面数) ---
+    {
+        int seg = 5; float r = 0.06f;
+        for (int j = 0; j <= seg; j++) {
+            for (int i = 0; i <= seg; i++) {
+                float phi = (float)j/seg*PI, theta = (float)i/seg*2*PI;
+                MeshVertex v;
+                v.x=r*sinf(phi)*cosf(theta); v.y=r*cosf(phi); v.z=r*sinf(phi)*sinf(theta);
+                v.u=1.5f; v.v=(float)i/seg; // core tag
+                v.nx=sinf(phi)*cosf(theta); v.ny=cosf(phi); v.nz=sinf(phi)*sinf(theta);
+                m.vertices.push_back(v);
+            }
+        }
+        for (int j=0;j<seg;j++) for(int i=0;i<seg;i++){
+            int a=j*(seg+1)+i;
+            pushTri(m.indices, a, a+(seg+1), a+1);
+            pushTri(m.indices, a+1, a+(seg+1), a+(seg+1)+1);
+        }
+    }
+
+    // --- 柄 (圆柱, 向下延伸) ---
+    {
+        float stemLen=0.35f, stemR=0.012f; int segs=6, sides=5;
+        uint16_t stemBase=(uint16_t)m.vertices.size();
+        for(int s=0;s<=segs;s++){
+            float ft=(float)s/segs, y=-ft*stemLen;
+            for(int i=0;i<=sides;i++){
+                float a=(float)i/sides*2*PI;
+                MeshVertex v;
+                v.x=cosf(a)*stemR; v.y=y; v.z=sinf(a)*stemR;
+                v.u=2.5f; v.v=(float)i/sides; // stem tag
+                v.nx=cosf(a); v.ny=0; v.nz=sinf(a);
+                m.vertices.push_back(v);
+            }
+        }
+        for(int s=0;s<segs;s++) for(int i=0;i<sides;i++){
+            int a=stemBase+s*(sides+1)+i;
+            pushTri(m.indices, a, a+(sides+1), a+1);
+            pushTri(m.indices, a+1, a+(sides+1), a+(sides+1)+1);
+        }
+    }
+
+    // --- 种子 (卵形, 中心) ---
+    {
+        int seg=5; float sr=0.045f;
+        uint16_t seedBase=(uint16_t)m.vertices.size();
+        for(int j=0;j<=seg;j++) for(int i=0;i<=seg;i++){
+            float phi=(float)j/seg*PI, theta=(float)i/seg*2*PI;
+            // 卵形: 下宽上窄
+            float ovate=1.0f-0.4f*cosf(phi);
             MeshVertex v;
-            v.x = r*sinf(phi)*cosf(theta); v.y = r*cosf(phi); v.z = r*sinf(phi)*sinf(theta);
-            v.u = (float)i/seg; v.v = (float)j/seg;
-            v.nx = sinf(phi)*cosf(theta); v.ny = cosf(phi); v.nz = sinf(phi)*sinf(theta);
+            v.x=sr*sinf(phi)*cosf(theta)*0.7f;
+            v.y=sr*cosf(phi)*1.4f-0.01f;
+            v.z=sr*sinf(phi)*sinf(theta)*0.7f;
+            v.u=3.5f; v.v=(float)i/seg; // seed tag
+            v.nx=sinf(phi)*cosf(theta); v.ny=cosf(phi); v.nz=sinf(phi)*sinf(theta);
             m.vertices.push_back(v);
         }
-    }
-    for (int j = 0; j < seg; j++) {
-        for (int i = 0; i < seg; i++) {
-            int a=j*(seg+1)+i, b=a+1, c=a+(seg+1), d=c+1;
-            pushTri(m.indices, a, c, b);
-            pushTri(m.indices, b, c, d);
+        for(int j=0;j<seg;j++) for(int i=0;i<seg;i++){
+            int a=seedBase+j*(seg+1)+i;
+            pushTri(m.indices, a, a+(seg+1), a+1);
+            pushTri(m.indices, a+1, a+(seg+1), a+(seg+1)+1);
         }
     }
-    // 辐射毛 (thin quads from center outward)
-    for (int i = 0; i < rays; i++) {
-        float theta = (float)i/rays * 6.28318f;
-        float phi = ptex::hash01(seed + i*7) * 3.14159f;
-        float dx = sinf(phi)*cosf(theta), dy = cosf(phi), dz = sinf(phi)*sinf(theta);
-        float w = 0.012f;
-        // Perpendicular vector in XY
-        float ox = -dy, oy = dx, oz = 0.0f;
-        float ol = sqrtf(ox*ox+oy*oy+oz*oz);
-        if (ol > 0.001f) { ox/=ol; oy/=ol; }
-        uint16_t baseIdx = (uint16_t)m.vertices.size();
-        MeshVertex v0 = {dx*0.1f - ox*w, dy*0.1f - oy*w, dz*0.1f, 0, 0, dx, dy, dz};
-        MeshVertex v1 = {dx*0.1f + ox*w, dy*0.1f + oy*w, dz*0.1f, 0, 0, dx, dy, dz};
-        MeshVertex v2 = {dx*rayLen + ox*w, dy*rayLen + oy*w, dz*rayLen, 1, 0, dx, dy, dz};
-        MeshVertex v3 = {dx*rayLen - ox*w, dy*rayLen - oy*w, dz*rayLen, 1, 0, dx, dy, dz};
+
+    // --- 120根辐射绒毛 (Fibonacci球面分布) ---
+    const int NUM_FIL = 120;
+    const float goldenAngle = 2.39996323f; // radians
+    for (int i = 0; i < NUM_FIL; i++) {
+        float t = (float)(i + 0.5f) / NUM_FIL;
+        float phi = acosf(1.0f - 2.0f * t);
+        float theta = (float)i * goldenAngle;
+        // 方向 + 噪声
+        float dx = sinf(phi)*cosf(theta);
+        float dy = cosf(phi);
+        float dz = sinf(phi)*sinf(theta);
+        float jitter = 0.08f;
+        dx += perlin.noise(i*0.31f, 0) * jitter;
+        dy += perlin.noise(i*0.31f, 5) * jitter;
+        dz += perlin.noise(i*0.31f, 10) * jitter;
+        float dl = sqrtf(dx*dx+dy*dy+dz*dz);
+        if (dl > 0.001f) { dx/=dl; dy/=dl; dz/=dl; }
+
+        float startR = 0.08f;
+        float endR = 0.72f;
+        float w = 0.018f;
+        // 垂直向量 (XZ平面)
+        float ox=-dz, oz=dx; float ol=sqrtf(ox*ox+oz*oz);
+        if (ol>0.001f){ox/=ol; oz/=ol;} else {ox=1; oz=0;}
+
+        uint16_t baseIdx=(uint16_t)m.vertices.size();
+        // u=0(base)~1(tip), v=0(left)~1(right)
+        MeshVertex v0 = {dx*startR-ox*w, dy*startR, dz*startR-oz*w, 0.0f, 0.0f, dx, dy, dz};
+        MeshVertex v1 = {dx*startR+ox*w, dy*startR, dz*startR+oz*w, 0.0f, 1.0f, dx, dy, dz};
+        MeshVertex v2 = {dx*endR+ox*w,   dy*endR,   dz*endR+oz*w,   1.0f, 1.0f, dx, dy, dz};
+        MeshVertex v3 = {dx*endR-ox*w,   dy*endR,   dz*endR-oz*w,   1.0f, 0.0f, dx, dy, dz};
         m.vertices.push_back(v0); m.vertices.push_back(v1);
         m.vertices.push_back(v2); m.vertices.push_back(v3);
         pushTri(m.indices, baseIdx, baseIdx+1, baseIdx+2);
         pushTri(m.indices, baseIdx, baseIdx+2, baseIdx+3);
     }
+
     m.textureIndex = 5;
     return m;
 }
@@ -351,7 +422,7 @@ bool ParticleMeshLibrary::init() {
     // 其余类型(火星/萤火虫/闪电/火/蒸汽/烟/烟花)使用billboard渲染(效果更好)
     meshes[0]  = generateLeafMesh(14, 10, 0.45f, 1.0f);   // Leaf: base aspect=1.0, VS sets actual
     meshes[1]  = generatePetalMesh(12, 10, 0.6f);          // Petal
-    meshes[2]  = generateDandelionMesh(16, 0.8f);            // Dandelion: 更多辐射毛
+    meshes[2]  = generateDandelionMesh(7);               // Dandelion: superset mesh, VS按variant变形
     meshes[3]  = generatePaperMesh(0.15f);                   // Paper: 微弯
     meshes[6]  = generateSnowflakeMesh(6, 3, 0.5f);          // Snowflake
     meshes[7]  = generateRaindropMesh(8);                    // Rain

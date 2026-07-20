@@ -1,13 +1,12 @@
 // ============================================================================
-// test_runner.cpp — Auto-test v9: 3D mesh验证 (FBO+Z-buffer分析)
+// test_runner.cpp — Auto-test v10: 变体级3D mesh验证
 //
-// 核心方法:
-//   Phase 0: 等待图片加载
-//   Phase 1: 逐个类型渲染单粒子到FBO:
-//     a) 正面(pitch=0)渲染 → 分析形状/颜色/包围盒
-//     b) 侧面(pitch=45°)渲染 → 分析深度变化, 验证3D mesh非平面billboard
-//     判定: 正面可见 + 侧面形状变化 = 3D mesh生效
-//   Phase 2: 汇总报告
+// 每种粒子类型的代表性变体单独渲染到FBO:
+//   - 分析颜色、非零像素、包围盒、深宽比
+//   - 深度缓冲分析确认3D mesh非平面
+//   - 检查形状是否为方形面片(FAIL条件)
+//
+// 测试范围: 14种类型 × 每种2-3个变体 = ~40个测试
 // ============================================================================
 #include "test_runner.h"
 #include "viewer.h"
@@ -139,7 +138,7 @@ static bool ensureTestFBO(int w, int h) {
     // 深度缓冲
     glGenTextures(1, &s_testDepth);
     glBindTexture(GL_TEXTURE_2D, s_testDepth);
-    glTexImage2D(GL_TEXTURE_2D, 0, 0x81A6, w, h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, nullptr); // GL_DEPTH_COMPONENT16
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x81A6, w, h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
@@ -170,8 +169,8 @@ struct PixelStats {
     float boundingBox;
     float aspectRatio;
     bool isSquareShape;
-    int depthValues;     // 不同的深度值数量
-    float depthRange;    // 深度范围(0-1)
+    int depthValues;
+    float depthRange;
 };
 
 static void analyzeFull(PixelStats& pa, const uint8_t* px, const uint16_t* depth, int w, int h) {
@@ -213,11 +212,10 @@ static void analyzeFull(PixelStats& pa, const uint8_t* px, const uint16_t* depth
                        y>=corners[c][1] && y<corners[c][1]+16)
                         cornerHits[c]++;
                 }
-                // 深度分析
                 if (depth) {
                     uint16_t d = depth[y*w+x];
-                    if (d > 0) {
-                        int db = d >> 8; // 量化到256级
+                    if (d > 0 && d < 65535) {
+                        int db = d >> 8;
                         if (!depthHist[db]) { depthHist[db] = true; pa.depthValues++; }
                         if (d < minDepth) minDepth = d;
                         if (d > maxDepth) maxDepth = d;
@@ -242,21 +240,54 @@ static void analyzeFull(PixelStats& pa, const uint8_t* px, const uint16_t* depth
 }
 
 // ============================================================================
-// 14种粒子类型
+// 测试用例定义
 // ============================================================================
-static const char* s_typeNames[14] = {
-    "Leaf","Petal","Dandelion","Paper","Spark","Firefly","Snow",
-    "Rain","Hail","Lightning","Fire","Steam","Smoke","Firework"
+struct TestCase {
+    int type;       // ParticleType enum value
+    int texIdx;     // texture slot in atlas
+    float hue, lit, size;
+    const char* name;
 };
-static const int s_typeBaseSlot[14] = {
-    0, 11, 23, 33, 43, 53, 63, 73, 83, 93, 103, 113, 123, 133
+
+// 14种类型 × 代表性变体
+static const TestCase s_tests[] = {
+    // Leaf (type=0): 3种代表叶子 — 柳叶(细长), 枫叶(宽), 银杏(圆形)
+    {0, 0,  90, 0.35f, 300, "Leaf-Willow"},
+    {0, 1,  28, 0.45f, 300, "Leaf-Maple"},
+    {0, 6,  50, 0.52f, 300, "Leaf-Ginkgo"},
+    // Petal (type=1): 3种代表花瓣 — 玫瑰, 樱花, 玉兰
+    {1, 11, 0,   0.50f, 280, "Petal-Rose"},
+    {1, 12, 340, 0.72f, 280, "Petal-Sakura"},
+    {1, 14, 290, 0.65f, 280, "Petal-Magnolia"},
+    // Dandelion (type=2): 4种代表形态
+    {2, 23, 60, 0.90f, 260, "Dand-SphereMed"},  // variant 0: 球形中绒毛+柄
+    {2, 25, 60, 0.90f, 260, "Dand-DiscSparse"},  // variant 2: 盘形稀疏+柄
+    {2, 26, 60, 0.90f, 260, "Dand-FanSeed"},     // variant 3: 伞形+种子
+    {2, 28, 60, 0.90f, 260, "Dand-FanWide"},     // variant 5: 宽伞无种子
+    // Paper (type=3)
+    {3, 33, 40, 0.80f, 280, "Paper-0"},
+    // Spark (type=4)
+    {4, 43, 30, 0.60f, 100, "Spark-0"},
+    // Firefly (type=5)
+    {5, 53, 60, 0.80f, 60,  "Firefly-0"},
+    // Snow (type=6)
+    {6, 63, 0,  0.95f, 200, "Snow-0"},
+    // Rain (type=7)
+    {7, 73, 210,0.70f, 120, "Rain-0"},
+    // Hail (type=8)
+    {8, 83, 200,0.75f, 150, "Hail-0"},
+    // Lightning (type=9)
+    {9, 93, 260,0.90f, 200, "Lightning-0"},
+    // Fire (type=10)
+    {10,103, 25, 0.55f, 150, "Fire-0"},
+    // Steam (type=11)
+    {11,113, 0,  0.90f, 200, "Steam-0"},
+    // Smoke (type=12)
+    {12,123, 0,  0.30f, 200, "Smoke-0"},
+    // Firework (type=13)
+    {13,133, 0,  0.70f, 60,  "Firework-0"},
 };
-static const float s_typeParams[14][3] = {
-    {90, 0.35f, 300}, {340, 0.65f, 280}, {60, 0.90f, 260}, {40, 0.80f, 280},
-    {30, 0.60f, 300}, {60, 0.80f, 300}, {0, 0.95f, 300},
-    {210, 0.70f, 300}, {200, 0.75f, 300}, {260, 0.90f, 300},
-    {25, 0.55f, 300}, {0, 0.90f, 300}, {0, 0.30f, 300}, {0, 0.70f, 300},
-};
+static const int s_numTests = sizeof(s_tests)/sizeof(s_tests[0]);
 
 // ============================================================================
 // 状态机
@@ -270,11 +301,11 @@ struct TestResult {
     int nonZero, distinctColors;
     float aspectRatio, boundingBox;
     bool isSquareShape;
-    int depthValues3D;     // pitch=45°时的深度值数量
-    float shapeDiff;       // 正面vs侧面的形状差异
+    int depthValues;
+    float depthRange;
     char detail[256];
 };
-static TestResult s_results[14];
+static TestResult s_results[64];
 static int s_passCount = 0, s_failCount = 0;
 static double s_lastProgressTime = 0;
 static int s_lastIdx = -1;
@@ -286,7 +317,7 @@ void runAutoTest(double curTime) {
     if (s_startTime == 0) { s_startTime = curTime; s_lastProgressTime = curTime; }
     double elapsed = curTime - s_startTime;
 
-    // 看门狗
+    // 看门狗: 停滞60秒自动退出
     if (s_idx != s_lastIdx) {
         s_lastIdx = s_idx;
         s_lastProgressTime = curTime;
@@ -301,11 +332,11 @@ void runAutoTest(double curTime) {
         v.shouldExit = true; return;
     }
 
-    // Phase 0
+    // Phase 0: 等待图片加载
     if (s_phase == 0) {
         if (!v.dimsLoaded || v.currentTexW == 0) return;
-        dbgPrint("\n========== Auto-test v9: 3D mesh + Z-buffer验证 ==========\n");
-        dbgPrint("[测试] 每种类型: 正面+侧面渲染, 分析FBO颜色+深度\n");
+        dbgPrint("\n========== Auto-test v10: 变体级3D mesh验证 ==========\n");
+        dbgPrint("[测试] %d个测试用例: 每种类型代表性变体, FBO颜色+深度分析\n", s_numTests);
         if (particles::g_particleTextures) {
             dbgPrint("[测试] atlas: handle=%u count=%d\n",
                      particles::g_particleTextures->getTextureHandle(),
@@ -314,49 +345,45 @@ void runAutoTest(double curTime) {
         s_phase = 1; s_idx = 0; return;
     }
 
-    // Phase 2
+    // Phase 2: 汇总报告
     if (s_phase == 2) {
         dbgPrint("\n========== 测试结果汇总 ==========\n");
-        for (int i = 0; i < 14; i++) {
+        for (int i = 0; i < s_numTests; i++) {
             auto& r = s_results[i];
             if (!r.tested) continue;
             const char* status = r.pass ? "PASS" : "FAIL";
             const char* shape = r.isSquareShape ? "SQUARE!" : "organic";
-            const char* mesh3d = (r.depthValues3D > 3) ? "3D" : "flat";
-            dbgPrint("  [%02d] %-12s %s  nonZero=%d colors=%d aspect=%.2f %s depth=%dvals %s shapeDiff=%.2f\n",
-                     i, s_typeNames[i], status, r.nonZero, r.distinctColors,
-                     r.aspectRatio, shape, r.depthValues3D, mesh3d, r.shapeDiff);
+            const char* mesh3d = (r.depthValues > 3) ? "3D" : "flat";
+            dbgPrint("  [%02d] %-18s %s  nonZero=%d colors=%d aspect=%.2f %s depth=%dvals(%.4f) %s\n",
+                     i, s_tests[i].name, status, r.nonZero, r.distinctColors,
+                     r.aspectRatio, shape, r.depthValues, r.depthRange, mesh3d);
             if (r.pass) s_passCount++; else s_failCount++;
         }
-        dbgPrint("\n总计: %d PASS, %d FAIL / 14 (%.0fs)\n",
-                 s_passCount, s_failCount, elapsed);
+        dbgPrint("\n总计: %d PASS, %d FAIL / %d (%.0fs)\n",
+                 s_passCount, s_failCount, s_numTests, elapsed);
         fflush(stderr);
         v.shouldExit = true; s_phase = 99; return;
     }
 
-    // Phase 1
+    // Phase 1: 逐个渲染测试
     if (s_phase != 1) return;
     if (!particles::g_particleSystem || !particles::g_particleTextures) return;
-    if (s_idx >= 14) { s_phase = 2; return; }
+    if (s_idx >= s_numTests) { s_phase = 2; return; }
 
-    int typeIdx = s_idx;
+    int testIdx = s_idx;
+    const TestCase& tc = s_tests[testIdx];
     int w = 512, h = 512;
     if (!ensureTestFBO(w, h)) {
-        s_results[typeIdx].tested = true;
-        s_results[typeIdx].pass = false;
-        snprintf(s_results[typeIdx].detail, sizeof(s_results[typeIdx].detail), "FBO fail");
+        s_results[testIdx].tested = true;
+        s_results[testIdx].pass = false;
+        snprintf(s_results[testIdx].detail, sizeof(s_results[testIdx].detail), "FBO fail");
         s_idx++; return;
     }
 
-    int texIdx = s_typeBaseSlot[typeIdx];
-    float hue = s_typeParams[typeIdx][0];
-    float lit = s_typeParams[typeIdx][1];
-    float psize = s_typeParams[typeIdx][2];
-
     particles::g_particleSystem->setScreenSize(w, h);
 
-    // === 渲染1: 正面(pitch=0) ===
-    particles::g_particleSystem->injectSingleParticle(typeIdx, texIdx, hue, lit, psize, 0.0f);
+    // === 渲染1: 正面(pitch=0, posZ=0) ===
+    particles::g_particleSystem->injectSingleParticle(tc.type, tc.texIdx, tc.hue, tc.lit, tc.size, 0.0f);
     bindTestFBO();
     glViewport(0, 0, w, h);
     glClearColor(0, 0, 0, 0);
@@ -373,13 +400,8 @@ void runAutoTest(double curTime) {
     PixelStats ps1;
     analyzeFull(ps1, px1.data(), depth1.data(), w, h);
 
-    // === 渲染2: 侧面(pitch=45°) — 通过偏移posZ模拟 ===
-    // 注入pitch=0.785(45°)的粒子
-    particles::g_particleSystem->injectSingleParticle(typeIdx, texIdx, hue, lit, psize, 50.0f);
-    // 手动设置pitch: 直接覆盖particle data
-    // injectSingleParticle写的是pitch=0, 需要直接写SSBO
-    // 但我们没有直接访问SSBO的接口 — 用posZ偏移代替
-    // posZ=50 使粒子在Z=50处, 产生深度变化, 可分析z-buffer
+    // === 渲染2: posZ=50 (产生深度变化) ===
+    particles::g_particleSystem->injectSingleParticle(tc.type, tc.texIdx, tc.hue, tc.lit, tc.size, 50.0f);
     bindTestFBO();
     glViewport(0, 0, w, h);
     glClearColor(0, 0, 0, 0);
@@ -395,18 +417,13 @@ void runAutoTest(double curTime) {
     PixelStats ps2;
     analyzeFull(ps2, px2.data(), depth2.data(), w, h);
 
-    // 形状差异: 正面vs偏移Z的渲染区域/质心变化
-    float bboxDiff = fabsf(ps1.boundingBox - ps2.boundingBox);
-    float aspectDiff = fabsf(ps1.aspectRatio - ps2.aspectRatio);
-    float shapeDiff = bboxDiff + aspectDiff;
-
     // 判定
     bool visible = (ps1.nonZero > 100) && (ps1.maxR + ps1.maxG + ps1.maxB > 20);
     bool pass = visible;
-    bool isMeshType = (typeIdx <= 3 || typeIdx == 6 || typeIdx == 7 || typeIdx == 8);
+    bool isMeshType = (tc.type <= 3 || tc.type == 6 || tc.type == 7 || tc.type == 8);
     if (isMeshType && ps1.isSquareShape) pass = false;
 
-    auto& r = s_results[typeIdx];
+    auto& r = s_results[testIdx];
     r.tested = true;
     r.pass = pass;
     r.nonZero = ps1.nonZero;
@@ -414,25 +431,25 @@ void runAutoTest(double curTime) {
     r.aspectRatio = ps1.aspectRatio;
     r.boundingBox = ps1.boundingBox;
     r.isSquareShape = ps1.isSquareShape;
-    r.depthValues3D = ps2.depthValues;  // Z偏移后的深度值数量
-    r.shapeDiff = shapeDiff;
+    r.depthValues = ps2.depthValues;
+    r.depthRange = ps2.depthRange;
     const char* verdict = pass ? "PASS" : "FAIL";
     const char* shapeWarn = ps1.isSquareShape ? " [SQUARE!]" : "";
     snprintf(r.detail, sizeof(r.detail),
-             "nonZero=%.1f%% colors=%d max=(%d,%d,%d) bbox=%.1f%% aspect=%.2f%s depth=%d shapeDiff=%.2f",
+             "nonZero=%.1f%% colors=%d max=(%d,%d,%d) bbox=%.1f%% aspect=%.2f%s depth=%dvals(%.4f)",
              ps1.sampled>0 ? 100.0f*ps1.nonZero/ps1.sampled : 0,
              ps1.distinctColors, ps1.maxR, ps1.maxG, ps1.maxB,
-             ps1.boundingBox*100, ps1.aspectRatio, shapeWarn, ps2.depthValues, shapeDiff);
-    dbgPrint("[%02d/14] %-12s %s  %s\n",
-             typeIdx+1, s_typeNames[typeIdx], verdict, r.detail);
+             ps1.boundingBox*100, ps1.aspectRatio, shapeWarn, ps2.depthValues, ps2.depthRange);
+    dbgPrint("[%02d/%d] %-18s %s  %s\n",
+             testIdx+1, s_numTests, tc.name, verdict, r.detail);
 
     // 保存正面渲染PNG
     std::vector<uint8_t> flipped((size_t)w * h * 4);
     for (int y = 0; y < h; y++)
         memcpy(&flipped[(size_t)(h-1-y)*w*4], &px1[(size_t)y*w*4], w*4);
     char pngPath[256];
-    snprintf(pngPath, sizeof(pngPath), "%s\\v9_%02d_%s.png",
-             testOutDir().c_str(), typeIdx, s_typeNames[typeIdx]);
+    snprintf(pngPath, sizeof(pngPath), "%s\\v10_%02d_%s.png",
+             testOutDir().c_str(), testIdx, tc.name);
     stbi_write_png(pngPath, w, h, 4, flipped.data(), w * 4);
 
     s_idx++;

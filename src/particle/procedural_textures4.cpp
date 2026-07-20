@@ -242,27 +242,28 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
     float cx=sz*0.5f, cy=sz*0.5f;
 
     // 10种形态定义
+    // filamentThick增大: 在128px贴图中需要3~5px半径才有可见覆盖
     static const DandelionCfg cfgs[10] = {
         // 0: 球形中等长度绒毛, 带柄
-        {"SphereMed+Stem",  120,0.36f, 1.2f, 0.10f, false, false, 3.14f, true,  false, 0},
+        {"SphereMed+Stem",  120,0.38f, 3.0f, 0.10f, false, false, 3.14f, true,  false, 0},
         // 1: 半球长绒毛, 带柄
-        {"HemiLong+Stem",   90, 0.44f, 1.1f, 0.15f, true,  false, 3.14f, true,  false, 0},
+        {"HemiLong+Stem",   100,0.46f, 2.8f, 0.15f, true,  false, 3.14f, true,  false, 0},
         // 2: 盘形稀疏长绒毛, 带柄
-        {"DiscSparse+Stem", 55, 0.42f, 1.3f, 0.06f, true,  false, 3.14f, true,  false, 0},
+        {"DiscSparse+Stem", 65, 0.44f, 3.2f, 0.06f, true,  false, 3.14f, true,  false, 0},
         // 3: 扇形稀疏长绒毛, 中心卵形种子
-        {"FanSparse+Seed",  60, 0.40f, 1.2f, 0.05f, true,  true,  1.2f,  false, true,  0.12f},
+        {"FanSparse+Seed",  70, 0.42f, 3.0f, 0.05f, true,  true,  1.2f,  false, true,  0.14f},
         // 4: 球形稀疏长绒毛
-        {"SphereSparse",    70, 0.42f, 1.3f, 0.08f, false, false, 3.14f, false, false, 0},
+        {"SphereSparse",    80, 0.44f, 3.2f, 0.08f, false, false, 3.14f, false, false, 0},
         // 5: 团状杂乱绒毛
-        {"ClumpMessy",      140,0.32f, 1.0f, 0.30f, false, false, 3.14f, false, false, 0},
+        {"ClumpMessy",      160,0.34f, 2.5f, 0.30f, false, false, 3.14f, false, false, 0},
         // 6: 中心辐射密绒毛
-        {"Dense",           200,0.30f, 0.8f, 0.12f, false, false, 3.14f, false, false, 0},
+        {"Dense",           220,0.32f, 2.0f, 0.12f, false, false, 3.14f, false, false, 0},
         // 7: 扇形稀疏长绒毛无种子, 宽扇
-        {"FanWide_NoSeed",  55, 0.40f, 1.1f, 0.07f, true,  true,  1.4f,  false, false, 0},
+        {"FanWide_NoSeed",  60, 0.42f, 2.8f, 0.07f, true,  true,  1.4f,  false, false, 0},
         // 8: 扇形稀疏长绒毛无种子, 中扇
-        {"FanMid_NoSeed",   48, 0.40f, 1.2f, 0.05f, true,  true,  0.9f,  false, false, 0},
+        {"FanMid_NoSeed",   52, 0.42f, 3.0f, 0.05f, true,  true,  0.9f,  false, false, 0},
         // 9: 扇形稀疏长绒毛无种子, 窄扇
-        {"FanNarrow_NoSeed",40, 0.40f, 1.3f, 0.04f, true,  true,  0.5f,  false, false, 0},
+        {"FanNarrow_NoSeed",44, 0.42f, 3.2f, 0.04f, true,  true,  0.5f,  false, false, 0},
     };
     const DandelionCfg& cfg = cfgs[variant];
     float maxLen = cfg.maxLen * sz;
@@ -331,22 +332,26 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
                 p[2]=(uint8_t)std::min(255.0f,p[2]+225*pa);
                 p[3]=(uint8_t)std::min(255.0f,p[3]+250*pa);
             }
-            // 末端绒毛分叉
-            if(ft2>0.6f){
-                int numTips=2+(int)(0.5f*3);
+            // 末端绒毛分叉 (带宽度的小段, 而非单像素)
+            if(ft2>0.5f){
+                int numTips=3+(int)(perlin2.noise(i*2.1f,ft2*5)*2.0f);
                 for(int tip=0;tip<numTips;tip++){
-                    float tipAng=curAng+perlin2.noise(i*1.3f+tip,ft2*5)*0.6f;
-                    float tipLen=segLen*(1.0f+perlin.noise(tip*2.1f,i)*0.4f);
+                    float tipAng=curAng+perlin2.noise(i*1.3f+tip,ft2*5)*0.8f;
+                    float tipLen=segLen*(1.5f+perlin.noise(tip*2.1f,i)*0.6f);
                     float tx=nx+cosf(tipAng)*tipLen;
                     float ty=ny+sinf(tipAng)*tipLen;
-                    int tix=(int)tx,tiy=(int)ty;
-                    if(tix>=0&&tix<sz&&tiy>=0&&tiy<sz){
-                        float ta=alpha*0.35f;
-                        uint8_t*p=&t.data[(tiy*sz+tix)*4];
-                        p[0]=(uint8_t)std::min(255.0f,p[0]+235*ta);
-                        p[1]=(uint8_t)std::min(255.0f,p[1]+240*ta);
-                        p[2]=(uint8_t)std::min(255.0f,p[2]+220*ta);
-                        p[3]=(uint8_t)std::min(255.0f,p[3]+240*ta);
+                    // 画带宽度的小段
+                    int trad=std::max(1,(int)(thick*0.7f));
+                    for(int oy2=-trad;oy2<=trad;oy2++)for(int ox2=-trad;ox2<=trad;ox2++){
+                        int tix=(int)tx+ox2,tiy=(int)ty+oy2;
+                        if(tix>=0&&tix<sz&&tiy>=0&&tiy<sz){
+                            float ta=alpha*0.4f*clamp01(1.0f-(ox2*ox2+oy2*oy2)/((trad+0.5f)*(trad+0.5f)));
+                            uint8_t*p=&t.data[(tiy*sz+tix)*4];
+                            p[0]=(uint8_t)std::min(255.0f,p[0]+235*ta);
+                            p[1]=(uint8_t)std::min(255.0f,p[1]+240*ta);
+                            p[2]=(uint8_t)std::min(255.0f,p[2]+220*ta);
+                            p[3]=(uint8_t)std::min(255.0f,p[3]+240*ta);
+                        }
                     }
                 }
             }
