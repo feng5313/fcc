@@ -567,14 +567,16 @@ Texture generatePaper(const PaperParams& p) {
             float rx = nx * cosA - ny * sinA;
             float ry = nx * sinA + ny * cosA;
 
-            // 撕裂不规则边缘: 用多频噪声扰动圆形/矩形SDF
-            float edgeNoise = fbm2D(perlin, rx * 3.0f, ry * 3.0f, 4) * 0.18f;
-            float tearNoise = turbulence2D(perlin3, rx * 6.0f, ry * 6.0f, 3) * 0.1f;
-            // 基础形状: 略带圆角的不规则四边形 (宽高比随机)
-            float aspect = 0.6f + fabsf(perlin2.noise(1.0f, 2.0f)) * 0.4f;
+            // 撕裂不规则边缘: 用多频噪声扰动矩形边界
+            float edgeNoise = fbm2D(perlin, rx * 3.0f, ry * 3.0f, 4) * 0.25f;
+            float tearNoise = turbulence2D(perlin3, rx * 6.0f, ry * 6.0f, 3) * 0.15f;
+            // 基础形状: 矩形/不规则四边形 (非椭圆!)
+            // 每种seed产生显著不同的宽高比
+            float aspect = 0.35f + fabsf(perlin2.noise(1.0f, 2.0f)) * 0.9f;
             float ax = rx / aspect;
-            float r = sqrtf(ax * ax * 0.8f + ry * ry * 1.2f);
-            float shape = 0.72f + edgeNoise + tearNoise - r;
+            // 矩形距离: 产生直线边缘 + 噪声撕裂
+            float rectDist = fmaxf(fabsf(ax) * 0.85f, fabsf(ry) * 0.9f);
+            float shape = 0.78f + edgeNoise + tearNoise - rectDist;
             float aa = clamp01(shape * 8.0f);
             if (aa < 0.01f) continue;
 

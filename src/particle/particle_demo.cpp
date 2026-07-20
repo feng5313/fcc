@@ -195,6 +195,7 @@ void ParticleDemo::applyPreset() {
         e.emitRate = particleCount_ * 2.0f;
         e.maxParticles = particleCount_ * 3;
         e.dirY = -1.0f; e.windFactorOverride = 0.3f;
+        e.sizeOverride = 24.0f; // 暴雨: 4K可见的雨滴
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
         break;
     }
