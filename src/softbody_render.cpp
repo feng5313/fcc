@@ -412,6 +412,20 @@ void checkSoftBodyRebuild() {
     static size_t s_prevCurveCount = 0;
     bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);
     s_prevCurveCount = curCount;
+
+    // 全图气动(idleMult)自动默认: 线框状态首次变化时(从无→有 或 有→无)
+    // 有线框 + 无持久化声浪设置 → idleMult=0 (关闭全图布料效果)
+    // 无线框 + 无持久化声浪设置 → idleMult=全局默认值
+    {
+      auto awIt = g_overlay.imagePhysics.find(g_overlay.currentImage);
+      bool hasAirwaveOverride =
+          (awIt != g_overlay.imagePhysics.end() && awIt->second.airwaveActive);
+      if (curveJustAdded && !hasAirwaveOverride) {
+        // 首次出现线框: idleMult→0
+        g_config.airwaveIdleMult = 0.0f;
+      }
+    }
+
     bool impulseTrigger = imgChanged || textureChanged || curveJustAdded;
 
     // 音乐模式默认不施加初始冲量，除非该封面有专有物理参数覆盖

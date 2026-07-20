@@ -1138,21 +1138,11 @@ static void std_plugin_update(double curTime) {
             airwave::g_airwave.setDuration(s_hostApi->config_get_float("airwaveDuration"));
             airwave::g_airwave.setWavelength(s_hostApi->config_get_float("airwaveWavelength"));
             airwave::g_airwave.setFrequency(s_hostApi->config_get_float("airwaveFrequency"));
-            // 全图气动(idleMult): 根据线框状态设置默认值
-            // 线框状态变化时: 有线框→默认0(关闭全图布料), 无线框→默认1(开启)
-            // 用户可通过面板slider手动修改为非0来强制开启全图布料(即使有线框)
-            // 仅在线框状态变化时写config(一次性磁盘IO, 不卡顿), 非每帧写
-            bool hasCurves = s_hostApi->physics_has_curves ? s_hostApi->physics_has_curves() : false;
+            // 全图气动(idleMult): 直接使用g_config值
+            // idleMult的自动默认逻辑由setCurrentImage统一处理:
+            //   - 有线框 + 无持久化声浪设置 → idleMult=0
+            //   - 用户修改面板slider → 持久化到.fcc.json, 切回时恢复
             float idleMult = s_hostApi->config_get_float("airwaveIdleMult");
-            static int s_prevHasCurves = -1; // -1=未初始化
-            int curHasCurves = hasCurves ? 1 : 0;
-            if (s_prevHasCurves == -1 || curHasCurves != s_prevHasCurves) {
-                // 线框状态变化: 写默认值到config(仅此一次磁盘IO)
-                idleMult = hasCurves ? 0.0f : 1.0f;
-                if (s_hostApi->config_set_float)
-                    s_hostApi->config_set_float("airwaveIdleMult", idleMult);
-                s_prevHasCurves = curHasCurves;
-            }
             airwave::g_airwave.setMultipliers(
                 s_hostApi->config_get_float("airwaveBeatMult"),
                 s_hostApi->config_get_float("airwaveBassMult"),

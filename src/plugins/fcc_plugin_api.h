@@ -144,6 +144,9 @@ typedef struct FccHostApi {
     bool        (*config_get_bool)(const char* key);
     // Set config value at runtime (hot reload)
     void        (*config_set_float)(const char* key, float val);
+    // Set config float at runtime WITHOUT any persistence (no disk IO)
+    // Used for auto-defaults that shouldn't trigger per-image or global saves
+    void        (*config_set_float_runtime)(const char* key, float val);
     void        (*config_set_int)(const char* key, int val);
     void        (*config_set_bool)(const char* key, bool val);
 
@@ -394,6 +397,9 @@ typedef struct FccHostApi {
     // Check if the current image has user-drawn softbody curves (wireframes)
     // Returns true if curves exist (curve-based softbody), false if no curves (cloth-only)
     bool (*physics_has_curves)();
+    // Check if the current image has per-image persisted airwave settings
+    // Returns true if airwaveActive is set in imagePhysics for the current image
+    bool (*physics_has_airwave_settings)();
     // ---- File operations ----
     // Open a file dialog for saving (returns selected path or NULL)
     const char* (*file_save_dialog)(const char* filter, const char* defaultName);

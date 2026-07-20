@@ -201,7 +201,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
             // 全图布料粒子获得额外倍率(p7.w), 曲线柔体粒子不受影响
             // mode==0: 曲线模式(全曲线, 无boost); mode==1: 纯布料(全boost); mode==2: bf>0=曲线, bf<=0=布料
             // isCurveParticle已在上面(p8.w判断前)计算, 此处复用
-            float clothBoost = isCurveParticle ? 1.0 : max(p7.w, 1.0);
+            float clothBoost = isCurveParticle ? 1.0 : p7.w;
             rawVel.x += p7.x * clothBoost * ripple * pos.w * p0.x;
             rawVel.y += p7.y * clothBoost * ripple * pos.w * p0.x;
         }

@@ -9,6 +9,7 @@
 #include "../texture_cache.h"
 #include "../softbody.h"
 #include "../softbody_render.h"
+#include "../curve.h"
 #include "../video_control_panel.h"
 #include "../media_api.h"
 #include "../fcc_version.h"
@@ -71,7 +72,6 @@ static thread_local std::string s_configStrBuf;
 // ============================================================================
 // Host API callback implementations
 // ============================================================================
-
 
 static const char* cb_config_get_string(const char* key) {
     s_configStrBuf = "";
@@ -171,8 +171,24 @@ static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "airwavePanelOpen") == 0) return g_config.airwavePanelOpen;
     return false;
 }
+// 延迟保存标志: 声浪面板slider拖动时不立即写盘, 停止拖拽500ms后才保存
+// 避免每帧双磁盘写入(settingsSave + saveToJson)导致UI卡死
+static bool s_airwaveDirty = false;
+static double s_airwaveDirtyTime = 0.0;
+
 static void cb_config_set_float(const char* key, float val) {
     bool changed = false;
+    // 声浪面板参数: 按图片持久化到 .fcc.json (除airwaveClothBoost/airwaveBaseForce外)
+    // airwaveClothBoost 和 airwaveBaseForce 保持全局设置
+    bool isAirwavePanel = (strcmp(key, "airwaveVolume") == 0 ||
+                           strcmp(key, "airwaveDuration") == 0 ||
+                           strcmp(key, "airwaveWavelength") == 0 ||
+                           strcmp(key, "airwaveFrequency") == 0 ||
+                           strcmp(key, "airwaveBeatMult") == 0 ||
+                           strcmp(key, "airwaveBassMult") == 0 ||
+                           strcmp(key, "airwaveIdleMult") == 0 ||
+                           strcmp(key, "airwaveDirection") == 0);
+
     if (strcmp(key, "airwaveVolume") == 0) { g_config.airwaveVolume = val; changed = true; }
     else if (strcmp(key, "airwaveBaseForce") == 0) { g_config.airwaveBaseForce = val; changed = true; }
     else if (strcmp(key, "airwaveDuration") == 0) { g_config.airwaveDuration = val; changed = true; }
@@ -183,7 +199,33 @@ static void cb_config_set_float(const char* key, float val) {
     else if (strcmp(key, "airwaveIdleMult") == 0) { g_config.airwaveIdleMult = val; changed = true; }
     else if (strcmp(key, "airwaveDirection") == 0) { g_config.airwaveDirection = val; changed = true; }
     else if (strcmp(key, "airwaveClothBoost") == 0) { g_config.airwaveClothBoost = val; changed = true; }
-    if (changed) settingsSave();  // 同步到fcc.json（与设置窗口一致：每次修改都保存）
+
+    if (changed) {
+        if (isAirwavePanel && !g_overlay.currentImage.empty()) {
+            auto &pp = g_overlay.imagePhysics[g_overlay.currentImage];
+            // 仅在首次设置(既无物理覆盖也无声浪覆盖)时初始化默认值
+            // 关键修复: 原条件 !pp.active 每次slider拖动都满足 → getGlobalPhysicsDefaults()
+            // 重置所有声浪参数 → 用户调一个slider其余全恢复默认
+            if (!pp.active && !pp.airwaveActive) {
+                extern const PhysicsParams &getGlobalPhysicsDefaults();
+                pp = getGlobalPhysicsDefaults();
+                pp.active = false;
+            }
+            pp.airwaveActive = true;
+            // 只更新当前拖拽的参数, 不影响其他已设置的参数
+            if (strcmp(key, "airwaveVolume") == 0)          pp.airwaveVolume = val;
+            else if (strcmp(key, "airwaveDuration") == 0)    pp.airwaveDuration = val;
+            else if (strcmp(key, "airwaveWavelength") == 0)  pp.airwaveWavelength = val;
+            else if (strcmp(key, "airwaveFrequency") == 0)   pp.airwaveFrequency = val;
+            else if (strcmp(key, "airwaveBeatMult") == 0)    pp.airwaveBeatMult = val;
+            else if (strcmp(key, "airwaveBassMult") == 0)    pp.airwaveBassMult = val;
+            else if (strcmp(key, "airwaveIdleMult") == 0)    pp.airwaveIdleMult = val;
+            else if (strcmp(key, "airwaveDirection") == 0)   pp.airwaveDirection = val;
+        }
+        // 标记需要延迟保存 (不立即写盘, 由 PluginHost::update 在500ms静默后统一保存)
+        s_airwaveDirty = true;
+        s_airwaveDirtyTime = 0.0; // 下次update时设置时间戳
+    }
 }
 static void cb_config_set_int(const char* key, int val) {
 }
@@ -199,6 +241,19 @@ static void cb_config_set_bool(const char* key, bool val) {
         g_config.airwavePanelOpen = val; changed = true; persist = false;
     }
     if (changed && persist) settingsSave();  // 同步到fcc.json
+}
+static void cb_config_set_float_runtime(const char* key, float val) {
+    // Only update in-memory g_config, no persistence at all
+    if (strcmp(key, "airwaveVolume") == 0) g_config.airwaveVolume = val;
+    else if (strcmp(key, "airwaveBaseForce") == 0) g_config.airwaveBaseForce = val;
+    else if (strcmp(key, "airwaveDuration") == 0) g_config.airwaveDuration = val;
+    else if (strcmp(key, "airwaveWavelength") == 0) g_config.airwaveWavelength = val;
+    else if (strcmp(key, "airwaveFrequency") == 0) g_config.airwaveFrequency = val;
+    else if (strcmp(key, "airwaveBeatMult") == 0) g_config.airwaveBeatMult = val;
+    else if (strcmp(key, "airwaveBassMult") == 0) g_config.airwaveBassMult = val;
+    else if (strcmp(key, "airwaveIdleMult") == 0) g_config.airwaveIdleMult = val;
+    else if (strcmp(key, "airwaveDirection") == 0) g_config.airwaveDirection = val;
+    else if (strcmp(key, "airwaveClothBoost") == 0) g_config.airwaveClothBoost = val;
 }
 
 // Viewer callbacks
@@ -678,6 +733,10 @@ static int cb_physics_get_mesh_divisions() {
 static bool cb_physics_has_curves() {
     return !g_overlay.currentCurves().empty();
 }
+static bool cb_physics_has_airwave_settings() {
+    auto it = g_overlay.imagePhysics.find(g_overlay.currentImage);
+    return it != g_overlay.imagePhysics.end() && it->second.airwaveActive;
+}
 static int cb_physics_get_particle_count() {
     extern SoftBodyDeformer g_softbody;
     return g_softbody.particleCount;
@@ -953,8 +1012,10 @@ void PluginHost::buildHostApi() {
     // Set config path for runtime config saves
     m_hostApi->version = FCC_PLUGIN_API_VERSION;
     m_hostApi->config_get_int = cb_config_get_int;
+    m_hostApi->config_get_float = cb_config_get_float;
     m_hostApi->config_get_bool = cb_config_get_bool;
     m_hostApi->config_set_float = cb_config_set_float;
+    m_hostApi->config_set_float_runtime = cb_config_set_float_runtime;
     m_hostApi->config_set_int = cb_config_set_int;
     m_hostApi->config_set_bool = cb_config_set_bool;
     m_hostApi->viewer_get_scale = cb_viewer_get_scale;
@@ -1091,6 +1152,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->physics_set_cloth_override = cb_physics_set_cloth_override;
     m_hostApi->physics_set_cloth_force_disable = cb_physics_set_cloth_force_disable;
     m_hostApi->physics_has_curves = cb_physics_has_curves;
+    m_hostApi->physics_has_airwave_settings = cb_physics_has_airwave_settings;
 
     // v4 — file operations
     m_hostApi->file_save_dialog = cb_file_save_dialog;
@@ -1426,6 +1488,21 @@ const char* PluginHost::pythonEval(const char* expr) {
 // ============================================================================
 
 void PluginHost::update(double curTime) {
+    // 延迟保存声浪面板参数: slider停止拖拽500ms后才写盘
+    // 避免拖拽期间每帧双磁盘写入导致UI卡死
+    if (s_airwaveDirty) {
+        if (s_airwaveDirtyTime == 0.0) s_airwaveDirtyTime = curTime;
+        if (curTime - s_airwaveDirtyTime >= 0.5) {
+            s_airwaveDirty = false;
+            s_airwaveDirtyTime = 0.0;
+            // 保存per-image声浪参数到 .fcc.json
+            if (!g_overlay.currentImage.empty())
+                g_overlay.saveToJson(g_overlay.currentImage);
+            // 保存全局参数到 fcc.json (airwaveBaseForce, airwaveClothBoost等)
+            settingsSave();
+        }
+    }
+
     for (auto& p : m_plugins) {
         if (p.initialized && p.api && p.api->update) {
             p.api->update(curTime);

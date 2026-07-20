@@ -90,8 +90,8 @@ struct FccConfig {
                // 5=振荡, 160=果冻感, 300=较快恢复(1-2秒), 500=快速恢复(0.3秒), 1000=临界(不振荡)
   float sbClothSpringK = 15.0f;     // 全图布料弹簧刚度(N/m): 回弹力
   float sbClothStiffness = 0.95f;    // 全图布料PBD约束刚度(0~1): 保持网格形状
-  float sbClothDragInfluence = 0.6f; // 全图布料拖拽惯性: 拖动时内部质点滞后程度
-  float sbClothInitialImpulse = 1.0f; // 全图布料初始冲量(米): 打开时轻微晃动
+  float sbClothDragInfluence = 3.0f; // 全图布料拖拽惯性: 拖动时内部质点滞后程度
+  float sbClothInitialImpulse = 2.0f; // 全图布料初始冲量(米): 打开时轻微晃动
 
   // 全图布料模式右键拖拽参数 (独立于曲线模式)
   float sbClothRmbDragBreak = 0.0562f;    // 全图布料右键拖拽截断距离(米)
@@ -187,7 +187,7 @@ struct FccConfig {
   float airwaveBassMult = 100.0f;    // 重低音爆发力度倍率
   float airwaveIdleMult = 1.0f;       // 全图气动: 有线框→0, 无线框→1 (运行时自动设置)
   float airwaveDirection = 11.0f;    // 声浪方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
-  float airwaveClothBoost = 3.0f;   // 声浪对全图布料的额外倍率(不影响线框柔体)
+  float airwaveClothBoost = 0.3f;   // 声浪对全图布料的额外倍率(降低90%, 不影响线框柔体)
 
   // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
   bool debug = true;

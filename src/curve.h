@@ -71,9 +71,20 @@ struct PhysicsParams {
   float sbClothDamping = 500.0f;       // 全图布料阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
   float sbClothSpringK = 15.0f;      // 全图布料弹簧刚度(N/m)
   float sbClothStiffness = 0.95f;     // 全图布料PBD约束刚度(0~1)
-  float sbClothDragInfluence = 0.6f;  // 全图布料拖拽惯性
-  float sbClothInitialImpulse = 1.0f; // 全图布料初始冲量(米)
+  float sbClothDragInfluence = 3.0f;  // 全图布料拖拽惯性
+  float sbClothInitialImpulse = 2.0f; // 全图布料初始冲量(米)
   float sbClothMaxStretch = 1.15f;    // 全图布料质点间最大拉伸倍率
+
+  // 声浪 (AirWave) — 按图片持久化的声浪面板参数
+  bool airwaveActive = false;      // true = 此图有per-image声浪参数覆盖
+  float airwaveVolume = 1.0f;      // 声浪力度系数
+  float airwaveDuration = 0.16f;   // 声浪持续时间(秒)
+  float airwaveWavelength = 0.4f;  // 声浪波纹波长(米)
+  float airwaveFrequency = 2.0f;   // 声浪波纹频率(Hz)
+  float airwaveBeatMult = 50.0f;   // 律动倍率
+  float airwaveBassMult = 100.0f;  // 重低音爆发力度倍率
+  float airwaveIdleMult = 1.0f;    // 全图气动: 有线框→0, 无线框→1
+  float airwaveDirection = 11.0f;  // 声浪方向
 
   // 微风
   float windIntervalMin = 0.0f;  // 微风随机间隔最小值(秒)

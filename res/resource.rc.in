@@ -16,8 +16,8 @@ BEGIN
     BEGIN
         BLOCK "040904E4"
         BEGIN
-            VALUE "CompanyName",      "Peng\0"
-            VALUE "FileDescription",  "Flow See See - Image Viewer\0"
+            VALUE "CompanyName",      "Feng\0"
+            VALUE "FileDescription",  "Flow See See\0"
             VALUE "FileVersion",      "1.0.0.0\0"
             VALUE "InternalName",     "fcc\0"
             VALUE "OriginalFilename", "fcc.exe\0"

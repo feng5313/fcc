@@ -20,7 +20,8 @@
 #include <commdlg.h>      // GetSaveFileNameW
 #endif
 
-#include "stb_image_write.h"  // 实现已在 test_runner.cpp 中
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 
 #include <filesystem>
 #include <algorithm>

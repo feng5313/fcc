@@ -1013,14 +1013,27 @@ void renderContextMenu() {
       // ---- 保存到文件元数据 ----
       ImGui::Separator();
       {
-        std::string imgPath = v.images.source(v.images.currentIndex());
-        // 内嵌路径不支持写入文件元数据
+        // 音乐模式下使用overlay key, 普通模式使用文件路径
+        std::string imgPath = g_overlay.currentImage.empty()
+                                  ? v.images.source(v.images.currentIndex())
+                                  : g_overlay.currentImage;
+        // 内嵌封面路径(含#或embedded://): 保存到.fcc.json(以音乐文件路径为key)
         bool isEmbedded = imgPath.find('#') != std::string::npos ||
                           imgPath.find("embedded://") == 0;
-        bool canSaveMeta = !imgPath.empty() && !isEmbedded &&
-                           image_meta::supportsMetadata(imgPath);
+        bool canSaveMeta = !imgPath.empty();
+        if (!isEmbedded)
+          canSaveMeta = canSaveMeta && image_meta::supportsMetadata(imgPath);
         if (ImGui::MenuItem(_("保存到文件元数据"), nullptr, false, canSaveMeta)) {
-          if (g_overlay.saveToMetadata(imgPath)) {
+          bool ok = false;
+          if (isEmbedded) {
+            // 内嵌封面: 保存到.fcc.json (声浪参数+物理参数+曲线+旋转, 无undo/redo)
+            g_overlay.saveToJson(imgPath);
+            ok = true;
+          } else {
+            // 普通图片: 写入图片文件元数据 (含声浪参数, 无undo/redo)
+            ok = g_overlay.saveToMetadata(imgPath);
+          }
+          if (ok) {
             v.showToast(_("已保存到文件元数据"));
           } else {
             v.showToast(_("保存失败"));
@@ -1547,7 +1560,7 @@ void renderSettingsWindow() {
           configSliderFloat(_("重低音力度倍率"), &g_config.airwaveBassMult, 0, 200, "%.1f");
           configSliderFloat(_("全图气动倍率"), &g_config.airwaveIdleMult, 0, 2, "%.2f");
           configSliderFloat(_("声浪方向"), &g_config.airwaveDirection, 0, 12, "%.1f");
-          configSliderFloat(_("全图布料增强"), &g_config.airwaveClothBoost, 1, 50, "%.1f");
+          configSliderFloat(_("全图布料增强"), &g_config.airwaveClothBoost, 0, 10, "%.2f");
         }
       }
 
