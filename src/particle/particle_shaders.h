@@ -388,20 +388,12 @@ void main(){
     float a=tc.a*vColor.a*lifeAlpha;
     if(a<0.01) discard;
     // 颜色混合策略:
-    // Leaf/Petal/Paper/Dandelion/Snow(0-3,6): 纹理提供完整色彩, vColor微调亮度
-    // Spark/Firefly/Firework/Lightning(4,5,9,13): vColor提供色调(每粒子不同色)
-    // Fire/Steam/Smoke/Rain/Hail(7,8,10,11,12): 纹理主色+vColor亮度
+    // 所有类型: vColor提供色调(HSL→RGB), 纹理提供形态亮度细节
+    // 发光类(4,5,9,13): vColor色调×纹理亮度 + glow
+    // 物理类(其他): vColor色调×纹理亮度 (改变hue即改变整体色调)
     vec3 col;
-    bool useVColor = (vType==4u||vType==5u||vType==9u||vType==13u);
-    if(useVColor){
-        // 发光类: vColor色调用纹理亮度细节
-        float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
-        col=vColor.rgb*(0.5+texLum);
-    } else {
-        // 物理粒子类: 纹理原色 + vColor亮度变化
-        float vBright=dot(vColor.rgb,vec3(0.333));
-        col=tc.rgb*(1.0+vBright*1.2);
-    }
+    float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+    col = vColor.rgb * (0.35 + texLum * 0.65);
     if(vGlow>0.0){
         // 萤火虫: 慢闪烁; 火星/烟花: 快速闪烁; 闪电: 强烈
         float blinkFreq = (vType==5u) ? 8.0 : 25.0; // Firefly慢闪, 其他快闪
@@ -497,17 +489,9 @@ if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 a=uAtlasUVs[vTexIdx];uv=mix(a.xy,a.zw,u
 vec4 tc=texture(uTextureAtlas,uv);
  float endFade=smoothstep(0.0,0.1,vLifeRatio);
  float a=tc.a*vColor.a*endFade;
- vec3 col;
- bool useVColor=(vType==4u||vType==5u||vType==9u||vType==13u);
- if(useVColor){
-   float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
-   col=vColor.rgb*(0.5+texLum)*(vLight+vRim);
- } else {
-   float vBright=dot(vColor.rgb,vec3(0.333));
-   col=tc.rgb*(1.0+vBright*1.2)*(vLight+vRim);
- }
+ float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
+ vec3 col=vColor.rgb*(0.35+texLum*0.65)*(vLight+vRim);
  if(vGlow>0.0){float bf=(vType==5u)?8.0:25.0;float bl=0.3+0.7*(0.5+0.5*sin(vLifeRatio*bf*6.2832));float g=vGlow*bl;vec3 gc=(vType==5u)?vec3(1,0.95,0.5):vec3(1,0.85,0.5);col+=gc*g*0.5;}
-// 预乘alpha输出
 fragColor=vec4(col*a,a);
 }
 )GLSL";

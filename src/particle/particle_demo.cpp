@@ -344,38 +344,12 @@ void ParticleDemo::updateAndRender(float dt) {
         s_lastImgCy = 0;
     }
 
-    // === 每帧同步发射器位置到当前scope范围 ===
-    // 这解决: FullScreen模式下发射器位置不匹配屏幕的问题
-    // 以及 ImageArea→FullScreen 切换时发射器位置不更新的问题
-    {
-        float sw = (float)screenW_, sh = (float)screenH_;
-        float offX = 0.0f, offY = 0.0f;
-        if (scope_ == Scope::ImageArea) {
-            float scopeL2, scopeT2, scopeR2, scopeB2;
-            getScopeRect(scopeL2, scopeT2, scopeR2, scopeB2);
-            float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
-            offX = (scopeL2 + scopeR2) * 0.5f - wcx;
-            offY = wcy - (scopeT2 + scopeB2) * 0.5f; // Y翻转
-            sw = scopeR2 - scopeL2;
-            sh = scopeB2 - scopeT2;
-        }
-        for (int id : emitterIds_) {
-            if (id < 0 || id >= (int)g_particleSystem->getEmitterCount()) continue;
-            EmitterConfig& em = g_particleSystem->getEmitter(id);
-            // 只更新位置偏移, 保留其他参数
-            // 判断emitter的初始Y: 大部分粒子从上方发射( posY = offY + sh*0.x )
-            // 火焰/蒸汽/烟从下方发射 ( posX = offX, posY = offY - sh*0.x )
-            // 简单策略: 根据type决定Y位置
-            bool isUpward = ((int)em.type >= 10 && (int)em.type <= 12);
-            if (isUpward) {
-                em.posX = offX;
-                em.posY = offY - sh * 0.2f;
-            } else {
-                em.posX = offX;
-                em.posY = offY + sh * 0.45f;
-            }
-            em.sizeX = sw;
-        }
+    // === scope变化检测: scope切换时重新应用预设 ===
+    static Scope s_lastScope = Scope::FullScreen;
+    if (s_lastScope != scope_) {
+        s_lastScope = scope_;
+        if (currentPreset_ != PresetEffect::None)
+            applyPreset();
     }
 
     // 显示范围：ImageArea模式下限制发射器位置和边界到图片区域
