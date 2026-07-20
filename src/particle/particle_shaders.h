@@ -348,7 +348,9 @@ void main(){
     // 对于其他类型: shapeParam = flatness (0=非扁平, 1=扁平)
     float shapeParam=0, irv=0, ipv=0, iyv=0;
     // texIdx先计算(需要用于形状参数)
-    float texIdx = e.typeParams.y + floor(rnd()*10.0);
+    // Leaf有11种(0-10), Petal有12种(0-11), 其余10种(0-9)
+    float numVariants = (pt==0u) ? 11.0 : (pt==1u) ? 12.0 : 10.0;
+    float texIdx = e.typeParams.y + floor(rnd()*numVariants);
     uint variant = uint(max(0.0, texIdx - e.typeParams.y));
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为

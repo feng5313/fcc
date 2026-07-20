@@ -105,6 +105,9 @@ public:
     // 输出: pixelBuffer (RGBA, w*h*4)
     bool renderToPixels(unsigned char* pixelBuffer, int w, int h, float dt);
 
+    // 测试接口: 清除所有发射器 (用于auto-test)
+    void clearAllEmitters() { clearEmitters(); }
+
 private:
 
     void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }
