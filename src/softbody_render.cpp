@@ -885,7 +885,9 @@ void updateSoftBody(float dt) {
                                  ? s_directWindFrequency : g_config.windFrequency;
       params.windTime = (float)platformGetTime();
       // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响曲线柔体)
-      params.windClothBoost = g_config.airwaveClothBoost;
+      // idleMult乘入clothBoost: GPU shader中曲线粒子clothBoost恒为1.0, 不受idleMult影响
+      // idleMult=0 → 布料粒子力=0(冻结), 曲线粒子力不变
+      params.windClothBoost = g_config.airwaveClothBoost * g_config.airwaveIdleMult;
       // 微风(非directWind)仅作用于曲线柔体粒子, 不影响全图布料
       // 声浪(directWind)可作用于全部粒子(声浪自行通过cloth_force_disable控制)
       params.windAffectsCloth = s_directWindActive ? 1.0f : 0.0f;

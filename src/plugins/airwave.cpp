@@ -741,9 +741,10 @@ void AirWaveSystem::applyForces(float dt) {
     if (!host->physics_set_direct_wind) return;
 
     // ---- 连续力度模型 ----
-    // 力度始终跟随 intensity (0~1), 乘以事件倍率和idleMult系数
-    // intensity 是连续的, 所以力度曲线连续波动(像综合强度曲线)
-    float forceMag = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume * m_idleMult;
+    // 力度始终跟随 intensity (0~1), 乘以事件倍率
+    // 注意: idleMult不乘到forceMag中 — forceMag施加到所有粒子(含曲线柔体)
+    // idleMult通过clothBoost参数仅影响全图布料粒子(GPU shader中曲线粒子clothBoost恒为1.0)
+    float forceMag = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
 
     // 方向: 用户配置的固定方向(几点钟), 加小幅随机扰动产生自然摆动
     // 与微风系统方向一致: 12=上, 3=右, 6=下, 9=左; 0=随机
