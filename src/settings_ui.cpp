@@ -1560,7 +1560,7 @@ void renderSettingsWindow() {
           configSliderFloat(_("重低音力度倍率"), &g_config.airwaveBassMult, 0, 200, "%.1f");
           configSliderFloat(_("全图气动倍率"), &g_config.airwaveIdleMult, 0, 2, "%.2f");
           configSliderFloat(_("声浪方向"), &g_config.airwaveDirection, 0, 12, "%.1f");
-          configSliderFloat(_("全图布料增强"), &g_config.airwaveClothBoost, 0, 10, "%.2f");
+          configSliderFloat(_("全图布料增强"), &g_config.airwaveClothBoost, 0, 100, "%.1f");
         }
       }
 

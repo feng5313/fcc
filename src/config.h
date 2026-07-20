@@ -187,7 +187,7 @@ struct FccConfig {
   float airwaveBassMult = 100.0f;    // 重低音爆发力度倍率
   float airwaveIdleMult = 1.0f;       // 全图气动: 有线框→0, 无线框→1 (运行时自动设置)
   float airwaveDirection = 11.0f;    // 声浪方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
-  float airwaveClothBoost = 0.3f;   // 声浪对全图布料的额外倍率(降低90%, 不影响线框柔体)
+  float airwaveClothBoost = 10.0f;  // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响线框柔体)
 
   // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
   bool debug = true;

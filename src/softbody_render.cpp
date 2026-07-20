@@ -879,7 +879,7 @@ void updateSoftBody(float dt) {
       params.windFrequency = (s_directWindActive && s_directWindFrequency > 0)
                                  ? s_directWindFrequency : g_config.windFrequency;
       params.windTime = (float)platformGetTime();
-      // 声浪对全图布料的额外倍率(仅影响布料粒子, 不影响曲线柔体)
+      // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响曲线柔体)
       params.windClothBoost = g_config.airwaveClothBoost;
       // 微风(非directWind)仅作用于曲线柔体粒子, 不影响全图布料
       // 声浪(directWind)可作用于全部粒子(声浪自行通过cloth_force_disable控制)

@@ -45,7 +45,7 @@ cbuffer CB : register(b0) {
     float4 p4;   // interactStrength, interactRadius, interactTargetX, interactTargetY
     float4 p5;   // interactDragStr, sbScale, curveSpringK, curveGravity
     float4 p6;   // domeCount, curveDamping, imgAspect, stepIndex(0=first substep)
-    float4 p7;   // windForceX, windForceY, windActive, pad
+    float4 p7;   // windForceX, windForceY, windActive, windClothBoost
     float4 p8;   // windWavelength, windFrequency, windTime, windAffectsCloth
     // per-curve physics: up to 8 curves [springK_eff, damping, gravity, active]
     float4 cp0;  // curve 0: springK_eff, damping, gravity, active(1=use)

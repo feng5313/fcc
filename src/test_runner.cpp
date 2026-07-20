@@ -6,7 +6,7 @@
 //
 // 测试内容:
 //   1. 全图布料初始值: 拖拽惯性=3, 初始冲量=2
-//   2. airwaveClothBoost=0.3 (降低90%)
+//   2. airwaveClothBoost=10.0 (声浪对全图布料力度倍率)
 //   3. 全图气动(idleMult): 有线框+无持久化→0; 用户可改非0并持久化
 //   4. 声浪面板参数可调节: 改一个参数不重置其他参数 (核心bug修复)
 //   5. 帧间一致性: set后经过多帧, get值不被重置
@@ -217,8 +217,8 @@ void runAutoTest(double curTime) {
         // 测试2: airwaveClothBoost
         // ========================================================
         logBoth("\n--- 测试2: 声浪对全图布料基准力度 ---\n");
-        logBoth("  airwaveClothBoost = %.2f (期望: 0.3)\n", g_config.airwaveClothBoost);
-        CHECK(fabsf(g_config.airwaveClothBoost - 0.3f) < 0.01f, "airwaveClothBoost=0.3");
+        logBoth("  airwaveClothBoost = %.1f (期望: 10.0)\n", g_config.airwaveClothBoost);
+        CHECK(fabsf(g_config.airwaveClothBoost - 10.0f) < 0.01f, "airwaveClothBoost=10.0");
 
         // ========================================================
         // 测试3: idleMult自动默认 — 必须在设置任何airwave值之前检查!
