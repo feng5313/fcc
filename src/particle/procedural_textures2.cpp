@@ -17,51 +17,57 @@ static Texture makeTex(int w, int h) {
 }
 
 // ============================================================================
-// 火焰粒子贴图 — 单个火舌/火苗元素 (非预乘alpha)
-// 整体火焰效果由粒子系统发射大量火舌粒子形成
+// 火焰粒子贴图 — 真实火舌形态 (非预乘alpha)
+// 多层径向渐变 + 不对称边缘 + 内部翻滚湍流 + 温度色彩
 // ============================================================================
 Texture generateFire(const FireParams& p) {
     int w = p.width, h = p.height;
     Texture t = makeTex(w, h);
     PerlinNoise2D perlin(p.seed);
     PerlinNoise2D perlin2(p.seed + 50);
+    PerlinNoise2D perlin3(p.seed + 100);
     float cx = w * 0.5f, cy = h * 0.5f;
 
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
-            // 归一化坐标: nx左右, ny上下(正=上=火焰尖端)
             float nx = (x - cx) / (w * 0.5f);
-            float ny = -(y - cy) / (h * 0.5f); // 翻转Y: 上=正
-            // 火舌形状: 水滴形, 底圆顶尖
-            float tipNarrow = 1.0f - std::max(0.0f, ny) * 0.7f;
-            float ax = nx / std::max(tipNarrow, 0.15f);
-            float r = sqrtf(ax * ax + ny * ny);
-            // 边缘噪声扰动 (火舌不规则边缘)
-            float edgeWarp = fbm2D(perlin, nx * 3.0f, ny * 3.0f, 3) * 0.15f;
-            float shape = 0.85f + edgeWarp - r;
-            float aa = clamp01(shape * 5.0f);
-            if (aa < 0.02f) continue;
-            // 内部湍流纹理
-            float turb = turbulence2D(perlin2, nx * 5.0f, ny * 5.0f, 3);
-            float intensity = aa * (0.6f + turb * 0.4f) * p.intensity;
+            float ny = -(y - cy) / (h * 0.5f); // 翻转Y: 上=正=火焰尖端
+            // 不对称火舌: 底部宽圆, 向上快速收窄
+            float taper = 1.0f - std::pow(std::max(0.0f, ny), 1.5f) * 0.85f;
+            float ax = nx / std::max(taper, 0.1f);
+            float r = sqrtf(ax * ax + ny * ny * 0.9f); // ny略压缩=火舌拉长
+            // 多频率边缘扰动: 大尺度形态噪声 + 小尺度锯齿
+            float warp1 = fbm2D(perlin, nx * 2.5f + p.seed * 0.01f, ny * 4.0f, 4) * 0.25f;
+            float warp2 = perlin2.noise(nx * 8.0f, ny * 6.0f) * 0.08f;
+            float shape = 0.9f + warp1 + warp2 - r;
+            float aa = clamp01(shape * 4.0f);
+            // 软边缘: alpha非线性衰减
+            aa = aa * aa * (3.0f - 2.0f * aa); // smoothstep
+            if (aa < 0.01f) continue;
+            // 内部翻滚: 大尺度亮度变化模拟火焰内部对流
+            float billow = turbulence2D(perlin2, nx * p.turbulenceScale, ny * p.turbulenceScale * 1.5f, 5);
+            // 底部更亮(高温), 尖端更暗(冷却)
+            float heatBase = 1.0f - clamp01((ny + 0.3f) * 0.8f); // 底部heat=1
+            float intensity = aa * (0.5f + billow * 0.5f) * p.intensity * (0.6f + heatBase * 0.6f);
             intensity = clamp01(intensity);
-            // 颜色: 底部(ny<0)白热→黄, 尖端(ny>0)橙→红→暗红
-            float t1 = clamp01((ny + 1.0f) * 0.5f); // 0=底 1=尖
+            // 温度色彩: 黑体辐射
+            // temp: 0=暗红(冷却) ~ 0.5=橙 ~ 0.8=黄 ~ 1=白热
+            float temp = heatBase * (0.6f + billow * 0.4f);
+            temp = clamp01(temp);
             Color c;
-            if (t1 < 0.3f) {
-                // 底部: 白热→黄
-                float ft = t1 / 0.3f;
-                c = {1.0f, lerp(0.95f, 0.8f, ft), lerp(0.85f, 0.2f, ft), intensity};
-            } else if (t1 < 0.7f) {
-                // 中部: 黄→橙
-                float ft = (t1 - 0.3f) / 0.4f;
-                c = {1.0f, lerp(0.8f, 0.35f, ft), lerp(0.2f, 0.02f, ft), intensity};
+            if (temp > 0.85f) {
+                float ft = (temp - 0.85f) / 0.15f;
+                c = {1.0f, 0.95f + ft * 0.05f, 0.8f + ft * 0.15f, intensity};
+            } else if (temp > 0.55f) {
+                float ft = (temp - 0.55f) / 0.3f;
+                c = {1.0f, lerp(0.55f, 0.95f, ft), lerp(0.1f, 0.8f, ft), intensity};
+            } else if (temp > 0.25f) {
+                float ft = (temp - 0.25f) / 0.3f;
+                c = {lerp(0.8f, 1.0f, ft), lerp(0.2f, 0.55f, ft), lerp(0.02f, 0.1f, ft), intensity};
             } else {
-                // 尖端: 橙→暗红
-                float ft = (t1 - 0.7f) / 0.3f;
-                c = {lerp(1.0f, 0.5f, ft), lerp(0.35f, 0.05f, ft), 0.02f, intensity};
+                float ft = temp / 0.25f;
+                c = {lerp(0.3f, 0.8f, ft), lerp(0.02f, 0.2f, ft), 0.01f, intensity};
             }
-            // 非预乘alpha: RGB保持原色, alpha单独控制
             packRGBA(t.pixel(x, y), c);
         }
     }

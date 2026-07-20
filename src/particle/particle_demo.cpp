@@ -225,31 +225,39 @@ void ParticleDemo::applyPreset() {
         break;
     }
     case PresetEffect::Fireworks: {
-        // 10种烟火: 不同颜色+位置+爆发模式
-        struct FwVariant { float hue; float lit; float posX; float posY; float dx; float dy; };
+        // 10种烟火: 不同颜色+位置+爆发模式+大小+方向锥
+        struct FwVariant {
+            float hue, lit, posX, posY, dx, dy;
+            float sphereSize;  // 发射球体大小(影响扩散范围)
+            float emitRate;    // 发射速率(影响密度)
+            float size;        // 粒子大小
+            float coneAngle;   // 锥角(0=均匀球面, >0=定向)
+        };
         FwVariant variants[] = {
-            {0.0f,   0.75f, -0.25f, 0.2f,  0.0f,  1.0f},  // 红 左上 向上
-            {30.0f,  0.80f,  0.25f, 0.25f, 0.3f,  0.9f},  // 橙 右上 右倾
-            {55.0f,  0.85f,  0.0f,  0.35f, 0.0f,  1.0f},  // 黄 正中 向上
-            {120.0f, 0.75f, -0.15f,-0.05f,-0.2f,  0.7f},  // 绿 左下 左倾
-            {200.0f, 0.80f,  0.2f,  0.0f,  0.4f,  0.8f},  // 青 右中 右倾
-            {240.0f, 0.80f, -0.3f,  0.15f,-0.3f,  0.9f},  // 蓝 左上 左倾
-            {280.0f, 0.75f,  0.1f,  0.3f,  0.1f,  1.0f},  // 紫 右上 向上
-            {340.0f, 0.85f, -0.05f, 0.1f,  0.0f,  0.6f},  // 粉 中下 散射
-            {160.0f, 0.80f,  0.3f,  0.2f,  0.2f,  1.0f},  // 翠绿 右上
-            {45.0f,  0.90f, -0.2f,  0.3f, -0.15f, 0.85f}, // 金 左上
+            {0.0f,   0.75f, -0.25f, 0.2f,  0.0f,  1.0f, 50,  90, 30, 0},    // 红 大球爆炸
+            {30.0f,  0.80f,  0.25f, 0.25f, 0.3f,  0.9f, 35,  60, 25, 15},   // 橙 小球右倾
+            {55.0f,  0.85f,  0.0f,  0.35f, 0.0f,  1.0f, 70,  120,35, 0},   // 黄 大型爆炸密集
+            {120.0f, 0.75f, -0.15f,-0.05f,-0.2f,  0.7f, 45,  70, 28, 20},  // 绿 扇形左倾
+            {200.0f, 0.80f,  0.2f,  0.0f,  0.4f,  0.8f, 55,  80, 32, 10},  // 青大球
+            {240.0f, 0.80f, -0.3f,  0.15f,-0.3f,  0.9f, 40,  100,22, 25},  // 蓝 细密左倾
+            {280.0f, 0.75f,  0.1f,  0.3f,  0.1f,  1.0f, 60,  50, 40, 0},   // 紫大粒子
+            {340.0f, 0.85f, -0.05f, 0.1f,  0.0f,  0.6f, 80,  150,18, 0},   // 粉 超密集小粒子
+            {160.0f, 0.80f,  0.3f,  0.2f,  0.2f,  1.0f, 30,  40, 35, 30},  // 翠绿窄锥
+            {45.0f,  0.90f, -0.2f,  0.3f, -0.15f, 0.85f,65, 110, 26, 5},   // 金 大型金球
         };
         for (auto& v : variants) {
             EmitterConfig e; e.type = ParticleType::Firework;
-            e.shape = EmitterShape::Sphere;
+            e.shape = v.coneAngle > 1 ? EmitterShape::Cone : EmitterShape::Sphere;
             e.posX = offX + v.posX * sw;
             e.posY = offY + v.posY * sh;
-            e.posZ = 0; e.sizeX = e.sizeY = e.sizeZ = 50;
-            e.emitRate = 90; e.maxParticles = particleCount_;
+            e.posZ = 0;
+            e.sizeX = e.sizeY = e.sizeZ = v.sphereSize;
+            e.emitRate = v.emitRate; e.maxParticles = particleCount_;
             e.dirX = v.dx; e.dirY = v.dy; e.dirZ = 0;
+            e.coneAngle = v.coneAngle;
             e.colorHue = v.hue; e.colorSaturation = 1.0f;
             e.colorLightness = v.lit;
-            e.sizeOverride = 30.0f;
+            e.sizeOverride = v.size;
             emitterIds_.push_back(g_particleSystem->addEmitter(e));
         }
         break;

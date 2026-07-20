@@ -17,32 +17,43 @@ static Texture makeTex(int w, int h) {
 }
 
 // ============================================================================
-// 蒸汽粒子贴图 — 单个雾气球/蒸汽团 (非预乘alpha)
-// 整体蒸汽效果由粒子系统发射大量蒸汽团形成
+// 蒸汽粒子贴图 — 真实弥散蒸汽 (非预乘alpha)
+// 不规则形状 + 多层噪声密度 + 底密顶疏 + 软边缘
 // ============================================================================
 Texture generateSteam(const SteamParams& p) {
     int w = p.width, h = p.height;
     Texture t = makeTex(w, h);
     PerlinNoise2D perlin(p.seed);
     PerlinNoise2D perlin2(p.seed + 30);
+    PerlinNoise2D perlin3(p.seed + 70);
     float cx = w * 0.5f, cy = h * 0.5f;
 
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             float nx = (x - cx) / (w * 0.5f);
-            float ny = (y - cy) / (h * 0.5f);
-            float r = sqrtf(nx * nx + ny * ny);
-            // 雾气球形状: 有机blob, 边缘用噪声扰动
-            float edgeWarp = fbm2D(perlin, nx * 2.5f, ny * 2.5f, 4) * 0.2f;
-            float blob = p.softness * 0.7f + edgeWarp - r;
-            float aa = clamp01(blob * 3.0f);
-            if (aa < 0.01f) continue;
-            // 内部湍流: 蒸汽翻滚感
-            float billow = turbulence2D(perlin2, nx * p.billowScale, ny * p.billowScale, 5);
-            float density = aa * (0.4f + billow * 0.5f);
+            float ny = -(y - cy) / (h * 0.5f); // 上=正
+            // 非对称形状: 底部宽, 向上扩散并变稀
+            float spread = 1.0f + std::max(0.0f, ny) * 0.4f; // 上部更宽
+            float ax = nx / spread;
+            float r = sqrtf(ax * ax + ny * ny * 0.8f);
+            // 多频率边缘扰动: 大尺度(形态) + 中尺度(团块) + 小尺度(细节)
+            float warp1 = fbm2D(perlin, nx * 1.8f, ny * 2.5f, 4) * 0.3f;
+            float warp2 = turbulence2D(perlin2, nx * 4.0f, ny * 5.0f, 4) * 0.12f;
+            float shape = p.softness * 0.8f + warp1 + warp2 - r;
+            float aa = clamp01(shape * 2.5f);
+            aa = aa * aa * (3.0f - 2.0f * aa); // smoothstep
+            if (aa < 0.005f) continue;
+            // 密度: 多层翻滚
+            // 大尺度: 蒸汽团块分布
+            float billow1 = turbulence2D(perlin2, nx * p.billowScale * 0.5f, ny * p.billowScale * 0.7f, 5);
+            // 小尺度: 蒸汽纤维感
+            float billow2 = turbulence2D(perlin3, nx * p.billowScale * 2.0f, ny * p.billowScale * 1.5f, 3) * 0.3f;
+            // 底部密度高(刚产生的蒸汽浓密), 上部稀疏(消散中)
+            float heightFade = 1.0f - clamp01(ny * 0.6f) * 0.5f;
+            float density = aa * (0.35f + billow1 * 0.55f + billow2) * heightFade;
             density = clamp01(density);
-            // 白色蒸汽, 非预乘
-            Color c = {0.92f, 0.94f, 0.97f, density};
+            // 白色蒸汽, 非预乘; 轻微暖色调
+            Color c = {0.93f + billow1 * 0.04f, 0.95f + billow1 * 0.03f, 0.98f, density};
             packRGBA(t.pixel(x, y), c);
         }
     }
