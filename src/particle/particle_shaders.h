@@ -525,8 +525,8 @@ void main(){
     if(type<=3u){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
     }
-    // Snow(6)/Rain(7)/Hail(8): 有mesh数据时跳过billboard
-    if(uSkipMeshTypes==1&&(type==6u||type==7u||type==8u)){
+    // Snow(6)/Hail(8): 有mesh数据时跳过billboard (Rain=7无mesh, 始终走billboard)
+    if(uSkipMeshTypes==1&&(type==6u||type==8u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
     }
     // uSkipMeshTypes==2: 只渲染发光类型(Spark=4/Firefly=5/Lightning=9/Fire=10/Firework=13)
