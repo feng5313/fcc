@@ -757,8 +757,14 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     // glMapBuffer / glUnmapBuffer 需要动态加载(DX11构建中非静态可用)
     typedef void* (*PFN_MAPBUFFER_PBO)(unsigned int, unsigned int);
     typedef bool  (*PFN_UNMAPBUFFER_PBO)(unsigned int);
+    typedef void* (*PFN_MAPBUFFERRANGE_PBO)(unsigned int, int, int, unsigned int);
     static PFN_MAPBUFFER_PBO   pMapBuf = (PFN_MAPBUFFER_PBO)glfwGetProcAddress("glMapBuffer");
     static PFN_UNMAPBUFFER_PBO pUnmapBuf = (PFN_UNMAPBUFFER_PBO)glfwGetProcAddress("glUnmapBuffer");
+    static PFN_MAPBUFFERRANGE_PBO pMapRange = (PFN_MAPBUFFERRANGE_PBO)glfwGetProcAddress("glMapBufferRange");
+    #ifndef GL_MAP_READ_BIT
+    #define GL_MAP_READ_BIT              0x0001
+    #define GL_MAP_UNSYNCHRONIZED_BIT    0x0020
+    #endif
 
     pBindFBO(GL_FRAMEBUFFER, s_fbo);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
