@@ -224,17 +224,28 @@ void ParticleDemo::applyPreset() {
         break;
     }
     case PresetEffect::Fireworks: {
-        for (int i = 0; i < 4; i++) {
+        // 烟火爆发效果: 球体发射, 全方向喷射
+        // 多色爆发: 红 黄 绿 蓝 紫 橙
+        struct FwVariant { float hue; float lit; float angleX; float angleY; };
+        FwVariant variants[] = {
+            {0.0f,   0.75f, 0.0f,     1.0f},     // 红 - 向上
+            {30.0f,  0.80f, 0.5f,     0.8f},     // 橙 - 右上
+            {55.0f,  0.85f, -0.5f,    0.8f},     // 黄 - 左上
+            {120.0f, 0.75f, 0.3f,     0.6f},     // 绿 - 右下
+            {240.0f, 0.80f, -0.3f,    0.6f},     // 蓝 - 左下
+            {280.0f, 0.75f, 0.0f,     0.5f},     // 紫 - 中间
+        };
+        for (auto& v : variants) {
             EmitterConfig e; e.type = ParticleType::Firework;
-            e.shape = EmitterShape::Cone;
-            float angle = i * 1.5708f + 0.3f;
-            e.posX = offX + cosf(angle) * sw * 0.15f;
-            e.posY = offY + sh * 0.2f;
-            e.posZ = 0; e.sizeX = e.sizeY = e.sizeZ = 5;
-            e.emitRate = 60; e.maxParticles = particleCount_ / 4;
-            e.dirX = cosf(angle) * 0.3f; e.dirY = 1.0f; e.dirZ = 0; e.coneAngle = 60;
-            e.colorHue = i * 90.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.7f;
-            e.sizeOverride = 12.0f;
+            e.shape = EmitterShape::Sphere;
+            e.posX = offX + v.angleX * sw * 0.15f;
+            e.posY = offY + sh * 0.15f;
+            e.posZ = 0; e.sizeX = e.sizeY = e.sizeZ = 40;
+            e.emitRate = 80; e.maxParticles = particleCount_ / 6;
+            e.dirX = v.angleX * 0.5f; e.dirY = v.angleY; e.dirZ = 0;
+            e.colorHue = v.hue; e.colorSaturation = 1.0f;
+            e.colorLightness = v.lit;
+            e.sizeOverride = 30.0f;
             emitterIds_.push_back(g_particleSystem->addEmitter(e));
         }
         break;

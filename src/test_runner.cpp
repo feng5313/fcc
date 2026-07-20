@@ -116,9 +116,9 @@ static const PhysTest s_tests[] = {
     {7,  "Rain",     2000.0f,  0.002f,1000.0f, true,  false, false, "雨: 直线快速下落"},
     {8,  "Hail",     3000.0f,  0.0015f,1414.0f,true,  false, false, "冰雹: 极快下落+反弹"},
     {9,  "Lightning",   0.0f,  0.0f,     0.0f, false, false, false, "闪电: 瞬时闪灭"},
-    {10, "Fire",     -800.0f,  0.010f,   0.0f, false, true,  true,  "火焰: 上升+湍流扩散"},
-    {11, "Steam",    -300.0f,  0.015f,   0.0f, false, true,  true,  "蒸汽: 上升+扩散"},
-    {12, "Smoke",    -150.0f,  0.020f,   0.0f, false, true,  true,  "烟雾: 缓慢上升+扩散"},
+    {10, "Fire",     -800.0f,  0.010f,   0.0f, false, false, false, "火焰: 上升+湍流扩散"},
+    {11, "Steam",    -300.0f,  0.015f,   0.0f, false, false, false, "蒸汽: 上升+扩散"},
+    {12, "Smoke",    -150.0f,  0.020f,   0.0f, false, false, false, "烟雾: 缓慢上升+扩散"},
     {13, "Firework", 1200.0f,  0.005f, 490.0f, true,  false, false, "烟花: 爆炸下落+闪烁"},
 };
 static const int s_numTests = sizeof(s_tests) / sizeof(s_tests[0]);

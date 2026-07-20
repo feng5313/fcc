@@ -292,33 +292,29 @@ void updateWindowHitRegion() {
         }
     }
 
-    // === 双重鼠标透传机制 ===
-    // 1. WM_NCHITTEST: 精确区域判断 (fccWndProc中使用s_interactiveRgn)
-    // 2. WS_EX_TRANSPARENT: 窗口级别的粗粒度透传 (辅助HTTRANSPARENT在TOPMOST窗口上的可靠性)
-    // 两层同时工作，互相补强
+    // === 纯 WM_NCHITTEST 鼠标透传机制 ===
+    // 核心原理: fccWndProc 中 WM_NCHITTEST 按 s_interactiveRgn 判断交互区域
+    //   - 区域内→HTCLIENT(接收鼠标事件)  区域外→HTTRANSPARENT(透传到桌面)
+    //
+    // 注意: 不再使用 WS_EX_TRANSPARENT 动态切换!
+    //   原因: WS_EX_TRANSPARENT 让窗口完全不可见鼠标, 连 WM_NCHITTEST 都不会被调用
+    //   而 WS_EX_TRANSPARENT 切换只在帧更新时(GetCursorPos)发生, 与鼠标移动不同步
+    //   → 竞态: 鼠标移入交互区域时若 WS_EX_TRANSPARENT 仍开着, 窗口收不到事件
+    //
+    //   WM_NCHITTEST 是 per-event 的, 每个鼠标事件都会调用, 无竞态
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
     s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
     DeleteObject(rgn);
 
-    // WS_EX_TRANSPARENT动态切换: 鼠标在交互区域内→移除(接收事件), 外→添加(透传)
+    // 强制移除 WS_EX_TRANSPARENT (防止历史残留)
     {
-        POINT curPt;
-        GetCursorPos(&curPt);
-        ScreenToClient(g_hwnd, &curPt);
-        bool inInteractive = s_interactiveRgn && PtInRegion(s_interactiveRgn, curPt.x, curPt.y) != 0;
-
-        bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
-                           isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
-        bool wantReceive = inInteractive || forceClient;
-
         LONG_PTR exStyle = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
-        bool currentlyTransparent = (exStyle & WS_EX_TRANSPARENT) != 0;
-
-        if (wantReceive && currentlyTransparent) {
+        if (exStyle & WS_EX_TRANSPARENT) {
             SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
-        } else if (!wantReceive && !currentlyTransparent) {
-            SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT);
+            SetWindowPos(g_hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                         SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
     }
 }

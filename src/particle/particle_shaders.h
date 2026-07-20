@@ -458,9 +458,9 @@ void main(){
         case 7: shapeParam=0.0; irv=0.0; break;
         case 8: shapeParam=0.2; break;
         case 9: shapeParam=0.0; irv=0.0; break;
-        case 10: shapeParam=0.5; irv=(rnd()-0.5)*2.0; ipv=(rnd()-0.5)*1.0; break;
-        case 11: shapeParam=0.6; irv=(rnd()-0.5)*1.0; break;
-        case 12: shapeParam=0.7; irv=(rnd()-0.5)*0.5; break;
+        case 10: shapeParam=0.0; irv=(rnd()-0.5)*0.3f; break; // Fire: 体积效果, 不翻滚
+        case 11: shapeParam=0.0; irv=(rnd()-0.5)*0.2f; break; // Steam: 体积效果, 不翻滚
+        case 12: shapeParam=0.0; irv=(rnd()-0.5)*0.15f;break; // Smoke: 体积效果, 不翻滚
         case 13: shapeParam=0.0; irv=(rnd()-0.5)*8.0; break;
     }
     Particle p;
