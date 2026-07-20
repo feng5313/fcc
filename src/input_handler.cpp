@@ -1969,6 +1969,9 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   }
 
   if (lmbDown && !v.lmbWasDown) {
+    // 粒子面板打开且ImGui正在捕获鼠标(Widget交互)→不透传到图片区域
+    if (particlePanelOpen && ImGui::GetIO().WantCaptureMouse)
+      goto updateLmbState; // 仅更新按键状态, 跳过图片交互
     bool startedAnchorDrag = false;
     if (v.dimsLoaded && g_overlay.visible) {
       float dispW = v.baseW * v.scale;
@@ -2060,6 +2063,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     }
     v.needsUpdate = true;
   }
+updateLmbState:;
 
   // 更新悬停状态
   if (!lmbDown && v.dimsLoaded && g_overlay.visible) {
