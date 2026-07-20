@@ -122,6 +122,10 @@ void I18n::initDefaults() {
     t["所有曲线已删除"] = "所有线框已删除";
     t["无曲线可复制"] = "无线框可复制";
     t["无曲线可剪切"] = "无线框可剪切";
+    // 保存到文件元数据
+    t["保存到文件元数据"] = "保存到文件元数据";
+    t["已保存到文件元数据"] = "已保存到文件元数据";
+    t["保存失败"] = "保存失败";
     // 物理参数面板 (zh_CN)
     t["物理参数"] = "物理参数";
     t["全图物理参数"] = "全图物理参数";
@@ -178,6 +182,9 @@ void I18n::initDefaults() {
     t["无曲线可复制"] = "No curve to copy";
     t["剪贴板为空"] = "Clipboard empty";
     t["无曲线可剪切"] = "No curve to cut";
+    t["保存到文件元数据"] = "Save to file metadata";
+    t["已保存到文件元数据"] = "Saved to file metadata";
+    t["保存失败"] = "Save failed";
     t["已添加圆形"] = "Circle added";
     t["已添加曲线"] = "Curve added";
     // 物理参数面板
@@ -604,6 +611,9 @@ void I18n::initDefaults() {
     t["无曲线可复制"] = "コピーする曲線がありません";
     t["剪贴板为空"] = "クリップボードが空です";
     t["无曲线可剪切"] = "切り取る曲線がありません";
+    t["保存到文件元数据"] = "ファイルメタデータに保存";
+    t["已保存到文件元数据"] = "ファイルメタデータに保存しました";
+    t["保存失败"] = "保存に失敗しました";
     t["已添加圆形"] = "円を追加しました";
     t["已添加曲线"] = "曲線を追加しました";
     // 物理参数面板
@@ -1020,6 +1030,9 @@ void I18n::initDefaults() {
     t["无曲线可复制"] = "Aucune courbe à copier";
     t["剪贴板为空"] = "Presse-papiers vide";
     t["无曲线可剪切"] = "Aucune courbe à couper";
+    t["保存到文件元数据"] = "Enregistrer dans les métadonnées";
+    t["已保存到文件元数据"] = "Enregistré dans les métadonnées";
+    t["保存失败"] = "Échec de l'enregistrement";
     t["已添加圆形"] = "Cercle ajouté";
     t["已添加曲线"] = "Courbe ajoutée";
     // Panneau de paramètres physiques
@@ -1443,6 +1456,9 @@ void I18n::initDefaults() {
     t["无曲线可复制"] = "Keine Kurve zu kopieren";
     t["剪贴板为空"] = "Zwischenablage leer";
     t["无曲线可剪切"] = "Keine Kurve auszuschneiden";
+    t["保存到文件元数据"] = "In Dateimetadaten speichern";
+    t["已保存到文件元数据"] = "In Dateimetadaten gespeichert";
+    t["保存失败"] = "Speichern fehlgeschlagen";
     t["已添加圆形"] = "Kreis hinzugefügt";
     t["已添加曲线"] = "Kurve hinzugefügt";
     // Physik-Parameter Panel
@@ -1866,6 +1882,9 @@ void I18n::initDefaults() {
     t["无曲线可复制"] = "Sin curva para copiar";
     t["剪贴板为空"] = "Portapapeles vacío";
     t["无曲线可剪切"] = "Sin curva para cortar";
+    t["保存到文件元数据"] = "Guardar en metadatos del archivo";
+    t["已保存到文件元数据"] = "Guardado en metadatos del archivo";
+    t["保存失败"] = "Error al guardar";
     t["已添加圆形"] = "Círculo añadido";
     t["已添加曲线"] = "Curva añadida";
     // Panel de parámetros físicos

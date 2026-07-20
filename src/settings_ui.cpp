@@ -4,6 +4,7 @@
 #include "settings_ui.h"
 #include "file_association.h"
 #include "i18n.h"
+#include "image_meta.h"
 #include "fcc_version.h"
 #include "image_ops.h"
 #include "image_save.h"
@@ -1004,6 +1005,25 @@ void renderContextMenu() {
           if (g_overlay.redo()) {
             v.showToast(_("重做"));
             v.needsUpdate = true;
+          }
+          ImGui::CloseCurrentPopup();
+        }
+      }
+
+      // ---- 保存到文件元数据 ----
+      ImGui::Separator();
+      {
+        std::string imgPath = v.images.source(v.images.currentIndex());
+        // 内嵌路径不支持写入文件元数据
+        bool isEmbedded = imgPath.find('#') != std::string::npos ||
+                          imgPath.find("embedded://") == 0;
+        bool canSaveMeta = !imgPath.empty() && !isEmbedded &&
+                           image_meta::supportsMetadata(imgPath);
+        if (ImGui::MenuItem(_("保存到文件元数据"), nullptr, false, canSaveMeta)) {
+          if (g_overlay.saveToMetadata(imgPath)) {
+            v.showToast(_("已保存到文件元数据"));
+          } else {
+            v.showToast(_("保存失败"));
           }
           ImGui::CloseCurrentPopup();
         }

@@ -169,6 +169,7 @@ static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "mpvPluginEnabled") == 0) return g_config.mpvPluginEnabled;
     if (strcmp(key, "musicCoverForceNone") == 0) return g_config.musicCoverForceNone;
     if (strcmp(key, "airwaveEnabled") == 0) return g_config.airwaveEnabled;
+    if (strcmp(key, "airwavePanelOpen") == 0) return g_config.airwavePanelOpen;
     return false;
 }
 static void cb_config_set_float(const char* key, float val) {
@@ -191,14 +192,17 @@ static void cb_config_set_int(const char* key, int val) {
 
 static void cb_config_set_bool(const char* key, bool val) {
     bool changed = false;
+    bool persist = true;
     if (strcmp(key, "musicCoverForceNone") == 0) {
         g_config.musicCoverForceNone = val; changed = true;
     } else if (strcmp(key, "airwaveEnabled") == 0) {
         g_config.airwaveEnabled = val; changed = true;
+    } else if (strcmp(key, "airwavePanelOpen") == 0) {
+        g_config.airwavePanelOpen = val; changed = true; persist = false;
     }
-    if (changed && !s_configPath.empty())
+    if (changed && persist && !s_configPath.empty())
         g_config.save(s_configPath);
-    if (changed) settingsSave();  // 同步到fcc.json
+    if (changed && persist) settingsSave();  // 同步到fcc.json
 }
 
 // Viewer callbacks

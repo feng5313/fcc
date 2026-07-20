@@ -85,12 +85,12 @@ struct FccConfig {
   int sbClothMeshDivisions = 64; // 全图布料物理网格细分数(64=64×64=4096质点)
   float sbClothMass = 10.0f; // 全图布料总质量(kg): 单质点质量 = sbClothMass /
                              // (sbClothMeshDivisions²)
-  float sbClothDamping = 300.0f;     // 全图布料阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
-              // 实际zeta = sbClothDamping * forceFactor(0.001)
-              // 5=振荡, 160=果冻感, 300=较快恢复(1-2秒), 1000=临界(不振荡), 1600=重阻尼
+  float sbClothDamping = 500.0f;     // 全图布料阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
+               // 实际zeta = sbClothDamping * forceFactor(0.001)
+               // 5=振荡, 160=果冻感, 300=较快恢复(1-2秒), 500=快速恢复(0.3秒), 1000=临界(不振荡)
   float sbClothSpringK = 15.0f;     // 全图布料弹簧刚度(N/m): 回弹力
   float sbClothStiffness = 0.95f;    // 全图布料PBD约束刚度(0~1): 保持网格形状
-  float sbClothDragInfluence = 1.8f; // 全图布料拖拽惯性: 拖动时内部质点滞后程度
+  float sbClothDragInfluence = 0.6f; // 全图布料拖拽惯性: 拖动时内部质点滞后程度
   float sbClothInitialImpulse = 1.0f; // 全图布料初始冲量(米): 打开时轻微晃动
 
   // 全图布料模式右键拖拽参数 (独立于曲线模式)
@@ -177,6 +177,7 @@ struct FccConfig {
 
   // 声浪 (AirWave) — 音乐实时音频驱动的柔体力系统 (mpv插件)
   bool airwaveEnabled = true;        // 声浪开关(默认开)
+  bool airwavePanelOpen = false;     // 声浪面板开关(默认关, 运行时不持久化)
   float airwaveBaseForce = 0.03f;    // 声浪基础力度(×forceFactor后为实际力基准)
   float airwaveVolume = 1.0f;        // 整体声浪力度系数(乘到所有力度上)
   float airwaveDuration = 0.16f;     // 声浪持续时间(秒): 力度从峰值衰减的时间常数
@@ -186,7 +187,7 @@ struct FccConfig {
   float airwaveBassMult = 100.0f;    // 重低音爆发力度倍率
   float airwaveIdleMult = 1.0f;       // 全图气动: 有线框→0, 无线框→1 (运行时自动设置)
   float airwaveDirection = 11.0f;    // 声浪方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
-  float airwaveClothBoost = 10.0f;   // 声浪对全图布料的额外倍率(不影响线框柔体)
+  float airwaveClothBoost = 3.0f;   // 声浪对全图布料的额外倍率(不影响线框柔体)
 
   // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
   bool debug = true;

@@ -25,8 +25,7 @@ static VideoPluginHandle* s_activeHandle = nullptr;
 static bool s_coverOverrideActive = false;
 static bool s_coverForceNone = false;
 static const FccHostApi* s_hostApi = nullptr;
-static bool s_airwavePanelOpen = false; // J键切换声浪监控面板
-static bool s_airwavePanelJustOpened = false; // J键打开时标记, 通知UI lambda重置位置到跟随模式
+static bool s_airwavePanelJustOpened = false; // 面板打开时标记, 通知UI lambda重置位置到跟随模式
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
 void pluginLog(const char* fmt, ...) {
@@ -707,24 +706,15 @@ static bool std_plugin_init(const FccHostApi* host) {
             263 /*FCC_KEY_LEFT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x90"/*←*/);
 
         // 声浪监控面板切换: J键
-        // J键行为: 如果声浪已开→仅切换面板; 如果声浪关→开启声浪+面板
+        // J键行为: 仅切换声浪面板显示/隐藏, 不影响声浪开关
         auto airwavePanelCb = [](const char* /*actionId*/, void* /*userdata*/) {
-            bool awEn = s_hostApi && s_hostApi->config_get_bool &&
-                        s_hostApi->config_get_bool("airwaveEnabled");
-            if (!awEn) {
-                // 声浪关闭时, J键强制开启声浪+面板
-                if (s_hostApi && s_hostApi->config_set_bool)
-                    s_hostApi->config_set_bool("airwaveEnabled", true);
-                s_airwavePanelOpen = true;
-            } else {
-                // 声浪已开, J键切换面板显示/隐藏
-                s_airwavePanelOpen = !s_airwavePanelOpen;
-            }
-            if (s_airwavePanelOpen)
+            bool panelOpen = s_hostApi && s_hostApi->config_get_bool &&
+                             s_hostApi->config_get_bool("airwavePanelOpen");
+            if (s_hostApi && s_hostApi->config_set_bool)
+                s_hostApi->config_set_bool("airwavePanelOpen", !panelOpen);
+            if (!panelOpen)
                 s_airwavePanelJustOpened = true;
-            pluginLog("[声浪] J键回调: 声浪=%s 面板=%s\n",
-                      (s_hostApi && s_hostApi->config_get_bool && s_hostApi->config_get_bool("airwaveEnabled")) ? "开" : "关",
-                      s_airwavePanelOpen ? "打开" : "关闭");
+            pluginLog("[声浪] J键回调: 面板=%s\n", !panelOpen ? "打开" : "关闭");
         };
         host->keybind_register_action(
             "toggle_airwave_panel", "声浪监控面板", "音乐封面",
@@ -780,12 +770,10 @@ static bool std_plugin_init(const FccHostApi* host) {
             // 仅音乐模式下显示
             if (!s_hostApi->viewer_get_is_music || !s_hostApi->viewer_get_is_music())
                 return;
-            // 面板跟随声浪开关: airwaveEnabled状态决定面板可见性
-            if (s_hostApi->config_get_bool) {
-                bool awEn = s_hostApi->config_get_bool("airwaveEnabled");
-                if (!awEn) s_airwavePanelOpen = false;
-            }
-            if (!s_airwavePanelOpen) return;
+            // 面板可见性由 airwavePanelOpen 决定 (与声浪开关独立)
+            bool panelVisible = s_hostApi->config_get_bool &&
+                                s_hostApi->config_get_bool("airwavePanelOpen");
+            if (!panelVisible) return;
             if (!s_hostApi->ui_begin) return;
 
             // ── 面板定位: 跟随图片 + 可拖拽 + 边缘吸附 ──
@@ -818,7 +806,8 @@ static bool std_plugin_init(const FccHostApi* host) {
             // ui_begin: flag32=不设位置, Begin之后手动管理
             bool panelOpen = s_hostApi->ui_begin("声浪##airwave", 0, 0, 0, 0, 2 | 8 | 32);
             if (!panelOpen) {
-                s_airwavePanelOpen = false;
+                if (s_hostApi->config_set_bool)
+                    s_hostApi->config_set_bool("airwavePanelOpen", false);
                 return;
             }
 
@@ -897,10 +886,9 @@ static bool std_plugin_init(const FccHostApi* host) {
                     airwave::g_airwave.setDirection(11.0f);
                 }
 
-                if (awEnabled) {
-                    s_hostApi->ui_separator();
+                s_hostApi->ui_separator();
 
-                    // 声浪总体参数
+                // 声浪总体参数
                     float awVol = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveVolume") : 1.0f;
                     if (s_hostApi->ui_slider_float("力度系数", &awVol, 0, 2)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveVolume", awVol);
@@ -997,7 +985,6 @@ static bool std_plugin_init(const FccHostApi* host) {
                     s_hostApi->ui_text_colored(1.0f * (0.4f + 0.6f * bassAlpha),
                                                 0.2f * (0.4f + 0.6f * bassAlpha),
                                                 0.1f * (0.4f + 0.6f * bassAlpha), 1.0f, "重低音");
-                }
 
                 s_hostApi->ui_end();
         }, nullptr);
@@ -1134,16 +1121,15 @@ static void std_plugin_update(double curTime) {
     static std::string s_lastAirwavePath;
     static double s_lastUpdateTime = 0;
     static float s_airwaveAccumulator = 0;
-    static bool s_prevAirwaveEnabled = false;
+    static bool s_prevPanelOpen = false;
     if (s_hostApi && s_hostApi->viewer_get_is_music && s_hostApi->viewer_get_is_music()) {
-        // 检测airwaveEnabled变化: false→true时自动打开面板
+        // 检测airwavePanelOpen变化: false→true时设置justOpened标记(重置面板跟随位置)
         if (s_hostApi->config_get_bool) {
-            bool curEn = s_hostApi->config_get_bool("airwaveEnabled");
-            if (curEn && !s_prevAirwaveEnabled) {
-                s_airwavePanelOpen = true;
+            bool curPanelOpen = s_hostApi->config_get_bool("airwavePanelOpen");
+            if (curPanelOpen && !s_prevPanelOpen) {
                 s_airwavePanelJustOpened = true;
             }
-            s_prevAirwaveEnabled = curEn;
+            s_prevPanelOpen = curPanelOpen;
         }
         // 每帧从g_config同步参数到声浪系统（设置窗口中的修改也生效）
         if (s_hostApi->config_get_float && s_hostApi->config_get_bool) {

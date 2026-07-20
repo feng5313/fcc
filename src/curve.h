@@ -68,10 +68,10 @@ struct PhysicsParams {
   // 全图布料
   int sbClothMeshDivisions = 64;      // 全图布料物理网格细分数
   float sbClothMass = 10.0f;           // 全图布料总质量(kg)
-  float sbClothDamping = 300.0f;       // 全图布料阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
+  float sbClothDamping = 500.0f;       // 全图布料阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
   float sbClothSpringK = 15.0f;      // 全图布料弹簧刚度(N/m)
   float sbClothStiffness = 0.95f;     // 全图布料PBD约束刚度(0~1)
-  float sbClothDragInfluence = 1.8f;  // 全图布料拖拽惯性
+  float sbClothDragInfluence = 0.6f;  // 全图布料拖拽惯性
   float sbClothInitialImpulse = 1.0f; // 全图布料初始冲量(米)
   float sbClothMaxStretch = 1.15f;    // 全图布料质点间最大拉伸倍率
 
@@ -178,6 +178,9 @@ struct OverlayState {
   void cutCurves();                     // 剪切悬停曲线（无悬停则剪切全部）
   void load(const std::string &imagePath);
   void save(const std::string &imagePath) const;
+  // 将当前图片的 curves/physics/rotation 写入图片文件元数据
+  // 返回 true=成功, false=格式不支持或写入失败
+  bool saveToMetadata(const std::string &imagePath) const;
   // 内部方法: .fcc.json 持久化
   void saveToJson(const std::string &imagePath) const;
   void loadFromJson(const std::string &imagePath);

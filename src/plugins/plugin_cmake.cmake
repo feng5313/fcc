@@ -47,7 +47,7 @@ if(EXISTS "${MPV_DIR}/include/mpv/client.h")
 endif()
 
 if(WIN32)
-    target_link_libraries(fcc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32)
+    target_link_libraries(fcc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32 windowscodecs ole32)
     if(NOT FCC_USE_DX11)
         find_package(OpenGL REQUIRED)
         if(OPENGL_FOUND)

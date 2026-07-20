@@ -942,65 +942,79 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
 }
 
 // ============================================================================
-// save — 元数据优先, .fcc.json回退
+// save — 数据只持久化到 .fcc.json，不自动修改用户图片文件
+// 用户可通过右键菜单"保存到文件元数据"主动写入图片元数据
 // ============================================================================
 
 void OverlayState::save(const std::string &imagePath) const {
   if (imagePath.empty())
     return;
+  // 原则: fcc 不自动修改用户的原始图片/视频/音乐文件
+  // 所有数据只持久化到 .fcc.json
+  saveToJson(imagePath);
+}
 
-  // 内嵌封面(overlay key含'#'或embedded://协议): 文件路径不存在，直接使用 .fcc.json
+// ============================================================================
+// saveToMetadata — 将当前图片的 curves/physics/rotation 写入图片文件元数据
+// 用于将数据"烘焙"到图片文件中，在 .fcc.json 不可用时仍可加载
+// ============================================================================
+
+bool OverlayState::saveToMetadata(const std::string &imagePath) const {
+  if (imagePath.empty())
+    return false;
+
+  // 内嵌封面路径无法写入文件元数据
   bool isEmbeddedKey = imagePath.find('#') != std::string::npos ||
                        imagePath.find("embedded://") == 0;
-  if (isEmbeddedKey) {
-    saveToJson(imagePath);
-    return;
+  if (isEmbeddedKey)
+    return false;
+
+  // 检查格式是否支持
+  if (!image_meta::supportsMetadata(imagePath))
+    return false;
+
+  // 收集 rotation
+  int rotation = 0;
+  bool hasRotation = false;
+  if (rotations) {
+    auto rit = rotations->find(imagePath);
+    if (rit == rotations->end()) {
+      std::string altKey;
+      altKey.reserve(imagePath.size());
+      for (char c : imagePath)
+        altKey += (c == '/') ? '\\' : (c == '\\' ? '/' : c);
+      rit = rotations->find(altKey);
+    }
+    if (rit != rotations->end()) {
+      rotation = rit->second;
+      hasRotation = true;
+    }
   }
 
-  if (image_meta::supportsMetadata(imagePath)) {
-    // 元数据模式: 只保存当前图片的数据
-    int rotation = 0;
-    bool hasRotation = false;
-    if (rotations) {
-      // 尝试多种路径分隔符查找
-      auto rit = rotations->find(imagePath);
-      if (rit == rotations->end()) {
-        std::string altKey;
-        altKey.reserve(imagePath.size());
-        for (char c : imagePath)
-          altKey += (c == '/') ? '\\' : (c == '\\' ? '/' : c);
-        rit = rotations->find(altKey);
-      }
-      if (rit != rotations->end()) {
-        rotation = rit->second;
-        hasRotation = true;
-      }
-    }
-    const std::vector<BezierCurve> *curvesPtr = nullptr;
-    auto cit = imageCurves.find(imagePath);
-    if (cit != imageCurves.end() && !cit->second.empty())
-      curvesPtr = &cit->second;
+  // 收集 curves
+  const std::vector<BezierCurve> *curvesPtr = nullptr;
+  auto cit = imageCurves.find(imagePath);
+  if (cit != imageCurves.end() && !cit->second.empty())
+    curvesPtr = &cit->second;
 
-    const PhysicsParams *physicsPtr = nullptr;
-    auto pit = imagePhysics.find(imagePath);
-    if (pit != imagePhysics.end() && pit->second.active)
-      physicsPtr = &pit->second;
+  // 收集 physics
+  const PhysicsParams *physicsPtr = nullptr;
+  auto pit = imagePhysics.find(imagePath);
+  if (pit != imagePhysics.end() && pit->second.active)
+    physicsPtr = &pit->second;
 
-    std::string json =
-        serializeSingleImage(rotation, hasRotation, curvesPtr, physicsPtr);
-    if (!image_meta::writeMeta(imagePath, json)) {
-      dbgPrint("[元数据] 写入失败, 回退到 .fcc.json: %s\n", imagePath.c_str());
-      // 清除图片中残留的旧元数据，避免下次load读到过期数据
-      image_meta::writeMeta(imagePath, "{}");
-      saveToJson(imagePath);
-    } else {
-      // 元数据写入成功后, 仍需保存 undo/redo 到 .fcc.json
-      saveToJson(imagePath);
-    }
+  // 序列化并写入
+  std::string jsonStr =
+      serializeSingleImage(rotation, hasRotation, curvesPtr, physicsPtr);
+  bool ok = image_meta::writeMeta(imagePath, jsonStr);
+  if (ok) {
+    dbgPrint("[元数据] saveToMetadata 成功: %s (curves=%zu, rotation=%d, physics=%d)\n",
+             imagePath.c_str(), curvesPtr ? curvesPtr->size() : 0,
+             hasRotation ? rotation : -1, physicsPtr ? 1 : 0);
   } else {
-    // 不支持的格式: 使用 .fcc.json
-    saveToJson(imagePath);
+    dbgPrint("[元数据] saveToMetadata 失败: %s\n", imagePath.c_str());
   }
+  return ok;
 }
 
 // ============================================================================
@@ -1169,7 +1183,8 @@ void OverlayState::load(const std::string &imagePath) {
           // undo/redo 从 .fcc.json 加载
           loadUndoRedoFromJson(imagePath);
 
-          // 迁移: 如果元数据中有旧版 undo/redo, 转移到 .fcc.json 并清理元数据
+          // 迁移: 如果元数据中有旧版 undo/redo, 转移到 .fcc.json
+          // (不修改图片文件，只将 undo/redo 持久化到 .fcc.json)
           if (!undoHist.empty() || !redoHist.empty()) {
             dbgPrint("[元数据] 检测到旧版 undo/redo, 正在迁移到 .fcc.json\n");
             // 如果 .fcc.json 没有数据, 使用元数据中的旧版 undo/redo
@@ -1177,30 +1192,8 @@ void OverlayState::load(const std::string &imagePath) {
               undoStack = std::move(undoHist);
             if (redoStack.empty() && !redoHist.empty())
               redoStack = std::move(redoHist);
-            // 持久化 undo/redo 到 .fcc.json
+            // 持久化 undo/redo 到 .fcc.json (不修改图片文件)
             saveToJson(imagePath);
-            // 重新写入元数据(不含 undo/redo), 清理旧数据
-            int rot = 0;
-            bool hasRot = false;
-            if (rotations) {
-              auto rit = rotations->find(imagePath);
-              if (rit != rotations->end()) {
-                rot = rit->second;
-                hasRot = true;
-              }
-            }
-            const std::vector<BezierCurve> *curvesPtr = nullptr;
-            auto cit = imageCurves.find(imagePath);
-            if (cit != imageCurves.end() && !cit->second.empty())
-              curvesPtr = &cit->second;
-            const PhysicsParams *physicsPtr = nullptr;
-            auto pit = imagePhysics.find(imagePath);
-            if (pit != imagePhysics.end() && pit->second.active)
-              physicsPtr = &pit->second;
-            std::string cleanMeta =
-                serializeSingleImage(rot, hasRot, curvesPtr, physicsPtr);
-            image_meta::writeMeta(imagePath, cleanMeta);
-            dbgPrint("[元数据] 已清理元数据中的 undo/redo\n");
           }
 
           return;

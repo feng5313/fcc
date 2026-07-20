@@ -814,13 +814,12 @@ bool renderMusicControlPanel() {
      curX+=pbS+gap;
     }
 
-    // ── 声浪面板开关 ──
-    // 开关声浪: 同时切换声浪开关和面板, 颜色区分: 开=亮灰(a), 关=深灰(a/2)
+    // ── 声浪按钮: 点击弹出/关闭声浪面板, 图标状态由声浪开关决定 ──
     if(showAirWave) {
         ImGui::SetCursorScreenPos({curX,btnY});
-        bool awOn = g_config.airwaveEnabled;
+        bool awOn = g_config.airwaveEnabled;  // 图标亮/暗由声浪开关决定
         if(iconBtn("##maw",IC_AirWave,{pbS,pbS},awOn?a:(a/2),awOn)){
-            g_config.airwaveEnabled = !g_config.airwaveEnabled;
+            g_config.airwavePanelOpen = !g_config.airwavePanelOpen;  // 仅切换面板
             v.needsUpdate=true;setPanelResident(v);
         }
         curX+=pbS+gap;

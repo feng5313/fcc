@@ -205,7 +205,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
 
     // 速度clamp: 限制最大位移/步, 防止数值爆炸导致破面
-    float maxStep = scale * 0.5; // 单步最大移动=半个物理尺度
+    // 收紧: scale×0.5过于宽松(0.135m/步=图像50%宽度)
+    float maxStep = scale * 0.15; // 单步最大移动=15%物理尺度
     float velLen = length(rawVel);
     if (isnan(velLen) || isinf(velLen)) {
         // NaN/Inf保护: 重置到rest位置
@@ -216,6 +217,18 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     bufPrev[idx].xy = pos.xy;
     float2 newPos = pos.xy + rawVel;
+
+    // 位移-静止硬钳制: 限制粒子离静止位置的最大距离
+    // 防止累积漂移导致乱模(拖拽/风力/声浪等持续力可累积大位移)
+    float2 dispFromRest = newPos - restXY;
+    float maxDisp = scale * 0.20; // 最大位移=20%物理尺度
+    float dispLen2 = dot(dispFromRest, dispFromRest);
+    if (dispLen2 > maxDisp * maxDisp) {
+        float dispLen = sqrt(dispLen2);
+        dispFromRest = dispFromRest * (maxDisp / dispLen);
+        newPos = restXY + dispFromRest;
+    }
+
     // NaN保护: 确保位置始终有效
     if (isnan(newPos.x) || isnan(newPos.y)) newPos = restXY;
     bufPos[idx].xy = newPos;
@@ -411,7 +424,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         bool bIsCloth2 = (pb.z < 0.0);
         if (!aIsCloth2 && !bIsCloth2) kEff = g_kcorrCurve;
         else if (aIsCloth2 && bIsCloth2) kEff = g_kcorr;
-        else kEff = (g_kcorr + g_kcorrCurve) * 0.5;
+        else kEff = (g_kcorr + g_kcorrCurve) * 0.25; // 跨类型: 减弱能量传递, 防止布料振荡注入曲线共振
     }
 
     // 3D PBD correction: 用3D restLength, 但只修正XY (z不积分)

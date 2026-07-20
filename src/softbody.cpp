@@ -1647,7 +1647,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   // ================================================================
   resolveCollisions();
 
-  // NaN保护
+  // NaN保护 + 位移-静止硬钳制
+  float maxDisp = scale * 0.20f; // 最大位移=20%物理尺度
   for (int idx : activeIndices) {
     auto &p = particles[idx];
     if (!std::isfinite(p.px)) {
@@ -1657,6 +1658,16 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
     if (!std::isfinite(p.py)) {
       p.py = p.restY;
       p.prevY = p.restY;
+    }
+    // 位移-静止硬钳制: 防止累积漂移导致乱模
+    float dx = p.px - p.restX;
+    float dy = p.py - p.restY;
+    float dLen2 = dx * dx + dy * dy;
+    if (dLen2 > maxDisp * maxDisp) {
+      float dLen = sqrtf(dLen2);
+      float ratio = maxDisp / dLen;
+      p.px = p.restX + dx * ratio;
+      p.py = p.restY + dy * ratio;
     }
   }
 
