@@ -57,14 +57,18 @@ struct GenParams {
 // ============================================================================
 // 各贴图类型的专属参数
 // ============================================================================
-// 叶形枚举
+// 叶形枚举 — 每种对应真实植物
 enum LeafShape {
-    LEAF_OVATE,       // 卵形(标准阔叶, 如橡树/桦树)
-    LEAF_CORDATE,     // 心形(如紫叶李/菩提)
-    LEAF_PALMATE,     // 掌状(如枫叶, 5裂)
-    LEAF_LANCEOLATE,  // 披针形(如柳叶, 窄长)
-    LEAF_FAN,         // 扇形(如银杏)
-    LEAF_NEEDLE       // 针形(如松针)
+    LEAF_OVATE,        // 1. 卵形 — 橡树 Oak
+    LEAF_CORDATE,      // 2. 心形 — 紫叶李 Purple Leaf Plum
+    LEAF_PALMATE,      // 3. 掌状5裂 — 枫叶 Maple
+    LEAF_LANCEOLATE,   // 4. 披针形 — 柳叶 Willow
+    LEAF_FAN,          // 5. 扇形 — 银杏 Ginkgo
+    LEAF_NEEDLE,       // 6. 针形 — 松针 Pine
+    LEAF_OBLANCEOLATE, // 7. 倒披针形 — 竹叶 Bamboo
+    LEAF_TRIFOILATE,   // 8. 三出复叶 — 三叶草 Clover
+    LEAF_SAGITTATE,    // 9. 箭形 — 慈姑 Arrowhead
+    LEAF_ELLIPTIC      // 10. 椭圆形 — 桂花 Osmanthus
 };
 
 struct LeafParams {
@@ -82,14 +86,18 @@ struct LeafParams {
     float serration = 0.3f;   // 锯齿程度
 };
 
-// 花瓣形状枚举
+// 花瓣形状枚举 — 每种对应真实植物
 enum PetalShape {
-    PETAL_ROUND,      // 圆形(樱花)
-    PETAL_POINTED,    // 尖形(玫瑰)
-    PETAL_WAVY,       // 波浪边缘(茉莉)
-    PETAL_SPATULATE,  // 匙形(向日葵)
-    PETAL_BUTTERFLY,  // 蝶形(蝴蝶兰)
-    PETAL_NOTCHED     // 心形凹缺(勿忘我)
+    PETAL_ROUND,      // 1. 圆形 — 樱花 Cherry Blossom
+    PETAL_POINTED,    // 2. 尖形 — 玫瑰 Rose
+    PETAL_WAVY,       // 3. 波浪边缘 — 茉莉 Jasmine
+    PETAL_SPATULATE,  // 4. 匙形 — 向日葵 Sunflower
+    PETAL_BUTTERFLY,  // 5. 蝶形 — 蝴蝶兰 Phalaenopsis
+    PETAL_NOTCHED,    // 6. 心形凹缺 — 勿忘我 Forget-me-not
+    PETAL_FRILLED,    // 7. 皱边 — 康乃馨 Carnation
+    PETAL_LANCEOLATE, // 8. 披针形 — 剑兰 Gladiolus
+    PETAL_OBOVATE,    // 9. 倒卵形 — 茶花 Camellia
+    PETAL_TUBULAR     // 10. 管状喇叭 — 牵牛花 Morning Glory
 };
 
 struct PetalParams {

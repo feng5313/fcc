@@ -855,4 +855,128 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     glDisable(GL_BLEND);
     glUseProgram(0);
 }
+
+// ============================================================================
+// 测试接口: 注入单粒子 + 仅渲染
+// ============================================================================
+void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
+                                          float lightness, float size, float posZ) {
+    if (!gpu_ || !initialized_) return;
+    // Particle布局: 5×vec4 = 20 floats = 80 bytes
+    //   posSize    xyz=3D pos, w=size
+    //   velLife    xyz=3D vel, w=life
+    //   rotation   x=roll, y=pitch, z=initLife, w=rollVel
+    //   angVel     x=pitchVel, y=seed, z=flatness, w=yawVel
+    //   typeColor  x=type, y=texIdx, z=hue, w=lightness
+    float particle[20] = {};
+    particle[0] = 0.0f;       // pos.x = 屏幕中心
+    particle[1] = 0.0f;       // pos.y = 屏幕中心
+    particle[2] = posZ;       // pos.z
+    particle[3] = size;       // size
+    particle[4] = 0;          // vel.x
+    particle[5] = 0;          // vel.y
+    particle[6] = 0;          // vel.z
+    particle[7] = 100.0f;     // life = 100 (长寿命)
+    particle[8] = 0.0f;       // roll = 0 (正面朝向)
+    particle[9] = 0.0f;       // pitch = 0 (正面朝向)
+    particle[10] = 100.0f;    // initLife
+    particle[11] = 0.0f;      // rollVel = 0
+    // flatness per type
+    float flatness = 0.0f;
+    switch (type) {
+        case 0: flatness = 1.0f; break;  // Leaf
+        case 1: flatness = 1.0f; break;  // Petal
+        case 2: flatness = 0.3f; break;  // Dandelion
+        case 3: flatness = 1.0f; break;  // Paper
+        case 4: flatness = 0.0f; break;  // Spark
+        case 5: flatness = 0.0f; break;  // Firefly
+        case 6: flatness = 0.9f; break;  // Snow
+        case 7: flatness = 0.0f; break;  // Rain
+        case 8: flatness = 0.2f; break;  // Hail
+        case 9: flatness = 0.0f; break;  // Lightning
+        case 10: flatness = 0.5f; break; // Fire
+        case 11: flatness = 0.6f; break; // Steam
+        case 12: flatness = 0.7f; break; // Smoke
+        case 13: flatness = 0.0f; break; // Firework
+    }
+    particle[12] = 0.0f;      // pitchVel = 0
+    particle[13] = 42.0f;     // seed
+    particle[14] = flatness;  // flatness
+    particle[15] = 0.0f;      // yawVel
+    particle[16] = (float)type;
+    particle[17] = (float)texIdx;
+    particle[18] = hue;
+    particle[19] = lightness;
+
+    // 写入粒子0, 其余粒子保持life=0(死亡)
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    // 先清零整个buffer (确保只有1个活跃粒子)
+    std::vector<uint8_t> zeroData((size_t)maxParticles_ * 80, 0);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroData.size(), zeroData.data());
+    // 写入粒子0
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 80, particle);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+void ParticleSystem::renderOnly(uint32_t textureAtlas) {
+    if (!gpu_ || !initialized_) return;
+
+    GLint loc;
+    glViewport(0, 0, screenW_, screenH_);
+    glEnable(GL_BLEND);
+    myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+
+    myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, textureAtlas);
+
+    // ===== Pass 1: 3D Mesh渲染 =====
+    if (meshProgram_ && meshVertSSBO_ && meshTotalVerts_ > 0) {
+        glUseProgram(meshProgram_);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, meshVertSSBO_);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, meshInfoSSBO_);
+        loc = myGetUniformLocation(meshProgram_, "uScreenSize");
+        myUniform2f(loc, (float)screenW_, (float)screenH_);
+        loc = myGetUniformLocation(meshProgram_, "uTextureAtlas");
+        myUniform1i(loc, 0);
+        loc = myGetUniformLocation(meshProgram_, "uAtlasCount");
+        myUniform1i(loc, atlasCount_ > 0 ? atlasCount_ : 1);
+        loc = myGetUniformLocation(meshProgram_, "uAtlasUVs[0]");
+        if (loc >= 0 && atlasCount_ > 0)
+            myUniform4fv(loc, atlasCount_, atlasUVs_);
+        myBindVertexArray(gpu_->dummyVAO);
+        for (int t = 0; t < 16; t++) {
+            if (meshCounts_[t] <= 0) continue;
+            loc = myGetUniformLocation(meshProgram_, "uCurrentType");
+            myUniform1i(loc, t);
+            // 只渲染maxParticles_个实例 (但只有粒子0有效)
+            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], maxParticles_);
+        }
+        myBindVertexArray(0);
+    }
+
+    // ===== Pass 2: Billboard渲染 =====
+    glUseProgram(gpu_->renderProgram);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
+    myUniform2f(loc, (float)screenW_, (float)screenH_);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uTextureAtlas");
+    myUniform1i(loc, 0);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasCount");
+    myUniform1i(loc, atlasCount_ > 0 ? atlasCount_ : 1);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasUVs[0]");
+    if (loc >= 0 && atlasCount_ > 0)
+        myUniform4fv(loc, atlasCount_, atlasUVs_);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
+    myUniform1i(loc, meshTotalVerts_ > 0 ? 1 : 0);
+
+    myBindVertexArray(gpu_->dummyVAO);
+    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
+    myBindVertexArray(0);
+
+    glDisable(GL_BLEND);
+    glUseProgram(0);
+}
+
 } // namespace particles

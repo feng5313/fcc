@@ -286,9 +286,12 @@ void main(){
         case 12:flatVal=0.7;irv=(rnd()-0.5)*0.5;break;
         case 13:flatVal=0.0;irv=(rnd()-0.5)*8.0;break;
     }
-    // 叶/花瓣/纸: 随机选择6种变体之一的textureIndex
+    // 叶/花瓣/纸: 随机选择变体之一的textureIndex
     float texIdx = e.typeParams.y; // 默认纹理
-    if(pt==0u||pt==1u||pt==3u){ // Leaf(0),Petal(1),Paper(3): 6种变体
+    if(pt==0u||pt==1u){ // Leaf(0),Petal(1): 10种变体
+        texIdx = e.typeParams.y + floor(rnd()*10.0); // 随机+0~9偏移
+    }
+    if(pt==3u){ // Paper(3): 6种变体
         texIdx = e.typeParams.y + floor(rnd()*6.0); // 随机+0~5偏移
     }
     Particle p;

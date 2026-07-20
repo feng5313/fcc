@@ -13,22 +13,30 @@
 namespace particles {
 
 // 纹理槽位索引 (与粒子类型默认textureIndex对应)
-// 叶/花瓣/纸各6种变体 (不同颜色+形状)
+// 叶10种 + 花瓣10种 + 纸6种变体 (不同颜色+形状)
 enum TexSlot : int {
-    // 树叶变体 (6种)
-    TEX_LEAF1 = 0,      // 绿色宽叶
-    TEX_LEAF2,          // 黄色椭圆叶
-    TEX_LEAF3,          // 橙色锯齿叶
-    TEX_LEAF4,          // 红色掌状叶
-    TEX_LEAF5,          // 棕色针叶
-    TEX_LEAF6,          // 紫色心形叶
-    // 花瓣变体 (6种)
-    TEX_PETAL1,         // 粉色圆瓣
-    TEX_PETAL2,         // 红色尖瓣
-    TEX_PETAL3,         // 白色波浪瓣
-    TEX_PETAL4,         // 黄色匙形瓣
-    TEX_PETAL5,         // 紫色蝶形瓣
-    TEX_PETAL6,         // 蓝色心形瓣
+    // 树叶变体 (10种真实植物)
+    TEX_LEAF1 = 0,      // 橡树 Oak — 卵形绿
+    TEX_LEAF2,          // 银杏 Ginkgo — 扇形金黄
+    TEX_LEAF3,          // 枫叶 Maple — 掌状橙
+    TEX_LEAF4,          // 红枫 Red Maple — 掌状深红
+    TEX_LEAF5,          // 柳叶 Willow — 披针形
+    TEX_LEAF6,          // 紫叶李 Plum — 心形紫
+    TEX_LEAF7,          // 竹叶 Bamboo — 倒披针
+    TEX_LEAF8,          // 三叶草 Clover — 三出复叶
+    TEX_LEAF9,          // 慈姑 Arrowhead — 箭形
+    TEX_LEAF10,         // 桂花 Osmanthus — 椭圆形
+    // 花瓣变体 (10种真实植物)
+    TEX_PETAL1,         // 樱花 Cherry Blossom — 圆瓣粉
+    TEX_PETAL2,         // 玫瑰 Rose — 尖瓣红
+    TEX_PETAL3,         // 茉莉 Jasmine — 波浪白
+    TEX_PETAL4,         // 向日葵 Sunflower — 匙瓣黄
+    TEX_PETAL5,         // 蝴蝶兰 Phalaenopsis — 蝶瓣紫
+    TEX_PETAL6,         // 勿忘我 Forget-me-not — 凹瓣蓝
+    TEX_PETAL7,         // 康乃馨 Carnation — 皱边粉红
+    TEX_PETAL8,         // 剑兰 Gladiolus — 披针瓣橙红
+    TEX_PETAL9,         // 茶花 Camellia — 倒卵瓣白
+    TEX_PETAL10,        // 牵牛花 Morning Glory — 喇叭紫
     // 纸张变体 (6种)
     TEX_PAPER1,         // 白色光滑纸
     TEX_PAPER2,         // 米黄粗糙纸

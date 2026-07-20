@@ -2,6 +2,7 @@
 // particle_system.cpp — 粒子系统公共代码 + 默认参数
 // ============================================================================
 #include "particle_system.h"
+#include "particle_textures.h"
 
 namespace particles {
 
@@ -46,7 +47,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 10.0f;
             p.rotationSpeed = 2.0f;
             p.turbulenceFactor = 1.5f;
-            p.textureIndex = 0; // TEX_LEAF1 (emit shader随机+0~5)
+            p.textureIndex = TEX_LEAF1; // emit shader随机+0~9 (10种树叶)
             break;
         case ParticleType::Petal:
             p.gravity = 1.5f;
@@ -60,7 +61,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 5.0f;
             p.rotationSpeed = 3.0f;
             p.turbulenceFactor = 2.0f;
-            p.textureIndex = 6; // TEX_PETAL1 (emit shader随机+0~5)
+            p.textureIndex = TEX_PETAL1; // emit shader随机+0~9 (10种花瓣)
             break;
         case ParticleType::Dandelion:
             p.gravity = 0.5f;
@@ -74,7 +75,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 2.0f;
             p.rotationSpeed = 1.0f;
             p.turbulenceFactor = 3.0f;
-            p.textureIndex = 20; // TEX_DANDELION
+            p.textureIndex = TEX_DANDELION;
             break;
         case ParticleType::Paper:
             p.gravity = 3.0f;
@@ -88,7 +89,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 15.0f;
             p.rotationSpeed = 4.0f;
             p.turbulenceFactor = 1.0f;
-            p.textureIndex = 12; // TEX_PAPER1 (emit shader随机+0~5)
+            p.textureIndex = TEX_PAPER1; // emit shader随机+0~5 (6种纸张)
             break;
         case ParticleType::Spark:
             p.gravity = 5.0f;
@@ -102,7 +103,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 80.0f;
             p.glowIntensity = 1.0f;
             p.buoyancy = -1.0f;
-            p.textureIndex = 25; // TEX_SPARK
+            p.textureIndex = TEX_SPARK;
             break;
         case ParticleType::Firefly:
             p.gravity = 0.0f;
@@ -117,7 +118,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.rotationSpeed = 0.0f;
             p.glowIntensity = 1.0f;
             p.turbulenceFactor = 2.0f;
-            p.textureIndex = 25; // TEX_SPARK (Firefly uses spark texture)
+            p.textureIndex = TEX_SPARK; // Firefly uses spark texture
             break;
         case ParticleType::Snow:
             p.gravity = 1.0f;
@@ -131,7 +132,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 5.0f;
             p.rotationSpeed = 1.0f;
             p.turbulenceFactor = 1.2f;
-            p.textureIndex = 19; // TEX_SNOWFLAKE
+            p.textureIndex = TEX_SNOWFLAKE;
             break;
         case ParticleType::Rain:
             p.gravity = 15.0f;
@@ -145,7 +146,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 30.0f;
             p.rotationSpeed = 0.0f;
             p.turbulenceFactor = 0.2f;
-            p.textureIndex = 21; // TEX_RAIN
+            p.textureIndex = TEX_RAIN;
             break;
         case ParticleType::Hail:
             p.gravity = 20.0f;
@@ -158,7 +159,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedBase = 80.0f;
             p.speedVariance = 40.0f;
             p.bounceFactor = 0.5f;
-            p.textureIndex = 23; // TEX_ICE (Hail uses ice texture)
+            p.textureIndex = TEX_ICE; // Hail uses ice texture
             break;
         case ParticleType::Lightning:
             p.gravity = 0.0f;
@@ -171,7 +172,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedBase = 0.0f;
             p.rotationSpeed = 0.0f;
             p.glowIntensity = 2.0f;
-            p.textureIndex = 22; // TEX_LIGHTNING
+            p.textureIndex = TEX_LIGHTNING;
             break;
         case ParticleType::Fire:
             p.gravity = -3.0f;
@@ -187,7 +188,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.rotationSpeed = 5.0f;
             p.turbulenceFactor = 2.5f;
             p.glowIntensity = 0.8f;
-            p.textureIndex = 18; // TEX_FIRE
+            p.textureIndex = TEX_FIRE;
             break;
         case ParticleType::Steam:
             p.gravity = -1.0f;
@@ -202,7 +203,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.buoyancy = 2.0f;
             p.rotationSpeed = 0.5f;
             p.turbulenceFactor = 2.0f;
-            p.textureIndex = 24; // TEX_STEAM
+            p.textureIndex = TEX_STEAM;
             break;
         case ParticleType::Smoke:
             p.gravity = -0.5f;
@@ -217,7 +218,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.buoyancy = 1.5f;
             p.rotationSpeed = 0.3f;
             p.turbulenceFactor = 1.5f;
-            p.textureIndex = 26; // TEX_SMOKE
+            p.textureIndex = TEX_SMOKE;
             break;
         case ParticleType::Firework:
             p.gravity = 5.0f;
@@ -231,7 +232,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 100.0f;
             p.glowIntensity = 1.5f;
             p.rotationSpeed = 0.0f;
-            p.textureIndex = 25; // TEX_SPARK (Firework uses spark texture)
+            p.textureIndex = TEX_SPARK; // Firework uses spark texture
             break;
         default:
             break;

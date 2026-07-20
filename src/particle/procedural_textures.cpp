@@ -145,16 +145,89 @@ static float leafNeedle(float nx, float ny, float aspect, float serration, float
     return tipNarrow - r;
 }
 
+// 倒披针形(竹叶): 基部窄, 上部宽, 顶端尖
+static float leafOblanceolate(float nx, float ny, float aspect, float serration, float seed) {
+    float ax = nx / (aspect * 0.6f);
+    float r = sqrtf(ax * ax + ny * ny);
+    // 下部窄上部宽
+    float widthMod = 0.55f + std::max(0.0f, ny) * 0.6f;
+    // 顶端收尖
+    float tipNarrow = 1.0f - std::max(0.0f, ny - 0.6f) * 0.8f;
+    float shape = widthMod * tipNarrow;
+    return shape - r;
+}
+
+// 三出复叶(三叶草): 3个心形小叶从中心辐射
+static float leafTrifoliate(float nx, float ny, float aspect, float serration, float seed) {
+    // 三个小叶方向: 上, 左下45°, 右下45°
+    float angles[3] = {1.5708f, 3.9270f, 5.4978f}; // 90°, 225°, 315°
+    float best = -1e10f;
+    for (int i = 0; i < 3; i++) {
+        // 旋转坐标到小叶坐标系
+        float ca = cosf(angles[i]), sa = sinf(angles[i]);
+        // 小叶中心偏移
+        float cx = cosf(angles[i]) * 0.35f;
+        float cy = sinf(angles[i]) * 0.35f;
+        float lx = (nx - cx) * ca + (ny - cy) * sa;
+        float ly = -(nx - cx) * sa + (ny - cy) * ca;
+        // 缩放到小叶尺寸
+        lx /= 0.5f; ly /= 0.5f;
+        // 心形小叶
+        float r = sqrtf(lx * lx + ly * ly);
+        float tipNarrow = 1.0f - std::max(0.0f, ly - 0.5f) * 0.4f;
+        float bottomNotch = 0.0f;
+        if (ly < -0.3f) {
+            bottomNotch = clamp01(1.0f - fabsf(lx) * 5.0f) * clamp01((-ly - 0.3f) / 0.7f) * 0.4f;
+        }
+        float shape = tipNarrow - bottomNotch;
+        best = std::max(best, shape - r);
+    }
+    return best;
+}
+
+// 箭形(慈姑): 箭头形, 基部有后掠裂片
+static float leafSagittate(float nx, float ny, float aspect, float serration, float seed) {
+    float ax = nx / aspect;
+    float r = sqrtf(ax * ax + ny * ny);
+    // 上部箭头: 中间宽, 顶部尖
+    float upperShape = 0.7f + std::max(0.0f, ny) * 0.4f - std::max(0.0f, ny - 0.4f) * 1.2f;
+    // 下部后掠裂片: 两个向下外展的小翅
+    float lowerLobes = 0.0f;
+    if (ny < -0.2f) {
+        float ly = -ny - 0.2f; // 0~0.8
+        float lobeWidth = clamp01(ly * 2.0f) * clamp01(1.0f - ly * 1.2f);
+        lowerLobes = lobeWidth * (fabsf(ax) * 0.8f + 0.2f);
+        // 限制到外侧
+        if (fabsf(ax) < 0.2f) lowerLobes *= fabsf(ax) / 0.2f;
+    }
+    float shape = upperShape + lowerLobes;
+    return shape - r;
+}
+
+// 椭圆形(桂花): 简单光滑椭圆, 全缘
+static float leafElliptic(float nx, float ny, float aspect, float serration, float seed) {
+    float ax = nx / aspect;
+    float r = sqrtf(ax * ax + ny * ny);
+    // 基本椭圆, 两端略收窄
+    float tipNarrow = 1.0f - fabsf(ny) * 0.15f;
+    // 全缘: 无锯齿
+    return tipNarrow - r;
+}
+
 // 通用叶形SDF dispatcher
 static float leafSDF(float nx, float ny, const LeafParams& p) {
     switch (p.shape) {
-        case LEAF_OVATE:       return leafOvate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_CORDATE:     return leafCordate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_PALMATE:     return leafPalmate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_LANCEOLATE:  return leafLanceolate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_FAN:         return leafFan(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        case LEAF_NEEDLE:      return leafNeedle(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
-        default:               return leafOvate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_OVATE:        return leafOvate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_CORDATE:      return leafCordate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_PALMATE:      return leafPalmate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_LANCEOLATE:   return leafLanceolate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_FAN:          return leafFan(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_NEEDLE:       return leafNeedle(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_OBLANCEOLATE: return leafOblanceolate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_TRIFOILATE:   return leafTrifoliate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_SAGITTATE:    return leafSagittate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        case LEAF_ELLIPTIC:     return leafElliptic(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
+        default:                return leafOvate(nx, ny, p.aspectRatio, p.serration, (float)p.seed);
     }
 }
 
@@ -354,15 +427,68 @@ static float petalNotched(float nx, float ny, float curl) {
     return shape - r;
 }
 
+// 皱边花瓣(康乃馨): 边缘密集波浪
+static float petalFrilled(float nx, float ny, float curl) {
+    float r = sqrtf(nx * nx + ny * ny);
+    // 多频波浪边缘: 产生密集褶皱
+    float angle = atan2f(ny, nx + 0.001f);
+    float wave1 = sinf(angle * 14.0f) * 0.08f;
+    float wave2 = sinf(angle * 28.0f) * 0.04f;
+    float wave3 = sinf(angle * 6.0f) * 0.06f;
+    float shape = 1.0f + wave1 + wave2 + wave3;
+    shape -= std::max(0.0f, ny) * 0.2f;
+    return shape - r;
+}
+
+// 披针形花瓣(剑兰): 细长尖瓣
+static float petalLanceolate(float nx, float ny, float curl) {
+    float ax = nx * 1.8f; // 窄
+    float r = sqrtf(ax * ax + ny * ny);
+    // 两端收尖
+    float shape = 1.0f - fabsf(ny) * 0.25f;
+    return shape - r;
+}
+
+// 倒卵形花瓣(茶花): 上部宽圆, 下部收窄
+static float petalObovate(float nx, float ny, float curl) {
+    float r = sqrtf(nx * nx + ny * ny);
+    // 上部宽下部窄
+    float shape = 0.5f + std::max(0.0f, ny) * 0.55f;
+    // 顶部圆润
+    shape -= std::max(0.0f, ny - 0.75f) * 0.8f;
+    // 底部窄
+    shape -= std::max(0.0f, -ny) * 0.3f;
+    return shape - r;
+}
+
+// 管状喇叭花瓣(牵牛花): 喇叭展开形
+static float petalTubular(float nx, float ny, float curl) {
+    float r = sqrtf(nx * nx + ny * ny);
+    // 下部(基部)窄管, 上部(尖端)展开成喇叭
+    float baseNarrow = std::max(0.0f, -ny) * 0.6f;
+    float topFlare = std::max(0.0f, ny) * 0.5f;
+    float shape = 1.0f - baseNarrow + topFlare;
+    // 喇叭口边缘波浪
+    if (ny > 0.3f) {
+        float angle = atan2f(ny, nx + 0.001f);
+        shape += sinf(angle * 5.0f) * 0.06f * (ny - 0.3f) / 0.7f;
+    }
+    return shape - r;
+}
+
 static float petalSDF(float nx, float ny, PetalShape shape, float curl) {
     switch (shape) {
-        case PETAL_ROUND:     return petalRound(nx, ny, curl);
-        case PETAL_POINTED:   return petalPointed(nx, ny, curl);
-        case PETAL_WAVY:      return petalWavy(nx, ny, curl);
-        case PETAL_SPATULATE: return petalSpatulate(nx, ny, curl);
-        case PETAL_BUTTERFLY: return petalButterfly(nx, ny, curl);
-        case PETAL_NOTCHED:   return petalNotched(nx, ny, curl);
-        default:              return petalRound(nx, ny, curl);
+        case PETAL_ROUND:        return petalRound(nx, ny, curl);
+        case PETAL_POINTED:      return petalPointed(nx, ny, curl);
+        case PETAL_WAVY:         return petalWavy(nx, ny, curl);
+        case PETAL_SPATULATE:    return petalSpatulate(nx, ny, curl);
+        case PETAL_BUTTERFLY:    return petalButterfly(nx, ny, curl);
+        case PETAL_NOTCHED:      return petalNotched(nx, ny, curl);
+        case PETAL_FRILLED:      return petalFrilled(nx, ny, curl);
+        case PETAL_LANCEOLATE:   return petalLanceolate(nx, ny, curl);
+        case PETAL_OBOVATE:      return petalObovate(nx, ny, curl);
+        case PETAL_TUBULAR:      return petalTubular(nx, ny, curl);
+        default:                 return petalRound(nx, ny, curl);
     }
 }
 

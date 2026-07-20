@@ -226,6 +226,13 @@ public:
     void render(uint32_t textureAtlas);
     const SystemStats& getStats() const { return stats_; }
 
+    // === 测试接口: 直接写入单粒子数据到SSBO并渲染 ===
+    // 写入一个正面朝向(pitch=0,roll=0)的静态粒子, 跳过物理模拟
+    void injectSingleParticle(int type, int texIdx, float hue, float lightness,
+                              float size, float posZ = 0.0f);
+    // 仅渲染(不执行update/physics/emit)
+    void renderOnly(uint32_t textureAtlas);
+
     // 是否已初始化
     bool isReady() const { return initialized_; }
 
