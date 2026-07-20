@@ -714,9 +714,10 @@ void AirWaveSystem::computeIntensity(float dt) {
     }
 
     // ---- 力度倍率叠加 (不互斥) ----
-    // 基础力度 = intensity (连续, 始终有值)
-    // 律动和重低音独立触发, 倍率可叠加
-    float eventBoost = m_idleMult;
+    // 基础事件倍率: 1.0 + 律动 + 重低音 (加法叠加)
+    // idleMult: 总体力度系数(乘法), 控制声浪对全图布料的整体强度
+    //   idleMult=0 → 零力度(布料冻结); idleMult=1 → 标准; idleMult=2 → 双倍
+    float eventBoost = 1.0f;
     if (m_analysis.beatFlag) eventBoost += m_beatMult;
     if (m_analysis.bassBurstFlag) eventBoost += m_bassMult;
 
@@ -728,8 +729,8 @@ void AirWaveSystem::computeIntensity(float dt) {
     else
         m_currentEvent = EventType::Idle;
 
-    // 连续力度 = baseWindForce * intensity(全频) * eventBoost * volume
-    // intensity保证连续性(0~1), eventBoost提供事件放大
+    // 连续力度 = baseWindForce * intensity(全频) * eventBoost * volume * idleMult
+    // intensity保证连续性(0~1), eventBoost提供事件放大, idleMult控制整体强度
     m_currentMult = eventBoost;
 }
 
@@ -740,9 +741,9 @@ void AirWaveSystem::applyForces(float dt) {
     if (!host->physics_set_direct_wind) return;
 
     // ---- 连续力度模型 ----
-    // 力度始终跟随 intensity (0~1), 乘以事件倍率
+    // 力度始终跟随 intensity (0~1), 乘以事件倍率和idleMult系数
     // intensity 是连续的, 所以力度曲线连续波动(像综合强度曲线)
-    float forceMag = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
+    float forceMag = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume * m_idleMult;
 
     // 方向: 用户配置的固定方向(几点钟), 加小幅随机扰动产生自然摆动
     // 与微风系统方向一致: 12=上, 3=右, 6=下, 9=左; 0=随机
