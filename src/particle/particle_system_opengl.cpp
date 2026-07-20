@@ -785,9 +785,9 @@ void ParticleSystem::update(float dt) {
         }
     }
 
-    // 读取统计信息 (每15帧读一次, 避免GPU管线stall)
+    // 读取统计信息 (每60帧读一次, 避免GPU管线stall)
     statsReadbackCounter_++;
-    if (statsReadbackCounter_ >= 15) {
+    if (statsReadbackCounter_ >= 60) {
         statsReadbackCounter_ = 0;
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
         uint32_t* cntPtr = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);

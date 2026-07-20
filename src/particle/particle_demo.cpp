@@ -711,9 +711,78 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     setCollisionFBO(s_fbo, w, h);
     updateAndRender(dt);
 
+    // ========================================================================
+    // PBO 双缓冲异步回读
+    // 同步glReadPixels强制GPU完成所有工作才能返回数据(~7ms stall)
+    // PBO方案: 异步发起glReadPixels到PBO, 下一帧再映射读取(已GPU完成)
+    // 代价: 1帧延迟(~7ms@130fps), 粒子叠加层可接受
+    // ========================================================================
+    #ifndef GL_PIXEL_PACK_BUFFER
+    #define GL_PIXEL_PACK_BUFFER 0x88EB
+    #endif
+    #ifndef GL_STREAM_READ
+    #define GL_STREAM_READ       0x88E5
+    #endif
+    #ifndef GL_READ_ONLY_ARB
+    #define GL_READ_ONLY_ARB     0x88BA
+    #endif
+
+    // glMapBuffer / glUnmapBuffer 需要动态加载(DX11构建中非静态可用)
+    typedef void* (*PFN_MAPBUFFER_PBO)(unsigned int, unsigned int);
+    typedef bool  (*PFN_UNMAPBUFFER_PBO)(unsigned int);
+    static PFN_MAPBUFFER_PBO   pMapBuf = (PFN_MAPBUFFER_PBO)glfwGetProcAddress("glMapBuffer");
+    static PFN_UNMAPBUFFER_PBO pUnmapBuf = (PFN_UNMAPBUFFER_PBO)glfwGetProcAddress("glUnmapBuffer");
+
     pBindFBO(GL_FRAMEBUFFER, s_fbo);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer); // GL_RGBA
+
+    size_t frameSize = (size_t)w * h * 4;
+
+    if (pMapBuf && pUnmapBuf) {
+        // PBO双缓冲
+        static unsigned int s_pbo[2] = {0, 0};
+        static int s_pboIdx = 0;
+        static int s_pboReady = 0;     // 已发起readback的帧数
+        static size_t s_pboSize = 0;   // PBO当前分配大小
+
+        // 尺寸变化时重建PBO
+        if (s_pboSize != frameSize) {
+            for (int i = 0; i < 2; i++) {
+                if (s_pbo[i]) { glDeleteBuffers(1, &s_pbo[i]); s_pbo[i] = 0; }
+                glGenBuffers(1, &s_pbo[i]);
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[i]);
+                glBufferData(GL_PIXEL_PACK_BUFFER, frameSize, nullptr, GL_STREAM_READ);
+            }
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            s_pboSize = frameSize;
+            s_pboReady = 0;
+        }
+
+        // 1. 异步发起: GPU完成渲染后将FBO像素复制到PBO[current]
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[s_pboIdx]);
+        glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr); // GL_RGBA, nullptr=写入PBO
+
+        if (s_pboReady > 0) {
+            // 2. 读取上一帧的PBO (GPU已有1+帧时间完成写入, 无stall)
+            int prev = 1 - s_pboIdx;
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[prev]);
+            void* ptr = pMapBuf(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY_ARB);
+            if (ptr) {
+                memcpy(pixelBuffer, ptr, frameSize);
+                pUnmapBuf(GL_PIXEL_PACK_BUFFER);
+            }
+        } else {
+            // 首帧: 无历史数据, 输出透明帧
+            memset(pixelBuffer, 0, frameSize);
+        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        s_pboIdx = 1 - s_pboIdx;
+        s_pboReady++;
+    } else {
+        // 回退: 同步读取 (GL 4.3上下文应该支持PBO, 不应到达此处)
+        glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
+    }
+
     pBindFBO(GL_FRAMEBUFFER, 0);
 
     // 轻量诊断: 每120帧采样几个像素检查渲染输出
@@ -721,14 +790,13 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     s_diagFrame++;
     if (s_diagFrame % 120 == 0) {
         const SystemStats& stats = g_particleSystem->getStats();
-        // 只扫描部分像素(步进16x), 避免全帧扫描开销
         int nonZero = 0, maxR = 0, maxG = 0, maxB = 0, maxA = 0;
         int sampled = 0;
         for (int y = 0; y < h; y += 16) {
             for (int x = 0; x < w; x += 16) {
                 int i = (y * w + x) * 4;
                 sampled++;
-                if (pixelBuffer[i+3] > 0 || pixelBuffer[i] > 0 || 
+                if (pixelBuffer[i+3] > 0 || pixelBuffer[i] > 0 ||
                     pixelBuffer[i+1] > 0 || pixelBuffer[i+2] > 0) {
                     nonZero++;
                     if (pixelBuffer[i] > maxR) maxR = pixelBuffer[i];

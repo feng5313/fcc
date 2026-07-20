@@ -1161,6 +1161,11 @@ int main(int argc, char **argv) {
           if (s_particleTex) { dx11DestroyTexture(s_particleTex); s_particleTex = 0; }
           s_particleTexW = 0; s_particleTexH = 0; // 重置尺寸，确保下次激活时重建纹理
         }
+        // glFlush确保PBO异步读回命令提交到GPU队列, 避免下一帧glMapBuffer stall
+        // DX11模式下glFlush不在静态链接中, 需动态获取
+        typedef void (*PFN_GLFLUSH)(void);
+        static PFN_GLFLUSH pFlush = (PFN_GLFLUSH)glfwGetProcAddress("glFlush");
+        if (pFlush) pFlush();
         glfwMakeContextCurrent(nullptr);
       }
 
