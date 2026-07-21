@@ -116,14 +116,43 @@ static bool isPointInteractive(POINT screenPt) {
     return PtInRegion(rgn, pt.x, pt.y) != FALSE;
 }
 
+// 全局函数: 供input_handler调用 — 判断屏幕坐标是否在交互区域内
+extern "C" bool fccIsPointInteractive(int screenX, int screenY) {
+    return isPointInteractive({screenX, screenY});
+}
+
 // 将鼠标消息转发给鼠标下方的窗口(桌面或其他窗口)
-static void forwardMouseMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+// 使用AttachThreadInput+SendMessage确保可靠投递
+static void forwardMouseToDesktop(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-    // 通过WindowFromPoint获取鼠标下方的窗口(HTTRANSPARENT区域会跳过本窗口)
-    // 但因为我们是TOPMOST, 需要临时禁用后查找
-    HWND target = WindowFromPoint(pt);
-    if (target == hWnd) return; // 还是我们自己, 不转发
-    if (target) {
+    // 找到真正应该接收消息的窗口: 临时隐藏后用WindowFromPoint
+    // 但不能用ShowWindow(会闪烁), 改用ChildWindowFromPointEx跳过TOPMOST
+    // 更好的方案: 用ucs32枚举下一个窗口
+    HWND target = nullptr;
+
+    // 方案: 枚举所有窗口, 找到鼠标下方非本窗口的TOPMOST窗口
+    struct EnumData { POINT pt; HWND result; HWND skip; };
+    EnumData data = { pt, nullptr, hWnd };
+    EnumWindows([](HWND hw, LPARAM lp) -> BOOL {
+        EnumData* d = (EnumData*)lp;
+        if (hw == d->skip) return TRUE;
+        if (!IsWindowVisible(hw)) return TRUE;
+        RECT rc;
+        if (!GetWindowRect(hw, &rc)) return TRUE;
+        if (d->pt.x < rc.left || d->pt.x >= rc.right ||
+            d->pt.y < rc.top || d->pt.y >= rc.bottom) return TRUE;
+        // 检查窗口是否真的在此点(对于分层窗口, 检查pixel alpha)
+        // 简化: 只要窗口矩形覆盖此点就算
+        d->result = hw;
+        return FALSE; // 找到第一个(最上层)就停止
+    }, (LPARAM)&data);
+    target = data.result;
+
+    if (!target) {
+        // 没有其他窗口覆盖此点 → 转发给桌面(Progman)
+        target = GetDesktopWindow();
+    }
+    if (target && target != hWnd) {
         POINT clientPt = pt;
         ScreenToClient(target, &clientPt);
         LPARAM newLParam = MAKELPARAM(clientPt.x, clientPt.y);
@@ -154,17 +183,15 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   }
 
   // 鼠标穿透: 鼠标在交互区域外时, 转发滚轮和点击事件给桌面
-  // WM_NCHITTEST HTTRANSPARENT已经让系统自动转发大部分鼠标消息,
-  // 但TOPMOST窗口的滚轮/点击有时不会被系统正确路由, 所以手动转发
   if (msg == WM_MOUSEWHEEL || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
       msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_MBUTTONDOWN ||
       msg == WM_MBUTTONUP) {
-    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) }; // 屏幕坐标
+    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) }; // 屏幕坐标(for these msgs)
     bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
                        isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
     if (!forceClient && !isPointInteractive(pt)) {
-      forwardMouseMessage(hWnd, msg, wParam, lParam);
-      return 0; // 吞掉消息, 不传给ImGui
+      forwardMouseToDesktop(hWnd, msg, wParam, lParam);
+      return 0; // 吞掉消息, 不传给ImGui/DefWindowProc
     }
   }
 

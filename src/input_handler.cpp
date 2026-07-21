@@ -574,6 +574,9 @@ void registerInputCallbacks() {
 
 extern HWND g_hwnd; // 来自 platform_win32.h
 
+// 由main_dx11.cpp提供: 判断屏幕坐标是否在交互区域内(图片+面板)
+extern "C" bool fccIsPointInteractive(int screenX, int screenY);
+
 static void processRawInputImpl() {
   MSG msg;
   while (PeekMessageW(&msg, g_hwnd, WM_INPUT, WM_INPUT, PM_REMOVE)) {
@@ -589,12 +592,11 @@ static void processRawInputImpl() {
             (ri->data.mouse.usButtonFlags & RI_MOUSE_WHEEL)) {
           short delta = (short)ri->data.mouse.usButtonData;
 
-          // 鼠标在其他应用窗口上时，滚轮不透传给fcc（避免误触发缩放/切图）
+          // 鼠标在交互区域外时，滚轮不处理（穿透到桌面）
           {
             POINT cp;
             if (GetCursorPos(&cp)) {
-              HWND hwndUnder = WindowFromPoint(cp);
-              if (hwndUnder != g_hwnd) {
+              if (!fccIsPointInteractive(cp.x, cp.y)) {
                 continue;
               }
             }
@@ -1503,12 +1505,12 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   if (!GetCursorPos(&cursorPos))
     return;
 
-  // 检查鼠标是否真的在我们的窗口上（而非上层窗口）
-  // 注意: WM_NCHITTEST返回HTTRANSPARENT时WindowFromPoint会跳过我们的窗口返回桌面
-  // 所以不能仅依赖WindowFromPoint, 还需检查isPointOnImage
+  // 检查鼠标是否在交互区域内（图片+面板区域）
+  // WM_NCHITTEST HTTRANSPARENT在交互区域外, 但WindowFromPoint可能仍返回TOPMOST窗口
+  // 所以用 fccIsPointInteractive 判断是否应该处理鼠标事件
   bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
-  HWND hwndUnderCursor = WindowFromPoint(cursorPos);
-  bool mouseOnOurWindow = (hwndUnderCursor == g_hwnd) || onImg;
+  bool inInteractive = fccIsPointInteractive(cursorPos.x, cursorPos.y);
+  bool mouseOnOurWindow = inInteractive || onImg;
 
   // 更新鼠标位置（无论在哪个窗口上都需要跟踪）
   double newMouseX = (double)cursorPos.x;
