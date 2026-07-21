@@ -171,8 +171,9 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     int err = mpv_command(m_mpv, cmd);
     if (err < 0) { dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err)); return false; }
 
-    // loop-file 的全局默认值为 inf（init 中设置），mpv 加载新文件时会自动重置为 inf。
-    // 列表循环/不循环模式由面板通过 setLoop(false) 设置 loop-file=no 覆盖。
+    // loop-file 的全局默认值为 inf（init 中设置），mpv 加载新文件时重置为 inf。
+    // image_ops.cpp 在 loadFile 后立即调用 setLoop(false) 作为安全默认，确保文件
+    // 不以 inf 开始播放。面板在下一帧按 s_loopMode 覆盖为正确的循环模式。
 
     m_needRender.store(true); m_fileChanged = true;
     return true;
