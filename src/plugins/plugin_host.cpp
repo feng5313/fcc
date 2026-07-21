@@ -138,6 +138,7 @@ static float cb_config_get_float(const char* key) {
     if (strcmp(key, "airwaveBassMult") == 0) return g_config.airwaveBassMult;
     if (strcmp(key, "airwaveIdleMult") == 0) return g_config.airwaveIdleMult;
     if (strcmp(key, "airwaveDirection") == 0) return g_config.airwaveDirection;
+    if (strcmp(key, "airwaveAeroDirection") == 0) return g_config.airwaveAeroDirection;
     if (strcmp(key, "airwaveClothBoost") == 0) return g_config.airwaveClothBoost;
     if (strcmp(key, "forceFactor") == 0) return g_config.forceFactor;
     return 0.0f;
@@ -171,7 +172,7 @@ static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "airwavePanelOpen") == 0) return g_config.airwavePanelOpen;
     return false;
 }
-// 延迟保存标志: 声浪面板slider拖动时不立即写盘, 停止拖拽500ms后才保存
+// 延迟保存标志: 声浪面板slider拖动时不立即写盘, 停止拖拽5ms后才保存
 // 避免每帧双磁盘写入(settingsSave + saveToJson)导致UI卡死
 static bool s_airwaveDirty = false;
 static double s_airwaveDirtyTime = 0.0;
@@ -187,7 +188,8 @@ static void cb_config_set_float(const char* key, float val) {
                            strcmp(key, "airwaveBeatMult") == 0 ||
                            strcmp(key, "airwaveBassMult") == 0 ||
                            strcmp(key, "airwaveIdleMult") == 0 ||
-                           strcmp(key, "airwaveDirection") == 0);
+                           strcmp(key, "airwaveDirection") == 0 ||
+                           strcmp(key, "airwaveAeroDirection") == 0);
 
     if (strcmp(key, "airwaveVolume") == 0) { g_config.airwaveVolume = val; changed = true; }
     else if (strcmp(key, "airwaveBaseForce") == 0) { g_config.airwaveBaseForce = val; changed = true; }
@@ -198,6 +200,7 @@ static void cb_config_set_float(const char* key, float val) {
     else if (strcmp(key, "airwaveBassMult") == 0) { g_config.airwaveBassMult = val; changed = true; }
     else if (strcmp(key, "airwaveIdleMult") == 0) { g_config.airwaveIdleMult = val; changed = true; }
     else if (strcmp(key, "airwaveDirection") == 0) { g_config.airwaveDirection = val; changed = true; }
+    else if (strcmp(key, "airwaveAeroDirection") == 0) { g_config.airwaveAeroDirection = val; changed = true; }
     else if (strcmp(key, "airwaveClothBoost") == 0) { g_config.airwaveClothBoost = val; changed = true; }
 
     if (changed) {
@@ -221,8 +224,9 @@ static void cb_config_set_float(const char* key, float val) {
             else if (strcmp(key, "airwaveBassMult") == 0)    pp.airwaveBassMult = val;
             else if (strcmp(key, "airwaveIdleMult") == 0)    pp.airwaveIdleMult = val;
             else if (strcmp(key, "airwaveDirection") == 0)   pp.airwaveDirection = val;
+            else if (strcmp(key, "airwaveAeroDirection") == 0) pp.airwaveAeroDirection = val;
         }
-        // 标记需要延迟保存 (不立即写盘, 由 PluginHost::update 在500ms静默后统一保存)
+        // 标记需要延迟保存 (不立即写盘, 由 PluginHost::update 在5ms静默后统一保存)
         s_airwaveDirty = true;
         s_airwaveDirtyTime = 0.0; // 下次update时设置时间戳
     }
@@ -253,6 +257,7 @@ static void cb_config_set_float_runtime(const char* key, float val) {
     else if (strcmp(key, "airwaveBassMult") == 0) g_config.airwaveBassMult = val;
     else if (strcmp(key, "airwaveIdleMult") == 0) g_config.airwaveIdleMult = val;
     else if (strcmp(key, "airwaveDirection") == 0) g_config.airwaveDirection = val;
+    else if (strcmp(key, "airwaveAeroDirection") == 0) g_config.airwaveAeroDirection = val;
     else if (strcmp(key, "airwaveClothBoost") == 0) g_config.airwaveClothBoost = val;
 }
 
@@ -808,6 +813,9 @@ static void cb_physics_set_cloth_override(bool override_enabled) {
 static void cb_physics_set_cloth_force_disable(bool disabled) {
     setClothForceDisable(disabled);
 }
+static void cb_physics_set_cloth_wind(bool active, float forceX, float forceY) {
+    setClothWind(active, forceX, forceY);
+}
 
 // ---- File operations ----
 #ifdef _WIN32
@@ -1164,6 +1172,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->physics_set_direct_wind = cb_physics_set_direct_wind;
     m_hostApi->physics_set_cloth_override = cb_physics_set_cloth_override;
     m_hostApi->physics_set_cloth_force_disable = cb_physics_set_cloth_force_disable;
+    m_hostApi->physics_set_cloth_wind = cb_physics_set_cloth_wind;
     m_hostApi->physics_has_curves = cb_physics_has_curves;
     m_hostApi->physics_has_airwave_settings = cb_physics_has_airwave_settings;
 
@@ -1505,11 +1514,11 @@ const char* PluginHost::pythonEval(const char* expr) {
 // ============================================================================
 
 void PluginHost::update(double curTime) {
-    // 延迟保存声浪面板参数: slider停止拖拽500ms后才写盘
+    // 延迟保存声浪面板参数: slider停止拖拽5ms后才写盘
     // 避免拖拽期间每帧双磁盘写入导致UI卡死
     if (s_airwaveDirty) {
         if (s_airwaveDirtyTime == 0.0) s_airwaveDirtyTime = curTime;
-        if (curTime - s_airwaveDirtyTime >= 0.5) {
+        if (curTime - s_airwaveDirtyTime >= 0.005) {
             s_airwaveDirty = false;
             s_airwaveDirtyTime = 0.0;
             // 保存per-image声浪参数到 .fcc.json

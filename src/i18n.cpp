@@ -379,6 +379,8 @@ void I18n::initDefaults() {
     t["重低音"] = "Bass burst";
     t["声浪监控面板"] = "Sound wave monitor panel";
     t["声浪方向"] = "Sound wave direction";
+    t["力度方向"] = "Force direction";
+    t["气动方向"] = "Aero direction";
     t["律动力度"] = "Groove force";
 
     t["重低音力度"] = "Bass force";
@@ -801,6 +803,8 @@ void I18n::initDefaults() {
     t["重低音"] = "重低音";
     t["声浪监控面板"] = "音波モニターパネル";
     t["声浪方向"] = "音波方向";
+    t["力度方向"] = "力方向";
+    t["气动方向"] = "空気駆動方向";
     t["律动力度"] = "律動力";
 
     t["重低音力度"] = "重低音力";
@@ -1217,6 +1221,8 @@ void I18n::initDefaults() {
     t["重低音"] = "Explosion de basses";
     t["声浪监控面板"] = "Panneau de surveillance d'onde sonore";
     t["声浪方向"] = "Direction d'onde sonore";
+    t["力度方向"] = "Direction de force";
+    t["气动方向"] = "Direction aéro";
     t["律动力度"] = "Force de groove";
 
     t["重低音力度"] = "Force de basses";
@@ -1643,6 +1649,8 @@ void I18n::initDefaults() {
     t["重低音"] = "Bass-Ausbruch";
     t["声浪监控面板"] = "Schallwellen-Monitor-Panel";
     t["声浪方向"] = "Schallwellen-Richtung";
+    t["力度方向"] = "Kraftrichtung";
+    t["气动方向"] = "Luftantriebsrichtung";
     t["律动力度"] = "Groove-Kraft";
 
     t["重低音力度"] = "Bass-Kraft";
@@ -2067,6 +2075,8 @@ void I18n::initDefaults() {
     t["重低音"] = "Explosión de bajos";
     t["声浪监控面板"] = "Panel de monitoreo de onda sonora";
     t["声浪方向"] = "Dirección de onda sonora";
+    t["力度方向"] = "Dirección de fuerza";
+    t["气动方向"] = "Dirección aérea";
     t["律动力度"] = "Fuerza de groove";
 
     t["重低音力度"] = "Fuerza de bajos";

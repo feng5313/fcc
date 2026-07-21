@@ -47,6 +47,7 @@ cbuffer CB : register(b0) {
     float4 p6;   // domeCount, curveDamping, imgAspect, stepIndex(0=first substep)
     float4 p7;   // windForceX, windForceY, windActive, windClothBoost
     float4 p8;   // windWavelength, windFrequency, windTime, windAffectsCloth
+    float4 p9;   // clothWindForceX, clothWindForceY, clothWindActive, _pad
     // per-curve physics: up to 8 curves [springK_eff, damping, gravity, active]
     float4 cp0;  // curve 0: springK_eff, damping, gravity, active(1=use)
     float4 cp1;  // curve 1
@@ -175,15 +176,17 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
     // ================================================================
     // 微风力 — 持续力, 每个substep都施加
-    // windAffectsCloth (p8.w): 0=微风(仅曲线柔体), 1=声浪(全部粒子)
+    // 力度方向(p7.xy): 仅作用于曲线柔体粒子
+    // 气动方向(p9.xy): 仅作用于全图布料粒子 (p9.z>0.5时激活)
+    // windAffectsCloth (p8.w): 0=微风模式(仅曲线), 1=声浪模式(曲线+布料)
     // ================================================================
     float2 rawVel = vel + acc * p0.x;
     if (p7.z > 0.5) {
         bool isCurveParticle = (mode == 0) || (mode == 2 && bf > 0.0);
-        // 微风(p8.w<0.5): 仅作用于曲线柔体粒子, 不影响全图布料
-        // 声浪(p8.w>0.5): 作用于全部粒子(声浪系统自行通过cloth_force_disable控制)
-        bool windAppliesHere = isCurveParticle || (p8.w > 0.5);
-        if (windAppliesHere) {
+        
+        // ---- 曲线柔体粒子: 使用力度方向 (p7.xy) ----
+        // 微风模式: 曲线粒子也受p7影响; 声浪模式: 同样受p7影响
+        if (isCurveParticle) {
             float wavelength = max(p8.x, 0.001);
             float freq = max(p8.y, 0.0);
             float timeVal = p8.z;
@@ -198,12 +201,31 @@ void main(uint3 tid : SV_DispatchThreadID) {
             float omega = 6.2831853 * freq;
             float sineWave = sin(kWave * proj + omega * timeVal);
             float ripple = 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
-            // 全图布料粒子获得额外倍率(p7.w), 曲线柔体粒子不受影响
-            // mode==0: 曲线模式(全曲线, 无boost); mode==1: 纯布料(全boost); mode==2: bf>0=曲线, bf<=0=布料
-            // isCurveParticle已在上面(p8.w判断前)计算, 此处复用
-            float clothBoost = isCurveParticle ? 1.0 : p7.w;
-            rawVel.x += p7.x * clothBoost * ripple * pos.w * p0.x;
-            rawVel.y += p7.y * clothBoost * ripple * pos.w * p0.x;
+            // 曲线粒子 clothBoost = 1.0
+            rawVel.x += p7.x * ripple * pos.w * p0.x;
+            rawVel.y += p7.y * ripple * pos.w * p0.x;
+        }
+        
+        // ---- 全图布料粒子: 使用气动方向 (p9.xy) ----
+        // 仅在声浪模式(p8.w>0.5)且布料风力激活(p9.z>0.5)时施加
+        if (!isCurveParticle && p8.w > 0.5 && p9.z > 0.5) {
+            float wavelength = max(p8.x, 0.001);
+            float freq = max(p8.y, 0.0);
+            float timeVal = p8.z;
+            float2 noiseUV = restXY / wavelength;
+            float2 timeOffset = float2(timeVal * freq * 0.31, timeVal * freq * 0.17);
+            float n = perlin2D(noiseUV + timeOffset);
+            float2 windDir = float2(p9.x, p9.y);
+            float windLen = length(windDir);
+            float proj = 0;
+            if (windLen > 1e-6) proj = dot(restXY, windDir / windLen);
+            float kWave = 6.2831853 / wavelength;
+            float omega = 6.2831853 * freq;
+            float sineWave = sin(kWave * proj + omega * timeVal);
+            float ripple = 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
+            // 布料粒子 clothBoost = p7.w (airwaveClothBoost × idleMult)
+            rawVel.x += p9.x * p7.w * ripple * pos.w * p0.x;
+            rawVel.y += p9.y * p7.w * ripple * pos.w * p0.x;
         }
     }
 
@@ -679,7 +701,7 @@ bool initGPU() {
   cbd.Usage = D3D11_USAGE_DYNAMIC;
   cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
   cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-  cbd.ByteWidth = 272; // 17 float4 (p0~p8 + cp0~cp7)
+  cbd.ByteWidth = 288; // 18 float4 (p0~p9 + cp0~cp7)
   g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufParams);
   cbd.ByteWidth =
       32; // CBPBD: kcorr, maxStretchSB, maxStretchCloth, start, count + pad
@@ -1006,7 +1028,7 @@ void stepPhysics(const GPUPhysicsParams &params) {
 
   // 上传参数
   struct CB {
-    float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4], p7[4], p8[4];
+    float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4], p7[4], p8[4], p9[4];
     float cp0[4], cp1[4], cp2[4], cp3[4], cp4[4], cp5[4], cp6[4], cp7[4];
   } cb;
   cb.p0[0] = params.dt2;
@@ -1045,6 +1067,11 @@ void stepPhysics(const GPUPhysicsParams &params) {
   cb.p8[1] = params.windFrequency;
   cb.p8[2] = params.windTime;
   cb.p8[3] = params.windAffectsCloth;
+  // 布料专用风力 (气动方向, 仅作用于布料粒子)
+  cb.p9[0] = params.windClothForceX;
+  cb.p9[1] = params.windClothForceY;
+  cb.p9[2] = params.windClothActive;
+  cb.p9[3] = 0.0f; // pad
 
   // per-curve physics params (cp0~cp7)
   {

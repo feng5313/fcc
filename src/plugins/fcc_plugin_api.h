@@ -394,6 +394,10 @@ typedef struct FccHostApi {
     // When disabled=true: cloth particles become rigid regardless of config
     // Used by airwave system when idleMult=0 (curves exist, no full-image cloth needed)
     void (*physics_set_cloth_force_disable)(bool disabled);
+    // Set cloth-only wind (plugin airwave system): independent from direct_wind
+    // forceX/Y: wind force vector for cloth particles ONLY (aero direction)
+    // Curve/softbody particles are NOT affected by this wind
+    void (*physics_set_cloth_wind)(bool active, float forceX, float forceY);
     // Check if the current image has user-drawn softbody curves (wireframes)
     // Returns true if curves exist (curve-based softbody), false if no curves (cloth-only)
     bool (*physics_has_curves)();

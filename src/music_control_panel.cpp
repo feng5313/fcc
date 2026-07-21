@@ -376,10 +376,13 @@ bool renderMusicControlPanel() {
     // 重置弹出框跟踪（在渲染过程中重新设置）
     s_popupRectValid = false;
 
-    // 首次加载音乐时应用默认循环模式（默认列表循环）
-    if(!s_loopApplied){
+    // 文件切换时重新应用循环模式（showImage 中 setLoop(false) 重置了 m_loop）
+    static std::string s_lastAppliedSource;
+    std::string curSource = v.currentSource;
+    if(!s_loopApplied || s_lastAppliedSource != curSource){
         media::setLoop(s_loopMode==1);
         s_loopApplied=true;
+        s_lastAppliedSource = curSource;
     }
 
     // 列表循环模式：音乐结束时自动跳到下一首

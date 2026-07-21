@@ -927,23 +927,18 @@ int main(int argc, char **argv) {
         const uint8_t *ovPixels = plugins().displayOverridePixels(&ovW, &ovH);
         if (ovPixels && ovW > 0 && ovH > 0) {
           if (curVer != s_lastOvrVer) {
-            // Remember old texture size for proportional display resize
             int oldTexW = g_viewer.currentTexW;
             int oldTexH = g_viewer.currentTexH;
-            if (s_ovrTexId)
-              dx11DestroyTexture(s_ovrTexId);
-            s_ovrTexId = dx11CreateTexture(ovPixels, ovW, ovH);
+            // 先创建新纹理再销毁旧纹理，确保 textureId 始终有效
+            uint32_t newTexId = dx11CreateTexture(ovPixels, ovW, ovH);
+            uint32_t oldTexId = s_ovrTexId;
+            s_ovrTexId = newTexId;
             s_ovrTexW = ovW;
             s_ovrTexH = ovH;
             s_lastOvrVer = curVer;
-            // 新override纹理创建时，立即清除物理变形缓冲。
-            // checkSoftBodyRebuild()在DX11渲染之前运行，无法检测到本帧
-            // textureId的变化。如果不清除，renderImage3D_Dynamic会用旧
-            // 物理变形数据渲染新纹理，导致前几帧mesh乱模。
+            if (oldTexId) dx11DestroyTexture(oldTexId);
             if (render::g_backend)
               render::g_backend->setDeformBuffer(nullptr, 0);
-            // Non-music: adjust display size proportionally to texture size change
-            // This makes upscaled images actually appear LARGER on screen
             if (!g_viewer.isMusic && oldTexW > 0 && oldTexH > 0) {
               float ratioW = (float)s_ovrTexW / (float)oldTexW;
               float ratioH = (float)s_ovrTexH / (float)oldTexH;
@@ -969,6 +964,7 @@ int main(int argc, char **argv) {
               float dY = -(newBaseH - g_viewer.baseH) * g_viewer.scale * 0.5f;
               g_viewer.offsetY += dY;
               g_viewer.targetOffsetY = g_viewer.offsetY;
+              resetClothDragTracking();
             }
             g_viewer.baseH = newBaseH;
             g_viewer.currentTexW = s_ovrTexW;
@@ -998,6 +994,9 @@ int main(int argc, char **argv) {
       if ((shotMode || testAll || autoTest) && g_viewer.dimsLoaded) {
         dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
       }
+
+      // auto-test: DX11渲染+回读后检测像素和GPU顶点（检测乱模/缺帧）
+      if (autoTest) runAutoTestPostRender(platformGetTime());
 
       dx11Present();
 

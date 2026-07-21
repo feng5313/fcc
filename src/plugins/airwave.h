@@ -102,6 +102,7 @@ public:
     void setWavelength(float wl) { m_wavelength = wl; }
     void setFrequency(float freq) { m_frequency = freq; }
     void setDirection(float dir) { m_direction = dir; }
+    void setAeroDirection(float dir) { m_aeroDirection = dir; }
 
     // 获取当前分析结果 (供 UI 显示)
     AnalysisResult getAnalysis() const;
@@ -200,11 +201,17 @@ private:
     float m_bassPrev = 0;
     float m_totalPrev = 0;
 
-    // 力度衰减状态
+    // 力度衰减状态 (曲线柔体: 力度方向)
     float m_forceDecayX = 0;
     float m_forceDecayY = 0;
     float m_forceTargetX = 0;
     float m_forceTargetY = 0;
+
+    // 力度衰减状态 (全图布料: 气动方向)
+    float m_clothForceDecayX = 0;
+    float m_clothForceDecayY = 0;
+    float m_clothForceTargetX = 0;
+    float m_clothForceTargetY = 0;
 
     // 配置
     float m_beatMult = 50.0f;
@@ -215,12 +222,18 @@ private:
     float m_duration = 0.5f;      // 声浪持续时间(秒)
     float m_wavelength = 0.4f;    // 声浪波纹波长(米)
     float m_frequency = 2.0f;     // 声浪波纹频率(Hz)
-    float m_direction = 11.0f;    // 声浪方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
+    float m_direction = 11.0f;    // 力度方向(事件力度): 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
+    float m_aeroDirection = 10.0f; // 气动方向(全图气动): 0=随机, >0=几点钟方向
 
-    // 方向 (固定或随机化)
+    // 方向 (固定或随机化) — 力度方向
     float m_dirX = -1.0f;  // 默认9点=向左
     float m_dirY = 0.0f;
     float m_dirTimer = 0;
+
+    // 方向 (固定或随机化) — 气动方向
+    float m_aeroDirX = -1.0f;
+    float m_aeroDirY = 0.0f;
+    float m_aeroDirTimer = 0;
 
     // host API
     const void* m_hostApi = nullptr;

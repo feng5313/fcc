@@ -191,7 +191,7 @@ static bool decodeViaFfmpegFile(const std::string& path,
     char probeOut[4096] = {};
     DWORD rd;
     ReadFile(hRd, probeOut, sizeof(probeOut) - 1, &rd, nullptr);
-    WaitForSingleObject(pi.hProcess, 5000);
+    WaitForSingleObject(pi.hProcess, 2000);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(hRd);
 
     int w = 0, h = 0;
@@ -219,7 +219,7 @@ static bool decodeViaFfmpegFile(const std::string& path,
             || chunkRd == 0) break;
         got += chunkRd;
     }
-    WaitForSingleObject(pi.hProcess, 5000);
+    WaitForSingleObject(pi.hProcess, 2000);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(hRd);
 
     if (got != need) { outRGBA.clear(); return false; }

@@ -15,8 +15,8 @@ void initSoftBodyRender();
 /// 每帧调用：物理步进 + 更新图片网格VBO
 void updateSoftBody(float dt);
 
-/// 渲染前检查：曲线变更时重建布料
-void checkSoftBodyRebuild();
+/// 渲染前检查：曲线变更时重建布料。返回 true 表示本帧触发了重建。
+bool checkSoftBodyRebuild();
 
 /// 设置GPU端交互参数 (每帧调用, 由input_handler设置)
 void setGPUInteraction(int type, float u, float v, float strength, float radius,
@@ -45,3 +45,10 @@ void setClothOverride(bool enabled);
 /// When true, cloth particles are frozen even if clothEnabled=true
 /// Used when airwave idleMult=0 (e.g. curves exist → no full-image cloth needed)
 void setClothForceDisable(bool disabled);
+
+/// 设置布料专用风力 (插件声浪系统气动方向)
+/// 独立于direct_wind，仅作用于全图布料粒子，不影响曲线柔体
+void setClothWind(bool active, float forceX, float forceY);
+
+/// 封面切换后重置拖拽速度追踪状态。
+void resetClothDragTracking();

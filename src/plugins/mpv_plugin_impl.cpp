@@ -25,7 +25,12 @@ static VideoPluginHandle* s_activeHandle = nullptr;
 static bool s_coverOverrideActive = false;
 static bool s_coverForceNone = false;
 static const FccHostApi* s_hostApi = nullptr;
-static bool s_airwavePanelJustOpened = false; // 面板打开时标记, 通知UI lambda重置位置到跟随模式
+static bool s_airwavePanelJustOpened = false;
+
+// 延迟持久化封面标签
+static std::pair<std::string, std::string> s_pendingSaveLabel;
+static double s_saveLabelTimer = 0.0;
+static double s_lastPluginUpdateTime = 0.0;
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
 void pluginLog(const char* fmt, ...) {
@@ -677,14 +682,7 @@ static bool std_plugin_init(const FccHostApi* host) {
             if (s_coverBrowser.count() <= 1) return;
             int dir = (strcmp(actionId, "music_next_cover") == 0) ? 1 : -1;
             s_coverBrowser.navigate(dir);
-            // Save cover label for this song
-            if (s_hostApi->set_music_cover_label && !s_coverBrowser.lastPath().empty()) {
-                pluginLog("[封面] 保存标签: path='%s' label='%s'\n",
-                          s_coverBrowser.lastPath().c_str(), s_coverBrowser.label().c_str());
-                s_hostApi->set_music_cover_label(s_coverBrowser.lastPath().c_str(),
-                                                 s_coverBrowser.label().c_str());
-            }
-            // Ask host to sync overlay key + redraw
+            // 持久化由 std_plugin_update 统一延迟处理
             if (s_hostApi->sync_music_overlay)
                 s_hostApi->sync_music_overlay();
         };
@@ -874,9 +872,9 @@ static bool std_plugin_init(const FccHostApi* host) {
                     // 全图气动: 有线框→0, 无线框→1 (与update逻辑一致)
                     bool hasCurves = s_hostApi->physics_has_curves ? s_hostApi->physics_has_curves() : false;
                     float defIdle = hasCurves ? 0.0f : 1.0f;
-                    const float defs[] = {1.0f, 0.16f, 0.4f, 2.0f, 50.0f, 100.0f, defIdle, 11.0f};
-                    const char* keys[] = {"airwaveVolume","airwaveDuration","airwaveWavelength","airwaveFrequency","airwaveBeatMult","airwaveBassMult","airwaveIdleMult","airwaveDirection"};
-                    for (int i = 0; i < 8; i++)
+                    const float defs[] = {1.0f, 0.16f, 0.4f, 2.0f, 50.0f, 100.0f, defIdle, 11.0f, 10.0f};
+                    const char* keys[] = {"airwaveVolume","airwaveDuration","airwaveWavelength","airwaveFrequency","airwaveBeatMult","airwaveBassMult","airwaveIdleMult","airwaveDirection","airwaveAeroDirection"};
+                    for (int i = 0; i < 9; i++)
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float(keys[i], defs[i]);
                     airwave::g_airwave.setVolume(1.0f);
                     airwave::g_airwave.setDuration(0.16f);
@@ -884,6 +882,7 @@ static bool std_plugin_init(const FccHostApi* host) {
                     airwave::g_airwave.setFrequency(2.0f);
                     airwave::g_airwave.setMultipliers(50.0f, 100.0f, defIdle);
                     airwave::g_airwave.setDirection(11.0f);
+                    airwave::g_airwave.setAeroDirection(10.0f);
                 }
 
                 s_hostApi->ui_separator();
@@ -893,6 +892,11 @@ static bool std_plugin_init(const FccHostApi* host) {
                     if (s_hostApi->ui_slider_float("力度系数", &awVol, 0, 2)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveVolume", awVol);
                         airwave::g_airwave.setVolume(awVol);
+                    }
+                    float awDir = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveDirection") : 11.0f;
+                    if (s_hostApi->ui_slider_float("力度方向", &awDir, 0, 12)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDirection", awDir);
+                        airwave::g_airwave.setDirection(awDir);
                     }
                     float awDur = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveDuration") : 0.16f;
                     if (s_hostApi->ui_slider_float("持续时间", &awDur, 0, 0.5f)) {
@@ -927,13 +931,12 @@ static bool std_plugin_init(const FccHostApi* host) {
                         if (s_hostApi->config_set_float)
                             s_hostApi->config_set_float("airwaveIdleMult", idleMult);
                     }
-                    airwave::g_airwave.setMultipliers(beatMult, bassMult, idleMult);
-
-                    float awDir = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveDirection") : 11.0f;
-                    if (s_hostApi->ui_slider_float("方向", &awDir, 0, 12)) {
-                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDirection", awDir);
-                        airwave::g_airwave.setDirection(awDir);
+                    float awAeroDir = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveAeroDirection") : 10.0f;
+                    if (s_hostApi->ui_slider_float("气动方向", &awAeroDir, 0, 12)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveAeroDirection", awAeroDir);
+                        airwave::g_airwave.setAeroDirection(awAeroDir);
                     }
+                    airwave::g_airwave.setMultipliers(beatMult, bassMult, idleMult);
 
                     s_hostApi->ui_separator();
 
@@ -1093,9 +1096,11 @@ static void std_plugin_update(double curTime) {
                 // 以确保正确的物理曲线(.fcc.json)被加载
                 if (s_hostApi->sync_music_overlay)
                     s_hostApi->sync_music_overlay();
-                // 持久化封面标签
-                if (s_hostApi->set_music_cover_label && !curMusicPath.empty() && !curLabel.empty())
-                    s_hostApi->set_music_cover_label(curMusicPath.c_str(), curLabel.c_str());
+                if (!curMusicPath.empty() && !curLabel.empty()) {
+                    s_pendingSaveLabel.first = curMusicPath;
+                    s_pendingSaveLabel.second = curLabel;
+                    s_saveLabelTimer = 1.0;
+                }
                 s_lastSentIdx = curIdx;
                 s_lastCount = curCount;
                 s_lastCoverPath = curLabel;
@@ -1116,9 +1121,11 @@ static void std_plugin_update(double curTime) {
                     // → 柔体重建 → 声浪 physics_set_direct_wind 才能生效
                     if (s_hostApi->sync_music_overlay)
                         s_hostApi->sync_music_overlay();
-                    // 持久化封面标签 (与键盘导航行为一致)
-                    if (s_hostApi->set_music_cover_label && !curMusicPath.empty() && !curLabel.empty())
-                        s_hostApi->set_music_cover_label(curMusicPath.c_str(), curLabel.c_str());
+                    if (!curMusicPath.empty() && !curLabel.empty()) {
+                        s_pendingSaveLabel.first = curMusicPath;
+                        s_pendingSaveLabel.second = curLabel;
+                        s_saveLabelTimer = 1.0;
+                    }
                     // 成功才更新跟踪变量：避免 getPixels 失败时 display override 永远不更新
                     s_lastSentIdx = curIdx;
                     s_lastCount = curCount;
@@ -1182,6 +1189,7 @@ static void std_plugin_update(double curTime) {
             float forceFactor = s_hostApi->config_get_float("forceFactor");
             airwave::g_airwave.setBaseWindForce(awBaseForce * forceFactor);
             airwave::g_airwave.setDirection(s_hostApi->config_get_float("airwaveDirection"));
+            airwave::g_airwave.setAeroDirection(s_hostApi->config_get_float("airwaveAeroDirection"));
         }
 
         // 获取当前播放器状态
@@ -1230,9 +1238,11 @@ static void std_plugin_update(double curTime) {
             }
         }
     } else {
-        // 非音乐模式: 关闭直接风力, 恢复布料override和forceDisable, 清除路径
+        // 非音乐模式: 关闭直接风力+布料风力, 恢复布料override和forceDisable, 清除路径
         if (s_hostApi && s_hostApi->physics_set_direct_wind)
             s_hostApi->physics_set_direct_wind(false, 0, 0, 0, 0);
+        if (s_hostApi && s_hostApi->physics_set_cloth_wind)
+            s_hostApi->physics_set_cloth_wind(false, 0, 0);
         // 恢复布料override和forceDisable (airwave不活跃时应该恢复原状)
         airwave::g_airwave.restoreClothOverride();
         if (s_hostApi && s_hostApi->physics_set_cloth_force_disable)
@@ -1240,6 +1250,22 @@ static void std_plugin_update(double curTime) {
         s_lastAirwavePath.clear();
         s_lastUpdateTime = 0;
         s_airwaveAccumulator = 0;
+    }
+
+    // 延迟持久化封面标签
+    if (s_saveLabelTimer > 0) {
+        s_saveLabelTimer -= curTime - s_lastPluginUpdateTime;
+        s_lastPluginUpdateTime = curTime;
+        if (s_saveLabelTimer <= 0) {
+            s_saveLabelTimer = 0;
+            if (s_hostApi->set_music_cover_label && !s_pendingSaveLabel.first.empty())
+                s_hostApi->set_music_cover_label(s_pendingSaveLabel.first.c_str(),
+                                                 s_pendingSaveLabel.second.c_str());
+            s_pendingSaveLabel.first.clear();
+            s_pendingSaveLabel.second.clear();
+        }
+    } else {
+        s_lastPluginUpdateTime = curTime;
     }
 }
 

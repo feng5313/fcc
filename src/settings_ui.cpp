@@ -178,6 +178,7 @@ static json configToJson() {
   j["airwave"]["bass_mult"] = g_config.airwaveBassMult;
   j["airwave"]["idle_mult"] = g_config.airwaveIdleMult;
   j["airwave"]["direction"] = g_config.airwaveDirection;
+  j["airwave"]["aero_direction"] = g_config.airwaveAeroDirection;
   j["airwave"]["cloth_boost"] = g_config.airwaveClothBoost;
   // Plugins
   j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
@@ -395,6 +396,7 @@ static void jsonToConfig(const json &j) {
   g_config.airwaveFrequency = get("airwave", "frequency", g_config.airwaveFrequency);
   g_config.airwaveIdleMult = get("airwave", "idle_mult", g_config.airwaveIdleMult);
   g_config.airwaveDirection = get("airwave", "direction", g_config.airwaveDirection);
+  g_config.airwaveAeroDirection = get("airwave", "aero_direction", g_config.airwaveAeroDirection);
   g_config.airwaveClothBoost = get("airwave", "cloth_boost", g_config.airwaveClothBoost);
   // Plugins
   g_config.opencvPluginEnabled =
@@ -1561,7 +1563,8 @@ void renderSettingsWindow() {
           configSliderFloat(_("律动力度倍率"), &g_config.airwaveBeatMult, 0, 100, "%.1f");
           configSliderFloat(_("重低音力度倍率"), &g_config.airwaveBassMult, 0, 200, "%.1f");
           configSliderFloat(_("全图气动倍率"), &g_config.airwaveIdleMult, 0, 2, "%.2f");
-          configSliderFloat(_("声浪方向"), &g_config.airwaveDirection, 0, 12, "%.1f");
+          configSliderFloat(_("力度方向"), &g_config.airwaveDirection, 0, 12, "%.1f");
+          configSliderFloat(_("气动方向"), &g_config.airwaveAeroDirection, 0, 12, "%.1f");
           configSliderFloat(_("全图布料增强"), &g_config.airwaveClothBoost, 0, 100, "%.1f");
         }
       }

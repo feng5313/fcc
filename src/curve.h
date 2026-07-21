@@ -84,7 +84,8 @@ struct PhysicsParams {
   float airwaveBeatMult = 50.0f;   // 律动倍率
   float airwaveBassMult = 100.0f;  // 重低音爆发力度倍率
   float airwaveIdleMult = 1.0f;    // 全图气动: 有线框→0, 无线框→1
-  float airwaveDirection = 11.0f;  // 声浪方向
+  float airwaveDirection = 11.0f;  // 力度方向(事件力度)
+  float airwaveAeroDirection = 10.0f; // 气动方向(全图气动)
 
   // 微风
   float windIntervalMin = 0.0f;  // 微风随机间隔最小值(秒)

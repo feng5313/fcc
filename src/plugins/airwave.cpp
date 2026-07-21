@@ -409,6 +409,7 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     m_currentEvent = EventType::Idle;
     m_currentMult = m_idleMult;
     m_dirTimer = 0;
+    m_aeroDirTimer = 0;
     m_beatAccumulator = 0;
 
     // 释放旧 GPU PCM 缓冲
@@ -419,6 +420,10 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     m_forceDecayY = 0;
     m_forceTargetX = 0;
     m_forceTargetY = 0;
+    m_clothForceDecayX = 0;
+    m_clothForceDecayY = 0;
+    m_clothForceTargetX = 0;
+    m_clothForceTargetY = 0;
 
     // 启动后台分段解码线程
     m_decodeThread = std::thread(&AirWaveSystem::decodeThreadFunc, this, path);
@@ -740,35 +745,52 @@ void AirWaveSystem::applyForces(float dt) {
     auto* host = (const FccHostApi*)m_hostApi;
     if (!host->physics_set_direct_wind) return;
 
-    // ---- 连续力度模型 ----
-    // 力度始终跟随 intensity (0~1), 乘以事件倍率
-    // 注意: idleMult不乘到forceMag中 — forceMag施加到所有粒子(含曲线柔体)
-    // idleMult通过clothBoost参数仅影响全图布料粒子(GPU shader中曲线粒子clothBoost恒为1.0)
-    float forceMag = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
+    // ================================================================
+    // 完全分离的双通道力度模型
+    //   通道1 (曲线柔体): totalForce(含事件倍率) × 力度方向 → direct_wind
+    //     GPU shader中仅曲线粒子(isCurveParticle)受此力影响
+    //   通道2 (全图布料): totalForce × 气动方向 → cloth_wind
+    //     GPU shader中仅布料粒子(!isCurveParticle)受此力影响
+    // ================================================================
+    float totalForce = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
 
-    // 方向: 用户配置的固定方向(几点钟), 加小幅随机扰动产生自然摆动
-    // 与微风系统方向一致: 12=上, 3=右, 6=下, 9=左; 0=随机
+    // ---- 力度方向 (曲线柔体通道) ----
+    // 12=上, 3=右, 6=下, 9=左; 0=随机
     m_dirTimer -= dt;
     if (m_dirTimer <= 0) {
         m_dirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.3f;
         if (m_direction < 0.5f) {
-            // 随机方向
             float angle = (float)(rand() % 360) / 360.0f * 2.0f * 3.14159265f;
             m_dirX = sinf(angle);
             m_dirY = cosf(angle);
         } else {
-            // 固定时钟方向 + 小幅随机偏转(±15度)产生自然感
             float angle = (m_direction / 12.0f) * 2.0f * 3.14159265f;
-            angle += ((float)(rand() % 100) / 100.0f - 0.5f) * 0.52f; // ±~30度
+            angle += ((float)(rand() % 100) / 100.0f - 0.5f) * 0.52f;
             m_dirX = sinf(angle);
-            m_dirY = -cosf(angle); // 物理空间+Y=下, 12点钟=上=-Y
+            m_dirY = -cosf(angle);
         }
     }
 
-    m_forceTargetX = m_dirX * forceMag;
-    m_forceTargetY = m_dirY * forceMag;
+    // ---- 气动方向 (全图布料通道) ----
+    m_aeroDirTimer -= dt;
+    if (m_aeroDirTimer <= 0) {
+        m_aeroDirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.3f;
+        if (m_aeroDirection < 0.5f) {
+            float angle = (float)(rand() % 360) / 360.0f * 2.0f * 3.14159265f;
+            m_aeroDirX = sinf(angle);
+            m_aeroDirY = cosf(angle);
+        } else {
+            float angle = (m_aeroDirection / 12.0f) * 2.0f * 3.14159265f;
+            angle += ((float)(rand() % 100) / 100.0f - 0.5f) * 0.52f;
+            m_aeroDirX = sinf(angle);
+            m_aeroDirY = -cosf(angle);
+        }
+    }
 
-    // 平滑: 快速attack, 慢速decay (保留duration控制衰减感)
+    // ---- 通道1: 曲线柔体力 (力度方向) ----
+    m_forceTargetX = m_dirX * totalForce;
+    m_forceTargetY = m_dirY * totalForce;
+
     float decayRate = 1.0f / m_duration;
     float attackRate = 20.0f;
     float rateX = (std::abs(m_forceTargetX) > std::abs(m_forceDecayX)) ? attackRate : decayRate;
@@ -778,13 +800,36 @@ void AirWaveSystem::applyForces(float dt) {
     m_forceDecayX += (m_forceTargetX - m_forceDecayX) * alphaX;
     m_forceDecayY += (m_forceTargetY - m_forceDecayY) * alphaY;
 
-    // 施加力 (力度>阈值时)
     float finalMag = std::sqrt(m_forceDecayX * m_forceDecayX + m_forceDecayY * m_forceDecayY);
     if (m_enabled && finalMag > 1e-7f) {
         host->physics_set_direct_wind(true, m_forceDecayX, m_forceDecayY,
                                       m_wavelength, m_frequency);
     } else {
         host->physics_set_direct_wind(false, 0, 0, 0, 0);
+    }
+
+    // ---- 通道2: 全图布料力 (气动方向) ----
+    // 布料力 = baseForce × intensity × eventMult × volume (包含事件倍率, 与曲线通道一致)
+    // GPU shader中布料粒子额外乘以clothBoost(airwaveClothBoost×idleMult)放大
+    float clothForce = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
+    m_clothForceTargetX = m_aeroDirX * clothForce;
+    m_clothForceTargetY = m_aeroDirY * clothForce;
+
+    float crateX = (std::abs(m_clothForceTargetX) > std::abs(m_clothForceDecayX)) ? attackRate : decayRate;
+    float crateY = (std::abs(m_clothForceTargetY) > std::abs(m_clothForceDecayY)) ? attackRate : decayRate;
+    float calphaX = 1.0f - expf(-crateX * dt);
+    float calphaY = 1.0f - expf(-crateY * dt);
+    m_clothForceDecayX += (m_clothForceTargetX - m_clothForceDecayX) * calphaX;
+    m_clothForceDecayY += (m_clothForceTargetY - m_clothForceDecayY) * calphaY;
+
+    float clothMag = std::sqrt(m_clothForceDecayX * m_clothForceDecayX +
+                               m_clothForceDecayY * m_clothForceDecayY);
+    if (host->physics_set_cloth_wind) {
+        if (m_enabled && clothMag > 1e-7f) {
+            host->physics_set_cloth_wind(true, m_clothForceDecayX, m_clothForceDecayY);
+        } else {
+            host->physics_set_cloth_wind(false, 0, 0);
+        }
     }
 }
 
@@ -795,6 +840,8 @@ void AirWaveSystem::update(double playbackPos, float dt) {
         if (host) {
             if (host->physics_set_direct_wind)
                 host->physics_set_direct_wind(false, 0, 0, 0, 0);
+            if (host->physics_set_cloth_wind)
+                host->physics_set_cloth_wind(false, 0, 0);
             // 恢复布料override
             if (m_clothOverrideActive && host->physics_set_cloth_override) {
                 host->physics_set_cloth_override(false);
@@ -831,8 +878,12 @@ void AirWaveSystem::update(double playbackPos, float dt) {
 
     // dt<=0 表示暂停或无时间推进: 仅维护cloth override, 不分析不施力
     if (dt <= 0.0f) {
-        if (host && host->physics_set_direct_wind)
-            host->physics_set_direct_wind(false, 0, 0, 0, 0);
+        if (host) {
+            if (host->physics_set_direct_wind)
+                host->physics_set_direct_wind(false, 0, 0, 0, 0);
+            if (host->physics_set_cloth_wind)
+                host->physics_set_cloth_wind(false, 0, 0);
+        }
         return;
     }
 
@@ -888,6 +939,8 @@ void AirWaveSystem::setEnabled(bool enabled) {
     if (!enabled) {
         m_forceDecayX = 0;
         m_forceDecayY = 0;
+        m_clothForceDecayX = 0;
+        m_clothForceDecayY = 0;
     }
 }
 
