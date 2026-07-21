@@ -60,3 +60,11 @@ void setClothWind(bool active, float forceX, float forceY);
 
 /// 封面切换后重置拖拽速度追踪状态。
 void resetClothDragTracking();
+
+/// 获取声浪directWind状态 (测试诊断用)
+bool isDirectWindActive();
+float getDirectWindForceX();
+float getDirectWindForceY();
+bool isClothWindActive();
+float getClothWindForceX();
+float getClothWindForceY();

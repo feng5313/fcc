@@ -6,5 +6,5 @@ struct GLFWwindow;
 void initTestRunner(bool autoTest);
 void setTestRunnerGLContext(GLFWwindow* ctx);
 void runAutoTest(double curTime);
-void runAutoTestPostRender(double curTime); // DX11渲染后调用，检测GPU顶点
+void runAutoTestPostRender(double curTime);
 bool runShotMode(const std::string& shotOut);

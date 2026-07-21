@@ -676,50 +676,12 @@ int main(int argc, char **argv) {
   // 预初始化布料GPU渲染（避免首帧117ms延迟）
   initSoftBodyRender();
 
-  // ---- 粒子系统：创建隐藏 OpenGL 上下文（粒子系统使用 OpenGL Compute Shader） ----
-  dbgPrint("[fcc] >>> 粒子系统初始化开始\n"); fflush(stderr);
+  // ---- 粒子系统：延迟到主循环中初始化（异步，不阻塞首图显示） ----
+  // 原来在此处同步初始化glfwInit+GL上下文+纹理/shader/mesh创建，阻塞~600ms
+  // 改为主循环首帧渲染完毕后延迟初始化
   GLFWwindow* glParticleCtx = nullptr;
-  {
-    if (!glfwInit()) {
-      dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n"); fflush(stderr);
-    } else {
-      dbgPrint("[fcc] GLFW OK, 创建隐藏窗口...\n"); fflush(stderr);
-      glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-      glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-      glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-      glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-      glParticleCtx = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
-      dbgPrint("[fcc] 隐藏窗口创建: %s\n", glParticleCtx ? "OK" : "FAIL"); fflush(stderr);
-      if (glParticleCtx) {
-        glfwMakeContextCurrent(glParticleCtx);
-        dbgPrint("[fcc] GL ctx current, loading funcs...\n"); fflush(stderr);
-        // 初始化OpenGL函数加载器 (imgl3wInit返回0=成功, 非0=失败)
-        int glInitRet = imgl3wInit();
-        dbgPrint("[fcc] imgl3wInit=%d\n", glInitRet); fflush(stderr);
-        if (glInitRet == 0) {
-          dbgPrint("[fcc] initParticleDemo(%d,%d)...\n", fbW, fbH); fflush(stderr);
-          if (particles::initParticleDemo(fbW, fbH)) {
-            dbgPrint("[fcc] 粒子系统初始化成功 (DX11+OpenGL interop)\n");
-            setTestRunnerGLContext(glParticleCtx);
-            if (openParticle) {
-              particles::g_particleDemo->toggleUI();
-              particles::g_particleDemo->setPreset(particles::PresetEffect::AutumnLeaves);
-              particles::g_particleDemo->setActive(true);
-              dbgPrint("[fcc] --particle: 粒子面板已自动打开, 秋日落叶预设已激活\n");
-            }
-          } else {
-            dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
-          }
-        } else {
-          dbgPrint("[fcc] OpenGL函数加载失败，粒子系统不可用\n");
-        }
-        glfwMakeContextCurrent(nullptr);
-      } else {
-        dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
-      }
-      glfwDefaultWindowHints();
-    }
-  }
+  static bool s_particleInitDone = false;
+  static bool s_particleInitStarted = false;
 
   // ---- SR 超分辨率引擎 ----
   double tBackendEnd = platformGetTime();
@@ -1170,6 +1132,43 @@ int main(int argc, char **argv) {
 
       double t3DStart = platformGetTime();
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
+
+      // ---- 粒子系统延迟初始化 (首图已显示, 不阻塞启动) ----
+      // 在首帧渲染完毕后初始化粒子系统的OpenGL上下文和资源
+      if (!s_particleInitDone && !s_particleInitStarted && g_viewer.dimsLoaded) {
+        s_particleInitStarted = true;
+        dbgPrint("[fcc] >>> 粒子系统延迟初始化开始\n"); fflush(stderr);
+        if (!glfwInit()) {
+          dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n"); fflush(stderr);
+          s_particleInitDone = true;
+        } else {
+          glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+          glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+          glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+          glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+          glParticleCtx = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
+          if (glParticleCtx) {
+            glfwMakeContextCurrent(glParticleCtx);
+            int glInitRet = imgl3wInit();
+            if (glInitRet == 0 && particles::initParticleDemo(fbW, fbH)) {
+              dbgPrint("[fcc] 粒子系统初始化成功 (延迟)\n");
+              setTestRunnerGLContext(glParticleCtx);
+              if (openParticle) {
+                particles::g_particleDemo->toggleUI();
+                particles::g_particleDemo->setPreset(particles::PresetEffect::AutumnLeaves);
+                particles::g_particleDemo->setActive(true);
+              }
+            } else {
+              dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
+            }
+            glfwMakeContextCurrent(nullptr);
+          } else {
+            dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
+          }
+          glfwDefaultWindowHints();
+        }
+        s_particleInitDone = true;
+      }
 
       // 粒子系统渲染 (OpenGL FBO → 像素读回 → DX11纹理 → 全屏叠加)
       // 性能优化: 粒子FBO使用半分辨率(4K→1080p), 减少4倍数据传输(33MB→8MB)

@@ -3,6 +3,7 @@
 // ============================================================================
 #include "plugin_host.h"
 #include "../log.h"
+#include "../platform_time.h"
 #include "../config.h"
 #include "../viewer.h"
 #include "../gl_helpers.h"
@@ -473,7 +474,12 @@ static void cb_ui_plot_lines_sized(const char* label, const float* values, int v
     ImGui::PlotLines(_(label), values, values_count, values_offset,
                      overlay_text, scale_min, scale_max, ImVec2(0, h));
 }
-static float cb_ui_get_time() { return (float)ImGui::GetTime(); }
+static double cb_ui_get_time() {
+    // 高精度计时器, 避免float精度丢失 (声浪累加器需要稳定的时间步)
+    static double s_base = 0;
+    if (s_base == 0) s_base = platformGetTime();
+    return platformGetTime() - s_base;
+}
 static void cb_ui_same_line() { ImGui::SameLine(); }
 static void cb_ui_get_window_pos(float* x, float* y) {
     ImVec2 p = ImGui::GetWindowPos();

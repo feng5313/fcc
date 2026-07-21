@@ -1125,3 +1125,11 @@ void resetClothDragTracking() {
   s_smoothVelX = 0;
   s_smoothVelY = 0;
 }
+
+// 声浪力值getter (测试诊断用)
+bool isDirectWindActive() { return s_directWindActive; }
+float getDirectWindForceX() { return s_directWindForceX; }
+float getDirectWindForceY() { return s_directWindForceY; }
+bool isClothWindActive() { return s_clothWindActive; }
+float getClothWindForceX() { return s_clothWindForceX; }
+float getClothWindForceY() { return s_clothWindForceY; }

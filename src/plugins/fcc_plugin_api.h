@@ -253,7 +253,7 @@ typedef struct FccHostApi {
     bool  (*ui_checkbox)(const char* label, bool* v);
     bool  (*ui_slider_float)(const char* label, float* v, float min, float max);
     bool  (*ui_slider_int)(const char* label, int* v, int min, int max);
-    float (*ui_get_time)();  // current ImGui time
+    double (*ui_get_time)();  // high-precision time (seconds)
     // Plot a line graph (like ImGui::PlotLines)
     // label: plot title, values: float array, values_count: number of points
     // values_offset: ring buffer offset, overlay_text: text shown on top
