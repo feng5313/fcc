@@ -35,6 +35,13 @@
 #include <mutex>
 #include <thread>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 // ============================================================================
 // 配置快照
 // ============================================================================
@@ -155,7 +162,7 @@ bool s_clothForceDisable = false;
 bool s_prevClothForceDisable = false;
 
 #ifdef FCC_USE_DX11
-bool s_useGPU = false;
+std::atomic<bool> s_useGPU{false};  // 原子: 后台线程initGPU完成后设true
 bool s_gpuUploaded = false;
 bool s_gpuActive = false; // GPU物理是否在本帧活跃
 
@@ -177,12 +184,17 @@ void initSoftBodyRender() {
   s_initialized = true;
   srand((unsigned)time(nullptr)); // 微风随机数种子
 #ifdef FCC_USE_DX11
-  if (sbgpu::initGPU()) {
-    s_useGPU = true;
-    dbgPrint("[布料渲染] GPU Compute Shader 模式\n");
-  } else {
-    dbgPrint("[布料渲染] GPU初始化失败\n");
-  }
+  // 异步初始化GPU：在后台线程编译compute shader，
+  // 不阻塞首图显示。GPU就绪前物理效果不可用，图片直接显示。
+  std::thread([]() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    if (sbgpu::initGPU()) {
+      s_useGPU.store(true, std::memory_order_release);
+      dbgPrint("[布料渲染] GPU Compute Shader 模式 (异步初始化完成)\n");
+    } else {
+      dbgPrint("[布料渲染] GPU初始化失败\n");
+    }
+  }).detach();
 #else
   dbgPrint("[布料渲染] CPU模式 (非DX11)\n");
 #endif
@@ -193,7 +205,7 @@ void initSoftBodyRender() {
 // ============================================================================
 #ifdef FCC_USE_DX11
 static void uploadToGPU() {
-  if (!s_useGPU || !g_softbody.active)
+  if (!s_useGPU.load(std::memory_order_acquire) || !g_softbody.active)
     return;
 
   int count = g_softbody.particleCount;
@@ -582,7 +594,7 @@ bool checkSoftBodyRebuild() {
       }
     }
   }
-  if (s_useGPU && g_softbody.active && !s_gpuUploaded) {
+  if (s_useGPU.load(std::memory_order_acquire) && g_softbody.active && !s_gpuUploaded) {
     std::lock_guard<std::mutex> lk(s_rebuildMutex);
     uploadToGPU();
   }
@@ -737,7 +749,7 @@ void updateSoftBody(float dt) {
     // 等待异步rebuild完成再执行GPU物理（避免读写冲突）
     if (s_rebuildRunning.load(std::memory_order_acquire))
       return;
-    if (s_useGPU && s_gpuUploaded && g_softbody.active) {
+    if (s_useGPU.load(std::memory_order_acquire) && s_gpuUploaded && g_softbody.active) {
       // ====== 纯GPU物理路径 ======
       float physMass, physDamping, physSpringK, physStiffness, physDragInf;
       if (g_softbody.fullMeshMode) {

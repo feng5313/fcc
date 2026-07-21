@@ -20,6 +20,7 @@
 #include <cstring>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <mutex>
 #include <vector>
 
 namespace sbgpu {
@@ -620,6 +621,10 @@ static ID3D11Buffer *s_cbufPBD = nullptr;
 static int s_maxParticles = 0;
 static int s_maxConstraints = 0;
 static int s_bufRenderSize = 0;
+
+// 原子标志: initGPU可能从后台线程和主线程同时调用
+// 用once_flag确保只初始化一次
+static std::once_flag s_gpuInitFlag;
 static bool s_gpuReady = false;
 static ID3D11Buffer *s_stagingBuf = nullptr;
 static int s_stagingSize = 0;
@@ -682,11 +687,12 @@ static ID3D11ShaderResourceView *createSRV(ID3D11Buffer *buf) {
 // ============================================================================
 // initGPU
 // ============================================================================
-bool initGPU() {
-  if (s_gpuReady)
-    return true;
-  if (!g_dx11.device)
-    return false;
+// initGPU实现（实际初始化逻辑）
+static void initGPUImpl() {
+  if (!g_dx11.device) {
+    dbgPrint("[GPU布料] DX11设备未就绪\n");
+    return;
+  }
 
   s_csVerlet = compileCS(kCS_Verlet, "Verlet");
   s_csPBD = compileCS(kCS_PBD, "PBD");
@@ -694,7 +700,7 @@ bool initGPU() {
   s_csRenderBilinear = compileCS(kCS_RenderBilinear, "RenderBilinear");
   if (!s_csVerlet || !s_csPBD || !s_csRender || !s_csRenderBilinear) {
     dbgPrint("[GPU布料] CS编译失败\n");
-    return false;
+    return;
   }
 
   D3D11_BUFFER_DESC cbd = {};
@@ -709,7 +715,12 @@ bool initGPU() {
 
   s_gpuReady = true;
   dbgPrint("[GPU布料] DX11 Compute Shader 初始化成功\n");
-  return true;
+}
+
+bool initGPU() {
+  // call_once确保多线程安全：后台线程和uploadParticles不会同时初始化
+  std::call_once(s_gpuInitFlag, initGPUImpl);
+  return s_gpuReady;
 }
 
 // ============================================================================
