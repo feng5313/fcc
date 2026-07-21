@@ -15,6 +15,11 @@ void initSoftBodyRender();
 /// GPU物理引擎是否就绪（异步初始化完成）
 bool isSoftBodyGPUReady();
 
+/// 同步完成首次物理rebuild + GPU上传 + 首次物理步进
+/// 用于waitPhysicsReady=true时，在主循环前准备就绪
+/// 返回true表示物理已就绪，首帧即可显示带物理效果
+bool prepareFirstFramePhysics();
+
 /// 每帧调用：物理步进 + 更新图片网格VBO
 void updateSoftBody(float dt);
 

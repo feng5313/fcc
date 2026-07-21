@@ -208,6 +208,55 @@ bool isSoftBodyGPUReady() {
 #endif
 }
 
+bool prepareFirstFramePhysics() {
+  if (!isSoftBodyGPUReady())
+    return false;
+
+  // 1. 触发首次rebuild (checkSoftBodyRebuild检测新纹理→启动异步线程)
+  //    updateSoftBody内部调用checkSoftBodyRebuild，触发后return
+  updateSoftBody(0.0f);
+
+#ifdef FCC_USE_DX11
+  // 2. 等待异步rebuild线程完成
+  if (s_rebuildRunning.load(std::memory_order_acquire)) {
+    double tStart = platformGetTime();
+    while (s_rebuildRunning.load(std::memory_order_acquire)) {
+      if (platformGetTime() - tStart > 2.0) {
+        dbgPrint("[物理预初始化] rebuild等待超时\n");
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+
+  // 3. 清除deform countdown: 同步流程中无异步竞态，无需延迟清除
+  s_deformClearCountdown = 0;
+
+  // 4. 再次调用updateSoftBody处理rebuild结果+上传GPU+首次物理步进
+  //    此时checkSoftBodyRebuild检测到s_rebuildResultReady=true→处理结果
+  //    →uploadToGPU→stepPhysics→绑定deform buffer
+  //    用一个物理步长的dt使初始冲量正确施加
+  float physDt = 1.0f / (float)g_config.physicsFps;
+  updateSoftBody(physDt);
+
+  // 5. 预模拟多个物理步长: 让初始冲量/布料效果充分展开
+  //    避免首帧只显示微小变形，数帧后才看到明显物理效果
+  for (int i = 0; i < 10; i++)
+    updateSoftBody(physDt);
+
+  // 6. 同步scale状态: 防止主循环中scale debounce误触发第二次rebuild
+  //    （prepareFirstFramePhysics期间currentTime=0，主循环首帧currentTime跳到大值
+  //     导致debounce条件currentTime-lastScaleChangeTime>=0.1立即满足）
+  s_lastScale = g_viewer.scale;
+
+  bool ready = s_gpuActive;
+  dbgPrint("[物理预初始化] 同步完成, gpuActive=%d\n", (int)ready);
+  return ready;
+#else
+  return true;
+#endif
+}
+
 // ============================================================================
 // GPU上传 (rebuild时)
 // ============================================================================

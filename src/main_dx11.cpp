@@ -648,8 +648,9 @@ int main(int argc, char **argv) {
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    double tWaitEnd = platformGetTime();
-    dbgPrint("[启动] 等待物理Shader: %.0fms\n", (tWaitEnd - tWaitStart) * 1000);
+    double tGPUReady = platformGetTime();
+    dbgPrint("[启动] 等待物理Shader: %.0fms\n",
+             (tGPUReady - tWaitStart) * 1000);
   }
 
   showImage(
@@ -657,12 +658,25 @@ int main(int argc, char **argv) {
           .currentIndex()); // 首图从像素缓存直接上传（预加载器已并行解码）
   double tLoadEnd = platformGetTime();
 
+  // waitPhysicsReady: 在showImage之后，同步完成首次物理rebuild+上传+步进
+  // 这样主循环第一帧渲染的就是带物理效果的图片
+  if (g_config.waitPhysicsReady && g_viewer.dimsLoaded &&
+      !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic) {
+    double tPhysPrepStart = platformGetTime();
+    prepareFirstFramePhysics();
+    double tPhysPrepEnd = platformGetTime();
+    dbgPrint("[启动] 物理预初始化: %.0fms\n",
+             (tPhysPrepEnd - tPhysPrepStart) * 1000);
+  }
+
+  double tTotalEnd = platformGetTime();
   dbgPrint("[启动] 窗口: %.0fms  DX11: %.0fms  ImGui+后端: %.0fms  插件+SR: "
-           "%.0fms  首图: %.0fms  总计: %.0fms\n",
+           "%.0fms  首图+物理: %.0fms  总计: %.0fms\n",
            (tDx11Start - tWin32Start) * 1000, (tDx11End - tDx11Start) * 1000,
            (tPluginStart - tBackendEnd) * 1000,
-           (tPluginEnd - tPluginStart) * 1000, (tLoadEnd - tLoadStart) * 1000,
-           (tLoadEnd - tStart) * 1000);
+           (tPluginEnd - tPluginStart) * 1000,
+           (tTotalEnd - tLoadStart) * 1000,
+           (tTotalEnd - tStart) * 1000);
 
   if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty() &&
       !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic) {
