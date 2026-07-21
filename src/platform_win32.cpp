@@ -269,15 +269,27 @@ void updateWindowHitRegion() {
         }
     }
 
-    // SetWindowRgn: 设置窗口命中区域, 区域外鼠标穿透到桌面
-    // 测试: 始终用精确region, 验证SetWindowRgn是否真的裁剪DComp渲染
-    SetWindowRgn(g_hwnd, rgn, FALSE);
-
     // s_interactiveRgn 保存精确交互区域(供fccIsPointInteractive使用)
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
     s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
-    // SetWindowRgn接管rgn所有权, 不需要DeleteObject(rgn)
+
+    // SetWindowRgn: 全屏粒子时用全屏region(粒子可见), 否则用精确region(穿透)
+    bool particleFullScreen = particles::g_particleDemo &&
+        particles::g_particleDemo->isActive() &&
+        !particles::g_particleDemo->isImageAreaScope();
+    
+    if (particleFullScreen) {
+        // 全屏粒子: 全屏region让粒子全屏渲染
+        // 鼠标穿透由input_handler的fccIsPointInteractive判断(区域外忽略事件)
+        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+        SetWindowRgn(g_hwnd, fullRgn, FALSE);
+        DeleteObject(rgn);
+    } else {
+        // 非粒子或ImageArea: 精确region, 鼠标穿透
+        SetWindowRgn(g_hwnd, rgn, FALSE);
+        // SetWindowRgn接管rgn所有权
+    }
 }
 
 // ============================================================================
