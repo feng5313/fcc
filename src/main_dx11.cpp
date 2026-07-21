@@ -886,14 +886,33 @@ int main(int argc, char **argv) {
       }
 
       // 布料物理更新 — 固定步长累加器(不受显示帧率影响)
+      // 自适应步数: 根据上一帧总耗时动态限制物理步数
+      // GPU管线饱和时(D3D11命令队列满→任何D3D11调用内部同步阻塞CPU)
+      // 主动减少GPU负载，打破"帧慢→物理积压→GPU更忙→帧更慢"死亡螺旋
       {
         double _tPhysStart = platformGetTime();
         float frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime
                                                                : curTime));
         s_lastFrameTime = curTime;
-        if (frameDt > 0 && frameDt < 0.25f) { // 限制最大步长防止卡顿后爆炸
+
+        // 自适应: 用上一帧总耗时(含Present阻塞)判断GPU是否积压
+        // 阈值设计(物理90Hz, dt=11ms):
+        //   <33ms(30fps+): 全速3步  — GPU跟得上
+        //   33~66ms(15~30fps): 2步  — GPU开始积压，减载
+        //   66~150ms: 1步          — GPU严重积压，最小负载
+        //   >150ms: 0步(跳过)       — GPU饱和，让GPU追赶
+        if (s_prevFrameTotal > 0.150)
+          s_physStepsThisFrame = 0;
+        else if (s_prevFrameTotal > 0.066)
+          s_physStepsThisFrame = 1;
+        else if (s_prevFrameTotal > 0.033)
+          s_physStepsThisFrame = 2;
+        else
+          s_physStepsThisFrame = 3;
+
+        if (frameDt > 0 && frameDt < 0.25f) {
           s_physicsAccumulator += frameDt;
-          int maxPhysicsSteps = 3;
+          int maxPhysicsSteps = s_physStepsThisFrame;
           while (s_physicsAccumulator >= physicsFixedDt && maxPhysicsSteps-- > 0) {
             plugins().physicsPreUpdate(curTime, (float)physicsFixedDt);
             if (!plugins().customPhysicsStep(curTime, (float)physicsFixedDt)) {
@@ -1025,15 +1044,16 @@ int main(int argc, char **argv) {
           g_viewer.shouldExit = true;
       }
 
-      // 帧时序诊断: 帧耗时>100ms时输出各阶段耗时
+      // 帧时序诊断 + 记录本帧总耗时供下一帧自适应使用
       {
         double frameEnd = platformGetTime();
-        double frameMs = (frameEnd - frameStart) * 1000.0;
+        s_prevFrameTotal = frameEnd - frameStart;
+        double frameMs = s_prevFrameTotal * 1000.0;
         if (frameMs > 100.0) {
           s_slowFrameCount++;
-          dbgPrint("[帧时序] SLOW %.0fms (plug=%.1f phys=%.1f 3d=%.1f pres=%.1f) #%d\n",
+          dbgPrint("[帧时序] SLOW %.0fms (plug=%.1f phys=%.1f 3d=%.1f pres=%.1f steps=%d) #%d\n",
                    frameMs, tPlugin * 1000.0, tPhysics * 1000.0,
-                   t3D * 1000.0, tPresent * 1000.0, s_slowFrameCount);
+                   t3D * 1000.0, tPresent * 1000.0, s_physStepsThisFrame, s_slowFrameCount);
         }
       }
 
