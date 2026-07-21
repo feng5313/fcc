@@ -527,7 +527,10 @@ void ParticleSystem::uploadEmitterData() {
         g.posShape[3] = (float)em.shape;
         g.sizeDir[0] = em.sizeX; g.sizeDir[1] = em.sizeY; g.sizeDir[2] = em.sizeZ;
         g.typeParams[0] = (float)em.type;
-        g.typeParams[1] = (float)(em.textureIndex >= 0 ? em.textureIndex : tp.textureIndex);
+        // textureIndex: emitter中存储的是相对变体索引(0=第一种, 1=第二种...)
+        // tp.textureIndex是该类型的atlas基地址(如TEX_PETAL_BASE=11)
+        // 绝对槽位 = 基地址 + 相对索引
+        g.typeParams[1] = (float)(em.textureIndex >= 0 ? tp.textureIndex + em.textureIndex : tp.textureIndex);
         // 每种类型的默认颜色 (hue/lightness)
         float defHue = 90.0f, defLit = 0.5f;
         switch (em.type) {
