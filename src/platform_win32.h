@@ -44,11 +44,7 @@ void cleanupPlatformWin32();
 /// 设置/取消驻留模式
 void setResidentMode(bool enabled);
 
-/// 更新窗口交互区域 (图片+面板), 区域外鼠标通过WM_NCHITTEST透传到桌面
-/// 粒子全屏模式下不使用SetWindowRgn(避免裁剪DComp渲染), 改用WM_NCHITTEST
+/// 更新窗口命中区域为图片矩形+信息栏+面板（区域外鼠标穿透到桌面）
 void updateWindowHitRegion();
-
-/// 获取当前交互区域 (供main_dx11 WndProc的WM_NCHITTEST使用)
-HRGN getInteractiveRgn();
 
 #endif // _WIN32

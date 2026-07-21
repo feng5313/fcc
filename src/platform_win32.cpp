@@ -139,95 +139,67 @@ void killMusicInstances() {
 }
 
 // ============================================================================
-// 鼠标穿透：SetWindowRgn (系统级命中区域) + WM_NCHITTEST (per-event回退)
-//
-// 对于 WS_EX_NOREDIRECTIONBITMAP 窗口, SetWindowRgn 只控制命中测试区域
-// DComp visual tree 在区域外继续渲染(若为true)
-//
-// 策略:
-//   1. SetWindowRgn 设置交互区域(图片+UI面板) → 系统自动将区域外鼠标透传到桌面
-//   2. WM_NCHITTEST 作为 per-event 回退 (forceClient时强制HTCLIENT)
-//   3. 永不使用 WS_EX_TRANSPARENT (会导致窗口对鼠标完全不可见, 连WM_NCHITTEST都不调用)
+// 鼠标穿透：通过 SetWindowRgn 设置窗口命中区域
+// 区域内 = 窗口接收鼠标事件, 区域外 = 鼠标穿透到桌面
+// 对于 WS_EX_NOREDIRECTIONBITMAP 窗口，DComp渲染不受region影响
 // ============================================================================
-static WNDPROC g_origWndProc = nullptr;
-static HRGN s_interactiveRgn = nullptr;
-
-HRGN getInteractiveRgn() { return s_interactiveRgn; }
-
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
-    if (enabled) SetPropW(g_hwnd, L"fcc_resident", (HANDLE)1);
-    else RemovePropW(g_hwnd, L"fcc_resident");
+    if (enabled) {
+        SetPropW(g_hwnd, L"fcc_resident", (HANDLE)1);
+        dbgPrint("[驻留] 已启用\n");
+    } else {
+        RemovePropW(g_hwnd, L"fcc_resident");
+        dbgPrint("[驻留] 已禁用\n");
+    }
 }
+
 void updateMousePassthrough(bool mouseOnImage) {
-    // 已由 updateWindowHitRegion 中的 SetWindowRgn 替代
+    // 不再使用 — 由 updateWindowHitRegion 替代
 }
 
-// 鼠标位置缓存 (由 WM_MOUSEMOVE 更新, 供 updateWindowHitRegion 使用)
-static POINT s_lastMouseMove = {0, 0};
-static bool s_hasMousePos = false;
-
-static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    // WM_NCHITTEST: 在 g_origWndProc(含ImGui handler)之前处理, 确保鼠标穿透正确
-    // 非交互区域返回HTTRANSPARENT → 系统将鼠标事件直接传递给下层窗口(桌面)
-    if (msg == WM_NCHITTEST) {
-        // 强制HTCLIENT: 菜单/拖拽/设置窗口/物理参数窗口打开时
-        bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
-                           isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
-        if (forceClient)
-            return HTCLIENT;
-        
-        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-        ScreenToClient(hwnd, &pt);
-        bool inRegion = s_interactiveRgn && PtInRegion(s_interactiveRgn, pt.x, pt.y);
-        
-        if (inRegion)
-            return HTCLIENT;
-        return HTTRANSPARENT;
-    }
-
-    if (msg == WM_MOUSEMOVE) {
-        s_lastMouseMove = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-        s_hasMousePos = true;
-    }
-    // 所有非WM_NCHITTEST消息转发给g_origWndProc(main_dx11.cpp的WndProc),
-    // 该WndProc已包含ImGui_ImplWin32_WndProcHandler + WM_CLOSE/WM_DESTROY处理
-    return g_origWndProc ? CallWindowProc(g_origWndProc, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
-}
-
+// 更新窗口命中区域为图片矩形+阴影+面板，区域外鼠标穿透到桌面
 void updateWindowHitRegion() {
-    if (!g_hwnd) return;
+    if (!g_hwnd || !g_viewer.dimsLoaded) return;
 
-    // 构建交互区域 (图片 + UI面板)
-    HRGN rgn = CreateRectRgn(0, 0, 0, 0); // 从空区域开始, 后续CombineRgn累加
-
-    if (g_viewer.dimsLoaded) {
-        // 图片区域
-        float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
-        float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
-        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
-        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-        float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
-        float rad = g_viewer.rotation * 3.14159265f / 180.0f;
-        float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
-        float bbHalfW = halfW * c + halfH * s;
-        float bbHalfH = halfW * s + halfH * c;
-        int x1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
-        int y1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
-        int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
-        int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
-        if (x2 > x1 && y2 > y1) {
-            HRGN imgRgn = CreateRectRgn(x1, y1, x2, y2);
-            CombineRgn(rgn, rgn, imgRgn, RGN_OR);
-            DeleteObject(imgRgn);
-        }
+    // 右键菜单打开时：命中区域 = 全屏
+    if (isContextMenuOpen()) {
+        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+        SetWindowRgn(g_hwnd, fullRgn, FALSE);
+        return;
     }
-    // 信息栏
+
+    // 拖拽中：命中区域 = 全屏（防止鼠标移出小图片时穿透桌面导致拖拽中断）
+    if (g_viewer.isDragging) {
+        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+        SetWindowRgn(g_hwnd, fullRgn, FALSE);
+        return;
+    }
+
+    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+    float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+    float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+    // 阴影扩展
+    float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+    float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
+    float bbHalfW = halfW * c + halfH * s;
+    float bbHalfH = halfW * s + halfH * c;
+    int x1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
+    int y1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
+    int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
+    int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
+    if (x2 <= x1 || y2 <= y1) return;
+    HRGN rgn = CreateRectRgn(x1, y1, x2, y2);
+
+    // 信息栏可见时，合并顶部条带
     if (g_viewer.infoBarVisible) {
         HRGN bar = CreateRectRgn(0, 0, (int)g_viewer.screenW, 40);
         CombineRgn(rgn, rgn, bar, RGN_OR);
         DeleteObject(bar);
     }
+
     // 视频面板触发区域
     {
         bool isVideoMedia = (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic);
@@ -260,6 +232,7 @@ void updateWindowHitRegion() {
             }
         }
     }
+
     // 设置窗口
     if (isSettingsOpen()) {
         float winLeft, winTop, winRight, winBottom;
@@ -286,6 +259,7 @@ void updateWindowHitRegion() {
             CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
         }
     }
+
     // 粒子面板
     if (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen()) {
         float pl, pt, pr, pb;
@@ -293,34 +267,11 @@ void updateWindowHitRegion() {
         if (particles::g_particleDemo->isPanelRectValid() && pr > pl && pb > pt) {
             HRGN pr2 = CreateRectRgn((int)pl, (int)pt, (int)pr, (int)pb);
             CombineRgn(rgn, rgn, pr2, RGN_OR); DeleteObject(pr2);
-        } else {
-            // 首帧: panelRectValid_还是false(renderUI尚未执行)
-            // 使用面板预估尺寸(340×600), 不覆盖大片屏幕
-            float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
-            float realSH = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
-            HRGN pr2 = CreateRectRgn((int)(realSW - 360), (int)(realSH - 660),
-                                     (int)(realSW - 20), (int)(realSH - 60));
-            CombineRgn(rgn, rgn, pr2, RGN_OR); DeleteObject(pr2);
         }
     }
 
-    // === 鼠标透传: 纯 WM_NCHITTEST 机制 ===
-    // WM_NCHITTEST: per-event 精确判断, 区域内HTCLIENT / 区域外HTTRANSPARENT
-    // WS_EX_NOREDIRECTIONBITMAP + WM_NCHITTEST HTTRANSPARENT → 系统将事件传给下层窗口(桌面)
-    // 永不使用 WS_EX_TRANSPARENT (会导致窗口对鼠标完全不可见, 连WM_NCHITTEST都不调用)
-    // 永不使用 SetWindowRgn (会裁剪 DComp 渲染)
-    if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
-    s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
-    CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
-    DeleteObject(rgn);
-
-    // 确保 WS_EX_TRANSPARENT 始终未设置
-    {
-        LONG_PTR exStyle = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
-        if (exStyle & WS_EX_TRANSPARENT) {
-            SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
-        }
-    }
+    SetWindowRgn(g_hwnd, rgn, FALSE);
+    // SetWindowRgn takes ownership, 不需要DeleteObject(rgn)
 }
 
 
@@ -377,9 +328,6 @@ HWND createLayeredWindow(int width, int height) {
 
     if (!g_hwnd) {
         dbgPrint("创建分层窗口失败: 错误 %lu\n", GetLastError());
-    } else {
-        // 子类化窗口过程: 安装自定义WM_NCHITTEST处理器
-        g_origWndProc = (WNDPROC)SetWindowLongPtr(g_hwnd, GWLP_WNDPROC, (LONG_PTR)fccWndProc);
     }
     return g_hwnd;
 }

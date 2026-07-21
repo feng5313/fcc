@@ -109,26 +109,6 @@ double platformGetTime() {
 // Win32 消息处理
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
                               LPARAM lParam) {
-  // WM_NCHITTEST: 在 ImGui 之前处理, 确保鼠标穿透正确
-  if (msg == WM_NCHITTEST) {
-    extern HRGN getInteractiveRgn();
-    extern bool isContextMenuOpen();
-    extern bool isSettingsOpen();
-    extern bool isPhysicsParamsOpen();
-    extern bool isCurvePhysicsOpen();
-    // 菜单/拖拽/设置窗口打开时: 全部区域接收事件
-    bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
-                       isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
-    if (forceClient) return HTCLIENT;
-    HRGN rgn = getInteractiveRgn();
-    if (rgn) {
-      POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-      ScreenToClient(hWnd, &pt);
-      if (PtInRegion(rgn, pt.x, pt.y))
-        return HTCLIENT;
-    }
-    return HTTRANSPARENT;
-  }
   if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
     return true;
   switch (msg) {
