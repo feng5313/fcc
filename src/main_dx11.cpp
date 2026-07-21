@@ -880,7 +880,10 @@ int main(int argc, char **argv) {
         s_lastFrameTime = curTime;
         if (frameDt > 0 && frameDt < 0.25f) { // 限制最大步长防止卡顿后爆炸
           s_physicsAccumulator += frameDt;
-          while (s_physicsAccumulator >= physicsFixedDt) {
+          // 封顶: 每帧最多3步物理迭代，防止GPU繁忙→帧时间长→更多物理步→更忙 的死亡螺旋
+          // 超额的累加器直接丢弃（物理的时间精度损失远小于卡住的危害）
+          int maxPhysicsSteps = 3;
+          while (s_physicsAccumulator >= physicsFixedDt && maxPhysicsSteps-- > 0) {
             // v4: Physics plugin pre-update hook
             plugins().physicsPreUpdate(curTime, (float)physicsFixedDt);
             // v4: Allow plugin to completely replace physics step
@@ -891,6 +894,9 @@ int main(int argc, char **argv) {
             plugins().physicsPostUpdate(curTime, (float)physicsFixedDt);
             s_physicsAccumulator -= physicsFixedDt;
           }
+          // 丢弃超额累加器（防止累积到下一帧造成更多步骤）
+          if (s_physicsAccumulator > physicsFixedDt * 3)
+            s_physicsAccumulator = 0;
         }
         // 热重载后更新固定步长
         physicsFixedDt = 1.0 / g_config.physicsFps;

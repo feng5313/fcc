@@ -303,7 +303,10 @@ bool renderVideoControlPanel() {
     if(s_loopMode==2){
         double dur=media::duration();
         double pos=media::position();
-        bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1 && !media::isPaused());
+        bool eof = media::eofReached();
+        // 位置检测不要求 !isPaused：keep-open 会在末尾自动暂停，
+        // 此时 isPaused=true，如果加 !isPaused 条件则永远检测不到末尾
+        bool atEnd = eof || (dur>0 && pos>=dur-0.1);
         if(atEnd && (v.currentTime - s_lastSkipTime) > 0.5){
             s_lastSkipTime = v.currentTime;
             dbgPrint("[面板] 列表循环：视频结束(eof=%d)，跳到下一个视频\n", (int)media::eofReached());
@@ -315,15 +318,26 @@ bool renderVideoControlPanel() {
             // 找下一个视频文件（跳过图片）
             int n=(int)v.images.size();
             int curIdx=v.images.currentIndex();
+            int nextVideoIdx = -1;
             for(int i=1;i<=n;i++){
                 int ni=((curIdx+i)%n+n)%n;
                 if(ImageList::isVideoFile(v.images.entry(ni).path)){
+                    nextVideoIdx = ni;
+                    break;
+                }
+            }
+            if(nextVideoIdx >= 0){
+                if(nextVideoIdx == curIdx){
+                    // 列表中只有当前一个视频：seek 到开头重新播放
+                    media::seek(0.0);
+                    media::setPaused(false);
+                    dbgPrint("[面板] 列表循环：只有一个视频，seek到开头\n");
+                } else {
                     // 列表循环：清除目标文件的保存位置，从头播放
-                    std::string targetPath = v.images.entry(ni).path.string();
+                    std::string targetPath = v.images.entry(nextVideoIdx).path.string();
                     v.videoPositions.erase(targetPath);
                     v.videoPaused.erase(targetPath);
-                    showImage(ni);
-                    break;
+                    showImage(nextVideoIdx);
                 }
             }
         }
@@ -332,7 +346,7 @@ bool renderVideoControlPanel() {
     if(s_loopMode==0){
         double dur=media::duration();
         double pos=media::position();
-        bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1 && !media::isPaused());
+        bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1);
         if(atEnd){
             media::setPaused(true);
         }
