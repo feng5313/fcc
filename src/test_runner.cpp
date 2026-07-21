@@ -946,6 +946,67 @@ static TestResult test_RenderToPixelsVisible() {
 }
 
 // ============================================================================
+// T20: 花瓣纹理索引正确性 — Petal textureIndex=0应映射到atlas槽位11(TEX_PETAL_BASE)
+// 问题: "花瓣纸片实际显示的是树叶" — textureIndex被当作绝对槽位而非相对索引
+// 修复: 绝对槽位 = tp.textureIndex(base) + em.textureIndex(relative)
+// 验证: Petal texIdx=0 → 粒子texIdx应为11, Paper texIdx=0 → 应为33
+// ============================================================================
+static TestResult test_PetalTextureMapping() {
+    auto* sys = particles::g_particleSystem;
+    sys->setScreenSize(512, 512);
+    sys->clearEmitters();
+    sys->killAllParticles();
+
+    particles::Environment& env = sys->getEnvironment();
+    env.windBaseX = 0; env.windBaseY = 0; env.windBaseZ = 0;
+    env.windTurbulence = 0; env.groundY = -9999; env.groundBounce = 0;
+    env.boundMinX = -99999; env.boundMaxX = 99999;
+    env.boundMinY = -99999; env.boundMaxY = 99999;
+    env.boundMinZ = -99999; env.boundMaxZ = 99999;
+    env.time = 0; env.viewDeltaX = 0; env.viewDeltaY = 0;
+
+    // Petal type=1, textureIndex=0 (first petal variant = Rose)
+    particles::EmitterConfig e;
+    e.type = particles::ParticleType::Petal;
+    e.shape = particles::EmitterShape::Point;
+    e.posX = 0; e.posY = 100; e.posZ = 0;
+    e.emitRate = 120.0f; e.maxParticles = 5;
+    e.textureIndex = 0; // relative: first petal
+    e.dirY = -1.0f;
+    sys->addEmitter(e);
+    sys->update(1.0f/60.0f);
+    sys->clearEmitters();
+
+    float pd[20] = {};
+    int idx = readParticle(pd);
+    if (idx < 0) return {"T20_PetalTexMapping", false, "粒子未发射"};
+
+    float petalTexIdx = pd[17]; // particleData[17] = texIdx (absolute atlas slot)
+    // TEX_PETAL_BASE = 11, so textureIndex=0 → absolute slot 11
+    bool petalOk = std::abs(petalTexIdx - 11.0f) < 0.5f;
+
+    // Also test Paper: type=3, textureIndex=0 → should be slot 33
+    sys->killAllParticles();
+    e.type = particles::ParticleType::Paper;
+    e.textureIndex = 0;
+    sys->addEmitter(e);
+    sys->update(1.0f/60.0f);
+    sys->clearEmitters();
+    sys->update(1.0f/60.0f);
+
+    float pd2[20] = {};
+    idx = readParticle(pd2);
+    float paperTexIdx = (idx >= 0) ? pd2[17] : -1;
+    bool paperOk = std::abs(paperTexIdx - 33.0f) < 0.5f;
+
+    char buf[256];
+    snprintf(buf, sizeof(buf),
+        "Petal texIdx=0 → 绝对槽位=%.0f (期望11), Paper texIdx=0 → 绝对槽位=%.0f (期望33)",
+        petalTexIdx, paperTexIdx);
+    return {"T20_PetalTexMapping", petalOk && paperOk, buf};
+}
+
+// ============================================================================
 // Main test runner
 // ============================================================================
 static int s_phase = 0;
@@ -993,6 +1054,7 @@ void runAutoTest(double curTime) {
     results.push_back(test_GinkgoFanShape());
     results.push_back(test_RainBillboard());
     results.push_back(test_RenderToPixelsVisible());
+    results.push_back(test_PetalTextureMapping());
 
     int passCount = 0, failCount = 0;
     for (auto& r : results) {
