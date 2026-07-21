@@ -295,10 +295,11 @@ void updateWindowHitRegion() {
             CombineRgn(rgn, rgn, pr2, RGN_OR); DeleteObject(pr2);
         } else {
             // 首帧: panelRectValid_还是false(renderUI尚未执行)
-            // 使用合理的默认面板区域(不覆盖全屏)
+            // 使用面板预估尺寸(340×600), 不覆盖大片屏幕
             float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
-            HRGN pr2 = CreateRectRgn((int)(realSW - 380), 50,
-                                     (int)realSW, (int)(realSW > 0 ? g_viewer.screenH * 0.9f : 1000));
+            float realSH = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
+            HRGN pr2 = CreateRectRgn((int)(realSW - 360), (int)(realSH - 660),
+                                     (int)(realSW - 20), (int)(realSH - 60));
             CombineRgn(rgn, rgn, pr2, RGN_OR); DeleteObject(pr2);
         }
     }
