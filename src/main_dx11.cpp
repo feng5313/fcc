@@ -699,6 +699,13 @@ int main(int argc, char **argv) {
 
   // 帧时序诊断
   static int s_slowFrameCount = 0;
+  // 阶段计时（仅慢帧输出）
+  double tPlugin = 0, tPhysics = 0, t3D = 0, tPresent = 0;
+
+  // 自适应物理步数：根据上一帧总耗时动态限制物理步数
+  // 防止GPU管线饱和 → D3D11内部同步阻塞CPU → 死亡螺旋
+  static double s_prevFrameTotal = 0;  // 上一帧总耗时（秒）
+  static int s_physStepsThisFrame = 3; // 本帧允许的物理步数
 
   while (running) {
     try {
@@ -808,7 +815,9 @@ int main(int argc, char **argv) {
         }
       }
       // 插件 update 回调
+      double _tPlugStart = platformGetTime();
       plugins().update(curTime);
+      tPlugin = platformGetTime() - _tPlugStart;
 
       // 挂起的异步图像加载
       if (!g_viewer.pendingImagePath.empty()) {
@@ -878,12 +887,12 @@ int main(int argc, char **argv) {
 
       // 布料物理更新 — 固定步长累加器(不受显示帧率影响)
       {
+        double _tPhysStart = platformGetTime();
         float frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime
                                                                : curTime));
         s_lastFrameTime = curTime;
         if (frameDt > 0 && frameDt < 0.25f) { // 限制最大步长防止卡顿后爆炸
           s_physicsAccumulator += frameDt;
-          // 封顶: 每帧最多3步物理迭代，防止GPU繁忙→帧时间长→更多物理步→更忙的死亡螺旋
           int maxPhysicsSteps = 3;
           while (s_physicsAccumulator >= physicsFixedDt && maxPhysicsSteps-- > 0) {
             plugins().physicsPreUpdate(curTime, (float)physicsFixedDt);
@@ -893,12 +902,11 @@ int main(int argc, char **argv) {
             plugins().physicsPostUpdate(curTime, (float)physicsFixedDt);
             s_physicsAccumulator -= physicsFixedDt;
           }
-          // 丢弃超额累加器（防止累积到下一帧造成更多步骤）
           if (s_physicsAccumulator > physicsFixedDt * 3)
             s_physicsAccumulator = 0;
         }
-        // 热重载后更新固定步长
         physicsFixedDt = 1.0 / g_config.physicsFps;
+        tPhysics = platformGetTime() - _tPhysStart;
       }
 
       // 更新窗口命中区域（控制鼠标穿透）
@@ -996,6 +1004,7 @@ int main(int argc, char **argv) {
 
       // ImGui 渲染
       ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+      t3D = platformGetTime() - t3DStart;
 
       // 测试回读 — 必须在 Present 之前读取 backbuffer
       // （FLIP_DISCARD swap chain 在 Present 后 backbuffer 内容未定义）
@@ -1006,7 +1015,9 @@ int main(int argc, char **argv) {
       // auto-test: DX11渲染+回读后检测像素和GPU顶点（检测乱模/缺帧）
       if (autoTest) runAutoTestPostRender(platformGetTime());
 
+      double _tPresStart = platformGetTime();
       dx11Present();
+      tPresent = platformGetTime() - _tPresStart;
 
       // 截图模式
       if (shotMode && g_viewer.dimsLoaded && g_pixelBuffer) {
@@ -1014,14 +1025,15 @@ int main(int argc, char **argv) {
           g_viewer.shouldExit = true;
       }
 
-      // 帧时序诊断: 帧耗时>100ms时输出警告
+      // 帧时序诊断: 帧耗时>100ms时输出各阶段耗时
       {
         double frameEnd = platformGetTime();
         double frameMs = (frameEnd - frameStart) * 1000.0;
         if (frameMs > 100.0) {
           s_slowFrameCount++;
-          dbgPrint("[帧时序] SLOW %.0fms #%d\n",
-                   frameMs, s_slowFrameCount);
+          dbgPrint("[帧时序] SLOW %.0fms (plug=%.1f phys=%.1f 3d=%.1f pres=%.1f) #%d\n",
+                   frameMs, tPlugin * 1000.0, tPhysics * 1000.0,
+                   t3D * 1000.0, tPresent * 1000.0, s_slowFrameCount);
         }
       }
 

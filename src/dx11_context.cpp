@@ -125,7 +125,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
     scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     scd.SampleDesc.Count = 1;
     scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    scd.BufferCount = 2;
+    scd.BufferCount = 4;  // FLIP_DISCARD: 有效帧延迟 = BufferCount-1 = 3
     scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;  // Win10+: 更好的VSync支持
     scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
 
@@ -133,15 +133,19 @@ bool dx11Init(HWND hwnd, int w, int h) {
         (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
     if (FAILED(hr)) { dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr); return false; }
 
-    // 设置最大帧延迟=2: 允许CPU提前提交1帧而不被GPU阻塞
-    // MaximumFrameLatency=1 在GPU管线饱和（大量CS dispatch）时会导致
-    // Present(0,0)阻塞CPU → 主循环无法处理消息 → 系统判定无响应
-    // VSync仍由 dx11WaitForVBlank() 控制，帧延迟仅增加1帧（~16ms不可感知）
+    // 设置最大帧延迟=3: BufferCount=4允许最多3帧在途
+    // FLIP_DISCARD交换链中，有效帧延迟 = min(SetMaximumFrameLatency, BufferCount-1)
+    // 之前BufferCount=2导致有效延迟=1 → Present每帧阻塞 → 10秒卡死
+    // 延迟=3意味着CPU可提前提交3帧，Present仅在3帧都在途时才阻塞
+    // 内存开销: 4K下4×33MB=132MB (可接受)
     IDXGIDevice1* dxgiDev1 = nullptr;
     if (SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dxgiDev1)) && dxgiDev1) {
-        dxgiDev1->SetMaximumFrameLatency(2);
+        dxgiDev1->SetMaximumFrameLatency(3);
+        // 验证设置是否生效
+        UINT actualLatency = 0;
+        dxgiDev1->GetMaximumFrameLatency(&actualLatency);
+        dbgPrint("[DX11] MaximumFrameLatency 设为3, 实际=%u (BufferCount=4)\n", actualLatency);
         dxgiDev1->Release();
-        dbgPrint("[DX11] MaximumFrameLatency=2\n");
     }
 
     // 4. DirectComposition
