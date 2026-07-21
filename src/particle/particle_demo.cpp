@@ -521,12 +521,19 @@ void ParticleDemo::updateAndRender(float dt) {
 
     g_particleSystem->update(dt);
 
-    // ImageArea模式: 用GL scissor裁剪渲染区域
+    // ImageArea模式: 用GL scissor裁剪渲染区域到图片范围
     if (scope_ == Scope::ImageArea) {
-        // scissor使用屏幕坐标（左下角原点），FBO渲染时Y是从下到上
+        // scissor在FBO上操作, 必须用FBO坐标(=screenW_×screenH_)
+        // getScopeRect返回全屏坐标(g_viewer.screenW×screenH), 需缩放
+        float sx = (float)screenW_ / (float)g_viewer.screenW;
+        float sy = (float)screenH_ / (float)g_viewer.screenH;
+        int scX = (int)(scopeL * sx);
+        int scW = (int)((scopeR - scopeL) * sx);
+        // Y翻转: 全屏坐标top-down → FBO坐标bottom-up
+        int scY = (int)((float)screenH_ - scopeB * sy);
+        int scH = (int)((scopeB - scopeT) * sy);
         glEnable(GL_SCISSOR_TEST);
-        glScissor((int)scopeL, (int)((float)screenH_ - scopeB),
-                  (int)(scopeR - scopeL), (int)(scopeB - scopeT));
+        glScissor(scX, scY, scW, scH);
     }
 
     if (g_particleTextures)

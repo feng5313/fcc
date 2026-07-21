@@ -106,6 +106,31 @@ double platformGetTime() {
   return (double)(now.QuadPart - start.QuadPart) / (double)freq.QuadPart;
 }
 
+// 检查屏幕坐标点是否在交互区域内
+static bool isPointInteractive(POINT screenPt) {
+    extern HRGN getInteractiveRgn();
+    HRGN rgn = getInteractiveRgn();
+    if (!rgn) return false;
+    POINT pt = screenPt;
+    ScreenToClient(g_hwnd, &pt);
+    return PtInRegion(rgn, pt.x, pt.y) != FALSE;
+}
+
+// 将鼠标消息转发给鼠标下方的窗口(桌面或其他窗口)
+static void forwardMouseMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+    // 通过WindowFromPoint获取鼠标下方的窗口(HTTRANSPARENT区域会跳过本窗口)
+    // 但因为我们是TOPMOST, 需要临时禁用后查找
+    HWND target = WindowFromPoint(pt);
+    if (target == hWnd) return; // 还是我们自己, 不转发
+    if (target) {
+        POINT clientPt = pt;
+        ScreenToClient(target, &clientPt);
+        LPARAM newLParam = MAKELPARAM(clientPt.x, clientPt.y);
+        PostMessage(target, msg, wParam, newLParam);
+    }
+}
+
 // Win32 消息处理
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
                               LPARAM lParam) {
@@ -127,6 +152,22 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
     }
     return HTTRANSPARENT;
   }
+
+  // 鼠标穿透: 鼠标在交互区域外时, 转发滚轮和点击事件给桌面
+  // WM_NCHITTEST HTTRANSPARENT已经让系统自动转发大部分鼠标消息,
+  // 但TOPMOST窗口的滚轮/点击有时不会被系统正确路由, 所以手动转发
+  if (msg == WM_MOUSEWHEEL || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+      msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_MBUTTONDOWN ||
+      msg == WM_MBUTTONUP) {
+    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) }; // 屏幕坐标
+    bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
+                       isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
+    if (!forceClient && !isPointInteractive(pt)) {
+      forwardMouseMessage(hWnd, msg, wParam, lParam);
+      return 0; // 吞掉消息, 不传给ImGui
+    }
+  }
+
   if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
     return true;
   switch (msg) {
