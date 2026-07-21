@@ -224,32 +224,22 @@ void showImage(int idx) {
         v.offsetY = 0;
         v.firstFit = false;
     } else if (v.displayMode == 1) {
-        // 全屏模式切换图片：按全屏（无margin）重新计算baseW/baseH
-        int nw = v.effNatW(), nh = v.effNatH();
-        if (nw > 0 && nh > 0) {
-          float maxW = v.screenW, maxH = v.screenH;
-          float ratio = std::min(maxW / nw, maxH / nh);
-          v.baseW = (float)nw * ratio;
-          v.baseH = (float)nh * ratio;
-          v.offsetX = (v.baseW >= v.screenW * 0.8f) ? 0 : v.savedOffsetX;
+        // 全屏模式切换图片：按旋转后尺寸算ratio，baseW/baseH保持未旋转
+        float fbw, fbh;
+        v.computeFullscreenSize(fbw, fbh);
+        if (fbw > 0) {
+          v.baseW = fbw; v.baseH = fbh;
+          float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
+          v.offsetX = (dispW >= v.screenW * 0.8f) ? 0 : v.savedOffsetX;
         }
         v.scale = 1.0f;
         v.targetScale = 1.0f;
         v.offsetY = 0;
     } else if (v.displayMode == 2) {
-        // 原始尺寸模式切换图片：按旋转后原始像素计算（超屏缩小）
-        int nw = v.effNatW(), nh = v.effNatH();
-        if (nw > 0 && nh > 0) {
-          v.baseW = (float)nw;
-          v.baseH = (float)nh;
-          float maxW = v.screenW * 0.95f;
-          float maxH = v.screenH * 0.82f;
-          if (v.baseW > maxW || v.baseH > maxH) {
-            float ratio = std::min(maxW / v.baseW, maxH / v.baseH);
-            v.baseW *= ratio;
-            v.baseH *= ratio;
-          }
-        }
+        // 原始尺寸模式切换图片：按旋转后尺寸算超屏缩放，baseW/baseH保持未旋转
+        float ow, oh;
+        v.computeOriginalSize(ow, oh, 0.82f);
+        if (ow > 0) { v.baseW = ow; v.baseH = oh; }
         v.scale = 1.0f;
         v.targetScale = 1.0f;
     }

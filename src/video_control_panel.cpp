@@ -266,11 +266,12 @@ static void toggleFS(){
         v.displayMode=1;
         v.savedScale=v.scale;v.savedOffsetX=v.offsetX;v.savedOffsetY=v.offsetY;
         v.scale=1.0f;v.offsetY=0;
-        int nw=v.effNatW(),nh=v.effNatH();
-        if(nw>0&&nh>0){
-            float r=std::min(v.screenW/nw,v.screenH/nh);
-            v.baseW=(float)nw*r;v.baseH=(float)nh*r;
-            v.offsetX=(v.baseW>=v.screenW*0.8f)?0:v.savedOffsetX;
+        float fbw,fbh;
+        v.computeFullscreenSize(fbw,fbh);
+        if(fbw>0){
+            v.baseW=fbw;v.baseH=fbh;
+            float dispW=(v.rotation%180==90)?fbh:fbw;
+            v.offsetX=(dispW>=v.screenW*0.8f)?0:v.savedOffsetX;
         }
     }else{
         v.displayMode=0;
