@@ -761,7 +761,6 @@ void renderContextMenu() {
         }
       }
       if (ImGui::MenuItem(_("切换全屏"), keybinds().shortcutForAction("toggle_fullscreen").c_str())) {
-        // 和双击切换全屏一样的逻辑
         v.videoFullscreen = !v.videoFullscreen;
         if (v.videoFullscreen) {
           v.displayMode = 1;
@@ -769,13 +768,13 @@ void renderContextMenu() {
           v.savedOffsetX = v.offsetX;
           v.savedOffsetY = v.offsetY;
           v.scale = 1.0f;
-          v.offsetX = 0;
           v.offsetY = 0;
-          if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-            float r = std::min(v.screenW / v.currentNaturalW,
-                               v.screenH / v.currentNaturalH);
-            v.baseW = (float)v.currentNaturalW * r;
-            v.baseH = (float)v.currentNaturalH * r;
+          float fbw, fbh;
+          v.computeFullscreenSize(fbw, fbh);
+          if (fbw > 0) {
+            v.baseW = fbw; v.baseH = fbh;
+            float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
+            v.offsetX = (dispW >= v.screenW * 0.8f) ? 0 : v.savedOffsetX;
           }
         } else {
           v.displayMode = 0;
@@ -794,17 +793,9 @@ void renderContextMenu() {
         v.displayMode = 2;
         v.scale = 1.0f;
         v.targetScale = 1.0f;
-        if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-          v.baseW = (float)v.currentNaturalW;
-          v.baseH = (float)v.currentNaturalH;
-          float maxW = v.screenW * 0.95f;
-          float maxH = v.screenH * 0.82f;
-          if (v.baseW > maxW || v.baseH > maxH) {
-            float r = std::min(maxW / v.baseW, maxH / v.baseH);
-            v.baseW *= r;
-            v.baseH *= r;
-          }
-        }
+        float ow, oh;
+        v.computeOriginalSize(ow, oh, 0.82f);
+        if (ow > 0) { v.baseW = ow; v.baseH = oh; }
         v.needsUpdate = true;
         ImGui::CloseCurrentPopup();
       }

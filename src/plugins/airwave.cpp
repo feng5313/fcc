@@ -424,6 +424,7 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     m_clothForceDecayY = 0;
     m_clothForceTargetX = 0;
     m_clothForceTargetY = 0;
+    m_readbackHasData = false; // Reset async readback state
 
     // 启动后台分段解码线程
     m_decodeThread = std::thread(&AirWaveSystem::decodeThreadFunc, this, path);
@@ -492,14 +493,17 @@ bool AirWaveSystem::initGPU() {
     hr = m_device->CreateUnorderedAccessView(m_resultBuffer, &uavDesc, &m_resultUAV);
     if (FAILED(hr)) return false;
 
-    // Staging buffer (CPU readback)
+    // Double-buffered staging (async readback: frame N copies, frame N+1 maps)
+    // This eliminates GPU-CPU synchronization stall that caused 10+ second hangs
     D3D11_BUFFER_DESC sbd = {};
     sbd.Usage = D3D11_USAGE_STAGING;
     sbd.ByteWidth = sizeof(float) * 4;
     sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     sbd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
     sbd.StructureByteStride = sizeof(float) * 4;
-    hr = m_device->CreateBuffer(&sbd, nullptr, &m_readbackBuffer);
+    hr = m_device->CreateBuffer(&sbd, nullptr, &m_readbackBuf[0]);
+    if (FAILED(hr)) return false;
+    hr = m_device->CreateBuffer(&sbd, nullptr, &m_readbackBuf[1]);
     if (FAILED(hr)) return false;
 
     m_gpuReady = true;
@@ -519,7 +523,8 @@ void AirWaveSystem::releaseGPU() {
     SAFE_RELEASE(m_pcmSRV);
     SAFE_RELEASE(m_resultBuffer);
     SAFE_RELEASE(m_resultUAV);
-    SAFE_RELEASE(m_readbackBuffer);
+    SAFE_RELEASE(m_readbackBuf[0]);
+    SAFE_RELEASE(m_readbackBuf[1]);
     #undef SAFE_RELEASE
 #endif
 }
@@ -645,17 +650,38 @@ void AirWaveSystem::runAnalysisShader(double playbackPos) {
     m_context->CSSetConstantBuffers(0, 1, nullCBs);
     m_context->CSSetShader(nullptr, nullptr, 0);
 
-    // Copy → staging → readback
-    m_context->CopyResource(m_readbackBuffer, m_resultBuffer);
-    D3D11_MAPPED_SUBRESOURCE mappedResult = {};
-    if (SUCCEEDED(m_context->Map(m_readbackBuffer, 0, D3D11_MAP_READ, 0, &mappedResult))) {
-        float* data = (float*)mappedResult.pData;
-        m_analysis.bassEnergy = data[0];
-        m_analysis.midEnergy = data[1];
-        m_analysis.trebleEnergy = data[2];
-        m_analysis.totalEnergy = data[3];
-        m_context->Unmap(m_readbackBuffer, 0);
+    // Async double-buffered readback: copy result to staging[slot],
+    // then map staging[slot^1] from the PREVIOUS frame with DO_NOT_WAIT.
+    // DO_NOT_WAIT is critical: when GPU pipeline is saturated (many CS
+    // dispatches + draw calls), Map(D3D11_MAP_READ) would block CPU
+    // until GPU queue drains → death spiral (10+ second freeze).
+    // DO_NOT_WAIT returns immediately; if GPU hasn't finished, we skip
+    // this frame's analysis and keep the previous results.
+    int readSlot = m_readbackSlot ^ 1;  // Read from the other slot (previous frame's copy)
+    m_readbackSlot = m_readbackSlot ^ 1; // Flip for next frame
+
+    // Issue async copy for THIS frame's result (non-blocking)
+    m_context->CopyResource(m_readbackBuf[m_readbackSlot], m_resultBuffer);
+
+    // Read PREVIOUS frame's result (if GPU has finished by now)
+    if (m_readbackHasData) {
+        D3D11_MAPPED_SUBRESOURCE mappedResult = {};
+        HRESULT hr = m_context->Map(m_readbackBuf[readSlot], 0,
+                                     D3D11_MAP_READ,
+                                     D3D11_MAP_FLAG_DO_NOT_WAIT,
+                                     &mappedResult);
+        if (SUCCEEDED(hr)) {
+            float* data = (float*)mappedResult.pData;
+            m_analysis.bassEnergy = data[0];
+            m_analysis.midEnergy = data[1];
+            m_analysis.trebleEnergy = data[2];
+            m_analysis.totalEnergy = data[3];
+            m_context->Unmap(m_readbackBuf[readSlot], 0);
+        }
+        // If hr == DXGI_ERROR_WAS_STILL_DRAWING: GPU hasn't finished the copy.
+        // Keep previous frame's analysis results — no stall, no death spiral.
     }
+    m_readbackHasData = true;
 #endif
 }
 

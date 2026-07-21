@@ -133,13 +133,15 @@ bool dx11Init(HWND hwnd, int w, int h) {
         (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
     if (FAILED(hr)) { dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr); return false; }
 
-    // 设置最大帧延迟=1: 让Present(1)的VSync真正阻塞到下一帧
-    // 不设置时DWM可能缓冲多帧导致VSync不生效
+    // 设置最大帧延迟=2: 允许CPU提前提交1帧而不被GPU阻塞
+    // MaximumFrameLatency=1 在GPU管线饱和（大量CS dispatch）时会导致
+    // Present(0,0)阻塞CPU → 主循环无法处理消息 → 系统判定无响应
+    // VSync仍由 dx11WaitForVBlank() 控制，帧延迟仅增加1帧（~16ms不可感知）
     IDXGIDevice1* dxgiDev1 = nullptr;
     if (SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dxgiDev1)) && dxgiDev1) {
-        dxgiDev1->SetMaximumFrameLatency(1);
+        dxgiDev1->SetMaximumFrameLatency(2);
         dxgiDev1->Release();
-        dbgPrint("[DX11] MaximumFrameLatency=1\n");
+        dbgPrint("[DX11] MaximumFrameLatency=2\n");
     }
 
     // 4. DirectComposition

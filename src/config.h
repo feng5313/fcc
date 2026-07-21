@@ -1,8 +1,8 @@
 #pragma once
 
-#include <string>
 #include <map>
 #include <set>
+#include <string>
 
 struct FccConfig {
   // 图像显示
@@ -34,11 +34,11 @@ struct FccConfig {
   float toastDuration = 3.0f;     // Toast 显示时长（秒）
 
   // 窗口
-  bool alwaysOnTop = false;     // 窗口始终置顶
-  bool vsync = false;           // 垂直同步（true=开, false=关）
-  bool showFps = false;         // 信息栏显示FPS
-  int maxFps = 60;              // 最大帧率（0或200=不限）
-  float cursorHideDelay = 10.0f; // 鼠标静止后自动隐藏延迟（秒，10.0=不隐藏）
+  bool alwaysOnTop = false;       // 窗口始终置顶
+  bool vsync = false;             // 垂直同步（true=开, false=关）
+  bool showFps = false;           // 信息栏显示FPS
+  int maxFps = 60;                // 最大帧率（0或200=不限）
+  float cursorHideDelay = 10.0f;  // 鼠标静止后自动隐藏延迟（秒，10.0=不隐藏）
   int settingsWindowWidth = 800;  // 设置窗口宽度（像素）
   int settingsWindowHeight = 800; // 设置窗口高度（像素）
 
@@ -50,26 +50,29 @@ struct FccConfig {
   float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
 
   // 物理
-  float gravityFactor = 0.05f;  // 重力系数: sbGravity * gravityFactor = 实际参与计算的重力
-  float forceFactor = 0.001f; // 力度系数: 力/冲量/阻尼参数 * forceFactor = 实际值
+  float gravityFactor =
+      0.05f; // 重力系数: sbGravity * gravityFactor = 实际参与计算的重力
+  float forceFactor =
+      0.001f;             // 力度系数: 力/冲量/阻尼参数 * forceFactor = 实际值
   float sbGravity = 9.8f; // 重力加速度(m/s²): 固定9.8
   int physicsFps = 90;    // 物理引擎固定迭代帧率(与显示帧率无关)
   float sbScale = 0.27f;  // 物理缩放: 1 NDC = 此值米
-  float sbMass = 16.0f; // 布料总质量(kg): 单质点质量 = |sbMass| / physDiv²
-                        // 负值=浮力效果(重力反转, 粒子向上飘浮)
-  float sbMinMass = 0.001f; // 弹簧固有质量(kg): 粒子质量最小值，防止零质量导致数值不稳定
+  float sbMass = 16.0f;   // 布料总质量(kg): 单质点质量 = |sbMass| / physDiv²
+                          // 负值=浮力效果(重力反转, 粒子向上飘浮)
+  float sbMinMass =
+      0.001f; // 弹簧固有质量(kg): 粒子质量最小值，防止零质量导致数值不稳定
   int sbMeshDivisions = 256;
   int meshDivisions = 512; // 渲染网格细分数(物理网格≤256由bilinear插值)
   int sbIterations = 4;    // PBD距离约束迭代
   float sbDamping =
-      160.0f; // 阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼, >1000=过阻尼)
-              // 实际zeta = sbDamping * forceFactor(0.001)
-              // 5=振荡, 160=果冻感, 300=较快恢复(1-2秒), 1000=临界(不振荡), 1600=重阻尼
-  float sbPokeStrength = 9.0f;     // 戳刺力度(m)
-  float sbStiffness = 0.66f;        // PBD约束刚度(0~1): 保持相邻间距
-  float sbSpringK = 16.0f;          // 位置弹簧刚度(N/m): rest=原图=重力平衡
-  float sbInitialImpulse = 0.0f;    // 初始冲量(米): prevY偏移, 模拟重力释放
-  float sbDragInfluence = 0.4f;     // 拖拽惯性(m/s²)
+      160.0f; // 阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼,
+              // >1000=过阻尼) 实际zeta = sbDamping * forceFactor(0.001) 5=振荡,
+              // 160=果冻感, 300=较快恢复(1-2秒), 1000=临界(不振荡), 1600=重阻尼
+  float sbPokeStrength = 9.0f;    // 戳刺力度(m)
+  float sbStiffness = 0.66f;      // PBD约束刚度(0~1): 保持相邻间距
+  float sbSpringK = 16.0f;        // 位置弹簧刚度(N/m): rest=原图=重力平衡
+  float sbInitialImpulse = 0.0f;  // 初始冲量(米): prevY偏移, 模拟重力释放
+  float sbDragInfluence = 0.4f;   // 拖拽惯性(m/s²)
   float sbNestingMassMult = 3.0f; // 嵌套曲线质量倍率: 每嵌套层内框质量乘以此值
   float sbDomeHeight = 0.02f; // 布料穹顶中心高度(米): 线框范围内布料凸出程度
 
@@ -85,10 +88,12 @@ struct FccConfig {
   int sbClothMeshDivisions = 64; // 全图布料物理网格细分数(64=64×64=4096质点)
   float sbClothMass = 10.0f; // 全图布料总质量(kg): 单质点质量 = sbClothMass /
                              // (sbClothMeshDivisions²)
-  float sbClothDamping = 500.0f;     // 全图布料阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
-               // 实际zeta = sbClothDamping * forceFactor(0.001)
-               // 5=振荡, 160=果冻感, 300=较快恢复(1-2秒), 500=快速恢复(0.3秒), 1000=临界(不振荡)
-  float sbClothSpringK = 15.0f;     // 全图布料弹簧刚度(N/m): 回弹力
+  float sbClothDamping =
+      500.0f; // 全图布料阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
+              // 实际zeta = sbClothDamping * forceFactor(0.001)
+              // 5=振荡, 160=果冻感, 300=较快恢复(1-2秒), 500=快速恢复(0.3秒),
+              // 1000=临界(不振荡)
+  float sbClothSpringK = 15.0f;      // 全图布料弹簧刚度(N/m): 回弹力
   float sbClothStiffness = 0.95f;    // 全图布料PBD约束刚度(0~1): 保持网格形状
   float sbClothDragInfluence = 3.0f; // 全图布料拖拽惯性: 拖动时内部质点滞后程度
   float sbClothInitialImpulse = 2.0f; // 全图布料初始冲量(米): 打开时轻微晃动
@@ -97,17 +102,17 @@ struct FccConfig {
   float sbClothRmbDragBreak = 0.0562f;    // 全图布料右键拖拽截断距离(米)
   float sbClothRmbDragRadius = 0.12f;     // 全图布料右键拖拽影响半径(米)
   float sbClothRmbDragStrength = 0.99f;   // 全图布料右键拖拽力度(0~1)
-  float sbClothRmbImpulse = 8.0f;       // 全图布料右键单击冲量(米)
+  float sbClothRmbImpulse = 8.0f;         // 全图布料右键单击冲量(米)
   float sbClothRmbImpulseRadius = 0.036f; // 全图布料右键单击影响半径(米)
   float sbMaxStretch = 1.16f; // 布料质点间最大拉伸倍率(相邻距离最多拉长此倍)
   float sbClothMaxStretch = 1.15f; // 全图布料质点间最大拉伸倍率
 
   // 右键交互
-  float sbRmbImpulse = 28.0f;     // 右键单击冲量(米): 中心最大位移
+  float sbRmbImpulse = 28.0f;        // 右键单击冲量(米): 中心最大位移
   float sbRmbImpulseRadius = 0.016f; // 右键单击影响半径(米)
-  float sbRmbDragBreak = 0.260f;    // 右键拖拽截断距离(米): 超过则释放
-  float sbRmbDragRadius = 0.03f;    // 右键拖拽影响半径(米)
-  float sbRmbDragStrength = 1.2f;   // 右键拖拽力度(0~1): 每步追上目标
+  float sbRmbDragBreak = 0.260f;     // 右键拖拽截断距离(米): 超过则释放
+  float sbRmbDragRadius = 0.03f;     // 右键拖拽影响半径(米)
+  float sbRmbDragStrength = 1.2f;    // 右键拖拽力度(0~1): 每步追上目标
   float rmbHoldDuration = 0.5f; // 右键长按判定时长(秒): 按住超过此值触发切换
 
   // 内嵌图片显示宽度（无参数启动时，fcc.jpg 的显示宽度，像素）
@@ -125,21 +130,22 @@ struct FccConfig {
   bool musicPanelAutoHide = false;
   bool musicInfoBar = true;   // 音乐模式显示信息栏（默认显示）
   int musicCoverWidth = 1280; // 音乐模式封面显示宽度（像素）
-  bool musicCoverForceNone = false; // 音乐封面"无"模式：切歌时始终使用内嵌fcc.jpg
+  bool musicCoverForceNone =
+      false; // 音乐封面"无"模式：切歌时始终使用内嵌fcc.jpg
 
   // UI字体设置（影响除歌词外的所有UI文本）
-  std::string uiFontName;         // 界面字体Family名称（空=默认字体）
-  int uiFontSize = 15;            // 界面字号（0=使用默认15px）
+  std::string uiFontName; // 界面字体Family名称（空=默认字体）
+  int uiFontSize = 15;    // 界面字号（0=使用默认15px）
 
   // 歌词显示设置
-  int  lyricsFontSize = 18;       // 歌词字号（像素）
-  std::string lyricsFontName;     // 歌词字体Family名称（空=默认字体）
-  int  lyricsColorR = 255;        // 歌词前景色 R (0-255)
-  int  lyricsColorG = 215;        // 歌词前景色 G
-  int  lyricsColorB = 0;          // 歌词前景色 B
-  int  lyricsShadowR = 0;         // 歌词阴影色 R
-  int  lyricsShadowG = 0;         // 歌词阴影色 G
-  int  lyricsShadowB = 0;         // 歌词阴影色 B
+  int lyricsFontSize = 18;    // 歌词字号（像素）
+  std::string lyricsFontName; // 歌词字体Family名称（空=默认字体）
+  int lyricsColorR = 255;     // 歌词前景色 R (0-255)
+  int lyricsColorG = 215;     // 歌词前景色 G
+  int lyricsColorB = 0;       // 歌词前景色 B
+  int lyricsShadowR = 0;      // 歌词阴影色 R
+  int lyricsShadowG = 0;      // 歌词阴影色 G
+  int lyricsShadowB = 0;      // 歌词阴影色 B
 
   // 视频/音乐音量（持久化到 fcc.json）
   int mediaVolume = 50;
@@ -168,8 +174,8 @@ struct FccConfig {
   bool windEnabled = true;      // 微风开关(默认开), 运行时按W键切换
   float windIntervalMin = 0.0f; // 微风随机间隔最小值(秒)
   float windIntervalMax = 0.1f; // 微风随机间隔最大值(秒)
-  float windForceMin = 0.0f; // 微风随机力最小值(牛顿)
-  float windForceMax = 0.1f; // 微风随机力最大值(牛顿)
+  float windForceMin = 0.0f;    // 微风随机力最小值(牛顿)
+  float windForceMax = 0.1f;    // 微风随机力最大值(牛顿)
   float windDuration = 0.3f;    // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
   float windDirection =
       0.0f; // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
@@ -178,19 +184,22 @@ struct FccConfig {
   float windFrequency = 0.8f; // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
 
   // 声浪 (AirWave) — 音乐实时音频驱动的柔体力系统 (mpv插件)
-  bool airwaveEnabled = true;        // 声浪开关(默认开)
-  bool airwavePanelOpen = false;     // 声浪面板开关(默认关, 运行时不持久化)
-  float airwaveBaseForce = 0.03f;    // 声浪基础力度(×forceFactor后为实际力基准)
-  float airwaveVolume = 1.0f;        // 整体声浪力度系数(乘到所有力度上)
-  float airwaveDuration = 0.16f;     // 声浪持续时间(秒): 力度从峰值衰减的时间常数
-  float airwaveWavelength = 0.4f;    // 声浪波纹波长(米): 正弦波空间周期
-  float airwaveFrequency = 2.0f;     // 声浪波纹频率(Hz): 波纹随时间移动的速度
-  float airwaveBeatMult = 50.0f;     // 律动倍率(基础力度×此值)
-  float airwaveBassMult = 100.0f;    // 重低音爆发力度倍率
-  float airwaveIdleMult = 1.0f;       // 全图气动: 有线框→0, 无线框→1 (运行时自动设置)
-  float airwaveDirection = 11.0f;    // 力度方向(事件力度): 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
-  float airwaveAeroDirection = 10.0f; // 气动方向(全图气动): 0=随机, >0=几点钟方向
-  float airwaveClothBoost = 10.0f;  // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响线框柔体)
+  bool airwaveEnabled = true;     // 声浪开关(默认开)
+  bool airwavePanelOpen = false;  // 声浪面板开关(默认关, 运行时不持久化)
+  float airwaveBaseForce = 0.03f; // 声浪基础力度(×forceFactor后为实际力基准)
+  float airwaveVolume = 1.0f;     // 整体声浪力度系数(乘到所有力度上)
+  float airwaveDuration = 0.16f;  // 声浪持续时间(秒): 力度从峰值衰减的时间常数
+  float airwaveWavelength = 0.4f; // 声浪波纹波长(米): 正弦波空间周期
+  float airwaveFrequency = 2.0f;  // 声浪波纹频率(Hz): 波纹随时间移动的速度
+  float airwaveBeatMult = 50.0f;  // 律动倍率(基础力度×此值)
+  float airwaveBassMult = 100.0f; // 重低音爆发力度倍率
+  float airwaveIdleMult = 1.0f; // 全图气动: 有线框→0, 无线框→1 (运行时自动设置)
+  float airwaveDirection =
+      11.0f; // 力度方向(事件力度): 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
+  float airwaveAeroDirection =
+      10.0f; // 气动方向(全图气动): 0=随机, >0=几点钟方向
+  float airwaveClothBoost =
+      10.0f; // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响线框柔体)
 
   // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
   bool debug = true;
@@ -211,7 +220,6 @@ struct FccConfig {
   bool autoAssociateVideos = false; // 启动时自动注册视频关联
   bool associateMusic = false;      // 音乐文件关联开关（即时生效，需MPV插件）
   bool autoAssociateMusic = false;  // 启动时自动注册音乐关联
-
 };
 
 extern FccConfig g_config;

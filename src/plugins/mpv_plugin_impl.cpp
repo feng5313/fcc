@@ -1224,6 +1224,9 @@ static void std_plugin_update(double curTime) {
 
                 constexpr float AIRWAVE_FIXED_DT = 1.0f / 60.0f;
                 s_airwaveAccumulator += frameDt;
+                // 封顶累加器：防止卡顿后级联（每次卡顿都积攒大量待执行步数）
+                if (s_airwaveAccumulator > AIRWAVE_FIXED_DT * 4)
+                    s_airwaveAccumulator = AIRWAVE_FIXED_DT * 2;
                 int maxSteps = 4; // 限制最大追赶步数, 防止卡顿后连续触发
                 while (s_airwaveAccumulator >= AIRWAVE_FIXED_DT && maxSteps-- > 0) {
                     s_airwaveAccumulator -= AIRWAVE_FIXED_DT;

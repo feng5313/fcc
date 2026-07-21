@@ -168,7 +168,9 @@ private:
     ID3D11ShaderResourceView* m_pcmSRV = nullptr;
     ID3D11Buffer* m_resultBuffer = nullptr;         // UAV output
     ID3D11UnorderedAccessView* m_resultUAV = nullptr;
-    ID3D11Buffer* m_readbackBuffer = nullptr;       // Staging buffer for CPU readback
+    ID3D11Buffer* m_readbackBuf[2] = {nullptr, nullptr}; // Double-buffered staging (async readback)
+    int m_readbackSlot = 0;                        // Current copy target slot
+    bool m_readbackHasData = false;                // At least one copy has been issued
     ID3D11Buffer* m_constBuffer = nullptr;          // Constants for compute shader
     ID3D11ComputeShader* m_analysisShader = nullptr;
 

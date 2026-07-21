@@ -164,6 +164,10 @@ std::atomic<bool> s_rebuildRunning{false}; // 后台线程正在执行
 std::atomic<bool> s_rebuildPending{false}; // 有新的rebuild请求
 std::mutex s_rebuildMutex;                 // 保护g_softbody在rebuild期间
 bool s_rebuildResultReady = false;         // 后台完成，等待主线程GPU上传
+// 修复D: 封面切换后连续清除deform buffer的帧计数器
+// needRebuild后异步rebuild需要数帧完成，期间deform buffer必须保持null
+// 防止旧的GPU物理输出（bufRender中残留上一封面的变形顶点）被VS读取导致乱模
+int s_deformClearCountdown = 0;           // >0: 保持deform buffer清除
 #endif
 } // namespace
 
@@ -418,6 +422,9 @@ bool checkSoftBodyRebuild() {
     // 阻止旧GPU数据被uploadToGPU/stepPhysics使用，
     // 直到新rebuild完成并上传正确数据。
     s_gpuUploaded = true;
+    // 修复D: 启动5帧倒计时，期间持续清除deform buffer
+    // 确保异步rebuild期间GPU bufRender（含旧封面变形数据）不被VS读取
+    s_deformClearCountdown = 5;
 #endif
 
     // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从全图布料→混合)
@@ -549,28 +556,30 @@ bool checkSoftBodyRebuild() {
 
 #ifdef FCC_USE_DX11
   // 主线程: 检查异步rebuild是否完成，完成则上传GPU
+  // 修复C: 当 needRebuild=true 时，竞态条件可能导致旧的rebuild线程
+  // 在 line 417 清除 s_rebuildResultReady 之后又将其设为 true。
+  // 此时处理旧结果是错误的（参数不匹配当前封面），必须丢弃。
   if (s_rebuildResultReady) {
-    std::lock_guard<std::mutex> lk(s_rebuildMutex);
-    s_rebuildResultReady = false;
-    // 如果rebuild期间又有新的变化需要重建，标记以在下一帧重做
-    // (s_rebuildPending由上面的rebuild逻辑设置)
-    if (s_rebuildPending.load(std::memory_order_acquire)) {
-      // 有pending请求：强制下一帧重新检测所有变化条件
-      // 通过重置s_lastTextureId使textureChanged再次为true
-      s_rebuildPending.store(false, std::memory_order_release);
-      s_lastTextureId = (ImTextureID)0; // 强制textureChanged
-      // 旧rebuild结果已过时(参数不匹配当前状态)：跳过上传，
-      // 保持s_gpuUploaded=true以阻止uploadToGPU()和stepPhysics()。
-      // deform buffer已在needRebuild段被清除，VBO已是平坦网格，
-      // 下一帧的新rebuild会用正确参数重建。
-      s_gpuUploaded = true;
+    if (needRebuild) {
+      // 旧rebuild线程竞态完成 — 结果已过时，丢弃
+      std::lock_guard<std::mutex> lk(s_rebuildMutex);
+      s_rebuildResultReady = false;
+      // 保持 s_gpuUploaded=true，阻止 uploadToGPU/stepPhysics 使用旧数据
     } else {
-      s_gpuUploaded = false;
-      // 上传初始平坦VBO
-      if (render::g_backend && g_mesh != render::INVALID_MESH &&
-          g_softbody.vertexCount > 0)
-        render::g_backend->updateMeshVertices(
-            g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+      std::lock_guard<std::mutex> lk(s_rebuildMutex);
+      s_rebuildResultReady = false;
+      if (s_rebuildPending.load(std::memory_order_acquire)) {
+        s_rebuildPending.store(false, std::memory_order_release);
+        s_lastTextureId = (ImTextureID)0;
+        s_gpuUploaded = true;
+      } else {
+        s_gpuUploaded = false;
+        // 上传初始平坦VBO
+        if (render::g_backend && g_mesh != render::INVALID_MESH &&
+            g_softbody.vertexCount > 0)
+          render::g_backend->updateMeshVertices(
+              g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+      }
     }
   }
   if (s_useGPU && g_softbody.active && !s_gpuUploaded) {
@@ -966,12 +975,23 @@ void updateSoftBody(float dt) {
         // 交互是一次性的, 步进后清除 (drag每帧重新设置)
         clearGPUInteraction();
 
-        // 绑定GPU输出缓冲到VS — 零CPU回读
-        int renderCount = s_meshDiv * s_meshDiv;
-        void *srv = sbgpu::getRenderSRV();
-        if (render::g_backend)
-          render::g_backend->setDeformBuffer(srv, renderCount);
-        s_gpuActive = true;
+        // 修复D: 封面切换后的倒计时期间，不绑定deform buffer
+        // 虽然stepPhysics执行了（更新GPU bufRender），但bufRender中的数据
+        // 可能是旧封面参数+新封面网格的混合产物（粒子刚上传，约束/穹顶可能不匹配）
+        // 倒计时确保deform buffer保持null → VS使用平坦VBO → 无乱模
+        if (s_deformClearCountdown > 0) {
+          s_deformClearCountdown--;
+          s_gpuActive = false;
+          if (render::g_backend)
+            render::g_backend->setDeformBuffer(nullptr, 0);
+        } else {
+          // 绑定GPU输出缓冲到VS — 零CPU回读
+          int renderCount = s_meshDiv * s_meshDiv;
+          void *srv = sbgpu::getRenderSRV();
+          if (render::g_backend)
+            render::g_backend->setDeformBuffer(srv, renderCount);
+          s_gpuActive = true;
+        }
       }
     }
 #endif

@@ -958,7 +958,6 @@ static void processKeyboard(double curTime) {
         v.needsUpdate = true;
       } else if (action == "toggle_fullscreen") {
         // 三态循环：当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
-        // 功能等同鼠标左键双击
         if (v.displayMode == 0) {
           // 当前尺寸 → 全屏：保存状态
           v.savedScale = v.scale;
@@ -966,31 +965,46 @@ static void processKeyboard(double curTime) {
           v.savedOffsetY = v.offsetY;
           v.scale = 1.0f;
           v.offsetY = 0;
-          if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-            float maxW = v.screenW, maxH = v.screenH;
-            float ratio =
-                std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
-            v.baseW = (float)v.currentNaturalW * ratio;
-            v.baseH = (float)v.currentNaturalH * ratio;
+          float fbw, fbh;
+          v.computeFullscreenSize(fbw, fbh);
+          if (fbw > 0) {
+            v.baseW = fbw; v.baseH = fbh;
+            // 全屏旋转后宽度接近屏幕宽度（≤20%差距）时居中
+            float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
+            if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
           }
           v.displayMode = 1;
           v.videoFullscreen = true;
         } else if (v.displayMode == 1) {
-          // 全屏 → 原始尺寸（超屏则等比缩小）
-          if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-            v.baseW = (float)v.currentNaturalW;
-            v.baseH = (float)v.currentNaturalH;
-            float maxW = v.screenW * 0.95f;
-            float maxH = v.screenH * 0.82f;
-            if (v.baseW > maxW || v.baseH > maxH) {
-              float ratio = std::min(maxW / v.baseW, maxH / v.baseH);
-              v.baseW *= ratio;
-              v.baseH *= ratio;
+          // 全屏 → 原始尺寸：如果当前尺寸已接近100%则跳过
+          float natW, natH;
+          v.computeOriginalSize(natW, natH, 0.82f);
+          if (natW > 0) {
+            // 5%跳过：当前baseW/baseH与100%尺寸差别<5%
+            float curDispW = (v.rotation % 180 == 90) ? v.baseH : v.baseW;
+            float curDispH = (v.rotation % 180 == 90) ? v.baseW : v.baseH;
+            float natDispW = (v.rotation % 180 == 90) ? natH : natW;
+            float natDispH = (v.rotation % 180 == 90) ? natW : natH;
+            if (curDispW > 0 && std::abs(curDispW - natDispW) / natDispW < 0.05f
+                && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
+              v.scale = v.savedScale;
+              v.offsetX = v.savedOffsetX;
+              v.offsetY = v.savedOffsetY;
+              v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+              v.displayMode = 0;
+              v.videoFullscreen = false;
+            } else {
+              v.baseW = natW; v.baseH = natH;
+              v.scale = 1.0f;
+              v.offsetX = v.savedOffsetX;
+              v.displayMode = 2;
+              v.videoFullscreen = false;
             }
+          } else {
+            v.scale = 1.0f;
+            v.displayMode = 2;
+            v.videoFullscreen = false;
           }
-          v.scale = 1.0f;
-          v.displayMode = 2;
-          v.videoFullscreen = false;
         } else {
           // 原始尺寸 → 当前尺寸：恢复保存的状态
           v.scale = v.savedScale;
@@ -2130,31 +2144,43 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
               v.savedOffsetY = v.offsetY;
               v.scale = 1.0f;
               v.offsetY = 0;
-              if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-                float maxW = v.screenW, maxH = v.screenH;
-                float ratio =
-                    std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
-                v.baseW = (float)v.currentNaturalW * ratio;
-                v.baseH = (float)v.currentNaturalH * ratio;
+              float fbw, fbh;
+              v.computeFullscreenSize(fbw, fbh);
+              if (fbw > 0) {
+                v.baseW = fbw; v.baseH = fbh;
+                float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
+                if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
               }
               v.displayMode = 1;
               v.videoFullscreen = true;
             } else if (v.displayMode == 1) {
-              // 全屏 → 原始尺寸（超屏则等比缩小）
-              if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-                v.baseW = (float)v.currentNaturalW;
-                v.baseH = (float)v.currentNaturalH;
-                float maxW = v.screenW * 0.95f;
-                float maxH = v.screenH * 0.82f;
-                if (v.baseW > maxW || v.baseH > maxH) {
-                  float ratio = std::min(maxW / v.baseW, maxH / v.baseH);
-                  v.baseW *= ratio;
-                  v.baseH *= ratio;
+              float natW, natH;
+              v.computeOriginalSize(natW, natH, 0.82f);
+              if (natW > 0) {
+                float curDispW = (v.rotation % 180 == 90) ? v.baseH : v.baseW;
+                float curDispH = (v.rotation % 180 == 90) ? v.baseW : v.baseH;
+                float natDispW = (v.rotation % 180 == 90) ? natH : natW;
+                float natDispH = (v.rotation % 180 == 90) ? natW : natH;
+                if (curDispW > 0 && std::abs(curDispW - natDispW) / natDispW < 0.05f
+                    && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
+                  v.scale = v.savedScale;
+                  v.offsetX = v.savedOffsetX;
+                  v.offsetY = v.savedOffsetY;
+                  v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+                  v.displayMode = 0;
+                  v.videoFullscreen = false;
+                } else {
+                  v.baseW = natW; v.baseH = natH;
+                  v.scale = 1.0f;
+                  v.offsetX = v.savedOffsetX;
+                  v.displayMode = 2;
+                  v.videoFullscreen = false;
                 }
+              } else {
+                v.scale = 1.0f;
+                v.displayMode = 2;
+                v.videoFullscreen = false;
               }
-              v.scale = 1.0f;
-              v.displayMode = 2;
-              v.videoFullscreen = false;
             } else {
               // 原始尺寸 → 当前尺寸：恢复保存的状态
               v.scale = v.savedScale;

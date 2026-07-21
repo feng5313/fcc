@@ -193,6 +193,34 @@ struct ViewerState {
         currentNaturalH = natH;
     }
 
+    // 旋转感知的原始尺寸（90°/270°旋转时宽高互换）
+    int effNatW() const { return (rotation % 180 == 90) ? currentNaturalH : currentNaturalW; }
+    int effNatH() const { return (rotation % 180 == 90) ? currentNaturalW : currentNaturalH; }
+
+    // 全屏适配：按旋转后尺寸算 ratio，但 baseW/baseH 保持未旋转维度
+    void computeFullscreenSize(float& outBaseW, float& outBaseH) const {
+        int eW = effNatW(), eH = effNatH();
+        if (eW <= 0 || eH <= 0) return;
+        float ratio = std::min(screenW / (float)eW, screenH / (float)eH);
+        outBaseW = (float)currentNaturalW * ratio;
+        outBaseH = (float)currentNaturalH * ratio;
+    }
+
+    // 原始尺寸(100%)：按旋转后尺寸判断超屏缩放，baseW/baseH 保持未旋转维度
+    void computeOriginalSize(float& outBaseW, float& outBaseH, float maxScale = 1.0f) const {
+        int eW = effNatW(), eH = effNatH();
+        if (eW <= 0 || eH <= 0) return;
+        outBaseW = (float)currentNaturalW;
+        outBaseH = (float)currentNaturalH;
+        float maxW = screenW * maxScale;
+        float maxH = screenH * maxScale;
+        if ((float)eW > maxW || (float)eH > maxH) {
+            float ratio = std::min(maxW / (float)eW, maxH / (float)eH);
+            outBaseW *= ratio;
+            outBaseH *= ratio;
+        }
+    }
+
     // 获取图像边界矩形（屏幕坐标，缩放/旋转前）
     void imageRect(float& x, float& y, float& w, float& h) const {
         w = baseW;
