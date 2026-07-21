@@ -566,7 +566,7 @@ void ParticleDemo::renderUI() {
     }
     ImGui::SetNextWindowSizeConstraints(ImVec2(300, 100), ImVec2(500, 2000));
 
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
 
     if (!ImGui::Begin(u8"粒子效果###ParticleUI", &showUI_, flags)) {
         panelRectValid_ = false;

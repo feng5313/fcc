@@ -859,8 +859,10 @@ int main(int argc, char **argv) {
         g_viewer.needsUpdate = true;
       }
 
-      // 更新窗口交互区域(必须在processWin32Input之前,确保WindowFromPoint查询时区域已更新)
-      updateWindowHitRegion();
+      // 更新窗口交互区域(在renderFrame之后调用,使用当前帧的panel rect)
+      // 注意: processWin32Input在renderFrame之前,使用上一帧的region(足够精确)
+      // renderFrame内的renderUI会更新panelRectValid_,此处的region更新使下一帧的
+      // WM_NCHITTEST能立即使用精确的面板区域
 
       if (!autoTest)
         processWin32Input(curTime);
@@ -1013,6 +1015,9 @@ int main(int argc, char **argv) {
       }
 
       renderFrame();
+
+      // renderFrame内的renderUI已更新panelRect_,现在用精确数据更新交互区域
+      updateWindowHitRegion();
 
       if (g_logPositions && g_viewer.dimsLoaded) {
         float cx, cy;
