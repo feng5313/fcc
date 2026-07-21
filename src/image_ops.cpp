@@ -70,11 +70,21 @@ void showImage(int idx) {
     dbgPrint("[显示图片] idx=%d 旋转=%.0f 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
 
     // 切换前保存当前视频/音乐播放位置（音乐不保存，始终从头播放）
+    // 注意：EOF 状态不保存位置（列表循环切歌时当前文件已播到末尾，
+    //       保存末尾位置会导致切回时立即 EOF 无法播放）
     if ((v.isVideo || v.isAnimatedGif) && media::available() && !v.currentSource.empty()) {
+        bool isEof = media::eofReached();
+        double dur = media::duration();
         double pos = media::position();
-        if (pos > 0) {
+        bool atEnd = isEof || (dur > 0 && pos >= dur - 0.1);
+        if (pos > 0 && !atEnd) {
             v.videoPositions[v.currentSource] = pos;
             dbgPrint("[显示图片] 已保存位置 %.2f 至 %s\n", pos, v.currentSource.c_str());
+        } else if (atEnd) {
+            // 接近末尾或 EOF：清除保存的位置，下次从头播放
+            v.videoPositions.erase(v.currentSource);
+            dbgPrint("[显示图片] 文件已到末尾(eof=%d,pos=%.2f,dur=%.2f)，清除保存位置\n",
+                     (int)isEof, pos, dur);
         }
         v.videoPaused[v.currentSource] = media::isPaused();
         media::setPaused(true);

@@ -307,6 +307,11 @@ bool renderVideoControlPanel() {
         if(atEnd && (v.currentTime - s_lastSkipTime) > 0.5){
             s_lastSkipTime = v.currentTime;
             dbgPrint("[面板] 列表循环：视频结束(eof=%d)，跳到下一个视频\n", (int)media::eofReached());
+            // 列表循环：清除当前文件的位置（末尾位置会导致切回时立即EOF）
+            if(!v.currentSource.empty()){
+                v.videoPositions.erase(v.currentSource);
+                v.videoPaused.erase(v.currentSource);
+            }
             // 找下一个视频文件（跳过图片）
             int n=(int)v.images.size();
             int curIdx=v.images.currentIndex();
