@@ -167,11 +167,9 @@ void updateMousePassthrough(bool mouseOnImage) {
 static POINT s_lastMouseMove = {0, 0};
 static bool s_hasMousePos = false;
 
-// ImGui Win32 后端消息处理函数 (外部符号, 由 imgui_impl_win32.cpp 提供)
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
-
 static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    // WM_NCHITTEST 必须在 ImGui 之前处理, 确保鼠标穿透正确
+    // WM_NCHITTEST: 在 g_origWndProc(含ImGui handler)之前处理, 确保鼠标穿透正确
+    // 非交互区域返回HTTRANSPARENT → 系统将鼠标事件直接传递给下层窗口(桌面)
     if (msg == WM_NCHITTEST) {
         // 强制HTCLIENT: 菜单/拖拽/设置窗口/物理参数窗口打开时
         bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
@@ -188,26 +186,12 @@ static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return HTTRANSPARENT;
     }
 
-    // 所有非WM_NCHITTEST消息: 先交给ImGui处理(鼠标/键盘/IME等)
-    if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp))
-        return true;
-
-    // 关键窗口生命周期消息 (原 main_dx11.cpp WndProc 中的处理, 现合并到此处)
-    if (msg == WM_CLOSE) {
-        dbgPrint("[窗口] 收到WM_CLOSE\n");
-        DestroyWindow(hwnd);
-        return 0;
-    }
-    if (msg == WM_DESTROY) {
-        dbgPrint("[窗口] 收到WM_DESTROY\n");
-        PostQuitMessage(0);
-        return 0;
-    }
-
     if (msg == WM_MOUSEMOVE) {
         s_lastMouseMove = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         s_hasMousePos = true;
     }
+    // 所有非WM_NCHITTEST消息转发给g_origWndProc(main_dx11.cpp的WndProc),
+    // 该WndProc已包含ImGui_ImplWin32_WndProcHandler + WM_CLOSE/WM_DESTROY处理
     return g_origWndProc ? CallWindowProc(g_origWndProc, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
 }
 
