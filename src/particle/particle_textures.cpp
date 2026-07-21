@@ -57,10 +57,230 @@ const VariantName g_petalNames[12] = {
 
 bool ParticleTextureManager::init() {
     if (initialized_) return true;
-    generateAll();
-    uploadToGPU();
+    // 只计算atlas布局 + 预分配GPU纹理, 不生成像素
+    // 像素在ensureSlots()中按需生成
+    computeLayout();
     initialized_ = true;
-    return atlasTexture_ != 0;
+    return layoutReady_;
+}
+
+// ============================================================================
+// computeLayout — 只计算atlas布局, 不生成像素数据
+// 所有贴图尺寸是固定常量, 不需要实际生成即可计算UV
+// ============================================================================
+static struct { int w, h; } s_slotDims[TEX_COUNT];
+
+static void initSlotDims() {
+    // 从generateAll()的参数提取尺寸
+    for (int i = 0; i < TEX_LEAF_COUNT; i++) s_slotDims[TEX_LEAF_BASE + i] = {128, 128};
+    for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {128, 128};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_DAND_BASE + i] = {128, 128};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {128, 128};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {64, 64};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_FLY_BASE + i] = {64, 64};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_SNOW_BASE + i] = {64, 64};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_RAIN_BASE + i] = {32, 64};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_HAIL_BASE + i] = {64, 64};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_LIGHT_BASE + i] = {64, 128};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_FIRE_BASE + i] = {256, 384};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_STEAM_BASE + i] = {256, 256};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_SMOKE_BASE + i] = {128, 128};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_FW_BASE + i] = {64, 64};
+    s_slotDims[TEX_LASER] = {32, 128};
+    s_slotDims[TEX_INK] = {128, 128};
+    s_slotDims[TEX_WATER] = {128, 128};
+    s_slotDims[TEX_FROST] = {128, 128};
+    s_slotDims[TEX_CRACK] = {128, 128};
+    s_slotDims[TEX_PERLIN] = {128, 128};
+}
+
+void ParticleTextureManager::computeLayout() {
+    if (layoutReady_) return;
+    initSlotDims();
+
+    // 创建dummy textures (只有尺寸, 没有像素) 来计算atlas布局
+    ptex::Texture dummyTex[TEX_COUNT];
+    for (int i = 0; i < TEX_COUNT; i++) {
+        dummyTex[i].width = s_slotDims[i].w;
+        dummyTex[i].height = s_slotDims[i].h;
+        dummyTex[i].data.resize(s_slotDims[i].w * s_slotDims[i].h * 4, 0);
+    }
+    atlas_ = ptex::TextureAtlas::build(dummyTex, TEX_COUNT, 2);
+
+    // 构建UV数组
+    atlasUVData_.resize(atlas_.entries.size() * 4);
+    for (size_t i = 0; i < atlas_.entries.size(); i++) {
+        const auto& e = atlas_.entries[i];
+        atlasUVData_[i*4+0] = e.u0;
+        atlasUVData_[i*4+1] = e.v0;
+        atlasUVData_[i*4+2] = e.u1;
+        atlasUVData_[i*4+3] = e.v1;
+    }
+
+    // 预分配GPU atlas纹理 (零填充)
+    ensureGenMipmap();
+    glGenTextures(1, &atlasTexture_);
+    glBindTexture(GL_TEXTURE_2D, atlasTexture_);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    // 分配atlas纹理内存 (零填充, 像素后续按需上传)
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8,
+                 atlas_.texture.width, atlas_.texture.height, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, atlas_.texture.data.data());
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    layoutReady_ = true;
+    dbgPrint("[ptex] computeLayout: atlas %dx%d, %d slots (pixels lazy)\n",
+             atlas_.texture.width, atlas_.texture.height, (int)atlas_.entries.size());
+}
+
+// ============================================================================
+// generateSlotPixels — 生成单个slot的实际像素数据
+// 从generateAll()提取, 按slot索引分发到对应的生成函数
+// ============================================================================
+void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
+    if (slot < 0 || slot >= TEX_COUNT) return;
+    uint32_t baseSeed = 12345;
+
+    // === 11种树叶 (0-10) ===
+    if (slot >= TEX_LEAF_BASE && slot < TEX_LEAF_BASE + TEX_LEAF_COUNT) {
+        ptex::LeafParams lp; lp.width=128; lp.height=128;
+        int i = slot - TEX_LEAF_BASE;
+        lp.seed=i+1; lp.aspectRatio=0.5f; lp.serration=0.1f; lp.veins=6;
+        switch(i) {
+        case 0: lp.hue=80;lp.saturation=0.55f;lp.lightness=0.35f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5; break;
+        case 1: lp.hue=25;lp.saturation=0.90f;lp.lightness=0.45f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=0.75f;lp.serration=0.25f;lp.veins=5; break;
+        case 2: lp.hue=110;lp.saturation=0.60f;lp.lightness=0.28f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.55f;lp.serration=0.0f;lp.veins=7; break;
+        case 3: lp.hue=120;lp.saturation=0.65f;lp.lightness=0.38f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9; break;
+        case 4: lp.hue=70;lp.saturation=0.50f;lp.lightness=0.38f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=1.1f;lp.serration=0.1f;lp.veins=5; break;
+        case 5: lp.hue=95;lp.saturation=0.58f;lp.lightness=0.30f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=0.85f;lp.serration=0.05f;lp.veins=5; break;
+        case 6: lp.hue=48;lp.saturation=0.85f;lp.lightness=0.55f;lp.shape=ptex::LEAF_FAN;lp.aspectRatio=0.9f;lp.serration=0.1f;lp.veins=5; break;
+        case 7: lp.hue=100;lp.saturation=0.62f;lp.lightness=0.32f;lp.shape=ptex::LEAF_CORDATE;lp.aspectRatio=0.70f;lp.serration=0.2f;lp.veins=7; break;
+        case 8: lp.hue=85;lp.saturation=0.60f;lp.lightness=0.35f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.50f;lp.serration=0.15f;lp.veins=6; break;
+        case 9: lp.hue=90;lp.saturation=0.55f;lp.lightness=0.30f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.60f;lp.serration=0.35f;lp.veins=7; break;
+        case 10: lp.hue=65;lp.saturation=0.50f;lp.lightness=0.40f;lp.shape=ptex::LEAF_ELLIPTIC;lp.aspectRatio=0.65f;lp.serration=0.2f;lp.veins=6; break;
+        }
+        out = ptex::generateLeaf(lp); return;
+    }
+    // === 12种花瓣 (11-22) ===
+    if (slot >= TEX_PETAL_BASE && slot < TEX_PETAL_BASE + TEX_PETAL_COUNT) {
+        ptex::PetalParams pp; pp.width=128; pp.height=128;
+        int i = slot - TEX_PETAL_BASE;
+        pp.seed=i+1;
+        switch(i) {
+        case 0: pp.shape=ptex::PETAL_POINTED;pp.hue1=350;pp.hue2=340;pp.saturation=0.92f;pp.lightness=0.45f;pp.curl=0.35f; break;
+        case 1: pp.shape=ptex::PETAL_NOTCHED;pp.hue1=340;pp.hue2=350;pp.saturation=0.35f;pp.lightness=0.85f;pp.curl=0.15f; break;
+        case 2: pp.shape=ptex::PETAL_POINTED;pp.hue1=345;pp.hue2=330;pp.saturation=0.65f;pp.lightness=0.70f;pp.curl=0.20f; break;
+        case 3: pp.shape=ptex::PETAL_SPATULATE;pp.hue1=40;pp.hue2=30;pp.saturation=0.12f;pp.lightness=0.90f;pp.curl=0.25f; break;
+        case 4: pp.shape=ptex::PETAL_ROUND;pp.hue1=55;pp.hue2=50;pp.saturation=0.10f;pp.lightness=0.92f;pp.curl=0.10f; break;
+        case 5: pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=0;pp.hue2=355;pp.saturation=0.95f;pp.lightness=0.50f;pp.curl=0.50f; break;
+        case 6: pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=45;pp.hue2=35;pp.saturation=0.90f;pp.lightness=0.60f;pp.curl=0.30f; break;
+        case 7: pp.shape=ptex::PETAL_WAVY;pp.hue1=270;pp.hue2=260;pp.saturation=0.70f;pp.lightness=0.60f;pp.curl=0.35f; break;
+        case 8: pp.shape=ptex::PETAL_OBOVATE;pp.hue1=50;pp.hue2=45;pp.saturation=0.80f;pp.lightness=0.75f;pp.curl=0.15f; break;
+        case 9: pp.shape=ptex::PETAL_ROUND;pp.hue1=0;pp.hue2=350;pp.saturation=0.85f;pp.lightness=0.50f;pp.curl=0.20f; break;
+        case 10: pp.shape=ptex::PETAL_ROUND;pp.hue1=345;pp.hue2=340;pp.saturation=0.40f;pp.lightness=0.80f;pp.curl=0.10f; break;
+        case 11: pp.shape=ptex::PETAL_SPATULATE;pp.hue1=40;pp.hue2=25;pp.saturation=0.75f;pp.lightness=0.65f;pp.curl=0.25f; break;
+        }
+        out = ptex::generatePetal(pp); return;
+    }
+    // === 10种蒲公英 (23-32) ===
+    if (slot >= TEX_DAND_BASE && slot < TEX_DAND_BASE + 10) { out = ptex::generateDandelionVariant(slot-TEX_DAND_BASE, baseSeed); return; }
+    // === 10种纸片 (33-42) ===
+    if (slot >= TEX_PAPER_BASE && slot < TEX_PAPER_BASE + 10) {
+        ptex::PaperParams pa; pa.width=128; pa.height=128; pa.seed=slot-TEX_PAPER_BASE+1;
+        static const struct { int hue; float sat, lit; int fiber; } paperData[] = {
+            {0,0.02f,0.92f,2},{50,0.5f,0.75f,3},{220,0.4f,0.65f,3},{10,0.5f,0.55f,3},
+            {210,0.15f,0.82f,4},{40,0.08f,0.85f,30},{30,0.25f,0.65f,40},{35,0.15f,0.70f,25},
+            {120,0.3f,0.55f,3},{280,0.2f,0.60f,15}
+        };
+        int i = slot - TEX_PAPER_BASE;
+        pa.hue=paperData[i].hue; pa.saturation=paperData[i].sat; pa.lightness=paperData[i].lit; pa.fiberDensity=paperData[i].fiber;
+        out = ptex::generatePaper(pa); return;
+    }
+    // === 10种火星 (43-52) ===
+    if (slot >= TEX_SPARK_BASE && slot < TEX_SPARK_BASE + 10) { out = ptex::generateSparkVariant(slot-TEX_SPARK_BASE, baseSeed); return; }
+    // === 10种萤火虫 (53-62) ===
+    if (slot >= TEX_FLY_BASE && slot < TEX_FLY_BASE + 10) { out = ptex::generateFireflyVariant(slot-TEX_FLY_BASE, baseSeed); return; }
+    // === 10种雪花 (63-72) ===
+    if (slot >= TEX_SNOW_BASE && slot < TEX_SNOW_BASE + 10) { out = ptex::generateSnowflakeVariant(slot-TEX_SNOW_BASE, baseSeed); return; }
+    // === 10种雨滴 (73-82) ===
+    if (slot >= TEX_RAIN_BASE && slot < TEX_RAIN_BASE + 10) { out = ptex::generateRainVariant(slot-TEX_RAIN_BASE, baseSeed); return; }
+    // === 10种冰雹 (83-92) ===
+    if (slot >= TEX_HAIL_BASE && slot < TEX_HAIL_BASE + 10) { out = ptex::generateHailVariant(slot-TEX_HAIL_BASE, baseSeed); return; }
+    // === 10种闪电 (93-102) ===
+    if (slot >= TEX_LIGHT_BASE && slot < TEX_LIGHT_BASE + 10) {
+        int i=slot-TEX_LIGHT_BASE; ptex::LightningParams lp; lp.width=64; lp.height=128; lp.seed=baseSeed+i*7; lp.jaggedness=0.4f+i*0.08f; lp.branches=2+i; lp.glowWidth=2.0f+i*0.3f;
+        out = ptex::generateLightning(lp); return;
+    }
+    // === 10种火焰 (103-112) ===
+    if (slot >= TEX_FIRE_BASE && slot < TEX_FIRE_BASE + 10) {
+        int i=slot-TEX_FIRE_BASE; ptex::FireParams fp; fp.width=256; fp.height=384; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f;
+        out = ptex::generateFire(fp); return;
+    }
+    // === 10种蒸汽 (113-122) ===
+    if (slot >= TEX_STEAM_BASE && slot < TEX_STEAM_BASE + 10) {
+        int i=slot-TEX_STEAM_BASE; ptex::SteamParams sp; sp.width=256; sp.height=256; sp.seed=baseSeed+i*13; sp.softness=0.6f+i*0.03f; sp.billowScale=2.5f+i*0.3f;
+        out = ptex::generateSteam(sp); return;
+    }
+    // === 10种烟雾 (123-132) ===
+    if (slot >= TEX_SMOKE_BASE && slot < TEX_SMOKE_BASE + 10) { out = ptex::generateSmokeVariant(slot-TEX_SMOKE_BASE, baseSeed); return; }
+    // === 10种烟花 (133-142) ===
+    if (slot >= TEX_FW_BASE && slot < TEX_FW_BASE + 10) { out = ptex::generateFireworkVariant(slot-TEX_FW_BASE, baseSeed); return; }
+    // === 静态效果 (143-148) ===
+    switch(slot) {
+    case TEX_LASER: { ptex::LaserParams lp; lp.width=32; lp.height=128; out=ptex::generateLaser(lp); return; }
+    case TEX_INK: { ptex::InkParams ip; ip.width=128; ip.height=128; out=ptex::generateInk(ip); return; }
+    case TEX_WATER: { ptex::WaterParams wp; wp.width=128; wp.height=128; out=ptex::generateWater(wp); return; }
+    case TEX_FROST: { ptex::FrostedGlassParams fp; fp.width=128; fp.height=128; out=ptex::generateFrostedGlass(fp); return; }
+    case TEX_CRACK: { ptex::CrackParams cp; cp.width=128; cp.height=128; out=ptex::generateCrack(cp); return; }
+    case TEX_PERLIN: out=ptex::generatePerlin(128,128,42,4.0f,5); return;
+    }
+}
+
+// ============================================================================
+// uploadSlotToGPU — 将单个slot的像素上传到atlas纹理的对应位置
+// ============================================================================
+void ParticleTextureManager::uploadSlotToGPU(int slot, const ptex::Texture& tex) {
+    if (slot < 0 || slot >= (int)atlas_.entries.size()) return;
+    const auto& e = atlas_.entries[slot];
+    // 拷贝像素到atlas CPU缓冲
+    for (int y = 0; y < tex.height; y++) {
+        memcpy(atlas_.texture.pixel(e.x, e.y + y), tex.pixel(0, y), tex.width * 4);
+    }
+    // 上传到GPU
+    glBindTexture(GL_TEXTURE_2D, atlasTexture_);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, e.x, e.y, tex.width, tex.height,
+                    GL_RGBA, GL_UNSIGNED_BYTE, tex.data.data());
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+// ============================================================================
+// ensureSlots — 确保指定范围的贴图已按需生成并上传GPU
+// ============================================================================
+void ParticleTextureManager::ensureSlots(int baseSlot, int count) {
+    if (!layoutReady_) computeLayout();
+    int end = std::min(baseSlot + count, TEX_COUNT);
+    int generated = 0;
+    for (int slot = std::max(0, baseSlot); slot < end; slot++) {
+        if (slotGenerated_[slot]) continue;
+        ptex::Texture tex;
+        generateSlotPixels(slot, tex);
+        if (tex.valid()) {
+            uploadSlotToGPU(slot, tex);
+        }
+        slotGenerated_[slot] = true;
+        generated++;
+    }
+    if (generated > 0)
+        dbgPrint("[ptex] ensureSlots(%d,%d): generated %d slots\n", baseSlot, count, generated);
+    // 重新生成mipmap (有新像素上传)
+    if (atlasTexture_) {
+        glBindTexture(GL_TEXTURE_2D, atlasTexture_);
+        if (pglGenerateMipmap) pglGenerateMipmap();
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
 }
 
 void ParticleTextureManager::generateAll() {

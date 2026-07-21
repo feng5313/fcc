@@ -84,6 +84,44 @@ void ParticleDemo::applyPreset() {
     clearEmitters();
     if (!g_particleSystem) return;
 
+    // 按需生成贴图: 只生成当前预设所需的贴图类型
+    // 对应风主指示: "粒子贴图生成应该在发射粒子之前生成，不发射的粒子不生产贴图模型"
+    if (g_particleTextures) {
+        switch (currentPreset_) {
+        case PresetEffect::AutumnLeaves:
+            g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT);
+            break;
+        case PresetEffect::CherryBlossom:
+            g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT);
+            break;
+        case PresetEffect::Snowfall:
+            g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10);
+            break;
+        case PresetEffect::Rainstorm:
+            g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10);
+            g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); // 水花
+            break;
+        case PresetEffect::Campfire:
+            g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10);
+            g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10);
+            g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10);
+            break;
+        case PresetEffect::Fireworks:
+            g_particleTextures->ensureSlots(TEX_FW_BASE, 10);
+            break;
+        case PresetEffect::Fireflies:
+            g_particleTextures->ensureSlots(TEX_FLY_BASE, 10);
+            break;
+        case PresetEffect::SteamEffect:
+            g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10);
+            break;
+        case PresetEffect::DandelionField:
+            g_particleTextures->ensureSlots(TEX_DAND_BASE, 10);
+            break;
+        default: break;
+        }
+    }
+
     Environment& env = g_particleSystem->getEnvironment();
     env.groundY = -screenH_ * 0.5f;
     env.boundMinX = -screenW_ * 0.5f - 100;

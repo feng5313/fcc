@@ -73,6 +73,9 @@ public:
     void regenerateLeaf(float hue);
     void regeneratePetal(float hue1, float hue2);
 
+    // 按需生成: 确保指定范围的贴图已生成并上传GPU
+    void ensureSlots(int baseSlot, int count);
+
     uint32_t getTextureHandle() const { return atlasTexture_; }
     const ptex::AtlasEntry& getAtlasEntry(int slot) const {
         return atlas_.entries[slot];
@@ -92,9 +95,14 @@ private:
     std::vector<float> atlasUVData_;
     uint32_t atlasTexture_ = 0;
     bool initialized_ = false;
+    bool layoutReady_ = false;       // atlas布局是否已计算
+    bool slotGenerated_[TEX_COUNT] = {}; // 每个slot是否已生成像素
 
-    void generateAll();
-    void uploadToGPU();
+    void computeLayout();            // 只计算atlas布局(UV坐标), 不生成像素
+    void generateSlotPixels(int slot, ptex::Texture& out); // 生成单个slot的像素
+    void uploadSlotToGPU(int slot, const ptex::Texture& tex); // 上传单个slot到GPU atlas
+    void generateAll();              // 生成全部(仅测试用)
+    void uploadToGPU();              // 上传全部
 };
 
 extern ParticleTextureManager* g_particleTextures;
