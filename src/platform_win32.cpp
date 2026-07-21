@@ -269,33 +269,30 @@ void updateWindowHitRegion() {
         }
     }
 
-    // 存储到 s_interactiveRgn (供 fccIsPointInteractive 使用)
+    // SetWindowRgn: 设置窗口命中区域, 区域外鼠标穿透到桌面
+    // WS_EX_NOREDIRECTIONBITMAP窗口: SetWindowRgn同时裁剪鼠标命中和DComp渲染
+    // → 全屏粒子只在region内可见. 解决方案: 当粒子全屏激活时, region设为全屏
+    //    (牺牲鼠标穿透换粒子可见), 非全屏模式用精确region (穿透正常)
+    bool particleFullScreen = particles::g_particleDemo &&
+        particles::g_particleDemo->isActive() &&
+        !particles::g_particleDemo->isImageAreaScope();
+
+    if (particleFullScreen) {
+        // 粒子全屏模式: region=全屏(不裁剪渲染), 鼠标穿透由input_handler的
+        // fccIsPointInteractive判断处理(不处理区域外的鼠标事件)
+        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+        SetWindowRgn(g_hwnd, fullRgn, FALSE);
+    } else {
+        // 正常模式或ImageArea模式: 精确region, 区域外鼠标穿透
+        SetWindowRgn(g_hwnd, rgn, FALSE);
+    }
+    // s_interactiveRgn 仍然保存精确交互区域(供fccIsPointInteractive使用)
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
     s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
-    DeleteObject(rgn);
-
-    // === 动态 WS_EX_TRANSPARENT 鼠标穿透 ===
-    // WS_EX_TRANSPARENT: 窗口对鼠标完全透明 → 鼠标事件穿透到下层窗口(桌面)
-    // 每帧检查鼠标位置:
-    //   交互区域内 → 清除WS_EX_TRANSPARENT (接收事件)
-    //   交互区域外 → 设置WS_EX_TRANSPARENT (穿透到桌面)
-    // 拖拽/菜单/设置窗口打开时 → 强制接收事件
-    POINT cursorPt;
-    GetCursorPos(&cursorPt);
-    ScreenToClient(g_hwnd, &cursorPt);
-    bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
-                       isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
-    bool mouseInRegion = s_interactiveRgn && PtInRegion(s_interactiveRgn, cursorPt.x, cursorPt.y);
-    bool shouldTransparent = !forceClient && !mouseInRegion;
-
-    LONG_PTR exStyle = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
-    bool currentlyTransparent = (exStyle & WS_EX_TRANSPARENT) != 0;
-    if (shouldTransparent && !currentlyTransparent) {
-        SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT);
-    } else if (!shouldTransparent && currentlyTransparent) {
-        SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
-    }
+    // 注意: SetWindowRgn接管rgn所有权, 不需要DeleteObject(rgn)
+    // 但particleFullScreen模式下rgn没被SetWindowRgn接管, 需要手动释放
+    if (particleFullScreen) DeleteObject(rgn);
 }
 
 // ============================================================================
