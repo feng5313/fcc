@@ -270,29 +270,14 @@ void updateWindowHitRegion() {
     }
 
     // SetWindowRgn: 设置窗口命中区域, 区域外鼠标穿透到桌面
-    // WS_EX_NOREDIRECTIONBITMAP窗口: SetWindowRgn同时裁剪鼠标命中和DComp渲染
-    // → 全屏粒子只在region内可见. 解决方案: 当粒子全屏激活时, region设为全屏
-    //    (牺牲鼠标穿透换粒子可见), 非全屏模式用精确region (穿透正常)
-    bool particleFullScreen = particles::g_particleDemo &&
-        particles::g_particleDemo->isActive() &&
-        !particles::g_particleDemo->isImageAreaScope();
+    // 测试: 始终用精确region, 验证SetWindowRgn是否真的裁剪DComp渲染
+    SetWindowRgn(g_hwnd, rgn, FALSE);
 
-    if (particleFullScreen) {
-        // 粒子全屏模式: region=全屏(不裁剪渲染), 鼠标穿透由input_handler的
-        // fccIsPointInteractive判断处理(不处理区域外的鼠标事件)
-        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
-        SetWindowRgn(g_hwnd, fullRgn, FALSE);
-    } else {
-        // 正常模式或ImageArea模式: 精确region, 区域外鼠标穿透
-        SetWindowRgn(g_hwnd, rgn, FALSE);
-    }
-    // s_interactiveRgn 仍然保存精确交互区域(供fccIsPointInteractive使用)
+    // s_interactiveRgn 保存精确交互区域(供fccIsPointInteractive使用)
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
     s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
-    // 注意: SetWindowRgn接管rgn所有权, 不需要DeleteObject(rgn)
-    // 但particleFullScreen模式下rgn没被SetWindowRgn接管, 需要手动释放
-    if (particleFullScreen) DeleteObject(rgn);
+    // SetWindowRgn接管rgn所有权, 不需要DeleteObject(rgn)
 }
 
 // ============================================================================
