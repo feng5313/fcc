@@ -106,113 +106,19 @@ double platformGetTime() {
   return (double)(now.QuadPart - start.QuadPart) / (double)freq.QuadPart;
 }
 
-// 检查屏幕坐标点是否在交互区域内
-static bool isPointInteractive(POINT screenPt) {
+// 全局函数: 供input_handler调用 — 判断屏幕坐标是否在交互区域内
+extern "C" bool fccIsPointInteractive(int screenX, int screenY) {
     extern HRGN getInteractiveRgn();
     HRGN rgn = getInteractiveRgn();
     if (!rgn) return false;
-    POINT pt = screenPt;
+    POINT pt = {screenX, screenY};
     ScreenToClient(g_hwnd, &pt);
     return PtInRegion(rgn, pt.x, pt.y) != FALSE;
-}
-
-// 全局函数: 供input_handler调用 — 判断屏幕坐标是否在交互区域内
-extern "C" bool fccIsPointInteractive(int screenX, int screenY) {
-    return isPointInteractive({screenX, screenY});
-}
-
-// 将鼠标滚轮消息转发给鼠标下方的窗口(桌面)
-static void forwardWheelToDesktop(HWND hWnd, WPARAM wParam, LPARAM lParam) {
-    // WM_MOUSEWHEEL的lParam是屏幕坐标
-    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-    // 枚举顶层窗口找到鼠标下方非本窗口的窗口
-    struct EnumData { POINT pt; HWND result; HWND skip; };
-    EnumData data = { pt, nullptr, hWnd };
-    EnumWindows([](HWND hw, LPARAM lp) -> BOOL {
-        EnumData* d = (EnumData*)lp;
-        if (hw == d->skip) return TRUE;
-        if (!IsWindowVisible(hw)) return TRUE;
-        RECT rc;
-        if (!GetWindowRect(hw, &rc)) return TRUE;
-        if (d->pt.x < rc.left || d->pt.x >= rc.right ||
-            d->pt.y < rc.top || d->pt.y >= rc.bottom) return TRUE;
-        d->result = hw;
-        return FALSE;
-    }, (LPARAM)&data);
-    HWND target = data.result;
-    if (!target) target = GetDesktopWindow();
-    if (target && target != hWnd) {
-        // WM_MOUSEWHEEL的wParam保持不变(键状态+delta), lParam改为目标窗口的客户区坐标
-        POINT clientPt = pt;
-        ScreenToClient(target, &clientPt);
-        PostMessage(target, WM_MOUSEWHEEL, wParam, MAKELPARAM(clientPt.x, clientPt.y));
-    }
 }
 
 // Win32 消息处理
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
                               LPARAM lParam) {
-  // WM_NCHITTEST: 控制鼠标穿透
-  if (msg == WM_NCHITTEST) {
-    extern HRGN getInteractiveRgn();
-    bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
-                       isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
-    if (forceClient)
-      return HTCLIENT;
-    HRGN rgn = getInteractiveRgn();
-    if (rgn) {
-      POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-      ScreenToClient(hWnd, &pt);
-      if (PtInRegion(rgn, pt.x, pt.y))
-        return HTCLIENT;
-    }
-    return HTTRANSPARENT;
-  }
-
-  // 鼠标穿透: 交互区域外的鼠标消息直接转发给桌面
-  // HTTRANSPARENT对WS_POPUP+NOREDIRECTIONBITMAP窗口不够可靠
-  // 需要主动转发: 鼠标点击、滚轮在交互区域外时, SendMessage给桌面
-  if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
-      msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP ||
-      msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP ||
-      msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {
-    bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
-                       isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
-    // 获取屏幕坐标
-    // WM_MOUSEWHEEL的lParam是屏幕坐标; 其他鼠标消息的lParam是客户区坐标
-    POINT screenPt;
-    if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {
-      screenPt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-    } else {
-      screenPt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-      ClientToScreen(hWnd, &screenPt);
-    }
-    if (!forceClient && !isPointInteractive(screenPt)) {
-      // 找到鼠标下方的窗口(跳过本窗口)
-      struct EnumData { POINT pt; HWND result; HWND skip; };
-      EnumData ed = { screenPt, nullptr, hWnd };
-      EnumWindows([](HWND hw, LPARAM lp) -> BOOL {
-        EnumData* d = (EnumData*)lp;
-        if (hw == d->skip) return TRUE;
-        if (!IsWindowVisible(hw)) return TRUE;
-        RECT rc;
-        if (!GetWindowRect(hw, &rc)) return TRUE;
-        if (d->pt.x < rc.left || d->pt.x >= rc.right ||
-            d->pt.y < rc.top || d->pt.y >= rc.bottom) return TRUE;
-        d->result = hw;
-        return FALSE;
-      }, (LPARAM)&ed);
-      HWND target = ed.result;
-      if (!target) target = GetDesktopWindow();
-      if (target && target != hWnd) {
-        POINT clientPt = screenPt;
-        ScreenToClient(target, &clientPt);
-        SendMessageW(target, msg, wParam, MAKELPARAM(clientPt.x, clientPt.y));
-      }
-      return 0; // 吞掉消息
-    }
-  }
-
   if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
     return true;
   switch (msg) {

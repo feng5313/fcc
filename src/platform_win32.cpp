@@ -269,21 +269,37 @@ void updateWindowHitRegion() {
         }
     }
 
-    // 存储 到 s_interactiveRgn (供 WM_NCHITTEST 使用)
-    // 不调用 SetWindowRgn (会裁剪 DComp 渲染, 导致全屏粒子不可见)
+    // 存储到 s_interactiveRgn (供 fccIsPointInteractive 使用)
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
     s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
     DeleteObject(rgn);
 
-    // 确保 WS_EX_TRANSPARENT 未设置 (否则窗口对鼠标完全不可见)
+    // === 动态 WS_EX_TRANSPARENT 鼠标穿透 ===
+    // WS_EX_TRANSPARENT: 窗口对鼠标完全透明 → 鼠标事件穿透到下层窗口(桌面)
+    // 每帧检查鼠标位置:
+    //   交互区域内 → 清除WS_EX_TRANSPARENT (接收事件)
+    //   交互区域外 → 设置WS_EX_TRANSPARENT (穿透到桌面)
+    // 拖拽/菜单/设置窗口打开时 → 强制接收事件
+    POINT cursorPt;
+    GetCursorPos(&cursorPt);
+    ScreenToClient(g_hwnd, &cursorPt);
+    bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
+                       isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
+    bool mouseInRegion = s_interactiveRgn && PtInRegion(s_interactiveRgn, cursorPt.x, cursorPt.y);
+    bool shouldTransparent = !forceClient && !mouseInRegion;
+
     LONG_PTR exStyle = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
-    if (exStyle & WS_EX_TRANSPARENT)
+    bool currentlyTransparent = (exStyle & WS_EX_TRANSPARENT) != 0;
+    if (shouldTransparent && !currentlyTransparent) {
+        SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT);
+    } else if (!shouldTransparent && currentlyTransparent) {
         SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
+    }
 }
 
-
 // ============================================================================
+// 窗口类注册 + AppUserModelID
 // 窗口类注册 + AppUserModelID
 // ============================================================================
 static void setAppUserModelID(const wchar_t* appId) {
