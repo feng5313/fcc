@@ -173,7 +173,6 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
 
     // loop-file 的全局默认值为 inf（init 中设置），mpv 加载新文件时会自动重置为 inf。
     // 列表循环/不循环模式由面板通过 setLoop(false) 设置 loop-file=no 覆盖。
-    // 此处不再在 loadFile 中设置 loop-file（作用于旧文件，无意义）。
 
     m_needRender.store(true); m_fileChanged = true;
     return true;
@@ -338,8 +337,6 @@ double VideoPlayer::position() const { return m_position; }
 void VideoPlayer::setLoop(bool loop) {
     m_loop = loop;
     if (!m_mpv) return;
-    // 运行时设置 loop-file（mpv_initialize后不能用set_option_string）
-    // 用 set_property_string 设置 "loop-file" 属性
     const char* val = loop ? "inf" : "no";
     int err = mpv_set_property_string(m_mpv, "loop-file", val);
     if (err < 0) {

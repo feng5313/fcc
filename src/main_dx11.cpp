@@ -953,9 +953,12 @@ int main(int argc, char **argv) {
             g_viewer.imageDownsampled = false;
             // 音乐模式：保持宽度不变，高度跟随封面宽高比
             // 同时补偿offsetY使图片底部（面板位置）不随高度变化而移动
-            if (g_viewer.baseW < 1.0f)
-              g_viewer.baseW = std::min((float)g_config.musicCoverWidth,
-                                        (float)g_viewer.screenW * 0.95f);
+            if (g_viewer.baseW < 1.0f) {
+              float maxW = g_viewer.musicFullscreen
+                               ? (float)g_viewer.screenW
+                               : (float)g_viewer.screenW * 0.95f;
+              g_viewer.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+            }
             float newBaseH =
                 g_viewer.baseW * (float)s_ovrTexH / (float)s_ovrTexW;
             // 补偿offsetY：dOffsetY = -(newBaseH - oldBaseH)*scale/2

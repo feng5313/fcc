@@ -145,7 +145,8 @@ void showImage(int idx) {
                 dbgPrint("[显示图片] media::init 失败\n");
                 return;
             }
-            media::setLoop(false);  // 默认不循环；面板的 s_loopApplied 逻辑会按循环模式重新设置
+            // 全局默认 loop-file=inf，不需要预设 false。
+            // 面板会在首次渲染时根据 s_loopMode 正确设置循环模式。
             media::setVolume(v.videoVolume);
             v.mediaInitialized = true;
             dbgPrint("[显示图片] 媒体播放器已初始化（持久）\n");
@@ -556,7 +557,8 @@ void tryCompletePendingVideo() {
             dbgPrint("[视频] 延迟初始化失败: media::init 失败\n");
             return;
         }
-        media::setLoop(false);  // 默认不循环；面板的 s_loopApplied 逻辑会按循环模式重新设置
+        // 全局默认 loop-file=inf，不需要预设 false。
+        // 面板会在首次渲染时根据 s_loopMode 正确设置循环模式。
         media::setVolume(v.videoVolume);
         v.mediaInitialized = true;
         dbgPrint("[视频] 媒体播放器已初始化（延迟）\n");

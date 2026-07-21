@@ -990,7 +990,7 @@ static void processKeyboard(double curTime) {
           }
           v.scale = 1.0f;
           v.displayMode = 2;
-          v.videoFullscreen = true;
+          v.videoFullscreen = false;
         } else {
           // 原始尺寸 → 当前尺寸：恢复保存的状态
           v.scale = v.savedScale;
@@ -2154,7 +2154,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
               }
               v.scale = 1.0f;
               v.displayMode = 2;
-              v.videoFullscreen = true;
+              v.videoFullscreen = false;
             } else {
               // 原始尺寸 → 当前尺寸：恢复保存的状态
               v.scale = v.savedScale;

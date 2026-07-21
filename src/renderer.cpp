@@ -480,8 +480,9 @@ int g_musicDefaultTexW = 0, g_musicDefaultTexH = 0;
 static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
     if (texW <= 0 || texH <= 0) return;
     if (!v.dimsLoaded || v.baseW < 1.0f) {
-        // 启动：宽度从配置读取（默认1280），不超屏幕
-        v.baseW = std::min((float)g_config.musicCoverWidth, (float)v.screenW * 0.95f);
+        // 启动：宽度从配置读取（默认1280），全屏时使用屏幕宽度
+        float maxW = v.musicFullscreen ? (float)v.screenW : (float)v.screenW * 0.95f;
+        v.baseW = std::min((float)g_config.musicCoverWidth, maxW);
     }
     // 高度 = 宽度 / 宽高比
     float newBaseH = v.baseW * (float)texH / (float)texW;

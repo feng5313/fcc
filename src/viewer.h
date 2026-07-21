@@ -127,7 +127,7 @@ struct ViewerState {
     bool pendingVideoIsGif = false;
     int videoVolume = 50;
     int mutedVolumeBackup = -1;  // 静音前的音量，取消静音时恢复
-    bool videoFullscreen = false;       // 双击切换全屏视频（displayMode!=0时为true）
+    bool videoFullscreen = false;       // 双击切换全屏视频（displayMode==1时为true）
     int displayMode = 0;               // 双击三态：0=当前尺寸, 1=全屏, 2=原始尺寸
     bool musicFullscreen = false;      // 音乐模式双击全屏（插件管理）
     // 按视频文件记住播放位置，切换时可续播

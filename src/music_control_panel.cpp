@@ -447,8 +447,9 @@ bool renderMusicControlPanel() {
     s_lastMX=mx; s_lastMY=my;
 
     // 音乐面板默认不自动隐藏（可配置），拖动图片时也不隐藏
+    // 全屏模式下始终自动隐藏，忽略配置
     bool shouldShow;
-    if (g_config.musicPanelAutoHide) {
+    if (v.musicFullscreen || g_config.musicPanelAutoHide) {
         bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         shouldShow = mouseInTrig && !lmbDown;
     } else {

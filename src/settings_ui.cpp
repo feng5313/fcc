@@ -83,6 +83,7 @@ static json configToJson() {
   j["display"]["info_bar_duration_ms"] = g_config.infoBarDurationMs;
   j["display"]["jpeg_quality"] = g_config.jpegQuality;
   j["display"]["video_panel_height"] = g_config.videoPanelHeight;
+  j["display"]["video_panel_auto_hide"] = g_config.videoPanelAutoHide;
   j["display"]["music_panel_auto_hide"] = g_config.musicPanelAutoHide;
   j["display"]["media_volume"] = g_config.mediaVolume;
   // Lyrics
@@ -246,6 +247,8 @@ static void jsonToConfig(const json &j) {
   g_config.jpegQuality = get("display", "jpeg_quality", g_config.jpegQuality);
   g_config.videoPanelHeight =
       get("display", "video_panel_height", g_config.videoPanelHeight);
+  g_config.videoPanelAutoHide =
+      get("display", "video_panel_auto_hide", g_config.videoPanelAutoHide);
   g_config.musicPanelAutoHide =
       get("display", "music_panel_auto_hide", g_config.musicPanelAutoHide);
   g_config.lyricsFontSize =
@@ -787,7 +790,7 @@ void renderContextMenu() {
       }
       if (ImGui::MenuItem(_("原始尺寸"), nullptr)) {
         // 缩放100%，1像素=1像素（超屏缩小）
-        v.videoFullscreen = true;
+        v.videoFullscreen = false;
         v.displayMode = 2;
         v.scale = 1.0f;
         v.targetScale = 1.0f;
@@ -1481,10 +1484,13 @@ void renderSettingsWindow() {
         }
       }
 
-      // ---- 音乐（仅MPV插件加载成功时显示） ----
+      // ---- 音乐视频（仅MPV插件加载成功时显示） ----
       if (media::available()) {
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("音乐"));
+        ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("音乐视频"));
+
+        // ---- 视频面板自动隐藏 ----
+        configCheckbox(_("视频面板自动隐藏"), &g_config.videoPanelAutoHide);
 
         // ---- 歌词显示 ----
         ImGui::Dummy(ImVec2(0, 2));

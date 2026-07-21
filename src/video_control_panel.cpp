@@ -286,7 +286,7 @@ bool renderVideoControlPanel() {
     // 重置弹出框跟踪（在渲染过程中重新设置）
     s_popupRectValid = false;
 
-    // 文件切换时重新应用循环模式（showImage 中 setLoop(false) 重置了 m_loop）
+    // 文件切换时重新应用循环模式
     static std::string s_lastAppliedSource;
     std::string curSource = v.currentSource;
     if(!s_loopApplied || s_lastAppliedSource != curSource){
@@ -346,7 +346,14 @@ bool renderVideoControlPanel() {
     if(std::abs(mx-s_lastMX)>1||std::abs(my-s_lastMY)>1) s_lastMoveT=v.currentTime;
     s_lastMX=mx; s_lastMY=my;
 
-    bool shouldShow=mouseInTrig;
+    // 视频面板自动隐藏（可配置）：开启时鼠标悬停才显示，关闭时始终显示
+    // 全屏模式下始终自动隐藏，忽略配置
+    bool shouldShow;
+    if (v.videoFullscreen || g_config.videoPanelAutoHide) {
+        shouldShow = mouseInTrig;
+    } else {
+        shouldShow = true; // 始终显示
+    }
     float tgt=shouldShow?1.0f:0.0f, spd=shouldShow?8.0f:4.0f;
     s_alpha+=(tgt-s_alpha)*std::min(1.0f,spd*ImGui::GetIO().DeltaTime);
     if(s_alpha<0.001f)s_alpha=0; if(s_alpha>0.999f)s_alpha=1;
