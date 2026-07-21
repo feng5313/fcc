@@ -413,16 +413,17 @@ void main(){
     uint ei=gl_GlobalInvocationID.x; uint acc=0; int em=-1; uint li=0;
     for(uint i=0;i<uEmitterCount;i++){uint c=uint(emitters[i].emitParams.x);if(ei<acc+c){em=int(i);li=ei-acc;break;}acc+=c;}
     if(em<0)return;
-    // === 活跃上限检查: 超过aliveLimit不发射 ===
-    // uAliveLimit=0表示不限制(使用全部maxParticles)
-    if(uAliveLimit>0u){
-        uint aliveNow=uMaxParticles-atomicAdd(freeCount,0u); // 非修改性原子读
-        if(aliveNow>=uAliveLimit)return;
-    }
-    // 从空闲栈pop: 原子递减freeCount, 取栈顶索引
-    // freeCount=空闲粒子数, freeIndices[0..freeCount-1]=可用索引
+    // === 原子分配+活跃上限检查 (防止TOCTOU竞态) ===
+    // 先原子递减freeCount分配槽位, 再检查是否超限
+    // 旧方案: 先读freeCount检查, 再递减分配 → 多线程同时通过检查 → 爆发超限发射
+    // 新方案: 先递减获得唯一prevFree, 用prevFree计算aliveNow, 超限则回退
     uint prevFree=atomicAdd(freeCount,0xFFFFFFFFu); // 原子递减
     if(prevFree==0u||prevFree>uMaxParticles){atomicAdd(freeCount,1u);return;} // 栈空或下溢
+    // 检查活跃上限: prevFree是递减前的值(=剩余空闲数-1), aliveNow包含本次分配
+    if(uAliveLimit>0u){
+        uint aliveNow=uMaxParticles-prevFree+1u;
+        if(aliveNow>uAliveLimit){atomicAdd(freeCount,1u);return;} // 超限, 回退
+    }
     uint pi=freeIndices[prevFree-1u]; if(pi>=uMaxParticles){atomicAdd(freeCount,1u);return;}
     EmitterGPU e=emitters[em];
     rngState=uint(pi*2654435761u+ei*40503u+li*65521u+12345u);

@@ -89,9 +89,9 @@ public:
     }
 
     // === 碰撞+风力测试控制 (由test_runner调用) ===
-    // 上传碰撞背景数据 (RGBA, 左上角原点), 会在renderToPixels时延迟上传到GL
-    // bgra=true时自动将BGRA→RGBA转换 (DX11 backbuffer格式)
-    void setCollisionBackground(const uint8_t* rgba, int w, int h, bool bgra = false);
+    // 上传碰撞背景数据 (RGBA或BGRA, 左上角原点), 会在renderToPixels时延迟上传到GL
+    // bgra=true时数据为BGRA格式, GPU端使用GL_BGRA直接上传(避免CPU逐像素转换)
+    void setCollisionBackground(const uint8_t* data, int w, int h, bool bgra = false);
     void setPixelCollisionEnabled(bool en) { pixelCollision_ = en; }
     bool isPixelCollisionEnabled() const { return pixelCollision_; }
     void setWind(float direction, float strength) {
@@ -151,9 +151,11 @@ private:
     int collisionFBOW_ = 0, collisionFBOH_ = 0;
 
     // 延迟上传的碰撞背景数据 (activateTestItem时存储, renderToPixels时上传)
+    // 直接存储原始指针和格式, 避免CPU端33MB复制+转换
     std::vector<uint8_t> pendingCollisionBg_;
     int pendingCollisionBgW_ = 0, pendingCollisionBgH_ = 0;
     bool hasPendingCollisionBg_ = false;
+    bool pendingCollisionBgIsBGRA_ = false;
 
     // 面板矩形（屏幕坐标）— 每帧由 renderUI 更新
     float panelLeft_ = 0, panelTop_ = 0, panelRight_ = 0, panelBottom_ = 0;

@@ -279,6 +279,7 @@ private:
     uint32_t meshVertSSBO_=0, meshInfoSSBO_=0, meshProgram_=0;
     int meshTotalVerts_=0, meshOffsets_[64]={}, meshCounts_[64]={};
     int statsReadbackCounter_ = 0; // 统计信息回读帧计数器
+    int renderInstanceCount_ = 1;  // render()实例数: 基于活跃粒子数+安全余量
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();

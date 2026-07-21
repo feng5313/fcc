@@ -75,16 +75,18 @@ void CollisionSystem::captureFromFBO(uint32_t fbo, int fboW, int fboH) {
     pBindFB(GL_READ_FRAMEBUFFER, 0);
 }
 
-void CollisionSystem::uploadBackground(const uint8_t* rgba, int w, int h) {
-    if (!rgba || w <= 0 || h <= 0) return;
+void CollisionSystem::uploadBackground(const uint8_t* data, int w, int h, bool bgra) {
+    if (!data || w <= 0 || h <= 0) return;
 
     // 数据约定: top-down (row 0 = screen top), 直接上传不翻转
     // shader中 screenUV.y = 1.0 - uv 处理Y方向匹配
+    // bgra=true时使用GL_BGRA_EXT直接上传, 避免CPU端33MB逐像素转换
+    GLenum srcFormat = bgra ? 0x80E1 : GL_RGBA; // 0x80E1 = GL_BGRA_EXT
     if (!collisionTex_) {
         texW_ = w; texH_ = h;
         glGenTextures(1, &collisionTex_);
         glBindTexture(GL_TEXTURE_2D, collisionTex_);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, srcFormat, GL_UNSIGNED_BYTE, data);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -94,10 +96,10 @@ void CollisionSystem::uploadBackground(const uint8_t* rgba, int w, int h) {
         if (w != texW_ || h != texH_) {
             texW_ = w; texH_ = h;
             glBindTexture(GL_TEXTURE_2D, collisionTex_);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, srcFormat, GL_UNSIGNED_BYTE, data);
         } else {
             glBindTexture(GL_TEXTURE_2D, collisionTex_);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, srcFormat, GL_UNSIGNED_BYTE, data);
         }
         glBindTexture(GL_TEXTURE_2D, 0);
     }

@@ -789,10 +789,10 @@ void ParticleSystem::update(float dt) {
         }
     }
 
-    // 读取统计信息 (每60帧读一次, 避免GPU管线stall)
-    statsReadbackCounter_++;
-    if (statsReadbackCounter_ >= 60) {
-        statsReadbackCounter_ = 0;
+    // 读取活跃粒子计数 (每帧读取: counter SSBO仅16字节, myMemoryBarrier已确保数据可见)
+    // 关键用途: render()中用此值限制myDrawArraysInstanced的实例数
+    // 旧方案每60帧才读 → render()用maxParticles_=20000做实例数 → 1粒子时VS调用开销160000次
+    {
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
         uint32_t* cntPtr = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
         if (cntPtr) {
@@ -802,6 +802,10 @@ void ParticleSystem::update(float dt) {
         }
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
+    // render()使用的实例数: 活跃粒子数 + 安全余量(新粒子可能在本帧emit)
+    // 但不能超过maxParticles_
+    renderInstanceCount_ = std::min(stats_.activeParticles + 32, maxParticles_);
+    if (renderInstanceCount_ < 1) renderInstanceCount_ = 1;
 
     glUseProgram(0);
 }
@@ -855,7 +859,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             if (meshCounts_[t] <= 0) continue;
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
-            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], maxParticles_);
+            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], renderInstanceCount_);
         }
         myBindVertexArray(0);
     }
@@ -878,7 +882,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     // Pass 2a: 非发光类型 (Steam=11, Smoke=12 使用normal alpha blend)
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     myBindVertexArray(gpu_->dummyVAO);
-    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
+    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
     myBindVertexArray(0);
 
     // Pass 2b: 发光类型 — additive blending叠加
@@ -887,7 +891,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     myUniform1i(loc, 2); // 2=只渲染发光billboard类型
     myBlendFunc(GL_SRC_ALPHA, GL_ONE); // additive
     myBindVertexArray(gpu_->dummyVAO);
-    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
+    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
     myBindVertexArray(0);
 
     // 轻量诊断: 每120帧输出一次渲染状态
@@ -1013,7 +1017,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
             if (meshCounts_[t] <= 0) continue;
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
-            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], maxParticles_);
+            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], renderInstanceCount_);
         }
         myBindVertexArray(0);
     }
@@ -1034,7 +1038,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     myUniform1i(loc, 1);
 
     myBindVertexArray(gpu_->dummyVAO);
-    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, maxParticles_);
+    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
     myBindVertexArray(0);
 
     glDisable(GL_BLEND);

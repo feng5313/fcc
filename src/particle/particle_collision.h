@@ -40,10 +40,11 @@ public:
     // 在图像渲染完成后、粒子物理步进前调用
     void captureFromFBO(uint32_t fbo, int fboW, int fboH);
 
-    // 直接上传背景像素数据 (RGBA, 左上角原点, Y-down)
+    // 直接上传背景像素数据 (RGBA或BGRA, 左上角原点, Y-down)
     // 用于DX11模式: FBO被清除为透明无背景可捕获, 改为直接上传背景数据
     // 数据约定: row 0 = 屏幕顶部, 与shader中 screenUV.y = 1.0 - uv 配合
-    void uploadBackground(const uint8_t* rgba, int w, int h);
+    // bgra=true时数据为BGRA格式(DX11 backbuffer), 使用GL_BGRA零成本上传
+    void uploadBackground(const uint8_t* data, int w, int h, bool bgra = false);
 
     // 设置窗口边界 (CPU端调用 GetWindowRect 后传入)
     void setWindowBounds(int winX, int winY, int winW, int winH) {

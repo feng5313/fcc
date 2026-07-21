@@ -609,11 +609,45 @@ void ParticleDemo::renderUI() {
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"粒子参数");
     ImGui::Checkbox(u8"自定义参数(关闭=类型默认)##custom", &useCustomParams_);
     if (useCustomParams_) {
-        // 贴图选择
+        // 贴图选择 — 按selectedType_显示对应类型变体名称
         {
-            const char* texNames[] = {u8"默认",u8"变体1",u8"变体2",u8"变体3",u8"变体4",u8"变体5",
-                                      u8"变体6",u8"变体7",u8"变体8",u8"变体9",u8"变体10"};
-            ImGui::SliderInt(u8"贴图##tex", &paramTexIdx_, 0, 10, texNames[paramTexIdx_ > 10 ? 0 : paramTexIdx_]);
+            // 根据粒子类型获取变体名称数组
+            const char* variantNames[12];
+            int variantCount = 0;
+            const char* baseLabel = u8"默认";
+            switch ((ParticleType)selectedType_) {
+                case ParticleType::Leaf: { // 0-10: 11种叶子
+                    for (int i = 0; i < 11; i++) variantNames[i] = g_leafNames[i].cn;
+                    variantCount = 11; baseLabel = u8"随机";
+                    break;
+                }
+                case ParticleType::Petal: { // 0-11: 12种花瓣
+                    for (int i = 0; i < 12; i++) variantNames[i] = g_petalNames[i].cn;
+                    variantCount = 12; baseLabel = u8"随机";
+                    break;
+                }
+                default: {
+                    const char* defaultNames[] = {
+                        u8"变体1",u8"变体2",u8"变体3",u8"变体4",u8"变体5",
+                        u8"变体6",u8"变体7",u8"变体8",u8"变体9",u8"变体10"
+                    };
+                    for (int i = 0; i < 10; i++) variantNames[i] = defaultNames[i];
+                    variantCount = 10; baseLabel = u8"随机";
+                    break;
+                }
+            }
+            int maxIdx = variantCount; // 0=随机, 1..variantCount=指定变体
+            if (paramTexIdx_ < 0) paramTexIdx_ = 0;
+            if (paramTexIdx_ > maxIdx) paramTexIdx_ = maxIdx;
+            const char* curName = (paramTexIdx_ == 0) ? baseLabel : variantNames[paramTexIdx_ - 1];
+            ImGui::SliderInt(u8"贴图##tex", &paramTexIdx_, 0, maxIdx, curName);
+            // 将UI索引映射到emitter的textureIndex
+            // paramTexIdx_=0 → textureIndex=-1(随机), paramTexIdx_=N → textureIndex=N-1
+            int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
+            for (int id : emitterIds_) {
+                if (g_particleSystem)
+                    g_particleSystem->getEmitter(id).textureIndex = actualTexIdx;
+            }
         }
         // 模型/形状选择
         {
@@ -645,7 +679,7 @@ void ParticleDemo::renderUI() {
                 em.colorHue = paramHue_;
                 em.colorSaturation = paramSaturation_;
                 em.colorLightness = paramLightness_;
-                em.textureIndex = paramTexIdx_;
+                // textureIndex已在上方贴图选择UI中设置
                 // 更新发射形状
                 if (paramMeshIdx_ == 0) em.shape = EmitterShape::Box;
                 else if (paramMeshIdx_ == 1) em.shape = EmitterShape::Sphere;
@@ -699,22 +733,14 @@ void shutdownParticleDemo() {
 
 void ParticleDemo::setCollisionBackground(const uint8_t* data, int w, int h, bool bgra) {
     if (!data || w <= 0 || h <= 0) return;
+    // 直接存储原始数据(不做CPU端BGRA→RGBA转换)
+    // GPU上传时使用GL_BGRA直接上传, 驱动层零成本处理格式转换
     size_t sz = (size_t)w * h * 4;
     pendingCollisionBg_.resize(sz);
-    if (bgra) {
-        // BGRA → RGBA 转换
-        for (size_t i = 0; i < sz; i += 4) {
-            pendingCollisionBg_[i+0] = data[i+2]; // R←B
-            pendingCollisionBg_[i+1] = data[i+1]; // G
-            pendingCollisionBg_[i+2] = data[i+0]; // B←R
-            // Alpha: DX11 backbuffer格式为B8G8R8A8, alpha通常为255
-            pendingCollisionBg_[i+3] = data[i+3];
-        }
-    } else {
-        memcpy(pendingCollisionBg_.data(), data, sz);
-    }
+    memcpy(pendingCollisionBg_.data(), data, sz);
     pendingCollisionBgW_ = w;
     pendingCollisionBgH_ = h;
+    pendingCollisionBgIsBGRA_ = bgra;
     hasPendingCollisionBg_ = true;
 }
 
@@ -783,7 +809,8 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     if (hasPendingCollisionBg_ && g_collisionSystem) {
         g_collisionSystem->uploadBackground(pendingCollisionBg_.data(),
                                              pendingCollisionBgW_,
-                                             pendingCollisionBgH_);
+                                             pendingCollisionBgH_,
+                                             pendingCollisionBgIsBGRA_);
         hasPendingCollisionBg_ = false;
     }
 
