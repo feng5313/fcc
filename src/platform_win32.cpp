@@ -139,10 +139,15 @@ void killMusicInstances() {
 }
 
 // ============================================================================
-// 鼠标穿透：通过 SetWindowRgn 设置窗口命中区域
-// 区域内 = 窗口接收鼠标事件, 区域外 = 鼠标穿透到桌面
-// 对于 WS_EX_NOREDIRECTIONBITMAP 窗口，DComp渲染不受region影响
+// 鼠标穿透：WM_NCHITTEST (不使用SetWindowRgn, 避免裁剪DComp渲染)
+// updateWindowHitRegion构建交互区域 → s_interactiveRgn
+// main_dx11.cpp的WndProc在WM_NCHITTEST中用PtInRegion判断
+//   区域内 → HTCLIENT (窗口接收事件)
+//   区域外 → HTTRANSPARENT (鼠标穿透到桌面)
 // ============================================================================
+static HRGN s_interactiveRgn = nullptr;
+HRGN getInteractiveRgn() { return s_interactiveRgn; }
+
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
     if (enabled) {
@@ -158,42 +163,36 @@ void updateMousePassthrough(bool mouseOnImage) {
     // 不再使用 — 由 updateWindowHitRegion 替代
 }
 
-// 更新窗口命中区域为图片矩形+阴影+面板，区域外鼠标穿透到桌面
+// 更新窗口交互区域: 图片+信息栏+面板, 区域外鼠标通过WM_NCHITTEST穿透
+// 不调用SetWindowRgn(会裁剪DComp渲染), 仅构建s_interactiveRgn供WM_NCHITTEST使用
 void updateWindowHitRegion() {
-    if (!g_hwnd || !g_viewer.dimsLoaded) return;
+    if (!g_hwnd) return;
 
-    // 右键菜单打开时：命中区域 = 全屏
-    if (isContextMenuOpen()) {
-        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
-        SetWindowRgn(g_hwnd, fullRgn, FALSE);
-        return;
+    HRGN rgn = CreateRectRgn(0, 0, 0, 0); // 空区域开始
+
+    // 图片区域
+    if (g_viewer.dimsLoaded) {
+        float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+        float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+        float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+        float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+        float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
+        float bbHalfW = halfW * c + halfH * s;
+        float bbHalfH = halfW * s + halfH * c;
+        int x1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
+        int y1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
+        int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
+        int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
+        if (x2 > x1 && y2 > y1) {
+            HRGN imgRgn = CreateRectRgn(x1, y1, x2, y2);
+            CombineRgn(rgn, rgn, imgRgn, RGN_OR);
+            DeleteObject(imgRgn);
+        }
     }
 
-    // 拖拽中：命中区域 = 全屏（防止鼠标移出小图片时穿透桌面导致拖拽中断）
-    if (g_viewer.isDragging) {
-        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
-        SetWindowRgn(g_hwnd, fullRgn, FALSE);
-        return;
-    }
-
-    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
-    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
-    float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
-    float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-    // 阴影扩展
-    float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
-    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
-    float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
-    float bbHalfW = halfW * c + halfH * s;
-    float bbHalfH = halfW * s + halfH * c;
-    int x1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
-    int y1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
-    int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
-    int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
-    if (x2 <= x1 || y2 <= y1) return;
-    HRGN rgn = CreateRectRgn(x1, y1, x2, y2);
-
-    // 信息栏可见时，合并顶部条带
+    // 信息栏
     if (g_viewer.infoBarVisible) {
         HRGN bar = CreateRectRgn(0, 0, (int)g_viewer.screenW, 40);
         CombineRgn(rgn, rgn, bar, RGN_OR);
@@ -270,8 +269,17 @@ void updateWindowHitRegion() {
         }
     }
 
-    SetWindowRgn(g_hwnd, rgn, FALSE);
-    // SetWindowRgn takes ownership, 不需要DeleteObject(rgn)
+    // 存储 到 s_interactiveRgn (供 WM_NCHITTEST 使用)
+    // 不调用 SetWindowRgn (会裁剪 DComp 渲染, 导致全屏粒子不可见)
+    if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
+    s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
+    CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
+    DeleteObject(rgn);
+
+    // 确保 WS_EX_TRANSPARENT 未设置 (否则窗口对鼠标完全不可见)
+    LONG_PTR exStyle = GetWindowLongPtr(g_hwnd, GWL_EXSTYLE);
+    if (exStyle & WS_EX_TRANSPARENT)
+        SetWindowLongPtr(g_hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
 }
 
 
