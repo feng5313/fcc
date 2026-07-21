@@ -446,8 +446,27 @@ void main(){
     // texIdx先计算(需要用于形状参数)
     // Leaf有11种(0-10), Petal有12种(0-11), 其余10种(0-9)
     float numVariants = (pt==0u) ? 11.0 : (pt==1u) ? 12.0 : 10.0;
-    float texIdx = e.typeParams.y + floor(rnd()*numVariants);
-    uint variant = uint(max(0.0, texIdx - e.typeParams.y));
+    // 关键: e.typeParams.y存储的是base textureIndex
+    // 当emitter指定了具体textureIndex(>=0, 非默认base)时, 使用精确值(单变体模式)
+    // 当textureIndex为默认base时(-1→CPU端转为base值), 随机选择变体
+    // CPU端: textureIndex<0时typeParams.y=base(如TEX_LEAF_BASE=0), 表示随机
+    //        textureIndex>=0时typeParams.y=base+specifiedIdx, 表示指定
+    // 这里: 如果typeParams.y恰好等于该类型的base值(如Leaf=0, Petal=11), 则随机
+    //        否则使用精确值(单变体)
+    float typeBase = (pt==0u) ? 0.0 : (pt==1u) ? 11.0 : (pt==2u) ? 23.0 : (pt==3u) ? 33.0 :
+                     (pt==4u) ? 43.0 : (pt==5u) ? 53.0 : (pt==6u) ? 63.0 : (pt==7u) ? 73.0 :
+                     (pt==8u) ? 83.0 : (pt==9u) ? 93.0 : (pt==10u) ? 103.0 : (pt==11u) ? 113.0 :
+                     (pt==12u) ? 123.0 : 133.0;
+    float texIdx;
+    // extraParams.z: CPU端设置 — 1=锁定变体(textureIndex>=0), 0=随机选择
+    if (e.extraParams.z > 0.5) {
+        // 锁定变体: 使用精确值
+        texIdx = e.typeParams.y;
+    } else {
+        // 随机选择变体
+        texIdx = e.typeParams.y + floor(rnd()*numVariants);
+    }
+    uint variant = uint(max(0.0, texIdx - typeBase));
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为
             // 0=Willow(0.25), 1=Maple(0.85), 2=Camphor(0.65), 3=Bamboo(0.20),

@@ -72,14 +72,14 @@ void ParticleTextureManager::generateAll() {
     { ptex::LeafParams lp; lp.width=128; lp.height=128;
       // 0: 柳叶 Willow — 披针形, 细长, 浅绿
       lp.seed=1;lp.hue=80;lp.saturation=0.55f;lp.lightness=0.35f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5;textures[0]=ptex::generateLeaf(lp);
-      // 1: 枫叶 Maple — 掌状5裂, 橙红
-      lp.seed=2;lp.hue=25;lp.saturation=0.90f;lp.lightness=0.45f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=0.85f;lp.serration=0.3f;lp.veins=5;textures[1]=ptex::generateLeaf(lp);
+      // 1: 枫叶 Maple — 鸡爪形(深裂5-7裂), 橙红
+      lp.seed=2;lp.hue=25;lp.saturation=0.90f;lp.lightness=0.45f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=0.75f;lp.serration=0.25f;lp.veins=5;textures[1]=ptex::generateLeaf(lp);
       // 2: 樟树叶 Camphor — 卵形, 深绿, 革质
       lp.seed=3;lp.hue=110;lp.saturation=0.60f;lp.lightness=0.28f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.55f;lp.serration=0.0f;lp.veins=7;textures[2]=ptex::generateLeaf(lp);
       // 3: 竹叶 Bamboo — 披针形, 翠绿
       lp.seed=4;lp.hue=120;lp.saturation=0.65f;lp.lightness=0.38f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9;textures[3]=ptex::generateLeaf(lp);
-      // 4: 梧桐叶 Sycamore — 大掌状3-5裂, 黄绿
-      lp.seed=5;lp.hue=70;lp.saturation=0.50f;lp.lightness=0.38f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=1.0f;lp.serration=0.15f;lp.veins=5;textures[4]=ptex::generateLeaf(lp);
+      // 4: 梧桐叶 Sycamore — 大掌状3-5裂(宽圆掌形), 黄绿
+      lp.seed=5;lp.hue=70;lp.saturation=0.50f;lp.lightness=0.38f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=1.1f;lp.serration=0.1f;lp.veins=5;textures[4]=ptex::generateLeaf(lp);
       // 5: 常春藤 Ivy — 三出/心形, 暗绿
       lp.seed=6;lp.hue=95;lp.saturation=0.58f;lp.lightness=0.30f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=0.85f;lp.serration=0.05f;lp.veins=5;textures[5]=ptex::generateLeaf(lp);
       // 6: 银杏叶 Ginkgo — 扇形, 金黄
@@ -125,17 +125,28 @@ void ParticleTextureManager::generateAll() {
     for(int i=0;i<10;i++) textures[TEX_DAND_BASE+i]=ptex::generateDandelionVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: dandelion done\n"); fflush(stderr);
     // === 10种纸片 (TEX_PAPER_BASE=33..42) ===
+    // 一半光滑纯色(报纸/杂志/色纸), 一半有纤维/做旧效果
     { ptex::PaperParams pa; pa.width=128; pa.height=128;
-      pa.seed=1;pa.hue=0;pa.saturation=0.02f;pa.lightness=0.92f;pa.fiberDensity=15;textures[TEX_PAPER_BASE+0]=ptex::generatePaper(pa);
-      pa.seed=2;pa.hue=35;pa.saturation=0.2f;pa.lightness=0.7f;pa.fiberDensity=40;textures[TEX_PAPER_BASE+1]=ptex::generatePaper(pa);
-      pa.seed=3;pa.hue=220;pa.saturation=0.05f;pa.lightness=0.6f;pa.fiberDensity=50;textures[TEX_PAPER_BASE+2]=ptex::generatePaper(pa);
-      pa.seed=4;pa.hue=25;pa.saturation=0.3f;pa.lightness=0.5f;pa.fiberDensity=35;textures[TEX_PAPER_BASE+3]=ptex::generatePaper(pa);
-      pa.seed=5;pa.hue=210;pa.saturation=0.1f;pa.lightness=0.85f;pa.fiberDensity=20;textures[TEX_PAPER_BASE+4]=ptex::generatePaper(pa);
-      pa.seed=6;pa.hue=340;pa.saturation=0.1f;pa.lightness=0.8f;pa.fiberDensity=25;textures[TEX_PAPER_BASE+5]=ptex::generatePaper(pa);
-      pa.seed=7;pa.hue=45;pa.saturation=0.25f;pa.lightness=0.75f;pa.fiberDensity=45;textures[TEX_PAPER_BASE+6]=ptex::generatePaper(pa);
-      pa.seed=8;pa.hue=120;pa.saturation=0.15f;pa.lightness=0.7f;pa.fiberDensity=30;textures[TEX_PAPER_BASE+7]=ptex::generatePaper(pa);
-      pa.seed=9;pa.hue=280;pa.saturation=0.12f;pa.lightness=0.65f;pa.fiberDensity=55;textures[TEX_PAPER_BASE+8]=ptex::generatePaper(pa);
-      pa.seed=10;pa.hue=15;pa.saturation=0.2f;pa.lightness=0.55f;pa.fiberDensity=60;textures[TEX_PAPER_BASE+9]=ptex::generatePaper(pa);
+      // 0: 白纸 — 纯色光滑
+      pa.seed=1;pa.hue=0;pa.saturation=0.02f;pa.lightness=0.92f;pa.fiberDensity=2;textures[TEX_PAPER_BASE+0]=ptex::generatePaper(pa);
+      // 1: 黄纸 — 纯色光滑
+      pa.seed=2;pa.hue=50;pa.saturation=0.5f;pa.lightness=0.75f;pa.fiberDensity=3;textures[TEX_PAPER_BASE+1]=ptex::generatePaper(pa);
+      // 2: 蓝纸 — 纯色光滑
+      pa.seed=3;pa.hue=220;pa.saturation=0.4f;pa.lightness=0.65f;pa.fiberDensity=3;textures[TEX_PAPER_BASE+2]=ptex::generatePaper(pa);
+      // 3: 红纸 — 纯色光滑
+      pa.seed=4;pa.hue=10;pa.saturation=0.5f;pa.lightness=0.55f;pa.fiberDensity=3;textures[TEX_PAPER_BASE+3]=ptex::generatePaper(pa);
+      // 4: 浅蓝纸 — 纯色光滑
+      pa.seed=5;pa.hue=210;pa.saturation=0.15f;pa.lightness=0.82f;pa.fiberDensity=4;textures[TEX_PAPER_BASE+4]=ptex::generatePaper(pa);
+      // 5: 报纸 — 有纤维+文字斑点
+      pa.seed=6;pa.hue=40;pa.saturation=0.08f;pa.lightness=0.85f;pa.fiberDensity=30;textures[TEX_PAPER_BASE+5]=ptex::generatePaper(pa);
+      // 6: 牛皮纸 — 粗糙纤维
+      pa.seed=7;pa.hue=30;pa.saturation=0.25f;pa.lightness=0.65f;pa.fiberDensity=40;textures[TEX_PAPER_BASE+6]=ptex::generatePaper(pa);
+      // 7: 旧纸 — 做旧泛黄
+      pa.seed=8;pa.hue=35;pa.saturation=0.15f;pa.lightness=0.70f;pa.fiberDensity=25;textures[TEX_PAPER_BASE+7]=ptex::generatePaper(pa);
+      // 8: 绿纸 — 纯色光滑
+      pa.seed=9;pa.hue=120;pa.saturation=0.3f;pa.lightness=0.55f;pa.fiberDensity=3;textures[TEX_PAPER_BASE+8]=ptex::generatePaper(pa);
+      // 9: 紫色包装纸
+      pa.seed=10;pa.hue=280;pa.saturation=0.2f;pa.lightness=0.60f;pa.fiberDensity=15;textures[TEX_PAPER_BASE+9]=ptex::generatePaper(pa);
     }
     // === 10种火星 (TEX_SPARK_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_SPARK_BASE+i]=ptex::generateSparkVariant(i,baseSeed);
@@ -223,6 +234,14 @@ void ParticleTextureManager::shutdown() {
         atlasTexture_ = 0;
     }
     initialized_ = false;
+}
+
+const uint8_t* ParticleTextureManager::getSlotPixels(int slot, int& w, int& h, int& stride) const {
+    if (slot < 0 || slot >= (int)atlas_.entries.size()) return nullptr;
+    const auto& e = atlas_.entries[slot];
+    w = e.w; h = e.h;
+    stride = atlas_.texture.width; // atlas行宽, 用于跨行寻址
+    return atlas_.texture.pixel(e.x, e.y);
 }
 
 void ParticleTextureManager::regenerateSlot(int slot) {

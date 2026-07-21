@@ -569,6 +569,7 @@ void ParticleSystem::uploadEmitterData() {
 
         g.extraParams[0] = tp.rotationSpeed;
         g.extraParams[1] = tp.windFactor;
+        g.extraParams[2] = (em.textureIndex >= 0) ? 1.0f : 0.0f; // 锁定纹理变体标志
 
         // 方向归一化
         float dlen = sqrtf(em.dirX*em.dirX + em.dirY*em.dirY + em.dirZ*em.dirZ);
@@ -641,8 +642,15 @@ void ParticleSystem::update(float dt) {
     envUBO.boundsMax[1] = env_.boundMaxY;
     envUBO.boundsMax[2] = env_.boundMaxZ;
     envUBO.boundsMax[3] = 0;
+    // CS处理范围: 活跃粒子聚集在低索引(killAll后从index 0开始分配)
+    // 只分发活跃范围+安全余量, 而非全部maxParticles
+    // 效果: 1粒子时313组→1组, 大幅减少GPU开销
+    int totalEmit = stats_.emitAccumulator;
+    int csRange = std::min(stats_.activeParticles + totalEmit + 128, maxParticles_);
+    if (csRange < 1) csRange = 1;
+
     envUBO.frameParams[0] = dt;
-    envUBO.frameParams[1] = (float)maxParticles_;
+    envUBO.frameParams[1] = (float)csRange; // CS只处理[0, csRange)范围的粒子
     envUBO.frameParams[2] = env_.viewDeltaX; // 视图偏移增量X (图片拖动)
     envUBO.frameParams[3] = env_.viewDeltaY; // 视图偏移增量Y
     envUBO.collision[0] = 0.25f; // 多尺度Sobel梯度阈值 (v5: 多尺度+alpha, 需更高阈值)
@@ -743,13 +751,13 @@ void ParticleSystem::update(float dt) {
             if (colLoc >= 0) myUniform1i(colLoc, 4);
         }
 
-        int numGroups = (maxParticles_ + 63) / 64;
+        int numGroups = (csRange + 63) / 64;
         myDispatchCompute(numGroups, 1, 1);
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     }
 
     // ---- Pass 2: 粒子发射 ----
-    int totalEmit = stats_.emitAccumulator;
+    // totalEmit已在上方CS范围计算时定义
     if (totalEmit > 0) {
         glUseProgram(gpu_->emitProgram);
 

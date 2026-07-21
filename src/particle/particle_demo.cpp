@@ -111,19 +111,25 @@ void ParticleDemo::applyPreset() {
     env.windBaseZ = 0.0f;
 
     // ImageArea模式: 发射器位置/大小基于图片区域而非全屏
+    // 关键: g_viewer坐标在全屏分辨率(如3840×2160), 但粒子FBO可能是半分辨率(1920×1080)
+    // 必须缩放到粒子世界坐标系(screenW_×screenH_)
     float sw = (float)screenW_, sh = (float)screenH_;
-    float offX = 0.0f, offY = 0.0f; // 发射器中心偏移(世界坐标)
+    float offX = 0.0f, offY = 0.0f;
     if (scope_ == Scope::ImageArea) {
         float scopeL, scopeT, scopeR, scopeB;
         getScopeRect(scopeL, scopeT, scopeR, scopeB);
-        float imgW = scopeR - scopeL, imgH = scopeB - scopeT;
-        // 图片中心在屏幕坐标系中的位置
-        float imgCx = (scopeL + scopeR) * 0.5f;
-        float imgCy = (scopeT + scopeB) * 0.5f;
-        // 转为世界坐标(屏幕中心为原点, Y轴翻转: 世界Y向上=屏幕Y向下)
+        // 缩放因子: 粒子FBO分辨率 / 全屏分辨率
+        float sx = (float)screenW_ / (float)g_viewer.screenW;
+        float sy = (float)screenH_ / (float)g_viewer.screenH;
+        // 图片位置缩放到粒子坐标系
+        float imgW = (scopeR - scopeL) * sx;
+        float imgH = (scopeB - scopeT) * sy;
+        float imgCx = (scopeL + scopeR) * 0.5f * sx;
+        float imgCy = (scopeT + scopeB) * 0.5f * sy;
+        // 转为世界坐标(屏幕中心为原点, Y轴翻转)
         float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
         offX = imgCx - wcx;
-        offY = wcy - imgCy; // Y翻转
+        offY = wcy - imgCy;
         sw = imgW;
         sh = imgH;
     }
@@ -188,15 +194,30 @@ void ParticleDemo::applyPreset() {
         break;
     }
     case PresetEffect::Rainstorm: {
-        EmitterConfig e;
-        e.type = ParticleType::Rain; e.shape = EmitterShape::Box;
-        e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
-        e.sizeX = sw + 400; e.sizeY = 50; e.sizeZ = 300;
-        e.emitRate = particleCount_ * 3.0f;
-        e.maxParticles = particleCount_ * 5;
-        e.dirY = -1.0f; e.windFactorOverride = 0.1f;
-        e.sizeOverride = 8.0f; // 雨滴: 小而细长
-        emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        // 雨丝: 快速下落, 细长billboard
+        EmitterConfig rain;
+        rain.type = ParticleType::Rain; rain.shape = EmitterShape::Box;
+        rain.posX = offX; rain.posY = offY + sh * 0.5f; rain.posZ = 0;
+        rain.sizeX = sw + 400; rain.sizeY = 50; rain.sizeZ = 300;
+        rain.emitRate = particleCount_ * 3.0f;
+        rain.maxParticles = particleCount_ * 5;
+        rain.dirY = -1.0f; rain.windFactorOverride = 0.1f;
+        rain.sizeOverride = 6.0f;
+        emitterIds_.push_back(g_particleSystem->addEmitter(rain));
+
+        // 水花: 地面位置发射短命小粒子(模拟雨滴落地飞溅)
+        EmitterConfig splash;
+        splash.type = ParticleType::Spark; splash.shape = EmitterShape::Box;
+        splash.posX = offX; splash.posY = offY - sh * 0.45f; splash.posZ = 0;
+        splash.sizeX = sw + 400; splash.sizeY = 10; splash.sizeZ = 50;
+        splash.emitRate = particleCount_ * 2.0f;
+        splash.maxParticles = particleCount_ * 3;
+        splash.dirX = 0; splash.dirY = 0.3f; splash.dirZ = 0; // 微向上
+        splash.coneAngle = 60; splash.shape = EmitterShape::Cone;
+        splash.colorHue = 200; splash.colorSaturation = 0.3f; splash.colorLightness = 0.8f;
+        splash.sizeOverride = 3.0f;
+        splash.lifeOverride = 0.3f; // 短命
+        emitterIds_.push_back(g_particleSystem->addEmitter(splash));
         break;
     }
     case PresetEffect::Campfire: {
@@ -379,10 +400,11 @@ void ParticleDemo::updateAndRender(float dt) {
     // === 视图增量: ImageArea模式下粒子跟随图片拖动/缩放 ===
     static float s_lastImgCx = 0, s_lastImgCy = 0;
     if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
-        float imgCx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
-        float imgCy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
-        // 计算图片中心在世界坐标系中的位移增量
-        // 世界坐标系: 屏幕中心为原点, Y向上
+        // 全屏坐标→粒子世界坐标缩放(与applyPreset中一致)
+        float sx = (float)screenW_ / (float)g_viewer.screenW;
+        float sy = (float)screenH_ / (float)g_viewer.screenH;
+        float imgCx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sx;
+        float imgCy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sy;
         float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
         float curWorldX = imgCx - wcx;
         float curWorldY = wcy - imgCy;
@@ -428,21 +450,22 @@ void ParticleDemo::updateAndRender(float dt) {
     float scopeL, scopeT, scopeR, scopeB;
     getScopeRect(scopeL, scopeT, scopeR, scopeB);
     if (scope_ == Scope::ImageArea) {
-        // 将屏幕坐标转为以屏幕中心为原点的世界坐标
+        // getScopeRect返回全屏坐标, 需缩放到粒子世界坐标系
+        float sx = (float)screenW_ / (float)g_viewer.screenW;
+        float sy = (float)screenH_ / (float)g_viewer.screenH;
+        float sL = scopeL * sx, sR = scopeR * sx;
+        float sT = scopeT * sy, sB = scopeB * sy;
         float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
-        float imgBoundMinX = scopeL - wcx;
-        float imgBoundMaxX = scopeR - wcx;
-        float imgBoundMinY = wcy - scopeB; // Y翻转: 屏幕Y向下, 世界Y向上
-        float imgBoundMaxY = wcy - scopeT;
-        // 边界略大于图片区域, 让粒子有缓冲空间
+        float imgBoundMinX = sL - wcx;
+        float imgBoundMaxX = sR - wcx;
+        float imgBoundMinY = wcy - sB;
+        float imgBoundMaxY = wcy - sT;
         env.boundMinX = imgBoundMinX - 200;
         env.boundMaxX = imgBoundMaxX + 200;
         env.boundMinY = imgBoundMinY - 200;
         env.boundMaxY = imgBoundMaxY + 200;
-        // Z边界: 足够大, 让粒子碰撞后可绕过障碍物而不被OOB杀死
         env.boundMinZ = -800.0f;
         env.boundMaxZ = 800.0f;
-        // 地面=图片底部, 粒子在此弹跳而非被OOB杀死
         env.groundY = imgBoundMinY;
     } else {
         env.boundMinX = -screenW_ * 0.5f - 100;
@@ -578,6 +601,14 @@ void ParticleDemo::renderUI() {
             e.dirY = (i >= 10 && i <= 12) ? 1.0f : -1.0f;
             e.colorHue = paramHue_;
             e.colorLightness = paramLightness_;
+            // 单粒子测试: 只发射一种贴图变体(非随机)
+            // paramTexIdx_=0时textureIndex=-1(随机), >=1时为指定变体
+            // 单粒子测试默认强制指定变体0(第一个), 除非自定义面板选了其他
+            if (useCustomParams_ && paramTexIdx_ > 0) {
+                e.textureIndex = paramTexIdx_ - 1; // 指定变体
+            } else {
+                e.textureIndex = 0; // 默认变体0(如: 柳叶/玫瑰/第一种蒲公英)
+            }
             if (useCustomParams_) {
                 e.gravityOverride = paramGravity_;
                 e.windFactorOverride = paramWindFactor_;
@@ -749,6 +780,19 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
 
     // 即使active_=false, 如有pendingKillAll仍需执行(GPU清零)
     if (!active_ && !pendingKillAll_) return false;
+
+    // 无粒子时跳过渲染+PBO回读(帧率优化: 0粒子时不应有8MB GPU→CPU传输)
+    // pendingKillAll_需要在GL context内执行, 所以不能直接return
+    if (pendingKillAll_) {
+        // 执行killAll然后检查是否有粒子
+        if (g_particleSystem) g_particleSystem->killAllParticles();
+        pendingKillAll_ = false;
+    }
+    if (!active_ || !g_particleSystem) return false;
+    {
+        const auto& stats = g_particleSystem->getStats();
+        if (stats.activeParticles <= 0 && stats.emitAccumulator <= 0) return false;
+    }
 
 #ifdef FCC_USE_DX11
     // DX11模式: 使用独立GL上下文的FBO

@@ -82,6 +82,11 @@ public:
 
     void saveAtlasPNGs(const char* dir) const;
 
+    // 测试接口: 读取atlas中指定slot的像素数据(RGBA)
+    // w/h=slot尺寸, stride=atlas行宽(用于像素寻址: px[(y*stride+x)*4])
+    // 返回null表示slot无效
+    const uint8_t* getSlotPixels(int slot, int& w, int& h, int& stride) const;
+
 private:
     ptex::TextureAtlas atlas_;
     std::vector<float> atlasUVData_;

@@ -82,25 +82,38 @@ static float leafCordate(float nx, float ny, float aspect, float serration, floa
     return shape - r;
 }
 
-// 掌状叶(枫叶): 5裂
+// 掌状叶(枫叶): 鸡爪形 — 5-7深裂, 裂片锐尖, 裂口深达中部
 static float leafPalmate(float nx, float ny, float aspect, float serration, float seed) {
     float ax = nx / aspect;
     float r = sqrtf(ax * ax + ny * ny);
-    // 极坐标
     float angle = atan2f(ny, ax + 0.001f);
-    // 5个裂片: 上方3个(中+左上+右上) + 下方2个(左下+右下), 像真实枫叶
+    // 枫叶鸡爪形: 5个深裂片, 裂口深(从叶缘延伸到60%深处)
+    // 裂片方向: 中间最上(0°=90度角), 左右各±55°, 再±110°
+    // 使用尖锐的高斯峰模拟裂片(窄而尖)
     float lobePattern = 0.0f;
-    // 裂片角度: 0(正上), ±0.6(上侧), ±1.2(下侧)
-    float lobes[5] = {0.0f, 0.6f, -0.6f, 1.2f, -1.2f};
-    float lobeStrengths[5] = {0.28f, 0.25f, 0.25f, 0.20f, 0.20f};
-    for (int i = 0; i < 5; i++) {
+    float lobes[7] = {0.0f, 0.65f, -0.65f, 1.15f, -1.15f, 1.7f, -1.7f};
+    float lobeStrengths[7] = {0.32f, 0.30f, 0.30f, 0.26f, 0.26f, 0.18f, 0.18f};
+    for (int i = 0; i < 7; i++) {
         float da = angle - lobes[i];
         da = atan2f(sinf(da), cosf(da));
-        float w = 0.32f;
-        lobePattern += std::max(0.0f, 1.0f - fabsf(da) / w) * lobeStrengths[i];
+        // 尖锐峰: 宽度0.22(窄), 使裂片边缘锐利
+        float w = 0.22f;
+        float peak = std::max(0.0f, 1.0f - (da*da)/(w*w));
+        lobePattern += peak * peak * lobeStrengths[i];
     }
-    float shape = 0.65f + lobePattern;
-    float teeth = sinf(angle * 14.0f + seed) * serration * 0.04f;
+    // 深裂谷: 在裂片之间(y方向)有V形凹槽, 从外缘向内延伸
+    float valleyPattern = 0.0f;
+    float valleys[6] = {0.33f, -0.33f, 0.9f, -0.9f, 1.45f, -1.45f};
+    for (int i = 0; i < 6; i++) {
+        float da = angle - valleys[i];
+        da = atan2f(sinf(da), cosf(da));
+        // 谷从外缘(r大)向内延伸到r≈0.4
+        float valleyDepth = clamp01((1.0f - r * 2.5f)) * 0.3f;
+        valleyPattern += std::max(0.0f, 1.0f - fabsf(da)/0.15f) * valleyDepth;
+    }
+    float shape = 0.58f + lobePattern - valleyPattern;
+    // 尖锯齿(枫叶特征)
+    float teeth = sinf(angle * 18.0f + seed) * serration * 0.06f;
     shape += teeth;
     return shape - r;
 }
@@ -118,21 +131,41 @@ static float leafLanceolate(float nx, float ny, float aspect, float serration, f
     return shape - r;
 }
 
-// 扇形叶(银杏)
+// 扇形叶(银杏): 典型银杏 — 底部细柄, 上部宽扇形, 顶部中央有明显V形凹陷
 static float leafFan(float nx, float ny, float aspect, float serration, float seed) {
-    // 银杏: 底部窄(茎), 顶部宽扇形
+    // 银杏叶坐标系: ny>0 = 叶片上部(扇形展开), ny<0 = 茎部(极窄)
     float r = sqrtf(nx * nx + ny * ny);
-    // 极坐标
-    float angle = atan2f(ny, nx + 0.001f);
-    // 扇形: 底部窄, 顶部展开
-    float fanWidth = 0.3f + std::max(0.0f, ny) * 1.2f; // y越大越宽
-    float shape = fanWidth;
-    // 顶部中央凹陷(银杏特征)
-    float topCenter = sqrtf(nx * nx * 8.0f + std::max(0.0f, ny - 0.5f) * std::max(0.0f, ny - 0.5f) * 16.0f);
-    shape -= clamp01(1.0f - topCenter * 2.5f) * 0.25f;
-    // 波浪边缘
-    float edge = sinf(angle * 10.0f + seed) * serration * 0.05f;
-    shape += edge;
+    // 底部茎: ny<-0.3时极窄
+    float stemNarrow = 1.0f;
+    if (ny < -0.2f) {
+        stemNarrow = 0.15f + clamp01((ny + 0.8f) / 0.6f) * 0.25f; // 底部极窄
+    }
+    // 上部扇形: ny>0时快速展开
+    float fanWidth = stemNarrow;
+    if (ny > -0.2f) {
+        // 扇形展开: 使用角度限制(只在~120°范围内有形状)
+        float angle = atan2f(ny, nx + 0.001f);
+        // 限制到上半部扇形区域(±70°from vertical)
+        float fanAngle = fabsf(angle - 1.5708f); // 距离垂直方向(90°)的偏差
+        float fanSpread = clamp01(1.0f - fanAngle / 1.4f); // ±80°
+        fanWidth = 0.25f + std::max(0.0f, ny) * 1.3f * fanSpread;
+        // 底部圆滑过渡
+        if (ny < 0.1f) fanWidth = std::max(fanWidth, 0.12f + (ny + 0.2f) * 0.5f);
+    }
+    // 顶部中央V形凹陷(银杏最典型特征)
+    float topNotch = 0.0f;
+    if (ny > 0.3f) {
+        // V形: 中央(nx≈0)深, 两侧浅
+        float notchDepth = clamp01((ny - 0.3f) / 0.7f) * 0.45f;
+        topNotch = clamp01(1.0f - fabsf(nx) * 3.5f) * notchDepth;
+    }
+    // 顶部边缘波浪(银杏边缘有不规则波纹)
+    float edgeRipple = 0.0f;
+    if (ny > 0.5f) {
+        float angle = atan2f(ny, nx + 0.001f);
+        edgeRipple = sinf(angle * 8.0f + seed) * serration * 0.04f;
+    }
+    float shape = fanWidth - topNotch + edgeRipple;
     return shape - r;
 }
 
@@ -591,15 +624,26 @@ Texture generatePaper(const PaperParams& p) {
             fiber = powf(fiber, 3.0f);
 
             float light = p.lightness + n * 0.06f - 0.03f - fiber * 0.1f;
-            // 边缘暗化
-            light *= 0.65f + 0.35f * clamp01(shape * 4.0f);
-            // 折痕
-            float crease = perlin2.noise(rx * 4.0f, ry * 4.0f);
-            if (fabsf(crease) < 0.05f) light *= 0.85f;
+
+            // 纯色光滑纸(fiberDensity<5): 只做极轻微边缘过渡, 无做旧效果
+            bool isCleanPaper = (p.fiberDensity < 5.0f);
+            if (isCleanPaper) {
+                // 光滑纯色: 仅边缘极轻微暗化(保持纸片实体感)
+                light *= 0.85f + 0.15f * clamp01(shape * 4.0f);
+            } else {
+                // 有纤维/做旧纸: 完整效果
+                light *= 0.65f + 0.35f * clamp01(shape * 4.0f);
+                // 折痕
+                float crease = perlin2.noise(rx * 4.0f, ry * 4.0f);
+                if (fabsf(crease) < 0.05f) light *= 0.85f;
+            }
 
             Color c = hsl2rgb(p.hue, p.saturation, clamp01(light));
-            float spot = turbulence2D(perlin2, fx * 12.0f, fy * 12.0f, 3);
-            if (spot > 0.55f) { c.r *= 0.92f; c.g *= 0.92f; c.b *= 0.88f; }
+            if (!isCleanPaper) {
+                // 斑点(仅做旧纸)
+                float spot = turbulence2D(perlin2, fx * 12.0f, fy * 12.0f, 3);
+                if (spot > 0.55f) { c.r *= 0.92f; c.g *= 0.92f; c.b *= 0.88f; }
+            }
             c.a = aa;
             packRGBA(t.pixel(x, y), c);
         }
