@@ -155,9 +155,9 @@ void ParticleTextureManager::generateAll() {
     // === 10种闪电 (TEX_LIGHT_BASE) ===
     for(int i=0;i<10;i++){ ptex::LightningParams lp; lp.width=64; lp.height=128; lp.seed=baseSeed+i*7; lp.jaggedness=0.4f+i*0.08f; lp.branches=2+i; lp.glowWidth=2.0f+i*0.3f; textures[TEX_LIGHT_BASE+i]=ptex::generateLightning(lp); }
     // === 10种火焰 (TEX_FIRE_BASE) ===
-    for(int i=0;i<10;i++){ ptex::FireParams fp; fp.width=128; fp.height=256; fp.seed=baseSeed+i*11; fp.intensity=0.8f+i*0.04f; fp.turbulenceScale=3.0f+i*0.3f; textures[TEX_FIRE_BASE+i]=ptex::generateFire(fp); }
+    for(int i=0;i<10;i++){ ptex::FireParams fp; fp.width=256; fp.height=384; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f; textures[TEX_FIRE_BASE+i]=ptex::generateFire(fp); }
     // === 10种蒸汽 (TEX_STEAM_BASE) ===
-    for(int i=0;i<10;i++){ ptex::SteamParams sp; sp.width=128; sp.height=128; sp.seed=baseSeed+i*13; sp.softness=0.5f+i*0.03f; sp.billowScale=2.0f+i*0.3f; textures[TEX_STEAM_BASE+i]=ptex::generateSteam(sp); }
+    for(int i=0;i<10;i++){ ptex::SteamParams sp; sp.width=256; sp.height=256; sp.seed=baseSeed+i*13; sp.softness=0.6f+i*0.03f; sp.billowScale=2.5f+i*0.3f; textures[TEX_STEAM_BASE+i]=ptex::generateSteam(sp); }
     // === 10种烟雾 (TEX_SMOKE_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_SMOKE_BASE+i]=ptex::generateSmokeVariant(i,baseSeed);
     // === 10种烟花 (TEX_FW_BASE) ===

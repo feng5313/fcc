@@ -872,10 +872,16 @@ vec4 tc=texture(uTextureAtlas,uv);
   float bf=(vType==5u)?8.0:25.0;float bl=0.3+0.7*(0.5+0.5*sin(vLifeRatio*bf*6.2832));
   col*=(0.5+bl*0.5);col+=tc.rgb*vGlow*0.3;
  }else{
-  // 物理类型: vColor提供色调, 纹理提供形态和细节, 光照提供3D感
+  // 物理类型: 纹理提供色调和形态, vColor做色调偏移, 光照提供3D感
   float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
-  col=vColor.rgb*(0.25+texLum*0.75)*(vLight+vRim);
-  col=mix(col,tc.rgb*vColor.rgb*2.0,0.3);
+  // Paper(type=3): 纹理自身已有丰富颜色, 以纹理颜色为主
+  if(vType==3u){
+   col=tc.rgb*(vLight+vRim)*1.2;
+   col=mix(col,col*vColor.rgb*1.5,0.3);
+  }else{
+   col=vColor.rgb*(0.25+texLum*0.75)*(vLight+vRim);
+   col=mix(col,tc.rgb*vColor.rgb*2.0,0.3);
+  }
  }
  fragColor=vec4(col*a,a);
 }

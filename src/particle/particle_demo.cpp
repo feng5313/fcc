@@ -192,10 +192,10 @@ void ParticleDemo::applyPreset() {
         e.type = ParticleType::Rain; e.shape = EmitterShape::Box;
         e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
         e.sizeX = sw + 400; e.sizeY = 50; e.sizeZ = 300;
-        e.emitRate = particleCount_ * 2.0f;
-        e.maxParticles = particleCount_ * 3;
-        e.dirY = -1.0f; e.windFactorOverride = 0.3f;
-        e.sizeOverride = 24.0f; // 暴雨: 4K可见的雨滴
+        e.emitRate = particleCount_ * 3.0f;
+        e.maxParticles = particleCount_ * 5;
+        e.dirY = -1.0f; e.windFactorOverride = 0.1f;
+        e.sizeOverride = 8.0f; // 雨滴: 小而细长
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
         break;
     }
@@ -203,24 +203,25 @@ void ParticleDemo::applyPreset() {
         EmitterConfig fire; fire.type = ParticleType::Fire;
         fire.shape = EmitterShape::Disk;
         fire.posX = offX; fire.posY = offY - sh * 0.2f; fire.posZ = 0;
-        fire.sizeX = 60; fire.sizeY = 60; fire.sizeZ = 60;
-        fire.emitRate = 200; fire.maxParticles = 1000;
-        fire.dirY = 1.0f; fire.sizeOverride = 25;
+        fire.sizeX = 80; fire.sizeY = 80; fire.sizeZ = 80;
+        fire.emitRate = 300; fire.maxParticles = 1500;
+        fire.dirY = 1.0f; fire.sizeOverride = 60;
         emitterIds_.push_back(g_particleSystem->addEmitter(fire));
 
         EmitterConfig spark; spark.type = ParticleType::Spark;
         spark.shape = EmitterShape::Disk;
         spark.posX = offX; spark.posY = offY - sh * 0.15f; spark.posZ = 0;
-        spark.sizeX = 30; spark.sizeY = 30; spark.sizeZ = 30;
-        spark.emitRate = 30; spark.maxParticles = 300;
-        spark.dirY = 1.0f; spark.coneAngle = 30;
+        spark.sizeX = 40; spark.sizeY = 40; spark.sizeZ = 40;
+        spark.emitRate = 50; spark.maxParticles = 400;
+        spark.dirY = 1.0f; spark.coneAngle = 30; spark.sizeOverride = 12;
         emitterIds_.push_back(g_particleSystem->addEmitter(spark));
 
         EmitterConfig smoke; smoke.type = ParticleType::Smoke;
         smoke.shape = EmitterShape::Disk;
         smoke.posX = offX; smoke.posY = offY - sh * 0.1f; smoke.posZ = 0;
-        smoke.sizeX = 50; smoke.sizeY = 50; smoke.sizeZ = 50;
-        smoke.emitRate = 15; smoke.maxParticles = 200; smoke.dirY = 1.0f;
+        smoke.sizeX = 60; smoke.sizeY = 60; smoke.sizeZ = 60;
+        smoke.emitRate = 25; smoke.maxParticles = 300; smoke.dirY = 1.0f;
+        smoke.sizeOverride = 50;
         emitterIds_.push_back(g_particleSystem->addEmitter(smoke));
         break;
     }
@@ -277,9 +278,10 @@ void ParticleDemo::applyPreset() {
         EmitterConfig e; e.type = ParticleType::Steam;
         e.shape = EmitterShape::Cone;
         e.posX = offX; e.posY = offY - sh * 0.3f; e.posZ = 0;
-        e.sizeX = 80; e.sizeY = 80; e.sizeZ = 80;
-        e.emitRate = 150; e.maxParticles = 2000; e.dirY = 1.0f; e.coneAngle = 30.0f;
+        e.sizeX = 100; e.sizeY = 100; e.sizeZ = 100;
+        e.emitRate = 200; e.maxParticles = 2500; e.dirY = 1.0f; e.coneAngle = 25.0f;
         e.colorHue = 0.0f; e.colorLightness = 0.9f;
+        e.sizeOverride = 70;
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
         break;
     }
