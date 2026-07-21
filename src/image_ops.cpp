@@ -157,11 +157,6 @@ void showImage(int idx) {
             dbgPrint("[显示图片] loadFile 失败: %s\n", newSource.c_str());
             return;
         }
-        // loadFile 后立即设为不循环（安全默认）。mpv 异步处理：
-        // loadfile 命令先执行（loop-file 重置为全局默认 inf），
-        // setLoop(false) 紧接着执行（覆盖为 no），确保文件不以 inf 开始播放。
-        // 面板在下一帧按 s_loopMode 重新设置正确的循环模式。
-        media::setLoop(false);
         // 不清除旧纹理/尺寸 — 保留上一张画面显示，等媒体首帧就绪后原子切换
         v.currentSource = newSource;
         v.images.entry(idx).loadFailed = false;
@@ -577,8 +572,6 @@ void tryCompletePendingVideo() {
 
     if (!media::loadFile(v.pendingVideoPath, v.pendingVideoStartTime, v.pendingVideoStartPaused)) {
         dbgPrint("[视频] 延迟 loadFile 失败: %s\n", v.pendingVideoPath.c_str());
-    } else {
-        media::setLoop(false);  // 安全默认：loadFile 后立即设为不循环，面板在下一帧覆盖
     }
 
     v.isVideo = v.pendingVideoIsVideo;

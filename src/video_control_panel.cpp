@@ -265,10 +265,12 @@ static void toggleFS(){
     if(v.videoFullscreen){
         v.displayMode=1;
         v.savedScale=v.scale;v.savedOffsetX=v.offsetX;v.savedOffsetY=v.offsetY;
-        v.scale=1.0f;v.offsetX=0;v.offsetY=0;
-        if(v.currentNaturalW>0&&v.currentNaturalH>0){
-            float r=std::min(v.screenW/v.currentNaturalW,v.screenH/v.currentNaturalH);
-            v.baseW=(float)v.currentNaturalW*r;v.baseH=(float)v.currentNaturalH*r;
+        v.scale=1.0f;v.offsetY=0;
+        int nw=v.effNatW(),nh=v.effNatH();
+        if(nw>0&&nh>0){
+            float r=std::min(v.screenW/nw,v.screenH/nh);
+            v.baseW=(float)nw*r;v.baseH=(float)nh*r;
+            v.offsetX=(v.baseW>=v.screenW*0.8f)?0:v.savedOffsetX;
         }
     }else{
         v.displayMode=0;
@@ -296,11 +298,13 @@ bool renderVideoControlPanel() {
     }
 
     // 列表循环模式：视频结束时自动跳到下一个视频（跳过图片）
+    static double s_lastSkipTime = -10.0;
     if(s_loopMode==2){
         double dur=media::duration();
         double pos=media::position();
         bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1 && !media::isPaused());
-        if(atEnd){
+        if(atEnd && (v.currentTime - s_lastSkipTime) > 0.5){
+            s_lastSkipTime = v.currentTime;
             dbgPrint("[面板] 列表循环：视频结束(eof=%d)，跳到下一个视频\n", (int)media::eofReached());
             // 找下一个视频文件（跳过图片）
             int n=(int)v.images.size();
@@ -308,6 +312,10 @@ bool renderVideoControlPanel() {
             for(int i=1;i<=n;i++){
                 int ni=((curIdx+i)%n+n)%n;
                 if(ImageList::isVideoFile(v.images.entry(ni).path)){
+                    // 列表循环：清除目标文件的保存位置，从头播放
+                    std::string targetPath = v.images.entry(ni).path.string();
+                    v.videoPositions.erase(targetPath);
+                    v.videoPaused.erase(targetPath);
                     showImage(ni);
                     break;
                 }
