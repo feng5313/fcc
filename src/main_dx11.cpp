@@ -692,16 +692,6 @@ int main(int argc, char **argv) {
   // 主循环
   // ============================================================================
 
-  // GPU帧进度跟踪: 使用D3D11 event query检测GPU是否完成上一帧
-  // 防止GPU管线饱和导致Present阻塞主线程（10秒卡顿根因）
-  static ID3D11Query* s_gpuFrameQuery = nullptr;
-  static bool s_gpuQueryActive = false;   // 上一帧的query是否在等待GPU完成
-  if (g_dx11.device) {
-    D3D11_QUERY_DESC qd = {};
-    qd.Query = D3D11_QUERY_EVENT;
-    g_dx11.device->CreateQuery(&qd, &s_gpuFrameQuery);
-  }
-
   static double s_lastFrameTime = 0;
   static double s_physicsAccumulator = 0;
   double physicsFixedDt = 1.0 / g_config.physicsFps;
@@ -730,24 +720,6 @@ int main(int argc, char **argv) {
         break;
 
       double curTime = platformGetTime();
-
-      // ── GPU帧进度检查 ──
-      // 检查上一帧的GPU工作是否完成。如果未完成，跳过物理步骤
-      // 防止GPU积压→Present阻塞→主线程冻结
-      bool gpuReady = true;
-      if (s_gpuQueryActive && s_gpuFrameQuery && g_dx11.context) {
-        BOOL done = FALSE;
-        HRESULT hr = g_dx11.context->GetData(
-            s_gpuFrameQuery, &done, sizeof(done),
-            D3D11_ASYNC_GETDATA_DONOTFLUSH);
-        if (hr == S_FALSE) {
-          // GPU尚未完成上一帧 → 跳过物理
-          gpuReady = false;
-        } else {
-          s_gpuQueryActive = false;
-        }
-      }
-
 
       if (!autoTest)
         processWin32Input(curTime);
@@ -905,13 +877,13 @@ int main(int argc, char **argv) {
       }
 
       // 布料物理更新 — 固定步长累加器(不受显示帧率影响)
-      // GPU帧进度门控: 当GPU积压时跳过物理，让GPU有时间追赶
       {
         float frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime
                                                                : curTime));
         s_lastFrameTime = curTime;
-        if (gpuReady && frameDt > 0 && frameDt < 0.25f) {
+        if (frameDt > 0 && frameDt < 0.25f) { // 限制最大步长防止卡顿后爆炸
           s_physicsAccumulator += frameDt;
+          // 封顶: 每帧最多3步物理迭代，防止GPU繁忙→帧时间长→更多物理步→更忙的死亡螺旋
           int maxPhysicsSteps = 3;
           while (s_physicsAccumulator >= physicsFixedDt && maxPhysicsSteps-- > 0) {
             plugins().physicsPreUpdate(curTime, (float)physicsFixedDt);
@@ -921,12 +893,11 @@ int main(int argc, char **argv) {
             plugins().physicsPostUpdate(curTime, (float)physicsFixedDt);
             s_physicsAccumulator -= physicsFixedDt;
           }
+          // 丢弃超额累加器（防止累积到下一帧造成更多步骤）
           if (s_physicsAccumulator > physicsFixedDt * 3)
             s_physicsAccumulator = 0;
-        } else if (!gpuReady) {
-          // GPU积压: 清除累加器防止追赶风暴
-          s_physicsAccumulator = 0;
         }
+        // 热重载后更新固定步长
         physicsFixedDt = 1.0 / g_config.physicsFps;
       }
 
@@ -1037,13 +1008,6 @@ int main(int argc, char **argv) {
 
       dx11Present();
 
-      // GPU帧进度标记: 在Present后发出event query
-      // 下一帧开头检查此query判断GPU是否完成
-      if (s_gpuFrameQuery && g_dx11.context) {
-        g_dx11.context->End(s_gpuFrameQuery);
-        s_gpuQueryActive = true;
-      }
-
       // 截图模式
       if (shotMode && g_viewer.dimsLoaded && g_pixelBuffer) {
         if (runShotMode(shotOut))
@@ -1056,8 +1020,8 @@ int main(int argc, char **argv) {
         double frameMs = (frameEnd - frameStart) * 1000.0;
         if (frameMs > 100.0) {
           s_slowFrameCount++;
-          dbgPrint("[帧时序] SLOW %.0fms (gpuReady=%d) #%d\n",
-                   frameMs, (int)gpuReady, s_slowFrameCount);
+          dbgPrint("[帧时序] SLOW %.0fms #%d\n",
+                   frameMs, s_slowFrameCount);
         }
       }
 
@@ -1119,12 +1083,6 @@ int main(int argc, char **argv) {
   ImGui_ImplWin32_Shutdown();
   ImGui::DestroyContext();
   delete[] g_pixelBuffer;
-
-  // 释放GPU帧进度query (s_gpuFrameQuery是函数内static变量，直接访问)
-  if (s_gpuFrameQuery) {
-    s_gpuFrameQuery->Release();
-    s_gpuFrameQuery = nullptr;
-  }
 
   dx11Shutdown();
   cleanupPlatformWin32();
