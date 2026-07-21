@@ -221,6 +221,8 @@ static json configToJson() {
   j["association"]["auto_videos"] = g_config.autoAssociateVideos;
   j["association"]["associate_music"] = g_config.associateMusic;
   j["association"]["auto_music"] = g_config.autoAssociateMusic;
+  // Startup behavior
+  j["startup"]["wait_physics_ready"] = g_config.waitPhysicsReady;
   return j;
 }
 
@@ -461,6 +463,8 @@ static void jsonToConfig(const json &j) {
       get("association", "associate_music", g_config.associateMusic);
   g_config.autoAssociateMusic =
       get("association", "auto_music", g_config.autoAssociateMusic);
+  g_config.waitPhysicsReady =
+      get("startup", "wait_physics_ready", g_config.waitPhysicsReady);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }
@@ -1424,6 +1428,7 @@ void renderSettingsWindow() {
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
       configCheckbox(_("始终置顶"), &g_config.alwaysOnTop);
       configCheckbox(_("默认驻留模式"), &g_config.defaultResidentMode);
+      configCheckbox(_("等待物理就绪再显示首图"), &g_config.waitPhysicsReady);
       configCheckbox(_("垂直同步"), &g_config.vsync);
       configCheckbox(_("信息栏显示FPS"), &g_config.showFps);
       {

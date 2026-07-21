@@ -12,6 +12,9 @@ struct ViewerState;
 /// 初始化布料渲染（获取网格信息，初始化deformer）
 void initSoftBodyRender();
 
+/// GPU物理引擎是否就绪（异步初始化完成）
+bool isSoftBodyGPUReady();
+
 /// 每帧调用：物理步进 + 更新图片网格VBO
 void updateSoftBody(float dt);
 

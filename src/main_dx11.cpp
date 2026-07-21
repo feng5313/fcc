@@ -634,6 +634,24 @@ int main(int argc, char **argv) {
 
   // ---- 加载第一张图片（预加载器可能已解码完成） ----
   double tLoadStart = platformGetTime();
+
+  // 可选：等待物理Shader异步初始化完成后再加载首图
+  // 避免图片先无物理显示，~100ms后物理效果突兀应用
+  if (g_config.waitPhysicsReady) {
+    double tWaitStart = platformGetTime();
+    // 最多等待500ms，防止GPU初始化失败时永久阻塞
+    while (!isSoftBodyGPUReady()) {
+      double waited = platformGetTime() - tWaitStart;
+      if (waited > 0.5) {
+        dbgPrint("[启动] 等待物理Shader超时(500ms)，继续显示首图\n");
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    double tWaitEnd = platformGetTime();
+    dbgPrint("[启动] 等待物理Shader: %.0fms\n", (tWaitEnd - tWaitStart) * 1000);
+  }
+
   showImage(
       g_viewer.images
           .currentIndex()); // 首图从像素缓存直接上传（预加载器已并行解码）

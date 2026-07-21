@@ -200,6 +200,14 @@ void initSoftBodyRender() {
 #endif
 }
 
+bool isSoftBodyGPUReady() {
+#ifdef FCC_USE_DX11
+  return s_useGPU.load(std::memory_order_acquire);
+#else
+  return true;
+#endif
+}
+
 // ============================================================================
 // GPU上传 (rebuild时)
 // ============================================================================

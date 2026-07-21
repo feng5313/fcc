@@ -204,6 +204,10 @@ struct FccConfig {
   // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
   bool debug = true;
 
+  // 启动行为
+  bool waitPhysicsReady =
+      true; // 等待物理Shader就绪再显示首图(默认开: 避免物理效果突兀应用)
+
   // 插件动态加载
   bool opencvPluginEnabled = true; // OpenCV SR插件开关（默认开）
   bool mpvPluginEnabled = true;    // MPV视频插件开关（默认开）
