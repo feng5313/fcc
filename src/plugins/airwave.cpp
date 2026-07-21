@@ -650,20 +650,24 @@ void AirWaveSystem::runAnalysisShader(double playbackPos) {
     m_context->CSSetConstantBuffers(0, 1, nullCBs);
     m_context->CSSetShader(nullptr, nullptr, 0);
 
-    // Async double-buffered readback: copy result to staging[slot],
-    // then map staging[slot^1] from the PREVIOUS frame with DO_NOT_WAIT.
+    // Async double-buffered readback:
+    //   Frame N:   copy result → staging[currentSlot]
+    //              read staging[currentSlot ^ 1]  (written by frame N-1)
+    //              flip slot
+    //   Frame N+1: copy result → staging[otherSlot]
+    //              read staging[otherSlot ^ 1] = staging[currentSlot] (from frame N)
+    //
     // DO_NOT_WAIT is critical: when GPU pipeline is saturated (many CS
     // dispatches + draw calls), Map(D3D11_MAP_READ) would block CPU
     // until GPU queue drains → death spiral (10+ second freeze).
     // DO_NOT_WAIT returns immediately; if GPU hasn't finished, we skip
     // this frame's analysis and keep the previous results.
-    int readSlot = m_readbackSlot ^ 1;  // Read from the other slot (previous frame's copy)
-    m_readbackSlot = m_readbackSlot ^ 1; // Flip for next frame
 
-    // Issue async copy for THIS frame's result (non-blocking)
+    // Issue async copy for THIS frame's result to current slot (non-blocking)
     m_context->CopyResource(m_readbackBuf[m_readbackSlot], m_resultBuffer);
 
-    // Read PREVIOUS frame's result (if GPU has finished by now)
+    // Read PREVIOUS frame's result from the OTHER slot (if GPU has finished)
+    int readSlot = m_readbackSlot ^ 1;
     if (m_readbackHasData) {
         D3D11_MAPPED_SUBRESOURCE mappedResult = {};
         HRESULT hr = m_context->Map(m_readbackBuf[readSlot], 0,
@@ -682,6 +686,10 @@ void AirWaveSystem::runAnalysisShader(double playbackPos) {
         // Keep previous frame's analysis results — no stall, no death spiral.
     }
     m_readbackHasData = true;
+
+    // Flip slot for next frame (AFTER copy+read, so read always targets
+    // the slot written in the PREVIOUS frame, not the one just written to)
+    m_readbackSlot ^= 1;
 #endif
 }
 
