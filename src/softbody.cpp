@@ -1153,6 +1153,9 @@ void SoftBodyDeformer::rebuildFullMesh() {
 
   float scale = g_config.sbScale;
   int freeCount = 0;
+  // 每粒子质量 = sbClothMass / physDiv² (与rebuildHybrid一致)
+  float perParticleMass = std::max(g_config.sbClothMass, g_config.sbMinMass) / (float)(pdiv * pdiv);
+  float invMassCloth = 1.0f / perParticleMass;
 
   // 整体随机方向: 所有质点共用同一个冲量方向（每次rebuild随机一次）
   static unsigned int s_rngState = 12345;
@@ -1202,7 +1205,7 @@ void SoftBodyDeformer::rebuildFullMesh() {
         if (anchorSlot >= 0 && anchorSlot < 4)
           clothAnchors[anchorSlot] = idx;
       } else {
-        p.invMass = 1.0f;
+        p.invMass = invMassCloth;
         freeCount++;
         // boundaryFade临时设为-1标记"待计算"，后面统一根据到锚点距离设置
         p.boundaryFade = -1.0f;
@@ -1647,7 +1650,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   // ================================================================
   resolveCollisions();
 
-  // NaN保护
+  // NaN保护 + 位移-静止硬钳制
+  float maxDisp = scale * 0.20f; // 最大位移=20%物理尺度
   for (int idx : activeIndices) {
     auto &p = particles[idx];
     if (!std::isfinite(p.px)) {
@@ -1657,6 +1661,16 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
     if (!std::isfinite(p.py)) {
       p.py = p.restY;
       p.prevY = p.restY;
+    }
+    // 位移-静止硬钳制: 防止累积漂移导致乱模
+    float dx = p.px - p.restX;
+    float dy = p.py - p.restY;
+    float dLen2 = dx * dx + dy * dy;
+    if (dLen2 > maxDisp * maxDisp) {
+      float dLen = sqrtf(dLen2);
+      float ratio = maxDisp / dLen;
+      p.px = p.restX + dx * ratio;
+      p.py = p.restY + dy * ratio;
     }
   }
 

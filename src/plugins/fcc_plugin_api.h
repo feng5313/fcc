@@ -144,6 +144,9 @@ typedef struct FccHostApi {
     bool        (*config_get_bool)(const char* key);
     // Set config value at runtime (hot reload)
     void        (*config_set_float)(const char* key, float val);
+    // Set config float at runtime WITHOUT any persistence (no disk IO)
+    // Used for auto-defaults that shouldn't trigger per-image or global saves
+    void        (*config_set_float_runtime)(const char* key, float val);
     void        (*config_set_int)(const char* key, int val);
     void        (*config_set_bool)(const char* key, bool val);
 
@@ -251,6 +254,17 @@ typedef struct FccHostApi {
     bool  (*ui_slider_float)(const char* label, float* v, float min, float max);
     bool  (*ui_slider_int)(const char* label, int* v, int min, int max);
     float (*ui_get_time)();  // current ImGui time
+    // Plot a line graph (like ImGui::PlotLines)
+    // label: plot title, values: float array, values_count: number of points
+    // values_offset: ring buffer offset, overlay_text: text shown on top
+    void (*ui_plot_lines)(const char* label, const float* values, int values_count,
+                          float scale_min, float scale_max,
+                          const char* overlay_text, int values_offset);
+    void (*ui_same_line)();
+    void (*ui_get_window_pos)(float* x, float* y);
+    void (*ui_get_window_size)(float* w, float* h);
+    void (*ui_set_window_pos)(float x, float y);
+    bool (*ui_is_window_hovered)();
 
     // ---- v3 additions: plugin interop ----
     // Find another plugin's function table by category.
@@ -292,6 +306,8 @@ typedef struct FccHostApi {
     bool (*video_panel_is_visible)();
     // Get video panel rectangle (x, y, w, h on screen)
     void (*video_panel_get_rect)(float* x, float* y, float* w, float* h);
+    // Get current image display rectangle (x, y, w, h on screen)
+    void (*image_get_rect)(float* x, float* y, float* w, float* h);
     // Set video player properties: speed, volume, loop, pause state
     void (*video_set_speed)(double speed);
     double (*video_get_speed)();
@@ -363,7 +379,31 @@ typedef struct FccHostApi {
     void (*physics_set_wind)(bool enabled, float force, float direction, float duration);
     // Get max displacement (for detecting activity)
     float (*physics_max_displacement)();
-
+    // Direct wind override (for plugin audio-driven wind system)
+    // When active=true, bypasses normal wind timing logic and uses forceX/forceY directly
+    // When active=false, restores normal wind behavior
+    // wavelength/frequency: ripple params (<=0 means use global wind defaults)
+    void (*physics_set_direct_wind)(bool active, float forceX, float forceY,
+                                    float wavelength, float frequency);
+    // Force-enable full-image cloth even when clothEnabled=false
+    // For plugin use (airwave background perturbation needs cloth active)
+    // When override=true: cloth is activated regardless of config
+    // When override=false: restores original config-driven behavior
+    void (*physics_set_cloth_override)(bool override_enabled);
+    // Force-disable cloth (freeze all non-curve particles)
+    // When disabled=true: cloth particles become rigid regardless of config
+    // Used by airwave system when idleMult=0 (curves exist, no full-image cloth needed)
+    void (*physics_set_cloth_force_disable)(bool disabled);
+    // Set cloth-only wind (plugin airwave system): independent from direct_wind
+    // forceX/Y: wind force vector for cloth particles ONLY (aero direction)
+    // Curve/softbody particles are NOT affected by this wind
+    void (*physics_set_cloth_wind)(bool active, float forceX, float forceY);
+    // Check if the current image has user-drawn softbody curves (wireframes)
+    // Returns true if curves exist (curve-based softbody), false if no curves (cloth-only)
+    bool (*physics_has_curves)();
+    // Check if the current image has per-image persisted airwave settings
+    // Returns true if airwaveActive is set in imagePhysics for the current image
+    bool (*physics_has_airwave_settings)();
     // ---- File operations ----
     // Open a file dialog for saving (returns selected path or NULL)
     const char* (*file_save_dialog)(const char* filter, const char* defaultName);
@@ -390,7 +430,7 @@ typedef struct FccHostApi {
     const char* (*get_fcc_version)();
     // Get exe directory path
     const char* (*get_exe_dir)();
-    // Get config directory path (where fcc.ini is)
+    // Get config directory path (where fcc.json is)
     const char* (*get_config_dir)();
 
     // ---- Embedded resources ----
@@ -434,6 +474,15 @@ typedef struct FccHostApi {
     // Uses the host's static CRT fd table which is already fixed via _dup2.
     // Returns number of bytes written, or -1 on error (no console attached).
     int (*console_write)(const char* data, int len);
+
+    // ---- v7: Advanced UI helpers ----
+    // Get remaining available content region size in the current window
+    void (*ui_get_content_region_avail)(float* w, float* h);
+    // Plot lines with explicit height (0=use default height)
+    void (*ui_plot_lines_sized)(const char* label, const float* values, int values_count,
+                                float scale_min, float scale_max,
+                                const char* overlay_text, int values_offset,
+                                float height);
 
 } FccHostApi;
 

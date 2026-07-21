@@ -7,12 +7,14 @@
 #include "video_player.h"
 #include "music_cover.h"
 #include "music_lyrics.h"
+#include "airwave.h"
 #include "../log.h"
 
 #include <exception>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 
 // ============================================================================
 // 全局封面浏览器（单例：同一时间只有一个活跃的音乐播放器）
@@ -23,6 +25,12 @@ static VideoPluginHandle* s_activeHandle = nullptr;
 static bool s_coverOverrideActive = false;
 static bool s_coverForceNone = false;
 static const FccHostApi* s_hostApi = nullptr;
+static bool s_airwavePanelJustOpened = false;
+
+// 延迟持久化封面标签
+static std::pair<std::string, std::string> s_pendingSaveLabel;
+static double s_saveLabelTimer = 0.0;
+static double s_lastPluginUpdateTime = 0.0;
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
 void pluginLog(const char* fmt, ...) {
@@ -630,6 +638,42 @@ static bool std_plugin_init(const FccHostApi* host) {
     if (host && host->config_get_bool)
         s_coverForceNone = host->config_get_bool("musicCoverForceNone");
 
+    // 声浪系统初始化
+    if (host) {
+        // 从配置加载参数
+        bool awEnabled = host->config_get_bool ? host->config_get_bool("airwaveEnabled") : true;
+        float awBeat = host->config_get_float ? host->config_get_float("airwaveBeatMult") : 50.0f;
+        float awBass = host->config_get_float ? host->config_get_float("airwaveBassMult") : 500.0f;
+        float awIdle = host->config_get_float ? host->config_get_float("airwaveIdleMult") : 1.0f;
+        float awVol = host->config_get_float ? host->config_get_float("airwaveVolume") : 1.0f;
+        float awDur = host->config_get_float ? host->config_get_float("airwaveDuration") : 0.5f;
+        float awWL = host->config_get_float ? host->config_get_float("airwaveWavelength") : 0.4f;
+        float awFreq = host->config_get_float ? host->config_get_float("airwaveFrequency") : 2.0f;
+
+        airwave::g_airwave.setEnabled(awEnabled);
+        airwave::g_airwave.setMultipliers(awBeat, awBass, awIdle);
+        airwave::g_airwave.setVolume(awVol);
+        airwave::g_airwave.setDuration(awDur);
+        airwave::g_airwave.setWavelength(awWL);
+        airwave::g_airwave.setFrequency(awFreq);
+        airwave::g_airwave.setHostApi(host);
+
+        // 声浪基础力度 = airwaveBaseForce × forceFactor
+        float awBaseForce = host->config_get_float ? host->config_get_float("airwaveBaseForce") : 0.03f;
+        float forceFactor = host->config_get_float ? host->config_get_float("forceFactor") : 0.001f;
+        airwave::g_airwave.setBaseWindForce(awBaseForce * forceFactor);
+
+        // GPU 初始化 (获取 DX11 device)
+        if (host->get_dx11_device) {
+            void* device = nullptr;
+            void* context = nullptr;
+            host->get_dx11_device(&device, &context);
+            if (device && context) {
+                airwave::g_airwave.init(device, context);
+            }
+        }
+    }
+
     // Register plugin keybind actions for music cover navigation
     if (host && host->keybind_register_action && host->keybind_register_binding) {
         // Cover navigation callback
@@ -638,14 +682,7 @@ static bool std_plugin_init(const FccHostApi* host) {
             if (s_coverBrowser.count() <= 1) return;
             int dir = (strcmp(actionId, "music_next_cover") == 0) ? 1 : -1;
             s_coverBrowser.navigate(dir);
-            // Save cover label for this song
-            if (s_hostApi->set_music_cover_label && !s_coverBrowser.lastPath().empty()) {
-                pluginLog("[封面] 保存标签: path='%s' label='%s'\n",
-                          s_coverBrowser.lastPath().c_str(), s_coverBrowser.label().c_str());
-                s_hostApi->set_music_cover_label(s_coverBrowser.lastPath().c_str(),
-                                                 s_coverBrowser.label().c_str());
-            }
-            // Ask host to sync overlay key + redraw
+            // 持久化由 std_plugin_update 统一延迟处理
             if (s_hostApi->sync_music_overlay)
                 s_hostApi->sync_music_overlay();
         };
@@ -665,6 +702,25 @@ static bool std_plugin_init(const FccHostApi* host) {
         host->keybind_register_binding(
             "music_prev_cover", 0 /*FCC_INPUT_KEYBOARD*/,
             263 /*FCC_KEY_LEFT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x90"/*←*/);
+
+        // 声浪监控面板切换: J键
+        // J键行为: 仅切换声浪面板显示/隐藏, 不影响声浪开关
+        auto airwavePanelCb = [](const char* /*actionId*/, void* /*userdata*/) {
+            bool panelOpen = s_hostApi && s_hostApi->config_get_bool &&
+                             s_hostApi->config_get_bool("airwavePanelOpen");
+            if (s_hostApi && s_hostApi->config_set_bool)
+                s_hostApi->config_set_bool("airwavePanelOpen", !panelOpen);
+            if (!panelOpen)
+                s_airwavePanelJustOpened = true;
+            pluginLog("[声浪] J键回调: 面板=%s\n", !panelOpen ? "打开" : "关闭");
+        };
+        host->keybind_register_action(
+            "toggle_airwave_panel", "声浪监控面板", "音乐封面",
+            airwavePanelCb, nullptr);
+        // GLFW_KEY_J = 74, no mods
+        host->keybind_register_binding(
+            "toggle_airwave_panel", 0 /*FCC_INPUT_KEYBOARD*/,
+            74 /*J*/, 0 /*no mods*/, "J");
     }
 
     // Register input callback for music mode double-click detection
@@ -672,6 +728,7 @@ static bool std_plugin_init(const FccHostApi* host) {
         host->input_register([](int eventType, int key, int x, int y,
                                 int modifiers, void* /*userdata*/) -> bool {
             if (!s_hostApi) return false;
+
             // event_type 3 = mouse_down, 4 = mouse_up; key 0 = LMB
             if (key != 0) return false;
             // Only handle in music mode
@@ -704,9 +761,272 @@ static bool std_plugin_init(const FccHostApi* host) {
         }, nullptr);
     }
 
+    // 注册声浪面板 UI (仅音乐模式下, J键开关)
+    if (host && host->ui_register_draw) {
+        host->ui_register_draw([](void* /*userdata*/) {
+            if (!s_hostApi) return;
+            // 仅音乐模式下显示
+            if (!s_hostApi->viewer_get_is_music || !s_hostApi->viewer_get_is_music())
+                return;
+            // 面板可见性由 airwavePanelOpen 决定 (与声浪开关独立)
+            bool panelVisible = s_hostApi->config_get_bool &&
+                                s_hostApi->config_get_bool("airwavePanelOpen");
+            if (!panelVisible) return;
+            if (!s_hostApi->ui_begin) return;
+
+            // ── 面板定位: 跟随图片 + 可拖拽 + 边缘吸附 ──
+            // 核心原理: 区分"用户拖拽面板" vs "图片移动导致跟随目标变化"
+            //   记录每帧SetWindowPos设置的坐标(lastSetX/Y), 下一帧比较面板实际位置:
+            //   - 实际位置 ≈ lastSet → 无人拖面板 → 继续跟随(即使图片在快速移动)
+            //   - 实际位置 ≠ lastSet → 用户拖了面板 → 切换自由模式
+            static float s_lastSetX = -1e9f, s_lastSetY = -1e9f;
+            static bool s_userDragged = false;
+
+            // J键刚打开: 重置到跟随模式 (面板初始位置在图片右侧)
+            if (s_airwavePanelJustOpened) {
+                s_airwavePanelJustOpened = false;
+                s_userDragged = false;
+                s_lastSetX = -1e9f;
+                s_lastSetY = -1e9f;
+            }
+
+            float imgX = 20, imgY = 100, imgW = 300, imgH = 400;
+            if (s_hostApi->image_get_rect)
+                s_hostApi->image_get_rect(&imgX, &imgY, &imgW, &imgH);
+            float screenW = 1920, screenH = 1080;
+            if (s_hostApi->viewer_get_screen_size) {
+                int sw, sh;
+                s_hostApi->viewer_get_screen_size(&sw, &sh);
+                screenW = (float)sw;
+                screenH = (float)sh;
+            }
+
+            // ui_begin: flag32=不设位置, flag2=NoCollapse, 宽280×高720(含标题栏)
+            bool panelOpen = s_hostApi->ui_begin("声浪##airwave", 0, 0, 280, 720, 2 | 32);
+            if (!panelOpen) {
+                if (s_hostApi->config_set_bool)
+                    s_hostApi->config_set_bool("airwavePanelOpen", false);
+                return;
+            }
+
+            // 获取面板实际宽高 (用于精确计算跟随位置)
+            float panelW = 280, panelH = 720;
+            if (s_hostApi->ui_get_window_size) {
+                float pw, ph;
+                s_hostApi->ui_get_window_size(&pw, &ph);
+                if (pw > 50) panelW = pw;
+                if (ph > 50) panelH = ph;
+            }
+
+            // 跟随位置: 图片右侧优先, 空间不足放左侧, 底部对齐, 紧贴图片无缝隙
+            float followX = imgX + imgW;
+            float followY = imgY + imgH - panelH;  // 底部对齐
+            if (followX + panelW > screenW) {
+                followX = imgX - panelW - 8;
+                if (followX < 4) followX = 4;
+            }
+            if (followY < 4) followY = 4;
+            if (followY + panelH > screenH) followY = screenH - panelH - 4;
+
+            // ── 位置管理 ──
+            if (s_hostApi->ui_get_window_pos && s_hostApi->ui_set_window_pos) {
+                float curWX, curWY;
+                s_hostApi->ui_get_window_pos(&curWX, &curWY);
+
+                if (!s_userDragged) {
+                    // 跟随模式: 检测用户是否拖拽了面板标题栏
+                    // 比较 curWX vs 上次设置的跟随位置(lastSetX), 不是当前followX
+                    // → 图片移动只改变followX, 不影响curWX, 因此不会误判
+                    if (s_lastSetX > -1e8f) {
+                        float dx = curWX - s_lastSetX;
+                        float dy = curWY - s_lastSetY;
+                        if (dx * dx + dy * dy > 10 * 10)
+                            s_userDragged = true;
+                    }
+                    if (!s_userDragged) {
+                        s_hostApi->ui_set_window_pos(followX, followY);
+                        s_lastSetX = followX;
+                        s_lastSetY = followY;
+                    }
+                } else {
+                    // 自由模式: 检测面板是否被拖回图片附近 → 吸附恢复跟随
+                    float dx = curWX - followX;
+                    float dy = curWY - followY;
+                    if (dx * dx + dy * dy < 120 * 120) {
+                        s_userDragged = false;
+                        s_hostApi->ui_set_window_pos(followX, followY);
+                        s_lastSetX = followX;
+                        s_lastSetY = followY;
+                    }
+                }
+            }
+                // 声浪开关 + 恢复默认
+                bool awEnabled = airwave::g_airwave.isEnabled();
+                if (s_hostApi->ui_checkbox("声浪开关", &awEnabled)) {
+                    airwave::g_airwave.setEnabled(awEnabled);
+                    if (s_hostApi->config_set_bool)
+                        s_hostApi->config_set_bool("airwaveEnabled", awEnabled);
+                }
+                if (s_hostApi->ui_same_line) s_hostApi->ui_same_line();
+                if (s_hostApi->ui_button("恢复默认")) {
+                    // 全图气动: 有线框→0, 无线框→1 (与update逻辑一致)
+                    bool hasCurves = s_hostApi->physics_has_curves ? s_hostApi->physics_has_curves() : false;
+                    float defIdle = hasCurves ? 0.0f : 1.0f;
+                    const float defs[] = {1.0f, 0.16f, 0.4f, 2.0f, 50.0f, 100.0f, defIdle, 11.0f, 10.0f};
+                    const char* keys[] = {"airwaveVolume","airwaveDuration","airwaveWavelength","airwaveFrequency","airwaveBeatMult","airwaveBassMult","airwaveIdleMult","airwaveDirection","airwaveAeroDirection"};
+                    for (int i = 0; i < 9; i++)
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float(keys[i], defs[i]);
+                    airwave::g_airwave.setVolume(1.0f);
+                    airwave::g_airwave.setDuration(0.16f);
+                    airwave::g_airwave.setWavelength(0.4f);
+                    airwave::g_airwave.setFrequency(2.0f);
+                    airwave::g_airwave.setMultipliers(50.0f, 100.0f, defIdle);
+                    airwave::g_airwave.setDirection(11.0f);
+                    airwave::g_airwave.setAeroDirection(10.0f);
+                }
+
+                s_hostApi->ui_separator();
+
+                // 声浪总体参数
+                    float awVol = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveVolume") : 1.0f;
+                    if (s_hostApi->ui_slider_float("力度系数", &awVol, 0, 2)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveVolume", awVol);
+                        airwave::g_airwave.setVolume(awVol);
+                    }
+                    float awDir = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveDirection") : 11.0f;
+                    if (s_hostApi->ui_slider_float("力度方向", &awDir, 0, 12)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDirection", awDir);
+                        airwave::g_airwave.setDirection(awDir);
+                    }
+                    float awDur = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveDuration") : 0.16f;
+                    if (s_hostApi->ui_slider_float("持续时间", &awDur, 0, 0.5f)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDuration", awDur);
+                        airwave::g_airwave.setDuration(awDur);
+                    }
+                    float awWL = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveWavelength") : 0.4f;
+                    if (s_hostApi->ui_slider_float("波纹波长", &awWL, 0.01f, 2.0f)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveWavelength", awWL);
+                        airwave::g_airwave.setWavelength(awWL);
+                    }
+                    float awFreq = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveFrequency") : 2.0f;
+                    if (s_hostApi->ui_slider_float("波纹频率", &awFreq, 0, 10)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveFrequency", awFreq);
+                        airwave::g_airwave.setFrequency(awFreq);
+                    }
+
+                    s_hostApi->ui_separator();
+
+                    // 力度倍率设置
+                    float beatMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveBeatMult") : 50.0f;
+                    if (s_hostApi->ui_slider_float("律动力度", &beatMult, 0, 100)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveBeatMult", beatMult);
+                    }
+                    float bassMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveBassMult") : 100.0f;
+                    if (s_hostApi->ui_slider_float("重低音力度", &bassMult, 0, 200)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveBassMult", bassMult);
+                    }
+                    // 全图气动: 始终可调, 有线框默认0但允许用户手动改
+                    float idleMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveIdleMult") : 1.0f;
+                    if (s_hostApi->ui_slider_float("全图气动", &idleMult, 0, 2)) {
+                        if (s_hostApi->config_set_float)
+                            s_hostApi->config_set_float("airwaveIdleMult", idleMult);
+                    }
+                    float awAeroDir = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveAeroDirection") : 10.0f;
+                    if (s_hostApi->ui_slider_float("气动方向", &awAeroDir, 0, 12)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveAeroDirection", awAeroDir);
+                        airwave::g_airwave.setAeroDirection(awAeroDir);
+                    }
+                    airwave::g_airwave.setMultipliers(beatMult, bassMult, idleMult);
+
+                    s_hostApi->ui_separator();
+
+                    // 实时曲线图 — 自适应高度: 填满面板剩余空间
+                    // 底部需预留约30px给"律动 重低音"指示器
+                    if (s_hostApi->ui_plot_lines_sized && s_hostApi->ui_get_content_region_avail) {
+                        int histCount = airwave::g_airwave.getHistoryCount();
+                        int histOff = airwave::g_airwave.getHistoryOffset();
+
+                        // 计算自适应高度: 可用高度 / 3个曲线, 预留底部指示器空间
+                        float availW, availH;
+                        s_hostApi->ui_get_content_region_avail(&availW, &availH);
+                        float reservedBottom = 30.0f; // 律动/重低音指示器
+                        float usableH = availH - reservedBottom;
+                        float plotH = usableH / 3.0f;
+                        if (plotH < 30.0f) plotH = 30.0f; // 最低30px
+
+                        // 低音能量: scale自动找最大值
+                        float maxBass = 0;
+                        for (int i = 0; i < histCount; i++)
+                            maxBass = std::max(maxBass, airwave::g_airwave.getBassHistory()[i]);
+                        if (maxBass < 1e-10f) maxBass = 1e-4f;
+                        s_hostApi->ui_plot_lines_sized("低音能量", airwave::g_airwave.getBassHistory(),
+                                                 histCount, 0.0f, maxBass * 1.2f, nullptr, histOff, plotH);
+
+                        // 声浪力度: 自动scale
+                        float maxForce = 0;
+                        for (int i = 0; i < histCount; i++)
+                            maxForce = std::max(maxForce, airwave::g_airwave.getForceHistory()[i]);
+                        if (maxForce < 1e-10f) maxForce = 1e-5f;
+                        s_hostApi->ui_plot_lines_sized("声浪力度", airwave::g_airwave.getForceHistory(),
+                                                 histCount, 0.0f, maxForce * 1.2f, nullptr, histOff, plotH);
+
+                        s_hostApi->ui_plot_lines_sized("综合强度", airwave::g_airwave.getIntensityHistory(),
+                                                 histCount, 0.0f, 1.0f, nullptr, histOff, plotH);
+                    } else if (s_hostApi->ui_plot_lines) {
+                        // 回退: 旧API固定高度60px
+                        int histCount = airwave::g_airwave.getHistoryCount();
+                        int histOff = airwave::g_airwave.getHistoryOffset();
+
+                        float maxBass = 0;
+                        for (int i = 0; i < histCount; i++)
+                            maxBass = std::max(maxBass, airwave::g_airwave.getBassHistory()[i]);
+                        if (maxBass < 1e-10f) maxBass = 1e-4f;
+                        s_hostApi->ui_plot_lines("低音能量", airwave::g_airwave.getBassHistory(),
+                                                 histCount, 0.0f, maxBass * 1.2f, nullptr, histOff);
+
+                        float maxForce = 0;
+                        for (int i = 0; i < histCount; i++)
+                            maxForce = std::max(maxForce, airwave::g_airwave.getForceHistory()[i]);
+                        if (maxForce < 1e-10f) maxForce = 1e-5f;
+                        s_hostApi->ui_plot_lines("声浪力度", airwave::g_airwave.getForceHistory(),
+                                                 histCount, 0.0f, maxForce * 1.2f, nullptr, histOff);
+
+                        s_hostApi->ui_plot_lines("综合强度", airwave::g_airwave.getIntensityHistory(),
+                                                 histCount, 0.0f, 1.0f, nullptr, histOff);
+                    }
+
+                    // 事件指示器: 律动 / 重低音 固定位置并排显示
+                    // 有事件→亮色, 无事件→暗色 (0.3秒平滑消退)
+                    // 独立检测beatFlag和bassBurstFlag, 不再互斥
+                    static double s_beatFlashTime = -10;
+                    static double s_bassFlashTime = -10;
+                    airwave::AnalysisResult aw = airwave::g_airwave.getAnalysis();
+                    double nowT = s_hostApi->ui_get_time ? s_hostApi->ui_get_time() : 0;
+                    if (aw.beatFlag)
+                        s_beatFlashTime = nowT;
+                    if (aw.bassBurstFlag)
+                        s_bassFlashTime = nowT;
+
+                    float beatAlpha = std::max(0.0f, 1.0f - (float)(nowT - s_beatFlashTime) / 0.3f);
+                    float bassAlpha = std::max(0.0f, 1.0f - (float)(nowT - s_bassFlashTime) / 0.3f);
+                    // 律动: 暗→亮 (0.2*0.4=暗灰 → 0.2*1=青蓝)
+                    s_hostApi->ui_text_colored(0.2f * (0.4f + 0.6f * beatAlpha),
+                                                0.8f * (0.4f + 0.6f * beatAlpha),
+                                                1.0f * (0.4f + 0.6f * beatAlpha), 1.0f, "律动");
+                    if (s_hostApi->ui_same_line) s_hostApi->ui_same_line();
+                    // 重低音: 暗→亮 (1.0*0.4=暗红 → 1.0*1=红)
+                    s_hostApi->ui_text_colored(1.0f * (0.4f + 0.6f * bassAlpha),
+                                                0.2f * (0.4f + 0.6f * bassAlpha),
+                                                0.1f * (0.4f + 0.6f * bassAlpha), 1.0f, "重低音");
+
+                s_hostApi->ui_end();
+        }, nullptr);
+    }
+
     return true;
 }
 static void std_plugin_shutdown() {
+    airwave::g_airwave.shutdown();
     s_hostApi = nullptr;
 }
 static void std_plugin_update(double curTime) {
@@ -731,8 +1051,12 @@ static void std_plugin_update(double curTime) {
 
     // 切歌后恢复用户上次查看的封面
     if ((pathChanged || buildChanged) && !curMusicPath.empty() && curCount > 1) {
-        if (s_coverForceNone) {
-            // "无"模式：切歌时始终选中 fcc.jpg，不恢复上次封面
+        // 检查切歌前实际显示的封面是否为 fcc.jpg
+        // 注意：build() 会 reset() 将 m_idx 清零，此时 curLabel 已是新歌曲的第一张封面，
+        // 不能用 curLabel 判断切歌前的状态，必须用 s_lastFingerprint 追溯
+        bool wasFccJpg = (s_lastFingerprint == "fcc.jpg");
+        if (s_coverForceNone || wasFccJpg) {
+            // "无"/默认封面模式：切歌时始终选中 fcc.jpg，不恢复上次封面
             if (s_coverBrowser.navigateToLabel("fcc.jpg")) {
                 pluginLog("[封面] none模式: 切歌选中 fcc.jpg\n");
                 curIdx = s_coverBrowser.index();
@@ -768,7 +1092,15 @@ static void std_plugin_update(double curTime) {
             if (!s_lastFingerprint.empty() && curFp == s_lastFingerprint) {
                 pluginLog("[封面] 跳过切图(相同封面): fp='%s' idx=%d label='%s' path='%s'\n",
                           curFp.c_str(), curIdx, curLabel.c_str(), curMusicPath.c_str());
-                // 封面未变，仅更新跟踪变量，不走 set_display_override
+                // 封面像素未变，但 label/path 可能变了 → 仍需同步 overlay key
+                // 以确保正确的物理曲线(.fcc.json)被加载
+                if (s_hostApi->sync_music_overlay)
+                    s_hostApi->sync_music_overlay();
+                if (!curMusicPath.empty() && !curLabel.empty()) {
+                    s_pendingSaveLabel.first = curMusicPath;
+                    s_pendingSaveLabel.second = curLabel;
+                    s_saveLabelTimer = 1.0;
+                }
                 s_lastSentIdx = curIdx;
                 s_lastCount = curCount;
                 s_lastCoverPath = curLabel;
@@ -784,6 +1116,16 @@ static void std_plugin_update(double curTime) {
                     pluginLog("[封面] 更新封面: idx=%d gen=%d pathChg=%d buildChg=%d label='%s' path='%s' %dx%d\n",
                               curIdx, curBuildGen, (int)pathChanged, (int)buildChanged,
                               curLabel.c_str(), curMusicPath.c_str(), w, h);
+                    // 同步 overlay key: 更新 g_overlay.currentImage 为封面对应的 key
+                    // → 触发 checkSoftBodyRebuild() 从 .fcc.json 加载物理曲线
+                    // → 柔体重建 → 声浪 physics_set_direct_wind 才能生效
+                    if (s_hostApi->sync_music_overlay)
+                        s_hostApi->sync_music_overlay();
+                    if (!curMusicPath.empty() && !curLabel.empty()) {
+                        s_pendingSaveLabel.first = curMusicPath;
+                        s_pendingSaveLabel.second = curLabel;
+                        s_saveLabelTimer = 1.0;
+                    }
                     // 成功才更新跟踪变量：避免 getPixels 失败时 display override 永远不更新
                     s_lastSentIdx = curIdx;
                     s_lastCount = curCount;
@@ -809,6 +1151,124 @@ static void std_plugin_update(double curTime) {
     // ── 歌词重试：mpv metadata可能延迟可用 ──
     if (s_lyrics.needsRetry() && s_activeHandle && s_activeHandle->player) {
         s_lyrics.tryEmbedded(s_activeHandle->player);
+    }
+
+    // ── 声浪系统更新 ──
+    // 仅在音乐模式下运行 (有音频播放器且当前为音乐模式)
+    static std::string s_lastAirwavePath;
+    static double s_lastUpdateTime = 0;
+    static float s_airwaveAccumulator = 0;
+    static bool s_prevPanelOpen = false;
+    if (s_hostApi && s_hostApi->viewer_get_is_music && s_hostApi->viewer_get_is_music()) {
+        // 检测airwavePanelOpen变化: false→true时设置justOpened标记(重置面板跟随位置)
+        if (s_hostApi->config_get_bool) {
+            bool curPanelOpen = s_hostApi->config_get_bool("airwavePanelOpen");
+            if (curPanelOpen && !s_prevPanelOpen) {
+                s_airwavePanelJustOpened = true;
+            }
+            s_prevPanelOpen = curPanelOpen;
+        }
+        // 每帧从g_config同步参数到声浪系统（设置窗口中的修改也生效）
+        if (s_hostApi->config_get_float && s_hostApi->config_get_bool) {
+            airwave::g_airwave.setEnabled(s_hostApi->config_get_bool("airwaveEnabled"));
+            airwave::g_airwave.setVolume(s_hostApi->config_get_float("airwaveVolume"));
+            airwave::g_airwave.setDuration(s_hostApi->config_get_float("airwaveDuration"));
+            airwave::g_airwave.setWavelength(s_hostApi->config_get_float("airwaveWavelength"));
+            airwave::g_airwave.setFrequency(s_hostApi->config_get_float("airwaveFrequency"));
+            // 全图气动(idleMult): 直接使用g_config值
+            // idleMult的自动默认逻辑由setCurrentImage统一处理:
+            //   - 有线框 + 无持久化声浪设置 → idleMult=0
+            //   - 用户修改面板slider → 持久化到.fcc.json, 切回时恢复
+            float idleMult = s_hostApi->config_get_float("airwaveIdleMult");
+            airwave::g_airwave.setMultipliers(
+                s_hostApi->config_get_float("airwaveBeatMult"),
+                s_hostApi->config_get_float("airwaveBassMult"),
+                idleMult);
+            // 声浪基础力度 = airwaveBaseForce × forceFactor
+            float awBaseForce = s_hostApi->config_get_float("airwaveBaseForce");
+            float forceFactor = s_hostApi->config_get_float("forceFactor");
+            airwave::g_airwave.setBaseWindForce(awBaseForce * forceFactor);
+            airwave::g_airwave.setDirection(s_hostApi->config_get_float("airwaveDirection"));
+            airwave::g_airwave.setAeroDirection(s_hostApi->config_get_float("airwaveAeroDirection"));
+        }
+
+        // 获取当前播放器状态
+        if (s_activeHandle && s_activeHandle->player) {
+            bool isPaused = false;
+            try { isPaused = s_activeHandle->player->isPaused(); } catch(...) {}
+
+            // 获取当前音乐文件路径
+            const char* curSource = nullptr;
+            if (s_hostApi->get_current_file_path)
+                curSource = s_hostApi->get_current_file_path();
+
+            if (curSource && !isPaused) {
+                std::string musicPath(curSource);
+                // 文件变化时重新解码
+                if (musicPath != s_lastAirwavePath) {
+                    s_lastAirwavePath = musicPath;
+                    airwave::g_airwave.loadMusic(musicPath);
+                }
+
+                // 每帧更新声浪 (获取播放位置)
+                double playPos = 0;
+                try { playPos = s_activeHandle->player->position(); } catch(...) {}
+
+                // 固定60Hz更新声浪, 与渲染帧率完全解耦
+                // 原因: GPU分析readback在高fps下stall; 能量导数随fps变化
+                double curTime = s_hostApi->ui_get_time ? s_hostApi->ui_get_time() : 0;
+                float frameDt = (s_lastUpdateTime > 0)
+                    ? std::clamp((float)(curTime - s_lastUpdateTime), 0.001f, 0.1f)
+                    : 1.0f / 60.0f;
+                s_lastUpdateTime = curTime;
+
+                constexpr float AIRWAVE_FIXED_DT = 1.0f / 60.0f;
+                s_airwaveAccumulator += frameDt;
+                // 封顶累加器：防止卡顿后级联（每次卡顿都积攒大量待执行步数）
+                if (s_airwaveAccumulator > AIRWAVE_FIXED_DT * 4)
+                    s_airwaveAccumulator = AIRWAVE_FIXED_DT * 2;
+                int maxSteps = 4; // 限制最大追赶步数, 防止卡顿后连续触发
+                while (s_airwaveAccumulator >= AIRWAVE_FIXED_DT && maxSteps-- > 0) {
+                    s_airwaveAccumulator -= AIRWAVE_FIXED_DT;
+                    airwave::g_airwave.update(playPos, AIRWAVE_FIXED_DT);
+                }
+            } else {
+                // 暂停时: 关闭直接风力, 但仍需处理cloth override状态变化
+                if (s_hostApi->physics_set_direct_wind)
+                    s_hostApi->physics_set_direct_wind(false, 0, 0, 0, 0);
+                // 暂停时也调用update以处理cloth override (idleMult=0时关闭布料)
+                airwave::g_airwave.update(0.0, 0.0f);
+            }
+        }
+    } else {
+        // 非音乐模式: 关闭直接风力+布料风力, 恢复布料override和forceDisable, 清除路径
+        if (s_hostApi && s_hostApi->physics_set_direct_wind)
+            s_hostApi->physics_set_direct_wind(false, 0, 0, 0, 0);
+        if (s_hostApi && s_hostApi->physics_set_cloth_wind)
+            s_hostApi->physics_set_cloth_wind(false, 0, 0);
+        // 恢复布料override和forceDisable (airwave不活跃时应该恢复原状)
+        airwave::g_airwave.restoreClothOverride();
+        if (s_hostApi && s_hostApi->physics_set_cloth_force_disable)
+            s_hostApi->physics_set_cloth_force_disable(false);
+        s_lastAirwavePath.clear();
+        s_lastUpdateTime = 0;
+        s_airwaveAccumulator = 0;
+    }
+
+    // 延迟持久化封面标签
+    if (s_saveLabelTimer > 0) {
+        s_saveLabelTimer -= curTime - s_lastPluginUpdateTime;
+        s_lastPluginUpdateTime = curTime;
+        if (s_saveLabelTimer <= 0) {
+            s_saveLabelTimer = 0;
+            if (s_hostApi->set_music_cover_label && !s_pendingSaveLabel.first.empty())
+                s_hostApi->set_music_cover_label(s_pendingSaveLabel.first.c_str(),
+                                                 s_pendingSaveLabel.second.c_str());
+            s_pendingSaveLabel.first.clear();
+            s_pendingSaveLabel.second.clear();
+        }
+    } else {
+        s_lastPluginUpdateTime = curTime;
     }
 }
 

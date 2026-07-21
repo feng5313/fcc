@@ -28,7 +28,8 @@ static void preloaderWorker() {
         {
             std::unique_lock<std::mutex> lock(g_preloadMutex);
             g_preloadCV.wait(lock, [] { return g_preloaderStop.load() || !g_preloadQueue.empty(); });
-            if (g_preloaderStop.load() && g_preloadQueue.empty()) return;
+            // 收到停止信号时立即退出，不处理队列中的剩余项
+            if (g_preloaderStop.load()) return;
             if (g_preloadQueue.empty()) continue;
             path = g_preloadQueue.front();
             g_preloadQueue.pop_front();
@@ -75,6 +76,11 @@ void startPreloader() {
 }
 
 void stopPreloader() {
+    // 先清空队列，确保正在解码的线程完成后立即退出（不再处理剩余项）
+    {
+        std::lock_guard<std::mutex> lock(g_preloadMutex);
+        g_preloadQueue.clear();
+    }
     g_preloaderStop.store(true);
     g_preloadCV.notify_all();
     for (auto& t : g_preloaderThreads)

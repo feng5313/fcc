@@ -265,10 +265,13 @@ static void toggleFS(){
     if(v.videoFullscreen){
         v.displayMode=1;
         v.savedScale=v.scale;v.savedOffsetX=v.offsetX;v.savedOffsetY=v.offsetY;
-        v.scale=1.0f;v.offsetX=0;v.offsetY=0;
-        if(v.currentNaturalW>0&&v.currentNaturalH>0){
-            float r=std::min(v.screenW/v.currentNaturalW,v.screenH/v.currentNaturalH);
-            v.baseW=(float)v.currentNaturalW*r;v.baseH=(float)v.currentNaturalH*r;
+        v.scale=1.0f;v.offsetY=0;
+        float fbw,fbh;
+        v.computeFullscreenSize(fbw,fbh);
+        if(fbw>0){
+            v.baseW=fbw;v.baseH=fbh;
+            float dispW=(v.rotation%180==90)?fbh:fbw;
+            v.offsetX=(dispW>=v.screenW*0.8f)?0:v.savedOffsetX;
         }
     }else{
         v.displayMode=0;
@@ -286,27 +289,55 @@ bool renderVideoControlPanel() {
     // 重置弹出框跟踪（在渲染过程中重新设置）
     s_popupRectValid = false;
 
-    // 首次加载视频时应用默认循环模式（文件循环）
-    if(!s_loopApplied){
+    // 文件切换时重新应用循环模式
+    static std::string s_lastAppliedSource;
+    std::string curSource = v.currentSource;
+    if(!s_loopApplied || s_lastAppliedSource != curSource){
         media::setLoop(s_loopMode==1);
         s_loopApplied=true;
+        s_lastAppliedSource = curSource;
     }
 
     // 列表循环模式：视频结束时自动跳到下一个视频（跳过图片）
+    static double s_lastSkipTime = -10.0;
     if(s_loopMode==2){
         double dur=media::duration();
         double pos=media::position();
-        bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1 && !media::isPaused());
-        if(atEnd){
+        bool eof = media::eofReached();
+        // 位置检测不要求 !isPaused：keep-open 会在末尾自动暂停，
+        // 此时 isPaused=true，如果加 !isPaused 条件则永远检测不到末尾
+        bool atEnd = eof || (dur>0 && pos>=dur-0.1);
+        if(atEnd && (v.currentTime - s_lastSkipTime) > 0.5){
+            s_lastSkipTime = v.currentTime;
             dbgPrint("[面板] 列表循环：视频结束(eof=%d)，跳到下一个视频\n", (int)media::eofReached());
+            // 列表循环：清除当前文件的位置（末尾位置会导致切回时立即EOF）
+            if(!v.currentSource.empty()){
+                v.videoPositions.erase(v.currentSource);
+                v.videoPaused.erase(v.currentSource);
+            }
             // 找下一个视频文件（跳过图片）
             int n=(int)v.images.size();
             int curIdx=v.images.currentIndex();
+            int nextVideoIdx = -1;
             for(int i=1;i<=n;i++){
                 int ni=((curIdx+i)%n+n)%n;
                 if(ImageList::isVideoFile(v.images.entry(ni).path)){
-                    showImage(ni);
+                    nextVideoIdx = ni;
                     break;
+                }
+            }
+            if(nextVideoIdx >= 0){
+                if(nextVideoIdx == curIdx){
+                    // 列表中只有当前一个视频：seek 到开头重新播放
+                    media::seek(0.0);
+                    media::setPaused(false);
+                    dbgPrint("[面板] 列表循环：只有一个视频，seek到开头\n");
+                } else {
+                    // 列表循环：清除目标文件的保存位置，从头播放
+                    std::string targetPath = v.images.entry(nextVideoIdx).path.string();
+                    v.videoPositions.erase(targetPath);
+                    v.videoPaused.erase(targetPath);
+                    showImage(nextVideoIdx);
                 }
             }
         }
@@ -315,7 +346,7 @@ bool renderVideoControlPanel() {
     if(s_loopMode==0){
         double dur=media::duration();
         double pos=media::position();
-        bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1 && !media::isPaused());
+        bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1);
         if(atEnd){
             media::setPaused(true);
         }
@@ -343,7 +374,14 @@ bool renderVideoControlPanel() {
     if(std::abs(mx-s_lastMX)>1||std::abs(my-s_lastMY)>1) s_lastMoveT=v.currentTime;
     s_lastMX=mx; s_lastMY=my;
 
-    bool shouldShow=mouseInTrig;
+    // 视频面板自动隐藏（可配置）：开启时鼠标悬停才显示，关闭时始终显示
+    // 全屏模式下始终自动隐藏，忽略配置
+    bool shouldShow;
+    if (v.videoFullscreen || g_config.videoPanelAutoHide) {
+        shouldShow = mouseInTrig;
+    } else {
+        shouldShow = true; // 始终显示
+    }
     float tgt=shouldShow?1.0f:0.0f, spd=shouldShow?8.0f:4.0f;
     s_alpha+=(tgt-s_alpha)*std::min(1.0f,spd*ImGui::GetIO().DeltaTime);
     if(s_alpha<0.001f)s_alpha=0; if(s_alpha>0.999f)s_alpha=1;

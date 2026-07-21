@@ -22,6 +22,7 @@
 #include "video_control_panel.h"
 #include "viewer.h"
 #include <imgui.h>
+#include "imgui_internal.h"
 
 // 粒子系统
 #include "particle/particle_demo.h"
@@ -884,6 +885,7 @@ static void processKeyboard(double curTime) {
     // 查找此按键+modifier对应的所有action（允许一个按键触发多个操作）
     auto actions =
         keybinds().findActions(BindInputType::Keyboard, glfwKey, mods);
+
     if (actions.empty())
       continue;
 
@@ -989,7 +991,6 @@ static void processKeyboard(double curTime) {
         v.needsUpdate = true;
       } else if (action == "toggle_fullscreen") {
         // 三态循环：当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
-        // 功能等同鼠标左键双击
         if (v.displayMode == 0) {
           // 当前尺寸 → 全屏：保存状态
           v.savedScale = v.scale;
@@ -997,31 +998,46 @@ static void processKeyboard(double curTime) {
           v.savedOffsetY = v.offsetY;
           v.scale = 1.0f;
           v.offsetY = 0;
-          if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-            float maxW = v.screenW, maxH = v.screenH;
-            float ratio =
-                std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
-            v.baseW = (float)v.currentNaturalW * ratio;
-            v.baseH = (float)v.currentNaturalH * ratio;
+          float fbw, fbh;
+          v.computeFullscreenSize(fbw, fbh);
+          if (fbw > 0) {
+            v.baseW = fbw; v.baseH = fbh;
+            // 全屏旋转后宽度接近屏幕宽度（≤20%差距）时居中
+            float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
+            if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
           }
           v.displayMode = 1;
           v.videoFullscreen = true;
         } else if (v.displayMode == 1) {
-          // 全屏 → 原始尺寸（超屏则等比缩小）
-          if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-            v.baseW = (float)v.currentNaturalW;
-            v.baseH = (float)v.currentNaturalH;
-            float maxW = v.screenW * 0.95f;
-            float maxH = v.screenH * 0.82f;
-            if (v.baseW > maxW || v.baseH > maxH) {
-              float ratio = std::min(maxW / v.baseW, maxH / v.baseH);
-              v.baseW *= ratio;
-              v.baseH *= ratio;
+          // 全屏 → 原始尺寸：如果当前尺寸已接近100%则跳过
+          float natW, natH;
+          v.computeOriginalSize(natW, natH, 0.82f);
+          if (natW > 0) {
+            // 5%跳过：当前baseW/baseH与100%尺寸差别<5%
+            float curDispW = (v.rotation % 180 == 90) ? v.baseH : v.baseW;
+            float curDispH = (v.rotation % 180 == 90) ? v.baseW : v.baseH;
+            float natDispW = (v.rotation % 180 == 90) ? natH : natW;
+            float natDispH = (v.rotation % 180 == 90) ? natW : natH;
+            if (curDispW > 0 && std::abs(curDispW - natDispW) / natDispW < 0.05f
+                && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
+              v.scale = v.savedScale;
+              v.offsetX = v.savedOffsetX;
+              v.offsetY = v.savedOffsetY;
+              v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+              v.displayMode = 0;
+              v.videoFullscreen = false;
+            } else {
+              v.baseW = natW; v.baseH = natH;
+              v.scale = 1.0f;
+              v.offsetX = v.savedOffsetX;
+              v.displayMode = 2;
+              v.videoFullscreen = false;
             }
+          } else {
+            v.scale = 1.0f;
+            v.displayMode = 2;
+            v.videoFullscreen = false;
           }
-          v.scale = 1.0f;
-          v.displayMode = 2;
-          v.videoFullscreen = true;
         } else {
           // 原始尺寸 → 当前尺寸：恢复保存的状态
           v.scale = v.savedScale;
@@ -1972,6 +1988,39 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     return; // 面板区域不处理后续
   }
 
+  // ImGui插件窗口(声浪面板等)正在捕获鼠标时, 不处理图片交互
+  // 注意: 不能用WantCaptureMouse, 因为全屏主窗口##fcc也会设置它
+  // 用IsWindowHovered(AnyWindow)+排除主窗口来检测插件窗口hover
+  {
+    bool pluginWindowHovered = false;
+    ImGuiContext& g = *GImGui;
+    for (ImGuiWindow* window : g.Windows) {
+      if (!window->Active || window->Hidden) continue;
+      if (window->Flags & ImGuiWindowFlags_ChildWindow) continue;
+      if (strcmp(window->Name, "##fcc") == 0) continue;
+      if (strstr(window->Name, "Raw GLFW events") != nullptr) continue;
+      if (strstr(window->Name, "###Settings") != nullptr) continue;
+      if (strstr(window->Name, "###PhysicsParamsWin") != nullptr) continue;
+      if (strstr(window->Name, "###CurvePhysics") != nullptr) continue;
+      // 设置/物理参数窗口已有独立拦截逻辑, 跳过
+      // 检查鼠标是否在此窗口上
+      ImVec2 pos = window->Pos;
+      ImVec2 size = window->Size;
+      if (cursorPos.x >= pos.x && cursorPos.x <= pos.x + size.x &&
+          cursorPos.y >= pos.y && cursorPos.y <= pos.y + size.y) {
+        pluginWindowHovered = true;
+        break;
+      }
+    }
+    if (pluginWindowHovered) {
+      if (!lmbDown && v.lmbWasDown) {
+        v.isDragging = false;
+      }
+      v.lmbWasDown = lmbDown;
+      return;
+    }
+  }
+
   if (lmbDown && !v.lmbWasDown) {
     // 粒子面板打开且ImGui正在捕获鼠标(Widget交互)→不启动图片拖拽
     if (particlePanelOpen && ImGui::GetIO().WantCaptureMouse) {
@@ -2127,8 +2176,11 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
         if ((curTime - v.lastClickTime) < 0.35) {
           // 双击：撤销第一次单击的滚轮模式切换，取消toast，改为切换全屏
-          toggleWheelMode();
-          v.pendingWheelToast = false;
+          // 音乐模式单击不切换滚轮模式，故双击无需撤销
+          if (!v.isMusic) {
+            toggleWheelMode();
+            v.pendingWheelToast = false;
+          }
           if (v.isMusic) {
             // 音乐模式双击：由插件处理（通过 broadcastInputEvent）
           } else {
@@ -2140,31 +2192,43 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
               v.savedOffsetY = v.offsetY;
               v.scale = 1.0f;
               v.offsetY = 0;
-              if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-                float maxW = v.screenW, maxH = v.screenH;
-                float ratio =
-                    std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
-                v.baseW = (float)v.currentNaturalW * ratio;
-                v.baseH = (float)v.currentNaturalH * ratio;
+              float fbw, fbh;
+              v.computeFullscreenSize(fbw, fbh);
+              if (fbw > 0) {
+                v.baseW = fbw; v.baseH = fbh;
+                float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
+                if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
               }
               v.displayMode = 1;
               v.videoFullscreen = true;
             } else if (v.displayMode == 1) {
-              // 全屏 → 原始尺寸（超屏则等比缩小）
-              if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-                v.baseW = (float)v.currentNaturalW;
-                v.baseH = (float)v.currentNaturalH;
-                float maxW = v.screenW * 0.95f;
-                float maxH = v.screenH * 0.82f;
-                if (v.baseW > maxW || v.baseH > maxH) {
-                  float ratio = std::min(maxW / v.baseW, maxH / v.baseH);
-                  v.baseW *= ratio;
-                  v.baseH *= ratio;
+              float natW, natH;
+              v.computeOriginalSize(natW, natH, 0.82f);
+              if (natW > 0) {
+                float curDispW = (v.rotation % 180 == 90) ? v.baseH : v.baseW;
+                float curDispH = (v.rotation % 180 == 90) ? v.baseW : v.baseH;
+                float natDispW = (v.rotation % 180 == 90) ? natH : natW;
+                float natDispH = (v.rotation % 180 == 90) ? natW : natH;
+                if (curDispW > 0 && std::abs(curDispW - natDispW) / natDispW < 0.05f
+                    && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
+                  v.scale = v.savedScale;
+                  v.offsetX = v.savedOffsetX;
+                  v.offsetY = v.savedOffsetY;
+                  v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+                  v.displayMode = 0;
+                  v.videoFullscreen = false;
+                } else {
+                  v.baseW = natW; v.baseH = natH;
+                  v.scale = 1.0f;
+                  v.offsetX = v.savedOffsetX;
+                  v.displayMode = 2;
+                  v.videoFullscreen = false;
                 }
+              } else {
+                v.scale = 1.0f;
+                v.displayMode = 2;
+                v.videoFullscreen = false;
               }
-              v.scale = 1.0f;
-              v.displayMode = 2;
-              v.videoFullscreen = true;
             } else {
               // 原始尺寸 → 当前尺寸：恢复保存的状态
               v.scale = v.savedScale;
@@ -2179,9 +2243,12 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           v.needsUpdate = true;
         } else {
           // 单击：立即切换滚轮模式，toast延迟到确认不是双击后显示
-          toggleWheelMode();
-          v.pendingWheelToast = true;
-          v.pendingWheelToastTime = curTime;
+          // 音乐模式：禁用滚轮切换，单击不触发模式切换
+          if (!v.isMusic) {
+            toggleWheelMode();
+            v.pendingWheelToast = true;
+            v.pendingWheelToastTime = curTime;
+          }
         }
         v.lastClickTime = curTime;
       }

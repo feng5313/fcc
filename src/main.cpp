@@ -157,27 +157,7 @@ int main(int argc, char **argv) {
   if (debugMode || autoTest || testAll)
     setDebugEnabled(true, "");
 
-  // ---- 配置 ----
-  std::string configPathStr;
-  {
-    fs::path configPath;
-#ifdef _WIN32
-    char exePath[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-      fs::path exeDir = fs::path(exePath).parent_path();
-      // 优先上层目录，没有则???exe 同目???
-      fs::path parentIni = exeDir.parent_path() / "fcc.ini";
-      configPath = fs::exists(parentIni) ? parentIni : (exeDir / "fcc.ini");
-    } else
-      configPath = "fcc.ini";
-#else
-    configPath = "fcc.ini";
-#endif
-    if (!fs::exists(configPath))
-      g_config.save(configPath.string());
-    g_config.load(configPath.string());
-    configPathStr = configPath.string();
-  }
+  // ---- 配置：由 settingsInit 从 fcc.json 加载 ----
 
   // ---- 内嵌图片: 无参数运行时加载 fcc.jpg ----
   if (pathArg == "__embedded__") {
@@ -459,11 +439,6 @@ int main(int argc, char **argv) {
 
     double curTime = glfwGetTime();
 
-    // 配置热重载（用户编辑 fcc.ini 后自动生效）
-    if (g_config.hotReload(configPathStr)) {
-      dbgPrint("[配置] fcc.ini 已热重载\n");
-      g_viewer.needsUpdate = true;
-    }
 
 #ifdef _WIN32
     processWin32Input(curTime);

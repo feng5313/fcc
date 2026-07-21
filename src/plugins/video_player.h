@@ -79,7 +79,7 @@ public:
 private:
     bool m_hasVideo = false;
     bool m_hasAudio = false;
-    bool m_loop = true;
+    bool m_loop = true;   // 默认 true（匹配面板默认 s_loopMode=1 单文件循环）
     bool m_fileChanged = false;
     bool m_fileLoaded = false;
     bool m_firstFrameReady = false;

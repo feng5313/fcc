@@ -8,10 +8,14 @@
 #include "../gl_helpers.h"
 #include "../texture_cache.h"
 #include "../softbody.h"
+#include "../softbody_render.h"
+#include "../curve.h"
 #include "../video_control_panel.h"
 #include "../media_api.h"
 #include "../fcc_version.h"
 #include "../keybind_system.h"
+#include "../settings_ui.h"
+#include "../i18n.h"
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -28,6 +32,8 @@
 #endif
 
 #include <cstring>
+#include <string>
+#include <unordered_map>
 #include <filesystem>
 #include <fstream>
 
@@ -122,6 +128,19 @@ static float cb_config_get_float(const char* key) {
     if (strcmp(key, "sbClothRmbImpulse") == 0) return g_config.sbClothRmbImpulse;
     if (strcmp(key, "sbClothRmbImpulseRadius") == 0) return g_config.sbClothRmbImpulseRadius;
     if (strcmp(key, "sbClothMaxStretch") == 0) return g_config.sbClothMaxStretch;
+    // AirWave
+    if (strcmp(key, "airwaveVolume") == 0) return g_config.airwaveVolume;
+    if (strcmp(key, "airwaveBaseForce") == 0) return g_config.airwaveBaseForce;
+    if (strcmp(key, "airwaveDuration") == 0) return g_config.airwaveDuration;
+    if (strcmp(key, "airwaveWavelength") == 0) return g_config.airwaveWavelength;
+    if (strcmp(key, "airwaveFrequency") == 0) return g_config.airwaveFrequency;
+    if (strcmp(key, "airwaveBeatMult") == 0) return g_config.airwaveBeatMult;
+    if (strcmp(key, "airwaveBassMult") == 0) return g_config.airwaveBassMult;
+    if (strcmp(key, "airwaveIdleMult") == 0) return g_config.airwaveIdleMult;
+    if (strcmp(key, "airwaveDirection") == 0) return g_config.airwaveDirection;
+    if (strcmp(key, "airwaveAeroDirection") == 0) return g_config.airwaveAeroDirection;
+    if (strcmp(key, "airwaveClothBoost") == 0) return g_config.airwaveClothBoost;
+    if (strcmp(key, "forceFactor") == 0) return g_config.forceFactor;
     return 0.0f;
 }
 static int cb_config_get_int(const char* key) {
@@ -149,21 +168,97 @@ static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "windEnabled") == 0) return g_config.windEnabled;
     if (strcmp(key, "mpvPluginEnabled") == 0) return g_config.mpvPluginEnabled;
     if (strcmp(key, "musicCoverForceNone") == 0) return g_config.musicCoverForceNone;
+    if (strcmp(key, "airwaveEnabled") == 0) return g_config.airwaveEnabled;
+    if (strcmp(key, "airwavePanelOpen") == 0) return g_config.airwavePanelOpen;
     return false;
 }
+// 延迟保存标志: 声浪面板slider拖动时不立即写盘, 停止拖拽5ms后才保存
+// 避免每帧双磁盘写入(settingsSave + saveToJson)导致UI卡死
+static bool s_airwaveDirty = false;
+static double s_airwaveDirtyTime = 0.0;
+
 static void cb_config_set_float(const char* key, float val) {
-    // Runtime config mutation — to be wired in task 6
+    bool changed = false;
+    // 声浪面板参数: 按图片持久化到 .fcc.json (除airwaveClothBoost/airwaveBaseForce外)
+    // airwaveClothBoost 和 airwaveBaseForce 保持全局设置
+    bool isAirwavePanel = (strcmp(key, "airwaveVolume") == 0 ||
+                           strcmp(key, "airwaveDuration") == 0 ||
+                           strcmp(key, "airwaveWavelength") == 0 ||
+                           strcmp(key, "airwaveFrequency") == 0 ||
+                           strcmp(key, "airwaveBeatMult") == 0 ||
+                           strcmp(key, "airwaveBassMult") == 0 ||
+                           strcmp(key, "airwaveIdleMult") == 0 ||
+                           strcmp(key, "airwaveDirection") == 0 ||
+                           strcmp(key, "airwaveAeroDirection") == 0);
+
+    if (strcmp(key, "airwaveVolume") == 0) { g_config.airwaveVolume = val; changed = true; }
+    else if (strcmp(key, "airwaveBaseForce") == 0) { g_config.airwaveBaseForce = val; changed = true; }
+    else if (strcmp(key, "airwaveDuration") == 0) { g_config.airwaveDuration = val; changed = true; }
+    else if (strcmp(key, "airwaveWavelength") == 0) { g_config.airwaveWavelength = val; changed = true; }
+    else if (strcmp(key, "airwaveFrequency") == 0) { g_config.airwaveFrequency = val; changed = true; }
+    else if (strcmp(key, "airwaveBeatMult") == 0) { g_config.airwaveBeatMult = val; changed = true; }
+    else if (strcmp(key, "airwaveBassMult") == 0) { g_config.airwaveBassMult = val; changed = true; }
+    else if (strcmp(key, "airwaveIdleMult") == 0) { g_config.airwaveIdleMult = val; changed = true; }
+    else if (strcmp(key, "airwaveDirection") == 0) { g_config.airwaveDirection = val; changed = true; }
+    else if (strcmp(key, "airwaveAeroDirection") == 0) { g_config.airwaveAeroDirection = val; changed = true; }
+    else if (strcmp(key, "airwaveClothBoost") == 0) { g_config.airwaveClothBoost = val; changed = true; }
+
+    if (changed) {
+        if (isAirwavePanel && !g_overlay.currentImage.empty()) {
+            auto &pp = g_overlay.imagePhysics[g_overlay.currentImage];
+            // 仅在首次设置(既无物理覆盖也无声浪覆盖)时初始化默认值
+            // 关键修复: 原条件 !pp.active 每次slider拖动都满足 → getGlobalPhysicsDefaults()
+            // 重置所有声浪参数 → 用户调一个slider其余全恢复默认
+            if (!pp.active && !pp.airwaveActive) {
+                extern const PhysicsParams &getGlobalPhysicsDefaults();
+                pp = getGlobalPhysicsDefaults();
+                pp.active = false;
+            }
+            pp.airwaveActive = true;
+            // 只更新当前拖拽的参数, 不影响其他已设置的参数
+            if (strcmp(key, "airwaveVolume") == 0)          pp.airwaveVolume = val;
+            else if (strcmp(key, "airwaveDuration") == 0)    pp.airwaveDuration = val;
+            else if (strcmp(key, "airwaveWavelength") == 0)  pp.airwaveWavelength = val;
+            else if (strcmp(key, "airwaveFrequency") == 0)   pp.airwaveFrequency = val;
+            else if (strcmp(key, "airwaveBeatMult") == 0)    pp.airwaveBeatMult = val;
+            else if (strcmp(key, "airwaveBassMult") == 0)    pp.airwaveBassMult = val;
+            else if (strcmp(key, "airwaveIdleMult") == 0)    pp.airwaveIdleMult = val;
+            else if (strcmp(key, "airwaveDirection") == 0)   pp.airwaveDirection = val;
+            else if (strcmp(key, "airwaveAeroDirection") == 0) pp.airwaveAeroDirection = val;
+        }
+        // 标记需要延迟保存 (不立即写盘, 由 PluginHost::update 在5ms静默后统一保存)
+        s_airwaveDirty = true;
+        s_airwaveDirtyTime = 0.0; // 下次update时设置时间戳
+    }
 }
 static void cb_config_set_int(const char* key, int val) {
 }
-static std::string s_configPath; // set during host API setup
 
 static void cb_config_set_bool(const char* key, bool val) {
+    bool changed = false;
+    bool persist = true;
     if (strcmp(key, "musicCoverForceNone") == 0) {
-        g_config.musicCoverForceNone = val;
-        if (!s_configPath.empty())
-            g_config.save(s_configPath);
+        g_config.musicCoverForceNone = val; changed = true;
+    } else if (strcmp(key, "airwaveEnabled") == 0) {
+        g_config.airwaveEnabled = val; changed = true;
+    } else if (strcmp(key, "airwavePanelOpen") == 0) {
+        g_config.airwavePanelOpen = val; changed = true; persist = false;
     }
+    if (changed && persist) settingsSave();  // 同步到fcc.json
+}
+static void cb_config_set_float_runtime(const char* key, float val) {
+    // Only update in-memory g_config, no persistence at all
+    if (strcmp(key, "airwaveVolume") == 0) g_config.airwaveVolume = val;
+    else if (strcmp(key, "airwaveBaseForce") == 0) g_config.airwaveBaseForce = val;
+    else if (strcmp(key, "airwaveDuration") == 0) g_config.airwaveDuration = val;
+    else if (strcmp(key, "airwaveWavelength") == 0) g_config.airwaveWavelength = val;
+    else if (strcmp(key, "airwaveFrequency") == 0) g_config.airwaveFrequency = val;
+    else if (strcmp(key, "airwaveBeatMult") == 0) g_config.airwaveBeatMult = val;
+    else if (strcmp(key, "airwaveBassMult") == 0) g_config.airwaveBassMult = val;
+    else if (strcmp(key, "airwaveIdleMult") == 0) g_config.airwaveIdleMult = val;
+    else if (strcmp(key, "airwaveDirection") == 0) g_config.airwaveDirection = val;
+    else if (strcmp(key, "airwaveAeroDirection") == 0) g_config.airwaveAeroDirection = val;
+    else if (strcmp(key, "airwaveClothBoost") == 0) g_config.airwaveClothBoost = val;
 }
 
 // Viewer callbacks
@@ -297,6 +392,7 @@ static void cb_window_invalidate() { g_viewer.needsUpdate = true; }
 // Must be called within broadcastUIDraw (inside ImGui frame)
 // ============================================================================
 #include "imgui.h"
+#include "imgui_internal.h"
 
 // Window flags: 1=NoResize, 2=NoCollapse, 4=NoMove, 8=AlwaysAutoResize, 16=NoScrollbar
 static ImGuiWindowFlags decodeWinFlags(int flags) {
@@ -310,30 +406,95 @@ static ImGuiWindowFlags decodeWinFlags(int flags) {
 }
 
 static bool cb_ui_begin(const char* title, float x, float y, float w, float h, int flags) {
-    // 参照设置窗口: 位置用FirstUseEver, 大小用Appearing, 有大小约束
-    if (x >= 0 && y >= 0) ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
+    // flags: 1=NoResize, 2=NoCollapse, 4=NoMove, 8=AlwaysAutoResize, 16=NoScrollbar
+    //        32=不设置位置(让ImGui完全自管理)
+    bool noSetPos = (flags & 32) != 0;
+    if (!noSetPos && x >= 0 && y >= 0)
+        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
     if (w > 0 && h > 0) {
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Appearing);
         ImGui::SetNextWindowSizeConstraints(ImVec2(200, 150), ImVec2(4096, 4096));
     }
+    // 用静态map存储每个窗口的open状态, 使X关闭按钮可用
+    // 仅对插件窗口(含##)启用, 本体窗口保持原行为
+    static std::unordered_map<std::string, bool> s_windowOpen;
+    bool isPluginWin = (strchr(title, '#') != nullptr);
+    if (isPluginWin) {
+        auto it = s_windowOpen.find(title);
+        if (it == s_windowOpen.end()) {
+            s_windowOpen[title] = true;
+            it = s_windowOpen.find(title);
+        }
+        // 插件显式调用ui_begin = 要显示窗口. 重置open=true.
+        // X按钮关闭时返回false → 插件停止调用ui_begin → 窗口自然消失.
+        // 下次插件再次调用ui_begin(如J键)时, 此处重置为true → 面板重新显示.
+        it->second = true;
+        bool ret = ImGui::Begin(title, &it->second, decodeWinFlags(flags));
+        if (!it->second) {
+            // 用户点了X → 窗口标记关闭, Begin返回true(本帧), 必须调End
+            ImGui::End();
+            return false;
+        }
+        return ret;
+    }
     return ImGui::Begin(title, nullptr, decodeWinFlags(flags));
 }
 static void cb_ui_end() { ImGui::End(); }
-static void cb_ui_text(const char* text) { ImGui::TextUnformatted(text); }
+static void cb_ui_text(const char* text) { ImGui::TextUnformatted(_(text)); }
 static void cb_ui_text_colored(float r, float g, float b, float a, const char* text) {
-    ImGui::TextColored(ImVec4(r, g, b, a), "%s", text);
+    ImGui::TextColored(ImVec4(r, g, b, a), "%s", _(text));
 }
-static bool cb_ui_button(const char* label) { return ImGui::Button(label); }
+static bool cb_ui_button(const char* label) { return ImGui::Button(_(label)); }
 static void cb_ui_separator() { ImGui::Separator(); }
 static void cb_ui_progress(float frac) { ImGui::ProgressBar(frac); }
-static bool cb_ui_checkbox(const char* label, bool* v) { return ImGui::Checkbox(label, v); }
+static bool cb_ui_checkbox(const char* label, bool* v) { return ImGui::Checkbox(_(label), v); }
 static bool cb_ui_slider_float(const char* label, float* v, float min, float max) {
-    return ImGui::SliderFloat(label, v, min, max);
+    return ImGui::SliderFloat(_(label), v, min, max);
 }
 static bool cb_ui_slider_int(const char* label, int* v, int min, int max) {
-    return ImGui::SliderInt(label, v, min, max);
+    return ImGui::SliderInt(_(label), v, min, max);
+}
+static void cb_ui_plot_lines(const char* label, const float* values, int values_count,
+                             float scale_min, float scale_max,
+                             const char* overlay_text, int values_offset) {
+    ImGui::PlotLines(_(label), values, values_count, values_offset,
+                     overlay_text, scale_min, scale_max, ImVec2(0, 60));
+}
+static void cb_ui_get_content_region_avail(float* w, float* h) {
+    ImVec2 sz = ImGui::GetContentRegionAvail();
+    if (w) *w = sz.x;
+    if (h) *h = sz.y;
+}
+static void cb_ui_plot_lines_sized(const char* label, const float* values, int values_count,
+                                   float scale_min, float scale_max,
+                                   const char* overlay_text, int values_offset,
+                                   float height) {
+    float h = (height > 0) ? height : 60.0f;
+    ImGui::PlotLines(_(label), values, values_count, values_offset,
+                     overlay_text, scale_min, scale_max, ImVec2(0, h));
 }
 static float cb_ui_get_time() { return (float)ImGui::GetTime(); }
+static void cb_ui_same_line() { ImGui::SameLine(); }
+static void cb_ui_get_window_pos(float* x, float* y) {
+    ImVec2 p = ImGui::GetWindowPos();
+    if (x) *x = p.x;
+    if (y) *y = p.y;
+}
+static void cb_ui_get_window_size(float* w, float* h) {
+    ImVec2 s = ImGui::GetWindowSize();
+    if (w) *w = s.x;
+    if (h) *h = s.y;
+}
+static void cb_ui_set_window_pos(float x, float y) {
+    // 用户正在拖拽当前窗口时, 不覆盖位置 — 让ImGui自由管理拖拽
+    // 这样面板在跟随模式下也能被用户拖走(SetWindowPos不会与ImGui拖拽冲突)
+    ImGuiWindow* win = ImGui::GetCurrentWindowRead();
+    if (win && GImGui->MovingWindow == win) return;
+    ImGui::SetWindowPos(ImVec2(x, y));
+}
+static bool cb_ui_is_window_hovered() {
+    return ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
+}
 
 // ---- v3: plugin interop ----
 static const void* cb_find_plugin_funcs(int category) {
@@ -430,6 +591,18 @@ static void cb_video_panel_get_rect(float* x, float* y, float* w, float* h) {
     float rx, ry, rw, rh;
     videoControlPanelRect(rx, ry, rw, rh);
     if (x) *x = rx; if (y) *y = ry; if (w) *w = rw; if (h) *h = rh;
+}
+static void cb_image_get_rect(float* x, float* y, float* w, float* h) {
+    // 返回图片实际显示区域（屏幕坐标，含scale/offset）
+    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+    float dispW = g_viewer.baseW * g_viewer.scale;
+    float dispH = g_viewer.baseH * g_viewer.scale;
+    if (g_viewer.rotation == 90 || g_viewer.rotation == 270) std::swap(dispW, dispH);
+    if (x) *x = cx - dispW * 0.5f;
+    if (y) *y = cy - dispH * 0.5f;
+    if (w) *w = dispW;
+    if (h) *h = dispH;
 }
 static void cb_video_set_speed(double speed) {
     media::setSpeed(speed);
@@ -575,6 +748,13 @@ static int cb_physics_get_mesh_divisions() {
     extern SoftBodyDeformer g_softbody;
     return g_softbody.physDiv;
 }
+static bool cb_physics_has_curves() {
+    return !g_overlay.currentCurves().empty();
+}
+static bool cb_physics_has_airwave_settings() {
+    auto it = g_overlay.imagePhysics.find(g_overlay.currentImage);
+    return it != g_overlay.imagePhysics.end() && it->second.airwaveActive;
+}
 static int cb_physics_get_particle_count() {
     extern SoftBodyDeformer g_softbody;
     return g_softbody.particleCount;
@@ -622,6 +802,19 @@ static void cb_physics_set_wind(bool enabled, float force, float direction, floa
 static float cb_physics_max_displacement() {
     extern SoftBodyDeformer g_softbody;
     return g_softbody.maxDisplacement();
+}
+static void cb_physics_set_direct_wind(bool active, float forceX, float forceY,
+                                        float wavelength, float frequency) {
+    setDirectWind(active, forceX, forceY, wavelength, frequency);
+}
+static void cb_physics_set_cloth_override(bool override_enabled) {
+    setClothOverride(override_enabled);
+}
+static void cb_physics_set_cloth_force_disable(bool disabled) {
+    setClothForceDisable(disabled);
+}
+static void cb_physics_set_cloth_wind(bool active, float forceX, float forceY) {
+    setClothWind(active, forceX, forceY);
 }
 
 // ---- File operations ----
@@ -838,12 +1031,12 @@ void PluginHost::buildHostApi() {
     m_hostApi = std::make_unique<FccHostApi>();
     m_hostApi->version = FCC_PLUGIN_API_VERSION;
     // Set config path for runtime config saves
-    s_configPath = std::string(cb_get_exe_dir()) + "\\fcc.ini";
-    m_hostApi->config_get_string = cb_config_get_string;
-    m_hostApi->config_get_float = cb_config_get_float;
+    m_hostApi->version = FCC_PLUGIN_API_VERSION;
     m_hostApi->config_get_int = cb_config_get_int;
+    m_hostApi->config_get_float = cb_config_get_float;
     m_hostApi->config_get_bool = cb_config_get_bool;
     m_hostApi->config_set_float = cb_config_set_float;
+    m_hostApi->config_set_float_runtime = cb_config_set_float_runtime;
     m_hostApi->config_set_int = cb_config_set_int;
     m_hostApi->config_set_bool = cb_config_set_bool;
     m_hostApi->viewer_get_scale = cb_viewer_get_scale;
@@ -906,6 +1099,12 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_slider_float = cb_ui_slider_float;
     m_hostApi->ui_slider_int = cb_ui_slider_int;
     m_hostApi->ui_get_time = cb_ui_get_time;
+    m_hostApi->ui_plot_lines = cb_ui_plot_lines;
+    m_hostApi->ui_same_line = cb_ui_same_line;
+    m_hostApi->ui_get_window_pos = cb_ui_get_window_pos;
+    m_hostApi->ui_get_window_size = cb_ui_get_window_size;
+    m_hostApi->ui_set_window_pos = cb_ui_set_window_pos;
+    m_hostApi->ui_is_window_hovered = cb_ui_is_window_hovered;
 
     // v3 plugin interop
     m_hostApi->find_plugin_funcs = cb_find_plugin_funcs;
@@ -928,6 +1127,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->video_panel_show = cb_video_panel_show;
     m_hostApi->video_panel_is_visible = cb_video_panel_is_visible;
     m_hostApi->video_panel_get_rect = cb_video_panel_get_rect;
+    m_hostApi->image_get_rect = cb_image_get_rect;
     m_hostApi->video_set_speed = cb_video_set_speed;
     m_hostApi->video_get_speed = cb_video_get_speed;
     m_hostApi->video_set_loop = cb_video_set_loop;
@@ -969,6 +1169,12 @@ void PluginHost::buildHostApi() {
     m_hostApi->physics_reset = cb_physics_reset;
     m_hostApi->physics_set_wind = cb_physics_set_wind;
     m_hostApi->physics_max_displacement = cb_physics_max_displacement;
+    m_hostApi->physics_set_direct_wind = cb_physics_set_direct_wind;
+    m_hostApi->physics_set_cloth_override = cb_physics_set_cloth_override;
+    m_hostApi->physics_set_cloth_force_disable = cb_physics_set_cloth_force_disable;
+    m_hostApi->physics_set_cloth_wind = cb_physics_set_cloth_wind;
+    m_hostApi->physics_has_curves = cb_physics_has_curves;
+    m_hostApi->physics_has_airwave_settings = cb_physics_has_airwave_settings;
 
     // v4 — file operations
     m_hostApi->file_save_dialog = cb_file_save_dialog;
@@ -998,6 +1204,10 @@ void PluginHost::buildHostApi() {
 
     // v6 — console output (same fd as cliPrint, bypasses CRT mismatch)
     m_hostApi->console_write = consoleWrite;
+
+    // v7 — advanced UI helpers
+    m_hostApi->ui_get_content_region_avail = cb_ui_get_content_region_avail;
+    m_hostApi->ui_plot_lines_sized = cb_ui_plot_lines_sized;
 }
 
 // ============================================================================
@@ -1304,6 +1514,21 @@ const char* PluginHost::pythonEval(const char* expr) {
 // ============================================================================
 
 void PluginHost::update(double curTime) {
+    // 延迟保存声浪面板参数: slider停止拖拽5ms后才写盘
+    // 避免拖拽期间每帧双磁盘写入导致UI卡死
+    if (s_airwaveDirty) {
+        if (s_airwaveDirtyTime == 0.0) s_airwaveDirtyTime = curTime;
+        if (curTime - s_airwaveDirtyTime >= 0.005) {
+            s_airwaveDirty = false;
+            s_airwaveDirtyTime = 0.0;
+            // 保存per-image声浪参数到 .fcc.json
+            if (!g_overlay.currentImage.empty())
+                g_overlay.saveToJson(g_overlay.currentImage);
+            // 保存全局参数到 fcc.json (airwaveBaseForce, airwaveClothBoost等)
+            settingsSave();
+        }
+    }
+
     for (auto& p : m_plugins) {
         if (p.initialized && p.api && p.api->update) {
             p.api->update(curTime);

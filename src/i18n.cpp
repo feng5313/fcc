@@ -122,6 +122,10 @@ void I18n::initDefaults() {
     t["所有曲线已删除"] = "所有线框已删除";
     t["无曲线可复制"] = "无线框可复制";
     t["无曲线可剪切"] = "无线框可剪切";
+    // 保存到文件元数据
+    t["保存到文件元数据"] = "保存到文件元数据";
+    t["已保存到文件元数据"] = "已保存到文件元数据";
+    t["保存失败"] = "保存失败";
     // 物理参数面板 (zh_CN)
     t["物理参数"] = "物理参数";
     t["全图物理参数"] = "全图物理参数";
@@ -178,6 +182,9 @@ void I18n::initDefaults() {
     t["无曲线可复制"] = "No curve to copy";
     t["剪贴板为空"] = "Clipboard empty";
     t["无曲线可剪切"] = "No curve to cut";
+    t["保存到文件元数据"] = "Save to file metadata";
+    t["已保存到文件元数据"] = "Saved to file metadata";
+    t["保存失败"] = "Save failed";
     t["已添加圆形"] = "Circle added";
     t["已添加曲线"] = "Curve added";
     // 物理参数面板
@@ -347,6 +354,36 @@ void I18n::initDefaults() {
     t["持续时间(秒)"] = "Duration (s)";
     t["方向"] = "Direction";
     t["波纹波长"] = "Ripple wavelength";
+    t["波纹频率"] = "Ripple frequency";
+    t["声浪系统"] = "Sound wave system";
+    t["声浪基础力度"] = "Sound wave base force";
+    t["声浪力度系数"] = "Sound wave force factor";
+    t["声浪持续时间"] = "Sound wave duration";
+    t["声浪波纹波长"] = "Sound wave ripple wavelength";
+    t["声浪波纹频率"] = "Sound wave ripple frequency";
+    t["律动力度倍率"] = "Groove force multiplier";
+
+    t["重低音力度倍率"] = "Bass force multiplier";
+    t["全图气动倍率"] = "Full-image air drive multiplier";
+    t["声浪开关"] = "Sound wave toggle";
+    t["全图气动"] = "Full-image air drive";
+    t["恢复默认"] = "Reset to defaults";
+    t["力度系数"] = "Force factor";
+    t["持续时间"] = "Duration";
+    t["波纹波长"] = "Ripple wavelength";
+    t["方向"] = "Direction";
+    t["低音能量"] = "Bass energy";
+    t["声浪力度"] = "Sound wave force";
+    t["综合强度"] = "Overall intensity";
+    t["律动"] = "Groove";
+    t["重低音"] = "Bass burst";
+    t["声浪监控面板"] = "Sound wave monitor panel";
+    t["声浪方向"] = "Sound wave direction";
+    t["力度方向"] = "Force direction";
+    t["气动方向"] = "Aero direction";
+    t["律动力度"] = "Groove force";
+
+    t["重低音力度"] = "Bass force";
     t["波纹频率"] = "Ripple frequency";
     t["插件开关"] = "Plugin switches";
     t["MPV视频插件"] = "MPV video plugin";
@@ -576,6 +613,9 @@ void I18n::initDefaults() {
     t["无曲线可复制"] = "コピーする曲線がありません";
     t["剪贴板为空"] = "クリップボードが空です";
     t["无曲线可剪切"] = "切り取る曲線がありません";
+    t["保存到文件元数据"] = "ファイルメタデータに保存";
+    t["已保存到文件元数据"] = "ファイルメタデータに保存しました";
+    t["保存失败"] = "保存に失敗しました";
     t["已添加圆形"] = "円を追加しました";
     t["已添加曲线"] = "曲線を追加しました";
     // 物理参数面板
@@ -738,6 +778,36 @@ void I18n::initDefaults() {
     t["持续时间(秒)"] = "持続時間(秒)";
     t["方向"] = "方向";
     t["波纹波长"] = "波紋波長";
+    t["波纹频率"] = "波紋周波数";
+    t["声浪系统"] = "音波システム";
+    t["声浪基础力度"] = "音波基礎力";
+    t["声浪力度系数"] = "音波力係数";
+    t["声浪持续时间"] = "音波持続時間";
+    t["声浪波纹波长"] = "音波波紋波長";
+    t["声浪波纹频率"] = "音波波紋周波数";
+    t["律动力度倍率"] = "律動力倍率";
+
+    t["重低音力度倍率"] = "重低音力倍率";
+    t["全图气动倍率"] = "全面画像空気駆動倍率";
+    t["声浪开关"] = "音波スイッチ";
+    t["全图气动"] = "全面空気駆動";
+    t["恢复默认"] = "デフォルトに戻す";
+    t["力度系数"] = "力係数";
+    t["持续时间"] = "持続時間";
+    t["波纹波长"] = "波紋波長";
+    t["方向"] = "方向";
+    t["低音能量"] = "ベースエネルギー";
+    t["声浪力度"] = "音波の力";
+    t["综合强度"] = "総合強度";
+    t["律动"] = "律動";
+    t["重低音"] = "重低音";
+    t["声浪监控面板"] = "音波モニターパネル";
+    t["声浪方向"] = "音波方向";
+    t["力度方向"] = "力方向";
+    t["气动方向"] = "空気駆動方向";
+    t["律动力度"] = "律動力";
+
+    t["重低音力度"] = "重低音力";
     t["波纹频率"] = "波紋周波数";
     t["插件开关"] = "プラグイン切替";
     t["MPV视频插件"] = "MPV動画プラグイン";
@@ -964,6 +1034,9 @@ void I18n::initDefaults() {
     t["无曲线可复制"] = "Aucune courbe à copier";
     t["剪贴板为空"] = "Presse-papiers vide";
     t["无曲线可剪切"] = "Aucune courbe à couper";
+    t["保存到文件元数据"] = "Enregistrer dans les métadonnées";
+    t["已保存到文件元数据"] = "Enregistré dans les métadonnées";
+    t["保存失败"] = "Échec de l'enregistrement";
     t["已添加圆形"] = "Cercle ajouté";
     t["已添加曲线"] = "Courbe ajoutée";
     // Panneau de paramètres physiques
@@ -1123,6 +1196,36 @@ void I18n::initDefaults() {
     t["微风开关"] = "Vent";
     t["方向"] = "Direction";
     t["波纹波长"] = "Longueur d'onde d'ondulation";
+    t["波纹频率"] = "Fréquence d'ondulation";
+    t["声浪系统"] = "Système d'onde sonore";
+    t["声浪基础力度"] = "Force de base sonore";
+    t["声浪力度系数"] = "Coefficient de force sonore";
+    t["声浪持续时间"] = "Durée d'onde sonore";
+    t["声浪波纹波长"] = "Longueur d'onde d'ondulation sonore";
+    t["声浪波纹频率"] = "Fréquence d'ondulation sonore";
+    t["律动力度倍率"] = "Mult. force de groove";
+
+    t["重低音力度倍率"] = "Mult. force de basses";
+    t["全图气动倍率"] = "Mult. entraînement air global";
+    t["声浪开关"] = "Commutateur d'onde sonore";
+    t["全图气动"] = "Entraînement air global";
+    t["恢复默认"] = "Réinitialiser";
+    t["力度系数"] = "Coefficient de force";
+    t["持续时间"] = "Durée";
+    t["波纹波长"] = "Longueur d'onde d'ondulation";
+    t["方向"] = "Direction";
+    t["低音能量"] = "Énergie basses";
+    t["声浪力度"] = "Force d'onde sonore";
+    t["综合强度"] = "Intensité globale";
+    t["律动"] = "Groove";
+    t["重低音"] = "Explosion de basses";
+    t["声浪监控面板"] = "Panneau de surveillance d'onde sonore";
+    t["声浪方向"] = "Direction d'onde sonore";
+    t["力度方向"] = "Direction de force";
+    t["气动方向"] = "Direction aéro";
+    t["律动力度"] = "Force de groove";
+
+    t["重低音力度"] = "Force de basses";
     t["波纹频率"] = "Fréquence d'ondulation";
     t["已加载插件"] = "Plugins chargés";
     t["  无"] = "  Aucun";
@@ -1359,6 +1462,9 @@ void I18n::initDefaults() {
     t["无曲线可复制"] = "Keine Kurve zu kopieren";
     t["剪贴板为空"] = "Zwischenablage leer";
     t["无曲线可剪切"] = "Keine Kurve auszuschneiden";
+    t["保存到文件元数据"] = "In Dateimetadaten speichern";
+    t["已保存到文件元数据"] = "In Dateimetadaten gespeichert";
+    t["保存失败"] = "Speichern fehlgeschlagen";
     t["已添加圆形"] = "Kreis hinzugefügt";
     t["已添加曲线"] = "Kurve hinzugefügt";
     // Physik-Parameter Panel
@@ -1518,6 +1624,36 @@ void I18n::initDefaults() {
     t["微风开关"] = "Wind";
     t["方向"] = "Richtung";
     t["波纹波长"] = "Ripple-Wellenlänge";
+    t["波纹频率"] = "Ripple-Frequenz";
+    t["声浪系统"] = "Schallwellensystem";
+    t["声浪力度系数"] = "Schallwellen-Kraftkoeffizient";
+    t["声浪基础力度"] = "Schallwellen-Basiskraft";
+    t["声浪持续时间"] = "Schallwellendauer";
+    t["声浪波纹波长"] = "Schallwellen-Ripple-Wellenlänge";
+    t["声浪波纹频率"] = "Schallwellen-Ripple-Frequenz";
+    t["律动力度倍率"] = "Groove-Kraftmultiplikator";
+
+    t["重低音力度倍率"] = "Bass-Kraftmultiplikator";
+    t["全图气动倍率"] = "Vollbild-Luftantrieb-Multiplikator";
+    t["声浪开关"] = "Schallwellen-Schalter";
+    t["全图气动"] = "Vollbild-Luftantrieb";
+    t["恢复默认"] = "Auf Standard zurücksetzen";
+    t["力度系数"] = "Kraftkoeffizient";
+    t["持续时间"] = "Dauer";
+    t["波纹波长"] = "Ripple-Wellenlänge";
+    t["方向"] = "Richtung";
+    t["低音能量"] = "Bass-Energie";
+    t["声浪力度"] = "Schallwellenkraft";
+    t["综合强度"] = "Gesamtintensität";
+    t["律动"] = "Groove";
+    t["重低音"] = "Bass-Ausbruch";
+    t["声浪监控面板"] = "Schallwellen-Monitor-Panel";
+    t["声浪方向"] = "Schallwellen-Richtung";
+    t["力度方向"] = "Kraftrichtung";
+    t["气动方向"] = "Luftantriebsrichtung";
+    t["律动力度"] = "Groove-Kraft";
+
+    t["重低音力度"] = "Bass-Kraft";
     t["波纹频率"] = "Ripple-Frequenz";
     t["已加载插件"] = "Geladene Plugins";
     t["  无"] = "  Keine";
@@ -1754,6 +1890,9 @@ void I18n::initDefaults() {
     t["无曲线可复制"] = "Sin curva para copiar";
     t["剪贴板为空"] = "Portapapeles vacío";
     t["无曲线可剪切"] = "Sin curva para cortar";
+    t["保存到文件元数据"] = "Guardar en metadatos del archivo";
+    t["已保存到文件元数据"] = "Guardado en metadatos del archivo";
+    t["保存失败"] = "Error al guardar";
     t["已添加圆形"] = "Círculo añadido";
     t["已添加曲线"] = "Curva añadida";
     // Panel de parámetros físicos
@@ -1912,6 +2051,36 @@ void I18n::initDefaults() {
     t["方向"] = "Dirección";
     t["波纹波长"] = "Longitud de onda de onda";
     t["波纹频率"] = "Frecuencia de onda";
+    t["声浪系统"] = "Sistema de onda sonora";
+    t["声浪力度系数"] = "Coeficiente de fuerza sonora";
+    t["声浪基础力度"] = "Fuerza base de onda sonora";
+    t["声浪持续时间"] = "Duración de onda sonora";
+    t["声浪波纹波长"] = "Longitud de onda de ondulación sonora";
+    t["声浪波纹频率"] = "Frecuencia de ondulación sonora";
+    t["律动力度倍率"] = "Mult. fuerza de groove";
+
+    t["重低音力度倍率"] = "Mult. fuerza de bajos";
+    t["全图气动倍率"] = "Mult. impulso aéreo global";
+    t["声浪开关"] = "Interruptor de onda sonora";
+    t["全图气动"] = "Impulso aéreo global";
+    t["恢复默认"] = "Restablecer valores";
+    t["力度系数"] = "Coeficiente de fuerza";
+    t["持续时间"] = "Duración";
+    t["波纹波长"] = "Longitud de onda de ondulación";
+    t["方向"] = "Dirección";
+    t["低音能量"] = "Energía de bajos";
+    t["声浪力度"] = "Fuerza de onda sonora";
+    t["综合强度"] = "Intensidad general";
+    t["律动"] = "Groove";
+    t["重低音"] = "Explosión de bajos";
+    t["声浪监控面板"] = "Panel de monitoreo de onda sonora";
+    t["声浪方向"] = "Dirección de onda sonora";
+    t["力度方向"] = "Dirección de fuerza";
+    t["气动方向"] = "Dirección aérea";
+    t["律动力度"] = "Fuerza de groove";
+
+    t["重低音力度"] = "Fuerza de bajos";
+    t["波纹频率"] = "Frecuencia de ondulación";
     t["已加载插件"] = "Plugins cargados";
     t["  无"] = "  Ninguno";
     t["设置改变即时生效，Esc关闭"] = "Cambios al instante, Esc para cerrar";

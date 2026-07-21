@@ -55,8 +55,8 @@
 #include <vector>
 #include <algorithm>
 
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "stb_image_write.h"
+// NOTE: STB_IMAGE_WRITE_IMPLEMENTATION removed — image_save.cpp already provides it
+// test_runner.cpp uses its own saveBMP() and does not call stbi_* functions
 
 // ============================================================================
 // Globals & entry points
@@ -1113,4 +1113,12 @@ void runAutoTest(double curTime) {
     fflush(stderr);
     v.shouldExit = true;
     s_phase = 99;
+}
+
+// ============================================================================
+// runAutoTestPostRender — DX11渲染回读后调用 (blow分支接口兼容)
+// Particle测试是同步的(一次性执行所有检查), 不需要逐帧像素分析
+// ============================================================================
+void runAutoTestPostRender(double curTime) {
+    (void)curTime; // no-op: particle test suite runs synchronously
 }

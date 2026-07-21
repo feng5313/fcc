@@ -1,0 +1,994 @@
+// ============================================================================
+// airwave.cpp — 音乐实时音频驱动的声浪系统实现
+// 使用 mpv 插件自身解码音频, GPU compute shader 频域分析
+// ============================================================================
+#include "airwave.h"
+#include "fcc_plugin_api.h"
+#include "../log.h"
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#endif
+
+#include "mpv/client.h"
+
+#include <cmath>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#ifdef _WIN32
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "d3dcompiler.lib")
+#endif
+
+namespace airwave {
+
+// ============================================================================
+// HLSL Compute Shader: Goertzel 频率分析
+// ============================================================================
+static const char* s_analysisCS = R"HLSL(
+#define WINDOW_SIZE 4096
+
+struct AnalysisOutput {
+    float bassEnergy;
+    float midEnergy;
+    float trebleEnergy;
+    float totalEnergy;
+};
+
+StructuredBuffer<float> pcmBuffer : register(t0);
+RWStructuredBuffer<AnalysisOutput> result : register(u0);
+
+cbuffer AnalysisCB : register(b0) {
+    float sampleRate;
+    float frameCount;
+    float playPos;
+    float windowSize;
+};
+
+static const float freqs[32] = {
+    30, 40, 50, 60, 70, 80, 100, 120, 150, 180, 220, 250,
+    300, 400, 500, 700, 1000, 1500, 2000, 2500, 3000, 3500, 4000,
+    5000, 6000, 8000, 10000, 12000, 14000, 16000, 18000, 20000
+};
+
+groupshared float s_energy[32];
+
+[numthreads(32, 1, 1)]
+void main(uint3 gtid : SV_GroupThreadID) {
+    int startIdx = (int)playPos - WINDOW_SIZE / 2;
+    if (startIdx < 0) startIdx = 0;
+    int maxStart = (int)frameCount - WINDOW_SIZE;
+    if (startIdx > maxStart) startIdx = maxStart;
+    if (maxStart < 0) {
+        if (gtid.x == 0) {
+            result[0].bassEnergy = 0;
+            result[0].midEnergy = 0;
+            result[0].trebleEnergy = 0;
+            result[0].totalEnergy = 0;
+        }
+        return;
+    }
+
+    float freq = freqs[gtid.x];
+    float k = (int)(WINDOW_SIZE * freq / sampleRate);
+    float omega = 2.0 * 3.14159265358979 * k / WINDOW_SIZE;
+    float coeff = 2.0 * cos(omega);
+
+    float s1 = 0, s2 = 0;
+    [loop]
+    for (int i = 0; i < WINDOW_SIZE; i++) {
+        int idx = startIdx + i;
+        if (idx < 0 || idx >= (int)frameCount) break;
+        float sample = pcmBuffer[idx];
+        float w = 0.5 - 0.5 * cos(2.0 * 3.14159265358979 * (float)i / (float)(WINDOW_SIZE - 1));
+        sample *= w;
+        float s0 = sample + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    float energy = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    s_energy[gtid.x] = energy;
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (gtid.x == 0) {
+        float bass = 0, mid = 0, treble = 0;
+        [unroll]
+        for (int i = 0; i < 12; i++) bass += s_energy[i];
+        [unroll]
+        for (int i = 12; i < 23; i++) mid += s_energy[i];
+        [unroll]
+        for (int i = 23; i < 32; i++) treble += s_energy[i];
+
+        float norm = 1.0 / (WINDOW_SIZE * WINDOW_SIZE * 0.25);
+        bass *= norm;
+        mid *= norm;
+        treble *= norm;
+
+        result[0].bassEnergy = bass;
+        result[0].midEnergy = mid;
+        result[0].trebleEnergy = treble;
+        result[0].totalEnergy = bass + mid + treble;
+    }
+}
+)HLSL";
+
+// ============================================================================
+// AirWaveSystem 实现
+// ============================================================================
+AirWaveSystem::AirWaveSystem() {
+    memset(m_bassHistory, 0, sizeof(m_bassHistory));
+    memset(m_energyHistory, 0, sizeof(m_energyHistory));
+}
+
+AirWaveSystem::~AirWaveSystem() {
+    shutdown();
+}
+
+void AirWaveSystem::init(void* dx11Device, void* dx11Context) {
+#ifdef _WIN32
+    m_device = (ID3D11Device*)dx11Device;
+    m_context = (ID3D11DeviceContext*)dx11Context;
+    if (m_device && m_context) {
+        initGPU();
+    }
+#endif
+}
+
+void AirWaveSystem::setHostApi(const void* hostApi) {
+    m_hostApi = hostApi;
+}
+
+// ============================================================================
+// 音频解码 — 使用 mpv 实例 (ao=pcm) 后台异步分段解码
+// 单一持久 mpv 实例完成全部分段解码, 避免反复 create/destroy 的开销
+// ============================================================================
+
+// 读取 raw float32 PCM 文件
+static bool readPCMFile(const char* path, std::vector<float>& outPCM) {
+    HANDLE hFile = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ,
+                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) return false;
+
+    LARGE_INTEGER fileSize;
+    GetFileSizeEx(hFile, &fileSize);
+    size_t totalBytes = (size_t)fileSize.QuadPart;
+    size_t totalSamples = totalBytes / sizeof(float);
+
+    if (totalSamples == 0) {
+        CloseHandle(hFile);
+        return false;
+    }
+
+    outPCM.resize(totalSamples);
+    DWORD bytesRead = 0;
+    bool ok = ReadFile(hFile, outPCM.data(), (DWORD)totalBytes, &bytesRead, NULL) &&
+              bytesRead == totalBytes;
+    CloseHandle(hFile);
+    if (!ok) outPCM.clear();
+    return ok;
+}
+
+void AirWaveSystem::decodeThreadFunc(const std::string path) {
+    m_decoding = true;
+    pluginLog("[声浪] 开始分段解码: %s\n", path.c_str());
+
+    constexpr double SEGMENT_SEC = 10.0;
+    constexpr int SAMPLE_RATE = 44100;
+
+    char tempDir[MAX_PATH];
+    GetTempPathA(MAX_PATH, tempDir);
+    std::string pcmFile = std::string(tempDir) + "fcc_airwave_pcm.raw";
+
+    // ---- 单一 mpv 实例用于全部分段 ----
+    mpv_handle* decMpv = mpv_create();
+    if (!decMpv) {
+        pluginLog("[声浪] mpv_create 失败\n");
+        m_decoding = false;
+        return;
+    }
+
+    mpv_set_option_string(decMpv, "vo", "null");
+    mpv_set_option_string(decMpv, "ao", "pcm");
+    mpv_set_option_string(decMpv, "ao-pcm-file", pcmFile.c_str());
+    mpv_set_option_string(decMpv, "ao-pcm-waveheader", "no");
+    mpv_set_option_string(decMpv, "audio-channels", "mono");
+    mpv_set_option_string(decMpv, "audio-format", "float");
+    mpv_set_option_string(decMpv, "audio-samplerate", "44100");
+    mpv_set_option_string(decMpv, "terminal", "no");
+    mpv_set_option_string(decMpv, "config", "no");
+    mpv_set_option_string(decMpv, "load-scripts", "no");
+    mpv_set_option_string(decMpv, "gapless-audio", "no");
+    mpv_set_option_string(decMpv, "keep-open", "no");
+    mpv_set_option_string(decMpv, "loop-file", "no");
+    mpv_set_option_string(decMpv, "audio-buffer", "0.2");
+    mpv_set_option_string(decMpv, "cache", "no");
+
+    if (mpv_initialize(decMpv) < 0) {
+        pluginLog("[声浪] mpv_initialize 失败\n");
+        mpv_destroy(decMpv);
+        m_decoding = false;
+        return;
+    }
+
+    // ---- Phase 1: 加载首段 (0-10s), 同时获取时长 ----
+    DeleteFileA(pcmFile.c_str());
+
+    char startStr0[64], endStr0[64];
+    snprintf(startStr0, sizeof(startStr0), "%.3f", 0.0);
+    snprintf(endStr0, sizeof(endStr0), "%.3f", SEGMENT_SEC);
+    mpv_set_property_string(decMpv, "start", startStr0);
+    mpv_set_property_string(decMpv, "end", endStr0);
+
+    const char* loadCmd[] = {"loadfile", path.c_str(), NULL};
+    if (mpv_command(decMpv, loadCmd) < 0) {
+        pluginLog("[声浪] loadfile 失败\n");
+        mpv_set_property_string(decMpv, "start", "0");
+        mpv_set_property_string(decMpv, "end", "0");
+        mpv_terminate_destroy(decMpv);
+        m_decoding = false;
+        return;
+    }
+
+    // 等待 FILE_LOADED (获取 duration) → 继续 END_FILE (PCM 写入完成)
+    double duration = -1.0;
+    bool decodeError = false;
+    while (!m_decodeCancel.load()) {
+        mpv_event* event = mpv_wait_event(decMpv, 0.5);
+        if (event->event_id == MPV_EVENT_FILE_LOADED) {
+            mpv_get_property(decMpv, "duration", MPV_FORMAT_DOUBLE, &duration);
+        } else if (event->event_id == MPV_EVENT_END_FILE) {
+            auto* ef = (mpv_event_end_file*)event->data;
+            if (ef->reason == MPV_END_FILE_REASON_ERROR) {
+                decodeError = true;
+                pluginLog("[声浪] 首段解码错误: %s\n", mpv_error_string(ef->error));
+            }
+            break;
+        } else if (event->event_id == MPV_EVENT_SHUTDOWN) {
+            break;
+        }
+    }
+
+    if (m_decodeCancel.load()) {
+        mpv_set_property_string(decMpv, "start", "0");
+        mpv_set_property_string(decMpv, "end", "0");
+        mpv_terminate_destroy(decMpv);
+        pluginLog("[声浪] 解码被取消\n");
+        m_decoding = false;
+        return;
+    }
+
+    if (duration <= 0 || decodeError) {
+        pluginLog("[声浪] 无法获取时长或解码失败 (dur=%.1f err=%d)\n", duration, (int)decodeError);
+        mpv_set_property_string(decMpv, "start", "0");
+        mpv_set_property_string(decMpv, "end", "0");
+        mpv_terminate_destroy(decMpv);
+        m_decoding = false;
+        return;
+    }
+
+    int64_t totalSamples = (int64_t)(duration * SAMPLE_RATE * 1.01);
+    int totalSegments = (int)std::ceil(duration / SEGMENT_SEC);
+
+    pluginLog("[声浪] 时长 %.1f秒, %d段, 总采样 %lld\n",
+              duration, totalSegments, (long long)totalSamples);
+
+    // 通知主线程预分配 GPU 缓冲 (不等待, 段会在 GPU 就绪后上传)
+    m_gpuAllocSamples = totalSamples;
+    m_gpuAllocPending = true;
+
+    // 读取首段 PCM 并推入队列
+    std::vector<float> seg0PCM;
+    if (readPCMFile(pcmFile.c_str(), seg0PCM) && !seg0PCM.empty()) {
+        SegmentData sdata;
+        sdata.pcm = std::move(seg0PCM);
+        sdata.offsetSamples = 0;
+        {
+            std::lock_guard<std::mutex> lock(m_segmentMutex);
+            m_pendingSegments.push_back(std::move(sdata));
+        }
+        m_pcmReady = true;
+        pluginLog("[声浪] 首段就绪 (0-10s), 开始声浪分析\n");
+    } else {
+        pluginLog("[声浪] 首段 PCM 为空\n");
+    }
+
+    // ---- Phase 2: 解码剩余分段 (复用同一 mpv 实例) ----
+    for (int seg = 1; seg < totalSegments; seg++) {
+        if (m_decodeCancel.load()) {
+            pluginLog("[声浪] 解码在第%d段被取消\n", seg);
+            break;
+        }
+
+        double segStart = seg * SEGMENT_SEC;
+        double segEnd = std::min(segStart + SEGMENT_SEC, duration);
+
+        DeleteFileA(pcmFile.c_str());
+
+        char startStr[64], endStr[64];
+        snprintf(startStr, sizeof(startStr), "%.3f", segStart);
+        snprintf(endStr, sizeof(endStr), "%.3f", segEnd);
+        mpv_set_property_string(decMpv, "start", startStr);
+        mpv_set_property_string(decMpv, "end", endStr);
+
+        const char* cmd[] = {"loadfile", path.c_str(), NULL};
+        if (mpv_command(decMpv, cmd) < 0) {
+            pluginLog("[声浪] 第%d段 loadfile 失败\n", seg);
+            continue;
+        }
+
+        bool segError = false;
+        while (!m_decodeCancel.load()) {
+            mpv_event* event = mpv_wait_event(decMpv, 0.5);
+            if (event->event_id == MPV_EVENT_END_FILE) {
+                auto* ef = (mpv_event_end_file*)event->data;
+                if (ef->reason == MPV_END_FILE_REASON_ERROR) segError = true;
+                break;
+            }
+            if (event->event_id == MPV_EVENT_SHUTDOWN) break;
+        }
+
+        if (m_decodeCancel.load()) break;
+        if (segError) {
+            pluginLog("[声浪] 第%d段解码失败, 跳过\n", seg);
+            continue;
+        }
+
+        std::vector<float> segPCM;
+        if (readPCMFile(pcmFile.c_str(), segPCM) && !segPCM.empty()) {
+            int64_t offsetSamples = (int64_t)(segStart * SAMPLE_RATE);
+            size_t segSampleCount = segPCM.size();
+            SegmentData sdata;
+            sdata.pcm = std::move(segPCM);
+            sdata.offsetSamples = offsetSamples;
+            {
+                std::lock_guard<std::mutex> lock(m_segmentMutex);
+                m_pendingSegments.push_back(std::move(sdata));
+            }
+            pluginLog("[声浪] 第%d/%d段 (%.0f-%.0fs) %lld samples @ %lld\n",
+                      seg + 1, totalSegments, segStart, segEnd,
+                      (long long)segSampleCount, (long long)offsetSamples);
+        }
+    }
+
+    // 清理 mpv
+    mpv_set_property_string(decMpv, "start", "0");
+    mpv_set_property_string(decMpv, "end", "0");
+    mpv_terminate_destroy(decMpv);
+    DeleteFileA(pcmFile.c_str());
+
+    m_decoding = false;
+    if (!m_decodeCancel.load()) {
+        pluginLog("[声浪] 全部分段解码完成\n");
+    }
+}
+
+
+void AirWaveSystem::loadMusic(const std::string& path) {
+    if (path == m_currentPath && m_pcmReady) return;
+
+    // 取消之前的解码
+    m_decodeCancel.store(true);
+    if (m_decodeThread.joinable()) m_decodeThread.join();
+    m_decodeCancel.store(false);
+
+    m_currentPath = path;
+    m_pcmReady = false;
+    m_gpuAllocPending = false;
+    m_gpuAllocSamples = 0;
+    m_gpuUploadedSamples = 0;
+    m_pcmFrameCount = 0;
+
+    // 清除待上传分段
+    {
+        std::lock_guard<std::mutex> lock(m_segmentMutex);
+        m_pendingSegments.clear();
+    }
+
+    // 清除分析结果和历史
+    m_analysis = AnalysisResult{};
+    memset(m_bassHistory, 0, sizeof(m_bassHistory));
+    memset(m_energyHistory, 0, sizeof(m_energyHistory));
+    memset(m_bassHist, 0, sizeof(m_bassHist));
+    memset(m_forceHist, 0, sizeof(m_forceHist));
+    memset(m_intensityHist, 0, sizeof(m_intensityHist));
+    m_histOffset = 0;
+    m_histAccumulator = 0;
+    m_historyIdx = 0;
+    m_bassAvg = 0;
+    m_energyAvg = 0;
+    m_bassPrev = 0;
+    m_totalPrev = 0;
+    m_beatCooldown = 0;
+    m_bassBurstCooldown = 0;
+    m_currentEvent = EventType::Idle;
+    m_currentMult = m_idleMult;
+    m_dirTimer = 0;
+    m_aeroDirTimer = 0;
+    m_beatAccumulator = 0;
+
+    // 释放旧 GPU PCM 缓冲
+    if (m_pcmSRV) { m_pcmSRV->Release(); m_pcmSRV = nullptr; }
+    if (m_pcmBuffer) { m_pcmBuffer->Release(); m_pcmBuffer = nullptr; }
+
+    m_forceDecayX = 0;
+    m_forceDecayY = 0;
+    m_forceTargetX = 0;
+    m_forceTargetY = 0;
+    m_clothForceDecayX = 0;
+    m_clothForceDecayY = 0;
+    m_clothForceTargetX = 0;
+    m_clothForceTargetY = 0;
+    m_readbackHasData = false; // Reset async readback state
+
+    // 启动后台分段解码线程
+    m_decodeThread = std::thread(&AirWaveSystem::decodeThreadFunc, this, path);
+}
+
+// ============================================================================
+// GPU 资源管理
+// ============================================================================
+struct AnalysisCB {
+    float sampleRate;
+    float frameCount;
+    float playPos;
+    float windowSize;
+};
+
+bool AirWaveSystem::initGPU() {
+#ifdef _WIN32
+    if (!m_device) return false;
+
+    HRESULT hr;
+    ID3DBlob* shaderCode = nullptr;
+    ID3DBlob* errorMsg = nullptr;
+    hr = D3DCompile(s_analysisCS, strlen(s_analysisCS), "airwave_cs", nullptr, nullptr,
+                    "main", "cs_5_0", 0, 0, &shaderCode, &errorMsg);
+    if (FAILED(hr)) {
+        if (errorMsg) {
+            pluginLog("[声浪] Shader编译失败: %s\n", (char*)errorMsg->GetBufferPointer());
+            errorMsg->Release();
+        }
+        return false;
+    }
+
+    hr = m_device->CreateComputeShader(shaderCode->GetBufferPointer(),
+                                        shaderCode->GetBufferSize(),
+                                        nullptr, &m_analysisShader);
+    shaderCode->Release();
+    if (FAILED(hr)) {
+        pluginLog("[声浪] 创建ComputeShader失败: 0x%08X\n", hr);
+        return false;
+    }
+
+    // Constant Buffer
+    D3D11_BUFFER_DESC cbd = {};
+    cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.ByteWidth = sizeof(AnalysisCB);
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    hr = m_device->CreateBuffer(&cbd, nullptr, &m_constBuffer);
+    if (FAILED(hr)) return false;
+
+    // Result buffer (UAV)
+    D3D11_BUFFER_DESC rbd = {};
+    rbd.Usage = D3D11_USAGE_DEFAULT;
+    rbd.ByteWidth = sizeof(float) * 4;
+    rbd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    rbd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    rbd.StructureByteStride = sizeof(float) * 4;
+    hr = m_device->CreateBuffer(&rbd, nullptr, &m_resultBuffer);
+    if (FAILED(hr)) return false;
+
+    D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
+    uavDesc.Format = DXGI_FORMAT_UNKNOWN;
+    uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    uavDesc.Buffer.FirstElement = 0;
+    uavDesc.Buffer.NumElements = 1;
+    hr = m_device->CreateUnorderedAccessView(m_resultBuffer, &uavDesc, &m_resultUAV);
+    if (FAILED(hr)) return false;
+
+    // Double-buffered staging (async readback: frame N copies, frame N+1 maps)
+    // This eliminates GPU-CPU synchronization stall that caused 10+ second hangs
+    D3D11_BUFFER_DESC sbd = {};
+    sbd.Usage = D3D11_USAGE_STAGING;
+    sbd.ByteWidth = sizeof(float) * 4;
+    sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sbd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    sbd.StructureByteStride = sizeof(float) * 4;
+    hr = m_device->CreateBuffer(&sbd, nullptr, &m_readbackBuf[0]);
+    if (FAILED(hr)) return false;
+    hr = m_device->CreateBuffer(&sbd, nullptr, &m_readbackBuf[1]);
+    if (FAILED(hr)) return false;
+
+    m_gpuReady = true;
+    pluginLog("[声浪] GPU 资源初始化成功\n");
+    return true;
+#else
+    return false;
+#endif
+}
+
+void AirWaveSystem::releaseGPU() {
+#ifdef _WIN32
+    #define SAFE_RELEASE(x) if(x) { (x)->Release(); x = nullptr; }
+    SAFE_RELEASE(m_analysisShader);
+    SAFE_RELEASE(m_constBuffer);
+    SAFE_RELEASE(m_pcmBuffer);
+    SAFE_RELEASE(m_pcmSRV);
+    SAFE_RELEASE(m_resultBuffer);
+    SAFE_RELEASE(m_resultUAV);
+    SAFE_RELEASE(m_readbackBuf[0]);
+    SAFE_RELEASE(m_readbackBuf[1]);
+    #undef SAFE_RELEASE
+#endif
+}
+
+void AirWaveSystem::allocatePCMGPUBuffer(int64_t totalSamples) {
+#ifdef _WIN32
+    if (!m_device || totalSamples <= 0) return;
+
+    // 释放旧缓冲
+    if (m_pcmSRV) { m_pcmSRV->Release(); m_pcmSRV = nullptr; }
+    if (m_pcmBuffer) { m_pcmBuffer->Release(); m_pcmBuffer = nullptr; }
+
+    D3D11_BUFFER_DESC bd = {};
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.ByteWidth = (UINT)(totalSamples * sizeof(float));
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = sizeof(float);
+
+    HRESULT hr = m_device->CreateBuffer(&bd, nullptr, &m_pcmBuffer);
+    if (FAILED(hr)) {
+        pluginLog("[声浪] GPU预分配缓冲失败: 0x%08X (%lld samples)\n", hr, (long long)totalSamples);
+        return;
+    }
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+    srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+    srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    srvDesc.Buffer.FirstElement = 0;
+    srvDesc.Buffer.NumElements = (UINT)totalSamples;
+    hr = m_device->CreateShaderResourceView(m_pcmBuffer, &srvDesc, &m_pcmSRV);
+    if (FAILED(hr)) {
+        pluginLog("[声浪] 创建PCM SRV失败\n");
+        return;
+    }
+
+    m_pcmFrameCount = totalSamples;
+    m_gpuUploadedSamples = 0;
+    pluginLog("[声浪] GPU预分配缓冲: %lld samples (%.1fMB)\n",
+              (long long)totalSamples, totalSamples * 4.0 / (1024 * 1024));
+#endif
+}
+
+void AirWaveSystem::uploadSegmentToGPU(const float* pcm, int64_t sampleCount, int64_t offset) {
+#ifdef _WIN32
+    if (!m_context || !m_pcmBuffer || !pcm || sampleCount <= 0) return;
+
+    D3D11_BOX box;
+    box.left = (UINT)(offset * sizeof(float));
+    box.right = (UINT)((offset + sampleCount) * sizeof(float));
+    box.top = 0;
+    box.bottom = 1;
+    box.front = 0;
+    box.back = 1;
+
+    m_context->UpdateSubresource(m_pcmBuffer, 0, &box, pcm, 0, 0);
+
+    m_gpuUploadedSamples = std::max(m_gpuUploadedSamples, offset + sampleCount);
+#endif
+}
+
+void AirWaveSystem::checkGPUAllocation() {
+    if (!m_gpuAllocPending || !m_gpuReady) return;
+
+    allocatePCMGPUBuffer(m_gpuAllocSamples);
+    m_gpuAllocPending = false;
+    m_gpuAllocSamples = 0;
+}
+
+void AirWaveSystem::processPendingSegments() {
+    if (!m_gpuReady || !m_pcmBuffer) return;
+
+    std::vector<SegmentData> segments;
+    {
+        std::lock_guard<std::mutex> lock(m_segmentMutex);
+        if (m_pendingSegments.empty()) return;
+        segments.swap(m_pendingSegments);
+    }
+
+    for (auto& seg : segments) {
+        uploadSegmentToGPU(seg.pcm.data(), (int64_t)seg.pcm.size(), seg.offsetSamples);
+        pluginLog("[声浪] 段上传GPU: %lld samples @ offset %lld (总已上传 %lld/%lld)\n",
+                  (long long)seg.pcm.size(), (long long)seg.offsetSamples,
+                  (long long)m_gpuUploadedSamples, (long long)m_pcmFrameCount);
+    }
+}
+
+void AirWaveSystem::runAnalysisShader(double playbackPos) {
+#ifdef _WIN32
+    if (!m_gpuReady || !m_context || !m_pcmSRV) return;
+    if (m_gpuUploadedSamples <= 0) return;  // 还没有任何数据上传
+
+    float samplePos = (float)(playbackPos * m_sampleRate);
+    samplePos = std::clamp(samplePos, 0.0f, (float)(m_gpuUploadedSamples - 1));
+
+    // 分析使用的 frameCount = 当前已上传的采样数 (而非总缓冲大小)
+    // 这样避免 shader 读取尚未上传的未初始化区域
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(m_context->Map(m_constBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        AnalysisCB* cb = (AnalysisCB*)mapped.pData;
+        cb->sampleRate = (float)m_sampleRate;
+        cb->frameCount = (float)m_gpuUploadedSamples;
+        cb->playPos = samplePos;
+        cb->windowSize = 4096.0f;
+        m_context->Unmap(m_constBuffer, 0);
+    }
+
+    ID3D11ShaderResourceView* srvs[] = { m_pcmSRV };
+    m_context->CSSetShaderResources(0, 1, srvs);
+    ID3D11UnorderedAccessView* uavs[] = { m_resultUAV };
+    m_context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+    m_context->CSSetConstantBuffers(0, 1, &m_constBuffer);
+
+    m_context->CSSetShader(m_analysisShader, nullptr, 0);
+    m_context->Dispatch(1, 1, 1);
+
+    // 清理绑定
+    ID3D11ShaderResourceView* nullSRVs[] = { nullptr };
+    m_context->CSSetShaderResources(0, 1, nullSRVs);
+    ID3D11UnorderedAccessView* nullUAVs[] = { nullptr };
+    m_context->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
+    ID3D11Buffer* nullCBs[] = { nullptr };
+    m_context->CSSetConstantBuffers(0, 1, nullCBs);
+    m_context->CSSetShader(nullptr, nullptr, 0);
+
+    // Async double-buffered readback:
+    //   Frame N:   copy result → staging[currentSlot]
+    //              read staging[currentSlot ^ 1]  (written by frame N-1)
+    //              flip slot
+    //   Frame N+1: copy result → staging[otherSlot]
+    //              read staging[otherSlot ^ 1] = staging[currentSlot] (from frame N)
+    //
+    // DO_NOT_WAIT is critical: when GPU pipeline is saturated (many CS
+    // dispatches + draw calls), Map(D3D11_MAP_READ) would block CPU
+    // until GPU queue drains → death spiral (10+ second freeze).
+    // DO_NOT_WAIT returns immediately; if GPU hasn't finished, we skip
+    // this frame's analysis and keep the previous results.
+
+    // Issue async copy for THIS frame's result to current slot (non-blocking)
+    m_context->CopyResource(m_readbackBuf[m_readbackSlot], m_resultBuffer);
+
+    // Read PREVIOUS frame's result from the OTHER slot (if GPU has finished)
+    int readSlot = m_readbackSlot ^ 1;
+    if (m_readbackHasData) {
+        D3D11_MAPPED_SUBRESOURCE mappedResult = {};
+        HRESULT hr = m_context->Map(m_readbackBuf[readSlot], 0,
+                                     D3D11_MAP_READ,
+                                     D3D11_MAP_FLAG_DO_NOT_WAIT,
+                                     &mappedResult);
+        if (SUCCEEDED(hr)) {
+            float* data = (float*)mappedResult.pData;
+            m_analysis.bassEnergy = data[0];
+            m_analysis.midEnergy = data[1];
+            m_analysis.trebleEnergy = data[2];
+            m_analysis.totalEnergy = data[3];
+            m_context->Unmap(m_readbackBuf[readSlot], 0);
+        }
+        // If hr == DXGI_ERROR_WAS_STILL_DRAWING: GPU hasn't finished the copy.
+        // Keep previous frame's analysis results — no stall, no death spiral.
+    }
+    m_readbackHasData = true;
+
+    // Flip slot for next frame (AFTER copy+read, so read always targets
+    // the slot written in the PREVIOUS frame, not the one just written to)
+    m_readbackSlot ^= 1;
+#endif
+}
+
+// ============================================================================
+// 分析逻辑: 律动检测 + 力度计算
+// ============================================================================
+void AirWaveSystem::computeIntensity(float dt) {
+    // 固定时间间隔采样能量历史 (与面板曲线一样, fps解耦)
+    // 这样HISTORY_SIZE=256在任何fps下都覆盖相同的时间窗口(~4.3秒 @60采样/秒)
+    m_beatAccumulator += dt;
+    constexpr float BEAT_SAMPLE_INTERVAL = 1.0f / 60.0f;
+    while (m_beatAccumulator >= BEAT_SAMPLE_INTERVAL) {
+        m_beatAccumulator -= BEAT_SAMPLE_INTERVAL;
+        m_historyIdx = (m_historyIdx + 1) % HISTORY_SIZE;
+        m_bassHistory[m_historyIdx] = m_analysis.bassEnergy;
+        m_energyHistory[m_historyIdx] = m_analysis.totalEnergy;
+    }
+
+    // 历史均值 (bass + total energy)
+    float bassSum = 0, energySum = 0;
+    for (int i = 0; i < HISTORY_SIZE; i++) {
+        bassSum += m_bassHistory[i];
+        energySum += m_energyHistory[i];
+    }
+    m_bassAvg = bassSum / HISTORY_SIZE;
+    m_energyAvg = energySum / HISTORY_SIZE;
+
+    // 能量变化率
+    m_analysis.bassDerivative = m_analysis.bassEnergy - m_bassPrev;
+    m_bassPrev = m_analysis.bassEnergy;
+    m_analysis.totalDerivative = m_analysis.totalEnergy - m_totalPrev;
+    m_totalPrev = m_analysis.totalEnergy;
+
+    float bassRatio = (m_bassAvg > 1e-10f) ?
+                      (m_analysis.bassEnergy / (m_bassAvg + 1e-10f)) : 0;
+    float totalRatio = (m_energyAvg > 1e-10f) ?
+                       (m_analysis.totalEnergy / (m_energyAvg + 1e-10f)) : 0;
+
+    // ---- 连续强度 (全频驱动) ----
+    // intensity 由全频能量比值映射, 范围0~1
+    m_analysis.intensity = std::clamp(totalRatio / 3.0f, 0.0f, 1.0f);
+
+    // 冷却
+    m_beatCooldown = std::max(m_beatCooldown - dt, 0.0f);
+    m_bassBurstCooldown = std::max(m_bassBurstCooldown - dt, 0.0f);
+
+    // 律动检测 — 独立, 基于全频能量
+    m_analysis.beatFlag = 0;
+    m_analysis.bassBurstFlag = 0;
+
+    if (totalRatio > 1.44f && m_analysis.totalDerivative > 0 && m_beatCooldown <= 0) {
+        m_analysis.beatFlag = 1;
+        m_beatCooldown = 0.15f;
+    }
+
+    // 重低音爆发 — 独立检测, 基于bass频段 (与律动独立, 可同时触发)
+    // bassRatio = bassEnergy / bassAvg, 阈值2.5倍即可
+    if (bassRatio > 2.5f && m_analysis.bassDerivative > 0 && m_bassBurstCooldown <= 0) {
+        m_analysis.bassBurstFlag = 1;
+        m_bassBurstCooldown = 0.4f;
+    }
+
+    // ---- 力度倍率叠加 (不互斥) ----
+    // 基础事件倍率: 1.0 + 律动 + 重低音 (加法叠加)
+    // idleMult: 总体力度系数(乘法), 控制声浪对全图布料的整体强度
+    //   idleMult=0 → 零力度(布料冻结); idleMult=1 → 标准; idleMult=2 → 双倍
+    float eventBoost = 1.0f;
+    if (m_analysis.beatFlag) eventBoost += m_beatMult;
+    if (m_analysis.bassBurstFlag) eventBoost += m_bassMult;
+
+    // 事件类型记录 (仅用于面板UI指示器显示)
+    if (m_analysis.bassBurstFlag)
+        m_currentEvent = EventType::BassBurst;
+    else if (m_analysis.beatFlag)
+        m_currentEvent = EventType::Beat;
+    else
+        m_currentEvent = EventType::Idle;
+
+    // 连续力度 = baseWindForce * intensity(全频) * eventBoost * volume * idleMult
+    // intensity保证连续性(0~1), eventBoost提供事件放大, idleMult控制整体强度
+    m_currentMult = eventBoost;
+}
+
+void AirWaveSystem::applyForces(float dt) {
+    if (!m_hostApi) return;
+
+    auto* host = (const FccHostApi*)m_hostApi;
+    if (!host->physics_set_direct_wind) return;
+
+    // ================================================================
+    // 完全分离的双通道力度模型
+    //   通道1 (曲线柔体): totalForce(含事件倍率) × 力度方向 → direct_wind
+    //     GPU shader中仅曲线粒子(isCurveParticle)受此力影响
+    //   通道2 (全图布料): totalForce × 气动方向 → cloth_wind
+    //     GPU shader中仅布料粒子(!isCurveParticle)受此力影响
+    // ================================================================
+    float totalForce = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
+
+    // ---- 力度方向 (曲线柔体通道) ----
+    // 12=上, 3=右, 6=下, 9=左; 0=随机
+    m_dirTimer -= dt;
+    if (m_dirTimer <= 0) {
+        m_dirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.3f;
+        if (m_direction < 0.5f) {
+            float angle = (float)(rand() % 360) / 360.0f * 2.0f * 3.14159265f;
+            m_dirX = sinf(angle);
+            m_dirY = cosf(angle);
+        } else {
+            float angle = (m_direction / 12.0f) * 2.0f * 3.14159265f;
+            angle += ((float)(rand() % 100) / 100.0f - 0.5f) * 0.52f;
+            m_dirX = sinf(angle);
+            m_dirY = -cosf(angle);
+        }
+    }
+
+    // ---- 气动方向 (全图布料通道) ----
+    m_aeroDirTimer -= dt;
+    if (m_aeroDirTimer <= 0) {
+        m_aeroDirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.3f;
+        if (m_aeroDirection < 0.5f) {
+            float angle = (float)(rand() % 360) / 360.0f * 2.0f * 3.14159265f;
+            m_aeroDirX = sinf(angle);
+            m_aeroDirY = cosf(angle);
+        } else {
+            float angle = (m_aeroDirection / 12.0f) * 2.0f * 3.14159265f;
+            angle += ((float)(rand() % 100) / 100.0f - 0.5f) * 0.52f;
+            m_aeroDirX = sinf(angle);
+            m_aeroDirY = -cosf(angle);
+        }
+    }
+
+    // ---- 通道1: 曲线柔体力 (力度方向) ----
+    m_forceTargetX = m_dirX * totalForce;
+    m_forceTargetY = m_dirY * totalForce;
+
+    float decayRate = 1.0f / m_duration;
+    float attackRate = 20.0f;
+    float rateX = (std::abs(m_forceTargetX) > std::abs(m_forceDecayX)) ? attackRate : decayRate;
+    float rateY = (std::abs(m_forceTargetY) > std::abs(m_forceDecayY)) ? attackRate : decayRate;
+    float alphaX = 1.0f - expf(-rateX * dt);
+    float alphaY = 1.0f - expf(-rateY * dt);
+    m_forceDecayX += (m_forceTargetX - m_forceDecayX) * alphaX;
+    m_forceDecayY += (m_forceTargetY - m_forceDecayY) * alphaY;
+
+    float finalMag = std::sqrt(m_forceDecayX * m_forceDecayX + m_forceDecayY * m_forceDecayY);
+    if (m_enabled && finalMag > 1e-7f) {
+        host->physics_set_direct_wind(true, m_forceDecayX, m_forceDecayY,
+                                      m_wavelength, m_frequency);
+    } else {
+        host->physics_set_direct_wind(false, 0, 0, 0, 0);
+    }
+
+    // ---- 通道2: 全图布料力 (气动方向) ----
+    // 布料力 = baseForce × intensity × eventMult × volume (包含事件倍率, 与曲线通道一致)
+    // GPU shader中布料粒子额外乘以clothBoost(airwaveClothBoost×idleMult)放大
+    float clothForce = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
+    m_clothForceTargetX = m_aeroDirX * clothForce;
+    m_clothForceTargetY = m_aeroDirY * clothForce;
+
+    float crateX = (std::abs(m_clothForceTargetX) > std::abs(m_clothForceDecayX)) ? attackRate : decayRate;
+    float crateY = (std::abs(m_clothForceTargetY) > std::abs(m_clothForceDecayY)) ? attackRate : decayRate;
+    float calphaX = 1.0f - expf(-crateX * dt);
+    float calphaY = 1.0f - expf(-crateY * dt);
+    m_clothForceDecayX += (m_clothForceTargetX - m_clothForceDecayX) * calphaX;
+    m_clothForceDecayY += (m_clothForceTargetY - m_clothForceDecayY) * calphaY;
+
+    float clothMag = std::sqrt(m_clothForceDecayX * m_clothForceDecayX +
+                               m_clothForceDecayY * m_clothForceDecayY);
+    if (host->physics_set_cloth_wind) {
+        if (m_enabled && clothMag > 1e-7f) {
+            host->physics_set_cloth_wind(true, m_clothForceDecayX, m_clothForceDecayY);
+        } else {
+            host->physics_set_cloth_wind(false, 0, 0);
+        }
+    }
+}
+
+void AirWaveSystem::update(double playbackPos, float dt) {
+    auto* host = (const FccHostApi*)m_hostApi;
+
+    if (!m_enabled) {
+        if (host) {
+            if (host->physics_set_direct_wind)
+                host->physics_set_direct_wind(false, 0, 0, 0, 0);
+            if (host->physics_set_cloth_wind)
+                host->physics_set_cloth_wind(false, 0, 0);
+            // 恢复布料override
+            if (m_clothOverrideActive && host->physics_set_cloth_override) {
+                host->physics_set_cloth_override(false);
+                m_clothOverrideActive = false;
+            }
+            // 恢复force disable
+            if (host->physics_set_cloth_force_disable)
+                host->physics_set_cloth_force_disable(false);
+        }
+        return;
+    }
+
+    // idleMult>0: 强制启用全图布料(无线框时背景扰动需要)
+    // idleMult=0: 强制禁用全图布料(有线框时冻结外层布料粒子)
+    bool needOverride = (m_idleMult > 0.0f);
+    if (needOverride != m_clothOverrideActive) {
+        if (host && host->physics_set_cloth_override) {
+            host->physics_set_cloth_override(needOverride);
+            m_clothOverrideActive = needOverride;
+        }
+    }
+    // force disable: idleMult<=0时冻结全图布料粒子
+    if (host && host->physics_set_cloth_force_disable)
+        host->physics_set_cloth_force_disable(m_idleMult <= 0.0f);
+
+    // 主线程: GPU 预分配 + 增量上传已解码的分段
+    // 必须在 m_pcmReady 检查之前执行, 否则死锁:
+    //   解码线程等 GPU 预分配完成 → 但 update 因 m_pcmReady=false 直接 return
+    checkGPUAllocation();
+    processPendingSegments();
+
+    // 至少有首段PCM就绪才能分析
+    if (!m_pcmReady) return;
+
+    // dt<=0 表示暂停或无时间推进: 仅维护cloth override, 不分析不施力
+    if (dt <= 0.0f) {
+        if (host) {
+            if (host->physics_set_direct_wind)
+                host->physics_set_direct_wind(false, 0, 0, 0, 0);
+            if (host->physics_set_cloth_wind)
+                host->physics_set_cloth_wind(false, 0, 0);
+        }
+        return;
+    }
+
+    if (m_gpuReady && m_gpuUploadedSamples > 0) {
+        runAnalysisShader(playbackPos);
+    }
+
+    computeIntensity(dt);
+    applyForces(dt);
+
+    // 记录历史数据 (环形缓冲区) — 固定时间间隔采样, 与fps无关
+    // 每1/60秒采样一次, 这样256点始终覆盖约4.3秒
+    m_histAccumulator += dt;
+    constexpr float HIST_SAMPLE_INTERVAL = 1.0f / 60.0f;
+    while (m_histAccumulator >= HIST_SAMPLE_INTERVAL) {
+        m_histAccumulator -= HIST_SAMPLE_INTERVAL;
+        m_bassHist[m_histOffset] = m_analysis.bassEnergy;
+        m_forceHist[m_histOffset] = getCurrentForceMag();
+        m_intensityHist[m_histOffset] = m_analysis.intensity;
+        m_histOffset = (m_histOffset + 1) % HISTORY_LEN;
+    }
+}
+
+void AirWaveSystem::shutdown() {
+    m_decodeCancel.store(true);
+    if (m_decodeThread.joinable()) m_decodeThread.join();
+    m_decodeCancel.store(false);
+
+    // 恢复布料override
+    restoreClothOverride();
+
+    releaseGPU();
+    {
+        std::lock_guard<std::mutex> lock(m_segmentMutex);
+        m_pendingSegments.clear();
+    }
+    m_pcmReady = false;
+}
+
+void AirWaveSystem::restoreClothOverride() {
+    auto* host = (const FccHostApi*)m_hostApi;
+    if (m_clothOverrideActive && host && host->physics_set_cloth_override) {
+        host->physics_set_cloth_override(false);
+        m_clothOverrideActive = false;
+    }
+    // 同时恢复force disable
+    if (host && host->physics_set_cloth_force_disable)
+        host->physics_set_cloth_force_disable(false);
+}
+
+void AirWaveSystem::setEnabled(bool enabled) {
+    m_enabled = enabled;
+    if (!enabled) {
+        m_forceDecayX = 0;
+        m_forceDecayY = 0;
+        m_clothForceDecayX = 0;
+        m_clothForceDecayY = 0;
+    }
+}
+
+void AirWaveSystem::setMultipliers(float beat, float bass, float idle) {
+    m_beatMult = beat;
+    m_bassMult = bass;
+    m_idleMult = idle;
+}
+
+AnalysisResult AirWaveSystem::getAnalysis() const {
+    return m_analysis;
+}
+
+// 全局实例
+AirWaveSystem g_airwave;
+
+} // namespace airwave

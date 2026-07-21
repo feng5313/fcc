@@ -9,6 +9,8 @@
 #include "log.h"
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 DX11Ctx g_dx11;
 
@@ -125,7 +127,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
     scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     scd.SampleDesc.Count = 1;
     scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    scd.BufferCount = 2;
+    scd.BufferCount = 4;  // FLIP_DISCARD: 有效帧延迟 = BufferCount-1 = 3
     scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;  // Win10+: 更好的VSync支持
     scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
 
@@ -133,13 +135,19 @@ bool dx11Init(HWND hwnd, int w, int h) {
         (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
     if (FAILED(hr)) { dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr); return false; }
 
-    // 设置最大帧延迟=1: 让Present(1)的VSync真正阻塞到下一帧
-    // 不设置时DWM可能缓冲多帧导致VSync不生效
+    // 设置最大帧延迟=3: BufferCount=4允许最多3帧在途
+    // FLIP_DISCARD交换链中，有效帧延迟 = min(SetMaximumFrameLatency, BufferCount-1)
+    // 之前BufferCount=2导致有效延迟=1 → Present每帧阻塞 → 10秒卡死
+    // 延迟=3意味着CPU可提前提交3帧，Present仅在3帧都在途时才阻塞
+    // 内存开销: 4K下4×33MB=132MB (可接受)
     IDXGIDevice1* dxgiDev1 = nullptr;
     if (SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dxgiDev1)) && dxgiDev1) {
-        dxgiDev1->SetMaximumFrameLatency(1);
+        dxgiDev1->SetMaximumFrameLatency(3);
+        // 验证设置是否生效
+        UINT actualLatency = 0;
+        dxgiDev1->GetMaximumFrameLatency(&actualLatency);
+        dbgPrint("[DX11] MaximumFrameLatency 设为3, 实际=%u (BufferCount=4)\n", actualLatency);
         dxgiDev1->Release();
-        dbgPrint("[DX11] MaximumFrameLatency=1\n");
     }
 
     // 4. DirectComposition
@@ -427,9 +435,93 @@ void dx11CaptureBackground(uint8_t* buffer, int w, int h) {
     readbackFromStaging(s_stagingTex, buffer, w, h);
 }
 
+// ============================================================================
+// Shader Cache: 磁盘缓存编译后的shader字节码，避免每次启动重复D3DCompile
+// 缓存路径: %TEMP%/fcc_shader_cache/{hash}_{target}.bin
+// hash = FNV-1a(source + entry + target), 64bit
+// ============================================================================
+#include <shlobj.h>
+
+static uint64_t fnv1a64(const void* data, size_t len) {
+    const uint8_t* p = (const uint8_t*)data;
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= p[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+static bool getShaderCacheDir(std::string& outDir) {
+    char tmp[MAX_PATH];
+    DWORD len = GetTempPathA(MAX_PATH, tmp);
+    if (len == 0 || len >= MAX_PATH) return false;
+    outDir = std::string(tmp) + "fcc_shader_cache";
+    // 创建目录（已存在则忽略）
+    CreateDirectoryA(outDir.c_str(), nullptr);
+    // 拼接完整路径的ATTR检查
+    DWORD attr = GetFileAttributesA(outDir.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))
+        return false;
+    return true;
+}
+
 bool dx11CompileShader(const char* src, const char* entry, const char* target,
                        ID3DBlob** outBlob) {
     if (!s_pD3DCompile) return false;
+
+    // ---- Shader Cache: 先尝试从磁盘加载 ----
+    // hash = FNV-1a(source + entry + target)
+    size_t srcLen = strlen(src);
+    uint64_t h = 0xcbf29ce484222325ULL;
+    // hash source
+    for (size_t i = 0; i < srcLen; i++) { h ^= (uint8_t)src[i]; h *= 0x100000001b3ULL; }
+    // hash entry
+    for (const char* p = entry; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+    // hash target
+    for (const char* p = target; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+
+    std::string cacheDir;
+    if (getShaderCacheDir(cacheDir)) {
+        char cachePath[MAX_PATH];
+        snprintf(cachePath, sizeof(cachePath), "%s\\%016llx_%s.bin",
+                 cacheDir.c_str(), (unsigned long long)h, target);
+
+        // 尝试加载缓存
+        FILE* fp = nullptr;
+        if (fopen_s(&fp, cachePath, "rb") == 0 && fp) {
+            fseek(fp, 0, SEEK_END);
+            long sz = ftell(fp);
+            fseek(fp, 0, SEEK_SET);
+            if (sz > 0) {
+                // 验证文件头: 前8字节是我们的hash（验证文件完整性）
+                uint64_t fileHash = 0;
+                if (fread(&fileHash, 8, 1, fp) == 1 && fileHash == h) {
+                    long bodySz = sz - 8;
+                    if (bodySz > 0) {
+                        std::vector<uint8_t> buf(bodySz);
+                        if (fread(buf.data(), 1, bodySz, fp) == (size_t)bodySz) {
+                            fclose(fp);
+                            // 从缓存的字节码创建Blob
+                            if (SUCCEEDED(D3DCreateBlob(bodySz, outBlob))) {
+                                memcpy((*outBlob)->GetBufferPointer(), buf.data(), bodySz);
+                                return true;
+                            }
+                        } else {
+                            fclose(fp);
+                        }
+                    } else {
+                        fclose(fp);
+                    }
+                } else {
+                    fclose(fp);
+                }
+            } else {
+                fclose(fp);
+            }
+        }
+    }
+    // ---- Cache miss: 编译 ----
     ID3DBlob* error = nullptr;
     HRESULT hr = s_pD3DCompile(src, strlen(src), nullptr, nullptr, nullptr,
         entry, target, 0, 0, outBlob, &error);
@@ -442,6 +534,21 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
         return false;
     }
     if (error) error->Release();
+
+    // ---- 编译成功: 写入缓存 ----
+    if (*outBlob && getShaderCacheDir(cacheDir)) {
+        char cachePath[MAX_PATH];
+        snprintf(cachePath, sizeof(cachePath), "%s\\%016llx_%s.bin",
+                 cacheDir.c_str(), (unsigned long long)h, target);
+        FILE* fp = nullptr;
+        if (fopen_s(&fp, cachePath, "wb") == 0 && fp) {
+            fwrite(&h, 8, 1, fp);  // 写入hash作为校验头
+            fwrite((*outBlob)->GetBufferPointer(), 1,
+                   (*outBlob)->GetBufferSize(), fp);
+            fclose(fp);
+        }
+    }
+
     return true;
 }
 

@@ -425,11 +425,11 @@ void renderFrame() {
     extern void renderContextMenu();
     renderContextMenu();
 
-    // 插件UI绘制回调（在ImGui上下文中）
-    plugins().broadcastUIDraw();
-
     ImGui::End();
     ImGui::PopStyleVar(2);
+
+    // 插件UI绘制回调（在##fcc窗口外部，作为独立顶层窗口）
+    plugins().broadcastUIDraw();
 
     // 视频控制面板（独立窗口，在##fcc End之后创建，确保z-order在##fcc之上）
     if (g_viewer.isMusic) {
@@ -488,8 +488,9 @@ int g_musicDefaultTexW = 0, g_musicDefaultTexH = 0;
 static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
     if (texW <= 0 || texH <= 0) return;
     if (!v.dimsLoaded || v.baseW < 1.0f) {
-        // 启动：宽度从配置读取（默认1280），不超屏幕
-        v.baseW = std::min((float)g_config.musicCoverWidth, (float)v.screenW * 0.95f);
+        // 启动：宽度从配置读取（默认1280），全屏时使用屏幕宽度
+        float maxW = v.musicFullscreen ? (float)v.screenW : (float)v.screenW * 0.95f;
+        v.baseW = std::min((float)g_config.musicCoverWidth, maxW);
     }
     // 高度 = 宽度 / 宽高比
     float newBaseH = v.baseW * (float)texH / (float)texW;

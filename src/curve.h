@@ -68,12 +68,24 @@ struct PhysicsParams {
   // 全图布料
   int sbClothMeshDivisions = 64;      // 全图布料物理网格细分数
   float sbClothMass = 10.0f;           // 全图布料总质量(kg)
-  float sbClothDamping = 300.0f;       // 全图布料阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
+  float sbClothDamping = 500.0f;       // 全图布料阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
   float sbClothSpringK = 15.0f;      // 全图布料弹簧刚度(N/m)
   float sbClothStiffness = 0.95f;     // 全图布料PBD约束刚度(0~1)
-  float sbClothDragInfluence = 1.8f;  // 全图布料拖拽惯性
-  float sbClothInitialImpulse = 1.0f; // 全图布料初始冲量(米)
+  float sbClothDragInfluence = 3.0f;  // 全图布料拖拽惯性
+  float sbClothInitialImpulse = 2.0f; // 全图布料初始冲量(米)
   float sbClothMaxStretch = 1.15f;    // 全图布料质点间最大拉伸倍率
+
+  // 声浪 (AirWave) — 按图片持久化的声浪面板参数
+  bool airwaveActive = false;      // true = 此图有per-image声浪参数覆盖
+  float airwaveVolume = 1.0f;      // 声浪力度系数
+  float airwaveDuration = 0.16f;   // 声浪持续时间(秒)
+  float airwaveWavelength = 0.4f;  // 声浪波纹波长(米)
+  float airwaveFrequency = 2.0f;   // 声浪波纹频率(Hz)
+  float airwaveBeatMult = 50.0f;   // 律动倍率
+  float airwaveBassMult = 100.0f;  // 重低音爆发力度倍率
+  float airwaveIdleMult = 1.0f;    // 全图气动: 有线框→0, 无线框→1
+  float airwaveDirection = 11.0f;  // 力度方向(事件力度)
+  float airwaveAeroDirection = 10.0f; // 气动方向(全图气动)
 
   // 微风
   float windIntervalMin = 0.0f;  // 微风随机间隔最小值(秒)
@@ -94,6 +106,14 @@ struct PhysicsParams {
   /// 从 JSON 对象解析
   bool parseFromJson(const std::string &jsonStr);
 };
+
+/// 获取全局物理参数默认值 (从首次启动时的g_config快照)
+/// 用于"清除本图参数"/"重置为全局默认"时恢复g_config
+const PhysicsParams &getGlobalPhysicsDefaults();
+
+/// 更新全局物理参数默认值 (当用户在设置面板修改全局参数时调用)
+/// 仅当当前图片无专有物理参数时才更新，避免覆盖
+void updateGlobalPhysicsDefaults();
 
 // ============================================================================
 // OverlayState: 曲线框管理器 + 交互状态 + JSON持久化
@@ -178,6 +198,9 @@ struct OverlayState {
   void cutCurves();                     // 剪切悬停曲线（无悬停则剪切全部）
   void load(const std::string &imagePath);
   void save(const std::string &imagePath) const;
+  // 将当前图片的 curves/physics/rotation 写入图片文件元数据
+  // 返回 true=成功, false=格式不支持或写入失败
+  bool saveToMetadata(const std::string &imagePath) const;
   // 内部方法: .fcc.json 持久化
   void saveToJson(const std::string &imagePath) const;
   void loadFromJson(const std::string &imagePath);

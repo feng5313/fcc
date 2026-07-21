@@ -899,12 +899,13 @@ void KeyBindSystem::registerPluginBinding(const std::string& actionId,
 
 bool KeyBindSystem::executePluginAction(const std::string& actionId) {
   auto it = m_pluginCallbacks.find(actionId);
-  if (it == m_pluginCallbacks.end()) return false;
-  if (!it->second.callback) return false;
+  if (it == m_pluginCallbacks.end() || !it->second.callback)
+    return false;
   it->second.callback(actionId.c_str(), it->second.userdata);
   return true;
 }
 
 bool KeyBindSystem::isPluginAction(const std::string& actionId) const {
-  return m_pluginCallbacks.find(actionId) != m_pluginCallbacks.end();
+  bool found = m_pluginCallbacks.find(actionId) != m_pluginCallbacks.end();
+  return found;
 }

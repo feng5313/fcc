@@ -14,6 +14,7 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/mpv_plugin_impl.cpp
     src/plugins/music_cover.cpp
     src/plugins/music_lyrics.cpp
+    src/plugins/airwave.cpp
     src/log.cpp
 )
 add_library(fcc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})
@@ -46,7 +47,7 @@ if(EXISTS "${MPV_DIR}/include/mpv/client.h")
 endif()
 
 if(WIN32)
-    target_link_libraries(fcc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32)
+    target_link_libraries(fcc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32 windowscodecs ole32)
     if(NOT FCC_USE_DX11)
         find_package(OpenGL REQUIRED)
         if(OPENGL_FOUND)
