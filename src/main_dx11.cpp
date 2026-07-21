@@ -1135,11 +1135,29 @@ int main(int argc, char **argv) {
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
       // 粒子系统渲染 (OpenGL FBO → 像素读回 → DX11纹理 → 全屏叠加)
+      // 性能优化: 粒子FBO使用半分辨率(4K→1080p), 减少4倍数据传输(33MB→8MB)
+      // 粒子是柔光效果, 半分辨率视觉差异极小
       static uint32_t s_particleTex = 0;
       static int s_particleTexW = 0, s_particleTexH = 0;
+      static uint8_t* s_particleBuf = nullptr;
+      static int s_particleBufSize = 0;
       // 碰撞背景上传: DX11模式下从backbuffer捕获图像内容
       static int s_collisionUploadCounter = 0;
       if (particles::g_particleDemo && glParticleCtx) {
+        // 粒子FBO使用半分辨率
+        int particleW = g_dx11.width / 2;
+        int particleH = g_dx11.height / 2;
+        if (particleW < 1) particleW = 1;
+        if (particleH < 1) particleH = 1;
+
+        // 分配粒子像素缓冲区(半分辨率)
+        int particleBufSize = particleW * particleH * 4;
+        if (particleBufSize > s_particleBufSize) {
+            delete[] s_particleBuf;
+            s_particleBuf = new uint8_t[particleBufSize];
+            s_particleBufSize = particleBufSize;
+        }
+
         // 每隔~10帧上传碰撞背景 (低频更新, 避免每帧GPU stall)
         s_collisionUploadCounter++;
         if (particles::g_particleDemo->isPixelCollisionEnabled() && 
@@ -1166,16 +1184,16 @@ int main(int argc, char **argv) {
         float particleDt = (float)(curTime - (s_lastParticleTime > 0 ? s_lastParticleTime : curTime - 0.016));
         if (particleDt <= 0.0f || particleDt > 0.25f) particleDt = 0.016f; // 首帧或卡顿后使用默认值
         s_lastParticleTime = curTime;
-        bool rendered = particles::g_particleDemo->renderToPixels(g_pixelBuffer, g_dx11.width, g_dx11.height, particleDt);
+        bool rendered = particles::g_particleDemo->renderToPixels(s_particleBuf, particleW, particleH, particleDt);
 
         if (rendered) {
-          if (s_particleTexW != g_dx11.width || s_particleTexH != g_dx11.height) {
+          if (s_particleTexW != particleW || s_particleTexH != particleH) {
             if (s_particleTex) dx11DestroyTexture(s_particleTex);
-            s_particleTex = dx11CreateTexture(g_pixelBuffer, g_dx11.width, g_dx11.height);
-            s_particleTexW = g_dx11.width;
-            s_particleTexH = g_dx11.height;
+            s_particleTex = dx11CreateTexture(s_particleBuf, particleW, particleH);
+            s_particleTexW = particleW;
+            s_particleTexH = particleH;
           } else {
-            dx11UpdateTexture(s_particleTex, g_pixelBuffer, g_dx11.width, g_dx11.height);
+            dx11UpdateTexture(s_particleTex, s_particleBuf, particleW, particleH);
           }
         } else {
           // 粒子未激活：销毁旧纹理，避免残留最后一帧
