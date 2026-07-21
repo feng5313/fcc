@@ -44,6 +44,7 @@ if errorlevel 1 (
 )
 copy /y ..\fcc.ini .\%BUILD_CONFIG% >nul 2>&1
 echo.
+exit
 echo === Copy to C:\Tools\fcc ===
 if not exist "C:\Tools\fcc" mkdir "C:\Tools\fcc"
 copy /y %BUILD_CONFIG%\fcc.exe "C:\Tools\fcc\" >nul

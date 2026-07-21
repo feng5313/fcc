@@ -896,6 +896,56 @@ static TestResult test_RainBillboard() {
 }
 
 // ============================================================================
+// T19: renderToPixels端到端可见性 — 验证完整GL渲染管线产生非零像素
+// 问题: "粒子系统完全不显示" — renderToPixels死锁(FIX-1) + screenSize不匹配(FIX-3)
+// 验证: 调用renderToPixels, 检查输出像素缓冲区有非零像素(粒子可见)
+// ============================================================================
+static TestResult test_RenderToPixelsVisible() {
+    auto* demo = particles::g_particleDemo;
+    if (!demo) return {"T19_RenderVisible", false, "demo未初始化"};
+
+    // 设置预设并激活
+    demo->setActive(true);
+    demo->setPreset(particles::PresetEffect::AutumnLeaves);
+
+    // 分配像素缓冲区
+    int w = 1920, h = 1080;
+    size_t bufSize = (size_t)w * h * 4;
+    std::vector<uint8_t> pixels(bufSize, 0);
+
+    // 多帧渲染(前几帧PBO双缓冲可能返回空, 需要多帧才有数据)
+    int nonZeroFrames = 0;
+    int totalNonZero = 0;
+    for (int frame = 0; frame < 30; frame++) {
+        memset(pixels.data(), 0, bufSize);
+        bool rendered = demo->renderToPixels(pixels.data(), w, h, 1.0f/60.0f);
+        if (!rendered) continue;
+
+        int nz = 0;
+        // 采样检查(步长32, 避免遍历8M像素)
+        for (int y = 0; y < h; y += 32) {
+            for (int x = 0; x < w; x += 32) {
+                int i = (y * w + x) * 4;
+                if (pixels[i] > 0 || pixels[i+1] > 0 || pixels[i+2] > 0 || pixels[i+3] > 0)
+                    nz++;
+            }
+        }
+        if (nz > 0) { nonZeroFrames++; totalNonZero += nz; }
+    }
+
+    demo->setActive(false);
+
+    char buf[512];
+    snprintf(buf, sizeof(buf),
+        "renderToPixels: 30帧中%d帧有非零像素, 平均每帧%d个采样点(步长32px). "
+        "FIX-1(死锁)+FIX-3(screenSize)修复验证",
+        nonZeroFrames, nonZeroFrames > 0 ? totalNonZero/nonZeroFrames : 0);
+
+    bool pass = nonZeroFrames > 0;
+    return {"T19_RenderVisible", pass, buf};
+}
+
+// ============================================================================
 // Main test runner
 // ============================================================================
 static int s_phase = 0;
@@ -942,6 +992,7 @@ void runAutoTest(double curTime) {
     results.push_back(test_MapleDeepLobes());
     results.push_back(test_GinkgoFanShape());
     results.push_back(test_RainBillboard());
+    results.push_back(test_RenderToPixelsVisible());
 
     int passCount = 0, failCount = 0;
     for (auto& r : results) {
@@ -991,6 +1042,8 @@ void runAutoTest(double curTime) {
         statusStr(results[16].pass).c_str());
     fprintf(f, "  雨滴billboard(非3D面片):               %s  [无mesh走billboard]\n",
         statusStr(results[17].pass).c_str());
+    fprintf(f, "  renderToPixels端到端可见性:             %s  [FIX-1死锁+FIX-3 screenSize]\n",
+        statusStr(results[18].pass).c_str());
 
     fclose(f);
 

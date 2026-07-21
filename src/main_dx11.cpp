@@ -1143,7 +1143,8 @@ int main(int argc, char **argv) {
       static int s_particleBufSize = 0;
       // 碰撞背景上传: DX11模式下从backbuffer捕获图像内容
       static int s_collisionUploadCounter = 0;
-      if (particles::g_particleDemo && glParticleCtx) {
+      if (particles::g_particleDemo && glParticleCtx &&
+          particles::g_particleDemo->isActive()) {
         // 粒子FBO使用半分辨率
         int particleW = g_dx11.width / 2;
         int particleH = g_dx11.height / 2;
@@ -1184,7 +1185,11 @@ int main(int argc, char **argv) {
         float particleDt = (float)(curTime - (s_lastParticleTime > 0 ? s_lastParticleTime : curTime - 0.016));
         if (particleDt <= 0.0f || particleDt > 0.25f) particleDt = 0.016f; // 首帧或卡顿后使用默认值
         s_lastParticleTime = curTime;
-        bool rendered = particles::g_particleDemo->renderToPixels(s_particleBuf, particleW, particleH, particleDt);
+        // 仅在粒子激活时才做GL渲染+PBO回读; 面板打开但未激活时跳过
+        bool rendered = false;
+        if (particles::g_particleDemo->isActive()) {
+            rendered = particles::g_particleDemo->renderToPixels(s_particleBuf, particleW, particleH, particleDt);
+        }
 
         if (rendered) {
           if (s_particleTexW != particleW || s_particleTexH != particleH) {
@@ -1206,6 +1211,12 @@ int main(int argc, char **argv) {
         static PFN_GLFLUSH pFlush = (PFN_GLFLUSH)glfwGetProcAddress("glFlush");
         if (pFlush) pFlush();
         glfwMakeContextCurrent(nullptr);
+      }
+
+      // 粒子未激活时清理残留纹理
+      if (particles::g_particleDemo && !particles::g_particleDemo->isActive() && s_particleTex) {
+        dx11DestroyTexture(s_particleTex); s_particleTex = 0;
+        s_particleTexW = 0; s_particleTexH = 0;
       }
 
       // 粒子纹理全屏叠加（在ImGui之前，粒子在图片上方但UI面板下方）

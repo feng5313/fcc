@@ -136,49 +136,71 @@ void ParticleDemo::applyPreset() {
 
     switch (currentPreset_) {
     case PresetEffect::AutumnLeaves: {
-        // 多个发射器: 不同叶色(绿/黄/橙/红/棕)
-        struct LeafVariant { float hue, sat, lit; };
+        // 11种真实叶子贴图: 柳叶/枫叶/樟树叶/竹叶/梧桐叶/常春藤/银杏/桑叶/樱桃/橡树/桦树
+        // 每种用独立发射器+固定textureIndex确保形态正确
+        struct LeafVariant { int texIdx; float hue, sat, lit; };
         LeafVariant variants[] = {
-            {95, 0.72f, 0.35f},   // 绿色阔叶
-            {50, 0.88f, 0.52f},   // 黄色银杏
-            {28, 0.92f, 0.45f},   // 橙色枫叶
-            {5, 0.88f, 0.40f},    // 红色红枫
-            {75, 0.50f, 0.30f},   // 绿色柳叶
-            {315, 0.55f, 0.32f},  // 紫色心形叶
+            {0,  80,  0.55f, 0.35f},  // 柳叶 浅绿
+            {1,  25,  0.90f, 0.45f},  // 枫叶 橙红
+            {2,  110, 0.60f, 0.28f},  // 樟树 深绿
+            {3,  120, 0.65f, 0.38f},  // 竹叶 翠绿
+            {4,  70,  0.50f, 0.38f},  // 梧桐 黄绿
+            {5,  90,  0.45f, 0.25f},  // 常春藤 暗绿
+            {6,  50,  0.85f, 0.50f},  // 银杏 金黄
+            {7,  95,  0.50f, 0.30f},  // 桑叶 绿
+            {8,  10,  0.80f, 0.35f},  // 樱桃 红褐
+            {9,  35,  0.70f, 0.32f},  // 橡树 橙褐
+            {10, 40,  0.60f, 0.40f},  // 桦树 黄
         };
-        for (auto& v : variants) {
+        int nVariants = sizeof(variants) / sizeof(variants[0]);
+        // 限制发射器数: particleCount_=1时不应创建11个发射器各自发5/s
+        int nEmitters = std::min(nVariants, std::max(particleCount_, 1));
+        for (int vi = 0; vi < nEmitters; vi++) {
+            auto& v = variants[vi];
             EmitterConfig e;
             e.type = ParticleType::Leaf; e.shape = EmitterShape::Box;
             e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
             e.sizeX = sw; e.sizeY = sh * 0.1f; e.sizeZ = 200;
-            e.emitRate = particleCount_ / 6.0f;
-            e.maxParticles = particleCount_;
-            e.dirY = -1.0f; e.colorHue = v.hue;
-            e.colorSaturation = v.sat; e.colorLightness = v.lit;
+            e.emitRate = std::max(particleCount_ / (float)nVariants, 5.0f);
+            e.maxParticles = std::max(particleCount_ / nVariants, 1);
+            e.dirY = -1.0f;
+            e.colorHue = v.hue; e.colorSaturation = v.sat; e.colorLightness = v.lit;
+            e.textureIndex = v.texIdx; // 固定叶子种类
             emitterIds_.push_back(g_particleSystem->addEmitter(e));
         }
         break;
     }
     case PresetEffect::CherryBlossom: {
-        // 多色花瓣: 粉/白/红/紫
-        struct PetalVariant { float hue, sat, lit; };
+        // 12种真实花瓣贴图: 玫瑰/樱花/桃花/玉兰/茉莉/彼岸花/菊花/风信子/月见草/茶花/梅花/腊梅
+        struct PetalVariant { int texIdx; float hue, sat, lit; };
         PetalVariant variants[] = {
-            {340, 0.8f, 0.72f},   // 粉色樱花
-            {350, 0.15f, 0.90f},  // 白色茉莉
-            {0, 0.92f, 0.50f},    // 红色玫瑰
-            {50, 0.95f, 0.60f},   // 黄色向日葵
-            {280, 0.70f, 0.55f},  // 紫色蝴蝶兰
-            {210, 0.72f, 0.60f},  // 蓝色勿忘我
+            {0,  340, 0.85f, 0.50f},  // 玫瑰 红
+            {1,  335, 0.70f, 0.75f},  // 樱花 粉
+            {2,  350, 0.60f, 0.70f},  // 桃花 粉白
+            {3,  20,  0.50f, 0.85f},  // 玉兰 白粉
+            {4,  55,  0.20f, 0.90f},  // 茉莉 白
+            {5,  0,   0.90f, 0.45f},  // 彼岸花 深红
+            {6,  45,  0.85f, 0.60f},  // 菊花 金黄
+            {7,  270, 0.70f, 0.55f},  // 风信子 紫
+            {8,  50,  0.90f, 0.65f},  // 月见草 黄
+            {9,  10,  0.80f, 0.50f},  // 茶花 红粉
+            {10, 350, 0.30f, 0.80f},  // 梅花 淡粉
+            {11, 30,  0.75f, 0.55f},  // 腊梅 橙黄
         };
-        for (auto& v : variants) {
+        int nVariants = sizeof(variants) / sizeof(variants[0]);
+        // 限制发射器数: particleCount_=1时不应创建12个发射器各自发5/s
+        int nEmitters = std::min(nVariants, std::max(particleCount_, 1));
+        for (int vi = 0; vi < nEmitters; vi++) {
+            auto& v = variants[vi];
             EmitterConfig e;
             e.type = ParticleType::Petal; e.shape = EmitterShape::Box;
             e.posX = offX; e.posY = offY + sh * 0.4f; e.posZ = 0;
             e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
-            e.emitRate = particleCount_ / 6.0f;
-            e.maxParticles = particleCount_;
-            e.dirY = -1.0f; e.colorHue = v.hue;
-            e.colorSaturation = v.sat; e.colorLightness = v.lit;
+            e.emitRate = std::max(particleCount_ / (float)nVariants, 5.0f);
+            e.maxParticles = std::max(particleCount_ / nVariants, 1);
+            e.dirY = -1.0f;
+            e.colorHue = v.hue; e.colorSaturation = v.sat; e.colorLightness = v.lit;
+            e.textureIndex = v.texIdx; // 固定花瓣种类
             emitterIds_.push_back(g_particleSystem->addEmitter(e));
         }
         break;
@@ -224,25 +246,25 @@ void ParticleDemo::applyPreset() {
         EmitterConfig fire; fire.type = ParticleType::Fire;
         fire.shape = EmitterShape::Disk;
         fire.posX = offX; fire.posY = offY - sh * 0.2f; fire.posZ = 0;
-        fire.sizeX = 80; fire.sizeY = 80; fire.sizeZ = 80;
-        fire.emitRate = 300; fire.maxParticles = 1500;
-        fire.dirY = 1.0f; fire.sizeOverride = 60;
+        fire.sizeX = 120; fire.sizeY = 120; fire.sizeZ = 120;
+        fire.emitRate = 400; fire.maxParticles = 2000;
+        fire.dirY = 1.0f; fire.sizeOverride = 100;
         emitterIds_.push_back(g_particleSystem->addEmitter(fire));
 
         EmitterConfig spark; spark.type = ParticleType::Spark;
         spark.shape = EmitterShape::Disk;
         spark.posX = offX; spark.posY = offY - sh * 0.15f; spark.posZ = 0;
-        spark.sizeX = 40; spark.sizeY = 40; spark.sizeZ = 40;
-        spark.emitRate = 50; spark.maxParticles = 400;
-        spark.dirY = 1.0f; spark.coneAngle = 30; spark.sizeOverride = 12;
+        spark.sizeX = 60; spark.sizeY = 60; spark.sizeZ = 60;
+        spark.emitRate = 60; spark.maxParticles = 500;
+        spark.dirY = 1.0f; spark.coneAngle = 30; spark.sizeOverride = 18;
         emitterIds_.push_back(g_particleSystem->addEmitter(spark));
 
         EmitterConfig smoke; smoke.type = ParticleType::Smoke;
         smoke.shape = EmitterShape::Disk;
         smoke.posX = offX; smoke.posY = offY - sh * 0.1f; smoke.posZ = 0;
-        smoke.sizeX = 60; smoke.sizeY = 60; smoke.sizeZ = 60;
-        smoke.emitRate = 25; smoke.maxParticles = 300; smoke.dirY = 1.0f;
-        smoke.sizeOverride = 50;
+        smoke.sizeX = 90; smoke.sizeY = 90; smoke.sizeZ = 90;
+        smoke.emitRate = 30; smoke.maxParticles = 400; smoke.dirY = 1.0f;
+        smoke.sizeOverride = 90;
         emitterIds_.push_back(g_particleSystem->addEmitter(smoke));
         break;
     }
@@ -267,14 +289,17 @@ void ParticleDemo::applyPreset() {
             {160.0f, 0.80f,  0.3f,  0.2f,  0.2f,  1.0f, 30,  40, 35, 30},  // 翠绿窄锥
             {45.0f,  0.90f, -0.2f,  0.3f, -0.15f, 0.85f,65, 110, 26, 5},   // 金 大型金球
         };
-        for (auto& v : variants) {
+        int nFw = sizeof(variants) / sizeof(variants[0]);
+        for (int vi = 0; vi < nFw; vi++) {
+            auto& v = variants[vi];
             EmitterConfig e; e.type = ParticleType::Firework;
             e.shape = v.coneAngle > 1 ? EmitterShape::Cone : EmitterShape::Sphere;
             e.posX = offX + v.posX * sw;
             e.posY = offY + v.posY * sh;
             e.posZ = 0;
             e.sizeX = e.sizeY = e.sizeZ = v.sphereSize;
-            e.emitRate = v.emitRate; e.maxParticles = particleCount_;
+            e.emitRate = v.emitRate;
+            e.maxParticles = std::max(particleCount_ / nFw, 1);
             e.dirX = v.dx; e.dirY = v.dy; e.dirZ = 0;
             e.coneAngle = v.coneAngle;
             e.colorHue = v.hue; e.colorSaturation = 1.0f;
@@ -299,21 +324,38 @@ void ParticleDemo::applyPreset() {
         EmitterConfig e; e.type = ParticleType::Steam;
         e.shape = EmitterShape::Cone;
         e.posX = offX; e.posY = offY - sh * 0.3f; e.posZ = 0;
-        e.sizeX = 100; e.sizeY = 100; e.sizeZ = 100;
-        e.emitRate = 200; e.maxParticles = 2500; e.dirY = 1.0f; e.coneAngle = 25.0f;
+        e.sizeX = 150; e.sizeY = 150; e.sizeZ = 150;
+        e.emitRate = 250; e.maxParticles = 3000; e.dirY = 1.0f; e.coneAngle = 25.0f;
         e.colorHue = 0.0f; e.colorLightness = 0.9f;
-        e.sizeOverride = 70;
+        e.sizeOverride = 120;
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
         break;
     }
     case PresetEffect::DandelionField: {
-        EmitterConfig e; e.type = ParticleType::Dandelion;
-        e.shape = EmitterShape::Box;
-        e.posX = offX; e.posY = offY; e.posZ = 0;
-        e.sizeX = sw; e.sizeY = sh; e.sizeZ = 200;
-        e.emitRate = particleCount_ / 20.0f; e.maxParticles = particleCount_;
-        e.colorHue = 60.0f; e.colorSaturation = 0.3f; e.colorLightness = 0.9f;
-        emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        // 蒲公英8种形态: variant 0-2带柄(长/中/短柄), 3-9为不同绒毛形态
+        // 每种形态一个发射器, 使用固定textureIndex确保形态正确
+        struct DandVariant { int texIdx; const char* desc; };
+        DandVariant variants[] = {
+            {0, "球形中绒毛+长柄"},    {1, "半球长绒毛+中柄"},
+            {2, "盘形稀疏+短柄"},      {3, "扇形稀疏+种子"},
+            {4, "球形稀疏绒毛"},       {5, "团状杂乱绒毛"},
+            {6, "中心辐射密绒毛"},     {7, "扇形稀疏无种子"},
+        };
+        int nVariants = sizeof(variants) / sizeof(variants[0]);
+        // 限制发射器数: particleCount_=1时不应创建8个发射器各自发3/s
+        int nEmitters = std::min(nVariants, std::max(particleCount_, 1));
+        for (int vi = 0; vi < nEmitters; vi++) {
+            auto& v = variants[vi];
+            EmitterConfig e; e.type = ParticleType::Dandelion;
+            e.shape = EmitterShape::Box;
+            e.posX = offX; e.posY = offY; e.posZ = 0;
+            e.sizeX = sw; e.sizeY = sh; e.sizeZ = 200;
+            e.emitRate = std::max(particleCount_ / (float)(nEmitters * 3), 3.0f);
+            e.maxParticles = std::max(particleCount_ / nEmitters, 1);
+            e.colorHue = 60.0f; e.colorSaturation = 0.3f; e.colorLightness = 0.9f;
+            e.textureIndex = v.texIdx; // 固定形态
+            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        }
         break;
     }
     default: break;
@@ -500,9 +542,11 @@ void ParticleDemo::renderUI() {
 
     // ── 面板: 固定宽度，高度自适应 ──
     // 首次打开: 定位到图片右边，底部与图片底部对齐
+    // 注意: 使用g_viewer.screenW/H(真实屏幕分辨率), 不用screenW_/H_(可能被renderToPixels改为半分辨率)
     static bool s_firstOpen = true;
     if (s_firstOpen) {
-        float imgR = screenW_ * 0.5f + 50;
+        float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
+        float imgR = realSW * 0.5f + 50;
         float panelY = 50;
         float panelH = 600; // 预估面板高度
         if (g_viewer.dimsLoaded) {
@@ -514,7 +558,7 @@ void ParticleDemo::renderUI() {
             float imgBottom = cy + halfH;
             panelY = imgBottom - panelH; // 底部对齐
             if (panelY < 50) panelY = 50; // 不超出屏幕顶部
-            if (imgR + 340 > screenW_) imgR = screenW_ - 360; // 防溢出
+            if (imgR + 340 > realSW) imgR = realSW - 360; // 防溢出
         }
         ImGui::SetNextWindowPos(ImVec2(imgR, panelY), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(340, panelH), ImGuiCond_FirstUseEver);
@@ -671,7 +715,7 @@ void ParticleDemo::renderUI() {
             if (paramTexIdx_ < 0) paramTexIdx_ = 0;
             if (paramTexIdx_ > maxIdx) paramTexIdx_ = maxIdx;
             const char* curName = (paramTexIdx_ == 0) ? baseLabel : variantNames[paramTexIdx_ - 1];
-            ImGui::SliderInt(u8"贴图##tex", &paramTexIdx_, 0, maxIdx, curName);
+            ImGui::SliderInt(u8"程序化模型##tex", &paramTexIdx_, 0, maxIdx, curName);
             // 将UI索引映射到emitter的textureIndex
             // paramTexIdx_=0 → textureIndex=-1(随机), paramTexIdx_=N → textureIndex=N-1
             int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
@@ -789,10 +833,12 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
         pendingKillAll_ = false;
     }
     if (!active_ || !g_particleSystem) return false;
-    {
-        const auto& stats = g_particleSystem->getStats();
-        if (stats.activeParticles <= 0 && stats.emitAccumulator <= 0) return false;
-    }
+
+    // 注意: 不能在此处检查 stats.activeParticles/emitAccumulator 来决定是否跳过渲染!
+    // 因为 emitAccumulator 只在 update()→uploadEmitterData() 中更新,
+    // 而 update() 在后面的 updateAndRender() 中调用。
+    // 首帧 active=0,emit=0 → 如果提前return → update() 永远不执行 → emit永远=0 → 死锁!
+    // 解决: 让 update() 先执行, 在渲染后检查是否有粒子输出。
 
 #ifdef FCC_USE_DX11
     // DX11模式: 使用独立GL上下文的FBO
@@ -845,9 +891,16 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     // render()中的VS使用uScreenSize计算NDC坐标:
     //   ndc = (pos.xy + offset) / (uScreenSize * 0.5)
     // 如果screenW_/screenH_与FBO不一致, 粒子NDC坐标会出错 → 渲染到屏幕外
+    bool screenSizeChanged = (screenW_ != w || screenH_ != h);
     g_particleSystem->setScreenSize(w, h);
     screenW_ = w;
     screenH_ = h;
+
+    // screenSize变化时(如init时3840→renderToPixels时1920), 发射器位置需重新计算
+    // 否则发射器在世界坐标y=1080(3840坐标系) → FBO只有1080高 → 渲染到屏幕外
+    if (screenSizeChanged && currentPreset_ != PresetEffect::None) {
+        applyPreset();
+    }
 
     // 延迟上传碰撞背景数据 (在GL上下文中执行)
     if (hasPendingCollisionBg_ && g_collisionSystem) {
@@ -860,6 +913,16 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
 
     setCollisionFBO(s_fbo, w, h);
     updateAndRender(dt);
+
+    // 渲染后优化: 如果此时确实没有活跃粒子且没有发射累积, 跳过PBO回读
+    // 注意: 这在 updateAndRender() 之后, emitAccumulator 已被正确更新
+    {
+        const auto& stats = g_particleSystem->getStats();
+        if (stats.activeParticles <= 0 && stats.emitAccumulator <= 0) {
+            pBindFBO(GL_FRAMEBUFFER, 0);
+            return false; // 无粒子: 跳过8MB GPU→CPU传输
+        }
+    }
 
     // ========================================================================
     // PBO 双缓冲异步回读

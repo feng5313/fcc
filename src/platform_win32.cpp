@@ -167,7 +167,11 @@ void updateMousePassthrough(bool mouseOnImage) {
 static POINT s_lastMouseMove = {0, 0};
 static bool s_hasMousePos = false;
 
+// ImGui Win32 后端消息处理函数 (外部符号, 由 imgui_impl_win32.cpp 提供)
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+
 static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    // WM_NCHITTEST 必须在 ImGui 之前处理, 确保鼠标穿透正确
     if (msg == WM_NCHITTEST) {
         // 强制HTCLIENT: 菜单/拖拽/设置窗口/物理参数窗口打开时
         bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
@@ -183,6 +187,23 @@ static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return HTCLIENT;
         return HTTRANSPARENT;
     }
+
+    // 所有非WM_NCHITTEST消息: 先交给ImGui处理(鼠标/键盘/IME等)
+    if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp))
+        return true;
+
+    // 关键窗口生命周期消息 (原 main_dx11.cpp WndProc 中的处理, 现合并到此处)
+    if (msg == WM_CLOSE) {
+        dbgPrint("[窗口] 收到WM_CLOSE\n");
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    if (msg == WM_DESTROY) {
+        dbgPrint("[窗口] 收到WM_DESTROY\n");
+        PostQuitMessage(0);
+        return 0;
+    }
+
     if (msg == WM_MOUSEMOVE) {
         s_lastMouseMove = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         s_hasMousePos = true;
@@ -191,24 +212,32 @@ static LRESULT CALLBACK fccWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void updateWindowHitRegion() {
-    if (!g_hwnd || !g_viewer.dimsLoaded) return;
+    if (!g_hwnd) return;
 
     // 构建交互区域 (图片 + UI面板)
-    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
-    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
-    float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
-    float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-    float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
-    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
-    float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
-    float bbHalfW = halfW * c + halfH * s;
-    float bbHalfH = halfW * s + halfH * c;
-    int x1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
-    int y1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
-    int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
-    int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
-    if (x2 <= x1 || y2 <= y1) return;
-    HRGN rgn = CreateRectRgn(x1, y1, x2, y2);
+    HRGN rgn = CreateRectRgn(0, 0, 0, 0); // 从空区域开始, 后续CombineRgn累加
+
+    if (g_viewer.dimsLoaded) {
+        // 图片区域
+        float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+        float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+        float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+        float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+        float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
+        float bbHalfW = halfW * c + halfH * s;
+        float bbHalfH = halfW * s + halfH * c;
+        int x1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
+        int y1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
+        int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
+        int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
+        if (x2 > x1 && y2 > y1) {
+            HRGN imgRgn = CreateRectRgn(x1, y1, x2, y2);
+            CombineRgn(rgn, rgn, imgRgn, RGN_OR);
+            DeleteObject(imgRgn);
+        }
+    }
     // 信息栏
     if (g_viewer.infoBarVisible) {
         HRGN bar = CreateRectRgn(0, 0, (int)g_viewer.screenW, 40);
@@ -281,8 +310,11 @@ void updateWindowHitRegion() {
             HRGN pr2 = CreateRectRgn((int)pl, (int)pt, (int)pr, (int)pb);
             CombineRgn(rgn, rgn, pr2, RGN_OR); DeleteObject(pr2);
         } else {
-            HRGN pr2 = CreateRectRgn((int)(g_viewer.screenW*0.6f), (int)(g_viewer.screenH*0.1f),
-                                     (int)(g_viewer.screenW*0.95f), (int)(g_viewer.screenH*0.9f));
+            // 首帧: panelRectValid_还是false(renderUI尚未执行)
+            // 使用宽默认区域覆盖右侧大部分屏幕, 确保首次打开时面板可点击
+            // 下一帧开始 panelRectValid_=true, 切换到精确面板区域
+            HRGN pr2 = CreateRectRgn((int)(g_viewer.screenW*0.4f), 0,
+                                     (int)g_viewer.screenW, (int)g_viewer.screenH);
             CombineRgn(rgn, rgn, pr2, RGN_OR); DeleteObject(pr2);
         }
     }

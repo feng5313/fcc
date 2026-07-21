@@ -177,29 +177,36 @@ bool dx11Init(HWND hwnd, int w, int h) {
 
     // 6. 创建MSAA渲染目标 (4x MSAA消除三角形边缘锯齿)
     // FLIP_DISCARD交换链不支持MSAA backbuffer, 所以渲染到单独的MSAA纹理再resolve
+    // 注意: 4K分辨率下MSAA 4x的ResolveSubresource极慢(158ms/帧),
+    // 只在分辨率≤2560时启用MSAA
     {
-        UINT qualLevels = 0;
-        g_dx11.device->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &qualLevels);
-        if (qualLevels > 0) {
-            g_dx11.msaaCount = 4;
-            g_dx11.msaaQuality = 0;  // Standard quality
-            D3D11_TEXTURE2D_DESC mtd = {};
-            mtd.Width = w; mtd.Height = h;
-            mtd.MipLevels = 1; mtd.ArraySize = 1;
-            mtd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            mtd.SampleDesc.Count = g_dx11.msaaCount;
-            mtd.SampleDesc.Quality = g_dx11.msaaQuality;
-            mtd.Usage = D3D11_USAGE_DEFAULT;
-            mtd.BindFlags = D3D11_BIND_RENDER_TARGET;
-            if (SUCCEEDED(g_dx11.device->CreateTexture2D(&mtd, nullptr, &g_dx11.msaaTex))) {
-                g_dx11.device->CreateRenderTargetView(g_dx11.msaaTex, nullptr, &g_dx11.msaaRtv);
-                dbgPrint("[DX11] MSAA 4x 已启用\n");
+        bool msaaViable = (w <= 2560 && h <= 1600);
+        if (msaaViable) {
+            UINT qualLevels = 0;
+            g_dx11.device->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &qualLevels);
+            if (qualLevels > 0) {
+                g_dx11.msaaCount = 4;
+                g_dx11.msaaQuality = 0;  // Standard quality
+                D3D11_TEXTURE2D_DESC mtd = {};
+                mtd.Width = w; mtd.Height = h;
+                mtd.MipLevels = 1; mtd.ArraySize = 1;
+                mtd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                mtd.SampleDesc.Count = g_dx11.msaaCount;
+                mtd.SampleDesc.Quality = g_dx11.msaaQuality;
+                mtd.Usage = D3D11_USAGE_DEFAULT;
+                mtd.BindFlags = D3D11_BIND_RENDER_TARGET;
+                if (SUCCEEDED(g_dx11.device->CreateTexture2D(&mtd, nullptr, &g_dx11.msaaTex))) {
+                    g_dx11.device->CreateRenderTargetView(g_dx11.msaaTex, nullptr, &g_dx11.msaaRtv);
+                    dbgPrint("[DX11] MSAA 4x 已启用 (%dx%d)\n", w, h);
+                } else {
+                    g_dx11.msaaCount = 1;
+                    dbgPrint("[DX11] MSAA纹理创建失败, 禁用MSAA\n");
+                }
             } else {
-                g_dx11.msaaCount = 1;
-                dbgPrint("[DX11] MSAA纹理创建失败, 禁用MSAA\n");
+                dbgPrint("[DX11] MSAA 4x 不支持, 禁用\n");
             }
         } else {
-            dbgPrint("[DX11] MSAA 4x 不支持, 禁用\n");
+            dbgPrint("[DX11] 分辨率 %dx%d 过高, 禁用MSAA (4K MSAA4x ResolveSubresource 极慢)\n", w, h);
         }
     }
 
@@ -219,8 +226,9 @@ void dx11Resize(int w, int h) {
             g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &g_dx11.rtv);
             backBuf->Release();
         }
-        // 重建MSAA纹理
-        if (g_dx11.msaaCount > 1) {
+        // 重建MSAA纹理 (仅在分辨率允许MSAA时)
+        bool msaaViable = (w <= 2560 && h <= 1600);
+        if (g_dx11.msaaCount > 1 && msaaViable) {
             D3D11_TEXTURE2D_DESC mtd = {};
             mtd.Width = w; mtd.Height = h;
             mtd.MipLevels = 1; mtd.ArraySize = 1;
@@ -232,6 +240,10 @@ void dx11Resize(int w, int h) {
             if (SUCCEEDED(g_dx11.device->CreateTexture2D(&mtd, nullptr, &g_dx11.msaaTex))) {
                 g_dx11.device->CreateRenderTargetView(g_dx11.msaaTex, nullptr, &g_dx11.msaaRtv);
             }
+        } else if (!msaaViable) {
+            // 分辨率过高时禁用MSAA
+            g_dx11.msaaCount = 1;
+            dbgPrint("[DX11] resize到 %dx%d, 禁用MSAA\n", w, h);
         }
         g_dx11.width = w; g_dx11.height = h;
     }
