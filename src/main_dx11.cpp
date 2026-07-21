@@ -121,16 +121,11 @@ extern "C" bool fccIsPointInteractive(int screenX, int screenY) {
     return isPointInteractive({screenX, screenY});
 }
 
-// 将鼠标消息转发给鼠标下方的窗口(桌面或其他窗口)
-// 使用AttachThreadInput+SendMessage确保可靠投递
-static void forwardMouseToDesktop(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+// 将鼠标滚轮消息转发给鼠标下方的窗口(桌面)
+static void forwardWheelToDesktop(HWND hWnd, WPARAM wParam, LPARAM lParam) {
+    // WM_MOUSEWHEEL的lParam是屏幕坐标
     POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-    // 找到真正应该接收消息的窗口: 临时隐藏后用WindowFromPoint
-    // 但不能用ShowWindow(会闪烁), 改用ChildWindowFromPointEx跳过TOPMOST
-    // 更好的方案: 用ucs32枚举下一个窗口
-    HWND target = nullptr;
-
-    // 方案: 枚举所有窗口, 找到鼠标下方非本窗口的TOPMOST窗口
+    // 枚举顶层窗口找到鼠标下方非本窗口的窗口
     struct EnumData { POINT pt; HWND result; HWND skip; };
     EnumData data = { pt, nullptr, hWnd };
     EnumWindows([](HWND hw, LPARAM lp) -> BOOL {
@@ -141,22 +136,16 @@ static void forwardMouseToDesktop(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPa
         if (!GetWindowRect(hw, &rc)) return TRUE;
         if (d->pt.x < rc.left || d->pt.x >= rc.right ||
             d->pt.y < rc.top || d->pt.y >= rc.bottom) return TRUE;
-        // 检查窗口是否真的在此点(对于分层窗口, 检查pixel alpha)
-        // 简化: 只要窗口矩形覆盖此点就算
         d->result = hw;
-        return FALSE; // 找到第一个(最上层)就停止
+        return FALSE;
     }, (LPARAM)&data);
-    target = data.result;
-
-    if (!target) {
-        // 没有其他窗口覆盖此点 → 转发给桌面(Progman)
-        target = GetDesktopWindow();
-    }
+    HWND target = data.result;
+    if (!target) target = GetDesktopWindow();
     if (target && target != hWnd) {
+        // WM_MOUSEWHEEL的wParam保持不变(键状态+delta), lParam改为目标窗口的客户区坐标
         POINT clientPt = pt;
         ScreenToClient(target, &clientPt);
-        LPARAM newLParam = MAKELPARAM(clientPt.x, clientPt.y);
-        PostMessage(target, msg, wParam, newLParam);
+        PostMessage(target, WM_MOUSEWHEEL, wParam, MAKELPARAM(clientPt.x, clientPt.y));
     }
 }
 
@@ -164,9 +153,9 @@ static void forwardMouseToDesktop(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPa
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
                               LPARAM lParam) {
   // WM_NCHITTEST: 控制鼠标穿透 (不使用SetWindowRgn, 避免裁剪DComp渲染)
-  // 交互区域内 → HTCLIENT / 区域外 → HTTRANSPARENT (鼠标穿透到桌面)
+  // 交互区域内 → HTCLIENT / 区域外 → HTTRANSPARENT
+  // HTTRANSPARENT让系统自动将点击/移动消息路由给下一个窗口(桌面)
   if (msg == WM_NCHITTEST) {
-    // 拖拽/菜单/设置窗口打开时: 全部区域接收事件
     extern HRGN getInteractiveRgn();
     bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
                        isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
@@ -182,16 +171,15 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
     return HTTRANSPARENT;
   }
 
-  // 鼠标穿透: 鼠标在交互区域外时, 转发滚轮和点击事件给桌面
-  if (msg == WM_MOUSEWHEEL || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
-      msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_MBUTTONDOWN ||
-      msg == WM_MBUTTONUP) {
-    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) }; // 屏幕坐标(for these msgs)
+  // WM_MOUSEWHEEL特殊处理: 系统将滚轮发给有焦点的窗口, 而非鼠标下的窗口
+  // 如果鼠标在交互区域外, 转发滚轮给桌面
+  if (msg == WM_MOUSEWHEEL) {
+    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
     bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
                        isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
     if (!forceClient && !isPointInteractive(pt)) {
-      forwardMouseToDesktop(hWnd, msg, wParam, lParam);
-      return 0; // 吞掉消息, 不传给ImGui/DefWindowProc
+      forwardWheelToDesktop(hWnd, wParam, lParam);
+      return 0;
     }
   }
 
