@@ -152,9 +152,7 @@ static void forwardWheelToDesktop(HWND hWnd, WPARAM wParam, LPARAM lParam) {
 // Win32 消息处理
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
                               LPARAM lParam) {
-  // WM_NCHITTEST: 控制鼠标穿透 (不使用SetWindowRgn, 避免裁剪DComp渲染)
-  // 交互区域内 → HTCLIENT / 区域外 → HTTRANSPARENT
-  // HTTRANSPARENT让系统自动将点击/移动消息路由给下一个窗口(桌面)
+  // WM_NCHITTEST: 控制鼠标穿透
   if (msg == WM_NCHITTEST) {
     extern HRGN getInteractiveRgn();
     bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
@@ -171,15 +169,47 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
     return HTTRANSPARENT;
   }
 
-  // WM_MOUSEWHEEL特殊处理: 系统将滚轮发给有焦点的窗口, 而非鼠标下的窗口
-  // 如果鼠标在交互区域外, 转发滚轮给桌面
-  if (msg == WM_MOUSEWHEEL) {
-    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+  // 鼠标穿透: 交互区域外的鼠标消息直接转发给桌面
+  // HTTRANSPARENT对WS_POPUP+NOREDIRECTIONBITMAP窗口不够可靠
+  // 需要主动转发: 鼠标点击、滚轮在交互区域外时, SendMessage给桌面
+  if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+      msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP ||
+      msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP ||
+      msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {
     bool forceClient = isContextMenuOpen() || g_viewer.isDragging ||
                        isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
-    if (!forceClient && !isPointInteractive(pt)) {
-      forwardWheelToDesktop(hWnd, wParam, lParam);
-      return 0;
+    // 获取屏幕坐标
+    // WM_MOUSEWHEEL的lParam是屏幕坐标; 其他鼠标消息的lParam是客户区坐标
+    POINT screenPt;
+    if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {
+      screenPt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+    } else {
+      screenPt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+      ClientToScreen(hWnd, &screenPt);
+    }
+    if (!forceClient && !isPointInteractive(screenPt)) {
+      // 找到鼠标下方的窗口(跳过本窗口)
+      struct EnumData { POINT pt; HWND result; HWND skip; };
+      EnumData ed = { screenPt, nullptr, hWnd };
+      EnumWindows([](HWND hw, LPARAM lp) -> BOOL {
+        EnumData* d = (EnumData*)lp;
+        if (hw == d->skip) return TRUE;
+        if (!IsWindowVisible(hw)) return TRUE;
+        RECT rc;
+        if (!GetWindowRect(hw, &rc)) return TRUE;
+        if (d->pt.x < rc.left || d->pt.x >= rc.right ||
+            d->pt.y < rc.top || d->pt.y >= rc.bottom) return TRUE;
+        d->result = hw;
+        return FALSE;
+      }, (LPARAM)&ed);
+      HWND target = ed.result;
+      if (!target) target = GetDesktopWindow();
+      if (target && target != hWnd) {
+        POINT clientPt = screenPt;
+        ScreenToClient(target, &clientPt);
+        SendMessageW(target, msg, wParam, MAKELPARAM(clientPt.x, clientPt.y));
+      }
+      return 0; // 吞掉消息
     }
   }
 
