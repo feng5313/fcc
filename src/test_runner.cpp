@@ -51,6 +51,10 @@ static FILE* s_logf = nullptr;
 static const uint8_t* s_particleBuf = nullptr;
 static int s_particleBufW = 0, s_particleBufH = 0;
 
+// 全局变量: 供particle_demo.cpp中的诊断代码写入粒子类型信息
+int g_testFirstAliveType = -1;
+float g_testFirstAliveHue = 0.0f;
+
 // 程序生成的黑色底图 (供碰撞背景使用, 不依赖外部图片)
 static std::vector<uint8_t> s_blackBg;
 
@@ -300,6 +304,11 @@ void runAutoTest(double curTime) {
                     particles::ParticleDemo::Scope::ImageArea);
                 particles::g_particleDemo->setPreset(pt.preset);
                 particles::g_particleDemo->setActive(true);
+                // 重置诊断变量
+                extern int g_testFirstAliveType;
+                extern float g_testFirstAliveHue;
+                g_testFirstAliveType = -1;
+                g_testFirstAliveHue = 0.0f;
             }
             return;
         }
@@ -316,6 +325,13 @@ void runAutoTest(double curTime) {
             const auto& stats = particles::g_particleSystem->getStats();
             r.activeParticles = stats.activeParticles;
             r.emitAccumulator = stats.emitAccumulator;
+            // 从全局变量读取粒子类型诊断(由renderToPixels中的诊断代码设置)
+            extern int g_testFirstAliveType;
+            extern float g_testFirstAliveHue;
+            if (g_testFirstAliveType >= 0) {
+                r.firstAliveType = g_testFirstAliveType;
+                r.firstAliveHue = g_testFirstAliveHue;
+            }
             return;
         }
 
@@ -414,19 +430,7 @@ void runAutoTestPostRender(double curTime) {
     if (!s_autoTest || s_phase != 1) return;
     s_postRenderFrame++;
 
-    // 每30帧读取粒子数据 (诊断type是否正确)
-    if (s_postRenderFrame % 30 != 0) return;
-    if (!particles::g_particleSystem) return;
-
-    float pdata[20];
-    int pidx = particles::g_particleSystem->readFirstAliveParticle(pdata, 500);
-    if (pidx >= 0 && s_presetIdx < NUM_PRESET_TESTS) {
-        int ptype = (int)pdata[16];
-        float phue = pdata[18];
-        auto& r = s_results[s_presetIdx];
-        r.firstAliveType = ptype;
-        r.firstAliveHue = phue;
-        dbgPrint("[test_diag] presetIdx=%d firstAlive type=%d hue=%.1f texIdx=%.0f\n",
-                 s_presetIdx, ptype, phue, pdata[17]);
-    }
+    // 注意: 此函数在GL context外调用(glfwMakeContextCurrent(nullptr)之后)
+    // 不能在此处调用readFirstAliveParticle(需要GL context)
+    // 粒子诊断已移到renderToPixels内部(有GL context)
 }

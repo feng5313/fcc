@@ -923,6 +923,24 @@ static void processKeyboard(double curTime) {
   if (v.shouldExit)
     return;
 
+  // 其他窗口遮挡fcc时，不处理键盘操作（防止用户在其他应用打字时fcc误响应）
+  // GetAsyncKeyState是全局物理键盘轮询，不受窗口Z序影响
+  // 用WindowFromPoint检测遮挡：与鼠标/滚轮的遮挡防护同一模式
+  // 注意：退出键(ESC/Q/Enter)已在上文处理，此处只阻止keybind dispatch(切图等)
+  {
+    POINT cp;
+    if (GetCursorPos(&cp)) {
+      if (fccIsPointInteractive(cp.x, cp.y) &&
+          WindowFromPoint(cp) != g_hwnd) {
+        // 同步所有键状态，防止遮挡期间积累边缘触发→回到fcc后误触发
+        for (int i = 0; i < g_vkToGlfwCount; i++)
+          g_keyWasDown[g_vkToGlfw[i].glfw] =
+              (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
+        return;
+      }
+    }
+  }
+
   bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
   bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
   bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;

@@ -1547,7 +1547,7 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
                  stats.emitAccumulator, dt, nonZero, sampled, maxR, maxG, maxB, maxA);
         // 读取第一个存活粒子的类型和颜色 (诊断用)
         float pdata[20];
-        int pidx = g_particleSystem->readFirstAliveParticle(pdata, 200);
+        int pidx = g_particleSystem->readFirstAliveParticle(pdata, 500);
         if (pidx >= 0) {
             int ptype = (int)pdata[16];
             float ptexIdx = pdata[17];
@@ -1555,6 +1555,11 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
             float plit = pdata[19];
             dbgPrint("[particle_diag] firstAlive[%d]: type=%d texIdx=%.0f hue=%.1f lit=%.3f pos=(%.1f,%.1f)\n",
                      pidx, ptype, ptexIdx, phue, plit, pdata[0], pdata[1]);
+            // 通知test runner粒子类型 (通过全局变量)
+            extern int g_testFirstAliveType;
+            extern float g_testFirstAliveHue;
+            g_testFirstAliveType = ptype;
+            g_testFirstAliveHue = phue;
         }
     }
 

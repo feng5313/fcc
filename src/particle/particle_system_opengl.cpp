@@ -602,6 +602,17 @@ void ParticleSystem::uploadEmitterData() {
 
     stats_.emitAccumulator = (int)totalEmit;
 
+    // 诊断: 每60帧打印emitter状态
+    static int s_uploadDiagFrame = 0;
+    s_uploadDiagFrame++;
+    if (s_uploadDiagFrame % 60 == 1) {
+        int validCount = 0;
+        for (auto& em : emitters_) if (em.type < ParticleType::Count) validCount++;
+        dbgPrint("[emit_diag] frame=%d emitters_total=%d valid=%d gpu=%d totalEmit=%d active=%d\n",
+                 s_uploadDiagFrame, (int)emitters_.size(), validCount, (int)gpuEmitters.size(),
+                 (int)totalEmit, stats_.activeParticles);
+    }
+
     // 上传发射器数据 (上限32个, 与预分配缓冲匹配)
     int emitCount = (int)gpuEmitters.size();
     if (emitCount > 32) emitCount = 32;
