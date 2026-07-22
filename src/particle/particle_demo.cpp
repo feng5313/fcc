@@ -707,6 +707,65 @@ void ParticleDemo::renderUI() {
         pixelCollision_ = false;
     }
 
+    // === 多配置Slot选择 ===
+    {
+        extern OverlayState g_overlay;
+        auto& vec = g_overlay.imageParticles[g_overlay.currentImage];
+        int slotCount = (int)vec.size();
+        if (slotCount == 0) {
+            // 确保至少有1个slot
+            vec.push_back(getSettings());
+            slotCount = 1;
+        }
+        if (currentSlot_ >= slotCount) currentSlot_ = slotCount - 1;
+        if (currentSlot_ < 0) currentSlot_ = 0;
+
+        // 下拉选择框
+        const char* presetNames[] = {
+            u8"无",u8"秋日落叶",u8"樱花飞舞",u8"雪景",u8"暴雨",u8"篝火",
+            u8"烟花",u8"萤火虫",u8"蒸汽",u8"蒲公英",u8"自定义"
+        };
+        char slotLabel[128];
+        int preset = vec[currentSlot_].preset;
+        const char* pname = (preset >= 0 && preset <= 9) ? presetNames[preset + 1] : u8"自定义";
+        snprintf(slotLabel, sizeof(slotLabel), u8"配置 %d: %s###slotcombo", currentSlot_ + 1, pname);
+
+        ImGui::PushItemWidth(contentW * 0.5f);
+        if (ImGui::BeginCombo(u8"##slotcombo", slotLabel)) {
+            for (int i = 0; i < slotCount; i++) {
+                int p = vec[i].preset;
+                const char* pn = (p >= 0 && p <= 9) ? presetNames[p + 1] : u8"自定义";
+                char label[128];
+                snprintf(label, sizeof(label), u8"配置 %d: %s", i + 1, pn);
+                bool selected = (currentSlot_ == i);
+                if (ImGui::Selectable(label, selected)) {
+                    // 切换前保存当前参数到旧slot
+                    vec[currentSlot_] = getSettings();
+                    currentSlot_ = i;
+                    applySettings(vec[i]);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::PopItemWidth();
+
+        ImGui::SameLine();
+        if (ImGui::Button(u8"新增##addslot")) {
+            vec.push_back(getSettings());
+            currentSlot_ = (int)vec.size() - 1;
+            g_overlay.save(g_overlay.currentImage);
+        }
+        ImGui::SameLine();
+        if (slotCount > 1) {
+            if (ImGui::Button(u8"删除##delslot")) {
+                vec.erase(vec.begin() + currentSlot_);
+                if (currentSlot_ >= (int)vec.size()) currentSlot_ = (int)vec.size() - 1;
+                applySettings(vec[currentSlot_]);
+                g_overlay.save(g_overlay.currentImage);
+            }
+        }
+    }
+
     // 显示范围
     {
         int scopeIdx = (scope_ == Scope::FullScreen) ? 0 : 1;
@@ -932,20 +991,18 @@ void ParticleDemo::renderUI() {
         if (!curPath.empty()) {
             auto newSettings = getSettings();
             auto it = g_overlay.imageParticles.find(curPath);
-            bool hasExistingSettings = (it != g_overlay.imageParticles.end());
-            // 保存条件: 有活跃粒子/有预设/已有保存记录(含清除操作更新)
+            bool hasExistingSettings = (it != g_overlay.imageParticles.end() && !it->second.empty());
+            // 保存条件: 有活跃粒子/有预设/已有保存记录
             bool shouldSave = active_ || currentPreset_ != PresetEffect::None || hasExistingSettings;
             if (shouldSave) {
-                bool changed = !hasExistingSettings ||
-                    memcmp(&it->second, &newSettings, sizeof(particles::ParticleSettings)) != 0;
+                // 确保有vector且currentSlot_有效
+                auto& vec = g_overlay.imageParticles[curPath];
+                if (vec.empty()) vec.push_back(newSettings);
+                if (currentSlot_ < 0 || currentSlot_ >= (int)vec.size()) currentSlot_ = 0;
+                bool changed = memcmp(&vec[currentSlot_], &newSettings, sizeof(particles::ParticleSettings)) != 0;
                 if (changed) {
-                    g_overlay.imageParticles[curPath] = newSettings;
+                    vec[currentSlot_] = newSettings;
                     g_overlay.save(curPath);
-                }
-                // 已保存且当前为非活跃无预设: 清理记录, 避免每次打开面板都保存
-                if (!active_ && currentPreset_ == PresetEffect::None && hasExistingSettings) {
-                    // 设置已更新为非活跃, 下次不再重复保存
-                    // (保留记录, 但内容是active=false, 加载时不会激活粒子)
                 }
             }
         }
@@ -1085,6 +1142,19 @@ void ParticleDemo::applySettings(const ParticleSettings& s) {
     } else {
         setActive(false);
     }
+}
+
+void ParticleDemo::applySettingsList(const std::vector<ParticleSettings>& list) {
+    if (list.empty()) {
+        setActive(false);
+        return;
+    }
+    // 应用第一个slot作为当前编辑的参数
+    currentSlot_ = 0;
+    applySettings(list[0]);
+    // 多slot: 后续slot直接创建emitter但不改变面板参数
+    // (当前实现: 仅第一个slot绑定到面板编辑，多slot同时渲染需要更复杂的emitter管理)
+    // TODO: 未来可扩展为每slot独立emitter组
 }
 
 void shutdownParticleDemo() {

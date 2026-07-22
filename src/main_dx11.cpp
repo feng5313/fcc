@@ -1177,10 +1177,10 @@ int main(int argc, char **argv) {
               {
                 const std::string& curPath = g_overlay.currentImage;
                 auto partIt = g_overlay.imageParticles.find(curPath);
-                if (partIt != g_overlay.imageParticles.end()) {
-                  particles::g_particleDemo->applySettings(partIt->second);
-                  dbgPrint("[fcc] 恢复粒子设置: preset=%d active=%d\n",
-                           partIt->second.preset, partIt->second.active);
+                if (partIt != g_overlay.imageParticles.end() && !partIt->second.empty()) {
+                  particles::g_particleDemo->applySettingsList(partIt->second);
+                  dbgPrint("[fcc] 恢复粒子设置: slots=%zu preset0=%d active0=%d\n",
+                           partIt->second.size(), partIt->second[0].preset, partIt->second[0].active);
                 } else if (openParticle) {
                   particles::g_particleDemo->toggleUI();
                   particles::g_particleDemo->setPreset(particles::PresetEffect::AutumnLeaves);

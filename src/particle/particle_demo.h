@@ -83,6 +83,8 @@ public:
     // 获取/应用可持久化设置 (绑定到媒体文件)
     ParticleSettings getSettings() const;
     void applySettings(const ParticleSettings& s);
+    // 应用多个slot的设置列表 (切媒体时加载)
+    void applySettingsList(const std::vector<ParticleSettings>& list);
     // 延迟应用设置 (particleDemo初始化完成前, 由setCurrentImage调用)
     void setPendingSettings(const ParticleSettings& s) { hasPendingSettings_ = true; pendingSettings_ = s; }
 
@@ -203,6 +205,9 @@ private:
 
     // 发射器ID列表 (用于清除旧预设)
     std::vector<int> emitterIds_;
+
+    // 多slot管理: 当前编辑的slot索引
+    int currentSlot_ = 0;
 
     void clearEmitters();
     void applyPreset();
