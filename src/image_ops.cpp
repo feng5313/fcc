@@ -239,7 +239,7 @@ void showImage(int idx) {
         v.computeFullscreenSize(fbw, fbh);
         if (fbw > 0) {
           v.baseW = fbw; v.baseH = fbh;
-          float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
+          float dispW = v.isRotated90() ? fbh : fbw;
           v.offsetX = (dispW >= v.screenW * 0.8f) ? 0 : v.savedOffsetX;
         }
         v.scale = 1.0f;

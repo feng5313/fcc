@@ -193,9 +193,14 @@ struct ViewerState {
         currentNaturalH = natH;
     }
 
+    // 归一化旋转角度到 [0, 360)
+    int normRotation() const { return ((rotation % 360) + 360) % 360; }
+    // 是否旋转了90°或270°（宽高互换）
+    bool isRotated90() const { return (normRotation() % 180) == 90; }
+
     // 旋转感知的原始尺寸（90°/270°旋转时宽高互换）
-    int effNatW() const { return (rotation % 180 == 90) ? currentNaturalH : currentNaturalW; }
-    int effNatH() const { return (rotation % 180 == 90) ? currentNaturalW : currentNaturalH; }
+    int effNatW() const { return isRotated90() ? currentNaturalH : currentNaturalW; }
+    int effNatH() const { return isRotated90() ? currentNaturalW : currentNaturalH; }
 
     // 全屏适配：按旋转后尺寸算 ratio，但 baseW/baseH 保持未旋转维度
     void computeFullscreenSize(float& outBaseW, float& outBaseH) const {
@@ -242,7 +247,7 @@ struct ViewerState {
         imageCenter(cx, cy);
         float halfW = baseW * scale * 0.5f;
         float halfH = baseH * scale * 0.5f;
-        if (rotation == 90 || rotation == 270) { std::swap(halfW, halfH); }
+        if (isRotated90()) { std::swap(halfW, halfH); }
         return px >= cx - halfW && px <= cx + halfW &&
                py >= cy - halfH && py <= cy + halfH;
     }
@@ -253,7 +258,7 @@ struct ViewerState {
         float cy = screenH * 0.5f + offsetY;
         float dispW = baseW * scale + shadowPx * 2.0f;
         float dispH = baseH * scale + shadowPx * 2.0f;
-        if ((int)std::round(rotation) % 180 == 90) { std::swap(dispW, dispH); }
+        if (isRotated90()) { std::swap(dispW, dispH); }
         outX = std::max(0, (int)(cx - dispW * 0.5f));
         outY = std::max(0, (int)(cy - dispH * 0.5f));
         outW = std::min((int)screenW - outX, (int)(dispW + 1));

@@ -743,6 +743,69 @@ static void processRawInputImpl() {
   }
 }
 
+// 全屏显示模式切换：三态循环 当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
+static void toggleFullscreen(ViewerState &v) {
+  if (v.displayMode == 0) {
+    // 当前尺寸 → 全屏：保存状态
+    v.savedScale = v.scale;
+    v.savedOffsetX = v.offsetX;
+    v.savedOffsetY = v.offsetY;
+    v.scale = 1.0f;
+    v.offsetY = 0;
+    float fbw, fbh;
+    v.computeFullscreenSize(fbw, fbh);
+    if (fbw > 0) {
+      v.baseW = fbw; v.baseH = fbh;
+      // 全屏旋转后宽度接近屏幕宽度（≤20%差距）时居中
+      float dispW = v.isRotated90() ? fbh : fbw;
+      if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
+    }
+    v.displayMode = 1;
+    v.videoFullscreen = true;
+  } else if (v.displayMode == 1) {
+    // 全屏 → 原始尺寸：如果当前尺寸已接近100%则跳过
+    float natW, natH;
+    v.computeOriginalSize(natW, natH, 0.82f);
+    if (natW > 0) {
+      // 5%跳过：当前baseW/baseH与100%尺寸差别<5%
+      float curDispW = v.isRotated90() ? v.baseH : v.baseW;
+      float curDispH = v.isRotated90() ? v.baseW : v.baseH;
+      float natDispW = v.isRotated90() ? natH : natW;
+      float natDispH = v.isRotated90() ? natW : natH;
+      if (curDispW > 0 && std::abs(curDispW - natDispW) / natDispW < 0.05f
+          && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
+        v.scale = v.savedScale;
+        v.offsetX = v.savedOffsetX;
+        v.offsetY = v.savedOffsetY;
+        v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+        v.displayMode = 0;
+        v.videoFullscreen = false;
+      } else {
+        v.baseW = natW; v.baseH = natH;
+        v.scale = 1.0f;
+        v.offsetX = v.savedOffsetX;
+        v.displayMode = 2;
+        v.videoFullscreen = false;
+      }
+    } else {
+      v.scale = 1.0f;
+      v.displayMode = 2;
+      v.videoFullscreen = false;
+    }
+  } else {
+    // 原始尺寸 → 当前尺寸：恢复保存的状态
+    v.scale = v.savedScale;
+    v.offsetX = v.savedOffsetX;
+    v.offsetY = v.savedOffsetY;
+    v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+    v.displayMode = 0;
+    v.videoFullscreen = false;
+  }
+  v.targetScale = v.scale;
+  v.needsUpdate = true;
+}
+
+
 static void processKeyboard(double curTime) {
   auto &v = g_viewer;
 
@@ -990,65 +1053,7 @@ static void processKeyboard(double curTime) {
                                           : _("全图布料: 关"));
         v.needsUpdate = true;
       } else if (action == "toggle_fullscreen") {
-        // 三态循环：当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
-        if (v.displayMode == 0) {
-          // 当前尺寸 → 全屏：保存状态
-          v.savedScale = v.scale;
-          v.savedOffsetX = v.offsetX;
-          v.savedOffsetY = v.offsetY;
-          v.scale = 1.0f;
-          v.offsetY = 0;
-          float fbw, fbh;
-          v.computeFullscreenSize(fbw, fbh);
-          if (fbw > 0) {
-            v.baseW = fbw; v.baseH = fbh;
-            // 全屏旋转后宽度接近屏幕宽度（≤20%差距）时居中
-            float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
-            if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
-          }
-          v.displayMode = 1;
-          v.videoFullscreen = true;
-        } else if (v.displayMode == 1) {
-          // 全屏 → 原始尺寸：如果当前尺寸已接近100%则跳过
-          float natW, natH;
-          v.computeOriginalSize(natW, natH, 0.82f);
-          if (natW > 0) {
-            // 5%跳过：当前baseW/baseH与100%尺寸差别<5%
-            float curDispW = (v.rotation % 180 == 90) ? v.baseH : v.baseW;
-            float curDispH = (v.rotation % 180 == 90) ? v.baseW : v.baseH;
-            float natDispW = (v.rotation % 180 == 90) ? natH : natW;
-            float natDispH = (v.rotation % 180 == 90) ? natW : natH;
-            if (curDispW > 0 && std::abs(curDispW - natDispW) / natDispW < 0.05f
-                && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
-              v.scale = v.savedScale;
-              v.offsetX = v.savedOffsetX;
-              v.offsetY = v.savedOffsetY;
-              v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
-              v.displayMode = 0;
-              v.videoFullscreen = false;
-            } else {
-              v.baseW = natW; v.baseH = natH;
-              v.scale = 1.0f;
-              v.offsetX = v.savedOffsetX;
-              v.displayMode = 2;
-              v.videoFullscreen = false;
-            }
-          } else {
-            v.scale = 1.0f;
-            v.displayMode = 2;
-            v.videoFullscreen = false;
-          }
-        } else {
-          // 原始尺寸 → 当前尺寸：恢复保存的状态
-          v.scale = v.savedScale;
-          v.offsetX = v.savedOffsetX;
-          v.offsetY = v.savedOffsetY;
-          v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
-          v.displayMode = 0;
-          v.videoFullscreen = false;
-        }
-        v.targetScale = v.scale;
-        v.needsUpdate = true;
+        toggleFullscreen(v);
       } else if (action == "delete_curve") {
         if (g_overlay.hoverCurveIdx >= 0) {
           g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
@@ -2184,63 +2189,8 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           if (v.isMusic) {
             // 音乐模式双击：由插件处理（通过 broadcastInputEvent）
           } else {
-            // 三态循环：当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
-            if (v.displayMode == 0) {
-              // 当前尺寸 → 全屏：保存状态
-              v.savedScale = v.scale;
-              v.savedOffsetX = v.offsetX;
-              v.savedOffsetY = v.offsetY;
-              v.scale = 1.0f;
-              v.offsetY = 0;
-              float fbw, fbh;
-              v.computeFullscreenSize(fbw, fbh);
-              if (fbw > 0) {
-                v.baseW = fbw; v.baseH = fbh;
-                float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
-                if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
-              }
-              v.displayMode = 1;
-              v.videoFullscreen = true;
-            } else if (v.displayMode == 1) {
-              float natW, natH;
-              v.computeOriginalSize(natW, natH, 0.82f);
-              if (natW > 0) {
-                float curDispW = (v.rotation % 180 == 90) ? v.baseH : v.baseW;
-                float curDispH = (v.rotation % 180 == 90) ? v.baseW : v.baseH;
-                float natDispW = (v.rotation % 180 == 90) ? natH : natW;
-                float natDispH = (v.rotation % 180 == 90) ? natW : natH;
-                if (curDispW > 0 && std::abs(curDispW - natDispW) / natDispW < 0.05f
-                    && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
-                  v.scale = v.savedScale;
-                  v.offsetX = v.savedOffsetX;
-                  v.offsetY = v.savedOffsetY;
-                  v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
-                  v.displayMode = 0;
-                  v.videoFullscreen = false;
-                } else {
-                  v.baseW = natW; v.baseH = natH;
-                  v.scale = 1.0f;
-                  v.offsetX = v.savedOffsetX;
-                  v.displayMode = 2;
-                  v.videoFullscreen = false;
-                }
-              } else {
-                v.scale = 1.0f;
-                v.displayMode = 2;
-                v.videoFullscreen = false;
-              }
-            } else {
-              // 原始尺寸 → 当前尺寸：恢复保存的状态
-              v.scale = v.savedScale;
-              v.offsetX = v.savedOffsetX;
-              v.offsetY = v.savedOffsetY;
-              v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
-              v.displayMode = 0;
-              v.videoFullscreen = false;
-            }
+            toggleFullscreen(v);
           }
-          v.targetScale = v.scale;
-          v.needsUpdate = true;
         } else {
           // 单击：立即切换滚轮模式，toast延迟到确认不是双击后显示
           // 音乐模式：禁用滚轮切换，单击不触发模式切换

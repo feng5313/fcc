@@ -604,7 +604,7 @@ static void cb_image_get_rect(float* x, float* y, float* w, float* h) {
     float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
     float dispW = g_viewer.baseW * g_viewer.scale;
     float dispH = g_viewer.baseH * g_viewer.scale;
-    if (g_viewer.rotation == 90 || g_viewer.rotation == 270) std::swap(dispW, dispH);
+    if (g_viewer.isRotated90()) std::swap(dispW, dispH);
     if (x) *x = cx - dispW * 0.5f;
     if (y) *y = cy - dispH * 0.5f;
     if (w) *w = dispW;

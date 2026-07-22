@@ -181,7 +181,11 @@ void renderFrame() {
         float t = std::min((float)(v.currentTime - v.rotAnimStartTime) / g_config.zoomAnimDuration, 1.0f);
         float eased = 1.0f - std::pow(1.0f - t, 3);
         v.rotation = v.rotAnimStartRot + (v.rotAnimTarget - v.rotAnimStartRot) * eased;
-        if (t >= 1.0f) { v.rotation = v.rotAnimTarget; v.rotAnimating = false; }
+        if (t >= 1.0f) {
+            // 归一化到 [0, 360)，避免负旋转角度导致后续取模判断出错
+            v.rotation = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+            v.rotAnimating = false;
+        }
     }
 
     // Alt+方向键平滑移动插值
