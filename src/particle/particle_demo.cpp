@@ -403,6 +403,29 @@ void ParticleDemo::applyPreset() {
     }
     default: break;
     }
+
+    // 应用自定义参数到所有创建的emitter (修复: 持久化加载后自定义参数不生效)
+    applyCustomParamsToEmitters();
+}
+
+void ParticleDemo::applyCustomParamsToEmitters() {
+    if (!g_particleSystem || emitterIds_.empty()) return;
+    if (!useCustomParams_) return;
+    for (int id : emitterIds_) {
+        EmitterConfig& em = g_particleSystem->getEmitter(id);
+        em.gravityOverride = paramGravity_;
+        em.windFactorOverride = paramWindFactor_;
+        em.sizeOverride = paramSize_;
+        em.lifeOverride = paramLife_;
+        em.emitRate = paramEmitRate_;
+        em.colorHue = paramHue_;
+        em.colorSaturation = paramSaturation_;
+        em.colorLightness = paramLightness_;
+        if (paramMeshIdx_ == 0) em.shape = EmitterShape::Box;
+        else if (paramMeshIdx_ == 1) em.shape = EmitterShape::Sphere;
+        else if (paramMeshIdx_ == 2) em.shape = EmitterShape::Disk;
+        else if (paramMeshIdx_ == 3) em.shape = EmitterShape::Cone;
+    }
 }
 
 } // namespace particles

@@ -206,6 +206,7 @@ private:
 
     void clearEmitters();
     void applyPreset();
+    void applyCustomParamsToEmitters(); // 将自定义参数应用到所有活跃emitter
 };
 
 // 全局演示实例
