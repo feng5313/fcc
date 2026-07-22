@@ -637,31 +637,42 @@ void ParticleDemo::updateAndRender(float dt) {
 }
 
 void ParticleDemo::renderUI() {
-    if (!showUI_) { panelRectValid_ = false; return; }
+    if (!showUI_) { panelRectValid_ = false; wasOpen_ = false; repositionFrames_ = 0; return; }
 
-    // ── 面板: 固定宽度，高度自适应 ──
-    // 首次打开: 定位到图片右边，底部与图片底部对齐
-    // 注意: 使用g_viewer.screenW/H(真实屏幕分辨率), screenW_/H_在renderToPixels中设为FBO分辨率(=全屏分辨率)
-    static bool s_firstOpen = true;
-    if (s_firstOpen) {
-        float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
-        float imgR = realSW * 0.5f + 50;
-        float panelY = 50;
-        float panelH = 600; // 预估面板高度
+    // ── 每次打开时重新定位: 对齐图片右边缘和底部 ──
+    bool justOpened = !wasOpen_;
+    wasOpen_ = true;
+
+    float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
+    float realSH = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
+
+    if (justOpened) {
+        // 计算图片在屏幕上的右边缘和底部
+        float imgR = realSW * 0.5f + 50;   // 默认位置（图片未加载时）
+        float imgBottom = realSH - 50;
         if (g_viewer.dimsLoaded) {
             float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
             float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
             float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
             float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-            imgR = cx + halfW + 20;
-            float imgBottom = cy + halfH;
-            panelY = imgBottom - panelH; // 底部对齐
-            if (panelY < 50) panelY = 50; // 不超出屏幕顶部
-            if (imgR + 340 > realSW) imgR = realSW - 360; // 防溢出
+            if (g_viewer.isRotated90()) std::swap(halfW, halfH); // 旋转90/270度时宽高互换
+            imgR = cx + halfW;              // 面板左边缘 = 紧贴图片右边缘
+            imgBottom = cy + halfH;         // 图片底部
         }
-        ImGui::SetNextWindowPos(ImVec2(imgR, panelY), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(340, panelH), ImGuiCond_FirstUseEver);
-        s_firstOpen = false;
+
+        // 估算面板高度（上次关闭前记录的高度，或默认600）
+        // 注意: panelRectValid_在关闭时已重置为false，但 panelBottom_/panelTop_ 仍保留上次值
+        float estPanelH = (panelBottom_ > panelTop_)
+                          ? (panelBottom_ - panelTop_) : 600.0f;
+        float panelX = imgR;
+        float panelY = imgBottom - estPanelH;  // 底部对齐
+        if (panelY < 50) panelY = 50;          // 不超出屏幕顶部
+        if (panelX + 340 > realSW) panelX = realSW - 360; // 防右溢出
+
+        ImGui::SetNextWindowPos(ImVec2(panelX, panelY), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(340, estPanelH), ImGuiCond_FirstUseEver);
+        // AlwaysAutoResize 需要 2~3 帧才能收敛到真实尺寸，设置持续修正帧数
+        repositionFrames_ = 3;
     }
     ImGui::SetNextWindowSizeConstraints(ImVec2(300, 100), ImVec2(500, 2000));
 
@@ -672,7 +683,25 @@ void ParticleDemo::renderUI() {
         ImGui::End(); return;
     }
 
-    ImVec2 winPos = ImGui::GetWindowPos();
+    // 打开后前N帧: 用实际窗口高度精确调整底部对齐
+    // (AlwaysAutoResize模式下，窗口真实尺寸需要数帧才收敛，持续修正确保最终精确对齐)
+    if (repositionFrames_ > 0 && g_viewer.dimsLoaded) {
+        ImVec2 winSize = ImGui::GetWindowSize();
+        float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+        float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+        if (g_viewer.isRotated90()) std::swap(halfW, halfH);
+        float imgR = cx + halfW;          // 紧贴图片右边缘
+        float imgBottom = cy + halfH;
+
+        float panelX = imgR;
+        float panelY = imgBottom - winSize.y;  // 真正的底部对齐
+        if (panelY < 50) panelY = 50;
+        if (panelX + winSize.x > realSW) panelX = realSW - winSize.x - 20;
+        ImGui::SetWindowPos(ImVec2(panelX, panelY));
+        repositionFrames_--;
+    }
 
     float contentW = ImGui::GetWindowContentRegionMax().x -
                      ImGui::GetWindowContentRegionMin().x;

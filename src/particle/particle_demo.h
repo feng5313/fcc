@@ -203,6 +203,11 @@ private:
     float panelLeft_ = 0, panelTop_ = 0, panelRight_ = 0, panelBottom_ = 0;
     bool panelRectValid_ = false;
 
+    // 跟踪面板打开/关闭状态变化（用于每次打开时重新定位）
+    bool wasOpen_ = false;
+    // 打开后前N帧持续修正位置（AlwaysAutoResize需要2~3帧才收敛到真实尺寸）
+    int repositionFrames_ = 0;
+
     // 发射器ID列表 (用于清除旧预设)
     std::vector<int> emitterIds_;
 
