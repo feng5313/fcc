@@ -428,6 +428,11 @@ void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
 }
 
 void ParticleDemo::applyPreset() {
+    static int s_applyCount = 0;
+    s_applyCount++;
+    if (s_applyCount <= 20)
+        dbgPrint("[applyPreset] #%d preset=%d emitterIds=%d slotGroups=%d\n",
+                 s_applyCount, (int)currentPreset_, (int)emitterIds_.size(), (int)slotEmitterGroups_.size());
     clearEmitters();
     if (!g_particleSystem) return;
     setupEnvironment();

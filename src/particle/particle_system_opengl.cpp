@@ -602,15 +602,31 @@ void ParticleSystem::uploadEmitterData() {
 
     stats_.emitAccumulator = (int)totalEmit;
 
-    // 诊断: 每60帧打印emitter状态
+    // 诊断: 前20帧详细打印 + 每120帧概要
     static int s_uploadDiagFrame = 0;
+    static double s_lastDiagTime = 0;
     s_uploadDiagFrame++;
-    if (s_uploadDiagFrame % 60 == 1) {
+    bool verboseDiag = (s_uploadDiagFrame <= 20);
+    // 每秒打印一次(使用环境时间)
+    if (env_.time - s_lastDiagTime > 1.0) {
+        s_lastDiagTime = env_.time;
+        verboseDiag = true;
+    }
+    if (verboseDiag) {
         int validCount = 0;
-        for (auto& em : emitters_) if (em.type < ParticleType::Count) validCount++;
-        dbgPrint("[emit_diag] frame=%d emitters_total=%d valid=%d gpu=%d totalEmit=%d active=%d\n",
-                 s_uploadDiagFrame, (int)emitters_.size(), validCount, (int)gpuEmitters.size(),
-                 (int)totalEmit, stats_.activeParticles);
+        float firstEmitRate = 0, firstAccum = 0;
+        int firstType = -1;
+        float firstMaxP = 0;
+        for (auto& em : emitters_) {
+            if (em.type < ParticleType::Count) {
+                validCount++;
+                if (firstType < 0) { firstEmitRate = em.emitRate; firstAccum = em.emitAccumulator; firstType = (int)em.type; firstMaxP = (float)em.maxParticles; }
+            }
+        }
+        dbgPrint("[emit_diag] frame=%d t=%.1f emitters=%d/%d gpu=%d totalEmit=%d active=%d dt=%.4f first(type=%d rate=%.1f accum=%.3f maxP=%.0f)\n",
+                 s_uploadDiagFrame, env_.time, validCount, (int)emitters_.size(), (int)gpuEmitters.size(),
+                 (int)totalEmit, stats_.activeParticles, env_.deltaTime,
+                 firstType, firstEmitRate, firstAccum, firstMaxP);
     }
 
     // 上传发射器数据 (上限32个, 与预分配缓冲匹配)
@@ -782,11 +798,16 @@ void ParticleSystem::update(float dt) {
     }
 
     // ---- Pass 2: 粒子发射 ----
-    // totalEmit已在上方CS范围计算时定义
     if (totalEmit > 0) {
         glUseProgram(gpu_->emitProgram);
 
         GLuint emitBlockIdx = myGetUniformBlockIndex(gpu_->emitProgram, "EmitUniform");
+        static int s_emitDiagCount = 0;
+        s_emitDiagCount++;
+        if (s_emitDiagCount <= 5) {
+            dbgPrint("[emit_pass] totalEmit=%d emitBlockIdx=%u INVALID=%u\n",
+                     (int)totalEmit, emitBlockIdx, GL_INVALID_INDEX);
+        }
         if (emitBlockIdx != GL_INVALID_INDEX) {
             struct EmitUBO {
                 uint32_t emitterCount, maxParticles, aliveLimit, pad1;
@@ -831,7 +852,18 @@ void ParticleSystem::update(float dt) {
         if (cntPtr) {
             int fc = (int)cntPtr[0];
             stats_.activeParticles = (fc >= 0 && fc <= maxParticles_) ? (maxParticles_ - fc) : 0;
+            static int s_cntDiagCount = 0;
+            s_cntDiagCount++;
+            if (s_cntDiagCount <= 10) {
+                dbgPrint("[counter_readback] freeCount=%d active=%d maxP=%d\n",
+                         fc, stats_.activeParticles, maxParticles_);
+            }
             myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+        } else {
+            static int s_mapFailCount = 0;
+            s_mapFailCount++;
+            if (s_mapFailCount <= 5)
+                dbgPrint("[counter_readback] mapBuffer FAILED!\n");
         }
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }

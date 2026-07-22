@@ -314,7 +314,18 @@ void runAutoTest(double curTime) {
         }
 
         // 等待5秒让旧粒子全部死亡 + 新粒子发射稳定
-        if (elapsed < 5.0) return;
+        if (elapsed < 5.0) {
+            // 每秒打印一次粒子系统状态
+            static double s_lastDiagTime = 0;
+            if (curTime - s_lastDiagTime > 1.0) {
+                s_lastDiagTime = curTime;
+                const auto& stats = particles::g_particleSystem->getStats();
+                int emitCount = particles::g_particleSystem->getEmitterCount();
+                logBoth("[状态] %s: elapsed=%.1fs emitters=%d active=%d emit=%d\n",
+                        pt.name, elapsed, emitCount, stats.activeParticles, stats.emitAccumulator);
+            }
+            return;
+        }
 
         // 收集结果 (多帧采样取最佳)
         if (elapsed < 6.0) {
