@@ -1257,6 +1257,8 @@ int main(int argc, char **argv) {
         }
 
         if (rendered) {
+          // auto-test: 设置粒子FBO诊断buffer供test_runner分析
+          if (autoTest) setParticleDiagBuffer(s_particleBuf, particleW, particleH);
           if (s_particleTexW != particleW || s_particleTexH != particleH) {
             if (s_particleTex) dx11DestroyTexture(s_particleTex);
             s_particleTex = dx11CreateTexture(s_particleBuf, particleW, particleH);

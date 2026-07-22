@@ -25,18 +25,18 @@ namespace particles {
 struct ParticleSettings {
     bool active = false;
     int preset = -1;           // PresetEffect as int (-1=None)
-    int particleCount = 1000;
+    int particleCount = 100;
     float windStrength = 0.5f;
     float windDirection = 3.0f;
     float turbulence = 1.0f;
-    int scope = 0;             // 0=FullScreen, 1=ImageArea
+    int scope = 1;             // 固定为ImageArea
 
     // 单粒子类型详细参数 (用户在面板中调节的完整参数集)
     int selectedType = 0;          // 当前选中的粒子类型 (0-13)
     bool useCustomParams = false;   // 是否使用自定义参数(而非类型默认)
     int paramTexIdx = 0;       // 贴图变体索引 (0=随机, 1..N=指定)
     int paramMeshIdx = 0;      // 模型/形状索引
-    float paramGravity = 2.0f;
+    float paramGravity = 9.8f;
     float paramDrag = 0.5f;
     float paramWindFactor = 2.0f;
     float paramSize = 20.0f;
@@ -142,7 +142,7 @@ public:
     bool renderToPixels(unsigned char* pixelBuffer, int w, int h, float dt);
 
     // 测试接口: 清除所有发射器 (用于auto-test)
-    void clearAllEmitters() { clearEmitters(); }
+    void clearAllEmitters() { clearAllSlotEmitters(); }
 
 private:
 
@@ -157,14 +157,14 @@ private:
     float windStrength_ = 0.5f;
     float windDirection_ = 3.0f; // 时钟方向: 0=随机, 3=右(默认), 6=下, 9=左, 12=上
     float turbulence_ = 1.0f;
-    int particleCount_ = 1000;
+    int particleCount_ = 100;
     bool showUI_ = false;
-    bool pixelCollision_ = false; // DX11模式下默认关闭（FBO无背景内容可捕获）
-    Scope scope_ = Scope::FullScreen; // 粒子显示范围：全屏 or 图片区域
+    bool pixelCollision_ = false;
+    Scope scope_ = Scope::ImageArea; // 固定为图片区域
 
     // 单粒子类型实时参数 (用于UI调节)
     int selectedType_ = 0;          // 当前选中的粒子类型 (0-13)
-    float paramGravity_ = 2.0f;
+    float paramGravity_ = 9.8f;
     float paramDrag_ = 0.5f;
     float paramWindFactor_ = 2.0f;
     float paramSize_ = 20.0f;

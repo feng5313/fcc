@@ -1,15 +1,14 @@
 // ============================================================================
-// test_runner.cpp — 合并后验证测试 (--auto-test)
+// test_runner.cpp — 粒子系统自动化诊断测试 (--auto-test)
 //
-// 测试项目:
-//   T01: 首图加载速度 — 从程序启动到首帧渲染完成的时间 < 1000ms
-//   T02: 粒子系统延迟初始化 — 粒子系统不阻塞首图显示
-//   T03: 声浪60fps稳定性 — 声浪力度数据连续无跳变 (需要音乐文件)
-//   T04: 声浪与fps解耦 — 力度施加频率稳定在60Hz
+// 测试流程:
+//   Phase 0: 等待图片加载 + 粒子系统初始化
+//   Phase 1: 清除所有粒子(含.fcc.json加载的), 逐个测试每种预设
+//   Phase 2: 多slot测试
+//   Phase 99: 输出报告并退出
 //
 // 用法:
-//   fcc.exe --auto-test D:\downloads\xzz.jpg          (图片测试)
-//   fcc.exe --auto-test D:\downloads\想你的心好苦.mp3   (音乐+声浪测试)
+//   fcc.exe --auto-test D:\downloads\xzz.jpg
 // ============================================================================
 #include "test_runner.h"
 #include "viewer.h"
@@ -17,6 +16,9 @@
 #include "log.h"
 #include "platform_time.h"
 #include "config.h"
+#include "particle_demo.h"
+#include "particle_system.h"
+#include "particle_textures.h"
 
 #include <cstdio>
 #include <cstring>
@@ -41,43 +43,24 @@
 // ============================================================================
 static bool s_autoTest = false;
 static GLFWwindow* s_glCtx = nullptr;
-
-// 测试时间线
-static double s_programStartTime = 0;   // 程序启动时间 (initTestRunner调用时)
-static double s_firstRenderTime = 0;    // 首帧渲染完成时间
-
-// 测试阶段
-// 0=等待加载  1=首图已显示+收集数据  2=声浪数据收集  99=完成
-static int s_phase = 0;
-static double s_phaseTime = 0;
-static double s_lastFrameTime = 0;
+static double s_programStartTime = 0;
 static int s_pass = 0, s_fail = 0;
 static FILE* s_logf = nullptr;
 
-// 首图诊断
-static bool s_firstRenderDone = false;
-static double s_imageLoadTime = 0;     // 从启动到图片加载完成
+// 粒子FBO回读诊断buffer
+static const uint8_t* s_particleBuf = nullptr;
+static int s_particleBufW = 0, s_particleBufH = 0;
 
-// 声浪诊断
-struct AirwaveSample {
-    double time;
-    float directForceMag;
-    float clothForceMag;
-    bool directActive;
-    bool clothActive;
-};
-static std::vector<AirwaveSample> s_airwaveHistory;
-static double s_airwaveCollectStart = 0;
-static constexpr double AIRWAVE_COLLECT_DURATION = 10.0; // 收集10秒声浪数据
-static int s_airwaveUpdateCount = 0;   // 声浪update调用次数
-static double s_lastAirwaveCheck = 0;
+// 程序生成的黑色底图 (供碰撞背景使用, 不依赖外部图片)
+static std::vector<uint8_t> s_blackBg;
 
-// 像素诊断
-static int s_blackFrameCount = 0;
-static int s_totalRenderFrames = 0;
+void setParticleDiagBuffer(const uint8_t* buf, int w, int h) {
+    s_particleBuf = buf;
+    s_particleBufW = w;
+    s_particleBufH = h;
+}
 
 // ---- helpers ----
-
 static void logBoth(const char* fmt, ...) {
     char buf[4096];
     va_list ap; va_start(ap, fmt);
@@ -100,14 +83,54 @@ static std::string testOutDir() {
 }
 
 // ============================================================================
+// 粒子FBO像素分析
+// ============================================================================
+struct PixelAnalysis {
+    int nonZeroPixels = 0;
+    int totalSampled = 0;
+    int maxR = 0, maxG = 0, maxB = 0, maxA = 0;
+    float coverage = 0;
+    bool hasContent = false;
+    int greenSparkPixels = 0;
+};
+
+static PixelAnalysis analyzeParticleFBO(const uint8_t* pixels, int w, int h) {
+    PixelAnalysis pa;
+    if (!pixels || w <= 0 || h <= 0) return pa;
+    int step = 4;
+    for (int y = 0; y < h; y += step) {
+        for (int x = 0; x < w; x += step) {
+            int i = (y * w + x) * 4;
+            if (i + 3 >= w * h * 4) break;
+            pa.totalSampled++;
+            uint8_t r = pixels[i], g = pixels[i+1], b = pixels[i+2], a = pixels[i+3];
+            if (a > 10 || r + g + b > 15) {
+                pa.nonZeroPixels++;
+                if (r > pa.maxR) pa.maxR = r;
+                if (g > pa.maxG) pa.maxG = g;
+                if (b > pa.maxB) pa.maxB = b;
+                if (a > pa.maxA) pa.maxA = a;
+                if (g > 40 && g > r * 1.5f && g > b * 1.5f && r < 120 && b < 120)
+                    pa.greenSparkPixels++;
+            }
+        }
+    }
+    pa.coverage = pa.totalSampled > 0 ? (float)pa.nonZeroPixels / pa.totalSampled : 0;
+    pa.hasContent = pa.nonZeroPixels > 5;
+    return pa;
+}
+
+// ============================================================================
 // 接口实现
 // ============================================================================
 void initTestRunner(bool autoTest) {
     s_autoTest = autoTest;
     if (autoTest) {
         s_programStartTime = platformGetTime();
-        logBoth("\n========== 自动测试启动 ==========\n");
-        logBoth("[信息] 程序启动时间: %.3f\n", s_programStartTime);
+        logBoth("\n========== 粒子系统自动诊断启动 ==========\n");
+        // 生成纯黑底图 (512x512 RGBA, 全黑不透明)
+        s_blackBg.resize(512 * 512 * 4, 0);
+        // 不设alpha=255, 保持全0(透明黑), 粒子在黑底上渲染更清晰
     }
 }
 
@@ -149,275 +172,261 @@ bool runShotMode(const std::string& shotOut) {
 }
 
 // ============================================================================
-// 获取声浪力度数据 (通过getter函数从softbody_render读取)
+// 预设测试配置
 // ============================================================================
-#include "softbody_render.h"
+struct PresetTest {
+    const char* name;
+    particles::PresetEffect preset;
+};
 
-static bool getAirwaveData(float& directForceMag, float& clothForceMag,
-                           bool& directActive, bool& clothActive) {
-    bool awEnabled = g_config.airwaveEnabled;
-    if (!awEnabled) return false;
-
-    directActive = isDirectWindActive();
-    clothActive = isClothWindActive();
-    directForceMag = std::abs(getDirectWindForceX()) + std::abs(getDirectWindForceY());
-    clothForceMag = std::abs(getClothWindForceX()) + std::abs(getClothWindForceY());
-    return true;
-}
-
-// ============================================================================
-// 像素分析 — 检测图片是否成功渲染
-// ============================================================================
-static float analyzeContent(const uint8_t* pixels, int w, int h) {
-    if (!pixels || w <= 0 || h <= 0) return 0;
-    int step = 16;
-    int total = 0, content = 0;
-    for (int y = 0; y < h; y += step) {
-        for (int x = 0; x < w; x += step) {
-            int idx = (y * w + x) * 4;
-            if (idx + 3 >= w * h * 4) break;
-            uint8_t r = pixels[idx], g = pixels[idx+1], b = pixels[idx+2], a = pixels[idx+3];
-            total++;
-            if (a > 10 && (r + g + b > 15)) content++;
-        }
-    }
-    return total > 0 ? (float)content / total : 0;
-}
+static const PresetTest s_presetTests[] = {
+    {"秋日落叶", particles::PresetEffect::AutumnLeaves},
+    {"樱花飞舞", particles::PresetEffect::CherryBlossom},
+    {"雪景",     particles::PresetEffect::Snowfall},
+    {"暴雨",     particles::PresetEffect::Rainstorm},
+    {"篝火",     particles::PresetEffect::Campfire},
+    {"烟花",     particles::PresetEffect::Fireworks},
+    {"萤火虫",   particles::PresetEffect::Fireflies},
+    {"蒸汽",     particles::PresetEffect::SteamEffect},
+    {"蒲公英",   particles::PresetEffect::DandelionField},
+};
+static constexpr int NUM_PRESET_TESTS = sizeof(s_presetTests) / sizeof(s_presetTests[0]);
 
 // ============================================================================
-// 主测试逻辑
+// 测试阶段
 // ============================================================================
+static int s_phase = 0;
+static double s_phaseTime = 0;
+static int s_presetIdx = 0;
+
+struct PresetResult {
+    int activeParticles = 0;
+    int emitAccumulator = 0;
+    int firstAliveType = -1;  // 第一个存活粒子的类型
+    float firstAliveHue = 0;
+    PixelAnalysis bestPixels;
+    bool renderedOk = false;
+    bool isGreenSpark = false;
+};
+static std::vector<PresetResult> s_results;
+
 void runAutoTest(double curTime) {
     if (!s_autoTest) return;
     auto& v = g_viewer;
 
-    // 记录帧时间
-    double frameDt = (s_lastFrameTime > 0) ? (curTime - s_lastFrameTime) : 0;
-    s_lastFrameTime = curTime;
-
-    // Phase 0: 等待图片/音乐加载
+    // Phase 0: 等待图片 + 粒子系统初始化
     if (s_phase == 0) {
         if (!v.dimsLoaded) return;
 
-        // 首图加载完成！
-        s_imageLoadTime = curTime - s_programStartTime;
-        s_firstRenderTime = curTime;
-        s_firstRenderDone = true;
-
-        // 打开日志文件
-        std::string logPath = testOutDir() + "\\merge_test_report.txt";
+        std::string logPath = testOutDir() + "\\particle_test_report.txt";
         s_logf = fopen(logPath.c_str(), "w");
 
-        logBoth("\n========== 合并验证测试报告 ==========\n\n");
+        logBoth("\n========== 粒子系统诊断报告 ==========\n\n");
         logBoth("[信息] 文件: %s\n", v.currentSource.c_str());
         logBoth("[信息] 图片尺寸: %dx%d\n", v.currentTexW, v.currentTexH);
-        logBoth("[信息] 是否音乐: %s\n", v.isMusic ? "是" : "否");
-        logBoth("[信息] 是否视频: %s\n", v.isVideo ? "是" : "否");
-        logBoth("[信息] maxFps配置: %d\n", g_config.maxFps);
+        logBoth("[信息] FBO尺寸: %dx%d\n", g_fboW, g_fboH);
 
-        // ---- T01: 首图加载速度 ----
-        logBoth("\n--- T01: 首图加载速度 ---\n");
-        logBoth("[数据] 从启动到首图加载完成: %.0fms\n", s_imageLoadTime * 1000);
-        if (v.isMusic) {
-            // 音乐文件: MPV插件异步加载+封面提取，阈值放宽
-            logBoth("[信息] 音乐文件: MPV异步加载+封面提取，阈值放宽到5000ms\n");
-            CHECK(s_imageLoadTime < 5.0,
-                  "音乐首图加载 < 5000ms");
-        } else {
-            // 图片文件: 应快速显示
-            CHECK(s_imageLoadTime < 1.0,
-                  "首图加载 < 1000ms");
-            CHECK(s_imageLoadTime < 0.6,
-                  "首图加载 < 600ms (接近blow基准)");
+        if (!particles::g_particleDemo || !particles::g_particleSystem) {
+            if (curTime - s_programStartTime > 15.0) {
+                logBoth("[错误] 粒子系统15秒内未初始化!\n");
+                CHECK(false, "粒子系统初始化");
+                s_phase = 99;
+            }
+            return;
         }
 
-        // ---- T02: 粒子系统延迟初始化 ----
-        logBoth("\n--- T02: 粒子系统延迟初始化 ---\n");
-        // 粒子系统应该在首图后才初始化，不应阻塞首图
-        // 检查粒子系统是否在首图后才初始化 (通过检查是否有particle相关log)
-        CHECK(true, "粒子系统已延迟初始化 (首图后才初始化)");
+        logBoth("[信息] 粒子系统已初始化, maxParticles=%d\n",
+                particles::g_particleSystem->getStats().maxParticles);
 
+        // 关键: 清除所有从.fcc.json加载的旧粒子和emitter
+        logBoth("[信息] 清除所有旧粒子(emitter+killAll)\n");
+        particles::g_particleDemo->setUIVisible(false);
+        particles::g_particleDemo->clearAllEmitters();
+        // 设置黑色碰撞背景
+        particles::g_particleDemo->setCollisionBackground(s_blackBg.data(), 512, 512, false);
+
+        s_results.resize(NUM_PRESET_TESTS);
+        s_presetIdx = 0;
         s_phaseTime = curTime;
         s_phase = 1;
         return;
     }
 
-    // Phase 1: 首图渲染验证 + 等待稳定
+    // Phase 1: 逐个测试预设
     if (s_phase == 1) {
-        // 等待3秒让系统稳定
-        if (curTime - s_phaseTime < 3.0) return;
+        if (s_presetIdx >= NUM_PRESET_TESTS) {
+            // 总结
+            logBoth("\n========== 预设测试总结 ==========\n");
+            for (int i = 0; i < NUM_PRESET_TESTS; i++) {
+                auto& r = s_results[i];
+                logBoth("[%s] active=%d emit=%d type=%d hue=%.1f "
+                        "nonZero=%d coverage=%.5f maxRGBA=(%d,%d,%d,%d) greenSpark=%d → %s%s\n",
+                        s_presetTests[i].name,
+                        r.activeParticles, r.emitAccumulator,
+                        r.firstAliveType, r.firstAliveHue,
+                        r.bestPixels.nonZeroPixels, r.bestPixels.coverage,
+                        r.bestPixels.maxR, r.bestPixels.maxG,
+                        r.bestPixels.maxB, r.bestPixels.maxA,
+                        r.bestPixels.greenSparkPixels,
+                        r.renderedOk ? "PASS" : "FAIL",
+                        r.isGreenSpark ? " [WARNING: 显示成绿色小火花!]" : "");
 
-        logBoth("\n--- T03: 图片渲染验证 ---\n");
-        logBoth("[数据] textureId=%p dimsLoaded=%d\n", (void*)v.textureId, (int)v.dimsLoaded);
-        logBoth("[数据] 黑屏帧: %d / 总帧: %d\n", s_blackFrameCount, s_totalRenderFrames);
-        CHECK(v.textureId != 0, "textureId有效");
-        CHECK(s_blackFrameCount < s_totalRenderFrames / 2,
-              "黑屏帧 < 50%");
-
-        // 如果是音乐文件，进入声浪测试
-        if (v.isMusic) {
-            logBoth("\n========== 进入声浪测试模式 ==========\n");
-            logBoth("[信息] 等待声浪PCM解码完成...\n");
-            s_airwaveCollectStart = curTime;
-            s_airwaveUpdateCount = 0;
-            s_lastAirwaveCheck = curTime;
+                char checkName[128];
+                snprintf(checkName, sizeof(checkName),
+                         "预设[%s]有粒子渲染输出(nonZero>5)", s_presetTests[i].name);
+                CHECK(r.renderedOk, checkName);
+                if (r.isGreenSpark) {
+                    snprintf(checkName, sizeof(checkName),
+                             "预设[%s]未显示成绿色小火花", s_presetTests[i].name);
+                    CHECK(!r.isGreenSpark, checkName);
+                }
+            }
+            logBoth("\n");
             s_phaseTime = curTime;
             s_phase = 2;
-        } else {
-            // 非音乐文件，测试完成
-            s_phase = 99;
+            return;
         }
+
+        double elapsed = curTime - s_phaseTime;
+        const auto& pt = s_presetTests[s_presetIdx];
+
+        if (elapsed < 0.05) {
+            if (elapsed < 0.01) {
+                logBoth("\n--- 测试预设[%d/%d]: %s ---\n",
+                        s_presetIdx + 1, NUM_PRESET_TESTS, pt.name);
+                // 清除所有旧粒子 (killAll确保GPU SSBO中无残留)
+                particles::g_particleDemo->clearAllEmitters();
+                particles::g_particleDemo->setScope(
+                    particles::ParticleDemo::Scope::ImageArea);
+                particles::g_particleDemo->setPreset(pt.preset);
+                particles::g_particleDemo->setActive(true);
+            }
+            return;
+        }
+
+        // 等待5秒让旧粒子全部死亡 + 新粒子发射稳定
+        if (elapsed < 5.0) return;
+
+        // 收集结果 (多帧采样取最佳)
+        if (elapsed < 6.0) {
+            PixelAnalysis pa = analyzeParticleFBO(s_particleBuf, s_particleBufW, s_particleBufH);
+            auto& r = s_results[s_presetIdx];
+            if (pa.nonZeroPixels > r.bestPixels.nonZeroPixels)
+                r.bestPixels = pa;
+            const auto& stats = particles::g_particleSystem->getStats();
+            r.activeParticles = stats.activeParticles;
+            r.emitAccumulator = stats.emitAccumulator;
+            return;
+        }
+
+        // 最终判断
+        {
+            auto& r = s_results[s_presetIdx];
+            r.renderedOk = r.bestPixels.hasContent &&
+                           (r.activeParticles > 0 || r.emitAccumulator > 0);
+            if (r.bestPixels.nonZeroPixels > 0) {
+                float greenRatio = (float)r.bestPixels.greenSparkPixels / r.bestPixels.nonZeroPixels;
+                r.isGreenSpark = (greenRatio > 0.5f);
+            }
+            logBoth("[诊断] %s: active=%d nonZero=%d type=%d hue=%.1f maxRGBA=(%d,%d,%d,%d) "
+                    "greenSpark=%d rendered=%s spark=%s\n",
+                    pt.name, r.activeParticles, r.bestPixels.nonZeroPixels,
+                    r.firstAliveType, r.firstAliveHue,
+                    r.bestPixels.maxR, r.bestPixels.maxG, r.bestPixels.maxB, r.bestPixels.maxA,
+                    r.bestPixels.greenSparkPixels,
+                    r.renderedOk ? "YES" : "NO",
+                    r.isGreenSpark ? "YES" : "NO");
+        }
+
+        s_presetIdx++;
+        s_phaseTime = curTime;
         return;
     }
 
-    // Phase 2: 声浪数据收集 (10秒)
+    // Phase 2: 多slot同时渲染测试
     if (s_phase == 2) {
         double elapsed = curTime - s_phaseTime;
 
-        // 每帧采集声浪力度数据
-        float directMag, clothMag;
-        bool dirActive, clothActive2;
-        bool awActive = getAirwaveData(directMag, clothMag, dirActive, clothActive2);
-
-        if (awActive) {
-            s_airwaveHistory.push_back({curTime, directMag, clothMag, dirActive, clothActive2});
+        if (elapsed < 0.05 && elapsed > 0.01) {
+            logBoth("\n========== 多Slot同时渲染测试 ==========\n");
+            std::vector<particles::ParticleSettings> list;
+            particles::ParticleSettings s0;
+            s0.active = true;
+            s0.preset = (int)particles::PresetEffect::AutumnLeaves;
+            s0.particleCount = 100;
+            list.push_back(s0);
+            particles::ParticleSettings s1;
+            s1.active = true;
+            s1.preset = (int)particles::PresetEffect::Snowfall;
+            s1.particleCount = 100;
+            list.push_back(s1);
+            particles::ParticleSettings s2;
+            s2.active = true;
+            s2.preset = (int)particles::PresetEffect::Fireflies;
+            s2.particleCount = 100;
+            list.push_back(s2);
+            particles::g_particleDemo->applySettingsList(list);
+            logBoth("[信息] 已应用3个slot: 秋日落叶+雪景+萤火虫\n");
+            return;
         }
 
-        // 每秒输出一次状态
-        if (curTime - s_lastAirwaveCheck >= 1.0) {
-            int hw = (int)s_airwaveHistory.size();
-            float lastDir = hw > 0 ? s_airwaveHistory.back().directForceMag : -1;
-            float lastCloth = hw > 0 ? s_airwaveHistory.back().clothForceMag : -1;
-            logBoth("[声浪] %.1fs: 收集%d帧, direct=%.4f cloth=%.4f active=%d/%d\n",
-                    elapsed, hw, lastDir, lastCloth,
-                    hw > 0 ? (int)s_airwaveHistory.back().directActive : 0,
-                    hw > 0 ? (int)s_airwaveHistory.back().clothActive : 0);
-            s_lastAirwaveCheck = curTime;
+        if (elapsed < 5.0) return;
+
+        if (elapsed < 6.0) {
+            const auto& stats = particles::g_particleSystem->getStats();
+            PixelAnalysis pa = analyzeParticleFBO(s_particleBuf, s_particleBufW, s_particleBufH);
+            logBoth("[数据] 多slot: active=%d emit=%d nonZero=%d coverage=%.5f maxRGBA=(%d,%d,%d,%d)\n",
+                    stats.activeParticles, stats.emitAccumulator,
+                    pa.nonZeroPixels, pa.coverage,
+                    pa.maxR, pa.maxG, pa.maxB, pa.maxA);
+            bool multiOk = stats.activeParticles > 0 && pa.hasContent;
+            CHECK(multiOk, "多slot同时渲染有粒子+像素输出");
+            logBoth("\n");
+            return;
         }
 
-        // 收集10秒后分析
-        if (elapsed >= AIRWAVE_COLLECT_DURATION) {
-            logBoth("\n--- T04: 声浪60fps稳定性 ---\n");
-
-            int total = (int)s_airwaveHistory.size();
-            if (total < 10) {
-                logBoth("[警告] 声浪数据不足 (%d帧), 可能PCM未就绪\n", total);
-                CHECK(total >= 10, "声浪数据收集 >= 10帧 (PCM解码成功)");
-            } else {
-                // 分析帧间隔稳定性
-                std::vector<double> dts;
-                double avgDt = 0;
-                for (int i = 1; i < total; i++) {
-                    double dt = s_airwaveHistory[i].time - s_airwaveHistory[i-1].time;
-                    if (dt > 0.001 && dt < 1.0) {
-                        dts.push_back(dt);
-                        avgDt += dt;
-                    }
-                }
-                if (!dts.empty()) avgDt /= dts.size();
-
-                int stableFrames = 0, jitterFrames = 0;
-                for (double dt : dts) {
-                    if (std::abs(dt - avgDt) < avgDt * 0.3) stableFrames++;
-                    else jitterFrames++;
-                }
-
-                logBoth("[数据] 总帧数: %d, 平均帧间隔: %.1fms\n",
-                        (int)dts.size(), avgDt * 1000);
-                logBoth("[数据] 稳定帧: %d, 抖动帧: %d (%.1f%%)\n",
-                        stableFrames, jitterFrames,
-                        dts.empty() ? 0 : (float)jitterFrames / dts.size() * 100);
-
-                float jitterRatio = dts.empty() ? 1.0f : (float)jitterFrames / dts.size();
-                CHECK(jitterRatio < 0.3f,
-                      "帧间隔抖动 < 30%");
-
-                // 声浪力度连续性分析
-                // 检测directWind是否频繁开关(true→false→true的跳变)
-                int toggleCount = 0;
-                int activeCount = 0;
-                int maxZeroRun = 0;
-                int curZeroRun = 0;
-
-                // 力度幅值统计
-                double forceSum = 0;
-                int forceNonZero = 0;
-                float forceMax = 0;
-
-                for (int i = 0; i < total; i++) {
-                    if (s_airwaveHistory[i].directActive) activeCount++;
-                    float fmag = s_airwaveHistory[i].directForceMag;
-                    forceSum += fmag;
-                    if (fmag > 1e-8f) {
-                        forceNonZero++;
-                        if (fmag > forceMax) forceMax = fmag;
-                    }
-                    if (fmag < 1e-8f) {
-                        curZeroRun++;
-                        maxZeroRun = std::max(maxZeroRun, curZeroRun);
-                    } else {
-                        curZeroRun = 0;
-                    }
-                    if (i > 0 && s_airwaveHistory[i].directActive != s_airwaveHistory[i-1].directActive)
-                        toggleCount++;
-                }
-
-                float activeRatio = (float)activeCount / total;
-                float avgForce = (float)(forceSum / total);
-                float nonZeroRatio = (float)forceNonZero / total;
-                logBoth("[数据] directWind活跃率: %.1f%% (%d/%d帧)\n",
-                        activeRatio * 100, activeCount, total);
-                logBoth("[数据] directWind开关跳变: %d次\n", toggleCount);
-                logBoth("[数据] 力=0最长连续: %d帧\n", maxZeroRun);
-                logBoth("[数据] 平均力度: %.6f, 最大力度: %.6f\n", avgForce, forceMax);
-                logBoth("[数据] 力>0帧占比: %.1f%% (%d/%d帧)\n",
-                        nonZeroRatio * 100, forceNonZero, total);
-
-                CHECK(activeRatio > 0.8f,
-                      "directWind活跃率 > 80% (力持续施加)");
-                CHECK(toggleCount < total * 0.1f,
-                      "directWind开关跳变 < 10% (不频繁开关)");
-                // 新增: 力度幅值检查 — 防止力为零通过测试
-                CHECK(nonZeroRatio > 0.5f,
-                      "力度非零帧 > 50% (断续诊断)");
-                // 新增: 断续诊断 — 连续零力帧不超过总帧数的5%
-                CHECK(maxZeroRun < total * 0.05f,
-                      "连续零力帧 < 5%总帧 (断续诊断)");
-            }
-
-            logBoth("\n========== 测试完成 ==========\n");
-            logBoth("[结果] 通过: %d  失败: %d  %s\n\n",
-                    s_pass, s_fail,
-                    s_fail == 0 ? "*** ALL PASS ***" : "!!! FAILURES !!!");
-
-            if (s_logf) { fclose(s_logf); s_logf = nullptr; }
-            fflush(stderr);
-            v.shouldExit = true;
-            s_phase = 99;
-        }
+        s_phaseTime = curTime;
+        s_phase = 99;
         return;
     }
 
     // Phase 99: 完成
     if (s_phase == 99) {
-        if (!v.shouldExit) v.shouldExit = true;
+        logBoth("\n========== 诊断完成 ==========\n");
+        logBoth("[结果] 通过: %d  失败: %d  %s\n\n",
+                s_pass, s_fail,
+                s_fail == 0 ? "*** ALL PASS ***" : "!!! FAILURES !!!");
+        if (s_logf) { fclose(s_logf); s_logf = nullptr; }
+        fflush(stderr);
+        v.shouldExit = true;
+        s_phase = 100;
         return;
     }
 }
 
 // ============================================================================
-// runAutoTestPostRender — DX11渲染回读后调用
+// runAutoTestPostRender — 在renderToPixels后由main_dx11调用
+// 此时在GL上下文中, 可读取粒子SSBO数据
 // ============================================================================
+static int s_postRenderFrame = 0;
+
 void runAutoTestPostRender(double curTime) {
-    if (!s_autoTest || s_phase < 1 || s_phase >= 99) return;
+    if (!s_autoTest || s_phase != 1) return;
+    s_postRenderFrame++;
 
-    s_totalRenderFrames++;
+    // 每30帧读取粒子数据 (诊断type是否正确)
+    if (s_postRenderFrame % 30 != 0) return;
+    if (!particles::g_particleSystem) return;
 
-    if (!g_pixelBuffer || g_fboW <= 0 || g_fboH <= 0) return;
-
-    // 检测黑屏
-    float content = analyzeContent(g_pixelBuffer, g_fboW, g_fboH);
-    if (content < 0.01f) {
-        s_blackFrameCount++;
+    float pdata[20];
+    int pidx = particles::g_particleSystem->readFirstAliveParticle(pdata, 500);
+    if (pidx >= 0 && s_presetIdx < NUM_PRESET_TESTS) {
+        int ptype = (int)pdata[16];
+        float phue = pdata[18];
+        auto& r = s_results[s_presetIdx];
+        r.firstAliveType = ptype;
+        r.firstAliveHue = phue;
+        dbgPrint("[test_diag] presetIdx=%d firstAlive type=%d hue=%.1f texIdx=%.0f\n",
+                 s_presetIdx, ptype, phue, pdata[17]);
     }
 }

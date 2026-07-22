@@ -84,13 +84,20 @@ void ParticleDemo::clearEmitters() {
 
 void ParticleDemo::clearAllSlotEmitters() {
     if (g_particleSystem) {
+        // 清除emitterIds_中的emitter (当前slot)
+        for (int id : emitterIds_)
+            g_particleSystem->removeEmitter(id);
+        // 清除所有slot groups中的emitter
         for (auto& group : slotEmitterGroups_) {
             for (int id : group)
                 g_particleSystem->removeEmitter(id);
         }
+        // 清除粒子系统中的所有emitter (防止有未跟踪的emitter残留)
+        g_particleSystem->clearEmitters();
     }
     slotEmitterGroups_.clear();
     emitterIds_.clear();
+    pendingKillAll_ = true; // 下一帧在GL上下文中清除所有存活粒子
 }
 
 void ParticleDemo::syncCurrentSlotEmitters() {
@@ -422,6 +429,7 @@ void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
 
 void ParticleDemo::applyPreset() {
     clearEmitters();
+    if (!g_particleSystem) return;
     setupEnvironment();
     createEmittersForPreset(emitterIds_);
     applyCustomParamsToEmitters(emitterIds_);
@@ -747,22 +755,17 @@ void ParticleDemo::renderUI() {
     // === 状态控制 ===
     ImGui::Checkbox(u8"激活##active", &active_);
     ImGui::SameLine();
-    if (ImGui::Button(u8"全部清除##clear")) {
-        clearAllSlotEmitters();
-        pendingKillAll_ = true;  // 延迟到GL context内执行
-        currentPreset_ = PresetEffect::None;
-        active_ = false;
-        // 恢复所有参数为默认值
+    if (ImGui::Button(u8"恢复默认##clear")) {
+        // 只恢复当前粒子参数到默认值，不改变slot列表
         windStrength_ = 0.5f;
         windDirection_ = 3.0f;
         turbulence_ = 1.0f;
-        particleCount_ = 1000;
-        scope_ = Scope::FullScreen;
+        particleCount_ = 100;
         selectedType_ = 0;
         useCustomParams_ = false;
         paramTexIdx_ = 0;
         paramMeshIdx_ = 0;
-        paramGravity_ = 2.0f;
+        paramGravity_ = 9.8f;
         paramDrag_ = 0.5f;
         paramWindFactor_ = 2.0f;
         paramSize_ = 20.0f;
@@ -774,6 +777,10 @@ void ParticleDemo::renderUI() {
         paramSaturation_ = 1.0f;
         paramBounce_ = 0.3f;
         pixelCollision_ = false;
+        // 重新应用预设以更新emitter
+        if (currentPreset_ != PresetEffect::None) {
+            applyPreset();
+        }
     }
 
     // === 多配置Slot选择 ===
@@ -860,14 +867,6 @@ void ParticleDemo::renderUI() {
         }
     }
 
-    // 显示范围
-    {
-        int scopeIdx = (scope_ == Scope::FullScreen) ? 0 : 1;
-        ImGui::RadioButton(u8"全屏##fs", &scopeIdx, 0); ImGui::SameLine();
-        ImGui::RadioButton(u8"图片区域##ia", &scopeIdx, 1);
-        scope_ = (scopeIdx == 0) ? Scope::FullScreen : Scope::ImageArea;
-    }
-
     ImGui::Separator();
 
     // === 预设效果 ===
@@ -950,7 +949,7 @@ void ParticleDemo::renderUI() {
         windDirection_ = (float)windClock;
     }
     ImGui::SliderFloat(u8"湍流##turb", &turbulence_, 0.0f, 2.0f, "%.2f");
-    if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 1, 800)) {
+    if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 0, 500)) {
         if (currentPreset_ != PresetEffect::None) applyPreset();
     }
 
@@ -1546,6 +1545,17 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
         dbgPrint("[particle_diag] frame=%d active=%d/%d emit=%d dt=%.4f nonZero=%d/%d maxRGBA=(%d,%d,%d,%d)\n",
                  s_diagFrame, stats.activeParticles, stats.maxParticles,
                  stats.emitAccumulator, dt, nonZero, sampled, maxR, maxG, maxB, maxA);
+        // 读取第一个存活粒子的类型和颜色 (诊断用)
+        float pdata[20];
+        int pidx = g_particleSystem->readFirstAliveParticle(pdata, 200);
+        if (pidx >= 0) {
+            int ptype = (int)pdata[16];
+            float ptexIdx = pdata[17];
+            float phue = pdata[18];
+            float plit = pdata[19];
+            dbgPrint("[particle_diag] firstAlive[%d]: type=%d texIdx=%.0f hue=%.1f lit=%.3f pos=(%.1f,%.1f)\n",
+                     pidx, ptype, ptexIdx, phue, plit, pdata[0], pdata[1]);
+        }
     }
 
     return true;

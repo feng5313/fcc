@@ -923,6 +923,9 @@ in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vLight; in float vRim;
 in float vBlink;
 flat in uint vType;
+uniform sampler2D uTextureAtlas;
+uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
+out vec4 fragColor;
 void main(){
 if(vLifeRatio<=0.0)discard;
 vec2 uv=vUV;
