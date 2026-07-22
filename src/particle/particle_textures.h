@@ -75,6 +75,8 @@ public:
 
     // 按需生成: 确保指定范围的贴图已生成并上传GPU
     void ensureSlots(int baseSlot, int count);
+    // 处理待上传的贴图 (必须在GL上下文中调用)
+    void flushPendingUploads();
 
     uint32_t getTextureHandle() const { return atlasTexture_; }
     const ptex::AtlasEntry& getAtlasEntry(int slot) const {
@@ -97,6 +99,9 @@ private:
     bool initialized_ = false;
     bool layoutReady_ = false;       // atlas布局是否已计算
     bool slotGenerated_[TEX_COUNT] = {}; // 每个slot是否已生成像素
+    bool slotUploaded_[TEX_COUNT] = {};  // 每个slot是否已上传GPU
+    int pendingUploadStart_ = TEX_COUNT; // 待上传范围起始
+    int pendingUploadEnd_ = 0;           // 待上传范围结束
 
     void computeLayout();            // 只计算atlas布局(UV坐标), 不生成像素
     void generateSlotPixels(int slot, ptex::Texture& out); // 生成单个slot的像素

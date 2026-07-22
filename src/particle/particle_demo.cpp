@@ -441,6 +441,9 @@ void ParticleDemo::updateAndRender(float dt) {
         pendingKillAll_ = false;
     }
 
+    // 在GL上下文中flush待上传的按需贴图 (ensureSlots标记的CPU端贴图)
+    if (g_particleTextures) g_particleTextures->flushPendingUploads();
+
     if (!active_ || !g_particleSystem) return;
 
     // 像素碰撞: 使用预上传的碰撞纹理 (不依赖FBO捕获)

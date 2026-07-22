@@ -336,13 +336,23 @@ void runAutoTest(double curTime) {
                 // 检测directWind是否频繁开关(true→false→true的跳变)
                 int toggleCount = 0;
                 int activeCount = 0;
-                int forceZeroRuns = 0; // 连续力=0的帧数(断续标志)
                 int maxZeroRun = 0;
                 int curZeroRun = 0;
 
+                // 力度幅值统计
+                double forceSum = 0;
+                int forceNonZero = 0;
+                float forceMax = 0;
+
                 for (int i = 0; i < total; i++) {
                     if (s_airwaveHistory[i].directActive) activeCount++;
-                    if (s_airwaveHistory[i].directForceMag < 1e-8f) {
+                    float fmag = s_airwaveHistory[i].directForceMag;
+                    forceSum += fmag;
+                    if (fmag > 1e-8f) {
+                        forceNonZero++;
+                        if (fmag > forceMax) forceMax = fmag;
+                    }
+                    if (fmag < 1e-8f) {
                         curZeroRun++;
                         maxZeroRun = std::max(maxZeroRun, curZeroRun);
                     } else {
@@ -353,15 +363,26 @@ void runAutoTest(double curTime) {
                 }
 
                 float activeRatio = (float)activeCount / total;
+                float avgForce = (float)(forceSum / total);
+                float nonZeroRatio = (float)forceNonZero / total;
                 logBoth("[数据] directWind活跃率: %.1f%% (%d/%d帧)\n",
                         activeRatio * 100, activeCount, total);
                 logBoth("[数据] directWind开关跳变: %d次\n", toggleCount);
                 logBoth("[数据] 力=0最长连续: %d帧\n", maxZeroRun);
+                logBoth("[数据] 平均力度: %.6f, 最大力度: %.6f\n", avgForce, forceMax);
+                logBoth("[数据] 力>0帧占比: %.1f%% (%d/%d帧)\n",
+                        nonZeroRatio * 100, forceNonZero, total);
 
                 CHECK(activeRatio > 0.8f,
                       "directWind活跃率 > 80% (力持续施加)");
                 CHECK(toggleCount < total * 0.1f,
                       "directWind开关跳变 < 10% (不频繁开关)");
+                // 新增: 力度幅值检查 — 防止力为零通过测试
+                CHECK(nonZeroRatio > 0.5f,
+                      "力度非零帧 > 50% (断续诊断)");
+                // 新增: 断续诊断 — 连续零力帧不超过总帧数的5%
+                CHECK(maxZeroRun < total * 0.05f,
+                      "连续零力帧 < 5%总帧 (断续诊断)");
             }
 
             logBoth("\n========== 测试完成 ==========\n");

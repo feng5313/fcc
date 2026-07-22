@@ -533,6 +533,9 @@ void AirWaveSystem::allocatePCMGPUBuffer(int64_t totalSamples) {
 #ifdef _WIN32
     if (!m_device || totalSamples <= 0) return;
 
+    // CPU端PCM镜像 (用于Goertzel分析, 彻底避免GPU readback)
+    m_cpuPCM.resize(totalSamples, 0.0f);
+
     // 释放旧缓冲
     if (m_pcmSRV) { m_pcmSRV->Release(); m_pcmSRV = nullptr; }
     if (m_pcmBuffer) { m_pcmBuffer->Release(); m_pcmBuffer = nullptr; }
@@ -570,17 +573,24 @@ void AirWaveSystem::allocatePCMGPUBuffer(int64_t totalSamples) {
 
 void AirWaveSystem::uploadSegmentToGPU(const float* pcm, int64_t sampleCount, int64_t offset) {
 #ifdef _WIN32
-    if (!m_context || !m_pcmBuffer || !pcm || sampleCount <= 0) return;
+    if (!pcm || sampleCount <= 0) return;
 
-    D3D11_BOX box;
-    box.left = (UINT)(offset * sizeof(float));
-    box.right = (UINT)((offset + sampleCount) * sizeof(float));
-    box.top = 0;
-    box.bottom = 1;
-    box.front = 0;
-    box.back = 1;
+    // CPU端镜像: 拷贝到m_cpuPCM (用于CPU Goertzel分析)
+    if ((int64_t)m_cpuPCM.size() >= offset + sampleCount) {
+        memcpy(m_cpuPCM.data() + offset, pcm, (size_t)sampleCount * sizeof(float));
+    }
 
-    m_context->UpdateSubresource(m_pcmBuffer, 0, &box, pcm, 0, 0);
+    // GPU端: 上传到GPU StructuredBuffer (保留, 供面板UI或其他用途)
+    if (m_context && m_pcmBuffer) {
+        D3D11_BOX box;
+        box.left = (UINT)(offset * sizeof(float));
+        box.right = (UINT)((offset + sampleCount) * sizeof(float));
+        box.top = 0;
+        box.bottom = 1;
+        box.front = 0;
+        box.back = 1;
+        m_context->UpdateSubresource(m_pcmBuffer, 0, &box, pcm, 0, 0);
+    }
 
     m_gpuUploadedSamples = std::max(m_gpuUploadedSamples, offset + sampleCount);
 #endif
@@ -654,25 +664,23 @@ void AirWaveSystem::runAnalysisShader(double playbackPos) {
     //   Frame N:   copy result → staging[currentSlot]
     //              read staging[currentSlot ^ 1]  (written by frame N-1)
     //              flip slot
-    //   Frame N+1: copy result → staging[otherSlot]
-    //              read staging[otherSlot ^ 1] = staging[currentSlot] (from frame N)
     //
-    // DO_NOT_WAIT is critical: when GPU pipeline is saturated (many CS
-    // dispatches + draw calls), Map(D3D11_MAP_READ) would block CPU
-    // until GPU queue drains → death spiral (10+ second freeze).
-    // DO_NOT_WAIT returns immediately; if GPU hasn't finished, we skip
-    // this frame's analysis and keep the previous results.
+    // 同步读回 (去掉DO_NOT_WAIT):
+    //   CS Dispatch(1,1,1)极轻量, CopyResource只有4个float, 同步stall < 0.1ms
+    //   原DO_NOT_WAIT在60fps下因GPU管线深度导致readback持续失败(前80帧全零),
+    //   1300fps下GPU管线浅所以正常
+    //   声浪固定60Hz调用, 每秒最多60次微stall, 不影响性能
 
-    // Issue async copy for THIS frame's result to current slot (non-blocking)
+    // Issue async copy for THIS frame's result to current slot
     m_context->CopyResource(m_readbackBuf[m_readbackSlot], m_resultBuffer);
 
-    // Read PREVIOUS frame's result from the OTHER slot (if GPU has finished)
+    // Read PREVIOUS frame's result from the OTHER slot (synchronous)
     int readSlot = m_readbackSlot ^ 1;
     if (m_readbackHasData) {
         D3D11_MAPPED_SUBRESOURCE mappedResult = {};
         HRESULT hr = m_context->Map(m_readbackBuf[readSlot], 0,
                                      D3D11_MAP_READ,
-                                     D3D11_MAP_FLAG_DO_NOT_WAIT,
+                                     0,  // 同步等待: CS极轻量, stall可忽略
                                      &mappedResult);
         if (SUCCEEDED(hr)) {
             float* data = (float*)mappedResult.pData;
@@ -682,8 +690,6 @@ void AirWaveSystem::runAnalysisShader(double playbackPos) {
             m_analysis.totalEnergy = data[3];
             m_context->Unmap(m_readbackBuf[readSlot], 0);
         }
-        // If hr == DXGI_ERROR_WAS_STILL_DRAWING: GPU hasn't finished the copy.
-        // Keep previous frame's analysis results — no stall, no death spiral.
     }
     m_readbackHasData = true;
 
@@ -691,6 +697,82 @@ void AirWaveSystem::runAnalysisShader(double playbackPos) {
     // the slot written in the PREVIOUS frame, not the one just written to)
     m_readbackSlot ^= 1;
 #endif
+}
+
+// ============================================================================
+// runAnalysisCPU — CPU端Goertzel频谱分析
+// 彻底替代GPU CS+readback方案, 消除fps依赖
+// 算法与CS shader完全一致: 32频段Goertzel, 4096样本窗口, Hann窗
+// ============================================================================
+void AirWaveSystem::runAnalysisCPU(double playbackPos) {
+    if (m_cpuPCM.empty()) return;
+    if (m_gpuUploadedSamples <= 0) return;
+
+    constexpr int WINDOW_SIZE = 4096;
+
+    float samplePos = (float)(playbackPos * m_sampleRate);
+    samplePos = std::clamp(samplePos, 0.0f, (float)(m_gpuUploadedSamples - 1));
+
+    int startIdx = (int)samplePos - WINDOW_SIZE / 2;
+    if (startIdx < 0) startIdx = 0;
+    int maxStart = (int)m_gpuUploadedSamples - WINDOW_SIZE;
+    if (startIdx > maxStart) startIdx = maxStart;
+    if (maxStart < 0) {
+        // PCM数据不足4096个采样点
+        m_analysis.bassEnergy = 0;
+        m_analysis.midEnergy = 0;
+        m_analysis.trebleEnergy = 0;
+        m_analysis.totalEnergy = 0;
+        return;
+    }
+
+    // 32个频段中心频率 (与CS shader一致)
+    static const float freqs[32] = {
+        30, 40, 50, 60, 70, 80, 100, 120, 150, 180, 220, 250,
+        300, 400, 500, 700, 1000, 1500, 2000, 2500, 3000, 3500, 4000,
+        5000, 6000, 8000, 10000, 12000, 14000, 16000, 18000, 20000
+    };
+
+    float bandEnergy[32];
+
+    for (int b = 0; b < 32; b++) {
+        float freq = freqs[b];
+        int k = (int)(WINDOW_SIZE * freq / m_sampleRate);
+        if (k <= 0) { bandEnergy[b] = 0; continue; }
+        float omega = 2.0f * 3.14159265358979f * k / WINDOW_SIZE;
+        float coeff = 2.0f * cosf(omega);
+
+        float s1 = 0, s2 = 0;
+        for (int i = 0; i < WINDOW_SIZE; i++) {
+            int idx = startIdx + i;
+            if (idx < 0 || idx >= (int)m_gpuUploadedSamples) break;
+            float sample = m_cpuPCM[idx];
+            // Hann窗
+            float w = 0.5f - 0.5f * cosf(2.0f * 3.14159265358979f * (float)i / (float)(WINDOW_SIZE - 1));
+            sample *= w;
+            float s0 = sample + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        bandEnergy[b] = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    }
+
+    // 累加频段到bass/mid/treble (与CS shader一致)
+    float bass = 0, mid = 0, treble = 0;
+    for (int i = 0; i < 12; i++) bass += bandEnergy[i];
+    for (int i = 12; i < 23; i++) mid += bandEnergy[i];
+    for (int i = 23; i < 32; i++) treble += bandEnergy[i];
+
+    // 归一化
+    float norm = 1.0f / (WINDOW_SIZE * WINDOW_SIZE * 0.25f);
+    bass *= norm;
+    mid *= norm;
+    treble *= norm;
+
+    m_analysis.bassEnergy = bass;
+    m_analysis.midEnergy = mid;
+    m_analysis.trebleEnergy = treble;
+    m_analysis.totalEnergy = bass + mid + treble;
 }
 
 // ============================================================================
@@ -921,8 +1003,8 @@ void AirWaveSystem::update(double playbackPos, float dt) {
         return;
     }
 
-    if (m_gpuReady && m_gpuUploadedSamples > 0) {
-        runAnalysisShader(playbackPos);
+    if (m_gpuUploadedSamples > 0) {
+        runAnalysisCPU(playbackPos);
     }
 
     computeIntensity(dt);

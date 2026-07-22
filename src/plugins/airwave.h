@@ -145,9 +145,10 @@ private:
     void releaseGPU();
     void allocatePCMGPUBuffer(int64_t totalSamples);   // 主线程: 预分配全尺寸GPU缓冲
     void uploadSegmentToGPU(const float* pcm, int64_t sampleCount, int64_t offset); // 主线程: 增量上传
-    void runAnalysisShader(double playbackPos);                    // 主线程调用
+    void runAnalysisShader(double playbackPos);                    // GPU CS分析(已弃用, 保留)
+    void runAnalysisCPU(double playbackPos);                       // CPU端Goertzel分析(当前使用)
     void checkGPUAllocation();      // 主线程: 检查并执行预分配
-    void processPendingSegments();  // 主线程: 上传已解码的段到GPU
+    void processPendingSegments();  // 主线程: 上传已解码的段到GPU+CPU缓冲
 
     // ---- 分析逻辑 ----
     void computeIntensity(float dt);
@@ -179,6 +180,9 @@ private:
     int64_t m_pcmFrameCount = 0;       // 完整PCM总帧数 (由时长计算)
     int64_t m_gpuUploadedSamples = 0;  // 已实际上传到GPU的采样数 (≤m_pcmFrameCount)
     std::string m_currentPath;
+
+    // CPU端PCM镜像 (用于CPU Goertzel分析, 彻底避免GPU readback)
+    std::vector<float> m_cpuPCM;
 
     // 分段解码队列 (解码线程→主线程)
     std::vector<SegmentData> m_pendingSegments;

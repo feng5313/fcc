@@ -257,7 +257,8 @@ void ParticleTextureManager::uploadSlotToGPU(int slot, const ptex::Texture& tex)
 }
 
 // ============================================================================
-// ensureSlots — 确保指定范围的贴图已按需生成并上传GPU
+// ensureSlots — 确保指定范围的贴图已生成(CPU端), GPU上传延迟到flushPendingUploads
+// 注意: 此函数可在任意线程/上下文调用, 不执行任何GL操作
 // ============================================================================
 void ParticleTextureManager::ensureSlots(int baseSlot, int count) {
     if (!layoutReady_) computeLayout();
@@ -268,19 +269,71 @@ void ParticleTextureManager::ensureSlots(int baseSlot, int count) {
         ptex::Texture tex;
         generateSlotPixels(slot, tex);
         if (tex.valid()) {
-            uploadSlotToGPU(slot, tex);
+            // 拷贝像素到atlas CPU缓冲
+            const auto& e = atlas_.entries[slot];
+            for (int y = 0; y < tex.height; y++) {
+                memcpy(atlas_.texture.pixel(e.x, e.y + y), tex.pixel(0, y), tex.width * 4);
+            }
         }
         slotGenerated_[slot] = true;
         generated++;
+        // 标记待GPU上传
+        if (!slotUploaded_[slot]) {
+            pendingUploadStart_ = std::min(pendingUploadStart_, slot);
+            pendingUploadEnd_ = std::max(pendingUploadEnd_, slot + 1);
+        }
     }
     if (generated > 0)
-        dbgPrint("[ptex] ensureSlots(%d,%d): generated %d slots\n", baseSlot, count, generated);
-    // 重新生成mipmap (有新像素上传)
-    if (atlasTexture_) {
-        glBindTexture(GL_TEXTURE_2D, atlasTexture_);
-        if (pglGenerateMipmap) pglGenerateMipmap();
-        glBindTexture(GL_TEXTURE_2D, 0);
+        dbgPrint("[ptex] ensureSlots(%d,%d): generated %d slots (CPU, pending GPU upload)\n",
+                 baseSlot, count, generated);
+}
+
+// ============================================================================
+// flushPendingUploads — 将待上传的贴图区域批量上传GPU (必须在GL上下文中调用)
+// ============================================================================
+void ParticleTextureManager::flushPendingUploads() {
+    if (pendingUploadStart_ >= pendingUploadEnd_) return;
+    if (!atlasTexture_) return;
+
+    // 找出待上传区域的bounding box (atlas像素坐标)
+    int minX = INT_MAX, minY = INT_MAX, maxX = 0, maxY = 0;
+    for (int slot = pendingUploadStart_; slot < pendingUploadEnd_; slot++) {
+        if (slotUploaded_[slot]) continue;
+        const auto& e = atlas_.entries[slot];
+        minX = std::min(minX, e.x);
+        minY = std::min(minY, e.y);
+        maxX = std::max(maxX, e.x + e.w);
+        maxY = std::max(maxY, e.y + e.h);
+        slotUploaded_[slot] = true;
     }
+    if (minX >= maxX || minY >= maxY) {
+        pendingUploadStart_ = TEX_COUNT;
+        pendingUploadEnd_ = 0;
+        return;
+    }
+
+    // 批量上传整个bounding box区域
+    glBindTexture(GL_TEXTURE_2D, atlasTexture_);
+    // 上传atlas中[minX,minY]-[maxX,maxY]的区域
+    // 需要从atlas CPU缓冲中提取该区域的连续行
+    int regionW = maxX - minX;
+    int regionH = maxY - minY;
+    std::vector<uint8_t> regionData(regionW * regionH * 4);
+    for (int y = 0; y < regionH; y++) {
+        memcpy(&regionData[y * regionW * 4],
+               atlas_.texture.pixel(minX, minY + y),
+               regionW * 4);
+    }
+    glTexSubImage2D(GL_TEXTURE_2D, 0, minX, minY, regionW, regionH,
+                    GL_RGBA, GL_UNSIGNED_BYTE, regionData.data());
+    if (pglGenerateMipmap) pglGenerateMipmap();
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    dbgPrint("[ptex] flushPendingUploads: slots %d-%d, region (%d,%d %dx%d)\n",
+             pendingUploadStart_, pendingUploadEnd_ - 1, minX, minY, regionW, regionH);
+
+    pendingUploadStart_ = TEX_COUNT;
+    pendingUploadEnd_ = 0;
 }
 
 void ParticleTextureManager::generateAll() {
