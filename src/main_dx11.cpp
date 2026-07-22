@@ -132,21 +132,6 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
     dbgPrint("[窗口] 收到WM_DESTROY\n");
     ::PostQuitMessage(0);
     return 0;
-  case WM_NCHITTEST: {
-    // 鼠标命中测试: 交互区域内返回HTCLIENT, 区域外返回HTTRANSPARENT(穿透)
-    // 全屏粒子模式: 全屏接收事件
-    // 这是DComp窗口鼠标穿透的标准做法, 不依赖SetWindowRgn
-    if (isParticleFullScreenForHitTest())
-      return HTCLIENT;
-    HRGN rgn = getInteractiveRgn();
-    if (rgn) {
-      POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-      ScreenToClient(hWnd, &pt);
-      if (PtInRegion(rgn, pt.x, pt.y))
-        return HTCLIENT;
-    }
-    return HTTRANSPARENT;
-  }
   case WM_INPUT:
     break;
   }
@@ -544,6 +529,22 @@ int main(int argc, char **argv) {
   g_viewer.screenW = (float)fbW;
   g_viewer.screenH = (float)fbH;
 
+  // 禁止Windows创建ghost窗口 — 必须在任何窗口创建之前调用
+  // WS_EX_NOREDIRECTIONBITMAP + DComp窗口在SetWindowRgn后可能被DWM误判为"不响应"
+  // 导致ghost窗口(半透明幽灵化)覆盖真实窗口 → 交互冻结
+  {
+    HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
+    if (hUser32) {
+      typedef void (WINAPI *PFN_DisableProcessWindowsGhosting)(void);
+      auto pfn = (PFN_DisableProcessWindowsGhosting)GetProcAddress(
+          hUser32, "DisableProcessWindowsGhosting");
+      if (pfn) {
+        pfn();
+        dbgPrint("[fcc] DisableProcessWindowsGhosting 已调用\n");
+      }
+    }
+  }
+
   // ---- 创建 Win32 窗口 ----
   double tWin32Start = platformGetTime();
 
@@ -596,6 +597,7 @@ int main(int argc, char **argv) {
     dbgPrint("创建窗口失败\n");
     return 1;
   }
+
   ShowWindow(g_hwnd, SW_SHOWNORMAL);
 
   // 应用 always_on_top 配置

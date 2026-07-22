@@ -139,21 +139,17 @@ void killMusicInstances() {
 }
 
 // ============================================================================
-// 鼠标穿透：WM_NCHITTEST + HTTRANSPARENT
-// updateWindowHitRegion构建交互区域 → s_interactiveRgn
-// main_dx11.cpp的WndProc在WM_NCHITTEST中用PtInRegion判断
-//   区域内 → HTCLIENT (窗口接收事件)
-//   区域外 → HTTRANSPARENT (鼠标穿透到桌面)
+// 鼠标穿透：SetWindowRgn 精确命中区域
+// updateWindowHitRegion构建交互区域 → s_interactiveRgn + SetWindowRgn
+// 区域外鼠标穿透到桌面（SetWindowRgn裁剪窗口命中区域）
 //
-// ⚠️ 不使用 SetWindowRgn:
-//   SetWindowRgn对 WS_EX_NOREDIRECTIONBITMAP + DComp 窗口会触发DWM视觉树重裁剪,
-//   每帧调用导致DWM频繁重组 → 与Present(1)同步阻塞 → 主线程死锁(DWM幽灵化)
-//   WM_NCHITTEST是纯消息级处理, 不涉及DWM重组, 是DComp窗口的标准做法
+// EqualRgn优化: SetWindowRgn只在区域真正变化时调用
+// 图片静止时区域不变→跳过SetWindowRgn→避免DWM每帧重组合
+// 拖拽/动画时区域变化→正常调用SetWindowRgn
 // ============================================================================
 static HRGN s_interactiveRgn = nullptr;
-static bool s_particleFullScreenForHitTest = false;
+static HRGN s_lastSetRgn = nullptr;  // 上次SetWindowRgn的区域，用于EqualRgn对比
 HRGN getInteractiveRgn() { return s_interactiveRgn; }
-bool isParticleFullScreenForHitTest() { return s_particleFullScreenForHitTest; }
 
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
@@ -170,9 +166,8 @@ void updateMousePassthrough(bool mouseOnImage) {
     // 不再使用 — 由 updateWindowHitRegion 替代
 }
 
-// 更新窗口交互区域: 图片+信息栏+面板, 区域外鼠标通过WM_NCHITTEST穿透
-// 仅构建s_interactiveRgn供WM_NCHITTEST和fccIsPointInteractive使用
-// 不调用SetWindowRgn (避免对WS_EX_NOREDIRECTIONBITMAP窗口触发DWM重组)
+// 更新窗口交互区域: 图片+信息栏+面板, 区域外鼠标穿透
+// SetWindowRgn设置精确命中区域
 void updateWindowHitRegion() {
     if (!g_hwnd) return;
 
@@ -304,20 +299,37 @@ void updateWindowHitRegion() {
         }
     }
 
-    // s_interactiveRgn 保存精确交互区域(供fccIsPointInteractive使用)
-    if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
+    // 1. 更新 s_interactiveRgn（供fccIsPointInteractive使用，用于滚轮/鼠标交互判断）
+    if (s_interactiveRgn) DeleteObject(s_interactiveRgn);
     s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
 
-    // 全屏粒子模式标记 (供WM_NCHITTEST返回HTCLIENT全屏)
-    s_particleFullScreenForHitTest = particles::g_particleDemo &&
+    // 2. 确定 SetWindowRgn 的目标区域
+    bool particleFullScreen = particles::g_particleDemo &&
         particles::g_particleDemo->isActive() &&
         !particles::g_particleDemo->isImageAreaScope();
 
-    // 不调用SetWindowRgn: 避免对WS_EX_NOREDIRECTIONBITMAP+DComp窗口频繁触发DWM重组
-    // 鼠标穿透完全由WM_NCHITTEST处理(HTTRANSPARENT区域外穿透)
-    // DComp视觉树覆盖全窗口, 透明区域(alpha=0)不影响渲染
+    HRGN targetRgn;
+    if (particleFullScreen) {
+        targetRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+    } else {
+        targetRgn = CreateRectRgn(0, 0, 1, 1);
+        CombineRgn(targetRgn, rgn, nullptr, RGN_COPY);
+    }
     DeleteObject(rgn);
+
+    // 3. EqualRgn优化: 仅在区域真正变化时才调用SetWindowRgn
+    //    图片静止时区域不变→跳过→避免DWM每帧重组合
+    if (s_lastSetRgn && EqualRgn(s_lastSetRgn, targetRgn)) {
+        DeleteObject(targetRgn);
+    } else {
+        // ⚠️ 必须在SetWindowRgn之前拷贝！
+        // SetWindowRgn后系统接管targetRgn所有权，不能再使用该句柄
+        if (s_lastSetRgn) DeleteObject(s_lastSetRgn);
+        s_lastSetRgn = CreateRectRgn(0, 0, 1, 1);
+        CombineRgn(s_lastSetRgn, targetRgn, nullptr, RGN_COPY);
+        SetWindowRgn(g_hwnd, targetRgn, FALSE);
+    }
 }
 
 // ============================================================================

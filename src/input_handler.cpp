@@ -879,18 +879,10 @@ static void processKeyboard(double curTime) {
   // ESC关闭面板的逻辑在下面的退出处理中统一处理
   // 所有其他按键继续走keybind dispatch（粒子面板不阻止图片操作）
 
-  // 如果输入焦点不在fcc窗口上，不处理键盘输入
-  if (GetForegroundWindow() != g_hwnd) {
-    // 驻留模式（含音乐模式）：窗口在后台时不响应任何退出键
-    // 避免用户在其他应用中按ESC/Q/Enter时意外关闭fcc（如关闭浏览器弹窗、游戏ESC等）
-    if (!v.residentMode && !g_noExit) {
-      if (escNow && !g_escWasDownGlobal) {
-        dbgPrint("[退出] 非前台ESC触发退出\n");
-        v.shouldExit = true;
-      }
-      if (qNow && !g_keyWasDown[81]) // 81 = GLFW_KEY_Q
-        v.shouldExit = true;
-    }
+  // 驻留模式（含音乐模式）：窗口在后台时不响应退出键
+  // 避免用户在其他应用中按ESC/Q/Enter时意外关闭fcc（如关闭浏览器弹窗、游戏ESC等）
+  // 注意: 不使用GetForegroundWindow()检查 — WS_EX_NOREDIRECTIONBITMAP窗口可能永远不是前台窗口
+  if (v.residentMode && GetForegroundWindow() != g_hwnd) {
     g_escWasDownGlobal = escNow;
     g_keyWasDown[81] = qNow;
     g_enterWasDownGlobal = enterNow;
@@ -1529,14 +1521,15 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     return;
 
   // 检查鼠标是否在交互区域内（图片+面板区域）
-  // WM_NCHITTEST HTTRANSPARENT在交互区域外, 但WindowFromPoint可能仍返回TOPMOST窗口
-  // 所以用 fccIsPointInteractive 判断是否应该处理鼠标事件
+  // SetWindowRgn已裁剪窗口命中区域, 区域外鼠标穿透到桌面
+  // 但WindowFromPoint在交互区域内时仍返回fcc窗口（即使被其他窗口遮挡）
+  // 所以用 WindowFromPoint 检查是否有其他窗口遮挡fcc
   bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
   bool inInteractive = fccIsPointInteractive(cursorPos.x, cursorPos.y);
 
   // 检查fcc是否为光标位置的实际最顶层窗口
   // 防止其他窗口(如任务管理器)遮挡fcc时, 轮询输入误捕获幽灵点击
-  // WM_NCHITTEST已处理区域外穿透, WindowFromPoint进一步确认无其他窗口遮挡
+  // SetWindowRgn处理区域外穿透, WindowFromPoint确认交互区域内是否有其他窗口遮挡
   HWND hwndAtPoint = WindowFromPoint(cursorPos);
   bool fccOnTop = (hwndAtPoint == g_hwnd);
 
@@ -1638,8 +1631,8 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     v.shouldExit = true;
   }
 
-  // 鼠标不在我们的窗口上（被其他窗口遮挡）→ 不处理拖拽等交互
-  // mouseOnOurWindow 已包含 onImg 检查(HTTRANSPARENT穿透后WindowFromPoint返回桌面)
+  // 鼠标不在我们的窗口上（被其他窗口遮挡或区域外）→ 不处理拖拽等交互
+  // SetWindowRgn裁剪的区域外WindowFromPoint返回桌面；交互区域内被遮挡返回遮挡窗口
   if (!mouseOnOurWindow && !v.isDragging) {
     // 同步鼠标按键状态，防止其他窗口遮挡期间积累幽灵状态
     // (不更新会导致回到fcc区域时误触发释放事件→单击/双击/全屏切换)
