@@ -891,24 +891,19 @@ static void processKeyboard(double curTime) {
     return;
   }
 
-  // 其他窗口遮挡fcc时，不处理任何键盘操作（退出键+keybind dispatch）
-  // GetAsyncKeyState是全局物理键盘轮询，不受窗口Z序影响
-  // 用WindowFromPoint检测遮挡：与鼠标/滚轮的遮挡防护同一模式
-  {
-    POINT cp;
-    if (GetCursorPos(&cp)) {
-      if (fccIsPointInteractive(cp.x, cp.y) &&
-          WindowFromPoint(cp) != g_hwnd) {
-        g_escWasDownGlobal = escNow;
-        g_keyWasDown[81] = qNow;
-        g_enterWasDownGlobal = enterNow;
-        // 同步所有键状态，防止遮挡期间积累边缘触发→回到fcc后误触发
-        for (int i = 0; i < g_vkToGlfwCount; i++)
-          g_keyWasDown[g_vkToGlfw[i].glfw] =
-              (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
-        return;
-      }
-    }
+  // fcc失去键盘焦点时（用户切换到其他窗口），不处理任何键盘操作
+  // 使用WM_KILLFOCUS消息追踪，比GetForegroundWindow()更可靠（NOREDIRECTIONBITMAP窗口）
+  // 比WindowFromPoint更全面（不依赖鼠标位置）
+  extern bool g_fccKeyboardFocusLost;
+  if (g_fccKeyboardFocusLost) {
+    g_escWasDownGlobal = escNow;
+    g_keyWasDown[81] = qNow;
+    g_enterWasDownGlobal = enterNow;
+    // 同步所有键状态，防止遮挡期间积累边缘触发→回到fcc后误触发
+    for (int i = 0; i < g_vkToGlfwCount; i++)
+      g_keyWasDown[g_vkToGlfw[i].glfw] =
+          (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
+    return;
   }
 
   // ESC处理: 粒子面板优先（不受g_noExit影响，因为关闭面板不是退出程序）

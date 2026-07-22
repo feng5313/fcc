@@ -118,12 +118,23 @@ extern "C" bool fccIsPointInteractive(int screenX, int screenY) {
     return PtInRegion(rgn, pt.x, pt.y) != FALSE;
 }
 
+// 焦点状态追踪：供input_handler判断fcc是否有键盘焦点
+// 使用WM_SETFOCUS/WM_KILLFOCUS消息，比GetForegroundWindow()更可靠
+// 初始false表示未失焦（启动时允许键盘操作，直到首次WM_KILLFOCUS触发）
+bool g_fccKeyboardFocusLost = false;
+
 // Win32 消息处理
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
                               LPARAM lParam) {
   if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
     return true;
   switch (msg) {
+  case WM_SETFOCUS:
+    g_fccKeyboardFocusLost = false;
+    break;
+  case WM_KILLFOCUS:
+    g_fccKeyboardFocusLost = true;
+    break;
   case WM_CLOSE:
     dbgPrint("[窗口] 收到WM_CLOSE\n");
     DestroyWindow(hWnd);
