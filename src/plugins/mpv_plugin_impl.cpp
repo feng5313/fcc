@@ -546,90 +546,8 @@ static FccVideoPluginFuncs s_videoFuncs = {
     std_audio_channels, std_set_audio_channels, std_audio_channel_mode
 };
 
-// ============================================================================
-// 音乐模式双击：三态切换 — 全屏 / 图片原尺寸 / 默认宽度(music_cover_width)
-// ============================================================================
-static int s_musicDisplayMode = 0; // 0=默认宽度, 1=原尺寸, 2=全屏
-// 保存双击前的原始位置（用户进入音乐模式的初始面板位置）
-static bool s_homeSaved = false;
-static float s_homeOffsetX = 0.0f, s_homeOffsetY = 0.0f;
-static float s_homeScale = 1.0f;
-
-static void handleMusicDoubleClick() {
-    if (!s_hostApi) return;
-
-    int screenW = 0, screenH = 0;
-    s_hostApi->viewer_get_screen_size(&screenW, &screenH);
-
-    int imgW = 0, imgH = 0;
-    s_hostApi->viewer_get_image_size(&imgW, &imgH);
-
-    if (imgW <= 0 || imgH <= 0) return;
-
-    // 从默认宽度离开时：保存当前位置作为"home"，这样用户拖动后下次恢复的是最新位置
-    if (s_musicDisplayMode == 0) {
-        s_homeOffsetX = s_hostApi->viewer_get_offset_x ? s_hostApi->viewer_get_offset_x() : 0.0f;
-        s_homeOffsetY = s_hostApi->viewer_get_offset_y ? s_hostApi->viewer_get_offset_y() : 0.0f;
-        s_homeScale = s_hostApi->viewer_get_scale ? s_hostApi->viewer_get_scale() : 1.0f;
-        s_homeSaved = true;
-    }
-
-    // 三态循环: 默认宽度(0) → 原尺寸(1) → 全屏(2) → 默认宽度(0)
-    s_musicDisplayMode = (s_musicDisplayMode + 1) % 3;
-
-    float newBaseW = 0, newBaseH = 0;
-
-    if (s_musicDisplayMode == 0) {
-        // 默认宽度 (music_cover_width)
-        int coverW = s_hostApi->config_get_int ?
-                     s_hostApi->config_get_int("music_cover_width") : 1280;
-        newBaseW = std::min((float)coverW, (float)screenW * 0.95f);
-        newBaseH = newBaseW * (float)imgH / (float)imgW;
-    } else if (s_musicDisplayMode == 1) {
-        // 图片原尺寸（如果超出屏幕则缩放到适合）
-        newBaseW = (float)imgW;
-        newBaseH = (float)imgH;
-        float maxW = (float)screenW * 0.95f;
-        float maxH = (float)screenH * 0.82f;
-        if (newBaseW > maxW || newBaseH > maxH) {
-            float ratio = std::min(maxW / newBaseW, maxH / newBaseH);
-            newBaseW *= ratio;
-            newBaseH *= ratio;
-        }
-    } else {
-        // 全屏：宽度填满屏幕宽度
-        float maxW = (float)screenW * 0.95f;
-        float ratio = maxW / (float)imgW;
-        newBaseW = (float)imgW * ratio;
-        newBaseH = (float)imgH * ratio;
-    }
-    s_hostApi->viewer_set_base_size(newBaseW, newBaseH);
-    // 默认宽度：恢复双击前的初始面板位置；原尺寸：保留用户当前偏移；全屏：居中
-    if (s_musicDisplayMode == 0) {
-        // 恢复初始位置（直接设scale不走动画，避免动画期间offset被篡改）
-        if (s_hostApi->viewer_set_scale_direct)
-            s_hostApi->viewer_set_scale_direct(s_homeScale);
-        else
-            s_hostApi->viewer_set_scale(s_homeScale);
-        s_hostApi->viewer_set_offset(s_homeOffsetX, s_homeOffsetY);
-    } else if (s_musicDisplayMode == 2) {
-        s_hostApi->viewer_set_scale(1.0f);
-        s_hostApi->viewer_set_offset(0.0f, 0.0f);
-    } else {
-        // 原尺寸：保留当前偏移
-        s_hostApi->viewer_set_scale(1.0f);
-    }
-
-    // 验证实际值
-    float verW = 0, verH = 0;
-    s_hostApi->viewer_get_base_size(&verW, &verH);
-
-    pluginLog("[音乐] 双击: mode=%d screen=%dx%d img=%dx%d setBase=%.0fx%.0f verBase=%.0fx%.0f offset=(%.1f,%.1f)\n",
-              s_musicDisplayMode, screenW, screenH, imgW, imgH,
-              newBaseW, newBaseH, verW, verH,
-              s_musicDisplayMode == 0 ? s_homeOffsetX : 0.0f,
-              s_musicDisplayMode == 0 ? s_homeOffsetY : 0.0f);
-}
+// 音乐模式双击全屏已由主程序 toggleFullscreen() 统一处理（与F键一致）
+// 插件不再独立处理双击，避免状态冲突
 
 static bool std_plugin_init(const FccHostApi* host) {
     s_hostApi = host;
@@ -723,43 +641,7 @@ static bool std_plugin_init(const FccHostApi* host) {
             74 /*J*/, 0 /*no mods*/, "J");
     }
 
-    // Register input callback for music mode double-click detection
-    if (host && host->input_register) {
-        host->input_register([](int eventType, int key, int x, int y,
-                                int modifiers, void* /*userdata*/) -> bool {
-            if (!s_hostApi) return false;
-
-            // event_type 3 = mouse_down, 4 = mouse_up; key 0 = LMB
-            if (key != 0) return false;
-            // Only handle in music mode
-            if (!s_hostApi->viewer_get_is_music ||
-                !s_hostApi->viewer_get_is_music()) return false;
-
-            if (eventType == 4) { // mouse_up (click complete)
-                float now = s_hostApi->ui_get_time ? s_hostApi->ui_get_time() : 0;
-
-                static float s_lastClickTime = 0;
-                static float s_lastClickX = 0, s_lastClickY = 0;
-                float prevTime = s_lastClickTime;
-                s_lastClickTime = now;
-
-                // Double-click: same position within 350ms
-                bool isDouble = (now - prevTime > 0 && now - prevTime < 0.35f) &&
-                                std::abs((float)x - s_lastClickX) < 10 &&
-                                std::abs((float)y - s_lastClickY) < 10;
-                s_lastClickX = (float)x;
-                s_lastClickY = (float)y;
-
-                if (isDouble) {
-                    // Reset to avoid triple-click triggering twice
-                    s_lastClickTime = 0;
-                    handleMusicDoubleClick();
-                    return true; // consume the event
-                }
-            }
-            return false; // let host handle single click
-        }, nullptr);
-    }
+    // 音乐模式双击全屏已由主程序 toggleFullscreen() 统一处理，插件不再注册双击检测
 
     // 注册声浪面板 UI (仅音乐模式下, J键开关)
     if (host && host->ui_register_draw) {

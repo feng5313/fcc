@@ -802,6 +802,8 @@ static void toggleFullscreen(ViewerState &v) {
     v.videoFullscreen = false;
   }
   v.targetScale = v.scale;
+  // 同步音乐全屏状态（面板自动隐藏等功能依赖此标志）
+  v.musicFullscreen = (v.displayMode == 1);
   v.needsUpdate = true;
 }
 
