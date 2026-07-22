@@ -201,6 +201,10 @@ struct FccConfig {
   float airwaveClothBoost =
       10.0f; // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响线框柔体)
 
+  // 粒子系统风力叠加系数 (粒子受微风/声浪影响的强度)
+  float particleBreezeScale = 20000.0f;  // 微风→粒子风力叠加系数
+  float particleAirwaveScale = 12000.0f; // 声浪→粒子风力叠加系数
+
   // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
   bool debug = true;
 

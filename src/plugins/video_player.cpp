@@ -53,7 +53,111 @@ void* VideoPlayer::s_getProcAddress(void* ctx, const char* name) {
 
 void VideoPlayer::s_updateCallback(void* ctx) {
     VideoPlayer* self = (VideoPlayer*)ctx;
-    self->m_needRender.store(true);
+    self->m_needRender.store(true, std::memory_order_release);
+}
+// Forward declaration — processMpvEvents is defined later but used by renderThreadFunc
+static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
+    bool& fileLoaded, bool& videoReconfigured, bool& firstFrameReady,
+    bool& pendingPause, double& pendingSeek, double& duration,
+    double& position, double& speed, int& frameW, int& frameH,
+    bool& hasVideo, bool& hasAudio, bool& paused, bool& eofReached,
+    bool loop);
+
+// ── Async SW render thread (DX11 path) ──
+// Renders mpv frames to a triple buffer off the main thread.
+// mpv_render_context_render() is synchronous and CPU-heavy (YUV→RGBA),
+// so offloading it eliminates the main-thread stall that caused stutter.
+void VideoPlayer::startRenderThread() {
+    if (m_renderThreadRunning.load()) return;
+    m_renderThreadRunning.store(true);
+    m_renderIdx.store(0);
+    m_latestReady.store(-1);
+    m_mainReading.store(-1);
+    m_renderThread = std::thread(&VideoPlayer::renderThreadFunc, this);
+}
+
+void VideoPlayer::stopRenderThread() {
+    if (!m_renderThreadRunning.load()) return;
+    m_renderThreadRunning.store(false);
+    m_needRender.store(true); // wake the thread
+    if (m_renderThread.joinable())
+        m_renderThread.join();
+}
+
+void VideoPlayer::renderThreadFunc() {
+    while (m_renderThreadRunning.load(std::memory_order_relaxed)) {
+        if (!m_mpvGl || !m_mpv) {
+            Sleep(1);
+            continue;
+        }
+
+        // Process ALL mpv events in this thread to avoid lock contention.
+        // mpv_wait_event and mpv_render_context_render share internal locks.
+        // If main thread calls mpv_wait_event while render thread calls
+        // mpv_render_context_render, the main thread blocks → frame rate
+        // locked to video frame rate. Moving all mpv calls to one thread
+        // eliminates this coupling.
+        processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured, m_firstFrameReady,
+            m_pendingPause, m_pendingSeek, m_duration, m_position, m_speed,
+            m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached,
+            m_loop);
+
+        // Check if mpv has a new frame to render
+        uint64_t flags = mpv_render_context_update(m_mpvGl);
+        if (!(flags & MPV_RENDER_UPDATE_FRAME)) {
+            // Even without a new frame, we need to poll events periodically.
+            // mpv_wait_event(0) is non-blocking; Sleep(1) prevents busy-loop.
+            Sleep(1);
+            continue;
+        }
+
+        if (!m_fileLoaded || m_frameW <= 0 || m_frameH <= 0 || !m_videoReconfigured) {
+            continue;
+        }
+
+        int w = m_asyncRenderW.load();
+        int h = m_asyncRenderH.load();
+        if (w <= 0 || h <= 0) {
+            continue;
+        }
+
+        // Pick a buffer that neither the main thread is reading nor was just written
+        int writeIdx = m_renderIdx.load();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (writeIdx == m_mainReading.load() || writeIdx == m_latestReady.load()) {
+                writeIdx = (writeIdx + 1) % 3;
+            } else {
+                break;
+            }
+        }
+        // Ensure buffer is large enough
+        FrameBuf& fb = m_frames[writeIdx];
+        size_t needSize = (size_t)w * h * 4;
+        if (fb.pixels.size() < needSize)
+            fb.pixels.resize(needSize);
+        fb.w = w; fb.h = h;
+
+        // Render into the buffer
+        int swSize[2] = {w, h};
+        const char* swFormat = "rgba";
+        size_t swStride = (size_t)w * 4;
+        mpv_render_param renderParams[] = {
+            {MPV_RENDER_PARAM_SW_SIZE, swSize},
+            {MPV_RENDER_PARAM_SW_FORMAT, (void*)swFormat},
+            {MPV_RENDER_PARAM_SW_STRIDE, &swStride},
+            {MPV_RENDER_PARAM_SW_POINTER, fb.pixels.data()},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        mpv_render_context_render(m_mpvGl, renderParams);
+        mpv_render_context_report_swap(m_mpvGl);
+
+        // Publish: set writeIdx as latest ready, bump version
+        m_renderIdx.store(writeIdx);
+        m_latestReady.store(writeIdx, std::memory_order_release);
+        m_frameVersion.fetch_add(1, std::memory_order_release);
+        m_firstFrameReady = true;
+        m_fileChanged = false;
+    }
 }
 
 bool VideoPlayer::init(bool useDx11) {
@@ -87,6 +191,13 @@ bool VideoPlayer::init(bool useDx11) {
     mpv_set_option_string(m_mpv, "audio-pitch-correction", "yes");
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
     mpv_set_option_string(m_mpv, "video-timing-offset", "0");
+    // 增大解复用器预读：高码率文件(如5K HEVC ~90Mbps)需要更大预读缓冲，
+    // 避免初始播放时解码器等待数据导致前几秒卡顿。
+    // 默认1秒(~11MB)不够，设为10秒可预读约~110MB，覆盖初始解码管线warmup期。
+    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "10");
+    // 增大解复用器最大缓冲区大小(MB)，默认值可能不够高码率文件使用
+    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "200MiB");
+    mpv_set_option_string(m_mpv, "demuxer-seekable-cache", "yes");
     // 默认 loop-file=inf：mpv 加载新文件时将 file-local option 重置为此全局默认值。
     // FILE_LOADED 事件中会根据 m_loop 再次设置（单文件循环=inf，列表/不循环=no）。
     mpv_set_option_string(m_mpv, "loop-file", "inf");
@@ -138,11 +249,17 @@ bool VideoPlayer::init(bool useDx11) {
     mpv_observe_property(m_mpv, 6, "aid", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, 7, "eof-reached", MPV_FORMAT_FLAG);
 
+    // Start async render thread for SW (DX11) path
+    if (useDx11) {
+        startRenderThread();
+    }
+
     dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d)\n", useDx11);
     return true;
 }
 
 void VideoPlayer::shutdown() {
+    stopRenderThread();
     if (m_mpvGl) {
         mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
         mpv_render_context_free(m_mpvGl);
@@ -281,31 +398,39 @@ bool VideoPlayer::renderToFBO(unsigned int fbo, int w, int h) {
 bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
     if (!m_mpvGl || !m_mpv || !outPixels || w <= 0 || h <= 0) return false;
 
-    processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured, m_firstFrameReady,
-        m_pendingPause, m_pendingSeek, m_duration, m_position, m_speed,
-        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached,
-        m_loop);
+    // Set desired render dimensions for the async thread
+    m_asyncRenderW.store(w);
+    m_asyncRenderH.store(h);
 
-    bool rendered = false;
-    uint64_t flags = mpv_render_context_update(m_mpvGl);
-    if ((flags & MPV_RENDER_UPDATE_FRAME) && m_fileLoaded && m_frameW > 0 && m_frameH > 0 && m_videoReconfigured) {
-        int swSize[2] = {w, h};
-        const char* swFormat = "rgba";
-        size_t swStride = (size_t)w * 4;  // FIX: must be size_t for 64-bit
-        mpv_render_param renderParams[] = {
-            {MPV_RENDER_PARAM_SW_SIZE, swSize},
-            {MPV_RENDER_PARAM_SW_FORMAT, (void*)swFormat},
-            {MPV_RENDER_PARAM_SW_STRIDE, &swStride},
-            {MPV_RENDER_PARAM_SW_POINTER, outPixels},
-            {MPV_RENDER_PARAM_INVALID, nullptr}
-        };
-        mpv_render_context_render(m_mpvGl, renderParams);
-        rendered = true; m_firstFrameReady = true;
-        m_fileChanged = false;
+    // NOTE: processMpvEvents is called by the render thread, NOT here.
+    // Calling mpv_wait_event() on the main thread while the render thread
+    // holds mpv internal locks during mpv_render_context_render() would
+    // block the main thread → frame rate locked to video frame rate.
+
+    // Check if a new frame is available from the render thread
+    int readyIdx = m_latestReady.load(std::memory_order_acquire);
+    if (readyIdx < 0 || readyIdx > 2) {
+        return false;
     }
-    mpv_render_context_report_swap(m_mpvGl);
-    m_needRender.store(false);
-    return rendered;
+
+    FrameBuf& fb = m_frames[readyIdx];
+    if (fb.w != w || fb.h != h || fb.pixels.empty()) {
+        return false;
+    }
+
+    // Only copy if there's a NEW frame (version changed since last consume)
+    uint64_t curVer = m_frameVersion.load(std::memory_order_acquire);
+    uint64_t consumedVer = m_consumedVersion.load(std::memory_order_relaxed);
+    if (curVer == consumedVer) {
+        return false;
+    }
+
+    m_mainReading.store(readyIdx, std::memory_order_relaxed);
+    memcpy(outPixels, fb.pixels.data(), (size_t)w * h * 4);
+    m_mainReading.store(-1, std::memory_order_release);
+    m_consumedVersion.store(curVer, std::memory_order_release);
+
+    return true;
 }
 
 void VideoPlayer::setVolume(int vol) {

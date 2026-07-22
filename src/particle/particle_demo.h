@@ -28,7 +28,7 @@ struct ParticleSettings {
     int particleCount = 1000;
     float windStrength = 0.5f;
     float windDirection = 3.0f;
-    float turbulence = 0.5f;
+    float turbulence = 1.0f;
     int scope = 0;             // 0=FullScreen, 1=ImageArea
 
     // 单粒子类型详细参数 (用户在面板中调节的完整参数集)
@@ -154,7 +154,7 @@ private:
     // UI参数
     float windStrength_ = 0.5f;
     float windDirection_ = 3.0f; // 时钟方向: 0=随机, 3=右(默认), 6=下, 9=左, 12=上
-    float turbulence_ = 0.5f;
+    float turbulence_ = 1.0f;
     int particleCount_ = 1000;
     bool showUI_ = false;
     bool pixelCollision_ = false; // DX11模式下默认关闭（FBO无背景内容可捕获）

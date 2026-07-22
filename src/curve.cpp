@@ -993,7 +993,7 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
         ps.particleCount = pj.value("count", 1000);
         ps.windStrength = pj.value("windStrength", 0.5f);
         ps.windDirection = pj.value("windDirection", 3.0f);
-        ps.turbulence = pj.value("turbulence", 0.5f);
+        ps.turbulence = pj.value("turbulence", 1.0f);
         ps.scope = pj.value("scope", 0);
         // 单粒子类型详细参数 (向后兼容: 旧.fcc.json无这些字段时用默认值)
         ps.selectedType = pj.value("selectedType", 0);
@@ -1294,7 +1294,7 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outParticle->particleCount = pj.value("count", 1000);
       outParticle->windStrength = pj.value("windStrength", 0.5f);
       outParticle->windDirection = pj.value("windDirection", 3.0f);
-      outParticle->turbulence = pj.value("turbulence", 0.5f);
+      outParticle->turbulence = pj.value("turbulence", 1.0f);
       outParticle->scope = pj.value("scope", 0);
       // 单粒子类型详细参数
       outParticle->selectedType = pj.value("selectedType", 0);
@@ -1597,7 +1597,7 @@ void OverlayState::load(const std::string &imagePath) {
                       ps.particleCount = pj.value("count", 1000);
                       ps.windStrength = pj.value("windStrength", 0.5f);
                       ps.windDirection = pj.value("windDirection", 3.0f);
-                      ps.turbulence = pj.value("turbulence", 0.5f);
+                      ps.turbulence = pj.value("turbulence", 1.0f);
                       ps.scope = pj.value("scope", 0);
                       // 单粒子类型详细参数
                       ps.selectedType = pj.value("selectedType", 0);

@@ -140,6 +140,9 @@ double s_windEndTime = 0.0;       // 当前微风结束时间(秒)
 float s_windForceX = 0;           // 微风目标力X(牛顿)
 float s_windForceY = 0;           // 微风目标力Y(牛顿)
 bool s_windActive = false;        // 当前微风是否正在施加
+// 微风enveloped力 (供粒子系统叠加使用)
+float s_breezeForceX = 0;        // 当前enveloped微风力X (含sin(π·t)包络)
+float s_breezeForceY = 0;        // 当前enveloped微风力Y
 
 // 直接风力覆盖 (插件声浪系统): 优先于微风随机触发
 bool s_directWindActive = false;  // 是否启用直接风力
@@ -741,6 +744,12 @@ void updateSoftBody(float dt) {
     }
   }
 
+  // 存储微风的enveloped力 (供粒子系统叠加使用)
+  // 仅存储来自微风随机触发的力 (不含directWind/声浪的direct分量)
+  // 声浪力通过getDirectWindForceX/Y()单独获取
+  s_breezeForceX = (s_windRuntimeEnabled && s_windActive && !s_directWindActive) ? windScaleX : 0.0f;
+  s_breezeForceY = (s_windRuntimeEnabled && s_windActive && !s_directWindActive) ? windScaleY : 0.0f;
+
   auto &v = g_viewer;
 
   // 拖拽速度 — 分辨率/宽高比无关的归一化
@@ -1133,3 +1142,8 @@ float getDirectWindForceY() { return s_directWindForceY; }
 bool isClothWindActive() { return s_clothWindActive; }
 float getClothWindForceX() { return s_clothWindForceX; }
 float getClothWindForceY() { return s_clothWindForceY; }
+
+// 微风enveloped力值getter (供粒子系统叠加使用)
+bool isBreezeActive() { return s_windActive && s_windRuntimeEnabled && !s_directWindActive; }
+float getBreezeForceX() { return s_breezeForceX; }
+float getBreezeForceY() { return s_breezeForceY; }

@@ -181,6 +181,9 @@ static json configToJson() {
   j["airwave"]["direction"] = g_config.airwaveDirection;
   j["airwave"]["aero_direction"] = g_config.airwaveAeroDirection;
   j["airwave"]["cloth_boost"] = g_config.airwaveClothBoost;
+  // 粒子系统风力叠加系数
+  j["particle"]["breeze_scale"] = g_config.particleBreezeScale;
+  j["particle"]["airwave_scale"] = g_config.particleAirwaveScale;
   // Plugins
   j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
   j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
@@ -403,6 +406,9 @@ static void jsonToConfig(const json &j) {
   g_config.airwaveDirection = get("airwave", "direction", g_config.airwaveDirection);
   g_config.airwaveAeroDirection = get("airwave", "aero_direction", g_config.airwaveAeroDirection);
   g_config.airwaveClothBoost = get("airwave", "cloth_boost", g_config.airwaveClothBoost);
+  // 粒子系统风力叠加系数
+  g_config.particleBreezeScale = get("particle", "breeze_scale", g_config.particleBreezeScale);
+  g_config.particleAirwaveScale = get("particle", "airwave_scale", g_config.particleAirwaveScale);
   // Plugins
   g_config.opencvPluginEnabled =
       get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);

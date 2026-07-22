@@ -826,7 +826,7 @@ int main(int argc, char **argv) {
   // 帧时序诊断
   static int s_slowFrameCount = 0;
   // 阶段计时（仅慢帧输出）
-  double tPlugin = 0, tPhysics = 0, t3D = 0, tPresent = 0;
+  double tPlugin = 0, tPhysics = 0, t3D = 0, tPresent = 0, tVideo = 0;
 
   // 自适应物理步数：根据上一帧总耗时动态限制物理步数
   // 防止GPU管线饱和 → D3D11内部同步阻塞CPU → 死亡螺旋
@@ -1078,7 +1078,9 @@ int main(int argc, char **argv) {
       bool skipVideoRender = displayOverridden && !g_viewer.isMusic;
       if (!skipVideoRender && g_viewer.mediaInitialized &&
           (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
+        double _tVideoStart = platformGetTime();
         renderVideoFrame();
+        tVideo = platformGetTime() - _tVideoStart;
       }
 
       // Display override（在renderVideoFrame之后，确保override纹理优先）
@@ -1171,19 +1173,15 @@ int main(int argc, char **argv) {
               dbgPrint("[fcc] 粒子系统初始化成功 (延迟)\n");
               setTestRunnerGLContext(glParticleCtx);
 
-              // 自动加载当前媒体的粒子设置 (解决延迟初始化时序问题)
-              // setCurrentImage()在启动时调用, 此时g_particleDemo还未初始化
-              // 此处补上: 从g_overlay.imageParticles加载当前图片绑定的粒子效果
+              // 自动加载当前媒体的粒子设置
               {
                 const std::string& curPath = g_overlay.currentImage;
                 auto partIt = g_overlay.imageParticles.find(curPath);
                 if (partIt != g_overlay.imageParticles.end()) {
-                  // 有已保存的粒子设置 → 恢复 (不自动打开面板)
                   particles::g_particleDemo->applySettings(partIt->second);
                   dbgPrint("[fcc] 恢复粒子设置: preset=%d active=%d\n",
                            partIt->second.preset, partIt->second.active);
                 } else if (openParticle) {
-                  // --particle命令行: 无保存设置时使用默认效果
                   particles::g_particleDemo->toggleUI();
                   particles::g_particleDemo->setPreset(particles::PresetEffect::AutumnLeaves);
                   particles::g_particleDemo->setActive(true);
@@ -1324,9 +1322,17 @@ int main(int argc, char **argv) {
         double frameMs = s_prevFrameTotal * 1000.0;
         if (frameMs > 100.0) {
           s_slowFrameCount++;
-          dbgPrint("[帧时序] SLOW %.0fms (plug=%.1f phys=%.1f 3d=%.1f pres=%.1f steps=%d) #%d\n",
-                   frameMs, tPlugin * 1000.0, tPhysics * 1000.0,
+          dbgPrint("[帧时序] SLOW %.0fms (vid=%.1f plug=%.1f phys=%.1f 3d=%.1f pres=%.1f steps=%d) #%d\n",
+                   frameMs, tVideo * 1000.0, tPlugin * 1000.0, tPhysics * 1000.0,
                    t3D * 1000.0, tPresent * 1000.0, s_physStepsThisFrame, s_slowFrameCount);
+        }
+        // 视频播放时每3秒输出一次帧率统计
+        static double s_fpsLogTime = 0;
+        if ((g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic) && (frameEnd - s_fpsLogTime) > 3.0) {
+          s_fpsLogTime = frameEnd;
+          dbgPrint("[帧率] fps=%.0f frameMs=%.1f (vid=%.1f plug=%.1f phys=%.1f 3d=%.1f pres=%.1f)\n",
+                   g_viewer.fps, frameMs, tVideo * 1000.0, tPlugin * 1000.0,
+                   tPhysics * 1000.0, t3D * 1000.0, tPresent * 1000.0);
         }
       }
 

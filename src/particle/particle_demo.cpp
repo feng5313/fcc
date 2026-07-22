@@ -6,6 +6,7 @@
 #include "particle_mesh.h"
 #include "viewer.h"  // g_viewer
 #include "gl_helpers.h"  // ensureFBO, g_fbo, myGl*
+#include "softbody_render.h"  // getBreezeForceX/Y, getDirectWindForceX/Y
 #include "log.h"
 
 #ifndef GLFW_INCLUDE_NONE
@@ -484,6 +485,20 @@ void ParticleDemo::updateAndRender(float dt) {
     env.windBaseZ = 0.0f;
     env.windTurbulence = turbulence_;
 
+    // === 叠加微风+声浪力 (粒子系统接收三个风力源的叠加效果) ===
+    // 微风/声浪坐标系: +Y=下(物理空间); 粒子世界坐标系: +Y=上 → Y轴需翻转
+    // 系数由 g_config.particleBreezeScale / particleAirwaveScale 控制 (粒子面板可调)
+    {
+        float breezeX = getBreezeForceX() * g_config.particleBreezeScale;
+        float breezeY = -getBreezeForceY() * g_config.particleBreezeScale; // Y轴翻转
+
+        float airwaveX = getDirectWindForceX() * g_config.particleAirwaveScale;
+        float airwaveY = -getDirectWindForceY() * g_config.particleAirwaveScale; // Y轴翻转
+
+        env.windBaseX += breezeX + airwaveX;
+        env.windBaseY += breezeY + airwaveY;
+    }
+
     // === 视图增量: ImageArea模式下粒子跟随图片拖动/缩放 ===
     static float s_lastImgCx = 0, s_lastImgCy = 0;
     if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
@@ -645,6 +660,28 @@ void ParticleDemo::renderUI() {
         pendingKillAll_ = true;  // 延迟到GL context内执行
         currentPreset_ = PresetEffect::None;
         active_ = false;
+        // 恢复所有参数为默认值
+        windStrength_ = 0.5f;
+        windDirection_ = 3.0f;
+        turbulence_ = 1.0f;
+        particleCount_ = 1000;
+        scope_ = Scope::FullScreen;
+        selectedType_ = 0;
+        useCustomParams_ = false;
+        paramTexIdx_ = 0;
+        paramMeshIdx_ = 0;
+        paramGravity_ = 2.0f;
+        paramDrag_ = 0.5f;
+        paramWindFactor_ = 2.0f;
+        paramSize_ = 20.0f;
+        paramLife_ = 10.0f;
+        paramEmitRate_ = 50.0f;
+        paramSpeed_ = 1.0f;
+        paramHue_ = 90.0f;
+        paramLightness_ = 0.5f;
+        paramSaturation_ = 1.0f;
+        paramBounce_ = 0.3f;
+        pixelCollision_ = false;
     }
 
     // 显示范围
@@ -754,7 +791,7 @@ void ParticleDemo::renderUI() {
         windDirection_ = (float)windClock;
     }
     ImGui::SliderFloat(u8"湍流##turb", &turbulence_, 0.0f, 2.0f, "%.2f");
-    if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 1, 3000)) {
+    if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 1, 800)) {
         if (currentPreset_ != PresetEffect::None) applyPreset();
     }
 
@@ -840,6 +877,17 @@ void ParticleDemo::renderUI() {
                 else if (paramMeshIdx_ == 3) em.shape = EmitterShape::Cone;
             }
         }
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"外部风力叠加");
+    if (ImGui::SliderFloat(u8"微风系数##breeze", &g_config.particleBreezeScale, 0.0f, 80000.0f, "%.0f")) {
+        extern void settingsSave();
+        settingsSave();
+    }
+    if (ImGui::SliderFloat(u8"声浪系数##airwave", &g_config.particleAirwaveScale, 0.0f, 30000.0f, "%.0f")) {
+        extern void settingsSave();
+        settingsSave();
     }
 
     ImGui::Separator();
@@ -959,6 +1007,58 @@ void ParticleDemo::applySettings(const ParticleSettings& s) {
     if (s.preset >= 0) {
         setPreset((PresetEffect)s.preset);
         setActive(s.active);
+    } else if (s.active) {
+        // 无预设但active=true: 单粒子类型测试模式, 重建emitter
+        // 重新生成贴图 (按需)
+        if (g_particleTextures) {
+            switch ((ParticleType)s.selectedType) {
+                case ParticleType::Leaf:      g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT); break;
+                case ParticleType::Petal:     g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT); break;
+                case ParticleType::Dandelion: g_particleTextures->ensureSlots(TEX_DAND_BASE, 10); break;
+                case ParticleType::Paper:     g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10); break;
+                case ParticleType::Spark:     g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); break;
+                case ParticleType::Firefly:   g_particleTextures->ensureSlots(TEX_FLY_BASE, 10); break;
+                case ParticleType::Snow:      g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10); break;
+                case ParticleType::Rain:      g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
+                case ParticleType::Hail:      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); break;
+                case ParticleType::Lightning: g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10); break;
+                case ParticleType::Fire:      g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10); break;
+                case ParticleType::Steam:     g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10); break;
+                case ParticleType::Smoke:     g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
+                case ParticleType::Firework:  g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
+                default: break;
+            }
+        }
+        clearEmitters();
+        pendingKillAll_ = true;
+        EmitterConfig e;
+        e.type = (ParticleType)s.selectedType;
+        e.shape = EmitterShape::Box;
+        e.posX = 0; e.posY = screenH_*0.4f; e.posZ = 0;
+        e.sizeX = screenW_*0.5f; e.sizeY = 80; e.sizeZ = 200;
+        e.emitRate = s.paramEmitRate;
+        e.dirY = (s.selectedType >= 10 && s.selectedType <= 12) ? 1.0f : -1.0f;
+        e.colorHue = s.paramHue;
+        e.colorLightness = s.paramLightness;
+        e.colorSaturation = s.paramSaturation;
+        if (s.useCustomParams && s.paramTexIdx > 0) {
+            e.textureIndex = s.paramTexIdx - 1;
+        } else {
+            e.textureIndex = 0;
+        }
+        if (s.useCustomParams) {
+            e.gravityOverride = s.paramGravity;
+            e.windFactorOverride = s.paramWindFactor;
+            e.sizeOverride = s.paramSize;
+            e.lifeOverride = s.paramLife;
+        }
+        if (s.paramMeshIdx == 0) e.shape = EmitterShape::Box;
+        else if (s.paramMeshIdx == 1) e.shape = EmitterShape::Sphere;
+        else if (s.paramMeshIdx == 2) e.shape = EmitterShape::Disk;
+        else if (s.paramMeshIdx == 3) e.shape = EmitterShape::Cone;
+        emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        currentPreset_ = PresetEffect::None;
+        active_ = true;
     } else {
         setActive(false);
     }

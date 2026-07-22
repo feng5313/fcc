@@ -187,6 +187,11 @@ public:
     m_textures[glId] = info;
     return (TexHandle)glId;
   }
+  // GL后端: 流式纹理等同于普通纹理(glTexSubImage2D已足够高效)
+  TexHandle createStreamingTexture(int w, int h) override {
+    if (w <= 0 || h <= 0) return INVALID_TEX;
+    return createTexture(nullptr, w, h); // nullptr → glTexImage2D allocates only
+  }
 
   void destroyTexture(TexHandle id) override {
     if (id == INVALID_TEX)

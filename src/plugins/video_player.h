@@ -2,10 +2,13 @@
 // ============================================================================
 // fcc VideoPlayer — Plugin DLL implementation (compiled into fcc_mpv_plugin.dll)
 // ============================================================================
-
 #include <string>
 #include <cstdint>
 #include <atomic>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <vector>
 
 typedef struct mpv_handle mpv_handle;
 typedef struct mpv_render_context mpv_render_context;
@@ -73,13 +76,12 @@ public:
     std::string getAudioChannelMode();
 
     // Metadata: get lyrics from embedded metadata tags
-    // Searches for keys containing "lyric" (case-insensitive)
     std::string getLyricsMetadata();
 
 private:
     bool m_hasVideo = false;
     bool m_hasAudio = false;
-    bool m_loop = true;   // 默认 true（匹配面板默认 s_loopMode=1 单文件循环）
+    bool m_loop = true;
     bool m_fileChanged = false;
     bool m_fileLoaded = false;
     bool m_firstFrameReady = false;
@@ -100,6 +102,29 @@ private:
     mpv_handle* m_mpv = nullptr;
     mpv_render_context* m_mpvGl = nullptr;
     std::atomic<bool> m_needRender{false};
+
+    // ── Async SW rendering (DX11 path) ──
+    // Dedicated render thread owns mpv_render_context for SW rendering.
+    // Triple-buffered: render thread → ready buffer → main thread upload.
+    // Main thread never blocks on mpv_render_context_render.
+    struct FrameBuf {
+        std::vector<uint8_t> pixels;
+        int w = 0, h = 0;
+    };
+    FrameBuf m_frames[3];                          // Triple buffer
+    std::atomic<int> m_latestReady{-1};             // Index of latest ready frame (-1=none)
+    std::atomic<int> m_mainReading{-1};             // Buffer index main thread is reading
+    std::atomic<int> m_renderIdx{0};                // Buffer index render thread writes to
+    std::atomic<uint64_t> m_frameVersion{0};        // Incremented each time a new frame is published
+    std::atomic<uint64_t> m_consumedVersion{0};     // Last version consumed by main thread
+    std::atomic<int> m_asyncRenderW{0};             // Desired render width
+    std::atomic<int> m_asyncRenderH{0};             // Desired render height
+    std::atomic<bool> m_renderThreadRunning{false};
+    std::thread m_renderThread;
+
+    void startRenderThread();
+    void stopRenderThread();
+    void renderThreadFunc();
 
     static void* s_getProcAddress(void* ctx, const char* name);
     static void s_updateCallback(void* ctx);

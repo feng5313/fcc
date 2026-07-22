@@ -68,3 +68,8 @@ float getDirectWindForceY();
 bool isClothWindActive();
 float getClothWindForceX();
 float getClothWindForceY();
+
+/// 获取微风当前enveloped力 (供粒子系统叠加使用)
+bool isBreezeActive();
+float getBreezeForceX();
+float getBreezeForceY();

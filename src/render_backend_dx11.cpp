@@ -72,7 +72,7 @@ float4 main(PS_IN i) : SV_Target {
 )";
 
 // DX11 纹理池
-struct DX11Tex { ID3D11Texture2D* tex=nullptr; ID3D11ShaderResourceView* srv=nullptr; int w=0,h=0; };
+struct DX11Tex { ID3D11Texture2D* tex=nullptr; ID3D11ShaderResourceView* srv=nullptr; int w=0,h=0; bool dynamic=false; };
 static std::unordered_map<uint32_t, DX11Tex> g_dx11Textures;
 static uint32_t g_nextTexId = 1;
 
@@ -140,6 +140,25 @@ public:
         g_dx11Textures[id] = e;
         return (TexHandle)id;
     }
+    TexHandle createStreamingTexture(int w, int h) override {
+        // 创建DYNAMIC纹理用于高频更新（视频帧）
+        // Map(DISCARD) 比 UpdateSubresource 更快：省去内部staging buffer拷贝
+        if (w <= 0 || h <= 0) return INVALID_TEX;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DYNAMIC; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        DX11Tex e;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &e.tex))) return INVALID_TEX;
+        D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+        svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) { e.tex->Release(); return INVALID_TEX; }
+        e.w = w; e.h = h; e.dynamic = true;
+        uint32_t id = g_nextTexId++;
+        g_dx11Textures[id] = e;
+        return (TexHandle)id;
+    }
     void destroyTexture(TexHandle id) override {
         auto it = g_dx11Textures.find(id);
         if (it != g_dx11Textures.end()) { SAFE_RELEASE(it->second.srv); SAFE_RELEASE(it->second.tex); g_dx11Textures.erase(it); }
@@ -151,8 +170,25 @@ public:
     void updateTextureData(TexHandle id, const uint8_t* rgba, int w, int h) override {
         auto it = g_dx11Textures.find(id);
         if (it == g_dx11Textures.end() || !it->second.tex) return;
-        // 尺寸匹配时直接更新子资源
-        if (it->second.w == w && it->second.h == h) {
+        auto& entry = it->second;
+        // 动态纹理: Map(DISCARD)直接写入GPU可见内存，无staging buffer拷贝
+        if (entry.dynamic && entry.w == w && entry.h == h) {
+            D3D11_MAPPED_SUBRESOURCE mp = {};
+            if (SUCCEEDED(g_dx11.context->Map(entry.tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+                // mp.RowPitch可能与 w*4 不同（对齐），需逐行拷贝
+                if ((int)mp.RowPitch == w * 4) {
+                    memcpy(mp.pData, rgba, (size_t)w * h * 4);
+                } else {
+                    for (int row = 0; row < h; row++)
+                        memcpy((uint8_t*)mp.pData + (size_t)row * mp.RowPitch,
+                               rgba + (size_t)row * w * 4, w * 4);
+                }
+                g_dx11.context->Unmap(entry.tex, 0);
+            }
+            return;
+        }
+        // 静态纹理: 尺寸匹配时直接更新子资源
+        if (entry.w == w && entry.h == h) {
             g_dx11.context->UpdateSubresource(it->second.tex, 0, nullptr, rgba, w * 4, 0);
         } else {
             // 尺寸不匹配: 重建纹理

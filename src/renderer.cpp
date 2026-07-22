@@ -556,7 +556,7 @@ void renderVideoFrame() {
     int vw = media::frameW();
     int vh = media::frameH();
 
-    // 渲染分辨率：使用帧原始尺寸（音乐封面也用原始分辨率，放大可见细节）
+    // 渲染分辨率：按需封顶以避免超分辨率SW渲染的巨大带宽浪费
     int renderW, renderH;
     {
         int origW = vw > 0 ? vw : v.currentNaturalW;
@@ -567,10 +567,29 @@ void renderVideoFrame() {
         }
     }
 
-    // 安全上限：防止异常大的尺寸导致内存分配失败
-    if (renderW > 8192 || renderH > 8192) {
-        renderW = std::min(renderW, 8192);
-        renderH = std::min(renderH, 8192);
+    // SW渲染分辨率封顶：将渲染分辨率限制在屏幕显示所需的像素量。
+    // 原理：SW渲染管线需要 YUV→RGBA转换(CPU) + GPU上传，每帧成本正比于像素数。
+    //   2880×5120(5K) = 14.7M像素 → 每帧59MB RGBA，60fps下 = 3.5GB/s带宽
+    //   封顶到屏幕分辨率(~1920×1080 = 2M像素)后 → 每帧~8MB，60fps下 = 0.5GB/s
+    // 音乐封面不受此限（仅渲染一次，追求画质）。
+    if (!v.isMusic) {
+        int maxW = (int)v.screenW;
+        int maxH = (int)v.screenH;
+        // 安全下限：screenW/H可能尚未初始化
+        if (maxW < 1280) maxW = 1920;
+        if (maxH < 720) maxH = 1080;
+        // 安全上限
+        if (maxW > 3840) maxW = 3840;
+        if (maxH > 2160) maxH = 2160;
+
+        if (renderW > maxW || renderH > maxH) {
+            float scale = std::min((float)maxW / renderW, (float)maxH / renderH);
+            renderW = std::max(2, (int)(renderW * scale));
+            renderH = std::max(2, (int)(renderH * scale));
+            // 偶数对齐（SW渲染器兼容性）
+            renderW = (renderW + 1) & ~1;
+            renderH = (renderH + 1) & ~1;
+        }
     }
 
     // 软件渲染缓冲区
@@ -618,11 +637,19 @@ void renderVideoFrame() {
 
     if (frameRendered) {
         if (!render::g_backend) return;
-        // 纹理保持原始分辨率
+        // 纹理尺寸匹配时用流式更新(DYNAMIC+Map DISCARD)，尺寸变化时重建
         if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
             if (s_videoTex != render::INVALID_TEX)
                 render::g_backend->destroyTexture(s_videoTex);
-            s_videoTex = render::g_backend->createTexture(s_swPixels.data(), renderW, renderH);
+            // 视频使用流式纹理(DYNAMIC usage, Map/DISCARD更新)；
+            // 音乐封面使用普通纹理(仅渲染一次，静态)
+            if (v.isMusic)
+                s_videoTex = render::g_backend->createTexture(s_swPixels.data(), renderW, renderH);
+            else
+                s_videoTex = render::g_backend->createStreamingTexture(renderW, renderH);
+            // 首帧上传像素数据
+            if (!v.isMusic)
+                render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
             s_swW = renderW; s_swH = renderH;
         } else {
             render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
@@ -671,13 +698,29 @@ void renderVideoFrame() {
     int vw = media::frameW();
     int vh = media::frameH();
 
-    // 渲染分辨率：使用帧原始尺寸（音乐封面也用原始分辨率）
+    // 渲染分辨率：按需封顶（同DX11路径，详见注释）
     int renderW, renderH;
     {
         renderW = vw > 0 ? vw : v.currentNaturalW;
         renderH = vh > 0 ? vh : v.currentNaturalH;
         if (renderW <= 0 || renderH <= 0) {
             renderW = 1280; renderH = 720;
+        }
+    }
+    // GL FBO渲染分辨率封顶（同DX11 SW路径逻辑）
+    if (!v.isMusic) {
+        int maxW = (int)v.screenW;
+        int maxH = (int)v.screenH;
+        if (maxW < 1280) maxW = 1920;
+        if (maxH < 720) maxH = 1080;
+        if (maxW > 3840) maxW = 3840;
+        if (maxH > 2160) maxH = 2160;
+        if (renderW > maxW || renderH > maxH) {
+            float scale = std::min((float)maxW / renderW, (float)maxH / renderH);
+            renderW = std::max(2, (int)(renderW * scale));
+            renderH = std::max(2, (int)(renderH * scale));
+            renderW = (renderW + 1) & ~1;
+            renderH = (renderH + 1) & ~1;
         }
     }
 

@@ -92,6 +92,8 @@ public:
 
   // ---- 纹理 ----
   virtual TexHandle createTexture(const uint8_t *rgba, int w, int h) = 0;
+  // 创建流式纹理（DYNAMIC usage + Map/DISCARD更新），适合频繁更新的视频帧
+  virtual TexHandle createStreamingTexture(int w, int h) = 0;
   virtual void destroyTexture(TexHandle id) = 0;
   virtual void getTextureSize(TexHandle id, int &w, int &h) = 0;
   // 更新已有纹理的像素数据（视频帧更新用，避免反复创建/销毁）
