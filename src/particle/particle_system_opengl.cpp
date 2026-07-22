@@ -45,6 +45,7 @@ typedef GLboolean (*PFN_UNMAPBUFFER)(GLenum);
 typedef GLuint (*PFN_GETUNIFORMBLOCKINDEX)(GLuint, const GLchar*);
 typedef void (*PFN_UNIFORMBLOCKBINDING)(GLuint, GLuint, GLuint);
 typedef void (*PFN_UNIFORM2F)(GLint, GLfloat, GLfloat);
+typedef void (*PFN_UNIFORM1F)(GLint, GLfloat);
 typedef void (*PFN_UNIFORM1I)(GLint, GLint);
 typedef void (*PFN_UNIFORMMATRIX4FV)(GLint, GLsizei, GLboolean, const GLfloat*);
 typedef void (*PFN_BLENDFUNC)(GLenum, GLenum);
@@ -66,6 +67,7 @@ static PFN_UNMAPBUFFER        myUnmapBuffer = nullptr;
 static PFN_GETUNIFORMBLOCKINDEX myGetUniformBlockIndex = nullptr;
 static PFN_UNIFORMBLOCKBINDING myUniformBlockBinding = nullptr;
 static PFN_UNIFORM2F       myUniform2f = nullptr;
+static PFN_UNIFORM1F       myUniform1f = nullptr;
 static PFN_UNIFORM1I       myUniform1i = nullptr;
 static PFN_UNIFORMMATRIX4FV myUniformMatrix4fv = nullptr;
 static PFN_BLENDFUNC       myBlendFunc = nullptr;
@@ -157,6 +159,7 @@ static bool loadGLFuncs() {
     myGetUniformBlockIndex = (PFN_GETUNIFORMBLOCKINDEX)getGLFunc("glGetUniformBlockIndex");
     myUniformBlockBinding = (PFN_UNIFORMBLOCKBINDING)getGLFunc("glUniformBlockBinding");
     myUniform2f = (PFN_UNIFORM2F)getGLFunc("glUniform2f");
+    myUniform1f = (PFN_UNIFORM1F)getGLFunc("glUniform1f");
     myUniform1i = (PFN_UNIFORM1I)getGLFunc("glUniform1i");
     myUniformMatrix4fv = (PFN_UNIFORMMATRIX4FV)getGLFunc("glUniformMatrix4fv");
     myBlendFunc = (PFN_BLENDFUNC)getGLFunc("glBlendFunc");
@@ -173,7 +176,7 @@ static bool loadGLFuncs() {
 
     if (!myDispatchCompute || !myMemoryBarrier || !myBindBufferBase ||
         !myDrawArraysInstanced || !myGenVertexArrays || !myBindVertexArray ||
-        !myGetUniformLocation || !myUniform1i || !myUniform2f || !myBlendFunc) {
+        !myGetUniformLocation || !myUniform1i || !myUniform1f || !myUniform2f || !myBlendFunc) {
         dbgPrint("[particles] GL 4.3 required functions not available\n");
         return false;
     }
@@ -571,6 +574,8 @@ void ParticleSystem::uploadEmitterData() {
         em.emitAccumulator += em.emitRate * env_.deltaTime;
         int emitThisFrame = (int)em.emitAccumulator;
         em.emitAccumulator -= (float)emitThisFrame;
+        // 防御: clamp到非负, 防止uint(negative)在GPU端wrap成超大值
+        if (emitThisFrame < 0) { emitThisFrame = 0; em.emitAccumulator = 0.0f; }
         g.emitParams[0] = (float)emitThisFrame;
         g.emitParams[1] = tp.speedBase;
         g.emitParams[2] = tp.speedVariance;
@@ -819,10 +824,12 @@ void ParticleSystem::update(float dt) {
         }
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
-    // render()使用的实例数: 活跃粒子数 + 安全余量(新粒子可能在本帧emit)
-    // 但不能超过maxParticles_
-    renderInstanceCount_ = std::min(stats_.activeParticles + 32, maxParticles_);
-    if (renderInstanceCount_ < 1) renderInstanceCount_ = 1;
+    // render()使用的实例数: 必须覆盖整个SSBO范围
+    // 活跃粒子因LIFO空闲列表回收机制散布在 [0, maxParticles_) 任意索引，
+    // 不能假设它们集中在低索引区间。使用 activeParticles+N 做上界会导致
+    // 高索引存活粒子被截断→帧间activeCount波动时边界粒子反复出现/消失=闪烁
+    // VS对死亡粒子(life<=0)做early-return，仅读取2个float即跳过，开销极小
+    renderInstanceCount_ = maxParticles_;
 
     glUseProgram(0);
 }
@@ -870,6 +877,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         loc = myGetUniformLocation(meshProgram_, "uAtlasUVs[0]");
         if (loc >= 0 && atlasCount_ > 0)
             myUniform4fv(loc, atlasCount_, atlasUVs_);
+        loc = myGetUniformLocation(meshProgram_, "uTime");
+        if (loc >= 0) myUniform1f(loc, env_.time);
 
         myBindVertexArray(gpu_->dummyVAO);
         for (int t = 0; t < 16; t++) {
@@ -895,6 +904,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         myUniform4fv(loc, atlasCount_, atlasUVs_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
     myUniform1i(loc, meshTotalVerts_ > 0 ? 1 : 0);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uTime");
+    if (loc >= 0) myUniform1f(loc, env_.time);
 
     // Pass 2a: 非发光类型 (Steam=11, Smoke=12 使用normal alpha blend)
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -1029,6 +1040,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         loc = myGetUniformLocation(meshProgram_, "uAtlasUVs[0]");
         if (loc >= 0 && atlasCount_ > 0)
             myUniform4fv(loc, atlasCount_, atlasUVs_);
+        loc = myGetUniformLocation(meshProgram_, "uTime");
+        if (loc >= 0) myUniform1f(loc, env_.time);
         myBindVertexArray(gpu_->dummyVAO);
         for (int t = 0; t < 16; t++) {
             if (meshCounts_[t] <= 0) continue;
@@ -1053,6 +1066,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         myUniform4fv(loc, atlasCount_, atlasUVs_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
     myUniform1i(loc, 1);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uTime");
+    if (loc >= 0) myUniform1f(loc, env_.time);
 
     myBindVertexArray(gpu_->dummyVAO);
     myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);

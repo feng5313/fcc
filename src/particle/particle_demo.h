@@ -208,15 +208,27 @@ private:
     // 打开后前N帧持续修正位置（AlwaysAutoResize需要2~3帧才收敛到真实尺寸）
     int repositionFrames_ = 0;
 
-    // 发射器ID列表 (用于清除旧预设)
+    // 发射器ID列表 (用于清除旧预设, 指向当前slot的emitter)
     std::vector<int> emitterIds_;
 
     // 多slot管理: 当前编辑的slot索引
     int currentSlot_ = 0;
 
+    // 多slot emitter组: 每个slot的emitter ID列表, 用于同时渲染多个粒子配置
+    std::vector<std::vector<int>> slotEmitterGroups_;
+
+    // scope计算结果 (setupEnvironment计算, createEmittersForPreset使用)
+    float scopeOffX_ = 0, scopeOffY_ = 0, scopeW_ = 1920, scopeH_ = 1080;
+
     void clearEmitters();
+    void clearAllSlotEmitters();           // 清除所有slot的emitter (含当前emitterIds_)
+    void syncCurrentSlotEmitters();        // 将emitterIds_同步到slotEmitterGroups_[currentSlot_]
     void applyPreset();
-    void applyCustomParamsToEmitters(); // 将自定义参数应用到所有活跃emitter
+    void setupEnvironment();               // 设置环境(风/边界等), 从applyPreset提取
+    void createEmittersForPreset(std::vector<int>& outIds); // 核心emitter创建(不清除, 输出到outIds)
+    void createCustomEmitter(const ParticleSettings& s, std::vector<int>& outIds); // 自定义单粒子emitter
+    void setMembersFromSettings(const ParticleSettings& s); // 仅设置成员变量(不创建emitter)
+    void applyCustomParamsToEmitters(const std::vector<int>& ids); // 将自定义参数应用到指定emitter列表
 };
 
 // 全局演示实例

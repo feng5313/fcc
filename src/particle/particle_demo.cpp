@@ -66,7 +66,7 @@ bool ParticleDemo::init(int screenW, int screenH) {
 }
 
 void ParticleDemo::shutdown() {
-    clearEmitters();
+    clearAllSlotEmitters();
     shutdownParticleMeshes();
     shutdownCollisionSystem();
     shutdownParticleSystem();
@@ -79,50 +79,55 @@ void ParticleDemo::clearEmitters() {
             g_particleSystem->removeEmitter(id);
     }
     emitterIds_.clear();
+    syncCurrentSlotEmitters();
 }
 
-void ParticleDemo::applyPreset() {
-    clearEmitters();
-    if (!g_particleSystem) return;
-
-    // 按需生成贴图: 只生成当前预设所需的贴图类型
-    // 对应风主指示: "粒子贴图生成应该在发射粒子之前生成，不发射的粒子不生产贴图模型"
-    if (g_particleTextures) {
-        switch (currentPreset_) {
-        case PresetEffect::AutumnLeaves:
-            g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT);
-            break;
-        case PresetEffect::CherryBlossom:
-            g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT);
-            break;
-        case PresetEffect::Snowfall:
-            g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10);
-            break;
-        case PresetEffect::Rainstorm:
-            g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10);
-            g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); // 水花
-            break;
-        case PresetEffect::Campfire:
-            g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10);
-            g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10);
-            g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10);
-            break;
-        case PresetEffect::Fireworks:
-            g_particleTextures->ensureSlots(TEX_FW_BASE, 10);
-            break;
-        case PresetEffect::Fireflies:
-            g_particleTextures->ensureSlots(TEX_FLY_BASE, 10);
-            break;
-        case PresetEffect::SteamEffect:
-            g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10);
-            break;
-        case PresetEffect::DandelionField:
-            g_particleTextures->ensureSlots(TEX_DAND_BASE, 10);
-            break;
-        default: break;
+void ParticleDemo::clearAllSlotEmitters() {
+    if (g_particleSystem) {
+        for (auto& group : slotEmitterGroups_) {
+            for (int id : group)
+                g_particleSystem->removeEmitter(id);
         }
     }
+    slotEmitterGroups_.clear();
+    emitterIds_.clear();
+}
 
+void ParticleDemo::syncCurrentSlotEmitters() {
+    if (currentSlot_ >= 0 && currentSlot_ < (int)slotEmitterGroups_.size())
+        slotEmitterGroups_[currentSlot_] = emitterIds_;
+}
+
+// 按需生成贴图 (根据 currentPreset_)
+static void ensurePresetTextures(PresetEffect preset) {
+    if (!g_particleTextures) return;
+    switch (preset) {
+    case PresetEffect::AutumnLeaves:
+        g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT); break;
+    case PresetEffect::CherryBlossom:
+        g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT); break;
+    case PresetEffect::Snowfall:
+        g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10); break;
+    case PresetEffect::Rainstorm:
+        g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10);
+        g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); break;
+    case PresetEffect::Campfire:
+        g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10);
+        g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10);
+        g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
+    case PresetEffect::Fireworks:
+        g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
+    case PresetEffect::Fireflies:
+        g_particleTextures->ensureSlots(TEX_FLY_BASE, 10); break;
+    case PresetEffect::SteamEffect:
+        g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10); break;
+    case PresetEffect::DandelionField:
+        g_particleTextures->ensureSlots(TEX_DAND_BASE, 10); break;
+    default: break;
+    }
+}
+
+void ParticleDemo::setupEnvironment() {
     Environment& env = g_particleSystem->getEnvironment();
     env.groundY = -screenH_ * 0.5f;
     // 边界margin按屏幕尺寸比例: 4K等高分屏需要更大的绝对margin
@@ -156,8 +161,10 @@ void ParticleDemo::applyPreset() {
     // ImageArea模式: 发射器位置/大小基于图片区域而非全屏
     // 关键: g_viewer坐标在全屏分辨率(如3840×2160), 粒子FBO需匹配全屏分辨率
     // 必须缩放到粒子世界坐标系(screenW_×screenH_)
-    float sw = (float)screenW_, sh = (float)screenH_;
-    float offX = 0.0f, offY = 0.0f;
+    scopeW_ = (float)screenW_;
+    scopeH_ = (float)screenH_;
+    scopeOffX_ = 0.0f;
+    scopeOffY_ = 0.0f;
     if (scope_ == Scope::ImageArea) {
         float scopeL, scopeT, scopeR, scopeB;
         getScopeRect(scopeL, scopeT, scopeR, scopeB);
@@ -171,11 +178,19 @@ void ParticleDemo::applyPreset() {
         float imgCy = (scopeT + scopeB) * 0.5f * sy;
         // 转为世界坐标(屏幕中心为原点, Y轴翻转)
         float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
-        offX = imgCx - wcx;
-        offY = wcy - imgCy;
-        sw = imgW;
-        sh = imgH;
+        scopeOffX_ = imgCx - wcx;
+        scopeOffY_ = wcy - imgCy;
+        scopeW_ = imgW;
+        scopeH_ = imgH;
     }
+}
+
+void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
+    if (!g_particleSystem) return;
+    ensurePresetTextures(currentPreset_);
+
+    float sw = scopeW_, sh = scopeH_;
+    float offX = scopeOffX_, offY = scopeOffY_;
 
     switch (currentPreset_) {
     case PresetEffect::AutumnLeaves: {
@@ -209,7 +224,7 @@ void ParticleDemo::applyPreset() {
             e.dirY = -1.0f;
             e.colorHue = v.hue; e.colorSaturation = v.sat; e.colorLightness = v.lit;
             e.textureIndex = v.texIdx; // 固定叶子种类
-            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+            outIds.push_back(g_particleSystem->addEmitter(e));
         }
         break;
     }
@@ -244,7 +259,7 @@ void ParticleDemo::applyPreset() {
             e.dirY = -1.0f;
             e.colorHue = v.hue; e.colorSaturation = v.sat; e.colorLightness = v.lit;
             e.textureIndex = v.texIdx; // 固定花瓣种类
-            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+            outIds.push_back(g_particleSystem->addEmitter(e));
         }
         break;
     }
@@ -255,7 +270,7 @@ void ParticleDemo::applyPreset() {
         e.sizeX = sw + 200; e.sizeY = 50; e.sizeZ = 300;
         e.emitRate = particleCount_ / 3.0f; // 高发射率快速填满, 初始寿命随机化避免集中涌现
         e.maxParticles = particleCount_; e.dirY = -1.0f;
-        emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        outIds.push_back(g_particleSystem->addEmitter(e));
         break;
     }
     case PresetEffect::Rainstorm: {
@@ -268,7 +283,7 @@ void ParticleDemo::applyPreset() {
         rain.maxParticles = particleCount_ * 5;
         rain.dirY = -1.0f; rain.windFactorOverride = 0.1f;
         rain.sizeOverride = 6.0f;
-        emitterIds_.push_back(g_particleSystem->addEmitter(rain));
+        outIds.push_back(g_particleSystem->addEmitter(rain));
 
         // 水花: 地面位置发射短命小粒子(模拟雨滴落地飞溅)
         EmitterConfig splash;
@@ -282,7 +297,7 @@ void ParticleDemo::applyPreset() {
         splash.colorHue = 200; splash.colorSaturation = 0.3f; splash.colorLightness = 0.8f;
         splash.sizeOverride = 3.0f;
         splash.lifeOverride = 0.3f; // 短命
-        emitterIds_.push_back(g_particleSystem->addEmitter(splash));
+        outIds.push_back(g_particleSystem->addEmitter(splash));
         break;
     }
     case PresetEffect::Campfire: {
@@ -292,7 +307,7 @@ void ParticleDemo::applyPreset() {
         fire.sizeX = 120; fire.sizeY = 120; fire.sizeZ = 120;
         fire.emitRate = 400; fire.maxParticles = 2000;
         fire.dirY = 1.0f; fire.sizeOverride = 100;
-        emitterIds_.push_back(g_particleSystem->addEmitter(fire));
+        outIds.push_back(g_particleSystem->addEmitter(fire));
 
         EmitterConfig spark; spark.type = ParticleType::Spark;
         spark.shape = EmitterShape::Disk;
@@ -300,7 +315,7 @@ void ParticleDemo::applyPreset() {
         spark.sizeX = 60; spark.sizeY = 60; spark.sizeZ = 60;
         spark.emitRate = 60; spark.maxParticles = 500;
         spark.dirY = 1.0f; spark.coneAngle = 30; spark.sizeOverride = 18;
-        emitterIds_.push_back(g_particleSystem->addEmitter(spark));
+        outIds.push_back(g_particleSystem->addEmitter(spark));
 
         EmitterConfig smoke; smoke.type = ParticleType::Smoke;
         smoke.shape = EmitterShape::Disk;
@@ -308,7 +323,7 @@ void ParticleDemo::applyPreset() {
         smoke.sizeX = 90; smoke.sizeY = 90; smoke.sizeZ = 90;
         smoke.emitRate = 30; smoke.maxParticles = 400; smoke.dirY = 1.0f;
         smoke.sizeOverride = 90;
-        emitterIds_.push_back(g_particleSystem->addEmitter(smoke));
+        outIds.push_back(g_particleSystem->addEmitter(smoke));
         break;
     }
     case PresetEffect::Fireworks: {
@@ -348,7 +363,7 @@ void ParticleDemo::applyPreset() {
             e.colorHue = v.hue; e.colorSaturation = 1.0f;
             e.colorLightness = v.lit;
             e.sizeOverride = v.size;
-            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+            outIds.push_back(g_particleSystem->addEmitter(e));
         }
         break;
     }
@@ -360,7 +375,7 @@ void ParticleDemo::applyPreset() {
         e.emitRate = particleCount_ / 3.0f; // 高发射率快速填满, 初始寿命随机化避免集中涌现
         e.colorHue = 55.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.75f;
         e.sizeOverride = 56.0f;
-        emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        outIds.push_back(g_particleSystem->addEmitter(e));
         break;
     }
     case PresetEffect::SteamEffect: {
@@ -371,7 +386,7 @@ void ParticleDemo::applyPreset() {
         e.emitRate = 500; e.maxParticles = 3000; e.dirY = 1.0f; e.coneAngle = 25.0f; // Steam寿命~6s, 500/s×6=3000
         e.colorHue = 0.0f; e.colorLightness = 0.9f;
         e.sizeOverride = 120;
-        emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        outIds.push_back(g_particleSystem->addEmitter(e));
         break;
     }
     case PresetEffect::DandelionField: {
@@ -397,23 +412,28 @@ void ParticleDemo::applyPreset() {
             e.maxParticles = std::max(particleCount_ / nEmitters, 1);
             e.colorHue = 60.0f; e.colorSaturation = 0.3f; e.colorLightness = 0.9f;
             e.textureIndex = v.texIdx; // 固定形态
-            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+            outIds.push_back(g_particleSystem->addEmitter(e));
         }
         break;
     }
     default: break;
     }
-
-    // 应用自定义参数到所有创建的emitter (修复: 持久化加载后自定义参数不生效)
-    applyCustomParamsToEmitters();
 }
 
-void ParticleDemo::applyCustomParamsToEmitters() {
-    if (!g_particleSystem || emitterIds_.empty()) return;
+void ParticleDemo::applyPreset() {
+    clearEmitters();
+    setupEnvironment();
+    createEmittersForPreset(emitterIds_);
+    applyCustomParamsToEmitters(emitterIds_);
+    syncCurrentSlotEmitters();
+}
+
+void ParticleDemo::applyCustomParamsToEmitters(const std::vector<int>& ids) {
+    if (!g_particleSystem || ids.empty()) return;
     if (!useCustomParams_) return;
     // 程序化模型映射: paramTexIdx_=0 → textureIndex=-1(随机), N → N-1
     int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
-    for (int id : emitterIds_) {
+    for (int id : ids) {
         EmitterConfig& em = g_particleSystem->getEmitter(id);
         em.gravityOverride = paramGravity_;
         em.windFactorOverride = paramWindFactor_;
@@ -711,7 +731,7 @@ void ParticleDemo::renderUI() {
     ImGui::Checkbox(u8"激活##active", &active_);
     ImGui::SameLine();
     if (ImGui::Button(u8"全部清除##clear")) {
-        clearEmitters();
+        clearAllSlotEmitters();
         pendingKillAll_ = true;  // 延迟到GL context内执行
         currentPreset_ = PresetEffect::None;
         active_ = false;
@@ -773,8 +793,22 @@ void ParticleDemo::renderUI() {
                 if (ImGui::Selectable(label, selected)) {
                     // 切换前保存当前参数到旧slot
                     vec[currentSlot_] = getSettings();
+                    // 同步旧slot的emitter组
+                    syncCurrentSlotEmitters();
                     currentSlot_ = i;
-                    applySettings(vec[i]);
+                    // 加载新slot的参数到面板
+                    setMembersFromSettings(vec[i]);
+                    if (vec[i].preset >= 0) {
+                        currentPreset_ = (PresetEffect)vec[i].preset;
+                    } else {
+                        currentPreset_ = PresetEffect::None;
+                    }
+                    active_ = vec[i].active;
+                    // 指向新slot的emitter组
+                    if (i < (int)slotEmitterGroups_.size())
+                        emitterIds_ = slotEmitterGroups_[i];
+                    else
+                        emitterIds_.clear();
                 }
             }
             ImGui::EndCombo();
@@ -785,14 +819,25 @@ void ParticleDemo::renderUI() {
         if (ImGui::Button(u8"新增##addslot")) {
             vec.push_back(getSettings());
             currentSlot_ = (int)vec.size() - 1;
+            slotEmitterGroups_.resize(vec.size());
             g_overlay.save(g_overlay.currentImage);
         }
         ImGui::SameLine();
         if (slotCount > 1) {
             if (ImGui::Button(u8"删除##delslot")) {
+                // 清除被删slot的emitter
+                if (currentSlot_ < (int)slotEmitterGroups_.size()) {
+                    for (int id : slotEmitterGroups_[currentSlot_])
+                        g_particleSystem->removeEmitter(id);
+                    slotEmitterGroups_.erase(slotEmitterGroups_.begin() + currentSlot_);
+                }
                 vec.erase(vec.begin() + currentSlot_);
                 if (currentSlot_ >= (int)vec.size()) currentSlot_ = (int)vec.size() - 1;
-                applySettings(vec[currentSlot_]);
+                // 加载新当前slot参数到面板
+                setMembersFromSettings(vec[currentSlot_]);
+                active_ = vec[currentSlot_].active;
+                if (currentSlot_ < (int)slotEmitterGroups_.size())
+                    emitterIds_ = slotEmitterGroups_[currentSlot_];
                 g_overlay.save(g_overlay.currentImage);
             }
         }
@@ -865,26 +910,14 @@ void ParticleDemo::renderUI() {
             }
             clearEmitters();
             pendingKillAll_ = true;
-            EmitterConfig e;
-            e.type = (ParticleType)i;
-            e.shape = EmitterShape::Box;
-            e.posX = 0; e.posY = screenH_*0.4f; e.posZ = 0;
-            e.sizeX = screenW_*0.5f; e.sizeY = 80; e.sizeZ = 200;
-            e.emitRate = paramEmitRate_;
-            e.dirY = (i >= 10 && i <= 12) ? 1.0f : -1.0f;
-            e.colorHue = paramHue_;
-            e.colorLightness = paramLightness_;
-            // 程序化模型映射: paramTexIdx_=0 → textureIndex=-1(随机), N → N-1
-            // 与UI滑条和applyCustomParamsToEmitters保持一致
-            e.textureIndex = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
-            if (useCustomParams_) {
-                e.gravityOverride = paramGravity_;
-                e.windFactorOverride = paramWindFactor_;
-                e.sizeOverride = paramSize_;
-                e.lifeOverride = paramLife_;
-            }
-            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+            setupEnvironment();
+            currentPreset_ = PresetEffect::None;
+            ParticleSettings cs = getSettings();
+            cs.preset = -1;
+            cs.active = true;
+            createCustomEmitter(cs, emitterIds_);
             active_ = true;
+            syncCurrentSlotEmitters();
         }
         if (sel) ImGui::PopStyleColor();
     }
@@ -1088,13 +1121,12 @@ ParticleSettings ParticleDemo::getSettings() const {
     return s;
 }
 
-void ParticleDemo::applySettings(const ParticleSettings& s) {
+void ParticleDemo::setMembersFromSettings(const ParticleSettings& s) {
     particleCount_ = s.particleCount;
     windStrength_ = s.windStrength;
     windDirection_ = s.windDirection;
     turbulence_ = s.turbulence;
     scope_ = (Scope)s.scope;
-    // 单粒子类型详细参数
     selectedType_ = s.selectedType;
     useCustomParams_ = s.useCustomParams;
     paramTexIdx_ = s.paramTexIdx;
@@ -1111,74 +1143,123 @@ void ParticleDemo::applySettings(const ParticleSettings& s) {
     paramSaturation_ = s.paramSaturation;
     paramBounce_ = s.paramBounce;
     pixelCollision_ = s.pixelCollision;
-    if (s.preset >= 0) {
-        setPreset((PresetEffect)s.preset);
-        setActive(s.active);
-    } else if (s.active) {
-        // 无预设但active=true: 单粒子类型测试模式, 重建emitter
-        // 重新生成贴图 (按需)
-        if (g_particleTextures) {
-            switch ((ParticleType)s.selectedType) {
-                case ParticleType::Leaf:      g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT); break;
-                case ParticleType::Petal:     g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT); break;
-                case ParticleType::Dandelion: g_particleTextures->ensureSlots(TEX_DAND_BASE, 10); break;
-                case ParticleType::Paper:     g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10); break;
-                case ParticleType::Spark:     g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); break;
-                case ParticleType::Firefly:   g_particleTextures->ensureSlots(TEX_FLY_BASE, 10); break;
-                case ParticleType::Snow:      g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10); break;
-                case ParticleType::Rain:      g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
-                case ParticleType::Hail:      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); break;
-                case ParticleType::Lightning: g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10); break;
-                case ParticleType::Fire:      g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10); break;
-                case ParticleType::Steam:     g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10); break;
-                case ParticleType::Smoke:     g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
-                case ParticleType::Firework:  g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
-                default: break;
-            }
+}
+
+void ParticleDemo::createCustomEmitter(const ParticleSettings& s, std::vector<int>& outIds) {
+    if (!g_particleSystem) return;
+    // 按需生成贴图
+    if (g_particleTextures) {
+        switch ((ParticleType)s.selectedType) {
+            case ParticleType::Leaf:      g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT); break;
+            case ParticleType::Petal:     g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT); break;
+            case ParticleType::Dandelion: g_particleTextures->ensureSlots(TEX_DAND_BASE, 10); break;
+            case ParticleType::Paper:     g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10); break;
+            case ParticleType::Spark:     g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); break;
+            case ParticleType::Firefly:   g_particleTextures->ensureSlots(TEX_FLY_BASE, 10); break;
+            case ParticleType::Snow:      g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10); break;
+            case ParticleType::Rain:      g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
+            case ParticleType::Hail:      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); break;
+            case ParticleType::Lightning: g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10); break;
+            case ParticleType::Fire:      g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10); break;
+            case ParticleType::Steam:     g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10); break;
+            case ParticleType::Smoke:     g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
+            case ParticleType::Firework:  g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
+            default: break;
         }
+    }
+    EmitterConfig e;
+    e.type = (ParticleType)s.selectedType;
+    e.shape = EmitterShape::Box;
+    e.posX = scopeOffX_; e.posY = scopeOffY_ + screenH_*0.4f; e.posZ = 0;
+    e.sizeX = screenW_*0.5f; e.sizeY = 80; e.sizeZ = 200;
+    e.emitRate = s.paramEmitRate;
+    e.dirY = (s.selectedType >= 10 && s.selectedType <= 12) ? 1.0f : -1.0f;
+    e.colorHue = s.paramHue;
+    e.colorLightness = s.paramLightness;
+    e.colorSaturation = s.paramSaturation;
+    e.textureIndex = (s.paramTexIdx == 0) ? -1 : s.paramTexIdx - 1;
+    if (s.useCustomParams) {
+        e.gravityOverride = s.paramGravity;
+        e.windFactorOverride = s.paramWindFactor;
+        e.sizeOverride = s.paramSize;
+        e.lifeOverride = s.paramLife;
+    }
+    if (s.paramMeshIdx == 0) e.shape = EmitterShape::Box;
+    else if (s.paramMeshIdx == 1) e.shape = EmitterShape::Sphere;
+    else if (s.paramMeshIdx == 2) e.shape = EmitterShape::Disk;
+    else if (s.paramMeshIdx == 3) e.shape = EmitterShape::Cone;
+    outIds.push_back(g_particleSystem->addEmitter(e));
+}
+
+void ParticleDemo::applySettings(const ParticleSettings& s) {
+    setMembersFromSettings(s);
+    if (s.preset >= 0) {
+        currentPreset_ = (PresetEffect)s.preset;
+        clearEmitters();
+        setupEnvironment();
+        createEmittersForPreset(emitterIds_);
+        applyCustomParamsToEmitters(emitterIds_);
+        active_ = s.active;
+        pendingKillAll_ = true;
+        syncCurrentSlotEmitters();
+    } else if (s.active) {
+        // 无预设但active=true: 单粒子类型模式
+        currentPreset_ = PresetEffect::None;
         clearEmitters();
         pendingKillAll_ = true;
-        EmitterConfig e;
-        e.type = (ParticleType)s.selectedType;
-        e.shape = EmitterShape::Box;
-        e.posX = 0; e.posY = screenH_*0.4f; e.posZ = 0;
-        e.sizeX = screenW_*0.5f; e.sizeY = 80; e.sizeZ = 200;
-        e.emitRate = s.paramEmitRate;
-        e.dirY = (s.selectedType >= 10 && s.selectedType <= 12) ? 1.0f : -1.0f;
-        e.colorHue = s.paramHue;
-        e.colorLightness = s.paramLightness;
-        e.colorSaturation = s.paramSaturation;
-        // 程序化模型映射: paramTexIdx=0 → textureIndex=-1(随机), N → N-1 (与UI一致)
-        e.textureIndex = (s.paramTexIdx == 0) ? -1 : s.paramTexIdx - 1;
-        if (s.useCustomParams) {
-            e.gravityOverride = s.paramGravity;
-            e.windFactorOverride = s.paramWindFactor;
-            e.sizeOverride = s.paramSize;
-            e.lifeOverride = s.paramLife;
-        }
-        if (s.paramMeshIdx == 0) e.shape = EmitterShape::Box;
-        else if (s.paramMeshIdx == 1) e.shape = EmitterShape::Sphere;
-        else if (s.paramMeshIdx == 2) e.shape = EmitterShape::Disk;
-        else if (s.paramMeshIdx == 3) e.shape = EmitterShape::Cone;
-        emitterIds_.push_back(g_particleSystem->addEmitter(e));
-        currentPreset_ = PresetEffect::None;
+        setupEnvironment();
+        createCustomEmitter(s, emitterIds_);
         active_ = true;
+        syncCurrentSlotEmitters();
     } else {
-        setActive(false);
+        clearEmitters();
+        active_ = false;
     }
 }
 
 void ParticleDemo::applySettingsList(const std::vector<ParticleSettings>& list) {
     if (list.empty()) {
+        clearAllSlotEmitters();
         setActive(false);
         return;
     }
-    // 应用第一个slot作为当前编辑的参数
+
+    // 清除所有旧slot的emitter
+    clearAllSlotEmitters();
+    pendingKillAll_ = true;
+
+    // 设置环境 (使用第一个slot的参数, 环境参数对所有slot共享)
+    setMembersFromSettings(list[0]);
+    setupEnvironment();
+
+    // 为每个active slot创建emitter
+    slotEmitterGroups_.resize(list.size());
+    for (int si = 0; si < (int)list.size(); si++) {
+        slotEmitterGroups_[si].clear();
+        if (!list[si].active) continue;
+
+        // 临时设置成员变量以复用createEmittersForPreset/createCustomEmitter
+        setMembersFromSettings(list[si]);
+
+        if (list[si].preset >= 0) {
+            currentPreset_ = (PresetEffect)list[si].preset;
+            createEmittersForPreset(slotEmitterGroups_[si]);
+            applyCustomParamsToEmitters(slotEmitterGroups_[si]);
+        } else {
+            currentPreset_ = PresetEffect::None;
+            createCustomEmitter(list[si], slotEmitterGroups_[si]);
+        }
+    }
+
+    // 恢复第一个slot的成员变量 (面板显示slot 0)
     currentSlot_ = 0;
-    applySettings(list[0]);
-    // 多slot: 后续slot直接创建emitter但不改变面板参数
-    // (当前实现: 仅第一个slot绑定到面板编辑，多slot同时渲染需要更复杂的emitter管理)
-    // TODO: 未来可扩展为每slot独立emitter组
+    setMembersFromSettings(list[0]);
+    if (!list.empty()) {
+        currentPreset_ = (list[0].preset >= 0) ? (PresetEffect)list[0].preset : PresetEffect::None;
+    }
+    active_ = list[0].active;
+    if (currentSlot_ < (int)slotEmitterGroups_.size())
+        emitterIds_ = slotEmitterGroups_[currentSlot_];
 }
 
 void shutdownParticleDemo() {

@@ -55,7 +55,18 @@ void main(){
     uint idx=gl_GlobalInvocationID.x;
     if(idx>=uint(uFrameParams.y))return;
     Particle p=particles[idx];
-    if(p.velLife.w<=0.0)return;
+    if(p.velLife.w<=0.0){
+        // === 孤儿粒子回收 (self-healing) ===
+        // rotation.z(initLife) > 0 表示该粒子曾经存活但未被正常回收
+        // (可能因life≤0被发射、或GPU竞态导致), 在此自动回收到freeList
+        if(p.rotation.z>0.0){
+            uint slot=atomicAdd(freeCount,1);
+            if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
+            p.rotation.z=0.0; // 标记为已回收, 防止重复回收
+            particles[idx]=p;
+        }
+        return;
+    }
 
     float dt=uFrameParams.x;
     float time=uWindParams.z;
@@ -386,7 +397,7 @@ void main(){
     if(life<=0.0||oob){
         uint slot=atomicAdd(freeCount,1);
         if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
-        atomicAdd(aliveCount,1u); p.velLife.w=0.0;
+        atomicAdd(aliveCount,1u); p.velLife.w=0.0; p.rotation.z=0.0;
     } else {
         p.posSize=vec4(pos,size); p.velLife=vec4(vel,life);
         p.rotation=vec4(roll,pitch,initLife,rollVel);
@@ -436,7 +447,7 @@ void main(){
     if(cr>0.0){float t=rnd()*cr,ph=rnd()*6.2832;dir=normalize(dir+vec3(sin(t)*cos(ph),sin(t)*sin(ph),cos(t))*0.5);}
     float sp=e.emitParams.y+(rnd()-0.5)*2.0*e.emitParams.z;
     vec3 vel=dir*sp;
-    float life=e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y;
+    float life=max(e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y,0.1);
     float initLife=life;
     // 初始寿命随机化: 首批粒子在不同时间死亡, 避免集中涌现/集中消亡
     // emitParams.w用作"是否初始填充阶段"标志(CPU端设置)
@@ -531,8 +542,10 @@ vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
 vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
 uniform vec2 uScreenSize;
 uniform int uSkipMeshTypes;
+uniform float uTime;
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vFlipScale;
+out float vBlink;
 flat out uint vType;
 void main(){
     int pi=gl_InstanceID, vi=gl_VertexID;
@@ -546,25 +559,25 @@ void main(){
     float texIdxF=particleData[base+17];
     float hue=particleData[base+18],lit=particleData[base+19];
 
-    if(life<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vType=99u;return;}
+    if(life<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vType=99u;return;}
     uint type=uint(typeF);
     vType=type;
     // 禁止billboard fallback: Leaf(0)/Petal(1)/Dandelion(2)/Paper(3) 必须用3D mesh
     // 无条件跳过, 不依赖uSkipMeshTypes标志 — 防止mesh失败时静默回退到billboard
     if(type<=3u){
-        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;return;
     }
     // Snow(6)/Hail(8): 有mesh数据时跳过billboard (Rain=7无mesh, 始终走billboard)
     if(uSkipMeshTypes==1&&(type==6u||type==8u)){
-        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;return;
     }
     // uSkipMeshTypes==2: 只渲染发光类型(Spark=4/Firefly=5/Lightning=9/Fire=10/Firework=13)
     if(uSkipMeshTypes==2 && !(type==4u||type==5u||type==9u||type==10u||type==13u)){
-        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;return;
     }
     // uSkipMeshTypes==0或1: 非发光pass — 跳过发光类型(它们在additive pass渲染)
     if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==9u||type==10u||type==13u)){
-        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;return;
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;return;
     }
     float depthF=1.0+pos.z*0.001;
     float rs=max(size,2.0)*depthF;
@@ -607,6 +620,22 @@ void main(){
     vGlow=0.0;
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
     else if(type==10u)vGlow=0.8;else if(type==13u)vGlow=1.5;
+    // === 闪烁: 使用绝对时间驱动, 避免vLifeRatio混叠 ===
+    // 旧方案 sin(vLifeRatio * freq * 2π) 的实际时间频率 = freq/initLife,
+    // Lightning(寿命0.3s, freq=25) → 83Hz 远超Nyquist → 随机闪烁
+    // 新方案: 恒定Hz频率 + per-particle随机相位, 不同粒子在不同时刻闪烁
+    float blinkFreq = 3.0;
+    if(type==5u) blinkFreq=1.5;       // Firefly: 慢速自然脉冲
+    else if(type==9u) blinkFreq=12.0; // Lightning: 快速闪烁但低于Nyquist
+    else if(type==10u) blinkFreq=6.0; // Fire: 火焰闪烁
+    else if(type==13u) blinkFreq=4.0; // Firework: 余烬闪烁
+    // Spark(4): 默认3Hz, 火星闪烁
+    float seed = particleData[base+13]; // angVel.y = per-particle seed
+    float phase = fract(sin(seed * 0.013) * 43758.5453) * 6.2831853;
+    // 添加第二谐波丰富闪烁细节 (非对称明暗)
+    float t = uTime * 6.2831853;
+    float blinkRaw = sin(blinkFreq * t + phase) * 0.6 + sin(blinkFreq * 2.7 * t + phase * 1.3) * 0.4;
+    vBlink = 0.3 + 0.7 * (0.5 + 0.5 * blinkRaw);
 }
 )GLSL";
 
@@ -614,6 +643,7 @@ void main(){
 static const char* kFS_Particle = R"GLSL(#version 430 core
 in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vFlipScale;
+in float vBlink;
 flat in uint vType;
 uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
@@ -639,10 +669,8 @@ void main(){
     if(vGlow>0.0){
         // 发光类型: 纹理自带颜色, 用vColor做轻微色调偏移
         col = tc.rgb * (0.7 + dot(vColor.rgb, vec3(0.299,0.587,0.114)) * 0.3);
-        // 闪烁
-        float blinkFreq = (vType==5u) ? 8.0 : 25.0;
-        float blink = 0.3 + 0.7 * (0.5 + 0.5 * sin(vLifeRatio * blinkFreq * 6.2832));
-        col *= (0.5 + blink * 0.5);
+        // 闪烁由VS基于绝对时间+per-particle相位计算, 通过vBlink传入
+        col *= (0.5 + vBlink * 0.5);
         // 发光增强
         col += tc.rgb * vGlow * 0.3;
     } else {
@@ -671,8 +699,10 @@ layout(std430,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
 layout(std430,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[16];};
 uniform vec2 uScreenSize;
 uniform int uCurrentType;
+uniform float uTime;
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
+out float vBlink;
 flat out uint vType;
 vec3 hsl2rgb(float h,float l,float s){
 float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
@@ -692,10 +722,10 @@ float life=particleData[base+7];
 float initLife=particleData[base+10];
 if(life<=0.0||int(typeF)!=uCurrentType){
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;
-vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vType=99u;return;}
+vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;return;}
 int ti=clamp(uCurrentType,0,15);
 int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
-if(nv<=0){gl_Position=vec4(0,-10,1,1);return;}
+if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
     int vi=gl_VertexID;
     vec4 d0=meshVerts[(sv+vi)*2];
     vec4 d1=meshVerts[(sv+vi)*2+1];
@@ -878,15 +908,21 @@ vGlow=0.0;
 if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
 else if(type==10u)vGlow=0.8;else if(type==13u)vGlow=1.5;
 vType=type;
+// === 闪烁: 使用绝对时间驱动, 避免vLifeRatio混叠 ===
+float blinkFreq=3.0;
+if(type==5u)blinkFreq=1.5;else if(type==9u)blinkFreq=12.0;
+else if(type==10u)blinkFreq=6.0;else if(type==13u)blinkFreq=4.0;
+float phase=fract(sin(seed*0.013)*43758.5453)*6.2831853;
+float bt=uTime*6.2831853;
+float blinkRaw=sin(blinkFreq*bt+phase)*0.6+sin(blinkFreq*2.7*bt+phase*1.3)*0.4;
+vBlink=0.3+0.7*(0.5+0.5*blinkRaw);
 }
 )GLSL";
 static const char* kFS_ParticleMesh = R"GLSL(#version 430 core
 in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vLight; in float vRim;
+in float vBlink;
 flat in uint vType;
-uniform sampler2D uTextureAtlas;
-uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
-out vec4 fragColor;
 void main(){
 if(vLifeRatio<=0.0)discard;
 vec2 uv=vUV;
@@ -898,8 +934,7 @@ vec4 tc=texture(uTextureAtlas,uv);
  vec3 col;
  if(vGlow>0.0){
   col=tc.rgb*(0.7+dot(vColor.rgb,vec3(0.299,0.587,0.114))*0.3);
-  float bf=(vType==5u)?8.0:25.0;float bl=0.3+0.7*(0.5+0.5*sin(vLifeRatio*bf*6.2832));
-  col*=(0.5+bl*0.5);col+=tc.rgb*vGlow*0.3;
+  col*=(0.5+vBlink*0.5);col+=tc.rgb*vGlow*0.3;
  }else{
   // 物理类型: 纹理提供色调和形态, vColor做色调偏移, 光照提供3D感
   float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
