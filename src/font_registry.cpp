@@ -335,8 +335,8 @@ bool pollFontLoading() {
     }
 
     if (added) {
-        // 重建 ImGui DX11 atlas
-#ifdef _WIN32
+        // 重建 ImGui atlas (仅DX11模式需要手动失效)
+#ifdef FCC_USE_DX11
         extern void ImGui_ImplDX11_InvalidateDeviceObjects();
         ImGui_ImplDX11_InvalidateDeviceObjects();
 #endif

@@ -1,6 +1,10 @@
 #pragma once
 #include <string>
 
-void initTestRunner(bool testAll, bool autoTest, bool shotMode);
+struct GLFWwindow;
+
+void initTestRunner(bool autoTest);
+void setTestRunnerGLContext(GLFWwindow* ctx);
 void runAutoTest(double curTime);
+void runAutoTestPostRender(double curTime);
 bool runShotMode(const std::string& shotOut);

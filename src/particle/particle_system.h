@@ -1,0 +1,295 @@
+#pragma once
+// ============================================================================
+// particle_system.h — 纯GPU 3D粒子系统
+//
+// 核心设计:
+//   - 粒子数据全部驻留GPU显存 (SSBO/RWStructuredBuffer)
+//   - Compute Shader并行物理模拟 (Verlet/Euler积分)
+//   - 真实感风场: GPU Perlin噪声 + 湍流扩散
+//   - 碰撞检测: 地面反弹 + 边界裁剪
+//   - 14+种粒子类型: 落叶/花瓣/蒲公英/纸片/火星/萤火虫/
+//                     雪花/雨/冰雹/闪电/火焰/蒸汽/烟雾/烟花
+//   - 程序化贴图: 所有粒子使用程序化生成的纹理
+//
+// 渲染管线:
+//   CPU: 发射器参数 → GPU缓冲区
+//   GPU: Compute Shader物理步进 → 顶点着色器(读取SSBO) → 片段着色器(纹理采样)
+//   零CPU回读: 粒子位置永远在GPU内存中
+// ============================================================================
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+#include <vector>
+
+namespace particles {
+
+struct ParticleMesh; // 前向声明
+
+// ============================================================================
+// 粒子类型枚举
+// ============================================================================
+enum class ParticleType : uint32_t {
+    Leaf        = 0,   // 落叶 (扁平旋转+漂移)
+    Petal       = 1,   // 花瓣 (轻柔飘落)
+    Dandelion   = 2,   // 蒲公英种子 (极轻+随风飘)
+    Paper       = 3,   // 纸片 (翻滚+阻力)
+    Spark       = 4,   // 火星 (上升+重力+衰减)
+    Firefly     = 5,   // 萤火虫 (发光+随机游走)
+    Snow        = 6,   // 雪花 (缓慢飘落+旋转)
+    Rain        = 7,   // 雨 (直线快速下落)
+    Hail        = 8,   // 冰雹 (快速下落+反弹)
+    Lightning   = 9,   // 闪电 (瞬时+闪灭)
+    Fire        = 10,  // 火焰 (上升+湍流)
+    Steam       = 11,  // 蒸汽 (上升+扩散)
+    Smoke       = 12,  // 烟雾 (上升+扩散+消散)
+    Firework    = 13,  // 烟花 (爆炸+重力下落+闪烁)
+    Count
+};
+
+// 获取类型名称
+inline const char* typeName(ParticleType t) {
+    switch (t) {
+        case ParticleType::Leaf:      return "落叶";
+        case ParticleType::Petal:     return "花瓣";
+        case ParticleType::Dandelion: return "蒲公英";
+        case ParticleType::Paper:     return "纸片";
+        case ParticleType::Spark:     return "火星";
+        case ParticleType::Firefly:   return "萤火虫";
+        case ParticleType::Snow:      return "雪花";
+        case ParticleType::Rain:      return "雨";
+        case ParticleType::Hail:      return "冰雹";
+        case ParticleType::Lightning: return "闪电";
+        case ParticleType::Fire:      return "火焰";
+        case ParticleType::Steam:     return "蒸汽";
+        case ParticleType::Smoke:     return "烟雾";
+        case ParticleType::Firework:  return "烟花";
+        default: return "未知";
+    }
+}
+
+// ============================================================================
+// 粒子类型物理参数 (每种类型有不同的物理行为)
+// ============================================================================
+struct TypeParams {
+    float gravity = 9.8f;        // 重力 (m/s²)
+    float drag = 0.5f;           // 空气阻力系数
+    float windFactor = 1.0f;     // 风力影响系数 (0=不受风, 1=完全受风)
+    float sizeBase = 10.0f;      // 基础大小 (像素)
+    float sizeVariance = 3.0f;   // 大小随机范围
+    float lifeBase = 5.0f;       // 基础寿命 (秒)
+    float lifeVariance = 2.0f;   // 寿命随机范围
+    float speedBase = 1.0f;      // 初始速度
+    float speedVariance = 0.5f;  // 速度随机范围
+    float rotationSpeed = 1.0f;  // 旋转速度
+    float buoyancy = 0.0f;       // 浮力 (热空气上升力, 正=上升)
+    float bounceFactor = 0.0f;   // 反弹系数 (0=不弹, 1=完全弹)
+    float glowIntensity = 0.0f;  // 发光强度
+    float turbulenceFactor = 1.0f; // 湍流影响系数
+    int textureIndex = 0;        // 在纹理图集中的索引
+};
+
+// 获取预设物理参数
+TypeParams getDefaultParams(ParticleType type);
+
+// ============================================================================
+// 发射器配置
+// ============================================================================
+enum class EmitterShape : uint32_t {
+    Point    = 0, // 点
+    Box      = 1, // 长方体
+    Sphere   = 2, // 球体
+    Disk     = 3, // 圆盘
+    Line     = 4, // 线段
+    Cone     = 5, // 锥体
+};
+
+struct EmitterConfig {
+    ParticleType type = ParticleType::Leaf;
+    EmitterShape shape = EmitterShape::Box;
+    // 发射区域参数
+    float posX = 0.0f, posY = 0.0f, posZ = 0.0f;  // 中心位置
+    float sizeX = 100.0f, sizeY = 100.0f, sizeZ = 100.0f; // 区域大小
+    // 发射速率 (粒子/秒)
+    float emitRate = 50.0f;
+    int maxParticles = 5000;
+    // 初始速度方向 (for Cone/Line)
+    float dirX = 0.0f, dirY = -1.0f, dirZ = 0.0f;
+    float coneAngle = 30.0f; // 度
+    // 物理参数覆盖 (负值=使用类型默认)
+    float gravityOverride = -1.0f;
+    float windFactorOverride = -1.0f;
+    float sizeOverride = -1.0f;
+    float lifeOverride = -1.0f;
+    // 纹理
+    int textureIndex = -1; // -1=使用类型默认纹理
+    // 颜色 (HSL)
+    float colorHue = -1.0f;        // 负值=使用默认
+    float colorSaturation = -1.0f;
+    float colorLightness = -1.0f;
+    // 发射小数累积器 (CPU端维护, 防止低发射率丢帧)
+    float emitAccumulator = 0.0f;
+};
+
+// ============================================================================
+// 全局环境参数
+// ============================================================================
+struct Environment {
+    // 风场参数 (GPU Perlin噪声)
+    float windBaseX = 0.5f;       // 基础风速 (m/s)
+    float windBaseY = 0.0f;
+    float windBaseZ = 0.0f;
+    float windTurbulence = 0.5f;  // 湍流强度 (0~1)
+    float windScale = 0.1f;       // 噪声空间尺度
+    float windTimeScale = 0.3f;   // 时间变化速度
+
+    // 碰撞平面 (地面)
+    float groundY = -200.0f;      // 地面Y坐标
+    float groundBounce = 0.3f;    // 地面反弹系数
+
+    // 边界 (粒子超出边界后回收到发射器)
+    float boundMinX = -500.0f, boundMaxX = 500.0f;
+    float boundMinY = -300.0f, boundMaxY = 500.0f;
+    float boundMinZ = -500.0f, boundMaxZ = 500.0f;
+
+    // 全局缩放
+    float worldScale = 1.0f;      // 1像素 = worldScale 米
+
+    // 时间
+    float time = 0.0f;
+    float deltaTime = 0.016f;
+
+    // 视图增量 (每帧图片拖动/缩放产生的坐标空间偏移)
+    float viewDeltaX = 0.0f;
+    float viewDeltaY = 0.0f;
+};
+
+// ============================================================================
+// 粒子系统状态
+// ============================================================================
+struct SystemStats {
+    int activeParticles = 0;
+    int maxParticles = 0;
+    float avgLife = 0.0f;
+    int emitAccumulator = 0; // 发射累积器 (浮点→整数)
+};
+
+// ============================================================================
+// 纯GPU粒子系统接口
+// ============================================================================
+class ParticleSystem {
+public:
+    ParticleSystem() = default;
+    ~ParticleSystem();
+
+    // 初始化GPU资源 (在渲染上下文创建后调用)
+    bool init(int maxParticles = 20000);
+    void shutdown();
+
+    // 添加发射器, 返回发射器ID
+    void killAllParticles(); // 杀死所有活跃粒子, 重建空闲列表
+    int addEmitter(const EmitterConfig& config);
+
+    // 移除发射器
+    void removeEmitter(int id);
+    void clearEmitters();
+
+    // 获取发射器配置 (可修改)
+    EmitterConfig& getEmitter(int id) { return emitters_[id]; }
+    int getEmitterCount() const { return (int)emitters_.size(); }
+
+    // 设置环境参数
+    void setEnvironment(const Environment& env) { env_ = env; }
+    Environment& getEnvironment() { return env_; }
+
+    // 设置屏幕尺寸 (用于渲染投影)
+    void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }
+
+    // 碰撞系统
+    void setCollisionTexture(uint32_t tex) { collisionTexture_ = tex; }
+    void setPixelCollisionEnabled(bool en) { enablePixelCollision_ = en; }
+    void setWindowBounds(int x, int y, int w, int h) {
+        winX_=x; winY_=y; winW_=w; winH_=h;
+    }
+    // 设置纹理图集UV (每次纹理更新后调用)
+    void setAtlasUVs(const float* uvs, int count);
+    // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
+    void setMeshData(const struct ParticleMesh* meshes, int count);
+    // 复用UBO
+    void ensureUBO();
+
+    // 每帧更新: GPU物理步进
+    void update(float dt);
+
+    // 渲染粒子 (使用当前绑定的渲染后端)
+    // textureAtlas: 纹理图集的GPU纹理句柄
+    void render(uint32_t textureAtlas);
+    const SystemStats& getStats() const { return stats_; }
+
+    // === 测试接口: 直接写入单粒子数据到SSBO并渲染 ===
+    // 写入一个正面朝向(pitch=0,roll=0)的静态粒子, 跳过物理模拟
+    void injectSingleParticle(int type, int texIdx, float hue, float lightness,
+                              float size, float posZ = 0.0f);
+    // 仅渲染(不执行update/physics/emit)
+    void renderOnly(uint32_t textureAtlas);
+
+    // 获取particleSSBO句柄 (供test_runner直接读回粒子数据)
+    uint32_t getParticleSSBO() const;
+
+    // 读取第一个存活粒子的数据 (供test_runner使用)
+    // out: 20 floats (posSize, velLife, rotation, angVel, typeColor)
+    // 返回粒子索引, -1=没有存活粒子
+    int readFirstAliveParticle(float out[20], int maxSearch = 0) const;
+
+    // 是否已初始化
+    bool isReady() const { return initialized_; }
+
+private:
+    bool initialized_ = false;
+    int screenW_ = 1920, screenH_ = 1080;
+
+    // 发射器列表
+    std::vector<EmitterConfig> emitters_;
+    std::vector<int> emitterFreeList_;
+
+    // 环境
+    Environment env_;
+
+    // 统计
+    SystemStats stats_;
+
+    // GPU资源 (后端特定实现)
+    struct GPUResources;
+    GPUResources* gpu_ = nullptr;
+
+    int maxParticles_ = 0;
+
+    // 碰撞系统
+    uint32_t collisionTexture_ = 0;
+    bool enablePixelCollision_ = false;
+    int winX_ = 0, winY_ = 0, winW_ = 0, winH_ = 0;
+
+    // 纹理图集UV数据
+    float atlasUVs_[256 * 4] = {}; // 最多256个槽位, 每个(u0,v0,u1,v1)
+    int atlasCount_ = 0;
+    // 复用UBO
+    uint32_t envUBO_ = 0;
+    uint32_t emitUBO_ = 0;
+
+    uint32_t meshVertSSBO_=0, meshInfoSSBO_=0, meshProgram_=0;
+    int meshTotalVerts_=0, meshOffsets_[64]={}, meshCounts_[64]={};
+    int statsReadbackCounter_ = 0; // 统计信息回读帧计数器
+    int renderInstanceCount_ = 1;  // render()实例数: 基于活跃粒子数+安全余量
+
+    // 内部: 上传发射器数据到GPU
+    void uploadEmitterData();
+};
+
+// 全局粒子系统实例
+extern ParticleSystem* g_particleSystem;
+
+// 初始化/销毁全局实例
+bool initParticleSystem(int maxParticles = 20000);
+void shutdownParticleSystem();
+
+} // namespace particles

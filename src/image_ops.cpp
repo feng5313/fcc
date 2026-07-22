@@ -70,11 +70,21 @@ void showImage(int idx) {
     dbgPrint("[显示图片] idx=%d 旋转=%.0f 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
 
     // 切换前保存当前视频/音乐播放位置（音乐不保存，始终从头播放）
+    // 注意：EOF 状态不保存位置（列表循环切歌时当前文件已播到末尾，
+    //       保存末尾位置会导致切回时立即 EOF 无法播放）
     if ((v.isVideo || v.isAnimatedGif) && media::available() && !v.currentSource.empty()) {
+        bool isEof = media::eofReached();
+        double dur = media::duration();
         double pos = media::position();
-        if (pos > 0) {
+        bool atEnd = isEof || (dur > 0 && pos >= dur - 0.1);
+        if (pos > 0 && !atEnd) {
             v.videoPositions[v.currentSource] = pos;
             dbgPrint("[显示图片] 已保存位置 %.2f 至 %s\n", pos, v.currentSource.c_str());
+        } else if (atEnd) {
+            // 接近末尾或 EOF：清除保存的位置，下次从头播放
+            v.videoPositions.erase(v.currentSource);
+            dbgPrint("[显示图片] 文件已到末尾(eof=%d,pos=%.2f,dur=%.2f)，清除保存位置\n",
+                     (int)isEof, pos, dur);
         }
         v.videoPaused[v.currentSource] = media::isPaused();
         media::setPaused(true);
@@ -145,7 +155,8 @@ void showImage(int idx) {
                 dbgPrint("[显示图片] media::init 失败\n");
                 return;
             }
-            media::setLoop(true);
+            // 全局默认 loop-file=inf，不需要预设 false。
+            // 面板会在首次渲染时根据 s_loopMode 正确设置循环模式。
             media::setVolume(v.videoVolume);
             v.mediaInitialized = true;
             dbgPrint("[显示图片] 媒体播放器已初始化（持久）\n");
@@ -222,27 +233,23 @@ void showImage(int idx) {
         v.offsetX = 0;
         v.offsetY = 0;
         v.firstFit = false;
-    } else if (v.displayMode == 1 && v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-        // 全屏模式切换图片：按全屏（无margin）重新计算baseW/baseH
-        float maxW = v.screenW, maxH = v.screenH;
-        float ratio = std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
-        v.baseW = (float)v.currentNaturalW * ratio;
-        v.baseH = (float)v.currentNaturalH * ratio;
+    } else if (v.displayMode == 1) {
+        // 全屏模式切换图片：按旋转后尺寸算ratio，baseW/baseH保持未旋转
+        float fbw, fbh;
+        v.computeFullscreenSize(fbw, fbh);
+        if (fbw > 0) {
+          v.baseW = fbw; v.baseH = fbh;
+          float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
+          v.offsetX = (dispW >= v.screenW * 0.8f) ? 0 : v.savedOffsetX;
+        }
         v.scale = 1.0f;
         v.targetScale = 1.0f;
-        v.offsetX = 0;
         v.offsetY = 0;
-    } else if (v.displayMode == 2 && v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-        // 原始尺寸模式切换图片：按原始像素计算（超屏缩小）
-        v.baseW = (float)v.currentNaturalW;
-        v.baseH = (float)v.currentNaturalH;
-        float maxW = v.screenW * 0.95f;
-        float maxH = v.screenH * 0.82f;
-        if (v.baseW > maxW || v.baseH > maxH) {
-            float ratio = std::min(maxW / v.baseW, maxH / v.baseH);
-            v.baseW *= ratio;
-            v.baseH *= ratio;
-        }
+    } else if (v.displayMode == 2) {
+        // 原始尺寸模式切换图片：按旋转后尺寸算超屏缩放，baseW/baseH保持未旋转
+        float ow, oh;
+        v.computeOriginalSize(ow, oh, 0.82f);
+        if (ow > 0) { v.baseW = ow; v.baseH = oh; }
         v.scale = 1.0f;
         v.targetScale = 1.0f;
     }
@@ -509,6 +516,11 @@ void breakDisplayMode() {
 // ============================================================================
 void toggleWheelMode() {
     auto& v = g_viewer;
+    // 音乐模式：强制滚轮缩放，禁用切换
+    if (v.isMusic) {
+        v.wheelMode = WheelMode::Zoom;
+        return;
+    }
     // 图片列表为空或只有一张时，禁用滚轮切换模式，强制滚轮缩放
     if (v.images.size() <= 1) {
         v.wheelMode = WheelMode::Zoom;
@@ -551,7 +563,8 @@ void tryCompletePendingVideo() {
             dbgPrint("[视频] 延迟初始化失败: media::init 失败\n");
             return;
         }
-        media::setLoop(true);
+        // 全局默认 loop-file=inf，不需要预设 false。
+        // 面板会在首次渲染时根据 s_loopMode 正确设置循环模式。
         media::setVolume(v.videoVolume);
         v.mediaInitialized = true;
         dbgPrint("[视频] 媒体播放器已初始化（延迟）\n");

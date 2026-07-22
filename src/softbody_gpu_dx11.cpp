@@ -20,6 +20,7 @@
 #include <cstring>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <mutex>
 #include <vector>
 
 namespace sbgpu {
@@ -45,8 +46,9 @@ cbuffer CB : register(b0) {
     float4 p4;   // interactStrength, interactRadius, interactTargetX, interactTargetY
     float4 p5;   // interactDragStr, sbScale, curveSpringK, curveGravity
     float4 p6;   // domeCount, curveDamping, imgAspect, stepIndex(0=first substep)
-    float4 p7;   // windForceX, windForceY, windActive, pad
-    float4 p8;   // windWavelength, windFrequency, windTime, pad
+    float4 p7;   // windForceX, windForceY, windActive, windClothBoost
+    float4 p8;   // windWavelength, windFrequency, windTime, windAffectsCloth
+    float4 p9;   // clothWindForceX, clothWindForceY, clothWindActive, _pad
     // per-curve physics: up to 8 curves [springK_eff, damping, gravity, active]
     float4 cp0;  // curve 0: springK_eff, damping, gravity, active(1=use)
     float4 cp1;  // curve 1
@@ -175,11 +177,17 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
     // ================================================================
     // 微风力 — 持续力, 每个substep都施加
+    // 力度方向(p7.xy): 仅作用于曲线柔体粒子
+    // 气动方向(p9.xy): 仅作用于全图布料粒子 (p9.z>0.5时激活)
+    // windAffectsCloth (p8.w): 0=微风模式(仅曲线), 1=声浪模式(曲线+布料)
     // ================================================================
     float2 rawVel = vel + acc * p0.x;
     if (p7.z > 0.5) {
-        bool isSoftBody = (mode == 0) || (mode == 2 && bf > 0.0);
-        if (isSoftBody) {
+        bool isCurveParticle = (mode == 0) || (mode == 2 && bf > 0.0);
+        
+        // ---- 曲线柔体粒子: 使用力度方向 (p7.xy) ----
+        // 微风模式: 曲线粒子也受p7影响; 声浪模式: 同样受p7影响
+        if (isCurveParticle) {
             float wavelength = max(p8.x, 0.001);
             float freq = max(p8.y, 0.0);
             float timeVal = p8.z;
@@ -194,13 +202,37 @@ void main(uint3 tid : SV_DispatchThreadID) {
             float omega = 6.2831853 * freq;
             float sineWave = sin(kWave * proj + omega * timeVal);
             float ripple = 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
+            // 曲线粒子 clothBoost = 1.0
             rawVel.x += p7.x * ripple * pos.w * p0.x;
             rawVel.y += p7.y * ripple * pos.w * p0.x;
+        }
+        
+        // ---- 全图布料粒子: 使用气动方向 (p9.xy) ----
+        // 仅在声浪模式(p8.w>0.5)且布料风力激活(p9.z>0.5)时施加
+        if (!isCurveParticle && p8.w > 0.5 && p9.z > 0.5) {
+            float wavelength = max(p8.x, 0.001);
+            float freq = max(p8.y, 0.0);
+            float timeVal = p8.z;
+            float2 noiseUV = restXY / wavelength;
+            float2 timeOffset = float2(timeVal * freq * 0.31, timeVal * freq * 0.17);
+            float n = perlin2D(noiseUV + timeOffset);
+            float2 windDir = float2(p9.x, p9.y);
+            float windLen = length(windDir);
+            float proj = 0;
+            if (windLen > 1e-6) proj = dot(restXY, windDir / windLen);
+            float kWave = 6.2831853 / wavelength;
+            float omega = 6.2831853 * freq;
+            float sineWave = sin(kWave * proj + omega * timeVal);
+            float ripple = 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
+            // 布料粒子 clothBoost = p7.w (airwaveClothBoost × idleMult)
+            rawVel.x += p9.x * p7.w * ripple * pos.w * p0.x;
+            rawVel.y += p9.y * p7.w * ripple * pos.w * p0.x;
         }
     }
 
     // 速度clamp: 限制最大位移/步, 防止数值爆炸导致破面
-    float maxStep = scale * 0.5; // 单步最大移动=半个物理尺度
+    // 收紧: scale×0.5过于宽松(0.135m/步=图像50%宽度)
+    float maxStep = scale * 0.15; // 单步最大移动=15%物理尺度
     float velLen = length(rawVel);
     if (isnan(velLen) || isinf(velLen)) {
         // NaN/Inf保护: 重置到rest位置
@@ -211,6 +243,18 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     bufPrev[idx].xy = pos.xy;
     float2 newPos = pos.xy + rawVel;
+
+    // 位移-静止硬钳制: 限制粒子离静止位置的最大距离
+    // 防止累积漂移导致乱模(拖拽/风力/声浪等持续力可累积大位移)
+    float2 dispFromRest = newPos - restXY;
+    float maxDisp = scale * 0.20; // 最大位移=20%物理尺度
+    float dispLen2 = dot(dispFromRest, dispFromRest);
+    if (dispLen2 > maxDisp * maxDisp) {
+        float dispLen = sqrt(dispLen2);
+        dispFromRest = dispFromRest * (maxDisp / dispLen);
+        newPos = restXY + dispFromRest;
+    }
+
     // NaN保护: 确保位置始终有效
     if (isnan(newPos.x) || isnan(newPos.y)) newPos = restXY;
     bufPos[idx].xy = newPos;
@@ -406,7 +450,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         bool bIsCloth2 = (pb.z < 0.0);
         if (!aIsCloth2 && !bIsCloth2) kEff = g_kcorrCurve;
         else if (aIsCloth2 && bIsCloth2) kEff = g_kcorr;
-        else kEff = (g_kcorr + g_kcorrCurve) * 0.5;
+        else kEff = (g_kcorr + g_kcorrCurve) * 0.25; // 跨类型: 减弱能量传递, 防止布料振荡注入曲线共振
     }
 
     // 3D PBD correction: 用3D restLength, 但只修正XY (z不积分)
@@ -577,6 +621,10 @@ static ID3D11Buffer *s_cbufPBD = nullptr;
 static int s_maxParticles = 0;
 static int s_maxConstraints = 0;
 static int s_bufRenderSize = 0;
+
+// 原子标志: initGPU可能从后台线程和主线程同时调用
+// 用once_flag确保只初始化一次
+static std::once_flag s_gpuInitFlag;
 static bool s_gpuReady = false;
 static ID3D11Buffer *s_stagingBuf = nullptr;
 static int s_stagingSize = 0;
@@ -639,11 +687,12 @@ static ID3D11ShaderResourceView *createSRV(ID3D11Buffer *buf) {
 // ============================================================================
 // initGPU
 // ============================================================================
-bool initGPU() {
-  if (s_gpuReady)
-    return true;
-  if (!g_dx11.device)
-    return false;
+// initGPU实现（实际初始化逻辑）
+static void initGPUImpl() {
+  if (!g_dx11.device) {
+    dbgPrint("[GPU布料] DX11设备未就绪\n");
+    return;
+  }
 
   s_csVerlet = compileCS(kCS_Verlet, "Verlet");
   s_csPBD = compileCS(kCS_PBD, "PBD");
@@ -651,14 +700,14 @@ bool initGPU() {
   s_csRenderBilinear = compileCS(kCS_RenderBilinear, "RenderBilinear");
   if (!s_csVerlet || !s_csPBD || !s_csRender || !s_csRenderBilinear) {
     dbgPrint("[GPU布料] CS编译失败\n");
-    return false;
+    return;
   }
 
   D3D11_BUFFER_DESC cbd = {};
   cbd.Usage = D3D11_USAGE_DYNAMIC;
   cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
   cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-  cbd.ByteWidth = 272; // 17 float4 (p0~p8 + cp0~cp7)
+  cbd.ByteWidth = 288; // 18 float4 (p0~p9 + cp0~cp7)
   g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufParams);
   cbd.ByteWidth =
       32; // CBPBD: kcorr, maxStretchSB, maxStretchCloth, start, count + pad
@@ -666,7 +715,12 @@ bool initGPU() {
 
   s_gpuReady = true;
   dbgPrint("[GPU布料] DX11 Compute Shader 初始化成功\n");
-  return true;
+}
+
+bool initGPU() {
+  // call_once确保多线程安全：后台线程和uploadParticles不会同时初始化
+  std::call_once(s_gpuInitFlag, initGPUImpl);
+  return s_gpuReady;
 }
 
 // ============================================================================
@@ -985,7 +1039,7 @@ void stepPhysics(const GPUPhysicsParams &params) {
 
   // 上传参数
   struct CB {
-    float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4], p7[4], p8[4];
+    float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4], p7[4], p8[4], p9[4];
     float cp0[4], cp1[4], cp2[4], cp3[4], cp4[4], cp5[4], cp6[4], cp7[4];
   } cb;
   cb.p0[0] = params.dt2;
@@ -1019,11 +1073,16 @@ void stepPhysics(const GPUPhysicsParams &params) {
   cb.p7[0] = params.windForceX;
   cb.p7[1] = params.windForceY;
   cb.p7[2] = params.windActive;
-  cb.p7[3] = 0;
+  cb.p7[3] = params.windClothBoost;
   cb.p8[0] = params.windWavelength;
   cb.p8[1] = params.windFrequency;
   cb.p8[2] = params.windTime;
-  cb.p8[3] = 0;
+  cb.p8[3] = params.windAffectsCloth;
+  // 布料专用风力 (气动方向, 仅作用于布料粒子)
+  cb.p9[0] = params.windClothForceX;
+  cb.p9[1] = params.windClothForceY;
+  cb.p9[2] = params.windClothActive;
+  cb.p9[3] = 0.0f; // pad
 
   // per-curve physics params (cp0~cp7)
   {
@@ -1141,6 +1200,7 @@ void stepPhysics(const GPUPhysicsParams &params) {
   ctx->CSSetShaderResources(0, 3, nullSRVs);
   ctx->CSSetUnorderedAccessViews(0, 1, nullUAV1, nullptr);
   ctx->CSSetShader(nullptr, nullptr, 0);
+
 }
 
 void shutdownGPU() {

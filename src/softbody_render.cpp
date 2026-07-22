@@ -35,6 +35,13 @@
 #include <mutex>
 #include <thread>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 // ============================================================================
 // 配置快照
 // ============================================================================
@@ -134,8 +141,28 @@ float s_windForceX = 0;           // 微风目标力X(牛顿)
 float s_windForceY = 0;           // 微风目标力Y(牛顿)
 bool s_windActive = false;        // 当前微风是否正在施加
 
+// 直接风力覆盖 (插件声浪系统): 优先于微风随机触发
+bool s_directWindActive = false;  // 是否启用直接风力
+float s_directWindForceX = 0;     // 直接风力X(牛顿)
+float s_directWindForceY = 0;     // 直接风力Y(牛顿)
+float s_directWindWavelength = 0; // 直接风力波纹波长 (0=使用微风默认)
+float s_directWindFrequency = 0;  // 直接风力波纹频率 (0=使用微风默认)
+
+// 布料专用风力 (插件声浪系统气动方向): 仅作用于布料粒子
+bool s_clothWindActive = false;
+float s_clothWindForceX = 0;
+float s_clothWindForceY = 0;
+
+// 布料强制覆盖 (插件声浪系统): 即使 clothEnabled=false 也启用全图布料
+bool s_clothOverride = false;
+bool s_prevClothOverride = false; // 用于检测变化触发rebuild
+// 布料强制禁用 (插件声浪系统): 即使 clothEnabled=true 也禁用全图布料
+// 用于有线框时声浪 idleMult=0 → 冻结外层布料粒子
+bool s_clothForceDisable = false;
+bool s_prevClothForceDisable = false;
+
 #ifdef FCC_USE_DX11
-bool s_useGPU = false;
+std::atomic<bool> s_useGPU{false};  // 原子: 后台线程initGPU完成后设true
 bool s_gpuUploaded = false;
 bool s_gpuActive = false; // GPU物理是否在本帧活跃
 
@@ -144,6 +171,10 @@ std::atomic<bool> s_rebuildRunning{false}; // 后台线程正在执行
 std::atomic<bool> s_rebuildPending{false}; // 有新的rebuild请求
 std::mutex s_rebuildMutex;                 // 保护g_softbody在rebuild期间
 bool s_rebuildResultReady = false;         // 后台完成，等待主线程GPU上传
+// 修复D: 封面切换后连续清除deform buffer的帧计数器
+// needRebuild后异步rebuild需要数帧完成，期间deform buffer必须保持null
+// 防止旧的GPU物理输出（bufRender中残留上一封面的变形顶点）被VS读取导致乱模
+int s_deformClearCountdown = 0;           // >0: 保持deform buffer清除
 #endif
 } // namespace
 
@@ -153,14 +184,76 @@ void initSoftBodyRender() {
   s_initialized = true;
   srand((unsigned)time(nullptr)); // 微风随机数种子
 #ifdef FCC_USE_DX11
-  if (sbgpu::initGPU()) {
-    s_useGPU = true;
-    dbgPrint("[布料渲染] GPU Compute Shader 模式\n");
-  } else {
-    dbgPrint("[布料渲染] GPU初始化失败\n");
-  }
+  // 异步初始化GPU：在后台线程编译compute shader，
+  // 不阻塞首图显示。GPU就绪前物理效果不可用，图片直接显示。
+  std::thread([]() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    if (sbgpu::initGPU()) {
+      s_useGPU.store(true, std::memory_order_release);
+      dbgPrint("[布料渲染] GPU Compute Shader 模式 (异步初始化完成)\n");
+    } else {
+      dbgPrint("[布料渲染] GPU初始化失败\n");
+    }
+  }).detach();
 #else
   dbgPrint("[布料渲染] CPU模式 (非DX11)\n");
+#endif
+}
+
+bool isSoftBodyGPUReady() {
+#ifdef FCC_USE_DX11
+  return s_useGPU.load(std::memory_order_acquire);
+#else
+  return true;
+#endif
+}
+
+bool prepareFirstFramePhysics() {
+  if (!isSoftBodyGPUReady())
+    return false;
+
+  // 1. 触发首次rebuild (checkSoftBodyRebuild检测新纹理→启动异步线程)
+  //    updateSoftBody内部调用checkSoftBodyRebuild，触发后return
+  updateSoftBody(0.0f);
+
+#ifdef FCC_USE_DX11
+  // 2. 等待异步rebuild线程完成
+  if (s_rebuildRunning.load(std::memory_order_acquire)) {
+    double tStart = platformGetTime();
+    while (s_rebuildRunning.load(std::memory_order_acquire)) {
+      if (platformGetTime() - tStart > 2.0) {
+        dbgPrint("[物理预初始化] rebuild等待超时\n");
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+
+  // 3. 清除deform countdown: 同步流程中无异步竞态，无需延迟清除
+  s_deformClearCountdown = 0;
+
+  // 4. 再次调用updateSoftBody处理rebuild结果+上传GPU+首次物理步进
+  //    此时checkSoftBodyRebuild检测到s_rebuildResultReady=true→处理结果
+  //    →uploadToGPU→stepPhysics→绑定deform buffer
+  //    用一个物理步长的dt使初始冲量正确施加
+  float physDt = 1.0f / (float)g_config.physicsFps;
+  updateSoftBody(physDt);
+
+  // 5. 预模拟多个物理步长: 让初始冲量/布料效果充分展开
+  //    避免首帧只显示微小变形，数帧后才看到明显物理效果
+  for (int i = 0; i < 10; i++)
+    updateSoftBody(physDt);
+
+  // 6. 同步scale状态: 防止主循环中scale debounce误触发第二次rebuild
+  //    （prepareFirstFramePhysics期间currentTime=0，主循环首帧currentTime跳到大值
+  //     导致debounce条件currentTime-lastScaleChangeTime>=0.1立即满足）
+  s_lastScale = g_viewer.scale;
+
+  bool ready = s_gpuActive;
+  dbgPrint("[物理预初始化] 同步完成, gpuActive=%d\n", (int)ready);
+  return ready;
+#else
+  return true;
 #endif
 }
 
@@ -169,7 +262,7 @@ void initSoftBodyRender() {
 // ============================================================================
 #ifdef FCC_USE_DX11
 static void uploadToGPU() {
-  if (!s_useGPU || !g_softbody.active)
+  if (!s_useGPU.load(std::memory_order_acquire) || !g_softbody.active)
     return;
 
   int count = g_softbody.particleCount;
@@ -193,7 +286,9 @@ static void uploadToGPU() {
     // 全图布料零形变 PBD中: 全图布料-全图布料约束两端都fixed→跳过;
     // 全图布料-布料约束保留→布料边界锚定 保持bf负值标记,
     // PBD混合模式判断(pa.z<0)正常工作
-    if (!g_config.clothEnabled && p.curveIdx < 0)
+    // s_clothOverride: 声浪系统要求强制启用全图布料
+    // s_clothForceDisable: 声浪系统要求强制禁用全图布料(有线框时idleMult=0)
+    if (((!g_config.clothEnabled && !s_clothOverride) || s_clothForceDisable) && p.curveIdx < 0)
       invMass = 0.0f;
     gp[i].invMass = invMass;
     gp[i].boundaryFade = bf;
@@ -253,7 +348,7 @@ void clearGPUInteraction() { s_interactType = 0; }
 // ============================================================================
 // checkSoftBodyRebuild
 // ============================================================================
-void checkSoftBodyRebuild() {
+bool checkSoftBodyRebuild() {
   if (!s_initialized)
     initSoftBodyRender();
 
@@ -334,6 +429,12 @@ void checkSoftBodyRebuild() {
     needRebuild = true;
   if (scaleChanged)
     needRebuild = true;
+  // cloth override/forceDisable 变化时触发rebuild
+  if (s_clothOverride != s_prevClothOverride || s_clothForceDisable != s_prevClothForceDisable) {
+    s_prevClothOverride = s_clothOverride;
+    s_prevClothForceDisable = s_clothForceDisable;
+    needRebuild = true;
+  }
 
   // 线框独立物理参数变化检测: 比较当前所有曲线的physics参数快照
   {
@@ -383,12 +484,41 @@ void checkSoftBodyRebuild() {
       if (render::g_backend)
         render::g_backend->setDeformBuffer(nullptr, 0);
     }
+    // 重置旧重建结果标记：防止后续 s_rebuildResultReady 检测
+    // 将上次重建（已过时）的顶点缓冲上传覆盖刚写入的平坦VBO，
+    // 导致渲染首帧使用错误顶点而乱模。
+    s_rebuildResultReady = false;
+    // 阻止旧GPU数据被uploadToGPU/stepPhysics使用，
+    // 直到新rebuild完成并上传正确数据。
+    s_gpuUploaded = true;
+    // 修复D: 启动5帧倒计时，期间持续清除deform buffer
+    // 确保异步rebuild期间GPU bufRender（含旧封面变形数据）不被VS读取
+    s_deformClearCountdown = 5;
 #endif
 
     // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从全图布料→混合)
     static size_t s_prevCurveCount = 0;
     bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);
+    bool curveJustRemoved = (curCount == 0 && s_prevCurveCount > 0);
     s_prevCurveCount = curCount;
+
+    // 全图气动(idleMult)自动默认: 线框状态首次变化时
+    // 有线框 + 无持久化声浪设置 → idleMult=0 (关闭全图布料效果)
+    // 无线框 + 无持久化声浪设置 → idleMult=1.0 (启用全图布料效果)
+    {
+      auto awIt = g_overlay.imagePhysics.find(g_overlay.currentImage);
+      bool hasAirwaveOverride =
+          (awIt != g_overlay.imagePhysics.end() && awIt->second.airwaveActive);
+      if (!hasAirwaveOverride) {
+        if (curveJustAdded) {
+          g_config.airwaveIdleMult = 0.0f;
+        } else if (curveJustRemoved) {
+          // 曲线被删除: 从有→无，恢复 idleMult=1.0
+          g_config.airwaveIdleMult = 1.0f;
+        }
+      }
+    }
+
     bool impulseTrigger = imgChanged || textureChanged || curveJustAdded;
 
     // 音乐模式默认不施加初始冲量，除非该封面有专有物理参数覆盖
@@ -414,7 +544,9 @@ void checkSoftBodyRebuild() {
       s_meshDiv = g_config.sbMeshDivisions;
 
     bool hasCurves = curCount > 0;
-    bool clothActive = g_viewer.textureId != 0 && g_config.clothEnabled;
+    bool clothActive = g_viewer.textureId != 0 &&
+                       (g_config.clothEnabled || s_clothOverride) &&
+                       !s_clothForceDisable;
 
     // 曲线存在时永远混合模式(曲线=柔体 + 曲线外=布料)
     // 无曲线时纯布料模式
@@ -424,36 +556,34 @@ void checkSoftBodyRebuild() {
     auto curvesCopy = curves;
 
 #ifdef FCC_USE_DX11
-    // 异步rebuild: CPU粒子构建在后台线程执行，主线程不阻塞
+    // 无条件上传平坦VBO：无论 s_rebuildRunning 是否 true 都必须执行。
+    // 因为同一帧内 s_rebuildResultReady 检测可能已将旧重建顶点写入 VBO，
+    // 不覆盖为平坦网格的话渲染时 deform buffer=null → VS 用旧顶点 → 乱模。
+    {
+      int div = meshDiv;
+      std::vector<float> flatVBO((size_t)div * div * 5);
+      for (int j = 0; j < div; j++) {
+        for (int i = 0; i < div; i++) {
+          float u = (div > 1) ? (float)i / (div - 1) : 0.0f;
+          float v = (div > 1) ? (float)j / (div - 1) : 0.0f;
+          size_t idx = (size_t)(j * div + i) * 5;
+          flatVBO[idx + 0] = u * 2.0f - 1.0f;
+          flatVBO[idx + 1] = v * 2.0f - 1.0f;
+          flatVBO[idx + 2] = 0.0f;
+          flatVBO[idx + 3] = u;
+          flatVBO[idx + 4] = v;
+        }
+      }
+      if (render::g_backend && g_mesh != render::INVALID_MESH)
+        render::g_backend->updateMeshVertices(g_mesh, flatVBO.data(), div * div);
+    }
+
     if (s_rebuildRunning.load(std::memory_order_acquire)) {
-      // 上一次rebuild还在跑，标记pending等待完成后重做
       s_rebuildPending.store(true, std::memory_order_release);
     } else {
       s_rebuildRunning.store(true, std::memory_order_release);
       s_rebuildPending.store(false, std::memory_order_release);
       s_rebuildResultReady = false;
-
-      // 立即上传平坦VBO，避免异步rebuild期间用旧变形顶点渲染新纹理
-      // 生成标准平坦网格: [ndcX, ndcY, 0, u, v] × (meshDiv*meshDiv)
-      {
-        int div = meshDiv;
-        std::vector<float> flatVBO((size_t)div * div * 5);
-        for (int j = 0; j < div; j++) {
-          for (int i = 0; i < div; i++) {
-            float u = (div > 1) ? (float)i / (div - 1) : 0.0f;
-            float v = (div > 1) ? (float)j / (div - 1) : 0.0f;
-            size_t idx = (size_t)(j * div + i) * 5;
-            flatVBO[idx + 0] = u * 2.0f - 1.0f; // ndcX
-            flatVBO[idx + 1] = v * 2.0f - 1.0f; // ndcY
-            flatVBO[idx + 2] = 0.0f;            // z
-            flatVBO[idx + 3] = u;               // texU
-            flatVBO[idx + 4] = v;               // texV
-          }
-        }
-        if (render::g_backend && g_mesh != render::INVALID_MESH)
-          render::g_backend->updateMeshVertices(g_mesh, flatVBO.data(),
-                                                div * div);
-      }
 
       std::thread([meshDiv, hybrid, cloth,
                    curvesCopy = std::move(curvesCopy)]() {
@@ -495,35 +625,39 @@ void checkSoftBodyRebuild() {
 
 #ifdef FCC_USE_DX11
   // 主线程: 检查异步rebuild是否完成，完成则上传GPU
+  // 修复C: 当 needRebuild=true 时，竞态条件可能导致旧的rebuild线程
+  // 在 line 417 清除 s_rebuildResultReady 之后又将其设为 true。
+  // 此时处理旧结果是错误的（参数不匹配当前封面），必须丢弃。
   if (s_rebuildResultReady) {
-    std::lock_guard<std::mutex> lk(s_rebuildMutex);
-    s_rebuildResultReady = false;
-    // 如果rebuild期间又有新的变化需要重建，标记以在下一帧重做
-    // (s_rebuildPending由上面的rebuild逻辑设置)
-    if (s_rebuildPending.load(std::memory_order_acquire)) {
-      // 有pending请求：强制下一帧重新检测所有变化条件
-      // 通过重置s_lastTextureId使textureChanged再次为true
-      s_rebuildPending.store(false, std::memory_order_release);
-      s_lastTextureId = (ImTextureID)0; // 强制textureChanged
-      // 旧rebuild结果已过时(参数不匹配当前状态)：跳过上传，
-      // 保持s_gpuUploaded=true以阻止uploadToGPU()和stepPhysics()。
-      // deform buffer已在needRebuild段被清除，VBO已是平坦网格，
-      // 下一帧的新rebuild会用正确参数重建。
-      s_gpuUploaded = true;
+    if (needRebuild) {
+      // 旧rebuild线程竞态完成 — 结果已过时，丢弃
+      std::lock_guard<std::mutex> lk(s_rebuildMutex);
+      s_rebuildResultReady = false;
+      // 保持 s_gpuUploaded=true，阻止 uploadToGPU/stepPhysics 使用旧数据
     } else {
-      s_gpuUploaded = false;
-      // 上传初始平坦VBO
-      if (render::g_backend && g_mesh != render::INVALID_MESH &&
-          g_softbody.vertexCount > 0)
-        render::g_backend->updateMeshVertices(
-            g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+      std::lock_guard<std::mutex> lk(s_rebuildMutex);
+      s_rebuildResultReady = false;
+      if (s_rebuildPending.load(std::memory_order_acquire)) {
+        s_rebuildPending.store(false, std::memory_order_release);
+        s_lastTextureId = (ImTextureID)0;
+        s_gpuUploaded = true;
+      } else {
+        s_gpuUploaded = false;
+        // 上传初始平坦VBO
+        if (render::g_backend && g_mesh != render::INVALID_MESH &&
+            g_softbody.vertexCount > 0)
+          render::g_backend->updateMeshVertices(
+              g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+      }
     }
   }
-  if (s_useGPU && g_softbody.active && !s_gpuUploaded) {
+  if (s_useGPU.load(std::memory_order_acquire) && g_softbody.active && !s_gpuUploaded) {
     std::lock_guard<std::mutex> lk(s_rebuildMutex);
     uploadToGPU();
   }
 #endif
+
+  return needRebuild;
 }
 
 // ============================================================================
@@ -532,8 +666,9 @@ void checkSoftBodyRebuild() {
 void updateSoftBody(float dt) {
   if (!s_initialized)
     initSoftBodyRender();
-  checkSoftBodyRebuild();
-
+  bool rebuildTriggered = checkSoftBodyRebuild();
+  if (rebuildTriggered)
+    return;
   // sbEnabled只控制布料, 不影响全图布料 — 不在这里return
 
   // 微风(Wind)初始化: 首次从config加载运行时开关
@@ -545,12 +680,20 @@ void updateSoftBody(float dt) {
                          ((float)rand() / (float)RAND_MAX);
   }
 
-  // 微风定时触发逻辑 — 持续力模式, 仅对布料(曲线)生效
+  // 微风定时触发逻辑 — 持续力模式, 对布料(曲线)和全图布料生效
   // 力度包络: sin(π·t), t∈[0,1] → 0→max→0 渐进渐消
   s_windActive = false;
   float windScaleX = 0, windScaleY = 0;
   bool windHasCurves = !g_overlay.currentCurves().empty();
-  if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
+  
+  // 直接风力覆盖模式 (插件声浪系统): 优先于微风随机触发
+  // 声浪可作用于全图布料(无需曲线)，只要柔体活跃即可
+  // 注意: 不再自动关闭微风 — 声浪和微风可以同时作用
+  if (s_directWindActive && g_softbody.active) {
+    s_windActive = true;
+    windScaleX = s_directWindForceX;
+    windScaleY = s_directWindForceY;
+  } else if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
     double curTimeWind = platformGetTime();
     // 检查是否需要触发新微风
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
@@ -663,7 +806,7 @@ void updateSoftBody(float dt) {
     // 等待异步rebuild完成再执行GPU物理（避免读写冲突）
     if (s_rebuildRunning.load(std::memory_order_acquire))
       return;
-    if (s_useGPU && s_gpuUploaded && g_softbody.active) {
+    if (s_useGPU.load(std::memory_order_acquire) && s_gpuUploaded && g_softbody.active) {
       // ====== 纯GPU物理路径 ======
       float physMass, physDamping, physSpringK, physStiffness, physDragInf;
       if (g_softbody.fullMeshMode) {
@@ -814,22 +957,54 @@ void updateSoftBody(float dt) {
       params.curveStiffness = g_config.sbStiffness; // 曲线PBD=用户配置值(弹性恢复)
       // clothEnabled=false 且无曲线: 刚性模式, GPU跳过物理直接输出rest
       // 有曲线时即使cloth关闭也要运行柔体物理
-      params.clothRigid =
-          (!g_config.clothEnabled && !g_softbody.hybridMode &&
-           g_softbody.curves.empty()) ? 1 : 0;
+      // clothRigid: 无曲线时是否完全跳过物理(不变形)
+      // 条件: (clothEnabled=false 且 无override) 或 forceDisable, 且无曲线无hybrid
+      // s_clothOverride: 声浪系统强制启用全图布料
+      // s_clothForceDisable: 声浪系统强制禁用全图布料
+      bool noCloth = (!g_config.clothEnabled && !s_clothOverride) || s_clothForceDisable;
+      params.clothRigid = (noCloth && !g_softbody.hybridMode &&
+                           g_softbody.curves.empty()) ? 1 : 0;
       // 微风力参数 (已含sin(π·t)渐进渐消包络)
       params.windForceX = s_windActive ? windScaleX : 0.0f;
       params.windForceY = s_windActive ? windScaleY : 0.0f;
       params.windActive = s_windActive ? 1.0f : 0.0f;
       // 微风波纹参数 (GPU内Perlin噪声+正弦波, 全部GPU实现)
-      params.windWavelength = g_config.windWavelength;
-      params.windFrequency = g_config.windFrequency;
+      // 直接风力覆盖时可使用声浪系统自定义的波纹参数
+      params.windWavelength = (s_directWindActive && s_directWindWavelength > 0)
+                                  ? s_directWindWavelength : g_config.windWavelength;
+      params.windFrequency = (s_directWindActive && s_directWindFrequency > 0)
+                                 ? s_directWindFrequency : g_config.windFrequency;
       params.windTime = (float)platformGetTime();
+      // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响曲线柔体)
+      // idleMult乘入clothBoost: GPU shader中曲线粒子clothBoost恒为1.0, 不受idleMult影响
+      // idleMult=0 → 布料粒子力=0(冻结), 曲线粒子力不变
+      // physDiv缩放: 不同physDiv下invMass不同(invMass=physDiv²/mass),
+      // GPU风力公式: rawVel += windForce × clothBoost × invMass × dt²
+      // 纯布料physDiv=64, 混合physDiv=256, invMass差16倍
+      // 用sbClothMeshDivisions/physDiv比例缩放clothBoost, 使clothBoost×invMass一致
+      float clothBoostScaled = g_config.airwaveClothBoost * g_config.airwaveIdleMult;
+      float refPhysDiv = (float)g_config.sbClothMeshDivisions;
+      float curPhysDiv = (float)g_softbody.physDiv;
+      if (curPhysDiv > 0 && curPhysDiv != refPhysDiv) {
+        clothBoostScaled *= (refPhysDiv * refPhysDiv) / (curPhysDiv * curPhysDiv);
+      }
+      params.windClothBoost = clothBoostScaled;
+      // 微风(非directWind)仅作用于曲线柔体粒子, 不影响全图布料
+      // 声浪(directWind)可作用于全部粒子(声浪自行通过cloth_force_disable控制)
+      params.windAffectsCloth = s_directWindActive ? 1.0f : 0.0f;
+      // 布料专用风力 (气动方向, 仅作用于布料粒子)
+      params.windClothForceX = s_clothWindForceX;
+      params.windClothForceY = s_clothWindForceY;
+      params.windClothActive = s_clothWindActive ? 1.0f : 0.0f;
 
       // clothEnabled=false 且无曲线: 不执行物理, 不绑定deform buffer →
       // 完全用原始mesh顶点
       // 有曲线时即使cloth关闭也要运行柔体物理
-      bool clothRigid = !g_config.clothEnabled && !g_softbody.hybridMode &&
+      // s_clothOverride: 声浪系统强制启用全图布料
+      // s_clothForceDisable: 声浪系统强制禁用全图布料(有线框时idleMult=0)
+      bool noClothExec = (!g_config.clothEnabled && !s_clothOverride) || s_clothForceDisable;
+      bool clothRigid = noClothExec &&
+                        !g_softbody.hybridMode &&
                         g_softbody.curves.empty();
       if (clothRigid) {
         clearGPUInteraction();
@@ -852,10 +1027,6 @@ void updateSoftBody(float dt) {
               float cOmega = sqrtf(cKEff / cPerMass);
               float cZeta = std::clamp(cp.damping * g_config.forceFactor, 0.0f, 1.0f);
               float cDamping = expf(-cZeta * cOmega * actualDt);
-              // per-curve重力 = sbGravity * 质量符号
-              // 质量系数通过改变质量影响稳态下垂量(g*mass/k):
-              //   massMult>1 → 质量大 → 下垂大
-              //   massMult<0 → 负质量 → 重力反转 → 上浮
               float cMassSign = (g_config.sbMass * cp.massMult >= 0.0f) ? 1.0f : -1.0f;
               float cGrav = g_config.sbGravity * g_config.gravityFactor * cMassSign;
               params.curvePhysActive[i] = true;
@@ -873,12 +1044,23 @@ void updateSoftBody(float dt) {
         // 交互是一次性的, 步进后清除 (drag每帧重新设置)
         clearGPUInteraction();
 
-        // 绑定GPU输出缓冲到VS — 零CPU回读
-        int renderCount = s_meshDiv * s_meshDiv;
-        void *srv = sbgpu::getRenderSRV();
-        if (render::g_backend)
-          render::g_backend->setDeformBuffer(srv, renderCount);
-        s_gpuActive = true;
+        // 修复D: 封面切换后的倒计时期间，不绑定deform buffer
+        // 虽然stepPhysics执行了（更新GPU bufRender），但bufRender中的数据
+        // 可能是旧封面参数+新封面网格的混合产物（粒子刚上传，约束/穹顶可能不匹配）
+        // 倒计时确保deform buffer保持null → VS使用平坦VBO → 无乱模
+        if (s_deformClearCountdown > 0) {
+          s_deformClearCountdown--;
+          s_gpuActive = false;
+          if (render::g_backend)
+            render::g_backend->setDeformBuffer(nullptr, 0);
+        } else {
+          // 绑定GPU输出缓冲到VS — 零CPU回读
+          int renderCount = s_meshDiv * s_meshDiv;
+          void *srv = sbgpu::getRenderSRV();
+          if (render::g_backend)
+            render::g_backend->setDeformBuffer(srv, renderCount);
+          s_gpuActive = true;
+        }
       }
     }
 #endif
@@ -909,3 +1091,45 @@ bool toggleWind() {
 }
 
 bool isWindEnabled() { return s_windRuntimeEnabled; }
+
+// ============================================================================
+// 直接风力覆盖 (插件声浪系统)
+// ============================================================================
+void setDirectWind(bool active, float forceX, float forceY,
+                   float wavelength, float frequency) {
+  s_directWindActive = active;
+  s_directWindForceX = forceX;
+  s_directWindForceY = forceY;
+  s_directWindWavelength = wavelength;
+  s_directWindFrequency = frequency;
+}
+
+void setClothOverride(bool enabled) {
+  s_clothOverride = enabled;
+}
+
+void setClothForceDisable(bool disabled) {
+  s_clothForceDisable = disabled;
+}
+
+void setClothWind(bool active, float forceX, float forceY) {
+  s_clothWindActive = active;
+  s_clothWindForceX = forceX;
+  s_clothWindForceY = forceY;
+}
+
+void resetClothDragTracking() {
+  auto &v = g_viewer;
+  s_prevOffX = v.offsetX;
+  s_prevOffY = v.offsetY;
+  s_smoothVelX = 0;
+  s_smoothVelY = 0;
+}
+
+// 声浪力值getter (测试诊断用)
+bool isDirectWindActive() { return s_directWindActive; }
+float getDirectWindForceX() { return s_directWindForceX; }
+float getDirectWindForceY() { return s_directWindForceY; }
+bool isClothWindActive() { return s_clothWindActive; }
+float getClothWindForceX() { return s_clothWindForceX; }
+float getClothWindForceY() { return s_clothWindForceY; }

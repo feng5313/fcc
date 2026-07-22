@@ -1,0 +1,1136 @@
+// ============================================================================
+// particle_demo.cpp — 粒子系统演示场景实现
+// ============================================================================
+#include "particle_demo.h"
+#include "particle_collision.h"
+#include "particle_mesh.h"
+#include "viewer.h"  // g_viewer
+#include "gl_helpers.h"  // ensureFBO, g_fbo, myGl*
+#include "log.h"
+
+#ifndef GLFW_INCLUDE_NONE
+#define GLFW_INCLUDE_NONE
+#endif
+#include <GLFW/glfw3.h>
+
+#include "imgui.h"
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include "imgui_impl_opengl3_loader.h"
+
+namespace particles {
+
+ParticleDemo* g_particleDemo = nullptr;
+
+ParticleDemo::~ParticleDemo() { shutdown(); }
+
+bool ParticleDemo::init(int screenW, int screenH) {
+    screenW_ = screenW;
+    screenH_ = screenH;
+    dbgPrint("[particle_demo] init(%d,%d): initParticleTextures...\n", screenW, screenH); fflush(stderr);
+    if (!initParticleTextures()) {
+        dbgPrint("[particle_demo] Failed to init textures\n");
+        return false;
+    }
+    dbgPrint("[particle_demo] textures OK, initParticleSystem...\n"); fflush(stderr);
+    if (!initParticleSystem(20000)) {
+        dbgPrint("[particle_demo] Failed to init particle system\n");
+        return false;
+    }
+    dbgPrint("[particle_demo] system OK, initCollisionSystem...\n"); fflush(stderr);
+    if (!initCollisionSystem(screenW, screenH)) {
+        dbgPrint("[particle_demo] Failed to init collision system (non-fatal)\n");
+    }
+    dbgPrint("[particle_demo] collision OK, initParticleMeshes...\n"); fflush(stderr);
+    if (!initParticleMeshes()) {
+        dbgPrint("[particle_demo] Failed to init meshes (non-fatal)\n");
+    }
+    dbgPrint("[particle_demo] meshes OK, finalizing...\n"); fflush(stderr);
+    g_particleSystem->setScreenSize(screenW, screenH);
+    if (g_particleTextures) {
+        g_particleSystem->setAtlasUVs(g_particleTextures->getAtlasUVs(),
+                                       g_particleTextures->getAtlasCount());
+    }
+    if (g_particleMeshes) {
+        g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
+                                      g_particleMeshes->getMeshCount());
+    }
+    return true;
+}
+
+void ParticleDemo::shutdown() {
+    clearEmitters();
+    shutdownParticleMeshes();
+    shutdownCollisionSystem();
+    shutdownParticleSystem();
+    shutdownParticleTextures();
+}
+
+void ParticleDemo::clearEmitters() {
+    if (g_particleSystem) {
+        for (int id : emitterIds_)
+            g_particleSystem->removeEmitter(id);
+    }
+    emitterIds_.clear();
+}
+
+void ParticleDemo::applyPreset() {
+    clearEmitters();
+    if (!g_particleSystem) return;
+
+    // 按需生成贴图: 只生成当前预设所需的贴图类型
+    // 对应风主指示: "粒子贴图生成应该在发射粒子之前生成，不发射的粒子不生产贴图模型"
+    if (g_particleTextures) {
+        switch (currentPreset_) {
+        case PresetEffect::AutumnLeaves:
+            g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT);
+            break;
+        case PresetEffect::CherryBlossom:
+            g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT);
+            break;
+        case PresetEffect::Snowfall:
+            g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10);
+            break;
+        case PresetEffect::Rainstorm:
+            g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10);
+            g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); // 水花
+            break;
+        case PresetEffect::Campfire:
+            g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10);
+            g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10);
+            g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10);
+            break;
+        case PresetEffect::Fireworks:
+            g_particleTextures->ensureSlots(TEX_FW_BASE, 10);
+            break;
+        case PresetEffect::Fireflies:
+            g_particleTextures->ensureSlots(TEX_FLY_BASE, 10);
+            break;
+        case PresetEffect::SteamEffect:
+            g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10);
+            break;
+        case PresetEffect::DandelionField:
+            g_particleTextures->ensureSlots(TEX_DAND_BASE, 10);
+            break;
+        default: break;
+        }
+    }
+
+    Environment& env = g_particleSystem->getEnvironment();
+    env.groundY = -screenH_ * 0.5f;
+    env.boundMinX = -screenW_ * 0.5f - 100;
+    env.boundMaxX = screenW_ * 0.5f + 100;
+    env.boundMinY = -screenH_ * 0.5f - 100;
+    env.boundMaxY = screenH_ * 0.5f + 100;
+    env.boundMinZ = -500;
+    env.boundMaxZ = 500;
+    env.windTurbulence = turbulence_;
+    env.windScale = 0.1f;
+    env.windTimeScale = 0.3f;
+
+    // 风向: 0=随机, 1-12=点钟方向 (3=右→X+, 6=下→Y-, 9=左→X-, 12=上→Y+)
+    // 世界坐标: +Y=上, -Y=下, +X=右, -X=左
+    // 映射: angle = (3 - clock) * 30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
+    float windAngleDeg;
+    if (windDirection_ < 0.5f) {
+        windAngleDeg = (float)(rand() % 360);
+    } else {
+        windAngleDeg = (3.0f - windDirection_) * 30.0f;
+    }
+    float windRad = windAngleDeg * 3.14159265f / 180.0f;
+    env.windBaseX = cosf(windRad) * windStrength_;
+    env.windBaseY = sinf(windRad) * windStrength_;
+    env.windBaseZ = 0.0f;
+
+    // ImageArea模式: 发射器位置/大小基于图片区域而非全屏
+    // 关键: g_viewer坐标在全屏分辨率(如3840×2160), 但粒子FBO可能是半分辨率(1920×1080)
+    // 必须缩放到粒子世界坐标系(screenW_×screenH_)
+    float sw = (float)screenW_, sh = (float)screenH_;
+    float offX = 0.0f, offY = 0.0f;
+    if (scope_ == Scope::ImageArea) {
+        float scopeL, scopeT, scopeR, scopeB;
+        getScopeRect(scopeL, scopeT, scopeR, scopeB);
+        // 缩放因子: 粒子FBO分辨率 / 全屏分辨率
+        float sx = (float)screenW_ / (float)g_viewer.screenW;
+        float sy = (float)screenH_ / (float)g_viewer.screenH;
+        // 图片位置缩放到粒子坐标系
+        float imgW = (scopeR - scopeL) * sx;
+        float imgH = (scopeB - scopeT) * sy;
+        float imgCx = (scopeL + scopeR) * 0.5f * sx;
+        float imgCy = (scopeT + scopeB) * 0.5f * sy;
+        // 转为世界坐标(屏幕中心为原点, Y轴翻转)
+        float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
+        offX = imgCx - wcx;
+        offY = wcy - imgCy;
+        sw = imgW;
+        sh = imgH;
+    }
+
+    switch (currentPreset_) {
+    case PresetEffect::AutumnLeaves: {
+        // 11种真实叶子贴图: 柳叶/枫叶/樟树叶/竹叶/梧桐叶/常春藤/银杏/桑叶/樱桃/橡树/桦树
+        // 每种用独立发射器+固定textureIndex确保形态正确
+        struct LeafVariant { int texIdx; float hue, sat, lit; };
+        LeafVariant variants[] = {
+            {0,  80,  0.55f, 0.35f},  // 柳叶 浅绿
+            {1,  25,  0.90f, 0.45f},  // 枫叶 橙红
+            {2,  110, 0.60f, 0.28f},  // 樟树 深绿
+            {3,  120, 0.65f, 0.38f},  // 竹叶 翠绿
+            {4,  70,  0.50f, 0.38f},  // 梧桐 黄绿
+            {5,  90,  0.45f, 0.25f},  // 常春藤 暗绿
+            {6,  50,  0.85f, 0.50f},  // 银杏 金黄
+            {7,  95,  0.50f, 0.30f},  // 桑叶 绿
+            {8,  10,  0.80f, 0.35f},  // 樱桃 红褐
+            {9,  35,  0.70f, 0.32f},  // 橡树 橙褐
+            {10, 40,  0.60f, 0.40f},  // 桦树 黄
+        };
+        int nVariants = sizeof(variants) / sizeof(variants[0]);
+        // 限制发射器数: particleCount_=1时不应创建11个发射器各自发5/s
+        int nEmitters = std::min(nVariants, std::max(particleCount_, 1));
+        for (int vi = 0; vi < nEmitters; vi++) {
+            auto& v = variants[vi];
+            EmitterConfig e;
+            e.type = ParticleType::Leaf; e.shape = EmitterShape::Box;
+            e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
+            e.sizeX = sw; e.sizeY = sh * 0.1f; e.sizeZ = 200;
+            e.emitRate = std::max(particleCount_ / (float)nVariants, 5.0f);
+            e.maxParticles = std::max(particleCount_ / nVariants, 1);
+            e.dirY = -1.0f;
+            e.colorHue = v.hue; e.colorSaturation = v.sat; e.colorLightness = v.lit;
+            e.textureIndex = v.texIdx; // 固定叶子种类
+            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        }
+        break;
+    }
+    case PresetEffect::CherryBlossom: {
+        // 12种真实花瓣贴图: 玫瑰/樱花/桃花/玉兰/茉莉/彼岸花/菊花/风信子/月见草/茶花/梅花/腊梅
+        struct PetalVariant { int texIdx; float hue, sat, lit; };
+        PetalVariant variants[] = {
+            {0,  340, 0.85f, 0.50f},  // 玫瑰 红
+            {1,  335, 0.70f, 0.75f},  // 樱花 粉
+            {2,  350, 0.60f, 0.70f},  // 桃花 粉白
+            {3,  20,  0.50f, 0.85f},  // 玉兰 白粉
+            {4,  55,  0.20f, 0.90f},  // 茉莉 白
+            {5,  0,   0.90f, 0.45f},  // 彼岸花 深红
+            {6,  45,  0.85f, 0.60f},  // 菊花 金黄
+            {7,  270, 0.70f, 0.55f},  // 风信子 紫
+            {8,  50,  0.90f, 0.65f},  // 月见草 黄
+            {9,  10,  0.80f, 0.50f},  // 茶花 红粉
+            {10, 350, 0.30f, 0.80f},  // 梅花 淡粉
+            {11, 30,  0.75f, 0.55f},  // 腊梅 橙黄
+        };
+        int nVariants = sizeof(variants) / sizeof(variants[0]);
+        // 限制发射器数: particleCount_=1时不应创建12个发射器各自发5/s
+        int nEmitters = std::min(nVariants, std::max(particleCount_, 1));
+        for (int vi = 0; vi < nEmitters; vi++) {
+            auto& v = variants[vi];
+            EmitterConfig e;
+            e.type = ParticleType::Petal; e.shape = EmitterShape::Box;
+            e.posX = offX; e.posY = offY + sh * 0.4f; e.posZ = 0;
+            e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
+            e.emitRate = std::max(particleCount_ / (float)nVariants, 5.0f);
+            e.maxParticles = std::max(particleCount_ / nVariants, 1);
+            e.dirY = -1.0f;
+            e.colorHue = v.hue; e.colorSaturation = v.sat; e.colorLightness = v.lit;
+            e.textureIndex = v.texIdx; // 固定花瓣种类
+            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        }
+        break;
+    }
+    case PresetEffect::Snowfall: {
+        EmitterConfig e;
+        e.type = ParticleType::Snow; e.shape = EmitterShape::Box;
+        e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
+        e.sizeX = sw + 200; e.sizeY = 50; e.sizeZ = 300;
+        e.emitRate = particleCount_ / 5.0f;
+        e.maxParticles = particleCount_; e.dirY = -1.0f;
+        emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        break;
+    }
+    case PresetEffect::Rainstorm: {
+        // 雨丝: 快速下落, 细长billboard
+        EmitterConfig rain;
+        rain.type = ParticleType::Rain; rain.shape = EmitterShape::Box;
+        rain.posX = offX; rain.posY = offY + sh * 0.5f; rain.posZ = 0;
+        rain.sizeX = sw + 400; rain.sizeY = 50; rain.sizeZ = 300;
+        rain.emitRate = particleCount_ * 3.0f;
+        rain.maxParticles = particleCount_ * 5;
+        rain.dirY = -1.0f; rain.windFactorOverride = 0.1f;
+        rain.sizeOverride = 6.0f;
+        emitterIds_.push_back(g_particleSystem->addEmitter(rain));
+
+        // 水花: 地面位置发射短命小粒子(模拟雨滴落地飞溅)
+        EmitterConfig splash;
+        splash.type = ParticleType::Spark; splash.shape = EmitterShape::Box;
+        splash.posX = offX; splash.posY = offY - sh * 0.45f; splash.posZ = 0;
+        splash.sizeX = sw + 400; splash.sizeY = 10; splash.sizeZ = 50;
+        splash.emitRate = particleCount_ * 2.0f;
+        splash.maxParticles = particleCount_ * 3;
+        splash.dirX = 0; splash.dirY = 0.3f; splash.dirZ = 0; // 微向上
+        splash.coneAngle = 60; splash.shape = EmitterShape::Cone;
+        splash.colorHue = 200; splash.colorSaturation = 0.3f; splash.colorLightness = 0.8f;
+        splash.sizeOverride = 3.0f;
+        splash.lifeOverride = 0.3f; // 短命
+        emitterIds_.push_back(g_particleSystem->addEmitter(splash));
+        break;
+    }
+    case PresetEffect::Campfire: {
+        EmitterConfig fire; fire.type = ParticleType::Fire;
+        fire.shape = EmitterShape::Disk;
+        fire.posX = offX; fire.posY = offY - sh * 0.2f; fire.posZ = 0;
+        fire.sizeX = 120; fire.sizeY = 120; fire.sizeZ = 120;
+        fire.emitRate = 400; fire.maxParticles = 2000;
+        fire.dirY = 1.0f; fire.sizeOverride = 100;
+        emitterIds_.push_back(g_particleSystem->addEmitter(fire));
+
+        EmitterConfig spark; spark.type = ParticleType::Spark;
+        spark.shape = EmitterShape::Disk;
+        spark.posX = offX; spark.posY = offY - sh * 0.15f; spark.posZ = 0;
+        spark.sizeX = 60; spark.sizeY = 60; spark.sizeZ = 60;
+        spark.emitRate = 60; spark.maxParticles = 500;
+        spark.dirY = 1.0f; spark.coneAngle = 30; spark.sizeOverride = 18;
+        emitterIds_.push_back(g_particleSystem->addEmitter(spark));
+
+        EmitterConfig smoke; smoke.type = ParticleType::Smoke;
+        smoke.shape = EmitterShape::Disk;
+        smoke.posX = offX; smoke.posY = offY - sh * 0.1f; smoke.posZ = 0;
+        smoke.sizeX = 90; smoke.sizeY = 90; smoke.sizeZ = 90;
+        smoke.emitRate = 30; smoke.maxParticles = 400; smoke.dirY = 1.0f;
+        smoke.sizeOverride = 90;
+        emitterIds_.push_back(g_particleSystem->addEmitter(smoke));
+        break;
+    }
+    case PresetEffect::Fireworks: {
+        // 10种烟火: 不同颜色+位置+爆发模式+大小+方向锥
+        struct FwVariant {
+            float hue, lit, posX, posY, dx, dy;
+            float sphereSize;  // 发射球体大小(影响扩散范围)
+            float emitRate;    // 发射速率(影响密度)
+            float size;        // 粒子大小
+            float coneAngle;   // 锥角(0=均匀球面, >0=定向)
+        };
+        FwVariant variants[] = {
+            {0.0f,   0.75f, -0.25f, 0.2f,  0.0f,  1.0f, 50,  90, 30, 0},    // 红 大球爆炸
+            {30.0f,  0.80f,  0.25f, 0.25f, 0.3f,  0.9f, 35,  60, 25, 15},   // 橙 小球右倾
+            {55.0f,  0.85f,  0.0f,  0.35f, 0.0f,  1.0f, 70,  120,35, 0},   // 黄 大型爆炸密集
+            {120.0f, 0.75f, -0.15f,-0.05f,-0.2f,  0.7f, 45,  70, 28, 20},  // 绿 扇形左倾
+            {200.0f, 0.80f,  0.2f,  0.0f,  0.4f,  0.8f, 55,  80, 32, 10},  // 青大球
+            {240.0f, 0.80f, -0.3f,  0.15f,-0.3f,  0.9f, 40,  100,22, 25},  // 蓝 细密左倾
+            {280.0f, 0.75f,  0.1f,  0.3f,  0.1f,  1.0f, 60,  50, 40, 0},   // 紫大粒子
+            {340.0f, 0.85f, -0.05f, 0.1f,  0.0f,  0.6f, 80,  150,18, 0},   // 粉 超密集小粒子
+            {160.0f, 0.80f,  0.3f,  0.2f,  0.2f,  1.0f, 30,  40, 35, 30},  // 翠绿窄锥
+            {45.0f,  0.90f, -0.2f,  0.3f, -0.15f, 0.85f,65, 110, 26, 5},   // 金 大型金球
+        };
+        int nFw = sizeof(variants) / sizeof(variants[0]);
+        for (int vi = 0; vi < nFw; vi++) {
+            auto& v = variants[vi];
+            EmitterConfig e; e.type = ParticleType::Firework;
+            e.shape = v.coneAngle > 1 ? EmitterShape::Cone : EmitterShape::Sphere;
+            e.posX = offX + v.posX * sw;
+            e.posY = offY + v.posY * sh;
+            e.posZ = 0;
+            e.sizeX = e.sizeY = e.sizeZ = v.sphereSize;
+            e.emitRate = v.emitRate;
+            e.maxParticles = std::max(particleCount_ / nFw, 1);
+            e.dirX = v.dx; e.dirY = v.dy; e.dirZ = 0;
+            e.coneAngle = v.coneAngle;
+            e.colorHue = v.hue; e.colorSaturation = 1.0f;
+            e.colorLightness = v.lit;
+            e.sizeOverride = v.size;
+            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        }
+        break;
+    }
+    case PresetEffect::Fireflies: {
+        EmitterConfig e; e.type = ParticleType::Firefly;
+        e.shape = EmitterShape::Box;
+        e.posX = offX; e.posY = offY; e.posZ = 0;
+        e.sizeX = sw; e.sizeY = sh; e.sizeZ = 300;
+        e.emitRate = particleCount_ / 5.0f; e.maxParticles = particleCount_;
+        e.colorHue = 55.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.75f;
+        e.sizeOverride = 28.0f;
+        emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        break;
+    }
+    case PresetEffect::SteamEffect: {
+        EmitterConfig e; e.type = ParticleType::Steam;
+        e.shape = EmitterShape::Cone;
+        e.posX = offX; e.posY = offY - sh * 0.3f; e.posZ = 0;
+        e.sizeX = 150; e.sizeY = 150; e.sizeZ = 150;
+        e.emitRate = 250; e.maxParticles = 3000; e.dirY = 1.0f; e.coneAngle = 25.0f;
+        e.colorHue = 0.0f; e.colorLightness = 0.9f;
+        e.sizeOverride = 120;
+        emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        break;
+    }
+    case PresetEffect::DandelionField: {
+        // 蒲公英8种形态: variant 0-2带柄(长/中/短柄), 3-9为不同绒毛形态
+        // 每种形态一个发射器, 使用固定textureIndex确保形态正确
+        struct DandVariant { int texIdx; const char* desc; };
+        DandVariant variants[] = {
+            {0, "球形中绒毛+长柄"},    {1, "半球长绒毛+中柄"},
+            {2, "盘形稀疏+短柄"},      {3, "扇形稀疏+种子"},
+            {4, "球形稀疏绒毛"},       {5, "团状杂乱绒毛"},
+            {6, "中心辐射密绒毛"},     {7, "扇形稀疏无种子"},
+        };
+        int nVariants = sizeof(variants) / sizeof(variants[0]);
+        // 限制发射器数: particleCount_=1时不应创建8个发射器各自发3/s
+        int nEmitters = std::min(nVariants, std::max(particleCount_, 1));
+        for (int vi = 0; vi < nEmitters; vi++) {
+            auto& v = variants[vi];
+            EmitterConfig e; e.type = ParticleType::Dandelion;
+            e.shape = EmitterShape::Box;
+            e.posX = offX; e.posY = offY; e.posZ = 0;
+            e.sizeX = sw; e.sizeY = sh; e.sizeZ = 200;
+            e.emitRate = std::max(particleCount_ / (float)(nEmitters * 3), 3.0f);
+            e.maxParticles = std::max(particleCount_ / nEmitters, 1);
+            e.colorHue = 60.0f; e.colorSaturation = 0.3f; e.colorLightness = 0.9f;
+            e.textureIndex = v.texIdx; // 固定形态
+            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+} // namespace particles
+
+// === 以下代码追加到文件末尾 (updateAndRender + renderUI + 全局函数) ===
+
+#include "particle_demo.h"
+
+namespace particles {
+
+void ParticleDemo::setPreset(PresetEffect preset) {
+    currentPreset_ = preset;
+    pendingKillAll_ = true;  // 先清除所有旧粒子，再重新发射
+    applyPreset();
+}
+
+void ParticleDemo::getScopeRect(float& left, float& top, float& right, float& bottom) const {
+    if (scope_ == Scope::FullScreen || !g_viewer.dimsLoaded) {
+        left = 0; top = 0; right = (float)screenW_; bottom = (float)screenH_;
+        return;
+    }
+    // ImageArea: 图片AABB
+    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+    float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+    float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+    float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
+    float bbHalfW = halfW * c + halfH * s;
+    float bbHalfH = halfW * s + halfH * c;
+    left   = cx - bbHalfW;
+    top    = cy - bbHalfH;
+    right  = cx + bbHalfW;
+    bottom = cy + bbHalfH;
+}
+
+void ParticleDemo::updateAndRender(float dt) {
+    // 延迟GPU操作: 在GL context内执行killAllParticles (即使active_=false也要执行)
+    if (pendingKillAll_) {
+        if (g_particleSystem) g_particleSystem->killAllParticles();
+        pendingKillAll_ = false;
+    }
+
+    // 在GL上下文中flush待上传的按需贴图 (ensureSlots标记的CPU端贴图)
+    if (g_particleTextures) g_particleTextures->flushPendingUploads();
+
+    if (!active_ || !g_particleSystem) return;
+
+    // 像素碰撞: 使用预上传的碰撞纹理 (不依赖FBO捕获)
+    // DX11模式下粒子FBO被清除为透明, 无背景内容可捕获
+    // 碰撞背景通过 setCollisionBackground() → uploadBackground() 直接上传
+    if (pixelCollision_ && g_collisionSystem) {
+        g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
+    }
+    g_particleSystem->setPixelCollisionEnabled(pixelCollision_);
+
+    // 窗口边界 (CPU端获取)
+#ifdef _WIN32
+    extern HWND g_hwnd;
+    if (g_hwnd) {
+        RECT rc;
+        if (GetWindowRect(g_hwnd, &rc)) {
+            g_particleSystem->setWindowBounds(
+                rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+        }
+    }
+#endif
+
+    Environment& env = g_particleSystem->getEnvironment();
+    // 风向: (3-clock)*30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
+    float windAngleDeg;
+    if (windDirection_ < 0.5f) {
+        windAngleDeg = (float)(rand() % 360);
+    } else {
+        windAngleDeg = (3.0f - windDirection_) * 30.0f;
+    }
+    float windRad = windAngleDeg * 3.14159265f / 180.0f;
+    env.windBaseX = cosf(windRad) * windStrength_;
+    env.windBaseY = sinf(windRad) * windStrength_;
+    env.windBaseZ = 0.0f;
+    env.windTurbulence = turbulence_;
+
+    // === 视图增量: ImageArea模式下粒子跟随图片拖动/缩放 ===
+    static float s_lastImgCx = 0, s_lastImgCy = 0;
+    if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
+        // 全屏坐标→粒子世界坐标缩放(与applyPreset中一致)
+        float sx = (float)screenW_ / (float)g_viewer.screenW;
+        float sy = (float)screenH_ / (float)g_viewer.screenH;
+        float imgCx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sx;
+        float imgCy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sy;
+        float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
+        float curWorldX = imgCx - wcx;
+        float curWorldY = wcy - imgCy;
+        // 增量 = 当前位置 - 上一帧位置 (世界坐标)
+        env.viewDeltaX = curWorldX - s_lastImgCx;
+        env.viewDeltaY = curWorldY - s_lastImgCy;
+        s_lastImgCx = curWorldX;
+        s_lastImgCy = curWorldY;
+    } else {
+        env.viewDeltaX = 0.0f;
+        env.viewDeltaY = 0.0f;
+        s_lastImgCx = 0;
+        s_lastImgCy = 0;
+    }
+
+    // === scope变化检测: scope切换时重新应用预设 ===
+    static Scope s_lastScope = Scope::FullScreen;
+    if (s_lastScope != scope_) {
+        s_lastScope = scope_;
+        if (currentPreset_ != PresetEffect::None)
+            applyPreset();
+    }
+
+    // === ImageArea模式: 图片缩放变化时重新应用预设 ===
+    // 发射器位置/大小基于图片区域, 缩放变化时需重新设置
+    static float s_lastImgScale = -1.0f;
+    static float s_lastImgW = 0, s_lastImgH = 0;
+    if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
+        float curScale = g_viewer.scale;
+        float curW = g_viewer.baseW, curH = g_viewer.baseH;
+        if (s_lastImgScale < 0) { s_lastImgScale = curScale; s_lastImgW = curW; s_lastImgH = curH; }
+        // 缩放变化>5%或图片尺寸变化时重新应用
+        if (fabsf(curScale - s_lastImgScale) / std::max(s_lastImgScale, 0.001f) > 0.05f ||
+            curW != s_lastImgW || curH != s_lastImgH) {
+            s_lastImgScale = curScale;
+            s_lastImgW = curW; s_lastImgH = curH;
+            if (currentPreset_ != PresetEffect::None)
+                applyPreset();
+        }
+    }
+
+    // 显示范围：ImageArea模式下限制发射器位置和边界到图片区域
+    float scopeL, scopeT, scopeR, scopeB;
+    getScopeRect(scopeL, scopeT, scopeR, scopeB);
+    if (scope_ == Scope::ImageArea) {
+        // getScopeRect返回全屏坐标, 需缩放到粒子世界坐标系
+        float sx = (float)screenW_ / (float)g_viewer.screenW;
+        float sy = (float)screenH_ / (float)g_viewer.screenH;
+        float sL = scopeL * sx, sR = scopeR * sx;
+        float sT = scopeT * sy, sB = scopeB * sy;
+        float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
+        float imgBoundMinX = sL - wcx;
+        float imgBoundMaxX = sR - wcx;
+        float imgBoundMinY = wcy - sB;
+        float imgBoundMaxY = wcy - sT;
+        env.boundMinX = imgBoundMinX - 200;
+        env.boundMaxX = imgBoundMaxX + 200;
+        env.boundMinY = imgBoundMinY - 200;
+        env.boundMaxY = imgBoundMaxY + 200;
+        env.boundMinZ = -800.0f;
+        env.boundMaxZ = 800.0f;
+        env.groundY = imgBoundMinY;
+    } else {
+        env.boundMinX = -screenW_ * 0.5f - 100;
+        env.boundMaxX = screenW_ * 0.5f + 100;
+        env.boundMinY = -screenH_ * 0.5f - 100;
+        env.boundMaxY = screenH_ * 0.5f + 100;
+        env.boundMinZ = -800.0f;
+        env.boundMaxZ = 800.0f;
+        env.groundY = -screenH_ * 0.5f;
+    }
+
+    g_particleSystem->update(dt);
+
+    // ImageArea模式: 用GL scissor裁剪渲染区域到图片范围
+    if (scope_ == Scope::ImageArea) {
+        // scissor在FBO上操作, 必须用FBO坐标(=screenW_×screenH_)
+        // getScopeRect返回全屏坐标(g_viewer.screenW×screenH), 需缩放
+        float sx = (float)screenW_ / (float)g_viewer.screenW;
+        float sy = (float)screenH_ / (float)g_viewer.screenH;
+        int scX = (int)(scopeL * sx);
+        int scW = (int)((scopeR - scopeL) * sx);
+        // Y翻转: 全屏坐标top-down → FBO坐标bottom-up
+        int scY = (int)((float)screenH_ - scopeB * sy);
+        int scH = (int)((scopeB - scopeT) * sy);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(scX, scY, scW, scH);
+    }
+
+    if (g_particleTextures)
+        g_particleSystem->render(g_particleTextures->getTextureHandle());
+
+    if (scope_ == Scope::ImageArea) {
+        glDisable(GL_SCISSOR_TEST);
+    }
+}
+
+void ParticleDemo::renderUI() {
+    if (!showUI_) { panelRectValid_ = false; return; }
+
+    // ── 面板: 固定宽度，高度自适应 ──
+    // 首次打开: 定位到图片右边，底部与图片底部对齐
+    // 注意: 使用g_viewer.screenW/H(真实屏幕分辨率), 不用screenW_/H_(可能被renderToPixels改为半分辨率)
+    static bool s_firstOpen = true;
+    if (s_firstOpen) {
+        float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
+        float imgR = realSW * 0.5f + 50;
+        float panelY = 50;
+        float panelH = 600; // 预估面板高度
+        if (g_viewer.dimsLoaded) {
+            float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+            float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+            float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+            float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+            imgR = cx + halfW + 20;
+            float imgBottom = cy + halfH;
+            panelY = imgBottom - panelH; // 底部对齐
+            if (panelY < 50) panelY = 50; // 不超出屏幕顶部
+            if (imgR + 340 > realSW) imgR = realSW - 360; // 防溢出
+        }
+        ImGui::SetNextWindowPos(ImVec2(imgR, panelY), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(340, panelH), ImGuiCond_FirstUseEver);
+        s_firstOpen = false;
+    }
+    ImGui::SetNextWindowSizeConstraints(ImVec2(300, 100), ImVec2(500, 2000));
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
+
+    if (!ImGui::Begin(u8"粒子效果###ParticleUI", &showUI_, flags)) {
+        panelRectValid_ = false;
+        ImGui::End(); return;
+    }
+
+    ImVec2 winPos = ImGui::GetWindowPos();
+
+    float contentW = ImGui::GetWindowContentRegionMax().x -
+                     ImGui::GetWindowContentRegionMin().x;
+    ImGui::PushItemWidth(contentW * 0.5f);
+
+    // === 状态控制 ===
+    ImGui::Checkbox(u8"激活##active", &active_);
+    ImGui::SameLine();
+    if (ImGui::Button(u8"全部清除##clear")) {
+        clearEmitters();
+        pendingKillAll_ = true;  // 延迟到GL context内执行
+        currentPreset_ = PresetEffect::None;
+        active_ = false;
+    }
+
+    // 显示范围
+    {
+        int scopeIdx = (scope_ == Scope::FullScreen) ? 0 : 1;
+        ImGui::RadioButton(u8"全屏##fs", &scopeIdx, 0); ImGui::SameLine();
+        ImGui::RadioButton(u8"图片区域##ia", &scopeIdx, 1);
+        scope_ = (scopeIdx == 0) ? Scope::FullScreen : Scope::ImageArea;
+    }
+
+    ImGui::Separator();
+
+    // === 预设效果 ===
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"预设效果");
+    struct { const char* name; PresetEffect p; } presets[] = {
+        {u8"秋日落叶", PresetEffect::AutumnLeaves},
+        {u8"樱花飞舞", PresetEffect::CherryBlossom},
+        {u8"雪景", PresetEffect::Snowfall},
+        {u8"暴雨", PresetEffect::Rainstorm},
+        {u8"篝火", PresetEffect::Campfire},
+        {u8"烟花", PresetEffect::Fireworks},
+        {u8"萤火虫", PresetEffect::Fireflies},
+        {u8"蒸汽", PresetEffect::SteamEffect},
+        {u8"蒲公英", PresetEffect::DandelionField},
+    };
+    for (int i = 0; i < 9; i++) {
+        char btnId[128];
+        snprintf(btnId, sizeof(btnId), "%s###preset%d", presets[i].name, i);
+        if (ImGui::Button(btnId, ImVec2(-1, 0))) {
+            setPreset(presets[i].p); active_ = true;
+        }
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"单粒子类型测试");
+    const char* typeNames[] = {
+        u8"落叶",u8"花瓣",u8"蒲公英",u8"纸片",u8"火星",u8"萤火虫",
+        u8"雪花",u8"雨",u8"冰雹",u8"闪电",u8"火焰",u8"蒸汽",u8"烟雾",u8"烟花"
+    };
+    for (int i = 0; i < 14; i++) {
+        if (i > 0 && i % 4 != 0) ImGui::SameLine();
+        bool sel = (selectedType_ == i);
+        if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.3f,0.6f,1.0f,1.0f));
+        char btnId[128];
+        snprintf(btnId, sizeof(btnId), "%s###type%d", typeNames[i], i);
+        if (ImGui::Button(btnId, ImVec2(contentW*0.22f, 0))) {
+            selectedType_ = i;
+            clearEmitters();
+            pendingKillAll_ = true;
+            EmitterConfig e;
+            e.type = (ParticleType)i;
+            e.shape = EmitterShape::Box;
+            e.posX = 0; e.posY = screenH_*0.4f; e.posZ = 0;
+            e.sizeX = screenW_*0.5f; e.sizeY = 80; e.sizeZ = 200;
+            e.emitRate = paramEmitRate_;
+            e.dirY = (i >= 10 && i <= 12) ? 1.0f : -1.0f;
+            e.colorHue = paramHue_;
+            e.colorLightness = paramLightness_;
+            // 单粒子测试: 只发射一种贴图变体(非随机)
+            // paramTexIdx_=0时textureIndex=-1(随机), >=1时为指定变体
+            // 单粒子测试默认强制指定变体0(第一个), 除非自定义面板选了其他
+            if (useCustomParams_ && paramTexIdx_ > 0) {
+                e.textureIndex = paramTexIdx_ - 1; // 指定变体
+            } else {
+                e.textureIndex = 0; // 默认变体0(如: 柳叶/玫瑰/第一种蒲公英)
+            }
+            if (useCustomParams_) {
+                e.gravityOverride = paramGravity_;
+                e.windFactorOverride = paramWindFactor_;
+                e.sizeOverride = paramSize_;
+                e.lifeOverride = paramLife_;
+            }
+            emitterIds_.push_back(g_particleSystem->addEmitter(e));
+            active_ = true;
+        }
+        if (sel) ImGui::PopStyleColor();
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"环境参数");
+    ImGui::SliderFloat(u8"风力##wind", &windStrength_, 0.0f, 5.0f, "%.1f");
+    {
+        // 风向: 0-12点钟方向 (0=随机, 3=右, 6=下, 9=左, 12=上)
+        int windClock = (int)windDirection_;
+        const char* dirNames[] = {u8"随机",u8"1",u8"2",u8"3→",u8"4",u8"5",u8"6↓",u8"7",u8"8",u8"9←",u8"10",u8"11",u8"12↑"};
+        ImGui::SliderInt(u8"风向(点)##dir", &windClock, 0, 12, dirNames[windClock > 12 ? 0 : windClock]);
+        windDirection_ = (float)windClock;
+    }
+    ImGui::SliderFloat(u8"湍流##turb", &turbulence_, 0.0f, 2.0f, "%.2f");
+    if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 1, 20000)) {
+        if (currentPreset_ != PresetEffect::None) applyPreset();
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"粒子参数");
+    ImGui::Checkbox(u8"自定义参数(关闭=类型默认)##custom", &useCustomParams_);
+    if (useCustomParams_) {
+        // 贴图选择 — 按selectedType_显示对应类型变体名称
+        {
+            // 根据粒子类型获取变体名称数组
+            const char* variantNames[12];
+            int variantCount = 0;
+            const char* baseLabel = u8"默认";
+            switch ((ParticleType)selectedType_) {
+                case ParticleType::Leaf: { // 0-10: 11种叶子
+                    for (int i = 0; i < 11; i++) variantNames[i] = g_leafNames[i].cn;
+                    variantCount = 11; baseLabel = u8"随机";
+                    break;
+                }
+                case ParticleType::Petal: { // 0-11: 12种花瓣
+                    for (int i = 0; i < 12; i++) variantNames[i] = g_petalNames[i].cn;
+                    variantCount = 12; baseLabel = u8"随机";
+                    break;
+                }
+                default: {
+                    const char* defaultNames[] = {
+                        u8"变体1",u8"变体2",u8"变体3",u8"变体4",u8"变体5",
+                        u8"变体6",u8"变体7",u8"变体8",u8"变体9",u8"变体10"
+                    };
+                    for (int i = 0; i < 10; i++) variantNames[i] = defaultNames[i];
+                    variantCount = 10; baseLabel = u8"随机";
+                    break;
+                }
+            }
+            int maxIdx = variantCount; // 0=随机, 1..variantCount=指定变体
+            if (paramTexIdx_ < 0) paramTexIdx_ = 0;
+            if (paramTexIdx_ > maxIdx) paramTexIdx_ = maxIdx;
+            const char* curName = (paramTexIdx_ == 0) ? baseLabel : variantNames[paramTexIdx_ - 1];
+            ImGui::SliderInt(u8"程序化模型##tex", &paramTexIdx_, 0, maxIdx, curName);
+            // 将UI索引映射到emitter的textureIndex
+            // paramTexIdx_=0 → textureIndex=-1(随机), paramTexIdx_=N → textureIndex=N-1
+            int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
+            for (int id : emitterIds_) {
+                if (g_particleSystem)
+                    g_particleSystem->getEmitter(id).textureIndex = actualTexIdx;
+            }
+        }
+        // 模型/形状选择
+        {
+            const char* shapeNames[] = {u8"方块(Box)",u8"球体(Sphere)",u8"圆盘(Disk)",u8"锥体(Cone)"};
+            int shapeIdx = paramMeshIdx_;
+            ImGui::SliderInt(u8"发射形状##shape", &shapeIdx, 0, 3, shapeNames[shapeIdx > 3 ? 0 : shapeIdx]);
+            paramMeshIdx_ = shapeIdx;
+        }
+        ImGui::SliderFloat(u8"重力##grav", &paramGravity_, -5.0f, 25.0f, "%.1f");
+        ImGui::SliderFloat(u8"风感度##windf", &paramWindFactor_, 0.0f, 5.0f, "%.1f");
+        ImGui::SliderFloat(u8"大小##size", &paramSize_, 2.0f, 50.0f, "%.1f");
+        ImGui::SliderFloat(u8"寿命(秒)##life", &paramLife_, 0.3f, 30.0f, "%.1f");
+        ImGui::SliderFloat(u8"发射率(/秒)##emit", &paramEmitRate_, 1.0f, 500.0f, "%.0f");
+        // 颜色: HSL完整3项
+        ImGui::Separator();
+        ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1), u8"颜色 (HSL)");
+        ImGui::SliderFloat(u8"色相(H)##hue", &paramHue_, 0.0f, 360.0f, "%.0f");
+        ImGui::SliderFloat(u8"饱和度(S)##sat", &paramSaturation_, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat(u8"亮度(L)##light", &paramLightness_, 0.0f, 1.0f, "%.2f");
+
+        if (!emitterIds_.empty() && g_particleSystem) {
+            for (int id : emitterIds_) {
+                EmitterConfig& em = g_particleSystem->getEmitter(id);
+                em.gravityOverride = paramGravity_;
+                em.windFactorOverride = paramWindFactor_;
+                em.sizeOverride = paramSize_;
+                em.lifeOverride = paramLife_;
+                em.emitRate = paramEmitRate_;
+                em.colorHue = paramHue_;
+                em.colorSaturation = paramSaturation_;
+                em.colorLightness = paramLightness_;
+                // textureIndex已在上方贴图选择UI中设置
+                // 更新发射形状
+                if (paramMeshIdx_ == 0) em.shape = EmitterShape::Box;
+                else if (paramMeshIdx_ == 1) em.shape = EmitterShape::Sphere;
+                else if (paramMeshIdx_ == 2) em.shape = EmitterShape::Disk;
+                else if (paramMeshIdx_ == 3) em.shape = EmitterShape::Cone;
+            }
+        }
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"碰撞");
+    ImGui::Checkbox(u8"像素碰撞(反弹图像边界)##pcoll", &pixelCollision_);
+
+    ImGui::Separator();
+    if (g_particleSystem) {
+        const SystemStats& stats = g_particleSystem->getStats();
+        ImGui::Text(u8"活跃粒子: %d / %d", stats.activeParticles, stats.maxParticles);
+        ImGui::Text(u8"发射累积: %d", stats.emitAccumulator);
+    }
+
+    ImGui::PopItemWidth();
+
+    // 在End()之前获取面板实际渲染矩形（供 updateWindowHitRegion 使用）
+    ImVec2 finalPos = ImGui::GetWindowPos();
+    ImVec2 finalSize = ImGui::GetWindowSize();
+    panelLeft_ = finalPos.x;
+    panelTop_ = finalPos.y;
+    panelRight_ = finalPos.x + finalSize.x;
+    panelBottom_ = finalPos.y + finalSize.y;
+    panelRectValid_ = true;
+
+    ImGui::End();
+}
+
+bool initParticleDemo(int screenW, int screenH) {
+    if (g_particleDemo) return true;
+    g_particleDemo = new ParticleDemo();
+    if (!g_particleDemo->init(screenW, screenH)) {
+        delete g_particleDemo; g_particleDemo = nullptr;
+        return false;
+    }
+    return true;
+}
+
+void shutdownParticleDemo() {
+    if (g_particleDemo) {
+        g_particleDemo->shutdown();
+        delete g_particleDemo; g_particleDemo = nullptr;
+    }
+}
+
+void ParticleDemo::setCollisionBackground(const uint8_t* data, int w, int h, bool bgra) {
+    if (!data || w <= 0 || h <= 0) return;
+    // 直接存储原始数据(不做CPU端BGRA→RGBA转换)
+    // GPU上传时使用GL_BGRA直接上传, 驱动层零成本处理格式转换
+    size_t sz = (size_t)w * h * 4;
+    pendingCollisionBg_.resize(sz);
+    memcpy(pendingCollisionBg_.data(), data, sz);
+    pendingCollisionBgW_ = w;
+    pendingCollisionBgH_ = h;
+    pendingCollisionBgIsBGRA_ = bgra;
+    hasPendingCollisionBg_ = true;
+}
+
+bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, float dt) {
+    if (!g_particleSystem || !pixelBuffer) return false;
+
+    // 即使active_=false, 如有pendingKillAll仍需执行(GPU清零)
+    if (!active_ && !pendingKillAll_) return false;
+
+    // 无粒子时跳过渲染+PBO回读(帧率优化: 0粒子时不应有8MB GPU→CPU传输)
+    // pendingKillAll_需要在GL context内执行, 所以不能直接return
+    if (pendingKillAll_) {
+        // 执行killAll然后检查是否有粒子
+        if (g_particleSystem) g_particleSystem->killAllParticles();
+        pendingKillAll_ = false;
+    }
+    if (!active_ || !g_particleSystem) return false;
+
+    // 注意: 不能在此处检查 stats.activeParticles/emitAccumulator 来决定是否跳过渲染!
+    // 因为 emitAccumulator 只在 update()→uploadEmitterData() 中更新,
+    // 而 update() 在后面的 updateAndRender() 中调用。
+    // 首帧 active=0,emit=0 → 如果提前return → update() 永远不执行 → emit永远=0 → 死锁!
+    // 解决: 让 update() 先执行, 在渲染后检查是否有粒子输出。
+
+#ifdef FCC_USE_DX11
+    // DX11模式: 使用独立GL上下文的FBO
+    #ifndef GL_FRAMEBUFFER
+    #define GL_FRAMEBUFFER          0x8D40
+    #endif
+    #ifndef GL_COLOR_ATTACHMENT0
+    #define GL_COLOR_ATTACHMENT0    0x8CE0
+    #endif
+    #ifndef GL_FRAMEBUFFER_COMPLETE
+    #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+    #endif
+    typedef void (*GLGenFramebuffersProc)(int, unsigned int*);
+    typedef void (*GLDeleteFramebuffersProc)(int, const unsigned int*);
+    typedef void (*GLBindFramebufferProc)(unsigned int, unsigned int);
+    typedef void (*GLFramebufferTexture2DProc)(unsigned int, unsigned int, unsigned int, unsigned int, int);
+    static GLGenFramebuffersProc pGenFBO = (GLGenFramebuffersProc)glfwGetProcAddress("glGenFramebuffers");
+    static GLDeleteFramebuffersProc pDelFBO = (GLDeleteFramebuffersProc)glfwGetProcAddress("glDeleteFramebuffers");
+    static GLBindFramebufferProc pBindFBO = (GLBindFramebufferProc)glfwGetProcAddress("glBindFramebuffer");
+    static GLFramebufferTexture2DProc pFBOTexture = (GLFramebufferTexture2DProc)glfwGetProcAddress("glFramebufferTexture2D");
+    if (!pGenFBO || !pBindFBO || !pFBOTexture) return false;
+
+    static unsigned int s_fbo = 0, s_fboTex = 0;
+    static int s_fboW = 0, s_fboH = 0;
+
+    // 尺寸变化时重建FBO
+    if (s_fboW != w || s_fboH != h) {
+        if (s_fboTex) { glDeleteTextures(1, &s_fboTex); s_fboTex = 0; }
+        if (s_fbo && pDelFBO) { pDelFBO(1, &s_fbo); s_fbo = 0; }
+    }
+    if (!s_fbo) {
+        pGenFBO(1, &s_fbo);
+        glGenTextures(1, &s_fboTex);
+        glBindTexture(GL_TEXTURE_2D, s_fboTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr); // GL_RGBA8
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        pBindFBO(GL_FRAMEBUFFER, s_fbo);
+        pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_fboTex, 0);
+        pBindFBO(GL_FRAMEBUFFER, 0);
+        s_fboW = w; s_fboH = h;
+    }
+
+    pBindFBO(GL_FRAMEBUFFER, s_fbo);
+    glViewport(0, 0, w, h);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    // 关键: 确保粒子系统的屏幕尺寸与FBO匹配!
+    // render()中的VS使用uScreenSize计算NDC坐标:
+    //   ndc = (pos.xy + offset) / (uScreenSize * 0.5)
+    // 如果screenW_/screenH_与FBO不一致, 粒子NDC坐标会出错 → 渲染到屏幕外
+    bool screenSizeChanged = (screenW_ != w || screenH_ != h);
+    g_particleSystem->setScreenSize(w, h);
+    screenW_ = w;
+    screenH_ = h;
+
+    // screenSize变化时(如init时3840→renderToPixels时1920), 发射器位置需重新计算
+    // 否则发射器在世界坐标y=1080(3840坐标系) → FBO只有1080高 → 渲染到屏幕外
+    if (screenSizeChanged && currentPreset_ != PresetEffect::None) {
+        applyPreset();
+    }
+
+    // 延迟上传碰撞背景数据 (在GL上下文中执行)
+    if (hasPendingCollisionBg_ && g_collisionSystem) {
+        g_collisionSystem->uploadBackground(pendingCollisionBg_.data(),
+                                             pendingCollisionBgW_,
+                                             pendingCollisionBgH_,
+                                             pendingCollisionBgIsBGRA_);
+        hasPendingCollisionBg_ = false;
+    }
+
+    setCollisionFBO(s_fbo, w, h);
+    updateAndRender(dt);
+
+    // 渲染后优化: 如果此时确实没有活跃粒子且没有发射累积, 跳过PBO回读
+    // 注意: 这在 updateAndRender() 之后, emitAccumulator 已被正确更新
+    {
+        const auto& stats = g_particleSystem->getStats();
+        if (stats.activeParticles <= 0 && stats.emitAccumulator <= 0) {
+            pBindFBO(GL_FRAMEBUFFER, 0);
+            return false; // 无粒子: 跳过8MB GPU→CPU传输
+        }
+    }
+
+    // ========================================================================
+    // PBO 双缓冲异步回读
+    // 同步glReadPixels强制GPU完成所有工作才能返回数据(~7ms stall)
+    // PBO方案: 异步发起glReadPixels到PBO, 下一帧再映射读取(已GPU完成)
+    // 代价: 1帧延迟(~7ms@130fps), 粒子叠加层可接受
+    // ========================================================================
+    #ifndef GL_PIXEL_PACK_BUFFER
+    #define GL_PIXEL_PACK_BUFFER 0x88EB
+    #endif
+    #ifndef GL_STREAM_READ
+    #define GL_STREAM_READ       0x88E5
+    #endif
+    #ifndef GL_READ_ONLY_ARB
+    #define GL_READ_ONLY_ARB     0x88BA
+    #endif
+
+    // glMapBufferRange需要正确的64位签名: offset=GLintptr, length=GLsizeiptr (64-bit on x64)
+    typedef void* (*PFN_MAPBUFFER_PBO)(unsigned int, unsigned int);
+    typedef bool  (*PFN_UNMAPBUFFER_PBO)(unsigned int);
+    typedef void* (*PFN_MAPBUFFERRANGE_PBO)(unsigned int, long long, long long, unsigned int);
+    static PFN_MAPBUFFER_PBO   pMapBuf = (PFN_MAPBUFFER_PBO)glfwGetProcAddress("glMapBuffer");
+    static PFN_UNMAPBUFFER_PBO pUnmapBuf = (PFN_UNMAPBUFFER_PBO)glfwGetProcAddress("glUnmapBuffer");
+    static PFN_MAPBUFFERRANGE_PBO pMapRange = (PFN_MAPBUFFERRANGE_PBO)glfwGetProcAddress("glMapBufferRange");
+    #ifndef GL_MAP_READ_BIT
+    #define GL_MAP_READ_BIT              0x0001
+    #define GL_MAP_UNSYNCHRONIZED_BIT    0x0020
+    #endif
+
+    pBindFBO(GL_FRAMEBUFFER, s_fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+
+    size_t frameSize = (size_t)w * h * 4;
+
+    if (pMapRange && pUnmapBuf) {
+        // PBO双缓冲 + glMapBufferRange
+        // 使用GL_MAP_READ_BIT (不带UNSYNCHRONIZED): 驱动会等待GPU完成对该PBO的写入
+        // PBO双缓冲保证读的是上一帧的数据(已有1帧时间), stall概率低
+        static unsigned int s_pbo[2] = {0, 0};
+        static int s_pboIdx = 0;
+        static int s_pboReady = 0;     // 已发起readback的帧数
+        static long long s_pboSize = 0;   // PBO当前分配大小
+
+        // 尺寸变化时重建PBO
+        if (s_pboSize != (long long)frameSize) {
+            for (int i = 0; i < 2; i++) {
+                if (s_pbo[i]) { glDeleteBuffers(1, &s_pbo[i]); s_pbo[i] = 0; }
+                glGenBuffers(1, &s_pbo[i]);
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[i]);
+                glBufferData(GL_PIXEL_PACK_BUFFER, frameSize, nullptr, GL_STREAM_READ);
+            }
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            s_pboSize = (long long)frameSize;
+            s_pboReady = 0;
+        }
+
+        // 1. 异步发起: GPU完成渲染后将FBO像素复制到PBO[current]
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[s_pboIdx]);
+        glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr); // GL_RGBA, nullptr=写入PBO
+
+        if (s_pboReady > 0) {
+            // 2. 读取上一帧的PBO (GPU已有1+帧时间完成写入)
+            int prev = 1 - s_pboIdx;
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[prev]);
+            void* ptr = pMapRange(GL_PIXEL_PACK_BUFFER, 0, (long long)frameSize,
+                                  GL_MAP_READ_BIT);
+            if (ptr) {
+                memcpy(pixelBuffer, ptr, frameSize);
+                pUnmapBuf(GL_PIXEL_PACK_BUFFER);
+            } else {
+                memset(pixelBuffer, 0, frameSize);
+            }
+        } else {
+            // 首帧: 无历史数据, 输出透明帧
+            memset(pixelBuffer, 0, frameSize);
+        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        s_pboIdx = 1 - s_pboIdx;
+        s_pboReady++;
+    } else if (pMapBuf && pUnmapBuf) {
+        // 回退: PBO双缓冲 + glMapBuffer (同步但正确)
+        static unsigned int s_pbo[2] = {0, 0};
+        static int s_pboIdx = 0;
+        static int s_pboReady = 0;
+        static size_t s_pboSize = 0;
+        if (s_pboSize != frameSize) {
+            for (int i = 0; i < 2; i++) {
+                if (s_pbo[i]) { glDeleteBuffers(1, &s_pbo[i]); s_pbo[i] = 0; }
+                glGenBuffers(1, &s_pbo[i]);
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[i]);
+                glBufferData(GL_PIXEL_PACK_BUFFER, frameSize, nullptr, GL_STREAM_READ);
+            }
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            s_pboSize = frameSize;
+            s_pboReady = 0;
+        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[s_pboIdx]);
+        glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr);
+        if (s_pboReady > 0) {
+            int prev = 1 - s_pboIdx;
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[prev]);
+            void* ptr = pMapBuf(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY_ARB);
+            if (ptr) {
+                memcpy(pixelBuffer, ptr, frameSize);
+                pUnmapBuf(GL_PIXEL_PACK_BUFFER);
+            }
+        } else {
+            memset(pixelBuffer, 0, frameSize);
+        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        s_pboIdx = 1 - s_pboIdx;
+        s_pboReady++;
+    } else {
+        // 最终回退: 同步glReadPixels
+        glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
+    }
+
+    pBindFBO(GL_FRAMEBUFFER, 0);
+
+    // 轻量诊断: 每120帧采样几个像素检查渲染输出
+    static int s_diagFrame = 0;
+    s_diagFrame++;
+    if (s_diagFrame % 120 == 0) {
+        const SystemStats& stats = g_particleSystem->getStats();
+        int nonZero = 0, maxR = 0, maxG = 0, maxB = 0, maxA = 0;
+        int sampled = 0;
+        for (int y = 0; y < h; y += 16) {
+            for (int x = 0; x < w; x += 16) {
+                int i = (y * w + x) * 4;
+                sampled++;
+                if (pixelBuffer[i+3] > 0 || pixelBuffer[i] > 0 ||
+                    pixelBuffer[i+1] > 0 || pixelBuffer[i+2] > 0) {
+                    nonZero++;
+                    if (pixelBuffer[i] > maxR) maxR = pixelBuffer[i];
+                    if (pixelBuffer[i+1] > maxG) maxG = pixelBuffer[i+1];
+                    if (pixelBuffer[i+2] > maxB) maxB = pixelBuffer[i+2];
+                    if (pixelBuffer[i+3] > maxA) maxA = pixelBuffer[i+3];
+                }
+            }
+        }
+        dbgPrint("[particle_diag] frame=%d active=%d/%d emit=%d dt=%.4f nonZero=%d/%d maxRGBA=(%d,%d,%d,%d)\n",
+                 s_diagFrame, stats.activeParticles, stats.maxParticles,
+                 stats.emitAccumulator, dt, nonZero, sampled, maxR, maxG, maxB, maxA);
+    }
+
+    return true;
+#else
+    // OpenGL模式: 使用标准FBO
+    if (!ensureFBO(w, h)) return false;
+    myGlBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    glViewport(0, 0, g_fboW, g_fboH);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    setCollisionFBO((uint32_t)(uintptr_t)g_fbo, g_fboW, g_fboH);
+    updateAndRender(dt);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, g_fboW, g_fboH, 0x80E1, GL_UNSIGNED_BYTE, pixelBuffer);
+    myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return true;
+#endif
+}
+
+} // namespace particles

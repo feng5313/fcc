@@ -9,6 +9,8 @@
 #include "log.h"
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 DX11Ctx g_dx11;
 
@@ -125,7 +127,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
     scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     scd.SampleDesc.Count = 1;
     scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    scd.BufferCount = 2;
+    scd.BufferCount = 4;  // FLIP_DISCARD: 有效帧延迟 = BufferCount-1 = 3
     scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;  // Win10+: 更好的VSync支持
     scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
 
@@ -133,13 +135,19 @@ bool dx11Init(HWND hwnd, int w, int h) {
         (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
     if (FAILED(hr)) { dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr); return false; }
 
-    // 设置最大帧延迟=1: 让Present(1)的VSync真正阻塞到下一帧
-    // 不设置时DWM可能缓冲多帧导致VSync不生效
+    // 设置最大帧延迟=3: BufferCount=4允许最多3帧在途
+    // FLIP_DISCARD交换链中，有效帧延迟 = min(SetMaximumFrameLatency, BufferCount-1)
+    // 之前BufferCount=2导致有效延迟=1 → Present每帧阻塞 → 10秒卡死
+    // 延迟=3意味着CPU可提前提交3帧，Present仅在3帧都在途时才阻塞
+    // 内存开销: 4K下4×33MB=132MB (可接受)
     IDXGIDevice1* dxgiDev1 = nullptr;
     if (SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dxgiDev1)) && dxgiDev1) {
-        dxgiDev1->SetMaximumFrameLatency(1);
+        dxgiDev1->SetMaximumFrameLatency(3);
+        // 验证设置是否生效
+        UINT actualLatency = 0;
+        dxgiDev1->GetMaximumFrameLatency(&actualLatency);
+        dbgPrint("[DX11] MaximumFrameLatency 设为3, 实际=%u (BufferCount=4)\n", actualLatency);
         dxgiDev1->Release();
-        dbgPrint("[DX11] MaximumFrameLatency=1\n");
     }
 
     // 4. DirectComposition
@@ -177,29 +185,36 @@ bool dx11Init(HWND hwnd, int w, int h) {
 
     // 6. 创建MSAA渲染目标 (4x MSAA消除三角形边缘锯齿)
     // FLIP_DISCARD交换链不支持MSAA backbuffer, 所以渲染到单独的MSAA纹理再resolve
+    // 注意: 4K分辨率下MSAA 4x的ResolveSubresource极慢(158ms/帧),
+    // 只在分辨率≤2560时启用MSAA
     {
-        UINT qualLevels = 0;
-        g_dx11.device->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &qualLevels);
-        if (qualLevels > 0) {
-            g_dx11.msaaCount = 4;
-            g_dx11.msaaQuality = 0;  // Standard quality
-            D3D11_TEXTURE2D_DESC mtd = {};
-            mtd.Width = w; mtd.Height = h;
-            mtd.MipLevels = 1; mtd.ArraySize = 1;
-            mtd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            mtd.SampleDesc.Count = g_dx11.msaaCount;
-            mtd.SampleDesc.Quality = g_dx11.msaaQuality;
-            mtd.Usage = D3D11_USAGE_DEFAULT;
-            mtd.BindFlags = D3D11_BIND_RENDER_TARGET;
-            if (SUCCEEDED(g_dx11.device->CreateTexture2D(&mtd, nullptr, &g_dx11.msaaTex))) {
-                g_dx11.device->CreateRenderTargetView(g_dx11.msaaTex, nullptr, &g_dx11.msaaRtv);
-                dbgPrint("[DX11] MSAA 4x 已启用\n");
+        bool msaaViable = (w <= 2560 && h <= 1600);
+        if (msaaViable) {
+            UINT qualLevels = 0;
+            g_dx11.device->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &qualLevels);
+            if (qualLevels > 0) {
+                g_dx11.msaaCount = 4;
+                g_dx11.msaaQuality = 0;  // Standard quality
+                D3D11_TEXTURE2D_DESC mtd = {};
+                mtd.Width = w; mtd.Height = h;
+                mtd.MipLevels = 1; mtd.ArraySize = 1;
+                mtd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                mtd.SampleDesc.Count = g_dx11.msaaCount;
+                mtd.SampleDesc.Quality = g_dx11.msaaQuality;
+                mtd.Usage = D3D11_USAGE_DEFAULT;
+                mtd.BindFlags = D3D11_BIND_RENDER_TARGET;
+                if (SUCCEEDED(g_dx11.device->CreateTexture2D(&mtd, nullptr, &g_dx11.msaaTex))) {
+                    g_dx11.device->CreateRenderTargetView(g_dx11.msaaTex, nullptr, &g_dx11.msaaRtv);
+                    dbgPrint("[DX11] MSAA 4x 已启用 (%dx%d)\n", w, h);
+                } else {
+                    g_dx11.msaaCount = 1;
+                    dbgPrint("[DX11] MSAA纹理创建失败, 禁用MSAA\n");
+                }
             } else {
-                g_dx11.msaaCount = 1;
-                dbgPrint("[DX11] MSAA纹理创建失败, 禁用MSAA\n");
+                dbgPrint("[DX11] MSAA 4x 不支持, 禁用\n");
             }
         } else {
-            dbgPrint("[DX11] MSAA 4x 不支持, 禁用\n");
+            dbgPrint("[DX11] 分辨率 %dx%d 过高, 禁用MSAA (4K MSAA4x ResolveSubresource 极慢)\n", w, h);
         }
     }
 
@@ -219,8 +234,9 @@ void dx11Resize(int w, int h) {
             g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &g_dx11.rtv);
             backBuf->Release();
         }
-        // 重建MSAA纹理
-        if (g_dx11.msaaCount > 1) {
+        // 重建MSAA纹理 (仅在分辨率允许MSAA时)
+        bool msaaViable = (w <= 2560 && h <= 1600);
+        if (g_dx11.msaaCount > 1 && msaaViable) {
             D3D11_TEXTURE2D_DESC mtd = {};
             mtd.Width = w; mtd.Height = h;
             mtd.MipLevels = 1; mtd.ArraySize = 1;
@@ -232,6 +248,10 @@ void dx11Resize(int w, int h) {
             if (SUCCEEDED(g_dx11.device->CreateTexture2D(&mtd, nullptr, &g_dx11.msaaTex))) {
                 g_dx11.device->CreateRenderTargetView(g_dx11.msaaTex, nullptr, &g_dx11.msaaRtv);
             }
+        } else if (!msaaViable) {
+            // 分辨率过高时禁用MSAA
+            g_dx11.msaaCount = 1;
+            dbgPrint("[DX11] resize到 %dx%d, 禁用MSAA\n", w, h);
         }
         g_dx11.width = w; g_dx11.height = h;
     }
@@ -271,10 +291,12 @@ void dx11Clear(float r, float g, float b, float a) {
     g_dx11.context->ClearRenderTargetView(rtv, color);
 }
 
-void dx11Present() {
-    // MSAA resolve: 将MSAA渲染目标降采样到backbuffer
+void dx11Present(int syncInterval) {
+    // MSAA resolve已在dx11Readback中完成(如有)
+    // 仅当readback未执行时(正常渲染模式)需要在此resolve
     if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
-        // 先解绑MSAA RTV (resolve要求源纹理不被绑定为RTV)
+        // 检查MSAA RTV是否已解绑(readback会先解绑)
+        // 安全起见仍然执行resolve, 重复resolve不影响正确性
         ID3D11RenderTargetView* nullRtv = nullptr;
         g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
@@ -285,8 +307,10 @@ void dx11Present() {
             backBuf->Release();
         }
     }
-    // DComp模式下Present(SyncInterval)不阻塞, VSync由dx11WaitForVBlank()处理
-    g_dx11.swapChain->Present(0, 0);
+    // FLIP_DISCARD + DComp: Present(syncInterval)的效果
+    //   syncInterval=0: 立即提交帧到DWM, CPU不阻塞 → 无限制帧率
+    //   syncInterval=1: 帧排队到下一个VBlank, 超过MaximumFrameLatency帧时CPU阻塞 → 锁定到刷新率
+    g_dx11.swapChain->Present(syncInterval, 0);
 }
 
 void dx11WaitForVBlank() {
@@ -311,13 +335,19 @@ void dx11WaitForVBlank() {
     }
 }
 
-void dx11Readback(uint8_t* buffer, int w, int h) {
-    if (!buffer || !g_dx11.swapChain) return;
+// 共用: 从staging纹理读取像素到buffer
+static void readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w, int h) {
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+        int rowBytes = w * 4;
+        for (int y = 0; y < h; y++)
+            memcpy(buffer + y * rowBytes, (uint8_t*)mapped.pData + y * mapped.RowPitch, rowBytes);
+        g_dx11.context->Unmap(staging, 0);
+    }
+}
 
-    ID3D11Texture2D* backBuf = nullptr;
-    g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
-    if (!backBuf) return;
-
+// 共用: 创建staging纹理
+static ID3D11Texture2D* createStaging(int w, int h) {
     D3D11_TEXTURE2D_DESC sd = {};
     sd.Width = w; sd.Height = h;
     sd.MipLevels = 1; sd.ArraySize = 1;
@@ -325,25 +355,175 @@ void dx11Readback(uint8_t* buffer, int w, int h) {
     sd.SampleDesc.Count = 1;
     sd.Usage = D3D11_USAGE_STAGING;
     sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-
     ID3D11Texture2D* staging = nullptr;
-    if (SUCCEEDED(g_dx11.device->CreateTexture2D(&sd, nullptr, &staging))) {
+    g_dx11.device->CreateTexture2D(&sd, nullptr, &staging);
+    return staging;
+}
+
+void dx11Readback(uint8_t* buffer, int w, int h) {
+    if (!buffer || !g_dx11.swapChain) return;
+
+    // 先解绑MSAA RTV (resolve要求源纹理不被绑定为RTV)
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+    // MSAA resolve: 将当前帧的MSAA渲染目标降采样到backbuffer
+    ID3D11Texture2D* backBuf = nullptr;
+    g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+    if (!backBuf) return;
+
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+        g_dx11.context->ResolveSubresource(backBuf, 0, g_dx11.msaaTex, 0,
+                                           DXGI_FORMAT_B8G8R8A8_UNORM);
+    }
+
+    ID3D11Texture2D* staging = createStaging(w, h);
+    if (staging) {
         g_dx11.context->CopyResource(staging, backBuf);
-        D3D11_MAPPED_SUBRESOURCE mapped = {};
-        if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
-            int rowBytes = w * 4;
-            for (int y = 0; y < h; y++)
-                memcpy(buffer + y * rowBytes, (uint8_t*)mapped.pData + y * mapped.RowPitch, rowBytes);
-            g_dx11.context->Unmap(staging, 0);
-        }
+        readbackFromStaging(staging, buffer, w, h);
         staging->Release();
     }
     backBuf->Release();
 }
 
+// 从MSAA RT直接捕获背景, 不修改backbuffer (用于碰撞检测)
+// 使用缓存纹理避免每帧分配, 低频更新避免GPU stall
+void dx11CaptureBackground(uint8_t* buffer, int w, int h) {
+    if (!buffer || !g_dx11.device) return;
+
+    // 缓存纹理 (尺寸变化时重建)
+    static ID3D11Texture2D* s_resolveTex = nullptr;
+    static ID3D11Texture2D* s_stagingTex = nullptr;
+    static int s_texW = 0, s_texH = 0;
+
+    if (s_texW != w || s_texH != h) {
+        SAFE_RELEASE(s_resolveTex);
+        SAFE_RELEASE(s_stagingTex);
+        s_texW = w; s_texH = h;
+
+        D3D11_TEXTURE2D_DESC rd = {};
+        rd.Width = w; rd.Height = h;
+        rd.MipLevels = 1; rd.ArraySize = 1;
+        rd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        rd.SampleDesc.Count = 1;
+        rd.Usage = D3D11_USAGE_DEFAULT;
+        g_dx11.device->CreateTexture2D(&rd, nullptr, &s_resolveTex);
+
+        rd.Usage = D3D11_USAGE_STAGING;
+        rd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        g_dx11.device->CreateTexture2D(&rd, nullptr, &s_stagingTex);
+    }
+    if (!s_resolveTex || !s_stagingTex) return;
+
+    // 解绑RTV (resolve要求源不被绑定为RTV)
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+    // 从MSAA RT resolve到缓存纹理 (不碰backbuffer)
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+        g_dx11.context->ResolveSubresource(s_resolveTex, 0, g_dx11.msaaTex, 0,
+                                           DXGI_FORMAT_B8G8R8A8_UNORM);
+    } else {
+        ID3D11Texture2D* backBuf = nullptr;
+        g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+        if (backBuf) {
+            g_dx11.context->CopyResource(s_resolveTex, backBuf);
+            backBuf->Release();
+        }
+    }
+
+    // 复制到staging并读取
+    g_dx11.context->CopyResource(s_stagingTex, s_resolveTex);
+    readbackFromStaging(s_stagingTex, buffer, w, h);
+}
+
+// ============================================================================
+// Shader Cache: 磁盘缓存编译后的shader字节码，避免每次启动重复D3DCompile
+// 缓存路径: %TEMP%/fcc_shader_cache/{hash}_{target}.bin
+// hash = FNV-1a(source + entry + target), 64bit
+// ============================================================================
+#include <shlobj.h>
+
+static uint64_t fnv1a64(const void* data, size_t len) {
+    const uint8_t* p = (const uint8_t*)data;
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= p[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+static bool getShaderCacheDir(std::string& outDir) {
+    char tmp[MAX_PATH];
+    DWORD len = GetTempPathA(MAX_PATH, tmp);
+    if (len == 0 || len >= MAX_PATH) return false;
+    outDir = std::string(tmp) + "fcc_shader_cache";
+    // 创建目录（已存在则忽略）
+    CreateDirectoryA(outDir.c_str(), nullptr);
+    // 拼接完整路径的ATTR检查
+    DWORD attr = GetFileAttributesA(outDir.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))
+        return false;
+    return true;
+}
+
 bool dx11CompileShader(const char* src, const char* entry, const char* target,
                        ID3DBlob** outBlob) {
     if (!s_pD3DCompile) return false;
+
+    // ---- Shader Cache: 先尝试从磁盘加载 ----
+    // hash = FNV-1a(source + entry + target)
+    size_t srcLen = strlen(src);
+    uint64_t h = 0xcbf29ce484222325ULL;
+    // hash source
+    for (size_t i = 0; i < srcLen; i++) { h ^= (uint8_t)src[i]; h *= 0x100000001b3ULL; }
+    // hash entry
+    for (const char* p = entry; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+    // hash target
+    for (const char* p = target; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+
+    std::string cacheDir;
+    if (getShaderCacheDir(cacheDir)) {
+        char cachePath[MAX_PATH];
+        snprintf(cachePath, sizeof(cachePath), "%s\\%016llx_%s.bin",
+                 cacheDir.c_str(), (unsigned long long)h, target);
+
+        // 尝试加载缓存
+        FILE* fp = nullptr;
+        if (fopen_s(&fp, cachePath, "rb") == 0 && fp) {
+            fseek(fp, 0, SEEK_END);
+            long sz = ftell(fp);
+            fseek(fp, 0, SEEK_SET);
+            if (sz > 0) {
+                // 验证文件头: 前8字节是我们的hash（验证文件完整性）
+                uint64_t fileHash = 0;
+                if (fread(&fileHash, 8, 1, fp) == 1 && fileHash == h) {
+                    long bodySz = sz - 8;
+                    if (bodySz > 0) {
+                        std::vector<uint8_t> buf(bodySz);
+                        if (fread(buf.data(), 1, bodySz, fp) == (size_t)bodySz) {
+                            fclose(fp);
+                            // 从缓存的字节码创建Blob
+                            if (SUCCEEDED(D3DCreateBlob(bodySz, outBlob))) {
+                                memcpy((*outBlob)->GetBufferPointer(), buf.data(), bodySz);
+                                return true;
+                            }
+                        } else {
+                            fclose(fp);
+                        }
+                    } else {
+                        fclose(fp);
+                    }
+                } else {
+                    fclose(fp);
+                }
+            } else {
+                fclose(fp);
+            }
+        }
+    }
+    // ---- Cache miss: 编译 ----
     ID3DBlob* error = nullptr;
     HRESULT hr = s_pD3DCompile(src, strlen(src), nullptr, nullptr, nullptr,
         entry, target, 0, 0, outBlob, &error);
@@ -356,6 +536,21 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
         return false;
     }
     if (error) error->Release();
+
+    // ---- 编译成功: 写入缓存 ----
+    if (*outBlob && getShaderCacheDir(cacheDir)) {
+        char cachePath[MAX_PATH];
+        snprintf(cachePath, sizeof(cachePath), "%s\\%016llx_%s.bin",
+                 cacheDir.c_str(), (unsigned long long)h, target);
+        FILE* fp = nullptr;
+        if (fopen_s(&fp, cachePath, "wb") == 0 && fp) {
+            fwrite(&h, 8, 1, fp);  // 写入hash作为校验头
+            fwrite((*outBlob)->GetBufferPointer(), 1,
+                   (*outBlob)->GetBufferSize(), fp);
+            fclose(fp);
+        }
+    }
+
     return true;
 }
 

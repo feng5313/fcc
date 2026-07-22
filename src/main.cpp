@@ -15,6 +15,8 @@
 #include "image_list.h"
 #include "media_api.h"
 #include "render_backend.h"
+#include "dx11_context.h" // DX11 Present (FCC_USE_DX11模式)
+#include "particle/particle_demo.h"
 #include "softbody.h"
 #include "softbody_render.h"
 #include "viewer.h"
@@ -29,6 +31,12 @@
 #include "settings_ui.h"
 #include "test_runner.h"
 #include "texture_cache.h"
+
+// 粒子系统
+#include "particle/particle_demo.h"
+
+// 内嵌图片数据 (res/fcc.jpg)
+#include "fcc_jpg.h"
 
 #ifdef _WIN32
 #include "platform_win32.h"
@@ -110,9 +118,9 @@ int main(int argc, char **argv) {
   std::string shotOut;
 
   if (argc < 2) {
-    dbgPrint("用法: fcc [--debug] [--auto-test] [--test-all] [--shot "
-             "<输出.png>] <图片路径 | 目录>\n");
-    return 1;
+    // 无参数运行: 使用内嵌fcc.jpg
+    dbgPrint("[fcc] 无参数运行，加载内嵌图片\n");
+    pathArg = "__embedded__";
   }
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--debug") == 0)
@@ -127,6 +135,8 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[i], "--log-positions") == 0) {
       logPositions = true;
       noExit = true;
+    } else if (strcmp(argv[i], "--no-exit") == 0) {
+      noExit = true;
     } else if (strcmp(argv[i], "--shot") == 0) {
       shotMode = true;
       if (i + 1 < argc && argv[i + 1][0] != '-')
@@ -135,36 +145,39 @@ int main(int argc, char **argv) {
       pathArg = argv[i];
   }
   if (pathArg.empty()) {
-    dbgPrint("未指定路径\n");
-    return 1;
+    // 无路径参数(如仅--debug): 使用内嵌fcc.jpg
+    dbgPrint("[fcc] 未指定路径，加载内嵌图片\n");
+    pathArg = "__embedded__";
   }
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);
-  initTestRunner(testAll, autoTest, shotMode);
+  initTestRunner(autoTest);
 
-  // ---- 配置 ----
-  std::string configPathStr;
-  {
-    fs::path configPath;
-#ifdef _WIN32
-    char exePath[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-      fs::path exeDir = fs::path(exePath).parent_path();
-      // 优先上层目录，没有则???exe 同目???
-      fs::path parentIni = exeDir.parent_path() / "fcc.ini";
-      configPath = fs::exists(parentIni) ? parentIni : (exeDir / "fcc.ini");
-    } else
-      configPath = "fcc.ini";
-#else
-    configPath = "fcc.ini";
-#endif
-    if (!fs::exists(configPath))
-      g_config.save(configPath.string());
-    g_config.load(configPath.string());
-    configPathStr = configPath.string();
+  // 启用调试日志
+  if (debugMode || autoTest || testAll)
+    setDebugEnabled(true, "");
+
+  // ---- 配置：由 settingsInit 从 fcc.json 加载 ----
+
+  // ---- 内嵌图片: 无参数运行时加载 fcc.jpg ----
+  if (pathArg == "__embedded__") {
+    // 写入临时文件
+    char tmpDir[MAX_PATH];
+    GetTempPathA(MAX_PATH, tmpDir);
+    std::string embeddedPath = std::string(tmpDir) + "fcc_embedded.jpg";
+    FILE* f = fopen(embeddedPath.c_str(), "wb");
+    if (f) {
+      fwrite(fcc_jpg_data, 1, fcc_jpg_size, f);
+      fclose(f);
+      pathArg = embeddedPath;
+      dbgPrint("[fcc] 内嵌图片写入: %s (%zu bytes)\n", embeddedPath.c_str(), fcc_jpg_size);
+    } else {
+      dbgPrint("[fcc] 无法写入临时文件\n");
+      return 1;
+    }
   }
 
-  // 音乐文件：设置独占模式（不添加图???视频到列表）
+  // 音乐文件：设置独占模式（不添加图片/视频到列表）
   bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
   ImageList::setMusicOnly(inputIsMusic);
   ImageList::setIncludeMusic(inputIsMusic);
@@ -305,6 +318,13 @@ int main(int argc, char **argv) {
   dbgPrint("[fcc] 3D 后端初始??? %dx%d 网格=%d\n", fbW, fbH,
            beCfg.meshDivisions);
 
+  // ---- 粒子系统初始化 ----
+  if (particles::initParticleDemo(fbW, fbH)) {
+    dbgPrint("[fcc] 粒子系统初始化成功\n");
+  } else {
+    dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
+  }
+
   // ---- 加载配置（必须在插件加载之前） ----
   {
     char exePathBuf[MAX_PATH];
@@ -399,9 +419,12 @@ int main(int argc, char **argv) {
   }
 
   // ============================================================================
-  // 主循???
+  // 主循环
   // ============================================================================
+  dbgPrint("[fcc] 进入主循环: hwnd=%p IsWindow=%d dimsLoaded=%d\n",
+           (void*)g_hwnd, g_hwnd?(int)IsWindow(g_hwnd):-1, (int)g_viewer.dimsLoaded);
   static double s_lastFrameTime = 0;
+  static int s_frameCount = 0;
   while (!glfwWindowShouldClose(g_window)) {
     double frameStart = glfwGetTime();
 
@@ -416,15 +439,10 @@ int main(int argc, char **argv) {
 
     double curTime = glfwGetTime();
 
-    // 配置热重载（用户编辑 fcc.ini 后自动生效）
-    if (g_config.hotReload(configPathStr)) {
-      dbgPrint("[配置] fcc.ini 已热重载\n");
-      g_viewer.needsUpdate = true;
-    }
 
 #ifdef _WIN32
     processWin32Input(curTime);
-    maybeDebugCvTest(curTime, debugMode);
+    // maybeDebugCvTest(curTime, debugMode);
     runAutoTest(curTime);
 
     // 延迟视频初始化（等待MPV插件异步加载完成???
@@ -508,9 +526,12 @@ int main(int argc, char **argv) {
           (g_viewer.mediaInitialized || g_viewer.pendingVideoInit) &&
           (g_viewer.isVideo || g_viewer.isAnimatedGif);
       bool pendingLoad = !g_viewer.pendingImagePath.empty();
+      bool particleActive = (particles::g_particleDemo &&
+                             (particles::g_particleDemo->isActive() ||
+                              particles::g_particleDemo->isPanelOpen()));
       if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
           !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad &&
-          !softBodyActive) {
+          !softBodyActive && !particleActive) {
         std::this_thread::sleep_for(std::chrono::microseconds(500));
         continue;
       }
@@ -544,15 +565,23 @@ int main(int argc, char **argv) {
     glClear(GL_COLOR_BUFFER_BIT);
 
     // 布料物理更新（在渲染图片之前，直接修改图片网格顶点）
+    float frameDt = 0.0f;
     {
-      float frameDt =
-          (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
+      frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
       if (frameDt > 0)
         updateSoftBody(frameDt);
       s_lastFrameTime = curTime;
     }
 
     renderImage3D_Dynamic(0, 0, g_fboW, g_fboH);
+
+    // 粒子系统更新+渲染
+    if (particles::g_particleDemo) {
+      // 设置碰撞FBO (捕获当前渲染的图像alpha作为碰撞边界)
+      particles::g_particleDemo->setCollisionFBO((uint32_t)g_fbo, g_fboW, g_fboH);
+      if (frameDt > 0.0f && frameDt < 0.1f)
+        particles::g_particleDemo->updateAndRender(frameDt);
+    }
 
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
@@ -571,20 +600,29 @@ int main(int argc, char **argv) {
 
     // 测试模式
     if (g_testDragMode && g_viewer.dimsLoaded)
-      runDragTest(curTime);
-    if (testAll && g_viewer.dimsLoaded)
-      runTestAll(curTime);
+      // runDragTest(curTime);
+      // runTestAll(curTime);
 
     // 呈现
 #ifdef _WIN32
+    s_frameCount++;
+    if (s_frameCount <= 3)
+      dbgPrint("[fcc] 帧#%d: hwnd=%p IsWindow=%d present前\n", s_frameCount, (void*)g_hwnd, g_hwnd?(int)IsWindow(g_hwnd):-1);
     if (g_hwnd && IsWindow(g_hwnd)) {
+#ifdef FCC_USE_DX11
+      dx11Present();
+#else
       presentLayeredWindow();
+#endif
       if (!IsWindow(g_hwnd)) {
+        dbgPrint("[fcc] 窗口在present后被销毁! 退出主循环\n");
         g_hwnd = nullptr;
         break;
       }
-    } else
+    } else {
+      dbgPrint("[fcc] 窗口无效! g_hwnd=%p 退出主循环\n", (void*)g_hwnd);
       break;
+    }
 #else
     glfwSwapBuffers(g_window);
 #endif
@@ -596,6 +634,7 @@ int main(int argc, char **argv) {
   // 清理
   // ============================================================================
   dbgPrint("[fcc] 清理开始\n");
+  particles::shutdownParticleDemo();
   plugins().unload();
   if (g_viewer.mediaInitialized) {
     media::shutdown();

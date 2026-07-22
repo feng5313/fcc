@@ -87,6 +87,8 @@ bool VideoPlayer::init(bool useDx11) {
     mpv_set_option_string(m_mpv, "audio-pitch-correction", "yes");
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
     mpv_set_option_string(m_mpv, "video-timing-offset", "0");
+    // 默认 loop-file=inf：mpv 加载新文件时将 file-local option 重置为此全局默认值。
+    // FILE_LOADED 事件中会根据 m_loop 再次设置（单文件循环=inf，列表/不循环=no）。
     mpv_set_option_string(m_mpv, "loop-file", "inf");
     mpv_set_option_string(m_mpv, "audio-wait-open", "1");
 
@@ -168,11 +170,8 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     int err = mpv_command(m_mpv, cmd);
     if (err < 0) { dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err)); return false; }
 
-    // loop-file 是 mpv 的 file-local option：每次加载新文件时重置为 init() 中设置的默认值(inf)。
-    // 必须在 loadfile 后重新应用当前循环设置，否则列表循环模式下新歌曲会以 loop-file=inf 播放，
-    // 导致歌曲无限循环而非触发 EOF 切换下一首。
-    const char* loopVal = m_loop ? "inf" : "no";
-    mpv_set_property_string(m_mpv, "loop-file", loopVal);
+    // loop-file 由 FILE_LOADED 事件处理器设置（mpv 加载新文件后的可靠时机）。
+    // m_loop 由面板的 setLoop() 调用提前设置好正确值。
 
     m_needRender.store(true); m_fileChanged = true;
     return true;
@@ -182,13 +181,16 @@ static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
     bool& fileLoaded, bool& videoReconfigured, bool& firstFrameReady,
     bool& pendingPause, double& pendingSeek, double& duration,
     double& position, double& speed, int& frameW, int& frameH,
-    bool& hasVideo, bool& hasAudio, bool& paused, bool& eofReached) {
+    bool& hasVideo, bool& hasAudio, bool& paused, bool& eofReached,
+    bool loop) {
 
     while (mpv) {
         mpv_event* event = mpv_wait_event(mpv, 0);
         if (event->event_id == MPV_EVENT_NONE) break;
         if (event->event_id == MPV_EVENT_FILE_LOADED) {
             fileLoaded = true;
+            // 清除残留的 EOF 状态（防止上一首的 eof-reached 导致误触发切换）
+            eofReached = false;
             if (pendingPause) {
                 paused = true; int flag=1; mpv_set_property(mpv,"pause",MPV_FORMAT_FLAG,&flag); pendingPause=false;
                 dbgPrint("[视频] FILE_LOADED: 暂停播放 (pendingPause)\n");
@@ -198,6 +200,13 @@ static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 paused = false; int flag=0; mpv_set_property(mpv,"pause",MPV_FORMAT_FLAG,&flag);
                 dbgPrint("[视频] FILE_LOADED: 强制取消暂停（确保新文件开始播放）\n");
             }
+            // 在 FILE_LOADED 中设置 loop-file：这是 mpv 加载新文件后、file-local option 
+            // 已重置为全局默认值的唯一可靠时机。m_loop 由面板的 setLoop() 调用提前设置。
+            // - m_loop=true (单文件循环): loop-file=inf → mpv 自动循环
+            // - m_loop=false (列表循环/不循环): loop-file=no → 到 EOF 时面板检测并切换
+            const char* loopVal = loop ? "inf" : "no";
+            mpv_set_property_string(mpv, "loop-file", loopVal);
+            dbgPrint("[视频] FILE_LOADED: 应用 loop-file=%s\n", loopVal);
         }
         else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
             videoReconfigured = true;
@@ -243,7 +252,8 @@ bool VideoPlayer::renderToFBO(unsigned int fbo, int w, int h) {
 
     processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured, m_firstFrameReady,
         m_pendingPause, m_pendingSeek, m_duration, m_position, m_speed,
-        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached);
+        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached,
+        m_loop);
 
     bool rendered = false;
     uint64_t flags = mpv_render_context_update(m_mpvGl);
@@ -270,7 +280,8 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
 
     processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured, m_firstFrameReady,
         m_pendingPause, m_pendingSeek, m_duration, m_position, m_speed,
-        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached);
+        m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached,
+        m_loop);
 
     bool rendered = false;
     uint64_t flags = mpv_render_context_update(m_mpvGl);
@@ -332,8 +343,6 @@ double VideoPlayer::position() const { return m_position; }
 void VideoPlayer::setLoop(bool loop) {
     m_loop = loop;
     if (!m_mpv) return;
-    // 运行时设置 loop-file（mpv_initialize后不能用set_option_string）
-    // 用 set_property_string 设置 "loop-file" 属性
     const char* val = loop ? "inf" : "no";
     int err = mpv_set_property_string(m_mpv, "loop-file", val);
     if (err < 0) {

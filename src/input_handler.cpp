@@ -22,6 +22,10 @@
 #include "video_control_panel.h"
 #include "viewer.h"
 #include <imgui.h>
+#include "imgui_internal.h"
+
+// 粒子系统
+#include "particle/particle_demo.h"
 
 #ifdef _WIN32
 #include "platform_win32.h"
@@ -444,6 +448,7 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     toggleSettings();
     v.showToast(isSettingsOpen() ? "设置" : "关闭");
     break;
+  case GLFW_KEY_F4: break; // F4不再硬编码, 粒子面板通过keybind系统处理(默认P键)
   case GLFW_KEY_B:
     g_overlay.toggleVisible();
     if (g_overlay.visible) {
@@ -550,9 +555,16 @@ void registerInputCallbacks() {
   // DX11 模式：输入通过 imgui_impl_win32 的 WndProc 处理
   // 不需要 GLFW 回调注册
 #else
+  // OpenGL 模式：ImGui_ImplGlfw 已安装GLFW回调
+  // 我们的mouseButtonCallback/cursorPosCallback在Win32下是空操作
+  // 且会覆盖ImGui的回调导致按钮无响应
+  // 修复：不覆盖ImGui的回调，鼠标/键盘事件由Win32原生处理(processMouse/processKeyboard)
+  // GLFW回调仅用于非Win32平台
+# ifndef _WIN32
   glfwSetKeyCallback(g_window, keyCallback);
   glfwSetMouseButtonCallback(g_window, mouseButtonCallback);
   glfwSetCursorPosCallback(g_window, cursorPosCallback);
+# endif
 #endif
 }
 
@@ -562,6 +574,9 @@ void registerInputCallbacks() {
 #ifdef _WIN32
 
 extern HWND g_hwnd; // 来自 platform_win32.h
+
+// 由main_dx11.cpp提供: 判断屏幕坐标是否在交互区域内(图片+面板)
+extern "C" bool fccIsPointInteractive(int screenX, int screenY);
 
 static void processRawInputImpl() {
   MSG msg;
@@ -578,12 +593,11 @@ static void processRawInputImpl() {
             (ri->data.mouse.usButtonFlags & RI_MOUSE_WHEEL)) {
           short delta = (short)ri->data.mouse.usButtonData;
 
-          // 鼠标在其他应用窗口上时，滚轮不透传给fcc（避免误触发缩放/切图）
+          // 鼠标在交互区域外时，滚轮不处理（穿透到桌面）
           {
             POINT cp;
             if (GetCursorPos(&cp)) {
-              HWND hwndUnder = WindowFromPoint(cp);
-              if (hwndUnder != g_hwnd) {
+              if (!fccIsPointInteractive(cp.x, cp.y)) {
                 continue;
               }
             }
@@ -739,8 +753,9 @@ static void processKeyboard(double curTime) {
   bool f10Now = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
   bool qNow = (GetAsyncKeyState(0x51) & 0x8000) != 0;
 
-  // 设置窗口/物理参数窗口打开时：处理F1/Esc/按键捕获，其他键盘事件不透传到图片/视频
+  // 设置窗口/物理参数窗口/粒子面板打开时：处理Esc关闭，其他键盘事件不透传到图片/视频
   // 必须放在所有其他检查之前！
+  bool particlePanelOpen = (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen());
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen()) {
     // 如果按键绑定系统正在捕获：Esc取消捕获（不关闭设置），其他键被捕获
     if (keybinds().isCapturing()) {
@@ -795,11 +810,15 @@ static void processKeyboard(double curTime) {
     return;
   }
 
+  // 粒子面板打开时：不阻止键盘操作！
+  // ESC关闭面板的逻辑在下面的退出处理中统一处理
+  // 所有其他按键继续走keybind dispatch（粒子面板不阻止图片操作）
+
   // 如果输入焦点不在fcc窗口上，不处理键盘输入
   if (GetForegroundWindow() != g_hwnd) {
     // 驻留模式（含音乐模式）：窗口在后台时不响应任何退出键
     // 避免用户在其他应用中按ESC/Q/Enter时意外关闭fcc（如关闭浏览器弹窗、游戏ESC等）
-    if (!v.residentMode) {
+    if (!v.residentMode && !g_noExit) {
       if (escNow && !g_escWasDownGlobal) {
         dbgPrint("[退出] 非前台ESC触发退出\n");
         v.shouldExit = true;
@@ -813,19 +832,29 @@ static void processKeyboard(double curTime) {
     return;
   }
 
+  // ESC处理: 粒子面板优先（不受g_noExit影响，因为关闭面板不是退出程序）
+  if (escNow && !g_escWasDownGlobal && particlePanelOpen) {
+    particles::g_particleDemo->toggleUI();
+  }
+
   // 退出键（使用全局边缘触发状态，防止设置关闭后重复触发）
   // 此时已确保：设置未打开、输入焦点在fcc窗口上
-  if (escNow && !g_escWasDownGlobal) {
-    dbgPrint("[退出] ESC触发退出\n");
-    v.shouldExit = true;
-  }
-  if (enterNow && !g_enterWasDownGlobal) {
-    dbgPrint("[退出] Enter触发退出\n");
-    v.shouldExit = true;
-  }
-  if (qNow && !g_keyWasDown[81]) {
-    dbgPrint("[退出] Q键触发退出\n");
-    v.shouldExit = true;
+  if (!g_noExit) {
+    if (escNow && !g_escWasDownGlobal && !particlePanelOpen) {
+      dbgPrint("[退出] ESC触发退出\n");
+      v.shouldExit = true;
+    }
+    // 粒子面板打开时Enter/Q不触发退出（但仍走keybind dispatch执行绑定操作）
+    if (!particlePanelOpen) {
+      if (enterNow && !g_enterWasDownGlobal) {
+        dbgPrint("[退出] Enter触发退出\n");
+        v.shouldExit = true;
+      }
+      if (qNow && !g_keyWasDown[81]) {
+        dbgPrint("[退出] Q键触发退出\n");
+        v.shouldExit = true;
+      }
+    }
   }
   g_escWasDownGlobal = escNow;
   g_enterWasDownGlobal = enterNow;
@@ -856,6 +885,7 @@ static void processKeyboard(double curTime) {
     // 查找此按键+modifier对应的所有action（允许一个按键触发多个操作）
     auto actions =
         keybinds().findActions(BindInputType::Keyboard, glfwKey, mods);
+
     if (actions.empty())
       continue;
 
@@ -949,6 +979,11 @@ static void processKeyboard(double curTime) {
         g_config.sbEnabled = !g_config.sbEnabled;
         v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
         v.needsUpdate = true;
+      } else if (action == "toggle_particle_panel") {
+        if (particles::g_particleDemo) {
+          particles::g_particleDemo->toggleUI();
+          v.showToast(particles::g_particleDemo->isUIVisible() ? "粒子系统" : "关闭");
+        }
       } else if (action == "toggle_cloth") {
         g_config.clothEnabled = !g_config.clothEnabled;
         v.showToast(g_config.clothEnabled ? _("全图布料: 开")
@@ -956,7 +991,6 @@ static void processKeyboard(double curTime) {
         v.needsUpdate = true;
       } else if (action == "toggle_fullscreen") {
         // 三态循环：当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
-        // 功能等同鼠标左键双击
         if (v.displayMode == 0) {
           // 当前尺寸 → 全屏：保存状态
           v.savedScale = v.scale;
@@ -964,31 +998,46 @@ static void processKeyboard(double curTime) {
           v.savedOffsetY = v.offsetY;
           v.scale = 1.0f;
           v.offsetY = 0;
-          if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-            float maxW = v.screenW, maxH = v.screenH;
-            float ratio =
-                std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
-            v.baseW = (float)v.currentNaturalW * ratio;
-            v.baseH = (float)v.currentNaturalH * ratio;
+          float fbw, fbh;
+          v.computeFullscreenSize(fbw, fbh);
+          if (fbw > 0) {
+            v.baseW = fbw; v.baseH = fbh;
+            // 全屏旋转后宽度接近屏幕宽度（≤20%差距）时居中
+            float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
+            if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
           }
           v.displayMode = 1;
           v.videoFullscreen = true;
         } else if (v.displayMode == 1) {
-          // 全屏 → 原始尺寸（超屏则等比缩小）
-          if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-            v.baseW = (float)v.currentNaturalW;
-            v.baseH = (float)v.currentNaturalH;
-            float maxW = v.screenW * 0.95f;
-            float maxH = v.screenH * 0.82f;
-            if (v.baseW > maxW || v.baseH > maxH) {
-              float ratio = std::min(maxW / v.baseW, maxH / v.baseH);
-              v.baseW *= ratio;
-              v.baseH *= ratio;
+          // 全屏 → 原始尺寸：如果当前尺寸已接近100%则跳过
+          float natW, natH;
+          v.computeOriginalSize(natW, natH, 0.82f);
+          if (natW > 0) {
+            // 5%跳过：当前baseW/baseH与100%尺寸差别<5%
+            float curDispW = (v.rotation % 180 == 90) ? v.baseH : v.baseW;
+            float curDispH = (v.rotation % 180 == 90) ? v.baseW : v.baseH;
+            float natDispW = (v.rotation % 180 == 90) ? natH : natW;
+            float natDispH = (v.rotation % 180 == 90) ? natW : natH;
+            if (curDispW > 0 && std::abs(curDispW - natDispW) / natDispW < 0.05f
+                && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
+              v.scale = v.savedScale;
+              v.offsetX = v.savedOffsetX;
+              v.offsetY = v.savedOffsetY;
+              v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+              v.displayMode = 0;
+              v.videoFullscreen = false;
+            } else {
+              v.baseW = natW; v.baseH = natH;
+              v.scale = 1.0f;
+              v.offsetX = v.savedOffsetX;
+              v.displayMode = 2;
+              v.videoFullscreen = false;
             }
+          } else {
+            v.scale = 1.0f;
+            v.displayMode = 2;
+            v.videoFullscreen = false;
           }
-          v.scale = 1.0f;
-          v.displayMode = 2;
-          v.videoFullscreen = true;
         } else {
           // 原始尺寸 → 当前尺寸：恢复保存的状态
           v.scale = v.savedScale;
@@ -1462,19 +1511,22 @@ static void processKeyboard(double curTime) {
 static void processMouse(double curTime, bool wasSettingsOpen = false) {
   auto &v = g_viewer;
 
-  // 设置窗口/物理参数窗口打开时（或本帧刚关闭）：鼠标退出逻辑不生效
+  // 设置窗口/物理参数窗口/粒子面板打开时（或本帧刚关闭）：鼠标退出逻辑不生效
+  bool particlePanelOpen = (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen());
   bool settingsActive =
-      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || wasSettingsOpen;
+      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || wasSettingsOpen || particlePanelOpen;
 
   // 鼠标位置跟踪
   POINT cursorPos;
   if (!GetCursorPos(&cursorPos))
     return;
 
-  // 检查鼠标是否真的在我们的窗口上（而非上层窗口）
-  // always_on_top=false时，其他窗口可能在fcc上面
-  HWND hwndUnderCursor = WindowFromPoint(cursorPos);
-  bool mouseOnOurWindow = (hwndUnderCursor == g_hwnd);
+  // 检查鼠标是否在交互区域内（图片+面板区域）
+  // WM_NCHITTEST HTTRANSPARENT在交互区域外, 但WindowFromPoint可能仍返回TOPMOST窗口
+  // 所以用 fccIsPointInteractive 判断是否应该处理鼠标事件
+  bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
+  bool inInteractive = fccIsPointInteractive(cursorPos.x, cursorPos.y);
+  bool mouseOnOurWindow = inInteractive || onImg;
 
   // 更新鼠标位置（无论在哪个窗口上都需要跟踪）
   double newMouseX = (double)cursorPos.x;
@@ -1507,7 +1559,6 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   v.lastMouseY = newMouseY;
 
   // 鼠标穿透由 updateWindowHitRegion 处理（每帧更新窗口命中区域）
-  bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
   if (v.residentMode) {
     if (!onImg && !v.isDragging) {
       v.mouseWasOnImage = false;
@@ -1516,7 +1567,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   }
   v.mouseOnImage = onImg;
 
-  // 设置窗口/物理参数窗口/右键菜单打开时：鼠标事件不透传到图片区域
+  // 设置窗口/物理参数窗口/右键菜单/粒子面板打开时：鼠标事件不透传到图片区域
   // 但点击设置窗口外的图片区域时关闭设置窗口
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen()) {
     v.isDragging = false;
@@ -1531,6 +1582,9 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     s_settingsRmbWasDown = rmbDownNow;
     return;
   }
+  // 粒子面板打开时不阻止鼠标操作！
+  // ImGui面板自动捕获其窗口区域内的鼠标，面板外的鼠标事件正常透传到图片区域
+  // 注意：settingsActive 已包含 particlePanelOpen，不会因鼠标离开图片而触发退出
   bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
   // 视频控制面板区域不算"离开图片"（防止面板上移动鼠标导致退出）
   // 计算视频显示底部位置，面板在视频底部下方
@@ -1560,14 +1614,18 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   } else if ((onImg || mouseInPanel) && mouseOnOurWindow) {
     v.mouseWasOnImage = true;
   } else if (!g_testAll && !g_noExit && !v.residentMode && !v.isMusic &&
-             !settingsActive && v.mouseWasOnImage && !v.isDragging &&
-             !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
-             !g_overlay.isDraggingCurve && mouseMoveDist > 1.0) {
+              !settingsActive && v.mouseWasOnImage && !v.isDragging &&
+              !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
+              !g_overlay.isDraggingCurve && mouseMoveDist > 1.0 &&
+              !(particles::g_particleDemo &&
+                (particles::g_particleDemo->isPanelOpen() ||
+                 particles::g_particleDemo->isActive()))) {
     dbgPrint("[退出] 鼠标移出图片区域触发退出\n");
     v.shouldExit = true;
   }
 
-  // 鼠标不在我们的窗口上（被其他窗口遮挡或已穿透到桌面）→ 不处理拖拽等交互
+  // 鼠标不在我们的窗口上（被其他窗口遮挡）→ 不处理拖拽等交互
+  // mouseOnOurWindow 已包含 onImg 检查(HTTRANSPARENT穿透后WindowFromPoint返回桌面)
   if (!mouseOnOurWindow && !v.isDragging) {
     return;
   }
@@ -1930,7 +1988,45 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     return; // 面板区域不处理后续
   }
 
+  // ImGui插件窗口(声浪面板等)正在捕获鼠标时, 不处理图片交互
+  // 注意: 不能用WantCaptureMouse, 因为全屏主窗口##fcc也会设置它
+  // 用IsWindowHovered(AnyWindow)+排除主窗口来检测插件窗口hover
+  {
+    bool pluginWindowHovered = false;
+    ImGuiContext& g = *GImGui;
+    for (ImGuiWindow* window : g.Windows) {
+      if (!window->Active || window->Hidden) continue;
+      if (window->Flags & ImGuiWindowFlags_ChildWindow) continue;
+      if (strcmp(window->Name, "##fcc") == 0) continue;
+      if (strstr(window->Name, "Raw GLFW events") != nullptr) continue;
+      if (strstr(window->Name, "###Settings") != nullptr) continue;
+      if (strstr(window->Name, "###PhysicsParamsWin") != nullptr) continue;
+      if (strstr(window->Name, "###CurvePhysics") != nullptr) continue;
+      // 设置/物理参数窗口已有独立拦截逻辑, 跳过
+      // 检查鼠标是否在此窗口上
+      ImVec2 pos = window->Pos;
+      ImVec2 size = window->Size;
+      if (cursorPos.x >= pos.x && cursorPos.x <= pos.x + size.x &&
+          cursorPos.y >= pos.y && cursorPos.y <= pos.y + size.y) {
+        pluginWindowHovered = true;
+        break;
+      }
+    }
+    if (pluginWindowHovered) {
+      if (!lmbDown && v.lmbWasDown) {
+        v.isDragging = false;
+      }
+      v.lmbWasDown = lmbDown;
+      return;
+    }
+  }
+
   if (lmbDown && !v.lmbWasDown) {
+    // 粒子面板打开且ImGui正在捕获鼠标(Widget交互)→不启动图片拖拽
+    if (particlePanelOpen && ImGui::GetIO().WantCaptureMouse) {
+      v.lmbWasDown = true;
+      return;
+    }
     bool startedAnchorDrag = false;
     if (v.dimsLoaded && g_overlay.visible) {
       float dispW = v.baseW * v.scale;
@@ -2023,6 +2119,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
     v.needsUpdate = true;
   }
 
+
   // 更新悬停状态
   if (!lmbDown && v.dimsLoaded && g_overlay.visible) {
     float dispW = v.baseW * v.scale;
@@ -2079,8 +2176,11 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
         if ((curTime - v.lastClickTime) < 0.35) {
           // 双击：撤销第一次单击的滚轮模式切换，取消toast，改为切换全屏
-          toggleWheelMode();
-          v.pendingWheelToast = false;
+          // 音乐模式单击不切换滚轮模式，故双击无需撤销
+          if (!v.isMusic) {
+            toggleWheelMode();
+            v.pendingWheelToast = false;
+          }
           if (v.isMusic) {
             // 音乐模式双击：由插件处理（通过 broadcastInputEvent）
           } else {
@@ -2092,31 +2192,43 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
               v.savedOffsetY = v.offsetY;
               v.scale = 1.0f;
               v.offsetY = 0;
-              if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-                float maxW = v.screenW, maxH = v.screenH;
-                float ratio =
-                    std::min(maxW / v.currentNaturalW, maxH / v.currentNaturalH);
-                v.baseW = (float)v.currentNaturalW * ratio;
-                v.baseH = (float)v.currentNaturalH * ratio;
+              float fbw, fbh;
+              v.computeFullscreenSize(fbw, fbh);
+              if (fbw > 0) {
+                v.baseW = fbw; v.baseH = fbh;
+                float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
+                if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
               }
               v.displayMode = 1;
               v.videoFullscreen = true;
             } else if (v.displayMode == 1) {
-              // 全屏 → 原始尺寸（超屏则等比缩小）
-              if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-                v.baseW = (float)v.currentNaturalW;
-                v.baseH = (float)v.currentNaturalH;
-                float maxW = v.screenW * 0.95f;
-                float maxH = v.screenH * 0.82f;
-                if (v.baseW > maxW || v.baseH > maxH) {
-                  float ratio = std::min(maxW / v.baseW, maxH / v.baseH);
-                  v.baseW *= ratio;
-                  v.baseH *= ratio;
+              float natW, natH;
+              v.computeOriginalSize(natW, natH, 0.82f);
+              if (natW > 0) {
+                float curDispW = (v.rotation % 180 == 90) ? v.baseH : v.baseW;
+                float curDispH = (v.rotation % 180 == 90) ? v.baseW : v.baseH;
+                float natDispW = (v.rotation % 180 == 90) ? natH : natW;
+                float natDispH = (v.rotation % 180 == 90) ? natW : natH;
+                if (curDispW > 0 && std::abs(curDispW - natDispW) / natDispW < 0.05f
+                    && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
+                  v.scale = v.savedScale;
+                  v.offsetX = v.savedOffsetX;
+                  v.offsetY = v.savedOffsetY;
+                  v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+                  v.displayMode = 0;
+                  v.videoFullscreen = false;
+                } else {
+                  v.baseW = natW; v.baseH = natH;
+                  v.scale = 1.0f;
+                  v.offsetX = v.savedOffsetX;
+                  v.displayMode = 2;
+                  v.videoFullscreen = false;
                 }
+              } else {
+                v.scale = 1.0f;
+                v.displayMode = 2;
+                v.videoFullscreen = false;
               }
-              v.scale = 1.0f;
-              v.displayMode = 2;
-              v.videoFullscreen = true;
             } else {
               // 原始尺寸 → 当前尺寸：恢复保存的状态
               v.scale = v.savedScale;
@@ -2131,9 +2243,12 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
           v.needsUpdate = true;
         } else {
           // 单击：立即切换滚轮模式，toast延迟到确认不是双击后显示
-          toggleWheelMode();
-          v.pendingWheelToast = true;
-          v.pendingWheelToastTime = curTime;
+          // 音乐模式：禁用滚轮切换，单击不触发模式切换
+          if (!v.isMusic) {
+            toggleWheelMode();
+            v.pendingWheelToast = true;
+            v.pendingWheelToastTime = curTime;
+          }
         }
         v.lastClickTime = curTime;
       }

@@ -70,6 +70,28 @@ static void ensurePhysicsDefaults() {
   ensureGlobalPhysicsDefaults();
 }
 
+const PhysicsParams &getGlobalPhysicsDefaults() {
+  ensurePhysicsDefaults();
+  return s_physicsDefaults;
+}
+
+void updateGlobalPhysicsDefaults() {
+  ensurePhysicsDefaults();
+  // 仅当当前图片无专有物理参数且无声浪参数覆盖时，g_config才代表全局值
+  auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
+  bool hasImagePhysics = (pit != g_overlay.imagePhysics.end() && pit->second.active);
+  bool hasImageAirwave = (pit != g_overlay.imagePhysics.end() && pit->second.airwaveActive);
+  if (!hasImagePhysics && !hasImageAirwave) {
+    // idleMult=0可能是由曲线图片自动设置的(非用户选择)
+    // 快照前恢复为1.0，防止污染全局默认值
+    bool hasCurves = !g_overlay.currentCurves().empty();
+    if (hasCurves)
+      g_config.airwaveIdleMult = 1.0f;
+    s_physicsDefaults.snapshotFromConfig(g_config);
+    s_physicsDefaults.active = false;
+  }
+}
+
 void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   sbScale = cfg.sbScale;
   sbMass = cfg.sbMass;
@@ -93,6 +115,17 @@ void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   sbClothDragInfluence = cfg.sbClothDragInfluence;
   sbClothInitialImpulse = cfg.sbClothInitialImpulse;
   sbClothMaxStretch = cfg.sbClothMaxStretch;
+  // 声浪 (从全局配置快照)
+  airwaveActive = false; // 快照时不激活per-image覆盖
+  airwaveVolume = cfg.airwaveVolume;
+  airwaveDuration = cfg.airwaveDuration;
+  airwaveWavelength = cfg.airwaveWavelength;
+  airwaveFrequency = cfg.airwaveFrequency;
+  airwaveBeatMult = cfg.airwaveBeatMult;
+  airwaveBassMult = cfg.airwaveBassMult;
+  airwaveIdleMult = cfg.airwaveIdleMult;
+  airwaveDirection = cfg.airwaveDirection;
+  airwaveAeroDirection = cfg.airwaveAeroDirection;
   // 微风
   windIntervalMin = cfg.windIntervalMin;
   windIntervalMax = cfg.windIntervalMax;
@@ -127,6 +160,16 @@ void PhysicsParams::applyToConfig(FccConfig &cfg) const {
   cfg.sbClothDragInfluence = sbClothDragInfluence;
   cfg.sbClothInitialImpulse = sbClothInitialImpulse;
   cfg.sbClothMaxStretch = sbClothMaxStretch;
+  // 声浪
+  cfg.airwaveVolume = airwaveVolume;
+  cfg.airwaveDuration = airwaveDuration;
+  cfg.airwaveWavelength = airwaveWavelength;
+  cfg.airwaveFrequency = airwaveFrequency;
+  cfg.airwaveBeatMult = airwaveBeatMult;
+  cfg.airwaveBassMult = airwaveBassMult;
+  cfg.airwaveIdleMult = airwaveIdleMult;
+  cfg.airwaveDirection = airwaveDirection;
+  cfg.airwaveAeroDirection = airwaveAeroDirection;
   // 微风
   cfg.windIntervalMin = windIntervalMin;
   cfg.windIntervalMax = windIntervalMax;
@@ -170,6 +213,17 @@ std::string PhysicsParams::toJsonString() const {
   j["windDirection"] = round6(windDirection);
   j["windWavelength"] = round6(windWavelength);
   j["windFrequency"] = round6(windFrequency);
+  // 声浪
+  j["airwaveActive"] = airwaveActive;
+  j["airwaveVolume"] = round6(airwaveVolume);
+  j["airwaveDuration"] = round6(airwaveDuration);
+  j["airwaveWavelength"] = round6(airwaveWavelength);
+  j["airwaveFrequency"] = round6(airwaveFrequency);
+  j["airwaveBeatMult"] = round6(airwaveBeatMult);
+  j["airwaveBassMult"] = round6(airwaveBassMult);
+  j["airwaveIdleMult"] = round6(airwaveIdleMult);
+  j["airwaveDirection"] = round6(airwaveDirection);
+  j["airwaveAeroDirection"] = round6(airwaveAeroDirection);
   return j.dump();
 }
 
@@ -219,6 +273,17 @@ bool PhysicsParams::parseFromJson(const std::string &jsonStr) {
   windDirection = getF("windDirection", windDirection);
   windWavelength = getF("windWavelength", windWavelength);
   windFrequency = getF("windFrequency", windFrequency);
+  // 声浪
+  airwaveActive = j.contains("airwaveActive") ? j["airwaveActive"].get<bool>() : false;
+  airwaveVolume = getF("airwaveVolume", airwaveVolume);
+  airwaveDuration = getF("airwaveDuration", airwaveDuration);
+  airwaveWavelength = getF("airwaveWavelength", airwaveWavelength);
+  airwaveFrequency = getF("airwaveFrequency", airwaveFrequency);
+  airwaveBeatMult = getF("airwaveBeatMult", airwaveBeatMult);
+  airwaveBassMult = getF("airwaveBassMult", airwaveBassMult);
+  airwaveIdleMult = getF("airwaveIdleMult", airwaveIdleMult);
+  airwaveDirection = getF("airwaveDirection", airwaveDirection);
+  airwaveAeroDirection = getF("airwaveAeroDirection", airwaveAeroDirection);
   return true;
 }
 
@@ -234,15 +299,62 @@ void OverlayState::setCurrentImage(const std::string &path) {
     if (c == '\\')
       c = '/';
   if (currentImage != normPath) {
+    // 切换前: 如果当前图片无专有物理参数，g_config代表全局值→更新默认值快照
+    // 这样用户在设置面板修改的全局参数不会因切换图片而丢失
+    if (!currentImage.empty()) {
+      auto prevPit = imagePhysics.find(currentImage);
+      bool prevHasPhysics = (prevPit != imagePhysics.end() && prevPit->second.active);
+      bool prevHasAirwave = (prevPit != imagePhysics.end() && prevPit->second.airwaveActive);
+      // 只有当当前图片既无物理参数覆盖也无声浪参数覆盖时，
+      // g_config代表全局值→更新默认值快照
+      if (!prevHasPhysics && !prevHasAirwave) {
+        // idleMult=0可能是由曲线图片自动设置的(非用户选择)
+        // 快照前恢复为1.0，防止污染全局默认值
+        bool prevHadCurves = !currentCurves().empty();
+        if (prevHadCurves)
+          g_config.airwaveIdleMult = 1.0f;
+        ensurePhysicsDefaults();
+        s_physicsDefaults.snapshotFromConfig(g_config);
+        s_physicsDefaults.active = false;
+      }
+    }
     currentImage = normPath;
     load(normPath); // load() 会恢复 undoStack/redoStack + physics
     // 应用本图物理参数覆盖 (或恢复全局默认值)
     ensurePhysicsDefaults();
     auto pit = imagePhysics.find(normPath);
     if (pit != imagePhysics.end() && pit->second.active) {
+      // 物理参数 + 声浪参数都从per-image覆盖
       pit->second.applyToConfig(g_config);
+    } else if (pit != imagePhysics.end() && pit->second.airwaveActive) {
+      // 无物理覆盖但有声浪覆盖: 先恢复全局物理默认值, 再覆盖声浪参数
+      s_physicsDefaults.applyToConfig(g_config);
+      // 只覆盖声浪参数
+      g_config.airwaveVolume = pit->second.airwaveVolume;
+      g_config.airwaveDuration = pit->second.airwaveDuration;
+      g_config.airwaveWavelength = pit->second.airwaveWavelength;
+      g_config.airwaveFrequency = pit->second.airwaveFrequency;
+      g_config.airwaveBeatMult = pit->second.airwaveBeatMult;
+      g_config.airwaveBassMult = pit->second.airwaveBassMult;
+      g_config.airwaveIdleMult = pit->second.airwaveIdleMult;
+      g_config.airwaveDirection = pit->second.airwaveDirection;
+      g_config.airwaveAeroDirection = pit->second.airwaveAeroDirection;
     } else {
       s_physicsDefaults.applyToConfig(g_config);
+    }
+
+    // 全图气动(idleMult)自动默认逻辑:
+    // 当前图片有柔体线框数据 + 无持久化声浪设置 → idleMult=0(关闭全图布料效果)
+    // 当前图片无线框 + 无持久化声浪设置 → idleMult=1.0(启用全图布料效果)
+    // 用户可通过声浪面板修改idleMult为非0并持久化(此时airwaveActive=true)
+    bool hasCurves = !currentCurves().empty();
+    bool hasAirwaveOverride = (pit != imagePhysics.end() && pit->second.airwaveActive);
+    if (hasAirwaveOverride) {
+      // idleMult已在上面从per-image覆盖中设置
+    } else if (hasCurves) {
+      g_config.airwaveIdleMult = 0.0f;
+    } else {
+      g_config.airwaveIdleMult = 1.0f;
     }
   }
 }
@@ -568,7 +680,36 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
       p["windDirection"] = round6(ph.windDirection);
       p["windWavelength"] = round6(ph.windWavelength);
       p["windFrequency"] = round6(ph.windFrequency);
+      // 声浪参数 (嵌入physics对象内)
+      p["airwaveActive"] = ph.airwaveActive;
+      p["airwaveVolume"] = round6(ph.airwaveVolume);
+      p["airwaveDuration"] = round6(ph.airwaveDuration);
+      p["airwaveWavelength"] = round6(ph.airwaveWavelength);
+      p["airwaveFrequency"] = round6(ph.airwaveFrequency);
+      p["airwaveBeatMult"] = round6(ph.airwaveBeatMult);
+      p["airwaveBassMult"] = round6(ph.airwaveBassMult);
+      p["airwaveIdleMult"] = round6(ph.airwaveIdleMult);
+      p["airwaveDirection"] = round6(ph.airwaveDirection);
+      p["airwaveAeroDirection"] = round6(ph.airwaveAeroDirection);
       imgObj["physics"] = p;
+      hasData = true;
+    }
+
+    // 声浪参数 (独立于physics, 即使physics.active=false也可有声浪设置)
+    // 注意: 只有当airwaveActive=true时才持久化
+    if (pit != imagePhysics.end() && pit->second.airwaveActive) {
+      const auto &ph = pit->second;
+      json aw;
+      aw["airwaveVolume"] = round6(ph.airwaveVolume);
+      aw["airwaveDuration"] = round6(ph.airwaveDuration);
+      aw["airwaveWavelength"] = round6(ph.airwaveWavelength);
+      aw["airwaveFrequency"] = round6(ph.airwaveFrequency);
+      aw["airwaveBeatMult"] = round6(ph.airwaveBeatMult);
+      aw["airwaveBassMult"] = round6(ph.airwaveBassMult);
+      aw["airwaveIdleMult"] = round6(ph.airwaveIdleMult);
+      aw["airwaveDirection"] = round6(ph.airwaveDirection);
+      aw["airwaveAeroDirection"] = round6(ph.airwaveAeroDirection);
+      imgObj["airwave"] = aw;
       hasData = true;
     }
 
@@ -747,8 +888,46 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
           pp.windDirection = getF("windDirection", pp.windDirection);
           pp.windWavelength = getF("windWavelength", pp.windWavelength);
           pp.windFrequency = getF("windFrequency", pp.windFrequency);
+          // 声浪 (physics对象内嵌的声浪参数, 向后兼容)
+          pp.airwaveVolume = getF("airwaveVolume", pp.airwaveVolume);
+          pp.airwaveDuration = getF("airwaveDuration", pp.airwaveDuration);
+          pp.airwaveWavelength = getF("airwaveWavelength", pp.airwaveWavelength);
+          pp.airwaveFrequency = getF("airwaveFrequency", pp.airwaveFrequency);
+          pp.airwaveBeatMult = getF("airwaveBeatMult", pp.airwaveBeatMult);
+          pp.airwaveBassMult = getF("airwaveBassMult", pp.airwaveBassMult);
+          pp.airwaveIdleMult = getF("airwaveIdleMult", pp.airwaveIdleMult);
+          pp.airwaveDirection = getF("airwaveDirection", pp.airwaveDirection);
+          pp.airwaveAeroDirection = getF("airwaveAeroDirection", pp.airwaveAeroDirection);
           imagePhysics[fullImgPath] = pp;
         }
+      }
+    }
+
+    // 声浪参数 (独立airwave节, 即使physics.active=false也可有声浪设置)
+    if (imgObj.contains("airwave")) {
+      const auto &aw = imgObj["airwave"];
+      if (aw.is_object()) {
+        // 获取或创建PhysicsParams条目 (用于存储声浪参数)
+        auto &pp = imagePhysics[fullImgPath];
+        if (!pp.active) {
+          // 如果没有physics条目, 从默认值初始化
+          ensurePhysicsDefaults();
+          pp = s_physicsDefaults;
+          pp.active = false; // 物理参数不激活, 只有声浪
+        }
+        pp.airwaveActive = true; // 标记有声浪per-image设置
+        auto getF = [&](const char *key, float def) -> float {
+          return aw.contains(key) ? aw[key].get<float>() : def;
+        };
+        pp.airwaveVolume = getF("airwaveVolume", pp.airwaveVolume);
+        pp.airwaveDuration = getF("airwaveDuration", pp.airwaveDuration);
+        pp.airwaveWavelength = getF("airwaveWavelength", pp.airwaveWavelength);
+        pp.airwaveFrequency = getF("airwaveFrequency", pp.airwaveFrequency);
+        pp.airwaveBeatMult = getF("airwaveBeatMult", pp.airwaveBeatMult);
+        pp.airwaveBassMult = getF("airwaveBassMult", pp.airwaveBassMult);
+        pp.airwaveIdleMult = getF("airwaveIdleMult", pp.airwaveIdleMult);
+        pp.airwaveDirection = getF("airwaveDirection", pp.airwaveDirection);
+        pp.airwaveAeroDirection = getF("airwaveAeroDirection", pp.airwaveAeroDirection);
       }
     }
 
@@ -855,8 +1034,34 @@ static std::string serializeSingleImage(
     p["windDirection"] = round6(physics->windDirection);
     p["windWavelength"] = round6(physics->windWavelength);
     p["windFrequency"] = round6(physics->windFrequency);
+    // 声浪 (元数据中也保存声浪参数)
+    p["airwaveActive"] = physics->airwaveActive;
+    p["airwaveVolume"] = round6(physics->airwaveVolume);
+    p["airwaveDuration"] = round6(physics->airwaveDuration);
+    p["airwaveWavelength"] = round6(physics->airwaveWavelength);
+    p["airwaveFrequency"] = round6(physics->airwaveFrequency);
+    p["airwaveBeatMult"] = round6(physics->airwaveBeatMult);
+    p["airwaveBassMult"] = round6(physics->airwaveBassMult);
+    p["airwaveIdleMult"] = round6(physics->airwaveIdleMult);
+    p["airwaveDirection"] = round6(physics->airwaveDirection);
+    p["airwaveAeroDirection"] = round6(physics->airwaveAeroDirection);
+    obj["physics"] = p;
+  } else if (physics && physics->airwaveActive) {
+    // physics.active=false 但有airwave设置: 只写声浪参数到physics
+    json p;
+    p["airwaveActive"] = true;
+    p["airwaveVolume"] = round6(physics->airwaveVolume);
+    p["airwaveDuration"] = round6(physics->airwaveDuration);
+    p["airwaveWavelength"] = round6(physics->airwaveWavelength);
+    p["airwaveFrequency"] = round6(physics->airwaveFrequency);
+    p["airwaveBeatMult"] = round6(physics->airwaveBeatMult);
+    p["airwaveBassMult"] = round6(physics->airwaveBassMult);
+    p["airwaveIdleMult"] = round6(physics->airwaveIdleMult);
+    p["airwaveDirection"] = round6(physics->airwaveDirection);
+    p["airwaveAeroDirection"] = round6(physics->airwaveAeroDirection);
     obj["physics"] = p;
   }
+  // 注意: undo/redo 不写入图片元数据, 仅持久化到 .fcc.json
   return obj.dump();
 }
 
@@ -935,6 +1140,37 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outPhysics->windDirection = getF("windDirection", outPhysics->windDirection);
       outPhysics->windWavelength = getF("windWavelength", outPhysics->windWavelength);
       outPhysics->windFrequency = getF("windFrequency", outPhysics->windFrequency);
+      // 声浪 (元数据中的声浪参数)
+      outPhysics->airwaveActive = p.contains("airwaveActive") ? p["airwaveActive"].get<bool>() : false;
+      outPhysics->airwaveVolume = getF("airwaveVolume", outPhysics->airwaveVolume);
+      outPhysics->airwaveDuration = getF("airwaveDuration", outPhysics->airwaveDuration);
+      outPhysics->airwaveWavelength = getF("airwaveWavelength", outPhysics->airwaveWavelength);
+      outPhysics->airwaveFrequency = getF("airwaveFrequency", outPhysics->airwaveFrequency);
+      outPhysics->airwaveBeatMult = getF("airwaveBeatMult", outPhysics->airwaveBeatMult);
+      outPhysics->airwaveBassMult = getF("airwaveBassMult", outPhysics->airwaveBassMult);
+      outPhysics->airwaveIdleMult = getF("airwaveIdleMult", outPhysics->airwaveIdleMult);
+      outPhysics->airwaveDirection = getF("airwaveDirection", outPhysics->airwaveDirection);
+      outPhysics->airwaveAeroDirection = getF("airwaveAeroDirection", outPhysics->airwaveAeroDirection);
+    }
+  }
+
+  // 独立airwave节 (即使physics.active=false也可有声浪设置)
+  if (root.contains("airwave") && outPhysics) {
+    const auto &aw = root["airwave"];
+    if (aw.is_object()) {
+      outPhysics->airwaveActive = true;
+      auto getF = [&](const char *key, float def) -> float {
+        return aw.contains(key) ? aw[key].get<float>() : def;
+      };
+      outPhysics->airwaveVolume = getF("airwaveVolume", outPhysics->airwaveVolume);
+      outPhysics->airwaveDuration = getF("airwaveDuration", outPhysics->airwaveDuration);
+      outPhysics->airwaveWavelength = getF("airwaveWavelength", outPhysics->airwaveWavelength);
+      outPhysics->airwaveFrequency = getF("airwaveFrequency", outPhysics->airwaveFrequency);
+      outPhysics->airwaveBeatMult = getF("airwaveBeatMult", outPhysics->airwaveBeatMult);
+      outPhysics->airwaveBassMult = getF("airwaveBassMult", outPhysics->airwaveBassMult);
+      outPhysics->airwaveIdleMult = getF("airwaveIdleMult", outPhysics->airwaveIdleMult);
+      outPhysics->airwaveDirection = getF("airwaveDirection", outPhysics->airwaveDirection);
+      outPhysics->airwaveAeroDirection = getF("airwaveAeroDirection", outPhysics->airwaveAeroDirection);
     }
   }
 
@@ -942,65 +1178,79 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
 }
 
 // ============================================================================
-// save — 元数据优先, .fcc.json回退
+// save — 数据只持久化到 .fcc.json，不自动修改用户图片文件
+// 用户可通过右键菜单"保存到文件元数据"主动写入图片元数据
 // ============================================================================
 
 void OverlayState::save(const std::string &imagePath) const {
   if (imagePath.empty())
     return;
+  // 原则: fcc 不自动修改用户的原始图片/视频/音乐文件
+  // 所有数据只持久化到 .fcc.json
+  saveToJson(imagePath);
+}
 
-  // 内嵌封面(overlay key含'#'或embedded://协议): 文件路径不存在，直接使用 .fcc.json
+// ============================================================================
+// saveToMetadata — 将当前图片的 curves/physics/rotation 写入图片文件元数据
+// 用于将数据"烘焙"到图片文件中，在 .fcc.json 不可用时仍可加载
+// ============================================================================
+
+bool OverlayState::saveToMetadata(const std::string &imagePath) const {
+  if (imagePath.empty())
+    return false;
+
+  // 内嵌封面路径无法写入文件元数据
   bool isEmbeddedKey = imagePath.find('#') != std::string::npos ||
                        imagePath.find("embedded://") == 0;
-  if (isEmbeddedKey) {
-    saveToJson(imagePath);
-    return;
+  if (isEmbeddedKey)
+    return false;
+
+  // 检查格式是否支持
+  if (!image_meta::supportsMetadata(imagePath))
+    return false;
+
+  // 收集 rotation
+  int rotation = 0;
+  bool hasRotation = false;
+  if (rotations) {
+    auto rit = rotations->find(imagePath);
+    if (rit == rotations->end()) {
+      std::string altKey;
+      altKey.reserve(imagePath.size());
+      for (char c : imagePath)
+        altKey += (c == '/') ? '\\' : (c == '\\' ? '/' : c);
+      rit = rotations->find(altKey);
+    }
+    if (rit != rotations->end()) {
+      rotation = rit->second;
+      hasRotation = true;
+    }
   }
 
-  if (image_meta::supportsMetadata(imagePath)) {
-    // 元数据模式: 只保存当前图片的数据
-    int rotation = 0;
-    bool hasRotation = false;
-    if (rotations) {
-      // 尝试多种路径分隔符查找
-      auto rit = rotations->find(imagePath);
-      if (rit == rotations->end()) {
-        std::string altKey;
-        altKey.reserve(imagePath.size());
-        for (char c : imagePath)
-          altKey += (c == '/') ? '\\' : (c == '\\' ? '/' : c);
-        rit = rotations->find(altKey);
-      }
-      if (rit != rotations->end()) {
-        rotation = rit->second;
-        hasRotation = true;
-      }
-    }
-    const std::vector<BezierCurve> *curvesPtr = nullptr;
-    auto cit = imageCurves.find(imagePath);
-    if (cit != imageCurves.end() && !cit->second.empty())
-      curvesPtr = &cit->second;
+  // 收集 curves
+  const std::vector<BezierCurve> *curvesPtr = nullptr;
+  auto cit = imageCurves.find(imagePath);
+  if (cit != imageCurves.end() && !cit->second.empty())
+    curvesPtr = &cit->second;
 
-    const PhysicsParams *physicsPtr = nullptr;
-    auto pit = imagePhysics.find(imagePath);
-    if (pit != imagePhysics.end() && pit->second.active)
-      physicsPtr = &pit->second;
+  // 收集 physics (包括airwave-only的情况)
+  const PhysicsParams *physicsPtr = nullptr;
+  auto pit = imagePhysics.find(imagePath);
+  if (pit != imagePhysics.end() && (pit->second.active || pit->second.airwaveActive))
+    physicsPtr = &pit->second;
 
-    std::string json =
-        serializeSingleImage(rotation, hasRotation, curvesPtr, physicsPtr);
-    if (!image_meta::writeMeta(imagePath, json)) {
-      dbgPrint("[元数据] 写入失败, 回退到 .fcc.json: %s\n", imagePath.c_str());
-      // 清除图片中残留的旧元数据，避免下次load读到过期数据
-      image_meta::writeMeta(imagePath, "{}");
-      saveToJson(imagePath);
-    } else {
-      // 元数据写入成功后, 仍需保存 undo/redo 到 .fcc.json
-      saveToJson(imagePath);
-    }
+  // 序列化并写入
+  std::string jsonStr =
+      serializeSingleImage(rotation, hasRotation, curvesPtr, physicsPtr);
+  bool ok = image_meta::writeMeta(imagePath, jsonStr);
+  if (ok) {
+    dbgPrint("[元数据] saveToMetadata 成功: %s (curves=%zu, rotation=%d, physics=%d)\n",
+             imagePath.c_str(), curvesPtr ? curvesPtr->size() : 0,
+             hasRotation ? rotation : -1, physicsPtr ? 1 : 0);
   } else {
-    // 不支持的格式: 使用 .fcc.json
-    saveToJson(imagePath);
+    dbgPrint("[元数据] saveToMetadata 失败: %s\n", imagePath.c_str());
   }
+  return ok;
 }
 
 // ============================================================================
@@ -1105,7 +1355,7 @@ void OverlayState::load(const std::string &imagePath) {
         if (parseSingleImageMeta(meta, rotation, hasRotation, curves, nullptr,
                                  nullptr, &loadedPhysics)) {
           bool hasData = hasRotation || !curves.empty() ||
-                         loadedPhysics.active;
+                         loadedPhysics.active || loadedPhysics.airwaveActive;
           if (hasData) {
             dbgPrint("[元数据] 内嵌封面'%s': 从元数据加载成功 (curves=%zu)\n",
                      embeddedLabel.c_str(), curves.size());
@@ -1122,7 +1372,7 @@ void OverlayState::load(const std::string &imagePath) {
             }
             // undo/redo 不从内嵌元数据加载, 而是从 .fcc.json 加载
             loadUndoRedoFromJson(imagePath);
-            if (loadedPhysics.active)
+            if (loadedPhysics.active || loadedPhysics.airwaveActive)
               imagePhysics[imagePath] = loadedPhysics;
             return;
           }
@@ -1150,7 +1400,8 @@ void OverlayState::load(const std::string &imagePath) {
                                &redoHist, &loadedPhysics)) {
         // 元数据为空（如 {}）说明数据已迁移到 .fcc.json
         bool hasData = hasRotation || !curves.empty() || !undoHist.empty() ||
-                       !redoHist.empty() || loadedPhysics.active;
+                       !redoHist.empty() || loadedPhysics.active ||
+                       loadedPhysics.airwaveActive;
         if (hasData) {
           if (hasRotation && rotations) {
             (*rotations)[imagePath] = rotation;
@@ -1160,16 +1411,21 @@ void OverlayState::load(const std::string &imagePath) {
                 c = '\\';
             (*rotations)[rawKey] = rotation;
           }
-          if (!curves.empty()) {
-            imageCurves[imagePath] = std::move(curves);
+          if (!curves.empty() || loadedPhysics.active || loadedPhysics.airwaveActive) {
+            // 元数据有 curves/physics/airwave → 使用元数据，从 .fcc.json 补充 undo/redo
+            if (!curves.empty())
+              imageCurves[imagePath] = std::move(curves);
+            if (loadedPhysics.active || loadedPhysics.airwaveActive)
+              imagePhysics[imagePath] = loadedPhysics;
+            loadUndoRedoFromJson(imagePath);
+          } else {
+            // 元数据只有 rotation → curves/physics/undo/redo 都在 .fcc.json
+            // loadFromJson 加载全部（含 undo/redo），不再单独加载 undo/redo
+            loadFromJson(imagePath);
           }
-          if (loadedPhysics.active)
-            imagePhysics[imagePath] = loadedPhysics;
 
-          // undo/redo 从 .fcc.json 加载
-          loadUndoRedoFromJson(imagePath);
-
-          // 迁移: 如果元数据中有旧版 undo/redo, 转移到 .fcc.json 并清理元数据
+          // 迁移: 如果元数据中有旧版 undo/redo, 转移到 .fcc.json
+          // (不修改图片文件，只将 undo/redo 持久化到 .fcc.json)
           if (!undoHist.empty() || !redoHist.empty()) {
             dbgPrint("[元数据] 检测到旧版 undo/redo, 正在迁移到 .fcc.json\n");
             // 如果 .fcc.json 没有数据, 使用元数据中的旧版 undo/redo
@@ -1177,30 +1433,8 @@ void OverlayState::load(const std::string &imagePath) {
               undoStack = std::move(undoHist);
             if (redoStack.empty() && !redoHist.empty())
               redoStack = std::move(redoHist);
-            // 持久化 undo/redo 到 .fcc.json
+            // 持久化 undo/redo 到 .fcc.json (不修改图片文件)
             saveToJson(imagePath);
-            // 重新写入元数据(不含 undo/redo), 清理旧数据
-            int rot = 0;
-            bool hasRot = false;
-            if (rotations) {
-              auto rit = rotations->find(imagePath);
-              if (rit != rotations->end()) {
-                rot = rit->second;
-                hasRot = true;
-              }
-            }
-            const std::vector<BezierCurve> *curvesPtr = nullptr;
-            auto cit = imageCurves.find(imagePath);
-            if (cit != imageCurves.end() && !cit->second.empty())
-              curvesPtr = &cit->second;
-            const PhysicsParams *physicsPtr = nullptr;
-            auto pit = imagePhysics.find(imagePath);
-            if (pit != imagePhysics.end() && pit->second.active)
-              physicsPtr = &pit->second;
-            std::string cleanMeta =
-                serializeSingleImage(rot, hasRot, curvesPtr, physicsPtr);
-            image_meta::writeMeta(imagePath, cleanMeta);
-            dbgPrint("[元数据] 已清理元数据中的 undo/redo\n");
           }
 
           return;

@@ -4,6 +4,7 @@
 #include "settings_ui.h"
 #include "file_association.h"
 #include "i18n.h"
+#include "image_meta.h"
 #include "fcc_version.h"
 #include "image_ops.h"
 #include "image_save.h"
@@ -82,6 +83,7 @@ static json configToJson() {
   j["display"]["info_bar_duration_ms"] = g_config.infoBarDurationMs;
   j["display"]["jpeg_quality"] = g_config.jpegQuality;
   j["display"]["video_panel_height"] = g_config.videoPanelHeight;
+  j["display"]["video_panel_auto_hide"] = g_config.videoPanelAutoHide;
   j["display"]["music_panel_auto_hide"] = g_config.musicPanelAutoHide;
   j["display"]["media_volume"] = g_config.mediaVolume;
   // Lyrics
@@ -165,6 +167,20 @@ static json configToJson() {
   j["wind"]["direction"] = g_config.windDirection;
   j["wind"]["wavelength"] = g_config.windWavelength;
   j["wind"]["frequency"] = g_config.windFrequency;
+  // AirWave
+  j["airwave"]["version"] = 3;  // v3: 删除climax_mult, 新增base_force
+  j["airwave"]["enabled"] = g_config.airwaveEnabled;
+  j["airwave"]["base_force"] = g_config.airwaveBaseForce;
+  j["airwave"]["volume"] = g_config.airwaveVolume;
+  j["airwave"]["duration"] = g_config.airwaveDuration;
+  j["airwave"]["wavelength"] = g_config.airwaveWavelength;
+  j["airwave"]["frequency"] = g_config.airwaveFrequency;
+  j["airwave"]["beat_mult"] = g_config.airwaveBeatMult;
+  j["airwave"]["bass_mult"] = g_config.airwaveBassMult;
+  j["airwave"]["idle_mult"] = g_config.airwaveIdleMult;
+  j["airwave"]["direction"] = g_config.airwaveDirection;
+  j["airwave"]["aero_direction"] = g_config.airwaveAeroDirection;
+  j["airwave"]["cloth_boost"] = g_config.airwaveClothBoost;
   // Plugins
   j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
   j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
@@ -205,6 +221,8 @@ static json configToJson() {
   j["association"]["auto_videos"] = g_config.autoAssociateVideos;
   j["association"]["associate_music"] = g_config.associateMusic;
   j["association"]["auto_music"] = g_config.autoAssociateMusic;
+  // Startup behavior
+  j["startup"]["wait_physics_ready"] = g_config.waitPhysicsReady;
   return j;
 }
 
@@ -231,6 +249,8 @@ static void jsonToConfig(const json &j) {
   g_config.jpegQuality = get("display", "jpeg_quality", g_config.jpegQuality);
   g_config.videoPanelHeight =
       get("display", "video_panel_height", g_config.videoPanelHeight);
+  g_config.videoPanelAutoHide =
+      get("display", "video_panel_auto_hide", g_config.videoPanelAutoHide);
   g_config.musicPanelAutoHide =
       get("display", "music_panel_auto_hide", g_config.musicPanelAutoHide);
   g_config.lyricsFontSize =
@@ -355,6 +375,34 @@ static void jsonToConfig(const json &j) {
   g_config.windDirection = get("wind", "direction", g_config.windDirection);
   g_config.windWavelength = get("wind", "wavelength", g_config.windWavelength);
   g_config.windFrequency = get("wind", "frequency", g_config.windFrequency);
+  // AirWave — 版本迁移: v1(旧默认值)→v2(新默认值)
+  {
+      int awVer = get("airwave", "version", 0);
+      // 先从JSON加载所有值（用户自定义值保留）
+      g_config.airwaveVolume = get("airwave", "volume", g_config.airwaveVolume);
+      g_config.airwaveBaseForce = get("airwave", "base_force", g_config.airwaveBaseForce);
+      g_config.airwaveBeatMult = get("airwave", "beat_mult", g_config.airwaveBeatMult);
+      g_config.airwaveBassMult = get("airwave", "bass_mult", g_config.airwaveBassMult);
+      // v1→v2: 恰好等于旧默认值的, 替换为新默认值
+      if (awVer < 2) {
+          if (g_config.airwaveVolume == 0.2f)   g_config.airwaveVolume = 1.0f;
+          if (g_config.airwaveBeatMult == 10.0f) g_config.airwaveBeatMult = 20.0f;
+          if (g_config.airwaveIdleMult == 2.0f)   g_config.airwaveIdleMult = 1.0f;
+      }
+      // v3: bass_mult旧默认500→新默认100, duration旧默认0.5→新默认0.16
+      if (awVer < 3) {
+          if (g_config.airwaveBassMult == 500.0f) g_config.airwaveBassMult = 100.0f;
+          if (g_config.airwaveDuration == 0.5f)   g_config.airwaveDuration = 0.16f;
+      }
+  }
+  g_config.airwaveEnabled = get("airwave", "enabled", g_config.airwaveEnabled);
+  g_config.airwaveDuration = get("airwave", "duration", g_config.airwaveDuration);
+  g_config.airwaveWavelength = get("airwave", "wavelength", g_config.airwaveWavelength);
+  g_config.airwaveFrequency = get("airwave", "frequency", g_config.airwaveFrequency);
+  g_config.airwaveIdleMult = get("airwave", "idle_mult", g_config.airwaveIdleMult);
+  g_config.airwaveDirection = get("airwave", "direction", g_config.airwaveDirection);
+  g_config.airwaveAeroDirection = get("airwave", "aero_direction", g_config.airwaveAeroDirection);
+  g_config.airwaveClothBoost = get("airwave", "cloth_boost", g_config.airwaveClothBoost);
   // Plugins
   g_config.opencvPluginEnabled =
       get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);
@@ -415,6 +463,8 @@ static void jsonToConfig(const json &j) {
       get("association", "associate_music", g_config.associateMusic);
   g_config.autoAssociateMusic =
       get("association", "auto_music", g_config.autoAssociateMusic);
+  g_config.waitPhysicsReady =
+      get("startup", "wait_physics_ready", g_config.waitPhysicsReady);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }
@@ -715,7 +765,6 @@ void renderContextMenu() {
         }
       }
       if (ImGui::MenuItem(_("切换全屏"), keybinds().shortcutForAction("toggle_fullscreen").c_str())) {
-        // 和双击切换全屏一样的逻辑
         v.videoFullscreen = !v.videoFullscreen;
         if (v.videoFullscreen) {
           v.displayMode = 1;
@@ -723,13 +772,13 @@ void renderContextMenu() {
           v.savedOffsetX = v.offsetX;
           v.savedOffsetY = v.offsetY;
           v.scale = 1.0f;
-          v.offsetX = 0;
           v.offsetY = 0;
-          if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-            float r = std::min(v.screenW / v.currentNaturalW,
-                               v.screenH / v.currentNaturalH);
-            v.baseW = (float)v.currentNaturalW * r;
-            v.baseH = (float)v.currentNaturalH * r;
+          float fbw, fbh;
+          v.computeFullscreenSize(fbw, fbh);
+          if (fbw > 0) {
+            v.baseW = fbw; v.baseH = fbh;
+            float dispW = (v.rotation % 180 == 90) ? fbh : fbw;
+            v.offsetX = (dispW >= v.screenW * 0.8f) ? 0 : v.savedOffsetX;
           }
         } else {
           v.displayMode = 0;
@@ -744,21 +793,13 @@ void renderContextMenu() {
       }
       if (ImGui::MenuItem(_("原始尺寸"), nullptr)) {
         // 缩放100%，1像素=1像素（超屏缩小）
-        v.videoFullscreen = true;
+        v.videoFullscreen = false;
         v.displayMode = 2;
         v.scale = 1.0f;
         v.targetScale = 1.0f;
-        if (v.currentNaturalW > 0 && v.currentNaturalH > 0) {
-          v.baseW = (float)v.currentNaturalW;
-          v.baseH = (float)v.currentNaturalH;
-          float maxW = v.screenW * 0.95f;
-          float maxH = v.screenH * 0.82f;
-          if (v.baseW > maxW || v.baseH > maxH) {
-            float r = std::min(maxW / v.baseW, maxH / v.baseH);
-            v.baseW *= r;
-            v.baseH *= r;
-          }
-        }
+        float ow, oh;
+        v.computeOriginalSize(ow, oh, 0.82f);
+        if (ow > 0) { v.baseW = ow; v.baseH = oh; }
         v.needsUpdate = true;
         ImGui::CloseCurrentPopup();
       }
@@ -966,6 +1007,38 @@ void renderContextMenu() {
           if (g_overlay.redo()) {
             v.showToast(_("重做"));
             v.needsUpdate = true;
+          }
+          ImGui::CloseCurrentPopup();
+        }
+      }
+
+      // ---- 保存到文件元数据 ----
+      ImGui::Separator();
+      {
+        // 音乐模式下使用overlay key, 普通模式使用文件路径
+        std::string imgPath = g_overlay.currentImage.empty()
+                                  ? v.images.source(v.images.currentIndex())
+                                  : g_overlay.currentImage;
+        // 内嵌封面路径(含#或embedded://): 保存到.fcc.json(以音乐文件路径为key)
+        bool isEmbedded = imgPath.find('#') != std::string::npos ||
+                          imgPath.find("embedded://") == 0;
+        bool canSaveMeta = !imgPath.empty();
+        if (!isEmbedded)
+          canSaveMeta = canSaveMeta && image_meta::supportsMetadata(imgPath);
+        if (ImGui::MenuItem(_("保存到文件元数据"), nullptr, false, canSaveMeta)) {
+          bool ok = false;
+          if (isEmbedded) {
+            // 内嵌封面: 保存到.fcc.json (声浪参数+物理参数+曲线+旋转, 无undo/redo)
+            g_overlay.saveToJson(imgPath);
+            ok = true;
+          } else {
+            // 普通图片: 写入图片文件元数据 (含声浪参数, 无undo/redo)
+            ok = g_overlay.saveToMetadata(imgPath);
+          }
+          if (ok) {
+            v.showToast(_("已保存到文件元数据"));
+          } else {
+            v.showToast(_("保存失败"));
           }
           ImGui::CloseCurrentPopup();
         }
@@ -1277,7 +1350,7 @@ void renderSettingsWindow() {
 
   auto &v = g_viewer;
 
-  // 设置窗口宽高：从 fcc.ini 读取，默认 800x800
+  // 设置窗口宽高：从 fcc.json 读取，默认 800x800
   float initW = (float)g_config.settingsWindowWidth;
   float initH = (float)g_config.settingsWindowHeight;
   float imgCX = v.screenW * 0.5f + v.offsetX;
@@ -1352,10 +1425,10 @@ void renderSettingsWindow() {
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
       configSliderInt(_("信息栏时长(ms)"), &g_config.infoBarDurationMs, 0,
                       2000);
-      configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
       configCheckbox(_("始终置顶"), &g_config.alwaysOnTop);
       configCheckbox(_("默认驻留模式"), &g_config.defaultResidentMode);
+      configCheckbox(_("等待物理就绪再显示首图"), &g_config.waitPhysicsReady);
       configCheckbox(_("垂直同步"), &g_config.vsync);
       configCheckbox(_("信息栏显示FPS"), &g_config.showFps);
       {
@@ -1407,14 +1480,18 @@ void renderSettingsWindow() {
         }
       }
 
-      // ---- 音乐（仅MPV插件加载成功时显示） ----
+      // ---- 音乐视频（仅MPV插件加载成功时显示） ----
       if (media::available()) {
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("音乐"));
+        ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("音乐视频"));
+
+        // ---- 视频面板自动隐藏 ----
+        configCheckbox(_("视频面板自动隐藏"), &g_config.videoPanelAutoHide);
 
         // ---- 歌词显示 ----
         ImGui::Dummy(ImVec2(0, 2));
         configCheckbox(_("音乐面板自动隐藏"), &g_config.musicPanelAutoHide);
+        configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
         configSliderInt(_("歌词字号"), &g_config.lyricsFontSize, 10, 48);
 
         // 字体Family下拉选择
@@ -1474,6 +1551,23 @@ void renderSettingsWindow() {
           }
           ImGui::PopStyleColor();
           ImGui::PopStyleVar();
+        }
+
+        // ---- 声浪系统 ----
+        ImGui::Dummy(ImVec2(0, 4));
+        configCheckbox(_("声浪系统"), &g_config.airwaveEnabled);
+        if (g_config.airwaveEnabled) {
+          configSliderFloat(_("声浪基础力度"), &g_config.airwaveBaseForce, 0.0f, 0.2f, "%.3f");
+          configSliderFloat(_("声浪力度系数"), &g_config.airwaveVolume, 0, 2, "%.2f");
+          configSliderFloat(_("声浪持续时间"), &g_config.airwaveDuration, 0.0f, 0.5f, "%.2f");
+          configSliderFloat(_("声浪波纹波长"), &g_config.airwaveWavelength, 0.01f, 2.0f, "%.2f");
+          configSliderFloat(_("声浪波纹频率"), &g_config.airwaveFrequency, 0, 10, "%.1f");
+          configSliderFloat(_("律动力度倍率"), &g_config.airwaveBeatMult, 0, 100, "%.1f");
+          configSliderFloat(_("重低音力度倍率"), &g_config.airwaveBassMult, 0, 200, "%.1f");
+          configSliderFloat(_("全图气动倍率"), &g_config.airwaveIdleMult, 0, 2, "%.2f");
+          configSliderFloat(_("力度方向"), &g_config.airwaveDirection, 0, 12, "%.1f");
+          configSliderFloat(_("气动方向"), &g_config.airwaveAeroDirection, 0, 12, "%.1f");
+          configSliderFloat(_("全图布料增强"), &g_config.airwaveClothBoost, 0, 100, "%.1f");
         }
       }
 
@@ -2205,6 +2299,7 @@ typedef struct FccHostApi {
     int    (*video_get_sid)();
     void   (*video_set_aid)(int id);
     int    (*video_get_aid)();
+)";      static const char* s_apiRef2 = R"(
     const char* (*video_tracks_json)();
 
     // ---- v4: Display content control ----
@@ -2454,8 +2549,10 @@ const FccPluginApi* fcc_plugin_get_api(void);
                      + ImGui::GetTextLineHeightWithSpacing(); // 提示文字
       float apiTextH = std::max(150.0f, availH - afterH);
       ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(30, 30, 35, 255));
-      ImGui::InputTextMultiline("##apiRef", const_cast<char *>(s_apiRef),
-                                strlen(s_apiRef), ImVec2(-1, apiTextH),
+      // 合并两个字符串(绕过MSVC 16384字符限制)
+      static std::string s_apiFull = std::string(s_apiRef) + s_apiRef2;
+      ImGui::InputTextMultiline("##apiRef", const_cast<char *>(s_apiFull.c_str()),
+                                s_apiFull.length(), ImVec2(-1, apiTextH),
                                 ImGuiInputTextFlags_ReadOnly);
       ImGui::PopStyleColor();
 
@@ -2563,6 +2660,8 @@ const FccPluginApi* fcc_plugin_get_api(void);
   if (s_configDirty) {
     s_configDirty = false;
     settingsSave();
+    // 全局参数变化时更新物理参数默认值快照 (仅当前图片无专有参数时)
+    updateGlobalPhysicsDefaults();
   }
 }
 
@@ -2752,8 +2851,8 @@ void renderPhysicsParamsWindow() {
   // 按钮: 重置为全局默认 + 保存
   ImGui::Separator();
   if (ImGui::Button(_("重置为全局默认"), ImVec2(contentW * 0.5f, 0))) {
-    // 从当前全局config重新快照（用户可能在设置窗口中改过全局参数）
-    params.snapshotFromConfig(g_config);
+    // 从全局默认值恢复 (不能用当前g_config，因为可能已被本图参数覆盖)
+    params = getGlobalPhysicsDefaults();
     params.active = true;
     params.applyToConfig(g_config);
     s_ppDirty = true;
@@ -2763,7 +2862,8 @@ void renderPhysicsParamsWindow() {
   if (ImGui::Button(_("清除本图参数"), ImVec2(contentW * 0.45f, 0))) {
     params.active = false;
     g_overlay.imagePhysics.erase(imgPath);
-    // 恢复全局默认值 (当前g_config中的值即为全局值)
+    // 恢复全局默认值 (不能用当前g_config，因为可能已被本图参数覆盖)
+    getGlobalPhysicsDefaults().applyToConfig(g_config);
     g_overlay.save(imgPath);
     v.needsUpdate = true;
     closePhysicsParams();

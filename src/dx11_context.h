@@ -58,13 +58,18 @@ void dx11BeginFrame();
 void dx11Clear(float r, float g, float b, float a);
 
 /// 呈现：异步 Present，DWM 在 GPU 上合成
-void dx11Present();
+/// syncInterval: 0=不同步(立即), 1=等待一个垂直回扫(FLIP_DISCARD下真正VSync)
+void dx11Present(int syncInterval = 0);
 
 /// 等待显示器垂直回扫（VSync，支持任意刷新率）
 void dx11WaitForVBlank();
 
 /// 回读像素（仅测试用：staging texture）
 void dx11Readback(uint8_t* buffer, int w, int h);
+
+// 从DX11 MSAA RT直接捕获当前背景到staging buffer (不修改backbuffer, 不影响后续Present)
+// 用于粒子碰撞: 在图片渲染后、粒子渲染前调用
+void dx11CaptureBackground(uint8_t* buffer, int w, int h);
 
 /// HLSL 着色器编译辅助
 bool dx11CompileShader(const char* src, const char* entry, const char* target,

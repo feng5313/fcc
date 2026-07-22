@@ -1,7 +1,6 @@
 // ============================================================================
 // fcc Settings UI — Right-click menu + Settings window
 // Based on ImGui. Config changes are immediate. Persisted to fcc.json.
-// fcc.ini is read-only.
 // ============================================================================
 #pragma once
 #include "config.h"

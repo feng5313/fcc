@@ -222,12 +222,10 @@ GLTexture loadTexture(const std::string& path) {
     return uploadPixelData(path, pd);
 }
 
-extern const size_t fcc_jpg_size;
-
 // 从内存解码内嵌图片
 static PixelData decodeEmbedded() {
     int w, h, ch;
-    stbi_uc* px = stbi_load_from_memory(fcc_jpg_data, (int)fcc_jpg_size, &w, &h, &ch, 4);
+    stbi_uc* px = stbi_load_from_memory(fcc_jpg_data, (int)::fcc_jpg_size, &w, &h, &ch, 4);
     if (!px) return {};
     auto buf = std::make_shared<std::vector<uint8_t>>(
         px, px + (size_t)w * h * 4);

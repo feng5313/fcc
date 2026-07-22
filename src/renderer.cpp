@@ -18,6 +18,9 @@
 #include "fcc_jpg.h"
 #include "fcc_version.h"
 #include "image_decoder.h"
+
+// 粒子系统
+#include "particle/particle_demo.h"
 #include "font_registry.h"
 
 #ifdef _WIN32
@@ -216,12 +219,13 @@ void renderFrame() {
     ImGui_ImplWin32_NewFrame();
     ImGui_ImplDX11_NewFrame();
 #else
+    extern void ImGui_ImplGlfw_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
     ImGui_ImplOpenGL3_NewFrame();
 #endif
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(v.screenW, v.screenH);
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
-    io.MousePos = ImVec2(v.lastMouseX, v.lastMouseY);
     ImGui::NewFrame();
 
     // 每帧NewFrame后立即设置字号（直接修改当前帧生效的值）
@@ -239,7 +243,7 @@ void renderFrame() {
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
         ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
-        ImGuiWindowFlags_NoBringToFrontOnFocus;
+        ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoInputs;
 
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(v.screenW, v.screenH));
@@ -421,11 +425,11 @@ void renderFrame() {
     extern void renderContextMenu();
     renderContextMenu();
 
-    // 插件UI绘制回调（在ImGui上下文中）
-    plugins().broadcastUIDraw();
-
     ImGui::End();
     ImGui::PopStyleVar(2);
+
+    // 插件UI绘制回调（在##fcc窗口外部，作为独立顶层窗口）
+    plugins().broadcastUIDraw();
 
     // 视频控制面板（独立窗口，在##fcc End之后创建，确保z-order在##fcc之上）
     if (g_viewer.isMusic) {
@@ -443,6 +447,10 @@ void renderFrame() {
 
     // 线框独立物理参数窗口 (per-curve)
     renderCurvePhysicsWindow();
+
+    // 粒子系统UI
+    if (particles::g_particleDemo)
+        particles::g_particleDemo->renderUI();
 
     // 音量持久化：运行时音量变化 → 异步保存到 fcc.json（避免每帧写文件）
     if (g_viewer.videoVolume != g_config.mediaVolume) {
@@ -480,8 +488,9 @@ int g_musicDefaultTexW = 0, g_musicDefaultTexH = 0;
 static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
     if (texW <= 0 || texH <= 0) return;
     if (!v.dimsLoaded || v.baseW < 1.0f) {
-        // 启动：宽度从配置读取（默认1280），不超屏幕
-        v.baseW = std::min((float)g_config.musicCoverWidth, (float)v.screenW * 0.95f);
+        // 启动：宽度从配置读取（默认1280），全屏时使用屏幕宽度
+        float maxW = v.musicFullscreen ? (float)v.screenW : (float)v.screenW * 0.95f;
+        v.baseW = std::min((float)g_config.musicCoverWidth, maxW);
     }
     // 高度 = 宽度 / 宽高比
     float newBaseH = v.baseW * (float)texH / (float)texW;
@@ -733,15 +742,8 @@ void renderVideoFrame() {
                 if (!v.videoFullscreen)
                     v.calcBaseSize(vw, vh);
                 v.currentTexW = vw; v.currentTexH = vh;
-                v.currentNaturalW = vw; v.currentNaturalH = vh;
                 v.imageDownsampled = false;
             }
-        }
-            if (!v.videoFullscreen)
-                v.calcBaseSize(vw, vh);
-            v.currentTexW = vw; v.currentTexH = vh;
-            v.currentNaturalW = vw; v.currentNaturalH = vh;
-            v.imageDownsampled = false;
         }
         v.textureId = (ImTextureID)(intptr_t)s_videoTex;
         if (!v.dimsLoaded) {

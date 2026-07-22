@@ -1,0 +1,247 @@
+#pragma once
+// ============================================================================
+// procedural_textures.h — 程序化贴图生成系统
+//
+// 提供14+种程序化贴图生成器，所有贴图通过CPU算法实时生成RGBA数据，
+// 可直接上传到GPU纹理。支持参数化配置（颜色、尺寸、种子等）。
+//
+// 贴图类型:
+//   1.  柏林噪音 (基础FBM纹理)
+//   2.  各色树叶 (叶形+叶脉+渐变色)
+//   3.  各色花瓣 (花形+渐变+纹理)
+//   4.  纸张 (纤维纹理)
+//   5.  火 (湍流火焰)
+//   6.  雪花 (分形Koch曲线)
+//   7.  闪电 (分支放电)
+//   8.  水 (波纹叠加)
+//   9.  冰 (晶体Voronoi)
+//   10. 蒸汽 (柔化噪声)
+//   11. 激光 (辉光束)
+//   12. 各色墨渍 (流体扩散)
+//   13. 毛玻璃 (模糊噪声)
+//   14. 各种裂纹 (Voronoi边缘)
+// ============================================================================
+#include <cstdint>
+#include <vector>
+#include <string>
+
+namespace ptex {
+
+// ============================================================================
+// 贴图数据结构
+// ============================================================================
+struct Texture {
+    std::vector<uint8_t> data; // RGBA, row-major, bottom-to-top
+    int width = 0;
+    int height = 0;
+    int channels = 4; // 固定RGBA
+
+    bool valid() const { return !data.empty() && width > 0 && height > 0; }
+    const uint8_t* pixel(int x, int y) const {
+        return &data[(y * width + x) * 4];
+    }
+    uint8_t* pixel(int x, int y) {
+        return &data[(y * width + x) * 4];
+    }
+};
+
+// ============================================================================
+// 通用参数
+// ============================================================================
+struct GenParams {
+    int width = 128;
+    int height = 128;
+    uint32_t seed = 12345;
+};
+
+// ============================================================================
+// 各贴图类型的专属参数
+// ============================================================================
+// 叶形枚举 — 每种对应真实植物
+enum LeafShape {
+    LEAF_OVATE,        // 1. 卵形 — 橡树 Oak
+    LEAF_CORDATE,      // 2. 心形 — 紫叶李 Purple Leaf Plum
+    LEAF_PALMATE,      // 3. 掌状5裂 — 枫叶 Maple
+    LEAF_LANCEOLATE,   // 4. 披针形 — 柳叶 Willow
+    LEAF_FAN,          // 5. 扇形 — 银杏 Ginkgo
+    LEAF_NEEDLE,       // 6. 针形 — 松针 Pine
+    LEAF_OBLANCEOLATE, // 7. 倒披针形 — 竹叶 Bamboo
+    LEAF_TRIFOILATE,   // 8. 三出复叶 — 三叶草 Clover
+    LEAF_SAGITTATE,    // 9. 箭形 — 慈姑 Arrowhead
+    LEAF_ELLIPTIC      // 10. 椭圆形 — 桂花 Osmanthus
+};
+
+struct LeafParams {
+    int width = 128, height = 128;
+    uint32_t seed = 1;
+    // 颜色 (HSL)
+    float hue = 90.0f;       // 绿色默认, 秋叶调到30(橙)或0(红)
+    float saturation = 0.7f;
+    float lightness = 0.35f;
+    int veins = 7;            // 侧脉数量
+    float veinContrast = 0.4f;
+    // 叶形
+    LeafShape shape = LEAF_OVATE;
+    float aspectRatio = 0.6f; // 宽/高
+    float serration = 0.3f;   // 锯齿程度
+};
+
+// 花瓣形状枚举 — 每种对应真实植物
+enum PetalShape {
+    PETAL_ROUND,      // 1. 圆形 — 樱花 Cherry Blossom
+    PETAL_POINTED,    // 2. 尖形 — 玫瑰 Rose
+    PETAL_WAVY,       // 3. 波浪边缘 — 茉莉 Jasmine
+    PETAL_SPATULATE,  // 4. 匙形 — 向日葵 Sunflower
+    PETAL_BUTTERFLY,  // 5. 蝶形 — 蝴蝶兰 Phalaenopsis
+    PETAL_NOTCHED,    // 6. 心形凹缺 — 勿忘我 Forget-me-not
+    PETAL_FRILLED,    // 7. 皱边 — 康乃馨 Carnation
+    PETAL_LANCEOLATE, // 8. 披针形 — 剑兰 Gladiolus
+    PETAL_OBOVATE,    // 9. 倒卵形 — 茶花 Camellia
+    PETAL_TUBULAR     // 10. 管状喇叭 — 牵牛花 Morning Glory
+};
+
+struct PetalParams {
+    int width = 128, height = 128;
+    uint32_t seed = 1;
+    PetalShape shape = PETAL_ROUND;
+    float hue1 = 340.0f;      // 渐变色1 (基部)
+    float hue2 = 300.0f;      // 渐变色2 (尖端)
+    float saturation = 0.8f;
+    float lightness = 0.6f;
+    float curl = 0.15f;       // 卷曲程度
+};
+
+struct FireParams {
+    int width = 128, height = 256;
+    uint32_t seed = 1;
+    float intensity = 1.0f;
+    float turbulenceScale = 4.0f;
+};
+
+struct SnowflakeParams {
+    int width = 128, height = 128;
+    uint32_t seed = 1;
+    int branches = 6;
+    int depth = 4;            // 分形迭代深度
+    float thickness = 2.0f;
+};
+
+struct LightningParams {
+    int width = 128, height = 256;
+    uint32_t seed = 1;
+    float jaggedness = 0.7f;  // 锯齿程度
+    int branches = 4;         // 分支数量
+    float glowWidth = 3.0f;
+};
+
+struct WaterParams {
+    int width = 256, height = 256;
+    uint32_t seed = 1;
+    float wavelength = 16.0f;
+    float amplitude = 0.3f;
+    int waves = 5;
+};
+
+struct IceParams {
+    int width = 128, height = 128;
+    uint32_t seed = 1;
+    float density = 4.0f;     // Voronoi密度
+    float crystalSharpness = 0.8f;
+};
+
+struct SteamParams {
+    int width = 128, height = 256;
+    uint32_t seed = 1;
+    float softness = 0.6f;
+    float billowScale = 3.0f;
+};
+
+struct LaserParams {
+    int width = 64, height = 256;
+    float hue = 0.0f;         // 红色默认
+    float coreWidth = 0.15f;
+    float glowFalloff = 2.0f;
+};
+
+struct InkParams {
+    int width = 128, height = 128;
+    uint32_t seed = 1;
+    float hue = 220.0f;       // 蓝色默认
+    float saturation = 0.8f;
+    float spread = 0.7f;      // 扩散范围
+    int splatterCount = 5;
+};
+
+struct FrostedGlassParams {
+    int width = 128, height = 128;
+    uint32_t seed = 1;
+    float noiseScale = 8.0f;
+    float opacity = 0.5f;
+};
+
+struct CrackParams {
+    int width = 128, height = 128;
+    uint32_t seed = 1;
+    float density = 3.0f;     // Voronoi密度
+    float crackWidth = 1.5f;
+    float roughness = 0.5f;
+};
+
+struct PaperParams {
+    int width = 256, height = 256;
+    uint32_t seed = 1;
+    float hue = 40.0f;        // 米黄色
+    float saturation = 0.15f;
+    float lightness = 0.85f;
+    float fiberDensity = 30.0f;
+};
+
+// ============================================================================
+// 贴图生成函数 — 返回RGBA贴图
+// ============================================================================
+Texture generatePerlin(int w, int h, uint32_t seed = 1,
+                       float scale = 4.0f, int octaves = 5);
+
+Texture generateLeaf(const LeafParams& p);
+Texture generatePetal(const PetalParams& p);
+Texture generatePaper(const PaperParams& p);
+Texture generateFire(const FireParams& p);
+Texture generateSnowflake(const SnowflakeParams& p);
+Texture generateLightning(const LightningParams& p);
+Texture generateWater(const WaterParams& p);
+Texture generateIce(const IceParams& p);
+Texture generateSteam(const SteamParams& p);
+Texture generateLaser(const LaserParams& p);
+Texture generateInk(const InkParams& p);
+Texture generateFrostedGlass(const FrostedGlassParams& p);
+Texture generateCrack(const CrackParams& p);
+
+// ============================================================================
+// 参数化变体生成器 — 每种类型10种完全不同的形态
+// ============================================================================
+Texture generateSparkVariant(int variant, uint32_t seed);
+Texture generateSnowflakeVariant(int variant, uint32_t seed);
+Texture generateRainVariant(int variant, uint32_t seed);
+Texture generateDandelionVariant(int variant, uint32_t seed);
+Texture generateSmokeVariant(int variant, uint32_t seed);
+Texture generateFireflyVariant(int variant, uint32_t seed);
+Texture generateFireworkVariant(int variant, uint32_t seed);
+Texture generateHailVariant(int variant, uint32_t seed);
+
+// ============================================================================
+// 纹理图集 (Atlas) — 将多个贴图打包到一个大贴图中
+// ============================================================================
+struct AtlasEntry {
+    int x, y, w, h;           // 在图集中的位置
+    float u0, v0, u1, v1;     // UV坐标
+};
+
+struct TextureAtlas {
+    Texture texture;
+    std::vector<AtlasEntry> entries;
+    // 从若干贴图构建图集 (简单水平排列)
+    static TextureAtlas build(const Texture* textures, int count,
+                              int padding = 2);
+};
+
+} // namespace ptex

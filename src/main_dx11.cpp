@@ -13,7 +13,7 @@
 #include "viewer.h"
 
 #include "file_association.h"
-#include "gl_helpers.h" // g_pixelBuffer, g_fboW, g_fboH
+#include "gl_helpers.h" // g_pixelBuffer, g_fboW, g_fboH, ensureFBO, initFBOFuncs
 #include "i18n.h"
 #include "fcc_jpg.h"
 #include "fcc_version.h"
@@ -30,16 +30,23 @@
 #include "test_runner.h"
 #include "texture_cache.h"
 #include "font_registry.h"
+#include "particle/particle_demo.h"
 
 #ifdef _WIN32
 #include "dx11_context.h"
 #include "platform_win32.h"
+#include <windowsx.h>
 #endif
 
 // DX11 纹理管理接口（定义在 render_backend_dx11.cpp 中）
 extern "C" void *dx11GetTextureSRV(uint32_t handle);
 extern "C" uint32_t dx11CreateTexture(const uint8_t *rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t handle);
+extern "C" void dx11UpdateTexture(uint32_t handle, const uint8_t *rgba, int w, int h);
+// 全屏alpha blend叠加（定义在 render_backend_dx11.cpp 中）
+void dx11DrawFullscreen(uint32_t texId, bool alphaBlend);
+// OpenGL函数加载器初始化（定义在 imgui_impl_opengl3.cpp 中）
+extern "C" int imgl3wInit(void);
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -48,6 +55,11 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
 
+#ifndef GLFW_INCLUDE_NONE
+#define GLFW_INCLUDE_NONE
+#endif
+#include <GLFW/glfw3.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -55,9 +67,11 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <io.h>
 #include <iostream>
 #include <string>
+#include <nlohmann/json.hpp>
 #include <set>
 #include <thread>
 
@@ -92,6 +106,16 @@ double platformGetTime() {
   LARGE_INTEGER now;
   QueryPerformanceCounter(&now);
   return (double)(now.QuadPart - start.QuadPart) / (double)freq.QuadPart;
+}
+
+// 全局函数: 供input_handler调用 — 判断屏幕坐标是否在交互区域内
+extern "C" bool fccIsPointInteractive(int screenX, int screenY) {
+    extern HRGN getInteractiveRgn();
+    HRGN rgn = getInteractiveRgn();
+    if (!rgn) return false;
+    POINT pt = {screenX, screenY};
+    ScreenToClient(g_hwnd, &pt);
+    return PtInRegion(rgn, pt.x, pt.y) != FALSE;
 }
 
 // Win32 消息处理
@@ -161,21 +185,25 @@ int main(int argc, char **argv) {
   AddVectoredExceptionHandler(1, (PVECTORED_EXCEPTION_HANDLER)s_vehHandler);
 
   // 尽早加载配置，读取 debug 开关决定是否启用日志
+  // 配置由 settingsInit 从 fcc.json 加载，debug 开关需尽早读取
   {
     char exePath[MAX_PATH];
-    std::string configPathStr;
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-      fs::path exeDir = fs::path(exePath).parent_path();
-      fs::path parentIni = exeDir.parent_path() / "fcc.ini";
-      configPathStr = fs::exists(parentIni) ? parentIni.string()
-                                            : (exeDir / "fcc.ini").string();
-    } else {
-      configPathStr = "fcc.ini";
+      std::string exeDir = std::string(exePath);
+      size_t pos = exeDir.find_last_of('\\');
+      if (pos != std::string::npos)
+        exeDir = exeDir.substr(0, pos);
+      std::string jsonPath = exeDir + "\\fcc.json";
+      try {
+        if (std::filesystem::exists(jsonPath)) {
+          std::ifstream ifs(jsonPath);
+          nlohmann::json j;
+          ifs >> j;
+          if (j.contains("debug") && j["debug"].is_boolean())
+            g_config.debug = j["debug"].get<bool>();
+        }
+      } catch (...) {}
     }
-    if (!fs::exists(configPathStr))
-      g_config.save(configPathStr);
-    g_config.load(configPathStr);
-    // 日志写到 TEMP 目录
     setDebugEnabled(g_config.debug, "");
     dbgPrint("[fcc] main 入口, argc=%d\n", argc);
     for (int i = 0; i < argc; i++)
@@ -259,7 +287,7 @@ int main(int argc, char **argv) {
           "  fcc python <command>     Python脚本/pip管理\n\n"
           "选项:\n"
           "  --convert <输出路径>    格式转换（无UI），扩展名决定格式\n"
-          "  --quality <N>           JPEG/WebP 质量 1-100（默认95，读 ini）\n"
+          "  --quality <N>           JPEG/WebP 质量 1-100（默认95）\n"
           "  --shot <输出.png>       截图模式\n"
           "  --auto-test             自动化测试\n"
           "  --test-all              全量测试\n"
@@ -302,6 +330,7 @@ int main(int argc, char **argv) {
   ap.add_argument("--log-positions").flag().help("记录位置");
   ap.add_argument("--shot").help("截图输出路径");
   ap.add_argument("--no-exit").flag().help("不自动退出");
+  ap.add_argument("--particle").flag().help("启动时自动打开粒子面板");
 
   // 格式转换模式
   ap.add_argument("--convert")
@@ -332,20 +361,9 @@ int main(int argc, char **argv) {
   bool shotMode = ap.is_used("--shot");
   std::string shotOut =
       ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
+  bool openParticle = ap.get<bool>("--particle");
 
-  // ---- 配置（已在 main 入口处加载，这里获取路径供热重载用） ----
-  std::string configPathStr;
-  {
-    fs::path configPath;
-    char exePath[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-      fs::path exeDir = fs::path(exePath).parent_path();
-      fs::path parentIni = exeDir.parent_path() / "fcc.ini";
-      configPath = fs::exists(parentIni) ? parentIni : (exeDir / "fcc.ini");
-    } else
-      configPath = "fcc.ini";
-    configPathStr = configPath.string();
-  }
+  // ---- 配置已由 settingsInit 从 fcc.json 加载 ----
 
   // ---- 命令行转换模式：无 UI，直接转换后退出 ----
   if (ap.is_used("--convert")) {
@@ -360,14 +378,60 @@ int main(int argc, char **argv) {
   }
 
   if (pathArg.empty()) {
-    // No arguments: display embedded fcc.jpg directly from memory
-    g_viewer.embeddedDisplay = true;
-    pathArg = "embedded://fcc.jpg";
-    dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg（内存解码）\n");
+    if (autoTest) {
+      // auto-test模式: 生成800x600 BMP, 黑色背景 + 白色碰撞几何体(障碍物)
+      // 障碍物: 横条(模拟墙壁/平台), 用于测试碰撞检测+风力效果
+      std::string testDir = "D:\\work\\fcc\\temp";
+      CreateDirectoryA(testDir.c_str(), nullptr);
+      pathArg = testDir + "\\particle_test.bmp";
+      {
+        FILE* fp = fopen(pathArg.c_str(), "wb");
+        if (fp) {
+          int w = 800, h = 600;
+          int rowSize = ((w * 3 + 3) / 4) * 4;
+          uint8_t hdr[54] = {};
+          hdr[0]='B'; hdr[1]='M';
+          *(int*)(hdr+2)=54+rowSize*h; *(int*)(hdr+10)=54;
+          *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
+          *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
+          fwrite(hdr,1,54,fp);
+          // 像素缓冲 (BGR, bottom-up for BMP)
+          // BMP rows stored bottom-to-top: row 0 in file = bottom of image
+          std::vector<uint8_t> img(rowSize * h, 0); // 黑色背景
+          auto setPx = [&](int x, int y, uint8_t r, uint8_t g, uint8_t b) {
+            if (x < 0 || x >= w || y < 0 || y >= h) return;
+            // BMP: row 0 in file = bottom scanline, so flip Y
+            int rowIdx = (h - 1 - y);
+            img[rowIdx * rowSize + x * 3 + 0] = b;
+            img[rowIdx * rowSize + x * 3 + 1] = g;
+            img[rowIdx * rowSize + x * 3 + 2] = r;
+          };
+          auto fillRect = [&](int x0, int y0, int x1, int y1, uint8_t r, uint8_t g, uint8_t b) {
+            for (int y = y0; y < y1; y++)
+              for (int x = x0; x < x1; x++)
+                setPx(x, y, r, g, b);
+          };
+          // 障碍物1: 水平白条 (中间, 模拟墙壁)
+          fillRect(200, 250, 600, 270, 255, 255, 255);
+          // 障碍物2: 垂直白条 (左侧偏中, 模拟柱子)
+          fillRect(100, 150, 120, 450, 255, 255, 255);
+          // 障碍物3: 水平白条 (下方, 模拟平台)
+          fillRect(300, 400, 700, 420, 255, 255, 255);
+          fwrite(img.data(), 1, rowSize * h, fp);
+          fclose(fp);
+        }
+      }
+      dbgPrint("[fcc] auto-test: 生成碰撞测试图片 %s (黑底+白色障碍物)\n", pathArg.c_str());
+    } else {
+      // No arguments: display embedded fcc.jpg directly from memory
+      g_viewer.embeddedDisplay = true;
+      pathArg = "embedded://fcc.jpg";
+      dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg（内存解码）\n");
+    }
   }
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);
-  initTestRunner(testAll, autoTest, shotMode);
+  initTestRunner(autoTest);
   // ---- 启动计时 ----
   double tStart = platformGetTime();
 
@@ -612,6 +676,13 @@ int main(int argc, char **argv) {
   // 预初始化布料GPU渲染（避免首帧117ms延迟）
   initSoftBodyRender();
 
+  // ---- 粒子系统：延迟到主循环中初始化（异步，不阻塞首图显示） ----
+  // 原来在此处同步初始化glfwInit+GL上下文+纹理/shader/mesh创建，阻塞~600ms
+  // 改为主循环首帧渲染完毕后延迟初始化
+  GLFWwindow* glParticleCtx = nullptr;
+  static bool s_particleInitDone = false;
+  static bool s_particleInitStarted = false;
+
   // ---- SR 超分辨率引擎 ----
   double tBackendEnd = platformGetTime();
 
@@ -640,17 +711,49 @@ int main(int argc, char **argv) {
 
   // ---- 加载第一张图片（预加载器可能已解码完成） ----
   double tLoadStart = platformGetTime();
+
+  // 可选：等待物理Shader异步初始化完成后再加载首图
+  // 避免图片先无物理显示，~100ms后物理效果突兀应用
+  if (g_config.waitPhysicsReady) {
+    double tWaitStart = platformGetTime();
+    // 最多等待500ms，防止GPU初始化失败时永久阻塞
+    while (!isSoftBodyGPUReady()) {
+      double waited = platformGetTime() - tWaitStart;
+      if (waited > 0.5) {
+        dbgPrint("[启动] 等待物理Shader超时(500ms)，继续显示首图\n");
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    double tGPUReady = platformGetTime();
+    dbgPrint("[启动] 等待物理Shader: %.0fms\n",
+             (tGPUReady - tWaitStart) * 1000);
+  }
+
   showImage(
       g_viewer.images
           .currentIndex()); // 首图从像素缓存直接上传（预加载器已并行解码）
   double tLoadEnd = platformGetTime();
 
+  // waitPhysicsReady: 在showImage之后，同步完成首次物理rebuild+上传+步进
+  // 这样主循环第一帧渲染的就是带物理效果的图片
+  if (g_config.waitPhysicsReady && g_viewer.dimsLoaded &&
+      !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic) {
+    double tPhysPrepStart = platformGetTime();
+    prepareFirstFramePhysics();
+    double tPhysPrepEnd = platformGetTime();
+    dbgPrint("[启动] 物理预初始化: %.0fms\n",
+             (tPhysPrepEnd - tPhysPrepStart) * 1000);
+  }
+
+  double tTotalEnd = platformGetTime();
   dbgPrint("[启动] 窗口: %.0fms  DX11: %.0fms  ImGui+后端: %.0fms  插件+SR: "
-           "%.0fms  首图: %.0fms  总计: %.0fms\n",
+           "%.0fms  首图+物理: %.0fms  总计: %.0fms\n",
            (tDx11Start - tWin32Start) * 1000, (tDx11End - tDx11Start) * 1000,
            (tPluginStart - tBackendEnd) * 1000,
-           (tPluginEnd - tPluginStart) * 1000, (tLoadEnd - tLoadStart) * 1000,
-           (tLoadEnd - tStart) * 1000);
+           (tPluginEnd - tPluginStart) * 1000,
+           (tTotalEnd - tLoadStart) * 1000,
+           (tTotalEnd - tStart) * 1000);
 
   if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty() &&
       !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic) {
@@ -697,10 +800,21 @@ int main(int argc, char **argv) {
   // ============================================================================
   // 主循环
   // ============================================================================
+
   static double s_lastFrameTime = 0;
   static double s_physicsAccumulator = 0;
   double physicsFixedDt = 1.0 / g_config.physicsFps;
   bool running = true;
+
+  // 帧时序诊断
+  static int s_slowFrameCount = 0;
+  // 阶段计时（仅慢帧输出）
+  double tPlugin = 0, tPhysics = 0, t3D = 0, tPresent = 0;
+
+  // 自适应物理步数：根据上一帧总耗时动态限制物理步数
+  // 防止GPU管线饱和 → D3D11内部同步阻塞CPU → 死亡螺旋
+  static double s_prevFrameTotal = 0;  // 上一帧总耗时（秒）
+  static int s_physStepsThisFrame = 3; // 本帧允许的物理步数
 
   while (running) {
     try {
@@ -723,16 +837,8 @@ int main(int argc, char **argv) {
 
       double curTime = platformGetTime();
 
-      // 配置热重载
-      if (g_config.hotReload(configPathStr)) {
-        dbgPrint("[配置] fcc.ini 已热重载\n");
-        // 热重载 debug 开关
-        setDebugEnabled(g_config.debug, "");
-        SetWindowPos(g_hwnd,
-                     g_config.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0,
-                     0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        g_viewer.needsUpdate = true;
-      }
+      // 更新窗口交互区域(在processWin32Input之前,确保WindowFromPoint使用当前区域)
+      updateWindowHitRegion();
 
       if (!autoTest)
         processWin32Input(curTime);
@@ -821,7 +927,9 @@ int main(int argc, char **argv) {
         }
       }
       // 插件 update 回调
+      double _tPlugStart = platformGetTime();
       plugins().update(curTime);
+      tPlugin = platformGetTime() - _tPlugStart;
 
       // 挂起的异步图像加载
       if (!g_viewer.pendingImagePath.empty()) {
@@ -871,7 +979,10 @@ int main(int argc, char **argv) {
         bool videoPlaying =
             g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
         bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() ||
-                        isCurvePhysicsOpen(); // 设置/物理参数/线框物理窗口打开时必须持续渲染
+                        isCurvePhysicsOpen() ||
+                        (particles::g_particleDemo &&
+                         (particles::g_particleDemo->isPanelOpen() ||
+                          particles::g_particleDemo->isActive()));
         if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad &&
             !softBodyActive && !videoPlaying && !uiActive) {
@@ -890,30 +1001,47 @@ int main(int argc, char **argv) {
       }
 
       // 布料物理更新 — 固定步长累加器(不受显示帧率影响)
+      // 自适应步数: 根据上一帧总耗时动态限制物理步数
+      // GPU管线饱和时(D3D11命令队列满→任何D3D11调用内部同步阻塞CPU)
+      // 主动减少GPU负载，打破"帧慢→物理积压→GPU更忙→帧更慢"死亡螺旋
       {
+        double _tPhysStart = platformGetTime();
         float frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime
                                                                : curTime));
         s_lastFrameTime = curTime;
-        if (frameDt > 0 && frameDt < 0.25f) { // 限制最大步长防止卡顿后爆炸
+
+        // 自适应: 用上一帧总耗时(含Present阻塞)判断GPU是否积压
+        // 阈值设计(物理90Hz, dt=11ms):
+        //   <33ms(30fps+): 全速3步  — GPU跟得上
+        //   33~66ms(15~30fps): 2步  — GPU开始积压，减载
+        //   66~150ms: 1步          — GPU严重积压，最小负载
+        //   >150ms: 0步(跳过)       — GPU饱和，让GPU追赶
+        if (s_prevFrameTotal > 0.150)
+          s_physStepsThisFrame = 0;
+        else if (s_prevFrameTotal > 0.066)
+          s_physStepsThisFrame = 1;
+        else if (s_prevFrameTotal > 0.033)
+          s_physStepsThisFrame = 2;
+        else
+          s_physStepsThisFrame = 3;
+
+        if (frameDt > 0 && frameDt < 0.25f) {
           s_physicsAccumulator += frameDt;
-          while (s_physicsAccumulator >= physicsFixedDt) {
-            // v4: Physics plugin pre-update hook
+          int maxPhysicsSteps = s_physStepsThisFrame;
+          while (s_physicsAccumulator >= physicsFixedDt && maxPhysicsSteps-- > 0) {
             plugins().physicsPreUpdate(curTime, (float)physicsFixedDt);
-            // v4: Allow plugin to completely replace physics step
             if (!plugins().customPhysicsStep(curTime, (float)physicsFixedDt)) {
               updateSoftBody((float)physicsFixedDt);
             }
-            // v4: Physics plugin post-update hook
             plugins().physicsPostUpdate(curTime, (float)physicsFixedDt);
             s_physicsAccumulator -= physicsFixedDt;
           }
+          if (s_physicsAccumulator > physicsFixedDt * 3)
+            s_physicsAccumulator = 0;
         }
-        // 热重载后更新固定步长
         physicsFixedDt = 1.0 / g_config.physicsFps;
+        tPhysics = platformGetTime() - _tPhysStart;
       }
-
-      // 更新窗口命中区域（控制鼠标穿透）
-      updateWindowHitRegion();
 
       // ---- DX11 渲染 ----
       dx11BeginFrame();
@@ -943,23 +1071,18 @@ int main(int argc, char **argv) {
         const uint8_t *ovPixels = plugins().displayOverridePixels(&ovW, &ovH);
         if (ovPixels && ovW > 0 && ovH > 0) {
           if (curVer != s_lastOvrVer) {
-            // Remember old texture size for proportional display resize
             int oldTexW = g_viewer.currentTexW;
             int oldTexH = g_viewer.currentTexH;
-            if (s_ovrTexId)
-              dx11DestroyTexture(s_ovrTexId);
-            s_ovrTexId = dx11CreateTexture(ovPixels, ovW, ovH);
+            // 先创建新纹理再销毁旧纹理，确保 textureId 始终有效
+            uint32_t newTexId = dx11CreateTexture(ovPixels, ovW, ovH);
+            uint32_t oldTexId = s_ovrTexId;
+            s_ovrTexId = newTexId;
             s_ovrTexW = ovW;
             s_ovrTexH = ovH;
             s_lastOvrVer = curVer;
-            // 新override纹理创建时，立即清除物理变形缓冲。
-            // checkSoftBodyRebuild()在DX11渲染之前运行，无法检测到本帧
-            // textureId的变化。如果不清除，renderImage3D_Dynamic会用旧
-            // 物理变形数据渲染新纹理，导致前几帧mesh乱模。
+            if (oldTexId) dx11DestroyTexture(oldTexId);
             if (render::g_backend)
               render::g_backend->setDeformBuffer(nullptr, 0);
-            // Non-music: adjust display size proportionally to texture size change
-            // This makes upscaled images actually appear LARGER on screen
             if (!g_viewer.isMusic && oldTexW > 0 && oldTexH > 0) {
               float ratioW = (float)s_ovrTexW / (float)oldTexW;
               float ratioH = (float)s_ovrTexH / (float)oldTexH;
@@ -974,9 +1097,12 @@ int main(int argc, char **argv) {
             g_viewer.imageDownsampled = false;
             // 音乐模式：保持宽度不变，高度跟随封面宽高比
             // 同时补偿offsetY使图片底部（面板位置）不随高度变化而移动
-            if (g_viewer.baseW < 1.0f)
-              g_viewer.baseW = std::min((float)g_config.musicCoverWidth,
-                                        (float)g_viewer.screenW * 0.95f);
+            if (g_viewer.baseW < 1.0f) {
+              float maxW = g_viewer.musicFullscreen
+                               ? (float)g_viewer.screenW
+                               : (float)g_viewer.screenW * 0.95f;
+              g_viewer.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+            }
             float newBaseH =
                 g_viewer.baseW * (float)s_ovrTexH / (float)s_ovrTexW;
             // 补偿offsetY：dOffsetY = -(newBaseH - oldBaseH)*scale/2
@@ -985,6 +1111,7 @@ int main(int argc, char **argv) {
               float dY = -(newBaseH - g_viewer.baseH) * g_viewer.scale * 0.5f;
               g_viewer.offsetY += dY;
               g_viewer.targetOffsetY = g_viewer.offsetY;
+              resetClothDragTracking();
             }
             g_viewer.baseH = newBaseH;
             g_viewer.currentTexW = s_ovrTexW;
@@ -1006,8 +1133,136 @@ int main(int argc, char **argv) {
       double t3DStart = platformGetTime();
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
-      // ImGui 渲染
+      // ---- 粒子系统延迟初始化 (首图已显示, 不阻塞启动) ----
+      // 在首帧渲染完毕后初始化粒子系统的OpenGL上下文和资源
+      if (!s_particleInitDone && !s_particleInitStarted && g_viewer.dimsLoaded) {
+        s_particleInitStarted = true;
+        dbgPrint("[fcc] >>> 粒子系统延迟初始化开始\n"); fflush(stderr);
+        if (!glfwInit()) {
+          dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n"); fflush(stderr);
+          s_particleInitDone = true;
+        } else {
+          glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+          glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+          glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+          glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+          glParticleCtx = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
+          if (glParticleCtx) {
+            glfwMakeContextCurrent(glParticleCtx);
+            int glInitRet = imgl3wInit();
+            if (glInitRet == 0 && particles::initParticleDemo(fbW, fbH)) {
+              dbgPrint("[fcc] 粒子系统初始化成功 (延迟)\n");
+              setTestRunnerGLContext(glParticleCtx);
+              if (openParticle) {
+                particles::g_particleDemo->toggleUI();
+                particles::g_particleDemo->setPreset(particles::PresetEffect::AutumnLeaves);
+                particles::g_particleDemo->setActive(true);
+              }
+            } else {
+              dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
+            }
+            glfwMakeContextCurrent(nullptr);
+          } else {
+            dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
+          }
+          glfwDefaultWindowHints();
+        }
+        s_particleInitDone = true;
+      }
+
+      // 粒子系统渲染 (OpenGL FBO → 像素读回 → DX11纹理 → 全屏叠加)
+      // 性能优化: 粒子FBO使用半分辨率(4K→1080p), 减少4倍数据传输(33MB→8MB)
+      // 粒子是柔光效果, 半分辨率视觉差异极小
+      static uint32_t s_particleTex = 0;
+      static int s_particleTexW = 0, s_particleTexH = 0;
+      static uint8_t* s_particleBuf = nullptr;
+      static int s_particleBufSize = 0;
+      // 碰撞背景上传: DX11模式下从backbuffer捕获图像内容
+      static int s_collisionUploadCounter = 0;
+      if (particles::g_particleDemo && glParticleCtx &&
+          particles::g_particleDemo->isActive()) {
+        // 粒子FBO使用半分辨率
+        int particleW = g_dx11.width / 2;
+        int particleH = g_dx11.height / 2;
+        if (particleW < 1) particleW = 1;
+        if (particleH < 1) particleH = 1;
+
+        // 分配粒子像素缓冲区(半分辨率)
+        int particleBufSize = particleW * particleH * 4;
+        if (particleBufSize > s_particleBufSize) {
+            delete[] s_particleBuf;
+            s_particleBuf = new uint8_t[particleBufSize];
+            s_particleBufSize = particleBufSize;
+        }
+
+        // 每隔~10帧上传碰撞背景 (低频更新, 避免每帧GPU stall)
+        s_collisionUploadCounter++;
+        if (particles::g_particleDemo->isPixelCollisionEnabled() && 
+            g_viewer.dimsLoaded && s_collisionUploadCounter >= 10) {
+          s_collisionUploadCounter = 0;
+          static uint8_t* s_collisionBuf = nullptr;
+          static int s_collisionBufSize = 0;
+          int needSize = g_dx11.width * g_dx11.height * 4;
+          if (needSize > s_collisionBufSize) {
+            delete[] s_collisionBuf;
+            s_collisionBuf = new uint8_t[needSize];
+            s_collisionBufSize = needSize;
+          }
+          dx11CaptureBackground(s_collisionBuf, g_dx11.width, g_dx11.height);
+          // BGRA格式 (DX11 backbuffer), setCollisionBackground会转RGBA
+          particles::g_particleDemo->setCollisionBackground(s_collisionBuf, g_dx11.width, g_dx11.height, true);
+        }
+
+        glfwMakeContextCurrent(glParticleCtx);
+        static bool s_fboFuncsInit = false;
+        if (!s_fboFuncsInit) { initFBOFuncs(); s_fboFuncsInit = true; }
+
+        static double s_lastParticleTime = 0;
+        float particleDt = (float)(curTime - (s_lastParticleTime > 0 ? s_lastParticleTime : curTime - 0.016));
+        if (particleDt <= 0.0f || particleDt > 0.25f) particleDt = 0.016f; // 首帧或卡顿后使用默认值
+        s_lastParticleTime = curTime;
+        // 仅在粒子激活时才做GL渲染+PBO回读; 面板打开但未激活时跳过
+        bool rendered = false;
+        if (particles::g_particleDemo->isActive()) {
+            rendered = particles::g_particleDemo->renderToPixels(s_particleBuf, particleW, particleH, particleDt);
+        }
+
+        if (rendered) {
+          if (s_particleTexW != particleW || s_particleTexH != particleH) {
+            if (s_particleTex) dx11DestroyTexture(s_particleTex);
+            s_particleTex = dx11CreateTexture(s_particleBuf, particleW, particleH);
+            s_particleTexW = particleW;
+            s_particleTexH = particleH;
+          } else {
+            dx11UpdateTexture(s_particleTex, s_particleBuf, particleW, particleH);
+          }
+        } else {
+          // 粒子未激活：销毁旧纹理，避免残留最后一帧
+          if (s_particleTex) { dx11DestroyTexture(s_particleTex); s_particleTex = 0; }
+          s_particleTexW = 0; s_particleTexH = 0; // 重置尺寸，确保下次激活时重建纹理
+        }
+        // glFlush确保PBO异步读回命令提交到GPU队列, 避免下一帧glMapBuffer stall
+        // DX11模式下glFlush不在静态链接中, 需动态获取
+        typedef void (*PFN_GLFLUSH)(void);
+        static PFN_GLFLUSH pFlush = (PFN_GLFLUSH)glfwGetProcAddress("glFlush");
+        if (pFlush) pFlush();
+        glfwMakeContextCurrent(nullptr);
+      }
+
+      // 粒子未激活时清理残留纹理
+      if (particles::g_particleDemo && !particles::g_particleDemo->isActive() && s_particleTex) {
+        dx11DestroyTexture(s_particleTex); s_particleTex = 0;
+        s_particleTexW = 0; s_particleTexH = 0;
+      }
+
+      // 粒子纹理全屏叠加（在ImGui之前，粒子在图片上方但UI面板下方）
+      if (s_particleTex) {
+        dx11DrawFullscreen(s_particleTex, true);
+      }
+
+      // ImGui 渲染（最上层）
       ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+      t3D = platformGetTime() - t3DStart;
 
       // 测试回读 — 必须在 Present 之前读取 backbuffer
       // （FLIP_DISCARD swap chain 在 Present 后 backbuffer 内容未定义）
@@ -1015,7 +1270,15 @@ int main(int argc, char **argv) {
         dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
       }
 
-      dx11Present();
+      // auto-test: DX11渲染+回读后检测像素和GPU顶点（检测乱模/缺帧）
+      if (autoTest) runAutoTestPostRender(platformGetTime());
+
+      double _tPresStart = platformGetTime();
+      // VSync: vsync=true时Present(1)让FLIP_DISCARD交换链同步到VBlank
+      //   Present(1)在帧延迟管线满时阻塞CPU, 自然锁定到显示器刷新率
+      int syncInterval = (!autoTest && !testAll && g_config.vsync) ? 1 : 0;
+      dx11Present(syncInterval);
+      tPresent = platformGetTime() - _tPresStart;
 
       // 截图模式
       if (shotMode && g_viewer.dimsLoaded && g_pixelBuffer) {
@@ -1023,14 +1286,26 @@ int main(int argc, char **argv) {
           g_viewer.shouldExit = true;
       }
 
-      // auto-test模式不等待vsync，最大化FPS
-      if (g_config.vsync && !autoTest)
-        dx11WaitForVBlank();
+      // 帧时序诊断 + 记录本帧总耗时供下一帧自适应使用
+      {
+        double frameEnd = platformGetTime();
+        s_prevFrameTotal = frameEnd - frameStart;
+        double frameMs = s_prevFrameTotal * 1000.0;
+        if (frameMs > 100.0) {
+          s_slowFrameCount++;
+          dbgPrint("[帧时序] SLOW %.0fms (plug=%.1f phys=%.1f 3d=%.1f pres=%.1f steps=%d) #%d\n",
+                   frameMs, tPlugin * 1000.0, tPhysics * 1000.0,
+                   t3D * 1000.0, tPresent * 1000.0, s_physStepsThisFrame, s_slowFrameCount);
+        }
+      }
 
-      // 最大帧率限制（vsync之后，确保实际帧率不超maxFps）
-      // maxFps=0 或 200 表示不限帧率
-      if (!autoTest && !testAll && g_config.maxFps > 0 &&
-          g_config.maxFps < 200) {
+      // 帧率限制 (第二层): maxFps始终生效, 与VSync叠加
+      // vsync=true + maxFps=60: Present(1)锁定到刷新率, sleep进一步限制到60fps
+      // vsync=true + maxFps=200: 仅Present(1), 不额外sleep
+      // vsync=false + maxFps=60: 仅sleep限制
+      // vsync=false + maxFps=200: 无限制
+      if (!autoTest && !testAll &&
+          g_config.maxFps > 0 && g_config.maxFps < 200) {
         double targetFrameTime = 1.0 / (double)g_config.maxFps;
         double elapsed = platformGetTime() - frameStart;
         if (elapsed < targetFrameTime) {
@@ -1052,15 +1327,20 @@ int main(int argc, char **argv) {
   // ============================================================================
   // 清理
   // ============================================================================
+  double cleanupStart = platformGetTime();
   dbgPrint("[fcc] 清理开始\n");
   // 先关闭媒体播放（需要调用mpv插件函数），再卸载插件
   if (g_viewer.mediaInitialized) {
     media::shutdown();
     g_viewer.mediaInitialized = false;
   }
+  double tUnloadStart = platformGetTime();
   plugins().unload();
+  dbgPrint("[fcc] 插件卸载: %.0fms\n", (platformGetTime() - tUnloadStart) * 1000);
+  double tPreloaderStop = platformGetTime();
   stopPreloader();
-  dbgPrint("[fcc] 预加载器已停止\n");
+  dbgPrint("[fcc] 预加载器已停止: %.0fms\n",
+           (platformGetTime() - tPreloaderStop) * 1000);
 
   if (render::g_backend) {
     if (g_mesh != render::INVALID_MESH)
@@ -1082,5 +1362,6 @@ int main(int argc, char **argv) {
 
   dx11Shutdown();
   cleanupPlatformWin32();
+  dbgPrint("[fcc] 清理完成: %.0fms\n", (platformGetTime() - cleanupStart) * 1000);
   return 0;
 }

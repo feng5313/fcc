@@ -44,7 +44,10 @@ void cleanupPlatformWin32();
 /// 设置/取消驻留模式
 void setResidentMode(bool enabled);
 
-/// 更新窗口命中区域为图片矩形+信息栏（区域外鼠标穿透到桌面）
+/// 更新窗口交互区域 + 动态WS_EX_TRANSPARENT鼠标穿透
 void updateWindowHitRegion();
+
+/// 获取当前交互区域 (供input_handler判断鼠标是否在交互区域)
+HRGN getInteractiveRgn();
 
 #endif // _WIN32

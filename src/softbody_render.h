@@ -12,11 +12,19 @@ struct ViewerState;
 /// 初始化布料渲染（获取网格信息，初始化deformer）
 void initSoftBodyRender();
 
+/// GPU物理引擎是否就绪（异步初始化完成）
+bool isSoftBodyGPUReady();
+
+/// 同步完成首次物理rebuild + GPU上传 + 首次物理步进
+/// 用于waitPhysicsReady=true时，在主循环前准备就绪
+/// 返回true表示物理已就绪，首帧即可显示带物理效果
+bool prepareFirstFramePhysics();
+
 /// 每帧调用：物理步进 + 更新图片网格VBO
 void updateSoftBody(float dt);
 
-/// 渲染前检查：曲线变更时重建布料
-void checkSoftBodyRebuild();
+/// 渲染前检查：曲线变更时重建布料。返回 true 表示本帧触发了重建。
+bool checkSoftBodyRebuild();
 
 /// 设置GPU端交互参数 (每帧调用, 由input_handler设置)
 void setGPUInteraction(int type, float u, float v, float strength, float radius,
@@ -29,3 +37,34 @@ bool toggleWind();
 
 /// 获取微风运行时开关状态
 bool isWindEnabled();
+
+/// 设置直接风力覆盖 (插件声浪系统调用)
+/// 当 active=true 时, 跳过微风随机触发逻辑, 直接使用 forceX/forceY 作为风力
+/// 当 active=false 时, 恢复微风正常逻辑
+/// wavelength/frequency: 声浪波纹参数 (<=0 表示使用微风默认值)
+void setDirectWind(bool active, float forceX, float forceY,
+                   float wavelength = 0, float frequency = 0);
+
+/// Force-enable full-image cloth (plugin airwave system)
+/// When true, cloth is active even if clothEnabled=false and no curves exist
+void setClothOverride(bool enabled);
+
+/// Force-disable full-image cloth (plugin airwave system)
+/// When true, cloth particles are frozen even if clothEnabled=true
+/// Used when airwave idleMult=0 (e.g. curves exist → no full-image cloth needed)
+void setClothForceDisable(bool disabled);
+
+/// 设置布料专用风力 (插件声浪系统气动方向)
+/// 独立于direct_wind，仅作用于全图布料粒子，不影响曲线柔体
+void setClothWind(bool active, float forceX, float forceY);
+
+/// 封面切换后重置拖拽速度追踪状态。
+void resetClothDragTracking();
+
+/// 获取声浪directWind状态 (测试诊断用)
+bool isDirectWindActive();
+float getDirectWindForceX();
+float getDirectWindForceY();
+bool isClothWindActive();
+float getClothWindForceX();
+float getClothWindForceY();

@@ -13,14 +13,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 不再使用全局 add_compile_definitions 以避免全量重编译。
 
 # ============================================================================
-# 版本号自动递增：从 fcc.ini 读取版本，递增编译号，写回，注入编译定义
-# 格式: major.minor.build (如 1.2.12)
+# 版本号自动递增：从 VERSION 文件读取版本，递增编译号，写回
+# 格式: major.minor.build (如 1.3.31)
 # 规则: 每次编译 build+1，build 达到 99 时归 1 并 minor+1
 # ============================================================================
-set(FCC_INI "${CMAKE_CURRENT_SOURCE_DIR}/fcc.ini")
-if(EXISTS "${FCC_INI}")
-    file(READ "${FCC_INI}" _ini_content)
-    string(REGEX MATCH "app_version[ \t]*=[ \t]*([0-9]+)\\.([0-9]+)\\.([0-9]+)" _ver_match "${_ini_content}")
+set(FCC_VERSION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+if(EXISTS "${FCC_VERSION_FILE}")
+    file(READ "${FCC_VERSION_FILE}" _ver_raw)
+    string(STRIP "${_ver_raw}" _ver_raw)
+    string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _ver_match "${_ver_raw}")
     if(_ver_match)
         set(_ver_major ${CMAKE_MATCH_1})
         set(_ver_minor ${CMAKE_MATCH_2})
@@ -31,18 +32,15 @@ if(EXISTS "${FCC_INI}")
             math(EXPR _ver_minor "${_ver_minor} + 1")
         endif()
         set(FCC_VERSION "${_ver_major}.${_ver_minor}.${_ver_new_build}")
-        # 写回 fcc.ini
-        string(REGEX REPLACE "app_version[ \t]*=[ \t]*[0-9]+\\.[0-9]+\\.[0-9]+"
-               "app_version = ${FCC_VERSION}" _ini_updated "${_ini_content}")
-        file(WRITE "${FCC_INI}" "${_ini_updated}")
+        file(WRITE "${FCC_VERSION_FILE}" "${FCC_VERSION}\n")
         message(STATUS "版本号: ${_ver_major}.${_ver_minor}.${_ver_build} -> ${FCC_VERSION}")
     else()
-        set(FCC_VERSION "1.2.12")
-        message(WARNING "无法从 fcc.ini 解析版本号，使用默认 ${FCC_VERSION}")
+        set(FCC_VERSION "1.3.31")
+        message(WARNING "无法从 VERSION 文件解析版本号，使用默认 ${FCC_VERSION}")
     endif()
 else()
-    set(FCC_VERSION "1.2.12")
-    message(WARNING "fcc.ini 不存在，使用默认版本号 ${FCC_VERSION}")
+    set(FCC_VERSION "1.3.31")
+    message(WARNING "VERSION 文件不存在，使用默认版本号 ${FCC_VERSION}")
 endif()
 # 生成版本信息源文件（仅此文件受版本变化影响，避免全量重编译）
 configure_file(
@@ -113,6 +111,8 @@ if(FCC_USE_DX11 AND WIN32)
         ${IMGUI_DIR}/imgui_widgets.cpp
         ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp
         ${IMGUI_DIR}/backends/imgui_impl_win32.cpp
+        # 粒子系统使用OpenGL渲染，需要 imgui_impl_opengl3 提供GL函数
+        ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
     )
     set(IMGUI_BACKEND_INCLUDES
         ${IMGUI_DIR}
@@ -288,6 +288,21 @@ else()
     target_sources(fcc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp)
 endif()
 
+# ---- 粒子系统 + 程序化贴图系统 ----
+target_sources(fcc PRIVATE
+    src/particle/procedural_textures.cpp
+    src/particle/procedural_textures2.cpp
+    src/particle/procedural_textures3.cpp
+    src/particle/procedural_textures4.cpp
+    src/particle/particle_system.cpp
+    src/particle/particle_system_opengl.cpp
+    src/particle/particle_textures.cpp
+    src/particle/particle_demo.cpp
+    src/particle/particle_mesh.cpp
+    src/particle/particle_collision.cpp
+)
+message(STATUS "粒子系统: 已启用 (纯GPU Compute Shader + 程序化贴图)")
+
 if(WIN32)
     target_sources(fcc PRIVATE src/platform_win32.cpp)
 endif()
@@ -300,15 +315,14 @@ if(WIN32)
     endif()
 endif()
 
-target_include_directories(fcc PRIVATE src src/plugins 3rd)
+target_include_directories(fcc PRIVATE src src/plugins src/particle 3rd)
 # 版本信息源文件（configure_file 生成，版本变更时仅重编译此文件）
 target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
 # GLFW 头文件始终包含（即使 DX11 模式也需要 GLFWwindow 类型定义）
 target_include_directories(fcc PRIVATE 3rd/glfw/include)
 target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
-if(NOT (FCC_USE_DX11 AND WIN32))
-    target_link_libraries(fcc PRIVATE glfw)
-endif()
+# 始终链接 GLFW — DX11 模式需要隐藏 OpenGL 上下文用于粒子系统渲染
+target_link_libraries(fcc PRIVATE glfw)
 
 if(FCC_COMPILE_DEFS)
     target_compile_definitions(fcc PRIVATE ${FCC_COMPILE_DEFS})
