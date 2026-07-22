@@ -139,14 +139,21 @@ void killMusicInstances() {
 }
 
 // ============================================================================
-// 鼠标穿透：WM_NCHITTEST (不使用SetWindowRgn, 避免裁剪DComp渲染)
+// 鼠标穿透：WM_NCHITTEST + HTTRANSPARENT
 // updateWindowHitRegion构建交互区域 → s_interactiveRgn
 // main_dx11.cpp的WndProc在WM_NCHITTEST中用PtInRegion判断
 //   区域内 → HTCLIENT (窗口接收事件)
 //   区域外 → HTTRANSPARENT (鼠标穿透到桌面)
+//
+// ⚠️ 不使用 SetWindowRgn:
+//   SetWindowRgn对 WS_EX_NOREDIRECTIONBITMAP + DComp 窗口会触发DWM视觉树重裁剪,
+//   每帧调用导致DWM频繁重组 → 与Present(1)同步阻塞 → 主线程死锁(DWM幽灵化)
+//   WM_NCHITTEST是纯消息级处理, 不涉及DWM重组, 是DComp窗口的标准做法
 // ============================================================================
 static HRGN s_interactiveRgn = nullptr;
+static bool s_particleFullScreenForHitTest = false;
 HRGN getInteractiveRgn() { return s_interactiveRgn; }
+bool isParticleFullScreenForHitTest() { return s_particleFullScreenForHitTest; }
 
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
@@ -164,7 +171,8 @@ void updateMousePassthrough(bool mouseOnImage) {
 }
 
 // 更新窗口交互区域: 图片+信息栏+面板, 区域外鼠标通过WM_NCHITTEST穿透
-// 不调用SetWindowRgn(会裁剪DComp渲染), 仅构建s_interactiveRgn供WM_NCHITTEST使用
+// 仅构建s_interactiveRgn供WM_NCHITTEST和fccIsPointInteractive使用
+// 不调用SetWindowRgn (避免对WS_EX_NOREDIRECTIONBITMAP窗口触发DWM重组)
 void updateWindowHitRegion() {
     if (!g_hwnd) return;
 
@@ -301,22 +309,15 @@ void updateWindowHitRegion() {
     s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
 
-    // SetWindowRgn: 全屏粒子时用全屏region(粒子可见), 否则用精确region(穿透)
-    bool particleFullScreen = particles::g_particleDemo &&
+    // 全屏粒子模式标记 (供WM_NCHITTEST返回HTCLIENT全屏)
+    s_particleFullScreenForHitTest = particles::g_particleDemo &&
         particles::g_particleDemo->isActive() &&
         !particles::g_particleDemo->isImageAreaScope();
-    
-    if (particleFullScreen) {
-        // 全屏粒子: 全屏region让粒子全屏渲染
-        // 鼠标穿透由input_handler的fccIsPointInteractive判断(区域外忽略事件)
-        HRGN fullRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
-        SetWindowRgn(g_hwnd, fullRgn, FALSE);
-        DeleteObject(rgn);
-    } else {
-        // 非粒子或ImageArea: 精确region, 鼠标穿透
-        SetWindowRgn(g_hwnd, rgn, FALSE);
-        // SetWindowRgn接管rgn所有权
-    }
+
+    // 不调用SetWindowRgn: 避免对WS_EX_NOREDIRECTIONBITMAP+DComp窗口频繁触发DWM重组
+    // 鼠标穿透完全由WM_NCHITTEST处理(HTTRANSPARENT区域外穿透)
+    // DComp视觉树覆盖全窗口, 透明区域(alpha=0)不影响渲染
+    DeleteObject(rgn);
 }
 
 // ============================================================================

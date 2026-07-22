@@ -1531,7 +1531,14 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   // 所以用 fccIsPointInteractive 判断是否应该处理鼠标事件
   bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
   bool inInteractive = fccIsPointInteractive(cursorPos.x, cursorPos.y);
-  bool mouseOnOurWindow = inInteractive || onImg;
+
+  // 检查fcc是否为光标位置的实际最顶层窗口
+  // 防止其他窗口(如任务管理器)遮挡fcc时, 轮询输入误捕获幽灵点击
+  // WM_NCHITTEST已处理区域外穿透, WindowFromPoint进一步确认无其他窗口遮挡
+  HWND hwndAtPoint = WindowFromPoint(cursorPos);
+  bool fccOnTop = (hwndAtPoint == g_hwnd);
+
+  bool mouseOnOurWindow = (inInteractive || onImg) && (fccOnTop || v.isDragging);
 
   // 更新鼠标位置（无论在哪个窗口上都需要跟踪）
   double newMouseX = (double)cursorPos.x;
@@ -1565,9 +1572,9 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
 
   // 鼠标穿透由 updateWindowHitRegion 处理（每帧更新窗口命中区域）
   if (v.residentMode) {
-    if (!onImg && !v.isDragging) {
+    if (!mouseOnOurWindow && !v.isDragging) {
       v.mouseWasOnImage = false;
-      return; // 驻留模式：鼠标不在图片上且非拖拽中→不处理后续鼠标逻辑
+      return; // 驻留模式：鼠标不在图片上(或被其他窗口遮挡)且非拖拽中→不处理后续鼠标逻辑
     }
   }
   v.mouseOnImage = onImg;
@@ -1632,6 +1639,11 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   // 鼠标不在我们的窗口上（被其他窗口遮挡）→ 不处理拖拽等交互
   // mouseOnOurWindow 已包含 onImg 检查(HTTRANSPARENT穿透后WindowFromPoint返回桌面)
   if (!mouseOnOurWindow && !v.isDragging) {
+    // 同步鼠标按键状态，防止其他窗口遮挡期间积累幽灵状态
+    // (不更新会导致回到fcc区域时误触发释放事件→单击/双击/全屏切换)
+    if (!((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0))
+      v.lmbWasDown = false;
+    v.mouseOnImage = false;
     return;
   }
 
@@ -2186,11 +2198,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
             toggleWheelMode();
             v.pendingWheelToast = false;
           }
-          if (v.isMusic) {
-            // 音乐模式双击：由插件处理（通过 broadcastInputEvent）
-          } else {
-            toggleFullscreen(v);
-          }
+          toggleFullscreen(v);
         } else {
           // 单击：立即切换滚轮模式，toast延迟到确认不是双击后显示
           // 音乐模式：禁用滚轮切换，单击不触发模式切换

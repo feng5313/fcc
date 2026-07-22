@@ -132,6 +132,21 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
     dbgPrint("[窗口] 收到WM_DESTROY\n");
     ::PostQuitMessage(0);
     return 0;
+  case WM_NCHITTEST: {
+    // 鼠标命中测试: 交互区域内返回HTCLIENT, 区域外返回HTTRANSPARENT(穿透)
+    // 全屏粒子模式: 全屏接收事件
+    // 这是DComp窗口鼠标穿透的标准做法, 不依赖SetWindowRgn
+    if (isParticleFullScreenForHitTest())
+      return HTCLIENT;
+    HRGN rgn = getInteractiveRgn();
+    if (rgn) {
+      POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+      ScreenToClient(hWnd, &pt);
+      if (PtInRegion(rgn, pt.x, pt.y))
+        return HTCLIENT;
+    }
+    return HTTRANSPARENT;
+  }
   case WM_INPUT:
     break;
   }

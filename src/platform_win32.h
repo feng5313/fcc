@@ -50,4 +50,7 @@ void updateWindowHitRegion();
 /// 获取当前交互区域 (供input_handler判断鼠标是否在交互区域)
 HRGN getInteractiveRgn();
 
+/// 查询当前是否为全屏粒子模式 (供WM_NCHITTEST使用)
+bool isParticleFullScreenForHitTest();
+
 #endif // _WIN32
