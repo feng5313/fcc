@@ -783,6 +783,7 @@ static bool std_plugin_init(const FccHostApi* host) {
             static bool s_userDragged = false;
 
             // J键刚打开: 重置到跟随模式 (面板初始位置在图片右侧)
+            bool justOpened = s_airwavePanelJustOpened;
             if (s_airwavePanelJustOpened) {
                 s_airwavePanelJustOpened = false;
                 s_userDragged = false;
@@ -801,26 +802,72 @@ static bool std_plugin_init(const FccHostApi* host) {
                 screenH = (float)sh;
             }
 
-            // ui_begin: flag32=不设位置, flag2=NoCollapse, 宽280×高720(含标题栏)
-            bool panelOpen = s_hostApi->ui_begin("声浪##airwave", 0, 0, 280, 720, 2 | 32);
+            // ── 面板高度跟随图片显示高度 ──
+            float desiredPanelH = imgH;
+
+            // 自动关闭: 仅在图片尺寸变化时触发 (避免静态时反复关闭)
+            static float s_prevImgW = -1.0f;
+            bool imgWChanged = (s_prevImgW >= 0.0f && std::abs(imgW - s_prevImgW) > 1.0f);
+            s_prevImgW = imgW;
+
+            static float s_prevImgH = -1.0f;
+            bool imgHChanged = (s_prevImgH >= 0.0f && std::abs(imgH - s_prevImgH) > 1.0f);
+            s_prevImgH = imgH;
+            bool imgScaleChanged = imgWChanged || imgHChanged;
+
+            const float PANEL_W = 280;
+            const float PANEL_MARGIN = 8;
+
+            // 检查水平空间: 右侧 imgX+imgW ~ screenW, 左侧 0 ~ imgX
+            float rightSpace = screenW - (imgX + imgW);
+            float leftSpace = imgX;
+            bool horizontalFits = (rightSpace >= PANEL_W + PANEL_MARGIN) ||
+                                  (leftSpace >= PANEL_W + PANEL_MARGIN);
+
+            // 高度太小 或 水平空间不够 → 自动关闭 (仅在图片缩放变化时)
+            const float PANEL_CLOSE_HEIGHT = 200.0f;
+            if (imgScaleChanged && (imgH < PANEL_CLOSE_HEIGHT || !horizontalFits)) {
+                if (s_hostApi->config_set_bool)
+                    s_hostApi->config_set_bool("airwavePanelOpen", false);
+                return;
+            }
+
+            // ── 预计算跟随位置 (在ui_begin之前, 用于消除首帧闪烁) ──
+            float initPanelW = 280;
+            float followX = imgX + imgW;
+            float followY = imgY + imgH - desiredPanelH;
+            if (followX + initPanelW > screenW) {
+                followX = imgX - initPanelW - 8;
+                if (followX < 4) followX = 4;
+            }
+            if (followY < 4) followY = 4;
+            if (followY + desiredPanelH > screenH) followY = screenH - desiredPanelH - 4;
+
+            // ui_begin: 刚打开时传入精确位置(无flag32→SetNextWindowPos在Begin内部生效, 消除首帧闪烁)
+            //          正常运行时用flag32让位置由后续逻辑管理
+            bool panelOpen;
+            if (justOpened) {
+                panelOpen = s_hostApi->ui_begin("声浪##airwave", followX, followY, 280, desiredPanelH, 2);
+            } else {
+                panelOpen = s_hostApi->ui_begin("声浪##airwave", 0, 0, 280, desiredPanelH, 2 | 32);
+            }
             if (!panelOpen) {
                 if (s_hostApi->config_set_bool)
                     s_hostApi->config_set_bool("airwavePanelOpen", false);
                 return;
             }
 
-            // 获取面板实际宽高 (用于精确计算跟随位置)
-            float panelW = 280, panelH = 720;
+            // 面板宽高
+            float panelW = initPanelW, panelH = desiredPanelH;
             if (s_hostApi->ui_get_window_size) {
                 float pw, ph;
                 s_hostApi->ui_get_window_size(&pw, &ph);
                 if (pw > 50) panelW = pw;
-                if (ph > 50) panelH = ph;
             }
 
-            // 跟随位置: 图片右侧优先, 空间不足放左侧, 底部对齐, 紧贴图片无缝隙
-            float followX = imgX + imgW;
-            float followY = imgY + imgH - panelH;  // 底部对齐
+            // 重新计算跟随位置 (用实际面板宽度, 因为窗口可能比初始280宽)
+            followX = imgX + imgW;
+            followY = imgY + imgH - panelH;  // 底部对齐
             if (followX + panelW > screenW) {
                 followX = imgX - panelW - 8;
                 if (followX < 4) followX = 4;
@@ -860,6 +907,18 @@ static bool std_plugin_init(const FccHostApi* host) {
                     }
                 }
             }
+
+            // ── 面板高度跟随图片高度 (仅跟随模式) ──
+            if (!s_userDragged && s_hostApi->ui_set_window_size) {
+                s_hostApi->ui_set_window_size(panelW, desiredPanelH);
+            }
+            // 获取实际面板高度 (用于后续布局)
+            if (s_hostApi->ui_get_window_size) {
+                float pw, ph;
+                s_hostApi->ui_get_window_size(&pw, &ph);
+                panelH = ph;
+            }
+
                 // 声浪开关 + 恢复默认
                 bool awEnabled = airwave::g_airwave.isEnabled();
                 if (s_hostApi->ui_checkbox("声浪开关", &awEnabled)) {
@@ -940,27 +999,25 @@ static bool std_plugin_init(const FccHostApi* host) {
 
                     s_hostApi->ui_separator();
 
-                    // 实时曲线图 — 自适应高度: 填满面板剩余空间
-                    // 底部需预留约30px给"律动 重低音"指示器
-                    if (s_hostApi->ui_plot_lines_sized && s_hostApi->ui_get_content_region_avail) {
-                        int histCount = airwave::g_airwave.getHistoryCount();
-                        int histOff = airwave::g_airwave.getHistoryOffset();
+                    // 实时曲线图 — 自适应高度: 单个曲线 min 8px, max 120px
+                    // 高度不够(单曲线<8px) → 隐藏所有曲线图, 仅保留控制面板
+                    bool showCurves = false;
+                    float plotH = 0;
+                    int histCount = airwave::g_airwave.getHistoryCount();
+                    int histOff = airwave::g_airwave.getHistoryOffset();
 
-                        // 计算自适应高度: 可用高度 / 3个曲线, 预留底部指示器空间
+                    if (s_hostApi->ui_get_content_region_avail) {
                         float availW, availH;
                         s_hostApi->ui_get_content_region_avail(&availW, &availH);
                         float reservedBottom = 30.0f; // 律动/重低音指示器
                         float usableH = availH - reservedBottom;
-                        float plotH = usableH / 3.0f;
-                        if (plotH < 30.0f) plotH = 30.0f; // 最低30px
+                        plotH = usableH / 3.0f;
+                        if (plotH > 120.0f) plotH = 120.0f;
+                        if (plotH >= 8.0f) showCurves = true;
+                    }
 
-                        // 低音能量: scale自动找最大值
-                        float maxBass = 0;
-                        for (int i = 0; i < histCount; i++)
-                            maxBass = std::max(maxBass, airwave::g_airwave.getBassHistory()[i]);
-                        if (maxBass < 1e-10f) maxBass = 1e-4f;
-                        s_hostApi->ui_plot_lines_sized("低音能量", airwave::g_airwave.getBassHistory(),
-                                                 histCount, 0.0f, maxBass * 1.2f, nullptr, histOff, plotH);
+                    if (showCurves && s_hostApi->ui_plot_lines_sized) {
+                        // 顺序: 声浪力度(上) → 低音能量(中) → 综合强度(下)
 
                         // 声浪力度: 自动scale
                         float maxForce = 0;
@@ -970,26 +1027,33 @@ static bool std_plugin_init(const FccHostApi* host) {
                         s_hostApi->ui_plot_lines_sized("声浪力度", airwave::g_airwave.getForceHistory(),
                                                  histCount, 0.0f, maxForce * 1.2f, nullptr, histOff, plotH);
 
-                        s_hostApi->ui_plot_lines_sized("综合强度", airwave::g_airwave.getIntensityHistory(),
-                                                 histCount, 0.0f, 1.0f, nullptr, histOff, plotH);
-                    } else if (s_hostApi->ui_plot_lines) {
-                        // 回退: 旧API固定高度60px
-                        int histCount = airwave::g_airwave.getHistoryCount();
-                        int histOff = airwave::g_airwave.getHistoryOffset();
-
+                        // 低音能量: scale自动找最大值
                         float maxBass = 0;
                         for (int i = 0; i < histCount; i++)
                             maxBass = std::max(maxBass, airwave::g_airwave.getBassHistory()[i]);
                         if (maxBass < 1e-10f) maxBass = 1e-4f;
-                        s_hostApi->ui_plot_lines("低音能量", airwave::g_airwave.getBassHistory(),
-                                                 histCount, 0.0f, maxBass * 1.2f, nullptr, histOff);
+                        s_hostApi->ui_plot_lines_sized("低音能量", airwave::g_airwave.getBassHistory(),
+                                                 histCount, 0.0f, maxBass * 1.2f, nullptr, histOff, plotH);
 
+                        s_hostApi->ui_plot_lines_sized("综合强度", airwave::g_airwave.getIntensityHistory(),
+                                                 histCount, 0.0f, 1.0f, nullptr, histOff, plotH);
+                    } else if (showCurves && s_hostApi->ui_plot_lines) {
+                        // 回退: 旧API固定高度
+                        // 声浪力度
                         float maxForce = 0;
                         for (int i = 0; i < histCount; i++)
                             maxForce = std::max(maxForce, airwave::g_airwave.getForceHistory()[i]);
                         if (maxForce < 1e-10f) maxForce = 1e-5f;
                         s_hostApi->ui_plot_lines("声浪力度", airwave::g_airwave.getForceHistory(),
                                                  histCount, 0.0f, maxForce * 1.2f, nullptr, histOff);
+
+                        // 低音能量
+                        float maxBass = 0;
+                        for (int i = 0; i < histCount; i++)
+                            maxBass = std::max(maxBass, airwave::g_airwave.getBassHistory()[i]);
+                        if (maxBass < 1e-10f) maxBass = 1e-4f;
+                        s_hostApi->ui_plot_lines("低音能量", airwave::g_airwave.getBassHistory(),
+                                                 histCount, 0.0f, maxBass * 1.2f, nullptr, histOff);
 
                         s_hostApi->ui_plot_lines("综合强度", airwave::g_airwave.getIntensityHistory(),
                                                  histCount, 0.0f, 1.0f, nullptr, histOff);

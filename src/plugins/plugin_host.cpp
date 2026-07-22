@@ -474,6 +474,12 @@ static void cb_ui_plot_lines_sized(const char* label, const float* values, int v
     ImGui::PlotLines(_(label), values, values_count, values_offset,
                      overlay_text, scale_min, scale_max, ImVec2(0, h));
 }
+static void cb_ui_set_window_size(float w, float h) {
+    // 用户正在拖拽或resize当前窗口时, 不覆盖 — 让ImGui自由管理
+    ImGuiWindow* win = ImGui::GetCurrentWindowRead();
+    if (win && GImGui->MovingWindow == win) return;
+    ImGui::SetWindowSize(ImVec2(w, h));
+}
 static double cb_ui_get_time() {
     // 高精度计时器, 避免float精度丢失 (声浪累加器需要稳定的时间步)
     static double s_base = 0;
@@ -1214,6 +1220,7 @@ void PluginHost::buildHostApi() {
     // v7 — advanced UI helpers
     m_hostApi->ui_get_content_region_avail = cb_ui_get_content_region_avail;
     m_hostApi->ui_plot_lines_sized = cb_ui_plot_lines_sized;
+    m_hostApi->ui_set_window_size = cb_ui_set_window_size;
 }
 
 // ============================================================================

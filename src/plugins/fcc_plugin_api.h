@@ -483,6 +483,8 @@ typedef struct FccHostApi {
                                 float scale_min, float scale_max,
                                 const char* overlay_text, int values_offset,
                                 float height);
+    // Set current window size (for dynamic resizing, e.g. follow image height)
+    void (*ui_set_window_size)(float w, float h);
 
 } FccHostApi;
 
