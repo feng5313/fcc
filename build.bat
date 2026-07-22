@@ -15,19 +15,6 @@ if errorlevel 1 (
 echo === CMake configure (MSVC / DX11) ===
 if not exist build mkdir build
 cd build
-
-rem If CMakeCache.txt exists with a different generator, nuke everything
-if exist CMakeCache.txt (
-    findstr /c:"Visual Studio 18 2026" CMakeCache.txt >nul 2>&1
-    if errorlevel 1 (
-        echo === Clearing stale CMake cache (generator mismatch) ===
-        cd ..
-        rmdir /s /q build >nul 2>&1
-        mkdir build
-        cd build
-    )
-)
-
 echo === Copy resources ===
 copy ..\res\fcc.ico .\ >nul 2>&1
 cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON
