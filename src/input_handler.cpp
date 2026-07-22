@@ -593,13 +593,15 @@ static void processRawInputImpl() {
             (ri->data.mouse.usButtonFlags & RI_MOUSE_WHEEL)) {
           short delta = (short)ri->data.mouse.usButtonData;
 
-          // 鼠标在交互区域外时，滚轮不处理（穿透到桌面）
+          // 鼠标不在交互区域内，或有其他窗口遮挡时，滚轮不处理
+          // RIDEV_INPUTSINK使fcc即使非前台也收到全部鼠标滚轮，必须检查遮挡
           {
             POINT cp;
             if (GetCursorPos(&cp)) {
-              if (!fccIsPointInteractive(cp.x, cp.y)) {
+              if (!fccIsPointInteractive(cp.x, cp.y))
                 continue;
-              }
+              if (WindowFromPoint(cp) != g_hwnd)
+                continue;
             }
           }
 
