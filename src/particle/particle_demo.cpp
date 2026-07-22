@@ -657,7 +657,7 @@ void ParticleDemo::updateAndRender(float dt) {
 }
 
 void ParticleDemo::renderUI() {
-    if (!showUI_) { panelRectValid_ = false; wasOpen_ = false; repositionFrames_ = 0; return; }
+    if (!showUI_) { panelRectValid_ = false; wasOpen_ = false; repositionFrames_ = 0; lastWinH_ = 0; return; }
 
     // ── 每次打开时重新定位: 对齐图片右边缘和底部 ──
     bool justOpened = !wasOpen_;
@@ -705,6 +705,7 @@ void ParticleDemo::renderUI() {
 
     // 打开后前N帧: 用实际窗口高度精确调整底部对齐
     // (AlwaysAutoResize模式下，窗口真实尺寸需要数帧才收敛，持续修正确保最终精确对齐)
+    // 之后: 检测高度变化(展开/折叠自定义参数), 保持底部固定向上增长
     if (repositionFrames_ > 0 && g_viewer.dimsLoaded) {
         ImVec2 winSize = ImGui::GetWindowSize();
         float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
@@ -721,6 +722,22 @@ void ParticleDemo::renderUI() {
         if (panelX + winSize.x > realSW) panelX = realSW - winSize.x - 20;
         ImGui::SetWindowPos(ImVec2(panelX, panelY));
         repositionFrames_--;
+        // 更新跟踪值供后续高度变化检测使用
+        lastWinH_ = winSize.y;
+        lastWinBottom_ = panelY + winSize.y;
+    } else if (lastWinH_ > 0) {
+        // 检测高度变化(展开/折叠自定义参数等): 保持底部固定, 向上/向下调整
+        ImVec2 curPos = ImGui::GetWindowPos();
+        ImVec2 curSize = ImGui::GetWindowSize();
+        if (fabs(curSize.y - lastWinH_) > 0.5f) {
+            float newY = lastWinBottom_ - curSize.y;
+            if (newY < 50) newY = 50;
+            ImGui::SetWindowPos(ImVec2(curPos.x, newY));
+            lastWinBottom_ = newY + curSize.y;
+        } else {
+            lastWinBottom_ = curPos.y + curSize.y;
+        }
+        lastWinH_ = curSize.y;
     }
 
     float contentW = ImGui::GetWindowContentRegionMax().x -

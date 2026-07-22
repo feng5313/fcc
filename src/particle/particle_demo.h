@@ -207,6 +207,9 @@ private:
     bool wasOpen_ = false;
     // 打开后前N帧持续修正位置（AlwaysAutoResize需要2~3帧才收敛到真实尺寸）
     int repositionFrames_ = 0;
+    // 跟踪上一帧窗口高度和底部位置（展开/折叠内容时保持底部固定，向上增长）
+    float lastWinH_ = 0;
+    float lastWinBottom_ = 0;
 
     // 发射器ID列表 (用于清除旧预设, 指向当前slot的emitter)
     std::vector<int> emitterIds_;
