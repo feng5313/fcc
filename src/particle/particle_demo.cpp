@@ -411,6 +411,8 @@ void ParticleDemo::applyPreset() {
 void ParticleDemo::applyCustomParamsToEmitters() {
     if (!g_particleSystem || emitterIds_.empty()) return;
     if (!useCustomParams_) return;
+    // 程序化模型映射: paramTexIdx_=0 → textureIndex=-1(随机), N → N-1
+    int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
     for (int id : emitterIds_) {
         EmitterConfig& em = g_particleSystem->getEmitter(id);
         em.gravityOverride = paramGravity_;
@@ -421,6 +423,7 @@ void ParticleDemo::applyCustomParamsToEmitters() {
         em.colorHue = paramHue_;
         em.colorSaturation = paramSaturation_;
         em.colorLightness = paramLightness_;
+        em.textureIndex = actualTexIdx;
         if (paramMeshIdx_ == 0) em.shape = EmitterShape::Box;
         else if (paramMeshIdx_ == 1) em.shape = EmitterShape::Sphere;
         else if (paramMeshIdx_ == 2) em.shape = EmitterShape::Disk;
@@ -842,14 +845,9 @@ void ParticleDemo::renderUI() {
             e.dirY = (i >= 10 && i <= 12) ? 1.0f : -1.0f;
             e.colorHue = paramHue_;
             e.colorLightness = paramLightness_;
-            // 单粒子测试: 只发射一种贴图变体(非随机)
-            // paramTexIdx_=0时textureIndex=-1(随机), >=1时为指定变体
-            // 单粒子测试默认强制指定变体0(第一个), 除非自定义面板选了其他
-            if (useCustomParams_ && paramTexIdx_ > 0) {
-                e.textureIndex = paramTexIdx_ - 1; // 指定变体
-            } else {
-                e.textureIndex = 0; // 默认变体0(如: 柳叶/玫瑰/第一种蒲公英)
-            }
+            // 程序化模型映射: paramTexIdx_=0 → textureIndex=-1(随机), N → N-1
+            // 与UI滑条和applyCustomParamsToEmitters保持一致
+            e.textureIndex = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
             if (useCustomParams_) {
                 e.gravityOverride = paramGravity_;
                 e.windFactorOverride = paramWindFactor_;
@@ -1121,11 +1119,8 @@ void ParticleDemo::applySettings(const ParticleSettings& s) {
         e.colorHue = s.paramHue;
         e.colorLightness = s.paramLightness;
         e.colorSaturation = s.paramSaturation;
-        if (s.useCustomParams && s.paramTexIdx > 0) {
-            e.textureIndex = s.paramTexIdx - 1;
-        } else {
-            e.textureIndex = 0;
-        }
+        // 程序化模型映射: paramTexIdx=0 → textureIndex=-1(随机), N → N-1 (与UI一致)
+        e.textureIndex = (s.paramTexIdx == 0) ? -1 : s.paramTexIdx - 1;
         if (s.useCustomParams) {
             e.gravityOverride = s.paramGravity;
             e.windFactorOverride = s.paramWindFactor;
