@@ -1,6 +1,7 @@
 #pragma once
 
 #include "imgui.h"
+#include "particle/particle_demo.h"
 #include <cmath>
 #include <string>
 #include <unordered_map>
@@ -131,6 +132,9 @@ struct OverlayState {
 
   // 音乐文件路径 → 封面标签（记住用户最后查看的封面）
   std::unordered_map<std::string, std::string> musicCoverLabels;
+
+  // 媒体文件路径 → 粒子设置（用户绑定的粒子效果）
+  std::unordered_map<std::string, particles::ParticleSettings> imageParticles;
 
   // 当前图片路径
   std::string currentImage;

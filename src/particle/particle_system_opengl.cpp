@@ -510,6 +510,12 @@ void ParticleSystem::uploadEmitterData() {
 
     std::vector<EmitterGPUData> gpuEmitters;
     float totalEmit = 0;
+    // 初始填充检测: 活跃粒子数低于总目标的80%时, 新粒子使用随机初始寿命
+    // 这样第一批粒子在不同时间死亡 → 连续流动效果, 而非集中涌现后集中消亡
+    uint32_t totalAliveLimit = 0;
+    for (auto& em : emitters_)
+        if (em.type < ParticleType::Count) totalAliveLimit += (uint32_t)em.maxParticles;
+    bool initialFill = (uint32_t)stats_.activeParticles < (totalAliveLimit * 8 / 10);
 
     for (auto& em : emitters_) {
         if (em.type >= ParticleType::Count) continue;
@@ -568,7 +574,7 @@ void ParticleSystem::uploadEmitterData() {
         g.emitParams[0] = (float)emitThisFrame;
         g.emitParams[1] = tp.speedBase;
         g.emitParams[2] = tp.speedVariance;
-        g.emitParams[3] = tp.gravity;
+        g.emitParams[3] = initialFill ? 1.0f : 0.0f; // 初始填充标志: 寿命随机化
 
         g.extraParams[0] = tp.rotationSpeed;
         g.extraParams[1] = tp.windFactor;
@@ -645,12 +651,12 @@ void ParticleSystem::update(float dt) {
     envUBO.boundsMax[1] = env_.boundMaxY;
     envUBO.boundsMax[2] = env_.boundMaxZ;
     envUBO.boundsMax[3] = 0;
-    // CS处理范围: 活跃粒子聚集在低索引(killAll后从index 0开始分配)
-    // 只分发活跃范围+安全余量, 而非全部maxParticles
-    // 效果: 1粒子时313组→1组, 大幅减少GPU开销
+    // CS处理范围: 处理全部粒子
+    // 旧方案使用csRange优化(只处理活跃范围), 但当粒子死亡回收到高索引时,
+    // freeList[slot]=idx 受 slot<csRange 保护导致索引丢失 → 第二批粒子无法发射
+    // compute shader对死亡粒子(life<=0)立即return, 开销极小, 直接处理全部更安全
     int totalEmit = stats_.emitAccumulator;
-    int csRange = std::min(stats_.activeParticles + totalEmit + 128, maxParticles_);
-    if (csRange < 1) csRange = 1;
+    int csRange = maxParticles_;
 
     envUBO.frameParams[0] = dt;
     envUBO.frameParams[1] = (float)csRange; // CS只处理[0, csRange)范围的粒子
@@ -773,12 +779,12 @@ void ParticleSystem::update(float dt) {
             for (auto& em : emitters_)
                 if (em.type < ParticleType::Count) emitUBO.emitterCount++;
             emitUBO.maxParticles = (uint32_t)maxParticles_;
-            // aliveLimit: 取所有发射器maxParticles的最大值(限制活跃粒子总数)
-            // 每个发射器的maxParticles表示"该类型期望的总粒子数"，多个发射器共享这个上限
+            // aliveLimit: 所有发射器maxParticles的总和(限制活跃粒子总数)
+            // 每个发射器的maxParticles表示"该发射器期望的粒子数"，多发射器场景总限制=各发射器之和
             uint32_t aliveLimit = 0;
             for (auto& em : emitters_)
-                if (em.type < ParticleType::Count && (uint32_t)em.maxParticles > aliveLimit)
-                    aliveLimit = (uint32_t)em.maxParticles;
+                if (em.type < ParticleType::Count)
+                    aliveLimit += (uint32_t)em.maxParticles;
             emitUBO.aliveLimit = aliveLimit;
             emitUBO.pad1 = 0;
 

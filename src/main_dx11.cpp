@@ -1170,10 +1170,24 @@ int main(int argc, char **argv) {
             if (glInitRet == 0 && particles::initParticleDemo(fbW, fbH)) {
               dbgPrint("[fcc] 粒子系统初始化成功 (延迟)\n");
               setTestRunnerGLContext(glParticleCtx);
-              if (openParticle) {
-                particles::g_particleDemo->toggleUI();
-                particles::g_particleDemo->setPreset(particles::PresetEffect::AutumnLeaves);
-                particles::g_particleDemo->setActive(true);
+
+              // 自动加载当前媒体的粒子设置 (解决延迟初始化时序问题)
+              // setCurrentImage()在启动时调用, 此时g_particleDemo还未初始化
+              // 此处补上: 从g_overlay.imageParticles加载当前图片绑定的粒子效果
+              {
+                const std::string& curPath = g_overlay.currentImage;
+                auto partIt = g_overlay.imageParticles.find(curPath);
+                if (partIt != g_overlay.imageParticles.end()) {
+                  // 有已保存的粒子设置 → 恢复 (不自动打开面板)
+                  particles::g_particleDemo->applySettings(partIt->second);
+                  dbgPrint("[fcc] 恢复粒子设置: preset=%d active=%d\n",
+                           partIt->second.preset, partIt->second.active);
+                } else if (openParticle) {
+                  // --particle命令行: 无保存设置时使用默认效果
+                  particles::g_particleDemo->toggleUI();
+                  particles::g_particleDemo->setPreset(particles::PresetEffect::AutumnLeaves);
+                  particles::g_particleDemo->setActive(true);
+                }
               }
             } else {
               dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
@@ -1188,8 +1202,8 @@ int main(int argc, char **argv) {
       }
 
       // 粒子系统渲染 (OpenGL FBO → 像素读回 → DX11纹理 → 全屏叠加)
-      // 性能优化: 粒子FBO使用半分辨率(4K→1080p), 减少4倍数据传输(33MB→8MB)
-      // 粒子是柔光效果, 半分辨率视觉差异极小
+      // 全分辨率渲染: 粒子包含精细纹理(落叶/花瓣/雪花等), 半分辨率会导致明显模糊
+      // PBO双缓冲异步回读已消除GPU stall, 全分辨率数据传输开销可接受
       static uint32_t s_particleTex = 0;
       static int s_particleTexW = 0, s_particleTexH = 0;
       static uint8_t* s_particleBuf = nullptr;
@@ -1198,13 +1212,13 @@ int main(int argc, char **argv) {
       static int s_collisionUploadCounter = 0;
       if (particles::g_particleDemo && glParticleCtx &&
           particles::g_particleDemo->isActive()) {
-        // 粒子FBO使用半分辨率
-        int particleW = g_dx11.width / 2;
-        int particleH = g_dx11.height / 2;
+        // 粒子FBO使用全分辨率 (与DX11 backbuffer 1:1匹配, 无缩放模糊)
+        int particleW = g_dx11.width;
+        int particleH = g_dx11.height;
         if (particleW < 1) particleW = 1;
         if (particleH < 1) particleH = 1;
 
-        // 分配粒子像素缓冲区(半分辨率)
+        // 分配粒子像素缓冲区(全分辨率)
         int particleBufSize = particleW * particleH * 4;
         if (particleBufSize > s_particleBufSize) {
             delete[] s_particleBuf;

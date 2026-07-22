@@ -91,6 +91,9 @@ bool VideoPlayer::init(bool useDx11) {
     // FILE_LOADED 事件中会根据 m_loop 再次设置（单文件循环=inf，列表/不循环=no）。
     mpv_set_option_string(m_mpv, "loop-file", "inf");
     mpv_set_option_string(m_mpv, "audio-wait-open", "1");
+    // 字幕编码自动检测：auto(uchardet) → utf8 → gbk 回退链
+    // 确保非 UTF-8 的中文字幕文件（GBK/GB2312）能正确解码
+    mpv_set_option_string(m_mpv, "sub-codepage", "auto:utf8:gbk");
 
     int err = mpv_initialize(m_mpv);
     if (err < 0) {

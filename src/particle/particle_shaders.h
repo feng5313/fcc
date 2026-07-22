@@ -437,6 +437,15 @@ void main(){
     float sp=e.emitParams.y+(rnd()-0.5)*2.0*e.emitParams.z;
     vec3 vel=dir*sp;
     float life=e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y;
+    float initLife=life;
+    // 初始寿命随机化: 首批粒子在不同时间死亡, 避免集中涌现/集中消亡
+    // emitParams.w用作"是否初始填充阶段"标志(CPU端设置)
+    // 0=正常发射(完整寿命), 1=初始填充(寿命在[lifeMin, life]内随机)
+    if(e.emitParams.w>0.5){
+        float lifeMin=life*0.1;
+        initLife=lifeMin+rnd()*(life-lifeMin);
+        life=initLife;
+    }
     float psize=e.lifeParams.z+(rnd()-0.5)*2.0*e.lifeParams.w;
     uint pt=uint(e.typeParams.x);
     // shapeParam编码: angVel.z

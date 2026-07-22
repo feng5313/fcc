@@ -356,6 +356,17 @@ void OverlayState::setCurrentImage(const std::string &path) {
     } else {
       g_config.airwaveIdleMult = 1.0f;
     }
+
+    // 粒子设置: 自动加载该媒体绑定的粒子效果 (不自动打开面板)
+    if (particles::g_particleDemo) {
+      auto partIt = imageParticles.find(normPath);
+      if (partIt != imageParticles.end()) {
+        particles::g_particleDemo->applySettings(partIt->second);
+      } else {
+        // 无绑定: 停用粒子
+        particles::g_particleDemo->setActive(false);
+      }
+    }
   }
 }
 
@@ -607,6 +618,9 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
   for (const auto &[p, _] : musicCoverLabels)
     if (getDir(p) == dir)
       allFiles.insert(getFilename(p));
+  for (const auto &[p, _] : imageParticles)
+    if (getDir(p) == dir)
+      allFiles.insert(getFilename(p));
 
   json root;
   root["images"] = json::object();
@@ -717,6 +731,39 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
     auto mit = musicCoverLabels.find(fullImgPath);
     if (mit != musicCoverLabels.end() && !mit->second.empty()) {
       imgObj["music_cover_label"] = mit->second;
+      hasData = true;
+    }
+
+    // particle settings (用户绑定的粒子效果 — 完整参数集)
+    auto pit2 = imageParticles.find(fullImgPath);
+    if (pit2 != imageParticles.end()) {
+      const auto &ps = pit2->second;
+      json p;
+      p["active"] = ps.active;
+      p["preset"] = ps.preset;
+      p["count"] = ps.particleCount;
+      p["windStrength"] = round6(ps.windStrength);
+      p["windDirection"] = round6(ps.windDirection);
+      p["turbulence"] = round6(ps.turbulence);
+      p["scope"] = ps.scope;
+      // 单粒子类型详细参数
+      p["selectedType"] = ps.selectedType;
+      p["useCustomParams"] = ps.useCustomParams;
+      p["paramTexIdx"] = ps.paramTexIdx;
+      p["paramMeshIdx"] = ps.paramMeshIdx;
+      p["paramGravity"] = round6(ps.paramGravity);
+      p["paramDrag"] = round6(ps.paramDrag);
+      p["paramWindFactor"] = round6(ps.paramWindFactor);
+      p["paramSize"] = round6(ps.paramSize);
+      p["paramLife"] = round6(ps.paramLife);
+      p["paramEmitRate"] = round6(ps.paramEmitRate);
+      p["paramSpeed"] = round6(ps.paramSpeed);
+      p["paramHue"] = round6(ps.paramHue);
+      p["paramLightness"] = round6(ps.paramLightness);
+      p["paramSaturation"] = round6(ps.paramSaturation);
+      p["paramBounce"] = round6(ps.paramBounce);
+      p["pixelCollision"] = ps.pixelCollision;
+      imgObj["particle"] = p;
       hasData = true;
     }
 
@@ -935,6 +982,39 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
     if (imgObj.contains("music_cover_label")) {
       musicCoverLabels[fullImgPath] = imgObj["music_cover_label"].get<std::string>();
     }
+
+    // particle settings (完整参数集)
+    if (imgObj.contains("particle")) {
+      const auto &pj = imgObj["particle"];
+      if (pj.is_object()) {
+        particles::ParticleSettings ps;
+        ps.active = pj.value("active", false);
+        ps.preset = pj.value("preset", -1);
+        ps.particleCount = pj.value("count", 1000);
+        ps.windStrength = pj.value("windStrength", 0.5f);
+        ps.windDirection = pj.value("windDirection", 3.0f);
+        ps.turbulence = pj.value("turbulence", 0.5f);
+        ps.scope = pj.value("scope", 0);
+        // 单粒子类型详细参数 (向后兼容: 旧.fcc.json无这些字段时用默认值)
+        ps.selectedType = pj.value("selectedType", 0);
+        ps.useCustomParams = pj.value("useCustomParams", false);
+        ps.paramTexIdx = pj.value("paramTexIdx", 0);
+        ps.paramMeshIdx = pj.value("paramMeshIdx", 0);
+        ps.paramGravity = pj.value("paramGravity", 2.0f);
+        ps.paramDrag = pj.value("paramDrag", 0.5f);
+        ps.paramWindFactor = pj.value("paramWindFactor", 2.0f);
+        ps.paramSize = pj.value("paramSize", 20.0f);
+        ps.paramLife = pj.value("paramLife", 10.0f);
+        ps.paramEmitRate = pj.value("paramEmitRate", 50.0f);
+        ps.paramSpeed = pj.value("paramSpeed", 1.0f);
+        ps.paramHue = pj.value("paramHue", 90.0f);
+        ps.paramLightness = pj.value("paramLightness", 0.5f);
+        ps.paramSaturation = pj.value("paramSaturation", 1.0f);
+        ps.paramBounce = pj.value("paramBounce", 0.3f);
+        ps.pixelCollision = pj.value("pixelCollision", false);
+        imageParticles[fullImgPath] = ps;
+      }
+    }
   }
 
   // 如果从旧版 .icc.json 加载，将数据保存到新 .fcc.json（自动迁移）
@@ -995,7 +1075,8 @@ void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
 
 static std::string serializeSingleImage(
     int rotation, bool hasRotation, const std::vector<BezierCurve> *curves,
-    const PhysicsParams *physics = nullptr) {
+    const PhysicsParams *physics = nullptr,
+    const particles::ParticleSettings *particle = nullptr) {
   json obj = json::object();
   if (hasRotation)
     obj["rotation"] = rotation;
@@ -1061,6 +1142,35 @@ static std::string serializeSingleImage(
     p["airwaveAeroDirection"] = round6(physics->airwaveAeroDirection);
     obj["physics"] = p;
   }
+  // 粒子设置 (保存到元数据, 便于跨设备分享 — 完整参数集)
+  if (particle) {
+    json p;
+    p["active"] = particle->active;
+    p["preset"] = particle->preset;
+    p["count"] = particle->particleCount;
+    p["windStrength"] = round6(particle->windStrength);
+    p["windDirection"] = round6(particle->windDirection);
+    p["turbulence"] = round6(particle->turbulence);
+    p["scope"] = particle->scope;
+    // 单粒子类型详细参数
+    p["selectedType"] = particle->selectedType;
+    p["useCustomParams"] = particle->useCustomParams;
+    p["paramTexIdx"] = particle->paramTexIdx;
+    p["paramMeshIdx"] = particle->paramMeshIdx;
+    p["paramGravity"] = round6(particle->paramGravity);
+    p["paramDrag"] = round6(particle->paramDrag);
+    p["paramWindFactor"] = round6(particle->paramWindFactor);
+    p["paramSize"] = round6(particle->paramSize);
+    p["paramLife"] = round6(particle->paramLife);
+    p["paramEmitRate"] = round6(particle->paramEmitRate);
+    p["paramSpeed"] = round6(particle->paramSpeed);
+    p["paramHue"] = round6(particle->paramHue);
+    p["paramLightness"] = round6(particle->paramLightness);
+    p["paramSaturation"] = round6(particle->paramSaturation);
+    p["paramBounce"] = round6(particle->paramBounce);
+    p["pixelCollision"] = particle->pixelCollision;
+    obj["particle"] = p;
+  }
   // 注意: undo/redo 不写入图片元数据, 仅持久化到 .fcc.json
   return obj.dump();
 }
@@ -1072,7 +1182,8 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
                      bool &outHasRotation, std::vector<BezierCurve> &outCurves,
                      std::vector<std::vector<BezierCurve>> *outUndo = nullptr,
                      std::vector<std::vector<BezierCurve>> *outRedo = nullptr,
-                     PhysicsParams *outPhysics = nullptr) {
+                     PhysicsParams *outPhysics = nullptr,
+                     particles::ParticleSettings *outParticle = nullptr) {
   json root;
   try {
     root = json::parse(content);
@@ -1174,6 +1285,38 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
     }
   }
 
+  // 粒子设置 (完整参数集, 向后兼容)
+  if (root.contains("particle") && outParticle) {
+    const auto &pj = root["particle"];
+    if (pj.is_object()) {
+      outParticle->active = pj.value("active", false);
+      outParticle->preset = pj.value("preset", -1);
+      outParticle->particleCount = pj.value("count", 1000);
+      outParticle->windStrength = pj.value("windStrength", 0.5f);
+      outParticle->windDirection = pj.value("windDirection", 3.0f);
+      outParticle->turbulence = pj.value("turbulence", 0.5f);
+      outParticle->scope = pj.value("scope", 0);
+      // 单粒子类型详细参数
+      outParticle->selectedType = pj.value("selectedType", 0);
+      outParticle->useCustomParams = pj.value("useCustomParams", false);
+      outParticle->paramTexIdx = pj.value("paramTexIdx", 0);
+      outParticle->paramMeshIdx = pj.value("paramMeshIdx", 0);
+      outParticle->paramGravity = pj.value("paramGravity", 2.0f);
+      outParticle->paramDrag = pj.value("paramDrag", 0.5f);
+      outParticle->paramWindFactor = pj.value("paramWindFactor", 2.0f);
+      outParticle->paramSize = pj.value("paramSize", 20.0f);
+      outParticle->paramLife = pj.value("paramLife", 10.0f);
+      outParticle->paramEmitRate = pj.value("paramEmitRate", 50.0f);
+      outParticle->paramSpeed = pj.value("paramSpeed", 1.0f);
+      outParticle->paramHue = pj.value("paramHue", 90.0f);
+      outParticle->paramLightness = pj.value("paramLightness", 0.5f);
+      outParticle->paramSaturation = pj.value("paramSaturation", 1.0f);
+      outParticle->paramBounce = pj.value("paramBounce", 0.3f);
+      outParticle->pixelCollision = pj.value("pixelCollision", false);
+    }
+  }
+
+
   return true;
 }
 
@@ -1239,14 +1382,22 @@ bool OverlayState::saveToMetadata(const std::string &imagePath) const {
   if (pit != imagePhysics.end() && (pit->second.active || pit->second.airwaveActive))
     physicsPtr = &pit->second;
 
+  // 收集粒子设置 (当前面板状态或已绑定的设置)
+  const particles::ParticleSettings *particlePtr = nullptr;
+  auto partIt = imageParticles.find(imagePath);
+  if (partIt != imageParticles.end())
+    particlePtr = &partIt->second;
+  else if (particles::g_particleDemo && particles::g_particleDemo->isActive())
+    particlePtr = nullptr; // 仅持久化已绑定的设置, 不自动绑定
+
   // 序列化并写入
   std::string jsonStr =
-      serializeSingleImage(rotation, hasRotation, curvesPtr, physicsPtr);
+      serializeSingleImage(rotation, hasRotation, curvesPtr, physicsPtr, particlePtr);
   bool ok = image_meta::writeMeta(imagePath, jsonStr);
   if (ok) {
-    dbgPrint("[元数据] saveToMetadata 成功: %s (curves=%zu, rotation=%d, physics=%d)\n",
+    dbgPrint("[元数据] saveToMetadata 成功: %s (curves=%zu, rotation=%d, physics=%d, particle=%d)\n",
              imagePath.c_str(), curvesPtr ? curvesPtr->size() : 0,
-             hasRotation ? rotation : -1, physicsPtr ? 1 : 0);
+             hasRotation ? rotation : -1, physicsPtr ? 1 : 0, particlePtr ? 1 : 0);
   } else {
     dbgPrint("[元数据] saveToMetadata 失败: %s\n", imagePath.c_str());
   }
@@ -1352,10 +1503,12 @@ void OverlayState::load(const std::string &imagePath) {
         PhysicsParams loadedPhysics;
         ensurePhysicsDefaults();
         loadedPhysics = s_physicsDefaults;
+        particles::ParticleSettings loadedParticle;
         if (parseSingleImageMeta(meta, rotation, hasRotation, curves, nullptr,
-                                 nullptr, &loadedPhysics)) {
+                                 nullptr, &loadedPhysics, &loadedParticle)) {
           bool hasData = hasRotation || !curves.empty() ||
                          loadedPhysics.active || loadedPhysics.airwaveActive;
+          if (loadedParticle.preset >= 0) hasData = true;
           if (hasData) {
             dbgPrint("[元数据] 内嵌封面'%s': 从元数据加载成功 (curves=%zu)\n",
                      embeddedLabel.c_str(), curves.size());
@@ -1374,6 +1527,8 @@ void OverlayState::load(const std::string &imagePath) {
             loadUndoRedoFromJson(imagePath);
             if (loadedPhysics.active || loadedPhysics.airwaveActive)
               imagePhysics[imagePath] = loadedPhysics;
+            if (loadedParticle.preset >= 0)
+              imageParticles[imagePath] = loadedParticle;
             return;
           }
         }
@@ -1396,12 +1551,14 @@ void OverlayState::load(const std::string &imagePath) {
       PhysicsParams loadedPhysics;
       ensurePhysicsDefaults();
       loadedPhysics = s_physicsDefaults;
+      particles::ParticleSettings loadedParticle;
       if (parseSingleImageMeta(meta, rotation, hasRotation, curves, &undoHist,
-                               &redoHist, &loadedPhysics)) {
+                               &redoHist, &loadedPhysics, &loadedParticle)) {
         // 元数据为空（如 {}）说明数据已迁移到 .fcc.json
         bool hasData = hasRotation || !curves.empty() || !undoHist.empty() ||
                        !redoHist.empty() || loadedPhysics.active ||
                        loadedPhysics.airwaveActive;
+        if (loadedParticle.preset >= 0) hasData = true;
         if (hasData) {
           if (hasRotation && rotations) {
             (*rotations)[imagePath] = rotation;
@@ -1417,7 +1574,54 @@ void OverlayState::load(const std::string &imagePath) {
               imageCurves[imagePath] = std::move(curves);
             if (loadedPhysics.active || loadedPhysics.airwaveActive)
               imagePhysics[imagePath] = loadedPhysics;
+            // 粒子设置: 元数据有则存储, 再从.fcc.json补充(用户编辑优先)
+            if (loadedParticle.preset >= 0)
+              imageParticles[imagePath] = loadedParticle;
             loadUndoRedoFromJson(imagePath);
+            // .fcc.json中的particle设置优先(用户最新编辑)
+            {
+              std::string jsonPath = getFccJsonPath(imagePath);
+              std::string fname = getFilename(imagePath);
+              std::ifstream jf(jsonPath);
+              if (jf) {
+                json jroot;
+                try { jf >> jroot; } catch(...) {}
+                if (jroot.is_object() && jroot.contains("images")) {
+                  auto it = jroot["images"].find(fname);
+                  if (it != jroot["images"].end() && it->is_object() && it->contains("particle")) {
+                    const auto &pj = (*it)["particle"];
+                    if (pj.is_object()) {
+                      particles::ParticleSettings ps;
+                      ps.active = pj.value("active", false);
+                      ps.preset = pj.value("preset", -1);
+                      ps.particleCount = pj.value("count", 1000);
+                      ps.windStrength = pj.value("windStrength", 0.5f);
+                      ps.windDirection = pj.value("windDirection", 3.0f);
+                      ps.turbulence = pj.value("turbulence", 0.5f);
+                      ps.scope = pj.value("scope", 0);
+                      // 单粒子类型详细参数
+                      ps.selectedType = pj.value("selectedType", 0);
+                      ps.useCustomParams = pj.value("useCustomParams", false);
+                      ps.paramTexIdx = pj.value("paramTexIdx", 0);
+                      ps.paramMeshIdx = pj.value("paramMeshIdx", 0);
+                      ps.paramGravity = pj.value("paramGravity", 2.0f);
+                      ps.paramDrag = pj.value("paramDrag", 0.5f);
+                      ps.paramWindFactor = pj.value("paramWindFactor", 2.0f);
+                      ps.paramSize = pj.value("paramSize", 20.0f);
+                      ps.paramLife = pj.value("paramLife", 10.0f);
+                      ps.paramEmitRate = pj.value("paramEmitRate", 50.0f);
+                      ps.paramSpeed = pj.value("paramSpeed", 1.0f);
+                      ps.paramHue = pj.value("paramHue", 90.0f);
+                      ps.paramLightness = pj.value("paramLightness", 0.5f);
+                      ps.paramSaturation = pj.value("paramSaturation", 1.0f);
+                      ps.paramBounce = pj.value("paramBounce", 0.3f);
+                      ps.pixelCollision = pj.value("pixelCollision", false);
+                      imageParticles[imagePath] = ps;
+                    }
+                  }
+                }
+              }
+            }
           } else {
             // 元数据只有 rotation → curves/physics/undo/redo 都在 .fcc.json
             // loadFromJson 加载全部（含 undo/redo），不再单独加载 undo/redo

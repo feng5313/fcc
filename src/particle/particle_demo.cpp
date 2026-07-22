@@ -124,10 +124,14 @@ void ParticleDemo::applyPreset() {
 
     Environment& env = g_particleSystem->getEnvironment();
     env.groundY = -screenH_ * 0.5f;
-    env.boundMinX = -screenW_ * 0.5f - 100;
-    env.boundMaxX = screenW_ * 0.5f + 100;
-    env.boundMinY = -screenH_ * 0.5f - 100;
-    env.boundMaxY = screenH_ * 0.5f + 100;
+    // 边界margin按屏幕尺寸比例: 4K等高分屏需要更大的绝对margin
+    // 发射器sizeY可达sh*0.1, 需要boundMaxY > sh*0.5 + sh*0.05 + 安全余量
+    float margX = screenW_ * 0.15f;
+    float margY = screenH_ * 0.15f;
+    env.boundMinX = -screenW_ * 0.5f - margX;
+    env.boundMaxX = screenW_ * 0.5f + margX;
+    env.boundMinY = -screenH_ * 0.5f - margY;
+    env.boundMaxY = screenH_ * 0.5f + margY;
     env.boundMinZ = -500;
     env.boundMaxZ = 500;
     env.windTurbulence = turbulence_;
@@ -149,7 +153,7 @@ void ParticleDemo::applyPreset() {
     env.windBaseZ = 0.0f;
 
     // ImageArea模式: 发射器位置/大小基于图片区域而非全屏
-    // 关键: g_viewer坐标在全屏分辨率(如3840×2160), 但粒子FBO可能是半分辨率(1920×1080)
+    // 关键: g_viewer坐标在全屏分辨率(如3840×2160), 粒子FBO需匹配全屏分辨率
     // 必须缩放到粒子世界坐标系(screenW_×screenH_)
     float sw = (float)screenW_, sh = (float)screenH_;
     float offX = 0.0f, offY = 0.0f;
@@ -199,7 +203,7 @@ void ParticleDemo::applyPreset() {
             e.type = ParticleType::Leaf; e.shape = EmitterShape::Box;
             e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
             e.sizeX = sw; e.sizeY = sh * 0.1f; e.sizeZ = 200;
-            e.emitRate = std::max(particleCount_ / (float)nVariants, 5.0f);
+            e.emitRate = std::max(particleCount_ / 3.0f / nVariants, 5.0f); // 高发射率快速填满, 初始寿命随机化避免集中涌现
             e.maxParticles = std::max(particleCount_ / nVariants, 1);
             e.dirY = -1.0f;
             e.colorHue = v.hue; e.colorSaturation = v.sat; e.colorLightness = v.lit;
@@ -234,7 +238,7 @@ void ParticleDemo::applyPreset() {
             e.type = ParticleType::Petal; e.shape = EmitterShape::Box;
             e.posX = offX; e.posY = offY + sh * 0.4f; e.posZ = 0;
             e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
-            e.emitRate = std::max(particleCount_ / (float)nVariants, 5.0f);
+            e.emitRate = std::max(particleCount_ / 3.0f / nVariants, 5.0f); // 高发射率快速填满, 初始寿命随机化避免集中涌现
             e.maxParticles = std::max(particleCount_ / nVariants, 1);
             e.dirY = -1.0f;
             e.colorHue = v.hue; e.colorSaturation = v.sat; e.colorLightness = v.lit;
@@ -248,7 +252,7 @@ void ParticleDemo::applyPreset() {
         e.type = ParticleType::Snow; e.shape = EmitterShape::Box;
         e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
         e.sizeX = sw + 200; e.sizeY = 50; e.sizeZ = 300;
-        e.emitRate = particleCount_ / 5.0f;
+        e.emitRate = particleCount_ / 3.0f; // 高发射率快速填满, 初始寿命随机化避免集中涌现
         e.maxParticles = particleCount_; e.dirY = -1.0f;
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
         break;
@@ -259,7 +263,7 @@ void ParticleDemo::applyPreset() {
         rain.type = ParticleType::Rain; rain.shape = EmitterShape::Box;
         rain.posX = offX; rain.posY = offY + sh * 0.5f; rain.posZ = 0;
         rain.sizeX = sw + 400; rain.sizeY = 50; rain.sizeZ = 300;
-        rain.emitRate = particleCount_ * 3.0f;
+        rain.emitRate = particleCount_ * 3.0f; // 雨效果需要高密度
         rain.maxParticles = particleCount_ * 5;
         rain.dirY = -1.0f; rain.windFactorOverride = 0.1f;
         rain.sizeOverride = 6.0f;
@@ -352,9 +356,9 @@ void ParticleDemo::applyPreset() {
         e.shape = EmitterShape::Box;
         e.posX = offX; e.posY = offY; e.posZ = 0;
         e.sizeX = sw; e.sizeY = sh; e.sizeZ = 300;
-        e.emitRate = particleCount_ / 5.0f; e.maxParticles = particleCount_;
+        e.emitRate = particleCount_ / 3.0f; // 高发射率快速填满, 初始寿命随机化避免集中涌现
         e.colorHue = 55.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.75f;
-        e.sizeOverride = 28.0f;
+        e.sizeOverride = 56.0f;
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
         break;
     }
@@ -363,7 +367,7 @@ void ParticleDemo::applyPreset() {
         e.shape = EmitterShape::Cone;
         e.posX = offX; e.posY = offY - sh * 0.3f; e.posZ = 0;
         e.sizeX = 150; e.sizeY = 150; e.sizeZ = 150;
-        e.emitRate = 250; e.maxParticles = 3000; e.dirY = 1.0f; e.coneAngle = 25.0f;
+        e.emitRate = 500; e.maxParticles = 3000; e.dirY = 1.0f; e.coneAngle = 25.0f; // Steam寿命~6s, 500/s×6=3000
         e.colorHue = 0.0f; e.colorLightness = 0.9f;
         e.sizeOverride = 120;
         emitterIds_.push_back(g_particleSystem->addEmitter(e));
@@ -388,7 +392,7 @@ void ParticleDemo::applyPreset() {
             e.shape = EmitterShape::Box;
             e.posX = offX; e.posY = offY; e.posZ = 0;
             e.sizeX = sw; e.sizeY = sh; e.sizeZ = 200;
-            e.emitRate = std::max(particleCount_ / (float)(nEmitters * 3), 3.0f);
+            e.emitRate = std::max(particleCount_ / 3.0f / nEmitters, 3.0f); // 高发射率快速填满, 初始寿命随机化避免集中涌现
             e.maxParticles = std::max(particleCount_ / nEmitters, 1);
             e.colorHue = 60.0f; e.colorSaturation = 0.3f; e.colorLightness = 0.9f;
             e.textureIndex = v.texIdx; // 固定形态
@@ -543,18 +547,24 @@ void ParticleDemo::updateAndRender(float dt) {
         float imgBoundMaxX = sR - wcx;
         float imgBoundMinY = wcy - sB;
         float imgBoundMaxY = wcy - sT;
-        env.boundMinX = imgBoundMinX - 200;
-        env.boundMaxX = imgBoundMaxX + 200;
-        env.boundMinY = imgBoundMinY - 200;
-        env.boundMaxY = imgBoundMaxY + 200;
+        float imgW = sR - sL, imgH = sB - sT;
+        float margIX = std::max(imgW * 0.15f, screenW_ * 0.05f);
+        float margIY = std::max(imgH * 0.15f, screenH_ * 0.05f);
+        env.boundMinX = imgBoundMinX - margIX;
+        env.boundMaxX = imgBoundMaxX + margIX;
+        env.boundMinY = imgBoundMinY - margIY;
+        env.boundMaxY = imgBoundMaxY + margIY;
         env.boundMinZ = -800.0f;
         env.boundMaxZ = 800.0f;
         env.groundY = imgBoundMinY;
     } else {
-        env.boundMinX = -screenW_ * 0.5f - 100;
-        env.boundMaxX = screenW_ * 0.5f + 100;
-        env.boundMinY = -screenH_ * 0.5f - 100;
-        env.boundMaxY = screenH_ * 0.5f + 100;
+        // 全屏模式: 边界margin按屏幕尺寸比例
+        float margX2 = screenW_ * 0.15f;
+        float margY2 = screenH_ * 0.15f;
+        env.boundMinX = -screenW_ * 0.5f - margX2;
+        env.boundMaxX = screenW_ * 0.5f + margX2;
+        env.boundMinY = -screenH_ * 0.5f - margY2;
+        env.boundMaxY = screenH_ * 0.5f + margY2;
         env.boundMinZ = -800.0f;
         env.boundMaxZ = 800.0f;
         env.groundY = -screenH_ * 0.5f;
@@ -590,7 +600,7 @@ void ParticleDemo::renderUI() {
 
     // ── 面板: 固定宽度，高度自适应 ──
     // 首次打开: 定位到图片右边，底部与图片底部对齐
-    // 注意: 使用g_viewer.screenW/H(真实屏幕分辨率), 不用screenW_/H_(可能被renderToPixels改为半分辨率)
+    // 注意: 使用g_viewer.screenW/H(真实屏幕分辨率), screenW_/H_在renderToPixels中设为FBO分辨率(=全屏分辨率)
     static bool s_firstOpen = true;
     if (s_firstOpen) {
         float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
@@ -682,6 +692,26 @@ void ParticleDemo::renderUI() {
         snprintf(btnId, sizeof(btnId), "%s###type%d", typeNames[i], i);
         if (ImGui::Button(btnId, ImVec2(contentW*0.22f, 0))) {
             selectedType_ = i;
+            // 按需生成该类型的贴图 (与applyPreset中的ensureSlots一致)
+            if (g_particleTextures) {
+                switch ((ParticleType)i) {
+                    case ParticleType::Leaf:      g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT); break;
+                    case ParticleType::Petal:     g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT); break;
+                    case ParticleType::Dandelion: g_particleTextures->ensureSlots(TEX_DAND_BASE, 10); break;
+                    case ParticleType::Paper:     g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10); break;
+                    case ParticleType::Spark:     g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); break;
+                    case ParticleType::Firefly:   g_particleTextures->ensureSlots(TEX_FLY_BASE, 10); break;
+                    case ParticleType::Snow:      g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10); break;
+                    case ParticleType::Rain:      g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
+                    case ParticleType::Hail:      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); break;
+                    case ParticleType::Lightning: g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10); break;
+                    case ParticleType::Fire:      g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10); break;
+                    case ParticleType::Steam:     g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10); break;
+                    case ParticleType::Smoke:     g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
+                    case ParticleType::Firework:  g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
+                    default: break;
+                }
+            }
             clearEmitters();
             pendingKillAll_ = true;
             EmitterConfig e;
@@ -724,7 +754,7 @@ void ParticleDemo::renderUI() {
         windDirection_ = (float)windClock;
     }
     ImGui::SliderFloat(u8"湍流##turb", &turbulence_, 0.0f, 2.0f, "%.2f");
-    if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 1, 20000)) {
+    if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 1, 3000)) {
         if (currentPreset_ != PresetEffect::None) applyPreset();
     }
 
@@ -823,6 +853,33 @@ void ParticleDemo::renderUI() {
         ImGui::Text(u8"发射累积: %d", stats.emitAccumulator);
     }
 
+    // 自动持久化: 用户修改任何参数时, 自动保存到当前媒体的.fcc.json
+    // (无需手动绑定按钮 — 设置随媒体自动加载/保存)
+    {
+        extern OverlayState g_overlay;
+        const std::string& curPath = g_overlay.currentImage;
+        if (!curPath.empty()) {
+            auto newSettings = getSettings();
+            auto it = g_overlay.imageParticles.find(curPath);
+            bool hasExistingSettings = (it != g_overlay.imageParticles.end());
+            // 保存条件: 有活跃粒子/有预设/已有保存记录(含清除操作更新)
+            bool shouldSave = active_ || currentPreset_ != PresetEffect::None || hasExistingSettings;
+            if (shouldSave) {
+                bool changed = !hasExistingSettings ||
+                    memcmp(&it->second, &newSettings, sizeof(particles::ParticleSettings)) != 0;
+                if (changed) {
+                    g_overlay.imageParticles[curPath] = newSettings;
+                    g_overlay.save(curPath);
+                }
+                // 已保存且当前为非活跃无预设: 清理记录, 避免每次打开面板都保存
+                if (!active_ && currentPreset_ == PresetEffect::None && hasExistingSettings) {
+                    // 设置已更新为非活跃, 下次不再重复保存
+                    // (保留记录, 但内容是active=false, 加载时不会激活粒子)
+                }
+            }
+        }
+    }
+
     ImGui::PopItemWidth();
 
     // 在End()之前获取面板实际渲染矩形（供 updateWindowHitRegion 使用）
@@ -845,6 +902,66 @@ bool initParticleDemo(int screenW, int screenH) {
         return false;
     }
     return true;
+}
+
+ParticleSettings ParticleDemo::getSettings() const {
+    ParticleSettings s;
+    s.active = active_;
+    s.preset = (int)currentPreset_;
+    s.particleCount = particleCount_;
+    s.windStrength = windStrength_;
+    s.windDirection = windDirection_;
+    s.turbulence = turbulence_;
+    s.scope = (int)scope_;
+    // 单粒子类型详细参数
+    s.selectedType = selectedType_;
+    s.useCustomParams = useCustomParams_;
+    s.paramTexIdx = paramTexIdx_;
+    s.paramMeshIdx = paramMeshIdx_;
+    s.paramGravity = paramGravity_;
+    s.paramDrag = paramDrag_;
+    s.paramWindFactor = paramWindFactor_;
+    s.paramSize = paramSize_;
+    s.paramLife = paramLife_;
+    s.paramEmitRate = paramEmitRate_;
+    s.paramSpeed = paramSpeed_;
+    s.paramHue = paramHue_;
+    s.paramLightness = paramLightness_;
+    s.paramSaturation = paramSaturation_;
+    s.paramBounce = paramBounce_;
+    s.pixelCollision = pixelCollision_;
+    return s;
+}
+
+void ParticleDemo::applySettings(const ParticleSettings& s) {
+    particleCount_ = s.particleCount;
+    windStrength_ = s.windStrength;
+    windDirection_ = s.windDirection;
+    turbulence_ = s.turbulence;
+    scope_ = (Scope)s.scope;
+    // 单粒子类型详细参数
+    selectedType_ = s.selectedType;
+    useCustomParams_ = s.useCustomParams;
+    paramTexIdx_ = s.paramTexIdx;
+    paramMeshIdx_ = s.paramMeshIdx;
+    paramGravity_ = s.paramGravity;
+    paramDrag_ = s.paramDrag;
+    paramWindFactor_ = s.paramWindFactor;
+    paramSize_ = s.paramSize;
+    paramLife_ = s.paramLife;
+    paramEmitRate_ = s.paramEmitRate;
+    paramSpeed_ = s.paramSpeed;
+    paramHue_ = s.paramHue;
+    paramLightness_ = s.paramLightness;
+    paramSaturation_ = s.paramSaturation;
+    paramBounce_ = s.paramBounce;
+    pixelCollision_ = s.pixelCollision;
+    if (s.preset >= 0) {
+        setPreset((PresetEffect)s.preset);
+        setActive(s.active);
+    } else {
+        setActive(false);
+    }
 }
 
 void shutdownParticleDemo() {

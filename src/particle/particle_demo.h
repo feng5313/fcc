@@ -21,6 +21,35 @@
 
 namespace particles {
 
+// 可持久化的粒子设置 (绑定到具体媒体文件, 全自动持久化到.fcc.json)
+struct ParticleSettings {
+    bool active = false;
+    int preset = -1;           // PresetEffect as int (-1=None)
+    int particleCount = 1000;
+    float windStrength = 0.5f;
+    float windDirection = 3.0f;
+    float turbulence = 0.5f;
+    int scope = 0;             // 0=FullScreen, 1=ImageArea
+
+    // 单粒子类型详细参数 (用户在面板中调节的完整参数集)
+    int selectedType = 0;          // 当前选中的粒子类型 (0-13)
+    bool useCustomParams = false;   // 是否使用自定义参数(而非类型默认)
+    int paramTexIdx = 0;       // 贴图变体索引 (0=随机, 1..N=指定)
+    int paramMeshIdx = 0;      // 模型/形状索引
+    float paramGravity = 2.0f;
+    float paramDrag = 0.5f;
+    float paramWindFactor = 2.0f;
+    float paramSize = 20.0f;
+    float paramLife = 10.0f;
+    float paramEmitRate = 50.0f;
+    float paramSpeed = 1.0f;
+    float paramHue = 90.0f;
+    float paramLightness = 0.5f;
+    float paramSaturation = 1.0f;
+    float paramBounce = 0.3f;
+    bool pixelCollision = false;
+};
+
 // 预设效果
 enum class PresetEffect : int {
     None = -1,
@@ -50,6 +79,12 @@ public:
 
     // ImGui控制面板
     void renderUI();
+
+    // 获取/应用可持久化设置 (绑定到媒体文件)
+    ParticleSettings getSettings() const;
+    void applySettings(const ParticleSettings& s);
+    // 延迟应用设置 (particleDemo初始化完成前, 由setCurrentImage调用)
+    void setPendingSettings(const ParticleSettings& s) { hasPendingSettings_ = true; pendingSettings_ = s; }
 
     // 切换预设
     void setPreset(PresetEffect preset);
@@ -118,9 +153,9 @@ private:
 
     // UI参数
     float windStrength_ = 0.5f;
-    float windDirection_ = 0.0f; // 时钟方向: 0=随机, 3=右, 6=下, 9=左, 12=上
+    float windDirection_ = 3.0f; // 时钟方向: 0=随机, 3=右(默认), 6=下, 9=左, 12=上
     float turbulence_ = 0.5f;
-    int particleCount_ = 5000;
+    int particleCount_ = 1000;
     bool showUI_ = false;
     bool pixelCollision_ = false; // DX11模式下默认关闭（FBO无背景内容可捕获）
     Scope scope_ = Scope::FullScreen; // 粒子显示范围：全屏 or 图片区域
@@ -157,6 +192,10 @@ private:
     int pendingCollisionBgW_ = 0, pendingCollisionBgH_ = 0;
     bool hasPendingCollisionBg_ = false;
     bool pendingCollisionBgIsBGRA_ = false;
+
+    // 延迟应用设置 (particleDemo初始化完成前, 由setCurrentImage调用)
+    bool hasPendingSettings_ = false;
+    ParticleSettings pendingSettings_{};
 
     // 面板矩形（屏幕坐标）— 每帧由 renderUI 更新
     float panelLeft_ = 0, panelTop_ = 0, panelRight_ = 0, panelBottom_ = 0;
