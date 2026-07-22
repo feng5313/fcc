@@ -46,16 +46,14 @@ echo.
 echo === Copy to C:\Tools\fcc ===
 rem 确保旧进程已退出, 否则copy会静默失败
 taskkill /f /im fcc.exe >nul 2>&1
-ping -n 2 127.0.0.1 >nul 2>&1
+ping -n 3 127.0.0.1 >nul 2>&1
 if not exist "C:\Tools\fcc" mkdir "C:\Tools\fcc"
-copy /y %BUILD_CONFIG%\fcc.exe "C:\Tools\fcc\"
-if errorlevel 1 (
-    echo WARNING: fcc.exe copy failed (file locked?)
-)
-copy /y %BUILD_CONFIG%\fcc.pdb "C:\Tools\fcc\" >nul 2>&1
+copy /y %BUILD_CONFIG%\fcc.exe "C:\Tools\fcc\fcc.exe"
+if errorlevel 1 echo WARNING: fcc.exe copy failed
+copy /y %BUILD_CONFIG%\fcc.pdb "C:\Tools\fcc\fcc.pdb" >nul 2>&1
 rem Plugin DLLs + dependencies go to plugins subdirectory
 if not exist "C:\Tools\fcc\plugins" mkdir "C:\Tools\fcc\plugins"
-copy /y %BUILD_CONFIG%\fcc_mpv_plugin.dll "C:\Tools\fcc\plugins\"
+copy /y %BUILD_CONFIG%\fcc_mpv_plugin.dll "C:\Tools\fcc\plugins\fcc_mpv_plugin.dll"
 copy /y "..\3rd\mpv\dll\libmpv-2.dll" "C:\Tools\fcc\plugins\" >nul 2>&1
 rem Python plugin (disabled by default; enable with -DFCC_BUILD_PYTHON_PLUGIN=ON in cmake)
 if exist "%BUILD_CONFIG%\plugins\fcc_python_plugin.dll" (

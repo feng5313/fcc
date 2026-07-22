@@ -58,7 +58,8 @@ void dx11BeginFrame();
 void dx11Clear(float r, float g, float b, float a);
 
 /// 呈现：异步 Present，DWM 在 GPU 上合成
-void dx11Present();
+/// syncInterval: 0=不同步(立即), 1=等待一个垂直回扫(FLIP_DISCARD下真正VSync)
+void dx11Present(int syncInterval = 0);
 
 /// 等待显示器垂直回扫（VSync，支持任意刷新率）
 void dx11WaitForVBlank();

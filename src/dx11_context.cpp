@@ -291,7 +291,7 @@ void dx11Clear(float r, float g, float b, float a) {
     g_dx11.context->ClearRenderTargetView(rtv, color);
 }
 
-void dx11Present() {
+void dx11Present(int syncInterval) {
     // MSAA resolve已在dx11Readback中完成(如有)
     // 仅当readback未执行时(正常渲染模式)需要在此resolve
     if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
@@ -307,8 +307,10 @@ void dx11Present() {
             backBuf->Release();
         }
     }
-    // DComp模式下Present(SyncInterval)不阻塞, VSync由dx11WaitForVBlank()处理
-    g_dx11.swapChain->Present(0, 0);
+    // FLIP_DISCARD + DComp: Present(syncInterval)的效果
+    //   syncInterval=0: 立即提交帧到DWM, CPU不阻塞 → 无限制帧率
+    //   syncInterval=1: 帧排队到下一个VBlank, 超过MaximumFrameLatency帧时CPU阻塞 → 锁定到刷新率
+    g_dx11.swapChain->Present(syncInterval, 0);
 }
 
 void dx11WaitForVBlank() {

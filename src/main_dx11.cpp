@@ -1274,7 +1274,10 @@ int main(int argc, char **argv) {
       if (autoTest) runAutoTestPostRender(platformGetTime());
 
       double _tPresStart = platformGetTime();
-      dx11Present();
+      // VSync: vsync=true时Present(1)让FLIP_DISCARD交换链同步到VBlank
+      //   Present(1)在帧延迟管线满时阻塞CPU, 自然锁定到显示器刷新率
+      int syncInterval = (!autoTest && !testAll && g_config.vsync) ? 1 : 0;
+      dx11Present(syncInterval);
       tPresent = platformGetTime() - _tPresStart;
 
       // 截图模式
@@ -1296,11 +1299,13 @@ int main(int argc, char **argv) {
         }
       }
 
-      // 帧率限制: 替代dx11WaitForVBlank
-      // DComp + FLIP_DISCARD模式下vsync由DWM合成器处理，无需CPU等待
-      // 使用sleep避免空转CPU，且不阻塞消息泵
-      if (!autoTest && !testAll && g_config.maxFps > 0 &&
-          g_config.maxFps < 200) {
+      // 帧率限制 (第二层): maxFps始终生效, 与VSync叠加
+      // vsync=true + maxFps=60: Present(1)锁定到刷新率, sleep进一步限制到60fps
+      // vsync=true + maxFps=200: 仅Present(1), 不额外sleep
+      // vsync=false + maxFps=60: 仅sleep限制
+      // vsync=false + maxFps=200: 无限制
+      if (!autoTest && !testAll &&
+          g_config.maxFps > 0 && g_config.maxFps < 200) {
         double targetFrameTime = 1.0 / (double)g_config.maxFps;
         double elapsed = platformGetTime() - frameStart;
         if (elapsed < targetFrameTime) {
