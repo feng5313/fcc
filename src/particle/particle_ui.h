@@ -204,6 +204,19 @@ public:
         if (slot < 0 || slot >= (int)slotEmitterGroups_.size()) return empty;
         return slotEmitterGroups_[slot];
     }
+    // 测试接口: 获取slot数量
+    int getSlotCount() const { return (int)slotEmitterGroups_.size(); }
+    // 测试接口: 获取/设置当前slot (auto-test诊断用)
+    int getCurrentSlot() const { return currentSlot_; }
+    void setCurrentSlotForTest(int s) { currentSlot_ = s; }
+    // 测试接口: 获取内部scope计算结果 (auto-test诊断用)
+    void getScopeParams(float& w, float& h, float& offX, float& offY) const {
+        w = scopeW_; h = scopeH_; offX = scopeOffX_; offY = scopeOffY_;
+    }
+    int getScreenW() const { return screenW_; }
+    int getScreenH() const { return screenH_; }
+    // 测试接口: 获取最后应用的设置列表
+    const std::vector<ParticleSettings>& getLastAppliedSettings() const { return lastAppliedSettings_; }
 
 private:
 
@@ -308,6 +321,7 @@ private:
     void clearAllSlotEmitters();           // 清除所有slot的emitter (含当前emitterIds_)
     void syncCurrentSlotEmitters();        // 将emitterIds_同步到slotEmitterGroups_[currentSlot_]
     void rebuildCurrentSlotEmitter();      // 仅重建当前slot的emitter(不影响其他slot)
+    void rebuildAllEmitters();             // 重建所有slot的emitter(图片变化时调用)
     void applyPreset();
     void setupEnvironment();               // 设置环境(风/边界等), 从applyPreset提取
     void createEmittersForPreset(std::vector<int>& outIds); // 核心emitter创建(内置预设,不清除, 输出到outIds)

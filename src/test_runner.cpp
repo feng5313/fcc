@@ -1,9 +1,10 @@
 // ============================================================================
 // test_runner.cpp — 粒子系统自动化诊断测试 (--auto-test)
 //
-// 本次测试聚焦以下核心验证:
-//   Phase 1: 用黑色底图测试所有14种粒子类型 (通过simulateCustomButtonClick模拟UI面板按钮点击)
-//   Phase 2: 花瓣/纸片/蒲公英/烟花 重点关注 (Bug修复确认)
+// 诊断链路:
+//   Phase 0: 等待粒子系统初始化, 记录加载的配置和g_viewer状态
+//   Phase 1: 验证自动加载的粒子配置 — 监控发射状态和emitter位置
+//   Phase 2: 14种粒子类型逐一测试 (黑色底图, simulateCustomButtonClick)
 //   Phase 3: 外部风力系数per-image持久化验证
 //   Phase 4: 发射位置功能验证
 //
@@ -204,6 +205,87 @@ struct TypeTestResult {
 static std::vector<TypeTestResult> s_typeResults;
 
 // ============================================================================
+// 诊断辅助: 打印所有emitter详情
+// ============================================================================
+static void logAllEmitters(const char* tag) {
+    if (!particles::g_particleSystem) return;
+    int nEm = particles::g_particleSystem->getEmitterCount();
+    int nSlots = particles::g_particleUI ? particles::g_particleUI->getSlotCount() : 0;
+    logBoth("[emit_diag] === %s: emitters=%d slots=%d ===\n", tag, nEm, nSlots);
+
+    // scope参数
+    if (particles::g_particleUI) {
+        float sw, sh, ox, oy;
+        particles::g_particleUI->getScopeParams(sw, sh, ox, oy);
+        logBoth("[emit_diag] scope: W=%.1f H=%.1f offX=%.1f offY=%.1f screen=%dx%d\n",
+                sw, sh, ox, oy,
+                particles::g_particleUI->getScreenW(),
+                particles::g_particleUI->getScreenH());
+    }
+
+    // g_viewer状态
+    logBoth("[emit_diag] g_viewer: dimsLoaded=%d baseW=%.0f baseH=%.0f scale=%.4f "
+            "offsetX=%.1f offsetY=%.1f screenW=%.0f screenH=%.0f\n",
+            (int)g_viewer.dimsLoaded, g_viewer.baseW, g_viewer.baseH,
+            g_viewer.scale, g_viewer.offsetX, g_viewer.offsetY,
+            g_viewer.screenW, g_viewer.screenH);
+
+    // 遍历每个slot的emitter
+    for (int si = 0; si < nSlots; si++) {
+        const auto& ids = particles::g_particleUI->getEmitterIdsForSlot(si);
+        logBoth("[emit_diag] slot %d: %zu emitters\n", si, ids.size());
+        for (int id : ids) {
+            if (id < 0 || !particles::g_particleSystem) continue;
+            auto& em = particles::g_particleSystem->getEmitter(id);
+            // 检查type是否有效
+            bool valid = ((uint32_t)em.type < (uint32_t)particles::ParticleType::Count);
+            logBoth("[emit_diag]   slot=%d id=%d valid=%d type=%d "
+                    "pos=(%.1f,%.1f,%.1f) size=(%.1f,%.1f,%.1f) "
+                    "rate=%.1f maxP=%d tex=%d emitAccum=%.3f\n",
+                    si, id, (int)valid, (int)em.type,
+                    em.posX, em.posY, em.posZ,
+                    em.sizeX, em.sizeY, em.sizeZ,
+                    em.emitRate, em.maxParticles, em.textureIndex,
+                    em.emitAccumulator);
+        }
+    }
+
+    // 统计信息
+    const auto& stats = particles::g_particleSystem->getStats();
+    logBoth("[emit_diag] stats: active=%d maxP=%d emitAccum=%d\n",
+            stats.activeParticles, stats.maxParticles, stats.emitAccumulator);
+
+    // 检查emitter位置是否在可见范围内
+    if (particles::g_particleUI && particles::g_particleSystem) {
+        float sw, sh, ox, oy;
+        particles::g_particleUI->getScopeParams(sw, sh, ox, oy);
+        // 世界坐标系: 图片中心 = (offX, offY), 图片范围 = (offX±sw/2, offY±sh/2)
+        float imgL = ox - sw * 0.5f, imgR = ox + sw * 0.5f;
+        float imgB = oy - sh * 0.5f, imgT = oy + sh * 0.5f;
+        logBoth("[emit_diag] image_area: L=%.1f R=%.1f B=%.1f T=%.1f (world coords)\n",
+                imgL, imgR, imgB, imgT);
+
+        for (int si = 0; si < nSlots; si++) {
+            const auto& ids = particles::g_particleUI->getEmitterIdsForSlot(si);
+            for (int id : ids) {
+                if (id < 0) continue;
+                auto& em = particles::g_particleSystem->getEmitter(id);
+                if ((uint32_t)em.type >= (uint32_t)particles::ParticleType::Count) continue;
+                // 检查emitter中心是否在图片区域内 (或附近)
+                float margin = std::max(sw, sh) * 0.3f; // 30%容差
+                bool inRange = (em.posX >= imgL - margin && em.posX <= imgR + margin &&
+                                em.posY >= imgB - margin && em.posY <= imgT + margin);
+                logBoth("[emit_diag]   slot=%d id=%d type=%d inRange=%d "
+                        "(emitX=%.1f vs [% .1f, % .1f], emitY=%.1f vs [% .1f, % .1f])\n",
+                        si, id, (int)em.type, (int)inRange,
+                        em.posX, imgL - margin, imgR + margin,
+                        em.posY, imgB - margin, imgT + margin);
+            }
+        }
+    }
+}
+
+// ============================================================================
 // 测试阶段
 // ============================================================================
 static int s_phase = 0;
@@ -215,17 +297,22 @@ void runAutoTest(double curTime) {
     if (!s_autoTest) return;
     auto& v = g_viewer;
 
+    // ========================================================================
     // Phase 0: 等待图片 + 粒子系统初始化
+    // ========================================================================
     if (s_phase == 0) {
         if (!v.dimsLoaded) return;
 
         std::string logPath = testOutDir() + "\\particle_test_report.txt";
         s_logf = fopen(logPath.c_str(), "w");
 
-        logBoth("\n========== 粒子系统诊断报告 (黑色底图) ==========\n\n");
+        logBoth("\n========== 粒子系统诊断报告 ==========\n\n");
         logBoth("[信息] 文件: %s\n", v.currentSource.c_str());
-        logBoth("[信息] 图片尺寸: %dx%d\n", v.currentTexW, v.currentTexH);
+        logBoth("[信息] 图片尺寸: %dx%d (natural: %dx%d)\n",
+                v.currentTexW, v.currentTexH, v.currentNaturalW, v.currentNaturalH);
         logBoth("[信息] FBO尺寸: %dx%d\n", g_fboW, g_fboH);
+        logBoth("[信息] g_viewer: baseW=%.0f baseH=%.0f scale=%.4f offsetX=%.1f offsetY=%.1f\n",
+                v.baseW, v.baseH, v.scale, v.offsetX, v.offsetY);
 
         if (!particles::g_particleUI || !particles::g_particleSystem) {
             if (curTime - s_programStartTime > 15.0) {
@@ -239,20 +326,144 @@ void runAutoTest(double curTime) {
         logBoth("[信息] 粒子系统已初始化, maxParticles=%d\n",
                 particles::g_particleSystem->getStats().maxParticles);
 
-        logBoth("[信息] 清除所有旧粒子(emitter+killAll)\n");
-        particles::g_particleUI->setUIVisible(false);
-        particles::g_particleUI->clearAllEmitters();
-        particles::g_particleUI->setCollisionBackground(s_blackBg.data(), 512, 512, false);
+        // 打印从.fcc.json加载的设置列表
+        const auto& lastApplied = particles::g_particleUI->getLastAppliedSettings();
+        logBoth("[信息] 加载的粒子slot数: %zu\n", lastApplied.size());
+        for (size_t si = 0; si < lastApplied.size(); si++) {
+            const auto& s = lastApplied[si];
+            logBoth("[配置] slot %zu: active=%d preset=%d type=%d(%s) count=%d "
+                    "emitRate=%.1f emitMode=%d size=%.1f grav=%.1f mass=%.1f "
+                    "texIdx=%d hue=%.1f scope=%d\n",
+                    si, (int)s.active, s.preset, s.selectedType,
+                    (s.selectedType >= 0 && s.selectedType < NUM_TYPES) ? s_typeNames[s.selectedType] : "?",
+                    s.particleCount, s.paramEmitRate, s.emitPositionMode,
+                    s.paramSize, s.paramGravity, s.paramMass,
+                    s.paramTexIdx, s.paramHue, s.scope);
+        }
 
-        s_typeResults.resize(NUM_TYPES);
-        s_typeIdx = 0;
+        // 记录emitter详情 — 不清除! 保持自动加载的配置
+        logBoth("\n");
+        logAllEmitters("Phase0: 初始加载状态");
+
+        // FBO像素初始状态
+        {
+            PixelAnalysis pa = analyzeParticleFBO(s_particleBuf, s_particleBufW, s_particleBufH);
+            logBoth("[emit_diag] FBO初始状态: nonZero=%d/%d coverage=%.6f\n",
+                    pa.nonZeroPixels, pa.totalSampled, pa.coverage);
+        }
+
         s_phaseTime = curTime;
         s_phase = 1;
         return;
     }
 
-    // Phase 1: 逐个测试14种粒子类型 — 使用simulateCustomButtonClick模拟UI面板自定义按钮点击
+    // ========================================================================
+    // Phase 1: 验证自动加载的粒子配置 (监控5秒)
+    // 不清除emitter, 保持applySettingsList创建的原始配置
+    // ========================================================================
     if (s_phase == 1) {
+        double elapsed = curTime - s_phaseTime;
+
+        // 每秒打印一次状态
+        static double s_lastDiag = 0;
+        if (curTime - s_lastDiag > 1.0 || elapsed < 0.1) {
+            s_lastDiag = curTime;
+            const auto& stats = particles::g_particleSystem->getStats();
+            int emitCount = particles::g_particleSystem->getEmitterCount();
+
+            // 分析FBO像素
+            PixelAnalysis pa = analyzeParticleFBO(s_particleBuf, s_particleBufW, s_particleBufH);
+
+            logBoth("[Phase1] t=%.1fs emitters=%d active=%d emitAccum=%d "
+                    "FBO_nonZero=%d coverage=%.6f\n",
+                    elapsed, emitCount, stats.activeParticles, stats.emitAccumulator,
+                    pa.nonZeroPixels, pa.coverage);
+
+            // 每2秒打印一次emitter详情
+            if ((int)elapsed % 2 == 0 && elapsed > 0.5 && curTime - s_lastDiag < 1.1) {
+                logAllEmitters("Phase1 监控");
+            }
+        }
+
+        // 5秒后总结Phase 1
+        if (elapsed >= 5.0) {
+            logBoth("\n========== Phase 1 总结: 自动加载配置验证 ==========\n");
+
+            // 检查每个slot是否有活跃粒子
+            const auto& lastApplied = particles::g_particleUI->getLastAppliedSettings();
+            int nSlots = particles::g_particleUI->getSlotCount();
+            const auto& stats = particles::g_particleSystem->getStats();
+
+            bool hasActiveParticles = (stats.activeParticles > 0);
+            PixelAnalysis pa = analyzeParticleFBO(s_particleBuf, s_particleBufW, s_particleBufH);
+            bool hasVisiblePixels = pa.nonZeroPixels > 5;
+
+            CHECK(hasActiveParticles, "自动加载配置: 有活跃粒子");
+            CHECK(hasVisiblePixels, "自动加载配置: FBO有可见像素");
+
+            // 逐slot检查emitter状态
+            for (int si = 0; si < nSlots && si < (int)lastApplied.size(); si++) {
+                const auto& ids = particles::g_particleUI->getEmitterIdsForSlot(si);
+                bool hasEmitters = !ids.empty();
+                char checkName[128];
+                snprintf(checkName, sizeof(checkName),
+                         "slot %d(%s): emitter已创建",
+                         si,
+                         (lastApplied[si].selectedType >= 0 && lastApplied[si].selectedType < NUM_TYPES)
+                         ? s_typeNames[lastApplied[si].selectedType] : "?");
+                CHECK(hasEmitters, checkName);
+
+                if (hasEmitters && particles::g_particleSystem) {
+                    for (int id : ids) {
+                        if (id < 0) continue;
+                        auto& em = particles::g_particleSystem->getEmitter(id);
+                        bool validType = ((uint32_t)em.type < (uint32_t)particles::ParticleType::Count);
+                        bool hasRate = (em.emitRate > 0.0f);
+                        bool hasMaxP = (em.maxParticles > 0);
+
+                        logBoth("[Phase1诊断] slot=%d id=%d type=%d valid=%d "
+                                "rate=%.1f maxP=%d pos=(%.1f,%.1f)\n",
+                                si, id, (int)em.type, (int)validType,
+                                em.emitRate, em.maxParticles, em.posX, em.posY);
+
+                        snprintf(checkName, sizeof(checkName),
+                                 "slot %d id %d: emitter参数有效", si, id);
+                        CHECK(validType && hasRate && hasMaxP, checkName);
+                    }
+                }
+            }
+
+            // 诊断: 如果没有活跃粒子, 分析原因
+            if (!hasActiveParticles) {
+                logBoth("\n[诊断] 活跃粒子=0! 可能原因:\n");
+                logAllEmitters("Phase1 无粒子诊断");
+
+                // 检查emitter位置是否严重偏离
+                if (particles::g_particleUI && particles::g_particleSystem) {
+                    float sw, sh, ox, oy;
+                    particles::g_particleUI->getScopeParams(sw, sh, ox, oy);
+                    if (sw <= 0 || sh <= 0) {
+                        logBoth("[诊断] !!! scopeW/H <= 0: sw=%.1f sh=%.1f — 图片区域计算错误!\n", sw, sh);
+                    }
+                    // 检查scope是否为0 (dimsLoaded=false时getScopeRect返回全屏)
+                    if (!g_viewer.dimsLoaded) {
+                        logBoth("[诊断] !!! g_viewer.dimsLoaded=false — 图片未加载!\n");
+                    }
+                }
+            }
+
+            logBoth("\n");
+            s_phaseTime = curTime;
+            s_phase = 2;
+            return;
+        }
+        return;
+    }
+
+    // ========================================================================
+    // Phase 2: 逐个测试14种粒子类型 — 使用simulateCustomButtonClick
+    // ========================================================================
+    if (s_phase == 2) {
         if (s_typeIdx >= NUM_TYPES) {
             // 总结
             logBoth("\n========== 自定义按钮测试总结 (黑色底图) ==========\n");
@@ -274,15 +485,8 @@ void runAutoTest(double curTime) {
             }
             logBoth("\n[汇总] 自定义按钮测试 通过=%d 失败=%d\n\n", typePass, typeFail);
 
-            // 重点验证: 花瓣(1)、纸片(3)、蒲公英(2)、烟花(13)
-            logBoth("--- 重点验证: Bug修复确认 ---\n");
-            CHECK(s_typeResults[1].renderedOk, "花瓣(Petal)自定义按钮有渲染输出 (Bug修复)");
-            CHECK(s_typeResults[3].renderedOk, "纸片(Paper)自定义按钮有渲染输出 (Bug修复)");
-            CHECK(s_typeResults[2].renderedOk, "蒲公英(Dandelion)自定义按钮有渲染输出 (Bug修复)");
-            CHECK(s_typeResults[13].renderedOk, "烟花(Firework)自定义按钮有渲染输出 (Bug修复)");
-
             s_phaseTime = curTime;
-            s_phase = 2;
+            s_phase = 3;
             return;
         }
 
@@ -292,8 +496,6 @@ void runAutoTest(double curTime) {
             s_typeSetupDone = true;
             logBoth("\n--- 模拟自定义按钮点击[%d/14]: %s (黑色底图) ---\n",
                     s_typeIdx + 1, s_typeNames[s_typeIdx]);
-            // 关键: 使用simulateCustomButtonClick模拟UI面板自定义类型按钮点击
-            // 这走的是rebuildCurrentSlotEmitter()路径, 与applySettingsList不同
             particles::g_particleUI->clearAllEmitters();
             particles::g_particleUI->setScope(particles::ParticleUI::Scope::ImageArea);
             particles::g_particleUI->setActive(true);
@@ -349,11 +551,13 @@ void runAutoTest(double curTime) {
         return;
     }
 
-    // Phase 2: 外部风力系数per-image持久化验证
-    if (s_phase == 2) {
-        static bool s_phase2Done = false;
-        if (!s_phase2Done) {
-            s_phase2Done = true;
+    // ========================================================================
+    // Phase 3: 外部风力系数per-image持久化验证
+    // ========================================================================
+    if (s_phase == 3) {
+        static bool s_phase3Done = false;
+        if (!s_phase3Done) {
+            s_phase3Done = true;
             logBoth("\n========== 外部风力系数per-image持久化验证 ==========\n");
             extern OverlayState g_overlay;
             const std::string& curPath = g_overlay.currentImage;
@@ -361,7 +565,7 @@ void runAutoTest(double curTime) {
             if (curPath.empty()) {
                 logBoth("[警告] 当前图片路径为空, 跳过持久化验证\n");
                 s_phaseTime = curTime;
-                s_phase = 3;
+                s_phase = 4;
                 return;
             }
 
@@ -386,15 +590,15 @@ void runAutoTest(double curTime) {
 #else
             std::ifstream jf(jsonPath);
 #endif
-            if (!jf) { CHECK(false, "持久化往返: .fcc.json可读"); s_phaseTime=curTime; s_phase=3; return; }
+            if (!jf) { CHECK(false, "持久化往返: .fcc.json可读"); s_phaseTime=curTime; s_phase=4; return; }
             nlohmann::json jroot;
-            try { jf >> jroot; } catch(...) { CHECK(false, "持久化往返: JSON解析"); s_phaseTime=curTime; s_phase=3; return; }
+            try { jf >> jroot; } catch(...) { CHECK(false, "持久化往返: JSON解析"); s_phaseTime=curTime; s_phase=4; return; }
             CHECK(true, "持久化往返: .fcc.json可读且JSON有效");
 
             auto& images = jroot["images"];
-            if (!images.contains(fname)) { CHECK(false, "持久化往返: 包含图片条目"); s_phaseTime=curTime; s_phase=3; return; }
+            if (!images.contains(fname)) { CHECK(false, "持久化往返: 包含图片条目"); s_phaseTime=curTime; s_phase=4; return; }
             auto& imgObj = images[fname];
-            if (!imgObj.contains("particles") || !imgObj["particles"].is_array()) { CHECK(false, "持久化往返: particles数组"); s_phaseTime=curTime; s_phase=3; return; }
+            if (!imgObj.contains("particles") || !imgObj["particles"].is_array()) { CHECK(false, "持久化往返: particles数组"); s_phaseTime=curTime; s_phase=4; return; }
             CHECK(true, "持久化往返: .fcc.json包含particles数组");
             auto& parr = imgObj["particles"];
             CHECK((int)parr.size() >= 1, "持久化往返: particles数组至少1个slot");
@@ -428,15 +632,17 @@ void runAutoTest(double curTime) {
             logBoth("\n");
         }
         s_phaseTime = curTime;
-        s_phase = 3;
+        s_phase = 4;
         return;
     }
 
-    // Phase 3: 发射位置功能验证
-    if (s_phase == 3) {
-        static bool s_phase3Done = false;
-        if (!s_phase3Done) {
-            s_phase3Done = true;
+    // ========================================================================
+    // Phase 4: 发射位置功能验证
+    // ========================================================================
+    if (s_phase == 4) {
+        static bool s_phase4Done = false;
+        if (!s_phase4Done) {
+            s_phase4Done = true;
             logBoth("\n========== 发射位置功能验证 ==========\n");
 
             // 顶部模式
@@ -488,7 +694,9 @@ void runAutoTest(double curTime) {
         return;
     }
 
+    // ========================================================================
     // Phase 99: 最终报告
+    // ========================================================================
     if (s_phase == 99) {
         logBoth("\n========== 最终测试报告 ==========\n");
         logBoth("[汇总] PASS=%d FAIL=%d\n", s_pass, s_fail);

@@ -146,6 +146,25 @@ void ParticleUI::rebuildCurrentSlotEmitter() {
     syncCurrentSlotEmitters();
 }
 
+void ParticleUI::rebuildAllEmitters() {
+    // 重建所有slot的emitter (图片尺寸/位置/缩放变化时调用)
+    // 核心问题: applySettingsList创建的emitter位置基于当时的g_viewer状态,
+    // 若g_viewer后续变化(图片重新解码/尺寸调整/用户缩放), emitter位置必须更新
+    if (!g_particleSystem) return;
+
+    if (!lastAppliedSettings_.empty()) {
+        // 多slot场景: 使用完整的设置列表重建所有slot
+        // applySettingsList会重新计算scope + 为每个slot创建emitter
+        applySettingsList(lastAppliedSettings_);
+    } else if (currentPreset_ >= 0) {
+        // 单slot内置预设
+        applyPreset();
+    } else {
+        // 单slot自定义粒子(preset=-1): 重建当前slot
+        rebuildCurrentSlotEmitter();
+    }
+}
+
 // 按需生成贴图 (根据 preset id)
 static void ensurePresetTextures(int preset) {
     if (!g_particleTextures) return;
@@ -778,29 +797,33 @@ void ParticleUI::updateAndRender(float dt) {
         s_lastImgCy = 0;
     }
 
-    // === scope变化检测: scope切换时重新应用预设 ===
+    // === scope变化检测: scope切换时重新应用 ===
+    // 必须对所有粒子类型(含preset=-1自定义)重建, 否则emitter位置停留在旧scope坐标系
     static Scope s_lastScope = Scope::FullScreen;
     if (s_lastScope != scope_) {
         s_lastScope = scope_;
-        if (currentPreset_ >= 0)
-            applyPreset();
+        rebuildAllEmitters();
     }
 
-    // === ImageArea模式: 图片缩放变化时重新应用预设 ===
-    // 发射器位置/大小基于图片区域, 缩放变化时需重新设置
+    // === ImageArea模式: 图片缩放/尺寸变化时重新应用 ===
+    // 发射器位置/大小基于图片区域, 缩放变化时需重新设置emitter的绝对坐标
+    // 关键: 自定义粒子(preset=-1)也必须重建, 否则emitter位置永远停留在旧坐标!
+    // 注意: 图片拖动(offsetX/Y变化)不触发重建 — 由viewDeltaX/Y增量平移粒子处理
     static float s_lastImgScale = -1.0f;
     static float s_lastImgW = 0, s_lastImgH = 0;
     if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
         float curScale = g_viewer.scale;
         float curW = g_viewer.baseW, curH = g_viewer.baseH;
-        if (s_lastImgScale < 0) { s_lastImgScale = curScale; s_lastImgW = curW; s_lastImgH = curH; }
-        // 缩放变化>5%或图片尺寸变化时重新应用
-        if (fabsf(curScale - s_lastImgScale) / std::max(s_lastImgScale, 0.001f) > 0.05f ||
-            curW != s_lastImgW || curH != s_lastImgH) {
+        if (s_lastImgScale < 0) {
+            s_lastImgScale = curScale; s_lastImgW = curW; s_lastImgH = curH;
+        }
+        // 缩放变化>5%或图片尺寸变化时重建
+        bool scaleChanged = fabsf(curScale - s_lastImgScale) / std::max(s_lastImgScale, 0.001f) > 0.05f;
+        bool sizeChanged = (curW != s_lastImgW || curH != s_lastImgH);
+        if (scaleChanged || sizeChanged) {
             s_lastImgScale = curScale;
             s_lastImgW = curW; s_lastImgH = curH;
-            if (currentPreset_ >= 0)
-                applyPreset();
+            rebuildAllEmitters();
         }
     }
 
@@ -1917,17 +1940,7 @@ bool ParticleUI::renderToPixels(unsigned char* pixelBuffer, int w, int h, float 
     // screenSize变化时(如init时3840→renderToPixels时1920), 发射器位置需重新计算
     // 否则发射器在世界坐标y=1080(3840坐标系) → FBO只有1080高 → 渲染到屏幕外
     if (screenSizeChanged) {
-        if (!lastAppliedSettings_.empty()) {
-            // 多slot场景: 使用完整的设置列表重建所有slot的emitter
-            applySettingsList(lastAppliedSettings_);
-        } else if (currentPreset_ >= 0) {
-            // 单slot场景: 没有经过applySettingsList, 用applyPreset
-            applyPreset();
-        } else {
-            // 自定义单粒子类型模式 (currentPreset_==-1): 重建当前slot的emitter
-            // 否则发射器位置停留在旧screenSize坐标系中→渲染到FBO外→不可见!
-            rebuildCurrentSlotEmitter();
-        }
+        rebuildAllEmitters();
     }
 
     // 延迟上传碰撞背景数据 (在GL上下文中执行)
