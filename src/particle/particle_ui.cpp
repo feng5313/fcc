@@ -12,6 +12,16 @@
 #include "log.h"
 #include <nlohmann/json.hpp>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
 #endif
@@ -21,10 +31,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 #include "imgui_impl_opengl3_loader.h"
 
@@ -979,39 +985,6 @@ void ParticleUI::renderUI() {
 
     // === 状态控制 ===
     ImGui::Checkbox(TI(u8"激活", "##active").c_str(), &active_);
-    ImGui::SameLine();
-    if (ImGui::Button(TI(u8"恢复默认", "##clear").c_str())) {
-        // 只恢复当前粒子参数到默认值，不改变slot列表
-        windStrength_ = 0.5f;
-        windDirection_ = 3.0f;
-        turbulence_ = 1.0f;
-        particleCount_ = 100;
-        selectedType_ = 0;
-        paramTexIdx_ = 0;
-        paramMeshIdx_ = 0;
-        paramGravity_ = 9.8f;
-        paramDrag_ = 0.5f;
-        paramWindFactor_ = 2.0f;
-        paramSize_ = 20.0f;
-        paramLife_ = 10.0f;
-        paramEmitRate_ = 50.0f;
-        paramSpeed_ = 1.0f;
-        paramHue_ = 90.0f;
-        paramLightness_ = 0.5f;
-        paramSaturation_ = 1.0f;
-        paramBounce_ = 0.3f;
-        paramMass_ = 1.0f;
-        pixelCollision_ = false;
-        breezeScale_ = 0.0f;
-        airwaveScale_ = 0.0f;
-        emitPositionMode_ = 0;
-        emitPosX_ = 0.5f;
-        emitPosY_ = 0.5f;
-        // 重新应用预设以更新emitter
-        if (currentPreset_ >= 0) {
-            applyPreset();
-        }
-    }
 
     // === 多配置Slot选择 ===
     // 粒子面板是编辑工具: 切换/新增/删除只改变面板编辑目标, 不影响其他slot的显示
@@ -1222,9 +1195,10 @@ void ParticleUI::renderUI() {
     }
 
     ImGui::Separator();
-    // "自定义" + "保存为预设"按钮在同一行
+    // "自定义" + "保存为预设" + "恢复默认" 按钮在同一行，与"自定义"间隔20px
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"自定义"));
     ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 20.0f);
     if (ImGui::Button(TI(u8"保存为预设", "##savepreset").c_str())) {
         const char* typeNames2[] = {
             _(u8"落叶"),_(u8"花瓣"),_(u8"蒲公英"),_(u8"纸片"),_(u8"火星"),_(u8"萤火虫"),
@@ -1240,6 +1214,39 @@ void ParticleUI::renderUI() {
         saveCustomPreset(presetName);
         extern void settingsSave();
         settingsSave();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(TI(u8"恢复默认", "##clear").c_str())) {
+        // 只恢复当前粒子参数到默认值，不改变slot列表
+        windStrength_ = 0.5f;
+        windDirection_ = 3.0f;
+        turbulence_ = 1.0f;
+        particleCount_ = 100;
+        selectedType_ = 0;
+        paramTexIdx_ = 0;
+        paramMeshIdx_ = 0;
+        paramGravity_ = 9.8f;
+        paramDrag_ = 0.5f;
+        paramWindFactor_ = 2.0f;
+        paramSize_ = 20.0f;
+        paramLife_ = 10.0f;
+        paramEmitRate_ = 50.0f;
+        paramSpeed_ = 1.0f;
+        paramHue_ = 90.0f;
+        paramLightness_ = 0.5f;
+        paramSaturation_ = 1.0f;
+        paramBounce_ = 0.3f;
+        paramMass_ = 1.0f;
+        pixelCollision_ = false;
+        breezeScale_ = 0.0f;
+        airwaveScale_ = 0.0f;
+        emitPositionMode_ = 0;
+        emitPosX_ = 0.5f;
+        emitPosY_ = 0.5f;
+        // 重新应用预设以更新emitter
+        if (currentPreset_ >= 0) {
+            applyPreset();
+        }
     }
     const char* typeNames[] = {
         _(u8"落叶"),_(u8"花瓣"),_(u8"蒲公英"),_(u8"纸片"),_(u8"火星"),_(u8"萤火虫"),

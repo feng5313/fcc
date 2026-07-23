@@ -1,9 +1,21 @@
 #!/usr/bin/env python
-"""Convert res/fcc.jpg -> src/fcc_jpg.h (C byte array for embedding)"""
-import sys, os
+"""Convert res/fcc.jpg -> fcc_jpg.h (C byte array for embedding)
 
-src = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'res', 'fcc.jpg'))
-dst = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'src', 'fcc_jpg.h'))
+By default, output goes to src/fcc_jpg.h (legacy behavior).
+Use --output <path> to specify a custom output location (e.g. build directory).
+"""
+import sys, os, argparse
+
+_default_src = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'res', 'fcc.jpg'))
+_default_dst = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'src', 'fcc_jpg.h'))
+
+parser = argparse.ArgumentParser(description='Generate fcc_jpg.h from res/fcc.jpg')
+parser.add_argument('--output', default=_default_dst,
+                    help='Output header file path (default: src/fcc_jpg.h)')
+args = parser.parse_args()
+
+src = _default_src
+dst = os.path.normpath(args.output)
 
 with open(src, 'rb') as f:
     data = f.read()

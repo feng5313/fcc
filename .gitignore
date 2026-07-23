@@ -55,3 +55,6 @@ ehthumbs.db
 # CMake cache files in source dir (if any)
 CMakeCache.txt
 CMakeFiles/
+
+# Auto-generated header (now generated in build/)
+src/fcc_jpg.h

@@ -166,19 +166,19 @@ target_link_libraries(imgui PUBLIC freetype)
 # ---- Auto-generate src/fcc_jpg.h from res/fcc.jpg ----
 # 嵌入式 fcc.jpg: 每次 res/fcc.jpg 更新时自动重新生成 C 数组头文件
 set(FCC_JPG_SRC "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.jpg")
-set(FCC_JPG_HDR "${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_jpg.h")
+set(FCC_JPG_HDR "${CMAKE_CURRENT_BINARY_DIR}/fcc_jpg.h")
 if(EXISTS "${FCC_JPG_SRC}")
     add_custom_command(
         OUTPUT "${FCC_JPG_HDR}"
-        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_fcc_jpg.py"
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_fcc_jpg.py" --output "${FCC_JPG_HDR}"
         DEPENDS "${FCC_JPG_SRC}"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        COMMENT "Regenerating src/fcc_jpg.h from res/fcc.jpg"
+        COMMENT "Regenerating fcc_jpg.h in build dir from res/fcc.jpg"
         VERBATIM
     )
     # configure阶段首次运行，确保 fcc_jpg.h 存在
     execute_process(
-        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_fcc_jpg.py"
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_fcc_jpg.py" --output "${FCC_JPG_HDR}"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         RESULT_VARIABLE FCC_JPG_GEN_RESULT
     )
@@ -316,6 +316,8 @@ if(WIN32)
 endif()
 
 target_include_directories(fcc PRIVATE src src/plugins src/particle 3rd)
+# build 目录: fcc_jpg.h (自动生成) 及其他 configure_file 产物
+target_include_directories(fcc PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 # 版本信息源文件（configure_file 生成，版本变更时仅重编译此文件）
 target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
 # GLFW 头文件始终包含（即使 DX11 模式也需要 GLFWwindow 类型定义）

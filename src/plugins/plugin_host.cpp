@@ -945,7 +945,7 @@ static const char* cb_get_config_dir() {
 }
 
 // Embedded resources
-#include "../fcc_jpg.h"
+#include "fcc_jpg.h"
 static const uint8_t* cb_get_embedded_resource(const char* name, int* out_size) {
     if (!name) { if (out_size) *out_size = 0; return nullptr; }
     if (strcmp(name, "fcc.jpg") == 0) {

@@ -59,6 +59,17 @@ static std::wstring toWStr(const std::string& s) {
     return std::wstring(s.begin(), s.end());
 }
 
+// wstring → UTF-8 string (使用 WideCharToMultiByte，避免 wchar_t→char 窄化警告)
+static std::string fromWStr(const std::wstring& ws) {
+    if (ws.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(),
+                                  nullptr, 0, nullptr, nullptr);
+    std::string s(len, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(),
+                        s.data(), len, nullptr, nullptr);
+    return s;
+}
+
 // 7-Zip: GetExtProgramKeyName(ext) = prefix + ext
 static std::wstring getProgIdForExt(const std::wstring& ext) {
     return L"fcc." + ext;
@@ -470,10 +481,9 @@ static void setUserChoiceWithHash(const std::wstring& ext, const std::wstring& p
         return;
     }
 
-    // 5. 将 ext 和 progId 转为窄字符串
-    std::string extStr(ext.begin(), ext.end());
-    extStr = "." + extStr;
-    std::string progIdStr(progId.begin(), progId.end());
+    // 5. 将 ext 和 progId 转为窄字符串（ASCII 安全转换）
+    std::string extStr = "." + fromWStr(ext);
+    std::string progIdStr = fromWStr(progId);
 
     // 6. 计算 Hash
     std::string hash = computeUserChoiceHash(extStr, sid, progIdStr, timestamp);
