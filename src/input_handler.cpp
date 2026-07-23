@@ -438,8 +438,6 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
       closeCurvePhysicsParams();
       break;
     }
-    // fallthrough to exit
-  case GLFW_KEY_ENTER:
   case GLFW_KEY_Q:
     v.shouldExit = true;
     break;
@@ -913,21 +911,16 @@ static void processKeyboard(double curTime) {
 
   // 退出键（使用全局边缘触发状态，防止设置关闭后重复触发）
   // 此时已确保：设置未打开、输入焦点在fcc窗口上
+  // ESC: 粒子面板打开时关闭面板（不退出），面板关闭时退出
+  // Q: 无论粒子面板是否打开，都能退出程序
   if (!g_noExit) {
     if (escNow && !g_escWasDownGlobal && !particlePanelOpen) {
       dbgPrint("[退出] ESC触发退出\n");
       v.shouldExit = true;
     }
-    // 粒子面板打开时Enter/Q不触发退出（但仍走keybind dispatch执行绑定操作）
-    if (!particlePanelOpen) {
-      if (enterNow && !g_enterWasDownGlobal) {
-        dbgPrint("[退出] Enter触发退出\n");
-        v.shouldExit = true;
-      }
-      if (qNow && !g_keyWasDown[81]) {
-        dbgPrint("[退出] Q键触发退出\n");
-        v.shouldExit = true;
-      }
+    if (qNow && !g_keyWasDown[81]) {
+      dbgPrint("[退出] Q键触发退出\n");
+      v.shouldExit = true;
     }
   }
   g_escWasDownGlobal = escNow;

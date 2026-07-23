@@ -1216,6 +1216,7 @@ void ParticleUI::renderUI() {
         settingsSave();
     }
     ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 20.0f);
     if (ImGui::Button(TI(u8"恢复默认", "##clear").c_str())) {
         // 只恢复当前粒子参数到默认值，不改变slot列表
         windStrength_ = 0.5f;

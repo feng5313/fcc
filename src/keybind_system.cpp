@@ -294,7 +294,6 @@ void KeyBindSystem::initDefaults() {
       {BindInputType::Keyboard, GLFW_KEY_S, BIND_MOD_NONE, "resident_mode",
        "S"},
       {BindInputType::Keyboard, GLFW_KEY_ESCAPE, BIND_MOD_NONE, "exit", "Esc"},
-      {BindInputType::Keyboard, GLFW_KEY_ENTER, BIND_MOD_NONE, "exit", "Enter"},
       {BindInputType::Keyboard, GLFW_KEY_Q, BIND_MOD_NONE, "exit", "Q"},
 
       // Settings — FIXED
