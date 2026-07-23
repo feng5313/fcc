@@ -454,6 +454,7 @@ void main(){
     // 对于叶子/花瓣: shapeParam = aspect ratio (length/width ratio, <1=长条, >1=宽圆)
     // 对于其他类型: shapeParam = flatness (0=非扁平, 1=扁平)
     float shapeParam=0, irv=0, ipv=0, iyv=0;
+    float initPitch=0.0; // billboard类型默认pitch=0(正面朝向相机), 扁平类型设为随机
     // texIdx先计算(需要用于形状参数)
     // Leaf有11种(0-10), Petal有12种(0-11), 其余10种(0-9)
     float numVariants = (pt==0u) ? 11.0 : (pt==1u) ? 12.0 : 10.0;
@@ -480,11 +481,9 @@ void main(){
     uint variant = uint(max(0.0, texIdx - typeBase));
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为
-            // 0=Willow(0.25), 1=Maple(0.85), 2=Camphor(0.65), 3=Bamboo(0.20),
-            // 4=Sycamore(0.80), 5=Ivy(0.75), 6=Ginkgo(1.1), 7=Mulberry(0.60),
-            // 8=Cherry(0.70), 9=Oak(0.55), 10=Birch(0.50)
             float la[11]=float[11](0.25,0.85,0.65,0.20,0.80,0.75,1.1,0.60,0.70,0.55,0.50);
             shapeParam = la[min(variant,10u)];
+            initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角→翻滚效果
             if(shapeParam<0.3){ // 细长叶: 偏航摆动为主, 不翻滚
                 irv=(rnd()-0.5)*1.0; ipv=(rnd()-0.5)*0.5; iyv=(rnd()-0.5)*4.0;
             } else { // 宽叶: 翻滚+偏航
@@ -495,31 +494,34 @@ void main(){
         case 1: { // Petal — 花瓣aspect ratio
             float pa[12]=float[12](0.45,0.7,0.6,0.9,0.5,0.55,0.35,0.8,0.5,0.7,0.65,0.5);
             shapeParam = pa[min(variant,11u)];
+            initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角
             irv=(rnd()-0.5)*3.0; ipv=(rnd()-0.5)*2.0; iyv=(rnd()-0.5)*3.0;
             break;
         }
-        case 2: shapeParam=0.3; irv=(rnd()-0.5)*1.5; ipv=(rnd()-0.5)*1.0; iyv=(rnd()-0.5)*2.0; break;
+        case 2: shapeParam=0.3; initPitch=rnd()*3.14159; irv=(rnd()-0.5)*1.5; ipv=(rnd()-0.5)*1.0; iyv=(rnd()-0.5)*2.0; break;
         case 3: { // Paper: shapeParam varies by variant for mesh VS deformation
-            // aspect ratios matching kVS_ParticleMesh paspect array
             float pa[10]=float[10](1.4,0.7,1.0,0.5,1.2,0.9,0.3,1.5,0.6,0.25);
             shapeParam = pa[min(variant,9u)];
+            initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角
             irv=(rnd()-0.5)*8.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*3.0;
             break;
         }
-        case 4: shapeParam=0.0; irv=(rnd()-0.5)*2.0; break;
-        case 5: shapeParam=0.3; iyv=(rnd()-0.5)*1.0; break;
-        case 6: shapeParam=0.9; irv=(rnd()-0.5)*1.0; break;
-        case 7: shapeParam=0.0; irv=0.0; break;
-        case 8: shapeParam=0.2; break;
-        case 9: shapeParam=0.0; irv=0.0; break;
-        case 10: shapeParam=0.0; irv=(rnd()-0.5)*0.3f; break; // Fire: 体积效果, 不翻滚
-        case 11: shapeParam=0.0; irv=(rnd()-0.5)*0.2f; break; // Steam: 体积效果, 不翻滚
-        case 12: shapeParam=0.0; irv=(rnd()-0.5)*0.15f;break; // Smoke: 体积效果, 不翻滚
-        case 13: shapeParam=0.0; irv=(rnd()-0.5)*8.0; break;
+        case 4: shapeParam=0.0; break;                  // Spark: 圆形billboard
+        case 5: shapeParam=0.0; iyv=(rnd()-0.5)*1.0; break; // Firefly: 圆形发光billboard
+        case 6: shapeParam=0.9; initPitch=rnd()*3.14159; irv=(rnd()-0.5)*1.0; break; // Snow: 扁平mesh
+        case 7: shapeParam=0.0; break;                  // Rain: 条状billboard
+        case 8: shapeParam=0.2; initPitch=rnd()*3.14159; break; // Hail: 扁平mesh
+        case 9: shapeParam=0.0; break;                  // Lightning: 条状billboard
+        case 10: shapeParam=0.0; irv=(rnd()-0.5)*0.3; break;  // Fire: 体积billboard
+        case 11: shapeParam=0.0; irv=(rnd()-0.5)*0.2; break;  // Steam: 体积billboard
+        case 12: shapeParam=0.0; irv=(rnd()-0.5)*0.15; break; // Smoke: 体积billboard
+        case 13: shapeParam=0.0; irv=(rnd()-0.5)*8.0; break;  // Firework: 点状billboard
     }
+    // F4: 3D粒子发射初速度添加随机z分量 (粒子获得深度运动, 避免全部在z=0平面)
+    vel.z += (rnd()-0.5)*sp*0.3;
     Particle p;
     p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
-    p.rotation=vec4(rnd()*6.2832,rnd()*3.14159,life,irv);
+    p.rotation=vec4(rnd()*6.2832,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
     p.angVel=vec4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel
     p.typeColor=vec4(e.typeParams.x,texIdx,e.typeParams.z,e.typeParams.w);
     particles[pi]=p;

@@ -538,6 +538,11 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.paramSaturation = pj.value("paramSaturation", ps.paramSaturation);
     ps.paramBounce   = pj.value("paramBounce", ps.paramBounce);
     ps.pixelCollision = pj.value("pixelCollision", ps.pixelCollision);
+    ps.breezeScale   = pj.value("breezeScale", ps.breezeScale);
+    ps.airwaveScale  = pj.value("airwaveScale", ps.airwaveScale);
+    ps.emitPositionMode = pj.value("emitPositionMode", ps.emitPositionMode);
+    ps.emitPosX      = pj.value("emitPosX", ps.emitPosX);
+    ps.emitPosY      = pj.value("emitPosY", ps.emitPosY);
     return ps;
 }
 
@@ -790,6 +795,11 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
         p["paramSaturation"] = round6(ps.paramSaturation);
         p["paramBounce"] = round6(ps.paramBounce);
         p["pixelCollision"] = ps.pixelCollision;
+        p["breezeScale"] = round6(ps.breezeScale);
+        p["airwaveScale"] = round6(ps.airwaveScale);
+        p["emitPositionMode"] = ps.emitPositionMode;
+        p["emitPosX"] = round6(ps.emitPosX);
+        p["emitPosY"] = round6(ps.emitPosY);
         pArr.push_back(p);
       }
       imgObj["particles"] = pArr;

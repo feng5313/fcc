@@ -49,6 +49,13 @@ struct ParticleSettings {
     float paramSaturation = 1.0f;
     float paramBounce = 0.3f;
     bool pixelCollision = false;
+    // 外部风力叠加系数 (持久化到.fcc.json, 每图片独立)
+    float breezeScale = 0.0f;   // 0=使用全局g_config默认值, >0=图片特定值
+    float airwaveScale = 0.0f;  // 0=使用全局g_config默认值, >0=图片特定值
+    // 粒子发射位置设置
+    int emitPositionMode = 0;   // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
+    float emitPosX = 0.5f;      // 固定位置X (0.0~1.0)
+    float emitPosY = 0.5f;      // 固定位置Y (0.0~1.0)
 };
 
 // 预设效果
@@ -229,6 +236,14 @@ private:
     int paramTexIdx_ = 0;       // 贴图索引 (0-based, 每类型有不同变体数)
     int paramMeshIdx_ = 0;      // 模型/形状索引
     float paramSaturation_ = 1.0f; // 饱和度 (HSL中的S)
+
+    // 外部风力叠加系数 (per-image持久化, 0=使用全局默认)
+    float breezeScale_ = 0.0f;
+    float airwaveScale_ = 0.0f;
+    // 粒子发射位置设置
+    int emitPositionMode_ = 0;   // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
+    float emitPosX_ = 0.5f;
+    float emitPosY_ = 0.5f;
 
     // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
     bool pendingKillAll_ = false;  // 需要killAllParticles

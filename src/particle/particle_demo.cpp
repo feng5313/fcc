@@ -668,13 +668,15 @@ void ParticleDemo::updateAndRender(float dt) {
 
     // === 叠加微风+声浪力 (粒子系统接收三个风力源的叠加效果) ===
     // 微风/声浪坐标系: +Y=下(物理空间); 粒子世界坐标系: +Y=上 → Y轴需翻转
-    // 系数由 g_config.particleBreezeScale / particleAirwaveScale 控制 (粒子面板可调)
+    // 系数使用per-image持久化值(breezeScale_/airwaveScale_), 若为0则使用全局默认值
     {
-        float breezeX = getBreezeForceX() * g_config.particleBreezeScale;
-        float breezeY = -getBreezeForceY() * g_config.particleBreezeScale; // Y轴翻转
+        float bs = (breezeScale_ > 0.0f) ? breezeScale_ : g_config.particleBreezeScale;
+        float as = (airwaveScale_ > 0.0f) ? airwaveScale_ : g_config.particleAirwaveScale;
+        float breezeX = getBreezeForceX() * bs;
+        float breezeY = -getBreezeForceY() * bs; // Y轴翻转
 
-        float airwaveX = getDirectWindForceX() * g_config.particleAirwaveScale;
-        float airwaveY = -getDirectWindForceY() * g_config.particleAirwaveScale; // Y轴翻转
+        float airwaveX = getDirectWindForceX() * as;
+        float airwaveY = -getDirectWindForceY() * as; // Y轴翻转
 
         env.windBaseX += breezeX + airwaveX;
         env.windBaseY += breezeY + airwaveY;
@@ -903,6 +905,11 @@ void ParticleDemo::renderUI() {
         paramSaturation_ = 1.0f;
         paramBounce_ = 0.3f;
         pixelCollision_ = false;
+        breezeScale_ = 0.0f;
+        airwaveScale_ = 0.0f;
+        emitPositionMode_ = 0;
+        emitPosX_ = 0.5f;
+        emitPosY_ = 0.5f;
         // 重新应用预设以更新emitter
         if (currentPreset_ >= 0) {
             applyPreset();
@@ -1032,11 +1039,11 @@ void ParticleDemo::renderUI() {
         } else {
             char btnId[256];
             snprintf(btnId, sizeof(btnId), "%s###preset%d", dispName.c_str(), i);
-            if (ImGui::Button(btnId, ImVec2(-28, 0))) {
+            if (ImGui::Button(btnId, ImVec2(-48, 0))) {
                 setPreset(i); active_ = true;
             }
             ImGui::SameLine();
-            if (ImGui::Button(u8"N##ren", ImVec2(24, 0))) {
+            if (ImGui::Button(u8"改名##ren", ImVec2(44, 0))) {
                 editingPresetId_ = i;
                 editNeedsFocus_ = true;
                 strncpy(editNameBuf_, dispName.c_str(), sizeof(editNameBuf_) - 1);
@@ -1073,18 +1080,18 @@ void ParticleDemo::renderUI() {
         } else {
             char btnId[256];
             snprintf(btnId, sizeof(btnId), "%s###cpreset%d", dispName.c_str(), ci);
-            if (ImGui::Button(btnId, ImVec2(-52, 0))) {
+            if (ImGui::Button(btnId, ImVec2(-96, 0))) {
                 setPreset(presetId); active_ = true;
             }
             ImGui::SameLine();
-            if (ImGui::Button(u8"N##rencp", ImVec2(24, 0))) {
+            if (ImGui::Button(u8"改名##rencp", ImVec2(44, 0))) {
                 editingPresetId_ = presetId;
                 editNeedsFocus_ = true;
                 strncpy(editNameBuf_, dispName.c_str(), sizeof(editNameBuf_) - 1);
                 editNameBuf_[sizeof(editNameBuf_) - 1] = 0;
             }
             ImGui::SameLine();
-            if (ImGui::Button(u8"X##delcp", ImVec2(24, 0))) {
+            if (ImGui::Button(u8"删除##delcp", ImVec2(44, 0))) {
                 deletePreset(presetId);
                 ImGui::PopID();
                 break;
@@ -1191,6 +1198,21 @@ void ParticleDemo::renderUI() {
     if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 1, 300)) {
         if (currentPreset_ >= 0) applyPreset();
         else rebuildCurrentSlotEmitter();
+    }
+
+    ImGui::Separator();
+    // === 粒子发射位置 ===
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"发射位置");
+    {
+        const char* posModeNames[] = {u8"全图", u8"顶部", u8"底部", u8"逆风侧", u8"固定位置"};
+        int prevMode = emitPositionMode_;
+        ImGui::SliderInt(u8"位置模式##emitpos", &emitPositionMode_, 0, 4, posModeNames[emitPositionMode_ > 4 ? 0 : emitPositionMode_]);
+        if (emitPositionMode_ == 4) {
+            // 固定位置: 显示X/Y滑条
+            ImGui::SliderFloat(u8"位置X##emitpx", &emitPosX_, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat(u8"位置Y##emitpy", &emitPosY_, 0.0f, 1.0f, "%.2f");
+        }
+        if (prevMode != emitPositionMode_) rebuildCurrentSlotEmitter();
     }
 
     ImGui::Separator();
@@ -1329,11 +1351,17 @@ void ParticleDemo::renderUI() {
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"外部风力叠加");
-    if (ImGui::SliderFloat(u8"微风系数##breeze", &g_config.particleBreezeScale, 0.0f, 80000.0f, "%.0f")) {
+    // per-image持久化: 使用ParticleSettings中的breezeScale/airwaveScale
+    // 首次使用时从全局config初始化
+    if (breezeScale_ == 0.0f) breezeScale_ = g_config.particleBreezeScale;
+    if (airwaveScale_ == 0.0f) airwaveScale_ = g_config.particleAirwaveScale;
+    if (ImGui::SliderFloat(u8"微风系数##breeze", &breezeScale_, 0.0f, 80000.0f, "%.0f")) {
+        g_config.particleBreezeScale = breezeScale_;
         extern void settingsSave();
         settingsSave();
     }
-    if (ImGui::SliderFloat(u8"声浪系数##airwave", &g_config.particleAirwaveScale, 0.0f, 30000.0f, "%.0f")) {
+    if (ImGui::SliderFloat(u8"声浪系数##airwave", &airwaveScale_, 0.0f, 30000.0f, "%.0f")) {
+        g_config.particleAirwaveScale = airwaveScale_;
         extern void settingsSave();
         settingsSave();
     }
@@ -1426,6 +1454,11 @@ bool initParticleDemo(int screenW, int screenH) {
                     cp.settings.paramSaturation = p.value("paramSaturation", 1.0f);
                     cp.settings.paramBounce = p.value("paramBounce", 0.3f);
                     cp.settings.pixelCollision = p.value("pixelCollision", false);
+                    cp.settings.breezeScale = p.value("breezeScale", 0.0f);
+                    cp.settings.airwaveScale = p.value("airwaveScale", 0.0f);
+                    cp.settings.emitPositionMode = p.value("emitPositionMode", 0);
+                    cp.settings.emitPosX = p.value("emitPosX", 0.5f);
+                    cp.settings.emitPosY = p.value("emitPosY", 0.5f);
                     presets.push_back(cp);
                 }
                 g_particleDemo->setCustomPresets(presets);
@@ -1460,6 +1493,11 @@ ParticleSettings ParticleDemo::getSettings() const {
     s.paramSaturation = paramSaturation_;
     s.paramBounce = paramBounce_;
     s.pixelCollision = pixelCollision_;
+    s.breezeScale = breezeScale_;
+    s.airwaveScale = airwaveScale_;
+    s.emitPositionMode = emitPositionMode_;
+    s.emitPosX = emitPosX_;
+    s.emitPosY = emitPosY_;
     return s;
 }
 
@@ -1484,6 +1522,11 @@ void ParticleDemo::setMembersFromSettings(const ParticleSettings& s) {
     paramSaturation_ = s.paramSaturation;
     paramBounce_ = s.paramBounce;
     pixelCollision_ = s.pixelCollision;
+    breezeScale_ = s.breezeScale;
+    airwaveScale_ = s.airwaveScale;
+    emitPositionMode_ = s.emitPositionMode;
+    emitPosX_ = s.emitPosX;
+    emitPosY_ = s.emitPosY;
 }
 
 void ParticleDemo::createCustomEmitter(const ParticleSettings& s, std::vector<int>& outIds) {
@@ -1511,13 +1554,45 @@ void ParticleDemo::createCustomEmitter(const ParticleSettings& s, std::vector<in
     EmitterConfig e;
     e.type = (ParticleType)s.selectedType;
     e.shape = EmitterShape::Box;
-    // 发射器位置: 基于scope区域, 居中偏上
-    e.posX = scopeOffX_;
-    e.posY = scopeOffY_ + scopeH_ * 0.3f;
-    e.posZ = 0;
-    e.sizeX = scopeW_ * 0.8f;
-    e.sizeY = scopeH_ * 0.2f;
-    e.sizeZ = 200;
+    // F3: 发射器位置基于 emitPositionMode 设置
+    // 0=全图(中心+大区域), 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
+    float sw = scopeW_, sh = scopeH_;
+    float ox = scopeOffX_, oy = scopeOffY_;
+    switch (s.emitPositionMode) {
+        case 0: // 全图
+            e.posX = ox; e.posY = oy; e.posZ = 0;
+            e.sizeX = sw * 0.8f; e.sizeY = sh * 0.8f; e.sizeZ = 200;
+            break;
+        case 1: // 顶部
+            e.posX = ox; e.posY = oy + sh * 0.4f; e.posZ = 0;
+            e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
+            break;
+        case 2: // 底部
+            e.posX = ox; e.posY = oy - sh * 0.4f; e.posZ = 0;
+            e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
+            break;
+        case 3: { // 逆风侧: 风来源方向边缘
+            float windAngleDeg = (windDirection_ < 0.5f) ? 0.0f : (3.0f - windDirection_) * 30.0f;
+            float windRad = windAngleDeg * 3.14159265f / 180.0f;
+            float wdx = cosf(windRad), wdy = sinf(windRad);
+            e.posX = ox - wdx * sw * 0.4f;
+            e.posY = oy - wdy * sh * 0.4f;
+            e.posZ = 0;
+            e.sizeX = sw * 0.2f; e.sizeY = sh * 0.8f; e.sizeZ = 200;
+            break;
+        }
+        case 4: { // 固定位置: emitPosX/Y 是 0.0~1.0 归一化坐标
+            e.posX = ox + (s.emitPosX - 0.5f) * sw;
+            e.posY = oy + (0.5f - s.emitPosY) * sh; // Y翻转: UI Y向下, 世界Y向上
+            e.posZ = 0;
+            e.sizeX = sw * 0.1f; e.sizeY = sh * 0.1f; e.sizeZ = 100;
+            break;
+        }
+        default:
+            e.posX = ox; e.posY = oy; e.posZ = 0;
+            e.sizeX = sw * 0.8f; e.sizeY = sh * 0.2f; e.sizeZ = 200;
+            break;
+    }
     e.emitRate = std::max(s.paramEmitRate, 1.0f);
     e.maxParticles = std::max(s.particleCount, 1);
     e.dirY = (s.selectedType >= 10 && s.selectedType <= 12) ? 1.0f : -1.0f;
