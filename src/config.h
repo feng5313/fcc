@@ -203,7 +203,7 @@ struct FccConfig {
 
   // 粒子系统风力叠加系数 (粒子受微风/声浪影响的强度)
   float particleBreezeScale = 20000.0f;  // 微风→粒子风力叠加系数
-  float particleAirwaveScale = 12000.0f; // 声浪→粒子风力叠加系数
+  float particleAirwaveScale = 15000.0f; // 声浪→粒子风力叠加系数
   // 粒子自定义预设 (JSON字符串, 包含用户保存的预设和内置预设改名)
   std::string particleCustomPresets;
 

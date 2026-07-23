@@ -584,6 +584,76 @@ void I18n::initDefaults() {
     t["显示歌词"] = "Show Lyrics";
     t["隐藏歌词"] = "Hide Lyrics";
     t["无歌词"] = "No Lyrics";
+    // ---- 粒子系统UI ----
+    t["粒子效果"] = "Particles";
+    t["激活"] = "Active";
+    t["恢复默认"] = "Reset";
+    t["暂无粒子配置"] = "No particle config";
+    t["添加"] = "Add";
+    t["新增"] = "New";
+    t["删除"] = "Delete";
+    t["配置 %d: %s"] = "Config %d: %s";
+    t["确定"] = "OK";
+    t["取消"] = "Cancel";
+    t["改名"] = "Rename";
+    t["自定义"] = "Custom";
+    t["保存为预设"] = "Save Preset";
+    t["环境参数"] = "Environment";
+    t["风力"] = "Wind";
+    t["风向(点)"] = "Wind Dir";
+    t["湍流"] = "Turbulence";
+    t["最大粒子数"] = "Max Particles";
+    t["发射位置"] = "Emit Position";
+    t["全图"] = "Full Area";
+    t["顶部"] = "Top";
+    t["底部"] = "Bottom";
+    t["逆风侧"] = "Upwind";
+    t["固定位置"] = "Fixed Pos";
+    t["位置模式"] = "Pos Mode";
+    t["位置X"] = "Pos X";
+    t["位置Y"] = "Pos Y";
+    t["粒子参数"] = "Particle Params";
+    t["程序化模型"] = "Variant";
+    t["默认"] = "Default";
+    t["随机"] = "Random";
+    t["变体1"] = "V1"; t["变体2"] = "V2"; t["变体3"] = "V3"; t["变体4"] = "V4"; t["变体5"] = "V5";
+    t["变体6"] = "V6"; t["变体7"] = "V7"; t["变体8"] = "V8"; t["变体9"] = "V9"; t["变体10"] = "V10";
+    t["方块(Box)"] = "Box";
+    t["球体(Sphere)"] = "Sphere";
+    t["圆盘(Disk)"] = "Disk";
+    t["锥体(Cone)"] = "Cone";
+    t["发射形状"] = "Shape";
+    t["重力"] = "Gravity";
+    t["质量"] = "Mass";
+    t["风感度"] = "Wind Factor";
+    t["大小"] = "Size";
+    t["寿命(秒)"] = "Life(s)";
+    t["发射率(/秒)"] = "Emit/s";
+    t["颜色"] = "Color";
+    t["外部风力叠加"] = "External Wind";
+    t["微风系数"] = "Breeze";
+    t["声浪系数"] = "Airwave";
+    t["碰撞"] = "Collision";
+    t["像素碰撞(反弹图像边界)"] = "Pixel Collision";
+    t["活跃粒子: %d / %d"] = "Active: %d / %d";
+    t["发射累积: %d"] = "Emit Acc: %d";
+    t["未命名"] = "Untitled";
+    t["未知预设"] = "Unknown Preset";
+    t["未知"] = "Unknown";
+    t["自定义预设"] = "Custom Preset";
+    // 粒子类型名
+    t["落叶"] = "Leaf"; t["花瓣"] = "Petal"; t["蒲公英"] = "Dandelion";
+    t["纸片"] = "Paper"; t["火星"] = "Spark"; t["萤火虫"] = "Firefly";
+    t["雪花"] = "Snow"; t["雨"] = "Rain"; t["冰雹"] = "Hail";
+    t["闪电"] = "Lightning"; t["火焰"] = "Fire"; t["蒸汽"] = "Steam";
+    t["烟雾"] = "Smoke"; t["烟花"] = "Firework";
+    // 内置预设名
+    t["秋日落叶"] = "Autumn Leaves";
+    t["樱花飞舞"] = "Cherry Blossom";
+    t["雪景"] = "Snowfall";
+    t["暴雨"] = "Rainstorm";
+    t["篝火"] = "Campfire";
+    t["烟花"] = "Fireworks";
 
   }
 

@@ -542,7 +542,7 @@ void settingsSave() {
         p["paramLife"] = s.paramLife; p["paramEmitRate"] = s.paramEmitRate;
         p["paramSpeed"] = s.paramSpeed; p["paramHue"] = s.paramHue;
         p["paramLightness"] = s.paramLightness; p["paramSaturation"] = s.paramSaturation;
-        p["paramBounce"] = s.paramBounce; p["pixelCollision"] = s.pixelCollision;
+        p["paramBounce"] = s.paramBounce; p["paramMass"] = s.paramMass; p["pixelCollision"] = s.pixelCollision;
         cpJson.push_back(p);
       }
       g_config.particleCustomPresets = cpJson.dump();

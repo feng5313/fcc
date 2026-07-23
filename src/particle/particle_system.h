@@ -91,6 +91,8 @@ struct TypeParams {
 
 // 获取预设物理参数
 TypeParams getDefaultParams(ParticleType type);
+// 获取类型默认惯性质量 (0=特殊无重力漂浮)
+float getDefaultMass(ParticleType type);
 
 // ============================================================================
 // 发射器配置
@@ -121,6 +123,7 @@ struct EmitterConfig {
     float windFactorOverride = -1.0f;
     float sizeOverride = -1.0f;
     float lifeOverride = -1.0f;
+    float massOverride = -1.0f;  // 惯性质量 (0=特殊无重力漂浮, <0=使用类型默认)
     // 纹理
     int textureIndex = -1; // -1=使用类型默认纹理
     // 颜色 (HSL)

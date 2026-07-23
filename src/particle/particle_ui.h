@@ -16,6 +16,7 @@
 // ============================================================================
 #include "particle_system.h"
 #include "particle_textures.h"
+#include "i18n.h"
 #include <cstdint>
 #include <vector>
 #include <string>
@@ -48,6 +49,7 @@ struct ParticleSettings {
     float paramLightness = 0.5f;
     float paramSaturation = 1.0f;
     float paramBounce = 0.3f;
+    float paramMass = 1.0f;   // 惯性质量 (0=特殊无重力漂浮)
     bool pixelCollision = false;
     // 外部风力叠加系数 (持久化到.fcc.json, 每图片独立)
     float breezeScale = 0.0f;   // 0=使用全局g_config默认值, >0=图片特定值
@@ -80,16 +82,16 @@ static constexpr int NUM_BUILTIN_PRESETS = 9;
 // 内置预设名 (用于显示和默认命名)
 inline const char* builtinPresetName(int idx) {
     switch (idx) {
-        case 0: return u8"秋日落叶";
-        case 1: return u8"樱花飞舞";
-        case 2: return u8"雪景";
-        case 3: return u8"暴雨";
-        case 4: return u8"篝火";
-        case 5: return u8"烟花";
-        case 6: return u8"萤火虫";
-        case 7: return u8"蒸汽";
-        case 8: return u8"蒲公英";
-        default: return u8"未知";
+        case 0: return _(u8"秋日落叶");
+        case 1: return _(u8"樱花飞舞");
+        case 2: return _(u8"雪景");
+        case 3: return _(u8"暴雨");
+        case 4: return _(u8"篝火");
+        case 5: return _(u8"烟花");
+        case 6: return _(u8"萤火虫");
+        case 7: return _(u8"蒸汽");
+        case 8: return _(u8"蒲公英");
+        default: return _(u8"未知");
     }
 }
 
@@ -233,6 +235,7 @@ private:
     float paramHue_ = 90.0f;
     float paramLightness_ = 0.5f;
     float paramBounce_ = 0.3f;
+    float paramMass_ = 1.0f;  // 惯性质量
 
     // 自定义参数: 贴图/模型选择
     int paramTexIdx_ = 0;       // 贴图索引 (0-based, 每类型有不同变体数)

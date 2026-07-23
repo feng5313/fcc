@@ -108,7 +108,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.gravity = 0.0f;
             p.drag = 0.5f;
             p.windFactor = 0.3f;
-            p.sizeBase = 144.0f;  // 萤火虫尺寸×3 (原48)
+            p.sizeBase = 50.0f;
             p.sizeVariance = 16.0f;
             p.lifeBase = 30.0f;
             p.lifeVariance = 10.0f;
@@ -237,6 +237,27 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
     }
     return p;
+}
+
+// 类型默认惯性质量 (0=特殊: 无重力, 最大漂浮感)
+float getDefaultMass(ParticleType type) {
+    switch (type) {
+        case ParticleType::Leaf:      return 2.0f;
+        case ParticleType::Petal:     return 1.5f;
+        case ParticleType::Dandelion: return 0.0f;  // 特殊: 无重力漂浮
+        case ParticleType::Paper:     return 3.0f;
+        case ParticleType::Spark:     return 1.25f;
+        case ParticleType::Firefly:   return 0.0f;  // 特殊: 无重力漂浮
+        case ParticleType::Snow:      return 2.0f;
+        case ParticleType::Rain:      return 10.0f;
+        case ParticleType::Hail:      return 15.0f;
+        case ParticleType::Lightning: return 1.0f;
+        case ParticleType::Fire:      return 0.4f;
+        case ParticleType::Steam:     return 0.4f;
+        case ParticleType::Smoke:     return 0.4f;
+        case ParticleType::Firework:  return 1.0f;
+        default: return 1.0f;
+    }
 }
 
 } // namespace particles

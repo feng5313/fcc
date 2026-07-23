@@ -355,7 +355,7 @@ void ParticleSystem::ensureUBO() {
     if (!envUBO_) {
         glGenBuffers(1, &envUBO_);
         glBindBuffer(GL_UNIFORM_BUFFER, envUBO_);
-        glBufferData(GL_UNIFORM_BUFFER, 384, nullptr, GL_DYNAMIC_DRAW);
+        glBufferData(GL_UNIFORM_BUFFER, 448, nullptr, GL_DYNAMIC_DRAW);
         glBindBuffer(GL_UNIFORM_BUFFER, 0);
     }
     if (!emitUBO_) {
@@ -668,6 +668,7 @@ void ParticleSystem::update(float dt) {
         float collision[4];
         float collision2[4];
         float typePhysics[16*4]; // per type: x=gravity, y=drag, z=windFactor, w=turbFactor
+        float typeMass[16];      // per type mass (0=special floating), maps to vec4[4] in GLSL
     } envUBO;
 
     envUBO.windBase[0] = env_.windBaseX;
@@ -774,6 +775,46 @@ void ParticleSystem::update(float dt) {
             envUBO.typePhysics[i*4+1] = 0;
             envUBO.typePhysics[i*4+2] = 0;
             envUBO.typePhysics[i*4+3] = 0;
+        }
+    }
+
+    // 每类型惯性质量默认值 (0=特殊: 无重力, 最大漂浮感)
+    // 从旧shader硬编码的typeMassInv倒数转换: mass = 1/massInv
+    static const float typeMassDefaults[14] = {
+        2.0f,   // Leaf (massInv=0.5)
+        1.5f,   // Petal (massInv=0.667)
+        0.0f,   // Dandelion (特殊: 无重力漂浮)
+        3.0f,   // Paper (massInv=0.333)
+        1.25f,  // Spark (massInv=0.8)
+        0.0f,   // Firefly (特殊: 无重力漂浮)
+        2.0f,   // Snow (massInv=0.5)
+        10.0f,  // Rain (massInv=0.1)
+        15.0f,  // Hail (massInv=0.067)
+        1.0f,   // Lightning (massInv=1.0)
+        0.4f,   // Fire (massInv=2.5)
+        0.4f,   // Steam (massInv=2.5)
+        0.4f,   // Smoke (massInv=2.5)
+        1.0f,   // Firework (massInv=1.0)
+    };
+    // 收集emitter的mass override (按类型)
+    float overrideMass[16] = {};
+    bool hasMassOverride[16] = {};
+    for (auto& em : emitters_) {
+        if (em.type >= ParticleType::Count) continue;
+        int ti = (int)em.type;
+        if (ti < 0 || ti >= 16) continue;
+        if (em.massOverride >= 0.0f) {
+            overrideMass[ti] = em.massOverride;
+            hasMassOverride[ti] = true;
+        }
+    }
+    for (int i = 0; i < 16; i++) {
+        if (i < 14 && hasMassOverride[i]) {
+            envUBO.typeMass[i] = overrideMass[i];
+        } else if (i < 14) {
+            envUBO.typeMass[i] = typeMassDefaults[i];
+        } else {
+            envUBO.typeMass[i] = 1.0f;
         }
     }
 

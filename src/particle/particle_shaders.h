@@ -44,6 +44,7 @@ layout(std140) uniform Env {
     vec4 uCollision;
     vec4 uCollision2;
     vec4 uTypePhysics[16];
+    vec4 uTypeMass[4]; // per-type mass: uTypeMass[type/4][type%4], 0=special(无重力漂浮)
 };
 uniform sampler2D uCollisionTex;
 
@@ -91,15 +92,17 @@ void main(){
     float seedC = fract(sin(seed * 0.0737) * 8192.0 + 0.3);
     vec3 noiseOffset = vec3(seedA*500.0, seedB*500.0, seedC*500.0);
 
-    // 质量倒数: 轻粒子风感度高
-    // 调整: Leaf/Petal/Paper/Snow/Rain/Hail 质量×3 (massInv/3)
-    //        Firefly(5)/Dandelion(2) 质量为0 (massInv=0, 特殊处理: 无重力影响, 最大风感度)
-    float typeMassInv[14] = float[14](
-        0.5, 0.667, 0.0, 0.333, 0.8, 0.0, 0.5, 0.1, 0.067, 1.0, 2.5, 2.5, 2.5, 1.0
-    );
-    float rawMassInv = typeMassInv[min(type, 13u)] * (0.7 + seedB * 0.6);
+    // === 质量倒数: 从UBO读取用户可调的质量值 ===
     // 质量为0的粒子(Firefly/Dandelion): 无重力, 最大风感度(自由漂浮)
-    float massInv = (rawMassInv < 0.01) ? 5.0 : rawMassInv;
+    // 其他粒子: massInv = (1/mass) * 每粒子随机化(±30%)
+    uint tIdx = min(type, 15u);
+    float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
+    float massInv;
+    if (baseMass < 0.01) {
+        massInv = 5.0; // 质量为0: 无重力, 最大漂浮
+    } else {
+        massInv = (1.0 / baseMass) * (0.7 + seedB * 0.6);
+    }
 
     // 微调
     gravity *= (0.8 + seedA * 0.4);
