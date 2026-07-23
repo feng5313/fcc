@@ -63,7 +63,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_PETAL_BASE;
             break;
         case ParticleType::Dandelion:
-            p.gravity = 0.5f;
+            p.gravity = 0.0f;  // 质量为0: 无重力, 自由漂浮
             p.drag = 3.0f;
             p.windFactor = 5.0f;
             p.sizeBase = 18.0f;
@@ -108,7 +108,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.gravity = 0.0f;
             p.drag = 0.5f;
             p.windFactor = 0.3f;
-            p.sizeBase = 48.0f;
+            p.sizeBase = 144.0f;  // 萤火虫尺寸×3 (原48)
             p.sizeVariance = 16.0f;
             p.lifeBase = 30.0f;
             p.lifeVariance = 10.0f;

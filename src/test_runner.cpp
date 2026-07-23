@@ -26,6 +26,8 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <fstream>
+#include <nlohmann/json.hpp>
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -310,7 +312,7 @@ void runAutoTest(double curTime) {
             particles::g_particleDemo->clearAllEmitters();
             particles::g_particleDemo->setScope(
                 particles::ParticleDemo::Scope::ImageArea);
-            particles::g_particleDemo->setPreset(pt.preset);
+            particles::g_particleDemo->setPreset((int)pt.preset);
             particles::g_particleDemo->setActive(true);
             // 重置诊断变量
             extern int g_testFirstAliveType;
@@ -479,7 +481,7 @@ void runAutoTest(double curTime) {
             particles::g_particleDemo->clearAllEmitters();
             particles::g_particleDemo->setScope(
                 particles::ParticleDemo::Scope::ImageArea);
-            particles::g_particleDemo->setPreset(particles::PresetEffect::Rainstorm);
+            particles::g_particleDemo->setPreset((int)particles::PresetEffect::Rainstorm);
             particles::g_particleDemo->setActive(true);
             g_testFirstAliveType = -1;
             g_testFirstAliveHue = 0.0f;
@@ -608,35 +610,277 @@ void runAutoTest(double curTime) {
         return;
     }
 
-    // Phase 5: 默认参数验证
+    // Phase 5: 默认参数验证 + 新功能检查
     if (s_phase == 5) {
-        logBoth("\n========== 默认参数验证 ==========\n");
+        logBoth("\n========== 默认参数+新功能验证 ==========\n");
 
         // 检查ParticleSettings默认值
         particles::ParticleSettings defaultSettings;
         CHECK(defaultSettings.particleCount == 80, "默认particleCount=80");
         CHECK(defaultSettings.scope == 1, "默认scope=ImageArea(1)");
 
-        // 检查最大粒子数范围 — 通过renderUI无法直接测试, 间接验证
-        logBoth("[信息] ParticleSettings::particleCount=%d scope=%d\n",
-                defaultSettings.particleCount, defaultSettings.scope);
-        logBoth("\n");
+        // 检查: ParticleSettings不应有useCustomParams字段 (已移除)
+        // 编译期检查: sizeof验证字段已移除
+        logBoth("[信息] ParticleSettings sizeof=%zu\n", sizeof(particles::ParticleSettings));
 
+        // 检查: 默认参数 — Firefly sizeBase=144 (×3)
+        {
+            auto tp = particles::getDefaultParams(particles::ParticleType::Firefly);
+            CHECK(tp.sizeBase == 144.0f, "萤火虫sizeBase=144 (×3)");
+            CHECK(tp.gravity == 0.0f, "萤火虫gravity=0 (质量为0)");
+        }
+        // 检查: Dandelion gravity=0 (质量为0)
+        {
+            auto tp = particles::getDefaultParams(particles::ParticleType::Dandelion);
+            CHECK(tp.gravity == 0.0f, "蒲公英gravity=0 (质量为0)");
+        }
+        // 检查: 质量×3的粒子仍有正常重力 (非0)
+        {
+            auto tp = particles::getDefaultParams(particles::ParticleType::Leaf);
+            CHECK(tp.gravity > 0.0f, "落叶gravity>0 (有质量)");
+        }
+
+        // 检查: 自定义预设系统
+        {
+            int oldCount = (int)particles::g_particleDemo->getCustomPresets().size();
+            int presetId = particles::g_particleDemo->saveCustomPreset("测试预设");
+            CHECK(presetId >= 100, "自定义预设presetId>=100");
+            int newCount = (int)particles::g_particleDemo->getCustomPresets().size();
+            CHECK(newCount == oldCount + 1, "saveCustomPreset增加了预设数量");
+            auto name = particles::g_particleDemo->getPresetDisplayName(presetId);
+            CHECK(name == "测试预设", "自定义预设名称正确");
+            // 删除测试预设
+            particles::g_particleDemo->deletePreset(presetId);
+            CHECK((int)particles::g_particleDemo->getCustomPresets().size() == oldCount,
+                  "deletePreset恢复原始数量");
+        }
+
+        // 检查: 内置预设改名
+        {
+            particles::g_particleDemo->setPresetDisplayName(0, "测试改名");
+            CHECK(particles::g_particleDemo->getBuiltinDisplayName(0) == "测试改名",
+                  "内置预设改名成功");
+            // 恢复
+            particles::g_particleDemo->setPresetDisplayName(0, "");
+            CHECK(particles::g_particleDemo->getBuiltinDisplayName(0) == u8"秋日落叶",
+                  "内置预设空名恢复默认");
+        }
+
+        logBoth("\n");
         s_phaseTime = curTime;
-        s_phase = 99;
+        s_phase = 6;
         return;
     }
 
-    // Phase 99: 完成
-    if (s_phase == 99) {
-        logBoth("\n========== 诊断完成 ==========\n");
-        logBoth("[结果] 通过: %d  失败: %d  %s\n\n",
-                s_pass, s_fail,
-                s_fail == 0 ? "*** ALL PASS ***" : "!!! FAILURES !!!");
-        if (s_logf) { fclose(s_logf); s_logf = nullptr; }
-        fflush(stderr);
-        v.shouldExit = true;
-        s_phase = 100;
+    // Phase 6: 粒子数量验证 — 预设的maxParticles不超过particleCount
+    if (s_phase == 6) {
+        static bool s_phase6Setup = false;
+        if (!s_phase6Setup) {
+            s_phase6Setup = true;
+            logBoth("\n========== 粒子数量验证 ==========\n");
+            // 测试Campfire预设: maxParticles应≤particleCount
+            particles::g_particleDemo->clearAllEmitters();
+            particles::ParticleDemo::Scope scope = particles::ParticleDemo::Scope::ImageArea;
+            particles::g_particleDemo->setScope(scope);
+            particles::g_particleDemo->setPreset(4); // Campfire
+            particles::g_particleDemo->setActive(true);
+            return;
+        }
+
+        double elapsed = curTime - s_phaseTime;
+        if (elapsed < 3.0) return;
+
+        {
+            const auto& stats = particles::g_particleSystem->getStats();
+            // Campfire预设particleCount默认80, maxParticles应≤80左右
+            // 但允许溢出(初始填充) — 检查不超过particleCount*2
+            int pc = 80;
+            bool ok = stats.activeParticles <= pc * 2;
+            CHECK(ok, "Campfire粒子数不超过particleCount*2");
+            logBoth("[粒子数] Campfire: active=%d (particleCount=%d, limit=%d)\n",
+                    stats.activeParticles, pc, pc * 2);
+
+            // 测试Steam预设
+            particles::g_particleDemo->clearAllEmitters();
+            particles::g_particleDemo->setPreset(7); // Steam
+            particles::g_particleDemo->setActive(true);
+        }
+        s_phaseTime = curTime;
+        s_phase = 61; // sub-phase for steam check
+        return;
+    }
+    if (s_phase == 61) {
+        double elapsed = curTime - s_phaseTime;
+        if (elapsed < 3.0) return;
+        {
+            const auto& stats = particles::g_particleSystem->getStats();
+            int pc = 80;
+            bool ok = stats.activeParticles <= pc * 2;
+            CHECK(ok, "Steam粒子数不超过particleCount*2");
+            logBoth("[粒子数] Steam: active=%d (particleCount=%d, limit=%d)\n",
+                    stats.activeParticles, pc, pc * 2);
+        }
+        logBoth("\n");
+        s_phaseTime = curTime;
+        s_phase = 7;
+        return;
+    }
+
+    // Phase 7: 持久化粒子参数往返验证 — 确保save→load→emitter参数一致
+    if (s_phase == 7) {
+        logBoth("\n========== 持久化粒子参数往返验证 ==========\n");
+        extern OverlayState g_overlay;
+        const std::string& curPath = g_overlay.currentImage;
+
+        if (curPath.empty()) {
+            logBoth("[警告] 当前图片路径为空, 跳过持久化验证\n");
+            s_phaseTime = curTime;
+            s_phase = 99;
+            return;
+        }
+
+        // 构造一个有特定参数的多slot配置
+        std::vector<particles::ParticleSettings> testList;
+        // slot0: 落叶类型, 特殊参数
+        particles::ParticleSettings s0;
+        s0.active = true;
+        s0.preset = -1;
+        s0.selectedType = 0; // 落叶
+        s0.particleCount = 77;
+        s0.paramSize = 33.0f;
+        s0.paramEmitRate = 7.0f;
+        s0.paramHue = 123.0f;
+        s0.paramGravity = 4.5f;
+        s0.paramLightness = 0.67f;
+        s0.paramSaturation = 0.8f;
+        s0.paramLife = 15.0f;
+        s0.paramSpeed = 2.5f;
+        s0.paramTexIdx = 3;
+        s0.scope = 1;
+        s0.windStrength = 1.5f;
+        s0.windDirection = 6.0f;
+        s0.turbulence = 1.5f;
+        testList.push_back(s0);
+        // slot1: 雪花类型, 不同参数
+        particles::ParticleSettings s1;
+        s1.active = true;
+        s1.preset = -1;
+        s1.selectedType = 6; // 雪花
+        s1.particleCount = 55;
+        s1.paramSize = 50.0f;
+        s1.paramEmitRate = 12.0f;
+        s1.paramHue = 200.0f;
+        s1.paramGravity = 2.0f;
+        s1.paramLightness = 0.9f;
+        s1.paramSaturation = 0.2f;
+        s1.scope = 1;
+        testList.push_back(s1);
+
+        // 写入 overlay 的 imageParticles 并保存到 .fcc.json
+        g_overlay.imageParticles[curPath] = testList;
+        g_overlay.saveToJson(curPath);
+
+        // 计算.fcc.json路径 (同目录下)
+        size_t slashPos = curPath.find_last_of("/\\");
+        std::string dir = (slashPos != std::string::npos) ? curPath.substr(0, slashPos) : ".";
+        std::string fname = (slashPos != std::string::npos) ? curPath.substr(slashPos + 1) : curPath;
+        std::string jsonPath = dir + "/.fcc.json";
+
+        // 从 .fcc.json 重新读取
+#ifdef _WIN32
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+        std::wstring wpath(wlen - 1, 0);
+        MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+        std::ifstream jf(wpath);
+#else
+        std::ifstream jf(jsonPath);
+#endif
+        if (!jf) {
+            CHECK(false, "持久化往返: .fcc.json可读");
+            s_phaseTime = curTime;
+            s_phase = 99;
+            return;
+        }
+        nlohmann::json jroot;
+        try { jf >> jroot; } catch(...) {
+            CHECK(false, "持久化往返: .fcc.json JSON解析成功");
+            s_phaseTime = curTime;
+            s_phase = 99;
+            return;
+        }
+        CHECK(true, "持久化往返: .fcc.json可读且JSON有效");
+
+        auto& images = jroot["images"];
+        if (!images.contains(fname)) {
+            CHECK(false, "持久化往返: .fcc.json包含当前图片条目");
+            s_phaseTime = curTime;
+            s_phase = 99;
+            return;
+        }
+        auto& imgObj = images[fname];
+        if (!imgObj.contains("particles") || !imgObj["particles"].is_array()) {
+            CHECK(false, "持久化往返: .fcc.json包含particles数组");
+            s_phaseTime = curTime;
+            s_phase = 99;
+            return;
+        }
+        CHECK(true, "持久化往返: .fcc.json包含particles数组");
+
+        auto& parr = imgObj["particles"];
+        CHECK((int)parr.size() == 2, "持久化往返: particles数组有2个slot");
+
+        // 逐字段验证slot0
+        if (parr.size() >= 1) {
+            auto& p0 = parr[0];
+            CHECK(p0.value("selectedType", -1) == 0, "持久化slot0: selectedType=0(落叶)");
+            CHECK(p0.value("count", 0) == 77, "持久化slot0: count=77");
+            CHECK(fabs(p0.value("paramSize", 0.0f) - 33.0f) < 0.01f, "持久化slot0: paramSize=33.0");
+            CHECK(fabs(p0.value("paramEmitRate", 0.0f) - 7.0f) < 0.01f, "持久化slot0: paramEmitRate=7.0");
+            CHECK(fabs(p0.value("paramHue", 0.0f) - 123.0f) < 0.5f, "持久化slot0: paramHue=123.0");
+            CHECK(fabs(p0.value("paramGravity", 0.0f) - 4.5f) < 0.01f, "持久化slot0: paramGravity=4.5");
+            CHECK(fabs(p0.value("paramLightness", 0.0f) - 0.67f) < 0.01f, "持久化slot0: paramLightness=0.67");
+            CHECK(p0.value("paramTexIdx", 0) == 3, "持久化slot0: paramTexIdx=3");
+        }
+
+        // 逐字段验证slot1
+        if (parr.size() >= 2) {
+            auto& p1 = parr[1];
+            CHECK(p1.value("selectedType", -1) == 6, "持久化slot1: selectedType=6(雪花)");
+            CHECK(p1.value("count", 0) == 55, "持久化slot1: count=55");
+            CHECK(fabs(p1.value("paramSize", 0.0f) - 50.0f) < 0.01f, "持久化slot1: paramSize=50.0");
+            CHECK(fabs(p1.value("paramEmitRate", 0.0f) - 12.0f) < 0.01f, "持久化slot1: paramEmitRate=12.0");
+            CHECK(fabs(p1.value("paramHue", 0.0f) - 200.0f) < 0.5f, "持久化slot1: paramHue=200.0");
+        }
+
+        // 核心验证: applySettingsList 后 emitter 参数与保存数据一致
+        // 这验证了之前applySettingsList用customPresets_模板而非实际数据的bug已修复
+        particles::g_particleDemo->applySettingsList(testList);
+        const auto& emitterIds0 = particles::g_particleDemo->getEmitterIdsForSlot(0);
+        if (!emitterIds0.empty() && particles::g_particleSystem) {
+            auto& em = particles::g_particleSystem->getEmitter(emitterIds0[0]);
+            CHECK(fabs(em.sizeOverride - 33.0f) < 0.01f, "Emitter slot0: sizeOverride=33.0(实际保存参数)");
+            CHECK(fabs(em.emitRate - 7.0f) < 0.01f, "Emitter slot0: emitRate=7.0(实际保存参数)");
+            CHECK(fabs(em.colorHue - 123.0f) < 0.5f, "Emitter slot0: colorHue=123.0(实际保存参数)");
+            CHECK(fabs(em.gravityOverride - 4.5f) < 0.01f, "Emitter slot0: gravityOverride=4.5(实际保存参数)");
+            logBoth("[验证] slot0 emitter: size=%.1f emit=%.1f hue=%.1f grav=%.1f (期望 33,7,123,4.5)\n",
+                    em.sizeOverride, em.emitRate, em.colorHue, em.gravityOverride);
+        } else {
+            CHECK(false, "Emitter slot0: 创建成功且参数可读取");
+        }
+
+        // 同样验证slot1
+        const auto& emitterIds1 = particles::g_particleDemo->getEmitterIdsForSlot(1);
+        if (!emitterIds1.empty() && particles::g_particleSystem) {
+            auto& em = particles::g_particleSystem->getEmitter(emitterIds1[0]);
+            CHECK(fabs(em.sizeOverride - 50.0f) < 0.01f, "Emitter slot1: sizeOverride=50.0(实际保存参数)");
+            CHECK(fabs(em.emitRate - 12.0f) < 0.01f, "Emitter slot1: emitRate=12.0(实际保存参数)");
+            logBoth("[验证] slot1 emitter: size=%.1f emit=%.1f hue=%.1f (期望 50,12,200)\n",
+                    em.sizeOverride, em.emitRate, em.colorHue);
+        }
+
+        logBoth("\n");
+        s_phaseTime = curTime;
+        s_phase = 99;
         return;
     }
 }

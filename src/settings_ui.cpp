@@ -12,6 +12,7 @@
 #include "keybind_system.h"
 #include "log.h"
 #include "media_api.h"
+#include "particle/particle_demo.h"
 #include "plugins/plugin_host.h"
 #include "softbody_render.h"
 #include "test_runner.h"
@@ -184,6 +185,7 @@ static json configToJson() {
   // 粒子系统风力叠加系数
   j["particle"]["breeze_scale"] = g_config.particleBreezeScale;
   j["particle"]["airwave_scale"] = g_config.particleAirwaveScale;
+  j["particle"]["custom_presets"] = g_config.particleCustomPresets;
   // Plugins
   j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
   j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
@@ -409,6 +411,7 @@ static void jsonToConfig(const json &j) {
   // 粒子系统风力叠加系数
   g_config.particleBreezeScale = get("particle", "breeze_scale", g_config.particleBreezeScale);
   g_config.particleAirwaveScale = get("particle", "airwave_scale", g_config.particleAirwaveScale);
+  g_config.particleCustomPresets = get("particle", "custom_presets", g_config.particleCustomPresets);
   // Plugins
   g_config.opencvPluginEnabled =
       get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);
@@ -502,6 +505,9 @@ void settingsInit(const std::string &exeDir) {
   // Apply config overrides from fcc.json to g_config
   jsonToConfig(s_userSettings);
 
+  // Load particle custom presets from config (will be consumed by particle demo on init)
+  // Stored as a global for particle_demo to pick up later
+
   // fcc.json有language字段→使用该语言, 否则保持系统检测语言
   if (s_userSettings.contains("language")) {
     I18n::instance().setLanguage(s_userSettings["language"].get<std::string>());
@@ -518,6 +524,29 @@ void settingsSave() {
   if (s_jsonPath.empty())
     return;
   try {
+    // Sync particle custom presets to g_config before serializing
+    if (particles::g_particleDemo) {
+      json cpJson = json::array();
+      // Custom presets
+      for (auto& cp : particles::g_particleDemo->getCustomPresets()) {
+        json p;
+        p["name"] = cp.name;
+        const auto& s = cp.settings;
+        p["active"] = s.active; p["preset"] = s.preset; p["count"] = s.particleCount;
+        p["windStrength"] = s.windStrength; p["windDirection"] = s.windDirection;
+        p["turbulence"] = s.turbulence; p["scope"] = s.scope;
+        p["selectedType"] = s.selectedType;
+        p["paramTexIdx"] = s.paramTexIdx; p["paramMeshIdx"] = s.paramMeshIdx;
+        p["paramGravity"] = s.paramGravity; p["paramDrag"] = s.paramDrag;
+        p["paramWindFactor"] = s.paramWindFactor; p["paramSize"] = s.paramSize;
+        p["paramLife"] = s.paramLife; p["paramEmitRate"] = s.paramEmitRate;
+        p["paramSpeed"] = s.paramSpeed; p["paramHue"] = s.paramHue;
+        p["paramLightness"] = s.paramLightness; p["paramSaturation"] = s.paramSaturation;
+        p["paramBounce"] = s.paramBounce; p["pixelCollision"] = s.pixelCollision;
+        cpJson.push_back(p);
+      }
+      g_config.particleCustomPresets = cpJson.dump();
+    }
     // Merge g_config into s_userSettings
     json cfg = configToJson();
     for (auto &[key, val] : cfg.items()) {
@@ -1018,40 +1047,36 @@ void renderContextMenu() {
         }
       }
 
-      // ---- 保存到文件元数据 ----
-      ImGui::Separator();
-      {
-        // 音乐模式下使用overlay key, 普通模式使用文件路径
-        std::string imgPath = g_overlay.currentImage.empty()
-                                  ? v.images.source(v.images.currentIndex())
-                                  : g_overlay.currentImage;
-        // 内嵌封面路径(含#或embedded://): 保存到.fcc.json(以音乐文件路径为key)
-        bool isEmbedded = imgPath.find('#') != std::string::npos ||
-                          imgPath.find("embedded://") == 0;
-        bool canSaveMeta = !imgPath.empty();
-        if (!isEmbedded)
-          canSaveMeta = canSaveMeta && image_meta::supportsMetadata(imgPath);
-        if (ImGui::MenuItem(_("保存到文件元数据"), nullptr, false, canSaveMeta)) {
-          bool ok = false;
-          if (isEmbedded) {
-            // 内嵌封面: 保存到.fcc.json (声浪参数+物理参数+曲线+旋转, 无undo/redo)
-            g_overlay.saveToJson(imgPath);
-            ok = true;
-          } else {
-            // 普通图片: 写入图片文件元数据 (含声浪参数, 无undo/redo)
-            ok = g_overlay.saveToMetadata(imgPath);
-          }
-          if (ok) {
-            v.showToast(_("已保存到文件元数据"));
-          } else {
-            v.showToast(_("保存失败"));
-          }
-          ImGui::CloseCurrentPopup();
-        }
-      }
-
       // 恢复真实 hoverCurveIdx
       g_overlay.hoverCurveIdx = savedHover;
+    }
+
+    // ---- 保存到文件元数据 (仅粒子面板开启时显示) ----
+    if (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen()) {
+      ImGui::Separator();
+      std::string imgPath = g_overlay.currentImage.empty()
+                                ? v.images.source(v.images.currentIndex())
+                                : g_overlay.currentImage;
+      bool isEmbedded = imgPath.find('#') != std::string::npos ||
+                        imgPath.find("embedded://") == 0;
+      bool canSaveMeta = !imgPath.empty();
+      if (!isEmbedded)
+        canSaveMeta = canSaveMeta && image_meta::supportsMetadata(imgPath);
+      if (ImGui::MenuItem(_("保存到文件元数据"), nullptr, false, canSaveMeta)) {
+        bool ok = false;
+        if (isEmbedded) {
+          g_overlay.saveToJson(imgPath);
+          ok = true;
+        } else {
+          ok = g_overlay.saveToMetadata(imgPath);
+        }
+        if (ok) {
+          v.showToast(_("已保存到文件元数据"));
+        } else {
+          v.showToast(_("保存失败"));
+        }
+        ImGui::CloseCurrentPopup();
+      }
     }
     {
       std::string sc = keybinds().shortcutForAction("screenshot");

@@ -7,7 +7,9 @@
 #include "viewer.h"  // g_viewer
 #include "gl_helpers.h"  // ensureFBO, g_fbo, myGl*
 #include "softbody_render.h"  // getBreezeForceX/Y, getDirectWindForceX/Y
+#include "config.h"  // g_config
 #include "log.h"
+#include <nlohmann/json.hpp>
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -120,11 +122,16 @@ void ParticleDemo::rebuildCurrentSlotEmitter() {
 
     // 3. 创建新emitter (使用当前面板成员变量)
     setupEnvironment();
-    if (currentPreset_ != PresetEffect::None) {
+    if (currentPreset_ >= 0 && currentPreset_ < NUM_BUILTIN_PRESETS) {
         createEmittersForPreset(emitterIds_);
-        applyCustomParamsToEmitters(emitterIds_);
+    } else if (currentPreset_ >= (int)PresetEffect::CustomPresetBase) {
+        // 自定义预设: 使用保存的settings创建emitter
+        int idx = currentPreset_ - (int)PresetEffect::CustomPresetBase;
+        if (idx < (int)customPresets_.size()) {
+            createCustomEmitter(customPresets_[idx].settings, emitterIds_);
+        }
     } else {
-        // 单粒子类型模式
+        // 单粒子类型模式 (自定义)
         ParticleSettings cs = getSettings();
         cs.preset = -1;
         createCustomEmitter(cs, emitterIds_);
@@ -134,30 +141,30 @@ void ParticleDemo::rebuildCurrentSlotEmitter() {
     syncCurrentSlotEmitters();
 }
 
-// 按需生成贴图 (根据 currentPreset_)
-static void ensurePresetTextures(PresetEffect preset) {
+// 按需生成贴图 (根据 preset id)
+static void ensurePresetTextures(int preset) {
     if (!g_particleTextures) return;
     switch (preset) {
-    case PresetEffect::AutumnLeaves:
+    case 0: // AutumnLeaves
         g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT); break;
-    case PresetEffect::CherryBlossom:
+    case 1: // CherryBlossom
         g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT); break;
-    case PresetEffect::Snowfall:
+    case 2: // Snowfall
         g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10); break;
-    case PresetEffect::Rainstorm:
+    case 3: // Rainstorm
         g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10);
         g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); break;
-    case PresetEffect::Campfire:
+    case 4: // Campfire
         g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10);
         g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10);
         g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
-    case PresetEffect::Fireworks:
+    case 5: // Fireworks
         g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
-    case PresetEffect::Fireflies:
+    case 6: // Fireflies
         g_particleTextures->ensureSlots(TEX_FLY_BASE, 10); break;
-    case PresetEffect::SteamEffect:
+    case 7: // SteamEffect
         g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10); break;
-    case PresetEffect::DandelionField:
+    case 8: // DandelionField
         g_particleTextures->ensureSlots(TEX_DAND_BASE, 10); break;
     default: break;
     }
@@ -229,7 +236,7 @@ void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
     float offX = scopeOffX_, offY = scopeOffY_;
 
     switch (currentPreset_) {
-    case PresetEffect::AutumnLeaves: {
+    case 0: { // AutumnLeaves
         // 11种真实叶子贴图: 柳叶/枫叶/樟树叶/竹叶/梧桐叶/常春藤/银杏/桑叶/樱桃/橡树/桦树
         // 每种用独立发射器+固定textureIndex确保形态正确
         struct LeafVariant { int texIdx; float hue, sat, lit; };
@@ -264,7 +271,7 @@ void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
         }
         break;
     }
-    case PresetEffect::CherryBlossom: {
+    case 1: { // CherryBlossom
         // 12种真实花瓣贴图: 玫瑰/樱花/桃花/玉兰/茉莉/彼岸花/菊花/风信子/月见草/茶花/梅花/腊梅
         struct PetalVariant { int texIdx; float hue, sat, lit; };
         PetalVariant variants[] = {
@@ -299,7 +306,7 @@ void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
         }
         break;
     }
-    case PresetEffect::Snowfall: {
+    case 2: { // Snowfall
         EmitterConfig e;
         e.type = ParticleType::Snow; e.shape = EmitterShape::Box;
         e.posX = offX; e.posY = offY + sh * 0.5f; e.posZ = 0;
@@ -309,39 +316,43 @@ void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
         outIds.push_back(g_particleSystem->addEmitter(e));
         break;
     }
-    case PresetEffect::Rainstorm: {
-        // 雨丝: 快速下落, 细长billboard
+    case 3: { // Rainstorm
+        // 雨丝: 快速下落, 细长billboard — 落地后立即消失(由shader处理)
+        int rainCount = particleCount_;
         EmitterConfig rain;
         rain.type = ParticleType::Rain; rain.shape = EmitterShape::Box;
         rain.posX = offX; rain.posY = offY + sh * 0.5f; rain.posZ = 0;
         rain.sizeX = sw + 400; rain.sizeY = 50; rain.sizeZ = 300;
-        rain.emitRate = particleCount_ * 3.0f; // 雨效果需要高密度
-        rain.maxParticles = particleCount_ * 5;
+        rain.emitRate = rainCount * 2.0f; // 高发射率快速填满
+        rain.maxParticles = rainCount; // 不超过particleCount_
         rain.dirY = -1.0f; rain.windFactorOverride = 0.1f;
-        rain.sizeOverride = 12.0f; // 增大雨滴size确保可见
+        rain.sizeOverride = 12.0f;
         outIds.push_back(g_particleSystem->addEmitter(rain));
 
         // 水花: 地面位置发射短命小粒子(模拟雨滴落地飞溅)
         EmitterConfig splash;
-        splash.type = ParticleType::Spark; splash.shape = EmitterShape::Box;
+        splash.type = ParticleType::Spark; splash.shape = EmitterShape::Cone;
         splash.posX = offX; splash.posY = offY - sh * 0.45f; splash.posZ = 0;
         splash.sizeX = sw + 400; splash.sizeY = 10; splash.sizeZ = 50;
-        splash.emitRate = particleCount_ * 0.8f; // 大幅减少水花, 不喧宾夺主
-        splash.maxParticles = particleCount_;
-        splash.dirX = 0; splash.dirY = 0.3f; splash.dirZ = 0; // 微向上
-        splash.coneAngle = 60; splash.shape = EmitterShape::Cone;
-        splash.colorHue = 200; splash.colorSaturation = 0.3f; splash.colorLightness = 0.8f;
-        splash.sizeOverride = 3.0f;
-        splash.lifeOverride = 0.3f; // 短命
+        splash.emitRate = rainCount * 1.5f; // 增强水花效果
+        splash.maxParticles = rainCount;
+        splash.dirX = 0; splash.dirY = 0.5f; splash.dirZ = 0; // 向上飞溅
+        splash.coneAngle = 75; splash.shape = EmitterShape::Cone;
+        splash.colorHue = 200; splash.colorSaturation = 0.3f; splash.colorLightness = 0.85f;
+        splash.sizeOverride = 4.0f;
+        splash.lifeOverride = 0.4f; // 短命溅起后消失
         outIds.push_back(g_particleSystem->addEmitter(splash));
         break;
     }
-    case PresetEffect::Campfire: {
+    case 4: { // Campfire
+        int fireCount = std::max(particleCount_ * 5 / 10, 10); // 50% fire
+        int sparkCount = std::max(particleCount_ * 3 / 10, 5);  // 30% spark
+        int smokeCount = std::max(particleCount_ * 2 / 10, 5);  // 20% smoke
         EmitterConfig fire; fire.type = ParticleType::Fire;
         fire.shape = EmitterShape::Disk;
         fire.posX = offX; fire.posY = offY - sh * 0.2f; fire.posZ = 0;
         fire.sizeX = 120; fire.sizeY = 120; fire.sizeZ = 120;
-        fire.emitRate = 400; fire.maxParticles = 2000;
+        fire.emitRate = fireCount * 3.0f; fire.maxParticles = fireCount;
         fire.dirY = 1.0f; fire.sizeOverride = 100;
         outIds.push_back(g_particleSystem->addEmitter(fire));
 
@@ -349,7 +360,7 @@ void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
         spark.shape = EmitterShape::Disk;
         spark.posX = offX; spark.posY = offY - sh * 0.15f; spark.posZ = 0;
         spark.sizeX = 60; spark.sizeY = 60; spark.sizeZ = 60;
-        spark.emitRate = 60; spark.maxParticles = 500;
+        spark.emitRate = sparkCount * 3.0f; spark.maxParticles = sparkCount;
         spark.dirY = 1.0f; spark.coneAngle = 30; spark.sizeOverride = 18;
         outIds.push_back(g_particleSystem->addEmitter(spark));
 
@@ -357,12 +368,12 @@ void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
         smoke.shape = EmitterShape::Disk;
         smoke.posX = offX; smoke.posY = offY - sh * 0.1f; smoke.posZ = 0;
         smoke.sizeX = 90; smoke.sizeY = 90; smoke.sizeZ = 90;
-        smoke.emitRate = 30; smoke.maxParticles = 400; smoke.dirY = 1.0f;
-        smoke.sizeOverride = 90;
+        smoke.emitRate = smokeCount * 2.0f; smoke.maxParticles = smokeCount;
+        smoke.dirY = 1.0f; smoke.sizeOverride = 90;
         outIds.push_back(g_particleSystem->addEmitter(smoke));
         break;
     }
-    case PresetEffect::Fireworks: {
+    case 5: { // Fireworks
         // 10种烟火: 不同颜色+位置+爆发模式+大小+方向锥
         struct FwVariant {
             float hue, lit, posX, posY, dx, dy;
@@ -403,29 +414,31 @@ void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
         }
         break;
     }
-    case PresetEffect::Fireflies: {
+    case 6: { // Fireflies
         EmitterConfig e; e.type = ParticleType::Firefly;
         e.shape = EmitterShape::Box;
         e.posX = offX; e.posY = offY; e.posZ = 0;
         e.sizeX = sw; e.sizeY = sh; e.sizeZ = 300;
-        e.emitRate = particleCount_ / 3.0f; // 高发射率快速填满, 初始寿命随机化避免集中涌现
+        e.emitRate = particleCount_ / 3.0f;
+        e.maxParticles = particleCount_;
         e.colorHue = 55.0f; e.colorSaturation = 1.0f; e.colorLightness = 0.75f;
-        e.sizeOverride = 56.0f;
+        e.sizeOverride = 168.0f; // 萤火虫size×3 (144*1.17≈168, 匹配新的sizeBase=144)
         outIds.push_back(g_particleSystem->addEmitter(e));
         break;
     }
-    case PresetEffect::SteamEffect: {
+    case 7: { // SteamEffect
         EmitterConfig e; e.type = ParticleType::Steam;
         e.shape = EmitterShape::Cone;
         e.posX = offX; e.posY = offY - sh * 0.3f; e.posZ = 0;
         e.sizeX = 150; e.sizeY = 150; e.sizeZ = 150;
-        e.emitRate = 500; e.maxParticles = 3000; e.dirY = 1.0f; e.coneAngle = 25.0f; // Steam寿命~6s, 500/s×6=3000
+        e.emitRate = particleCount_ * 3.0f; e.maxParticles = particleCount_;
+        e.dirY = 1.0f; e.coneAngle = 25.0f;
         e.colorHue = 0.0f; e.colorLightness = 0.9f;
         e.sizeOverride = 120;
         outIds.push_back(g_particleSystem->addEmitter(e));
         break;
     }
-    case PresetEffect::DandelionField: {
+    case 8: { // DandelionField
         // 蒲公英8种形态: variant 0-2带柄(长/中/短柄), 3-9为不同绒毛形态
         // 每种形态一个发射器, 使用固定textureIndex确保形态正确
         struct DandVariant { int texIdx; const char* desc; };
@@ -475,14 +488,22 @@ void ParticleDemo::applyPreset() {
     clearEmitters();
     if (!g_particleSystem) return;
     setupEnvironment();
-    createEmittersForPreset(emitterIds_);
-    applyCustomParamsToEmitters(emitterIds_);
+    if (currentPreset_ >= 0 && currentPreset_ < NUM_BUILTIN_PRESETS) {
+        createEmittersForPreset(emitterIds_);
+    } else if (currentPreset_ >= (int)PresetEffect::CustomPresetBase) {
+        int idx = currentPreset_ - (int)PresetEffect::CustomPresetBase;
+        if (idx < (int)customPresets_.size()) {
+            // 同步成员变量以正确反映自定义预设参数(UI面板显示)
+            setMembersFromSettings(customPresets_[idx].settings);
+            createCustomEmitter(customPresets_[idx].settings, emitterIds_);
+        }
+    }
     syncCurrentSlotEmitters();
 }
 
 void ParticleDemo::applyCustomParamsToEmitters(const std::vector<int>& ids) {
     if (!g_particleSystem || ids.empty()) return;
-    if (!useCustomParams_) return;
+    // 自定义参数永远应用 (不再有useCustomParams开关)
     // 程序化模型映射: paramTexIdx_=0 → textureIndex=-1(随机), N → N-1
     int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
     for (int id : ids) {
@@ -511,10 +532,72 @@ void ParticleDemo::applyCustomParamsToEmitters(const std::vector<int>& ids) {
 
 namespace particles {
 
-void ParticleDemo::setPreset(PresetEffect preset) {
-    currentPreset_ = preset;
+void ParticleDemo::setPreset(int presetId) {
+    currentPreset_ = presetId;
     pendingKillAll_ = true;  // 先清除所有旧粒子，再重新发射
     applyPreset();
+}
+
+// === 自定义预设管理 ===
+int ParticleDemo::saveCustomPreset(const char* name) {
+    CustomPreset cp;
+    cp.name = name ? name : u8"未命名";
+    cp.settings = getSettings();
+    cp.settings.active = true;
+    cp.settings.preset = (int)PresetEffect::CustomPresetBase + (int)customPresets_.size();
+    customPresets_.push_back(cp);
+    return cp.settings.preset;
+}
+
+void ParticleDemo::renamePreset(int presetId, const std::string& newName) {
+    if (presetId >= (int)PresetEffect::CustomPresetBase) {
+        int idx = presetId - (int)PresetEffect::CustomPresetBase;
+        if (idx >= 0 && idx < (int)customPresets_.size())
+            customPresets_[idx].name = newName;
+    } else if (presetId >= 0 && presetId < NUM_BUILTIN_PRESETS) {
+        builtinDisplayNames_[presetId] = newName;
+    }
+}
+
+void ParticleDemo::deletePreset(int presetId) {
+    if (presetId >= (int)PresetEffect::CustomPresetBase) {
+        int idx = presetId - (int)PresetEffect::CustomPresetBase;
+        if (idx >= 0 && idx < (int)customPresets_.size()) {
+            customPresets_.erase(customPresets_.begin() + idx);
+            // 重新编号后续预设的preset ID
+            for (int i = idx; i < (int)customPresets_.size(); i++)
+                customPresets_[i].settings.preset = (int)PresetEffect::CustomPresetBase + i;
+            extern void settingsSave();
+            settingsSave();
+        }
+    }
+    // 内置预设不允许删除, 只能重命名
+}
+
+std::string ParticleDemo::getPresetDisplayName(int presetId) const {
+    if (presetId >= (int)PresetEffect::CustomPresetBase) {
+        int idx = presetId - (int)PresetEffect::CustomPresetBase;
+        if (idx >= 0 && idx < (int)customPresets_.size())
+            return customPresets_[idx].name;
+        return u8"未知预设";
+    }
+    return getBuiltinDisplayName(presetId);
+}
+
+void ParticleDemo::setPresetDisplayName(int builtinIdx, const std::string& name) {
+    if (builtinIdx >= 0 && builtinIdx < NUM_BUILTIN_PRESETS) {
+        builtinDisplayNames_[builtinIdx] = name;
+        extern void settingsSave();
+        settingsSave();
+    }
+}
+
+std::string ParticleDemo::getBuiltinDisplayName(int builtinIdx) const {
+    if (builtinIdx < 0 || builtinIdx >= NUM_BUILTIN_PRESETS) return u8"未知";
+    auto it = builtinDisplayNames_.find(builtinIdx);
+    if (it != builtinDisplayNames_.end() && !it->second.empty())
+        return it->second;
+    return builtinPresetName(builtinIdx);
 }
 
 void ParticleDemo::getScopeRect(float& left, float& top, float& right, float& bottom) const {
@@ -624,7 +707,7 @@ void ParticleDemo::updateAndRender(float dt) {
     static Scope s_lastScope = Scope::FullScreen;
     if (s_lastScope != scope_) {
         s_lastScope = scope_;
-        if (currentPreset_ != PresetEffect::None)
+        if (currentPreset_ >= 0)
             applyPreset();
     }
 
@@ -641,7 +724,7 @@ void ParticleDemo::updateAndRender(float dt) {
             curW != s_lastImgW || curH != s_lastImgH) {
             s_lastImgScale = curScale;
             s_lastImgW = curW; s_lastImgH = curH;
-            if (currentPreset_ != PresetEffect::None)
+            if (currentPreset_ >= 0)
                 applyPreset();
         }
     }
@@ -806,7 +889,6 @@ void ParticleDemo::renderUI() {
         turbulence_ = 1.0f;
         particleCount_ = 100;
         selectedType_ = 0;
-        useCustomParams_ = false;
         paramTexIdx_ = 0;
         paramMeshIdx_ = 0;
         paramGravity_ = 9.8f;
@@ -822,7 +904,7 @@ void ParticleDemo::renderUI() {
         paramBounce_ = 0.3f;
         pixelCollision_ = false;
         // 重新应用预设以更新emitter
-        if (currentPreset_ != PresetEffect::None) {
+        if (currentPreset_ >= 0) {
             applyPreset();
         }
     }
@@ -841,49 +923,43 @@ void ParticleDemo::renderUI() {
         if (currentSlot_ < 0) currentSlot_ = 0;
 
         // 下拉选择框 — 命名基于预设或粒子类型
-        const char* presetNames[] = {
-            u8"无",u8"秋日落叶",u8"樱花飞舞",u8"雪景",u8"暴雨",u8"篝火",
-            u8"烟花",u8"萤火虫",u8"蒸汽",u8"蒲公英",u8"自定义"
-        };
         const char* singleTypeNames[] = {
             u8"落叶",u8"花瓣",u8"蒲公英",u8"纸片",u8"火星",u8"萤火虫",
             u8"雪花",u8"雨",u8"冰雹",u8"闪电",u8"火焰",u8"蒸汽",u8"烟雾",u8"烟花"
         };
         // 生成slot名称: 预设用预设名, 单粒子类型用类型名
-        auto getSlotName = [&](int idx) -> const char* {
+        auto getSlotName = [&](int idx) -> std::string {
             if (idx < 0 || idx >= slotCount) return u8"未知";
             int p = vec[idx].preset;
-            if (p >= 0 && p <= 8) return presetNames[p + 1];
+            if (p >= 100) {
+                int ci = p - 100;
+                if (ci < (int)customPresets_.size()) return customPresets_[ci].name;
+                return u8"自定义预设";
+            }
+            if (p >= 0 && p <= 8) return getBuiltinDisplayName(p);
             // 单粒子类型: preset<0 (=-1), 基于selectedType命名
             int st = vec[idx].selectedType;
             if (st >= 0 && st <= 13) return singleTypeNames[st];
-            return u8"自定义";
+            return std::string(u8"自定义");
         };
 
-        char slotLabel[128];
+        char slotLabel[256];
         snprintf(slotLabel, sizeof(slotLabel), u8"配置 %d: %s###slotcombo",
-                 currentSlot_ + 1, getSlotName(currentSlot_));
+                 currentSlot_ + 1, getSlotName(currentSlot_).c_str());
 
         ImGui::PushItemWidth(contentW * 0.5f);
         if (ImGui::BeginCombo(u8"##slotcombo", slotLabel)) {
             for (int i = 0; i < slotCount; i++) {
-                char label[128];
-                snprintf(label, sizeof(label), u8"配置 %d: %s", i + 1, getSlotName(i));
+                char label[256];
+                snprintf(label, sizeof(label), u8"配置 %d: %s", i + 1, getSlotName(i).c_str());
                 bool selected = (currentSlot_ == i);
                 if (ImGui::Selectable(label, selected)) {
-                    // 切换: 只改变面板编辑目标, 不影响任何emitter
-                    // 先保存当前面板参数到旧slot的settings
                     vec[currentSlot_] = getSettings();
                     syncCurrentSlotEmitters();
-                    // 切换到新slot
                     currentSlot_ = i;
                     setMembersFromSettings(vec[i]);
-                    if (vec[i].preset >= 0)
-                        currentPreset_ = (PresetEffect)vec[i].preset;
-                    else
-                        currentPreset_ = PresetEffect::None;
+                    currentPreset_ = vec[i].preset;
                     active_ = vec[i].active;
-                    // 指向新slot的emitter组 (不重建, emitter仍在运行)
                     if (i < (int)slotEmitterGroups_.size())
                         emitterIds_ = slotEmitterGroups_[i];
                     else
@@ -896,17 +972,12 @@ void ParticleDemo::renderUI() {
 
         ImGui::SameLine();
         if (ImGui::Button(u8"新增##addslot")) {
-            // 新增: 保留所有现有粒子显示, 新增一个slot并为其创建emitter
-            // 先保存当前slot的参数
             vec[currentSlot_] = getSettings();
             syncCurrentSlotEmitters();
-            // 新增一个slot, 继承当前参数但独立
             ParticleSettings newSlot = getSettings();
             vec.push_back(newSlot);
             currentSlot_ = (int)vec.size() - 1;
-            // 扩展slotEmitterGroups_
             slotEmitterGroups_.resize(vec.size());
-            // 为新slot创建emitter (不影响其他slot)
             emitterIds_.clear();
             rebuildCurrentSlotEmitter();
             g_overlay.save(g_overlay.currentImage);
@@ -914,8 +985,6 @@ void ParticleDemo::renderUI() {
         ImGui::SameLine();
         if (slotCount > 1) {
             if (ImGui::Button(u8"删除##delslot")) {
-                // 删除: 只删除当前slot的emitter, 其他slot不受影响
-                // 移除当前slot的emitter
                 if (currentSlot_ < (int)slotEmitterGroups_.size()) {
                     for (int id : slotEmitterGroups_[currentSlot_])
                         g_particleSystem->removeEmitter(id);
@@ -924,13 +993,9 @@ void ParticleDemo::renderUI() {
                 vec.erase(vec.begin() + currentSlot_);
                 if (currentSlot_ >= (int)vec.size()) currentSlot_ = (int)vec.size() - 1;
                 if (currentSlot_ < 0) currentSlot_ = 0;
-                // 加载新当前slot参数到面板
                 setMembersFromSettings(vec[currentSlot_]);
                 active_ = vec[currentSlot_].active;
-                if (vec[currentSlot_].preset >= 0)
-                    currentPreset_ = (PresetEffect)vec[currentSlot_].preset;
-                else
-                    currentPreset_ = PresetEffect::None;
+                currentPreset_ = vec[currentSlot_].preset;
                 if (currentSlot_ < (int)slotEmitterGroups_.size())
                     emitterIds_ = slotEmitterGroups_[currentSlot_];
                 else
@@ -941,30 +1006,113 @@ void ParticleDemo::renderUI() {
     }
 
     ImGui::Separator();
-
-    // === 预设效果 ===
-    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"预设效果");
-    struct { const char* name; PresetEffect p; } presets[] = {
-        {u8"秋日落叶", PresetEffect::AutumnLeaves},
-        {u8"樱花飞舞", PresetEffect::CherryBlossom},
-        {u8"雪景", PresetEffect::Snowfall},
-        {u8"暴雨", PresetEffect::Rainstorm},
-        {u8"篝火", PresetEffect::Campfire},
-        {u8"烟花", PresetEffect::Fireworks},
-        {u8"萤火虫", PresetEffect::Fireflies},
-        {u8"蒸汽", PresetEffect::SteamEffect},
-        {u8"蒲公英", PresetEffect::DandelionField},
-    };
-    for (int i = 0; i < 9; i++) {
-        char btnId[128];
-        snprintf(btnId, sizeof(btnId), "%s###preset%d", presets[i].name, i);
-        if (ImGui::Button(btnId, ImVec2(-1, 0))) {
-            setPreset(presets[i].p); active_ = true;
+    // 内置预设按钮 (带改名N按钮)
+    for (int i = 0; i < NUM_BUILTIN_PRESETS; i++) {
+        ImGui::PushID(i);
+        std::string dispName = getBuiltinDisplayName(i);
+        if (editingPresetId_ == i) {
+            // 改名模式: 输入框 + 确定 + 取消
+            if (editNeedsFocus_) {
+                ImGui::SetKeyboardFocusHere();
+                editNeedsFocus_ = false;
+            }
+            ImGui::PushItemWidth(contentW * 0.5f);
+            bool entered = ImGui::InputText("##rename", editNameBuf_, sizeof(editNameBuf_),
+                                            ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::PopItemWidth();
+            ImGui::SameLine();
+            if (ImGui::Button(u8"确定##okren") || entered) {
+                setPresetDisplayName(i, std::string(editNameBuf_));
+                editingPresetId_ = -1;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(u8"取消##cncren")) {
+                editingPresetId_ = -1;
+            }
+        } else {
+            char btnId[256];
+            snprintf(btnId, sizeof(btnId), "%s###preset%d", dispName.c_str(), i);
+            if (ImGui::Button(btnId, ImVec2(-28, 0))) {
+                setPreset(i); active_ = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(u8"N##ren", ImVec2(24, 0))) {
+                editingPresetId_ = i;
+                editNeedsFocus_ = true;
+                strncpy(editNameBuf_, dispName.c_str(), sizeof(editNameBuf_) - 1);
+                editNameBuf_[sizeof(editNameBuf_) - 1] = 0;
+            }
         }
+        ImGui::PopID();
+    }
+    // 自定义预设按钮 (带改名N和删除X按钮)
+    for (int ci = 0; ci < (int)customPresets_.size(); ci++) {
+        ImGui::PushID(1000 + ci);
+        int presetId = (int)PresetEffect::CustomPresetBase + ci;
+        std::string dispName = customPresets_[ci].name;
+        if (editingPresetId_ == presetId) {
+            if (editNeedsFocus_) {
+                ImGui::SetKeyboardFocusHere();
+                editNeedsFocus_ = false;
+            }
+            ImGui::PushItemWidth(contentW * 0.4f);
+            bool entered = ImGui::InputText("##renamecp", editNameBuf_, sizeof(editNameBuf_),
+                                             ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::PopItemWidth();
+            ImGui::SameLine();
+            if (ImGui::Button(u8"确定##okrencp") || entered) {
+                customPresets_[ci].name = std::string(editNameBuf_);
+                editingPresetId_ = -1;
+                extern void settingsSave();
+                settingsSave();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(u8"取消##cncrencp")) {
+                editingPresetId_ = -1;
+            }
+        } else {
+            char btnId[256];
+            snprintf(btnId, sizeof(btnId), "%s###cpreset%d", dispName.c_str(), ci);
+            if (ImGui::Button(btnId, ImVec2(-52, 0))) {
+                setPreset(presetId); active_ = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(u8"N##rencp", ImVec2(24, 0))) {
+                editingPresetId_ = presetId;
+                editNeedsFocus_ = true;
+                strncpy(editNameBuf_, dispName.c_str(), sizeof(editNameBuf_) - 1);
+                editNameBuf_[sizeof(editNameBuf_) - 1] = 0;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(u8"X##delcp", ImVec2(24, 0))) {
+                deletePreset(presetId);
+                ImGui::PopID();
+                break;
+            }
+        }
+        ImGui::PopID();
     }
 
     ImGui::Separator();
-    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"单粒子类型测试");
+    // "自定义" + "保存为预设"按钮在同一行
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"自定义");
+    ImGui::SameLine();
+    if (ImGui::Button(u8"保存为预设##savepreset")) {
+        const char* typeNames2[] = {
+            u8"落叶",u8"花瓣",u8"蒲公英",u8"纸片",u8"火星",u8"萤火虫",
+            u8"雪花",u8"雨",u8"冰雹",u8"闪电",u8"火焰",u8"蒸汽",u8"烟雾",u8"烟花"
+        };
+        const char* tName = (selectedType_ >= 0 && selectedType_ <= 13) ? typeNames2[selectedType_] : u8"自定义";
+        int sameTypeCount = 0;
+        for (auto& cp : customPresets_) {
+            if (cp.settings.selectedType == selectedType_) sameTypeCount++;
+        }
+        char presetName[128];
+        snprintf(presetName, sizeof(presetName), u8"%s%d", tName, sameTypeCount + 1);
+        saveCustomPreset(presetName);
+        extern void settingsSave();
+        settingsSave();
+    }
     const char* typeNames[] = {
         u8"落叶",u8"花瓣",u8"蒲公英",u8"纸片",u8"火星",u8"萤火虫",
         u8"雪花",u8"雨",u8"冰雹",u8"闪电",u8"火焰",u8"蒸汽",u8"烟雾",u8"烟花"
@@ -977,7 +1125,6 @@ void ParticleDemo::renderUI() {
         snprintf(btnId, sizeof(btnId), "%s###type%d", typeNames[i], i);
         if (ImGui::Button(btnId, ImVec2(contentW*0.22f, 0))) {
             selectedType_ = i;
-            // 按需生成该类型的贴图 (与applyPreset中的ensureSlots一致)
             if (g_particleTextures) {
                 switch ((ParticleType)i) {
                     case ParticleType::Leaf:      g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT); break;
@@ -997,8 +1144,34 @@ void ParticleDemo::renderUI() {
                     default: break;
                 }
             }
-            // 重建当前slot的emitter (只影响当前slot, 其他slot的粒子继续运行)
-            currentPreset_ = PresetEffect::None;
+            TypeParams tp = getDefaultParams((ParticleType)i);
+            paramGravity_ = tp.gravity;
+            paramDrag_ = tp.drag;
+            paramWindFactor_ = tp.windFactor;
+            paramSize_ = tp.sizeBase;
+            paramLife_ = tp.lifeBase;
+            paramEmitRate_ = 50.0f;
+            paramSpeed_ = tp.speedBase;
+            switch ((ParticleType)i) {
+                case ParticleType::Leaf:      paramHue_=90;  paramLightness_=0.45f; paramSaturation_=0.7f; break;
+                case ParticleType::Petal:     paramHue_=340; paramLightness_=0.70f; paramSaturation_=0.8f; break;
+                case ParticleType::Dandelion: paramHue_=60;  paramLightness_=0.90f; paramSaturation_=0.3f; break;
+                case ParticleType::Paper:     paramHue_=40;  paramLightness_=0.80f; paramSaturation_=0.2f; break;
+                case ParticleType::Spark:     paramHue_=30;  paramLightness_=0.60f; paramSaturation_=0.8f; break;
+                case ParticleType::Firefly:   paramHue_=60;  paramLightness_=0.80f; paramSaturation_=1.0f; break;
+                case ParticleType::Snow:      paramHue_=0;   paramLightness_=0.95f; paramSaturation_=0.05f; break;
+                case ParticleType::Rain:      paramHue_=210; paramLightness_=0.70f; paramSaturation_=0.3f; break;
+                case ParticleType::Hail:      paramHue_=200; paramLightness_=0.80f; paramSaturation_=0.2f; break;
+                case ParticleType::Lightning: paramHue_=240; paramLightness_=0.90f; paramSaturation_=0.1f; break;
+                case ParticleType::Fire:      paramHue_=25;  paramLightness_=0.60f; paramSaturation_=0.9f; break;
+                case ParticleType::Steam:     paramHue_=0;   paramLightness_=0.90f; paramSaturation_=0.0f; break;
+                case ParticleType::Smoke:     paramHue_=0;   paramLightness_=0.30f; paramSaturation_=0.0f; break;
+                case ParticleType::Firework:  paramHue_=0;   paramLightness_=0.65f; paramSaturation_=1.0f; break;
+                default: break;
+            }
+            paramTexIdx_ = 0;
+            paramMeshIdx_ = 0;
+            currentPreset_ = -1;
             active_ = true;
             rebuildCurrentSlotEmitter();
         }
@@ -1009,7 +1182,6 @@ void ParticleDemo::renderUI() {
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"环境参数");
     ImGui::SliderFloat(u8"风力##wind", &windStrength_, 0.0f, 5.0f, "%.1f");
     {
-        // 风向: 0-12点钟方向 (0=随机, 3=右, 6=下, 9=左, 12=上)
         int windClock = (int)windDirection_;
         const char* dirNames[] = {u8"随机",u8"1",u8"2",u8"3→",u8"4",u8"5",u8"6↓",u8"7",u8"8",u8"9←",u8"10",u8"11",u8"12↑"};
         ImGui::SliderInt(u8"风向(点)##dir", &windClock, 0, 12, dirNames[windClock > 12 ? 0 : windClock]);
@@ -1017,27 +1189,27 @@ void ParticleDemo::renderUI() {
     }
     ImGui::SliderFloat(u8"湍流##turb", &turbulence_, 0.0f, 2.0f, "%.2f");
     if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 1, 300)) {
-        if (currentPreset_ != PresetEffect::None) applyPreset();
+        if (currentPreset_ >= 0) applyPreset();
         else rebuildCurrentSlotEmitter();
     }
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), u8"粒子参数");
-    ImGui::Checkbox(u8"自定义参数(关闭=类型默认)##custom", &useCustomParams_);
-    if (useCustomParams_) {
+    // (自定义参数永久开启, 不再有开关)
+    {
+        int prevTexIdx = paramTexIdx_;
         // 贴图选择 — 按selectedType_显示对应类型变体名称
         {
-            // 根据粒子类型获取变体名称数组
             const char* variantNames[12];
             int variantCount = 0;
             const char* baseLabel = u8"默认";
             switch ((ParticleType)selectedType_) {
-                case ParticleType::Leaf: { // 0-10: 11种叶子
+                case ParticleType::Leaf: {
                     for (int i = 0; i < 11; i++) variantNames[i] = g_leafNames[i].cn;
                     variantCount = 11; baseLabel = u8"随机";
                     break;
                 }
-                case ParticleType::Petal: { // 0-11: 12种花瓣
+                case ParticleType::Petal: {
                     for (int i = 0; i < 12; i++) variantNames[i] = g_petalNames[i].cn;
                     variantCount = 12; baseLabel = u8"随机";
                     break;
@@ -1052,13 +1224,36 @@ void ParticleDemo::renderUI() {
                     break;
                 }
             }
-            int maxIdx = variantCount; // 0=随机, 1..variantCount=指定变体
+            int maxIdx = variantCount;
             if (paramTexIdx_ < 0) paramTexIdx_ = 0;
             if (paramTexIdx_ > maxIdx) paramTexIdx_ = maxIdx;
             const char* curName = (paramTexIdx_ == 0) ? baseLabel : variantNames[paramTexIdx_ - 1];
             ImGui::SliderInt(u8"程序化模型##tex", &paramTexIdx_, 0, maxIdx, curName);
-            // 将UI索引映射到emitter的textureIndex
-            // paramTexIdx_=0 → textureIndex=-1(随机), paramTexIdx_=N → textureIndex=N-1
+            // 切换程序化模型时, 更新面板的size和color为该变体的初始值
+            if (paramTexIdx_ != prevTexIdx && paramTexIdx_ > 0) {
+                TypeParams tp = getDefaultParams((ParticleType)selectedType_);
+                paramSize_ = tp.sizeBase;
+                paramHue_ = tp.gravity; // NOT gravity - just a placeholder, real defaults below
+                // 还原正确颜色默认值
+                switch ((ParticleType)selectedType_) {
+                    case ParticleType::Leaf:      paramHue_=90;  paramLightness_=0.45f; paramSaturation_=0.7f; break;
+                    case ParticleType::Petal:     paramHue_=340; paramLightness_=0.70f; paramSaturation_=0.8f; break;
+                    case ParticleType::Dandelion: paramHue_=60;  paramLightness_=0.90f; paramSaturation_=0.3f; break;
+                    case ParticleType::Paper:     paramHue_=40;  paramLightness_=0.80f; paramSaturation_=0.2f; break;
+                    case ParticleType::Spark:     paramHue_=30;  paramLightness_=0.60f; paramSaturation_=0.8f; break;
+                    case ParticleType::Firefly:   paramHue_=60;  paramLightness_=0.80f; paramSaturation_=1.0f; break;
+                    case ParticleType::Snow:      paramHue_=0;   paramLightness_=0.95f; paramSaturation_=0.05f; break;
+                    case ParticleType::Rain:      paramHue_=210; paramLightness_=0.70f; paramSaturation_=0.3f; break;
+                    case ParticleType::Hail:      paramHue_=200; paramLightness_=0.80f; paramSaturation_=0.2f; break;
+                    case ParticleType::Lightning: paramHue_=240; paramLightness_=0.90f; paramSaturation_=0.1f; break;
+                    case ParticleType::Fire:      paramHue_=25;  paramLightness_=0.60f; paramSaturation_=0.9f; break;
+                    case ParticleType::Steam:     paramHue_=0;   paramLightness_=0.90f; paramSaturation_=0.0f; break;
+                    case ParticleType::Smoke:     paramHue_=0;   paramLightness_=0.30f; paramSaturation_=0.0f; break;
+                    case ParticleType::Firework:  paramHue_=0;   paramLightness_=0.65f; paramSaturation_=1.0f; break;
+                    default: break;
+                }
+                paramSize_ = tp.sizeBase;
+            }
             int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
             for (int id : emitterIds_) {
                 if (g_particleSystem)
@@ -1074,15 +1269,44 @@ void ParticleDemo::renderUI() {
         }
         ImGui::SliderFloat(u8"重力##grav", &paramGravity_, -5.0f, 25.0f, "%.1f");
         ImGui::SliderFloat(u8"风感度##windf", &paramWindFactor_, 0.0f, 5.0f, "%.1f");
-        ImGui::SliderFloat(u8"大小##size", &paramSize_, 2.0f, 50.0f, "%.1f");
+        ImGui::SliderFloat(u8"大小##size", &paramSize_, 2.0f, 150.0f, "%.1f");
         ImGui::SliderFloat(u8"寿命(秒)##life", &paramLife_, 0.3f, 30.0f, "%.1f");
         ImGui::SliderFloat(u8"发射率(/秒)##emit", &paramEmitRate_, 1.0f, 500.0f, "%.0f");
-        // 颜色: HSL完整3项
+        // 颜色: 调色板 (ColorPicker3)
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1), u8"颜色 (HSL)");
-        ImGui::SliderFloat(u8"色相(H)##hue", &paramHue_, 0.0f, 360.0f, "%.0f");
-        ImGui::SliderFloat(u8"饱和度(S)##sat", &paramSaturation_, 0.0f, 1.0f, "%.2f");
-        ImGui::SliderFloat(u8"亮度(L)##light", &paramLightness_, 0.0f, 1.0f, "%.2f");
+        ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1), u8"颜色");
+        {
+            // HSL(hue, sat, lit) → RGB float[3] for ImGui::ColorPicker3
+            float h = fmodf(paramHue_, 360.0f) / 360.0f;
+            float C = (1.0f - fabsf(2.0f * paramLightness_ - 1.0f)) * paramSaturation_;
+            float X = C * (1.0f - fabsf(fmodf(h * 6.0f, 2.0f) - 1.0f));
+            float M = paramLightness_ - C * 0.5f;
+            float col3[3];
+            if (h < 1.0f/6.0f)       { col3[0]=C+M; col3[1]=X+M; col3[2]=M; }
+            else if (h < 2.0f/6.0f)  { col3[0]=X+M; col3[1]=C+M; col3[2]=M; }
+            else if (h < 3.0f/6.0f)  { col3[0]=M;   col3[1]=C+M; col3[2]=X+M; }
+            else if (h < 4.0f/6.0f)  { col3[0]=M;   col3[1]=X+M; col3[2]=C+M; }
+            else if (h < 5.0f/6.0f)  { col3[0]=X+M; col3[1]=M;   col3[2]=C+M; }
+            else                     { col3[0]=C+M; col3[1]=M;   col3[2]=X+M; }
+            if (ImGui::ColorPicker3(u8"##colorpicker", col3, ImGuiColorEditFlags_DisplayHSV)) {
+                // RGB → HSL
+                float r = col3[0], g = col3[1], b = col3[2];
+                float maxVal = fmaxf(r, fmaxf(g, b));
+                float minVal = fminf(r, fminf(g, b));
+                float newL = (maxVal + minVal) * 0.5f;
+                float newS = 0, newH = 0;
+                if (maxVal != minVal) {
+                    float d = maxVal - minVal;
+                    newS = newL > 0.5f ? d / (2.0f - maxVal - minVal) : d / (maxVal + minVal);
+                    if (maxVal == r) newH = fmodf((g - b) / d + (g < b ? 6.0f : 0.0f), 6.0f) * 60.0f;
+                    else if (maxVal == g) newH = ((b - r) / d + 2.0f) * 60.0f;
+                    else newH = ((r - g) / d + 4.0f) * 60.0f;
+                }
+                paramHue_ = newH;
+                paramSaturation_ = newS;
+                paramLightness_ = newL;
+            }
+        }
 
         if (!emitterIds_.empty() && g_particleSystem) {
             for (int id : emitterIds_) {
@@ -1095,8 +1319,6 @@ void ParticleDemo::renderUI() {
                 em.colorHue = paramHue_;
                 em.colorSaturation = paramSaturation_;
                 em.colorLightness = paramLightness_;
-                // textureIndex已在上方贴图选择UI中设置
-                // 更新发射形状
                 if (paramMeshIdx_ == 0) em.shape = EmitterShape::Box;
                 else if (paramMeshIdx_ == 1) em.shape = EmitterShape::Sphere;
                 else if (paramMeshIdx_ == 2) em.shape = EmitterShape::Disk;
@@ -1137,7 +1359,7 @@ void ParticleDemo::renderUI() {
             auto it = g_overlay.imageParticles.find(curPath);
             bool hasExistingSettings = (it != g_overlay.imageParticles.end() && !it->second.empty());
             // 保存条件: 有活跃粒子/有预设/已有保存记录
-            bool shouldSave = active_ || currentPreset_ != PresetEffect::None || hasExistingSettings;
+            bool shouldSave = active_ || currentPreset_ >= 0 || hasExistingSettings;
             if (shouldSave) {
                 // 确保有vector且currentSlot_有效
                 auto& vec = g_overlay.imageParticles[curPath];
@@ -1173,13 +1395,50 @@ bool initParticleDemo(int screenW, int screenH) {
         delete g_particleDemo; g_particleDemo = nullptr;
         return false;
     }
+    // Load custom presets from config
+    if (!g_config.particleCustomPresets.empty()) {
+        try {
+            auto root = nlohmann::json::parse(g_config.particleCustomPresets);
+            if (root.is_array()) {
+                std::vector<CustomPreset> presets;
+                for (const auto& p : root) {
+                    CustomPreset cp;
+                    cp.name = p.value("name", u8"未命名");
+                    cp.settings.active = p.value("active", false);
+                    cp.settings.preset = (int)PresetEffect::CustomPresetBase + (int)presets.size();
+                    cp.settings.particleCount = p.value("count", 80);
+                    cp.settings.windStrength = p.value("windStrength", 0.5f);
+                    cp.settings.windDirection = p.value("windDirection", 3.0f);
+                    cp.settings.turbulence = p.value("turbulence", 1.0f);
+                    cp.settings.scope = p.value("scope", 1);
+                    cp.settings.selectedType = p.value("selectedType", 0);
+                    cp.settings.paramTexIdx = p.value("paramTexIdx", 0);
+                    cp.settings.paramMeshIdx = p.value("paramMeshIdx", 0);
+                    cp.settings.paramGravity = p.value("paramGravity", 9.8f);
+                    cp.settings.paramDrag = p.value("paramDrag", 0.5f);
+                    cp.settings.paramWindFactor = p.value("paramWindFactor", 2.0f);
+                    cp.settings.paramSize = p.value("paramSize", 20.0f);
+                    cp.settings.paramLife = p.value("paramLife", 10.0f);
+                    cp.settings.paramEmitRate = p.value("paramEmitRate", 50.0f);
+                    cp.settings.paramSpeed = p.value("paramSpeed", 1.0f);
+                    cp.settings.paramHue = p.value("paramHue", 90.0f);
+                    cp.settings.paramLightness = p.value("paramLightness", 0.5f);
+                    cp.settings.paramSaturation = p.value("paramSaturation", 1.0f);
+                    cp.settings.paramBounce = p.value("paramBounce", 0.3f);
+                    cp.settings.pixelCollision = p.value("pixelCollision", false);
+                    presets.push_back(cp);
+                }
+                g_particleDemo->setCustomPresets(presets);
+            }
+        } catch (...) {}
+    }
     return true;
 }
 
 ParticleSettings ParticleDemo::getSettings() const {
     ParticleSettings s;
     s.active = active_;
-    s.preset = (int)currentPreset_;
+    s.preset = currentPreset_;
     s.particleCount = particleCount_;
     s.windStrength = windStrength_;
     s.windDirection = windDirection_;
@@ -1187,7 +1446,6 @@ ParticleSettings ParticleDemo::getSettings() const {
     s.scope = (int)scope_;
     // 单粒子类型详细参数
     s.selectedType = selectedType_;
-    s.useCustomParams = useCustomParams_;
     s.paramTexIdx = paramTexIdx_;
     s.paramMeshIdx = paramMeshIdx_;
     s.paramGravity = paramGravity_;
@@ -1212,7 +1470,6 @@ void ParticleDemo::setMembersFromSettings(const ParticleSettings& s) {
     turbulence_ = s.turbulence;
     scope_ = (Scope)s.scope;
     selectedType_ = s.selectedType;
-    useCustomParams_ = s.useCustomParams;
     paramTexIdx_ = s.paramTexIdx;
     paramMeshIdx_ = s.paramMeshIdx;
     paramGravity_ = s.paramGravity;
@@ -1254,21 +1511,25 @@ void ParticleDemo::createCustomEmitter(const ParticleSettings& s, std::vector<in
     EmitterConfig e;
     e.type = (ParticleType)s.selectedType;
     e.shape = EmitterShape::Box;
-    e.posX = scopeOffX_; e.posY = scopeOffY_ + screenH_*0.4f; e.posZ = 0;
-    e.sizeX = screenW_*0.5f; e.sizeY = 80; e.sizeZ = 200;
-    e.emitRate = s.paramEmitRate;
-    e.maxParticles = std::max(s.particleCount, 1); // 设置maxParticles确保多slot正常发射
+    // 发射器位置: 基于scope区域, 居中偏上
+    e.posX = scopeOffX_;
+    e.posY = scopeOffY_ + scopeH_ * 0.3f;
+    e.posZ = 0;
+    e.sizeX = scopeW_ * 0.8f;
+    e.sizeY = scopeH_ * 0.2f;
+    e.sizeZ = 200;
+    e.emitRate = std::max(s.paramEmitRate, 1.0f);
+    e.maxParticles = std::max(s.particleCount, 1);
     e.dirY = (s.selectedType >= 10 && s.selectedType <= 12) ? 1.0f : -1.0f;
     e.colorHue = s.paramHue;
     e.colorLightness = s.paramLightness;
     e.colorSaturation = s.paramSaturation;
     e.textureIndex = (s.paramTexIdx == 0) ? -1 : s.paramTexIdx - 1;
-    if (s.useCustomParams) {
-        e.gravityOverride = s.paramGravity;
-        e.windFactorOverride = s.paramWindFactor;
-        e.sizeOverride = s.paramSize;
-        e.lifeOverride = s.paramLife;
-    }
+    // 自定义参数永远应用 (不再有useCustomParams开关)
+    e.gravityOverride = s.paramGravity;
+    e.windFactorOverride = s.paramWindFactor;
+    e.sizeOverride = s.paramSize;
+    e.lifeOverride = s.paramLife;
     if (s.paramMeshIdx == 0) e.shape = EmitterShape::Box;
     else if (s.paramMeshIdx == 1) e.shape = EmitterShape::Sphere;
     else if (s.paramMeshIdx == 2) e.shape = EmitterShape::Disk;
@@ -1278,18 +1539,26 @@ void ParticleDemo::createCustomEmitter(const ParticleSettings& s, std::vector<in
 
 void ParticleDemo::applySettings(const ParticleSettings& s) {
     setMembersFromSettings(s);
-    if (s.preset >= 0) {
-        currentPreset_ = (PresetEffect)s.preset;
+    if (s.preset >= (int)PresetEffect::CustomPresetBase) {
+        // 自定义预设: 使用实际保存的设置(非模板), 用户可能已修改过参数
+        currentPreset_ = s.preset;
+        clearEmitters();
+        setupEnvironment();
+        createCustomEmitter(s, emitterIds_);
+        active_ = s.active;
+        pendingKillAll_ = true;
+        syncCurrentSlotEmitters();
+    } else if (s.preset >= 0) {
+        currentPreset_ = s.preset;
         clearEmitters();
         setupEnvironment();
         createEmittersForPreset(emitterIds_);
-        applyCustomParamsToEmitters(emitterIds_);
         active_ = s.active;
         pendingKillAll_ = true;
         syncCurrentSlotEmitters();
     } else if (s.active) {
         // 无预设但active=true: 单粒子类型模式
-        currentPreset_ = PresetEffect::None;
+        currentPreset_ = -1;
         clearEmitters();
         pendingKillAll_ = true;
         setupEnvironment();
@@ -1305,9 +1574,13 @@ void ParticleDemo::applySettings(const ParticleSettings& s) {
 void ParticleDemo::applySettingsList(const std::vector<ParticleSettings>& list) {
     if (list.empty()) {
         clearAllSlotEmitters();
+        lastAppliedSettings_.clear();
         setActive(false);
         return;
     }
+
+    // 保存设置列表, 用于screenSize变化时重新应用
+    lastAppliedSettings_ = list;
 
     // 清除所有旧slot的emitter
     clearAllSlotEmitters();
@@ -1316,6 +1589,19 @@ void ParticleDemo::applySettingsList(const std::vector<ParticleSettings>& list) 
     // 设置环境 (使用第一个slot的参数, 环境参数对所有slot共享)
     setMembersFromSettings(list[0]);
     setupEnvironment();
+
+    // 诊断日志: 打印每个slot的预设和关键参数 (前5次调用)
+    static int s_applyListCount = 0;
+    s_applyListCount++;
+    if (s_applyListCount <= 5) {
+        for (size_t si = 0; si < list.size() && si < 3; si++) {
+            dbgPrint("[applySettingsList] slot %zu: preset=%d active=%d type=%d "
+                     "size=%.1f emitRate=%.1f hue=%.1f grav=%.1f count=%d\n",
+                     si, list[si].preset, list[si].active, list[si].selectedType,
+                     list[si].paramSize, list[si].paramEmitRate, list[si].paramHue,
+                     list[si].paramGravity, list[si].particleCount);
+        }
+    }
 
     // 为每个active slot创建emitter
     slotEmitterGroups_.resize(list.size());
@@ -1326,12 +1612,15 @@ void ParticleDemo::applySettingsList(const std::vector<ParticleSettings>& list) 
         // 临时设置成员变量以复用createEmittersForPreset/createCustomEmitter
         setMembersFromSettings(list[si]);
 
-        if (list[si].preset >= 0) {
-            currentPreset_ = (PresetEffect)list[si].preset;
+        if (list[si].preset >= (int)PresetEffect::CustomPresetBase) {
+            // 自定义预设: 使用实际保存的设置(非模板), 用户可能已修改过参数
+            currentPreset_ = list[si].preset;
+            createCustomEmitter(list[si], slotEmitterGroups_[si]);
+        } else if (list[si].preset >= 0) {
+            currentPreset_ = list[si].preset;
             createEmittersForPreset(slotEmitterGroups_[si]);
-            applyCustomParamsToEmitters(slotEmitterGroups_[si]);
         } else {
-            currentPreset_ = PresetEffect::None;
+            currentPreset_ = -1;
             createCustomEmitter(list[si], slotEmitterGroups_[si]);
         }
     }
@@ -1340,7 +1629,7 @@ void ParticleDemo::applySettingsList(const std::vector<ParticleSettings>& list) 
     currentSlot_ = 0;
     setMembersFromSettings(list[0]);
     if (!list.empty()) {
-        currentPreset_ = (list[0].preset >= 0) ? (PresetEffect)list[0].preset : PresetEffect::None;
+        currentPreset_ = (list[0].preset >= 0) ? list[0].preset : -1;
     }
     active_ = list[0].active;
     if (currentSlot_ < (int)slotEmitterGroups_.size())
@@ -1446,8 +1735,14 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
 
     // screenSize变化时(如init时3840→renderToPixels时1920), 发射器位置需重新计算
     // 否则发射器在世界坐标y=1080(3840坐标系) → FBO只有1080高 → 渲染到屏幕外
-    if (screenSizeChanged && currentPreset_ != PresetEffect::None) {
-        applyPreset();
+    if (screenSizeChanged) {
+        if (!lastAppliedSettings_.empty()) {
+            // 多slot场景: 使用完整的设置列表重建所有slot的emitter
+            applySettingsList(lastAppliedSettings_);
+        } else if (currentPreset_ >= 0) {
+            // 单slot场景: 没有经过applySettingsList, 用applyPreset
+            applyPreset();
+        }
     }
 
     // 延迟上传碰撞背景数据 (在GL上下文中执行)

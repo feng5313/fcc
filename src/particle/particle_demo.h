@@ -18,13 +18,15 @@
 #include "particle_textures.h"
 #include <cstdint>
 #include <vector>
+#include <string>
+#include <map>
 
 namespace particles {
 
 // 可持久化的粒子设置 (绑定到具体媒体文件, 全自动持久化到.fcc.json)
 struct ParticleSettings {
     bool active = false;
-    int preset = -1;           // PresetEffect as int (-1=None)
+    int preset = -1;           // PresetEffect as int (-1=None, 0-8=builtin, 100+=custom index)
     int particleCount = 80;
     float windStrength = 0.5f;
     float windDirection = 3.0f;
@@ -33,7 +35,6 @@ struct ParticleSettings {
 
     // 单粒子类型详细参数 (用户在面板中调节的完整参数集)
     int selectedType = 0;          // 当前选中的粒子类型 (0-13)
-    bool useCustomParams = false;   // 是否使用自定义参数(而非类型默认)
     int paramTexIdx = 0;       // 贴图变体索引 (0=随机, 1..N=指定)
     int paramMeshIdx = 0;      // 模型/形状索引
     float paramGravity = 9.8f;
@@ -62,7 +63,33 @@ enum class PresetEffect : int {
     Fireflies = 6,       // 萤火虫
     SteamEffect = 7,     // 蒸汽
     DandelionField = 8,  // 蒲公英
-    Custom = 9,          // 自定义
+    Custom = 9,          // 自定义 (单粒子类型模式)
+    CustomPresetBase = 100, // 自定义预设起始值: preset=100+index
+};
+
+// 内置预设数量
+static constexpr int NUM_BUILTIN_PRESETS = 9;
+
+// 内置预设名 (用于显示和默认命名)
+inline const char* builtinPresetName(int idx) {
+    switch (idx) {
+        case 0: return u8"秋日落叶";
+        case 1: return u8"樱花飞舞";
+        case 2: return u8"雪景";
+        case 3: return u8"暴雨";
+        case 4: return u8"篝火";
+        case 5: return u8"烟花";
+        case 6: return u8"萤火虫";
+        case 7: return u8"蒸汽";
+        case 8: return u8"蒲公英";
+        default: return u8"未知";
+    }
+}
+
+// 自定义预设: 用户保存的粒子配置 (可包含预设改名)
+struct CustomPreset {
+    std::string name;           // 用户定义名称
+    ParticleSettings settings;  // 完整参数
 };
 
 class ParticleDemo {
@@ -88,9 +115,26 @@ public:
     // 延迟应用设置 (particleDemo初始化完成前, 由setCurrentImage调用)
     void setPendingSettings(const ParticleSettings& s) { hasPendingSettings_ = true; pendingSettings_ = s; }
 
-    // 切换预设
-    void setPreset(PresetEffect preset);
-    PresetEffect getCurrentPreset() const { return currentPreset_; }
+    // 切换预设 (presetId: PresetEffect值, 或100+index=自定义预设)
+    void setPreset(int presetId);
+    int getCurrentPreset() const { return currentPreset_; }
+
+    // === 自定义预设管理 ===
+    // 保存当前参数为自定义预设, 返回分配的presetId (100+index)
+    int saveCustomPreset(const char* name);
+    // 重命名预设 (presetId: 内置0-8, 自定义100+index)
+    void renamePreset(int presetId, const std::string& newName);
+    // 删除预设 (presetId: 内置0-8重置为默认名, 自定义100+index从列表移除)
+    void deletePreset(int presetId);
+    // 获取预设显示名 (含自定义名)
+    std::string getPresetDisplayName(int presetId) const;
+    // 自定义预设列表
+    const std::vector<CustomPreset>& getCustomPresets() const { return customPresets_; }
+    // 设置自定义预设列表 (从config加载)
+    void setCustomPresets(const std::vector<CustomPreset>& presets) { customPresets_ = presets; }
+    // 内置预设自定义显示名
+    void setPresetDisplayName(int builtinIdx, const std::string& name);
+    std::string getBuiltinDisplayName(int builtinIdx) const;
 
     // 激活/停用
     void setActive(bool active) { active_ = active; }
@@ -143,6 +187,12 @@ public:
 
     // 测试接口: 清除所有发射器 (用于auto-test)
     void clearAllEmitters() { clearAllSlotEmitters(); }
+    // 测试接口: 获取指定slot的emitter ID列表
+    const std::vector<int>& getEmitterIdsForSlot(int slot) const {
+        static const std::vector<int> empty;
+        if (slot < 0 || slot >= (int)slotEmitterGroups_.size()) return empty;
+        return slotEmitterGroups_[slot];
+    }
 
 private:
 
@@ -150,7 +200,7 @@ private:
 
 private:
     bool active_ = false;
-    PresetEffect currentPreset_ = PresetEffect::None;
+    int currentPreset_ = -1;   // -1=None, 0-8=builtin, 100+=custom preset index
     int screenW_ = 1920, screenH_ = 1080;
 
     // UI参数
@@ -174,7 +224,6 @@ private:
     float paramHue_ = 90.0f;
     float paramLightness_ = 0.5f;
     float paramBounce_ = 0.3f;
-    bool useCustomParams_ = false;   // 是否使用自定义参数(而非类型默认)
 
     // 自定义参数: 贴图/模型选择
     int paramTexIdx_ = 0;       // 贴图索引 (0-based, 每类型有不同变体数)
@@ -220,8 +269,20 @@ private:
     // 多slot emitter组: 每个slot的emitter ID列表, 用于同时渲染多个粒子配置
     std::vector<std::vector<int>> slotEmitterGroups_;
 
+    // 最后一次applySettingsList应用的设置列表 (用于screenSize变化时重新应用)
+    std::vector<ParticleSettings> lastAppliedSettings_;
+
     // scope计算结果 (setupEnvironment计算, createEmittersForPreset使用)
     float scopeOffX_ = 0, scopeOffY_ = 0, scopeW_ = 1920, scopeH_ = 1080;
+
+    // 自定义预设列表 (用户保存的, 持久化到config)
+    std::vector<CustomPreset> customPresets_;
+    // 内置预设的自定义显示名 (idx→name, 空=用默认名)
+    std::map<int, std::string> builtinDisplayNames_;
+    // 编辑中的预设名buffer (双击改名用)
+    char editNameBuf_[128] = {};
+    int editingPresetId_ = -1;
+    bool editNeedsFocus_ = false;  // 仅在进入编辑模式首帧设焦点
 
     void clearEmitters();
     void clearAllSlotEmitters();           // 清除所有slot的emitter (含当前emitterIds_)
@@ -229,7 +290,7 @@ private:
     void rebuildCurrentSlotEmitter();      // 仅重建当前slot的emitter(不影响其他slot)
     void applyPreset();
     void setupEnvironment();               // 设置环境(风/边界等), 从applyPreset提取
-    void createEmittersForPreset(std::vector<int>& outIds); // 核心emitter创建(不清除, 输出到outIds)
+    void createEmittersForPreset(std::vector<int>& outIds); // 核心emitter创建(内置预设,不清除, 输出到outIds)
     void createCustomEmitter(const ParticleSettings& s, std::vector<int>& outIds); // 自定义单粒子emitter
     void setMembersFromSettings(const ParticleSettings& s); // 仅设置成员变量(不创建emitter)
     void applyCustomParamsToEmitters(const std::vector<int>& ids); // 将自定义参数应用到指定emitter列表

@@ -92,13 +92,19 @@ void main(){
     vec3 noiseOffset = vec3(seedA*500.0, seedB*500.0, seedC*500.0);
 
     // 质量倒数: 轻粒子风感度高
+    // 调整: Leaf/Petal/Paper/Snow/Rain/Hail 质量×3 (massInv/3)
+    //        Firefly(5)/Dandelion(2) 质量为0 (massInv=0, 特殊处理: 无重力影响, 最大风感度)
     float typeMassInv[14] = float[14](
-        1.5, 2.0, 3.0, 1.0, 0.8, 2.0, 1.5, 0.3, 0.2, 1.0, 2.5, 2.5, 2.5, 1.0
+        0.5, 0.667, 0.0, 0.333, 0.8, 0.0, 0.5, 0.1, 0.067, 1.0, 2.5, 2.5, 2.5, 1.0
     );
-    float massInv = typeMassInv[min(type, 13u)] * (0.7 + seedB * 0.6);
+    float rawMassInv = typeMassInv[min(type, 13u)] * (0.7 + seedB * 0.6);
+    // 质量为0的粒子(Firefly/Dandelion): 无重力, 最大风感度(自由漂浮)
+    float massInv = (rawMassInv < 0.01) ? 5.0 : rawMassInv;
 
     // 微调
     gravity *= (0.8 + seedA * 0.4);
+    // 质量为0的粒子(Firefly/Dandelion): 不受重力影响, 完全漂浮
+    if (type==5u || type==2u) gravity = 0.0;
     turbFactor *= (0.6 + seedC * 0.8);
 
     float speed=length(vel);
@@ -284,7 +290,10 @@ void main(){
     // === 地面碰撞 ===
     if(pos.y < uGround.x) {
         pos.y = uGround.x;
-        if(isLight) {
+        if(type==7u) {
+            // 雨: 碰地立即消失 (溅起水花由CPU端splash发射器处理)
+            life = 0.0;
+        } else if(isLight) {
             // 轻粒子(叶/花瓣/蒲公英/雪): 柔和着陆, 不弹跳
             vel = vec3(vel.x*0.05, 0.0, vel.z*0.05);
             pitchVel *= 0.1; rollVel *= 0.1;
@@ -372,25 +381,7 @@ void main(){
         }
     }
 
-    // === 窗口边界碰撞 ===
-    {
-        vec2 halfScreen = vec2(uCollision.w, uCollision2.x) * 0.5;
-        if(pos.x < -halfScreen.x && vel.x < 0.0) {
-            vel.x = -vel.x * (0.3 + uCollision.y * 0.3);
-            vel.z += abs(vel.x) * 0.1; vel.z = clamp(vel.z, -150.0, 150.0);
-            pos.x = -halfScreen.x;
-        }
-        if(pos.x > halfScreen.x && vel.x > 0.0) {
-            vel.x = -vel.x * (0.3 + uCollision.y * 0.3);
-            vel.z += abs(vel.x) * 0.1; vel.z = clamp(vel.z, -150.0, 150.0);
-            pos.x = halfScreen.x;
-        }
-        if(pos.y > halfScreen.y && vel.y > 0.0) {
-            vel.y = -vel.y * (0.3 + uCollision.y * 0.3);
-            vel.z += abs(vel.y) * 0.1; vel.z = clamp(vel.z, -150.0, 150.0);
-            pos.y = halfScreen.y;
-        }
-    }
+    // (窗口边界碰撞已移除 — 粒子飞出后由bounds回收)
 
     // === 回收死亡/越界粒子 ===
     bool oob=pos.x<uBoundsMin.x||pos.x>uBoundsMax.x||pos.y<uBoundsMin.y||pos.y>uBoundsMax.y||pos.z<uBoundsMin.z||pos.z>uBoundsMax.z;

@@ -1194,7 +1194,7 @@ int main(int argc, char **argv) {
                            partIt->second.size(), partIt->second[0].preset, partIt->second[0].active);
                 } else if (openParticle) {
                   particles::g_particleDemo->toggleUI();
-                  particles::g_particleDemo->setPreset(particles::PresetEffect::AutumnLeaves);
+                  particles::g_particleDemo->setPreset((int)particles::PresetEffect::AutumnLeaves);
                   particles::g_particleDemo->setActive(true);
                 }
               }
