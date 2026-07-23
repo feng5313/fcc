@@ -105,6 +105,35 @@ void ParticleDemo::syncCurrentSlotEmitters() {
         slotEmitterGroups_[currentSlot_] = emitterIds_;
 }
 
+void ParticleDemo::rebuildCurrentSlotEmitter() {
+    // 仅重建当前slot的emitter, 不影响其他slot的emitter
+    if (!g_particleSystem) return;
+
+    // 1. 移除当前slot的旧emitter
+    for (int id : emitterIds_)
+        g_particleSystem->removeEmitter(id);
+    emitterIds_.clear();
+
+    // 2. 确保slotEmitterGroups_足够大
+    if (currentSlot_ >= (int)slotEmitterGroups_.size())
+        slotEmitterGroups_.resize(currentSlot_ + 1);
+
+    // 3. 创建新emitter (使用当前面板成员变量)
+    setupEnvironment();
+    if (currentPreset_ != PresetEffect::None) {
+        createEmittersForPreset(emitterIds_);
+        applyCustomParamsToEmitters(emitterIds_);
+    } else {
+        // 单粒子类型模式
+        ParticleSettings cs = getSettings();
+        cs.preset = -1;
+        createCustomEmitter(cs, emitterIds_);
+    }
+
+    // 4. 同步到slotEmitterGroups_
+    syncCurrentSlotEmitters();
+}
+
 // 按需生成贴图 (根据 currentPreset_)
 static void ensurePresetTextures(PresetEffect preset) {
     if (!g_particleTextures) return;
@@ -289,7 +318,7 @@ void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
         rain.emitRate = particleCount_ * 3.0f; // 雨效果需要高密度
         rain.maxParticles = particleCount_ * 5;
         rain.dirY = -1.0f; rain.windFactorOverride = 0.1f;
-        rain.sizeOverride = 6.0f;
+        rain.sizeOverride = 12.0f; // 增大雨滴size确保可见
         outIds.push_back(g_particleSystem->addEmitter(rain));
 
         // 水花: 地面位置发射短命小粒子(模拟雨滴落地飞溅)
@@ -297,8 +326,8 @@ void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
         splash.type = ParticleType::Spark; splash.shape = EmitterShape::Box;
         splash.posX = offX; splash.posY = offY - sh * 0.45f; splash.posZ = 0;
         splash.sizeX = sw + 400; splash.sizeY = 10; splash.sizeZ = 50;
-        splash.emitRate = particleCount_ * 2.0f;
-        splash.maxParticles = particleCount_ * 3;
+        splash.emitRate = particleCount_ * 0.8f; // 大幅减少水花, 不喧宾夺主
+        splash.maxParticles = particleCount_;
         splash.dirX = 0; splash.dirY = 0.3f; splash.dirZ = 0; // 微向上
         splash.coneAngle = 60; splash.shape = EmitterShape::Cone;
         splash.colorHue = 200; splash.colorSaturation = 0.3f; splash.colorLightness = 0.8f;
@@ -407,15 +436,25 @@ void ParticleDemo::createEmittersForPreset(std::vector<int>& outIds) {
             {6, "中心辐射密绒毛"},     {7, "扇形稀疏无种子"},
         };
         int nVariants = sizeof(variants) / sizeof(variants[0]);
-        // 限制发射器数: particleCount_=1时不应创建8个发射器各自发3/s
         int nEmitters = std::min(nVariants, std::max(particleCount_, 1));
+
+        // 蒲公英从风向源头侧边飘出, 不在区域中心凭空出现
+        // 风向: (3-clock)*30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
+        float windAngleDeg = (windDirection_ < 0.5f) ? 0.0f : (3.0f - windDirection_) * 30.0f;
+        float windRad = windAngleDeg * 3.14159265f / 180.0f;
+        float wdx = cosf(windRad), wdy = sinf(windRad);
+        // 发射器放在上风边缘(风来源侧), 沿边缘分布
+        float edgeX = offX - wdx * sw * 0.45f;
+        float edgeY = offY - wdy * sh * 0.45f;
+
         for (int vi = 0; vi < nEmitters; vi++) {
             auto& v = variants[vi];
             EmitterConfig e; e.type = ParticleType::Dandelion;
             e.shape = EmitterShape::Box;
-            e.posX = offX; e.posY = offY; e.posZ = 0;
-            e.sizeX = sw; e.sizeY = sh; e.sizeZ = 200;
-            e.emitRate = std::max(particleCount_ / 3.0f / nEmitters, 3.0f); // 高发射率快速填满, 初始寿命随机化避免集中涌现
+            e.posX = edgeX; e.posY = edgeY; e.posZ = 0;
+            // 发射区域: 垂直于风向的窄带, 让粒子从边缘飘入
+            e.sizeX = sw * 0.15f; e.sizeY = sh * 0.8f; e.sizeZ = 200;
+            e.emitRate = std::max(particleCount_ / 3.0f / nEmitters, 3.0f);
             e.maxParticles = std::max(particleCount_ / nEmitters, 1);
             e.colorHue = 60.0f; e.colorSaturation = 0.3f; e.colorLightness = 0.9f;
             e.textureIndex = v.texIdx; // 固定形态
@@ -789,51 +828,62 @@ void ParticleDemo::renderUI() {
     }
 
     // === 多配置Slot选择 ===
+    // 粒子面板是编辑工具: 切换/新增/删除只改变面板编辑目标, 不影响其他slot的显示
     {
         extern OverlayState g_overlay;
         auto& vec = g_overlay.imageParticles[g_overlay.currentImage];
         int slotCount = (int)vec.size();
         if (slotCount == 0) {
-            // 确保至少有1个slot
             vec.push_back(getSettings());
             slotCount = 1;
         }
         if (currentSlot_ >= slotCount) currentSlot_ = slotCount - 1;
         if (currentSlot_ < 0) currentSlot_ = 0;
 
-        // 下拉选择框
+        // 下拉选择框 — 命名基于预设或粒子类型
         const char* presetNames[] = {
             u8"无",u8"秋日落叶",u8"樱花飞舞",u8"雪景",u8"暴雨",u8"篝火",
             u8"烟花",u8"萤火虫",u8"蒸汽",u8"蒲公英",u8"自定义"
         };
+        const char* singleTypeNames[] = {
+            u8"落叶",u8"花瓣",u8"蒲公英",u8"纸片",u8"火星",u8"萤火虫",
+            u8"雪花",u8"雨",u8"冰雹",u8"闪电",u8"火焰",u8"蒸汽",u8"烟雾",u8"烟花"
+        };
+        // 生成slot名称: 预设用预设名, 单粒子类型用类型名
+        auto getSlotName = [&](int idx) -> const char* {
+            if (idx < 0 || idx >= slotCount) return u8"未知";
+            int p = vec[idx].preset;
+            if (p >= 0 && p <= 8) return presetNames[p + 1];
+            // 单粒子类型: preset<0 (=-1), 基于selectedType命名
+            int st = vec[idx].selectedType;
+            if (st >= 0 && st <= 13) return singleTypeNames[st];
+            return u8"自定义";
+        };
+
         char slotLabel[128];
-        int preset = vec[currentSlot_].preset;
-        const char* pname = (preset >= 0 && preset <= 9) ? presetNames[preset + 1] : u8"自定义";
-        snprintf(slotLabel, sizeof(slotLabel), u8"配置 %d: %s###slotcombo", currentSlot_ + 1, pname);
+        snprintf(slotLabel, sizeof(slotLabel), u8"配置 %d: %s###slotcombo",
+                 currentSlot_ + 1, getSlotName(currentSlot_));
 
         ImGui::PushItemWidth(contentW * 0.5f);
         if (ImGui::BeginCombo(u8"##slotcombo", slotLabel)) {
             for (int i = 0; i < slotCount; i++) {
-                int p = vec[i].preset;
-                const char* pn = (p >= 0 && p <= 9) ? presetNames[p + 1] : u8"自定义";
                 char label[128];
-                snprintf(label, sizeof(label), u8"配置 %d: %s", i + 1, pn);
+                snprintf(label, sizeof(label), u8"配置 %d: %s", i + 1, getSlotName(i));
                 bool selected = (currentSlot_ == i);
                 if (ImGui::Selectable(label, selected)) {
-                    // 切换前保存当前参数到旧slot
+                    // 切换: 只改变面板编辑目标, 不影响任何emitter
+                    // 先保存当前面板参数到旧slot的settings
                     vec[currentSlot_] = getSettings();
-                    // 同步旧slot的emitter组
                     syncCurrentSlotEmitters();
+                    // 切换到新slot
                     currentSlot_ = i;
-                    // 加载新slot的参数到面板
                     setMembersFromSettings(vec[i]);
-                    if (vec[i].preset >= 0) {
+                    if (vec[i].preset >= 0)
                         currentPreset_ = (PresetEffect)vec[i].preset;
-                    } else {
+                    else
                         currentPreset_ = PresetEffect::None;
-                    }
                     active_ = vec[i].active;
-                    // 指向新slot的emitter组
+                    // 指向新slot的emitter组 (不重建, emitter仍在运行)
                     if (i < (int)slotEmitterGroups_.size())
                         emitterIds_ = slotEmitterGroups_[i];
                     else
@@ -846,15 +896,26 @@ void ParticleDemo::renderUI() {
 
         ImGui::SameLine();
         if (ImGui::Button(u8"新增##addslot")) {
-            vec.push_back(getSettings());
+            // 新增: 保留所有现有粒子显示, 新增一个slot并为其创建emitter
+            // 先保存当前slot的参数
+            vec[currentSlot_] = getSettings();
+            syncCurrentSlotEmitters();
+            // 新增一个slot, 继承当前参数但独立
+            ParticleSettings newSlot = getSettings();
+            vec.push_back(newSlot);
             currentSlot_ = (int)vec.size() - 1;
+            // 扩展slotEmitterGroups_
             slotEmitterGroups_.resize(vec.size());
+            // 为新slot创建emitter (不影响其他slot)
+            emitterIds_.clear();
+            rebuildCurrentSlotEmitter();
             g_overlay.save(g_overlay.currentImage);
         }
         ImGui::SameLine();
         if (slotCount > 1) {
             if (ImGui::Button(u8"删除##delslot")) {
-                // 清除被删slot的emitter
+                // 删除: 只删除当前slot的emitter, 其他slot不受影响
+                // 移除当前slot的emitter
                 if (currentSlot_ < (int)slotEmitterGroups_.size()) {
                     for (int id : slotEmitterGroups_[currentSlot_])
                         g_particleSystem->removeEmitter(id);
@@ -862,11 +923,18 @@ void ParticleDemo::renderUI() {
                 }
                 vec.erase(vec.begin() + currentSlot_);
                 if (currentSlot_ >= (int)vec.size()) currentSlot_ = (int)vec.size() - 1;
+                if (currentSlot_ < 0) currentSlot_ = 0;
                 // 加载新当前slot参数到面板
                 setMembersFromSettings(vec[currentSlot_]);
                 active_ = vec[currentSlot_].active;
+                if (vec[currentSlot_].preset >= 0)
+                    currentPreset_ = (PresetEffect)vec[currentSlot_].preset;
+                else
+                    currentPreset_ = PresetEffect::None;
                 if (currentSlot_ < (int)slotEmitterGroups_.size())
                     emitterIds_ = slotEmitterGroups_[currentSlot_];
+                else
+                    emitterIds_.clear();
                 g_overlay.save(g_overlay.currentImage);
             }
         }
@@ -929,16 +997,10 @@ void ParticleDemo::renderUI() {
                     default: break;
                 }
             }
-            clearEmitters();
-            pendingKillAll_ = true;
-            setupEnvironment();
+            // 重建当前slot的emitter (只影响当前slot, 其他slot的粒子继续运行)
             currentPreset_ = PresetEffect::None;
-            ParticleSettings cs = getSettings();
-            cs.preset = -1;
-            cs.active = true;
-            createCustomEmitter(cs, emitterIds_);
             active_ = true;
-            syncCurrentSlotEmitters();
+            rebuildCurrentSlotEmitter();
         }
         if (sel) ImGui::PopStyleColor();
     }
@@ -954,8 +1016,9 @@ void ParticleDemo::renderUI() {
         windDirection_ = (float)windClock;
     }
     ImGui::SliderFloat(u8"湍流##turb", &turbulence_, 0.0f, 2.0f, "%.2f");
-    if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 0, 500)) {
+    if (ImGui::SliderInt(u8"最大粒子数##count", &particleCount_, 1, 300)) {
         if (currentPreset_ != PresetEffect::None) applyPreset();
+        else rebuildCurrentSlotEmitter();
     }
 
     ImGui::Separator();
@@ -1194,6 +1257,7 @@ void ParticleDemo::createCustomEmitter(const ParticleSettings& s, std::vector<in
     e.posX = scopeOffX_; e.posY = scopeOffY_ + screenH_*0.4f; e.posZ = 0;
     e.sizeX = screenW_*0.5f; e.sizeY = 80; e.sizeZ = 200;
     e.emitRate = s.paramEmitRate;
+    e.maxParticles = std::max(s.particleCount, 1); // 设置maxParticles确保多slot正常发射
     e.dirY = (s.selectedType >= 10 && s.selectedType <= 12) ? 1.0f : -1.0f;
     e.colorHue = s.paramHue;
     e.colorLightness = s.paramLightness;
@@ -1398,11 +1462,14 @@ bool ParticleDemo::renderToPixels(unsigned char* pixelBuffer, int w, int h, floa
     setCollisionFBO(s_fbo, w, h);
     updateAndRender(dt);
 
-    // 渲染后优化: 如果此时确实没有活跃粒子且没有发射累积, 跳过PBO回读
-    // 注意: 这在 updateAndRender() 之后, emitAccumulator 已被正确更新
+    // 渲染后优化: 如果确实没有活跃粒子且没有emitter, 跳过PBO回读
+    // 注意: 不能仅凭activeParticles==0就跳过 — 新创建的emitter可能尚未发射出粒子
+    // (首帧emitAccumulator=0, activeParticles=0, 但下一帧就会开始发射)
+    // 检查emitterCount: 有emitter时必须继续回读(否则首次跳过后永远不回读=死锁)
     {
         const auto& stats = g_particleSystem->getStats();
-        if (stats.activeParticles <= 0 && stats.emitAccumulator <= 0) {
+        int emitterCount = g_particleSystem->getEmitterCount();
+        if (emitterCount <= 0) {
             pBindFBO(GL_FRAMEBUFFER, 0);
             return false; // 无粒子: 跳过8MB GPU→CPU传输
         }

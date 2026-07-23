@@ -25,7 +25,7 @@ namespace particles {
 struct ParticleSettings {
     bool active = false;
     int preset = -1;           // PresetEffect as int (-1=None)
-    int particleCount = 100;
+    int particleCount = 80;
     float windStrength = 0.5f;
     float windDirection = 3.0f;
     float turbulence = 1.0f;
@@ -157,7 +157,7 @@ private:
     float windStrength_ = 0.5f;
     float windDirection_ = 3.0f; // 时钟方向: 0=随机, 3=右(默认), 6=下, 9=左, 12=上
     float turbulence_ = 1.0f;
-    int particleCount_ = 100;
+    int particleCount_ = 80;
     bool showUI_ = false;
     bool pixelCollision_ = false;
     Scope scope_ = Scope::ImageArea; // 固定为图片区域
@@ -226,6 +226,7 @@ private:
     void clearEmitters();
     void clearAllSlotEmitters();           // 清除所有slot的emitter (含当前emitterIds_)
     void syncCurrentSlotEmitters();        // 将emitterIds_同步到slotEmitterGroups_[currentSlot_]
+    void rebuildCurrentSlotEmitter();      // 仅重建当前slot的emitter(不影响其他slot)
     void applyPreset();
     void setupEnvironment();               // 设置环境(风/边界等), 从applyPreset提取
     void createEmittersForPreset(std::vector<int>& outIds); // 核心emitter创建(不清除, 输出到outIds)
