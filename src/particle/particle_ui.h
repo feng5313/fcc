@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// particle_demo.h — 粒子系统演示场景
+// particle_ui.h — 粒子系统UI面板
 //
 // 提供一组预设效果:
 //   - 秋日落叶 (风+落叶旋转飘落)
@@ -99,10 +99,10 @@ struct CustomPreset {
     ParticleSettings settings;  // 完整参数
 };
 
-class ParticleDemo {
+class ParticleUI {
 public:
-    ParticleDemo() = default;
-    ~ParticleDemo();
+    ParticleUI() = default;
+    ~ParticleUI();
 
     // 初始化 (在GL上下文创建后)
     bool init(int screenW, int screenH);
@@ -119,7 +119,7 @@ public:
     void applySettings(const ParticleSettings& s);
     // 应用多个slot的设置列表 (切媒体时加载)
     void applySettingsList(const std::vector<ParticleSettings>& list);
-    // 延迟应用设置 (particleDemo初始化完成前, 由setCurrentImage调用)
+    // 延迟应用设置 (ParticleUI初始化完成前, 由setCurrentImage调用)
     void setPendingSettings(const ParticleSettings& s) { hasPendingSettings_ = true; pendingSettings_ = s; }
 
     // 切换预设 (presetId: PresetEffect值, 或100+index=自定义预设)
@@ -194,6 +194,8 @@ public:
 
     // 测试接口: 清除所有发射器 (用于auto-test)
     void clearAllEmitters() { clearAllSlotEmitters(); }
+    // 测试接口: 模拟UI面板自定义类型按钮点击 (与renderUI中按钮点击逻辑完全一致)
+    void simulateCustomButtonClick(int typeIdx);
     // 测试接口: 获取指定slot的emitter ID列表
     const std::vector<int>& getEmitterIdsForSlot(int slot) const {
         static const std::vector<int> empty;
@@ -259,7 +261,7 @@ private:
     bool hasPendingCollisionBg_ = false;
     bool pendingCollisionBgIsBGRA_ = false;
 
-    // 延迟应用设置 (particleDemo初始化完成前, 由setCurrentImage调用)
+    // 延迟应用设置 (ParticleUI初始化完成前, 由setCurrentImage调用)
     bool hasPendingSettings_ = false;
     ParticleSettings pendingSettings_{};
 
@@ -312,9 +314,9 @@ private:
 };
 
 // 全局演示实例
-extern ParticleDemo* g_particleDemo;
+extern ParticleUI* g_particleUI;
 
-bool initParticleDemo(int screenW, int screenH);
-void shutdownParticleDemo();
+bool initParticleUI(int screenW, int screenH);
+void shutdownParticleUI();
 
 } // namespace particles

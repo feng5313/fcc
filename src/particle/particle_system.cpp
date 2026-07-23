@@ -92,10 +92,10 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Spark:
             p.gravity = 5.0f;
-            p.drag = 0.3f;
+            p.drag = 0.5f;
             p.windFactor = 0.5f;
-            p.sizeBase = 4.0f;
-            p.sizeVariance = 2.0f;
+            p.sizeBase = 8.0f;
+            p.sizeVariance = 3.0f;
             p.lifeBase = 2.0f;
             p.lifeVariance = 1.0f;
             p.speedBase = 150.0f;
@@ -220,15 +220,15 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_SMOKE_BASE;
             break;
         case ParticleType::Firework:
-            p.gravity = 5.0f;
-            p.drag = 0.3f;
+            p.gravity = 3.0f;
+            p.drag = 2.0f;
             p.windFactor = 0.5f;
-            p.sizeBase = 5.0f;
-            p.sizeVariance = 3.0f;
-            p.lifeBase = 3.0f;
-            p.lifeVariance = 1.0f;
-            p.speedBase = 250.0f;
-            p.speedVariance = 100.0f;
+            p.sizeBase = 90.0f;   // 大颗粒烟花, 4K FBO上清晰可见
+            p.sizeVariance = 30.0f;
+            p.lifeBase = 4.0f;
+            p.lifeVariance = 1.5f;
+            p.speedBase = 120.0f;
+            p.speedVariance = 50.0f;
             p.glowIntensity = 1.5f;
             p.rotationSpeed = 0.0f;
             p.textureIndex = TEX_FW_BASE;

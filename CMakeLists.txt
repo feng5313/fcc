@@ -297,7 +297,7 @@ target_sources(fcc PRIVATE
     src/particle/particle_system.cpp
     src/particle/particle_system_opengl.cpp
     src/particle/particle_textures.cpp
-    src/particle/particle_demo.cpp
+    src/particle/particle_ui.cpp
     src/particle/particle_mesh.cpp
     src/particle/particle_collision.cpp
 )

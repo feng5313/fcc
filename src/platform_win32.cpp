@@ -11,7 +11,7 @@
 #include "config.h"
 #include "settings_ui.h"
 #include "font_registry.h"
-#include "particle/particle_demo.h"
+#include "particle/particle_ui.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -263,10 +263,10 @@ void updateWindowHitRegion() {
     }
 
     // 粒子面板
-    if (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen()) {
+    if (particles::g_particleUI && particles::g_particleUI->isPanelOpen()) {
         float pl, pt, pr, pb;
-        particles::g_particleDemo->getPanelRect(pl, pt, pr, pb);
-        if (particles::g_particleDemo->isPanelRectValid() && pr > pl && pb > pt) {
+        particles::g_particleUI->getPanelRect(pl, pt, pr, pb);
+        if (particles::g_particleUI->isPanelRectValid() && pr > pl && pb > pt) {
             HRGN pr2 = CreateRectRgn((int)pl, (int)pt, (int)pr, (int)pb);
             CombineRgn(rgn, rgn, pr2, RGN_OR); DeleteObject(pr2);
         }
@@ -305,9 +305,9 @@ void updateWindowHitRegion() {
     CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
 
     // 2. 确定 SetWindowRgn 的目标区域
-    bool particleFullScreen = particles::g_particleDemo &&
-        particles::g_particleDemo->isActive() &&
-        !particles::g_particleDemo->isImageAreaScope();
+    bool particleFullScreen = particles::g_particleUI &&
+        particles::g_particleUI->isActive() &&
+        !particles::g_particleUI->isImageAreaScope();
 
     HRGN targetRgn;
     if (particleFullScreen) {

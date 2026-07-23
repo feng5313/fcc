@@ -358,12 +358,12 @@ void OverlayState::setCurrentImage(const std::string &path) {
     }
 
     // 粒子设置: 自动加载该媒体绑定的粒子效果列表 (不自动打开面板)
-    if (particles::g_particleDemo) {
+    if (particles::g_particleUI) {
       auto partIt = imageParticles.find(normPath);
       if (partIt != imageParticles.end() && !partIt->second.empty()) {
-        particles::g_particleDemo->applySettingsList(partIt->second);
+        particles::g_particleUI->applySettingsList(partIt->second);
       } else {
-        particles::g_particleDemo->setActive(false);
+        particles::g_particleUI->setActive(false);
       }
     }
   }

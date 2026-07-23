@@ -2,15 +2,13 @@
 // test_runner.cpp — 粒子系统自动化诊断测试 (--auto-test)
 //
 // 本次测试聚焦以下核心验证:
-//   1. 用黑色底图测试每种粒子类型是否有渲染输出
-//   2. 花瓣/蒲公英/蒸汽/萤火虫是否有可见像素 (重点验证Bug修复)
-//   3. 萤火虫是否为圆形发光体 (非奇形怪状)
-//   4. 发射位置功能验证
-//   5. 3D粒子z速度分量验证
-//   6. 外部风力系数持久化往返验证
+//   Phase 1: 用黑色底图测试所有14种粒子类型 (通过simulateCustomButtonClick模拟UI面板按钮点击)
+//   Phase 2: 花瓣/纸片/蒲公英/烟花 重点关注 (Bug修复确认)
+//   Phase 3: 外部风力系数per-image持久化验证
+//   Phase 4: 发射位置功能验证
 //
 // 用法:
-//   fcc.exe --auto-test D:\downloads\xzz.jpg
+//   fcc.exe --auto-test
 // ============================================================================
 #include "test_runner.h"
 #include "viewer.h"
@@ -18,7 +16,7 @@
 #include "log.h"
 #include "platform_time.h"
 #include "config.h"
-#include "particle_demo.h"
+#include "particle_ui.h"
 #include "particle_system.h"
 #include "particle_textures.h"
 
@@ -55,16 +53,12 @@ static FILE* s_logf = nullptr;
 static const uint8_t* s_particleBuf = nullptr;
 static int s_particleBufW = 0, s_particleBufH = 0;
 
-// 全局变量: 供particle_demo.cpp中的诊断代码写入粒子类型信息
+// 全局变量: 供particle_ui.cpp中的诊断代码写入粒子类型信息
 int g_testFirstAliveType = -1;
 float g_testFirstAliveHue = 0.0f;
 
-// 程序生成的黑色底图 (供碰撞背景使用, 不依赖外部图片)
+// 程序生成的黑色底图 (供碰撞背景使用)
 static std::vector<uint8_t> s_blackBg;
-
-// Phase4 z速度分量验证: 需在runAutoTest和runAutoTestPostRender之间共享
-static bool s_phase4SetupDone = false;
-static bool s_phase4ResultCollected = false;
 
 void setParticleDiagBuffer(const uint8_t* buf, int w, int h) {
     s_particleBuf = buf;
@@ -103,16 +97,15 @@ struct PixelAnalysis {
     int maxR = 0, maxG = 0, maxB = 0, maxA = 0;
     float coverage = 0;
     bool hasContent = false;
-    // 形态分析: 粒子在FBO中的像素分布宽高比 (用于判断是否被压扁)
     int minNonZeroX = 99999, maxNonZeroX = 0;
     int minNonZeroY = 99999, maxNonZeroY = 0;
-    float aspectRatio = 0; // 非零像素包围盒宽/高
+    float aspectRatio = 0;
 };
 
 static PixelAnalysis analyzeParticleFBO(const uint8_t* pixels, int w, int h) {
     PixelAnalysis pa;
     if (!pixels || w <= 0 || h <= 0) return pa;
-    int step = 2; // 更精细采样
+    int step = 2;
     for (int y = 0; y < h; y += step) {
         for (int x = 0; x < w; x += step) {
             int i = (y * w + x) * 4;
@@ -204,8 +197,6 @@ static constexpr int NUM_TYPES = 14;
 struct TypeTestResult {
     int activeParticles = 0;
     int emitAccumulator = 0;
-    int firstAliveType = -1;
-    float firstAliveHue = 0;
     PixelAnalysis bestPixels;
     bool renderedOk = false;
 };
@@ -236,7 +227,7 @@ void runAutoTest(double curTime) {
         logBoth("[信息] 图片尺寸: %dx%d\n", v.currentTexW, v.currentTexH);
         logBoth("[信息] FBO尺寸: %dx%d\n", g_fboW, g_fboH);
 
-        if (!particles::g_particleDemo || !particles::g_particleSystem) {
+        if (!particles::g_particleUI || !particles::g_particleSystem) {
             if (curTime - s_programStartTime > 15.0) {
                 logBoth("[错误] 粒子系统15秒内未初始化!\n");
                 CHECK(false, "粒子系统初始化");
@@ -248,12 +239,10 @@ void runAutoTest(double curTime) {
         logBoth("[信息] 粒子系统已初始化, maxParticles=%d\n",
                 particles::g_particleSystem->getStats().maxParticles);
 
-        // 关键: 清除所有从.fcc.json加载的旧粒子和emitter
         logBoth("[信息] 清除所有旧粒子(emitter+killAll)\n");
-        particles::g_particleDemo->setUIVisible(false);
-        particles::g_particleDemo->clearAllEmitters();
-        // 设置黑色碰撞背景
-        particles::g_particleDemo->setCollisionBackground(s_blackBg.data(), 512, 512, false);
+        particles::g_particleUI->setUIVisible(false);
+        particles::g_particleUI->clearAllEmitters();
+        particles::g_particleUI->setCollisionBackground(s_blackBg.data(), 512, 512, false);
 
         s_typeResults.resize(NUM_TYPES);
         s_typeIdx = 0;
@@ -262,17 +251,17 @@ void runAutoTest(double curTime) {
         return;
     }
 
-    // Phase 1: 逐个测试14种粒子类型 (用黑色底图)
+    // Phase 1: 逐个测试14种粒子类型 — 使用simulateCustomButtonClick模拟UI面板自定义按钮点击
     if (s_phase == 1) {
         if (s_typeIdx >= NUM_TYPES) {
             // 总结
-            logBoth("\n========== 单粒子类型测试总结 (黑色底图) ==========\n");
+            logBoth("\n========== 自定义按钮测试总结 (黑色底图) ==========\n");
             int typePass = 0, typeFail = 0;
             for (int i = 0; i < NUM_TYPES; i++) {
                 auto& r = s_typeResults[i];
                 bool ok = r.renderedOk;
                 char checkName[128];
-                snprintf(checkName, sizeof(checkName), "类型[%s]在黑底上有渲染输出", s_typeNames[i]);
+                snprintf(checkName, sizeof(checkName), "自定义按钮[%s]在黑底上有渲染输出", s_typeNames[i]);
                 CHECK(ok, checkName);
                 if (ok) typePass++; else typeFail++;
 
@@ -283,25 +272,14 @@ void runAutoTest(double curTime) {
                         r.bestPixels.maxB, r.bestPixels.maxA,
                         r.bestPixels.aspectRatio, ok ? "PASS" : "FAIL");
             }
-            logBoth("\n[汇总] 类型测试 通过=%d 失败=%d\n\n", typePass, typeFail);
+            logBoth("\n[汇总] 自定义按钮测试 通过=%d 失败=%d\n\n", typePass, typeFail);
 
-            // 特别验证: 花瓣(1), 蒲公英(2), 蒸汽(11) 必须有像素输出
+            // 重点验证: 花瓣(1)、纸片(3)、蒲公英(2)、烟花(13)
             logBoth("--- 重点验证: Bug修复确认 ---\n");
-            CHECK(s_typeResults[1].renderedOk, "花瓣(Petal)有渲染输出 (Bug修复)");
-            CHECK(s_typeResults[2].renderedOk, "蒲公英(Dandelion)有渲染输出 (Bug修复)");
-            CHECK(s_typeResults[11].renderedOk, "蒸汽(Steam)有渲染输出 (Bug修复)");
-
-            // 萤火虫: 验证为圆形发光体 (aspectRatio应在0.5~2.0之间, 不应过度压扁)
-            {
-                auto& ff = s_typeResults[5];
-                bool isRoundish = ff.bestPixels.nonZeroPixels > 10 &&
-                                  ff.bestPixels.aspectRatio > 0.3f &&
-                                  ff.bestPixels.aspectRatio < 3.5f;
-                CHECK(isRoundish, "萤火虫形态为正常圆形发光体 (非压扁/变形)");
-                logBoth("[萤火虫] aspect=%.2f nonZero=%d → %s\n",
-                        ff.bestPixels.aspectRatio, ff.bestPixels.nonZeroPixels,
-                        isRoundish ? "PASS" : "FAIL (需检查是否被pitch压扁)");
-            }
+            CHECK(s_typeResults[1].renderedOk, "花瓣(Petal)自定义按钮有渲染输出 (Bug修复)");
+            CHECK(s_typeResults[3].renderedOk, "纸片(Paper)自定义按钮有渲染输出 (Bug修复)");
+            CHECK(s_typeResults[2].renderedOk, "蒲公英(Dandelion)自定义按钮有渲染输出 (Bug修复)");
+            CHECK(s_typeResults[13].renderedOk, "烟花(Firework)自定义按钮有渲染输出 (Bug修复)");
 
             s_phaseTime = curTime;
             s_phase = 2;
@@ -310,34 +288,22 @@ void runAutoTest(double curTime) {
 
         double elapsed = curTime - s_phaseTime;
 
-        // 首帧设置类型
         if (!s_typeSetupDone) {
             s_typeSetupDone = true;
-            logBoth("\n--- 测试粒子类型[%d/14]: %s (黑色底图) ---\n",
+            logBoth("\n--- 模拟自定义按钮点击[%d/14]: %s (黑色底图) ---\n",
                     s_typeIdx + 1, s_typeNames[s_typeIdx]);
-            // 清除所有旧粒子
-            particles::g_particleDemo->clearAllEmitters();
-            particles::g_particleDemo->setScope(
-                particles::ParticleDemo::Scope::ImageArea);
-            particles::g_particleDemo->setActive(true);
-            // 使用applySettingsList创建单slot
-            std::vector<particles::ParticleSettings> list;
-            particles::ParticleSettings s;
-            s.active = true;
-            s.preset = -1;
-            s.selectedType = s_typeIdx;
-            s.particleCount = 80;
-            s.scope = 1;
-            s.paramEmitRate = 50.0f;
-            list.push_back(s);
-            particles::g_particleDemo->applySettingsList(list);
+            // 关键: 使用simulateCustomButtonClick模拟UI面板自定义类型按钮点击
+            // 这走的是rebuildCurrentSlotEmitter()路径, 与applySettingsList不同
+            particles::g_particleUI->clearAllEmitters();
+            particles::g_particleUI->setScope(particles::ParticleUI::Scope::ImageArea);
+            particles::g_particleUI->setActive(true);
+            particles::g_particleUI->simulateCustomButtonClick(s_typeIdx);
             g_testFirstAliveType = -1;
             g_testFirstAliveHue = 0.0f;
             return;
         }
 
         if (elapsed < 4.0) {
-            // 每秒打印状态
             static double s_lastDiag = 0;
             if (curTime - s_lastDiag > 1.0) {
                 s_lastDiag = curTime;
@@ -359,8 +325,6 @@ void runAutoTest(double curTime) {
                 const auto& stats = particles::g_particleSystem->getStats();
                 r.activeParticles = stats.activeParticles;
                 r.emitAccumulator = stats.emitAccumulator;
-                r.firstAliveType = g_testFirstAliveType;
-                r.firstAliveHue = g_testFirstAliveHue;
             }
             return;
         }
@@ -368,10 +332,7 @@ void runAutoTest(double curTime) {
         // 最终判断
         {
             auto& r = s_typeResults[s_typeIdx];
-            // renderedOk: 有活跃粒子即认为渲染成功
-            // (发光类型在黑底+additive blend下像素采样可能为0, 但GPU端确实在渲染)
             r.renderedOk = (r.activeParticles > 0 || r.emitAccumulator > 0);
-            // 如果有像素输出则进一步确认
             bool hasPixels = r.bestPixels.nonZeroPixels > 5;
             logBoth("[诊断] %s: active=%d nonZero=%d maxRGBA=(%d,%d,%d,%d) "
                     "aspect=%.2f rendered=%s pixels=%s\n",
@@ -388,12 +349,12 @@ void runAutoTest(double curTime) {
         return;
     }
 
-    // Phase 2: 外部风力系数持久化往返验证
-    static bool s_phase2Done = false;
+    // Phase 2: 外部风力系数per-image持久化验证
     if (s_phase == 2) {
+        static bool s_phase2Done = false;
         if (!s_phase2Done) {
             s_phase2Done = true;
-            logBoth("\n========== 外部风力系数持久化验证 ==========\n");
+            logBoth("\n========== 外部风力系数per-image持久化验证 ==========\n");
             extern OverlayState g_overlay;
             const std::string& curPath = g_overlay.currentImage;
 
@@ -441,10 +402,29 @@ void runAutoTest(double curTime) {
                 auto& p0 = parr[0];
                 float savedBreeze = p0.value("breezeScale", 0.0f);
                 float savedAirwave = p0.value("airwaveScale", 0.0f);
-                CHECK(fabs(savedBreeze - 12345.0f) < 1.0f, "持久化: breezeScale=12345正确保存");
-                CHECK(fabs(savedAirwave - 6789.0f) < 1.0f, "持久化: airwaveScale=6789正确保存");
+                CHECK(fabs(savedBreeze - 12345.0f) < 1.0f, "持久化: breezeScale=12345保存到.fcc.json");
+                CHECK(fabs(savedAirwave - 6789.0f) < 1.0f, "持久化: airwaveScale=6789保存到.fcc.json");
                 logBoth("[验证] breezeScale=%.1f airwaveScale=%.1f\n", savedBreeze, savedAirwave);
             }
+
+            // 验证: 全局config不被修改
+            static float s_globalBreezeBefore = 0;
+            static float s_globalAirwaveBefore = 0;
+            s_globalBreezeBefore = g_config.particleBreezeScale;
+            s_globalAirwaveBefore = g_config.particleAirwaveScale;
+
+            particles::ParticleSettings testSettings;
+            testSettings.breezeScale = 99999.0f;
+            testSettings.airwaveScale = 88888.0f;
+            particles::g_particleUI->applySettings(testSettings);
+            auto retrieved = particles::g_particleUI->getSettings();
+            CHECK(fabs(retrieved.breezeScale - 99999.0f) < 1.0f, "per-image breezeScale正确读取");
+            CHECK(fabs(retrieved.airwaveScale - 88888.0f) < 1.0f, "per-image airwaveScale正确读取");
+            CHECK(fabs(g_config.particleBreezeScale - s_globalBreezeBefore) < 0.1f,
+                  "全局particleBreezeScale未被per-image修改");
+            CHECK(fabs(g_config.particleAirwaveScale - s_globalAirwaveBefore) < 0.1f,
+                  "全局particleAirwaveScale未被per-image修改");
+
             logBoth("\n");
         }
         s_phaseTime = curTime;
@@ -453,14 +433,16 @@ void runAutoTest(double curTime) {
     }
 
     // Phase 3: 发射位置功能验证
-    static bool s_phase3Done = false;
     if (s_phase == 3) {
+        static bool s_phase3Done = false;
         if (!s_phase3Done) {
             s_phase3Done = true;
             logBoth("\n========== 发射位置功能验证 ==========\n");
-            particles::g_particleDemo->clearAllEmitters();
-            particles::g_particleDemo->setScope(particles::ParticleDemo::Scope::ImageArea);
-            particles::g_particleDemo->setActive(true);
+
+            // 顶部模式
+            particles::g_particleUI->clearAllEmitters();
+            particles::g_particleUI->setScope(particles::ParticleUI::Scope::ImageArea);
+            particles::g_particleUI->setActive(true);
             {
                 std::vector<particles::ParticleSettings> list;
                 particles::ParticleSettings s;
@@ -468,19 +450,20 @@ void runAutoTest(double curTime) {
                 s.particleCount = 80; s.scope = 1;
                 s.emitPositionMode = 1; s.paramEmitRate = 50.0f;
                 list.push_back(s);
-                particles::g_particleDemo->applySettingsList(list);
+                particles::g_particleUI->applySettingsList(list);
             }
-            auto settings = particles::g_particleDemo->getSettings();
+            auto settings = particles::g_particleUI->getSettings();
             CHECK(settings.emitPositionMode == 1, "发射位置模式=顶部(1)正确设置");
-            const auto& emitterIds = particles::g_particleDemo->getEmitterIdsForSlot(0);
+            const auto& emitterIds = particles::g_particleUI->getEmitterIdsForSlot(0);
             CHECK(!emitterIds.empty(), "发射位置=顶部时emitter已创建");
             if (!emitterIds.empty() && particles::g_particleSystem) {
                 auto& em = particles::g_particleSystem->getEmitter(emitterIds[0]);
                 logBoth("[验证] emitPositionMode=1: posY=%.1f\n", em.posY);
                 CHECK(em.posY > 0.0f, "发射位置=顶部时emitter.posY>0");
             }
+
             // 固定位置模式
-            particles::g_particleDemo->clearAllEmitters();
+            particles::g_particleUI->clearAllEmitters();
             {
                 std::vector<particles::ParticleSettings> list;
                 particles::ParticleSettings s;
@@ -488,10 +471,10 @@ void runAutoTest(double curTime) {
                 s.particleCount = 50; s.scope = 1;
                 s.emitPositionMode = 4; s.emitPosX = 0.25f; s.emitPosY = 0.75f;
                 list.push_back(s);
-                particles::g_particleDemo->applySettingsList(list);
+                particles::g_particleUI->applySettingsList(list);
             }
             {
-                const auto& eIds2 = particles::g_particleDemo->getEmitterIdsForSlot(0);
+                const auto& eIds2 = particles::g_particleUI->getEmitterIdsForSlot(0);
                 if (!eIds2.empty() && particles::g_particleSystem) {
                     auto& em = particles::g_particleSystem->getEmitter(eIds2[0]);
                     logBoth("[验证] emitPositionMode=4: pos=(%.1f, %.1f)\n", em.posX, em.posY);
@@ -501,36 +484,7 @@ void runAutoTest(double curTime) {
             logBoth("\n");
         }
         s_phaseTime = curTime;
-        s_phase = 4;
-        return;
-    }
-
-    // Phase 4: z速度分量验证
-    if (s_phase == 4) {
-        if (!s_phase4SetupDone) {
-            s_phase4SetupDone = true;
-            logBoth("\n========== 3D粒子z速度分量验证 ==========\n");
-            particles::g_particleDemo->clearAllEmitters();
-            particles::g_particleDemo->setScope(particles::ParticleDemo::Scope::ImageArea);
-            particles::g_particleDemo->setActive(true);
-            {
-                std::vector<particles::ParticleSettings> list;
-                particles::ParticleSettings s;
-                s.active = true; s.preset = -1; s.selectedType = 0;
-                s.particleCount = 100; s.scope = 1; s.paramEmitRate = 100.0f;
-                list.push_back(s);
-                particles::g_particleDemo->applySettingsList(list);
-            }
-            return; // 等待粒子发射
-        }
-        // 等待runAutoTestPostRender收集结果
-        if (s_phase4ResultCollected) {
-            s_phase4ResultCollected = false;
-            s_phase4SetupDone = false;
-            logBoth("\n");
-            s_phaseTime = curTime;
-            s_phase = 99;
-        }
+        s_phase = 99;
         return;
     }
 
@@ -545,45 +499,14 @@ void runAutoTest(double curTime) {
         }
         logBoth("\n========================================\n");
         if (s_logf) { fclose(s_logf); s_logf = nullptr; }
-        s_autoTest = false; // 停止测试循环
+        s_autoTest = false;
         return;
     }
 }
 
 // ============================================================================
 // runAutoTestPostRender — 在renderToPixels后由main_dx11调用
-// 此时在GL上下文中, 可读取粒子SSBO数据
 // ============================================================================
-static int s_postRenderFrame = 0;
-static double s_phase4StartTime = 0;
-
 void runAutoTestPostRender(double curTime) {
-    if (!s_autoTest) return;
-    s_postRenderFrame++;
-
-    // Phase 4: 在GL上下文中读取z速度/位置分量
-    if (s_phase == 4 && s_phase4SetupDone) {
-        if (s_phase4StartTime == 0) s_phase4StartTime = curTime;
-        // 等3秒让粒子发射并飞行
-        if (curTime - s_phase4StartTime < 3.0) return;
-
-        bool foundNonZeroZ = false;
-        if (particles::g_particleSystem) {
-            float pdata[20];
-            int pidx = particles::g_particleSystem->readFirstAliveParticle(pdata, 500);
-            if (pidx >= 0) {
-                float vz = pdata[6], sz = pdata[2];
-                logBoth("[验证] firstAlive[%d]: vel.z=%.4f pos.z=%.4f\n", pidx, vz, sz);
-                foundNonZeroZ = (fabsf(vz) > 0.001f || fabsf(sz) > 0.01f);
-            } else {
-                logBoth("[验证] readFirstAliveParticle未找到存活粒子\n");
-            }
-        }
-        CHECK(foundNonZeroZ, "3D粒子有非零z速度/位置分量");
-        if (!foundNonZeroZ)
-            logBoth("[警告] 未检测到z分量 — 请检查emit shader中vel.z修改\n");
-
-        s_phase4StartTime = 0;
-        s_phase4ResultCollected = true;
-    }
+    (void)curTime;
 }

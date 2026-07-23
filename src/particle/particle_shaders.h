@@ -656,16 +656,19 @@ void main(){
     float a=tc.a*vColor.a*lifeAlpha;
     if(a<0.005) discard;
     // 颜色策略:
-    // 发光类(4=Spark,5=Firefly,9=Lightning,10=Fire,13=Firework): 直接使用纹理RGB颜色
+    // 发光类(4=Spark,5=Firefly,9=Lightning,10=Fire,13=Firework): vColor提供颜色, 纹理提供发光形态
     // 物理类(其他): vColor色调×纹理亮度
     vec3 col;
     if(vGlow>0.0){
-        // 发光类型: 纹理自带颜色, 用vColor做轻微色调偏移
-        col = tc.rgb * (0.7 + dot(vColor.rgb, vec3(0.299,0.587,0.114)) * 0.3);
+        // 发光类型: vColor(用户设置的Hue/Sat/Lit)提供颜色, 纹理亮度提供发光形态(径向渐变等)
+        float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+        col = vColor.rgb * texLum;
+        // 保留少量纹理自身色调(如火焰的橙黄渐变), 使效果更自然
+        col = mix(col, col * tc.rgb * 1.5, 0.25);
         // 闪烁由VS基于绝对时间+per-particle相位计算, 通过vBlink传入
         col *= (0.5 + vBlink * 0.5);
-        // 发光增强
-        col += tc.rgb * vGlow * 0.3;
+        // 发光增强 (使用vColor颜色, 非纹理颜色)
+        col += vColor.rgb * vGlow * 0.3;
     } else {
         // 物理类型: vColor提供色调, 纹理提供形态和细节
         // 保留纹理的亮度变化(叶脉、阴影、渐变) + vColor的色调
@@ -929,8 +932,11 @@ vec4 tc=texture(uTextureAtlas,uv);
  if(a<0.005)discard;
  vec3 col;
  if(vGlow>0.0){
-  col=tc.rgb*(0.7+dot(vColor.rgb,vec3(0.299,0.587,0.114))*0.3);
-  col*=(0.5+vBlink*0.5);col+=tc.rgb*vGlow*0.3;
+  // 发光类型: vColor(用户设置的Hue/Sat/Lit)提供颜色, 纹理亮度提供发光形态
+  float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
+  col=vColor.rgb*texLum;
+  col=mix(col,col*tc.rgb*1.5,0.25);
+  col*=(0.5+vBlink*0.5);col+=vColor.rgb*vGlow*0.3;
  }else{
   // 物理类型: 纹理提供色调和形态, vColor做色调偏移, 光照提供3D感
   float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));

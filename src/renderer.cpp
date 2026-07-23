@@ -20,7 +20,7 @@
 #include "image_decoder.h"
 
 // 粒子系统
-#include "particle/particle_demo.h"
+#include "particle/particle_ui.h"
 #include "font_registry.h"
 
 #ifdef _WIN32
@@ -453,8 +453,8 @@ void renderFrame() {
     renderCurvePhysicsWindow();
 
     // 粒子系统UI
-    if (particles::g_particleDemo)
-        particles::g_particleDemo->renderUI();
+    if (particles::g_particleUI)
+        particles::g_particleUI->renderUI();
 
     // 音量持久化：运行时音量变化 → 异步保存到 fcc.json（避免每帧写文件）
     if (g_viewer.videoVolume != g_config.mediaVolume) {

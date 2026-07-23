@@ -16,7 +16,7 @@
 #include "media_api.h"
 #include "render_backend.h"
 #include "dx11_context.h" // DX11 Present (FCC_USE_DX11模式)
-#include "particle/particle_demo.h"
+#include "particle/particle_ui.h"
 #include "softbody.h"
 #include "softbody_render.h"
 #include "viewer.h"
@@ -33,7 +33,7 @@
 #include "texture_cache.h"
 
 // 粒子系统
-#include "particle/particle_demo.h"
+#include "particle/particle_ui.h"
 
 // 内嵌图片数据 (res/fcc.jpg)
 #include "fcc_jpg.h"
@@ -319,7 +319,7 @@ int main(int argc, char **argv) {
            beCfg.meshDivisions);
 
   // ---- 粒子系统初始化 ----
-  if (particles::initParticleDemo(fbW, fbH)) {
+  if (particles::initParticleUI(fbW, fbH)) {
     dbgPrint("[fcc] 粒子系统初始化成功\n");
   } else {
     dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
@@ -526,9 +526,9 @@ int main(int argc, char **argv) {
           (g_viewer.mediaInitialized || g_viewer.pendingVideoInit) &&
           (g_viewer.isVideo || g_viewer.isAnimatedGif);
       bool pendingLoad = !g_viewer.pendingImagePath.empty();
-      bool particleActive = (particles::g_particleDemo &&
-                             (particles::g_particleDemo->isActive() ||
-                              particles::g_particleDemo->isPanelOpen()));
+      bool particleActive = (particles::g_particleUI &&
+                             (particles::g_particleUI->isActive() ||
+                              particles::g_particleUI->isPanelOpen()));
       if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
           !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad &&
           !softBodyActive && !particleActive) {
@@ -576,11 +576,11 @@ int main(int argc, char **argv) {
     renderImage3D_Dynamic(0, 0, g_fboW, g_fboH);
 
     // 粒子系统更新+渲染
-    if (particles::g_particleDemo) {
+    if (particles::g_particleUI) {
       // 设置碰撞FBO (捕获当前渲染的图像alpha作为碰撞边界)
-      particles::g_particleDemo->setCollisionFBO((uint32_t)g_fbo, g_fboW, g_fboH);
+      particles::g_particleUI->setCollisionFBO((uint32_t)g_fbo, g_fboW, g_fboH);
       if (frameDt > 0.0f && frameDt < 0.1f)
-        particles::g_particleDemo->updateAndRender(frameDt);
+        particles::g_particleUI->updateAndRender(frameDt);
     }
 
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
@@ -634,7 +634,7 @@ int main(int argc, char **argv) {
   // 清理
   // ============================================================================
   dbgPrint("[fcc] 清理开始\n");
-  particles::shutdownParticleDemo();
+  particles::shutdownParticleUI();
   plugins().unload();
   if (g_viewer.mediaInitialized) {
     media::shutdown();

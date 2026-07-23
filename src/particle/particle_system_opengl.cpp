@@ -592,9 +592,15 @@ void ParticleSystem::uploadEmitterData() {
             g.dirCone[1] = em.dirY / dlen;
             g.dirCone[2] = em.dirZ / dlen;
         } else {
-            g.dirCone[1] = -1.0f; // 默认向下
+            // 方向为零时: 球形扩散 (如烟花爆炸)
+            // 使用(0,1,0)+大coneAngle让粒子向所有方向发射
+            g.dirCone[0] = 0.0f;
+            g.dirCone[1] = 1.0f;
+            g.dirCone[2] = 0.0f;
         }
-        g.dirCone[3] = em.shape == EmitterShape::Cone ? em.coneAngle * 3.14159265f / 180.0f : 0.0f;
+        // coneAngle始终上传 (不再仅限Cone shape)
+        // shape控制发射位置分布, coneAngle控制速度方向扩散 — 两者独立
+        g.dirCone[3] = em.coneAngle * 3.14159265f / 180.0f;
 
         gpuEmitters.push_back(g);
         totalEmit += emitThisFrame;

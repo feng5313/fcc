@@ -30,7 +30,7 @@
 #include "test_runner.h"
 #include "texture_cache.h"
 #include "font_registry.h"
-#include "particle/particle_demo.h"
+#include "particle/particle_ui.h"
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -390,49 +390,9 @@ int main(int argc, char **argv) {
 
   if (pathArg.empty()) {
     if (autoTest) {
-      // auto-test模式: 生成800x600 BMP, 黑色背景 + 白色碰撞几何体(障碍物)
-      // 障碍物: 横条(模拟墙壁/平台), 用于测试碰撞检测+风力效果
-      std::string testDir = "D:\\work\\fcc\\temp";
-      CreateDirectoryA(testDir.c_str(), nullptr);
-      pathArg = testDir + "\\particle_test.bmp";
-      {
-        FILE* fp = fopen(pathArg.c_str(), "wb");
-        if (fp) {
-          int w = 800, h = 600;
-          int rowSize = ((w * 3 + 3) / 4) * 4;
-          uint8_t hdr[54] = {};
-          hdr[0]='B'; hdr[1]='M';
-          *(int*)(hdr+2)=54+rowSize*h; *(int*)(hdr+10)=54;
-          *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
-          *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
-          fwrite(hdr,1,54,fp);
-          // 像素缓冲 (BGR, bottom-up for BMP)
-          // BMP rows stored bottom-to-top: row 0 in file = bottom of image
-          std::vector<uint8_t> img(rowSize * h, 0); // 黑色背景
-          auto setPx = [&](int x, int y, uint8_t r, uint8_t g, uint8_t b) {
-            if (x < 0 || x >= w || y < 0 || y >= h) return;
-            // BMP: row 0 in file = bottom scanline, so flip Y
-            int rowIdx = (h - 1 - y);
-            img[rowIdx * rowSize + x * 3 + 0] = b;
-            img[rowIdx * rowSize + x * 3 + 1] = g;
-            img[rowIdx * rowSize + x * 3 + 2] = r;
-          };
-          auto fillRect = [&](int x0, int y0, int x1, int y1, uint8_t r, uint8_t g, uint8_t b) {
-            for (int y = y0; y < y1; y++)
-              for (int x = x0; x < x1; x++)
-                setPx(x, y, r, g, b);
-          };
-          // 障碍物1: 水平白条 (中间, 模拟墙壁)
-          fillRect(200, 250, 600, 270, 255, 255, 255);
-          // 障碍物2: 垂直白条 (左侧偏中, 模拟柱子)
-          fillRect(100, 150, 120, 450, 255, 255, 255);
-          // 障碍物3: 水平白条 (下方, 模拟平台)
-          fillRect(300, 400, 700, 420, 255, 255, 255);
-          fwrite(img.data(), 1, rowSize * h, fp);
-          fclose(fp);
-        }
-      }
-      dbgPrint("[fcc] auto-test: 生成碰撞测试图片 %s (黑底+白色障碍物)\n", pathArg.c_str());
+      // auto-test模式: 使用预生成的黑色底图JPG
+      pathArg = "D:\\work\\fcc\\temp\\black_bg.jpg";
+      dbgPrint("[fcc] auto-test: 使用黑色底图 %s\n", pathArg.c_str());
     } else {
       // No arguments: display embedded fcc.jpg directly from memory
       g_viewer.embeddedDisplay = true;
@@ -1008,9 +968,9 @@ int main(int argc, char **argv) {
             g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
         bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() ||
                         isCurvePhysicsOpen() ||
-                        (particles::g_particleDemo &&
-                         (particles::g_particleDemo->isPanelOpen() ||
-                          particles::g_particleDemo->isActive()));
+                        (particles::g_particleUI &&
+                         (particles::g_particleUI->isPanelOpen() ||
+                          particles::g_particleUI->isActive()));
         if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad &&
             !softBodyActive && !videoPlaying && !uiActive) {
@@ -1180,7 +1140,7 @@ int main(int argc, char **argv) {
           if (glParticleCtx) {
             glfwMakeContextCurrent(glParticleCtx);
             int glInitRet = imgl3wInit();
-            if (glInitRet == 0 && particles::initParticleDemo(fbW, fbH)) {
+            if (glInitRet == 0 && particles::initParticleUI(fbW, fbH)) {
               dbgPrint("[fcc] 粒子系统初始化成功 (延迟)\n");
               setTestRunnerGLContext(glParticleCtx);
 
@@ -1189,13 +1149,13 @@ int main(int argc, char **argv) {
                 const std::string& curPath = g_overlay.currentImage;
                 auto partIt = g_overlay.imageParticles.find(curPath);
                 if (partIt != g_overlay.imageParticles.end() && !partIt->second.empty()) {
-                  particles::g_particleDemo->applySettingsList(partIt->second);
+                  particles::g_particleUI->applySettingsList(partIt->second);
                   dbgPrint("[fcc] 恢复粒子设置: slots=%zu preset0=%d active0=%d\n",
                            partIt->second.size(), partIt->second[0].preset, partIt->second[0].active);
                 } else if (openParticle) {
-                  particles::g_particleDemo->toggleUI();
-                  particles::g_particleDemo->setPreset((int)particles::PresetEffect::AutumnLeaves);
-                  particles::g_particleDemo->setActive(true);
+                  particles::g_particleUI->toggleUI();
+                  particles::g_particleUI->setPreset((int)particles::PresetEffect::AutumnLeaves);
+                  particles::g_particleUI->setActive(true);
                 }
               }
             } else {
@@ -1219,8 +1179,8 @@ int main(int argc, char **argv) {
       static int s_particleBufSize = 0;
       // 碰撞背景上传: DX11模式下从backbuffer捕获图像内容
       static int s_collisionUploadCounter = 0;
-      if (particles::g_particleDemo && glParticleCtx &&
-          particles::g_particleDemo->isActive()) {
+      if (particles::g_particleUI && glParticleCtx &&
+          particles::g_particleUI->isActive()) {
         // 粒子FBO使用全分辨率 (与DX11 backbuffer 1:1匹配, 无缩放模糊)
         int particleW = g_dx11.width;
         int particleH = g_dx11.height;
@@ -1237,7 +1197,7 @@ int main(int argc, char **argv) {
 
         // 每隔~10帧上传碰撞背景 (低频更新, 避免每帧GPU stall)
         s_collisionUploadCounter++;
-        if (particles::g_particleDemo->isPixelCollisionEnabled() && 
+        if (particles::g_particleUI->isPixelCollisionEnabled() && 
             g_viewer.dimsLoaded && s_collisionUploadCounter >= 10) {
           s_collisionUploadCounter = 0;
           static uint8_t* s_collisionBuf = nullptr;
@@ -1250,7 +1210,7 @@ int main(int argc, char **argv) {
           }
           dx11CaptureBackground(s_collisionBuf, g_dx11.width, g_dx11.height);
           // BGRA格式 (DX11 backbuffer), setCollisionBackground会转RGBA
-          particles::g_particleDemo->setCollisionBackground(s_collisionBuf, g_dx11.width, g_dx11.height, true);
+          particles::g_particleUI->setCollisionBackground(s_collisionBuf, g_dx11.width, g_dx11.height, true);
         }
 
         glfwMakeContextCurrent(glParticleCtx);
@@ -1263,8 +1223,8 @@ int main(int argc, char **argv) {
         s_lastParticleTime = curTime;
         // 仅在粒子激活时才做GL渲染+PBO回读; 面板打开但未激活时跳过
         bool rendered = false;
-        if (particles::g_particleDemo->isActive()) {
-            rendered = particles::g_particleDemo->renderToPixels(s_particleBuf, particleW, particleH, particleDt);
+        if (particles::g_particleUI->isActive()) {
+            rendered = particles::g_particleUI->renderToPixels(s_particleBuf, particleW, particleH, particleDt);
         }
 
         if (rendered) {
@@ -1292,7 +1252,7 @@ int main(int argc, char **argv) {
       }
 
       // 粒子未激活时清理残留纹理
-      if (particles::g_particleDemo && !particles::g_particleDemo->isActive() && s_particleTex) {
+      if (particles::g_particleUI && !particles::g_particleUI->isActive() && s_particleTex) {
         dx11DestroyTexture(s_particleTex); s_particleTex = 0;
         s_particleTexW = 0; s_particleTexH = 0;
       }

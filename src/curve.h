@@ -1,7 +1,7 @@
 #pragma once
 
 #include "imgui.h"
-#include "particle/particle_demo.h"
+#include "particle/particle_ui.h"
 #include <cmath>
 #include <string>
 #include <unordered_map>

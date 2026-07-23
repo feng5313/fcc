@@ -12,7 +12,7 @@
 #include "keybind_system.h"
 #include "log.h"
 #include "media_api.h"
-#include "particle/particle_demo.h"
+#include "particle/particle_ui.h"
 #include "plugins/plugin_host.h"
 #include "softbody_render.h"
 #include "test_runner.h"
@@ -525,10 +525,10 @@ void settingsSave() {
     return;
   try {
     // Sync particle custom presets to g_config before serializing
-    if (particles::g_particleDemo) {
+    if (particles::g_particleUI) {
       json cpJson = json::array();
       // Custom presets
-      for (auto& cp : particles::g_particleDemo->getCustomPresets()) {
+      for (auto& cp : particles::g_particleUI->getCustomPresets()) {
         json p;
         p["name"] = cp.name;
         const auto& s = cp.settings;
@@ -1052,7 +1052,7 @@ void renderContextMenu() {
     }
 
     // ---- 保存到文件元数据 (仅粒子面板开启时显示) ----
-    if (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen()) {
+    if (particles::g_particleUI && particles::g_particleUI->isPanelOpen()) {
       ImGui::Separator();
       std::string imgPath = g_overlay.currentImage.empty()
                                 ? v.images.source(v.images.currentIndex())

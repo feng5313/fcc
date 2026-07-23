@@ -25,7 +25,7 @@
 #include "imgui_internal.h"
 
 // 粒子系统
-#include "particle/particle_demo.h"
+#include "particle/particle_ui.h"
 
 #ifdef _WIN32
 #include "platform_win32.h"
@@ -822,7 +822,7 @@ static void processKeyboard(double curTime) {
 
   // 设置窗口/物理参数窗口/粒子面板打开时：处理Esc关闭，其他键盘事件不透传到图片/视频
   // 必须放在所有其他检查之前！
-  bool particlePanelOpen = (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen());
+  bool particlePanelOpen = (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen()) {
     // 如果按键绑定系统正在捕获：Esc取消捕获（不关闭设置），其他键被捕获
     if (keybinds().isCapturing()) {
@@ -908,7 +908,7 @@ static void processKeyboard(double curTime) {
 
   // ESC处理: 粒子面板优先（不受g_noExit影响，因为关闭面板不是退出程序）
   if (escNow && !g_escWasDownGlobal && particlePanelOpen) {
-    particles::g_particleDemo->toggleUI();
+    particles::g_particleUI->toggleUI();
   }
 
   // 退出键（使用全局边缘触发状态，防止设置关闭后重复触发）
@@ -1054,9 +1054,9 @@ static void processKeyboard(double curTime) {
         v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
         v.needsUpdate = true;
       } else if (action == "toggle_particle_panel") {
-        if (particles::g_particleDemo) {
-          particles::g_particleDemo->toggleUI();
-          v.showToast(particles::g_particleDemo->isUIVisible() ? "粒子系统" : "关闭");
+        if (particles::g_particleUI) {
+          particles::g_particleUI->toggleUI();
+          v.showToast(particles::g_particleUI->isUIVisible() ? "粒子系统" : "关闭");
         }
       } else if (action == "toggle_cloth") {
         g_config.clothEnabled = !g_config.clothEnabled;
@@ -1528,7 +1528,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   auto &v = g_viewer;
 
   // 设置窗口/物理参数窗口/粒子面板打开时（或本帧刚关闭）：鼠标退出逻辑不生效
-  bool particlePanelOpen = (particles::g_particleDemo && particles::g_particleDemo->isPanelOpen());
+  bool particlePanelOpen = (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
   bool settingsActive =
       isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || wasSettingsOpen || particlePanelOpen;
 
@@ -1641,9 +1641,9 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
               !settingsActive && v.mouseWasOnImage && !v.isDragging &&
               !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
               !g_overlay.isDraggingCurve && mouseMoveDist > 1.0 &&
-              !(particles::g_particleDemo &&
-                (particles::g_particleDemo->isPanelOpen() ||
-                 particles::g_particleDemo->isActive()))) {
+              !(particles::g_particleUI &&
+                (particles::g_particleUI->isPanelOpen() ||
+                 particles::g_particleUI->isActive()))) {
     dbgPrint("[退出] 鼠标移出图片区域触发退出\n");
     v.shouldExit = true;
   }
