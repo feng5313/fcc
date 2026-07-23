@@ -36,8 +36,8 @@ struct FccConfig {
   // 窗口
   bool alwaysOnTop = false;       // 窗口始终置顶
   bool vsync = false;             // 垂直同步（true=开, false=关）
-  bool showFps = false;           // 信息栏显示FPS
-  int maxFps = 60;                // 最大帧率（0或200=不限）
+  bool showFps = true;            // 信息栏显示FPS
+  int maxFps = 120;               // 最大帧率（0或200=不限）
   float cursorHideDelay = 10.0f;  // 鼠标静止后自动隐藏延迟（秒，10.0=不隐藏）
   int settingsWindowWidth = 800;  // 设置窗口宽度（像素）
   int settingsWindowHeight = 800; // 设置窗口高度（像素）
@@ -48,6 +48,12 @@ struct FccConfig {
   // 贝塞尔曲线覆盖层
   int bezierControlPoints = 8;      // 每条曲线的控制点数量
   float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
+
+  // 右键绘制参数（布料区域编辑模式）
+  float sbRmbDrawMinDiameter = 8.0f;       // 右键绘制最小直径(像素): 形状最大边界尺寸小于此值则忽略
+  float sbRmbDrawArcTimeMax = 3.0f;        // 弧线判定最大用时(秒): 绘制耗时超过此值不判为弧线
+  float sbRmbDrawArcTurnbackDeg = 200.0f;  // 弧线掉头角度阈值(度): 累计转角超过此值则掉头比例>10%, 不判为弧线
+  float sbRmbDrawArcSagittaRatio = 10.0f;  // 弧线弦高比阈值: 弦长/最大弦高>此值转为圆形, 否则转为椭圆
 
   // 物理
   float gravityFactor =
@@ -154,7 +160,7 @@ struct FccConfig {
   float residentHoldDuration = 0.5f; // 驻留模式左键长按触发时长(秒)
   float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按
   bool defaultResidentMode =
-      false; // 默认驻留模式（进入线框编辑时自动启用驻留）
+      true; // 默认驻留模式（进入线框编辑时自动启用驻留）
 
   // EDSR 超分辨率放大
   bool srEnabled = true;                   // 超分辨率开关（默认开）

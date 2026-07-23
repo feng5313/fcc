@@ -185,6 +185,7 @@ static const VKMapEntry g_vkToGlfw[] = {
     {0x08, 259},
     {0x09, 258},
     {0x0D, 257},
+    {0x1B, 256},
     {0x20, 32},
     {0x21, 266},
     {0x22, 267},
@@ -424,22 +425,38 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     g_overlay.save(g_overlay.currentImage);
     v.showInfoBar();
     break;
-  case GLFW_KEY_ESCAPE:
-    // If settings window is open, Esc closes it instead of exiting
-    if (isSettingsOpen()) {
-      closeSettings();
-      break;
+  case GLFW_KEY_ESCAPE: {
+    // ESC通过keybind系统同时绑定close_popup和exit
+    // close_popup优先：有弹窗打开时仅关闭弹窗，不退出程序
+    auto escActions = keybinds().findActions(BindInputType::Keyboard,
+                                              GLFW_KEY_ESCAPE, 0);
+    bool popupClosed = false;
+    for (auto &act : escActions) {
+      if (act == "close_popup") {
+        if (isCurvePhysicsOpen()) {
+          closeCurvePhysicsParams();
+          popupClosed = true;
+        } else if (isPhysicsParamsOpen()) {
+          closePhysicsParams();
+          popupClosed = true;
+        } else if (isSettingsOpen()) {
+          closeSettings();
+          popupClosed = true;
+        } else if (particles::g_particleUI &&
+                   particles::g_particleUI->isPanelOpen()) {
+          particles::g_particleUI->toggleUI();
+          popupClosed = true;
+        }
+      } else if (act == "exit") {
+        if (!popupClosed && !g_noExit)
+          v.shouldExit = true;
+      }
     }
-    if (isPhysicsParamsOpen()) {
-      closePhysicsParams();
-      break;
-    }
-    if (isCurvePhysicsOpen()) {
-      closeCurvePhysicsParams();
-      break;
-    }
+    break;
+  }
   case GLFW_KEY_Q:
-    v.shouldExit = true;
+    if (!g_noExit)
+      v.shouldExit = true;
     break;
   case GLFW_KEY_F1:
     // F1 always toggles settings (fixed binding, not rebindable)
@@ -467,7 +484,7 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
 #endif
       }
     }
-    v.showToast(g_overlay.visible ? _("线框编辑") : _("右键拖拽"));
+    v.showToast(g_overlay.visible ? _("右键画线框") : _("右键拖拽"));
     v.needsUpdate = true;
     break;
   case GLFW_KEY_W: {
@@ -857,15 +874,42 @@ static void processKeyboard(double curTime) {
       return;
     }
 
-    // 非捕获模式：Esc关闭窗口（按优先级：线框物理 → 图片物理 → 设置）
-    // F1/F10由keybind dispatch处理
-    if (escNow && !g_escWasDownGlobal) {
-      if (isCurvePhysicsOpen()) {
-        closeCurvePhysicsParams();
-      } else if (isPhysicsParamsOpen()) {
-        closePhysicsParams();
-      } else {
-        closeSettings();
+    // 非捕获模式：处理close_popup和toggle设置类action（通过keybind系统），阻止其他操作
+    // close_popup按优先级关闭：线框物理 → 图片物理 → 设置
+    // toggle_settings/toggle_keybind_settings: 设置打开时关闭设置（toggle语义）
+    {
+      int popupMods = getCurrentMods();
+      for (int i = 0; i < g_vkToGlfwCount; i++) {
+        int glfwKey = g_vkToGlfw[i].glfw;
+        bool down = (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
+        bool wasDown = g_keyWasDown[glfwKey];
+        g_keyWasDown[glfwKey] = down;
+        if (!down || wasDown)
+          continue;
+        auto acts =
+            keybinds().findActions(BindInputType::Keyboard, glfwKey, popupMods);
+        if (std::find(acts.begin(), acts.end(), "close_popup") != acts.end()) {
+          if (isCurvePhysicsOpen()) {
+            closeCurvePhysicsParams();
+          } else if (isPhysicsParamsOpen()) {
+            closePhysicsParams();
+          } else {
+            closeSettings();
+          }
+          break;
+        }
+        // toggle_settings/toggle_keybind_settings: 设置打开时关闭
+        if (std::find(acts.begin(), acts.end(), "toggle_settings") != acts.end() ||
+            std::find(acts.begin(), acts.end(), "toggle_keybind_settings") != acts.end()) {
+          if (isCurvePhysicsOpen()) {
+            closeCurvePhysicsParams();
+          } else if (isPhysicsParamsOpen()) {
+            closePhysicsParams();
+          } else {
+            closeSettings();
+          }
+          break;
+        }
       }
     }
     g_escWasDownGlobal = escNow;
@@ -876,16 +920,19 @@ static void processKeyboard(double curTime) {
   }
 
   // 粒子面板打开时：不阻止键盘操作！
-  // ESC关闭面板的逻辑在下面的退出处理中统一处理
+  // ESC关闭面板和退出程序统一由keybind dispatch循环处理（close_popup + exit双绑定）
   // 所有其他按键继续走keybind dispatch（粒子面板不阻止图片操作）
 
-  // 驻留模式（含音乐模式）：窗口在后台时不响应退出键
+  // 驻留模式（含音乐模式）：窗口在后台时不响应键盘操作
   // 避免用户在其他应用中按ESC/Q/Enter时意外关闭fcc（如关闭浏览器弹窗、游戏ESC等）
   // 注意: 不使用GetForegroundWindow()检查 — WS_EX_NOREDIRECTIONBITMAP窗口可能永远不是前台窗口
   if (v.residentMode && GetForegroundWindow() != g_hwnd) {
     g_escWasDownGlobal = escNow;
-    g_keyWasDown[81] = qNow;
     g_enterWasDownGlobal = enterNow;
+    // 同步所有键状态，防止遮挡期间积累边缘触发→回到fcc后误触发
+    for (int i = 0; i < g_vkToGlfwCount; i++)
+      g_keyWasDown[g_vkToGlfw[i].glfw] =
+          (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
     return;
   }
 
@@ -895,7 +942,6 @@ static void processKeyboard(double curTime) {
   extern bool g_fccKeyboardFocusLost;
   if (g_fccKeyboardFocusLost) {
     g_escWasDownGlobal = escNow;
-    g_keyWasDown[81] = qNow;
     g_enterWasDownGlobal = enterNow;
     // 同步所有键状态，防止遮挡期间积累边缘触发→回到fcc后误触发
     for (int i = 0; i < g_vkToGlfwCount; i++)
@@ -904,28 +950,12 @@ static void processKeyboard(double curTime) {
     return;
   }
 
-  // ESC处理: 粒子面板优先（不受g_noExit影响，因为关闭面板不是退出程序）
-  if (escNow && !g_escWasDownGlobal && particlePanelOpen) {
-    particles::g_particleUI->toggleUI();
-  }
-
-  // 退出键（使用全局边缘触发状态，防止设置关闭后重复触发）
-  // 此时已确保：设置未打开、输入焦点在fcc窗口上
-  // ESC: 粒子面板打开时关闭面板（不退出），面板关闭时退出
-  // Q: 无论粒子面板是否打开，都能退出程序
-  if (!g_noExit) {
-    if (escNow && !g_escWasDownGlobal && !particlePanelOpen) {
-      dbgPrint("[退出] ESC触发退出\n");
-      v.shouldExit = true;
-    }
-    if (qNow && !g_keyWasDown[81]) {
-      dbgPrint("[退出] Q键触发退出\n");
-      v.shouldExit = true;
-    }
-  }
+  // 所有退出/关闭弹窗逻辑统一由下方keybind dispatch循环处理
+  // close_popup: 关闭粒子面板/设置窗口（ESC同时绑定close_popup和exit）
+  // exit: 退出程序（ESC/Q绑定）
+  // 两遍扫描确保：close_popup优先，若关闭了弹窗则跳过exit（不同时退出）
   g_escWasDownGlobal = escNow;
   g_enterWasDownGlobal = enterNow;
-  g_keyWasDown[81] = qNow;
 
   // 如果要退出了，不需要处理后续
   if (v.shouldExit)
@@ -959,7 +989,26 @@ static void processKeyboard(double curTime) {
     // 执行所有匹配的action（先执行非切换图片的操作，最后执行图片切换）
     // 这样切换图片不会影响其他操作在同一张图片上执行
     std::string deferredNav; // "next_image" or "prev_image", 延迟执行
+    bool popupClosedThisKey = false; // close_popup是否已处理（防止同键exit重复退出）
     for (auto &action : actions) {
+      // close_popup: 关闭弹窗（粒子面板），优先于exit处理
+      if (action == "close_popup") {
+        if (particlePanelOpen) {
+          particles::g_particleUI->toggleUI();
+          popupClosedThisKey = true;
+        }
+        continue;
+      }
+      // exit: 退出程序（若本键已关闭弹窗，则跳过退出）
+      if (action == "exit") {
+        if (popupClosedThisKey)
+          continue;
+        if (!g_noExit) {
+          dbgPrint("[退出] keybind触发退出\n");
+          v.shouldExit = true;
+        }
+        continue;
+      }
       // Plugin-registered actions: dispatch to plugin callback
       if (keybinds().isPluginAction(action)) {
         keybinds().executePluginAction(action);
@@ -1036,7 +1085,7 @@ static void processKeyboard(double curTime) {
 #endif
           }
         }
-        v.showToast(g_overlay.visible ? _("线框编辑") : _("右键拖拽"));
+        v.showToast(g_overlay.visible ? _("右键画线框") : _("右键拖拽"));
         v.needsUpdate = true;
       } else if (action == "toggle_wind") {
         bool enabled = toggleWind();
@@ -1834,26 +1883,65 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
         float dispH = v.baseH * v.scale;
         float cx = v.screenW * 0.5f + v.offsetX;
         float cy = v.screenH * 0.5f + v.offsetY;
-        std::vector<ImVec2> normPoints;
-        normPoints.reserve(g_overlay.drawPoints.size());
-        for (const auto &sp : g_overlay.drawPoints) {
-          normPoints.push_back(
-              screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation));
-        }
-        ImVec2 lineStart, lineEnd;
-        if (isApproximatelyLinear(normPoints, 8.0f, lineStart, lineEnd)) {
-          auto circle = circleAnchors(
-              lineStart, lineEnd, g_config.bezierControlPoints, dispW, dispH);
-          if (circle.size() >= 3) {
-            g_overlay.pushUndo();
-            g_overlay.currentCurves().push_back(BezierCurve{circle});
-            g_overlay.save(g_overlay.currentImage);
-            v.showToast("已添加圆形");
-          }
+
+        // 需求2: 最小直径过滤 (屏幕像素)
+        float maxDim = computeScreenBBoxMaxDim(g_overlay.drawPoints);
+        if (maxDim < g_config.sbRmbDrawMinDiameter) {
+          // 形状太小, 忽略
         } else {
-          if (g_overlay.addCurveFromFreehand(normPoints,
-                                             g_config.bezierControlPoints))
-            v.showToast("已添加曲线");
+          std::vector<ImVec2> normPoints;
+          normPoints.reserve(g_overlay.drawPoints.size());
+          for (const auto &sp : g_overlay.drawPoints) {
+            normPoints.push_back(
+                screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation));
+          }
+
+          // 需求4: 弧线轨迹判断
+          double drawDuration = curTime - s_rmbDownTime;
+          float sweepAngle = computeTotalSweepAngleDeg(g_overlay.drawPoints);
+
+          bool isArc = (drawDuration < g_config.sbRmbDrawArcTimeMax &&
+                        sweepAngle < g_config.sbRmbDrawArcTurnbackDeg);
+
+          if (isArc) {
+            // 弧线判定: 检查弦高比
+            ChordSagitta cs = computeChordSagitta(g_overlay.drawPoints);
+            if (cs.ratio > g_config.sbRmbDrawArcSagittaRatio) {
+              // 弦高比大 → 以弦为直径生成圆形
+              auto circle = circleAnchorsFromChord(
+                  cs.chordStart, cs.chordEnd,
+                  g_config.bezierControlPoints, dispW, dispH);
+              if (circle.size() >= 3) {
+                // 转换为归一化坐标
+                std::vector<ImVec2> normAnchors;
+                normAnchors.reserve(circle.size());
+                for (const auto &sp : circle) {
+                  normAnchors.push_back(screenToNormalized(
+                      sp, cx, cy, dispW, dispH, (float)v.rotation));
+                }
+                g_overlay.pushUndo();
+                g_overlay.currentCurves().push_back(BezierCurve{normAnchors});
+                g_overlay.save(g_overlay.currentImage);
+                v.showToast(_("已添加圆形"));
+              }
+            } else {
+              // 弦高比小 → 以弧线近似为椭圆半周线, 转化为完整椭圆
+              auto ellipse = ellipseAnchorsFromArc(
+                  g_overlay.drawPoints, normPoints,
+                  g_config.bezierControlPoints, dispW, dispH);
+              if (ellipse.size() >= 3) {
+                g_overlay.pushUndo();
+                g_overlay.currentCurves().push_back(BezierCurve{ellipse});
+                g_overlay.save(g_overlay.currentImage);
+                v.showToast(_("已添加椭圆"));
+              }
+            }
+          } else {
+            // 非弧线: 自由曲线
+            if (g_overlay.addCurveFromFreehand(normPoints,
+                                               g_config.bezierControlPoints))
+              v.showToast(_("已添加曲线"));
+          }
         }
       }
       g_overlay.isDrawing = false;
@@ -1891,7 +1979,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
 #endif
         }
       }
-      v.showToast(g_overlay.visible ? _("线框编辑") : _("右键拖拽"));
+      v.showToast(g_overlay.visible ? _("右键画线框") : _("右键拖拽"));
       v.needsUpdate = true;
     } else {
       // 右键单击检测 (快速松开+无拖拽, 且非长按)

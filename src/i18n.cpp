@@ -72,9 +72,13 @@ void I18n::initDefaults() {
     t["全图布料右键拖拽半径"] = "全图布料右键拖拽半径";
     t["全图布料右键拖拽力度"] = "全图布料右键拖拽力度";
     t["切换全图布料物理开关"] = "切换全图布料物理开关";
-    // 软体编辑→线框编辑 (zh_CN)
-    t["线框编辑"] = "线框编辑";
-    t["隐藏线框编辑"] = "隐藏线框编辑";
+    // 软体编辑→布料区域编辑 (zh_CN)
+    t["布料区域编辑"] = "布料区域编辑";
+    t["退出布料编辑"] = "退出布料编辑";
+    t["右键画线框"] = "右键画线框";
+    t["已添加圆形"] = "已添加圆形";
+    t["已添加椭圆"] = "已添加椭圆";
+    t["已添加曲线"] = "已添加曲线";
     t["恢复默认"] = "恢复默认";
     t["关于"] = "关于";
     t["软件简介"] = "软件简介";
@@ -261,8 +265,10 @@ void I18n::initDefaults() {
     t["减速"] = "Slow Down";
     t["驻留模式"] = "Resident Mode";
     t["退出驻留模式"] = "Exit Resident Mode";
-    t["隐藏线框编辑"] = "Hide Wireframe Edit";
-    t["线框编辑"] = "Wireframe Edit";
+    t["退出布料编辑"] = "Exit Cloth Edit";
+    t["布料区域编辑"] = "Cloth Area Edit";
+    t["右键画线框"] = "Right-click to draw";
+    t["已添加椭圆"] = "Ellipse added";
     t["视频截帧"] = "Video Frame Capture";
     t["留空=用户图片目录"] = "Empty = user Pictures folder";
     t["浏览..."] = "Browse...";
@@ -546,6 +552,12 @@ void I18n::initDefaults() {
     t["F10: 固定打开设置界面（不可修改）"] = "F10: Open settings (fixed)";
     t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] =
         "Esc: Close settings window if open, otherwise exit (fixed)";
+    t["Esc: 同时绑定「关闭弹出窗口」和「退出程序」。"
+       "有弹出窗口时仅关闭窗口，无弹出窗口时退出程序"] =
+        "Esc: Dual-bound to 'Close popup' and 'Exit'. "
+        "Closes popup if one is open, otherwise exits";
+    t["关闭弹出窗口（设置/物理参数/粒子面板）"] =
+        "Close popup (settings/physics/particle panel)";
     // renderer.cpp + video_control_panel.cpp
     t[" [视频]"] = " [Video]";
     t[" [动图]"] = " [GIF]";
@@ -756,8 +768,10 @@ void I18n::initDefaults() {
     t["减速"] = "速度ダウン";
     t["驻留模式"] = "常駐モード";
     t["退出驻留模式"] = "常駐モード終了";
-    t["隐藏线框编辑"] = "ワイヤーフレーム編集を隠す";
-    t["线框编辑"] = "ワイヤーフレーム編集";
+    t["退出布料编辑"] = "クロス編集終了";
+    t["布料区域编辑"] = "クロスエリア編集";
+    t["右键画线框"] = "右クリックで描画";
+    t["已添加椭圆"] = "楕円を追加しました";
     t["视频截帧"] = "動画フレーム保存";
     t["留空=用户图片目录"] = "空=ユーザーピクチャフォルダ";
     t["浏览..."] = "参照...";
@@ -937,6 +951,12 @@ void I18n::initDefaults() {
     t["F10: 固定打开设置界面（不可修改）"] = "F10: 設定を開く（固定）";
     t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] =
         "Esc: 設定画面を閉じる/プログラム終了（固定）";
+    t["Esc: 同时绑定「关闭弹出窗口」和「退出程序」。"
+       "有弹出窗口时仅关闭窗口，无弹出窗口时退出程序"] =
+        "Esc: ポップアップ閉じるとプログラム終了の両方に割り当て。"
+        "ポップアップがある時は閉じるだけ、ない時は終了";
+    t["关闭弹出窗口（设置/物理参数/粒子面板）"] =
+        "ポップアップを閉じる（設定/物理パラメータ/粒子パネル）";
     t["垂直同步"] = "垂直同期";
     t["信息栏显示FPS"] = "情報バーにFPS表示";
     t["最大帧率(200=不限)"] = "最大FPS(200=無制限)";
@@ -1177,8 +1197,10 @@ void I18n::initDefaults() {
     t["减速"] = "Ralentir";
     t["驻留模式"] = "Mode résident";
     t["退出驻留模式"] = "Quitter le mode résident";
-    t["隐藏线框编辑"] = "Masquer l'édition fil de fer";
-    t["线框编辑"] = "Édition fil de fer";
+    t["退出布料编辑"] = "Quitter l'édition tissu";
+    t["布料区域编辑"] = "Édition zone tissu";
+    t["右键画线框"] = "Clic droit pour dessiner";
+    t["已添加椭圆"] = "Ellipse ajoutée";
     t["视频截帧"] = "Capture d'image vidéo";
     t["留空=用户图片目录"] = "Vide = dossier Images utilisateur";
     t["浏览..."] = "Parcourir...";
@@ -1223,6 +1245,12 @@ void I18n::initDefaults() {
     t["F10: 固定打开设置界面（不可修改）"] = "F10: Ouvrir paramètres (fixe)";
     t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] =
         "Esc: Fermer paramètres ou quitter (fixe)";
+    t["Esc: 同时绑定「关闭弹出窗口」和「退出程序」。"
+       "有弹出窗口时仅关闭窗口，无弹出窗口时退出程序"] =
+        "Esc: Double liaison 'Fermer popup' et 'Quitter'. "
+        "Ferme le popup s'il y en a un, sinon quitte";
+    t["关闭弹出窗口（设置/物理参数/粒子面板）"] =
+        "Fermer popup (paramètres/physique/particules)";
     t["阴影开关"] = "Ombre";
     t["预加载数量"] = "Préchargement";
     t["布料开关"] = "Corps mou";
@@ -1605,8 +1633,10 @@ void I18n::initDefaults() {
     t["减速"] = "Langsamer";
     t["驻留模式"] = "Resident-Modus";
     t["退出驻留模式"] = "Resident-Modus beenden";
-    t["隐藏线框编辑"] = "Drahtgitterbearbeitung ausblenden";
-    t["线框编辑"] = "Drahtgitterbearbeitung";
+    t["退出布料编辑"] = "Stoffbearbeitung beenden";
+    t["布料区域编辑"] = "Stoffbereichsbearbeitung";
+    t["右键画线框"] = "Rechtsklick zum Zeichnen";
+    t["已添加椭圆"] = "Ellipse hinzugefügt";
     t["视频截帧"] = "Videobild speichern";
     t["留空=用户图片目录"] = "Leer = Benutzer-Bilderordner";
     t["浏览..."] = "Durchsuchen...";
@@ -1651,6 +1681,12 @@ void I18n::initDefaults() {
     t["F10: 固定打开设置界面（不可修改）"] = "F10: Einstellungen öffnen (fest)";
     t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] =
         "Esc: Einstellungen schließen oder beenden (fest)";
+    t["Esc: 同时绑定「关闭弹出窗口」和「退出程序」。"
+       "有弹出窗口时仅关闭窗口，无弹出窗口时退出程序"] =
+        "Esc: Doppelbindung 'Popup schließen' und 'Beenden'. "
+        "Schließt Popup falls offen, sonst beenden";
+    t["关闭弹出窗口（设置/物理参数/粒子面板）"] =
+        "Popup schließen (Einstellungen/Physik/Partikel)";
     t["阴影开关"] = "Schatten";
     t["预加载数量"] = "Vorladen";
     t["布料开关"] = "Weichkörper";
@@ -2031,8 +2067,10 @@ void I18n::initDefaults() {
     t["减速"] = "Ralentizar";
     t["驻留模式"] = "Modo residente";
     t["退出驻留模式"] = "Salir del modo residente";
-    t["隐藏线框编辑"] = "Ocultar edición wireframe";
-    t["线框编辑"] = "Edición wireframe";
+    t["退出布料编辑"] = "Salir edición tela";
+    t["布料区域编辑"] = "Edición zona tela";
+    t["右键画线框"] = "Clic derecho para dibujar";
+    t["已添加椭圆"] = "Elipse añadida";
     t["视频截帧"] = "Captura de fotograma";
     t["留空=用户图片目录"] = "Vacío = carpeta Imágenes";
     t["浏览..."] = "Examinar...";
@@ -2077,6 +2115,12 @@ void I18n::initDefaults() {
     t["F10: 固定打开设置界面（不可修改）"] = "F10: Abrir ajustes (fijo)";
     t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] =
         "Esc: Cerrar ajustes o salir (fijo)";
+    t["Esc: 同时绑定「关闭弹出窗口」和「退出程序」。"
+       "有弹出窗口时仅关闭窗口，无弹出窗口时退出程序"] =
+        "Esc: Doble asignación 'Cerrar popup' y 'Salir'. "
+        "Cierra popup si hay uno abierto, sino sale";
+    t["关闭弹出窗口（设置/物理参数/粒子面板）"] =
+        "Cerrar popup (ajustes/física/partículas)";
     t["阴影开关"] = "Sombra";
     t["预加载数量"] = "Precarga";
     t["布料开关"] = "Cuerpo blando";

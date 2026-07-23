@@ -248,6 +248,40 @@ bool isApproximatelyLinear(const std::vector<ImVec2> &path,
                            float aspectThreshold, ImVec2 &outStart,
                            ImVec2 &outEnd);
 
+// 右键绘制弧线分析函数 (屏幕坐标输入)
+// 计算点集在屏幕坐标下的边界框最大尺寸(像素), 用于最小直径过滤
+float computeScreenBBoxMaxDim(const std::vector<ImVec2> &screenPoints);
+
+// 计算点集的累计转角(度), 用于判断掉头
+// 对相邻三点计算有符号转角, 累加绝对值得到总转角
+float computeTotalSweepAngleDeg(const std::vector<ImVec2> &screenPoints);
+
+// 计算弧线的弦高比: 弦长 / 最大弦高(点到弦的最大垂直距离)
+// 输入为屏幕坐标点集; 弦=起点到终点连线
+// 返回 ratio: chordLen / maxSagitta; maxSagitta过小时返回FLT_MAX
+struct ChordSagitta {
+  ImVec2 chordStart;
+  ImVec2 chordEnd;
+  float chordLen;     // 屏幕像素
+  float maxSagitta;   // 最大弦高(屏幕像素)
+  float ratio;        // chordLen / maxSagitta (越大越扁=圆形, 越小越弯=椭圆)
+  ImVec2 sagittaPoint; // 最远点到弦上的投影点
+};
+ChordSagitta computeChordSagitta(const std::vector<ImVec2> &screenPoints);
+
+// 由弦(直径)生成圆形锚点(归一化坐标)
+// chordMid + radius=chordLen/2, 使用numAnchors个等分锚点
+std::vector<ImVec2>
+circleAnchorsFromChord(const ImVec2 &chordStart, const ImVec2 &chordEnd,
+                       int numAnchors, float dispW, float dispH);
+
+// 由弧线(椭圆半周)拟合完整椭圆并生成锚点(归一化坐标)
+// 使用弧线点集的包围椭圆(PCA主轴方向)拟合椭圆参数, 取镜像补全
+std::vector<ImVec2>
+ellipseAnchorsFromArc(const std::vector<ImVec2> &screenPoints,
+                      const std::vector<ImVec2> &normPoints,
+                      int numAnchors, float dispW, float dispH);
+
 // ============================================================================
 // Catmull-Rom 样条
 // ============================================================================

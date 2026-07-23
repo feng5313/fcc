@@ -1838,6 +1838,185 @@ bool isApproximatelyLinear(const std::vector<ImVec2> &path,
 }
 
 // ============================================================================
+// 右键绘制弧线分析 (屏幕坐标)
+// ============================================================================
+
+float computeScreenBBoxMaxDim(const std::vector<ImVec2> &screenPoints) {
+  if (screenPoints.empty())
+    return 0.0f;
+  float minX = screenPoints[0].x, maxX = minX;
+  float minY = screenPoints[0].y, maxY = minY;
+  for (const auto &p : screenPoints) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  float bw = maxX - minX;
+  float bh = maxY - minY;
+  return std::max(bw, bh);
+}
+
+float computeTotalSweepAngleDeg(const std::vector<ImVec2> &screenPoints) {
+  if (screenPoints.size() < 3)
+    return 0.0f;
+  float totalAngle = 0.0f;
+  for (size_t i = 1; i + 1 < screenPoints.size(); i++) {
+    float dx1 = screenPoints[i].x - screenPoints[i - 1].x;
+    float dy1 = screenPoints[i].y - screenPoints[i - 1].y;
+    float dx2 = screenPoints[i + 1].x - screenPoints[i].x;
+    float dy2 = screenPoints[i + 1].y - screenPoints[i].y;
+    float len1 = sqrtf(dx1 * dx1 + dy1 * dy1);
+    float len2 = sqrtf(dx2 * dx2 + dy2 * dy2);
+    if (len1 < 1e-6f || len2 < 1e-6f)
+      continue;
+    float cross = dx1 * dy2 - dy1 * dx2;
+    float dot = dx1 * dx2 + dy1 * dy2;
+    float angle = atan2f(fabsf(cross), dot); // 有符号转角的绝对值
+    totalAngle += angle;
+  }
+  return totalAngle * 180.0f / 3.14159265358979f;
+}
+
+ChordSagitta computeChordSagitta(const std::vector<ImVec2> &screenPoints) {
+  ChordSagitta cs{};
+  if (screenPoints.size() < 2)
+    return cs;
+  cs.chordStart = screenPoints.front();
+  cs.chordEnd = screenPoints.back();
+  float dx = cs.chordEnd.x - cs.chordStart.x;
+  float dy = cs.chordEnd.y - cs.chordStart.y;
+  cs.chordLen = sqrtf(dx * dx + dy * dy);
+  if (cs.chordLen < 1e-6f) {
+    cs.ratio = 0.0f;
+    cs.maxSagitta = 0.0f;
+    return cs;
+  }
+  // 计算每个点到弦的最大垂直距离
+  float maxDist = 0.0f;
+  ImVec2 farthestProj{};
+  for (const auto &p : screenPoints) {
+    float px = p.x - cs.chordStart.x;
+    float py = p.y - cs.chordStart.y;
+    // 点到弦的投影参数 t
+    float t = (px * dx + py * dy) / (cs.chordLen * cs.chordLen);
+    t = std::max(0.0f, std::min(1.0f, t));
+    ImVec2 proj(cs.chordStart.x + t * dx, cs.chordStart.y + t * dy);
+    float ddx = p.x - proj.x;
+    float ddy = p.y - proj.y;
+    float dist = sqrtf(ddx * ddx + ddy * ddy);
+    if (dist > maxDist) {
+      maxDist = dist;
+      farthestProj = proj;
+    }
+  }
+  cs.maxSagitta = maxDist;
+  cs.sagittaPoint = farthestProj;
+  if (cs.maxSagitta < 1e-6f) {
+    cs.ratio = 1e10f; // 近似直线 → 极大比值
+  } else {
+    cs.ratio = cs.chordLen / cs.maxSagitta;
+  }
+  return cs;
+}
+
+std::vector<ImVec2>
+circleAnchorsFromChord(const ImVec2 &chordStart, const ImVec2 &chordEnd,
+                       int numAnchors, float /*dispW*/, float /*dispH*/) {
+  float cx_scr = (chordStart.x + chordEnd.x) * 0.5f;
+  float cy_scr = (chordStart.y + chordEnd.y) * 0.5f;
+  float dx = chordEnd.x - chordStart.x;
+  float dy = chordEnd.y - chordStart.y;
+  float r_scr = sqrtf(dx * dx + dy * dy) * 0.5f;
+  float baseAngle = atan2f(dy, dx);
+  std::vector<ImVec2> anchors;
+  anchors.reserve(numAnchors);
+  for (int i = 0; i < numAnchors; i++) {
+    float angle =
+        baseAngle + (float)i / (float)numAnchors * 2.0f * 3.14159265358979f;
+    float sx = cx_scr + r_scr * cosf(angle);
+    float sy = cy_scr + r_scr * sinf(angle);
+    anchors.push_back(ImVec2(sx, sy));
+  }
+  return anchors;
+}
+
+std::vector<ImVec2>
+ellipseAnchorsFromArc(const std::vector<ImVec2> &/*screenPoints*/,
+                      const std::vector<ImVec2> &normPoints,
+                      int numAnchors, float /*dispW*/, float /*dispH*/) {
+  // 使用归一化坐标点集进行PCA拟合椭圆
+  if (normPoints.size() < 3)
+    return {};
+  // 计算质心
+  float mx = 0, my = 0;
+  for (const auto &p : normPoints) {
+    mx += p.x;
+    my += p.y;
+  }
+  mx /= (float)normPoints.size();
+  my /= (float)normPoints.size();
+  // PCA: 协方差矩阵
+  float sxx = 0, syy = 0, sxy = 0;
+  for (const auto &p : normPoints) {
+    float dx = p.x - mx;
+    float dy = p.y - my;
+    sxx += dx * dx;
+    syy += dy * dy;
+    sxy += dx * dy;
+  }
+  float n = (float)normPoints.size();
+  sxx /= n;
+  syy /= n;
+  sxy /= n;
+  // 特征值/特征向量 (2x2对称矩阵)
+  float trace = sxx + syy;
+  float det = sxx * syy - sxy * sxy;
+  float disc = trace * trace * 0.25f - det;
+  if (disc < 0) disc = 0;
+  float sqrtDisc = sqrtf(disc);
+  float lambda1 = trace * 0.5f + sqrtDisc; // 大特征值
+  float lambda2 = trace * 0.5f - sqrtDisc; // 小特征值
+  // 特征向量方向
+  float theta;
+  if (fabsf(sxy) > 1e-9f) {
+    theta = atan2f(lambda1 - sxx, sxy);
+  } else {
+    theta = (sxx >= syy) ? 0.0f : 3.14159265358979f * 0.5f;
+  }
+  // 椭圆半轴: 使用沿主轴/副轴方向的最大投影距离
+  float ca = cosf(theta), sa = sinf(theta);
+  float maxAlong1 = 0, maxAlong2 = 0;
+  for (const auto &p : normPoints) {
+    float dx = p.x - mx;
+    float dy = p.y - my;
+    float d1 = dx * ca + dy * sa;
+    float d2 = -dx * sa + dy * ca;
+    maxAlong1 = std::max(maxAlong1, fabsf(d1));
+    maxAlong2 = std::max(maxAlong2, fabsf(d2));
+  }
+  // 弧线只是半周, 半轴应为最大投影距离(半周沿主轴覆盖满半径)
+  // 但弧线只覆盖了椭圆的一半, 所以主轴方向的覆盖是完整的
+  float a = maxAlong1; // 主半轴
+  float b = maxAlong2; // 副半轴
+  if (a < 1e-6f || b < 1e-6f)
+    return {};
+  // 生成完整椭圆锚点(归一化坐标)
+  std::vector<ImVec2> anchors;
+  anchors.reserve(numAnchors);
+  for (int i = 0; i < numAnchors; i++) {
+    float angle =
+        (float)i / (float)numAnchors * 2.0f * 3.14159265358979f;
+    float lx = a * cosf(angle); // 沿主轴
+    float ly = b * sinf(angle); // 沿副轴
+    // 旋转回原始坐标
+    anchors.push_back(ImVec2(mx + lx * ca - ly * sa,
+                              my + lx * sa + ly * ca));
+  }
+  return anchors;
+}
+
+// ============================================================================
 // Catmull-Rom 样条
 // ============================================================================
 

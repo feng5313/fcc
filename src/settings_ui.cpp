@@ -215,6 +215,11 @@ static json configToJson() {
   // Bezier
   j["bezier"]["control_points"] = g_config.bezierControlPoints;
   j["bezier"]["handle_radius"] = g_config.bezierHandleRadius;
+  // RMB draw parameters
+  j["rmb_draw"]["min_diameter"] = g_config.sbRmbDrawMinDiameter;
+  j["rmb_draw"]["arc_time_max"] = g_config.sbRmbDrawArcTimeMax;
+  j["rmb_draw"]["arc_turnback_deg"] = g_config.sbRmbDrawArcTurnbackDeg;
+  j["rmb_draw"]["arc_sagitta_ratio"] = g_config.sbRmbDrawArcSagittaRatio;
   // Resident mode
   j["interaction"]["resident_hold_duration"] = g_config.residentHoldDuration;
   j["interaction"]["long_press_max_duration"] = g_config.longPressMaxDuration;
@@ -452,6 +457,15 @@ static void jsonToConfig(const json &j) {
       get("bezier", "control_points", g_config.bezierControlPoints);
   g_config.bezierHandleRadius =
       get("bezier", "handle_radius", g_config.bezierHandleRadius);
+  // RMB draw parameters
+  g_config.sbRmbDrawMinDiameter =
+      get("rmb_draw", "min_diameter", g_config.sbRmbDrawMinDiameter);
+  g_config.sbRmbDrawArcTimeMax =
+      get("rmb_draw", "arc_time_max", g_config.sbRmbDrawArcTimeMax);
+  g_config.sbRmbDrawArcTurnbackDeg =
+      get("rmb_draw", "arc_turnback_deg", g_config.sbRmbDrawArcTurnbackDeg);
+  g_config.sbRmbDrawArcSagittaRatio =
+      get("rmb_draw", "arc_sagitta_ratio", g_config.sbRmbDrawArcSagittaRatio);
   // Resident mode
   g_config.residentHoldDuration = get("interaction", "resident_hold_duration",
                                       g_config.residentHoldDuration);
@@ -956,9 +970,26 @@ void renderContextMenu() {
       std::string sc = keybinds().shortcutForAction("toggle_overlay");
       if (sc.empty())
         sc = "B";
-      if (ImGui::MenuItem(g_overlay.visible ? _("隐藏线框编辑") : _("线框编辑"),
+      if (ImGui::MenuItem(g_overlay.visible ? _("退出布料编辑") : _("布料区域编辑"),
                           sc.c_str())) {
         g_overlay.toggleVisible();
+        if (g_overlay.visible) {
+          v.savedResidentMode = v.residentMode;
+          if (!v.residentMode) {
+            v.residentMode = true;
+#ifdef _WIN32
+            setResidentMode(true);
+#endif
+          }
+        } else {
+          if (v.residentMode != v.savedResidentMode) {
+            v.residentMode = v.savedResidentMode;
+#ifdef _WIN32
+            setResidentMode(v.residentMode);
+#endif
+          }
+        }
+        v.showToast(g_overlay.visible ? _("右键画线框") : _("右键拖拽"));
         v.needsUpdate = true;
         ImGui::CloseCurrentPopup();
       }
@@ -1205,7 +1236,7 @@ void renderContextMenu() {
 
     ImGui::Separator();
     {
-      std::string sc = keybinds().shortcutForAction("exit_program");
+      std::string sc = keybinds().shortcutForAction("exit");
       if (sc.empty())
         sc = "Esc";
       if (ImGui::MenuItem(_("退出程序"), sc.c_str())) {
@@ -1308,6 +1339,11 @@ static void copyPhysicsBezier(const FccConfig& src, FccConfig& dst) {
   // Bezier
   dst.bezierControlPoints = src.bezierControlPoints;
   dst.bezierHandleRadius = src.bezierHandleRadius;
+  // RMB draw parameters
+  dst.sbRmbDrawMinDiameter = src.sbRmbDrawMinDiameter;
+  dst.sbRmbDrawArcTimeMax = src.sbRmbDrawArcTimeMax;
+  dst.sbRmbDrawArcTurnbackDeg = src.sbRmbDrawArcTurnbackDeg;
+  dst.sbRmbDrawArcSagittaRatio = src.sbRmbDrawArcSagittaRatio;
 }
 
 // Restore general (non-physics, non-bezier) settings to defaults

@@ -173,6 +173,7 @@ void KeyBindSystem::initDefaults() {
 
       // Window
       {"resident_mode", "切换驻留模式", "窗口", false},
+      {"close_popup", "关闭弹出窗口（设置/物理参数/粒子面板）", "窗口", false},
       {"exit", "退出程序", "窗口", false},
 
       // Settings (FIXED — cannot be rebound)
@@ -293,6 +294,8 @@ void KeyBindSystem::initDefaults() {
       // Window
       {BindInputType::Keyboard, GLFW_KEY_S, BIND_MOD_NONE, "resident_mode",
        "S"},
+      {BindInputType::Keyboard, GLFW_KEY_ESCAPE, BIND_MOD_NONE, "close_popup",
+       "Esc"},
       {BindInputType::Keyboard, GLFW_KEY_ESCAPE, BIND_MOD_NONE, "exit", "Esc"},
       {BindInputType::Keyboard, GLFW_KEY_Q, BIND_MOD_NONE, "exit", "Q"},
 
@@ -849,7 +852,8 @@ void KeyBindSystem::renderTab() {
   ImGui::TextWrapped("- %s", _("F1: 固定打开键鼠设置界面（不可修改）"));
   ImGui::TextWrapped("- %s", _("F10: 固定打开设置界面（不可修改）"));
   ImGui::TextWrapped(
-      "- %s", _("Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"));
+      "- %s", _("Esc: 同时绑定「关闭弹出窗口」和「退出程序」。"
+                "有弹出窗口时仅关闭窗口，无弹出窗口时退出程序"));
   ImGui::EndChild();
 }
 
