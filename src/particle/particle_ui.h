@@ -39,6 +39,7 @@ struct ParticleSettings {
     float paramHue = 90.0f;
     float paramLightness = 0.5f;
     float paramSaturation = 1.0f;
+    float paramAlpha = 1.0f;  // 透明度 (0~1, 默认1.0=不透明)
     float paramBounce = 0.3f;
     float paramMass = 1.0f;   // 惯性质量 (0=特殊无重力漂浮)
     bool pixelCollision = false;
@@ -221,6 +222,7 @@ private:
     int paramTexIdx_ = 0;       // 贴图索引 (0-based, 每类型有不同变体数)
     int paramMeshIdx_ = 0;      // 模型/形状索引
     float paramSaturation_ = 1.0f; // 饱和度 (HSL中的S)
+    float paramAlpha_ = 1.0f;  // 透明度 (0~1)
 
     // 外部风力叠加系数 (per-image持久化, 0=使用全局默认)
     float breezeScale_ = 0.0f;

@@ -258,6 +258,7 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int>& ids) {
         em.colorHue = paramHue_;
         em.colorSaturation = paramSaturation_;
         em.colorLightness = paramLightness_;
+        em.colorAlpha = paramAlpha_;
         em.textureIndex = actualTexIdx;
         if (paramMeshIdx_ == 0) em.shape = EmitterShape::Box;
         else if (paramMeshIdx_ == 1) em.shape = EmitterShape::Sphere;
@@ -317,6 +318,7 @@ void ParticleUI::simulateCustomButtonClick(int typeIdx) {
     }
     paramTexIdx_ = 0;
     paramMeshIdx_ = 0;
+    paramAlpha_ = 1.0f;
     paramMass_ = getDefaultMass((ParticleType)typeIdx);
     currentPreset_ = -1;
     active_ = true;
@@ -795,8 +797,7 @@ void ParticleUI::renderUI() {
     }
 
     ImGui::Separator();
-    // 自定义预设按钮 (带改名N和删除X按钮)
-    // 自定义预设按钮 (带改名N和删除X按钮)
+    // 自定义预设按钮 (带改名和删除按钮)
     for (int ci = 0; ci < (int)customPresets_.size(); ci++) {
         ImGui::PushID(1000 + ci);
         int presetId = (int)PresetEffect::CustomPresetBase + ci;
@@ -824,7 +825,9 @@ void ParticleUI::renderUI() {
         } else {
             char btnId[256];
             snprintf(btnId, sizeof(btnId), "%s###cpreset%d", dispName.c_str(), ci);
-            if (ImGui::Button(btnId, ImVec2(-96, 0))) {
+            // 自适应宽度: 按钮宽度=文字宽度+padding, 不占满整行
+            float btnW = ImGui::CalcTextSize(dispName.c_str()).x + 20.0f;
+            if (ImGui::Button(btnId, ImVec2(btnW, 0))) {
                 setPreset(presetId); active_ = true;
             }
             ImGui::SameLine();
@@ -885,6 +888,7 @@ void ParticleUI::renderUI() {
         paramHue_ = 90.0f;
         paramLightness_ = 0.5f;
         paramSaturation_ = 1.0f;
+        paramAlpha_ = 1.0f;
         paramBounce_ = 0.3f;
         paramMass_ = 1.0f;
         pixelCollision_ = false;
@@ -955,6 +959,7 @@ void ParticleUI::renderUI() {
             }
             paramTexIdx_ = 0;
             paramMeshIdx_ = 0;
+            paramAlpha_ = 1.0f;
             paramMass_ = getDefaultMass((ParticleType)i);
             currentPreset_ = -1;
             active_ = true;
@@ -1079,25 +1084,26 @@ void ParticleUI::renderUI() {
         ImGui::SliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, 2.0f, 150.0f, "%.1f");
         ImGui::SliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f, 30.0f, "%.1f");
         ImGui::SliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_, 1.0f, 500.0f, "%.0f");
-        // 颜色: 调色板 (ColorPicker3)
+        // 颜色: 调色板 (ColorPicker4 with alpha)
         ImGui::Separator();
         ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1), _(u8"颜色"));
         {
-            // HSL(hue, sat, lit) → RGB float[3] for ImGui::ColorPicker3
+            // HSL(hue, sat, lit) → RGB float[4] for ImGui::ColorPicker4
             float h = fmodf(paramHue_, 360.0f) / 360.0f;
             float C = (1.0f - fabsf(2.0f * paramLightness_ - 1.0f)) * paramSaturation_;
             float X = C * (1.0f - fabsf(fmodf(h * 6.0f, 2.0f) - 1.0f));
             float M = paramLightness_ - C * 0.5f;
-            float col3[3];
-            if (h < 1.0f/6.0f)       { col3[0]=C+M; col3[1]=X+M; col3[2]=M; }
-            else if (h < 2.0f/6.0f)  { col3[0]=X+M; col3[1]=C+M; col3[2]=M; }
-            else if (h < 3.0f/6.0f)  { col3[0]=M;   col3[1]=C+M; col3[2]=X+M; }
-            else if (h < 4.0f/6.0f)  { col3[0]=M;   col3[1]=X+M; col3[2]=C+M; }
-            else if (h < 5.0f/6.0f)  { col3[0]=X+M; col3[1]=M;   col3[2]=C+M; }
-            else                     { col3[0]=C+M; col3[1]=M;   col3[2]=X+M; }
-            if (ImGui::ColorPicker3(u8"##colorpicker", col3, ImGuiColorEditFlags_DisplayHSV)) {
+            float col4[4];
+            if (h < 1.0f/6.0f)       { col4[0]=C+M; col4[1]=X+M; col4[2]=M; }
+            else if (h < 2.0f/6.0f)  { col4[0]=X+M; col4[1]=C+M; col4[2]=M; }
+            else if (h < 3.0f/6.0f)  { col4[0]=M;   col4[1]=C+M; col4[2]=X+M; }
+            else if (h < 4.0f/6.0f)  { col4[0]=M;   col4[1]=X+M; col4[2]=C+M; }
+            else if (h < 5.0f/6.0f)  { col4[0]=X+M; col4[1]=M;   col4[2]=C+M; }
+            else                     { col4[0]=C+M; col4[1]=M;   col4[2]=X+M; }
+            col4[3] = paramAlpha_;
+            if (ImGui::ColorPicker4(u8"##colorpicker", col4, ImGuiColorEditFlags_DisplayHSV | ImGuiColorEditFlags_AlphaBar)) {
                 // RGB → HSL
-                float r = col3[0], g = col3[1], b = col3[2];
+                float r = col4[0], g = col4[1], b = col4[2];
                 float maxVal = fmaxf(r, fmaxf(g, b));
                 float minVal = fminf(r, fminf(g, b));
                 float newL = (maxVal + minVal) * 0.5f;
@@ -1112,6 +1118,7 @@ void ParticleUI::renderUI() {
                 paramHue_ = newH;
                 paramSaturation_ = newS;
                 paramLightness_ = newL;
+                paramAlpha_ = col4[3];
             }
         }
 
@@ -1128,6 +1135,7 @@ void ParticleUI::renderUI() {
                 em.colorHue = paramHue_;
                 em.colorSaturation = paramSaturation_;
                 em.colorLightness = paramLightness_;
+                em.colorAlpha = paramAlpha_;
                 if (paramMeshIdx_ == 0) em.shape = EmitterShape::Box;
                 else if (paramMeshIdx_ == 1) em.shape = EmitterShape::Sphere;
                 else if (paramMeshIdx_ == 2) em.shape = EmitterShape::Disk;
@@ -1231,6 +1239,7 @@ bool initParticleUI(int screenW, int screenH) {
                     cp.settings.paramHue = p.value("paramHue", 90.0f);
                     cp.settings.paramLightness = p.value("paramLightness", 0.5f);
                     cp.settings.paramSaturation = p.value("paramSaturation", 1.0f);
+                    cp.settings.paramAlpha = p.value("paramAlpha", 1.0f);
                     cp.settings.paramBounce = p.value("paramBounce", 0.3f);
                     cp.settings.paramMass = p.value("paramMass", 1.0f);
                     cp.settings.pixelCollision = p.value("pixelCollision", false);
@@ -1270,6 +1279,7 @@ ParticleSettings ParticleUI::getSettings() const {
     s.paramHue = paramHue_;
     s.paramLightness = paramLightness_;
     s.paramSaturation = paramSaturation_;
+    s.paramAlpha = paramAlpha_;
     s.paramBounce = paramBounce_;
     s.paramMass = paramMass_;
     s.pixelCollision = pixelCollision_;
@@ -1299,6 +1309,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     paramHue_ = s.paramHue;
     paramLightness_ = s.paramLightness;
     paramSaturation_ = s.paramSaturation;
+    paramAlpha_ = s.paramAlpha;
     paramBounce_ = s.paramBounce;
     paramMass_ = s.paramMass;
     pixelCollision_ = s.pixelCollision;
@@ -1387,6 +1398,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
     e.colorHue = s.paramHue;
     e.colorLightness = s.paramLightness;
     e.colorSaturation = s.paramSaturation;
+    e.colorAlpha = s.paramAlpha;
     e.textureIndex = (s.paramTexIdx == 0) ? -1 : s.paramTexIdx - 1;
     // 自定义参数永远应用 (不再有useCustomParams开关)
     // gravityOverride不再设置 — gravity统一9.8常量
@@ -1762,7 +1774,7 @@ bool ParticleUI::renderToPixels(unsigned char* pixelBuffer, int w, int h, float 
                  s_diagFrame, stats.activeParticles, stats.maxParticles,
                  stats.emitAccumulator, dt, nonZero, sampled, maxR, maxG, maxB, maxA);
         // 读取第一个存活粒子的类型和颜色 (诊断用)
-        float pdata[20];
+        float pdata[24];
         int pidx = g_particleSystem->readFirstAliveParticle(pdata, 500);
         if (pidx >= 0) {
             int ptype = (int)pdata[16];

@@ -12,12 +12,13 @@
 //   - 3D Perlin风场+湍流
 //   - 地面碰撞反弹
 //
-// 数据布局 (每粒子5*vec4=80字节):
+// 数据布局 (每粒子6*vec4=96字节):
 //   posSize    xyz=3D pos, w=size
 //   velLife    xyz=3D vel, w=life
 //   rotation   x=roll, y=pitch, z=initLife, w=rollVel
 //   angVel     x=pitchVel, y=seed, z=flatness, w=yawVel
 //   typeColor  x=type, y=texIdx, z=hue, w=lightness
+//   extra      x=alpha(用户透明度), yzw=unused
 // ============================================================================
 
 namespace particles {
@@ -33,7 +34,7 @@ static const char* kCS_Physics = R"GLSL(#version 430 core
 layout(local_size_x = 64) in;
 
 struct Particle {
-    vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor;
+    vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor; vec4 extra;
 };
 layout(std430, binding = 0) buffer ParticleBuffer { Particle particles[]; };
 layout(std430, binding = 1) buffer FreeList { uint freeIndices[]; };
@@ -114,9 +115,13 @@ void main(){
         if (baseMass < 0.0) gravity = -gravity;
     }
     // 空气阻力系数: 从质量推导
-    float drag = 0.06 / max(absMass, 0.3);
-    // 钳制次级力(wind/drift/lift)的影响力, 防止极轻粒子被吹飞
-    float massInvClamped = min(massInv, 3.0);
+    // 质量为0的粒子(萤火虫/蒲公英): 极低阻力, 保持灵动飞舞
+    float drag;
+    if (absMass < 0.01) {
+        drag = 0.005;  // 萤火虫/蒲公英: 极低阻力→高速漂移→灵动飞舞
+    } else {
+        drag = 0.03 / max(absMass, 0.3);
+    }
     gravity *= (0.8 + seedA * 0.4);
     turbFactor *= (0.6 + seedC * 0.8);
 
@@ -415,7 +420,7 @@ void main(){
 // === Compute Shader: 粒子发射 (v2: 3D旋转初始化) ===
 static const char* kCS_Emit = R"GLSL(#version 430 core
 layout(local_size_x=64) in;
-struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor;};
+struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra;};
 layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
 layout(std430,binding=2) buffer Counters{uint freeCount;uint aliveCount;};
@@ -529,6 +534,7 @@ void main(){
     p.rotation=vec4(rnd()*6.2832,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
     p.angVel=vec4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel
     p.typeColor=vec4(e.typeParams.x,texIdx,e.typeParams.z,e.typeParams.w);
+    p.extra=vec4(e.sizeDir.w,0.0,0.0,0.0); // x=alpha(用户透明度)
     particles[pi]=p;
 }
 )GLSL";
@@ -547,7 +553,7 @@ out float vBlink;
 flat out uint vType;
 void main(){
     int pi=gl_InstanceID, vi=gl_VertexID;
-    int base=pi*20;
+    int base=pi*24;
     vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
     float size=particleData[base+3];
     float life=particleData[base+7];
@@ -556,6 +562,7 @@ void main(){
     float typeF=particleData[base+16];
     float texIdxF=particleData[base+17];
     float hue=particleData[base+18],lit=particleData[base+19];
+    float alpha=particleData[base+20];
 
     if(life<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vType=99u;return;}
     uint type=uint(typeF);
@@ -615,7 +622,7 @@ void main(){
     else if(h<3.0/6.0)rgb=vec3(0,C,X);else if(h<4.0/6.0)rgb=vec3(0,X,C);
     else if(h<5.0/6.0)rgb=vec3(X,0,C);else rgb=vec3(C,0,X);
     rgb+=M;
-    vColor=vec4(rgb*(1.0+lit*0.5),1.0);
+    vColor=vec4(rgb*(1.0+lit*0.5),alpha);
     vTexIdx=int(texIdxF);
     vGlow=0.0;
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
@@ -719,7 +726,7 @@ vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,
 float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
 void main(){
 int pi=gl_InstanceID;
-int base=pi*20;
+int base=pi*24;
 float typeF=particleData[base+16];
 float life=particleData[base+7];
 float initLife=particleData[base+10];
@@ -895,6 +902,7 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
     gl_Position=vec4(sp2/(uScreenSize*0.5),depthNDC*2.0-1.0,1.0);
 vUV=muv; vTexIdx=int(particleData[base+17]);
 float hue=particleData[base+18],lit=particleData[base+19];
+float alpha=particleData[base+20];
 // typeColor.z 编码: 整数部分=hue, 小数部分=saturation override
 float satOverride = fract(hue);
 hue = floor(hue);
@@ -905,7 +913,7 @@ else if(type==6u)sat=0.05;else if(type==7u)sat=0.3;else if(type==8u)sat=0.2;
 else if(type==9u)sat=0.1;else if(type==10u)sat=0.9;else if(type==11u)sat=0.0;
 else if(type==12u)sat=0.0;else if(type==13u)sat=1.0;
 if(satOverride > 0.001) sat = satOverride;
-vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,lit,sat)*(1.0+lit*0.5),1.0);
+vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,lit,sat)*(1.0+lit*0.5),alpha);
 vec3 L=normalize(vec3(0.3,0.4,0.8));
 vLight=0.4+max(0.0,dot(rn,L))*0.6;
 vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;

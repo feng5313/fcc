@@ -129,6 +129,7 @@ struct EmitterConfig {
     float colorHue = -1.0f;        // 负值=使用默认
     float colorSaturation = -1.0f;
     float colorLightness = -1.0f;
+    float colorAlpha = 1.0f;       // 透明度 (0~1, 默认1.0=不透明)
     // 发射小数累积器 (CPU端维护, 防止低发射率丢帧)
     float emitAccumulator = 0.0f;
 };
@@ -239,9 +240,9 @@ public:
     uint32_t getParticleSSBO() const;
 
     // 读取第一个存活粒子的数据 (供test_runner使用)
-    // out: 20 floats (posSize, velLife, rotation, angVel, typeColor)
+    // out: 24 floats (posSize, velLife, rotation, angVel, typeColor, extra)
     // 返回粒子索引, -1=没有存活粒子
-    int readFirstAliveParticle(float out[20], int maxSearch = 0) const;
+    int readFirstAliveParticle(float out[24], int maxSearch = 0) const;
 
     // 是否已初始化
     bool isReady() const { return initialized_; }

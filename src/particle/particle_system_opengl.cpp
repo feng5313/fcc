@@ -251,7 +251,7 @@ struct ParticleSystem::GPUResources {
 // ============================================================================
 
 // 每粒子64字节 (4*vec4)
-static constexpr int PARTICLE_SIZE = 80; // 5 * vec4 = 80 bytes (v2: 3D aero)
+static constexpr int PARTICLE_SIZE = 96; // 6 * vec4 = 96 bytes (v3: +extra.alpha)
 
 ParticleSystem::~ParticleSystem() {
     shutdown();
@@ -487,7 +487,7 @@ void ParticleSystem::killAllParticles() {
 
     // 清零粒子数据 (life=0 → 死亡状态)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
-    std::vector<uint8_t> zeroData((size_t)maxParticles_ * 80, 0);
+    std::vector<uint8_t> zeroData((size_t)maxParticles_ * PARTICLE_SIZE, 0);
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroData.size(), zeroData.data());
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
@@ -534,6 +534,7 @@ void ParticleSystem::uploadEmitterData() {
         g.posShape[0] = em.posX; g.posShape[1] = em.posY; g.posShape[2] = em.posZ;
         g.posShape[3] = (float)em.shape;
         g.sizeDir[0] = em.sizeX; g.sizeDir[1] = em.sizeY; g.sizeDir[2] = em.sizeZ;
+        g.sizeDir[3] = em.colorAlpha; // alpha传递到Emit CS的sizeDir.w
         g.typeParams[0] = (float)em.type;
         // textureIndex: emitter中存储的是相对变体索引(0=第一种, 1=第二种...)
         // tp.textureIndex是该类型的atlas基地址(如TEX_PETAL_BASE=10)
@@ -956,13 +957,14 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
                                           float lightness, float size, float posZ) {
     if (!gpu_ || !initialized_) return;
-    // Particle布局: 5×vec4 = 20 floats = 80 bytes
+    // Particle布局: 6×vec4 = 24 floats = 96 bytes
     //   posSize    xyz=3D pos, w=size
     //   velLife    xyz=3D vel, w=life
     //   rotation   x=roll, y=pitch, z=initLife, w=rollVel
     //   angVel     x=pitchVel, y=seed, z=flatness, w=yawVel
     //   typeColor  x=type, y=texIdx, z=hue, w=lightness
-    float particle[20] = {};
+    //   extra      x=alpha, yzw=unused
+    float particle[24] = {};
     particle[0] = 0.0f;       // pos.x = 屏幕中心
     particle[1] = 0.0f;       // pos.y = 屏幕中心
     particle[2] = posZ;       // pos.z
@@ -1011,14 +1013,15 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     particle[17] = (float)texIdx;
     particle[18] = hue;
     particle[19] = lightness;
+    particle[20] = 1.0f;       // extra.x = alpha (默认不透明)
 
     // 写入粒子0, 其余粒子保持life=0(死亡)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
     // 先清零整个buffer (确保只有1个活跃粒子)
-    std::vector<uint8_t> zeroData((size_t)maxParticles_ * 80, 0);
+    std::vector<uint8_t> zeroData((size_t)maxParticles_ * PARTICLE_SIZE, 0);
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroData.size(), zeroData.data());
     // 写入粒子0
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 80, particle);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, PARTICLE_SIZE, particle);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 
@@ -1109,7 +1112,7 @@ uint32_t ParticleSystem::getParticleSSBO() const {
     return gpu_->particleSSBO;
 }
 
-int ParticleSystem::readFirstAliveParticle(float out[20], int maxSearch) const {
+int ParticleSystem::readFirstAliveParticle(float out[24], int maxSearch) const {
     if (!gpu_ || !initialized_ || !myMapBuffer) return -1;
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
@@ -1124,11 +1127,11 @@ int ParticleSystem::readFirstAliveParticle(float out[20], int maxSearch) const {
     if (maxSearch > 0) mapCount = std::min(maxSearch, maxParticles_);
     int foundIdx = -1;
     // Scan particles[0..maxSearch-1] for first with life>0
-    // Particle layout: 20 floats per particle, life = float[7]
+    // Particle layout: 24 floats per particle, life = float[7]
     for (int i = 0; i < mapCount; i++) {
-        float life = ptr[i * 20 + 7];
+        float life = ptr[i * 24 + 7];
         if (life > 0.0f) {
-            memcpy(out, &ptr[i * 20], 80);
+            memcpy(out, &ptr[i * 24], 96);
             foundIdx = i;
             break;
         }

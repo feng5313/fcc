@@ -42,8 +42,8 @@ TypeParams getDefaultParams(ParticleType type) {
     switch (type) {
         case ParticleType::Leaf:
             p.windFactor = 2.5f;
-            p.sizeBase = 35.0f;
-            p.sizeVariance = 12.0f;
+            p.sizeBase = 7.0f;
+            p.sizeVariance = 2.4f;
             p.lifeBase = 12.0f;
             p.lifeVariance = 5.0f;
             p.speedBase = 15.0f;
@@ -54,8 +54,8 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Petal:
             p.windFactor = 3.0f;
-            p.sizeBase = 28.0f;
-            p.sizeVariance = 10.0f;
+            p.sizeBase = 5.6f;
+            p.sizeVariance = 2.0f;
             p.lifeBase = 15.0f;
             p.lifeVariance = 5.0f;
             p.speedBase = 8.0f;
@@ -78,8 +78,8 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Paper:
             p.windFactor = 2.0f;
-            p.sizeBase = 40.0f;
-            p.sizeVariance = 15.0f;
+            p.sizeBase = 8.0f;
+            p.sizeVariance = 3.0f;
             p.lifeBase = 10.0f;
             p.lifeVariance = 3.0f;
             p.speedBase = 30.0f;
@@ -114,8 +114,8 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Snow:
             p.windFactor = 1.5f;
-            p.sizeBase = 16.0f;
-            p.sizeVariance = 8.0f;
+            p.sizeBase = 3.2f;
+            p.sizeVariance = 1.6f;
             p.lifeBase = 15.0f;
             p.lifeVariance = 5.0f;
             p.speedBase = 10.0f;
@@ -126,8 +126,8 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Rain:
             p.windFactor = 0.5f;
-            p.sizeBase = 18.0f;
-            p.sizeVariance = 5.0f;
+            p.sizeBase = 3.6f;
+            p.sizeVariance = 1.0f;
             p.lifeBase = 4.0f;
             p.lifeVariance = 1.5f;
             p.speedBase = 80.0f;

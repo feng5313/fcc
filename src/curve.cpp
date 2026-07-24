@@ -535,6 +535,7 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.paramHue      = pj.value("paramHue", ps.paramHue);
     ps.paramLightness = pj.value("paramLightness", ps.paramLightness);
     ps.paramSaturation = pj.value("paramSaturation", ps.paramSaturation);
+    ps.paramAlpha    = pj.value("paramAlpha", ps.paramAlpha);
     ps.paramBounce   = pj.value("paramBounce", ps.paramBounce);
     ps.paramMass     = pj.value("paramMass", ps.paramMass);
     ps.pixelCollision = pj.value("pixelCollision", ps.pixelCollision);
@@ -792,6 +793,7 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
         p["paramHue"] = round6(ps.paramHue);
         p["paramLightness"] = round6(ps.paramLightness);
         p["paramSaturation"] = round6(ps.paramSaturation);
+        p["paramAlpha"] = ps.paramAlpha;
         p["paramBounce"] = round6(ps.paramBounce);
         p["paramMass"] = round6(ps.paramMass);
         p["pixelCollision"] = ps.pixelCollision;
@@ -1188,6 +1190,7 @@ static std::string serializeSingleImage(
       p["paramHue"] = round6(ps.paramHue);
       p["paramLightness"] = round6(ps.paramLightness);
       p["paramSaturation"] = round6(ps.paramSaturation);
+      p["paramAlpha"] = ps.paramAlpha;
       p["paramBounce"] = round6(ps.paramBounce);
       p["paramMass"] = round6(ps.paramMass);
       p["pixelCollision"] = ps.pixelCollision;
@@ -1218,6 +1221,7 @@ static std::string serializeSingleImage(
     p["paramHue"] = round6(particle->paramHue);
     p["paramLightness"] = round6(particle->paramLightness);
     p["paramSaturation"] = round6(particle->paramSaturation);
+    p["paramAlpha"] = particle->paramAlpha;
     p["paramBounce"] = round6(particle->paramBounce);
     p["pixelCollision"] = particle->pixelCollision;
     obj["particle"] = p;
