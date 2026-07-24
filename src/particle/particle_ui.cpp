@@ -2127,11 +2127,6 @@ bool ParticleUI::renderToPixels(unsigned char* pixelBuffer, int w, int h, float 
             float plit = pdata[19];
             dbgPrint("[particle_diag] firstAlive[%d]: type=%d texIdx=%.0f hue=%.1f lit=%.3f pos=(%.1f,%.1f)\n",
                      pidx, ptype, ptexIdx, phue, plit, pdata[0], pdata[1]);
-            // 通知test runner粒子类型 (通过全局变量)
-            extern int g_testFirstAliveType;
-            extern float g_testFirstAliveHue;
-            g_testFirstAliveType = ptype;
-            g_testFirstAliveHue = phue;
         }
     }
 
@@ -2147,6 +2142,115 @@ bool ParticleUI::renderToPixels(unsigned char* pixelBuffer, int w, int h, float 
     updateAndRender(dt);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, g_fboW, g_fboH, 0x80E1, GL_UNSIGNED_BYTE, pixelBuffer);
+    myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return true;
+#endif
+}
+
+// ============================================================================
+// renderSingleParticleToPixels — auto-test专用单粒子渲染
+// 在GL上下文中渲染单个粒子到pixelBuffer (同步glReadPixels)
+// ============================================================================
+bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w, int h,
+                                               int type, int texIdx, float hue, float lit, float size) {
+    if (!g_particleSystem || !pixelBuffer) return false;
+    if (!g_particleTextures) return false;
+
+    // === 确保该类型的贴图已生成并上传GPU ===
+    switch (type) {
+        case 0:  g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT); break;
+        case 1:  g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT); break;
+        case 2:  g_particleTextures->ensureSlots(TEX_DAND_BASE, 10); break;
+        case 3:  g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10); break;
+        case 4:  g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); break;
+        case 5:  g_particleTextures->ensureSlots(TEX_FLY_BASE, 10); break;
+        case 6:  g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10); break;
+        case 7:  g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
+        case 8:  g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); break;
+        case 9:  g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10); break;
+        case 10: g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10); break;
+        case 11: g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10); break;
+        case 12: g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
+        case 13: g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
+    }
+    g_particleTextures->flushPendingUploads();
+
+#ifdef FCC_USE_DX11
+    // === FBO创建/复用 ===
+    #ifndef GL_FRAMEBUFFER
+    #define GL_FRAMEBUFFER          0x8D40
+    #endif
+    #ifndef GL_COLOR_ATTACHMENT0
+    #define GL_COLOR_ATTACHMENT0    0x8CE0
+    #endif
+    #ifndef GL_FRAMEBUFFER_COMPLETE
+    #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+    #endif
+    typedef void (*GLGenFramebuffersProc)(int, unsigned int*);
+    typedef void (*GLDeleteFramebuffersProc)(int, const unsigned int*);
+    typedef void (*GLBindFramebufferProc)(unsigned int, unsigned int);
+    typedef void (*GLFramebufferTexture2DProc)(unsigned int, unsigned int, unsigned int, unsigned int, int);
+    static GLGenFramebuffersProc pGenFBO = (GLGenFramebuffersProc)glfwGetProcAddress("glGenFramebuffers");
+    static GLDeleteFramebuffersProc pDelFBO = (GLDeleteFramebuffersProc)glfwGetProcAddress("glDeleteFramebuffers");
+    static GLBindFramebufferProc pBindFBO = (GLBindFramebufferProc)glfwGetProcAddress("glBindFramebuffer");
+    static GLFramebufferTexture2DProc pFBOTexture = (GLFramebufferTexture2DProc)glfwGetProcAddress("glFramebufferTexture2D");
+    if (!pGenFBO || !pBindFBO || !pFBOTexture) return false;
+
+    static unsigned int s_fbo = 0, s_fboTex = 0;
+    static int s_fboW = 0, s_fboH = 0;
+
+    if (s_fboW != w || s_fboH != h) {
+        if (s_fboTex) { glDeleteTextures(1, &s_fboTex); s_fboTex = 0; }
+        if (s_fbo && pDelFBO) { pDelFBO(1, &s_fbo); s_fbo = 0; }
+    }
+    if (!s_fbo) {
+        pGenFBO(1, &s_fbo);
+        glGenTextures(1, &s_fboTex);
+        glBindTexture(GL_TEXTURE_2D, s_fboTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        pBindFBO(GL_FRAMEBUFFER, s_fbo);
+        pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_fboTex, 0);
+        pBindFBO(GL_FRAMEBUFFER, 0);
+        s_fboW = w; s_fboH = h;
+    }
+
+    // === 渲染 ===
+    pBindFBO(GL_FRAMEBUFFER, s_fbo);
+    glViewport(0, 0, w, h);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    g_particleSystem->setScreenSize(w, h);
+    screenW_ = w;
+    screenH_ = h;
+
+    // 注入单个粒子到SSBO (清零+写1个粒子)
+    g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size);
+
+    // 仅渲染不更新物理 (injectSingleParticle直接写SSBO, 无需memory barrier)
+    g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());
+
+    // 同步读取像素 (test模式不在乎性能)
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer); // GL_RGBA
+
+    pBindFBO(GL_FRAMEBUFFER, 0);
+    return true;
+#else
+    // OpenGL模式: 使用标准FBO
+    if (!ensureFBO(w, h)) return false;
+    myGlBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    glViewport(0, 0, w, h);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    g_particleSystem->setScreenSize(w, h);
+    screenW_ = w; screenH_ = h;
+    g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size);
+    g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, 0x80E1, GL_UNSIGNED_BYTE, pixelBuffer); // GL_BGRA
     myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
     return true;
 #endif

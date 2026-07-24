@@ -194,6 +194,11 @@ public:
     // 输出: pixelBuffer (RGBA, w*h*4)
     bool renderToPixels(unsigned char* pixelBuffer, int w, int h, float dt);
 
+    // auto-test专用: 渲染单个粒子到pixelBuffer (黑色底图, 同步glReadPixels)
+    // type=0..13, texIdx=atlas slot index, hue/lit/size=粒子参数
+    bool renderSingleParticleToPixels(unsigned char* pixelBuffer, int w, int h,
+                                      int type, int texIdx, float hue, float lit, float size);
+
     // 测试接口: 清除所有发射器 (用于auto-test)
     void clearAllEmitters() { clearAllSlotEmitters(); }
     // 测试接口: 模拟UI面板自定义类型按钮点击 (与renderUI中按钮点击逻辑完全一致)

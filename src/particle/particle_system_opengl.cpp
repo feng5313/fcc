@@ -1171,11 +1171,21 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasUVs[0]");
     if (loc >= 0 && atlasCount_ > 0)
         myUniform4fv(loc, atlasCount_, atlasUVs_);
-    loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
-    myUniform1i(loc, 1);
     loc = myGetUniformLocation(gpu_->renderProgram, "uTime");
     if (loc >= 0) myUniform1f(loc, env_.time);
 
+    // Pass 2a: 非发光类型 (normal alpha blend)
+    loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
+    myUniform1i(loc, 1);
+    myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    myBindVertexArray(gpu_->dummyVAO);
+    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
+    myBindVertexArray(0);
+
+    // Pass 2b: 发光类型 (additive blend)
+    loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
+    myUniform1i(loc, 2);
+    myBlendFunc(GL_SRC_ALPHA, GL_ONE);
     myBindVertexArray(gpu_->dummyVAO);
     myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
     myBindVertexArray(0);

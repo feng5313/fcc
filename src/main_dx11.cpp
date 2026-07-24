@@ -1181,7 +1181,7 @@ int main(int argc, char **argv) {
       // 碰撞背景上传: DX11模式下从backbuffer捕获图像内容
       static int s_collisionUploadCounter = 0;
       if (particles::g_particleUI && glParticleCtx &&
-          particles::g_particleUI->isActive()) {
+          (particles::g_particleUI->isActive() || autoTest)) {
         // 粒子FBO使用全分辨率 (与DX11 backbuffer 1:1匹配, 无缩放模糊)
         int particleW = g_dx11.width;
         int particleH = g_dx11.height;
@@ -1224,7 +1224,16 @@ int main(int argc, char **argv) {
         s_lastParticleTime = curTime;
         // 仅在粒子激活时才做GL渲染+PBO回读; 面板打开但未激活时跳过
         bool rendered = false;
-        if (particles::g_particleUI->isActive()) {
+        if (autoTest) {
+            // auto-test: 渲染单个粒子到pixelBuffer
+            AutoTestRenderRequest req = autoTestGetRenderRequest();
+            if (req.valid) {
+                rendered = particles::g_particleUI->renderSingleParticleToPixels(
+                    s_particleBuf, particleW, particleH,
+                    req.type, req.texIdx, req.hue, req.lit, req.size);
+                if (rendered) autoTestNotifyRendered();
+            }
+        } else if (particles::g_particleUI->isActive()) {
             rendered = particles::g_particleUI->renderToPixels(s_particleBuf, particleW, particleH, particleDt);
         }
 
