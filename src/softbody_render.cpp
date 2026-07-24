@@ -130,6 +130,9 @@ float s_lastScale = -1.0f;
 ImTextureID s_lastTextureId = 0;
 SBConfigSnapshot s_lastConfig = {};
 bool s_configInitialized = false;
+// 缩放debounce状态(文件级, prepareFirstFramePhysics需要清除s_pendingScale)
+double s_lastScaleChangeTime = 0;
+float s_pendingScale = -1.0f;
 
 // 微风(Wind)运行时状态
 bool s_windRuntimeEnabled = true; // 运行时开关(从config初始化, W键切换)
@@ -236,14 +239,12 @@ bool prepareFirstFramePhysics() {
   s_deformClearCountdown = 0;
 
   // 4. 再次调用updateSoftBody处理rebuild结果+上传GPU+首次物理步进
-  //    此时checkSoftBodyRebuild检测到s_rebuildResultReady=true→处理结果
-  //    →uploadToGPU→stepPhysics→绑定deform buffer
-  //    用一个物理步长的dt使初始冲量正确施加
   float physDt = 1.0f / (float)g_config.physicsFps;
   updateSoftBody(physDt);
 
-  // 5. 预模拟多个物理步长: 让初始冲量/布料效果充分展开
-  //    避免首帧只显示微小变形，数帧后才看到明显物理效果
+  // 5. 预模拟多个物理步长: 让初始冲量效果充分展开
+  //    主循环首2帧被粒子系统初始化(~200ms)和字体加载(~180ms)阻塞，
+  //    期间几乎无法执行物理步。不预模拟的话，布料晃动在~400ms后才可见。
   for (int i = 0; i < 10; i++)
     updateSoftBody(physDt);
 
@@ -251,6 +252,9 @@ bool prepareFirstFramePhysics() {
   //    （prepareFirstFramePhysics期间currentTime=0，主循环首帧currentTime跳到大值
   //     导致debounce条件currentTime-lastScaleChangeTime>=0.1立即满足）
   s_lastScale = g_viewer.scale;
+  // 清除pending scale: 否则首帧立即触发scaleChanged=true → 第二次rebuild
+  // 第二次rebuild impulse=0，覆盖首次rebuild的初始冲量 → "只动了一帧"
+  s_pendingScale = -1.0f;
 
   bool ready = s_gpuActive;
   dbgPrint("[物理预初始化] 同步完成, gpuActive=%d\n", (int)ready);
@@ -385,8 +389,6 @@ bool checkSoftBodyRebuild() {
 
   // 缩放debounce
   bool scaleChanged = false;
-  static double s_lastScaleChangeTime = 0;
-  static float s_pendingScale = -1.0f;
   if (g_viewer.dimsLoaded && g_viewer.scale > 0) {
     if (std::abs(g_viewer.scale - s_lastScale) > 0.001f) {
       s_pendingScale = g_viewer.scale;
@@ -494,12 +496,9 @@ bool checkSoftBodyRebuild() {
     // 阻止旧GPU数据被uploadToGPU/stepPhysics使用，
     // 直到新rebuild完成并上传正确数据。
     s_gpuUploaded = true;
-    // countdown=0: 异步rebuild期间deform buffer已由上方setDeformBuffer(nullptr,0)清除，
-    // 且updateSoftBody()在s_rebuildRunning=true时提前返回（line 817），
-    // 所以rebuild期间deform buffer必然保持null，无需额外倒计时保护。
-    // rebuild完成后uploadToGPU()+stepPhysics()产出全新正确的renderUAV数据，
-    // 可立即绑定deform buffer，消除不必要的5帧（~83ms@60fps）延迟。
-    s_deformClearCountdown = 0;
+    // 5帧倒计时：确保异步rebuild期间GPU bufRender（含旧封面变形数据）不被VS读取
+    // 这是防止首帧乱模的关键保护，不可移除
+    s_deformClearCountdown = 5;
 #endif
 
     // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从全图布料→混合)
@@ -584,9 +583,63 @@ bool checkSoftBodyRebuild() {
         render::g_backend->updateMeshVertices(g_mesh, flatVBO.data(), div * div);
     }
 
-    if (s_rebuildRunning.load(std::memory_order_acquire)) {
+    if (cloth || (!hybrid && !cloth)) {
+      // ================================================================
+      // 同步路径: 纯布料(physDiv=64, <5ms)或清空
+      // 不走异步线程 — 消除线程调度延迟和s_rebuildRunning阻塞
+      // ================================================================
+      
+      // 如果旧hybrid异步线程在跑，等它完成（避免数据竞争）
+      if (s_rebuildRunning.load(std::memory_order_acquire)) {
+        double tWait = platformGetTime();
+        std::lock_guard<std::mutex> lk(s_rebuildMutex);
+        dbgPrint("[物理rebuild] 等待旧异步线程: %.1fms\n",
+                 (platformGetTime() - tWait) * 1000.0);
+        s_rebuildResultReady = false;
+        s_rebuildPending.store(false, std::memory_order_release);
+        s_rebuildRunning.store(false, std::memory_order_release);
+      }
+
+      if (cloth) {
+        g_softbody.hybridMode = false;
+        g_softbody.fullMeshMode = true;
+        g_softbody.setCurves({});
+        g_softbody.setImageBounds(
+            std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+            std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
+            std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+            std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
+        double tRb = platformGetTime();
+        g_softbody.rebuild(meshDiv);
+        g_softbody.computeRenderVertices();
+        dbgPrint("[物理rebuild] 同步cloth: %.1fms physDiv=%d 质点=%d 约束=%zu\n",
+                 (platformGetTime() - tRb) * 1000.0,
+                 g_softbody.physDiv, g_softbody.particleCount,
+                 g_softbody.constraints.size());
+
+        if (render::g_backend && g_mesh != render::INVALID_MESH &&
+            g_softbody.vertexCount > 0)
+          render::g_backend->updateMeshVertices(
+              g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+
+        s_gpuUploaded = false;
+        if (s_useGPU.load(std::memory_order_acquire) && g_softbody.active)
+          uploadToGPU();
+      } else {
+        g_softbody.clear();
+        s_gpuUploaded = true;
+      }
+
+      needRebuild = false;
+      // 同步rebuild: 同帧完成uploadToGPU，数据正确，不需要countdown保护
+      s_deformClearCountdown = 0;
+
+    } else if (s_rebuildRunning.load(std::memory_order_acquire)) {
       s_rebuildPending.store(true, std::memory_order_release);
     } else {
+      // ================================================================
+      // 异步路径: 仅混合模式(有曲线, physDiv=256≈65K质点+曲线相交)
+      // ================================================================
       s_rebuildRunning.store(true, std::memory_order_release);
       s_rebuildPending.store(false, std::memory_order_release);
       s_rebuildResultReady = false;
@@ -595,32 +648,19 @@ bool checkSoftBodyRebuild() {
                    curvesCopy = std::move(curvesCopy)]() {
         std::lock_guard<std::mutex> lk(s_rebuildMutex);
 
-        if (hybrid) {
-          // 混合模式: 曲线=柔体(边缘固定, 重力下垂) + 曲线外=布料
-          g_softbody.hybridMode = true;
-          g_softbody.fullMeshMode = true;
-          g_softbody.setCurves(curvesCopy);
-          g_softbody.setImageBounds(
-              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
-              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
-          g_softbody.rebuild(meshDiv);
-        } else if (cloth) {
-          // 无曲线纯布料模式
-          g_softbody.hybridMode = false;
-          g_softbody.fullMeshMode = true;
-          g_softbody.setCurves({});
-          g_softbody.setImageBounds(
-              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
-              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
-          g_softbody.rebuild(meshDiv);
-        } else {
-          g_softbody.clear();
-        }
+        g_softbody.hybridMode = true;
+        g_softbody.fullMeshMode = true;
+        g_softbody.setCurves(curvesCopy);
+        g_softbody.setImageBounds(
+            std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+            std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
+            std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
+            std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
+        double tRb = platformGetTime();
+        g_softbody.rebuild(meshDiv);
         g_softbody.computeRenderVertices();
+        dbgPrint("[rebuild计时] hybrid同步段: %.1fms\n",
+                 (platformGetTime() - tRb) * 1000.0);
 
         s_rebuildResultReady = true;
         s_rebuildRunning.store(false, std::memory_order_release);
@@ -816,6 +856,7 @@ void updateSoftBody(float dt) {
   if (hasCurves || g_softbody.active) {
 #ifdef FCC_USE_DX11
     // 等待异步rebuild完成再执行GPU物理（避免读写冲突）
+    // 仅hybrid异步路径会触发此条件；cloth同步路径下s_rebuildRunning=false
     if (s_rebuildRunning.load(std::memory_order_acquire))
       return;
     if (s_useGPU.load(std::memory_order_acquire) && s_gpuUploaded && g_softbody.active) {
