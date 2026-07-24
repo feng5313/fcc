@@ -72,8 +72,8 @@ inline const char* typeName(ParticleType t) {
 // 粒子类型物理参数 (每种类型有不同的物理行为)
 // ============================================================================
 struct TypeParams {
-    float gravity = 9.8f;        // 重力 (m/s²)
-    float drag = 0.5f;           // 空气阻力系数
+    float gravity = 0.0f;        // 重力加速度 (px/s², 正=下落, 负=上升, 0=不受重力)
+    float drag = 0.0f;           // 空气阻力系数 (GPU用: accel_drag = drag * v²)
     float windFactor = 1.0f;     // 风力影响系数 (0=不受风, 1=完全受风)
     float sizeBase = 10.0f;      // 基础大小 (像素)
     float sizeVariance = 3.0f;   // 大小随机范围

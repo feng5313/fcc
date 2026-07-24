@@ -709,124 +709,25 @@ void ParticleSystem::update(float dt) {
     envUBO.collision2[0] = (float)screenH_;
     envUBO.collision2[1] = (float)winX_;
     envUBO.collision2[2] = (float)winY_;
-    // 每类型物理参数 (gravity, drag, windFactor, turbFactor)
-    // gravity: 正=下落, 负=上升 (px/s²)
-    // drag: 二次阻力系数k (accel_drag = k * v²), 终端速度 v_t = sqrt(g/k)
-    //   drag=0.015, g=400 → v_t≈163px/s (落叶缓慢飘落)
-    //   drag=0.040, g=250 → v_t≈79px/s (花瓣极慢飘落)
-    //   drag=0.025, g=150 → v_t≈77px/s (雪缓慢飘落)
-    //   drag=0.002, g=2000 → v_t=1000px/s (雨快速)
-    static const float typePhys[14][4] = {
-        {400.0f,  0.015f, 2.5f, 1.5f},  // Leaf: v_t≈163
-        {250.0f,  0.040f, 3.5f, 2.5f},  // Petal: v_t≈79
-        {80.0f,   0.030f, 5.0f, 3.0f},  // Dandelion: v_t≈52 (极轻, 随风飘)
-        {600.0f,  0.010f, 2.0f, 1.0f},  // Paper: v_t≈245
-        {1200.0f, 0.005f, 0.5f, 0.5f},  // Spark: v_t≈490
-        {0.0f,    0.010f, 0.3f, 2.0f},  // Firefly: 无重力, 悬浮
-        {150.0f,  0.025f, 1.5f, 1.2f},  // Snow: v_t≈77
-        {800.0f,  0.003f, 0.5f, 0.1f},  // Rain: v_t≈516 (适中, 不弹跳)
-        {3000.0f, 0.0015f,0.3f, 0.3f},  // Hail: v_t≈1414
-        {0.0f,    0.0f,   0.0f, 0.0f},  // Lightning
-        {-800.0f, 0.010f, 1.0f, 2.5f},  // Fire (上升)
-        {-300.0f, 0.015f, 1.5f, 2.0f},  // Steam
-        {-150.0f, 0.020f, 2.0f, 1.5f},  // Smoke
-        {1200.0f, 0.005f, 0.5f, 0.5f},  // Firework
-    };
-    // 检查emitter的override参数, 覆盖默认物理参数
-    bool hasOverride[16] = {};
-    float overridePhys[16][4] = {};
-    for (auto& em : emitters_) {
-        if (em.type >= ParticleType::Count) continue;
-        int ti = (int)em.type;
-        if (ti < 0 || ti >= 16) continue;
-        // 第一次遇到该类型: 复制默认值
-        if (!hasOverride[ti]) {
-            if (ti < 14) {
-                overridePhys[ti][0] = typePhys[ti][0];
-                overridePhys[ti][1] = typePhys[ti][1];
-                overridePhys[ti][2] = typePhys[ti][2];
-                overridePhys[ti][3] = typePhys[ti][3];
-            }
-            hasOverride[ti] = true;
+    // === 每类型物理参数: 从getDefaultParams()和getDefaultMass()动态生成 ===
+    // 唯一数据源: getDefaultParams + getDefaultMass → 不再有任何独立硬编码列表
+    static float typePhys[16][4] = {};
+    static float typeMassDefaults[16] = {};
+    static float typeBuoyancyDefaults[16] = {};
+    static bool s_physInitialized = false;
+    if (!s_physInitialized) {
+        for (int i = 0; i < (int)ParticleType::Count; i++) {
+            TypeParams tp = getDefaultParams((ParticleType)i);
+            // TypeParams.gravity是per-type的px/s²值 (与161df33 typePhys一致)
+            //   正值=下落, 负值=上升, 0=不受重力
+            typePhys[i][0] = tp.gravity;     // 直接使用, 无需转换
+            typePhys[i][1] = tp.drag;        // GPU用的二次阻力系数
+            typePhys[i][2] = tp.windFactor;
+            typePhys[i][3] = tp.turbulenceFactor;
+            typeMassDefaults[i] = getDefaultMass((ParticleType)i);
+            typeBuoyancyDefaults[i] = tp.buoyancy;  // px/s², 正=上升
         }
-        // 应用override
-        if (em.gravityOverride >= 0) {
-            overridePhys[ti][0] = em.gravityOverride * 100.0f; // UI使用0-25, 放大到像素空间
-        }
-        if (em.windFactorOverride >= 0) {
-            overridePhys[ti][2] = em.windFactorOverride;
-        }
-    }
-    // 填充到UBO
-    for (int i = 0; i < 16; i++) {
-        if (i < 14 && hasOverride[i]) {
-            envUBO.typePhysics[i*4+0] = overridePhys[i][0];
-            envUBO.typePhysics[i*4+1] = overridePhys[i][1];
-            envUBO.typePhysics[i*4+2] = overridePhys[i][2];
-            envUBO.typePhysics[i*4+3] = overridePhys[i][3];
-        } else if (i < 14) {
-            envUBO.typePhysics[i*4+0] = typePhys[i][0];
-            envUBO.typePhysics[i*4+1] = typePhys[i][1];
-            envUBO.typePhysics[i*4+2] = typePhys[i][2];
-            envUBO.typePhysics[i*4+3] = typePhys[i][3];
-        } else {
-            envUBO.typePhysics[i*4+0] = 0;
-            envUBO.typePhysics[i*4+1] = 0;
-            envUBO.typePhysics[i*4+2] = 0;
-            envUBO.typePhysics[i*4+3] = 0;
-        }
-    }
-
-    // 每类型惯性质量默认值 (0=特殊: 无重力, 最大漂浮感)
-    // 从旧shader硬编码的typeMassInv倒数转换: mass = 1/massInv
-    static const float typeMassDefaults[14] = {
-        2.0f,   // Leaf (massInv=0.5)
-        1.5f,   // Petal (massInv=0.667)
-        0.0f,   // Dandelion (特殊: 无重力漂浮)
-        3.0f,   // Paper (massInv=0.333)
-        1.25f,  // Spark (massInv=0.8)
-        0.0f,   // Firefly (特殊: 无重力漂浮)
-        2.0f,   // Snow (massInv=0.5)
-        10.0f,  // Rain (massInv=0.1)
-        15.0f,  // Hail (massInv=0.067)
-        1.0f,   // Lightning (massInv=1.0)
-        0.4f,   // Fire (massInv=2.5)
-        0.4f,   // Steam (massInv=2.5)
-        0.4f,   // Smoke (massInv=2.5)
-        1.0f,   // Firework (massInv=1.0)
-    };
-    // 收集emitter的mass override (按类型)
-    float overrideMass[16] = {};
-    bool hasMassOverride[16] = {};
-    for (auto& em : emitters_) {
-        if (em.type >= ParticleType::Count) continue;
-        int ti = (int)em.type;
-        if (ti < 0 || ti >= 16) continue;
-        if (em.massOverride >= 0.0f) {
-            overrideMass[ti] = em.massOverride;
-            hasMassOverride[ti] = true;
-        }
-    }
-    for (int i = 0; i < 16; i++) {
-        if (i < 14 && hasMassOverride[i]) {
-            envUBO.typeMass[i] = overrideMass[i];
-        } else if (i < 14) {
-            envUBO.typeMass[i] = typeMassDefaults[i];
-        } else {
-            envUBO.typeMass[i] = 1.0f;
-        }
-    }
-
-    // 每类型浮力 (px/s², 正=上升): buoyancy > gravity(980) 时净力向上
-    static const float typeBuoyancyDefaults[14] = {
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-        1200.0f, // Fire (净↑220)
-        1100.0f, // Steam (净↑120)
-        1050.0f, // Smoke (净↑70)
-        0.0f,    // Firework
-    };
-    for (int i = 0; i < 16; i++) {
-        envUBO.typeBuoyancy[i] = (i < 14) ? typeBuoyancyDefaults[i] : 0.0f;
+        s_physInitialized = true;
     }
 
     // 更新预创建UBO (避免每帧alloc/free)
