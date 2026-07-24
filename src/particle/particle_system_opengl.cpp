@@ -584,6 +584,7 @@ void ParticleSystem::uploadEmitterData() {
         g.extraParams[0] = tp.rotationSpeed;
         g.extraParams[1] = tp.windFactor;
         g.extraParams[2] = (em.textureIndex >= 0) ? 1.0f : 0.0f; // 锁定纹理变体标志
+        g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(typeBase), 供shader计算变体
 
         // 方向归一化
         float dlen = sqrtf(em.dirX*em.dirX + em.dirY*em.dirY + em.dirZ*em.dirZ);

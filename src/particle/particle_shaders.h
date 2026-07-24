@@ -459,23 +459,12 @@ void main(){
     uint pt=uint(e.typeParams.x);
     // shapeParam编码: angVel.z
     // 对于叶子/花瓣: shapeParam = aspect ratio (length/width ratio, <1=长条, >1=宽圆)
-    // 对于其他类型: shapeParam = flatness (0=非扁平, 1=扁平)
-    float shapeParam=0, irv=0, ipv=0, iyv=0;
-    float initPitch=0.0; // billboard类型默认pitch=0(正面朝向相机), 扁平类型设为随机
     // texIdx先计算(需要用于形状参数)
     // Leaf有10种(0-9), Petal有12种(0-11), 其余10种(0-9)
     float numVariants = (pt==0u) ? 10.0 : (pt==1u) ? 12.0 : 10.0;
-    // 关键: e.typeParams.y存储的是base textureIndex
-    // 当emitter指定了具体textureIndex(>=0, 非默认base)时, 使用精确值(单变体模式)
-    // 当textureIndex为默认base时(-1→CPU端转为base值), 随机选择变体
-    // CPU端: textureIndex<0时typeParams.y=base(如TEX_LEAF_BASE=0), 表示随机
-    //        textureIndex>=0时typeParams.y=base+specifiedIdx, 表示指定
-    // 这里: 如果typeParams.y恰好等于该类型的base值(如Leaf=0, Petal=10), 则随机
-    //        否则使用精确值(单变体)
-    float typeBase = (pt==0u) ? 0.0 : (pt==1u) ? 10.0 : (pt==2u) ? 22.0 : (pt==3u) ? 32.0 :
-                     (pt==4u) ? 42.0 : (pt==5u) ? 52.0 : (pt==6u) ? 62.0 : (pt==7u) ? 72.0 :
-                     (pt==8u) ? 82.0 : (pt==9u) ? 92.0 : (pt==10u) ? 102.0 : (pt==11u) ? 112.0 :
-                     (pt==12u) ? 122.0 : 132.0;
+    // typeBase从CPU端传入(e.extraParams.w = tp.textureIndex = TEX_xxx_BASE)
+    // 不再在shader中硬编码, 避免删/增粒子类型时遗漏
+    float typeBase = e.extraParams.w;
     float texIdx;
     // extraParams.z: CPU端设置 — 1=锁定变体(textureIndex>=0), 0=随机选择
     if (e.extraParams.z > 0.5) {
