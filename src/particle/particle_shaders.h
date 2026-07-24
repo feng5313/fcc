@@ -105,8 +105,6 @@ void main(){
     }
     // 钳制次级力(wind/drift/lift)的影响力, 防止极轻粒子被吹飞
     float massInvClamped = min(massInv, 3.0);
-
-    // 微调
     gravity *= (0.8 + seedA * 0.4);
     // 质量为0的粒子: 不受重力影响, 完全漂浮(由mass=0驱动, 非type硬编码)
     if (baseMass < 0.01) gravity = 0.0;
