@@ -484,7 +484,7 @@ void main(){
     uint variant = uint(max(0.0, texIdx - typeBase));
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为
-            float la[11]=float[11](0.25,0.85,0.65,0.20,0.80,0.75,1.1,0.60,0.70,0.55,0.50);
+            float la[11]=float[11](0.25,0.95,0.72,0.20,1.10,1.28,0.95,0.77,0.50,0.55,0.50);
             shapeParam = la[min(variant,10u)];
             initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角→翻滚效果
             if(shapeParam<0.3){ // 细长叶: 偏航摆动为主, 不翻滚

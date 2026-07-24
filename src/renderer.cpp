@@ -335,7 +335,7 @@ void renderFrame() {
                      idx + 1, v.images.size(), fn.c_str(), typeTag,
                      dimStr, actualZoom, volStr, posStr);
         }
-        const char* resident = v.residentMode ? _(" [驻留]") : "";
+        const char* resident = v.residentMode ? _(" [速退关]") : "";
         ImGui::GetWindowDrawList()->AddRectFilled(
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));

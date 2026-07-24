@@ -972,25 +972,7 @@ void renderContextMenu() {
         sc = "B";
       if (ImGui::MenuItem(g_overlay.visible ? _("退出布料编辑") : _("布料区域编辑"),
                           sc.c_str())) {
-        g_overlay.toggleVisible();
-        if (g_overlay.visible) {
-          v.savedResidentMode = v.residentMode;
-          if (!v.residentMode) {
-            v.residentMode = true;
-#ifdef _WIN32
-            setResidentMode(true);
-#endif
-          }
-        } else {
-          if (v.residentMode != v.savedResidentMode) {
-            v.residentMode = v.savedResidentMode;
-#ifdef _WIN32
-            setResidentMode(v.residentMode);
-#endif
-          }
-        }
-        v.showToast(g_overlay.visible ? _("右键画线框") : _("右键拖拽"));
-        v.needsUpdate = true;
+        toggleOverlayWithResident();
         ImGui::CloseCurrentPopup();
       }
     }
@@ -1279,101 +1261,6 @@ static void configCheckbox(const char *label, bool *v) {
     s_configDirty = true;
 }
 
-// ============================================================================
-// Restore ALL settings to defaults — delete fcc.json, reload everything
-// ============================================================================
-// Copy physics + bezier fields from src to dst
-static void copyPhysicsBezier(const FccConfig& src, FccConfig& dst) {
-  dst.gravityFactor = src.gravityFactor;
-  dst.forceFactor = src.forceFactor;
-  // Cloth
-  dst.sbEnabled = src.sbEnabled;
-  dst.sbGravity = src.sbGravity;
-  dst.physicsFps = src.physicsFps;
-  dst.sbScale = src.sbScale;
-  dst.sbMass = src.sbMass;
-  dst.sbMinMass = src.sbMinMass;
-  dst.sbMeshDivisions = src.sbMeshDivisions;
-  dst.sbIterations = src.sbIterations;
-  dst.sbDamping = src.sbDamping;
-  dst.sbStiffness = src.sbStiffness;
-  dst.sbSpringK = src.sbSpringK;
-  dst.sbDomeHeight = src.sbDomeHeight;
-  dst.sbCollisionIterations = src.sbCollisionIterations;
-  dst.sbInitialImpulse = src.sbInitialImpulse;
-  dst.sbPokeStrength = src.sbPokeStrength;
-  dst.sbDragInfluence = src.sbDragInfluence;
-  dst.sbNestingMassMult = src.sbNestingMassMult;
-  dst.sbMaxStretch = src.sbMaxStretch;
-  dst.sbRmbImpulse = src.sbRmbImpulse;
-  dst.sbRmbImpulseRadius = src.sbRmbImpulseRadius;
-  dst.sbRmbDragBreak = src.sbRmbDragBreak;
-  dst.sbRmbDragRadius = src.sbRmbDragRadius;
-  dst.sbRmbDragStrength = src.sbRmbDragStrength;
-  dst.rmbHoldDuration = src.rmbHoldDuration;
-  // Full cloth
-  dst.clothEnabled = src.clothEnabled;
-  dst.sbClothMeshDivisions = src.sbClothMeshDivisions;
-  dst.sbClothMass = src.sbClothMass;
-  dst.sbClothDamping = src.sbClothDamping;
-  dst.sbClothStiffness = src.sbClothStiffness;
-  dst.sbClothSpringK = src.sbClothSpringK;
-  dst.sbClothDragInfluence = src.sbClothDragInfluence;
-  dst.sbClothInitialImpulse = src.sbClothInitialImpulse;
-  dst.sbClothMaxStretch = src.sbClothMaxStretch;
-  dst.sbClothRmbDragBreak = src.sbClothRmbDragBreak;
-  dst.sbClothRmbDragRadius = src.sbClothRmbDragRadius;
-  dst.sbClothRmbDragStrength = src.sbClothRmbDragStrength;
-  dst.sbClothRmbImpulse = src.sbClothRmbImpulse;
-  dst.sbClothRmbImpulseRadius = src.sbClothRmbImpulseRadius;
-  // Wind
-  dst.windEnabled = src.windEnabled;
-  dst.windIntervalMin = src.windIntervalMin;
-  dst.windIntervalMax = src.windIntervalMax;
-  dst.windForceMin = src.windForceMin;
-  dst.windForceMax = src.windForceMax;
-  dst.windDuration = src.windDuration;
-  dst.windDirection = src.windDirection;
-  dst.windWavelength = src.windWavelength;
-  dst.windFrequency = src.windFrequency;
-  // Bezier
-  dst.bezierControlPoints = src.bezierControlPoints;
-  dst.bezierHandleRadius = src.bezierHandleRadius;
-  // RMB draw parameters
-  dst.sbRmbDrawMinDiameter = src.sbRmbDrawMinDiameter;
-  dst.sbRmbDrawArcTimeMax = src.sbRmbDrawArcTimeMax;
-  dst.sbRmbDrawArcTurnbackDeg = src.sbRmbDrawArcTurnbackDeg;
-  dst.sbRmbDrawArcSagittaRatio = src.sbRmbDrawArcSagittaRatio;
-}
-
-// Restore general (non-physics, non-bezier) settings to defaults
-// (forward declaration — restoreAllDefaults defined below)
-static void restoreAllDefaults();
-static void restoreGeneralDefaults() {
-  FccConfig saved = g_config;
-  restoreAllDefaults();
-  copyPhysicsBezier(saved, g_config);
-}
-
-static void restoreAllDefaults() {
-  // 1. Delete fcc.json so all user overrides are gone
-  if (!s_jsonPath.empty()) {
-    std::error_code ec;
-    std::filesystem::remove(s_jsonPath, ec);
-  }
-  // 2. Clear in-memory user settings
-  s_userSettings.clear();
-
-  // 3. Reset g_config to compiled-in defaults (re-construct)
-  g_config = FccConfig{};
-
-  // 4. Re-initialize key bindings to defaults
-  keybinds().init();
-
-  // 5. Trigger UI refresh
-  auto &v = g_viewer;
-  v.needsUpdate = true;
-}
 
 // ============================================================================
 // Settings window
@@ -1489,12 +1376,36 @@ void renderSettingsWindow() {
 
       // ---- 显示 ----
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("显示"));
+      {
+        ImGui::SameLine(0, 20);
+        if (ImGui::SmallButton(_("恢复默认##display"))) {
+          FccConfig d{};
+          g_config.preloadCount = d.preloadCount;
+          g_config.infoBarDurationMs = d.infoBarDurationMs;
+          g_config.toastDuration = d.toastDuration;
+          g_config.alwaysOnTop = d.alwaysOnTop;
+          g_config.defaultResidentMode = d.defaultResidentMode;
+          g_config.waitPhysicsReady = d.waitPhysicsReady;
+          g_config.vsync = d.vsync;
+          g_config.showFps = d.showFps;
+          g_config.maxFps = d.maxFps;
+          g_config.cursorHideDelay = d.cursorHideDelay;
+          g_config.uiFontName = d.uiFontName;
+          g_config.uiFontSize = d.uiFontSize;
+          // 阴影（合并到显示）
+          g_config.shadowEnabled = d.shadowEnabled;
+          g_config.shadowBlur = d.shadowBlur;
+          g_config.shadowOpacity = d.shadowOpacity;
+          g_config.shadowSpread = d.shadowSpread;
+          s_configDirty = true; g_viewer.needsUpdate = true;
+        }
+      }
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
       configSliderInt(_("信息栏时长(ms)"), &g_config.infoBarDurationMs, 0,
                       2000);
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
       configCheckbox(_("始终置顶"), &g_config.alwaysOnTop);
-      configCheckbox(_("默认驻留模式"), &g_config.defaultResidentMode);
+      configCheckbox(_("默认速退模式"), &g_config.defaultResidentMode);
       configCheckbox(_("等待物理就绪再显示首图"), &g_config.waitPhysicsReady);
       configCheckbox(_("垂直同步"), &g_config.vsync);
       configCheckbox(_("信息栏显示FPS"), &g_config.showFps);
@@ -1547,10 +1458,52 @@ void renderSettingsWindow() {
         }
       }
 
+      // ---- 阴影（合并到显示） ----
+      ImGui::Separator();
+      configCheckbox(_("阴影开关"), &g_config.shadowEnabled);
+      configSliderFloat(_("模糊半径"), &g_config.shadowBlur, 0.0f, 56.0f,
+                        "%.0f");
+      configSliderFloat(_("不透明度"), &g_config.shadowOpacity, 0.0f, 0.72f,
+                        "%.2f");
+      configSliderFloat(_("扩散范围"), &g_config.shadowSpread, 0.0f, 48.0f,
+                        "%.0f");
+
       // ---- 音乐视频（仅MPV插件加载成功时显示） ----
       if (media::available()) {
         ImGui::Separator();
         ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("音乐视频"));
+        {
+          ImGui::SameLine(0, 20);
+          if (ImGui::SmallButton(_("恢复默认##media"))) {
+            FccConfig d{};
+            g_config.videoPanelAutoHide = d.videoPanelAutoHide;
+            g_config.musicPanelAutoHide = d.musicPanelAutoHide;
+            g_config.videoPanelHeight = d.videoPanelHeight;
+            g_config.lyricsFontSize = d.lyricsFontSize;
+            g_config.lyricsFontName = d.lyricsFontName;
+            g_config.lyricsColorR = d.lyricsColorR;
+            g_config.lyricsColorG = d.lyricsColorG;
+            g_config.lyricsColorB = d.lyricsColorB;
+            g_config.lyricsShadowR = d.lyricsShadowR;
+            g_config.lyricsShadowG = d.lyricsShadowG;
+            g_config.lyricsShadowB = d.lyricsShadowB;
+            g_config.airwaveEnabled = d.airwaveEnabled;
+            g_config.airwaveBaseForce = d.airwaveBaseForce;
+            g_config.airwaveVolume = d.airwaveVolume;
+            g_config.airwaveDuration = d.airwaveDuration;
+            g_config.airwaveWavelength = d.airwaveWavelength;
+            g_config.airwaveFrequency = d.airwaveFrequency;
+            g_config.airwaveBeatMult = d.airwaveBeatMult;
+            g_config.airwaveBassMult = d.airwaveBassMult;
+            g_config.airwaveIdleMult = d.airwaveIdleMult;
+            g_config.airwaveDirection = d.airwaveDirection;
+            g_config.airwaveAeroDirection = d.airwaveAeroDirection;
+            g_config.airwaveClothBoost = d.airwaveClothBoost;
+            // 视频截帧（合并到音乐视频）
+            g_config.videoFrameDir = d.videoFrameDir;
+            s_configDirty = true; g_viewer.needsUpdate = true;
+          }
+        }
 
         // ---- 视频面板自动隐藏 ----
         configCheckbox(_("视频面板自动隐藏"), &g_config.videoPanelAutoHide);
@@ -1636,72 +1589,30 @@ void renderSettingsWindow() {
           configSliderFloat(_("气动方向"), &g_config.airwaveAeroDirection, 0, 12, "%.1f");
           configSliderFloat(_("全图布料增强"), &g_config.airwaveClothBoost, 0, 100, "%.1f");
         }
-      }
 
-      // ---- 阴影 ----
-      ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("阴影"));
-      configCheckbox(_("阴影开关"), &g_config.shadowEnabled);
-      configSliderFloat(_("模糊半径"), &g_config.shadowBlur, 0.0f, 56.0f,
-                        "%.0f");
-      configSliderFloat(_("不透明度"), &g_config.shadowOpacity, 0.0f, 0.72f,
-                        "%.2f");
-      configSliderFloat(_("扩散范围"), &g_config.shadowSpread, 0.0f, 48.0f,
-                        "%.0f");
-
-      // ---- 缩放 ----
-      ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("缩放"));
-      configSliderFloat(_("最小缩放"), &g_config.minScale, 0.0f, 0.2f, "%.2f");
-      configSliderFloat(_("缩放速度"), &g_config.zoomSpeedFactor, 1.0f, 1.06f,
-                        "%.3f");
-      configSliderFloat(_("键盘步进"), &g_config.keyboardZoomFactor, 1.0f, 1.4f,
-                        "%.2f");
-      configSliderFloat(_("滚轮步进"), &g_config.wheelZoomFactor, 1.0f, 1.4f,
-                        "%.2f");
-      configSliderFloat(_("Ctrl缩放速度"), &g_config.ctrlZoomSpeed, 0.0f, 0.4f,
-                        "%.2f");
-      configSliderFloat(_("动画时长"), &g_config.zoomAnimDuration, 0.0f, 0.3f,
-                        "%.2f");
-
-      // ---- 交互 ----
-      ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("交互"));
-      configSliderInt(_("点击阈值(ms)"), &g_config.clickThresholdMs, 100, 900);
-      configSliderFloat(_("拖拽阈值"), &g_config.dragThreshold, 1.0f, 5.0f,
-                        "%.0f");
-      configSliderFloat(_("长按延迟(秒)"), &g_config.keyHoldDelay, 0.1f, 0.5f,
-                        "%.1f");
-      configSliderFloat(_("连续切图速率"), &g_config.keyRepeatRate, 0.0f, 40.0f,
-                        "%.0f");
-      configSliderFloat(_("小图跳过阈值"), &g_config.smallImageSkipRatio, 0.0f,
-                        1.0f, "%.2f");
-      configSliderFloat(_("右键长按判定(秒)"), &g_config.rmbHoldDuration, 0.1f,
-                        2.0f, "%.1f");
-      configSliderFloat(_("驻留长按(秒)"), &g_config.residentHoldDuration, 0.1f,
-                        2.0f, "%.1f");
-      configSliderFloat(_("长按上限(秒)"), &g_config.longPressMaxDuration, 0.5f,
-                        5.0f, "%.1f");
-
-      // ---- 视频截帧 ----
-      ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("视频截帧"));
-      {
-        char dirBuf[512] = {};
-        if (!g_config.videoFrameDir.empty())
-          strncpy(dirBuf, g_config.videoFrameDir.c_str(), sizeof(dirBuf) - 1);
+        // ---- 视频截帧（合并到音乐视频） ----
+        ImGui::Dummy(ImVec2(0, 4));
         ImGui::TextDisabled(_("留空=用户图片目录"));
+        // static 缓冲区，仅在 config 值被外部修改时刷新，
+        // 避免 IME 组合状态因每帧重建缓冲区而丢失导致中文乱码
+        static char s_dirBuf[1536] = {};
+        static std::string s_lastDir;
+        if (s_lastDir != g_config.videoFrameDir) {
+          strncpy(s_dirBuf, g_config.videoFrameDir.c_str(), sizeof(s_dirBuf) - 1);
+          s_dirBuf[sizeof(s_dirBuf) - 1] = 0;
+          s_lastDir = g_config.videoFrameDir;
+        }
         ImGui::PushItemWidth(contentW * 0.7f);
-        if (ImGui::InputText(_("##frame_dir"), dirBuf, sizeof(dirBuf))) {
-          g_config.videoFrameDir = dirBuf;
+        if (ImGui::InputTextWithHint("##frame_dir", _("视频截帧保存目录"),
+                                     s_dirBuf, sizeof(s_dirBuf))) {
+          g_config.videoFrameDir = s_dirBuf;
+          s_lastDir = s_dirBuf;
           settingsSave();
         }
         ImGui::PopItemWidth();
         ImGui::SameLine();
         if (ImGui::SmallButton(_("浏览..."))) {
 #ifdef _WIN32
-          // 简单：打开目录选择对话框
-          // 用Win32 SHBrowseForFolder
           BROWSEINFOW bi = {};
           bi.hwndOwner = nullptr;
           bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
@@ -1717,6 +1628,7 @@ void renderSettingsWindow() {
                 WideCharToMultiByte(CP_UTF8, 0, pathW, -1, s.data(), len,
                                     nullptr, nullptr);
               g_config.videoFrameDir = s;
+              s_lastDir = s;
               settingsSave();
             }
             CoTaskMemFree(pidl);
@@ -1724,6 +1636,60 @@ void renderSettingsWindow() {
 #endif
         }
       }
+
+      // ---- 交互与缩放 ----
+      ImGui::Separator();
+      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("交互与缩放"));
+      {
+        ImGui::SameLine(0, 20);
+        if (ImGui::SmallButton(_("恢复默认##interaction"))) {
+          FccConfig d{};
+          g_config.clickThresholdMs = d.clickThresholdMs;
+          g_config.dragThreshold = d.dragThreshold;
+          g_config.keyHoldDelay = d.keyHoldDelay;
+          g_config.keyRepeatRate = d.keyRepeatRate;
+          g_config.smallImageSkipRatio = d.smallImageSkipRatio;
+          g_config.rmbHoldDuration = d.rmbHoldDuration;
+          g_config.residentHoldDuration = d.residentHoldDuration;
+          g_config.longPressMaxDuration = d.longPressMaxDuration;
+          // 缩放（合并到交互）
+          g_config.minScale = d.minScale;
+          g_config.zoomSpeedFactor = d.zoomSpeedFactor;
+          g_config.keyboardZoomFactor = d.keyboardZoomFactor;
+          g_config.wheelZoomFactor = d.wheelZoomFactor;
+          g_config.ctrlZoomSpeed = d.ctrlZoomSpeed;
+          g_config.zoomAnimDuration = d.zoomAnimDuration;
+          s_configDirty = true; g_viewer.needsUpdate = true;
+        }
+      }
+      configSliderInt(_("点击阈值(ms)"), &g_config.clickThresholdMs, 100, 900);
+      configSliderFloat(_("拖拽阈值"), &g_config.dragThreshold, 1.0f, 5.0f,
+                        "%.0f");
+      configSliderFloat(_("长按延迟(秒)"), &g_config.keyHoldDelay, 0.1f, 0.5f,
+                        "%.1f");
+      configSliderFloat(_("连续切图速率"), &g_config.keyRepeatRate, 0.0f, 40.0f,
+                        "%.0f");
+      configSliderFloat(_("小图跳过阈值"), &g_config.smallImageSkipRatio, 0.0f,
+                        1.0f, "%.2f");
+      configSliderFloat(_("右键长按判定(秒)"), &g_config.rmbHoldDuration, 0.1f,
+                        2.0f, "%.1f");
+      configSliderFloat(_("速退长按(秒)"), &g_config.residentHoldDuration, 0.1f,
+                        2.0f, "%.1f");
+      configSliderFloat(_("长按上限(秒)"), &g_config.longPressMaxDuration, 0.5f,
+                        5.0f, "%.1f");
+
+      // ---- 缩放（合并到交互） ----
+      configSliderFloat(_("最小缩放"), &g_config.minScale, 0.0f, 0.2f, "%.2f");
+      configSliderFloat(_("缩放速度"), &g_config.zoomSpeedFactor, 1.0f, 1.06f,
+                        "%.3f");
+      configSliderFloat(_("键盘步进"), &g_config.keyboardZoomFactor, 1.0f, 1.4f,
+                        "%.2f");
+      configSliderFloat(_("滚轮步进"), &g_config.wheelZoomFactor, 1.0f, 1.4f,
+                        "%.2f");
+      configSliderFloat(_("Ctrl缩放速度"), &g_config.ctrlZoomSpeed, 0.0f, 0.4f,
+                        "%.2f");
+      configSliderFloat(_("动画时长"), &g_config.zoomAnimDuration, 0.0f, 0.3f,
+                        "%.2f");
 
       // ---- 文件关联（完全参考 7-Zip SystemPage）----
       // 从注册表读取真实状态，直接操作注册表，无中间 config 覆盖
@@ -1803,18 +1769,6 @@ void renderSettingsWindow() {
           g_config.autoAssociateImages = imgAuto;
           s_configDirty = true;
         }
-      }
-
-      // 恢复默认按钮
-      ImGui::Separator();
-      ImGui::Dummy(ImVec2(0, 2));
-      // 右对齐按钮
-      float btnW = ImGui::CalcTextSize(_("恢复默认")).x +
-                   ImGui::GetStyle().FramePadding.x * 2.0f;
-      float cursorX = ImGui::GetWindowContentRegionMax().x - btnW;
-      ImGui::SetCursorPosX(cursorX);
-      if (ImGui::Button(_("恢复默认"), ImVec2(btnW, 0))) {
-        restoreGeneralDefaults();
       }
 
       ImGui::PopItemWidth();

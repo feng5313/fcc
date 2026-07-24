@@ -151,15 +151,15 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         lp.seed=i+1; lp.aspectRatio=0.5f; lp.serration=0.1f; lp.veins=6;
         switch(i) {
         case 0: lp.hue=80;lp.saturation=0.55f;lp.lightness=0.35f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5; break;
-        case 1: lp.hue=25;lp.saturation=0.90f;lp.lightness=0.45f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=0.75f;lp.serration=0.25f;lp.veins=5; break;
-        case 2: lp.hue=110;lp.saturation=0.60f;lp.lightness=0.28f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.55f;lp.serration=0.0f;lp.veins=7; break;
+        case 1: lp.hue=25;lp.saturation=0.90f;lp.lightness=0.45f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=0.95f;lp.serration=0.40f;lp.veins=3; break;
+        case 2: lp.hue=110;lp.saturation=0.60f;lp.lightness=0.28f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.72f;lp.serration=0.0f;lp.veins=1; break;
         case 3: lp.hue=120;lp.saturation=0.65f;lp.lightness=0.38f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9; break;
-        case 4: lp.hue=70;lp.saturation=0.50f;lp.lightness=0.38f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=1.1f;lp.serration=0.1f;lp.veins=5; break;
-        case 5: lp.hue=95;lp.saturation=0.58f;lp.lightness=0.30f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=0.85f;lp.serration=0.05f;lp.veins=5; break;
-        case 6: lp.hue=48;lp.saturation=0.85f;lp.lightness=0.55f;lp.shape=ptex::LEAF_FAN;lp.aspectRatio=0.9f;lp.serration=0.1f;lp.veins=5; break;
-        case 7: lp.hue=100;lp.saturation=0.62f;lp.lightness=0.32f;lp.shape=ptex::LEAF_CORDATE;lp.aspectRatio=0.70f;lp.serration=0.2f;lp.veins=7; break;
-        case 8: lp.hue=85;lp.saturation=0.60f;lp.lightness=0.35f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.50f;lp.serration=0.15f;lp.veins=6; break;
-        case 9: lp.hue=90;lp.saturation=0.55f;lp.lightness=0.30f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.60f;lp.serration=0.35f;lp.veins=7; break;
+        case 4: lp.hue=70;lp.saturation=0.50f;lp.lightness=0.38f;lp.shape=ptex::LEAF_SYCAMORE;lp.aspectRatio=1.15f;lp.serration=0.30f;lp.veins=5; break;
+        case 5: lp.hue=95;lp.saturation=0.58f;lp.lightness=0.30f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=1.28f;lp.serration=0.05f;lp.veins=5; break;
+        case 6: lp.hue=48;lp.saturation=0.85f;lp.lightness=0.55f;lp.shape=ptex::LEAF_FAN;lp.aspectRatio=0.95f;lp.serration=0.04f;lp.veins=9; break;
+        case 7: lp.hue=100;lp.saturation=0.62f;lp.lightness=0.32f;lp.shape=ptex::LEAF_CORDATE;lp.aspectRatio=0.77f;lp.serration=0.30f;lp.veins=7;lp.veinContrast=0.15f; break;
+        case 8: lp.hue=85;lp.saturation=0.60f;lp.lightness=0.35f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.50f;lp.serration=0.15f;lp.veins=7; break;
+        case 9: lp.hue=90;lp.saturation=0.55f;lp.lightness=0.30f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.60f;lp.serration=0.50f;lp.veins=7; break;
         case 10: lp.hue=65;lp.saturation=0.50f;lp.lightness=0.40f;lp.shape=ptex::LEAF_ELLIPTIC;lp.aspectRatio=0.65f;lp.serration=0.2f;lp.veins=6; break;
         }
         out = ptex::generateLeaf(lp); return;
@@ -345,24 +345,24 @@ void ParticleTextureManager::generateAll() {
     { ptex::LeafParams lp; lp.width=128; lp.height=128;
       // 0: 柳叶 Willow — 披针形, 细长, 浅绿
       lp.seed=1;lp.hue=80;lp.saturation=0.55f;lp.lightness=0.35f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5;textures[0]=ptex::generateLeaf(lp);
-      // 1: 枫叶 Maple — 鸡爪形(深裂5-7裂), 橙红
-      lp.seed=2;lp.hue=25;lp.saturation=0.90f;lp.lightness=0.45f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=0.75f;lp.serration=0.25f;lp.veins=5;textures[1]=ptex::generateLeaf(lp);
-      // 2: 樟树叶 Camphor — 卵形, 深绿, 革质
-      lp.seed=3;lp.hue=110;lp.saturation=0.60f;lp.lightness=0.28f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.55f;lp.serration=0.0f;lp.veins=7;textures[2]=ptex::generateLeaf(lp);
+      // 1: 枫叶 Maple — 鸡爪形(3裂2开口, 深66%), 橙红
+      lp.seed=2;lp.hue=25;lp.saturation=0.90f;lp.lightness=0.45f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=0.95f;lp.serration=0.40f;lp.veins=3;textures[1]=ptex::generateLeaf(lp);
+      // 2: 樟树叶 Camphor — 卵形, 深绿, 革质, 3条明显长叶脉
+      lp.seed=3;lp.hue=110;lp.saturation=0.60f;lp.lightness=0.28f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.72f;lp.serration=0.0f;lp.veins=1;textures[2]=ptex::generateLeaf(lp);
       // 3: 竹叶 Bamboo — 披针形, 翠绿
       lp.seed=4;lp.hue=120;lp.saturation=0.65f;lp.lightness=0.38f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9;textures[3]=ptex::generateLeaf(lp);
-      // 4: 梧桐叶 Sycamore — 大掌状3-5裂(宽圆掌形), 黄绿
-      lp.seed=5;lp.hue=70;lp.saturation=0.50f;lp.lightness=0.38f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=1.1f;lp.serration=0.1f;lp.veins=5;textures[4]=ptex::generateLeaf(lp);
+      // 4: 梧桐叶 Sycamore — 5裂宽圆裂片, 黄绿
+      lp.seed=5;lp.hue=70;lp.saturation=0.50f;lp.lightness=0.38f;lp.shape=ptex::LEAF_SYCAMORE;lp.aspectRatio=1.15f;lp.serration=0.30f;lp.veins=5;textures[4]=ptex::generateLeaf(lp);
       // 5: 常春藤 Ivy — 三出/心形, 暗绿
-      lp.seed=6;lp.hue=95;lp.saturation=0.58f;lp.lightness=0.30f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=0.85f;lp.serration=0.05f;lp.veins=5;textures[5]=ptex::generateLeaf(lp);
+      lp.seed=6;lp.hue=95;lp.saturation=0.58f;lp.lightness=0.30f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=1.28f;lp.serration=0.05f;lp.veins=5;textures[5]=ptex::generateLeaf(lp);
       // 6: 银杏叶 Ginkgo — 扇形, 金黄
-      lp.seed=7;lp.hue=48;lp.saturation=0.85f;lp.lightness=0.55f;lp.shape=ptex::LEAF_FAN;lp.aspectRatio=0.9f;lp.serration=0.1f;lp.veins=5;textures[6]=ptex::generateLeaf(lp);
-      // 7: 桑叶 Mulberry — 心形, 墨绿
-      lp.seed=8;lp.hue=100;lp.saturation=0.62f;lp.lightness=0.32f;lp.shape=ptex::LEAF_CORDATE;lp.aspectRatio=0.70f;lp.serration=0.2f;lp.veins=7;textures[7]=ptex::generateLeaf(lp);
-      // 8: 樱桃叶 Cherry — 椭圆披针, 中绿
-      lp.seed=9;lp.hue=85;lp.saturation=0.60f;lp.lightness=0.35f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.50f;lp.serration=0.15f;lp.veins=6;textures[8]=ptex::generateLeaf(lp);
-      // 9: 橡树叶 Oak — 卵形带裂, 深绿
-      lp.seed=10;lp.hue=90;lp.saturation=0.55f;lp.lightness=0.30f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.60f;lp.serration=0.35f;lp.veins=7;textures[9]=ptex::generateLeaf(lp);
+      lp.seed=7;lp.hue=48;lp.saturation=0.85f;lp.lightness=0.55f;lp.shape=ptex::LEAF_FAN;lp.aspectRatio=0.95f;lp.serration=0.04f;lp.veins=9;textures[6]=ptex::generateLeaf(lp);
+      // 7: 桑叶 Mulberry — 标准心形(头尖底双弧), 墨绿, 浅色细叶脉, 小圆锯齿, 短叶柄
+      lp.seed=8;lp.hue=100;lp.saturation=0.62f;lp.lightness=0.32f;lp.shape=ptex::LEAF_CORDATE;lp.aspectRatio=0.77f;lp.serration=0.30f;lp.veins=7;lp.veinContrast=0.15f;textures[7]=ptex::generateLeaf(lp);
+      // 8: 樱桃叶 Cherry — 卵形(长宽比2:1), 中绿
+      lp.seed=9;lp.hue=85;lp.saturation=0.60f;lp.lightness=0.35f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.50f;lp.serration=0.15f;lp.veins=7;textures[8]=ptex::generateLeaf(lp);
+      // 9: 橡树叶 Oak — 卵形大圆齿, 深绿
+      lp.seed=10;lp.hue=90;lp.saturation=0.55f;lp.lightness=0.30f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.60f;lp.serration=0.50f;lp.veins=7;textures[9]=ptex::generateLeaf(lp);
       // 10: 桦树叶 Birch — 卵形, 黄绿
       lp.seed=11;lp.hue=65;lp.saturation=0.50f;lp.lightness=0.40f;lp.shape=ptex::LEAF_ELLIPTIC;lp.aspectRatio=0.65f;lp.serration=0.2f;lp.veins=6;textures[10]=ptex::generateLeaf(lp);
     }

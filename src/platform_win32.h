@@ -17,7 +17,7 @@ std::vector<std::string> getUtf8Argv();
 /// 终止已存在的 fcc.exe 进程（单实例强制）
 void killExistingInstance();
 
-/// 终止其他音乐模式 fcc.exe 进程（即使处于驻留模式也终止）
+/// 终止其他音乐模式 fcc.exe 进程（即使处于速退关闭(驻留)也终止）
 void killMusicInstances();
 
 /// 注册窗口类 + 设置过程 AppUserModelID 用于任务栏
@@ -41,7 +41,7 @@ extern HWND g_hwnd;
 /// 清理平台资源（关闭时调用）
 void cleanupPlatformWin32();
 
-/// 设置/取消驻留模式
+/// 设置/取消速退关闭(驻留)模式
 void setResidentMode(bool enabled);
 
 /// 更新窗口交互区域 + 动态WS_EX_TRANSPARENT鼠标穿透

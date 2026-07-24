@@ -10,6 +10,7 @@
 #include "image_ops.h"
 #include "image_list.h"
 #include "platform_win32.h"
+#include "input_handler.h" // applyResidentMode
 #include "log.h"
 #include "i18n.h"
 #include "fcc_version.h"
@@ -42,11 +43,10 @@ static int s_seekHoldFrames = 0; // seek后保持显示seekTarget的帧数
 static float s_popupX=0, s_popupY=0, s_popupW=0, s_popupH=0;
 static bool s_popupRectValid = false;
 
-// 面板操作后自动进入驻留模式
+// 面板操作后自动进入速退关闭(驻留)
 static void setPanelResident(ViewerState& v){
     if(!v.residentMode){
-        v.residentMode=true;
-        setResidentMode(true);
+        applyResidentMode(true);
     }
 }
 

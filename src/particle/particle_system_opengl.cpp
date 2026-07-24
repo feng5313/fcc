@@ -1054,7 +1054,7 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     float shapeParam = 0.0f;
     switch (type) {
         case 0: { // Leaf: 根据texIdx查aspect ratio
-            float la[11]={0.25f,0.85f,0.65f,0.20f,0.80f,0.75f,1.1f,0.60f,0.70f,0.55f,0.50f};
+            float la[11]={0.25f,0.95f,0.72f,0.20f,1.10f,1.28f,0.95f,0.77f,0.50f,0.55f,0.50f};
             int vi = texIdx; // 0-10 对应11种叶子
             shapeParam = (vi >= 0 && vi < 11) ? la[vi] : 0.55f;
             break;

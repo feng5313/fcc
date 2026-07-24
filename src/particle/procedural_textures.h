@@ -68,7 +68,8 @@ enum LeafShape {
     LEAF_OBLANCEOLATE, // 7. 倒披针形 — 竹叶 Bamboo
     LEAF_TRIFOILATE,   // 8. 三出复叶 — 三叶草 Clover
     LEAF_SAGITTATE,    // 9. 箭形 — 慈姑 Arrowhead
-    LEAF_ELLIPTIC      // 10. 椭圆形 — 桂花 Osmanthus
+    LEAF_ELLIPTIC,     // 10. 椭圆形 — 桂花 Osmanthus
+    LEAF_SYCAMORE      // 11. 梧桐叶 — 介于掌形和五角星形之间 Sycamore
 };
 
 struct LeafParams {

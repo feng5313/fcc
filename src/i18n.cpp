@@ -210,8 +210,8 @@ void I18n::initDefaults() {
     t["未启用独立参数，使用全局/本图设置"] = "Independent params disabled, using global/per-image settings";
     t["无图片可保存"] = "No image to save";
     t["解码失败"] = "Decode failed";
-    t["驻留模式: 开"] = "Resident: On";
-    t["驻留模式: 关"] = "Resident: Off";
+    t["速退模式: 关"] = "Quick Exit: Off";
+    t["速退模式: 开"] = "Quick Exit: On";
     t["滚轮缩放"] = "Wheel: Zoom";
     t["滚轮切换"] = "Wheel: Switch";
     // Common UI
@@ -263,8 +263,8 @@ void I18n::initDefaults() {
     t["前进 5秒"] = "Forward 5s";
     t["加速"] = "Speed Up";
     t["减速"] = "Slow Down";
-    t["驻留模式"] = "Resident Mode";
-    t["退出驻留模式"] = "Exit Resident Mode";
+    t["速退模式"] = "Quick Exit Mode";
+    t["关闭速退模式"] = "Disable Quick Exit";
     t["退出布料编辑"] = "Exit Cloth Edit";
     t["布料区域编辑"] = "Cloth Area Edit";
     t["右键画线框"] = "Right-click to draw";
@@ -418,7 +418,7 @@ void I18n::initDefaults() {
     t["右键长按判定(秒)"] = "RMB hold duration(s)";
     t["贝塞尔控制点数"] = "Bezier control pts";
     t["控制点半径"] = "Handle radius";
-    t["驻留长按(秒)"] = "Resident hold(s)";
+    t["速退长按(秒)"] = "Quick exit hold(s)";
     t["长按上限(秒)"] = "Long press max(s)";
     t["贝塞尔曲线"] = "Bezier Curve";
     t["恢复默认"] = "Restore Defaults";
@@ -518,7 +518,7 @@ void I18n::initDefaults() {
     t["媒体键：音量增大"] = "Media key: Volume up";
     t["媒体键：音量减小"] = "Media key: Volume down";
     t["媒体键：静音切换"] = "Media key: Toggle mute";
-    t["切换驻留模式"] = "Toggle resident mode (S)";
+    t["切换速退模式"] = "Toggle quick exit (S)";
     t["退出程序"] = "Exit program";
     t["打开/关闭设置界面"] = "Open/close settings";
     t["打开键鼠设置界面"] = "Open/close keybind settings";
@@ -565,8 +565,8 @@ void I18n::initDefaults() {
     t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1fs (%d%%)";
     t["  速度:%.0f%%"] = "  Speed:%.0f%%";
     t["  EDSR:处理中..."] = "  EDSR:Processing...";
-    t[" [驻留]"] = " [Resident]";
-    t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  "
+    t[" [速退关]"] = " [Quick Exit Off]";
+    t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:速退  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] =
         "Wheel:Zoom  L/R:Navigate  RMB:Draw  LMB:Drag  S:Resident  R:Rotate  "
         "B:Toggle  D:Delete  Esc:Exit";
@@ -719,8 +719,8 @@ void I18n::initDefaults() {
     t["未启用独立参数，使用全局/本图设置"] = "独立パラメータ無効、グローバル/画像設定を使用";
     t["无图片可保存"] = "保存する画像がありません";
     t["解码失败"] = "デコード失敗";
-    t["驻留模式: 开"] = "常駐: オン";
-    t["驻留模式: 关"] = "常駐: オフ";
+    t["速退模式: 关"] = "常駐: オン";
+    t["速退模式: 开"] = "常駐: オフ";
     t["滚轮缩放"] = "ホイール: ズーム";
     t["滚轮切换"] = "ホイール: 切替";
     t["设置"] = "設定";
@@ -766,8 +766,8 @@ void I18n::initDefaults() {
     t["前进 5秒"] = "5秒進む";
     t["加速"] = "速度アップ";
     t["减速"] = "速度ダウン";
-    t["驻留模式"] = "常駐モード";
-    t["退出驻留模式"] = "常駐モード終了";
+    t["速退模式"] = "常駐モード";
+    t["关闭速退模式"] = "常駐モード終了";
     t["退出布料编辑"] = "クロス編集終了";
     t["布料区域编辑"] = "クロスエリア編集";
     t["右键画线框"] = "右クリックで描画";
@@ -925,7 +925,7 @@ void I18n::initDefaults() {
     t["退出程序"] = "プログラム終了";
     t["打开/关闭设置界面"] = "設定画面を開く/閉じる";
     t["打开键鼠设置界面"] = "キー/マウス設定を開く/閉じる";
-    t["切换驻留模式"] = "常駐モード切替";
+    t["切换速退模式"] = "常駐モード切替";
     t["冲突"] = "競合";
     t["共享按键"] = "共有キー";
     t["滚轮上"] = "ホイール上";
@@ -960,14 +960,14 @@ void I18n::initDefaults() {
     t["垂直同步"] = "垂直同期";
     t["信息栏显示FPS"] = "情報バーにFPS表示";
     t["最大帧率(200=不限)"] = "最大FPS(200=無制限)";
-    t["默认驻留模式"] = "デフォルト常駐モード";
+    t["默认速退模式"] = "デフォルトクイックエグジット";
     t["最大帧率(200=不限)"] = "最大FPS(200=無制限)";
     t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "カーソル非表示遅延(秒,最大=非表示)";
     t["小图跳过阈值"] = "小画像スキップ比";
     t["右键长按判定(秒)"] = "右長押し判定(秒)";
     t["贝塞尔控制点数"] = "ベジェ制御点数";
     t["控制点半径"] = "制御点半径";
-    t["驻留长按(秒)"] = "常駐長押し(秒)";
+    t["速退长按(秒)"] = "常駐長押し(秒)";
     t["长按上限(秒)"] = "長押し上限(秒)";
     t["贝塞尔曲线"] = "ベジェ曲線";
     t["恢复默认"] = "初期値に戻す";
@@ -1066,8 +1066,8 @@ void I18n::initDefaults() {
     t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1f秒 (%d%%)";
     t["  速度:%.0f%%"] = "  速度:%.0f%%";
     t["  EDSR:处理中..."] = "  EDSR:処理中...";
-    t[" [驻留]"] = " [常駐]";
-    t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  "
+    t[" [速退关]"] = " [常駐オフ]";
+    t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:速退  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] = "ホイール:ズーム  ←→:ナビ  右:曲線  左:ドラッグ  "
                             "S:常駐  R:回転  B:表示  D:削除  Esc:終了";
     t["风吹吹 v1.0"] = "Flow See See v1.0";
@@ -1148,8 +1148,8 @@ void I18n::initDefaults() {
     t["未启用独立参数，使用全局/本图设置"] = "Paramètres indépendants désactivés, utilisation des paramètres globaux/image";
     t["无图片可保存"] = "Aucune image à enregistrer";
     t["解码失败"] = "Échec du décodage";
-    t["驻留模式: 开"] = "Résident: Activé";
-    t["驻留模式: 关"] = "Résident: Désactivé";
+    t["速退模式: 关"] = "Résident: Activé";
+    t["速退模式: 开"] = "Résident: Désactivé";
     t["设置"] = "Paramètres";
     t["关闭"] = "Fermer";
     t["语言"] = "Langue";
@@ -1195,8 +1195,8 @@ void I18n::initDefaults() {
     t["前进 5秒"] = "Avancer 5s";
     t["加速"] = "Accélérer";
     t["减速"] = "Ralentir";
-    t["驻留模式"] = "Mode résident";
-    t["退出驻留模式"] = "Quitter le mode résident";
+    t["速退模式"] = "Mode résident";
+    t["关闭速退模式"] = "Quitter le mode résident";
     t["退出布料编辑"] = "Quitter l'édition tissu";
     t["布料区域编辑"] = "Édition zone tissu";
     t["右键画线框"] = "Clic droit pour dessiner";
@@ -1355,14 +1355,14 @@ void I18n::initDefaults() {
     t["持续时间(秒)"] = "Duree(s)";
     t["垂直同步"] = "Sync. vertic.";
     t["信息栏显示FPS"] = "FPS dans barre info";
-    t["默认驻留模式"] = "Mode résident par défaut";
+    t["默认速退模式"] = "Mode résident par défaut";
     t["最大帧率(200=不限)"] = "FPS max(200=illimité)";
     t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Délai masquage souris(s,max=jamais)";
     t["小图跳过阈值"] = "Seuil img petite";
     t["右键长按判定(秒)"] = "Maintien clic droit(s)";
     t["贝塞尔控制点数"] = "Points Bézier";
     t["控制点半径"] = "Rayon poignée";
-    t["驻留长按(秒)"] = "Maintien résident(s)";
+    t["速退长按(秒)"] = "Maintien résident(s)";
     t["长按上限(秒)"] = "Maintien max(s)";
     t["贝塞尔曲线"] = "Courbe de Bézier";
     t["恢复默认"] = "Restaurer par défaut";
@@ -1485,7 +1485,7 @@ void I18n::initDefaults() {
     t["切换微风效果"] = "Basculer vent (W)";
     t["切换曲线覆盖层显示"] = "Basculer courbes (B)";
     t["切换布料物理开关"] = "Basculer corps mou";
-    t["切换驻留模式"] = "Mode resident (S)";
+    t["切换速退模式"] = "Toggle quick exit (S)";
     t["删除所有曲线"] = "Suppr. toutes courbes";
     t["鼠标在控制点上时打开局部物体参数"] = "Ouvrir paramètres objet local (sur point de contrôle)";
     t["打开全图物理参数"] = "Ouvrir paramètres physiques globaux";
@@ -1499,8 +1499,8 @@ void I18n::initDefaults() {
     t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1fs (%d%%)";
     t["  速度:%.0f%%"] = "  Vitesse:%.0f%%";
     t["  EDSR:处理中..."] = "  EDSR:Traitement...";
-    t[" [驻留]"] = " [Résident]";
-    t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  "
+    t[" [速退关]"] = " [Quick Exit Off]";
+    t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:速退  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] =
         "Molette:Zoom  ←→:Navig  D:Courbe  G:Glisser  S:Résident  R:Rotation  "
         "B:Afficher  D:Suppr  Esc:Quitter";
@@ -1584,8 +1584,8 @@ void I18n::initDefaults() {
     t["未启用独立参数，使用全局/本图设置"] = "Unabhängige Parameter deaktiviert, globale/bildspezifische Einstellungen verwendet";
     t["无图片可保存"] = "Kein Bild zu speichern";
     t["解码失败"] = "Dekodierung fehlgeschlagen";
-    t["驻留模式: 开"] = "Verweilmodus: An";
-    t["驻留模式: 关"] = "Verweilmodus: Aus";
+    t["速退模式: 关"] = "Quick Exit: Off";
+    t["速退模式: 开"] = "Quick Exit: On";
     t["设置"] = "Einstellungen";
     t["关闭"] = "Schließen";
     t["语言"] = "Sprache";
@@ -1631,8 +1631,8 @@ void I18n::initDefaults() {
     t["前进 5秒"] = "5s vorwärts";
     t["加速"] = "Schneller";
     t["减速"] = "Langsamer";
-    t["驻留模式"] = "Resident-Modus";
-    t["退出驻留模式"] = "Resident-Modus beenden";
+    t["速退模式"] = "Quick Exit Mode";
+    t["关闭速退模式"] = "Quick Exit Mode beenden";
     t["退出布料编辑"] = "Stoffbearbeitung beenden";
     t["布料区域编辑"] = "Stoffbereichsbearbeitung";
     t["右键画线框"] = "Rechtsklick zum Zeichnen";
@@ -1792,13 +1792,13 @@ void I18n::initDefaults() {
     t["垂直同步"] = "V-Sync";
     t["信息栏显示FPS"] = "FPS in Infoleiste";
     t["最大帧率(200=不限)"] = "Max FPS(200=unbegrenzt)";
-    t["默认驻留模式"] = "Standard-Verweilmodus";
+    t["默认速退模式"] = "Default quick exit mode";
     t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Maus ausblenden Verz.(s,max=nie)";
     t["小图跳过阈值"] = "Kleinbild überspringen";
     t["右键长按判定(秒)"] = "RMT Haltedauer(s)";
     t["贝塞尔控制点数"] = "Bézier-Punkte";
     t["控制点半径"] = "Griffradius";
-    t["驻留长按(秒)"] = "Verweil-Haltedauer(s)";
+    t["速退长按(秒)"] = "Quick exit hold(s)";
     t["长按上限(秒)"] = "Max Haltedauer(s)";
     t["贝塞尔曲线"] = "Bézier-Kurve";
     t["恢复默认"] = "Standard wiederherstellen";
@@ -1921,7 +1921,7 @@ void I18n::initDefaults() {
     t["切换微风效果"] = "Wind umschalten (W)";
     t["切换曲线覆盖层显示"] = "Kurven-Overlay umsch. (B)";
     t["切换布料物理开关"] = "Weichkoerper umsch.";
-    t["切换驻留模式"] = "Verweilmodus (S)";
+    t["切换速退模式"] = "Toggle quick exit (S)";
     t["删除所有曲线"] = "Alle Kurven loesch.";
     t["鼠标在控制点上时打开局部物体参数"] = "Lokale Objektparameter öffnen (auf Kontrollpunkt)";
     t["打开全图物理参数"] = "Globale Physikparameter öffnen";
@@ -1935,8 +1935,8 @@ void I18n::initDefaults() {
     t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1fs (%d%%)";
     t["  速度:%.0f%%"] = "  Tempo:%.0f%%";
     t["  EDSR:处理中..."] = "  EDSR:Verarbeitung...";
-    t[" [驻留]"] = " [Verweilend]";
-    t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  "
+    t[" [速退关]"] = " [Quick Exit Off]";
+    t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:速退  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] =
         "Rad:Zoom  ←→:Navig  RMT:Kurve  LMT:Ziehen  S:Verweilen  R:Rotieren  "
         "B:Anzeigen  D:Löschen  Esc:Ende";
@@ -2020,8 +2020,8 @@ void I18n::initDefaults() {
     t["未启用独立参数，使用全局/本图设置"] = "Parámetros independientes desactivados, usando ajustes globales/imagen";
     t["无图片可保存"] = "Sin imagen para guardar";
     t["解码失败"] = "Decodificación fallida";
-    t["驻留模式: 开"] = "Residente: On";
-    t["驻留模式: 关"] = "Residente: Off";
+    t["速退模式: 关"] = "Quick Exit: Off";
+    t["速退模式: 开"] = "Quick Exit: On";
     t["设置"] = "Configuración";
     t["关闭"] = "Cerrar";
     t["语言"] = "Idioma";
@@ -2065,8 +2065,8 @@ void I18n::initDefaults() {
     t["前进 5秒"] = "Avanzar 5s";
     t["加速"] = "Acelerar";
     t["减速"] = "Ralentizar";
-    t["驻留模式"] = "Modo residente";
-    t["退出驻留模式"] = "Salir del modo residente";
+    t["速退模式"] = "Quick Exit Mode";
+    t["关闭速退模式"] = "Disable Quick Exit";
     t["退出布料编辑"] = "Salir edición tela";
     t["布料区域编辑"] = "Edición zona tela";
     t["右键画线框"] = "Clic derecho para dibujar";
@@ -2226,13 +2226,13 @@ void I18n::initDefaults() {
     t["垂直同步"] = "Sincron. vert.";
     t["最大帧率(200=不限)"] = "FPS máx(200=sin límite)";
     t["信息栏显示FPS"] = "FPS en barra info";
-    t["默认驻留模式"] = "Modo residente por defecto";
+    t["默认速退模式"] = "Default quick exit mode";
     t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Retraso ocultar cursor(s,máx=nunca)";
     t["小图跳过阈值"] = "Umbral img pequeña";
     t["右键长按判定(秒)"] = "Mantener clic der.(s)";
     t["贝塞尔控制点数"] = "Puntos Bézier";
     t["控制点半径"] = "Radio manija";
-    t["驻留长按(秒)"] = "Mantener residente(s)";
+    t["速退长按(秒)"] = "Quick exit hold(s)";
     t["长按上限(秒)"] = "Mantener máx.(s)";
     t["贝塞尔曲线"] = "Curva Bézier";
     t["恢复默认"] = "Restaurar predeterminado";
@@ -2356,7 +2356,7 @@ void I18n::initDefaults() {
     t["切换微风效果"] = "Alternar viento (W)";
     t["切换曲线覆盖层显示"] = "Alternar curvas (B)";
     t["切换布料物理开关"] = "Alternar cuerpo blando";
-    t["切换驻留模式"] = "Modo residente (S)";
+    t["切换速退模式"] = "Toggle quick exit (S)";
     t["删除所有曲线"] = "Eliminar todas curvas";
     t["鼠标在控制点上时打开局部物体参数"] = "Abrir parámetros de objeto local (sobre punto de control)";
     t["打开全图物理参数"] = "Abrir parámetros físicos globales";
@@ -2370,8 +2370,8 @@ void I18n::initDefaults() {
     t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1fs (%d%%)";
     t["  速度:%.0f%%"] = "  Veloc:%.0f%%";
     t["  EDSR:处理中..."] = "  EDSR:Procesando...";
-    t[" [驻留]"] = " [Residente]";
-    t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:驻留  R:旋转  B:显隐  "
+    t[" [速退关]"] = " [Quick Exit Off]";
+    t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:速退  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] =
         "Rueda:Zoom  ←→:Naveg  Der:Curva  Izq:Arrastrar  S:Residente  R:Rotar  "
         "B:Mostrar  D:Borrar  Esc:Salir";

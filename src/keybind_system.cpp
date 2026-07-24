@@ -172,7 +172,7 @@ void KeyBindSystem::initDefaults() {
       {"volume_mute", "媒体键：静音切换", "媒体", false},
 
       // Window
-      {"resident_mode", "切换驻留模式", "窗口", false},
+      {"resident_mode", "切换速退模式", "窗口", false},
       {"close_popup", "关闭弹出窗口（设置/物理参数/粒子面板）", "窗口", false},
       {"exit", "退出程序", "窗口", false},
 

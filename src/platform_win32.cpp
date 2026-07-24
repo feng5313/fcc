@@ -75,7 +75,7 @@ std::vector<std::string> getUtf8Argv() {
 }
 
 // ============================================================================
-// 单实例强制（驻留模式实例受保护，非驻留实例被终止）
+// 单实例强制（速退关闭(驻留)实例受保护，速退开启实例被终止）
 // ============================================================================
 void killExistingInstance() {
     DWORD myPid = GetCurrentProcessId();
@@ -86,14 +86,14 @@ void killExistingInstance() {
         if (Process32FirstW(snap, &pe)) {
             do {
                 if (_wcsicmp(pe.szExeFile, L"fcc.exe") == 0 && pe.th32ProcessID != myPid) {
-                    // 检查目标进程是否受保护（驻留模式 或 插件忙碌）
+                    // 检查目标进程是否受保护（速退关闭(驻留) 或 插件忙碌）
                     bool isProtected = false;
                     HWND hw = nullptr;
                     while ((hw = FindWindowExW(nullptr, hw, L"fccWindow", nullptr)) != nullptr) {
                         DWORD wndPid = 0;
                         GetWindowThreadProcessId(hw, &wndPid);
                         if (wndPid != pe.th32ProcessID) continue;
-                        // 驻留模式
+                        // 速退关闭(驻留)
                         if (GetPropW(hw, L"fcc_resident")) { isProtected = true; break; }
                         // 插件忙碌（任意 fcc_plugin_* 属性）
                         if (GetPropW(hw, L"fcc_plugin_busy")) { isProtected = true; break; }
@@ -107,7 +107,7 @@ void killExistingInstance() {
                         TerminateProcess(hProc, 0);
                         WaitForSingleObject(hProc, 2000);
                         CloseHandle(hProc);
-                        dbgPrint("[fcc] 已终止非驻留实例 PID=%lu\n", pe.th32ProcessID);
+                        dbgPrint("[fcc] 已终止速退开启实例 PID=%lu\n", pe.th32ProcessID);
                     }
                 }
             } while (Process32NextW(snap, &pe));
@@ -117,7 +117,7 @@ void killExistingInstance() {
 }
 
 // ============================================================================
-// 音乐模式单实例：终止其他音乐模式的 fcc.exe 进程（即使驻留模式也终止）
+// 音乐模式单实例：终止其他音乐模式的 fcc.exe 进程（即使速退关闭(驻留)也终止）
 // ============================================================================
 void killMusicInstances() {
     DWORD myPid = GetCurrentProcessId();
@@ -155,10 +155,10 @@ void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
     if (enabled) {
         SetPropW(g_hwnd, L"fcc_resident", (HANDLE)1);
-        dbgPrint("[驻留] 已启用\n");
+        dbgPrint("[速退关闭] 已启用\n");
     } else {
         RemovePropW(g_hwnd, L"fcc_resident");
-        dbgPrint("[驻留] 已禁用\n");
+        dbgPrint("[速退关闭] 已禁用\n");
     }
 }
 
@@ -299,16 +299,23 @@ void updateWindowHitRegion() {
         }
     }
 
-    // 1. 更新 s_interactiveRgn（供fccIsPointInteractive使用，用于滚轮/鼠标交互判断）
-    if (s_interactiveRgn) DeleteObject(s_interactiveRgn);
-    s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
-    CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
-
-    // 2. 确定 SetWindowRgn 的目标区域
+    // 1. 确定是否为全屏粒子模式
     bool particleFullScreen = particles::g_particleUI &&
         particles::g_particleUI->isActive() &&
         !particles::g_particleUI->isImageAreaScope();
 
+    // 2. 更新 s_interactiveRgn（供fccIsPointInteractive使用，用于滚轮/鼠标交互判断）
+    //    全屏粒子模式：交互区域=全屏（与SetWindowRgn保持一致）
+    //    否则：交互区域=图片+面板区域
+    if (s_interactiveRgn) DeleteObject(s_interactiveRgn);
+    if (particleFullScreen) {
+        s_interactiveRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+    } else {
+        s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
+        CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
+    }
+
+    // 3. 确定 SetWindowRgn 的目标区域（与 s_interactiveRgn 保持一致）
     HRGN targetRgn;
     if (particleFullScreen) {
         targetRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);

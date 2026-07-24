@@ -1857,22 +1857,83 @@ float computeScreenBBoxMaxDim(const std::vector<ImVec2> &screenPoints) {
   return std::max(bw, bh);
 }
 
+std::vector<ImVec2> smoothOpenPath(const std::vector<ImVec2> &points,
+                                   int numAnchors, int segmentsPerArc) {
+  if (points.size() < 3 || numAnchors < 3)
+    return points;
+  int N = (int)points.size();
+
+  // 1. 弧长均匀重采样 (开放路径, 不闭合)
+  std::vector<float> cumLen(N, 0);
+  for (int i = 1; i < N; i++) {
+    float dx = points[i].x - points[i - 1].x;
+    float dy = points[i].y - points[i - 1].y;
+    cumLen[i] = cumLen[i - 1] + sqrtf(dx * dx + dy * dy);
+  }
+  float totalLen = cumLen[N - 1];
+  if (totalLen < 1e-6f)
+    return points;
+
+  std::vector<ImVec2> anchors;
+  anchors.reserve(numAnchors);
+  for (int i = 0; i < numAnchors; i++) {
+    float targetDist = (float)i / (float)(numAnchors - 1) * totalLen;
+    int lo = 0, hi = N - 1;
+    while (lo < hi - 1) {
+      int mid = (lo + hi) / 2;
+      if (cumLen[mid] <= targetDist)
+        lo = mid;
+      else
+        hi = mid;
+    }
+    float segLen = cumLen[hi] - cumLen[lo];
+    float t = segLen > 1e-6f ? (targetDist - cumLen[lo]) / segLen : 0;
+    anchors.push_back(ImVec2(
+        points[lo].x + t * (points[hi].x - points[lo].x),
+        points[lo].y + t * (points[hi].y - points[lo].y)));
+  }
+
+  // 2. 开放Catmull-Rom插值 (端点钳位)
+  int n = (int)anchors.size();
+  std::vector<ImVec2> smooth;
+  smooth.reserve((n - 1) * segmentsPerArc + 1);
+  for (int i = 0; i < n - 1; i++) {
+    const ImVec2 &p0 = anchors[std::max(0, i - 1)];
+    const ImVec2 &p1 = anchors[i];
+    const ImVec2 &p2 = anchors[i + 1];
+    const ImVec2 &p3 = anchors[std::min(n - 1, i + 2)];
+    for (int j = 0; j < segmentsPerArc; j++) {
+      float t = (float)j / (float)segmentsPerArc;
+      smooth.push_back(catmullRom(p0, p1, p2, p3, t));
+    }
+  }
+  smooth.push_back(anchors.back());
+  return smooth;
+}
+
 float computeTotalSweepAngleDeg(const std::vector<ImVec2> &screenPoints) {
-  if (screenPoints.size() < 3)
+  if (screenPoints.size() < 5)
     return 0.0f;
+
+  // 先用Catmull-Rom拟合平滑路径, 消除鼠标抖动
+  auto smooth = smoothOpenPath(screenPoints, 12, 6);
+  if (smooth.size() < 3)
+    return 0.0f;
+
+  // 在平滑路径上计算累计转角
   float totalAngle = 0.0f;
-  for (size_t i = 1; i + 1 < screenPoints.size(); i++) {
-    float dx1 = screenPoints[i].x - screenPoints[i - 1].x;
-    float dy1 = screenPoints[i].y - screenPoints[i - 1].y;
-    float dx2 = screenPoints[i + 1].x - screenPoints[i].x;
-    float dy2 = screenPoints[i + 1].y - screenPoints[i].y;
+  for (size_t i = 1; i + 1 < smooth.size(); i++) {
+    float dx1 = smooth[i].x - smooth[i - 1].x;
+    float dy1 = smooth[i].y - smooth[i - 1].y;
+    float dx2 = smooth[i + 1].x - smooth[i].x;
+    float dy2 = smooth[i + 1].y - smooth[i].y;
     float len1 = sqrtf(dx1 * dx1 + dy1 * dy1);
     float len2 = sqrtf(dx2 * dx2 + dy2 * dy2);
     if (len1 < 1e-6f || len2 < 1e-6f)
       continue;
     float cross = dx1 * dy2 - dy1 * dx2;
     float dot = dx1 * dx2 + dy1 * dy2;
-    float angle = atan2f(fabsf(cross), dot); // 有符号转角的绝对值
+    float angle = atan2f(fabsf(cross), dot);
     totalAngle += angle;
   }
   return totalAngle * 180.0f / 3.14159265358979f;
@@ -1942,76 +2003,62 @@ circleAnchorsFromChord(const ImVec2 &chordStart, const ImVec2 &chordEnd,
 }
 
 std::vector<ImVec2>
-ellipseAnchorsFromArc(const std::vector<ImVec2> &/*screenPoints*/,
-                      const std::vector<ImVec2> &normPoints,
+ellipseAnchorsFromArc(const std::vector<ImVec2> &screenPoints,
+                      const std::vector<ImVec2> &/*normPoints*/,
                       int numAnchors, float /*dispW*/, float /*dispH*/) {
-  // 使用归一化坐标点集进行PCA拟合椭圆
-  if (normPoints.size() < 3)
+  // 弧线→椭圆: 弧线近似为椭圆的半周线
+  // 核心原则: 起点终点连线(弦)作为椭圆的一条直径
+  // 半轴a(沿弦方向)=弦长/2, 半轴b(垂直弦方向)=最大弦高
+  // 在屏幕坐标下计算几何, 避免归一化坐标的宽高比扭曲
+  if (screenPoints.size() < 3)
     return {};
-  // 计算质心
-  float mx = 0, my = 0;
-  for (const auto &p : normPoints) {
-    mx += p.x;
-    my += p.y;
+
+  ImVec2 chordStart = screenPoints.front();
+  ImVec2 chordEnd = screenPoints.back();
+
+  // 弦方向(屏幕坐标)
+  float dx = chordEnd.x - chordStart.x;
+  float dy = chordEnd.y - chordStart.y;
+  float chordLen = sqrtf(dx * dx + dy * dy);
+  if (chordLen < 1e-6f)
+    return {};
+
+  // 弦单位方向 u 和垂直方向 p
+  float ux = dx / chordLen;
+  float uy = dy / chordLen;
+  float px = -uy;
+  float py = ux;
+
+  // 椭圆中心 = 弦中点
+  float cx = (chordStart.x + chordEnd.x) * 0.5f;
+  float cy = (chordStart.y + chordEnd.y) * 0.5f;
+
+  // 半轴a = 弦长/2 (沿弦方向) = 直径的一半
+  float a = chordLen * 0.5f;
+
+  // 半轴b = 最大弦高 (所有点到弦的最大垂直距离, 屏幕坐标)
+  float maxPerp = 0.0f;
+  for (const auto &pt : screenPoints) {
+    float rx = pt.x - cx;
+    float ry = pt.y - cy;
+    float perpDist = fabsf(rx * px + ry * py);
+    if (perpDist > maxPerp)
+      maxPerp = perpDist;
   }
-  mx /= (float)normPoints.size();
-  my /= (float)normPoints.size();
-  // PCA: 协方差矩阵
-  float sxx = 0, syy = 0, sxy = 0;
-  for (const auto &p : normPoints) {
-    float dx = p.x - mx;
-    float dy = p.y - my;
-    sxx += dx * dx;
-    syy += dy * dy;
-    sxy += dx * dy;
-  }
-  float n = (float)normPoints.size();
-  sxx /= n;
-  syy /= n;
-  sxy /= n;
-  // 特征值/特征向量 (2x2对称矩阵)
-  float trace = sxx + syy;
-  float det = sxx * syy - sxy * sxy;
-  float disc = trace * trace * 0.25f - det;
-  if (disc < 0) disc = 0;
-  float sqrtDisc = sqrtf(disc);
-  float lambda1 = trace * 0.5f + sqrtDisc; // 大特征值
-  float lambda2 = trace * 0.5f - sqrtDisc; // 小特征值
-  // 特征向量方向
-  float theta;
-  if (fabsf(sxy) > 1e-9f) {
-    theta = atan2f(lambda1 - sxx, sxy);
-  } else {
-    theta = (sxx >= syy) ? 0.0f : 3.14159265358979f * 0.5f;
-  }
-  // 椭圆半轴: 使用沿主轴/副轴方向的最大投影距离
-  float ca = cosf(theta), sa = sinf(theta);
-  float maxAlong1 = 0, maxAlong2 = 0;
-  for (const auto &p : normPoints) {
-    float dx = p.x - mx;
-    float dy = p.y - my;
-    float d1 = dx * ca + dy * sa;
-    float d2 = -dx * sa + dy * ca;
-    maxAlong1 = std::max(maxAlong1, fabsf(d1));
-    maxAlong2 = std::max(maxAlong2, fabsf(d2));
-  }
-  // 弧线只是半周, 半轴应为最大投影距离(半周沿主轴覆盖满半径)
-  // 但弧线只覆盖了椭圆的一半, 所以主轴方向的覆盖是完整的
-  float a = maxAlong1; // 主半轴
-  float b = maxAlong2; // 副半轴
+  float b = maxPerp;
   if (a < 1e-6f || b < 1e-6f)
     return {};
-  // 生成完整椭圆锚点(归一化坐标)
+
+  // 生成完整椭圆锚点(屏幕坐标)
+  // 局部坐标系: x轴=弦方向(u), y轴=垂直方向(p)
   std::vector<ImVec2> anchors;
   anchors.reserve(numAnchors);
   for (int i = 0; i < numAnchors; i++) {
-    float angle =
-        (float)i / (float)numAnchors * 2.0f * 3.14159265358979f;
-    float lx = a * cosf(angle); // 沿主轴
-    float ly = b * sinf(angle); // 沿副轴
-    // 旋转回原始坐标
-    anchors.push_back(ImVec2(mx + lx * ca - ly * sa,
-                              my + lx * sa + ly * ca));
+    float t = (float)i / (float)numAnchors * 2.0f * 3.14159265358979f;
+    float lx = a * cosf(t); // 沿弦方向
+    float ly = b * sinf(t); // 沿垂直方向
+    anchors.push_back(ImVec2(cx + lx * ux + ly * px,
+                              cy + lx * uy + ly * py));
   }
   return anchors;
 }

@@ -465,27 +465,7 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     break;
   case GLFW_KEY_F4: break; // F4不再硬编码, 粒子面板通过keybind系统处理(默认P键)
   case GLFW_KEY_B:
-    g_overlay.toggleVisible();
-    if (g_overlay.visible) {
-      // 进入线框编辑：记录驻留状态，切换到驻留模式
-      v.savedResidentMode = v.residentMode;
-      if (!v.residentMode) {
-        v.residentMode = true;
-#ifdef _WIN32
-        setResidentMode(true);
-#endif
-      }
-    } else {
-      // 退出线框编辑：恢复驻留状态
-      if (v.residentMode != v.savedResidentMode) {
-        v.residentMode = v.savedResidentMode;
-#ifdef _WIN32
-        setResidentMode(v.residentMode);
-#endif
-      }
-    }
-    v.showToast(g_overlay.visible ? _("右键画线框") : _("右键拖拽"));
-    v.needsUpdate = true;
+    toggleOverlayWithResident();
     break;
   case GLFW_KEY_W: {
     bool enabled = toggleWind();
@@ -632,7 +612,7 @@ static void processRawInputImpl() {
             continue;
           }
 
-          // 驻留模式：鼠标不在图片区域内时，滚轮不处理
+          // 速退关闭(驻留)：鼠标不在图片区域内时，滚轮不处理
           if (g_viewer.residentMode) {
             POINT cp;
             GetCursorPos(&cp);
@@ -923,7 +903,7 @@ static void processKeyboard(double curTime) {
   // ESC关闭面板和退出程序统一由keybind dispatch循环处理（close_popup + exit双绑定）
   // 所有其他按键继续走keybind dispatch（粒子面板不阻止图片操作）
 
-  // 驻留模式（含音乐模式）：窗口在后台时不响应键盘操作
+  // 速退关闭(驻留)（含音乐模式）：窗口在后台时不响应键盘操作
   // 避免用户在其他应用中按ESC/Q/Enter时意外关闭fcc（如关闭浏览器弹窗、游戏ESC等）
   // 注意: 不使用GetForegroundWindow()检查 — WS_EX_NOREDIRECTIONBITMAP窗口可能永远不是前台窗口
   if (v.residentMode && GetForegroundWindow() != g_hwnd) {
@@ -1068,25 +1048,7 @@ static void processKeyboard(double curTime) {
         g_overlay.save(g_overlay.currentImage);
         v.showInfoBar();
       } else if (action == "toggle_overlay") {
-        g_overlay.toggleVisible();
-        if (g_overlay.visible) {
-          v.savedResidentMode = v.residentMode;
-          if (!v.residentMode) {
-            v.residentMode = true;
-#ifdef _WIN32
-            setResidentMode(true);
-#endif
-          }
-        } else {
-          if (v.residentMode != v.savedResidentMode) {
-            v.residentMode = v.savedResidentMode;
-#ifdef _WIN32
-            setResidentMode(v.residentMode);
-#endif
-          }
-        }
-        v.showToast(g_overlay.visible ? _("右键画线框") : _("右键拖拽"));
-        v.needsUpdate = true;
+        toggleOverlayWithResident();
       } else if (action == "toggle_wind") {
         bool enabled = toggleWind();
         g_config.windEnabled = enabled; // 同步到config以持久化
@@ -1166,17 +1128,7 @@ static void processKeyboard(double curTime) {
           v.showToast(_("不支持视频格式转换"));
         }
       } else if (action == "resident_mode") {
-        // 音乐模式不允许关闭驻留模式（驻留是音乐播放的基础）
-        if (v.isMusic && v.residentMode) {
-          v.showToast(_("音乐模式保持驻留"));
-        } else {
-          v.residentMode = !v.residentMode;
-#ifdef _WIN32
-          setResidentMode(v.residentMode);
-#endif
-          v.showToast(v.residentMode ? _("驻留模式: 开") : _("驻留模式: 关"));
-          v.needsUpdate = true;
-        }
+        toggleResidentMode();
       } else if (action == "copy_curve") {
         if (g_overlay.visible) {
           g_overlay.copyCurves();
@@ -1628,7 +1580,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   if (v.residentMode) {
     if (!mouseOnOurWindow && !v.isDragging) {
       v.mouseWasOnImage = false;
-      return; // 驻留模式：鼠标不在图片上(或被其他窗口遮挡)且非拖拽中→不处理后续鼠标逻辑
+      return; // 速退关闭(驻留)：鼠标不在图片上(或被其他窗口遮挡)且非拖拽中→不处理后续鼠标逻辑
     }
   }
   v.mouseOnImage = onImg;
@@ -1682,10 +1634,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   } else if (!g_testAll && !g_noExit && !v.residentMode && !v.isMusic &&
               !settingsActive && v.mouseWasOnImage && !v.isDragging &&
               !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
-              !g_overlay.isDraggingCurve && mouseMoveDist > 1.0 &&
-              !(particles::g_particleUI &&
-                (particles::g_particleUI->isPanelOpen() ||
-                 particles::g_particleUI->isActive()))) {
+              !g_overlay.isDraggingCurve && mouseMoveDist > 1.0) {
     dbgPrint("[退出] 鼠标移出图片区域触发退出\n");
     v.shouldExit = true;
   }
@@ -1930,8 +1879,15 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
                   g_overlay.drawPoints, normPoints,
                   g_config.bezierControlPoints, dispW, dispH);
               if (ellipse.size() >= 3) {
+                // 椭圆锚点为屏幕坐标, 转换为归一化坐标
+                std::vector<ImVec2> normAnchors;
+                normAnchors.reserve(ellipse.size());
+                for (const auto &sp : ellipse) {
+                  normAnchors.push_back(screenToNormalized(
+                      sp, cx, cy, dispW, dispH, (float)v.rotation));
+                }
                 g_overlay.pushUndo();
-                g_overlay.currentCurves().push_back(BezierCurve{ellipse});
+                g_overlay.currentCurves().push_back(BezierCurve{normAnchors});
                 g_overlay.save(g_overlay.currentImage);
                 v.showToast(_("已添加椭圆"));
               }
@@ -1962,25 +1918,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
 
     // 右键长按触发（鼠标抬起时判定）
     if (s_rmbLongPressed) {
-      g_overlay.toggleVisible();
-      if (g_overlay.visible) {
-        v.savedResidentMode = v.residentMode;
-        if (!v.residentMode) {
-          v.residentMode = true;
-#ifdef _WIN32
-          setResidentMode(true);
-#endif
-        }
-      } else {
-        if (v.residentMode != v.savedResidentMode) {
-          v.residentMode = v.savedResidentMode;
-#ifdef _WIN32
-          setResidentMode(v.residentMode);
-#endif
-        }
-      }
-      v.showToast(g_overlay.visible ? _("右键画线框") : _("右键拖拽"));
-      v.needsUpdate = true;
+      toggleOverlayWithResident();
     } else {
       // 右键单击检测 (快速松开+无拖拽, 且非长按)
       double pressDur = curTime - s_rmbDownTime;
@@ -2265,21 +2203,11 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
       g_overlay.save(g_overlay.currentImage);
       v.needsUpdate = true;
     }
-    // 左键长按触发驻留模式（鼠标抬起时判定）
+    // 左键长按切换速退模式（鼠标抬起时判定）
     if (s_lmbLongPressed) {
       s_lmbLongPressed = false;
       v.isDragging = false;
-      // 音乐模式不允许关闭驻留模式
-      if (v.isMusic && v.residentMode) {
-        // 忽略
-      } else {
-        v.residentMode = !v.residentMode;
-#ifdef _WIN32
-        setResidentMode(v.residentMode);
-#endif
-        v.showToast(v.residentMode ? _("驻留模式: 开") : _("驻留模式: 关"));
-        v.needsUpdate = true;
-      }
+      toggleResidentMode();
     } else if (v.isDragging) {
       v.isDragging = false;
       if (!v.hasDragged &&
@@ -2325,6 +2253,49 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
 }
 
 void processRawInput() { processRawInputImpl(); }
+
+// ============================================================================
+// 速退模式公共接口实现
+// ============================================================================
+void applyResidentMode(bool enabled) {
+  auto &v = g_viewer;
+  v.residentMode = enabled;
+#ifdef _WIN32
+  setResidentMode(enabled);
+#endif
+}
+
+void toggleOverlayWithResident() {
+  auto &v = g_viewer;
+  g_overlay.toggleVisible();
+  if (g_overlay.visible) {
+    // 进入线框编辑：保存当前速退状态，临时启用驻留(速退关闭)
+    v.savedResidentMode = v.residentMode;
+    if (!v.residentMode) {
+      applyResidentMode(true);
+    }
+  } else {
+    // 退出线框编辑：恢复之前的速退状态
+    if (v.residentMode != v.savedResidentMode) {
+      applyResidentMode(v.savedResidentMode);
+    }
+  }
+  v.showToast(g_overlay.visible ? _("右键画线框") : _("右键拖拽"));
+  v.needsUpdate = true;
+}
+
+void toggleResidentMode() {
+  auto &v = g_viewer;
+  // 音乐模式下不允许关闭速退（驻留是音乐播放的基础）
+  if (v.isMusic && v.residentMode) {
+    v.showToast(_("音乐模式禁止速退"));
+    return;
+  }
+  applyResidentMode(!v.residentMode);
+  // residentMode=true → 速退关闭；residentMode=false → 速退开启
+  v.showToast(v.residentMode ? _("速退模式: 关") : _("速退模式: 开"));
+  v.needsUpdate = true;
+}
 
 void processWin32Input(double curTime) {
   // 在processKeyboard之前记录设置窗口/物理参数窗口状态

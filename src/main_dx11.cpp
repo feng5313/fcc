@@ -680,11 +680,12 @@ int main(int argc, char **argv) {
   plugins().load(g_config.mpvPluginEnabled);
   double tPluginEnd = platformGetTime();
 
-  // 应用驻留模式（必须在 settingsInit 之后，确保已从 fcc.json 加载）
-  // 音乐文件默认开启驻留模式；或用户配置了 default_resident_mode
-  if (g_config.defaultResidentMode || inputIsMusic) {
-    g_viewer.residentMode = true;
-    setResidentMode(true);
+  // 应用速退模式（必须在 settingsInit 之后，确保已从 fcc.json 加载）
+  // defaultResidentMode=true → 速退开启(residentMode=false)
+  // defaultResidentMode=false → 速退关闭/驻留(residentMode=true)
+  // 音乐文件始终驻留(速退关闭)
+  if (inputIsMusic || !g_config.defaultResidentMode) {
+    applyResidentMode(true); // residentMode=true = 速退关闭
   }
 
   // 音乐模式单实例：标记当前窗口为音乐模式，并终止其他音乐模式实例

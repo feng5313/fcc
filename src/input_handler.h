@@ -26,3 +26,16 @@ void setTestFlags(bool testAll, bool testDragMode, bool logPositions, bool noExi
 
 /// 视频截帧 — 保存当前视频帧到用户图片目录（或自定义目录）
 void saveVideoFrame();
+
+// ============================================================================
+// 速退模式公共接口（统一入口，消除分散在各文件中的重复代码）
+// residentMode=true → 速退关闭（驻留）；residentMode=false → 速退开启
+// ============================================================================
+/// 设置速退模式（同步 viewer 状态 + 平台窗口属性）
+void applyResidentMode(bool enabled);
+
+/// 切换线框编辑模式（含速退模式 save/restore + toast 提示）
+void toggleOverlayWithResident();
+
+/// 切换速退模式（含音乐模式保护：音乐模式下不允许关闭）
+void toggleResidentMode();

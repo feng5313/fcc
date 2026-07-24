@@ -11,6 +11,7 @@
 #include "image_ops.h"
 #include "image_list.h"
 #include "platform_win32.h"
+#include "input_handler.h" // applyResidentMode
 #include "log.h"
 #include "i18n.h"
 #include "keybind_system.h"
@@ -61,11 +62,10 @@ static bool s_pendingCoverFileDlg = false;
 // 封面按钮屏幕位置（用于弹出框居中基准）
 static float s_coverBtnX = 0, s_coverBtnW = 0;
 
-// 面板操作后自动进入驻留模式
+// 面板操作后自动进入速退关闭(驻留)
 static void setPanelResident(ViewerState& v){
     if(!v.residentMode){
-        v.residentMode=true;
-        setResidentMode(true);
+        applyResidentMode(true);
     }
 }
 

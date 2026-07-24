@@ -378,11 +378,12 @@ int main(int argc, char **argv) {
   // ---- 输入回调 ----
   registerInputCallbacks();
 
-  // 应用驻留模式（在 config.load 之后生效???
-  // 音乐文件默认开启驻留模式；或用户配置了 default_resident_mode
-  if (g_config.defaultResidentMode || inputIsMusic) {
-    g_viewer.residentMode = true;
-    setResidentMode(true);
+  // 应用速退模式（在 config.load 之后生效）
+  // defaultResidentMode=true → 速退开启(residentMode=false)
+  // defaultResidentMode=false → 速退关闭/驻留(residentMode=true)
+  // 音乐文件始终驻留(速退关闭)
+  if (inputIsMusic || !g_config.defaultResidentMode) {
+    applyResidentMode(true);
   }
 
   // ---- 启动预加载器 + 加载第一张图???----

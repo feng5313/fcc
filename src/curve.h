@@ -252,8 +252,13 @@ bool isApproximatelyLinear(const std::vector<ImVec2> &path,
 // 计算点集在屏幕坐标下的边界框最大尺寸(像素), 用于最小直径过滤
 float computeScreenBBoxMaxDim(const std::vector<ImVec2> &screenPoints);
 
+// 开放路径平滑: 弧长均匀重采样 + 开放Catmull-Rom插值
+// 用于消除鼠标抖动, 生成平滑路径供弧线分析使用
+std::vector<ImVec2> smoothOpenPath(const std::vector<ImVec2> &points,
+                                   int numAnchors, int segmentsPerArc);
+
 // 计算点集的累计转角(度), 用于判断掉头
-// 对相邻三点计算有符号转角, 累加绝对值得到总转角
+// 先用Catmull-Rom拟合平滑路径, 再在平滑路径上计算转角
 float computeTotalSweepAngleDeg(const std::vector<ImVec2> &screenPoints);
 
 // 计算弧线的弦高比: 弦长 / 最大弦高(点到弦的最大垂直距离)

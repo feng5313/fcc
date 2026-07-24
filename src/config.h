@@ -51,7 +51,7 @@ struct FccConfig {
 
   // 右键绘制参数（布料区域编辑模式）
   float sbRmbDrawMinDiameter = 8.0f;       // 右键绘制最小直径(像素): 形状最大边界尺寸小于此值则忽略
-  float sbRmbDrawArcTimeMax = 3.0f;        // 弧线判定最大用时(秒): 绘制耗时超过此值不判为弧线
+  float sbRmbDrawArcTimeMax = 5.0f;        // 弧线判定最大用时(秒): 绘制耗时超过此值不判为弧线
   float sbRmbDrawArcTurnbackDeg = 200.0f;  // 弧线掉头角度阈值(度): 累计转角超过此值则掉头比例>10%, 不判为弧线
   float sbRmbDrawArcSagittaRatio = 10.0f;  // 弧线弦高比阈值: 弦长/最大弦高>此值转为圆形, 否则转为椭圆
 
@@ -156,11 +156,11 @@ struct FccConfig {
   // 视频/音乐音量（持久化到 fcc.json）
   int mediaVolume = 50;
 
-  // 驻留模式
-  float residentHoldDuration = 0.5f; // 驻留模式左键长按触发时长(秒)
+  // 速退模式
+  float residentHoldDuration = 0.5f; // 速退模式左键长按触发时长(秒)
   float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按
   bool defaultResidentMode =
-      true; // 默认驻留模式（进入线框编辑时自动启用驻留）
+      false; // 默认速退模式：true=启动时速退开启(residentMode=false)，false=启动时速退关闭(residentMode=true)
 
   // EDSR 超分辨率放大
   bool srEnabled = true;                   // 超分辨率开关（默认开）

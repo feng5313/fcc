@@ -18,25 +18,23 @@ static void pushTri(std::vector<uint16_t>& idx, uint16_t a, uint16_t b, uint16_t
 }
 
 // ============================================================================
-// 树叶模型: 弯曲椭圆叶片
+// 树叶模型: 弯曲叶片网格
+// 使用接近矩形的参数化网格(轻微收窄), 贴图alpha控制实际叶形轮廓
 // ============================================================================
 ParticleMesh generateLeafMesh(int sx, int sy, float curl, float aspect, int seed) {
     ParticleMesh m;
     ptex::PerlinNoise2D perlin(seed);
     ptex::PerlinNoise2D perlin2(seed+17);
-    // 顶点: 椭圆参数化网格, 添加z弯曲和叶尖收窄
+    // 顶点: 近矩形网格(仅在极端处轻微收窄), 让贴图alpha控制实际形状
     for (int j = 0; j <= sy; j++) {
         for (int i = 0; i <= sx; i++) {
             float u = (float)i / sx * 2.0f - 1.0f; // [-1,1]
             float v = (float)j / sy * 2.0f - 1.0f; // [-1,1]
-            // 椭圆轮廓: 宽度随|v|收窄
-            float taper = sqrtf(std::max(0.0f, 1.0f - v*v*0.7f));
+            // 轻微收窄: 仅在极端位置(v接近±1)微收, 保证心形/扇形等底部有足够覆盖
+            float taper = sqrtf(std::max(0.0f, 1.0f - v*v*0.15f));
             float px = u * aspect * taper;
             float py = v;
             // Z方向弯曲组合:
-            // 1. 横向卷曲: 沿中脉(u=0)折叠, 两侧翘起 (真实叶子的主形态)
-            // 2. 纵向弯曲: 叶尖向下垂 (v>0方向)
-            // 3. 边缘波纹: perlin噪声微变形
             float crossCurl = u * u * curl * 1.5f;           // 横向卷曲
             float tipDrop  = (v > 0.0f) ? v*v * curl * 0.6f : 0.0f; // 叶尖下垂
             float edgeWave = perlin.noise(u*4, v*4) * 0.04f;
@@ -422,7 +420,7 @@ bool ParticleMeshLibrary::init() {
     // 只为需要真实3D形状的类型生成网格:
     // 叶(0), 花瓣(1), 蒲公英(2), 纸片(3), 雪花(6), 雨滴(7), 冰雹(8)
     // 其余类型(火星/萤火虫/闪电/火/蒸汽/烟/烟花)使用billboard渲染(效果更好)
-    meshes[0]  = generateLeafMesh(14, 10, 0.45f, 1.0f);   // Leaf: base aspect=1.0, VS sets actual
+    meshes[0]  = generateLeafMesh(20, 16, 0.45f, 1.0f);   // Leaf: 近矩形网格, alpha控制叶形
     meshes[1]  = generatePetalMesh(12, 10, 0.6f);          // Petal
     meshes[2]  = generateDandelionMesh(7);               // Dandelion: superset mesh, VS按variant变形
     meshes[3]  = generatePaperMesh(0.15f);                   // Paper: 微弯
