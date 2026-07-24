@@ -9,6 +9,11 @@
 #include "particle_system.h"
 #include <cstdint>
 #include <vector>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <atomic>
+#include <queue>
 
 namespace particles {
 
@@ -73,9 +78,11 @@ public:
     void regenerateLeaf(float hue);
     void regeneratePetal(float hue1, float hue2);
 
-    // 按需生成: 确保指定范围的贴图已生成并上传GPU
+    // 按需生成(异步): 将指定范围贴图加入后台生成队列, 不阻塞调用线程
     void ensureSlots(int baseSlot, int count);
-    // 处理待上传的贴图 (必须在GL上下文中调用)
+    // 同步生成(仅测试代码使用): 阻塞直到所有贴图生成完成
+    void ensureSlotsSync(int baseSlot, int count);
+    // 处理待上传的贴图 (必须在GL上下文中调用): 拾取worker完成的纹理 + 上传GPU
     void flushPendingUploads();
 
     uint32_t getTextureHandle() const { return atlasTexture_; }
@@ -98,10 +105,23 @@ private:
     uint32_t atlasTexture_ = 0;
     bool initialized_ = false;
     bool layoutReady_ = false;       // atlas布局是否已计算
-    bool slotGenerated_[TEX_COUNT] = {}; // 每个slot是否已生成像素
+    bool slotGenerated_[TEX_COUNT] = {}; // 每个slot是否已生成像素(已拷贝到atlas CPU缓冲)
     bool slotUploaded_[TEX_COUNT] = {};  // 每个slot是否已上传GPU
     int pendingUploadStart_ = TEX_COUNT; // 待上传范围起始
     int pendingUploadEnd_ = 0;           // 待上传范围结束
+
+    // === 异步纹理生成 (后台worker线程) ===
+    std::thread workerThread_;
+    std::mutex asyncMutex_;
+    std::condition_variable asyncCV_;
+    std::queue<int> pendingSlots_;       // 等待生成的slot队列
+    bool slotQueued_[TEX_COUNT] = {};    // 标记slot已入队(防止重复入队)
+    std::vector<std::pair<int, ptex::Texture>> completedTextures_; // worker完成的纹理
+    std::atomic<bool> shutdownFlag_{false};
+    bool workerStarted_ = false;
+
+    void startWorker();
+    void workerLoop();
 
     void computeLayout();            // 只计算atlas布局(UV坐标), 不生成像素
     void generateSlotPixels(int slot, ptex::Texture& out); // 生成单个slot的像素

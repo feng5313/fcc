@@ -268,7 +268,8 @@ TextureAtlas TextureAtlas::build(const Texture* textures, int count, int padding
         e.v1 = (float)(py + src.height) / (float)atlasH;
 
         for (int y = 0; y < src.height; y++) {
-            memcpy(atlas.texture.pixel(px, py + y), src.pixel(0, y), src.width * 4);
+            if (!src.data.empty())
+                memcpy(atlas.texture.pixel(px, py + y), src.pixel(0, y), src.width * 4);
         }
         atlas.entries.push_back(e);
     }

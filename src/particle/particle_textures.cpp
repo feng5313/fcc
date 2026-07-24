@@ -98,12 +98,12 @@ void ParticleTextureManager::computeLayout() {
     if (layoutReady_) return;
     initSlotDims();
 
-    // 创建dummy textures (只有尺寸, 没有像素) 来计算atlas布局
+    // 创建dummy textures (只有尺寸, 不分配像素数据) 来计算atlas布局
     ptex::Texture dummyTex[TEX_COUNT];
     for (int i = 0; i < TEX_COUNT; i++) {
         dummyTex[i].width = s_slotDims[i].w;
         dummyTex[i].height = s_slotDims[i].h;
-        dummyTex[i].data.resize(s_slotDims[i].w * s_slotDims[i].h * 4, 0);
+        // data保持为空, TextureAtlas::build会跳过空数据的像素拷贝
     }
     atlas_ = ptex::TextureAtlas::build(dummyTex, TEX_COUNT, 2);
 
@@ -125,10 +125,10 @@ void ParticleTextureManager::computeLayout() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    // 分配atlas纹理内存 (零填充, 像素后续按需上传)
+    // 分配atlas纹理内存 (用nullptr避免上传~166MB零数据到GPU)
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8,
                  atlas_.texture.width, atlas_.texture.height, 0,
-                 GL_RGBA, GL_UNSIGNED_BYTE, atlas_.texture.data.data());
+                 GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glBindTexture(GL_TEXTURE_2D, 0);
 
     layoutReady_ = true;
@@ -256,41 +256,117 @@ void ParticleTextureManager::uploadSlotToGPU(int slot, const ptex::Texture& tex)
 }
 
 // ============================================================================
-// ensureSlots — 确保指定范围的贴图已生成(CPU端), GPU上传延迟到flushPendingUploads
-// 注意: 此函数可在任意线程/上下文调用, 不执行任何GL操作
+// 异步纹理生成 — 后台worker线程
+// ============================================================================
+void ParticleTextureManager::startWorker() {
+    if (workerStarted_) return;
+    shutdownFlag_ = false;
+    workerThread_ = std::thread(&ParticleTextureManager::workerLoop, this);
+    workerStarted_ = true;
+    dbgPrint("[ptex] async worker thread started\n");
+}
+
+void ParticleTextureManager::workerLoop() {
+    while (true) {
+        int slot;
+        {
+            std::unique_lock<std::mutex> lk(asyncMutex_);
+            asyncCV_.wait(lk, [this] { return shutdownFlag_ || !pendingSlots_.empty(); });
+            if (shutdownFlag_ && pendingSlots_.empty()) return;
+            if (pendingSlots_.empty()) continue;
+            slot = pendingSlots_.front();
+            pendingSlots_.pop();
+        }
+        // 后台线程执行CPU密集的纹理生成 (无GL调用, 线程安全)
+        ptex::Texture tex;
+        generateSlotPixels(slot, tex);
+        {
+            std::lock_guard<std::mutex> lk(asyncMutex_);
+            completedTextures_.push_back({slot, std::move(tex)});
+        }
+    }
+}
+
+// ============================================================================
+// ensureSlots — 异步: 将指定范围贴图加入后台生成队列, 不阻塞调用线程
 // ============================================================================
 void ParticleTextureManager::ensureSlots(int baseSlot, int count) {
     if (!layoutReady_) computeLayout();
+    if (!workerStarted_) startWorker();
     int end = std::min(baseSlot + count, TEX_COUNT);
-    int generated = 0;
+    int enqueued = 0;
+    {
+        std::lock_guard<std::mutex> lk(asyncMutex_);
+        for (int slot = std::max(0, baseSlot); slot < end; slot++) {
+            if (slotGenerated_[slot] || slotQueued_[slot]) continue;
+            pendingSlots_.push(slot);
+            slotQueued_[slot] = true;
+            enqueued++;
+        }
+    }
+    if (enqueued > 0) {
+        asyncCV_.notify_one();
+        dbgPrint("[ptex] ensureSlots(%d,%d): enqueued %d slots to async worker\n",
+                 baseSlot, count, enqueued);
+    }
+}
+
+// ============================================================================
+// ensureSlotsSync — 同步生成(仅测试代码使用): 阻塞直到所有贴图生成+拷贝完成
+// ============================================================================
+void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
+    if (!layoutReady_) computeLayout();
+    int end = std::min(baseSlot + count, TEX_COUNT);
     for (int slot = std::max(0, baseSlot); slot < end; slot++) {
         if (slotGenerated_[slot]) continue;
         ptex::Texture tex;
         generateSlotPixels(slot, tex);
         if (tex.valid()) {
-            // 拷贝像素到atlas CPU缓冲
             const auto& e = atlas_.entries[slot];
             for (int y = 0; y < tex.height; y++) {
                 memcpy(atlas_.texture.pixel(e.x, e.y + y), tex.pixel(0, y), tex.width * 4);
             }
         }
         slotGenerated_[slot] = true;
-        generated++;
-        // 标记待GPU上传
         if (!slotUploaded_[slot]) {
             pendingUploadStart_ = std::min(pendingUploadStart_, slot);
             pendingUploadEnd_ = std::max(pendingUploadEnd_, slot + 1);
         }
     }
-    if (generated > 0)
-        dbgPrint("[ptex] ensureSlots(%d,%d): generated %d slots (CPU, pending GPU upload)\n",
-                 baseSlot, count, generated);
 }
 
 // ============================================================================
-// flushPendingUploads — 将待上传的贴图区域批量上传GPU (必须在GL上下文中调用)
+// flushPendingUploads — 拾取worker完成的纹理 + 批量上传GPU (必须在GL上下文中调用)
 // ============================================================================
 void ParticleTextureManager::flushPendingUploads() {
+    // 1. 拾取worker线程完成的纹理, 拷贝到atlas CPU缓冲
+    {
+        std::vector<std::pair<int, ptex::Texture>> completed;
+        {
+            std::lock_guard<std::mutex> lk(asyncMutex_);
+            if (!completedTextures_.empty())
+                completed.swap(completedTextures_);
+        }
+        for (auto& [slot, tex] : completed) {
+            if (tex.valid() && slot < (int)atlas_.entries.size()) {
+                const auto& e = atlas_.entries[slot];
+                for (int y = 0; y < tex.height; y++) {
+                    memcpy(atlas_.texture.pixel(e.x, e.y + y), tex.pixel(0, y), tex.width * 4);
+                }
+            }
+            slotGenerated_[slot] = true;
+            slotQueued_[slot] = false;
+            if (!slotUploaded_[slot]) {
+                pendingUploadStart_ = std::min(pendingUploadStart_, slot);
+                pendingUploadEnd_ = std::max(pendingUploadEnd_, slot + 1);
+            }
+        }
+        if (!completed.empty())
+            dbgPrint("[ptex] flushPendingUploads: picked up %d completed textures from worker\n",
+                     (int)completed.size());
+    }
+
+    // 2. 上传待上传区域到GPU
     if (pendingUploadStart_ >= pendingUploadEnd_) return;
     if (!atlasTexture_) return;
 
@@ -500,6 +576,13 @@ void ParticleTextureManager::uploadToGPU() {
 }
 
 void ParticleTextureManager::shutdown() {
+    // 先停止worker线程
+    if (workerStarted_) {
+        shutdownFlag_ = true;
+        asyncCV_.notify_all();
+        if (workerThread_.joinable()) workerThread_.join();
+        workerStarted_ = false;
+    }
     if (atlasTexture_) {
         glDeleteTextures(1, &atlasTexture_);
         atlasTexture_ = 0;

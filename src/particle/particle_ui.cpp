@@ -1814,22 +1814,22 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
     if (!g_particleSystem || !pixelBuffer) return false;
     if (!g_particleTextures) return false;
 
-    // === 确保该类型的贴图已生成并上传GPU ===
+    // === 确保该类型的贴图已生成并上传GPU (同步路径, auto-test专用) ===
     switch (type) {
-        case 0:  g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT); break;
-        case 1:  g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT); break;
-        case 2:  g_particleTextures->ensureSlots(TEX_DAND_BASE, 10); break;
-        case 3:  g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10); break;
-        case 4:  g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); break;
-        case 5:  g_particleTextures->ensureSlots(TEX_FLY_BASE, 10); break;
-        case 6:  g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10); break;
-        case 7:  g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
-        case 8:  g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); break;
-        case 9:  g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10); break;
-        case 10: g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10); break;
-        case 11: g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10); break;
-        case 12: g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
-        case 13: g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
+        case 0:  g_particleTextures->ensureSlotsSync(TEX_LEAF_BASE, TEX_LEAF_COUNT); break;
+        case 1:  g_particleTextures->ensureSlotsSync(TEX_PETAL_BASE, TEX_PETAL_COUNT); break;
+        case 2:  g_particleTextures->ensureSlotsSync(TEX_DAND_BASE, 10); break;
+        case 3:  g_particleTextures->ensureSlotsSync(TEX_PAPER_BASE, 10); break;
+        case 4:  g_particleTextures->ensureSlotsSync(TEX_SPARK_BASE, 10); break;
+        case 5:  g_particleTextures->ensureSlotsSync(TEX_FLY_BASE, 10); break;
+        case 6:  g_particleTextures->ensureSlotsSync(TEX_SNOW_BASE, 10); break;
+        case 7:  g_particleTextures->ensureSlotsSync(TEX_RAIN_BASE, 10); break;
+        case 8:  g_particleTextures->ensureSlotsSync(TEX_HAIL_BASE, 10); break;
+        case 9:  g_particleTextures->ensureSlotsSync(TEX_LIGHT_BASE, 10); break;
+        case 10: g_particleTextures->ensureSlotsSync(TEX_FIRE_BASE, 10); break;
+        case 11: g_particleTextures->ensureSlotsSync(TEX_STEAM_BASE, 10); break;
+        case 12: g_particleTextures->ensureSlotsSync(TEX_SMOKE_BASE, 10); break;
+        case 13: g_particleTextures->ensureSlotsSync(TEX_FW_BASE, 10); break;
     }
     g_particleTextures->flushPendingUploads();
 
