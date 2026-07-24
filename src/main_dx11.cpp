@@ -61,6 +61,7 @@ extern "C" int imgl3wInit(void);
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -164,6 +165,13 @@ int main(int argc, char **argv) {
     srand((unsigned int)(ns & 0xFFFFFFFFu));
   }
 
+  // === D3D11设备异步创建: 在main最入口处启动 ===
+  // D3D11CreateDevice在4K显示配置下耗时~400ms
+  // 尽早启动后台线程创建设备，与后续所有初始化（VEH/配置/窗口/插件等）并行
+#ifdef FCC_USE_DX11
+  dx11CreateDeviceAsync();
+#endif
+
   // Vectored Exception Handler: 捕获所有线程的崩溃（包括 mpv 内部线程）
   // 在崩溃时立即写入崩溃日志（backward 的 SetUnhandledExceptionFilter
   // 只截获主线程）
@@ -233,12 +241,7 @@ int main(int argc, char **argv) {
       dbgPrint("[fcc] argv[%d]=%s\n", i, argv[i]);
   }
 
-  // === 尽早启动D3D11设备异步创建 ===
-  // D3D11CreateDevice耗时~200ms，与后续I18n/settings/目录扫描并行
-  // 提前到main入口最早处，最大化并行重叠
-#ifdef FCC_USE_DX11
-  dx11CreateDeviceAsync();
-#endif
+  // D3D11设备异步创建已在前方启动（srand之后），此处无需重复调用
 
 #if defined(NDEBUG) && defined(_DEBUG)
 #define FCC_DEBUG_INFO "Debug"
@@ -601,15 +604,7 @@ int main(int argc, char **argv) {
   if (!RegisterRawInputDevices(&rid, 1, sizeof(rid)))
     dbgPrint("[fcc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
 
-  // ---- DX11 初始化 ----
-  double tDx11Start = platformGetTime();
-  if (!dx11Init(g_hwnd, fbW, fbH)) {
-    dbgPrint("DX11 初始化失败\n");
-    return -1;
-  }
-  double tDx11End = platformGetTime();
-
-  // ---- ImGui ----
+  // ---- ImGui 上下文创建 + 字体加载 (不依赖DX11设备，提前与异步设备创建并行) ----
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGuiIO &io = ImGui::GetIO();
@@ -618,9 +613,6 @@ int main(int argc, char **argv) {
   ImGuiStyle &style = ImGui::GetStyle();
   style.AntiAliasedLinesUseTex = false;
   io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines;
-  // 注意：不设全局 io.Fonts->FontLoaderFlags，
-  // 因为全局flags会通过OR操作覆盖font_registry.cpp中per-font的flags设置。
-  // bitmap/monochrome flags只在主字体(NSimSun)的per-font config中设置。
   // 主字体：加载第一个可用字体（作为全局默认）
   {
     struct FontEntry { const wchar_t* path; const char* name; int fontNo; };
@@ -634,11 +626,6 @@ int main(int argc, char **argv) {
       if (GetFileAttributesW(fe.path) != INVALID_FILE_ATTRIBUTES) {
         char utf8Path[MAX_PATH];
         WideCharToMultiByte(CP_UTF8, 0, fe.path, -1, utf8Path, MAX_PATH, nullptr, nullptr);
-
-        // 与Windows系统行为一致：始终允许FreeType使用内嵌位图strikes
-        // Bitmap flag → 不设FT_LOAD_NO_BITMAP → FreeType自动在有匹配strike的字号使用位图（像素点对点）
-        //               同时设 FT_SIZE_REQUEST_TYPE_NOMINAL → 位图strike正确匹配
-        // LightHinting → 无位图strike的字号用轮廓渲染+AA
         ImFontConfig cfg;
         cfg.OversampleH = 1;
         cfg.OversampleV = 1;
@@ -661,6 +648,19 @@ int main(int argc, char **argv) {
   dbgPrint("[字体] FontLoaderName=%s FontLoaderFlags=0x%x\n",
            io.Fonts->FontLoaderName ? io.Fonts->FontLoaderName : "NULL",
            io.Fonts->FontLoaderFlags);
+
+  // ---- DX11 初始化 ----
+  double tDx11Start = platformGetTime();
+  if (!dx11Init(g_hwnd, fbW, fbH)) {
+    dbgPrint("DX11 初始化失败\n");
+    return -1;
+  }
+  double tDx11End = platformGetTime();
+
+  // 预初始化布料GPU渲染（异步后台线程编译shader，与首图加载并行）
+  initSoftBodyRender();
+
+  // ---- ImGui 后端绑定 (需要DX11设备) ----
   ImGui_ImplWin32_Init(g_hwnd);
   ImGui_ImplDX11_Init(g_dx11.device, g_dx11.context);
 
@@ -678,15 +678,14 @@ int main(int argc, char **argv) {
   dbgPrint("[fcc] DX11 后端初始化: %dx%d 网格=%d\n", fbW, fbH,
            beCfg.meshDivisions);
 
-  // 预初始化布料GPU渲染（避免首帧117ms延迟）
-  initSoftBodyRender();
+  // initSoftBodyRender() 已在 dx11Init 后调用（异步线程编译shader）
 
-  // ---- 粒子系统：延迟到主循环中初始化（异步，不阻塞首图显示） ----
-  // 原来在此处同步初始化glfwInit+GL上下文+纹理/shader/mesh创建，阻塞~600ms
-  // 改为主循环首帧渲染完毕后延迟初始化
+  // ---- 粒子系统：后台线程初始化（不阻塞首图显示和主循环） ----
+  // glfwInit+GL上下文+纹理/shader/mesh创建全部在worker线程完成(~500ms)
+  // 主循环通过s_particleInitDone标志检测完成，期间正常渲染帧
   GLFWwindow* glParticleCtx = nullptr;
-  static bool s_particleInitDone = false;
-  static bool s_particleInitStarted = false;
+  static std::atomic<bool> s_particleInitDone{false};
+  static std::atomic<bool> s_particleInitStarted{false};
 
   // ---- SR 超分辨率引擎 ----
   double tBackendEnd = platformGetTime();
@@ -718,8 +717,7 @@ int main(int argc, char **argv) {
   // ---- 加载第一张图片（预加载器可能已解码完成） ----
   double tLoadStart = platformGetTime();
 
-  // 可选：等待物理Shader异步初始化完成后再加载首图
-  // 避免图片先无物理显示，~100ms后物理效果突兀应用
+  // 等待物理GPU Shader编译完成（异步线程已启动，通常只需~6ms）
   if (g_config.waitPhysicsReady) {
     double tWaitStart = platformGetTime();
     // 最多等待500ms，防止GPU初始化失败时永久阻塞
@@ -741,15 +739,15 @@ int main(int argc, char **argv) {
           .currentIndex()); // 首图从像素缓存直接上传（预加载器已并行解码）
   double tLoadEnd = platformGetTime();
 
-  // waitPhysicsReady: 在showImage之后，同步完成首次物理rebuild+上传+步进
-  // 这样主循环第一帧渲染的就是带物理效果的图片
-  if (g_config.waitPhysicsReady && g_viewer.dimsLoaded &&
+  // 注意: 不再同步执行 prepareFirstFramePhysics()
+  // 物理rebuild+预模拟在主循环前几帧自然完成(~100ms)，
+  // 首图立即显示，物理效果作为"入场动画"在首图可见后自然应用。
+  // 这消除了启动路径中最大的阻塞点(795ms同步物理预初始化)。
+
+  // 仅触发首次rebuild（异步线程构建，不阻塞），结果在主循环中处理
+  if (g_viewer.dimsLoaded &&
       !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic) {
-    double tPhysPrepStart = platformGetTime();
-    prepareFirstFramePhysics();
-    double tPhysPrepEnd = platformGetTime();
-    dbgPrint("[启动] 物理预初始化: %.0fms\n",
-             (tPhysPrepEnd - tPhysPrepStart) * 1000);
+    updateSoftBody(0.0f); // 触发异步rebuild检测
   }
 
   double tTotalEnd = platformGetTime();
@@ -966,8 +964,9 @@ int main(int argc, char **argv) {
       // 增量加载后台扫描到的系统字体
       // 前3帧跳过字体加载：138个字体+ImGui图集重建耗时~183ms，
       // 必须在首图Present之后才能执行，否则严重延迟首图可见时间
+      // 第3帧起每帧最多加载10个字体（分摊到~14帧），避免单帧183ms卡顿
       static int s_frameCountForFont = 0;
-      if (s_frameCountForFont >= 3 && pollFontLoading()) {
+      if (s_frameCountForFont >= 3 && pollFontLoading(10)) {
           // 新字体加载成功，强制刷新
           g_viewer.needsUpdate = true;
       }
@@ -1154,7 +1153,7 @@ int main(int argc, char **argv) {
       static int s_particleBufSize = 0;
       // 碰撞背景上传: DX11模式下从backbuffer捕获图像内容
       static int s_collisionUploadCounter = 0;
-      if (particles::g_particleUI && glParticleCtx &&
+      if (s_particleInitDone.load() && particles::g_particleUI && glParticleCtx &&
           (particles::g_particleUI->isActive() || autoTest)) {
         // 粒子FBO使用全分辨率 (与DX11 backbuffer 1:1匹配, 无缩放模糊)
         int particleW = g_dx11.width;
@@ -1266,17 +1265,19 @@ int main(int argc, char **argv) {
       dx11Present(syncInterval);
       tPresent = platformGetTime() - _tPresStart;
 
-      // ---- 粒子系统延迟初始化 (首帧Present之后, 不阻塞首图显示) ----
-      // 原来在renderImage3D之后Present之前执行(~300ms)，导致首图延迟显示。
-      // 现在移到Present之后：首图立即可见，粒子系统在下一帧前初始化完成。
-      if (!s_particleInitDone && !s_particleInitStarted && g_viewer.dimsLoaded) {
-        s_particleInitStarted = true;
-        double tPartInit = platformGetTime();
-        dbgPrint("[fcc] >>> 粒子系统延迟初始化开始 (Present后)\n"); fflush(stderr);
-        if (!glfwInit()) {
-          dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n"); fflush(stderr);
-          s_particleInitDone = true;
-        } else {
+      // ---- 粒子系统后台线程初始化 (首帧Present之后触发, 不阻塞主循环) ----
+      // glfwInit+GL上下文+纹理/shader/mesh创建全部在worker线程完成(~500ms)
+      // 主循环通过s_particleInitDone标志检测完成，期间正常渲染帧
+      if (!s_particleInitDone.load() && !s_particleInitStarted.load() && g_viewer.dimsLoaded) {
+        s_particleInitStarted.store(true);
+        dbgPrint("[fcc] >>> 粒子系统后台初始化线程启动\n");
+        std::thread([&glParticleCtx, fbW, fbH, openParticle]() {
+          double tPartInit = platformGetTime();
+          if (!glfwInit()) {
+            dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n");
+            s_particleInitDone.store(true);
+            return;
+          }
           glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
           glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
           glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
@@ -1286,7 +1287,7 @@ int main(int argc, char **argv) {
             glfwMakeContextCurrent(glParticleCtx);
             int glInitRet = imgl3wInit();
             if (glInitRet == 0 && particles::initParticleUI(fbW, fbH)) {
-              dbgPrint("[fcc] 粒子系统初始化成功 (延迟)\n");
+              dbgPrint("[fcc] 粒子系统初始化成功 (后台线程)\n");
               setTestRunnerGLContext(glParticleCtx);
 
               // 自动加载当前媒体的粒子设置
@@ -1297,9 +1298,9 @@ int main(int argc, char **argv) {
                   particles::g_particleUI->applySettingsList(partIt->second);
                   dbgPrint("[fcc] 恢复粒子设置: slots=%zu preset0=%d active0=%d\n",
                            partIt->second.size(), partIt->second[0].preset, partIt->second[0].active);
-                 } else if (openParticle) {
-                   particles::g_particleUI->toggleUI();
-                 }
+                } else if (openParticle) {
+                  particles::g_particleUI->toggleUI();
+                }
               }
             } else {
               dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
@@ -1309,10 +1310,10 @@ int main(int argc, char **argv) {
             dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
           }
           glfwDefaultWindowHints();
-        }
-        s_particleInitDone = true;
-        dbgPrint("[fcc] 粒子系统初始化耗时: %.0fms\n",
-                 (platformGetTime() - tPartInit) * 1000);
+          s_particleInitDone.store(true);
+          dbgPrint("[fcc] 粒子系统初始化耗时: %.0fms\n",
+                   (platformGetTime() - tPartInit) * 1000);
+        }).detach();
       }
 
       // 截图模式

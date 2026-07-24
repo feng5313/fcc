@@ -65,10 +65,12 @@ void dx11CreateDeviceAsync() {
     if (s_deviceCreated.load(std::memory_order_acquire)) return;
     if (s_deviceCreating.load(std::memory_order_acquire)) return;
 
+    // 同步预加载DLL（~10ms）— 消除async线程内的串行延迟
+    loadDLLs();
+
     s_deviceCreating.store(true, std::memory_order_release);
 
     std::thread([]() {
-        loadDLLs();
         if (!s_pD3D11CreateDevice) {
             dbgPrint("[DX11] async: D3D11CreateDevice 未加载\n");
             s_deviceCreating.store(false, std::memory_order_release);
@@ -77,9 +79,12 @@ void dx11CreateDeviceAsync() {
 
         D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
         D3D_FEATURE_LEVEL obtainedFL;
+        double tDevCreate = platformGetTime();
         HRESULT hr = s_pD3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
             0, fls, 2, D3D11_SDK_VERSION,
             &g_dx11.device, &obtainedFL, &g_dx11.context);
+        double tDevEnd = platformGetTime();
+        dbgPrint("[DX11] 设备创建实际耗时: %.0fms\n", (tDevEnd - tDevCreate) * 1000.0);
         if (SUCCEEDED(hr)) {
             dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
             s_deviceCreated.store(true, std::memory_order_release);
@@ -108,13 +113,13 @@ bool dx11Init(HWND hwnd, int w, int h) {
         // 等待异步设备创建完成
         dx11WaitDevice();
         if (!g_dx11.device) {
-            D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+            D3D_FEATURE_LEVEL fls2[] = { D3D_FEATURE_LEVEL_11_0 };
+            D3D_FEATURE_LEVEL obtainedFL;
+            D3D_FEATURE_LEVEL fls2[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
             D3D_FEATURE_LEVEL obtainedFL;
             hr = s_pD3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                0, fls, 2, D3D11_SDK_VERSION,
+                0, fls2, 2, D3D11_SDK_VERSION,
                 &g_dx11.device, &obtainedFL, &g_dx11.context);
-            if (FAILED(hr)) { dbgPrint("[DX11] D3D11CreateDevice 失败: 0x%08lX\n", hr); return false; }
-            dbgPrint("[DX11] 设备创建成功 FL=0x%X\n", obtainedFL);
         }
     }
     double tDevice = platformGetTime();

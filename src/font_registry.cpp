@@ -278,14 +278,20 @@ void startFontScan() {
 #endif
 }
 
-bool pollFontLoading() {
+bool pollFontLoading(int maxPerFrame) {
     if (!s_scanDone.load(std::memory_order_acquire)) return false;
 
     std::vector<PendingFont> pending;
     {
         std::lock_guard<std::mutex> lock(s_pendingMutex);
-        pending = std::move(s_pendingFonts);
-        s_pendingFonts.clear();
+        if (maxPerFrame > 0 && (int)s_pendingFonts.size() > maxPerFrame) {
+            // 只取前maxPerFrame个，剩余留在队列里下次处理
+            pending.assign(s_pendingFonts.begin(), s_pendingFonts.begin() + maxPerFrame);
+            s_pendingFonts.erase(s_pendingFonts.begin(), s_pendingFonts.begin() + maxPerFrame);
+        } else {
+            pending = std::move(s_pendingFonts);
+            s_pendingFonts.clear();
+        }
     }
     if (pending.empty()) return false;
 

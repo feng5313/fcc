@@ -39,7 +39,8 @@ void startFontScan();
 
 /// 每帧调用：检查后台扫描结果，增量加载新字体到ImGui
 /// 返回 true 如果有新字体被加载（需要重建atlas）
-bool pollFontLoading();
+/// maxPerFrame: 每次调用最多加载的字体数量（0=不限），避免单帧加载过多字体导致卡顿
+bool pollFontLoading(int maxPerFrame = 0);
 
 /// 后台扫描是否已完成
 bool fontScanComplete();
