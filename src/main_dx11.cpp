@@ -233,6 +233,13 @@ int main(int argc, char **argv) {
       dbgPrint("[fcc] argv[%d]=%s\n", i, argv[i]);
   }
 
+  // === 尽早启动D3D11设备异步创建 ===
+  // D3D11CreateDevice耗时~200ms，与后续I18n/settings/目录扫描并行
+  // 提前到main入口最早处，最大化并行重叠
+#ifdef FCC_USE_DX11
+  dx11CreateDeviceAsync();
+#endif
+
 #if defined(NDEBUG) && defined(_DEBUG)
 #define FCC_DEBUG_INFO "Debug"
 #elif defined(NDEBUG)
@@ -531,9 +538,7 @@ int main(int argc, char **argv) {
   // ---- 创建 Win32 窗口 ----
   double tWin32Start = platformGetTime();
 
-  // 并行启动: 后台创建D3D11设备（与窗口创建同时进行）
-  dx11CreateDeviceAsync();
-
+  // D3D11设备已在main入口处异步创建，此处无需重复调用
   // 并行启动: 预加载器 + 后台解码首图（与窗口创建+DX11同时进行）
   startPreloader();
   std::string firstImageSource =
@@ -959,10 +964,14 @@ int main(int argc, char **argv) {
       }
 
       // 增量加载后台扫描到的系统字体
-      if (pollFontLoading()) {
+      // 前3帧跳过字体加载：138个字体+ImGui图集重建耗时~183ms，
+      // 必须在首图Present之后才能执行，否则严重延迟首图可见时间
+      static int s_frameCountForFont = 0;
+      if (s_frameCountForFont >= 3 && pollFontLoading()) {
           // 新字体加载成功，强制刷新
           g_viewer.needsUpdate = true;
       }
+      s_frameCountForFont++;
 
       // 脏标志优化
       {
