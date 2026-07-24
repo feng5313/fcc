@@ -803,7 +803,7 @@ static bool std_plugin_init(const FccHostApi* host) {
 
                 // 声浪开关 + 恢复默认
                 bool awEnabled = airwave::g_airwave.isEnabled();
-                if (s_hostApi->ui_checkbox("声浪开关", &awEnabled)) {
+                if (s_hostApi->ui_checkbox("声浪效果", &awEnabled)) {
                     airwave::g_airwave.setEnabled(awEnabled);
                     if (s_hostApi->config_set_bool)
                         s_hostApi->config_set_bool("airwaveEnabled", awEnabled);

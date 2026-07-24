@@ -783,7 +783,7 @@ void ParticleSystem::update(float dt) {
         }
         if (emitBlockIdx != GL_INVALID_INDEX) {
             struct EmitUBO {
-                uint32_t emitterCount, maxParticles, aliveLimit, pad1;
+                uint32_t emitterCount, maxParticles, aliveLimit, timeSeed;
             } emitUBO;
             emitUBO.emitterCount = 0;
             for (auto& em : emitters_)
@@ -796,7 +796,11 @@ void ParticleSystem::update(float dt) {
                 if (em.type < ParticleType::Count)
                     aliveLimit += (uint32_t)em.maxParticles;
             emitUBO.aliveLimit = aliveLimit;
-            emitUBO.pad1 = 0;
+            // 时间种子: 每帧使用不同的种子确保GPU发射的随机性
+            // xorshift初始状态不能为0, 用单调递增的帧计数+rand组合确保非零且每次不同
+            static uint32_t s_frameSeed = 0;
+            s_frameSeed++;
+            emitUBO.timeSeed = s_frameSeed * 2654435761u + (uint32_t)(rand() << 8) + 1u;
 
             glBindBuffer(GL_UNIFORM_BUFFER, emitUBO_);
             glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(emitUBO), &emitUBO);
@@ -1006,7 +1010,7 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
         case 13: shapeParam = 0.0f; break; // Firework
     }
     particle[12] = 0.0f;      // pitchVel = 0
-    particle[13] = 42.0f;     // seed
+    particle[13] = (float)(rand() % 100000); // seed — 随机化, 避免每次效果相同
     particle[14] = shapeParam; // shapeParam (aspect/flatness)
     particle[15] = 0.0f;      // yawVel
     particle[16] = (float)type;

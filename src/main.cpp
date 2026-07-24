@@ -61,6 +61,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -94,6 +95,16 @@ ViewerState g_viewer;
 // ============================================================================
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
+
+  // === 全局随机数种子: 高精度时间初始化 ===
+  // 确保每次启动FCC时，所有用到rand()的地方都产生不同的随机序列
+  {
+    auto now = std::chrono::high_resolution_clock::now();
+    auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                  now.time_since_epoch())
+                  .count();
+    srand((unsigned int)(ns & 0xFFFFFFFFu));
+  }
 
 #ifdef _WIN32
   SetConsoleOutputCP(CP_UTF8);

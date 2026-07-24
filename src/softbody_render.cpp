@@ -188,7 +188,7 @@ void initSoftBodyRender() {
   if (s_initialized)
     return;
   s_initialized = true;
-  srand((unsigned)time(nullptr)); // 微风随机数种子
+  // srand已在main()入口通过高精度时间种子初始化，此处不再重复
 #ifdef FCC_USE_DX11
   // 异步初始化GPU：在后台线程编译compute shader，
   // 不阻塞首图显示。GPU就绪前物理效果不可用，图片直接显示。

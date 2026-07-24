@@ -23,8 +23,26 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <chrono>
 
 SoftBodyDeformer g_softbody;
+
+// ============================================================================
+// 时间种子: 每次启动FCC时产生不同的随机初始值
+// 用于柔体/布料/全图布料的初始冲量角度随机化
+// ============================================================================
+static unsigned int sbTimeSeed() {
+    static unsigned int s_seed = []() -> unsigned int {
+        auto now = std::chrono::high_resolution_clock::now();
+        auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      now.time_since_epoch()).count();
+        unsigned int s = (unsigned int)(ns & 0xFFFFFFFFu);
+        // 确保非零 (xorshift初始状态不能为0)
+        return s | 1u;
+    }();
+    return s_seed;
+}
 
 // ============================================================================
 // 几何工具
@@ -475,8 +493,9 @@ void SoftBodyDeformer::rebuild(int div) {
 
   // ================================================================
   // 初始冲量随机方向 (XY平面, 每次rebuild随机一次)
+  // 种子按时间初始化: 每次启动FCC效果不同
   // ================================================================
-  static unsigned int s_rngCurve = 67890;
+  static unsigned int s_rngCurve = sbTimeSeed();
   s_rngCurve ^= s_rngCurve << 13;
   s_rngCurve ^= s_rngCurve >> 17;
   s_rngCurve ^= s_rngCurve << 5;
@@ -771,7 +790,8 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
   int freeCount = 0;
 
   // 初始冲量随机方向 (XY平面, 每次rebuild随机一次)
-  static unsigned int s_rngHybrid = 24680;
+  // 种子按时间初始化: 每次启动FCC效果不同
+  static unsigned int s_rngHybrid = sbTimeSeed() * 3 + 7;
   s_rngHybrid ^= s_rngHybrid << 13;
   s_rngHybrid ^= s_rngHybrid >> 17;
   s_rngHybrid ^= s_rngHybrid << 5;
@@ -1158,7 +1178,8 @@ void SoftBodyDeformer::rebuildFullMesh() {
   float invMassCloth = 1.0f / perParticleMass;
 
   // 整体随机方向: 所有质点共用同一个冲量方向（每次rebuild随机一次）
-  static unsigned int s_rngState = 12345;
+  // 种子按时间初始化: 每次启动FCC效果不同
+  static unsigned int s_rngState = sbTimeSeed() * 5 + 13;
   s_rngState ^= s_rngState << 13;
   s_rngState ^= s_rngState >> 17;
   s_rngState ^= s_rngState << 5;

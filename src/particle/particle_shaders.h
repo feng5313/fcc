@@ -425,7 +425,7 @@ layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
 layout(std430,binding=2) buffer Counters{uint freeCount;uint aliveCount;};
 struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone;};
-layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uPad1;};
+layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed;};
 layout(std430,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
 uint rngState;
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
@@ -447,7 +447,7 @@ void main(){
     }
     uint pi=freeIndices[prevFree-1u]; if(pi>=uMaxParticles){atomicAdd(freeCount,1u);return;}
     EmitterGPU e=emitters[em];
-    rngState=uint(pi*2654435761u+ei*40503u+li*65521u+12345u);
+    rngState=uint(pi*2654435761u+ei*40503u+li*65521u+uTimeSeed);
     vec3 pos=e.posShape.xyz; uint sh=uint(e.posShape.w); vec3 sz=e.sizeDir.xyz;
     if(sh==1)pos+=vec3((rnd()-0.5)*sz.x,(rnd()-0.5)*sz.y,(rnd()-0.5)*sz.z);
     else if(sh==2){float t=rnd()*6.2832,ph=acos(2.0*rnd()-1.0),r=pow(rnd(),1.0/3.0);pos+=vec3(r*sin(ph)*cos(t)*sz.x,r*sin(ph)*sin(t)*sz.y,r*cos(ph)*sz.z);}

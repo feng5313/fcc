@@ -64,6 +64,7 @@ extern "C" int imgl3wInit(void);
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -151,6 +152,17 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
 
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
+
+  // === 全局随机数种子: 高精度时间初始化 ===
+  // 确保每次启动FCC时，所有用到rand()的地方（粒子系统、微风、声浪等）
+  // 都产生不同的随机序列，避免每次效果完全相同
+  {
+    auto now = std::chrono::high_resolution_clock::now();
+    auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                  now.time_since_epoch())
+                  .count();
+    srand((unsigned int)(ns & 0xFFFFFFFFu));
+  }
 
   // Vectored Exception Handler: 捕获所有线程的崩溃（包括 mpv 内部线程）
   // 在崩溃时立即写入崩溃日志（backward 的 SetUnhandledExceptionFilter

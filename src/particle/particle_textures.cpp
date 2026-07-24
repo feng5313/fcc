@@ -5,6 +5,8 @@
 #include "noise_engine.h"
 #include "log.h"
 
+#include <cstdlib>
+
 using ptex::clamp01;
 using ptex::packRGBA;
 
@@ -142,7 +144,8 @@ void ParticleTextureManager::computeLayout() {
 // ============================================================================
 void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     if (slot < 0 || slot >= TEX_COUNT) return;
-    uint32_t baseSeed = 12345;
+    // 按时间随机化baseSeed, 使每次启动FCC时纹理细节不同
+    uint32_t baseSeed = 12345u + (uint32_t)(rand() % 100000);
 
     // === 10种树叶 (0-9) ===
     if (slot >= TEX_LEAF_BASE && slot < TEX_LEAF_BASE + TEX_LEAF_COUNT) {
@@ -234,7 +237,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     case TEX_WATER: { ptex::WaterParams wp; wp.width=128; wp.height=128; out=ptex::generateWater(wp); return; }
     case TEX_FROST: { ptex::FrostedGlassParams fp; fp.width=128; fp.height=128; out=ptex::generateFrostedGlass(fp); return; }
     case TEX_CRACK: { ptex::CrackParams cp; cp.width=128; cp.height=128; out=ptex::generateCrack(cp); return; }
-    case TEX_PERLIN: out=ptex::generatePerlin(128,128,42,4.0f,5); return;
+    case TEX_PERLIN: out=ptex::generatePerlin(128,128,baseSeed,4.0f,5); return;
     }
 }
 

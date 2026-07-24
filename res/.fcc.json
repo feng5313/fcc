@@ -2335,7 +2335,7 @@
           "paramSize": 8.3,
           "paramSpeed": 15.0,
           "paramTexIdx": 1,
-          "paramWindFactor": 15.0,
+          "paramWindFactor": 5.0,
           "pixelCollision": false,
           "preset": -1,
           "scope": 1,
