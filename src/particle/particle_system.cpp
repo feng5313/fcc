@@ -219,10 +219,10 @@ TypeParams getDefaultParams(ParticleType type) {
 // 零   = 漂浮 (蒲公英/萤火虫, 无重力)
 float getDefaultMass(ParticleType type) {
     switch (type) {
-        case ParticleType::Leaf:      return 2.0f;
-        case ParticleType::Petal:     return 1.5f;
+        case ParticleType::Leaf:      return 5.0f;
+        case ParticleType::Petal:     return 5.0f;
         case ParticleType::Dandelion: return 0.0f;   // 漂浮
-        case ParticleType::Paper:     return 3.0f;
+        case ParticleType::Paper:     return 5.0f;
         case ParticleType::Spark:     return 1.25f;
         case ParticleType::Firefly:   return 0.0f;   // 漂浮
         case ParticleType::Snow:      return 2.0f;

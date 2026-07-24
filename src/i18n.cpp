@@ -659,13 +659,6 @@ void I18n::initDefaults() {
     t["雪花"] = "Snow"; t["雨"] = "Rain"; t["冰雹"] = "Hail";
     t["闪电"] = "Lightning"; t["火焰"] = "Fire"; t["蒸汽"] = "Steam";
     t["烟雾"] = "Smoke"; t["烟花"] = "Firework";
-    // 内置预设名
-    t["秋日落叶"] = "Autumn Leaves";
-    t["樱花飞舞"] = "Cherry Blossom";
-    t["雪景"] = "Snowfall";
-    t["暴雨"] = "Rainstorm";
-    t["篝火"] = "Campfire";
-    t["烟花"] = "Fireworks";
 
   }
 

@@ -1153,11 +1153,9 @@ int main(int argc, char **argv) {
                   particles::g_particleUI->applySettingsList(partIt->second);
                   dbgPrint("[fcc] 恢复粒子设置: slots=%zu preset0=%d active0=%d\n",
                            partIt->second.size(), partIt->second[0].preset, partIt->second[0].active);
-                } else if (openParticle) {
-                  particles::g_particleUI->toggleUI();
-                  particles::g_particleUI->setPreset((int)particles::PresetEffect::AutumnLeaves);
-                  particles::g_particleUI->setActive(true);
-                }
+                 } else if (openParticle) {
+                   particles::g_particleUI->toggleUI();
+                 }
               }
             } else {
               dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");

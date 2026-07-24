@@ -2,16 +2,7 @@
 // ============================================================================
 // particle_ui.h — 粒子系统UI面板
 //
-// 提供一组预设效果:
-//   - 秋日落叶 (风+落叶旋转飘落)
-//   - 樱花飞舞 (花瓣+微风)
-//   - 雪景 (雪花飘落)
-//   - 暴雨 (雨滴)
-//   - 篝火 (火焰+火星+烟)
-//   - 烟花
-//   - 萤火虫
-//   - 自定义
-//
+// 用户可选择14种粒子类型独立配置参数, 并保存为自定义预设。
 // 通过ImGui控制面板调整参数
 // ============================================================================
 #include "particle_system.h"
@@ -63,37 +54,11 @@ struct ParticleSettings {
 // 预设效果
 enum class PresetEffect : int {
     None = -1,
-    AutumnLeaves = 0,    // 秋日落叶
-    CherryBlossom = 1,   // 樱花飞舞
-    Snowfall = 2,        // 雪景
-    Rainstorm = 3,       // 暴雨
-    Campfire = 4,        // 篝火
-    Fireworks = 5,       // 烟花
-    Fireflies = 6,       // 萤火虫
-    SteamEffect = 7,     // 蒸汽
-    DandelionField = 8,  // 蒲公英
-    Custom = 9,          // 自定义 (单粒子类型模式)
     CustomPresetBase = 100, // 自定义预设起始值: preset=100+index
 };
 
-// 内置预设数量
-static constexpr int NUM_BUILTIN_PRESETS = 9;
-
-// 内置预设名 (用于显示和默认命名)
-inline const char* builtinPresetName(int idx) {
-    switch (idx) {
-        case 0: return _(u8"秋日落叶");
-        case 1: return _(u8"樱花飞舞");
-        case 2: return _(u8"雪景");
-        case 3: return _(u8"暴雨");
-        case 4: return _(u8"篝火");
-        case 5: return _(u8"烟花");
-        case 6: return _(u8"萤火虫");
-        case 7: return _(u8"蒸汽");
-        case 8: return _(u8"蒲公英");
-        default: return _(u8"未知");
-    }
-}
+// 内置预设数量 (已移除所有内置预设)
+static constexpr int NUM_BUILTIN_PRESETS = 0;
 
 // 自定义预设: 用户保存的粒子配置 (可包含预设改名)
 struct CustomPreset {
@@ -141,9 +106,6 @@ public:
     const std::vector<CustomPreset>& getCustomPresets() const { return customPresets_; }
     // 设置自定义预设列表 (从config加载)
     void setCustomPresets(const std::vector<CustomPreset>& presets) { customPresets_ = presets; }
-    // 内置预设自定义显示名
-    void setPresetDisplayName(int builtinIdx, const std::string& name);
-    std::string getBuiltinDisplayName(int builtinIdx) const;
 
     // 激活/停用
     void setActive(bool active) { active_ = active; }
@@ -310,13 +272,11 @@ private:
     // 最后一次applySettingsList应用的设置列表 (用于screenSize变化时重新应用)
     std::vector<ParticleSettings> lastAppliedSettings_;
 
-    // scope计算结果 (setupEnvironment计算, createEmittersForPreset使用)
+    // scope计算结果 (setupEnvironment计算, createCustomEmitter使用)
     float scopeOffX_ = 0, scopeOffY_ = 0, scopeW_ = 1920, scopeH_ = 1080;
 
     // 自定义预设列表 (用户保存的, 持久化到config)
     std::vector<CustomPreset> customPresets_;
-    // 内置预设的自定义显示名 (idx→name, 空=用默认名)
-    std::map<int, std::string> builtinDisplayNames_;
     // 编辑中的预设名buffer (双击改名用)
     char editNameBuf_[128] = {};
     int editingPresetId_ = -1;
@@ -329,7 +289,6 @@ private:
     void rebuildAllEmitters();             // 重建所有slot的emitter(图片变化时调用)
     void applyPreset();
     void setupEnvironment();               // 设置环境(风/边界等), 从applyPreset提取
-    void createEmittersForPreset(std::vector<int>& outIds); // 核心emitter创建(内置预设,不清除, 输出到outIds)
     void createCustomEmitter(const ParticleSettings& s, std::vector<int>& outIds); // 自定义单粒子emitter
     void setMembersFromSettings(const ParticleSettings& s); // 仅设置成员变量(不创建emitter)
     void applyCustomParamsToEmitters(const std::vector<int>& ids); // 将自定义参数应用到指定emitter列表
