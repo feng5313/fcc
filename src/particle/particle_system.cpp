@@ -101,6 +101,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedBase = 150.0f;
             p.speedVariance = 80.0f;
             p.glowIntensity = 1.0f;
+            p.buoyancy = -1.0f;
             p.textureIndex = TEX_SPARK_BASE;
             break;
         case ParticleType::Firefly:
@@ -179,6 +180,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedBase = 40.0f;
             p.speedVariance = 20.0f;
             p.buoyancy = 12.0f;
+            p.rotationSpeed = 5.0f;
             p.turbulenceFactor = 2.5f;
             p.glowIntensity = 0.8f;
             p.textureIndex = TEX_FIRE_BASE;
@@ -194,11 +196,13 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedBase = 20.0f;
             p.speedVariance = 10.0f;
             p.buoyancy = 11.0f;
+            p.rotationSpeed = 0.5f;
             p.turbulenceFactor = 2.0f;
             p.textureIndex = TEX_STEAM_BASE;
             break;
         case ParticleType::Smoke:
             // buoyancy(10.5) > gravity(9.8) → 烟雾极缓慢上升
+            p.drag = 1.5f;
             p.windFactor = 2.0f;
             p.sizeBase = 35.0f;
             p.sizeVariance = 12.0f;
@@ -206,13 +210,15 @@ TypeParams getDefaultParams(ParticleType type) {
             p.lifeVariance = 3.0f;
             p.speedBase = 15.0f;
             p.speedVariance = 8.0f;
-            p.buoyancy = 1.5f;
             p.buoyancy = 10.5f;
+            p.rotationSpeed = 0.3f;
+            p.turbulenceFactor = 1.5f;
             p.textureIndex = TEX_SMOKE_BASE;
             break;
         case ParticleType::Firework:
             p.drag = 2.0f;
             p.windFactor = 0.5f;
+            p.sizeBase = 90.0f;   // 大颗粒烟花, 4K FBO上清晰可见
             p.sizeVariance = 30.0f;
             p.lifeBase = 4.0f;
             p.lifeVariance = 1.5f;

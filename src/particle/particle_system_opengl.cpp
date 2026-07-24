@@ -709,34 +709,28 @@ void ParticleSystem::update(float dt) {
     envUBO.collision2[0] = (float)screenH_;
     envUBO.collision2[1] = (float)winX_;
     envUBO.collision2[2] = (float)winY_;
-    envUBO.collision2[3] = enablePixelCollision_ ? 1.0f : 0.0f;
-
-    // 每类型物理参数 (gravity统一980px/s², drag产生质量差异化终端速度)
-    // 公式: v_t = sqrt(gravity / (drag * massInv))
-    //   = sqrt(980 * mass / drag)
-    // buoyancy在typeBuoyancyDefaults中单独定义
+    // 每类型物理参数 (gravity, drag, windFactor, turbFactor)
+    // gravity: 正=下落, 负=上升 (px/s²)
+    // drag: 二次阻力系数k (accel_drag = k * v²), 终端速度 v_t = sqrt(g/k)
+    //   drag=0.015, g=400 → v_t≈163px/s (落叶缓慢飘落)
+    //   drag=0.040, g=250 → v_t≈79px/s (花瓣极慢飘落)
+    //   drag=0.025, g=150 → v_t≈77px/s (雪缓慢飘落)
+    //   drag=0.002, g=2000 → v_t=1000px/s (雨快速)
     static const float typePhys[14][4] = {
-        // g=980统一, drag调整使终端速度合理
-        // v_t=sqrt(980*mass/drag) for normal mass, v_t=sqrt(980/(drag*massInv)) for mass=0
-        //   Leaf: sqrt(980*2/0.077)=159, Petal: sqrt(980*1.5/0.229)=80
-        //   Dandelion(massInv=15): sqrt(980/(0.073*15))=30, Paper: sqrt(980*3/0.048)=248
-        //   Spark: sqrt(980*1.25/0.005)=495, Firefly(massInv=15): sqrt(980/(0.041*15))=40
-        //   Snow: sqrt(980*2/0.306)=80, Rain: sqrt(980*10/0.015)=808
-        //   Hail: sqrt(980*15/0.007)=1458, Firework: sqrt(980*1/0.006)=404
-        {980.0f,  0.077f, 2.5f, 1.5f},  // Leaf: v_t≈160
-        {980.0f,  0.229f, 3.5f, 2.5f},  // Petal: v_t≈80
-        {980.0f,  0.073f, 5.0f, 3.0f},  // Dandelion: v_t≈30 (massInv=15)
-        {980.0f,  0.048f, 2.0f, 1.0f},  // Paper: v_t≈248
-        {980.0f,  0.005f, 0.5f, 0.5f},  // Spark: v_t≈495
-        {980.0f,  0.041f, 0.3f, 2.0f},  // Firefly: v_t≈40 (massInv=15)
-        {980.0f,  0.306f, 1.5f, 1.2f},  // Snow: v_t≈80
-        {980.0f,  0.015f, 0.5f, 0.1f},  // Rain: v_t≈808
-        {980.0f,  0.007f, 0.3f, 0.3f},  // Hail: v_t≈1458
-        {0.0f,    0.0f,   0.0f, 0.0f},  // Lightning: 不受物理
-        {980.0f,  0.050f, 1.0f, 2.5f},  // Fire: buoyancy净↑
-        {980.0f,  0.022f, 1.5f, 2.0f},  // Steam: buoyancy净↑
-        {980.0f,  0.030f, 2.0f, 1.5f},  // Smoke: buoyancy净↑
-        {980.0f,  0.006f, 0.5f, 0.5f},  // Firework: v_t≈404
+        {400.0f,  0.015f, 2.5f, 1.5f},  // Leaf: v_t≈163
+        {250.0f,  0.040f, 3.5f, 2.5f},  // Petal: v_t≈79
+        {80.0f,   0.030f, 5.0f, 3.0f},  // Dandelion: v_t≈52 (极轻, 随风飘)
+        {600.0f,  0.010f, 2.0f, 1.0f},  // Paper: v_t≈245
+        {1200.0f, 0.005f, 0.5f, 0.5f},  // Spark: v_t≈490
+        {0.0f,    0.010f, 0.3f, 2.0f},  // Firefly: 无重力, 悬浮
+        {150.0f,  0.025f, 1.5f, 1.2f},  // Snow: v_t≈77
+        {800.0f,  0.003f, 0.5f, 0.1f},  // Rain: v_t≈516 (适中, 不弹跳)
+        {3000.0f, 0.0015f,0.3f, 0.3f},  // Hail: v_t≈1414
+        {0.0f,    0.0f,   0.0f, 0.0f},  // Lightning
+        {-800.0f, 0.010f, 1.0f, 2.5f},  // Fire (上升)
+        {-300.0f, 0.015f, 1.5f, 2.0f},  // Steam
+        {-150.0f, 0.020f, 2.0f, 1.5f},  // Smoke
+        {1200.0f, 0.005f, 0.5f, 0.5f},  // Firework
     };
     // 检查emitter的override参数, 覆盖默认物理参数
     bool hasOverride[16] = {};

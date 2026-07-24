@@ -94,12 +94,12 @@ void main(){
     vec3 noiseOffset = vec3(seedA*500.0, seedB*500.0, seedC*500.0);
 
     // === 质量倒数: 从UBO读取用户可调的质量值 ===
-    // 质量为0的粒子(Firefly/Dandelion): 极轻, 高阻力→终端速度极低(视觉悬浮)
+    // 质量为0的粒子(Firefly/Dandelion): 无重力, 自由漂浮(靠风力+湍流移动)
     uint tIdx = min(type, 15u);
     float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
     float massInv;
     if (baseMass < 0.01) {
-        massInv = 15.0; // 极轻: 终端速度≈sqrt(g/(drag*15))
+        massInv = 5.0;  // 质量为0: 无重力, 高风感度, 自由漂浮
     } else {
         massInv = (1.0 / baseMass) * (0.7 + seedB * 0.6);
     }
@@ -108,6 +108,8 @@ void main(){
 
     // 微调
     gravity *= (0.8 + seedA * 0.4);
+    // 质量为0的粒子: 不受重力影响, 完全漂浮(由mass=0驱动, 非type硬编码)
+    if (baseMass < 0.01) gravity = 0.0;
     turbFactor *= (0.6 + seedC * 0.8);
 
     float speed=length(vel);
@@ -139,7 +141,7 @@ void main(){
     vec3 wp = pos*uWindParams.x + vec3(0, time*uWindParams.y, 0) + noiseOffset*0.1;
     vec3 wn = vec3(perlin3D(wp), perlin3D(wp+vec3(100)), perlin3D(wp+vec3(200)));
     vec3 windForce = (uWindBase.xyz*100.0 + wn*uWindBase.w*50.0*turbFactor) * windFactor;
-    accel += windForce * massInvClamped;
+    accel += windForce * massInv;
 
     // --- 3. 多尺度湍流飘移 (v4: 大幅增强, 加入阵风和多层频率) ---
     // 三层频率叠加:
@@ -174,22 +176,26 @@ void main(){
     // 合并三层: 低频0.6 + 中频1.0 + 高频0.3
     vec3 totalDrift = gustDir * 0.6 + driftForce + jitter * 0.3;
     
-    // 飘移强度: 固定基数(不再依赖gravity绝对值, 统一9.8后所有相同)
-    float driftMag = 300.0 * max(turbFactor, 0.3) * turbUI * massInvClamped * screenScale;
+    // 飘移强度: 对轻粒子大幅增强(下落速度的80-150%), 屏幕尺度补偿
+    float driftMag = abs(gravity) * 1.2 * max(turbFactor, 0.3) * turbUI * massInv * screenScale;
+    if(abs(gravity) < 1.0) driftMag = 150.0 * turbFactor * turbUI * massInv * screenScale;
     totalDrift.y *= 0.2; // 飘移主要是横向+Z深度
     accel += totalDrift * driftMag;
 
-    // --- 4. 朝向相关阻力 (质量相关: a=F/m, 轻粒子减速更快→终端速度更低) ---
-    // 终端速度: v_t = sqrt(g / (dragK * massInv))
+    // --- 4. 朝向相关阻力 (v3核心改进!) ---
+    // 对扁平粒子: pitch≈0(平展) → 迎风面积最大 → 高阻力 → 慢速下落
+    //             pitch≈π/2(竖立) → 迎风面积最小 → 低阻力 → 快速下落
+    // 这个振荡产生落叶特有的"快-慢-快-慢"间歇性下落模式
     float dragK;
     if(isFlat) {
-        float projArea = abs(cos(pitch));
+        float projArea = abs(cos(pitch)); // 投影面积: 1=平展, 0=竖立
+        // drag倍率: 平展=1.0, 竖立=0.12 → 终端速度比≈3:1
         float dragMul = mix(1.0, 0.12, 1.0 - projArea*projArea);
         dragK = drag * dragMul;
     } else {
         dragK = drag;
     }
-    accel -= velDir * dragK * speed * speed * massInv;
+    accel -= velDir * dragK * speed * speed;
 
     // --- 5. 翻滚升力 (v4: 大幅增强!) ---
     // 翻转的叶片产生侧向气动力 → 滑翔/蛇形轨迹效果
@@ -197,7 +203,7 @@ void main(){
         float liftC = sin(pitch) * cos(pitch) * 2.0; // [-1,1], 45°时最大
         vec2 perp = vec2(-velDir.y, velDir.x);
         // 升力系数从0.15提高到0.5, 轻粒子升力更显著
-        float liftMag = speed * abs(liftC) * massInvClamped * 0.5 * screenScale;
+        float liftMag = speed * abs(liftC) * massInv * 0.5 * screenScale;
         liftMag *= (0.5 + min(abs(pitchVel) * 0.1, 1.0));
         accel.x += perp.x * liftMag * sign(liftC);
         accel.y += perp.y * liftMag * sign(liftC);
