@@ -72,7 +72,7 @@ static struct { int w, h; } s_slotDims[TEX_COUNT];
 
 static void initSlotDims() {
     // 从generateAll()的参数提取尺寸
-    for (int i = 0; i < TEX_LEAF_COUNT; i++) s_slotDims[TEX_LEAF_BASE + i] = {128, 128};
+    for (int i = 0; i < TEX_LEAF_COUNT; i++) s_slotDims[TEX_LEAF_BASE + i] = {512, 512};
     for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {128, 128};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_DAND_BASE + i] = {128, 128};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {128, 128};
@@ -146,7 +146,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
 
     // === 10种树叶 (0-9) ===
     if (slot >= TEX_LEAF_BASE && slot < TEX_LEAF_BASE + TEX_LEAF_COUNT) {
-        ptex::LeafParams lp; lp.width=128; lp.height=128;
+        ptex::LeafParams lp; lp.width=512; lp.height=512;
         int i = slot - TEX_LEAF_BASE;
         lp.seed=i+1; lp.aspectRatio=0.5f; lp.serration=0.1f; lp.veins=6;
         switch(i) {
@@ -341,7 +341,7 @@ void ParticleTextureManager::generateAll() {
     uint32_t baseSeed = 12345;
 
     // === 10种树叶 (TEX_LEAF_BASE=0..9) ===
-    { ptex::LeafParams lp; lp.width=128; lp.height=128;
+    { ptex::LeafParams lp; lp.width=512; lp.height=512;
       // 0: 柳叶 Willow — 披针形, 细长, 浅绿
       lp.seed=1;lp.hue=80;lp.saturation=0.55f;lp.lightness=0.35f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5;textures[0]=ptex::generateLeaf(lp);
       // 1: 枫叶 Maple — 鸡爪形(3裂2开口, 深66%), 橙红

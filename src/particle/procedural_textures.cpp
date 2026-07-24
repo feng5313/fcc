@@ -467,7 +467,8 @@ Texture generateLeaf(const LeafParams& p) {
 
             // 叶形SDF
             float sdf = leafSDF(nx, ny, p);
-            float aa = clamp01(sdf * 8.0f); // 抗锯齿边缘
+            float aaScale = (float)w / 16.0f;   // 分辨率自适应抗锯齿: 128px→8, 512px→32
+            float aa = clamp01(sdf * aaScale);  // 抗锯齿边缘
             if (aa < 0.01f) continue;
 
             // === 叶面颜色 ===
@@ -497,7 +498,7 @@ Texture generateLeaf(const LeafParams& p) {
             lightVar *= veinDark;
 
             // === 边缘暗化 ===
-            float edgeDark = clamp01(sdf * 4.0f);
+            float edgeDark = clamp01(sdf * (float)w / 32.0f); // 分辨率自适应: 128px→4, 512px→16
             lightVar *= 0.55f + 0.45f * edgeDark;
 
             // === 高光(模拟叶片表面反射) ===
