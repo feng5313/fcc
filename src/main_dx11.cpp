@@ -966,11 +966,10 @@ int main(int argc, char **argv) {
       }
 
       // 增量加载后台扫描到的系统字体
-      // 前3帧跳过字体加载：138个字体+ImGui图集重建耗时~183ms，
-      // 必须在首图Present之后才能执行，否则严重延迟首图可见时间
-      // 第3帧起每帧最多加载10个字体（分摊到~14帧），避免单帧183ms卡顿
+      // 前10帧跳过字体加载：让首图+物理先稳定
+      // 之后每帧最多5个字体（分摊到~28帧），避免atlas重建卡顿
       static int s_frameCountForFont = 0;
-      if (s_frameCountForFont >= 3 && pollFontLoading(10)) {
+      if (s_frameCountForFont >= 10 && pollFontLoading(5)) {
           // 新字体加载成功，强制刷新
           g_viewer.needsUpdate = true;
       }
