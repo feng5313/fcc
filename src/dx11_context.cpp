@@ -12,6 +12,9 @@
 #include <string>
 #include <vector>
 
+// 启动子阶段计时辅助（仅在dx11Init中使用）
+#include "platform_time.h"
+
 DX11Ctx g_dx11;
 
 // 动态加载函数指针
@@ -97,17 +100,24 @@ bool dx11Init(HWND hwnd, int w, int h) {
     loadDLLs();
     if (!s_pD3D11CreateDevice) { dbgPrint("[DX11] D3D11CreateDevice 未加载\n"); return false; }
 
+    double tInitStart = platformGetTime();
+
     // 1. 创建 D3D11 设备（如果异步已创建则跳过）
     HRESULT hr;
     if (!g_dx11.device) {
-        D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
-        D3D_FEATURE_LEVEL obtainedFL;
-        hr = s_pD3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-            0, fls, 2, D3D11_SDK_VERSION,
-            &g_dx11.device, &obtainedFL, &g_dx11.context);
-        if (FAILED(hr)) { dbgPrint("[DX11] D3D11CreateDevice 失败: 0x%08lX\n", hr); return false; }
-        dbgPrint("[DX11] 设备创建成功 FL=0x%X\n", obtainedFL);
+        // 等待异步设备创建完成
+        dx11WaitDevice();
+        if (!g_dx11.device) {
+            D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+            D3D_FEATURE_LEVEL obtainedFL;
+            hr = s_pD3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                0, fls, 2, D3D11_SDK_VERSION,
+                &g_dx11.device, &obtainedFL, &g_dx11.context);
+            if (FAILED(hr)) { dbgPrint("[DX11] D3D11CreateDevice 失败: 0x%08lX\n", hr); return false; }
+            dbgPrint("[DX11] 设备创建成功 FL=0x%X\n", obtainedFL);
+        }
     }
+    double tDevice = platformGetTime();
 
     // 2. DXGI 设备 + 工厂（使用 MinGW 标准 IID）
     hr = g_dx11.device->QueryInterface(__uuidof(IDXGIDevice), (void**)&g_dx11.dxgiDevice);
@@ -120,6 +130,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
         adapter->Release();
     }
     if (!g_dx11.dxgiFactory) { dbgPrint("[DX11] IDXGIFactory2 获取失败\n"); return false; }
+    double tDxgi = platformGetTime();
 
     // 3. 合成交换链（关键：PREMULTIPLIED Alpha）
     DXGI_SWAP_CHAIN_DESC1 scd = {};
@@ -149,6 +160,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
         dbgPrint("[DX11] MaximumFrameLatency 设为3, 实际=%u (BufferCount=4)\n", actualLatency);
         dxgiDev1->Release();
     }
+    double tSwapChain = platformGetTime();
 
     // 4. DirectComposition
     if (s_pDCompositionCreateDevice) {
@@ -170,6 +182,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
         hr = g_dx11.dcompDevice->Commit();
         if (FAILED(hr)) { dbgPrint("[DX11] Commit 失败\n"); return false; }
     } else { dbgPrint("[DX11] dcomp.dll 不可用\n"); return false; }
+    double tDComp = platformGetTime();
 
     // 5. RTV
     ID3D11Texture2D* backBuf = nullptr;
@@ -179,9 +192,17 @@ bool dx11Init(HWND hwnd, int w, int h) {
     hr = g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &g_dx11.rtv);
     backBuf->Release();
     if (FAILED(hr)) { dbgPrint("[DX11] CreateRenderTargetView 失败\n"); return false; }
+    double tRTV = platformGetTime();
 
     g_dx11.width = w; g_dx11.height = h;
-    dbgPrint("[DX11] 初始化完成: %dx%d\n", w, h);
+    dbgPrint("[DX11] 初始化完成: %dx%d (设备=%.0fms DXGI=%.0fms SwapChain=%.0fms DComp=%.0fms RTV=%.0fms 总计=%.0fms)\n",
+             w, h,
+             (tDevice - tInitStart) * 1000,
+             (tDxgi - tDevice) * 1000,
+             (tSwapChain - tDxgi) * 1000,
+             (tDComp - tSwapChain) * 1000,
+             (tRTV - tDComp) * 1000,
+             (tRTV - tInitStart) * 1000);
 
     // 6. 创建MSAA渲染目标 (4x MSAA消除三角形边缘锯齿)
     // FLIP_DISCARD交换链不支持MSAA backbuffer, 所以渲染到单独的MSAA纹理再resolve

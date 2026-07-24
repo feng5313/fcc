@@ -751,7 +751,7 @@ int main(int argc, char **argv) {
   dbgPrint("[启动] 窗口: %.0fms  DX11: %.0fms  ImGui+后端: %.0fms  插件+SR: "
            "%.0fms  首图+物理: %.0fms  总计: %.0fms\n",
            (tDx11Start - tWin32Start) * 1000, (tDx11End - tDx11Start) * 1000,
-           (tPluginStart - tBackendEnd) * 1000,
+           (tBackendEnd - tDx11End) * 1000,
            (tPluginEnd - tPluginStart) * 1000,
            (tTotalEnd - tLoadStart) * 1000,
            (tTotalEnd - tStart) * 1000);
@@ -1136,51 +1136,6 @@ int main(int argc, char **argv) {
       double t3DStart = platformGetTime();
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
-      // ---- 粒子系统延迟初始化 (首图已显示, 不阻塞启动) ----
-      // 在首帧渲染完毕后初始化粒子系统的OpenGL上下文和资源
-      if (!s_particleInitDone && !s_particleInitStarted && g_viewer.dimsLoaded) {
-        s_particleInitStarted = true;
-        dbgPrint("[fcc] >>> 粒子系统延迟初始化开始\n"); fflush(stderr);
-        if (!glfwInit()) {
-          dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n"); fflush(stderr);
-          s_particleInitDone = true;
-        } else {
-          glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-          glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-          glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-          glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-          glParticleCtx = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
-          if (glParticleCtx) {
-            glfwMakeContextCurrent(glParticleCtx);
-            int glInitRet = imgl3wInit();
-            if (glInitRet == 0 && particles::initParticleUI(fbW, fbH)) {
-              dbgPrint("[fcc] 粒子系统初始化成功 (延迟)\n");
-              setTestRunnerGLContext(glParticleCtx);
-
-              // 自动加载当前媒体的粒子设置
-              {
-                const std::string& curPath = g_overlay.currentImage;
-                auto partIt = g_overlay.imageParticles.find(curPath);
-                if (partIt != g_overlay.imageParticles.end() && !partIt->second.empty()) {
-                  particles::g_particleUI->applySettingsList(partIt->second);
-                  dbgPrint("[fcc] 恢复粒子设置: slots=%zu preset0=%d active0=%d\n",
-                           partIt->second.size(), partIt->second[0].preset, partIt->second[0].active);
-                 } else if (openParticle) {
-                   particles::g_particleUI->toggleUI();
-                 }
-              }
-            } else {
-              dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
-            }
-            glfwMakeContextCurrent(nullptr);
-          } else {
-            dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
-          }
-          glfwDefaultWindowHints();
-        }
-        s_particleInitDone = true;
-      }
-
       // 粒子系统渲染 (OpenGL FBO → 像素读回 → DX11纹理 → 全屏叠加)
       // 全分辨率渲染: 粒子包含精细纹理(落叶/花瓣/雪花等), 半分辨率会导致明显模糊
       // PBO双缓冲异步回读已消除GPU stall, 全分辨率数据传输开销可接受
@@ -1301,6 +1256,55 @@ int main(int argc, char **argv) {
       int syncInterval = (!autoTest && !testAll && g_config.vsync) ? 1 : 0;
       dx11Present(syncInterval);
       tPresent = platformGetTime() - _tPresStart;
+
+      // ---- 粒子系统延迟初始化 (首帧Present之后, 不阻塞首图显示) ----
+      // 原来在renderImage3D之后Present之前执行(~300ms)，导致首图延迟显示。
+      // 现在移到Present之后：首图立即可见，粒子系统在下一帧前初始化完成。
+      if (!s_particleInitDone && !s_particleInitStarted && g_viewer.dimsLoaded) {
+        s_particleInitStarted = true;
+        double tPartInit = platformGetTime();
+        dbgPrint("[fcc] >>> 粒子系统延迟初始化开始 (Present后)\n"); fflush(stderr);
+        if (!glfwInit()) {
+          dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n"); fflush(stderr);
+          s_particleInitDone = true;
+        } else {
+          glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+          glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+          glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+          glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+          glParticleCtx = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
+          if (glParticleCtx) {
+            glfwMakeContextCurrent(glParticleCtx);
+            int glInitRet = imgl3wInit();
+            if (glInitRet == 0 && particles::initParticleUI(fbW, fbH)) {
+              dbgPrint("[fcc] 粒子系统初始化成功 (延迟)\n");
+              setTestRunnerGLContext(glParticleCtx);
+
+              // 自动加载当前媒体的粒子设置
+              {
+                const std::string& curPath = g_overlay.currentImage;
+                auto partIt = g_overlay.imageParticles.find(curPath);
+                if (partIt != g_overlay.imageParticles.end() && !partIt->second.empty()) {
+                  particles::g_particleUI->applySettingsList(partIt->second);
+                  dbgPrint("[fcc] 恢复粒子设置: slots=%zu preset0=%d active0=%d\n",
+                           partIt->second.size(), partIt->second[0].preset, partIt->second[0].active);
+                 } else if (openParticle) {
+                   particles::g_particleUI->toggleUI();
+                 }
+              }
+            } else {
+              dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
+            }
+            glfwMakeContextCurrent(nullptr);
+          } else {
+            dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
+          }
+          glfwDefaultWindowHints();
+        }
+        s_particleInitDone = true;
+        dbgPrint("[fcc] 粒子系统初始化耗时: %.0fms\n",
+                 (platformGetTime() - tPartInit) * 1000);
+      }
 
       // 截图模式
       if (shotMode && g_viewer.dimsLoaded && g_pixelBuffer) {

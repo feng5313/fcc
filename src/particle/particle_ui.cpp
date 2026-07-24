@@ -1006,8 +1006,17 @@ void ParticleUI::renderUI() {
         ImGui::SliderInt(TI(u8"位置模式", "##emitpos").c_str(), &emitPositionMode_, 0, 4, posModeNames[emitPositionMode_ > 4 ? 0 : emitPositionMode_]);
         if (emitPositionMode_ == 4) {
             // 固定位置: 显示X/Y滑条
-            ImGui::SliderFloat(TI(u8"位置X", "##emitpx").c_str(), &emitPosX_, 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat(TI(u8"位置Y", "##emitpy").c_str(), &emitPosY_, 0.0f, 1.0f, "%.2f");
+            bool posXChanged = ImGui::SliderFloat(TI(u8"位置X", "##emitpx").c_str(), &emitPosX_, 0.0f, 1.0f, "%.2f");
+            bool posYChanged = ImGui::SliderFloat(TI(u8"位置Y", "##emitpy").c_str(), &emitPosY_, 0.0f, 1.0f, "%.2f");
+            // 滑条值变化时, 原地更新emitter位置 (与createCustomEmitter中case 4公式一致)
+            // 不重建emitter以避免粒子重置; scopeW_/scopeH_/scopeOffX_/scopeOffY_已由setupEnvironment设置
+            if ((posXChanged || posYChanged) && !emitterIds_.empty() && g_particleSystem) {
+                for (int id : emitterIds_) {
+                    EmitterConfig& em = g_particleSystem->getEmitter(id);
+                    em.posX = scopeOffX_ + (emitPosX_ - 0.5f) * scopeW_;
+                    em.posY = scopeOffY_ + (0.5f - emitPosY_) * scopeH_;
+                }
+            }
         }
         if (prevMode != emitPositionMode_) rebuildCurrentSlotEmitter();
     }
