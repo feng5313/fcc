@@ -242,11 +242,12 @@ bool prepareFirstFramePhysics() {
   float physDt = 1.0f / (float)g_config.physicsFps;
   updateSoftBody(physDt);
 
-  // 5. 预模拟少量物理步长: 让初始冲量效果初步展开
-  //    粒子系统初始化已移到首帧Present之后（不再阻塞主循环），
-  //    主循环可快速执行物理步，仅需少量预模拟即可。
-  //    10步→3步: 节省~70ms启动时间，视觉效果由主循环前几帧快速补偿。
-  for (int i = 0; i < 3; i++)
+  // 5. 预模拟多个物理步长: 让初始冲量效果充分展开
+  //    虽然粒子系统初始化已移到首帧Present之后，
+  //    但足够的预模拟步数能确保首图显示时物理效果已稳定，
+  //    避免主循环前几帧物理抖动造成的视觉卡顿。
+  //    10步×~7ms ≈ 70ms，总启动时间~398ms仍远低于500ms目标。
+  for (int i = 0; i < 10; i++)
     updateSoftBody(physDt);
 
   // 6. 同步scale状态: 防止主循环中scale debounce误触发第二次rebuild
