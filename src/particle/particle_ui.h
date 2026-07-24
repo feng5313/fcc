@@ -254,6 +254,14 @@ private:
     float panelLeft_ = 0, panelTop_ = 0, panelRight_ = 0, panelBottom_ = 0;
     bool panelRectValid_ = false;
 
+    // 面板边缘吸附图片边缘 (snap & follow)
+    static constexpr float SNAP_THRESHOLD = 15.0f;  // 吸附阈值(像素)
+    // 吸附类型: 0=none, 1-4=边缘配对
+    // snapX_: 1=panelL→imgR, 2=panelR→imgL, 3=panelL→imgL, 4=panelR→imgR
+    // snapY_: 1=panelT→imgB, 2=panelB→imgT, 3=panelT→imgT, 4=panelB→imgB
+    int snapX_ = 0;
+    int snapY_ = 0;
+
     // 跟踪面板打开/关闭状态变化（用于每次打开时重新定位）
     bool wasOpen_ = false;
     // 打开后前N帧持续修正位置（AlwaysAutoResize需要2~3帧才收敛到真实尺寸）

@@ -28,6 +28,7 @@
 #include <GLFW/glfw3.h>
 
 #include "imgui.h"
+#include "imgui_internal.h"  // GImGui, GetCurrentWindowRead (面板拖拽检测)
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -587,7 +588,7 @@ void ParticleUI::updateAndRender(float dt) {
 }
 
 void ParticleUI::renderUI() {
-    if (!showUI_) { panelRectValid_ = false; wasOpen_ = false; repositionFrames_ = 0; lastWinH_ = 0; return; }
+    if (!showUI_) { panelRectValid_ = false; wasOpen_ = false; repositionFrames_ = 0; lastWinH_ = 0; snapX_ = 0; snapY_ = 0; return; }
 
     // ── 每次打开时重新定位: 对齐图片右边缘和底部 ──
     bool justOpened = !wasOpen_;
@@ -623,6 +624,9 @@ void ParticleUI::renderUI() {
         ImGui::SetNextWindowSize(ImVec2(340, estPanelH), ImGuiCond_FirstUseEver);
         // AlwaysAutoResize 需要 2~3 帧才能收敛到真实尺寸，设置持续修正帧数
         repositionFrames_ = 3;
+        // 默认吸附: 面板左→图片右, 面板底→图片底
+        snapX_ = 1;  // panelL→imgR
+        snapY_ = 4;  // panelB→imgB
     }
     ImGui::SetNextWindowSizeConstraints(ImVec2(300, 100), ImVec2(500, 2000));
 
@@ -655,8 +659,9 @@ void ParticleUI::renderUI() {
         // 更新跟踪值供后续高度变化检测使用
         lastWinH_ = winSize.y;
         lastWinBottom_ = panelY + winSize.y;
-    } else if (lastWinH_ > 0) {
+    } else if (lastWinH_ > 0 && !snapX_ && !snapY_) {
         // 检测高度变化(展开/折叠自定义参数等): 保持底部固定, 向上/向下调整
+        // 注意: 吸附状态下由末尾的跟随逻辑处理高度变化, 此处跳过
         ImVec2 curPos = ImGui::GetWindowPos();
         ImVec2 curSize = ImGui::GetWindowSize();
         if (fabs(curSize.y - lastWinH_) > 0.5f) {
@@ -1193,6 +1198,88 @@ void ParticleUI::renderUI() {
     }
 
     ImGui::PopItemWidth();
+
+    // ── 面板边缘吸附图片边缘 + 吸附后跟随图片移动/缩放 ──
+    // 跳过首次打开帧(justOpened), repositionFrames_阶段由上面代码精确定位
+    if (g_viewer.dimsLoaded && !justOpened && repositionFrames_ <= 0) {
+        ImVec2 curPos = ImGui::GetWindowPos();
+        ImVec2 curSize = ImGui::GetWindowSize();
+        float pL = curPos.x, pT = curPos.y;
+        float pR = curPos.x + curSize.x, pB = curPos.y + curSize.y;
+
+        // 当前图片屏幕矩形
+        float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+        float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+        if (g_viewer.isRotated90()) std::swap(halfW, halfH);
+        float imgL = cx - halfW, imgT = cy - halfH;
+        float imgR = cx + halfW, imgB = cy + halfH;
+
+        // 检测用户是否正在拖拽本面板
+        bool isMovingThis = false;
+        {
+            ImGuiWindow* win = ImGui::GetCurrentWindowRead();
+            if (win && GImGui->MovingWindow == win) isMovingThis = true;
+        }
+
+        // 辅助: 根据吸附类型计算目标X
+        auto targetXForSnap = [&](int snap) -> float {
+            switch (snap) {
+                case 1: return imgR;                   // panelL→imgR
+                case 2: return imgL - curSize.x;       // panelR→imgL
+                case 3: return imgL;                   // panelL→imgL
+                case 4: return imgR - curSize.x;       // panelR→imgR
+                default: return curPos.x;
+            }
+        };
+        // 辅助: 根据吸附类型计算目标Y
+        auto targetYForSnap = [&](int snap) -> float {
+            switch (snap) {
+                case 1: return imgB;                   // panelT→imgB
+                case 2: return imgT - curSize.y;       // panelB→imgT
+                case 3: return imgT;                   // panelT→imgT
+                case 4: return imgB - curSize.y;       // panelB→imgB
+                default: return curPos.y;
+            }
+        };
+
+        if (isMovingThis) {
+            // ── 用户拖拽面板: 检测吸附 ──
+            float newX = curPos.x, newY = curPos.y;
+            int newSnapX = 0, newSnapY = 0;
+
+            // X轴: 取距离最近的一对边缘吸附
+            float bestDX = SNAP_THRESHOLD + 1;
+            if (std::abs(pL - imgR) < bestDX) { bestDX = std::abs(pL - imgR); newX = imgR;            newSnapX = 1; }
+            if (std::abs(pR - imgL) < bestDX) { bestDX = std::abs(pR - imgL); newX = imgL - curSize.x; newSnapX = 2; }
+            if (std::abs(pL - imgL) < bestDX) { bestDX = std::abs(pL - imgL); newX = imgL;            newSnapX = 3; }
+            if (std::abs(pR - imgR) < bestDX) { bestDX = std::abs(pR - imgR); newX = imgR - curSize.x; newSnapX = 4; }
+
+            // Y轴: 取距离最近的一对边缘吸附
+            float bestDY = SNAP_THRESHOLD + 1;
+            if (std::abs(pT - imgB) < bestDY) { bestDY = std::abs(pT - imgB); newY = imgB;            newSnapY = 1; }
+            if (std::abs(pB - imgT) < bestDY) { bestDY = std::abs(pB - imgT); newY = imgT - curSize.y; newSnapY = 2; }
+            if (std::abs(pT - imgT) < bestDY) { bestDY = std::abs(pT - imgT); newY = imgT;            newSnapY = 3; }
+            if (std::abs(pB - imgB) < bestDY) { bestDY = std::abs(pB - imgB); newY = imgB - curSize.y; newSnapY = 4; }
+
+            snapX_ = newSnapX;
+            snapY_ = newSnapY;
+            if (newSnapX || newSnapY) {
+                ImGui::SetWindowPos(ImVec2(newX, newY));
+            }
+        } else if (snapX_ || snapY_) {
+            // ── 面板未被拖拽但已吸附: 跟随图片移动/缩放 ──
+            float targetX = targetXForSnap(snapX_);
+            float targetY = targetYForSnap(snapY_);
+            if (std::abs(curPos.x - targetX) > 0.5f || std::abs(curPos.y - targetY) > 0.5f) {
+                ImGui::SetWindowPos(ImVec2(targetX, targetY));
+            }
+            // 更新高度跟踪值（吸附模式下由跟随逻辑管理位置）
+            lastWinH_ = curSize.y;
+            lastWinBottom_ = targetY + curSize.y;
+        }
+    }
 
     // 在End()之前获取面板实际渲染矩形（供 updateWindowHitRegion 使用）
     ImVec2 finalPos = ImGui::GetWindowPos();
