@@ -826,8 +826,7 @@ void ParticleUI::renderUI() {
             char btnId[256];
             snprintf(btnId, sizeof(btnId), "%s###cpreset%d", dispName.c_str(), ci);
             // 自适应宽度: 按钮宽度=文字宽度+padding, 不占满整行
-            float btnW = ImGui::CalcTextSize(dispName.c_str()).x + 20.0f;
-            if (ImGui::Button(btnId, ImVec2(btnW, 0))) {
+            if (ImGui::Button(btnId, ImVec2(contentW * 0.5f, 0))) {
                 setPreset(presetId); active_ = true;
             }
             ImGui::SameLine();
