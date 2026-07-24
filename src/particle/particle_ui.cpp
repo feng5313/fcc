@@ -1034,7 +1034,7 @@ void ParticleUI::renderUI() {
             switch ((ParticleType)selectedType_) {
                 case ParticleType::Leaf: {
                     for (int i = 0; i < 10; i++) variantNames[i] = g_leafNames[i].cn;
-                    variantCount = 11; baseLabel = _(u8"随机");
+                    variantCount = 10; baseLabel = _(u8"随机");
                     break;
                 }
                 case ParticleType::Petal: {
