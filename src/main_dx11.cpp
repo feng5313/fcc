@@ -819,6 +819,10 @@ int main(int argc, char **argv) {
   // 防止GPU管线饱和 → D3D11内部同步阻塞CPU → 死亡螺旋
   static double s_prevFrameTotal = 0;  // 上一帧总耗时（秒）
   static int s_physStepsThisFrame = 3; // 本帧允许的物理步数
+  // 第一帧跳过物理: 让平面图像尽快Present显示，物理在第二帧开始应用
+  // 这样"图片有效显示"时间 = 总计 + render(0.3ms) + Present(VSync)
+  // 而非 总计 + physics(84ms) + render + Present
+  static bool s_firstFrameSkipped = false;
 
   while (running) {
     try {
@@ -1015,6 +1019,15 @@ int main(int argc, char **argv) {
       // 主动减少GPU负载，打破"帧慢→物理积压→GPU更忙→帧更慢"死亡螺旋
       {
         double _tPhysStart = platformGetTime();
+
+        // 第一帧跳过物理: 平面图像尽快Present显示
+        if (!s_firstFrameSkipped) {
+          s_firstFrameSkipped = true;
+          s_lastFrameTime = curTime;
+          tPhysics = platformGetTime() - _tPhysStart;
+          goto skipPhysicsFirstFrame;
+        }
+
         float frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime
                                                                : curTime));
         s_lastFrameTime = curTime;
@@ -1052,6 +1065,7 @@ int main(int argc, char **argv) {
         tPhysics = platformGetTime() - _tPhysStart;
       }
 
+      skipPhysicsFirstFrame:
       // ---- DX11 渲染 ----
       dx11BeginFrame();
       dx11Clear(0.0f, 0.0f, 0.0f, 0.0f); // 完全透明
