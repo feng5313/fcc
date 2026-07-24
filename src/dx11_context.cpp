@@ -113,8 +113,6 @@ bool dx11Init(HWND hwnd, int w, int h) {
         // 等待异步设备创建完成
         dx11WaitDevice();
         if (!g_dx11.device) {
-            D3D_FEATURE_LEVEL fls2[] = { D3D_FEATURE_LEVEL_11_0 };
-            D3D_FEATURE_LEVEL obtainedFL;
             D3D_FEATURE_LEVEL fls2[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
             D3D_FEATURE_LEVEL obtainedFL;
             hr = s_pD3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
