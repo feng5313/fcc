@@ -972,7 +972,7 @@ void ParticleUI::renderUI() {
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"环境参数"));
-    ImGui::SliderFloat(TI(u8"风力", "##wind").c_str(), &windStrength_, 0.0f, 5.0f, "%.1f");
+    ImGui::SliderFloat(TI(u8"风力", "##wind").c_str(), &windStrength_, 0.0f, 100.0f, "%.1f");
     {
         int windClock = (int)windDirection_;
         const char* dirNames[] = {_(u8"随机"),u8"1",u8"2",u8"3→",u8"4",u8"5",u8"6↓",u8"7",u8"8",u8"9←",u8"10",u8"11",u8"12↑"};

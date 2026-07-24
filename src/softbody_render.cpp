@@ -494,9 +494,12 @@ bool checkSoftBodyRebuild() {
     // 阻止旧GPU数据被uploadToGPU/stepPhysics使用，
     // 直到新rebuild完成并上传正确数据。
     s_gpuUploaded = true;
-    // 修复D: 启动5帧倒计时，期间持续清除deform buffer
-    // 确保异步rebuild期间GPU bufRender（含旧封面变形数据）不被VS读取
-    s_deformClearCountdown = 5;
+    // countdown=0: 异步rebuild期间deform buffer已由上方setDeformBuffer(nullptr,0)清除，
+    // 且updateSoftBody()在s_rebuildRunning=true时提前返回（line 817），
+    // 所以rebuild期间deform buffer必然保持null，无需额外倒计时保护。
+    // rebuild完成后uploadToGPU()+stepPhysics()产出全新正确的renderUAV数据，
+    // 可立即绑定deform buffer，消除不必要的5帧（~83ms@60fps）延迟。
+    s_deformClearCountdown = 0;
 #endif
 
     // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从全图布料→混合)
@@ -1053,10 +1056,9 @@ void updateSoftBody(float dt) {
         // 交互是一次性的, 步进后清除 (drag每帧重新设置)
         clearGPUInteraction();
 
-        // 修复D: 封面切换后的倒计时期间，不绑定deform buffer
-        // 虽然stepPhysics执行了（更新GPU bufRender），但bufRender中的数据
-        // 可能是旧封面参数+新封面网格的混合产物（粒子刚上传，约束/穹顶可能不匹配）
-        // 倒计时确保deform buffer保持null → VS使用平坦VBO → 无乱模
+        // countdown>0时（预留安全期）不绑定deform buffer
+        // 正常情况countdown=0: rebuild完成后uploadToGPU上传全新正确的
+        // 粒子/约束/穹顶数据，stepPhysics产出正确的renderUAV，可立即绑定
         if (s_deformClearCountdown > 0) {
           s_deformClearCountdown--;
           s_gpuActive = false;
