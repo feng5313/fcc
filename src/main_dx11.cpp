@@ -146,7 +146,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   case WM_INPUT:
     break;
   }
-  return DefWindowProc(hWnd, msg, wParam, lParam);
+  return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
 int main(int argc, char **argv) {
@@ -812,9 +812,9 @@ int main(int argc, char **argv) {
       // Win32 消息泵
       processRawInput();
       MSG msg;
-      while (PeekMessage(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
+      while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
         TranslateMessage(&msg);
-        DispatchMessage(&msg);
+        DispatchMessageW(&msg);
         if (msg.message == WM_QUIT) {
           dbgPrint("[窗口] 收到WM_QUIT\n");
           running = false;

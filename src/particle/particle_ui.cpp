@@ -1087,7 +1087,7 @@ void ParticleUI::renderUI() {
         }
         // 重力=9.8统一常量, 不可调 — 物理行为由质量决定
         ImGui::SliderFloat(TI(u8"质量", "##mass").c_str(), &paramMass_, -5.0f, 20.0f, "%.1f");
-        ImGui::SliderFloat(TI(u8"风感度", "##windf").c_str(), &paramWindFactor_, 0.0f, 5.0f, "%.1f");
+        ImGui::SliderFloat(TI(u8"风感度", "##windf").c_str(), &paramWindFactor_, 0.0f, 15.0f, "%.1f");
         ImGui::SliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, 2.0f, 150.0f, "%.1f");
         ImGui::SliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f, 30.0f, "%.1f");
         ImGui::SliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_, 1.0f, 500.0f, "%.0f");
