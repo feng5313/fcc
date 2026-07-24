@@ -267,21 +267,20 @@ void ParticleUI::createEmittersForPreset(std::vector<int>& outIds) {
 
     switch (currentPreset_) {
     case 0: { // AutumnLeaves
-        // 11种真实叶子贴图: 柳叶/枫叶/樟树叶/竹叶/梧桐叶/常春藤/银杏/桑叶/樱桃/橡树/桦树
+        // 10种真实叶子贴图: 柳叶/枫叶/竹叶/梧桐叶/常春藤/银杏/桑叶/樱桃/橡树/桦树
         // 每种用独立发射器+固定textureIndex确保形态正确
         struct LeafVariant { int texIdx; float hue, sat, lit; };
         LeafVariant variants[] = {
             {0,  80,  0.55f, 0.35f},  // 柳叶 浅绿
             {1,  25,  0.90f, 0.45f},  // 枫叶 橙红
-            {2,  110, 0.60f, 0.28f},  // 樟树 深绿
-            {3,  120, 0.65f, 0.38f},  // 竹叶 翠绿
-            {4,  70,  0.50f, 0.38f},  // 梧桐 黄绿
-            {5,  90,  0.45f, 0.25f},  // 常春藤 暗绿
-            {6,  50,  0.85f, 0.50f},  // 银杏 金黄
-            {7,  95,  0.50f, 0.30f},  // 桑叶 绿
-            {8,  10,  0.80f, 0.35f},  // 樱桃 红褐
-            {9,  35,  0.70f, 0.32f},  // 橡树 橙褐
-            {10, 40,  0.60f, 0.40f},  // 桦树 黄
+            {2,  120, 0.65f, 0.38f},  // 竹叶 翠绿
+            {3,  70,  0.50f, 0.38f},  // 梧桐 黄绿
+            {4,  90,  0.45f, 0.25f},  // 常春藤 暗绿
+            {5,  50,  0.85f, 0.50f},  // 银杏 金黄
+            {6,  95,  0.50f, 0.30f},  // 桑叶 绿
+            {7,  10,  0.80f, 0.35f},  // 樱桃 红褐
+            {8,  35,  0.70f, 0.32f},  // 橡树 橙褐
+            {9,  40,  0.60f, 0.40f},  // 桦树 黄
         };
         int nVariants = sizeof(variants) / sizeof(variants[0]);
         // 限制发射器数: particleCount_=1时不应创建11个发射器各自发5/s
@@ -1357,7 +1356,7 @@ void ParticleUI::renderUI() {
             const char* baseLabel = _(u8"默认");
             switch ((ParticleType)selectedType_) {
                 case ParticleType::Leaf: {
-                    for (int i = 0; i < 11; i++) variantNames[i] = g_leafNames[i].cn;
+                    for (int i = 0; i < 10; i++) variantNames[i] = g_leafNames[i].cn;
                     variantCount = 11; baseLabel = _(u8"随机");
                     break;
                 }

@@ -18,50 +18,50 @@ namespace particles {
 // 其余类型: 各10种变体
 // 静态效果: 6种
 
-// 树叶变体 (0-10): 11种
+// 树叶变体 (0-9): 10种
 static constexpr int TEX_LEAF_BASE   = 0;
-static constexpr int TEX_LEAF_COUNT  = 11;
-// 花瓣变体 (11-22): 12种
-static constexpr int TEX_PETAL_BASE  = 11;
+static constexpr int TEX_LEAF_COUNT  = 10;
+// 花瓣变体 (10-21): 12种
+static constexpr int TEX_PETAL_BASE  = 10;
 static constexpr int TEX_PETAL_COUNT = 12;
-// 蒲公英变体 (23-32): 10种
-static constexpr int TEX_DAND_BASE   = 23;
-// 纸片变体 (33-42): 10种
-static constexpr int TEX_PAPER_BASE  = 33;
-// 火星变体 (43-52): 10种
-static constexpr int TEX_SPARK_BASE  = 43;
-// 萤火虫变体 (53-62): 10种
-static constexpr int TEX_FLY_BASE    = 53;
-// 雪花变体 (63-72): 10种
-static constexpr int TEX_SNOW_BASE   = 63;
-// 雨滴变体 (73-82): 10种
-static constexpr int TEX_RAIN_BASE   = 73;
-// 冰雹变体 (83-92): 10种
-static constexpr int TEX_HAIL_BASE   = 83;
-// 闪电变体 (93-102): 10种
-static constexpr int TEX_LIGHT_BASE  = 93;
-// 火焰变体 (103-112): 10种
-static constexpr int TEX_FIRE_BASE   = 103;
-// 蒸汽变体 (113-122): 10种
-static constexpr int TEX_STEAM_BASE  = 113;
-// 烟雾变体 (123-132): 10种
-static constexpr int TEX_SMOKE_BASE  = 123;
-// 烟花变体 (133-142): 10种
-static constexpr int TEX_FW_BASE     = 133;
+// 蒲公英变体 (22-31): 10种
+static constexpr int TEX_DAND_BASE   = 22;
+// 纸片变体 (32-41): 10种
+static constexpr int TEX_PAPER_BASE  = 32;
+// 火星变体 (42-51): 10种
+static constexpr int TEX_SPARK_BASE  = 42;
+// 萤火虫变体 (52-61): 10种
+static constexpr int TEX_FLY_BASE    = 52;
+// 雪花变体 (62-71): 10种
+static constexpr int TEX_SNOW_BASE   = 62;
+// 雨滴变体 (72-81): 10种
+static constexpr int TEX_RAIN_BASE   = 72;
+// 冰雹变体 (82-91): 10种
+static constexpr int TEX_HAIL_BASE   = 82;
+// 闪电变体 (92-101): 10种
+static constexpr int TEX_LIGHT_BASE  = 92;
+// 火焰变体 (102-111): 10种
+static constexpr int TEX_FIRE_BASE   = 102;
+// 蒸汽变体 (112-121): 10种
+static constexpr int TEX_STEAM_BASE  = 112;
+// 烟雾变体 (122-131): 10种
+static constexpr int TEX_SMOKE_BASE  = 122;
+// 烟花变体 (132-141): 10种
+static constexpr int TEX_FW_BASE     = 132;
 
-// 静态效果贴图 (143+)
-static constexpr int TEX_LASER   = 143;
-static constexpr int TEX_INK     = 144;
-static constexpr int TEX_WATER   = 145;
-static constexpr int TEX_FROST   = 146;
-static constexpr int TEX_CRACK   = 147;
-static constexpr int TEX_PERLIN  = 148;
+// 静态效果贴图 (142+)
+static constexpr int TEX_LASER   = 142;
+static constexpr int TEX_INK     = 143;
+static constexpr int TEX_WATER   = 144;
+static constexpr int TEX_FROST   = 145;
+static constexpr int TEX_CRACK   = 146;
+static constexpr int TEX_PERLIN  = 147;
 
-static constexpr int TEX_COUNT   = 149;
+static constexpr int TEX_COUNT   = 148;
 
 // 真实植物名称表 (用于UI显示和测试)
 struct VariantName { const char* cn; const char* en; };
-extern const VariantName g_leafNames[11];
+extern const VariantName g_leafNames[10];
 extern const VariantName g_petalNames[12];
 
 class ParticleTextureManager {

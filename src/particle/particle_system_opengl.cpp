@@ -355,7 +355,7 @@ void ParticleSystem::ensureUBO() {
     if (!envUBO_) {
         glGenBuffers(1, &envUBO_);
         glBindBuffer(GL_UNIFORM_BUFFER, envUBO_);
-        glBufferData(GL_UNIFORM_BUFFER, 448, nullptr, GL_DYNAMIC_DRAW);
+        glBufferData(GL_UNIFORM_BUFFER, 512, nullptr, GL_DYNAMIC_DRAW);
         glBindBuffer(GL_UNIFORM_BUFFER, 0);
     }
     if (!emitUBO_) {
@@ -537,7 +537,7 @@ void ParticleSystem::uploadEmitterData() {
         g.sizeDir[0] = em.sizeX; g.sizeDir[1] = em.sizeY; g.sizeDir[2] = em.sizeZ;
         g.typeParams[0] = (float)em.type;
         // textureIndex: emitter中存储的是相对变体索引(0=第一种, 1=第二种...)
-        // tp.textureIndex是该类型的atlas基地址(如TEX_PETAL_BASE=11)
+        // tp.textureIndex是该类型的atlas基地址(如TEX_PETAL_BASE=10)
         // 绝对槽位 = 基地址 + 相对索引
         g.typeParams[1] = (float)(em.textureIndex >= 0 ? tp.textureIndex + em.textureIndex : tp.textureIndex);
         // 每种类型的默认颜色 (hue/lightness)
@@ -669,6 +669,7 @@ void ParticleSystem::update(float dt) {
         float collision2[4];
         float typePhysics[16*4]; // per type: x=gravity, y=drag, z=windFactor, w=turbFactor
         float typeMass[16];      // per type mass (0=special floating), maps to vec4[4] in GLSL
+        float typeBuoyancy[16];  // per type buoyancy (px/s², 正=上升), maps to vec4[4] in GLSL
     } envUBO;
 
     envUBO.windBase[0] = env_.windBaseX;
@@ -710,28 +711,32 @@ void ParticleSystem::update(float dt) {
     envUBO.collision2[2] = (float)winY_;
     envUBO.collision2[3] = enablePixelCollision_ ? 1.0f : 0.0f;
 
-    // 每类型物理参数 (gravity, drag, windFactor, turbFactor)
-    // gravity: 正=下落, 负=上升 (px/s²)
-    // drag: 二次阻力系数k (accel_drag = k * v²), 终端速度 v_t = sqrt(g/k)
-    //   drag=0.015, g=400 → v_t=163px/s (落叶缓慢飘落)
-    //   drag=0.040, g=250 → v_t=79px/s (花瓣极慢飘落)
-    //   drag=0.025, g=150 → v_t=77px/s (雪缓慢飘落)
-    //   drag=0.002, g=2000 → v_t=1000px/s (雨快速)
+    // 每类型物理参数 (gravity统一980px/s², drag产生质量差异化终端速度)
+    // 公式: v_t = sqrt(gravity / (drag * massInv))
+    //   = sqrt(980 * mass / drag)
+    // buoyancy在typeBuoyancyDefaults中单独定义
     static const float typePhys[14][4] = {
-        {400.0f,  0.015f, 2.5f, 1.5f},  // Leaf: v_t≈163
-        {250.0f,  0.040f, 3.5f, 2.5f},  // Petal: v_t≈79
-        {80.0f,   0.030f, 5.0f, 3.0f},  // Dandelion: v_t≈52 (极轻, 随风飘)
-        {600.0f,  0.010f, 2.0f, 1.0f},  // Paper: v_t≈245
-        {1200.0f, 0.005f, 0.5f, 0.5f},  // Spark: v_t≈490
-        {0.0f,    0.010f, 0.3f, 2.0f},  // Firefly: 无重力, 悬浮
-        {150.0f,  0.025f, 1.5f, 1.2f},  // Snow: v_t≈77
-        {800.0f,  0.003f, 0.5f, 0.1f},  // Rain: v_t≈516 (适中, 不弹跳)
-        {3000.0f, 0.0015f,0.3f, 0.3f},  // Hail: v_t≈1414
-        {0.0f,    0.0f,   0.0f, 0.0f},  // Lightning
-        {-800.0f, 0.010f, 1.0f, 2.5f},  // Fire (上升)
-        {-300.0f, 0.015f, 1.5f, 2.0f},  // Steam
-        {-150.0f, 0.020f, 2.0f, 1.5f},  // Smoke
-        {1200.0f, 0.005f, 0.5f, 0.5f},  // Firework
+        // g=980统一, drag调整使终端速度合理
+        // v_t=sqrt(980*mass/drag) for normal mass, v_t=sqrt(980/(drag*massInv)) for mass=0
+        //   Leaf: sqrt(980*2/0.077)=159, Petal: sqrt(980*1.5/0.229)=80
+        //   Dandelion(massInv=15): sqrt(980/(0.073*15))=30, Paper: sqrt(980*3/0.048)=248
+        //   Spark: sqrt(980*1.25/0.005)=495, Firefly(massInv=15): sqrt(980/(0.041*15))=40
+        //   Snow: sqrt(980*2/0.306)=80, Rain: sqrt(980*10/0.015)=808
+        //   Hail: sqrt(980*15/0.007)=1458, Firework: sqrt(980*1/0.006)=404
+        {980.0f,  0.077f, 2.5f, 1.5f},  // Leaf: v_t≈160
+        {980.0f,  0.229f, 3.5f, 2.5f},  // Petal: v_t≈80
+        {980.0f,  0.073f, 5.0f, 3.0f},  // Dandelion: v_t≈30 (massInv=15)
+        {980.0f,  0.048f, 2.0f, 1.0f},  // Paper: v_t≈248
+        {980.0f,  0.005f, 0.5f, 0.5f},  // Spark: v_t≈495
+        {980.0f,  0.041f, 0.3f, 2.0f},  // Firefly: v_t≈40 (massInv=15)
+        {980.0f,  0.306f, 1.5f, 1.2f},  // Snow: v_t≈80
+        {980.0f,  0.015f, 0.5f, 0.1f},  // Rain: v_t≈808
+        {980.0f,  0.007f, 0.3f, 0.3f},  // Hail: v_t≈1458
+        {0.0f,    0.0f,   0.0f, 0.0f},  // Lightning: 不受物理
+        {980.0f,  0.050f, 1.0f, 2.5f},  // Fire: buoyancy净↑
+        {980.0f,  0.022f, 1.5f, 2.0f},  // Steam: buoyancy净↑
+        {980.0f,  0.030f, 2.0f, 1.5f},  // Smoke: buoyancy净↑
+        {980.0f,  0.006f, 0.5f, 0.5f},  // Firework: v_t≈404
     };
     // 检查emitter的override参数, 覆盖默认物理参数
     bool hasOverride[16] = {};
@@ -816,6 +821,18 @@ void ParticleSystem::update(float dt) {
         } else {
             envUBO.typeMass[i] = 1.0f;
         }
+    }
+
+    // 每类型浮力 (px/s², 正=上升): buoyancy > gravity(980) 时净力向上
+    static const float typeBuoyancyDefaults[14] = {
+        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+        1200.0f, // Fire (净↑220)
+        1100.0f, // Steam (净↑120)
+        1050.0f, // Smoke (净↑70)
+        0.0f,    // Firework
+    };
+    for (int i = 0; i < 16; i++) {
+        envUBO.typeBuoyancy[i] = (i < 14) ? typeBuoyancyDefaults[i] : 0.0f;
     }
 
     // 更新预创建UBO (避免每帧alloc/free)
@@ -1054,14 +1071,14 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     float shapeParam = 0.0f;
     switch (type) {
         case 0: { // Leaf: 根据texIdx查aspect ratio
-            float la[11]={0.25f,0.95f,0.72f,0.20f,1.10f,1.28f,0.95f,0.77f,0.50f,0.55f,0.50f};
-            int vi = texIdx; // 0-10 对应11种叶子
-            shapeParam = (vi >= 0 && vi < 11) ? la[vi] : 0.55f;
+            float la[10]={0.25f,0.95f,0.72f,0.20f,1.10f,1.28f,0.95f,0.77f,0.50f,0.55f};
+            int vi = texIdx; // 0-9 对应10种叶子
+            shapeParam = (vi >= 0 && vi < 10) ? la[vi] : 0.55f;
             break;
         }
         case 1: { // Petal
             float pa[12]={0.45f,0.7f,0.6f,0.9f,0.5f,0.55f,0.35f,0.8f,0.5f,0.7f,0.65f,0.5f};
-            int vi = texIdx - 11;
+            int vi = texIdx - 10;
             shapeParam = (vi >= 0 && vi < 12) ? pa[vi] : 0.6f;
             break;
         }

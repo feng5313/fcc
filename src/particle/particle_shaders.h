@@ -44,7 +44,8 @@ layout(std140) uniform Env {
     vec4 uCollision;
     vec4 uCollision2;
     vec4 uTypePhysics[16];
-    vec4 uTypeMass[4]; // per-type mass: uTypeMass[type/4][type%4], 0=special(无重力漂浮)
+    vec4 uTypeMass[4]; // per-type mass: uTypeMass[type/4][type%4], 0=极轻(高阻力悬浮)
+    vec4 uTypeBuoyancy[4]; // per-type buoyancy: 正=上升(px/s²)
 };
 uniform sampler2D uCollisionTex;
 
@@ -93,21 +94,20 @@ void main(){
     vec3 noiseOffset = vec3(seedA*500.0, seedB*500.0, seedC*500.0);
 
     // === 质量倒数: 从UBO读取用户可调的质量值 ===
-    // 质量为0的粒子(Firefly/Dandelion): 无重力, 最大风感度(自由漂浮)
-    // 其他粒子: massInv = (1/mass) * 每粒子随机化(±30%)
+    // 质量为0的粒子(Firefly/Dandelion): 极轻, 高阻力→终端速度极低(视觉悬浮)
     uint tIdx = min(type, 15u);
     float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
     float massInv;
     if (baseMass < 0.01) {
-        massInv = 5.0; // 质量为0: 无重力, 最大漂浮
+        massInv = 15.0; // 极轻: 终端速度≈sqrt(g/(drag*15))
     } else {
         massInv = (1.0 / baseMass) * (0.7 + seedB * 0.6);
     }
+    // 钳制次级力(wind/drift/lift)的影响力, 防止极轻粒子被吹飞
+    float massInvClamped = min(massInv, 3.0);
 
     // 微调
     gravity *= (0.8 + seedA * 0.4);
-    // 质量为0的粒子(Firefly/Dandelion): 不受重力影响, 完全漂浮
-    if (type==5u || type==2u) gravity = 0.0;
     turbFactor *= (0.6 + seedC * 0.8);
 
     float speed=length(vel);
@@ -128,14 +128,18 @@ void main(){
     // 所有力按1080p基准归一化, 让物理效果在不同分辨率下视觉一致
     float screenScale = max(uCollision.w, uCollision2.x) / 1080.0;
 
-    // --- 1. 重力 ---
+    // --- 1. 重力 (统一9.8 m/s² → 像素空间980) ---
     accel.y -= gravity;
+
+    // --- 1b. 浮力 (热空气上升: Fire/Steam/Smoke, buoyancy > gravity → 净上升) ---
+    float buoyancy = uTypeBuoyancy[tIdx/4u][tIdx%4u];
+    accel.y += buoyancy;
 
     // --- 2. 风场(3D Perlin) ---
     vec3 wp = pos*uWindParams.x + vec3(0, time*uWindParams.y, 0) + noiseOffset*0.1;
     vec3 wn = vec3(perlin3D(wp), perlin3D(wp+vec3(100)), perlin3D(wp+vec3(200)));
     vec3 windForce = (uWindBase.xyz*100.0 + wn*uWindBase.w*50.0*turbFactor) * windFactor;
-    accel += windForce * massInv;
+    accel += windForce * massInvClamped;
 
     // --- 3. 多尺度湍流飘移 (v4: 大幅增强, 加入阵风和多层频率) ---
     // 三层频率叠加:
@@ -170,26 +174,22 @@ void main(){
     // 合并三层: 低频0.6 + 中频1.0 + 高频0.3
     vec3 totalDrift = gustDir * 0.6 + driftForce + jitter * 0.3;
     
-    // 飘移强度: 对轻粒子大幅增强(下落速度的80-150%), 屏幕尺度补偿
-    float driftMag = abs(gravity) * 1.2 * max(turbFactor, 0.3) * turbUI * massInv * screenScale;
-    if(abs(gravity) < 1.0) driftMag = 150.0 * turbFactor * turbUI * massInv * screenScale;
+    // 飘移强度: 固定基数(不再依赖gravity绝对值, 统一9.8后所有相同)
+    float driftMag = 300.0 * max(turbFactor, 0.3) * turbUI * massInvClamped * screenScale;
     totalDrift.y *= 0.2; // 飘移主要是横向+Z深度
     accel += totalDrift * driftMag;
 
-    // --- 4. 朝向相关阻力 (v3核心改进!) ---
-    // 对扁平粒子: pitch≈0(平展) → 迎风面积最大 → 高阻力 → 慢速下落
-    //             pitch≈π/2(竖立) → 迎风面积最小 → 低阻力 → 快速下落
-    // 这个振荡产生落叶特有的"快-慢-快-慢"间歇性下落模式
+    // --- 4. 朝向相关阻力 (质量相关: a=F/m, 轻粒子减速更快→终端速度更低) ---
+    // 终端速度: v_t = sqrt(g / (dragK * massInv))
     float dragK;
     if(isFlat) {
-        float projArea = abs(cos(pitch)); // 投影面积: 1=平展, 0=竖立
-        // drag倍率: 平展=1.0, 竖立=0.12 → 终端速度比≈3:1
+        float projArea = abs(cos(pitch));
         float dragMul = mix(1.0, 0.12, 1.0 - projArea*projArea);
         dragK = drag * dragMul;
     } else {
         dragK = drag;
     }
-    accel -= velDir * dragK * speed * speed;
+    accel -= velDir * dragK * speed * speed * massInv;
 
     // --- 5. 翻滚升力 (v4: 大幅增强!) ---
     // 翻转的叶片产生侧向气动力 → 滑翔/蛇形轨迹效果
@@ -197,7 +197,7 @@ void main(){
         float liftC = sin(pitch) * cos(pitch) * 2.0; // [-1,1], 45°时最大
         vec2 perp = vec2(-velDir.y, velDir.x);
         // 升力系数从0.15提高到0.5, 轻粒子升力更显著
-        float liftMag = speed * abs(liftC) * massInv * 0.5 * screenScale;
+        float liftMag = speed * abs(liftC) * massInvClamped * 0.5 * screenScale;
         liftMag *= (0.5 + min(abs(pitchVel) * 0.1, 1.0));
         accel.x += perp.x * liftMag * sign(liftC);
         accel.y += perp.y * liftMag * sign(liftC);
@@ -459,19 +459,19 @@ void main(){
     float shapeParam=0, irv=0, ipv=0, iyv=0;
     float initPitch=0.0; // billboard类型默认pitch=0(正面朝向相机), 扁平类型设为随机
     // texIdx先计算(需要用于形状参数)
-    // Leaf有11种(0-10), Petal有12种(0-11), 其余10种(0-9)
-    float numVariants = (pt==0u) ? 11.0 : (pt==1u) ? 12.0 : 10.0;
+    // Leaf有10种(0-9), Petal有12种(0-11), 其余10种(0-9)
+    float numVariants = (pt==0u) ? 10.0 : (pt==1u) ? 12.0 : 10.0;
     // 关键: e.typeParams.y存储的是base textureIndex
     // 当emitter指定了具体textureIndex(>=0, 非默认base)时, 使用精确值(单变体模式)
     // 当textureIndex为默认base时(-1→CPU端转为base值), 随机选择变体
     // CPU端: textureIndex<0时typeParams.y=base(如TEX_LEAF_BASE=0), 表示随机
     //        textureIndex>=0时typeParams.y=base+specifiedIdx, 表示指定
-    // 这里: 如果typeParams.y恰好等于该类型的base值(如Leaf=0, Petal=11), 则随机
+    // 这里: 如果typeParams.y恰好等于该类型的base值(如Leaf=0, Petal=10), 则随机
     //        否则使用精确值(单变体)
-    float typeBase = (pt==0u) ? 0.0 : (pt==1u) ? 11.0 : (pt==2u) ? 23.0 : (pt==3u) ? 33.0 :
-                     (pt==4u) ? 43.0 : (pt==5u) ? 53.0 : (pt==6u) ? 63.0 : (pt==7u) ? 73.0 :
-                     (pt==8u) ? 83.0 : (pt==9u) ? 93.0 : (pt==10u) ? 103.0 : (pt==11u) ? 113.0 :
-                     (pt==12u) ? 123.0 : 133.0;
+    float typeBase = (pt==0u) ? 0.0 : (pt==1u) ? 10.0 : (pt==2u) ? 22.0 : (pt==3u) ? 32.0 :
+                     (pt==4u) ? 42.0 : (pt==5u) ? 52.0 : (pt==6u) ? 62.0 : (pt==7u) ? 72.0 :
+                     (pt==8u) ? 82.0 : (pt==9u) ? 92.0 : (pt==10u) ? 102.0 : (pt==11u) ? 112.0 :
+                     (pt==12u) ? 122.0 : 132.0;
     float texIdx;
     // extraParams.z: CPU端设置 — 1=锁定变体(textureIndex>=0), 0=随机选择
     if (e.extraParams.z > 0.5) {
@@ -484,8 +484,8 @@ void main(){
     uint variant = uint(max(0.0, texIdx - typeBase));
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为
-            float la[11]=float[11](0.25,0.95,0.72,0.20,1.10,1.28,0.95,0.77,0.50,0.55,0.50);
-            shapeParam = la[min(variant,10u)];
+            float la[10]=float[10](0.25,0.95,0.72,0.20,1.10,1.28,0.95,0.77,0.50,0.55);
+            shapeParam = la[min(variant,9u)];
             initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角→翻滚效果
             if(shapeParam<0.3){ // 细长叶: 偏航摆动为主, 不翻滚
                 irv=(rnd()-0.5)*1.0; ipv=(rnd()-0.5)*0.5; iyv=(rnd()-0.5)*4.0;
@@ -576,7 +576,9 @@ void main(){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;return;
     }
     float depthF=1.0+pos.z*0.001;
-    float rs=max(size,2.0)*depthF;
+    // 屏幕尺度补偿: 粒子size按1080p设计, 在4K上需要放大
+    float screenScale = uScreenSize.y / 1080.0;
+    float rs=max(size,2.0)*depthF*screenScale;
     float flipSY=max(abs(cos(pitch)),0.05);
     float flipS=cos(pitch);
     vec2 off=qo[vi];
@@ -616,22 +618,22 @@ void main(){
     vGlow=0.0;
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
     else if(type==10u)vGlow=0.8;else if(type==13u)vGlow=1.5;
-    // === 闪烁: 使用绝对时间驱动, 避免vLifeRatio混叠 ===
-    // 旧方案 sin(vLifeRatio * freq * 2π) 的实际时间频率 = freq/initLife,
-    // Lightning(寿命0.3s, freq=25) → 83Hz 远超Nyquist → 随机闪烁
-    // 新方案: 恒定Hz频率 + per-particle随机相位, 不同粒子在不同时刻闪烁
-    float blinkFreq = 3.0;
-    if(type==5u) blinkFreq=1.5;       // Firefly: 慢速自然脉冲
-    else if(type==9u) blinkFreq=12.0; // Lightning: 快速闪烁但低于Nyquist
-    else if(type==10u) blinkFreq=6.0; // Fire: 火焰闪烁
-    else if(type==13u) blinkFreq=4.0; // Firework: 余烬闪烁
-    // Spark(4): 默认3Hz, 火星闪烁
-    float seed = particleData[base+13]; // angVel.y = per-particle seed
-    float phase = fract(sin(seed * 0.013) * 43758.5453) * 6.2831853;
-    // 添加第二谐波丰富闪烁细节 (非对称明暗)
-    float t = uTime * 6.2831853;
-    float blinkRaw = sin(blinkFreq * t + phase) * 0.6 + sin(blinkFreq * 2.7 * t + phase * 1.3) * 0.4;
-    vBlink = 0.3 + 0.7 * (0.5 + 0.5 * blinkRaw);
+    // === 闪烁: 只对发光类型生效, 非发光类型vBlink=1.0 ===
+    float blinkFreq = 0.0; // 0=不闪烁
+    if(type==4u) blinkFreq=3.0;        // Spark
+    else if(type==5u) blinkFreq=1.5;   // Firefly
+    else if(type==9u) blinkFreq=12.0;  // Lightning
+    else if(type==10u) blinkFreq=6.0;  // Fire
+    else if(type==13u) blinkFreq=4.0;  // Firework
+    if(blinkFreq > 0.5) {
+        float seed = particleData[base+13];
+        float phase = fract(sin(seed * 0.013) * 43758.5453) * 6.2831853;
+        float t = uTime * 6.2831853;
+        float blinkRaw = sin(blinkFreq * t + phase) * 0.6 + sin(blinkFreq * 2.7 * t + phase * 1.3) * 0.4;
+        vBlink = 0.3 + 0.7 * (0.5 + 0.5 * blinkRaw);
+    } else {
+        vBlink = 1.0;
+    }
 }
 )GLSL";
 
@@ -767,8 +769,8 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
 
     if(type==2u){
         // === 蒲公英: 8+种形态, 根据texIdx变体变形 ===
-        // 变体= texIdx - TEX_DAND_BASE(23), 取值0~9
-        int variant = clamp(int(texIdxF) - 23, 0, 9);
+        // 变体= texIdx - TEX_DAND_BASE(22), 取值0~9
+        int variant = clamp(int(texIdxF) - 22, 0, 9);
 
         // 变体配置:
         // 0: 球形中等绒毛+柄  1: 半球长绒毛+柄  2: 盘形稀疏长绒毛+柄
@@ -836,7 +838,7 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
     if(type==3u){
         // === Paper: 10种形状变体, 从报纸到小纸屑 ===
         // variant = texIdx - TEX_PAPER_BASE(33), range 0~9
-        int pvariant = clamp(int(texIdxF) - 33, 0, 9);
+        int pvariant = clamp(int(texIdxF) - 32, 0, 9);
         // per-variant aspect ratio + shape mode
         // mode 0=rectangle, 1=triangle, 2=torn, 3=small scrap
         int pmode[10] = int[10](0,0,1,1,2,0,3,2,1,3);       // shape modes
@@ -880,9 +882,11 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
     mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);
     vec3 rp=mz*mx*mpos; vec3 rn=mz*mx*mnor;
     float dF=1.0+pos.z*0.001;
+    // 屏幕尺度补偿: 粒子size按1080p设计, 在4K上需要放大
+    float screenScale = uScreenSize.y / 1080.0;
     // 屏幕位置: mesh的Z轻微影响XY (透视收缩模拟)
     float perspShrink = 1.0 - rp.z * 0.03;
-    vec2 sp2=pos.xy+rp.xy*size*dF*perspShrink;
+    vec2 sp2=pos.xy+rp.xy*size*dF*perspShrink*screenScale;
     // 深度: 粒子世界Z + mesh顶点Z贡献 → 正确的3D深度排序和z-buffer分析
     float meshZContrib = rp.z * size * 0.08;
     float depthNDC=clamp((pos.z + meshZContrib)*0.0005,0.0,0.99);
@@ -906,15 +910,20 @@ vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
 vGlow=0.0;
 if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
 else if(type==10u)vGlow=0.8;else if(type==13u)vGlow=1.5;
-vType=type;
-// === 闪烁: 使用绝对时间驱动, 避免vLifeRatio混叠 ===
-float blinkFreq=3.0;
-if(type==5u)blinkFreq=1.5;else if(type==9u)blinkFreq=12.0;
-else if(type==10u)blinkFreq=6.0;else if(type==13u)blinkFreq=4.0;
-float phase=fract(sin(seed*0.013)*43758.5453)*6.2831853;
-float bt=uTime*6.2831853;
-float blinkRaw=sin(blinkFreq*bt+phase)*0.6+sin(blinkFreq*2.7*bt+phase*1.3)*0.4;
-vBlink=0.3+0.7*(0.5+0.5*blinkRaw);
+ vType=type;
+ // === 闪烁: 只对发光类型生效 ===
+ float blinkFreq=0.0;
+ if(type==4u)blinkFreq=3.0;else if(type==5u)blinkFreq=1.5;
+ else if(type==9u)blinkFreq=12.0;else if(type==10u)blinkFreq=6.0;
+ else if(type==13u)blinkFreq=4.0;
+ if(blinkFreq>0.5){
+ float phase=fract(sin(seed*0.013)*43758.5453)*6.2831853;
+ float bt=uTime*6.2831853;
+ float blinkRaw=sin(blinkFreq*bt+phase)*0.6+sin(blinkFreq*2.7*bt+phase*1.3)*0.4;
+ vBlink=0.3+0.7*(0.5+0.5*blinkRaw);
+ }else{
+ vBlink=1.0;
+ }
 }
 )GLSL";
 static const char* kFS_ParticleMesh = R"GLSL(#version 430 core

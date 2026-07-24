@@ -42,8 +42,8 @@ static void ensureGenMipmap() {
 ParticleTextureManager* g_particleTextures = nullptr;
 
 // 真实植物名称表
-const VariantName g_leafNames[11] = {
-    {u8"柳叶","Willow"}, {u8"枫叶","Maple"}, {u8"樟树叶","Camphor"},
+const VariantName g_leafNames[10] = {
+    {u8"柳叶","Willow"}, {u8"枫叶","Maple"},
     {u8"竹叶","Bamboo"}, {u8"梧桐叶","Sycamore"}, {u8"常春藤","Ivy"},
     {u8"银杏叶","Ginkgo"}, {u8"桑叶","Mulberry"}, {u8"樱桃叶","Cherry"},
     {u8"橡树叶","Oak"}, {u8"桦树叶","Birch"}
@@ -144,7 +144,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     if (slot < 0 || slot >= TEX_COUNT) return;
     uint32_t baseSeed = 12345;
 
-    // === 11种树叶 (0-10) ===
+    // === 10种树叶 (0-9) ===
     if (slot >= TEX_LEAF_BASE && slot < TEX_LEAF_BASE + TEX_LEAF_COUNT) {
         ptex::LeafParams lp; lp.width=128; lp.height=128;
         int i = slot - TEX_LEAF_BASE;
@@ -152,19 +152,18 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         switch(i) {
         case 0: lp.hue=80;lp.saturation=0.55f;lp.lightness=0.35f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5; break;
         case 1: lp.hue=25;lp.saturation=0.90f;lp.lightness=0.45f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=0.95f;lp.serration=0.40f;lp.veins=3; break;
-        case 2: lp.hue=110;lp.saturation=0.60f;lp.lightness=0.28f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.72f;lp.serration=0.0f;lp.veins=1; break;
-        case 3: lp.hue=120;lp.saturation=0.65f;lp.lightness=0.38f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9; break;
-        case 4: lp.hue=70;lp.saturation=0.50f;lp.lightness=0.38f;lp.shape=ptex::LEAF_SYCAMORE;lp.aspectRatio=1.15f;lp.serration=0.30f;lp.veins=5; break;
-        case 5: lp.hue=95;lp.saturation=0.58f;lp.lightness=0.30f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=1.28f;lp.serration=0.05f;lp.veins=5; break;
-        case 6: lp.hue=48;lp.saturation=0.85f;lp.lightness=0.55f;lp.shape=ptex::LEAF_FAN;lp.aspectRatio=0.95f;lp.serration=0.04f;lp.veins=9; break;
-        case 7: lp.hue=100;lp.saturation=0.62f;lp.lightness=0.32f;lp.shape=ptex::LEAF_CORDATE;lp.aspectRatio=0.77f;lp.serration=0.30f;lp.veins=7;lp.veinContrast=0.15f; break;
-        case 8: lp.hue=85;lp.saturation=0.60f;lp.lightness=0.35f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.50f;lp.serration=0.15f;lp.veins=7; break;
-        case 9: lp.hue=90;lp.saturation=0.55f;lp.lightness=0.30f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.60f;lp.serration=0.50f;lp.veins=7; break;
-        case 10: lp.hue=65;lp.saturation=0.50f;lp.lightness=0.40f;lp.shape=ptex::LEAF_ELLIPTIC;lp.aspectRatio=0.65f;lp.serration=0.2f;lp.veins=6; break;
+        case 2: lp.hue=120;lp.saturation=0.65f;lp.lightness=0.38f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9; break;
+        case 3: lp.hue=70;lp.saturation=0.50f;lp.lightness=0.38f;lp.shape=ptex::LEAF_SYCAMORE;lp.aspectRatio=1.15f;lp.serration=0.30f;lp.veins=5; break;
+        case 4: lp.hue=95;lp.saturation=0.58f;lp.lightness=0.30f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=1.28f;lp.serration=0.05f;lp.veins=5; break;
+        case 5: lp.hue=48;lp.saturation=0.85f;lp.lightness=0.55f;lp.shape=ptex::LEAF_FAN;lp.aspectRatio=0.95f;lp.serration=0.04f;lp.veins=9; break;
+        case 6: lp.hue=100;lp.saturation=0.62f;lp.lightness=0.32f;lp.shape=ptex::LEAF_CORDATE;lp.aspectRatio=0.77f;lp.serration=0.30f;lp.veins=7;lp.veinContrast=0.15f; break;
+        case 7: lp.hue=85;lp.saturation=0.60f;lp.lightness=0.35f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.50f;lp.serration=0.15f;lp.veins=7; break;
+        case 8: lp.hue=90;lp.saturation=0.55f;lp.lightness=0.30f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.60f;lp.serration=0.50f;lp.veins=7; break;
+        case 9: lp.hue=65;lp.saturation=0.50f;lp.lightness=0.40f;lp.shape=ptex::LEAF_ELLIPTIC;lp.aspectRatio=0.65f;lp.serration=0.2f;lp.veins=6; break;
         }
         out = ptex::generateLeaf(lp); return;
     }
-    // === 12种花瓣 (11-22) ===
+    // === 12种花瓣 (10-21) ===
     if (slot >= TEX_PETAL_BASE && slot < TEX_PETAL_BASE + TEX_PETAL_COUNT) {
         ptex::PetalParams pp; pp.width=128; pp.height=128;
         int i = slot - TEX_PETAL_BASE;
@@ -337,67 +336,66 @@ void ParticleTextureManager::flushPendingUploads() {
 }
 
 void ParticleTextureManager::generateAll() {
-    // 生成所有149张贴图: 11叶+12瓣+10蒲公英+10纸+10火星+10萤火虫+10雪+10雨+10冰+10闪电+10火+10蒸+10烟+10烟花 + 6静态
+    // 生成所有148张贴图: 10叶+12瓣+10蒲公英+10纸+10火星+10萤火虫+10雪+10雨+10冰+10闪电+10火+10蒸+10烟+10烟花 + 6静态
     ptex::Texture textures[TEX_COUNT];
     uint32_t baseSeed = 12345;
 
-    // === 11种树叶 (TEX_LEAF_BASE=0..10) ===
+    // === 10种树叶 (TEX_LEAF_BASE=0..9) ===
     { ptex::LeafParams lp; lp.width=128; lp.height=128;
       // 0: 柳叶 Willow — 披针形, 细长, 浅绿
       lp.seed=1;lp.hue=80;lp.saturation=0.55f;lp.lightness=0.35f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5;textures[0]=ptex::generateLeaf(lp);
       // 1: 枫叶 Maple — 鸡爪形(3裂2开口, 深66%), 橙红
       lp.seed=2;lp.hue=25;lp.saturation=0.90f;lp.lightness=0.45f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=0.95f;lp.serration=0.40f;lp.veins=3;textures[1]=ptex::generateLeaf(lp);
-      // 2: 樟树叶 Camphor — 卵形, 深绿, 革质, 3条明显长叶脉
-      lp.seed=3;lp.hue=110;lp.saturation=0.60f;lp.lightness=0.28f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.72f;lp.serration=0.0f;lp.veins=1;textures[2]=ptex::generateLeaf(lp);
-      // 3: 竹叶 Bamboo — 披针形, 翠绿
-      lp.seed=4;lp.hue=120;lp.saturation=0.65f;lp.lightness=0.38f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9;textures[3]=ptex::generateLeaf(lp);
-      // 4: 梧桐叶 Sycamore — 5裂宽圆裂片, 黄绿
-      lp.seed=5;lp.hue=70;lp.saturation=0.50f;lp.lightness=0.38f;lp.shape=ptex::LEAF_SYCAMORE;lp.aspectRatio=1.15f;lp.serration=0.30f;lp.veins=5;textures[4]=ptex::generateLeaf(lp);
-      // 5: 常春藤 Ivy — 三出/心形, 暗绿
-      lp.seed=6;lp.hue=95;lp.saturation=0.58f;lp.lightness=0.30f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=1.28f;lp.serration=0.05f;lp.veins=5;textures[5]=ptex::generateLeaf(lp);
-      // 6: 银杏叶 Ginkgo — 扇形, 金黄
-      lp.seed=7;lp.hue=48;lp.saturation=0.85f;lp.lightness=0.55f;lp.shape=ptex::LEAF_FAN;lp.aspectRatio=0.95f;lp.serration=0.04f;lp.veins=9;textures[6]=ptex::generateLeaf(lp);
-      // 7: 桑叶 Mulberry — 标准心形(头尖底双弧), 墨绿, 浅色细叶脉, 小圆锯齿, 短叶柄
-      lp.seed=8;lp.hue=100;lp.saturation=0.62f;lp.lightness=0.32f;lp.shape=ptex::LEAF_CORDATE;lp.aspectRatio=0.77f;lp.serration=0.30f;lp.veins=7;lp.veinContrast=0.15f;textures[7]=ptex::generateLeaf(lp);
-      // 8: 樱桃叶 Cherry — 卵形(长宽比2:1), 中绿
-      lp.seed=9;lp.hue=85;lp.saturation=0.60f;lp.lightness=0.35f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.50f;lp.serration=0.15f;lp.veins=7;textures[8]=ptex::generateLeaf(lp);
-      // 9: 橡树叶 Oak — 卵形大圆齿, 深绿
-      lp.seed=10;lp.hue=90;lp.saturation=0.55f;lp.lightness=0.30f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.60f;lp.serration=0.50f;lp.veins=7;textures[9]=ptex::generateLeaf(lp);
-      // 10: 桦树叶 Birch — 卵形, 黄绿
-      lp.seed=11;lp.hue=65;lp.saturation=0.50f;lp.lightness=0.40f;lp.shape=ptex::LEAF_ELLIPTIC;lp.aspectRatio=0.65f;lp.serration=0.2f;lp.veins=6;textures[10]=ptex::generateLeaf(lp);
+      // 2: 竹叶 Bamboo — 披针形, 翠绿
+      lp.seed=3;lp.hue=120;lp.saturation=0.65f;lp.lightness=0.38f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9;textures[2]=ptex::generateLeaf(lp);
+      // 3: 梧桐叶 Sycamore — 5裂宽圆裂片, 黄绿
+      lp.seed=4;lp.hue=70;lp.saturation=0.50f;lp.lightness=0.38f;lp.shape=ptex::LEAF_SYCAMORE;lp.aspectRatio=1.15f;lp.serration=0.30f;lp.veins=5;textures[3]=ptex::generateLeaf(lp);
+      // 4: 常春藤 Ivy — 三出/心形, 暗绿
+      lp.seed=5;lp.hue=95;lp.saturation=0.58f;lp.lightness=0.30f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=1.28f;lp.serration=0.05f;lp.veins=5;textures[4]=ptex::generateLeaf(lp);
+      // 5: 银杏叶 Ginkgo — 扇形, 金黄
+      lp.seed=6;lp.hue=48;lp.saturation=0.85f;lp.lightness=0.55f;lp.shape=ptex::LEAF_FAN;lp.aspectRatio=0.95f;lp.serration=0.04f;lp.veins=9;textures[5]=ptex::generateLeaf(lp);
+      // 6: 桑叶 Mulberry — 标准心形(头尖底双弧), 墨绿, 浅色细叶脉, 小圆锯齿, 短叶柄
+      lp.seed=7;lp.hue=100;lp.saturation=0.62f;lp.lightness=0.32f;lp.shape=ptex::LEAF_CORDATE;lp.aspectRatio=0.77f;lp.serration=0.30f;lp.veins=7;lp.veinContrast=0.15f;textures[6]=ptex::generateLeaf(lp);
+      // 7: 樱桃叶 Cherry — 卵形(长宽比2:1), 中绿
+      lp.seed=8;lp.hue=85;lp.saturation=0.60f;lp.lightness=0.35f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.50f;lp.serration=0.15f;lp.veins=7;textures[7]=ptex::generateLeaf(lp);
+      // 8: 橡树叶 Oak — 卵形大圆齿, 深绿
+      lp.seed=9;lp.hue=90;lp.saturation=0.55f;lp.lightness=0.30f;lp.shape=ptex::LEAF_OVATE;lp.aspectRatio=0.60f;lp.serration=0.50f;lp.veins=7;textures[8]=ptex::generateLeaf(lp);
+      // 9: 桦树叶 Birch — 卵形, 黄绿
+      lp.seed=10;lp.hue=65;lp.saturation=0.50f;lp.lightness=0.40f;lp.shape=ptex::LEAF_ELLIPTIC;lp.aspectRatio=0.65f;lp.serration=0.2f;lp.veins=6;textures[9]=ptex::generateLeaf(lp);
     }
-    // === 12种花瓣 (TEX_PETAL_BASE=11..22) ===
+    // === 12种花瓣 (TEX_PETAL_BASE=10..21) ===
     { ptex::PetalParams pp; pp.width=128; pp.height=128;
       // 0: 玫瑰 Rose — 尖形, 深红
-      pp.seed=1;pp.shape=ptex::PETAL_POINTED;pp.hue1=350;pp.hue2=340;pp.saturation=0.92f;pp.lightness=0.45f;pp.curl=0.35f;textures[11]=ptex::generatePetal(pp);
+      pp.seed=1;pp.shape=ptex::PETAL_POINTED;pp.hue1=350;pp.hue2=340;pp.saturation=0.92f;pp.lightness=0.45f;pp.curl=0.35f;textures[10]=ptex::generatePetal(pp);
       // 1: 樱花 CherryBlossom — 圆形凹缺, 粉白
-      pp.seed=2;pp.shape=ptex::PETAL_NOTCHED;pp.hue1=340;pp.hue2=350;pp.saturation=0.35f;pp.lightness=0.85f;pp.curl=0.15f;textures[12]=ptex::generatePetal(pp);
+      pp.seed=2;pp.shape=ptex::PETAL_NOTCHED;pp.hue1=340;pp.hue2=350;pp.saturation=0.35f;pp.lightness=0.85f;pp.curl=0.15f;textures[11]=ptex::generatePetal(pp);
       // 2: 桃花 Peach — 尖形, 粉红
-      pp.seed=3;pp.shape=ptex::PETAL_POINTED;pp.hue1=345;pp.hue2=330;pp.saturation=0.65f;pp.lightness=0.70f;pp.curl=0.20f;textures[13]=ptex::generatePetal(pp);
+      pp.seed=3;pp.shape=ptex::PETAL_POINTED;pp.hue1=345;pp.hue2=330;pp.saturation=0.65f;pp.lightness=0.70f;pp.curl=0.20f;textures[12]=ptex::generatePetal(pp);
       // 3: 玉兰花 Magnolia — 匙形大瓣, 白色
-      pp.seed=4;pp.shape=ptex::PETAL_SPATULATE;pp.hue1=40;pp.hue2=30;pp.saturation=0.12f;pp.lightness=0.90f;pp.curl=0.25f;textures[14]=ptex::generatePetal(pp);
+      pp.seed=4;pp.shape=ptex::PETAL_SPATULATE;pp.hue1=40;pp.hue2=30;pp.saturation=0.12f;pp.lightness=0.90f;pp.curl=0.25f;textures[13]=ptex::generatePetal(pp);
       // 4: 茉莉花 Jasmine — 圆形小瓣, 纯白
-      pp.seed=5;pp.shape=ptex::PETAL_ROUND;pp.hue1=55;pp.hue2=50;pp.saturation=0.10f;pp.lightness=0.92f;pp.curl=0.10f;textures[15]=ptex::generatePetal(pp);
+      pp.seed=5;pp.shape=ptex::PETAL_ROUND;pp.hue1=55;pp.hue2=50;pp.saturation=0.10f;pp.lightness=0.92f;pp.curl=0.10f;textures[14]=ptex::generatePetal(pp);
       // 5: 彼岸花 SpiderLily — 披针细长卷曲, 鲜红
-      pp.seed=6;pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=0;pp.hue2=355;pp.saturation=0.95f;pp.lightness=0.50f;pp.curl=0.50f;textures[16]=ptex::generatePetal(pp);
+      pp.seed=6;pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=0;pp.hue2=355;pp.saturation=0.95f;pp.lightness=0.50f;pp.curl=0.50f;textures[15]=ptex::generatePetal(pp);
       // 6: 菊花 Chrysanthemum — 披针管状, 金黄
-      pp.seed=7;pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=45;pp.hue2=35;pp.saturation=0.90f;pp.lightness=0.60f;pp.curl=0.30f;textures[17]=ptex::generatePetal(pp);
+      pp.seed=7;pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=45;pp.hue2=35;pp.saturation=0.90f;pp.lightness=0.60f;pp.curl=0.30f;textures[16]=ptex::generatePetal(pp);
       // 7: 风信子 Hyacinth — 波浪卷曲, 紫蓝
-      pp.seed=8;pp.shape=ptex::PETAL_WAVY;pp.hue1=270;pp.hue2=260;pp.saturation=0.70f;pp.lightness=0.60f;pp.curl=0.35f;textures[18]=ptex::generatePetal(pp);
+      pp.seed=8;pp.shape=ptex::PETAL_WAVY;pp.hue1=270;pp.hue2=260;pp.saturation=0.70f;pp.lightness=0.60f;pp.curl=0.35f;textures[17]=ptex::generatePetal(pp);
       // 8: 月见草 EveningPrimrose — 倒卵, 浅黄
-      pp.seed=9;pp.shape=ptex::PETAL_OBOVATE;pp.hue1=50;pp.hue2=45;pp.saturation=0.80f;pp.lightness=0.75f;pp.curl=0.15f;textures[19]=ptex::generatePetal(pp);
+      pp.seed=9;pp.shape=ptex::PETAL_OBOVATE;pp.hue1=50;pp.hue2=45;pp.saturation=0.80f;pp.lightness=0.75f;pp.curl=0.15f;textures[18]=ptex::generatePetal(pp);
       // 9: 茶花 Camellia — 圆形大瓣, 深红
-      pp.seed=10;pp.shape=ptex::PETAL_ROUND;pp.hue1=0;pp.hue2=350;pp.saturation=0.85f;pp.lightness=0.50f;pp.curl=0.20f;textures[20]=ptex::generatePetal(pp);
+      pp.seed=10;pp.shape=ptex::PETAL_ROUND;pp.hue1=0;pp.hue2=350;pp.saturation=0.85f;pp.lightness=0.50f;pp.curl=0.20f;textures[19]=ptex::generatePetal(pp);
       // 10: 梅花 PlumBlossom — 圆形小瓣, 粉白
-      pp.seed=11;pp.shape=ptex::PETAL_ROUND;pp.hue1=345;pp.hue2=340;pp.saturation=0.40f;pp.lightness=0.80f;pp.curl=0.10f;textures[21]=ptex::generatePetal(pp);
+      pp.seed=11;pp.shape=ptex::PETAL_ROUND;pp.hue1=345;pp.hue2=340;pp.saturation=0.40f;pp.lightness=0.80f;pp.curl=0.10f;textures[20]=ptex::generatePetal(pp);
       // 11: 腊梅 Wintersweet — 蜡质半透, 蜜黄
-      pp.seed=12;pp.shape=ptex::PETAL_SPATULATE;pp.hue1=40;pp.hue2=25;pp.saturation=0.75f;pp.lightness=0.65f;pp.curl=0.25f;textures[22]=ptex::generatePetal(pp);
+      pp.seed=12;pp.shape=ptex::PETAL_SPATULATE;pp.hue1=40;pp.hue2=25;pp.saturation=0.75f;pp.lightness=0.65f;pp.curl=0.25f;textures[21]=ptex::generatePetal(pp);
     }
     dbgPrint("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);
-    // === 10种蒲公英 (TEX_DAND_BASE=23..32) ===
+    dbgPrint("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);
+    // === 10种蒲公英 (TEX_DAND_BASE=22..31) ===
     for(int i=0;i<10;i++) textures[TEX_DAND_BASE+i]=ptex::generateDandelionVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: dandelion done\n"); fflush(stderr);
-    // === 10种纸片 (TEX_PAPER_BASE=33..42) ===
+    // === 10种纸片 (TEX_PAPER_BASE=32..41) ===
     // 一半光滑纯色(报纸/杂志/色纸), 一半有纤维/做旧效果
     { ptex::PaperParams pa; pa.width=128; pa.height=128;
       // 0: 白纸 — 纯色光滑
@@ -446,7 +444,7 @@ void ParticleTextureManager::generateAll() {
     for(int i=0;i<10;i++) textures[TEX_SMOKE_BASE+i]=ptex::generateSmokeVariant(i,baseSeed);
     // === 10种烟花 (TEX_FW_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_FW_BASE+i]=ptex::generateFireworkVariant(i,baseSeed);
-    // === 静态效果贴图 (140..145) ===
+    // === 静态效果贴图 (142..147) ===
     { ptex::LaserParams lp; lp.width=32; lp.height=128; textures[TEX_LASER]=ptex::generateLaser(lp); }
     { ptex::InkParams ip; ip.width=128; ip.height=128; textures[TEX_INK]=ptex::generateInk(ip); }
     { ptex::WaterParams wp; wp.width=128; wp.height=128; textures[TEX_WATER]=ptex::generateWater(wp); }
