@@ -537,6 +537,7 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int>& ids) {
     // 自定义参数永远应用 (不再有useCustomParams开关)
     // 程序化模型映射: paramTexIdx_=0 → textureIndex=-1(随机), N → N-1
     int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
+    int nEm = (int)ids.size();
     for (int id : ids) {
         EmitterConfig& em = g_particleSystem->getEmitter(id);
         em.gravityOverride = paramGravity_;
@@ -545,6 +546,7 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int>& ids) {
         em.lifeOverride = paramLife_;
         em.massOverride = paramMass_;
         em.emitRate = paramEmitRate_;
+        em.maxParticles = std::max(particleCount_ / nEm, 1);
         em.colorHue = paramHue_;
         em.colorSaturation = paramSaturation_;
         em.colorLightness = paramLightness_;
@@ -1325,8 +1327,15 @@ void ParticleUI::renderUI() {
     }
     ImGui::SliderFloat(TI(u8"湍流", "##turb").c_str(), &turbulence_, 0.0f, 2.0f, "%.2f");
     if (ImGui::SliderInt(TI(u8"最大粒子数", "##count").c_str(), &particleCount_, 1, 300)) {
-        if (currentPreset_ >= 0) applyPreset();
-        else rebuildCurrentSlotEmitter();
+        // 原地更新已有emitter的maxParticles, 不重建emitter
+        // 重建会丢失per-emitter状态并触发initialFill爆发
+        if (!emitterIds_.empty() && g_particleSystem) {
+            int nEm = (int)emitterIds_.size();
+            for (int id : emitterIds_) {
+                EmitterConfig& em = g_particleSystem->getEmitter(id);
+                em.maxParticles = std::max(particleCount_ / nEm, 1);
+            }
+        }
     }
 
     ImGui::Separator();
@@ -1461,6 +1470,7 @@ void ParticleUI::renderUI() {
         }
 
         if (!emitterIds_.empty() && g_particleSystem) {
+            int nEm = (int)emitterIds_.size();
             for (int id : emitterIds_) {
                 EmitterConfig& em = g_particleSystem->getEmitter(id);
                 em.gravityOverride = paramGravity_;
@@ -1469,6 +1479,7 @@ void ParticleUI::renderUI() {
                 em.lifeOverride = paramLife_;
                 em.massOverride = paramMass_;
                 em.emitRate = paramEmitRate_;
+                em.maxParticles = std::max(particleCount_ / nEm, 1);
                 em.colorHue = paramHue_;
                 em.colorSaturation = paramSaturation_;
                 em.colorLightness = paramLightness_;
