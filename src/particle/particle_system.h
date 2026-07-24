@@ -72,8 +72,8 @@ inline const char* typeName(ParticleType t) {
 // 粒子类型物理参数 (每种类型有不同的物理行为)
 // ============================================================================
 struct TypeParams {
-    float gravity = 0.0f;        // 重力加速度 (px/s², 正=下落, 负=上升, 0=不受重力)
-    float drag = 0.0f;           // 空气阻力系数 (GPU用: accel_drag = drag * v²)
+    float gravity = 9.8f;        // 重力加速度 (m/s², 统一常量, 所有类型相同)
+                                 // GPU端转为980 px/s². 质量>0下落, <0上升(浮力), 0漂浮
     float windFactor = 1.0f;     // 风力影响系数 (0=不受风, 1=完全受风)
     float sizeBase = 10.0f;      // 基础大小 (像素)
     float sizeVariance = 3.0f;   // 大小随机范围
@@ -82,7 +82,6 @@ struct TypeParams {
     float speedBase = 1.0f;      // 初始速度
     float speedVariance = 0.5f;  // 速度随机范围
     float rotationSpeed = 1.0f;  // 旋转速度
-    float buoyancy = 0.0f;       // 浮力 (热空气上升力, 正=上升)
     float bounceFactor = 0.0f;   // 反弹系数 (0=不弹, 1=完全弹)
     float glowIntensity = 0.0f;  // 发光强度
     float turbulenceFactor = 1.0f; // 湍流影响系数
@@ -91,7 +90,7 @@ struct TypeParams {
 
 // 获取预设物理参数
 TypeParams getDefaultParams(ParticleType type);
-// 获取类型默认惯性质量 (0=特殊无重力漂浮)
+// 获取类型默认惯性质量 (正=下落, 负=上升浮力, 0=漂浮)
 float getDefaultMass(ParticleType type);
 
 // ============================================================================
@@ -123,7 +122,7 @@ struct EmitterConfig {
     float windFactorOverride = -1.0f;
     float sizeOverride = -1.0f;
     float lifeOverride = -1.0f;
-    float massOverride = -1.0f;  // 惯性质量 (0=特殊无重力漂浮, <0=使用类型默认)
+    float massOverride = -999.0f;  // 惯性质量 (正=下落, 负=上升浮力, 0=漂浮, -999=使用类型默认)
     // 纹理
     int textureIndex = -1; // -1=使用类型默认纹理
     // 颜色 (HSL)

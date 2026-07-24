@@ -526,8 +526,7 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.selectedType  = pj.value("selectedType", ps.selectedType);
     ps.paramTexIdx   = pj.value("paramTexIdx", ps.paramTexIdx);
     ps.paramMeshIdx  = pj.value("paramMeshIdx", ps.paramMeshIdx);
-    ps.paramGravity  = pj.value("paramGravity", ps.paramGravity);
-    ps.paramDrag     = pj.value("paramDrag", ps.paramDrag);
+    ps.paramGravity  = 9.8f;  // 固定常量
     ps.paramWindFactor = pj.value("paramWindFactor", ps.paramWindFactor);
     ps.paramSize     = pj.value("paramSize", ps.paramSize);
     ps.paramLife     = pj.value("paramLife", ps.paramLife);
@@ -784,8 +783,7 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
         p["selectedType"] = ps.selectedType;
         p["paramTexIdx"] = ps.paramTexIdx;
         p["paramMeshIdx"] = ps.paramMeshIdx;
-        p["paramGravity"] = round6(ps.paramGravity);
-        p["paramDrag"] = round6(ps.paramDrag);
+        p["paramGravity"] = 9.8f;
         p["paramWindFactor"] = round6(ps.paramWindFactor);
         p["paramSize"] = round6(ps.paramSize);
         p["paramLife"] = round6(ps.paramLife);
@@ -1181,8 +1179,7 @@ static std::string serializeSingleImage(
       p["selectedType"] = ps.selectedType;
       p["paramTexIdx"] = ps.paramTexIdx;
       p["paramMeshIdx"] = ps.paramMeshIdx;
-      p["paramGravity"] = round6(ps.paramGravity);
-      p["paramDrag"] = round6(ps.paramDrag);
+      p["paramGravity"] = 9.8f;
       p["paramWindFactor"] = round6(ps.paramWindFactor);
       p["paramSize"] = round6(ps.paramSize);
       p["paramLife"] = round6(ps.paramLife);
@@ -1212,8 +1209,7 @@ static std::string serializeSingleImage(
     p["selectedType"] = particle->selectedType;
     p["paramTexIdx"] = particle->paramTexIdx;
     p["paramMeshIdx"] = particle->paramMeshIdx;
-    p["paramGravity"] = round6(particle->paramGravity);
-    p["paramDrag"] = round6(particle->paramDrag);
+    p["paramGravity"] = 9.8f;
     p["paramWindFactor"] = round6(particle->paramWindFactor);
     p["paramSize"] = round6(particle->paramSize);
     p["paramLife"] = round6(particle->paramLife);

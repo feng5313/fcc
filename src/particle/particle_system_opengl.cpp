@@ -525,8 +525,7 @@ void ParticleSystem::uploadEmitterData() {
 
         TypeParams tp = getDefaultParams(em.type);
 
-        // 覆盖参数
-        if (em.gravityOverride >= 0) tp.gravity = em.gravityOverride;
+        // 覆盖参数 (gravity不再可override — 统一9.8常量)
         if (em.windFactorOverride >= 0) tp.windFactor = em.windFactorOverride;
         if (em.sizeOverride >= 0) tp.sizeBase = em.sizeOverride;
         if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
@@ -710,25 +709,38 @@ void ParticleSystem::update(float dt) {
     envUBO.collision2[0] = (float)screenH_;
     envUBO.collision2[1] = (float)winX_;
     envUBO.collision2[2] = (float)winY_;
-    // === 每类型物理参数: 从getDefaultParams()和getDefaultMass()动态生成 ===
-    // 唯一数据源: getDefaultParams + getDefaultMass → 不再有任何独立硬编码列表
-    static float typePhys[16][4] = {};
-    static float typeMassDefaults[16] = {};
-    static float typeBuoyancyDefaults[16] = {};
-    static bool s_physInitialized = false;
-    if (!s_physInitialized) {
-        for (int i = 0; i < (int)ParticleType::Count; i++) {
+    // === 每类型物理参数: 直接填充envUBO (修复CRITICAL: 之前static数组从未拷贝到envUBO!) ===
+    // gravity = tp.gravity × 100 (m/s²→px/s²), 所有类型统一9.8→980
+    // drag = 0 (废弃, shader从mass计算: drag = AIR_CONST / max(|mass|, 0.3))
+    // buoyancy = 0 (废弃, 用负质量实现浮力上升)
+    // 收集emitter的per-type override (windFactor/mass)
+    float overrideWind[16] = {};
+    bool hasWindOverride[16] = {};
+    float overrideMass[16] = {};
+    bool hasMassOverride[16] = {};
+    for (auto& em : emitters_) {
+        if (em.type >= ParticleType::Count) continue;
+        int ti = (int)em.type;
+        if (ti < 0 || ti >= 16) continue;
+        if (em.windFactorOverride >= 0) { overrideWind[ti] = em.windFactorOverride; hasWindOverride[ti] = true; }
+        if (em.massOverride > -999.0f)  { overrideMass[ti] = em.massOverride;       hasMassOverride[ti] = true; }
+    }
+    for (int i = 0; i < 16; i++) {
+        if (i < (int)ParticleType::Count) {
             TypeParams tp = getDefaultParams((ParticleType)i);
-            // TypeParams.gravity是per-type的px/s²值 (与161df33 typePhys一致)
-            //   正值=下落, 负值=上升, 0=不受重力
-            typePhys[i][0] = tp.gravity;     // 直接使用, 无需转换
-            typePhys[i][1] = tp.drag;        // GPU用的二次阻力系数
-            typePhys[i][2] = tp.windFactor;
-            typePhys[i][3] = tp.turbulenceFactor;
-            typeMassDefaults[i] = getDefaultMass((ParticleType)i);
-            typeBuoyancyDefaults[i] = tp.buoyancy;  // px/s², 正=上升
+            envUBO.typePhysics[i*4+0] = tp.gravity * 100.0f;   // 9.8 m/s² → 980 px/s²
+            envUBO.typePhysics[i*4+1] = 0.0f;                  // drag=0, shader从mass计算
+            envUBO.typePhysics[i*4+2] = hasWindOverride[i] ? overrideWind[i] : tp.windFactor;
+            envUBO.typePhysics[i*4+3] = tp.turbulenceFactor;
+            envUBO.typeMass[i] = hasMassOverride[i] ? overrideMass[i] : getDefaultMass((ParticleType)i);
+        } else {
+            envUBO.typePhysics[i*4+0] = 0;
+            envUBO.typePhysics[i*4+1] = 0;
+            envUBO.typePhysics[i*4+2] = 0;
+            envUBO.typePhysics[i*4+3] = 0;
+            envUBO.typeMass[i] = 1.0f;
         }
-        s_physInitialized = true;
+        envUBO.typeBuoyancy[i] = 0.0f;  // 废弃, 统一用负质量实现浮力
     }
 
     // 更新预创建UBO (避免每帧alloc/free)

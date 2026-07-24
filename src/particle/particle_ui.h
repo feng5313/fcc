@@ -38,8 +38,8 @@ struct ParticleSettings {
     int selectedType = 0;          // 当前选中的粒子类型 (0-13)
     int paramTexIdx = 0;       // 贴图变体索引 (0=随机, 1..N=指定)
     int paramMeshIdx = 0;      // 模型/形状索引
-    float paramGravity = 9.8f;
-    float paramDrag = 0.5f;
+    float paramGravity = 9.8f;  // 固定常量 (保留用于序列化兼容)
+    // paramDrag已废弃 — 空气阻力从质量推导
     float paramWindFactor = 2.0f;
     float paramSize = 20.0f;
     float paramLife = 10.0f;
@@ -243,8 +243,8 @@ private:
 
     // 单粒子类型实时参数 (用于UI调节)
     int selectedType_ = 0;          // 当前选中的粒子类型 (0-13)
-    float paramGravity_ = 9.8f;
-    float paramDrag_ = 0.5f;
+    float paramGravity_ = 9.8f;  // 固定常量, 不再可调
+    // paramDrag_已废弃 — 空气阻力从质量推导
     float paramWindFactor_ = 2.0f;
     float paramSize_ = 20.0f;
     float paramLife_ = 10.0f;

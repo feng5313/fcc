@@ -82,10 +82,10 @@ void main(){
 
     // === 类型物理参数 ===
     vec4 tp = uTypePhysics[min(type, 15u)];
-    float gravity = tp.x;
-    float drag = tp.y;
+    float gravity = tp.x;       // 980 px/s² (统一常量, CPU端 9.8×100)
     float windFactor = tp.z;
     float turbFactor = tp.w;
+    // drag不再从tp.y读取 → 从mass推导
 
     // === 每粒子随机参数 ===
     float seedA = fract(sin(seed * 0.013) * 43758.5453);
@@ -93,21 +93,31 @@ void main(){
     float seedC = fract(sin(seed * 0.0737) * 8192.0 + 0.3);
     vec3 noiseOffset = vec3(seedA*500.0, seedB*500.0, seedC*500.0);
 
-    // === 质量倒数: 从UBO读取用户可调的质量值 ===
-    // 质量为0的粒子(Firefly/Dandelion): 无重力, 自由漂浮(靠风力+湍流移动)
+    // === 统一物理模型: gravity=980常量, mass决定一切 ===
+    // mass > 0 → 下落 (重物)
+    // mass < 0 → 上升浮力 (火焰/蒸汽/烟雾)
+    // mass ≈ 0 → 漂浮 (蒲公英/萤火虫)
+    // 空气阻力 drag = AIR_CONST / max(|mass|, 0.3) → 轻=阻力大(慢), 重=阻力小(快)
+    // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / AIR_CONST)
+    // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / 0.06)
     uint tIdx = min(type, 15u);
     float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
+    float absMass = abs(baseMass);
     float massInv;
-    if (baseMass < 0.01) {
-        massInv = 5.0;  // 质量为0: 无重力, 高风感度, 自由漂浮
+    if (absMass < 0.01) {
+        // 质量为0: 无重力, 高风感度, 自由漂浮
+        massInv = 5.0;
+        gravity = 0.0;
     } else {
-        massInv = (1.0 / baseMass) * (0.7 + seedB * 0.6);
+        massInv = (1.0 / absMass) * (0.7 + seedB * 0.6);
+        // 负质量 = 浮力上升 (重力反向)
+        if (baseMass < 0.0) gravity = -gravity;
     }
+    // 空气阻力系数: 从质量推导
+    float drag = 0.06 / max(absMass, 0.3);
     // 钳制次级力(wind/drift/lift)的影响力, 防止极轻粒子被吹飞
     float massInvClamped = min(massInv, 3.0);
     gravity *= (0.8 + seedA * 0.4);
-    // 质量为0的粒子: 不受重力影响, 完全漂浮(由mass=0驱动, 非type硬编码)
-    if (baseMass < 0.01) gravity = 0.0;
     turbFactor *= (0.6 + seedC * 0.8);
 
     float speed=length(vel);
@@ -128,12 +138,9 @@ void main(){
     // 所有力按1080p基准归一化, 让物理效果在不同分辨率下视觉一致
     float screenScale = max(uCollision.w, uCollision2.x) / 1080.0;
 
-    // --- 1. 重力 (统一9.8 m/s² → 像素空间980) ---
+    // --- 1. 重力 (统一980 px/s², 负质量自动反向=浮力上升) ---
     accel.y -= gravity;
-
-    // --- 1b. 浮力 (热空气上升: Fire/Steam/Smoke, buoyancy > gravity → 净上升) ---
-    float buoyancy = uTypeBuoyancy[tIdx/4u][tIdx%4u];
-    accel.y += buoyancy;
+    // buoyancy已废弃 — 统一用负质量实现上升
 
     // --- 2. 风场(3D Perlin) ---
     vec3 wp = pos*uWindParams.x + vec3(0, time*uWindParams.y, 0) + noiseOffset*0.1;
@@ -457,6 +464,8 @@ void main(){
     }
     float psize=e.lifeParams.z+(rnd()-0.5)*2.0*e.lifeParams.w;
     uint pt=uint(e.typeParams.x);
+    float shapeParam=0.0, irv=0.0, ipv=0.0, iyv=0.0;
+    float initPitch=0.0;
     // shapeParam编码: angVel.z
     // 对于叶子/花瓣: shapeParam = aspect ratio (length/width ratio, <1=长条, >1=宽圆)
     // texIdx先计算(需要用于形状参数)

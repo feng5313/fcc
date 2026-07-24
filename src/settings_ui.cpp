@@ -551,7 +551,7 @@ void settingsSave() {
         p["turbulence"] = s.turbulence; p["scope"] = s.scope;
         p["selectedType"] = s.selectedType;
         p["paramTexIdx"] = s.paramTexIdx; p["paramMeshIdx"] = s.paramMeshIdx;
-        p["paramGravity"] = s.paramGravity; p["paramDrag"] = s.paramDrag;
+        p["paramGravity"] = 9.8f; // 固定常量
         p["paramWindFactor"] = s.paramWindFactor; p["paramSize"] = s.paramSize;
         p["paramLife"] = s.paramLife; p["paramEmitRate"] = s.paramEmitRate;
         p["paramSpeed"] = s.paramSpeed; p["paramHue"] = s.paramHue;

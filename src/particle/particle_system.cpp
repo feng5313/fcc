@@ -30,12 +30,17 @@ void shutdownParticleSystem() {
 
 // ============================================================================
 // Default physics params per particle type
+// gravity = 9.8 m/s² 统一常量 (所有类型相同, 不在TypeParams中单独设置)
+// 物理行为完全由 mass 决定:
+//   mass > 0 → 下落 (质量越大下落越快, 空气阻力越小)
+//   mass < 0 → 上升 (火焰/蒸汽/烟雾, |mass|越大上升越快)
+//   mass = 0 → 漂浮 (蒲公英/萤火虫, 无重力自由漂浮)
+// 空气阻力 drag = AIR_CONST / max(|mass|, 0.3) (shader中计算)
 // ============================================================================
 TypeParams getDefaultParams(ParticleType type) {
-    TypeParams p;
+    TypeParams p;  // gravity默认9.8, 无需设置
     switch (type) {
         case ParticleType::Leaf:
-            p.drag = 0.015f;
             p.windFactor = 2.5f;
             p.sizeBase = 35.0f;
             p.sizeVariance = 12.0f;
@@ -48,8 +53,6 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_LEAF_BASE;
             break;
         case ParticleType::Petal:
-            p.gravity = 250.0f;
-            p.drag = 0.040f;
             p.windFactor = 3.0f;
             p.sizeBase = 28.0f;
             p.sizeVariance = 10.0f;
@@ -62,8 +65,6 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_PETAL_BASE;
             break;
         case ParticleType::Dandelion:
-            p.gravity = 80.0f;    // mass=0: shader中gravity=0, 此值仅用于非mass路径
-            p.drag = 0.030f;
             p.windFactor = 5.0f;
             p.sizeBase = 18.0f;
             p.sizeVariance = 6.0f;
@@ -76,8 +77,6 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_DAND_BASE;
             break;
         case ParticleType::Paper:
-            p.gravity = 600.0f;
-            p.drag = 0.010f;
             p.windFactor = 2.0f;
             p.sizeBase = 40.0f;
             p.sizeVariance = 15.0f;
@@ -90,8 +89,6 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_PAPER_BASE;
             break;
         case ParticleType::Spark:
-            p.gravity = 1200.0f;
-            p.drag = 0.005f;
             p.windFactor = 0.5f;
             p.sizeBase = 8.0f;
             p.sizeVariance = 3.0f;
@@ -100,12 +97,9 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedBase = 150.0f;
             p.speedVariance = 80.0f;
             p.glowIntensity = 1.0f;
-            p.buoyancy = -1.0f;
             p.textureIndex = TEX_SPARK_BASE;
             break;
         case ParticleType::Firefly:
-            p.gravity = 0.0f;     // mass=0: 无重力漂浮
-            p.drag = 0.010f;
             p.windFactor = 0.3f;
             p.sizeBase = 50.0f;
             p.sizeVariance = 16.0f;
@@ -119,8 +113,6 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_FLY_BASE;
             break;
         case ParticleType::Snow:
-            p.gravity = 150.0f;
-            p.drag = 0.025f;
             p.windFactor = 1.5f;
             p.sizeBase = 16.0f;
             p.sizeVariance = 8.0f;
@@ -133,8 +125,6 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_SNOW_BASE;
             break;
         case ParticleType::Rain:
-            p.gravity = 800.0f;
-            p.drag = 0.003f;
             p.windFactor = 0.5f;
             p.sizeBase = 18.0f;
             p.sizeVariance = 5.0f;
@@ -147,8 +137,6 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_RAIN_BASE;
             break;
         case ParticleType::Hail:
-            p.gravity = 3000.0f;
-            p.drag = 0.0015f;
             p.windFactor = 0.3f;
             p.sizeBase = 8.0f;
             p.sizeVariance = 3.0f;
@@ -160,8 +148,6 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_HAIL_BASE;
             break;
         case ParticleType::Lightning:
-            p.gravity = 0.0f;
-            p.drag = 0.0f;
             p.windFactor = 0.0f;
             p.sizeBase = 30.0f;
             p.sizeVariance = 10.0f;
@@ -173,8 +159,6 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_LIGHT_BASE;
             break;
         case ParticleType::Fire:
-            p.gravity = -800.0f;  // 负值=上升
-            p.drag = 0.010f;
             p.windFactor = 1.0f;
             p.sizeBase = 25.0f;
             p.sizeVariance = 12.0f;
@@ -182,15 +166,12 @@ TypeParams getDefaultParams(ParticleType type) {
             p.lifeVariance = 1.5f;
             p.speedBase = 40.0f;
             p.speedVariance = 20.0f;
-            p.buoyancy = 3.0f;
             p.rotationSpeed = 5.0f;
             p.turbulenceFactor = 2.5f;
             p.glowIntensity = 0.8f;
             p.textureIndex = TEX_FIRE_BASE;
             break;
         case ParticleType::Steam:
-            p.gravity = -300.0f;
-            p.drag = 0.015f;
             p.windFactor = 1.5f;
             p.sizeBase = 40.0f;
             p.sizeVariance = 15.0f;
@@ -198,14 +179,11 @@ TypeParams getDefaultParams(ParticleType type) {
             p.lifeVariance = 2.0f;
             p.speedBase = 20.0f;
             p.speedVariance = 10.0f;
-            p.buoyancy = 2.0f;
             p.rotationSpeed = 0.5f;
             p.turbulenceFactor = 2.0f;
             p.textureIndex = TEX_STEAM_BASE;
             break;
         case ParticleType::Smoke:
-            p.gravity = -150.0f;
-            p.drag = 0.020f;
             p.windFactor = 2.0f;
             p.sizeBase = 35.0f;
             p.sizeVariance = 12.0f;
@@ -213,14 +191,11 @@ TypeParams getDefaultParams(ParticleType type) {
             p.lifeVariance = 3.0f;
             p.speedBase = 15.0f;
             p.speedVariance = 8.0f;
-            p.buoyancy = 1.5f;
             p.rotationSpeed = 0.3f;
             p.turbulenceFactor = 1.5f;
             p.textureIndex = TEX_SMOKE_BASE;
             break;
         case ParticleType::Firework:
-            p.gravity = 1200.0f;
-            p.drag = 0.005f;
             p.windFactor = 0.5f;
             p.sizeBase = 90.0f;
             p.sizeVariance = 30.0f;
@@ -238,22 +213,25 @@ TypeParams getDefaultParams(ParticleType type) {
     return p;
 }
 
-// 类型默认惯性质量 (0=特殊: 无重力, 最大漂浮感)
+// 类型默认惯性质量
+// 正值 = 下落 (越大越快, 空气阻力影响越小)
+// 负值 = 上升浮力 (火焰/蒸汽/烟雾, |mass|越大上升越快)
+// 零   = 漂浮 (蒲公英/萤火虫, 无重力)
 float getDefaultMass(ParticleType type) {
     switch (type) {
         case ParticleType::Leaf:      return 2.0f;
         case ParticleType::Petal:     return 1.5f;
-        case ParticleType::Dandelion: return 0.0f;  // 无重力漂浮
+        case ParticleType::Dandelion: return 0.0f;   // 漂浮
         case ParticleType::Paper:     return 3.0f;
         case ParticleType::Spark:     return 1.25f;
-        case ParticleType::Firefly:   return 0.0f;  // 无重力漂浮
+        case ParticleType::Firefly:   return 0.0f;   // 漂浮
         case ParticleType::Snow:      return 2.0f;
         case ParticleType::Rain:      return 10.0f;
         case ParticleType::Hail:      return 15.0f;
         case ParticleType::Lightning: return 1.0f;
-        case ParticleType::Fire:      return 0.4f;
-        case ParticleType::Steam:     return 0.4f;
-        case ParticleType::Smoke:     return 0.4f;
+        case ParticleType::Fire:      return -1.0f;  // 上升(浮力)
+        case ParticleType::Steam:     return -0.6f;  // 上升(浮力, 慢)
+        case ParticleType::Smoke:     return -0.3f;  // 上升(浮力, 最慢)
         case ParticleType::Firework:  return 1.0f;
         default: return 1.0f;
     }

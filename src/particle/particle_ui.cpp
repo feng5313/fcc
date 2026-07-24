@@ -540,7 +540,6 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int>& ids) {
     int nEm = (int)ids.size();
     for (int id : ids) {
         EmitterConfig& em = g_particleSystem->getEmitter(id);
-        em.gravityOverride = paramGravity_;
         em.windFactorOverride = paramWindFactor_;
         em.sizeOverride = paramSize_;
         em.lifeOverride = paramLife_;
@@ -584,8 +583,7 @@ void ParticleUI::simulateCustomButtonClick(int typeIdx) {
         }
     }
     TypeParams tp = getDefaultParams((ParticleType)typeIdx);
-    paramGravity_ = tp.gravity;
-    paramDrag_ = tp.drag;
+    paramGravity_ = 9.8f;  // 统一常量, 不可调
     paramWindFactor_ = tp.windFactor;
     paramSize_ = tp.sizeBase;
     paramLife_ = tp.lifeBase;
@@ -1228,7 +1226,6 @@ void ParticleUI::renderUI() {
         paramTexIdx_ = 0;
         paramMeshIdx_ = 0;
         paramGravity_ = 9.8f;
-        paramDrag_ = 0.5f;
         paramWindFactor_ = 2.0f;
         paramSize_ = 20.0f;
         paramLife_ = 10.0f;
@@ -1282,8 +1279,7 @@ void ParticleUI::renderUI() {
                 }
             }
             TypeParams tp = getDefaultParams((ParticleType)i);
-            paramGravity_ = tp.gravity;
-            paramDrag_ = tp.drag;
+            paramGravity_ = 9.8f;  // 统一常量
             paramWindFactor_ = tp.windFactor;
             paramSize_ = tp.sizeBase;
             paramLife_ = tp.lifeBase;
@@ -1393,7 +1389,6 @@ void ParticleUI::renderUI() {
             if (paramTexIdx_ != prevTexIdx && paramTexIdx_ > 0) {
                 TypeParams tp = getDefaultParams((ParticleType)selectedType_);
                 paramSize_ = tp.sizeBase;
-                paramHue_ = tp.gravity; // NOT gravity - just a placeholder, real defaults below
                 // 还原正确颜色默认值
                 switch ((ParticleType)selectedType_) {
                     case ParticleType::Leaf:      paramHue_=90;  paramLightness_=0.45f; paramSaturation_=0.7f; break;
@@ -1427,8 +1422,8 @@ void ParticleUI::renderUI() {
             ImGui::SliderInt(TI(u8"发射形状", "##shape").c_str(), &shapeIdx, 0, 3, shapeNames[shapeIdx > 3 ? 0 : shapeIdx]);
             paramMeshIdx_ = shapeIdx;
         }
-        ImGui::SliderFloat(TI(u8"重力", "##grav").c_str(), &paramGravity_, -5.0f, 25.0f, "%.1f");
-        ImGui::SliderFloat(TI(u8"质量", "##mass").c_str(), &paramMass_, 0.0f, 20.0f, "%.1f");
+        // 重力=9.8统一常量, 不可调 — 物理行为由质量决定
+        ImGui::SliderFloat(TI(u8"质量", "##mass").c_str(), &paramMass_, -5.0f, 20.0f, "%.1f");
         ImGui::SliderFloat(TI(u8"风感度", "##windf").c_str(), &paramWindFactor_, 0.0f, 5.0f, "%.1f");
         ImGui::SliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, 2.0f, 150.0f, "%.1f");
         ImGui::SliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f, 30.0f, "%.1f");
@@ -1473,7 +1468,6 @@ void ParticleUI::renderUI() {
             int nEm = (int)emitterIds_.size();
             for (int id : emitterIds_) {
                 EmitterConfig& em = g_particleSystem->getEmitter(id);
-                em.gravityOverride = paramGravity_;
                 em.windFactorOverride = paramWindFactor_;
                 em.sizeOverride = paramSize_;
                 em.lifeOverride = paramLife_;
@@ -1577,8 +1571,7 @@ bool initParticleUI(int screenW, int screenH) {
                     cp.settings.selectedType = p.value("selectedType", 0);
                     cp.settings.paramTexIdx = p.value("paramTexIdx", 0);
                     cp.settings.paramMeshIdx = p.value("paramMeshIdx", 0);
-                    cp.settings.paramGravity = p.value("paramGravity", 9.8f);
-                    cp.settings.paramDrag = p.value("paramDrag", 0.5f);
+                    cp.settings.paramGravity = 9.8f;  // 固定常量
                     cp.settings.paramWindFactor = p.value("paramWindFactor", 2.0f);
                     cp.settings.paramSize = p.value("paramSize", 20.0f);
                     cp.settings.paramLife = p.value("paramLife", 10.0f);
@@ -1617,8 +1610,7 @@ ParticleSettings ParticleUI::getSettings() const {
     s.selectedType = selectedType_;
     s.paramTexIdx = paramTexIdx_;
     s.paramMeshIdx = paramMeshIdx_;
-    s.paramGravity = paramGravity_;
-    s.paramDrag = paramDrag_;
+    s.paramGravity = 9.8f;  // 固定常量
     s.paramWindFactor = paramWindFactor_;
     s.paramSize = paramSize_;
     s.paramLife = paramLife_;
@@ -1647,8 +1639,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     selectedType_ = s.selectedType;
     paramTexIdx_ = s.paramTexIdx;
     paramMeshIdx_ = s.paramMeshIdx;
-    paramGravity_ = s.paramGravity;
-    paramDrag_ = s.paramDrag;
+    paramGravity_ = 9.8f;  // 固定常量
     paramWindFactor_ = s.paramWindFactor;
     paramSize_ = s.paramSize;
     paramLife_ = s.paramLife;
@@ -1747,7 +1738,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
     e.colorSaturation = s.paramSaturation;
     e.textureIndex = (s.paramTexIdx == 0) ? -1 : s.paramTexIdx - 1;
     // 自定义参数永远应用 (不再有useCustomParams开关)
-    e.gravityOverride = s.paramGravity;
+    // gravityOverride不再设置 — gravity统一9.8常量
     e.windFactorOverride = s.paramWindFactor;
     e.sizeOverride = s.paramSize;
     e.lifeOverride = s.paramLife;
