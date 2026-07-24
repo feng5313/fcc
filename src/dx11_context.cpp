@@ -79,12 +79,9 @@ void dx11CreateDeviceAsync() {
 
         D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
         D3D_FEATURE_LEVEL obtainedFL;
-        double tDevCreate = platformGetTime();
         HRESULT hr = s_pD3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
             0, fls, 2, D3D11_SDK_VERSION,
             &g_dx11.device, &obtainedFL, &g_dx11.context);
-        double tDevEnd = platformGetTime();
-        dbgPrint("[DX11] 设备创建实际耗时: %.0fms\n", (tDevEnd - tDevCreate) * 1000.0);
         if (SUCCEEDED(hr)) {
             dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
             s_deviceCreated.store(true, std::memory_order_release);
