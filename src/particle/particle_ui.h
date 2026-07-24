@@ -280,7 +280,7 @@ private:
     // 自定义预设列表 (用户保存的, 持久化到config)
     std::vector<CustomPreset> customPresets_;
     // 编辑中的预设名buffer (双击改名用)
-    char editNameBuf_[128] = {};
+    char editNameBuf_[256] = {};
     int editingPresetId_ = -1;
     bool editNeedsFocus_ = false;  // 仅在进入编辑模式首帧设焦点
 

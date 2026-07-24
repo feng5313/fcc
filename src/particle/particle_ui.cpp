@@ -833,8 +833,11 @@ void ParticleUI::renderUI() {
             if (ImGui::Button(TI(u8"改名", "##rencp").c_str(), ImVec2(44, 0))) {
                 editingPresetId_ = presetId;
                 editNeedsFocus_ = true;
-                strncpy(editNameBuf_, dispName.c_str(), sizeof(editNameBuf_) - 1);
-                editNameBuf_[sizeof(editNameBuf_) - 1] = 0;
+                // UTF-8安全拷贝: 确保不在多字节字符中间截断
+                size_t len = dispName.size();
+                if (len >= sizeof(editNameBuf_)) len = sizeof(editNameBuf_) - 1;
+                memcpy(editNameBuf_, dispName.c_str(), len);
+                editNameBuf_[len] = 0;
             }
             ImGui::SameLine();
             if (ImGui::Button(TI(u8"删除", "##delcp").c_str(), ImVec2(44, 0))) {
