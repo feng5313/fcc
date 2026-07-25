@@ -615,112 +615,148 @@ Texture generateLeaf(const LeafParams& p) {
 }
 
 // ============================================================================
-// 花瓣形状SDF
+// 花瓣形状SDF — 按真实花瓣轮廓重写 (尖端=+Y, 基部=-Y)
 // ============================================================================
 
-// 圆形花瓣(樱花): 上部圆, 下部稍窄
-static float petalRound(float nx, float ny, float curl) {
-    float r = sqrtf(nx * nx + ny * ny);
-    float shape = 1.0f - std::max(0.0f, -ny) * 0.3f; // 底部微收
-    // 顶部微凹(樱花特征)
-    shape -= std::max(0.0f, ny - 0.7f) * std::max(0.0f, ny - 0.7f) * 2.0f;
-    return shape - r;
-}
-
-// 尖形花瓣(玫瑰): 底部宽, 顶部尖
-static float petalPointed(float nx, float ny, float curl) {
-    float r = sqrtf(nx * nx + ny * ny);
-    float shape = 1.0f - std::max(0.0f, ny) * 0.6f; // 顶部强收窄
-    return shape - r;
-}
-
-// 波浪边缘花瓣(茉莉)
-static float petalWavy(float nx, float ny, float curl) {
-    float r = sqrtf(nx * nx + ny * ny);
-    // 波浪边缘: 角度调制
-    float angle = atan2f(ny, nx + 0.001f);
-    float wave = sinf(angle * 6.0f) * curl * 0.15f;
-    float shape = 1.0f + wave;
-    shape -= std::max(0.0f, ny) * 0.2f;
-    return shape - r;
-}
-
-// 匙形花瓣(向日葵): 底部窄, 中间宽, 顶部圆
-static float petalSpatulate(float nx, float ny, float curl) {
-    float r = sqrtf(nx * nx + ny * ny);
-    float shape = 0.5f + std::max(0.0f, ny) * 0.5f; // 底部窄→顶部宽
-    shape -= std::max(0.0f, ny - 0.7f) * 0.8f; // 顶部收圆
-    return shape - r;
-}
-
-// 蝶形花瓣(蝴蝶兰): 两侧扩展
-static float petalButterfly(float nx, float ny, float curl) {
-    float r = sqrtf(nx * nx + ny * ny);
-    // 中部最宽
-    float width = 1.0f - fabsf(ny) * 0.3f;
-    // 两侧翅膀
-    float wing = sinf(ny * 3.14159f) * 0.2f;
-    float shape = width + wing;
-    return shape - r;
-}
-
-// 心形凹缺花瓣(勿忘我): 顶部有凹陷
-static float petalNotched(float nx, float ny, float curl) {
-    float r = sqrtf(nx * nx + ny * ny);
-    float shape = 1.0f - std::max(0.0f, -ny) * 0.2f;
-    // 顶部凹缺
-    float topNotch = sqrtf(nx * nx * 4.0f + std::max(0.0f, ny - 0.6f) * std::max(0.0f, ny - 0.6f) * 12.0f);
-    shape -= clamp01(1.0f - topNotch * 2.0f) * 0.3f;
-    return shape - r;
-}
-
-// 皱边花瓣(康乃馨): 边缘密集波浪
-static float petalFrilled(float nx, float ny, float curl) {
-    float r = sqrtf(nx * nx + ny * ny);
-    // 多频波浪边缘: 产生密集褶皱
-    float angle = atan2f(ny, nx + 0.001f);
-    float wave1 = sinf(angle * 14.0f) * 0.08f;
-    float wave2 = sinf(angle * 28.0f) * 0.04f;
-    float wave3 = sinf(angle * 6.0f) * 0.06f;
-    float shape = 1.0f + wave1 + wave2 + wave3;
-    shape -= std::max(0.0f, ny) * 0.2f;
-    return shape - r;
-}
-
-// 披针形花瓣(剑兰): 细长尖瓣
-static float petalLanceolate(float nx, float ny, float curl) {
-    float ax = nx * 1.8f; // 窄
-    float r = sqrtf(ax * ax + ny * ny);
-    // 两端收尖
-    float shape = 1.0f - fabsf(ny) * 0.25f;
-    return shape - r;
-}
-
-// 倒卵形花瓣(茶花): 上部宽圆, 下部收窄
-static float petalObovate(float nx, float ny, float curl) {
-    float r = sqrtf(nx * nx + ny * ny);
-    // 上部宽下部窄
-    float shape = 0.5f + std::max(0.0f, ny) * 0.55f;
-    // 顶部圆润
-    shape -= std::max(0.0f, ny - 0.75f) * 0.8f;
-    // 底部窄
-    shape -= std::max(0.0f, -ny) * 0.3f;
-    return shape - r;
-}
-
-// 管状喇叭花瓣(牵牛花): 喇叭展开形
-static float petalTubular(float nx, float ny, float curl) {
-    float r = sqrtf(nx * nx + ny * ny);
-    // 下部(基部)窄管, 上部(尖端)展开成喇叭
-    float baseNarrow = std::max(0.0f, -ny) * 0.6f;
-    float topFlare = std::max(0.0f, ny) * 0.5f;
-    float shape = 1.0f - baseNarrow + topFlare;
-    // 喇叭口边缘波浪
-    if (ny > 0.3f) {
-        float angle = atan2f(ny, nx + 0.001f);
-        shape += sinf(angle * 5.0f) * 0.06f * (ny - 0.3f) / 0.7f;
+static float petalHalfWidthEnvelope(float ny, float peakT, float baseW, float tipW, float tipPow) {
+    float t = clamp01((ny + 1.0f) * 0.5f); // 0 base .. 1 tip
+    float w;
+    if (t < peakT) {
+        float u = t / std::max(0.05f, peakT);
+        w = baseW + (1.0f - baseW) * sinf(u * 1.5707963f);
+    } else {
+        float u = (t - peakT) / std::max(0.05f, 1.0f - peakT);
+        w = powf(std::max(0.0f, 1.0f - u), tipPow);
+        w = tipW + (1.0f - tipW) * w;
     }
-    return shape - r;
+    return w;
+}
+
+// 圆形小瓣(茉莉): 圆润近椭圆, 先端微尖
+static float petalRound(float nx, float ny, float curl) {
+    float ax = fabsf(nx);
+    float hw = 0.78f * petalHalfWidthEnvelope(ny, 0.42f, 0.35f, 0.08f, 1.15f);
+    float sdf = hw - ax;
+    // 轻微边缘波浪
+    if (sdf > -0.08f) {
+        float ang = atan2f(ny, nx + 1e-4f);
+        sdf += sinf(ang * 5.0f + curl * 3.0f) * 0.018f * clamp01(0.08f - fabsf(sdf));
+    }
+    return sdf;
+}
+
+// 尖形花瓣(玫瑰): 水滴形 — 基部偏宽, 先端急尖
+static float petalPointed(float nx, float ny, float curl) {
+    float ax = fabsf(nx);
+    float hw = 0.72f * petalHalfWidthEnvelope(ny, 0.28f, 0.55f, 0.0f, 1.55f);
+    float sdf = hw - ax;
+    // 两侧微内收(玫瑰卷边感)
+    float side = clamp01((-fabsf(nx) + 0.55f) / 0.55f);
+    sdf -= (1.0f - side) * curl * 0.04f;
+    return sdf;
+}
+
+// 波浪边缘(风信子小瓣): 匙形主体 + 多频波浪缘
+static float petalWavy(float nx, float ny, float curl) {
+    float ax = fabsf(nx);
+    float hw = 0.70f * petalHalfWidthEnvelope(ny, 0.50f, 0.25f, 0.12f, 1.20f);
+    float sdf = hw - ax;
+    float ang = atan2f(ny, nx + 1e-4f);
+    float edge = clamp01(0.12f - fabsf(sdf));
+    sdf += (sinf(ang * 7.0f) * 0.06f + sinf(ang * 13.0f) * 0.025f) * (0.5f + curl) * edge;
+    return sdf;
+}
+
+// 匙形(玉兰/腊梅): 基部窄柄, 上部宽圆
+static float petalSpatulate(float nx, float ny, float curl) {
+    float ax = fabsf(nx);
+    float hw = 0.80f * petalHalfWidthEnvelope(ny, 0.62f, 0.18f, 0.20f, 0.95f);
+    // 顶部更圆: 接近 tip 时用圆弧封口
+    if (ny > 0.55f) {
+        float cy = 0.55f, cr = 0.42f;
+        float dCirc = cr - sqrtf(nx * nx + (ny - cy) * (ny - cy));
+        float body = hw - ax;
+        return std::max(body, dCirc);
+    }
+    return hw - ax;
+}
+
+// 蝶形(蝴蝶兰侧瓣): 中部最宽, 两侧外扩
+static float petalButterfly(float nx, float ny, float curl) {
+    float ax = fabsf(nx);
+    float hw = 0.85f * petalHalfWidthEnvelope(ny, 0.45f, 0.30f, 0.15f, 1.25f);
+    float wing = std::max(0.0f, sinf((ny + 0.2f) * 2.2f)) * 0.18f;
+    hw += wing;
+    return hw - ax;
+}
+
+// 心形凹缺(樱花/梅花): 宽圆主体 + 先端中央V缺 — 参照真实樱花瓣
+static float petalNotched(float nx, float ny, float curl) {
+    float ax = fabsf(nx);
+    // 宽圆: 最宽偏上
+    float hw = 0.88f * petalHalfWidthEnvelope(ny, 0.55f, 0.28f, 0.35f, 0.85f);
+    float sdf = hw - ax;
+    // 先端中央V凹缺 (樱花经典特征)
+    if (ny > 0.35f) {
+        float notch = clamp01((ny - 0.35f) / 0.65f);
+        float gx = expf(-(nx * nx) / 0.045f);
+        sdf -= notch * notch * gx * 0.38f;
+    }
+    // 基部收成圆钝柄点
+    if (ny < -0.55f) {
+        float u = clamp01((-ny - 0.55f) / 0.45f);
+        sdf = std::min(sdf, (0.22f * (1.0f - u) - ax));
+    }
+    return sdf;
+}
+
+// 皱边(康乃馨): 圆瓣 + 密集褶皱缘
+static float petalFrilled(float nx, float ny, float curl) {
+    float ax = fabsf(nx);
+    float hw = 0.82f * petalHalfWidthEnvelope(ny, 0.48f, 0.40f, 0.25f, 1.05f);
+    float sdf = hw - ax;
+    float ang = atan2f(ny, nx + 1e-4f);
+    float edge = clamp01(0.14f - fabsf(sdf));
+    float frill = sinf(ang * 16.0f) * 0.07f + sinf(ang * 28.0f) * 0.035f + sinf(ang * 8.0f) * 0.04f;
+    sdf += frill * (0.6f + curl) * edge;
+    return sdf;
+}
+
+// 披针细长(彼岸花/菊花条瓣): 窄长两端尖
+static float petalLanceolate(float nx, float ny, float curl) {
+    float t = clamp01((ny + 1.0f) * 0.5f);
+    float hw = 0.55f * sinf(t * 3.14159265f);
+    hw = powf(std::max(0.0f, hw), 0.85f);
+    // 轻微S弯(彼岸花飘带感)
+    float bend = sinf(ny * 2.5f + curl) * 0.04f;
+    return hw - fabsf(nx * 2.15f - bend);
+}
+
+// 倒卵形(茶花/桃花): 上部宽圆, 下部收窄
+static float petalObovate(float nx, float ny, float curl) {
+    float ax = fabsf(nx);
+    float hw = 0.84f * petalHalfWidthEnvelope(ny, 0.58f, 0.22f, 0.22f, 0.90f);
+    float sdf = hw - ax;
+    if (ny > 0.50f) {
+        float cy = 0.52f, cr = 0.48f;
+        float dCirc = cr - sqrtf(nx * nx + (ny - cy) * (ny - cy));
+        sdf = std::max(sdf, dCirc);
+    }
+    return sdf;
+}
+
+// 管状喇叭(牵牛): 基部细管, 口部展开+浅裂
+static float petalTubular(float nx, float ny, float curl) {
+    float ax = fabsf(nx);
+    float t = clamp01((ny + 1.0f) * 0.5f);
+    float tube = 0.18f + 0.72f * powf(t, 1.35f);
+    float sdf = tube * 0.85f - ax;
+    if (ny > 0.25f) {
+        float ang = atan2f(ny, nx + 1e-4f);
+        float flare = (ny - 0.25f) / 0.75f;
+        sdf += sinf(ang * 5.0f) * 0.07f * flare;
+    }
+    return sdf;
 }
 
 static float petalSDF(float nx, float ny, PetalShape shape, float curl) {
@@ -750,6 +786,7 @@ Texture generatePetal(const PetalParams& p) {
     PerlinNoise2D perlin3(p.seed + 177);
 
     float cx = w * 0.5f, cy = h * 0.5f;
+    float aaScale = (float)w / 12.0f;
 
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
@@ -757,31 +794,48 @@ Texture generatePetal(const PetalParams& p) {
             float ny = -(y - cy) / (h * 0.5f); // 正方向=花瓣尖端
 
             float sdf = petalSDF(nx, ny, p.shape, p.curl);
-            float aa = clamp01(sdf * 10.0f);
+            float aa = clamp01(sdf * aaScale);
             if (aa < 0.01f) continue;
 
-            // === 花瓣渐变色 ===
-            float gradient = (ny + 1.0f) * 0.5f; // 0=基部, 1=尖端
-            float hue = lerp(p.hue1, p.hue2, gradient);
+            // 基部→尖端色相渐变 (最短弧, 避免 0↔350 绕色环变彩虹)
+            float gradient = clamp01((ny + 1.0f) * 0.5f);
+            float h1 = p.hue1, h2 = p.hue2;
+            float hd = h2 - h1;
+            while (hd > 180.0f) hd -= 360.0f;
+            while (hd < -180.0f) hd += 360.0f;
+            float hue = h1 + hd * gradient;
+            if (hue < 0.0f) hue += 360.0f;
+            if (hue >= 360.0f) hue -= 360.0f;
 
-            // 噪声纹理(模拟花瓣细胞结构)
-            float n1 = fbm2D(perlin, nx * 5.0f, ny * 5.0f, 3) * 0.5f + 0.5f;
-            float n2 = turbulence2D(perlin2, nx * 12.0f, ny * 12.0f, 2);
-            hue += n1 * 8.0f - 4.0f;
+            float n1 = fbm2D(perlin, nx * 4.0f + 2.0f, ny * 4.0f + 2.0f, 4) * 0.5f + 0.5f;
+            float n2 = turbulence2D(perlin2, nx * 10.0f, ny * 10.0f, 3);
+            hue += n1 * 4.0f - 2.0f; // 轻微色差, 不做大幅偏移
+            if (hue < 0.0f) hue += 360.0f;
+            if (hue >= 360.0f) hue -= 360.0f;
 
-            float sat = p.saturation * (0.85f + n1 * 0.15f);
-            float light = p.lightness + n1 * 0.06f - 0.03f + n2 * 0.04f;
+            float sat = p.saturation * (0.88f + n1 * 0.12f);
+            // 樱/梅类: 边缘略增饱和(粉边白心)
+            if (p.shape == PETAL_NOTCHED) {
+                float edge = clamp01(1.0f - sdf * 4.0f);
+                sat = std::min(1.0f, sat + edge * 0.25f);
+            }
+            float light = p.lightness + n1 * 0.05f - 0.025f + n2 * 0.03f;
 
-            // === 中央脉线(花瓣中脉) ===
-            float centerVein = fabsf(nx) * 8.0f;
-            float veinFactor = clamp01(centerVein);
-            light *= 0.85f + 0.15f * veinFactor; // 中脉稍亮
+            // 从基部辐射的细脉
+            float bx = nx, by = ny + 0.85f;
+            float br = sqrtf(bx * bx + by * by) + 1e-4f;
+            float bang = atan2f(bx, by);
+            float vein = fabsf(sinf(bang * 5.0f + n1)) * br;
+            float veinF = clamp01(vein * 6.0f);
+            light *= 0.90f + 0.10f * veinF;
 
-            // === 边缘暗化 ===
-            float edgeDark = clamp01(sdf * 5.0f);
-            light *= 0.6f + 0.4f * edgeDark;
+            // 中脉
+            float mid = clamp01(fabsf(nx) * 10.0f);
+            light *= 0.92f + 0.08f * mid;
 
-            // 花瓣是实物, 不应过度半透明
+            float edgeDark = clamp01(sdf * ((float)w / 40.0f));
+            light *= 0.62f + 0.38f * edgeDark;
+
             Color c = hsl2rgb(hue, sat, clamp01(light));
             c.a = aa;
             packRGBA(t.pixel(x, y), c);

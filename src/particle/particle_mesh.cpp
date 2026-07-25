@@ -72,7 +72,7 @@ ParticleMesh generateLeafMesh(int sx, int sy, float curl, float aspect, int seed
 }
 
 // ============================================================================
-// 花瓣模型: 卷曲水滴形曲面
+// 花瓣模型: 近矩形网格 + 卷曲, 轮廓由贴图alpha决定 (与叶子一致, 避免菱形裁切)
 // ============================================================================
 ParticleMesh generatePetalMesh(int sx, int sy, float curl, int seed) {
     ParticleMesh m;
@@ -82,27 +82,24 @@ ParticleMesh generatePetalMesh(int sx, int sy, float curl, int seed) {
         for (int i = 0; i <= sx; i++) {
             float u = (float)i / sx * 2.0f - 1.0f;
             float v = (float)j / sy * 2.0f - 1.0f;
-            // 水滴形: 底部宽, 尖端窄
-            float shape = 1.0f - std::max(0.0f, v) * 0.6f;
-            float px = u * shape;
+            // 极轻微收窄, 不裁切樱花宽顶/凹缺等贴图轮廓
+            float taper = sqrtf(std::max(0.0f, 1.0f - v * v * 0.05f));
+            float px = u * taper;
             float py = v;
-            // 卷曲组合:
-            // 1. 两侧向中心折叠 (内卷)
-            // 2. 尖端反向弯曲 (花瓣尖端外翻)
-            // 3. 边缘波浪
-            float sideCurl = u * u * curl;
-            float tipCurl = (v > 0.3f) ? -(v - 0.3f) * curl * 0.8f : 0.0f;
-            float edgeWave = perlin.noise(u*5, v*5) * 0.03f;
+            // 卷曲: 两侧内折 + 尖端外翻 + 边缘微浪
+            float sideCurl = u * u * curl * 0.85f;
+            float tipCurl = (v > 0.25f) ? -(v - 0.25f) * curl * 0.9f : 0.0f;
+            float edgeWave = perlin.noise(u * 5.0f, v * 5.0f) * 0.028f * curl;
             float pz = sideCurl + tipCurl + edgeWave;
-            pz += perlin2.noise(u*3, v*3) * 0.015f;
+            pz += perlin2.noise(u * 3.0f, v * 3.0f) * 0.012f;
             MeshVertex vtx;
             vtx.x = px; vtx.y = py; vtx.z = pz;
             vtx.u = (u + 1.0f) * 0.5f;
             vtx.v = (v + 1.0f) * 0.5f;
-            float dzdu = 2.0f*u*curl;
-            float dzdv = (v > 0.3f) ? -curl*0.8f : 0.0f;
+            float dzdu = 2.0f * u * curl * 0.85f;
+            float dzdv = (v > 0.25f) ? -curl * 0.9f : 0.0f;
             vtx.nx = -dzdu; vtx.ny = -dzdv; vtx.nz = 1;
-            float nl = sqrtf(dzdu*dzdu + dzdv*dzdv + 1.0f);
+            float nl = sqrtf(dzdu * dzdu + dzdv * dzdv + 1.0f);
             vtx.nx /= nl; vtx.ny /= nl; vtx.nz /= nl;
             m.vertices.push_back(vtx);
         }

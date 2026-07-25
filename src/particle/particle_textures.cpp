@@ -75,7 +75,7 @@ static struct { int w, h; } s_slotDims[TEX_COUNT];
 static void initSlotDims() {
     // 从generateAll()的参数提取尺寸
     for (int i = 0; i < TEX_LEAF_COUNT; i++) s_slotDims[TEX_LEAF_BASE + i] = {512, 512};
-    for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {128, 128};
+    for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {256, 256};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_DAND_BASE + i] = {128, 128};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {128, 128};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {64, 64};
@@ -168,22 +168,23 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     }
     // === 12种花瓣 (10-21) ===
     if (slot >= TEX_PETAL_BASE && slot < TEX_PETAL_BASE + TEX_PETAL_COUNT) {
-        ptex::PetalParams pp; pp.width=128; pp.height=128;
+        ptex::PetalParams pp; pp.width=256; pp.height=256;
         int i = slot - TEX_PETAL_BASE;
         pp.seed=i+1;
         switch(i) {
-        case 0: pp.shape=ptex::PETAL_POINTED;pp.hue1=350;pp.hue2=340;pp.saturation=0.92f;pp.lightness=0.45f;pp.curl=0.35f; break;
-        case 1: pp.shape=ptex::PETAL_NOTCHED;pp.hue1=340;pp.hue2=350;pp.saturation=0.35f;pp.lightness=0.85f;pp.curl=0.15f; break;
-        case 2: pp.shape=ptex::PETAL_POINTED;pp.hue1=345;pp.hue2=330;pp.saturation=0.65f;pp.lightness=0.70f;pp.curl=0.20f; break;
-        case 3: pp.shape=ptex::PETAL_SPATULATE;pp.hue1=40;pp.hue2=30;pp.saturation=0.12f;pp.lightness=0.90f;pp.curl=0.25f; break;
-        case 4: pp.shape=ptex::PETAL_ROUND;pp.hue1=55;pp.hue2=50;pp.saturation=0.10f;pp.lightness=0.92f;pp.curl=0.10f; break;
-        case 5: pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=0;pp.hue2=355;pp.saturation=0.95f;pp.lightness=0.50f;pp.curl=0.50f; break;
-        case 6: pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=45;pp.hue2=35;pp.saturation=0.90f;pp.lightness=0.60f;pp.curl=0.30f; break;
-        case 7: pp.shape=ptex::PETAL_WAVY;pp.hue1=270;pp.hue2=260;pp.saturation=0.70f;pp.lightness=0.60f;pp.curl=0.35f; break;
-        case 8: pp.shape=ptex::PETAL_OBOVATE;pp.hue1=50;pp.hue2=45;pp.saturation=0.80f;pp.lightness=0.75f;pp.curl=0.15f; break;
-        case 9: pp.shape=ptex::PETAL_ROUND;pp.hue1=0;pp.hue2=350;pp.saturation=0.85f;pp.lightness=0.50f;pp.curl=0.20f; break;
-        case 10: pp.shape=ptex::PETAL_ROUND;pp.hue1=345;pp.hue2=340;pp.saturation=0.40f;pp.lightness=0.80f;pp.curl=0.10f; break;
-        case 11: pp.shape=ptex::PETAL_SPATULATE;pp.hue1=40;pp.hue2=25;pp.saturation=0.75f;pp.lightness=0.65f;pp.curl=0.25f; break;
+        // 经典默认色 + 真实花瓣形
+        case 0: pp.shape=ptex::PETAL_POINTED;pp.hue1=355;pp.hue2=348;pp.saturation=0.92f;pp.lightness=0.42f;pp.curl=0.35f; break;  // 玫瑰 — 深红
+        case 1: pp.shape=ptex::PETAL_NOTCHED;pp.hue1=350;pp.hue2=340;pp.saturation=0.28f;pp.lightness=0.88f;pp.curl=0.12f; break;   // 樱花 — 粉白+先端V缺
+        case 2: pp.shape=ptex::PETAL_OBOVATE;pp.hue1=345;pp.hue2=335;pp.saturation=0.55f;pp.lightness=0.72f;pp.curl=0.18f; break;    // 桃花 — 粉红宽圆
+        case 3: pp.shape=ptex::PETAL_SPATULATE;pp.hue1=42;pp.hue2=38;pp.saturation=0.08f;pp.lightness=0.92f;pp.curl=0.22f; break;   // 玉兰 — 乳白匙形
+        case 4: pp.shape=ptex::PETAL_ROUND;pp.hue1=55;pp.hue2=50;pp.saturation=0.06f;pp.lightness=0.94f;pp.curl=0.08f; break;       // 茉莉 — 纯白圆瓣
+        case 5: pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=355;pp.hue2=0;pp.saturation=0.95f;pp.lightness=0.48f;pp.curl=0.55f; break;  // 彼岸花 — 鲜红细长
+        case 6: pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=48;pp.hue2=40;pp.saturation=0.90f;pp.lightness=0.58f;pp.curl=0.25f; break;  // 菊花 — 金黄条瓣
+        case 7: pp.shape=ptex::PETAL_WAVY;pp.hue1=270;pp.hue2=255;pp.saturation=0.75f;pp.lightness=0.55f;pp.curl=0.40f; break;      // 风信子 — 紫蓝波浪
+        case 8: pp.shape=ptex::PETAL_OBOVATE;pp.hue1=52;pp.hue2=46;pp.saturation=0.85f;pp.lightness=0.72f;pp.curl=0.12f; break;    // 月见草 — 浅黄
+        case 9: pp.shape=ptex::PETAL_OBOVATE;pp.hue1=355;pp.hue2=0;pp.saturation=0.88f;pp.lightness=0.45f;pp.curl=0.20f; break;     // 茶花 — 深红宽圆
+        case 10: pp.shape=ptex::PETAL_NOTCHED;pp.hue1=340;pp.hue2=348;pp.saturation=0.48f;pp.lightness=0.76f;pp.curl=0.10f; break;  // 梅花 — 梅粉+凹缺
+        case 11: pp.shape=ptex::PETAL_SPATULATE;pp.hue1=42;pp.hue2=32;pp.saturation=0.82f;pp.lightness=0.62f;pp.curl=0.20f; break;  // 腊梅 — 蜜黄蜡质
         }
         out = ptex::generatePetal(pp); return;
     }
@@ -442,32 +443,32 @@ void ParticleTextureManager::generateAll() {
       // 9: 桦树叶 — 黄绿
       lp.seed=10;lp.hue=68;lp.saturation=0.52f;lp.lightness=0.46f;lp.shape=ptex::LEAF_ELLIPTIC;lp.aspectRatio=0.65f;lp.serration=0.2f;lp.veins=6;textures[9]=ptex::generateLeaf(lp);
     }
-    // === 12种花瓣 (TEX_PETAL_BASE=10..21) ===
-    { ptex::PetalParams pp; pp.width=128; pp.height=128;
-      // 0: 玫瑰 Rose — 尖形, 深红
-      pp.seed=1;pp.shape=ptex::PETAL_POINTED;pp.hue1=350;pp.hue2=340;pp.saturation=0.92f;pp.lightness=0.45f;pp.curl=0.35f;textures[10]=ptex::generatePetal(pp);
-      // 1: 樱花 CherryBlossom — 圆形凹缺, 粉白
-      pp.seed=2;pp.shape=ptex::PETAL_NOTCHED;pp.hue1=340;pp.hue2=350;pp.saturation=0.35f;pp.lightness=0.85f;pp.curl=0.15f;textures[11]=ptex::generatePetal(pp);
-      // 2: 桃花 Peach — 尖形, 粉红
-      pp.seed=3;pp.shape=ptex::PETAL_POINTED;pp.hue1=345;pp.hue2=330;pp.saturation=0.65f;pp.lightness=0.70f;pp.curl=0.20f;textures[12]=ptex::generatePetal(pp);
-      // 3: 玉兰花 Magnolia — 匙形大瓣, 白色
-      pp.seed=4;pp.shape=ptex::PETAL_SPATULATE;pp.hue1=40;pp.hue2=30;pp.saturation=0.12f;pp.lightness=0.90f;pp.curl=0.25f;textures[13]=ptex::generatePetal(pp);
-      // 4: 茉莉花 Jasmine — 圆形小瓣, 纯白
-      pp.seed=5;pp.shape=ptex::PETAL_ROUND;pp.hue1=55;pp.hue2=50;pp.saturation=0.10f;pp.lightness=0.92f;pp.curl=0.10f;textures[14]=ptex::generatePetal(pp);
-      // 5: 彼岸花 SpiderLily — 披针细长卷曲, 鲜红
-      pp.seed=6;pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=0;pp.hue2=355;pp.saturation=0.95f;pp.lightness=0.50f;pp.curl=0.50f;textures[15]=ptex::generatePetal(pp);
-      // 6: 菊花 Chrysanthemum — 披针管状, 金黄
-      pp.seed=7;pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=45;pp.hue2=35;pp.saturation=0.90f;pp.lightness=0.60f;pp.curl=0.30f;textures[16]=ptex::generatePetal(pp);
-      // 7: 风信子 Hyacinth — 波浪卷曲, 紫蓝
-      pp.seed=8;pp.shape=ptex::PETAL_WAVY;pp.hue1=270;pp.hue2=260;pp.saturation=0.70f;pp.lightness=0.60f;pp.curl=0.35f;textures[17]=ptex::generatePetal(pp);
-      // 8: 月见草 EveningPrimrose — 倒卵, 浅黄
-      pp.seed=9;pp.shape=ptex::PETAL_OBOVATE;pp.hue1=50;pp.hue2=45;pp.saturation=0.80f;pp.lightness=0.75f;pp.curl=0.15f;textures[18]=ptex::generatePetal(pp);
-      // 9: 茶花 Camellia — 圆形大瓣, 深红
-      pp.seed=10;pp.shape=ptex::PETAL_ROUND;pp.hue1=0;pp.hue2=350;pp.saturation=0.85f;pp.lightness=0.50f;pp.curl=0.20f;textures[19]=ptex::generatePetal(pp);
-      // 10: 梅花 PlumBlossom — 圆形小瓣, 粉白
-      pp.seed=11;pp.shape=ptex::PETAL_ROUND;pp.hue1=345;pp.hue2=340;pp.saturation=0.40f;pp.lightness=0.80f;pp.curl=0.10f;textures[20]=ptex::generatePetal(pp);
-      // 11: 腊梅 Wintersweet — 蜡质半透, 蜜黄
-      pp.seed=12;pp.shape=ptex::PETAL_SPATULATE;pp.hue1=40;pp.hue2=25;pp.saturation=0.75f;pp.lightness=0.65f;pp.curl=0.25f;textures[21]=ptex::generatePetal(pp);
+    // === 12种花瓣 (TEX_PETAL_BASE=10..21) — 真实轮廓 + 经典色 ===
+    { ptex::PetalParams pp; pp.width=256; pp.height=256;
+      // 0: 玫瑰 — 水滴尖瓣, 深红
+      pp.seed=1;pp.shape=ptex::PETAL_POINTED;pp.hue1=355;pp.hue2=348;pp.saturation=0.92f;pp.lightness=0.42f;pp.curl=0.35f;textures[10]=ptex::generatePetal(pp);
+      // 1: 樱花 — 先端V缺宽圆瓣, 粉白
+      pp.seed=2;pp.shape=ptex::PETAL_NOTCHED;pp.hue1=350;pp.hue2=340;pp.saturation=0.28f;pp.lightness=0.88f;pp.curl=0.12f;textures[11]=ptex::generatePetal(pp);
+      // 2: 桃花 — 倒卵宽圆, 粉红
+      pp.seed=3;pp.shape=ptex::PETAL_OBOVATE;pp.hue1=345;pp.hue2=335;pp.saturation=0.55f;pp.lightness=0.72f;pp.curl=0.18f;textures[12]=ptex::generatePetal(pp);
+      // 3: 玉兰 — 匙形大瓣, 乳白
+      pp.seed=4;pp.shape=ptex::PETAL_SPATULATE;pp.hue1=42;pp.hue2=38;pp.saturation=0.08f;pp.lightness=0.92f;pp.curl=0.22f;textures[13]=ptex::generatePetal(pp);
+      // 4: 茉莉 — 圆形微尖, 纯白
+      pp.seed=5;pp.shape=ptex::PETAL_ROUND;pp.hue1=55;pp.hue2=50;pp.saturation=0.06f;pp.lightness=0.94f;pp.curl=0.08f;textures[14]=ptex::generatePetal(pp);
+      // 5: 彼岸花 — 披针细长卷曲, 鲜红
+      pp.seed=6;pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=355;pp.hue2=0;pp.saturation=0.95f;pp.lightness=0.48f;pp.curl=0.55f;textures[15]=ptex::generatePetal(pp);
+      // 6: 菊花 — 条状披针, 金黄
+      pp.seed=7;pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=48;pp.hue2=40;pp.saturation=0.90f;pp.lightness=0.58f;pp.curl=0.25f;textures[16]=ptex::generatePetal(pp);
+      // 7: 风信子 — 波浪缘, 紫蓝
+      pp.seed=8;pp.shape=ptex::PETAL_WAVY;pp.hue1=270;pp.hue2=255;pp.saturation=0.75f;pp.lightness=0.55f;pp.curl=0.40f;textures[17]=ptex::generatePetal(pp);
+      // 8: 月见草 — 倒卵, 浅黄
+      pp.seed=9;pp.shape=ptex::PETAL_OBOVATE;pp.hue1=52;pp.hue2=46;pp.saturation=0.85f;pp.lightness=0.72f;pp.curl=0.12f;textures[18]=ptex::generatePetal(pp);
+      // 9: 茶花 — 倒卵宽圆, 深红
+      pp.seed=10;pp.shape=ptex::PETAL_OBOVATE;pp.hue1=355;pp.hue2=0;pp.saturation=0.88f;pp.lightness=0.45f;pp.curl=0.20f;textures[19]=ptex::generatePetal(pp);
+      // 10: 梅花 — 先端凹缺, 梅粉
+      pp.seed=11;pp.shape=ptex::PETAL_NOTCHED;pp.hue1=340;pp.hue2=348;pp.saturation=0.48f;pp.lightness=0.76f;pp.curl=0.10f;textures[20]=ptex::generatePetal(pp);
+      // 11: 腊梅 — 匙形蜡质, 蜜黄
+      pp.seed=12;pp.shape=ptex::PETAL_SPATULATE;pp.hue1=42;pp.hue2=32;pp.saturation=0.82f;pp.lightness=0.62f;pp.curl=0.20f;textures[21]=ptex::generatePetal(pp);
     }
     dbgPrint("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);
     dbgPrint("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);

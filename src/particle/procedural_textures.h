@@ -88,18 +88,18 @@ struct LeafParams {
     float serration = 0.3f;   // 锯齿程度
 };
 
-// 花瓣形状枚举 — 每种对应真实植物
+// 花瓣形状枚举 — 每种对应真实植物花瓣轮廓
 enum PetalShape {
-    PETAL_ROUND,      // 1. 圆形 — 樱花 Cherry Blossom
-    PETAL_POINTED,    // 2. 尖形 — 玫瑰 Rose
-    PETAL_WAVY,       // 3. 波浪边缘 — 茉莉 Jasmine
-    PETAL_SPATULATE,  // 4. 匙形 — 向日葵 Sunflower
-    PETAL_BUTTERFLY,  // 5. 蝶形 — 蝴蝶兰 Phalaenopsis
-    PETAL_NOTCHED,    // 6. 心形凹缺 — 勿忘我 Forget-me-not
-    PETAL_FRILLED,    // 7. 皱边 — 康乃馨 Carnation
-    PETAL_LANCEOLATE, // 8. 披针形 — 剑兰 Gladiolus
-    PETAL_OBOVATE,    // 9. 倒卵形 — 茶花 Camellia
-    PETAL_TUBULAR     // 10. 管状喇叭 — 牵牛花 Morning Glory
+    PETAL_ROUND,      // 圆形微尖 — 茉莉 Jasmine
+    PETAL_POINTED,    // 水滴尖瓣 — 玫瑰 Rose
+    PETAL_WAVY,       // 波浪缘匙形 — 风信子 Hyacinth
+    PETAL_SPATULATE,  // 匙形 — 玉兰 Magnolia / 腊梅 Wintersweet
+    PETAL_BUTTERFLY,  // 蝶形侧瓣 — 蝴蝶兰 Phalaenopsis
+    PETAL_NOTCHED,    // 先端V缺 — 樱花 Cherry / 梅花 Plum
+    PETAL_FRILLED,    // 皱边 — 康乃馨 Carnation
+    PETAL_LANCEOLATE, // 披针细长 — 彼岸花 SpiderLily / 菊花 Chrysanthemum
+    PETAL_OBOVATE,    // 倒卵宽圆 — 茶花 Camellia / 桃花 Peach
+    PETAL_TUBULAR     // 管状喇叭 — 牵牛 Morning Glory
 };
 
 struct PetalParams {

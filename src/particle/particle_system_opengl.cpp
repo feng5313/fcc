@@ -991,7 +991,7 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
             break;
         }
         case 1: { // Petal
-            float pa[12]={0.45f,0.7f,0.6f,0.9f,0.5f,0.55f,0.35f,0.8f,0.5f,0.7f,0.65f,0.5f};
+            float pa[12]={0.65f,0.95f,0.85f,0.55f,0.75f,0.25f,0.22f,0.55f,0.80f,0.90f,0.88f,0.50f};
             int vi = texIdx - 10;
             shapeParam = (vi >= 0 && vi < 12) ? pa[vi] : 0.6f;
             break;

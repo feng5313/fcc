@@ -503,7 +503,6 @@ void ParticleUI::updateAndRender(float dt) {
     }
 
     // === 视图增量: ImageArea模式下粒子跟随图片拖动/缩放 ===
-    static float s_lastImgCx = 0, s_lastImgCy = 0;
     if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
         // 全屏坐标→粒子世界坐标缩放(与applyPreset中一致)
         float sx = (float)screenW_ / (float)g_viewer.screenW;
@@ -513,47 +512,53 @@ void ParticleUI::updateAndRender(float dt) {
         float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
         float curWorldX = imgCx - wcx;
         float curWorldY = wcy - imgCy;
-        // 增量 = 当前位置 - 上一帧位置 (世界坐标)
-        env.viewDeltaX = curWorldX - s_lastImgCx;
-        env.viewDeltaY = curWorldY - s_lastImgCy;
-        s_lastImgCx = curWorldX;
-        s_lastImgCy = curWorldY;
+        if (!haveLastImgWorld_) {
+            // 首帧/切图后: 只对齐基准, 不产生巨大平移
+            env.viewDeltaX = 0.0f;
+            env.viewDeltaY = 0.0f;
+            haveLastImgWorld_ = true;
+        } else {
+            env.viewDeltaX = curWorldX - lastImgWorldX_;
+            env.viewDeltaY = curWorldY - lastImgWorldY_;
+            // 异常跳变(切图残留/窗口突变): 丢弃增量, 发射器由下方绝对同步对齐
+            if (fabsf(env.viewDeltaX) > 500.0f || fabsf(env.viewDeltaY) > 500.0f) {
+                env.viewDeltaX = 0.0f;
+                env.viewDeltaY = 0.0f;
+            }
+        }
+        lastImgWorldX_ = curWorldX;
+        lastImgWorldY_ = curWorldY;
     } else {
         env.viewDeltaX = 0.0f;
         env.viewDeltaY = 0.0f;
-        s_lastImgCx = 0;
-        s_lastImgCy = 0;
+        haveLastImgWorld_ = false;
     }
 
     // === scope变化检测: scope切换时重新应用 ===
-    // 必须对所有粒子类型(含preset=-1自定义)重建, 否则emitter位置停留在旧scope坐标系
     static Scope s_lastScope = Scope::FullScreen;
     if (s_lastScope != scope_) {
         s_lastScope = scope_;
+        haveLastImgWorld_ = false;
         rebuildAllEmitters();
     }
 
-    // === ImageArea模式: 图片缩放/尺寸变化时重新应用 ===
-    // 发射器位置/大小基于图片区域, 缩放变化时需重新设置emitter的绝对坐标
-    // 关键: 自定义粒子(preset=-1)也必须重建, 否则emitter位置永远停留在旧坐标!
-    // 注意: 图片拖动(offsetX/Y变化)不触发重建 — 由viewDeltaX/Y增量平移粒子处理
-    static float s_lastImgScale = -1.0f;
+    // === ImageArea: 图片文件尺寸变化才全量重建; 拖动/缩放只同步发射器位姿 ===
+    // 旧逻辑缩放>5%就 rebuildAll(+killAll) — 不必要且会闪断
+    // 拖动若不更新发射器世界坐标, 新粒子在图外生成 → 第2+配置先表现为停发
     static float s_lastImgW = 0, s_lastImgH = 0;
     if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
-        float curScale = g_viewer.scale;
         float curW = g_viewer.baseW, curH = g_viewer.baseH;
-        if (s_lastImgScale < 0) {
-            s_lastImgScale = curScale; s_lastImgW = curW; s_lastImgH = curH;
-        }
-        // 缩放变化>5%或图片尺寸变化时重建
-        bool scaleChanged = fabsf(curScale - s_lastImgScale) / std::max(s_lastImgScale, 0.001f) > 0.05f;
-        bool sizeChanged = (curW != s_lastImgW || curH != s_lastImgH);
-        if (scaleChanged || sizeChanged) {
-            s_lastImgScale = curScale;
+        if (s_lastImgW <= 0) {
             s_lastImgW = curW; s_lastImgH = curH;
+        } else if (curW != s_lastImgW || curH != s_lastImgH) {
+            s_lastImgW = curW; s_lastImgH = curH;
+            haveLastImgWorld_ = false;
             rebuildAllEmitters();
         }
     }
+
+    // 每帧按当前图片范围重算全部slot发射器位置/区域 (拖动/缩放后仍能继续发射)
+    syncAllEmitterTransforms();
 
     // 显示范围：ImageArea模式下限制发射器位置和边界到图片区域
     float scopeL, scopeT, scopeR, scopeB;
@@ -1455,6 +1460,88 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     emitPosY_ = s.emitPosY;
 }
 
+void ParticleUI::applyEmitterPose(const ParticleSettings& s, EmitterConfig& e) const {
+    // 发射器位置基于 emitPositionMode + 当前 scope (图片世界坐标)
+    // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
+    float sw = scopeW_, sh = scopeH_;
+    float ox = scopeOffX_, oy = scopeOffY_;
+    switch (s.emitPositionMode) {
+        case 0: // 全图
+            e.posX = ox; e.posY = oy; e.posZ = 0;
+            e.sizeX = sw * 0.8f; e.sizeY = sh * 0.8f; e.sizeZ = 200;
+            break;
+        case 1: // 顶部
+            e.posX = ox; e.posY = oy + sh * 0.5f + sh * 0.15f; e.posZ = 0;
+            e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
+            break;
+        case 2: // 底部
+            e.posX = ox; e.posY = oy - sh * 0.5f - sh * 0.15f; e.posZ = 0;
+            e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
+            break;
+        case 3: { // 逆风侧
+            float windDir = s.windDirection;
+            float windAngleDeg = (windDir < 0.5f) ? 0.0f : (3.0f - windDir) * 30.0f;
+            float windRad = windAngleDeg * 3.14159265f / 180.0f;
+            float wdx = cosf(windRad), wdy = sinf(windRad);
+            e.posX = ox - wdx * (sw * 0.5f + sw * 0.15f);
+            e.posY = oy - wdy * (sh * 0.5f + sh * 0.15f);
+            e.posZ = 0;
+            e.sizeX = sw * 0.2f; e.sizeY = sh * 0.8f; e.sizeZ = 200;
+            break;
+        }
+        case 4: // 固定位置
+            e.posX = ox + (s.emitPosX - 0.5f) * sw;
+            e.posY = oy + (0.5f - s.emitPosY) * sh;
+            e.posZ = 0;
+            e.sizeX = sw * 0.1f; e.sizeY = sh * 0.1f; e.sizeZ = 100;
+            break;
+        default:
+            e.posX = ox; e.posY = oy; e.posZ = 0;
+            e.sizeX = sw * 0.8f; e.sizeY = sh * 0.2f; e.sizeZ = 200;
+            break;
+    }
+}
+
+void ParticleUI::syncAllEmitterTransforms() {
+    // 图片拖动/缩放后: 粒子靠 viewDelta 跟随, 但发射器若停在旧世界坐标,
+    // 新粒子会在图外生成并被边界立刻回收 → 短寿命的第2+配置表现为"停发"
+    if (!g_particleSystem) return;
+    setupEnvironment();
+
+    extern OverlayState g_overlay;
+    auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
+    const std::vector<ParticleSettings>* list = nullptr;
+    if (it != g_overlay.imageParticles.end() && !it->second.empty())
+        list = &it->second;
+    else if (!lastAppliedSettings_.empty())
+        list = &lastAppliedSettings_;
+
+    if (list) {
+        for (int si = 0; si < (int)list->size(); si++) {
+            if (!(*list)[si].active) continue;
+            if (si >= (int)slotEmitterGroups_.size()) continue;
+            ParticleSettings s = (*list)[si];
+            // 当前编辑slot用面板实时值 (可能尚未写回 imageParticles)
+            if (si == currentSlot_)
+                s = getSettings();
+            for (int id : slotEmitterGroups_[si]) {
+                if (id < 0 || id >= g_particleSystem->getEmitterCount()) continue;
+                EmitterConfig& em = g_particleSystem->getEmitter(id);
+                if (em.type >= ParticleType::Count) continue;
+                applyEmitterPose(s, em);
+            }
+        }
+    } else if (!emitterIds_.empty()) {
+        ParticleSettings s = getSettings();
+        for (int id : emitterIds_) {
+            if (id < 0 || id >= g_particleSystem->getEmitterCount()) continue;
+            EmitterConfig& em = g_particleSystem->getEmitter(id);
+            if (em.type >= ParticleType::Count) continue;
+            applyEmitterPose(s, em);
+        }
+    }
+}
+
 void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>& outIds) {
     if (!g_particleSystem) return;
     // 按需生成贴图
@@ -1480,51 +1567,11 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
     EmitterConfig e;
     e.type = (ParticleType)s.selectedType;
     e.shape = EmitterShape::Box;
-    // F3: 发射器位置基于 emitPositionMode 设置
-    // 0=全图(中心+大区域), 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
-    float sw = scopeW_, sh = scopeH_;
-    float ox = scopeOffX_, oy = scopeOffY_;
-    switch (s.emitPositionMode) {
-        case 0: // 全图
-            e.posX = ox; e.posY = oy; e.posZ = 0;
-            e.sizeX = sw * 0.8f; e.sizeY = sh * 0.8f; e.sizeZ = 200;
-            break;
-        case 1: // 顶部: 从图片区域上方发射, 自然下落进入
-            e.posX = ox; e.posY = oy + sh * 0.5f + sh * 0.15f; e.posZ = 0;
-            e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
-            break;
-        case 2: // 底部: 从图片区域下方发射, 自然上升进入
-            e.posX = ox; e.posY = oy - sh * 0.5f - sh * 0.15f; e.posZ = 0;
-            e.sizeX = sw; e.sizeY = sh * 0.15f; e.sizeZ = 200;
-            break;
-        case 3: { // 逆风侧: 从图片区域外、风来源方向发射, 自然飘入
-            float windAngleDeg = (windDirection_ < 0.5f) ? 0.0f : (3.0f - windDirection_) * 30.0f;
-            float windRad = windAngleDeg * 3.14159265f / 180.0f;
-            float wdx = cosf(windRad), wdy = sinf(windRad);
-            // 偏移到图片区域外 (0.5 = 半边界 + 0.15 = margin)
-            e.posX = ox - wdx * (sw * 0.5f + sw * 0.15f);
-            e.posY = oy - wdy * (sh * 0.5f + sh * 0.15f);
-            e.posZ = 0;
-            e.sizeX = sw * 0.2f; e.sizeY = sh * 0.8f; e.sizeZ = 200;
-            break;
-        }
-        case 4: { // 固定位置: emitPosX/Y 是 0.0~1.0 归一化坐标
-            e.posX = ox + (s.emitPosX - 0.5f) * sw;
-            e.posY = oy + (0.5f - s.emitPosY) * sh; // Y翻转: UI Y向下, 世界Y向上
-            e.posZ = 0;
-            e.sizeX = sw * 0.1f; e.sizeY = sh * 0.1f; e.sizeZ = 100;
-            break;
-        }
-        default:
-            e.posX = ox; e.posY = oy; e.posZ = 0;
-            e.sizeX = sw * 0.8f; e.sizeY = sh * 0.2f; e.sizeZ = 200;
-            break;
-    }
+    applyEmitterPose(s, e);
     e.emitRate = std::max(s.paramEmitRate, 1.0f);
     e.maxParticles = std::max(s.particleCount, 1);
     // 方向: Fire(10)/Steam(11)/Smoke(12)向上, Firework(13)球形扩散, 其余向下
     if (s.selectedType == 13) {
-        // 烟花: 向上发射 + 180度全方向扩散 = 球形爆炸效果
         e.dirX = 0; e.dirY = 1; e.dirZ = 0;
         e.coneAngle = 180.0f;
     } else {
@@ -1535,8 +1582,6 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
     e.colorSaturation = s.paramSaturation;
     e.colorAlpha = s.paramAlpha;
     e.textureIndex = (s.paramTexIdx == 0) ? -1 : s.paramTexIdx - 1;
-    // 自定义参数永远应用 (不再有useCustomParams开关)
-    // gravityOverride不再设置 — gravity统一9.8常量
     e.windFactorOverride = s.paramWindFactor;
     e.sizeOverride = s.paramSize;
     e.lifeOverride = s.paramLife;
@@ -1579,12 +1624,14 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings>& list) {
     if (list.empty()) {
         clearAllSlotEmitters();
         lastAppliedSettings_.clear();
+        haveLastImgWorld_ = false;
         setActive(false);
         return;
     }
 
     // 保存设置列表, 用于screenSize变化时重新应用
     lastAppliedSettings_ = list;
+    haveLastImgWorld_ = false; // 切图/重载后重新对齐 viewDelta 基准
 
     // 清除所有旧slot的emitter
     clearAllSlotEmitters();

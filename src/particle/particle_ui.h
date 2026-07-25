@@ -303,9 +303,16 @@ private:
     void rebuildAllEmitters();             // 重建所有slot的emitter(图片变化时调用)
     void applyPreset();
     void setupEnvironment();               // 设置环境(风/边界等), 从applyPreset提取
+    // 按当前 scope 写回发射器世界坐标/区域 (不重建、不杀粒子)
+    void applyEmitterPose(const ParticleSettings& s, EmitterConfig& e) const;
+    void syncAllEmitterTransforms();       // 每帧: 图片拖动/缩放后所有slot发射器对齐图片
     void createCustomEmitter(const ParticleSettings& s, std::vector<int>& outIds); // 自定义单粒子emitter
     void setMembersFromSettings(const ParticleSettings& s); // 仅设置成员变量(不创建emitter)
     void applyCustomParamsToEmitters(const std::vector<int>& ids); // 将自定义参数应用到指定emitter列表
+
+    // ImageArea 视图跟踪 (避免首帧/切图产生巨大 viewDelta)
+    float lastImgWorldX_ = 0.0f, lastImgWorldY_ = 0.0f;
+    bool haveLastImgWorld_ = false;
 };
 
 // 全局演示实例

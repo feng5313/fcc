@@ -527,7 +527,7 @@ void main(){
             break;
         }
         case 1: { // Petal — 花瓣aspect ratio
-            float pa[12]=float[12](0.45,0.7,0.6,0.9,0.5,0.55,0.35,0.8,0.5,0.7,0.65,0.5);
+            float pa[12]=float[12](0.65,0.95,0.85,0.55,0.75,0.25,0.22,0.55,0.80,0.90,0.88,0.50);
             shapeParam = pa[min(variant,11u)];
             initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角
             irv=(rnd()-0.5)*3.0; ipv=(rnd()-0.5)*2.0; iyv=(rnd()-0.5)*3.0;
