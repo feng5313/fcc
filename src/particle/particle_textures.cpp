@@ -57,6 +57,101 @@ const VariantName g_petalNames[12] = {
     {u8"茶花","Camellia"}, {u8"梅花","PlumBlossom"}, {u8"腊梅","Wintersweet"}
 };
 
+// 宽/长 — 对照真实花瓣: 玉兰窄卵≈0.42, 腊梅圆卵≈0.82, 彼岸花极窄等
+static const float kPetalAspect[12] = {
+    1.05f, // 0 玫瑰 — 宽扇近方
+    0.78f, // 1 樱花 — 与桃花同形(倒卵)
+    0.78f, // 2 桃花 — 倒卵
+    0.42f, // 3 玉兰 — 窄卵形 (大瓣)
+    0.88f, // 4 茉莉 — 近圆小瓣
+    0.18f, // 5 彼岸花 — 细长
+    0.22f, // 6 菊花 — 条瓣
+    0.48f, // 7 风信子 — 略长卵
+    0.68f, // 8 月见草 — 倒卵
+    1.05f, // 9 茶花 — 与玫瑰同比例
+    0.95f, // 10 梅花 — 略瘦心形
+    0.82f  // 11 腊梅 — 圆卵形 (小瓣)
+};
+// 相对真实大小 (长度/展幅量级): 玉兰大、腊梅/茉莉小
+static const float kPetalSizeScale[12] = {
+    0.736f, // 玫瑰
+    0.65f, // 樱花
+    0.78f, // 桃花
+    1.344f, // 玉兰 — 原2.10再缩小36%
+    0.42f, // 茉莉 — 小
+    1.55f, // 彼岸花
+    0.95f, // 菊花
+    0.52f, // 风信子
+    0.85f, // 月见草
+    0.736f, // 茶花 — 与玫瑰同大
+    0.55f, // 梅花
+    0.40f  // 腊梅 — 小
+};
+
+float getPetalAspect(int variantIndex) {
+    if (variantIndex < 0 || variantIndex >= 12) return 0.75f;
+    return kPetalAspect[variantIndex];
+}
+float getPetalSizeScale(int variantIndex) {
+    if (variantIndex < 0 || variantIndex >= 12) return 1.0f;
+    return kPetalSizeScale[variantIndex];
+}
+
+static void fillPetalParams(int i, ptex::PetalParams& pp) {
+    pp.width = 512; pp.height = 512;
+    pp.seed = i + 1;
+    pp.aspectRatio = getPetalAspect(i);
+    // 经典默认色: 玫瑰红 / 樱花白粉 / 玉兰白 / 腊梅黄 …
+    switch (i) {
+    case 0: // 玫瑰 — 深红柔过渡 (整体加深30%, 无红边框)
+        pp.shape=ptex::PETAL_POINTED; pp.hue1=355; pp.hue2=350; pp.saturation=0.78f; pp.lightness=0.36f; pp.curl=0.35f; break;
+    case 1: // 樱花 — 中心=白与桃粉中间色, 边缘=桃花粉
+        pp.shape=ptex::PETAL_OBOVATE; pp.hue1=348; pp.hue2=345; pp.saturation=0.45f; pp.lightness=0.84f; pp.curl=0.18f; break;
+    case 2: // 桃花 — 桃红
+        pp.shape=ptex::PETAL_OBOVATE; pp.hue1=348; pp.hue2=340; pp.saturation=0.58f; pp.lightness=0.74f; pp.curl=0.18f; break;
+    case 3: // 玉兰 — 乳白/纯白
+        pp.shape=ptex::PETAL_SPATULATE; pp.hue1=50; pp.hue2=45; pp.saturation=0.04f; pp.lightness=0.95f; pp.curl=0.18f; break;
+    case 4: // 茉莉 — 纯白
+        pp.shape=ptex::PETAL_ROUND; pp.hue1=55; pp.hue2=50; pp.saturation=0.03f; pp.lightness=0.96f; pp.curl=0.08f; break;
+    case 5: // 彼岸花 — 鲜红
+        pp.shape=ptex::PETAL_LANCEOLATE; pp.hue1=358; pp.hue2=2; pp.saturation=0.95f; pp.lightness=0.46f; pp.curl=0.55f; break;
+    case 6: // 菊花 — 金黄
+        pp.shape=ptex::PETAL_LANCEOLATE; pp.hue1=48; pp.hue2=42; pp.saturation=0.92f; pp.lightness=0.56f; pp.curl=0.25f; break;
+    case 7: // 风信子 — 紫蓝
+        pp.shape=ptex::PETAL_WAVY; pp.hue1=268; pp.hue2=255; pp.saturation=0.72f; pp.lightness=0.52f; pp.curl=0.40f; break;
+    case 8: // 月见草 — 浅黄
+        pp.shape=ptex::PETAL_OBOVATE; pp.hue1=52; pp.hue2=48; pp.saturation=0.78f; pp.lightness=0.74f; pp.curl=0.12f; break;
+    case 9: // 茶花 — 中心粉、边缘白 (贴图内渐变; sat/lit作粒子色调基准)
+        pp.shape=ptex::PETAL_OBOVATE; pp.hue1=345; pp.hue2=350; pp.saturation=0.62f; pp.lightness=0.72f; pp.curl=0.18f; break;
+    case 10: // 梅花 — 梅粉 (独立瘦心形+浅V, 非樱花)
+        pp.shape=ptex::PETAL_FRILLED; pp.hue1=342; pp.hue2=348; pp.saturation=0.42f; pp.lightness=0.78f; pp.curl=0.10f; break;
+    case 11: // 腊梅 — 腊梅黄/蜜黄
+        pp.shape=ptex::PETAL_OBOVATE; pp.hue1=46; pp.hue2=40; pp.saturation=0.88f; pp.lightness=0.58f; pp.curl=0.12f; break;
+    default: break;
+    }
+}
+
+// UI调色板: 切换花瓣变体时用的经典色 (hue, sat, lit)
+void getPetalClassicColor(int variantIndex, float& hue, float& sat, float& lit) {
+    // 与贴图经典色同系
+    static const float cols[12][3] = {
+        {355.f, 0.78f, 0.36f}, // 玫瑰红 (加深+柔边)
+        {348.f, 0.45f, 0.84f}, // 樱花 中间粉
+        {345.f, 0.58f, 0.74f}, // 桃红
+        { 50.f, 0.04f, 0.95f}, // 玉兰白
+        { 55.f, 0.03f, 0.96f}, // 茉莉白
+        {358.f, 0.95f, 0.46f}, // 彼岸鲜红
+        { 46.f, 0.92f, 0.56f}, // 菊金黄
+        {265.f, 0.72f, 0.52f}, // 风信子紫
+        { 50.f, 0.78f, 0.74f}, // 月见草浅黄
+        {345.f, 0.62f, 0.72f}, // 茶花 中粉边白 (UI勿用过白, 否则乘色冲掉粉核)
+        {345.f, 0.42f, 0.78f}, // 梅粉
+        { 44.f, 0.88f, 0.58f}, // 腊梅黄
+    };
+    int i = (variantIndex < 0 || variantIndex >= 12) ? 0 : variantIndex;
+    hue = cols[i][0]; sat = cols[i][1]; lit = cols[i][2];
+}
+
 bool ParticleTextureManager::init() {
     if (initialized_) return true;
     // 只计算atlas布局 + 预分配GPU纹理, 不生成像素
@@ -75,7 +170,7 @@ static struct { int w, h; } s_slotDims[TEX_COUNT];
 static void initSlotDims() {
     // 从generateAll()的参数提取尺寸
     for (int i = 0; i < TEX_LEAF_COUNT; i++) s_slotDims[TEX_LEAF_BASE + i] = {512, 512};
-    for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {256, 256};
+    for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {512, 512};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_DAND_BASE + i] = {128, 128};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {128, 128};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {64, 64};
@@ -168,24 +263,8 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     }
     // === 12种花瓣 (10-21) ===
     if (slot >= TEX_PETAL_BASE && slot < TEX_PETAL_BASE + TEX_PETAL_COUNT) {
-        ptex::PetalParams pp; pp.width=256; pp.height=256;
-        int i = slot - TEX_PETAL_BASE;
-        pp.seed=i+1;
-        switch(i) {
-        // 经典默认色 + 真实花瓣形
-        case 0: pp.shape=ptex::PETAL_POINTED;pp.hue1=355;pp.hue2=348;pp.saturation=0.92f;pp.lightness=0.42f;pp.curl=0.35f; break;  // 玫瑰 — 深红
-        case 1: pp.shape=ptex::PETAL_NOTCHED;pp.hue1=350;pp.hue2=340;pp.saturation=0.28f;pp.lightness=0.88f;pp.curl=0.12f; break;   // 樱花 — 粉白+先端V缺
-        case 2: pp.shape=ptex::PETAL_OBOVATE;pp.hue1=345;pp.hue2=335;pp.saturation=0.55f;pp.lightness=0.72f;pp.curl=0.18f; break;    // 桃花 — 粉红宽圆
-        case 3: pp.shape=ptex::PETAL_SPATULATE;pp.hue1=42;pp.hue2=38;pp.saturation=0.08f;pp.lightness=0.92f;pp.curl=0.22f; break;   // 玉兰 — 乳白匙形
-        case 4: pp.shape=ptex::PETAL_ROUND;pp.hue1=55;pp.hue2=50;pp.saturation=0.06f;pp.lightness=0.94f;pp.curl=0.08f; break;       // 茉莉 — 纯白圆瓣
-        case 5: pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=355;pp.hue2=0;pp.saturation=0.95f;pp.lightness=0.48f;pp.curl=0.55f; break;  // 彼岸花 — 鲜红细长
-        case 6: pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=48;pp.hue2=40;pp.saturation=0.90f;pp.lightness=0.58f;pp.curl=0.25f; break;  // 菊花 — 金黄条瓣
-        case 7: pp.shape=ptex::PETAL_WAVY;pp.hue1=270;pp.hue2=255;pp.saturation=0.75f;pp.lightness=0.55f;pp.curl=0.40f; break;      // 风信子 — 紫蓝波浪
-        case 8: pp.shape=ptex::PETAL_OBOVATE;pp.hue1=52;pp.hue2=46;pp.saturation=0.85f;pp.lightness=0.72f;pp.curl=0.12f; break;    // 月见草 — 浅黄
-        case 9: pp.shape=ptex::PETAL_OBOVATE;pp.hue1=355;pp.hue2=0;pp.saturation=0.88f;pp.lightness=0.45f;pp.curl=0.20f; break;     // 茶花 — 深红宽圆
-        case 10: pp.shape=ptex::PETAL_NOTCHED;pp.hue1=340;pp.hue2=348;pp.saturation=0.48f;pp.lightness=0.76f;pp.curl=0.10f; break;  // 梅花 — 梅粉+凹缺
-        case 11: pp.shape=ptex::PETAL_SPATULATE;pp.hue1=42;pp.hue2=32;pp.saturation=0.82f;pp.lightness=0.62f;pp.curl=0.20f; break;  // 腊梅 — 蜜黄蜡质
-        }
+        ptex::PetalParams pp;
+        fillPetalParams(slot - TEX_PETAL_BASE, pp);
         out = ptex::generatePetal(pp); return;
     }
     // === 10种蒲公英 (23-32) ===
@@ -443,32 +522,11 @@ void ParticleTextureManager::generateAll() {
       // 9: 桦树叶 — 黄绿
       lp.seed=10;lp.hue=68;lp.saturation=0.52f;lp.lightness=0.46f;lp.shape=ptex::LEAF_ELLIPTIC;lp.aspectRatio=0.65f;lp.serration=0.2f;lp.veins=6;textures[9]=ptex::generateLeaf(lp);
     }
-    // === 12种花瓣 (TEX_PETAL_BASE=10..21) — 真实轮廓 + 经典色 ===
-    { ptex::PetalParams pp; pp.width=256; pp.height=256;
-      // 0: 玫瑰 — 水滴尖瓣, 深红
-      pp.seed=1;pp.shape=ptex::PETAL_POINTED;pp.hue1=355;pp.hue2=348;pp.saturation=0.92f;pp.lightness=0.42f;pp.curl=0.35f;textures[10]=ptex::generatePetal(pp);
-      // 1: 樱花 — 先端V缺宽圆瓣, 粉白
-      pp.seed=2;pp.shape=ptex::PETAL_NOTCHED;pp.hue1=350;pp.hue2=340;pp.saturation=0.28f;pp.lightness=0.88f;pp.curl=0.12f;textures[11]=ptex::generatePetal(pp);
-      // 2: 桃花 — 倒卵宽圆, 粉红
-      pp.seed=3;pp.shape=ptex::PETAL_OBOVATE;pp.hue1=345;pp.hue2=335;pp.saturation=0.55f;pp.lightness=0.72f;pp.curl=0.18f;textures[12]=ptex::generatePetal(pp);
-      // 3: 玉兰 — 匙形大瓣, 乳白
-      pp.seed=4;pp.shape=ptex::PETAL_SPATULATE;pp.hue1=42;pp.hue2=38;pp.saturation=0.08f;pp.lightness=0.92f;pp.curl=0.22f;textures[13]=ptex::generatePetal(pp);
-      // 4: 茉莉 — 圆形微尖, 纯白
-      pp.seed=5;pp.shape=ptex::PETAL_ROUND;pp.hue1=55;pp.hue2=50;pp.saturation=0.06f;pp.lightness=0.94f;pp.curl=0.08f;textures[14]=ptex::generatePetal(pp);
-      // 5: 彼岸花 — 披针细长卷曲, 鲜红
-      pp.seed=6;pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=355;pp.hue2=0;pp.saturation=0.95f;pp.lightness=0.48f;pp.curl=0.55f;textures[15]=ptex::generatePetal(pp);
-      // 6: 菊花 — 条状披针, 金黄
-      pp.seed=7;pp.shape=ptex::PETAL_LANCEOLATE;pp.hue1=48;pp.hue2=40;pp.saturation=0.90f;pp.lightness=0.58f;pp.curl=0.25f;textures[16]=ptex::generatePetal(pp);
-      // 7: 风信子 — 波浪缘, 紫蓝
-      pp.seed=8;pp.shape=ptex::PETAL_WAVY;pp.hue1=270;pp.hue2=255;pp.saturation=0.75f;pp.lightness=0.55f;pp.curl=0.40f;textures[17]=ptex::generatePetal(pp);
-      // 8: 月见草 — 倒卵, 浅黄
-      pp.seed=9;pp.shape=ptex::PETAL_OBOVATE;pp.hue1=52;pp.hue2=46;pp.saturation=0.85f;pp.lightness=0.72f;pp.curl=0.12f;textures[18]=ptex::generatePetal(pp);
-      // 9: 茶花 — 倒卵宽圆, 深红
-      pp.seed=10;pp.shape=ptex::PETAL_OBOVATE;pp.hue1=355;pp.hue2=0;pp.saturation=0.88f;pp.lightness=0.45f;pp.curl=0.20f;textures[19]=ptex::generatePetal(pp);
-      // 10: 梅花 — 先端凹缺, 梅粉
-      pp.seed=11;pp.shape=ptex::PETAL_NOTCHED;pp.hue1=340;pp.hue2=348;pp.saturation=0.48f;pp.lightness=0.76f;pp.curl=0.10f;textures[20]=ptex::generatePetal(pp);
-      // 11: 腊梅 — 匙形蜡质, 蜜黄
-      pp.seed=12;pp.shape=ptex::PETAL_SPATULATE;pp.hue1=42;pp.hue2=32;pp.saturation=0.82f;pp.lightness=0.62f;pp.curl=0.20f;textures[21]=ptex::generatePetal(pp);
+    // === 12种花瓣 (TEX_PETAL_BASE=10..21) — 真实轮廓/比例 + 经典色 ===
+    for (int i = 0; i < TEX_PETAL_COUNT; i++) {
+        ptex::PetalParams pp;
+        fillPetalParams(i, pp);
+        textures[TEX_PETAL_BASE + i] = ptex::generatePetal(pp);
     }
     dbgPrint("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);
     dbgPrint("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);

@@ -526,10 +526,13 @@ void main(){
             }
             break;
         }
-        case 1: { // Petal — 花瓣aspect ratio
-            float pa[12]=float[12](0.65,0.95,0.85,0.55,0.75,0.25,0.22,0.55,0.80,0.90,0.88,0.50);
-            shapeParam = pa[min(variant,11u)];
-            initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角
+        case 1: { // Petal — aspect + 真实相对大小
+            float pa[12]=float[12](1.05,0.78,0.78,0.42,0.88,0.18,0.22,0.48,0.68,1.05,0.95,0.82);
+            float psz[12]=float[12](0.736,0.65,0.78,1.344,0.42,1.55,0.95,0.52,0.85,0.736,0.55,0.40);
+            uint vi=min(variant,11u);
+            shapeParam = pa[vi];
+            psize *= psz[vi];
+            initPitch=rnd()*3.14159;
             irv=(rnd()-0.5)*3.0; ipv=(rnd()-0.5)*2.0; iyv=(rnd()-0.5)*3.0;
             break;
         }
@@ -718,6 +721,10 @@ void main(){
         // hue<0哨兵(vColor.r<0): 随机模型 → 直接使用贴图经典色
         if(vColor.r < 0.0){
             col = tc.rgb;
+        } else if(vType==1u){
+            // 花瓣: 贴图经典色/渐变为主 (茶花粉心白边等)
+            col = tc.rgb;
+            col = mix(col, col * vColor.rgb * 1.5, 0.25);
         } else {
         float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
         // 纹理的局部对比度: 提取高频细节
@@ -1005,10 +1012,10 @@ vec4 tc=texture(uTextureAtlas,uv);
    col=tc.rgb*(vLight+vRim)*1.15;
   }else{
   float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
-  // Paper(type=3): 纹理自身已有丰富颜色, 以纹理颜色为主
-  if(vType==3u){
+  // Paper(3)/Petal(1): 贴图自带经典色与渐变(如茶花粉心白边), 以纹理色为主
+  if(vType==3u || vType==1u){
    col=tc.rgb*(vLight+vRim)*1.2;
-   col=mix(col,col*vColor.rgb*1.5,0.3);
+   col=mix(col,col*vColor.rgb*1.5,0.25);
   }else{
    col=vColor.rgb*(0.25+texLum*0.75)*(vLight+vRim);
    col=mix(col,tc.rgb*vColor.rgb*2.0,0.3);

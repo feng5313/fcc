@@ -69,6 +69,11 @@ struct VariantName { const char* cn; const char* en; };
 extern const VariantName g_leafNames[10];
 extern const VariantName g_petalNames[12];
 
+// 花瓣变体: 宽/长比 + 相对真实大小倍率 (基准≈茉莉)
+float getPetalAspect(int variantIndex);   // 0..11
+float getPetalSizeScale(int variantIndex); // 0..11, 乘以 TypeParams.sizeBase
+void getPetalClassicColor(int variantIndex, float& hue, float& sat, float& lit);
+
 class ParticleTextureManager {
 public:
     bool init();

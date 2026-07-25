@@ -415,18 +415,11 @@ int main(int argc, char **argv) {
 
   // ---- 文件关联注册（严格异步后台，绝不拖慢首图） ----
   // 首先清理旧版 icc.* 注册表残留（icc→fcc 改名兼容），然后注册新关联
-  // auto 开关是主动方：只要 auto=true 就注册，成功后回写 associate=true
+  // 清理旧版 icc.* 注册表残留
   {
     std::string fccExe = getFccExePath();
     if (!fccExe.empty()) {
       cleanupLegacyAssociations();
-      if (g_config.autoAssociateImages) {
-        registerImageFileAssociationsAsync(fccExe);
-        if (!g_config.associateImages) {
-          g_config.associateImages = true;
-          settingsSave();
-        }
-      }
     }
   }
 
@@ -460,21 +453,11 @@ int main(int argc, char **argv) {
     // 延迟视频初始化（等待MPV插件异步加载完成???
     tryCompletePendingVideo();
 
-    // MPV加载状态检测：注册或取消视频关联（一次性）
-    static int s_mpvAssocState = 0; // 0=未检??? 1=已注??? 2=已取???
+    // MPV加载状态检测：MPV失败时自动取消视频关联
+    static int s_mpvAssocState = 0;
     if (s_mpvAssocState == 0) {
       if (plugins().mpvAvailable()) {
         s_mpvAssocState = 1;
-        if (g_config.autoAssociateVideos) {
-          std::string fccExe = getFccExePath();
-          if (!fccExe.empty()) {
-            registerVideoFileAssociationsAsync(fccExe);
-            if (!g_config.associateVideos) {
-              g_config.associateVideos = true;
-              settingsSave();
-            }
-          }
-        }
       } else if (plugins().mpvFailed()) {
         s_mpvAssocState = 2;
         if (g_config.associateVideos) {

@@ -634,10 +634,9 @@ void addShellExtensionInfo(const std::wstring& ext,
                            const std::wstring& programOpenCommand,
                            const std::wstring& iconPath,
                            int iconIndex) {
-    // 对应 7-Zip: group==0 → HKCU, group==1 → HKLM
+    // 只写 HKCU（不写 HKLM）：HKLM 需要管理员权限才能删除，
+    // 写入后会导致普通用户无法取消关联。HKCU 是用户可控的标准做法。
     addShellExtensionInfoHKEY(HKEY_CURRENT_USER, ext, programTitle,
-                              programOpenCommand, iconPath, iconIndex);
-    addShellExtensionInfoHKEY(HKEY_LOCAL_MACHINE, ext, programTitle,
                               programOpenCommand, iconPath, iconIndex);
 
     std::wstring progId = getProgIdForExt(ext);
@@ -698,7 +697,8 @@ bool isExtAssociatedWithFcc(const std::string& ext) {
     };
 
     if (checkHkey(HKEY_CURRENT_USER, extPath)) return true;
-    if (checkHkey(HKEY_LOCAL_MACHINE, extPath)) return true;
+    // 不检查 HKLM：注册时同时写 HKCU 和 HKLM，但取消时 HKLM 需要管理员权限才能删除，
+    // 导致 isExtAssociatedWithFcc 永远返回 true。HKCU 是用户可控的，以它为准。
     return false;
 }
 

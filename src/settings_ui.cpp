@@ -50,6 +50,9 @@ static int s_menuCurveIdx = -1;      // 触发时悬停的曲线索引
 static ImVec2 s_menuMouseNorm(0, 0); // 触发时的归一化鼠标坐标
 static int s_menuCtrlPtCurve = -1;   // 触发时控制点所属曲线索引(-1=不在控制点上)
 
+// 关联提示窗口状态（前向声明，定义在文件后面 renderAssocPrompt 区域）
+static bool s_assocPromptOpen = false;
+
 static bool s_settingsOpen = false;
 static std::string s_jsonPath;     // fcc.json path
 static std::string s_langJsonPath; // language.json path
@@ -226,11 +229,9 @@ static json configToJson() {
   j["interaction"]["default_resident_mode"] = g_config.defaultResidentMode;
   // File association
   j["association"]["associate_images"] = g_config.associateImages;
-  j["association"]["auto_images"] = g_config.autoAssociateImages;
   j["association"]["associate_videos"] = g_config.associateVideos;
-  j["association"]["auto_videos"] = g_config.autoAssociateVideos;
   j["association"]["associate_music"] = g_config.associateMusic;
-  j["association"]["auto_music"] = g_config.autoAssociateMusic;
+  j["association"]["prompt_dismissed"] = g_config.assocPromptDismissed;
   // Startup behavior
   j["startup"]["wait_physics_ready"] = g_config.waitPhysicsReady;
   return j;
@@ -476,16 +477,12 @@ static void jsonToConfig(const json &j) {
   // File association
   g_config.associateImages =
       get("association", "associate_images", g_config.associateImages);
-  g_config.autoAssociateImages =
-      get("association", "auto_images", g_config.autoAssociateImages);
   g_config.associateVideos =
       get("association", "associate_videos", g_config.associateVideos);
-  g_config.autoAssociateVideos =
-      get("association", "auto_videos", g_config.autoAssociateVideos);
   g_config.associateMusic =
       get("association", "associate_music", g_config.associateMusic);
-  g_config.autoAssociateMusic =
-      get("association", "auto_music", g_config.autoAssociateMusic);
+  g_config.assocPromptDismissed =
+      get("association", "prompt_dismissed", g_config.assocPromptDismissed);
   g_config.waitPhysicsReady =
       get("startup", "wait_physics_ready", g_config.waitPhysicsReady);
   // Sync persisted volume to runtime
@@ -715,7 +712,7 @@ void settingsTryOpenContextMenu() {
 
 // Check if any settings UI wants to capture mouse input
 bool settingsConsumesInput() {
-  return s_settingsOpen || s_physicsParamsOpen;
+  return s_settingsOpen || s_physicsParamsOpen || s_assocPromptOpen;
 }
 
 // Returns true if context menu popup is currently open
@@ -1395,6 +1392,78 @@ void renderSettingsWindow() {
       }
       ImGui::NewLine();
 
+      // ---- 文件关联（完全参考 7-Zip SystemPage）----
+      // 从注册表读取真实状态，直接操作注册表，无中间 config 覆盖
+      ImGui::Separator();
+      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("文件关联"));
+      {
+        static std::string s_exePath;
+        static bool s_exeInit = false;
+        if (!s_exeInit) { s_exePath = getFccExePath(); s_exeInit = true; }
+
+        const ImVec4 catColor[3] = {
+          ImVec4(0.5f, 0.8f, 0.5f, 1),
+          ImVec4(0.8f, 0.6f, 0.3f, 1),
+          ImVec4(0.6f, 0.7f, 1.0f, 1),
+        };
+
+        struct Group { const char* name; const std::vector<std::string>& exts; AssocCategory cat; };
+        Group groups[] = {
+          {_("图片"), getImageExts(), AssocCategory::Image},
+          {_("视频"), getVideoExts(), AssocCategory::Video},
+          {_("音乐"), getMusicExts(), AssocCategory::Music},
+        };
+
+        for (auto& g : groups) {
+          if (g.cat != AssocCategory::Image && !plugins().mpvAvailable())
+            continue;
+
+          ImGui::Dummy(ImVec2(0, 2));
+          ImGui::PushStyleColor(ImGuiCol_Text, catColor[(int)g.cat]);
+          ImGui::TextUnformatted(g.name);
+          ImGui::PopStyleColor();
+
+          // 分类"全部"勾选：注册/取消整组（7-Zip IDB_SYSTEM_CURRENT 按钮）
+          ImGui::SameLine();
+          ImGui::PushID((std::string("all_") + g.name).c_str());
+          bool allOn = true;
+          for (auto& e : g.exts) if (!isExtAssociatedWithFcc(e)) { allOn = false; break; }
+          if (ImGui::Checkbox(_("全部"), &allOn)) {
+            if (allOn) {
+              if (g.cat == AssocCategory::Image) registerImageFileAssociationsAsync(s_exePath);
+              else if (g.cat == AssocCategory::Video) registerVideoFileAssociationsAsync(s_exePath);
+              else registerMusicFileAssociationsAsync(s_exePath);
+            } else {
+              if (g.cat == AssocCategory::Image) unregisterImageFileAssociationsAsync();
+              else if (g.cat == AssocCategory::Video) unregisterVideoFileAssociationsAsync();
+              else unregisterMusicFileAssociationsAsync();
+            }
+            s_configDirty = true;
+          }
+          ImGui::PopID();
+
+          // 每个扩展名：从注册表读取状态（7-Zip ReadFromRegistry）
+          ImGui::Indent(16);
+          float availW = ImGui::GetContentRegionAvail().x * 0.9f;
+          float lineW = 0;
+          for (auto& ext : g.exts) {
+            bool on = isExtAssociatedWithFcc(ext);
+            ImGui::PushID(ext.c_str());
+            if (ImGui::Checkbox(ext.c_str(), &on)) {
+              if (on) registerOneExtension(s_exePath, ext);
+              else unregisterOneExtension(ext);
+              s_configDirty = true;
+            }
+            ImGui::PopID();
+            float w = ImGui::GetItemRectSize().x + ImGui::GetStyle().ItemSpacing.x;
+            lineW += w;
+            if (lineW < availW) ImGui::SameLine();
+            else lineW = 0;
+          }
+          ImGui::Unindent(16);
+        }
+      }
+
       // ---- 显示 ----
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("显示"));
       {
@@ -1711,86 +1780,6 @@ void renderSettingsWindow() {
                         "%.2f");
       configSliderFloat(_("动画时长"), &g_config.zoomAnimDuration, 0.0f, 0.3f,
                         "%.2f");
-
-      // ---- 文件关联（完全参考 7-Zip SystemPage）----
-      // 从注册表读取真实状态，直接操作注册表，无中间 config 覆盖
-      ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("文件关联"));
-      {
-        static std::string s_exePath;
-        static bool s_exeInit = false;
-        if (!s_exeInit) { s_exePath = getFccExePath(); s_exeInit = true; }
-
-        const ImVec4 catColor[3] = {
-          ImVec4(0.5f, 0.8f, 0.5f, 1),
-          ImVec4(0.8f, 0.6f, 0.3f, 1),
-          ImVec4(0.6f, 0.7f, 1.0f, 1),
-        };
-
-        struct Group { const char* name; const std::vector<std::string>& exts; AssocCategory cat; };
-        Group groups[] = {
-          {_("图片"), getImageExts(), AssocCategory::Image},
-          {_("视频"), getVideoExts(), AssocCategory::Video},
-          {_("音乐"), getMusicExts(), AssocCategory::Music},
-        };
-
-        for (auto& g : groups) {
-          if (g.cat != AssocCategory::Image && !plugins().mpvAvailable())
-            continue;
-
-          ImGui::Dummy(ImVec2(0, 2));
-          ImGui::PushStyleColor(ImGuiCol_Text, catColor[(int)g.cat]);
-          ImGui::TextUnformatted(g.name);
-          ImGui::PopStyleColor();
-
-          // 分类"全部"勾选：注册/取消整组（7-Zip IDB_SYSTEM_CURRENT 按钮）
-          ImGui::SameLine();
-          ImGui::PushID((std::string("all_") + g.name).c_str());
-          bool allOn = true;
-          for (auto& e : g.exts) if (!isExtAssociatedWithFcc(e)) { allOn = false; break; }
-          if (ImGui::Checkbox(_("全部"), &allOn)) {
-            if (allOn) {
-              if (g.cat == AssocCategory::Image) registerImageFileAssociationsAsync(s_exePath);
-              else if (g.cat == AssocCategory::Video) registerVideoFileAssociationsAsync(s_exePath);
-              else registerMusicFileAssociationsAsync(s_exePath);
-            } else {
-              if (g.cat == AssocCategory::Image) unregisterImageFileAssociationsAsync();
-              else if (g.cat == AssocCategory::Video) unregisterVideoFileAssociationsAsync();
-              else unregisterMusicFileAssociationsAsync();
-            }
-            s_configDirty = true;
-          }
-          ImGui::PopID();
-
-          // 每个扩展名：从注册表读取状态（7-Zip ReadFromRegistry）
-          ImGui::Indent(16);
-          float availW = ImGui::GetContentRegionAvail().x * 0.9f;
-          float lineW = 0;
-          for (auto& ext : g.exts) {
-            bool on = isExtAssociatedWithFcc(ext);
-            ImGui::PushID(ext.c_str());
-            if (ImGui::Checkbox(ext.c_str(), &on)) {
-              if (on) registerOneExtension(s_exePath, ext);
-              else unregisterOneExtension(ext);
-              s_configDirty = true;
-            }
-            ImGui::PopID();
-            float w = ImGui::GetItemRectSize().x + ImGui::GetStyle().ItemSpacing.x;
-            lineW += w;
-            if (lineW < availW) ImGui::SameLine();
-            else lineW = 0;
-          }
-          ImGui::Unindent(16);
-        }
-
-        // 启动时自动注册
-        ImGui::Dummy(ImVec2(0, 2));
-        bool imgAuto = g_config.autoAssociateImages;
-        if (ImGui::Checkbox(_("启动时自动注册"), &imgAuto)) {
-          g_config.autoAssociateImages = imgAuto;
-          s_configDirty = true;
-        }
-      }
 
       ImGui::PopItemWidth();
       ImGui::EndChild();
@@ -3106,4 +3095,164 @@ void renderCurvePhysicsWindow() {
     g_overlay.save(g_overlay.currentImage);
     v.needsUpdate = true;
   }
+}
+
+// ============================================================================
+// 首次启动文件关联提示窗口
+// 条件：无参数启动(embeddedDisplay) + 未设置任何关联 + 未被用户关闭
+// 参照 renderSettingsWindow 的独立窗口机制（非 modal popup）
+// ============================================================================
+
+// 检查是否完全没有文件关联（所有扩展名都未关联到 fcc）
+static bool hasNoAssociations() {
+  for (auto& ext : getAllSupportedExts())
+    if (isExtAssociatedWithFcc(ext))
+      return false;
+  return true;
+}
+
+// 关联提示窗口位置/尺寸（s_assocPromptOpen 已在文件前面定义）
+static ImVec2 s_assocPromptPos(0, 0);
+static ImVec2 s_assocPromptSize(0, 0);
+static bool s_assocPromptValid = false;
+
+bool isAssocPromptOpen() { return s_assocPromptOpen; }
+void closeAssocPrompt() { s_assocPromptOpen = false; s_assocPromptValid = false; }
+
+bool isPointInAssocPrompt(float x, float y) {
+  if (!s_assocPromptValid)
+    return false;
+  return (x >= s_assocPromptPos.x &&
+          x <= s_assocPromptPos.x + s_assocPromptSize.x &&
+          y >= s_assocPromptPos.y &&
+          y <= s_assocPromptPos.y + s_assocPromptSize.y);
+}
+
+bool getAssocPromptRect(float& left, float& top, float& right, float& bottom) {
+  if (!s_assocPromptValid)
+    return false;
+  left = s_assocPromptPos.x;
+  top = s_assocPromptPos.y;
+  right = s_assocPromptPos.x + s_assocPromptSize.x;
+  bottom = s_assocPromptPos.y + s_assocPromptSize.y;
+  return true;
+}
+
+// 判断是否需要显示关联提示（在主循环中每帧调用）
+// 仅当：无参数启动 + 无任何关联 + 未被永久关闭 时返回 true
+static bool shouldShowAssocPrompt() {
+  if (!g_viewer.embeddedDisplay)
+    return false;
+  if (g_config.assocPromptDismissed)
+    return false;
+  // 等待插件扫描完成（确保知道 MPV 是否可用）
+  if (!plugins().pluginsScanned())
+    return false;
+  return hasNoAssociations();
+}
+
+// 由 main_dx11.cpp 在启动后调用，决定是否打开关联提示
+void checkAssocPromptOnStartup() {
+  if (shouldShowAssocPrompt())
+    s_assocPromptOpen = true;
+}
+
+void renderAssocPrompt() {
+  if (!s_assocPromptOpen)
+    return;
+
+  s_assocPromptValid = false;
+
+  auto& v = g_viewer;
+
+  // 窗口尺寸和位置（参照设置窗口：居中于图片区域）
+  float winW = 460.0f;
+  float winH = 220.0f;
+  float cx = v.screenW * 0.5f;
+  float cy = v.screenH * 0.5f;
+  ImGui::SetNextWindowPos(ImVec2(cx - winW * 0.5f, cy - winH * 0.5f),
+                          ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Always);
+
+  ImGuiWindowFlags flags =
+      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar;
+
+  std::string title = _("设置文件关联") + std::string("###AssocPrompt");
+  ImGui::Begin(title.c_str(), &s_assocPromptOpen, flags);
+
+  // 记录窗口矩形（供 isPointInAssocPrompt 使用）
+  s_assocPromptPos = ImGui::GetWindowPos();
+  s_assocPromptSize = ImGui::GetWindowSize();
+  s_assocPromptValid = true;
+
+  // 提示文字（非中文用"Flow See See"代替"风吹吹"）
+  ImGui::Dummy(ImVec2(0, 4));
+  {
+    std::string langCode = I18n::instance().currentLanguageCode();
+    const char* appName = (langCode == "zh_CN") ? "风吹吹" : "Flow See See";
+    std::string msg = std::string(appName) +
+        _("(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
+          "本软件需关联相关文件格式才能发挥最大作用，"
+          "关联后你可以直接在文件管理器中快速用本软件打开图片、音乐、视频文件。");
+    ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
+    ImGui::TextUnformatted(msg.c_str());
+    ImGui::PopTextWrapPos();
+  }
+
+  ImGui::Dummy(ImVec2(0, 6));
+
+  // MPV 插件状态提示
+  bool mpvOk = plugins().mpvAvailable();
+  if (!mpvOk) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.85f, 0.7f, 0.3f, 1.0f));
+    ImGui::TextWrapped("%s", _("当前未加载媒体插件，仅可关联图片文件"));
+    ImGui::PopStyleColor();
+  }
+
+  ImGui::Dummy(ImVec2(0, 8));
+  ImGui::Separator();
+  ImGui::Dummy(ImVec2(0, 8));
+
+  // 按钮（3个按钮等宽排列）
+  float btnH = 34.0f;
+  float contentW = ImGui::GetContentRegionAvail().x;
+  float gap = ImGui::GetStyle().ItemSpacing.x;
+  float btnW = (contentW - gap * 2.0f) / 3.0f;
+
+  // 一键关联
+  if (ImGui::Button(_("一键关联"), ImVec2(btnW, btnH))) {
+    std::string exePath = getFccExePath();
+    if (!exePath.empty()) {
+      registerImageFileAssociationsAsync(exePath);
+      g_config.associateImages = true;
+      if (mpvOk) {
+        registerVideoFileAssociationsAsync(exePath);
+        g_config.associateVideos = true;
+        registerMusicFileAssociationsAsync(exePath);
+        g_config.associateMusic = true;
+      }
+      settingsSave();
+    }
+    g_config.assocPromptDismissed = true;
+    s_assocPromptOpen = false;
+  }
+
+  ImGui::SameLine();
+
+  // 打开设置
+  if (ImGui::Button(_("打开设置"), ImVec2(btnW, btnH))) {
+    s_assocPromptOpen = false;
+    openSettings();
+  }
+
+  ImGui::SameLine();
+
+  // 下次再说
+  if (ImGui::Button(_("下次再说"), ImVec2(btnW, btnH))) {
+    // 不设置 assocPromptDismissed，下次启动再提示
+    s_assocPromptOpen = false;
+  }
+
+  ImGui::End();
 }

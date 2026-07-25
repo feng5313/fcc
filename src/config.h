@@ -231,11 +231,11 @@ struct FccConfig {
 
   // 文件关联
   bool associateImages = false;     // 图片文件关联开关（即时生效）
-  bool autoAssociateImages = false; // 启动时自动注册图片关联
   bool associateVideos = false;     // 视频文件关联开关（即时生效，需MPV插件）
-  bool autoAssociateVideos = false; // 启动时自动注册视频关联
   bool associateMusic = false;      // 音乐文件关联开关（即时生效，需MPV插件）
-  bool autoAssociateMusic = false;  // 启动时自动注册音乐关联
+
+  // 首次启动关联提示（"不再提示"标志，持久化到 fcc.json）
+  bool assocPromptDismissed = false;
 };
 
 extern FccConfig g_config;

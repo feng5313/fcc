@@ -262,6 +262,21 @@ void updateWindowHitRegion() {
         }
     }
 
+    // 关联提示窗口
+    if (isAssocPromptOpen()) {
+        float apL, apT, apR, apB;
+        if (getAssocPromptRect(apL, apT, apR, apB)) {
+            HRGN sr = CreateRectRgn((int)apL, (int)apT, (int)apR, (int)apB);
+            CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
+        } else {
+            // 窗口尚未渲染过，用中央区域占位
+            HRGN sr = CreateRectRgn(
+                (int)(g_viewer.screenW * 0.25f), (int)(g_viewer.screenH * 0.25f),
+                (int)(g_viewer.screenW * 0.75f), (int)(g_viewer.screenH * 0.75f));
+            CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
+        }
+    }
+
     // 粒子面板
     if (particles::g_particleUI && particles::g_particleUI->isPanelOpen()) {
         float pl, pt, pr, pb;

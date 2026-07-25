@@ -746,7 +746,8 @@ int main(int argc, char **argv) {
   // defaultResidentMode=true → 速退开启(residentMode=false)
   // defaultResidentMode=false → 速退关闭/驻留(residentMode=true)
   // 音乐文件始终驻留(速退关闭)
-  if (inputIsMusic || !g_config.defaultResidentMode) {
+  // 无参数启动(embeddedDisplay)固定速退模式，无论设置如何
+  if (inputIsMusic || (!g_config.defaultResidentMode && !g_viewer.embeddedDisplay)) {
     applyResidentMode(true); // residentMode=true = 速退关闭
   }
 
@@ -819,9 +820,14 @@ int main(int argc, char **argv) {
   if (!inputIsMusic)
     g_viewer.showInfoBar();
 
-  // 无参数启动时默认打开设置窗口
-  if (g_viewer.embeddedDisplay)
-    openSettings();
+  // 无参数启动时：若无文件关联则弹出关联提示，否则打开设置窗口
+  if (g_viewer.embeddedDisplay) {
+    // 延迟检查：插件扫描可能未完成，在主循环中每帧检查
+    // 这里先尝试，若插件未就绪则 checkAssocPromptOnStartup 内部不打开
+    checkAssocPromptOnStartup();
+    // 若关联提示未打开（已有关联或已dismiss），则打开设置窗口
+    // 主循环中会持续检查（插件加载后可能改变状态）
+  }
 
   // ---- 粒子系统：仅当首图本身带粒子或 --particle 时才在出图前初始化 ----
   // 无粒子的图完全跳过，避免白白卡 ~100ms；按P/切到带粒子图时再懒加载
@@ -836,23 +842,13 @@ int main(int argc, char **argv) {
       ensureParticleSystem(openParticle);
   }
 
-  // ---- 文件关联注册（严格异步后台，绝不拖慢首图） ----
-  // 首先清理旧版 icc.* 注册表残留（icc→fcc 改名兼容），然后注册新关联
-  // auto 开关是主动方：只要 auto=true 就注册，成功后回写 associate=true
+  // ---- 文件关联：异步清理旧版 icc.* 注册表残留 ----
   {
     std::string fccExe = getFccExePath();
     if (!fccExe.empty()) {
-      // 异步清理旧版 icc.* 残留 + 注册新关联
       std::thread([fccExe]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         cleanupLegacyAssociations();
-        if (g_config.autoAssociateImages) {
-          registerImageFileAssociationsAsync(fccExe);
-          if (!g_config.associateImages) {
-            g_config.associateImages = true;
-            settingsSave();
-          }
-        }
       }).detach();
     }
   }
@@ -929,22 +925,11 @@ int main(int argc, char **argv) {
       // 延迟视频初始化（等待MPV插件异步加载完成）
       tryCompletePendingVideo();
 
-      // MPV加载状态检测：注册或取消视频关联（一次性）
-      static int s_mpvAssocState = 0; // 0=未检测, 1=已注册, 2=已取消
+      // MPV加载状态检测：MPV失败时自动取消视频/音乐关联
+      static int s_mpvAssocState = 0; // 0=未检测, 1=可用, 2=失败
       if (s_mpvAssocState == 0) {
         if (plugins().mpvAvailable()) {
           s_mpvAssocState = 1;
-          // auto 开关是主动方：只要 auto=true 就注册，成功后回写 associate=true
-          if (g_config.autoAssociateVideos) {
-            std::string fccExe = getFccExePath();
-            if (!fccExe.empty()) {
-              registerVideoFileAssociationsAsync(fccExe);
-              if (!g_config.associateVideos) {
-                g_config.associateVideos = true;
-                settingsSave();
-              }
-            }
-          }
         } else if (plugins().mpvFailed()) {
           s_mpvAssocState = 2;
           // MPV加载失败：自动取消视频关联
@@ -968,27 +953,14 @@ int main(int argc, char **argv) {
         }
       }
 
-      // 音乐关联注册（与视频共用MPV检测状态）
-      static int s_musicAssocState = 0;
-      if (s_musicAssocState == 0 && s_mpvAssocState == 1) {
-        s_musicAssocState = 1;
-        if (g_config.autoAssociateMusic) {
-          std::string fccExe = getFccExePath();
-          if (!fccExe.empty()) {
-            registerMusicFileAssociationsAsync(fccExe);
-            if (!g_config.associateMusic) {
-              g_config.associateMusic = true;
-              settingsSave();
-            }
-          }
-        }
-      }
-
       // v4: Plugin file format integration — after plugins finish loading,
       // scan directory for plugin-supported formats and add to image list
       static bool s_pluginFormatsChecked = false;
       if (!s_pluginFormatsChecked && plugins().pluginsScanned()) {
         s_pluginFormatsChecked = true;
+        // 插件扫描完成后再检查关联提示（此时 MPV 状态已确定）
+        if (g_viewer.embeddedDisplay && !isAssocPromptOpen())
+          checkAssocPromptOnStartup();
         if (plugins().hasCustomFormats()) {
           auto &registeredExts = plugins().registeredExtensions();
           // Determine the directory to scan (same dir as the input file)
@@ -1065,7 +1037,7 @@ int main(int argc, char **argv) {
         bool videoPlaying =
             g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
         bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() ||
-                        isCurvePhysicsOpen() ||
+                        isCurvePhysicsOpen() || isAssocPromptOpen() ||
                         (particles::g_particleUI &&
                          (particles::g_particleUI->isPanelOpen() ||
                           particles::g_particleUI->isActive()));

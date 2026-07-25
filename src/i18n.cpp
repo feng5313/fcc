@@ -674,6 +674,20 @@ void I18n::initDefaults() {
     t["全图布料增强"] = "Full-cloth Boost";
     t["全部"] = "All";
     t["启动时自动注册"] = "Auto-register at startup";
+    t["设置文件关联"] = "Set File Association";
+    t["(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
+      "本软件需关联相关文件格式才能发挥最大作用，"
+      "关联后你可以直接在文件管理器中快速用本软件打开图片、音乐、视频文件。"] =
+        "(FCC) is a nimble app for browsing images and videos and enjoying music. "
+        "Associate the relevant file formats to get the most out of it — "
+        "once associated, you can quickly open image, music and video files "
+        "in File Explorer with this program.";
+    t["当前未加载媒体插件，仅可关联图片文件"] =
+        "Media plugin not loaded; only image files can be associated";
+    t["一键关联"] = "Associate All";
+    t["打开设置"] = "Open Settings";
+    t["下次再说"] = "Later";
+
     t["图片"] = "Image";
     t["多语言界面（中/英/日/法/德/西/繁）"] = "Multi-language UI (CN/EN/JP/FR/DE/ES/TW)";
     t["始终置顶"] = "Always on top";
@@ -1156,6 +1170,20 @@ void I18n::initDefaults() {
     t["全图布料增强"] = "全体布料ブースト";
     t["全部"] = "すべて";
     t["启动时自动注册"] = "起動時に自動登録";
+    t["设置文件关联"] = "ファイル関連付けの設定";
+    t["(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
+      "本软件需关联相关文件格式才能发挥最大作用，"
+      "关联后你可以直接在文件管理器中快速用本软件打开图片、音乐、视频文件。"] =
+        "(FCC)は画像や動画を軽快に閲覧し、音楽を楽しむ便利なソフトです。"
+        "関連するファイル形式を関連付けることで本来の力を発揮します。"
+        "関連付ければ、エクスプローラーから画像・音楽・動画ファイルを"
+        "本ソフトで素早く開けるようになります。";
+    t["当前未加载媒体插件，仅可关联图片文件"] =
+        "メディアプラグインが読み込まれていないため、画像ファイルのみ関連付けできます";
+    t["一键关联"] = "すべて関連付ける";
+    t["打开设置"] = "設定を開く";
+    t["下次再说"] = "後で";
+
     t["图片"] = "画像";
     t["多语言界面（中/英/日/法/德/西/繁）"] = "多言語インターフェース（中/英/日/仏/独/西/繁）";
     t["始终置顶"] = "常に最前面";
@@ -1696,6 +1724,21 @@ void I18n::initDefaults() {
     t["全图布料增强"] = "Boost tissu complet";
     t["全部"] = "Tout";
     t["启动时自动注册"] = "Enregistrer au démarrage";
+    t["设置文件关联"] = "Configurer l'association de fichiers";
+    t["(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
+      "本软件需关联相关文件格式才能发挥最大作用，"
+      "关联后你可以直接在文件管理器中快速用本软件打开图片、音乐、视频文件。"] =
+        "(FCC) est une application agile pour parcourir images et vidéos et "
+        "profiter de la musique. Associez les formats de fichiers concernés "
+        "pour en tirer le meilleur — une fois associés, vous pourrez ouvrir "
+        "rapidement vos fichiers image, musique et vidéo depuis l'Explorateur "
+        "avec ce logiciel.";
+    t["当前未加载媒体插件，仅可关联图片文件"] =
+        "Plugin média non chargé ; seuls les fichiers image peuvent être associés";
+    t["一键关联"] = "Tout associer";
+    t["打开设置"] = "Ouvrir les paramètres";
+    t["下次再说"] = "Plus tard";
+
     t["图片"] = "Image";
     t["多语言界面（中/英/日/法/德/西/繁）"] = "Interface multilingue (CN/EN/JP/FR/DE/ES/TW)";
     t["始终置顶"] = "Toujours au premier plan";
@@ -2238,6 +2281,21 @@ void I18n::initDefaults() {
     t["全图布料增强"] = "Gesamtgewebe-Boost";
     t["全部"] = "Alle";
     t["启动时自动注册"] = "Beim Start automatisch registrieren";
+    t["设置文件关联"] = "Dateizuordnung einrichten";
+    t["(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
+      "本软件需关联相关文件格式才能发挥最大作用，"
+      "关联后你可以直接在文件管理器中快速用本软件打开图片、音乐、视频文件。"] =
+        "(FCC) ist eine flinke App zum Durchblättern von Bildern und Videos "
+        "und zum Genießen von Musik. Ordnen Sie die entsprechenden Dateiformate "
+        "zu, um das volle Potenzial auszuschöpfen — nach der Zuordnung können "
+        "Sie Bild-, Musik- und Videodateien direkt im Explorer mit diesem "
+        "Programm öffnen.";
+    t["当前未加载媒体插件，仅可关联图片文件"] =
+        "Medien-Plugin nicht geladen; nur Bilddateien können zugeordnet werden";
+    t["一键关联"] = "Alle zuordnen";
+    t["打开设置"] = "Einstellungen öffnen";
+    t["下次再说"] = "Später";
+
     t["图片"] = "Bild";
     t["多语言界面（中/英/日/法/德/西/繁）"] = "Mehrsprachige Oberfläche (CN/EN/JP/FR/DE/ES/TW)";
     t["始终置顶"] = "Immer im Vordergrund";
@@ -2779,6 +2837,21 @@ void I18n::initDefaults() {
     t["全图布料增强"] = "Refuerzo de tela completa";
     t["全部"] = "Todos";
     t["启动时自动注册"] = "Registrar automáticamente al iniciar";
+    t["设置文件关联"] = "Configurar asociación de archivos";
+    t["(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
+      "本软件需关联相关文件格式才能发挥最大作用，"
+      "关联后你可以直接在文件管理器中快速用本软件打开图片、音乐、视频文件。"] =
+        "(FCC) es una aplicación ágil para explorar imágenes y vídeos y "
+        "disfrutar de la música. Asocia los formatos de archivos correspondientes "
+        "para sacarles el máximo provecho — una vez asociados, podrás abrir "
+        "rápidamente archivos de imagen, música y vídeo en el Explorador con "
+        "este programa.";
+    t["当前未加载媒体插件，仅可关联图片文件"] =
+        "Plugin de medios no cargado; solo se pueden asociar archivos de imagen";
+    t["一键关联"] = "Asociar todo";
+    t["打开设置"] = "Abrir ajustes";
+    t["下次再说"] = "Más tarde";
+
     t["图片"] = "Imagen";
     t["多语言界面（中/英/日/法/德/西/繁）"] = "Interfaz multilingüe (CN/EN/JP/FR/DE/ES/TW)";
     t["始终置顶"] = "Siempre visible";

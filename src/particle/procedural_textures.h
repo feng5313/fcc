@@ -91,14 +91,14 @@ struct LeafParams {
 // 花瓣形状枚举 — 每种对应真实植物花瓣轮廓
 enum PetalShape {
     PETAL_ROUND,      // 圆形微尖 — 茉莉 Jasmine
-    PETAL_POINTED,    // 水滴尖瓣 — 玫瑰 Rose
+    PETAL_POINTED,    // 宽圆浅凹 — 玫瑰 Rose (先端宽, 非菱形尖)
     PETAL_WAVY,       // 波浪缘匙形 — 风信子 Hyacinth
-    PETAL_SPATULATE,  // 匙形 — 玉兰 Magnolia / 腊梅 Wintersweet
+    PETAL_SPATULATE,  // 窄卵形 — 玉兰 Magnolia (长瓣, 非匙柄蝌蚪)
     PETAL_BUTTERFLY,  // 蝶形侧瓣 — 蝴蝶兰 Phalaenopsis
-    PETAL_NOTCHED,    // 先端V缺 — 樱花 Cherry / 梅花 Plum
-    PETAL_FRILLED,    // 皱边 — 康乃馨 Carnation
-    PETAL_LANCEOLATE, // 披针细长 — 彼岸花 SpiderLily / 菊花 Chrysanthemum
-    PETAL_OBOVATE,    // 倒卵宽圆 — 茶花 Camellia / 桃花 Peach
+    PETAL_NOTCHED,    // 宽扁+深V缺 — 樱花 Cherry
+    PETAL_FRILLED,    // 略瘦心形+浅V — 梅花 Plum (非康乃馨)
+    PETAL_LANCEOLATE, // 窄长圆钝 — 彼岸花 SpiderLily / 菊花 Chrysanthemum
+    PETAL_OBOVATE,    // 光滑圆卵 — 茶花 Camellia / 桃花 Peach / 腊梅 Wintersweet
     PETAL_TUBULAR     // 管状喇叭 — 牵牛 Morning Glory
 };
 
@@ -111,6 +111,7 @@ struct PetalParams {
     float saturation = 0.8f;
     float lightness = 0.6f;
     float curl = 0.15f;       // 卷曲程度
+    float aspectRatio = 0.75f; // 宽/长, 写入贴图轮廓 (与叶子一致)
 };
 
 struct FireParams {

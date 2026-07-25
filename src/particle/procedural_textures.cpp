@@ -615,147 +615,154 @@ Texture generateLeaf(const LeafParams& p) {
 }
 
 // ============================================================================
-// 花瓣形状SDF — 按真实花瓣轮廓重写 (尖端=+Y, 基部=-Y)
+// 花瓣形状SDF — 对照真实花瓣(樱花/玫瑰参考图)
+// 关键: 多数花瓣是「先端宽圆 + 浅凹缺, 基部收窄」, 绝不是菱形/多边形!
+// 尖端=+Y, 基部=-Y; 返回正值=内部
 // ============================================================================
 
-static float petalHalfWidthEnvelope(float ny, float peakT, float baseW, float tipW, float tipPow) {
-    float t = clamp01((ny + 1.0f) * 0.5f); // 0 base .. 1 tip
-    float w;
-    if (t < peakT) {
-        float u = t / std::max(0.05f, peakT);
-        w = baseW + (1.0f - baseW) * sinf(u * 1.5707963f);
-    } else {
-        float u = (t - peakT) / std::max(0.05f, 1.0f - peakT);
-        w = powf(std::max(0.0f, 1.0f - u), tipPow);
-        w = tipW + (1.0f - tipW) * w;
-    }
-    return w;
+static float petalLen2(float x, float y) {
+    return sqrtf(x * x + y * y);
 }
 
-// 圆形小瓣(茉莉): 圆润近椭圆, 先端微尖
-static float petalRound(float nx, float ny, float curl) {
-    float ax = fabsf(nx);
-    float hw = 0.78f * petalHalfWidthEnvelope(ny, 0.42f, 0.35f, 0.08f, 1.15f);
-    float sdf = hw - ax;
-    // 轻微边缘波浪
-    if (sdf > -0.08f) {
-        float ang = atan2f(ny, nx + 1e-4f);
-        sdf += sinf(ang * 5.0f + curl * 3.0f) * 0.018f * clamp01(0.08f - fabsf(sdf));
+static float sdPetalEllipse(float nx, float ny, float a, float b, float cy) {
+    float px = nx / std::max(0.02f, a);
+    float py = (ny - cy) / std::max(0.02f, b);
+    return 1.0f - petalLen2(px, py);
+}
+
+// 平滑并集 / 交集 (正值=内部; 并=smax, 交=smin)
+static float petalSmin(float a, float b, float k) {
+    float h = clamp01(0.5f + 0.5f * (b - a) / k);
+    return lerp(b, a, h) - k * h * (1.0f - h);
+}
+static float petalSmax(float a, float b, float k) {
+    return -petalSmin(-a, -b, k);
+}
+
+// 扇形/心形主体: 单椭圆体 + 基部短收尖 (无细长柄!), 可选先端凹缺
+static float sdPetalFan(float nx, float ny, float halfW, float halfH, float cy,
+                       float basePoint, float notchAmt, float notchWide) {
+    float py = (ny - cy) / std::max(0.02f, halfH);
+    float base = clamp01(-py);
+    // 基部短距离收成钝尖 — 三次曲线: 只在很靠下才收, 避免蝌蚪长柄
+    float wa = halfW * (1.0f - basePoint * base * base * base);
+    float tip = clamp01(py);
+    wa *= (1.0f - 0.04f * tip * tip);
+    float sdf = 1.0f - petalLen2(nx / std::max(0.02f, wa), py);
+
+    if (notchAmt > 0.001f && ny > 0.10f) {
+        float t = clamp01((ny - 0.10f) / 0.90f);
+        float gx = expf(-(nx * nx) / std::max(0.02f, notchWide));
+        sdf -= powf(t, 1.35f) * gx * notchAmt;
     }
     return sdf;
 }
 
-// 尖形花瓣(玫瑰): 水滴形 — 基部偏宽, 先端急尖
+// 玫瑰: 宽扇形浅心 — 先端宽浅凹, 基部短尖, 近方形 (参照玫瑰.jpeg)
 static float petalPointed(float nx, float ny, float curl) {
-    float ax = fabsf(nx);
-    float hw = 0.72f * petalHalfWidthEnvelope(ny, 0.28f, 0.55f, 0.0f, 1.55f);
-    float sdf = hw - ax;
-    // 两侧微内收(玫瑰卷边感)
-    float side = clamp01((-fabsf(nx) + 0.55f) / 0.55f);
-    sdf -= (1.0f - side) * curl * 0.04f;
-    return sdf;
-}
-
-// 波浪边缘(风信子小瓣): 匙形主体 + 多频波浪缘
-static float petalWavy(float nx, float ny, float curl) {
-    float ax = fabsf(nx);
-    float hw = 0.70f * petalHalfWidthEnvelope(ny, 0.50f, 0.25f, 0.12f, 1.20f);
-    float sdf = hw - ax;
-    float ang = atan2f(ny, nx + 1e-4f);
-    float edge = clamp01(0.12f - fabsf(sdf));
-    sdf += (sinf(ang * 7.0f) * 0.06f + sinf(ang * 13.0f) * 0.025f) * (0.5f + curl) * edge;
-    return sdf;
-}
-
-// 匙形(玉兰/腊梅): 基部窄柄, 上部宽圆
-static float petalSpatulate(float nx, float ny, float curl) {
-    float ax = fabsf(nx);
-    float hw = 0.80f * petalHalfWidthEnvelope(ny, 0.62f, 0.18f, 0.20f, 0.95f);
-    // 顶部更圆: 接近 tip 时用圆弧封口
-    if (ny > 0.55f) {
-        float cy = 0.55f, cr = 0.42f;
-        float dCirc = cr - sqrtf(nx * nx + (ny - cy) * (ny - cy));
-        float body = hw - ax;
-        return std::max(body, dCirc);
+    (void)curl;
+    float sdf = sdPetalFan(nx, ny, 0.92f, 0.78f, 0.06f, 0.55f, 0.16f, 0.10f);
+    if (ny > 0.0f) {
+        float shoulder = clamp01(ny / 0.7f);
+        float side = 1.0f - fabsf(fabsf(nx) - 0.55f) * 2.0f;
+        sdf += shoulder * 0.035f * clamp01(side);
     }
-    return hw - ax;
+    return sdf;
 }
 
-// 蝶形(蝴蝶兰侧瓣): 中部最宽, 两侧外扩
-static float petalButterfly(float nx, float ny, float curl) {
-    float ax = fabsf(nx);
-    float hw = 0.85f * petalHalfWidthEnvelope(ny, 0.45f, 0.30f, 0.15f, 1.25f);
-    float wing = std::max(0.0f, sinf((ny + 0.2f) * 2.2f)) * 0.18f;
-    hw += wing;
-    return hw - ax;
-}
-
-// 心形凹缺(樱花/梅花): 宽圆主体 + 先端中央V缺 — 参照真实樱花瓣
+// 樱花: 更宽更扁 + 深中央V缺 (参照樱花.jpeg, 宽>高)
 static float petalNotched(float nx, float ny, float curl) {
-    float ax = fabsf(nx);
-    // 宽圆: 最宽偏上
-    float hw = 0.88f * petalHalfWidthEnvelope(ny, 0.55f, 0.28f, 0.35f, 0.85f);
-    float sdf = hw - ax;
-    // 先端中央V凹缺 (樱花经典特征)
-    if (ny > 0.35f) {
-        float notch = clamp01((ny - 0.35f) / 0.65f);
-        float gx = expf(-(nx * nx) / 0.045f);
-        sdf -= notch * notch * gx * 0.38f;
+    (void)curl;
+    return sdPetalFan(nx, ny, 0.98f, 0.72f, 0.02f, 0.48f, 0.48f, 0.055f);
+}
+
+// 梅花: 略瘦于樱、V缺较浅、更「尖圆」
+static float petalPlum(float nx, float ny, float curl) {
+    (void)curl;
+    return sdPetalFan(nx, ny, 0.86f, 0.82f, 0.00f, 0.42f, 0.32f, 0.048f);
+}
+
+// 倒卵/圆卵 (茶花/腊梅/桃/月见草): 光滑卵形, 无V缺 — 与玫瑰/樱花明显不同
+static float petalObovate(float nx, float ny, float curl) {
+    (void)curl;
+    float cy = 0.05f;
+    float a = 0.76f, b = 0.88f;
+    float py = (ny - cy) / b;
+    float base = clamp01(-py);
+    float tip = clamp01(py);
+    float wa = a * (1.0f - 0.22f * base * base) * (1.0f - 0.05f * tip * tip);
+    return 1.0f - petalLen2(nx / std::max(0.02f, wa), py);
+}
+
+// 茉莉: 近圆小瓣
+static float petalRound(float nx, float ny, float curl) {
+    float sdf = sdPetalEllipse(nx, ny, 0.82f, 0.86f, -0.02f);
+    if (ny > 0.40f) {
+        float t = clamp01((ny - 0.40f) / 0.60f);
+        sdf -= t * t * 0.04f;
     }
-    // 基部收成圆钝柄点
-    if (ny < -0.55f) {
-        float u = clamp01((-ny - 0.55f) / 0.45f);
-        sdf = std::min(sdf, (0.22f * (1.0f - u) - ax));
+    if (sdf > -0.10f) {
+        float ang = atan2f(ny, nx + 1e-4f);
+        sdf += sinf(ang * 5.0f + curl * 3.0f) * 0.012f * clamp01(0.10f - fabsf(sdf));
     }
     return sdf;
 }
 
-// 皱边(康乃馨): 圆瓣 + 密集褶皱缘
-static float petalFrilled(float nx, float ny, float curl) {
-    float ax = fabsf(nx);
-    float hw = 0.82f * petalHalfWidthEnvelope(ny, 0.48f, 0.40f, 0.25f, 1.05f);
-    float sdf = hw - ax;
+// 风信子: 略长卵 + 波浪缘
+static float petalWavy(float nx, float ny, float curl) {
+    float sdf = sdPetalEllipse(nx, ny, 0.55f, 0.90f, -0.02f);
     float ang = atan2f(ny, nx + 1e-4f);
     float edge = clamp01(0.14f - fabsf(sdf));
-    float frill = sinf(ang * 16.0f) * 0.07f + sinf(ang * 28.0f) * 0.035f + sinf(ang * 8.0f) * 0.04f;
+    sdf += (sinf(ang * 7.0f) * 0.055f + sinf(ang * 13.0f) * 0.022f) * (0.5f + curl) * edge;
+    return sdf;
+}
+
+// 玉兰: 窄卵形
+static float petalSpatulate(float nx, float ny, float curl) {
+    (void)curl;
+    float cy = -0.06f;
+    float a = 0.50f, b = 0.94f;
+    float py = (ny - cy) / b;
+    float tip = clamp01(py);
+    float base = clamp01(-py);
+    float wa = a * (1.0f - 0.18f * tip * tip) * (1.0f - 0.12f * base * base);
+    return 1.0f - petalLen2(nx / std::max(0.02f, wa), py);
+}
+
+// 蝶形侧瓣
+static float petalButterfly(float nx, float ny, float curl) {
+    (void)curl;
+    float wing = std::max(0.0f, sinf((ny + 0.1f) * 2.2f)) * 0.10f;
+    return sdPetalFan(nx, ny, 0.80f + wing, 0.85f, 0.0f, 0.35f, 0.06f, 0.08f);
+}
+
+// 康乃馨皱边
+static float petalFrilled(float nx, float ny, float curl) {
+    float sdf = sdPetalFan(nx, ny, 0.84f, 0.80f, 0.0f, 0.30f, 0.08f, 0.08f);
+    float ang = atan2f(ny, nx + 1e-4f);
+    float edge = clamp01(0.16f - fabsf(sdf));
+    float frill = sinf(ang * 16.0f) * 0.065f + sinf(ang * 28.0f) * 0.032f + sinf(ang * 8.0f) * 0.038f;
     sdf += frill * (0.6f + curl) * edge;
     return sdf;
 }
 
-// 披针细长(彼岸花/菊花条瓣): 窄长两端尖
+// 彼岸花/菊花条瓣
 static float petalLanceolate(float nx, float ny, float curl) {
-    float t = clamp01((ny + 1.0f) * 0.5f);
-    float hw = 0.55f * sinf(t * 3.14159265f);
-    hw = powf(std::max(0.0f, hw), 0.85f);
-    // 轻微S弯(彼岸花飘带感)
-    float bend = sinf(ny * 2.5f + curl) * 0.04f;
-    return hw - fabsf(nx * 2.15f - bend);
+    float bend = sinf(ny * 2.5f + curl) * 0.035f;
+    return sdPetalEllipse(nx - bend, ny, 0.30f, 0.94f, 0.0f);
 }
 
-// 倒卵形(茶花/桃花): 上部宽圆, 下部收窄
-static float petalObovate(float nx, float ny, float curl) {
-    float ax = fabsf(nx);
-    float hw = 0.84f * petalHalfWidthEnvelope(ny, 0.58f, 0.22f, 0.22f, 0.90f);
-    float sdf = hw - ax;
-    if (ny > 0.50f) {
-        float cy = 0.52f, cr = 0.48f;
-        float dCirc = cr - sqrtf(nx * nx + (ny - cy) * (ny - cy));
-        sdf = std::max(sdf, dCirc);
-    }
-    return sdf;
-}
-
-// 管状喇叭(牵牛): 基部细管, 口部展开+浅裂
+// 牵牛
 static float petalTubular(float nx, float ny, float curl) {
-    float ax = fabsf(nx);
-    float t = clamp01((ny + 1.0f) * 0.5f);
-    float tube = 0.18f + 0.72f * powf(t, 1.35f);
-    float sdf = tube * 0.85f - ax;
-    if (ny > 0.25f) {
+    float tube = sdPetalEllipse(nx, ny, 0.22f, 0.55f, -0.35f);
+    float flare = sdPetalEllipse(nx, ny, 0.78f, 0.48f, 0.35f);
+    float sdf = petalSmax(tube, flare, 0.12f);
+    if (ny > 0.15f) {
         float ang = atan2f(ny, nx + 1e-4f);
-        float flare = (ny - 0.25f) / 0.75f;
-        sdf += sinf(ang * 5.0f) * 0.07f * flare;
+        float f = clamp01((ny - 0.15f) / 0.85f);
+        sdf += sinf(ang * 5.0f) * 0.055f * f;
     }
+    (void)curl;
     return sdf;
 }
 
@@ -767,7 +774,7 @@ static float petalSDF(float nx, float ny, PetalShape shape, float curl) {
         case PETAL_SPATULATE:    return petalSpatulate(nx, ny, curl);
         case PETAL_BUTTERFLY:    return petalButterfly(nx, ny, curl);
         case PETAL_NOTCHED:      return petalNotched(nx, ny, curl);
-        case PETAL_FRILLED:      return petalFrilled(nx, ny, curl);
+        case PETAL_FRILLED:      return petalPlum(nx, ny, curl); // 梅花专用
         case PETAL_LANCEOLATE:   return petalLanceolate(nx, ny, curl);
         case PETAL_OBOVATE:      return petalObovate(nx, ny, curl);
         case PETAL_TUBULAR:      return petalTubular(nx, ny, curl);
@@ -792,7 +799,7 @@ Texture generatePetal(const PetalParams& p) {
         for (int x = 0; x < w; x++) {
             float nx = (x - cx) / (w * 0.5f);
             float ny = -(y - cy) / (h * 0.5f); // 正方向=花瓣尖端
-
+            // 轮廓由形状SDF决定; 宽高比由mesh shapeParam缩放 (避免贴图+网格双重压窄)
             float sdf = petalSDF(nx, ny, p.shape, p.curl);
             float aa = clamp01(sdf * aaScale);
             if (aa < 0.01f) continue;
@@ -814,12 +821,50 @@ Texture generatePetal(const PetalParams& p) {
             if (hue >= 360.0f) hue -= 360.0f;
 
             float sat = p.saturation * (0.88f + n1 * 0.12f);
-            // 樱/梅类: 边缘略增饱和(粉边白心)
-            if (p.shape == PETAL_NOTCHED) {
-                float edge = clamp01(1.0f - sdf * 4.0f);
-                sat = std::min(1.0f, sat + edge * 0.25f);
+            float edgeSat = clamp01(1.0f - sdf * 3.5f);
+            bool softEdgeNoBorder = (p.shape == PETAL_POINTED) ||
+                (p.shape == PETAL_OBOVATE && p.saturation < 0.12f);
+            bool cherryBloom = (p.shape == PETAL_OBOVATE && p.seed == 2);
+            bool camelliaBloom = (p.shape == PETAL_OBOVATE && p.seed == 10); // 茶花: 中心粉边缘白
+
+            if (cherryBloom) {
+                // 中心=白与桃粉中间色 → 边缘=桃花粉, 柔和过渡
+                float t = clamp01(1.0f - sdf * 2.0f);
+                t = t * t * (3.0f - 2.0f * t);
+                sat = lerp(0.31f, 0.58f, t);
+                hue = lerp(348.0f, 345.0f, t);
+            } else if (camelliaBloom) {
+                // 从几何中心点连续渐变到边缘白 (无硬粉核、无陡峭S曲线)
+                float r = sqrtf(nx * nx + ny * ny);
+                float t = r / (r + std::max(0.04f, sdf)); // 中心0 → 轮廓边≈1
+                t = clamp01(t);
+                t = powf(t, 0.90f); // 略拉长粉色, 全程仍平滑
+                sat = lerp(0.58f, 0.02f, t);
+                hue = lerp(346.0f, 350.0f, t);
+            } else if (p.shape == PETAL_POINTED || softEdgeNoBorder) {
+                float baseFade = clamp01((-ny + 0.15f) / 0.95f);
+                sat = p.saturation * (0.92f + n1 * 0.06f) * (1.0f - 0.25f * baseFade);
+            } else if (p.shape == PETAL_NOTCHED || p.shape == PETAL_FRILLED || p.shape == PETAL_OBOVATE) {
+                sat = std::min(1.0f, sat * (0.55f + 0.55f * edgeSat));
             }
             float light = p.lightness + n1 * 0.05f - 0.025f + n2 * 0.03f;
+            if (cherryBloom) {
+                float t = clamp01(1.0f - sdf * 2.0f);
+                t = t * t * (3.0f - 2.0f * t);
+                light = lerp(0.845f, 0.74f, t) + n1 * 0.02f;
+                light = clamp01(light);
+            } else if (camelliaBloom) {
+                float r = sqrtf(nx * nx + ny * ny);
+                float t = r / (r + std::max(0.04f, sdf));
+                t = clamp01(t);
+                t = powf(t, 0.90f);
+                light = lerp(0.70f, 0.97f, t) + n1 * 0.012f;
+                light = clamp01(light);
+            } else if (softEdgeNoBorder || p.shape == PETAL_POINTED) {
+                light = clamp01(light + (1.0f - edgeSat) * 0.03f);
+            } else {
+                light = clamp01(light + (1.0f - edgeSat) * 0.10f);
+            }
 
             // 从基部辐射的细脉
             float bx = nx, by = ny + 0.85f;
@@ -833,11 +878,17 @@ Texture generatePetal(const PetalParams& p) {
             float mid = clamp01(fabsf(nx) * 10.0f);
             light *= 0.92f + 0.08f * mid;
 
-            float edgeDark = clamp01(sdf * ((float)w / 40.0f));
-            light *= 0.62f + 0.38f * edgeDark;
+            if (!softEdgeNoBorder && !cherryBloom && !camelliaBloom && p.shape != PETAL_POINTED) {
+                float edgeDark = clamp01(sdf * ((float)w / 40.0f));
+                light *= 0.62f + 0.38f * edgeDark;
+            }
 
             Color c = hsl2rgb(hue, sat, clamp01(light));
-            c.a = aa;
+            if (softEdgeNoBorder || cherryBloom || camelliaBloom || p.shape == PETAL_POINTED) {
+                c.a = clamp01(sdf * ((float)w / 28.0f)); // 柔边同色淡出
+            } else {
+                c.a = aa;
+            }
             packRGBA(t.pixel(x, y), c);
         }
     }

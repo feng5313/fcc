@@ -446,6 +446,9 @@ void renderFrame() {
     // 设置窗口
     renderSettingsWindow();
 
+    // 首次启动文件关联提示弹窗
+    renderAssocPrompt();
+
     // 物理参数窗口 (per-image)
     renderPhysicsParamsWindow();
 

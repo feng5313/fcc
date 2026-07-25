@@ -442,6 +442,10 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
         } else if (isSettingsOpen()) {
           closeSettings();
           popupClosed = true;
+        } else if (isAssocPromptOpen()) {
+          // ESC 关闭关联提示（等同"下次再说"）
+          closeAssocPrompt();
+          popupClosed = true;
         } else if (particles::g_particleUI &&
                    particles::g_particleUI->isPanelOpen()) {
           particles::g_particleUI->toggleUI();
@@ -818,7 +822,7 @@ static void processKeyboard(double curTime) {
   // 设置窗口/物理参数窗口/粒子面板打开时：处理Esc关闭，其他键盘事件不透传到图片/视频
   // 必须放在所有其他检查之前！
   bool particlePanelOpen = (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
-  if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen()) {
+  if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || isAssocPromptOpen()) {
     // 如果按键绑定系统正在捕获：Esc取消捕获（不关闭设置），其他键被捕获
     if (keybinds().isCapturing()) {
       if (escNow && !g_escWasDownGlobal) {
@@ -1527,7 +1531,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   // 设置窗口/物理参数窗口/粒子面板打开时（或本帧刚关闭）：鼠标退出逻辑不生效
   bool particlePanelOpen = (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
   bool settingsActive =
-      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || wasSettingsOpen || particlePanelOpen;
+      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || isAssocPromptOpen() || wasSettingsOpen || particlePanelOpen;
 
   // 鼠标位置跟踪
   POINT cursorPos;
@@ -1590,7 +1594,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
 
   // 设置窗口/物理参数窗口/右键菜单/粒子面板打开时：鼠标事件不透传到图片区域
   // 但点击设置窗口外的图片区域时关闭设置窗口
-  if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen()) {
+  if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || isAssocPromptOpen()) {
     v.isDragging = false;
     // 点击外部关闭设置窗口的逻辑已移至 renderSettingsWindow（ImGui渲染阶段）
     // 因为渲染阶段才有准确的设置窗口rect
@@ -2304,7 +2308,7 @@ void processWin32Input(double curTime) {
   // 在processKeyboard之前记录设置窗口/物理参数窗口状态
   // 因为processKeyboard可能关闭设置窗口，processMouse不应该在同一帧因设置刚关闭而退出
   bool wasSettingsOpen =
-      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen();
+      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || isAssocPromptOpen();
   processKeyboard(curTime);
   processMouse(curTime, wasSettingsOpen);
 

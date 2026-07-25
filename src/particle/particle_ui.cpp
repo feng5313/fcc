@@ -1101,11 +1101,15 @@ void ParticleUI::renderUI() {
             // 切换程序化模型时, 更新面板的size和color为该变体的初始值
             if (paramTexIdx_ != prevTexIdx && paramTexIdx_ > 0) {
                 TypeParams tp = getDefaultParams((ParticleType)selectedType_);
+                // 粒径基准; 花瓣真实相对大小由发射CS按变体再乘 getPetalSizeScale
                 paramSize_ = tp.sizeBase;
                 // 还原正确颜色默认值
                 switch ((ParticleType)selectedType_) {
                     case ParticleType::Leaf:      paramHue_=90;  paramLightness_=0.45f; paramSaturation_=0.7f; break;
-                    case ParticleType::Petal:     paramHue_=340; paramLightness_=0.70f; paramSaturation_=0.8f; break;
+                    case ParticleType::Petal: {
+                        getPetalClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_, paramLightness_);
+                        break;
+                    }
                     case ParticleType::Dandelion: paramHue_=60;  paramLightness_=0.90f; paramSaturation_=0.3f; break;
                     case ParticleType::Paper:     paramHue_=40;  paramLightness_=0.80f; paramSaturation_=0.2f; break;
                     case ParticleType::Spark:     paramHue_=30;  paramLightness_=0.60f; paramSaturation_=0.8f; break;
@@ -1120,7 +1124,6 @@ void ParticleUI::renderUI() {
                     case ParticleType::Firework:  paramHue_=0;   paramLightness_=0.65f; paramSaturation_=1.0f; break;
                     default: break;
                 }
-                paramSize_ = tp.sizeBase;
             }
             int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
             for (int id : emitterIds_) {

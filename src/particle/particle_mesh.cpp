@@ -419,7 +419,7 @@ bool ParticleMeshLibrary::init() {
     // 叶(0), 花瓣(1), 蒲公英(2), 纸片(3), 雪花(6), 雨滴(7), 冰雹(8)
     // 其余类型(火星/萤火虫/闪电/火/蒸汽/烟/烟花)使用billboard渲染(效果更好)
     meshes[0]  = generateLeafMesh(24, 20, 0.45f, 1.0f);   // Leaf: 近矩形网格, alpha控制叶形
-    meshes[1]  = generatePetalMesh(12, 10, 0.6f);          // Petal
+    meshes[1]  = generatePetalMesh(24, 20, 0.55f);         // Petal: 与叶同级细分, alpha定形
     meshes[2]  = generateDandelionMesh(7);               // Dandelion: superset mesh, VS按variant变形
     meshes[3]  = generatePaperMesh(0.15f);                   // Paper: 微弯
     meshes[6]  = generateSnowflakeMesh(6, 3, 0.5f);          // Snowflake
