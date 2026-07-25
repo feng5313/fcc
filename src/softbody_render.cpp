@@ -214,7 +214,7 @@ bool isSoftBodyGPUReady() {
 #endif
 }
 
-bool prepareFirstFramePhysics() {
+bool prepareFirstFramePhysics(int preSteps) {
   if (!isSoftBodyGPUReady())
     return false;
 
@@ -243,11 +243,9 @@ bool prepareFirstFramePhysics() {
   updateSoftBody(physDt);
 
   // 5. 预模拟多个物理步长: 让初始冲量效果充分展开
-  //    虽然粒子系统初始化已移到首帧Present之后，
-  //    但足够的预模拟步数能确保首图显示时物理效果已稳定，
-  //    避免主循环前几帧物理抖动造成的视觉卡顿。
-  //    10步×~7ms ≈ 70ms，总启动时间~398ms仍远低于500ms目标。
-  for (int i = 0; i < 10; i++)
+  //    preSteps=0: 仅1步(已在上面执行), 省时间
+  //    preSteps=10: 10步×~7ms ≈ 70ms, 充分展开初始冲量
+  for (int i = 0; i < preSteps; i++)
     updateSoftBody(physDt);
 
   // 6. 同步scale状态: 防止主循环中scale debounce误触发第二次rebuild

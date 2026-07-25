@@ -680,12 +680,13 @@ int main(int argc, char **argv) {
 
   // initSoftBodyRender() 已在 dx11Init 后调用（异步线程编译shader）
 
-  // ---- 粒子系统：后台线程初始化（不阻塞首图显示和主循环） ----
-  // glfwInit+GL上下文+纹理/shader/mesh创建全部在worker线程完成(~500ms)
-  // 主循环通过s_particleInitDone标志检测完成，期间正常渲染帧
+  // ---- 粒子系统：首帧Present之后同步初始化 ----
+  // 注意: ImGui不是线程安全的, initParticleUI内部调用AddFontFromFileTTF等ImGui API,
+  //       必须在主线程执行。后台线程会导致与主线程ImGui渲染并发→崩溃→UI冻结。
+  // 首帧Present之后执行(图片已可见)，~500ms阻塞仅影响第二帧，不影响首图显示时间。
   GLFWwindow* glParticleCtx = nullptr;
-  static std::atomic<bool> s_particleInitDone{false};
-  static std::atomic<bool> s_particleInitStarted{false};
+  static bool s_particleInitDone = false;
+  static bool s_particleInitStarted = false;
 
   // ---- SR 超分辨率引擎 ----
   double tBackendEnd = platformGetTime();
@@ -739,15 +740,12 @@ int main(int argc, char **argv) {
           .currentIndex()); // 首图从像素缓存直接上传（预加载器已并行解码）
   double tLoadEnd = platformGetTime();
 
-  // 注意: 不再同步执行 prepareFirstFramePhysics()
-  // 物理rebuild+预模拟在主循环前几帧自然完成(~100ms)，
-  // 首图立即显示，物理效果作为"入场动画"在首图可见后自然应用。
-  // 这消除了启动路径中最大的阻塞点(795ms同步物理预初始化)。
-
-  // 仅触发首次rebuild（异步线程构建，不阻塞），结果在主循环中处理
+  // 同步完成物理rebuild + GPU上传 + 首步物理步进
+  // 确保主循环Frame 1就有布料形变效果，消除"先平面后形变"的视觉延迟
+  // preSteps=0: 仅1步物理(省70ms), 布料效果在主循环中自然展开
   if (g_viewer.dimsLoaded &&
       !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic) {
-    updateSoftBody(0.0f); // 触发异步rebuild检测
+    prepareFirstFramePhysics(0);
   }
 
   double tTotalEnd = platformGetTime();
@@ -1166,7 +1164,7 @@ int main(int argc, char **argv) {
       static int s_particleBufSize = 0;
       // 碰撞背景上传: DX11模式下从backbuffer捕获图像内容
       static int s_collisionUploadCounter = 0;
-      if (s_particleInitDone.load() && particles::g_particleUI && glParticleCtx &&
+      if (s_particleInitDone && particles::g_particleUI && glParticleCtx &&
           (particles::g_particleUI->isActive() || autoTest)) {
         // 粒子FBO使用全分辨率 (与DX11 backbuffer 1:1匹配, 无缩放模糊)
         int particleW = g_dx11.width;
@@ -1278,19 +1276,16 @@ int main(int argc, char **argv) {
       dx11Present(syncInterval);
       tPresent = platformGetTime() - _tPresStart;
 
-      // ---- 粒子系统后台线程初始化 (首帧Present之后触发, 不阻塞主循环) ----
-      // glfwInit+GL上下文+纹理/shader/mesh创建全部在worker线程完成(~500ms)
-      // 主循环通过s_particleInitDone标志检测完成，期间正常渲染帧
-      if (!s_particleInitDone.load() && !s_particleInitStarted.load() && g_viewer.dimsLoaded) {
-        s_particleInitStarted.store(true);
-        dbgPrint("[fcc] >>> 粒子系统后台初始化线程启动\n");
-        std::thread([&glParticleCtx, fbW, fbH, openParticle]() {
-          double tPartInit = platformGetTime();
-          if (!glfwInit()) {
-            dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n");
-            s_particleInitDone.store(true);
-            return;
-          }
+      // ---- 粒子系统同步初始化 (首帧Present之后, 图片已可见) ----
+      // 必须在主线程执行: initParticleUI内部调用ImGui非线程安全API
+      if (!s_particleInitDone && !s_particleInitStarted && g_viewer.dimsLoaded) {
+        s_particleInitStarted = true;
+        dbgPrint("[fcc] >>> 粒子系统同步初始化开始\n");
+        double tPartInit = platformGetTime();
+        if (!glfwInit()) {
+          dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n");
+          s_particleInitDone = true;
+        } else {
           glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
           glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
           glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
@@ -1300,7 +1295,7 @@ int main(int argc, char **argv) {
             glfwMakeContextCurrent(glParticleCtx);
             int glInitRet = imgl3wInit();
             if (glInitRet == 0 && particles::initParticleUI(fbW, fbH)) {
-              dbgPrint("[fcc] 粒子系统初始化成功 (后台线程)\n");
+              dbgPrint("[fcc] 粒子系统初始化成功\n");
               setTestRunnerGLContext(glParticleCtx);
 
               // 自动加载当前媒体的粒子设置
@@ -1323,10 +1318,10 @@ int main(int argc, char **argv) {
             dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
           }
           glfwDefaultWindowHints();
-          s_particleInitDone.store(true);
-          dbgPrint("[fcc] 粒子系统初始化耗时: %.0fms\n",
-                   (platformGetTime() - tPartInit) * 1000);
-        }).detach();
+        }
+        s_particleInitDone = true;
+        dbgPrint("[fcc] 粒子系统初始化耗时: %.0fms\n",
+                 (platformGetTime() - tPartInit) * 1000);
       }
 
       // 截图模式

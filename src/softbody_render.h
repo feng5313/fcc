@@ -18,7 +18,8 @@ bool isSoftBodyGPUReady();
 /// 同步完成首次物理rebuild + GPU上传 + 首次物理步进
 /// 用于waitPhysicsReady=true时，在主循环前准备就绪
 /// 返回true表示物理已就绪，首帧即可显示带物理效果
-bool prepareFirstFramePhysics();
+/// preSteps: 额外预模拟步数(让初始冲量充分展开), 0=只做1步
+bool prepareFirstFramePhysics(int preSteps = 10);
 
 /// 每帧调用：物理步进 + 更新图片网格VBO
 void updateSoftBody(float dt);
