@@ -820,35 +820,23 @@ void ParticleSystem::update(float dt) {
         }
     }
 
-    // 读取活跃粒子计数 (每帧读取: counter SSBO仅16字节, myMemoryBarrier已确保数据可见)
-    // 关键用途: render()中用此值限制myDrawArraysInstanced的实例数
-    // 旧方案每60帧才读 → render()用maxParticles_=20000做实例数 → 1粒子时VS调用开销160000次
+    // 读取活跃粒子计数 — 仅供 UI 统计；render 仍画满池
+    // 每帧 Map 会强制 GL/GPU 同步，高帧率下极贵；降为约 10Hz
     {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-        uint32_t* cntPtr = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
-        if (cntPtr) {
-            int fc = (int)cntPtr[0];
-            stats_.activeParticles = (fc >= 0 && fc <= maxParticles_) ? (maxParticles_ - fc) : 0;
-            static int s_cntDiagCount = 0;
-            s_cntDiagCount++;
-            if (s_cntDiagCount <= 10) {
-                dbgPrint("[counter_readback] freeCount=%d active=%d maxP=%d\n",
-                         fc, stats_.activeParticles, maxParticles_);
+        static int s_counterReadAge = 0;
+        if (++s_counterReadAge >= 6 || stats_.activeParticles < 0) {
+            s_counterReadAge = 0;
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+            uint32_t* cntPtr = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+            if (cntPtr) {
+                int fc = (int)cntPtr[0];
+                stats_.activeParticles = (fc >= 0 && fc <= maxParticles_) ? (maxParticles_ - fc) : 0;
+                myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
             }
-            myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
-        } else {
-            static int s_mapFailCount = 0;
-            s_mapFailCount++;
-            if (s_mapFailCount <= 5)
-                dbgPrint("[counter_readback] mapBuffer FAILED!\n");
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         }
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
-    // render()使用的实例数: 必须覆盖整个SSBO范围
-    // 活跃粒子因LIFO空闲列表回收机制散布在 [0, maxParticles_) 任意索引，
-    // 不能假设它们集中在低索引区间。使用 activeParticles+N 做上界会导致
-    // 高索引存活粒子被截断→帧间activeCount波动时边界粒子反复出现/消失=闪烁
-    // VS对死亡粒子(life<=0)做early-return，仅读取2个float即跳过，开销极小
+    // 池已缩到 ~512（UI 上限 300），满池实例化可接受；死亡粒子 VS early-out
     renderInstanceCount_ = maxParticles_;
 
     glUseProgram(0);

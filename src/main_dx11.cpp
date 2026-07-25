@@ -31,6 +31,7 @@
 #include "texture_cache.h"
 #include "font_registry.h"
 #include "particle/particle_ui.h"
+#include "particle_dx_interop.h"
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -41,10 +42,11 @@
 // DX11 纹理管理接口（定义在 render_backend_dx11.cpp 中）
 extern "C" void *dx11GetTextureSRV(uint32_t handle);
 extern "C" uint32_t dx11CreateTexture(const uint8_t *rgba, int w, int h);
+extern "C" uint32_t dx11CreateStreamingTexture(int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t handle);
 extern "C" void dx11UpdateTexture(uint32_t handle, const uint8_t *rgba, int w, int h);
 // 全屏alpha blend叠加（定义在 render_backend_dx11.cpp 中）
-void dx11DrawFullscreen(uint32_t texId, bool alphaBlend);
+void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY = false);
 // OpenGL函数加载器初始化（定义在 imgui_impl_opengl3.cpp 中）
 extern "C" int imgl3wInit(void);
 
@@ -684,6 +686,7 @@ int main(int argc, char **argv) {
   // ImGui 非线程安全，必须在主线程；不可在布料已Present后无条件阻塞初始化。
   GLFWwindow* glParticleCtx = nullptr;
   static bool s_particleInitDone = false;
+  static ParticleDxInterop s_particleInterop;
   auto ensureParticleSystem = [&](bool openPanel) -> bool {
     if (s_particleInitDone)
       return particles::g_particleUI != nullptr;
@@ -705,6 +708,9 @@ int main(int argc, char **argv) {
       if (imgl3wInit() == 0 && particles::initParticleUI(fbW, fbH)) {
         dbgPrint("[fcc] 粒子系统初始化成功\n");
         setTestRunnerGLContext(glParticleCtx);
+        // RTX等NVIDIA: 零拷贝 GL↔DX11，避免全分辨率CPU回读卡在~120fps
+        if (particleInteropOpen(s_particleInterop))
+          dbgPrint("[fcc] 粒子DX互操作: 零拷贝启用\n");
         ok = true;
         const std::string& curPath = g_overlay.currentImage;
         auto partIt = g_overlay.imageParticles.find(curPath);
@@ -1230,36 +1236,27 @@ int main(int argc, char **argv) {
       double t3DStart = platformGetTime();
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
-      // 粒子系统渲染 (OpenGL FBO → 像素读回 → DX11纹理 → 全屏叠加)
-      // 全分辨率渲染: 粒子包含精细纹理(落叶/花瓣/雪花等), 半分辨率会导致明显模糊
-      // PBO双缓冲异步回读已消除GPU stall, 全分辨率数据传输开销可接受
+      // 粒子系统渲染
+      // 优先: WGL_NV_DX_interop2 零拷贝 (GL直接写DX共享纹理) → 可达接近无粒子帧率
+      // 回退: FBO→PBO→CPU→streaming DX纹理 (旧路径, ~120fps上限)
       static uint32_t s_particleTex = 0;
       static int s_particleTexW = 0, s_particleTexH = 0;
       static uint8_t* s_particleBuf = nullptr;
       static int s_particleBufSize = 0;
-      // 碰撞背景上传: DX11模式下从backbuffer捕获图像内容
-      static int s_collisionUploadCounter = 0;
+      static bool s_particleTexIsStreaming = false;
+      static bool s_particleUseInteropFlip = false;
       if (s_particleInitDone && particles::g_particleUI && glParticleCtx &&
           (particles::g_particleUI->isActive() || autoTest)) {
-        // 粒子FBO使用全分辨率 (与DX11 backbuffer 1:1匹配, 无缩放模糊)
         int particleW = g_dx11.width;
         int particleH = g_dx11.height;
         if (particleW < 1) particleW = 1;
         if (particleH < 1) particleH = 1;
 
-        // 分配粒子像素缓冲区(全分辨率)
-        int particleBufSize = particleW * particleH * 4;
-        if (particleBufSize > s_particleBufSize) {
-            delete[] s_particleBuf;
-            s_particleBuf = new uint8_t[particleBufSize];
-            s_particleBufSize = particleBufSize;
-        }
-
-        // 每隔~10帧上传碰撞背景 (低频更新, 避免每帧GPU stall)
-        s_collisionUploadCounter++;
-        if (particles::g_particleUI->isPixelCollisionEnabled() && 
-            g_viewer.dimsLoaded && s_collisionUploadCounter >= 10) {
-          s_collisionUploadCounter = 0;
+        // 每隔~0.1s 上传碰撞背景 (按时间，勿按主循环帧数——主循环可达数千fps)
+        static double s_lastCollisionUpload = 0;
+        if (particles::g_particleUI->isPixelCollisionEnabled() &&
+            g_viewer.dimsLoaded && (curTime - s_lastCollisionUpload) >= 0.1) {
+          s_lastCollisionUpload = curTime;
           static uint8_t* s_collisionBuf = nullptr;
           static int s_collisionBufSize = 0;
           int needSize = g_dx11.width * g_dx11.height * 4;
@@ -1269,22 +1266,38 @@ int main(int argc, char **argv) {
             s_collisionBufSize = needSize;
           }
           dx11CaptureBackground(s_collisionBuf, g_dx11.width, g_dx11.height);
-          // BGRA格式 (DX11 backbuffer), setCollisionBackground会转RGBA
           particles::g_particleUI->setCollisionBackground(s_collisionBuf, g_dx11.width, g_dx11.height, true);
         }
 
+        // 粒子物理/绘制限到 ~240Hz：展示层可跑数千 fps，粒子观感仍足够平滑
+        // （每帧 GL 上下文切换 + 2万实例化才是原先 ~260fps 的主因）
+        static double s_particleBudget = 0;
+        static double s_particleStamp = 0;
+        if (s_particleStamp <= 0) s_particleStamp = curTime;
+        s_particleBudget += curTime - s_particleStamp;
+        s_particleStamp = curTime;
+        const double kParticleInterval = 1.0 / 240.0;
+        bool runParticleFrame = autoTest || (s_particleBudget >= kParticleInterval) || !s_particleTex;
+
+        if (runParticleFrame) {
         glfwMakeContextCurrent(glParticleCtx);
         static bool s_fboFuncsInit = false;
         if (!s_fboFuncsInit) { initFBOFuncs(); s_fboFuncsInit = true; }
 
-        static double s_lastParticleTime = 0;
-        float particleDt = (float)(curTime - (s_lastParticleTime > 0 ? s_lastParticleTime : curTime - 0.016));
-        if (particleDt <= 0.0f || particleDt > 0.25f) particleDt = 0.016f; // 首帧或卡顿后使用默认值
-        s_lastParticleTime = curTime;
-        // 仅在粒子激活时才做GL渲染+PBO回读; 面板打开但未激活时跳过
+        float particleDt = (float)s_particleBudget;
+        if (particleDt <= 0.0f || particleDt > 0.25f) particleDt = (float)kParticleInterval;
+        s_particleBudget = 0;
+
         bool rendered = false;
+        bool usedInterop = false;
+
         if (autoTest) {
-            // auto-test: 渲染单个粒子到pixelBuffer
+            int particleBufSize = particleW * particleH * 4;
+            if (particleBufSize > s_particleBufSize) {
+                delete[] s_particleBuf;
+                s_particleBuf = new uint8_t[particleBufSize];
+                s_particleBufSize = particleBufSize;
+            }
             AutoTestRenderRequest req = autoTestGetRenderRequest();
             if (req.valid) {
                 rendered = particles::g_particleUI->renderSingleParticleToPixels(
@@ -1293,42 +1306,106 @@ int main(int argc, char **argv) {
                 if (rendered) autoTestNotifyRendered();
             }
         } else if (particles::g_particleUI->isActive()) {
-            rendered = particles::g_particleUI->renderToPixels(s_particleBuf, particleW, particleH, particleDt);
+            // ---- 零拷贝路径 ----
+            if (s_particleInterop.available || s_particleInterop.dxDevice) {
+              if (!s_particleInterop.available)
+                particleInteropOpen(s_particleInterop);
+              if (s_particleInterop.available &&
+                  particleInteropEnsureSize(s_particleInterop, particleW, particleH) &&
+                  particleInteropBegin(s_particleInterop)) {
+                particles::g_particleUI->setCollisionFBO(s_particleInterop.glFbo, particleW, particleH);
+                rendered = particles::g_particleUI->renderToBoundFBO(particleW, particleH, particleDt);
+                particleInteropEnd(s_particleInterop);
+                usedInterop = rendered;
+                if (rendered) {
+                  if (s_particleTex && s_particleTex != s_particleInterop.dxTexId) {
+                    dx11DestroyTexture(s_particleTex);
+                  }
+                  s_particleTex = s_particleInterop.dxTexId;
+                  s_particleTexW = particleW;
+                  s_particleTexH = particleH;
+                  s_particleTexIsStreaming = false;
+                  // interop 与 PBO 同向，勿翻 V
+                  s_particleUseInteropFlip = false;
+                }
+              }
+            }
+
+            // ---- PBO 回退路径 (streaming Map) ----
+            if (!usedInterop) {
+              int particleBufSize = particleW * particleH * 4;
+              if (particleBufSize > s_particleBufSize) {
+                  delete[] s_particleBuf;
+                  s_particleBuf = new uint8_t[particleBufSize];
+                  s_particleBufSize = particleBufSize;
+              }
+              rendered = particles::g_particleUI->renderToPixels(
+                  s_particleBuf, particleW, particleH, particleDt);
+              if (rendered) {
+                if (s_particleTex && (s_particleTexW != particleW || s_particleTexH != particleH ||
+                                      !s_particleTexIsStreaming ||
+                                      s_particleTex == s_particleInterop.dxTexId)) {
+                  if (s_particleTex != s_particleInterop.dxTexId)
+                    dx11DestroyTexture(s_particleTex);
+                  s_particleTex = 0;
+                }
+                if (!s_particleTex) {
+                  s_particleTex = dx11CreateStreamingTexture(particleW, particleH);
+                  s_particleTexIsStreaming = true;
+                  s_particleTexW = particleW;
+                  s_particleTexH = particleH;
+                }
+                if (s_particleTex)
+                  dx11UpdateTexture(s_particleTex, s_particleBuf, particleW, particleH);
+                s_particleUseInteropFlip = false;
+              }
+            }
         }
 
-        if (rendered) {
-          // auto-test: 设置粒子FBO诊断buffer供test_runner分析
-          if (autoTest) setParticleDiagBuffer(s_particleBuf, particleW, particleH);
-          if (s_particleTexW != particleW || s_particleTexH != particleH) {
-            if (s_particleTex) dx11DestroyTexture(s_particleTex);
-            s_particleTex = dx11CreateTexture(s_particleBuf, particleW, particleH);
+        if (autoTest && rendered) {
+          setParticleDiagBuffer(s_particleBuf, particleW, particleH);
+          if (s_particleTexW != particleW || s_particleTexH != particleH || !s_particleTex) {
+            if (s_particleTex && s_particleTex != s_particleInterop.dxTexId)
+              dx11DestroyTexture(s_particleTex);
+            s_particleTex = dx11CreateStreamingTexture(particleW, particleH);
             s_particleTexW = particleW;
             s_particleTexH = particleH;
-          } else {
-            dx11UpdateTexture(s_particleTex, s_particleBuf, particleW, particleH);
+            s_particleTexIsStreaming = true;
           }
-        } else {
-          // 粒子未激活：销毁旧纹理，避免残留最后一帧
-          if (s_particleTex) { dx11DestroyTexture(s_particleTex); s_particleTex = 0; }
-          s_particleTexW = 0; s_particleTexH = 0; // 重置尺寸，确保下次激活时重建纹理
+          if (s_particleTex)
+            dx11UpdateTexture(s_particleTex, s_particleBuf, particleW, particleH);
+          s_particleUseInteropFlip = false;
         }
-        // glFlush确保PBO异步读回命令提交到GPU队列, 避免下一帧glMapBuffer stall
-        // DX11模式下glFlush不在静态链接中, 需动态获取
+
+        if (!rendered && !usedInterop) {
+          if (s_particleTex && s_particleTex != s_particleInterop.dxTexId) {
+            dx11DestroyTexture(s_particleTex);
+            s_particleTex = 0;
+          } else if (s_particleTex == s_particleInterop.dxTexId) {
+            s_particleTex = 0;
+          }
+          s_particleTexW = 0;
+          s_particleTexH = 0;
+        }
+
         typedef void (*PFN_GLFLUSH)(void);
         static PFN_GLFLUSH pFlush = (PFN_GLFLUSH)glfwGetProcAddress("glFlush");
-        if (pFlush) pFlush();
+        if (pFlush && !usedInterop) pFlush();
         glfwMakeContextCurrent(nullptr);
-      }
+        } // runParticleFrame — 跳过的帧复用上一张粒子纹理叠加
+      } // particles active
 
       // 粒子未激活时清理残留纹理
       if (particles::g_particleUI && !particles::g_particleUI->isActive() && s_particleTex) {
-        dx11DestroyTexture(s_particleTex); s_particleTex = 0;
+        if (s_particleTex != s_particleInterop.dxTexId)
+          dx11DestroyTexture(s_particleTex);
+        s_particleTex = 0;
         s_particleTexW = 0; s_particleTexH = 0;
       }
 
       // 粒子纹理全屏叠加（在ImGui之前，粒子在图片上方但UI面板下方）
       if (s_particleTex) {
-        dx11DrawFullscreen(s_particleTex, true);
+        dx11DrawFullscreen(s_particleTex, true, s_particleUseInteropFlip);
       }
 
       // ImGui 渲染（最上层）
@@ -1420,6 +1497,14 @@ int main(int argc, char **argv) {
   stopPreloader();
   dbgPrint("[fcc] 预加载器已停止: %.0fms\n",
            (platformGetTime() - tPreloaderStop) * 1000);
+
+  if (glParticleCtx) {
+    glfwMakeContextCurrent(glParticleCtx);
+    particleInteropClose(s_particleInterop);
+    glfwMakeContextCurrent(nullptr);
+    glfwDestroyWindow(glParticleCtx);
+    glParticleCtx = nullptr;
+  }
 
   if (render::g_backend) {
     if (g_mesh != render::INVALID_MESH)

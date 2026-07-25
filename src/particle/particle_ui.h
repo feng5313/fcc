@@ -157,6 +157,10 @@ public:
     // 输出: pixelBuffer (RGBA, w*h*4)
     bool renderToPixels(unsigned char* pixelBuffer, int w, int h, float dt);
 
+    // DX11零拷贝: 渲染到当前已绑定的FBO（不读回），返回是否有内容需叠加
+    // 调用前需已 bind FBO + MakeContextCurrent；viewport/clear 由本函数处理
+    bool renderToBoundFBO(int w, int h, float dt);
+
     // auto-test专用: 渲染单个粒子到pixelBuffer (黑色底图, 同步glReadPixels)
     // type=0..13, texIdx=atlas slot index, hue/lit/size=粒子参数
     bool renderSingleParticleToPixels(unsigned char* pixelBuffer, int w, int h,

@@ -55,7 +55,7 @@ bool ParticleUI::init(int screenW, int screenH) {
         return false;
     }
     dbgPrint("[particle_ui] textures OK, initParticleSystem...\n"); fflush(stderr);
-    if (!initParticleSystem(20000)) {
+    if (!initParticleSystem(512)) {
         dbgPrint("[particle_ui] Failed to init particle system\n");
         return false;
     }
@@ -1619,6 +1619,44 @@ void ParticleUI::setCollisionBackground(const uint8_t* data, int w, int h, bool 
     pendingCollisionBgH_ = h;
     pendingCollisionBgIsBGRA_ = bgra;
     hasPendingCollisionBg_ = true;
+}
+
+bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
+#ifdef FCC_USE_DX11
+    if (pendingKillAll_) {
+        if (g_particleSystem) g_particleSystem->killAllParticles();
+        pendingKillAll_ = false;
+    }
+    if (!active_ || !g_particleSystem) return false;
+
+    glViewport(0, 0, w, h);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    bool screenSizeChanged = (screenW_ != w || screenH_ != h);
+    g_particleSystem->setScreenSize(w, h);
+    screenW_ = w;
+    screenH_ = h;
+    if (screenSizeChanged)
+        rebuildAllEmitters();
+
+    if (hasPendingCollisionBg_ && g_collisionSystem) {
+        g_collisionSystem->uploadBackground(pendingCollisionBg_.data(),
+                                             pendingCollisionBgW_,
+                                             pendingCollisionBgH_,
+                                             pendingCollisionBgIsBGRA_);
+        hasPendingCollisionBg_ = false;
+    }
+
+    // 碰撞系统需要FBO名；interop路径由调用方 setCollisionFBO
+    updateAndRender(dt);
+
+    int emitterCount = g_particleSystem->getEmitterCount();
+    return emitterCount > 0;
+#else
+    (void)w; (void)h; (void)dt;
+    return false;
+#endif
 }
 
 bool ParticleUI::renderToPixels(unsigned char* pixelBuffer, int w, int h, float dt) {

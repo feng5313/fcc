@@ -73,8 +73,8 @@ float4 main(PS_IN i) : SV_Target {
 
 // DX11 纹理池
 struct DX11Tex { ID3D11Texture2D* tex=nullptr; ID3D11ShaderResourceView* srv=nullptr; int w=0,h=0; bool dynamic=false; };
-static std::unordered_map<uint32_t, DX11Tex> g_dx11Textures;
-static uint32_t g_nextTexId = 1;
+std::unordered_map<uint32_t, DX11Tex> g_dx11Textures;
+uint32_t g_nextTexId = 1;
 
 class DX11Backend : public Backend {
 public:
@@ -403,11 +403,50 @@ extern "C" void dx11UpdateTexture(uint32_t handle, const uint8_t* rgba, int w, i
     if (render::g_backend) render::g_backend->updateTextureData((render::TexHandle)handle, rgba, w, h);
 }
 
+extern "C" uint32_t dx11CreateSharedColorTexture(int w, int h, void** outTex2D) {
+    if (outTex2D) *outTex2D = nullptr;
+    if (!g_dx11.device || w <= 0 || h <= 0) return 0;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    td.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+    render::DX11Tex e;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &e.tex)))
+        return 0;
+    D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+    svd.Format = td.Format;
+    svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    svd.Texture2D.MipLevels = 1;
+    if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) {
+        e.tex->Release();
+        return 0;
+    }
+    e.w = w;
+    e.h = h;
+    uint32_t id = render::g_nextTexId++;
+    render::g_dx11Textures[id] = e;
+    if (outTex2D)
+        *outTex2D = e.tex;
+    return id;
+}
+
+extern "C" uint32_t dx11CreateStreamingTexture(int w, int h) {
+    return render::g_backend
+               ? (uint32_t)render::g_backend->createStreamingTexture(w, h)
+               : 0;
+}
+
 // ============================================================================
 // 全屏 alpha-blend 叠加渲染（粒子系统用）
-// 简单的三角形 strip 覆盖全屏，采样纹理 + premultiplied alpha 混合
 // ============================================================================
 static ID3D11VertexShader* s_overlayVS = nullptr;
+static ID3D11VertexShader* s_overlayVSFlip = nullptr;
 static ID3D11PixelShader* s_overlayPS = nullptr;
 static ID3D11InputLayout* s_overlayIL = nullptr;
 
@@ -415,12 +454,21 @@ static const char* kOverlayVS = R"(
 struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 VS_OUT main(uint vid : SV_VertexID) {
     VS_OUT o;
-    // 全屏三角形 strip: 4 corners
     float2 pts[4] = { float2(-1,-1), float2(1,-1), float2(-1,1), float2(1,1) };
-    // UV V翻转: GL FBO数据是bottom-to-top, DX11纹理top-to-top加载
-    // glReadPixels row0 = GL底部 → DX11纹理row0 = top
-    // 所以需要翻转V使屏幕底部采样纹理top(=GL底部)
+    // PBO回读路径: glReadPixels bottom-up → DX row0=GL底 → 需V翻转
     float2 uvs[4] = { float2(0,0), float2(1,0), float2(0,1), float2(1,1) };
+    o.pos = float4(pts[vid], 0, 1);
+    o.uv = uvs[vid];
+    return o;
+}
+)";
+static const char* kOverlayVSFlip = R"(
+struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+VS_OUT main(uint vid : SV_VertexID) {
+    VS_OUT o;
+    float2 pts[4] = { float2(-1,-1), float2(1,-1), float2(-1,1), float2(1,1) };
+    // 零拷贝 interop: GL FBO 与 DX 共享同一 D3D 纹理，屏幕Y与纹理V同向
+    float2 uvs[4] = { float2(0,1), float2(1,1), float2(0,0), float2(1,0) };
     o.pos = float4(pts[vid], 0, 1);
     o.uv = uvs[vid];
     return o;
@@ -436,7 +484,7 @@ float4 main(PS_IN i) : SV_Target {
 }
 )";
 
-void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
+void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY) {
     if (!g_dx11.context || !g_dx11.rtv) return;
 
     // 恢复渲染目标 (dx11CaptureBackground/dx11Readback可能解绑了RTV)
@@ -445,16 +493,19 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
 
     // 首次编译 shader
     if (!s_overlayVS) {
-        ID3DBlob* vsBlob = nullptr, *psBlob = nullptr;
+        ID3DBlob* vsBlob = nullptr, *psBlob = nullptr, *vsFlipBlob = nullptr;
         D3DCompile(kOverlayVS, strlen(kOverlayVS), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vsBlob, nullptr);
+        D3DCompile(kOverlayVSFlip, strlen(kOverlayVSFlip), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vsFlipBlob, nullptr);
         D3DCompile(kOverlayPS, strlen(kOverlayPS), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &psBlob, nullptr);
         if (vsBlob) g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &s_overlayVS);
+        if (vsFlipBlob) g_dx11.device->CreateVertexShader(vsFlipBlob->GetBufferPointer(), vsFlipBlob->GetBufferSize(), nullptr, &s_overlayVSFlip);
         if (psBlob) g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &s_overlayPS);
-        // 无输入layout — 使用 SV_VertexID
         if (vsBlob) vsBlob->Release();
+        if (vsFlipBlob) vsFlipBlob->Release();
         if (psBlob) psBlob->Release();
     }
-    if (!s_overlayVS || !s_overlayPS) return;
+    ID3D11VertexShader* vs = (flipY && s_overlayVSFlip) ? s_overlayVSFlip : s_overlayVS;
+    if (!vs || !s_overlayPS) return;
 
     // 获取纹理SRV
     ID3D11ShaderResourceView* srv = (ID3D11ShaderResourceView*)dx11GetTextureSRV(texId);
@@ -470,7 +521,7 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
     // 设置渲染状态
     g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     g_dx11.context->IASetInputLayout(nullptr); // 无顶点输入
-    g_dx11.context->VSSetShader(s_overlayVS, nullptr, 0);
+    g_dx11.context->VSSetShader(vs, nullptr, 0);
     g_dx11.context->PSSetShader(s_overlayPS, nullptr, 0);
     g_dx11.context->PSSetShaderResources(0, 1, &srv);
 
@@ -509,6 +560,11 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
     // 解绑SRV，避免后续渲染状态污染
     ID3D11ShaderResourceView* nullSrv = nullptr;
     g_dx11.context->PSSetShaderResources(0, 1, &nullSrv);
+}
+
+// 兼容旧调用
+void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
+    dx11DrawFullscreen(texId, alphaBlend, false);
 }
 
 #endif // FCC_USE_DX11

@@ -186,7 +186,7 @@ public:
     ~ParticleSystem();
 
     // 初始化GPU资源 (在渲染上下文创建后调用)
-    bool init(int maxParticles = 20000);
+    bool init(int maxParticles = 512);
     void shutdown();
 
     // 添加发射器, 返回发射器ID
@@ -292,7 +292,7 @@ private:
 extern ParticleSystem* g_particleSystem;
 
 // 初始化/销毁全局实例
-bool initParticleSystem(int maxParticles = 20000);
+bool initParticleSystem(int maxParticles = 512);
 void shutdownParticleSystem();
 
 } // namespace particles
