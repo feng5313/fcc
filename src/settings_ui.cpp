@@ -976,6 +976,23 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
+    {
+      std::string sc = keybinds().shortcutForAction("toggle_particle_panel");
+      if (sc.empty())
+        sc = "P";
+      bool particleOpen =
+          particles::g_particleUI && particles::g_particleUI->isPanelOpen();
+      if (ImGui::MenuItem(particleOpen ? _("退出粒子编辑") : _("粒子系统编辑"),
+                          sc.c_str())) {
+        if (particles::g_particleUI) {
+          particles::g_particleUI->toggleUI();
+        } else {
+          v.requestParticleInit = true;
+          v.requestParticlePanel = true;
+        }
+        ImGui::CloseCurrentPopup();
+      }
+    }
 
     // ---- 线框编辑模式：复制/剪切/粘贴/删除/撤销/重做 ----
     if (g_overlay.visible) {

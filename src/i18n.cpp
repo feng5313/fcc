@@ -75,6 +75,8 @@ void I18n::initDefaults() {
     // 软体编辑→布料区域编辑 (zh_CN)
     t["布料区域编辑"] = "布料区域编辑";
     t["退出布料编辑"] = "退出布料编辑";
+    t["粒子系统编辑"] = "粒子系统编辑";
+    t["退出粒子编辑"] = "退出粒子编辑";
     t["右键画线框"] = "右键画线框";
     t["已添加圆形"] = "已添加圆形";
     t["已添加椭圆"] = "已添加椭圆";
@@ -270,6 +272,8 @@ void I18n::initDefaults() {
     t["关闭速退模式"] = "Disable Quick Exit";
     t["退出布料编辑"] = "Exit Cloth Edit";
     t["布料区域编辑"] = "Cloth Area Edit";
+    t["粒子系统编辑"] = "Particle System Edit";
+    t["退出粒子编辑"] = "Exit Particle Edit";
     t["右键画线框"] = "Right-click to draw";
     t["已添加椭圆"] = "Ellipse added";
     t["视频截帧"] = "Video Frame Capture";
@@ -815,6 +819,8 @@ void I18n::initDefaults() {
     t["关闭速退模式"] = "常駐モード終了";
     t["退出布料编辑"] = "クロス編集終了";
     t["布料区域编辑"] = "クロスエリア編集";
+    t["粒子系统编辑"] = "パーティクル編集";
+    t["退出粒子编辑"] = "パーティクル編集終了";
     t["右键画线框"] = "右クリックで描画";
     t["已添加椭圆"] = "楕円を追加しました";
     t["视频截帧"] = "動画フレーム保存";
@@ -1348,6 +1354,8 @@ void I18n::initDefaults() {
     t["关闭速退模式"] = "Quitter le mode résident";
     t["退出布料编辑"] = "Quitter l'édition tissu";
     t["布料区域编辑"] = "Édition zone tissu";
+    t["粒子系统编辑"] = "Édition particules";
+    t["退出粒子编辑"] = "Quitter l'édition particules";
     t["右键画线框"] = "Clic droit pour dessiner";
     t["已添加椭圆"] = "Ellipse ajoutée";
     t["视频截帧"] = "Capture d'image vidéo";
@@ -1888,6 +1896,8 @@ void I18n::initDefaults() {
     t["关闭速退模式"] = "Quick Exit Mode beenden";
     t["退出布料编辑"] = "Stoffbearbeitung beenden";
     t["布料区域编辑"] = "Stoffbereichsbearbeitung";
+    t["粒子系统编辑"] = "Partikelsystem bearbeiten";
+    t["退出粒子编辑"] = "Partikelbearbeitung beenden";
     t["右键画线框"] = "Rechtsklick zum Zeichnen";
     t["已添加椭圆"] = "Ellipse hinzugefügt";
     t["视频截帧"] = "Videobild speichern";
@@ -2426,6 +2436,8 @@ void I18n::initDefaults() {
     t["关闭速退模式"] = "Disable Quick Exit";
     t["退出布料编辑"] = "Salir edición tela";
     t["布料区域编辑"] = "Edición zona tela";
+    t["粒子系统编辑"] = "Edición de partículas";
+    t["退出粒子编辑"] = "Salir edición partículas";
     t["右键画线框"] = "Clic derecho para dibujar";
     t["已添加椭圆"] = "Elipse añadida";
     t["视频截帧"] = "Captura de fotograma";
