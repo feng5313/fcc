@@ -287,10 +287,13 @@ bool ParticleSystem::init(int maxParticles) {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 创建计数器SSBO ----
+    // [0]=freeCount, [1]=aliveCount, [2..33]=emitterAlive[32]
     glGenBuffers(1, &gpu_->counterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-    uint32_t counters[4] = {(uint32_t)maxParticles, 0, 0, 0}; // freeCount=maxParticles
-    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(counters), counters, GL_DYNAMIC_COPY);
+    std::vector<uint32_t> counters(36, 0);
+    counters[0] = (uint32_t)maxParticles; // freeCount
+    glBufferData(GL_SHADER_STORAGE_BUFFER, counters.size() * sizeof(uint32_t),
+                 counters.data(), GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 创建发射器SSBO ----
@@ -480,10 +483,12 @@ void ParticleSystem::killAllParticles() {
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     maxParticles_ * sizeof(uint32_t), freeIndices.data());
 
-    // 重置计数器: freeCount=maxParticles, aliveCount=0
+    // 重置计数器: freeCount=maxParticles, aliveCount=0, emitterAlive[*]=0
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-    uint32_t counters[4] = {(uint32_t)maxParticles_, 0, 0, 0};
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(counters), counters);
+    std::vector<uint32_t> counters(36, 0);
+    counters[0] = (uint32_t)maxParticles_;
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                    counters.size() * sizeof(uint32_t), counters.data());
 
     // 清零粒子数据 (life=0 → 死亡状态)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
@@ -535,6 +540,7 @@ void ParticleSystem::uploadEmitterData() {
         g.posShape[3] = (float)em.shape;
         g.sizeDir[0] = em.sizeX; g.sizeDir[1] = em.sizeY; g.sizeDir[2] = em.sizeZ;
         g.sizeDir[3] = em.colorAlpha; // alpha传递到Emit CS的sizeDir.w
+        g.velParams[0] = (float)std::max(em.maxParticles, 1); // 每发射器活跃上限 (Emit CS)
         g.typeParams[0] = (float)em.type;
         // textureIndex: emitter中存储的是相对变体索引(0=第一种, 1=第二种...)
         // tp.textureIndex是该类型的atlas基地址(如TEX_PETAL_BASE=10)

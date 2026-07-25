@@ -153,16 +153,38 @@ void ParticleUI::rebuildCurrentSlotEmitter() {
 
 void ParticleUI::rebuildAllEmitters() {
     // 重建所有slot的emitter (图片尺寸/位置/缩放变化时调用)
+    // 关键: 必须用当前媒体的完整slot列表, 不能只用lastAppliedSettings_或只重建currentSlot_
+    // 否则缩放/FBO尺寸变化时, 第2个及之后的slot发射器停在旧世界坐标, 粒子一出生就被边界回收 → "莫名停止发射"
     if (!g_particleSystem) return;
 
+    extern OverlayState g_overlay;
+    auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
+    if (it != g_overlay.imageParticles.end() && !it->second.empty()) {
+        auto& vec = it->second;
+        int savedSlot = currentSlot_;
+        if (savedSlot >= 0 && savedSlot < (int)vec.size())
+            vec[savedSlot] = getSettings();
+        applySettingsList(vec);
+        // applySettingsList 会把面板切回 slot 0, 恢复用户正在编辑的slot
+        if (savedSlot > 0 && savedSlot < (int)vec.size()) {
+            currentSlot_ = savedSlot;
+            setMembersFromSettings(vec[savedSlot]);
+            currentPreset_ = (vec[savedSlot].preset >= (int)PresetEffect::CustomPresetBase)
+                                 ? vec[savedSlot].preset : -1;
+            active_ = vec[savedSlot].active;
+            if (savedSlot < (int)slotEmitterGroups_.size())
+                emitterIds_ = slotEmitterGroups_[savedSlot];
+            else
+                emitterIds_.clear();
+        }
+        return;
+    }
+
     if (!lastAppliedSettings_.empty()) {
-        // 多slot场景: 使用完整的设置列表重建所有slot
         applySettingsList(lastAppliedSettings_);
     } else if (currentPreset_ >= (int)PresetEffect::CustomPresetBase) {
-        // 单slot自定义预设
         applyPreset();
     } else {
-        // 单slot自定义粒子(preset=-1): 重建当前slot
         rebuildCurrentSlotEmitter();
     }
 }
@@ -411,7 +433,7 @@ void ParticleUI::getScopeRect(float& left, float& top, float& right, float& bott
 }
 
 void ParticleUI::updateAndRender(float dt) {
-    // 延迟GPU操作: 在GL context内执行killAllParticles (即使active_=false也要执行)
+    // 延迟GPU操作: 在GL context内执行killAllParticles (即使当前slot未激活也要执行)
     if (pendingKillAll_) {
         if (g_particleSystem) g_particleSystem->killAllParticles();
         pendingKillAll_ = false;
@@ -420,7 +442,15 @@ void ParticleUI::updateAndRender(float dt) {
     // 在GL上下文中flush待上传的按需贴图 (ensureSlots标记的CPU端贴图)
     if (g_particleTextures) g_particleTextures->flushPendingUploads();
 
-    if (!active_ || !g_particleSystem) return;
+    // 多slot: 只要任一slot仍有发射器就继续更新, 不能用当前编辑slot的active_一刀切
+    // 否则切换到未激活的slot编辑时, 其它正在发射的配置也会全部停更
+    bool anyEmitters = !emitterIds_.empty();
+    if (!anyEmitters) {
+        for (const auto& g : slotEmitterGroups_) {
+            if (!g.empty()) { anyEmitters = true; break; }
+        }
+    }
+    if (!anyEmitters || !g_particleSystem) return;
 
     // 像素碰撞: 使用预上传的碰撞纹理 (不依赖FBO捕获)
     // DX11模式下粒子FBO被清除为透明, 无背景内容可捕获
@@ -679,8 +709,14 @@ void ParticleUI::renderUI() {
                      ImGui::GetWindowContentRegionMin().x;
     ImGui::PushItemWidth(contentW * 0.5f);
 
-    // === 状态控制 ===
-    ImGui::Checkbox(TI(u8"激活", "##active").c_str(), &active_);
+    // === 状态控制 (当前slot) ===
+    if (ImGui::Checkbox(TI(u8"激活", "##active").c_str(), &active_)) {
+        if (active_) {
+            rebuildCurrentSlotEmitter();
+        } else {
+            clearEmitters(); // 仅清除当前slot的发射器, 其它slot继续发射
+        }
+    }
 
     // === 多配置Slot选择 ===
     // 粒子面板是编辑工具: 切换/新增/删除只改变面板编辑目标, 不影响其他slot的显示
@@ -1200,6 +1236,7 @@ void ParticleUI::renderUI() {
                 bool changed = memcmp(&vec[currentSlot_], &newSettings, sizeof(particles::ParticleSettings)) != 0;
                 if (changed) {
                     vec[currentSlot_] = newSettings;
+                    lastAppliedSettings_ = vec; // 与磁盘状态同步, 供无currentImage回退路径使用
                     g_overlay.save(curPath);
                 }
             }
@@ -1590,15 +1627,15 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings>& list) {
         }
     }
 
-    // 恢复第一个slot的成员变量 (面板显示slot 0)
+    // 恢复第一个slot的成员变量 (面板默认显示slot 0; 调用方可再切回)
     currentSlot_ = 0;
     setMembersFromSettings(list[0]);
-    if (!list.empty()) {
-        currentPreset_ = (list[0].preset >= (int)PresetEffect::CustomPresetBase) ? list[0].preset : -1;
-    }
+    currentPreset_ = (list[0].preset >= (int)PresetEffect::CustomPresetBase) ? list[0].preset : -1;
     active_ = list[0].active;
     if (currentSlot_ < (int)slotEmitterGroups_.size())
         emitterIds_ = slotEmitterGroups_[currentSlot_];
+    else
+        emitterIds_.clear();
 }
 
 void shutdownParticleUI() {
@@ -1627,7 +1664,14 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
         if (g_particleSystem) g_particleSystem->killAllParticles();
         pendingKillAll_ = false;
     }
-    if (!active_ || !g_particleSystem) return false;
+    // 多slot: 任一slot有发射器即需渲染 (勿用当前编辑slot的active_)
+    bool anyEmitters = !emitterIds_.empty();
+    if (!anyEmitters) {
+        for (const auto& g : slotEmitterGroups_) {
+            if (!g.empty()) { anyEmitters = true; break; }
+        }
+    }
+    if (!anyEmitters || !g_particleSystem) return false;
 
     glViewport(0, 0, w, h);
     glClearColor(0, 0, 0, 0);
@@ -1662,8 +1706,15 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
 bool ParticleUI::renderToPixels(unsigned char* pixelBuffer, int w, int h, float dt) {
     if (!g_particleSystem || !pixelBuffer) return false;
 
-    // 即使active_=false, 如有pendingKillAll仍需执行(GPU清零)
-    if (!active_ && !pendingKillAll_) return false;
+    bool anyEmitters = !emitterIds_.empty();
+    if (!anyEmitters) {
+        for (const auto& g : slotEmitterGroups_) {
+            if (!g.empty()) { anyEmitters = true; break; }
+        }
+    }
+
+    // 即使当前无发射器, 如有pendingKillAll仍需执行(GPU清零)
+    if (!anyEmitters && !pendingKillAll_) return false;
 
     // 无粒子时跳过渲染+PBO回读(帧率优化: 0粒子时不应有8MB GPU→CPU传输)
     // pendingKillAll_需要在GL context内执行, 所以不能直接return
@@ -1672,7 +1723,7 @@ bool ParticleUI::renderToPixels(unsigned char* pixelBuffer, int w, int h, float 
         if (g_particleSystem) g_particleSystem->killAllParticles();
         pendingKillAll_ = false;
     }
-    if (!active_ || !g_particleSystem) return false;
+    if (!anyEmitters || !g_particleSystem) return false;
 
     // 注意: 不能在此处检查 stats.activeParticles/emitAccumulator 来决定是否跳过渲染!
     // 因为 emitAccumulator 只在 update()→uploadEmitterData() 中更新,

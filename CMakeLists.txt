@@ -2,6 +2,12 @@ cmake_minimum_required(VERSION 3.15)
 
 # 在 project() 之前启用 CMP0091，使 MSVC 运行时库由抽象变量控制
 cmake_policy(SET CMP0091 NEW)
+# CMP0141: 用 MSVC_DEBUG_INFORMATION_FORMAT 控制 /Zi；须在 project()/目标创建前设置
+if(POLICY CMP0141)
+    cmake_policy(SET CMP0141 NEW)
+endif()
+# Release/MinSizeRel 不生成 PDB；仅 Debug/RelWithDebInfo 生成
+set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>")
 
 project(fcc LANGUAGES C CXX)
 
@@ -49,10 +55,14 @@ configure_file(
     @ONLY
 )
 
-# Default build type: Release with debug info
+# Default / requested build type
+# 注意: Visual Studio 多配置生成器下真正参与编译的是 --config；
+# 但仍写入 CACHE，避免残留的 RelWithDebInfo 误导日志/单配置生成器。
 if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
+# 允许命令行 -DCMAKE_BUILD_TYPE=xxx 覆盖缓存中的旧值
+set(CMAKE_BUILD_TYPE "${CMAKE_BUILD_TYPE}" CACHE STRING "Build type" FORCE)
 message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 
 # ---- 编译器检测 ----
@@ -62,11 +72,17 @@ if(MSVC)
     add_compile_options(/utf-8 /W1 /bigobj /Zc:__cplusplus /MP /EHa)
     # 防止 Windows.h 定义 min/max 宏干扰 std::min/std::max
     add_compile_definitions(NOMINMAX)
-    # Release 优化 + 调试符号（生成 PDB 供崩溃调用栈解析）
-    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /O2 /Zi")
-    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} /O2 /Zi")
-    # 确保 linker 生成 PDB 文件（MSVC RelWithDebInfo 默认生成，显式指定以确保）
-    set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} /DEBUG")
+    # RelWithDebInfo: 优化 + PDB；Release: 明确禁止 PDB
+    set(CMAKE_CXX_FLAGS_RELEASE "/O2 /Ob2 /DNDEBUG" CACHE STRING "Release CXX flags" FORCE)
+    set(CMAKE_C_FLAGS_RELEASE "/O2 /Ob2 /DNDEBUG" CACHE STRING "Release C flags" FORCE)
+    string(REGEX REPLACE "/Z[iI7]" "" _cxx_rwdi "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${_cxx_rwdi} /O2 /Zi" CACHE STRING "RelWithDebInfo CXX flags" FORCE)
+    set(CMAKE_EXE_LINKER_FLAGS_RELEASE "/INCREMENTAL:NO /DEBUG:NONE" CACHE STRING "Release exe link flags" FORCE)
+    set(CMAKE_SHARED_LINKER_FLAGS_RELEASE "/INCREMENTAL:NO /DEBUG:NONE" CACHE STRING "Release shared link flags" FORCE)
+    set(CMAKE_MODULE_LINKER_FLAGS_RELEASE "/INCREMENTAL:NO /DEBUG:NONE" CACHE STRING "Release module link flags" FORCE)
+    set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} /DEBUG" CACHE STRING "" FORCE)
+    set(CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO} /DEBUG" CACHE STRING "" FORCE)
+    add_link_options("$<$<CONFIG:Release>:/DEBUG:NONE>")
     # 静态链接 CRT (/MT) — 不依赖 vcruntime/msvcp DLL
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
     # stb_image 的 DEFLATE/PNG 解码器在栈上有固定大小缓冲区，

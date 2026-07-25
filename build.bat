@@ -1,17 +1,18 @@
 @echo off
 cd /d "%~dp0"
 
-rem BUILD_CONFIG: Release / RelWithDebInfo / Debug
-rem Default: RelWithDebInfo (with debug symbols for crash callstack)
-if not defined BUILD_CONFIG set BUILD_CONFIG=RelWithDebInfo
+rem Usage: build.bat [Release|RelWithDebInfo|Debug]
+rem 默认 Release。故意忽略环境变量 BUILD_CONFIG，避免被旧会话的 RelWithDebInfo 污染。
+set "BUILD_CONFIG=Release"
+if not "%~1"=="" set "BUILD_CONFIG=%~1"
 
-echo === CMake configure (MSVC / DX11) ===
+echo === CMake configure (MSVC / DX11) [%BUILD_CONFIG%] ===
 if not exist build mkdir build
 cd build
 echo === Copy resources ===
 copy ..\res\fcc.ico .\ >nul 2>&1
 rem fcc_jpg.h 由 CMake 生成到 build/，勿再写 src/
-cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON
+cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%
 if errorlevel 1 (
     echo CMAKE CONFIGURE FAILED
     exit /b 1
@@ -31,7 +32,12 @@ ping -n 3 127.0.0.1 >nul 2>&1
 if not exist "C:\Tools\fcc" mkdir "C:\Tools\fcc"
 copy /y %BUILD_CONFIG%\fcc.exe "C:\Tools\fcc\fcc.exe"
 if errorlevel 1 echo WARNING: fcc.exe copy failed
-copy /y %BUILD_CONFIG%\fcc.pdb "C:\Tools\fcc\fcc.pdb" >nul 2>&1
+if /I "%BUILD_CONFIG%"=="Release" (
+    rem Release 不生成/不部署 pdb；清掉旧的 RelWithDebInfo pdb 避免误导
+    if exist "C:\Tools\fcc\fcc.pdb" del /f /q "C:\Tools\fcc\fcc.pdb" >nul 2>&1
+) else (
+    copy /y %BUILD_CONFIG%\fcc.pdb "C:\Tools\fcc\fcc.pdb" >nul 2>&1
+)
 rem Plugin DLLs + dependencies go to plugins subdirectory
 if not exist "C:\Tools\fcc\plugins" mkdir "C:\Tools\fcc\plugins"
 copy /y %BUILD_CONFIG%\fcc_mpv_plugin.dll "C:\Tools\fcc\plugins\fcc_mpv_plugin.dll"

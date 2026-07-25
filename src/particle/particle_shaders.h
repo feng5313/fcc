@@ -38,7 +38,7 @@ struct Particle {
 };
 layout(std430, binding = 0) buffer ParticleBuffer { Particle particles[]; };
 layout(std430, binding = 1) buffer FreeList { uint freeIndices[]; };
-layout(std430, binding = 2) buffer Counters { uint freeCount; uint aliveCount; };
+layout(std430, binding = 2) buffer Counters { uint freeCount; uint aliveCount; uint emitterAlive[32]; };
 
 layout(std140) uniform Env {
     vec4 uWindBase, uWindParams, uGround, uBoundsMin, uBoundsMax, uFrameParams;
@@ -65,6 +65,15 @@ void main(){
         if(p.rotation.z>0.0){
             uint slot=atomicAdd(freeCount,1);
             if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
+            // extra.z=1 表示该粒子曾计入emitterAlive
+            if(p.extra.z>0.5){
+                uint emId=uint(p.extra.y);
+                if(emId<32u){
+                    uint old=atomicAdd(emitterAlive[emId],0xFFFFFFFFu);
+                    if(old==0u)atomicAdd(emitterAlive[emId],1u); // 防止下溢
+                }
+                p.extra.z=0.0;
+            }
             p.rotation.z=0.0; // 标记为已回收, 防止重复回收
             particles[idx]=p;
         }
@@ -407,7 +416,16 @@ void main(){
     if(life<=0.0||oob){
         uint slot=atomicAdd(freeCount,1);
         if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
-        atomicAdd(aliveCount,1u); p.velLife.w=0.0; p.rotation.z=0.0;
+        atomicAdd(aliveCount,1u);
+        if(p.extra.z>0.5){
+            uint emId=uint(p.extra.y);
+            if(emId<32u){
+                uint old=atomicAdd(emitterAlive[emId],0xFFFFFFFFu);
+                if(old==0u)atomicAdd(emitterAlive[emId],1u);
+            }
+            p.extra.z=0.0;
+        }
+        p.velLife.w=0.0; p.rotation.z=0.0;
     } else {
         p.posSize=vec4(pos,size); p.velLife=vec4(vel,life);
         p.rotation=vec4(roll,pitch,initLife,rollVel);
@@ -423,7 +441,7 @@ layout(local_size_x=64) in;
 struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra;};
 layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
-layout(std430,binding=2) buffer Counters{uint freeCount;uint aliveCount;};
+layout(std430,binding=2) buffer Counters{uint freeCount;uint aliveCount;uint emitterAlive[32];};
 struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone;};
 layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed;};
 layout(std430,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
@@ -434,19 +452,26 @@ void main(){
     uint ei=gl_GlobalInvocationID.x; uint acc=0; int em=-1; uint li=0;
     for(uint i=0;i<uEmitterCount;i++){uint c=uint(emitters[i].emitParams.x);if(ei<acc+c){em=int(i);li=ei-acc;break;}acc+=c;}
     if(em<0)return;
-    // === 原子分配+活跃上限检查 (防止TOCTOU竞态) ===
-    // 先原子递减freeCount分配槽位, 再检查是否超限
-    // 旧方案: 先读freeCount检查, 再递减分配 → 多线程同时通过检查 → 爆发超限发射
-    // 新方案: 先递减获得唯一prevFree, 用prevFree计算aliveNow, 超限则回退
-    uint prevFree=atomicAdd(freeCount,0xFFFFFFFFu); // 原子递减
-    if(prevFree==0u||prevFree>uMaxParticles){atomicAdd(freeCount,1u);return;} // 栈空或下溢
-    // 检查活跃上限: prevFree是递减前的值(=剩余空闲数-1), aliveNow包含本次分配
-    if(uAliveLimit>0u){
-        uint aliveNow=uMaxParticles-prevFree+1u;
-        if(aliveNow>uAliveLimit){atomicAdd(freeCount,1u);return;} // 超限, 回退
-    }
-    uint pi=freeIndices[prevFree-1u]; if(pi>=uMaxParticles){atomicAdd(freeCount,1u);return;}
     EmitterGPU e=emitters[em];
+    // === 每发射器配额 (先于freeList, 避免全局aliveLimit回退破坏空闲栈) ===
+    // velParams.x = maxParticles; 无全局和时第一个发射器会占满配额导致后续"停止发射"
+    uint emMax=uint(max(e.velParams.x,0.0));
+    if(emMax>0u){
+        uint prevAlive=atomicAdd(emitterAlive[em],1u);
+        if(prevAlive>=emMax){atomicAdd(emitterAlive[em],0xFFFFFFFFu);return;}
+    }
+    uint prevFree=atomicAdd(freeCount,0xFFFFFFFFu); // 原子递减
+    if(prevFree==0u||prevFree>uMaxParticles){
+        atomicAdd(freeCount,1u);
+        if(emMax>0u)atomicAdd(emitterAlive[em],0xFFFFFFFFu);
+        return;
+    }
+    uint pi=freeIndices[prevFree-1u];
+    if(pi>=uMaxParticles){
+        atomicAdd(freeCount,1u);
+        if(emMax>0u)atomicAdd(emitterAlive[em],0xFFFFFFFFu);
+        return;
+    }
     rngState=uint(pi*2654435761u+ei*40503u+li*65521u+uTimeSeed);
     vec3 pos=e.posShape.xyz; uint sh=uint(e.posShape.w); vec3 sz=e.sizeDir.xyz;
     if(sh==1)pos+=vec3((rnd()-0.5)*sz.x,(rnd()-0.5)*sz.y,(rnd()-0.5)*sz.z);
@@ -534,7 +559,7 @@ void main(){
     p.rotation=vec4(rnd()*6.2832,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
     p.angVel=vec4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel
     p.typeColor=vec4(e.typeParams.x,texIdx,e.typeParams.z,e.typeParams.w);
-    p.extra=vec4(e.sizeDir.w,0.0,0.0,0.0); // x=alpha(用户透明度)
+    p.extra=vec4(e.sizeDir.w,float(em),1.0,0.0); // x=alpha, y=发射器索引, z=1已计入配额
     particles[pi]=p;
 }
 )GLSL";
