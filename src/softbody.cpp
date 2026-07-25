@@ -22,9 +22,12 @@
 #include "viewer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <chrono>
+#include <thread>
+#include <vector>
 
 SoftBodyDeformer g_softbody;
 
@@ -109,6 +112,178 @@ static ImVec2 nearestPointOnPolygon(float x, float y,
     }
   }
   return best;
+}
+
+// ============================================================================
+// 曲线归属加速: 每条曲线只在BB格子上做PIP，再用chamfer距离场近似
+// 内部距边界距离。Pass1/boundaryFade/嵌套质量共用，避免重复扫边。
+// ============================================================================
+struct CurveAttrGrids {
+  int pdiv = 0;
+  int nCurves = 0;
+  std::vector<uint32_t> mask;  // 每格包含的曲线位
+  std::vector<int> bestCurve;  // 内部距最大的曲线, -1=外
+  std::vector<float> bestDist; // 对应内部距 (图片UV)
+  std::vector<float> curveDist; // [ci * pdiv² + idx], 外=-1
+
+  int cellCount() const { return pdiv * pdiv; }
+  float dist(int ci, int idx) const {
+    return curveDist[(size_t)ci * (size_t)cellCount() + (size_t)idx];
+  }
+};
+
+// 二值mask → 内部到外部的近似欧氏距离 (图片UV单位)
+static void interiorDistChamfer(const std::vector<uint8_t> &inside, int w,
+                                int h, float cellW, float cellH,
+                                std::vector<float> &outDist) {
+  const float INF = 1e20f;
+  const size_t n = (size_t)w * (size_t)h;
+  outDist.assign(n, -1.0f);
+  std::vector<float> d(n);
+  for (size_t i = 0; i < n; i++)
+    d[i] = inside[i] ? INF : 0.0f;
+
+  const float diag = sqrtf(cellW * cellW + cellH * cellH);
+  auto at = [&](int i, int j) -> float & { return d[(size_t)j * w + i]; };
+
+  for (int j = 0; j < h; j++) {
+    for (int i = 0; i < w; i++) {
+      if (!inside[(size_t)j * w + i])
+        continue;
+      float best = at(i, j);
+      if (i > 0)
+        best = std::min(best, at(i - 1, j) + cellW);
+      if (j > 0)
+        best = std::min(best, at(i, j - 1) + cellH);
+      if (i > 0 && j > 0)
+        best = std::min(best, at(i - 1, j - 1) + diag);
+      if (i + 1 < w && j > 0)
+        best = std::min(best, at(i + 1, j - 1) + diag);
+      at(i, j) = best;
+    }
+  }
+  for (int j = h - 1; j >= 0; j--) {
+    for (int i = w - 1; i >= 0; i--) {
+      if (!inside[(size_t)j * w + i])
+        continue;
+      float best = at(i, j);
+      if (i + 1 < w)
+        best = std::min(best, at(i + 1, j) + cellW);
+      if (j + 1 < h)
+        best = std::min(best, at(i, j + 1) + cellH);
+      if (i + 1 < w && j + 1 < h)
+        best = std::min(best, at(i + 1, j + 1) + diag);
+      if (i > 0 && j + 1 < h)
+        best = std::min(best, at(i - 1, j + 1) + diag);
+      at(i, j) = best;
+    }
+  }
+
+  for (size_t i = 0; i < n; i++) {
+    if (inside[i])
+      outDist[i] = (d[i] >= INF * 0.5f) ? 0.0f : d[i];
+  }
+}
+
+// bitShift=1 → hybrid mask bit=(ci+1); bitShift=0 → bit=ci
+static void buildCurveAttrGrids(CurveAttrGrids &out,
+                                const std::vector<SoftBodyCurve> &curves,
+                                int pdiv, float imgMinX, float imgMaxX,
+                                float imgMinY, float imgMaxY, int bitShift) {
+  out.pdiv = pdiv;
+  out.nCurves = (int)curves.size();
+  const int cells = pdiv * pdiv;
+  out.mask.assign((size_t)cells, 0u);
+  out.bestCurve.assign((size_t)cells, -1);
+  out.bestDist.assign((size_t)cells, -1.0f);
+  out.curveDist.assign((size_t)out.nCurves * (size_t)cells, -1.0f);
+  if (pdiv < 2 || curves.empty())
+    return;
+
+  float rangeX = imgMaxX - imgMinX;
+  float rangeY = imgMaxY - imgMinY;
+  if (rangeX < 1e-6f)
+    rangeX = 1e-6f;
+  if (rangeY < 1e-6f)
+    rangeY = 1e-6f;
+  const float cellW = (1.0f / (float)(pdiv - 1)) / rangeX;
+  const float cellH = (1.0f / (float)(pdiv - 1)) / rangeY;
+
+  auto iuToPi = [&](float iu) -> float {
+    return (iu * rangeX + imgMinX) * (float)(pdiv - 1);
+  };
+  auto ivToPj = [&](float iv) -> float {
+    return (iv * rangeY + imgMinY) * (float)(pdiv - 1);
+  };
+
+  std::atomic<int> nextCi{0};
+  unsigned nThreads = (unsigned)std::max(
+      1, std::min((int)curves.size(),
+                  (int)std::max(1u, std::thread::hardware_concurrency())));
+
+  auto worker = [&]() {
+    std::vector<uint8_t> inside((size_t)cells, 0);
+    std::vector<float> distLocal;
+    for (;;) {
+      int ci = nextCi.fetch_add(1, std::memory_order_relaxed);
+      if (ci >= (int)curves.size())
+        break;
+      const auto &curve = curves[ci];
+      std::fill(inside.begin(), inside.end(), (uint8_t)0);
+
+      int pi0 = (int)std::floor(iuToPi(curve.bbMin.x)) - 1;
+      int pi1 = (int)std::ceil(iuToPi(curve.bbMax.x)) + 1;
+      int pj0 = (int)std::floor(ivToPj(curve.bbMin.y)) - 1;
+      int pj1 = (int)std::ceil(ivToPj(curve.bbMax.y)) + 1;
+      pi0 = std::clamp(pi0, 0, pdiv - 1);
+      pi1 = std::clamp(pi1, 0, pdiv - 1);
+      pj0 = std::clamp(pj0, 0, pdiv - 1);
+      pj1 = std::clamp(pj1, 0, pdiv - 1);
+
+      for (int pj = pj0; pj <= pj1; pj++) {
+        float v = (float)pj / (float)(pdiv - 1);
+        float iv = (v - imgMinY) / rangeY;
+        for (int pi = pi0; pi <= pi1; pi++) {
+          float u = (float)pi / (float)(pdiv - 1);
+          float iu = (u - imgMinX) / rangeX;
+          if (pointInPolygon(iu, iv, curve.densePath))
+            inside[(size_t)pj * pdiv + pi] = 1;
+        }
+      }
+
+      interiorDistChamfer(inside, pdiv, pdiv, cellW, cellH, distLocal);
+      float *dst = out.curveDist.data() + (size_t)ci * (size_t)cells;
+      for (int i = 0; i < cells; i++)
+        dst[i] = inside[i] ? distLocal[i] : -1.0f;
+    }
+  };
+
+  if (nThreads <= 1) {
+    worker();
+  } else {
+    std::vector<std::thread> pool;
+    pool.reserve(nThreads);
+    for (unsigned t = 0; t < nThreads; t++)
+      pool.emplace_back(worker);
+    for (auto &th : pool)
+      th.join();
+  }
+
+  // 合并: mask / bestCurve / bestDist
+  for (int ci = 0; ci < out.nCurves; ci++) {
+    const uint32_t bit = 1u << (ci + bitShift);
+    const float *src = out.curveDist.data() + (size_t)ci * (size_t)cells;
+    for (int idx = 0; idx < cells; idx++) {
+      float d = src[idx];
+      if (d < 0.0f)
+        continue;
+      out.mask[idx] |= bit;
+      if (d > out.bestDist[idx]) {
+        out.bestDist[idx] = d;
+        out.bestCurve[idx] = ci;
+      }
+    }
+  }
 }
 
 // ============================================================================
@@ -414,45 +589,26 @@ void SoftBodyDeformer::rebuild(int div) {
   int pdiv = physDiv;               // 物理网格细分
   bool needBilinear = (pdiv < div); // 物理网格<渲染网格时需要双线性插值
 
-  // 遍历物理网格, 在物理网格上做曲线相交测试
+  CurveAttrGrids attr;
+  buildCurveAttrGrids(attr, curves, pdiv, imgMinX, imgMaxX, imgMinY, imgMaxY,
+                      /*bitShift=*/0);
+
+  // 遍历物理网格, 用预计算归属网格激活质点
   for (int j = 0; j < pdiv; j++) {
     for (int i = 0; i < pdiv; i++) {
       int idx = j * pdiv + i;
       // mesh UV (物理网格坐标 → 映射到渲染网格UV范围)
       float mu = (float)i / (pdiv - 1);
       float mv = (float)j / (pdiv - 1);
-      // 转换为图片归一化坐标 (用于曲线相交测试)
-      float iu = (mu - imgMinX) / rangeX;
-      float iv = (mv - imgMinY) / rangeY;
 
-      bool insideAny = false;
+      bool insideAny = attr.bestCurve[idx] >= 0;
       float ndcX = mu * 2.0f - 1.0f;
       float ndcY = mv * 2.0f - 1.0f;
       float mx = ndcX * scale;
       float my = ndcY * scale;
-      int bestCurve = -1;
-      float bestDistB = -1.0f;
-      uint32_t mask = 0;
 
       // 混合模式: 曲线外的粒子也激活(作为全图布料)
       bool activateAsCloth = hybridMode;
-
-      for (int ci = 0; ci < (int)curves.size(); ci++) {
-        const auto &curve = curves[ci];
-        if (iu < curve.bbMin.x || iu > curve.bbMax.x || iv < curve.bbMin.y ||
-            iv > curve.bbMax.y)
-          continue;
-        if (!pointInPolygon(iu, iv, curve.densePath))
-          continue;
-
-        insideAny = true;
-        mask |= (1u << ci);
-        float dB = distToPolygon(iu, iv, curve.densePath);
-        if (dB > bestDistB) {
-          bestDistB = dB;
-          bestCurve = ci;
-        }
-      }
 
       if (insideAny || activateAsCloth) {
         auto &p = particles[idx];
@@ -464,9 +620,9 @@ void SoftBodyDeformer::rebuild(int div) {
         p.py = my;
         p.prevX = mx;
         p.prevY = my;
-        p.curveIdx = bestCurve;
+        p.curveIdx = attr.bestCurve[idx];
         p.boundaryFade = 0;
-        p.curveMask = mask;
+        p.curveMask = attr.mask[idx];
 
         // 混合模式: 全图布料锚点
         if (hybridMode && !insideAny) {
@@ -521,10 +677,6 @@ void SoftBodyDeformer::rebuild(int div) {
     int j = idx / pdiv;
     int i = idx % pdiv;
     auto &p = particles[idx];
-    float mu = (float)i / (pdiv - 1);
-    float mv = (float)j / (pdiv - 1);
-    float iu = (mu - imgMinX) / rangeX;
-    float iv = (mv - imgMinY) / rangeY;
 
     // 混合模式: 全图布料粒子(curveIdx<0)使用全图布料锚点逻辑
     if (hybridMode && p.curveIdx < 0) {
@@ -544,21 +696,16 @@ void SoftBodyDeformer::rebuild(int div) {
     // 曲线内粒子: 重叠区域取各曲线fade的平均值
     float fadeSum = 0;
     int curveHitCount = 0;
-    float edgeRatioSum = 0;
     for (int ci2 = 0; ci2 < (int)curves.size(); ci2++) {
+      float dB2 = attr.dist(ci2, idx);
+      if (dB2 < 0.0f)
+        continue;
       const auto &curve2 = curves[ci2];
-      if (iu < curve2.bbMin.x || iu > curve2.bbMax.x || iv < curve2.bbMin.y ||
-          iv > curve2.bbMax.y)
-        continue;
-      if (!pointInPolygon(iu, iv, curve2.densePath))
-        continue;
-      float dB2 = distToPolygon(iu, iv, curve2.densePath);
       float refR2 = std::max(curve2.radiusX, curve2.radiusY);
       float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
       float fadeRange2 = std::max(refR2 * 0.3f, cellSizeImg * 12.0f);
       float rawFade2 = std::min(dB2 / fadeRange2, 1.0f);
       fadeSum += rawFade2 * rawFade2 * (3.0f - 2.0f * rawFade2);
-      edgeRatioSum += std::min(dB2 / refR2, 1.0f);
       curveHitCount++;
     }
     if (curveHitCount > 0) {
@@ -650,12 +797,6 @@ void SoftBodyDeformer::rebuild(int div) {
   // layer_ratio = 1.0 + fade_k * (target_k - 1.0)
   // target_k = mult * N_{k-1} / N_k (外层基础粒子数, 非递归)
   auto nestingMassRatio = [&](int idx) -> float {
-    auto &p = particles[idx];
-    float mu = p.ndcX * 0.5f + 0.5f;
-    float mv = p.ndcY * 0.5f + 0.5f;
-    float iu = (mu - imgMinX) / rangeX;
-    float iv = (mv - imgMinY) / rangeY;
-
     struct Entry {
       float fade;
       int count;
@@ -663,12 +804,10 @@ void SoftBodyDeformer::rebuild(int div) {
     Entry entries[32];
     int n = 0;
     for (int ci = 0; ci < (int)curves.size() && n < 32; ci++) {
+      float dB = attr.dist(ci, idx);
+      if (dB < 0.0f)
+        continue;
       const auto &c = curves[ci];
-      if (iu < c.bbMin.x || iu > c.bbMax.x || iv < c.bbMin.y || iv > c.bbMax.y)
-        continue;
-      if (!pointInPolygon(iu, iv, c.densePath))
-        continue;
-      float dB = distToPolygon(iu, iv, c.densePath);
       float refR = std::max(c.radiusX, c.radiusY);
       float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
       float fadeRange = std::max(refR * 0.3f, cellSizeImg * 12.0f);
@@ -812,6 +951,19 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
   if (rangeY < 1e-6f)
     rangeY = 1e-6f;
 
+  // 曲线归属网格 (并行PIP + 距离场)，供Pass1/fade/嵌套质量复用
+  CurveAttrGrids attr;
+  {
+    auto t0 = std::chrono::high_resolution_clock::now();
+    buildCurveAttrGrids(attr, curves, pdiv, imgMinX, imgMaxX, imgMinY, imgMaxY,
+                        /*bitShift=*/1);
+    auto t1 = std::chrono::high_resolution_clock::now();
+    double ms =
+        std::chrono::duration<double, std::milli>(t1 - t0).count();
+    dbgPrint("[混合] 曲线归属网格: %.1fms curves=%zu physDiv=%d\n", ms,
+             curves.size(), pdiv);
+  }
+
   // Pass 1: Mark curveIdx for ALL particles (must complete before edge detection)
   for (int pj = 0; pj < pdiv; pj++) {
     for (int pi = 0; pi < pdiv; pi++) {
@@ -832,32 +984,8 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
       p.py = my;
       p.prevX = mx;
       p.prevY = my;
-      p.curveIdx = -1;
-      p.curveMask = 1u; // bit 0 = 全局全图布料flag
-
-      float iu = (u - imgMinX) / rangeX;
-      float iv = (v - imgMinY) / rangeY;
-      uint32_t mask = 0;
-      int bestCurve = -1;
-      float bestDistB = -1.0f;
-
-      for (int ci = 0; ci < (int)curves.size(); ci++) {
-        const auto &curve = curves[ci];
-        if (iu < curve.bbMin.x || iu > curve.bbMax.x || iv < curve.bbMin.y ||
-            iv > curve.bbMax.y)
-          continue;
-        if (!pointInPolygon(iu, iv, curve.densePath))
-          continue;
-        mask |= (1u << (ci + 1));
-        float dB = distToPolygon(iu, iv, curve.densePath);
-        if (dB > bestDistB) {
-          bestDistB = dB;
-          bestCurve = ci;
-        }
-      }
-
-      p.curveMask |= mask;
-      p.curveIdx = bestCurve;
+      p.curveIdx = attr.bestCurve[idx];
+      p.curveMask = 1u | attr.mask[idx]; // bit0=全图布料 + 曲线bits
     }
   }
 
@@ -967,17 +1095,12 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
     if (p.boundaryFade < 0) {
       if (p.curveIdx >= 0) {
         // 曲线内粒子: bf=到曲线边界的smoothstep(重叠区域取平均值=融合)
-        float iu = (p.ndcX * 0.5f + 0.5f - imgMinX) / rangeX;
-        float iv = (p.ndcY * 0.5f + 0.5f - imgMinY) / rangeY;
         float fadeSum = 0;
         int hitCount = 0;
         for (int ci = 0; ci < (int)curves.size(); ci++) {
-          if (iu < curves[ci].bbMin.x || iu > curves[ci].bbMax.x ||
-              iv < curves[ci].bbMin.y || iv > curves[ci].bbMax.y)
+          float dB = attr.dist(ci, idx);
+          if (dB < 0.0f)
             continue;
-          if (!pointInPolygon(iu, iv, curves[ci].densePath))
-            continue;
-          float dB = distToPolygon(iu, iv, curves[ci].densePath);
           float refR = std::max(curves[ci].radiusX, curves[ci].radiusY);
           float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
           float fadeRange = std::max(refR * 0.3f, cellSizeImg * 12.0f);
@@ -1036,12 +1159,6 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
   }
 
   auto nestingMassRatioH = [&](int idx) -> float {
-    auto &p = particles[idx];
-    float mu = p.ndcX * 0.5f + 0.5f;
-    float mv = p.ndcY * 0.5f + 0.5f;
-    float iu = (mu - imgMinX) / rangeX;
-    float iv = (mv - imgMinY) / rangeY;
-
     struct Entry {
       float fade;
       int count;
@@ -1049,12 +1166,10 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
     Entry entries[32];
     int n = 0;
     for (int ci = 0; ci < (int)curves.size() && n < 32; ci++) {
+      float dB = attr.dist(ci, idx);
+      if (dB < 0.0f)
+        continue;
       const auto &c = curves[ci];
-      if (iu < c.bbMin.x || iu > c.bbMax.x || iv < c.bbMin.y || iv > c.bbMax.y)
-        continue;
-      if (!pointInPolygon(iu, iv, c.densePath))
-        continue;
-      float dB = distToPolygon(iu, iv, c.densePath);
       float refR = std::max(c.radiusX, c.radiusY);
       float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
       float fadeRange = std::max(refR * 0.3f, cellSizeImg * 12.0f);
@@ -1361,11 +1476,13 @@ void SoftBodyDeformer::setCurves(const std::vector<BezierCurve> &inCurves) {
     sc.bbMin = ImVec2(1e9f, 1e9f);
     sc.bbMax = ImVec2(-1e9f, -1e9f);
     sc.centroid = ImVec2(0, 0);
-    for (const auto &a : c.anchors) {
+    for (const auto &a : sc.densePath) {
       sc.bbMin.x = std::min(sc.bbMin.x, a.x);
       sc.bbMax.x = std::max(sc.bbMax.x, a.x);
       sc.bbMin.y = std::min(sc.bbMin.y, a.y);
       sc.bbMax.y = std::max(sc.bbMax.y, a.y);
+    }
+    for (const auto &a : c.anchors) {
       sc.centroid.x += a.x;
       sc.centroid.y += a.y;
     }
