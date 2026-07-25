@@ -56,5 +56,6 @@ ehthumbs.db
 CMakeCache.txt
 CMakeFiles/
 
-# Auto-generated header (now generated in build/)
+# Auto-generated headers (now generated in build/)
 src/fcc_jpg.h
+src/icc_jpg.h

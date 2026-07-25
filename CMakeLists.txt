@@ -163,7 +163,7 @@ target_include_directories(imgui PUBLIC ${IMGUI_DIR}/misc/freetype)
 target_compile_definitions(imgui PUBLIC IMGUI_ENABLE_FREETYPE)
 target_link_libraries(imgui PUBLIC freetype)
 
-# ---- Auto-generate src/fcc_jpg.h from res/fcc.jpg ----
+# ---- Auto-generate build/fcc_jpg.h from res/fcc.jpg (不进 git) ----
 # 嵌入式 fcc.jpg: 每次 res/fcc.jpg 更新时自动重新生成 C 数组头文件
 set(FCC_JPG_SRC "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.jpg")
 set(FCC_JPG_HDR "${CMAKE_CURRENT_BINARY_DIR}/fcc_jpg.h")
@@ -183,7 +183,7 @@ if(EXISTS "${FCC_JPG_SRC}")
         RESULT_VARIABLE FCC_JPG_GEN_RESULT
     )
     if(NOT FCC_JPG_GEN_RESULT EQUAL 0)
-        message(WARNING "Failed to generate src/fcc_jpg.h")
+        message(WARNING "Failed to generate build/fcc_jpg.h")
     endif()
     # build阶段：res/fcc.jpg 变化时自动重新生成
     add_custom_target(fcc_jpg_header ALL

@@ -1,17 +1,18 @@
 #!/usr/bin/env python
 """Convert res/fcc.jpg -> fcc_jpg.h (C byte array for embedding)
 
-By default, output goes to src/fcc_jpg.h (legacy behavior).
-Use --output <path> to specify a custom output location (e.g. build directory).
+Default output is build/fcc_jpg.h (generated, not in git).
+Use --output <path> to override. Prefer letting CMake generate this.
 """
 import sys, os, argparse
 
-_default_src = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'res', 'fcc.jpg'))
-_default_dst = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'src', 'fcc_jpg.h'))
+_root = os.path.normpath(os.path.join(os.path.dirname(__file__), '..'))
+_default_src = os.path.join(_root, 'res', 'fcc.jpg')
+_default_dst = os.path.join(_root, 'build', 'fcc_jpg.h')
 
 parser = argparse.ArgumentParser(description='Generate fcc_jpg.h from res/fcc.jpg')
 parser.add_argument('--output', default=_default_dst,
-                    help='Output header file path (default: src/fcc_jpg.h)')
+                    help='Output header file path (default: build/fcc_jpg.h)')
 args = parser.parse_args()
 
 src = _default_src
@@ -48,6 +49,7 @@ if os.path.exists(dst):
         print(f'OK: {dst} up to date ({len(data)} bytes)')
         sys.exit(0)
 
+os.makedirs(os.path.dirname(dst) or '.', exist_ok=True)
 with open(dst, 'w', newline='\n') as f:
     f.write(content)
 print(f'OK: {src} -> {dst} ({len(data)} bytes, {len(lines)} lines)')

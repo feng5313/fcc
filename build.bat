@@ -5,18 +5,12 @@ rem BUILD_CONFIG: Release / RelWithDebInfo / Debug
 rem Default: RelWithDebInfo (with debug symbols for crash callstack)
 if not defined BUILD_CONFIG set BUILD_CONFIG=RelWithDebInfo
 
-echo === Regenerate fcc_jpg.h from res/fcc.jpg ===
-python res\gen_fcc_jpg.py
-if errorlevel 1 (
-    echo FAILED: gen_fcc_jpg.py
-    exit /b 1
-)
-
 echo === CMake configure (MSVC / DX11) ===
 if not exist build mkdir build
 cd build
 echo === Copy resources ===
 copy ..\res\fcc.ico .\ >nul 2>&1
+rem fcc_jpg.h 由 CMake 生成到 build/，勿再写 src/
 cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON
 if errorlevel 1 (
     echo CMAKE CONFIGURE FAILED
