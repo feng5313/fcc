@@ -126,6 +126,9 @@ void I18n::initDefaults() {
     t["所有曲线已删除"] = "所有线框已删除";
     t["无曲线可复制"] = "无线框可复制";
     t["无曲线可剪切"] = "无线框可剪切";
+    t["复制文件"] = "复制文件";
+    t["格式转换"] = "格式转换";
+    t["移入回收站"] = "移入回收站";
     // 保存到文件元数据
     t["保存到文件元数据"] = "保存到文件元数据";
     t["已保存到文件元数据"] = "已保存到文件元数据";
@@ -279,6 +282,7 @@ void I18n::initDefaults() {
     t["OK"] = "OK";
     t["FAIL"] = "FAIL";
     t["删除文件"] = "Delete File";
+    t["移入回收站"] = "Move to Recycle Bin";
     t["已复制"] = "Copied";
     t["已删除"] = "Deleted";
     t["设置"] = "Settings";
@@ -823,6 +827,7 @@ void I18n::initDefaults() {
     t["OK"] = "正常";
     t["FAIL"] = "失敗";
     t["删除文件"] = "ファイルを削除";
+    t["移入回收站"] = "ごみ箱に移動";
     t["已复制"] = "コピーしました";
     t["已删除"] = "削除しました";
     t["设置"] = "設定";
@@ -1355,6 +1360,7 @@ void I18n::initDefaults() {
     t["OK"] = "OK";
     t["FAIL"] = "Échec";
     t["删除文件"] = "Supprimer le fichier";
+    t["移入回收站"] = "Déplacer vers la corbeille";
     t["已复制"] = "Copié";
     t["已删除"] = "Supprimé";
     t["设置"] = "Paramètres";
@@ -1894,6 +1900,7 @@ void I18n::initDefaults() {
     t["OK"] = "OK";
     t["FAIL"] = "Fehler";
     t["删除文件"] = "Datei löschen";
+    t["移入回收站"] = "In den Papierkorb verschieben";
     t["已复制"] = "Kopiert";
     t["已删除"] = "Gelöscht";
     t["设置"] = "Einstellungen";
@@ -2431,6 +2438,7 @@ void I18n::initDefaults() {
     t["OK"] = "OK";
     t["FAIL"] = "Fallo";
     t["删除文件"] = "Eliminar archivo";
+    t["移入回收站"] = "Mover a la papelera";
     t["已复制"] = "Copiado";
     t["已删除"] = "Eliminado";
     t["设置"] = "Ajustes";

@@ -1064,8 +1064,12 @@ void renderContextMenu() {
       g_overlay.hoverCurveIdx = savedHover;
     }
 
-    // ---- 保存到文件元数据 (仅粒子面板开启时显示) ----
-    if (particles::g_particleUI && particles::g_particleUI->isPanelOpen()) {
+    // ---- 保存到文件元数据 (布料编辑 / 粒子面板 / 声浪面板开启时显示) ----
+    bool showSaveMeta =
+        g_overlay.visible ||
+        (particles::g_particleUI && particles::g_particleUI->isPanelOpen()) ||
+        g_config.airwavePanelOpen;
+    if (showSaveMeta) {
       ImGui::Separator();
       std::string imgPath = g_overlay.currentImage.empty()
                                 ? v.images.source(v.images.currentIndex())
@@ -1140,7 +1144,7 @@ void renderContextMenu() {
       ImGui::CloseCurrentPopup();
       }
     }
-    if (!isVid) {
+    if (!isVid && !v.isMusic) {
       std::string sc = keybinds().shortcutForAction("save_image");
       if (sc.empty())
         sc = "Ctrl+S";
@@ -1153,7 +1157,7 @@ void renderContextMenu() {
       std::string sc = keybinds().shortcutForAction("delete_file");
       if (sc.empty())
         sc = "Del";
-      if (ImGui::MenuItem(_("删除文件"), sc.c_str())) {
+      if (ImGui::MenuItem(_("移入回收站"), sc.c_str())) {
         std::string path = v.images.source(v.images.currentIndex());
         if (!path.empty()) {
           int wlen =
