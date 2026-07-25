@@ -565,11 +565,17 @@ void ParticleSystem::uploadEmitterData() {
             case ParticleType::Firework:  defHue=0.0f;   defLit=0.65f; break;
             default: break;
         }
-        g.typeParams[2] = em.colorHue >= 0 ? em.colorHue : defHue;
-        // 饱和度编码到hue的小数部分: typeColor.z = hue(int) + saturation(0-0.99)
-        if (em.colorSaturation >= 0 && g.typeParams[2] >= 0)
-            g.typeParams[2] = floor(g.typeParams[2]) + std::min(em.colorSaturation, 0.99f);
-        g.typeParams[3] = em.colorLightness >= 0 ? em.colorLightness : defLit;
+        // 随机模型(textureIndex<0): 使用贴图自带经典色, 忽略用户色设置 (hue=-1 哨兵)
+        if (em.textureIndex < 0) {
+            g.typeParams[2] = -1.0f;
+            g.typeParams[3] = 1.0f;
+        } else {
+            g.typeParams[2] = em.colorHue >= 0 ? em.colorHue : defHue;
+            // 饱和度编码到hue的小数部分: typeColor.z = hue(int) + saturation(0-0.99)
+            if (em.colorSaturation >= 0 && g.typeParams[2] >= 0)
+                g.typeParams[2] = floor(g.typeParams[2]) + std::min(em.colorSaturation, 0.99f);
+            g.typeParams[3] = em.colorLightness >= 0 ? em.colorLightness : defLit;
+        }
 
         g.lifeParams[0] = tp.lifeBase;
         g.lifeParams[1] = tp.lifeVariance;
@@ -979,7 +985,7 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     float shapeParam = 0.0f;
     switch (type) {
         case 0: { // Leaf: 根据texIdx查aspect ratio
-            float la[10]={0.25f,0.95f,0.72f,0.20f,1.10f,1.28f,0.95f,0.77f,0.50f,0.55f};
+            float la[10]={0.35f,1.08f,0.40f,1.05f,1.28f,1.05f,1.14f,0.59f,0.55f,0.65f};
             int vi = texIdx; // 0-9 对应10种叶子
             shapeParam = (vi >= 0 && vi < 10) ? la[vi] : 0.55f;
             break;

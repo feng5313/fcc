@@ -59,17 +59,18 @@ struct GenParams {
 // ============================================================================
 // 叶形枚举 — 每种对应真实植物
 enum LeafShape {
-    LEAF_OVATE,        // 1. 卵形 — 橡树 Oak
-    LEAF_CORDATE,      // 2. 心形 — 紫叶李 Purple Leaf Plum
-    LEAF_PALMATE,      // 3. 掌状5裂 — 枫叶 Maple
+    LEAF_OVATE,        // 1. 卵形 — 樱桃叶 Cherry (基部最宽, 先端尖)
+    LEAF_CORDATE,      // 2. 心形 — 桑叶 (底双半圆相切, 弧边收尖)
+    LEAF_PALMATE,      // 3. 掌状5裂 — 枫叶 Maple (裂深2/3, 边缘小锯齿)
     LEAF_LANCEOLATE,   // 4. 披针形 — 柳叶 Willow
-    LEAF_FAN,          // 5. 扇形 — 银杏 Ginkgo
+    LEAF_FAN,          // 5. 扇形 — 银杏 Ginkgo (160°)
     LEAF_NEEDLE,       // 6. 针形 — 松针 Pine
     LEAF_OBLANCEOLATE, // 7. 倒披针形 — 竹叶 Bamboo
-    LEAF_TRIFOILATE,   // 8. 三出复叶 — 三叶草 Clover
+    LEAF_TRIFOILATE,   // 8. 三出复叶 — 三叶草/常春藤 Ivy
     LEAF_SAGITTATE,    // 9. 箭形 — 慈姑 Arrowhead
-    LEAF_ELLIPTIC,     // 10. 椭圆形 — 桂花 Osmanthus
-    LEAF_SYCAMORE      // 11. 梧桐叶 — 介于掌形和五角星形之间 Sycamore
+    LEAF_ELLIPTIC,     // 10. 椭圆形 — 桦树叶 Birch
+    LEAF_SYCAMORE,     // 11. 梧桐叶 — 掌状5裂(4裂浅50%, 中央角+50%, 小锯齿)
+    LEAF_OAK           // 12. 橡树叶 — 指头并拢圆凸裂片(不对称≤10%)
 };
 
 struct LeafParams {

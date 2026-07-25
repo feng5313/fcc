@@ -126,7 +126,7 @@ struct EmitterConfig {
     // 纹理
     int textureIndex = -1; // -1=使用类型默认纹理
     // 颜色 (HSL)
-    float colorHue = -1.0f;        // 负值=使用默认
+    float colorHue = -1.0f;        // 负值=默认; 随机模型时GPU侧强制用贴图经典色
     float colorSaturation = -1.0f;
     float colorLightness = -1.0f;
     float colorAlpha = 1.0f;       // 透明度 (0~1, 默认1.0=不透明)

@@ -516,7 +516,7 @@ void main(){
     uint variant = uint(max(0.0, texIdx - typeBase));
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为
-            float la[10]=float[10](0.25,0.95,0.72,0.20,1.10,1.28,0.95,0.77,0.50,0.55);
+            float la[10]=float[10](0.35,1.08,0.40,1.05,1.28,1.05,1.14,0.59,0.55,0.65);
             shapeParam = la[min(variant,9u)];
             initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角→翻滚效果
             if(shapeParam<0.3){ // 细长叶: 偏航摆动为主, 不翻滚
@@ -624,6 +624,10 @@ void main(){
     gl_Position=vec4(ndc,depthNDC*2.0-1.0,1.0);
     vUV=qu[vi];  // 设置纹理坐标! (之前缺失导致billboard纹理采样全部失败)
     vLifeRatio=life/max(initLife,0.001); vFlipScale=flipS;
+    // hue<0: 随机模型哨兵 → 使用贴图自带经典色 (vColor.r<0 通知FS)
+    if(hue < 0.0){
+        vColor=vec4(-1.0,1.0,1.0,alpha);
+    } else {
     // Per-type saturation: Snow/Steam/Smoke need S≈0 for white/gray
     // typeColor.z 编码: 整数部分=hue(0-360), 小数部分=saturation override(0-0.99)
     // satOverride>0 时使用自定义饱和度, 否则使用类型默认
@@ -648,6 +652,7 @@ void main(){
     else if(h<5.0/6.0)rgb=vec3(X,0,C);else rgb=vec3(C,0,X);
     rgb+=M;
     vColor=vec4(rgb*(1.0+lit*0.5),alpha);
+    }
     vTexIdx=int(texIdxF);
     vGlow=0.0;
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
@@ -710,7 +715,10 @@ void main(){
         col += vColor.rgb * vGlow * 0.3;
     } else {
         // 物理类型: vColor提供色调, 纹理提供形态和细节
-        // 保留纹理的亮度变化(叶脉、阴影、渐变) + vColor的色调
+        // hue<0哨兵(vColor.r<0): 随机模型 → 直接使用贴图经典色
+        if(vColor.r < 0.0){
+            col = tc.rgb;
+        } else {
         float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
         // 纹理的局部对比度: 提取高频细节
         float texDetail = texLum; // 0~1的亮度值
@@ -718,6 +726,7 @@ void main(){
         col = vColor.rgb * (0.25 + texDetail * 0.75);
         // 叠加纹理自身的颜色偏差 (叶脉偏暗, 边缘偏亮等)
         col = mix(col, tc.rgb * vColor.rgb * 2.0, 0.3);
+        }
     }
     fragColor=vec4(col*a,a);
 }
@@ -928,6 +937,10 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
 vUV=muv; vTexIdx=int(particleData[base+17]);
 float hue=particleData[base+18],lit=particleData[base+19];
 float alpha=particleData[base+20];
+// hue<0: 随机模型哨兵 → 使用贴图自带经典色
+if(hue < 0.0){
+vColor=vec4(-1.0,1.0,1.0,alpha);
+}else{
 // typeColor.z 编码: 整数部分=hue, 小数部分=saturation override
 float satOverride = fract(hue);
 hue = floor(hue);
@@ -939,6 +952,7 @@ else if(type==9u)sat=0.1;else if(type==10u)sat=0.9;else if(type==11u)sat=0.0;
 else if(type==12u)sat=0.0;else if(type==13u)sat=1.0;
 if(satOverride > 0.001) sat = satOverride;
 vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,lit,sat)*(1.0+lit*0.5),alpha);
+}
 vec3 L=normalize(vec3(0.3,0.4,0.8));
 vLight=0.4+max(0.0,dot(rn,L))*0.6;
 vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
@@ -986,6 +1000,10 @@ vec4 tc=texture(uTextureAtlas,uv);
   col*=(0.5+vBlink*0.5);col+=vColor.rgb*vGlow*0.3;
  }else{
   // 物理类型: 纹理提供色调和形态, vColor做色调偏移, 光照提供3D感
+  // hue<0哨兵(vColor.r<0): 随机模型 → 贴图经典色
+  if(vColor.r < 0.0){
+   col=tc.rgb*(vLight+vRim)*1.15;
+  }else{
   float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
   // Paper(type=3): 纹理自身已有丰富颜色, 以纹理颜色为主
   if(vType==3u){
@@ -994,6 +1012,7 @@ vec4 tc=texture(uTextureAtlas,uv);
   }else{
    col=vColor.rgb*(0.25+texLum*0.75)*(vLight+vRim);
    col=mix(col,tc.rgb*vColor.rgb*2.0,0.3);
+  }
   }
  }
  fragColor=vec4(col*a,a);

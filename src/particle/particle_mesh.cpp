@@ -19,19 +19,20 @@ static void pushTri(std::vector<uint16_t>& idx, uint16_t a, uint16_t b, uint16_t
 
 // ============================================================================
 // 树叶模型: 弯曲叶片网格
-// 使用接近矩形的参数化网格(轻微收窄), 贴图alpha控制实际叶形轮廓
+// 使用接近矩形的参数化网格(几乎不收窄), 贴图alpha控制实际叶形轮廓
+// 宽叶(枫/梧桐/橡树)裂片可延伸到贴图四角, 故避免强力taper裁切
 // ============================================================================
 ParticleMesh generateLeafMesh(int sx, int sy, float curl, float aspect, int seed) {
     ParticleMesh m;
     ptex::PerlinNoise2D perlin(seed);
     ptex::PerlinNoise2D perlin2(seed+17);
-    // 顶点: 近矩形网格(仅在极端处轻微收窄), 让贴图alpha控制实际形状
+    // 顶点: 近矩形网格, 让贴图alpha控制实际形状
     for (int j = 0; j <= sy; j++) {
         for (int i = 0; i <= sx; i++) {
             float u = (float)i / sx * 2.0f - 1.0f; // [-1,1]
             float v = (float)j / sy * 2.0f - 1.0f; // [-1,1]
-            // 轻微收窄: 仅在极端位置(v接近±1)微收, 保证心形/扇形等底部有足够覆盖
-            float taper = sqrtf(std::max(0.0f, 1.0f - v*v*0.15f));
+            // 极轻微收窄(仅极端处~3%), 保证掌状/羽状裂片不被网格裁掉
+            float taper = sqrtf(std::max(0.0f, 1.0f - v*v*0.06f));
             float px = u * aspect * taper;
             float py = v;
             // Z方向弯曲组合:
@@ -420,7 +421,7 @@ bool ParticleMeshLibrary::init() {
     // 只为需要真实3D形状的类型生成网格:
     // 叶(0), 花瓣(1), 蒲公英(2), 纸片(3), 雪花(6), 雨滴(7), 冰雹(8)
     // 其余类型(火星/萤火虫/闪电/火/蒸汽/烟/烟花)使用billboard渲染(效果更好)
-    meshes[0]  = generateLeafMesh(20, 16, 0.45f, 1.0f);   // Leaf: 近矩形网格, alpha控制叶形
+    meshes[0]  = generateLeafMesh(24, 20, 0.45f, 1.0f);   // Leaf: 近矩形网格, alpha控制叶形
     meshes[1]  = generatePetalMesh(12, 10, 0.6f);          // Petal
     meshes[2]  = generateDandelionMesh(7);               // Dandelion: superset mesh, VS按variant变形
     meshes[3]  = generatePaperMesh(0.15f);                   // Paper: 微弯
