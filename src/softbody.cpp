@@ -1231,13 +1231,12 @@ void SoftBodyDeformer::rebuildFullMesh() {
         // boundaryFade临时设为-1标记"待计算"，后面统一根据到锚点距离设置
         p.boundaryFade = -1.0f;
 
-        // 初始冲量: 直接物理位移(米), 随机方向, 水平概率提高50%(Y减半)
+        // 初始冲量: XY平面随机方向, 水平分量提高(Y减半)
+        // 只偏 prev → Verlet 首步即产生速度；切图同路径已验证无延迟
         if (g_config.sbClothInitialImpulse > 0.0f && applyImpulse) {
           float imp = g_config.sbClothInitialImpulse * g_config.forceFactor;
-          p.prevX = p.restX -
-                    cosf(clothImpulseAngle) * imp;
-          p.prevY = p.restY - sinf(clothImpulseAngle) *
-                                  imp * 0.5f;
+          p.prevX = p.restX - cosf(clothImpulseAngle) * imp;
+          p.prevY = p.restY - sinf(clothImpulseAngle) * imp * 0.5f;
         }
       }
 

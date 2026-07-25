@@ -2,6 +2,7 @@
 #include "config.h"
 #include "image_meta.h"
 #include "log.h"
+#include "viewer.h"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -365,6 +366,11 @@ void OverlayState::setCurrentImage(const std::string &path) {
       } else {
         particles::g_particleUI->setActive(false);
       }
+    } else {
+      // 尚未懒加载：切到带粒子的图时请求初始化
+      auto partIt = imageParticles.find(normPath);
+      if (partIt != imageParticles.end() && !partIt->second.empty())
+        g_viewer.requestParticleInit = true;
     }
   }
 }

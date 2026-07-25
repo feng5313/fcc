@@ -973,7 +973,7 @@ static void processKeyboard(double curTime) {
     for (auto &action : actions) {
       // close_popup: 关闭弹窗（粒子面板），优先于exit处理
       if (action == "close_popup") {
-        if (particlePanelOpen) {
+        if (particlePanelOpen && particles::g_particleUI) {
           particles::g_particleUI->toggleUI();
           popupClosedThisKey = true;
         }
@@ -1061,6 +1061,9 @@ static void processKeyboard(double curTime) {
         if (particles::g_particleUI) {
           particles::g_particleUI->toggleUI();
           v.showToast(particles::g_particleUI->isUIVisible() ? "粒子系统" : "关闭");
+        } else {
+          v.requestParticleInit = true;
+          v.requestParticlePanel = true;
         }
       } else if (action == "toggle_cloth") {
         g_config.clothEnabled = !g_config.clothEnabled;

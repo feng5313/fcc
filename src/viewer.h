@@ -96,6 +96,9 @@ struct ViewerState {
 
     // 变更标志，触发重绘
     bool needsUpdate = true;
+    // 粒子系统懒加载：无粒子的首图不初始化；按P或切到带粒子的图时再请求
+    bool requestParticleInit = false;
+    bool requestParticlePanel = false; // init完成后打开面板
 
     // 异步图像加载
     std::string pendingImagePath;   // 后台解码中的路径
