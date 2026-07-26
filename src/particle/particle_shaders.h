@@ -242,7 +242,15 @@ void main(){
     if(dot(vel,vel) > maxSpeed*maxSpeed) vel = normalize(vel)*maxSpeed;
     pos += vel*dt;
 
-    // 视图跟随
+    // 视图跟随: 平移 + 绕图片中心缩放 (缩放漏跟会导致水花/水波相对画面偏移)
+    float viewScale = uWindParams.w;
+    if(abs(viewScale - 1.0) > 1e-4){
+        vec2 pivot = vec2(uBoundsMin.w, uBoundsMax.w);
+        pos.xy = pivot + (pos.xy - pivot) * viewScale;
+        // 贴地水体尺寸随图片等比, 避免位置对齐后外观脱节
+        if(type==14u || type==15u || (type==7u && p.extra.w > 0.5))
+            size = clamp(size * viewScale, 2.0, 400.0);
+    }
     pos.xy += uFrameParams.zw;
 
     // ================================================================

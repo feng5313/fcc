@@ -189,6 +189,9 @@ struct Environment {
     // 视图增量 (每帧图片拖动/缩放产生的坐标空间偏移)
     float viewDeltaX = 0.0f;
     float viewDeltaY = 0.0f;
+    float viewScale = 1.0f;   // 本帧图片缩放比 (1=无缩放)
+    float viewPivotX = 0.0f;  // 缩放枢轴=旧图片中心 (粒子世界)
+    float viewPivotY = 0.0f;
 };
 
 // ============================================================================

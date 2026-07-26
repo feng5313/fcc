@@ -503,6 +503,9 @@ void ParticleUI::updateAndRender(float dt) {
     }
 
     // === 视图增量: ImageArea模式下粒子跟随图片拖动/缩放 ===
+    env.viewScale = 1.0f;
+    env.viewPivotX = 0.0f;
+    env.viewPivotY = 0.0f;
     if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
         // 全屏坐标→粒子世界坐标缩放(与applyPreset中一致)
         float sx = (float)screenW_ / (float)g_viewer.screenW;
@@ -512,25 +515,36 @@ void ParticleUI::updateAndRender(float dt) {
         float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
         float curWorldX = imgCx - wcx;
         float curWorldY = wcy - imgCy;
+        float curScale = std::max(g_viewer.scale, 1e-6f);
         if (!haveLastImgWorld_) {
-            // 首帧/切图后: 只对齐基准, 不产生巨大平移
+            // 首帧/切图后: 只对齐基准, 不产生巨大平移/缩放
             env.viewDeltaX = 0.0f;
             env.viewDeltaY = 0.0f;
+            env.viewScale = 1.0f;
             haveLastImgWorld_ = true;
         } else {
             env.viewDeltaX = curWorldX - lastImgWorldX_;
             env.viewDeltaY = curWorldY - lastImgWorldY_;
+            float ratio = curScale / std::max(lastImgScale_, 1e-6f);
             // 异常跳变(切图残留/窗口突变): 丢弃增量, 发射器由下方绝对同步对齐
-            if (fabsf(env.viewDeltaX) > 500.0f || fabsf(env.viewDeltaY) > 500.0f) {
+            if (fabsf(env.viewDeltaX) > 500.0f || fabsf(env.viewDeltaY) > 500.0f ||
+                ratio < 0.25f || ratio > 4.0f) {
                 env.viewDeltaX = 0.0f;
                 env.viewDeltaY = 0.0f;
+                ratio = 1.0f;
             }
+            env.viewScale = ratio;
+            // 缩放枢轴=旧图片中心, 先 scale 再 +delta → 对齐新中心
+            env.viewPivotX = lastImgWorldX_;
+            env.viewPivotY = lastImgWorldY_;
         }
         lastImgWorldX_ = curWorldX;
         lastImgWorldY_ = curWorldY;
+        lastImgScale_ = curScale;
     } else {
         env.viewDeltaX = 0.0f;
         env.viewDeltaY = 0.0f;
+        env.viewScale = 1.0f;
         haveLastImgWorld_ = false;
     }
 

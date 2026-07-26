@@ -703,7 +703,7 @@ void ParticleSystem::update(float dt) {
     envUBO.windParams[0] = env_.windScale;
     envUBO.windParams[1] = env_.windTimeScale;
     envUBO.windParams[2] = env_.time;
-    envUBO.windParams[3] = env_.worldScale;
+    envUBO.windParams[3] = env_.viewScale; // 图片缩放比 → CS 绕 pivot 变换粒子
     envUBO.ground[0] = env_.groundY;
     envUBO.ground[1] = env_.groundBounce;
     // zw: 雨的水花强度 (vfxC) — 同时驱动落地水花时长与后续水波
@@ -712,11 +712,11 @@ void ParticleSystem::update(float dt) {
     envUBO.boundsMin[0] = env_.boundMinX;
     envUBO.boundsMin[1] = env_.boundMinY;
     envUBO.boundsMin[2] = env_.boundMinZ;
-    envUBO.boundsMin[3] = 0;
+    envUBO.boundsMin[3] = env_.viewPivotX; // 缩放枢轴 X
     envUBO.boundsMax[0] = env_.boundMaxX;
     envUBO.boundsMax[1] = env_.boundMaxY;
     envUBO.boundsMax[2] = env_.boundMaxZ;
-    envUBO.boundsMax[3] = 0;
+    envUBO.boundsMax[3] = env_.viewPivotY; // 缩放枢轴 Y
     // CS处理范围: 处理全部粒子
     // 旧方案使用csRange优化(只处理活跃范围), 但当粒子死亡回收到高索引时,
     // freeList[slot]=idx 受 slot<csRange 保护导致索引丢失 → 第二批粒子无法发射

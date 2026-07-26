@@ -321,6 +321,7 @@ private:
 
     // ImageArea 视图跟踪 (避免首帧/切图产生巨大 viewDelta)
     float lastImgWorldX_ = 0.0f, lastImgWorldY_ = 0.0f;
+    float lastImgScale_ = 1.0f;
     bool haveLastImgWorld_ = false;
 };
 
