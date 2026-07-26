@@ -593,6 +593,225 @@ static int l_file_exists(lua_State* L) {
     return 1;
 }
 
+// ============================================================================
+// Music tag reader: extract TITLE and ARTIST from file tags
+// Supports: FLAC (Vorbis comment), MP3 (ID3v2), M4A/MP4 (atoms), OGG
+// ============================================================================
+
+// Read file into vector (Windows UTF-8 path safe)
+static bool readFileVec(const std::string& path, std::vector<uint8_t>& out) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return false;
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    HANDLE h = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD sz = GetFileSize(h, nullptr);
+    if (sz == INVALID_FILE_SIZE || sz == 0 || sz > 64*1024*1024) { CloseHandle(h); return false; }
+    out.resize(sz);
+    DWORD rd = 0;
+    BOOL ok = ReadFile(h, out.data(), sz, &rd, nullptr);
+    CloseHandle(h);
+    return ok && rd == sz;
+#else
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 64*1024*1024) { fclose(f); return false; }
+    out.resize(sz);
+    size_t rd = fread(out.data(), 1, sz, f);
+    fclose(f);
+    return rd == (size_t)sz;
+#endif
+}
+
+// Decode ID3 text field (encoding: 0=ISO-8859-1, 1=UTF-16+BOM, 2=UTF-16BE, 3=UTF-8)
+static std::string decodeID3Text(const uint8_t* data, size_t len, uint8_t enc) {
+    if (len == 0) return "";
+    if (enc == 3) return std::string((const char*)data, len);
+    if (enc == 0) {
+        std::string r; r.reserve(len * 2);
+        for (size_t i = 0; i < len; i++) {
+            if (data[i] < 0x80) r += (char)data[i];
+            else { r += (char)(0xC0 | (data[i] >> 6)); r += (char)(0x80 | (data[i] & 0x3F)); }
+        }
+        return r;
+    }
+    // UTF-16
+    bool be = (enc == 2);
+    if (enc == 1 && len >= 2) {
+        if (data[0] == 0xFF && data[1] == 0xFE) { data += 2; len -= 2; be = false; }
+        else if (data[0] == 0xFE && data[1] == 0xFF) { data += 2; len -= 2; be = true; }
+    }
+    std::string r;
+    for (size_t i = 0; i + 1 < len; i += 2) {
+        uint16_t cp = be ? (data[i] << 8) | data[i+1] : data[i] | (data[i+1] << 8);
+        if (cp < 0x80) r += (char)cp;
+        else if (cp < 0x800) { r += (char)(0xC0|(cp>>6)); r += (char)(0x80|(cp&0x3F)); }
+        else { r += (char)(0xE0|(cp>>12)); r += (char)(0x80|((cp>>6)&0x3F)); r += (char)(0x80|(cp&0x3F)); }
+    }
+    return r;
+}
+
+// Read TITLE and ARTIST from FLAC Vorbis comment
+static void readFlacTags(const uint8_t* d, size_t n, std::string& title, std::string& artist) {
+    if (n < 4 || d[0]!='f'||d[1]!='L'||d[2]!='a'||d[3]!='C') return;
+    size_t pos = 4;
+    while (pos + 4 <= n) {
+        bool last = (d[pos] & 0x80) != 0;
+        uint8_t bt = d[pos] & 0x7F;
+        uint32_t bl = (d[pos+1]<<16)|(d[pos+2]<<8)|d[pos+3];
+        if (pos+4+bl > n) break;
+        if (bt == 4) { // VORBIS_COMMENT
+            const uint8_t* bd = d + pos + 4;
+            if (bl < 4) break;
+            uint32_t vlen = *(uint32_t*)bd;
+            size_t cp = 4 + vlen;
+            if (cp + 4 > bl) break;
+            uint32_t cc = *(uint32_t*)(bd + cp); cp += 4;
+            for (uint32_t i = 0; i < cc && cp + 4 <= bl; i++) {
+                uint32_t cl = *(uint32_t*)(bd + cp); cp += 4;
+                if (cp + cl > bl) break;
+                std::string cm((const char*)(bd+cp), cl); cp += cl;
+                size_t eq = cm.find('=');
+                if (eq == std::string::npos) continue;
+                std::string key = cm.substr(0, eq);
+                std::string val = cm.substr(eq+1);
+                // Uppercase compare
+                std::string ku; for (char c : key) ku += (char)toupper((unsigned char)c);
+                if (ku == "TITLE" && title.empty()) title = val;
+                else if (ku == "ARTIST" && artist.empty()) artist = val;
+            }
+            return;
+        }
+        if (last) break;
+        pos += 4 + bl;
+    }
+}
+
+// Read TITLE and ARTIST from MP3 ID3v2 (TIT2/TPE1)
+static void readMP3Tags(const uint8_t* d, size_t n, std::string& title, std::string& artist) {
+    if (n < 10 || d[0]!='I'||d[1]!='D'||d[2]!='3') return;
+    uint8_t ver = d[3];
+    uint8_t flags = d[5];
+    uint32_t tagSz = (d[6]<<21)|(d[7]<<14)|(d[8]<<7)|d[9];
+    size_t total = 10 + tagSz;
+    if (total > n) total = n;
+    size_t pos = 10;
+    if (flags & 0x40) { // extended header
+        uint32_t esz = (ver>=4) ? ((d[pos]<<21)|(d[pos+1]<<14)|(d[pos+2]<<7)|d[pos+3])
+                                : ((d[pos]<<24)|(d[pos+1]<<16)|(d[pos+2]<<8)|d[pos+3]);
+        pos += 4 + esz;
+    }
+    while (pos + 10 <= total) {
+        char fid[5] = {0}; memcpy(fid, d+pos, 4);
+        bool valid = true;
+        for (int i = 0; i < 4; i++) { char c = fid[i]; if (!((c>='A'&&c<='Z')||(c>='0'&&c<='9'))) { valid=false; break; } }
+        if (!valid || fid[0]==0) break;
+        uint32_t fsz = (ver>=4) ? ((d[pos+4]<<21)|(d[pos+5]<<14)|(d[pos+6]<<7)|d[pos+7])
+                                : ((d[pos+4]<<24)|(d[pos+5]<<16)|(d[pos+6]<<8)|d[pos+7]);
+        if (fsz == 0) { pos += 10; continue; }
+        size_t fdo = pos + 10;
+        if (fdo + fsz > total) break;
+        if (fsz >= 1) {
+            uint8_t enc = d[fdo];
+            std::string text = decodeID3Text(d + fdo + 1, fsz - 1, enc);
+            if (strcmp(fid,"TIT2")==0 && title.empty()) title = text;
+            else if (strcmp(fid,"TPE1")==0 && artist.empty()) artist = text;
+        }
+        pos = fdo + fsz;
+    }
+}
+
+// Read TITLE and ARTIST from M4A/MP4 (©nam/©ART atoms)
+static void readM4ATags(const uint8_t* d, size_t n, std::string& title, std::string& artist) {
+    // Recursive atom search: find 'moov' > 'udta' > 'ilst' > ©nam/©ART
+    auto findAtom = [&](size_t start, size_t end, const char type[4], size_t& dataStart, size_t& dataEnd) -> bool {
+        size_t pos = start;
+        while (pos + 8 <= end) {
+            uint32_t sz = (d[pos]<<24)|(d[pos+1]<<16)|(d[pos+2]<<8)|d[pos+3];
+            if (sz < 8 || pos+sz > end) return false;
+            if (memcmp(d+pos+4, type, 4) == 0) { dataStart = pos+8; dataEnd = pos+sz; return true; }
+            pos += sz;
+        }
+        return false;
+    };
+    size_t moovS, moovE; if (!findAtom(0, n, "moov", moovS, moovE)) return;
+    size_t udtaS, udtaE; if (!findAtom(moovS, moovE, "udta", udtaS, udtaE)) return;
+    size_t ilstS, ilstE; if (!findAtom(udtaS, udtaE, "ilst", ilstS, ilstE)) return;
+    // ©nam = 0xA96E616D, ©ART = 0xA9415254
+    char namType[4] = {(char)0xA9,'n','a','m'};
+    char artType[4] = {(char)0xA9,'A','R','T'};
+    size_t tagS, tagE;
+    if (findAtom(ilstS, ilstE, namType, tagS, tagE)) {
+        // Inside ©nam, find 'data' atom: flags(4) + reserved(4) + text
+        size_t dS, dE;
+        if (findAtom(tagS, tagE, "data", dS, dE)) {
+            if (dS + 8 <= dE) title = std::string((const char*)(d+dS+8), dE-dS-8);
+        }
+    }
+    if (findAtom(ilstS, ilstE, artType, tagS, tagE)) {
+        size_t dS, dE;
+        if (findAtom(tagS, tagE, "data", dS, dE)) {
+            if (dS + 8 <= dE) artist = std::string((const char*)(d+dS+8), dE-dS-8);
+        }
+    }
+}
+
+// Read TITLE and ARTIST from OGG Vorbis comment
+static void readOGGTags(const uint8_t* d, size_t n, std::string& title, std::string& artist) {
+    for (size_t i = 0; i + 7 < n; i++) {
+        if (d[i]==3 && d[i+1]=='v'&&d[i+2]=='o'&&d[i+3]=='r'&&d[i+4]=='b'&&d[i+5]=='i'&&d[i+6]=='s') {
+            const uint8_t* bd = d + i + 7;
+            size_t avail = n - i - 7;
+            if (avail < 4) break;
+            uint32_t vlen = *(uint32_t*)bd;
+            size_t cp = 4 + vlen;
+            if (cp + 4 > avail) break;
+            uint32_t cc = *(uint32_t*)(bd + cp); cp += 4;
+            for (uint32_t j = 0; j < cc && cp + 4 <= avail; j++) {
+                uint32_t cl = *(uint32_t*)(bd+cp); cp += 4;
+                if (cp + cl > avail) break;
+                std::string cm((const char*)(bd+cp), cl); cp += cl;
+                size_t eq = cm.find('=');
+                if (eq == std::string::npos) continue;
+                std::string key = cm.substr(0, eq), val = cm.substr(eq+1);
+                std::string ku; for (char c : key) ku += (char)toupper((unsigned char)c);
+                if (ku == "TITLE" && title.empty()) title = val;
+                else if (ku == "ARTIST" && artist.empty()) artist = val;
+            }
+            return;
+        }
+    }
+}
+
+// read_music_tags(path) → title, artist (or nil if unsupported format)
+static int l_read_music_tags(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    std::vector<uint8_t> data;
+    if (!readFileVec(path, data)) { lua_pushnil(L); return 1; }
+
+    // Get extension
+    std::string ext;
+    const char* dot = strrchr(path, '.');
+    if (dot) { ext = dot; for (auto& c : ext) c = (char)tolower((unsigned char)c); }
+
+    std::string title, artist;
+    if (ext == ".flac") readFlacTags(data.data(), data.size(), title, artist);
+    else if (ext == ".mp3") readMP3Tags(data.data(), data.size(), title, artist);
+    else if (ext == ".m4a" || ext == ".mp4") readM4ATags(data.data(), data.size(), title, artist);
+    else if (ext == ".ogg" || ext == ".oga") readOGGTags(data.data(), data.size(), title, artist);
+    else { lua_pushnil(L); return 1; }
+
+    lua_pushstring(L, title.c_str());
+    lua_pushstring(L, artist.c_str());
+    return 2;
+}
+
 // url_encode(string) → encoded string
 static int l_url_encode(lua_State* L) {
     const char* s = luaL_checkstring(L, 1);
@@ -962,6 +1181,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"upscale_nearest",l_upscale_nearest},{"upscale_bilinear",l_upscale_bilinear},
     {"http_get",l_http_get},{"http_post",l_http_post},
     {"read_file",l_read_file},{"write_file",l_write_file},{"file_exists",l_file_exists},
+    {"read_music_tags",l_read_music_tags},
     {"url_encode",l_url_encode},{"base64_decode",l_base64_decode},
     {"json_decode",l_json_decode},{"json_encode",l_json_encode},
     {NULL,NULL}

@@ -33,6 +33,7 @@
 #include <cstring>
 #include <vector>
 #include <fstream>
+#include <mutex>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -1358,12 +1359,12 @@ bool renderMusicControlPanel() {
 #endif
     }
 
-    // 延迟处理歌词下载（通过 Lua 插件的 fcc_lua_exec 接口执行下载脚本）
+    // 延迟处理歌词下载（通过 Lua 脚本完成搜索+选择+下载）
     if(s_pendingDownloadLyrics){
         s_pendingDownloadLyrics = false;
         std::string curPath = v.currentSource;
         if(!curPath.empty()){
-            // 在后台线程中通过 fcc_lua_plugin.dll 的导出函数执行 Lua 下载脚本
+            // 在后台线程中通过 fcc_lua_plugin.dll 的导出函数执行搜索+下载脚本
             std::thread([curPath](){
                 // 转义路径中的单引号
                 std::string escPath = curPath;

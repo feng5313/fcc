@@ -40,16 +40,70 @@ local function get_lrc_path(music_path)
 end
 
 -- 尝试从文件名提取歌手和标题
--- 格式: "Artist - Title.mp3" → artist="Artist", title="Title"
+-- 返回候选列表: {{artist=, title=, source=}, ...} 按优先级排序
 local function parse_artist_title(filepath)
-    local name = get_basename(filepath)
-    -- 尝试 "Artist - Title" 格式
-    local artist, title = name:match("^(.+)%s*-%s*(.+)$")
-    if artist and title then
-        return artist:match("^%s*(.-)%s*$"), title:match("^%s*(.-)%s*$")
+    local candidates = {}
+
+    -- 策略1: 优先从 tag 读取歌名和歌手（最准确）
+    if fcc.read_music_tags then
+        local tag_title, tag_artist = fcc.read_music_tags(filepath)
+        if tag_title and tag_title ~= "" then
+            candidates[#candidates + 1] = {
+                artist = tag_artist or "",
+                title = tag_title,
+                source = "tag"
+            }
+        end
     end
-    -- 无法分割，用整个文件名作为标题，无歌手
-    return nil, name
+
+    -- 策略2-4: 从文件名解析
+    local name = get_basename(filepath)
+
+    -- 策略2: "Artist - Title" 格式
+    local a, t = name:match("^(.+)%s*-%s*(.+)$")
+    if a and t then
+        local artist_clean = a:match("^%s*(.-)%s*$")
+        local title_clean = t:match("^%s*(.-)%s*$")
+        -- 避免与 tag 结果重复
+        local dup = false
+        for _, c in ipairs(candidates) do
+            if c.title == title_clean and c.artist == artist_clean then dup = true break end
+        end
+        if not dup then
+            candidates[#candidates + 1] = {
+                artist = artist_clean,
+                title = title_clean,
+                source = "filename"
+            }
+        end
+        -- 策略3: 交换位置 "Title - Artist" 也可尝试
+        local dup2 = false
+        for _, c in ipairs(candidates) do
+            if c.title == artist_clean and c.artist == title_clean then dup2 = true break end
+        end
+        if not dup2 then
+            candidates[#candidates + 1] = {
+                artist = title_clean,
+                title = artist_clean,
+                source = "filename_swapped"
+            }
+        end
+    else
+        -- 策略4: 无法分割，用整个文件名作为标题
+        local dup = false
+        for _, c in ipairs(candidates) do
+            if c.title == name then dup = true break end
+        end
+        if not dup then
+            candidates[#candidates + 1] = {
+                artist = "",
+                title = name,
+                source = "filename_only"
+            }
+        end
+    end
+
+    return candidates
 end
 
 -- 检查字符串是否包含 CJK 字符（用于判断是否中文）
@@ -265,10 +319,149 @@ local function best_match(results, expected_artist, expected_title)
 end
 
 -- ---------------------------------------------------------------------------
--- 核心下载逻辑
+-- 核心搜索与下载逻辑
 -- ---------------------------------------------------------------------------
 
--- 下载歌词并保存到 .lrc 文件
+-- 全局候选列表 (供 C++ 侧读取)
+fcc._lyric_candidates = nil
+
+-- 搜索歌词：用所有候选策略搜索，收集去重后的候选列表
+-- 返回 JSON 字符串，供 C++ UI 弹出选择
+function fcc.search_lyrics(music_path)
+    if not music_path or music_path == "" then
+        return fcc.json_encode({error = "no path"})
+    end
+
+    local candidates_info = parse_artist_title(music_path)
+    if #candidates_info == 0 then
+        return fcc.json_encode({error = "no title"})
+    end
+
+    fcc.log("开始搜索歌词，共 " .. #candidates_info .. " 个搜索策略")
+
+    -- 收集所有搜索结果 (去重)
+    local all_results = {}  -- {source="netease"/"qqmusic", id=, title=, artist=, score=}
+    local seen = {}  -- 去重 key = source .. "_" .. id
+
+    for _, cand in ipairs(candidates_info) do
+        local search_artist = cand.artist or ""
+        local search_title = cand.title
+        fcc.log("搜索策略 [" .. cand.source .. "]: " .. search_artist .. " - " .. search_title)
+
+        -- 网易云搜索
+        local ne_results = NetEase.search(search_artist, search_title)
+        if ne_results then
+            for _, entry in ipairs(ne_results) do
+                local key = "netease_" .. entry.id
+                if not seen[key] then
+                    seen[key] = true
+                    local score = 0
+                    local ts = similarity(search_title, entry.title)
+                    local as = 0
+                    if search_artist and #search_artist > 0 then
+                        as = similarity(search_artist, entry.artist)
+                    end
+                    score = ts + as
+                    if search_artist and #search_artist > 0 and as < 50 then
+                        score = score - 40
+                    end
+                    all_results[#all_results + 1] = {
+                        source = "netease",
+                        id = entry.id,
+                        title = entry.title,
+                        artist = entry.artist,
+                        score = score,
+                    }
+                end
+            end
+        end
+
+        -- QQ音乐搜索
+        local qq_results = QQMusic.search(search_artist, search_title)
+        if qq_results then
+            for _, entry in ipairs(qq_results) do
+                local key = "qqmusic_" .. entry.id
+                if not seen[key] then
+                    seen[key] = true
+                    local score = 0
+                    local ts = similarity(search_title, entry.title)
+                    local as = 0
+                    if search_artist and #search_artist > 0 then
+                        as = similarity(search_artist, entry.artist)
+                    end
+                    score = ts + as
+                    if search_artist and #search_artist > 0 and as < 50 then
+                        score = score - 40
+                    end
+                    all_results[#all_results + 1] = {
+                        source = "qqmusic",
+                        id = entry.id,
+                        title = entry.title,
+                        artist = entry.artist,
+                        score = score,
+                    }
+                end
+            end
+        end
+    end
+
+    -- 按分数排序
+    table.sort(all_results, function(a, b) return a.score > b.score end)
+
+    -- 限制候选数量
+    local max_candidates = 10
+    if #all_results > max_candidates then
+        -- 只保留分数 >= 30 的
+        local filtered = {}
+        for i, r in ipairs(all_results) do
+            if i <= max_candidates and r.score >= 30 then
+                filtered[#filtered + 1] = r
+            end
+        end
+        all_results = filtered
+    end
+
+    -- 存储到全局供下载使用
+    fcc._lyric_candidates = all_results
+
+    fcc.log("搜索完成，共 " .. #all_results .. " 个候选结果")
+
+    -- 返回 JSON
+    return fcc.json_encode({
+        candidates = all_results,
+        music_path = music_path,
+    })
+end
+
+-- 根据候选索引下载歌词
+-- candidates_json: search_lyrics 返回的 JSON
+-- index: 选择的候选索引 (1-based)
+function fcc.download_lyrics_by_id(music_path, source, song_id)
+    if not music_path or not source or not song_id then
+        return false, "invalid params"
+    end
+
+    local lrc_path = get_lrc_path(music_path)
+
+    local lyrics = nil
+    if source == "netease" then
+        lyrics = NetEase.get_lyrics(song_id)
+    elseif source == "qqmusic" then
+        lyrics = QQMusic.get_lyrics(song_id)
+    end
+
+    if lyrics and #lyrics > 0 then
+        fcc.write_file(lrc_path, lyrics)
+        fcc.log("歌词已保存(" .. source .. "): " .. lrc_path)
+        fcc.show_toast("歌词已下载(" .. source .. ")")
+        return true, source
+    end
+
+    fcc.log("获取歌词失败: " .. source .. " id=" .. song_id)
+    return false, "no lyrics"
+end
+
+-- 下载歌词并保存到 .lrc 文件（自动选择最佳匹配，用于非交互式下载）
 -- 返回 true/false 和描述字符串
 function fcc.download_lyrics(music_path)
     if not music_path or music_path == "" then
@@ -281,56 +474,98 @@ function fcc.download_lyrics(music_path)
         return false, "lrc exists"
     end
 
-    local artist, title = parse_artist_title(music_path)
-    if not title then return false, "no title" end
-
-    local search_artist = artist or ""
-    local search_title = title
-
-    fcc.log("开始下载歌词: " .. search_artist .. " - " .. search_title)
-
-    -- 策略: 中文优先从网易云音乐下载，然后QQ音乐
-    -- 如果歌名/歌手含中文，优先网易；否则也先尝试网易
-
-    -- 尝试网易云音乐
-    local ne_results = NetEase.search(search_artist, search_title)
-    if ne_results and #ne_results > 0 then
-        local match = best_match(ne_results, search_artist, search_title)
-        if match then
-            fcc.log("网易云匹配: " .. match.artist .. " - " .. match.title .. " (id=" .. match.id .. ")")
-            local lyrics = NetEase.get_lyrics(match.id)
-            if lyrics and #lyrics > 0 then
-                fcc.write_file(lrc_path, lyrics)
-                fcc.log("歌词已保存(网易云): " .. lrc_path)
-                fcc.show_toast("歌词已下载(网易云)")
-                return true, "netease"
-            end
-        end
+    -- 搜索候选
+    local json_str = fcc.search_lyrics(music_path)
+    local data = fcc.json_decode(json_str)
+    if not data or not data.candidates or #data.candidates == 0 then
+        fcc.show_toast("未找到歌词")
+        return false, "not found"
     end
 
-    -- 尝试QQ音乐
-    local qq_results = QQMusic.search(search_artist, search_title)
-    if qq_results and #qq_results > 0 then
-        local match = best_match(qq_results, search_artist, search_title)
-        if match and match.id ~= "" then
-            fcc.log("QQ音乐匹配: " .. match.artist .. " - " .. match.title .. " (mid=" .. match.id .. ")")
-            local lyrics = QQMusic.get_lyrics(match.id)
-            if lyrics and #lyrics > 0 then
-                fcc.write_file(lrc_path, lyrics)
-                fcc.log("歌词已保存(QQ音乐): " .. lrc_path)
-                fcc.show_toast("歌词已下载(QQ音乐)")
-                return true, "qqmusic"
-            end
-        end
+    -- 自动选择策略：
+    -- - 如果只有一个候选或最佳候选分数远超第二名 → 直接下载
+    -- - 否则设置标志，等 on_update 弹窗让用户选择
+    if #data.candidates == 1 then
+        local best = data.candidates[1]
+        fcc.log("唯一候选: " .. best.artist .. " - " .. best.title ..
+                " (" .. best.source .. ", score=" .. best.score .. ")")
+        return fcc.download_lyrics_by_id(music_path, best.source, best.id)
     end
 
-    fcc.log("未找到歌词: " .. search_artist .. " - " .. search_title)
-    return false, "not found"
+    -- 检查是否有明显优势的最佳匹配
+    local best = data.candidates[1]
+    local second = data.candidates[2]
+    if best.score >= 150 and best.score - second.score >= 50 then
+        fcc.log("高置信匹配: " .. best.artist .. " - " .. best.title ..
+                " (" .. best.source .. ", score=" .. best.score .. ")")
+        return fcc.download_lyrics_by_id(music_path, best.source, best.id)
+    end
+
+    -- 多个候选 → 设置标志，on_update 中弹窗让用户选择
+    fcc._lyric_select_path = music_path
+    fcc._lyric_select_active = true
+    fcc.log("共 " .. #data.candidates .. " 个候选，等待用户选择")
+    return true, "pending selection"
 end
 
 -- ---------------------------------------------------------------------------
--- 事件注册: 音乐文件加载时不自动下载（避免覆盖已有的内嵌歌词）
--- 歌词下载仅通过用户点击"下载歌词"菜单触发 fcc.download_lyrics(path)
+-- UI: 歌词候选选择弹窗 (通过 on_update 在主线程渲染)
 -- ---------------------------------------------------------------------------
 
-fcc.log("lrc.lua 歌词下载脚本已加载（手动模式）")
+local function renderLyricSelection()
+    if not fcc._lyric_select_active then return end
+    local candidates = fcc._lyric_candidates
+    if not candidates or #candidates == 0 then
+        fcc._lyric_select_active = false
+        return
+    end
+
+    local music_path = fcc._lyric_select_path or ""
+    local lrc_path = get_lrc_path(music_path)
+
+    -- 如果已有 .lrc 文件（用户可能通过其他途径下载了），关闭弹窗
+    if fcc.file_exists(lrc_path) then
+        fcc._lyric_select_active = false
+        return
+    end
+
+    local ww, wh = fcc.viewer_get_screen_size()
+    local win_w = 420
+    local win_h = math.min(80 + #candidates * 36, wh * 0.7)
+    local win_x = (ww - win_w) * 0.5
+    local win_y = (wh - win_h) * 0.5
+
+    fcc.ui_begin("选择歌词", true, win_x, win_y, win_w, win_h)
+    fcc.ui_text("请选择要下载的歌词：")
+    fcc.ui_separator()
+
+    for i, cand in ipairs(candidates) do
+        local label = string.format("%d. %s - %s  [%s]",
+            i, cand.artist, cand.title, cand.source)
+        if fcc.ui_button(label, -1, 0) then
+            fcc.log("用户选择: " .. cand.artist .. " - " .. cand.title ..
+                    " (" .. cand.source .. ")")
+            fcc.download_lyrics_by_id(music_path, cand.source, cand.id)
+            fcc._lyric_select_active = false
+        end
+        fcc.ui_same_line(0, 0)
+    end
+
+    fcc.ui_separator()
+    if fcc.ui_button("取消", -1, 0) then
+        fcc._lyric_select_active = false
+    end
+
+    fcc.ui_end()
+end
+
+-- ---------------------------------------------------------------------------
+-- 事件注册
+-- ---------------------------------------------------------------------------
+
+-- on_update: 主线程回调，渲染候选选择弹窗
+fcc.on_update(function(dt)
+    renderLyricSelection()
+end)
+
+fcc.log("lrc.lua 歌词下载脚本已加载（手动模式 + 候选选择）")
