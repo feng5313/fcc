@@ -1231,7 +1231,7 @@ int main(int argc, char **argv) {
           // 雨/水花/水波活跃时提高捕获频率
           needFreshScene = true; // 粒子系统激活即需要折射背景
         }
-        double sceneInterval = needFreshScene ? (1.0 / 30.0) : 0.2;
+        double sceneInterval = needFreshScene ? (1.0 / 60.0) : 0.2; // 60Hz 减水体折射时域块感
         if (g_viewer.dimsLoaded && (curTime - s_lastCollisionUpload) >= sceneInterval) {
           s_lastCollisionUpload = curTime;
           static uint8_t* s_collisionBuf = nullptr;

@@ -442,10 +442,15 @@ static bool colorRulePass(const AcceptCase& c, const PixelAnalysis& pa, char* wh
             return false;
         }
         break;
-    case 2: // 涟漪: 中心空、环亮 + 软环(非实心圆环 mesh) + 禁止白面片
+    case 2: // 涟漪: 正圆环 (忌扁圆角矩形) + 中心空 + 软环 + 禁止白面片
         if (!(pa.hollowRatio >= 1.35f && pa.midRingLit >= 25 && pa.bboxW >= 20 && pa.bboxH >= 20)) {
             snprintf(why, whyN, "涟漪非环状 hollow=%.2f mid=%d center=%d",
                      pa.hollowRatio, pa.midRingLit, pa.centerLit);
+            return false;
+        }
+        if (!(pa.aspect >= 0.70f && pa.aspect <= 1.45f)) {
+            snprintf(why, whyN, "涟漪非正圆 aspect=%.2f bbox=%dx%d",
+                     pa.aspect, pa.bboxW, pa.bboxH);
             return false;
         }
         if (c.requireVolume && pa.softMidRatio < 0.20f && pa.softEdgeRatio < 0.35f) {
