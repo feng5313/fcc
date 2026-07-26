@@ -1148,11 +1148,11 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
             absorb = dens * 1.35;
             albedo = bb;
         } else if(vType==11u){
-            // 蒸汽/体积雾: 柔软卷云
+            // 蒸汽/体积雾: 柔软卷云; vfxC=变化速度 (1=旧速, 默认0.2=慢80%)
             float sDens = 0.55 + 1.4 * uTypeVfx[11].x;
             float sSoft = mix(0.12, 0.36, uTypeVfx[11].y);
-            float sLift = 0.45 + 0.95 * uTypeVfx[11].z;
-            vec3 np = vec3(pos.x*1.7, pos.y*1.5 - tAnim*(0.45+0.6*sLift), pos.z*1.7) + seedOff*0.035;
+            float eMul = clamp(uTypeVfx[11].z, 0.0, 1.5);
+            vec3 np = vec3(pos.x*1.7, pos.y*1.5 - tAnim*0.85*eMul, pos.z*1.7) + seedOff*0.035;
             np = domainWarp(np, 0.45);
             float n = fbm3(np)*0.5+0.5;
             float n2 = fbm3(np*1.9+21.0)*0.5+0.5;
@@ -1161,11 +1161,11 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
             emit = albedo * dens * 0.85;
             absorb = dens * mix(0.25, 0.65, uTypeVfx[11].y);
         } else {
-            // 烟: 暗密度团 + 涡度
+            // 烟: 暗密度团; vfxC=变化速度 (1=旧速, 默认0.2=慢80%)
             float smD = 0.65 + 1.35 * uTypeVfx[12].x;
             float smDark = uTypeVfx[12].y;
-            float smSpread = 0.45 + 0.95 * uTypeVfx[12].z;
-            vec3 np = vec3(pos.x*(1.6+0.5*smSpread), pos.y*1.35 - tAnim*0.38, pos.z*(1.6+0.5*smSpread)) + seedOff*0.05;
+            float eMul = clamp(uTypeVfx[12].z, 0.0, 1.5);
+            vec3 np = vec3(pos.x*1.85, pos.y*1.35 - tAnim*0.38*eMul, pos.z*1.85) + seedOff*0.05;
             np = domainWarp(np, 0.5);
             float n = fbm3(np)*0.5+0.5;
             float n2 = perlin3D(np*2.5+11.0)*0.5+0.5;
@@ -1775,11 +1775,11 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   dens=shape*0.55;
   float fres=pow(clamp(1.0-abs(p.z)*1.2,0.0,1.0), 2.4);
   float rim=pow(clamp(length(p.xy)*0.9+abs(h)*0.45,0.0,1.0), 2.0)*fres;
-  float spec=pow(clamp(n,0.0,1.0), 10.0)*(0.3+0.7*fres);
-  float beadSpec=pow(clamp(beads*0.7,0.0,1.0), 3.5);
+  float spec=pow(clamp(n,0.0,1.0), 9.0)*(0.35+0.65*fres);
+  float beadSpec=pow(clamp(beads*0.75,0.0,1.0), 3.2);
   // 青玻璃折射体(可见但非白); 白色只叠加在高光
-  vec3 body=vec3(0.12,0.28,0.42)*(0.55+0.45*fres);
-  float hiAmt=spec*5.5 + rim*2.2 + beadSpec*2.8;
+  vec3 body=vec3(0.14,0.30,0.44)*(0.55+0.45*fres);
+  float hiAmt=spec*6.5 + rim*2.6 + beadSpec*3.2;
   emitCol=body + vec3(1.0,0.99,0.98)*hiAmt;
   absorb=dens*0.08;
  } else if(type==15u || (type==7u && splash>=1.5)){
@@ -1894,13 +1894,14 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   emitCol=fireBody(temp)*(1.8+1.0*fInt);
   absorb=dens*0.65;
  } else if(type==11u){
-  // 蒸汽/云雾: 大团软体 + 噪声镂空, 生消在 FS
+  // 蒸汽/云雾: 大团软体 + 噪声镂空; vfxC=变化速度 (1=旧速, 默认0.2=慢80%)
   float sDens=0.5+1.0*uTypeVfx[11].x;
   float sSoft=mix(0.14,0.36,uTypeVfx[11].y);
+  float eMul=clamp(uTypeVfx[11].z,0.0,1.5);
   float billow=0.25+0.55*age;
   float grow=mix(0.85, 1.3, smoothstep(0.0,0.55,age))*(0.55+0.45*death);
   vec3 pS=p/grow + vec3(adv.x, adv.y*0.6, adv.z)*0.5;
-  vec3 np=volNoiseP(pS*1.1, vSeed, adv*0.8, tSlow*0.35);
+  vec3 np=volNoiseP(pS*1.1, vSeed, adv*0.8, tSlow*0.35*eMul);
   np+=0.18*vec3(perlin3D(np),perlin3D(np+9.0),perlin3D(np+19.0));
   float n=volFbm2(np);
   float softE=volSoftEllipsoid(pS,vec3(1.0,1.05,1.0))*volSoftBound(pS);
@@ -1908,13 +1909,14 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   emitCol=mix(vec3(0.92,0.94,0.95), vColor.rgb, 0.08)*(1.4+0.3*billow);
   absorb=dens*0.1;
  } else if(type==12u){
-  // 烟雾: 暖灰软团 + 噪声镂空 (禁止填满包围盒的面片感)
+  // 烟雾: 暖灰软团 + 噪声镂空; vfxC=变化速度 (1=旧速, 默认0.2=慢80%)
   float smD=0.45+0.9*uTypeVfx[12].x;
   float smDark=clamp(uTypeVfx[12].y,0.0,0.8);
+  float eMul=clamp(uTypeVfx[12].z,0.0,1.5);
   float billow=0.3+0.5*age;
   float grow=mix(0.85, 1.3, smoothstep(0.0,0.55,age))*(0.55+0.45*death);
   vec3 pS=p/grow + vec3(adv.x, adv.y*0.5, adv.z)*0.4;
-  vec3 np=volNoiseP(pS*1.05, vSeed, adv*0.7, tSlow*0.28);
+  vec3 np=volNoiseP(pS*1.05, vSeed, adv*0.7, tSlow*0.28*eMul);
   np+=0.22*vec3(perlin3D(np),perlin3D(np+9.0),perlin3D(np+19.0));
   float n=volFbm2(np);
   float n2=perlin3D(np*1.6+4.0)*0.5+0.5;
@@ -1990,7 +1992,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  if(vType==9u) emitGain=2.0;
  if(vType==10u) emitGain=2.2;
  if(vType==7u && vSplash<0.5) emitGain=3.4;
- if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)) emitGain=1.35;
+ if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)) emitGain=1.55;
  if(vType==15u || (vType==7u && vSplash>=1.5)) emitGain=1.15;
  for(int i=0;i<12;i++){
   if(i>=STEPS)break;
@@ -2033,11 +2035,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  bool isWater=(vType==14u||vType==15u||(vType==7u&&vSplash>=0.5));
  if(isWater){
   float lum=dot(rgb, vec3(0.299,0.587,0.114));
-  float hiMask=smoothstep(0.48, 0.92, lum);
-  // 可见青透玻璃 (预乘后非零), 白色严格锁在高光
-  vec3 glass=vec3(0.22,0.42,0.58);
-  rgb=mix(glass*clamp(0.35+lum*0.9,0.35,0.85), vec3(0.98,0.99,1.0), hiMask);
-  alpha=clamp(alpha*0.42 + hiMask*0.48, 0.0, 0.72);
+  float hiMask=smoothstep(0.28, 0.72, lum);
+  // 水花: dens 峰也算高光源, 避免整团过暗无脊线白
+  if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5))
+   hiMask=max(hiMask, smoothstep(0.03, 0.10, peakDens));
+  vec3 glass=vec3(0.28,0.48,0.62);
+  rgb=mix(glass*clamp(0.45+lum*0.8,0.45,0.90), vec3(0.98,0.99,1.0), hiMask);
+  alpha=clamp(alpha*0.48 + hiMask*0.55, 0.0, 0.78);
  }
  if(vType==11u||vType==12u){
   alpha*=mix(0.45,1.0,smoothstep(0.0,0.55,softAccum));

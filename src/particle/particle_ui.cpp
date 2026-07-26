@@ -1195,9 +1195,9 @@ void ParticleUI::renderUI() {
                 case ParticleType::Fire:
                     la = u8"火焰强度"; lb = u8"湍流"; lc = u8"热度"; break;
                 case ParticleType::Steam:
-                    la = u8"云雾密度"; lb = u8"柔软度"; lc = u8"升腾"; break;
+                    la = u8"云雾密度"; lb = u8"柔软度"; lc = u8"变化速度"; break;
                 case ParticleType::Smoke:
-                    la = u8"烟雾密度"; lb = u8"暗度"; lc = u8"扩散"; break;
+                    la = u8"烟雾密度"; lb = u8"暗度"; lc = u8"变化速度"; break;
                 default: break;
                 }
                 ImGui::SliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, 1.5f, "%.2f");
