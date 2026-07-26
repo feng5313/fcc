@@ -487,6 +487,14 @@ void VideoPlayer::setPaused(bool paused) {
     mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &flag);
 }
 
+void VideoPlayer::stop() {
+    if (!m_mpv) return;
+    const char* cmd[] = {"stop", nullptr};
+    mpv_command(m_mpv, cmd);
+    m_fileLoaded = false;
+    m_paused = true;
+}
+
 // ---- Track list ----
 int VideoPlayer::trackCount() {
     if (!m_mpv) return 0;

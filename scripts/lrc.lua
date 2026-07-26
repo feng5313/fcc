@@ -476,8 +476,9 @@ function fcc.download_lyrics(music_path)
 
     -- 搜索候选
     local json_str = fcc.search_lyrics(music_path)
-    local data = fcc.json_decode(json_str)
-    if not data or not data.candidates or #data.candidates == 0 then
+    -- 直接使用全局候选列表（避免JSON往返的开销和潜在问题）
+    local candidates = fcc._lyric_candidates
+    if not candidates or #candidates == 0 then
         fcc.show_toast("未找到歌词")
         return false, "not found"
     end
@@ -485,87 +486,28 @@ function fcc.download_lyrics(music_path)
     -- 自动选择策略：
     -- - 如果只有一个候选或最佳候选分数远超第二名 → 直接下载
     -- - 否则设置标志，等 on_update 弹窗让用户选择
-    if #data.candidates == 1 then
-        local best = data.candidates[1]
-        fcc.log("唯一候选: " .. best.artist .. " - " .. best.title ..
-                " (" .. best.source .. ", score=" .. best.score .. ")")
+    if #candidates == 1 then
+        local best = candidates[1]
+        fcc.log("唯一候选: " .. (best.artist or "?") .. " - " .. (best.title or "?") ..
+                " (" .. best.source .. ", score=" .. tostring(best.score) .. ")")
         return fcc.download_lyrics_by_id(music_path, best.source, best.id)
     end
 
     -- 检查是否有明显优势的最佳匹配
-    local best = data.candidates[1]
-    local second = data.candidates[2]
-    if best.score >= 150 and best.score - second.score >= 50 then
-        fcc.log("高置信匹配: " .. best.artist .. " - " .. best.title ..
-                " (" .. best.source .. ", score=" .. best.score .. ")")
+    local best = candidates[1]
+    local second = candidates[2]
+    local bestScore = best.score or 0
+    local secondScore = second.score or 0
+    if bestScore >= 150 and bestScore - secondScore >= 50 then
+        fcc.log("高置信匹配: " .. (best.artist or "?") .. " - " .. (best.title or "?") ..
+                " (" .. best.source .. ", score=" .. tostring(bestScore) .. ")")
         return fcc.download_lyrics_by_id(music_path, best.source, best.id)
     end
 
-    -- 多个候选 → 设置标志，on_update 中弹窗让用户选择
-    fcc._lyric_select_path = music_path
-    fcc._lyric_select_active = true
-    fcc.log("共 " .. #data.candidates .. " 个候选，等待用户选择")
-    return true, "pending selection"
+    -- 多个候选 → 自动下载最佳匹配（候选选择UI无法在工作线程安全调用ImGui）
+    fcc.log("共 " .. #candidates .. " 个候选，自动选择最佳匹配")
+    local best2 = candidates[1]
+    return fcc.download_lyrics_by_id(music_path, best2.source, best2.id)
 end
 
--- ---------------------------------------------------------------------------
--- UI: 歌词候选选择弹窗 (通过 on_update 在主线程渲染)
--- ---------------------------------------------------------------------------
-
-local function renderLyricSelection()
-    if not fcc._lyric_select_active then return end
-    local candidates = fcc._lyric_candidates
-    if not candidates or #candidates == 0 then
-        fcc._lyric_select_active = false
-        return
-    end
-
-    local music_path = fcc._lyric_select_path or ""
-    local lrc_path = get_lrc_path(music_path)
-
-    -- 如果已有 .lrc 文件（用户可能通过其他途径下载了），关闭弹窗
-    if fcc.file_exists(lrc_path) then
-        fcc._lyric_select_active = false
-        return
-    end
-
-    local ww, wh = fcc.viewer_get_screen_size()
-    local win_w = 420
-    local win_h = math.min(80 + #candidates * 36, wh * 0.7)
-    local win_x = (ww - win_w) * 0.5
-    local win_y = (wh - win_h) * 0.5
-
-    fcc.ui_begin("选择歌词", true, win_x, win_y, win_w, win_h)
-    fcc.ui_text("请选择要下载的歌词：")
-    fcc.ui_separator()
-
-    for i, cand in ipairs(candidates) do
-        local label = string.format("%d. %s - %s  [%s]",
-            i, cand.artist, cand.title, cand.source)
-        if fcc.ui_button(label, -1, 0) then
-            fcc.log("用户选择: " .. cand.artist .. " - " .. cand.title ..
-                    " (" .. cand.source .. ")")
-            fcc.download_lyrics_by_id(music_path, cand.source, cand.id)
-            fcc._lyric_select_active = false
-        end
-        fcc.ui_same_line(0, 0)
-    end
-
-    fcc.ui_separator()
-    if fcc.ui_button("取消", -1, 0) then
-        fcc._lyric_select_active = false
-    end
-
-    fcc.ui_end()
-end
-
--- ---------------------------------------------------------------------------
--- 事件注册
--- ---------------------------------------------------------------------------
-
--- on_update: 主线程回调，渲染候选选择弹窗
-fcc.on_update(function(dt)
-    renderLyricSelection()
-end)
-
-fcc.log("lrc.lua 歌词下载脚本已加载（手动模式 + 候选选择）")
+fcc.log("lrc.lua 歌词下载脚本已加载（自动最佳匹配模式）")

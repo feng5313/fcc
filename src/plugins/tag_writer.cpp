@@ -73,23 +73,41 @@ static bool writeFile(const std::string& path, const std::vector<uint8_t>& data)
     std::wstring wpath(wlen, 0);
     MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &wpath[0], wlen);
 
-    // Write to temp file then rename (atomic)
+    // Strategy 1: Write to temp file then rename (atomic, preferred)
     std::wstring wtemp = wpath + L".tmp_write";
     HANDLE h = CreateFileW(wtemp.c_str(), GENERIC_WRITE, 0, nullptr,
                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        BOOL ok = WriteFile(h, data.data(), (DWORD)data.size(), &written, nullptr);
+        CloseHandle(h);
+        if (ok && written == (DWORD)data.size()) {
+            if (MoveFileExW(wtemp.c_str(), wpath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                return true;
+            }
+            // MoveFileEx failed (file locked by mpv during playback)
+            TAG_LOG("MoveFileEx failed (err=%lu), trying direct write", GetLastError());
+        }
+        DeleteFileW(wtemp.c_str());
+    }
+
+    // Strategy 2: Direct overwrite (works if mpv opened with FILE_SHARE_WRITE)
+    // Open with FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE to coexist with mpv
+    h = CreateFileW(wpath.c_str(), GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        TAG_LOG("Direct write also failed (err=%lu)", GetLastError());
+        return false;
+    }
     DWORD written = 0;
     BOOL ok = WriteFile(h, data.data(), (DWORD)data.size(), &written, nullptr);
     CloseHandle(h);
     if (!ok || written != (DWORD)data.size()) {
-        DeleteFileW(wtemp.c_str());
+        TAG_LOG("WriteFile failed (err=%lu)", GetLastError());
         return false;
     }
-    // Atomic replace
-    if (!MoveFileExW(wtemp.c_str(), wpath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        DeleteFileW(wtemp.c_str());
-        return false;
-    }
+    TAG_LOG("Direct write succeeded (%zu bytes)", data.size());
     return true;
 #else
     FILE* f = fopen(path.c_str(), "wb");

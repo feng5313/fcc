@@ -350,7 +350,11 @@ void MusicLyrics::detectEmbedded(VideoPlayer* player) {
                 pluginLog("[歌词] 检测到内嵌歌词 (文件直读, %d 行)\n", (int)src.lines.size());
                 m_sources.push_back(std::move(src));
                 return;
+            } else {
+                pluginLog("[歌词] 内嵌歌词解析失败 (parseLRCInto返回false, %zu bytes)\n", lyrics.size());
             }
+        } else {
+            pluginLog("[歌词] 文件直读无歌词 (fmtChecked=%d)\n", (int)fmtChecked);
         }
     }
 
@@ -381,6 +385,7 @@ void MusicLyrics::refreshActiveLines() {
 
 // ── 构建歌词：检测所有源 ──
 void MusicLyrics::build(const std::string& musicPath, VideoPlayer* player) {
+    pluginLog("[歌词] build() 开始: path=%s player=%p\n", musicPath.c_str(), (void*)player);
     m_sources.clear();
     m_selectedSource = 0;
     m_lines.clear();

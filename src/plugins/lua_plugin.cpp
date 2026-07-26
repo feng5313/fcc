@@ -400,7 +400,9 @@ static int l_json_encode(lua_State* L) {
 // http_get(url [, headers_table]) → body_string or nil, error_string
 static int l_http_get(lua_State* L) {
     const char* url = luaL_checkstring(L, 1);
-    luaL_checktype(L, 2, LUA_TTABLE);  // headers (optional)
+    // headers table is truly optional
+    bool hasHeaders = !lua_isnoneornil(L, 2);
+    if (hasHeaders) luaL_checktype(L, 2, LUA_TTABLE);
 
     // Parse URL: extract scheme, host, path
     std::string surl(url);

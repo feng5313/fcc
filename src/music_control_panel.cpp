@@ -34,6 +34,8 @@
 #include <vector>
 #include <fstream>
 #include <mutex>
+#include <atomic>
+#include <thread>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -93,6 +95,10 @@ static lua_poll_fn getLuaPoll() {
 
 // 延迟保存内嵌歌词
 static bool s_pendingSaveEmbeddedLyrics = false;
+// 后台保存结果反馈（线程安全：后台线程写原子flag+string，主线程读取并清零）
+static std::atomic<int> s_saveEmbeddedResult{0}; // 0=未完成, 1=成功, -1=失败
+static std::mutex s_saveEmbeddedMsgMutex;
+static std::string s_saveEmbeddedMsg;
 
 // 封面按钮屏幕位置（用于弹出框居中基准）
 static float s_coverBtnX = 0, s_coverBtnW = 0;
@@ -1390,11 +1396,12 @@ bool renderMusicControlPanel() {
         s_pendingDownloadLyrics = false;
         std::string curPath = v.currentSource;
         if(!curPath.empty()){
-            // 转义路径中的单引号
-            std::string escPath = curPath;
-            for(size_t pos = 0; (pos = escPath.find('\'', pos)) != std::string::npos; )
-                escPath.replace(pos, 1, "\\'");
-            std::string code = "fcc.download_lyrics('" + escPath + "')";
+            // 使用Lua长括号字符串[[]]避免反斜杠转义问题(Windows路径\d等)
+            // 但路径中可能包含]]，需要处理：替换]]为] ]（极端罕见情况）
+            std::string safePath = curPath;
+            for(size_t pos = 0; (pos = safePath.find("]]", pos)) != std::string::npos; )
+                safePath.replace(pos, 2, "] ]");
+            std::string code = "fcc.download_lyrics([[" + safePath + "]])";
             auto fn = getLuaExec();
             if(fn){
                 s_luaTaskId = fn(code.c_str());
@@ -1412,13 +1419,34 @@ bool renderMusicControlPanel() {
             char buf[4096];
             int64_t resultId = pollFn(buf, sizeof(buf));
             if(resultId > 0){
-                // 任务完成
+                // 任务完成 — 重建歌词以加载新下载的 .lrc 文件
                 s_luaTaskId = 0;
+                std::string donePath = s_luaTaskPath;
                 s_luaTaskPath.clear();
-                // 结果在 buf 中（如果需要处理）
+                if(!donePath.empty()){
+                    media::musicLyricsBuild(donePath);
+                    s_lyricsVisible = true; // 确保歌词显示
+                }
             }
             // resultId == 0: 无结果，跳过，下一帧继续轮询
         }
+    }
+
+    // 后台保存内嵌歌词结果反馈（主线程检查）
+    if(s_saveEmbeddedResult.load() != 0){
+        int result = s_saveEmbeddedResult.exchange(0);
+        std::string msg;
+        {std::lock_guard<std::mutex> lk(s_saveEmbeddedMsgMutex); msg = s_saveEmbeddedMsg;}
+        if(result > 0){
+            v.showToast(msg.empty() ? "歌词已保存到文件" : msg);
+            // 保存成功后重建歌词以刷新
+            if(!v.currentSource.empty()){
+                media::musicLyricsBuild(v.currentSource);
+            }
+        } else {
+            v.showToast(msg.empty() ? "保存失败" : msg);
+        }
+        v.needsUpdate = true;
     }
 
     // 延迟处理保存内嵌歌词（读取同名 .lrc 文件，写入音乐文件标签）
@@ -1460,11 +1488,17 @@ bool renderMusicControlPanel() {
             }
 #endif
             if(lrcLoaded && !lrcContent.empty()){
+                v.showToast("正在保存歌词...");
                 // 在后台线程保存（文件IO可能较慢）
+                s_saveEmbeddedResult.store(0);
                 std::thread([curPath, lrcContent](){
                     bool ok = media::musicLyricsSaveEmbedded(curPath, lrcContent);
-                    (void)ok; // 结果暂不反馈到UI（无toast机制）
+                    s_saveEmbeddedResult.store(ok ? 1 : -1);
+                    {std::lock_guard<std::mutex> lk(s_saveEmbeddedMsgMutex);
+                     s_saveEmbeddedMsg = ok ? "歌词已保存到文件" : "保存失败（文件可能被占用）";}
                 }).detach();
+            } else {
+                v.showToast("无 .lrc 歌词文件，请先下载歌词");
             }
             v.needsUpdate = true;
             setPanelResident(v);

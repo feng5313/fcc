@@ -85,20 +85,19 @@ if(WIN32)
     endif()
 endif()
 
-# Copy MPV plugin DLL next to exe AND to plugins/ directory
-add_custom_command(TARGET fcc_mpv_plugin POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    $<TARGET_FILE:fcc_mpv_plugin> $<TARGET_FILE_DIR:fcc>
-    COMMAND ${CMAKE_COMMAND} -E make_directory
-    "$<TARGET_FILE_DIR:fcc>/plugins"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    $<TARGET_FILE:fcc_mpv_plugin> "$<TARGET_FILE_DIR:fcc>/plugins")
+# Set plugin DLL output directory to plugins/ subfolder (NOT Release root)
+set(PLUGIN_OUT_DIR "$<TARGET_FILE_DIR:fcc>/plugins")
 
-# Copy libmpv-2.dll for the plugin (runtime dependency)
+set_target_properties(fcc_mpv_plugin PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR}
+    LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})
+
+# Copy libmpv-2.dll to plugins/ directory (runtime dependency for mpv plugin)
 if(EXISTS "${MPV_DIR}/dll/libmpv-2.dll")
     add_custom_command(TARGET fcc_mpv_plugin POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${PLUGIN_OUT_DIR}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${MPV_DIR}/dll/libmpv-2.dll" $<TARGET_FILE_DIR:fcc>)
+        "${MPV_DIR}/dll/libmpv-2.dll" "${PLUGIN_OUT_DIR}/")
 endif()
 
 # ============================================================================
@@ -288,11 +287,10 @@ if(EXISTS "${LUAJIT_LIB}")
 
     message(STATUS "fcc_lua_plugin: LuaJIT linked")
 
-    # Copy plugin DLL to plugins/ directory
-    add_custom_command(TARGET fcc_lua_plugin POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/plugins"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        $<TARGET_FILE:fcc_lua_plugin> "$<TARGET_FILE_DIR:fcc>/plugins/")
+    # Set plugin DLL output directory to plugins/ subfolder
+    set_target_properties(fcc_lua_plugin PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR}
+        LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})
 
     # Copy Lua scripts to scripts/ directory
     file(GLOB LUA_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*.lua")
