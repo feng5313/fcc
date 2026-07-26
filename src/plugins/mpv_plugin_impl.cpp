@@ -409,6 +409,20 @@ void vp_music_lyrics_select_source(VideoPluginHandle* h, int idx) {
     s_lyrics.selectSource(idx);
 }
 
+// ---- Save lyrics embedded into music file ----
+// Implemented in tag_writer.cpp (pure file I/O, no ffmpeg)
+// Forward declaration for the C++ function in tag_writer.cpp
+} // extern "C"
+bool saveLyricsEmbedded(const std::string& musicPath, const std::string& lrcText);
+extern "C" {
+
+bool vp_music_lyrics_save_embedded(const char* musicPath, const char* lrcText) {
+    if (!musicPath || !lrcText) return false;
+    try {
+        return saveLyricsEmbedded(std::string(musicPath), std::string(lrcText));
+    } catch(...) { return false; }
+}
+
 } // extern "C"
 
 // ============================================================================

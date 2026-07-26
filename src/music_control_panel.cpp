@@ -32,6 +32,7 @@
 #include <string>
 #include <cstring>
 #include <vector>
+#include <fstream>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -62,6 +63,9 @@ static bool s_pendingCoverFileDlg = false;
 
 // 延迟下载歌词（通过 Lua 脚本）
 static bool s_pendingDownloadLyrics = false;
+
+// 延迟保存内嵌歌词
+static bool s_pendingSaveEmbeddedLyrics = false;
 
 // 封面按钮屏幕位置（用于弹出框居中基准）
 static float s_coverBtnX = 0, s_coverBtnW = 0;
@@ -1066,6 +1070,29 @@ bool renderMusicControlPanel() {
                 }
             }
 
+            // 保存为内嵌歌词
+            {
+                const char* svLabel = _("保存为内嵌歌词");
+                ImVec2 spos=ImGui::GetCursorScreenPos();
+                ImRect sbb(spos,{spos.x+popW-8,spos.y+itemH});
+                ImGuiID sid=ImGui::GetID("##mlyrsaveembedded");
+                ImGui::ItemSize({popW-8,itemH},0);
+                if(ImGui::ItemAdd(sbb,sid)){
+                    bool shov,sheld; bool sclicked=ImGui::ButtonBehavior(sbb,sid,&shov,&sheld);
+                    ImDrawList* sdl=ImGui::GetWindowDrawList();
+                    ImU32 sbg=sclicked?cAct(255):(shov?cHov(255):0);
+                    if(sbg) sdl->AddRectFilled(sbb.Min,sbb.Max,sbg,2.0f);
+                    ImVec2 stsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,svLabel);
+                    ImU32 scol=IM_COL32(100,220,150,255);
+                    sdl->AddText(pfont,pfs,{sbb.Min.x+10,sbb.Min.y+itemH*0.5f-stsz.y*0.5f},scol,svLabel);
+                    if(sclicked){
+                        ImGui::CloseCurrentPopup();
+                        setPanelResident(v);
+                        s_pendingSaveEmbeddedLyrics = true;
+                    }
+                }
+            }
+
             // 分隔线
             {
                 ImVec2 sp=ImGui::GetCursorScreenPos();
@@ -1377,6 +1404,56 @@ bool renderMusicControlPanel() {
                 }
 #endif
             }).detach();
+            v.needsUpdate = true;
+            setPanelResident(v);
+        }
+    }
+
+    // 延迟处理保存内嵌歌词（读取同名 .lrc 文件，写入音乐文件标签）
+    if(s_pendingSaveEmbeddedLyrics){
+        s_pendingSaveEmbeddedLyrics = false;
+        std::string curPath = v.currentSource;
+        if(!curPath.empty()){
+            // 构造 .lrc 文件路径
+            size_t dotPos = curPath.rfind('.');
+            std::string lrcPath;
+            if(dotPos != std::string::npos){
+                lrcPath = curPath.substr(0, dotPos) + ".lrc";
+            } else {
+                lrcPath = curPath + ".lrc";
+            }
+            // 读取 .lrc 文件 (Windows: UTF-8→UTF-16 宽字符路径以支持中文)
+            std::string lrcContent;
+            bool lrcLoaded = false;
+#ifdef _WIN32
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, lrcPath.c_str(), -1, nullptr, 0);
+            if(wlen > 0){
+                std::wstring wlrcPath(wlen, 0);
+                MultiByteToWideChar(CP_UTF8, 0, lrcPath.c_str(), -1, &wlrcPath[0], wlen);
+                std::ifstream lrcFile(wlrcPath.c_str(), std::ios::binary);
+                if(lrcFile.is_open()){
+                    lrcContent.assign((std::istreambuf_iterator<char>(lrcFile)),
+                                      std::istreambuf_iterator<char>());
+                    lrcFile.close();
+                    lrcLoaded = true;
+                }
+            }
+#else
+            std::ifstream lrcFile(lrcPath, std::ios::binary);
+            if(lrcFile.is_open()){
+                lrcContent.assign((std::istreambuf_iterator<char>(lrcFile)),
+                                  std::istreambuf_iterator<char>());
+                lrcFile.close();
+                lrcLoaded = true;
+            }
+#endif
+            if(lrcLoaded && !lrcContent.empty()){
+                // 在后台线程保存（文件IO可能较慢）
+                std::thread([curPath, lrcContent](){
+                    bool ok = media::musicLyricsSaveEmbedded(curPath, lrcContent);
+                    (void)ok; // 结果暂不反馈到UI（无toast机制）
+                }).detach();
+            }
             v.needsUpdate = true;
             setPanelResident(v);
         }

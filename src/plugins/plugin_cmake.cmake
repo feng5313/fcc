@@ -15,6 +15,7 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/music_cover.cpp
     src/plugins/music_lyrics.cpp
     src/plugins/airwave.cpp
+    src/plugins/tag_writer.cpp
     src/log.cpp
 )
 add_library(fcc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})
@@ -37,7 +38,34 @@ if(EXISTS "${MPV_DIR}/include/mpv/client.h")
             target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
             target_link_libraries(fcc_mpv_plugin PRIVATE libmpv)
         else()
-            target_link_libraries(fcc_mpv_plugin PRIVATE "${MPV_DIR}/dll/libmpv-2.dll")
+            # No pre-built .lib import library; try to generate one from .def
+            set(MPV_DEF_FILE "${MPV_DIR}/lib/libmpv-2.def")
+            set(MPV_IMP_LIB "${MPV_DIR}/lib/mpv.lib")
+            if(EXISTS "${MPV_DEF_FILE}")
+                # Find lib.exe from the VS toolchain
+                if(NOT DEFINED CMAKE_LINKER)
+                    get_filename_component(_linker_dir "${CMAKE_LINKER}" DIRECTORY)
+                else()
+                    set(_linker_dir "")
+                endif()
+                find_program(LIB_EXE NAMES lib HINTS "${_linker_dir}" PATHS
+                    "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC"
+                    PATH_SUFFIXES "bin/Hostx64/x64" "bin/Hostx86/x64"
+                    NO_DEFAULT_PATH)
+                if(LIB_EXE)
+                    execute_process(
+                        COMMAND "${LIB_EXE}" "/DEF:${MPV_DEF_FILE}" "/OUT:${MPV_IMP_LIB}" "/MACHINE:X64"
+                        RESULT_VARIABLE LIB_RESULT
+                        OUTPUT_VARIABLE LIB_OUTPUT
+                        ERROR_VARIABLE LIB_ERROR
+                    )
+                endif()
+            endif()
+            if(EXISTS "${MPV_IMP_LIB}")
+                target_link_libraries(fcc_mpv_plugin PRIVATE "${MPV_IMP_LIB}")
+            else()
+                message(FATAL_ERROR "Cannot link libmpv: no .lib found. Run: lib.exe /DEF:libmpv-2.def /OUT:mpv.lib /MACHINE:X64 in ${MPV_DIR}/lib")
+            endif()
         endif()
     else()
         target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")

@@ -135,6 +135,15 @@ int  vp_music_lyrics_selected_source(VideoPluginHandle* handle);
 // Select a source (0=No Lyrics, 1+=actual sources)
 void vp_music_lyrics_select_source(VideoPluginHandle* handle, int idx);
 
+// ---- Save lyrics embedded into music file ----
+// Writes LRC text into the music file's metadata tags.
+// For MP3: writes ID3v2 USLT (Unsynchronized lyrics) frame.
+// For FLAC/OGG: writes Vorbis comment LYRICS field.
+// musicPath: path to the music file (UTF-8)
+// lrcText: LRC formatted lyrics text (UTF-8)
+// Returns true on success.
+bool vp_music_lyrics_save_embedded(const char* musicPath, const char* lrcText);
+
 #ifdef __cplusplus
 }
 #endif

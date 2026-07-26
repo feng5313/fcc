@@ -161,6 +161,8 @@ void I18n::initDefaults() {
     t["显示歌词"] = "显示歌词";
     t["隐藏歌词"] = "隐藏歌词";
     t["无歌词"] = "无歌词";
+    t["下载歌词"] = "下载歌词";
+    t["保存为内嵌歌词"] = "保存为内嵌歌词";
   }
 
   // Helper macro for concise translation tables
@@ -605,6 +607,8 @@ void I18n::initDefaults() {
     t["显示歌词"] = "Show Lyrics";
     t["隐藏歌词"] = "Hide Lyrics";
     t["无歌词"] = "No Lyrics";
+    t["下载歌词"] = "Download Lyrics";
+    t["保存为内嵌歌词"] = "Save as Embedded Lyrics";
     // ---- 粒子系统UI ----
     t["粒子效果"] = "Particles";
     t["激活"] = "Active";
@@ -1197,6 +1201,8 @@ void I18n::initDefaults() {
     t["显示歌词"] = "歌詞を表示";
     t["隐藏歌词"] = "歌詞を非表示";
     t["无歌词"] = "歌詞なし";
+    t["下载歌词"] = "歌詞をダウンロード";
+    t["保存为内嵌歌词"] = "埋め込み歌詞として保存";
     // Missing translations
     t["  未发现插件"] = "  プラグインが見つかりません";
     t["交互与缩放"] = "操作とズーム";
@@ -1782,6 +1788,8 @@ void I18n::initDefaults() {
     t["显示歌词"] = "Afficher paroles";
     t["隐藏歌词"] = "Masquer paroles";
     t["无歌词"] = "Pas de paroles";
+    t["下载歌词"] = "Télécharger paroles";
+    t["保存为内嵌歌词"] = "Enregistrer paroles intégrées";
     // Missing translations
     t["  未发现插件"] = "  Aucun plugin trouvé";
     t["交互与缩放"] = "Interaction et zoom";
@@ -2370,6 +2378,8 @@ void I18n::initDefaults() {
     t["显示歌词"] = "Liedtext zeigen";
     t["隐藏歌词"] = "Liedtext verbergen";
     t["无歌词"] = "Kein Liedtext";
+    t["下载歌词"] = "Liedtext herunterladen";
+    t["保存为内嵌歌词"] = "Als eingebetteten Liedtext speichern";
     // Missing translations
     t["  未发现插件"] = "  Keine Plugins gefunden";
     t["交互与缩放"] = "Interaktion und Zoom";
@@ -2957,6 +2967,8 @@ void I18n::initDefaults() {
     t["显示歌词"] = "Mostrar letra";
     t["隐藏歌词"] = "Ocultar letra";
     t["无歌词"] = "Sin letra";
+    t["下载歌词"] = "Descargar letra";
+    t["保存为内嵌歌词"] = "Guardar como letra incrustada";
     // Missing translations
     t["  未发现插件"] = "  No se encontraron plugins";
     t["交互与缩放"] = "Interacción y zoom";

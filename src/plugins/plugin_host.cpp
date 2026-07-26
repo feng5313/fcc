@@ -1433,6 +1433,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.music_lyrics_source_label = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_source_label), "vp_music_lyrics_source_label");
         m_mpvFuncs.music_lyrics_selected_source = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_selected_source), "vp_music_lyrics_selected_source");
         m_mpvFuncs.music_lyrics_select_source = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_select_source), "vp_music_lyrics_select_source");
+        m_mpvFuncs.music_lyrics_save_embedded = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_save_embedded), "vp_music_lyrics_save_embedded");
 #endif
         m_mpvDll = dll;  // Keep DLL handle for cleanup
         // Immediately set loaded flags — don't wait for async thread continuation
