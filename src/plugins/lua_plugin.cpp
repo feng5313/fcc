@@ -38,6 +38,7 @@
 #include <deque>
 #include <tuple>
 #include <condition_variable>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 
@@ -99,6 +100,14 @@ static std::atomic<uint64_t> g_nextTaskId{1};
 // Pending update/image events for worker thread to process
 static std::atomic<bool> g_needUpdateCallback{false};
 static double g_pendingUpdateTime = 0.0;
+
+// Keybind event queue: keybind C callbacks push action_id strings,
+// worker thread drains them and dispatches to registered Lua handlers
+static std::deque<std::string> g_keybindEvents;
+static std::mutex g_keybindMutex;
+// Map action_id → Lua registry ref (handler function)
+static std::unordered_map<std::string, int> g_keybindHandlers;
+static std::mutex g_keybindHandlerMutex;
 
 // ============================================================================
 // Deferred draw command queue — Lua enqueues on worker thread, render thread executes
@@ -1177,6 +1186,53 @@ static int l_on_image_loaded(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); 
 static int l_on_input(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbInputs.push_back(r);} return 0; }
 
 // ============================================================================
+// Keybind support — C callback → Lua handler dispatch via worker thread
+// ============================================================================
+
+// Static C callback for each registered keybind action (shared, uses actionId to dispatch)
+static void keybindCCallback(const char* actionId, void* /*userdata*/) {
+    if (!actionId) return;
+    {std::lock_guard<std::mutex> lk(g_keybindMutex);
+     g_keybindEvents.push_back(std::string(actionId));}
+    // Wake worker thread to process
+    g_taskQueueCV.notify_one();
+}
+
+// register_keybind(action_id, label, category, default_key, default_mods, display, handler_fn)
+// Registers a keybind action with default binding. When triggered, handler_fn() is called on worker thread.
+static int l_register_keybind(lua_State* L) {
+    if (!g_host || !g_host->keybind_register_action) {
+        luaLog("[Lua] keybind_register_action not available");
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const char* action_id = luaL_checkstring(L, 1);
+    const char* label = luaL_checkstring(L, 2);
+    const char* category = luaL_checkstring(L, 3);
+    int default_key = (int)luaL_checkinteger(L, 4);
+    int default_mods = (int)luaL_optinteger(L, 5, 0);
+    const char* display = luaL_optstring(L, 6, "");
+    luaL_checktype(L, 7, LUA_TFUNCTION);
+    int handlerRef = luaL_ref(L, LUA_REGISTRYINDEX);
+
+    // Store handler ref
+    {std::lock_guard<std::mutex> lk(g_keybindHandlerMutex);
+     g_keybindHandlers[action_id] = handlerRef;}
+
+    // Register with host
+    g_host->keybind_register_action(action_id, label, category, keybindCCallback, nullptr);
+
+    // Register default binding (keyboard=0, key, mods, display)
+    if (default_key > 0 && g_host->keybind_register_binding) {
+        g_host->keybind_register_binding(action_id, 0 /*keyboard*/, default_key, default_mods, display);
+    }
+
+    luaLog("[Lua] Registered keybind: %s (key=%d mods=%d)", action_id, default_key, default_mods);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// ============================================================================
 // Render-thread draw callback — drains g_drawQueue and executes on render thread
 // Called via ui_register_draw, which runs inside the ImGui frame on the main/render thread.
 // ============================================================================
@@ -1462,6 +1518,8 @@ static const luaL_Reg fcc_funcs[] = {
     {"get_file_size",l_get_file_size},{"get_file_modified",l_get_file_modified},
     {"copy_file",l_copy_file},{"move_file",l_move_file},
     {"delete_file",l_delete_file},{"create_dir",l_create_dir},
+    // keybind
+    {"register_keybind",l_register_keybind},
     {NULL,NULL}
 };
 static int luaopen_fcc(lua_State* L) {
@@ -1630,6 +1688,32 @@ static void workerThreadFunc() {
                     }
                     lua_settop(g_L, top);
                 }
+            }
+        }
+
+        // --- Process keybind events ---
+        {
+            std::vector<std::string> events;
+            {std::lock_guard<std::mutex> lk(g_keybindMutex);
+             while (!g_keybindEvents.empty()) {
+                 events.push_back(std::move(g_keybindEvents.front()));
+                 g_keybindEvents.pop_front();
+             }}
+            for (auto& actionId : events) {
+                if (!g_L) break;
+                int handlerRef = -1;
+                {std::lock_guard<std::mutex> lk(g_keybindHandlerMutex);
+                 auto it = g_keybindHandlers.find(actionId);
+                 if (it != g_keybindHandlers.end()) handlerRef = it->second;}
+                if (handlerRef < 0) continue;
+                int top = lua_gettop(g_L);
+                lua_rawgeti(g_L, LUA_REGISTRYINDEX, handlerRef);
+                int r = lua_pcall(g_L, 0, 0, 0);
+                if (r != LUA_OK) {
+                    const char* err = lua_tostring(g_L, -1);
+                    luaLog("[Lua] keybind handler '%s' error: %s", actionId.c_str(), err ? err : "(unknown)");
+                }
+                lua_settop(g_L, top);
             }
         }
     }
