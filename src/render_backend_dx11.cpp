@@ -484,14 +484,19 @@ float4 main(PS_IN i) : SV_Target {
 }
 )";
 
-void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY) {
-    if (!g_dx11.context || !g_dx11.rtv) return;
+void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h, bool alphaBlend, bool flipY);
 
-    // 恢复渲染目标 (dx11CaptureBackground/dx11Readback可能解绑了RTV)
+void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY) {
+    dx11DrawTexturedRect(texId, 0, 0, g_dx11.width, g_dx11.height, alphaBlend, flipY);
+}
+
+// 仅在目标矩形内混合 — ImageArea 小图粒子勿全屏 4K blend (否则帧率锁死 ~100)
+void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h, bool alphaBlend, bool flipY) {
+    if (!g_dx11.context || !g_dx11.rtv || w <= 0 || h <= 0) return;
+
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
 
-    // 首次编译 shader
     if (!s_overlayVS) {
         ID3DBlob* vsBlob = nullptr, *psBlob = nullptr, *vsFlipBlob = nullptr;
         D3DCompile(kOverlayVS, strlen(kOverlayVS), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vsBlob, nullptr);
@@ -507,25 +512,23 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY) {
     ID3D11VertexShader* vs = (flipY && s_overlayVSFlip) ? s_overlayVSFlip : s_overlayVS;
     if (!vs || !s_overlayPS) return;
 
-    // 获取纹理SRV
     ID3D11ShaderResourceView* srv = (ID3D11ShaderResourceView*)dx11GetTextureSRV(texId);
     if (!srv) return;
 
-    // 确保viewport覆盖全屏 (image渲染可能改了viewport)
     D3D11_VIEWPORT vp = {};
-    vp.Width = (float)g_dx11.width;
-    vp.Height = (float)g_dx11.height;
+    vp.TopLeftX = (float)x;
+    vp.TopLeftY = (float)y;
+    vp.Width = (float)w;
+    vp.Height = (float)h;
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
 
-    // 设置渲染状态
     g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-    g_dx11.context->IASetInputLayout(nullptr); // 无顶点输入
+    g_dx11.context->IASetInputLayout(nullptr);
     g_dx11.context->VSSetShader(vs, nullptr, 0);
     g_dx11.context->PSSetShader(s_overlayPS, nullptr, 0);
     g_dx11.context->PSSetShaderResources(0, 1, &srv);
 
-    // 采样器 (复用已有或创建)
     static ID3D11SamplerState* s_overlaySamp = nullptr;
     if (!s_overlaySamp) {
         D3D11_SAMPLER_DESC sd = {};
@@ -536,7 +539,6 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY) {
     }
     g_dx11.context->PSSetSamplers(0, 1, &s_overlaySamp);
 
-    // Alpha blend 状态
     static ID3D11BlendState* s_overlayBlend = nullptr;
     if (alphaBlend && !s_overlayBlend) {
         D3D11_BLEND_DESC bd = {};
@@ -554,15 +556,19 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY) {
         g_dx11.context->OMSetBlendState(s_overlayBlend, nullptr, 0xFFFFFFFF);
     }
 
-    // 绘制全屏 quad (4 vertices, triangle strip)
     g_dx11.context->Draw(4, 0);
 
-    // 解绑SRV，避免后续渲染状态污染
     ID3D11ShaderResourceView* nullSrv = nullptr;
     g_dx11.context->PSSetShaderResources(0, 1, &nullSrv);
+
+    // 恢复全屏 viewport, 避免后续绘制被裁到粒子矩形
+    D3D11_VIEWPORT full = {};
+    full.Width = (float)g_dx11.width;
+    full.Height = (float)g_dx11.height;
+    full.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &full);
 }
 
-// 兼容旧调用
 void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
     dx11DrawFullscreen(texId, alphaBlend, false);
 }

@@ -858,12 +858,13 @@ void ParticleSystem::update(float dt) {
             typeMask |= (1u << ti);
     }
 
-    // 读取活跃粒子计数 — 仅供 UI 统计 + 粘住仍存活类型
-    // 每帧 Map 会强制 GL/GPU 同步，高帧率下极贵；降为约 10Hz
+    // 读取活跃粒子计数 — 仅供 UI 统计
+    // Map 会强制 GPU 同步, 禁止热路径高频调用 (改为约 2Hz)
     {
         static int s_counterReadAge = 0;
         static uint32_t s_stickyTypes = 0;
-        if (++s_counterReadAge >= 6 || stats_.activeParticles < 0) {
+        const int kReadEvery = 30; // ~2Hz at 60Hz particle update
+        if (++s_counterReadAge >= kReadEvery || stats_.activeParticles < 0) {
             s_counterReadAge = 0;
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
             uint32_t* cntPtr = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);

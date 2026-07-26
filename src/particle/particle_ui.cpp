@@ -226,31 +226,11 @@ void ParticleUI::setupEnvironment() {
     env.windBaseY = sinf(windRad) * windStrength_;
     env.windBaseZ = 0.0f;
 
-    // ImageArea模式: 发射器位置/大小基于图片区域而非全屏
-    // 关键: g_viewer坐标在全屏分辨率(如3840×2160), 粒子FBO需匹配全屏分辨率
-    // 必须缩放到粒子世界坐标系(screenW_×screenH_)
+    // ImageArea: particle FBO cropped to image AABB; image fills FBO
     scopeW_ = (float)screenW_;
     scopeH_ = (float)screenH_;
     scopeOffX_ = 0.0f;
     scopeOffY_ = 0.0f;
-    if (scope_ == Scope::ImageArea) {
-        float scopeL, scopeT, scopeR, scopeB;
-        getScopeRect(scopeL, scopeT, scopeR, scopeB);
-        // 缩放因子: 粒子FBO分辨率 / 全屏分辨率
-        float sx = (float)screenW_ / (float)g_viewer.screenW;
-        float sy = (float)screenH_ / (float)g_viewer.screenH;
-        // 图片位置缩放到粒子坐标系
-        float imgW = (scopeR - scopeL) * sx;
-        float imgH = (scopeB - scopeT) * sy;
-        float imgCx = (scopeL + scopeR) * 0.5f * sx;
-        float imgCy = (scopeT + scopeB) * 0.5f * sy;
-        // 转为世界坐标(屏幕中心为原点, Y轴翻转)
-        float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
-        scopeOffX_ = imgCx - wcx;
-        scopeOffY_ = wcy - imgCy;
-        scopeW_ = imgW;
-        scopeH_ = imgH;
-    }
 }
 
 void ParticleUI::applyPreset() {
@@ -507,49 +487,28 @@ void ParticleUI::updateAndRender(float dt) {
         env.windBaseY += breezeY + airwaveY;
     }
 
-    // === 视图增量: ImageArea模式下粒子跟随图片拖动/缩放 ===
+    // === 视图增量: ImageArea FBO=图片AABB → 平移由 DX 叠加矩形承担, 世界内仅缩放 ===
     env.viewScale = 1.0f;
     env.viewPivotX = 0.0f;
     env.viewPivotY = 0.0f;
+    env.viewDeltaX = 0.0f;
+    env.viewDeltaY = 0.0f;
     if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
-        // 全屏坐标→粒子世界坐标缩放(与applyPreset中一致)
-        float sx = (float)screenW_ / (float)g_viewer.screenW;
-        float sy = (float)screenH_ / (float)g_viewer.screenH;
-        float imgCx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sx;
-        float imgCy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sy;
-        float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
-        float curWorldX = imgCx - wcx;
-        float curWorldY = wcy - imgCy;
         float curScale = std::max(g_viewer.scale, 1e-6f);
         if (!haveLastImgWorld_) {
-            // 首帧/切图后: 只对齐基准, 不产生巨大平移/缩放
-            env.viewDeltaX = 0.0f;
-            env.viewDeltaY = 0.0f;
-            env.viewScale = 1.0f;
             haveLastImgWorld_ = true;
         } else {
-            env.viewDeltaX = curWorldX - lastImgWorldX_;
-            env.viewDeltaY = curWorldY - lastImgWorldY_;
             float ratio = curScale / std::max(lastImgScale_, 1e-6f);
-            // 异常跳变(切图残留/窗口突变): 丢弃增量, 发射器由下方绝对同步对齐
-            if (fabsf(env.viewDeltaX) > 500.0f || fabsf(env.viewDeltaY) > 500.0f ||
-                ratio < 0.25f || ratio > 4.0f) {
-                env.viewDeltaX = 0.0f;
-                env.viewDeltaY = 0.0f;
-                ratio = 1.0f;
-            }
+            if (ratio < 0.25f || ratio > 4.0f) ratio = 1.0f;
             env.viewScale = ratio;
-            // 缩放枢轴=旧图片中心, 先 scale 再 +delta → 对齐新中心
-            env.viewPivotX = lastImgWorldX_;
-            env.viewPivotY = lastImgWorldY_;
+            // 枢轴=FBO/图片中心 (世界原点)
+            env.viewPivotX = 0.0f;
+            env.viewPivotY = 0.0f;
         }
-        lastImgWorldX_ = curWorldX;
-        lastImgWorldY_ = curWorldY;
+        lastImgWorldX_ = 0.0f;
+        lastImgWorldY_ = 0.0f;
         lastImgScale_ = curScale;
     } else {
-        env.viewDeltaX = 0.0f;
-        env.viewDeltaY = 0.0f;
-        env.viewScale = 1.0f;
         haveLastImgWorld_ = false;
     }
 
@@ -579,32 +538,8 @@ void ParticleUI::updateAndRender(float dt) {
     // 每帧按当前图片范围重算全部slot发射器位置/区域 (拖动/缩放后仍能继续发射)
     syncAllEmitterTransforms();
 
-    // 显示范围：ImageArea模式下限制发射器位置和边界到图片区域
-    float scopeL, scopeT, scopeR, scopeB;
-    getScopeRect(scopeL, scopeT, scopeR, scopeB);
-    if (scope_ == Scope::ImageArea) {
-        // getScopeRect返回全屏坐标, 需缩放到粒子世界坐标系
-        float sx = (float)screenW_ / (float)g_viewer.screenW;
-        float sy = (float)screenH_ / (float)g_viewer.screenH;
-        float sL = scopeL * sx, sR = scopeR * sx;
-        float sT = scopeT * sy, sB = scopeB * sy;
-        float wcx = screenW_ * 0.5f, wcy = screenH_ * 0.5f;
-        float imgBoundMinX = sL - wcx;
-        float imgBoundMaxX = sR - wcx;
-        float imgBoundMinY = wcy - sB;
-        float imgBoundMaxY = wcy - sT;
-        float imgW = sR - sL, imgH = sB - sT;
-        float margIX = std::max(imgW * 0.25f, screenW_ * 0.05f);
-        float margIY = std::max(imgH * 0.25f, screenH_ * 0.05f);
-        env.boundMinX = imgBoundMinX - margIX;
-        env.boundMaxX = imgBoundMaxX + margIX;
-        env.boundMinY = imgBoundMinY - margIY;
-        env.boundMaxY = imgBoundMaxY + margIY;
-        env.boundMinZ = -800.0f;
-        env.boundMaxZ = 800.0f;
-        env.groundY = imgBoundMinY;
-    } else {
-        // 全屏模式: 边界margin按屏幕尺寸比例
+    // FBO 已是作用域大小 (ImageArea=图片AABB / FullScreen=窗口), 边界相对 FBO
+    {
         float margX2 = screenW_ * 0.15f;
         float margY2 = screenH_ * 0.15f;
         env.boundMinX = -screenW_ * 0.5f - margX2;
@@ -618,27 +553,9 @@ void ParticleUI::updateAndRender(float dt) {
 
     g_particleSystem->update(dt);
 
-    // ImageArea模式: 用GL scissor裁剪渲染区域到图片范围
-    if (scope_ == Scope::ImageArea) {
-        // scissor在FBO上操作, 必须用FBO坐标(=screenW_×screenH_)
-        // getScopeRect返回全屏坐标(g_viewer.screenW×screenH), 需缩放
-        float sx = (float)screenW_ / (float)g_viewer.screenW;
-        float sy = (float)screenH_ / (float)g_viewer.screenH;
-        int scX = (int)(scopeL * sx);
-        int scW = (int)((scopeR - scopeL) * sx);
-        // Y翻转: 全屏坐标top-down → FBO坐标bottom-up
-        int scY = (int)((float)screenH_ - scopeB * sy);
-        int scH = (int)((scopeB - scopeT) * sy);
-        glEnable(GL_SCISSOR_TEST);
-        glScissor(scX, scY, scW, scH);
-    }
-
+    // ImageArea FBO 已裁到图片, 无需再 scissor
     if (g_particleTextures)
         g_particleSystem->render(g_particleTextures->getTextureHandle());
-
-    if (scope_ == Scope::ImageArea) {
-        glDisable(GL_SCISSOR_TEST);
-    }
 }
 
 void ParticleUI::renderUI() {
@@ -1904,18 +1821,8 @@ void ParticleUI::syncViewerImageToScene() {
         return;
     }
 
-    // 图片在 FBO 上的矩形 (gl_FragCoord: Y 向上)
-    float scopeL, scopeT, scopeR, scopeB;
-    getScopeRect(scopeL, scopeT, scopeR, scopeB);
-    float vw = (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
-    float vh = (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
-    float sx = (float)screenW_ / vw;
-    float sy = (float)screenH_ / vh;
-    float left = scopeL * sx;
-    float width = (scopeR - scopeL) * sx;
-    float height = (scopeB - scopeT) * sy;
-    float bottom = (float)screenH_ - scopeB * sy;
-    g_particleSystem->setImgRectFbo(left, bottom, width, height);
+    // ImageArea FBO = 图片 AABB: 折射 UV 覆盖整个 FBO
+    g_particleSystem->setImgRectFbo(0.0f, 0.0f, (float)screenW_, (float)screenH_);
 
     if (sceneImageSource_ == g_viewer.currentSource && sceneUVMode_ == 1) {
         g_particleSystem->setSceneUVMode(1);
@@ -1962,8 +1869,9 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
     g_particleSystem->setScreenSize(w, h);
     screenW_ = w;
     screenH_ = h;
-    if (screenSizeChanged)
-        rebuildAllEmitters();
+    // 尺寸变化由 updateAndRender 内 syncAllEmitterTransforms + viewScale 处理
+    // 禁止此处 rebuildAll (缩放时 RT 每帧变 → killAll 会闪断且拖垮帧率)
+    (void)screenSizeChanged;
 
     if (hasPendingCollisionBg_ && g_collisionSystem) {
         g_collisionSystem->uploadBackground(pendingCollisionBg_.data(),
@@ -2075,12 +1983,8 @@ bool ParticleUI::renderToPixels(unsigned char* pixelBuffer, int w, int h, float 
     g_particleSystem->setScreenSize(w, h);
     screenW_ = w;
     screenH_ = h;
-
-    // screenSize变化时(如init时3840→renderToPixels时1920), 发射器位置需重新计算
-    // 否则发射器在世界坐标y=1080(3840坐标系) → FBO只有1080高 → 渲染到屏幕外
-    if (screenSizeChanged) {
-        rebuildAllEmitters();
-    }
+    // 尺寸变化交给 syncAllEmitterTransforms, 勿 rebuildAll
+    (void)screenSizeChanged;
 
     // 延迟上传碰撞背景数据 (在GL上下文中执行)
     if (hasPendingCollisionBg_ && g_collisionSystem) {

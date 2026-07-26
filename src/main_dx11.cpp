@@ -47,6 +47,8 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 extern "C" void dx11UpdateTexture(uint32_t handle, const uint8_t *rgba, int w, int h);
 // 全屏alpha blend叠加（定义在 render_backend_dx11.cpp 中）
 void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY = false);
+void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h,
+                           bool alphaBlend, bool flipY = false);
 // OpenGL函数加载器初始化（定义在 imgui_impl_opengl3.cpp 中）
 extern "C" int imgl3wInit(void);
 
@@ -1217,6 +1219,7 @@ int main(int argc, char **argv) {
       static int s_particleBufSize = 0;
       static bool s_particleTexIsStreaming = false;
       static bool s_particleUseInteropFlip = false;
+      static int s_overlayX = 0, s_overlayY = 0, s_overlayW = 0, s_overlayH = 0;
       if (s_particleInitDone && particles::g_particleUI && glParticleCtx &&
           (particles::g_particleUI->isActive() || autoTest)) {
         int particleW = g_dx11.width;
@@ -1224,17 +1227,37 @@ int main(int argc, char **argv) {
         if (particleW < 1) particleW = 1;
         if (particleH < 1) particleH = 1;
 
-        // 图片区域折射: 直接用像素缓存里的原图上传到 GL (一次), 禁止全屏 GPU→CPU 回读
-        // (旧路径 dx11CaptureBackground 把帧率从 3000+ 打到 ~30)
+        // ImageArea: 粒子 RT 仅覆盖图片 AABB, 叠加也只混合该矩形 (禁 4K 全屏 blend)
+        s_overlayX = 0; s_overlayY = 0; s_overlayW = particleW; s_overlayH = particleH;
+        if (!autoTest && particles::g_particleUI->isImageAreaScope() && g_viewer.dimsLoaded) {
+          float l, t, r, b;
+          particles::g_particleUI->getScopeRect(l, t, r, b);
+          float vsx = (float)g_dx11.width / (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
+          float vsy = (float)g_dx11.height / (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
+          int ix = (int)floorf(l * vsx);
+          int iy = (int)floorf(t * vsy);
+          int iw = (std::max)(1, (int)ceilf((r - l) * vsx));
+          int ih = (std::max)(1, (int)ceilf((b - t) * vsy));
+          s_overlayX = ix; s_overlayY = iy; s_overlayW = iw; s_overlayH = ih;
+          // 长边上限: 小图原尺寸; 大图降采样, 避免接近全屏时仍 4K clear/blend
+          const int kMaxLong = 1280;
+          int longEdge = (std::max)(iw, ih);
+          if (longEdge > kMaxLong) {
+            float s = (float)kMaxLong / (float)longEdge;
+            iw = (std::max)(1, (int)(iw * s));
+            ih = (std::max)(1, (int)(ih * s));
+          }
+          particleW = iw;
+          particleH = ih;
+        }
 
-        // 粒子物理/绘制限到 ~240Hz：展示层可跑数千 fps，粒子观感仍足够平滑
-        // （每帧 GL 上下文切换 + 2万实例化才是原先 ~260fps 的主因）
+        // 60Hz 粒子更新足够; 240Hz 上下文切换会拖垮展示帧率
         static double s_particleBudget = 0;
         static double s_particleStamp = 0;
         if (s_particleStamp <= 0) s_particleStamp = curTime;
         s_particleBudget += curTime - s_particleStamp;
         s_particleStamp = curTime;
-        const double kParticleInterval = 1.0 / 240.0;
+        const double kParticleInterval = 1.0 / 60.0;
         bool runParticleFrame = autoTest || (s_particleBudget >= kParticleInterval) || !s_particleTex;
 
         if (runParticleFrame) {
@@ -1365,9 +1388,16 @@ int main(int argc, char **argv) {
         s_particleTexW = 0; s_particleTexH = 0;
       }
 
-      // 粒子纹理全屏叠加（在ImGui之前，粒子在图片上方但UI面板下方）
+      // 粒子纹理叠加: ImageArea 只混合图片矩形
       if (s_particleTex) {
-        dx11DrawFullscreen(s_particleTex, true, s_particleUseInteropFlip);
+        if (s_overlayW > 0 && s_overlayH > 0 &&
+            (s_overlayW < g_dx11.width || s_overlayH < g_dx11.height ||
+             s_overlayX != 0 || s_overlayY != 0)) {
+          dx11DrawTexturedRect(s_particleTex, s_overlayX, s_overlayY, s_overlayW, s_overlayH,
+                               true, s_particleUseInteropFlip);
+        } else {
+          dx11DrawFullscreen(s_particleTex, true, s_particleUseInteropFlip);
+        }
       }
 
       // ImGui 渲染（最上层）
