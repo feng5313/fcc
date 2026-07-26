@@ -1696,11 +1696,13 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
         if (vol) {
             e.dirZ = 0.0f; // 禁止默认冲镜头
             if (t == 11 || t == 12) {
-                // 烟/雾: 十几颗 ~256 大粒子, 质量0, 短寿命
+                // 烟/雾: 长寿命 + 柔和消散 (禁止 1.6s 硬切)
                 e.maxParticles = std::min(e.maxParticles, 16);
-                e.emitRate = std::min(e.emitRate, 12.0f);
+                e.emitRate = std::min(e.emitRate, 8.0f);
                 e.sizeOverride = std::clamp(e.sizeOverride, 160.0f, 256.0f);
-                e.lifeOverride = std::min(e.lifeOverride, 1.6f);
+                // 默认拉到类型寿命; 允许更长, 下限保证有足够淡出时间
+                if (e.lifeOverride <= 0.0f) e.lifeOverride = (t == 11) ? 4.0f : 4.5f;
+                e.lifeOverride = std::clamp(e.lifeOverride, 3.0f, 10.0f);
                 e.massOverride = 0.0f;
             } else if (t == 7) {
                 e.maxParticles = std::min(e.maxParticles, 80);
