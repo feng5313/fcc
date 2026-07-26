@@ -486,6 +486,31 @@ typedef struct FccHostApi {
     // Set current window size (for dynamic resizing, e.g. follow image height)
     void (*ui_set_window_size)(float w, float h);
 
+    // ---- v8: Screen-space drawing API ----
+    // These functions allow plugins to draw directly onto the screen using the
+    // ImGui background draw list. They MUST be called within a ui_register_draw
+    // callback (i.e. on the render thread, inside the ImGui frame).
+    //
+    // Colors are 0.0-1.0 floats (r,g,b,a).
+
+    // Draw text at screen coordinates with given font size.
+    // font_family: nullptr=default, or font family name from config (e.g. "Microsoft YaHei")
+    void (*draw_text_screen)(const char* font_family, float x, float y, float size,
+                             float r, float g, float b, float a, const char* text);
+    // Draw text with outline shadow at screen coordinates.
+    // radius: shadow offset radius in pixels (e.g. 2.0 = draw shadow text at ±2px in 8 directions)
+    void (*draw_text_shadowed)(const char* font_family, float x, float y, float size,
+                               float r, float g, float b, float a,
+                               float sr, float sg, float sb, float sa,
+                               float radius, const char* text);
+    // Draw filled rectangle at screen coordinates (semi-transparent background, etc.)
+    void (*draw_rect_screen)(float x, float y, float w, float h,
+                             float r, float g, float b, float a);
+    // Calculate text width in pixels at given font size (approximate, for layout)
+    float (*calc_text_width)(const char* text, float size);
+    // Get current image/music cover display rectangle (screen coordinates)
+    void (*image_get_rect_lua)(float* x, float* y, float* w, float* h);
+
 } FccHostApi;
 
 // ============================================================================

@@ -101,6 +101,23 @@ static std::atomic<bool> g_needUpdateCallback{false};
 static double g_pendingUpdateTime = 0.0;
 
 // ============================================================================
+// Deferred draw command queue — Lua enqueues on worker thread, render thread executes
+// ============================================================================
+struct DrawCmd {
+    enum Type { TEXT, TEXT_SHADOWED, RECT } type;
+    std::string font_family;
+    float x, y, size;
+    float r, g, b, a;        // main color
+    float sr, sg, sb, sa;      // shadow color
+    float radius;
+    float w, h;               // rect dimensions
+    std::string text;
+};
+static std::vector<DrawCmd> g_drawQueue;
+static std::mutex g_drawQueueMutex;
+static bool g_drawRegistered = false;  // whether we've registered the render callback
+
+// ============================================================================
 // Helper: log via host API
 // ============================================================================
 static inline void luaLog(const char* fmt, ...) {
@@ -1158,6 +1175,113 @@ static int l_upscale_bilinear(lua_State* L) {
 static int l_on_update(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbUpdates.push_back(r);} return 0; }
 static int l_on_image_loaded(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbImageLoaded.push_back(r);} return 0; }
 static int l_on_input(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbInputs.push_back(r);} return 0; }
+
+// ============================================================================
+// Render-thread draw callback — drains g_drawQueue and executes on render thread
+// Called via ui_register_draw, which runs inside the ImGui frame on the main/render thread.
+// ============================================================================
+static void renderDrawCallback(void* /*userdata*/) {
+    if (!g_host) return;
+    std::vector<DrawCmd> cmds;
+    {
+        std::lock_guard<std::mutex> lk(g_drawQueueMutex);
+        cmds.swap(g_drawQueue);
+    }
+    for (auto& c : cmds) {
+        switch (c.type) {
+            case DrawCmd::TEXT:
+                if (g_host->draw_text_screen)
+                    g_host->draw_text_screen(c.font_family.c_str(), c.x, c.y, c.size,
+                        c.r, c.g, c.b, c.a, c.text.c_str());
+                break;
+            case DrawCmd::TEXT_SHADOWED:
+                if (g_host->draw_text_shadowed)
+                    g_host->draw_text_shadowed(c.font_family.c_str(), c.x, c.y, c.size,
+                        c.r, c.g, c.b, c.a,
+                        c.sr, c.sg, c.sb, c.sa,
+                        c.radius, c.text.c_str());
+                break;
+            case DrawCmd::RECT:
+                if (g_host->draw_rect_screen)
+                    g_host->draw_rect_screen(c.x, c.y, c.w, c.h,
+                        c.r, c.g, c.b, c.a);
+                break;
+        }
+    }
+}
+
+// ---- Deferred draw API for Lua ----
+static int l_draw_clear(lua_State* L) {
+    std::lock_guard<std::mutex> lk(g_drawQueueMutex);
+    g_drawQueue.clear();
+    return 0;
+}
+static int l_draw_text(lua_State* L) {
+    DrawCmd c{};
+    c.type = DrawCmd::TEXT;
+    c.x = (float)luaL_checknumber(L, 1);
+    c.y = (float)luaL_checknumber(L, 2);
+    c.text = luaL_checkstring(L, 3);
+    c.size = (float)luaL_optnumber(L, 4, 24.0f);
+    c.r = (float)luaL_optnumber(L, 5, 1.0f);
+    c.g = (float)luaL_optnumber(L, 6, 1.0f);
+    c.b = (float)luaL_optnumber(L, 7, 1.0f);
+    c.a = (float)luaL_optnumber(L, 8, 1.0f);
+    const char* ff = lua_tostring(L, 9);
+    if (ff) c.font_family = ff;
+    {std::lock_guard<std::mutex> lk(g_drawQueueMutex); g_drawQueue.push_back(std::move(c));}
+    return 0;
+}
+static int l_draw_text_shadow(lua_State* L) {
+    DrawCmd c{};
+    c.type = DrawCmd::TEXT_SHADOWED;
+    c.x = (float)luaL_checknumber(L, 1);
+    c.y = (float)luaL_checknumber(L, 2);
+    c.text = luaL_checkstring(L, 3);
+    c.size = (float)luaL_optnumber(L, 4, 24.0f);
+    c.r = (float)luaL_optnumber(L, 5, 1.0f);
+    c.g = (float)luaL_optnumber(L, 6, 1.0f);
+    c.b = (float)luaL_optnumber(L, 7, 1.0f);
+    c.a = (float)luaL_optnumber(L, 8, 1.0f);
+    c.sr = (float)luaL_optnumber(L, 9, 0.0f);
+    c.sg = (float)luaL_optnumber(L, 10, 0.0f);
+    c.sb = (float)luaL_optnumber(L, 11, 0.0f);
+    c.sa = (float)luaL_optnumber(L, 12, 0.86f);
+    c.radius = (float)luaL_optnumber(L, 13, 2.0f);
+    const char* ff = lua_tostring(L, 14);
+    if (ff) c.font_family = ff;
+    {std::lock_guard<std::mutex> lk(g_drawQueueMutex); g_drawQueue.push_back(std::move(c));}
+    return 0;
+}
+static int l_draw_rect(lua_State* L) {
+    DrawCmd c{};
+    c.type = DrawCmd::RECT;
+    c.x = (float)luaL_checknumber(L, 1);
+    c.y = (float)luaL_checknumber(L, 2);
+    c.w = (float)luaL_checknumber(L, 3);
+    c.h = (float)luaL_checknumber(L, 4);
+    c.r = (float)luaL_optnumber(L, 5, 0.0f);
+    c.g = (float)luaL_optnumber(L, 6, 0.0f);
+    c.b = (float)luaL_optnumber(L, 7, 0.0f);
+    c.a = (float)luaL_optnumber(L, 8, 0.5f);
+    {std::lock_guard<std::mutex> lk(g_drawQueueMutex); g_drawQueue.push_back(std::move(c));}
+    return 0;
+}
+static int l_image_get_rect(lua_State* L) {
+    if (!g_host || !g_host->image_get_rect_lua) { lua_pushnil(L); return 1; }
+    float x, y, w, h;
+    g_host->image_get_rect_lua(&x, &y, &w, &h);
+    lua_pushnumber(L, x); lua_pushnumber(L, y); lua_pushnumber(L, w); lua_pushnumber(L, h);
+    return 4;
+}
+static int l_calc_text_width(lua_State* L) {
+    if (!g_host || !g_host->calc_text_width) { lua_pushnumber(L, 0); return 1; }
+    const char* text = luaL_checkstring(L, 1);
+    float size = (float)luaL_optnumber(L, 2, 24.0f);
+    lua_pushnumber(L, g_host->calc_text_width(text, size));
+    return 1;
+}
+
 // ---- Lua module table ----
 static const luaL_Reg fcc_funcs[] = {
     {"config_get",l_config_get},{"config_set",l_config_set},
@@ -1217,6 +1341,10 @@ static const luaL_Reg fcc_funcs[] = {
     {"read_music_tags",l_read_music_tags},
     {"url_encode",l_url_encode},{"base64_decode",l_base64_decode},
     {"json_decode",l_json_decode},{"json_encode",l_json_encode},
+    // v8: deferred screen-space draw API
+    {"draw_clear",l_draw_clear},{"draw_text",l_draw_text},
+    {"draw_text_shadow",l_draw_text_shadow},{"draw_rect",l_draw_rect},
+    {"image_get_rect",l_image_get_rect},{"calc_text_width",l_calc_text_width},
     {NULL,NULL}
 };
 static int luaopen_fcc(lua_State* L) {
@@ -1449,6 +1577,13 @@ static bool pluginInit(const FccHostApi* host) {
     host->log("[Lua] LuaJIT %s ready", LUAJIT_VERSION);
 
     loadAutoScripts();
+
+    // Register render-thread draw callback (runs on main/render thread inside ImGui frame)
+    if (host->ui_register_draw && !g_drawRegistered) {
+        host->ui_register_draw(renderDrawCallback, nullptr);
+        g_drawRegistered = true;
+        host->log("[Lua] Registered render draw callback");
+    }
 
     // Start worker thread (owns Lua state exclusively)
     g_workThreadRunning.store(true);

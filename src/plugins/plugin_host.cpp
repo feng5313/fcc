@@ -385,7 +385,19 @@ static void cb_python_register_event(const char* event_name) {}
 
 // Window
 static void cb_window_set_always_on_top(bool on_top) { g_config.alwaysOnTop = on_top; }
-static void cb_window_set_opacity(float alpha) {}
+static void cb_window_set_opacity(float alpha) {
+    // Use layered window alpha if available
+    extern HWND g_hwnd;
+    if (g_hwnd && alpha >= 0.0f && alpha <= 1.0f) {
+        LONG_PTR exStyle = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
+        if (alpha < 1.0f) {
+            SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED);
+            SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)(alpha * 255.0f), LWA_ALPHA);
+        } else {
+            SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_LAYERED);
+        }
+    }
+}
 static void cb_window_invalidate() { g_viewer.needsUpdate = true; }
 
 // ============================================================================
@@ -395,7 +407,8 @@ static void cb_window_invalidate() { g_viewer.needsUpdate = true; }
 #include "imgui.h"
 #include "imgui_internal.h"
 
-// Window flags: 1=NoResize, 2=NoCollapse, 4=NoMove, 8=AlwaysAutoResize, 16=NoScrollbar
+// Window flags: 1=NoResize, 2=NoCollapse, 4=NoMove, 8=AlwaysAutoResize, 16=NoScrollbar,
+//               32=NoSetPos, 64=NoTitleBar, 128=NoBackground, 256=NoInputs
 static ImGuiWindowFlags decodeWinFlags(int flags) {
     ImGuiWindowFlags f = 0;
     if (flags & 1) f |= ImGuiWindowFlags_NoResize;
@@ -403,6 +416,9 @@ static ImGuiWindowFlags decodeWinFlags(int flags) {
     if (flags & 4) f |= ImGuiWindowFlags_NoMove;
     if (flags & 8) f |= ImGuiWindowFlags_AlwaysAutoResize;
     if (flags & 16) f |= ImGuiWindowFlags_NoScrollbar;
+    if (flags & 64) f |= ImGuiWindowFlags_NoTitleBar;
+    if (flags & 128) f |= ImGuiWindowFlags_NoBackground;
+    if (flags & 256) f |= ImGuiWindowFlags_NoInputs;
     return f;
 }
 
@@ -506,6 +522,92 @@ static void cb_ui_set_window_pos(float x, float y) {
 }
 static bool cb_ui_is_window_hovered() {
     return ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
+}
+
+// ============================================================================
+// v8: Screen-space drawing callbacks
+// MUST be called within broadcastUIDraw (render thread, inside ImGui frame)
+// ============================================================================
+
+// Helper: resolve a font by family name and push it at the desired size
+static ImFont* resolveAndPushFont(const char* font_family, float size) {
+    ImFont* font = nullptr;
+    if (font_family && font_family[0]) {
+        // Try to find a loaded font matching the family name
+        ImGuiIO& io = ImGui::GetIO();
+        for (int i = 0; i < io.Fonts->Fonts.Size; i++) {
+            ImFont* f = io.Fonts->Fonts[i];
+            const char* name = f->GetDebugName();
+            if (name && strstr(name, font_family)) {
+                font = f;
+                break;
+            }
+        }
+    }
+    // PushFont(nullptr, size) = use default font at custom size (custom ImGui fork)
+    ImGui::PushFont(font, size);
+    return font ? font : ImGui::GetFont();
+}
+
+static void cb_draw_text_screen(const char* font_family, float x, float y, float size,
+                                float r, float g, float b, float a, const char* text) {
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImFont* font = resolveAndPushFont(font_family, size);
+    ImU32 col = IM_COL32((int)(r*255.0f), (int)(g*255.0f), (int)(b*255.0f), (int)(a*255.0f));
+    dl->AddText(font, size, ImVec2(x, y), col, text);
+    ImGui::PopFont();
+}
+
+static void cb_draw_text_shadowed(const char* font_family, float x, float y, float size,
+                                  float r, float g, float b, float a,
+                                  float sr, float sg, float sb, float sa,
+                                  float radius, const char* text) {
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImFont* font = resolveAndPushFont(font_family, size);
+    ImU32 mainCol = IM_COL32((int)(r*255.0f), (int)(g*255.0f), (int)(b*255.0f), (int)(a*255.0f));
+    ImU32 shCol = IM_COL32((int)(sr*255.0f), (int)(sg*255.0f), (int)(sb*255.0f), (int)(sa*255.0f));
+    int rad = (int)(radius + 0.5f);
+    if (rad < 1) rad = 1;
+    // Draw shadow text at offsets in a circle pattern
+    for (int dx = -rad; dx <= rad; dx++) {
+        for (int dy = -rad; dy <= rad; dy++) {
+            if (dx == 0 && dy == 0) continue;
+            // Only draw ring pixels (skip interior for efficiency with large radii)
+            if (rad > 1 && dx*dx + dy*dy > rad*rad + rad) continue;
+            dl->AddText(font, size, ImVec2(x + (float)dx, y + (float)dy), shCol, text);
+        }
+    }
+    // Draw main text on top
+    dl->AddText(font, size, ImVec2(x, y), mainCol, text);
+    ImGui::PopFont();
+}
+
+static void cb_draw_rect_screen(float x, float y, float w, float h,
+                                float r, float g, float b, float a) {
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImU32 col = IM_COL32((int)(r*255.0f), (int)(g*255.0f), (int)(b*255.0f), (int)(a*255.0f));
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), col);
+}
+
+static float cb_calc_text_width(const char* text, float size) {
+    ImGui::PushFont(nullptr, size);
+    ImFont* font = ImGui::GetFont();
+    float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
+    ImGui::PopFont();
+    return w;
+}
+
+static void cb_image_get_rect_lua(float* x, float* y, float* w, float* h) {
+    // Same as cb_image_get_rect (aliased for Lua plugin)
+    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+    float dispW = g_viewer.baseW * g_viewer.scale;
+    float dispH = g_viewer.baseH * g_viewer.scale;
+    if (g_viewer.isRotated90()) std::swap(dispW, dispH);
+    if (x) *x = cx - dispW * 0.5f;
+    if (y) *y = cy - dispH * 0.5f;
+    if (w) *w = dispW;
+    if (h) *h = dispH;
 }
 
 // ---- v3: plugin interop ----
@@ -1221,6 +1323,13 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_get_content_region_avail = cb_ui_get_content_region_avail;
     m_hostApi->ui_plot_lines_sized = cb_ui_plot_lines_sized;
     m_hostApi->ui_set_window_size = cb_ui_set_window_size;
+
+    // v8 — screen-space drawing API
+    m_hostApi->draw_text_screen = cb_draw_text_screen;
+    m_hostApi->draw_text_shadowed = cb_draw_text_shadowed;
+    m_hostApi->draw_rect_screen = cb_draw_rect_screen;
+    m_hostApi->calc_text_width = cb_calc_text_width;
+    m_hostApi->image_get_rect_lua = cb_image_get_rect_lua;
 }
 
 // ============================================================================
