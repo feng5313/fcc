@@ -656,7 +656,8 @@ bool ParticleMeshLibrary::init() {
     meshes[3]  = generatePaperMesh(0.15f);
     ParticleMesh volBox = generateVolumeBoxMesh();
     meshes[6]  = volBox; // Snow volume
-    meshes[7]  = volBox; // Rain volume
+    // Rain(7): 体积盒仅服务落地水花/水波相位; 雨丝本身仍走全屏 FS
+    meshes[7]  = volBox;
     meshes[8]  = volBox; // Hail volume
     meshes[9]  = volBox; // Lightning volume
     meshes[10] = volBox; // Fire volume

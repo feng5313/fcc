@@ -267,15 +267,15 @@ static const AcceptCase s_cases[] = {
     {0,  0, "落叶-对照",     90.f, 0.45f, 90.f,  80, 0, 0, false},
     {1,  0, "花瓣",         340.f, 0.72f, 70.f,  40, 0, 0, false},
     {4,  0, "火星-随机色",   -1.f, 1.00f, 50.f,  30, 5, 0, false},
-    {7,  0, "雨-体积",       -1.f, 0.88f, 55.f,  35, 2, 1, true},
-    {14, 0, "水花-体积",      0.f, 0.90f, 85.f,  90, 2, 3, true},
+    {7,  0, "雨-全屏FS",     -1.f, 0.88f, 40.f,  80, 2, 8, true},
+    {14, 0, "水花-体积",      0.f, 0.90f,110.f,  80, 2, 3, true},
     {15, 0, "水波-体积",      0.f, 0.88f,100.f,  70, 2, 2, true},
     {6,  0, "雪-体积",       -1.f, 0.95f, 70.f,  60, 2, 6, true},
     {8,  0, "冰雹-体积",     -1.f, 0.92f, 55.f,  40, 2, 6, true},
-    {9,  0, "闪电-体积",     -1.f, 0.95f, 90.f,  50, 2, 5, true},
-    {10, 0, "火焰-体积",     -1.f, 0.55f, 95.f, 120, 1, 4, true},
-    {11, 0, "蒸汽雾-体积",   -1.f, 0.85f, 90.f, 100, 4, 7, true},
-    {12, 0, "烟雾-体积",     -1.f, 0.40f, 90.f,  90, 3, 7, true},
+    {9,  0, "闪电-体积",     -1.f, 0.95f,120.f,  50, 2, 5, true},
+    {10, 0, "火焰-体积",     -1.f, 0.55f, 70.f, 100, 1, 4, true},
+    {11, 0, "蒸汽雾-体积",   -1.f, 0.85f,160.f, 100, 4, 7, true},
+    {12, 0, "烟雾-体积",     -1.f, 0.40f,160.f,  90, 3, 7, true},
 };
 static constexpr int NUM_CASES = (int)(sizeof(s_cases) / sizeof(s_cases[0]));
 
@@ -381,15 +381,29 @@ static bool colorRulePass(const AcceptCase& c, const PixelAnalysis& pa, char* wh
 
     // 结构形状验收 (黑底单粒子)
     switch (c.shapeRule) {
-    case 1: // 雨痕: 高瘦且有实际宽度 (禁止 1px 线)
+    case 1: // 雨痕: 高瘦且有实际宽度 (禁止 1px 线) — 旧单粒子路径
         if (!(pa.bboxH >= pa.bboxW * 2 && pa.aspect <= 0.55f && pa.bboxH >= 20 && pa.bboxW >= 3)) {
             snprintf(why, whyN, "雨痕非细长 bbox=%dx%d aspect=%.2f", pa.bboxW, pa.bboxH, pa.aspect);
             return false;
         }
-        // 雨丝体积: 边缘不能全是硬亮胶囊壁
         if (c.requireVolume && pa.hardEdgeRatio > 0.75f && pa.softMidRatio < 0.15f) {
             snprintf(why, whyN, "雨痕硬胶囊 hardEdge=%.2f softMid=%.2f",
                      pa.hardEdgeRatio, pa.softMidRatio);
+            return false;
+        }
+        break;
+    case 8: // 全屏程序化雨丝 (纯 FS): 中心软雨丝带 + 软边, 禁止硬面片
+        if (!(pa.bboxH >= pa.bboxW * 2 && pa.aspect <= 0.55f && pa.bboxH >= 40 && pa.bboxW >= 3)) {
+            snprintf(why, whyN, "全屏雨丝非细长 bbox=%dx%d aspect=%.2f", pa.bboxW, pa.bboxH, pa.aspect);
+            return false;
+        }
+        if (!(pa.softMidRatio >= 0.20f || pa.softEdgeRatio >= 0.35f)) {
+            snprintf(why, whyN, "全屏雨丝无软边 softMid=%.2f softEdge=%.2f",
+                     pa.softMidRatio, pa.softEdgeRatio);
+            return false;
+        }
+        if (pa.hardEdgeRatio > 0.70f && pa.softMidRatio < 0.15f) {
+            snprintf(why, whyN, "全屏雨丝硬边 hardEdge=%.2f", pa.hardEdgeRatio);
             return false;
         }
         break;

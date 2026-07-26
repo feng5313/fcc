@@ -75,7 +75,7 @@ inline const char* typeName(ParticleType t) {
 // 各类型特效参数默认值
 inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     switch (t) {
-    case ParticleType::Rain:      a=0.75f; b=0.85f; c=0.65f; break; // 雨痕/水花/水波
+    case ParticleType::Rain:      a=0.85f; b=0.70f; c=0.65f; break; // 密度/雨丝粗细/水花
     case ParticleType::Snow:      a=0.65f; b=0.55f; c=0.45f; break; // 蓬松/闪光/翻滚
     case ParticleType::Lightning: a=0.80f; b=0.70f; c=0.55f; break; // 长度/曲折/分叉
     case ParticleType::Fire:      a=0.85f; b=0.65f; c=0.70f; break; // 强度/湍流/热度
@@ -141,6 +141,7 @@ struct EmitterConfig {
     float windFactorOverride = -1.0f;
     float sizeOverride = -1.0f;
     float lifeOverride = -1.0f;
+    float speedOverride = -1.0f;   // 初速度/下落速度覆盖 (px/s, 负=类型默认)
     float massOverride = -999.0f;  // 惯性质量 (正=下落, 负=上升浮力, 0=漂浮, -999=使用类型默认)
     // 纹理
     int textureIndex = -1; // -1=使用类型默认纹理
@@ -306,6 +307,7 @@ private:
     uint32_t emitUBO_ = 0;
 
     uint32_t meshVertSSBO_=0, meshInfoSSBO_=0, meshProgram_=0;
+    uint32_t rainProgram_ = 0; // 全屏程序化雨丝 (零 mesh)
     int meshTotalVerts_=0, meshOffsets_[64]={}, meshCounts_[64]={};
     int statsReadbackCounter_ = 0; // 统计信息回读帧计数器
     int renderInstanceCount_ = 1;  // render()实例数: 基于活跃粒子数+安全余量
@@ -315,6 +317,12 @@ private:
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();
+    // 全屏 FS 雨丝
+    void ensureRainProgram();
+    void drawFullscreenRain(bool testMode);
+    float queryRainIntensity() const;
+    void queryRainDrawParams(float& intensity, float& fallSpeedPx, float& opacity,
+                             float& windFactor, float& density, float& streak) const;
 };
 
 // 全局粒子系统实例

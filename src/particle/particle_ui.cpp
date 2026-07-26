@@ -276,6 +276,7 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int>& ids) {
         em.sizeOverride = paramSize_;
         em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_;
         em.lifeOverride = paramLife_;
+        em.speedOverride = paramSpeed_;
         em.massOverride = paramMass_;
         em.emitRate = paramEmitRate_;
         em.maxParticles = std::max(particleCount_ / nEm, 1);
@@ -994,13 +995,39 @@ void ParticleUI::renderUI() {
             paramLife_ = tp.lifeBase;
             paramEmitRate_ = 50.0f;
             paramSpeed_ = tp.speedBase;
+            particleCount_ = 100;
             switch ((ParticleType)i) {
                 case ParticleType::Leaf:      paramHue_=90;  paramLightness_=0.45f; paramSaturation_=0.7f; break;
                 case ParticleType::Petal:     paramHue_=340; paramLightness_=0.70f; paramSaturation_=0.8f; break;
+                case ParticleType::Steam:
+                case ParticleType::Smoke:
+                    // 少而精: ~十几颗大粒子, 动态在 FS
+                    particleCount_ = 14;
+                    paramEmitRate_ = 10.0f;
+                    break;
+                case ParticleType::Lightning:
+                    particleCount_ = 6;
+                    paramEmitRate_ = 3.0f;
+                    break;
+                case ParticleType::Fire:
+                    particleCount_ = 36;
+                    paramEmitRate_ = 22.0f;
+                    break;
+                case ParticleType::Rain:
+                    particleCount_ = 64;
+                    paramEmitRate_ = 40.0f;
+                    break;
+                case ParticleType::Splash:
+                case ParticleType::Ripple:
+                    particleCount_ = 20;
+                    paramEmitRate_ = 14.0f;
+                    break;
                 default:
                     getParticleClassicColor((ParticleType)i, paramHue_, paramSaturation_, paramLightness_);
                     break;
             }
+            if (i != (int)ParticleType::Leaf && i != (int)ParticleType::Petal)
+                getParticleClassicColor((ParticleType)i, paramHue_, paramSaturation_, paramLightness_);
             getDefaultVfx((ParticleType)i, vfxA_, vfxB_, vfxC_);
             paramTexIdx_ = 0;
             paramMeshIdx_ = 0;
@@ -1137,6 +1164,11 @@ void ParticleUI::renderUI() {
         ImGui::SliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, 2.0f, 150.0f, "%.1f");
         ImGui::SliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f, 30.0f, "%.1f");
         ImGui::SliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_, 1.0f, 500.0f, "%.0f");
+        if ((ParticleType)selectedType_ == ParticleType::Rain) {
+            // 全屏雨: 下落速度与粒子 speedBase 同单位 (px/s; 1m=100px → 500≈5m/s)
+            ImGui::SliderFloat(TI(u8"下落速度(px/s)", "##fallspd").c_str(), &paramSpeed_, 80.0f, 1200.0f, "%.0f");
+            ImGui::SliderFloat(TI(u8"透明度", "##rainalpha").c_str(), &paramAlpha_, 0.05f, 1.0f, "%.2f");
+        }
         // 特效参数 (雨/雪/闪电/体积云雾烟火)
         {
             ParticleType pt = (ParticleType)selectedType_;
@@ -1150,7 +1182,8 @@ void ParticleUI::renderUI() {
                 const char *la = u8"强度", *lb = u8"细节", *lc = u8"次级";
                 switch (pt) {
                 case ParticleType::Rain:
-                    la = u8"雨痕长度"; lb = u8"水花强度"; lc = u8"水波范围"; break;
+                    // 风速走环境「风力/风向」+「风感度」; 此处密度/粗细/水花
+                    la = u8"密度"; lb = u8"雨丝粗细"; lc = u8"水花强度"; break;
                 case ParticleType::Splash:
                     la = u8"飞溅力度"; lb = u8"飞沫密度"; lc = u8"溅射范围"; break;
                 case ParticleType::Ripple:
@@ -1227,6 +1260,7 @@ void ParticleUI::renderUI() {
                 em.windFactorOverride = paramWindFactor_;
                 em.sizeOverride = paramSize_;
                 em.lifeOverride = paramLife_;
+                em.speedOverride = paramSpeed_;
                 em.massOverride = paramMass_;
                 em.emitRate = paramEmitRate_;
                 em.maxParticles = std::max(particleCount_ / nEm, 1);
@@ -1240,6 +1274,7 @@ void ParticleUI::renderUI() {
                     em.colorSaturation = paramSaturation_;
                     em.colorLightness = paramLightness_;
                 }
+                // 雨: 透明度始终可调 (随机模型下颜色锁定, alpha 仍生效)
                 em.colorAlpha = paramAlpha_;
                 if (paramMeshIdx_ == 0) em.shape = EmitterShape::Box;
                 else if (paramMeshIdx_ == 1) em.shape = EmitterShape::Sphere;
@@ -1646,21 +1681,54 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
     e.sizeOverride = s.paramSize;
     e.vfxA = s.vfxA; e.vfxB = s.vfxB; e.vfxC = s.vfxC;
     e.lifeOverride = s.paramLife;
+    e.speedOverride = s.paramSpeed;
     e.massOverride = s.paramMass;
     // 体积天气硬上限: 防冲镜遮蔽/掉帧
     {
         int t = s.selectedType;
         bool vol = (t >= 6 && t <= 12) || t == 14 || t == 15;
         if (vol) {
-            e.maxParticles = std::min(e.maxParticles, 72);
-            e.emitRate = std::min(e.emitRate, 36.0f);
-            if (t == 7) { e.sizeOverride = std::min(e.sizeOverride, 14.0f); e.lifeOverride = std::min(e.lifeOverride, 2.8f); }
-            else if (t == 10) { e.sizeOverride = std::min(e.sizeOverride, 30.0f); e.lifeOverride = std::min(e.lifeOverride, 2.2f); }
-            else if (t == 11 || t == 12) { e.sizeOverride = std::min(e.sizeOverride, 34.0f); e.lifeOverride = std::min(e.lifeOverride, 4.5f); }
-            else if (t == 14 || t == 15) { e.sizeOverride = std::min(e.sizeOverride, 40.0f); e.lifeOverride = std::min(e.lifeOverride, 0.7f); }
-            else if (t == 9) { e.sizeOverride = std::min(e.sizeOverride, 64.0f); e.lifeOverride = std::min(e.lifeOverride, 0.4f); }
-            else { e.sizeOverride = std::min(e.sizeOverride, 28.0f); e.lifeOverride = std::min(e.lifeOverride, 4.0f); }
             e.dirZ = 0.0f; // 禁止默认冲镜头
+            if (t == 11 || t == 12) {
+                // 烟/雾: 十几颗 ~256 大粒子, 质量0, 短寿命
+                e.maxParticles = std::min(e.maxParticles, 16);
+                e.emitRate = std::min(e.emitRate, 12.0f);
+                e.sizeOverride = std::clamp(e.sizeOverride, 160.0f, 256.0f);
+                e.lifeOverride = std::min(e.lifeOverride, 1.6f);
+                e.massOverride = 0.0f;
+            } else if (t == 7) {
+                e.maxParticles = std::min(e.maxParticles, 80);
+                e.emitRate = std::min(e.emitRate, 48.0f);
+                e.sizeOverride = std::min(e.sizeOverride, 12.0f);
+                e.lifeOverride = std::min(e.lifeOverride, 2.5f);
+            } else if (t == 10) {
+                e.maxParticles = std::min(e.maxParticles, 48);
+                e.emitRate = std::min(e.emitRate, 28.0f);
+                e.sizeOverride = std::min(e.sizeOverride, 72.0f);
+                e.lifeOverride = std::min(e.lifeOverride, 1.6f);
+            } else if (t == 14 || t == 15) {
+                // 局部撞击点, 禁止全屏巨型盒面片
+                e.maxParticles = std::min(e.maxParticles, 28);
+                e.emitRate = std::min(e.emitRate, 22.0f);
+                e.sizeOverride = std::clamp(e.sizeOverride > 0 ? e.sizeOverride : 62.0f, 40.0f, 95.0f);
+                e.lifeOverride = std::min(e.lifeOverride > 0 ? e.lifeOverride : 0.5f, 0.9f);
+                e.massOverride = 0.0f;
+                // 收紧发射域: 位置模式仍决定中心, 但不再铺满整图成底边幕布
+                e.sizeX = std::min(e.sizeX, (t == 15) ? 120.0f : 90.0f);
+                e.sizeY = std::min(e.sizeY, (t == 15) ? 40.0f : 50.0f);
+                e.sizeZ = std::min(e.sizeZ, 40.0f);
+                e.shape = EmitterShape::Disk;
+            } else if (t == 9) {
+                e.maxParticles = std::min(e.maxParticles, 8);
+                e.emitRate = std::min(e.emitRate, 4.0f);
+                e.sizeOverride = std::min(e.sizeOverride, 200.0f);
+                e.lifeOverride = std::min(e.lifeOverride, 0.32f);
+            } else {
+                e.maxParticles = std::min(e.maxParticles, 64);
+                e.emitRate = std::min(e.emitRate, 36.0f);
+                e.sizeOverride = std::min(e.sizeOverride, 36.0f);
+                e.lifeOverride = std::min(e.lifeOverride, 4.0f);
+            }
         }
     }
     if (s.paramMeshIdx == 0) e.shape = EmitterShape::Box;

@@ -350,6 +350,7 @@ void ParticleSystem::shutdown() {
     if (meshVertSSBO_) { glDeleteBuffers(1, &meshVertSSBO_); meshVertSSBO_ = 0; }
     if (meshInfoSSBO_) { glDeleteBuffers(1, &meshInfoSSBO_); meshInfoSSBO_ = 0; }
     if (meshProgram_) { glDeleteProgram(meshProgram_); meshProgram_ = 0; }
+    if (rainProgram_) { glDeleteProgram(rainProgram_); rainProgram_ = 0; }
     initialized_ = false;
     emitters_.clear();
     emitterFreeList_.clear();
@@ -441,6 +442,7 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
             dbgPrint("[particles] mesh program: %d\n", (int)meshProgram_);
         }
     }
+    ensureRainProgram();
     // 打印mesh数据统计
     for (int i = 0; i < 16; i++) {
         if (meshCounts_[i] > 0)
@@ -580,7 +582,7 @@ void ParticleSystem::uploadEmitterData() {
         // 防御: clamp到非负, 防止uint(negative)在GPU端wrap成超大值
         if (emitThisFrame < 0) { emitThisFrame = 0; em.emitAccumulator = 0.0f; }
         g.emitParams[0] = (float)emitThisFrame;
-        g.emitParams[1] = tp.speedBase;
+        g.emitParams[1] = (em.speedOverride >= 0.0f) ? em.speedOverride : tp.speedBase;
         g.emitParams[2] = tp.speedVariance;
         g.emitParams[3] = initialFill ? 1.0f : 0.0f; // 初始填充标志: 寿命随机化
 
@@ -882,6 +884,102 @@ void ParticleSystem::update(float dt) {
     glUseProgram(0);
 }
 
+void ParticleSystem::ensureRainProgram() {
+    if (rainProgram_) return;
+    GLuint vs = compileShader(GL_VERTEX_SHADER, kVS_FullscreenRain);
+    GLuint fs = compileShader(GL_FRAGMENT_SHADER, kFS_FullscreenRain);
+    dbgPrint("[particles] fullscreen rain shader: vs=%d fs=%d\n", (int)vs, (int)fs);
+    if (vs && fs) {
+        rainProgram_ = linkProgram({vs, fs});
+        dbgPrint("[particles] rain program: %d\n", (int)rainProgram_);
+    }
+}
+
+float ParticleSystem::queryRainIntensity() const {
+    float inten = 0.0f, fall = 0.0f, opac = 0.0f, wf = 0.0f, dens = 0.0f, streak = 0.0f;
+    queryRainDrawParams(inten, fall, opac, wf, dens, streak);
+    return inten;
+}
+
+void ParticleSystem::queryRainDrawParams(float& intensity, float& fallSpeedPx, float& opacity,
+                                         float& windFactor, float& density, float& streak) const {
+    float rate = 0.0f;
+    float alphaSum = 0.0f;
+    float densSum = 0.0f;
+    float streakSum = 0.0f;
+    float speedSum = 0.0f;
+    float windSum = 0.0f;
+    int n = 0;
+    TypeParams rainDef = getDefaultParams(ParticleType::Rain);
+    for (const auto& e : emitters_) {
+        if ((int)e.type != 7 || e.emitRate <= 0.0f) continue;
+        rate += e.emitRate;
+        alphaSum += std::clamp(e.colorAlpha, 0.0f, 1.0f);
+        densSum += e.vfxA;
+        streakSum += e.vfxB;
+        float sp = (e.speedOverride >= 0.0f) ? e.speedOverride : rainDef.speedBase;
+        speedSum += sp;
+        float wf = (e.windFactorOverride >= 0.0f) ? e.windFactorOverride : rainDef.windFactor;
+        windSum += wf;
+        n++;
+    }
+    if (n <= 0) {
+        bool sticky = (lastInjectType_ == 7 || (drawTypeMask_ & (1u << 7)) != 0);
+        intensity = sticky ? 1.0f : 0.0f;
+        fallSpeedPx = rainDef.speedBase;
+        opacity = sticky ? 1.0f : 0.0f;
+        windFactor = rainDef.windFactor;
+        density = typeVfx_[7][0] > 0.01f ? typeVfx_[7][0] : 0.85f;
+        streak = typeVfx_[7][1] > 0.01f ? typeVfx_[7][1] : 0.70f;
+        return;
+    }
+    intensity = std::clamp(rate / 40.0f, 0.35f, 2.2f);
+    fallSpeedPx = std::clamp(speedSum / (float)n, 40.0f, 1200.0f);
+    opacity = std::clamp(alphaSum / (float)n, 0.05f, 1.0f);
+    windFactor = std::clamp(windSum / (float)n, 0.0f, 15.0f);
+    density = std::clamp(densSum / (float)n, 0.0f, 1.5f);
+    streak = std::clamp(streakSum / (float)n, 0.0f, 1.5f);
+}
+
+void ParticleSystem::drawFullscreenRain(bool testMode) {
+    ensureRainProgram();
+    if (!rainProgram_ || !gpu_ || !gpu_->dummyVAO) return;
+    float inten = 0.0f, fallPx = 500.0f, opac = 1.0f, wF = 0.25f, dens = 0.85f, streak = 0.7f;
+    queryRainDrawParams(inten, fallPx, opac, wF, dens, streak);
+    if (testMode) {
+        inten = 1.0f;
+        opac = 1.0f;
+        dens = 0.85f;
+    }
+    glUseProgram(rainProgram_);
+    GLint loc = myGetUniformLocation(rainProgram_, "uScreenSize");
+    if (loc >= 0) myUniform2f(loc, (float)screenW_, (float)screenH_);
+    loc = myGetUniformLocation(rainProgram_, "uTime");
+    if (loc >= 0) myUniform1f(loc, env_.time);
+    loc = myGetUniformLocation(rainProgram_, "uIntensity");
+    if (loc >= 0) myUniform1f(loc, inten);
+    loc = myGetUniformLocation(rainProgram_, "uWind");
+    if (loc >= 0) myUniform2f(loc, env_.windBaseX, env_.windBaseY);
+    loc = myGetUniformLocation(rainProgram_, "uWindFactor");
+    if (loc >= 0) myUniform1f(loc, wF);
+    loc = myGetUniformLocation(rainProgram_, "uFallSpeed");
+    if (loc >= 0) myUniform1f(loc, fallPx);
+    loc = myGetUniformLocation(rainProgram_, "uOpacity");
+    if (loc >= 0) myUniform1f(loc, opac);
+    loc = myGetUniformLocation(rainProgram_, "uDensity");
+    if (loc >= 0) myUniform1f(loc, dens);
+    loc = myGetUniformLocation(rainProgram_, "uStreak");
+    if (loc >= 0) myUniform1f(loc, streak);
+    loc = myGetUniformLocation(rainProgram_, "uSplash");
+    if (loc >= 0) myUniform1f(loc, typeVfx_[7][2] > 0.01f ? typeVfx_[7][2] : 0.65f);
+    loc = myGetUniformLocation(rainProgram_, "uTestMode");
+    if (loc >= 0) myUniform1i(loc, testMode ? 1 : 0);
+    myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    myBindVertexArray(gpu_->dummyVAO);
+    myDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
+    myBindVertexArray(0);
+}
+
 void ParticleSystem::render(uint32_t textureAtlas) {
     if (!initialized_ || !gpu_) return;
 
@@ -901,6 +999,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureAtlas);
+
+    // ===== Pass 0: 全屏程序化雨丝 (零 mesh) =====
+    if ((drawTypeMask_ & (1u << 7)) != 0)
+        drawFullscreenRain(false);
 
     // ===== Pass 1: 3D Mesh渲染 (有mesh数据的类型) =====
     // 严格模式: Leaf/Petal/Dandelion/Paper 必须走mesh路径, 不允许billboard fallback
@@ -934,24 +1036,23 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 
         myBindVertexArray(gpu_->dummyVAO);
         const uint32_t mask = drawTypeMask_;
-        // Pass 1a: 非发光 mesh — 仅活跃类型 (mask==0 则全跳过)
+        // Pass 1a: 预乘 alpha (含火焰 — 禁止 additive 冲成白桶)
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         for (int t = 0; t < 16; t++) {
             if (meshCounts_[t] <= 0) continue;
-            if (t == 9 || t == 10) continue;
+            // 雨 mesh: 仅落地水花/水波相位 (FS 内 discard 雨丝)
+            if (t == 9) continue; // 闪电走 additive
             if ((mask & (1u << t)) == 0) continue;
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], renderInstanceCount_);
         }
-        // Pass 1b: 发光 mesh (闪电/火焰) additive
+        // Pass 1b: 仅闪电 additive (细核+冷色辉光)
         myBlendFunc(GL_SRC_ALPHA, GL_ONE);
-        for (int t : {9, 10}) {
-            if (meshCounts_[t] <= 0) continue;
-            if ((mask & (1u << t)) == 0) continue;
+        if (meshCounts_[9] > 0 && (mask & (1u << 9)) != 0) {
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
-            myUniform1i(loc, t);
-            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], renderInstanceCount_);
+            myUniform1i(loc, 9);
+            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[9], renderInstanceCount_);
         }
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         myBindVertexArray(0);
@@ -1026,15 +1127,26 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     particle[1] = 0.0f;       // pos.y = 屏幕中心
     particle[2] = posZ;       // pos.z
     particle[3] = size;       // size
-    particle[4] = 0;          // vel.x
-    particle[5] = (type == 7) ? -180.0f : 0.0f; // 雨: 向下速度 → 雨痕拉伸
-    particle[6] = 0;          // vel.z
-    particle[7] = 100.0f;     // life = 100 (长寿命)
+    // 体积特效注入成熟态 (中段寿命), 避免出生帧/死亡帧糊弄验收与观感
+    float initLife = 100.0f;
+    float age01 = 0.0f;
+    float velX = 0.0f, velY = 0.0f, velZ = 0.0f;
+    if (type == 7) { velY = -180.0f; initLife = 2.0f; age01 = 0.25f; }
+    else if (type == 9) { initLife = 0.28f; age01 = 0.15f; }
+    else if (type == 10) { velY = 40.0f; initLife = 1.2f; age01 = 0.4f; }
+    else if (type == 11 || type == 12) { velY = 10.0f; initLife = 1.2f; age01 = 0.42f; }
+    else if (type == 14) { initLife = 0.45f; age01 = 0.4f; }
+    else if (type == 15) { initLife = 0.7f; age01 = 0.45f; }
+    else if (type == 6 || type == 8) { initLife = 2.0f; age01 = 0.3f; }
+    particle[4] = velX;
+    particle[5] = velY;
+    particle[6] = velZ;
+    particle[7] = initLife * (1.0f - age01); // remaining life
     particle[8] = 0.0f;       // roll = 0 (正面朝向)
     particle[9] = 0.0f;       // pitch = 0 (正面朝向)
-    particle[10] = 100.0f;    // initLife
+    particle[10] = initLife;
     particle[11] = 0.0f;      // rollVel = 0
-    // shapeParam per type: 对叶子/花瓣=aspect ratio, 其他=flatness
+    // shapeParam: 叶瓣=aspect; 体积撞击强度; 其他=flatness
     float shapeParam = 0.0f;
     switch (type) {
         case 0: { // Leaf: 根据texIdx查aspect ratio
@@ -1057,12 +1169,12 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
         case 7: shapeParam = 0.0f; break;  // Rain
         case 8: shapeParam = 0.2f; break;  // Hail
         case 9: shapeParam = 0.0f; break;  // Lightning
-        case 10: shapeParam = 0.5f; break; // Fire
-        case 11: shapeParam = 0.6f; break; // Steam
-        case 12: shapeParam = 0.7f; break; // Smoke
+        case 10: shapeParam = 0.85f; break; // Fire mature
+        case 11: shapeParam = 0.7f; break; // Steam billow
+        case 12: shapeParam = 0.75f; break; // Smoke billow
         case 13: shapeParam = 0.0f; break; // Firework
-        case 14: shapeParam = 0.0f; break; // Splash
-        case 15: shapeParam = 0.0f; break; // Ripple
+        case 14: shapeParam = 1.1f; break; // Splash impact
+        case 15: shapeParam = 1.0f; break; // Ripple impact
     }
     particle[12] = 0.0f;      // pitchVel = 0
     particle[13] = (float)(rand() % 100000); // seed — 随机化, 避免每次效果相同
@@ -1136,7 +1248,11 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureAtlas);
 
-    // ===== Pass 1: 3D Mesh渲染 (只画注入类型, 跳过无关 mesh) =====
+    // ===== Pass 0: 雨 — 纯全屏 FS (验收/注入) =====
+    if (lastInjectType_ == 7)
+        drawFullscreenRain(true);
+
+    // ===== Pass 1: 3D Mesh (注入类型; 雨 mesh 仅水花/水波相位) =====
     if (!meshProgram_ || !meshVertSSBO_ || meshTotalVerts_ <= 0) {
         dbgPrint("[particle_render] !!! renderOnly: MESH PIPELINE BROKEN!\n");
     } else {
@@ -1161,7 +1277,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         int t1 = (lastInjectType_ >= 0 && lastInjectType_ < 16) ? lastInjectType_ + 1 : 16;
         for (int t = t0; t < t1; t++) {
             if (meshCounts_[t] <= 0) continue;
-            if (t == 9 || t == 10) myBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            if (t == 9) myBlendFunc(GL_SRC_ALPHA, GL_ONE);
             else myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
