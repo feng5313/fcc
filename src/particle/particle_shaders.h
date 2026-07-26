@@ -1157,10 +1157,10 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
             absorb = dens * 1.35;
             albedo = bb;
         } else if(vType==11u){
-            // 蒸汽/体积雾: 柔软卷云; vfxC=变化速度 (1=旧速, 默认0.2=慢80%)
+            // 蒸汽/体积雾: 柔软卷云; vfxC=变化速度 (1→旧速的10%=慢90%)
             float sDens = 0.55 + 1.4 * uTypeVfx[11].x;
             float sSoft = mix(0.12, 0.36, uTypeVfx[11].y);
-            float eMul = clamp(uTypeVfx[11].z, 0.0, 1.5);
+            float eMul = clamp(uTypeVfx[11].z, 0.0, 1.0) * 0.10;
             vec3 np = vec3(pos.x*1.7, pos.y*1.5 - tAnim*0.85*eMul, pos.z*1.7) + seedOff*0.035;
             np = domainWarp(np, 0.45);
             float n = fbm3(np)*0.5+0.5;
@@ -1170,10 +1170,10 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
             emit = albedo * dens * 0.85;
             absorb = dens * mix(0.25, 0.65, uTypeVfx[11].y);
         } else {
-            // 烟: 暗密度团; vfxC=变化速度 (1=旧速, 默认0.2=慢80%)
+            // 烟: 暗密度团; vfxC=变化速度 (1→旧速的10%=慢90%)
             float smD = 0.65 + 1.35 * uTypeVfx[12].x;
             float smDark = uTypeVfx[12].y;
-            float eMul = clamp(uTypeVfx[12].z, 0.0, 1.5);
+            float eMul = clamp(uTypeVfx[12].z, 0.0, 1.0) * 0.10;
             vec3 np = vec3(pos.x*1.85, pos.y*1.35 - tAnim*0.38*eMul, pos.z*1.85) + seedOff*0.05;
             np = domainWarp(np, 0.5);
             float n = fbm3(np)*0.5+0.5;
@@ -1909,10 +1909,10 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   emitCol=fireBody(temp)*(1.8+1.0*fInt);
   absorb=dens*0.65;
  } else if(type==11u){
-  // 蒸汽/云雾: 大团软体 + 噪声镂空; vfxC=变化速度 (1=旧速, 默认0.2=慢80%)
+  // 蒸汽/云雾: 大团软体 + 噪声镂空; vfxC=变化速度 (1→旧速10%=慢90%)
   float sDens=0.5+1.0*uTypeVfx[11].x;
   float sSoft=mix(0.14,0.36,uTypeVfx[11].y);
-  float eMul=clamp(uTypeVfx[11].z,0.0,1.5);
+  float eMul=clamp(uTypeVfx[11].z,0.0,1.0)*0.10;
   float billow=0.25+0.55*age;
   float grow=mix(0.85, 1.3, smoothstep(0.0,0.55,age))*(0.55+0.45*death);
   vec3 pS=p/grow + vec3(adv.x, adv.y*0.6, adv.z)*0.5;
@@ -1924,10 +1924,10 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   emitCol=mix(vec3(0.92,0.94,0.95), vColor.rgb, 0.08)*(1.4+0.3*billow);
   absorb=dens*0.1;
  } else if(type==12u){
-  // 烟雾: 暖灰软团 + 噪声镂空; vfxC=变化速度 (1=旧速, 默认0.2=慢80%)
+  // 烟雾: 暖灰软团 + 噪声镂空; vfxC=变化速度 (1→旧速10%=慢90%)
   float smD=0.45+0.9*uTypeVfx[12].x;
   float smDark=clamp(uTypeVfx[12].y,0.0,0.8);
-  float eMul=clamp(uTypeVfx[12].z,0.0,1.5);
+  float eMul=clamp(uTypeVfx[12].z,0.0,1.0)*0.10;
   float billow=0.3+0.5*age;
   float grow=mix(0.85, 1.3, smoothstep(0.0,0.55,age))*(0.55+0.45*death);
   vec3 pS=p/grow + vec3(adv.x, adv.y*0.5, adv.z)*0.4;
