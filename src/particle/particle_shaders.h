@@ -399,7 +399,7 @@ void main(){
         float rise = max(vel.y, 0.0);
         // 烟/雾尺寸膨胀交给 FS lifeGate/grow; 物理侧只轻微胀
         float expandRate = (type==10u) ? 0.35 : 0.025; // 烟/雾几乎不胀, 形态靠噪声
-        float sizeMax = (type==10u) ? 72.0 : ((type==11u||type==12u) ? 280.0 : 56.0);
+        float sizeMax = (type==10u) ? 72.0 : ((type==11u||type==12u) ? 560.0 : 56.0);
         size = min(size * (1.0 + dt * expandRate * (0.15 + 0.4*age)), sizeMax);
         if(type==11u || type==12u){
             vel.x *= max(0.0, 1.0 - 2.5*dt);
@@ -1162,22 +1162,22 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
             absorb = dens * 1.35;
             albedo = bb;
         } else if(vType==11u){
-            // 蒸汽: 0=冻结; 满档仍很慢
-            float sDens = 0.55 + 1.4 * uTypeVfx[11].x;
-            float sSoft = mix(0.12, 0.36, uTypeVfx[11].y);
+            // 蒸汽: +100% dens/对比
+            float sDens = 1.2 + 2.8 * uTypeVfx[11].x;
+            float sSoft = mix(0.08, 0.28, uTypeVfx[11].y);
             float eCtrl = clamp(uTypeVfx[11].z, 0.0, 1.0);
             float eRate = eCtrl * eCtrl * 0.02;
             vec3 np = vec3(pos.x*1.7, pos.y*1.5 - tAnim*0.85*eRate, pos.z*1.7) + seedOff*0.035;
             np = domainWarp(np, 0.45*max(eRate*20.0, 0.05));
             float n = fbm3(np)*0.5+0.5;
             float n2 = fbm3(np*1.9+21.0)*0.5+0.5;
-            dens = shell * smoothstep(sSoft, 0.88, n) * (0.4+0.6*n2) * sDens;
-            albedo = mix(vec3(0.94,0.945,0.94), userTint, vAtlasColor!=0 ? 0.1 : 0.3);
-            emit = albedo * dens * 0.85;
-            absorb = dens * mix(0.25, 0.65, uTypeVfx[11].y);
+            dens = shell * pow(smoothstep(sSoft, 0.78, n), 0.85) * (0.5+0.5*n2) * sDens * 1.6;
+            albedo = mix(vec3(0.90,0.92,0.94), userTint, vAtlasColor!=0 ? 0.08 : 0.2);
+            emit = albedo * dens * 1.35;
+            absorb = dens * mix(0.40, 0.90, uTypeVfx[11].y);
         } else {
-            // 烟: 同蒸汽
-            float smD = 0.65 + 1.35 * uTypeVfx[12].x;
+            // 烟: +浓度/对比, 保持暗
+            float smD = 1.3 + 2.7 * uTypeVfx[12].x;
             float smDark = uTypeVfx[12].y;
             float eCtrl = clamp(uTypeVfx[12].z, 0.0, 1.0);
             float eRate = eCtrl * eCtrl * 0.02;
@@ -1185,11 +1185,11 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
             np = domainWarp(np, 0.5*max(eRate*20.0, 0.05));
             float n = fbm3(np)*0.5+0.5;
             float n2 = perlin3D(np*2.5+11.0)*0.5+0.5;
-            dens = shell * pow(smoothstep(0.12, 0.78, n), 1.15) * (0.4+0.6*n2) * smD;
-            vec3 dark = mix(vec3(0.42,0.40,0.38), vec3(0.16,0.15,0.14), smDark);
-            albedo = mix(dark, userTint, vAtlasColor!=0 ? 0.15 : 0.35);
-            emit = albedo * dens * 0.95;
-            absorb = dens * (1.4 + 0.9 * smDark);
+            dens = shell * pow(smoothstep(0.10, 0.70, n), 0.95) * (0.5+0.5*n2) * smD * 1.6;
+            vec3 dark = mix(vec3(0.28,0.26,0.24), vec3(0.08,0.07,0.06), smDark);
+            albedo = mix(dark, userTint, vAtlasColor!=0 ? 0.10 : 0.20);
+            emit = albedo * dens * 1.2;
+            absorb = dens * (2.4 + 1.6 * smDark);
         }
 
         float shadow = 1.0;
@@ -1545,6 +1545,7 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
             pitch = 0.0; roll = 0.0;
         } else if(type==11u){
             float billow = 0.35*ageLoc;
+            // 包围盒随尺寸走, 勿再叠乘 2× (屏上放大靠 size)
             ext = vec3(1.35+billow, 1.25+billow*0.5, 1.35+billow);
             pitch = 0.0; roll = 0.0;
         } else if(type==12u){
@@ -1596,7 +1597,7 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
     if(type==7u) sizeMul = (splashW >= 0.5) ? 1.15 : 1.15;
     if(type==9u) sizeMul = 1.4;
     if(type==10u) sizeMul = 1.35;
-    if(type==11u || type==12u) sizeMul = 1.05;
+    if(type==11u || type==12u) sizeMul = 2.0; // 屏上尺寸 +100%
     if(type==14u) sizeMul = 1.15;
     if(type==15u) sizeMul = 1.2;
     if(type==6u) sizeMul = 1.2;
@@ -1610,7 +1611,7 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
         }
         else if(type==9u) cap=160.0;
         else if(type==10u) cap=96.0;
-        else if(type==11u||type==12u) cap=256.0;
+        else if(type==11u||type==12u) cap=480.0; // +100% vs 原 256
         else if(type==15u) cap=130.0;
         else if(type==14u) cap=88.0;
         else if(type==8u) cap=42.0;
@@ -1921,9 +1922,9 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   emitCol=fireBody(temp)*(1.8+1.0*fInt);
   absorb=dens*0.65;
  } else if(type==11u){
-  // 蒸汽/云雾: vfxC=变化速度; 0=噪声完全冻结, 1=仍很慢
-  float sDens=0.5+1.0*uTypeVfx[11].x;
-  float sSoft=mix(0.14,0.36,uTypeVfx[11].y);
+  // 蒸汽/云雾: +100% 尺寸配套 +100% dens/对比
+  float sDens=1.1+2.0*uTypeVfx[11].x;
+  float sSoft=mix(0.08,0.28,uTypeVfx[11].y);
   float eCtrl=clamp(uTypeVfx[11].z,0.0,1.0);
   float eRate=eCtrl*eCtrl*0.02;
   float billow=0.25+0.55*age*mix(0.05,1.0,eCtrl);
@@ -1932,14 +1933,18 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   vec3 np=volNoiseP(pS*1.1, vSeed, adv*eRate, tSlow*0.35*eRate);
   np+=0.18*eRate*vec3(perlin3D(np),perlin3D(np+9.0),perlin3D(np+19.0));
   float n=volFbm2(np);
-  float softE=volSoftEllipsoid(pS,vec3(1.0,1.05,1.0))*volSoftBound(pS);
-  dens=softE*pow(smoothstep(sSoft,0.9,n),1.15)*sDens*(0.7+0.4*billow)*lifeGate;
-  emitCol=mix(vec3(0.92,0.94,0.95), vColor.rgb, 0.08)*(1.4+0.3*billow);
-  absorb=dens*0.1;
+  float softE=volSoftEllipsoid(pS,vec3(0.85,0.90,0.85))*volSoftBound(pS);
+   dens=softE*pow(smoothstep(sSoft,0.82,n),1.05)*sDens*(0.75+0.35*billow)*lifeGate;
+  dens*=1.55;
+  // 第二层镂空 → 软中带 + 不满填 bbox
+  float hole=smoothstep(0.15,0.65,perlin3D(np*2.2+5.0)*0.5+0.5);
+  dens*=mix(0.45, 1.0, hole);
+  emitCol=mix(vec3(0.88,0.90,0.92), vColor.rgb, 0.06)*(1.7+0.35*billow);
+  absorb=dens*0.24;
  } else if(type==12u){
-  // 烟雾: 同云雾 — 0 冻结全部噪声演化
-  float smD=0.45+0.9*uTypeVfx[12].x;
-  float smDark=clamp(uTypeVfx[12].y,0.0,0.8);
+  // 烟雾: +100% dens/对比
+  float smD=1.0+1.8*uTypeVfx[12].x;
+  float smDark=clamp(uTypeVfx[12].y,0.0,0.9);
   float eCtrl=clamp(uTypeVfx[12].z,0.0,1.0);
   float eRate=eCtrl*eCtrl*0.02;
   float billow=0.3+0.5*age*mix(0.05,1.0,eCtrl);
@@ -1949,13 +1954,14 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   np+=0.22*eRate*vec3(perlin3D(np),perlin3D(np+9.0),perlin3D(np+19.0));
   float n=volFbm2(np);
   float n2=perlin3D(np*1.6+4.0)*0.5+0.5;
-  float softE=volSoftEllipsoid(pS,vec3(1.05,1.1,1.05))*volSoftBound(pS);
-  float carve=pow(smoothstep(0.22,0.86,n),1.25)*smoothstep(0.18,0.75,n2);
-  dens=softE*carve*smD*(0.65+0.35*billow)*lifeGate;
-  vec3 albedo=mix(vec3(0.52,0.50,0.48), vec3(0.3,0.28,0.26), smDark*0.55*smoothstep(0.0,0.5,dens));
-  albedo=mix(albedo,vColor.rgb,0.1);
-  emitCol=albedo*(1.35+0.25*billow);
-  absorb=dens*(0.14+0.12*smDark);
+  float softE=volSoftEllipsoid(pS,vec3(0.88,0.92,0.88))*volSoftBound(pS);
+  float carve=pow(smoothstep(0.14,0.78,n),1.05)*smoothstep(0.12,0.72,n2);
+  dens=softE*carve*smD*(0.75+0.35*billow)*lifeGate;
+  dens*=1.55;
+  vec3 albedo=mix(vec3(0.26,0.25,0.23), vec3(0.07,0.06,0.05), smDark*0.85*smoothstep(0.0,0.45,dens));
+  albedo=mix(albedo,vColor.rgb,0.05);
+  emitCol=albedo*(1.55+0.3*billow);
+  absorb=dens*(0.38+0.30*smDark);
  } else if(type==6u){
   float va=uTypeVfx[6].x, vb=uTypeVfx[6].y;
   float r=length(p.xy);
@@ -2033,8 +2039,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  float peakDens=0.0; float softAccum=0.0;
  vec3 Ldir=normalize(vec3(0.3,0.85,0.35));
  float emitGain=2.4;
- if(vType==11u) emitGain=2.6;
- if(vType==12u) emitGain=2.35;
+ if(vType==11u) emitGain=3.4;   // 浓但非冲白
+ if(vType==12u) emitGain=2.9;
  if(vType==9u) emitGain=2.0;
  if(vType==10u) emitGain=2.2;
  if(vType==7u && vSplash<0.5) emitGain=3.4;
@@ -2144,9 +2150,20 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   alpha=outA;
  }
  if(vType==11u||vType==12u){
-  // 软边可见: 勿再砍半透明把尾段削没
-  alpha*=mix(0.70,1.0,smoothstep(0.0,0.45,softAccum));
-  rgb=max(rgb, vec3(0.08)*alpha);
+  alpha=clamp(alpha*1.40, 0.0, 0.95);
+  if(vType==11u){
+   // 蒸汽: 亮灰体积但保留中灰带 (softMid), 禁止冲到硬白
+   float mx=max(rgb.r,max(rgb.g,rgb.b));
+   if(mx>0.70) rgb*=0.70/mx;
+   rgb=min(rgb, vec3(0.70));
+   // 压暗外缘拉出 softMid
+   rgb*=mix(0.42, 1.0, clamp(softAccum*1.35,0.0,1.0));
+  } else {
+   rgb*=0.48;
+   float mx=max(rgb.r,max(rgb.g,rgb.b));
+   if(mx>0.42) rgb*=0.42/mx;
+  }
+  rgb=max(rgb, vec3(0.05)*alpha);
  }
  if(vType==9u){
   alpha=clamp(max(alpha, length(accum)*0.35*vColor.a*lifeFade*bodyFade),0.0,1.2);

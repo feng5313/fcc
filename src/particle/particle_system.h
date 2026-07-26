@@ -79,8 +79,8 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     case ParticleType::Snow:      a=0.65f; b=0.55f; c=0.45f; break; // 蓬松/闪光/翻滚
     case ParticleType::Lightning: a=0.80f; b=0.70f; c=0.55f; break; // 长度/曲折/分叉
     case ParticleType::Fire:      a=0.85f; b=0.65f; c=0.70f; break; // 强度/湍流/热度
-    case ParticleType::Steam:     a=0.55f; b=0.75f; c=0.35f; break; // 密度/柔软/变化(0冻结,1仍很慢)
-    case ParticleType::Smoke:     a=0.70f; b=0.60f; c=0.35f; break; // 密度/暗度/变化
+    case ParticleType::Steam:     a=0.95f; b=0.70f; c=0.35f; break; // 密度/柔软/变化(默认更浓)
+    case ParticleType::Smoke:     a=1.05f; b=0.70f; c=0.35f; break; // 密度/暗度/变化
     case ParticleType::Splash:    a=0.90f; b=0.80f; c=0.55f; break; // 飞溅力度/密度/范围
     case ParticleType::Ripple:    a=0.70f; b=0.85f; c=0.60f; break; // 环数/清晰度/扩散
     default:                      a=0.70f; b=0.60f; c=0.50f; break;
