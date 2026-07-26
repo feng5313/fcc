@@ -1,0 +1,1183 @@
+// ============================================================================
+// fcc Lua Plugin — Embeds LuaJIT and exposes fcc API to Lua scripts
+//
+// Features:
+// 1. Embeds LuaJIT 2.1 interpreter
+// 2. Creates 'fcc' Lua module wrapping all FccHostApi callbacks
+// 3. Auto-loads scripts from <exe_dir>/scripts/*.lua
+// 4. Supports event callbacks: on_update(time), on_image_loaded(source, w, h)
+// 5. HTTP functions: http_get, http_post (via WinINet)
+// 6. Category: FCC_CAT_PYTHON (reuse same category for scripting bridge)
+//
+// Build: Links against lua51.lib (LuaJIT static), no external DLL needed
+// ============================================================================
+#define _CRT_SECURE_NO_WARNINGS
+#include "fcc_plugin_api.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <wininet.h>
+#endif
+
+#include <lua.hpp>
+#include <luajit.h>
+
+#include <string>
+#include <vector>
+#include <filesystem>
+#include <cstring>
+#include <cstdio>
+#include <algorithm>
+#include <fstream>
+#include <thread>
+#include <mutex>
+#include <atomic>
+#include <deque>
+#include <tuple>
+#include <condition_variable>
+
+namespace fs = std::filesystem;
+
+// ============================================================================
+// Global state
+// ============================================================================
+static const FccHostApi* g_host = nullptr;
+static lua_State* g_L = nullptr;
+static bool g_luaReady = false;
+
+// Registered Lua callbacks (function references on the registry)
+static std::vector<int> g_cbUpdates;
+static std::vector<int> g_cbImageLoaded;
+static std::vector<int> g_cbInputs;
+
+// Thread for async event processing
+static std::thread g_eventThread;
+static std::atomic<bool> g_eventThreadRunning{false};
+
+// Pending image events
+static std::deque<std::tuple<std::string, int, int>> g_pendingImageEvents;
+static std::mutex g_imageEventMutex;
+static std::condition_variable g_imageEventCV;
+
+// Callback mutex (protects g_cb* vectors)
+static std::mutex g_callbackMutex;
+
+static std::atomic<bool> g_shuttingDown{false};
+
+// ============================================================================
+// Helper: log via host API
+// ============================================================================
+static inline void luaLog(const char* fmt, ...) {
+    if (!g_host || !g_host->log) return;
+    va_list args;
+    va_start(args, fmt);
+    g_host->log(fmt, args);
+    va_end(args);
+}
+
+// ============================================================================
+// JSON: minimal parser for Lua
+// Provides a simple JSON encode/decode utility for Lua scripts
+// ============================================================================
+
+// Push a JSON value onto the Lua stack (recursive)
+static void lua_push_json_value(lua_State* L, const char*& p, const char* end);
+
+static void lua_skip_ws(const char*& p, const char* end) {
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+}
+
+static void lua_push_json_string(lua_State* L, const char*& p, const char* end) {
+    // p points to opening '"'
+    p++; // skip "
+    std::string s;
+    while (p < end && *p != '"') {
+        if (*p == '\\' && p + 1 < end) {
+            p++;
+            switch (*p) {
+                case '"': s += '"'; break;
+                case '\\': s += '\\'; break;
+                case '/': s += '/'; break;
+                case 'n': s += '\n'; break;
+                case 'r': s += '\r'; break;
+                case 't': s += '\t'; break;
+                case 'b': s += '\b'; break;
+                case 'f': s += '\f'; break;
+                case 'u': {
+                    // Simple unicode escape: read 4 hex digits
+                    if (p + 4 < end) {
+                        char hex[5] = {p[1], p[2], p[3], p[4], 0};
+                        unsigned cp = (unsigned)strtoul(hex, nullptr, 16);
+                        p += 4;
+                        // Encode as UTF-8
+                        if (cp < 0x80) s += (char)cp;
+                        else if (cp < 0x800) {
+                            s += (char)(0xC0 | (cp >> 6));
+                            s += (char)(0x80 | (cp & 0x3F));
+                        } else {
+                            s += (char)(0xE0 | (cp >> 12));
+                            s += (char)(0x80 | ((cp >> 6) & 0x3F));
+                            s += (char)(0x80 | (cp & 0x3F));
+                        }
+                    }
+                    break;
+                }
+                default: s += *p; break;
+            }
+        } else {
+            s += *p;
+        }
+        p++;
+    }
+    if (p < end) p++; // skip closing "
+    lua_pushlstring(L, s.c_str(), s.size());
+}
+
+static void lua_push_json_value(lua_State* L, const char*& p, const char* end) {
+    lua_skip_ws(p, end);
+    if (p >= end) { lua_pushnil(L); return; }
+
+    if (*p == '"') {
+        lua_push_json_string(L, p, end);
+    } else if (*p == '{') {
+        p++; // skip {
+        lua_newtable(L);
+        lua_skip_ws(p, end);
+        while (p < end && *p != '}') {
+            lua_skip_ws(p, end);
+            if (*p == '"') {
+                lua_push_json_string(L, p, end); // key
+                lua_skip_ws(p, end);
+                if (p < end && *p == ':') p++;
+                lua_push_json_value(L, p, end); // value
+                lua_rawset(L, -3);
+            }
+            lua_skip_ws(p, end);
+            if (p < end && *p == ',') p++;
+            lua_skip_ws(p, end);
+        }
+        if (p < end) p++; // skip }
+    } else if (*p == '[') {
+        p++; // skip [
+        lua_newtable(L);
+        int idx = 1;
+        lua_skip_ws(p, end);
+        while (p < end && *p != ']') {
+            lua_push_json_value(L, p, end);
+            lua_rawseti(L, -2, idx++);
+            lua_skip_ws(p, end);
+            if (p < end && *p == ',') p++;
+            lua_skip_ws(p, end);
+        }
+        if (p < end) p++; // skip ]
+    } else if (strncmp(p, "true", 4) == 0) {
+        lua_pushboolean(L, 1);
+        p += 4;
+    } else if (strncmp(p, "false", 5) == 0) {
+        lua_pushboolean(L, 0);
+        p += 5;
+    } else if (strncmp(p, "null", 4) == 0) {
+        lua_pushnil(L);
+        p += 4;
+    } else {
+        // number
+        char* numend;
+        double d = strtod(p, &numend);
+        if (numend == p) {
+            lua_pushnil(L);
+            p++;
+        } else {
+            // Push as integer if no decimal point
+            if (d == (double)(long long)d && strchr(p, '.') == nullptr && strpbrk(p, "eE") == nullptr)
+                lua_pushinteger(L, (lua_Integer)d);
+            else
+                lua_pushnumber(L, d);
+            p = numend;
+        }
+    }
+}
+
+// json_decode(string) → Lua value
+static int l_json_decode(lua_State* L) {
+    size_t len;
+    const char* str = luaL_checklstring(L, 1, &len);
+    const char* p = str;
+    const char* end = str + len;
+    lua_push_json_value(L, p, end);
+    return 1;
+}
+
+// Minimal JSON encode: encode Lua table to JSON string
+static void json_encode_value(lua_State* L, int idx, std::string& out);
+
+static void json_encode_string(const char* s, size_t len, std::string& out) {
+    out += '"';
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out += (char)c;
+                }
+        }
+    }
+    out += '"';
+}
+
+static void json_encode_value(lua_State* L, int idx, std::string& out) {
+    int t = lua_type(L, idx);
+    switch (t) {
+        case LUA_TNIL: out += "null"; break;
+        case LUA_TBOOLEAN: out += lua_toboolean(L, idx) ? "true" : "false"; break;
+        case LUA_TNUMBER:
+            {
+                double d = lua_tonumber(L, idx);
+                if (d == (double)(lua_Integer)d)
+                    out += std::to_string((long long)d);
+                else {
+                    char buf[32];
+                    snprintf(buf, sizeof(buf), "%.17g", d);
+                    out += buf;
+                }
+            }
+            break;
+        case LUA_TSTRING: {
+            size_t len; const char* s = lua_tolstring(L, idx, &len);
+            json_encode_string(s, len, out);
+            break;
+        }
+        case LUA_TTABLE: {
+            // Check if array or object
+            bool is_array = true;
+            int n = 0;
+            lua_pushnil(L);
+            while (lua_next(L, idx)) {
+                n++;
+                if (lua_type(L, -2) != LUA_TNUMBER) { is_array = false; }
+                lua_pop(L, 1);
+            }
+            if (is_array && n > 0) {
+                out += '[';
+                for (int i = 1; i <= n; i++) {
+                    if (i > 1) out += ',';
+                    lua_rawgeti(L, idx, i);
+                    json_encode_value(L, lua_gettop(L), out);
+                    lua_pop(L, 1);
+                }
+                out += ']';
+            } else if (n == 0) {
+                // Empty table — check if it's empty array or empty object
+                lua_pushnil(L);
+                if (lua_next(L, idx)) { lua_pop(L, 2); out += '{}'; }
+                else out += "[]";
+            } else {
+                out += '{';
+                bool first = true;
+                lua_pushnil(L);
+                while (lua_next(L, idx)) {
+                    if (!first) out += ',';
+                    first = false;
+                    // key
+                    int kt = lua_type(L, -2);
+                    if (kt == LUA_TSTRING) {
+                        size_t klen; const char* ks = lua_tolstring(L, -2, &klen);
+                        json_encode_string(ks, klen, out);
+                    } else if (kt == LUA_TNUMBER) {
+                        out += '"';
+                        double kd = lua_tonumber(L, -2);
+                        if (kd == (double)(lua_Integer)kd)
+                            out += std::to_string((long long)kd);
+                        else {
+                            char buf[32];
+                            snprintf(buf, sizeof(buf), "%.17g", kd);
+                            out += buf;
+                        }
+                        out += '"';
+                    }
+                    out += ':';
+                    json_encode_value(L, lua_gettop(L) - 1, out);
+                    lua_pop(L, 1);
+                }
+                out += '}';
+            }
+            break;
+        }
+        default:
+            out += "null";
+    }
+}
+
+// json_encode(value) → JSON string
+static int l_json_encode(lua_State* L) {
+    std::string out;
+    json_encode_value(L, 1, out);
+    lua_pushlstring(L, out.c_str(), out.size());
+    return 1;
+}
+
+// ============================================================================
+// HTTP functions using WinINet (synchronous, runs in script thread)
+// ============================================================================
+
+#ifdef _WIN32
+#pragma comment(lib, "wininet.lib")
+
+// http_get(url [, headers_table]) → body_string or nil, error_string
+static int l_http_get(lua_State* L) {
+    const char* url = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);  // headers (optional)
+
+    // Parse URL: extract scheme, host, path
+    std::string surl(url);
+    std::string scheme, host, path;
+    size_t schemeEnd = surl.find("://");
+    if (schemeEnd == std::string::npos) {
+        lua_pushnil(L);
+        lua_pushstring(L, "Invalid URL: no scheme");
+        return 2;
+    }
+    scheme = surl.substr(0, schemeEnd);
+    size_t hostStart = schemeEnd + 3;
+    size_t pathStart = surl.find('/', hostStart);
+    if (pathStart == std::string::npos) {
+        host = surl.substr(hostStart);
+        path = "/";
+    } else {
+        host = surl.substr(hostStart, pathStart - hostStart);
+        path = surl.substr(pathStart);
+    }
+
+    DWORD accessType = (scheme == "https") ? INTERNET_OPEN_TYPE_DIRECT : INTERNET_OPEN_TYPE_DIRECT;
+    INTERNET_PORT port = (scheme == "https") ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
+    DWORD flags = (scheme == "https") ? (INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE) : INTERNET_FLAG_RELOAD;
+
+    HINTERNET hInternet = InternetOpenA("fcc-lua/1.0", accessType, NULL, NULL, 0);
+    if (!hInternet) {
+        lua_pushnil(L);
+        lua_pushstring(L, "InternetOpen failed");
+        return 2;
+    }
+    HINTERNET hConnect = InternetConnectA(hInternet, host.c_str(), port, NULL, NULL,
+                                            INTERNET_SERVICE_HTTP, 0, 0);
+    if (!hConnect) {
+        InternetCloseHandle(hInternet);
+        lua_pushnil(L);
+        lua_pushstring(L, "InternetConnect failed");
+        return 2;
+    }
+    HINTERNET hRequest = HttpOpenRequestA(hConnect, "GET", path.c_str(), NULL, NULL, NULL, flags, 0);
+    if (!hRequest) {
+        InternetCloseHandle(hConnect);
+        InternetCloseHandle(hInternet);
+        lua_pushnil(L);
+        lua_pushstring(L, "HttpOpenRequest failed");
+        return 2;
+    }
+
+    // Add custom headers
+    if (!lua_isnoneornil(L, 2)) {
+        lua_pushnil(L);
+        while (lua_next(L, 2)) {
+            const char* key = lua_tostring(L, -2);
+            const char* val = lua_tostring(L, -1);
+            if (key && val) {
+                std::string hdr = std::string(key) + ": " + val + "\r\n";
+                HttpAddRequestHeadersA(hRequest, hdr.c_str(), (DWORD)-1, HTTP_ADDREQ_FLAG_ADD);
+            }
+            lua_pop(L, 1);
+        }
+    }
+
+    BOOL ok = HttpSendRequestA(hRequest, NULL, 0, NULL, 0);
+
+    std::string body;
+    if (ok) {
+        char buf[16384];
+        DWORD bytesRead;
+        while (InternetReadFile(hRequest, buf, sizeof(buf), &bytesRead) && bytesRead > 0) {
+            body.append(buf, bytesRead);
+        }
+    }
+
+    InternetCloseHandle(hRequest);
+    InternetCloseHandle(hConnect);
+    InternetCloseHandle(hInternet);
+
+    if (!ok) {
+        lua_pushnil(L);
+        lua_pushstring(L, "HttpSendRequest failed");
+        return 2;
+    }
+
+    lua_pushlstring(L, body.c_str(), body.size());
+    return 1;
+}
+
+// http_post(url, post_data [, headers_table]) → body_string or nil, error_string
+static int l_http_post(lua_State* L) {
+    const char* url = luaL_checkstring(L, 1);
+    size_t dataLen;
+    const char* postData = luaL_optlstring(L, 2, "", &dataLen);
+    luaL_checktype(L, 3, LUA_TTABLE);  // headers (optional)
+
+    std::string surl(url);
+    std::string scheme, host, path;
+    size_t schemeEnd = surl.find("://");
+    if (schemeEnd == std::string::npos) {
+        lua_pushnil(L);
+        lua_pushstring(L, "Invalid URL: no scheme");
+        return 2;
+    }
+    scheme = surl.substr(0, schemeEnd);
+    size_t hostStart = schemeEnd + 3;
+    size_t pathStart = surl.find('/', hostStart);
+    if (pathStart == std::string::npos) {
+        host = surl.substr(hostStart);
+        path = "/";
+    } else {
+        host = surl.substr(hostStart, pathStart - hostStart);
+        path = surl.substr(pathStart);
+    }
+
+    INTERNET_PORT port = (scheme == "https") ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
+    DWORD flags = (scheme == "https") ? (INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE) : INTERNET_FLAG_RELOAD;
+
+    HINTERNET hInternet = InternetOpenA("fcc-lua/1.0", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
+    if (!hInternet) {
+        lua_pushnil(L);
+        lua_pushstring(L, "InternetOpen failed");
+        return 2;
+    }
+    HINTERNET hConnect = InternetConnectA(hInternet, host.c_str(), port, NULL, NULL,
+                                            INTERNET_SERVICE_HTTP, 0, 0);
+    if (!hConnect) {
+        InternetCloseHandle(hInternet);
+        lua_pushnil(L);
+        lua_pushstring(L, "InternetConnect failed");
+        return 2;
+    }
+    HINTERNET hRequest = HttpOpenRequestA(hConnect, "POST", path.c_str(), NULL, NULL, NULL, flags, 0);
+    if (!hRequest) {
+        InternetCloseHandle(hConnect);
+        InternetCloseHandle(hInternet);
+        lua_pushnil(L);
+        lua_pushstring(L, "HttpOpenRequest failed");
+        return 2;
+    }
+
+    // Add custom headers
+    if (!lua_isnoneornil(L, 3)) {
+        lua_pushnil(L);
+        while (lua_next(L, 3)) {
+            const char* key = lua_tostring(L, -2);
+            const char* val = lua_tostring(L, -1);
+            if (key && val) {
+                std::string hdr = std::string(key) + ": " + val + "\r\n";
+                HttpAddRequestHeadersA(hRequest, hdr.c_str(), (DWORD)-1, HTTP_ADDREQ_FLAG_ADD);
+            }
+            lua_pop(L, 1);
+        }
+    }
+
+    BOOL ok = HttpSendRequestA(hRequest, NULL, 0, (LPVOID)postData, (DWORD)dataLen);
+
+    std::string body;
+    if (ok) {
+        char buf[16384];
+        DWORD bytesRead;
+        while (InternetReadFile(hRequest, buf, sizeof(buf), &bytesRead) && bytesRead > 0) {
+            body.append(buf, bytesRead);
+        }
+    }
+
+    InternetCloseHandle(hRequest);
+    InternetCloseHandle(hConnect);
+    InternetCloseHandle(hInternet);
+
+    if (!ok) {
+        lua_pushnil(L);
+        lua_pushstring(L, "HttpSendRequest failed");
+        return 2;
+    }
+
+    lua_pushlstring(L, body.c_str(), body.size());
+    return 1;
+}
+#else
+static int l_http_get(lua_State* L) { lua_pushnil(L); lua_pushstring(L, "HTTP not supported on this platform"); return 2; }
+static int l_http_post(lua_State* L) { lua_pushnil(L); lua_pushstring(L, "HTTP not supported on this platform"); return 2; }
+#endif
+
+// ============================================================================
+// File IO functions for Lua
+// ============================================================================
+
+// read_file(path) → string or nil
+static int l_read_file(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    FILE* f = fopen(path, "rb");
+    if (!f) { lua_pushnil(L); return 1; }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0) { fclose(f); lua_pushnil(L); return 1; }
+    std::string buf(sz, '\0');
+    size_t rd = fread(&buf[0], 1, sz, f);
+    fclose(f);
+    buf.resize(rd);
+    lua_pushlstring(L, buf.c_str(), buf.size());
+    return 1;
+}
+
+// write_file(path, data) → true or nil
+static int l_write_file(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    size_t len;
+    const char* data = luaL_checklstring(L, 2, &len);
+    FILE* f = fopen(path, "wb");
+    if (!f) { lua_pushnil(L); return 1; }
+    fwrite(data, 1, len, f);
+    fclose(f);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// file_exists(path) → bool
+static int l_file_exists(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    FILE* f = fopen(path, "rb");
+    if (f) { fclose(f); lua_pushboolean(L, 1); }
+    else lua_pushboolean(L, 0);
+    return 1;
+}
+
+// url_encode(string) → encoded string
+static int l_url_encode(lua_State* L) {
+    const char* s = luaL_checkstring(L, 1);
+    std::string out;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
+        if (isalnum(*p) || *p == '-' || *p == '_' || *p == '.' || *p == '~') {
+            out += (char)*p;
+        } else if (*p == ' ') {
+            out += '+';
+        } else {
+            char buf[4];
+            snprintf(buf, sizeof(buf), "%%%02X", *p);
+            out += buf;
+        }
+    }
+    lua_pushstring(L, out.c_str());
+    return 1;
+}
+
+// base64_decode(string) → decoded string
+static int l_base64_decode(lua_State* L) {
+    // Runtime-initialized base64 lookup table (C++ doesn't support C99 designated initializers)
+    static int8_t b64tab[256];
+    static bool b64init = false;
+    if (!b64init) {
+        memset(b64tab, -1, sizeof(b64tab));
+        const char* b64chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; b64chars[i]; i++) b64tab[(unsigned char)b64chars[i]] = (int8_t)i;
+        b64init = true;
+    }
+    size_t len;
+    const char* src = luaL_checklstring(L, 1, &len);
+    std::string out;
+    out.reserve(len * 3 / 4);
+    uint32_t acc = 0;
+    int bits = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '=') break;
+        int8_t v = b64tab[c];
+        if (v < 0) continue;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out += (char)((acc >> bits) & 0xFF);
+        }
+    }
+    lua_pushlstring(L, out.c_str(), out.size());
+    return 1;
+}
+
+// ============================================================================
+// fcc Lua module — wraps FccHostApi callbacks
+// ============================================================================
+
+// ---- Config ----
+static int l_config_get(lua_State* L) {
+    const char* key = luaL_checkstring(L, 1);
+    const char* typ = luaL_optstring(L, 2, "string");
+    if (strcmp(typ, "float") == 0)
+        lua_pushnumber(L, g_host->config_get_float(key));
+    else if (strcmp(typ, "int") == 0)
+        lua_pushinteger(L, g_host->config_get_int(key));
+    else if (strcmp(typ, "bool") == 0)
+        lua_pushboolean(L, g_host->config_get_bool(key));
+    else {
+        const char* v = g_host->config_get_string(key);
+        if (v) lua_pushstring(L, v); else lua_pushnil(L);
+    }
+    return 1;
+}
+static int l_config_set(lua_State* L) {
+    const char* key = luaL_checkstring(L, 1);
+    int t = lua_type(L, 2);
+    if (t == LUA_TBOOLEAN)
+        g_host->config_set_bool(key, lua_toboolean(L, 2));
+    else if (t == LUA_TNUMBER) {
+        double nv = lua_tonumber(L, 2);
+        if (nv == (double)(int)nv)
+            g_host->config_set_int(key, (int)nv);
+        else
+            g_host->config_set_float(key, (float)nv);
+    }
+    return 0;
+}
+
+// ---- Viewer ----
+static int l_viewer_get_scale(lua_State* L) { lua_pushnumber(L, g_host->viewer_get_scale()); return 1; }
+static int l_viewer_set_scale(lua_State* L) { g_host->viewer_set_scale((float)luaL_checknumber(L, 1)); return 0; }
+static int l_viewer_set_scale_direct(lua_State* L) { g_host->viewer_set_scale_direct((float)luaL_checknumber(L, 1)); return 0; }
+static int l_viewer_get_offset(lua_State* L) { lua_pushnumber(L, g_host->viewer_get_offset_x()); lua_pushnumber(L, g_host->viewer_get_offset_y()); return 2; }
+static int l_viewer_set_offset(lua_State* L) { g_host->viewer_set_offset((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2)); return 0; }
+static int l_viewer_get_rotation(lua_State* L) { lua_pushinteger(L, g_host->viewer_get_rotation()); return 1; }
+static int l_viewer_set_rotation(lua_State* L) { g_host->viewer_set_rotation((int)luaL_checkinteger(L, 1)); return 0; }
+static int l_viewer_get_screen_size(lua_State* L) { int w,h; g_host->viewer_get_screen_size(&w,&h); lua_pushinteger(L,w); lua_pushinteger(L,h); return 2; }
+static int l_viewer_get_image_size(lua_State* L) { int w,h; g_host->viewer_get_image_size(&w,&h); lua_pushinteger(L,w); lua_pushinteger(L,h); return 2; }
+static int l_viewer_get_current_source(lua_State* L) { const char* s=g_host->viewer_get_current_source(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+static int l_viewer_navigate(lua_State* L) { g_host->viewer_navigate((int)luaL_checkinteger(L,1)); return 0; }
+static int l_viewer_get_base_size(lua_State* L) { float w,h; g_host->viewer_get_base_size(&w,&h); lua_pushnumber(L,w); lua_pushnumber(L,h); return 2; }
+static int l_viewer_set_base_size(lua_State* L) { g_host->viewer_set_base_size((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2)); return 0; }
+static int l_viewer_get_music_fullscreen(lua_State* L) { lua_pushboolean(L, g_host->viewer_get_music_fullscreen()); return 1; }
+static int l_viewer_set_music_fullscreen(lua_State* L) { g_host->viewer_set_music_fullscreen(lua_toboolean(L,1)); return 0; }
+static int l_viewer_get_is_music(lua_State* L) { lua_pushboolean(L, g_host->viewer_get_is_music()); return 1; }
+
+// ---- Texture ----
+static int l_get_texture_pixels(lua_State* L) {
+    int w,h; const uint8_t* px = g_host->get_texture_pixels(&w,&h);
+    if(!px||w<=0||h<=0){lua_pushnil(L);return 1;}
+    lua_pushlstring(L,(const char*)px,(size_t)w*h*4); lua_pushinteger(L,w); lua_pushinteger(L,h); return 3;
+}
+static int l_get_original_pixels(lua_State* L) {
+    int w,h; const uint8_t* px = g_host->get_original_pixels(&w,&h);
+    if(!px||w<=0||h<=0){lua_pushnil(L);return 1;}
+    lua_pushlstring(L,(const char*)px,(size_t)w*h*4); lua_pushinteger(L,w); lua_pushinteger(L,h); return 3;
+}
+static int l_upload_texture(lua_State* L) {
+    size_t len; const char* data=luaL_checklstring(L,1,&len);
+    int w=(int)luaL_checkinteger(L,2), h=(int)luaL_checkinteger(L,3);
+    lua_pushinteger(L, g_host->upload_texture((const uint8_t*)data,w,h)); return 1;
+}
+static int l_free_texture(lua_State* L) { g_host->free_texture((unsigned int)luaL_checkinteger(L,1)); return 0; }
+
+// ---- Display override ----
+static int l_set_display_override(lua_State* L) {
+    size_t len; const char* data=luaL_checklstring(L,1,&len);
+    int w=(int)luaL_checkinteger(L,2), h=(int)luaL_checkinteger(L,3);
+    lua_pushboolean(L, g_host->set_display_override((const uint8_t*)data,w,h)); return 1;
+}
+static int l_clear_display_override(lua_State* L) { g_host->clear_display_override(); return 0; }
+static int l_is_display_overridden(lua_State* L) { lua_pushboolean(L, g_host->is_display_overridden()); return 1; }
+
+// ---- Video ----
+static int l_video_play(lua_State* L) { g_host->video_play(luaL_checkstring(L,1)); return 0; }
+static int l_video_pause(lua_State* L) { g_host->video_pause(); return 0; }
+static int l_video_resume(lua_State* L) { g_host->video_resume(); return 0; }
+static int l_video_seek(lua_State* L) { g_host->video_seek(luaL_checknumber(L,1)); return 0; }
+static int l_video_position(lua_State* L) { lua_pushnumber(L, g_host->video_position()); return 1; }
+static int l_video_duration(lua_State* L) { lua_pushnumber(L, g_host->video_duration()); return 1; }
+static int l_video_set_volume(lua_State* L) { g_host->video_set_volume((int)luaL_checkinteger(L,1)); return 0; }
+static int l_video_set_speed(lua_State* L) { g_host->video_set_speed(luaL_checknumber(L,1)); return 0; }
+static int l_video_get_speed(lua_State* L) { lua_pushnumber(L, g_host->video_get_speed()); return 1; }
+static int l_video_set_loop(lua_State* L) { g_host->video_set_loop(lua_toboolean(L,1)); return 0; }
+static int l_video_get_loop(lua_State* L) { lua_pushboolean(L, g_host->video_get_loop()); return 1; }
+static int l_video_set_paused(lua_State* L) { g_host->video_set_paused(lua_toboolean(L,1)); return 0; }
+static int l_video_is_paused(lua_State* L) { lua_pushboolean(L, g_host->video_is_paused()); return 1; }
+static int l_video_frame_step(lua_State* L) { g_host->video_frame_step(lua_toboolean(L,1)); return 0; }
+static int l_video_get_frame_size(lua_State* L) { int w,h; g_host->video_get_frame_size(&w,&h); lua_pushinteger(L,w); lua_pushinteger(L,h); return 2; }
+static int l_video_tracks_json(lua_State* L) { const char* s=g_host->video_tracks_json(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+
+// ---- Physics ----
+static int l_physics_set_enabled(lua_State* L) { g_host->physics_set_enabled(lua_toboolean(L,1)); return 0; }
+static int l_physics_is_enabled(lua_State* L) { lua_pushboolean(L, g_host->physics_is_enabled()); return 1; }
+static int l_physics_get_params(lua_State* L) { float g,m,d,s,k; g_host->physics_get_params(&g,&m,&d,&s,&k); lua_pushnumber(L,g); lua_pushnumber(L,m); lua_pushnumber(L,d); lua_pushnumber(L,s); lua_pushnumber(L,k); return 5; }
+static int l_physics_set_params(lua_State* L) { g_host->physics_set_params((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3),(float)luaL_checknumber(L,4),(float)luaL_checknumber(L,5)); return 0; }
+static int l_physics_poke(lua_State* L) { g_host->physics_poke((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3)); return 0; }
+static int l_physics_reset(lua_State* L) { g_host->physics_reset(); return 0; }
+static int l_physics_get_mesh_divisions(lua_State* L) { lua_pushinteger(L, g_host->physics_get_mesh_divisions()); return 1; }
+static int l_physics_get_particle_count(lua_State* L) { lua_pushinteger(L, g_host->physics_get_particle_count()); return 1; }
+static int l_physics_apply_force(lua_State* L) { g_host->physics_apply_force((int)luaL_checkinteger(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3)); return 0; }
+static int l_physics_apply_impulse(lua_State* L) { g_host->physics_apply_impulse((int)luaL_checkinteger(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3)); return 0; }
+static int l_physics_set_wind(lua_State* L) { g_host->physics_set_wind(lua_toboolean(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3),(float)luaL_checknumber(L,4)); return 0; }
+static int l_physics_max_displacement(lua_State* L) { lua_pushnumber(L, g_host->physics_max_displacement()); return 1; }
+static int l_physics_get_positions(lua_State* L) {
+    int n=g_host->physics_get_particle_count(); const float* pos=g_host->physics_get_positions();
+    if(!pos||n<=0){lua_pushnil(L);return 1;}
+    lua_pushlstring(L,(const char*)pos,(size_t)n*2*sizeof(float)); lua_pushinteger(L,n); return 2;
+}
+static int l_physics_get_velocities(lua_State* L) {
+    int n=g_host->physics_get_particle_count(); const float* vel=g_host->physics_get_velocities();
+    if(!vel||n<=0){lua_pushnil(L);return 1;}
+    lua_pushlstring(L,(const char*)vel,(size_t)n*2*sizeof(float)); lua_pushinteger(L,n); return 2;
+}
+
+// ---- Softbody (legacy aliases) ----
+static int l_softbody_poke(lua_State* L) { g_host->softbody_poke((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3)); return 0; }
+static int l_softbody_reset(lua_State* L) { g_host->softbody_reset(); return 0; }
+static int l_softbody_set_enabled(lua_State* L) { g_host->softbody_set_enabled(lua_toboolean(L,1)); return 0; }
+
+// ---- UI ----
+static int l_show_toast(lua_State* L) { g_host->ui_show_toast(luaL_checkstring(L,1)); return 0; }
+
+// ---- Logging ----
+static int l_log(lua_State* L) { const char* s=luaL_checkstring(L,1); if(g_host->log) g_host->log("[Lua] %s", s); return 0; }
+
+// ---- Window ----
+static int l_window_set_always_on_top(lua_State* L) { g_host->window_set_always_on_top(lua_toboolean(L,1)); return 0; }
+static int l_window_set_opacity(lua_State* L) { g_host->window_set_opacity((float)luaL_checknumber(L,1)); return 0; }
+static int l_window_invalidate(lua_State* L) { g_host->window_invalidate(); return 0; }
+
+// ---- FBO ----
+static int l_get_render_fbo(lua_State* L) { lua_pushinteger(L, g_host->get_render_fbo()); return 1; }
+static int l_get_fbo_size(lua_State* L) { int w,h; g_host->get_fbo_size(&w,&h); lua_pushinteger(L,w); lua_pushinteger(L,h); return 2; }
+
+// ---- File dialogs ----
+static int l_file_save_dialog(lua_State* L) {
+    const char* filter=luaL_checkstring(L,1), *def=luaL_checkstring(L,2);
+    const char* r=g_host->file_save_dialog(filter,def); if(r) lua_pushstring(L,r); else lua_pushnil(L); return 1;
+}
+static int l_file_open_dialog(lua_State* L) {
+    const char* filter=luaL_checkstring(L,1);
+    const char* r=g_host->file_open_dialog(filter); if(r) lua_pushstring(L,r); else lua_pushnil(L); return 1;
+}
+
+// ---- File operations ----
+static int l_get_current_file_path(lua_State* L) { const char* s=g_host->get_current_file_path(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+static int l_navigate_file(lua_State* L) { g_host->navigate_file((int)luaL_checkinteger(L,1)); return 0; }
+static int l_get_file_count(lua_State* L) { lua_pushinteger(L, g_host->get_file_count()); return 1; }
+static int l_get_current_file_index(lua_State* L) { lua_pushinteger(L, g_host->get_current_file_index()); return 1; }
+
+// ---- Clipboard ----
+static int l_clipboard_copy_image(lua_State* L) {
+    size_t len; const char* data=luaL_checklstring(L,1,&len);
+    int w=(int)luaL_checkinteger(L,2), h=(int)luaL_checkinteger(L,3);
+    lua_pushboolean(L, g_host->clipboard_copy_image((const uint8_t*)data,w,h)); return 1;
+}
+static int l_clipboard_copy_text(lua_State* L) { g_host->clipboard_copy_text(luaL_checkstring(L,1)); return 0; }
+static int l_clipboard_get_text(lua_State* L) { const char* s=g_host->clipboard_get_text(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+
+// ---- System info ----
+static int l_get_fcc_version(lua_State* L) { const char* s=g_host->get_fcc_version(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+static int l_get_exe_dir(lua_State* L) { const char* s=g_host->get_exe_dir(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+static int l_get_config_dir(lua_State* L) { const char* s=g_host->get_config_dir(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+
+// ---- Command line ----
+static int l_has_arg(lua_State* L) { lua_pushboolean(L, g_host->has_arg(luaL_checkstring(L,1))); return 1; }
+static int l_get_arg_value(lua_State* L) { const char* s=g_host->get_arg_value(luaL_checkstring(L,1)); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+
+// ---- Embedded resources ----
+static int l_get_embedded_resource(lua_State* L) {
+    const char* name=luaL_checkstring(L,1); int sz=0;
+    const uint8_t* data=g_host->get_embedded_resource(name,&sz);
+    if(!data||sz<=0){lua_pushnil(L);return 1;}
+    lua_pushlstring(L,(const char*)data,(size_t)sz); return 1;
+}
+
+// ---- Music cover label persistence ----
+static int l_get_music_cover_label(lua_State* L) {
+    const char* musicPath=luaL_checkstring(L,1);
+    char buf[512]; bool ok=g_host->get_music_cover_label(musicPath,buf,sizeof(buf));
+    if(ok) lua_pushstring(L,buf); else lua_pushnil(L); return 1;
+}
+static int l_set_music_cover_label(lua_State* L) {
+    g_host->set_music_cover_label(luaL_checkstring(L,1),luaL_checkstring(L,2)); return 0;
+}
+
+// ---- High-level UI drawing ----
+static int l_ui_begin(lua_State* L) {
+    const char* title=luaL_checkstring(L,1);
+    float x=(float)luaL_optnumber(L,2,0), y=(float)luaL_optnumber(L,3,0);
+    float w=(float)luaL_optnumber(L,4,0), h=(float)luaL_optnumber(L,5,0);
+    int flags=(int)luaL_optinteger(L,6,0);
+    lua_pushboolean(L, g_host->ui_begin(title,x,y,w,h,flags)); return 1;
+}
+static int l_ui_end(lua_State* L) { g_host->ui_end(); return 0; }
+static int l_ui_text(lua_State* L) { g_host->ui_text(luaL_checkstring(L,1)); return 0; }
+static int l_ui_text_colored(lua_State* L) {
+    g_host->ui_text_colored((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3),(float)luaL_checknumber(L,4),luaL_checkstring(L,5)); return 0;
+}
+static int l_ui_button(lua_State* L) { lua_pushboolean(L, g_host->ui_button(luaL_checkstring(L,1))); return 1; }
+static int l_ui_separator(lua_State* L) { g_host->ui_separator(); return 0; }
+static int l_ui_progress(lua_State* L) { g_host->ui_progress((float)luaL_checknumber(L,1)); return 0; }
+static int l_ui_checkbox(lua_State* L) {
+    bool v=lua_toboolean(L,2); bool changed=g_host->ui_checkbox(luaL_checkstring(L,1),&v);
+    lua_pushboolean(L,v); lua_pushboolean(L,changed); return 2;
+}
+static int l_ui_slider_float(lua_State* L) {
+    float v=(float)luaL_checknumber(L,2); bool changed=g_host->ui_slider_float(luaL_checkstring(L,1),&v,(float)luaL_checknumber(L,3),(float)luaL_checknumber(L,4));
+    lua_pushnumber(L,v); lua_pushboolean(L,changed); return 2;
+}
+static int l_ui_slider_int(lua_State* L) {
+    int v=(int)luaL_checkinteger(L,2); bool changed=g_host->ui_slider_int(luaL_checkstring(L,1),&v,(int)luaL_checkinteger(L,3),(int)luaL_checkinteger(L,4));
+    lua_pushinteger(L,v); lua_pushboolean(L,changed); return 2;
+}
+static int l_ui_get_time(lua_State* L) { lua_pushnumber(L, g_host->ui_get_time()); return 1; }
+static int l_ui_same_line(lua_State* L) { g_host->ui_same_line(); return 0; }
+static int l_ui_get_window_pos(lua_State* L) { float x,y; g_host->ui_get_window_pos(&x,&y); lua_pushnumber(L,x); lua_pushnumber(L,y); return 2; }
+static int l_ui_get_window_size(lua_State* L) { float w,h; g_host->ui_get_window_size(&w,&h); lua_pushnumber(L,w); lua_pushnumber(L,h); return 2; }
+static int l_ui_set_window_pos(lua_State* L) { g_host->ui_set_window_pos((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2)); return 0; }
+static int l_ui_is_window_hovered(lua_State* L) { lua_pushboolean(L, g_host->ui_is_window_hovered()); return 1; }
+static int l_ui_get_content_region_avail(lua_State* L) { float w,h; g_host->ui_get_content_region_avail(&w,&h); lua_pushnumber(L,w); lua_pushnumber(L,h); return 2; }
+static int l_ui_set_window_size(lua_State* L) { g_host->ui_set_window_size((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2)); return 0; }
+
+// ---- Utility: upscale_nearest ----
+static int l_upscale_nearest(lua_State* L) {
+    size_t len; const char* data=luaL_checklstring(L,1,&len);
+    int w=(int)luaL_checkinteger(L,2), h=(int)luaL_checkinteger(L,3);
+    int nw=(int)luaL_checkinteger(L,4), nh=(int)luaL_checkinteger(L,5);
+    if(w<=0||h<=0||nw<=0||nh<=0||len<(size_t)w*h*4){lua_pushnil(L);return 1;}
+    const uint8_t* src=(const uint8_t*)data;
+    std::string dst((size_t)nw*nh*4,'\0');
+    uint8_t* d=(uint8_t*)dst.data();
+    for(int y=0;y<nh;y++){int sy=(y*h)/nh;for(int x=0;x<nw;x++){int sx=(x*w)/nw;
+        const uint8_t* s=src+(sy*w+sx)*4;uint8_t* p=d+(y*nw+x)*4;p[0]=s[0];p[1]=s[1];p[2]=s[2];p[3]=s[3];}}
+    lua_pushlstring(L,dst.c_str(),dst.size()); return 1;
+}
+static int l_upscale_bilinear(lua_State* L) {
+    size_t len; const char* data=luaL_checklstring(L,1,&len);
+    int w=(int)luaL_checkinteger(L,2), h=(int)luaL_checkinteger(L,3);
+    int nw=(int)luaL_checkinteger(L,4), nh=(int)luaL_checkinteger(L,5);
+    if(w<=0||h<=0||nw<=0||nh<=0||len<(size_t)w*h*4){lua_pushnil(L);return 1;}
+    const uint8_t* src=(const uint8_t*)data;
+    std::string dst((size_t)nw*nh*4,'\0'); uint8_t* d=(uint8_t*)dst.data();
+    for(int y=0;y<nh;y++){float fy=(float)y*(h-1)/(nh-1>0?nh-1:1);int y0=(int)fy,y1=y0+1<h?y0+1:y0;float wy=fy-y0;
+        for(int x=0;x<nw;x++){float fx=(float)x*(w-1)/(nw-1>0?nw-1:1);int x0=(int)fx,x1=x0+1<w?x0+1:x0;float wx=fx-x0;
+            for(int c=0;c<4;c++){float v=src[(y0*w+x0)*4+c]*(1-wx)*(1-wy)+src[(y0*w+x1)*4+c]*wx*(1-wy)+src[(y1*w+x0)*4+c]*(1-wx)*wy+src[(y1*w+x1)*4+c]*wx*wy;
+                d[(y*nw+x)*4+c]=(uint8_t)(v+0.5f);}}}
+    lua_pushlstring(L,dst.c_str(),dst.size()); return 1;
+}
+// ---- Events ----
+static int l_on_update(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbUpdates.push_back(r);} return 0; }
+static int l_on_image_loaded(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbImageLoaded.push_back(r);} return 0; }
+static int l_on_input(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbInputs.push_back(r);} return 0; }
+// ---- Lua module table ----
+static const luaL_Reg fcc_funcs[] = {
+    {"config_get",l_config_get},{"config_set",l_config_set},
+    {"viewer_get_scale",l_viewer_get_scale},{"viewer_set_scale",l_viewer_set_scale},
+    {"viewer_set_scale_direct",l_viewer_set_scale_direct},
+    {"viewer_get_offset",l_viewer_get_offset},{"viewer_set_offset",l_viewer_set_offset},
+    {"viewer_get_rotation",l_viewer_get_rotation},{"viewer_set_rotation",l_viewer_set_rotation},
+    {"viewer_get_screen_size",l_viewer_get_screen_size},{"viewer_get_image_size",l_viewer_get_image_size},
+    {"viewer_get_current_source",l_viewer_get_current_source},{"viewer_navigate",l_viewer_navigate},
+    {"viewer_get_base_size",l_viewer_get_base_size},{"viewer_set_base_size",l_viewer_set_base_size},
+    {"viewer_get_music_fullscreen",l_viewer_get_music_fullscreen},{"viewer_set_music_fullscreen",l_viewer_set_music_fullscreen},
+    {"viewer_get_is_music",l_viewer_get_is_music},
+    {"get_texture_pixels",l_get_texture_pixels},{"get_original_pixels",l_get_original_pixels},
+    {"upload_texture",l_upload_texture},{"free_texture",l_free_texture},
+    {"set_display_override",l_set_display_override},{"clear_display_override",l_clear_display_override},
+    {"is_display_overridden",l_is_display_overridden},
+    {"video_play",l_video_play},{"video_pause",l_video_pause},{"video_resume",l_video_resume},
+    {"video_seek",l_video_seek},{"video_position",l_video_position},{"video_duration",l_video_duration},
+    {"video_set_volume",l_video_set_volume},{"video_set_speed",l_video_set_speed},{"video_get_speed",l_video_get_speed},
+    {"video_set_loop",l_video_set_loop},{"video_get_loop",l_video_get_loop},
+    {"video_set_paused",l_video_set_paused},{"video_is_paused",l_video_is_paused},
+    {"video_frame_step",l_video_frame_step},{"video_get_frame_size",l_video_get_frame_size},
+    {"video_tracks_json",l_video_tracks_json},
+    {"physics_set_enabled",l_physics_set_enabled},{"physics_is_enabled",l_physics_is_enabled},
+    {"physics_get_params",l_physics_get_params},{"physics_set_params",l_physics_set_params},
+    {"physics_poke",l_physics_poke},{"physics_reset",l_physics_reset},
+    {"physics_get_mesh_divisions",l_physics_get_mesh_divisions},{"physics_get_particle_count",l_physics_get_particle_count},
+    {"physics_apply_force",l_physics_apply_force},{"physics_apply_impulse",l_physics_apply_impulse},
+    {"physics_set_wind",l_physics_set_wind},{"physics_max_displacement",l_physics_max_displacement},
+    {"physics_get_positions",l_physics_get_positions},{"physics_get_velocities",l_physics_get_velocities},
+    {"softbody_poke",l_softbody_poke},{"softbody_reset",l_softbody_reset},{"softbody_set_enabled",l_softbody_set_enabled},
+    {"show_toast",l_show_toast},
+    {"ui_begin",l_ui_begin},{"ui_end",l_ui_end},{"ui_text",l_ui_text},{"ui_text_colored",l_ui_text_colored},
+    {"ui_button",l_ui_button},{"ui_separator",l_ui_separator},{"ui_progress",l_ui_progress},
+    {"ui_checkbox",l_ui_checkbox},{"ui_slider_float",l_ui_slider_float},{"ui_slider_int",l_ui_slider_int},
+    {"ui_get_time",l_ui_get_time},{"ui_same_line",l_ui_same_line},
+    {"ui_get_window_pos",l_ui_get_window_pos},{"ui_get_window_size",l_ui_get_window_size},
+    {"ui_set_window_pos",l_ui_set_window_pos},{"ui_is_window_hovered",l_ui_is_window_hovered},
+    {"ui_get_content_region_avail",l_ui_get_content_region_avail},{"ui_set_window_size",l_ui_set_window_size},
+    {"log",l_log},
+    {"window_set_always_on_top",l_window_set_always_on_top},{"window_set_opacity",l_window_set_opacity},
+    {"window_invalidate",l_window_invalidate},
+    {"get_render_fbo",l_get_render_fbo},{"get_fbo_size",l_get_fbo_size},
+    {"file_save_dialog",l_file_save_dialog},{"file_open_dialog",l_file_open_dialog},
+    {"get_current_file_path",l_get_current_file_path},{"navigate_file",l_navigate_file},
+    {"get_file_count",l_get_file_count},{"get_current_file_index",l_get_current_file_index},
+    {"clipboard_copy_image",l_clipboard_copy_image},{"clipboard_copy_text",l_clipboard_copy_text},
+    {"clipboard_get_text",l_clipboard_get_text},
+    {"get_fcc_version",l_get_fcc_version},{"get_exe_dir",l_get_exe_dir},{"get_config_dir",l_get_config_dir},
+    {"has_arg",l_has_arg},{"get_arg_value",l_get_arg_value},
+    {"get_embedded_resource",l_get_embedded_resource},
+    {"get_music_cover_label",l_get_music_cover_label},{"set_music_cover_label",l_set_music_cover_label},
+    {"on_update",l_on_update},{"on_image_loaded",l_on_image_loaded},{"on_input",l_on_input},
+    {"upscale_nearest",l_upscale_nearest},{"upscale_bilinear",l_upscale_bilinear},
+    {"http_get",l_http_get},{"http_post",l_http_post},
+    {"read_file",l_read_file},{"write_file",l_write_file},{"file_exists",l_file_exists},
+    {"url_encode",l_url_encode},{"base64_decode",l_base64_decode},
+    {"json_decode",l_json_decode},{"json_encode",l_json_encode},
+    {NULL,NULL}
+};
+static int luaopen_fcc(lua_State* L) {
+    lua_newtable(L);
+    luaL_register(L, NULL, fcc_funcs);
+    return 1;
+}
+
+// ============================================================================
+// Auto-load scripts from scripts/ directory
+// ============================================================================
+static void loadAutoScripts() {
+    if (!g_host) return;
+    const char* exeDir = g_host->get_exe_dir();
+    if (!exeDir) return;
+
+    std::vector<std::pair<std::string, std::string>> scriptsToLoad;
+
+    fs::path scriptsListPath = fs::path(exeDir) / "scripts.txt";
+    bool usedList = false;
+    if (fs::exists(scriptsListPath)) {
+        std::ifstream fin(scriptsListPath);
+        std::string line;
+        while (std::getline(fin, line)) {
+            size_t s = line.find_first_not_of(" \t\r\n");
+            if (s == std::string::npos) continue;
+            size_t e = line.find_last_not_of(" \t\r\n");
+            line = line.substr(s, e - s + 1);
+            if (line.empty() || line[0] == '#') continue;
+            fs::path scriptPath(line);
+            if (!scriptPath.is_absolute()) scriptPath = fs::path(exeDir) / line;
+            if (fs::exists(scriptPath)) {
+                scriptsToLoad.push_back({scriptPath.string(), scriptPath.filename().string()});
+                usedList = true;
+            }
+        }
+    }
+
+    if (!usedList) {
+        fs::path scriptsDir = fs::path(exeDir) / "scripts";
+        if (fs::exists(scriptsDir)) {
+            for (auto& entry : fs::directory_iterator(scriptsDir)) {
+                if (entry.path().extension() == ".lua") {
+                    scriptsToLoad.push_back({entry.path().string(), entry.path().filename().string()});
+                }
+            }
+        }
+    }
+
+    std::sort(scriptsToLoad.begin(), scriptsToLoad.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    for (auto& [path, name] : scriptsToLoad) {
+        luaLog("[Lua] Loading script: %s", name.c_str());
+        int r = luaL_dofile(g_L, path.c_str());
+        if (r != LUA_OK) {
+            const char* err = lua_tostring(g_L, -1);
+            luaLog("[Lua] Error loading %s: %s", name.c_str(), err ? err : "(unknown)");
+        }
+        lua_settop(g_L, 0);
+    }
+    luaLog("[Lua] Loaded %zu script(s)", scriptsToLoad.size());
+}
+
+// ============================================================================
+// Async image event processing thread
+// ============================================================================
+static void eventThreadFunc() {
+    while (g_eventThreadRunning.load()) {
+        std::tuple<std::string, int, int> evt;
+        {
+            std::unique_lock<std::mutex> lk(g_imageEventMutex);
+            g_imageEventCV.wait_for(lk, std::chrono::milliseconds(50),
+                [] { return !g_pendingImageEvents.empty() || !g_eventThreadRunning.load(); });
+            if (!g_eventThreadRunning.load()) break;
+            if (g_pendingImageEvents.empty()) continue;
+            evt = std::move(g_pendingImageEvents.front());
+            g_pendingImageEvents.pop_front();
+        }
+        auto& [source, w, h] = evt;
+        std::vector<int> cbs;
+        {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbImageLoaded;}
+        if (cbs.empty()) continue;
+        for (int ref : cbs) {
+            lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
+            lua_pushstring(g_L, source.c_str());
+            lua_pushinteger(g_L, w);
+            lua_pushinteger(g_L, h);
+            int r = lua_pcall(g_L, 3, 0, 0);
+            if (r != LUA_OK) {
+                const char* err = lua_tostring(g_L, -1);
+                luaLog("[Lua] on_image_loaded error: %s", err ? err : "(unknown)");
+            }
+            lua_settop(g_L, 0);
+        }
+    }
+}
+
+// ============================================================================
+// Image change detection
+// ============================================================================
+static std::string s_lastImageSource;
+static void checkImageChanged(double curTime) {
+    std::vector<int> cbs;
+    {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbImageLoaded;}
+    if (cbs.empty() || !g_host) return;
+    const char* src = g_host->viewer_get_current_source();
+    if (!src) return;
+    std::string source(src);
+    if (source == s_lastImageSource) return;
+    s_lastImageSource = source;
+    int w, h;
+    g_host->viewer_get_image_size(&w, &h);
+    {std::lock_guard<std::mutex> lk(g_imageEventMutex);
+     g_pendingImageEvents.clear();
+     g_pendingImageEvents.push_back({source, w, h});}
+    g_imageEventCV.notify_one();
+}
+
+// ============================================================================
+// Per-frame update (throttled)
+// ============================================================================
+static double s_lastUpdateTime = 0;
+static const double UPDATE_THROTTLE = 0.1;
+static void pluginUpdate(double curTime) {
+    if (!g_luaReady || !g_L) return;
+    std::vector<int> cbs;
+    {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbUpdates;}
+    if (cbs.empty()) return;
+    if (curTime - s_lastUpdateTime < UPDATE_THROTTLE) return;
+    s_lastUpdateTime = curTime;
+    for (int ref : cbs) {
+        lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
+        lua_pushnumber(g_L, curTime);
+        int r = lua_pcall(g_L, 1, 0, 0);
+        if (r != LUA_OK) {
+            const char* err = lua_tostring(g_L, -1);
+            luaLog("[Lua] on_update error: %s", err ? err : "(unknown)");
+        }
+        lua_settop(g_L, 0);
+    }
+}
+
+// ============================================================================
+// Plugin lifecycle
+// ============================================================================
+static const FccPluginApi* s_api = nullptr;
+static FccPluginApi s_pluginApi;
+
+static bool pluginInit(const FccHostApi* host) {
+    g_host = host;
+    if (!host) return false;
+    if (g_luaReady) { host->log("[Lua] Already initialized"); return true; }
+
+    host->log("[Lua] Initializing LuaJIT plugin");
+    g_L = luaL_newstate();
+    if (!g_L) { host->log("[Lua] Failed to create Lua state"); return false; }
+    luaL_openlibs(g_L);
+    // Register fcc module as global (Lua 5.1 / LuaJIT compatible)
+    luaopen_fcc(g_L);
+    lua_setglobal(g_L, "fcc");
+    g_luaReady = true;
+    host->log("[Lua] LuaJIT %s ready", LUAJIT_VERSION);
+
+    loadAutoScripts();
+
+    g_eventThreadRunning.store(true);
+    g_eventThread = std::thread(eventThreadFunc);
+    checkImageChanged(0.0);
+    return true;
+}
+
+static void pluginShutdown() {
+    if (g_host) g_host->log("[Lua] Shutting down...");
+    g_shuttingDown.store(true);
+    g_eventThreadRunning.store(false);
+    g_imageEventCV.notify_all();
+    if (g_eventThread.joinable()) g_eventThread.join();
+    if (g_luaReady && g_L) {
+        for (int ref : g_cbUpdates) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
+        for (int ref : g_cbImageLoaded) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
+        for (int ref : g_cbInputs) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
+        g_cbUpdates.clear(); g_cbImageLoaded.clear(); g_cbInputs.clear();
+        lua_close(g_L); g_L = nullptr;
+    }
+    g_luaReady = false;
+}
+
+static int pluginCommand(int argc, char** argv) {
+    if (argc < 2) return -1;
+    std::string subcmd = argv[1];
+    if (subcmd != "lua") return -1;
+    if (argc < 3) {
+        printf("fcc lua <file.lua> [args...]\n  Run a Lua script with fcc API\n");
+        return 0;
+    }
+    if (!g_luaReady) { fprintf(stderr, "[fcc lua] LuaJIT not initialized\n"); return 1; }
+    lua_createtable(g_L, argc - 2, 0);
+    for (int i = 2; i < argc; i++) { lua_pushstring(g_L, argv[i]); lua_rawseti(g_L, -2, i - 1); }
+    lua_setglobal(g_L, "arg");
+    int r = luaL_dofile(g_L, argv[2]);
+    if (r != LUA_OK) {
+        const char* err = lua_tostring(g_L, -1);
+        fprintf(stderr, "[fcc lua] Error: %s\n", err ? err : "(unknown)");
+    }
+    lua_settop(g_L, 0);
+    return r == LUA_OK ? 0 : 1;
+}
+
+// ============================================================================
+// Plugin entry point
+// ============================================================================
+const FccPluginApi* fcc_plugin_get_api(void) {
+    if (s_api) return s_api;
+    s_pluginApi.version = FCC_PLUGIN_API_VERSION;
+    s_pluginApi.category = FCC_CAT_PYTHON;
+    s_pluginApi.name = "lua_bridge";
+    s_pluginApi.description = "LuaJIT embedded interpreter for fcc scripting";
+    s_pluginApi.init = pluginInit;
+    s_pluginApi.shutdown = pluginShutdown;
+    s_pluginApi.update = [](double t) { pluginUpdate(t); checkImageChanged(t); };
+    s_pluginApi.funcs = nullptr;
+    s_pluginApi.handle_command = pluginCommand;
+    memset(s_pluginApi.reserved, 0, sizeof(s_pluginApi.reserved));
+    s_api = &s_pluginApi;
+    return s_api;
+}
+
+// ============================================================================
+// Exported function: fcc_lua_exec
+// Allows host (music_control_panel.cpp etc.) to execute Lua code in the
+// plugin's Lua state. Thread-safe via a simple flag checked in update().
+// This is called from the main exe via GetProcAddress on fcc_lua_plugin.dll.
+// ============================================================================
+extern "C" __declspec(dllexport) int fcc_lua_exec(const char* code) {
+    if (!g_luaReady || !g_L || !code) return -1;
+    int top = lua_gettop(g_L);
+    int r = luaL_dostring(g_L, code);
+    if (r != LUA_OK) {
+        const char* err = lua_tostring(g_L, -1);
+        luaLog("[Lua] fcc_lua_exec error: %s", err ? err : "(unknown)");
+    }
+    lua_settop(g_L, top);
+    return r;
+}

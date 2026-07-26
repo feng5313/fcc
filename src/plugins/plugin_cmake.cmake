@@ -219,3 +219,60 @@ endif()
 else()
     message(STATUS "FCC_BUILD_PYTHON_PLUGIN is OFF — skipping Python plugin build")
 endif()
+
+# ============================================================================
+# fcc_lua_plugin.dll — LuaJIT scripting bridge
+# ============================================================================
+set(LUAJIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/luajit")
+set(LUAJIT_SRC_DIR "${LUAJIT_DIR}/src")
+
+# Check that LuaJIT has been compiled (lua51.lib must exist)
+set(LUAJIT_LIB "${LUAJIT_SRC_DIR}/lua51.lib")
+if(EXISTS "${LUAJIT_LIB}")
+
+    set(LUA_PLUGIN_SOURCES
+        src/plugins/lua_plugin.cpp
+    )
+    add_library(fcc_lua_plugin SHARED ${LUA_PLUGIN_SOURCES})
+    target_include_directories(fcc_lua_plugin PRIVATE
+        src src/plugins 3rd "${LUAJIT_SRC_DIR}")
+    set_target_properties(fcc_lua_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
+    if(MSVC)
+        target_compile_options(fcc_lua_plugin PRIVATE /utf-8 /W1 /bigobj /EHa)
+        add_compile_definitions(NOMINMAX)
+        set_target_properties(fcc_lua_plugin PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+    endif()
+
+    # Link LuaJIT static library
+    target_link_libraries(fcc_lua_plugin PRIVATE "${LUAJIT_LIB}")
+
+    # Link WinINet for HTTP functions
+    if(WIN32)
+        target_link_libraries(fcc_lua_plugin PRIVATE wininet)
+    endif()
+
+    message(STATUS "fcc_lua_plugin: LuaJIT linked")
+
+    # Copy plugin DLL to plugins/ directory
+    add_custom_command(TARGET fcc_lua_plugin POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/plugins"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:fcc_lua_plugin> "$<TARGET_FILE_DIR:fcc>/plugins/")
+
+    # Copy Lua scripts to scripts/ directory
+    file(GLOB LUA_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*.lua")
+    if(LUA_SCRIPTS)
+        add_custom_command(TARGET fcc_lua_plugin POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/scripts")
+        foreach(SCRIPT ${LUA_SCRIPTS})
+            add_custom_command(TARGET fcc_lua_plugin POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${SCRIPT}" "$<TARGET_FILE_DIR:fcc>/scripts/")
+        endforeach()
+    endif()
+
+else()
+    message(WARNING "LuaJIT lua51.lib not found at ${LUAJIT_LIB} — fcc_lua_plugin will not be built. Run msvcbuild.bat static in 3rd/luajit/src first.")
+endif()
