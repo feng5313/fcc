@@ -2117,34 +2117,32 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   }
   vec2 offset=offsetPx/max(uScreenSize,vec2(1.0));
   vec2 baseUV=vec2(gl_FragCoord.x/max(uScreenSize.x,1.0), 1.0-gl_FragCoord.y/max(uScreenSize.y,1.0));
-  // 未位移 vs 位移: 肉眼可见的像素差
+  // 清水折射: 同一 UV 位移采样三通道 — 禁止 RGB 色散肥皂泡
   vec3 c0=vec3(0.0), c1=vec3(0.0);
   if(uHasScene!=0){
    c0=texture(uSceneTex, clamp(baseUV,0.0,1.0)).rgb;
-   c1.r=texture(uSceneTex, clamp(baseUV+offset*1.30,0.0,1.0)).r;
-   c1.g=texture(uSceneTex, clamp(baseUV+offset,0.0,1.0)).g;
-   c1.b=texture(uSceneTex, clamp(baseUV+offset*0.70,0.0,1.0)).b;
+   c1=texture(uSceneTex, clamp(baseUV+offset,0.0,1.0)).rgb;
   }
   float sceneLum=dot(c1,vec3(0.299,0.587,0.114));
   if(uHasScene==0 || sceneLum<0.02){
+   // 黑场探测: 中性明暗条纹 (非彩色)
    vec2 q=baseUV+offset*5.0;
-   float wx=0.5+0.5*sin(q.x*110.0+q.y*18.0);
-   float wy=0.5+0.5*sin(q.y*85.0-q.x*26.0);
-   c1=vec3(0.65*wx+0.12, 0.40+0.50*wy, 0.22+0.60*(1.0-wx));
-   c0=vec3(0.35,0.38,0.42);
+   float w=0.5+0.5*sin(q.x*96.0+q.y*14.0)*sin(q.y*72.0);
+   c1=vec3(0.22,0.28,0.32)*(0.55+0.90*w);
+   c0=vec3(0.18,0.20,0.22);
   }
-  // 折射色=位移采样; 用 |c1-c0| 加强明暗立体感
-  float delta=clamp(length(c1-c0)*2.2, 0.0, 1.0);
-  vec3 refr=c1*(0.82+0.28*delta);
-  refr*=exp(-vec3(0.12,0.05,0.03)*cover); // 极轻 Beer, 不压灰/黑
+  // 折射色=位移采样; 明暗差来自像素位移, 非染色
+  float delta=clamp(abs(dot(c1-c0,vec3(0.299,0.587,0.114)))*2.4, 0.0, 1.0);
+  vec3 refr=c1*(0.88+0.22*delta);
+  // 极轻统一略青吸收 (清水), 禁止分通道拉彩色
+  refr*=exp(-0.10*cover);
   float fres=pow(clamp(1.0-h,0.0,1.0), 2.0);
   float crest=pow(smoothstep(0.04, 0.18, gLen), 5.0)*fres;
   if(vType==15u || (vType==7u && vSplash>=1.5))
    crest=max(crest, pow(abs(sin(rad*14.0 - vAge*6.0)), 8.0)*0.45*cover);
-  // 高覆盖写出位移场景 — 这才是「拧像素」, 不是半透明灰贴纸
   float bodyA=clamp(cover*0.92, 0.0, 0.95);
   float crestA=clamp(crest*0.55, 0.0, 0.45);
-  vec3 premul=refr*bodyA + vec3(1.0)*crestA;
+  vec3 premul=refr*bodyA + vec3(0.95,0.97,1.0)*crestA;
   float outA=clamp(bodyA+crestA, 0.0, 0.97);
   rgb=premul/max(outA,1e-4);
   alpha=outA;
@@ -2366,25 +2364,23 @@ void main(){
       vec2 baseUV = vec2(uv.x, 1.0 - uv.y);
       vec3 sc;
       if(uHasScene != 0){
-        sc.r = texture(uSceneTex, clamp(baseUV + offset * 1.25, 0.0, 1.0)).r;
-        sc.g = texture(uSceneTex, clamp(baseUV + offset, 0.0, 1.0)).g;
-        sc.b = texture(uSceneTex, clamp(baseUV + offset * 0.75, 0.0, 1.0)).b;
+        // 清水: 同 UV 采样, 禁止 RGB 色散肥皂泡
+        sc = texture(uSceneTex, clamp(baseUV + offset, 0.0, 1.0)).rgb;
       } else {
         sc = vec3(0.0);
       }
       float sceneLum = dot(sc, vec3(0.299,0.587,0.114));
       if(uHasScene == 0 || sceneLum < 0.02){
         vec2 q = baseUV + offset * 4.0;
-        float wx = 0.5 + 0.5 * sin(q.x * 96.0);
-        float wy = 0.5 + 0.5 * sin(q.y * 72.0);
-        sc = vec3(0.55*wx+0.15, 0.35+0.45*wy, 0.25+0.55*(1.0-wx));
+        float w = 0.5 + 0.5 * sin(q.x * 96.0) * sin(q.y * 72.0);
+        sc = vec3(0.22, 0.28, 0.32) * (0.55 + 0.90 * w);
       }
-      vec3 refr = sc * exp(-vec3(0.20, 0.09, 0.05) * cover * 1.5);
+      vec3 refr = sc * exp(-0.10 * cover);
       float crest = pow(smoothstep(0.04, 0.16, gLen), 7.0) + pow(crestW, 6.0) * 0.30;
       float bodyA = clamp(cover * 0.70, 0.0, 0.75);
       float crestA = clamp(crest * 0.50, 0.0, 0.38);
       waterA = clamp(bodyA + crestA, 0.0, 0.85);
-      waterRgb = (refr * bodyA + vec3(1.0) * crestA) / max(waterA, 1e-4);
+      waterRgb = (refr * bodyA + vec3(0.95, 0.97, 1.0) * crestA) / max(waterA, 1e-4);
     }
     a = rainA + waterA;
     a *= clamp(uOpacity, 0.0, 1.0);
