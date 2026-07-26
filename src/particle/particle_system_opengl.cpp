@@ -980,6 +980,15 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     if (loc >= 0) myUniform1f(loc, typeVfx_[7][2] > 0.01f ? typeVfx_[7][2] : 0.65f);
     loc = myGetUniformLocation(rainProgram_, "uTestMode");
     if (loc >= 0) myUniform1i(loc, testMode ? 1 : 0);
+    // 场景背景 → 落地水花真折射
+    glActiveTexture(GL_TEXTURE0 + 1);
+    if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
+    else glBindTexture(GL_TEXTURE_2D, 0);
+    loc = myGetUniformLocation(rainProgram_, "uSceneTex");
+    if (loc >= 0) myUniform1i(loc, 1);
+    loc = myGetUniformLocation(rainProgram_, "uHasScene");
+    if (loc >= 0) myUniform1i(loc, collisionTexture_ ? 1 : 0);
+    glActiveTexture(GL_TEXTURE0);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     myBindVertexArray(gpu_->dummyVAO);
     myDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
@@ -1039,6 +1048,15 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, env_.time);
         loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
+        // 场景背景 → 水花/水波屏幕空间折射
+        glActiveTexture(GL_TEXTURE0 + 1);
+        if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
+        else glBindTexture(GL_TEXTURE_2D, 0);
+        loc = myGetUniformLocation(meshProgram_, "uSceneTex");
+        if (loc >= 0) myUniform1i(loc, 1);
+        loc = myGetUniformLocation(meshProgram_, "uHasScene");
+        if (loc >= 0) myUniform1i(loc, collisionTexture_ ? 1 : 0);
+        glActiveTexture(GL_TEXTURE0);
 
         myBindVertexArray(gpu_->dummyVAO);
         const uint32_t mask = drawTypeMask_;
@@ -1278,6 +1296,14 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, env_.time);
         loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
+        glActiveTexture(GL_TEXTURE0 + 1);
+        if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
+        else glBindTexture(GL_TEXTURE_2D, 0);
+        loc = myGetUniformLocation(meshProgram_, "uSceneTex");
+        if (loc >= 0) myUniform1i(loc, 1);
+        loc = myGetUniformLocation(meshProgram_, "uHasScene");
+        if (loc >= 0) myUniform1i(loc, collisionTexture_ ? 1 : 0);
+        glActiveTexture(GL_TEXTURE0);
         myBindVertexArray(gpu_->dummyVAO);
         int t0 = (lastInjectType_ >= 0 && lastInjectType_ < 16) ? lastInjectType_ : 0;
         int t1 = (lastInjectType_ >= 0 && lastInjectType_ < 16) ? lastInjectType_ + 1 : 16;

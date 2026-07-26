@@ -1224,10 +1224,9 @@ int main(int argc, char **argv) {
         if (particleW < 1) particleW = 1;
         if (particleH < 1) particleH = 1;
 
-        // 每隔~0.1s 上传碰撞背景 (按时间，勿按主循环帧数——主循环可达数千fps)
+        // 上传场景背景供水花/水波真折射 (+像素碰撞共用); ~10Hz 足够
         static double s_lastCollisionUpload = 0;
-        if (particles::g_particleUI->isPixelCollisionEnabled() &&
-            g_viewer.dimsLoaded && (curTime - s_lastCollisionUpload) >= 0.1) {
+        if (g_viewer.dimsLoaded && (curTime - s_lastCollisionUpload) >= 0.1) {
           s_lastCollisionUpload = curTime;
           static uint8_t* s_collisionBuf = nullptr;
           static int s_collisionBufSize = 0;

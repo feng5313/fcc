@@ -1671,6 +1671,9 @@ uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
 uniform float uTime;
 uniform vec4 uTypeVfx[16];
+uniform vec2 uScreenSize;
+uniform sampler2D uSceneTex;
+uniform int uHasScene; // 1=可采样背景做真折射
 out vec4 fragColor;
 
 vec3 hash33(vec3 p){p=fract(p*vec3(0.1031,0.1030,0.0973));p+=dot(p,p.yxz+19.19);return fract((p.xxy+p.yxx)*p.zyx)*2.0-1.0;}
@@ -1790,8 +1793,8 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   // 高光只在: 水珠核尖 + 羽流外沿 (高次幂 → 极稀疏)
   float crownR=0.12+t*(0.35+0.2*vc)*imp*scale;
   float rimEdge=exp(-pow((rad-crownR)*14.0,2.0))*plume;
-  float hi=pow(beadCore, 2.2)*3.5 + pow(rimEdge, 3.0)*fres*2.2
-         + pow(clamp(n,0.0,1.0), 18.0)*fres*0.35;
+  float hi=pow(beadCore, 1.8)*5.5 + pow(rimEdge, 2.5)*fres*3.5
+         + pow(clamp(n,0.0,1.0), 14.0)*fres*0.55;
   // 水体: 暗青玻璃发射极弱; 白色严格只加在 hi
   emitCol=vec3(0.06,0.14,0.22)*(0.55+0.45*fres) + vec3(1.0)*hi;
   absorb=dens*0.22;
@@ -2043,18 +2046,55 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   rgb=min(rgb, vec3(1.0,0.82,0.35));
  }
  alpha=clamp((1.0-transm)*vColor.a*lifeFade*bodyFade,0.0,1.0);
- // 水花/水波: 通透暗青体 + 仅极高亮像素为白高光 (禁止 dens→整团刷白)
+ // 水花/水波: 屏幕空间折射 (像素位移+色散+吸收明暗) → 3D 玻璃体
  bool isWater=(vType==14u||vType==15u||(vType==7u&&vSplash>=0.5));
  if(isWater){
   float lum=dot(rgb, vec3(0.299,0.587,0.114));
-  // 高阈值: 只有真正尖端/脊线进白色; 水体形状保持暗青通透
-  float specThr0 = (vType==15u || (vType==7u && vSplash>=1.5)) ? 0.50 : 0.62;
-  float spec=smoothstep(specThr0, 1.15, lum);
-  vec3 glass=vec3(0.10,0.24,0.36);
-  float bodyA=clamp(alpha*0.40, 0.0, 0.45);
-  float specA=spec*0.85;
-  float outA=clamp(bodyA+specA, 0.0, 0.80);
-  rgb=(glass*bodyA + vec3(1.0)*specA)/max(outA, 1e-4);
+  float cover=clamp(alpha, 0.0, 1.0);
+  // 假法线: 局部位形 + 密度起伏 → 折射偏移方向
+  vec3 Np=normalize(vLocalPos + vec3(0.0, 0.0, 0.35));
+  float ndv=clamp(abs(Np.z), 0.0, 1.0);
+  float fres=pow(1.0-ndv, 3.0);
+  // 高光: 密度尖峰 + Fresnel 刀口 (不依赖黑底 accum)
+  float tipHi=pow(smoothstep(0.07, 0.20, peakDens), 3.0);
+  float rimHi=pow(fres, 2.2)*cover*0.65;
+  float spec=max(smoothstep(0.35, 0.95, lum), max(tipHi, rimHi));
+  // 折射强度随厚度/覆盖增大 (IoR 水≈1.33 的位移量)
+  float thick=clamp(peakDens*2.2+cover, 0.0, 1.5);
+  float bend=mix(0.018, 0.055, clamp(thick,0.0,1.0)) * (0.55+0.45*cover);
+  vec2 screenUV=gl_FragCoord.xy/max(uScreenSize,vec2(1.0));
+  // 背景纹理 top-down: 翻 Y 对齐
+  vec2 baseUV=vec2(screenUV.x, 1.0-screenUV.y);
+  vec2 offset=Np.xy*bend;
+  // 涟漪: 径向法线更强
+  if(vType==15u || (vType==7u && vSplash>=1.5)){
+   vec2 radial=length(vLocalPos.xy)>1e-4 ? normalize(vLocalPos.xy) : vec2(1.0,0.0);
+   offset = radial * bend * (1.2+0.8*fres);
+  }
+  vec3 refr=vec3(0.0);
+  if(uHasScene!=0){
+   // 色散: R/G/B 不同位移 → 玻璃棱镜感
+   float r=texture(uSceneTex, clamp(baseUV+offset*1.12, 0.0, 1.0)).r;
+   float g=texture(uSceneTex, clamp(baseUV+offset, 0.0, 1.0)).g;
+   float b=texture(uSceneTex, clamp(baseUV+offset*0.88, 0.0, 1.0)).b;
+   refr=vec3(r,g,b);
+   // Beer 吸收: 厚处略压暗偏青 → 明暗立体
+   vec3 absorbCol=vec3(0.22, 0.10, 0.06);
+   refr*=exp(-absorbCol*thick*1.8);
+   // Fresnel 掠射加亮
+   refr=mix(refr, refr*1.25+vec3(0.06), fres*0.55);
+   float sceneLum=dot(refr, vec3(0.299,0.587,0.114));
+   if(sceneLum < 0.02){
+    refr=vec3(0.10,0.22,0.34)*(0.55+0.45*fres);
+   }
+  } else {
+   refr=vec3(0.10,0.22,0.34)*(0.55+0.45*fres);
+  }
+  // 尖端/脊线插值到白 (稀疏, 非整团)
+  refr=mix(refr, vec3(1.0), clamp(spec, 0.0, 1.0));
+  float bodyA=clamp(cover*mix(0.55, 0.92, thick*0.5), 0.0, 0.92);
+  float outA=clamp(bodyA + spec*0.55, 0.0, 0.95);
+  rgb=refr;
   alpha=outA;
  }
  if(vType==11u||vType==12u){
@@ -2132,6 +2172,8 @@ uniform float uDensity;
 uniform float uStreak;
 uniform float uSplash; // 水花强度 vfxC
 uniform int uTestMode;
+uniform sampler2D uSceneTex;
+uniform int uHasScene;
 out vec4 fragColor;
 
 float hash21(vec2 p){
@@ -2245,18 +2287,40 @@ void main(){
     float splashStr = clamp(uSplash * 0.85 + densMul * 0.35, 0.0, 1.5);
     vec2 gi = groundImpacts(uv, lean, inten, splashStr * mix(0.7, 1.3, clamp(inten,0.0,1.0)));
     float rainA = a;
-    float bodyA = clamp(gi.x * 0.55, 0.0, 0.50);
-    float crestA = clamp(gi.y * 0.70, 0.0, 0.90);
-    a = rainA + bodyA + crestA;
+    float bodyW = clamp(gi.x * 0.85, 0.0, 0.75);
+    float crestW = clamp(gi.y * 0.90, 0.0, 0.95);
+    // 落地水花: 真折射 — 屏幕导数估斜率 → 位移采样背景
+    vec3 waterRgb = vec3(0.0);
+    float waterA = 0.0;
+    if(bodyW + crestW > 0.01){
+      float cover = clamp(bodyW + crestW * 0.35, 0.0, 1.0);
+      vec2 n2 = vec2(dFdx(bodyW), dFdy(bodyW));
+      float nlen = length(n2);
+      if(nlen > 1e-6) n2 /= nlen; else n2 = vec2(0.0, 1.0);
+      float bend = mix(0.012, 0.048, cover);
+      vec2 baseUV = vec2(uv.x, 1.0 - uv.y);
+      vec2 offset = n2 * bend;
+      vec3 refr = vec3(0.10, 0.22, 0.34);
+      if(uHasScene != 0){
+        float rr = texture(uSceneTex, clamp(baseUV + offset * 1.12, 0.0, 1.0)).r;
+        float gg = texture(uSceneTex, clamp(baseUV + offset, 0.0, 1.0)).g;
+        float bb = texture(uSceneTex, clamp(baseUV + offset * 0.88, 0.0, 1.0)).b;
+        refr = vec3(rr, gg, bb);
+        refr *= exp(-vec3(0.20, 0.10, 0.06) * cover * 1.6);
+        if(dot(refr, vec3(0.299,0.587,0.114)) < 0.02)
+          refr = vec3(0.10, 0.22, 0.34) * (0.6 + 0.4 * cover);
+      }
+      refr += vec3(1.0) * crestW * 0.9;
+      waterA = clamp(cover * 0.75 + crestW * 0.4, 0.0, 0.92);
+      waterRgb = refr;
+    }
+    a = rainA + waterA;
     a *= clamp(uOpacity, 0.0, 1.0);
     a = clamp(a, 0.0, 1.0);
     if(a < 0.01) discard;
-    // 雨丝淡青; 落地=暗青玻璃通透; 白色只在脊线/尖端
     vec3 rainCol = vec3(0.72, 0.80, 0.90);
-    vec3 glassCol = vec3(0.10, 0.24, 0.36);
-    vec3 hiCol = vec3(1.0);
     float op = max(uOpacity, 0.001);
-    vec3 premul = rainCol * (rainA * op) + glassCol * (bodyA * op) + hiCol * (crestA * op);
+    vec3 premul = rainCol * (rainA * op) + waterRgb * (waterA * op);
     fragColor = vec4(premul, a);
     return;
   }

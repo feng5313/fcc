@@ -453,10 +453,8 @@ void ParticleUI::updateAndRender(float dt) {
     }
     if (!anyEmitters || !g_particleSystem) return;
 
-    // 像素碰撞: 使用预上传的碰撞纹理 (不依赖FBO捕获)
-    // DX11模式下粒子FBO被清除为透明, 无背景内容可捕获
-    // 碰撞背景通过 setCollisionBackground() → uploadBackground() 直接上传
-    if (pixelCollision_ && g_collisionSystem) {
+    // 场景背景纹理: 水花/水波屏幕空间折射 + 可选像素碰撞共用
+    if (g_collisionSystem && g_collisionSystem->isReady()) {
         g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
     }
     g_particleSystem->setPixelCollisionEnabled(pixelCollision_);
