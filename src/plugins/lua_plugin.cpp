@@ -72,10 +72,12 @@ static std::atomic<bool> g_shuttingDown{false};
 // ============================================================================
 static inline void luaLog(const char* fmt, ...) {
     if (!g_host || !g_host->log) return;
+    char buf[1024];
     va_list args;
     va_start(args, fmt);
-    g_host->log(fmt, args);
+    vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
+    g_host->log("%s", buf);
 }
 
 // ============================================================================
@@ -529,7 +531,16 @@ static int l_http_post(lua_State* L) { lua_pushnil(L); lua_pushstring(L, "HTTP n
 // read_file(path) → string or nil
 static int l_read_file(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
+#ifdef _WIN32
+    // UTF-8 → UTF-16 for Windows path support (Chinese/Unicode)
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    if (wlen <= 0) { lua_pushnil(L); return 1; }
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), wlen);
+    FILE* f = _wfopen(wpath.c_str(), L"rb");
+#else
     FILE* f = fopen(path, "rb");
+#endif
     if (!f) { lua_pushnil(L); return 1; }
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
@@ -548,7 +559,15 @@ static int l_write_file(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
     size_t len;
     const char* data = luaL_checklstring(L, 2, &len);
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    if (wlen <= 0) { lua_pushnil(L); return 1; }
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), wlen);
+    FILE* f = _wfopen(wpath.c_str(), L"wb");
+#else
     FILE* f = fopen(path, "wb");
+#endif
     if (!f) { lua_pushnil(L); return 1; }
     fwrite(data, 1, len, f);
     fclose(f);
@@ -559,9 +578,18 @@ static int l_write_file(lua_State* L) {
 // file_exists(path) → bool
 static int l_file_exists(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    if (wlen <= 0) { lua_pushboolean(L, 0); return 1; }
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), wlen);
+    DWORD attr = GetFileAttributesW(wpath.c_str());
+    lua_pushboolean(L, attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
+#else
     FILE* f = fopen(path, "rb");
     if (f) { fclose(f); lua_pushboolean(L, 1); }
     else lua_pushboolean(L, 0);
+#endif
     return 1;
 }
 
@@ -997,7 +1025,7 @@ static void loadAutoScripts() {
         }
         lua_settop(g_L, 0);
     }
-    luaLog("[Lua] Loaded %zu script(s)", scriptsToLoad.size());
+    luaLog("[Lua] Loaded %d script(s)", (int)scriptsToLoad.size());
 }
 
 // ============================================================================

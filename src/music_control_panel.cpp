@@ -998,13 +998,13 @@ bool renderMusicControlPanel() {
      }
     }
 
-    // ── 歌词菜单弹出小窗（始终可用：开关 + 下载 + 源选择） ──
+    // ── 歌词菜单弹出小窗（下载 + 保存 + 源选择，"无歌词"源即关闭显示） ──
     {
         int srcCount = media::musicLyricsSourceCount();
         int curSrc = media::musicLyricsSelectedSource();
         float popW = 200.0f;
         float itemH = std::max(24.0f, btnS);
-        // 布局: 开关(1) + 下载(1) + 分隔线(1) + 歌词源(srcCount) = srcCount + 3
+        // 布局: 下载(1) + 保存(1) + 分隔线(1) + 歌词源(srcCount) = srcCount + 3
         float popH = itemH * (srcCount + 3);
         float popX = std::clamp(s_pX + panelW * 0.5f - popW * 0.5f, s_pX + 8.0f, s_pX + s_pW - popW - 8.0f);
         float popY = btnY - popH - 2;
@@ -1023,29 +1023,6 @@ bool renderMusicControlPanel() {
              s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
             ImFont* pfont=ImGui::GetFont();
             float pfs=ImGui::GetFontSize();
-
-            // 显示/隐藏歌词开关
-            {
-                const char* toggleLabel = s_lyricsVisible ? _("隐藏歌词") : _("显示歌词");
-                ImVec2 ipos=ImGui::GetCursorScreenPos();
-                ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
-                ImGuiID iid=ImGui::GetID("##mlyrtoggle");
-                ImGui::ItemSize({popW-8,itemH},0);
-                if(ImGui::ItemAdd(ibb,iid)){
-                    bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
-                    ImDrawList* idl=ImGui::GetWindowDrawList();
-                    ImU32 ibg=iclicked?cAct(255):(ihov?cHov(255):0);
-                    if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
-                    ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,toggleLabel);
-                    ImU32 icol = IM_COL32(100,200,255,255);
-                    idl->AddText(pfont,pfs,{ibb.Min.x+10,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},icol,toggleLabel);
-                    if(iclicked){
-                        s_lyricsVisible=!s_lyricsVisible;
-                        ImGui::CloseCurrentPopup();
-                        setPanelResident(v);
-                    }
-                }
-            }
 
             // 下载歌词
             {

@@ -241,9 +241,16 @@ local function best_match(results, expected_artist, expected_title)
     local best_score = -1
 
     for i, entry in ipairs(results) do
-        local score = similarity(expected_title, entry.title)
-        if expected_artist then
-            score = score + similarity(expected_artist, entry.artist) * 0.5
+        local title_score = similarity(expected_title, entry.title)
+        local artist_score = 0
+        if expected_artist and #expected_artist > 0 then
+            artist_score = similarity(expected_artist, entry.artist)
+        end
+        -- 歌手权重与标题相同（而非0.5倍），歌手不匹配时大幅降低总分
+        local score = title_score + artist_score
+        -- 如果有期望歌手但搜索结果歌手完全不匹配，施加重罚
+        if expected_artist and #expected_artist > 0 and artist_score < 50 then
+            score = score - 40
         end
         -- 偏好靠前的结果（API通常已经按相关性排序）
         score = score - (i - 1) * 2
@@ -322,24 +329,8 @@ function fcc.download_lyrics(music_path)
 end
 
 -- ---------------------------------------------------------------------------
--- 事件注册: 音乐文件加载时自动下载歌词
+-- 事件注册: 音乐文件加载时不自动下载（避免覆盖已有的内嵌歌词）
+-- 歌词下载仅通过用户点击"下载歌词"菜单触发 fcc.download_lyrics(path)
 -- ---------------------------------------------------------------------------
 
-fcc.on_image_loaded(function(source, w, h)
-    if not source or source == "" then return end
-
-    -- 仅处理音乐文件
-    local lower = source:lower()
-    local is_music = lower:match("%.mp3$") or lower:match("%.flac$") or
-                     lower:match("%.wav$") or lower:match("%.m4a$") or
-                     lower:match("%.ogg$") or lower:match("%.ape$") or
-                     lower:match("%.opus$") or lower:match("%.wma$")
-
-    if not is_music then return end
-
-    -- 异步下载（在后台线程执行，不阻塞UI）
-    -- 直接调用即可，因为 on_image_loaded 回调在独立线程中运行
-    fcc.download_lyrics(source)
-end)
-
-fcc.log("lrc.lua 歌词下载脚本已加载")
+fcc.log("lrc.lua 歌词下载脚本已加载（手动模式）")

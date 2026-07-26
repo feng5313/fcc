@@ -329,18 +329,38 @@ bool MusicLyrics::detectLRCFile(const std::string& musicPath) {
     return false;
 }
 
-// ── 检测内嵌歌词 ──
+// ── 检测内嵌歌词（直接从文件读取标签，不依赖 mpv metadata 时序）──
+// 声明在 tag_reader.cpp 中
+extern std::string readEmbeddedLyrics(const std::string& musicPath);
+
 void MusicLyrics::detectEmbedded(VideoPlayer* player) {
-    if (!player) return;
-    std::string lyrics = player->getLyricsMetadata();
-    if (lyrics.empty()) return;
-    // 防御性编码检测：内嵌歌词可能来自 ID3v1 等 GBK 编码的 tag
-    lyrics = detectAndConvertToUTF8(lyrics);
-    Source src;
-    src.label = "Embedded";
-    if (parseLRCInto(src, lyrics)) {
-        pluginLog("[歌词] 检测到内嵌歌词 (%d 行)\n", (int)src.lines.size());
-        m_sources.push_back(std::move(src));
+    // 方法1（优先）：直接从文件读取标签 — 即时、可靠、无时序依赖
+    if (!m_lastPath.empty()) {
+        std::string lyrics = readEmbeddedLyrics(m_lastPath);
+        if (!lyrics.empty()) {
+            // 防御性编码检测：内嵌歌词可能来自 GBK 编码的 tag
+            lyrics = detectAndConvertToUTF8(lyrics);
+            Source src;
+            src.label = "Embedded";
+            if (parseLRCInto(src, lyrics)) {
+                pluginLog("[歌词] 检测到内嵌歌词 (文件直读, %d 行)\n", (int)src.lines.size());
+                m_sources.push_back(std::move(src));
+                return;
+            }
+        }
+    }
+
+    // 方法2（后备）：从 mpv metadata 读取 — 可能因时序问题返回空
+    if (player) {
+        std::string lyrics = player->getLyricsMetadata();
+        if (lyrics.empty()) return;
+        lyrics = detectAndConvertToUTF8(lyrics);
+        Source src;
+        src.label = "Embedded";
+        if (parseLRCInto(src, lyrics)) {
+            pluginLog("[歌词] 检测到内嵌歌词 (mpv metadata, %d 行)\n", (int)src.lines.size());
+            m_sources.push_back(std::move(src));
+        }
     }
 }
 
@@ -395,6 +415,14 @@ void MusicLyrics::tryEmbedded(VideoPlayer* player) {
 
     if (!player) { m_needRetry = false; return; }
 
+    // 诊断: 每30次重试输出一次日志
+    if (m_retryCount % 30 == 1) {
+        std::string meta = player->getLyricsMetadata();
+        // 也检查 metadata 列表的原始键
+        pluginLog("[歌词] 重试#%d getLyricsMetadata=%s\n", m_retryCount,
+                  meta.empty() ? "empty" : "has data");
+    }
+
     // 检测内嵌
     int prevCount = (int)m_sources.size();
     detectEmbedded(player);
@@ -408,6 +436,8 @@ void MusicLyrics::tryEmbedded(VideoPlayer* player) {
             m_selectedSource = (int)m_sources.size(); // 选最新加入的内嵌源
             refreshActiveLines();
         }
+    } else if (m_retryCount >= m_maxRetry) {
+        pluginLog("[歌词] 内嵌歌词重试达到上限 (%d次)，放弃\n", m_maxRetry);
     }
 }
 

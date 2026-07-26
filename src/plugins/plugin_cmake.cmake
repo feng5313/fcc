@@ -16,6 +16,7 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/music_lyrics.cpp
     src/plugins/airwave.cpp
     src/plugins/tag_writer.cpp
+    src/plugins/tag_reader.cpp
     src/log.cpp
 )
 add_library(fcc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})
@@ -84,10 +85,14 @@ if(WIN32)
     endif()
 endif()
 
-# Copy MPV plugin DLL next to exe
+# Copy MPV plugin DLL next to exe AND to plugins/ directory
 add_custom_command(TARGET fcc_mpv_plugin POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    $<TARGET_FILE:fcc_mpv_plugin> $<TARGET_FILE_DIR:fcc>)
+    $<TARGET_FILE:fcc_mpv_plugin> $<TARGET_FILE_DIR:fcc>
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+    "$<TARGET_FILE_DIR:fcc>/plugins"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    $<TARGET_FILE:fcc_mpv_plugin> "$<TARGET_FILE_DIR:fcc>/plugins")
 
 # Copy libmpv-2.dll for the plugin (runtime dependency)
 if(EXISTS "${MPV_DIR}/dll/libmpv-2.dll")
