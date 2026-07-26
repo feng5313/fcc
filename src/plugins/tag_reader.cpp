@@ -481,9 +481,13 @@ static std::string readM4ALyrics(const std::vector<uint8_t>& data) {
 
 // ---------------------------------------------------------------------------
 // Main entry: read embedded lyrics from a music file
-// Returns empty string if no embedded lyrics found
+// Returns empty string if no embedded lyrics found.
+// formatChecked: set to true if the file format was recognized and parsed
+//                (even if no lyrics found). False = format not supported.
 // ---------------------------------------------------------------------------
-std::string readEmbeddedLyrics(const std::string& musicPath) {
+std::string readEmbeddedLyrics(const std::string& musicPath, bool* formatChecked) {
+    if (formatChecked) *formatChecked = false;
+
     if (musicPath.empty()) return "";
 
     // Get extension (lowercase)
@@ -502,6 +506,7 @@ std::string readEmbeddedLyrics(const std::string& musicPath) {
     }
 
     std::string lyrics;
+    bool formatSupported = true;
 
     if (ext == ".flac") {
         lyrics = readFLACLyrics(fileData);
@@ -554,7 +559,11 @@ std::string readEmbeddedLyrics(const std::string& musicPath) {
                 break;
             }
         }
+    } else {
+        formatSupported = false;
     }
+
+    if (formatChecked) *formatChecked = formatSupported;
 
     if (!lyrics.empty()) {
         TAG_LOG("Found embedded lyrics (%zu bytes) in %s", lyrics.size(), ext.c_str());

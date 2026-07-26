@@ -314,10 +314,18 @@ static std::vector<uint8_t> buildFlacVorbisComment(
                 std::string comment((const char*)(originalBlock.data() + pos), cLen);
                 pos += cLen;
 
-                // Check if this is LYRICS=... (case-insensitive)
+                // Check if this field is lyrics-related (case-insensitive)
+                // Remove ALL lyrics fields: LYRICS, UNSYNCED LYRICS, UNSYNCEDLYRICS, SYNCEDLYRICS, etc.
                 std::string upper = comment;
                 for (auto& c : upper) c = (char)toupper((unsigned char)c);
-                if (upper.compare(0, 7, "LYRICS=") != 0) {
+                bool isLyricsField = false;
+                // Check if the key part (before '=') contains "LYRIC"
+                auto eqPos2 = upper.find('=');
+                if (eqPos2 != std::string::npos) {
+                    std::string upperKey = upper.substr(0, eqPos2);
+                    isLyricsField = (upperKey.find("LYRIC") != std::string::npos);
+                }
+                if (!isLyricsField) {
                     // Keep this field
                     auto eqPos = comment.find('=');
                     if (eqPos != std::string::npos) {

@@ -331,12 +331,16 @@ bool MusicLyrics::detectLRCFile(const std::string& musicPath) {
 
 // ── 检测内嵌歌词（直接从文件读取标签，不依赖 mpv metadata 时序）──
 // 声明在 tag_reader.cpp 中
-extern std::string readEmbeddedLyrics(const std::string& musicPath);
+extern std::string readEmbeddedLyrics(const std::string& musicPath, bool* formatChecked);
 
 void MusicLyrics::detectEmbedded(VideoPlayer* player) {
     // 方法1（优先）：直接从文件读取标签 — 即时、可靠、无时序依赖
     if (!m_lastPath.empty()) {
-        std::string lyrics = readEmbeddedLyrics(m_lastPath);
+        bool fmtChecked = false;
+        std::string lyrics = readEmbeddedLyrics(m_lastPath, &fmtChecked);
+        if (fmtChecked) {
+            m_fileDirectChecked = true; // 格式已解析，无论有无歌词都不需mpv重试
+        }
         if (!lyrics.empty()) {
             // 防御性编码检测：内嵌歌词可能来自 GBK 编码的 tag
             lyrics = detectAndConvertToUTF8(lyrics);
@@ -351,7 +355,8 @@ void MusicLyrics::detectEmbedded(VideoPlayer* player) {
     }
 
     // 方法2（后备）：从 mpv metadata 读取 — 可能因时序问题返回空
-    if (player) {
+    // 仅在文件直读未能确认格式时使用（如格式不支持或读取失败）
+    if (!m_fileDirectChecked && player) {
         std::string lyrics = player->getLyricsMetadata();
         if (lyrics.empty()) return;
         lyrics = detectAndConvertToUTF8(lyrics);
@@ -384,6 +389,7 @@ void MusicLyrics::build(const std::string& musicPath, VideoPlayer* player) {
     m_buildGen++;
     m_needRetry = false;
     m_retryCount = 0;
+    m_fileDirectChecked = false;
 
     if (musicPath.empty()) return;
 
@@ -399,10 +405,12 @@ void MusicLyrics::build(const std::string& musicPath, VideoPlayer* player) {
         refreshActiveLines();
         pluginLog("[歌词] 默认选中源: %s (共 %d 源)\n",
                   m_sources[0].label.c_str(), (int)m_sources.size());
-    } else {
-        // 内嵌歌词可能延迟可用
+    } else if (!m_fileDirectChecked) {
+        // 只有当文件直读未能确认格式时才需要重试（如格式不支持）
         m_needRetry = true;
-        pluginLog("[歌词] 无可用源，内嵌歌词将重试\n");
+        pluginLog("[歌词] 无可用源，内嵌歌词将重试 (格式未确认)\n");
+    } else {
+        pluginLog("[歌词] 无可用源 (文件已确认无内嵌歌词)\n");
     }
 }
 
