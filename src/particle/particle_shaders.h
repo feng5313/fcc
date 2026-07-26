@@ -749,7 +749,7 @@ void main(){
     if(type==6u) rs *= 1.85;
     if(type==8u) rs *= 1.55;
     if(type==7u && vSplash > 0.5) rs *= 2.4;
-    if(type==14u) rs *= 2.3;
+    if(type==14u) rs *= 0.69; // 原 2.3, 减小70%
     if(type==15u) rs *= 2.6;
     float flipSY=max(abs(cos(pitch)),0.05);
     float flipS=cos(pitch);
@@ -1598,7 +1598,7 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
     if(type==9u) sizeMul = 1.4;
     if(type==10u) sizeMul = 1.35;
     if(type==11u || type==12u) sizeMul = 2.0; // 屏上尺寸 +100%
-    if(type==14u) sizeMul = 1.15;
+    if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
     if(type==15u) sizeMul = 1.2;
     if(type==6u) sizeMul = 1.2;
     if(type==8u) sizeMul = 1.4;
@@ -1613,7 +1613,7 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
         else if(type==10u) cap=96.0;
         else if(type==11u||type==12u) cap=480.0; // +100% vs 原 256
         else if(type==15u) cap=130.0;
-        else if(type==14u) cap=88.0;
+        else if(type==14u) cap=26.0; // 原 88, 减小70%
         else if(type==8u) cap=42.0;
         size = min(size * sizeMul, cap);
     } else size *= sizeMul;
@@ -2153,6 +2153,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    crest=max(crest, pow(abs(sin(rad*12.0 - vAge*5.0)), 10.0)*0.35*cover);
   float bodyA=clamp(cover*0.85, 0.0, 0.88);
   float crestA=clamp(crest*0.40, 0.0, 0.32);
+  // 水波缩小后 dFdx 爆炸 → 白脊盖死折射; 只压 crest, dens 形状不动
+  if(vType==15u || (vType==7u && vSplash>=1.5)){
+   float pixSpan=max(fwidth(rad), 1e-5);
+   float sizeSafe=clamp(0.025/pixSpan, 0.0, 1.0); // 屏上越大越接近1
+   crest*=sizeSafe;
+   // 梯度仍可能爆: 钳制 N 用的 gLen 已发生, 再硬帽 crestA
+   crestA=clamp(crest*0.22, 0.0, 0.10);
+   crestA=min(crestA, bodyA*0.18); // 白高光不得超过折射体
+   bodyA=clamp(cover*0.72, 0.0, 0.78); // 略透, 显折射
+  }
   vec3 premul=refr*bodyA + vec3(0.95,0.97,1.0)*crestA;
   float outA=clamp(bodyA+crestA, 0.0, 0.92);
   rgb=premul/max(outA,1e-4);
