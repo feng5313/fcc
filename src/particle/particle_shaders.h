@@ -2153,6 +2153,15 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    crest=max(crest, pow(abs(sin(rad*12.0 - vAge*5.0)), 10.0)*0.35*cover);
   float bodyA=clamp(cover*0.85, 0.0, 0.88);
   float crestA=clamp(crest*0.40, 0.0, 0.32);
+  // 水花缩小后 dFdx 爆炸 → 白脊盖死折射; 只压 crest, 不改 dens/尺寸
+  if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)){
+   float pixSpan=max(fwidth(rad), 1e-5);
+   float sizeSafe=clamp(0.025/pixSpan, 0.0, 1.0);
+   crest*=sizeSafe;
+   crestA=clamp(crest*0.22, 0.0, 0.10);
+   crestA=min(crestA, bodyA*0.18);
+   bodyA=clamp(cover*0.72, 0.0, 0.78);
+  }
   // 水波缩小后 dFdx 爆炸 → 白脊盖死折射; 只压 crest, dens 形状不动
   if(vType==15u || (vType==7u && vSplash>=1.5)){
    float pixSpan=max(fwidth(rad), 1e-5);
