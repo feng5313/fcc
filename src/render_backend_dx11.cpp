@@ -436,6 +436,49 @@ extern "C" uint32_t dx11CreateSharedColorTexture(int w, int h, void** outTex2D) 
     return id;
 }
 
+// 非共享 DEFAULT 纹理 — 展示帧采样用 (禁直接采 interop 共享纹理, 否则每帧 GL↔DX 同步锁死 ~100fps)
+extern "C" uint32_t dx11CreateColorTexture(int w, int h) {
+    if (!g_dx11.device || w <= 0 || h <= 0) return 0;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    render::DX11Tex e;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &e.tex)))
+        return 0;
+    D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+    svd.Format = td.Format;
+    svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    svd.Texture2D.MipLevels = 1;
+    if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) {
+        e.tex->Release();
+        return 0;
+    }
+    e.w = w;
+    e.h = h;
+    uint32_t id = render::g_nextTexId++;
+    render::g_dx11Textures[id] = e;
+    return id;
+}
+
+extern "C" bool dx11CopyTexture(uint32_t dstId, uint32_t srcId) {
+    if (!g_dx11.context || !dstId || !srcId) return false;
+    auto dit = render::g_dx11Textures.find(dstId);
+    auto sit = render::g_dx11Textures.find(srcId);
+    if (dit == render::g_dx11Textures.end() || sit == render::g_dx11Textures.end())
+        return false;
+    if (!dit->second.tex || !sit->second.tex) return false;
+    if (dit->second.w != sit->second.w || dit->second.h != sit->second.h)
+        return false;
+    g_dx11.context->CopyResource(dit->second.tex, sit->second.tex);
+    return true;
+}
+
 extern "C" uint32_t dx11CreateStreamingTexture(int w, int h) {
     return render::g_backend
                ? (uint32_t)render::g_backend->createStreamingTexture(w, h)

@@ -43,6 +43,8 @@
 extern "C" void *dx11GetTextureSRV(uint32_t handle);
 extern "C" uint32_t dx11CreateTexture(const uint8_t *rgba, int w, int h);
 extern "C" uint32_t dx11CreateStreamingTexture(int w, int h);
+extern "C" uint32_t dx11CreateColorTexture(int w, int h);
+extern "C" bool dx11CopyTexture(uint32_t dstId, uint32_t srcId);
 extern "C" void dx11DestroyTexture(uint32_t handle);
 extern "C" void dx11UpdateTexture(uint32_t handle, const uint8_t *rgba, int w, int h);
 // 全屏alpha blend叠加（定义在 render_backend_dx11.cpp 中）
@@ -1291,8 +1293,12 @@ int main(int argc, char **argv) {
             particleW = testW;
             particleH = testH;
         } else if (particles::g_particleUI->isActive()) {
-            // ---- 零拷贝路径 ----
-            if (s_particleInterop.available || s_particleInterop.dxDevice) {
+            // ImageArea 裁切 RT 很小: 走 PBO→私有 DX 纹理, 彻底避开 interop 共享采样同步
+            // (共享纹理每展示帧采样会 GL↔DX 同步, 实测锁死 ~100fps)
+            const bool preferPbo =
+                (particleW * particleH) <= (1280 * 1280) && !autoTest;
+            // ---- 零拷贝路径 (仅大 RT / 全屏) ----
+            if (!preferPbo && (s_particleInterop.available || s_particleInterop.dxDevice)) {
               if (!s_particleInterop.available)
                 particleInteropOpen(s_particleInterop);
               if (s_particleInterop.available &&
@@ -1303,20 +1309,32 @@ int main(int argc, char **argv) {
                 particleInteropEnd(s_particleInterop);
                 usedInterop = rendered;
                 if (rendered) {
-                  if (s_particleTex && s_particleTex != s_particleInterop.dxTexId) {
-                    dx11DestroyTexture(s_particleTex);
+                  // 展示帧禁止直接采样 interop 共享纹理 (每帧会 GL↔DX 同步 → 锁死 ~100fps)
+                  // 更新后 Copy 到私有 DEFAULT 纹理, 叠加只采私有纹理
+                  if (s_particleTex && (s_particleTexW != particleW || s_particleTexH != particleH ||
+                                        s_particleTex == s_particleInterop.dxTexId ||
+                                        s_particleTexIsStreaming)) {
+                    if (s_particleTex != s_particleInterop.dxTexId)
+                      dx11DestroyTexture(s_particleTex);
+                    s_particleTex = 0;
                   }
-                  s_particleTex = s_particleInterop.dxTexId;
-                  s_particleTexW = particleW;
-                  s_particleTexH = particleH;
-                  s_particleTexIsStreaming = false;
-                  // interop 与 PBO 同向，勿翻 V
-                  s_particleUseInteropFlip = false;
+                  if (!s_particleTex)
+                    s_particleTex = dx11CreateColorTexture(particleW, particleH);
+                  if (s_particleTex &&
+                      dx11CopyTexture(s_particleTex, s_particleInterop.dxTexId)) {
+                    s_particleTexW = particleW;
+                    s_particleTexH = particleH;
+                    s_particleTexIsStreaming = false;
+                    s_particleUseInteropFlip = false;
+                  } else {
+                    usedInterop = false;
+                    rendered = false;
+                  }
                 }
               }
             }
 
-            // ---- PBO 回退路径 (streaming Map) ----
+            // ---- PBO 路径 (ImageArea 小 RT 默认; 或 interop 失败回退) ----
             if (!usedInterop) {
               int particleBufSize = particleW * particleH * 4;
               if (particleBufSize > s_particleBufSize) {
@@ -1390,6 +1408,15 @@ int main(int argc, char **argv) {
 
       // 粒子纹理叠加: ImageArea 只混合图片矩形
       if (s_particleTex) {
+        static double s_partLog = 0;
+        if (curTime - s_partLog > 2.0) {
+          s_partLog = curTime;
+          dbgPrint("[particles] rt=%dx%d overlay=%d,%d %dx%d (%.1fMpx) fps=%.0f\n",
+                   s_particleTexW, s_particleTexH,
+                   s_overlayX, s_overlayY, s_overlayW, s_overlayH,
+                   (s_overlayW * (double)s_overlayH) / 1e6,
+                   g_viewer.fps);
+        }
         if (s_overlayW > 0 && s_overlayH > 0 &&
             (s_overlayW < g_dx11.width || s_overlayH < g_dx11.height ||
              s_overlayX != 0 || s_overlayY != 0)) {
