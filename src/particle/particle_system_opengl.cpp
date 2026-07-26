@@ -929,8 +929,14 @@ void ParticleSystem::queryRainDrawParams(float& intensity, float& fallSpeedPx, f
         fallSpeedPx = rainDef.speedBase;
         opacity = sticky ? 1.0f : 0.0f;
         windFactor = rainDef.windFactor;
-        density = typeVfx_[7][0] > 0.01f ? typeVfx_[7][0] : 0.85f;
-        streak = typeVfx_[7][1] > 0.01f ? typeVfx_[7][1] : 0.70f;
+        // 允许 0: 禁止用 >0.01 回落默认, 否则面板拉到 0 仍可见
+        if (typeVfx_[7][3] >= 0.5f) {
+            density = typeVfx_[7][0];
+            streak = typeVfx_[7][1];
+        } else {
+            density = 0.85f;
+            streak = 0.70f;
+        }
         return;
     }
     intensity = std::clamp(rate / 40.0f, 0.35f, 2.2f);

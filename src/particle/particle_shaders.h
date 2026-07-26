@@ -2129,6 +2129,7 @@ float hash21(vec2 p){
 
 // 无网格雨帘: 3x3 邻域软采样 + 大抖动中心, 禁止一格一丝瓷砖感
 float rainLayer(vec2 uv, float densX, float densY, float speed, float lean, float thick, float thresh, float seed){
+  if(thick < 1e-4 || thresh <= 0.0) return 0.0;
   vec2 u = uv;
   u.x += u.y * lean;
   vec2 g = u * vec2(densX, densY);
@@ -2141,7 +2142,7 @@ float rainLayer(vec2 uv, float densX, float densY, float speed, float lean, floa
       vec2 f = g - gid;
       vec2 ctr = 0.5 + (vec2(hash21(gid+1.7+seed), hash21(gid+4.3+seed)) - 0.5) * 1.15;
       float tw = thick * (0.55 + 0.7 * hash21(gid + 8.1 + seed));
-      float x = (f.x - ctr.x) / max(tw, 1e-3);
+      float x = (f.x - ctr.x) / max(tw, 1e-4);
       float ph = hash21(gid + 11.0 + seed);
       float fall = fract(u.y * (0.35 + 0.9 * densY * 0.02) + uTime * speed * (0.75 + 0.5 * rnd) + ph * 4.7);
       float len = 0.18 + 0.55 * hash21(gid + 15.0 + seed);
@@ -2158,11 +2159,12 @@ float rainLayer(vec2 uv, float densX, float densY, float speed, float lean, floa
 // 返回: x=暗玻璃水体, y=脊线高光 (白色只走 y)
 vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr){
   // 雨配套落地: 尺寸缩小约 90%, 玻璃折射感
+  if(splashStr < 0.001) return vec2(0.0);
   float gY = 0.08;
   float body = 0.0;
   float crestAcc = 0.0;
   float rate = mix(2.0, 6.5, clamp(inten * 0.65, 0.0, 1.0));
-  float str = clamp(splashStr, 0.25, 1.5) * 0.55;
+  float str = clamp(splashStr, 0.0, 1.5) * 0.55;
   const float SZ = 0.10; // ~90% 缩小
   for(int k=0;k<7;k++){
     float fk = float(k);
@@ -2200,11 +2202,11 @@ void main(){
   float fallBoost = 1.0 + clamp((-uWind.y) * wF * 0.015, -0.25, 0.45);
   float inten = clamp(uIntensity, 0.0, 2.5);
   float densMul = clamp(uDensity, 0.0, 1.5);
-  // 粗细↑ → 雨丝更粗 (thick 为横向高斯尺度, 越大越粗)
-  float thick = mix(0.022, 0.088, clamp(uStreak / 1.5, 0.0, 1.0));
-  float densGate = clamp(inten * 0.45 + densMul * 0.55, 0.0, 1.0);
-  // 密度↑ → 保留更多格子出丝 (rnd<=thresh 才画; thresh 越大越密)
-  float thresh = mix(0.22, 0.88, densGate);
+  float streak01 = clamp(uStreak / 1.5, 0.0, 1.0);
+  float dens01 = clamp(densMul / 1.5, 0.0, 1.0);
+  // 粗细=0 → 无线宽; 密度=0 → 不出丝 (禁止下限钳制)
+  float thick = 0.088 * streak01;
+  float thresh = dens01 * 0.92;
 
   float a = 0.0;
   if(uTestMode != 0){
@@ -2217,13 +2219,16 @@ void main(){
     a = core * along * micro * edgeSoft * 1.25;
   } else {
     float sBase = fallPx * fallBoost / H;
-    float dScale = mix(0.8, 1.4, densMul / 1.5);
-    a += rainLayer(uv,            52.0*dScale, 14.0, sBase*14.0*1.05, lean,       thick,       thresh, 0.0) * 0.65;
-    a += rainLayer(uv*1.31+3.7,   78.0*dScale, 18.0, sBase*18.0*1.15, lean*1.1,   thick*0.72, max(thresh-0.08, 0.12), 17.0) * 0.42;
-    a += rainLayer(uv*0.68-1.9,   34.0*dScale, 10.0, sBase*10.0*0.92, lean*0.85,  thick*1.2,  min(thresh+0.06, 0.95), 41.0) * 0.38;
-    a += rainLayer(uv*2.05+9.2,  110.0*dScale, 22.0, sBase*22.0*1.22, lean*1.18,  thick*0.5,  max(thresh-0.12, 0.10), 73.0) * 0.26;
-    a *= mix(0.5, 1.3, clamp(inten * 0.5, 0.0, 1.0));
-    float splashStr = clamp(uSplash * 0.85 + densMul * 0.35, 0.35, 1.5);
+    // 密度/粗细任一为 0: 雨丝层全关 (水花仍可由 uSplash 控制)
+    if(dens01 > 0.001 && streak01 > 0.001){
+      float dScale = mix(0.55, 1.4, dens01);
+      a += rainLayer(uv,            52.0*dScale, 14.0, sBase*14.0*1.05, lean,       thick,       thresh, 0.0) * 0.65;
+      a += rainLayer(uv*1.31+3.7,   78.0*dScale, 18.0, sBase*18.0*1.15, lean*1.1,   thick*0.72, max(thresh-0.08, 0.0), 17.0) * 0.42;
+      a += rainLayer(uv*0.68-1.9,   34.0*dScale, 10.0, sBase*10.0*0.92, lean*0.85,  thick*1.2,  min(thresh+0.06, 0.95), 41.0) * 0.38;
+      a += rainLayer(uv*2.05+9.2,  110.0*dScale, 22.0, sBase*22.0*1.22, lean*1.18,  thick*0.5,  max(thresh-0.12, 0.0), 73.0) * 0.26;
+      a *= mix(0.5, 1.3, clamp(inten * 0.5, 0.0, 1.0));
+    }
+    float splashStr = clamp(uSplash * 0.85 + densMul * 0.35, 0.0, 1.5);
     vec2 gi = groundImpacts(uv, lean, inten, splashStr * mix(0.7, 1.3, clamp(inten,0.0,1.0)));
     float rainA = a;
     float bodyA = clamp(gi.x, 0.0, 0.45);
