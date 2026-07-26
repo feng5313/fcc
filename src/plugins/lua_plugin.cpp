@@ -67,6 +67,10 @@ static std::mutex g_callbackMutex;
 
 static std::atomic<bool> g_shuttingDown{false};
 
+// Lua state mutex: ensures fcc_lua_exec (background threads) and pluginUpdate
+// (main thread) never access the Lua state concurrently.
+static std::mutex g_luaStateMutex;
+
 // ============================================================================
 // Helper: log via host API
 // ============================================================================
@@ -1267,6 +1271,9 @@ static void eventThreadFunc() {
         std::vector<int> cbs;
         {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbImageLoaded;}
         if (cbs.empty()) continue;
+        // Lock Lua state to prevent concurrent access with pluginUpdate/fcc_lua_exec
+        std::lock_guard<std::mutex> lk(g_luaStateMutex);
+        if (!g_L) break;
         for (int ref : cbs) {
             lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
             lua_pushstring(g_L, source.c_str());
@@ -1310,6 +1317,12 @@ static double s_lastUpdateTime = 0;
 static const double UPDATE_THROTTLE = 0.1;
 static void pluginUpdate(double curTime) {
     if (!g_luaReady || !g_L) return;
+
+    // Try to lock Lua state. If a background thread (fcc_lua_exec) is running
+    // blocking HTTP requests, skip this frame's callbacks instead of freezing UI.
+    std::unique_lock<std::mutex> lk(g_luaStateMutex, std::try_to_lock);
+    if (!lk.owns_lock()) return;  // Background Lua execution in progress, skip
+
     std::vector<int> cbs;
     {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbUpdates;}
     if (cbs.empty()) return;
@@ -1362,7 +1375,9 @@ static void pluginShutdown() {
     g_eventThreadRunning.store(false);
     g_imageEventCV.notify_all();
     if (g_eventThread.joinable()) g_eventThread.join();
+    // Wait for any background fcc_lua_exec to finish before closing Lua state
     if (g_luaReady && g_L) {
+        std::lock_guard<std::mutex> lk(g_luaStateMutex);
         for (int ref : g_cbUpdates) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         for (int ref : g_cbImageLoaded) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         for (int ref : g_cbInputs) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
@@ -1414,12 +1429,15 @@ const FccPluginApi* fcc_plugin_get_api(void) {
 
 // ============================================================================
 // Exported function: fcc_lua_exec
-// Allows host (music_control_panel.cpp etc.) to execute Lua code in the
-// plugin's Lua state. Thread-safe via a simple flag checked in update().
-// This is called from the main exe via GetProcAddress on fcc_lua_plugin.dll.
+// Thread-safe: locks g_luaStateMutex to prevent concurrent Lua state access
+// with pluginUpdate (main thread). This blocks until the Lua code completes,
+// which is fine since callers run on background threads.
 // ============================================================================
 extern "C" __declspec(dllexport) int fcc_lua_exec(const char* code) {
     if (!g_luaReady || !g_L || !code) return -1;
+    if (g_shuttingDown.load()) return -1;
+    std::lock_guard<std::mutex> lk(g_luaStateMutex);
+    if (!g_L) return -1;  // Re-check after acquiring lock (may have been closed)
     int top = lua_gettop(g_L);
     int r = luaL_dostring(g_L, code);
     if (r != LUA_OK) {
