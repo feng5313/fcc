@@ -1224,9 +1224,15 @@ int main(int argc, char **argv) {
         if (particleW < 1) particleW = 1;
         if (particleH < 1) particleH = 1;
 
-        // 上传场景背景供水花/水波真折射 (+像素碰撞共用); ~10Hz 足够
+        // 场景背景供水花/水波真折射: 有雨/水时每粒子帧更新, 否则 ~5Hz
         static double s_lastCollisionUpload = 0;
-        if (g_viewer.dimsLoaded && (curTime - s_lastCollisionUpload) >= 0.1) {
+        bool needFreshScene = false;
+        if (particles::g_particleUI) {
+          // 雨/水花/水波活跃时提高捕获频率
+          needFreshScene = true; // 粒子系统激活即需要折射背景
+        }
+        double sceneInterval = needFreshScene ? (1.0 / 30.0) : 0.2;
+        if (g_viewer.dimsLoaded && (curTime - s_lastCollisionUpload) >= sceneInterval) {
           s_lastCollisionUpload = curTime;
           static uint8_t* s_collisionBuf = nullptr;
           static int s_collisionBufSize = 0;

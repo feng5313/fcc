@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #include "imgui_impl_opengl3_loader.h"
 
@@ -1895,6 +1896,8 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
                                              pendingCollisionBgH_,
                                              pendingCollisionBgIsBGRA_);
         hasPendingCollisionBg_ = false;
+        if (g_particleSystem)
+            g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
     }
 
     // 碰撞系统需要FBO名；interop路径由调用方 setCollisionFBO
@@ -2005,6 +2008,8 @@ bool ParticleUI::renderToPixels(unsigned char* pixelBuffer, int w, int h, float 
                                              pendingCollisionBgH_,
                                              pendingCollisionBgIsBGRA_);
         hasPendingCollisionBg_ = false;
+        if (g_particleSystem)
+            g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
     }
 
     setCollisionFBO(s_fbo, w, h);
@@ -2279,6 +2284,25 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
     g_particleSystem->setScreenSize(w, h);
     screenW_ = w;
     screenH_ = h;
+
+    // 水花/水波验收必须绑定高对比棋盘场景, 否则黑底「合成波」测不到真折射/白面片
+    if ((type == 14 || type == 15) && g_collisionSystem) {
+        std::vector<uint8_t> probe((size_t)w * (size_t)h * 4u);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                size_t i = ((size_t)y * (size_t)w + (size_t)x) * 4u;
+                bool cell = ((x / 24) ^ (y / 24)) & 1;
+                // 亮格偏暖、暗格偏冷青 — 折射位移后通道/明暗必须跟着变
+                if (cell) {
+                    probe[i+0] = 210; probe[i+1] = 170; probe[i+2] = 90; probe[i+3] = 255;
+                } else {
+                    probe[i+0] = 20; probe[i+1] = 55; probe[i+2] = 95; probe[i+3] = 255;
+                }
+            }
+        }
+        g_collisionSystem->uploadBackground(probe.data(), w, h, false);
+        g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
+    }
 
     // 注入单个粒子到SSBO (清零+写1个粒子)
     g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size);

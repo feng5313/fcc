@@ -921,13 +921,13 @@ void renderSplash(inout vec3 rgb, inout float alpha, float va, float vb, float v
     float aAcc = clamp((crown*1.4 + crownLift + spokes*1.9 + foam*0.8) * centerHole, 0.0, 1.0);
     float fres = pow(clamp(1.0 - abs(p.y)*0.55, 0.0, 1.0), 3.5);
     float rimEdge = exp(-pow(abs(rad - crownR)*22.0, 2.0)) * fade;
-    float spec = (pow(tipHi, 1.8)*4.0 + pow(rimEdge, 3.0)*fres*2.5);
-    vec3 body = vec3(0.08,0.18,0.28)*(0.55+0.45*fres);
-    float bodyA = clamp(aAcc*0.32, 0.0, 0.40) * vColor.a * smoothstep(0.0, 0.05, vLifeRatio);
-    float specA = clamp(spec, 0.0, 0.85) * vColor.a;
-    float outA = clamp(bodyA + specA, 0.0, 0.75);
-    // 预乘: 暗体 + 稀疏白高光
-    rgb = body*bodyA + vec3(1.0)*specA;
+    // billboard 兜底: 深色玻璃体 + 极稀刀口 (禁止 tipHi 刷白面片)
+    float spec = (pow(tipHi, 4.5)*0.55 + pow(rimEdge, 5.0)*fres*0.8);
+    vec3 body = vec3(0.05,0.12,0.20)*(0.55+0.45*fres);
+    float bodyA = clamp(aAcc*0.28, 0.0, 0.42) * vColor.a * smoothstep(0.0, 0.05, vLifeRatio);
+    float specA = clamp(spec, 0.0, 0.28) * vColor.a;
+    float outA = clamp(bodyA + specA, 0.0, 0.55);
+    rgb = body*bodyA + vec3(0.9,0.95,1.0)*specA;
     alpha = outA;
 }
 
@@ -956,12 +956,12 @@ void renderRipple(inout vec3 rgb, inout float alpha, float va, float vb, float v
     aAcc *= hollow;
     crest *= hollow;
     float fres = pow(clamp(1.0 - abs(p.y)*0.4, 0.0, 1.0), 3.5);
-    float spec = pow(clamp(crest, 0.0, 1.0), 8.0) * fres * 3.5;
-    vec3 body = vec3(0.06,0.14,0.24)*(0.5+0.5*fres);
-    float bodyA = clamp(aAcc*0.28, 0.0, 0.38) * vColor.a * smoothstep(0.0, 0.04, vLifeRatio);
-    float specA = clamp(spec, 0.0, 0.8) * vColor.a;
-    float outA = clamp(bodyA + specA, 0.0, 0.72);
-    rgb = body*bodyA + vec3(1.0)*specA;
+    float spec = pow(clamp(crest, 0.0, 1.0), 10.0) * fres * 1.2;
+    vec3 body = vec3(0.05,0.12,0.20)*(0.5+0.5*fres);
+    float bodyA = clamp(aAcc*0.26, 0.0, 0.40) * vColor.a * smoothstep(0.0, 0.04, vLifeRatio);
+    float specA = clamp(spec, 0.0, 0.28) * vColor.a;
+    float outA = clamp(bodyA + specA, 0.0, 0.55);
+    rgb = body*bodyA + vec3(0.9,0.95,1.0)*specA;
     alpha = outA;
 }
 
@@ -1769,7 +1769,6 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   plume*=exp(-pow((h-up)*3.2, 2.0));
   plume*=smoothstep(-0.2, 0.02, h);
   float beads=0.0;
-  float beadCore=0.0;
   int nBead = (type==14u) ? 8 : 5;
   for(int s=0;s<8;s++){
    if(s>=nBead)break;
@@ -1779,7 +1778,6 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
    float hz=(0.06+0.48*imp*(1.0-t)*fract(float(s)*0.31+0.07))*scale;
    float bd=exp(-length(vec3(pq-dir*dropR, h-hz))*(8.0+2.5*va));
    beads+=bd;
-   beadCore+=pow(bd, 3.0);
   }
   float pad=exp(-rad*rad*7.0/max(scale,0.2))*exp(-abs(h)*7.0)*0.18*(1.0-t);
   float shape=(plume*1.2+beads*(0.9+1.0*vb)+pad)*lifeGate;
@@ -1790,14 +1788,9 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   // Fresnel / 假法线: 边缘与朝向镜头掠射处反射更强
   float ndv=clamp(1.0-abs(p.z)*1.05,0.0,1.0);
   float fres=pow(ndv, 4.0);
-  // 高光只在: 水珠核尖 + 羽流外沿 (高次幂 → 极稀疏)
-  float crownR=0.12+t*(0.35+0.2*vc)*imp*scale;
-  float rimEdge=exp(-pow((rad-crownR)*14.0,2.0))*plume;
-  float hi=pow(beadCore, 1.8)*5.5 + pow(rimEdge, 2.5)*fres*3.5
-         + pow(clamp(n,0.0,1.0), 14.0)*fres*0.55;
-  // 水体: 暗青玻璃发射极弱; 白色严格只加在 hi
-  emitCol=vec3(0.06,0.14,0.22)*(0.55+0.45*fres) + vec3(1.0)*hi;
-  absorb=dens*0.22;
+  // 水体仅暗青吸收体; 高光交给最终折射 pass 刀口 (此处禁止注白)
+  emitCol=vec3(0.03,0.08,0.14)*(0.45+0.55*fres);
+  absorb=dens*0.38;
  } else if(type==15u || (type==7u && splash>=1.5)){
   // 水波: 通透暗环 + 仅脊线刀口高光 (禁止整圈刷白)
   float va=uTypeVfx[15].x, vb=uTypeVfx[15].y, vc=uTypeVfx[15].z;
@@ -1830,10 +1823,9 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   shape*=0.72+0.28*n;
   dens=shape*0.48;
   float fres=pow(clamp(1.0-abs(p.z)*1.2,0.0,1.0), 3.5);
-  // 脊线刀口: 带宽仍远小于环体, 但峰值够亮以形成可见高光点
-  float hi=pow(clamp(crest,0.0,1.0), 6.0)*fres*9.0 + pow(clamp(aAcc*n,0.0,1.0), 14.0)*0.4;
-  emitCol=vec3(0.05,0.12,0.20)*(0.5+0.5*fres) + vec3(1.0)*hi;
-  absorb=dens*0.16;
+  // 仅暗体密度; 白高光只在最终折射 pass (crest 只影响吸收厚薄)
+  emitCol=vec3(0.03,0.08,0.13)*(0.45+0.55*fres);
+  absorb=dens*(0.28+0.10*clamp(crest,0.0,1.0));
  } else if(type==9u){
   // Niagara 式闪电: 细蓝白核 + 分叉 + 宽冷色辉光 (禁止白棍面片)
   float va=uTypeVfx[9].x, vb=uTypeVfx[9].y, vc=uTypeVfx[9].z;
@@ -2046,55 +2038,56 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   rgb=min(rgb, vec3(1.0,0.82,0.35));
  }
  alpha=clamp((1.0-transm)*vColor.a*lifeFade*bodyFade,0.0,1.0);
- // 水花/水波: 屏幕空间折射 (像素位移+色散+吸收明暗) → 3D 玻璃体
+ // 水花/水波: 深色玻璃折射 — 强 UV 位移 + Beer 明暗; 禁止亮场原样贴成白面片
  bool isWater=(vType==14u||vType==15u||(vType==7u&&vSplash>=0.5));
  if(isWater){
-  float lum=dot(rgb, vec3(0.299,0.587,0.114));
   float cover=clamp(alpha, 0.0, 1.0);
-  // 假法线: 局部位形 + 密度起伏 → 折射偏移方向
-  vec3 Np=normalize(vLocalPos + vec3(0.0, 0.0, 0.35));
-  float ndv=clamp(abs(Np.z), 0.0, 1.0);
-  float fres=pow(1.0-ndv, 3.0);
-  // 高光: 密度尖峰 + Fresnel 刀口 (不依赖黑底 accum)
-  float tipHi=pow(smoothstep(0.07, 0.20, peakDens), 3.0);
-  float rimHi=pow(fres, 2.2)*cover*0.65;
-  float spec=max(smoothstep(0.35, 0.95, lum), max(tipHi, rimHi));
-  // 折射强度随厚度/覆盖增大 (IoR 水≈1.33 的位移量)
-  float thick=clamp(peakDens*2.2+cover, 0.0, 1.5);
-  float bend=mix(0.018, 0.055, clamp(thick,0.0,1.0)) * (0.55+0.45*cover);
-  vec2 screenUV=gl_FragCoord.xy/max(uScreenSize,vec2(1.0));
-  // 背景纹理 top-down: 翻 Y 对齐
-  vec2 baseUV=vec2(screenUV.x, 1.0-screenUV.y);
-  vec2 offset=Np.xy*bend;
-  // 涟漪: 径向法线更强
+  vec3 Np=normalize(vLocalPos+vec3(0.0,0.0,0.35));
+  vec2 gN=vec2(dFdx(cover), dFdy(cover));
+  float gLen=length(gN);
+  if(gLen>1e-5){ Np.xy+=normalize(gN)*0.85; Np=normalize(Np); }
+  float fres=pow(clamp(1.0-abs(Np.z),0.0,1.0), 3.2);
+  // 位移必须肉眼可见: ~24–56 屏像素
+  float pxBend=mix(24.0, 56.0, clamp(cover*0.85+fres*0.15,0.0,1.0));
+  vec2 offset=(Np.xy*pxBend)/max(uScreenSize,vec2(1.0));
   if(vType==15u || (vType==7u && vSplash>=1.5)){
    vec2 radial=length(vLocalPos.xy)>1e-4 ? normalize(vLocalPos.xy) : vec2(1.0,0.0);
-   offset = radial * bend * (1.2+0.8*fres);
+   offset=radial*(pxBend*(1.0+0.55*fres))/max(uScreenSize,vec2(1.0));
   }
-  vec3 refr=vec3(0.0);
+  vec2 baseUV=vec2(gl_FragCoord.x/max(uScreenSize.x,1.0), 1.0-gl_FragCoord.y/max(uScreenSize.y,1.0));
+  vec3 glass=vec3(0.045,0.11,0.18);
+  vec3 refr;
   if(uHasScene!=0){
-   // 色散: R/G/B 不同位移 → 玻璃棱镜感
-   float r=texture(uSceneTex, clamp(baseUV+offset*1.12, 0.0, 1.0)).r;
-   float g=texture(uSceneTex, clamp(baseUV+offset, 0.0, 1.0)).g;
-   float b=texture(uSceneTex, clamp(baseUV+offset*0.88, 0.0, 1.0)).b;
-   refr=vec3(r,g,b);
-   // Beer 吸收: 厚处略压暗偏青 → 明暗立体
-   vec3 absorbCol=vec3(0.22, 0.10, 0.06);
-   refr*=exp(-absorbCol*thick*1.8);
-   // Fresnel 掠射加亮
-   refr=mix(refr, refr*1.25+vec3(0.06), fres*0.55);
-   float sceneLum=dot(refr, vec3(0.299,0.587,0.114));
-   if(sceneLum < 0.02){
-    refr=vec3(0.10,0.22,0.34)*(0.55+0.45*fres);
+   // RGB 色散位移 (采样场景, 再压进深色玻璃 — 亮图也不能变白卡)
+   vec3 sc;
+   sc.r=texture(uSceneTex, clamp(baseUV+offset*1.22,0.0,1.0)).r;
+   sc.g=texture(uSceneTex, clamp(baseUV+offset,0.0,1.0)).g;
+   sc.b=texture(uSceneTex, clamp(baseUV+offset*0.78,0.0,1.0)).b;
+   float sceneLum=dot(sc,vec3(0.299,0.587,0.114));
+   if(sceneLum<0.02){
+    vec2 q=baseUV+offset*3.0;
+    float waves=0.5+0.5*sin(q.x*88.0+q.y*12.0)*sin(q.y*66.0);
+    sc=vec3(0.10,0.22,0.34)*(0.40+0.90*waves);
    }
+   // 最多带 68% 场景色, 其余深色玻璃 — 可见位移且杜绝白面片
+   refr=mix(glass, sc, 0.68);
+   refr*=exp(-vec3(0.70,0.32,0.18)*cover*3.0); // Beer: 厚处明显变暗
+   refr*=(0.75+0.38*fres);
+   refr=min(refr, vec3(0.62,0.68,0.74)); // 硬顶: 水体通道绝不能冲白
   } else {
-   refr=vec3(0.10,0.22,0.34)*(0.55+0.45*fres);
+   vec2 q=baseUV+offset*3.0;
+   float waves=0.5+0.5*sin(q.x*88.0)*sin(q.y*66.0+q.x*18.0);
+   refr=glass*(0.55+1.05*waves)*(0.75+0.45*fres);
   }
-  // 尖端/脊线插值到白 (稀疏, 非整团)
-  refr=mix(refr, vec3(1.0), clamp(spec, 0.0, 1.0));
-  float bodyA=clamp(cover*mix(0.55, 0.92, thick*0.5), 0.0, 0.92);
-  float outA=clamp(bodyA + spec*0.55, 0.0, 0.95);
-  rgb=refr;
+  // 刀口高光: 极尖极稀, 带宽用更高次幂
+  float crest=pow(smoothstep(0.06, 0.22, gLen), 8.0)*fres;
+  if(vType==15u || (vType==7u && vSplash>=1.5))
+   crest=max(crest, pow(smoothstep(0.07,0.20,gLen), 9.0)*0.85);
+  float bodyA=clamp(cover*0.55, 0.0, 0.62); // 半透, 非贴纸
+  float crestA=clamp(crest*0.45, 0.0, 0.35);
+  vec3 premul=refr*bodyA + vec3(0.92,0.95,1.0)*crestA;
+  float outA=clamp(bodyA+crestA, 0.0, 0.78);
+  rgb=premul/max(outA,1e-4);
   alpha=outA;
  }
  if(vType==11u||vType==12u){
@@ -2289,30 +2282,43 @@ void main(){
     float rainA = a;
     float bodyW = clamp(gi.x * 0.85, 0.0, 0.75);
     float crestW = clamp(gi.y * 0.90, 0.0, 0.95);
-    // 落地水花: 真折射 — 屏幕导数估斜率 → 位移采样背景
+    // 落地水花: 深色玻璃折射 — 强位移 + Beer; 禁止亮场白面片
     vec3 waterRgb = vec3(0.0);
     float waterA = 0.0;
     if(bodyW + crestW > 0.01){
-      float cover = clamp(bodyW + crestW * 0.35, 0.0, 1.0);
-      vec2 n2 = vec2(dFdx(bodyW), dFdy(bodyW));
-      float nlen = length(n2);
-      if(nlen > 1e-6) n2 /= nlen; else n2 = vec2(0.0, 1.0);
-      float bend = mix(0.012, 0.048, cover);
+      float cover = clamp(bodyW + crestW * 0.20, 0.0, 1.0);
+      vec2 gN = vec2(dFdx(bodyW), dFdy(bodyW));
+      float gLen = length(gN);
+      vec2 n2 = gLen > 1e-6 ? gN / gLen : vec2(0.0, 1.0);
+      float pxBend = mix(22.0, 48.0, cover);
+      vec2 offset = n2 * pxBend / max(uScreenSize, vec2(1.0));
       vec2 baseUV = vec2(uv.x, 1.0 - uv.y);
-      vec2 offset = n2 * bend;
-      vec3 refr = vec3(0.10, 0.22, 0.34);
+      vec3 glass = vec3(0.045, 0.11, 0.18);
+      vec3 refr;
       if(uHasScene != 0){
-        float rr = texture(uSceneTex, clamp(baseUV + offset * 1.12, 0.0, 1.0)).r;
-        float gg = texture(uSceneTex, clamp(baseUV + offset, 0.0, 1.0)).g;
-        float bb = texture(uSceneTex, clamp(baseUV + offset * 0.88, 0.0, 1.0)).b;
-        refr = vec3(rr, gg, bb);
-        refr *= exp(-vec3(0.20, 0.10, 0.06) * cover * 1.6);
-        if(dot(refr, vec3(0.299,0.587,0.114)) < 0.02)
-          refr = vec3(0.10, 0.22, 0.34) * (0.6 + 0.4 * cover);
+        vec3 sc;
+        sc.r = texture(uSceneTex, clamp(baseUV + offset * 1.22, 0.0, 1.0)).r;
+        sc.g = texture(uSceneTex, clamp(baseUV + offset, 0.0, 1.0)).g;
+        sc.b = texture(uSceneTex, clamp(baseUV + offset * 0.78, 0.0, 1.0)).b;
+        float sceneLum = dot(sc, vec3(0.299,0.587,0.114));
+        if(sceneLum < 0.02){
+          vec2 q = baseUV + offset * 3.0;
+          float waves = 0.5 + 0.5 * sin(q.x * 88.0) * sin(q.y * 66.0);
+          sc = vec3(0.10, 0.22, 0.34) * (0.40 + 0.90 * waves);
+        }
+        refr = mix(glass, sc, 0.68);
+        refr *= exp(-vec3(0.70, 0.32, 0.18) * cover * 3.0);
+        refr = min(refr, vec3(0.62, 0.68, 0.74));
+      } else {
+        vec2 q = baseUV + offset * 3.0;
+        float waves = 0.5 + 0.5 * sin(q.x * 88.0) * sin(q.y * 66.0);
+        refr = glass * (0.55 + 1.05 * waves);
       }
-      refr += vec3(1.0) * crestW * 0.9;
-      waterA = clamp(cover * 0.75 + crestW * 0.4, 0.0, 0.92);
-      waterRgb = refr;
+      float crest = pow(smoothstep(0.05, 0.18, gLen), 8.0) + pow(crestW, 6.0) * 0.35;
+      float bodyA = clamp(cover * 0.50, 0.0, 0.58);
+      float crestA = clamp(crest * 0.40, 0.0, 0.32);
+      waterA = clamp(bodyA + crestA, 0.0, 0.72);
+      waterRgb = (refr * bodyA + vec3(0.92, 0.95, 1.0) * crestA) / max(waterA, 1e-4);
     }
     a = rainA + waterA;
     a *= clamp(uOpacity, 0.0, 1.0);
