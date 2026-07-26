@@ -76,11 +76,12 @@ inline const char* typeName(ParticleType t) {
 inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     switch (t) {
     case ParticleType::Rain:      a=0.85f; b=0.70f; c=0.65f; break; // 密度/雨丝粗细/水花
-    case ParticleType::Snow:      a=0.65f; b=0.55f; c=0.45f; break; // 蓬松/闪光/翻滚
+    case ParticleType::Snow:      a=0.70f; b=0.65f; c=0.55f; break; // 蓬松/闪光/翻滚
     case ParticleType::Lightning: a=0.80f; b=0.70f; c=0.55f; break; // 长度/曲折/分叉
     case ParticleType::Fire:      a=0.85f; b=0.65f; c=0.70f; break; // 强度/湍流/热度
-    case ParticleType::Steam:     a=0.95f; b=0.70f; c=0.35f; break; // 密度/柔软/变化(默认更浓)
-    case ParticleType::Smoke:     a=1.05f; b=0.70f; c=0.35f; break; // 密度/暗度/变化
+    case ParticleType::Firefly:   a=2.00f; b=0.60f; c=0.50f; break; // 飞行速度: 1=原速, 2=默认(×2), 范围0~10
+    case ParticleType::Steam:     a=0.80f; b=0.85f; c=0.40f; break; // 密度/柔软/变化 — 变化默认缓滚
+    case ParticleType::Smoke:     a=0.80f; b=0.65f; c=0.40f; break; // 密度/暗度/变化
     case ParticleType::Splash:    a=0.90f; b=0.80f; c=0.55f; break; // 飞溅力度/密度/范围
     case ParticleType::Ripple:    a=0.70f; b=0.85f; c=0.60f; break; // 环数/清晰度/扩散
     default:                      a=0.70f; b=0.60f; c=0.50f; break;

@@ -56,6 +56,27 @@ const VariantName g_petalNames[12] = {
     {u8"菊花","Chrysanthemum"}, {u8"风信子","Hyacinth"}, {u8"月见草","EveningPrimrose"},
     {u8"茶花","Camellia"}, {u8"梅花","PlumBlossom"}, {u8"腊梅","Wintersweet"}
 };
+const VariantName g_snowNames[10] = {
+    {u8"枝状晶","Dendrite"}, {u8"扇形板","SectorPlate"},
+    {u8"针柱晶","Needle"}, {u8"星状板","StellarPlate"},
+    {u8"卡通星","CartoonStar"}, {u8"蓬松雪","Fluffy"},
+    {u8"几何晶","Geometric"}, {u8"符文晶","RuneCrystal"},
+    {u8"螺旋冰","SpiralIce"}, {u8"棱光莲","PrismLotus"}
+};
+const VariantName g_steamNames[10] = {
+    {u8"水蒸气01","Steam01"}, {u8"水蒸气02","Steam02"},
+    {u8"毒气01","Toxic01"}, {u8"毒气02","Toxic02"},
+    {u8"白云01","WhiteCloud01"}, {u8"白云02","WhiteCloud02"},
+    {u8"乌云01","DarkCloud01"}, {u8"乌云02","DarkCloud02"},
+    {u8"雾气01","Mist01"}, {u8"雾气02","Mist02"}
+};
+const VariantName g_smokeNames[10] = {
+    {u8"黑烟01","BlackSmoke01"}, {u8"黑烟02","BlackSmoke02"},
+    {u8"灰烟01","GreySmoke01"}, {u8"灰烟02","GreySmoke02"},
+    {u8"白烟01","WhiteSmoke01"}, {u8"白烟02","WhiteSmoke02"},
+    {u8"油烟","OilSmoke"}, {u8"焦烟","BurnSmoke"},
+    {u8"毒烟","ToxicSmoke"}, {u8"火山烟","VolcanoSmoke"}
+};
 
 // 宽/长 — 对照真实花瓣: 玉兰窄卵≈0.42, 腊梅圆卵≈0.82, 彼岸花极窄等
 static const float kPetalAspect[12] = {
@@ -152,19 +173,49 @@ void getPetalClassicColor(int variantIndex, float& hue, float& sat, float& lit) 
     hue = cols[i][0]; sat = cols[i][1]; lit = cols[i][2];
 }
 
+void getSteamClassicColor(int variantIndex, float& hue, float& sat, float& lit) {
+    switch (std::clamp(variantIndex, 0, 9)) {
+    case 0: hue=200.f; sat=0.01f; lit=0.96f; break; // 水蒸气01 洁白细汽
+    case 1: hue=40.f;  sat=0.02f; lit=0.96f; break; // 水蒸气02 暖白团汽
+    case 2: hue=95.f;  sat=0.75f; lit=0.48f; break; // 毒气01 黄绿
+    case 3: hue=285.f; sat=0.55f; lit=0.42f; break; // 毒气02 紫雾
+    case 4: hue=0.f;   sat=0.00f; lit=0.96f; break; // 白云01 洁白
+    case 5: hue=210.f; sat=0.02f; lit=0.95f; break; // 白云02 微蓝白
+    case 6: hue=220.f; sat=0.08f; lit=0.28f; break; // 乌云01 暴雨灰
+    case 7: hue=230.f; sat=0.12f; lit=0.22f; break; // 乌云02 铅灰
+    case 8: hue=200.f; sat=0.02f; lit=0.96f; break; // 雾气01 晨雾
+    default:hue=210.f; sat=0.03f; lit=0.96f; break; // 雾气02 冷雾
+    }
+}
+
+void getSmokeClassicColor(int variantIndex, float& hue, float& sat, float& lit) {
+    switch (std::clamp(variantIndex, 0, 9)) {
+    case 0: hue=25.f;  sat=0.10f; lit=0.12f; break; // 黑烟01
+    case 1: hue=20.f;  sat=0.08f; lit=0.08f; break; // 黑烟02 更浓
+    case 2: hue=0.f;   sat=0.02f; lit=0.42f; break; // 灰烟01
+    case 3: hue=210.f; sat=0.06f; lit=0.38f; break; // 灰烟02 冷灰
+    case 4: hue=40.f;  sat=0.04f; lit=0.78f; break; // 白烟01
+    case 5: hue=0.f;   sat=0.02f; lit=0.85f; break; // 白烟02 更淡
+    case 6: hue=30.f;  sat=0.45f; lit=0.28f; break; // 油烟 褐
+    case 7: hue=22.f;  sat=0.55f; lit=0.32f; break; // 焦烟 橙棕
+    case 8: hue=100.f; sat=0.55f; lit=0.35f; break; // 毒烟 绿
+    default:hue=15.f;  sat=0.40f; lit=0.22f; break; // 火山烟
+    }
+}
+
 void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& lit) {
     // 经典默认色 — 水/雪/电为近中性白, 禁止错误的“冰蓝”默认
     switch (type) {
     case ParticleType::Dandelion: hue=48.f;  sat=0.22f; lit=0.92f; break; // 奶油白绒
     case ParticleType::Paper:     hue=42.f;  sat=0.12f; lit=0.88f; break; // 暖米纸色
     case ParticleType::Spark:     hue=38.f;  sat=0.95f; lit=0.72f; break; // 炽热橙黄
-    case ParticleType::Firefly:   hue=78.f;  sat=0.95f; lit=0.85f; break; // 黄绿荧光
+    case ParticleType::Firefly:   hue=52.f;  sat=0.95f; lit=0.78f; break; // 暖黄荧光 (非青绿/蓝)
     case ParticleType::Snow:      hue=0.f;   sat=0.00f; lit=0.98f; break; // 纯白雪
     case ParticleType::Rain:      hue=0.f;   sat=0.04f; lit=0.88f; break; // 近无色水
     case ParticleType::Hail:      hue=0.f;   sat=0.03f; lit=0.93f; break; // 白冰
     case ParticleType::Lightning: hue=45.f;  sat=0.10f; lit=0.98f; break; // 暖白电弧 (非蓝)
     case ParticleType::Fire:      hue=22.f;  sat=0.95f; lit=0.55f; break; // 深橙焰
-    case ParticleType::Steam:     hue=40.f;  sat=0.04f; lit=0.94f; break; // 暖白汽雾
+    case ParticleType::Steam:     hue=200.f; sat=0.02f; lit=0.96f; break; // 默认洁白水蒸气
     case ParticleType::Smoke:     hue=25.f;  sat=0.08f; lit=0.22f; break; // 暖灰烟
     case ParticleType::Firework:  hue=8.f;   sat=0.95f; lit=0.70f; break; // 亮红金
     case ParticleType::Splash:    hue=195.f; sat=0.22f; lit=0.55f; break; // 玻璃青水体
@@ -191,27 +242,27 @@ bool ParticleTextureManager::init() {
 static struct { int w, h; } s_slotDims[TEX_COUNT];
 
 static void initSlotDims() {
-    // 从generateAll()的参数提取尺寸
+    // 全部贴图分辨率至少 256×256 (非方图时两边均 ≥256)
     for (int i = 0; i < TEX_LEAF_COUNT; i++) s_slotDims[TEX_LEAF_BASE + i] = {512, 512};
     for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {512, 512};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_DAND_BASE + i] = {128, 128};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {128, 128};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {64, 64};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_FLY_BASE + i] = {64, 64};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_SNOW_BASE + i] = {64, 64};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_RAIN_BASE + i] = {32, 64};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_HAIL_BASE + i] = {64, 64};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_LIGHT_BASE + i] = {64, 128};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_DAND_BASE + i] = {256, 256};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {256, 256};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {256, 256};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_FLY_BASE + i] = {256, 256};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_SNOW_BASE + i] = {256, 256};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_RAIN_BASE + i] = {256, 512};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_HAIL_BASE + i] = {256, 256};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_LIGHT_BASE + i] = {256, 512};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_FIRE_BASE + i] = {256, 384};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_STEAM_BASE + i] = {256, 256};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_SMOKE_BASE + i] = {128, 128};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_FW_BASE + i] = {64, 64};
-    s_slotDims[TEX_LASER] = {32, 128};
-    s_slotDims[TEX_INK] = {128, 128};
-    s_slotDims[TEX_WATER] = {128, 128};
-    s_slotDims[TEX_FROST] = {128, 128};
-    s_slotDims[TEX_CRACK] = {128, 128};
-    s_slotDims[TEX_PERLIN] = {128, 128};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_SMOKE_BASE + i] = {256, 256};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_FW_BASE + i] = {256, 256};
+    s_slotDims[TEX_LASER] = {256, 512};
+    s_slotDims[TEX_INK] = {256, 256};
+    s_slotDims[TEX_WATER] = {256, 256};
+    s_slotDims[TEX_FROST] = {256, 256};
+    s_slotDims[TEX_CRACK] = {256, 256};
+    s_slotDims[TEX_PERLIN] = {256, 256};
 }
 
 void ParticleTextureManager::computeLayout() {
@@ -294,7 +345,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     if (slot >= TEX_DAND_BASE && slot < TEX_DAND_BASE + 10) { out = ptex::generateDandelionVariant(slot-TEX_DAND_BASE, baseSeed); return; }
     // === 10种纸片 (33-42) ===
     if (slot >= TEX_PAPER_BASE && slot < TEX_PAPER_BASE + 10) {
-        ptex::PaperParams pa; pa.width=128; pa.height=128; pa.seed=slot-TEX_PAPER_BASE+1;
+        ptex::PaperParams pa; pa.width=256; pa.height=256; pa.seed=slot-TEX_PAPER_BASE+1;
         static const struct { int hue; float sat, lit; int fiber; } paperData[] = {
             {0,0.02f,0.92f,2},{50,0.5f,0.75f,3},{220,0.4f,0.65f,3},{10,0.5f,0.55f,3},
             {210,0.15f,0.82f,4},{40,0.08f,0.85f,30},{30,0.25f,0.65f,40},{35,0.15f,0.70f,25},
@@ -316,7 +367,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     if (slot >= TEX_HAIL_BASE && slot < TEX_HAIL_BASE + 10) { out = ptex::generateHailVariant(slot-TEX_HAIL_BASE, baseSeed); return; }
     // === 10种闪电 (93-102) ===
     if (slot >= TEX_LIGHT_BASE && slot < TEX_LIGHT_BASE + 10) {
-        int i=slot-TEX_LIGHT_BASE; ptex::LightningParams lp; lp.width=64; lp.height=128; lp.seed=baseSeed+i*7; lp.jaggedness=0.4f+i*0.08f; lp.branches=2+i; lp.glowWidth=2.0f+i*0.3f;
+        int i=slot-TEX_LIGHT_BASE; ptex::LightningParams lp; lp.width=256; lp.height=512; lp.seed=baseSeed+i*7; lp.jaggedness=0.4f+i*0.08f; lp.branches=2+i; lp.glowWidth=2.0f+i*0.3f;
         out = ptex::generateLightning(lp); return;
     }
     // === 10种火焰 (103-112) ===
@@ -326,8 +377,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     }
     // === 10种蒸汽 (113-122) ===
     if (slot >= TEX_STEAM_BASE && slot < TEX_STEAM_BASE + 10) {
-        int i=slot-TEX_STEAM_BASE; ptex::SteamParams sp; sp.width=256; sp.height=256; sp.seed=baseSeed+i*13; sp.softness=0.6f+i*0.03f; sp.billowScale=2.5f+i*0.3f;
-        out = ptex::generateSteam(sp); return;
+        out = ptex::generateSteamVariant(slot - TEX_STEAM_BASE, baseSeed); return;
     }
     // === 10种烟雾 (123-132) ===
     if (slot >= TEX_SMOKE_BASE && slot < TEX_SMOKE_BASE + 10) { out = ptex::generateSmokeVariant(slot-TEX_SMOKE_BASE, baseSeed); return; }
@@ -335,12 +385,12 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     if (slot >= TEX_FW_BASE && slot < TEX_FW_BASE + 10) { out = ptex::generateFireworkVariant(slot-TEX_FW_BASE, baseSeed); return; }
     // === 静态效果 (143-148) ===
     switch(slot) {
-    case TEX_LASER: { ptex::LaserParams lp; lp.width=32; lp.height=128; out=ptex::generateLaser(lp); return; }
-    case TEX_INK: { ptex::InkParams ip; ip.width=128; ip.height=128; out=ptex::generateInk(ip); return; }
-    case TEX_WATER: { ptex::WaterParams wp; wp.width=128; wp.height=128; out=ptex::generateWater(wp); return; }
-    case TEX_FROST: { ptex::FrostedGlassParams fp; fp.width=128; fp.height=128; out=ptex::generateFrostedGlass(fp); return; }
-    case TEX_CRACK: { ptex::CrackParams cp; cp.width=128; cp.height=128; out=ptex::generateCrack(cp); return; }
-    case TEX_PERLIN: out=ptex::generatePerlin(128,128,baseSeed,4.0f,5); return;
+    case TEX_LASER: { ptex::LaserParams lp; lp.width=256; lp.height=512; out=ptex::generateLaser(lp); return; }
+    case TEX_INK: { ptex::InkParams ip; ip.width=256; ip.height=256; out=ptex::generateInk(ip); return; }
+    case TEX_WATER: { ptex::WaterParams wp; wp.width=256; wp.height=256; out=ptex::generateWater(wp); return; }
+    case TEX_FROST: { ptex::FrostedGlassParams fp; fp.width=256; fp.height=256; out=ptex::generateFrostedGlass(fp); return; }
+    case TEX_CRACK: { ptex::CrackParams cp; cp.width=256; cp.height=256; out=ptex::generateCrack(cp); return; }
+    case TEX_PERLIN: out=ptex::generatePerlin(256,256,baseSeed,4.0f,5); return;
     }
 }
 
@@ -561,7 +611,7 @@ void ParticleTextureManager::generateAll() {
     dbgPrint("[ptex] generateAll: dandelion done\n"); fflush(stderr);
     // === 10种纸片 (TEX_PAPER_BASE=32..41) ===
     // 一半光滑纯色(报纸/杂志/色纸), 一半有纤维/做旧效果
-    { ptex::PaperParams pa; pa.width=128; pa.height=128;
+    { ptex::PaperParams pa; pa.width=256; pa.height=256;
       // 0: 白纸 — 纯色光滑
       pa.seed=1;pa.hue=0;pa.saturation=0.02f;pa.lightness=0.92f;pa.fiberDensity=2;textures[TEX_PAPER_BASE+0]=ptex::generatePaper(pa);
       // 1: 黄纸 — 纯色光滑
@@ -599,22 +649,22 @@ void ParticleTextureManager::generateAll() {
     for(int i=0;i<10;i++) textures[TEX_HAIL_BASE+i]=ptex::generateHailVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: hail done\n"); fflush(stderr);
     // === 10种闪电 (TEX_LIGHT_BASE) ===
-    for(int i=0;i<10;i++){ ptex::LightningParams lp; lp.width=64; lp.height=128; lp.seed=baseSeed+i*7; lp.jaggedness=0.4f+i*0.08f; lp.branches=2+i; lp.glowWidth=2.0f+i*0.3f; textures[TEX_LIGHT_BASE+i]=ptex::generateLightning(lp); }
+    for(int i=0;i<10;i++){ ptex::LightningParams lp; lp.width=256; lp.height=512; lp.seed=baseSeed+i*7; lp.jaggedness=0.4f+i*0.08f; lp.branches=2+i; lp.glowWidth=2.0f+i*0.3f; textures[TEX_LIGHT_BASE+i]=ptex::generateLightning(lp); }
     // === 10种火焰 (TEX_FIRE_BASE) ===
     for(int i=0;i<10;i++){ ptex::FireParams fp; fp.width=256; fp.height=384; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f; textures[TEX_FIRE_BASE+i]=ptex::generateFire(fp); }
-    // === 10种蒸汽 (TEX_STEAM_BASE) ===
-    for(int i=0;i<10;i++){ ptex::SteamParams sp; sp.width=256; sp.height=256; sp.seed=baseSeed+i*13; sp.softness=0.6f+i*0.03f; sp.billowScale=2.5f+i*0.3f; textures[TEX_STEAM_BASE+i]=ptex::generateSteam(sp); }
+    // === 10种蒸汽/云雾模型 (TEX_STEAM_BASE) ===
+    for(int i=0;i<10;i++) textures[TEX_STEAM_BASE+i]=ptex::generateSteamVariant(i, baseSeed);
     // === 10种烟雾 (TEX_SMOKE_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_SMOKE_BASE+i]=ptex::generateSmokeVariant(i,baseSeed);
     // === 10种烟花 (TEX_FW_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_FW_BASE+i]=ptex::generateFireworkVariant(i,baseSeed);
     // === 静态效果贴图 (142..147) ===
-    { ptex::LaserParams lp; lp.width=32; lp.height=128; textures[TEX_LASER]=ptex::generateLaser(lp); }
-    { ptex::InkParams ip; ip.width=128; ip.height=128; textures[TEX_INK]=ptex::generateInk(ip); }
-    { ptex::WaterParams wp; wp.width=128; wp.height=128; textures[TEX_WATER]=ptex::generateWater(wp); }
-    { ptex::FrostedGlassParams fp; fp.width=128; fp.height=128; textures[TEX_FROST]=ptex::generateFrostedGlass(fp); }
-    { ptex::CrackParams cp; cp.width=128; cp.height=128; textures[TEX_CRACK]=ptex::generateCrack(cp); }
-    textures[TEX_PERLIN]=ptex::generatePerlin(128,128,42,4.0f,5);
+    { ptex::LaserParams lp; lp.width=256; lp.height=512; textures[TEX_LASER]=ptex::generateLaser(lp); }
+    { ptex::InkParams ip; ip.width=256; ip.height=256; textures[TEX_INK]=ptex::generateInk(ip); }
+    { ptex::WaterParams wp; wp.width=256; wp.height=256; textures[TEX_WATER]=ptex::generateWater(wp); }
+    { ptex::FrostedGlassParams fp; fp.width=256; fp.height=256; textures[TEX_FROST]=ptex::generateFrostedGlass(fp); }
+    { ptex::CrackParams cp; cp.width=256; cp.height=256; textures[TEX_CRACK]=ptex::generateCrack(cp); }
+    textures[TEX_PERLIN]=ptex::generatePerlin(256,256,42,4.0f,5);
     dbgPrint("[ptex] generateAll: all textures generated, building atlas...\n"); fflush(stderr);
 
     // 构建2D图集
@@ -778,9 +828,11 @@ void ParticleTextureManager::saveAtlasPNGs(const char* dir) const {
         } else if (i < (size_t)TEX_FIRE_BASE + 10) {
             snprintf(name, sizeof(name), "Fire_%03zd", i);
         } else if (i < (size_t)TEX_STEAM_BASE + 10) {
-            snprintf(name, sizeof(name), "Steam_%03zd", i);
+            int vi = (int)i - TEX_STEAM_BASE;
+            snprintf(name, sizeof(name), "Steam_%s", g_steamNames[vi].en);
         } else if (i < (size_t)TEX_SMOKE_BASE + 10) {
-            snprintf(name, sizeof(name), "Smoke_%03zd", i);
+            int vi = (int)i - TEX_SMOKE_BASE;
+            snprintf(name, sizeof(name), "Smoke_%s", g_smokeNames[vi].en);
         } else if (i < (size_t)TEX_FW_BASE + 10) {
             snprintf(name, sizeof(name), "FW_%03zd", i);
         } else {

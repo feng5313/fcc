@@ -75,92 +75,10 @@ Texture generateFire(const FireParams& p) {
 }
 
 // ============================================================================
-// 雪花纹理 (Koch分形)
+// 雪花纹理 — 转发到10种风格变体生成器
 // ============================================================================
-static void drawThickLine(uint8_t* data, int w, int h,
-                          float x0, float y0, float x1, float y1,
-                          float thickness, const Color& color) {
-    float dx = x1 - x0, dy = y1 - y0;
-    float len = sqrtf(dx * dx + dy * dy);
-    if (len < 0.5f) return;
-    float nx = -dy / len, ny = dx / len; // 法向量
-    int steps = (int)(len * 2);
-    for (int s = 0; s <= steps; s++) {
-        float t = (float)s / steps;
-        float px = lerp(x0, x1, t);
-        float py = lerp(y0, y1, t);
-        for (float th = -thickness; th <= thickness; th += 0.5f) {
-            int ix = (int)(px + nx * th);
-            int iy = (int)(py + ny * th);
-            if (ix >= 0 && ix < w && iy >= 0 && iy < h) {
-                float dist2 = th * th;
-                float alpha = clamp01(1.0f - dist2 / (thickness * thickness));
-                uint8_t* p = &data[(iy * w + ix) * 4];
-                p[0] = (uint8_t)(color.r * 255 * alpha + p[0] * (1-alpha));
-                p[1] = (uint8_t)(color.g * 255 * alpha + p[1] * (1-alpha));
-                p[2] = (uint8_t)(color.b * 255 * alpha + p[2] * (1-alpha));
-                p[3] = (uint8_t)std::max((float)p[3], alpha * 255 * color.a);
-            }
-        }
-    }
-}
-
-// 递归绘制雪花分支
-static void drawSnowflakeBranch(uint8_t* data, int w, int h,
-                                float x, float y, float angle, float length,
-                                int depth, float thickness,
-                                const PerlinNoise2D& perlin) {
-    if (depth <= 0 || length < 1.0f) return;
-    float x1 = x + cosf(angle) * length;
-    float y1 = y + sinf(angle) * length;
-    // 微小随机扰动 (使用噪声)
-    float jitter = perlin.noise(x * 0.1f, y * 0.1f) * 3.0f;
-
-    Color white = {0.85f, 0.9f, 1.0f, 1.0f};
-    drawThickLine(data, w, h, x, y, x1, y1, thickness, white);
-
-    // 子分支 (对称)
-    float branchLen = length * (0.35f + jitter * 0.05f);
-    float branchAngle = 1.047f; // ~60度
-    // 左右分支
-    drawSnowflakeBranch(data, w, h, x1 * 0.66f + x * 0.34f,
-                        y1 * 0.66f + y * 0.34f,
-                        angle - branchAngle, branchLen, depth - 1, thickness * 0.7f, perlin);
-    drawSnowflakeBranch(data, w, h, x1 * 0.66f + x * 0.34f,
-                        y1 * 0.66f + y * 0.34f,
-                        angle + branchAngle, branchLen, depth - 1, thickness * 0.7f, perlin);
-    // 末端继续
-    drawSnowflakeBranch(data, w, h, x1, y1, angle, length * 0.6f, depth - 1, thickness * 0.8f, perlin);
-}
-
 Texture generateSnowflake(const SnowflakeParams& p) {
-    int w = p.width, h = p.height;
-    Texture t = makeTex(w, h);
-    PerlinNoise2D perlin(p.seed);
-    float cx = w * 0.5f, cy = h * 0.5f;
-    float armLength = std::min(w, h) * 0.42f;
-
-    for (int i = 0; i < p.branches; i++) {
-        float angle = (float)i / p.branches * 2.0f * 3.14159265f - 1.5707963f;
-        drawSnowflakeBranch((uint8_t*)t.data.data(), w, h,
-                            cx, cy, angle, armLength, p.depth, p.thickness, perlin);
-    }
-    // 中心光晕
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-            float dx = x - cx, dy = y - cy;
-            float r = sqrtf(dx * dx + dy * dy);
-            if (r < armLength * 0.15f) {
-                float glow = clamp01(1.0f - r / (armLength * 0.15f));
-                uint8_t* px = t.pixel(x, y);
-                px[0] = (uint8_t)std::max((float)px[0], glow * 255 * 0.8f);
-                px[1] = (uint8_t)std::max((float)px[1], glow * 255 * 0.85f);
-                px[2] = (uint8_t)std::max((float)px[2], glow * 255);
-                px[3] = (uint8_t)std::max((float)px[3], glow * 255);
-            }
-        }
-    }
-    return t;
+    return generateSnowflakeVariant((int)p.style, p.seed);
 }
 
 // ============================================================================

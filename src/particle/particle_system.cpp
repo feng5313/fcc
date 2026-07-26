@@ -100,22 +100,22 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_SPARK_BASE;
             break;
         case ParticleType::Firefly:
-            p.windFactor = 0.3f;
-            p.sizeBase = 50.0f;
-            p.sizeVariance = 16.0f;
+            p.windFactor = 0.35f;
+            p.sizeBase = 14.0f;
+            p.sizeVariance = 4.0f;
             p.lifeBase = 30.0f;
             p.lifeVariance = 10.0f;
-            p.speedBase = 15.0f;
-            p.speedVariance = 10.0f;
+            p.speedBase = 90.0f;      // 默认初速×2 (配合 vfxA=1 飘移×2)
+            p.speedVariance = 50.0f;
             p.rotationSpeed = 0.0f;
             p.glowIntensity = 1.0f;
-            p.turbulenceFactor = 2.0f;
+            p.turbulenceFactor = 2.4f;
             p.textureIndex = TEX_FLY_BASE;
             break;
         case ParticleType::Snow:
             p.windFactor = 1.5f;
-            p.sizeBase = 6.4f;
-            p.sizeVariance = 3.2f;
+            p.sizeBase = 60.0f;
+            p.sizeVariance = 12.0f;
             p.lifeBase = 15.0f;
             p.lifeVariance = 5.0f;
             p.speedBase = 10.0f;
@@ -174,10 +174,10 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Steam:
             p.windFactor = 0.4f;
-            p.sizeBase = 400.0f; // +100% 可见大团
-            p.sizeVariance = 60.0f;
-            p.lifeBase = 3.8f;
-            p.lifeVariance = 0.8f;
+            p.sizeBase = 300.0f; // 大小=随机上限; 实际粒径∈[30%,100%]
+            p.sizeVariance = 0.0f;
+            p.lifeBase = 6.0f;   // 合理寿命; 突兀靠柔和生消修, 不靠拖长寿命掩盖
+            p.lifeVariance = 1.5f;
             p.speedBase = 3.5f;
             p.speedVariance = 1.5f;
             p.rotationSpeed = 0.0f;
@@ -186,10 +186,10 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Smoke:
             p.windFactor = 0.35f;
-            p.sizeBase = 440.0f; // +100%
-            p.sizeVariance = 60.0f;
-            p.lifeBase = 4.2f;
-            p.lifeVariance = 0.9f;
+            p.sizeBase = 300.0f; // 大小=随机上限; 实际粒径∈[30%,100%]
+            p.sizeVariance = 0.0f;
+            p.lifeBase = 7.0f;
+            p.lifeVariance = 1.5f;
             p.speedBase = 3.0f;
             p.speedVariance = 1.2f;
             p.rotationSpeed = 0.0f;

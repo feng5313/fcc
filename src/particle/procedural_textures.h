@@ -11,7 +11,7 @@
 //   3.  各色花瓣 (花形+渐变+纹理)
 //   4.  纸张 (纤维纹理)
 //   5.  火 (湍流火焰)
-//   6.  雪花 (分形Koch曲线)
+//   6.  雪花 (10种: 真实4/卡通3/玄幻3)
 //   7.  闪电 (分支放电)
 //   8.  水 (波纹叠加)
 //   9.  冰 (晶体Voronoi)
@@ -49,8 +49,8 @@ struct Texture {
 // 通用参数
 // ============================================================================
 struct GenParams {
-    int width = 128;
-    int height = 128;
+    int width = 256;
+    int height = 256;
     uint32_t seed = 12345;
 };
 
@@ -74,7 +74,7 @@ enum LeafShape {
 };
 
 struct LeafParams {
-    int width = 128, height = 128;
+    int width = 512, height = 512;
     uint32_t seed = 1;
     // 颜色 (HSL)
     float hue = 90.0f;       // 绿色默认, 秋叶调到30(橙)或0(红)
@@ -103,7 +103,7 @@ enum PetalShape {
 };
 
 struct PetalParams {
-    int width = 128, height = 128;
+    int width = 512, height = 512;
     uint32_t seed = 1;
     PetalShape shape = PETAL_ROUND;
     float hue1 = 340.0f;      // 渐变色1 (基部)
@@ -115,22 +115,37 @@ struct PetalParams {
 };
 
 struct FireParams {
-    int width = 128, height = 256;
+    int width = 256, height = 384;
     uint32_t seed = 1;
     float intensity = 1.0f;
     float turbulenceScale = 4.0f;
 };
 
+// 雪花风格 — 10种程序化贴图 (真实4 + 卡通3 + 玄幻3)
+enum SnowStyle {
+    SNOW_DENDRITE = 0,     // 1. 真实·枝状晶 — 六臂树状侧枝
+    SNOW_SECTOR   = 1,     // 2. 真实·扇形板 — 六角板+径向棱脊
+    SNOW_NEEDLE   = 2,     // 3. 真实·针柱晶 — 细长六棱柱
+    SNOW_STELLAR  = 3,     // 4. 真实·星状板 — 宽臂星形薄板
+    SNOW_CARTOON_STAR  = 4,// 5. 卡通·六角星 — 粗线条高对比
+    SNOW_CARTOON_FLUFF = 5,// 6. 卡通·蓬松雪 — 圆润软边绒球
+    SNOW_CARTOON_GEOM  = 6,// 7. 卡通·几何晶 — 描边六边形+辐条
+    SNOW_FANTASY_RUNE  = 7,// 8. 玄幻·符文晶 — 辉光符环
+    SNOW_FANTASY_SPIRAL= 8,// 9. 玄幻·螺旋冰 — 极光螺旋臂
+    SNOW_FANTASY_PRISM = 9 // 10.玄幻·棱光莲 — 彩虹冰莲
+};
+
 struct SnowflakeParams {
-    int width = 128, height = 128;
+    int width = 256, height = 256;
     uint32_t seed = 1;
     int branches = 6;
     int depth = 4;            // 分形迭代深度
     float thickness = 2.0f;
+    SnowStyle style = SNOW_DENDRITE;
 };
 
 struct LightningParams {
-    int width = 128, height = 256;
+    int width = 256, height = 512;
     uint32_t seed = 1;
     float jaggedness = 0.7f;  // 锯齿程度
     int branches = 4;         // 分支数量
@@ -146,28 +161,28 @@ struct WaterParams {
 };
 
 struct IceParams {
-    int width = 128, height = 128;
+    int width = 256, height = 256;
     uint32_t seed = 1;
     float density = 4.0f;     // Voronoi密度
     float crystalSharpness = 0.8f;
 };
 
 struct SteamParams {
-    int width = 128, height = 256;
+    int width = 256, height = 256;
     uint32_t seed = 1;
     float softness = 0.6f;
     float billowScale = 3.0f;
 };
 
 struct LaserParams {
-    int width = 64, height = 256;
+    int width = 256, height = 512;
     float hue = 0.0f;         // 红色默认
     float coreWidth = 0.15f;
     float glowFalloff = 2.0f;
 };
 
 struct InkParams {
-    int width = 128, height = 128;
+    int width = 256, height = 256;
     uint32_t seed = 1;
     float hue = 220.0f;       // 蓝色默认
     float saturation = 0.8f;
@@ -176,14 +191,14 @@ struct InkParams {
 };
 
 struct FrostedGlassParams {
-    int width = 128, height = 128;
+    int width = 256, height = 256;
     uint32_t seed = 1;
     float noiseScale = 8.0f;
     float opacity = 0.5f;
 };
 
 struct CrackParams {
-    int width = 128, height = 128;
+    int width = 256, height = 256;
     uint32_t seed = 1;
     float density = 3.0f;     // Voronoi密度
     float crackWidth = 1.5f;
@@ -214,6 +229,7 @@ Texture generateLightning(const LightningParams& p);
 Texture generateWater(const WaterParams& p);
 Texture generateIce(const IceParams& p);
 Texture generateSteam(const SteamParams& p);
+Texture generateSteamVariant(int variant, uint32_t seed);
 Texture generateLaser(const LaserParams& p);
 Texture generateInk(const InkParams& p);
 Texture generateFrostedGlass(const FrostedGlassParams& p);

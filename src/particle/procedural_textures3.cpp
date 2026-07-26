@@ -60,6 +60,42 @@ Texture generateSteam(const SteamParams& p) {
     return t;
 }
 
+// 云雾 10 模型预览贴图 (体积外观由 FS dens 主导; 此处供图集/命名一致)
+Texture generateSteamVariant(int variant, uint32_t seed) {
+    variant = std::max(0, std::min(9, variant));
+    SteamParams sp;
+    sp.width = 256; sp.height = 256;
+    sp.seed = seed + (uint32_t)variant * 17u;
+    // 形态略分: 汽/毒偏竖, 云中等, 雾更软更散
+    static const float soft[10]  = {0.55f,0.68f,0.52f,0.58f,0.72f,0.70f,0.65f,0.62f,0.80f,0.78f};
+    static const float billow[10]= {3.2f,2.6f,3.8f,3.5f,2.2f,2.0f,2.4f,2.3f,1.6f,1.8f};
+    sp.softness = soft[variant];
+    sp.billowScale = billow[variant];
+    Texture t = generateSteam(sp);
+    // 染色: 白汽/白云保持亮白; 毒气上色; 乌云压暗
+    float R=0.96f, G=0.97f, B=0.98f, mul=1.0f;
+    switch (variant) {
+    case 0: R=0.96f; G=0.98f; B=1.00f; break;          // 水蒸气01
+    case 1: R=1.00f; G=0.97f; B=0.93f; break;          // 水蒸气02
+    case 2: R=0.55f; G=0.90f; B=0.20f; mul=0.95f; break; // 毒气01
+    case 3: R=0.65f; G=0.35f; B=0.85f; mul=0.95f; break; // 毒气02
+    case 4: R=1.00f; G=1.00f; B=1.00f; break;          // 白云01
+    case 5: R=0.95f; G=0.97f; B=1.00f; break;          // 白云02
+    case 6: R=0.35f; G=0.37f; B=0.42f; mul=0.85f; break; // 乌云01
+    case 7: R=0.28f; G=0.30f; B=0.36f; mul=0.80f; break; // 乌云02
+    case 8: R=0.94f; G=0.96f; B=0.97f; mul=0.90f; break; // 雾气01
+    default:R=0.88f; G=0.93f; B=0.98f; mul=0.88f; break; // 雾气02
+    }
+    for (int i = 0; i < t.width * t.height; i++) {
+        uint8_t* p = &t.data[i * 4];
+        if (p[3] < 2) continue;
+        p[0] = (uint8_t)std::min(255.0f, p[0] * R * mul);
+        p[1] = (uint8_t)std::min(255.0f, p[1] * G * mul);
+        p[2] = (uint8_t)std::min(255.0f, p[2] * B * mul);
+    }
+    return t;
+}
+
 // ============================================================================
 // 激光纹理
 // ============================================================================

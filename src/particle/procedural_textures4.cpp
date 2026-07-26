@@ -19,11 +19,8 @@ static Texture makeTex(int w, int h) {
 // 火星贴图变体 — 10种不同形态
 // ============================================================================
 Texture generateSparkVariant(int variant, uint32_t seed) {
-    int sz = 64;
-    switch (variant) {
-        case 1: case 6: sz = 48; break;
-        case 3: case 8: sz = 80; break;
-    }
+    const int sz = 256; // 至少 256×256
+    const float s = sz / 64.0f; // 相对旧 64px 基准缩放
     Texture t = makeTex(sz, sz);
     float cx = sz * 0.5f, cy = sz * 0.5f;
     PerlinNoise2D perlin(seed + variant * 13);
@@ -36,51 +33,52 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
 
             switch (variant) {
                 case 0: // 球形光点
-                    alpha = std::max(clamp01(1.0f - r/5.0f), powf(clamp01(1.0f-r/28.0f),1.5f)*0.8f);
+                    alpha = std::max(clamp01(1.0f - r/(5.0f*s)), powf(clamp01(1.0f-r/(28.0f*s)),1.5f)*0.8f);
                     break;
                 case 1: // 星形(4角)
                     { float a = atan2f(dy,dx); float arms = fabsf(cosf(a*2.0f));
-                    alpha = std::max(clamp01(1.0f-r/4.0f), clamp01(1.0f-r/(22.0f*arms+5.0f))*0.7f); }
+                    alpha = std::max(clamp01(1.0f-r/(4.0f*s)), clamp01(1.0f-r/(22.0f*s*arms+5.0f*s))*0.7f); }
                     break;
                 case 2: // 十字光芒
                     { float ax = fabsf(dx), ay = fabsf(dy);
-                    alpha = std::max(clamp01(1.0f-r/4.0f),
-                          std::max(clamp01(1.0f-ax/25.0f)*clamp01(1.0f-ay/3.0f),
-                                   clamp01(1.0f-ay/25.0f)*clamp01(1.0f-ax/3.0f))*0.8f); }
+                    alpha = std::max(clamp01(1.0f-r/(4.0f*s)),
+                          std::max(clamp01(1.0f-ax/(25.0f*s))*clamp01(1.0f-ay/(3.0f*s)),
+                                   clamp01(1.0f-ay/(25.0f*s))*clamp01(1.0f-ax/(3.0f*s)))*0.8f); }
                     break;
                 case 3: // 螺旋碎屑
-                    { float a = atan2f(dy,dx); float spiral = sinf(a*4.0f + r*0.3f);
-                    alpha = std::max(clamp01(1.0f-r/5.0f), clamp01(1.0f-r/35.0f)*(0.5f+spiral*0.5f)*0.7f); }
+                    { float a = atan2f(dy,dx); float spiral = sinf(a*4.0f + r*0.3f/s);
+                    alpha = std::max(clamp01(1.0f-r/(5.0f*s)), clamp01(1.0f-r/(35.0f*s))*(0.5f+spiral*0.5f)*0.7f); }
                     break;
                 case 4: // 六角星
                     { float a = atan2f(dy,dx); float arms = fabsf(cosf(a*3.0f));
-                    alpha = std::max(clamp01(1.0f-r/4.0f), clamp01(1.0f-r/(20.0f*arms+5.0f))*0.7f); }
+                    alpha = std::max(clamp01(1.0f-r/(4.0f*s)), clamp01(1.0f-r/(20.0f*s*arms+5.0f*s))*0.7f); }
                     break;
                 case 5: // 双环
-                    alpha = std::max(clamp01(1.0f-r/4.0f),
-                          clamp01(1.0f-fabsf(r-16.0f)/4.0f)*0.6f);
+                    alpha = std::max(clamp01(1.0f-r/(4.0f*s)),
+                          clamp01(1.0f-fabsf(r-16.0f*s)/(4.0f*s))*0.6f);
                     break;
                 case 6: // 熔滴(拉长)
-                    { dx /= 0.6f; float rr = sqrtf(dx*dx+dy*dy);
-                    alpha = std::max(clamp01(1.0f-rr/5.0f), clamp01(1.0f-rr/20.0f)*0.6f);
-                    if (dy < -5) alpha *= 0.7f; }
+                    { float ddx = dx / 0.6f; float rr = sqrtf(ddx*ddx+dy*dy);
+                    alpha = std::max(clamp01(1.0f-rr/(5.0f*s)), clamp01(1.0f-rr/(20.0f*s))*0.6f);
+                    if (dy < -5.0f*s) alpha *= 0.7f; }
                     break;
                 case 7: // 电弧(锯齿)
-                    { float jag = sinf(dy*0.5f)*3.0f;
+                    { float jag = sinf(dy*0.5f/s)*3.0f*s;
                     float ddx = fabsf(dx + jag); float rr = sqrtf(ddx*ddx+dy*dy*0.3f);
-                    alpha = clamp01(1.0f-rr/4.0f) + clamp01(1.0f-rr/15.0f)*0.4f; }
+                    alpha = clamp01(1.0f-rr/(4.0f*s)) + clamp01(1.0f-rr/(15.0f*s))*0.4f; }
                     R=180; G=200; B=255;
                     break;
                 case 8: // 流星(带尾迹)
-                    { float trail = clamp01(1.0f - (-dy+5.0f)/30.0f);
-                    float coreR = sqrtf(dx*dx + std::max(0.0f,dy+10.0f)*std::max(0.0f,dy+10.0f)*0.1f);
-                    alpha = clamp01(1.0f-coreR/4.0f) + clamp01(1.0f-fabsf(dx)/3.0f)*trail*0.6f; }
+                    { float trail = clamp01(1.0f - (-dy+5.0f*s)/(30.0f*s));
+                    float yd = std::max(0.0f, dy+10.0f*s);
+                    float coreR = sqrtf(dx*dx + yd*yd*0.1f);
+                    alpha = clamp01(1.0f-coreR/(4.0f*s)) + clamp01(1.0f-fabsf(dx)/(3.0f*s))*trail*0.6f; }
                     break;
                 case 9: // 喷溅(多点)
-                    { alpha = clamp01(1.0f-r/4.0f)*0.9f;
-                    for (int i=0;i<5;i++){ float sa=perlin.noise(i*7.3f,0)*6.28f; float sd=8+perlin.noise(i*5.1f,1)*12;
+                    { alpha = clamp01(1.0f-r/(4.0f*s))*0.9f;
+                    for (int i=0;i<5;i++){ float sa=perlin.noise(i*7.3f,0)*6.28f; float sd=(8+perlin.noise(i*5.1f,1)*12)*s;
                     float sr=sqrtf((dx-cosf(sa)*sd)*(dx-cosf(sa)*sd)+(dy-sinf(sa)*sd)*(dy-sinf(sa)*sd));
-                    alpha = std::max(alpha, clamp01(1.0f-sr/3.0f)*0.5f); } }
+                    alpha = std::max(alpha, clamp01(1.0f-sr/(3.0f*s))*0.5f); } }
                     break;
             }
             alpha = clamp01(alpha);
@@ -93,64 +91,217 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
 }
 
 // ============================================================================
-// 雪花变体 — 10种不同分形结构
+// 雪花变体 — 完全重写: 真实4 + 卡通3 + 玄幻3 (SDF程序化贴图)
+// 0枝状晶 1扇形板 2针柱晶 3星状板 | 4卡通星 5蓬松雪 6几何晶 | 7符文晶 8螺旋冰 9棱光莲
 // ============================================================================
 Texture generateSnowflakeVariant(int variant, uint32_t seed) {
-    int sz = 128; Texture t = makeTex(sz, sz);
-    PerlinNoise2D perlin(seed + variant * 17);
-    float cx = sz*0.5f, cy = sz*0.5f;
-    float armLen = sz * 0.32f; // 缩短避免溢出
+    variant = std::max(0, std::min(9, variant));
+    const int sz = 256;
+    Texture t = makeTex(sz, sz);
+    PerlinNoise2D perlin(seed + (uint32_t)variant * 97u + 13u);
+    const float inv = 2.0f / (float)sz;
+    const float PI = 3.14159265f;
+    const float TAU = 6.2831853f;
 
-    auto drawLine = [&](float x0,float y0,float x1,float y1,float th) {
-        float dx=x1-x0, dy=y1-y0; float len=sqrtf(dx*dx+dy*dy);
-        if(len<0.5f)return; float nx=-dy/len, ny=dx/len;
-        int steps=(int)(len*2);
-        for(int s=0;s<=steps;s++){float ft=(float)s/steps;
-        float px=lerp(x0,x1,ft), py=lerp(y0,y1,ft);
-        for(float td=-th;td<=th;td+=0.5f){int ix=(int)(px+nx*td),iy=(int)(py+ny*td);
-        if(ix>=0&&ix<sz&&iy>=0&&iy<sz){float a=clamp01(1.0f-td*td/(th*th));
-        uint8_t*p=&t.data[(iy*sz+ix)*4];p[0]=(uint8_t)std::max((float)p[0],245*a);
-        p[1]=(uint8_t)std::max((float)p[1],247*a);p[2]=(uint8_t)std::max((float)p[2],250*a);
-        p[3]=(uint8_t)std::max((float)p[3],255*a);}}}
+    auto softLine = [](float d, float halfW) -> float {
+        return clamp01(1.0f - d / std::max(0.001f, halfW));
     };
-    // branch从中心出发, 不回缩到中心
-    auto branch=[&](float x,float y,float ang,float len,int depth,float th,auto& self)->void{
-        if(depth<=0||len<1)return;
-        float x1=x+cosf(ang)*len, y1=y+sinf(ang)*len;
-        drawLine(x,y,x1,y1,th);
-        float bl=len*0.4f, ba=1.047f;
-        // 分支从当前段中间偏后位置发出
-        float mx=x1*0.6f+x*0.4f, my=y1*0.6f+y*0.4f;
-        self(mx,my,ang-ba,bl,depth-1,th*0.7f,self);
-        self(mx,my,ang+ba,bl,depth-1,th*0.7f,self);
-        self(x1,y1,ang,len*0.5f,depth-1,th*0.8f,self);
+    auto fold60 = [](float ang) -> float {
+        const float PI = 3.14159265f, TAU = 6.2831853f;
+        float a = ang;
+        a = fmodf(a, TAU); if (a < 0) a += TAU;
+        a = fmodf(a, PI / 3.0f);
+        if (a > PI / 6.0f) a = PI / 3.0f - a;
+        return a;
+    };
+    auto hexRadius = [](float ang) -> float {
+        const float PI = 3.14159265f, TAU = 6.2831853f;
+        float a = ang;
+        a = fmodf(a, TAU); if (a < 0) a += TAU;
+        a = fmodf(a, PI / 3.0f);
+        if (a > PI / 6.0f) a = PI / 3.0f - a;
+        return cosf(PI / 6.0f) / std::max(0.2f, cosf(a));
+    };
+    auto softSeg = [&](float px, float py, float ax, float ay, float bx, float by, float hw) -> float {
+        float pax = px - ax, pay = py - ay, bax = bx - ax, bay = by - ay;
+        float bb = bax * bax + bay * bay;
+        float h = bb > 1e-8f ? clamp01((pax * bax + pay * bay) / bb) : 0.0f;
+        float dx = pax - bax * h, dy = pay - bay * h;
+        return softLine(sqrtf(dx * dx + dy * dy), hw);
+    };
+    // 六臂多重分枝 — 禁止任何圆形/六边形边框
+    auto dendrite = [&](float r, float a6, float armW) -> float {
+        float ax = r * cosf(a6), ay = r * sinf(a6);
+        float d = softLine(ay, armW) * clamp01(1.0f - ax / 0.90f) * smoothstep(clamp01(ax / 0.04f));
+        for (int k = 0; k < 5; k++) {
+            float along = 0.16f + (float)k * 0.13f;
+            float sLen = 0.11f + (float)k * 0.012f;
+            float hw1 = armW * (0.72f - (float)k * 0.04f);
+            float ox = along, oy = 0.0f;
+            float tipx = ox + 0.50f * sLen, tipy = oy + 0.866f * sLen;
+            d = std::max(d, softSeg(ax, ay, ox, oy, tipx, tipy, hw1));
+            float mx = ox * 0.45f + tipx * 0.55f, my = oy * 0.45f + tipy * 0.55f;
+            float s2 = sLen * 0.42f;
+            d = std::max(d, softSeg(ax, ay, mx, my, mx + 0.87f * s2, my + 0.50f * s2, hw1 * 0.65f));
+            d = std::max(d, softSeg(ax, ay, mx, my, mx, my + s2 * 0.85f, hw1 * 0.55f));
+        }
+        d = std::max(d, softSeg(ax, ay, 0.78f, 0.0f, 0.78f + 0.063f, 0.109f, armW * 0.55f));
+        d = std::max(d, clamp01(1.0f - r / 0.10f)); // 实心芯, 非圆环
+        return d;
     };
 
-    int arms = 6, depth = 4; float thick = 2.0f;
-    switch(variant){
-        case 0: arms=6;depth=4;thick=2.0f;break;  // 标准六角
-        case 1: arms=6;depth=3;thick=3.5f;break;  // 粗壮板状
-        case 2: arms=12;depth=3;thick=1.5f;break; // 十二角
-        case 3: arms=3;depth=5;thick=2.0f;break;  // 三角(罕见)
-        case 4: arms=6;depth=5;thick=1.0f;break;  // 精细枝状
-        case 5: arms=6;depth=2;thick=4.0f;break;  // 简洁柱状
-        case 6: arms=8;depth=4;thick=1.8f;break;  // 八角
-        case 7: arms=6;depth=3;thick=2.5f;break;  // 扇形偏移
-        case 8: arms=6;depth=4;thick=1.5f;break;  // 螺旋臂
-        case 9: arms=6;depth=5;thick=2.2f;break;  // 复杂密枝
-    }
-    for(int i=0;i<arms;i++){
-        float a=(float)i/arms*6.28318f-1.5708f;
-        if(variant==8) a += perlin.noise(i*0.3f,0)*0.3f; // 螺旋偏移
-        branch(cx,cy,a,armLen,depth,thick,branch);
-    }
-    // 中心光晕
-    for(int y=0;y<sz;y++)for(int x=0;x<sz;x++){
-        float dx=x-cx,dy=y-cy,r=sqrtf(dx*dx+dy*dy);
-        if(r<armLen*0.12f){float g=clamp01(1.0f-r/(armLen*0.12f));
-        uint8_t*p=&t.data[(y*sz+x)*4];p[0]=(uint8_t)std::max((float)p[0],248*g);
-        p[1]=(uint8_t)std::max((float)p[1],248*g);p[2]=(uint8_t)std::max((float)p[2],250*g);
-        p[3]=(uint8_t)std::max((float)p[3],255*g);}
+    for (int y = 0; y < sz; y++) {
+        for (int x = 0; x < sz; x++) {
+            float nx = ((float)x + 0.5f) * inv - 1.0f;
+            float ny = ((float)y + 0.5f) * inv - 1.0f;
+            float r = sqrtf(nx * nx + ny * ny);
+            float ang = atan2f(ny, nx);
+            float dens = 0.0f;
+            float R = 0.97f, G = 0.98f, B = 1.0f;
+
+            switch (variant) {
+            // ========== 真实风格 ==========
+            case SNOW_DENDRITE: { // 枝状晶 — 六臂多重分支
+                dens = dendrite(r, fold60(ang), 0.028f);
+                dens *= 0.88f + 0.12f * (perlin.noise(nx * 8.0f, ny * 8.0f) * 0.5f + 0.5f);
+                dens *= clamp01(1.0f - smoothstep(clamp01((r - 0.88f) / 0.10f)));
+                R = 0.96f; G = 0.975f; B = 1.0f;
+                break;
+            }
+            case SNOW_SECTOR: { // 扇形板 — 实心六角板+内棱, 无描边外框
+                float hr = hexRadius(ang);
+                float plate = clamp01(1.0f - (r / (0.78f * hr)));
+                plate = powf(std::max(0.0f, plate), 0.55f);
+                float a6 = fold60(ang);
+                float rib = softLine(a6 * r, 0.022f) * plate;
+                // 内部细枝, 禁止外轮廓亮边/同心环
+                float branches = dendrite(r, a6, 0.018f) * plate;
+                float core = clamp01(1.0f - r / 0.12f);
+                dens = std::max(plate * 0.50f, std::max(rib * 0.9f, std::max(branches, core)));
+                dens *= clamp01(1.0f - smoothstep(clamp01((r - 0.88f) / 0.08f)));
+                R = 0.95f; G = 0.97f; B = 1.0f;
+                break;
+            }
+            case SNOW_NEEDLE: { // 针柱晶 — 细长六棱柱
+                float px = nx * 2.6f, py = ny * 0.95f;
+                float pr = sqrtf(px * px + py * py);
+                float pang = atan2f(py, px);
+                float hr = hexRadius(pang);
+                float body = clamp01(1.0f - pr / (0.72f * hr));
+                body = powf(std::max(0.0f, body), 0.7f);
+                float tipFade = clamp01(1.0f - (fabsf(ny) - 0.72f) / 0.22f);
+                body *= tipFade;
+                float facet = softLine(fold60(pang) * pr, 0.04f) * body;
+                float core = softLine(fabsf(nx), 0.04f) * clamp01(1.0f - fabsf(ny) / 0.9f) * 0.7f;
+                dens = std::max(body * 0.7f, std::max(facet, core));
+                dens *= clamp01(1.0f - smoothstep(clamp01((pr - 0.95f) / 0.08f)));
+                R = 0.94f; G = 0.96f; B = 0.99f;
+                break;
+            }
+            case SNOW_STELLAR: { // 星状板 — 宽臂多重分枝, 无六角边框
+                float a6 = fold60(ang);
+                dens = dendrite(r, a6, 0.055f);
+                // 末端加宽, 非圆环横梁
+                float tip = softLine(a6 * r, 0.12f) * clamp01(1.0f - fabsf(r - 0.72f) / 0.10f) * 0.7f;
+                dens = std::max(dens, tip);
+                dens *= clamp01(1.0f - smoothstep(clamp01((r - 0.90f) / 0.08f)));
+                R = 0.97f; G = 0.98f; B = 1.0f;
+                break;
+            }
+            // ========== 卡通风格 ==========
+            case SNOW_CARTOON_STAR: { // 卡通六角星 — 粗臂多重分枝, 无圆框
+                dens = dendrite(r, fold60(ang), 0.070f);
+                dens = dens > 0.28f ? clamp01(dens * 1.35f) : dens * 0.35f;
+                dens *= clamp01(1.0f - smoothstep(clamp01((r - 0.88f) / 0.05f)));
+                R = 1.0f; G = 1.0f; B = 1.0f;
+                break;
+            }
+            case SNOW_CARTOON_FLUFF: { // 蓬松绒球雪
+                float fluff = clamp01(1.0f - r / 0.55f);
+                fluff = powf(fluff, 1.4f);
+                float a6 = fold60(ang);
+                float stub = softLine(a6 * r, 0.16f) * clamp01(1.0f - r / 0.82f);
+                stub = powf(stub, 1.2f) * 0.85f;
+                float n = perlin.noise(nx * 3.5f + 2.0f, ny * 3.5f) * 0.5f + 0.5f;
+                float edgeNoise = 0.08f * (n - 0.5f);
+                dens = std::max(fluff, stub);
+                dens *= clamp01(1.0f - (r - 0.05f - edgeNoise) / 0.85f);
+                dens = powf(clamp01(dens), 0.85f);
+                dens *= clamp01(1.0f - smoothstep(clamp01((r - 0.92f) / 0.06f)));
+                R = 0.98f; G = 0.99f; B = 1.0f;
+                break;
+            }
+            case SNOW_CARTOON_GEOM: { // 几何晶 — 粗分枝星形 (禁止描边六边形框)
+                dens = dendrite(r, fold60(ang), 0.048f);
+                dens = dens > 0.22f ? clamp01(dens * 1.30f) : dens * 0.3f;
+                dens *= clamp01(1.0f - smoothstep(clamp01((r - 0.92f) / 0.05f)));
+                R = 1.0f; G = 1.0f; B = 1.0f;
+                break;
+            }
+            // ========== 玄幻风格 ==========
+            case SNOW_FANTASY_RUNE: { // 符文晶 — 辉光分枝+芯光, 无外框/符环边框
+                float a6 = fold60(ang);
+                dens = dendrite(r, a6, 0.030f);
+                float core = clamp01(1.0f - r / 0.14f);
+                float glow = expf(-r * r * 6.0f) * 0.55f;
+                dens = std::max(dens, std::max(core, glow));
+                dens *= clamp01(1.0f - smoothstep(clamp01((r - 0.88f) / 0.08f)));
+                float tint = clamp01(glow + core);
+                R = lerp(0.75f, 0.55f, tint);
+                G = lerp(0.92f, 0.95f, tint);
+                B = 1.0f;
+                break;
+            }
+            case SNOW_FANTASY_SPIRAL: { // 螺旋冰 — 极光螺旋臂, 无同心环框
+                float spiral = 0.0f;
+                for (int i = 0; i < 6; i++) {
+                    float a0 = (float)i * (PI / 3.0f);
+                    float sa = ang - a0 - r * 2.8f;
+                    sa = fmodf(sa + PI, TAU); if (sa < 0) sa += TAU; sa -= PI;
+                    float d = fabsf(sa) * r;
+                    spiral = std::max(spiral, softLine(d, 0.045f + 0.02f * (1.0f - r)) * clamp01(1.0f - r / 0.90f));
+                }
+                // 侧枝感: 沿螺旋再加短叉
+                float a6 = fold60(ang + r * 2.8f);
+                spiral = std::max(spiral, dendrite(r, a6, 0.020f) * 0.55f);
+                float core = clamp01(1.0f - r / 0.16f);
+                dens = std::max(spiral, core);
+                dens *= clamp01(1.0f - smoothstep(clamp01((r - 0.92f) / 0.06f)));
+                float hueShift = 0.5f + 0.5f * sinf(ang * 3.0f + r * 4.0f);
+                R = lerp(0.55f, 0.85f, hueShift);
+                G = lerp(0.75f, 0.55f, hueShift);
+                B = 1.0f;
+                dens = clamp01(dens * 1.1f);
+                break;
+            }
+            case SNOW_FANTASY_PRISM: { // 棱光莲 — 多层花瓣分枝, 无圆环边框
+                float petals = 0.0f;
+                for (int layer = 0; layer < 3; layer++) {
+                    float a6 = fold60(ang + (float)layer * 0.15f);
+                    petals = std::max(petals, dendrite(r, a6, 0.040f - (float)layer * 0.008f) * (1.0f - (float)layer * 0.12f));
+                }
+                float core = clamp01(1.0f - r / 0.12f);
+                dens = std::max(petals, core);
+                dens *= clamp01(1.0f - smoothstep(clamp01((r - 0.94f) / 0.05f)));
+                float hue = fmodf(ang / TAU * 360.0f + r * 80.0f + 200.0f, 360.0f);
+                Color prism = hsl2rgb(hue, 0.55f, 0.72f, 1.0f);
+                R = lerp(0.95f, prism.r, 0.40f);
+                G = lerp(0.97f, prism.g, 0.40f);
+                B = lerp(1.00f, prism.b, 0.40f);
+                dens = clamp01(dens * 1.15f);
+                break;
+            }
+            default: break;
+            }
+
+            dens = clamp01(dens);
+            if (dens < 0.004f) continue;
+            uint8_t* p = &t.data[(y * sz + x) * 4];
+            p[0] = (uint8_t)(clamp01(R) * 255.0f + 0.5f);
+            p[1] = (uint8_t)(clamp01(G) * 255.0f + 0.5f);
+            p[2] = (uint8_t)(clamp01(B) * 255.0f + 0.5f);
+            p[3] = (uint8_t)(dens * 255.0f + 0.5f);
+        }
     }
     return t;
 }
@@ -159,55 +310,39 @@ Texture generateSnowflakeVariant(int variant, uint32_t seed) {
 // 雨滴变体 — 10种不同形态
 // ============================================================================
 Texture generateRainVariant(int variant, uint32_t seed) {
-    // 雨滴=细长泪滴/条纹: 上圆下尖, 无弧形无气泡
-    int w, h;
-    switch(variant){
-        case 0: w=24;h=72;break;   // 标准泪滴
-        case 1: w=16;h=90;break;   // 细长暴雨
-        case 2: w=20;h=60;break;   // 中等
-        case 3: w=12;h=100;break;  // 超细暴雨
-        case 4: w=28;h=56;break;   // 粗大滴
-        case 5: w=22;h=80;break;   // 双尾
-        case 6: w=18;h=65;break;   // 中等变体
-        case 7: w=14;h=95;break;   // 细长变体
-        case 8: w=26;h=52;break;   // 宽短
-        case 9: w=20;h=85;break;   // 长条
-    }
+    // 雨滴=细长泪滴: 归一化绘制于 ≥256 画布
+    const int w = 256, h = 512;
     Texture t = makeTex(w, h);
     PerlinNoise2D perlin(seed+variant*19);
     for(int y=0;y<h;y++)for(int x=0;x<w;x++){
         float dx=(x-w*0.5f)/(w*0.5f);
         float dy=(y-h*0.5f)/(h*0.5f);
         float alpha=0, R=230,G=235,B=240;
-        // 所有变体都是泪滴形: 上部圆润, 下部收尖
-        float tipFactor = 1.0f; // 1=圆润, >1=更尖
-        float widthFactor = 0.7f; // 宽度收窄
+        float tipFactor = 1.0f;
+        float widthFactor = 0.7f;
         switch(variant){
-            case 0: tipFactor=1.2f; widthFactor=0.7f; break; // 标准
-            case 1: tipFactor=1.5f; widthFactor=0.5f; break; // 细长
-            case 2: tipFactor=1.0f; widthFactor=0.8f; break; // 中等
-            case 3: tipFactor=1.8f; widthFactor=0.4f; break; // 超细
-            case 4: tipFactor=1.0f; widthFactor=1.0f; break; // 粗大
-            case 5: tipFactor=1.3f; widthFactor=0.6f; break; // 双尾
-            case 6: tipFactor=1.1f; widthFactor=0.75f;break; // 中等变体
-            case 7: tipFactor=1.6f; widthFactor=0.45f;break; // 细长变体
-            case 8: tipFactor=0.9f; widthFactor=0.95f;break; // 宽短
-            case 9: tipFactor=1.4f; widthFactor=0.55f;break; // 长条
+            case 0: tipFactor=1.2f; widthFactor=0.7f; break;
+            case 1: tipFactor=1.5f; widthFactor=0.5f; break;
+            case 2: tipFactor=1.0f; widthFactor=0.8f; break;
+            case 3: tipFactor=1.8f; widthFactor=0.4f; break;
+            case 4: tipFactor=1.0f; widthFactor=1.0f; break;
+            case 5: tipFactor=1.3f; widthFactor=0.6f; break;
+            case 6: tipFactor=1.1f; widthFactor=0.75f;break;
+            case 7: tipFactor=1.6f; widthFactor=0.45f;break;
+            case 8: tipFactor=0.9f; widthFactor=0.95f;break;
+            case 9: tipFactor=1.4f; widthFactor=0.55f;break;
         }
-        // 泪滴: 下半部(dy<0)收尖
         float nar;
         if(dy<0.0f){
-            nar = (1.0f+dy*0.5f) * tipFactor; // 下部收窄
+            nar = (1.0f+dy*0.5f) * tipFactor;
         } else {
-            nar = 1.0f; // 上部圆润
+            nar = 1.0f;
         }
         float ax = fabsf(dx) / (widthFactor * std::max(nar, 0.1f));
         float rr = sqrtf(ax*ax + (dy>0 ? dy*dy*1.5f : dy*dy));
         alpha = clamp01(1.0f - rr) * 1.3f;
-        // 变体5: 双尾 — 中心有额外亮线
         if(variant==5 && fabsf(dx)<0.2f) alpha=clamp01(alpha+0.3f);
-        // 微弱拖尾光
-        float trail = perlin.noise(x*0.2f, y*0.1f)*0.1f;
+        float trail = perlin.noise(x*0.05f, y*0.025f)*0.1f;
         alpha = clamp01(alpha + trail);
         R=235;G=238;B=242;
         uint8_t*p=&t.data[(y*w+x)*4];
@@ -235,35 +370,34 @@ struct DandelionCfg {
 };
 
 Texture generateDandelionVariant(int variant, uint32_t seed) {
-    int sz=128;
+    int sz=256; // 至少 256×256
     Texture t=makeTex(sz,sz);
     PerlinNoise2D perlin(seed+variant*23);
     PerlinNoise2D perlin2(seed+variant*23+77);
     float cx=sz*0.5f, cy=sz*0.5f;
 
-    // 10种形态定义
-    // filamentThick增大: 在128px贴图中需要3~5px半径才有可见覆盖
+    // filamentThick: 相对 128px 基准 ×2, 适配 256
     static const DandelionCfg cfgs[10] = {
         // 0: 球形中等长度绒毛, 带柄
-        {"SphereMed+Stem",  120,0.38f, 3.0f, 0.10f, false, false, 3.14f, true,  false, 0},
+        {"SphereMed+Stem",  120,0.38f, 6.0f, 0.10f, false, false, 3.14f, true,  false, 0},
         // 1: 半球长绒毛, 带柄
-        {"HemiLong+Stem",   100,0.46f, 2.8f, 0.15f, true,  false, 3.14f, true,  false, 0},
+        {"HemiLong+Stem",   100,0.46f, 5.6f, 0.15f, true,  false, 3.14f, true,  false, 0},
         // 2: 盘形稀疏长绒毛, 带柄
-        {"DiscSparse+Stem", 65, 0.44f, 3.2f, 0.06f, true,  false, 3.14f, true,  false, 0},
+        {"DiscSparse+Stem", 65, 0.44f, 6.4f, 0.06f, true,  false, 3.14f, true,  false, 0},
         // 3: 扇形稀疏长绒毛, 中心卵形种子
-        {"FanSparse+Seed",  70, 0.42f, 3.0f, 0.05f, true,  true,  1.2f,  false, true,  0.14f},
+        {"FanSparse+Seed",  70, 0.42f, 6.0f, 0.05f, true,  true,  1.2f,  false, true,  0.14f},
         // 4: 球形稀疏长绒毛
-        {"SphereSparse",    80, 0.44f, 3.2f, 0.08f, false, false, 3.14f, false, false, 0},
+        {"SphereSparse",    80, 0.44f, 6.4f, 0.08f, false, false, 3.14f, false, false, 0},
         // 5: 团状杂乱绒毛
-        {"ClumpMessy",      160,0.34f, 2.5f, 0.30f, false, false, 3.14f, false, false, 0},
+        {"ClumpMessy",      160,0.34f, 5.0f, 0.30f, false, false, 3.14f, false, false, 0},
         // 6: 中心辐射密绒毛
-        {"Dense",           220,0.32f, 2.0f, 0.12f, false, false, 3.14f, false, false, 0},
+        {"Dense",           220,0.32f, 4.0f, 0.12f, false, false, 3.14f, false, false, 0},
         // 7: 扇形稀疏长绒毛无种子, 宽扇
-        {"FanWide_NoSeed",  60, 0.42f, 2.8f, 0.07f, true,  true,  1.4f,  false, false, 0},
+        {"FanWide_NoSeed",  60, 0.42f, 5.6f, 0.07f, true,  true,  1.4f,  false, false, 0},
         // 8: 扇形稀疏长绒毛无种子, 中扇
-        {"FanMid_NoSeed",   52, 0.42f, 3.0f, 0.05f, true,  true,  0.9f,  false, false, 0},
+        {"FanMid_NoSeed",   52, 0.42f, 6.0f, 0.05f, true,  true,  0.9f,  false, false, 0},
         // 9: 扇形稀疏长绒毛无种子, 窄扇
-        {"FanNarrow_NoSeed",44, 0.42f, 3.2f, 0.04f, true,  true,  0.5f,  false, false, 0},
+        {"FanNarrow_NoSeed",44, 0.42f, 6.4f, 0.04f, true,  true,  0.5f,  false, false, 0},
     };
     const DandelionCfg& cfg = cfgs[variant];
     float maxLen = cfg.maxLen * sz;
@@ -386,26 +520,26 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
 // ============================================================================
 Texture generateSmokeVariant(int variant, uint32_t seed) {
     // 烟雾=有机团状云: 多层FBM噪声形成不规则blob, 不是柱状/梯形
-    int sz=128; Texture t=makeTex(sz,sz);
+    int sz=256; Texture t=makeTex(sz,sz);
     PerlinNoise2D perlin(seed+variant*31);
     PerlinNoise2D perlin2(seed+variant*31+100);
     PerlinNoise2D perlin3(seed+variant*31+200);
     float cx=sz*0.5f, cy=sz*0.5f;
 
-    // 颜色 & 密度参数
+    // 10模型预览色 (与 g_smokeNames / FS dens 一致)
     float R=0.4f,G=0.4f,B=0.4f, densityScale=1.0f;
-    float blobSize=0.35f; // blob基础半径
+    float blobSize=0.35f;
     switch(variant){
-        case 0: R=0.15f;G=0.13f;B=0.10f; densityScale=1.2f; blobSize=0.38f; break; // 黑烟
-        case 1: R=0.45f;G=0.45f;B=0.45f; densityScale=0.9f; blobSize=0.35f; break; // 灰烟
-        case 2: R=0.7f;G=0.7f;B=0.7f; densityScale=0.7f; blobSize=0.40f; break;    // 白烟
-        case 3: R=0.35f;G=0.25f;B=0.12f; densityScale=1.3f; blobSize=0.36f; break; // 油烟(褐)
-        case 4: R=0.12f;G=0.10f;B=0.08f; densityScale=1.4f; blobSize=0.42f; break; // 浓烟
-        case 5: R=0.6f;G=0.6f;B=0.6f; densityScale=0.5f; blobSize=0.45f; break;    // 薄雾
-        case 6: R=0.35f;G=0.55f;B=0.22f; densityScale=0.8f; blobSize=0.37f; break; // 毒雾(绿)
-        case 7: R=0.45f;G=0.32f;B=0.15f; densityScale=1.1f; blobSize=0.39f; break; // 爆炸烟(橙棕)
-        case 8: R=0.6f;G=0.6f;B=0.63f; densityScale=0.6f; blobSize=0.43f; break;   // 香烟(蓝灰)
-        case 9: R=0.3f;G=0.2f;B=0.14f; densityScale=1.2f; blobSize=0.36f; break;   // 火山烟
+        case 0: R=0.14f;G=0.12f;B=0.10f; densityScale=1.25f; blobSize=0.38f; break; // 黑烟01
+        case 1: R=0.10f;G=0.08f;B=0.07f; densityScale=1.45f; blobSize=0.40f; break; // 黑烟02
+        case 2: R=0.48f;G=0.48f;B=0.48f; densityScale=0.95f; blobSize=0.36f; break; // 灰烟01
+        case 3: R=0.42f;G=0.45f;B=0.50f; densityScale=0.90f; blobSize=0.38f; break; // 灰烟02
+        case 4: R=0.82f;G=0.82f;B=0.80f; densityScale=0.70f; blobSize=0.42f; break; // 白烟01
+        case 5: R=0.90f;G=0.90f;B=0.92f; densityScale=0.50f; blobSize=0.46f; break; // 白烟02
+        case 6: R=0.40f;G=0.28f;B=0.12f; densityScale=1.25f; blobSize=0.37f; break; // 油烟
+        case 7: R=0.50f;G=0.28f;B=0.10f; densityScale=1.20f; blobSize=0.39f; break; // 焦烟
+        case 8: R=0.35f;G=0.58f;B=0.20f; densityScale=0.95f; blobSize=0.38f; break; // 毒烟
+        case 9: R=0.32f;G=0.18f;B=0.10f; densityScale=1.30f; blobSize=0.41f; break; // 火山烟
     }
 
     for(int y=0;y<sz;y++)for(int x=0;x<sz;x++){
@@ -431,50 +565,83 @@ Texture generateSmokeVariant(int variant, uint32_t seed) {
 }
 
 // ============================================================================
-// 萤火虫变体 — 10种不同发光形态
+// 萤火虫变体 — 完整重写
+// 要求: 自发光软光斑、黄色系、贴图边界 alpha 必须归零(禁止大方块),
+//       RGB 不靠压暗遮丑; 10 种形态可辨。
 // ============================================================================
 Texture generateFireflyVariant(int variant, uint32_t seed) {
-    // Firefly: glowing dot with soft radial falloff + subtle wing shimmer
-    // All variants are natural firefly glows, varying size/hue/intensity
-    int sz=64; Texture t=makeTex(sz,sz);
-    float cx=sz*0.5f, cy=sz*0.5f;
-    PerlinNoise2D perlin(seed+variant*37);
+    variant = std::max(0, std::min(9, variant));
+    const int sz = 256; // 至少 256×256
+    Texture t = makeTex(sz, sz);
+    const float cx = sz * 0.5f, cy = sz * 0.5f;
+    PerlinNoise2D perlin(seed + variant * 97u + 11u);
 
-    // Per-variant parameters: core size, glow size, color
-    float coreR, glowR;
-    float R=255, G=255, B=120;
-    switch(variant){
-        case 0: coreR=2.5f; glowR=12.0f; break;                      // standard yellow-green
-        case 1: coreR=2.0f; glowR=10.0f; R=200; G=255; B=80; break;  // bright green
-        case 2: coreR=3.0f; glowR=15.0f; R=255; G=240; B=100; break; // large warm
-        case 3: coreR=2.2f; glowR=11.0f; R=255; G=220; B=150; break; // amber
-        case 4: coreR=1.8f; glowR=9.0f;  R=180; G=255; B=120; break; // small bright
-        case 5: coreR=2.8f; glowR=14.0f; R=100; G=255; B=200; break; // cyan-tinted (rare)
-        case 6: coreR=2.3f; glowR=11.0f; R=255; G=200; B=80; break;  // orange (rare)
-        case 7: coreR=2.6f; glowR=13.0f; R=255; G=255; B=180; break; // warm white
-        case 8: coreR=1.5f; glowR=8.0f;  R=200; G=255; B=100; break; // tiny
-        default: coreR=2.5f; glowR=12.0f; break;                      // standard
-    }
+    // 黄色系 — 全部正圆光斑 (禁止扁/拉长); 靠核径/晕径/色温区分
+    struct FlyStyle {
+        float R, G, B;
+        float coreR;   // 热核半径 (归一化, 相对半幅)
+        float glowR;   // 主光晕半径
+        float intensity;
+    };
+    // 光斑收在中心, 外圈 edgeKill 保证边界透明
+    const FlyStyle styles[10] = {
+        {255, 232,  78, 0.045f, 0.22f, 1.00f}, // 0 标准暖黄
+        {255, 245, 120, 0.032f, 0.16f, 1.15f}, // 1 细亮柠檬黄
+        {255, 220,  70, 0.055f, 0.28f, 0.95f}, // 2 柔金晕
+        {255, 198,  58, 0.040f, 0.20f, 1.05f}, // 3 琥珀
+        {255, 238, 100, 0.038f, 0.18f, 1.00f}, // 4 柔黄
+        {255, 210,  55, 0.042f, 0.24f, 1.10f}, // 5 深金
+        {255, 185,  48, 0.048f, 0.26f, 1.05f}, // 6 橙黄
+        {255, 250, 175, 0.050f, 0.30f, 0.90f}, // 7 暖白黄
+        {255, 235,  90, 0.028f, 0.15f, 1.20f}, // 8 细星黄
+        {255, 225,  72, 0.046f, 0.23f, 1.00f}, // 9 暖金
+    };
+    const FlyStyle& S = styles[variant];
 
-    for(int y=0;y<sz;y++)for(int x=0;x<sz;x++){
-        float dx=x-cx, dy=y-cy;
-        float r=sqrtf(dx*dx+dy*dy);
-        // Core: bright solid center
-        float core = clamp01(1.0f - r/coreR);
-        // Glow: soft exponential falloff
-        float glow = expf(-r*r / (glowR*glowR*0.5f)) * 0.6f;
-        // Subtle shimmer from noise (not rings or geometric patterns)
-        float shimmer = perlin.noise(x*0.15f, y*0.15f) * 0.08f;
-        float alpha = clamp01(core + glow + shimmer);
-        if(alpha < 0.01f) continue;
+    auto gauss = [](float r, float sigma) -> float {
+        if (sigma < 1e-5f) return 0.0f;
+        float t = r / sigma;
+        return expf(-t * t);
+    };
 
-        uint8_t*p=&t.data[(y*sz+x)*4];
-        // Brightness: core is full bright, glow fades
-        float brightness = core + glow*0.5f;
-        p[0]=(uint8_t)(R * brightness);
-        p[1]=(uint8_t)(G * brightness);
-        p[2]=(uint8_t)(B * brightness);
-        p[3]=(uint8_t)(255*alpha);
+    for (int y = 0; y < sz; y++) {
+        for (int x = 0; x < sz; x++) {
+            float dx = (x + 0.5f - cx) / cx;
+            float dy = (y + 0.5f - cy) / cy;
+            float edge = std::max(fabsf(dx), fabsf(dy));
+            float edgeT = clamp01((edge - 0.78f) / (0.96f - 0.78f));
+            float edgeKill = 1.0f - smoothstep(edgeT);
+            if (edgeKill < 0.001f) continue;
+
+            float r = sqrtf(dx * dx + dy * dy);
+            // 正圆: 热核 + 主晕 + 外柔晕
+            float core = gauss(r, S.coreR) * 1.35f;
+            float halo = gauss(r, S.glowR) * 0.55f;
+            float outer = gauss(r, S.glowR * 1.45f) * 0.16f;
+            float dens = (core + halo + outer) * S.intensity;
+
+            if (dens > 0.002f) {
+                float n = perlin.noise(x * 0.035f, y * 0.035f) * 0.5f + 0.5f;
+                dens *= (0.94f + 0.06f * n);
+            }
+            dens *= edgeKill;
+
+            float alpha = dens;
+            alpha = alpha * alpha / (alpha + 0.08f);
+            alpha = clamp01(alpha);
+            if (alpha < 0.008f) continue;
+
+            float hot = clamp01(gauss(r, S.coreR * 1.2f));
+            float Rf = std::min(255.0f, S.R + (255.0f - S.R) * hot * 0.65f);
+            float Gf = std::min(255.0f, S.G + (255.0f - S.G) * hot * 0.50f);
+            float Bf = std::min(255.0f, std::max(0.0f, S.B + (220.0f - S.B) * hot * 0.35f));
+
+            uint8_t* p = &t.data[(y * sz + x) * 4];
+            p[0] = (uint8_t)Rf;
+            p[1] = (uint8_t)Gf;
+            p[2] = (uint8_t)Bf;
+            p[3] = (uint8_t)(alpha * 255.0f);
+        }
     }
     return t;
 }
@@ -484,7 +651,9 @@ Texture generateFireflyVariant(int variant, uint32_t seed) {
 // 整体烟花效果由粒子系统发射大量此类粒子形成
 // ============================================================================
 Texture generateFireworkVariant(int variant, uint32_t seed) {
-    int sz=64; Texture t=makeTex(sz,sz);
+    const int sz = 256;
+    const float s = sz / 64.0f;
+    Texture t=makeTex(sz,sz);
     float cx=sz*0.5f, cy=sz*0.5f;
     PerlinNoise2D perlin(seed+variant*41);
 
@@ -498,38 +667,33 @@ Texture generateFireworkVariant(int variant, uint32_t seed) {
         case 4: R=100;G=255;B=150; break;  // 绿
     }
 
-    // 不同变体: 核心大小/光晕大小/拖尾方向
+    // 不同变体: 核心大小/光晕大小/拖尾方向 (相对 64px 基准 ×s)
     float coreSize, glowSize;
-    float trailAngle; // 拖尾方向(弧度), 不同变体方向不同
-    float trailLen;   // 拖尾长度
+    float trailAngle;
+    float trailLen;
     switch(variant){
-        case 0: coreSize=2.5f; glowSize=8; trailAngle=-1.57f; trailLen=14; break;  // 向上拖尾
-        case 1: coreSize=2.0f; glowSize=6; trailAngle=-1.2f; trailLen=10; break;  // 左上
-        case 2: coreSize=3.0f; glowSize=10;trailAngle=-2.0f; trailLen=16; break;  // 右上
-        case 3: coreSize=2.2f; glowSize=7; trailAngle= 1.57f; trailLen=12; break;  // 向下
-        case 4: coreSize=1.8f; glowSize=5; trailAngle=-0.8f; trailLen=18; break;  // 长拖尾左上
-        case 5: coreSize=2.8f; glowSize=9; trailAngle= 2.4f; trailLen= 8; break;  // 短拖尾右下
-        case 6: coreSize=2.0f; glowSize=8; trailAngle=-1.8f; trailLen=20; break;  // 长拖尾右上
-        case 7: coreSize=3.2f; glowSize=11;trailAngle=-1.0f; trailLen=15; break;  // 大核心左上
-        case 8: coreSize=1.5f; glowSize=4; trailAngle= 2.0f; trailLen=22; break;  // 细长右下
-        default:coreSize=2.5f; glowSize=8; trailAngle=-1.4f; trailLen=13; break;  // 标准
+        case 0: coreSize=2.5f*s; glowSize=8*s; trailAngle=-1.57f; trailLen=14*s; break;
+        case 1: coreSize=2.0f*s; glowSize=6*s; trailAngle=-1.2f; trailLen=10*s; break;
+        case 2: coreSize=3.0f*s; glowSize=10*s;trailAngle=-2.0f; trailLen=16*s; break;
+        case 3: coreSize=2.2f*s; glowSize=7*s; trailAngle= 1.57f; trailLen=12*s; break;
+        case 4: coreSize=1.8f*s; glowSize=5*s; trailAngle=-0.8f; trailLen=18*s; break;
+        case 5: coreSize=2.8f*s; glowSize=9*s; trailAngle= 2.4f; trailLen= 8*s; break;
+        case 6: coreSize=2.0f*s; glowSize=8*s; trailAngle=-1.8f; trailLen=20*s; break;
+        case 7: coreSize=3.2f*s; glowSize=11*s;trailAngle=-1.0f; trailLen=15*s; break;
+        case 8: coreSize=1.5f*s; glowSize=4*s; trailAngle= 2.0f; trailLen=22*s; break;
+        default:coreSize=2.5f*s; glowSize=8*s; trailAngle=-1.4f; trailLen=13*s; break;
     }
 
-    // 绘制光晕
     for(int y=0;y<sz;y++)for(int x=0;x<sz;x++){
         float dx=x-cx, dy=y-cy; float r=sqrtf(dx*dx+dy*dy);
-        // 核心亮点
         float core = clamp01(1.0f - r/coreSize);
-        // 柔光晕
         float glow = clamp01(1.0f - r/glowSize);
         float alpha = std::max(core, glow*0.4f);
-        // 拖尾: 从核心沿trailAngle方向的条形
         float tdx=cosf(trailAngle), tdy=sinf(trailAngle);
-        // 点到拖尾线段的距离
-        float proj = dx*tdx + dy*tdy; // 投影长度
+        float proj = dx*tdx + dy*tdy;
         if(proj > 0.0f && proj < trailLen){
-            float perp = fabsf(dx*(-tdy) + dy*tdx); // 垂直距离
-            float trailAlpha = clamp01(1.0f - proj/trailLen) * clamp01(1.0f - perp/2.5f) * 0.7f;
+            float perp = fabsf(dx*(-tdy) + dy*tdx);
+            float trailAlpha = clamp01(1.0f - proj/trailLen) * clamp01(1.0f - perp/(2.5f*s)) * 0.7f;
             alpha = std::max(alpha, trailAlpha);
         }
         if(alpha < 0.02f) continue;
@@ -547,24 +711,26 @@ Texture generateFireworkVariant(int variant, uint32_t seed) {
 // ============================================================================
 Texture generateHailVariant(int variant, uint32_t seed) {
     // 冰雹=不规则冰球/冰块: 噪声扰动的球体, 有冰的高光和裂纹纹理
-    int sz=64; Texture t=makeTex(sz,sz);
+    const int sz=256;
+    const float s = sz / 64.0f;
+    Texture t=makeTex(sz,sz);
     PerlinNoise2D perlin(seed+variant*43);
     PerlinNoise2D perlin2(seed+variant*43+60);
     float cx=sz*0.5f, cy=sz*0.5f;
 
-    // 不同变体: 大小/扁度/表面粗糙度
+    // 不同变体: 大小/扁度/表面粗糙度 (半径相对 64px ×s)
     float radius, squashX, squashY, roughness;
     switch(variant){
-        case 0: radius=20; squashX=1.0f; squashY=1.0f; roughness=0.08f; break;   // 标准球形
-        case 1: radius=22; squashX=0.8f; squashY=1.0f; roughness=0.10f; break;   // 椭圆
-        case 2: radius=18; squashX=1.0f; squashY=0.85f;roughness=0.15f; break;   // 扁圆
-        case 3: radius=21; squashX=0.9f; squashY=1.1f; roughness=0.12f; break;   // 竖椭圆
-        case 4: radius=24; squashX=1.0f; squashY=1.0f; roughness=0.18f; break;   // 大粗糙球
-        case 5: radius=16; squashX=1.0f; squashY=1.0f; roughness=0.06f; break;   // 小光滑球
-        case 6: radius=25; squashX=0.85f;squashY=0.9f; roughness=0.14f; break;   // 大冰块
-        case 7: radius=14; squashX=1.0f; squashY=1.0f; roughness=0.07f; break;   // 小冰粒
-        case 8: radius=19; squashX=0.95f;squashY=0.95f;roughness=0.20f; break;   // 粗糙碎冰
-        case 9: radius=23; squashX=0.75f;squashY=1.0f; roughness=0.13f; break;   // 扁平大块
+        case 0: radius=20*s; squashX=1.0f; squashY=1.0f; roughness=0.08f; break;
+        case 1: radius=22*s; squashX=0.8f; squashY=1.0f; roughness=0.10f; break;
+        case 2: radius=18*s; squashX=1.0f; squashY=0.85f;roughness=0.15f; break;
+        case 3: radius=21*s; squashX=0.9f; squashY=1.1f; roughness=0.12f; break;
+        case 4: radius=24*s; squashX=1.0f; squashY=1.0f; roughness=0.18f; break;
+        case 5: radius=16*s; squashX=1.0f; squashY=1.0f; roughness=0.06f; break;
+        case 6: radius=25*s; squashX=0.85f;squashY=0.9f; roughness=0.14f; break;
+        case 7: radius=14*s; squashX=1.0f; squashY=1.0f; roughness=0.07f; break;
+        case 8: radius=19*s; squashX=0.95f;squashY=0.95f;roughness=0.20f; break;
+        case 9: radius=23*s; squashX=0.75f;squashY=1.0f; roughness=0.13f; break;
     }
 
     for(int y=0;y<sz;y++)for(int x=0;x<sz;x++){

@@ -46,6 +46,7 @@ typedef GLboolean (*PFN_UNMAPBUFFER)(GLenum);
 typedef GLuint (*PFN_GETUNIFORMBLOCKINDEX)(GLuint, const GLchar*);
 typedef void (*PFN_UNIFORMBLOCKBINDING)(GLuint, GLuint, GLuint);
 typedef void (*PFN_UNIFORM2F)(GLint, GLfloat, GLfloat);
+typedef void (*PFN_UNIFORM3F)(GLint, GLfloat, GLfloat, GLfloat);
 typedef void (*PFN_UNIFORM1F)(GLint, GLfloat);
 typedef void (*PFN_UNIFORM1I)(GLint, GLint);
 typedef void (*PFN_UNIFORMMATRIX4FV)(GLint, GLsizei, GLboolean, const GLfloat*);
@@ -68,6 +69,7 @@ static PFN_UNMAPBUFFER        myUnmapBuffer = nullptr;
 static PFN_GETUNIFORMBLOCKINDEX myGetUniformBlockIndex = nullptr;
 static PFN_UNIFORMBLOCKBINDING myUniformBlockBinding = nullptr;
 static PFN_UNIFORM2F       myUniform2f = nullptr;
+static PFN_UNIFORM3F       myUniform3f = nullptr;
 static PFN_UNIFORM1F       myUniform1f = nullptr;
 static PFN_UNIFORM1I       myUniform1i = nullptr;
 static PFN_UNIFORMMATRIX4FV myUniformMatrix4fv = nullptr;
@@ -160,6 +162,7 @@ static bool loadGLFuncs() {
     myGetUniformBlockIndex = (PFN_GETUNIFORMBLOCKINDEX)getGLFunc("glGetUniformBlockIndex");
     myUniformBlockBinding = (PFN_UNIFORMBLOCKBINDING)getGLFunc("glUniformBlockBinding");
     myUniform2f = (PFN_UNIFORM2F)getGLFunc("glUniform2f");
+    myUniform3f = (PFN_UNIFORM3F)getGLFunc("glUniform3f");
     myUniform1f = (PFN_UNIFORM1F)getGLFunc("glUniform1f");
     myUniform1i = (PFN_UNIFORM1I)getGLFunc("glUniform1i");
     myUniformMatrix4fv = (PFN_UNIFORMMATRIX4FV)getGLFunc("glUniformMatrix4fv");
@@ -592,12 +595,13 @@ void ParticleSystem::uploadEmitterData() {
         g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(typeBase), 供shader计算变体
 
         // 特效参数 → 每类型表 (渲染/物理读取)
+        // w = 实时大小 (供烟/雾 VS 立刻响应「大小」滑条, 不等人粒子重生)
         int ti = (int)em.type;
         if (ti >= 0 && ti < 16) {
             typeVfx_[ti][0] = em.vfxA;
             typeVfx_[ti][1] = em.vfxB;
             typeVfx_[ti][2] = em.vfxC;
-            typeVfx_[ti][3] = 1.0f;
+            typeVfx_[ti][3] = tp.sizeBase;
         }
 
         // 方向归一化
@@ -667,11 +671,13 @@ void ParticleSystem::update(float dt) {
     env_.time += dt;
 
     // 雨落地复用 type14/15 dens: 无独立水花/水波发射器时也要有默认 VFX
+    // typeVfx.w = sizeBase (未初始化时 <0.5)
     for (int i = 0; i < 16; i++) {
         if (typeVfx_[i][3] < 0.5f) {
             float a, b, c;
             getDefaultVfx((ParticleType)i, a, b, c);
-            typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c; typeVfx_[i][3] = 1.0f;
+            typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c;
+            typeVfx_[i][3] = getDefaultParams((ParticleType)i).sizeBase;
         }
     }
 
@@ -758,6 +764,16 @@ void ParticleSystem::update(float dt) {
             envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰雹等)
             envUBO.typePhysics[i*4+2] = hasWindOverride[i] ? overrideWind[i] : tp.windFactor;
             envUBO.typePhysics[i*4+3] = tp.turbulenceFactor;
+            // 雪花: bounce 槽位空闲 → 写入翻滚 vfxC, 供物理 CS 驱动旋转
+            if (i == (int)ParticleType::Snow && typeVfx_[i][3] >= 0.5f)
+                envUBO.typePhysics[i*4+1] = typeVfx_[i][2];
+            // 萤火虫: 飞行速度 = vfxA (1=原速, 2=默认×2, 范围0~10)
+            if (i == (int)ParticleType::Firefly && typeVfx_[i][3] >= 0.5f) {
+                float flySpd = std::clamp(typeVfx_[i][0], 0.0f, 10.0f);
+                envUBO.typePhysics[i*4+3] = tp.turbulenceFactor * flySpd;
+                float baseWind = hasWindOverride[i] ? overrideWind[i] : tp.windFactor;
+                envUBO.typePhysics[i*4+2] = baseWind * flySpd;
+            }
             envUBO.typeMass[i] = hasMassOverride[i] ? overrideMass[i] : getDefaultMass((ParticleType)i);
         } else {
             envUBO.typePhysics[i*4+0] = 0;
@@ -990,6 +1006,40 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     if (loc >= 0) myUniform1f(loc, typeVfx_[7][2] > 0.01f ? typeVfx_[7][2] : 0.65f);
     loc = myGetUniformLocation(rainProgram_, "uTestMode");
     if (loc >= 0) myUniform1i(loc, testMode ? 1 : 0);
+    // 非随机模型: 雨帘用自定义色 (参考树叶)
+    {
+        float rR = 0.72f, rG = 0.80f, rB = 0.90f;
+        int useCustom = 0;
+        for (const auto& e : emitters_) {
+            if ((int)e.type != 7 || e.emitRate <= 0.0f) continue;
+            if (e.textureIndex < 0 || e.colorHue < 0.0f) continue;
+            float hue = e.colorHue;
+            float sat = e.colorSaturation >= 0.0f ? e.colorSaturation : 0.45f;
+            float lit = e.colorLightness >= 0.0f ? e.colorLightness : 0.55f;
+            // 简易 HSL→RGB (与 shader hsl2rgb 一致: h∈[0,1], l,s)
+            float h = std::fmod(hue, 360.0f) / 360.0f;
+            if (h < 0.0f) h += 1.0f;
+            float C = (1.0f - std::fabs(2.0f * lit - 1.0f)) * sat;
+            float X = C * (1.0f - std::fabs(std::fmod(h * 6.0f, 2.0f) - 1.0f));
+            float M = lit - C * 0.5f;
+            float rr = 0, gg = 0, bb = 0;
+            float H6 = h * 6.0f;
+            if (H6 < 1.0f)      { rr = C; gg = X; bb = 0; }
+            else if (H6 < 2.0f) { rr = X; gg = C; bb = 0; }
+            else if (H6 < 3.0f) { rr = 0; gg = C; bb = X; }
+            else if (H6 < 4.0f) { rr = 0; gg = X; bb = C; }
+            else if (H6 < 5.0f) { rr = X; gg = 0; bb = C; }
+            else                { rr = C; gg = 0; bb = X; }
+            float boost = 1.0f + lit * 0.5f;
+            rR = (rr + M) * boost; rG = (gg + M) * boost; rB = (bb + M) * boost;
+            useCustom = 1;
+            break;
+        }
+        loc = myGetUniformLocation(rainProgram_, "uRainColor");
+        if (loc >= 0) myUniform3f(loc, rR, rG, rB);
+        loc = myGetUniformLocation(rainProgram_, "uUseCustomColor");
+        if (loc >= 0) myUniform1i(loc, useCustom);
+    }
     // 场景背景 → 落地水花真折射
     glActiveTexture(GL_TEXTURE0 + 1);
     if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
@@ -1222,7 +1272,7 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     // hue<0: 随机模型哨兵 → GPU 用贴图经典色
     float sat = 0.8f;
     getDefaultVfx((ParticleType)type, typeVfx_[type][0], typeVfx_[type][1], typeVfx_[type][2]);
-    typeVfx_[type][3] = 1.0f;
+    typeVfx_[type][3] = getDefaultParams((ParticleType)type).sizeBase;
     if (type == 6) sat = 0.00f;
     else if (type == 7) sat = 0.04f;
     else if (type == 9) sat = 0.10f;
@@ -1270,7 +1320,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         if (typeVfx_[i][3] < 0.5f) {
             float a, b, c;
             getDefaultVfx((ParticleType)i, a, b, c);
-            typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c; typeVfx_[i][3] = 1.0f;
+            typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c;
+            typeVfx_[i][3] = getDefaultParams((ParticleType)i).sizeBase;
         }
     }
 

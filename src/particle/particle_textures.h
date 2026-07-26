@@ -37,8 +37,9 @@ static constexpr int TEX_PAPER_BASE  = 32;
 static constexpr int TEX_SPARK_BASE  = 42;
 // 萤火虫变体 (52-61): 10种
 static constexpr int TEX_FLY_BASE    = 52;
-// 雪花变体 (62-71): 10种
+// 雪花变体 (62-71): 真实4 + 卡通3 + 玄幻3
 static constexpr int TEX_SNOW_BASE   = 62;
+static constexpr int TEX_SNOW_COUNT  = 10;
 // 雨滴变体 (72-81): 10种
 static constexpr int TEX_RAIN_BASE   = 72;
 // 冰雹变体 (82-91): 10种
@@ -68,11 +69,16 @@ static constexpr int TEX_COUNT   = 148;
 struct VariantName { const char* cn; const char* en; };
 extern const VariantName g_leafNames[10];
 extern const VariantName g_petalNames[12];
+extern const VariantName g_snowNames[10];
+extern const VariantName g_steamNames[10];
+extern const VariantName g_smokeNames[10];
 
 // 花瓣变体: 宽/长比 + 相对真实大小倍率 (基准≈茉莉)
 float getPetalAspect(int variantIndex);   // 0..11
 float getPetalSizeScale(int variantIndex); // 0..11, 乘以 TypeParams.sizeBase
 void getPetalClassicColor(int variantIndex, float& hue, float& sat, float& lit);
+void getSteamClassicColor(int variantIndex, float& hue, float& sat, float& lit);
+void getSmokeClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 // 非树叶/花瓣: 各粒子类型经典默认色 (树叶/花瓣请用各自路径)
 void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& lit);
 
