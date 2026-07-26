@@ -511,6 +511,52 @@ typedef struct FccHostApi {
     // Get current image/music cover display rectangle (screen coordinates)
     void (*image_get_rect_lua)(float* x, float* y, float* w, float* h);
 
+    // ---- v9: Image browser API ----
+    // These functions allow plugins to implement a full image browser in script.
+
+    // Decode an arbitrary image file to RGBA pixels.
+    // path: UTF-8 file path
+    // maxDim: maximum dimension (0 = no limit, downsample large images)
+    // outBuf: receives pointer to RGBA pixel data (caller must NOT free, valid until next call)
+    // Returns true on success, fills *outW, *outH.
+    bool (*decode_image_file)(const char* path, int maxDim,
+                              uint8_t** outBuf, int* outW, int* outH);
+    // Free pixels returned by decode_image_file (optional, data is overwritten on next call)
+    void (*free_decoded_pixels)(uint8_t* buf);
+    // Encode RGBA pixels to an image file (PNG/JPEG/BMP/TGA).
+    // path: output file path (extension determines format)
+    // rgba: pixel data, w*h*4 bytes
+    // format: "png", "jpeg", "bmp", "tga"
+    // quality: JPEG quality 1-100 (ignored for others, 0=default)
+    // Returns true on success.
+    bool (*save_image_file)(const char* path, const uint8_t* rgba, int w, int h,
+                            const char* format, int quality);
+    // List files in a directory.
+    // dir: UTF-8 directory path
+    // pattern: file extension filter (e.g. "*.jpg;*.png"), or "*" for all
+    // outBuf: receives JSON array of file info: [{"name":"file.jpg","size":12345,"isDir":false},...]
+    // outBufSize: size of outBuf, returns -1 if too small
+    // Returns number of entries, or -1 on error.
+    int (*list_files)(const char* dir, const char* pattern,
+                      char* outBuf, int outBufSize);
+    // Get the file path at a specific index in the current image list.
+    // Returns NULL if index out of range. Caller must NOT free.
+    const char* (*get_file_path_at)(int index);
+
+    // ---- v9: File system operations ----
+    // Get file size in bytes (-1 on error)
+    int64_t (*get_file_size)(const char* path);
+    // Get file last-modified time (Unix timestamp, -1 on error)
+    int64_t (*get_file_modified)(const char* path);
+    // Copy a file. Returns true on success.
+    bool (*copy_file)(const char* src, const char* dst);
+    // Move/rename a file. Returns true on success.
+    bool (*move_file)(const char* src, const char* dst);
+    // Delete a file. Returns true on success.
+    bool (*delete_file)(const char* path);
+    // Create a directory. Returns true on success (or already exists).
+    bool (*create_dir)(const char* path);
+
 } FccHostApi;
 
 // ============================================================================

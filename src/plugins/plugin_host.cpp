@@ -17,6 +17,9 @@
 #include "../keybind_system.h"
 #include "../settings_ui.h"
 #include "../i18n.h"
+#include "../image_decoder.h"
+#include "../image_save.h"
+#include "../image_list.h"
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -37,6 +40,8 @@
 #include <unordered_map>
 #include <filesystem>
 #include <fstream>
+#include <chrono>
+#include <mutex>
 
 namespace fs = std::filesystem;
 
@@ -610,6 +615,200 @@ static void cb_image_get_rect_lua(float* x, float* y, float* w, float* h) {
     if (h) *h = dispH;
 }
 
+// ============================================================================
+// v9: Image browser API implementations
+// ============================================================================
+
+// Include stb_image_write for encoding (implementation is in image_save.cpp)
+#include "stb_image_write.h"
+
+// stbi_write callback that writes directly to a FILE*
+static void stbiFileWriteCb(void* ctx, void* data, int size) {
+    FILE* f = (FILE*)ctx;
+    fwrite(data, 1, size, f);
+}
+
+// Thread-safe buffer for decode_image_file (single static buffer, overwritten each call)
+static std::vector<uint8_t> s_decodedPixels;
+static std::mutex s_decodeMutex;
+
+static bool cb_decode_image_file(const char* path, int maxDim,
+                                 uint8_t** outBuf, int* outW, int* outH) {
+    if (!path || !outBuf || !outW || !outH) return false;
+    std::string spath(path);
+
+    PixelData pd;
+    {
+        std::lock_guard<std::mutex> lk(s_decodeMutex);
+        if (maxDim > 0)
+            pd = decodeFileDownsampled(spath, maxDim);
+        else
+            pd = decodeFile(spath);
+    }
+    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return false;
+
+    std::lock_guard<std::mutex> lk(s_decodeMutex);
+    size_t sz = (size_t)pd.w * pd.h * 4;
+    s_decodedPixels.assign(pd.pixels->data(), pd.pixels->data() + sz);
+    *outBuf = s_decodedPixels.data();
+    *outW = pd.w;
+    *outH = pd.h;
+    return true;
+}
+static void cb_free_decoded_pixels(uint8_t* buf) {
+    // Data is managed by s_decodedPixels, nothing to free.
+    // This is a no-op for API compatibility.
+    (void)buf;
+}
+
+static bool cb_save_image_file(const char* path, const uint8_t* rgba, int w, int h,
+                               const char* format, int quality) {
+    if (!path || !rgba || w <= 0 || h <= 0 || !format) return false;
+
+    // Convert path to wstring for _wfopen
+    fs::path outPath = utf8ToPath(path);
+    std::wstring outPathW = outPath.wstring();
+
+    std::string fmt = format;
+    for (auto& c : fmt) c = (char)tolower((unsigned char)c);
+
+    int comp = 4;
+    bool ok = false;
+
+    FILE* f = _wfopen(outPathW.c_str(), L"wb");
+    if (!f) return false;
+
+    if (fmt == "png") {
+        ok = stbi_write_png_to_func(stbiFileWriteCb, f, w, h, comp, rgba, w * 4) != 0;
+    } else if (fmt == "jpeg" || fmt == "jpg") {
+        int q = (quality > 0) ? quality : 90;
+        ok = stbi_write_jpg_to_func(stbiFileWriteCb, f, w, h, comp, rgba, q) != 0;
+    } else if (fmt == "bmp") {
+        ok = stbi_write_bmp_to_func(stbiFileWriteCb, f, w, h, comp, rgba) != 0;
+    } else if (fmt == "tga") {
+        ok = stbi_write_tga_to_func(stbiFileWriteCb, f, w, h, comp, rgba) != 0;
+    }
+    fclose(f);
+    return ok;
+}
+
+static int cb_list_files(const char* dir, const char* pattern,
+                         char* outBuf, int outBufSize) {
+    if (!dir || !outBuf || outBufSize <= 0) return -1;
+    fs::path dirPath = utf8ToPath(std::string(dir));
+    if (!fs::exists(dirPath) || !fs::is_directory(dirPath)) return -1;
+
+    // Parse pattern into extensions set (e.g. "*.jpg;*.png" → {".jpg", ".png"})
+    std::vector<std::string> exts;
+    if (pattern && *pattern && strcmp(pattern, "*") != 0) {
+        std::string p(pattern);
+        size_t pos = 0;
+        while (pos < p.size()) {
+            size_t sep = p.find(';', pos);
+            std::string token = (sep == std::string::npos) ? p.substr(pos) : p.substr(pos, sep - pos);
+            // Extract extension from pattern like "*.jpg"
+            size_t dot = token.find('.');
+            if (dot != std::string::npos) {
+                std::string ext = token.substr(dot);
+                for (auto& c : ext) c = (char)tolower((unsigned char)c);
+                exts.push_back(ext);
+            }
+            if (sep == std::string::npos) break;
+            pos = sep + 1;
+        }
+    }
+
+    std::string json = "[";
+    int count = 0;
+    std::error_code ec;
+    for (auto& entry : fs::directory_iterator(dirPath, ec)) {
+        if (ec) break;
+        std::string name = entry.path().filename().string();
+
+        // Filter by extension
+        if (!exts.empty()) {
+            std::string ext = entry.path().extension().string();
+            for (auto& c : ext) c = (char)tolower((unsigned char)c);
+            bool match = false;
+            for (auto& e : exts) {
+                if (ext == e) { match = true; break; }
+            }
+            if (!match) continue;
+        }
+
+        if (count > 0) json += ",";
+        json += "{\"name\":\"";
+        // Escape JSON string
+        for (char c : name) {
+            if (c == '"' || c == '\\') json += '\\';
+            json += c;
+        }
+        json += "\",\"size\":";
+        uintmax_t sz = 0;
+        bool isDir = entry.is_directory(ec);
+        if (!isDir) sz = entry.file_size(ec);
+        json += std::to_string(sz);
+        json += ",\"isDir\":";
+        json += isDir ? "true" : "false";
+        json += "}";
+        count++;
+    }
+    json += "]";
+
+    if ((int)json.size() >= outBufSize) return -1; // buffer too small
+    memcpy(outBuf, json.c_str(), json.size() + 1);
+    return count;
+}
+
+static const char* cb_get_file_path_at(int index) {
+    if (index < 0 || index >= (int)g_viewer.images.size()) return nullptr;
+    // Use a thread-local string to ensure pointer validity
+    thread_local std::string s_path;
+    s_path = g_viewer.images.source(index);
+    return s_path.c_str();
+}
+
+// ---- File system operations ----
+static int64_t cb_get_file_size(const char* path) {
+    if (!path) return -1;
+    std::error_code ec;
+    auto sz = fs::file_size(utf8ToPath(std::string(path)), ec);
+    if (ec) return -1;
+    return (int64_t)sz;
+}
+static int64_t cb_get_file_modified(const char* path) {
+    if (!path) return -1;
+    std::error_code ec;
+    auto t = fs::last_write_time(utf8ToPath(std::string(path)), ec);
+    if (ec) return -1;
+    auto sctp = std::chrono::time_point_cast<std::chrono::seconds>(t);
+    return (int64_t)sctp.time_since_epoch().count();
+}
+static bool cb_copy_file(const char* src, const char* dst) {
+    if (!src || !dst) return false;
+    std::error_code ec;
+    fs::copy_file(utf8ToPath(std::string(src)), utf8ToPath(std::string(dst)),
+                  fs::copy_options::overwrite_existing, ec);
+    return !ec;
+}
+static bool cb_move_file(const char* src, const char* dst) {
+    if (!src || !dst) return false;
+    std::error_code ec;
+    fs::rename(utf8ToPath(std::string(src)), utf8ToPath(std::string(dst)), ec);
+    return !ec;
+}
+static bool cb_delete_file(const char* path) {
+    if (!path) return false;
+    std::error_code ec;
+    return fs::remove(utf8ToPath(std::string(path)), ec);
+}
+static bool cb_create_dir(const char* path) {
+    if (!path) return false;
+    std::error_code ec;
+    fs::create_directories(utf8ToPath(std::string(path)), ec);
+    return !ec;
+}
+
 // ---- v3: plugin interop ----
 static const void* cb_find_plugin_funcs(int category) {
     auto* p = PluginHost::instance().findByCategory((FccPluginCategory)category);
@@ -987,8 +1186,47 @@ static int cb_get_current_file_index() {
 
 // ---- Clipboard ----
 static bool cb_clipboard_copy_image(const uint8_t* rgba, int w, int h) {
-    // TODO: implement DIB clipboard copy
+    if (!rgba || w <= 0 || h <= 0) return false;
+#ifdef _WIN32
+    extern HWND g_hwnd;
+    if (!g_hwnd) return false;
+    if (!OpenClipboard(g_hwnd)) return false;
+    EmptyClipboard();
+    // Build DIB (BITMAPINFOHEADER + pixel data, BGRA bottom-up)
+    int rowSize = ((w * 32 + 31) / 32) * 4; // aligned to 4 bytes
+    size_t imgSize = (size_t)rowSize * h;
+    size_t total = sizeof(BITMAPINFOHEADER) + imgSize;
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, total);
+    if (!hMem) { CloseClipboard(); return false; }
+    uint8_t* p = (uint8_t*)GlobalLock(hMem);
+    BITMAPINFOHEADER* bih = (BITMAPINFOHEADER*)p;
+    memset(bih, 0, sizeof(*bih));
+    bih->biSize = sizeof(BITMAPINFOHEADER);
+    bih->biWidth = w;
+    bih->biHeight = h; // positive = bottom-up
+    bih->biPlanes = 1;
+    bih->biBitCount = 32;
+    bih->biCompression = BI_RGB;
+    bih->biSizeImage = (DWORD)imgSize;
+    // Copy rows bottom-up, converting RGBA→BGRA
+    uint8_t* dst = p + sizeof(BITMAPINFOHEADER);
+    for (int y = h - 1; y >= 0; y--) {
+        const uint8_t* srcRow = rgba + (size_t)y * w * 4;
+        uint8_t* dstRow = dst + (size_t)(h - 1 - y) * rowSize;
+        for (int x = 0; x < w; x++) {
+            dstRow[x * 4 + 0] = srcRow[x * 4 + 2]; // B
+            dstRow[x * 4 + 1] = srcRow[x * 4 + 1]; // G
+            dstRow[x * 4 + 2] = srcRow[x * 4 + 0]; // R
+            dstRow[x * 4 + 3] = srcRow[x * 4 + 3]; // A
+        }
+    }
+    GlobalUnlock(hMem);
+    SetClipboardData(CF_DIB, hMem);
+    CloseClipboard();
+    return true;
+#else
     return false;
+#endif
 }
 static void cb_clipboard_copy_text(const char* text) {
 #ifdef _WIN32
@@ -1330,6 +1568,19 @@ void PluginHost::buildHostApi() {
     m_hostApi->draw_rect_screen = cb_draw_rect_screen;
     m_hostApi->calc_text_width = cb_calc_text_width;
     m_hostApi->image_get_rect_lua = cb_image_get_rect_lua;
+
+    // v9 — image browser API
+    m_hostApi->decode_image_file = cb_decode_image_file;
+    m_hostApi->free_decoded_pixels = cb_free_decoded_pixels;
+    m_hostApi->save_image_file = cb_save_image_file;
+    m_hostApi->list_files = cb_list_files;
+    m_hostApi->get_file_path_at = cb_get_file_path_at;
+    m_hostApi->get_file_size = cb_get_file_size;
+    m_hostApi->get_file_modified = cb_get_file_modified;
+    m_hostApi->copy_file = cb_copy_file;
+    m_hostApi->move_file = cb_move_file;
+    m_hostApi->delete_file = cb_delete_file;
+    m_hostApi->create_dir = cb_create_dir;
 }
 
 // ============================================================================

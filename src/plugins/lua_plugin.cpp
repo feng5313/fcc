@@ -1282,6 +1282,117 @@ static int l_calc_text_width(lua_State* L) {
     return 1;
 }
 
+// ============================================================================
+// v9: Image browser Lua API
+// ============================================================================
+
+// decode_image(path, maxDim?) → rgba_string, w, h (or nil on error)
+static int l_decode_image(lua_State* L) {
+    if (!g_host || !g_host->decode_image_file) { lua_pushnil(L); return 1; }
+    const char* path = luaL_checkstring(L, 1);
+    int maxDim = (int)luaL_optinteger(L, 2, 0);
+    uint8_t* buf = nullptr; int w = 0, h = 0;
+    if (!g_host->decode_image_file(path, maxDim, &buf, &w, &h) || !buf) {
+        lua_pushnil(L); return 1;
+    }
+    lua_pushlstring(L, (const char*)buf, (size_t)w * h * 4);
+    lua_pushinteger(L, w);
+    lua_pushinteger(L, h);
+    return 3;
+}
+
+// save_image(path, rgba, w, h, format, quality?) → bool
+static int l_save_image(lua_State* L) {
+    if (!g_host || !g_host->save_image_file) { lua_pushboolean(L, 0); return 1; }
+    const char* path = luaL_checkstring(L, 1);
+    size_t len; const char* data = luaL_checklstring(L, 2, &len);
+    int w = (int)luaL_checkinteger(L, 3);
+    int h = (int)luaL_checkinteger(L, 4);
+    const char* fmt = luaL_checkstring(L, 5);
+    int q = (int)luaL_optinteger(L, 6, 0);
+    if (len < (size_t)w * h * 4) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->save_image_file(path, (const uint8_t*)data, w, h, fmt, q));
+    return 1;
+}
+
+// list_files(dir, pattern?) → JSON string or nil
+static int l_list_files(lua_State* L) {
+    if (!g_host || !g_host->list_files) { lua_pushnil(L); return 1; }
+    const char* dir = luaL_checkstring(L, 1);
+    const char* pattern = luaL_optstring(L, 2, "*");
+    // First call with null to get needed size (returns -1 if buf too small)
+    char stackBuf[8192];
+    int n = g_host->list_files(dir, pattern, stackBuf, sizeof(stackBuf));
+    if (n >= 0) {
+        lua_pushstring(L, stackBuf);
+        lua_pushinteger(L, n);
+        return 2;
+    }
+    // Buffer too small, try heap
+    for (int sz = 65536; sz <= 1024*1024; sz *= 2) {
+        std::vector<char> heap(sz);
+        n = g_host->list_files(dir, pattern, heap.data(), sz);
+        if (n >= 0) {
+            lua_pushstring(L, heap.data());
+            lua_pushinteger(L, n);
+            return 2;
+        }
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+// get_file_path(index) → path string or nil
+static int l_get_file_path(lua_State* L) {
+    if (!g_host || !g_host->get_file_path_at) { lua_pushnil(L); return 1; }
+    int idx = (int)luaL_checkinteger(L, 1);
+    const char* s = g_host->get_file_path_at(idx);
+    if (s) lua_pushstring(L, s); else lua_pushnil(L);
+    return 1;
+}
+
+// get_file_size(path) → int64 bytes or -1
+static int l_get_file_size(lua_State* L) {
+    if (!g_host || !g_host->get_file_size) { lua_pushnumber(L, -1); return 1; }
+    lua_pushnumber(L, (double)g_host->get_file_size(luaL_checkstring(L, 1)));
+    return 1;
+}
+
+// get_file_modified(path) → int64 unix timestamp or -1
+static int l_get_file_modified(lua_State* L) {
+    if (!g_host || !g_host->get_file_modified) { lua_pushnumber(L, -1); return 1; }
+    lua_pushnumber(L, (double)g_host->get_file_modified(luaL_checkstring(L, 1)));
+    return 1;
+}
+
+// copy_file(src, dst) → bool
+static int l_copy_file(lua_State* L) {
+    if (!g_host || !g_host->copy_file) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->copy_file(luaL_checkstring(L,1), luaL_checkstring(L,2)));
+    return 1;
+}
+
+// move_file(src, dst) → bool
+static int l_move_file(lua_State* L) {
+    if (!g_host || !g_host->move_file) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->move_file(luaL_checkstring(L,1), luaL_checkstring(L,2)));
+    return 1;
+}
+
+// delete_file(path) → bool
+static int l_delete_file(lua_State* L) {
+    if (!g_host || !g_host->delete_file) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->delete_file(luaL_checkstring(L,1)));
+    return 1;
+}
+
+// create_dir(path) → bool
+static int l_create_dir(lua_State* L) {
+    if (!g_host || !g_host->create_dir) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->create_dir(luaL_checkstring(L,1)));
+    return 1;
+}
+
 // ---- Lua module table ----
 static const luaL_Reg fcc_funcs[] = {
     {"config_get",l_config_get},{"config_set",l_config_set},
@@ -1345,6 +1456,12 @@ static const luaL_Reg fcc_funcs[] = {
     {"draw_clear",l_draw_clear},{"draw_text",l_draw_text},
     {"draw_text_shadow",l_draw_text_shadow},{"draw_rect",l_draw_rect},
     {"image_get_rect",l_image_get_rect},{"calc_text_width",l_calc_text_width},
+    // v9: image browser API
+    {"decode_image",l_decode_image},{"save_image",l_save_image},
+    {"list_files",l_list_files},{"get_file_path",l_get_file_path},
+    {"get_file_size",l_get_file_size},{"get_file_modified",l_get_file_modified},
+    {"copy_file",l_copy_file},{"move_file",l_move_file},
+    {"delete_file",l_delete_file},{"create_dir",l_create_dir},
     {NULL,NULL}
 };
 static int luaopen_fcc(lua_State* L) {
