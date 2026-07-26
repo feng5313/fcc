@@ -1224,27 +1224,8 @@ int main(int argc, char **argv) {
         if (particleW < 1) particleW = 1;
         if (particleH < 1) particleH = 1;
 
-        // 场景背景供水花/水波真折射: 有雨/水时每粒子帧更新, 否则 ~5Hz
-        static double s_lastCollisionUpload = 0;
-        bool needFreshScene = false;
-        if (particles::g_particleUI) {
-          // 雨/水花/水波活跃时提高捕获频率
-          needFreshScene = true; // 粒子系统激活即需要折射背景
-        }
-        double sceneInterval = needFreshScene ? (1.0 / 60.0) : 0.2; // 60Hz 减水体折射时域块感
-        if (g_viewer.dimsLoaded && (curTime - s_lastCollisionUpload) >= sceneInterval) {
-          s_lastCollisionUpload = curTime;
-          static uint8_t* s_collisionBuf = nullptr;
-          static int s_collisionBufSize = 0;
-          int needSize = g_dx11.width * g_dx11.height * 4;
-          if (needSize > s_collisionBufSize) {
-            delete[] s_collisionBuf;
-            s_collisionBuf = new uint8_t[needSize];
-            s_collisionBufSize = needSize;
-          }
-          dx11CaptureBackground(s_collisionBuf, g_dx11.width, g_dx11.height);
-          particles::g_particleUI->setCollisionBackground(s_collisionBuf, g_dx11.width, g_dx11.height, true);
-        }
+        // 图片区域折射: 直接用像素缓存里的原图上传到 GL (一次), 禁止全屏 GPU→CPU 回读
+        // (旧路径 dx11CaptureBackground 把帧率从 3000+ 打到 ~30)
 
         // 粒子物理/绘制限到 ~240Hz：展示层可跑数千 fps，粒子观感仍足够平滑
         // （每帧 GL 上下文切换 + 2万实例化才是原先 ~260fps 的主因）

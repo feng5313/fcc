@@ -1065,6 +1065,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1i(loc, 1);
         loc = myGetUniformLocation(meshProgram_, "uHasScene");
         if (loc >= 0) myUniform1i(loc, collisionTexture_ ? 1 : 0);
+        loc = myGetUniformLocation(meshProgram_, "uSceneUVMode");
+        if (loc >= 0) myUniform1i(loc, sceneUVMode_);
+        loc = myGetUniformLocation(meshProgram_, "uImgRect");
+        if (loc >= 0) myUniform4fv(loc, 1, imgRectFbo_);
         glActiveTexture(GL_TEXTURE0);
 
         myBindVertexArray(gpu_->dummyVAO);
@@ -1312,6 +1316,10 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1i(loc, 1);
         loc = myGetUniformLocation(meshProgram_, "uHasScene");
         if (loc >= 0) myUniform1i(loc, collisionTexture_ ? 1 : 0);
+        loc = myGetUniformLocation(meshProgram_, "uSceneUVMode");
+        if (loc >= 0) myUniform1i(loc, sceneUVMode_);
+        loc = myGetUniformLocation(meshProgram_, "uImgRect");
+        if (loc >= 0) myUniform4fv(loc, 1, imgRectFbo_);
         glActiveTexture(GL_TEXTURE0);
         myBindVertexArray(gpu_->dummyVAO);
         int t0 = (lastInjectType_ >= 0 && lastInjectType_ < 16) ? lastInjectType_ : 0;

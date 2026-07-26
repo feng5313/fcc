@@ -115,6 +115,10 @@ public:
     // 激活/停用
     void setActive(bool active) { active_ = active; }
     bool isActive() const { return active_; }
+    // 雨/水花/水波折射: 用图片像素缓存, 禁止全屏捕获
+    bool needsSceneCapture() const { return false; }
+    // 从 g_viewer 当前图同步到折射纹理 (GL 上下文内调用)
+    void syncViewerImageToScene();
 
     // UI可见性
     void toggleUI() {
@@ -323,6 +327,9 @@ private:
     float lastImgWorldX_ = 0.0f, lastImgWorldY_ = 0.0f;
     float lastImgScale_ = 1.0f;
     bool haveLastImgWorld_ = false;
+    // 折射: 当前已上传到 GL 的图片源 (切图时重传)
+    std::string sceneImageSource_;
+    int sceneUVMode_ = 0; // 0=验收棋盘全屏UV, 1=图片UV
 };
 
 // 全局演示实例

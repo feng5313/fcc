@@ -1708,6 +1708,8 @@ uniform vec4 uTypeVfx[16];
 uniform vec2 uScreenSize;
 uniform sampler2D uSceneTex;
 uniform int uHasScene; // 1=可采样背景做真折射
+uniform int uSceneUVMode; // 0=全屏UV, 1=图片UV(uImgRect)
+uniform vec4 uImgRect; // FBO 像素: left, bottom, width, height (gl_FragCoord 空间)
 out vec4 fragColor;
 
 vec3 hash33(vec3 p){p=fract(p*vec3(0.1031,0.1030,0.0973));p+=dot(p,p.yxz+19.19);return fract((p.xxy+p.yxx)*p.zyx)*2.0-1.0;}
@@ -2149,16 +2151,27 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   offsetPx+=lp*pxBend*0.12;
   if(vType==15u || (vType==7u && vSplash>=1.5))
    offsetPx+=dir*(pxBend*0.25*sin(rad*12.0 - vAge*5.0))*cover;
-  vec2 offset=offsetPx/max(uScreenSize,vec2(1.0));
-  vec2 baseUV=vec2(gl_FragCoord.x/max(uScreenSize.x,1.0), 1.0-gl_FragCoord.y/max(uScreenSize.y,1.0));
+  // 场景采样: ImageArea 用图片 UV (原图已在 GPU/像素缓存), 禁止依赖全屏回读
+  vec2 baseUV, sampleUV;
+  if(uSceneUVMode==1){
+   vec2 local=vec2(gl_FragCoord.x-uImgRect.x, gl_FragCoord.y-uImgRect.y);
+   vec2 imgSz=max(uImgRect.zw, vec2(1.0));
+   baseUV=vec2(local.x/imgSz.x, 1.0-local.y/imgSz.y);
+   vec2 dlt=offsetPx/imgSz; dlt.y=-dlt.y;
+   sampleUV=clamp(baseUV+dlt, 0.0, 1.0);
+   baseUV=clamp(baseUV, 0.0, 1.0);
+  } else {
+   baseUV=vec2(gl_FragCoord.x/max(uScreenSize.x,1.0), 1.0-gl_FragCoord.y/max(uScreenSize.y,1.0));
+   sampleUV=clamp(baseUV+offsetPx/max(uScreenSize,vec2(1.0)), 0.0, 1.0);
+  }
   vec3 c0=vec3(0.0), c1=vec3(0.0);
   if(uHasScene!=0){
-   c0=texture(uSceneTex, clamp(baseUV,0.0,1.0)).rgb;
-   c1=texture(uSceneTex, clamp(baseUV+offset,0.0,1.0)).rgb;
+   c0=texture(uSceneTex, baseUV).rgb;
+   c1=texture(uSceneTex, sampleUV).rgb;
   }
   float sceneLum=dot(c1,vec3(0.299,0.587,0.114));
   if(uHasScene==0 || sceneLum<0.02){
-   vec2 q=baseUV+offset*3.0;
+   vec2 q=sampleUV*3.0;
    float w=0.5+0.5*sin(q.x*72.0+q.y*10.0)*sin(q.y*56.0);
    c1=vec3(0.22,0.28,0.32)*(0.55+0.90*w);
    c0=vec3(0.18,0.20,0.22);

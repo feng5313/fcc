@@ -5,12 +5,17 @@
 #include "particle_collision.h"
 #include "particle_mesh.h"
 #include "viewer.h"  // g_viewer
+#include "texture_cache.h" // g_pixelCache
+#include "image_decoder.h" // PixelData
 #include "gl_helpers.h"  // ensureFBO, g_fbo, myGl*
 #include "softbody_render.h"  // getBreezeForceX/Y, getDirectWindForceX/Y
 #include "config.h"  // g_config
 #include "i18n.h"   // _()
 #include "log.h"
 #include <nlohmann/json.hpp>
+#include <mutex>
+#include <algorithm>
+#include <unordered_map>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1882,6 +1887,58 @@ void ParticleUI::setCollisionBackground(const uint8_t* data, int w, int h, bool 
     hasPendingCollisionBg_ = true;
 }
 
+void ParticleUI::syncViewerImageToScene() {
+    if (!g_particleSystem || !g_collisionSystem) return;
+
+    // 验收/显式 setCollisionBackground: 保持全屏 UV
+    if (hasPendingCollisionBg_) {
+        sceneUVMode_ = 0;
+        g_particleSystem->setSceneUVMode(0);
+        return;
+    }
+
+    // ImageArea: 用当前图的像素缓存做折射源 (切图才重传, 零每帧回读)
+    if (scope_ != Scope::ImageArea || !g_viewer.dimsLoaded || g_viewer.currentSource.empty()) {
+        sceneUVMode_ = 0;
+        g_particleSystem->setSceneUVMode(0);
+        return;
+    }
+
+    // 图片在 FBO 上的矩形 (gl_FragCoord: Y 向上)
+    float scopeL, scopeT, scopeR, scopeB;
+    getScopeRect(scopeL, scopeT, scopeR, scopeB);
+    float vw = (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
+    float vh = (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
+    float sx = (float)screenW_ / vw;
+    float sy = (float)screenH_ / vh;
+    float left = scopeL * sx;
+    float width = (scopeR - scopeL) * sx;
+    float height = (scopeB - scopeT) * sy;
+    float bottom = (float)screenH_ - scopeB * sy;
+    g_particleSystem->setImgRectFbo(left, bottom, width, height);
+
+    if (sceneImageSource_ == g_viewer.currentSource && sceneUVMode_ == 1) {
+        g_particleSystem->setSceneUVMode(1);
+        return;
+    }
+
+    extern std::unordered_map<std::string, PixelData> g_pixelCache;
+    extern std::mutex g_pixelMutex;
+    std::lock_guard<std::mutex> lk(g_pixelMutex);
+    auto it = g_pixelCache.find(g_viewer.currentSource);
+    if (it == g_pixelCache.end() || !it->second.pixels || it->second.w <= 0 || it->second.h <= 0) {
+        sceneUVMode_ = 0;
+        g_particleSystem->setSceneUVMode(0);
+        return;
+    }
+    g_collisionSystem->uploadBackground(it->second.pixels->data(),
+                                        it->second.w, it->second.h, false);
+    g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
+    sceneImageSource_ = g_viewer.currentSource;
+    sceneUVMode_ = 1;
+    g_particleSystem->setSceneUVMode(1);
+}
+
 bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
 #ifdef FCC_USE_DX11
     if (pendingKillAll_) {
@@ -1914,8 +1971,14 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
                                              pendingCollisionBgH_,
                                              pendingCollisionBgIsBGRA_);
         hasPendingCollisionBg_ = false;
-        if (g_particleSystem)
+        sceneUVMode_ = 0; // 显式背景=全屏 UV (验收棋盘)
+        sceneImageSource_.clear();
+        if (g_particleSystem) {
             g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
+            g_particleSystem->setSceneUVMode(0);
+        }
+    } else {
+        syncViewerImageToScene();
     }
 
     // 碰撞系统需要FBO名；interop路径由调用方 setCollisionFBO
@@ -2026,8 +2089,14 @@ bool ParticleUI::renderToPixels(unsigned char* pixelBuffer, int w, int h, float 
                                              pendingCollisionBgH_,
                                              pendingCollisionBgIsBGRA_);
         hasPendingCollisionBg_ = false;
-        if (g_particleSystem)
+        sceneUVMode_ = 0;
+        sceneImageSource_.clear();
+        if (g_particleSystem) {
             g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
+            g_particleSystem->setSceneUVMode(0);
+        }
+    } else {
+        syncViewerImageToScene();
     }
 
     setCollisionFBO(s_fbo, w, h);
@@ -2320,6 +2389,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         }
         g_collisionSystem->uploadBackground(probe.data(), w, h, false);
         g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
+        g_particleSystem->setSceneUVMode(0); // 验收棋盘=全屏 UV
+        sceneUVMode_ = 0;
+        sceneImageSource_.clear();
     }
 
     // 注入单个粒子到SSBO (清零+写1个粒子)

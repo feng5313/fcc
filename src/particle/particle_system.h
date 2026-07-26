@@ -235,9 +235,15 @@ public:
     // 设置屏幕尺寸 (用于渲染投影)
     void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }
 
-    // 碰撞系统
+    // 碰撞/场景折射纹理
     void setCollisionTexture(uint32_t tex) { collisionTexture_ = tex; }
     void setPixelCollisionEnabled(bool en) { enablePixelCollision_ = en; }
+    // sceneUVMode: 0=全屏UV(验收棋盘), 1=图片UV(ImageArea 原图折射)
+    void setSceneUVMode(int mode) { sceneUVMode_ = mode; }
+    void setImgRectFbo(float left, float bottom, float width, float height) {
+        imgRectFbo_[0] = left; imgRectFbo_[1] = bottom;
+        imgRectFbo_[2] = width; imgRectFbo_[3] = height;
+    }
     void setWindowBounds(int x, int y, int w, int h) {
         winX_=x; winY_=y; winW_=w; winH_=h;
     }
@@ -301,6 +307,8 @@ private:
     uint32_t collisionTexture_ = 0;
     bool enablePixelCollision_ = false;
     int winX_ = 0, winY_ = 0, winW_ = 0, winH_ = 0;
+    int sceneUVMode_ = 0; // 0=全屏UV, 1=图片UV
+    float imgRectFbo_[4] = {0, 0, 1, 1}; // left,bottom,width,height in gl_FragCoord space
 
     // 纹理图集UV数据
     float atlasUVs_[256 * 4] = {}; // 最多256个槽位, 每个(u0,v0,u1,v1)
