@@ -1408,15 +1408,6 @@ int main(int argc, char **argv) {
 
       // 粒子纹理叠加: ImageArea 只混合图片矩形
       if (s_particleTex) {
-        static double s_partLog = 0;
-        if (curTime - s_partLog > 2.0) {
-          s_partLog = curTime;
-          dbgPrint("[particles] rt=%dx%d overlay=%d,%d %dx%d (%.1fMpx) fps=%.0f\n",
-                   s_particleTexW, s_particleTexH,
-                   s_overlayX, s_overlayY, s_overlayW, s_overlayH,
-                   (s_overlayW * (double)s_overlayH) / 1e6,
-                   g_viewer.fps);
-        }
         if (s_overlayW > 0 && s_overlayH > 0 &&
             (s_overlayW < g_dx11.width || s_overlayH < g_dx11.height ||
              s_overlayX != 0 || s_overlayY != 0)) {
