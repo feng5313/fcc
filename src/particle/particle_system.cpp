@@ -210,22 +210,22 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Splash:
             p.windFactor = 0.0f;
-            p.sizeBase = 62.0f;
-            p.sizeVariance = 12.0f;
-            p.lifeBase = 0.42f;
-            p.lifeVariance = 0.1f;
-            p.speedBase = 18.0f;
-            p.speedVariance = 8.0f;
+            p.sizeBase = 70.0f;
+            p.sizeVariance = 10.0f;
+            p.lifeBase = 0.65f;   // 稍慢, 看清上扬飞沫
+            p.lifeVariance = 0.12f;
+            p.speedBase = 28.0f;
+            p.speedVariance = 10.0f;
             p.rotationSpeed = 0.0f;
             p.turbulenceFactor = 0.0f;
             p.textureIndex = TEX_RAIN_BASE;
             break;
         case ParticleType::Ripple:
             p.windFactor = 0.0f;
-            p.sizeBase = 78.0f;
-            p.sizeVariance = 14.0f;
-            p.lifeBase = 0.75f;
-            p.lifeVariance = 0.15f;
+            p.sizeBase = 95.0f;
+            p.sizeVariance = 12.0f;
+            p.lifeBase = 1.15f;   // 更慢扩散 = 波纹感
+            p.lifeVariance = 0.2f;
             p.speedBase = 0.0f;
             p.rotationSpeed = 0.0f;
             p.turbulenceFactor = 0.0f;

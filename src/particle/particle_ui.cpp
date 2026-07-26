@@ -1710,13 +1710,19 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
                 // 局部撞击点, 禁止全屏巨型盒面片
                 e.maxParticles = std::min(e.maxParticles, 28);
                 e.emitRate = std::min(e.emitRate, 22.0f);
-                e.sizeOverride = std::clamp(e.sizeOverride > 0 ? e.sizeOverride : 62.0f, 40.0f, 95.0f);
-                e.lifeOverride = std::min(e.lifeOverride > 0 ? e.lifeOverride : 0.5f, 0.9f);
+                if (t == 14) {
+                    e.sizeOverride = std::clamp(e.sizeOverride > 0 ? e.sizeOverride : 70.0f, 55.0f, 95.0f);
+                    e.lifeOverride = std::clamp(e.lifeOverride > 0 ? e.lifeOverride : 0.65f, 0.45f, 1.0f);
+                    e.sizeX = std::min(e.sizeX, 70.0f);
+                    e.sizeY = std::min(e.sizeY, 70.0f);
+                } else {
+                    e.sizeOverride = std::clamp(e.sizeOverride > 0 ? e.sizeOverride : 95.0f, 70.0f, 120.0f);
+                    e.lifeOverride = std::clamp(e.lifeOverride > 0 ? e.lifeOverride : 1.15f, 0.8f, 1.6f);
+                    e.sizeX = std::min(e.sizeX, 140.0f);
+                    e.sizeY = std::min(e.sizeY, 36.0f);
+                }
                 e.massOverride = 0.0f;
-                // 收紧发射域: 位置模式仍决定中心, 但不再铺满整图成底边幕布
-                e.sizeX = std::min(e.sizeX, (t == 15) ? 120.0f : 90.0f);
-                e.sizeY = std::min(e.sizeY, (t == 15) ? 40.0f : 50.0f);
-                e.sizeZ = std::min(e.sizeZ, 40.0f);
+                e.sizeZ = std::min(e.sizeZ, 36.0f);
                 e.shape = EmitterShape::Disk;
             } else if (t == 9) {
                 e.maxParticles = std::min(e.maxParticles, 8);
@@ -1731,10 +1737,15 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
             }
         }
     }
-    if (s.paramMeshIdx == 0) e.shape = EmitterShape::Box;
-    else if (s.paramMeshIdx == 1) e.shape = EmitterShape::Sphere;
-    else if (s.paramMeshIdx == 2) e.shape = EmitterShape::Disk;
-    else if (s.paramMeshIdx == 3) e.shape = EmitterShape::Cone;
+    {
+        int st = s.selectedType;
+        if (st == 14 || st == 15) {
+            // 水花/水波已强制 Disk
+        } else if (s.paramMeshIdx == 0) e.shape = EmitterShape::Box;
+        else if (s.paramMeshIdx == 1) e.shape = EmitterShape::Sphere;
+        else if (s.paramMeshIdx == 2) e.shape = EmitterShape::Disk;
+        else if (s.paramMeshIdx == 3) e.shape = EmitterShape::Cone;
+    }
     outIds.push_back(g_particleSystem->addEmitter(e));
 }
 
