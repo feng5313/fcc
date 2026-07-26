@@ -167,8 +167,8 @@ void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& l
     case ParticleType::Steam:     hue=40.f;  sat=0.04f; lit=0.94f; break; // 暖白汽雾
     case ParticleType::Smoke:     hue=25.f;  sat=0.08f; lit=0.22f; break; // 暖灰烟
     case ParticleType::Firework:  hue=8.f;   sat=0.95f; lit=0.70f; break; // 亮红金
-    case ParticleType::Splash:    hue=0.f;   sat=0.04f; lit=0.90f; break; // 近无色水花
-    case ParticleType::Ripple:    hue=0.f;   sat=0.03f; lit=0.88f; break; // 近无色水波
+    case ParticleType::Splash:    hue=195.f; sat=0.22f; lit=0.55f; break; // 玻璃青水体
+    case ParticleType::Ripple:    hue=200.f; sat=0.20f; lit=0.52f; break; // 玻璃青水波
     case ParticleType::Leaf:      hue=90.f;  sat=0.70f; lit=0.45f; break;
     case ParticleType::Petal:     hue=340.f; sat=0.80f; lit=0.70f; break;
     default:                      hue=0.f;   sat=0.50f; lit=0.50f; break;

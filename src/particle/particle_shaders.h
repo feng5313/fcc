@@ -335,14 +335,14 @@ void main(){
                 yawVel = impactXZ.y;            // 复用: 撞击方向 Z
                 shapeParam = clamp(impactSpd / 400.0, 0.15, 2.5); // 撞击强度
                 p.extra.w = 1.0;
-                // 雨配套落地水花: 小而轻, 禁止巨型闪烁团
-                size = clamp(size * (1.3 + 0.8 * clamp(uGround.z, 0.0, 1.5)), 18.0, 36.0);
-                float splashDur = 0.12 + 0.18 * clamp(uGround.z, 0.0, 1.5);
-                splashDur *= mix(0.9, 1.15, clamp(impactSpd/500.0, 0.0, 1.0));
+                // 雨配套落地水花: 缩小约 90% (点状微溅)
+                size = clamp(size * 0.22, 4.0, 8.0);
+                float splashDur = 0.10 + 0.12 * clamp(uGround.z, 0.0, 1.5);
+                splashDur *= mix(0.9, 1.1, clamp(impactSpd/500.0, 0.0, 1.0));
                 life = splashDur;
                 initLife = life;
-                float spray = impactSpd * (0.08 + 0.10 * clamp(uGround.z, 0.0, 1.5));
-                vel = vec3(impactXZ.x * spray, max(impactSpd * 0.04, 12.0), impactXZ.y * spray);
+                float spray = impactSpd * (0.04 + 0.05 * clamp(uGround.z, 0.0, 1.5));
+                vel = vec3(impactXZ.x * spray, max(impactSpd * 0.02, 6.0), impactXZ.y * spray);
             } else if(p.extra.w < 1.5){
                 // 水花阶段贴地阻尼, 保留径向扩散
                 vel.y = 0.0;
@@ -383,8 +383,8 @@ void main(){
         ripDur *= mix(0.9, 1.4, clamp(shapeParam*0.5, 0.0, 1.0));
         life = ripDur;
         initLife = life;
-        size *= 1.15 + 0.25 * clamp(shapeParam, 0.0, 1.5);
-        size = clamp(size, 28.0, 48.0);
+        size *= 1.05 + 0.1 * clamp(shapeParam, 0.0, 1.5);
+        size = clamp(size, 5.0, 10.0); // 雨配套涟漪同样缩小 ~90%
         vel = vec3(0.0);
     }
 
@@ -702,8 +702,8 @@ vec3 typeClassicRGB(uint type){
     if(type==11u) return vec3(0.94, 0.94, 0.93); // 暖白汽
     if(type==12u) return vec3(0.22, 0.20, 0.18); // 暖灰烟
     if(type==13u) return vec3(1.00, 0.32, 0.08); // 烟花
-    if(type==14u) return vec3(0.90, 0.92, 0.94); // 水花
-    if(type==15u) return vec3(0.88, 0.90, 0.92); // 水波
+    if(type==14u) return vec3(0.22, 0.42, 0.58); // 水花青玻璃
+    if(type==15u) return vec3(0.18, 0.38, 0.54); // 水波青玻璃
     if(type==0u) return vec3(0.35, 0.55, 0.12);
     if(type==1u) return vec3(0.95, 0.45, 0.55);
     return vec3(1.0);
@@ -891,7 +891,7 @@ float sdSegment2(vec2 p, vec2 a, vec2 b){
     return length(pa-ba*h);
 }
 
-// ---- 水花: Niagara 碰撞飞溅 (皇冠 + 径向飞沫 + 泡沫, 纯 SDF) ----
+// ---- 水花: 透明折射飞溅 (暗玻璃体 + 仅高光白) ----
 void renderSplash(inout vec3 rgb, inout float alpha, float va, float vb, float vc){
     vec2 p = vUV * 2.0 - 1.0;
     float t = clamp(1.0 - vLifeRatio, 0.0, 1.0);
@@ -899,7 +899,6 @@ void renderSplash(inout vec3 rgb, inout float alpha, float va, float vb, float v
     float crownR = 0.12 + t * (0.42 + 0.28 * vc);
     float rad = length(p);
     float crown = exp(-pow(abs(rad - crownR) * (18.0 + 14.0 * va), 1.6)) * fade;
-    // 上扬皇冠厚度
     float crownLift = exp(-abs(p.y - crownR * 0.35) * 6.0) * crown;
     float foam = 0.0;
     float ang = atan(p.y, p.x);
@@ -911,20 +910,22 @@ void renderSplash(inout vec3 rgb, inout float alpha, float va, float vb, float v
         float bead = exp(-dAng*dAng*(90.0+40.0*vb)) * exp(-abs(rad-dropR)*26.0);
         float elev = exp(-max(0.0, -(p.y - dropR*0.2))*5.0);
         spokes += bead * (0.55 + 0.45 * elev);
-        // 微泡沫点
         float fr = fract(sin((vSeed+float(s)*19.1)*0.013)*43758.5);
         vec2 fp = vec2(cos(sa),sin(sa)) * (crownR*(0.7+0.3*fr));
         foam += exp(-dot(p-fp,p-fp)*180.0) * fade * vb;
     }
     spokes *= fade * (0.7 + 1.1 * vb);
-    float centerHole = smoothstep(0.08, 0.22 + 0.1*vc, rad); // 空心冲击坑
+    float centerHole = smoothstep(0.08, 0.22 + 0.1*vc, rad);
     float aAcc = clamp((crown*1.4 + crownLift + spokes*1.9 + foam*0.8) * centerHole, 0.0, 1.0);
-    vec3 water = mix(vec3(0.92,0.94,0.96), tintCol(), vAtlasColor!=0 ? 0.12 : 0.35);
-    rgb = water * (0.45 + aAcc) + spokes * vec3(1.0) * 0.55 + foam * vec3(1.0) * 0.35;
-    alpha = aAcc * vColor.a * smoothstep(0.0, 0.05, vLifeRatio);
+    float fres = pow(clamp(1.0 - abs(p.y)*0.55, 0.0, 1.0), 2.4);
+    float spec = pow(clamp(spokes + crown*0.5, 0.0, 1.0), 5.5) * fres;
+    vec3 body = vec3(0.16,0.34,0.50)*(0.55+0.45*fres);
+    float hiAmt = spec*2.2 + foam*0.3 + crown*0.12*fres;
+    rgb = body + vec3(0.98,0.99,1.0)*hiAmt;
+    alpha = clamp(aAcc*0.28 + hiAmt*0.5, 0.0, 0.68) * vColor.a * smoothstep(0.0, 0.05, vLifeRatio);
 }
 
-// ---- 水波: Niagara 涟漪 — 多层扩展环 + Fresnel 边 ----
+// ---- 水波: 透明折射涟漪 — 暗玻璃环 + 仅脊线高光白 ----
 void renderRipple(inout vec3 rgb, inout float alpha, float va, float vb, float vc){
     vec2 p = vUV * 2.0 - 1.0;
     float t = clamp(1.0 - vLifeRatio, 0.0, 1.0);
@@ -932,6 +933,7 @@ void renderRipple(inout vec3 rgb, inout float alpha, float va, float vb, float v
     fade = fade * fade * (3.0 - 2.0 * fade);
     float rad = length(p);
     float aAcc = 0.0;
+    float crest = 0.0;
     int rings = 2 + int(clamp(va * 2.5, 0.0, 3.0));
     for(int k=0;k<5;k++){
         if(k >= rings) break;
@@ -940,17 +942,18 @@ void renderRipple(inout vec3 rgb, inout float alpha, float va, float vb, float v
         float ring = abs(rad - ringR);
         float sharp = 110.0 + 90.0 * vb - kk*16.0;
         float w = exp(-ring*ring*sharp) * fade * (1.0 - kk*0.18);
-        // Fresnel-ish edge boost
         w *= 0.75 + 0.45 * pow(1.0 - clamp(ring*8.0,0.0,1.0), 2.0);
         aAcc += w;
+        crest += exp(-ring*ring*sharp*1.8) * fade * (1.0 - kk*0.18);
     }
-    // 强制空心: 中心几乎无能量 (验收用环状结构)
     float hollow = smoothstep(0.04, 0.18 + 0.1*t, rad);
     aAcc *= hollow;
-    float a = clamp(aAcc * 1.85, 0.0, 1.0) * vColor.a;
-    vec3 water = mix(vec3(0.90,0.92,0.94), tintCol(), vAtlasColor!=0 ? 0.1 : 0.3);
-    rgb = water * (0.4 + aAcc) + aAcc * vec3(1.0) * 0.25;
-    alpha = a * smoothstep(0.0, 0.04, vLifeRatio);
+    crest *= hollow;
+    float fres = pow(clamp(1.0 - abs(p.y)*0.4, 0.0, 1.0), 2.6);
+    float spec = pow(clamp(crest, 0.0, 1.0), 4.5) * fres;
+    vec3 body = vec3(0.12,0.30,0.46)*(0.5+0.5*fres);
+    rgb = body*(0.55+0.45*aAcc) + vec3(0.98,0.99,1.0)*spec*2.4;
+    alpha = clamp(aAcc*0.24 + spec*0.52, 0.0, 0.62) * vColor.a * smoothstep(0.0, 0.04, vLifeRatio);
 }
 
 // ---- 雨: Niagara 速度拉伸胶囊雨痕 (纯 SDF, 禁止贴图) ----
@@ -1307,8 +1310,8 @@ if(type==9u)return vec3(0.98,0.96,0.88);
 if(type==10u)return vec3(1.0,0.45,0.08);
 if(type==11u)return vec3(0.92,0.93,0.92);
 if(type==12u)return vec3(0.25,0.24,0.22);
-if(type==14u)return vec3(0.90,0.92,0.94);
-if(type==15u)return vec3(0.88,0.90,0.92);
+if(type==14u)return vec3(0.22,0.42,0.58);
+if(type==15u)return vec3(0.18,0.38,0.54);
 return vec3(1.0);
 }
 vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
@@ -1491,13 +1494,13 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
             float stretch = 1.55 + clamp(vlen/200.0, 0.0, 1.6);
             ext = vec3(0.42, stretch, 0.42);
         } else if(type==7u && splashW < 1.5){
-            // 雨落地小水花: 矮竖冠
-            float s = 0.55 + 0.15*clamp(impactStr,0.0,1.0);
-            ext = vec3(s, 0.85 + 0.25*ageLoc, s*0.7);
+            // 雨落地微水花 AABB
+            float s = 0.35 + 0.08*clamp(impactStr,0.0,1.0);
+            ext = vec3(s, 0.45 + 0.12*ageLoc, s*0.65);
             pitch = 0.0; roll = 0.0;
         } else if(type==7u){
-            float s = 0.7 + 0.25*ageLoc;
-            ext = vec3(s, 0.35, s); // 扁涟漪
+            float s = 0.4 + 0.12*ageLoc;
+            ext = vec3(s, 0.22, s);
             pitch = 0.0; roll = 0.0;
         } else if(type==14u){
             // 独立水花: 略扁竖冠 (aspect 接近 1, 非细杆)
@@ -1568,10 +1571,10 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
     float screenScale = uScreenSize.y / 1080.0;
     if(isVol) screenScale = mix(1.0, screenScale, 0.35);
     float sizeMul = 1.0;
-    if(type==7u) sizeMul = 1.15;
+    if(type==7u) sizeMul = (splashW >= 0.5) ? 1.0 : 1.15;
     if(type==9u) sizeMul = 1.4;
     if(type==10u) sizeMul = 1.35;
-    if(type==11u || type==12u) sizeMul = 1.05; // 已是 ~256, 不再暴胀
+    if(type==11u || type==12u) sizeMul = 1.05;
     if(type==14u) sizeMul = 1.15;
     if(type==15u) sizeMul = 1.2;
     if(type==6u) sizeMul = 1.2;
@@ -1580,8 +1583,8 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
         float cap=64.0;
         if(type==7u){
             if(splashW < 0.5) cap=28.0;
-            else if(splashW < 1.5) cap=42.0; // 雨配套小水花
-            else cap=55.0;
+            else if(splashW < 1.5) cap=10.0; // 雨配套微水花
+            else cap=12.0;
         }
         else if(type==9u) cap=160.0;
         else if(type==10u) cap=96.0;
@@ -1615,6 +1618,7 @@ else if(type==3u)sat=0.12;else if(type==4u)sat=0.95;else if(type==5u)sat=0.95;
 else if(type==6u)sat=0.0;else if(type==7u)sat=0.04;else if(type==8u)sat=0.03;
 else if(type==9u)sat=0.10;else if(type==10u)sat=0.95;else if(type==11u)sat=0.04;
 else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
+else if(type==14u||type==15u)sat=0.45;
 if(satOverride > 0.001) sat = satOverride;
 vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,lit,sat)*(1.0+lit*0.5),alpha);
 }
@@ -1738,23 +1742,20 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   emitCol=mix(vec3(0.85,0.88,0.93),vColor.rgb,0.12)*3.0;
   absorb=dens*0.18;
  } else if((type==7u && splash<1.5) || type==14u){
-  // 水花: 侧视上扬羽流 + 飞沫 (禁止圆形环片 = 小水波假货)
+  // 水花: 透明折射玻璃 + 仅高光发白 (禁止白面片)
   float va=uTypeVfx[14].x, vb=uTypeVfx[14].y, vc=uTypeVfx[14].z;
   if(type!=14u){ va=uTypeVfx[7].x; vb=uTypeVfx[7].y; vc=uTypeVfx[7].z; }
   float t=max(lifeT,0.06);
-  float imp=max(clamp(vImpactStr,0.0,2.0), type==14u ? 0.85 : 0.45);
-  float scale = (type==14u) ? 1.0 : 0.55; // 雨配套缩小
+  float imp=max(clamp(vImpactStr,0.0,2.0), type==14u ? 0.85 : 0.55);
+  float scale = (type==14u) ? 1.0 : 0.10; // 雨配套水花缩小 ~90%
   vec2 bias=vImpact*(0.08+0.12*imp)*scale;
-  // 水平径向用 XZ; 竖直用 Y (与雨丝坐标一致)
   vec2 pq=vec2(p.x, p.z)-bias*t;
   float rad=length(pq);
   float h=p.y;
   float up= (0.05 + (0.55+0.25*vc)*imp*(1.0-t)*scale);
-  // 中心上扬羽流 (非环) — 横向略宽避免验收 aspect 过瘦
-  float plume=exp(-rad*rad*(10.0+7.0*va)/max(scale,0.35));
-  plume*=exp(-pow((h-up)*3.2, 2.0));
+  float plume=exp(-rad*rad*(12.0+8.0*va)/max(scale,0.08));
+  plume*=exp(-pow((h-up)*3.6, 2.0));
   plume*=smoothstep(-0.2, 0.02, h);
-  // 弧状飞沫珠: 外抛 + 抬升
   float beads=0.0;
   int nBead = (type==14u) ? 8 : 4;
   for(int s=0;s<8;s++){
@@ -1763,42 +1764,61 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
    vec2 dir=normalize(vec2(cos(a0),sin(a0))+bias*0.4);
    float dropR=(0.08+t*(0.42+0.22*vb)*imp)*scale*(0.5+0.5*fract(float(s)*0.23+vSeed*0.001));
    float hz=(0.06+0.48*imp*(1.0-t)*fract(float(s)*0.31+0.07))*scale;
-   beads+=exp(-length(vec3(pq-dir*dropR, h-hz))*(8.0+2.5*va));
+   beads+=exp(-length(vec3(pq-dir*dropR, h-hz))*(9.0+3.0*va));
   }
-  float pad=exp(-rad*rad*7.0/max(scale,0.35))*exp(-abs(h)*7.0)*0.22*(1.0-t);
-  dens=(plume*1.2+beads*(0.85+1.0*vb)+pad)*lifeGate;
-  dens*=volSoftBound(p)*volSoftEllipsoid(p,vec3(0.9,0.78,1.05));
-  dens*=0.7+0.3*volFbm2(volNoiseP(vec3(p.x*2.6,p.y*2.0,p.z*2.6),vSeed,vec3(0.0),tSlow*0.2));
-  emitCol=mix(vec3(0.70,0.80,0.90),vColor.rgb,0.08)*1.2;
-  absorb=dens*0.18;
+  float pad=exp(-rad*rad*9.0/max(scale,0.08))*exp(-abs(h)*8.0)*0.12*(1.0-t);
+  float shape=(plume*1.15+beads*(0.85+1.0*vb)+pad)*lifeGate;
+  shape*=volSoftBound(p)*volSoftEllipsoid(p,vec3(0.9,0.78,1.05));
+  float n=volFbm2(volNoiseP(vec3(p.x*2.6,p.y*2.0,p.z*2.6),vSeed,vec3(0.0),tSlow*0.2));
+  shape*=0.70+0.30*n;
+  // 薄光学深度 → 通透折射, 非实心白卡
+  dens=shape*0.55;
+  float fres=pow(clamp(1.0-abs(p.z)*1.2,0.0,1.0), 2.4);
+  float rim=pow(clamp(length(p.xy)*0.9+abs(h)*0.45,0.0,1.0), 2.0)*fres;
+  float spec=pow(clamp(n,0.0,1.0), 10.0)*(0.3+0.7*fres);
+  float beadSpec=pow(clamp(beads*0.7,0.0,1.0), 3.5);
+  // 青玻璃折射体(可见但非白); 白色只叠加在高光
+  vec3 body=vec3(0.12,0.28,0.42)*(0.55+0.45*fres);
+  float hiAmt=spec*5.5 + rim*2.2 + beadSpec*2.8;
+  emitCol=body + vec3(1.0,0.99,0.98)*hiAmt;
+  absorb=dens*0.08;
  } else if(type==15u || (type==7u && splash>=1.5)){
-  // 水波: 贴面软波纹扩散 — 低亮度高通透, 禁止白硬圈面片
+  // 水波: 透明折射环 + 仅脊线高光发白 (禁止白硬圈面片)
   float va=uTypeVfx[15].x, vb=uTypeVfx[15].y, vc=uTypeVfx[15].z;
   if(type==7u){ va=uTypeVfx[7].x; vb=uTypeVfx[7].y; vc=uTypeVfx[7].z; }
-  // 屏前可见: 环在 XY (图像平面); 厚度走 Z
   float rad=length(p.xy);
   float te=max(lifeT,0.08);
   float imp=max(clamp(vImpactStr,0.0,2.0),0.8);
+  float rainScale=(type==7u)?0.10:1.0; // 雨配套涟漪缩小 ~90%
   float aAcc=0.0;
+  float crest=0.0;
   int rings=2+int(clamp(va*2.0,0.0,2.0));
   for(int k=0;k<3;k++){
    if(k>=rings)break;
-   float ringR=0.05+te*(0.58+0.32*vc+float(k)*0.13)*imp;
+   float ringR=(0.05+te*(0.58+0.32*vc+float(k)*0.13)*imp)*rainScale;
    float atten=exp(-float(k)*0.5)*exp(-te*0.4)*lifeGate;
-   float softW=2.2+1.5*vb;
-   float w=exp(-pow((rad-ringR)*softW, 2.0));
+   float softW=(2.4+1.6*vb)/max(rainScale,0.08);
+   float dR=rad-ringR;
+   float w=exp(-pow(dR*softW, 2.0));
    float rippleN=0.5+0.5*perlin3D(vec3(p.xy*3.2+float(k)*1.7, vSeed*0.01+te*1.8));
    w*=mix(0.85, 1.1, rippleN);
    aAcc+=w*atten;
+   crest+=exp(-pow(dR*(softW*2.2), 2.0))*atten*(0.7+0.3*rippleN);
   }
-  float hollow=smoothstep(0.012, 0.09+0.05*te, rad);
-  float zSoft=exp(-abs(p.z)*4.2);
-  dens=aAcc*zSoft*hollow*3.2;
-  dens*=volSoftBound(p)*volSoftEllipsoid(p,vec3(0.9,0.9,1.55));
+  float hollow=smoothstep(0.012*rainScale, (0.09+0.05*te)*rainScale, rad);
+  float zSoft=exp(-abs(p.z)*4.8);
+  float shape=aAcc*zSoft*hollow*2.2;
+  shape*=volSoftBound(p)*volSoftEllipsoid(p,vec3(0.9,0.9,1.55));
   float n=volFbm2(volNoiseP(vec3(p.xy*2.0,p.z*1.6),vSeed,vec3(0.0),tSlow*0.1));
-  dens*=0.7+0.3*n;
-  emitCol=mix(vec3(0.58,0.70,0.84),vColor.rgb,0.05)*1.55;
-  absorb=dens*0.11;
+  shape*=0.70+0.30*n;
+  dens=shape*0.42;
+  float fres=pow(clamp(1.0-abs(p.z)*1.3,0.0,1.0), 2.6);
+  float spec=pow(clamp(crest*(0.55+0.45*n),0.0,1.0), 7.0)*fres;
+  float rim=pow(clamp(aAcc,0.0,1.0), 2.8)*fres*0.45;
+  vec3 body=vec3(0.10,0.24,0.38)*(0.5+0.5*fres);
+  float hiAmt=spec*6.2 + rim*2.2;
+  emitCol=body + vec3(1.0,0.99,0.98)*hiAmt;
+  absorb=dens*0.07;
  } else if(type==9u){
   // Niagara 式闪电: 细蓝白核 + 分叉 + 宽冷色辉光 (禁止白棍面片)
   float va=uTypeVfx[9].x, vb=uTypeVfx[9].y, vc=uTypeVfx[9].z;
@@ -1970,8 +1990,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  if(vType==9u) emitGain=2.0;
  if(vType==10u) emitGain=2.2;
  if(vType==7u && vSplash<0.5) emitGain=3.4;
- if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)) emitGain=2.0;
- if(vType==15u || (vType==7u && vSplash>=1.5)) emitGain=2.2;
+ if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)) emitGain=1.35;
+ if(vType==15u || (vType==7u && vSplash>=1.5)) emitGain=1.15;
  for(int i=0;i<12;i++){
   if(i>=STEPS)break;
   if(transm<0.02)break;
@@ -2009,6 +2029,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   rgb=min(rgb, vec3(1.0,0.82,0.35));
  }
  alpha=clamp((1.0-transm)*vColor.a*lifeFade*bodyFade,0.0,1.0);
+ // 水花/水波: 青玻璃折射体 + 仅高光发白 (禁止白面片)
+ bool isWater=(vType==14u||vType==15u||(vType==7u&&vSplash>=0.5));
+ if(isWater){
+  float lum=dot(rgb, vec3(0.299,0.587,0.114));
+  float hiMask=smoothstep(0.48, 0.92, lum);
+  // 可见青透玻璃 (预乘后非零), 白色严格锁在高光
+  vec3 glass=vec3(0.22,0.42,0.58);
+  rgb=mix(glass*clamp(0.35+lum*0.9,0.35,0.85), vec3(0.98,0.99,1.0), hiMask);
+  alpha=clamp(alpha*0.42 + hiMask*0.48, 0.0, 0.72);
+ }
  if(vType==11u||vType==12u){
   alpha*=mix(0.45,1.0,smoothstep(0.0,0.55,softAccum));
   rgb=max(rgb, vec3(0.06)*alpha);
@@ -2032,15 +2062,17 @@ void main(){
   vec3 rgb; float a;
   volumetricRaymarchAll(rgb,a);
   if(vType==14u||(vType==7u&&vSplash>=0.5&&vSplash<1.5)){
-   a*=0.82;
-   if(!gl_FrontFacing) a*=0.55;
+   a*=0.72;
+   if(!gl_FrontFacing) a*=0.45;
   } else if(vType==15u || (vType==7u && vSplash>=1.5)){
-   // 双面都画但背面更淡, 避免正面 cull 导致整团消失
-   a *= gl_FrontFacing ? 0.72 : 0.35;
+   a *= gl_FrontFacing ? 0.65 : 0.30;
   }
-  if(a<0.006)discard;
+  if(a<0.004)discard;
   if(vType==9u) fragColor=vec4(rgb*min(a,1.0), a);
-  else fragColor=vec4(rgb*a, a);
+  else if(vType==14u||vType==15u||(vType==7u&&vSplash>=0.5)){
+   // 玻璃预乘: 暗体保持低 rgb, 高光白不冲成实心卡
+   fragColor=vec4(rgb*a, a);
+  } else fragColor=vec4(rgb*a, a);
   return;
 }
 
@@ -2119,34 +2151,38 @@ float rainLayer(vec2 uv, float densX, float densY, float speed, float lean, floa
   return acc;
 }
 
-float groundImpacts(vec2 uv, float lean, float inten, float splashStr){
-  // 细小柔和落地点: 低频、小半径、边缘淡入淡出 — 禁止大白闪
-  float gY = 0.05;
-  float acc = 0.0;
-  float rate = mix(1.2, 4.0, clamp(inten * 0.6, 0.0, 1.0));
-  float str = clamp(splashStr, 0.2, 1.0) * 0.45;
-  for(int k=0;k<5;k++){
+// 返回: x=暗玻璃水体, y=脊线高光 (白色只走 y)
+vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr){
+  // 雨配套落地: 尺寸缩小约 90%, 玻璃折射感
+  float gY = 0.08;
+  float body = 0.0;
+  float crestAcc = 0.0;
+  float rate = mix(2.0, 6.5, clamp(inten * 0.65, 0.0, 1.0));
+  float str = clamp(splashStr, 0.25, 1.5) * 0.55;
+  const float SZ = 0.10; // ~90% 缩小
+  for(int k=0;k<7;k++){
     float fk = float(k);
-    float phase = uTime * rate * (0.4 + 0.08 * fk) + fk * 0.37;
+    float phase = uTime * rate * (0.38 + 0.07 * fk) + fk * 0.37;
     float id = floor(phase);
     float age = fract(phase);
-    // 两端柔切, 消灭 floor 跳变闪烁
-    float envelope = smoothstep(0.0, 0.12, age) * smoothstep(1.0, 0.55, age);
+    float envelope = smoothstep(0.0, 0.10, age) * smoothstep(1.0, 0.50, age);
     float rnd = hash21(vec2(id, fk * 3.7));
-    if(rnd > mix(0.72, 0.40, clamp(inten * 0.45, 0.0, 1.0))) continue;
+    if(rnd > mix(0.55, 0.22, clamp(inten * 0.5, 0.0, 1.0))) continue;
     float px = fract(hash21(vec2(id + 2.1, fk)) + lean * 0.08);
     vec2 p = (uv - vec2(px, gY)) * vec2(1.0, uScreenSize.y / max(uScreenSize.x, 1.0));
     float rad = length(p);
-    // 微点水花 (极小)
-    float splash = exp(-pow((rad - age * 0.008 * str) * 280.0, 2.0)) * exp(-age * 5.0);
-    // 微涟漪 (更淡更小)
-    float ripR = 0.003 + age * 0.018 * str;
-    float rip = exp(-pow((rad - ripR) * 160.0, 2.0)) * exp(-age * 3.0) * 0.35;
-    rip *= smoothstep(0.001, 0.006, rad);
-    acc += (splash * 0.35 + rip * 0.25) * envelope * str;
+    float splash = exp(-pow((rad - age * 0.0018 * str) * (1400.0), 2.0)) * exp(-age * 3.2);
+    splash *= exp(-pow(max(0.0, (uv.y - gY) - age * 0.0035 * str) * 900.0, 2.0));
+    float ripR = (0.0006 + age * 0.0045 * str);
+    float rip = exp(-pow((rad - ripR) * 950.0, 2.0)) * exp(-age * 2.2) * 0.55;
+    rip *= smoothstep(0.0002, 0.0014, rad);
+    float crest = exp(-pow((rad - ripR) * 1600.0, 2.0)) * exp(-age * 2.4);
+    body += (splash * 0.22 + rip * 0.18) * envelope * str * SZ * 10.0;
+    crestAcc += crest * 0.55 * envelope * str * SZ * 10.0;
   }
-  float wet = smoothstep(0.12, 0.0, abs(uv.y - gY)) * 0.035 * clamp(inten, 0.0, 1.2);
-  return (acc + wet) * smoothstep(0.22, 0.0, uv.y);
+  float wet = smoothstep(0.05, 0.0, abs(uv.y - gY)) * 0.015 * clamp(inten, 0.0, 1.2);
+  float gate = smoothstep(0.38, 0.0, uv.y);
+  return vec2((body + wet) * gate, crestAcc * gate);
 }
 
 void main(){
@@ -2160,9 +2196,11 @@ void main(){
   float fallBoost = 1.0 + clamp((-uWind.y) * wF * 0.015, -0.25, 0.45);
   float inten = clamp(uIntensity, 0.0, 2.5);
   float densMul = clamp(uDensity, 0.0, 1.5);
-  float thick = mix(0.07, 0.024, clamp(uStreak, 0.0, 1.5));
+  // 粗细↑ → 雨丝更粗 (thick 为横向高斯尺度, 越大越粗)
+  float thick = mix(0.022, 0.088, clamp(uStreak / 1.5, 0.0, 1.0));
   float densGate = clamp(inten * 0.45 + densMul * 0.55, 0.0, 1.0);
-  float thresh = mix(0.78, 0.28, densGate);
+  // 密度↑ → 保留更多格子出丝 (rnd<=thresh 才画; thresh 越大越密)
+  float thresh = mix(0.22, 0.88, densGate);
 
   float a = 0.0;
   if(uTestMode != 0){
@@ -2177,12 +2215,27 @@ void main(){
     float sBase = fallPx * fallBoost / H;
     float dScale = mix(0.8, 1.4, densMul / 1.5);
     a += rainLayer(uv,            52.0*dScale, 14.0, sBase*14.0*1.05, lean,       thick,       thresh, 0.0) * 0.65;
-    a += rainLayer(uv*1.31+3.7,   78.0*dScale, 18.0, sBase*18.0*1.15, lean*1.1,   thick*0.72, thresh+0.06, 17.0) * 0.42;
-    a += rainLayer(uv*0.68-1.9,   34.0*dScale, 10.0, sBase*10.0*0.92, lean*0.85,  thick*1.2,  thresh-0.05, 41.0) * 0.38;
-    a += rainLayer(uv*2.05+9.2,  110.0*dScale, 22.0, sBase*22.0*1.22, lean*1.18,  thick*0.5,  thresh+0.1,  73.0) * 0.26;
+    a += rainLayer(uv*1.31+3.7,   78.0*dScale, 18.0, sBase*18.0*1.15, lean*1.1,   thick*0.72, max(thresh-0.08, 0.12), 17.0) * 0.42;
+    a += rainLayer(uv*0.68-1.9,   34.0*dScale, 10.0, sBase*10.0*0.92, lean*0.85,  thick*1.2,  min(thresh+0.06, 0.95), 41.0) * 0.38;
+    a += rainLayer(uv*2.05+9.2,  110.0*dScale, 22.0, sBase*22.0*1.22, lean*1.18,  thick*0.5,  max(thresh-0.12, 0.10), 73.0) * 0.26;
     a *= mix(0.5, 1.3, clamp(inten * 0.5, 0.0, 1.0));
     float splashStr = clamp(uSplash * 0.85 + densMul * 0.35, 0.35, 1.5);
-    a += groundImpacts(uv, lean, inten, splashStr * mix(0.7, 1.3, clamp(inten,0.0,1.0)));
+    vec2 gi = groundImpacts(uv, lean, inten, splashStr * mix(0.7, 1.3, clamp(inten,0.0,1.0)));
+    float rainA = a;
+    float bodyA = clamp(gi.x, 0.0, 0.45);
+    float crestA = clamp(gi.y, 0.0, 0.85);
+    a = rainA + bodyA + crestA;
+    a *= clamp(uOpacity, 0.0, 1.0);
+    a = clamp(a, 0.0, 1.0);
+    if(a < 0.01) discard;
+    // 雨丝淡青; 落地水体暗玻璃; 白色只在脊线高光
+    vec3 rainCol = vec3(0.72, 0.80, 0.90);
+    vec3 glassCol = vec3(0.05, 0.12, 0.20);
+    vec3 hiCol = vec3(0.98, 0.99, 1.0);
+    float op = max(uOpacity, 0.001);
+    vec3 premul = rainCol * (rainA * op) + glassCol * (bodyA * op) + hiCol * (crestA * op);
+    fragColor = vec4(premul, a);
+    return;
   }
   a *= clamp(uOpacity, 0.0, 1.0);
   a = clamp(a, 0.0, 1.0);

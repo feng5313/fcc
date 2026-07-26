@@ -1167,7 +1167,7 @@ void ParticleUI::renderUI() {
         if ((ParticleType)selectedType_ == ParticleType::Rain) {
             // 全屏雨: 下落速度与粒子 speedBase 同单位 (px/s; 1m=100px → 500≈5m/s)
             ImGui::SliderFloat(TI(u8"下落速度(px/s)", "##fallspd").c_str(), &paramSpeed_, 80.0f, 1200.0f, "%.0f");
-            ImGui::SliderFloat(TI(u8"透明度", "##rainalpha").c_str(), &paramAlpha_, 0.05f, 1.0f, "%.2f");
+            ImGui::SliderFloat(TI(u8"不透明度", "##rainalpha").c_str(), &paramAlpha_, 0.05f, 1.0f, "%.2f");
         }
         // 特效参数 (雨/雪/闪电/体积云雾烟火)
         {
