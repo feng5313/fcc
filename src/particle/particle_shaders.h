@@ -2089,35 +2089,29 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   rgb=min(rgb, vec3(1.0,0.82,0.35));
  }
  alpha=clamp((1.0-transm)*vColor.a*lifeFade*bodyFade,0.0,1.0);
- // 水花/水波: 经典 pixel-shader 折射
- // 位移必须由局部 XY/环向驱动 — 禁止只靠视线法线(正面 Np.xy≈0 → 灰面片)
+ // 水花/水波: 屏幕折射 — 适度像素位移 (过大则光影来源错乱)
  bool isWater=(vType==14u||vType==15u||(vType==7u&&vSplash>=0.5));
  if(isWater){
   float cover=clamp(max(alpha, peakDens*8.0), 0.0, 1.0);
   vec2 lp=vLocalPos.xy;
   float rad=length(lp);
   vec2 dir=rad>1e-4 ? lp/rad : vec2(1.0, 0.0);
-  // 高度场假法线(屏幕空间): 中心高、边缘低 → 永远有 XY 分量
+  // 高度场 → 屏幕空间法线 (dFdx/dFdy), 位移跟曲面走
   float h=cover*(1.0-clamp(rad*rad,0.0,1.0));
-  vec2 gN=vec2(dFdx(h), dFdy(h));
-  float gLen=length(gN);
-  vec2 n2=(gLen>1e-6)?(gN/gLen):dir;
-  // 强制像素位移: 局部坐标*强度 + 高度梯度 (业余程序那套, 正面也拧)
-  float pxBend=mix(28.0, 64.0, cover);
-  vec2 offsetPx=lp*pxBend + n2*pxBend*0.55;
-  if(vType==15u || (vType==7u && vSplash>=1.5)){
-   // 涟漪: 径向推挤, 随半径正弦起伏 → 环上明暗/位移最明显
-   float ring=sin(rad*14.0 - vAge*6.0);
-   offsetPx=dir*(pxBend*(0.85+0.55*ring))*(0.35+0.65*cover);
-   offsetPx+=n2*pxBend*0.25;
-  } else {
-   // 水花: 中心外推 + 竖直微抬
-   offsetPx=dir*(pxBend*(0.4+0.9*rad))*cover + vec2(0.0, h*pxBend*0.35);
-   offsetPx+=n2*pxBend*0.4;
-  }
+  if(vType==15u || (vType==7u && vSplash>=1.5))
+   h=cover*(0.5+0.5*sin(rad*12.0 - vAge*5.0))*smoothstep(0.02,0.15,rad);
+  vec2 dh=vec2(dFdx(h), dFdy(h));
+  float gLen=length(dh);
+  // 法线: N=normalize(-∇h, 1); 位移只取 XY, 强度克制
+  vec3 N=normalize(vec3(-dh*uScreenSize*0.35, 1.0));
+  float pxBend=mix(3.5, 10.0, clamp(cover,0.0,1.0)); // 原 28–64 过大
+  vec2 offsetPx=N.xy*pxBend;
+  // 极弱形状辅助, 禁止 lp*大常数把远处像素扯过来
+  offsetPx+=lp*pxBend*0.12;
+  if(vType==15u || (vType==7u && vSplash>=1.5))
+   offsetPx+=dir*(pxBend*0.25*sin(rad*12.0 - vAge*5.0))*cover;
   vec2 offset=offsetPx/max(uScreenSize,vec2(1.0));
   vec2 baseUV=vec2(gl_FragCoord.x/max(uScreenSize.x,1.0), 1.0-gl_FragCoord.y/max(uScreenSize.y,1.0));
-  // 清水折射: 同一 UV 位移采样三通道 — 禁止 RGB 色散肥皂泡
   vec3 c0=vec3(0.0), c1=vec3(0.0);
   if(uHasScene!=0){
    c0=texture(uSceneTex, clamp(baseUV,0.0,1.0)).rgb;
@@ -2125,25 +2119,23 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   }
   float sceneLum=dot(c1,vec3(0.299,0.587,0.114));
   if(uHasScene==0 || sceneLum<0.02){
-   // 黑场探测: 中性明暗条纹 (非彩色)
-   vec2 q=baseUV+offset*5.0;
-   float w=0.5+0.5*sin(q.x*96.0+q.y*14.0)*sin(q.y*72.0);
+   vec2 q=baseUV+offset*3.0;
+   float w=0.5+0.5*sin(q.x*72.0+q.y*10.0)*sin(q.y*56.0);
    c1=vec3(0.22,0.28,0.32)*(0.55+0.90*w);
    c0=vec3(0.18,0.20,0.22);
   }
-  // 折射色=位移采样; 明暗差来自像素位移, 非染色
-  float delta=clamp(abs(dot(c1-c0,vec3(0.299,0.587,0.114)))*2.4, 0.0, 1.0);
-  vec3 refr=c1*(0.88+0.22*delta);
-  // 极轻统一略青吸收 (清水), 禁止分通道拉彩色
-  refr*=exp(-0.10*cover);
-  float fres=pow(clamp(1.0-h,0.0,1.0), 2.0);
-  float crest=pow(smoothstep(0.04, 0.18, gLen), 5.0)*fres;
+  // 轻量明暗差, 勿把位移亮度差放大成假光源
+  float delta=clamp(abs(dot(c1-c0,vec3(0.299,0.587,0.114)))*1.2, 0.0, 1.0);
+  vec3 refr=mix(c1, c1*(0.92+0.12*delta), 0.65);
+  refr*=exp(-0.08*cover);
+  float fres=pow(clamp(1.0-abs(N.z),0.0,1.0), 2.4);
+  float crest=pow(smoothstep(0.02, 0.12, gLen), 6.0)*fres;
   if(vType==15u || (vType==7u && vSplash>=1.5))
-   crest=max(crest, pow(abs(sin(rad*14.0 - vAge*6.0)), 8.0)*0.45*cover);
-  float bodyA=clamp(cover*0.92, 0.0, 0.95);
-  float crestA=clamp(crest*0.55, 0.0, 0.45);
+   crest=max(crest, pow(abs(sin(rad*12.0 - vAge*5.0)), 10.0)*0.35*cover);
+  float bodyA=clamp(cover*0.85, 0.0, 0.88);
+  float crestA=clamp(crest*0.40, 0.0, 0.32);
   vec3 premul=refr*bodyA + vec3(0.95,0.97,1.0)*crestA;
-  float outA=clamp(bodyA+crestA, 0.0, 0.97);
+  float outA=clamp(bodyA+crestA, 0.0, 0.92);
   rgb=premul/max(outA,1e-4);
   alpha=outA;
  }
@@ -2359,23 +2351,22 @@ void main(){
       vec2 gN = vec2(dFdx(bodyW), dFdy(bodyW));
       float gLen = length(gN);
       vec2 n2 = gLen > 1e-6 ? gN / gLen : vec2(0.0, 1.0);
-      float pxBend = mix(16.0, 44.0, cover);
+      float pxBend = mix(4.0, 11.0, cover); // 克制位移, 避免光影错位
       vec2 offset = n2 * pxBend / max(uScreenSize, vec2(1.0));
       vec2 baseUV = vec2(uv.x, 1.0 - uv.y);
       vec3 sc;
       if(uHasScene != 0){
-        // 清水: 同 UV 采样, 禁止 RGB 色散肥皂泡
         sc = texture(uSceneTex, clamp(baseUV + offset, 0.0, 1.0)).rgb;
       } else {
         sc = vec3(0.0);
       }
       float sceneLum = dot(sc, vec3(0.299,0.587,0.114));
       if(uHasScene == 0 || sceneLum < 0.02){
-        vec2 q = baseUV + offset * 4.0;
-        float w = 0.5 + 0.5 * sin(q.x * 96.0) * sin(q.y * 72.0);
+        vec2 q = baseUV + offset * 3.0;
+        float w = 0.5 + 0.5 * sin(q.x * 72.0) * sin(q.y * 56.0);
         sc = vec3(0.22, 0.28, 0.32) * (0.55 + 0.90 * w);
       }
-      vec3 refr = sc * exp(-0.10 * cover);
+      vec3 refr = sc * exp(-0.08 * cover);
       float crest = pow(smoothstep(0.04, 0.16, gLen), 7.0) + pow(crestW, 6.0) * 0.30;
       float bodyA = clamp(cover * 0.70, 0.0, 0.75);
       float crestA = clamp(crest * 0.50, 0.0, 0.38);
