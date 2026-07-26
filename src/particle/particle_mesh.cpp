@@ -413,19 +413,257 @@ ParticleMesh generateQuadMesh(float w, float h) {
 // ============================================================================
 // 模型库初始化
 // ============================================================================
+
+// ============================================================================
+// 胶囊体 (雨滴) — 沿 Y 轴
+// ============================================================================
+ParticleMesh generateCapsuleMesh(float radius, float halfLen, int sides, int rings) {
+    ParticleMesh m;
+    int jMax = rings + 2;
+    for (int j = 0; j <= jMax; j++) {
+        float t = (float)j / (float)jMax;
+        float y, r;
+        if (t < 0.2f) {
+            float ph = (0.2f - t) / 0.2f * 1.5707963f;
+            y = -halfLen - radius * sinf(ph);
+            r = radius * cosf(ph);
+        } else if (t > 0.8f) {
+            float ph = (t - 0.8f) / 0.2f * 1.5707963f;
+            y = halfLen + radius * sinf(ph);
+            r = radius * cosf(ph);
+        } else {
+            float u = (t - 0.2f) / 0.6f;
+            y = -halfLen + u * (2.f * halfLen);
+            r = radius;
+        }
+        for (int i = 0; i <= sides; i++) {
+            float th = (float)i / (float)sides * 6.2831853f;
+            MeshVertex v;
+            v.x = r * cosf(th); v.y = y; v.z = r * sinf(th);
+            v.u = (float)i / (float)sides; v.v = t;
+            float nx = cosf(th), nz = sinf(th), ny = 0.f;
+            if (t < 0.2f) ny = -sinf((0.2f - t) / 0.2f * 1.5707963f);
+            else if (t > 0.8f) ny = sinf((t - 0.8f) / 0.2f * 1.5707963f);
+            float nl = sqrtf(nx*nx + ny*ny + nz*nz);
+            v.nx = nx/nl; v.ny = ny/nl; v.nz = nz/nl;
+            m.vertices.push_back(v);
+        }
+    }
+    for (int j = 0; j < jMax; j++) {
+        for (int i = 0; i < sides; i++) {
+            int a = j*(sides+1)+i, b=a+1, c=a+(sides+1), d=c+1;
+            pushTri(m.indices, a, c, b);
+            pushTri(m.indices, b, c, d);
+        }
+    }
+    return m;
+}
+
+ParticleMesh generateEllipsoidMesh(float rx, float ry, float rz, int subdiv) {
+    ParticleMesh m;
+    for (int j = 0; j <= subdiv; j++) {
+        for (int i = 0; i <= subdiv; i++) {
+            float phi = (float)j / subdiv * 3.14159265f;
+            float theta = (float)i / subdiv * 6.2831853f;
+            MeshVertex v;
+            float sx = sinf(phi)*cosf(theta), sy = cosf(phi), sz = sinf(phi)*sinf(theta);
+            v.x = rx*sx; v.y = ry*sy; v.z = rz*sz;
+            v.u = (float)i/subdiv; v.v = (float)j/subdiv;
+            v.nx = sx/(rx*rx+1e-6f); v.ny = sy/(ry*ry+1e-6f); v.nz = sz/(rz*rz+1e-6f);
+            float nl = sqrtf(v.nx*v.nx+v.ny*v.ny+v.nz*v.nz);
+            v.nx/=nl; v.ny/=nl; v.nz/=nl;
+            m.vertices.push_back(v);
+        }
+    }
+    for (int j = 0; j < subdiv; j++) {
+        for (int i = 0; i < subdiv; i++) {
+            int a=j*(subdiv+1)+i, b=a+1, c=a+(subdiv+1), d=c+1;
+            pushTri(m.indices, a, c, b);
+            pushTri(m.indices, b, c, d);
+        }
+    }
+    return m;
+}
+
+ParticleMesh generateBoltMesh(int segments, float radius, int sides) {
+    ParticleMesh m;
+    std::vector<float> cx(segments+1), cy(segments+1), cz(segments+1);
+    float jag = 0.22f;
+    for (int s = 0; s <= segments; s++) {
+        float t = (float)s / (float)segments;
+        cy[s] = 0.55f - t * 1.10f;
+        float h = sinf(t * 17.3f) * cosf(t * 9.1f);
+        cx[s] = h * jag * (0.3f + 0.7f * t);
+        cz[s] = cosf(t * 13.7f) * jag * 0.35f;
+    }
+    for (int s = 0; s <= segments; s++) {
+        float tx, ty, tz;
+        if (s == 0) { tx=cx[1]-cx[0]; ty=cy[1]-cy[0]; tz=cz[1]-cz[0]; }
+        else if (s == segments) { tx=cx[s]-cx[s-1]; ty=cy[s]-cy[s-1]; tz=cz[s]-cz[s-1]; }
+        else { tx=cx[s+1]-cx[s-1]; ty=cy[s+1]-cy[s-1]; tz=cz[s+1]-cz[s-1]; }
+        float tl = sqrtf(tx*tx+ty*ty+tz*tz)+1e-6f;
+        tx/=tl; ty/=tl; tz/=tl;
+        float ax = (fabsf(ty) < 0.9f) ? 0.f : 1.f, ay = (fabsf(ty) < 0.9f) ? 1.f : 0.f, az = 0.f;
+        float bx = ty*az - tz*ay, by = tz*ax - tx*az, bz = tx*ay - ty*ax;
+        float bl = sqrtf(bx*bx+by*by+bz*bz)+1e-6f;
+        bx/=bl; by/=bl; bz/=bl;
+        float cxn = ty*bz - tz*by, cyn = tz*bx - tx*bz, czn = tx*by - ty*bx;
+        float taper = 1.0f - 0.35f * fabsf((float)s/(float)segments - 0.5f)*2.f;
+        float rr = radius * taper;
+        for (int i = 0; i <= sides; i++) {
+            float th = (float)i / (float)sides * 6.2831853f;
+            float c = cosf(th), s2 = sinf(th);
+            MeshVertex v;
+            v.x = cx[s] + (bx*c + cxn*s2)*rr;
+            v.y = cy[s] + (by*c + cyn*s2)*rr;
+            v.z = cz[s] + (bz*c + czn*s2)*rr;
+            v.u = (float)i/(float)sides; v.v = (float)s/(float)segments;
+            v.nx = bx*c + cxn*s2; v.ny = by*c + cyn*s2; v.nz = bz*c + czn*s2;
+            m.vertices.push_back(v);
+        }
+    }
+    for (int s = 0; s < segments; s++) {
+        for (int i = 0; i < sides; i++) {
+            int a=s*(sides+1)+i, b=a+1, c=a+(sides+1), d=c+1;
+            pushTri(m.indices, a, c, b);
+            pushTri(m.indices, b, c, d);
+        }
+    }
+    for (int bch = 0; bch < 3; bch++) {
+        int s0 = 3 + bch * 3;
+        if (s0 >= segments - 1) break;
+        float ox = cx[s0], oy = cy[s0], oz = cz[s0];
+        float side = (bch % 2 == 0) ? 1.f : -1.f;
+        float ex = ox + side * 0.35f, ey = oy - 0.28f, ez = oz + side * 0.08f;
+        uint16_t base = (uint16_t)m.vertices.size();
+        for (int k = 0; k <= 4; k++) {
+            float t = (float)k / 4.f;
+            float px = ox + (ex-ox)*t, py = oy + (ey-oy)*t, pz = oz + (ez-oz)*t;
+            float rr = radius * 0.55f * (1.f - 0.4f*t);
+            for (int i = 0; i <= 4; i++) {
+                float th = (float)i / 4.f * 6.2831853f;
+                MeshVertex v;
+                v.x = px + cosf(th)*rr; v.y = py; v.z = pz + sinf(th)*rr;
+                v.u = (float)i/4.f; v.v = t;
+                v.nx = cosf(th); v.ny = 0; v.nz = sinf(th);
+                m.vertices.push_back(v);
+            }
+        }
+        for (int k = 0; k < 4; k++) {
+            for (int i = 0; i < 4; i++) {
+                int a = base + k*5 + i, b=a+1, c=a+5, d=c+1;
+                pushTri(m.indices, a, c, b);
+                pushTri(m.indices, b, c, d);
+            }
+        }
+    }
+    return m;
+}
+
+ParticleMesh generateSplashCrownMesh(int spokes, float radius) {
+    ParticleMesh m;
+    // 屏幕 XY 平面皇冠 (相机看向 XY, Z=深度)
+    int discN = 24;
+    m.vertices.push_back({0, 0, 0.02f, 0.5f, 0.5f, 0, 0, 1});
+    for (int i = 0; i < discN; i++) {
+        float a = (float)i / discN * 6.2831853f;
+        float r = radius * 0.22f;
+        m.vertices.push_back({cosf(a)*r, sinf(a)*r, 0.02f, (cosf(a)+1)*0.5f, (sinf(a)+1)*0.5f, 0, 0, 1});
+    }
+    for (int i = 0; i < discN; i++) {
+        pushTri(m.indices, 0, (uint16_t)(1 + i), (uint16_t)(1 + (i+1)%discN));
+    }
+    for (int s = 0; s < spokes; s++) {
+        float a = (float)s / spokes * 6.2831853f + 0.1f;
+        float c = cosf(a), si = sinf(a);
+        float r0 = radius * 0.18f, r1 = radius * (0.75f + 0.2f * ((s%3)*0.15f));
+        float h = 0.12f + 0.18f * ((s%4)*0.12f);
+        float w = 0.04f;
+        uint16_t b = (uint16_t)m.vertices.size();
+        auto add = [&](float rr, float zz, float ox, float oy) {
+            m.vertices.push_back({c*rr + ox, si*rr + oy, zz, rr/radius, zz, c, si, 0.3f});
+        };
+        add(r0, 0.02f, -si*w, c*w); add(r0, 0.02f, si*w, -c*w);
+        add(r1, h, -si*w*0.6f, c*w*0.6f); add(r1, h, si*w*0.6f, -c*w*0.6f);
+        add(r1*1.05f, h*0.35f, 0, 0);
+        pushTri(m.indices, b, b+1, b+2);
+        pushTri(m.indices, b+1, b+3, b+2);
+        pushTri(m.indices, b+2, b+3, b+4);
+    }
+    return m;
+}
+
+ParticleMesh generateRippleRingMesh(int rings, int segments) {
+    ParticleMesh m;
+    for (int r = 0; r < rings; r++) {
+        float r0 = 0.18f + r * 0.22f;
+        float r1 = r0 + 0.045f;
+        float z = 0.01f + r * 0.008f;
+        uint16_t base = (uint16_t)m.vertices.size();
+        for (int i = 0; i <= segments; i++) {
+            float a = (float)i / segments * 6.2831853f;
+            float ca = cosf(a), sa = sinf(a);
+            m.vertices.push_back({ca*r0, sa*r0, z, (float)i/segments, 0, 0, 0, 1});
+            m.vertices.push_back({ca*r1, sa*r1, z, (float)i/segments, 1, 0, 0, 1});
+        }
+        for (int i = 0; i < segments; i++) {
+            uint16_t a = base + i*2, b=(uint16_t)(a+1), c=(uint16_t)(a+2), d=(uint16_t)(a+3);
+            pushTri(m.indices, a, c, b);
+            pushTri(m.indices, b, c, d);
+        }
+    }
+    return m;
+}
+
+
+
+// 体积粒子包围盒代理 (仅作 raymarch 域, 不是实体外观)
+ParticleMesh generateVolumeBoxMesh() {
+    ParticleMesh m;
+    // 单位盒 [-0.5,0.5]^3, 向外法线
+    const float h = 0.5f;
+    struct { float x,y,z,nx,ny,nz,u,v; } corners[8] = {
+        {-h,-h,-h, -1,-1,-1, 0,0},{ h,-h,-h, 1,-1,-1, 1,0},
+        { h, h,-h, 1, 1,-1, 1,1},{-h, h,-h,-1, 1,-1, 0,1},
+        {-h,-h, h, -1,-1, 1, 0,0},{ h,-h, h, 1,-1, 1, 1,0},
+        { h, h, h, 1, 1, 1, 1,1},{-h, h, h,-1, 1, 1, 0,1},
+    };
+    auto addFace = [&](int a,int b,int c,int d, float nx,float ny,float nz) {
+        uint16_t base = (uint16_t)m.vertices.size();
+        auto push = [&](int i) {
+            auto& q = corners[i];
+            m.vertices.push_back({q.x,q.y,q.z, q.u,q.v, nx,ny,nz});
+        };
+        push(a); push(b); push(c); push(d);
+        pushTri(m.indices, base, base+1, base+2);
+        pushTri(m.indices, base, base+2, base+3);
+    };
+    addFace(0,1,2,3, 0,0,-1); // -Z
+    addFace(4,7,6,5, 0,0, 1); // +Z
+    addFace(0,4,5,1, 0,-1,0); // -Y
+    addFace(3,2,6,7, 0, 1,0); // +Y
+    addFace(0,3,7,4,-1,0,0); // -X
+    addFace(1,5,6,2, 1,0,0); // +X
+    return m;
+}
+
 bool ParticleMeshLibrary::init() {
     meshes.resize((int)ParticleType::Count);
-    // 只为需要真实3D形状的类型生成网格:
-    // 叶(0), 花瓣(1), 蒲公英(2), 纸片(3), 雪花(6), 雨滴(7), 冰雹(8)
-    // 其余类型(火星/萤火虫/闪电/火/蒸汽/烟/烟花)使用billboard渲染(效果更好)
-    meshes[0]  = generateLeafMesh(24, 20, 0.45f, 1.0f);   // Leaf: 近矩形网格, alpha控制叶形
-    meshes[1]  = generatePetalMesh(24, 20, 0.55f);         // Petal: 与叶同级细分, alpha定形
-    meshes[2]  = generateDandelionMesh(7);               // Dandelion: superset mesh, VS按variant变形
-    meshes[3]  = generatePaperMesh(0.15f);                   // Paper: 微弯
-    meshes[6]  = generateSnowflakeMesh(6, 3, 0.5f);          // Snowflake
-    // meshes[7] removed — Rain uses billboard (streak texture) not 3D mesh
-    // 3D mesh makes rain look like blue petals falling; billboard streaks look like real rain
-    meshes[8]  = generateHailMesh(0.4f, 8);                  // Hail
+    // 叶/瓣/纸: 实体 mesh; 天气/体积: 仅体积包围盒代理 (raymarch, 非实体)
+    meshes[0]  = generateLeafMesh(24, 20, 0.45f, 1.0f);
+    meshes[1]  = generatePetalMesh(24, 20, 0.55f);
+    meshes[2]  = generateDandelionMesh(7);
+    meshes[3]  = generatePaperMesh(0.15f);
+    ParticleMesh volBox = generateVolumeBoxMesh();
+    meshes[6]  = volBox; // Snow volume
+    meshes[7]  = volBox; // Rain volume
+    meshes[8]  = volBox; // Hail volume
+    meshes[9]  = volBox; // Lightning volume
+    meshes[10] = volBox; // Fire volume
+    meshes[11] = volBox; // Steam/fog/cloud volume
+    meshes[12] = volBox; // Smoke volume
+    meshes[14] = volBox; // Splash volume
+    meshes[15] = volBox; // Ripple volume
     return true;
 }
 

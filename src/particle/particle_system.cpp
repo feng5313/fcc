@@ -125,74 +125,74 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_SNOW_BASE;
             break;
         case ParticleType::Rain:
-            p.windFactor = 0.5f;
-            p.sizeBase = 7.2f;
-            p.sizeVariance = 2.0f;
-            p.lifeBase = 4.0f;
-            p.lifeVariance = 1.5f;
-            p.speedBase = 80.0f;
+            p.windFactor = 0.35f;
+            p.sizeBase = 9.0f;
+            p.sizeVariance = 2.5f;
+            p.lifeBase = 2.2f;
+            p.lifeVariance = 0.6f;
+            p.speedBase = 140.0f;
             p.speedVariance = 30.0f;
             p.rotationSpeed = 0.0f;
-            p.turbulenceFactor = 0.2f;
+            p.turbulenceFactor = 0.12f;
             p.textureIndex = TEX_RAIN_BASE;
             break;
         case ParticleType::Hail:
-            p.windFactor = 0.3f;
-            p.sizeBase = 8.0f;
-            p.sizeVariance = 3.0f;
-            p.lifeBase = 4.0f;
-            p.lifeVariance = 1.0f;
-            p.speedBase = 80.0f;
-            p.speedVariance = 40.0f;
-            p.bounceFactor = 0.5f;
+            p.windFactor = 0.25f;
+            p.sizeBase = 7.0f;
+            p.sizeVariance = 2.0f;
+            p.lifeBase = 2.5f;
+            p.lifeVariance = 0.7f;
+            p.speedBase = 90.0f;
+            p.speedVariance = 25.0f;
+            p.bounceFactor = 0.45f;
             p.textureIndex = TEX_HAIL_BASE;
             break;
         case ParticleType::Lightning:
             p.windFactor = 0.0f;
-            p.sizeBase = 30.0f;
-            p.sizeVariance = 10.0f;
-            p.lifeBase = 0.3f;
-            p.lifeVariance = 0.1f;
+            p.sizeBase = 55.0f;
+            p.sizeVariance = 15.0f;
+            p.lifeBase = 0.28f;
+            p.lifeVariance = 0.10f;
             p.speedBase = 0.0f;
             p.rotationSpeed = 0.0f;
             p.glowIntensity = 2.0f;
             p.textureIndex = TEX_LIGHT_BASE;
             break;
         case ParticleType::Fire:
-            p.windFactor = 1.0f;
-            p.sizeBase = 25.0f;
-            p.sizeVariance = 12.0f;
-            p.lifeBase = 3.0f;
-            p.lifeVariance = 1.5f;
-            p.speedBase = 40.0f;
-            p.speedVariance = 20.0f;
-            p.rotationSpeed = 5.0f;
-            p.turbulenceFactor = 2.5f;
+            p.windFactor = 0.8f;
+            p.sizeBase = 22.0f;
+            p.sizeVariance = 6.0f;
+            p.lifeBase = 1.6f;
+            p.lifeVariance = 0.5f;
+            p.speedBase = 28.0f;
+            p.speedVariance = 10.0f;
+            p.rotationSpeed = 2.0f;
+            p.turbulenceFactor = 1.6f;
             p.glowIntensity = 0.8f;
             p.textureIndex = TEX_FIRE_BASE;
             break;
         case ParticleType::Steam:
-            p.windFactor = 1.5f;
-            p.sizeBase = 40.0f;
-            p.sizeVariance = 15.0f;
-            p.lifeBase = 6.0f;
-            p.lifeVariance = 2.0f;
-            p.speedBase = 20.0f;
-            p.speedVariance = 10.0f;
-            p.rotationSpeed = 0.5f;
-            p.turbulenceFactor = 2.0f;
+            p.windFactor = 1.1f;
+            p.sizeBase = 26.0f;
+            p.sizeVariance = 7.0f;
+            p.lifeBase = 3.2f;
+            p.lifeVariance = 0.8f;
+            p.speedBase = 14.0f;
+            p.speedVariance = 5.0f;
+            p.rotationSpeed = 0.3f;
+            p.turbulenceFactor = 1.2f;
             p.textureIndex = TEX_STEAM_BASE;
             break;
         case ParticleType::Smoke:
-            p.windFactor = 2.0f;
-            p.sizeBase = 35.0f;
-            p.sizeVariance = 12.0f;
-            p.lifeBase = 10.0f;
-            p.lifeVariance = 3.0f;
-            p.speedBase = 15.0f;
-            p.speedVariance = 8.0f;
-            p.rotationSpeed = 0.3f;
-            p.turbulenceFactor = 1.5f;
+            p.windFactor = 1.3f;
+            p.sizeBase = 24.0f;
+            p.sizeVariance = 6.0f;
+            p.lifeBase = 3.8f;
+            p.lifeVariance = 1.0f;
+            p.speedBase = 12.0f;
+            p.speedVariance = 4.0f;
+            p.rotationSpeed = 0.2f;
+            p.turbulenceFactor = 1.0f;
             p.textureIndex = TEX_SMOKE_BASE;
             break;
         case ParticleType::Firework:
@@ -206,6 +206,29 @@ TypeParams getDefaultParams(ParticleType type) {
             p.glowIntensity = 1.5f;
             p.rotationSpeed = 0.0f;
             p.textureIndex = TEX_FW_BASE;
+            break;
+        case ParticleType::Splash:
+            p.windFactor = 0.05f;
+            p.sizeBase = 26.0f;
+            p.sizeVariance = 6.0f;
+            p.lifeBase = 0.32f;
+            p.lifeVariance = 0.08f;
+            p.speedBase = 4.0f;
+            p.speedVariance = 2.0f;
+            p.rotationSpeed = 0.0f;
+            p.turbulenceFactor = 0.05f;
+            p.textureIndex = TEX_RAIN_BASE;
+            break;
+        case ParticleType::Ripple:
+            p.windFactor = 0.0f;
+            p.sizeBase = 36.0f;
+            p.sizeVariance = 8.0f;
+            p.lifeBase = 0.55f;
+            p.lifeVariance = 0.12f;
+            p.speedBase = 0.0f;
+            p.rotationSpeed = 0.0f;
+            p.turbulenceFactor = 0.0f;
+            p.textureIndex = TEX_RAIN_BASE;
             break;
         default:
             break;
@@ -233,7 +256,9 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::Steam:     return -0.6f;  // 上升(浮力, 慢)
         case ParticleType::Smoke:     return -0.3f;  // 上升(浮力, 最慢)
         case ParticleType::Firework:  return 1.0f;
-        default: return 1.0f;
+        case ParticleType::Splash:    return 0.0f;   // 贴地飞溅
+        case ParticleType::Ripple:    return 0.0f;   // 贴地涟漪
+        default:                      return 1.0f;
     }
 }
 

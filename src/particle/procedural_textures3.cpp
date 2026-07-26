@@ -52,8 +52,8 @@ Texture generateSteam(const SteamParams& p) {
             float heightFade = 1.0f - clamp01(ny * 0.6f) * 0.5f;
             float density = aa * (0.35f + billow1 * 0.55f + billow2) * heightFade;
             density = clamp01(density);
-            // 白色蒸汽, 非预乘; 轻微暖色调
-            Color c = {0.93f + billow1 * 0.04f, 0.95f + billow1 * 0.03f, 0.98f, density};
+            // 白色蒸汽, 非预乘; 轻微暖色调 (非冷蓝)
+            Color c = {0.94f + billow1 * 0.03f, 0.94f + billow1 * 0.03f, 0.93f + billow1 * 0.02f, density};
             packRGBA(t.pixel(x, y), c);
         }
     }

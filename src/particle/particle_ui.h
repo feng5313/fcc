@@ -50,6 +50,10 @@ struct ParticleSettings {
     int emitPositionMode = 0;   // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
     float emitPosX = 0.5f;      // 固定位置X (0.0~1.0)
     float emitPosY = 0.5f;      // 固定位置Y (0.0~1.0)
+    // 特效参数 (雨/雪/闪电/体积云雾烟火) — UI按类型显示不同标签
+    float vfxA = 0.7f;
+    float vfxB = 0.6f;
+    float vfxC = 0.5f;
 };
 
 // 预设效果
@@ -165,6 +169,7 @@ public:
     // type=0..13, texIdx=atlas slot index, hue/lit/size=粒子参数
     bool renderSingleParticleToPixels(unsigned char* pixelBuffer, int w, int h,
                                       int type, int texIdx, float hue, float lit, float size);
+    double lastSingleParticleGpuMs() const { return lastSingleParticleGpuMs_; }
 
     // 测试接口: 清除所有发射器 (用于auto-test)
     void clearAllEmitters() { clearAllSlotEmitters(); }
@@ -235,6 +240,9 @@ private:
     int emitPositionMode_ = 0;   // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
     float emitPosX_ = 0.5f;
     float emitPosY_ = 0.5f;
+    float vfxA_ = 0.7f;
+    float vfxB_ = 0.6f;
+    float vfxC_ = 0.5f;
 
     // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
     bool pendingKillAll_ = false;  // 需要killAllParticles
@@ -273,6 +281,7 @@ private:
     // 跟踪上一帧窗口高度和底部位置（展开/折叠内容时保持底部固定，向上增长）
     float lastWinH_ = 0;
     float lastWinBottom_ = 0;
+    double lastSingleParticleGpuMs_ = 0;
 
     // 发射器ID列表 (用于清除旧预设, 指向当前slot的emitter)
     std::vector<int> emitterIds_;

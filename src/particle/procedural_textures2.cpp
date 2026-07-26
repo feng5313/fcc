@@ -203,16 +203,16 @@ Texture generateLightning(const LightningParams& p) {
                 float projY = lerp(fy0, fy1, lt);
                 float ddx = wx - projX, ddy = wy - projY;
                 float dist = sqrtf(ddx * w * ddx * w + ddy * h * ddy * h) / w;
-                // 极细白热核心 + 外部蓝白光晕
+                // 极细白热核心 + 暖白电晕 (非蓝)
                 float core = clamp01(1.0f - dist / (coreW * 0.5f));
-                core = powf(core, 0.5f); // 更锐利
+                core = powf(core, 0.5f);
                 float glow = clamp01(1.0f - dist / glowW);
                 float alpha = std::max(core, glow * 0.35f);
                 if (alpha < 0.02f) continue;
                 uint8_t* p4 = t.pixel(px, py);
-                float r = core * 1.0f + glow * 0.4f;
-                float g = core * 0.98f + glow * 0.5f;
-                float b = core * 1.0f + glow * 1.0f;
+                float r = core * 1.0f + glow * 0.95f;
+                float g = core * 0.98f + glow * 0.90f;
+                float b = core * 0.94f + glow * 0.82f;
                 p4[0] = (uint8_t)std::min(255.0f, p4[0] + r * 255 * alpha);
                 p4[1] = (uint8_t)std::min(255.0f, p4[1] + g * 255 * alpha);
                 p4[2] = (uint8_t)std::min(255.0f, p4[2] + b * 255 * alpha);

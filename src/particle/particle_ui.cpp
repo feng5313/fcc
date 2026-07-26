@@ -274,13 +274,20 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int>& ids) {
         EmitterConfig& em = g_particleSystem->getEmitter(id);
         em.windFactorOverride = paramWindFactor_;
         em.sizeOverride = paramSize_;
+        em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_;
         em.lifeOverride = paramLife_;
         em.massOverride = paramMass_;
         em.emitRate = paramEmitRate_;
         em.maxParticles = std::max(particleCount_ / nEm, 1);
-        em.colorHue = paramHue_;
-        em.colorSaturation = paramSaturation_;
-        em.colorLightness = paramLightness_;
+        if (actualTexIdx < 0) {
+            em.colorHue = -1.0f;
+            em.colorSaturation = -1.0f;
+            em.colorLightness = -1.0f;
+        } else {
+            em.colorHue = paramHue_;
+            em.colorSaturation = paramSaturation_;
+            em.colorLightness = paramLightness_;
+        }
         em.colorAlpha = paramAlpha_;
         em.textureIndex = actualTexIdx;
         if (paramMeshIdx_ == 0) em.shape = EmitterShape::Box;
@@ -312,6 +319,8 @@ void ParticleUI::simulateCustomButtonClick(int typeIdx) {
             case ParticleType::Steam:     g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10); break;
             case ParticleType::Smoke:     g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
             case ParticleType::Firework:  g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
+            case ParticleType::Splash:
+            case ParticleType::Ripple:    g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
             default: break;
         }
     }
@@ -325,20 +334,11 @@ void ParticleUI::simulateCustomButtonClick(int typeIdx) {
     switch ((ParticleType)typeIdx) {
         case ParticleType::Leaf:      paramHue_=90;  paramLightness_=0.45f; paramSaturation_=0.7f; break;
         case ParticleType::Petal:     paramHue_=340; paramLightness_=0.70f; paramSaturation_=0.8f; break;
-        case ParticleType::Dandelion: paramHue_=60;  paramLightness_=0.90f; paramSaturation_=0.3f; break;
-        case ParticleType::Paper:     paramHue_=40;  paramLightness_=0.80f; paramSaturation_=0.2f; break;
-        case ParticleType::Spark:     paramHue_=30;  paramLightness_=0.60f; paramSaturation_=0.8f; break;
-        case ParticleType::Firefly:   paramHue_=60;  paramLightness_=0.80f; paramSaturation_=1.0f; break;
-        case ParticleType::Snow:      paramHue_=0;   paramLightness_=0.95f; paramSaturation_=0.05f; break;
-        case ParticleType::Rain:      paramHue_=210; paramLightness_=0.70f; paramSaturation_=0.3f; break;
-        case ParticleType::Hail:      paramHue_=200; paramLightness_=0.80f; paramSaturation_=0.2f; break;
-        case ParticleType::Lightning: paramHue_=240; paramLightness_=0.90f; paramSaturation_=0.1f; break;
-        case ParticleType::Fire:      paramHue_=25;  paramLightness_=0.60f; paramSaturation_=0.9f; break;
-        case ParticleType::Steam:     paramHue_=0;   paramLightness_=0.90f; paramSaturation_=0.0f; break;
-        case ParticleType::Smoke:     paramHue_=0;   paramLightness_=0.30f; paramSaturation_=0.0f; break;
-        case ParticleType::Firework:  paramHue_=0;   paramLightness_=0.65f; paramSaturation_=1.0f; break;
-        default: break;
+        default:
+            getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
+            break;
     }
+    getDefaultVfx((ParticleType)typeIdx, vfxA_, vfxB_, vfxC_);
     paramTexIdx_ = 0;
     paramMeshIdx_ = 0;
     paramAlpha_ = 1.0f;
@@ -735,7 +735,8 @@ void ParticleUI::renderUI() {
         // 下拉选择框 — 命名基于预设或粒子类型
         const char* singleTypeNames[] = {
             _(u8"落叶"),_(u8"花瓣"),_(u8"蒲公英"),_(u8"纸片"),_(u8"火星"),_(u8"萤火虫"),
-            _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"蒸汽"),_(u8"烟雾"),_(u8"烟花")
+            _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"蒸汽/云雾"),_(u8"烟雾"),_(u8"烟花"),
+            _(u8"水花"),_(u8"水波")
         };
         // 生成slot名称: 预设用预设名, 单粒子类型用类型名
         auto getSlotName = [&](int idx) -> std::string {
@@ -748,7 +749,7 @@ void ParticleUI::renderUI() {
             }
             // 单粒子类型: preset<0 (=-1), 基于selectedType命名
             int st = vec[idx].selectedType;
-            if (st >= 0 && st <= 13) return singleTypeNames[st];
+            if (st >= 0 && st < (int)ParticleType::Count) return singleTypeNames[st];
             return std::string(_(u8"自定义"));
         };
 
@@ -903,9 +904,10 @@ void ParticleUI::renderUI() {
     if (ImGui::Button(TI(u8"保存为预设", "##savepreset").c_str())) {
         const char* typeNames2[] = {
             _(u8"落叶"),_(u8"花瓣"),_(u8"蒲公英"),_(u8"纸片"),_(u8"火星"),_(u8"萤火虫"),
-            _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"蒸汽"),_(u8"烟雾"),_(u8"烟花")
+            _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"蒸汽/云雾"),_(u8"烟雾"),_(u8"烟花"),
+            _(u8"水花"),_(u8"水波")
         };
-        const char* tName = (selectedType_ >= 0 && selectedType_ <= 13) ? typeNames2[selectedType_] : _(u8"自定义");
+        const char* tName = (selectedType_ >= 0 && selectedType_ < (int)ParticleType::Count) ? typeNames2[selectedType_] : _(u8"自定义");
         int sameTypeCount = 0;
         for (auto& cp : customPresets_) {
             if (cp.settings.selectedType == selectedType_) sameTypeCount++;
@@ -938,6 +940,7 @@ void ParticleUI::renderUI() {
         paramSaturation_ = 1.0f;
         paramAlpha_ = 1.0f;
         paramBounce_ = 0.3f;
+        vfxA_ = 0.7f; vfxB_ = 0.6f; vfxC_ = 0.5f;
         paramMass_ = 1.0f;
         pixelCollision_ = false;
         breezeScale_ = 0.0f;
@@ -952,9 +955,10 @@ void ParticleUI::renderUI() {
     }
     const char* typeNames[] = {
         _(u8"落叶"),_(u8"花瓣"),_(u8"蒲公英"),_(u8"纸片"),_(u8"火星"),_(u8"萤火虫"),
-        _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"蒸汽"),_(u8"烟雾"),_(u8"烟花")
+        _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"蒸汽/云雾"),_(u8"烟雾"),_(u8"烟花"),
+        _(u8"水花"),_(u8"水波")
     };
-    for (int i = 0; i < 14; i++) {
+    for (int i = 0; i < (int)ParticleType::Count; i++) {
         if (i > 0 && i % 4 != 0) ImGui::SameLine();
         bool sel = (selectedType_ == i);
         if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.3f,0.6f,1.0f,1.0f));
@@ -978,6 +982,8 @@ void ParticleUI::renderUI() {
                     case ParticleType::Steam:     g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10); break;
                     case ParticleType::Smoke:     g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
                     case ParticleType::Firework:  g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
+                    case ParticleType::Splash:
+                    case ParticleType::Ripple:    g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
                     default: break;
                 }
             }
@@ -991,20 +997,11 @@ void ParticleUI::renderUI() {
             switch ((ParticleType)i) {
                 case ParticleType::Leaf:      paramHue_=90;  paramLightness_=0.45f; paramSaturation_=0.7f; break;
                 case ParticleType::Petal:     paramHue_=340; paramLightness_=0.70f; paramSaturation_=0.8f; break;
-                case ParticleType::Dandelion: paramHue_=60;  paramLightness_=0.90f; paramSaturation_=0.3f; break;
-                case ParticleType::Paper:     paramHue_=40;  paramLightness_=0.80f; paramSaturation_=0.2f; break;
-                case ParticleType::Spark:     paramHue_=30;  paramLightness_=0.60f; paramSaturation_=0.8f; break;
-                case ParticleType::Firefly:   paramHue_=60;  paramLightness_=0.80f; paramSaturation_=1.0f; break;
-                case ParticleType::Snow:      paramHue_=0;   paramLightness_=0.95f; paramSaturation_=0.05f; break;
-                case ParticleType::Rain:      paramHue_=210; paramLightness_=0.70f; paramSaturation_=0.3f; break;
-                case ParticleType::Hail:      paramHue_=200; paramLightness_=0.80f; paramSaturation_=0.2f; break;
-                case ParticleType::Lightning: paramHue_=240; paramLightness_=0.90f; paramSaturation_=0.1f; break;
-                case ParticleType::Fire:      paramHue_=25;  paramLightness_=0.60f; paramSaturation_=0.9f; break;
-                case ParticleType::Steam:     paramHue_=0;   paramLightness_=0.90f; paramSaturation_=0.0f; break;
-                case ParticleType::Smoke:     paramHue_=0;   paramLightness_=0.30f; paramSaturation_=0.0f; break;
-                case ParticleType::Firework:  paramHue_=0;   paramLightness_=0.65f; paramSaturation_=1.0f; break;
-                default: break;
+                default:
+                    getParticleClassicColor((ParticleType)i, paramHue_, paramSaturation_, paramLightness_);
+                    break;
             }
+            getDefaultVfx((ParticleType)i, vfxA_, vfxB_, vfxC_);
             paramTexIdx_ = 0;
             paramMeshIdx_ = 0;
             paramAlpha_ = 1.0f;
@@ -1110,25 +1107,21 @@ void ParticleUI::renderUI() {
                         getPetalClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_, paramLightness_);
                         break;
                     }
-                    case ParticleType::Dandelion: paramHue_=60;  paramLightness_=0.90f; paramSaturation_=0.3f; break;
-                    case ParticleType::Paper:     paramHue_=40;  paramLightness_=0.80f; paramSaturation_=0.2f; break;
-                    case ParticleType::Spark:     paramHue_=30;  paramLightness_=0.60f; paramSaturation_=0.8f; break;
-                    case ParticleType::Firefly:   paramHue_=60;  paramLightness_=0.80f; paramSaturation_=1.0f; break;
-                    case ParticleType::Snow:      paramHue_=0;   paramLightness_=0.95f; paramSaturation_=0.05f; break;
-                    case ParticleType::Rain:      paramHue_=210; paramLightness_=0.70f; paramSaturation_=0.3f; break;
-                    case ParticleType::Hail:      paramHue_=200; paramLightness_=0.80f; paramSaturation_=0.2f; break;
-                    case ParticleType::Lightning: paramHue_=240; paramLightness_=0.90f; paramSaturation_=0.1f; break;
-                    case ParticleType::Fire:      paramHue_=25;  paramLightness_=0.60f; paramSaturation_=0.9f; break;
-                    case ParticleType::Steam:     paramHue_=0;   paramLightness_=0.90f; paramSaturation_=0.0f; break;
-                    case ParticleType::Smoke:     paramHue_=0;   paramLightness_=0.30f; paramSaturation_=0.0f; break;
-                    case ParticleType::Firework:  paramHue_=0;   paramLightness_=0.65f; paramSaturation_=1.0f; break;
-                    default: break;
+                    default:
+                        getParticleClassicColor((ParticleType)selectedType_, paramHue_, paramSaturation_, paramLightness_);
+                        break;
                 }
             }
             int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
             for (int id : emitterIds_) {
-                if (g_particleSystem)
-                    g_particleSystem->getEmitter(id).textureIndex = actualTexIdx;
+                if (!g_particleSystem) break;
+                EmitterConfig& em = g_particleSystem->getEmitter(id);
+                em.textureIndex = actualTexIdx;
+                if (actualTexIdx < 0) {
+                    em.colorHue = -1.0f;
+                    em.colorSaturation = -1.0f;
+                    em.colorLightness = -1.0f;
+                }
             }
         }
         // 模型/形状选择
@@ -1144,9 +1137,52 @@ void ParticleUI::renderUI() {
         ImGui::SliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, 2.0f, 150.0f, "%.1f");
         ImGui::SliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f, 30.0f, "%.1f");
         ImGui::SliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_, 1.0f, 500.0f, "%.0f");
-        // 颜色: 调色板 (ColorPicker4 with alpha)
+        // 特效参数 (雨/雪/闪电/体积云雾烟火)
+        {
+            ParticleType pt = (ParticleType)selectedType_;
+            bool showVfx = (pt == ParticleType::Rain || pt == ParticleType::Snow ||
+                            pt == ParticleType::Lightning || pt == ParticleType::Fire ||
+                            pt == ParticleType::Steam || pt == ParticleType::Smoke ||
+                            pt == ParticleType::Splash || pt == ParticleType::Ripple);
+            if (showVfx) {
+                ImGui::Separator();
+                ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.8f, 1), _(u8"特效参数"));
+                const char *la = u8"强度", *lb = u8"细节", *lc = u8"次级";
+                switch (pt) {
+                case ParticleType::Rain:
+                    la = u8"雨痕长度"; lb = u8"水花强度"; lc = u8"水波范围"; break;
+                case ParticleType::Splash:
+                    la = u8"飞溅力度"; lb = u8"飞沫密度"; lc = u8"溅射范围"; break;
+                case ParticleType::Ripple:
+                    la = u8"环数量"; lb = u8"清晰度"; lc = u8"扩散速度"; break;
+                case ParticleType::Snow:
+                    la = u8"蓬松度"; lb = u8"闪光"; lc = u8"翻滚"; break;
+                case ParticleType::Lightning:
+                    la = u8"电弧长度"; lb = u8"曲折度"; lc = u8"分叉"; break;
+                case ParticleType::Fire:
+                    la = u8"火焰强度"; lb = u8"湍流"; lc = u8"热度"; break;
+                case ParticleType::Steam:
+                    la = u8"云雾密度"; lb = u8"柔软度"; lc = u8"升腾"; break;
+                case ParticleType::Smoke:
+                    la = u8"烟雾密度"; lb = u8"暗度"; lc = u8"扩散"; break;
+                default: break;
+                }
+                ImGui::SliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, 1.5f, "%.2f");
+                ImGui::SliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
+                ImGui::SliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, 1.5f, "%.2f");
+                for (int id : emitterIds_) {
+                    if (!g_particleSystem) break;
+                    if (id < 0 || id >= g_particleSystem->getEmitterCount()) continue;
+                    EmitterConfig& em = g_particleSystem->getEmitter(id);
+                    em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_;
+                }
+            }
+        }
+        // 颜色: 随机模型强制用贴图默认色; 指定模型才用设定色
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1), _(u8"颜色"));
+        const bool randomModel = (paramTexIdx_ == 0);
+        ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1), "%s%s",
+            _(u8"颜色"), randomModel ? _(u8" 忽略") : "");
         {
             // HSL(hue, sat, lit) → RGB float[4] for ImGui::ColorPicker4
             float h = fmodf(paramHue_, 360.0f) / 360.0f;
@@ -1161,6 +1197,7 @@ void ParticleUI::renderUI() {
             else if (h < 5.0f/6.0f)  { col4[0]=X+M; col4[1]=M;   col4[2]=C+M; }
             else                     { col4[0]=C+M; col4[1]=M;   col4[2]=X+M; }
             col4[3] = paramAlpha_;
+            if (randomModel) ImGui::BeginDisabled();
             if (ImGui::ColorPicker4(u8"##colorpicker", col4, ImGuiColorEditFlags_DisplayHSV | ImGuiColorEditFlags_AlphaBar)) {
                 // RGB → HSL
                 float r = col4[0], g = col4[1], b = col4[2];
@@ -1180,6 +1217,7 @@ void ParticleUI::renderUI() {
                 paramLightness_ = newL;
                 paramAlpha_ = col4[3];
             }
+            if (randomModel) ImGui::EndDisabled();
         }
 
         if (!emitterIds_.empty() && g_particleSystem) {
@@ -1192,9 +1230,16 @@ void ParticleUI::renderUI() {
                 em.massOverride = paramMass_;
                 em.emitRate = paramEmitRate_;
                 em.maxParticles = std::max(particleCount_ / nEm, 1);
-                em.colorHue = paramHue_;
-                em.colorSaturation = paramSaturation_;
-                em.colorLightness = paramLightness_;
+                // 随机模型: hue=-1 哨兵 → GPU 用贴图默认色
+                if (randomModel) {
+                    em.colorHue = -1.0f;
+                    em.colorSaturation = -1.0f;
+                    em.colorLightness = -1.0f;
+                } else {
+                    em.colorHue = paramHue_;
+                    em.colorSaturation = paramSaturation_;
+                    em.colorLightness = paramLightness_;
+                }
                 em.colorAlpha = paramAlpha_;
                 if (paramMeshIdx_ == 0) em.shape = EmitterShape::Box;
                 else if (paramMeshIdx_ == 1) em.shape = EmitterShape::Sphere;
@@ -1384,6 +1429,9 @@ bool initParticleUI(int screenW, int screenH) {
                     cp.settings.paramSaturation = p.value("paramSaturation", 1.0f);
                     cp.settings.paramAlpha = p.value("paramAlpha", 1.0f);
                     cp.settings.paramBounce = p.value("paramBounce", 0.3f);
+                    cp.settings.vfxA = p.value("vfxA", 0.7f);
+                    cp.settings.vfxB = p.value("vfxB", 0.6f);
+                    cp.settings.vfxC = p.value("vfxC", 0.5f);
                     cp.settings.paramMass = p.value("paramMass", 1.0f);
                     cp.settings.pixelCollision = p.value("pixelCollision", false);
                     cp.settings.breezeScale = p.value("breezeScale", 0.0f);
@@ -1431,6 +1479,7 @@ ParticleSettings ParticleUI::getSettings() const {
     s.emitPositionMode = emitPositionMode_;
     s.emitPosX = emitPosX_;
     s.emitPosY = emitPosY_;
+    s.vfxA = vfxA_; s.vfxB = vfxB_; s.vfxC = vfxC_;
     return s;
 }
 
@@ -1461,6 +1510,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     emitPositionMode_ = s.emitPositionMode;
     emitPosX_ = s.emitPosX;
     emitPosY_ = s.emitPosY;
+    vfxA_ = s.vfxA; vfxB_ = s.vfxB; vfxC_ = s.vfxC;
 }
 
 void ParticleUI::applyEmitterPose(const ParticleSettings& s, EmitterConfig& e) const {
@@ -1564,6 +1614,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
             case ParticleType::Steam:     g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10); break;
             case ParticleType::Smoke:     g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
             case ParticleType::Firework:  g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
+            case ParticleType::Splash:
+            case ParticleType::Ripple:    g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
             default: break;
         }
     }
@@ -1585,10 +1637,32 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
     e.colorSaturation = s.paramSaturation;
     e.colorAlpha = s.paramAlpha;
     e.textureIndex = (s.paramTexIdx == 0) ? -1 : s.paramTexIdx - 1;
+    if (e.textureIndex < 0) {
+        e.colorHue = -1.0f;
+        e.colorSaturation = -1.0f;
+        e.colorLightness = -1.0f;
+    }
     e.windFactorOverride = s.paramWindFactor;
     e.sizeOverride = s.paramSize;
+    e.vfxA = s.vfxA; e.vfxB = s.vfxB; e.vfxC = s.vfxC;
     e.lifeOverride = s.paramLife;
     e.massOverride = s.paramMass;
+    // 体积天气硬上限: 防冲镜遮蔽/掉帧
+    {
+        int t = s.selectedType;
+        bool vol = (t >= 6 && t <= 12) || t == 14 || t == 15;
+        if (vol) {
+            e.maxParticles = std::min(e.maxParticles, 72);
+            e.emitRate = std::min(e.emitRate, 36.0f);
+            if (t == 7) { e.sizeOverride = std::min(e.sizeOverride, 14.0f); e.lifeOverride = std::min(e.lifeOverride, 2.8f); }
+            else if (t == 10) { e.sizeOverride = std::min(e.sizeOverride, 30.0f); e.lifeOverride = std::min(e.lifeOverride, 2.2f); }
+            else if (t == 11 || t == 12) { e.sizeOverride = std::min(e.sizeOverride, 34.0f); e.lifeOverride = std::min(e.lifeOverride, 4.5f); }
+            else if (t == 14 || t == 15) { e.sizeOverride = std::min(e.sizeOverride, 40.0f); e.lifeOverride = std::min(e.lifeOverride, 0.7f); }
+            else if (t == 9) { e.sizeOverride = std::min(e.sizeOverride, 64.0f); e.lifeOverride = std::min(e.lifeOverride, 0.4f); }
+            else { e.sizeOverride = std::min(e.sizeOverride, 28.0f); e.lifeOverride = std::min(e.lifeOverride, 4.0f); }
+            e.dirZ = 0.0f; // 禁止默认冲镜头
+        }
+    }
     if (s.paramMeshIdx == 0) e.shape = EmitterShape::Box;
     else if (s.paramMeshIdx == 1) e.shape = EmitterShape::Sphere;
     else if (s.paramMeshIdx == 2) e.shape = EmitterShape::Disk;
@@ -2065,8 +2139,14 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         case 11: g_particleTextures->ensureSlotsSync(TEX_STEAM_BASE, 10); break;
         case 12: g_particleTextures->ensureSlotsSync(TEX_SMOKE_BASE, 10); break;
         case 13: g_particleTextures->ensureSlotsSync(TEX_FW_BASE, 10); break;
+        case 14: case 15: g_particleTextures->ensureSlotsSync(TEX_RAIN_BASE, 10); break;
     }
     g_particleTextures->flushPendingUploads();
+    // 必须刷新 atlas UV 到粒子系统, 否则新槽位采样错误
+    if (g_particleSystem) {
+        g_particleSystem->setAtlasUVs(g_particleTextures->getAtlasUVs(),
+                                     g_particleTextures->getAtlasCount());
+    }
 
 #ifdef FCC_USE_DX11
     // === FBO创建/复用 ===
@@ -2122,8 +2202,21 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
     // 注入单个粒子到SSBO (清零+写1个粒子)
     g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size);
 
-    // 仅渲染不更新物理 (injectSingleParticle直接写SSBO, 无需memory barrier)
+    // 计时纯 GPU 渲染: 多次提交摊销 glFinish 同步开销, 得到稳态帧耗时
+    LARGE_INTEGER fre, t0, t1;
+    QueryPerformanceFrequency(&fre);
+    const int kReps = 16;
+    typedef void (*PFNglFinish)(void);
+    static PFNglFinish pFinish = (PFNglFinish)glfwGetProcAddress("glFinish");
+    // 预热 1 次
     g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());
+    if (pFinish) pFinish();
+    QueryPerformanceCounter(&t0);
+    for (int i = 0; i < kReps; i++)
+        g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());
+    if (pFinish) pFinish();
+    QueryPerformanceCounter(&t1);
+    lastSingleParticleGpuMs_ = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)fre.QuadPart / (double)kReps;
 
     // 同步读取像素 (test模式不在乎性能)
     glPixelStorei(GL_PACK_ALIGNMENT, 1);

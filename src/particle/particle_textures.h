@@ -73,6 +73,8 @@ extern const VariantName g_petalNames[12];
 float getPetalAspect(int variantIndex);   // 0..11
 float getPetalSizeScale(int variantIndex); // 0..11, 乘以 TypeParams.sizeBase
 void getPetalClassicColor(int variantIndex, float& hue, float& sat, float& lit);
+// 非树叶/花瓣: 各粒子类型经典默认色 (树叶/花瓣请用各自路径)
+void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& lit);
 
 class ParticleTextureManager {
 public:

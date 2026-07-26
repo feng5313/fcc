@@ -11,6 +11,7 @@
 #include "particle_system.h"
 #include "particle_shaders.h"
 #include "particle_mesh.h"
+#include "particle_textures.h"
 #include "log.h"
 
 #ifndef GLFW_INCLUDE_NONE
@@ -546,34 +547,24 @@ void ParticleSystem::uploadEmitterData() {
         // tp.textureIndex是该类型的atlas基地址(如TEX_PETAL_BASE=10)
         // 绝对槽位 = 基地址 + 相对索引
         g.typeParams[1] = (float)(em.textureIndex >= 0 ? tp.textureIndex + em.textureIndex : tp.textureIndex);
-        // 每种类型的默认颜色 (hue/lightness)
-        float defHue = 90.0f, defLit = 0.5f;
-        switch (em.type) {
-            case ParticleType::Leaf:      defHue=90.0f;  defLit=0.45f; break;
-            case ParticleType::Petal:     defHue=340.0f; defLit=0.70f; break;
-            case ParticleType::Dandelion: defHue=60.0f;  defLit=0.90f; break;
-            case ParticleType::Paper:     defHue=40.0f;  defLit=0.80f; break;
-            case ParticleType::Spark:     defHue=30.0f;  defLit=0.60f; break;
-            case ParticleType::Firefly:   defHue=60.0f;  defLit=0.80f; break;
-            case ParticleType::Snow:      defHue=0.0f;   defLit=0.95f; break;
-            case ParticleType::Rain:      defHue=210.0f; defLit=0.70f; break;
-            case ParticleType::Hail:      defHue=200.0f; defLit=0.80f; break;
-            case ParticleType::Lightning: defHue=240.0f; defLit=0.90f; break;
-            case ParticleType::Fire:      defHue=25.0f;  defLit=0.60f; break;
-            case ParticleType::Steam:     defHue=0.0f;   defLit=0.90f; break;
-            case ParticleType::Smoke:     defHue=0.0f;   defLit=0.30f; break;
-            case ParticleType::Firework:  defHue=0.0f;   defLit=0.65f; break;
-            default: break;
+        // 每种类型的默认颜色 (hue/sat/lightness) — 树叶/花瓣外走经典色表
+        float defHue = 90.0f, defSat = 0.5f, defLit = 0.5f;
+        if (em.type == ParticleType::Leaf) {
+            defHue = 90.0f; defSat = 0.70f; defLit = 0.45f;
+        } else if (em.type == ParticleType::Petal) {
+            defHue = 340.0f; defSat = 0.80f; defLit = 0.70f;
+        } else {
+            getParticleClassicColor(em.type, defHue, defSat, defLit);
         }
         // 随机模型(textureIndex<0): 使用贴图自带经典色, 忽略用户色设置 (hue=-1 哨兵)
         if (em.textureIndex < 0) {
             g.typeParams[2] = -1.0f;
             g.typeParams[3] = 1.0f;
         } else {
-            g.typeParams[2] = em.colorHue >= 0 ? em.colorHue : defHue;
+            float hue = em.colorHue >= 0 ? em.colorHue : defHue;
+            float sat = em.colorSaturation >= 0 ? em.colorSaturation : defSat;
             // 饱和度编码到hue的小数部分: typeColor.z = hue(int) + saturation(0-0.99)
-            if (em.colorSaturation >= 0 && g.typeParams[2] >= 0)
-                g.typeParams[2] = floor(g.typeParams[2]) + std::min(em.colorSaturation, 0.99f);
+            g.typeParams[2] = floorf(hue) + std::min(std::max(sat, 0.0f), 0.99f);
             g.typeParams[3] = em.colorLightness >= 0 ? em.colorLightness : defLit;
         }
 
@@ -597,6 +588,15 @@ void ParticleSystem::uploadEmitterData() {
         g.extraParams[1] = tp.windFactor;
         g.extraParams[2] = (em.textureIndex >= 0) ? 1.0f : 0.0f; // 锁定纹理变体标志
         g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(typeBase), 供shader计算变体
+
+        // 特效参数 → 每类型表 (渲染/物理读取)
+        int ti = (int)em.type;
+        if (ti >= 0 && ti < 16) {
+            typeVfx_[ti][0] = em.vfxA;
+            typeVfx_[ti][1] = em.vfxB;
+            typeVfx_[ti][2] = em.vfxC;
+            typeVfx_[ti][3] = 1.0f;
+        }
 
         // 方向归一化
         float dlen = sqrtf(em.dirX*em.dirX + em.dirY*em.dirY + em.dirZ*em.dirZ);
@@ -695,7 +695,9 @@ void ParticleSystem::update(float dt) {
     envUBO.windParams[3] = env_.worldScale;
     envUBO.ground[0] = env_.groundY;
     envUBO.ground[1] = env_.groundBounce;
-    envUBO.ground[2] = envUBO.ground[3] = 0;
+    // zw: 雨的水花强度 / 水波半径 (来自雨类型特效参数)
+    envUBO.ground[2] = typeVfx_[7][1];
+    envUBO.ground[3] = typeVfx_[7][2];
     envUBO.boundsMin[0] = env_.boundMinX;
     envUBO.boundsMin[1] = env_.boundMinY;
     envUBO.boundsMin[2] = env_.boundMinZ;
@@ -742,7 +744,7 @@ void ParticleSystem::update(float dt) {
         if (i < (int)ParticleType::Count) {
             TypeParams tp = getDefaultParams((ParticleType)i);
             envUBO.typePhysics[i*4+0] = tp.gravity * 100.0f;   // 9.8 m/s² → 980 px/s²
-            envUBO.typePhysics[i*4+1] = 0.0f;                  // drag=0, shader从mass计算
+            envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰雹等)
             envUBO.typePhysics[i*4+2] = hasWindOverride[i] ? overrideWind[i] : tp.windFactor;
             envUBO.typePhysics[i*4+3] = tp.turbulenceFactor;
             envUBO.typeMass[i] = hasMassOverride[i] ? overrideMass[i] : getDefaultMass((ParticleType)i);
@@ -832,10 +834,24 @@ void ParticleSystem::update(float dt) {
         }
     }
 
-    // 读取活跃粒子计数 — 仅供 UI 统计；render 仍画满池
+    // 活跃类型掩码: 有发射器的类型必画; 另用 emitterAlive 粘住仍在消亡的粒子类型
+    // 根因修复: 旧路径对 16 种 mesh×满池实例化 (叶子2880tris×512) → 4K 下 FPS 从数千掉到个位数
+    uint32_t typeMask = 0;
+    for (size_t i = 0; i < emitters_.size() && i < 32; ++i) {
+        const auto& em = emitters_[i];
+        if (em.type >= ParticleType::Count) continue;
+        int ti = (int)em.type;
+        if (ti < 0 || ti >= 16) continue;
+        // 只按实际发射率; 已发出仍存活的靠下方 sticky (emitterAlive)
+        if (em.emitRate > 0.0f)
+            typeMask |= (1u << ti);
+    }
+
+    // 读取活跃粒子计数 — 仅供 UI 统计 + 粘住仍存活类型
     // 每帧 Map 会强制 GL/GPU 同步，高帧率下极贵；降为约 10Hz
     {
         static int s_counterReadAge = 0;
+        static uint32_t s_stickyTypes = 0;
         if (++s_counterReadAge >= 6 || stats_.activeParticles < 0) {
             s_counterReadAge = 0;
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
@@ -843,12 +859,24 @@ void ParticleSystem::update(float dt) {
             if (cntPtr) {
                 int fc = (int)cntPtr[0];
                 stats_.activeParticles = (fc >= 0 && fc <= maxParticles_) ? (maxParticles_ - fc) : 0;
+                s_stickyTypes = 0;
+                for (size_t i = 0; i < emitters_.size() && i < 32; ++i) {
+                    uint32_t alive = cntPtr[2 + i];
+                    if (alive == 0) continue;
+                    const auto& em = emitters_[i];
+                    if (em.type >= ParticleType::Count) continue;
+                    int ti = (int)em.type;
+                    if (ti >= 0 && ti < 16) s_stickyTypes |= (1u << ti);
+                }
+                if (stats_.activeParticles <= 0) s_stickyTypes = 0;
                 myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
             }
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         }
+        typeMask |= s_stickyTypes;
     }
-    // 池已缩到 ~512（UI 上限 300），满池实例化可接受；死亡粒子 VS early-out
+    drawTypeMask_ = typeMask ? typeMask : 0u;
+    // 实例数仍须覆盖池索引 (粒子稀疏分布); 靠类型跳过砍掉无用 pass
     renderInstanceCount_ = maxParticles_;
 
     glUseProgram(0);
@@ -864,7 +892,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     glViewport(0, 0, screenW_, screenH_);
     glEnable(GL_BLEND);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_DEPTH_TEST);
+    if (myDepthFunc) myDepthFunc(GL_LEQUAL);
+    if (myDepthMask) myDepthMask(GL_FALSE); // 透明粒子不写深度, 仅测试
     glDisable(GL_CULL_FACE); // 确保双面渲染
 
     GLint loc;
@@ -899,56 +929,78 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             myUniform4fv(loc, atlasCount_, atlasUVs_);
         loc = myGetUniformLocation(meshProgram_, "uTime");
         if (loc >= 0) myUniform1f(loc, env_.time);
+        loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
+        if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
 
         myBindVertexArray(gpu_->dummyVAO);
+        const uint32_t mask = drawTypeMask_;
+        // Pass 1a: 非发光 mesh — 仅活跃类型 (mask==0 则全跳过)
+        myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         for (int t = 0; t < 16; t++) {
             if (meshCounts_[t] <= 0) continue;
+            if (t == 9 || t == 10) continue;
+            if ((mask & (1u << t)) == 0) continue;
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], renderInstanceCount_);
         }
+        // Pass 1b: 发光 mesh (闪电/火焰) additive
+        myBlendFunc(GL_SRC_ALPHA, GL_ONE);
+        for (int t : {9, 10}) {
+            if (meshCounts_[t] <= 0) continue;
+            if ((mask & (1u << t)) == 0) continue;
+            loc = myGetUniformLocation(meshProgram_, "uCurrentType");
+            myUniform1i(loc, t);
+            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], renderInstanceCount_);
+        }
+        myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         myBindVertexArray(0);
     }
 
-    // ===== Pass 2: Billboard渲染 (无mesh的类型) =====
-    // 分两遍: 1)非发光类型(normal alpha blend) 2)发光类型(additive blend)
-    glUseProgram(gpu_->renderProgram);
-    loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
-    myUniform2f(loc, (float)screenW_, (float)screenH_);
-    loc = myGetUniformLocation(gpu_->renderProgram, "uTextureAtlas");
-    myUniform1i(loc, 0);
-    loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasCount");
-    myUniform1i(loc, atlasCount_ > 0 ? atlasCount_ : 1);
-    loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasUVs[0]");
-    if (loc >= 0 && atlasCount_ > 0)
-        myUniform4fv(loc, atlasCount_, atlasUVs_);
-    loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
-    myUniform1i(loc, meshTotalVerts_ > 0 ? 1 : 0);
-    loc = myGetUniformLocation(gpu_->renderProgram, "uTime");
-    if (loc >= 0) myUniform1f(loc, env_.time);
+    // ===== Pass 2: Billboard — 仅 Spark(4)/Firefly(5)/Firework(13) =====
+    const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 13);
+    const bool needBillboard = (drawTypeMask_ & bbMask) != 0;
+    if (needBillboard && gpu_->renderProgram) {
+        glUseProgram(gpu_->renderProgram);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
+        myUniform2f(loc, (float)screenW_, (float)screenH_);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uTextureAtlas");
+        myUniform1i(loc, 0);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasCount");
+        myUniform1i(loc, atlasCount_ > 0 ? atlasCount_ : 1);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasUVs[0]");
+        if (loc >= 0 && atlasCount_ > 0)
+            myUniform4fv(loc, atlasCount_, atlasUVs_);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
+        myUniform1i(loc, meshTotalVerts_ > 0 ? 1 : 0);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uTime");
+        if (loc >= 0) myUniform1f(loc, env_.time);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uTypeVfx[0]");
+        if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
 
-    // Pass 2a: 非发光类型 (Steam=11, Smoke=12 使用normal alpha blend)
-    myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    myBindVertexArray(gpu_->dummyVAO);
-    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
-    myBindVertexArray(0);
+        // Pass 2a: 非发光 billboard
+        myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        myBindVertexArray(gpu_->dummyVAO);
+        myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
+        myBindVertexArray(0);
 
-    // Pass 2b: 发光类型 — additive blending叠加
-    // 使用uniform控制只渲染发光类型
-    loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
-    myUniform1i(loc, 2); // 2=只渲染发光billboard类型
-    myBlendFunc(GL_SRC_ALPHA, GL_ONE); // additive
-    myBindVertexArray(gpu_->dummyVAO);
-    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
-    myBindVertexArray(0);
+        // Pass 2b: 发光 billboard additive
+        loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
+        myUniform1i(loc, 2);
+        myBlendFunc(GL_SRC_ALPHA, GL_ONE);
+        myBindVertexArray(gpu_->dummyVAO);
+        myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
+        myBindVertexArray(0);
+    }
 
     // 轻量诊断: 每120帧输出一次渲染状态
     static int s_renderDiagCounter = 0;
     s_renderDiagCounter++;
     if (s_renderDiagCounter % 120 == 0) {
         GLenum err = glGetError();
-        dbgPrint("[particle_render] tex=%d screen=%dx%d maxP=%d atlasCount=%d glErr=0x%x\n",
-                 textureAtlas, screenW_, screenH_, maxParticles_, atlasCount_, err);
+        dbgPrint("[particle_render] tex=%d screen=%dx%d maxP=%d mask=0x%x atlas=%d glErr=0x%x\n",
+                 textureAtlas, screenW_, screenH_, maxParticles_, (unsigned)drawTypeMask_,
+                 atlasCount_, err);
     }
 
     glDisable(GL_BLEND);
@@ -961,6 +1013,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
                                           float lightness, float size, float posZ) {
     if (!gpu_ || !initialized_) return;
+    lastInjectType_ = type;
     // Particle布局: 6×vec4 = 24 floats = 96 bytes
     //   posSize    xyz=3D pos, w=size
     //   velLife    xyz=3D vel, w=life
@@ -974,7 +1027,7 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     particle[2] = posZ;       // pos.z
     particle[3] = size;       // size
     particle[4] = 0;          // vel.x
-    particle[5] = 0;          // vel.y
+    particle[5] = (type == 7) ? -180.0f : 0.0f; // 雨: 向下速度 → 雨痕拉伸
     particle[6] = 0;          // vel.z
     particle[7] = 100.0f;     // life = 100 (长寿命)
     particle[8] = 0.0f;       // roll = 0 (正面朝向)
@@ -1008,16 +1061,43 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
         case 11: shapeParam = 0.6f; break; // Steam
         case 12: shapeParam = 0.7f; break; // Smoke
         case 13: shapeParam = 0.0f; break; // Firework
+        case 14: shapeParam = 0.0f; break; // Splash
+        case 15: shapeParam = 0.0f; break; // Ripple
     }
     particle[12] = 0.0f;      // pitchVel = 0
     particle[13] = (float)(rand() % 100000); // seed — 随机化, 避免每次效果相同
     particle[14] = shapeParam; // shapeParam (aspect/flatness)
     particle[15] = 0.0f;      // yawVel
+    // hue 编码小数部分为饱和度 (与发射路径一致)
+    // hue<0: 随机模型哨兵 → GPU 用贴图经典色
+    float sat = 0.8f;
+    getDefaultVfx((ParticleType)type, typeVfx_[type][0], typeVfx_[type][1], typeVfx_[type][2]);
+    typeVfx_[type][3] = 1.0f;
+    if (type == 6) sat = 0.00f;
+    else if (type == 7) sat = 0.04f;
+    else if (type == 9) sat = 0.10f;
+    else if (type == 10) sat = 0.95f;
+    else if (type == 11) sat = 0.04f;
+    else if (type == 12) sat = 0.08f;
+    else if (type == 4) sat = 0.95f;
+    else if (type == 5) sat = 0.95f;
+    else if (type == 13) sat = 0.95f;
     particle[16] = (float)type;
     particle[17] = (float)texIdx;
-    particle[18] = hue;
-    particle[19] = lightness;
+    if (hue < 0.0f) {
+        particle[18] = -1.0f; // 随机模型哨兵
+        particle[19] = 1.0f;
+    } else {
+        particle[18] = floorf(hue) + std::min(sat, 0.99f);
+        particle[19] = lightness;
+    }
     particle[20] = 1.0f;       // extra.x = alpha (默认不透明)
+    particle[21] = 0.0f;
+    particle[22] = 0.0f;
+    // extra.w: 雨相位 / 独立水花=1 / 独立水波=2
+    if (type == 14) particle[23] = 1.0f;
+    else if (type == 15) particle[23] = 2.0f;
+    else particle[23] = 0.0f;
 
     // 写入粒子0, 其余粒子保持life=0(死亡)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
@@ -1032,21 +1112,31 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
 void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (!gpu_ || !initialized_) return;
 
+    // 单粒子注入路径: 仅 1 个实例, 避免按满池实例化拖垮 GPU
+    renderInstanceCount_ = 1;
+
+    // 无发射器时仍给特效默认值, 避免 uTypeVfx 全 0
+    for (int i = 0; i < 16; i++) {
+        if (typeVfx_[i][3] < 0.5f) {
+            float a, b, c;
+            getDefaultVfx((ParticleType)i, a, b, c);
+            typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c; typeVfx_[i][3] = 1.0f;
+        }
+    }
+
     GLint loc;
     glViewport(0, 0, screenW_, screenH_);
     glEnable(GL_BLEND);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_CULL_FACE);
-    // 启用深度测试: mesh pass需要写入z-buffer用于3D验证
-    glEnable(GL_DEPTH_TEST);
-    if (myDepthFunc) myDepthFunc(GL_LEQUAL);
-    if (myDepthMask) myDepthMask(GL_TRUE);
+    glDisable(GL_DEPTH_TEST);
+    if (myDepthMask) myDepthMask(GL_FALSE);
 
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureAtlas);
 
-    // ===== Pass 1: 3D Mesh渲染 =====
+    // ===== Pass 1: 3D Mesh渲染 (只画注入类型, 跳过无关 mesh) =====
     if (!meshProgram_ || !meshVertSSBO_ || meshTotalVerts_ <= 0) {
         dbgPrint("[particle_render] !!! renderOnly: MESH PIPELINE BROKEN!\n");
     } else {
@@ -1064,19 +1154,29 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
             myUniform4fv(loc, atlasCount_, atlasUVs_);
         loc = myGetUniformLocation(meshProgram_, "uTime");
         if (loc >= 0) myUniform1f(loc, env_.time);
+        loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
+        if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
         myBindVertexArray(gpu_->dummyVAO);
-        for (int t = 0; t < 16; t++) {
+        int t0 = (lastInjectType_ >= 0 && lastInjectType_ < 16) ? lastInjectType_ : 0;
+        int t1 = (lastInjectType_ >= 0 && lastInjectType_ < 16) ? lastInjectType_ + 1 : 16;
+        for (int t = t0; t < t1; t++) {
             if (meshCounts_[t] <= 0) continue;
+            if (t == 9 || t == 10) myBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            else myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], renderInstanceCount_);
         }
+        myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         myBindVertexArray(0);
     }
 
-    // ===== Pass 2: Billboard渲染 (禁用深度写入, 仅深度测试) =====
-    if (myDepthMask) myDepthMask(GL_FALSE); // billboard不写深度, 只测试
+    // ===== Pass 2: Billboard渲染 =====
     glUseProgram(gpu_->renderProgram);
+    if (!gpu_->renderProgram) {
+        dbgPrint("[particle_render] !!! renderOnly: renderProgram=0 (shader compile failed?)\n");
+        return;
+    }
     loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
     myUniform2f(loc, (float)screenW_, (float)screenH_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uTextureAtlas");
@@ -1088,6 +1188,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         myUniform4fv(loc, atlasCount_, atlasUVs_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uTime");
     if (loc >= 0) myUniform1f(loc, env_.time);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uTypeVfx[0]");
+    if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
 
     // Pass 2a: 非发光类型 (normal alpha blend)
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
@@ -1106,7 +1208,6 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     myBindVertexArray(0);
 
     glDisable(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
     if (myDepthMask) myDepthMask(GL_TRUE);
     glUseProgram(0);
 }

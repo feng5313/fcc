@@ -152,6 +152,29 @@ void getPetalClassicColor(int variantIndex, float& hue, float& sat, float& lit) 
     hue = cols[i][0]; sat = cols[i][1]; lit = cols[i][2];
 }
 
+void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& lit) {
+    // 经典默认色 — 水/雪/电为近中性白, 禁止错误的“冰蓝”默认
+    switch (type) {
+    case ParticleType::Dandelion: hue=48.f;  sat=0.22f; lit=0.92f; break; // 奶油白绒
+    case ParticleType::Paper:     hue=42.f;  sat=0.12f; lit=0.88f; break; // 暖米纸色
+    case ParticleType::Spark:     hue=38.f;  sat=0.95f; lit=0.72f; break; // 炽热橙黄
+    case ParticleType::Firefly:   hue=78.f;  sat=0.95f; lit=0.85f; break; // 黄绿荧光
+    case ParticleType::Snow:      hue=0.f;   sat=0.00f; lit=0.98f; break; // 纯白雪
+    case ParticleType::Rain:      hue=0.f;   sat=0.04f; lit=0.88f; break; // 近无色水
+    case ParticleType::Hail:      hue=0.f;   sat=0.03f; lit=0.93f; break; // 白冰
+    case ParticleType::Lightning: hue=45.f;  sat=0.10f; lit=0.98f; break; // 暖白电弧 (非蓝)
+    case ParticleType::Fire:      hue=22.f;  sat=0.95f; lit=0.55f; break; // 深橙焰
+    case ParticleType::Steam:     hue=40.f;  sat=0.04f; lit=0.94f; break; // 暖白汽雾
+    case ParticleType::Smoke:     hue=25.f;  sat=0.08f; lit=0.22f; break; // 暖灰烟
+    case ParticleType::Firework:  hue=8.f;   sat=0.95f; lit=0.70f; break; // 亮红金
+    case ParticleType::Splash:    hue=0.f;   sat=0.04f; lit=0.90f; break; // 近无色水花
+    case ParticleType::Ripple:    hue=0.f;   sat=0.03f; lit=0.88f; break; // 近无色水波
+    case ParticleType::Leaf:      hue=90.f;  sat=0.70f; lit=0.45f; break;
+    case ParticleType::Petal:     hue=340.f; sat=0.80f; lit=0.70f; break;
+    default:                      hue=0.f;   sat=0.50f; lit=0.50f; break;
+    }
+}
+
 bool ParticleTextureManager::init() {
     if (initialized_) return true;
     // 只计算atlas布局 + 预分配GPU纹理, 不生成像素
@@ -401,20 +424,21 @@ void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
     if (!layoutReady_) computeLayout();
     int end = std::min(baseSlot + count, TEX_COUNT);
     for (int slot = std::max(0, baseSlot); slot < end; slot++) {
-        if (slotGenerated_[slot]) continue;
-        ptex::Texture tex;
-        generateSlotPixels(slot, tex);
-        if (tex.valid()) {
-            const auto& e = atlas_.entries[slot];
-            for (int y = 0; y < tex.height; y++) {
-                memcpy(atlas_.texture.pixel(e.x, e.y + y), tex.pixel(0, y), tex.width * 4);
+        if (!slotGenerated_[slot]) {
+            ptex::Texture tex;
+            generateSlotPixels(slot, tex);
+            if (tex.valid() && slot < (int)atlas_.entries.size()) {
+                const auto& e = atlas_.entries[slot];
+                for (int y = 0; y < tex.height; y++) {
+                    memcpy(atlas_.texture.pixel(e.x, e.y + y), tex.pixel(0, y), tex.width * 4);
+                }
             }
+            slotGenerated_[slot] = true;
         }
-        slotGenerated_[slot] = true;
-        if (!slotUploaded_[slot]) {
-            pendingUploadStart_ = std::min(pendingUploadStart_, slot);
-            pendingUploadEnd_ = std::max(pendingUploadEnd_, slot + 1);
-        }
+        // 强制重新排队上传: flush 可能把未生成的空槽标成 uploaded
+        slotUploaded_[slot] = false;
+        pendingUploadStart_ = std::min(pendingUploadStart_, slot);
+        pendingUploadEnd_ = std::max(pendingUploadEnd_, slot + 1);
     }
 }
 
@@ -454,9 +478,11 @@ void ParticleTextureManager::flushPendingUploads() {
     if (!atlasTexture_) return;
 
     // 找出待上传区域的bounding box (atlas像素坐标)
+    // 只上传已生成的槽位, 绝不把空白槽标成 uploaded (否则后续生成无法再上传)
     int minX = INT_MAX, minY = INT_MAX, maxX = 0, maxY = 0;
     for (int slot = pendingUploadStart_; slot < pendingUploadEnd_; slot++) {
         if (slotUploaded_[slot]) continue;
+        if (!slotGenerated_[slot]) continue;
         const auto& e = atlas_.entries[slot];
         minX = std::min(minX, e.x);
         minY = std::min(minY, e.y);

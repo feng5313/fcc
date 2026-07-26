@@ -37,13 +37,15 @@ enum class ParticleType : uint32_t {
     Spark       = 4,   // 火星 (上升+重力+衰减)
     Firefly     = 5,   // 萤火虫 (发光+随机游走)
     Snow        = 6,   // 雪花 (缓慢飘落+旋转)
-    Rain        = 7,   // 雨 (直线快速下落)
+    Rain        = 7,   // 雨 (直线快速下落 → 落地变水花/水波)
     Hail        = 8,   // 冰雹 (快速下落+反弹)
     Lightning   = 9,   // 闪电 (瞬时+闪灭)
     Fire        = 10,  // 火焰 (上升+湍流)
     Steam       = 11,  // 蒸汽 (上升+扩散)
     Smoke       = 12,  // 烟雾 (上升+扩散+消散)
     Firework    = 13,  // 烟花 (爆炸+重力下落+闪烁)
+    Splash      = 14,  // 水花 (落地飞溅, 可独立选用)
+    Ripple      = 15,  // 水波 (扩散涟漪, 可独立选用)
     Count
 };
 
@@ -61,10 +63,27 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Hail:      return "冰雹";
         case ParticleType::Lightning: return "闪电";
         case ParticleType::Fire:      return "火焰";
-        case ParticleType::Steam:     return "蒸汽";
+        case ParticleType::Steam:     return "蒸汽/云雾";
         case ParticleType::Smoke:     return "烟雾";
         case ParticleType::Firework:  return "烟花";
+        case ParticleType::Splash:    return "水花";
+        case ParticleType::Ripple:    return "水波";
         default: return "未知";
+    }
+}
+
+// 各类型特效参数默认值
+inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
+    switch (t) {
+    case ParticleType::Rain:      a=0.75f; b=0.85f; c=0.65f; break; // 雨痕/水花/水波
+    case ParticleType::Snow:      a=0.65f; b=0.55f; c=0.45f; break; // 蓬松/闪光/翻滚
+    case ParticleType::Lightning: a=0.80f; b=0.70f; c=0.55f; break; // 长度/曲折/分叉
+    case ParticleType::Fire:      a=0.85f; b=0.65f; c=0.70f; break; // 强度/湍流/热度
+    case ParticleType::Steam:     a=0.55f; b=0.75f; c=0.50f; break; // 密度/柔软/升腾
+    case ParticleType::Smoke:     a=0.70f; b=0.60f; c=0.50f; break; // 密度/暗度/扩散
+    case ParticleType::Splash:    a=0.90f; b=0.80f; c=0.55f; break; // 飞溅力度/密度/范围
+    case ParticleType::Ripple:    a=0.70f; b=0.85f; c=0.60f; break; // 环数/清晰度/扩散
+    default:                      a=0.70f; b=0.60f; c=0.50f; break;
     }
 }
 
@@ -132,6 +151,10 @@ struct EmitterConfig {
     float colorAlpha = 1.0f;       // 透明度 (0~1, 默认1.0=不透明)
     // 发射小数累积器 (CPU端维护, 防止低发射率丢帧)
     float emitAccumulator = 0.0f;
+    // 类型特效参数 (雨/雪/闪电/体积火雾烟等, 含义随类型变化)
+    float vfxA = 0.7f;  // 主强度: 雨痕长度/雪蓬松/电弧长度/火焰强度/雾密度…
+    float vfxB = 0.6f;  // 次级: 水花/闪光/曲折/湍流/柔软度…
+    float vfxC = 0.5f;  // 三级: 水波/翻滚/分叉/热度/扩散…
 };
 
 // ============================================================================
@@ -261,6 +284,9 @@ private:
     // 统计
     SystemStats stats_;
 
+    // 每类型特效参数 (由发射器上传, 渲染/物理着色器读取)
+    float typeVfx_[16][4] = {};
+
     // GPU资源 (后端特定实现)
     struct GPUResources;
     GPUResources* gpu_ = nullptr;
@@ -283,6 +309,9 @@ private:
     int meshTotalVerts_=0, meshOffsets_[64]={}, meshCounts_[64]={};
     int statsReadbackCounter_ = 0; // 统计信息回读帧计数器
     int renderInstanceCount_ = 1;  // render()实例数: 基于活跃粒子数+安全余量
+    int lastInjectType_ = -1;      // injectSingleParticle 的类型 (renderOnly 优化)
+    // 本帧需要绘制的粒子类型位掩码 (bit t = type t). 跳过无发射器/无存活的类型, 避免满池×全类型拖垮FPS
+    uint32_t drawTypeMask_ = 0xFFFFFFFFu;
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();

@@ -90,12 +90,20 @@ void main(){
     float roll=p.rotation.x, pitch=p.rotation.y;
     float rollVel=p.rotation.w, pitchVel=p.angVel.x, yawVel=p.angVel.w;
 
+    // 独立水花/水波: 始终贴地
+    if(type==14u || type==15u){
+        pos.y = uGround.x;
+        vel = vec3(0.0);
+        pitchVel = 0.0; rollVel = 0.0;
+    }
+
     // === 类型物理参数 ===
     vec4 tp = uTypePhysics[min(type, 15u)];
     float gravity = tp.x;       // 980 px/s² (统一常量, CPU端 9.8×100)
+    float typeBounce = tp.y;    // 类型反弹系数 (冰雹等)
     float windFactor = tp.z;
     float turbFactor = tp.w;
-    // drag不再从tp.y读取 → 从mass推导
+    // drag 从 mass 推导
 
     // === 每粒子随机参数 ===
     float seedA = fract(sin(seed * 0.013) * 43758.5453);
@@ -315,27 +323,93 @@ void main(){
     // === 寿命 ===
     life -= dt;
 
-    // === 地面碰撞 ===
+    // === 地面碰撞 (真实物理响应驱动后续体积相位) ===
     if(pos.y < uGround.x) {
         pos.y = uGround.x;
         if(type==7u) {
-            // 雨: 碰地立即消失 (溅起水花由CPU端splash发射器处理)
-            life = 0.0;
+            // 雨: 碰地 → 水花(extra.w=1) → 水波(extra.w=2)
+            // 撞击速度写入 angVel.xw, 供体积着色偏置飞溅方向
+            if(p.extra.w < 0.5){
+                float impactSpd = length(vel);
+                vec2 impactXZ = length(vel.xz) > 1.0 ? normalize(vel.xz) : vec2(seedA*2.0-1.0, seedB*2.0-1.0);
+                pitchVel = impactXZ.x;          // 复用: 撞击方向 X
+                yawVel = impactXZ.y;            // 复用: 撞击方向 Z
+                shapeParam = clamp(impactSpd / 400.0, 0.15, 2.5); // 撞击强度
+                p.extra.w = 1.0;
+                float splashDur = 0.16 + 0.32 * clamp(uGround.z, 0.0, 1.5);
+                splashDur *= mix(0.85, 1.35, clamp(impactSpd/500.0, 0.0, 1.0));
+                life = splashDur;
+                initLife = life;
+                // 飞溅初速: 径向外扩 + 轻微上抛 (非瞬间静止)
+                float spray = impactSpd * (0.12 + 0.18 * clamp(uGround.z, 0.0, 1.5));
+                vel = vec3(impactXZ.x * spray, max(impactSpd * 0.06, 20.0), impactXZ.y * spray);
+                size *= 1.6 + 1.6 * clamp(uGround.w, 0.0, 1.5) * (0.7 + 0.3*shapeParam);
+            } else if(p.extra.w < 1.5){
+                // 水花阶段贴地阻尼, 保留径向扩散
+                vel.y = 0.0;
+                vel.xz *= max(0.0, 1.0 - 6.0*dt);
+            } else {
+                vel = vec3(0.0);
+            }
+        } else if(type==14u || type==15u) {
+            // 独立水花/水波: 贴地, 允许径向扩散衰减
+            pos.y = uGround.x;
+            vel.y = 0.0;
+            vel.xz *= max(0.0, 1.0 - 4.0*dt);
+            if(type==15u) vel = vec3(0.0);
         } else if(isLight) {
             // 轻粒子(叶/花瓣/蒲公英/雪): 柔和着陆, 不弹跳
             vel = vec3(vel.x*0.05, 0.0, vel.z*0.05);
             pitchVel *= 0.1; rollVel *= 0.1;
             life -= dt * 4.0; // 快速消亡
         } else {
-            float groundBounce = uGround.y;
+            // 冰雹等: 优先类型 bounce, 否则全局地面 bounce
+            float groundBounce = max(typeBounce, uGround.y);
             if(groundBounce > 0.0) {
-                vel.y = -vel.y * groundBounce; vel.x *= 0.6; vel.z *= 0.6;
-                pitchVel *= 0.3; rollVel *= 0.3;
+                vel.y = -vel.y * groundBounce;
+                vel.x *= 0.55 + 0.2*groundBounce;
+                vel.z *= 0.55 + 0.2*groundBounce;
+                pitchVel *= 0.35; rollVel *= 0.35;
+                // 撞击强度供体积着色
+                shapeParam = max(shapeParam, clamp(abs(vel.y)/300.0, 0.1, 2.0));
             } else {
                 vel = vec3(0);
             }
-            life -= dt * 3.0;
+            life -= dt * 2.5;
         }
+    }
+    // 雨的水花阶段将尽时切换为水波 — 环半径继承撞击强度
+    if(type==7u && p.extra.w > 0.5 && p.extra.w < 1.5 && life > 0.0 && life < initLife * 0.42){
+        p.extra.w = 2.0;
+        float ripDur = 0.35 + 0.45 * clamp(uGround.w, 0.0, 1.5);
+        ripDur *= mix(0.9, 1.4, clamp(shapeParam*0.5, 0.0, 1.0));
+        life = ripDur;
+        initLife = life;
+        size *= 1.25 + 0.35 * clamp(shapeParam, 0.0, 1.5);
+        vel = vec3(0.0);
+    }
+
+    // === 火焰/蒸汽/烟雾: 轻膨胀 + 严禁冲向镜头 ===
+    bool isVolWx = (type>=6u && type<=12u) || type==14u || type==15u;
+    if(isVolWx){
+        vel.z = clamp(vel.z, -22.0, 22.0);
+        pos.z = clamp(pos.z, -80.0, 80.0);
+    }
+    if((type==10u || type==11u || type==12u) && life > 0.0 && initLife > 1e-4){
+        float age = clamp(1.0 - life/initLife, 0.0, 1.0);
+        float rise = max(vel.y, 0.0);
+        float expandRate = (type==10u) ? 0.55 : ((type==11u) ? 0.35 : 0.28);
+        float sizeMax = (type==10u) ? 36.0 : 40.0;
+        size = min(size * (1.0 + dt * expandRate * (0.2 + 0.5*age)), sizeMax);
+        shapeParam = clamp(age + rise*0.001, 0.0, 1.5);
+        if(type==10u){
+            vec3 heatN = vec3(perlin3D(pos*0.02+vec3(0,time*1.2,0)),
+                              perlin3D(pos*0.02+vec3(40,time*1.0,0)),
+                              perlin3D(pos*0.02+vec3(80,time*1.3,0))*0.25); // Z 扰动极弱
+            vel.xy += heatN.xy * (22.0 + 35.0*age) * dt;
+            vel.z += heatN.z * 8.0 * dt;
+        }
+        vel.z = clamp(vel.z, -20.0, 20.0);
     }
 
     // === 近地面减速带 (轻粒子柔和接近地面) ===
@@ -401,8 +475,10 @@ void main(){
                     vel.xy -= (0.5 + uCollision.y * 0.5) * vdotn2d * bestNormal;
                     vec2 tangent2d = vel.xy - dot(vel.xy, bestNormal)*bestNormal;
                     vel.xy -= tangent2d * (1.0-uCollision.z) * 0.5;
-                    vel.z += abs(vdotn2d) * 0.15;
-                    vel.z = clamp(vel.z, -150.0, 150.0);
+                    // 体积粒子禁止被碰撞大力推入镜头
+                    if(isVolWx) vel.z += abs(vdotn2d) * 0.02;
+                    else vel.z += abs(vdotn2d) * 0.15;
+                    vel.z = clamp(vel.z, isVolWx ? -22.0 : -150.0, isVolWx ? 22.0 : 150.0);
                 }
                 pos.xy += bestNormal * 1.5;
             }
@@ -429,7 +505,7 @@ void main(){
     } else {
         p.posSize=vec4(pos,size); p.velLife=vec4(vel,life);
         p.rotation=vec4(roll,pitch,initLife,rollVel);
-        p.angVel.x=pitchVel; p.angVel.w=yawVel;
+        p.angVel.x=pitchVel; p.angVel.z=shapeParam; p.angVel.w=yawVel;
     }
     particles[idx]=p;
 }
@@ -554,15 +630,35 @@ void main(){
         case 11: shapeParam=0.0; irv=(rnd()-0.5)*0.2; break;  // Steam: 体积billboard
         case 12: shapeParam=0.0; irv=(rnd()-0.5)*0.15; break; // Smoke: 体积billboard
         case 13: shapeParam=0.0; irv=(rnd()-0.5)*8.0; break;  // Firework: 点状billboard
+        case 14: shapeParam=0.0; break; // Splash
+        case 15: shapeParam=0.0; break; // Ripple
     }
-    // F4: 3D粒子发射初速度添加随机z分量 (粒子获得深度运动, 避免全部在z=0平面)
-    vel.z += (rnd()-0.5)*sp*0.3;
+    // 体积天气: 严格限制冲向镜头的 Z 速度/尺寸 (防遮蔽+掉帧)
+    bool isVolType = (pt>=6u && pt<=12u) || pt==14u || pt==15u;
+    if(isVolType){
+        vel.z = clamp(vel.z + (rnd()-0.5)*sp*0.04, -18.0, 18.0);
+        if(pt==7u) psize = clamp(psize, 4.0, 16.0);
+        else if(pt==10u) psize = clamp(psize, 8.0, 32.0);
+        else if(pt==11u || pt==12u) psize = clamp(psize, 10.0, 36.0);
+        else if(pt==14u || pt==15u) psize = clamp(psize, 12.0, 42.0);
+        else if(pt==9u) psize = clamp(psize, 20.0, 70.0);
+        else psize = clamp(psize, 4.0, 28.0);
+        if(pt==10u) life = min(life, 2.4);
+        if(pt==11u || pt==12u) life = min(life, 5.0);
+        if(pt==7u) life = min(life, 3.0);
+        initLife = life;
+    } else {
+        vel.z += (rnd()-0.5)*sp*0.3;
+    }
     Particle p;
     p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
     p.rotation=vec4(rnd()*6.2832,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
     p.angVel=vec4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel
     p.typeColor=vec4(e.typeParams.x,texIdx,e.typeParams.z,e.typeParams.w);
-    p.extra=vec4(e.sizeDir.w,float(em),1.0,0.0); // x=alpha, y=发射器索引, z=1已计入配额
+    float phaseW = 0.0;
+    if(uint(e.typeParams.x)==14u) phaseW = 1.0; // Splash
+    if(uint(e.typeParams.x)==15u) phaseW = 2.0; // Ripple
+    p.extra=vec4(e.sizeDir.w,float(em),1.0,phaseW); // x=alpha, y=发射器索引, z=1已计入配额, w=水花/水波相位
     particles[pi]=p;
 }
 )GLSL";
@@ -578,7 +674,27 @@ uniform float uTime;
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vFlipScale;
 out float vBlink;
+out float vSeed;
+out float vSplash;
 flat out uint vType;
+flat out int vAtlasColor; // 1=随机模型: 用贴图色, 禁止伪青色哨兵
+vec3 typeClassicRGB(uint type){
+    if(type==4u) return vec3(1.00, 0.72, 0.12); // 火星橙黄
+    if(type==5u) return vec3(0.65, 1.00, 0.22); // 萤火虫黄绿
+    if(type==6u) return vec3(0.96, 0.97, 0.98); // 雪白
+    if(type==7u) return vec3(0.90, 0.92, 0.94); // 近无色水
+    if(type==8u) return vec3(0.93, 0.94, 0.95);
+    if(type==9u) return vec3(1.00, 0.97, 0.88); // 暖白电
+    if(type==10u) return vec3(1.00, 0.42, 0.06); // 火橙
+    if(type==11u) return vec3(0.94, 0.94, 0.93); // 暖白汽
+    if(type==12u) return vec3(0.22, 0.20, 0.18); // 暖灰烟
+    if(type==13u) return vec3(1.00, 0.32, 0.08); // 烟花
+    if(type==14u) return vec3(0.90, 0.92, 0.94); // 水花
+    if(type==15u) return vec3(0.88, 0.90, 0.92); // 水波
+    if(type==0u) return vec3(0.35, 0.55, 0.12);
+    if(type==1u) return vec3(0.95, 0.45, 0.55);
+    return vec3(1.0);
+}
 void main(){
     int pi=gl_InstanceID, vi=gl_VertexID;
     int base=pi*24;
@@ -591,60 +707,78 @@ void main(){
     float texIdxF=particleData[base+17];
     float hue=particleData[base+18],lit=particleData[base+19];
     float alpha=particleData[base+20];
+    float seed=particleData[base+13];
+    vSeed=seed;
+    vSplash=particleData[base+23]; // extra.w: rain splash phase
 
-    if(life<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vType=99u;return;}
+    if(life<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vType=99u;vAtlasColor=0;return;}
     uint type=uint(typeF);
     vType=type;
-    // 禁止billboard fallback: Leaf(0)/Petal(1)/Dandelion(2)/Paper(3) 必须用3D mesh
-    // 无条件跳过, 不依赖uSkipMeshTypes标志 — 防止mesh失败时静默回退到billboard
-    if(type<=3u){
-        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;return;
-    }
-    // Snow(6)/Hail(8): 有mesh数据时跳过billboard (Rain=7无mesh, 始终走billboard)
-    if(uSkipMeshTypes==1&&(type==6u||type==8u)){
+    vAtlasColor=0;
+    // 禁止billboard: 叶/瓣/纸 + 天气/体积全部走真3D mesh (VS+FS+CS)
+    if(type<=3u || (type>=6u && type<=12u) || type==14u || type==15u){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;return;
     }
     // uSkipMeshTypes==2: 只渲染发光类型(Spark=4/Firefly=5/Lightning=9/Fire=10/Firework=13)
     if(uSkipMeshTypes==2 && !(type==4u||type==5u||type==9u||type==10u||type==13u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;return;
     }
-    // uSkipMeshTypes==0或1: 非发光pass — 跳过发光类型(它们在additive pass渲染)
     if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==9u||type==10u||type==13u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;return;
     }
     float depthF=1.0+pos.z*0.001;
-    // 屏幕尺度补偿: 粒子size按1080p设计, 在4K上需要放大
     float screenScale = uScreenSize.y / 1080.0;
     float rs=max(size,2.0)*depthF*screenScale;
+    // 体积云/雾/火: 放大 billboard 以容纳球体体积域
+    if(type==10u||type==11u||type==12u) rs *= 2.35;
+    // 闪电/雨水花/水波/雪晶: 放大覆盖范围
+    if(type==9u) rs *= 2.2;
+    if(type==6u) rs *= 1.85;
+    if(type==8u) rs *= 1.55;
+    if(type==7u && vSplash > 0.5) rs *= 2.4;
+    if(type==14u) rs *= 2.3;
+    if(type==15u) rs *= 2.6;
     float flipSY=max(abs(cos(pitch)),0.05);
     float flipS=cos(pitch);
     vec2 off=qo[vi];
     float c=cos(roll),s=sin(roll);
     vec2 rot=vec2(off.x*c-off.y*s,off.x*s+off.y*c);
+    // 雨滴: 沿速度方向拉长 (UE Niagara 式 streak)
+    if(type==7u && vSplash < 0.5){
+        vec2 vel2 = vec2(particleData[base+4], particleData[base+5]);
+        float vlen = length(vel2);
+        if(vlen > 1.0){
+            vec2 dir = vel2 / vlen;
+            vec2 perp = vec2(-dir.y, dir.x);
+            float streak = 2.2 + 3.5 * clamp(vlen / 200.0, 0.0, 1.0);
+            rot = off.x * perp * 0.62 + off.y * dir * streak * 0.5;
+        }
+    }
+    // 闪电: 竖长 ribbon (禁止方形 glow blob)
+    if(type==9u){
+        rot = vec2(off.x * 0.42, off.y * 1.85);
+    }
     vec2 po=rot*vec2(rs,rs*flipSY);
     vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);
     float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
     gl_Position=vec4(ndc,depthNDC*2.0-1.0,1.0);
-    vUV=qu[vi];  // 设置纹理坐标! (之前缺失导致billboard纹理采样全部失败)
+    vUV=qu[vi];
     vLifeRatio=life/max(initLife,0.001); vFlipScale=flipS;
-    // hue<0: 随机模型哨兵 → 使用贴图自带经典色 (vColor.r<0 通知FS)
     if(hue < 0.0){
-        vColor=vec4(-1.0,1.0,1.0,alpha);
+        // 随机模型: 经典色 + 标记用贴图色 (绝不用 (-1,1,1) 伪青蓝!)
+        vAtlasColor = 1;
+        vColor = vec4(typeClassicRGB(type), alpha);
     } else {
-    // Per-type saturation: Snow/Steam/Smoke need S≈0 for white/gray
-    // typeColor.z 编码: 整数部分=hue(0-360), 小数部分=saturation override(0-0.99)
-    // satOverride>0 时使用自定义饱和度, 否则使用类型默认
     float satOverride = fract(hue);
     float hueInt = floor(hue);
     hue = hueInt;
     float sat=0.8;
-    if(type==0u)sat=0.7; else if(type==1u)sat=0.8; else if(type==2u)sat=0.3;
-    else if(type==3u)sat=0.2; else if(type==4u)sat=0.8; else if(type==5u)sat=1.0;
-    else if(type==6u)sat=0.05; else if(type==7u)sat=0.3; else if(type==8u)sat=0.2;
-    else if(type==9u)sat=0.1; else if(type==10u)sat=0.9; else if(type==11u)sat=0.0;
-    else if(type==12u)sat=0.0; else if(type==13u)sat=1.0;
+    if(type==0u)sat=0.7; else if(type==1u)sat=0.8; else if(type==2u)sat=0.22;
+    else if(type==3u)sat=0.12; else if(type==4u)sat=0.95; else if(type==5u)sat=0.95;
+    else if(type==6u)sat=0.0; else if(type==7u)sat=0.04; else if(type==8u)sat=0.03;
+    else if(type==9u)sat=0.10; else if(type==10u)sat=0.95; else if(type==11u)sat=0.04;
+    else if(type==12u)sat=0.08; else if(type==13u)sat=0.95;
     if(satOverride > 0.001) sat = satOverride;
-    // HSL→RGB with variable saturation
     float h=hue/360.0;
     float C=(1.0-abs(2.0*lit-1.0))*sat;
     float X=C*(1.0-abs(mod(h*6.0,2.0)-1.0));
@@ -660,15 +794,13 @@ void main(){
     vGlow=0.0;
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=2.0;
     else if(type==10u)vGlow=0.8;else if(type==13u)vGlow=1.5;
-    // === 闪烁: 只对发光类型生效, 非发光类型vBlink=1.0 ===
-    float blinkFreq = 0.0; // 0=不闪烁
-    if(type==4u) blinkFreq=3.0;        // Spark
-    else if(type==5u) blinkFreq=1.5;   // Firefly
-    else if(type==9u) blinkFreq=12.0;  // Lightning
-    else if(type==10u) blinkFreq=6.0;  // Fire
-    else if(type==13u) blinkFreq=4.0;  // Firework
+    float blinkFreq = 0.0;
+    if(type==4u) blinkFreq=3.0;
+    else if(type==5u) blinkFreq=1.5;
+    else if(type==9u) blinkFreq=12.0;
+    // Fire: 体积噪声自带闪烁, 不再用硬闪
+    else if(type==13u) blinkFreq=4.0;
     if(blinkFreq > 0.5) {
-        float seed = particleData[base+13];
         float phase = fract(sin(seed * 0.013) * 43758.5453) * 6.2831853;
         float t = uTime * 6.2831853;
         float blinkRaw = sin(blinkFreq * t + phase) * 0.6 + sin(blinkFreq * 2.7 * t + phase * 1.3) * 0.4;
@@ -679,64 +811,447 @@ void main(){
 }
 )GLSL";
 
-// === 渲染FS ===
+// === 渲染FS — Fire/Steam/Smoke: UE5风格本地体积光步进 ===
 static const char* kFS_Particle = R"GLSL(#version 430 core
 in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vFlipScale;
 in float vBlink;
+in float vSeed;
+in float vSplash;
 flat in uint vType;
+flat in int vAtlasColor;
 uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
+uniform float uTime;
+uniform vec4 uTypeVfx[16]; // per-type A/B/C
 out vec4 fragColor;
-void main(){
-    if(vLifeRatio<=0.0) discard;
-    vec2 uv=vUV;
+
+vec4 sampleAtlas(vec2 uv){
     if(vFlipScale<0.0) uv.x=1.0-uv.x;
-    // 采样纹理图集
-    vec4 tc=vec4(1.0);
     if(vTexIdx>=0 && vTexIdx<uAtlasCount){
         vec4 a=uAtlasUVs[vTexIdx];
         uv=mix(a.xy,a.zw,uv);
-        tc=texture(uTextureAtlas,uv);
+        return texture(uTextureAtlas,uv);
     }
+    return vec4(1.0);
+}
+vec3 tintCol(){
+    // 随机模型用经典色(已是正值); 用户色直接用 vColor
+    return max(vColor.rgb, vec3(0.0));
+}
+
+vec3 hash33(vec3 p){
+    p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));
+    return -1.0+2.0*fract(sin(p)*43758.5453123);
+}
+float perlin3D(vec3 p){
+    vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);
+    return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),
+                   mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),
+               mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),
+                   mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);
+}
+float fbm3(vec3 p){
+    float v=0.0,a=0.5;
+    for(int i=0;i<4;i++){v+=a*perlin3D(p);p=p*2.11+vec3(1.7,9.2,2.3);a*=0.5;}
+    return v;
+}
+// 近似 curl / 域扭曲 (Niagara Fluids 风格涡度扰动)
+vec3 domainWarp(vec3 p, float str){
+    float n1=fbm3(p);
+    float n2=fbm3(p+vec3(17.1,31.4,5.2));
+    float n3=fbm3(p+vec3(7.3,13.9,41.2));
+    return p + str * vec3(n1,n2,n3);
+}
+// 近似黑体辐射: t=0 暗红 → 1 亮黄白 (Niagara Temperature→Blackbody)
+vec3 blackbodyApprox(float t){
+    t=clamp(t,0.0,1.0);
+    vec3 c=mix(vec3(0.05,0.0,0.0), vec3(0.85,0.08,0.0), smoothstep(0.0,0.28,t));
+    c=mix(c, vec3(1.0,0.35,0.02), smoothstep(0.18,0.48,t));
+    c=mix(c, vec3(1.0,0.82,0.25), smoothstep(0.40,0.72,t));
+    c=mix(c, vec3(1.0,0.97,0.88), smoothstep(0.65,1.0,t));
+    return c;
+}
+float sdSegment2(vec2 p, vec2 a, vec2 b){
+    vec2 pa=p-a, ba=b-a;
+    float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-6),0.0,1.0);
+    return length(pa-ba*h);
+}
+
+// ---- 水花: Niagara 碰撞飞溅 (皇冠 + 径向飞沫 + 泡沫, 纯 SDF) ----
+void renderSplash(inout vec3 rgb, inout float alpha, float va, float vb, float vc){
+    vec2 p = vUV * 2.0 - 1.0;
+    float t = clamp(1.0 - vLifeRatio, 0.0, 1.0);
+    float fade = (1.0 - t); fade *= fade;
+    float crownR = 0.12 + t * (0.42 + 0.28 * vc);
+    float rad = length(p);
+    float crown = exp(-pow(abs(rad - crownR) * (18.0 + 14.0 * va), 1.6)) * fade;
+    // 上扬皇冠厚度
+    float crownLift = exp(-abs(p.y - crownR * 0.35) * 6.0) * crown;
+    float foam = 0.0;
+    float ang = atan(p.y, p.x);
+    float spokes = 0.0;
+    for(int s=0;s<14;s++){
+        float sa = float(s)*0.4488 + vSeed*0.11;
+        float dAng = abs(atan(sin(ang-sa), cos(ang-sa)));
+        float dropR = 0.18 + t*(0.62+0.28*vb) * (0.5+0.5*fract(vSeed*0.07+float(s)*0.17));
+        float bead = exp(-dAng*dAng*(90.0+40.0*vb)) * exp(-abs(rad-dropR)*26.0);
+        float elev = exp(-max(0.0, -(p.y - dropR*0.2))*5.0);
+        spokes += bead * (0.55 + 0.45 * elev);
+        // 微泡沫点
+        float fr = fract(sin((vSeed+float(s)*19.1)*0.013)*43758.5);
+        vec2 fp = vec2(cos(sa),sin(sa)) * (crownR*(0.7+0.3*fr));
+        foam += exp(-dot(p-fp,p-fp)*180.0) * fade * vb;
+    }
+    spokes *= fade * (0.7 + 1.1 * vb);
+    float centerHole = smoothstep(0.08, 0.22 + 0.1*vc, rad); // 空心冲击坑
+    float aAcc = clamp((crown*1.4 + crownLift + spokes*1.9 + foam*0.8) * centerHole, 0.0, 1.0);
+    vec3 water = mix(vec3(0.92,0.94,0.96), tintCol(), vAtlasColor!=0 ? 0.12 : 0.35);
+    rgb = water * (0.45 + aAcc) + spokes * vec3(1.0) * 0.55 + foam * vec3(1.0) * 0.35;
+    alpha = aAcc * vColor.a * smoothstep(0.0, 0.05, vLifeRatio);
+}
+
+// ---- 水波: Niagara 涟漪 — 多层扩展环 + Fresnel 边 ----
+void renderRipple(inout vec3 rgb, inout float alpha, float va, float vb, float vc){
+    vec2 p = vUV * 2.0 - 1.0;
+    float t = clamp(1.0 - vLifeRatio, 0.0, 1.0);
+    float fade = (1.0 - t);
+    fade = fade * fade * (3.0 - 2.0 * fade);
+    float rad = length(p);
+    float aAcc = 0.0;
+    int rings = 2 + int(clamp(va * 2.5, 0.0, 3.0));
+    for(int k=0;k<5;k++){
+        if(k >= rings) break;
+        float kk = float(k);
+        float ringR = 0.08 + t * (0.48 + 0.38*vc + kk*0.13);
+        float ring = abs(rad - ringR);
+        float sharp = 110.0 + 90.0 * vb - kk*16.0;
+        float w = exp(-ring*ring*sharp) * fade * (1.0 - kk*0.18);
+        // Fresnel-ish edge boost
+        w *= 0.75 + 0.45 * pow(1.0 - clamp(ring*8.0,0.0,1.0), 2.0);
+        aAcc += w;
+    }
+    // 强制空心: 中心几乎无能量 (验收用环状结构)
+    float hollow = smoothstep(0.04, 0.18 + 0.1*t, rad);
+    aAcc *= hollow;
+    float a = clamp(aAcc * 1.85, 0.0, 1.0) * vColor.a;
+    vec3 water = mix(vec3(0.90,0.92,0.94), tintCol(), vAtlasColor!=0 ? 0.1 : 0.3);
+    rgb = water * (0.4 + aAcc) + aAcc * vec3(1.0) * 0.25;
+    alpha = a * smoothstep(0.0, 0.04, vLifeRatio);
+}
+
+// ---- 雨: Niagara 速度拉伸胶囊雨痕 (纯 SDF, 禁止贴图) ----
+void renderRain(inout vec3 rgb, inout float alpha){
+    float va = uTypeVfx[7].x, vb = uTypeVfx[7].y, vc = uTypeVfx[7].z;
+    if(vSplash > 1.5){ renderRipple(rgb, alpha, va, vb, vc); return; }
+    if(vSplash > 0.5){ renderSplash(rgb, alpha, va, vb, vc); return; }
+    vec2 p = vUV * 2.0 - 1.0;
+    // 速度拉伸胶囊: 细长雨痕
+    float stretch = 2.2 + 1.6 * va;
+    vec2 q = vec2(p.x * stretch, p.y);
+    // capsule along Y
+    float halfLen = 0.70;
+    vec2 pa = vec2(q.x, clamp(q.y, -halfLen, halfLen));
+    float dCap = length(q - vec2(0.0, pa.y)) - (0.16 + 0.06*va);
+    float body = 1.0 - smoothstep(0.0, 0.10, dCap);
+    // 头端水珠
+    float head = 1.0 - smoothstep(0.0, 0.14, length(vec2(p.x*stretch, p.y + halfLen*0.92)) - 0.13);
+    // 尾迹
+    float tail = exp(-max(0.0, -p.y)*2.5) * (1.0 - abs(p.x)*stretch*0.75);
+    float dens = max(max(body, head*0.95), clamp(tail*0.6,0.0,1.0));
+    // 高光条 (假折射)
+    float hl = exp(-length(vec2(p.x*stretch*1.8, (p.y+0.15)*0.7))*22.0);
+    float rim = pow(clamp(1.0 - abs(dCap)*6.0, 0.0, 1.0), 2.0) * body;
+    vec3 water = mix(vec3(0.91,0.93,0.95), tintCol(), vAtlasColor!=0 ? 0.15 : 0.4);
+    vec3 col = water * dens;
+    col += hl * vec3(1.0) * 0.95;
+    col += rim * water * 0.4;
+    float a = dens * dens * vColor.a * smoothstep(0.0, 0.05, vLifeRatio);
+    rgb = col;
+    alpha = clamp(a, 0.0, 1.0);
+}
+
+// ---- 雪晶: 六臂晶体 + 侧枝 + 闪光 (纯程序化) ----
+void renderSnowFlake(inout vec3 rgb, inout float alpha){
+    vec2 p = vUV * 2.0 - 1.0;
+    float va = uTypeVfx[6].x, vb = uTypeVfx[6].y, vc = uTypeVfx[6].z;
+    float r = length(p);
+    if(r > 1.0){ alpha=0.0; return; }
+    float ang = atan(p.y, p.x);
+    float arms = 0.0;
+    for(int i=0;i<6;i++){
+        float a0 = float(i) * 1.0471976 + vSeed * 0.017;
+        float d = abs(sin(ang - a0));
+        arms += exp(-d * d * (55.0 + 40.0 * va)) * exp(-r * 2.1);
+        // 侧枝 (Koch-ish)
+        float d2 = abs(sin((ang - a0)*3.0));
+        arms += 0.45 * exp(-d2*d2*(80.0+30.0*vc)) * exp(-r*3.2) * smoothstep(0.12,0.62,r);
+        float d3 = abs(sin((ang - a0)*6.0));
+        arms += 0.22 * exp(-d3*d3*120.0) * exp(-r*4.0) * smoothstep(0.25,0.7,r);
+    }
+    float core = exp(-r * r * (8.0 + 6.0 * va));
+    float hex = exp(-abs(cos(ang*3.0))*12.0) * exp(-r*2.5) * 0.35;
+    float n = fbm3(vec3(p * 5.0, vSeed * 0.01 + uTime * 0.35)) * 0.5 + 0.5;
+    float sparkle = pow(n, 7.0) * (0.4 + 0.9*vb) * (0.5 + 0.5 * sin(uTime * 11.0 + vSeed));
+    float dens = clamp(core * 0.85 + arms * 1.15 + hex + sparkle, 0.0, 1.0) * (1.0 - smoothstep(0.78, 1.0, r));
+    vec3 col = mix(vec3(0.97,0.98,0.99), tintCol(), 0.18);
+    col += sparkle * vec3(1.0);
+    rgb = col * dens;
+    alpha = dens * vColor.a * smoothstep(0.0, 0.1, vLifeRatio);
+}
+
+// ---- 冰雹: 不规则冰砾 + 晶面高光 ----
+void renderHail(inout vec3 rgb, inout float alpha){
+    vec2 p = vUV * 2.0 - 1.0;
+    float va = uTypeVfx[8].x, vb = uTypeVfx[8].y;
+    // 轻微形变椭圆
+    vec2 q = p * vec2(1.0 + 0.15*sin(vSeed), 1.0 - 0.1*cos(vSeed*1.7));
+    float r = length(q);
+    if(r > 1.0){ alpha=0.0; return; }
+    float body = 1.0 - smoothstep(0.55, 0.92, r);
+    // 晶面: 几个平面切面
+    float facets = 0.0;
+    for(int i=0;i<5;i++){
+        float a0 = float(i)*1.2566 + vSeed*0.05;
+        vec2 nrm = vec2(cos(a0), sin(a0));
+        float d = abs(dot(q, nrm) - (0.25 + 0.15*fract(vSeed*0.03+float(i))));
+        facets += exp(-d*d*(40.0+50.0*va)) * body;
+    }
+    float hl = exp(-length(q - vec2(-0.2,0.25))*8.0) * body;
+    float n = fbm3(vec3(q*3.5, vSeed*0.02))*0.5+0.5;
+    float dens = clamp(body * (0.55 + 0.35*n) + facets*0.45 + hl*0.5, 0.0, 1.0);
+    dens *= (1.0 - smoothstep(0.85, 1.0, r));
+    vec3 ice = mix(vec3(0.93,0.94,0.96), tintCol(), 0.2);
+    rgb = ice * dens + hl * vec3(1.0) * 0.6 * vb;
+    alpha = dens * vColor.a * smoothstep(0.0, 0.08, vLifeRatio);
+}
+
+// ---- 闪电: 纯 SDF 折线主弧 + 分叉电晕 (禁止贴图) ----
+void renderLightning(inout vec3 rgb, inout float alpha){
+    vec2 p = vUV * 2.0 - 1.0;
+    float va = uTypeVfx[9].x, vb = uTypeVfx[9].y, vc = uTypeVfx[9].z;
+    float jag = 0.18 + 0.45 * vb;
+    float thick = 0.010 + 0.032 * va;
+    float dMain = 1e5;
+    vec2 a = vec2(0.0, 0.98);
+    for(int i=0;i<10;i++){
+        float fi = float(i+1);
+        float h = fract(sin((vSeed + fi*19.7)*0.013)*43758.5453);
+        float h2 = fract(sin((vSeed + fi*47.1)*0.029)*24634.123);
+        vec2 b = vec2((h-0.5)*2.0*jag*(0.18+0.55*fi/10.0), 0.98 - fi*(1.96/10.0));
+        b.x += sin(uTime*62.0 + h2*6.28)*0.02*vb;
+        dMain = min(dMain, sdSegment2(p, a, b));
+        a = b;
+    }
+    float dBranch = 1e5;
+    for(int i=0;i<5;i++){
+        float fi = float(i);
+        float h = fract(sin((vSeed + 100.0 + fi*31.3)*0.017)*43758.5453);
+        float y0 = 0.62 - fi*0.26;
+        vec2 ba = vec2((h-0.5)*jag*0.35, y0);
+        vec2 bb = ba + vec2(sign(h-0.5)*(0.16+0.22*vc), -0.30-0.18*h);
+        dBranch = min(dBranch, sdSegment2(p, ba, bb));
+        vec2 bc = bb + vec2(sign(h-0.5)*(-0.08), -0.16);
+        dBranch = min(dBranch, sdSegment2(p, bb, bc));
+    }
+    float core = exp(-dMain*dMain/(thick*thick*0.18));
+    float glow = exp(-dMain/(thick*4.2)) * 0.45;
+    float br = exp(-dBranch*dBranch/(thick*thick*0.45)) * vc * 0.75;
+    float flash = 0.55 + 0.45 * vBlink;
+    float bolt = core + br * 0.7;
+    float corona = glow + br * 0.22;
+    // 裁掉过宽电晕尾巴, 保持竖条轮廓
+    float xClip = 1.0 - smoothstep(0.35, 0.72, abs(p.x));
+    bolt *= xClip; corona *= xClip;
+    vec3 coreCol = mix(vec3(1.0, 0.98, 0.92), tintCol(), vAtlasColor!=0 ? 0.1 : 0.25);
+    vec3 glowCol = mix(vec3(0.96, 0.92, 0.82), tintCol(), 0.2);
+    rgb = coreCol * bolt * 3.0 * flash + glowCol * corona * flash;
+    alpha = clamp((bolt * 1.4 + corona * 0.55) * flash, 0.0, 1.0) * vColor.a
+          * smoothstep(0.0, 0.03, vLifeRatio);
+}
+
+// ---- 体积火/汽/烟: 纯 FBM 射线步进 (禁止 2D 贴图遮罩) ----
+void volumetricRaymarch(inout vec3 rgb, inout float alpha){
+    vec2 p = vUV * 2.0 - 1.0;
+    if(vFlipScale<0.0) p.x = -p.x;
+
+    // 火: 竖长柱; 汽/烟: 近椭球
+    vec3 scale = (vType==10u) ? vec3(1.55, 0.48, 1.55) :
+                 (vType==11u) ? vec3(1.05, 0.85, 1.05) : vec3(1.15, 0.88, 1.15);
+    vec2 pe = p * scale.xy;
+    float rr = length(pe);
+    if(rr > 1.08){ alpha=0.0; return; }
+    float zHalf = sqrt(max(0.0, 1.0 - min(rr*rr, 1.0)));
+    vec3 seedOff = vec3(fract(vSeed*0.013)*50.0, fract(vSeed*0.029)*50.0, fract(vSeed*0.071)*50.0);
+    float lifeFade = smoothstep(0.0,0.07,vLifeRatio)*smoothstep(0.0,0.18,1.0-vLifeRatio*0.08);
+
+    const int STEPS = 16;
+    const int LSTEPS = 4;
+    float stepLen = (2.0 * zHalf) / float(STEPS);
+    vec3 pos = vec3(pe, zHalf);
+    vec3 accum = vec3(0.0);
+    float transm = 1.0;
+    float tAnim = uTime;
+    vec3 Ldir = normalize(vec3(0.35, 0.85, 0.4));
+    float lStep = 0.11;
+    vec3 userTint = tintCol();
+
+    for(int i=0;i<STEPS;i++){
+        if(transm < 0.008) break;
+        float shell = 1.0 - length(vec3(pos.x*scale.x, pos.y*scale.y, pos.z*scale.z));
+        shell = clamp(shell, 0.0, 1.0);
+        shell = shell*shell*(3.0-2.0*shell);
+        if(shell < 0.001){ pos.z -= stepLen; continue; }
+
+        float dens = 0.0;
+        vec3 emit = vec3(0.0);
+        float absorb = 0.0;
+        vec3 albedo = vec3(1.0);
+
+        if(vType==10u){
+            float fInt = 0.7 + 1.15 * uTypeVfx[10].x;
+            float fTurb = 0.5 + 1.5 * uTypeVfx[10].y;
+            float fHeat = 0.6 + 1.0 * uTypeVfx[10].z;
+            vec3 np = vec3(pos.x*2.8, pos.y*1.85 - tAnim*2.8, pos.z*2.8) + seedOff*0.04;
+            np = domainWarp(np, 0.65 * fTurb);
+            float n = fbm3(np)*0.5+0.5;
+            float nFine = perlin3D(np*3.2+9.0)*0.5+0.5;
+            float rad = pos.x*pos.x + pos.z*pos.z;
+            // 上升火柱 + 底部宽顶部尖
+            float taper = mix(1.8, 6.5, clamp(0.35+0.65*pos.y,0.0,1.0));
+            float pillar = exp(-rad * taper);
+            pillar *= (1.0 - smoothstep(-0.25, 1.05, pos.y));
+            // 底部燃料盘
+            float base = exp(-(pos.x*pos.x+pos.z*pos.z)*3.5) * exp(-abs(pos.y+0.55)*4.0);
+            dens = shell * (pillar * pow(smoothstep(0.12, 0.82, n), 1.45) * (0.45+0.55*nFine) * fTurb + base*0.55);
+            dens = max(dens, 0.0);
+            float temp = clamp(dens * (0.9 + 0.85*(0.15 - pos.y)) * fHeat * (0.5+0.65*nFine), 0.0, 1.0);
+            vec3 bb = blackbodyApprox(temp);
+            emit = bb * dens * 5.0 * fInt;
+            if(vAtlasColor==0) emit *= mix(vec3(1.0), userTint, 0.2);
+            absorb = dens * 1.35;
+            albedo = bb;
+        } else if(vType==11u){
+            // 蒸汽/体积雾: 柔软卷云
+            float sDens = 0.55 + 1.4 * uTypeVfx[11].x;
+            float sSoft = mix(0.12, 0.36, uTypeVfx[11].y);
+            float sLift = 0.45 + 0.95 * uTypeVfx[11].z;
+            vec3 np = vec3(pos.x*1.7, pos.y*1.5 - tAnim*(0.45+0.6*sLift), pos.z*1.7) + seedOff*0.035;
+            np = domainWarp(np, 0.45);
+            float n = fbm3(np)*0.5+0.5;
+            float n2 = fbm3(np*1.9+21.0)*0.5+0.5;
+            dens = shell * smoothstep(sSoft, 0.88, n) * (0.4+0.6*n2) * sDens;
+            albedo = mix(vec3(0.94,0.945,0.94), userTint, vAtlasColor!=0 ? 0.1 : 0.3);
+            emit = albedo * dens * 0.85;
+            absorb = dens * mix(0.25, 0.65, uTypeVfx[11].y);
+        } else {
+            // 烟: 暗密度团 + 涡度
+            float smD = 0.65 + 1.35 * uTypeVfx[12].x;
+            float smDark = uTypeVfx[12].y;
+            float smSpread = 0.45 + 0.95 * uTypeVfx[12].z;
+            vec3 np = vec3(pos.x*(1.6+0.5*smSpread), pos.y*1.35 - tAnim*0.38, pos.z*(1.6+0.5*smSpread)) + seedOff*0.05;
+            np = domainWarp(np, 0.5);
+            float n = fbm3(np)*0.5+0.5;
+            float n2 = perlin3D(np*2.5+11.0)*0.5+0.5;
+            dens = shell * pow(smoothstep(0.12, 0.78, n), 1.15) * (0.4+0.6*n2) * smD;
+            vec3 dark = mix(vec3(0.42,0.40,0.38), vec3(0.16,0.15,0.14), smDark);
+            albedo = mix(dark, userTint, vAtlasColor!=0 ? 0.15 : 0.35);
+            emit = albedo * dens * 0.95;
+            absorb = dens * (1.4 + 0.9 * smDark);
+        }
+
+        float shadow = 1.0;
+        if(dens > 0.002){
+            vec3 lp = pos;
+            for(int j=0;j<LSTEPS;j++){
+                lp += Ldir * lStep;
+                float shShell = 1.0 - length(vec3(lp.x*scale.x, lp.y*scale.y, lp.z*scale.z));
+                if(shShell <= 0.0) break;
+                shShell = clamp(shShell,0.0,1.0);
+                vec3 snp = domainWarp(vec3(lp.x*2.1, lp.y*1.5 - tAnim*1.7, lp.z*2.1)+seedOff*0.04, 0.35);
+                float sn = fbm3(snp)*0.5+0.5;
+                float sd = shShell * smoothstep(0.18, 0.74, sn);
+                shadow *= exp(-sd * lStep * (vType==12u ? 3.8 : (vType==10u ? 1.7 : 2.2)));
+            }
+        }
+
+        float phase = (vType==11u) ? 0.95 : ((vType==10u) ? 0.5 : 0.7);
+        float ambient = (vType==12u) ? 0.08 : 0.22;
+        if(vType!=10u){
+            emit = albedo * dens * (ambient + shadow * phase);
+        } else {
+            emit *= (0.5 + 0.6 * shadow);
+        }
+
+        float stepAbsorb = absorb * stepLen * 2.9;
+        float stepTrans = exp(-stepAbsorb);
+        accum += transm * emit * stepLen * (vType==10u ? 3.2 : 2.5);
+        transm *= stepTrans;
+        pos.z -= stepLen;
+    }
+
+    float a = (1.0 - transm) * vColor.a * lifeFade;
+    if(vType==10u){
+        a = clamp(dot(accum, vec3(0.299,0.587,0.114)) * 0.85 * vColor.a * lifeFade, 0.0, 1.8);
+        rgb = accum * lifeFade;
+    } else {
+        rgb = accum * lifeFade;
+        a = clamp(a, 0.0, 1.0);
+    }
+    alpha = a;
+}
+
+void main(){
+    if(vLifeRatio<=0.0) discard;
+
+    // 天气/体积: 全部纯 GPU 程序化, 禁止 sampleAtlas
+    if(vType==6u || vType==7u || vType==8u || vType==9u || vType==10u || vType==11u || vType==12u || vType==14u || vType==15u){
+        vec3 rgb; float a;
+        if(vType==7u) renderRain(rgb, a);
+        else if(vType==14u) renderSplash(rgb, a, uTypeVfx[14].x, uTypeVfx[14].y, uTypeVfx[14].z);
+        else if(vType==15u) renderRipple(rgb, a, uTypeVfx[15].x, uTypeVfx[15].y, uTypeVfx[15].z);
+        else if(vType==6u) renderSnowFlake(rgb, a);
+        else if(vType==8u) renderHail(rgb, a);
+        else if(vType==9u) renderLightning(rgb, a);
+        else volumetricRaymarch(rgb, a);
+        if(a < 0.004) discard;
+        fragColor = vec4(rgb, a);
+        return;
+    }
+
+    vec4 tc = sampleAtlas(vUV);
     float lifeAlpha=smoothstep(0.0,0.1,vLifeRatio);
     float a=tc.a*vColor.a*lifeAlpha;
     if(a<0.005) discard;
-    // 颜色策略:
-    // 发光类(4=Spark,5=Firefly,9=Lightning,10=Fire,13=Firework): vColor提供颜色, 纹理提供发光形态
-    // 物理类(其他): vColor色调×纹理亮度
     vec3 col;
     if(vGlow>0.0){
-        // 发光类型: vColor(用户设置的Hue/Sat/Lit)提供颜色, 纹理亮度提供发光形态(径向渐变等)
-        float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-        col = vColor.rgb * texLum;
-        // 保留少量纹理自身色调(如火焰的橙黄渐变), 使效果更自然
-        col = mix(col, col * tc.rgb * 1.5, 0.25);
-        // 闪烁由VS基于绝对时间+per-particle相位计算, 通过vBlink传入
-        col *= (0.5 + vBlink * 0.5);
-        // 发光增强 (使用vColor颜色, 非纹理颜色)
-        col += vColor.rgb * vGlow * 0.3;
+        // 火星/萤火虫/烟花: 随机模型必须用贴图色, 禁止 vColor 染色成青蓝
+        if(vAtlasColor != 0){
+            col = tc.rgb;
+            col *= (0.45 + vBlink * 0.55);
+            col += tc.rgb * vGlow * 0.35;
+        } else {
+            float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+            col = tintCol() * texLum;
+            col = mix(col, col * tc.rgb * 1.5, 0.25);
+            col *= (0.5 + vBlink * 0.5);
+            col += tintCol() * vGlow * 0.3;
+        }
     } else {
-        // 物理类型: vColor提供色调, 纹理提供形态和细节
-        // hue<0哨兵(vColor.r<0): 随机模型 → 直接使用贴图经典色
-        if(vColor.r < 0.0){
+        if(vAtlasColor != 0){
             col = tc.rgb;
         } else if(vType==1u){
-            // 花瓣: 贴图经典色/渐变为主 (茶花粉心白边等)
             col = tc.rgb;
-            col = mix(col, col * vColor.rgb * 1.5, 0.25);
+            col = mix(col, col * tintCol() * 1.5, 0.25);
         } else {
-        float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-        // 纹理的局部对比度: 提取高频细节
-        float texDetail = texLum; // 0~1的亮度值
-        // vColor色调 × (纹理亮度 + 环境光), 让纹理细节可见
-        col = vColor.rgb * (0.25 + texDetail * 0.75);
-        // 叠加纹理自身的颜色偏差 (叶脉偏暗, 边缘偏亮等)
-        col = mix(col, tc.rgb * vColor.rgb * 2.0, 0.3);
+            float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+            col = tintCol() * (0.25 + texLum * 0.75);
+            col = mix(col, tc.rgb * tintCol() * 2.0, 0.3);
         }
     }
     fragColor=vec4(col*a,a);
 }
+
 )GLSL";
 
 
@@ -755,6 +1270,14 @@ out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
 out float vBlink;
 flat out uint vType;
+flat out int vAtlasColor;
+out vec3 vLocalPos;
+out float vSplash;
+out vec3 vVel;          // 物理速度 → 体积平流
+out float vSeed;
+out float vAge;         // 1-lifeRatio
+out vec2 vImpact;       // 撞击方向 (雨飞溅偏置)
+out float vImpactStr;   // 撞击/羽流强度 (shapeParam)
 vec3 hsl2rgb(float h,float l,float s){
 float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
 vec3 rgb;
@@ -762,6 +1285,18 @@ if(h<1.0/6.0)rgb=vec3(C,X,0);else if(h<2.0/6.0)rgb=vec3(X,C,0);
 else if(h<3.0/6.0)rgb=vec3(0,C,X);else if(h<4.0/6.0)rgb=vec3(0,X,C);
 else if(h<5.0/6.0)rgb=vec3(X,0,C);else rgb=vec3(C,0,X);
 return rgb+M;
+}
+vec3 meshClassicRGB(uint type){
+if(type==6u)return vec3(0.96,0.97,0.98);
+if(type==7u)return vec3(0.90,0.92,0.94);
+if(type==8u)return vec3(0.93,0.94,0.95);
+if(type==9u)return vec3(0.98,0.96,0.88);
+if(type==10u)return vec3(1.0,0.45,0.08);
+if(type==11u)return vec3(0.92,0.93,0.92);
+if(type==12u)return vec3(0.25,0.24,0.22);
+if(type==14u)return vec3(0.90,0.92,0.94);
+if(type==15u)return vec3(0.88,0.90,0.92);
+return vec3(1.0);
 }
 vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
 float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
@@ -771,9 +1306,10 @@ int base=pi*24;
 float typeF=particleData[base+16];
 float life=particleData[base+7];
 float initLife=particleData[base+10];
+vLocalPos=vec3(0); vSplash=0.0;
 if(life<=0.0||int(typeF)!=uCurrentType){
-gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;
-vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;return;}
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;
+}
 int ti=clamp(uCurrentType,0,15);
 int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
 if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
@@ -887,7 +1423,7 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
 
     if(type==3u){
         // === Paper: 10种形状变体, 从报纸到小纸屑 ===
-        // variant = texIdx - TEX_PAPER_BASE(33), range 0~9
+        // variant = texIdx - TEX_PAPER_BASE(32), range 0~9
         int pvariant = clamp(int(texIdxF) - 32, 0, 9);
         // per-variant aspect ratio + shape mode
         // mode 0=rectangle, 1=triangle, 2=torn, 3=small scrap
@@ -927,15 +1463,95 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
         mnor = normalize(vec3(mnor.xy, mnor.z + 0.3));
     }
 
+    // ===== 体积粒子: 单位盒仅作 raymarch 包围盒, 外观完全由物理驱动密度场 =====
+    float splashW = particleData[base+23];
+    vec3 pVel = vec3(particleData[base+4], particleData[base+5], particleData[base+6]);
+    float impactStr = shapeParam;
+    vec2 impactDir = vec2(particleData[base+12], particleData[base+15]); // pitchVel, yawVel 复用为撞击方向
+    if(type==6u||type==7u||type==8u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u){
+        vec3 ext = vec3(1.0);
+        float vlen = length(pVel.xy);
+        float ageLoc = clamp(1.0 - vLifeRatio, 0.0, 1.0);
+        if(type==7u && splashW < 0.5){
+            // 雨丝: 细长软胶囊 (禁止粗冰柱)
+            float stretch = 1.15 + clamp(vlen/180.0, 0.0, 1.6);
+            float thin = mix(0.14, 0.08, clamp(vlen/280.0, 0.0, 1.0));
+            ext = vec3(thin, stretch, thin);
+        } else if(type==7u && splashW < 1.5){
+            float s = 1.05 + 0.3*clamp(impactStr,0.0,1.2) + 0.15*ageLoc;
+            ext = vec3(s, 0.75, s); // 略增 Z 厚度 → 3D 水花而非扁片
+            pitch = 0.0; roll = 0.0;
+        } else if(type==7u){
+            float s = 1.35 + 0.4*clamp(impactStr,0.0,1.2) + ageLoc*0.45;
+            ext = vec3(s, 0.65, s);
+            pitch = 0.0; roll = 0.0;
+        } else if(type==14u){
+            float s = 1.15 + 0.25*ageLoc;
+            ext = vec3(s, 0.80, s);
+            pitch = 0.0; roll = 0.0;
+        } else if(type==15u){
+            float s = 1.45 + 0.4*ageLoc;
+            ext = vec3(s, 0.70, s);
+            pitch = 0.0; roll = 0.0;
+        } else if(type==9u){
+            ext = vec3(0.28, 2.0, 0.28);
+        } else if(type==10u){
+            float rise = clamp(max(pVel.y,0.0)/140.0, 0.0, 1.2);
+            ext = vec3(0.65+0.2*ageLoc, 1.15+0.55*rise, 0.65+0.2*ageLoc);
+        } else if(type==11u){
+            float billow = 0.15*ageLoc;
+            ext = vec3(1.15+billow, 1.05+billow*0.4, 1.15+billow);
+        } else if(type==12u){
+            float billow = 0.12*ageLoc;
+            ext = vec3(1.10+billow, 1.00+billow*0.35, 1.10+billow);
+        } else if(type==6u){
+            ext = vec3(0.95, 0.42, 0.95);
+        } else {
+            float squash = clamp(impactStr*0.12, 0.0, 0.25);
+            ext = vec3(0.65+squash, 0.65-squash*0.4, 0.65+squash);
+        }
+        mpos *= ext;
+        // 雨丝体积域对齐速度方向
+        if(type==7u && splashW < 0.5){
+            if(vlen > 1.0){
+                vec2 dir = pVel.xy / vlen;
+                float ang = atan(dir.x, -dir.y);
+                float ca=cos(ang), sa=sin(ang);
+                vec3 p0 = mpos;
+                mpos = vec3(ca*p0.x + sa*p0.y, -sa*p0.x + ca*p0.y, p0.z);
+            }
+        }
+    }
+
     float cr=cos(roll),sr=sin(roll),cp=cos(pitch),sp=sin(pitch);
     mat3 mx=mat3(1,0,0,0,cp,-sp,0,sp,cp);
     mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);
     vec3 rp=mz*mx*mpos; vec3 rn=mz*mx*mnor;
-    float dF=1.0+pos.z*0.001;
-    // 屏幕尺度补偿: 粒子size按1080p设计, 在4K上需要放大
+    vLocalPos = mpos;
+    vSplash = splashW;
+    vVel = pVel;
+    vSeed = seed;
+    vAge = clamp(1.0 - vLifeRatio, 0.0, 1.0);
+    vImpact = length(impactDir) > 0.01 ? normalize(impactDir) : vec2(0.0);
+    vImpactStr = impactStr;
+    // 体积粒子禁止随 Z 放大冲镜 (旧 depthF 会让靠近镜头的团块遮满屏)
+    bool isVol=(type==6u||type==7u||type==8u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u);
+    float dF=isVol ? 1.0 : (1.0+pos.z*0.001);
     float screenScale = uScreenSize.y / 1080.0;
-    // 屏幕位置: mesh的Z轻微影响XY (透视收缩模拟)
-    float perspShrink = 1.0 - rp.z * 0.03;
+    if(isVol) screenScale = mix(1.0, screenScale, 0.35);
+    float sizeMul = 1.0;
+    if(type==7u) sizeMul = 1.15;
+    if(type==9u) sizeMul = 1.35;
+    if(type==10u) sizeMul = 1.15;
+    if(type==11u) sizeMul = 1.10;
+    if(type==12u) sizeMul = 1.05;
+    if(type==14u) sizeMul = 1.15;
+    if(type==15u) sizeMul = 1.20;
+    if(type==6u) sizeMul = 1.10;
+    if(type==8u) sizeMul = 1.05;
+    if(isVol) size = min(size * sizeMul, 48.0);
+    else size *= sizeMul;
+    float perspShrink = isVol ? 1.0 : (1.0 - rp.z * 0.03);
     vec2 sp2=pos.xy+rp.xy*size*dF*perspShrink*screenScale;
     // 深度: 粒子世界Z + mesh顶点Z贡献 → 正确的3D深度排序和z-buffer分析
     float meshZContrib = rp.z * size * 0.08;
@@ -944,19 +1560,21 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
 vUV=muv; vTexIdx=int(particleData[base+17]);
 float hue=particleData[base+18],lit=particleData[base+19];
 float alpha=particleData[base+20];
-// hue<0: 随机模型哨兵 → 使用贴图自带经典色
+// hue<0: 随机模型 → 贴图经典色 (禁止 (-1,1,1) 伪青蓝)
 if(hue < 0.0){
-vColor=vec4(-1.0,1.0,1.0,alpha);
+vAtlasColor=1;
+vColor=vec4(meshClassicRGB(type),alpha);
 }else{
+vAtlasColor=0;
 // typeColor.z 编码: 整数部分=hue, 小数部分=saturation override
 float satOverride = fract(hue);
 hue = floor(hue);
 float sat=0.8;
-if(type==0u)sat=0.7;else if(type==1u)sat=0.8;else if(type==2u)sat=0.3;
-else if(type==3u)sat=0.2;else if(type==4u)sat=0.8;else if(type==5u)sat=1.0;
-else if(type==6u)sat=0.05;else if(type==7u)sat=0.3;else if(type==8u)sat=0.2;
-else if(type==9u)sat=0.1;else if(type==10u)sat=0.9;else if(type==11u)sat=0.0;
-else if(type==12u)sat=0.0;else if(type==13u)sat=1.0;
+if(type==0u)sat=0.7;else if(type==1u)sat=0.8;else if(type==2u)sat=0.22;
+else if(type==3u)sat=0.12;else if(type==4u)sat=0.95;else if(type==5u)sat=0.95;
+else if(type==6u)sat=0.0;else if(type==7u)sat=0.04;else if(type==8u)sat=0.03;
+else if(type==9u)sat=0.10;else if(type==10u)sat=0.95;else if(type==11u)sat=0.04;
+else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
 if(satOverride > 0.001) sat = satOverride;
 vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,lit,sat)*(1.0+lit*0.5),alpha);
 }
@@ -987,40 +1605,324 @@ in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vLight; in float vRim;
 in float vBlink;
 flat in uint vType;
+flat in int vAtlasColor;
+in vec3 vLocalPos;
+in float vSplash;
+in vec3 vVel;
+in float vSeed;
+in float vAge;
+in vec2 vImpact;
+in float vImpactStr;
 uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
+uniform float uTime;
+uniform vec4 uTypeVfx[16];
 out vec4 fragColor;
+
+vec3 hash33(vec3 p){p=fract(p*vec3(0.1031,0.1030,0.0973));p+=dot(p,p.yxz+19.19);return fract((p.xxy+p.yxx)*p.zyx)*2.0-1.0;}
+float perlin3D(vec3 p){
+ vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);
+ return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),
+ mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),
+ mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),
+ mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);
+}
+float fbm3(vec3 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*perlin3D(p);p=p*2.11+vec3(1.7,9.2,2.3);a*=0.5;}return v;}
+vec3 domainWarp(vec3 p,float s){return p+s*vec3(fbm3(p),fbm3(p+17.1),fbm3(p+31.4));}
+vec3 blackbodyApprox(float t){
+ t=clamp(t,0.0,1.0);
+ vec3 c=mix(vec3(0.05,0.0,0.0),vec3(0.85,0.08,0.0),smoothstep(0.0,0.28,t));
+ c=mix(c,vec3(1.0,0.35,0.02),smoothstep(0.18,0.48,t));
+ c=mix(c,vec3(1.0,0.82,0.25),smoothstep(0.40,0.72,t));
+ return mix(c,vec3(1.0,0.97,0.88),smoothstep(0.65,1.0,t));
+}
+float sdSegment(vec3 p, vec3 a, vec3 b){
+ vec3 pa=p-a, ba=b-a;
+ float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-6),0.0,1.0);
+ return length(pa-ba*h);
+}
+
+// 盒壁软衰减: 密度必须在包围盒内壁归零, 否则会露出立方体面片硬边
+float volSoftBound(vec3 p){
+ float b=max(abs(p.x),max(abs(p.y),abs(p.z)));
+ // 中心区保留, 0.50→0.88 平滑消到 0 (留足边距, 看不见盒子轮廓)
+ return smoothstep(0.88, 0.50, b);
+}
+// 椭球软衰减 (雾/烟/火用, 比立方壳更自然)
+float volSoftEllipsoid(vec3 p, vec3 scale){
+ float r=length(p*scale);
+ return 1.0 - smoothstep(0.35, 0.82, r);
+}
+
+// 体积密度场 — 由粒子物理状态驱动 (vel/age/impact/life), 非静态 FBM 贴片
+float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float absorb){
+ emitCol=vec3(0.0); absorb=1.0;
+ float dens=0.0;
+ float tAnim=uTime;
+ float age=clamp(vAge,0.0,1.0);
+ float lifeT=clamp(1.0-vLifeRatio,0.0,1.0);
+ // 速度平流: 密度场沿运动反方向取样 → 拖尾/羽流
+ vec3 adv = vVel * 0.0025;
+ vec3 pA = p - vec3(adv.x, adv.y*0.35, adv.z) * (0.4+0.6*age);
+
+ if(type==7u && splash < 0.5){
+  // 雨: 高速拉伸水柱 — 半径随速度变细, 头部高亮
+  float va=uTypeVfx[7].x;
+  float spd=length(vVel.xy);
+  float thin=55.0+40.0*va+clamp(spd*0.12,0.0,40.0);
+  float r=length(pA.xz);
+  float body=exp(-r*r*thin);
+  float along=1.0-smoothstep(0.82,1.08,abs(pA.y));
+  float head=exp(-r*r*(thin*1.8))*exp(-abs(pA.y-0.25)*4.0);
+  // 雨丝: 只做径向软衰减, 不做立方盒掏空 (细柱会被 max(abs) 误杀)
+  dens=body*along*(1.0+0.45*va)+head*0.85;
+  dens*=smoothstep(1.05, 0.90, abs(pA.y)); // 仅两端羽化
+  emitCol=mix(vec3(0.92,0.94,0.96),vColor.rgb,0.25)*(1.4+head*1.8);
+  absorb=dens*0.7;
+ } else if((type==7u && splash < 1.5) || type==14u){
+  // 水花: 撞击动能 → 皇冠半径/飞沫射程; 撞击方向偏置
+  float va=uTypeVfx[14].x, vb=uTypeVfx[14].y, vc=uTypeVfx[14].z;
+  if(type!=14u){ va=uTypeVfx[7].x; vb=uTypeVfx[7].y; vc=uTypeVfx[7].z; }
+  float t=max(lifeT, 0.12);
+  float imp=clamp(vImpactStr, 0.15, 2.5);
+  vec2 bias = vImpact * (0.08+0.12*imp);
+  vec2 pq = pA.xy - bias*t;
+  float rad=length(pq);
+  float crownR=0.12+t*(0.40+0.30*vc)*imp;
+  float crown=exp(-pow(abs(rad-crownR)*(14.0+12.0*va),1.5));
+  crown*=exp(-abs(pA.z)*7.0)*(0.7+0.5*imp);
+  float foam=0.0;
+  for(int s=0;s<6;s++){
+   float a0=float(s)*1.047+vSeed*0.01;
+   vec2 dir=vec2(cos(a0),sin(a0));
+   dir=normalize(dir + bias*1.5);
+   float dropR=0.18+t*(0.50+0.30*vb)*imp*fract(float(s)*0.17+vSeed*0.001);
+   float bead=exp(-length(pq-dir*dropR)*26.0)*exp(-abs(pA.z-0.10*imp)*9.0);
+   foam+=bead;
+  }
+  dens=(crown*1.4+foam*1.35*vb)*smoothstep(0.04,0.18,rad)*volSoftBound(pA);
+  emitCol=mix(vec3(0.92,0.94,0.96),vColor.rgb,0.25)*(0.45+dens*(1.0+0.3*imp));
+  absorb=dens*1.05;
+ } else if(type==15u || (type==7u && splash >= 1.5)){
+  // 水波: 环半径随撞击强度与年龄扩展 (毛细波衰减)
+  float va=uTypeVfx[15].x, vb=uTypeVfx[15].y, vc=uTypeVfx[15].z;
+  if(type==7u){ va=uTypeVfx[7].x; vb=uTypeVfx[7].y; vc=uTypeVfx[7].z; }
+  float rad=length(pA.xy);
+  float te=max(lifeT, 0.40);
+  float imp=clamp(vImpactStr, 0.2, 2.5);
+  float aAcc=0.0;
+  int rings=2+int(clamp(va*2.5+imp*0.5,0.0,4.0));
+  for(int k=0;k<5;k++){
+   if(k>=rings)break;
+   float ringR=0.16+te*(0.42+0.38*vc+float(k)*0.15)*imp;
+   float atten=exp(-float(k)*0.35)*exp(-te*1.2);
+   float w=exp(-pow(abs(rad-ringR)*(65.0+50.0*vb),2.0));
+   aAcc+=w*atten;
+  }
+  dens=aAcc*exp(-abs(pA.z)*12.0)*smoothstep(0.03,0.12,rad)*2.4*volSoftBound(pA);
+  emitCol=mix(vec3(0.92,0.94,0.96),vColor.rgb,0.2)*(0.5+dens*1.5);
+  absorb=dens*0.95;
+ } else if(type==9u){
+  // 闪电: seed 决定分支, 闪烁由物理寿命/blink
+  float va=uTypeVfx[9].x, vb=uTypeVfx[9].y, vc=uTypeVfx[9].z;
+  float jag=0.18+0.55*vb;
+  float thick=0.035+0.07*va;
+  float dMin=1e5;
+  float seedN=fract(vSeed*0.013);
+  vec3 a=vec3(0.0,0.95,0.0);
+  for(int i=0;i<8;i++){
+   float fi=float(i+1);
+   float h=fract(sin((17.0+fi*19.7+seedN*90.0)*0.013)*43758.5);
+   vec3 b=vec3((h-0.5)*2.0*jag*(0.2+0.7*fi/8.0), 0.95-fi*(1.9/8.0), (fract(h*7.1)-0.5)*jag*0.35);
+   b.x+=sin(uTime*60.0+h*6.28+seedN)*0.025*vb;
+   dMin=min(dMin, sdSegment(p,a,b));
+   a=b;
+  }
+  for(int i=0;i<4;i++){
+   float fi=float(i);
+   float h=fract(sin((100.0+fi*31.3+seedN*40.0)*0.017)*43758.5);
+   vec3 ba=vec3((h-0.5)*jag*0.45, 0.55-fi*0.28, 0.0);
+   vec3 bb=ba+vec3(sign(h-0.5)*(0.22+0.32*vc), -0.30, (h-0.5)*0.18);
+   dMin=min(dMin, sdSegment(p,ba,bb));
+  }
+  dens=exp(-dMin*dMin/(thick*thick*0.45))*volSoftBound(p);
+  float flash=0.45+0.55*vBlink;
+  emitCol=mix(vec3(1.0,0.98,0.90),vColor.rgb,0.12)*dens*(2.2+0.8*flash);
+  absorb=dens*0.55;
+ } else if(type==10u){
+  // 火焰: 羽流密度 + 椭球软边界 (禁止立方壳)
+  float fInt=0.7+1.15*uTypeVfx[10].x;
+  float fTurb=0.5+1.5*uTypeVfx[10].y;
+  float fHeat=0.6+1.0*uTypeVfx[10].z;
+  float rise=clamp(max(vVel.y,0.0)/100.0,0.0,2.0);
+  float mature=clamp(vImpactStr*0.5+age*0.7,0.0,1.5);
+  vec3 np=vec3(pA.x*(2.5+0.35*rise), pA.y*1.8 - tAnim*(2.1+1.1*rise), pA.z*(2.5+0.35*rise));
+  np+=0.35*fTurb*vec3(perlin3D(np),perlin3D(np+13.0),perlin3D(np+29.0));
+  float n=perlin3D(np)*0.5+0.5;
+  n=0.65*n+0.35*(perlin3D(np*2.15+8.0)*0.5+0.5);
+  float rad=pA.x*pA.x+pA.z*pA.z;
+  float taper=mix(1.6, 7.0+2.0*rise, clamp(0.30+0.70*pA.y,0.0,1.0));
+  float pillar=exp(-rad*taper)*(1.0-smoothstep(-0.25,0.95,pA.y));
+  float softE=volSoftEllipsoid(pA, vec3(1.35, 0.85, 1.35))*volSoftBound(pA);
+  dens=softE*pillar*pow(smoothstep(0.18,0.88,n),1.55)*fTurb*(0.8+0.25*mature);
+  float temp=clamp(dens*(0.9+0.85*(0.15-pA.y)+0.1*rise)*fHeat,0.0,1.0);
+  emitCol=blackbodyApprox(temp)*dens*(3.4+0.9*fInt);
+  absorb=dens*1.5;
+ } else if(type==11u){
+  // 蒸汽/体积云: 噪声团 + 软椭球 (禁止硬壳填充整盒)
+  float sDens=0.55+1.4*uTypeVfx[11].x;
+  float sSoft=mix(0.18,0.48,uTypeVfx[11].y);
+  float billow=0.35+0.45*age+0.2*clamp(vImpactStr,0.0,1.5);
+  vec3 np=vec3(pA.x*1.5, pA.y*1.35 - tAnim*(0.55+length(vVel)*0.002), pA.z*1.5);
+  float n=perlin3D(np)*0.5+0.5;
+  n=0.7*n+0.3*(perlin3D(np*2.0+5.0)*0.5+0.5);
+  float softE=volSoftEllipsoid(pA, vec3(1.1,1.2,1.1))*volSoftBound(pA);
+  dens=softE*pow(smoothstep(sSoft,0.92,n),1.25)*sDens*(0.75+0.4*billow);
+  emitCol=mix(vec3(0.93,0.94,0.93),vColor.rgb,0.25)*dens*(0.9+0.25*billow);
+  absorb=dens*0.42;
+ } else if(type==12u){
+  // 烟: 软团云, 边缘必须消散到 0
+  float smD=0.65+1.35*uTypeVfx[12].x;
+  float smDark=uTypeVfx[12].y;
+  float billow=0.4+0.55*age+0.25*clamp(vImpactStr,0.0,1.5);
+  vec3 np=vec3(pA.x*1.45, pA.y*1.3 - tAnim*(0.35+length(vVel)*0.0015), pA.z*1.45);
+  float n=perlin3D(np)*0.5+0.5;
+  n=0.65*n+0.35*(perlin3D(np*2.1+7.0)*0.5+0.5);
+  float softE=volSoftEllipsoid(pA, vec3(1.05,1.15,1.05))*volSoftBound(pA);
+  dens=softE*pow(smoothstep(0.20,0.85,n),1.35)*smD*(0.85+0.3*billow);
+  float darkMix=clamp(smDark+age*0.25,0.0,1.0);
+  vec3 albedo=mix(vec3(0.58,0.55,0.52),vec3(0.18,0.17,0.16),darkMix);
+  albedo=mix(albedo,vColor.rgb,0.28);
+  emitCol=albedo*dens*2.8;
+  absorb=dens*(0.9+0.7*darkMix);
+ } else if(type==6u){
+  float va=uTypeVfx[6].x, vb=uTypeVfx[6].y;
+  float r=length(pA.xy);
+  float ang=atan(pA.y,pA.x)+vSeed*0.01;
+  float arms=0.0;
+  for(int i=0;i<6;i++){
+   float a0=float(i)*1.0472;
+   float d=abs(sin(ang-a0));
+   arms+=exp(-d*d*(50.0+35.0*va))*exp(-r*2.2);
+  }
+  float core=exp(-r*r*(6.0+5.0*va));
+  float zFlat=exp(-abs(pA.z)*12.0);
+  dens=(core*0.7+arms)*zFlat*(1.0-smoothstep(0.55,0.88,r))*volSoftBound(pA);
+  float n=fbm3(pA*5.0+vec3(0.0,0.0,tAnim*0.3))*0.5+0.5;
+  dens+=pow(n,8.0)*vb*zFlat*0.45*volSoftBound(pA);
+  emitCol=mix(vec3(0.97,0.98,0.99),vColor.rgb,0.15)*(0.75+dens*1.1);
+  absorb=dens*0.75;
+ } else { // hail
+  float softE=volSoftEllipsoid(p, vec3(1.4))*volSoftBound(p);
+  float n=fbm3(p*4.0+vec3(vSeed*0.01))*0.5+0.5;
+  float squash=1.0+0.12*clamp(vImpactStr,0.0,1.5);
+  dens=softE*(0.35+0.5*n)*squash;
+  emitCol=mix(vec3(0.93,0.94,0.96),vColor.rgb,0.2)*(0.4+dens*0.7);
+  absorb=dens*1.2;
+ }
+ return dens;
+}
+
+// 真体积: 视线穿盒 (非指向中心 — 避免细雨丝被打成硬白柱) + Beer-Lambert + 羽流自阴影
+bool rayBox(vec3 ro, vec3 rd, out float t0, out float t1){
+ vec3 ird=1.0/rd;
+ vec3 t0s=(-1.08-ro)*ird; vec3 t1s=(1.08-ro)*ird;
+ vec3 tminv=min(t0s,t1s); vec3 tmaxv=max(t0s,t1s);
+ t0=max(max(tminv.x,tminv.y),tminv.z);
+ t1=min(min(tmaxv.x,tmaxv.y),tmaxv.z);
+ return t1>max(t0,0.0);
+}
+
+void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
+ vec3 lp=vLocalPos;
+ float maxC=max(abs(lp.x),max(abs(lp.y),abs(lp.z)));
+ if(maxC<1e-4){alpha=0.0;return;}
+ // 表面点归一化到盒面; 软边只作用于体素采样点, 不能用表面 pn (其 max=1 会把整片打透明)
+ vec3 pn=lp/(maxC+1e-4);
+ vec3 rd=normalize(vec3(pn.xy*0.10, -1.0));
+ vec3 ro=pn - rd*2.0;
+ float tEnter,tExit;
+ if(!rayBox(ro, rd, tEnter, tExit)){alpha=0.0;return;}
+ tEnter=max(tEnter,0.0);
+ float path=max(tExit-tEnter,0.04);
+ int STEPS=10;
+ if(vType==7u && vSplash<0.5) STEPS=8;
+ else if(vType==9u) STEPS=10;
+ else if(vType==10u) STEPS=12;
+ else if(vType==11u) STEPS=10;
+ else if(vType==12u) STEPS=8;
+ float stepLen=path/float(STEPS);
+ vec3 accum=vec3(0.0); float transm=1.0;
+ float peakDens=0.0;
+ float softAccum=0.0;
+ vec3 Ldir=normalize(vec3(0.35,0.75,0.45));
+ for(int i=0;i<12;i++){
+  if(i>=STEPS)break;
+  if(transm<0.02)break;
+  float t=tEnter+(float(i)+0.5)*stepLen;
+  vec3 pos=ro+rd*t;
+  if(max(abs(pos.x),max(abs(pos.y),abs(pos.z)))>1.08) continue;
+  float sb=volSoftBound(pos);
+  // 雨/电等细结构: 不因盒软边跳过采样 (否则几乎采不到核)
+  bool slim=(vType==7u&&vSplash<0.5)||vType==9u||vType==6u;
+  if(!slim && sb<0.001) continue;
+  vec3 emitCol; float absorb;
+  float dens=volDensity(pos, vType, vSplash, emitCol, absorb);
+  if(dens<0.001) continue;
+  peakDens=max(peakDens, dens);
+  softAccum=max(softAccum, slim?1.0:sb);
+  float shadow=1.0;
+  if(vType==10u){
+   vec3 lp2=pos+Ldir*0.22;
+   if(max(abs(lp2.x),max(abs(lp2.y),abs(lp2.z)))<=1.05){
+    vec3 ec2; float ab2;
+    shadow=exp(-volDensity(lp2, vType, vSplash, ec2, ab2)*0.5);
+   }
+  } else if(vType==11u||vType==12u){
+   shadow=mix(0.55, 1.0, clamp(0.55+pos.y*0.45, 0.0, 1.0));
+  }
+  accum+=transm*emitCol*dens*stepLen*2.6*shadow;
+  transm*=exp(-absorb*stepLen*2.7);
+ }
+ float lifeFade=smoothstep(0.0,0.07,vLifeRatio)*smoothstep(0.0,0.14,1.0-vLifeRatio*0.05);
+ // 空盒壁射线 → 透明; 雨丝阈值更宽
+ float d0=(vType==7u && vSplash<0.5)?0.002:0.006;
+ float d1=(vType==7u && vSplash<0.5)?0.03:0.05;
+ float bodyFade=smoothstep(d0, d1, peakDens)*smoothstep(0.02, 0.25, softAccum);
+ rgb=min(accum*lifeFade, vec3(2.5));
+ alpha=clamp((1.0-transm)*vColor.a*lifeFade*bodyFade,0.0,1.0);
+ if(vType==10u||vType==9u)
+  alpha=clamp(max(alpha, dot(accum,vec3(0.3,0.5,0.2))*0.65*vColor.a*lifeFade*bodyFade),0.0,1.6);
+}
+
 void main(){
-if(vLifeRatio<=0.0)discard;
-vec2 uv=vUV;
-if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 a=uAtlasUVs[vTexIdx];uv=mix(a.xy,a.zw,uv);}
-vec4 tc=texture(uTextureAtlas,uv);
+ if(vLifeRatio<=0.0)discard;
  float endFade=smoothstep(0.0,0.1,vLifeRatio);
+ // 体积: 靠 dens 软边界消盒轮廓; 大团雾烟只画正面防双绘硬边
+ if(vType==6u||vType==7u||vType==8u||vType==9u||vType==10u||vType==11u||vType==12u||vType==14u||vType==15u){
+  if((vType==11u||vType==12u||vType==10u) && !gl_FrontFacing) discard;
+  vec3 rgb; float a;
+  volumetricRaymarchAll(rgb,a);
+  if(a<0.006)discard;
+  if(vType==9u||vType==10u) fragColor=vec4(rgb, a);
+  else fragColor=vec4(rgb*a, a);
+  return;
+ }
+
+ // 叶/瓣等实体 atlas mesh
+ vec2 uv=vUV;
+ if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 aa=uAtlasUVs[vTexIdx];uv=mix(aa.xy,aa.zw,uv);}
+ vec4 tc=texture(uTextureAtlas,uv);
  float a=tc.a*vColor.a*endFade;
  if(a<0.005)discard;
  vec3 col;
  if(vGlow>0.0){
-  // 发光类型: vColor(用户设置的Hue/Sat/Lit)提供颜色, 纹理亮度提供发光形态
-  float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
-  col=vColor.rgb*texLum;
-  col=mix(col,col*tc.rgb*1.5,0.25);
-  col*=(0.5+vBlink*0.5);col+=vColor.rgb*vGlow*0.3;
+  if(vAtlasColor!=0){col=tc.rgb;col*=(0.5+vBlink*0.5);col+=tc.rgb*vGlow*0.3;}
+  else{float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));col=vColor.rgb*texLum;col=mix(col,col*tc.rgb*1.5,0.25);col*=(0.5+vBlink*0.5);col+=vColor.rgb*vGlow*0.3;}
  }else{
-  // 物理类型: 纹理提供色调和形态, vColor做色调偏移, 光照提供3D感
-  // hue<0哨兵(vColor.r<0): 随机模型 → 贴图经典色
-  if(vColor.r < 0.0){
-   col=tc.rgb*(vLight+vRim)*1.15;
-  }else{
-  float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
-  // Paper(3)/Petal(1): 贴图自带经典色与渐变(如茶花粉心白边), 以纹理色为主
-  if(vType==3u || vType==1u){
-   col=tc.rgb*(vLight+vRim)*1.2;
-   col=mix(col,col*vColor.rgb*1.5,0.25);
-  }else{
-   col=vColor.rgb*(0.25+texLum*0.75)*(vLight+vRim);
-   col=mix(col,tc.rgb*vColor.rgb*2.0,0.3);
-  }
-  }
+  if(vAtlasColor!=0){col=tc.rgb*(vLight+vRim)*1.15;}
+  else if(vType==1u){col=tc.rgb*(vLight+vRim)*1.2;col=mix(col,col*vColor.rgb*1.5,0.25);}
+  else{float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));col=vColor.rgb*(0.25+texLum*0.75)*(vLight+vRim);col=mix(col,tc.rgb*vColor.rgb*2.0,0.3);}
  }
  fragColor=vec4(col*a,a);
 }

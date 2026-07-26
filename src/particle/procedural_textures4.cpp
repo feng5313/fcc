@@ -109,8 +109,8 @@ Texture generateSnowflakeVariant(int variant, uint32_t seed) {
         float px=lerp(x0,x1,ft), py=lerp(y0,y1,ft);
         for(float td=-th;td<=th;td+=0.5f){int ix=(int)(px+nx*td),iy=(int)(py+ny*td);
         if(ix>=0&&ix<sz&&iy>=0&&iy<sz){float a=clamp01(1.0f-td*td/(th*th));
-        uint8_t*p=&t.data[(iy*sz+ix)*4];p[0]=(uint8_t)std::max((float)p[0],200*a);
-        p[1]=(uint8_t)std::max((float)p[1],220*a);p[2]=(uint8_t)std::max((float)p[2],255*a);
+        uint8_t*p=&t.data[(iy*sz+ix)*4];p[0]=(uint8_t)std::max((float)p[0],245*a);
+        p[1]=(uint8_t)std::max((float)p[1],247*a);p[2]=(uint8_t)std::max((float)p[2],250*a);
         p[3]=(uint8_t)std::max((float)p[3],255*a);}}}
     };
     // branch从中心出发, 不回缩到中心
@@ -148,8 +148,8 @@ Texture generateSnowflakeVariant(int variant, uint32_t seed) {
     for(int y=0;y<sz;y++)for(int x=0;x<sz;x++){
         float dx=x-cx,dy=y-cy,r=sqrtf(dx*dx+dy*dy);
         if(r<armLen*0.12f){float g=clamp01(1.0f-r/(armLen*0.12f));
-        uint8_t*p=&t.data[(y*sz+x)*4];p[0]=(uint8_t)std::max((float)p[0],200*g);
-        p[1]=(uint8_t)std::max((float)p[1],215*g);p[2]=(uint8_t)std::max((float)p[2],255*g);
+        uint8_t*p=&t.data[(y*sz+x)*4];p[0]=(uint8_t)std::max((float)p[0],248*g);
+        p[1]=(uint8_t)std::max((float)p[1],248*g);p[2]=(uint8_t)std::max((float)p[2],250*g);
         p[3]=(uint8_t)std::max((float)p[3],255*g);}
     }
     return t;
@@ -178,7 +178,7 @@ Texture generateRainVariant(int variant, uint32_t seed) {
     for(int y=0;y<h;y++)for(int x=0;x<w;x++){
         float dx=(x-w*0.5f)/(w*0.5f);
         float dy=(y-h*0.5f)/(h*0.5f);
-        float alpha=0, R=180,G=210,B=255;
+        float alpha=0, R=230,G=235,B=240;
         // 所有变体都是泪滴形: 上部圆润, 下部收尖
         float tipFactor = 1.0f; // 1=圆润, >1=更尖
         float widthFactor = 0.7f; // 宽度收窄
@@ -209,7 +209,7 @@ Texture generateRainVariant(int variant, uint32_t seed) {
         // 微弱拖尾光
         float trail = perlin.noise(x*0.2f, y*0.1f)*0.1f;
         alpha = clamp01(alpha + trail);
-        R=190;G=220;B=255;
+        R=235;G=238;B=242;
         uint8_t*p=&t.data[(y*w+x)*4];
         p[0]=(uint8_t)(R*alpha);p[1]=(uint8_t)(G*alpha);p[2]=(uint8_t)(B*alpha);
         p[3]=(uint8_t)(230*alpha);

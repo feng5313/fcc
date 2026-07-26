@@ -550,6 +550,9 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.emitPositionMode = pj.value("emitPositionMode", ps.emitPositionMode);
     ps.emitPosX      = pj.value("emitPosX", ps.emitPosX);
     ps.emitPosY      = pj.value("emitPosY", ps.emitPosY);
+    ps.vfxA          = pj.value("vfxA", ps.vfxA);
+    ps.vfxB          = pj.value("vfxB", ps.vfxB);
+    ps.vfxC          = pj.value("vfxC", ps.vfxC);
     return ps;
 }
 
@@ -808,6 +811,7 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
         p["emitPositionMode"] = ps.emitPositionMode;
         p["emitPosX"] = round6(ps.emitPosX);
         p["emitPosY"] = round6(ps.emitPosY);
+        p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC);
         pArr.push_back(p);
       }
       imgObj["particles"] = pArr;
@@ -1200,6 +1204,7 @@ static std::string serializeSingleImage(
       p["paramBounce"] = round6(ps.paramBounce);
       p["paramMass"] = round6(ps.paramMass);
       p["pixelCollision"] = ps.pixelCollision;
+      p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC);
       parr.push_back(p);
     }
     obj["particles"] = parr;
@@ -1230,6 +1235,7 @@ static std::string serializeSingleImage(
     p["paramAlpha"] = particle->paramAlpha;
     p["paramBounce"] = round6(particle->paramBounce);
     p["pixelCollision"] = particle->pixelCollision;
+    p["vfxA"] = round6(particle->vfxA); p["vfxB"] = round6(particle->vfxB); p["vfxC"] = round6(particle->vfxC);
     obj["particle"] = p;
   }
   // 注意: undo/redo 不写入图片元数据, 仅持久化到 .fcc.json

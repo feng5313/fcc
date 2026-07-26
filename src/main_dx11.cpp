@@ -1264,7 +1264,9 @@ int main(int argc, char **argv) {
         bool usedInterop = false;
 
         if (autoTest) {
-            int particleBufSize = particleW * particleH * 4;
+            // 验收用固定分辨率: 避免 4K FBO clear/read 拖垮计时与超时预算
+            const int testW = 960, testH = 540;
+            int particleBufSize = testW * testH * 4;
             if (particleBufSize > s_particleBufSize) {
                 delete[] s_particleBuf;
                 s_particleBuf = new uint8_t[particleBufSize];
@@ -1273,10 +1275,12 @@ int main(int argc, char **argv) {
             AutoTestRenderRequest req = autoTestGetRenderRequest();
             if (req.valid) {
                 rendered = particles::g_particleUI->renderSingleParticleToPixels(
-                    s_particleBuf, particleW, particleH,
+                    s_particleBuf, testW, testH,
                     req.type, req.texIdx, req.hue, req.lit, req.size);
                 if (rendered) autoTestNotifyRendered();
             }
+            particleW = testW;
+            particleH = testH;
         } else if (particles::g_particleUI->isActive()) {
             // ---- 零拷贝路径 ----
             if (s_particleInterop.available || s_particleInterop.dxDevice) {

@@ -75,8 +75,21 @@ ParticleMesh generateRaindropMesh(int subdiv = 10);
 // 冰雹模型: 不规则球体
 ParticleMesh generateHailMesh(float radius = 0.4f, int subdiv = 8, int seed = 1);
 
-// 通用四边形 (用于火焰/蒸汽/烟雾等不需要特定形状的)
+// 通用四边形 (遗留, 天气/体积禁止使用)
 ParticleMesh generateQuadMesh(float w = 1.0f, float h = 1.0f);
+
+// === 真3D mesh (天气/体积 — 禁止 billboard / 2D贴图) ===
+ParticleMesh generateCapsuleMesh(float radius = 0.12f, float halfLen = 0.55f,
+                                 int sides = 10, int rings = 8);
+ParticleMesh generateEllipsoidMesh(float rx = 0.5f, float ry = 0.55f, float rz = 0.5f,
+                                   int subdiv = 10);
+ParticleMesh generateBoltMesh(int segments = 12, float radius = 0.04f, int sides = 6);
+ParticleMesh generateSplashCrownMesh(int spokes = 14, float radius = 0.55f);
+ParticleMesh generateRippleRingMesh(int rings = 3, int segments = 40);
+ParticleMesh generateVolumeBoxMesh(); // 体积 raymarch 包围盒代理
+// 体积步进包围盒 (非造型)
+ParticleMesh generateUnitBoxMesh();
+
 
 // ============================================================================
 // 模型库: 所有粒子类型的3D模型
