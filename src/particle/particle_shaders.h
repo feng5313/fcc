@@ -334,15 +334,21 @@ void main(){
                 pitchVel = impactXZ.x;          // 复用: 撞击方向 X
                 yawVel = impactXZ.y;            // 复用: 撞击方向 Z
                 shapeParam = clamp(impactSpd / 400.0, 0.15, 2.5); // 撞击强度
-                p.extra.w = 1.0;
-                // 雨配套落地水花: 可见微溅 (约原尺寸 45%, 禁止缩到看不见)
-                size = clamp(size * (1.1 + 0.5 * clamp(uGround.z, 0.0, 1.5)), 18.0, 36.0);
-                float splashDur = 0.16 + 0.18 * clamp(uGround.z, 0.0, 1.5);
-                splashDur *= mix(0.9, 1.1, clamp(impactSpd/500.0, 0.0, 1.0));
-                life = splashDur;
-                initLife = life;
-                float spray = impactSpd * (0.07 + 0.08 * clamp(uGround.z, 0.0, 1.5));
-                vel = vec3(impactXZ.x * spray, max(impactSpd * 0.035, 10.0), impactXZ.y * spray);
+                // 雨配套落地水花: 与独立水花同形同尺寸档 (type14 缩小后)
+                float splashStr = clamp(uGround.z, 0.0, 1.5);
+                if(splashStr < 0.02){
+                    life = 0.0; // 水花强度=0 → 碰地即灭
+                    p.extra.w = 0.0;
+                } else {
+                    p.extra.w = 1.0;
+                    size = clamp(size * (0.55 + 0.35 * splashStr), 10.0, 26.0);
+                    float splashDur = 0.35 + 0.25 * splashStr;
+                    splashDur *= mix(0.9, 1.1, clamp(impactSpd/500.0, 0.0, 1.0));
+                    life = splashDur;
+                    initLife = life;
+                    float spray = impactSpd * (0.05 + 0.06 * splashStr);
+                    vel = vec3(impactXZ.x * spray, max(impactSpd * 0.03, 8.0), impactXZ.y * spray);
+                }
             } else if(p.extra.w < 1.5){
                 // 水花阶段贴地阻尼, 保留径向扩散
                 vel.y = 0.0;
@@ -379,12 +385,13 @@ void main(){
     // 雨的水花阶段将尽时切换为水波 — 环半径继承撞击强度
     if(type==7u && p.extra.w > 0.5 && p.extra.w < 1.5 && life > 0.0 && life < initLife * 0.42){
         p.extra.w = 2.0;
-        float ripDur = 0.35 + 0.45 * clamp(uGround.w, 0.0, 1.5);
+        float ripDur = 0.70 + 0.45 * clamp(uGround.w, 0.0, 1.5);
         ripDur *= mix(0.9, 1.4, clamp(shapeParam*0.5, 0.0, 1.0));
         life = ripDur;
         initLife = life;
-        size *= 1.2 + 0.25 * clamp(shapeParam, 0.0, 1.5);
-        size = clamp(size, 22.0, 48.0); // 雨配套涟漪可见
+        // 雨配套水波: 与独立水波同档尺寸
+        size *= 1.6 + 0.4 * clamp(shapeParam, 0.0, 1.5);
+        size = clamp(size, 28.0, 110.0);
         vel = vec3(0.0);
     }
 
@@ -1516,13 +1523,14 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
             float stretch = 1.55 + clamp(vlen/200.0, 0.0, 1.6);
             ext = vec3(0.42, stretch, 0.42);
         } else if(type==7u && splashW < 1.5){
-            // 雨落地微水花 AABB
-            float s = 0.55 + 0.12*clamp(impactStr,0.0,1.0);
-            ext = vec3(s, 0.7 + 0.2*ageLoc, s*0.7);
+            // 雨落地水花: 与独立水花同 AABB
+            float s = 1.15 + 0.35*ageLoc;
+            ext = vec3(s*1.45, s*1.35, s*0.75);
             pitch = 0.0; roll = 0.0;
         } else if(type==7u){
-            float s = 0.65 + 0.2*ageLoc;
-            ext = vec3(s, 0.28, s);
+            // 雨落地水波: 与独立水波同 AABB
+            float s = 1.25 + 0.55*ageLoc;
+            ext = vec3(s, 0.55 + 0.12*ageLoc, s);
             pitch = 0.0; roll = 0.0;
         } else if(type==14u){
             // 水花皇冠域: 更宽更高, 容纳冠环+飞沫
@@ -1594,7 +1602,11 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
     float screenScale = uScreenSize.y / 1080.0;
     if(isVol) screenScale = mix(1.0, screenScale, 0.35);
     float sizeMul = 1.0;
-    if(type==7u) sizeMul = (splashW >= 0.5) ? 1.15 : 1.15;
+    if(type==7u){
+        if(splashW >= 1.5) sizeMul = 1.2;       // 同独立水波
+        else if(splashW >= 0.5) sizeMul = 0.345; // 同独立水花(缩小后)
+        else sizeMul = 1.15;
+    }
     if(type==9u) sizeMul = 1.4;
     if(type==10u) sizeMul = 1.35;
     if(type==11u || type==12u) sizeMul = 2.0; // 屏上尺寸 +100%
@@ -1606,8 +1618,8 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
         float cap=64.0;
         if(type==7u){
             if(splashW < 0.5) cap=28.0;
-            else if(splashW < 1.5) cap=40.0; // 雨配套可见水花
-            else cap=52.0;
+            else if(splashW < 1.5) cap=26.0; // 同独立水花
+            else cap=130.0; // 同独立水波
         }
         else if(type==9u) cap=160.0;
         else if(type==10u) cap=96.0;
@@ -1775,12 +1787,12 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   emitCol=mix(vec3(0.85,0.88,0.93),vColor.rgb,0.12)*3.0;
   absorb=dens*0.18;
  } else if((type==7u && splash<1.5) || type==14u){
-  // 水花: 皇冠溅射 (中心垫+冠环+径向水柱+飞沫珠) — 禁止圆润「玻璃水滴」
+  // 水花: 皇冠溅射 — 雨落地相位与独立水花(type14)同 dens / 同 VFX
   float va=uTypeVfx[14].x, vb=uTypeVfx[14].y, vc=uTypeVfx[14].z;
-  if(type!=14u){ va=uTypeVfx[7].x; vb=uTypeVfx[7].y; vc=uTypeVfx[7].z; }
   float t=max(lifeT,0.05);
-  float imp=max(clamp(vImpactStr,0.0,2.0), type==14u ? 0.95 : 0.65);
-  float scale=(type==14u)?1.0:0.50;
+  float imp=max(clamp(vImpactStr,0.0,2.0), 0.95);
+  float scale=1.0;
+  float rainAmp=(type==7u)?clamp(uTypeVfx[7].z,0.0,1.5):1.0;
   vec2 bias=vImpact*(0.10+0.14*imp)*scale;
   vec2 pq=vec2(p.x, p.z)-bias*t;
   float rad=length(pq);
@@ -1796,7 +1808,7 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   crown*=smoothstep(-0.05, 0.04, h);
   // 径向溅射柱 (spokes)
   float spokes=0.0;
-  int nSp=(type==14u)?12:8;
+  int nSp=12;
   for(int s=0;s<12;s++){
    if(s>=nSp)break;
    float a0=float(s)*6.2831853/float(nSp)+vSeed*0.013;
@@ -1809,7 +1821,7 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   }
   // 尖端飞沫珠
   float beads=0.0;
-  int nBead=(type==14u)?14:8;
+  int nBead=14;
   for(int s=0;s<14;s++){
    if(s>=nBead)break;
    float a0=float(s)*0.4488+vSeed*0.019;
@@ -1823,19 +1835,19 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   float shape=(pad*0.9 + crown*(1.6+0.8*va) + spokes*(1.3+1.1*vb) + beads*(1.1+0.9*vb))*lifeGate;
   // 仅轻软边, 禁止大椭圆抹成水滴团
   shape*=mix(0.55, 1.0, volSoftBound(p));
-  dens=clamp(shape, 0.0, 4.0)*0.42;
+  dens=clamp(shape, 0.0, 4.0)*0.42*rainAmp;
   float ndv=clamp(1.0-abs(p.z)*1.05,0.0,1.0);
   float fres=pow(ndv, 4.0);
   emitCol=vec3(0.03,0.08,0.14)*(0.45+0.55*fres);
   absorb=dens*0.36;
  } else if(type==15u || (type==7u && splash>=1.5)){
-  // 水波: 通透暗环 + 仅脊线刀口高光 (禁止整圈刷白)
+  // 水波: 雨落地相位与独立水波(type15)同 dens / 同 VFX — 形状禁止另改
   float va=uTypeVfx[15].x, vb=uTypeVfx[15].y, vc=uTypeVfx[15].z;
-  if(type==7u){ va=uTypeVfx[7].x; vb=uTypeVfx[7].y; vc=uTypeVfx[7].z; }
   float rad=length(p.xy);
   float te=max(lifeT,0.08);
   float imp=max(clamp(vImpactStr,0.0,2.0),0.8);
-  float rainScale=(type==7u)?0.45:1.0;
+  float rainScale=1.0;
+  float rainAmp=(type==7u)?clamp(uTypeVfx[7].z,0.0,1.5):1.0;
   float aAcc=0.0;
   float crest=0.0;
   int rings=2+int(clamp(va*2.0,0.0,2.0));
@@ -1858,7 +1870,7 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   shape*=volSoftBound(p)*volSoftEllipsoid(p,vec3(0.9,0.9,1.55));
   float n=volFbm2(volNoiseP(vec3(p.xy*2.0,p.z*1.6),vSeed,vec3(0.0),tSlow*0.1));
   shape*=0.72+0.28*n;
-  dens=shape*0.48;
+  dens=shape*0.48*rainAmp;
   float fres=pow(clamp(1.0-abs(p.z)*1.2,0.0,1.0), 3.5);
   // 仅暗体密度; 白高光只在最终折射 pass (crest 只影响吸收厚薄)
   emitCol=vec3(0.03,0.08,0.13)*(0.45+0.55*fres);
@@ -2376,8 +2388,8 @@ void main(){
       a += rainLayer(uv*2.05+9.2,  110.0*dScale, 22.0, sBase*22.0*1.22, lean*1.18,  thick*0.5,  max(thresh-0.12, 0.0), 73.0) * 0.26;
       a *= mix(0.5, 1.3, clamp(inten * 0.5, 0.0, 1.0));
     }
-    float splashStr = clamp(uSplash * 0.85 + densMul * 0.35, 0.0, 1.5);
-    vec2 gi = groundImpacts(uv, lean, inten, splashStr * mix(0.7, 1.3, clamp(inten,0.0,1.0)));
+    float splashStr = 0.0; // 落地水花/水波改由 mesh 相位画现行 type14/15, FS 不再画假水花
+    vec2 gi = groundImpacts(uv, lean, inten, splashStr);
     float rainA = a;
     float bodyW = clamp(gi.x * 0.85, 0.0, 0.75);
     float crestW = clamp(gi.y * 0.90, 0.0, 0.95);

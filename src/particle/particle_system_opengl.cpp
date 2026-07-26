@@ -666,6 +666,15 @@ void ParticleSystem::update(float dt) {
     env_.deltaTime = dt;
     env_.time += dt;
 
+    // 雨落地复用 type14/15 dens: 无独立水花/水波发射器时也要有默认 VFX
+    for (int i = 0; i < 16; i++) {
+        if (typeVfx_[i][3] < 0.5f) {
+            float a, b, c;
+            getDefaultVfx((ParticleType)i, a, b, c);
+            typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c; typeVfx_[i][3] = 1.0f;
+        }
+    }
+
     ensureUBO();
     uploadEmitterData();
 
@@ -697,8 +706,8 @@ void ParticleSystem::update(float dt) {
     envUBO.windParams[3] = env_.worldScale;
     envUBO.ground[0] = env_.groundY;
     envUBO.ground[1] = env_.groundBounce;
-    // zw: 雨的水花强度 / 水波半径 (来自雨类型特效参数)
-    envUBO.ground[2] = typeVfx_[7][1];
+    // zw: 雨的水花强度 (vfxC) — 同时驱动落地水花时长与后续水波
+    envUBO.ground[2] = typeVfx_[7][2];
     envUBO.ground[3] = typeVfx_[7][2];
     envUBO.boundsMin[0] = env_.boundMinX;
     envUBO.boundsMin[1] = env_.boundMinY;
