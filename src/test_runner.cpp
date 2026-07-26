@@ -268,7 +268,7 @@ static const AcceptCase s_cases[] = {
     {1,  0, "花瓣",         340.f, 0.72f, 70.f,  40, 0, 0, false},
     {4,  0, "火星-随机色",   -1.f, 1.00f, 50.f,  30, 5, 0, false},
     {7,  0, "雨-全屏FS",     -1.f, 0.88f, 40.f,  80, 2, 8, true},
-    {14, 0, "水花-体积",      0.f, 0.90f,110.f,  80, 6, 3, true}, // colorRule6=折射暗体+稀疏高光
+    {14, 0, "水花-体积",      0.f, 0.90f,110.f,  80, 6, 3, true}, // colorRule6=棋盘折射(暖+冷+高方差)
     {15, 0, "水波-体积",      0.f, 0.88f,100.f,  70, 6, 2, true},
     {6,  0, "雪-体积",       -1.f, 0.95f, 70.f,  60, 2, 6, true},
     {8,  0, "冰雹-体积",     -1.f, 0.92f, 55.f,  40, 2, 6, true},
@@ -341,23 +341,38 @@ static bool colorRulePass(const AcceptCase& c, const PixelAnalysis& pa, char* wh
             return false;
         }
         break;
-    case 6: // 水花/水波折射体: 深色玻璃+明暗变化; 棋盘探测下禁止白面片/无位移
-        if ((r + g + b) / 3.f > 95.f) {
-            snprintf(why, whyN, "水体过白(面片感) avg=%.0f", (r+g+b)/3.f);
-            return false;
-        }
+    case 6: // 水花/水波: 必须采到棋盘场景色(折射位移), 禁止黑卡/白卡
         if (pa.litPixels < 30) {
             snprintf(why, whyN, "水体不可见 lit=%d", pa.litPixels);
             return false;
         }
-        // 须有折射明暗/棋盘位移带来的空间变化
-        if (pa.lumaStd < 12.f) {
-            snprintf(why, whyN, "水体无折射明暗 lumaStd=%.1f", pa.lumaStd);
+        // 黑面片: 深色玻璃假货把场景压没
+        if ((r + g + b) / 3.f < 40.f || (pa.maxR + pa.maxG + pa.maxB) < 120) {
+            snprintf(why, whyN, "水体黑面片 avg=%.0f maxSum=%d",
+                     (r+g+b)/3.f, pa.maxR+pa.maxG+pa.maxB);
             return false;
         }
-        // 硬亮铺满 = 白卡
-        if (pa.hardBrightRatio > 0.22f) {
-            snprintf(why, whyN, "水体白面片 hardBright=%.2f", pa.hardBrightRatio);
+        // 白面片: 整团刷白无场景细节
+        if ((r + g + b) / 3.f > 175.f && pa.hardBrightRatio > 0.35f) {
+            snprintf(why, whyN, "水体白面片 avg=%.0f hardBright=%.2f",
+                     (r+g+b)/3.f, pa.hardBrightRatio);
+            return false;
+        }
+        if (pa.hardBrightRatio > 0.45f) {
+            snprintf(why, whyN, "水体硬亮铺满 hardBright=%.2f", pa.hardBrightRatio);
+            return false;
+        }
+        // 棋盘折射证据: 暖格(高R)与冷格(高B)都要出现 + 高明暗方差
+        if (pa.maxR < 120) {
+            snprintf(why, whyN, "无暖色棋盘折射 maxR=%d (应采到场景暖格)", pa.maxR);
+            return false;
+        }
+        if (pa.maxB < 70) {
+            snprintf(why, whyN, "无冷色棋盘折射 maxB=%d (应采到场景冷格)", pa.maxB);
+            return false;
+        }
+        if (pa.lumaStd < 18.f) {
+            snprintf(why, whyN, "无像素明暗位移 lumaStd=%.1f", pa.lumaStd);
             return false;
         }
         break;
@@ -438,19 +453,18 @@ static bool colorRulePass(const AcceptCase& c, const PixelAnalysis& pa, char* wh
                      pa.softMidRatio, pa.softEdgeRatio);
             return false;
         }
-        // 白面片门: 硬亮占比过高 = 整圈刷白
-        if (pa.hardBrightRatio > 0.22f) {
-            snprintf(why, whyN, "涟漪白面片 hardBright=%.2f softMid=%.2f",
-                     pa.hardBrightRatio, pa.softMidRatio);
+        // 白面片门: 硬亮铺满且无场景色
+        if (pa.hardBrightRatio > 0.45f && pa.lumaStd < 20.f) {
+            snprintf(why, whyN, "涟漪白面片 hardBright=%.2f lumaStd=%.1f",
+                     pa.hardBrightRatio, pa.lumaStd);
             return false;
         }
-        if ((pa.avgR + pa.avgG + pa.avgB) / 3.f > 95.f) {
-            snprintf(why, whyN, "涟漪过白 avg=%.0f hardBright=%.2f",
-                     (pa.avgR+pa.avgG+pa.avgB)/3.f, pa.hardBrightRatio);
+        if ((pa.avgR + pa.avgG + pa.avgB) / 3.f < 35.f) {
+            snprintf(why, whyN, "涟漪黑面片 avg=%.0f", (pa.avgR+pa.avgG+pa.avgB)/3.f);
             return false;
         }
         break;
-    case 3: // 水花: 近似圆形飞溅 + 禁止白面片填满
+    case 3: // 水花: 近似圆形飞溅 + 禁止黑/白面片
         if (!(pa.aspect >= 0.55f && pa.aspect <= 1.85f && pa.outerLit + pa.midRingLit >= 40)) {
             snprintf(why, whyN, "水花形态异常 aspect=%.2f mid+outer=%d",
                      pa.aspect, pa.midRingLit + pa.outerLit);
@@ -461,15 +475,13 @@ static bool colorRulePass(const AcceptCase& c, const PixelAnalysis& pa, char* wh
                      pa.softMidRatio, pa.hardBrightRatio);
             return false;
         }
-        // 白面片门: 硬亮铺满 = 假折射白卡
-        if (pa.hardBrightRatio > 0.22f) {
-            snprintf(why, whyN, "水花白面片 hardBright=%.2f softMid=%.2f",
-                     pa.hardBrightRatio, pa.softMidRatio);
+        if (pa.hardBrightRatio > 0.45f && pa.lumaStd < 20.f) {
+            snprintf(why, whyN, "水花白面片 hardBright=%.2f lumaStd=%.1f",
+                     pa.hardBrightRatio, pa.lumaStd);
             return false;
         }
-        if ((pa.avgR + pa.avgG + pa.avgB) / 3.f > 95.f) {
-            snprintf(why, whyN, "水花过白 avg=%.0f hardBright=%.2f",
-                     (pa.avgR+pa.avgG+pa.avgB)/3.f, pa.hardBrightRatio);
+        if ((pa.avgR + pa.avgG + pa.avgB) / 3.f < 35.f) {
+            snprintf(why, whyN, "水花黑面片 avg=%.0f", (pa.avgR+pa.avgG+pa.avgB)/3.f);
             return false;
         }
         break;

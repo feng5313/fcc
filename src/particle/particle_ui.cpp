@@ -1201,11 +1201,14 @@ void ParticleUI::renderUI() {
                 }
                 ImGui::SliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, 1.5f, "%.2f");
                 ImGui::SliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
-                // 云雾/烟雾变化速度: 上限压到 1.0 (内部再×0.1 → 最快仅旧速10%)
+                // 云雾/烟雾变化速度: 0=噪声冻结; 内部 e^2×0.02, 满档仍极慢
                 float vfxCMax = (pt == ParticleType::Steam || pt == ParticleType::Smoke) ? 1.0f : 1.5f;
                 ImGui::SliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.2f");
-                if (pt == ParticleType::Steam || pt == ParticleType::Smoke)
+                if (pt == ParticleType::Steam || pt == ParticleType::Smoke) {
                     vfxC_ = std::clamp(vfxC_, 0.0f, 1.0f);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", _(u8"0=冻结纹理演化, 1=缓慢翻滚"));
+                }
                 for (int id : emitterIds_) {
                     if (!g_particleSystem) break;
                     if (id < 0 || id >= g_particleSystem->getEmitterCount()) continue;

@@ -176,24 +176,24 @@ TypeParams getDefaultParams(ParticleType type) {
             p.windFactor = 0.4f;
             p.sizeBase = 200.0f; // ~256 中等大团, 靠 FS 生消
             p.sizeVariance = 40.0f;
-            p.lifeBase = 1.25f;
-            p.lifeVariance = 0.35f;
-            p.speedBase = 8.0f;
-            p.speedVariance = 3.0f;
+            p.lifeBase = 3.8f;   // 更长寿命 → 变化观感更慢
+            p.lifeVariance = 0.8f;
+            p.speedBase = 3.5f;
+            p.speedVariance = 1.5f;
             p.rotationSpeed = 0.0f;
-            p.turbulenceFactor = 0.35f;
+            p.turbulenceFactor = 0.15f;
             p.textureIndex = TEX_STEAM_BASE;
             break;
         case ParticleType::Smoke:
             p.windFactor = 0.35f;
             p.sizeBase = 220.0f;
             p.sizeVariance = 40.0f;
-            p.lifeBase = 1.15f;
-            p.lifeVariance = 0.3f;
-            p.speedBase = 7.0f;
-            p.speedVariance = 2.5f;
+            p.lifeBase = 4.2f;
+            p.lifeVariance = 0.9f;
+            p.speedBase = 3.0f;
+            p.speedVariance = 1.2f;
             p.rotationSpeed = 0.0f;
-            p.turbulenceFactor = 0.3f;
+            p.turbulenceFactor = 0.12f;
             p.textureIndex = TEX_SMOKE_BASE;
             break;
         case ParticleType::Firework:
