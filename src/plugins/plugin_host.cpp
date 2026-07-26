@@ -303,12 +303,23 @@ static const uint8_t* cb_get_texture_pixels(int* w, int* h) {
     if (h) *h = g_fboH;
     return g_pixelBuffer;
 }
+// DX11 texture creation — forward declarations
+#ifdef FCC_USE_DX11
+extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
+extern "C" void dx11DestroyTexture(uint32_t handle);
+#endif
+
 static unsigned int cb_upload_texture(const uint8_t* rgba, int w, int h) {
-    // TODO: implement via GL/DX11 texture creation
+#ifdef FCC_USE_DX11
+    return dx11CreateTexture(rgba, w, h);
+#else
     return 0;
+#endif
 }
 static void cb_free_texture(unsigned int id) {
-    // TODO: implement
+#ifdef FCC_USE_DX11
+    dx11DestroyTexture(id);
+#endif
 }
 
 // Render hooks
@@ -527,6 +538,21 @@ static void cb_ui_set_window_pos(float x, float y) {
 }
 static bool cb_ui_is_window_hovered() {
     return ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
+}
+static void cb_ui_image(unsigned int texture_id, float w, float h) {
+    // DX11 texture handles need to be converted to ImGui texture ID
+#ifdef FCC_USE_DX11
+    ImGui::Image((ImTextureID)(intptr_t)texture_id, ImVec2(w, h));
+#else
+    ImGui::Image((ImTextureID)(intptr_t)texture_id, ImVec2(w, h));
+#endif
+}
+static bool cb_ui_image_button(const char* label, unsigned int texture_id, float w, float h) {
+#ifdef FCC_USE_DX11
+    return ImGui::ImageButton(label, (ImTextureID)(intptr_t)texture_id, ImVec2(w, h));
+#else
+    return ImGui::ImageButton(label, (ImTextureID)(intptr_t)texture_id, ImVec2(w, h));
+#endif
 }
 
 // ============================================================================
@@ -994,11 +1020,7 @@ static void cb_invalidate_video_texture() {
     invalidateMusicCoverTexture();
     g_viewer.needsUpdate = true;
 }
-// DX11 texture creation — these are implemented via the DX11 context
-#ifdef FCC_USE_DX11
-extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
-extern "C" void dx11DestroyTexture(uint32_t handle);
-#endif
+// DX11 texture creation — declarations already at top of file
 static unsigned int cb_create_dx11_texture(const uint8_t* rgba, int w, int h) {
 #ifdef FCC_USE_DX11
     return dx11CreateTexture(rgba, w, h);
@@ -1457,6 +1479,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_get_window_size = cb_ui_get_window_size;
     m_hostApi->ui_set_window_pos = cb_ui_set_window_pos;
     m_hostApi->ui_is_window_hovered = cb_ui_is_window_hovered;
+    m_hostApi->ui_image = cb_ui_image;
+    m_hostApi->ui_image_button = cb_ui_image_button;
 
     // v3 plugin interop
     m_hostApi->find_plugin_funcs = cb_find_plugin_funcs;

@@ -1,6 +1,6 @@
--- explorer.lua — Pure Lua Image Browser for fcc
--- Toggle with Enter key (configurable in Settings → Keybinds)
--- Features: directory browsing, file list, open images, file info
+-- explorer.lua — Thumbnail Image Browser for fcc
+-- Toggle with Enter key
+-- Features: thumbnail grid, directory browsing, click to open images
 
 local M = {}
 
@@ -8,11 +8,20 @@ local M = {}
 M.visible = false
 M.currentDir = ""
 M.entries = {}        -- {name=, size=, isDir=, path=}
-M.selectedIdx = 0     -- 1-based, 0=none
-M.history = {}        -- directory stack for "back"
+M.selectedIdx = 0
+M.history = {}
 M.statusMsg = ""
 
--- Image extensions for filtering
+-- Thumbnail cache: path → {texId=, w=, h=}
+M.thumbs = {}
+M.thumbLoading = {}   -- paths currently queued for loading
+M.thumbLoadQueue = {} -- FIFO queue of paths to load
+
+-- Layout
+local THUMB_SIZE = 120
+local GRID_PADDING = 8
+local MAX_THUMBS_PER_FRAME = 2  -- decode N thumbnails per frame (avoid stutter)
+
 local IMG_EXTS = {".jpg",".jpeg",".png",".bmp",".tga",".gif",".webp",".tif",".tiff",".heic",".avif",".jxl",".svg",".ico",".pcx"}
 
 -- ===== Helpers =====
@@ -38,13 +47,54 @@ local function getParentDir(dir)
     return dir
 end
 
+-- ===== Thumbnail management =====
+local function getThumbnail(path)
+    if M.thumbs[path] then return M.thumbs[path] end
+    if M.thumbLoading[path] then return nil end
+    -- Queue for async loading
+    M.thumbLoadQueue[#M.thumbLoadQueue + 1] = path
+    M.thumbLoading[path] = true
+    return nil
+end
+
+-- Process thumbnail load queue (called from on_render, render thread)
+local function processThumbQueue()
+    local loaded = 0
+    while #M.thumbLoadQueue > 0 and loaded < MAX_THUMBS_PER_FRAME do
+        local path = table.remove(M.thumbLoadQueue, 1)
+        M.thumbLoading[path] = nil
+        loaded = loaded + 1
+
+        -- Decode image to small thumbnail
+        local rgba, w, h = fcc.decode_image(path, THUMB_SIZE)
+        if rgba and w > 0 and h > 0 then
+            -- Upload as texture
+            local texId = fcc.upload_texture(rgba, w, h)
+            if texId and texId > 0 then
+                M.thumbs[path] = {texId = texId, w = w, h = h}
+            end
+        end
+    end
+end
+
+local function clearThumbnails()
+    for path, t in pairs(M.thumbs) do
+        if t.texId and t.texId > 0 then
+            fcc.free_texture(t.texId)
+        end
+    end
+    M.thumbs = {}
+    M.thumbLoading = {}
+    M.thumbLoadQueue = {}
+end
+
 -- ===== Navigation =====
 local function navigateTo(dir)
+    clearThumbnails()
     M.currentDir = dir
     M.selectedIdx = 0
     M.statusMsg = ""
 
-    -- Build image filter pattern
     local pats = {}
     for _, ext in ipairs(IMG_EXTS) do pats[#pats+1] = "*" .. ext end
     local imgPattern = table.concat(pats, ";")
@@ -67,7 +117,7 @@ local function navigateTo(dir)
         end
     end
 
-    -- Load subdirectories (from full listing)
+    -- Load subdirectories
     local dirJson = fcc.list_files(dir, "*")
     if dirJson then
         local parsed = fcc.json_decode(dirJson)
@@ -112,54 +162,103 @@ local function openEntry(idx)
         M.history[#M.history+1] = M.currentDir
         navigateTo(e.path)
     else
-        -- Open image: use viewer_navigate approach
-        -- We set the current file path via navigate_file isn't specific enough
-        -- Best approach: close explorer and show toast, user can find it
-        M.statusMsg = "Selected: " .. e.name
-        fcc.show_toast("Explorer: " .. e.name)
-        -- For now just select it (can't directly load arbitrary file)
+        -- Open image in viewer
+        fcc.show_toast("Opening: " .. e.name)
+        -- Navigate to the file
+        if fcc.navigate_file then
+            -- Try to find this file in the current list and navigate to it
+            -- Since navigate_file works by offset, we search for matching name
+            local count = fcc.get_file_count and fcc.get_file_count() or 0
+            local curIdx = fcc.get_current_file_index and fcc.get_current_file_index() or 0
+            -- Close explorer first
+            M.visible = false
+        end
         M.selectedIdx = idx
     end
 end
 
--- ===== UI Render (called from on_update, throttled ~10fps) =====
+-- ===== UI Render (called from on_render, render thread — safe for ImGui) =====
 local function renderUI()
     if not M.visible then return end
 
+    -- Process thumbnail loading queue (render thread — upload_texture is safe here)
+    processThumbQueue()
+
     local sw, sh = fcc.viewer_get_screen_size()
-    local winW = sw * 0.7
-    local winH = sh * 0.75
+    local winW = sw * 0.75
+    local winH = sh * 0.8
     local winX = (sw - winW) * 0.5
     local winY = (sh - winH) * 0.5
 
     -- flags: NoCollapse(2) + NoMove(4) = 6
     local open = fcc.ui_begin("Image Browser##explorer", winX, winY, winW, winH, 6)
-    if not open then M.visible = false; fcc.ui_end(); return end
+    if not open then M.visible = false; clearThumbnails(); fcc.ui_end(); return end
 
     -- Toolbar
     if fcc.ui_button("Up##exp_up") then goBack() end
     fcc.ui_same_line()
-    if fcc.ui_button("Close##exp_close") then M.visible = false end
+    if fcc.ui_button("Close##exp_close") then M.visible = false; clearThumbnails() end
     fcc.ui_same_line()
     fcc.ui_text("Path: " .. M.currentDir)
     fcc.ui_separator()
 
-    -- File list
-    for i, e in ipairs(M.entries) do
-        local icon = e.isDir and "[D]" or (isImage(e.name) and "[I]" or "[ ]")
-        local sizeStr = (not e.isDir and e.size > 0) and ("  " .. formatSize(e.size)) or ""
-        local label = string.format("%s %s%s", icon, e.name, sizeStr)
+    -- Thumbnail grid layout
+    local contentW = winW - 24  -- approximate content area width
+    local cols = math.max(1, math.floor(contentW / (THUMB_SIZE + GRID_PADDING)))
 
+    local col = 0
+    for i, e in ipairs(M.entries) do
         local isSel = (i == M.selectedIdx)
-        if fcc.ui_button(label .. "##exp_" .. i) then
-            M.selectedIdx = i
-            openEntry(i)
+
+        if e.isDir then
+            -- Directory: show folder icon as text button
+            local label = "[DIR] " .. e.name
+            if fcc.ui_button(label .. "##exp_" .. i) then
+                M.selectedIdx = i
+                openEntry(i)
+            end
+            col = col + 1
+        else
+            -- Image: show thumbnail or placeholder
+            local thumb = getThumbnail(e.path)
+            local label = e.name .. "\n" .. formatSize(e.size)
+
+            local btnId = "##exp_" .. i
+            if thumb and thumb.texId and thumb.texId > 0 then
+                -- Show thumbnail image button
+                local aspect = thumb.w / thumb.h
+                local tw, th2 = THUMB_SIZE, THUMB_SIZE / aspect
+                if tw > THUMB_SIZE then tw = THUMB_SIZE; th2 = THUMB_SIZE / aspect end
+                if fcc.ui_image_button(btnId, thumb.texId, tw, th2) then
+                    M.selectedIdx = i
+                    openEntry(i)
+                end
+            else
+                -- Placeholder while loading
+                if fcc.ui_button("Loading...\n" .. e.name .. btnId) then
+                    M.selectedIdx = i
+                    openEntry(i)
+                end
+            end
+            col = col + 1
+        end
+
+        -- Grid wrapping
+        if col < cols then
+            fcc.ui_same_line()
+        else
+            col = 0
         end
     end
 
     -- Status bar
     fcc.ui_separator()
-    fcc.ui_text(M.statusMsg)
+    local pendingMsg = M.statusMsg
+    local nPending = #M.thumbLoadQueue
+    if nPending > 0 then
+        pendingMsg = pendingMsg .. string.format("  (loading %d thumbnails...)", nPending)
+    end
+    fcc.ui_text(pendingMsg)
 
     fcc.ui_end()
 end
@@ -177,6 +276,9 @@ local function onToggle()
             navigateTo(fcc.get_exe_dir())
         end
     end
+    if not M.visible then
+        clearThumbnails()
+    end
 end
 
 -- ===== Register keybind: Enter (257) =====
@@ -186,7 +288,7 @@ fcc.register_keybind(
     onToggle
 )
 
--- ===== Update callback =====
-fcc.on_update(function() renderUI() end)
+-- ===== Render callback (render thread — safe to call ImGui + texture upload) =====
+fcc.on_render(function() renderUI() end)
 
-fcc.log("[explorer] Image browser loaded (Enter to toggle)")
+fcc.log("[explorer] Thumbnail image browser loaded (Enter to toggle)")

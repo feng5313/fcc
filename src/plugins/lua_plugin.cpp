@@ -93,6 +93,10 @@ static std::condition_variable g_taskQueueCV;
 static std::deque<LuaResult> g_resultQueue;
 static std::mutex g_resultQueueMutex;
 
+// Render-thread UI callbacks (executed inside ImGui frame on main/render thread)
+static std::vector<int> g_cbRenderUI;
+static std::mutex g_luaRenderMutex; // Protects Lua state during render-thread callbacks
+
 static std::thread g_workThread;
 static std::atomic<bool> g_workThreadRunning{false};
 static std::atomic<uint64_t> g_nextTaskId{1};
@@ -1149,6 +1153,22 @@ static int l_ui_slider_int(lua_State* L) {
 }
 static int l_ui_get_time(lua_State* L) { lua_pushnumber(L, g_host->ui_get_time()); return 1; }
 static int l_ui_same_line(lua_State* L) { g_host->ui_same_line(); return 0; }
+static int l_ui_image(lua_State* L) {
+    unsigned int texId = (unsigned int)luaL_checkinteger(L, 1);
+    float w = (float)luaL_checknumber(L, 2);
+    float h = (float)luaL_checknumber(L, 3);
+    if (g_host->ui_image) g_host->ui_image(texId, w, h);
+    return 0;
+}
+static int l_ui_image_button(lua_State* L) {
+    const char* label = luaL_checkstring(L, 1);
+    unsigned int texId = (unsigned int)luaL_checkinteger(L, 2);
+    float w = (float)luaL_checknumber(L, 3);
+    float h = (float)luaL_checknumber(L, 4);
+    if (g_host->ui_image_button) lua_pushboolean(L, g_host->ui_image_button(label, texId, w, h));
+    else lua_pushboolean(L, false);
+    return 1;
+}
 static int l_ui_get_window_pos(lua_State* L) { float x,y; g_host->ui_get_window_pos(&x,&y); lua_pushnumber(L,x); lua_pushnumber(L,y); return 2; }
 static int l_ui_get_window_size(lua_State* L) { float w,h; g_host->ui_get_window_size(&w,&h); lua_pushnumber(L,w); lua_pushnumber(L,h); return 2; }
 static int l_ui_set_window_pos(lua_State* L) { g_host->ui_set_window_pos((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2)); return 0; }
@@ -1184,6 +1204,7 @@ static int l_upscale_bilinear(lua_State* L) {
 }
 // ---- Events ----
 static int l_on_update(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbUpdates.push_back(r);} return 0; }
+static int l_on_render(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbRenderUI.push_back(r);} return 0; }
 static int l_on_image_loaded(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbImageLoaded.push_back(r);} return 0; }
 static int l_on_input(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbInputs.push_back(r);} return 0; }
 
@@ -1240,6 +1261,25 @@ static int l_register_keybind(lua_State* L) {
 // ============================================================================
 static void renderDrawCallback(void* /*userdata*/) {
     if (!g_host) return;
+
+    // Execute Lua render-thread UI callbacks (inside ImGui frame, safe to call ImGui)
+    if (g_L && !g_cbRenderUI.empty()) {
+        std::vector<int> cbs;
+        {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbRenderUI;}
+        // Lock Lua state mutex to prevent concurrent access from worker thread
+        std::lock_guard<std::mutex> lk(g_luaRenderMutex);
+        for (int ref : cbs) {
+            int top = lua_gettop(g_L);
+            lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
+            int r = lua_pcall(g_L, 0, 0, 0);
+            if (r != LUA_OK) {
+                const char* err = lua_tostring(g_L, -1);
+                luaLog("[Lua] on_render error: %s", err ? err : "(unknown)");
+            }
+            lua_settop(g_L, top);
+        }
+    }
+
     std::vector<DrawCmd> cmds;
     {
         std::lock_guard<std::mutex> lk(g_drawQueueMutex);
@@ -1487,6 +1527,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"ui_button",l_ui_button},{"ui_separator",l_ui_separator},{"ui_progress",l_ui_progress},
     {"ui_checkbox",l_ui_checkbox},{"ui_slider_float",l_ui_slider_float},{"ui_slider_int",l_ui_slider_int},
     {"ui_get_time",l_ui_get_time},{"ui_same_line",l_ui_same_line},
+    {"ui_image",l_ui_image},{"ui_image_button",l_ui_image_button},
     {"ui_get_window_pos",l_ui_get_window_pos},{"ui_get_window_size",l_ui_get_window_size},
     {"ui_set_window_pos",l_ui_set_window_pos},{"ui_is_window_hovered",l_ui_is_window_hovered},
     {"ui_get_content_region_avail",l_ui_get_content_region_avail},{"ui_set_window_size",l_ui_set_window_size},
@@ -1503,7 +1544,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"has_arg",l_has_arg},{"get_arg_value",l_get_arg_value},
     {"get_embedded_resource",l_get_embedded_resource},
     {"get_music_cover_label",l_get_music_cover_label},{"set_music_cover_label",l_set_music_cover_label},
-    {"on_update",l_on_update},{"on_image_loaded",l_on_image_loaded},{"on_input",l_on_input},
+    {"on_update",l_on_update},{"on_render",l_on_render},{"on_image_loaded",l_on_image_loaded},{"on_input",l_on_input},
     {"upscale_nearest",l_upscale_nearest},{"upscale_bilinear",l_upscale_bilinear},
     {"http_get",l_http_get},{"http_post",l_http_post},
     {"read_file",l_read_file},{"write_file",l_write_file},{"file_exists",l_file_exists},
@@ -1607,6 +1648,7 @@ static void workerThreadFunc() {
 
         for (auto& task : tasks) {
             if (!g_L) break;
+            std::lock_guard<std::mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
             int top = lua_gettop(g_L);
             // Execute code and capture return value as string
             std::string output;
@@ -1644,6 +1686,7 @@ static void workerThreadFunc() {
         // --- Process update callbacks (throttled) ---
         if (g_needUpdateCallback.exchange(false)) {
             if (g_L) {
+                std::lock_guard<std::mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
                 std::vector<int> cbs;
                 {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbUpdates;}
                 double t = g_pendingUpdateTime;
@@ -1674,6 +1717,7 @@ static void workerThreadFunc() {
                 }
             }
             if (hasEvt && g_L) {
+                std::lock_guard<std::mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
                 auto& [source, w, h] = evt;
                 std::vector<int> cbs;
                 {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbImageLoaded;}
@@ -1708,6 +1752,7 @@ static void workerThreadFunc() {
                  auto it = g_keybindHandlers.find(actionId);
                  if (it != g_keybindHandlers.end()) handlerRef = it->second;}
                 if (handlerRef < 0) continue;
+                std::lock_guard<std::mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
                 int top = lua_gettop(g_L);
                 lua_rawgeti(g_L, LUA_REGISTRYINDEX, handlerRef);
                 int r = lua_pcall(g_L, 0, 0, 0);
@@ -1804,11 +1849,15 @@ static void pluginShutdown() {
     g_imageEventCV.notify_all();
     if (g_workThread.joinable()) g_workThread.join();
     // Now safe to close Lua state (worker thread is stopped)
+    // Clear render callbacks first so renderDrawCallback stops touching Lua
+    {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbRenderUI.clear();}
     if (g_luaReady && g_L) {
+        std::lock_guard<std::mutex> rlk(g_luaRenderMutex);
         for (int ref : g_cbUpdates) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
+        for (int ref : g_cbRenderUI) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         for (int ref : g_cbImageLoaded) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         for (int ref : g_cbInputs) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
-        g_cbUpdates.clear(); g_cbImageLoaded.clear(); g_cbInputs.clear();
+        g_cbUpdates.clear(); g_cbRenderUI.clear(); g_cbImageLoaded.clear(); g_cbInputs.clear();
         lua_close(g_L); g_L = nullptr;
     }
     g_luaReady = false;

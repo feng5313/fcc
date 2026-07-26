@@ -265,6 +265,10 @@ typedef struct FccHostApi {
     void (*ui_get_window_size)(float* w, float* h);
     void (*ui_set_window_pos)(float x, float y);
     bool (*ui_is_window_hovered)();
+    // Display a texture (from upload_texture) as an image in the ImGui UI
+    void (*ui_image)(unsigned int texture_id, float w, float h);
+    // ImageButton: returns true if clicked
+    bool (*ui_image_button)(const char* label, unsigned int texture_id, float w, float h);
 
     // ---- v3 additions: plugin interop ----
     // Find another plugin's function table by category.
