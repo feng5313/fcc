@@ -87,6 +87,7 @@ ParticleMesh generateBoltMesh(int segments = 12, float radius = 0.04f, int sides
 ParticleMesh generateSplashCrownMesh(int spokes = 14, float radius = 0.55f);
 ParticleMesh generateRippleRingMesh(int rings = 3, int segments = 40);
 ParticleMesh generateVolumeBoxMesh(); // 体积 raymarch 包围盒代理
+ParticleMesh generateVolumeBoxMeshSubdiv(int subdiv); // 高分辨率体积盒 (水波/水花)
 // 体积步进包围盒 (非造型)
 ParticleMesh generateUnitBoxMesh();
 

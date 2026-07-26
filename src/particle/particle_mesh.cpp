@@ -619,31 +619,44 @@ ParticleMesh generateRippleRingMesh(int rings, int segments) {
 
 // 体积粒子包围盒代理 (仅作 raymarch 域, 不是实体外观)
 ParticleMesh generateVolumeBoxMesh() {
+    return generateVolumeBoxMeshSubdiv(1);
+}
+
+// subdiv>=1: 每面细分成 subdiv×subdiv 四边形 → 提高 FS 采样分辨率 (水波防像素块)
+ParticleMesh generateVolumeBoxMeshSubdiv(int subdiv) {
     ParticleMesh m;
-    // 单位盒 [-0.5,0.5]^3, 向外法线
+    if (subdiv < 1) subdiv = 1;
     const float h = 0.5f;
-    struct { float x,y,z,nx,ny,nz,u,v; } corners[8] = {
-        {-h,-h,-h, -1,-1,-1, 0,0},{ h,-h,-h, 1,-1,-1, 1,0},
-        { h, h,-h, 1, 1,-1, 1,1},{-h, h,-h,-1, 1,-1, 0,1},
-        {-h,-h, h, -1,-1, 1, 0,0},{ h,-h, h, 1,-1, 1, 1,0},
-        { h, h, h, 1, 1, 1, 1,1},{-h, h, h,-1, 1, 1, 0,1},
+    auto addGridFace = [&](float nx, float ny, float nz,
+                           float ox, float oy, float oz,
+                           float ux, float uy, float uz,
+                           float vx, float vy, float vz) {
+        for (int j = 0; j < subdiv; j++) {
+            for (int i = 0; i < subdiv; i++) {
+                float u0 = (float)i / (float)subdiv;
+                float u1 = (float)(i + 1) / (float)subdiv;
+                float v0 = (float)j / (float)subdiv;
+                float v1 = (float)(j + 1) / (float)subdiv;
+                auto vert = [&](float uu, float vv) {
+                    float x = ox + ux * (uu * 2.f - 1.f) * h + vx * (vv * 2.f - 1.f) * h;
+                    float y = oy + uy * (uu * 2.f - 1.f) * h + vy * (vv * 2.f - 1.f) * h;
+                    float z = oz + uz * (uu * 2.f - 1.f) * h + vz * (vv * 2.f - 1.f) * h;
+                    m.vertices.push_back({x, y, z, uu, vv, nx, ny, nz});
+                };
+                uint16_t base = (uint16_t)m.vertices.size();
+                vert(u0, v0); vert(u1, v0); vert(u1, v1); vert(u0, v1);
+                pushTri(m.indices, base, base + 1, base + 2);
+                pushTri(m.indices, base, base + 2, base + 3);
+            }
+        }
     };
-    auto addFace = [&](int a,int b,int c,int d, float nx,float ny,float nz) {
-        uint16_t base = (uint16_t)m.vertices.size();
-        auto push = [&](int i) {
-            auto& q = corners[i];
-            m.vertices.push_back({q.x,q.y,q.z, q.u,q.v, nx,ny,nz});
-        };
-        push(a); push(b); push(c); push(d);
-        pushTri(m.indices, base, base+1, base+2);
-        pushTri(m.indices, base, base+2, base+3);
-    };
-    addFace(0,1,2,3, 0,0,-1); // -Z
-    addFace(4,7,6,5, 0,0, 1); // +Z
-    addFace(0,4,5,1, 0,-1,0); // -Y
-    addFace(3,2,6,7, 0, 1,0); // +Y
-    addFace(0,3,7,4,-1,0,0); // -X
-    addFace(1,5,6,2, 1,0,0); // +X
+    // ±Z ±Y ±X
+    addGridFace(0, 0, -1, 0, 0, -h, 1, 0, 0, 0, 1, 0);
+    addGridFace(0, 0,  1, 0, 0,  h, 1, 0, 0, 0, 1, 0);
+    addGridFace(0, -1, 0, 0, -h, 0, 1, 0, 0, 0, 0, 1);
+    addGridFace(0,  1, 0, 0,  h, 0, 1, 0, 0, 0, 0, 1);
+    addGridFace(-1, 0, 0, -h, 0, 0, 0, 1, 0, 0, 0, 1);
+    addGridFace( 1, 0, 0,  h, 0, 0, 0, 1, 0, 0, 0, 1);
     return m;
 }
 
@@ -655,16 +668,17 @@ bool ParticleMeshLibrary::init() {
     meshes[2]  = generateDandelionMesh(7);
     meshes[3]  = generatePaperMesh(0.15f);
     ParticleMesh volBox = generateVolumeBoxMesh();
+    ParticleMesh volBoxHi = generateVolumeBoxMeshSubdiv(6); // 水波/水花: 更高片元分辨率
     meshes[6]  = volBox; // Snow volume
     // Rain(7): 体积盒仅服务落地水花/水波相位; 雨丝本身仍走全屏 FS
-    meshes[7]  = volBox;
+    meshes[7]  = volBoxHi;
     meshes[8]  = volBox; // Hail volume
     meshes[9]  = volBox; // Lightning volume
     meshes[10] = volBox; // Fire volume
     meshes[11] = volBox; // Steam/fog/cloud volume
     meshes[12] = volBox; // Smoke volume
-    meshes[14] = volBox; // Splash volume
-    meshes[15] = volBox; // Ripple volume
+    meshes[14] = volBoxHi; // Splash volume
+    meshes[15] = volBoxHi; // Ripple volume — 只提分辨率, dens 形状不变
     return true;
 }
 

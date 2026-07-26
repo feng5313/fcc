@@ -1159,8 +1159,8 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     else if (type == 9) { initLife = 0.28f; age01 = 0.15f; }
     else if (type == 10) { velY = 40.0f; initLife = 1.2f; age01 = 0.4f; }
     else if (type == 11 || type == 12) { velY = 10.0f; initLife = 1.2f; age01 = 0.42f; }
-    else if (type == 14) { initLife = 0.55f; age01 = 0.28f; } // 溅射活跃段
-    else if (type == 15) { initLife = 0.85f; age01 = 0.35f; }
+    else if (type == 14) { initLife = 0.45f; age01 = 0.4f; }
+    else if (type == 15) { initLife = 0.7f; age01 = 0.45f; }
     else if (type == 6 || type == 8) { initLife = 2.0f; age01 = 0.3f; }
     particle[4] = velX;
     particle[5] = velY;
