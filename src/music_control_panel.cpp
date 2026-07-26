@@ -62,8 +62,34 @@ static bool s_popupRectValid = false;
 // 延迟打开封面文件选择对话框
 static bool s_pendingCoverFileDlg = false;
 
-// 延迟下载歌词（通过 Lua 脚本）
+// 延迟下载歌词：异步入队 Lua 任务 + 轮询结果
 static bool s_pendingDownloadLyrics = false;
+static int64_t s_luaTaskId = 0;      // 当前等待的 Lua 任务 ID (>0 = pending)
+static std::string s_luaTaskPath;     // 当前任务对应的音乐文件路径
+
+// fcc_lua_exec / fcc_lua_poll 函数指针类型
+typedef int64_t (*lua_exec_fn)(const char*);
+typedef int64_t (*lua_poll_fn)(char*, int);
+
+// 获取 Lua 插件导出函数 (缓存函数指针)
+static lua_exec_fn getLuaExec() {
+    static lua_exec_fn fn = nullptr;
+    if (!fn) {
+        HMODULE h = LoadLibraryA("plugins/fcc_lua_plugin.dll");
+        if (!h) h = LoadLibraryA("fcc_lua_plugin.dll");
+        if (h) fn = (lua_exec_fn)GetProcAddress(h, "fcc_lua_exec");
+    }
+    return fn;
+}
+static lua_poll_fn getLuaPoll() {
+    static lua_poll_fn fn = nullptr;
+    if (!fn) {
+        HMODULE h = LoadLibraryA("plugins/fcc_lua_plugin.dll");
+        if (!h) h = LoadLibraryA("fcc_lua_plugin.dll");
+        if (h) fn = (lua_poll_fn)GetProcAddress(h, "fcc_lua_poll");
+    }
+    return fn;
+}
 
 // 延迟保存内嵌歌词
 static bool s_pendingSaveEmbeddedLyrics = false;
@@ -1359,31 +1385,39 @@ bool renderMusicControlPanel() {
 #endif
     }
 
-    // 延迟处理歌词下载（通过 Lua 脚本完成搜索+选择+下载）
+    // 异步歌词下载：入队 Lua 任务（主线程不阻塞）
     if(s_pendingDownloadLyrics){
         s_pendingDownloadLyrics = false;
         std::string curPath = v.currentSource;
         if(!curPath.empty()){
-            // 在后台线程中通过 fcc_lua_plugin.dll 的导出函数执行搜索+下载脚本
-            std::thread([curPath](){
-                // 转义路径中的单引号
-                std::string escPath = curPath;
-                for(size_t pos = 0; (pos = escPath.find('\'', pos)) != std::string::npos; )
-                    escPath.replace(pos, 1, "\\'");
-                std::string code = "fcc.download_lyrics('" + escPath + "')";
-#ifdef _WIN32
-                HMODULE hLuaDll = LoadLibraryA("plugins/fcc_lua_plugin.dll");
-                if(!hLuaDll) hLuaDll = LoadLibraryA("fcc_lua_plugin.dll");
-                if(hLuaDll){
-                    typedef int (*lua_exec_fn)(const char*);
-                    auto fn = (lua_exec_fn)GetProcAddress(hLuaDll, "fcc_lua_exec");
-                    if(fn) fn(code.c_str());
-                    FreeLibrary(hLuaDll);
-                }
-#endif
-            }).detach();
+            // 转义路径中的单引号
+            std::string escPath = curPath;
+            for(size_t pos = 0; (pos = escPath.find('\'', pos)) != std::string::npos; )
+                escPath.replace(pos, 1, "\\'");
+            std::string code = "fcc.download_lyrics('" + escPath + "')";
+            auto fn = getLuaExec();
+            if(fn){
+                s_luaTaskId = fn(code.c_str());
+                s_luaTaskPath = curPath;
+            }
             v.needsUpdate = true;
             setPanelResident(v);
+        }
+    }
+
+    // 轮询 Lua 任务结果（主线程，非阻塞）
+    if(s_luaTaskId > 0){
+        auto pollFn = getLuaPoll();
+        if(pollFn){
+            char buf[4096];
+            int64_t resultId = pollFn(buf, sizeof(buf));
+            if(resultId > 0){
+                // 任务完成
+                s_luaTaskId = 0;
+                s_luaTaskPath.clear();
+                // 结果在 buf 中（如果需要处理）
+            }
+            // resultId == 0: 无结果，跳过，下一帧继续轮询
         }
     }
 

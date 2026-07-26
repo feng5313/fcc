@@ -53,9 +53,7 @@ static std::vector<int> g_cbUpdates;
 static std::vector<int> g_cbImageLoaded;
 static std::vector<int> g_cbInputs;
 
-// Thread for async event processing
-static std::thread g_eventThread;
-static std::atomic<bool> g_eventThreadRunning{false};
+// Thread for async event processing (legacy, replaced by g_workThread)
 
 // Pending image events
 static std::deque<std::tuple<std::string, int, int>> g_pendingImageEvents;
@@ -67,9 +65,40 @@ static std::mutex g_callbackMutex;
 
 static std::atomic<bool> g_shuttingDown{false};
 
-// Lua state mutex: ensures fcc_lua_exec (background threads) and pluginUpdate
-// (main thread) never access the Lua state concurrently.
-static std::mutex g_luaStateMutex;
+// ============================================================================
+// Async task queue + worker thread + result polling
+// ARCHITECTURE (MANDATORY — do NOT bypass):
+//   - Main thread: enqueues tasks via fcc_lua_exec(), polls results via fcc_lua_poll()
+//   - Worker thread: owns the Lua state exclusively, executes tasks, stores results
+//   - NO other thread may touch g_L. No locks needed around Lua state access.
+// ============================================================================
+
+struct LuaTask {
+    std::string code;       // Lua code to execute
+    uint64_t id = 0;        // Unique task ID
+};
+
+struct LuaResult {
+    uint64_t id = 0;
+    std::string output;     // Result string (from Lua return value or print)
+    bool ok = false;
+    std::string error;      // Error message if !ok
+};
+
+static std::deque<LuaTask> g_taskQueue;
+static std::mutex g_taskQueueMutex;
+static std::condition_variable g_taskQueueCV;
+
+static std::deque<LuaResult> g_resultQueue;
+static std::mutex g_resultQueueMutex;
+
+static std::thread g_workThread;
+static std::atomic<bool> g_workThreadRunning{false};
+static std::atomic<uint64_t> g_nextTaskId{1};
+
+// Pending update/image events for worker thread to process
+static std::atomic<bool> g_needUpdateCallback{false};
+static double g_pendingUpdateTime = 0.0;
 
 // ============================================================================
 // Helper: log via host API
@@ -1253,38 +1282,110 @@ static void loadAutoScripts() {
 }
 
 // ============================================================================
-// Async image event processing thread
+// Worker thread: owns Lua state exclusively
+// Processes: exec tasks, update callbacks, image-loaded callbacks
 // ============================================================================
-static void eventThreadFunc() {
-    while (g_eventThreadRunning.load()) {
-        std::tuple<std::string, int, int> evt;
+static void workerThreadFunc() {
+    while (g_workThreadRunning.load()) {
+        // --- Drain task queue ---
+        std::vector<LuaTask> tasks;
         {
-            std::unique_lock<std::mutex> lk(g_imageEventMutex);
-            g_imageEventCV.wait_for(lk, std::chrono::milliseconds(50),
-                [] { return !g_pendingImageEvents.empty() || !g_eventThreadRunning.load(); });
-            if (!g_eventThreadRunning.load()) break;
-            if (g_pendingImageEvents.empty()) continue;
-            evt = std::move(g_pendingImageEvents.front());
-            g_pendingImageEvents.pop_front();
-        }
-        auto& [source, w, h] = evt;
-        std::vector<int> cbs;
-        {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbImageLoaded;}
-        if (cbs.empty()) continue;
-        // Lock Lua state to prevent concurrent access with pluginUpdate/fcc_lua_exec
-        std::lock_guard<std::mutex> lk(g_luaStateMutex);
-        if (!g_L) break;
-        for (int ref : cbs) {
-            lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
-            lua_pushstring(g_L, source.c_str());
-            lua_pushinteger(g_L, w);
-            lua_pushinteger(g_L, h);
-            int r = lua_pcall(g_L, 3, 0, 0);
-            if (r != LUA_OK) {
-                const char* err = lua_tostring(g_L, -1);
-                luaLog("[Lua] on_image_loaded error: %s", err ? err : "(unknown)");
+            std::unique_lock<std::mutex> lk(g_taskQueueMutex);
+            g_taskQueueCV.wait_for(lk, std::chrono::milliseconds(10),
+                [] { return !g_taskQueue.empty() || !g_workThreadRunning.load(); });
+            while (!g_taskQueue.empty()) {
+                tasks.push_back(std::move(g_taskQueue.front()));
+                g_taskQueue.pop_front();
             }
-            lua_settop(g_L, 0);
+        }
+        if (!g_workThreadRunning.load()) break;
+
+        for (auto& task : tasks) {
+            if (!g_L) break;
+            int top = lua_gettop(g_L);
+            // Execute code and capture return value as string
+            std::string output;
+            bool ok = true;
+            std::string errMsg;
+
+            // Wrap in a function to capture return value
+            std::string wrapped = "return (function() " + task.code + " end)()";
+            int r = luaL_dostring(g_L, wrapped.c_str());
+            if (r != LUA_OK) {
+                ok = false;
+                const char* err = lua_tostring(g_L, -1);
+                if (err) errMsg = err;
+                luaLog("[Lua] exec error: %s", err ? err : "(unknown)");
+            } else {
+                // Convert return value to string
+                if (lua_isstring(g_L, -1)) {
+                    size_t len; const char* s = lua_tolstring(g_L, -1, &len);
+                    output.assign(s, len);
+                } else if (lua_isnil(g_L, -1)) {
+                    output = "";
+                } else if (lua_isboolean(g_L, -1)) {
+                    output = lua_toboolean(g_L, -1) ? "true" : "false";
+                }
+            }
+            lua_settop(g_L, top);
+
+            // Store result
+            {
+                std::lock_guard<std::mutex> lk(g_resultQueueMutex);
+                g_resultQueue.push_back({task.id, output, ok, errMsg});
+            }
+        }
+
+        // --- Process update callbacks (throttled) ---
+        if (g_needUpdateCallback.exchange(false)) {
+            if (g_L) {
+                std::vector<int> cbs;
+                {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbUpdates;}
+                double t = g_pendingUpdateTime;
+                for (int ref : cbs) {
+                    int top = lua_gettop(g_L);
+                    lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
+                    lua_pushnumber(g_L, t);
+                    int r = lua_pcall(g_L, 1, 0, 0);
+                    if (r != LUA_OK) {
+                        const char* err = lua_tostring(g_L, -1);
+                        luaLog("[Lua] on_update error: %s", err ? err : "(unknown)");
+                    }
+                    lua_settop(g_L, top);
+                }
+            }
+        }
+
+        // --- Process image loaded callbacks ---
+        {
+            std::tuple<std::string, int, int> evt;
+            bool hasEvt = false;
+            {
+                std::lock_guard<std::mutex> lk(g_imageEventMutex);
+                if (!g_pendingImageEvents.empty()) {
+                    evt = std::move(g_pendingImageEvents.front());
+                    g_pendingImageEvents.pop_front();
+                    hasEvt = true;
+                }
+            }
+            if (hasEvt && g_L) {
+                auto& [source, w, h] = evt;
+                std::vector<int> cbs;
+                {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbImageLoaded;}
+                for (int ref : cbs) {
+                    int top = lua_gettop(g_L);
+                    lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
+                    lua_pushstring(g_L, source.c_str());
+                    lua_pushinteger(g_L, w);
+                    lua_pushinteger(g_L, h);
+                    int r = lua_pcall(g_L, 3, 0, 0);
+                    if (r != LUA_OK) {
+                        const char* err = lua_tostring(g_L, -1);
+                        luaLog("[Lua] on_image_loaded error: %s", err ? err : "(unknown)");
+                    }
+                    lua_settop(g_L, top);
+                }
+            }
         }
     }
 }
@@ -1311,33 +1412,19 @@ static void checkImageChanged(double curTime) {
 }
 
 // ============================================================================
-// Per-frame update (throttled)
+// Per-frame update — signals worker thread (never touches Lua state)
 // ============================================================================
 static double s_lastUpdateTime = 0;
 static const double UPDATE_THROTTLE = 0.1;
 static void pluginUpdate(double curTime) {
-    if (!g_luaReady || !g_L) return;
-
-    // Try to lock Lua state. If a background thread (fcc_lua_exec) is running
-    // blocking HTTP requests, skip this frame's callbacks instead of freezing UI.
-    std::unique_lock<std::mutex> lk(g_luaStateMutex, std::try_to_lock);
-    if (!lk.owns_lock()) return;  // Background Lua execution in progress, skip
-
-    std::vector<int> cbs;
-    {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbUpdates;}
-    if (cbs.empty()) return;
+    if (!g_luaReady) return;
+    // Throttle update callbacks
     if (curTime - s_lastUpdateTime < UPDATE_THROTTLE) return;
     s_lastUpdateTime = curTime;
-    for (int ref : cbs) {
-        lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
-        lua_pushnumber(g_L, curTime);
-        int r = lua_pcall(g_L, 1, 0, 0);
-        if (r != LUA_OK) {
-            const char* err = lua_tostring(g_L, -1);
-            luaLog("[Lua] on_update error: %s", err ? err : "(unknown)");
-        }
-        lua_settop(g_L, 0);
-    }
+    // Signal worker thread to process on_update callbacks
+    g_pendingUpdateTime = curTime;
+    g_needUpdateCallback.store(true);
+    g_taskQueueCV.notify_one();
 }
 
 // ============================================================================
@@ -1363,8 +1450,9 @@ static bool pluginInit(const FccHostApi* host) {
 
     loadAutoScripts();
 
-    g_eventThreadRunning.store(true);
-    g_eventThread = std::thread(eventThreadFunc);
+    // Start worker thread (owns Lua state exclusively)
+    g_workThreadRunning.store(true);
+    g_workThread = std::thread(workerThreadFunc);
     checkImageChanged(0.0);
     return true;
 }
@@ -1372,12 +1460,13 @@ static bool pluginInit(const FccHostApi* host) {
 static void pluginShutdown() {
     if (g_host) g_host->log("[Lua] Shutting down...");
     g_shuttingDown.store(true);
-    g_eventThreadRunning.store(false);
+    // Stop worker thread (it owns Lua state, so close after it stops)
+    g_workThreadRunning.store(false);
+    g_taskQueueCV.notify_all();
     g_imageEventCV.notify_all();
-    if (g_eventThread.joinable()) g_eventThread.join();
-    // Wait for any background fcc_lua_exec to finish before closing Lua state
+    if (g_workThread.joinable()) g_workThread.join();
+    // Now safe to close Lua state (worker thread is stopped)
     if (g_luaReady && g_L) {
-        std::lock_guard<std::mutex> lk(g_luaStateMutex);
         for (int ref : g_cbUpdates) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         for (int ref : g_cbImageLoaded) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         for (int ref : g_cbInputs) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
@@ -1396,16 +1485,37 @@ static int pluginCommand(int argc, char** argv) {
         return 0;
     }
     if (!g_luaReady) { fprintf(stderr, "[fcc lua] LuaJIT not initialized\n"); return 1; }
-    lua_createtable(g_L, argc - 2, 0);
-    for (int i = 2; i < argc; i++) { lua_pushstring(g_L, argv[i]); lua_rawseti(g_L, -2, i - 1); }
-    lua_setglobal(g_L, "arg");
-    int r = luaL_dofile(g_L, argv[2]);
-    if (r != LUA_OK) {
-        const char* err = lua_tostring(g_L, -1);
-        fprintf(stderr, "[fcc lua] Error: %s\n", err ? err : "(unknown)");
+    // Enqueue script execution on worker thread and wait for result via poll
+    // For command-line, read file and enqueue as task
+    std::ifstream f(argv[2]);
+    if (!f.is_open()) { fprintf(stderr, "[fcc lua] Cannot open %s\n", argv[2]); return 1; }
+    std::string code((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    f.close();
+    uint64_t taskId = g_nextTaskId.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> lk(g_taskQueueMutex);
+        g_taskQueue.push_back({code, taskId});
     }
-    lua_settop(g_L, 0);
-    return r == LUA_OK ? 0 : 1;
+    g_taskQueueCV.notify_one();
+    // Poll for result (command-line can block)
+    while (true) {
+        LuaResult result;
+        bool got = false;
+        {
+            std::lock_guard<std::mutex> lk(g_resultQueueMutex);
+            if (!g_resultQueue.empty() && g_resultQueue.front().id == taskId) {
+                result = std::move(g_resultQueue.front());
+                g_resultQueue.pop_front();
+                got = true;
+            }
+        }
+        if (got) {
+            if (!result.ok && !result.error.empty())
+                fprintf(stderr, "[fcc lua] Error: %s\n", result.error.c_str());
+            return result.ok ? 0 : 1;
+        }
+        Sleep(10);
+    }
 }
 
 // ============================================================================
@@ -1428,22 +1538,40 @@ const FccPluginApi* fcc_plugin_get_api(void) {
 }
 
 // ============================================================================
-// Exported function: fcc_lua_exec
-// Thread-safe: locks g_luaStateMutex to prevent concurrent Lua state access
-// with pluginUpdate (main thread). This blocks until the Lua code completes,
-// which is fine since callers run on background threads.
+// Exported API — ASYNC EXEC + POLL RESULT
+// ARCHITECTURE (MANDATORY):
+//   fcc_lua_exec(code)  → enqueues task, returns task_id (>0) or -1 on error
+//   fcc_lua_poll(buf, sz) → pops one result into buf, returns task_id or 0 if none
+//   Main thread MUST poll, NEVER block waiting for results.
 // ============================================================================
-extern "C" __declspec(dllexport) int fcc_lua_exec(const char* code) {
-    if (!g_luaReady || !g_L || !code) return -1;
+
+// Enqueue Lua code for async execution on worker thread.
+// Returns: task_id > 0 on success, -1 on error.
+// Thread-safe, non-blocking.
+extern "C" __declspec(dllexport) int64_t fcc_lua_exec(const char* code) {
+    if (!g_luaReady || !code || !g_L) return -1;
     if (g_shuttingDown.load()) return -1;
-    std::lock_guard<std::mutex> lk(g_luaStateMutex);
-    if (!g_L) return -1;  // Re-check after acquiring lock (may have been closed)
-    int top = lua_gettop(g_L);
-    int r = luaL_dostring(g_L, code);
-    if (r != LUA_OK) {
-        const char* err = lua_tostring(g_L, -1);
-        luaLog("[Lua] fcc_lua_exec error: %s", err ? err : "(unknown)");
+    uint64_t taskId = g_nextTaskId.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> lk(g_taskQueueMutex);
+        g_taskQueue.push_back({std::string(code), taskId});
     }
-    lua_settop(g_L, top);
-    return r;
+    g_taskQueueCV.notify_one();
+    return (int64_t)taskId;
+}
+
+// Poll for a completed task result (non-blocking).
+// Writes result string to buf (up to sz bytes), returns task_id or 0 if no result ready.
+// Thread-safe, non-blocking.
+extern "C" __declspec(dllexport) int64_t fcc_lua_poll(char* buf, int sz) {
+    if (!buf || sz <= 0) return 0;
+    std::lock_guard<std::mutex> lk(g_resultQueueMutex);
+    if (g_resultQueue.empty()) return 0;
+    LuaResult r = std::move(g_resultQueue.front());
+    g_resultQueue.pop_front();
+    int n = (int)r.output.size();
+    if (n > sz - 1) n = sz - 1;
+    memcpy(buf, r.output.c_str(), n);
+    buf[n] = 0;
+    return (int64_t)r.id;
 }
