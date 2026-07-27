@@ -20,6 +20,7 @@
 #include "../image_decoder.h"
 #include "../image_save.h"
 #include "../image_list.h"
+#include "../image_ops.h"  // showImage() — needed by navigation callbacks
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -44,6 +45,21 @@
 #include <mutex>
 
 namespace fs = std::filesystem;
+
+// fs::path → UTF-8 string (MSVC: .string() returns system codepage, not UTF-8)
+static std::string pathToUtf8(const fs::path& p) {
+#ifdef _WIN32
+    std::wstring ws = p.wstring();
+    if (ws.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return p.string();
+    std::string s(len - 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
+    return s;
+#else
+    return p.string();
+#endif
+}
 
 // ============================================================================
 // Helper: check if extension is supported by a plugin (for image_list.cpp)
@@ -249,6 +265,8 @@ static void cb_config_set_bool(const char* key, bool val) {
         g_config.airwaveEnabled = val; changed = true;
     } else if (strcmp(key, "airwavePanelOpen") == 0) {
         g_config.airwavePanelOpen = val; changed = true; persist = false;
+    } else if (strcmp(key, "__plugin_fullscreen_ui") == 0) {
+        g_viewer.pluginFullscreenUI = val; persist = false;
     }
     if (changed && persist) settingsSave();  // 同步到fcc.json
 }
@@ -285,10 +303,13 @@ static void  cb_viewer_get_screen_size(int* w, int* h) { *w = (int)g_viewer.scre
 static void  cb_viewer_get_image_size(int* w, int* h) { *w = g_viewer.currentNaturalW; *h = g_viewer.currentNaturalH; }
 static const char* cb_viewer_get_current_source() { return g_viewer.currentSource.c_str(); }
 static void  cb_viewer_navigate(int delta) {
-    int idx = g_viewer.images.currentIndex() + delta;
-    if (idx >= 0 && idx < (int)g_viewer.images.size()) {
-        // Will be handled by main loop
-    }
+    if (delta == 0) return;
+    int n = (int)g_viewer.images.size();
+    if (n == 0) return;
+    int newIdx = g_viewer.images.currentIndex() + delta;
+    while (newIdx < 0) newIdx += n;
+    while (newIdx >= n) newIdx -= n;
+    showImage(newIdx);
 }
 // Music display size control
 static void  cb_viewer_get_base_size(float* w, float* h) { *w = g_viewer.baseW; *h = g_viewer.baseH; }
@@ -307,6 +328,7 @@ static const uint8_t* cb_get_texture_pixels(int* w, int* h) {
 #ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t handle);
+extern "C" void* dx11GetTextureSRV(uint32_t handle);
 #endif
 
 static unsigned int cb_upload_texture(const uint8_t* rgba, int w, int h) {
@@ -443,10 +465,12 @@ static bool cb_ui_begin(const char* title, float x, float y, float w, float h, i
     //        32=不设置位置(让ImGui完全自管理)
     bool noSetPos = (flags & 32) != 0;
     if (!noSetPos && x >= 0 && y >= 0)
-        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
+        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Appearing);
     if (w > 0 && h > 0) {
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Appearing);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(200, 150), ImVec2(4096, 4096));
+        // Remove the size constraint that was clamping to 4096 max —
+        // fullscreen windows need actual screen dimensions.
+        ImGui::SetNextWindowSizeConstraints(ImVec2(1, 1), ImVec2(16384, 16384));
     }
     // 用静态map存储每个窗口的open状态, 使X关闭按钮可用
     // 仅对插件窗口(含##)启用, 本体窗口保持原行为
@@ -540,16 +564,23 @@ static bool cb_ui_is_window_hovered() {
     return ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
 }
 static void cb_ui_image(unsigned int texture_id, float w, float h) {
-    // DX11 texture handles need to be converted to ImGui texture ID
 #ifdef FCC_USE_DX11
-    ImGui::Image((ImTextureID)(intptr_t)texture_id, ImVec2(w, h));
+    // DX11: must convert internal texture handle to SRV pointer for ImGui
+    void* srv = dx11GetTextureSRV(texture_id);
+    if (srv) {
+        ImGui::Image((ImTextureID)(intptr_t)srv, ImVec2(w, h));
+    }
 #else
     ImGui::Image((ImTextureID)(intptr_t)texture_id, ImVec2(w, h));
 #endif
 }
 static bool cb_ui_image_button(const char* label, unsigned int texture_id, float w, float h) {
 #ifdef FCC_USE_DX11
-    return ImGui::ImageButton(label, (ImTextureID)(intptr_t)texture_id, ImVec2(w, h));
+    void* srv = dx11GetTextureSRV(texture_id);
+    if (srv) {
+        return ImGui::ImageButton(label, (ImTextureID)(intptr_t)srv, ImVec2(w, h));
+    }
+    return false;
 #else
     return ImGui::ImageButton(label, (ImTextureID)(intptr_t)texture_id, ImVec2(w, h));
 #endif
@@ -749,11 +780,11 @@ static int cb_list_files(const char* dir, const char* pattern,
     std::error_code ec;
     for (auto& entry : fs::directory_iterator(dirPath, ec)) {
         if (ec) break;
-        std::string name = entry.path().filename().string();
+        std::string name = pathToUtf8(entry.path().filename());
 
         // Filter by extension
         if (!exts.empty()) {
-            std::string ext = entry.path().extension().string();
+            std::string ext = pathToUtf8(entry.path().extension());
             for (auto& c : ext) c = (char)tolower((unsigned char)c);
             bool match = false;
             for (auto& e : exts) {
@@ -825,14 +856,286 @@ static bool cb_move_file(const char* src, const char* dst) {
 }
 static bool cb_delete_file(const char* path) {
     if (!path) return false;
+#ifdef _WIN32
+    extern HWND g_hwnd;
+    std::string spath(path);
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, spath.c_str(), -1, nullptr, 0);
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, spath.c_str(), -1, wpath.data(), wlen);
+    wpath.push_back(L'\0');
+    SHFILEOPSTRUCTW fos = {};
+    fos.hwnd = g_hwnd;
+    fos.wFunc = FO_DELETE;
+    fos.pFrom = wpath.c_str();
+    fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
+    return SHFileOperationW(&fos) == 0;
+#else
     std::error_code ec;
     return fs::remove(utf8ToPath(std::string(path)), ec);
+#endif
 }
 static bool cb_create_dir(const char* path) {
     if (!path) return false;
     std::error_code ec;
     fs::create_directories(utf8ToPath(std::string(path)), ec);
     return !ec;
+}
+
+// ---- v10: Independent async thumbnail pipeline ----
+// Separate from main preloader to avoid polluting g_pixelCache with tiny thumbnails.
+// Uses its own thread + cache.
+#include "../image_decoder.h"  // decodeFileDownsampled
+
+struct ThumbEntry {
+    std::vector<uint8_t> pixels;
+    int w = 0, h = 0;
+    int origW = 0, origH = 0;  // original image dimensions (before downsampling)
+    bool ready = false;
+    bool failed = false;
+    bool processing = false;  // being decoded by a worker thread
+};
+
+static std::unordered_map<std::string, ThumbEntry> s_thumbCache;
+static std::mutex s_thumbMutex;
+static std::deque<std::pair<std::string, int>> s_thumbQueue; // path, maxDim
+static std::mutex s_thumbQueueMutex;
+static std::condition_variable s_thumbCV;
+static std::atomic<bool> s_thumbThreadRunning{false};
+static std::vector<std::thread> s_thumbThreads;  // thread pool for parallel decode
+static const int THUMB_THREAD_COUNT = std::max(2, std::min(8, (int)std::thread::hardware_concurrency()));
+
+static void thumbWorker() {
+    while (s_thumbThreadRunning.load()) {
+        std::pair<std::string, int> item;
+        {
+            std::unique_lock<std::mutex> lk(s_thumbQueueMutex);
+            s_thumbCV.wait_for(lk, std::chrono::milliseconds(50),
+                [] { return !s_thumbQueue.empty() || !s_thumbThreadRunning.load(); });
+            if (!s_thumbThreadRunning.load()) return;
+            if (s_thumbQueue.empty()) continue;
+            item = s_thumbQueue.front();
+            s_thumbQueue.pop_front();
+        }
+        // Check if already decoded or being processed by another thread
+        {
+            std::lock_guard<std::mutex> lk(s_thumbMutex);
+            auto it = s_thumbCache.find(item.first);
+            if (it != s_thumbCache.end() && (it->second.ready || it->second.failed || it->second.processing)) continue;
+            s_thumbCache[item.first].processing = true;  // claim ownership
+        }
+        // Decode thumbnail at small size
+        PixelData pd = decodeFileDownsampled(item.first, item.second);
+        if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
+            std::lock_guard<std::mutex> lk(s_thumbMutex);
+            auto& e = s_thumbCache[item.first];
+            e.processing = false;
+            e.failed = true;
+            continue;
+        }
+        std::lock_guard<std::mutex> lk(s_thumbMutex);
+        auto& e = s_thumbCache[item.first];
+        size_t sz = (size_t)pd.w * pd.h * 4;
+        e.pixels.assign(pd.pixels->data(), pd.pixels->data() + sz);
+        e.w = pd.w; e.h = pd.h; e.ready = true;
+        e.origW = pd.origW; e.origH = pd.origH;
+        e.processing = false;
+    }
+}
+
+static void ensureThumbThread() {
+    if (!s_thumbThreadRunning.load()) {
+        s_thumbThreadRunning.store(true);
+        s_thumbThreads.clear();
+        for (int i = 0; i < THUMB_THREAD_COUNT; i++) {
+            s_thumbThreads.emplace_back(thumbWorker);
+        }
+    }
+}
+
+static void cb_request_thumbnail(const char* path, int maxDim) {
+    if (!path || !path[0]) return;
+    std::string spath(path);
+    if (maxDim <= 0) maxDim = 128;
+    {
+        std::lock_guard<std::mutex> lk(s_thumbMutex);
+        auto it = s_thumbCache.find(spath);
+        if (it != s_thumbCache.end() && 
+            (it->second.ready || it->second.failed || it->second.processing)) return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(s_thumbQueueMutex);
+        for (auto& q : s_thumbQueue) if (q.first == spath) return; // dedup
+        s_thumbQueue.push_back({spath, maxDim});
+    }
+    ensureThumbThread();
+    s_thumbCV.notify_all();  // wake all pool threads to process queue in parallel
+}
+
+static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
+                                       int* outOrigW, int* outOrigH) {
+    if (!path || !path[0]) return 0;
+    std::string spath(path);
+    ThumbEntry entry;
+    bool found = false;
+    {
+        std::lock_guard<std::mutex> lk(s_thumbMutex);
+        auto it = s_thumbCache.find(spath);
+        if (it == s_thumbCache.end()) return 0;
+        if (!it->second.ready) return 0;
+        entry = it->second;
+        // Remove from cache (one-shot: caller uploads to GPU)
+        s_thumbCache.erase(it);
+        found = true;
+    }
+    if (!found || entry.pixels.empty()) return 0;
+#ifdef FCC_USE_DX11
+    unsigned int tex = dx11CreateTexture(entry.pixels.data(), entry.w, entry.h);
+#else
+    unsigned int tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, entry.w, entry.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, entry.pixels.data());
+    glBindTexture(GL_TEXTURE_2D, 0);
+#endif
+    if (outW) *outW = entry.w;
+    if (outH) *outH = entry.h;
+    if (outOrigW) *outOrigW = entry.origW;
+    if (outOrigH) *outOrigH = entry.origH;
+    return tex;
+}
+
+static void cb_free_thumbnail(unsigned int texId) {
+    if (!texId) return;
+#ifdef FCC_USE_DX11
+    dx11DestroyTexture(texId);
+#else
+    glDeleteTextures(1, &texId);
+#endif
+}
+
+// ---- v11: ImGui layout API ----
+static bool cb_ui_begin_child(const char* id, float w, float h, int border) {
+    return ImGui::BeginChild(id, ImVec2(w, h), border != 0);
+}
+static void cb_ui_end_child() { ImGui::EndChild(); }
+static void cb_ui_push_style_color(int target, float r, float g, float b, float a) {
+    ImGui::PushStyleColor(target, ImVec4(r, g, b, a));
+}
+static void cb_ui_pop_style_color(int n) { ImGui::PopStyleColor(n > 0 ? n : 1); }
+static void cb_ui_set_cursor_pos(float x, float y) { ImGui::SetCursorPos(ImVec2(x, y)); }
+static void cb_ui_get_cursor_pos(float* x, float* y) {
+    ImVec2 p = ImGui::GetCursorPos();
+    if (x) *x = p.x; if (y) *y = p.y;
+}
+static void cb_ui_calc_text_size(const char* text, float* outW, float* outH) {
+    ImVec2 s = ImGui::CalcTextSize(text);
+    if (outW) *outW = s.x; if (outH) *outH = s.y;
+}
+static void cb_ui_set_scroll_here_y(float centerRatio) { ImGui::SetScrollHereY(centerRatio); }
+static bool cb_ui_invisible_button(const char* id, float w, float h) {
+    return ImGui::InvisibleButton(id, ImVec2(w, h));
+}
+static void cb_ui_draw_rect_filled(float x, float y, float w, float h, float r, float g, float b, float a) {
+    // x,y are window-local coordinates — SAME system as SetCursorPos.
+    // SetCursorPos(local) → CursorPos = window->Pos - scroll + local
+    // (imgui.cpp:11661, NO WindowPadding in this formula)
+    ImVec2 winPos = ImGui::GetWindowPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float sx = winPos.x + x - ImGui::GetScrollX();
+    float sy = winPos.y + y - ImGui::GetScrollY();
+    dl->AddRectFilled(
+        ImVec2(sx, sy),
+        ImVec2(sx + w, sy + h),
+        IM_COL32((int)(r*255), (int)(g*255), (int)(b*255), (int)(a*255)));
+}
+static float cb_ui_get_scroll_y() {
+    return ImGui::GetScrollY();
+}
+static bool cb_ui_input_text(const char* id, char* buf, int bufSize, const char* hint) {
+    ImGuiInputTextFlags flags = ImGuiInputTextFlags_None;
+    if (hint && hint[0]) {
+        // Use ImGui input text with hint via BeginChild trick — actually just use InputTextWithHint
+        return ImGui::InputTextWithHint(id, hint, buf, bufSize, flags);
+    }
+    return ImGui::InputText(id, buf, bufSize, flags);
+}
+
+// ---- v12: Popup / context menu / item state ----
+static void cb_ui_open_popup(const char* id) {
+    ImGui::OpenPopup(id);
+}
+static bool cb_ui_begin_popup(const char* id) {
+    return ImGui::BeginPopup(id);
+}
+static void cb_ui_end_popup() {
+    ImGui::EndPopup();
+}
+static bool cb_ui_menu_item(const char* label, const char* shortcut, bool selected, bool enabled) {
+    return ImGui::MenuItem(label, shortcut, selected, enabled);
+}
+static bool cb_ui_selectable(const char* label, bool selected) {
+    return ImGui::Selectable(label, selected);
+}
+static bool cb_ui_combo(const char* label, int* current, const char* items_separated_by_zeros) {
+    return ImGui::Combo(label, current, items_separated_by_zeros);
+}
+static bool cb_ui_is_item_hovered() {
+    return ImGui::IsItemHovered();
+}
+static bool cb_ui_is_item_double_clicked() {
+    // ImGui 1.92+ removed IsItemDoubleClicked. Use IsItemHovered + IsMouseDoubleClicked.
+    return ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+}
+
+// ---- v13: Style variables and context menu ----
+static void cb_ui_push_style_var_float(int target, float val) {
+    ImGui::PushStyleVar(target, val);
+}
+static void cb_ui_push_style_var_vec2(int target, float x, float y) {
+    ImGui::PushStyleVar(target, ImVec2(x, y));
+}
+static void cb_ui_pop_style_var(int n) {
+    if (n > 0) ImGui::PopStyleVar(n);
+}
+static bool cb_ui_begin_popup_context_item(const char* id) {
+    return ImGui::BeginPopupContextItem(id);
+}
+
+// ---- v14: i18n and mouse position ----
+static const char* cb_tr(const char* key) {
+    return I18n::instance().tr(key);
+}
+static void cb_ui_get_mouse_pos(float* x, float* y) {
+    ImVec2 p = ImGui::GetMousePos();
+    if (x) *x = p.x;
+    if (y) *y = p.y;
+}
+static const char* cb_get_language() {
+    return I18n::instance().currentLanguageCode().c_str();
+}
+static void cb_add_translation(const char* lang_code, const char* key, const char* value) {
+    I18n::instance().setTranslation(lang_code, key, value);
+}
+static int cb_remove_file_from_list(const char* path) {
+    if (!path || !path[0]) return 0;
+    std::string spath(path);
+    // Find index by source path
+    int targetIdx = -1;
+    for (int i = 0; i < (int)g_viewer.images.size(); i++) {
+        if (g_viewer.images.source(i) == spath) { targetIdx = i; break; }
+    }
+    if (targetIdx < 0) return 0;
+    int newIdx = g_viewer.images.removeAt(targetIdx);
+    if (g_viewer.images.empty()) {
+        g_viewer.shouldExit = true;  // no files left — exit program
+        return 1;
+    }
+    showImage(newIdx);
+    return 0;
 }
 
 // ---- v3: plugin interop ----
@@ -1196,8 +1499,15 @@ static const char* cb_get_current_file_path() {
     return g_viewer.currentSource.c_str();
 }
 static void cb_navigate_file(int delta) {
-    // Trigger navigation via viewer
-    g_viewer.needsUpdate = true;
+    // Navigate to image at (currentIndex + delta) within the image list
+    if (delta == 0) return;
+    int newIdx = g_viewer.images.currentIndex() + delta;
+    int n = (int)g_viewer.images.size();
+    if (n == 0) return;
+    // Wrap around for convenience
+    while (newIdx < 0) newIdx += n;
+    while (newIdx >= n) newIdx -= n;
+    showImage(newIdx);
 }
 static int cb_get_file_count() {
     return (int)g_viewer.images.size();
@@ -1339,7 +1649,7 @@ static void cb_keybind_register_binding(const char* actionId, int inputType,
 }
 
 // ---- v5: Music cover overlay sync ----
-#include "../image_ops.h"
+// (image_ops.h already included at top)
 static void cb_sync_music_overlay() {
     syncMusicOverlayKey();
     g_viewer.needsUpdate = true;
@@ -1605,6 +1915,44 @@ void PluginHost::buildHostApi() {
     m_hostApi->move_file = cb_move_file;
     m_hostApi->delete_file = cb_delete_file;
     m_hostApi->create_dir = cb_create_dir;
+
+    // v10: Independent async thumbnail pipeline
+    m_hostApi->request_thumbnail = cb_request_thumbnail;
+    m_hostApi->poll_thumbnail = cb_poll_thumbnail;
+    m_hostApi->free_thumbnail = cb_free_thumbnail;
+    // v11: ImGui layout API
+    m_hostApi->ui_begin_child = cb_ui_begin_child;
+    m_hostApi->ui_end_child = cb_ui_end_child;
+    m_hostApi->ui_push_style_color = cb_ui_push_style_color;
+    m_hostApi->ui_pop_style_color = cb_ui_pop_style_color;
+    m_hostApi->ui_set_cursor_pos = cb_ui_set_cursor_pos;
+    m_hostApi->ui_get_cursor_pos = cb_ui_get_cursor_pos;
+    m_hostApi->ui_calc_text_size = cb_ui_calc_text_size;
+    m_hostApi->ui_set_scroll_here_y = cb_ui_set_scroll_here_y;
+    m_hostApi->ui_invisible_button = cb_ui_invisible_button;
+    m_hostApi->ui_draw_rect_filled = cb_ui_draw_rect_filled;
+    m_hostApi->ui_get_scroll_y = cb_ui_get_scroll_y;
+    m_hostApi->ui_input_text = cb_ui_input_text;
+    // v12: popup/menu/item-state
+    m_hostApi->ui_open_popup = cb_ui_open_popup;
+    m_hostApi->ui_begin_popup = cb_ui_begin_popup;
+    m_hostApi->ui_end_popup = cb_ui_end_popup;
+    m_hostApi->ui_menu_item = cb_ui_menu_item;
+    m_hostApi->ui_selectable = cb_ui_selectable;
+    m_hostApi->ui_combo = cb_ui_combo;
+    m_hostApi->ui_is_item_hovered = cb_ui_is_item_hovered;
+    m_hostApi->ui_is_item_double_clicked = cb_ui_is_item_double_clicked;
+    // v13: style variables and context menu
+    m_hostApi->ui_push_style_var_float = cb_ui_push_style_var_float;
+    m_hostApi->ui_push_style_var_vec2 = cb_ui_push_style_var_vec2;
+    m_hostApi->ui_pop_style_var = cb_ui_pop_style_var;
+    m_hostApi->ui_begin_popup_context_item = cb_ui_begin_popup_context_item;
+    // v14: i18n and mouse position
+    m_hostApi->tr = cb_tr;
+    m_hostApi->ui_get_mouse_pos = cb_ui_get_mouse_pos;
+    m_hostApi->get_language = cb_get_language;
+    m_hostApi->add_translation = cb_add_translation;
+    m_hostApi->remove_file_from_list = cb_remove_file_from_list;
 }
 
 // ============================================================================
@@ -2057,6 +2405,14 @@ bool PluginHost::load(bool mpvEnabled) {
 
 void PluginHost::unload() {
 #ifdef _WIN32
+    // Stop thumbnail thread pool
+    s_thumbThreadRunning.store(false);
+    s_thumbCV.notify_all();
+    for (auto& t : s_thumbThreads) {
+        if (t.joinable()) t.join();
+    }
+    s_thumbThreads.clear();
+
     // Wait for async scanning to finish
     while (m_pluginsScanning.load(std::memory_order_acquire)) Sleep(1);
     while (m_mpvLoading.load(std::memory_order_acquire)) Sleep(1);

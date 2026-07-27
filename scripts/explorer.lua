@@ -1,294 +1,664 @@
--- explorer.lua — Thumbnail Image Browser for fcc
--- Toggle with Enter key
--- Features: thumbnail grid, directory browsing, click to open images
+-- ===========================================================================
+-- explorer.lua v9 — Picasa-style Bottom Filmstrip for fcc
+--
+-- Key design:
+--   • Background: COL_WindowBg alpha=0.5 (50% transparent, see-through to image)
+--   • No thumbnail borders (clean Picasa look)
+--   • Progressive edge scroll: 0.2x~10x reference speed, mouse position drives speed
+--   • i18n: Lua-managed translations via fcc.add_translation + fcc.tr (5 languages)
+--   • Click navigation deferred to post-End (fixes frame stutter)
+--   • Frame-rate-independent smooth scroll (exponential decay, dt-aware)
+--   • Center-on-current: snapNext prevents open-jump; smoothApproach handles rest
+--   • Short-list centering via animated M_contentOffset (no jump on transitions)
+--   • Delete: recycle bin + remove from list + auto-advance + toast notification
+-- ===========================================================================
 
 local M = {}
 
--- ===== State =====
-M.visible = false
-M.currentDir = ""
-M.entries = {}        -- {name=, size=, isDir=, path=}
-M.selectedIdx = 0
-M.history = {}
-M.statusMsg = ""
+-- ── ImGui style var indices ─────────────────────────────────────────────────
+local SVAR_WindowPadding     = 2
+local SVAR_WindowRounding    = 3
+local SVAR_WindowBorderSize  = 4
+local SVAR_ItemSpacing       = 14
 
--- Thumbnail cache: path → {texId=, w=, h=}
-M.thumbs = {}
-M.thumbLoading = {}   -- paths currently queued for loading
-M.thumbLoadQueue = {} -- FIFO queue of paths to load
+-- ── ImGuiCol indices ────────────────────────────────────────────────────────
+local COL_WindowBg = 2
+local COL_PopupBg  = 4
+local COL_Border   = 5
 
--- Layout
-local THUMB_SIZE = 120
-local GRID_PADDING = 8
-local MAX_THUMBS_PER_FRAME = 2  -- decode N thumbnails per frame (avoid stutter)
+-- ── Window flag bits (custom decodeWinFlags mapping, NOT standard ImGui) ─────
+-- 1=NoResize  2=NoCollapse  4=NoMove  16=NoScrollbar  64=NoTitleBar
+local WIN_FLAGS = 1 + 2 + 4 + 16 + 64  -- = 87
 
-local IMG_EXTS = {".jpg",".jpeg",".png",".bmp",".tga",".gif",".webp",".tif",".tiff",".heic",".avif",".jxl",".svg",".ico",".pcx"}
+-- ── Palette (50% transparent → alpha=0.5, see through to image below) ───────
+local C = {
+    barBg    = {0.071, 0.071, 0.082, 0.5},
+    tDim     = {0.430, 0.430, 0.470, 1.0},
+}
 
--- ===== Helpers =====
-local function isImage(name)
-    local lower = name:lower()
-    for _, ext in ipairs(IMG_EXTS) do
-        if lower:sub(-#ext) == ext then return true end
-    end
-    return false
-end
+-- ── Layout ──────────────────────────────────────────────────────────────────
+local ThumbSizes = {48, 64, 80, 96, 112, 128}
+local thumbIdx   = 4
+local THUMB_GAP  = 4
+local BAR_PAD    = 8
+local function THUMB()  return ThumbSizes[thumbIdx] end
+local function CELL_W() return THUMB() + THUMB_GAP end
+local function BAR_H()  return math.floor(THUMB() * 1.35) + BAR_PAD * 2 end
 
-local function formatSize(sz)
-    if sz < 1024 then return sz .. " B"
-    elseif sz < 1048576 then return string.format("%.1f KB", sz / 1024)
-    elseif sz < 1073741824 then return string.format("%.1f MB", sz / 1048576)
-    else return string.format("%.1f GB", sz / 1073741824) end
-end
+-- ── Animation constants ─────────────────────────────────────────────────────
+local EDGE_ZONE_FRAC  = 0.15
+local SCROLL_REF      = 200    -- reference scroll speed (px/s)
+local EDGE_MIN_SPEED  = SCROLL_REF * 0.2   -- 40 px/s at zone start (20% of ref)
+local EDGE_MAX_SPEED  = SCROLL_REF * 30    -- 6000 px/s at screen edge (30x ref)
 
-local function getParentDir(dir)
-    dir = dir:gsub("[/\\]+$", "")
-    local pos = dir:match(".*[/\\]()")
-    if pos then return dir:sub(1, pos - 1) end
-    return dir
-end
-
--- ===== Thumbnail management =====
-local function getThumbnail(path)
-    if M.thumbs[path] then return M.thumbs[path] end
-    if M.thumbLoading[path] then return nil end
-    -- Queue for async loading
-    M.thumbLoadQueue[#M.thumbLoadQueue + 1] = path
-    M.thumbLoading[path] = true
-    return nil
-end
-
--- Process thumbnail load queue (called from on_render, render thread)
-local function processThumbQueue()
-    local loaded = 0
-    while #M.thumbLoadQueue > 0 and loaded < MAX_THUMBS_PER_FRAME do
-        local path = table.remove(M.thumbLoadQueue, 1)
-        M.thumbLoading[path] = nil
-        loaded = loaded + 1
-
-        -- Decode image to small thumbnail
-        local rgba, w, h = fcc.decode_image(path, THUMB_SIZE)
-        if rgba and w > 0 and h > 0 then
-            -- Upload as texture
-            local texId = fcc.upload_texture(rgba, w, h)
-            if texId and texId > 0 then
-                M.thumbs[path] = {texId = texId, w = w, h = h}
-            end
+-- ── i18n: register translations at load time ────────────────────────────────
+-- Keys are Chinese (serves as fallback). Values are per-language.
+local function regI18n()
+    local langs = {
+        en_US = {
+            ["切换预览条"] = "Toggle Filmstrip",
+            ["复制路径"] = "Copy Path",
+            ["复制到..."] = "Copy To...",
+            ["移入回收站"] = "Move to Recycle Bin",
+            ["路径已复制"] = "Path copied",
+            ["复制失败"] = "Copy failed",
+            ["已复制到"] = "Copied to",
+            ["已删除"] = "Moved to Recycle Bin",
+            ["删除失败"] = "Delete failed",
+        },
+        ja_JP = {
+            ["切换预览条"] = "フィルムストリップ切替",
+            ["复制路径"] = "パスをコピー",
+            ["复制到..."] = "コピー先...",
+            ["移入回收站"] = "ごみ箱に移動",
+            ["路径已复制"] = "パスをコピーしました",
+            ["复制失败"] = "コピー失敗",
+            ["已复制到"] = "コピーしました",
+            ["已删除"] = "ゴミ箱に移動しました",
+            ["删除失败"] = "削除失敗",
+        },
+        fr_FR = {
+            ["切换预览条"] = "Bande de film",
+            ["复制路径"] = "Copier le chemin",
+            ["复制到..."] = "Copier vers...",
+            ["移入回收站"] = "Corbeille",
+            ["路径已复制"] = "Chemin copié",
+            ["复制失败"] = "Échec de la copie",
+            ["已复制到"] = "Copié vers",
+            ["已删除"] = "Déplacé vers la corbeille",
+            ["删除失败"] = "Échec de la suppression",
+        },
+        de_DE = {
+            ["切换预览条"] = "Filmleiste",
+            ["复制路径"] = "Pfad kopieren",
+            ["复制到..."] = "Kopieren nach...",
+            ["移入回收站"] = "Papierkorb",
+            ["路径已复制"] = "Pfad kopiert",
+            ["复制失败"] = "Kopieren fehlgeschlagen",
+            ["已复制到"] = "Kopiert nach",
+            ["已删除"] = "In den Papierkorb verschoben",
+            ["删除失败"] = "Löschen fehlgeschlagen",
+        },
+        es_ES = {
+            ["切换预览条"] = "Banda de película",
+            ["复制路径"] = "Copiar ruta",
+            ["复制到..."] = "Copiar a...",
+            ["移入回收站"] = "Papelera",
+            ["路径已复制"] = "Ruta copiada",
+            ["复制失败"] = "Copia fallida",
+            ["已复制到"] = "Copiado a",
+            ["已删除"] = "Movido a la papelera",
+            ["删除失败"] = "Eliminación fallida",
+        },
+    }
+    for lang, entries in pairs(langs) do
+        for key, val in pairs(entries) do
+            fcc.add_translation(lang, key, val)
         end
     end
 end
 
-local function clearThumbnails()
-    for path, t in pairs(M.thumbs) do
-        if t.texId and t.texId > 0 then
-            fcc.free_texture(t.texId)
-        end
+-- ── State ───────────────────────────────────────────────────────────────────
+M.visible       = false
+M.scrollOffset  = 0
+M.scrollTarget  = 0
+M.hoveredIdx    = -1
+M.hoverScale    = 0
+M.lastHoverIdx  = -1
+M.edgeScrollSpeed = 0
+M.lastTime      = 0
+M.pendingZoom   = 0
+M.requestToggle = false
+M.requestClose  = false
+M.ctxAction     = nil
+M.pendingNav    = nil
+M.pendingDelete = nil   -- deferred: path to remove from list after ui_end
+M.snapNext      = false -- snap scroll to target on next renderFilmstrip (prevents open-jump)
+
+-- Thumbnail cache
+M.thumbs     = {}
+M.thumbOrder = {}
+
+-- Window geometry
+local winX, winY = 0, 0
+local winW, winH = 0, 0
+local lastFileIdx  = -1
+local m_wasVisible = false
+local lastScreenWidth = 0  -- track screen resize to trigger recenter
+
+-- ── Utilities ───────────────────────────────────────────────────────────────
+local function log(msg) fcc.log("[filmstrip] " .. tostring(msg)) end
+local function tr(key)  return fcc.tr(key) end
+
+-- ── Thumbnail lifecycle ─────────────────────────────────────────────────────
+local function requestThumb(path)
+    local t = M.thumbs[path]
+    if t then
+        if t.state == "ready" and t.texId > 0 then return end
+        if t.state == "requested" then return end
+        t.state = "requested"
+        t.reqTime = fcc.ui_get_time()
+        fcc.request_thumbnail(path, THUMB())
+        return
+    end
+    M.thumbs[path] = { texId=0, w=0, h=0, origW=0, origH=0,
+                       fname="", state="requested", reqTime=fcc.ui_get_time() }
+    M.thumbOrder[#M.thumbOrder + 1] = path
+    -- Cache filename at request time (avoids repeated string matching on hover)
+    M.thumbs[path].fname = path:match("[^/\\]+$") or path
+    fcc.request_thumbnail(path, THUMB())
+end
+
+local function clearAllThumbs()
+    for _, t in pairs(M.thumbs) do
+        if t.texId and t.texId > 0 then fcc.free_thumbnail(t.texId) end
     end
     M.thumbs = {}
-    M.thumbLoading = {}
-    M.thumbLoadQueue = {}
+    M.thumbOrder = {}
 end
 
--- ===== Navigation =====
-local function navigateTo(dir)
-    clearThumbnails()
-    M.currentDir = dir
-    M.selectedIdx = 0
-    M.statusMsg = ""
+local function evictThumbs(keepSet)
+    local toFree = {}
+    for path in pairs(M.thumbs) do
+        if not keepSet[path] then toFree[#toFree + 1] = path end
+    end
+    for _, path in ipairs(toFree) do
+        local t = M.thumbs[path]
+        if t and t.texId and t.texId > 0 then fcc.free_thumbnail(t.texId) end
+        M.thumbs[path] = nil
+    end
+    local j = 1
+    for i = 1, #M.thumbOrder do
+        if M.thumbs[M.thumbOrder[i]] then
+            M.thumbOrder[j] = M.thumbOrder[i]
+            j = j + 1
+        end
+    end
+    for i = j, #M.thumbOrder do M.thumbOrder[i] = nil end
+end
 
-    local pats = {}
-    for _, ext in ipairs(IMG_EXTS) do pats[#pats+1] = "*" .. ext end
-    local imgPattern = table.concat(pats, ";")
+local MAX_POLL = 24
+local function pollThumbs()
+    local polled = 0
+    local now = fcc.ui_get_time()
+    for i = 1, #M.thumbOrder do
+        if polled >= MAX_POLL then break end
+        local path = M.thumbOrder[i]
+        local t = M.thumbs[path]
+        if t and t.state == "requested" then
+            local texId, w, h, origW, origH = fcc.poll_thumbnail(path)
+            if texId and texId > 0 then
+                t.texId = texId
+                t.w = w
+                t.h = h
+                t.origW = origW or 0
+                t.origH = origH or 0
+                t.state = "ready"
+                polled = polled + 1
+            elseif now - (t.reqTime or 0) > 10.0 then
+                t.state = "failed"
+            end
+        end
+    end
+end
 
-    M.entries = {}
+-- ── Deferred context-menu actions ───────────────────────────────────────────
+-- Note: delete/copy_path run inside ImGui frame (lightweight).
+-- delete_file + remove_file_from_list are deferred to post-End (heavy: showImage).
+local function processContextAction()
+    if not M.ctxAction then return end
+    local act = M.ctxAction
+    M.ctxAction = nil
+    local fn = act.path:match("[^/\\]+$") or act.path
+    if act.type == "copy_path" then
+        fcc.clipboard_copy_text(act.path)
+        fcc.show_toast(tr("路径已复制") .. ": " .. fn)
+    elseif act.type == "copy_file" then
+        local savePath = fcc.file_save_dialog(fn, fn)
+        if savePath and savePath ~= "" then
+            if fcc.copy_file(act.path, savePath) then
+                fcc.show_toast(tr("已复制到") .. ": " .. savePath)
+            else
+                fcc.show_toast(tr("复制失败"))
+            end
+        end
+    elseif act.type == "delete" then
+        -- Step 1: Move to recycle bin (lightweight, no texture loading)
+        if fcc.delete_file(act.path) then
+            fcc.show_toast(tr("已删除") .. ": " .. fn)
+            -- Step 2 deferred to post-End (remove_file_from_list calls showImage)
+            M.pendingDelete = act.path
+        else
+            fcc.show_toast(tr("删除失败"))
+        end
+    end
+end
 
-    -- Load image files
-    local json = fcc.list_files(dir, imgPattern)
-    if json then
-        local parsed = fcc.json_decode(json)
-        if parsed then
-            for _, e in ipairs(parsed) do
-                if not e.isDir then
-                    M.entries[#M.entries+1] = {
-                        name = e.name, size = e.size or 0, isDir = false,
-                        path = dir .. "\\" .. e.name
-                    }
-                end
+-- ── Center-on-index ─────────────────────────────────────────────────────────
+local M_contentOffset       = 0  -- current animated centering offset
+local M_contentOffsetTarget = 0  -- target centering offset (lerped toward)
+
+local function centerOn(idx, fileCount)
+    local cw = CELL_W()
+    local contentW = winW - 2 * BAR_PAD
+    local totalW = fileCount * cw
+    -- If all thumbnails fit in the viewport, center them instead of left-aligning
+    if totalW <= contentW then
+        M_contentOffsetTarget = (contentW - totalW) * 0.5
+        M.scrollTarget = 0
+    else
+        M_contentOffsetTarget = 0
+        M.scrollTarget = idx * cw + cw * 0.5 - contentW * 0.5
+        local maxOff = totalW - contentW
+        M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget))
+    end
+end
+
+-- ── Frame-rate-independent smooth approach (ease-out, no bounce) ─────────────
+-- Uses exponential decay: value = target + (current - target) * exp(-rate * dt)
+-- Pure monotonic approach: NEVER overshoots, NEVER bounces.
+-- rate=15 gives smooth fast landing: ~99% in 0.30s, ~99.9% in 0.45s
+-- Higher rate = faster stop but slightly more abrupt landing.
+-- Lower rate = smoother landing but slower convergence.
+local SMOOTH_RATE = 15.0
+local SMOOTH_MAX_STEP_FRAC = 0.40  -- max 40% of remaining distance per frame
+                                   -- prevents visual jump when dt spikes (e.g.
+                                   -- physics rebuild stalls the render thread)
+
+local function smoothApproach(current, target, dt)
+    local diff = target - current
+    if math.abs(diff) < 0.5 then return target end
+    local decay = math.exp(-SMOOTH_RATE * dt)
+    -- Clamp decay to prevent excessive single-frame movement when dt spikes
+    decay = math.max(1.0 - SMOOTH_MAX_STEP_FRAC, decay)
+    return target + diff * decay
+end
+
+-- ── Render filmstrip ────────────────────────────────────────────────────────
+local function renderFilmstrip()
+    local fileCount = fcc.get_file_count()
+    if fileCount <= 0 then return end
+
+    local curIdx  = fcc.get_current_file_index()
+    local cw      = CELL_W()
+    local thumbSz = THUMB()
+    local now     = fcc.ui_get_time()
+    local dt      = M.lastTime > 0 and math.min(0.05, now - M.lastTime) or 0.016
+    M.lastTime = now
+
+    -- 1. Recenter when current file changes externally
+    if curIdx ~= lastFileIdx then
+        lastFileIdx = curIdx
+        centerOn(curIdx, fileCount)
+    end
+
+    -- 1b. Snap to target on first frame after open (prevents jump from stale position)
+    if M.snapNext then
+        M.snapNext = false
+        M.scrollOffset = M.scrollTarget
+        M_contentOffset = M_contentOffsetTarget
+    end
+
+    -- 2. Apply progressive edge scroll
+    if M.edgeScrollSpeed ~= 0 then
+        local contentW = winW - 2 * BAR_PAD
+        M.scrollTarget = M.scrollTarget + M.edgeScrollSpeed * dt
+        local maxOff = math.max(0, fileCount * cw - contentW)
+        M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget))
+    end
+
+    -- 3. Frame-rate-independent smooth scroll.
+    --    Only scrollOffset is animated; M_contentOffset is always snapped
+    --    to its target (it changes infrequently — only on short/long list
+    --    transitions). This avoids dual-animation conflicts that cause bounce.
+    M.scrollOffset = smoothApproach(M.scrollOffset, M.scrollTarget, dt)
+    M_contentOffset = M_contentOffsetTarget
+
+    -- 4. Hover scale animation (frame-rate independent)
+    local targetScale = (M.hoveredIdx >= 0) and 1.0 or 0.0
+    local hoverRate = 14.88  -- ~0.22 per frame at 60fps → exp(-14.88/60) ≈ 0.78
+    M.hoverScale = targetScale + (M.hoverScale - targetScale) * math.exp(-hoverRate * dt)
+    if math.abs(targetScale - M.hoverScale) < 0.01 then M.hoverScale = targetScale end
+
+    -- 5. Background is provided by ImGui COL_WindowBg (alpha=0.5, 50% transparent)
+    --    Do NOT draw a second rect — double alpha-compositing would increase opacity.
+
+    -- 6. Content origin — use fixed BAR_PAD instead of ImGui cursor pos.
+    --    ImGui cursor position can fluctuate frame-to-frame due to layout
+    --    interactions (InvisibleButton sizes, popup state, etc.), which
+    --    causes visual jitter/bounce in thumbnail positions.
+    local orgX = BAR_PAD
+    local orgY = BAR_PAD
+
+    -- 7. Vertical layout
+    local contentH   = winH - 2 * BAR_PAD
+    local baseBottom = orgY + contentH - math.floor(thumbSz * 0.15)
+
+    -- 8. Visible range
+    local firstVisible = math.max(0, math.floor(M.scrollOffset / cw) - 1)
+    local lastVisible  = math.min(fileCount - 1,
+        math.ceil((M.scrollOffset + winW) / cw) + 1)
+
+    -- 9. Request / poll / evict
+    local keepSet = {}
+    for i = math.max(0, firstVisible - 3), math.min(fileCount - 1, lastVisible + 3) do
+        local path = fcc.get_file_path(i)
+        if path and path ~= "" then
+            keepSet[path] = true
+            requestThumb(path)
+        end
+    end
+    evictThumbs(keepSet)
+    pollThumbs()
+
+    -- 10. Render thumbnails (no borders — clean Picasa style)
+    M.hoveredIdx = -1
+
+    for i = firstVisible, lastVisible do
+        local path = fcc.get_file_path(i)
+        if not path or path == "" then goto next_thumb end
+
+        -- Cell center X in window-local coords (apply centering offset when content < viewport)
+        local centerX = i * cw + cw * 0.5 - M.scrollOffset + orgX + M_contentOffset
+        if centerX < -cw or centerX > winW + cw then goto next_thumb end
+
+        local isHov = (i == M.lastHoverIdx)
+
+        local scale = isHov and (1.0 + 0.20 * M.hoverScale) or 1.0
+        local dw = math.floor(thumbSz * scale)
+        local dh = math.floor(thumbSz * scale)
+
+        local dx = math.floor(centerX - dw * 0.5)
+        local dy = math.floor(baseBottom - dh)
+
+        -- Invisible button for hit-testing
+        fcc.ui_set_cursor_pos(dx, dy)
+        local clicked   = fcc.ui_invisible_button("##thumb_" .. i, dw, dh)
+        local hovered   = fcc.ui_is_item_hovered()
+        local dClicked  = fcc.ui_is_item_double_clicked()
+
+        if hovered then
+            M.hoveredIdx   = i
+            M.lastHoverIdx = i
+        end
+
+        -- Right-click context menu
+        if fcc.ui_begin_popup_context_item("##ctx_" .. i) then
+            if fcc.ui_menu_item(tr("复制路径"), nil, false, true) then
+                M.ctxAction = {type="copy_path", path=path}
+            end
+            if fcc.ui_menu_item(tr("复制到..."), nil, false, true) then
+                M.ctxAction = {type="copy_file", path=path}
+            end
+            if fcc.ui_menu_item(tr("移入回收站"), nil, false, true) then
+                M.ctxAction = {type="delete", path=path}
+            end
+            fcc.ui_end_popup()
+        end
+
+        -- No card background — thumbnails float on transparent bar (Picasa style)
+
+        -- Thumbnail image or placeholder
+        local t = M.thumbs[path]
+        if t and t.state == "ready" and t.texId > 0 then
+            local maxDim = math.max(t.w, t.h)
+            if maxDim > 0 then
+                local fitScale = thumbSz / maxDim * scale
+                local iw = math.floor(t.w * fitScale + 0.5)
+                local ih = math.floor(t.h * fitScale + 0.5)
+                fcc.ui_set_cursor_pos(
+                    math.floor(centerX - iw * 0.5),
+                    math.floor(baseBottom - ih))
+                fcc.ui_image(t.texId, iw, ih)
+            end
+        else
+            local lbl = (t and t.state == "failed") and "X" or ". . ."
+            local tw, th = fcc.ui_calc_text_size(lbl)
+            fcc.ui_set_cursor_pos(
+                math.floor(centerX - tw * 0.5),
+                math.floor(dy + dh * 0.5 - th * 0.5))
+            fcc.ui_text_colored(C.tDim[1], C.tDim[2], C.tDim[3], C.tDim[4], lbl)
+        end
+
+        -- Click → defer navigation to post-End
+        if clicked or dClicked then
+            M.pendingNav = { idx = i, fileCount = fileCount }
+        end
+
+        ::next_thumb::
+    end
+
+    -- 10b. Show filename + resolution below the hovered thumbnail
+    if M.hoveredIdx >= 0 then
+        local hoverPath = fcc.get_file_path(M.hoveredIdx)
+        if hoverPath and hoverPath ~= "" then
+            local ht = M.thumbs[hoverPath]
+            local fname = (ht and ht.fname) or hoverPath:match("[^/\\]+$") or hoverPath
+            -- Build display text: filename + resolution
+            local displayText = fname
+            if ht and ht.origW > 0 and ht.origH > 0 then
+                displayText = fname .. "  " .. ht.origW .. "x" .. ht.origH
+            end
+            -- Truncate if too long
+            local maxChars = 40
+            if #displayText > maxChars then displayText = displayText:sub(1, maxChars - 3) .. "..." end
+            local tw, th = fcc.ui_calc_text_size(displayText)
+            local hcw = CELL_W()
+            local hCenterX = M.hoveredIdx * hcw + hcw * 0.5 - M.scrollOffset + orgX + M_contentOffset
+            -- Position: centered below the thumbnail
+            local labelY = math.floor(baseBottom + 2)
+            -- Clamp X so label doesn't go off-screen
+            local labelX = math.floor(hCenterX - tw * 0.5)
+            labelX = math.max(BAR_PAD, math.min(winW - BAR_PAD - tw, labelX))
+            fcc.ui_set_cursor_pos(labelX, labelY)
+            fcc.ui_text_colored(0.85, 0.85, 0.90, 1.0, displayText)
+        end
+    end
+    -- 11. Progressive edge scroll using mouse position (only when content overflows)
+    M.edgeScrollSpeed = 0
+    if fcc.ui_is_window_hovered() then
+        local contentW = winW - 2 * BAR_PAD
+        local totalW = fileCount * cw
+        if totalW > contentW then
+            local edgeW = math.floor(winW * EDGE_ZONE_FRAC)
+            local mouseX = fcc.ui_get_mouse_pos()
+            local localX = mouseX - winX
+
+            if localX < edgeW then
+                local ratio = 1.0 - (localX / edgeW)
+                M.edgeScrollSpeed = -(EDGE_MIN_SPEED + (EDGE_MAX_SPEED - EDGE_MIN_SPEED) * ratio)
+            elseif localX > winW - edgeW then
+                local ratio = (localX - (winW - edgeW)) / edgeW
+                M.edgeScrollSpeed = EDGE_MIN_SPEED + (EDGE_MAX_SPEED - EDGE_MIN_SPEED) * ratio
             end
         end
     end
 
-    -- Load subdirectories
-    local dirJson = fcc.list_files(dir, "*")
-    if dirJson then
-        local parsed = fcc.json_decode(dirJson)
-        if parsed then
-            for _, e in ipairs(parsed) do
-                if e.isDir and e.name ~= "." and e.name ~= ".." then
-                    M.entries[#M.entries+1] = {
-                        name = e.name, size = 0, isDir = true,
-                        path = dir .. "\\" .. e.name
-                    }
-                end
-            end
-        end
+    -- 12. Decay hover
+    if M.hoveredIdx < 0 then
+        M.lastHoverIdx = -1
     end
 
-    -- Sort: directories first, then alphabetical
-    table.sort(M.entries, function(a, b)
-        if a.isDir ~= b.isDir then return a.isDir end
-        return a.name:lower() < b.name:lower()
-    end)
+    -- 13. Deferred context-menu actions
+    processContextAction()
 
-    local nImg = 0
-    for _, e in ipairs(M.entries) do if not e.isDir then nImg = nImg + 1 end end
-    M.statusMsg = string.format("%d items (%d images)", #M.entries, nImg)
+    -- 14. Size indicator
+    fcc.ui_set_cursor_pos(BAR_PAD, winH - BAR_PAD - 12)
+    fcc.ui_text_colored(C.tDim[1], C.tDim[2], C.tDim[3], C.tDim[4],
+        THUMB() .. "px  " .. (curIdx + 1) .. "/" .. fileCount)
 end
 
-local function goBack()
-    if #M.history > 0 then
-        local prev = M.history[#M.history]
-        M.history[#M.history] = nil
-        navigateTo(prev)
-    else
-        local parent = getParentDir(M.currentDir)
-        if parent ~= M.currentDir then navigateTo(parent) end
-    end
-end
-
-local function openEntry(idx)
-    local e = M.entries[idx]
-    if not e then return end
-    if e.isDir then
-        M.history[#M.history+1] = M.currentDir
-        navigateTo(e.path)
-    else
-        -- Open image in viewer
-        fcc.show_toast("Opening: " .. e.name)
-        -- Navigate to the file
-        if fcc.navigate_file then
-            -- Try to find this file in the current list and navigate to it
-            -- Since navigate_file works by offset, we search for matching name
-            local count = fcc.get_file_count and fcc.get_file_count() or 0
-            local curIdx = fcc.get_current_file_index and fcc.get_current_file_index() or 0
-            -- Close explorer first
-            M.visible = false
-        end
-        M.selectedIdx = idx
-    end
-end
-
--- ===== UI Render (called from on_render, render thread — safe for ImGui) =====
+-- ── Main render entry ───────────────────────────────────────────────────────
 local function renderUI()
-    if not M.visible then return end
+    if M.requestToggle then
+        M.requestToggle = false
+        M.visible = not M.visible
+        if M.visible then
+            fcc.set_fullscreen_ui(true)
+            m_wasVisible = true
+            lastFileIdx = -1
+            M.snapNext = true   -- centerOn will set target; we snap after it
+        else
+            fcc.set_fullscreen_ui(false)
+            m_wasVisible = false
+        end
+    end
 
-    -- Process thumbnail loading queue (render thread — upload_texture is safe here)
-    processThumbQueue()
+    if M.requestClose then
+        M.requestClose = false
+        if M.visible then
+            M.visible = false
+            fcc.set_fullscreen_ui(false)
+            m_wasVisible = false
+        end
+    end
+
+    if M.pendingZoom ~= 0 then
+        local oldSz = THUMB()
+        thumbIdx = math.max(1, math.min(#ThumbSizes, thumbIdx + M.pendingZoom))
+        M.pendingZoom = 0
+        if oldSz ~= THUMB() then
+            clearAllThumbs()
+            lastFileIdx = -1  -- force recenter with new cell width
+        end
+    end
+
+    if not M.visible then
+        if m_wasVisible then
+            m_wasVisible = false
+            fcc.set_fullscreen_ui(false)
+        end
+        return
+    end
 
     local sw, sh = fcc.viewer_get_screen_size()
-    local winW = sw * 0.75
-    local winH = sh * 0.8
-    local winX = (sw - winW) * 0.5
-    local winY = (sh - winH) * 0.5
+    if sw < 100 then sw = 1920 end
+    if sh < 100 then sh = 1080 end
+    -- Detect screen resize → force recenter
+    if sw ~= lastScreenWidth then
+        lastScreenWidth = sw
+        lastFileIdx = -1
+    end
+    local bh = BAR_H()
+    winW = sw
+    winH = bh
 
-    -- flags: NoCollapse(2) + NoMove(4) = 6
-    local open = fcc.ui_begin("Image Browser##explorer", winX, winY, winW, winH, 6)
-    if not open then M.visible = false; clearThumbnails(); fcc.ui_end(); return end
+    -- Push styles: 4 vars + 3 colors
+    fcc.ui_push_style_color(COL_WindowBg, C.barBg[1], C.barBg[2], C.barBg[3], C.barBg[4])
+    fcc.ui_push_style_color(COL_PopupBg, 0.110, 0.110, 0.122, 0.98)
+    fcc.ui_push_style_color(COL_Border, 0.0, 0.0, 0.0, 0.0)
+    fcc.ui_push_style_var_float(SVAR_WindowRounding, 0.0)
+    fcc.ui_push_style_var_float(SVAR_WindowBorderSize, 0.0)
+    fcc.ui_push_style_var_vec2(SVAR_WindowPadding, BAR_PAD, BAR_PAD)
+    fcc.ui_push_style_var_vec2(SVAR_ItemSpacing, 0, 0)
 
-    -- Toolbar
-    if fcc.ui_button("Up##exp_up") then goBack() end
-    fcc.ui_same_line()
-    if fcc.ui_button("Close##exp_close") then M.visible = false; clearThumbnails() end
-    fcc.ui_same_line()
-    fcc.ui_text("Path: " .. M.currentDir)
-    fcc.ui_separator()
-
-    -- Thumbnail grid layout
-    local contentW = winW - 24  -- approximate content area width
-    local cols = math.max(1, math.floor(contentW / (THUMB_SIZE + GRID_PADDING)))
-
-    local col = 0
-    for i, e in ipairs(M.entries) do
-        local isSel = (i == M.selectedIdx)
-
-        if e.isDir then
-            -- Directory: show folder icon as text button
-            local label = "[DIR] " .. e.name
-            if fcc.ui_button(label .. "##exp_" .. i) then
-                M.selectedIdx = i
-                openEntry(i)
-            end
-            col = col + 1
-        else
-            -- Image: show thumbnail or placeholder
-            local thumb = getThumbnail(e.path)
-            local label = e.name .. "\n" .. formatSize(e.size)
-
-            local btnId = "##exp_" .. i
-            if thumb and thumb.texId and thumb.texId > 0 then
-                -- Show thumbnail image button
-                local aspect = thumb.w / thumb.h
-                local tw, th2 = THUMB_SIZE, THUMB_SIZE / aspect
-                if tw > THUMB_SIZE then tw = THUMB_SIZE; th2 = THUMB_SIZE / aspect end
-                if fcc.ui_image_button(btnId, thumb.texId, tw, th2) then
-                    M.selectedIdx = i
-                    openEntry(i)
-                end
-            else
-                -- Placeholder while loading
-                if fcc.ui_button("Loading...\n" .. e.name .. btnId) then
-                    M.selectedIdx = i
-                    openEntry(i)
-                end
-            end
-            col = col + 1
-        end
-
-        -- Grid wrapping
-        if col < cols then
-            fcc.ui_same_line()
-        else
-            col = 0
-        end
+    local open = fcc.ui_begin("Filmstrip##explorer", 0, sh - bh, sw, bh, WIN_FLAGS)
+    if not open then
+        M.visible = false
+        fcc.set_fullscreen_ui(false)
+        m_wasVisible = false
+        fcc.ui_pop_style_var(4)
+        fcc.ui_pop_style_color(3)
+        return
     end
 
-    -- Status bar
-    fcc.ui_separator()
-    local pendingMsg = M.statusMsg
-    local nPending = #M.thumbLoadQueue
-    if nPending > 0 then
-        pendingMsg = pendingMsg .. string.format("  (loading %d thumbnails...)", nPending)
-    end
-    fcc.ui_text(pendingMsg)
+    fcc.ui_set_window_pos(0, sh - bh)
+    fcc.ui_set_window_size(sw, bh)
+    winX, winY = fcc.ui_get_window_pos()
+    winW, winH = fcc.ui_get_window_size()
 
+    local ok, err = pcall(renderFilmstrip)
+    if not ok then log("RENDER ERROR: " .. tostring(err)) end
+
+    -- Close ImGui frame FIRST, then do navigation
     fcc.ui_end()
-end
+    fcc.ui_pop_style_var(4)
+    fcc.ui_pop_style_color(3)
 
--- ===== Keybind handler =====
-local function onToggle()
-    M.visible = not M.visible
-    if M.visible and #M.entries == 0 then
-        local curPath = fcc.get_current_file_path()
-        if curPath and curPath ~= "" then
-            local dir = curPath:gsub("[/\\][^/\\]*$", "")
-            if dir == "" then dir = curPath end
-            navigateTo(dir)
+    -- Deferred navigation (avoids blocking render thread with showImage)
+    if M.pendingNav then
+        local nav = M.pendingNav
+        M.pendingNav = nil
+        local curIdx = fcc.get_current_file_index()
+        if nav.idx ~= curIdx then
+            fcc.navigate_file(nav.idx - curIdx)
+        end
+        -- Do NOT call centerOn here — navigate_file changes curIdx,
+        -- which triggers centerOn next frame via the curIdx~=lastFileIdx check.
+        -- Calling centerOn twice (here + next frame) causes scroll target
+        -- conflicts → visual bounce. Let next frame handle it cleanly.
+        lastFileIdx = -1  -- force centerOn next frame
+    end
+
+    -- Deferred delete: remove from list + auto-advance (after ui_end)
+    if M.pendingDelete then
+        local dpath = M.pendingDelete
+        M.pendingDelete = nil
+        local result = fcc.remove_file_from_list(dpath)
+        if result == 1 then
+            -- List empty — C++ already set shouldExit, just clean up UI
+            M.visible = false
+            fcc.set_fullscreen_ui(false)
+            m_wasVisible = false
         else
-            navigateTo(fcc.get_exe_dir())
+            -- Force recenter on new current file next frame
+            lastFileIdx = -1
         end
     end
-    if not M.visible then
-        clearThumbnails()
-    end
 end
 
--- ===== Register keybind: Enter (257) =====
-fcc.register_keybind(
-    "toggle_explorer", "图片浏览器", "插件",
-    257, 0, "Enter",
-    onToggle
-)
+-- ===========================================================================
+-- Register i18n translations + keybinds
+-- ===========================================================================
+regI18n()
 
--- ===== Render callback (render thread — safe to call ImGui + texture upload) =====
+fcc.register_keybind("toggle_explorer",   "Toggle Filmstrip",   "Plugin",
+    257, 0, "Enter",   function() M.requestToggle = true end)
+fcc.register_keybind("explorer_close",    "Close Filmstrip",    "Plugin",
+    256, 0, "Escape",  function() M.requestClose = true end)
+fcc.register_keybind("explorer_zoom_out", "Filmstrip Smaller",  "Plugin",
+    45,  0, "-",       function() if M.visible then M.pendingZoom = -1 end end)
+fcc.register_keybind("explorer_zoom_in",  "Filmstrip Larger",   "Plugin",
+    61,  0, "=",       function() if M.visible then M.pendingZoom = 1 end end)
+
+-- Main context menu — label translated by settings_ui.cpp _()
+fcc.register_menu_item("切换预览条", function() M.requestToggle = true end)
+
 fcc.on_render(function() renderUI() end)
 
-fcc.log("[explorer] Thumbnail image browser loaded (Enter to toggle)")
+-- ── Debug interface ─────────────────────────────────────────────────────────
+M._debug = function()
+    local nt, nr = 0, 0
+    for _, t in pairs(M.thumbs) do
+        nt = nt + 1
+        if t.state == "ready" then nr = nr + 1 end
+    end
+    return string.format(
+        "visible=%s fileCount=%d curIdx=%d scroll=%.0f/%.0f cOff=%.0f/%.0f thumbs=%d/%d thumbSize=%d hovered=%d edgeSpeed=%.0f",
+        tostring(M.visible), fcc.get_file_count(), fcc.get_current_file_index(),
+        M.scrollOffset, M.scrollTarget, M_contentOffset, M_contentOffsetTarget,
+        nr, nt, THUMB(), M.hoveredIdx, M.edgeScrollSpeed)
+end
+filmstrip_debug = M._debug
+
+log("Filmstrip v9 loaded. Enter=toggle Esc=close +/-=zoom Click=navigate Right-click=menu")

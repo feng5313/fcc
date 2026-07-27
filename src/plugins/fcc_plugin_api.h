@@ -561,6 +561,89 @@ typedef struct FccHostApi {
     // Create a directory. Returns true on success (or already exists).
     bool (*create_dir)(const char* path);
 
+    // ---- v10: Async thumbnail pipeline ----
+    // Request background decoding of a thumbnail (independent from main preloader cache).
+    // maxDim: max thumbnail dimension in pixels (e.g. 128)
+    // Thread-safe, non-blocking.
+    void (*request_thumbnail)(const char* path, int maxDim);
+    // Check if a thumbnail is decoded and upload to GPU texture.
+    // Returns texId (>0) and fills outW/outH if ready, 0 if not ready.
+    // outOrigW/outOrigH receive the original image dimensions (before downsampling).
+    // Must be called on render thread.
+    unsigned int (*poll_thumbnail)(const char* path, int* outW, int* outH,
+                                    int* outOrigW, int* outOrigH);
+    // Free a thumbnail texture created by poll_thumbnail.
+    void (*free_thumbnail)(unsigned int texId);
+
+    // ---- v11: ImGui layout API ----
+    // Begin a scrollable child region (for thumbnail grid scrolling)
+    bool (*ui_begin_child)(const char* id, float w, float h, int border);
+    void (*ui_end_child)();
+    // Push/pop style colors (ImGuiCol_XXX enum values)
+    void (*ui_push_style_color)(int target, float r, float g, float b, float a);
+    void (*ui_pop_style_color)(int n);
+    // Cursor position control
+    void (*ui_set_cursor_pos)(float x, float y);
+    void (*ui_get_cursor_pos)(float* x, float* y);
+    // Get text size for layout calculations
+    void (*ui_calc_text_size)(const char* text, float* outW, float* outH);
+    // Get scroll info
+    void (*ui_set_scroll_here_y)(float centerRatio);
+    // Invisible button for custom hit-testing
+    bool (*ui_invisible_button)(const char* id, float w, float h);
+    // Draw colored rectangle (for selection highlights)
+    void (*ui_draw_rect_filled)(float x, float y, float w, float h, float r, float g, float b, float a);
+    // Get current scroll Y position (inside BeginChild, for virtual scrolling)
+    float (*ui_get_scroll_y)();
+    // Text input field. buf is modified in-place. hint is placeholder text (can be NULL).
+    // Returns true if text was modified this frame.
+    bool (*ui_input_text)(const char* id, char* buf, int bufSize, const char* hint);
+
+    // ---- v12: Popup / context menu / item state ----
+    // Open a popup with the given ID (call inside a ui_register_draw callback)
+    void (*ui_open_popup)(const char* id);
+    // Begin a popup. Returns true if the popup is open (render contents inside).
+    bool (*ui_begin_popup)(const char* id);
+    // End a popup (must be called if ui_begin_popup returned true)
+    void (*ui_end_popup)();
+    // Menu item. Returns true if clicked.
+    bool (*ui_menu_item)(const char* label, const char* shortcut, bool selected, bool enabled);
+    // Selectable item (for custom list items). Returns true if clicked.
+    bool (*ui_selectable)(const char* label, bool selected);
+    // Combo box. items is a null-separated list of strings. Returns true if changed.
+    bool (*ui_combo)(const char* label, int* current, const char* items_separated_by_zeros);
+    // Is the last submitted item hovered?
+    bool (*ui_is_item_hovered)();
+    // Is the last submitted item double-clicked?
+    bool (*ui_is_item_double_clicked)();
+
+    // ---- v13: Style variables and context menu ----
+    // Push a scalar style variable (e.g. WindowRounding, FrameRounding).
+    // target: ImGuiStyleVar_ enum value.
+    void (*ui_push_style_var_float)(int target, float val);
+    // Push a Vec2 style variable (e.g. WindowPadding, ItemSpacing).
+    void (*ui_push_style_var_vec2)(int target, float x, float y);
+    // Pop n style variables.
+    void (*ui_pop_style_var)(int n);
+    // Begin a popup context menu on the last submitted item (right-click).
+    // Returns true if the popup is open (render menu contents inside).
+    bool (*ui_begin_popup_context_item)(const char* id);
+
+    // ---- v14: i18n and mouse position ----
+    // Translate a key string using the application's i18n system.
+    // Returns the translated string for the current language, or the key itself if not found.
+    const char* (*tr)(const char* key);
+    // Get the current mouse position in screen coordinates.
+    void (*ui_get_mouse_pos)(float* x, float* y);
+    // Get the current UI language code (e.g. "zh_CN", "en_US", "ja_JP").
+    const char* (*get_language)();
+    // Register a translation for a key in a specific language.
+    // This allows plugins/lua scripts to add their own multilingual text.
+    void (*add_translation)(const char* lang_code, const char* key, const char* value);
+    // Remove a file from the image list by path and navigate to next/prev.
+    // Returns 0 if list still has files, 1 if list is now empty (caller should exit).
+    int (*remove_file_from_list)(const char* path);
+
 } FccHostApi;
 
 // ============================================================================

@@ -81,6 +81,10 @@ public:
     // ---- Update all plugins (called each frame) ----
     void update(double curTime);
 
+    // ---- Check if any plugin has registered UI draw callbacks ----
+    // Used by main loop to keep rendering when plugin UI may be active
+    bool hasDrawCallbacks() const { return !m_uiDrawCallbacks.empty(); }
+
     // ---- Legacy compatibility (for existing code) ----
     bool mpvAvailable() const;
     bool mpvLoading() const;

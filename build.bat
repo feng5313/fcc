@@ -25,6 +25,8 @@ if errorlevel 1 (
     exit /b 1
 )
 echo.
+cd ..
+exit /b 0
 echo === Copy to C:\Tools\fcc ===
 rem 确保旧进程已退出, 否则copy会静默失败
 taskkill /f /im fcc.exe >nul 2>&1

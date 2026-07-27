@@ -983,10 +983,16 @@ static void processKeyboard(double curTime) {
         }
         continue;
       }
-      // exit: 退出程序（若本键已关闭弹窗，则跳过退出）
+      // exit: 退出程序（若本键已关闭弹窗，或插件全屏UI激活时，则跳过退出）
       if (action == "exit") {
         if (popupClosedThisKey)
           continue;
+        if (v.pluginFullscreenUI) {
+          // 插件全屏UI（如预览条）打开时，Esc只关闭插件UI不退出程序
+          // explorer_close等插件action会在后续循环中处理
+          popupClosedThisKey = true;
+          continue;
+        }
         if (!g_noExit) {
           dbgPrint("[退出] keybind触发退出\n");
           v.shouldExit = true;
@@ -994,8 +1000,10 @@ static void processKeyboard(double curTime) {
         continue;
       }
       // Plugin-registered actions: dispatch to plugin callback
+      // Skip when ImGui has text input focus (e.g. search box) to avoid conflicts
       if (keybinds().isPluginAction(action)) {
-        keybinds().executePluginAction(action);
+        if (!ImGui::GetIO().WantTextInput)
+          keybinds().executePluginAction(action);
         continue;
       }
       if (action == "next_image" || action == "prev_image") {
@@ -1367,8 +1375,8 @@ static void processKeyboard(double curTime) {
              action == "nudge_up" || action == "nudge_down" ||
              action == "video_seek_back" || action == "video_seek_fwd" ||
              action == "video_speed_up" || action == "video_speed_dn" ||
-             action == "rotate_cw_fine" || action == "rotate_ccw_fine" ||
-             keybinds().isPluginAction(action);
+             action == "rotate_cw_fine" || action == "rotate_ccw_fine";
+      // 注意: 插件动作(toggle类)默认不可repeat — 避免Enter键疯狂抖动
     };
 
     // 用于长按repeat的状态
@@ -1639,7 +1647,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   } else if ((onImg || mouseInPanel) && mouseOnOurWindow) {
     v.mouseWasOnImage = true;
   } else if (!g_testAll && !g_noExit && !v.residentMode && !v.isMusic &&
-              !settingsActive && v.mouseWasOnImage && !v.isDragging &&
+              !settingsActive && !v.pluginFullscreenUI && v.mouseWasOnImage && !v.isDragging &&
               !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
               !g_overlay.isDraggingCurve && mouseMoveDist > 1.0) {
     dbgPrint("[退出] 鼠标移出图片区域触发退出\n");

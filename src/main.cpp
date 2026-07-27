@@ -524,9 +524,11 @@ int main(int argc, char **argv) {
       bool particleActive = (particles::g_particleUI &&
                              (particles::g_particleUI->isActive() ||
                               particles::g_particleUI->isPanelOpen()));
+      // Lua/plugin draw callbacks need continuous rendering
+      bool pluginUIActive = plugins().hasDrawCallbacks();
       if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
           !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad &&
-          !softBodyActive && !particleActive) {
+          !softBodyActive && !particleActive && !pluginUIActive) {
         std::this_thread::sleep_for(std::chrono::microseconds(500));
         continue;
       }

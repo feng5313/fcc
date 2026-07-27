@@ -1067,6 +1067,14 @@ static int l_window_set_always_on_top(lua_State* L) { g_host->window_set_always_
 static int l_window_set_opacity(lua_State* L) { g_host->window_set_opacity((float)luaL_checknumber(L,1)); return 0; }
 static int l_window_invalidate(lua_State* L) { g_host->window_invalidate(); return 0; }
 
+// ---- Plugin fullscreen UI flag (prevents mouse-exit-to-close) ----
+static int l_set_fullscreen_ui(lua_State* L) {
+    bool active = lua_toboolean(L, 1) != 0;
+    if (g_host && g_host->config_set_bool)
+        g_host->config_set_bool("__plugin_fullscreen_ui", active);
+    return 0;
+}
+
 // ---- FBO ----
 static int l_get_render_fbo(lua_State* L) { lua_pushinteger(L, g_host->get_render_fbo()); return 1; }
 static int l_get_fbo_size(lua_State* L) { int w,h; g_host->get_fbo_size(&w,&h); lua_pushinteger(L,w); lua_pushinteger(L,h); return 2; }
@@ -1157,7 +1165,7 @@ static int l_ui_image(lua_State* L) {
     unsigned int texId = (unsigned int)luaL_checkinteger(L, 1);
     float w = (float)luaL_checknumber(L, 2);
     float h = (float)luaL_checknumber(L, 3);
-    if (g_host->ui_image) g_host->ui_image(texId, w, h);
+    if (g_host && g_host->ui_image) g_host->ui_image(texId, w, h);
     return 0;
 }
 static int l_ui_image_button(lua_State* L) {
@@ -1251,6 +1259,52 @@ static int l_register_keybind(lua_State* L) {
     }
 
     luaLog("[Lua] Registered keybind: %s (key=%d mods=%d)", action_id, default_key, default_mods);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// ---- Menu item registration ----
+// Menu callbacks fire on the main thread (inside ImGui render context).
+// We push an action string to g_keybindEvents queue, which the worker thread
+// picks up and dispatches to the Lua handler (under g_luaRenderMutex lock).
+static std::unordered_map<std::string, int> g_menuHandlers;
+static std::mutex g_menuHandlerMutex;
+
+static void menuCallbackBridge(void* userdata) {
+    const char* actionId = (const char*)userdata;
+    if (!actionId) return;
+    {std::lock_guard<std::mutex> lk(g_keybindMutex);
+     g_keybindEvents.push_back(std::string(actionId));}
+    g_taskQueueCV.notify_one();
+}
+
+static int l_register_menu_item(lua_State* L) {
+    if (!g_host || !g_host->ui_register_menu) {
+        luaLog("[Lua] ui_register_menu not available");
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const char* label = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    int handlerRef = luaL_ref(L, LUA_REGISTRYINDEX);
+
+    // Use label as action ID (must be unique)
+    {std::lock_guard<std::mutex> lk(g_menuHandlerMutex);
+     g_menuHandlers[label] = handlerRef;}
+
+    // Also register as keybind handler so worker thread can dispatch it
+    {std::lock_guard<std::mutex> lk(g_keybindHandlerMutex);
+     g_keybindHandlers[label] = handlerRef;}
+
+    // Register with host — userdata is the label string
+    // Use a persistent C-string allocation to survive unordered_map rehashing
+    static std::unordered_map<std::string, char*> s_menuActionPtrs;
+    if (s_menuActionPtrs.find(label) == s_menuActionPtrs.end()) {
+        s_menuActionPtrs[label] = strdup(label);
+    }
+    g_host->ui_register_menu(label, menuCallbackBridge, s_menuActionPtrs[label]);
+
+    luaLog("[Lua] Registered menu item: %s", label);
     lua_pushboolean(L, 1);
     return 1;
 }
@@ -1491,6 +1545,254 @@ static int l_create_dir(lua_State* L) {
     return 1;
 }
 
+// v10: Async thumbnail pipeline (independent from main preloader)
+// request_thumbnail(path, maxDim) — async background decode at small size
+static int l_request_thumbnail(lua_State* L) {
+    if (!g_host || !g_host->request_thumbnail) return 0;
+    const char* path = luaL_checkstring(L, 1);
+    int maxDim = (int)luaL_optinteger(L, 2, 128);
+    g_host->request_thumbnail(path, maxDim);
+    return 0;
+}
+
+// poll_thumbnail(path) → texId(>0), w, h, origW, origH OR nil (not ready yet)
+static int l_poll_thumbnail(lua_State* L) {
+    if (!g_host || !g_host->poll_thumbnail) { lua_pushnil(L); return 1; }
+    const char* path = luaL_checkstring(L, 1);
+    int w = 0, h = 0, origW = 0, origH = 0;
+    unsigned int texId = g_host->poll_thumbnail(path, &w, &h, &origW, &origH);
+    if (texId > 0) {
+        lua_pushinteger(L, (lua_Integer)texId);
+        lua_pushinteger(L, w);
+        lua_pushinteger(L, h);
+        lua_pushinteger(L, origW);
+        lua_pushinteger(L, origH);
+        return 5;
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+// free_thumbnail(texId)
+static int l_free_thumbnail(lua_State* L) {
+    if (g_host && g_host->free_thumbnail)
+        g_host->free_thumbnail((unsigned int)luaL_checkinteger(L, 1));
+    return 0;
+}
+
+// v11: ImGui layout API
+static int l_ui_begin_child(lua_State* L) {
+    const char* id = luaL_checkstring(L, 1);
+    float w = (float)luaL_optnumber(L, 2, 0);
+    float h = (float)luaL_optnumber(L, 3, 0);
+    int border = (int)luaL_optinteger(L, 4, 0);
+    if (g_host && g_host->ui_begin_child) lua_pushboolean(L, g_host->ui_begin_child(id, w, h, border));
+    else lua_pushboolean(L, false);
+    return 1;
+}
+static int l_ui_end_child(lua_State* L) {
+    if (g_host && g_host->ui_end_child) g_host->ui_end_child();
+    return 0;
+}
+static int l_ui_push_style_color(lua_State* L) {
+    int target = (int)luaL_checkinteger(L, 1);
+    float r = (float)luaL_checknumber(L, 2);
+    float g = (float)luaL_checknumber(L, 3);
+    float b = (float)luaL_checknumber(L, 4);
+    float a = (float)luaL_optnumber(L, 5, 1.0f);
+    if (g_host && g_host->ui_push_style_color) g_host->ui_push_style_color(target, r, g, b, a);
+    return 0;
+}
+static int l_ui_pop_style_color(lua_State* L) {
+    int n = (int)luaL_optinteger(L, 1, 1);
+    if (g_host && g_host->ui_pop_style_color) g_host->ui_pop_style_color(n);
+    return 0;
+}
+static int l_ui_set_cursor_pos(lua_State* L) {
+    if (g_host && g_host->ui_set_cursor_pos)
+        g_host->ui_set_cursor_pos((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2));
+    return 0;
+}
+static int l_ui_get_cursor_pos(lua_State* L) {
+    float x = 0, y = 0;
+    if (g_host && g_host->ui_get_cursor_pos) g_host->ui_get_cursor_pos(&x, &y);
+    lua_pushnumber(L, x); lua_pushnumber(L, y);
+    return 2;
+}
+static int l_ui_calc_text_size(lua_State* L) {
+    const char* text = luaL_checkstring(L, 1);
+    float w = 0, h = 0;
+    if (g_host && g_host->ui_calc_text_size) g_host->ui_calc_text_size(text, &w, &h);
+    lua_pushnumber(L, w); lua_pushnumber(L, h);
+    return 2;
+}
+static int l_ui_invisible_button(lua_State* L) {
+    const char* id = luaL_checkstring(L, 1);
+    float w = (float)luaL_checknumber(L, 2);
+    float h = (float)luaL_checknumber(L, 3);
+    if (g_host && g_host->ui_invisible_button) lua_pushboolean(L, g_host->ui_invisible_button(id, w, h));
+    else lua_pushboolean(L, false);
+    return 1;
+}
+static int l_ui_draw_rect_filled(lua_State* L) {
+    float x = (float)luaL_checknumber(L, 1);
+    float y = (float)luaL_checknumber(L, 2);
+    float w = (float)luaL_checknumber(L, 3);
+    float h = (float)luaL_checknumber(L, 4);
+    float r = (float)luaL_optnumber(L, 5, 1.0f);
+    float g = (float)luaL_optnumber(L, 6, 1.0f);
+    float b = (float)luaL_optnumber(L, 7, 1.0f);
+    float a = (float)luaL_optnumber(L, 8, 1.0f);
+    if (g_host && g_host->ui_draw_rect_filled) g_host->ui_draw_rect_filled(x, y, w, h, r, g, b, a);
+    return 0;
+}
+// ui_get_scroll_y() → float
+static int l_ui_get_scroll_y(lua_State* L) {
+    if (g_host && g_host->ui_get_scroll_y) lua_pushnumber(L, g_host->ui_get_scroll_y());
+    else lua_pushnumber(L, 0.0f);
+    return 1;
+}
+// ui_input_text(id, buf, bufSize, hint) → modified(bool), newBuf(string)
+static int l_ui_input_text(lua_State* L) {
+    const char* id = luaL_checkstring(L, 1);
+    size_t bufLen;
+    const char* bufIn = luaL_checklstring(L, 2, &bufLen);
+    int bufSize = (int)luaL_checkinteger(L, 3);
+    const char* hint = luaL_optstring(L, 4, nullptr);
+    if (bufSize < 1) { lua_pushboolean(L, 0); lua_pushstring(L, bufIn); return 2; }
+    // Copy into mutable buffer
+    char* buf = new char[bufSize];
+    strncpy(buf, bufIn, bufSize - 1);
+    buf[bufSize - 1] = '\0';
+    bool changed = false;
+    if (g_host && g_host->ui_input_text) changed = g_host->ui_input_text(id, buf, bufSize, hint);
+    lua_pushboolean(L, changed);
+    lua_pushstring(L, buf);
+    delete[] buf;
+    return 2;
+}
+
+// ui_set_scroll_here_y(ratio) — scroll to make current cursor position visible
+// ratio: 0.0 = top, 0.5 = center, 1.0 = bottom
+static int l_ui_set_scroll_here_y(lua_State* L) {
+    float ratio = (float)luaL_optnumber(L, 1, 0.5f);
+    if (g_host && g_host->ui_set_scroll_here_y) g_host->ui_set_scroll_here_y(ratio);
+    return 0;
+}
+
+// ---- v12: Popup / context menu / item state ----
+static int l_ui_open_popup(lua_State* L) {
+    if (g_host && g_host->ui_open_popup) g_host->ui_open_popup(luaL_checkstring(L, 1));
+    return 0;
+}
+static int l_ui_begin_popup(lua_State* L) {
+    if (g_host && g_host->ui_begin_popup) lua_pushboolean(L, g_host->ui_begin_popup(luaL_checkstring(L, 1)));
+    else lua_pushboolean(L, false);
+    return 1;
+}
+static int l_ui_end_popup(lua_State* L) {
+    if (g_host && g_host->ui_end_popup) g_host->ui_end_popup();
+    return 0;
+}
+static int l_ui_menu_item(lua_State* L) {
+    const char* label = luaL_checkstring(L, 1);
+    const char* shortcut = luaL_optstring(L, 2, nullptr);
+    bool selected = lua_toboolean(L, 3) != 0;
+    bool enabled = (lua_gettop(L) >= 4) ? (lua_toboolean(L, 4) != 0) : true;
+    if (g_host && g_host->ui_menu_item)
+        lua_pushboolean(L, g_host->ui_menu_item(label, shortcut, selected, enabled));
+    else lua_pushboolean(L, false);
+    return 1;
+}
+static int l_ui_selectable(lua_State* L) {
+    const char* label = luaL_checkstring(L, 1);
+    bool selected = lua_toboolean(L, 2) != 0;
+    if (g_host && g_host->ui_selectable)
+        lua_pushboolean(L, g_host->ui_selectable(label, selected));
+    else lua_pushboolean(L, false);
+    return 1;
+}
+static int l_ui_combo(lua_State* L) {
+    const char* label = luaL_checkstring(L, 1);
+    int cur = (int)luaL_checkinteger(L, 2);
+    const char* items = luaL_checkstring(L, 3);
+    if (g_host && g_host->ui_combo)
+        lua_pushboolean(L, g_host->ui_combo(label, &cur, items));
+    else lua_pushboolean(L, false);
+    lua_pushinteger(L, cur);
+    return 2;
+}
+static int l_ui_is_item_hovered(lua_State* L) {
+    lua_pushboolean(L, (g_host && g_host->ui_is_item_hovered) ? g_host->ui_is_item_hovered() : false);
+    return 1;
+}
+static int l_ui_is_item_double_clicked(lua_State* L) {
+    lua_pushboolean(L, (g_host && g_host->ui_is_item_double_clicked) ? g_host->ui_is_item_double_clicked() : false);
+    return 1;
+}
+
+// ---- v13: Style variables and context menu ----
+static int l_ui_push_style_var_float(lua_State* L) {
+    if (g_host && g_host->ui_push_style_var_float)
+        g_host->ui_push_style_var_float((int)luaL_checkinteger(L, 1), (float)luaL_checknumber(L, 2));
+    return 0;
+}
+static int l_ui_push_style_var_vec2(lua_State* L) {
+    if (g_host && g_host->ui_push_style_var_vec2)
+        g_host->ui_push_style_var_vec2((int)luaL_checkinteger(L, 1), (float)luaL_checknumber(L, 2), (float)luaL_checknumber(L, 3));
+    return 0;
+}
+static int l_ui_pop_style_var(lua_State* L) {
+    if (g_host && g_host->ui_pop_style_var)
+        g_host->ui_pop_style_var((int)luaL_optinteger(L, 1, 1));
+    return 0;
+}
+static int l_ui_begin_popup_context_item(lua_State* L) {
+    if (g_host && g_host->ui_begin_popup_context_item)
+        lua_pushboolean(L, g_host->ui_begin_popup_context_item(luaL_checkstring(L, 1)));
+    else
+        lua_pushboolean(L, false);
+    return 1;
+}
+
+// ---- v14: i18n and mouse position ----
+static int l_tr(lua_State* L) {
+    if (g_host && g_host->tr) {
+        const char* r = g_host->tr(luaL_checkstring(L, 1));
+        lua_pushstring(L, r ? r : luaL_checkstring(L, 1));
+    } else {
+        lua_pushstring(L, luaL_checkstring(L, 1));
+    }
+    return 1;
+}
+static int l_ui_get_mouse_pos(lua_State* L) {
+    float x = 0, y = 0;
+    if (g_host && g_host->ui_get_mouse_pos) g_host->ui_get_mouse_pos(&x, &y);
+    lua_pushnumber(L, x); lua_pushnumber(L, y);
+    return 2;
+}
+static int l_get_language(lua_State* L) {
+    if (g_host && g_host->get_language) {
+        const char* r = g_host->get_language();
+        lua_pushstring(L, r ? r : "en_US");
+    } else {
+        lua_pushstring(L, "en_US");
+    }
+    return 1;
+}
+static int l_add_translation(lua_State* L) {
+    const char* lang = luaL_checkstring(L, 1);
+    const char* key   = luaL_checkstring(L, 2);
+    const char* val   = luaL_checkstring(L, 3);
+    if (g_host && g_host->add_translation) g_host->add_translation(lang, key, val);
+    return 0;
+}
+static int l_remove_file_from_list(lua_State* L) {
+    if (!g_host || !g_host->remove_file_from_list) { lua_pushinteger(L, 0); return 1; }
+    lua_pushinteger(L, (lua_Integer)g_host->remove_file_from_list(luaL_checkstring(L, 1)));
+    return 1;
+}
+
 // ---- Lua module table ----
 static const luaL_Reg fcc_funcs[] = {
     {"config_get",l_config_get},{"config_set",l_config_set},
@@ -1534,6 +1836,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"log",l_log},
     {"window_set_always_on_top",l_window_set_always_on_top},{"window_set_opacity",l_window_set_opacity},
     {"window_invalidate",l_window_invalidate},
+    {"set_fullscreen_ui",l_set_fullscreen_ui},
     {"get_render_fbo",l_get_render_fbo},{"get_fbo_size",l_get_fbo_size},
     {"file_save_dialog",l_file_save_dialog},{"file_open_dialog",l_file_open_dialog},
     {"get_current_file_path",l_get_current_file_path},{"navigate_file",l_navigate_file},
@@ -1561,6 +1864,38 @@ static const luaL_Reg fcc_funcs[] = {
     {"get_file_size",l_get_file_size},{"get_file_modified",l_get_file_modified},
     {"copy_file",l_copy_file},{"move_file",l_move_file},
     {"delete_file",l_delete_file},{"create_dir",l_create_dir},
+    // v10: async thumbnail pipeline
+    {"request_thumbnail",l_request_thumbnail},{"poll_thumbnail",l_poll_thumbnail},
+    {"free_thumbnail",l_free_thumbnail},
+    // v11: ImGui layout API
+    {"ui_begin_child",l_ui_begin_child},{"ui_end_child",l_ui_end_child},
+    {"ui_push_style_color",l_ui_push_style_color},{"ui_pop_style_color",l_ui_pop_style_color},
+    {"ui_set_cursor_pos",l_ui_set_cursor_pos},{"ui_get_cursor_pos",l_ui_get_cursor_pos},
+    {"ui_calc_text_size",l_ui_calc_text_size},
+    {"ui_invisible_button",l_ui_invisible_button},
+    {"ui_draw_rect_filled",l_ui_draw_rect_filled},
+    {"ui_get_scroll_y",l_ui_get_scroll_y},
+    {"ui_input_text",l_ui_input_text},
+    {"ui_set_scroll_here_y",l_ui_set_scroll_here_y},
+    // v12: popup/menu/item-state
+    {"ui_open_popup",l_ui_open_popup},{"ui_begin_popup",l_ui_begin_popup},
+    {"ui_end_popup",l_ui_end_popup},{"ui_menu_item",l_ui_menu_item},
+    {"ui_selectable",l_ui_selectable},{"ui_combo",l_ui_combo},
+    {"ui_is_item_hovered",l_ui_is_item_hovered},
+    {"ui_is_item_double_clicked",l_ui_is_item_double_clicked},
+    // v13: style variables and context menu
+    {"ui_push_style_var_float",l_ui_push_style_var_float},
+    {"ui_push_style_var_vec2",l_ui_push_style_var_vec2},
+    {"ui_pop_style_var",l_ui_pop_style_var},
+    {"ui_begin_popup_context_item",l_ui_begin_popup_context_item},
+    // v14: i18n and mouse position
+    {"tr",l_tr},
+    {"ui_get_mouse_pos",l_ui_get_mouse_pos},
+    {"get_language",l_get_language},
+    {"add_translation",l_add_translation},
+    {"remove_file_from_list",l_remove_file_from_list},
+    // menu item registration
+    {"register_menu_item",l_register_menu_item},
     // keybind
     {"register_keybind",l_register_keybind},
     {NULL,NULL}

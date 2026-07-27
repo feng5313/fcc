@@ -707,7 +707,6 @@ int main(int argc, char **argv) {
       glfwMakeContextCurrent(glParticleCtx);
       if (imgl3wInit() == 0 && particles::initParticleUI(fbW, fbH)) {
         dbgPrint("[fcc] 粒子系统初始化成功\n");
-        setTestRunnerGLContext(glParticleCtx);
         // RTX等NVIDIA: 零拷贝 GL↔DX11，避免全分辨率CPU回读卡在~120fps
         if (particleInteropOpen(s_particleInterop))
           dbgPrint("[fcc] 粒子DX互操作: 零拷贝启用\n");
@@ -832,7 +831,7 @@ int main(int argc, char **argv) {
   // ---- 粒子系统：仅当首图本身带粒子或 --particle 时才在出图前初始化 ----
   // 无粒子的图完全跳过，避免白白卡 ~100ms；按P/切到带粒子图时再懒加载
   {
-    bool needParticles = openParticle || autoTest;
+    bool needParticles = openParticle;
     if (!needParticles && g_viewer.dimsLoaded) {
       auto partIt = g_overlay.imageParticles.find(g_overlay.currentImage);
       needParticles = partIt != g_overlay.imageParticles.end() &&
@@ -1040,7 +1039,8 @@ int main(int argc, char **argv) {
                         isCurvePhysicsOpen() || isAssocPromptOpen() ||
                         (particles::g_particleUI &&
                          (particles::g_particleUI->isPanelOpen() ||
-                          particles::g_particleUI->isActive()));
+                          particles::g_particleUI->isActive())) ||
+                        plugins().hasDrawCallbacks();
         if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad &&
             !softBodyActive && !videoPlaying && !uiActive) {
@@ -1218,7 +1218,7 @@ int main(int argc, char **argv) {
       static bool s_particleTexIsStreaming = false;
       static bool s_particleUseInteropFlip = false;
       if (s_particleInitDone && particles::g_particleUI && glParticleCtx &&
-          (particles::g_particleUI->isActive() || autoTest)) {
+          particles::g_particleUI->isActive()) {
         int particleW = g_dx11.width;
         int particleH = g_dx11.height;
         if (particleW < 1) particleW = 1;
@@ -1249,7 +1249,7 @@ int main(int argc, char **argv) {
         s_particleBudget += curTime - s_particleStamp;
         s_particleStamp = curTime;
         const double kParticleInterval = 1.0 / 240.0;
-        bool runParticleFrame = autoTest || (s_particleBudget >= kParticleInterval) || !s_particleTex;
+        bool runParticleFrame = (s_particleBudget >= kParticleInterval) || !s_particleTex;
 
         if (runParticleFrame) {
         glfwMakeContextCurrent(glParticleCtx);
@@ -1263,25 +1263,7 @@ int main(int argc, char **argv) {
         bool rendered = false;
         bool usedInterop = false;
 
-        if (autoTest) {
-            // 验收用固定分辨率: 避免 4K FBO clear/read 拖垮计时与超时预算
-            const int testW = 960, testH = 540;
-            int particleBufSize = testW * testH * 4;
-            if (particleBufSize > s_particleBufSize) {
-                delete[] s_particleBuf;
-                s_particleBuf = new uint8_t[particleBufSize];
-                s_particleBufSize = particleBufSize;
-            }
-            AutoTestRenderRequest req = autoTestGetRenderRequest();
-            if (req.valid) {
-                rendered = particles::g_particleUI->renderSingleParticleToPixels(
-                    s_particleBuf, testW, testH,
-                    req.type, req.texIdx, req.hue, req.lit, req.size);
-                if (rendered) autoTestNotifyRendered();
-            }
-            particleW = testW;
-            particleH = testH;
-        } else if (particles::g_particleUI->isActive()) {
+        {
             // ---- 零拷贝路径 ----
             if (s_particleInterop.available || s_particleInterop.dxDevice) {
               if (!s_particleInterop.available)
@@ -1336,21 +1318,6 @@ int main(int argc, char **argv) {
                 s_particleUseInteropFlip = false;
               }
             }
-        }
-
-        if (autoTest && rendered) {
-          setParticleDiagBuffer(s_particleBuf, particleW, particleH);
-          if (s_particleTexW != particleW || s_particleTexH != particleH || !s_particleTex) {
-            if (s_particleTex && s_particleTex != s_particleInterop.dxTexId)
-              dx11DestroyTexture(s_particleTex);
-            s_particleTex = dx11CreateStreamingTexture(particleW, particleH);
-            s_particleTexW = particleW;
-            s_particleTexH = particleH;
-            s_particleTexIsStreaming = true;
-          }
-          if (s_particleTex)
-            dx11UpdateTexture(s_particleTex, s_particleBuf, particleW, particleH);
-          s_particleUseInteropFlip = false;
         }
 
         if (!rendered && !usedInterop) {

@@ -1203,7 +1203,7 @@ void renderContextMenu() {
     if (!plugins().menuItems().empty()) {
       ImGui::Separator();
       for (auto &mi : plugins().menuItems()) {
-        if (ImGui::MenuItem(mi.label.c_str())) {
+        if (ImGui::MenuItem(_(mi.label.c_str()))) {
           mi.callback();
           ImGui::CloseCurrentPopup();
         }

@@ -4,24 +4,23 @@
 
 struct GLFWwindow;
 
+// ============================================================================
+// --auto-test: 图片浏览器自动验收
+//
+// 测试目标:
+//   1. list_files: 目录扫描正确性（图片文件 + 子目录识别）
+//   2. request_thumbnail + poll_thumbnail: 异步缩略图解码管线
+//   3. 缩略图纹理有效性 (texId>0, w>0, h>0)
+//   4. free_thumbnail: 释放无崩溃
+//   5. Lua插件加载验证
+//   6. 性能: 全流程时间
+//
+// 用法: fcc.exe --auto-test
+// ============================================================================
+
 void initTestRunner(bool autoTest);
-void setTestRunnerGLContext(GLFWwindow* ctx);
 void runAutoTest(double curTime);
 void runAutoTestPostRender(double curTime);
+
+// Screenshot mode: save FBO to BMP file
 bool runShotMode(const std::string& shotOut);
-
-// auto-test诊断接口: 设置粒子FBO回读buffer供分析
-void setParticleDiagBuffer(const uint8_t* buf, int w, int h);
-
-// auto-test渲染请求: test_runner设置, main_dx11在GL上下文中执行
-struct AutoTestRenderRequest {
-    bool valid = false;
-    int type = 0;
-    int texIdx = 0;
-    float hue = 0;
-    float lit = 0.5f;
-    float size = 20.0f;
-};
-AutoTestRenderRequest autoTestGetRenderRequest();
-void autoTestNotifyRendered();
-

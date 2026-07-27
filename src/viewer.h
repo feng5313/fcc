@@ -75,6 +75,9 @@ struct ViewerState {
     bool exitArmed = false; // 保护期结束后生效
     bool lmbWasDown = false;
 
+    // 插件全屏UI激活（如explorer浏览器）：阻止鼠标移出退出逻辑
+    bool pluginFullscreenUI = false;
+
     // 速退模式关闭（=驻留）：鼠标在图片区域外透传给桌面，不被新fcc进程杀死
     bool residentMode = false;
     // 进入线框编辑前保存的驻留模式状态，退出时恢复
