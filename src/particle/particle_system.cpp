@@ -163,7 +163,7 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Fire:
             p.windFactor = 0.08f;
-            p.sizeBase = 90.0f;   // 原180减半
+            p.sizeBase = 30.0f;   // 默认30, UI 0~160
             p.sizeVariance = 10.0f;
             p.lifeBase = 2.0f;
             p.lifeVariance = 0.30f;

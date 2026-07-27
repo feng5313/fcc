@@ -471,7 +471,7 @@ void main(){
         float rise = max(vel.y, 0.0);
         // 烟/雾尺寸膨胀交给 FS lifeGate/grow; 物理侧只轻微胀
         float expandRate = (type==10u) ? 0.35 : 0.025; // 烟/雾几乎不胀, 形态靠噪声
-        float sizeMax = (type==10u) ? 140.0 : ((type==11u||type==12u) ? 1000.0 : 56.0);
+        float sizeMax = (type==10u) ? 160.0 : ((type==11u||type==12u) ? 1000.0 : 56.0);
         size = min(size * (1.0 + dt * expandRate * (0.15 + 0.4*age)), sizeMax);
         if(type==11u || type==12u){
             vel.x *= max(0.0, 1.0 - 2.5*dt);
@@ -1013,7 +1013,7 @@ uniform vec2 uScreenSize;
 uniform int uSkipMeshTypes;
 uniform float uTime;
 uniform float uFwTrail; // 烟花曳尾长度 (vfxB)
-uniform vec2 uEnvWind; // 火焰 billboard 随风扩边
+uniform vec2 uEnvWind; // 火焰 VS 顶点风偏剪切
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vFlipScale;
 out float vBlink;
@@ -1073,13 +1073,8 @@ void main(){
     float depthF=1.0+pos.z*0.001;
     float screenScale = uScreenSize.y / 1080.0;
     float rs=max(size,2.0)*depthF*screenScale;
-    // 体积云/雾/火: 放大 billboard 以容纳球体体积域
-    if(type==10u){
-        float leanX = (abs(uEnvWind.x) / 16.0) * 11.6;
-        float leanY = (abs(uEnvWind.y) / 16.0) * 11.6;
-        float leanRoom = 1.0 + leanX + leanY + 0.85;
-        rs *= 2.4 * leanRoom;
-    }
+    // 火焰: 固定画布倍率; 风偏改 VS 顶点剪切 (禁放大空画布→竖直面片/裁切乱模)
+    if(type==10u) rs *= 2.4;
     if(type==11u||type==12u) rs *= 2.35;
     // 闪电段: 可见粗细 (大小由 CS boltScale 决定)
     if(type==9u) rs *= 1.05;
@@ -1122,9 +1117,15 @@ void main(){
         rs *= 3.2; // 正方形画布容纳整弧, 外形纯 FS
     }
     if(type==10u){
-        // 火舌直立面片, 禁 roll 拧成斜椭圆条
+        // 火舌: UV 保持直立; 顶点按 tipW 剪切成平行四边形 (根不动、顶随风)
         rot = vec2(off.x, off.y);
         flipSY = 1.0;
+        float tipT = clamp((off.y + 1.0) * 0.5, 0.0, 1.0);
+        float tipW = tipT * tipT;
+        // wind=16 时 tip 侧移约 2.4 半宽 (~50°), 风力>3 仍落在几何内无空域
+        float leanK = 2.4;
+        rot.x += -(uEnvWind.x / 16.0) * leanK * tipW;
+        rot.y +=  (uEnvWind.y / 16.0) * leanK * tipW;
     }
     vec2 po=rot*vec2(rs,rs*flipSY);
     vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);
@@ -1706,14 +1707,10 @@ void renderLightning(inout vec3 rgb, inout float alpha){
     alpha = clamp(dens * 0.96, 0.0, 1.0) * vColor.a;
 }
 
-// ---- 火焰: 2D 泪滴火舌 (禁椭圆 vignette 亮盘; 锁定模型保黑体色) ----
+// ---- 火焰: 2D 泪滴火舌 (风偏在 VS 顶点剪切; FS 只画直立 UV, 禁空画布逆剪切) ----
 void renderFire(inout vec3 rgb, inout float alpha){
-    // 画布随风扩大: 逻辑坐标含侧偏余量; 边缘淡出只用 UV 外缘 (禁用 p 裁切已偏的尖)
-    float leanX = (abs(uEnvWind.x) / 16.0) * 11.6;
-    float leanY = (abs(uEnvWind.y) / 16.0) * 11.6; // 下风向同幅
-    float leanRoom = 1.0 + leanX + leanY + 0.85;
-    vec2 p = (vUV * 2.0 - 1.0) * leanRoom;
-    if(vFlipScale<0.0) p.x = -p.x;
+    vec2 q = vUV * 2.0 - 1.0;
+    if(vFlipScale<0.0) q.x = -q.x;
     int sv = clamp(vTexIdx - 102, 0, 9);
     float fInt = 0.65 + 0.90 * uTypeVfx[10].x;
     float fTurb = 0.45 + 1.20 * uTypeVfx[10].y;
@@ -1731,27 +1728,9 @@ void renderFire(inout vec3 rgb, inout float alpha){
     else if(sv==8){ fat=0.28; tip=0.04; lean=0.04; }
     else { fat=2.10; tip=0.28; baseW=1.8; lobes=2.5; }
 
-    // 风侧偏: 根不动、顶随风。显示 D=L+windLean*tipW(L.y); 采样用 Newton 反解 L
-    // windLean.x 取负=现水平手感; windLean.y=wy/16*k → 下风 tip 下移
-    vec2 windLean = vec2(-(uEnvWind.x / 16.0) * 11.6,
-                          (uEnvWind.y / 16.0) * 11.6);
-    float ly = clamp(p.y, -1.25, 1.25);
-    for(int it = 0; it < 8; it++){
-        float t = clamp((ly + 1.0) * 0.5, 0.0, 1.0);
-        float tw = t * t;
-        float f = ly + windLean.y * tw - p.y;
-        float dtw = (t > 0.0 && t < 1.0) ? t : 0.0;
-        float df = 1.0 + windLean.y * dtw;
-        float adf = abs(df);
-        ly -= f / ((adf < 0.35) ? (df >= 0.0 ? 0.35 : -0.35) : df);
-        ly = clamp(ly, -1.25, 1.25);
-    }
-    float tLean = clamp((ly + 1.0) * 0.5, 0.0, 1.0);
-    float twLean = tLean * tLean;
-    vec2 q = vec2(p.x - windLean.x * twLean, ly);
+    // 种差微倾 (非环境风); 环境风已由 VS 平行四边形承担
     q.x += lean * q.y;
     float yRoot = clamp((q.y + 1.0) * 0.5, 0.0, 1.0);
-    float tipW = yRoot * yRoot;
     float nW = perlin3D(vec3(q.x*2.2, q.y*1.4 - tAnim, vSeed*0.01));
     float nW2 = perlin3D(vec3(q.x*3.1+4.0, q.y*2.0 - tAnim*1.3, vSeed*0.02));
     q.x += nW * (0.10 + 0.12*fTurb) * (0.4+0.6*yRoot);
@@ -1766,7 +1745,6 @@ void renderFire(inout vec3 rgb, inout float alpha){
     float xd = abs(q.x) / max(halfW, 1e-3);
     float body = 1.0 - smoothstep(0.55, 1.05, xd);
     body *= smoothstep(-1.05, -0.55, q.y);
-    // tip: GLSL 要求 edge0<edge1; 顶灭用 1-smoothstep(低,高,y)
     body *= (1.0 - smoothstep(0.08 + tip*0.75, 1.02, q.y));
 
     float n = fbm3(vec3(q.x*(2.4/max(fat,0.2)), q.y*1.8 - tAnim*(1.8+0.6*fTurb), vSeed*0.03))*0.5+0.5;
@@ -1775,9 +1753,9 @@ void renderFire(inout vec3 rgb, inout float alpha){
     if(sv==7) gas *= mix(0.15, 1.0, smoothstep(0.35, 0.80, n2));
     if(sv==8) gas = mix(0.35, 1.2, smoothstep(0.25, 0.65, n));
     float dens = body * gas;
-    // 只裁 billboard UV 外缘, 绝不用逻辑 p (否则侧偏尖被切)
+    // UV 圆角淡出 (几何已随风剪切, 无空域竖条)
     vec2 uvEdge = vUV * 2.0 - 1.0;
-    dens *= 1.0 - smoothstep(0.93, 1.0, max(abs(uvEdge.x), abs(uvEdge.y)));
+    dens *= 1.0 - smoothstep(0.92, 1.0, length(uvEdge * vec2(1.0, 0.92)));
     dens *= smoothstep(0.0,0.08,vLifeRatio)*smoothstep(0.0,0.20,1.0-vLifeRatio*0.05);
     dens = max(dens, 0.0);
 
@@ -1789,7 +1767,6 @@ void renderFire(inout vec3 rgb, inout float alpha){
     else if(sv==6) bb=mix(vec3(0.9,0.35,0.05), vec3(1.0,0.97,0.88), temp);
     else if(sv==7) bb=mix(vec3(0.45,0.10,0.02), vec3(1.0,0.40,0.06), temp);
 
-    // 固有色不含 dens; main 再 rgb*a 预乘 (禁 dens 双乘 / 禁非预乘倾倒亮色成椭圆盘)
     vec3 col = bb * (1.10 + 0.90*fInt);
     if(sv==4) col = min(col, vec3(0.55, 0.85, 1.15));
     else if(sv==5) col = min(col, vec3(0.45, 1.05, 0.40));

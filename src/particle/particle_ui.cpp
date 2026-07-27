@@ -1219,11 +1219,12 @@ void ParticleUI::renderUI() {
                     ImGui::SetTooltip("%s", _(u8"实际大小在 上限×30% ~ 上限 之间随机"));
             } else {
                 {
+                    float szMin = 2.0f;
                     float szMax = 150.0f;
                     if (spt == ParticleType::Lightning) szMax = 480.0f;
-                    else if (spt == ParticleType::Fire) szMax = 220.0f;
+                    else if (spt == ParticleType::Fire) { szMin = 0.0f; szMax = 160.0f; }
                     else if (spt == ParticleType::Firework) szMax = 140.0f;
-                    ImGui::SliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, 2.0f, szMax, "%.1f");
+                    ImGui::SliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin, szMax, "%.1f");
                 }
             }
         }
