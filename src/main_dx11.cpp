@@ -1058,13 +1058,13 @@ int main(int argc, char **argv) {
         // deferredNavigateAbs 优先（来自remove_file_from_list等需要绝对索引的场景）
         int absIdx = g_viewer.deferredNavigateAbs.exchange(
             -1, std::memory_order_relaxed);
+        int delta = 0;
+        int navigateTarget = -1;
         if (absIdx >= 0) {
           int n = (int)g_viewer.images.size();
-          if (n > 0 && absIdx < n) {
-            showImage(absIdx);
-          }
+          if (n > 0 && absIdx < n) navigateTarget = absIdx;
         } else {
-          int delta = g_viewer.deferredNavigateDelta.exchange(
+          delta = g_viewer.deferredNavigateDelta.exchange(
               0, std::memory_order_relaxed);
           if (delta != 0) {
             int n = (int)g_viewer.images.size();
@@ -1072,9 +1072,17 @@ int main(int argc, char **argv) {
               int newIdx = g_viewer.images.currentIndex() + delta;
               while (newIdx < 0) newIdx += n;
               while (newIdx >= n) newIdx -= n;
-              showImage(newIdx);
+              navigateTarget = newIdx;
             }
           }
+        }
+        if (navigateTarget >= 0) {
+          double _tNavStart = platformGetTime();
+          showImage(navigateTarget);
+          double _navMs = (platformGetTime() - _tNavStart) * 1000.0;
+          if (_navMs > 20.0)
+            dbgPrint("[DEFER] showImage(%d) took %.0fms (slow!)\n",
+                     navigateTarget, _navMs);
         }
       }
 

@@ -395,7 +395,7 @@ static void testPhase7_Navigation() {
 
     if (s_fileCount <= 1) {
         logBoth("[信息] 文件数不足，跳过导航测试\n");
-        s_phase = 8;
+        s_phase = 70;
         return;
     }
 
@@ -438,10 +438,13 @@ static void testPhase7_Navigation() {
         bool visible = (result.find("visible=true") != std::string::npos);
         CHECK(visible, "导航后 visible=true (预览条仍然打开)");
 
+        // Compare Lua-side curIdx with current API value (may have changed
+        // during settle wait due to auto-test mouse hover triggering pendingNav)
+        int apiCurIdx = plugins().hostApi()->get_current_file_index();
         size_t ciPos = result.find("curIdx=");
         int fcIdx = -1;
         if (ciPos != std::string::npos) sscanf(result.c_str() + ciPos, "curIdx=%d", &fcIdx);
-        CHECK(fcIdx == s_postNavCurIdx, "filmstrip curIdx与API一致");
+        CHECK(fcIdx == apiCurIdx, "filmstrip curIdx与API一致");
 
         // Verify scroll target changed (centering kicked in)
         size_t scPos = result.find("scroll=");
@@ -456,7 +459,7 @@ static void testPhase7_Navigation() {
 
         // Reset for potential re-runs
         s_p7State = 0;
-        s_phase = 8;
+        s_phase = 70;
         return;
     }
 }
@@ -487,6 +490,74 @@ static void testPhase8_i18n() {
     std::string r4 = luaExecWait("return type(fcc.tr)");
     logBoth("[信息] type(fcc.tr) = '%s'\n", r4.c_str());
     CHECK(r4.find("function") != std::string::npos, "fcc.tr 函数存在");
+}
+
+// ============================================================================
+// Phase 7b: Rapid sequential navigate test (simulate user clicking thumbnails)
+// Verifies that multiple deferred navigations don't lose or misroute requests.
+// Includes soft-body → non-soft-body transitions (the reported bug scenario).
+// ============================================================================
+static int s_p7bState = 0;
+// Sequence includes images with curves (IMG_2534=idx?, IMG_2634, IMG_2845, _MG_1446)
+// and images without curves. We navigate between them to test the transition.
+// We use absolute indices into the 20-image list.
+static int s_p7bTargetSeq[] = {2, 0, 3, 5, 15, 17, 2, 10, 3, 19};
+static const int s_p7bSeqLen = sizeof(s_p7bTargetSeq) / sizeof(s_p7bTargetSeq[0]);
+static int s_p7bStep = 0;
+static std::string s_p7bPrevTextureId;
+
+static void testPhase7b_RapidNavigate() {
+    if (s_p7bState == 0) {
+        logBoth("\n--- Phase 7b: 连续快速导航(含柔体切换) ---\n");
+        s_p7bState = 1;
+        s_p7bStep = 0;
+        return;
+    }
+
+    if (s_p7bState == 1) {
+        // Navigate to each target in sequence, one per frame
+        if (s_p7bStep < s_p7bSeqLen) {
+            int target = s_p7bTargetSeq[s_p7bStep];
+            int curIdx = plugins().hostApi()->get_current_file_index();
+            int delta = target - curIdx;
+            if (delta != 0) {
+                // Record textureId before navigate
+                char texBuf[32];
+                snprintf(texBuf, sizeof(texBuf), "%p", (void*)(intptr_t)g_viewer.textureId);
+                s_p7bPrevTextureId = texBuf;
+                plugins().hostApi()->navigate_file(delta);
+                dbgPrint("[TEST7b] step=%d target=%d curIdx=%d delta=%d tex=%s\n",
+                         s_p7bStep, target, curIdx, delta, s_p7bPrevTextureId.c_str());
+            }
+            s_p7bStep++;
+            return;
+        }
+        // All navigations sent; wait a few frames for last one to complete
+        static int waitFrames = 0;
+        waitFrames++;
+        if (waitFrames < 10) return;
+        waitFrames = 0;
+
+        // Verify final position
+        int finalIdx = plugins().hostApi()->get_current_file_index();
+        int expectedIdx = s_p7bTargetSeq[s_p7bSeqLen - 1];
+        logBoth("[信息] 连续导航 %d 次后 curIdx=%d (期望=%d)\n",
+                s_p7bSeqLen, finalIdx, expectedIdx);
+        CHECK(finalIdx == expectedIdx, "连续导航最终位置正确");
+
+        // Verify texture is valid (not stuck)
+        bool hasTexture = (g_viewer.textureId != 0);
+        CHECK(hasTexture, "连续导航后纹理有效(非空)");
+
+        std::string result = luaExecWait("return filmstrip_debug and filmstrip_debug() or 'nil'");
+        logBoth("[信息] 最终Lua状态: %s\n", result.c_str());
+        bool visible = (result.find("visible=true") != std::string::npos);
+        CHECK(visible, "连续导航后预览条仍然可见");
+
+        s_p7bState = 0;
+        s_phase = 8;
+        return;
+    }
 }
 
 // ============================================================================
@@ -579,6 +650,7 @@ void runAutoTest(double curTime) {
     }
 
     if (s_phase == 7) { testPhase7_Navigation(); return; }  // phase advances internally
+    if (s_phase == 70) { testPhase7b_RapidNavigate(); return; }  // phase advances internally
     if (s_phase == 8) { testPhase8_i18n(); s_phase = 9; return; }
 
     if (s_phase == 9) {
