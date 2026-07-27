@@ -83,6 +83,7 @@ float getPetalSizeScale(int variantIndex); // 0..11, 乘以 TypeParams.sizeBase
 void getPetalClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 void getSteamClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 void getSmokeClassicColor(int variantIndex, float& hue, float& sat, float& lit);
+void getFireworkClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 // 非树叶/花瓣: 各粒子类型经典默认色 (树叶/花瓣请用各自路径)
 void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& lit);
 

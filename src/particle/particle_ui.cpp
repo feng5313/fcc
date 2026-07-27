@@ -388,8 +388,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Firework:
-            // 全图升空; 配额要够爆发子星+曳尾, 禁一轮后配额卡死
-            particleCount_ = 220; paramEmitRate_ = 12.0f;
+            // 全图升空; 配额=并发壳弹数 (爆星/曳尾不占 emitterAlive)
+            particleCount_ = 8; paramEmitRate_ = 12.0f;
             emitPositionMode_ = 0; // 全图
             windStrength_ = 0.15f; turbulence_ = 0.25f;
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
@@ -1177,6 +1177,10 @@ void ParticleUI::renderUI() {
                         }
                         case ParticleType::Smoke: {
                             getSmokeClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_, paramLightness_);
+                            break;
+                        }
+                        case ParticleType::Firework: {
+                            getFireworkClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_, paramLightness_);
                             break;
                         }
                         default:
@@ -1982,8 +1986,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
             e.speedOverride = std::clamp(e.speedOverride, 500.0f, 3000.0f);
             if (e.massOverride < -900.0f) e.massOverride = 8.0f;
             } else if (t == 13) {
-            // 烟花: 配额含壳+子星; 曳尾不占 emitterAlive (extra.z=0)
-            e.maxParticles = std::min(std::max(e.maxParticles, 160), 400);
+            // 烟花: 配额=并发壳弹; 曳尾/爆星不占 emitterAlive (extra.z=0)
+            e.maxParticles = std::clamp(e.maxParticles, 1, 400);
             e.emitRate = std::clamp(e.emitRate, 4.0f, 40.0f);
             if (e.sizeOverride <= 0.0f) e.sizeOverride = 58.0f;
             e.sizeOverride = std::clamp(e.sizeOverride, 24.0f, 140.0f);

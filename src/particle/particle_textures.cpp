@@ -227,6 +227,23 @@ void getSmokeClassicColor(int variantIndex, float& hue, float& sat, float& lit) 
     }
 }
 
+// 指定模型时取色器初值 — 与发射随机色表同源 (真实烟花化学色)
+void getFireworkClassicColor(int variantIndex, float& hue, float& sat, float& lit) {
+    // 按模型索引映射到常见烟花色 (Sr/Ba/Cu/Na…)
+    switch (std::clamp(variantIndex, 0, 9)) {
+    case 0: hue=48.f;  sat=0.93f; lit=0.68f; break; // 金
+    case 1: hue=8.f;   sat=0.94f; lit=0.55f; break; // 锶红
+    case 2: hue=215.f; sat=0.88f; lit=0.55f; break; // 铜蓝
+    case 3: hue=290.f; sat=0.80f; lit=0.55f; break; // 紫
+    case 4: hue=128.f; sat=0.92f; lit=0.55f; break; // 钡绿
+    case 5: hue=0.f;   sat=0.06f; lit=0.94f; break; // 银白
+    case 6: hue=28.f;  sat=0.95f; lit=0.58f; break; // 橙
+    case 7: hue=330.f; sat=0.85f; lit=0.62f; break; // 粉
+    case 8: hue=222.f; sat=0.85f; lit=0.58f; break; // 天蓝
+    default:hue=55.f;  sat=0.95f; lit=0.72f; break; // 钠黄
+    }
+}
+
 void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& lit) {
     // 经典默认色 — 水/雪/电为近中性白, 禁止错误的“冰蓝”默认
     switch (type) {

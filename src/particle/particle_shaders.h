@@ -564,7 +564,8 @@ void main(){
                     tr.velLife = vec4(tvx, 0.0, tvz, tLife);
                     tr.rotation = vec4(0.0, 0.0, tLife, -0.2);
                     tr.angVel = vec4(50.0, seed + hs * 80.0, bombSize, float(seedT));
-                    tr.typeColor = vec4(p.typeColor.x, p.typeColor.y, 0.0, 0.55);
+                    // 曳尾继承壳弹色相/亮度 (禁写死 hue=0 变红)
+                    tr.typeColor = p.typeColor;
                     tr.extra = vec4(p.extra.x, p.extra.y, 0.0, 2.0);
                     particles[ti] = tr;
                 }
@@ -676,8 +677,8 @@ void main(){
                         tr.velLife = vec4(0.0, 0.0, 0.0, tLife);
                         tr.rotation = vec4(0.0, 0.0, tLife, -0.2);
                         tr.angVel = vec4(50.0, seed + hs * 100.0, bombSize, float(seedT));
-                        float useCol = (seedT == 3 && fract(sin(seed*0.091)*15247.3) > 0.5) ? 1.0 : 0.0;
-                        tr.typeColor = (useCol > 0.5) ? p.typeColor : vec4(p.typeColor.x, p.typeColor.y, 0.0, 0.55);
+                        // 曳尾与爆星同色 (自定义色/种差色一致)
+                        tr.typeColor = p.typeColor;
                         tr.extra = vec4(p.extra.x, p.extra.y, 0.0, 2.0);
                         particles[ti] = tr;
                     }
@@ -1032,6 +1033,39 @@ void main(){
     p.rotation=vec4(initRoll,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
     p.angVel=vec4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel; 烟花=seed
     p.typeColor=vec4(e.typeParams.x,texIdx,e.typeParams.z,e.typeParams.w);
+    // 烟花随机模型: 从真实烟花化学色表抽色 (Sr红/Ba绿/Cu蓝/Na黄…), 禁 RGB 三通道乱抽
+    // 表内常见色加权重复; z=floor(H)+S, w=L; 子星/曳尾继承
+    if(pt==13u && e.typeParams.z < 0.0){
+        // H,S,L 各一行对齐; 常见色多条目提高抽中率
+        const int N = 16;
+        float fH[16] = float[16](
+            2.0, 8.0, 28.0, 32.0, 48.0, 55.0,  // 锶红×2, 钙橙×2, 金/钠黄×2
+            128.0, 135.0,                       // 钡绿×2
+            215.0, 222.0,                       // 铜蓝×2
+            290.0, 300.0,                       // 锶+铜 紫/lavender×2
+            330.0,                              // 粉红
+            0.0, 42.0, 0.0                      // 银白, 暖金白, 冷银白
+        );
+        float fS[16] = float[16](
+            0.96, 0.94, 0.95, 0.92, 0.93, 0.95,
+            0.92, 0.90,
+            0.88, 0.85,
+            0.80, 0.78,
+            0.85,
+            0.06, 0.25, 0.04
+        );
+        float fL[16] = float[16](
+            0.52, 0.55, 0.58, 0.60, 0.68, 0.72,
+            0.55, 0.52,
+            0.55, 0.58,
+            0.55, 0.58,
+            0.62,
+            0.94, 0.88, 0.96
+        );
+        int ci = int(floor(rnd() * float(N)));
+        ci = clamp(ci, 0, N - 1);
+        p.typeColor = vec4(13.0, texIdx, floor(fH[ci]) + clamp(fS[ci], 0.01, 0.99), fL[ci]);
+    }
     float phaseW = 0.0;
     if(uint(e.typeParams.x)==14u) phaseW = 1.0; // Splash
     if(uint(e.typeParams.x)==15u) phaseW = 2.0; // Ripple
@@ -1068,7 +1102,7 @@ vec3 typeClassicRGB(uint type){
     if(type==10u) return vec3(1.00, 0.42, 0.06); // 火橙
     if(type==11u) return vec3(0.96, 0.98, 1.00); // 洁白汽 (非脏灰)
     if(type==12u) return vec3(0.22, 0.20, 0.18); // 暖灰烟
-    if(type==13u) return vec3(1.00, 0.32, 0.08); // 烟花
+    if(type==13u) return vec3(1.00, 0.82, 0.35); // 烟花 (随机时由 emit 烘焙每发独立色)
     if(type==14u) return vec3(0.22, 0.42, 0.58); // 水花青玻璃
     if(type==15u) return vec3(0.18, 0.38, 0.54); // 水波青玻璃
     if(type==0u) return vec3(0.35, 0.55, 0.12);
@@ -1172,6 +1206,7 @@ void main(){
     vLifeRatio=life/max(initLife,0.001); vFlipScale=flipS;
     if(hue < 0.0){
         // 随机模型: 经典色 + 标记用贴图色 (绝不用 (-1,1,1) 伪青蓝!)
+        // 烟花随机色已在 Emit 按 fireworks-master 烘焙进 typeColor (正 hue), 不应再走此分支
         vAtlasColor = 1;
         vColor = vec4(typeClassicRGB(type), alpha);
     } else {
@@ -2007,8 +2042,9 @@ void renderFirework(inout vec3 rgb, inout float alpha){
     float dens = 1.0 - smoothstep(0.15, 0.72, r);
     dens = dens * dens;
     if(dens < 0.02){ alpha = 0.0; return; }
+    // 曳尾与头部同走自定义/种差色 (禁强制血红)
     vec3 colUse = applyUserColor(vColor.rgb);
-    if(vSplash > 1.5) colUse = vec3(1.0, 0.12, 0.04); // trail 红
+    if(vSplash > 1.5) colUse *= 0.82; // 仅略暗, 色相不变
     float core = 1.0 - smoothstep(0.0, 0.28, r);
     rgb = min(colUse * (0.75 + 0.55 * core), vec3(1.45));
     alpha = clamp(dens * mix(0.55, 1.0, core), 0.0, 1.0) * vColor.a;
