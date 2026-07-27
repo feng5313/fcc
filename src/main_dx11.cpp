@@ -988,25 +988,16 @@ int main(int argc, char **argv) {
       if (!g_viewer.pendingImagePath.empty()) {
         GLTexture tex = loadTexture(g_viewer.pendingImagePath);
         if (tex.id) {
-          g_viewer.isVideo = false;
-          g_viewer.isAnimatedGif = false;
-          g_viewer.isMusic = false;
-          g_viewer.currentSource = g_viewer.pendingImagePath;
+          // Texture ready: re-call showImage to perform full atomic switch.
+          // Cache is now guaranteed to hit, so showImage will complete quickly.
+          int pendingIdx = g_viewer.pendingImageIdx;
           g_viewer.pendingImagePath.clear();
-          int idx = g_viewer.images.currentIndex();
-          g_viewer.images.setDimensions(idx, tex.origW, tex.origH);
-          g_viewer.images.entry(idx).loadFailed = false;
-          g_viewer.calcBaseSize(tex.origW, tex.origH);
-          g_viewer.dimsLoaded = true;
-          // DX11: tex.id 是纹理池索引，直接存储供 3D 后端使用
-          g_viewer.textureId = (ImTextureID)(intptr_t)tex.id;
-          g_viewer.currentTexW = tex.w;
-          g_viewer.currentTexH = tex.h;
-          g_viewer.imageDownsampled = tex.downsampled;
-          g_viewer.needsUpdate = true;
-          g_viewer.showInfoBar();
-          dbgPrint("[异步] 挂起加载完成: %s %dx%d\n",
-                   g_viewer.currentSource.c_str(), tex.w, tex.h);
+          g_viewer.pendingImageIdx = -1;
+          if (pendingIdx >= 0) {
+            dbgPrint("[异步] 纹理就绪，重新执行showImage(%d): %s %dx%d\n",
+                     pendingIdx, g_viewer.images.source(pendingIdx).c_str(), tex.w, tex.h);
+            showImage(pendingIdx);
+          }
         }
       }
 

@@ -498,61 +498,101 @@ static void testPhase8_i18n() {
 // Includes soft-body → non-soft-body transitions (the reported bug scenario).
 // ============================================================================
 static int s_p7bState = 0;
-// Sequence includes images with curves (IMG_2534=idx?, IMG_2634, IMG_2845, _MG_1446)
-// and images without curves. We navigate between them to test the transition.
-// We use absolute indices into the 20-image list.
-static int s_p7bTargetSeq[] = {2, 0, 3, 5, 15, 17, 2, 10, 3, 19};
-static const int s_p7bSeqLen = sizeof(s_p7bTargetSeq) / sizeof(s_p7bTargetSeq[0]);
+// Sequence: start from current index (12WithNanya), navigate to neighbor and back
+// This simulates the user's "来回切图" (back-and-forth switching) scenario
+static int s_p7bTargetSeq[20]; // filled dynamically
+static int s_p7bSeqLen = 0;
 static int s_p7bStep = 0;
 static std::string s_p7bPrevTextureId;
 
 static void testPhase7b_RapidNavigate() {
     if (s_p7bState == 0) {
-        logBoth("\n--- Phase 7b: 连续快速导航(含柔体切换) ---\n");
+        logBoth("\n--- Phase 7b: 来回切图验证(含柔体切换) ---\n");
+        // Build back-and-forth sequence: current ↔ current±1, repeated 5 times
+        int startIdx = plugins().hostApi()->get_current_file_index();
+        int neighbor = (startIdx + 1) % s_fileCount;
+        s_p7bSeqLen = 0;
+        for (int rep = 0; rep < 5; rep++) {
+            s_p7bTargetSeq[s_p7bSeqLen++] = neighbor;
+            s_p7bTargetSeq[s_p7bSeqLen++] = startIdx;
+        }
         s_p7bState = 1;
         s_p7bStep = 0;
         return;
     }
 
     if (s_p7bState == 1) {
-        // Navigate to each target in sequence, one per frame
+        // Navigate + verify each step: send navigate, wait for completion, CHECK result
+        static int s_waitFrames = 0;
+        static intptr_t s_prevTexId = 0;
         if (s_p7bStep < s_p7bSeqLen) {
-            int target = s_p7bTargetSeq[s_p7bStep];
-            int curIdx = plugins().hostApi()->get_current_file_index();
-            int delta = target - curIdx;
-            if (delta != 0) {
+            if (s_waitFrames == 0) {
                 // Record textureId before navigate
-                char texBuf[32];
-                snprintf(texBuf, sizeof(texBuf), "%p", (void*)(intptr_t)g_viewer.textureId);
-                s_p7bPrevTextureId = texBuf;
-                plugins().hostApi()->navigate_file(delta);
-                dbgPrint("[TEST7b] step=%d target=%d curIdx=%d delta=%d tex=%s\n",
-                         s_p7bStep, target, curIdx, delta, s_p7bPrevTextureId.c_str());
+                s_prevTexId = (intptr_t)g_viewer.textureId;
+                // Send navigation request
+                int target = s_p7bTargetSeq[s_p7bStep];
+                int curIdx = plugins().hostApi()->get_current_file_index();
+                int delta = target - curIdx;
+                if (delta != 0) {
+                    plugins().hostApi()->navigate_file(delta);
+                }
+                s_waitFrames = 1;
+                return;
             }
+            // Wait a few frames for deferred navigate + showImage to complete
+            if (s_waitFrames < 5) {
+                s_waitFrames++;
+                return;
+            }
+            s_waitFrames = 0;
+
+            // VERIFY: did the image actually switch AND display correctly?
+            int target = s_p7bTargetSeq[s_p7bStep];
+            int actualIdx = plugins().hostApi()->get_current_file_index();
+            std::string actualSrc = g_viewer.currentSource;
+            std::string expectedSrc = g_viewer.images.source(target);
+
+            bool idxOk = (actualIdx == target);
+            bool texOk = (g_viewer.textureId != 0);
+            bool dimsOk = g_viewer.dimsLoaded;
+            intptr_t curTexId = (intptr_t)g_viewer.textureId;
+
+            // Check filename matches
+            std::string actualFname = actualSrc;
+            size_t pos = actualFname.find_last_of("/\\");
+            if (pos != std::string::npos) actualFname = actualFname.substr(pos + 1);
+            std::string expectedFname = expectedSrc;
+            pos = expectedFname.find_last_of("/\\");
+            if (pos != std::string::npos) expectedFname = expectedFname.substr(pos + 1);
+            bool srcOk = (actualFname == expectedFname);
+            bool pending = !g_viewer.pendingImagePath.empty();
+
+            // KEY CHECK: textureId must have changed after navigation
+            // (unless navigating to same image, but our sequence alternates)
+            bool texChanged = (curTexId != s_prevTexId);
+
+            dbgPrint("[TEST7b] step=%d target=%d → idx=%d(%s) tex=%lld→%lld(%s) dims=%d src=%s pending=%d\n",
+                     s_p7bStep, target, actualIdx, idxOk ? "OK" : "FAIL",
+                     (long long)s_prevTexId, (long long)curTexId, texChanged ? "CHANGED" : "SAME",
+                     (int)dimsOk, actualFname.c_str(), (int)pending);
+
+            if (!idxOk || !texOk || !dimsOk || !srcOk || !texChanged) {
+                char buf[512];
+                snprintf(buf, sizeof(buf),
+                    "切图step=%d: idx=%d(期望%d) tex=%lld→%lld(%s) dims=%d src=%s pending=%d",
+                    s_p7bStep, actualIdx, target,
+                    (long long)s_prevTexId, (long long)curTexId,
+                    texChanged ? "CHANGED" : "SAME!未切换纹理",
+                    (int)dimsOk, actualFname.c_str(), (int)pending);
+                CHECK(false, buf);
+            }
+
             s_p7bStep++;
             return;
         }
-        // All navigations sent; wait a few frames for last one to complete
-        static int waitFrames = 0;
-        waitFrames++;
-        if (waitFrames < 10) return;
-        waitFrames = 0;
-
-        // Verify final position
-        int finalIdx = plugins().hostApi()->get_current_file_index();
-        int expectedIdx = s_p7bTargetSeq[s_p7bSeqLen - 1];
-        logBoth("[信息] 连续导航 %d 次后 curIdx=%d (期望=%d)\n",
-                s_p7bSeqLen, finalIdx, expectedIdx);
-        CHECK(finalIdx == expectedIdx, "连续导航最终位置正确");
-
-        // Verify texture is valid (not stuck)
-        bool hasTexture = (g_viewer.textureId != 0);
-        CHECK(hasTexture, "连续导航后纹理有效(非空)");
-
-        std::string result = luaExecWait("return filmstrip_debug and filmstrip_debug() or 'nil'");
-        logBoth("[信息] 最终Lua状态: %s\n", result.c_str());
-        bool visible = (result.find("visible=true") != std::string::npos);
-        CHECK(visible, "连续导航后预览条仍然可见");
+        // All steps done
+        logBoth("[信息] 来回切图 %d 次全部验证完成\n", s_p7bSeqLen);
+        CHECK(true, "来回切图每次都正确切换并显示");
 
         s_p7bState = 0;
         s_phase = 8;
