@@ -184,15 +184,7 @@ void showImage(int idx) {
             media::musicLyricsBuild(newSource);
         }
     } else {
-        // 首图加载(firstFit)需要同步解码以确保首帧就有图片显示；
-        // 后续导航切换优先查缓存，缓存未命中时走异步pending路径，
-        // 避免同步解码大图阻塞主循环(renderFrame/explorer预览条卡死)。
-        GLTexture tex;
-        if (v.firstFit) {
-            tex = loadTextureSync(newSource);
-        } else {
-            tex = loadTextureFromCache(newSource);
-        }
+        GLTexture tex = loadTextureSync(newSource);
         if (tex.id) {
             v.isVideo = false;
             v.isAnimatedGif = false;
