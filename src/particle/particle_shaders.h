@@ -36,9 +36,9 @@ layout(local_size_x = 64) in;
 struct Particle {
     vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor; vec4 extra;
 };
-layout(std430, binding = 0) buffer ParticleBuffer { Particle particles[]; };
-layout(std430, binding = 1) buffer FreeList { uint freeIndices[]; };
-layout(std430, binding = 2) buffer Counters { uint freeCount; uint aliveCount; uint emitterAlive[32]; };
+layout(std430, binding = 0) coherent buffer ParticleBuffer { Particle particles[]; };
+layout(std430, binding = 1) coherent buffer FreeList { uint freeIndices[]; };
+layout(std430, binding = 2) coherent buffer Counters { uint freeCount; uint aliveCount; uint emitterAlive[32]; };
 
 layout(std140) uniform Env {
     vec4 uWindBase, uWindParams, uGround, uBoundsMin, uBoundsMax, uFrameParams;
@@ -97,22 +97,22 @@ void main(){
     Particle p=particles[idx];
     if(p.velLife.w<=0.0){
         // === 孤儿粒子回收 (self-healing) ===
-        // rotation.z(initLife) > 0 表示该粒子曾经存活但未被正常回收
-        // (可能因life≤0被发射、或GPU竞态导致), 在此自动回收到freeList
+        // rotation.z(initLife) > 0 表示待回收。必须先写回清空标记, 再入 freeList —
+        // 若先入栈再写回, 同帧 spawn 复用后会被本线程死态覆盖并丢槽。
         if(p.rotation.z>0.0){
-            uint slot=atomicAdd(freeCount,1);
-            if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
-            // extra.z=1 表示该粒子曾计入emitterAlive
             if(p.extra.z>0.5){
                 uint emId=uint(p.extra.y);
                 if(emId<32u){
                     uint old=atomicAdd(emitterAlive[emId],0xFFFFFFFFu);
-                    if(old==0u)atomicAdd(emitterAlive[emId],1u); // 防止下溢
+                    if(old==0u)atomicAdd(emitterAlive[emId],1u);
                 }
                 p.extra.z=0.0;
             }
-            p.rotation.z=0.0; // 标记为已回收, 防止重复回收
+            p.rotation.z=0.0;
             particles[idx]=p;
+            memoryBarrier();
+            uint slot=atomicAdd(freeCount,1);
+            if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
         }
         return;
     }
@@ -516,12 +516,19 @@ void main(){
         vel.x += (Fx / max(pmass, 1e-6)) * dt;
         vel.y += (pgrav + Fy / max(pmass, 1e-6)) * dt;
         vel.z += (Fz / max(pmass, 1e-6)) * dt;
-        pos.x += vel.x * dt * 100.0;
-        pos.y += vel.y * dt * 100.0;
-        pos.z += vel.z * dt * 100.0;
+        // 上升段高度去 80% (仅 shell 位移×0.2); 爆星/曳尾仍用参考×100, 不改爆炸观感
+        float moveScale = (phase < 0.5) ? 20.0 : 100.0;
+        pos.x += vel.x * dt * moveScale;
+        pos.y += vel.y * dt * moveScale;
+        pos.z += vel.z * dt * moveScale;
 
         roll = 0.0; pitch = 0.0;
         rollVel = pgrav;
+
+        // 子粒子不占 emitterAlive; 同帧 freeList 复用会丢槽(见文末延迟回收)
+        // 曳尾仅在池充裕时生成, 避免抽干后壳弹发不出
+        const uint kFwTrailMinFree = 256u;
+        const uint kFwBurstMinFree = 64u;
 
         if(phase < 0.5){
             // shellEffect: 每帧最多 2 颗余烬 (保爆星名额)
@@ -543,9 +550,13 @@ void main(){
                 for(int i = 0; i < 2; i++){
                     if(i >= nSpawn) break;
                     uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
-                    if(pf == 0u || pf > uint(uFrameParams.y)){ atomicAdd(freeCount, 1u); break; }
+                    if(pf == 0u || pf > uint(uFrameParams.y) || pf <= kFwTrailMinFree){
+                        atomicAdd(freeCount, 1u); break;
+                    }
                     uint ti = freeIndices[pf - 1u];
-                    if(ti >= uint(uFrameParams.y)){ atomicAdd(freeCount, 1u); break; }
+                    if(ti >= uint(uFrameParams.y) || particles[ti].velLife.w > 0.0){
+                        atomicAdd(freeCount, 1u); break;
+                    }
                     float hs = fract(sin((seed + float(i)*19.1 + time)*0.017)*43758.5);
                     float tLife = max(hs * 3.0, 0.08);
                     Particle tr;
@@ -562,14 +573,19 @@ void main(){
             float rndTrig = fract(sin(seed * 0.041)*43758.5) * 20.0;
             float ageSec = initLife - life;
             bool peaked = (vel.y <= -rndTrig) || (vel.y < 0.0 && ageSec > 0.25);
+            if(!peaked && ageSec > 4.0) peaked = true;
             if(peaked){
                 int nEx = 16 + int(fract(sin(seed*0.047)*43758.5) * 24.0);
                 for(int e = 0; e < 40; e++){
                     if(e >= nEx) break;
                     uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
-                    if(pf == 0u || pf > uint(uFrameParams.y)){ atomicAdd(freeCount, 1u); break; }
+                    if(pf == 0u || pf > uint(uFrameParams.y) || pf <= kFwBurstMinFree){
+                        atomicAdd(freeCount, 1u); break;
+                    }
                     uint ti = freeIndices[pf - 1u];
-                    if(ti >= uint(uFrameParams.y)){ atomicAdd(freeCount, 1u); break; }
+                    if(ti >= uint(uFrameParams.y) || particles[ti].velLife.w > 0.0){
+                        atomicAdd(freeCount, 1u); break;
+                    }
                     float he = fract(sin((seed + float(e)*11.3)*0.023)*43758.5);
                     float eLife = 0.1 + he;
                     Particle ex;
@@ -590,9 +606,13 @@ void main(){
                 for(int i = 0; i < 64; i++){
                     if(i >= nFlair) break;
                     uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
-                    if(pf == 0u || pf > uint(uFrameParams.y)){ atomicAdd(freeCount, 1u); break; }
+                    if(pf == 0u || pf > uint(uFrameParams.y) || pf <= kFwBurstMinFree){
+                        atomicAdd(freeCount, 1u); break;
+                    }
                     uint ti = freeIndices[pf - 1u];
-                    if(ti >= uint(uFrameParams.y)){ atomicAdd(freeCount, 1u); break; }
+                    if(ti >= uint(uFrameParams.y) || particles[ti].velLife.w > 0.0){
+                        atomicAdd(freeCount, 1u); break;
+                    }
                     float fi = float(i);
                     float vx, vy, vz;
                     if(seedT == 1){
@@ -639,13 +659,15 @@ void main(){
             if(bombSize > 250.0 && life < 1.0){
                 if(fract(sin((seed+time)*0.071)*43758.5) < 0.05){ life = 0.0; size = 0.0; }
             }
-            // flairEffect 末尾: 每帧钉点余烬
+            // flairEffect: 池充裕才钉点余烬 (禁抽干 freeList)
             {
                 uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
-                if(pf == 0u || pf > uint(uFrameParams.y)) atomicAdd(freeCount, 1u);
-                else {
+                if(pf == 0u || pf > uint(uFrameParams.y) || pf <= kFwTrailMinFree){
+                    atomicAdd(freeCount, 1u);
+                } else {
                     uint ti = freeIndices[pf - 1u];
-                    if(ti >= uint(uFrameParams.y)) atomicAdd(freeCount, 1u);
+                    if(ti >= uint(uFrameParams.y) || particles[ti].velLife.w > 0.0)
+                        atomicAdd(freeCount, 1u);
                     else {
                         float hs = fract(sin((seed + time * 7.0)*0.017)*43758.5);
                         float tLife = max(hs * 3.0, 0.08);
@@ -763,22 +785,36 @@ void main(){
     // (窗口边界碰撞已移除 — 粒子飞出后由bounds回收)
 
     // === 回收死亡/越界粒子 ===
-    // 烟花升空可达数百~千像素, 禁 OOB 在爆炸前回收
+    // 烟花: 壳弹禁 OOB; 子粒子允许 OOB 回收。死亡不立刻入 freeList —
+    // 同帧「死→入栈→被 spawn 复用→本线程写回死亡」会永久丢槽, 粒子越来越少。
+    // 延迟到下帧 orphan 路径回收 (保留 rotation.z>0 / extra.z 配额标记)。
     bool oob=pos.x<uBoundsMin.x||pos.x>uBoundsMax.x||pos.y<uBoundsMin.y||pos.y>uBoundsMax.y||pos.z<uBoundsMin.z||pos.z>uBoundsMax.z;
-    if(type==13u) oob = false;
+    if(type==13u && p.extra.w < 0.5) oob = false;
     if(life<=0.0||oob){
-        uint slot=atomicAdd(freeCount,1);
-        if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
-        atomicAdd(aliveCount,1u);
-        if(p.extra.z>0.5){
-            uint emId=uint(p.extra.y);
-            if(emId<32u){
-                uint old=atomicAdd(emitterAlive[emId],0xFFFFFFFFu);
-                if(old==0u)atomicAdd(emitterAlive[emId],1u);
+        if(type==13u){
+            p.velLife.w = 0.0;
+            p.posSize.w = 0.0;
+            // 保留 initLife>0 供 orphan 入栈; 勿清 extra.z (壳弹配额由 orphan 归还)
+            if(initLife < 1e-4) initLife = 1.0;
+            p.rotation = vec4(0.0, 0.0, initLife, 0.0);
+        } else {
+            // 非烟花: 先写死态再入栈, 与 orphan 同序, 防同帧复用被覆盖丢槽
+            if(p.extra.z>0.5){
+                uint emId=uint(p.extra.y);
+                if(emId<32u){
+                    uint old=atomicAdd(emitterAlive[emId],0xFFFFFFFFu);
+                    if(old==0u)atomicAdd(emitterAlive[emId],1u);
+                }
+                p.extra.z=0.0;
             }
-            p.extra.z=0.0;
+            p.velLife.w=0.0; p.rotation.z=0.0;
+            particles[idx]=p;
+            memoryBarrier();
+            uint slot=atomicAdd(freeCount,1);
+            if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
+            atomicAdd(aliveCount,1u);
+            return;
         }
-        p.velLife.w=0.0; p.rotation.z=0.0;
     } else {
         p.posSize=vec4(pos,size); p.velLife=vec4(vel,life);
         p.rotation=vec4(roll,pitch,initLife,rollVel);
