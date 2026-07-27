@@ -79,6 +79,18 @@ static PFN_DEPTHFUNC       myDepthFunc = nullptr;
 static PFN_GETUNIFORMLOCATION myGetUniformLocation = nullptr;
 static PFN_UNIFORM4FV       myUniform4fv = nullptr;
 
+// FBO (全图水波高度场 ping-pong)
+typedef void (*PFN_GENFRAMEBUFFERS)(GLsizei, GLuint*);
+typedef void (*PFN_DELETEFRAMEBUFFERS)(GLsizei, const GLuint*);
+typedef void (*PFN_BINDFRAMEBUFFER)(GLenum, GLuint);
+typedef void (*PFN_FRAMEBUFFERTEXTURE2D)(GLenum, GLenum, GLenum, GLuint, GLint);
+typedef GLenum (*PFN_CHECKFRAMEBUFFERSTATUS)(GLenum);
+static PFN_GENFRAMEBUFFERS myGenFramebuffers = nullptr;
+static PFN_DELETEFRAMEBUFFERS myDeleteFramebuffers = nullptr;
+static PFN_BINDFRAMEBUFFER myBindFramebuffer = nullptr;
+static PFN_FRAMEBUFFERTEXTURE2D myFramebufferTexture2D = nullptr;
+static PFN_CHECKFRAMEBUFFERSTATUS myCheckFramebufferStatus = nullptr;
+
 // 缺失的GL常量
 #ifndef GL_COMPUTE_SHADER
 #define GL_COMPUTE_SHADER 0x91B9
@@ -140,6 +152,24 @@ static PFN_UNIFORM4FV       myUniform4fv = nullptr;
 #ifndef GL_DEPTH_TEST
 #define GL_DEPTH_TEST 0x0B71
 #endif
+#ifndef GL_RGBA32F
+#define GL_RGBA32F 0x8814
+#endif
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER 0x8D40
+#endif
+#ifndef GL_COLOR_ATTACHMENT0
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#endif
+#ifndef GL_FRAMEBUFFER_BINDING
+#define GL_FRAMEBUFFER_BINDING 0x8CA6
+#endif
+#ifndef GL_VIEWPORT
+#define GL_VIEWPORT 0x0BA2
+#endif
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
 
 static bool glFuncsLoaded = false;
 
@@ -171,16 +201,23 @@ static bool loadGLFuncs() {
     myDepthFunc = (PFN_DEPTHFUNC)getGLFunc("glDepthFunc");
     myGetUniformLocation = (PFN_GETUNIFORMLOCATION)getGLFunc("glGetUniformLocation");
     myUniform4fv = (PFN_UNIFORM4FV)getGLFunc("glUniform4fv");
+    myGenFramebuffers = (PFN_GENFRAMEBUFFERS)getGLFunc("glGenFramebuffers");
+    myDeleteFramebuffers = (PFN_DELETEFRAMEBUFFERS)getGLFunc("glDeleteFramebuffers");
+    myBindFramebuffer = (PFN_BINDFRAMEBUFFER)getGLFunc("glBindFramebuffer");
+    myFramebufferTexture2D = (PFN_FRAMEBUFFERTEXTURE2D)getGLFunc("glFramebufferTexture2D");
+    myCheckFramebufferStatus = (PFN_CHECKFRAMEBUFFERSTATUS)getGLFunc("glCheckFramebufferStatus");
 
-    dbgPrint("[particles] GL funcs: dispatch=%d barrier=%d bindBase=%d drawInst=%d vao=%d mapBuf=%d uniBlock=%d uniLoc=%d\n",
+    dbgPrint("[particles] GL funcs: dispatch=%d barrier=%d bindBase=%d drawInst=%d vao=%d mapBuf=%d uniBlock=%d uniLoc=%d fbo=%d\n",
              (int)(myDispatchCompute!=nullptr), (int)(myMemoryBarrier!=nullptr),
              (int)(myBindBufferBase!=nullptr), (int)(myDrawArraysInstanced!=nullptr),
              (int)(myGenVertexArrays!=nullptr), (int)(myMapBuffer!=nullptr),
-             (int)(myGetUniformBlockIndex!=nullptr), (int)(myGetUniformLocation!=nullptr));
+             (int)(myGetUniformBlockIndex!=nullptr), (int)(myGetUniformLocation!=nullptr),
+             (int)(myGenFramebuffers!=nullptr));
 
     if (!myDispatchCompute || !myMemoryBarrier || !myBindBufferBase ||
         !myDrawArraysInstanced || !myGenVertexArrays || !myBindVertexArray ||
-        !myGetUniformLocation || !myUniform1i || !myUniform1f || !myUniform2f || !myBlendFunc) {
+        !myGetUniformLocation || !myUniform1i || !myUniform1f || !myUniform2f || !myBlendFunc ||
+        !myGenFramebuffers || !myBindFramebuffer || !myFramebufferTexture2D) {
         dbgPrint("[particles] GL 4.3 required functions not available\n");
         return false;
     }
@@ -354,6 +391,7 @@ void ParticleSystem::shutdown() {
     if (meshInfoSSBO_) { glDeleteBuffers(1, &meshInfoSSBO_); meshInfoSSBO_ = 0; }
     if (meshProgram_) { glDeleteProgram(meshProgram_); meshProgram_ = 0; }
     if (rainProgram_) { glDeleteProgram(rainProgram_); rainProgram_ = 0; }
+    destroyRippleSim();
     initialized_ = false;
     emitters_.clear();
     emitterFreeList_.clear();
@@ -446,6 +484,7 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
         }
     }
     ensureRainProgram();
+    // 全图水波: DX11 后处理, 不在此初始化 GL 高度场
     // 打印mesh数据统计
     for (int i = 0; i < 16; i++) {
         if (meshCounts_[i] > 0)
@@ -579,11 +618,14 @@ void ParticleSystem::uploadEmitterData() {
         g.lifeParams[3] = tp.sizeVariance;
 
         // 本帧发射数量 = emitRate * dt + 小数累积 (防止低发射率丢帧)
-        em.emitAccumulator += em.emitRate * env_.deltaTime;
+        // 全图水波/旧水花: 不发射 GPU 粒子 (高度场另算); emitRate 仅驱动落点频率
+        const bool fullscreenWater = (em.type == ParticleType::Ripple || em.type == ParticleType::Splash);
+        em.emitAccumulator += fullscreenWater ? 0.0f : em.emitRate * env_.deltaTime;
         int emitThisFrame = (int)em.emitAccumulator;
         em.emitAccumulator -= (float)emitThisFrame;
         // 防御: clamp到非负, 防止uint(negative)在GPU端wrap成超大值
         if (emitThisFrame < 0) { emitThisFrame = 0; em.emitAccumulator = 0.0f; }
+        if (fullscreenWater) emitThisFrame = 0;
         g.emitParams[0] = (float)emitThisFrame;
         g.emitParams[1] = (em.speedOverride >= 0.0f) ? em.speedOverride : tp.speedBase;
         g.emitParams[2] = tp.speedVariance;
@@ -769,6 +811,23 @@ void ParticleSystem::update(float dt) {
             // 雪花: bounce 槽位空闲 → 写入翻滚 vfxC, 供物理 CS 驱动旋转
             if (i == (int)ParticleType::Snow && typeVfx_[i][3] >= 0.5f)
                 envUBO.typePhysics[i*4+1] = typeVfx_[i][2];
+            // 烟花: bounce 槽位 → 曳尾密度 vfxB, 供物理 CS spawn 拖尾粒子
+            if (i == (int)ParticleType::Firework && typeVfx_[i][3] >= 0.5f)
+                envUBO.typePhysics[i*4+1] = typeVfx_[i][1];
+            // 闪电: bounce→曲折 vfxB, turb→电弧长度 vfxA (CS 动态延伸用)
+            if (i == (int)ParticleType::Lightning && typeVfx_[i][3] >= 0.5f) {
+                envUBO.typePhysics[i*4+1] = typeVfx_[i][1];
+                envUBO.typePhysics[i*4+3] = typeVfx_[i][0];
+            }
+            // 冰雹/雨: turb 槽位 → 下落速度(px/s), 供 CS 驱动终端速度 (速度滑条真正生效)
+            if ((i == (int)ParticleType::Hail || i == (int)ParticleType::Rain)) {
+                float fallSpd = tp.speedBase;
+                for (auto& em : emitters_) {
+                    if ((int)em.type != i) continue;
+                    if (em.speedOverride >= 0.0f) fallSpd = em.speedOverride;
+                }
+                envUBO.typePhysics[i*4+3] = fallSpd;
+            }
             // 萤火虫: 飞行速度 = vfxA (1=原速, 2=默认×2, 范围0~10)
             if (i == (int)ParticleType::Firefly && typeVfx_[i][3] >= 0.5f) {
                 float flySpd = std::clamp(typeVfx_[i][0], 0.0f, 10.0f);
@@ -1064,6 +1123,238 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     myBindVertexArray(0);
 }
 
+void ParticleSystem::destroyRippleSim() {
+    if (rippleDropProgram_) { glDeleteProgram(rippleDropProgram_); rippleDropProgram_ = 0; }
+    if (rippleUpdateProgram_) { glDeleteProgram(rippleUpdateProgram_); rippleUpdateProgram_ = 0; }
+    if (rippleRenderProgram_) { glDeleteProgram(rippleRenderProgram_); rippleRenderProgram_ = 0; }
+    if (rippleTex_[0] || rippleTex_[1]) {
+        GLuint tex[2] = { rippleTex_[0], rippleTex_[1] };
+        glDeleteTextures(2, tex);
+        rippleTex_[0] = rippleTex_[1] = 0;
+    }
+    if ((rippleFbo_[0] || rippleFbo_[1]) && myDeleteFramebuffers) {
+        GLuint fbo[2] = { rippleFbo_[0], rippleFbo_[1] };
+        myDeleteFramebuffers(2, fbo);
+        rippleFbo_[0] = rippleFbo_[1] = 0;
+    }
+    rippleSimReady_ = false;
+    rippleDropAccum_ = 0.0f;
+    rippleWrite_ = 0;
+    rippleRead_ = 1;
+}
+
+void ParticleSystem::ensureRippleSim() {
+    // 生产全图水波走 DX11 dx11_ripples (扭曲场景 RT), 不再在粒子 GL FBO 上跑高度场盖层。
+    // auto-test/renderOnly 若仍调用 drawFullscreenRipples, 会因未就绪而直接跳过。
+    rippleSimReady_ = false;
+}
+
+bool ParticleSystem::queryRippleActive() const {
+    // 仅「水波」发射器激活时才画 — 禁止误伤柔体/其它粒子
+    if ((drawTypeMask_ & (1u << 15)) != 0) return true;
+    for (const auto& e : emitters_) {
+        if (e.type == ParticleType::Ripple && e.emitRate > 0.0f)
+            return true;
+    }
+    return lastInjectType_ == 15;
+}
+
+void ParticleSystem::queryRippleDrawParams(float& dropRate, float& strength, float& perturbance,
+                                           float& radiusPx) const {
+    // jquery.ripples DEFAULTS: dropRadius=20, perturbance=0.03
+    // mousemove strength=0.01, mousedown=0.14
+    // UI: vfxA=水滴半径, vfxB=折射幅度, vfxC=涟漪强度
+    float rateSum = 0.0f, aSum = 0.0f, bSum = 0.0f, cSum = 0.0f;
+    int n = 0;
+    for (const auto& e : emitters_) {
+        if (e.type != ParticleType::Ripple && e.type != ParticleType::Splash) continue;
+        if (e.emitRate <= 0.0f) continue;
+        rateSum += e.emitRate;
+        aSum += e.vfxA; bSum += e.vfxB; cSum += e.vfxC;
+        n++;
+    }
+    float va = 0.30f, vb = 0.30f, vc = 0.30f;
+    if (n > 0) {
+        dropRate = std::clamp(rateSum / (float)n, 1.0f, 80.0f);
+        va = aSum / (float)n; vb = bSum / (float)n; vc = cSum / (float)n;
+    } else if (typeVfx_[15][3] >= 0.5f) {
+        dropRate = 12.0f;
+        va = typeVfx_[15][0]; vb = typeVfx_[15][1]; vc = typeVfx_[15][2];
+    } else {
+        getDefaultVfx(ParticleType::Ripple, va, vb, vc);
+        dropRate = 12.0f;
+    }
+    float a01 = std::clamp(va / 1.5f, 0.0f, 1.0f);
+    float b01 = std::clamp(vb / 1.5f, 0.0f, 1.0f);
+    float c01 = std::clamp(vc / 1.5f, 0.0f, 1.0f);
+    auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
+    radiusPx = lerp(12.0f, 36.0f, a01);          // 默认 ~20
+    perturbance = lerp(0.01f, 0.06f, b01);       // 默认 ~0.03
+    strength = lerp(0.5f, 2.0f, c01);            // 鼠标落点强度倍率
+}
+
+// 忠实移植 Ripples.prototype.drop(x, y, radius, strength)
+void ParticleSystem::rippleDrop(float x, float y, float elW, float elH,
+                                float radiusPx, float strength) {
+    if (!rippleSimReady_ || !gpu_ || !gpu_->dummyVAO) return;
+    if (elW < 1.0f || elH < 1.0f) return;
+
+    const float longestSide = std::max(elW, elH);
+    const float radius = radiusPx / longestSide;
+    // dropPosition = [(2*x - elW)/L, (elH - 2*y)/L]  — y 原点在元素顶部
+    const float cx = (2.0f * x - elW) / longestSide;
+    const float cy = (elH - 2.0f * y) / longestSide;
+
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    GLint prevVp[4] = {};
+    glGetIntegerv(GL_VIEWPORT, prevVp);
+
+    myBindFramebuffer(GL_FRAMEBUFFER, rippleFbo_[rippleWrite_]);
+    glViewport(0, 0, rippleResolution_, rippleResolution_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, rippleTex_[rippleRead_]);
+    glUseProgram(rippleDropProgram_);
+    GLint loc = myGetUniformLocation(rippleDropProgram_, "texture0");
+    if (loc >= 0) myUniform1i(loc, 0);
+    loc = myGetUniformLocation(rippleDropProgram_, "center");
+    if (loc >= 0) myUniform2f(loc, cx, cy);
+    loc = myGetUniformLocation(rippleDropProgram_, "radius");
+    if (loc >= 0) myUniform1f(loc, radius);
+    loc = myGetUniformLocation(rippleDropProgram_, "strength");
+    if (loc >= 0) myUniform1f(loc, strength);
+    myBindVertexArray(gpu_->dummyVAO);
+    myDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
+    myBindVertexArray(0);
+    // swapBufferIndices
+    std::swap(rippleWrite_, rippleRead_);
+
+    myBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+    glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+}
+
+void ParticleSystem::rippleUpdateSim() {
+    if (!rippleSimReady_ || !gpu_ || !gpu_->dummyVAO) return;
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    GLint prevVp[4] = {};
+    glGetIntegerv(GL_VIEWPORT, prevVp);
+
+    const float delta = 1.0f / (float)rippleResolution_;
+    myBindFramebuffer(GL_FRAMEBUFFER, rippleFbo_[rippleWrite_]);
+    glViewport(0, 0, rippleResolution_, rippleResolution_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, rippleTex_[rippleRead_]);
+    glUseProgram(rippleUpdateProgram_);
+    GLint loc = myGetUniformLocation(rippleUpdateProgram_, "texture0");
+    if (loc >= 0) myUniform1i(loc, 0);
+    loc = myGetUniformLocation(rippleUpdateProgram_, "delta");
+    if (loc >= 0) myUniform2f(loc, delta, delta);
+    myBindVertexArray(gpu_->dummyVAO);
+    myDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
+    myBindVertexArray(0);
+    std::swap(rippleWrite_, rippleRead_);
+
+    myBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+    glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+}
+
+void ParticleSystem::setRipplePointer(float x, float y, bool inside, bool buttonDown) {
+    ripplePtrX_ = x;
+    ripplePtrY_ = y;
+    ripplePtrInside_ = inside;
+    ripplePtrDown_ = buttonDown;
+}
+
+void ParticleSystem::drawFullscreenRipples(bool testMode) {
+    ensureRippleSim();
+    if (!rippleSimReady_ || !gpu_ || !gpu_->dummyVAO) return;
+
+    // 无场景图: 绝不画 (避免黑不透明盖住柔体/布料/其它粒子)
+    if (!testMode && !(collisionTexture_ && hasSceneBg_)) return;
+
+    float elW = (float)screenW_, elH = (float)screenH_;
+
+    float dropRate = 12.0f, strength = 1.0f, perturbance = 0.03f, radiusPx = 20.0f;
+    queryRippleDrawParams(dropRate, strength, perturbance, radiusPx);
+
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    GLint prevVp[4] = {};
+    glGetIntegerv(GL_VIEWPORT, prevVp);
+    GLint prevProg = 0;
+    glGetIntegerv(0x8B8D /*GL_CURRENT_PROGRAM*/, &prevProg);
+    GLint prevActiveTex = 0;
+    glGetIntegerv(0x84E0 /*GL_ACTIVE_TEXTURE*/, &prevActiveTex);
+
+    if (testMode) {
+        strength = 1.0f;
+        perturbance = 0.03f;
+        radiusPx = 20.0f;
+        rippleDrop(elW * 0.50f, elH * 0.50f, elW, elH, radiusPx, 0.14f);
+        rippleDrop(elW * 0.35f, elH * 0.40f, elW, elH, radiusPx * 0.8f, 0.01f);
+        rippleDrop(elW * 0.65f, elH * 0.55f, elW, elH, radiusPx * 1.2f, 0.01f);
+        for (int i = 0; i < 12; i++) rippleUpdateSim();
+    } else {
+        // jquery.ripples interactive: 鼠标轨迹
+        if (ripplePtrInside_ && ripplePtrX_ >= 0.0f && ripplePtrY_ >= 0.0f) {
+            const bool moved = (ripplePrevX_ < 0.0f) ||
+                (std::fabs(ripplePtrX_ - ripplePrevX_) + std::fabs(ripplePtrY_ - ripplePrevY_) > 0.5f);
+            if (ripplePtrDown_ && !ripplePrevDown_) {
+                rippleDrop(ripplePtrX_, ripplePtrY_, elW, elH, radiusPx * 1.5f, 0.14f * strength);
+            } else if (moved) {
+                rippleDrop(ripplePtrX_, ripplePtrY_, elW, elH, radiusPx, 0.01f * strength);
+            }
+        }
+        ripplePrevX_ = ripplePtrX_;
+        ripplePrevY_ = ripplePtrY_;
+        ripplePrevDown_ = ripplePtrDown_;
+        rippleUpdateSim();
+    }
+
+    // 回到调用方 FBO/视口 (粒子 overlay), 再画折射层
+    myBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+    glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+
+    const float maxSide = std::max(elW, elH);
+    const float containerRatio[2] = { elW / maxSide, elH / maxSide };
+    const float delta = 1.0f / (float)rippleResolution_;
+
+    glUseProgram(rippleRenderProgram_);
+    GLint loc = myGetUniformLocation(rippleRenderProgram_, "containerRatio");
+    if (loc >= 0) myUniform2f(loc, containerRatio[0], containerRatio[1]);
+    loc = myGetUniformLocation(rippleRenderProgram_, "delta");
+    if (loc >= 0) myUniform2f(loc, delta, delta);
+    loc = myGetUniformLocation(rippleRenderProgram_, "perturbance");
+    if (loc >= 0) myUniform1f(loc, perturbance);
+    loc = myGetUniformLocation(rippleRenderProgram_, "uHasScene");
+    if (loc >= 0) myUniform1i(loc, (collisionTexture_ && hasSceneBg_) ? 1 : (testMode && collisionTexture_ ? 1 : 0));
+
+    glActiveTexture(GL_TEXTURE0);
+    if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
+    else glBindTexture(GL_TEXTURE_2D, 0);
+    loc = myGetUniformLocation(rippleRenderProgram_, "samplerBackground");
+    if (loc >= 0) myUniform1i(loc, 0);
+
+    glActiveTexture(GL_TEXTURE0 + 1);
+    glBindTexture(GL_TEXTURE_2D, rippleTex_[rippleRead_]);
+    loc = myGetUniformLocation(rippleRenderProgram_, "samplerRipples");
+    if (loc >= 0) myUniform1i(loc, 1);
+    glActiveTexture(GL_TEXTURE0);
+
+    glEnable(GL_BLEND);
+    myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    myBindVertexArray(gpu_->dummyVAO);
+    myDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
+    myBindVertexArray(0);
+
+    // 恢复纹理单元, 避免污染后续 mesh/柔体无关但同 GL 上下文的粒子 pass
+    glActiveTexture(GL_TEXTURE0 + 1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture((GLenum)prevActiveTex);
+    if (prevProg) glUseProgram((GLuint)prevProg);
+}
+
 void ParticleSystem::render(uint32_t textureAtlas) {
     if (!initialized_ || !gpu_) return;
 
@@ -1084,7 +1375,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureAtlas);
 
-    // ===== Pass 0: 全屏程序化雨丝 (零 mesh) =====
+    // ===== Pass 0: 全屏程序化雨丝 (零 mesh, 含配套水花/水波) =====
     if ((drawTypeMask_ & (1u << 7)) != 0)
         drawFullscreenRain(false);
 
@@ -1133,30 +1424,35 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 
         myBindVertexArray(gpu_->dummyVAO);
         const uint32_t mask = drawTypeMask_;
+        // Pass 1a0: 冰雹不透明写深度 → 立体遮挡 (堵漏缝观感)
+        myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        if (myDepthMask) myDepthMask(GL_TRUE);
+        if (meshCounts_[8] > 0 && (mask & (1u << 8)) != 0) {
+            loc = myGetUniformLocation(meshProgram_, "uCurrentType");
+            myUniform1i(loc, 8);
+            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[8], renderInstanceCount_);
+        }
+        if (myDepthMask) myDepthMask(GL_FALSE);
         // Pass 1a: 预乘 alpha (含火焰 — 禁止 additive 冲成白桶)
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         for (int t = 0; t < 16; t++) {
             if (meshCounts_[t] <= 0) continue;
-            // 雨 mesh: 仅落地水花/水波相位 (FS 内 discard 雨丝)
-            if (t == 9) continue; // 闪电走 additive
+            // 雨 mesh discard; 冰雹已单独 pass; 独立水花/水波已改全图高度场
+            // 冰雹单独; 闪电/火焰改 billboard (禁立方体盒面片); 水花/水波全图
+            if (t == 8 || t == 9 || t == 10 || t == 14 || t == 15) continue;
             if ((mask & (1u << t)) == 0) continue;
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], renderInstanceCount_);
         }
-        // Pass 1b: 仅闪电 additive (细核+冷色辉光)
-        myBlendFunc(GL_SRC_ALPHA, GL_ONE);
-        if (meshCounts_[9] > 0 && (mask & (1u << 9)) != 0) {
-            loc = myGetUniformLocation(meshProgram_, "uCurrentType");
-            myUniform1i(loc, 9);
-            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[9], renderInstanceCount_);
-        }
+        // 闪电已改 CS 链式 billboard, 不再画体积 mesh 白盒
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         myBindVertexArray(0);
     }
 
-    // ===== Pass 2: Billboard — 仅 Spark(4)/Firefly(5)/Firework(13) =====
-    const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 13);
+    // ===== Pass 2: Billboard — Spark/Firefly/Lightning/Fire/Firework =====
+    // Fire 走 billboard 体积步进 (椭球域), 禁止 mesh 立方体面片
+    const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 9) | (1u << 10) | (1u << 13);
     const bool needBillboard = (drawTypeMask_ & bbMask) != 0;
     if (needBillboard && gpu_->renderProgram) {
         glUseProgram(gpu_->renderProgram);
@@ -1346,11 +1642,16 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureAtlas);
 
-    // ===== Pass 0: 雨 — 纯全屏 FS (验收/注入) =====
+    // ===== Pass 0a: 全图水波 (验收/注入) =====
+    if (lastInjectType_ == 15 || lastInjectType_ == 14)
+        drawFullscreenRipples(true);
+
+    // ===== Pass 0b: 雨 — 纯全屏 FS (验收/注入) =====
     if (lastInjectType_ == 7)
         drawFullscreenRain(true);
 
-    // ===== Pass 1: 3D Mesh (注入类型; 雨 mesh 仅水花/水波相位) =====
+    // ===== Pass 1: 3D Mesh (注入类型; 跳过雨/旧水花水波) =====
+    if (lastInjectType_ != 7 && lastInjectType_ != 14 && lastInjectType_ != 15) {
     if (!meshProgram_ || !meshVertSSBO_ || meshTotalVerts_ <= 0) {
         dbgPrint("[particle_render] !!! renderOnly: MESH PIPELINE BROKEN!\n");
     } else {
@@ -1395,6 +1696,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         }
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         myBindVertexArray(0);
+    }
     }
 
     // ===== Pass 2: Billboard渲染 =====

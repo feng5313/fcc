@@ -72,6 +72,10 @@ extern const VariantName g_petalNames[12];
 extern const VariantName g_snowNames[10];
 extern const VariantName g_steamNames[10];
 extern const VariantName g_smokeNames[10];
+extern const VariantName g_hailNames[10];
+extern const VariantName g_lightningNames[10];
+extern const VariantName g_fireNames[10];
+extern const VariantName g_fireworkNames[10];
 
 // 花瓣变体: 宽/长比 + 相对真实大小倍率 (基准≈茉莉)
 float getPetalAspect(int variantIndex);   // 0..11

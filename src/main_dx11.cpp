@@ -9,6 +9,7 @@
 #include "curve.h"
 #include "image_list.h"
 #include "softbody.h"
+#include "softbody_gpu.h"
 #include "softbody_render.h"
 #include "viewer.h"
 
@@ -35,6 +36,8 @@
 
 #ifdef _WIN32
 #include "dx11_context.h"
+#include "dx11_ripples.h"
+#include "fx_curve_mask.h"
 #include "platform_win32.h"
 #include <windowsx.h>
 #endif
@@ -51,6 +54,10 @@ extern "C" void dx11UpdateTexture(uint32_t handle, const uint8_t *rgba, int w, i
 void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY = false);
 void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h,
                            bool alphaBlend, bool flipY = false);
+void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h,
+                                bool alphaBlend, bool flipY,
+                                ID3D11ShaderResourceView* maskSrv,
+                                const float* imageMap8);
 // OpenGL函数加载器初始化（定义在 imgui_impl_opengl3.cpp 中）
 extern "C" int imgl3wInit(void);
 
@@ -174,8 +181,16 @@ int main(int argc, char **argv) {
   // === D3D11设备异步创建: 在main最入口处启动 ===
   // D3D11CreateDevice在4K显示配置下耗时~400ms
   // 尽早启动后台线程创建设备，与后续所有初始化（VEH/配置/窗口/插件等）并行
+  // --gen-shader-cache 仅需 d3dcompiler，跳过设备创建
 #ifdef FCC_USE_DX11
-  dx11CreateDeviceAsync();
+  {
+    bool skipDevice = false;
+    for (int i = 1; i < argc; i++) {
+      if (!strcmp(argv[i], "--gen-shader-cache")) { skipDevice = true; break; }
+    }
+    if (!skipDevice)
+      dx11CreateDeviceAsync();
+  }
 #endif
 
   // Vectored Exception Handler: 捕获所有线程的崩溃（包括 mpv 内部线程）
@@ -276,7 +291,8 @@ int main(int argc, char **argv) {
     bool isCli = false;
     for (int i = 1; i < argc && !isCli; i++) {
       if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help") ||
-          !strncmp(argv[i], "--convert", 9)) {
+          !strncmp(argv[i], "--convert", 9) ||
+          !strcmp(argv[i], "--gen-shader-cache")) {
         isCli = true;
       }
     }
@@ -327,6 +343,7 @@ int main(int argc, char **argv) {
           "选项:\n"
           "  --convert <输出路径>    格式转换（无UI），扩展名决定格式\n"
           "  --quality <N>           JPEG/WebP 质量 1-100（默认95）\n"
+          "  --gen-shader-cache [目录] 预编译本机 HLSL 缓存（安装/构建用）\n"
           "  --shot <输出.png>       截图模式\n"
           "  --auto-test             自动化测试\n"
           "  --test-all              全量测试\n"
@@ -338,6 +355,42 @@ int main(int argc, char **argv) {
       return 0;
     }
   }
+
+#ifdef FCC_USE_DX11
+  // 安装/构建: 预编译全部内置 HLSL → DXBC 磁盘缓存（无需窗口/设备）
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--gen-shader-cache") != 0)
+      continue;
+    const char* outDir = nullptr;
+    if (i + 1 < argc && argv[i + 1][0] != '-')
+      outDir = argv[i + 1];
+
+    char bundled[MAX_PATH] = {};
+    if (!outDir && dx11GetBundledShaderCacheDir(bundled, sizeof(bundled)))
+      outDir = bundled;
+
+    if (outDir && outDir[0])
+      dx11SetShaderCacheWriteDir(outDir);
+
+    if (!dx11EnsureShaderCompiler()) {
+      cliPrint("错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n");
+      return 1;
+    }
+
+    cliPrint("生成 shader cache → %s\n",
+             outDir && outDir[0] ? outDir : "%TEMP%\\fcc_shader_cache (+ exe旁)");
+    double t0 = platformGetTime();
+    int nRender = dx11PrecompileRenderShaders();
+    int nSoft = sbgpu::precompileShaders();
+    int nRipple = dx11ripples::precompileShaders();
+    double ms = (platformGetTime() - t0) * 1000.0;
+    const int expect = 5 + 4 + 4; // image/overlay + softbody + ripples
+    int got = nRender + nSoft + nRipple;
+    cliPrint("完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n",
+             nRender, nSoft, nRipple, got, expect, ms);
+    return (got == expect) ? 0 : 2;
+  }
+#endif
 
 #ifdef _WIN32
   killExistingInstance();
@@ -669,6 +722,7 @@ int main(int argc, char **argv) {
   // ---- ImGui 后端绑定 (需要DX11设备) ----
   ImGui_ImplWin32_Init(g_hwnd);
   ImGui_ImplDX11_Init(g_dx11.device, g_dx11.context);
+  setupFccImeHandling();
 
   // ---- 3D 渲染后端 ----
   render::g_backend = render::createBackend();
@@ -1212,6 +1266,91 @@ int main(int argc, char **argv) {
       double t3DStart = platformGetTime();
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
+      // 水波 mask: 有「水面」线框则限制在其并集, 否则全图
+      {
+        uint32_t waterBits = waterSurfaceCurveBits();
+        fxcurvemask::sync(fxcurvemask::Slot::Ripple, waterBits != 0, waterBits);
+      }
+      // 粒子 overlay mask: 粒子面板「曲线区域限制」
+      if (particles::g_particleUI) {
+        fxcurvemask::sync(fxcurvemask::Slot::Particle,
+                          particles::g_particleUI->fxCurveClipEnabled(),
+                          particles::g_particleUI->fxCurveBits());
+      } else {
+        fxcurvemask::sync(fxcurvemask::Slot::Particle, false, 0);
+      }
+
+      // Full-image ripples (jquery.ripples): distort+replace image+softbody RT before particle overlay.
+      // Must NOT be a particle FBO alpha blend cover.
+      if (dx11ripples::shouldRun()) {
+        dx11ripples::Params rp;
+        if (particles::g_particleSystem) {
+          for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
+            const auto& e = particles::g_particleSystem->getEmitter(i);
+            if (e.type != particles::ParticleType::Ripple || e.emitRate <= 0.0f)
+              continue;
+            // jquery DEFAULTS @ UI 参考点 0.70/0.55/0.60; 当前 UI 默认 0.30/0.30/0.30
+            // UI 默认 vfxA/B/C = 0.30 → 较弱水波; 调到 0.70/0.55/0.60 ≈ jquery 原型
+            rp.dropRadiusPx = 20.0f * (e.vfxA / 0.70f);
+            rp.perturbance = 0.03f * (e.vfxB / 0.55f);
+            rp.strengthScale = e.vfxC / 0.60f;
+            // 衰减速度 vfxD: 0.60→jquery 0.995; 默认 0.90 稍快; 1.5(顶)→0.92 ≈1秒平复(@60Hz)
+            {
+              float x = e.vfxD;
+              if (x < 0.0f) x = 0.0f;
+              if (x > 1.5f) x = 1.5f;
+              if (x <= 0.60f) {
+                float t = x / 0.60f;
+                rp.damp = 0.9995f + (0.995f - 0.9995f) * t;
+              } else {
+                float t = (x - 0.60f) / (1.5f - 0.60f);
+                rp.damp = 0.995f + (0.92f - 0.995f) * t;
+              }
+            }
+            if (rp.dropRadiusPx < 1.0f) rp.dropRadiusPx = 1.0f;
+            if (rp.perturbance < 1e-4f) rp.perturbance = 1e-4f;
+            if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
+            if (rp.damp < 0.90f) rp.damp = 0.90f;
+            if (rp.damp > 0.9998f) rp.damp = 0.9998f;
+            break;
+          }
+        }
+        // 屏幕 → 客户区 → DX backbuffer 像素 (与高度场顶左原点一致)
+        float mx = 0.0f, my = 0.0f;
+        {
+          POINT pt;
+          if (GetCursorPos(&pt) && g_hwnd && ScreenToClient(g_hwnd, &pt)) {
+            RECT rc = {};
+            GetClientRect(g_hwnd, &rc);
+            float cw = (float)(rc.right - rc.left);
+            float ch = (float)(rc.bottom - rc.top);
+            if (cw < 1.0f) cw = 1.0f;
+            if (ch < 1.0f) ch = 1.0f;
+            mx = (float)pt.x * (float)g_dx11.width / cw;
+            my = (float)pt.y * (float)g_dx11.height / ch;
+          } else {
+            float sx = (float)(g_viewer.screenW > 0 ? g_viewer.screenW : g_dx11.width);
+            float sy = (float)(g_viewer.screenH > 0 ? g_viewer.screenH : g_dx11.height);
+            mx = (float)g_viewer.lastMouseX * (float)g_dx11.width / sx;
+            my = (float)g_viewer.lastMouseY * (float)g_dx11.height / sy;
+          }
+        }
+        bool inside = (mx >= 0.0f && my >= 0.0f &&
+                       mx < (float)g_dx11.width && my < (float)g_dx11.height);
+        if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
+          inside = inside && g_viewer.mouseOnImage;
+        if (inside && fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+          auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
+          float dx = mx - map.centerX, dy = my - map.centerY;
+          float lx = map.cosR * dx + map.sinR * dy;
+          float ly = -map.sinR * dx + map.cosR * dy;
+          float u = lx / map.dispW + 0.5f, v = ly / map.dispH + 0.5f;
+          inside = fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v);
+        }
+        bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        dx11ripples::frame(mx, my, inside, down, rp);
+      }
+
       // 粒子系统渲染
       // 优先: WGL_NV_DX_interop2 零拷贝 (GL直接写DX共享纹理) → 可达接近无粒子帧率
       // 回退: FBO→PBO→CPU→streaming DX纹理 (旧路径, ~120fps上限)
@@ -1406,16 +1545,25 @@ int main(int argc, char **argv) {
         s_particleTexW = 0; s_particleTexH = 0;
       }
 
-      // 粒子纹理叠加: ImageArea 只混合图片矩形
+      // 粒子纹理叠加: ImageArea 只混合图片矩形; 可选曲线 mask
       if (s_particleTex) {
-        if (s_overlayW > 0 && s_overlayH > 0 &&
-            (s_overlayW < g_dx11.width || s_overlayH < g_dx11.height ||
-             s_overlayX != 0 || s_overlayY != 0)) {
-          dx11DrawTexturedRect(s_particleTex, s_overlayX, s_overlayY, s_overlayW, s_overlayH,
-                               true, s_particleUseInteropFlip);
-        } else {
-          dx11DrawFullscreen(s_particleTex, true, s_particleUseInteropFlip);
+        float map8[8] = {};
+        ID3D11ShaderResourceView* msrv = nullptr;
+        if (fxcurvemask::active(fxcurvemask::Slot::Particle)) {
+          auto m = fxcurvemask::currentImageMap(fxcurvemask::Slot::Particle);
+          map8[0] = m.useMask;
+          map8[2] = m.centerX; map8[3] = m.centerY;
+          map8[4] = m.dispW;   map8[5] = m.dispH;
+          map8[6] = m.cosR;    map8[7] = m.sinR;
+          msrv = fxcurvemask::srv(fxcurvemask::Slot::Particle);
         }
+        int ox = s_overlayX, oy = s_overlayY, ow = s_overlayW, oh = s_overlayH;
+        if (!(ow > 0 && oh > 0 &&
+              (ow < g_dx11.width || oh < g_dx11.height || ox != 0 || oy != 0))) {
+          ox = 0; oy = 0; ow = g_dx11.width; oh = g_dx11.height;
+        }
+        dx11DrawTexturedRectMasked(s_particleTex, ox, oy, ow, oh,
+                                   true, s_particleUseInteropFlip, msrv, msrv ? map8 : nullptr);
       }
 
       // ImGui 渲染（最上层）
@@ -1528,6 +1676,9 @@ int main(int argc, char **argv) {
     if (t.id)
       dx11DestroyTexture(t.id);
   }
+
+  fxcurvemask::shutdown();
+  dx11ripples::shutdown();
 
   ImGui_ImplDX11_Shutdown();
   ImGui_ImplWin32_Shutdown();

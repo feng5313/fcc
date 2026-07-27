@@ -54,6 +54,10 @@ struct ParticleSettings {
     float vfxA = 0.7f;
     float vfxB = 0.6f;
     float vfxC = 0.5f;
+    float vfxD = 0.6f; // 水波: 衰减速度（选中水波时默认 0.90）
+    // 指定闭合曲线并集 → 限制水波/全部粒子显示范围 (图片级, 各 slot 共享)
+    bool fxCurveClip = false;
+    uint32_t fxCurveBits = 0xFFFFFFFFu; // bit i = 选用第 i 条曲线; 全 1=全选
 };
 
 // 预设效果
@@ -141,6 +145,11 @@ public:
     Scope getScope() const { return scope_; }
     void setScope(Scope s) { scope_ = s; }
     bool isImageAreaScope() const { return scope_ == Scope::ImageArea; }
+    // 曲线区域限制 (水波 + 全部粒子 overlay)
+    bool fxCurveClipEnabled() const { return fxCurveClip_; }
+    uint32_t fxCurveBits() const { return fxCurveBits_; }
+    void setFxCurveClip(bool en) { fxCurveClip_ = en; }
+    void setFxCurveBits(uint32_t bits) { fxCurveBits_ = bits; }
     // 获取当前显示范围（屏幕坐标系：左、上、右、下）
     // FullScreen: 整个屏幕; ImageArea: 当前图片的AABB
     void getScopeRect(float& left, float& top, float& right, float& bottom) const;
@@ -216,6 +225,8 @@ private:
     bool showUI_ = false;
     bool pixelCollision_ = false;
     Scope scope_ = Scope::ImageArea; // 固定为图片区域
+    bool fxCurveClip_ = false;
+    uint32_t fxCurveBits_ = 0xFFFFFFFFu;
 
     // 单粒子类型实时参数 (用于UI调节)
     int selectedType_ = 0;          // 当前选中的粒子类型 (0-13)
@@ -247,6 +258,7 @@ private:
     float vfxA_ = 0.7f;
     float vfxB_ = 0.6f;
     float vfxC_ = 0.5f;
+    float vfxD_ = 0.6f; // 水波衰减速度（选中水波时默认 0.90）
 
     // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
     bool pendingKillAll_ = false;  // 需要killAllParticles

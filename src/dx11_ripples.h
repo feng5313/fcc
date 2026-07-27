@@ -1,0 +1,37 @@
+#pragma once
+// ============================================================================
+// DX11 全图水波 — jquery.ripples 后处理 (MIT 算法)
+// https://github.com/sirxemic/jquery.ripples
+//
+// 在 image+softbody 画完后、粒子 overlay 之前:
+//   resolve RT → 扭曲替换写回 RTV (不透明替换, 不是 alpha blend 盖层)
+// ============================================================================
+#ifdef FCC_USE_DX11
+
+namespace dx11ripples {
+
+struct Params {
+    // jquery.ripples: 画布=DX backbuffer; drop/render 同一像素空间
+    // moveStrength=0.01, clickStrength=0.14, dropRadius=20, perturbance=0.03 @ 60Hz
+    // damp=0.995 (速度衰减)
+    float dropRadiusPx = 20.0f;
+    float perturbance = 0.03f;
+    float strengthScale = 1.0f;
+    float damp = 0.995f;
+    int resolution = 256;
+};
+
+/// 仅预编译水波 HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。
+int precompileShaders();
+
+/// 当前帧是否应跑全图水波 (粒子「水波」类型激活)
+bool shouldRun();
+
+/// 每帧: 鼠标窗口像素(原点左上) + 是否在客户区/按下
+void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p);
+
+void shutdown();
+
+} // namespace dx11ripples
+
+#endif

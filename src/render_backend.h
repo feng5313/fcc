@@ -158,8 +158,18 @@ public:
 Backend *createBackend();
 void destroyBackend(Backend *backend);
 
+#ifdef FCC_USE_DX11
+/// 预编译 image VS/PS（内部用）
+int precompileBuiltinShaders();
+#endif
+
 // ---- 全局后端实例 ----
 // 由 main 创建，各渲染消费者共享。抽象指针，不绑定任何具体后端。
 extern Backend *g_backend;
 
 } // namespace render
+
+#ifdef FCC_USE_DX11
+/// 预编译 image + overlay HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。
+int dx11PrecompileRenderShaders();
+#endif

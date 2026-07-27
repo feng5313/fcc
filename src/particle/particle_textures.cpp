@@ -77,6 +77,30 @@ const VariantName g_smokeNames[10] = {
     {u8"油烟","OilSmoke"}, {u8"焦烟","BurnSmoke"},
     {u8"毒烟","ToxicSmoke"}, {u8"火山烟","VolcanoSmoke"}
 };
+const VariantName g_hailNames[10] = {
+    {u8"圆砾","Round"}, {u8"扁盘","Disk"}, {u8"六棱","Hex"},
+    {u8"菱晶","Diamond"}, {u8"粗砾","Cluster"}, {u8"细霰","Graupel"},
+    {u8"巨块","Chunk"}, {u8"纺锤","Spindle"}, {u8"切面","Facet"}, {u8"双晶","Twin"}
+};
+const VariantName g_lightningNames[10] = {
+    {u8"云地直闪","CloudGround"}, {u8"分叉云地","ForkedCG"},
+    {u8"云间横闪","CloudCloud"}, {u8"珠闪","Bead"},
+    {u8"面闪","Sheet"}, {u8"紫电","Purple"},
+    {u8"青电","Cyan"}, {u8"球闪","Ball"},
+    {u8"多回击","MultiStroke"}, {u8"蛛网闪","Spider"}
+};
+const VariantName g_fireNames[10] = {
+    {u8"篝火","Campfire"}, {u8"火炬","Torch"}, {u8"炉火","Furnace"},
+    {u8"野火","Wildfire"}, {u8"蓝焰气","BlueGas"}, {u8"绿磷火","GreenPhos"},
+    {u8"白热核","WhiteHot"}, {u8"余烬","Embers"}, {u8"喷射火舌","Jet"}, {u8"地火丛","Ground"}
+};
+const VariantName g_fireworkNames[10] = {
+    {u8"大菊花","Chrysanthemum"}, {u8"满天星","SkyStars"},
+    {u8"盘龙升","DragonRise"}, {u8"风火轮","FireWheel"},
+    {u8"垂柳","Willow"}, {u8"牡丹","Peony"},
+    {u8"环花","Ring"}, {u8"椰子树","Palm"},
+    {u8"十字花","Crossette"}, {u8"瀑布","Waterfall"}
+};
 
 // 宽/长 — 对照真实花瓣: 玉兰窄卵≈0.42, 腊梅圆卵≈0.82, 彼岸花极窄等
 static const float kPetalAspect[12] = {

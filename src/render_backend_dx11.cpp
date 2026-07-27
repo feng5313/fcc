@@ -386,6 +386,23 @@ private:
 Backend* createBackend() { return new DX11Backend(); }
 void destroyBackend(Backend* b) { delete b; }
 
+int precompileBuiltinShaders() {
+    struct Item { const char* src; const char* target; };
+    const Item items[] = {
+        {kVS, "vs_5_0"},
+        {kPS, "ps_5_0"},
+    };
+    int ok = 0;
+    for (const auto& it : items) {
+        ID3DBlob* blob = nullptr;
+        if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
+            ++ok;
+            blob->Release();
+        }
+    }
+    return ok;
+}
+
 } // namespace render
 
 extern "C" void* dx11GetTextureSRV(uint32_t handle) {
@@ -518,23 +535,54 @@ VS_OUT main(uint vid : SV_VertexID) {
 }
 )";
 static const char* kOverlayPS = R"(
+cbuffer CB : register(b0) {
+    float useMask;
+    float _pad0;
+    float2 imageCenter;
+    float2 imageDisp;
+    float2 cosSin;
+};
 Texture2D uTex : register(t0);
+Texture2D uMask : register(t1);
 SamplerState uSamp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float4 main(PS_IN i) : SV_Target {
     float4 c = uTex.Sample(uSamp, i.uv);
-    return c; // premultiplied alpha (粒子系统已预乘)
+    if (useMask > 0.5) {
+        float2 d = i.pos.xy - imageCenter;
+        float lx = cosSin.x * d.x + cosSin.y * d.y;
+        float ly = -cosSin.y * d.x + cosSin.x * d.y;
+        float2 iuv = float2(lx / max(imageDisp.x, 1e-3) + 0.5,
+                            ly / max(imageDisp.y, 1e-3) + 0.5);
+        float m = 0.0;
+        if (all(iuv >= 0.0) && all(iuv <= 1.0))
+            m = uMask.Sample(uSamp, iuv).r;
+        c *= m; // 预乘 alpha: 曲线外完全透明
+    }
+    return c;
 }
 )";
 
+struct OverlayCB {
+    float useMask;
+    float pad0;
+    float imageCenter[2];
+    float imageDisp[2];
+    float cosSin[2];
+};
+static ID3D11Buffer* s_overlayCB = nullptr;
+
 void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h, bool alphaBlend, bool flipY);
+void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h, bool alphaBlend, bool flipY,
+                                ID3D11ShaderResourceView* maskSrv, const float* imageMap8);
 
 void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY) {
     dx11DrawTexturedRect(texId, 0, 0, g_dx11.width, g_dx11.height, alphaBlend, flipY);
 }
 
-// 仅在目标矩形内混合 — ImageArea 小图粒子勿全屏 4K blend (否则帧率锁死 ~100)
-void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h, bool alphaBlend, bool flipY) {
+// imageMap8: useMask, pad, centerX, centerY, dispW, dispH, cosR, sinR (可空)
+void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h, bool alphaBlend, bool flipY,
+                                ID3D11ShaderResourceView* maskSrv, const float* imageMap8) {
     if (!g_dx11.context || !g_dx11.rtv || w <= 0 || h <= 0) return;
 
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
@@ -542,9 +590,9 @@ void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h, bool alpha
 
     if (!s_overlayVS) {
         ID3DBlob* vsBlob = nullptr, *psBlob = nullptr, *vsFlipBlob = nullptr;
-        D3DCompile(kOverlayVS, strlen(kOverlayVS), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vsBlob, nullptr);
-        D3DCompile(kOverlayVSFlip, strlen(kOverlayVSFlip), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vsFlipBlob, nullptr);
-        D3DCompile(kOverlayPS, strlen(kOverlayPS), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &psBlob, nullptr);
+        dx11CompileShader(kOverlayVS, "main", "vs_5_0", &vsBlob);
+        dx11CompileShader(kOverlayVSFlip, "main", "vs_5_0", &vsFlipBlob);
+        dx11CompileShader(kOverlayPS, "main", "ps_5_0", &psBlob);
         if (vsBlob) g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &s_overlayVS);
         if (vsFlipBlob) g_dx11.device->CreateVertexShader(vsFlipBlob->GetBufferPointer(), vsFlipBlob->GetBufferSize(), nullptr, &s_overlayVSFlip);
         if (psBlob) g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &s_overlayPS);
@@ -558,6 +606,34 @@ void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h, bool alpha
     ID3D11ShaderResourceView* srv = (ID3D11ShaderResourceView*)dx11GetTextureSRV(texId);
     if (!srv) return;
 
+    if (!s_overlayCB) {
+        D3D11_BUFFER_DESC cbd = {};
+        cbd.ByteWidth = 32;
+        cbd.Usage = D3D11_USAGE_DYNAMIC;
+        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        g_dx11.device->CreateBuffer(&cbd, nullptr, &s_overlayCB);
+    }
+
+    OverlayCB cb = {};
+    if (maskSrv && imageMap8) {
+        cb.useMask = imageMap8[0];
+        cb.imageCenter[0] = imageMap8[2];
+        cb.imageCenter[1] = imageMap8[3];
+        cb.imageDisp[0] = imageMap8[4];
+        cb.imageDisp[1] = imageMap8[5];
+        cb.cosSin[0] = imageMap8[6];
+        cb.cosSin[1] = imageMap8[7];
+    }
+    if (s_overlayCB) {
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (SUCCEEDED(g_dx11.context->Map(s_overlayCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            memcpy(mapped.pData, &cb, sizeof(cb));
+            g_dx11.context->Unmap(s_overlayCB, 0);
+        }
+        g_dx11.context->PSSetConstantBuffers(0, 1, &s_overlayCB);
+    }
+
     D3D11_VIEWPORT vp = {};
     vp.TopLeftX = (float)x;
     vp.TopLeftY = (float)y;
@@ -570,7 +646,8 @@ void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h, bool alpha
     g_dx11.context->IASetInputLayout(nullptr);
     g_dx11.context->VSSetShader(vs, nullptr, 0);
     g_dx11.context->PSSetShader(s_overlayPS, nullptr, 0);
-    g_dx11.context->PSSetShaderResources(0, 1, &srv);
+    ID3D11ShaderResourceView* srvs[2] = { srv, maskSrv };
+    g_dx11.context->PSSetShaderResources(0, 2, srvs);
 
     static ID3D11SamplerState* s_overlaySamp = nullptr;
     if (!s_overlaySamp) {
@@ -601,10 +678,9 @@ void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h, bool alpha
 
     g_dx11.context->Draw(4, 0);
 
-    ID3D11ShaderResourceView* nullSrv = nullptr;
-    g_dx11.context->PSSetShaderResources(0, 1, &nullSrv);
+    ID3D11ShaderResourceView* nullSrv[2] = {};
+    g_dx11.context->PSSetShaderResources(0, 2, nullSrv);
 
-    // 恢复全屏 viewport, 避免后续绘制被裁到粒子矩形
     D3D11_VIEWPORT full = {};
     full.Width = (float)g_dx11.width;
     full.Height = (float)g_dx11.height;
@@ -612,8 +688,31 @@ void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h, bool alpha
     g_dx11.context->RSSetViewports(1, &full);
 }
 
+// 仅在目标矩形内混合 — ImageArea 小图粒子勿全屏 4K blend (否则帧率锁死 ~100)
+void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h, bool alphaBlend, bool flipY) {
+    dx11DrawTexturedRectMasked(texId, x, y, w, h, alphaBlend, flipY, nullptr, nullptr);
+}
+
 void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
     dx11DrawFullscreen(texId, alphaBlend, false);
+}
+
+int dx11PrecompileRenderShaders() {
+    int ok = render::precompileBuiltinShaders();
+    struct Item { const char* src; const char* target; };
+    const Item items[] = {
+        {kOverlayVS, "vs_5_0"},
+        {kOverlayVSFlip, "vs_5_0"},
+        {kOverlayPS, "ps_5_0"},
+    };
+    for (const auto& it : items) {
+        ID3DBlob* blob = nullptr;
+        if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
+            ++ok;
+            blob->Release();
+        }
+    }
+    return ok;
 }
 
 #endif // FCC_USE_DX11

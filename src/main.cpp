@@ -304,6 +304,9 @@ int main(int argc, char **argv) {
 #endif
   ImGui_ImplGlfw_InitForOpenGL(g_window, true);
   ImGui_ImplOpenGL3_Init();
+#ifdef _WIN32
+  setupFccImeHandling();
+#endif
 
   // 查询 GPU 最大纹理尺寸（必须???GL 函数加载后）
   {

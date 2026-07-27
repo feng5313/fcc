@@ -101,6 +101,9 @@ extern GPUState g_gpuState;
 /// 在DX11后端init之后调用
 bool initGPU();
 
+/// 仅预编译 softbody HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。
+int precompileShaders();
+
 /// 上传粒子数据到GPU（rebuild时调用）
 void uploadParticles(const GPUParticleInit *particles, int count, int gridDiv,
                      int physDiv, bool fullMeshMode);

@@ -5,6 +5,7 @@
 // ============================================================================
 #ifdef FCC_USE_DX11
 
+#include <cstddef>
 #include <cstdint>
 #include <d3d11.h>
 #include <dxgi1_3.h>
@@ -71,8 +72,17 @@ void dx11Readback(uint8_t* buffer, int w, int h);
 // 用于粒子碰撞: 在图片渲染后、粒子渲染前调用
 void dx11CaptureBackground(uint8_t* buffer, int w, int h);
 
-/// HLSL 着色器编译辅助
+/// HLSL 着色器编译辅助（带磁盘缓存：exe旁 shader_cache + %TEMP%/fcc_shader_cache）
 bool dx11CompileShader(const char* src, const char* entry, const char* target,
                        ID3DBlob** outBlob);
+
+/// 确保已加载 d3dcompiler（无需创建 D3D 设备即可预编译缓存）
+bool dx11EnsureShaderCompiler();
+
+/// 设置缓存写入目录；nullptr/空串恢复默认（写入 TEMP，并尝试写入 exe旁 shader_cache）
+void dx11SetShaderCacheWriteDir(const char* dir);
+
+/// 返回 exe 旁默认 shader_cache 路径（用于安装时生成）
+bool dx11GetBundledShaderCacheDir(char* out, size_t outSz);
 
 #endif // FCC_USE_DX11

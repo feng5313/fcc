@@ -22,6 +22,8 @@
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <windowsx.h>
+#include <imm.h>
+#pragma comment(lib, "imm32")
 
 #ifndef FCC_USE_DX11
 #ifndef GLFW_INCLUDE_NONE
@@ -408,8 +410,51 @@ HWND createLayeredWindow(int width, int height) {
 
     if (!g_hwnd) {
         dbgPrint("创建分层窗口失败: 错误 %lu\n", GetLastError());
+    } else {
+        // 看图窗口不是文本框：默认断开 IME，避免快捷键被输入法吞掉
+        ImmAssociateContextEx(g_hwnd, nullptr, 0);
     }
     return g_hwnd;
+}
+
+// ============================================================================
+// IME：仅 ImGui InputText 需要时启用，其余时间保持关闭
+// ============================================================================
+static void Fcc_PlatformSetImeData(ImGuiContext *, ImGuiViewport *viewport,
+                                   ImGuiPlatformImeData *data) {
+    HWND hwnd = (HWND)viewport->PlatformHandleRaw;
+    if (!hwnd)
+        hwnd = g_hwnd;
+    if (!hwnd)
+        return;
+
+    const bool wantIme = data->WantVisible || data->WantTextInput;
+    ImmAssociateContextEx(hwnd, nullptr, wantIme ? IACE_DEFAULT : 0);
+    // OpenGL 路径：ImGui 视口可能是隐藏的 GLFW 窗，实际按键落在分层窗 g_hwnd
+    if (g_hwnd && g_hwnd != hwnd)
+        ImmAssociateContextEx(g_hwnd, nullptr, wantIme ? IACE_DEFAULT : 0);
+    if (!wantIme)
+        return;
+
+    if (HIMC himc = ImmGetContext(hwnd)) {
+        COMPOSITIONFORM composition_form = {};
+        composition_form.ptCurrentPos.x = (LONG)data->InputPos.x;
+        composition_form.ptCurrentPos.y = (LONG)data->InputPos.y;
+        composition_form.dwStyle = CFS_FORCE_POSITION;
+        ImmSetCompositionWindow(himc, &composition_form);
+        CANDIDATEFORM candidate_form = {};
+        candidate_form.dwStyle = CFS_CANDIDATEPOS;
+        candidate_form.ptCurrentPos.x = (LONG)data->InputPos.x;
+        candidate_form.ptCurrentPos.y = (LONG)data->InputPos.y;
+        ImmSetCandidateWindow(himc, &candidate_form);
+        ImmReleaseContext(hwnd, himc);
+    }
+}
+
+void setupFccImeHandling() {
+    if (g_hwnd)
+        ImmAssociateContextEx(g_hwnd, nullptr, 0);
+    ImGui::GetPlatformIO().Platform_SetImeDataFn = Fcc_PlatformSetImeData;
 }
 
 // ============================================================================

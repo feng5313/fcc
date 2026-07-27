@@ -268,8 +268,8 @@ static const AcceptCase s_cases[] = {
     {1,  0, "花瓣",         340.f, 0.72f, 70.f,  40, 0, 0, false},
     {4,  0, "火星-随机色",   -1.f, 1.00f, 50.f,  30, 5, 0, false},
     {7,  0, "雨-全屏FS",     -1.f, 0.88f, 40.f,  80, 2, 8, true},
-    {14, 0, "水花-体积",      0.f, 0.90f,110.f,  80, 6, 3, true}, // colorRule6=棋盘折射(暖+冷+高方差)
-    {15, 0, "水波-体积",      0.f, 0.88f,100.f,  70, 6, 2, true},
+    // 独立水花已删除; 水波=全图 jquery.ripples 高度场折射
+    {15, 0, "水波-全图",      0.f, 0.88f,100.f,  70, 6, 9, false},
     {6,  0, "雪-体积",       -1.f, 0.95f, 70.f,  60, 2, 6, true},
     {8,  0, "冰雹-体积",     -1.f, 0.92f, 55.f,  40, 2, 6, true},
     {9,  0, "闪电-体积",     -1.f, 0.95f,120.f,  50, 2, 5, true},
@@ -442,48 +442,30 @@ static bool colorRulePass(const AcceptCase& c, const PixelAnalysis& pa, char* wh
             return false;
         }
         break;
-    case 2: // 涟漪: 中心空、环亮 + 软环(非实心圆环 mesh) + 禁止白面片
+    case 2: // 旧体积涟漪 (保留规则供对照)
         if (!(pa.hollowRatio >= 1.35f && pa.midRingLit >= 25 && pa.bboxW >= 20 && pa.bboxH >= 20)) {
             snprintf(why, whyN, "涟漪非环状 hollow=%.2f mid=%d center=%d",
                      pa.hollowRatio, pa.midRingLit, pa.centerLit);
             return false;
         }
-        if (c.requireVolume && pa.softMidRatio < 0.20f && pa.softEdgeRatio < 0.35f) {
-            snprintf(why, whyN, "涟漪无体积软环 softMid=%.2f softEdge=%.2f",
-                     pa.softMidRatio, pa.softEdgeRatio);
+        break;
+    case 9: // 全图水波 (jquery.ripples): 大面积折射 + 棋盘色差, 禁止实心面片
+        if (!(pa.bboxW >= 40 && pa.bboxH >= 40 && pa.litPixels >= c.minLitPixels)) {
+            snprintf(why, whyN, "全图水波覆盖不足 bbox=%dx%d lit=%d",
+                     pa.bboxW, pa.bboxH, pa.litPixels);
             return false;
         }
-        // 白面片门: 硬亮铺满且无场景色
-        if (pa.hardBrightRatio > 0.45f && pa.lumaStd < 20.f) {
-            snprintf(why, whyN, "涟漪白面片 hardBright=%.2f lumaStd=%.1f",
+        if (pa.hardBrightRatio > 0.55f && pa.lumaStd < 15.f) {
+            snprintf(why, whyN, "全图水波白面片 hardBright=%.2f lumaStd=%.1f",
                      pa.hardBrightRatio, pa.lumaStd);
             return false;
         }
-        if ((pa.avgR + pa.avgG + pa.avgB) / 3.f < 35.f) {
-            snprintf(why, whyN, "涟漪黑面片 avg=%.0f", (pa.avgR+pa.avgG+pa.avgB)/3.f);
+        if ((pa.avgR + pa.avgG + pa.avgB) / 3.f < 30.f) {
+            snprintf(why, whyN, "全图水波过暗 avg=%.0f", (pa.avgR+pa.avgG+pa.avgB)/3.f);
             return false;
         }
         break;
-    case 3: // 水花: 近似圆形飞溅 + 禁止黑/白面片
-        if (!(pa.aspect >= 0.55f && pa.aspect <= 1.85f && pa.outerLit + pa.midRingLit >= 40)) {
-            snprintf(why, whyN, "水花形态异常 aspect=%.2f mid+outer=%d",
-                     pa.aspect, pa.midRingLit + pa.outerLit);
-            return false;
-        }
-        if (c.requireVolume && pa.softMidRatio < 0.15f && pa.hardBrightRatio > 0.80f) {
-            snprintf(why, whyN, "水花实心团 softMid=%.2f hardBright=%.2f",
-                     pa.softMidRatio, pa.hardBrightRatio);
-            return false;
-        }
-        if (pa.hardBrightRatio > 0.45f && pa.lumaStd < 20.f) {
-            snprintf(why, whyN, "水花白面片 hardBright=%.2f lumaStd=%.1f",
-                     pa.hardBrightRatio, pa.lumaStd);
-            return false;
-        }
-        if ((pa.avgR + pa.avgG + pa.avgB) / 3.f < 35.f) {
-            snprintf(why, whyN, "水花黑面片 avg=%.0f", (pa.avgR+pa.avgG+pa.avgB)/3.f);
-            return false;
-        }
+    case 3: // 旧水花规则 (类型已删除, 保留以免其它用例引用)
         break;
     case 4: // 火柱: 偏高 + 体积软焰
         if (!(pa.bboxH >= (int)(pa.bboxW * 1.15f) && pa.aspect <= 0.95f && pa.litPixels >= c.minLitPixels)) {

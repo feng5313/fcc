@@ -37,15 +37,15 @@ enum class ParticleType : uint32_t {
     Spark       = 4,   // 火星 (上升+重力+衰减)
     Firefly     = 5,   // 萤火虫 (发光+随机游走)
     Snow        = 6,   // 雪花 (缓慢飘落+旋转)
-    Rain        = 7,   // 雨 (直线快速下落 → 落地变水花/水波)
+    Rain        = 7,   // 雨 (直线快速下落 → 落地配套水花/水波)
     Hail        = 8,   // 冰雹 (快速下落+反弹)
     Lightning   = 9,   // 闪电 (瞬时+闪灭)
     Fire        = 10,  // 火焰 (上升+湍流)
     Steam       = 11,  // 蒸汽 (上升+扩散)
     Smoke       = 12,  // 烟雾 (上升+扩散+消散)
     Firework    = 13,  // 烟花 (爆炸+重力下落+闪烁)
-    Splash      = 14,  // 水花 (落地飞溅, 可独立选用)
-    Ripple      = 15,  // 水波 (扩散涟漪, 可独立选用)
+    Splash      = 14,  // [已删除] 旧独立水花 — 加载时重映射为 Ripple
+    Ripple      = 15,  // 全图水波开关 (DX11: jquery.ripples 后处理扭曲场景 RT)
     Count
 };
 
@@ -66,7 +66,7 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Steam:     return "蒸汽/云雾";
         case ParticleType::Smoke:     return "烟雾";
         case ParticleType::Firework:  return "烟花";
-        case ParticleType::Splash:    return "水花";
+        case ParticleType::Splash:    return "水波"; // 旧槽位名 → 全图水波
         case ParticleType::Ripple:    return "水波";
         default: return "未知";
     }
@@ -77,14 +77,25 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     switch (t) {
     case ParticleType::Rain:      a=0.85f; b=0.70f; c=0.65f; break; // 密度/雨丝粗细/水花
     case ParticleType::Snow:      a=0.70f; b=0.65f; c=0.55f; break; // 蓬松/闪光/翻滚
-    case ParticleType::Lightning: a=0.80f; b=0.70f; c=0.55f; break; // 长度/曲折/分叉
-    case ParticleType::Fire:      a=0.85f; b=0.65f; c=0.70f; break; // 强度/湍流/热度
+    case ParticleType::Hail:      a=0.75f; b=0.70f; c=0.60f; break; // 晶透/晶面锐度/不规则度
+    case ParticleType::Lightning: a=0.85f; b=0.75f; c=0.65f; break; // 电弧长度/曲折/分叉
+    case ParticleType::Fire:      a=0.90f; b=0.75f; c=0.75f; break; // 强度/湍流/热度
+    case ParticleType::Firework:  a=0.85f; b=0.70f; c=0.65f; break; // 爆点亮度/曳尾/余烬闪烁
     case ParticleType::Firefly:   a=2.00f; b=0.60f; c=0.50f; break; // 飞行速度: 1=原速, 2=默认(×2), 范围0~10
     case ParticleType::Steam:     a=0.80f; b=0.85f; c=0.40f; break; // 密度/柔软/变化 — 变化默认缓滚
     case ParticleType::Smoke:     a=0.80f; b=0.65f; c=0.40f; break; // 密度/暗度/变化
-    case ParticleType::Splash:    a=0.90f; b=0.80f; c=0.55f; break; // 飞溅力度/密度/范围
-    case ParticleType::Ripple:    a=0.70f; b=0.85f; c=0.60f; break; // 环数/清晰度/扩散
+    case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
+    case ParticleType::Ripple:    a=0.30f; b=0.30f; c=0.30f; break; // 水滴半径/折射幅度/涟漪强度 (衰减见 vfxD)
     default:                      a=0.70f; b=0.60f; c=0.50f; break;
+    }
+}
+
+/// 四级特效默认值（目前仅水波使用：衰减速度）
+inline float getDefaultVfxD(ParticleType t) {
+    switch (t) {
+    case ParticleType::Splash:
+    case ParticleType::Ripple: return 0.90f; // 衰减速度
+    default:                   return 0.60f;
     }
 }
 
@@ -157,6 +168,7 @@ struct EmitterConfig {
     float vfxA = 0.7f;  // 主强度: 雨痕长度/雪蓬松/电弧长度/火焰强度/雾密度…
     float vfxB = 0.6f;  // 次级: 水花/闪光/曲折/湍流/柔软度…
     float vfxC = 0.5f;  // 三级: 水波/翻滚/分叉/热度/扩散…
+    float vfxD = 0.6f;  // 四级: 水波衰减速度（水波默认 0.90，见 getDefaultVfxD）
 };
 
 // ============================================================================
@@ -281,6 +293,9 @@ public:
     // 返回粒子索引, -1=没有存活粒子
     int readFirstAliveParticle(float out[24], int maxSearch = 0) const;
 
+    // jquery.ripples interactive: 元素内像素坐标(原点左上) + 按下态
+    void setRipplePointer(float x, float y, bool inside, bool buttonDown);
+
     // 是否已初始化
     bool isReady() const { return initialized_; }
 
@@ -324,6 +339,24 @@ private:
 
     uint32_t meshVertSSBO_=0, meshInfoSSBO_=0, meshProgram_=0;
     uint32_t rainProgram_ = 0; // 全屏程序化雨丝 (零 mesh)
+    // 全图水波 (jquery.ripples 高度场)
+    uint32_t rippleDropProgram_ = 0;
+    uint32_t rippleUpdateProgram_ = 0;
+    uint32_t rippleRenderProgram_ = 0;
+    uint32_t rippleTex_[2] = {0, 0};
+    uint32_t rippleFbo_[2] = {0, 0};
+    int rippleWrite_ = 0;
+    int rippleRead_ = 1;
+    int rippleResolution_ = 256;
+    float rippleDropAccum_ = 0.0f;
+    bool rippleSimReady_ = false;
+    // interactive pointer (jquery.ripples)
+    float ripplePtrX_ = -1.0f, ripplePtrY_ = -1.0f;
+    float ripplePrevX_ = -1.0f, ripplePrevY_ = -1.0f;
+    bool ripplePtrInside_ = false;
+    bool ripplePtrDown_ = false;
+    bool ripplePrevDown_ = false;
+
     int meshTotalVerts_=0, meshOffsets_[64]={}, meshCounts_[64]={};
     int statsReadbackCounter_ = 0; // 统计信息回读帧计数器
     int renderInstanceCount_ = 1;  // render()实例数: 基于活跃粒子数+安全余量
@@ -339,13 +372,23 @@ private:
     float queryRainIntensity() const;
     void queryRainDrawParams(float& intensity, float& fallSpeedPx, float& opacity,
                              float& windFactor, float& density, float& streak) const;
+    // 全图水波 (jquery.ripples MIT)
+    void ensureRippleSim();
+    void destroyRippleSim();
+    // x,y: 元素内像素坐标, 原点左上 (与 jquery.ripples drop() 一致)
+    void rippleDrop(float x, float y, float elW, float elH, float radiusPx, float strength);
+    void rippleUpdateSim();
+    void drawFullscreenRipples(bool testMode);
+    bool queryRippleActive() const;
+    void queryRippleDrawParams(float& dropRate, float& strength, float& perturbance,
+                               float& radiusPx) const;
 };
 
 // 全局粒子系统实例
 extern ParticleSystem* g_particleSystem;
 
 // 初始化/销毁全局实例
-bool initParticleSystem(int maxParticles = 512);
+bool initParticleSystem(int maxParticles = 4096);
 void shutdownParticleSystem();
 
 } // namespace particles

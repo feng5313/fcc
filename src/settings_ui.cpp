@@ -2995,11 +2995,11 @@ void renderCurvePhysicsWindow() {
   auto &curvePhys = curves[s_curvePhysicsCurveIdx].physics;
 
   float initW = 400.0f;
-  float initH = 320.0f;
+  float initH = 360.0f;
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(320, 250),
+  ImGui::SetNextWindowSizeConstraints(ImVec2(320, 280),
                                       ImVec2(v.screenW, v.screenH));
   ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
                           ImGuiCond_FirstUseEver);
@@ -3008,7 +3008,7 @@ void renderCurvePhysicsWindow() {
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
   char title[128];
   snprintf(title, sizeof(title), "%s #%d###CurvePhysicsWin",
-           _("线框物理参数"), s_curvePhysicsCurveIdx + 1);
+           _("局部物体属性"), s_curvePhysicsCurveIdx + 1);
   bool open = s_curvePhysicsOpen;
   ImGui::Begin(title, &open, flags);
   s_curvePhysicsOpen = open;
@@ -3034,6 +3034,46 @@ void renderCurvePhysicsWindow() {
 
   ImGui::Separator();
 
+  // 物体属性（全局 ObjectKind；下拉以布料为首项；存储枚举值不变）
+  {
+    auto& curve = curves[s_curvePhysicsCurveIdx];
+    static const ObjectKind kKindOrder[] = {
+        ObjectKind::Cloth,
+        ObjectKind::Ground,
+        ObjectKind::Water,
+        ObjectKind::Sky,
+        ObjectKind::Prop,
+        ObjectKind::Ornament,
+        ObjectKind::Face,
+    };
+    static_assert((int)(sizeof(kKindOrder) / sizeof(kKindOrder[0])) ==
+                      (int)ObjectKind::Count,
+                  "kind order must cover all kinds");
+    int sel = 0;
+    for (int i = 0; i < (int)ObjectKind::Count; i++) {
+      if (kKindOrder[i] == curve.objectKind) { sel = i; break; }
+    }
+    const char* kindNames[] = {
+        _(objectKindKey(kKindOrder[0])),
+        _(objectKindKey(kKindOrder[1])),
+        _(objectKindKey(kKindOrder[2])),
+        _(objectKindKey(kKindOrder[3])),
+        _(objectKindKey(kKindOrder[4])),
+        _(objectKindKey(kKindOrder[5])),
+        _(objectKindKey(kKindOrder[6])),
+    };
+    if (ImGui::Combo(_("物体属性"), &sel, kindNames, (int)ObjectKind::Count)) {
+      if (sel < 0) sel = 0;
+      if (sel >= (int)ObjectKind::Count) sel = 0; // 布料
+      curve.objectKind = kKindOrder[sel];
+      s_cpDirty = true;
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", _("「水面」线框用于限制水波范围; 无水面线框时水波全图适用"));
+  }
+
+  ImGui::Separator();
+
   // 启用开关
   bool wasActive = curvePhys.active;
   if (ImGui::Checkbox(_("启用独立物理参数"), &curvePhys.active)) {
@@ -3049,7 +3089,7 @@ void renderCurvePhysicsWindow() {
 
   if (curvePhys.active) {
     ImGui::Separator();
-    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("线框物理参数"));
+    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("物理参数"));
     if (ImGui::SliderFloat(_("质量系数"), &curvePhys.massMult, -2.0f, 2.0f, "%.1f")) {
       curvePhys.massMult = roundf(curvePhys.massMult * 10.0f) / 10.0f;
       s_cpDirty = true;

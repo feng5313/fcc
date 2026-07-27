@@ -138,39 +138,54 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_RAIN_BASE;
             break;
         case ParticleType::Hail:
-            p.windFactor = 0.25f;
-            p.sizeBase = 7.0f;
-            p.sizeVariance = 2.0f;
-            p.lifeBase = 2.5f;
-            p.lifeVariance = 0.7f;
-            p.speedBase = 90.0f;
-            p.speedVariance = 25.0f;
-            p.bounceFactor = 0.45f;
+            p.windFactor = 0.12f;
+            p.sizeBase = 10.0f;   // 缩小80% (原48)
+            p.sizeVariance = 3.0f;
+            p.lifeBase = 2.8f;
+            p.lifeVariance = 0.8f;
+            p.speedBase = 1200.0f; // 原滑条上限=正常基准; 可再往上调
+            p.speedVariance = 200.0f;
+            p.bounceFactor = 0.55f;
+            p.rotationSpeed = 2.5f;
+            p.turbulenceFactor = 0.12f; // 低湍流, 禁止飘得像树叶
             p.textureIndex = TEX_HAIL_BASE;
             break;
         case ParticleType::Lightning:
             p.windFactor = 0.0f;
-            p.sizeBase = 160.0f; // 辉光包围盒; 细核在 FS
-            p.sizeVariance = 30.0f;
-            p.lifeBase = 0.22f;
-            p.lifeVariance = 0.08f;
+            p.sizeBase = 220.0f;  // 电弧尺度 (CS 段长/粗细跟此走)
+            p.sizeVariance = 40.0f;
+            p.lifeBase = 0.65f;
+            p.lifeVariance = 0.18f;
             p.speedBase = 0.0f;
             p.rotationSpeed = 0.0f;
             p.glowIntensity = 2.0f;
             p.textureIndex = TEX_LIGHT_BASE;
             break;
         case ParticleType::Fire:
-            p.windFactor = 0.6f;
-            p.sizeBase = 48.0f;
-            p.sizeVariance = 12.0f;
-            p.lifeBase = 1.15f;
-            p.lifeVariance = 0.35f;
-            p.speedBase = 32.0f;
-            p.speedVariance = 12.0f;
+            p.windFactor = 0.35f;
+            p.sizeBase = 72.0f;
+            p.sizeVariance = 18.0f;
+            p.lifeBase = 1.35f;
+            p.lifeVariance = 0.40f;
+            p.speedBase = 48.0f;
+            p.speedVariance = 16.0f;
             p.rotationSpeed = 0.0f;
-            p.turbulenceFactor = 1.4f;
-            p.glowIntensity = 0.6f;
+            p.turbulenceFactor = 0.85f;
+            p.glowIntensity = 0.75f;
             p.textureIndex = TEX_FIRE_BASE;
+            break;
+        case ParticleType::Firework:
+            p.windFactor = 0.25f;
+            p.sizeBase = 36.0f;
+            p.sizeVariance = 14.0f;
+            p.lifeBase = 2.6f;
+            p.lifeVariance = 0.8f;
+            p.speedBase = 320.0f; // 升空壳更猛
+            p.speedVariance = 100.0f;
+            p.glowIntensity = 1.8f;
+            p.rotationSpeed = 0.0f;
+            p.turbulenceFactor = 0.35f;
+            p.textureIndex = TEX_FW_BASE;
             break;
         case ParticleType::Steam:
             p.windFactor = 0.4f;
@@ -195,18 +210,6 @@ TypeParams getDefaultParams(ParticleType type) {
             p.rotationSpeed = 0.0f;
             p.turbulenceFactor = 0.12f;
             p.textureIndex = TEX_SMOKE_BASE;
-            break;
-        case ParticleType::Firework:
-            p.windFactor = 0.5f;
-            p.sizeBase = 90.0f;
-            p.sizeVariance = 30.0f;
-            p.lifeBase = 4.0f;
-            p.lifeVariance = 1.5f;
-            p.speedBase = 120.0f;
-            p.speedVariance = 50.0f;
-            p.glowIntensity = 1.5f;
-            p.rotationSpeed = 0.0f;
-            p.textureIndex = TEX_FW_BASE;
             break;
         case ParticleType::Splash:
             p.windFactor = 0.0f;
@@ -251,12 +254,12 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::Firefly:   return 0.0f;   // 漂浮
         case ParticleType::Snow:      return 2.0f;
         case ParticleType::Rain:      return 10.0f;
-        case ParticleType::Hail:      return 15.0f;
+        case ParticleType::Hail:      return 8.0f;   // 默认质量8 (终端约×雨)
         case ParticleType::Lightning: return 1.0f;
-        case ParticleType::Fire:      return -0.9f;  // 上升(浮力)
+        case ParticleType::Fire:      return -1.1f;  // 上升(浮力)
         case ParticleType::Steam:     return 0.0f;   // 质量0: 缓升靠初速度+FS
         case ParticleType::Smoke:     return 0.0f;   // 质量0: 缓升靠初速度+FS
-        case ParticleType::Firework:  return 1.0f;
+        case ParticleType::Firework:  return 0.85f;  // 轻弹道: 初爆后快速减速下落
         case ParticleType::Splash:    return 0.0f;   // 贴地飞溅
         case ParticleType::Ripple:    return 0.0f;   // 贴地涟漪
         default:                      return 1.0f;

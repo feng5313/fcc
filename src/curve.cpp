@@ -41,6 +41,17 @@ namespace fs = std::filesystem;
 
 OverlayState g_overlay;
 
+uint32_t waterSurfaceCurveBits() {
+  uint32_t bits = 0;
+  const auto& curves = g_overlay.currentCurves();
+  for (size_t i = 0; i < curves.size() && i < 32; i++) {
+    if (curves[i].objectKind != ObjectKind::Water) continue;
+    if (curves[i].anchors.size() < 3) continue;
+    bits |= (1u << i);
+  }
+  return bits;
+}
+
 // ============================================================================
 // PhysicsParams 方法
 // ============================================================================
@@ -382,7 +393,7 @@ bool OverlayState::addCurveFromFreehand(
   std::vector<ImVec2> anchors = fitAnchors(normalizedPoints, numAnchors);
   if (anchors.size() >= 3) {
     pushUndo();
-    currentCurves().push_back(BezierCurve{anchors});
+    currentCurves().push_back(makeBezierCurve(std::move(anchors)));
     save(currentImage);
     return true;
   }
@@ -486,6 +497,7 @@ bool OverlayState::pasteCurves(const ImVec2 &mouseNorm) {
     for (const auto &a : c.anchors)
       nc.anchors.push_back(ImVec2(a.x + offset.x, a.y + offset.y));
     nc.physics = c.physics; // 复制线框独立物理参数
+    nc.objectKind = c.objectKind;
     currentCurves().push_back(std::move(nc));
   }
   save(currentImage);
@@ -553,6 +565,9 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.vfxA          = pj.value("vfxA", ps.vfxA);
     ps.vfxB          = pj.value("vfxB", ps.vfxB);
     ps.vfxC          = pj.value("vfxC", ps.vfxC);
+    ps.vfxD          = pj.value("vfxD", ps.vfxD);
+    ps.fxCurveClip   = pj.value("fxCurveClip", ps.fxCurveClip);
+    ps.fxCurveBits   = pj.value("fxCurveBits", ps.fxCurveBits);
     return ps;
 }
 
@@ -584,6 +599,8 @@ static json curvesToJsonObj(const std::vector<BezierCurve> &curves) {
     for (const auto &a : c.anchors)
       anchors.push_back({round6(a.x), round6(a.y)});
     json cobj = {{"anchors", anchors}};
+    // 局部物体属性 (默认布料不写也可, 非默认才写以保持旧档简洁 — 统一写出便于编辑)
+    cobj["objectKind"] = (int)c.objectKind;
     // 线框独立物理参数
     if (c.physics.active) {
       json ph;
@@ -612,6 +629,11 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
           curve.anchors.push_back(
               ImVec2(pt[0].get<float>(), pt[1].get<float>()));
       }
+    }
+    // 局部物体属性
+    {
+      int k = cj.value("objectKind", (int)kDefaultObjectKind);
+      curve.objectKind = objectKindFromInt(k);
     }
     // 线框独立物理参数
     if (cj.contains("physics") && cj["physics"].is_object()) {
@@ -811,7 +833,9 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
         p["emitPositionMode"] = ps.emitPositionMode;
         p["emitPosX"] = round6(ps.emitPosX);
         p["emitPosY"] = round6(ps.emitPosY);
-        p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC);
+        p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD);
+        p["fxCurveClip"] = ps.fxCurveClip;
+        p["fxCurveBits"] = ps.fxCurveBits;
         pArr.push_back(p);
       }
       imgObj["particles"] = pArr;
@@ -1204,7 +1228,9 @@ static std::string serializeSingleImage(
       p["paramBounce"] = round6(ps.paramBounce);
       p["paramMass"] = round6(ps.paramMass);
       p["pixelCollision"] = ps.pixelCollision;
-      p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC);
+      p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD);
+        p["fxCurveClip"] = ps.fxCurveClip;
+        p["fxCurveBits"] = ps.fxCurveBits;
       parr.push_back(p);
     }
     obj["particles"] = parr;
@@ -1235,7 +1261,9 @@ static std::string serializeSingleImage(
     p["paramAlpha"] = particle->paramAlpha;
     p["paramBounce"] = round6(particle->paramBounce);
     p["pixelCollision"] = particle->pixelCollision;
-    p["vfxA"] = round6(particle->vfxA); p["vfxB"] = round6(particle->vfxB); p["vfxC"] = round6(particle->vfxC);
+    p["vfxA"] = round6(particle->vfxA); p["vfxB"] = round6(particle->vfxB); p["vfxC"] = round6(particle->vfxC); p["vfxD"] = round6(particle->vfxD);
+    p["fxCurveClip"] = particle->fxCurveClip;
+    p["fxCurveBits"] = particle->fxCurveBits;
     obj["particle"] = p;
   }
   // 注意: undo/redo 不写入图片元数据, 仅持久化到 .fcc.json

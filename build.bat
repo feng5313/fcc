@@ -25,6 +25,15 @@ if errorlevel 1 (
     exit /b 1
 )
 echo.
+echo === Generate local shader cache ===
+if not exist "%BUILD_CONFIG%\shader_cache" mkdir "%BUILD_CONFIG%\shader_cache"
+"%BUILD_CONFIG%\fcc.exe" --gen-shader-cache "%CD%\%BUILD_CONFIG%\shader_cache"
+if errorlevel 1 (
+    echo WARNING: shader cache generation failed
+) else (
+    echo OK: %BUILD_CONFIG%\shader_cache
+)
+echo.
 echo === Copy to C:\Tools\fcc ===
 rem 确保旧进程已退出, 否则copy会静默失败
 taskkill /f /im fcc.exe >nul 2>&1
@@ -32,6 +41,10 @@ ping -n 3 127.0.0.1 >nul 2>&1
 if not exist "C:\Tools\fcc" mkdir "C:\Tools\fcc"
 copy /y %BUILD_CONFIG%\fcc.exe "C:\Tools\fcc\fcc.exe"
 if errorlevel 1 echo WARNING: fcc.exe copy failed
+if exist "%BUILD_CONFIG%\shader_cache" (
+    if not exist "C:\Tools\fcc\shader_cache" mkdir "C:\Tools\fcc\shader_cache"
+    xcopy /y /e /i "%BUILD_CONFIG%\shader_cache\*" "C:\Tools\fcc\shader_cache\" >nul
+)
 if /I "%BUILD_CONFIG%"=="Release" (
     rem Release 不生成/不部署 pdb；清掉旧的 RelWithDebInfo pdb 避免误导
     if exist "C:\Tools\fcc\fcc.pdb" del /f /q "C:\Tools\fcc\fcc.pdb" >nul 2>&1

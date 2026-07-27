@@ -1,0 +1,750 @@
+// ============================================================================
+// DX11 全图水波 — jquery.ripples 算法 (MIT)
+// https://github.com/sirxemic/jquery.ripples
+//
+// 坐标约定 (D3D 原生, 禁止混用 WebGL 底左):
+//   高度场 / 场景采样 UV: (0,0)=左上
+//   落点与 render 用同一 windowToRippleUV
+// ============================================================================
+#ifdef FCC_USE_DX11
+
+#include "dx11_ripples.h"
+#include "dx11_context.h"
+#include "fx_curve_mask.h"
+#include "particle_system.h"
+#include "particle_ui.h"
+#include "platform_time.h"
+#include "viewer.h"
+#include "log.h"
+
+#include <cmath>
+#include <cstring>
+#include <cstdio>
+#include <cstdarg>
+#include <algorithm>
+#include <d3dcompiler.h>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+extern HWND g_hwnd;
+extern ViewerState g_viewer;
+
+namespace dx11ripples {
+namespace {
+
+// 始终写 %TEMP%\fcc_ripple_trace.txt (不依赖 --debug), 用于对照鼠标 vs 落点
+FILE* diagFile() {
+    static FILE* f = nullptr;
+    static bool tried = false;
+    if (tried) return f;
+    tried = true;
+    char tmp[MAX_PATH] = {};
+    DWORD n = GetTempPathA(sizeof(tmp), tmp);
+    if (n == 0 || n >= sizeof(tmp)) return nullptr;
+    char path[MAX_PATH] = {};
+    snprintf(path, sizeof(path), "%sfcc_ripple_trace.txt", tmp);
+    f = fopen(path, "w"); // 每次进程覆盖, 方便看本轮
+    if (f) {
+        fprintf(f,
+            "# fcc ripple coord trace\n"
+            "# mouse: screen/client/dx/lastMouse\n"
+            "# drop:  inputPx -> dropUV -> backPx (UV反算像素) | renderUV@mouse (采样点)\n"
+            "# 若 inputPx≈backPx 且 dropUV≈renderUV 则落点数学自洽, 视觉错位在别处\n"
+            "# path=%s\n", path);
+        fflush(f);
+        OutputDebugStringA(path);
+        OutputDebugStringA("\n");
+    }
+    return f;
+}
+
+void diagLog(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    FILE* f = diagFile();
+    if (f) {
+        fputs(buf, f);
+        fflush(f);
+    }
+    OutputDebugStringA(buf);
+    dbgPrint("%s", buf);
+}
+
+// UV → 窗口像素 (windowToRippleUV 的逆)
+void rippleUVToWindow(float u, float v, float W, float H, float& x, float& y) {
+    float L = (std::max)(W, H);
+    x = u * L - (L - W) * 0.5f;
+    y = v * L - (L - H) * 0.5f;
+}
+
+// 全屏/高度场共用: UV(0,0)=左上 (= D3D 纹理 V=0)
+static const char* kVSTopLeft = R"(
+struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+VS_OUT main(uint vid : SV_VertexID) {
+    VS_OUT o;
+    float2 p[4] = { float2(-1,-1), float2(+1,-1), float2(-1,+1), float2(+1,+1) };
+    float2 u[4] = { float2(0,1), float2(1,1), float2(0,0), float2(1,0) };
+    o.pos = float4(p[vid], 0, 1);
+    o.uv = u[vid];
+    return o;
+}
+)";
+
+// dropUV/radius 已是高度场 UV, 禁止再 center*0.5+0.5
+static const char* kPSDrop = R"(
+cbuffer CB : register(b0) {
+    float2 dropUV;
+    float radius;
+    float strength;
+};
+Texture2D tex : register(t0);
+SamplerState samp : register(s0);
+struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+static const float PI = 3.141592653589793;
+float4 main(PS_IN i) : SV_Target {
+    float4 info = tex.Sample(samp, i.uv);
+    float drop = max(0.0, 1.0 - length(dropUV - i.uv) / max(radius, 1e-5));
+    drop = 0.5 - cos(drop * PI) * 0.5;
+    info.r += drop * strength;
+    return info;
+}
+)";
+
+static const char* kPSUpdate = R"(
+cbuffer CB : register(b0) {
+    float2 delta;
+    float damp;
+    float _pad;
+};
+Texture2D tex : register(t0);
+SamplerState samp : register(s0);
+struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float4 main(PS_IN i) : SV_Target {
+    float4 info = tex.Sample(samp, i.uv);
+    float2 dx = float2(delta.x, 0);
+    float2 dy = float2(0, delta.y);
+    float average = (
+        tex.Sample(samp, i.uv - dx).r +
+        tex.Sample(samp, i.uv - dy).r +
+        tex.Sample(samp, i.uv + dx).r +
+        tex.Sample(samp, i.uv + dy).r
+    ) * 0.25;
+    info.g += (average - info.r) * 2.0;
+    info.g *= damp;
+    info.r += info.g;
+    return info;
+}
+)";
+
+// i.uv 顶左 → 与 CPU windowToRippleUV 同一 letterbox 高度场 UV
+static const char* kPSRender = R"(
+cbuffer CB : register(b0) {
+    float2 delta;
+    float2 containerRatio;
+    float perturbance;
+    float useMask;
+    float2 imageCenter;
+    float2 imageDisp;
+    float2 cosSin;
+};
+Texture2D sceneTex : register(t0);
+Texture2D ripplesTex : register(t1);
+Texture2D maskTex : register(t2);
+SamplerState samp : register(s0);
+struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float4 main(PS_IN i) : SV_Target {
+    float4 plain = sceneTex.Sample(samp, i.uv);
+    float m = 1.0;
+    if (useMask > 0.5) {
+        float2 d = i.pos.xy - imageCenter;
+        float lx = cosSin.x * d.x + cosSin.y * d.y;
+        float ly = -cosSin.y * d.x + cosSin.x * d.y;
+        float2 iuv = float2(lx / max(imageDisp.x, 1e-3) + 0.5,
+                            ly / max(imageDisp.y, 1e-3) + 0.5);
+        if (any(iuv < 0.0) || any(iuv > 1.0)) m = 0.0;
+        else m = maskTex.Sample(samp, iuv).r;
+        if (m < 0.001) return plain;
+    }
+    float2 ripplesCoord = i.uv * containerRatio + (1.0 - containerRatio) * 0.5;
+    float height = ripplesTex.Sample(samp, ripplesCoord).r;
+    float heightX = ripplesTex.Sample(samp, float2(ripplesCoord.x + delta.x, ripplesCoord.y)).r;
+    float heightY = ripplesTex.Sample(samp, float2(ripplesCoord.x, ripplesCoord.y + delta.y)).r;
+    float3 dx = float3(delta.x, heightX - height, 0);
+    float3 dy = float3(0, heightY - height, delta.y);
+    float2 offset = -normalize(cross(dy, dx)).xz;
+    float specular = pow(max(0.0, dot(offset, normalize(float2(-0.6, 1.0)))), 4.0);
+    float4 bg = sceneTex.Sample(samp, saturate(i.uv + offset * perturbance));
+    float4 warped = float4(bg.rgb + specular * bg.a, bg.a);
+    return lerp(plain, warped, m);
+}
+)";
+
+struct CBDrop { float dropUV[2]; float radius; float strength; };
+struct CBUpdate { float delta[2]; float damp; float pad; };
+struct CBRender {
+    float delta[2];
+    float containerRatio[2];
+    float perturbance;
+    float useMask;
+    float imageCenter[2];
+    float imageDisp[2];
+    float cosSin[2];
+};
+
+ID3D11VertexShader* s_vs = nullptr;
+ID3D11PixelShader* s_psDrop = nullptr;
+ID3D11PixelShader* s_psUpdate = nullptr;
+ID3D11PixelShader* s_psRender = nullptr;
+ID3D11Buffer* s_cb = nullptr;
+ID3D11SamplerState* s_samp = nullptr;
+ID3D11RasterizerState* s_rs = nullptr;
+ID3D11DepthStencilState* s_dss = nullptr;
+ID3D11BlendState* s_bsOpaque = nullptr;
+
+ID3D11Texture2D* s_heightTex[2] = {};
+ID3D11RenderTargetView* s_heightRtv[2] = {};
+ID3D11ShaderResourceView* s_heightSrv[2] = {};
+ID3D11Texture2D* s_heightStaging = nullptr;
+int s_write = 0, s_read = 1;
+int s_res = 256;
+int s_dropDiagLeft = 30; // 前 N 次落点做 GPU 峰值回读
+
+ID3D11Texture2D* s_sceneTex = nullptr;
+ID3D11ShaderResourceView* s_sceneSrv = nullptr;
+int s_sceneW = 0, s_sceneH = 0;
+
+float s_prevX = -1, s_prevY = -1;
+bool s_prevDown = false;
+bool s_inited = false;
+int s_shaderGen = 0;
+static constexpr int kShaderGen = 5;
+
+// 轨迹平滑: 滤波后的指针 + 上次落点 (沿平滑轨迹取样)
+float s_smX = -1, s_smY = -1;
+bool s_smValid = false;
+float s_dropX = -1, s_dropY = -1;
+
+double s_simAccum = 0.0;
+double s_simLastTime = 0.0;
+static constexpr double kSimHz = 60.0;
+static constexpr double kSimDt = 1.0 / kSimHz;
+static constexpr float kMoveStrength = 0.01f;
+static constexpr float kClickStrength = 0.14f;
+
+// 窗口像素(顶左) → 方形高度场 UV (与 PS render 同一公式)
+void windowToRippleUV(float x, float y, float W, float H, float& u, float& v) {
+    float L = (std::max)(W, H);
+    u = x / L + (L - W) / (2.0f * L);
+    v = y / L + (L - H) / (2.0f * L);
+}
+
+bool compilePS(const char* src, ID3D11PixelShader** out) {
+    ID3DBlob* blob = nullptr;
+    if (!dx11CompileShader(src, "main", "ps_5_0", &blob) || !blob) return false;
+    HRESULT hr = g_dx11.device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, out);
+    blob->Release();
+    return SUCCEEDED(hr) && *out;
+}
+
+void releaseShaders() {
+    SAFE_RELEASE(s_psRender);
+    SAFE_RELEASE(s_psUpdate);
+    SAFE_RELEASE(s_psDrop);
+    SAFE_RELEASE(s_vs);
+    SAFE_RELEASE(s_cb);
+    SAFE_RELEASE(s_samp);
+    SAFE_RELEASE(s_rs);
+    SAFE_RELEASE(s_dss);
+    SAFE_RELEASE(s_bsOpaque);
+    s_inited = false;
+}
+
+int precompileShadersImpl() {
+    struct Item { const char* src; const char* target; };
+    const Item items[] = {
+        {kVSTopLeft, "vs_5_0"},
+        {kPSDrop, "ps_5_0"},
+        {kPSUpdate, "ps_5_0"},
+        {kPSRender, "ps_5_0"},
+    };
+    int ok = 0;
+    for (const auto& it : items) {
+        ID3DBlob* blob = nullptr;
+        if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
+            ++ok;
+            blob->Release();
+        }
+    }
+    return ok;
+}
+
+bool ensureShaders() {
+    if (s_vs && s_shaderGen == kShaderGen) return true;
+    releaseShaders();
+    s_shaderGen = kShaderGen;
+
+    ID3DBlob* vsBlob = nullptr;
+    if (!dx11CompileShader(kVSTopLeft, "main", "vs_5_0", &vsBlob) || !vsBlob) return false;
+    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &s_vs);
+    vsBlob->Release();
+    if (!s_vs) return false;
+    if (!compilePS(kPSDrop, &s_psDrop)) return false;
+    if (!compilePS(kPSUpdate, &s_psUpdate)) return false;
+    if (!compilePS(kPSRender, &s_psRender)) return false;
+
+    D3D11_BUFFER_DESC cbd = {};
+    cbd.ByteWidth = 64;
+    cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cb))) return false;
+
+    D3D11_SAMPLER_DESC sd = {};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    g_dx11.device->CreateSamplerState(&sd, &s_samp);
+
+    D3D11_RASTERIZER_DESC rd = {};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    g_dx11.device->CreateRasterizerState(&rd, &s_rs);
+
+    D3D11_DEPTH_STENCIL_DESC dd = {};
+    dd.DepthEnable = FALSE;
+    g_dx11.device->CreateDepthStencilState(&dd, &s_dss);
+
+    D3D11_BLEND_DESC bd = {};
+    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    g_dx11.device->CreateBlendState(&bd, &s_bsOpaque);
+
+    s_inited = true;
+    return true;
+}
+
+void destroyHeight() {
+    for (int i = 0; i < 2; i++) {
+        SAFE_RELEASE(s_heightSrv[i]);
+        SAFE_RELEASE(s_heightRtv[i]);
+        SAFE_RELEASE(s_heightTex[i]);
+    }
+    SAFE_RELEASE(s_heightStaging);
+}
+
+bool ensureHeight(int res) {
+    if (s_heightTex[0] && s_res == res) return true;
+    destroyHeight();
+    s_res = res;
+    for (int i = 0; i < 2; i++) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = td.Height = (UINT)res;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_heightTex[i]))) return false;
+        g_dx11.device->CreateRenderTargetView(s_heightTex[i], nullptr, &s_heightRtv[i]);
+        g_dx11.device->CreateShaderResourceView(s_heightTex[i], nullptr, &s_heightSrv[i]);
+        float clear[4] = {0, 0, 0, 0};
+        g_dx11.context->ClearRenderTargetView(s_heightRtv[i], clear);
+    }
+    {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = td.Height = (UINT)res;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_STAGING;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        g_dx11.device->CreateTexture2D(&td, nullptr, &s_heightStaging);
+    }
+    s_write = 0;
+    s_read = 1;
+    return s_heightRtv[0] && s_heightSrv[0];
+}
+
+// 回读高度场峰值 → 屏幕像素, 验证 GPU 落点是否跟鼠标一致
+void logGpuPeak(float expectX, float expectY, float elW, float elH, float expectU, float expectV) {
+    if (!s_heightStaging || !s_heightTex[s_read]) return;
+    g_dx11.context->CopyResource(s_heightStaging, s_heightTex[s_read]);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (FAILED(g_dx11.context->Map(s_heightStaging, 0, D3D11_MAP_READ, 0, &mapped))) return;
+    const float* row0 = (const float*)mapped.pData;
+    (void)row0;
+    int bestX = 0, bestY = 0;
+    float best = -1e30f;
+    for (int y = 0; y < s_res; y++) {
+        const float* row = (const float*)((const char*)mapped.pData + y * mapped.RowPitch);
+        for (int x = 0; x < s_res; x++) {
+            float h = row[x * 4]; // R = height
+            if (h > best) { best = h; bestX = x; bestY = y; }
+        }
+    }
+    g_dx11.context->Unmap(s_heightStaging, 0);
+    float gpuU = ((float)bestX + 0.5f) / (float)s_res;
+    float gpuV = ((float)bestY + 0.5f) / (float)s_res;
+    float gpuX = 0, gpuY = 0;
+    rippleUVToWindow(gpuU, gpuV, elW, elH, gpuX, gpuY);
+    // 若高度场 V 被翻了, 峰值会在 (u, 1-v)
+    float flipX = 0, flipY = 0;
+    rippleUVToWindow(gpuU, 1.0f - gpuV, elW, elH, flipX, flipY);
+    diagLog(
+        "GPUPEAK texel=(%d,%d) h=%.5f gpuUV=(%.4f,%.4f) gpuPx=(%.1f,%.1f) "
+        "expectUV=(%.4f,%.4f) expectPx=(%.1f,%.1f) "
+        "err=(%.1f,%.1f) flipYerr=(%.1f,%.1f)\n",
+        bestX, bestY, best, gpuU, gpuV, gpuX, gpuY,
+        expectU, expectV, expectX, expectY,
+        gpuX - expectX, gpuY - expectY,
+        flipX - expectX, flipY - expectY);
+}
+
+void destroyScene() {
+    SAFE_RELEASE(s_sceneSrv);
+    SAFE_RELEASE(s_sceneTex);
+    s_sceneW = s_sceneH = 0;
+}
+
+bool ensureScene(int w, int h) {
+    if (s_sceneTex && s_sceneW == w && s_sceneH == h) return true;
+    destroyScene();
+    s_sceneW = w;
+    s_sceneH = h;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sceneTex))) return false;
+    g_dx11.device->CreateShaderResourceView(s_sceneTex, nullptr, &s_sceneSrv);
+    return s_sceneSrv != nullptr;
+}
+
+bool captureScene() {
+    int w = g_dx11.width, h = g_dx11.height;
+    if (w < 1 || h < 1) return false;
+    if (!ensureScene(w, h)) return false;
+
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+    if (g_dx11.msaaTex) {
+        if (g_dx11.msaaCount > 1)
+            g_dx11.context->ResolveSubresource(s_sceneTex, 0, g_dx11.msaaTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+        else
+            g_dx11.context->CopyResource(s_sceneTex, g_dx11.msaaTex);
+    } else {
+        ID3D11Texture2D* backBuf = nullptr;
+        g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
+        if (!backBuf) return false;
+        g_dx11.context->CopyResource(s_sceneTex, backBuf);
+        backBuf->Release();
+    }
+    return true;
+}
+
+void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
+                ID3D11PixelShader* ps,
+                ID3D11ShaderResourceView* srv0,
+                ID3D11ShaderResourceView* srv1,
+                ID3D11ShaderResourceView* srv2,
+                const void* cbData, size_t cbSize) {
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)vpW;
+    vp.Height = (float)vpH;
+    vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    g_dx11.context->OMSetBlendState(s_bsOpaque, nullptr, 0xffffffff);
+    g_dx11.context->OMSetDepthStencilState(s_dss, 0);
+    g_dx11.context->RSSetState(s_rs);
+    g_dx11.context->IASetInputLayout(nullptr);
+    g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_dx11.context->VSSetShader(s_vs, nullptr, 0);
+    g_dx11.context->PSSetShader(ps, nullptr, 0);
+    g_dx11.context->PSSetSamplers(0, 1, &s_samp);
+
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        memcpy(mapped.pData, cbData, cbSize);
+        g_dx11.context->Unmap(s_cb, 0);
+    }
+    g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
+
+    ID3D11ShaderResourceView* srvs[3] = { srv0, srv1, srv2 };
+    g_dx11.context->PSSetShaderResources(0, 3, srvs);
+    g_dx11.context->Draw(4, 0);
+
+    ID3D11ShaderResourceView* nullSrv[3] = {};
+    g_dx11.context->PSSetShaderResources(0, 3, nullSrv);
+}
+
+void dropAt(float x, float y, float elW, float elH, float radiusPx, float strength, const char* kind) {
+    if (elW < 1 || elH < 1) return;
+    float L = (std::max)(elW, elH);
+    CBDrop cb = {};
+    windowToRippleUV(x, y, elW, elH, cb.dropUV[0], cb.dropUV[1]);
+    // jquery 原式: radiusPx/L — 禁止再放大成「油坑」
+    cb.radius = radiusPx / L;
+    cb.strength = strength;
+
+    float backX = 0, backY = 0;
+    rippleUVToWindow(cb.dropUV[0], cb.dropUV[1], elW, elH, backX, backY);
+    float radiusTexels = cb.radius * (float)s_res;
+
+    POINT sp = {};
+    GetCursorPos(&sp);
+    POINT cp = sp;
+    if (g_hwnd) ScreenToClient(g_hwnd, &cp);
+
+    diagLog(
+        "DROP %s inputPx=(%.1f,%.1f) dropUV=(%.4f,%.4f) backPx=(%.1f,%.1f) "
+        "rUV=%.5f rTex=%.1f rPx=%.1f res=%d str=%.3f "
+        "screen=(%d,%d) client=(%d,%d)\n",
+        kind ? kind : "?",
+        x, y, cb.dropUV[0], cb.dropUV[1], backX, backY,
+        cb.radius, radiusTexels, radiusPx, s_res, strength,
+        (int)sp.x, (int)sp.y, (int)cp.x, (int)cp.y);
+
+    drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psDrop,
+               s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
+    std::swap(s_write, s_read);
+
+    if (s_dropDiagLeft > 0) {
+        s_dropDiagLeft--;
+        logGpuPeak(x, y, elW, elH, cb.dropUV[0], cb.dropUV[1]);
+    }
+}
+
+void updateSim(float damp) {
+    CBUpdate cb = {};
+    float d = 1.0f / (float)s_res;
+    cb.delta[0] = d;
+    cb.delta[1] = d;
+    cb.damp = damp;
+    drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
+               s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
+    std::swap(s_write, s_read);
+}
+
+void applyRender(float perturbance) {
+    CBRender cb = {};
+    float d = 1.0f / (float)s_res;
+    cb.delta[0] = d;
+    cb.delta[1] = d;
+    float maxSide = (float)(std::max)(g_dx11.width, g_dx11.height);
+    cb.containerRatio[0] = (float)g_dx11.width / maxSide;
+    cb.containerRatio[1] = (float)g_dx11.height / maxSide;
+    cb.perturbance = perturbance;
+    auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
+    cb.useMask = map.useMask;
+    cb.imageCenter[0] = map.centerX;
+    cb.imageCenter[1] = map.centerY;
+    cb.imageDisp[0] = map.dispW;
+    cb.imageDisp[1] = map.dispH;
+    cb.cosSin[0] = map.cosR;
+    cb.cosSin[1] = map.sinR;
+
+    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    drawQuadTo(rtv, g_dx11.width, g_dx11.height, s_psRender,
+               s_sceneSrv, s_heightSrv[s_read],
+               fxcurvemask::srv(fxcurvemask::Slot::Ripple), &cb, sizeof(cb));
+}
+
+} // namespace
+
+int precompileShaders() {
+    return precompileShadersImpl();
+}
+
+bool shouldRun() {
+    if (!particles::g_particleUI || !particles::g_particleUI->isActive())
+        return false;
+    if (!particles::g_particleSystem) return false;
+    for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
+        const auto& e = particles::g_particleSystem->getEmitter(i);
+        if (e.type == particles::ParticleType::Ripple && e.emitRate > 0.0f)
+            return true;
+    }
+    return false;
+}
+
+void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p) {
+    if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
+    if (!ensureShaders()) return;
+
+    const float elW = (float)g_dx11.width;
+    const float elH = (float)g_dx11.height;
+    const float L = (std::max)(elW, elH);
+
+    // jquery 视觉半径保持 ~20px; 4K 用更高高度场保证 texel 够用 (禁止放大半径)
+    float radiusPx = p.dropRadiusPx > 0 ? p.dropRadiusPx : 20.0f;
+    int res = p.resolution > 0 ? p.resolution : 256;
+    if (res <= 256) {
+        // 目标: 20px 落点 ≈ 6–8 texel → res ≈ L * 7 / radiusPx
+        float need = L * 7.0f / (std::max)(radiusPx, 1.0f);
+        if (need >= 1500.0f) res = 1024;
+        else if (need >= 700.0f) res = 512;
+        else res = 256;
+    }
+    if (!ensureHeight((std::max)(64, res))) return;
+    if (!captureScene()) return;
+
+    float strengthMul = p.strengthScale > 0 ? p.strengthScale : 1.0f;
+    const float moveStr = kMoveStrength * strengthMul;
+    const float clickStr = kClickStrength * strengthMul;
+    // jquery 默认 damp=0.995; UI「衰减速度」越大衰减越快
+    float damp = p.damp;
+    if (damp < 0.90f) damp = 0.90f;
+    if (damp > 0.9998f) damp = 0.9998f;
+    // 轻轨迹取样间距 (~半个水滴半径), 保持灵动连缀
+    const float dropSpacing = (std::max)(8.0f, radiusPx * 0.5f);
+
+    const bool inElement = inside &&
+        mouseX >= 0.0f && mouseY >= 0.0f && mouseX < elW && mouseY < elH;
+
+    double now = platformGetTime();
+    if (s_simLastTime <= 0.0) s_simLastTime = now;
+    double frameDt = now - s_simLastTime;
+    s_simLastTime = now;
+    if (frameDt < 0.0) frameDt = 0.0;
+    if (frameDt > 0.25) frameDt = 0.25;
+
+    // 轻量 EMA (~18ms): 去抖但不拖成黏油
+    float smX = mouseX, smY = mouseY;
+    if (!inElement) {
+        s_smValid = false;
+        s_dropX = s_dropY = -1.0f;
+        s_prevX = s_prevY = -1.0f;
+    } else {
+        if (!s_smValid) {
+            s_smX = mouseX;
+            s_smY = mouseY;
+            s_smValid = true;
+        } else {
+            float jump = std::sqrt((mouseX - s_smX) * (mouseX - s_smX) +
+                                   (mouseY - s_smY) * (mouseY - s_smY));
+            if (jump > 120.0f) {
+                s_smX = mouseX;
+                s_smY = mouseY;
+            } else {
+                const float tau = 0.018f;
+                float a = 1.0f - std::exp((float)(-frameDt / tau));
+                if (a < 0.12f) a = 0.12f;
+                if (a > 0.85f) a = 0.85f;
+                s_smX += (mouseX - s_smX) * a;
+                s_smY += (mouseY - s_smY) * a;
+            }
+        }
+        smX = s_smX;
+        smY = s_smY;
+    }
+
+    {
+        static float s_logMx = -1e9f, s_logMy = -1e9f;
+        if (std::fabs(mouseX - s_logMx) + std::fabs(mouseY - s_logMy) > 2.0f) {
+            POINT sp = {};
+            GetCursorPos(&sp);
+            POINT cp = sp;
+            if (g_hwnd) ScreenToClient(g_hwnd, &cp);
+            diagLog(
+                "MOUSE in=%d down=%d raw=(%.1f,%.1f) smooth=(%.1f,%.1f) d=(%.1f,%.1f) "
+                "screen=(%d,%d) client=(%d,%d) res=%d rPx=%.1f spacing=%.1f\n",
+                inElement ? 1 : 0, buttonDown ? 1 : 0,
+                mouseX, mouseY, smX, smY, mouseX - smX, mouseY - smY,
+                (int)sp.x, (int)sp.y, (int)cp.x, (int)cp.y,
+                s_res, radiusPx, dropSpacing);
+            s_logMx = mouseX;
+            s_logMy = mouseY;
+        }
+    }
+
+    // 落点只走平滑轨迹; 点击贴齐并单次落下
+    if (inElement) {
+        if (buttonDown && !s_prevDown) {
+            s_smX = mouseX;
+            s_smY = mouseY;
+            smX = mouseX;
+            smY = mouseY;
+            dropAt(smX, smY, elW, elH, radiusPx * 1.5f, clickStr, "click");
+            s_dropX = smX;
+            s_dropY = smY;
+        } else {
+            // 沿平滑轨迹按 spacing 取样 (吃抖动; 每帧最多 4 点)
+            if (s_dropX < 0.0f) {
+                dropAt(smX, smY, elW, elH, radiusPx, moveStr, "move");
+                s_dropX = smX;
+                s_dropY = smY;
+            } else {
+                int nDrop = 0;
+                for (;;) {
+                    float dx = smX - s_dropX;
+                    float dy = smY - s_dropY;
+                    float dist = std::sqrt(dx * dx + dy * dy);
+                    if (dist < dropSpacing || nDrop >= 4) break;
+                    float t = dropSpacing / dist;
+                    s_dropX += dx * t;
+                    s_dropY += dy * t;
+                    dropAt(s_dropX, s_dropY, elW, elH, radiusPx, moveStr, "move");
+                    nDrop++;
+                }
+            }
+        }
+        s_prevX = smX;
+        s_prevY = smY;
+    }
+    s_prevDown = buttonDown;
+
+    s_simAccum += frameDt;
+    int steps = 0;
+    const int kMaxSteps = 3;
+    while (s_simAccum >= kSimDt && steps < kMaxSteps) {
+        updateSim(damp);
+        s_simAccum -= kSimDt;
+        steps++;
+    }
+    if (steps >= kMaxSteps) s_simAccum = 0.0;
+
+    applyRender(p.perturbance > 0 ? p.perturbance : 0.03f);
+
+    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)g_dx11.width;
+    vp.Height = (float)g_dx11.height;
+    vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+}
+
+void shutdown() {
+    destroyHeight();
+    destroyScene();
+    releaseShaders();
+    s_shaderGen = 0;
+    s_prevX = s_prevY = -1;
+    s_prevDown = false;
+    s_smValid = false;
+    s_smX = s_smY = -1;
+    s_dropX = s_dropY = -1;
+    s_simAccum = 0.0;
+    s_simLastTime = 0.0;
+    s_dropDiagLeft = 30;
+}
+
+} // namespace dx11ripples
+
+#endif

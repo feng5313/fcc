@@ -7,6 +7,7 @@
 #include <cmath>
 #include <algorithm>
 #include <functional>
+#include <tuple>
 
 namespace particles {
 
@@ -369,29 +370,70 @@ ParticleMesh generateRaindropMesh(int subdiv) {
 }
 
 // ============================================================================
-// 冰雹: 不规则球体
+// 冰雹: 真3D 不规则冰块 (闭合流形 + 硬边晶面法线)
+// 外观靠 mesh 几何 + 程序化冰面贴图, 禁止体积盒/面片
 // ============================================================================
 ParticleMesh generateHailMesh(float radius, int subdiv, int seed) {
+    // 软法线封闭冰砾 — 禁止扁平硬面造成破面/漏缝观感
     ParticleMesh m;
     ptex::PerlinNoise3D perlin(seed);
-    for (int j = 0; j <= subdiv; j++) {
-        for (int i = 0; i <= subdiv; i++) {
-            float phi = (float)j/subdiv * 3.14159f;
-            float theta = (float)i/subdiv * 6.28318f;
-            float r = radius + perlin.noise(sinf(phi)*cosf(theta)*3, cosf(phi)*3, sinf(phi)*sinf(theta)*3) * 0.05f;
+    ptex::PerlinNoise3D perlin2(seed + 91);
+    if (subdiv < 12) subdiv = 12;
+    if (subdiv > 24) subdiv = 24;
+    const int rings = subdiv;
+    const int segs = subdiv * 2;
+    std::vector<MeshVertex> soft;
+    soft.reserve((size_t)(rings + 1) * (segs + 1));
+    for (int j = 0; j <= rings; j++) {
+        float phi = (float)j / (float)rings * 3.14159265f;
+        float sp = sinf(phi), cp = cosf(phi);
+        for (int i = 0; i <= segs; i++) {
+            float theta = (float)i / (float)segs * 6.2831853f;
+            float ct = cosf(theta), st = sinf(theta);
+            float nx = sp * ct, ny = cp, nz = sp * st;
+            float n1 = perlin.noise(nx * 2.0f, ny * 2.0f, nz * 2.0f);
+            float n2 = perlin2.noise(nx * 4.5f, ny * 4.5f, nz * 4.5f);
+            float r = radius * (0.88f + 0.10f * n1 + 0.05f * n2);
+            float sx = 1.0f + n1 * 0.06f;
+            float sy = 0.94f + n2 * 0.05f;
+            float sz = 1.0f - n1 * 0.04f;
             MeshVertex v;
-            v.x = r*sinf(phi)*cosf(theta); v.y = r*cosf(phi); v.z = r*sinf(phi)*sinf(theta);
-            v.u = (float)i/subdiv; v.v = (float)j/subdiv;
-            v.nx = sinf(phi)*cosf(theta); v.ny = cosf(phi); v.nz = sinf(phi)*sinf(theta);
-            m.vertices.push_back(v);
+            v.x = r * nx * sx; v.y = r * ny * sy; v.z = r * nz * sz;
+            // UV 避开 0/1 接缝: 缩到 [0.02,0.98]
+            v.u = 0.02f + 0.96f * ((float)i / (float)segs);
+            v.v = 0.02f + 0.96f * ((float)j / (float)rings);
+            v.nx = nx; v.ny = ny; v.nz = nz;
+            soft.push_back(v);
         }
     }
-    for (int j = 0; j < subdiv; j++) {
-        for (int i = 0; i < subdiv; i++) {
-            int a=j*(subdiv+1)+i, b=a+1, c=a+(subdiv+1), d=c+1;
+    // 索引网格 + 面积加权软法线
+    m.vertices = soft;
+    for (int j = 0; j < rings; j++) {
+        for (int i = 0; i < segs; i++) {
+            uint16_t a = (uint16_t)(j * (segs + 1) + i);
+            uint16_t b = (uint16_t)(a + 1);
+            uint16_t c = (uint16_t)(a + (segs + 1));
+            uint16_t d = (uint16_t)(c + 1);
             pushTri(m.indices, a, c, b);
             pushTri(m.indices, b, c, d);
         }
+    }
+    // 重算法线
+    for (auto& v : m.vertices) { v.nx = v.ny = v.nz = 0.f; }
+    for (size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+        auto& a = m.vertices[m.indices[t]];
+        auto& b = m.vertices[m.indices[t+1]];
+        auto& c = m.vertices[m.indices[t+2]];
+        float e1x=b.x-a.x, e1y=b.y-a.y, e1z=b.z-a.z;
+        float e2x=c.x-a.x, e2y=c.y-a.y, e2z=c.z-a.z;
+        float nx=e1y*e2z-e1z*e2y, ny=e1z*e2x-e1x*e2z, nz=e1x*e2y-e1y*e2x;
+        a.nx+=nx; a.ny+=ny; a.nz+=nz;
+        b.nx+=nx; b.ny+=ny; b.nz+=nz;
+        c.nx+=nx; c.ny+=ny; c.nz+=nz;
+    }
+    for (auto& v : m.vertices) {
+        float len = sqrtf(v.nx*v.nx + v.ny*v.ny + v.nz*v.nz);
+        if (len > 1e-6f) { v.nx/=len; v.ny/=len; v.nz/=len; }
     }
     m.textureIndex = 8;
     return m;
@@ -668,17 +710,16 @@ bool ParticleMeshLibrary::init() {
     meshes[2]  = generateDandelionMesh(7);
     meshes[3]  = generatePaperMesh(0.15f);
     ParticleMesh volBox = generateVolumeBoxMesh();
-    ParticleMesh volBoxHi = generateVolumeBoxMeshSubdiv(6); // 水波/水花: 更高片元分辨率
+    ParticleMesh volBoxHi = generateVolumeBoxMeshSubdiv(6);
     meshes[6]  = volBox; // Snow volume
-    // Rain(7): 体积盒仅服务落地水花/水波相位; 雨丝本身仍走全屏 FS
+    // Rain(7): 体积盒保留占位; 雨丝+配套水花/水波走全屏 FS
     meshes[7]  = volBoxHi;
-    meshes[8]  = volBox; // Hail volume
-    meshes[9]  = volBox; // Lightning volume
-    meshes[10] = volBox; // Fire volume
+    meshes[8]  = generateHailMesh(0.42f, 14, 1); // Hail: 软法线封闭 mesh
+    meshes[9]  = volBoxHi; // Lightning
+    meshes[10] = volBoxHi; // Fire
     meshes[11] = volBox; // Steam/fog/cloud volume
     meshes[12] = volBox; // Smoke volume
-    meshes[14] = volBoxHi; // Splash volume
-    meshes[15] = volBoxHi; // Ripple volume — 只提分辨率, dens 形状不变
+    // Splash(14)/Ripple(15): 已删除独立体积; 全图水波走 jquery.ripples 高度场
     return true;
 }
 

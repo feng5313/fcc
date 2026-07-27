@@ -1,6 +1,7 @@
 #pragma once
 
 #include "imgui.h"
+#include "object_kind.h"
 #include "particle/particle_ui.h"
 #include <cmath>
 #include <string>
@@ -32,15 +33,33 @@ struct CurvePhysicsParams {
   float springK = 16.0f;     // 位置弹簧刚度(N/m)
 };
 
+// 兼容旧名（物体属性已提升为全局 ObjectKind）
+using CurveObjectKind = ObjectKind;
+inline const char* curveObjectKindKey(ObjectKind k) { return objectKindKey(k); }
+inline const char* curveObjectKindName(ObjectKind k) { return objectKindKey(k); }
+
 struct BezierCurve {
   // 锚点：归一化图像坐标 [0,1]²
   std::vector<ImVec2> anchors;
   // 线框独立物理参数
   CurvePhysicsParams physics;
+  // 局部物体属性（全局 ObjectKind，默认布料）
+  ObjectKind objectKind = kDefaultObjectKind;
 
   bool empty() const { return anchors.empty(); }
   size_t size() const { return anchors.size(); }
 };
+
+/// 新建线框：显式默认物体属性=布料
+inline BezierCurve makeBezierCurve(std::vector<ImVec2> anchors) {
+  BezierCurve c;
+  c.anchors = std::move(anchors);
+  c.objectKind = kDefaultObjectKind;
+  return c;
+}
+
+/// 当前图中「水面」线框 bit 掩码 (bit i = 第 i 条); 0 = 无水面 → 水波全图
+uint32_t waterSurfaceCurveBits();
 
 // ============================================================================
 // PhysicsParams: 本图专用物理参数 (覆盖全局默认值)

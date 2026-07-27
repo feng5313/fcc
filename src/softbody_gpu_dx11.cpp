@@ -723,6 +723,20 @@ bool initGPU() {
   return s_gpuReady;
 }
 
+int precompileShaders() {
+  // 只走 dx11CompileShader 写磁盘缓存，不 CreateComputeShader（安装/编译期可用）
+  static const char* kSrcs[] = {kCS_Verlet, kCS_PBD, kCS_Render, kCS_RenderBilinear};
+  int ok = 0;
+  for (const char* src : kSrcs) {
+    ID3DBlob* blob = nullptr;
+    if (dx11CompileShader(src, "main", "cs_5_0", &blob) && blob) {
+      ++ok;
+      blob->Release();
+    }
+  }
+  return ok;
+}
+
 // ============================================================================
 // uploadParticles + uploadConstraints
 // ============================================================================

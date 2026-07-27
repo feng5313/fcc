@@ -1876,7 +1876,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
                       sp, cx, cy, dispW, dispH, (float)v.rotation));
                 }
                 g_overlay.pushUndo();
-                g_overlay.currentCurves().push_back(BezierCurve{normAnchors});
+                g_overlay.currentCurves().push_back(makeBezierCurve(std::move(normAnchors)));
                 g_overlay.save(g_overlay.currentImage);
                 v.showToast(_("已添加圆形"));
               }
@@ -1894,7 +1894,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
                       sp, cx, cy, dispW, dispH, (float)v.rotation));
                 }
                 g_overlay.pushUndo();
-                g_overlay.currentCurves().push_back(BezierCurve{normAnchors});
+                g_overlay.currentCurves().push_back(makeBezierCurve(std::move(normAnchors)));
                 g_overlay.save(g_overlay.currentImage);
                 v.showToast(_("已添加椭圆"));
               }

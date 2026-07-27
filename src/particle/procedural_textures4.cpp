@@ -647,119 +647,97 @@ Texture generateFireflyVariant(int variant, uint32_t seed) {
 }
 
 // ============================================================================
-// 烟花粒子贴图 — 单个亮点+短拖尾 (非预乘alpha)
-// 整体烟花效果由粒子系统发射大量此类粒子形成
+// 烟花粒子贴图 — 正圆亮核+软晕 (禁止速度棒形曳尾; 真实拖尾由 GPU spawn 粒子)
 // ============================================================================
 Texture generateFireworkVariant(int variant, uint32_t seed) {
     const int sz = 256;
     const float s = sz / 64.0f;
     Texture t=makeTex(sz,sz);
     float cx=sz*0.5f, cy=sz*0.5f;
-    PerlinNoise2D perlin(seed+variant*41);
 
-    // 颜色 (不同烟花颜色)
     float R=255,G=200,B=80;
-    switch(variant%5){
-        case 0: R=255;G=200;B=80; break;   // 金
-        case 1: R=255;G=100;B=100; break;  // 红
-        case 2: R=100;G=200;B=255; break;  // 蓝
-        case 3: R=200;G=100;B=255; break;  // 紫
-        case 4: R=100;G=255;B=150; break;  // 绿
+    switch(variant%10){
+        case 0: R=255;G=210;B=90; break;   // 金
+        case 1: R=255;G=70;B=55; break;    // 红
+        case 2: R=90;G=180;B=255; break;   // 蓝
+        case 3: R=210;G=90;B=255; break;   // 紫
+        case 4: R=80;G=255;B=120; break;   // 绿
+        case 5: R=245;G=248;B=255; break;  // 白
+        case 6: R=255;G=140;B=30; break;   // 橙
+        case 7: R=255;G=120;B=180; break;  // 粉
+        case 8: R=60;G=240;B=230; break;   // 青
+        default:R=255;G=190;B=140; break;  // 暖彩
     }
 
-    // 不同变体: 核心大小/光晕大小/拖尾方向 (相对 64px 基准 ×s)
-    float coreSize, glowSize;
-    float trailAngle;
-    float trailLen;
-    switch(variant){
-        case 0: coreSize=2.5f*s; glowSize=8*s; trailAngle=-1.57f; trailLen=14*s; break;
-        case 1: coreSize=2.0f*s; glowSize=6*s; trailAngle=-1.2f; trailLen=10*s; break;
-        case 2: coreSize=3.0f*s; glowSize=10*s;trailAngle=-2.0f; trailLen=16*s; break;
-        case 3: coreSize=2.2f*s; glowSize=7*s; trailAngle= 1.57f; trailLen=12*s; break;
-        case 4: coreSize=1.8f*s; glowSize=5*s; trailAngle=-0.8f; trailLen=18*s; break;
-        case 5: coreSize=2.8f*s; glowSize=9*s; trailAngle= 2.4f; trailLen= 8*s; break;
-        case 6: coreSize=2.0f*s; glowSize=8*s; trailAngle=-1.8f; trailLen=20*s; break;
-        case 7: coreSize=3.2f*s; glowSize=11*s;trailAngle=-1.0f; trailLen=15*s; break;
-        case 8: coreSize=1.5f*s; glowSize=4*s; trailAngle= 2.0f; trailLen=22*s; break;
-        default:coreSize=2.5f*s; glowSize=8*s; trailAngle=-1.4f; trailLen=13*s; break;
-    }
+    float coreSize = (2.2f + (variant % 3) * 0.35f) * s;
+    float glowSize = (7.5f + (variant % 4) * 1.0f) * s;
 
     for(int y=0;y<sz;y++)for(int x=0;x<sz;x++){
         float dx=x-cx, dy=y-cy; float r=sqrtf(dx*dx+dy*dy);
-        float core = clamp01(1.0f - r/coreSize);
-        float glow = clamp01(1.0f - r/glowSize);
-        float alpha = std::max(core, glow*0.4f);
-        float tdx=cosf(trailAngle), tdy=sinf(trailAngle);
-        float proj = dx*tdx + dy*tdy;
-        if(proj > 0.0f && proj < trailLen){
-            float perp = fabsf(dx*(-tdy) + dy*tdx);
-            float trailAlpha = clamp01(1.0f - proj/trailLen) * clamp01(1.0f - perp/(2.5f*s)) * 0.7f;
-            alpha = std::max(alpha, trailAlpha);
+        float core = clamp01(1.0f - r/coreSize); core = core*core;
+        float glow = clamp01(1.0f - r/glowSize); glow = glow*glow*(3.0f-2.0f*glow);
+        float alpha = std::max(core, glow*0.55f);
+        // 微粒闪点 (仍保持圆形)
+        float spark = 0.0f;
+        if(r < glowSize * 1.05f){
+            float hx = sinf((x*12.9898f + y*78.233f + seed)*0.001f)*43758.5f;
+            hx = hx - floorf(hx);
+            if(hx > 0.93f) spark = (hx-0.93f)/0.07f * 0.45f * clamp01(1.0f - r/(glowSize*0.9f));
         }
+        alpha = std::max(alpha, spark);
         if(alpha < 0.02f) continue;
+        float hot = core;
         uint8_t*p=&t.data[(y*sz+x)*4];
-        p[0]=(uint8_t)std::min(255.0f, R);
-        p[1]=(uint8_t)std::min(255.0f, G);
-        p[2]=(uint8_t)std::min(255.0f, B);
+        p[0]=(uint8_t)std::min(255.0f, R*(0.75f+0.25f*hot) + hot*40.0f);
+        p[1]=(uint8_t)std::min(255.0f, G*(0.75f+0.25f*hot) + hot*30.0f);
+        p[2]=(uint8_t)std::min(255.0f, B*(0.75f+0.25f*hot) + hot*20.0f);
         p[3]=(uint8_t)(255*alpha);
     }
     return t;
 }
 
 // ============================================================================
-// 冰雹变体 — 10种不同形态
+// 冰雹变体 — 全覆盖不透明冰面 (外形由封闭 hail mesh 决定, 非 volDensity)
+// 0圆砾 1扁盘 2六棱柱 3八面晶 4粗砾团 5细霰 6巨块 7纺锤 8切面宝石 9双晶
 // ============================================================================
 Texture generateHailVariant(int variant, uint32_t seed) {
-    // 冰雹=不规则冰球/冰块: 噪声扰动的球体, 有冰的高光和裂纹纹理
-    const int sz=256;
-    const float s = sz / 64.0f;
-    Texture t=makeTex(sz,sz);
-    PerlinNoise2D perlin(seed+variant*43);
-    PerlinNoise2D perlin2(seed+variant*43+60);
-    float cx=sz*0.5f, cy=sz*0.5f;
+    // 全覆盖不透明冰面材质 — 外形由封闭 hail mesh 决定, 贴图禁止透明洞
+    const int sz = 256;
+    Texture t = makeTex(sz, sz);
+    PerlinNoise2D perlin(seed + variant * 43);
+    PerlinNoise2D perlin2(seed + variant * 43 + 60);
+    float cx = sz * 0.5f, cy = sz * 0.5f;
 
-    // 不同变体: 大小/扁度/表面粗糙度 (半径相对 64px ×s)
-    float radius, squashX, squashY, roughness;
-    switch(variant){
-        case 0: radius=20*s; squashX=1.0f; squashY=1.0f; roughness=0.08f; break;
-        case 1: radius=22*s; squashX=0.8f; squashY=1.0f; roughness=0.10f; break;
-        case 2: radius=18*s; squashX=1.0f; squashY=0.85f;roughness=0.15f; break;
-        case 3: radius=21*s; squashX=0.9f; squashY=1.1f; roughness=0.12f; break;
-        case 4: radius=24*s; squashX=1.0f; squashY=1.0f; roughness=0.18f; break;
-        case 5: radius=16*s; squashX=1.0f; squashY=1.0f; roughness=0.06f; break;
-        case 6: radius=25*s; squashX=0.85f;squashY=0.9f; roughness=0.14f; break;
-        case 7: radius=14*s; squashX=1.0f; squashY=1.0f; roughness=0.07f; break;
-        case 8: radius=19*s; squashX=0.95f;squashY=0.95f;roughness=0.20f; break;
-        case 9: radius=23*s; squashX=0.75f;squashY=1.0f; roughness=0.13f; break;
-    }
+    // 变体色温/裂纹密度/切面强度
+    float cool[10]  = {0.00f, 0.05f, 0.02f, 0.08f, 0.00f, 0.04f, -0.02f, 0.06f, 0.10f, 0.03f};
+    float crackF[10]= {0.55f, 0.40f, 0.70f, 0.65f, 0.50f, 0.35f, 0.75f, 0.60f, 0.85f, 0.55f};
+    float facetF[10]= {0.25f, 0.15f, 0.70f, 0.55f, 0.30f, 0.10f, 0.60f, 0.35f, 0.90f, 0.40f};
+    float v = (float)variant;
 
-    for(int y=0;y<sz;y++)for(int x=0;x<sz;x++){
-        float dx=(x-cx), dy=(y-cy);
-        // 归一化坐标用噪声扰动球面
-        float nx=dx/sz, ny=dy/sz;
-        // 噪声扰动半径 (让球面凹凸不平)
-        float bump = perlin.noise(nx*5.0f, ny*5.0f) * roughness;
-        float bump2 = perlin2.noise(nx*10.0f, ny*10.0f) * roughness * 0.5f;
-        float ax = dx/(radius*squashX + bump*radius);
-        float ay = dy/(radius*squashY + bump2*radius);
-        float dist = sqrtf(ax*ax + ay*ay);
-        float alpha = clamp01(1.0f - dist);
-        if(alpha < 0.01f) continue;
-
-        // 冰的高光: 左上方有亮反射
-        float hl = clamp01(1.0f - fabsf(dx*0.6f+dy*0.4f)/12.0f) * 0.4f;
-        // 表面裂纹纹理
-        float crack = turbulence2D(perlin2, nx*8.0f, ny*8.0f, 3);
-        float crackDark = (crack > 0.6f) ? 0.2f : 0.0f;
-        // 冰色: 浅蓝白
-        float Rv = clamp01((220.0f+hl*35.0f-crackDark*40.0f)/255.0f) * alpha;
-        float Gv = clamp01((235.0f+hl*20.0f-crackDark*35.0f)/255.0f) * alpha;
-        float Bv = clamp01((255.0f-crackDark*20.0f)/255.0f) * alpha;
-        uint8_t*p=&t.data[(y*sz+x)*4];
-        p[0]=(uint8_t)(Rv*255);
-        p[1]=(uint8_t)(Gv*255);
-        p[2]=(uint8_t)(Bv*255);
-        p[3]=(uint8_t)(255*alpha);
+    for (int y = 0; y < sz; y++) {
+        for (int x = 0; x < sz; x++) {
+            float u = (float)x / (float)sz;
+            float vv = (float)y / (float)sz;
+            float n1 = perlin.noise(u * 4.0f + v * 0.1f, vv * 4.0f) * 0.5f + 0.5f;
+            float n2 = perlin2.noise(u * 9.0f, vv * 9.0f) * 0.5f + 0.5f;
+            float turb = turbulence2D(perlin2, u * 6.0f, vv * 6.0f, 4);
+            float facetBand = fabsf(fmodf(u * (3.0f + facetF[variant] * 4.0f) + n1 * 0.3f, 1.0f) - 0.5f);
+            float facet = clamp01(1.0f - facetBand * (4.0f + 6.0f * facetF[variant]));
+            float crack = (turb > (0.58f - crackF[variant] * 0.12f)) ? 0.22f : 0.0f;
+            float frost = clamp01(n2 * 0.35f + (1.0f - turb) * 0.15f);
+            float hl = clamp01(0.55f + 0.25f * n1 + 0.20f * facet);
+            float Rv = clamp01(0.78f + hl * 0.12f - crack * 0.18f + cool[variant] * 0.05f + frost * 0.04f);
+            float Gv = clamp01(0.86f + hl * 0.08f - crack * 0.14f + frost * 0.06f);
+            float Bv = clamp01(0.94f - crack * 0.06f + cool[variant] * 0.10f + frost * 0.04f);
+            if (variant == 8) { Rv = Rv * 0.88f + 0.06f; Bv = std::min(1.0f, Bv + 0.08f); }
+            if (variant == 5) { Rv = std::min(1.0f, Rv + 0.04f); Gv = std::min(1.0f, Gv + 0.03f); }
+            uint8_t* p4 = &t.data[(y * sz + x) * 4];
+            p4[0] = (uint8_t)(Rv * 255.0f);
+            p4[1] = (uint8_t)(Gv * 255.0f);
+            p4[2] = (uint8_t)(Bv * 255.0f);
+            p4[3] = 255; // 强制不透明
+            (void)cx; (void)cy;
+        }
     }
     return t;
 }

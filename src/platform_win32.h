@@ -41,6 +41,9 @@ extern HWND g_hwnd;
 /// 清理平台资源（关闭时调用）
 void cleanupPlatformWin32();
 
+/// 绑定 ImGui IME：仅 InputText 激活时启用，看图/快捷键时关闭（防中文输入法抢键）
+void setupFccImeHandling();
+
 /// 设置/取消速退关闭(驻留)模式
 void setResidentMode(bool enabled);
 

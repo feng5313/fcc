@@ -144,7 +144,20 @@ void I18n::initDefaults() {
     t["右键交互"] = "右键交互";
     // 线框独立物理参数窗口
     t["线框物理参数"] = "线框物理参数";
+    t["局部物体属性"] = "局部物体属性";
     t["局部物体参数"] = "局部物体参数";
+    t["物体属性"] = "物体属性";
+    t["物体属性-地面"] = "地面";
+    t["物体属性-水面"] = "水面";
+    t["物体属性-天空"] = "天空";
+    t["物体属性-静物"] = "静物";
+    t["物体属性-布料"] = "布料";
+    t["物体属性-挂饰"] = "挂饰";
+    t["物体属性-人脸"] = "人脸";
+    t["「水面」线框用于限制水波范围; 无水面线框时水波全图适用"] =
+        "「水面」线框用于限制水波范围; 无水面线框时水波全图适用";
+    t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
+        "仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。";
     t["线框"] = "线框";
     t["启用独立物理参数"] = "启用独立物理参数";
     t["质量系数"] = "质量系数";
@@ -205,7 +218,20 @@ void I18n::initDefaults() {
     t["右键交互"] = "Right-click interaction";
     // 线框独立物理参数窗口
     t["线框物理参数"] = "Curve Physics";
+    t["局部物体属性"] = "Local Object Properties";
     t["局部物体参数"] = "Local Object Params";
+    t["物体属性"] = "Object Kind";
+    t["物体属性-地面"] = "Ground";
+    t["物体属性-水面"] = "Water";
+    t["物体属性-天空"] = "Sky";
+    t["物体属性-静物"] = "Prop";
+    t["物体属性-布料"] = "Cloth";
+    t["物体属性-挂饰"] = "Ornament";
+    t["物体属性-人脸"] = "Face";
+    t["「水面」线框用于限制水波范围; 无水面线框时水波全图适用"] =
+        "Water curves clip ripples; if none, ripples apply full-image";
+    t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
+        "Particles only inside selected curves. Ripples use curves marked Water.";
     t["线框"] = "Curve";
     t["启用独立物理参数"] = "Enable independent physics";
     t["质量系数"] = "Mass factor";
@@ -805,7 +831,20 @@ void I18n::initDefaults() {
     t["右键交互"] = "右クリック操作";
     // 线框独立物理参数窗口
     t["线框物理参数"] = "曲線物理パラメータ";
+    t["局部物体属性"] = "ローカル物体属性";
     t["局部物体参数"] = "ローカル物体パラメータ";
+    t["物体属性"] = "物体の種類";
+    t["物体属性-地面"] = "地面";
+    t["物体属性-水面"] = "水面";
+    t["物体属性-天空"] = "空";
+    t["物体属性-静物"] = "静物";
+    t["物体属性-布料"] = "布";
+    t["物体属性-挂饰"] = "飾り";
+    t["物体属性-人脸"] = "顔";
+    t["「水面」线框用于限制水波范围; 无水面线框时水波全图适用"] =
+        "「水面」曲線で波紋範囲を制限; なければ全画面";
+    t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
+        "選択した曲線内のみ粒子を表示。波紋は「水面」曲線で範囲指定。";
     t["线框"] = "曲線";
     t["启用独立物理参数"] = "独立物理パラメータを有効化";
     t["质量系数"] = "質量係数";
@@ -1385,7 +1424,20 @@ void I18n::initDefaults() {
     t["右键交互"] = "Interaction clic droit";
     // 线框独立物理参数窗口
     t["线框物理参数"] = "Physique de courbe";
+    t["局部物体属性"] = "Propriétés objet local";
     t["局部物体参数"] = "Paramètres objet local";
+    t["物体属性"] = "Type d'objet";
+    t["物体属性-地面"] = "Sol";
+    t["物体属性-水面"] = "Eau";
+    t["物体属性-天空"] = "Ciel";
+    t["物体属性-静物"] = "Accessoire";
+    t["物体属性-布料"] = "Tissu";
+    t["物体属性-挂饰"] = "Ornement";
+    t["物体属性-人脸"] = "Visage";
+    t["「水面」线框用于限制水波范围; 无水面线框时水波全图适用"] =
+        "Courbes Eau limitent les ondulations; sinon plein écran";
+    t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
+        "Particules dans les courbes cochées. Ondulations = courbes Eau.";
     t["线框"] = "Courbe";
     t["启用独立物理参数"] = "Activer physique indépendante";
     t["质量系数"] = "Facteur de masse";
@@ -1973,7 +2025,20 @@ void I18n::initDefaults() {
     t["右键交互"] = "Rechtsklick-Interaktion";
     // 线框独立物理参数窗口
     t["线框物理参数"] = "Kurvenphysik";
+    t["局部物体属性"] = "Lokale Objekteigenschaften";
     t["局部物体参数"] = "Lokale Objektparameter";
+    t["物体属性"] = "Objektart";
+    t["物体属性-地面"] = "Boden";
+    t["物体属性-水面"] = "Wasser";
+    t["物体属性-天空"] = "Himmel";
+    t["物体属性-静物"] = "Requisite";
+    t["物体属性-布料"] = "Stoff";
+    t["物体属性-挂饰"] = "Schmuck";
+    t["物体属性-人脸"] = "Gesicht";
+    t["「水面」线框用于限制水波范围; 无水面线框时水波全图适用"] =
+        "Wasser-Kurven begrenzen Wellen; sonst vollflächig";
+    t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
+        "Partikel nur in gewählten Kurven. Wellen = Wasser-Kurven.";
     t["线框"] = "Kurve";
     t["启用独立物理参数"] = "Unabhängige Physik aktivieren";
     t["质量系数"] = "Massenfaktor";
@@ -2561,7 +2626,20 @@ void I18n::initDefaults() {
     t["右键交互"] = "Interacción clic derecho";
     // 线框独立物理参数窗口
     t["线框物理参数"] = "Física de curva";
+    t["局部物体属性"] = "Propiedades de objeto local";
     t["局部物体参数"] = "Parámetros de objeto local";
+    t["物体属性"] = "Tipo de objeto";
+    t["物体属性-地面"] = "Suelo";
+    t["物体属性-水面"] = "Agua";
+    t["物体属性-天空"] = "Cielo";
+    t["物体属性-静物"] = "Accesorio";
+    t["物体属性-布料"] = "Tela";
+    t["物体属性-挂饰"] = "Adorno";
+    t["物体属性-人脸"] = "Rostro";
+    t["「水面」线框用于限制水波范围; 无水面线框时水波全图适用"] =
+        "Curvas Agua limitan ondas; si no hay, imagen completa";
+    t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
+        "Partículas solo en curvas marcadas. Ondas = curvas Agua.";
     t["线框"] = "Curva";
     t["启用独立物理参数"] = "Activar física independiente";
     t["质量系数"] = "Factor de masa";
