@@ -703,7 +703,7 @@ void I18n::initDefaults() {
     t["纸片"] = "Paper"; t["火星"] = "Spark"; t["萤火虫"] = "Firefly";
     t["雪花"] = "Snow"; t["雨"] = "Rain"; t["冰雹"] = "Hail";
     t["闪电"] = "Lightning"; t["火焰"] = "Fire"; t["蒸汽"] = "Steam";
-    t["蒸汽/云雾"] = "Steam/Cloud";
+    t["云雾"] = "Cloud"; t["蒸汽/云雾"] = "Cloud";
     t["烟雾"] = "Smoke"; t["烟花"] = "Firework";
     t["水花"] = "Splash"; t["水波"] = "Ripple";
     t[" 忽略"] = " (ignored)";
@@ -733,7 +733,6 @@ void I18n::initDefaults() {
     t["烟雾密度"] = "Smoke Density";
     t["暗度"] = "Darkness";
     t["扩散"] = "Spread";
-    t["蒸汽/云雾"] = "Steam/Cloud";
     t["强度"] = "Intensity";
     t["细节"] = "Detail";
     t["次级"] = "Secondary";
@@ -1360,6 +1359,7 @@ void I18n::initDefaults() {
     t["纸片"] = "紙切れ"; t["火星"] = "火花"; t["萤火虫"] = "蛍";
     t["雪花"] = "雪の結晶"; t["雨"] = "雨"; t["冰雹"] = "雹";
     t["闪电"] = "稲妻"; t["火焰"] = "炎"; t["蒸汽"] = "蒸気";
+    t["云雾"] = "雲霧"; t["蒸汽/云雾"] = "雲霧";
     t["烟雾"] = "煙"; t["烟花"] = "花火";
     t["水花"] = "水しぶき"; t["水波"] = "波紋";
     t[" 忽略"] = " 無視";
@@ -1388,7 +1388,6 @@ void I18n::initDefaults() {
     t["烟雾密度"] = "煙の密度";
     t["暗度"] = "暗さ";
     t["扩散"] = "拡散";
-    t["蒸汽/云雾"] = "蒸気/雲霧";
     t["强度"] = "強度";
     t["细节"] = "詳細";
     t["次级"] = "副次";
@@ -1962,6 +1961,7 @@ void I18n::initDefaults() {
     t["纸片"] = "Papier"; t["火星"] = "Étincelle"; t["萤火虫"] = "Luciole";
     t["雪花"] = "Flocon"; t["雨"] = "Pluie"; t["冰雹"] = "Grêle";
     t["闪电"] = "Éclair"; t["火焰"] = "Flamme"; t["蒸汽"] = "Vapeur";
+    t["云雾"] = "Nuage"; t["蒸汽/云雾"] = "Nuage";
     t["烟雾"] = "Fumée"; t["烟花"] = "Feu d'artifice";
     t["水花"] = "Éclaboussure"; t["水波"] = "Ondulation";
     t[" 忽略"] = " (ignoré)";
@@ -1990,7 +1990,6 @@ void I18n::initDefaults() {
     t["烟雾密度"] = "Densité fumée";
     t["暗度"] = "Obscurité";
     t["扩散"] = "Dispersion";
-    t["蒸汽/云雾"] = "Vapeur/Nuage";
     t["强度"] = "Intensité";
     t["细节"] = "Détail";
     t["次级"] = "Secondaire";
@@ -2566,6 +2565,7 @@ void I18n::initDefaults() {
     t["纸片"] = "Papier"; t["火星"] = "Funke"; t["萤火虫"] = "Glühwürmchen";
     t["雪花"] = "Schneeflocke"; t["雨"] = "Regen"; t["冰雹"] = "Hagel";
     t["闪电"] = "Blitz"; t["火焰"] = "Flamme"; t["蒸汽"] = "Dampf";
+    t["云雾"] = "Wolke"; t["蒸汽/云雾"] = "Wolke";
     t["烟雾"] = "Rauch"; t["烟花"] = "Feuerwerk";
     t["水花"] = "Spritzer"; t["水波"] = "Welle";
     t[" 忽略"] = " (ignoriert)";
@@ -2594,7 +2594,6 @@ void I18n::initDefaults() {
     t["烟雾密度"] = "Rauchdichte";
     t["暗度"] = "Dunkelheit";
     t["扩散"] = "Ausbreitung";
-    t["蒸汽/云雾"] = "Dampf/Wolke";
     t["强度"] = "Intensität";
     t["细节"] = "Detail";
     t["次级"] = "Sekundär";
@@ -3169,6 +3168,7 @@ void I18n::initDefaults() {
     t["纸片"] = "Papel"; t["火星"] = "Chispa"; t["萤火虫"] = "Luciérnaga";
     t["雪花"] = "Copo"; t["雨"] = "Lluvia"; t["冰雹"] = "Granizo";
     t["闪电"] = "Relámpago"; t["火焰"] = "Llama"; t["蒸汽"] = "Vapor";
+    t["云雾"] = "Nube"; t["蒸汽/云雾"] = "Nube";
     t["烟雾"] = "Humo"; t["烟花"] = "Fuegos artificiales";
     t["水花"] = "Salpicadura"; t["水波"] = "Onda";
     t[" 忽略"] = " (ignorado)";
@@ -3197,7 +3197,6 @@ void I18n::initDefaults() {
     t["烟雾密度"] = "Densidad humo";
     t["暗度"] = "Oscuridad";
     t["扩散"] = "Dispersión";
-    t["蒸汽/云雾"] = "Vapor/Nube";
     t["强度"] = "Intensidad";
     t["细节"] = "Detalle";
     t["次级"] = "Secundario";

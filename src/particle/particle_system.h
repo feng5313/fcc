@@ -63,7 +63,7 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Hail:      return "冰雹";
         case ParticleType::Lightning: return "闪电";
         case ParticleType::Fire:      return "火焰";
-        case ParticleType::Steam:     return "蒸汽/云雾";
+        case ParticleType::Steam:     return "云雾";
         case ParticleType::Smoke:     return "烟雾";
         case ParticleType::Firework:  return "烟花";
         case ParticleType::Splash:    return "水波"; // 旧槽位名 → 全图水波

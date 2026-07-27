@@ -351,20 +351,33 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
     switch ((ParticleType)typeIdx) {
         case ParticleType::Leaf:
             paramHue_ = 90; paramLightness_ = 0.45f; paramSaturation_ = 0.7f;
-            particleCount_ = 80; paramEmitRate_ = 40.0f; emitPositionMode_ = 1; break;
+            particleCount_ = 80; paramEmitRate_ = 40.0f; emitPositionMode_ = 1; break; // 顶部
         case ParticleType::Petal:
             paramHue_ = 340; paramLightness_ = 0.70f; paramSaturation_ = 0.8f;
-            particleCount_ = 80; paramEmitRate_ = 40.0f; emitPositionMode_ = 1; break;
+            particleCount_ = 80; paramEmitRate_ = 40.0f; emitPositionMode_ = 1; break; // 顶部
+        case ParticleType::Paper:
+            particleCount_ = 80; paramEmitRate_ = 40.0f; emitPositionMode_ = 1; // 顶部
+            getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
+            break;
+        case ParticleType::Dandelion:
+            particleCount_ = 60; paramEmitRate_ = 30.0f; emitPositionMode_ = 3; // 逆风侧
+            getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
+            break;
         case ParticleType::Snow:
-            particleCount_ = 100; paramEmitRate_ = 45.0f; emitPositionMode_ = 1;
+            particleCount_ = 100; paramEmitRate_ = 45.0f; emitPositionMode_ = 1; // 顶部
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Rain:
-            particleCount_ = 64; paramEmitRate_ = 40.0f; paramAlpha_ = 0.5f; emitPositionMode_ = 1;
+            particleCount_ = 64; paramEmitRate_ = 40.0f; paramAlpha_ = 0.5f; emitPositionMode_ = 1; // 顶部
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Hail:
-            particleCount_ = 120; paramEmitRate_ = 56.0f; emitPositionMode_ = 1;
+            particleCount_ = 120; paramEmitRate_ = 56.0f; emitPositionMode_ = 1; // 顶部
+            getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
+            break;
+        case ParticleType::Steam:
+            particleCount_ = 14; paramEmitRate_ = 10.0f; paramSize_ = 300.0f;
+            emitPositionMode_ = 1; // 顶部
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Lightning:
@@ -373,35 +386,37 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             windStrength_ = 0.0f; turbulence_ = 0.0f;
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
-        case ParticleType::Fire:
-            particleCount_ = 3; paramEmitRate_ = 3.0f;
-            emitPositionMode_ = 4; emitPosX_ = 0.50f; emitPosY_ = 0.78f;
-            paramAlpha_ = 0.97f; // 透明度3% → 不透明度97%
-            windStrength_ = 0.35f; turbulence_ = 0.35f;
-            paramWindFactor_ = 2.5f; // 风感度→分离/歪斜(粒子不随风平移)
-            getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
-            break;
-        case ParticleType::Steam:
-        case ParticleType::Smoke:
-            particleCount_ = 14; paramEmitRate_ = 10.0f; paramSize_ = 300.0f;
-            emitPositionMode_ = 4; emitPosX_ = 0.50f; emitPosY_ = 0.72f;
+        case ParticleType::Spark:
+            particleCount_ = 60; paramEmitRate_ = 30.0f;
+            emitPositionMode_ = 0; // 全图
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Firework:
-            // 全图升空; 配额=并发壳弹数 (爆星/曳尾不占 emitterAlive)
             particleCount_ = 8; paramEmitRate_ = 12.0f;
             emitPositionMode_ = 0; // 全图
             windStrength_ = 0.15f; turbulence_ = 0.25f;
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
-        case ParticleType::Ripple:
-            particleCount_ = 1; paramEmitRate_ = 12.0f; emitPositionMode_ = 0;
+        case ParticleType::Fire:
+            particleCount_ = 3; paramEmitRate_ = 3.0f;
+            emitPositionMode_ = 4; emitPosX_ = 0.50f; emitPosY_ = 0.78f; // 固定位置
+            paramAlpha_ = 0.97f;
+            windStrength_ = 0.35f; turbulence_ = 0.35f;
+            paramWindFactor_ = 2.5f;
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
-        case ParticleType::Spark:
+        case ParticleType::Smoke:
+            particleCount_ = 14; paramEmitRate_ = 10.0f; paramSize_ = 300.0f;
+            emitPositionMode_ = 2; // 底部
+            getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
+            break;
         case ParticleType::Firefly:
             particleCount_ = 60; paramEmitRate_ = 30.0f;
-            emitPositionMode_ = 4; emitPosX_ = 0.50f; emitPosY_ = 0.55f;
+            emitPositionMode_ = 2; // 底部
+            getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
+            break;
+        case ParticleType::Ripple:
+            particleCount_ = 1; paramEmitRate_ = 12.0f; emitPositionMode_ = 0;
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         default:
@@ -806,7 +821,7 @@ void ParticleUI::renderUI() {
         // 下拉选择框 — 命名基于预设或粒子类型
         const char* singleTypeNames[] = {
             _(u8"落叶"),_(u8"花瓣"),_(u8"蒲公英"),_(u8"纸片"),_(u8"火星"),_(u8"萤火虫"),
-            _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"蒸汽/云雾"),_(u8"烟雾"),_(u8"烟花"),
+            _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"云雾"),_(u8"烟雾"),_(u8"烟花"),
             _(u8"水波"),_(u8"水波") // 14=旧水花槽已合并为全图水波
         };
         // 生成slot名称: 预设用预设名, 单粒子类型用类型名
@@ -975,7 +990,7 @@ void ParticleUI::renderUI() {
     if (ImGui::Button(TI(u8"保存为预设", "##savepreset").c_str())) {
         const char* typeNames2[] = {
             _(u8"落叶"),_(u8"花瓣"),_(u8"蒲公英"),_(u8"纸片"),_(u8"火星"),_(u8"萤火虫"),
-            _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"蒸汽/云雾"),_(u8"烟雾"),_(u8"烟花"),
+            _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"云雾"),_(u8"烟雾"),_(u8"烟花"),
             _(u8"水波"),_(u8"水波")
         };
         const char* tName = (selectedType_ >= 0 && selectedType_ < (int)ParticleType::Count) ? typeNames2[selectedType_] : _(u8"自定义");
@@ -1018,7 +1033,7 @@ void ParticleUI::renderUI() {
     }
     const char* typeNames[] = {
         _(u8"落叶"),_(u8"花瓣"),_(u8"蒲公英"),_(u8"纸片"),_(u8"火星"),_(u8"萤火虫"),
-        _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"蒸汽/云雾"),_(u8"烟雾"),_(u8"烟花"),
+        _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"云雾"),_(u8"烟雾"),_(u8"烟花"),
         _(u8"水花"),_(u8"水波") // 14 不显示; 15=全图水波
     };
     int typeBtnCol = 0;
