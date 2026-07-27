@@ -21,6 +21,7 @@
 #include "../image_save.h"
 #include "../image_list.h"
 #include "../image_ops.h"  // showImage() — needed by navigation callbacks
+#include "../font_registry.h"  // getUIFont() — for plugin font control
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -501,6 +502,20 @@ static void cb_ui_text(const char* text) { ImGui::TextUnformatted(_(text)); }
 static void cb_ui_text_colored(float r, float g, float b, float a, const char* text) {
     ImGui::TextColored(ImVec4(r, g, b, a), "%s", _(text));
 }
+
+// Push the application's UI font (user-selected + configured size) onto the ImGui font stack.
+// This ensures plugin-rendered text uses the same font as the main UI.
+// If no custom UI font is set, pushes default font at uiFontSize (still ensures correct size).
+static void cb_ui_push_font() {
+    ImFont* uiFont = getUIFont();
+    float sz = (float)g_config.uiFontSize;
+    if (uiFont) {
+        ImGui::PushFont(uiFont, sz);
+    } else {
+        ImGui::PushFont(nullptr, sz);
+    }
+}
+static void cb_ui_pop_font() { ImGui::PopFont(); }
 static bool cb_ui_button(const char* label) { return ImGui::Button(_(label)); }
 static void cb_ui_separator() { ImGui::Separator(); }
 static void cb_ui_progress(float frac) { ImGui::ProgressBar(frac); }
@@ -1134,7 +1149,10 @@ static int cb_remove_file_from_list(const char* path) {
         g_viewer.shouldExit = true;  // no files left — exit program
         return 1;
     }
-    showImage(newIdx);
+    // Deferred navigation: set absolute target index for main loop consumption.
+    // removeAt already adjusted currentIndex to newIdx, but the displayed image
+    // hasn't changed yet. We need showImage(newIdx) to load the new current image.
+    g_viewer.deferredNavigateAbs.store(newIdx, std::memory_order_relaxed);
     return 0;
 }
 
@@ -1501,13 +1519,12 @@ static const char* cb_get_current_file_path() {
 static void cb_navigate_file(int delta) {
     // Navigate to image at (currentIndex + delta) within the image list
     if (delta == 0) return;
-    int newIdx = g_viewer.images.currentIndex() + delta;
     int n = (int)g_viewer.images.size();
     if (n == 0) return;
-    // Wrap around for convenience
-    while (newIdx < 0) newIdx += n;
-    while (newIdx >= n) newIdx -= n;
-    showImage(newIdx);
+    // Use deferred navigation: store delta for main loop to process.
+    // This avoids blocking the render thread with synchronous showImage
+    // (which does loadTextureSync + physics rebuild, potentially 100-500ms).
+    g_viewer.deferredNavigateDelta.store(delta, std::memory_order_relaxed);
 }
 static int cb_get_file_count() {
     return (int)g_viewer.images.size();
@@ -1953,6 +1970,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->get_language = cb_get_language;
     m_hostApi->add_translation = cb_add_translation;
     m_hostApi->remove_file_from_list = cb_remove_file_from_list;
+    m_hostApi->ui_push_font = cb_ui_push_font;
+    m_hostApi->ui_pop_font = cb_ui_pop_font;
 }
 
 // ============================================================================

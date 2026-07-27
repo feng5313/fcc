@@ -1144,6 +1144,8 @@ static int l_ui_text(lua_State* L) { g_host->ui_text(luaL_checkstring(L,1)); ret
 static int l_ui_text_colored(lua_State* L) {
     g_host->ui_text_colored((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3),(float)luaL_checknumber(L,4),luaL_checkstring(L,5)); return 0;
 }
+static int l_ui_push_font(lua_State* L) { if (g_host && g_host->ui_push_font) g_host->ui_push_font(); return 0; }
+static int l_ui_pop_font(lua_State* L) { if (g_host && g_host->ui_pop_font) g_host->ui_pop_font(); return 0; }
 static int l_ui_button(lua_State* L) { lua_pushboolean(L, g_host->ui_button(luaL_checkstring(L,1))); return 1; }
 static int l_ui_separator(lua_State* L) { g_host->ui_separator(); return 0; }
 static int l_ui_progress(lua_State* L) { g_host->ui_progress((float)luaL_checknumber(L,1)); return 0; }
@@ -1826,6 +1828,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"softbody_poke",l_softbody_poke},{"softbody_reset",l_softbody_reset},{"softbody_set_enabled",l_softbody_set_enabled},
     {"show_toast",l_show_toast},
     {"ui_begin",l_ui_begin},{"ui_end",l_ui_end},{"ui_text",l_ui_text},{"ui_text_colored",l_ui_text_colored},
+    {"ui_push_font",l_ui_push_font},{"ui_pop_font",l_ui_pop_font},
     {"ui_button",l_ui_button},{"ui_separator",l_ui_separator},{"ui_progress",l_ui_progress},
     {"ui_checkbox",l_ui_checkbox},{"ui_slider_float",l_ui_slider_float},{"ui_slider_int",l_ui_slider_int},
     {"ui_get_time",l_ui_get_time},{"ui_same_line",l_ui_same_line},

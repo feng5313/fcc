@@ -644,6 +644,12 @@ typedef struct FccHostApi {
     // Returns 0 if list still has files, 1 if list is now empty (caller should exit).
     int (*remove_file_from_list)(const char* path);
 
+    // ---- v15: Font control for plugin UI ----
+    // Push the application's UI font (user-selected font + uiFontSize) onto ImGui font stack.
+    // Use ui_pop_font() to restore. Ensures plugin text matches main UI appearance.
+    void (*ui_push_font)();
+    void (*ui_pop_font)();
+
 } FccHostApi;
 
 // ============================================================================

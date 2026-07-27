@@ -1043,11 +1043,39 @@ int main(int argc, char **argv) {
                         plugins().hasDrawCallbacks();
         if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad &&
-            !softBodyActive && !videoPlaying && !uiActive) {
+            !softBodyActive && !videoPlaying && !uiActive &&
+            g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
+            g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) < 0) {
           std::this_thread::sleep_for(std::chrono::microseconds(500));
           continue;
         }
         g_viewer.needsUpdate = false;
+      }
+
+      // 消费延迟导航请求（由plugin线程通过cb_navigate_file/cb_remove_file_from_list设置）
+      // 在renderFrame之前执行，避免同步loadTextureSync阻塞渲染线程
+      {
+        // deferredNavigateAbs 优先（来自remove_file_from_list等需要绝对索引的场景）
+        int absIdx = g_viewer.deferredNavigateAbs.exchange(
+            -1, std::memory_order_relaxed);
+        if (absIdx >= 0) {
+          int n = (int)g_viewer.images.size();
+          if (n > 0 && absIdx < n) {
+            showImage(absIdx);
+          }
+        } else {
+          int delta = g_viewer.deferredNavigateDelta.exchange(
+              0, std::memory_order_relaxed);
+          if (delta != 0) {
+            int n = (int)g_viewer.images.size();
+            if (n > 0) {
+              int newIdx = g_viewer.images.currentIndex() + delta;
+              while (newIdx < 0) newIdx += n;
+              while (newIdx >= n) newIdx -= n;
+              showImage(newIdx);
+            }
+          }
+        }
       }
 
       renderFrame();

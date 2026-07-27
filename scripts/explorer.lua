@@ -587,7 +587,10 @@ local function renderUI()
     winX, winY = fcc.ui_get_window_pos()
     winW, winH = fcc.ui_get_window_size()
 
+    -- Push UI font so all text in the filmstrip uses the user-configured font + size
+    fcc.ui_push_font()
     local ok, err = pcall(renderFilmstrip)
+    fcc.ui_pop_font()
     if not ok then log("RENDER ERROR: " .. tostring(err)) end
 
     -- Close ImGui frame FIRST, then do navigation

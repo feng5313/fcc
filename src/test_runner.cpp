@@ -385,50 +385,80 @@ static void testPhase6_LuaState() {
 // ============================================================================
 // Phase 7: Navigation + smooth scroll verification
 // ============================================================================
+// Split into sub-phases because navigate_file uses deferred execution
+// (the actual showImage happens in the next renderFrame, not synchronously).
+static int s_p7State = 0;
+static int s_p7BeforeIdx = -1;
 static void testPhase7_Navigation() {
-    logBoth("\n--- Phase 7: 导航交互验证 ---\n");
+    if (s_p7State == 0)
+        logBoth("\n--- Phase 7: 导航交互验证 ---\n");
 
     if (s_fileCount <= 1) {
         logBoth("[信息] 文件数不足，跳过导航测试\n");
+        s_phase = 8;
         return;
     }
 
-    int beforeIdx = plugins().hostApi()->get_current_file_index();
-    logBoth("[信息] 导航前 curIdx=%d scrollOffset=%.0f\n", beforeIdx, s_preNavScrollOffset);
-
-    plugins().hostApi()->navigate_file(1);
-    Sleep(100);
-
-    int afterIdx = plugins().hostApi()->get_current_file_index();
-    logBoth("[信息] navigate_file(1)后 curIdx=%d\n", afterIdx);
-    CHECK(afterIdx != beforeIdx, "navigate_file改变了curIdx");
-
-    s_postNavCurIdx = afterIdx;
-
-    // Wait for scroll animation to settle
-    Sleep(500);
-
-    std::string result = luaExecWait("return filmstrip_debug and filmstrip_debug() or 'nil'");
-    logBoth("[信息] 导航后Lua状态: %s\n", result.c_str());
-
-    bool visible = (result.find("visible=true") != std::string::npos);
-    CHECK(visible, "导航后 visible=true (预览条仍然打开)");
-
-    size_t ciPos = result.find("curIdx=");
-    int fcIdx = -1;
-    if (ciPos != std::string::npos) sscanf(result.c_str() + ciPos, "curIdx=%d", &fcIdx);
-    CHECK(fcIdx == afterIdx, "filmstrip curIdx与API一致");
-
-    // Verify scroll target changed (centering kicked in)
-    size_t scPos = result.find("scroll=");
-    if (scPos != std::string::npos) {
-        sscanf(result.c_str() + scPos, "scroll=%lf", &s_postNavScrollOffset);
+    if (s_p7State == 0) {
+        // Sub-phase 0: trigger navigation, then return to let main loop process it
+        s_p7BeforeIdx = plugins().hostApi()->get_current_file_index();
+        logBoth("[信息] 导航前 curIdx=%d scrollOffset=%.0f\n", s_p7BeforeIdx, s_preNavScrollOffset);
+        plugins().hostApi()->navigate_file(1);
+        s_p7State = 1;
+        return;  // return to main loop — deferred navigate will be consumed next frame
     }
-    logBoth("[信息] 导航后 scrollOffset=%.0f (之前=%.0f)\n",
-            s_postNavScrollOffset, s_preNavScrollOffset);
 
-    bool hasScroll = (result.find("scroll=") != std::string::npos);
-    CHECK(hasScroll, "scroll状态存在(中心化动画已初始化)");
+    if (s_p7State == 1) {
+        // Sub-phase 1: wait a few frames for deferred navigate to complete
+        // (deferred consume happens before renderFrame, need at least 1 frame)
+        static int waitFrames = 0;
+        waitFrames++;
+        if (waitFrames < 5) return;  // wait ~5 frames
+        waitFrames = 0;
+
+        int afterIdx = plugins().hostApi()->get_current_file_index();
+        logBoth("[信息] navigate_file(1)后 curIdx=%d\n", afterIdx);
+        CHECK(afterIdx != s_p7BeforeIdx, "navigate_file改变了curIdx");
+
+        s_postNavCurIdx = afterIdx;
+        s_p7State = 2;
+        return;
+    }
+
+    if (s_p7State == 2) {
+        // Sub-phase 2: wait for scroll animation to settle, then verify state
+        static int settleFrames = 0;
+        settleFrames++;
+        if (settleFrames < 30) return;  // ~0.5s at 60fps
+        settleFrames = 0;
+
+        std::string result = luaExecWait("return filmstrip_debug and filmstrip_debug() or 'nil'");
+        logBoth("[信息] 导航后Lua状态: %s\n", result.c_str());
+
+        bool visible = (result.find("visible=true") != std::string::npos);
+        CHECK(visible, "导航后 visible=true (预览条仍然打开)");
+
+        size_t ciPos = result.find("curIdx=");
+        int fcIdx = -1;
+        if (ciPos != std::string::npos) sscanf(result.c_str() + ciPos, "curIdx=%d", &fcIdx);
+        CHECK(fcIdx == s_postNavCurIdx, "filmstrip curIdx与API一致");
+
+        // Verify scroll target changed (centering kicked in)
+        size_t scPos = result.find("scroll=");
+        if (scPos != std::string::npos) {
+            sscanf(result.c_str() + scPos, "scroll=%lf", &s_postNavScrollOffset);
+        }
+        logBoth("[信息] 导航后 scrollOffset=%.0f (之前=%.0f)\n",
+                s_postNavScrollOffset, s_preNavScrollOffset);
+
+        bool hasScroll = (result.find("scroll=") != std::string::npos);
+        CHECK(hasScroll, "scroll状态存在(中心化动画已初始化)");
+
+        // Reset for potential re-runs
+        s_p7State = 0;
+        s_phase = 8;
+        return;
+    }
 }
 
 // ============================================================================
@@ -548,7 +578,7 @@ void runAutoTest(double curTime) {
         return;
     }
 
-    if (s_phase == 7) { testPhase7_Navigation(); s_phase = 8; return; }
+    if (s_phase == 7) { testPhase7_Navigation(); return; }  // phase advances internally
     if (s_phase == 8) { testPhase8_i18n(); s_phase = 9; return; }
 
     if (s_phase == 9) {
