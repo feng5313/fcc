@@ -712,7 +712,7 @@ void ParticleSystem::update(float dt) {
     envUBO.windParams[3] = env_.viewScale; // 图片缩放比 → CS 绕 pivot 变换粒子
     envUBO.ground[0] = env_.groundY;
     envUBO.ground[1] = env_.groundBounce;
-    // zw: 雨的水花强度 (vfxC) — 同时驱动落地水花时长与后续水波
+    // z=水花强度(vfxC); w 仍作水波时长参考
     envUBO.ground[2] = typeVfx_[7][2];
     envUBO.ground[3] = typeVfx_[7][2];
     envUBO.boundsMin[0] = env_.boundMinX;
@@ -739,8 +739,10 @@ void ParticleSystem::update(float dt) {
     envUBO.collision[2] = 0.7f;  // friction
     envUBO.collision[3] = (float)screenW_;
     envUBO.collision2[0] = (float)screenH_;
-    envUBO.collision2[1] = (float)winX_;
-    envUBO.collision2[2] = (float)winY_;
+    // yz 复用: 雨密度(vfxA) / 雨丝粗细(vfxB) — CS 水花生成率与水波尺寸
+    envUBO.collision2[1] = typeVfx_[7][0];
+    envUBO.collision2[2] = typeVfx_[7][1];
+    envUBO.collision2[3] = (enablePixelCollision_ && collisionTexture_) ? 1.0f : 0.0f;
     // === 每类型物理参数: 直接填充envUBO (修复CRITICAL: 之前static数组从未拷贝到envUBO!) ===
     // gravity = tp.gravity × 100 (m/s²→px/s²), 所有类型统一9.8→980
     // drag = 0 (废弃, shader从mass计算: drag = AIR_CONST / max(|mass|, 0.3))
@@ -799,7 +801,13 @@ void ParticleSystem::update(float dt) {
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
 
-        if (collisionTexture_ && enablePixelCollision_) {
+        // 始终绑定背景图: 雨配套水花暗部检测需要亮度采样; 像素碰撞仍由 uCollision2.w 门控
+        // hasSceneBg_: 仅 ImageArea/验收图实际上传后为 true (空黑纹理不得当暗部)
+        {
+            GLint hasLoc = myGetUniformLocation(gpu_->physicsProgram, "uHasSceneBg");
+            if (hasLoc >= 0) myUniform1f(hasLoc, (collisionTexture_ && hasSceneBg_) ? 1.0f : 0.0f);
+        }
+        if (collisionTexture_) {
             glActiveTexture(GL_TEXTURE0 + 4);
             glBindTexture(GL_TEXTURE_2D, collisionTexture_);
             GLint colLoc = myGetUniformLocation(gpu_->physicsProgram, "uCollisionTex");
@@ -1047,7 +1055,8 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     loc = myGetUniformLocation(rainProgram_, "uSceneTex");
     if (loc >= 0) myUniform1i(loc, 1);
     loc = myGetUniformLocation(rainProgram_, "uHasScene");
-    if (loc >= 0) myUniform1i(loc, collisionTexture_ ? 1 : 0);
+    // 仅真实上传的场景图启用暗部过滤 (空黑纹理不算)
+    if (loc >= 0) myUniform1i(loc, (collisionTexture_ && hasSceneBg_) ? 1 : 0);
     glActiveTexture(GL_TEXTURE0);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     myBindVertexArray(gpu_->dummyVAO);

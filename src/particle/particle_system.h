@@ -241,6 +241,9 @@ public:
     void setPixelCollisionEnabled(bool en) { enablePixelCollision_ = en; }
     // sceneUVMode: 0=全屏UV(验收棋盘), 1=图片UV(ImageArea 原图折射)
     void setSceneUVMode(int mode) { sceneUVMode_ = mode; }
+    // 仅在实际上传了场景图时为 true (禁止空黑纹理被当成处处暗部)
+    void setHasSceneBg(bool v) { hasSceneBg_ = v; }
+    bool hasSceneBg() const { return hasSceneBg_; }
     void setImgRectFbo(float left, float bottom, float width, float height) {
         imgRectFbo_[0] = left; imgRectFbo_[1] = bottom;
         imgRectFbo_[2] = width; imgRectFbo_[3] = height;
@@ -309,6 +312,7 @@ private:
     bool enablePixelCollision_ = false;
     int winX_ = 0, winY_ = 0, winW_ = 0, winH_ = 0;
     int sceneUVMode_ = 0; // 0=全屏UV, 1=图片UV
+    bool hasSceneBg_ = false; // 场景图已上传可供暗部采样
     float imgRectFbo_[4] = {0, 0, 1, 1}; // left,bottom,width,height in gl_FragCoord space
 
     // 纹理图集UV数据

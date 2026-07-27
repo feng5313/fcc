@@ -952,6 +952,7 @@ void ParticleUI::renderUI() {
                 case ParticleType::Rain:
                     particleCount_ = 64;
                     paramEmitRate_ = 40.0f;
+                    paramAlpha_ = 0.5f;
                     break;
                 case ParticleType::Splash:
                 case ParticleType::Ripple:
@@ -967,7 +968,7 @@ void ParticleUI::renderUI() {
             getDefaultVfx((ParticleType)i, vfxA_, vfxB_, vfxC_);
             paramTexIdx_ = 0;
             paramMeshIdx_ = 0;
-            paramAlpha_ = 1.0f;
+            paramAlpha_ = (i == (int)ParticleType::Rain) ? 0.5f : 1.0f;
             paramMass_ = getDefaultMass((ParticleType)i);
             currentPreset_ = -1;
             active_ = true;
@@ -1892,6 +1893,7 @@ void ParticleUI::syncViewerImageToScene() {
     if (hasPendingCollisionBg_) {
         sceneUVMode_ = 0;
         g_particleSystem->setSceneUVMode(0);
+        // pending 背景将在 render 路径上传, 此处不改 hasSceneBg
         return;
     }
 
@@ -1899,6 +1901,7 @@ void ParticleUI::syncViewerImageToScene() {
     if (scope_ != Scope::ImageArea || !g_viewer.dimsLoaded || g_viewer.currentSource.empty()) {
         sceneUVMode_ = 0;
         g_particleSystem->setSceneUVMode(0);
+        // 无 ImageArea 原图时不清纹理; 水花仍可画, 暗部过滤仅在有图时生效
         return;
     }
 
@@ -1907,24 +1910,41 @@ void ParticleUI::syncViewerImageToScene() {
 
     if (sceneImageSource_ == g_viewer.currentSource && sceneUVMode_ == 1) {
         g_particleSystem->setSceneUVMode(1);
+        if (g_collisionSystem && g_collisionSystem->isReady())
+            g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
+        g_particleSystem->setHasSceneBg(true);
         return;
     }
 
     extern std::unordered_map<std::string, PixelData> g_pixelCache;
     extern std::mutex g_pixelMutex;
-    std::lock_guard<std::mutex> lk(g_pixelMutex);
-    auto it = g_pixelCache.find(g_viewer.currentSource);
-    if (it == g_pixelCache.end() || !it->second.pixels || it->second.w <= 0 || it->second.h <= 0) {
+    PixelData pd;
+    {
+        std::lock_guard<std::mutex> lk(g_pixelMutex);
+        auto it = g_pixelCache.find(g_viewer.currentSource);
+        if (it != g_pixelCache.end() && it->second.pixels && it->second.w > 0 && it->second.h > 0)
+            pd = it->second;
+    }
+    // 像素缓存未命中时现场解码 — 否则 uHasScene=0, 暗部过滤永远无效
+    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
+        pd = decodeFileDownsampled(g_viewer.currentSource, g_maxTextureSize);
+        if (pd.pixels && pd.w > 0 && pd.h > 0) {
+            std::lock_guard<std::mutex> lk(g_pixelMutex);
+            g_pixelCache[g_viewer.currentSource] = pd;
+        }
+    }
+    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         sceneUVMode_ = 0;
         g_particleSystem->setSceneUVMode(0);
+        g_particleSystem->setHasSceneBg(false);
         return;
     }
-    g_collisionSystem->uploadBackground(it->second.pixels->data(),
-                                        it->second.w, it->second.h, false);
+    g_collisionSystem->uploadBackground(pd.pixels->data(), pd.w, pd.h, false);
     g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
     sceneImageSource_ = g_viewer.currentSource;
     sceneUVMode_ = 1;
     g_particleSystem->setSceneUVMode(1);
+    g_particleSystem->setHasSceneBg(true);
 }
 
 bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
@@ -1965,6 +1985,7 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
         if (g_particleSystem) {
             g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
             g_particleSystem->setSceneUVMode(0);
+            g_particleSystem->setHasSceneBg(true);
         }
     } else {
         syncViewerImageToScene();
@@ -2079,6 +2100,7 @@ bool ParticleUI::renderToPixels(unsigned char* pixelBuffer, int w, int h, float 
         if (g_particleSystem) {
             g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
             g_particleSystem->setSceneUVMode(0);
+            g_particleSystem->setHasSceneBg(true);
         }
     } else {
         syncViewerImageToScene();
