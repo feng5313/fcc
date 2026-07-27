@@ -235,9 +235,15 @@ static GLuint compileShader(GLenum type, const char* src) {
     GLint ok = GL_FALSE;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
     if (!ok) {
-        char log[2048];
+        char log[4096];
         glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
         dbgPrint("[particles] Shader compile error:\n%s\n", log);
+        // 始终落盘, 便于排查「粒子面板打不开」(debug 关时 dbgPrint 可能被吞)
+        FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
+        if (ef) {
+            fprintf(ef, "\n---- type=0x%x ----\n%s\n", (unsigned)type, log);
+            fclose(ef);
+        }
         glDeleteShader(shader);
         return 0;
     }
@@ -251,9 +257,14 @@ static GLuint linkProgram(std::initializer_list<GLuint> shaders) {
     GLint ok = GL_FALSE;
     glGetProgramiv(prog, GL_LINK_STATUS, &ok);
     if (!ok) {
-        char log[2048];
+        char log[4096];
         glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
         dbgPrint("[particles] Program link error:\n%s\n", log);
+        FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
+        if (ef) {
+            fprintf(ef, "\n---- LINK ----\n%s\n", log);
+            fclose(ef);
+        }
         glDeleteProgram(prog);
         prog = 0;
     }
@@ -368,6 +379,13 @@ bool ParticleSystem::init(int maxParticles) {
     gpu_->initialized = true;
     initialized_ = true;
     stats_.maxParticles = maxParticles;
+    {
+        FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "wb");
+        if (ef) {
+            fprintf(ef, "OK particle shaders compiled (maxP=%d)\n", maxParticles);
+            fclose(ef);
+        }
+    }
     return true;
 }
 
@@ -644,6 +662,9 @@ void ParticleSystem::uploadEmitterData() {
             typeVfx_[ti][1] = em.vfxB;
             typeVfx_[ti][2] = em.vfxC;
             typeVfx_[ti][3] = tp.sizeBase;
+            // 闪电: w=递归深度 (fl.html Detail); 大小走粒子 sizeOverride
+            if (ti == (int)ParticleType::Lightning)
+                typeVfx_[ti][3] = em.vfxD;
         }
 
         // 方向归一化
@@ -719,7 +740,10 @@ void ParticleSystem::update(float dt) {
             float a, b, c;
             getDefaultVfx((ParticleType)i, a, b, c);
             typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c;
-            typeVfx_[i][3] = getDefaultParams((ParticleType)i).sizeBase;
+            if (i == (int)ParticleType::Lightning)
+                typeVfx_[i][3] = getDefaultVfxD(ParticleType::Lightning);
+            else
+                typeVfx_[i][3] = getDefaultParams((ParticleType)i).sizeBase;
         }
     }
 
@@ -814,11 +838,7 @@ void ParticleSystem::update(float dt) {
             // 烟花: bounce 槽位 → 曳尾密度 vfxB, 供物理 CS spawn 拖尾粒子
             if (i == (int)ParticleType::Firework && typeVfx_[i][3] >= 0.5f)
                 envUBO.typePhysics[i*4+1] = typeVfx_[i][1];
-            // 闪电: bounce→曲折 vfxB, turb→电弧长度 vfxA (CS 动态延伸用)
-            if (i == (int)ParticleType::Lightning && typeVfx_[i][3] >= 0.5f) {
-                envUBO.typePhysics[i*4+1] = typeVfx_[i][1];
-                envUBO.typePhysics[i*4+3] = typeVfx_[i][0];
-            }
+            // 闪电: 分形几何全在 FS (vfxA粗细/B抖动/C分支/D深度), 勿把大数值塞进 bounce/turb
             // 冰雹/雨: turb 槽位 → 下落速度(px/s), 供 CS 驱动终端速度 (速度滑条真正生效)
             if ((i == (int)ParticleType::Hail || i == (int)ParticleType::Rain)) {
                 float fallSpd = tp.speedBase;
@@ -1408,6 +1428,16 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, env_.time);
         loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
+        {
+            float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
+            for (auto& em : emitters_) {
+                if (em.type != ParticleType::Lightning) continue;
+                gr = em.glowR; gg = em.glowG; gb = em.glowB;
+                break;
+            }
+            loc = myGetUniformLocation(meshProgram_, "uLtGlow");
+            if (loc >= 0) myUniform3f(loc, gr, gg, gb);
+        }
         // 场景背景 → 水花/水波屏幕空间折射
         glActiveTexture(GL_TEXTURE0 + 1);
         if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
@@ -1439,7 +1469,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             if (meshCounts_[t] <= 0) continue;
             // 雨 mesh discard; 冰雹已单独 pass; 独立水花/水波已改全图高度场
             // 冰雹单独; 闪电/火焰改 billboard (禁立方体盒面片); 水花/水波全图
-            if (t == 8 || t == 9 || t == 10 || t == 14 || t == 15) continue;
+            // 冰雹单独; 闪电/火焰/烟花走 billboard; 水花/水波全图
+            if (t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
             if ((mask & (1u << t)) == 0) continue;
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
@@ -1471,6 +1502,21 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, env_.time);
         loc = myGetUniformLocation(gpu_->renderProgram, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
+        if (loc >= 0) myUniform2f(loc, env_.windBaseX, env_.windBaseY);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uFwTrail");
+        if (loc >= 0) myUniform1f(loc, typeVfx_[13][1]);
+        {
+            // 闪电光晕: 直接用 emitter RGB (禁色相往返)
+            float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
+            for (auto& em : emitters_) {
+                if (em.type != ParticleType::Lightning) continue;
+                gr = em.glowR; gg = em.glowG; gb = em.glowB;
+                break;
+            }
+            loc = myGetUniformLocation(gpu_->renderProgram, "uLtGlow");
+            if (loc >= 0) myUniform3f(loc, gr, gg, gb);
+        }
 
         // Pass 2a: 非发光 billboard
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -1626,7 +1672,10 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
             float a, b, c;
             getDefaultVfx((ParticleType)i, a, b, c);
             typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c;
-            typeVfx_[i][3] = getDefaultParams((ParticleType)i).sizeBase;
+            if (i == (int)ParticleType::Lightning)
+                typeVfx_[i][3] = getDefaultVfxD(ParticleType::Lightning);
+            else
+                typeVfx_[i][3] = getDefaultParams((ParticleType)i).sizeBase;
         }
     }
 
@@ -1671,6 +1720,16 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, env_.time);
         loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
+        {
+            float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
+            for (auto& em : emitters_) {
+                if (em.type != ParticleType::Lightning) continue;
+                gr = em.glowR; gg = em.glowG; gb = em.glowB;
+                break;
+            }
+            loc = myGetUniformLocation(meshProgram_, "uLtGlow");
+            if (loc >= 0) myUniform3f(loc, gr, gg, gb);
+        }
         glActiveTexture(GL_TEXTURE0 + 1);
         if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
         else glBindTexture(GL_TEXTURE_2D, 0);
@@ -1688,8 +1747,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         int t1 = (lastInjectType_ >= 0 && lastInjectType_ < 16) ? lastInjectType_ + 1 : 16;
         for (int t = t0; t < t1; t++) {
             if (meshCounts_[t] <= 0) continue;
-            if (t == 9) myBlendFunc(GL_SRC_ALPHA, GL_ONE);
-            else myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            // 全类型预乘; 禁闪电 mesh additive 残留
+            myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], renderInstanceCount_);
@@ -1718,6 +1777,20 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (loc >= 0) myUniform1f(loc, env_.time);
     loc = myGetUniformLocation(gpu_->renderProgram, "uTypeVfx[0]");
     if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
+    if (loc >= 0) myUniform2f(loc, env_.windBaseX, env_.windBaseY);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uFwTrail");
+    if (loc >= 0) myUniform1f(loc, typeVfx_[13][1]);
+    {
+        float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
+        for (auto& em : emitters_) {
+            if (em.type != ParticleType::Lightning) continue;
+            gr = em.glowR; gg = em.glowG; gb = em.glowB;
+            break;
+        }
+        loc = myGetUniformLocation(gpu_->renderProgram, "uLtGlow");
+        if (loc >= 0) myUniform3f(loc, gr, gg, gb);
+    }
 
     // Pass 2a: 非发光类型 (normal alpha blend)
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");

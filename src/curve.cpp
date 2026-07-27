@@ -566,6 +566,10 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.vfxB          = pj.value("vfxB", ps.vfxB);
     ps.vfxC          = pj.value("vfxC", ps.vfxC);
     ps.vfxD          = pj.value("vfxD", ps.vfxD);
+    ps.vfxE          = pj.value("vfxE", ps.vfxE);
+    ps.glowR         = pj.value("glowR", ps.glowR);
+    ps.glowG         = pj.value("glowG", ps.glowG);
+    ps.glowB         = pj.value("glowB", ps.glowB);
     ps.fxCurveClip   = pj.value("fxCurveClip", ps.fxCurveClip);
     ps.fxCurveBits   = pj.value("fxCurveBits", ps.fxCurveBits);
     return ps;
@@ -833,7 +837,8 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
         p["emitPositionMode"] = ps.emitPositionMode;
         p["emitPosX"] = round6(ps.emitPosX);
         p["emitPosY"] = round6(ps.emitPosY);
-        p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD);
+        p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD); p["vfxE"] = round6(ps.vfxE);
+        p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
         p["fxCurveClip"] = ps.fxCurveClip;
         p["fxCurveBits"] = ps.fxCurveBits;
         pArr.push_back(p);
@@ -1228,7 +1233,8 @@ static std::string serializeSingleImage(
       p["paramBounce"] = round6(ps.paramBounce);
       p["paramMass"] = round6(ps.paramMass);
       p["pixelCollision"] = ps.pixelCollision;
-      p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD);
+      p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD); p["vfxE"] = round6(ps.vfxE);
+      p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
         p["fxCurveClip"] = ps.fxCurveClip;
         p["fxCurveBits"] = ps.fxCurveBits;
       parr.push_back(p);
@@ -1261,7 +1267,8 @@ static std::string serializeSingleImage(
     p["paramAlpha"] = particle->paramAlpha;
     p["paramBounce"] = round6(particle->paramBounce);
     p["pixelCollision"] = particle->pixelCollision;
-    p["vfxA"] = round6(particle->vfxA); p["vfxB"] = round6(particle->vfxB); p["vfxC"] = round6(particle->vfxC); p["vfxD"] = round6(particle->vfxD);
+    p["vfxA"] = round6(particle->vfxA); p["vfxB"] = round6(particle->vfxB); p["vfxC"] = round6(particle->vfxC); p["vfxD"] = round6(particle->vfxD); p["vfxE"] = round6(particle->vfxE);
+    p["glowR"] = round6(particle->glowR); p["glowG"] = round6(particle->glowG); p["glowB"] = round6(particle->glowB);
     p["fxCurveClip"] = particle->fxCurveClip;
     p["fxCurveBits"] = particle->fxCurveBits;
     obj["particle"] = p;

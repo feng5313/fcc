@@ -77,8 +77,8 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     switch (t) {
     case ParticleType::Rain:      a=0.85f; b=0.70f; c=0.65f; break; // 密度/雨丝粗细/水花
     case ParticleType::Snow:      a=0.70f; b=0.65f; c=0.55f; break; // 蓬松/闪光/翻滚
-    case ParticleType::Hail:      a=0.75f; b=0.70f; c=0.60f; break; // 晶透/晶面锐度/不规则度
-    case ParticleType::Lightning: a=0.85f; b=0.75f; c=0.65f; break; // 电弧长度/曲折/分叉
+    case ParticleType::Hail:      a=1.15f; b=1.10f; c=0.85f; break; // 默认高晶透+高光切面
+    case ParticleType::Lightning: a=2.0f; b=100.0f; c=0.80f; break; // 粗细/抖动幅度/分支概率
     case ParticleType::Fire:      a=0.90f; b=0.75f; c=0.75f; break; // 强度/湍流/热度
     case ParticleType::Firework:  a=0.85f; b=0.70f; c=0.65f; break; // 爆点亮度/曳尾/余烬闪烁
     case ParticleType::Firefly:   a=2.00f; b=0.60f; c=0.50f; break; // 飞行速度: 1=原速, 2=默认(×2), 范围0~10
@@ -90,12 +90,25 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     }
 }
 
-/// 四级特效默认值（目前仅水波使用：衰减速度）
+/// 四级特效默认值（水波:衰减; 火焰:分离度）
 inline float getDefaultVfxD(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
     case ParticleType::Ripple: return 0.90f; // 衰减速度
+    case ParticleType::Fire:   return 1.00f; // 分离度: 1=发射域×3 (4→12)
+    case ParticleType::Lightning: return 7.0f; // 递归深度 1-8
     default:                   return 0.60f;
+    }
+}
+
+/// 五级特效默认值（水波透视; 火焰升腾速度倍率）
+inline float getDefaultVfxE(ParticleType t) {
+    switch (t) {
+    case ParticleType::Splash:
+    case ParticleType::Ripple: return 0.0f;
+    case ParticleType::Fire:   return 1.00f; // 升腾倍率: 1=半速默认(speedBase=28)
+    case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
+    default:                   return 0.0f;
     }
 }
 
@@ -165,10 +178,13 @@ struct EmitterConfig {
     // 发射小数累积器 (CPU端维护, 防止低发射率丢帧)
     float emitAccumulator = 0.0f;
     // 类型特效参数 (雨/雪/闪电/体积火雾烟等, 含义随类型变化)
-    float vfxA = 0.7f;  // 主强度: 雨痕长度/雪蓬松/电弧长度/火焰强度/雾密度…
-    float vfxB = 0.6f;  // 次级: 水花/闪光/曲折/湍流/柔软度…
-    float vfxC = 0.5f;  // 三级: 水波/翻滚/分叉/热度/扩散…
-    float vfxD = 0.6f;  // 四级: 水波衰减速度（水波默认 0.90，见 getDefaultVfxD）
+    float vfxA = 0.7f;  // 主强度: 雨痕长度/雪蓬松/闪电粗细/火焰强度/雾密度…
+    float vfxB = 0.6f;  // 次级: 水花/闪光/闪电抖动/湍流/柔软度…
+    float vfxC = 0.5f;  // 三级: 水波/翻滚/闪电分支概率/热度/扩散…
+    float vfxD = 0.6f;  // 四级: 水波衰减 / 闪电递归深度(1-8)
+    float vfxE = 0.0f;  // 五级: 水波透视; 闪电: 光晕色相(兼容旧档)
+    // 闪电光晕 RGB (直接存储, 避免色相往返导致 ColorEdit 自动恢复)
+    float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f; // #38bdf8
 };
 
 // ============================================================================

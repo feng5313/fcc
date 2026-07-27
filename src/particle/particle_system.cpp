@@ -143,8 +143,8 @@ TypeParams getDefaultParams(ParticleType type) {
             p.sizeVariance = 3.0f;
             p.lifeBase = 2.8f;
             p.lifeVariance = 0.8f;
-            p.speedBase = 1200.0f; // 原滑条上限=正常基准; 可再往上调
-            p.speedVariance = 200.0f;
+            p.speedBase = 1600.0f; // 用户指定默认基准
+            p.speedVariance = 250.0f;
             p.bounceFactor = 0.55f;
             p.rotationSpeed = 2.5f;
             p.turbulenceFactor = 0.12f; // 低湍流, 禁止飘得像树叶
@@ -152,39 +152,39 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Lightning:
             p.windFactor = 0.0f;
-            p.sizeBase = 220.0f;  // 电弧尺度 (CS 段长/粗细跟此走)
-            p.sizeVariance = 40.0f;
-            p.lifeBase = 0.65f;
-            p.lifeVariance = 0.18f;
+            p.sizeBase = 100.0f; // 用户指定默认大小100
+            p.sizeVariance = 12.0f;
+            p.lifeBase = 0.48f;
+            p.lifeVariance = 0.10f;
             p.speedBase = 0.0f;
             p.rotationSpeed = 0.0f;
-            p.glowIntensity = 2.0f;
+            p.glowIntensity = 0.0f; // 预乘, 禁 additive 铁丝
             p.textureIndex = TEX_LIGHT_BASE;
             break;
         case ParticleType::Fire:
-            p.windFactor = 0.35f;
-            p.sizeBase = 72.0f;
-            p.sizeVariance = 18.0f;
-            p.lifeBase = 1.35f;
-            p.lifeVariance = 0.40f;
-            p.speedBase = 48.0f;
-            p.speedVariance = 16.0f;
+            p.windFactor = 0.08f;
+            p.sizeBase = 90.0f;   // 原180减半
+            p.sizeVariance = 10.0f;
+            p.lifeBase = 2.0f;
+            p.lifeVariance = 0.30f;
+            p.speedBase = 0.0f;   // 升腾靠体积 FS, 粒子不默认上升
+            p.speedVariance = 6.0f;
             p.rotationSpeed = 0.0f;
-            p.turbulenceFactor = 0.85f;
-            p.glowIntensity = 0.75f;
+            p.turbulenceFactor = 0.28f;
+            p.glowIntensity = 0.0f;
             p.textureIndex = TEX_FIRE_BASE;
             break;
         case ParticleType::Firework:
-            p.windFactor = 0.25f;
-            p.sizeBase = 36.0f;
-            p.sizeVariance = 14.0f;
-            p.lifeBase = 2.6f;
+            p.windFactor = 0.15f;
+            p.sizeBase = 58.0f;
+            p.sizeVariance = 16.0f;
+            p.lifeBase = 3.2f;
             p.lifeVariance = 0.8f;
-            p.speedBase = 320.0f; // 升空壳更猛
-            p.speedVariance = 100.0f;
-            p.glowIntensity = 1.8f;
+            p.speedBase = 520.0f; // 升空要够猛
+            p.speedVariance = 120.0f;
+            p.glowIntensity = 0.0f; // 预乘, 禁 additive 激光
             p.rotationSpeed = 0.0f;
-            p.turbulenceFactor = 0.35f;
+            p.turbulenceFactor = 0.25f;
             p.textureIndex = TEX_FW_BASE;
             break;
         case ParticleType::Steam:
@@ -256,10 +256,10 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::Rain:      return 10.0f;
         case ParticleType::Hail:      return 8.0f;   // 默认质量8 (终端约×雨)
         case ParticleType::Lightning: return 1.0f;
-        case ParticleType::Fire:      return -1.1f;  // 上升(浮力)
+        case ParticleType::Fire:      return 0.0f;   // 质量0: 升腾靠体积特效, 粒子不默认上升
         case ParticleType::Steam:     return 0.0f;   // 质量0: 缓升靠初速度+FS
         case ParticleType::Smoke:     return 0.0f;   // 质量0: 缓升靠初速度+FS
-        case ParticleType::Firework:  return 0.85f;  // 轻弹道: 初爆后快速减速下落
+        case ParticleType::Firework:  return 5.0f;   // 用户指定默认质量5
         case ParticleType::Splash:    return 0.0f;   // 贴地飞溅
         case ParticleType::Ripple:    return 0.0f;   // 贴地涟漪
         default:                      return 1.0f;

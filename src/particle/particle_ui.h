@@ -55,6 +55,8 @@ struct ParticleSettings {
     float vfxB = 0.6f;
     float vfxC = 0.5f;
     float vfxD = 0.6f; // 水波: 衰减速度（选中水波时默认 0.90）
+    float vfxE = 0.0f; // 水波透视; 闪电光晕色相(旧)
+    float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f; // 闪电光晕 RGB #38bdf8
     // 指定闭合曲线并集 → 限制水波/全部粒子显示范围 (图片级, 各 slot 共享)
     bool fxCurveClip = false;
     uint32_t fxCurveBits = 0xFFFFFFFFu; // bit i = 选用第 i 条曲线; 全 1=全选
@@ -119,6 +121,9 @@ public:
     // 激活/停用
     void setActive(bool active) { active_ = active; }
     bool isActive() const { return active_; }
+    int selectedType() const { return selectedType_; }
+    /// 水波透视滑条当前值 (面板编辑中的值; 渲染侧应与此同步)
+    float ripplePerspective() const { return vfxE_; }
     // 雨/水花/水波折射: 用图片像素缓存, 禁止全屏捕获
     bool needsSceneCapture() const { return false; }
     // 从 g_viewer 当前图同步到折射纹理 (GL 上下文内调用)
@@ -259,6 +264,8 @@ private:
     float vfxB_ = 0.6f;
     float vfxC_ = 0.5f;
     float vfxD_ = 0.6f; // 水波衰减速度（选中水波时默认 0.90）
+    float vfxE_ = 0.0f; // 水波透视
+    float glowR_ = 0.2196f, glowG_ = 0.7412f, glowB_ = 0.9725f; // 闪电光晕 RGB
 
     // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
     bool pendingKillAll_ = false;  // 需要killAllParticles
@@ -334,6 +341,7 @@ private:
     void createCustomEmitter(const ParticleSettings& s, std::vector<int>& outIds); // 自定义单粒子emitter
     void setMembersFromSettings(const ParticleSettings& s); // 仅设置成员变量(不创建emitter)
     void applyCustomParamsToEmitters(const std::vector<int>& ids); // 将自定义参数应用到指定emitter列表
+    void applyTypeDefaults(int typeIdx); // 切换类型: 全量重置参数+清场, 禁止串味
 
     // ImageArea 视图跟踪 (避免首帧/切图产生巨大 viewDelta)
     float lastImgWorldX_ = 0.0f, lastImgWorldY_ = 0.0f;
