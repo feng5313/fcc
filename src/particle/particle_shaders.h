@@ -344,6 +344,8 @@ void main(){
     float aeroTorquePitch = 0.0;
     float aeroTorqueRoll = 0.0;
     float aeroTorqueYaw = 0.0;
+    // 贴地后禁止翻滚扭矩 (雪花等落地仍滚的根因)
+    bool grounded = (pos.y <= uGround.x + 0.75);
 
     if(type<=1u) {
         // === 叶子/花瓣: 翻滚(tumbling) + 随机突变 ===
@@ -383,8 +385,8 @@ void main(){
                         + sin(time * flutterFreq * 1.5 + seed*8.0) * 45.0
                         + gustImpulse * 35.0;
         aeroTorqueYaw = sin(time * 2.0 + seed*8.0) * 8.0;
-    } else if(type==6u) {
-        // 雪花翻滚: typeBounce 槽位复用为 vfxC (CPU写入)
+    } else if(type==6u && !grounded) {
+        // 雪花翻滚: typeBounce 槽位复用为 vfxC (CPU写入); 贴地后停转
         float tumble = clamp(typeBounce, 0.0, 1.5);
         float tMul = 0.2 + tumble * 3.2;
         float spinFreq = 0.6 + tumble * 5.0;
@@ -393,7 +395,7 @@ void main(){
                          + gustImpulse * (8.0 + 22.0 * tumble)) * tMul;
         aeroTorqueRoll = (perlin3D(vec3(seed*0.2, time*(0.4+tumble), pos.x*0.01)) * (6.0+18.0*tumble)) * tMul;
         aeroTorqueYaw = (sin(time * (0.5+tumble*3.0) + seed*15.0) * (6.0+16.0*tumble)) * tMul;
-    } else if(isFlat) {
+    } else if(isFlat && !grounded) {
         // 其他扁平粒子: 随机旋转 + 阵风
         aeroTorquePitch = pitchNoise * turbFactor * 12.0 + gustImpulse * 15.0;
         aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.3, pos.x*0.01)) * 8.0;
@@ -402,6 +404,10 @@ void main(){
 
     // 旋转积分 (闪电领袖用 pitchVel 记延伸; 烟花 rollVel=gravity/pitchVel=decay/yawVel=seed 禁阻尼)
     if(type!=9u && type!=13u){
+    if(type==6u && grounded){
+        // 雪花落地: 角速度清零 + 姿态冻结 (禁继续滚)
+        pitchVel = 0.0; rollVel = 0.0; yawVel = 0.0;
+    } else {
     float pitchDamp = isFlat ? mix(0.86, 0.94, seedB) : 0.5;
     pitchVel += aeroTorquePitch*dt; pitchVel *= pitchDamp;
     // 限制最大角速度
@@ -414,6 +420,7 @@ void main(){
     float yawDamp = mix(0.88, 0.95, seedA);
     yawVel += aeroTorqueYaw*dt; yawVel *= yawDamp;
     roll += yawVel*dt * 0.3; // yaw投影到billboard的roll上
+    }
     }
     // === 寿命 ===
     life -= dt;
@@ -439,9 +446,10 @@ void main(){
             vel.xz *= max(0.0, 1.0 - 4.0*dt);
             if(type==15u) vel = vec3(0.0);
         } else if(isLight) {
-            // 轻粒子(叶/花瓣/蒲公英/雪): 柔和着陆, 不弹跳
+            // 轻粒子(叶/花瓣/蒲公英/雪): 柔和着陆, 不弹跳; 雪花彻底停转
             vel = vec3(vel.x*0.05, 0.0, vel.z*0.05);
-            pitchVel *= 0.1; rollVel *= 0.1;
+            pitchVel = 0.0; rollVel = 0.0; yawVel = 0.0;
+            if(type==6u) vel = vec3(0.0);
             life -= dt * 4.0; // 快速消亡
         } else {
             // 冰雹等: 优先类型 bounce, 否则全局地面 bounce
@@ -461,7 +469,7 @@ void main(){
     }
     } // type!=13u ground
     // === 火焰/蒸汽/烟雾: 轻膨胀 + 严禁冲向镜头 ===
-    bool isVolWx = ((type>=6u && type<=12u) && type!=8u && type!=9u) || type==14u || type==15u;
+    bool isVolWx = ((type>=7u && type<=12u) && type!=8u && type!=9u) || type==14u || type==15u;
     if(isVolWx){
         vel.z = clamp(vel.z, -22.0, 22.0);
         pos.z = clamp(pos.z, -80.0, 80.0);
@@ -936,7 +944,10 @@ void main(){
         }
         case 4: shapeParam=0.0; break;                  // Spark: 圆形billboard
         case 5: shapeParam=0.0; iyv=(rnd()-0.5)*1.0; break; // Firefly: 圆形发光billboard (移动同落叶飘移+Z)
-        case 6: shapeParam=0.9; initPitch=rnd()*3.14159; irv=(rnd()-0.5)*1.0; break; // Snow: 扁平mesh
+        case 6: // Snow: 双面 billboard; shapeParam>0.1 → 扁平气动翻滚
+            shapeParam=0.9; initPitch=rnd()*3.14159;
+            irv=(rnd()-0.5)*2.0; ipv=(rnd()-0.5)*1.5; iyv=(rnd()-0.5)*1.5;
+            break;
         case 7: shapeParam=0.0; break;                  // Rain: 条状billboard
         case 8: { // Hail: 10种相对大小
             float hsz[10]=float[10](1.00,0.72,1.18,0.88,1.35,0.52,1.50,0.78,1.10,0.95);
@@ -979,8 +990,12 @@ void main(){
         case 14: shapeParam=0.75+rnd()*0.7; break; // Splash: 撞击强度
         case 15: shapeParam=0.65+rnd()*0.55; break; // Ripple: 扩散强度
     }
-    // 体积天气: 严格限制冲向镜头的 Z 速度/尺寸 (防遮蔽+掉帧); 闪电走 billboard
-    bool isVolType = ((pt>=6u && pt<=12u) && pt!=8u && pt!=9u) || pt==14u || pt==15u;
+    // 体积天气: 严格限制冲向镜头的 Z 速度/尺寸 (防遮蔽+掉帧); 雪花/闪电走 billboard
+    bool isVolType = ((pt>=7u && pt<=12u) && pt!=8u && pt!=9u) || pt==14u || pt==15u;
+    if(pt==6u){
+        // 雪花: size=半宽px@1080, 与 UI 滑条一致 (禁旧体积路径 6~36 硬钳谎报)
+        psize = clamp(psize, 4.0, 150.0);
+    }
     if(isVolType){
         vel.z = clamp(vel.z + (rnd()-0.5)*sp*0.04, -18.0, 18.0);
         if(pt==7u) psize = clamp(psize, 4.0, 16.0);
@@ -1084,6 +1099,7 @@ uniform int uSkipMeshTypes;
 uniform float uTime;
 uniform float uFwTrail; // 烟花曳尾长度 (vfxB)
 uniform vec2 uEnvWind; // 火焰 VS 顶点风偏剪切
+uniform vec4 uTypeVfx[16]; // 雪花蓬松→尺寸等
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vFlipScale;
 out float vBlink;
@@ -1129,8 +1145,8 @@ void main(){
     uint type=uint(typeF);
     vType=type;
     vAtlasColor=0;
-    // 禁止billboard: 叶/瓣/纸 + 体积天气; 闪电9/火焰10 走 billboard
-    if(type<=3u || (type>=6u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u){
+    // 禁止billboard: 叶/瓣/纸 + 体积天气; 雪花6/闪电9/火焰10 走 billboard
+    if(type<=3u || (type>=7u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
     // additive 仅火星/萤火虫; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
@@ -1148,7 +1164,12 @@ void main(){
     if(type==11u||type==12u) rs *= 2.35;
     // 闪电段: 可见粗细 (大小由 CS boltScale 决定)
     if(type==9u) rs *= 1.05;
-    if(type==6u) rs *= 1.85;
+    if(type==6u){
+        // 雪花 billboard: size = 1080p 下半宽像素 (与 UI「大小」1:1)
+        // 蓬松度轻微改尺寸 — 与旧 mesh 路径 sizeMul 一致; 禁止额外 1.85 放大
+        float fluff=clamp(uTypeVfx[6].x,0.0,1.5);
+        rs *= mix(0.85,1.25,fluff/1.5);
+    }
     if(type==8u) rs *= 1.55;
     if(type==7u && vSplash > 0.5) rs *= 2.4;
     if(type==14u) rs *= 0.69; // 原 2.3, 减小70%
@@ -2062,13 +2083,12 @@ void main(){
         return;
     }
 
-    // 天气/体积: 全部纯 GPU 程序化, 禁止 sampleAtlas
-    if(vType==6u || vType==7u || vType==9u || vType==10u || vType==11u || vType==12u || vType==14u || vType==15u){
+    // 天气/体积: 纯 GPU 程序化 (雪花改 atlas 双面面片, 不走此支)
+    if(vType==7u || vType==9u || vType==10u || vType==11u || vType==12u || vType==14u || vType==15u){
         vec3 rgb; float a;
         if(vType==7u) renderRain(rgb, a);
         else if(vType==14u) renderSplash(rgb, a, uTypeVfx[14].x, uTypeVfx[14].y, uTypeVfx[14].z);
         else if(vType==15u) renderRipple(rgb, a, uTypeVfx[15].x, uTypeVfx[15].y, uTypeVfx[15].z);
-        else if(vType==6u) renderSnowFlake(rgb, a);
         else if(vType==9u) renderLightning(rgb, a);
         else if(vType==10u) renderFire(rgb, a);
         else volumetricRaymarch(rgb, a);
@@ -2078,9 +2098,16 @@ void main(){
         return;
     }
 
+    // 雪花: 翻滚时 pitch 负值翻转 UV, 体现双面面片
     vec4 tc = sampleAtlas(vUV);
     float lifeAlpha=smoothstep(0.0,0.1,vLifeRatio);
     float a=tc.a*vColor.a*lifeAlpha;
+    if(vType==6u){
+        // 闪光特效: 轻微提亮 (不改外形)
+        float sparkle = clamp(uTypeVfx[6].y, 0.0, 1.5);
+        float tw = 0.85 + 0.15 * sin(uTime * (4.0 + 6.0 * sparkle) + vSeed * 0.02);
+        a *= mix(1.0, tw, clamp(sparkle / 1.5, 0.0, 1.0) * 0.55);
+    }
     if(a<0.005) discard;
     vec3 col;
     if(vGlow>0.0){

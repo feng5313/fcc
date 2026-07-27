@@ -711,7 +711,8 @@ bool ParticleMeshLibrary::init() {
     meshes[3]  = generatePaperMesh(0.15f);
     ParticleMesh volBox = generateVolumeBoxMesh();
     ParticleMesh volBoxHi = generateVolumeBoxMeshSubdiv(6);
-    meshes[6]  = volBox; // Snow volume
+    // Snow(6): 双面 billboard 贴图面片, 不走 mesh
+    meshes[6]  = ParticleMesh{};
     // Rain(7): 体积盒保留占位; 雨丝+配套水花/水波走全屏 FS
     meshes[7]  = volBoxHi;
     meshes[8]  = generateHailMesh(0.42f, 14, 1); // Hail: 软法线封闭 mesh

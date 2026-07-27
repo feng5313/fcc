@@ -1468,9 +1468,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         for (int t = 0; t < 16; t++) {
             if (meshCounts_[t] <= 0) continue;
             // 雨 mesh discard; 冰雹已单独 pass; 独立水花/水波已改全图高度场
-            // 冰雹单独; 闪电/火焰改 billboard (禁立方体盒面片); 水花/水波全图
-            // 冰雹单独; 闪电/火焰/烟花走 billboard; 水花/水波全图
-            if (t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
+            // 冰雹单独; 雪花/闪电/火焰/烟花走 billboard; 水花/水波全图
+            if (t == 6 || t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
             if ((mask & (1u << t)) == 0) continue;
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
@@ -1481,9 +1480,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         myBindVertexArray(0);
     }
 
-    // ===== Pass 2: Billboard — Spark/Firefly/Lightning/Fire/Firework =====
-    // Fire 走 billboard 体积步进 (椭球域), 禁止 mesh 立方体面片
-    const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 9) | (1u << 10) | (1u << 13);
+    // ===== Pass 2: Billboard — Snow/Spark/Firefly/Lightning/Fire/Firework =====
+    // Snow: 双面贴图面片; Fire: 椭球体积步进; 禁止 mesh 立方体面片
+    const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 13);
     const bool needBillboard = (drawTypeMask_ & bbMask) != 0;
     if (needBillboard && gpu_->renderProgram) {
         glUseProgram(gpu_->renderProgram);
@@ -1604,7 +1603,7 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
         case 3: shapeParam = 1.0f; break;  // Paper
         case 4: shapeParam = 0.0f; break;  // Spark
         case 5: shapeParam = 0.0f; break;  // Firefly
-        case 6: shapeParam = 0.9f; break;  // Snow
+        case 6: shapeParam = 0.9f; break;  // Snow billboard (flat aero)
         case 7: shapeParam = 0.0f; break;  // Rain
         case 8: shapeParam = 0.2f; break;  // Hail
         case 9: shapeParam = 0.0f; break;  // Lightning

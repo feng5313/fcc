@@ -1939,8 +1939,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
     // 体积天气硬上限: 防冲镜遮蔽/掉帧
     {
         int t = selType;
-        // 体积天气 (不含冰雹 — 冰雹走封闭实体 mesh)
-        bool vol = ((t >= 6 && t <= 12) && t != 8) || t == 15;
+        // 体积天气 (不含雪花 billboard / 冰雹实体 mesh)
+        bool vol = ((t >= 7 && t <= 12) && t != 8) || t == 15;
         if (vol) {
             e.dirZ = 0.0f; // 禁止默认冲镜头
             if (t == 11 || t == 12) {

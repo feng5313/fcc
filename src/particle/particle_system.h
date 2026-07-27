@@ -36,7 +36,7 @@ enum class ParticleType : uint32_t {
     Paper       = 3,   // 纸片 (翻滚+阻力)
     Spark       = 4,   // 火星 (上升+重力+衰减)
     Firefly     = 5,   // 萤火虫 (发光+随机游走)
-    Snow        = 6,   // 雪花 (缓慢飘落+旋转)
+    Snow        = 6,   // 雪花 (双面 billboard 贴图面片 + 翻滚)
     Rain        = 7,   // 雨 (直线快速下落 → 落地配套水花/水波)
     Hail        = 8,   // 冰雹 (快速下落+反弹)
     Lightning   = 9,   // 闪电 (瞬时+闪灭)

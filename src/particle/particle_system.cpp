@@ -114,8 +114,9 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Snow:
             p.windFactor = 1.5f;
-            p.sizeBase = 60.0f;
-            p.sizeVariance = 12.0f;
+            // billboard 半宽(px@1080); 相对原默认 36 再 ×0.2
+            p.sizeBase = 7.2f;
+            p.sizeVariance = 2.0f;
             p.lifeBase = 15.0f;
             p.lifeVariance = 5.0f;
             p.speedBase = 10.0f;
@@ -252,7 +253,7 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::Paper:     return 5.0f;
         case ParticleType::Spark:     return 1.25f;
         case ParticleType::Firefly:   return 0.0f;   // 漂浮
-        case ParticleType::Snow:      return 2.0f;
+        case ParticleType::Snow:      return 1.0f;
         case ParticleType::Rain:      return 10.0f;
         case ParticleType::Hail:      return 8.0f;   // 默认质量8 (终端约×雨)
         case ParticleType::Lightning: return 1.0f;
