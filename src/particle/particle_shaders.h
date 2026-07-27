@@ -1756,7 +1756,11 @@ void renderFire(inout vec3 rgb, inout float alpha){
     // UV 圆角淡出 (几何已随风剪切, 无空域竖条)
     vec2 uvEdge = vUV * 2.0 - 1.0;
     dens *= 1.0 - smoothstep(0.92, 1.0, length(uvEdge * vec2(1.0, 0.92)));
-    dens *= smoothstep(0.0,0.08,vLifeRatio)*smoothstep(0.0,0.20,1.0-vLifeRatio*0.05);
+    // 寿命前 1/4 淡入、后 1/4 淡出 (线性; 禁短 smoothstep 闪现/闪灭)
+    {
+        float ageN = clamp(1.0 - vLifeRatio, 0.0, 1.0);
+        dens *= clamp(ageN / 0.25, 0.0, 1.0) * clamp(vLifeRatio / 0.25, 0.0, 1.0);
+    }
     dens = max(dens, 0.0);
 
     float axis = exp(-(xd*xd)*1.8);
@@ -2723,7 +2727,10 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   // 生消改乘最终 alpha (见 volumetricRaymarchAll); dens 不乘, 避免 raymarch 早饱和只剩~1s观感
   lifeGate=1.0;
  } else if(type==10u){
-  lifeGate*=mix(0.65,1.0,smoothstep(0.0,0.3,age))*death;
+  // 火焰 billboard 主路径自管 25%/25%; mesh 备用也用同规则
+  float tin=clamp(age/0.25,0.0,1.0);
+  float tout=clamp(vLifeRatio/0.25,0.0,1.0);
+  lifeGate=tin*tout;
  }
  vec3 adv=-vVel*(0.0015+0.001*age);
  float tSlow=uTime*0.15;
