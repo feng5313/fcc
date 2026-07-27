@@ -158,6 +158,11 @@ void I18n::initDefaults() {
         "「水面」线框用于限制水波范围; 无水面线框时水波全图适用";
     t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
         "仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。";
+    t["透视效果"] = "透视效果";
+    t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
+        "0=俯视; 1=立看水平面, 底角20°等腰三角且底边放大覆盖≥半图(下大上小且扁)";
+    t["0=俯视; 1=立看水平面, 底角20°等腰三角且底边放大覆盖≥半图(下大上小且扁)"] =
+        "0=俯视; 1=立看水平面, 底角20°等腰三角且底边放大覆盖≥半图(下大上小且扁)";
     t["线框"] = "线框";
     t["启用独立物理参数"] = "启用独立物理参数";
     t["质量系数"] = "质量系数";
@@ -232,6 +237,11 @@ void I18n::initDefaults() {
         "Water curves clip ripples; if none, ripples apply full-image";
     t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
         "Particles only inside selected curves. Ripples use curves marked Water.";
+    t["透视效果"] = "Perspective";
+    t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
+        "0=top-down; 1=side view, 20° triangle with enlarged base covering ≥half image";
+    t["0=俯视; 1=立看水平面, 底角20°等腰三角且底边放大覆盖≥半图(下大上小且扁)"] =
+        "0=top-down; 1=side view, 20° triangle with enlarged base covering ≥half image";
     t["线框"] = "Curve";
     t["启用独立物理参数"] = "Enable independent physics";
     t["质量系数"] = "Mass factor";
@@ -845,6 +855,9 @@ void I18n::initDefaults() {
         "「水面」曲線で波紋範囲を制限; なければ全画面";
     t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
         "選択した曲線内のみ粒子を表示。波紋は「水面」曲線で範囲指定。";
+    t["透视效果"] = "透視効果";
+    t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
+        "0=俯瞰; 1=水平面を立視、底角20°二等辺(下大上小・扁平)";
     t["线框"] = "曲線";
     t["启用独立物理参数"] = "独立物理パラメータを有効化";
     t["质量系数"] = "質量係数";
@@ -1438,6 +1451,9 @@ void I18n::initDefaults() {
         "Courbes Eau limitent les ondulations; sinon plein écran";
     t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
         "Particules dans les courbes cochées. Ondulations = courbes Eau.";
+    t["透视效果"] = "Perspective";
+    t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
+        "0=vue dessus; 1=plan d'eau, triangle 20° (proche grand, loin plat)";
     t["线框"] = "Courbe";
     t["启用独立物理参数"] = "Activer physique indépendante";
     t["质量系数"] = "Facteur de masse";
@@ -2039,6 +2055,9 @@ void I18n::initDefaults() {
         "Wasser-Kurven begrenzen Wellen; sonst vollflächig";
     t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
         "Partikel nur in gewählten Kurven. Wellen = Wasser-Kurven.";
+    t["透视效果"] = "Perspektive";
+    t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
+        "0=Draufsicht; 1=Wasserfläche, 20°-Dreieck (nah groß, fern flach)";
     t["线框"] = "Kurve";
     t["启用独立物理参数"] = "Unabhängige Physik aktivieren";
     t["质量系数"] = "Massenfaktor";
@@ -2640,6 +2659,9 @@ void I18n::initDefaults() {
         "Curvas Agua limitan ondas; si no hay, imagen completa";
     t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
         "Partículas solo en curvas marcadas. Ondas = curvas Agua.";
+    t["透视效果"] = "Perspectiva";
+    t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
+        "0=cenital; 1=plano de agua, triángulo 20° (cerca grande, lejos plano)";
     t["线框"] = "Curva";
     t["启用独立物理参数"] = "Activar física independiente";
     t["质量系数"] = "Factor de masa";

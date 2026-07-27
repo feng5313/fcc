@@ -4,7 +4,7 @@
 //
 // 坐标约定 (D3D 原生, 禁止混用 WebGL 底左):
 //   高度场 / 场景采样 UV: (0,0)=左上
-//   落点与 render 用同一 windowToRippleUV
+//   落点与 render 用同一 screen→HF 映射 (perspective 时含 1/z)
 // ============================================================================
 #ifdef FCC_USE_DX11
 
@@ -19,6 +19,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <cstddef>
 #include <cstdio>
 #include <cstdarg>
 #include <algorithm>
@@ -145,7 +146,12 @@ float4 main(PS_IN i) : SV_Target {
 }
 )";
 
-// i.uv 顶左 → 与 CPU windowToRippleUV 同一 letterbox 高度场 UV
+// i.uv 顶左; perspective 0=俯视 1=极限
+// ---------------------------------------------------------------------------
+// 显示区: 等腰三角 Htri=lerp(1,1/2,p), 顶角150°(底角15°), 落点=采样同一公式
+// 波纹形状: 正方形内接圆 → 宽1×高 eH 矩形内接椭圆; eH=lerp(1,1/6,p)
+//   (HF 等圆经 xEllip=eH/Htri 横向压缩后, 屏上环高宽比=eH; 非压缩显示区高度)
+// ---------------------------------------------------------------------------
 static const char* kPSRender = R"(
 cbuffer CB : register(b0) {
     float2 delta;
@@ -155,12 +161,44 @@ cbuffer CB : register(b0) {
     float2 imageCenter;
     float2 imageDisp;
     float2 cosSin;
+    float perspective;
+    float aspect;
+    float2 _padPersp;
 };
 Texture2D sceneTex : register(t0);
 Texture2D ripplesTex : register(t1);
 Texture2D maskTex : register(t2);
 SamplerState samp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+static const float PI = 3.141592653589793;
+static const float BASE_ANG = 15.0 * PI / 180.0; // 顶角150° → 底角15°
+
+float2 screenToHf(float2 s, float p, float asp,
+                  out float tNear, out float rowHalf, out float dHyDsy, out float xMap) {
+    float Htri = lerp(1.0, 0.5, p);          // 显示三角高度 (p=1 → 半屏)
+    float eH = lerp(1.0, 1.0 / 6.0, p);      // 波纹椭圆高/宽 (p=1 → 1/6)
+    float xEllip = eH / max(Htri, 1e-4);     // 等圆→目标椭圆的额外 X 压缩
+    float apexY = 1.0 - Htri;
+    float tanA = tan(BASE_ANG);
+    tNear = s.y; rowHalf = 0.5; dHyDsy = 1.0; xMap = 1.0;
+    if (p < 1e-4) return s;
+
+    float t = 0.0;
+    if (s.y > apexY)
+        t = saturate((s.y - apexY) / max(Htri, 1e-4));
+    tNear = t;
+    float rowHalfPersp = min(0.5, t * Htri / max(tanA * asp, 1e-4));
+    rowHalf = lerp(0.5, rowHalfPersp, p);
+    dHyDsy = lerp(1.0, 1.0 / max(Htri, 1e-4), p);
+    float xMapGeo = 0.5 / max(rowHalf, 1e-4); // 行宽展开 → 三角扩散
+    xMap = xMapGeo * xEllip;                  // ×椭圆压缩 → 单环高宽比=eH
+
+    float2 h;
+    h.x = 0.5 + (s.x - 0.5) * xMap;
+    h.y = lerp(s.y, t, p);
+    return h;
+}
+
 float4 main(PS_IN i) : SV_Target {
     float4 plain = sceneTex.Sample(samp, i.uv);
     float m = 1.0;
@@ -174,13 +212,27 @@ float4 main(PS_IN i) : SV_Target {
         else m = maskTex.Sample(samp, iuv).r;
         if (m < 0.001) return plain;
     }
-    float2 ripplesCoord = i.uv * containerRatio + (1.0 - containerRatio) * 0.5;
+    float p = saturate(perspective);
+    float asp = max(aspect, 1e-4);
+    float2 s = i.uv;
+    float tNear = s.y, rowHalf = 0.5, dHyDsy = 1.0, xMap = 1.0;
+    float2 hf = screenToHf(s, p, asp, tNear, rowHalf, dHyDsy, xMap);
+    if (p > 1e-4) {
+        float Htri = lerp(1.0, 0.5, p);
+        float apexY = 1.0 - Htri;
+        if (s.y <= apexY) return plain;
+        if (abs(s.x - 0.5) > rowHalf) return plain;
+    }
+    float2 ripplesCoord = saturate(hf) * containerRatio + (1.0 - containerRatio) * 0.5;
+    float2 dUx = float2(delta.x * xMap * containerRatio.x, 0);
+    float2 dUy = float2(0, delta.y * max(dHyDsy, 1e-4) * containerRatio.y);
     float height = ripplesTex.Sample(samp, ripplesCoord).r;
-    float heightX = ripplesTex.Sample(samp, float2(ripplesCoord.x + delta.x, ripplesCoord.y)).r;
-    float heightY = ripplesTex.Sample(samp, float2(ripplesCoord.x, ripplesCoord.y + delta.y)).r;
-    float3 dx = float3(delta.x, heightX - height, 0);
-    float3 dy = float3(0, heightY - height, delta.y);
-    float2 offset = -normalize(cross(dy, dx)).xz;
+    float heightX = ripplesTex.Sample(samp, ripplesCoord + dUx).r;
+    float heightY = ripplesTex.Sample(samp, ripplesCoord + dUy).r;
+    float3 dxv = float3(delta.x * xMap, heightX - height, 0);
+    float3 dyv = float3(0, heightY - height, delta.y * max(dHyDsy, 1e-4));
+    float2 offset = -normalize(cross(dyv, dxv)).xz;
+    offset *= lerp(1.0, lerp(0.30, 1.25, tNear), p);
     float specular = pow(max(0.0, dot(offset, normalize(float2(-0.6, 1.0)))), 4.0);
     float4 bg = sceneTex.Sample(samp, saturate(i.uv + offset * perturbance));
     float4 warped = float4(bg.rgb + specular * bg.a, bg.a);
@@ -198,7 +250,13 @@ struct CBRender {
     float imageCenter[2];
     float imageDisp[2];
     float cosSin[2];
+    float perspective; // offset 48 — 须与 HLSL cb0[3].x 一致
+    float aspect;      // offset 52
+    float padPersp[2];
 };
+static_assert(sizeof(CBRender) == 64, "CBRender must be 64 bytes for DX11 cbuffer");
+static_assert(offsetof(CBRender, perspective) == 48, "perspective @48");
+static_assert(offsetof(CBRender, aspect) == 52, "aspect @52");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_psDrop = nullptr;
@@ -226,7 +284,7 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 5;
+static constexpr int kShaderGen = 16;
 
 // 轨迹平滑: 滤波后的指针 + 上次落点 (沿平滑轨迹取样)
 float s_smX = -1, s_smY = -1;
@@ -246,6 +304,50 @@ void windowToRippleUV(float x, float y, float W, float H, float& u, float& v) {
     u = x / L + (L - W) / (2.0f * L);
     v = y / L + (L - H) / (2.0f * L);
 }
+
+// 与 HLSL screenToHf 一致, 再 letterbox
+// 显示 Htri→1/2; 波纹椭圆 eH→1/6 (xEllip=eH/Htri)
+void windowToRippleUVPersp(float x, float y, float W, float H, float persp,
+                           float& u, float& v) {
+    const float p = (std::max)(0.0f, (std::min)(1.0f, persp));
+    if (p < 1e-5f || W < 1.0f || H < 1.0f) {
+        windowToRippleUV(x, y, W, H, u, v);
+        return;
+    }
+    const float sx = x / W;
+    const float sy = y / H;
+    const float asp = W / (std::max)(H, 1e-4f);
+    const float Htri = 1.0f + (0.5f - 1.0f) * p;
+    const float eH = 1.0f + (1.0f / 6.0f - 1.0f) * p;
+    const float xEllip = eH / (std::max)(Htri, 1e-4f);
+    const float apexY = 1.0f - Htri;
+    const float tanA = std::tan(15.0f * 3.141592653589793f / 180.0f);
+
+    float t = 0.0f;
+    if (sy > apexY) {
+        t = (sy - apexY) / (std::max)(Htri, 1e-4f);
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+    }
+    const float rowHalfPersp =
+        (std::min)(0.5f, t * Htri / (std::max)(tanA * asp, 1e-4f));
+    const float rowHalf = 0.5f + (rowHalfPersp - 0.5f) * p;
+    const float xMapGeo = 0.5f / (std::max)(rowHalf, 1e-4f);
+    const float xMap = xMapGeo * xEllip;
+    float hx = 0.5f + (sx - 0.5f) * xMap;
+    float hy = sy + (t - sy) * p;
+    if (hx < 0.0f) hx = 0.0f;
+    if (hx > 1.0f) hx = 1.0f;
+    if (hy < 0.0f) hy = 0.0f;
+    if (hy > 1.0f) hy = 1.0f;
+
+    float L = (std::max)(W, H);
+    u = hx * (W / L) + (L - W) / (2.0f * L);
+    v = hy * (H / L) + (L - H) / (2.0f * L);
+}
+
+
+float s_perspective = 0.0f;
 
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
@@ -302,7 +404,7 @@ bool ensureShaders() {
     if (!compilePS(kPSRender, &s_psRender)) return false;
 
     D3D11_BUFFER_DESC cbd = {};
-    cbd.ByteWidth = 64;
+    cbd.ByteWidth = 64; // CBRender (含 perspective)
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -495,31 +597,52 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
 
 void dropAt(float x, float y, float elW, float elH, float radiusPx, float strength, const char* kind) {
     if (elW < 1 || elH < 1) return;
+
+    // 透视>0: 只在半高三角内落点
+    float sx = x / elW, sy = y / elH;
+    float Htri = 1.0f, eH = 1.0f, apexY = 0.0f, rowHalf = 0.5f, xMap = 1.0f, t = sy;
+    if (s_perspective > 1e-5f) {
+        const float p = s_perspective;
+        Htri = 1.0f + (0.5f - 1.0f) * p;
+        eH = 1.0f + (1.0f / 6.0f - 1.0f) * p;
+        apexY = 1.0f - Htri;
+        const float asp = elW / (std::max)(elH, 1e-4f);
+        const float tanA = std::tan(15.0f * 3.141592653589793f / 180.0f);
+        if (sy <= apexY) {
+            diagLog("DROP skip outside tri (above apex) sy=%.3f apex=%.3f p=%.2f\n",
+                    sy, apexY, p);
+            return;
+        }
+        t = (sy - apexY) / (std::max)(Htri, 1e-4f);
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        const float rowHalfPersp =
+            (std::min)(0.5f, t * Htri / (std::max)(tanA * asp, 1e-4f));
+        rowHalf = 0.5f + (rowHalfPersp - 0.5f) * p;
+        if (std::fabs(sx - 0.5f) > rowHalf) {
+            diagLog("DROP skip outside tri |dx|=%.3f rowHalf=%.3f p=%.2f\n",
+                    std::fabs(sx - 0.5f), rowHalf, p);
+            return;
+        }
+        const float xEllip = eH / (std::max)(Htri, 1e-4f);
+        const float xMapGeo = 0.5f / (std::max)(rowHalf, 1e-4f);
+        xMap = xMapGeo * xEllip;
+    }
+
     float L = (std::max)(elW, elH);
     CBDrop cb = {};
-    windowToRippleUV(x, y, elW, elH, cb.dropUV[0], cb.dropUV[1]);
-    // jquery 原式: radiusPx/L — 禁止再放大成「油坑」
+    windowToRippleUVPersp(x, y, elW, elH, s_perspective, cb.dropUV[0], cb.dropUV[1]);
     cb.radius = radiusPx / L;
     cb.strength = strength;
 
-    float backX = 0, backY = 0;
-    rippleUVToWindow(cb.dropUV[0], cb.dropUV[1], elW, elH, backX, backY);
-    float radiusTexels = cb.radius * (float)s_res;
-
-    POINT sp = {};
-    GetCursorPos(&sp);
-    POINT cp = sp;
-    if (g_hwnd) ScreenToClient(g_hwnd, &cp);
-
     diagLog(
-        "DROP %s inputPx=(%.1f,%.1f) dropUV=(%.4f,%.4f) backPx=(%.1f,%.1f) "
-        "rUV=%.5f rTex=%.1f rPx=%.1f res=%d str=%.3f "
-        "screen=(%d,%d) client=(%d,%d)\n",
+        "DROP %s inputPx=(%.1f,%.1f) dropUV=(%.4f,%.4f) "
+        "p=%.2f Htri=%.2f eH=%.3f xMap=%.2f rowHalf=%.3f t=%.3f "
+        "rPx=%.1f str=%.3f\n",
         kind ? kind : "?",
-        x, y, cb.dropUV[0], cb.dropUV[1], backX, backY,
-        cb.radius, radiusTexels, radiusPx, s_res, strength,
-        (int)sp.x, (int)sp.y, (int)cp.x, (int)cp.y);
-
+        x, y, cb.dropUV[0], cb.dropUV[1],
+        s_perspective, Htri, eH, xMap, rowHalf, t,
+        radiusPx, strength);
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psDrop,
                s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
     std::swap(s_write, s_read);
@@ -541,7 +664,7 @@ void updateSim(float damp) {
     std::swap(s_write, s_read);
 }
 
-void applyRender(float perturbance) {
+void applyRender(float perturbance, float perspective) {
     CBRender cb = {};
     float d = 1.0f / (float)s_res;
     cb.delta[0] = d;
@@ -558,6 +681,20 @@ void applyRender(float perturbance) {
     cb.imageDisp[1] = map.dispH;
     cb.cosSin[0] = map.cosR;
     cb.cosSin[1] = map.sinR;
+    cb.perspective = perspective;
+    if (cb.perspective < 0.0f) cb.perspective = 0.0f;
+    if (cb.perspective > 1.0f) cb.perspective = 1.0f;
+    cb.aspect = (g_dx11.height > 0)
+                    ? ((float)g_dx11.width / (float)g_dx11.height)
+                    : 1.0f;
+
+    static float s_loggedPersp = -1.0f;
+    if (std::fabs(cb.perspective - s_loggedPersp) > 0.01f) {
+        s_loggedPersp = cb.perspective;
+        diagLog("PERSP applyRender=%.3f aspect=%.3f mask=%.0f %dx%d\n",
+                cb.perspective, cb.aspect, cb.useMask,
+                g_dx11.width, g_dx11.height);
+    }
 
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     drawQuadTo(rtv, g_dx11.width, g_dx11.height, s_psRender,
@@ -603,6 +740,24 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     if (!ensureHeight((std::max)(64, res))) return;
     if (!captureScene()) return;
+
+    s_perspective = p.perspective;
+    if (s_perspective < 0.0f) s_perspective = 0.0f;
+    if (s_perspective > 1.0f) s_perspective = 1.0f;
+
+    // 透视跳变时清空高度场, 避免旧矩形波残留掩盖三角压缩
+    {
+        static float s_prevPersp = -1.0f;
+        if (s_prevPersp < 0.0f)
+            s_prevPersp = s_perspective;
+        if (std::fabs(s_perspective - s_prevPersp) > 0.04f) {
+            float clear[4] = {0, 0, 0, 0};
+            if (s_heightRtv[0]) g_dx11.context->ClearRenderTargetView(s_heightRtv[0], clear);
+            if (s_heightRtv[1]) g_dx11.context->ClearRenderTargetView(s_heightRtv[1], clear);
+            diagLog("PERSP clearHF %.3f -> %.3f\n", s_prevPersp, s_perspective);
+            s_prevPersp = s_perspective;
+        }
+    }
 
     float strengthMul = p.strengthScale > 0 ? p.strengthScale : 1.0f;
     const float moveStr = kMoveStrength * strengthMul;
@@ -719,7 +874,8 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
 
-    applyRender(p.perturbance > 0 ? p.perturbance : 0.03f);
+    applyRender(p.perturbance > 0 ? p.perturbance : 0.03f,
+                p.perspective);
 
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);

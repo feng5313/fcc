@@ -292,7 +292,8 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc && !isCli; i++) {
       if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help") ||
           !strncmp(argv[i], "--convert", 9) ||
-          !strcmp(argv[i], "--gen-shader-cache")) {
+          !strcmp(argv[i], "--gen-shader-cache") ||
+          !strcmp(argv[i], "--test-particle-gl")) {
         isCli = true;
       }
     }
@@ -391,6 +392,43 @@ int main(int argc, char **argv) {
     return (got == expect) ? 0 : 2;
   }
 #endif
+
+  // 粒子 OpenGL 着色器冒烟测试（无窗口业务逻辑）
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--test-particle-gl") != 0)
+      continue;
+    DeleteFileA("C:\\Tools\\fcc\\particle_shader_error.txt");
+    if (!glfwInit()) {
+      cliPrint("错误: glfwInit 失败\n");
+      return 1;
+    }
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    GLFWwindow* w = glfwCreateWindow(16, 16, "particle_gl_test", nullptr, nullptr);
+    if (!w) {
+      cliPrint("错误: 无法创建 GL 4.3 上下文\n");
+      return 2;
+    }
+    glfwMakeContextCurrent(w);
+    if (imgl3wInit() != 0) {
+      cliPrint("错误: imgl3wInit 失败\n");
+      return 3;
+    }
+    bool ok = particles::initParticleUI(1280, 720);
+    cliPrint("粒子系统初始化: %s\n", ok ? "OK" : "FAIL");
+    if (!ok)
+      cliPrint("详见 C:\\Tools\\fcc\\particle_shader_error.txt\n");
+    if (particles::g_particleUI) {
+      particles::g_particleUI->shutdown();
+      delete particles::g_particleUI;
+      particles::g_particleUI = nullptr;
+    }
+    glfwDestroyWindow(w);
+    glfwTerminate();
+    return ok ? 0 : 10;
+  }
 
 #ifdef _WIN32
   killExistingInstance();
@@ -746,20 +784,24 @@ int main(int argc, char **argv) {
   static bool s_particleInitDone = false;
   static ParticleDxInterop s_particleInterop;
   auto ensureParticleSystem = [&](bool openPanel) -> bool {
-    if (s_particleInitDone)
-      return particles::g_particleUI != nullptr;
-    s_particleInitDone = true;
+    // 上次失败也允许重试 (勿永久锁死 s_particleInitDone)
+    if (s_particleInitDone && particles::g_particleUI)
+      return true;
+    if (!s_particleInitDone)
+      s_particleInitDone = true;
     dbgPrint("[fcc] >>> 粒子系统懒加载初始化\n");
     double tPartInit = platformGetTime();
     if (!glfwInit()) {
       dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n");
+      s_particleInitDone = false;
       return false;
     }
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glParticleCtx = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
+    if (!glParticleCtx)
+      glParticleCtx = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
     bool ok = false;
     if (glParticleCtx) {
       glfwMakeContextCurrent(glParticleCtx);
@@ -780,10 +822,17 @@ int main(int argc, char **argv) {
         }
       } else {
         dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
+        s_particleInitDone = false; // 允许下次再试
+        FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
+        if (ef) {
+          fprintf(ef, "\n---- initParticleUI FAILED ----\n");
+          fclose(ef);
+        }
       }
       glfwMakeContextCurrent(nullptr);
     } else {
       dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
+      s_particleInitDone = false;
     }
     glfwDefaultWindowHints();
     dbgPrint("[fcc] 粒子系统初始化耗时: %.0fms\n",
@@ -1312,9 +1361,22 @@ int main(int argc, char **argv) {
             if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
             if (rp.damp < 0.90f) rp.damp = 0.90f;
             if (rp.damp > 0.9998f) rp.damp = 0.9998f;
-            break;
+            // 透视: 取所有水波 emitter 的 max(vfxE); 再与面板滑条取 max
+            // (旧逻辑 break 首个 emitter → 多 slot 时 UI 改了当前槽但渲染仍读到 vfxE=0)
+            if (e.vfxE > rp.perspective) rp.perspective = e.vfxE;
+            // 注意: 不 break, 扫完全部 Ripple
           }
         }
+        // 面板滑条是编辑中的真值 (选中水波时直接覆盖 emitter 聚合值)
+        if (particles::g_particleUI) {
+          int st = particles::g_particleUI->selectedType();
+          if (st == (int)particles::ParticleType::Ripple ||
+              st == (int)particles::ParticleType::Splash) {
+            rp.perspective = particles::g_particleUI->ripplePerspective();
+          }
+        }
+        if (rp.perspective < 0.0f) rp.perspective = 0.0f;
+        if (rp.perspective > 1.0f) rp.perspective = 1.0f;
         // 屏幕 → 客户区 → DX backbuffer 像素 (与高度场顶左原点一致)
         float mx = 0.0f, my = 0.0f;
         {
