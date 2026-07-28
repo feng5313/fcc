@@ -12,6 +12,7 @@
 #include "particle_shaders.h"
 #include "particle_mesh.h"
 #include "particle_textures.h"
+#include "firework_sfx.h"
 #include "log.h"
 
 #ifndef GLFW_INCLUDE_NONE
@@ -43,6 +44,7 @@ typedef void (*PFN_DELETEVERTEXARRAYS)(GLsizei, const GLuint*);
 typedef void (*PFN_GENERATEMIPMAP)(void);
 typedef void* (*PFN_MAPBUFFER)(GLenum, GLenum);
 typedef GLboolean (*PFN_UNMAPBUFFER)(GLenum);
+typedef void (*PFN_GETBUFFERSUBDATA)(GLenum, GLintptr, GLsizeiptr, void*);
 typedef GLuint (*PFN_GETUNIFORMBLOCKINDEX)(GLuint, const GLchar*);
 typedef void (*PFN_UNIFORMBLOCKBINDING)(GLuint, GLuint, GLuint);
 typedef void (*PFN_UNIFORM2F)(GLint, GLfloat, GLfloat);
@@ -66,6 +68,7 @@ static PFN_DELETEVERTEXARRAYS myDeleteVertexArrays = nullptr;
 static PFN_GENERATEMIPMAP     myGenerateMipmap = nullptr;
 static PFN_MAPBUFFER          myMapBuffer = nullptr;
 static PFN_UNMAPBUFFER        myUnmapBuffer = nullptr;
+static PFN_GETBUFFERSUBDATA   myGetBufferSubData = nullptr;
 static PFN_GETUNIFORMBLOCKINDEX myGetUniformBlockIndex = nullptr;
 static PFN_UNIFORMBLOCKBINDING myUniformBlockBinding = nullptr;
 static PFN_UNIFORM2F       myUniform2f = nullptr;
@@ -115,6 +118,12 @@ static PFN_CHECKFRAMEBUFFERSTATUS myCheckFramebufferStatus = nullptr;
 #endif
 #ifndef GL_READ_ONLY
 #define GL_READ_ONLY 0x88B8
+#endif
+#ifndef GL_READ_WRITE
+#define GL_READ_WRITE 0x88BA
+#endif
+#ifndef GL_WRITE_ONLY
+#define GL_WRITE_ONLY 0x88B9
 #endif
 #ifndef GL_TRIANGLE_FAN
 #define GL_TRIANGLE_FAN 0x0006
@@ -189,6 +198,7 @@ static bool loadGLFuncs() {
     myGenerateMipmap = (PFN_GENERATEMIPMAP)getGLFunc("glGenerateMipmap");
     myMapBuffer = (PFN_MAPBUFFER)getGLFunc("glMapBuffer");
     myUnmapBuffer = (PFN_UNMAPBUFFER)getGLFunc("glUnmapBuffer");
+    myGetBufferSubData = (PFN_GETBUFFERSUBDATA)getGLFunc("glGetBufferSubData");
     myGetUniformBlockIndex = (PFN_GETUNIFORMBLOCKINDEX)getGLFunc("glGetUniformBlockIndex");
     myUniformBlockBinding = (PFN_UNIFORMBLOCKBINDING)getGLFunc("glUniformBlockBinding");
     myUniform2f = (PFN_UNIFORM2F)getGLFunc("glUniform2f");
@@ -342,7 +352,7 @@ bool ParticleSystem::init(int maxParticles) {
     // [0]=freeCount, [1]=aliveCount, [2..33]=emitterAlive[32]
     glGenBuffers(1, &gpu_->counterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-    std::vector<uint32_t> counters(36, 0);
+    std::vector<uint32_t> counters(40, 0);
     counters[0] = (uint32_t)maxParticles; // freeCount
     glBufferData(GL_SHADER_STORAGE_BUFFER, counters.size() * sizeof(uint32_t),
                  counters.data(), GL_DYNAMIC_COPY);
@@ -597,6 +607,13 @@ void ParticleSystem::uploadEmitterData() {
         if (em.windFactorOverride >= 0) tp.windFactor = em.windFactorOverride;
         if (em.sizeOverride >= 0) tp.sizeBase = em.sizeOverride;
         if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
+        // fireworks-master: 会话中 maxSize 递增 → 爆星层次逐步变大
+        if (em.type == ParticleType::Firework && em.emitRate > 0.0f) {
+            static float s_fwMaxSize = 80.0f;
+            // 原版每次 bomb maxSize+=20; 这里按帧爬升, 尽快进入 crackle 层 (>90/250)
+            s_fwMaxSize = std::min(350.0f, s_fwMaxSize + 1.5f);
+            tp.sizeBase = std::min(350.0f, std::max(tp.sizeBase, s_fwMaxSize));
+        }
 
         EmitterGPUData g = {};
         g.posShape[0] = em.posX; g.posShape[1] = em.posY; g.posShape[2] = em.posZ;
@@ -641,13 +658,17 @@ void ParticleSystem::uploadEmitterData() {
         em.emitAccumulator += fullscreenWater ? 0.0f : em.emitRate * env_.deltaTime;
         int emitThisFrame = (int)em.emitAccumulator;
         em.emitAccumulator -= (float)emitThisFrame;
-        // 防御: clamp到非负, 防止uint(negative)在GPU端wrap成超大值
         if (emitThisFrame < 0) { emitThisFrame = 0; em.emitAccumulator = 0.0f; }
         if (fullscreenWater) emitThisFrame = 0;
+        // 烟花: 单帧最多补到配额缺口, 禁止 initialFill 连发多壳
+        if (em.type == ParticleType::Firework) {
+            emitThisFrame = std::min(emitThisFrame, std::max(em.maxParticles, 1));
+        }
         g.emitParams[0] = (float)emitThisFrame;
         g.emitParams[1] = (em.speedOverride >= 0.0f) ? em.speedOverride : tp.speedBase;
         g.emitParams[2] = tp.speedVariance;
-        g.emitParams[3] = initialFill ? 1.0f : 0.0f; // 初始填充标志: 寿命随机化
+        // 烟花禁用 initialFill (寿命随机会让多壳「看起来」同时在空)
+        g.emitParams[3] = (initialFill && em.type != ParticleType::Firework) ? 1.0f : 0.0f;
 
         g.extraParams[0] = tp.rotationSpeed;
         g.extraParams[1] = tp.windFactor;
@@ -963,20 +984,32 @@ void ParticleSystem::update(float dt) {
 
     // 读取活跃粒子计数 — 仅供 UI 统计
     // Map 会强制 GPU 同步, 禁止热路径高频调用 (改为约 2Hz)
+    // 烟花音效计数器需更勤 (每帧读 fwSfx 并清零)
     {
         static int s_counterReadAge = 0;
         static uint32_t s_stickyTypes = 0;
         const int kReadEvery = 30; // ~2Hz at 60Hz particle update
-        if (++s_counterReadAge >= kReadEvery || stats_.activeParticles < 0) {
-            s_counterReadAge = 0;
+        bool needSfx = (drawTypeMask_ & (1u << 13)) != 0;
+        for (auto& em : emitters_) {
+            if (em.type == ParticleType::Firework && em.emitRate > 0.0f) { needSfx = true; break; }
+        }
+        if (++s_counterReadAge >= kReadEvery || stats_.activeParticles < 0 || needSfx) {
+            if (!needSfx) s_counterReadAge = 0;
+            else s_counterReadAge = std::min(s_counterReadAge, kReadEvery);
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-            uint32_t* cntPtr = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
-            if (cntPtr) {
-                int fc = (int)cntPtr[0];
+            uint32_t cntSnap[40] = {};
+            if (myGetBufferSubData)
+                myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(cntSnap), cntSnap);
+            else if (myMapBuffer && myUnmapBuffer) {
+                uint32_t* p = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+                if (p) { memcpy(cntSnap, p, sizeof(cntSnap)); myUnmapBuffer(GL_SHADER_STORAGE_BUFFER); }
+            }
+            {
+                int fc = (int)cntSnap[0];
                 stats_.activeParticles = (fc >= 0 && fc <= maxParticles_) ? (maxParticles_ - fc) : 0;
                 s_stickyTypes = 0;
                 for (size_t i = 0; i < emitters_.size() && i < 32; ++i) {
-                    uint32_t alive = cntPtr[2 + i];
+                    uint32_t alive = cntSnap[2 + i];
                     if (alive == 0) continue;
                     const auto& em = emitters_[i];
                     if (em.type >= ParticleType::Count) continue;
@@ -984,7 +1017,27 @@ void ParticleSystem::update(float dt) {
                     if (ti >= 0 && ti < 16) s_stickyTypes |= (1u << ti);
                 }
                 if (stats_.activeParticles <= 0) s_stickyTypes = 0;
-                myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+                unsigned mortar = cntSnap[34], lightB = cntSnap[35], heavyB = cntSnap[36], crackle = cntSnap[37];
+                if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等第一响
+                if (mortar | lightB | heavyB | crackle) {
+                    // 多 slot: 取活跃烟花发射器的最大音量
+                    float vol = 1.0f;
+                    bool gotVol = false;
+                    for (size_t ei = 0; ei < emitters_.size(); ++ei) {
+                        const auto& em = emitters_[ei];
+                        if (em.type != ParticleType::Firework || em.emitRate <= 0.0f) continue;
+                        float v = em.sfxVolume;
+                        if (v < 0.0f) v = 0.0f;
+                        if (v > 1.0f) v = 1.0f;
+                        if (!gotVol) { vol = v; gotVol = true; }
+                        else if (v > vol) vol = v;
+                    }
+                    fireworkSfxSetMasterVolume(vol);
+                    fireworkSfxConsumeEvents(mortar, lightB, heavyB, crackle);
+                    uint32_t zeros[4] = {0, 0, 0, 0};
+                    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 34 * sizeof(uint32_t), sizeof(zeros), zeros);
+                }
+                if (needSfx) s_counterReadAge = 0;
             }
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         }
@@ -1426,6 +1479,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             myUniform4fv(loc, atlasCount_, atlasUVs_);
         loc = myGetUniformLocation(meshProgram_, "uTime");
         if (loc >= 0) myUniform1f(loc, env_.time);
+        loc = myGetUniformLocation(meshProgram_, "uViewAngle");
+        if (loc >= 0) myUniform1f(loc, viewAngle_);
         loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
         {
@@ -1499,6 +1554,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         myUniform1i(loc, meshTotalVerts_ > 0 ? 1 : 0);
         loc = myGetUniformLocation(gpu_->renderProgram, "uTime");
         if (loc >= 0) myUniform1f(loc, env_.time);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uViewAngle");
+        if (loc >= 0) myUniform1f(loc, viewAngle_);
         loc = myGetUniformLocation(gpu_->renderProgram, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
         loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
@@ -1717,6 +1774,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
             myUniform4fv(loc, atlasCount_, atlasUVs_);
         loc = myGetUniformLocation(meshProgram_, "uTime");
         if (loc >= 0) myUniform1f(loc, env_.time);
+        loc = myGetUniformLocation(meshProgram_, "uViewAngle");
+        if (loc >= 0) myUniform1f(loc, viewAngle_);
         loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
         {
@@ -1774,6 +1833,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         myUniform4fv(loc, atlasCount_, atlasUVs_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uTime");
     if (loc >= 0) myUniform1f(loc, env_.time);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uViewAngle");
+    if (loc >= 0) myUniform1f(loc, viewAngle_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uTypeVfx[0]");
     if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
     loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");

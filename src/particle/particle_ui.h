@@ -57,6 +57,10 @@ struct ParticleSettings {
     float vfxD = 0.6f; // 水波: 衰减速度（选中水波时默认 0.90）
     float vfxE = 0.0f; // 水波透视; 闪电光晕色相(旧)
     float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f; // 闪电光晕 RGB #38bdf8
+    // 烟花音效总音量 (0~1, 仅 Firework 使用)
+    float fwSfxVolume = 1.0f;
+    // 视角: 0=俯视 … 0.5=平视 … 1=仰视
+    float viewAngle = 0.5f;
     // 指定闭合曲线并集 → 限制水波/全部粒子显示范围 (图片级, 各 slot 共享)
     bool fxCurveClip = false;
     uint32_t fxCurveBits = 0xFFFFFFFFu; // bit i = 选用第 i 条曲线; 全 1=全选
@@ -266,6 +270,8 @@ private:
     float vfxD_ = 0.6f; // 水波衰减速度（选中水波时默认 0.90）
     float vfxE_ = 0.0f; // 水波透视
     float glowR_ = 0.2196f, glowG_ = 0.7412f, glowB_ = 0.9725f; // 闪电光晕 RGB
+    float fwSfxVolume_ = 1.0f; // 烟花音效音量 0~1
+    float viewAngle_ = 0.5f; // 0=俯视 … 0.5=平视 … 1=仰视
 
     // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
     bool pendingKillAll_ = false;  // 需要killAllParticles

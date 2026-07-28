@@ -3,6 +3,7 @@
 // ============================================================================
 #include "particle_system.h"
 #include "particle_textures.h"
+#include "firework_sfx.h"
 
 namespace particles {
 
@@ -17,10 +18,12 @@ bool initParticleSystem(int maxParticles) {
         g_particleSystem = nullptr;
         return false;
     }
+    // 烟花音效: 禁止启动同步初始化; 首次 GPU 事件时 fireworkSfxEnsureAsync
     return true;
 }
 
 void shutdownParticleSystem() {
+    shutdownFireworkSfx();
     if (g_particleSystem) {
         g_particleSystem->shutdown();
         delete g_particleSystem;
@@ -177,13 +180,13 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Firework:
             p.windFactor = 0.15f;
-            p.sizeBase = 58.0f;
-            p.sizeVariance = 16.0f;
+            p.sizeBase = 160.0f; // bomb maxSize; 便于进入 crackle 二次层
+            p.sizeVariance = 50.0f;
             p.lifeBase = 3.2f;
             p.lifeVariance = 0.8f;
             p.speedBase = 520.0f; // 升空要够猛
             p.speedVariance = 120.0f;
-            p.glowIntensity = 0.0f; // 预乘, 禁 additive 激光
+            p.glowIntensity = 1.0f; // additive 烟花
             p.rotationSpeed = 0.0f;
             p.turbulenceFactor = 0.25f;
             p.textureIndex = TEX_FW_BASE;

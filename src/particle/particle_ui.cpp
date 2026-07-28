@@ -61,7 +61,8 @@ bool ParticleUI::init(int screenW, int screenH) {
         return false;
     }
     dbgPrint("[particle_ui] textures OK, initParticleSystem...\n"); fflush(stderr);
-    if (!initParticleSystem(4096)) { // 烟花拖尾等需要大 freeList 池
+    // 大池给烟花子粒子(壳数另由「烟花个数」配额); 原版池≈10万, 这里 48k 以性能为准耗尽
+    if (!initParticleSystem(49152)) {
         dbgPrint("[particle_ui] Failed to init particle system\n");
         return false;
     }
@@ -262,6 +263,7 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int>& ids) {
         em.sizeOverride = paramSize_;
         em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_; em.vfxD = vfxD_; em.vfxE = vfxE_;
         em.glowR = glowR_; em.glowG = glowG_; em.glowB = glowB_;
+        em.sfxVolume = fwSfxVolume_;
         if ((ParticleType)selectedType_ == ParticleType::Fire) {
             float wf = std::max(paramWindFactor_, 0.15f);
             float sep = 4.0f * (1.0f + wf);
@@ -392,8 +394,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Firework:
-            particleCount_ = 8; paramEmitRate_ = 12.0f;
-            emitPositionMode_ = 0; // 全图
+            // 配额=并发烟花壳数; 从图片底部升空, 不易飞出画面
+            particleCount_ = 5; paramEmitRate_ = 3.0f;
+            emitPositionMode_ = 2; // 底部
             windStrength_ = 0.15f; turbulence_ = 0.25f;
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
@@ -509,19 +512,17 @@ void ParticleUI::getScopeRect(float& left, float& top, float& right, float& bott
         left = 0; top = 0; right = (float)screenW_; bottom = (float)screenH_;
         return;
     }
-    // ImageArea: 图片AABB
+    // 与主图绘制一致: 中心=screen/2+offset, 尺寸=base*scale (90°互换宽高)
+    // 禁止用旋转 AABB 放大 — 否则粒子 RT/叠加比实际图片大一圈
     float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
     float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
-    float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
-    float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
-    float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
-    float bbHalfW = halfW * c + halfH * s;
-    float bbHalfH = halfW * s + halfH * c;
-    left   = cx - bbHalfW;
-    top    = cy - bbHalfH;
-    right  = cx + bbHalfW;
-    bottom = cy + bbHalfH;
+    float dispW = g_viewer.baseW * g_viewer.scale;
+    float dispH = g_viewer.baseH * g_viewer.scale;
+    if (g_viewer.isRotated90()) std::swap(dispW, dispH);
+    left   = cx - dispW * 0.5f;
+    top    = cy - dispH * 0.5f;
+    right  = cx + dispW * 0.5f;
+    bottom = cy + dispH * 0.5f;
 }
 
 void ParticleUI::updateAndRender(float dt) {
@@ -577,6 +578,7 @@ void ParticleUI::updateAndRender(float dt) {
     env.windBaseY = sinf(windRad) * windStrength_;
     env.windBaseZ = 0.0f;
     env.windTurbulence = turbulence_;
+    g_particleSystem->setViewAngle(viewAngle_);
 
     // === 叠加微风+声浪力 (粒子系统接收三个风力源的叠加效果) ===
     // 微风/声浪坐标系: +Y=下(物理空间); 粒子世界坐标系: +Y=上 → Y轴需翻转
@@ -1063,16 +1065,26 @@ void ParticleUI::renderUI() {
         windDirection_ = (float)windClock;
     }
     ImGui::SliderFloat(TI(u8"湍流", "##turb").c_str(), &turbulence_, 0.0f, 2.0f, "%.2f");
-    if (ImGui::SliderInt(TI(u8"最大粒子数", "##count").c_str(), &particleCount_, 1, 300)) {
-        // 原地更新已有emitter的maxParticles, 不重建emitter
-        // 重建会丢失per-emitter状态并触发initialFill爆发
-        if (!emitterIds_.empty() && g_particleSystem) {
-            int nEm = (int)emitterIds_.size();
-            for (int id : emitterIds_) {
-                EmitterConfig& em = g_particleSystem->getEmitter(id);
-                em.maxParticles = std::max(particleCount_ / nEm, 1);
+    ImGui::SliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_, 0.0f, 1.0f, "%.2f");
+    {
+        // 烟花: 此数=并发发射的烟花壳数, 不是爆星/曳尾/crackle 子粒子总数
+        const bool isFw = ((ParticleType)selectedType_ == ParticleType::Firework);
+        const char* countLabel = isFw ? _(u8"烟花个数") : _(u8"最大粒子数");
+        int countMax = isFw ? 120 : 300;
+        if (isFw && particleCount_ > countMax) particleCount_ = countMax;
+        if (ImGui::SliderInt(TI(countLabel, "##count").c_str(), &particleCount_, 1, countMax)) {
+            // 原地更新已有emitter的maxParticles, 不重建emitter
+            // 重建会丢失per-emitter状态并触发initialFill爆发
+            if (!emitterIds_.empty() && g_particleSystem) {
+                int nEm = (int)emitterIds_.size();
+                for (int id : emitterIds_) {
+                    EmitterConfig& em = g_particleSystem->getEmitter(id);
+                    em.maxParticles = std::max(particleCount_ / nEm, 1);
+                }
             }
         }
+        if (isFw && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _(u8"同时升空的烟花壳数量; 爆炸子粒子不计入此配额"));
     }
     ImGui::EndDisabled();
 
@@ -1173,8 +1185,8 @@ void ParticleUI::renderUI() {
             if (paramTexIdx_ < 0) paramTexIdx_ = 0;
             if (paramTexIdx_ > maxIdx) paramTexIdx_ = maxIdx;
             const char* curName = (paramTexIdx_ == 0) ? baseLabel : variantNames[paramTexIdx_ - 1];
-            ImGui::SliderInt(TI(u8"程序化模型", "##tex").c_str(), &paramTexIdx_, 0, maxIdx, curName);
-            // 切换程序化模型: 清场旧粒子 + 更新默认色/尺寸
+            ImGui::SliderInt(TI(u8"模型分类", "##tex").c_str(), &paramTexIdx_, 0, maxIdx, curName);
+            // 切换模型分类: 清场旧粒子 + 更新默认色/尺寸
             if (paramTexIdx_ != prevTexIdx) {
                 pendingKillAll_ = true;
                 if (paramTexIdx_ > 0) {
@@ -1242,13 +1254,23 @@ void ParticleUI::renderUI() {
                     float szMax = 150.0f;
                     if (spt == ParticleType::Lightning) szMax = 480.0f;
                     else if (spt == ParticleType::Fire) { szMin = 0.0f; szMax = 160.0f; }
-                    else if (spt == ParticleType::Firework) szMax = 140.0f;
+                    else if (spt == ParticleType::Firework) szMax = 350.0f;
                     ImGui::SliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin, szMax, "%.1f");
                 }
             }
         }
         ImGui::SliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f, 30.0f, "%.1f");
-        ImGui::SliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_, 1.0f, 500.0f, "%.0f");
+        {
+            const bool isFwEmit = ((ParticleType)selectedType_ == ParticleType::Firework);
+            float emitMin = 1.0f, emitMax = isFwEmit ? 30.0f : 100.0f;
+            if (paramEmitRate_ > emitMax) paramEmitRate_ = emitMax;
+            if (paramEmitRate_ < emitMin) paramEmitRate_ = emitMin;
+            // 步进 1: 用整型滑条
+            int emitI = (int)lroundf(paramEmitRate_);
+            ImGui::SliderInt(TI(u8"发射率(/秒)", "##emit").c_str(), &emitI,
+                             (int)emitMin, (int)emitMax);
+            paramEmitRate_ = (float)emitI;
+        }
         if (isRipple && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("%s", _(u8"全图水波不发射粒子; 在图上移动/点击产生水波"));
         if ((ParticleType)selectedType_ == ParticleType::Rain) {
@@ -1344,6 +1366,15 @@ void ParticleUI::renderUI() {
                 ImGui::SliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
                 float vfxCMax = 1.5f;
                 ImGui::SliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.2f");
+                if (pt == ParticleType::Firework) {
+                    int volPct = (int)lroundf(fwSfxVolume_ * 100.0f);
+                    if (volPct < 0) volPct = 0;
+                    if (volPct > 100) volPct = 100;
+                    if (ImGui::SliderInt(TI(u8"音效音量", "##fwsfx").c_str(), &volPct, 0, 100, "%d%%"))
+                        fwSfxVolume_ = (float)volPct / 100.0f;
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", _(u8"烟花升空/爆炸/碎裂音效总音量"));
+                }
                 if (pt == ParticleType::Ripple) {
                     ImGui::SliderFloat(TI(u8"衰减速度", "##vfxD").c_str(), &vfxD_, 0.0f, 1.5f, "%.2f");
                     if (ImGui::IsItemHovered())
@@ -1364,6 +1395,7 @@ void ParticleUI::renderUI() {
                     EmitterConfig& em = g_particleSystem->getEmitter(id);
                     em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_; em.vfxD = vfxD_; em.vfxE = vfxE_;
                     em.glowR = glowR_; em.glowG = glowG_; em.glowB = glowB_;
+                    em.sfxVolume = fwSfxVolume_;
                 }
                 // 透视: 同步到系统内全部水波 emitter (避免 frame 读到其它 slot 旧 vfxE=0)
                 if (pt == ParticleType::Ripple && g_particleSystem) {
@@ -1445,6 +1477,7 @@ void ParticleUI::renderUI() {
                 em.colorAlpha = paramAlpha_;
                 em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_; em.vfxD = vfxD_; em.vfxE = vfxE_;
                 em.glowR = glowR_; em.glowG = glowG_; em.glowB = glowB_;
+                em.sfxVolume = fwSfxVolume_;
                 if ((ParticleType)selectedType_ == ParticleType::Fire) {
                     float wf = std::max(paramWindFactor_, 0.15f);
                     float sep = 4.0f * (1.0f + wf);
@@ -1648,6 +1681,7 @@ bool initParticleUI(int screenW, int screenH) {
                     cp.settings.glowR = p.value("glowR", 0.2196f);
                     cp.settings.glowG = p.value("glowG", 0.7412f);
                     cp.settings.glowB = p.value("glowB", 0.9725f);
+                    cp.settings.fwSfxVolume = p.value("fwSfxVolume", 1.0f);
                     cp.settings.paramMass = p.value("paramMass", 1.0f);
                     cp.settings.pixelCollision = p.value("pixelCollision", false);
                     cp.settings.breezeScale = p.value("breezeScale", 0.0f);
@@ -1697,6 +1731,8 @@ ParticleSettings ParticleUI::getSettings() const {
     s.emitPosY = emitPosY_;
     s.vfxA = vfxA_; s.vfxB = vfxB_; s.vfxC = vfxC_; s.vfxD = vfxD_; s.vfxE = vfxE_;
     s.glowR = glowR_; s.glowG = glowG_; s.glowB = glowB_;
+    s.fwSfxVolume = fwSfxVolume_;
+    s.viewAngle = viewAngle_;
     s.fxCurveClip = fxCurveClip_;
     s.fxCurveBits = fxCurveBits_;
     return s;
@@ -1733,6 +1769,8 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     emitPosY_ = s.emitPosY;
     vfxA_ = s.vfxA; vfxB_ = s.vfxB; vfxC_ = s.vfxC; vfxD_ = s.vfxD; vfxE_ = s.vfxE;
     glowR_ = s.glowR; glowG_ = s.glowG; glowB_ = s.glowB;
+    fwSfxVolume_ = std::clamp(s.fwSfxVolume, 0.0f, 1.0f);
+    viewAngle_ = s.viewAngle;
     // 旧存档仅有 vfxE 色相: 重建 RGB
     if (s.selectedType == (int)ParticleType::Lightning &&
         s.glowR == 0.2196f && s.glowG == 0.7412f && s.glowB == 0.9725f && s.vfxE > 1.0f) {
@@ -1933,6 +1971,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
     e.sizeOverride = s.paramSize;
     e.vfxA = s.vfxA; e.vfxB = s.vfxB; e.vfxC = s.vfxC; e.vfxD = s.vfxD; e.vfxE = s.vfxE;
     e.glowR = s.glowR; e.glowG = s.glowG; e.glowB = s.glowB;
+    e.sfxVolume = std::clamp(s.fwSfxVolume, 0.0f, 1.0f);
     e.lifeOverride = s.paramLife;
     e.speedOverride = s.paramSpeed;
     e.massOverride = s.paramMass;
@@ -1946,7 +1985,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
             if (t == 11 || t == 12) {
                 // 烟/雾: 大小跟面板滑条走 (禁强制320~520把滑条锁死)
                 e.maxParticles = std::min(e.maxParticles, 24);
-                e.emitRate = std::min(e.emitRate, 10.0f);
+                e.emitRate = std::min(e.emitRate, 100.0f);
                 if (e.sizeOverride < 0.0f) e.sizeOverride = 300.0f;
                 e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 1000.0f);
                 if (e.lifeOverride <= 0.0f) e.lifeOverride = (t == 11) ? 6.0f : 7.0f;
@@ -1954,12 +1993,12 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
                 e.massOverride = 0.0f;
             } else if (t == 7) {
                 e.maxParticles = std::min(e.maxParticles, 80);
-                e.emitRate = std::min(e.emitRate, 48.0f);
+                e.emitRate = std::min(e.emitRate, 100.0f);
                 e.sizeOverride = std::min(e.sizeOverride, 12.0f);
                 e.lifeOverride = std::min(e.lifeOverride, 2.5f);
             } else if (t == 10) {
                 e.maxParticles = std::min(std::max(e.maxParticles, 2), 5);
-                e.emitRate = std::clamp(e.emitRate, 2.0f, 8.0f);
+                e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
                 if (e.sizeOverride <= 0.0f) e.sizeOverride = 90.0f;
                 e.sizeOverride = std::clamp(e.sizeOverride, 40.0f, 160.0f);
                 e.lifeOverride = std::min(e.lifeOverride > 0 ? e.lifeOverride : 2.0f, 3.0f);
@@ -1971,12 +2010,12 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
             } else if (t == 15) {
                 // 全图水波: emitRate=落点/秒, 无 GPU 粒子配额
                 e.maxParticles = 1;
-                e.emitRate = std::clamp(e.emitRate, 1.0f, 60.0f);
+                e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
                 e.massOverride = 0.0f;
                 e.shape = EmitterShape::Box; // 全图, 位置无关
             } else if (t == 9) {
                 e.maxParticles = std::min(std::max(e.maxParticles, 1), 6);
-                e.emitRate = std::clamp(e.emitRate, 1.0f, 8.0f);
+                e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
                 if (e.sizeOverride <= 0.0f) e.sizeOverride = 100.0f;
                 e.sizeOverride = std::clamp(e.sizeOverride, 60.0f, 400.0f);
                 e.lifeOverride = std::min(e.lifeOverride > 0 ? e.lifeOverride : 0.50f, 0.85f);
@@ -1986,14 +2025,14 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
                 }
             } else {
                 e.maxParticles = std::min(e.maxParticles, 64);
-                e.emitRate = std::min(e.emitRate, 36.0f);
+                e.emitRate = std::min(e.emitRate, 100.0f);
                 e.sizeOverride = std::min(e.sizeOverride, 36.0f);
                 e.lifeOverride = std::min(e.lifeOverride, 4.0f);
             }
         } else if (t == 8) {
             // 冰雹: 质量默认8, 速度滑条驱动终端下落
             e.maxParticles = std::min(std::max(e.maxParticles, 64), 140);
-            e.emitRate = std::clamp(e.emitRate, 20.0f, 80.0f);
+            e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
             if (e.sizeOverride <= 0.0f) e.sizeOverride = 10.0f;
             e.sizeOverride = std::clamp(e.sizeOverride, 5.0f, 24.0f);
             e.lifeOverride = std::min(e.lifeOverride > 0 ? e.lifeOverride : 2.8f, 4.0f);
@@ -2001,17 +2040,20 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
             e.speedOverride = std::clamp(e.speedOverride, 500.0f, 3000.0f);
             if (e.massOverride < -900.0f) e.massOverride = 8.0f;
             } else if (t == 13) {
-            // 烟花: 配额=并发壳弹; 曳尾/爆星不占 emitterAlive (extra.z=0)
-            e.maxParticles = std::clamp(e.maxParticles, 1, 400);
-            e.emitRate = std::clamp(e.emitRate, 4.0f, 40.0f);
-            if (e.sizeOverride <= 0.0f) e.sizeOverride = 58.0f;
-            e.sizeOverride = std::clamp(e.sizeOverride, 24.0f, 140.0f);
+            // 烟花: 配额=并发壳数; 发射率滑条 1~30
+            e.maxParticles = std::clamp(e.maxParticles, 1, 120);
+            e.emitRate = std::clamp(e.emitRate, 1.0f, 30.0f);
+            if (e.sizeOverride <= 0.0f) e.sizeOverride = 160.0f;
+            e.sizeOverride = std::clamp(e.sizeOverride, 40.0f, 350.0f);
             if (e.lifeOverride <= 0.0f) e.lifeOverride = 3.2f;
             e.lifeOverride = std::clamp(e.lifeOverride, 1.5f, 5.5f);
             if (e.speedOverride <= 0.0f) e.speedOverride = 520.0f;
             e.speedOverride = std::clamp(e.speedOverride, 200.0f, 900.0f);
             if (e.massOverride < -900.0f) e.massOverride = 5.0f;
             e.coneAngle = 18.0f;
+        } else {
+            // 其他粒子: 发射率上限 100/秒
+            e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
         }
     }
     {

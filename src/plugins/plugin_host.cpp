@@ -1644,11 +1644,22 @@ static const char* cb_get_config_dir() {
 
 // Embedded resources
 #include "fcc_jpg.h"
+#include "firework_mp3.h"
 static const uint8_t* cb_get_embedded_resource(const char* name, int* out_size) {
     if (!name) { if (out_size) *out_size = 0; return nullptr; }
     if (strcmp(name, "fcc.jpg") == 0) {
         if (out_size) *out_size = (int)fcc_jpg_size;
         return fcc_jpg_data;
+    }
+    // 烟花音效: "firework/up1.mp3" 或短名 "up1.mp3"
+    for (size_t i = 0; i < g_firework_mp3_count; i++) {
+        const FireworkEmbeddedMp3& e = g_firework_mp3_table[i];
+        char longName[96];
+        snprintf(longName, sizeof(longName), "firework/%s", e.name);
+        if (strcmp(name, e.name) == 0 || strcmp(name, longName) == 0) {
+            if (out_size) *out_size = (int)e.mp3Size;
+            return e.mp3;
+        }
     }
     if (out_size) *out_size = 0;
     return nullptr;

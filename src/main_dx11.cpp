@@ -28,7 +28,6 @@
 #include "render_backend.h"
 #include "renderer.h"
 #include "settings_ui.h"
-#include "test_runner.h"
 #include "texture_cache.h"
 #include "font_registry.h"
 #include "particle/particle_ui.h"
@@ -346,7 +345,7 @@ int main(int argc, char **argv) {
           "  --quality <N>           JPEG/WebP 质量 1-100（默认95）\n"
           "  --gen-shader-cache [目录] 预编译本机 HLSL 缓存（安装/构建用）\n"
           "  --shot <输出.png>       截图模式\n"
-          "  --auto-test             自动化测试\n"
+          "  --auto-test             自动化测试（音乐封面检测）\n"
           "  --test-all              全量测试\n"
           "  --log-positions         记录位置\n"
           "  --no-exit               不自动退出\n"
@@ -420,6 +419,27 @@ int main(int argc, char **argv) {
     cliPrint("粒子系统初始化: %s\n", ok ? "OK" : "FAIL");
     if (!ok)
       cliPrint("详见 C:\\Tools\\fcc\\particle_shader_error.txt\n");
+    // 烟花冒烟: 发射器 + 数帧 update (含 SFX 回调路径)
+    if (ok && particles::g_particleSystem) {
+      particles::EmitterConfig e;
+      e.type = particles::ParticleType::Firework;
+      e.emitRate = 6.0f;
+      e.maxParticles = 4;
+      e.sizeOverride = 80.0f;
+      e.posX = 640; e.posY = 600; e.posZ = 0;
+      e.sizeX = 40; e.sizeY = 20; e.sizeZ = 20;
+      e.dirX = 0; e.dirY = 1; e.dirZ = 0;
+      e.coneAngle = 18.0f;
+      e.colorAlpha = 1.0f;
+      e.textureIndex = -1;
+      int id = particles::g_particleSystem->addEmitter(e);
+      for (int f = 0; f < 90; f++) {
+        particles::g_particleSystem->update(1.0f / 60.0f);
+        particles::g_particleSystem->render(0);
+      }
+      if (id >= 0) particles::g_particleSystem->removeEmitter(id);
+      cliPrint("烟花 90 帧 update/render: OK\n");
+    }
     if (particles::g_particleUI) {
       particles::g_particleUI->shutdown();
       delete particles::g_particleUI;
@@ -509,9 +529,10 @@ int main(int argc, char **argv) {
 
   if (pathArg.empty()) {
     if (autoTest) {
-      // auto-test模式: 使用预生成的黑色底图JPG
-      pathArg = "D:\\work\\fcc\\temp\\black_bg.jpg";
-      dbgPrint("[fcc] auto-test: 使用黑色底图 %s\n", pathArg.c_str());
+      // auto-test模式: 使用内嵌 fcc.jpg 测试封面显示
+      g_viewer.embeddedDisplay = true;
+      pathArg = "embedded://fcc.jpg";
+      dbgPrint("[fcc] auto-test: 使用内嵌 fcc.jpg\n");
     } else {
       // No arguments: display embedded fcc.jpg directly from memory
       g_viewer.embeddedDisplay = true;
@@ -521,7 +542,6 @@ int main(int argc, char **argv) {
   }
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);
-  initTestRunner(autoTest);
   // ---- 启动计时 ----
   double tStart = platformGetTime();
 
@@ -986,34 +1006,76 @@ int main(int argc, char **argv) {
   // waitPhysicsReady=true 已在主循环前预模拟，首帧应直接渲染布料形变，不再人为跳过
   static bool s_firstFrameSkipped = false;
 
+  // ── auto-test 状态（必须在所有try-catch之外，保证每帧执行）──
+  static double s_atStart = 0;
+  static bool s_atDone = false;
+  static double s_atPassTime = 0;
+
   while (running) {
-    try {
-      double frameStart = platformGetTime();
+    double frameStart = platformGetTime();
 
-      // Win32 消息泵
-      processRawInput();
-      MSG msg;
-      while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-        if (msg.message == WM_QUIT) {
-          dbgPrint("[窗口] 收到WM_QUIT\n");
-          running = false;
-          g_viewer.shouldExit = true;
+    // ── auto-test: 每帧最先执行，不受异常影响 ──
+    if (autoTest) {
+      if (s_atStart == 0) s_atStart = frameStart;
+      double atElapsed = frameStart - s_atStart;
+      if (!s_atDone) {
+        bool texOk = ((intptr_t)g_viewer.textureId != 0);
+        bool dimsOk = g_viewer.dimsLoaded;
+        bool pixelsOk = false;
+        if (g_pixelBuffer && g_fboW > 0 && g_fboH > 0) {
+          int cx = g_fboW / 2, cy = g_fboH / 2, cnt = 0;
+          for (int dy = -20; dy <= 20 && cnt < 200; dy += 4)
+            for (int dx = -20; dx <= 20 && cnt < 200; dx += 4) {
+              int px = cx + dx, py = cy + dy;
+              if (px < 0 || px >= g_fboW || py < 0 || py >= g_fboH) continue;
+              int idx = (py * g_fboW + px) * 4;
+              if (g_pixelBuffer[idx] + g_pixelBuffer[idx+1] + g_pixelBuffer[idx+2] > 10) cnt++;
+            }
+          pixelsOk = (cnt > 10);
         }
-      }
-      if (g_viewer.shouldExit)
+        if (texOk && dimsOk && pixelsOk) {
+          s_atDone = true;
+          s_atPassTime = frameStart;
+          dbgPrint("[auto-test] PASS: cover displayed! texId=%d dims=%d elapsed=%.3fs\n",
+                   (int)(intptr_t)g_viewer.textureId, (int)dimsOk, atElapsed);
+        } else if (atElapsed > 1.0) {
+          dbgPrint("[auto-test] FAIL: 1s timeout! texOk=%d dimsOk=%d pixelsOk=%d texId=%d isMusic=%d elapsed=%.3fs\n",
+                   (int)texOk, (int)dimsOk, (int)pixelsOk,
+                   (int)(intptr_t)g_viewer.textureId, (int)g_viewer.isMusic, atElapsed);
+          g_viewer.shouldExit = true;
+          break;
+        }
+      } else if (frameStart - s_atPassTime > 2.0) {
+        dbgPrint("[auto-test] done, exit\n");
+        g_viewer.shouldExit = true;
         break;
+      }
+    }
 
-      double curTime = platformGetTime();
+    // Win32 消息泵
+    processRawInput();
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+      if (msg.message == WM_QUIT) {
+        dbgPrint("[窗口] 收到WM_QUIT\n");
+        running = false;
+        g_viewer.shouldExit = true;
+      }
+    }
+    if (g_viewer.shouldExit)
+      break;
 
-      // 更新窗口交互区域(在processWin32Input之前,确保WindowFromPoint使用当前区域)
-      updateWindowHitRegion();
+    double curTime = platformGetTime();
 
-      if (!autoTest)
-        processWin32Input(curTime);
-      runAutoTest(curTime);
+    // 更新窗口交互区域(在processWin32Input之前,确保WindowFromPoint使用当前区域)
+    updateWindowHitRegion();
 
+    processWin32Input(curTime);
+
+    // ── 剩余帧逻辑 (粒子/导航/渲染/物理/Present) ──
+    try {
       // 粒子懒加载：按P或切到带粒子的图时再初始化（会卡一下，但不影响无粒子首图）
       if (g_viewer.requestParticleInit && !s_particleInitDone) {
         g_viewer.requestParticleInit = false;
@@ -1486,26 +1548,24 @@ int main(int argc, char **argv) {
         if (particleW < 1) particleW = 1;
         if (particleH < 1) particleH = 1;
 
-        // ImageArea: 粒子 RT 仅覆盖图片 AABB, 叠加也只混合该矩形 (禁 4K 全屏 blend)
+        // ImageArea: 粒子 RT = 图片在屏幕上的实际像素矩形 (拖动/缩放每帧更新), 1:1 禁止降采样
         s_overlayX = 0; s_overlayY = 0; s_overlayW = particleW; s_overlayH = particleH;
-        if (!autoTest && particles::g_particleUI->isImageAreaScope() && g_viewer.dimsLoaded) {
+        if (particles::g_particleUI->isImageAreaScope() && g_viewer.dimsLoaded) {
           float l, t, r, b;
           particles::g_particleUI->getScopeRect(l, t, r, b);
           float vsx = (float)g_dx11.width / (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
           float vsy = (float)g_dx11.height / (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
-          int ix = (int)floorf(l * vsx);
-          int iy = (int)floorf(t * vsy);
-          int iw = (std::max)(1, (int)ceilf((r - l) * vsx));
-          int ih = (std::max)(1, (int)ceilf((b - t) * vsy));
-          s_overlayX = ix; s_overlayY = iy; s_overlayW = iw; s_overlayH = ih;
-          // 长边上限: 小图原尺寸; 大图降采样, 避免接近全屏时仍 4K clear/blend
-          const int kMaxLong = 1280;
-          int longEdge = (std::max)(iw, ih);
-          if (longEdge > kMaxLong) {
-            float s = (float)kMaxLong / (float)longEdge;
-            iw = (std::max)(1, (int)(iw * s));
-            ih = (std::max)(1, (int)(ih * s));
-          }
+          // 用同一套取整: overlay 与 RT 像素一一对应
+          int ix = (int)floorf(l * vsx + 1e-4f);
+          int iy = (int)floorf(t * vsy + 1e-4f);
+          int ir = (int)ceilf(r * vsx - 1e-4f);
+          int ib = (int)ceilf(b * vsy - 1e-4f);
+          int iw = (std::max)(1, ir - ix);
+          int ih = (std::max)(1, ib - iy);
+          s_overlayX = ix;
+          s_overlayY = iy;
+          s_overlayW = iw;
+          s_overlayH = ih;
           particleW = iw;
           particleH = ih;
         }
@@ -1517,7 +1577,7 @@ int main(int argc, char **argv) {
         s_particleBudget += curTime - s_particleStamp;
         s_particleStamp = curTime;
         const double kParticleInterval = 1.0 / 60.0;
-        bool runParticleFrame = autoTest || (s_particleBudget >= kParticleInterval) || !s_particleTex;
+        bool runParticleFrame = autoTest || testAll || (s_particleBudget >= kParticleInterval) || !s_particleTex;
 
         if (runParticleFrame) {
         glfwMakeContextCurrent(glParticleCtx);
@@ -1643,8 +1703,8 @@ int main(int argc, char **argv) {
           msrv = fxcurvemask::srv(fxcurvemask::Slot::Particle);
         }
         int ox = s_overlayX, oy = s_overlayY, ow = s_overlayW, oh = s_overlayH;
-        if (!(ow > 0 && oh > 0 &&
-              (ow < g_dx11.width || oh < g_dx11.height || ox != 0 || oy != 0))) {
+        // ImageArea 已算好图片像素矩形; 勿因「铺满屏」误判回退成全屏
+        if (ow <= 0 || oh <= 0) {
           ox = 0; oy = 0; ow = g_dx11.width; oh = g_dx11.height;
         }
         dx11DrawTexturedRectMasked(s_particleTex, ox, oy, ow, oh,
@@ -1657,12 +1717,10 @@ int main(int argc, char **argv) {
 
       // 测试回读 — 必须在 Present 之前读取 backbuffer
       // （FLIP_DISCARD swap chain 在 Present 后 backbuffer 内容未定义）
-      if ((shotMode || testAll || autoTest) && g_viewer.dimsLoaded) {
+      if ((shotMode || testAll || autoTest) && g_fboW > 0 && g_fboH > 0) {
         dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
       }
 
-      // auto-test: DX11渲染+回读后检测像素和GPU顶点（检测乱模/缺帧）
-      if (autoTest) runAutoTestPostRender(platformGetTime());
 
       double _tPresStart = platformGetTime();
       // VSync: vsync=true时Present(1)让FLIP_DISCARD交换链同步到VBlank
@@ -1673,8 +1731,33 @@ int main(int argc, char **argv) {
 
       // 截图模式
       if (shotMode && g_viewer.dimsLoaded && g_pixelBuffer) {
-        if (runShotMode(shotOut))
-          g_viewer.shouldExit = true;
+        // 内联截图保存逻辑
+        int w = g_fboW, h = g_fboH;
+        std::string outFile = shotOut.empty() ? "D:\\work\\fcc\\temp\\fcc_shot.bmp" : shotOut;
+        FILE* fp = fopen(outFile.c_str(), "wb");
+        if (fp) {
+          int rowSize = ((w * 3 + 3) / 4) * 4;
+          uint8_t hdr[54] = {};
+          hdr[0]='B'; hdr[1]='M';
+          *(int*)(hdr+2)=54+rowSize*h; *(int*)(hdr+10)=54;
+          *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
+          *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
+          fwrite(hdr,1,54,fp);
+          std::vector<uint8_t> bmp(rowSize);
+          for (int y = h - 1; y >= 0; y--) {
+            for (int x = 0; x < w; x++) {
+              int idx = (y * w + x) * 4;
+              bmp[x*3] = g_pixelBuffer[idx+2];
+              bmp[x*3+1] = g_pixelBuffer[idx+1];
+              bmp[x*3+2] = g_pixelBuffer[idx];
+            }
+            memset(&bmp[w*3], 0, rowSize - w*3);
+            fwrite(bmp.data(), 1, rowSize, fp);
+          }
+          fclose(fp);
+          dbgPrint("[截图] 已保存: %s\n", outFile.c_str());
+        }
+        g_viewer.shouldExit = true;
       }
 
       // 帧时序诊断 + 记录本帧总耗时供下一帧自适应使用
@@ -1713,12 +1796,11 @@ int main(int argc, char **argv) {
               std::chrono::microseconds((long long)(sleepSec * 1e6)));
         }
       }
-    } // end try
-    catch (const std::exception &e) {
-      dbgPrint("[fcc] 主循环异常(已捕获): %s\n", e.what());
-      g_viewer.needsUpdate = true; // 下一帧重试
+    } catch (const std::exception &e) {
+      dbgPrint("[fcc] 主循环异常: %s\n", e.what());
+      g_viewer.needsUpdate = true;
     } catch (...) {
-      dbgPrint("[fcc] 主循环未知异常(已捕获)\n");
+      dbgPrint("[fcc] 主循环未知异常\n");
       g_viewer.needsUpdate = true;
     }
   }

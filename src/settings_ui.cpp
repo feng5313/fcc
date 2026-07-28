@@ -15,7 +15,6 @@
 #include "particle/particle_ui.h"
 #include "plugins/plugin_host.h"
 #include "softbody_render.h"
-#include "test_runner.h"
 #include "viewer.h"
 #include "font_registry.h"
 
@@ -555,6 +554,8 @@ void settingsSave() {
         p["paramLightness"] = s.paramLightness; p["paramSaturation"] = s.paramSaturation;
         p["paramAlpha"] = s.paramAlpha; p["paramBounce"] = s.paramBounce; p["paramMass"] = s.paramMass; p["pixelCollision"] = s.pixelCollision;
         p["vfxA"] = s.vfxA; p["vfxB"] = s.vfxB; p["vfxC"] = s.vfxC;
+        p["fwSfxVolume"] = s.fwSfxVolume;
+        p["viewAngle"] = s.viewAngle;
         cpJson.push_back(p);
       }
       g_config.particleCustomPresets = cpJson.dump();

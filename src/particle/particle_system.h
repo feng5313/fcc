@@ -185,6 +185,8 @@ struct EmitterConfig {
     float vfxE = 0.0f;  // 五级: 水波透视; 闪电: 光晕色相(兼容旧档)
     // 闪电光晕 RGB (直接存储, 避免色相往返导致 ColorEdit 自动恢复)
     float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f; // #38bdf8
+    // 烟花音效音量 (0~1; 其它类型忽略)
+    float sfxVolume = 1.0f;
 };
 
 // ============================================================================
@@ -279,6 +281,9 @@ public:
     void setWindowBounds(int x, int y, int w, int h) {
         winX_=x; winY_=y; winW_=w; winH_=h;
     }
+    // 视角: 0=俯视 … 0.5=平视 … 1=仰视 (渲染 VS 绕 X 旋转)
+    void setViewAngle(float a) { viewAngle_ = a; }
+    float getViewAngle() const { return viewAngle_; }
     // 设置纹理图集UV (每次纹理更新后调用)
     void setAtlasUVs(const float* uvs, int count);
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
@@ -318,6 +323,7 @@ public:
 private:
     bool initialized_ = false;
     int screenW_ = 1920, screenH_ = 1080;
+    float viewAngle_ = 0.5f; // 0=俯视 … 0.5=平视 … 1=仰视
 
     // 发射器列表
     std::vector<EmitterConfig> emitters_;

@@ -647,51 +647,32 @@ Texture generateFireflyVariant(int variant, uint32_t seed) {
 }
 
 // ============================================================================
-// 烟花粒子贴图 — 正圆亮核+软晕 (禁止速度棒形曳尾; 真实拖尾由 GPU spawn 粒子)
+// 烟花粒子贴图 — 硬核十字星 (白底由顶点色染色; 禁软晕叠雾)
 // ============================================================================
 Texture generateFireworkVariant(int variant, uint32_t seed) {
-    const int sz = 256;
-    const float s = sz / 64.0f;
-    Texture t=makeTex(sz,sz);
-    float cx=sz*0.5f, cy=sz*0.5f;
-
-    float R=255,G=200,B=80;
-    switch(variant%10){
-        case 0: R=255;G=210;B=90; break;   // 金
-        case 1: R=255;G=70;B=55; break;    // 红
-        case 2: R=90;G=180;B=255; break;   // 蓝
-        case 3: R=210;G=90;B=255; break;   // 紫
-        case 4: R=80;G=255;B=120; break;   // 绿
-        case 5: R=245;G=248;B=255; break;  // 白
-        case 6: R=255;G=140;B=30; break;   // 橙
-        case 7: R=255;G=120;B=180; break;  // 粉
-        case 8: R=60;G=240;B=230; break;   // 青
-        default:R=255;G=190;B=140; break;  // 暖彩
-    }
-
-    float coreSize = (2.2f + (variant % 3) * 0.35f) * s;
-    float glowSize = (7.5f + (variant % 4) * 1.0f) * s;
-
-    for(int y=0;y<sz;y++)for(int x=0;x<sz;x++){
-        float dx=x-cx, dy=y-cy; float r=sqrtf(dx*dx+dy*dy);
-        float core = clamp01(1.0f - r/coreSize); core = core*core;
-        float glow = clamp01(1.0f - r/glowSize); glow = glow*glow*(3.0f-2.0f*glow);
-        float alpha = std::max(core, glow*0.55f);
-        // 微粒闪点 (仍保持圆形)
-        float spark = 0.0f;
-        if(r < glowSize * 1.05f){
-            float hx = sinf((x*12.9898f + y*78.233f + seed)*0.001f)*43758.5f;
-            hx = hx - floorf(hx);
-            if(hx > 0.93f) spark = (hx-0.93f)/0.07f * 0.45f * clamp01(1.0f - r/(glowSize*0.9f));
-        }
-        alpha = std::max(alpha, spark);
-        if(alpha < 0.02f) continue;
-        float hot = core;
-        uint8_t*p=&t.data[(y*sz+x)*4];
-        p[0]=(uint8_t)std::min(255.0f, R*(0.75f+0.25f*hot) + hot*40.0f);
-        p[1]=(uint8_t)std::min(255.0f, G*(0.75f+0.25f*hot) + hot*30.0f);
-        p[2]=(uint8_t)std::min(255.0f, B*(0.75f+0.25f*hot) + hot*20.0f);
-        p[3]=(uint8_t)(255*alpha);
+    const int sz = 64;
+    Texture t = makeTex(sz, sz);
+    float cx = sz * 0.5f, cy = sz * 0.5f;
+    (void)variant; (void)seed;
+    const float coreR = 3.2f;
+    const float armW = 1.15f;
+    const float armL = 18.0f;
+    for (int y = 0; y < sz; y++) for (int x = 0; x < sz; x++) {
+        float dx = (float)x - cx, dy = (float)y - cy;
+        float r = sqrtf(dx * dx + dy * dy);
+        float core = clamp01(1.0f - r / coreR);
+        core = core * core * core;
+        float ax = fabsf(dx), ay = fabsf(dy);
+        float armH = clamp01(1.0f - ax / armW) * clamp01(1.0f - ay / armL);
+        float armV = clamp01(1.0f - ay / armW) * clamp01(1.0f - ax / armL);
+        float arms = std::max(armH, armV);
+        arms = arms * arms * arms;
+        float alpha = std::max(core, arms * 0.95f);
+        if (alpha < 0.12f) continue;
+        alpha = clamp01(0.40f + alpha * 0.60f);
+        uint8_t* p = &t.data[(y * sz + x) * 4];
+        p[0] = 255; p[1] = 255; p[2] = 255;
+        p[3] = (uint8_t)(255.0f * alpha);
     }
     return t;
 }

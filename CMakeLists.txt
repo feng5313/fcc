@@ -208,6 +208,38 @@ if(EXISTS "${FCC_JPG_SRC}")
     )
 endif()
 
+# ---- Auto-generate build/firework_mp3.h from res/sounds/firework/*.mp3 ----
+set(FW_MP3_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/sounds/firework")
+set(FW_MP3_HDR "${CMAKE_CURRENT_BINARY_DIR}/firework_mp3.h")
+set(FW_MP3_SRCS
+    "${FW_MP3_DIR}/up1.mp3" "${FW_MP3_DIR}/up2.mp3" "${FW_MP3_DIR}/up3.mp3"
+    "${FW_MP3_DIR}/light_boom1.mp3" "${FW_MP3_DIR}/light_boom2.mp3" "${FW_MP3_DIR}/light_boom3.mp3"
+    "${FW_MP3_DIR}/heavy_boom1.mp3" "${FW_MP3_DIR}/heavy_boom2.mp3"
+    "${FW_MP3_DIR}/crackle1.mp3" "${FW_MP3_DIR}/crackle2.mp3"
+)
+if(EXISTS "${FW_MP3_DIR}/up1.mp3")
+    add_custom_command(
+        OUTPUT "${FW_MP3_HDR}"
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_firework_mp3.py" --output "${FW_MP3_HDR}"
+        DEPENDS ${FW_MP3_SRCS} "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_firework_mp3.py"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Regenerating firework_mp3.h from res/sounds/firework/*.mp3"
+        VERBATIM
+    )
+    execute_process(
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_firework_mp3.py" --output "${FW_MP3_HDR}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        RESULT_VARIABLE FW_MP3_GEN_RESULT
+    )
+    if(NOT FW_MP3_GEN_RESULT EQUAL 0)
+        message(WARNING "Failed to generate build/firework_mp3.h")
+    endif()
+    add_custom_target(firework_mp3_header ALL
+        DEPENDS "${FW_MP3_HDR}"
+        SOURCES ${FW_MP3_SRCS}
+    )
+endif()
+
 # fcc executable
 # Resource file (icon + version info)
 if(WIN32)
@@ -265,7 +297,6 @@ add_executable(fcc WIN32
     src/image_ops.cpp
     src/renderer.cpp
     src/input_handler.cpp
-    src/test_runner.cpp
     src/curve.cpp
     src/softbody.cpp
     src/softbody_render.cpp
@@ -282,9 +313,12 @@ add_executable(fcc WIN32
     src/font_registry.cpp
 )
 
-# 确保 fcc 编译前 fcc_jpg.h 已从 res/fcc.jpg 重新生成
+# 确保 fcc 编译前 fcc_jpg.h / firework_mp3.h 已重新生成
 if(TARGET fcc_jpg_header)
     add_dependencies(fcc fcc_jpg_header)
+endif()
+if(TARGET firework_mp3_header)
+    add_dependencies(fcc firework_mp3_header)
 endif()
 
 # MSVC: WIN32子系统需要WinMain入口，但代码用main()
@@ -316,6 +350,7 @@ target_sources(fcc PRIVATE
     src/particle/particle_ui.cpp
     src/particle/particle_mesh.cpp
     src/particle/particle_collision.cpp
+    src/particle/firework_sfx.cpp
 )
 message(STATUS "粒子系统: 已启用 (纯GPU Compute Shader + 程序化贴图)")
 
@@ -358,7 +393,7 @@ if(WIN32)
     endif()
 
     if(FCC_USE_DX11)
-        target_link_libraries(fcc PRIVATE d3d11 dxgi dcomp d3dcompiler)
+        target_link_libraries(fcc PRIVATE d3d11 dxgi dcomp d3dcompiler ole32)
         message(STATUS "链接: d3d11 dxgi dcomp")
         
         # DELAYLOAD: 延迟加载低频DLL — 首次调用时才加载,不阻塞启动

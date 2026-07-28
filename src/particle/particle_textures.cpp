@@ -95,11 +95,17 @@ const VariantName g_fireNames[10] = {
     {u8"白热核","WhiteHot"}, {u8"余烬","Embers"}, {u8"喷射火舌","Jet"}, {u8"地火丛","Ground"}
 };
 const VariantName g_fireworkNames[10] = {
-    {u8"大菊花","Chrysanthemum"}, {u8"满天星","SkyStars"},
-    {u8"盘龙升","DragonRise"}, {u8"风火轮","FireWheel"},
-    {u8"垂柳","Willow"}, {u8"牡丹","Peony"},
-    {u8"环花","Ring"}, {u8"椰子树","Palm"},
-    {u8"十字花","Crossette"}, {u8"瀑布","Waterfall"}
+    // 实际效果 = seed(variant%4) 爆炸形态 + 经典色; 贴图同为十字星
+    {u8"金球绽放","GoldSphere"},     // 0 seed0 斐波那契球
+    {u8"闪烁半球","FlashHemi"},      // 1 seed1 半球+尺寸闪
+    {u8"盘旋喷泉","SpiralFountain"}, // 2 seed2 盘旋下落
+    {u8"彩闪绽放","ColorFlash"},     // 3 seed3 闪烁+彩 crackle
+    {u8"绿球绽放","GreenSphere"},    // 4 seed0
+    {u8"银闪半球","SilverHemi"},     // 5 seed1
+    {u8"橙盘旋","OrangeSpiral"},     // 6 seed2
+    {u8"粉彩闪","PinkFlash"},        // 7 seed3
+    {u8"蓝球绽放","BlueSphere"},     // 8 seed0
+    {u8"黄闪半球","YellowHemi"}      // 9 seed1
 };
 
 // 宽/长 — 对照真实花瓣: 玉兰窄卵≈0.42, 腊梅圆卵≈0.82, 彼岸花极窄等
@@ -229,18 +235,18 @@ void getSmokeClassicColor(int variantIndex, float& hue, float& sat, float& lit) 
 
 // 指定模型时取色器初值 — 与发射随机色表同源 (真实烟花化学色)
 void getFireworkClassicColor(int variantIndex, float& hue, float& sat, float& lit) {
-    // 按模型索引映射到常见烟花色 (Sr/Ba/Cu/Na…)
+    // 饱和度拉满=S=1; L=0.5 色度最大 (非抬亮冲白)
     switch (std::clamp(variantIndex, 0, 9)) {
-    case 0: hue=48.f;  sat=0.93f; lit=0.68f; break; // 金
-    case 1: hue=8.f;   sat=0.94f; lit=0.55f; break; // 锶红
-    case 2: hue=215.f; sat=0.88f; lit=0.55f; break; // 铜蓝
-    case 3: hue=290.f; sat=0.80f; lit=0.55f; break; // 紫
-    case 4: hue=128.f; sat=0.92f; lit=0.55f; break; // 钡绿
-    case 5: hue=0.f;   sat=0.06f; lit=0.94f; break; // 银白
-    case 6: hue=28.f;  sat=0.95f; lit=0.58f; break; // 橙
-    case 7: hue=330.f; sat=0.85f; lit=0.62f; break; // 粉
-    case 8: hue=222.f; sat=0.85f; lit=0.58f; break; // 天蓝
-    default:hue=55.f;  sat=0.95f; lit=0.72f; break; // 钠黄
+    case 0: hue=48.f;  sat=1.00f; lit=0.50f; break; // 金
+    case 1: hue=8.f;   sat=1.00f; lit=0.50f; break; // 锶红
+    case 2: hue=215.f; sat=1.00f; lit=0.50f; break; // 铜蓝
+    case 3: hue=290.f; sat=1.00f; lit=0.50f; break; // 紫
+    case 4: hue=128.f; sat=1.00f; lit=0.50f; break; // 钡绿
+    case 5: hue=0.f;   sat=0.01f; lit=0.96f; break; // 银白 (须低S高L, 勿被冲成纯色)
+    case 6: hue=28.f;  sat=1.00f; lit=0.50f; break; // 橙
+    case 7: hue=330.f; sat=1.00f; lit=0.50f; break; // 粉
+    case 8: hue=222.f; sat=1.00f; lit=0.50f; break; // 天蓝
+    default:hue=55.f;  sat=1.00f; lit=0.50f; break; // 钠黄
     }
 }
 
@@ -258,7 +264,7 @@ void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& l
     case ParticleType::Fire:      hue=22.f;  sat=0.95f; lit=0.55f; break; // 深橙焰
     case ParticleType::Steam:     hue=200.f; sat=0.02f; lit=0.96f; break; // 默认洁白水蒸气
     case ParticleType::Smoke:     hue=25.f;  sat=0.08f; lit=0.22f; break; // 暖灰烟
-    case ParticleType::Firework:  hue=8.f;   sat=0.95f; lit=0.70f; break; // 亮红金
+    case ParticleType::Firework:  hue=8.f;   sat=1.00f; lit=0.50f; break; // 纯红 (S满 L峰)
     case ParticleType::Splash:    hue=195.f; sat=0.22f; lit=0.55f; break; // 玻璃青水体
     case ParticleType::Ripple:    hue=200.f; sat=0.20f; lit=0.52f; break; // 玻璃青水波
     case ParticleType::Leaf:      hue=90.f;  sat=0.70f; lit=0.45f; break;
@@ -297,7 +303,7 @@ static void initSlotDims() {
     for (int i = 0; i < 10; i++) s_slotDims[TEX_FIRE_BASE + i] = {256, 384};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_STEAM_BASE + i] = {256, 256};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_SMOKE_BASE + i] = {256, 256};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_FW_BASE + i] = {256, 256};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_FW_BASE + i] = {64, 64};
     s_slotDims[TEX_LASER] = {256, 512};
     s_slotDims[TEX_INK] = {256, 256};
     s_slotDims[TEX_WATER] = {256, 256};

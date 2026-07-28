@@ -674,7 +674,7 @@ void I18n::initDefaults() {
     t["位置X"] = "Pos X";
     t["位置Y"] = "Pos Y";
     t["粒子参数"] = "Particle Params";
-    t["程序化模型"] = "Variant";
+    t["模型分类"] = "Model Class";
     t["默认"] = "Default";
     t["随机"] = "Random";
     t["变体1"] = "V1"; t["变体2"] = "V2"; t["变体3"] = "V3"; t["变体4"] = "V4"; t["变体5"] = "V5";
@@ -690,6 +690,8 @@ void I18n::initDefaults() {
     t["大小"] = "Size";
     t["寿命(秒)"] = "Life(s)";
     t["发射率(/秒)"] = "Emit/s";
+    t["音效音量"] = "SFX Volume";
+    t["烟花升空/爆炸/碎裂音效总音量"] = "Master volume for firework launch/boom/crackle SFX";
     t["颜色"] = "Color";
     t["外部风力叠加"] = "External Wind";
     t["微风系数"] = "Breeze";
@@ -1344,7 +1346,7 @@ void I18n::initDefaults() {
     t["变体4"] = "バリアント4"; t["变体5"] = "バリアント5"; t["变体6"] = "バリアント6";
     t["变体7"] = "バリアント7"; t["变体8"] = "バリアント8"; t["变体9"] = "バリアント9";
     t["变体10"] = "バリアント10";
-    t["程序化模型"] = "プロシージャルモデル";
+    t["模型分类"] = "モデル分類";
     t["方块(Box)"] = "ボックス(Box)"; t["球体(Sphere)"] = "スフィア(Sphere)";
     t["圆盘(Disk)"] = "ディスク(Disk)"; t["锥体(Cone)"] = "コーン(Cone)";
     t["发射形状"] = "発生シェイプ";
@@ -1353,6 +1355,8 @@ void I18n::initDefaults() {
     t["大小"] = "サイズ";
     t["寿命(秒)"] = "寿命(秒)";
     t["发射率(/秒)"] = "発生率(/秒)";
+    t["音效音量"] = "効果音量";
+    t["烟花升空/爆炸/碎裂音效总音量"] = "花火の打ち上げ/爆発/はぜ音の総音量";
     t["颜色"] = "カラー";
     t["外部风力叠加"] = "外部風力重畳";
     t["微风系数"] = "微風係数";
@@ -1948,7 +1952,7 @@ void I18n::initDefaults() {
     t["变体4"] = "Variante4"; t["变体5"] = "Variante5"; t["变体6"] = "Variante6";
     t["变体7"] = "Variante7"; t["变体8"] = "Variante8"; t["变体9"] = "Variante9";
     t["变体10"] = "Variante10";
-    t["程序化模型"] = "Modèle procédural";
+    t["模型分类"] = "Classe de modèle";
     t["方块(Box)"] = "Boîte(Box)"; t["球体(Sphere)"] = "Sphère(Sphere)";
     t["圆盘(Disk)"] = "Disque(Disk)"; t["锥体(Cone)"] = "Cône(Cone)";
     t["发射形状"] = "Forme d'émission";
@@ -1957,6 +1961,8 @@ void I18n::initDefaults() {
     t["大小"] = "Taille";
     t["寿命(秒)"] = "Durée de vie(s)";
     t["发射率(/秒)"] = "Taux d'émission(/s)";
+    t["音效音量"] = "Volume SFX";
+    t["烟花升空/爆炸/碎裂音效总音量"] = "Volume maître des SFX de feu d'artifice";
     t["颜色"] = "Couleur";
     t["外部风力叠加"] = "Superposition du vent externe";
     t["微风系数"] = "Coefficient de brise";
@@ -2554,7 +2560,7 @@ void I18n::initDefaults() {
     t["变体4"] = "Variante4"; t["变体5"] = "Variante5"; t["变体6"] = "Variante6";
     t["变体7"] = "Variante7"; t["变体8"] = "Variante8"; t["变体9"] = "Variante9";
     t["变体10"] = "Variante10";
-    t["程序化模型"] = "Prozedurales Modell";
+    t["模型分类"] = "Modellklasse";
     t["方块(Box)"] = "Würfel(Box)"; t["球体(Sphere)"] = "Kugel(Sphere)";
     t["圆盘(Disk)"] = "Scheibe(Disk)"; t["锥体(Cone)"] = "Kegel(Cone)";
     t["发射形状"] = "Emissionsform";
@@ -2563,6 +2569,8 @@ void I18n::initDefaults() {
     t["大小"] = "Größe";
     t["寿命(秒)"] = "Lebensdauer(s)";
     t["发射率(/秒)"] = "Emissionsrate(/s)";
+    t["音效音量"] = "SFX-Lautstärke";
+    t["烟花升空/爆炸/碎裂音效总音量"] = "Gesamtlautstärke für Feuerwerk-SFX";
     t["颜色"] = "Farbe";
     t["外部风力叠加"] = "Externe Windkraft-Überlagerung";
     t["微风系数"] = "Brisen-Koeffizient";
@@ -3159,7 +3167,7 @@ void I18n::initDefaults() {
     t["变体4"] = "Variante4"; t["变体5"] = "Variante5"; t["变体6"] = "Variante6";
     t["变体7"] = "Variante7"; t["变体8"] = "Variante8"; t["变体9"] = "Variante9";
     t["变体10"] = "Variante10";
-    t["程序化模型"] = "Modelo procedural";
+    t["模型分类"] = "Clase de modelo";
     t["方块(Box)"] = "Caja(Box)"; t["球体(Sphere)"] = "Esfera(Sphere)";
     t["圆盘(Disk)"] = "Disco(Disk)"; t["锥体(Cone)"] = "Cono(Cone)";
     t["发射形状"] = "Forma de emisión";
@@ -3168,6 +3176,8 @@ void I18n::initDefaults() {
     t["大小"] = "Tamaño";
     t["寿命(秒)"] = "Vida útil(s)";
     t["发射率(/秒)"] = "Tasa de emisión(/s)";
+    t["音效音量"] = "Volumen SFX";
+    t["烟花升空/爆炸/碎裂音效总音量"] = "Volumen maestro de SFX de fuegos artificiales";
     t["颜色"] = "Color";
     t["外部风力叠加"] = "Superposición de viento externo";
     t["微风系数"] = "Coeficiente de brisa";
