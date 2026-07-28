@@ -647,3 +647,63 @@ std::string VideoPlayer::getLyricsMetadata() {
 
     return result;
 }
+
+double VideoPlayer::probeDuration(const std::string& path) {
+    if (path.empty()) return -1.0;
+
+    mpv_handle* mpv = mpv_create();
+    if (!mpv) return -1.0;
+
+    // Independent metadata-only instance — never shares state with playback players.
+    mpv_set_option_string(mpv, "vo", "null");
+    mpv_set_option_string(mpv, "ao", "null");
+    mpv_set_option_string(mpv, "pause", "yes");
+    mpv_set_option_string(mpv, "idle", "yes");
+    mpv_set_option_string(mpv, "terminal", "no");
+    mpv_set_option_string(mpv, "osc", "no");
+    mpv_set_option_string(mpv, "osd-bar", "no");
+    mpv_set_option_string(mpv, "config", "no");
+    mpv_set_option_string(mpv, "load-scripts", "no");
+    mpv_set_option_string(mpv, "keep-open", "yes");
+    mpv_set_option_string(mpv, "loop-file", "no");
+    mpv_set_option_string(mpv, "msg-level", "all=no");
+    mpv_set_option_string(mpv, "cache", "no");
+    mpv_set_option_string(mpv, "demuxer-readahead-secs", "0");
+
+    if (mpv_initialize(mpv) < 0) {
+        mpv_destroy(mpv);
+        return -1.0;
+    }
+
+    const char* cmd[] = { "loadfile", path.c_str(), "replace", nullptr };
+    if (mpv_command(mpv, cmd) < 0) {
+        mpv_terminate_destroy(mpv);
+        return -1.0;
+    }
+
+    double duration = -1.0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        mpv_event* event = mpv_wait_event(mpv, 0.1);
+        if (event->event_id == MPV_EVENT_FILE_LOADED) {
+            mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &duration);
+            // Duration can arrive a tick after FILE_LOADED on some demuxers.
+            for (int i = 0; i < 20 && !(duration > 0.0); ++i) {
+                mpv_wait_event(mpv, 0.05);
+                mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &duration);
+            }
+            break;
+        }
+        if (event->event_id == MPV_EVENT_END_FILE) {
+            mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &duration);
+            break;
+        }
+        if (event->event_id == MPV_EVENT_SHUTDOWN)
+            break;
+    }
+
+    mpv_terminate_destroy(mpv);
+    if (duration > 0.0 && std::isfinite(duration))
+        return duration;
+    return -1.0;
+}

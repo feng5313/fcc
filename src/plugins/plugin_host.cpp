@@ -38,6 +38,8 @@
 #endif
 
 #include <cstring>
+#include <cstdlib>
+#include <cmath>
 #include <string>
 #include <unordered_map>
 #include <filesystem>
@@ -905,6 +907,7 @@ struct ThumbEntry {
     std::vector<uint8_t> pixels;
     int w = 0, h = 0;
     int origW = 0, origH = 0;  // original image dimensions (before downsampling)
+    double durationSec = -1.0; // media duration (music/video); <0 if unknown
     bool ready = false;
     bool failed = false;
     bool processing = false;  // being decoded by a worker thread
@@ -918,6 +921,9 @@ static std::condition_variable s_thumbCV;
 static std::atomic<bool> s_thumbThreadRunning{false};
 static std::vector<std::thread> s_thumbThreads;  // thread pool for parallel decode
 static const int THUMB_THREAD_COUNT = std::max(2, std::min(8, (int)std::thread::hardware_concurrency()));
+
+// Forward decl — defined with music overlay helpers below
+static bool cb_get_music_cover_label(const char* musicPath, char* buf, int bufSize);
 
 static void thumbWorker() {
     while (s_thumbThreadRunning.load()) {
@@ -937,6 +943,50 @@ static void thumbWorker() {
             auto it = s_thumbCache.find(item.first);
             if (it != s_thumbCache.end() && (it->second.ready || it->second.failed || it->second.processing)) continue;
             s_thumbCache[item.first].processing = true;  // claim ownership
+        }
+        // 音乐文件: 封面提取（内嵌 → .fcc.json → fcc.jpg）+ 独立 mpv 实例探测时长
+        if (ImageList::isMusicFile(utf8ToPath(item.first))) {
+            bool ok = false;
+            uint8_t* px = nullptr;
+            int tw = 0, th = 0, ow = 0, oh = 0;
+            auto* mpv = PluginHost::instance().mpv();
+            if (mpv && mpv->music_cover_thumbnail) {
+                char savedLabel[512] = {};
+                const char* labelArg = nullptr;
+                if (cb_get_music_cover_label(item.first.c_str(), savedLabel, sizeof(savedLabel)))
+                    labelArg = savedLabel;
+                ok = mpv->music_cover_thumbnail(item.first.c_str(), labelArg, item.second,
+                                                &px, &tw, &th, &ow, &oh);
+            }
+            // Publish cover first so filmstrip can paint progressively.
+            {
+                std::lock_guard<std::mutex> lk(s_thumbMutex);
+                auto& e = s_thumbCache[item.first];
+                e.processing = false;
+                if (ok && px && tw > 0 && th > 0) {
+                    size_t sz = (size_t)tw * th * 4;
+                    e.pixels.assign(px, px + sz);
+                    e.w = tw; e.h = th;
+                    e.origW = ow > 0 ? ow : tw;
+                    e.origH = oh > 0 ? oh : th;
+                    e.durationSec = -1.0;
+                    e.ready = true;
+                } else {
+                    e.failed = true;
+                }
+            }
+            if (px) free(px);
+            // Duration via temporary libmpv instance (never touches playback handle / no external procs).
+            if (ok && mpv && mpv->probe_duration) {
+                double dur = mpv->probe_duration(item.first.c_str());
+                if (dur > 0.0) {
+                    std::lock_guard<std::mutex> lk(s_thumbMutex);
+                    auto it = s_thumbCache.find(item.first);
+                    if (it != s_thumbCache.end() && it->second.ready)
+                        it->second.durationSec = dur;
+                }
+            }
+            continue;
         }
         // Decode thumbnail at small size
         PixelData pd = decodeFileDownsampled(item.first, item.second);
@@ -987,7 +1037,9 @@ static void cb_request_thumbnail(const char* path, int maxDim) {
 }
 
 static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
-                                       int* outOrigW, int* outOrigH) {
+                                       int* outOrigW, int* outOrigH,
+                                       double* outDurationSec) {
+    if (outDurationSec) *outDurationSec = -1.0;
     if (!path || !path[0]) return 0;
     std::string spath(path);
     ThumbEntry entry;
@@ -1003,6 +1055,7 @@ static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
         found = true;
     }
     if (!found || entry.pixels.empty()) return 0;
+    if (outDurationSec) *outDurationSec = entry.durationSec;
 #ifdef FCC_USE_DX11
     unsigned int tex = dx11CreateTexture(entry.pixels.data(), entry.w, entry.h);
 #else
@@ -2194,6 +2247,8 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.music_cover_load_file = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_load_file), "vp_music_cover_load_file");
         m_mpvFuncs.music_cover_set_none_mode = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_set_none_mode), "vp_music_cover_set_none_mode");
         m_mpvFuncs.music_cover_get_none_mode = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_get_none_mode), "vp_music_cover_get_none_mode");
+        m_mpvFuncs.music_cover_thumbnail = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_thumbnail), "vp_music_cover_thumbnail");
+        m_mpvFuncs.probe_duration = RESOLVE_FN(dll, decltype(m_mpvFuncs.probe_duration), "vp_probe_duration");
         // Music lyrics functions
         m_mpvFuncs.music_lyrics_build = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_build), "vp_music_lyrics_build");
         m_mpvFuncs.music_lyrics_has = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_has), "vp_music_lyrics_has");

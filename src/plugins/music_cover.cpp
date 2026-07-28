@@ -927,3 +927,101 @@ bool MusicCover::getRawData(const uint8_t** outData, int* outSize) const {
     *outSize = (int)item.rawData.size();
     return true;
 }
+
+MusicCover::ThumbResult MusicCover::resolveThumbnail(const std::string& musicPath,
+                                                     const std::string& savedLabel,
+                                                     int maxDim) {
+    ThumbResult out;
+    if (musicPath.empty()) return out;
+    if (maxDim <= 0) maxDim = 128;
+
+    MusicCover local;
+    if (local.build(musicPath) <= 0) return out;
+
+    int firstEmbedded = -1; // 音乐文件内嵌（排除 fcc.jpg）
+    int fccIdx = -1;
+    int savedIdx = -1;
+
+    for (int i = 0; i < local.count(); i++) {
+        const std::string& lab = local.itemLabelAt(i);
+        int src = local.itemSourceAt(i);
+        bool isFcc = (lab == "fcc.jpg" || lab == "fcc.png");
+        if (isFcc) {
+            if (fccIdx < 0) fccIdx = i;
+            continue;
+        }
+        // Source::EMBEDDED == 1
+        if (src == (int)Source::EMBEDDED && firstEmbedded < 0)
+            firstEmbedded = i;
+        if (!savedLabel.empty() && lab == savedLabel)
+            savedIdx = i;
+    }
+
+    // 优先级: 内嵌 cover → .fcc.json 标签 → fcc.jpg
+    int pick = -1;
+    if (firstEmbedded >= 0) {
+        // 内嵌存在时，若 .fcc.json 指定了某一张内嵌封面则用它，否则用第一张内嵌
+        if (savedIdx >= 0 && local.itemSourceAt(savedIdx) == (int)Source::EMBEDDED)
+            pick = savedIdx;
+        else
+            pick = firstEmbedded;
+    } else if (savedIdx >= 0) {
+        pick = savedIdx; // 目录图片等
+    } else if (fccIdx >= 0) {
+        pick = fccIdx;
+    } else if (local.count() > 0) {
+        pick = 0;
+    }
+    if (pick < 0 || !local.select(pick)) return out;
+
+    const uint8_t* px = nullptr;
+    int w = 0, h = 0;
+    if (!local.getPixels(&px, &w, &h) || !px || w <= 0 || h <= 0) return out;
+
+    out.origW = w;
+    out.origH = h;
+
+    if (w > maxDim || h > maxDim) {
+        double scale = std::min((double)maxDim / w, (double)maxDim / h);
+        int tw = (int)(w * scale);
+        int th = (int)(h * scale);
+        if (tw < 1) tw = 1;
+        if (th < 1) th = 1;
+        out.rgba.resize((size_t)tw * th * 4);
+        for (int dy = 0; dy < th; dy++) {
+            int srcY0 = (int)((double)dy / scale);
+            int srcY1 = (int)((double)(dy + 1) / scale);
+            if (srcY1 > h) srcY1 = h;
+            if (srcY0 >= h) srcY0 = h - 1;
+            for (int dx = 0; dx < tw; dx++) {
+                int srcX0 = (int)((double)dx / scale);
+                int srcX1 = (int)((double)(dx + 1) / scale);
+                if (srcX1 > w) srcX1 = w;
+                if (srcX0 >= w) srcX0 = w - 1;
+                long long r = 0, g = 0, b = 0, a = 0;
+                int cnt = 0;
+                for (int sy = srcY0; sy < srcY1; sy++) {
+                    for (int sx = srcX0; sx < srcX1; sx++) {
+                        const uint8_t* p = px + ((size_t)sy * w + sx) * 4;
+                        r += p[0]; g += p[1]; b += p[2]; a += p[3];
+                        cnt++;
+                    }
+                }
+                if (cnt == 0) cnt = 1;
+                uint8_t* q = out.rgba.data() + ((size_t)dy * tw + dx) * 4;
+                q[0] = (uint8_t)(r / cnt);
+                q[1] = (uint8_t)(g / cnt);
+                q[2] = (uint8_t)(b / cnt);
+                q[3] = (uint8_t)(a / cnt);
+            }
+        }
+        out.w = tw;
+        out.h = th;
+    } else {
+        out.rgba.assign(px, px + (size_t)w * h * 4);
+        out.w = w;
+        out.h = h;
+    }
+    out.ok = !out.rgba.empty();
+    return out;
+}

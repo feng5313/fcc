@@ -15,7 +15,10 @@ extern "C" {
 typedef struct VideoPluginHandle VideoPluginHandle;
 
 // ---- Lifecycle ----
+// Multiple VideoPluginHandle instances may coexist. Only the "active" handle
+// is used by cover/lyrics host hooks; load_file / vp_activate select it.
 VideoPluginHandle* vp_create();
+void vp_activate(VideoPluginHandle* handle);
 void vp_destroy(VideoPluginHandle* handle);
 
 // Initialize mpv + render context (call once after create, GL context must be current for OpenGL mode)
@@ -110,6 +113,19 @@ bool vp_music_cover_load_file(VideoPluginHandle* handle, const char* path);
 void vp_music_cover_set_none_mode(VideoPluginHandle* handle, bool enabled);
 // Get current "none" mode state.
 bool vp_music_cover_get_none_mode(VideoPluginHandle* handle);
+
+// Resolve a thumbnail for an arbitrary music file without touching the playback
+// cover singleton. Priority: embedded cover → .fcc.json saved label → fcc.jpg.
+// On success: *outPx is malloc'd RGBA (caller must free), dimensions filled.
+// savedLabel may be null/empty.
+bool vp_music_cover_thumbnail(const char* musicPath, const char* savedLabel, int maxDim,
+                              uint8_t** outPx, int* outW, int* outH,
+                              int* outOrigW, int* outOrigH);
+
+// Probe media duration via a temporary independent libmpv instance (demux-only).
+// Does not touch any playback VideoPlayer. Thread-safe across concurrent probes.
+// Returns seconds, or <0 on failure. Never spawns external processes.
+double vp_probe_duration(const char* path);
 
 // ---- Music lyrics ----
 // Build lyrics for a music file (tries LRC file then embedded metadata)

@@ -161,7 +161,7 @@ local function requestThumb(path)
         fcc.request_thumbnail(path, THUMB())
         return
     end
-    M.thumbs[path] = { texId=0, w=0, h=0, origW=0, origH=0,
+    M.thumbs[path] = { texId=0, w=0, h=0, origW=0, origH=0, duration=-1,
                        fname="", state="requested", reqTime=fcc.ui_get_time() }
     M.thumbOrder[#M.thumbOrder + 1] = path
     -- Cache filename at request time (avoids repeated string matching on hover)
@@ -206,13 +206,14 @@ local function pollThumbs()
         local path = M.thumbOrder[i]
         local t = M.thumbs[path]
         if t and t.state == "requested" then
-            local texId, w, h, origW, origH = fcc.poll_thumbnail(path)
+            local texId, w, h, origW, origH, durationSec = fcc.poll_thumbnail(path)
             if texId and texId > 0 then
                 t.texId = texId
                 t.w = w
                 t.h = h
                 t.origW = origW or 0
                 t.origH = origH or 0
+                t.duration = durationSec or -1
                 t.state = "ready"
                 polled = polled + 1
             elseif now - (t.reqTime or 0) > 10.0 then
@@ -448,28 +449,47 @@ local function renderFilmstrip()
         ::next_thumb::
     end
 
-    -- 10b. Show filename + resolution below the hovered thumbnail
+    -- 10b. Show filename + resolution/duration below the hovered thumbnail
+    -- Music mode: duration instead of resolution. Never truncate the label.
     if M.hoveredIdx >= 0 then
         local hoverPath = fcc.get_file_path(M.hoveredIdx)
         if hoverPath and hoverPath ~= "" then
             local ht = M.thumbs[hoverPath]
             local fname = (ht and ht.fname) or hoverPath:match("[^/\\]+$") or hoverPath
-            -- Build display text: filename + resolution
             local displayText = fname
-            if ht and ht.origW > 0 and ht.origH > 0 then
+            local isMusic = fcc.viewer_get_is_music and fcc.viewer_get_is_music()
+            if isMusic then
+                local dur = ht and ht.duration
+                if dur and dur > 0 then
+                    local sec = math.floor(dur + 0.5)
+                    local h = math.floor(sec / 3600)
+                    local m = math.floor((sec % 3600) / 60)
+                    local s = sec % 60
+                    local durStr
+                    if h > 0 then
+                        durStr = string.format("%d:%02d:%02d", h, m, s)
+                    else
+                        durStr = string.format("%d:%02d", m, s)
+                    end
+                    displayText = fname .. "  " .. durStr
+                end
+            elseif ht and ht.origW > 0 and ht.origH > 0 then
                 displayText = fname .. "  " .. ht.origW .. "x" .. ht.origH
             end
-            -- Truncate if too long
-            local maxChars = 40
-            if #displayText > maxChars then displayText = displayText:sub(1, maxChars - 3) .. "..." end
             local tw, th = fcc.ui_calc_text_size(displayText)
             local hcw = CELL_W()
             local hCenterX = M.hoveredIdx * hcw + hcw * 0.5 - M.scrollOffset + orgX + M_contentOffset
             -- Position: centered below the thumbnail
             local labelY = math.floor(baseBottom + 2)
-            -- Clamp X so label doesn't go off-screen
+            -- Clamp X so as much text as possible stays on-screen (no ellipsis truncation)
             local labelX = math.floor(hCenterX - tw * 0.5)
-            labelX = math.max(BAR_PAD, math.min(winW - BAR_PAD - tw, labelX))
+            local minX = BAR_PAD
+            local maxX = winW - BAR_PAD - tw
+            if maxX < minX then
+                labelX = minX  -- text wider than bar: left-align, allow overflow right
+            else
+                labelX = math.max(minX, math.min(maxX, labelX))
+            end
             fcc.ui_set_cursor_pos(labelX, labelY)
             fcc.ui_text_colored(0.85, 0.85, 0.90, 1.0, displayText)
         end

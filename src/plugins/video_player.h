@@ -81,6 +81,11 @@ public:
     // Metadata: get lyrics from embedded metadata tags
     std::string getLyricsMetadata();
 
+    // Lightweight independent mpv instance: demux only, no render/audio output.
+    // Safe to call from worker threads; does not touch any VideoPlayer instance.
+    // Returns duration in seconds, or <0 on failure.
+    static double probeDuration(const std::string& path);
+
 private:
     bool m_hasVideo = false;
     bool m_hasAudio = false;

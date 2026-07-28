@@ -149,6 +149,11 @@ public:
         bool   (*music_cover_load_file)(VideoPluginHandle*, const char*);
         void   (*music_cover_set_none_mode)(VideoPluginHandle*, bool);
         bool   (*music_cover_get_none_mode)(VideoPluginHandle*);
+        // Stateless music cover thumbnail (does not touch playback singleton)
+        bool   (*music_cover_thumbnail)(const char*, const char*, int,
+                                        uint8_t**, int*, int*, int*, int*);
+        // Independent libmpv duration probe (does not touch playback instance)
+        double (*probe_duration)(const char*);
         // Music lyrics
         bool   (*music_lyrics_build)(VideoPluginHandle*, const char*);
         bool   (*music_lyrics_has)(VideoPluginHandle*);

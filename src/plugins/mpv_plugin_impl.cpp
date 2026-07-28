@@ -13,6 +13,7 @@
 #include <exception>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <thread>
@@ -74,12 +75,21 @@ extern "C" {
 VideoPluginHandle* vp_create() {
     auto* h = new VideoPluginHandle;
     h->player = new VideoPlayer();
-    s_activeHandle = h;
+    // Multi-instance: do not steal the playback active slot from an existing handle.
+    if (!s_activeHandle)
+        s_activeHandle = h;
     return h;
+}
+
+void vp_activate(VideoPluginHandle* h) {
+    if (h && h->player)
+        s_activeHandle = h;
 }
 
 void vp_destroy(VideoPluginHandle* h) {
     if (!h) return;
+    if (s_activeHandle == h)
+        s_activeHandle = nullptr;
     try {
         if (h->player) {
             h->player->shutdown();
@@ -113,6 +123,8 @@ void vp_shutdown(VideoPluginHandle* h) {
 bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool startPaused) {
     if (!h || !h->player || !path) return false;
     try {
+        // Playback load marks this handle as the active instance for cover/lyrics hooks.
+        s_activeHandle = h;
         return h->player->loadFile(path, startTime, startPaused);
     } catch (const std::exception& e) {
         dbgPrint("[插件] vp_load_file 异常: %s\n", e.what());
@@ -352,6 +364,42 @@ void vp_music_cover_set_none_mode(VideoPluginHandle* h, bool enabled) {
 }
 bool vp_music_cover_get_none_mode(VideoPluginHandle* h) {
     return s_coverForceNone;
+}
+
+bool vp_music_cover_thumbnail(const char* musicPath, const char* savedLabel, int maxDim,
+                              uint8_t** outPx, int* outW, int* outH,
+                              int* outOrigW, int* outOrigH) {
+    if (!musicPath || !outPx || !outW || !outH) return false;
+    *outPx = nullptr;
+    *outW = *outH = 0;
+    if (outOrigW) *outOrigW = 0;
+    if (outOrigH) *outOrigH = 0;
+    try {
+        std::string label = savedLabel ? savedLabel : "";
+        auto r = MusicCover::resolveThumbnail(musicPath, label, maxDim);
+        if (!r.ok || r.rgba.empty()) return false;
+        size_t n = r.rgba.size();
+        uint8_t* buf = (uint8_t*)malloc(n);
+        if (!buf) return false;
+        memcpy(buf, r.rgba.data(), n);
+        *outPx = buf;
+        *outW = r.w;
+        *outH = r.h;
+        if (outOrigW) *outOrigW = r.origW;
+        if (outOrigH) *outOrigH = r.origH;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+double vp_probe_duration(const char* path) {
+    if (!path || !path[0]) return -1.0;
+    try {
+        return VideoPlayer::probeDuration(path);
+    } catch (...) {
+        return -1.0;
+    }
 }
 
 // ---- Music lyrics ----

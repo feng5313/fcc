@@ -571,9 +571,11 @@ typedef struct FccHostApi {
     // Check if a thumbnail is decoded and upload to GPU texture.
     // Returns texId (>0) and fills outW/outH if ready, 0 if not ready.
     // outOrigW/outOrigH receive the original image dimensions (before downsampling).
+    // outDurationSec (nullable): media duration in seconds for music/video thumbs; <0 if unknown.
     // Must be called on render thread.
     unsigned int (*poll_thumbnail)(const char* path, int* outW, int* outH,
-                                    int* outOrigW, int* outOrigH);
+                                    int* outOrigW, int* outOrigH,
+                                    double* outDurationSec);
     // Free a thumbnail texture created by poll_thumbnail.
     void (*free_thumbnail)(unsigned int texId);
 

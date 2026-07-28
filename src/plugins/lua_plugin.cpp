@@ -1558,19 +1558,22 @@ static int l_request_thumbnail(lua_State* L) {
     return 0;
 }
 
-// poll_thumbnail(path) → texId(>0), w, h, origW, origH OR nil (not ready yet)
+// poll_thumbnail(path) → texId(>0), w, h, origW, origH, durationSec OR nil (not ready yet)
+// durationSec: media duration in seconds (<0 if unknown); used by music filmstrip hover tip
 static int l_poll_thumbnail(lua_State* L) {
     if (!g_host || !g_host->poll_thumbnail) { lua_pushnil(L); return 1; }
     const char* path = luaL_checkstring(L, 1);
     int w = 0, h = 0, origW = 0, origH = 0;
-    unsigned int texId = g_host->poll_thumbnail(path, &w, &h, &origW, &origH);
+    double durationSec = -1.0;
+    unsigned int texId = g_host->poll_thumbnail(path, &w, &h, &origW, &origH, &durationSec);
     if (texId > 0) {
         lua_pushinteger(L, (lua_Integer)texId);
         lua_pushinteger(L, w);
         lua_pushinteger(L, h);
         lua_pushinteger(L, origW);
         lua_pushinteger(L, origH);
-        return 5;
+        lua_pushnumber(L, durationSec);
+        return 6;
     }
     lua_pushnil(L);
     return 1;

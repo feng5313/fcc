@@ -81,6 +81,20 @@ public:
     /// 相同图片数据 → 相同指纹；不同图片 → 不同指纹
     const std::string& fingerprint() const;
 
+    /// 缩略图解析结果（独立于播放态单例）
+    struct ThumbResult {
+        std::vector<uint8_t> rgba;
+        int w = 0, h = 0;
+        int origW = 0, origH = 0;
+        bool ok = false;
+    };
+
+    /// 为任意音乐文件解析缩略图封面（使用临时实例，不触碰播放态）。
+    /// 优先级: 音乐内嵌 cover → .fcc.json 保存标签 → 程序内嵌 fcc.jpg
+    static ThumbResult resolveThumbnail(const std::string& musicPath,
+                                        const std::string& savedLabel,
+                                        int maxDim);
+
 private:
     enum class Source { DEFAULT, EMBEDDED, DIRECTORY_FILE };
 
