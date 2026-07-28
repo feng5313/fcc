@@ -132,6 +132,79 @@ extern "C" bool fccIsPointInteractive(int screenX, int screenY) {
     return PtInRegion(rgn, pt.x, pt.y) != FALSE;
 }
 
+// 将插件 display override (音乐封面等) 同步为 g_viewer.textureId。
+// 必须在 updateSoftBody 之前调用，否则 clothActive 会因 textureId==0 清空柔体。
+// 在 renderVideoFrame 之后再调一次，抢回被视频路径改写的 textureId。
+static void syncDisplayOverrideToViewer() {
+  static uint64_t s_lastOvrVer = 0;
+  static uint32_t s_ovrTexId = 0;
+  static int s_ovrTexW = 0, s_ovrTexH = 0;
+
+  bool displayOverridden = plugins().isDisplayOverridden();
+  if (displayOverridden) {
+    uint64_t curVer = plugins().displayOverrideVersion();
+    int ovW = 0, ovH = 0;
+    const uint8_t *ovPixels = plugins().displayOverridePixels(&ovW, &ovH);
+    if (ovPixels && ovW > 0 && ovH > 0) {
+      if (curVer != s_lastOvrVer) {
+        int oldTexW = g_viewer.currentTexW;
+        int oldTexH = g_viewer.currentTexH;
+        uint32_t newTexId = dx11CreateTexture(ovPixels, ovW, ovH);
+        uint32_t oldTexId = s_ovrTexId;
+        s_ovrTexId = newTexId;
+        s_ovrTexW = ovW;
+        s_ovrTexH = ovH;
+        s_lastOvrVer = curVer;
+        if (oldTexId) dx11DestroyTexture(oldTexId);
+        if (render::g_backend)
+          render::g_backend->setDeformBuffer(nullptr, 0);
+        if (!g_viewer.isMusic && oldTexW > 0 && oldTexH > 0) {
+          float ratioW = (float)s_ovrTexW / (float)oldTexW;
+          float ratioH = (float)s_ovrTexH / (float)oldTexH;
+          if (ratioW > 0.01f && ratioH > 0.01f) {
+            g_viewer.baseW *= ratioW;
+            g_viewer.baseH *= ratioH;
+          }
+        }
+      }
+      if (s_ovrTexId) {
+        g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;
+        g_viewer.imageDownsampled = false;
+        if (g_viewer.isMusic) {
+          if (g_viewer.baseW < 1.0f) {
+            float maxW = g_viewer.musicFullscreen
+                             ? (float)g_viewer.screenW
+                             : (float)g_viewer.screenW * 0.95f;
+            g_viewer.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+          }
+          float newBaseH =
+              g_viewer.baseW * (float)s_ovrTexH / (float)s_ovrTexW;
+          if (g_viewer.baseH > 0 &&
+              std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
+            float dY = -(newBaseH - g_viewer.baseH) * g_viewer.scale * 0.5f;
+            g_viewer.offsetY += dY;
+            g_viewer.targetOffsetY = g_viewer.offsetY;
+            resetClothDragTracking();
+          }
+          g_viewer.baseH = newBaseH;
+        }
+        g_viewer.currentTexW = s_ovrTexW;
+        g_viewer.currentTexH = s_ovrTexH;
+        g_viewer.currentNaturalW = s_ovrTexW;
+        g_viewer.currentNaturalH = s_ovrTexH;
+        g_viewer.dimsLoaded = true;
+      }
+    }
+  } else if (s_ovrTexId) {
+    dx11DestroyTexture(s_ovrTexId);
+    s_ovrTexId = 0;
+    s_ovrTexW = 0;
+    s_ovrTexH = 0;
+    s_lastOvrVer = 0;
+    g_viewer.needsUpdate = true;
+  }
+}
+
 // 焦点状态追踪：供input_handler判断fcc是否有键盘焦点
 // 使用WM_SETFOCUS/WM_KILLFOCUS消息，比GetForegroundWindow()更可靠
 // 初始false表示未失焦（启动时允许键盘操作，直到首次WM_KILLFOCUS触发）
@@ -1283,6 +1356,9 @@ int main(int argc, char **argv) {
         dbgPrint("[POS] %.2f %.2f %.4f\n", cx, cy, platformGetTime());
       }
 
+      // 物理前同步封面 textureId（音乐 display override）
+      syncDisplayOverrideToViewer();
+
       // 布料物理更新 — 固定步长累加器(不受显示帧率影响)
       // 自适应步数: 根据上一帧总耗时动态限制物理步数
       // GPU管线饱和时(D3D11命令队列满→任何D3D11调用内部同步阻塞CPU)
@@ -1345,12 +1421,6 @@ int main(int argc, char **argv) {
       dx11BeginFrame();
       dx11Clear(0.0f, 0.0f, 0.0f, 0.0f); // 完全透明
 
-      // v4: Display plugin pre-render hook (can override display)
-      // Music cover override: only create texture when override version changes
-      static uint64_t s_lastOvrVer = 0;
-      static uint32_t s_ovrTexId = 0;
-      static int s_ovrTexW = 0, s_ovrTexH = 0;
-
       bool displayOverridden = plugins().isDisplayOverridden();
 
       // 媒体（视频/GIF/音乐）：渲染到纹理
@@ -1364,71 +1434,8 @@ int main(int argc, char **argv) {
         tVideo = platformGetTime() - _tVideoStart;
       }
 
-      // Display override（在renderVideoFrame之后，确保override纹理优先）
-      if (displayOverridden) {
-        uint64_t curVer = plugins().displayOverrideVersion();
-        int ovW, ovH;
-        const uint8_t *ovPixels = plugins().displayOverridePixels(&ovW, &ovH);
-        if (ovPixels && ovW > 0 && ovH > 0) {
-          if (curVer != s_lastOvrVer) {
-            int oldTexW = g_viewer.currentTexW;
-            int oldTexH = g_viewer.currentTexH;
-            // 先创建新纹理再销毁旧纹理，确保 textureId 始终有效
-            uint32_t newTexId = dx11CreateTexture(ovPixels, ovW, ovH);
-            uint32_t oldTexId = s_ovrTexId;
-            s_ovrTexId = newTexId;
-            s_ovrTexW = ovW;
-            s_ovrTexH = ovH;
-            s_lastOvrVer = curVer;
-            if (oldTexId) dx11DestroyTexture(oldTexId);
-            if (render::g_backend)
-              render::g_backend->setDeformBuffer(nullptr, 0);
-            if (!g_viewer.isMusic && oldTexW > 0 && oldTexH > 0) {
-              float ratioW = (float)s_ovrTexW / (float)oldTexW;
-              float ratioH = (float)s_ovrTexH / (float)oldTexH;
-              if (ratioW > 0.01f && ratioH > 0.01f) {
-                g_viewer.baseW *= ratioW;
-                g_viewer.baseH *= ratioH;
-              }
-            }
-          }
-          if (s_ovrTexId) {
-            g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;
-            g_viewer.imageDownsampled = false;
-            // 音乐模式：保持宽度不变，高度跟随封面宽高比
-            // 同时补偿offsetY使图片底部（面板位置）不随高度变化而移动
-            if (g_viewer.baseW < 1.0f) {
-              float maxW = g_viewer.musicFullscreen
-                               ? (float)g_viewer.screenW
-                               : (float)g_viewer.screenW * 0.95f;
-              g_viewer.baseW = std::min((float)g_config.musicCoverWidth, maxW);
-            }
-            float newBaseH =
-                g_viewer.baseW * (float)s_ovrTexH / (float)s_ovrTexW;
-            // 补偿offsetY：dOffsetY = -(newBaseH - oldBaseH)*scale/2
-            if (g_viewer.baseH > 0 &&
-                std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
-              float dY = -(newBaseH - g_viewer.baseH) * g_viewer.scale * 0.5f;
-              g_viewer.offsetY += dY;
-              g_viewer.targetOffsetY = g_viewer.offsetY;
-              resetClothDragTracking();
-            }
-            g_viewer.baseH = newBaseH;
-            g_viewer.currentTexW = s_ovrTexW;
-            g_viewer.currentTexH = s_ovrTexH;
-            g_viewer.currentNaturalW = s_ovrTexW;
-            g_viewer.currentNaturalH = s_ovrTexH;
-            g_viewer.dimsLoaded = true;
-          }
-        }
-      } else if (s_ovrTexId) {
-        dx11DestroyTexture(s_ovrTexId);
-        s_ovrTexId = 0;
-        s_ovrTexW = 0;
-        s_ovrTexH = 0;
-        s_lastOvrVer = 0;
-        g_viewer.needsUpdate = true;
-      }
+      // renderVideoFrame 可能改写 textureId；覆盖层必须再次抢回优先权
+      syncDisplayOverrideToViewer();
 
       double t3DStart = platformGetTime();
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);

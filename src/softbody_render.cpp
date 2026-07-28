@@ -402,16 +402,24 @@ bool checkSoftBodyRebuild() {
   }
 
   // ── 音乐模式封面变更检测 ──
-  // checkSoftBodyRebuild() 在 DX11 渲染之前运行，无法通过 textureId 变化
-  // 检测到本帧 override 纹理的更新。直接比较 displayOverrideVersion：
+  // checkSoftBodyRebuild() 在 DX11 渲染之前运行，无法只靠 textureId 感知本帧
+  // override 更新。用 displayOverrideVersion：
   //   版本变化 → 新封面 → 强制 rebuild（等同于 textureChanged）
   //   版本不变 → 相同封面（切歌）→ 抑制 imgChanged，避免不必要 rebuild
+  bool musicOvrChanged = false;
   if (g_viewer.isMusic) {
     static uint64_t s_musicOvrVer = 0;
     static bool s_musicOvrInit = false;
     if (plugins().isDisplayOverridden()) {
       uint64_t curOvrVer = plugins().displayOverrideVersion();
-      if (s_musicOvrInit && curOvrVer == s_musicOvrVer && imgChanged) {
+      if (s_musicOvrInit && curOvrVer != s_musicOvrVer) {
+        // 注释承诺的行为：版本变化必须触发 rebuild
+        musicOvrChanged = true;
+        dbgPrint("[音乐物理] override版本变化 → rebuild ver=%llu→%llu img='%s'\n",
+                 (unsigned long long)s_musicOvrVer,
+                 (unsigned long long)curOvrVer,
+                 g_overlay.currentImage.c_str());
+      } else if (s_musicOvrInit && curOvrVer == s_musicOvrVer && imgChanged) {
         // 版本不变 + imgChanged → 切歌相同封面，抑制
         dbgPrint("[音乐物理] 抑制imgChanged(相同封面): img='%s'\n",
                  g_overlay.currentImage.c_str());
@@ -424,7 +432,7 @@ bool checkSoftBodyRebuild() {
   }
 
   bool needRebuild = false;
-  if (curCount != s_lastCurveCount || imgChanged) {
+  if (curCount != s_lastCurveCount || imgChanged || musicOvrChanged) {
     s_lastCurveCount = curCount;
     s_lastImage = g_overlay.currentImage;
     needRebuild = true;
@@ -549,17 +557,25 @@ bool checkSoftBodyRebuild() {
       s_meshDiv = g_config.sbMeshDivisions;
 
     bool hasCurves = curCount > 0;
-    bool clothActive = g_viewer.textureId != 0 &&
+    // 纹理就绪: 音乐封面 override 像素已在 plugins().update 写入，
+    // 但 DX11 纹理可能要到本帧后半才上传。不能因 textureId==0 误判为无图。
+    bool texReady = (g_viewer.textureId != 0);
+    if (!texReady && g_viewer.isMusic && plugins().isDisplayOverridden())
+      texReady = true;
+    // clothActive: 全图布料是否参与仿真（可被声浪 idleMult=0 强制关掉）
+    // 注意: 关掉全图布料 ≠ 关掉柔体。有线框时仍应走 hybrid，由 uploadToGPU
+    // 把曲线外粒子 invMass 置 0，曲线内柔体继续动。
+    bool clothActive = texReady &&
                        (g_config.clothEnabled || s_clothOverride) &&
                        !s_clothForceDisable;
 
-    // 路径选择:
-    // - 无曲线的全图布料: 同步路径 (rebuildFullMesh ~4ms, 可接受)
-    //   异步线程在vsync=0时可能得不到CPU时间, 导致3帧延迟→布料冲击超时
-    // - 有曲线的混合模式: 异步路径 (rebuildHybrid ~15ms, physDiv=256)
+    // 路径选择 (恢复 bac1554 语义 — 320d232 的 clothActive&&hasCurves 是回归):
+    // - 有曲线 → 永远 hybrid 异步 (柔体+可选冻结全图布料)
+    // - 无曲线且 clothActive → 同步纯全图布料
+    // - 两者皆假 → 清空
     int meshDiv = s_meshDiv;
-    bool hybrid = clothActive && hasCurves;  // 仅混合模式走异步
-    bool cloth = clothActive && !hasCurves;  // 纯全图布料走同步
+    bool hybrid = hasCurves;
+    bool cloth = !hasCurves && clothActive;
     auto curvesCopy = curves;
 
 #ifdef FCC_USE_DX11
