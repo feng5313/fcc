@@ -676,6 +676,16 @@ void ParticleUI::renderUI() {
 
     float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
     float realSH = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
+    // 面板必须完整落在窗口内 (吸附/跟随/展开都不得把面板顶出屏幕)
+    auto clampPanelToScreen = [&](float& x, float& y, float w, float h) {
+        const float m = 8.0f;
+        float maxX = (std::max)(m, realSW - w - m);
+        float maxY = (std::max)(m, realSH - h - m);
+        if (x < m) x = m;
+        if (y < m) y = m;
+        if (x > maxX) x = maxX;
+        if (y > maxY) y = maxY;
+    };
 
     if (justOpened) {
         // 计算图片在屏幕上的右边缘和底部
@@ -697,8 +707,7 @@ void ParticleUI::renderUI() {
                           ? (panelBottom_ - panelTop_) : 600.0f;
         float panelX = imgR;
         float panelY = imgBottom - estPanelH;  // 底部对齐
-        if (panelY < 50) panelY = 50;          // 不超出屏幕顶部
-        if (panelX + 340 > realSW) panelX = realSW - 360; // 防右溢出
+        clampPanelToScreen(panelX, panelY, 340.0f, estPanelH);
 
         ImGui::SetNextWindowPos(ImVec2(panelX, panelY), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(340, estPanelH), ImGuiCond_FirstUseEver);
@@ -708,7 +717,7 @@ void ParticleUI::renderUI() {
         snapX_ = 1;  // panelL→imgR
         snapY_ = 4;  // panelB→imgB
     }
-    ImGui::SetNextWindowSizeConstraints(ImVec2(300, 100), ImVec2(500, 2000));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(300, 100), ImVec2(500, (std::min)(2000.0f, realSH - 16.0f)));
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
 
@@ -732,8 +741,7 @@ void ParticleUI::renderUI() {
 
         float panelX = imgR;
         float panelY = imgBottom - winSize.y;  // 真正的底部对齐
-        if (panelY < 50) panelY = 50;
-        if (panelX + winSize.x > realSW) panelX = realSW - winSize.x - 20;
+        clampPanelToScreen(panelX, panelY, winSize.x, winSize.y);
         ImGui::SetWindowPos(ImVec2(panelX, panelY));
         repositionFrames_--;
         // 更新跟踪值供后续高度变化检测使用
@@ -746,8 +754,9 @@ void ParticleUI::renderUI() {
         ImVec2 curSize = ImGui::GetWindowSize();
         if (fabs(curSize.y - lastWinH_) > 0.5f) {
             float newY = lastWinBottom_ - curSize.y;
-            if (newY < 50) newY = 50;
-            ImGui::SetWindowPos(ImVec2(curPos.x, newY));
+            float newX = curPos.x;
+            clampPanelToScreen(newX, newY, curSize.x, curSize.y);
+            ImGui::SetWindowPos(ImVec2(newX, newY));
             lastWinBottom_ = newY + curSize.y;
         } else {
             lastWinBottom_ = curPos.y + curSize.y;
@@ -1611,12 +1620,14 @@ void ParticleUI::renderUI() {
             snapX_ = newSnapX;
             snapY_ = newSnapY;
             if (newSnapX || newSnapY) {
+                clampPanelToScreen(newX, newY, curSize.x, curSize.y);
                 ImGui::SetWindowPos(ImVec2(newX, newY));
             }
         } else if (snapX_ || snapY_) {
             // ── 面板未被拖拽但已吸附: 跟随图片移动/缩放 ──
             float targetX = targetXForSnap(snapX_);
             float targetY = targetYForSnap(snapY_);
+            clampPanelToScreen(targetX, targetY, curSize.x, curSize.y);
             if (std::abs(curPos.x - targetX) > 0.5f || std::abs(curPos.y - targetY) > 0.5f) {
                 ImGui::SetWindowPos(ImVec2(targetX, targetY));
             }
@@ -1624,6 +1635,16 @@ void ParticleUI::renderUI() {
             lastWinH_ = curSize.y;
             lastWinBottom_ = targetY + curSize.y;
         }
+    }
+
+    // 最终钳制: 任何路径后面板都不得露出窗口外
+    {
+        ImVec2 p = ImGui::GetWindowPos();
+        ImVec2 s = ImGui::GetWindowSize();
+        float x = p.x, y = p.y;
+        clampPanelToScreen(x, y, s.x, s.y);
+        if (std::abs(x - p.x) > 0.5f || std::abs(y - p.y) > 0.5f)
+            ImGui::SetWindowPos(ImVec2(x, y));
     }
 
     // 在End()之前获取面板实际渲染矩形（供 updateWindowHitRegion 使用）

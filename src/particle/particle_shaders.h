@@ -805,7 +805,7 @@ void main(){
                         float hl = fract(sin((seed + fi * 13.7)*0.031)*19283.7);
                         float fLife = 0.5 + hl * maxLife;
                         if(seedT == 4) fLife = 0.55 + hl * 0.85;
-                        else if(seedT == 6) fLife = (0.9 + hl * maxLife) * 2.0; // 主体生命×2
+                        else if(seedT == 6) fLife = (0.9 + hl * maxLife) * 0.5; // 主体生命×0.5
                         float fSize = bombSize;
                         if(seedT == 4) fSize = 0.25;
                         else if(seedT == 6) fSize = max(bombSize * 0.75, 36.0);
@@ -1561,16 +1561,17 @@ void main(){
         flipSY = 1.0;
         rot = vec2(off.x, off.y);
         float mul = 0.22;
-        if(phase < 0.5) mul = 0.24;       // shell
-        else if(phase < 1.5) mul = 0.30;  // flair 头部 ×1.5 (原 0.20)
-        else if(phase > 2.4) mul = 0.28;  // crackle
+        if(phase < 0.5) mul = 0.24 * 0.6;       // shell 主体×0.6
+        else if(phase < 1.5) mul = 0.30 * 0.6;  // flair 主体×0.6
+        else if(phase > 2.4) mul = 0.28;        // crackle 不变
         else {
-            // 普通拖尾: 用曳尾滑条放大点径, 禁过小不可见
+            // 普通拖尾×0.5; 曳尾滑条仍影响点径
             float tw = clamp(uFwTrail, 0.0, 1.5);
-            mul = 0.28 * (0.70 + tw * 0.55);
+            mul = 0.28 * (0.70 + tw * 0.55) * 0.5;
         }
-        float szPx = max(size * mul * screenScale, (phase > 1.5 && phase < 2.4) ? 4.5 : 2.5);
-        rs = clamp(szPx, (phase > 1.5 && phase < 2.4) ? 4.5 : 2.5, 63.0);
+        float szMin = (phase > 1.5 && phase < 2.4) ? 2.5 : 2.5;
+        float szPx = max(size * mul * screenScale, szMin);
+        rs = clamp(szPx, szMin, 63.0);
     }
     if(type==9u){
         // 正方形画布: 电弧外形 100% 由 FS SDF 决定, 禁拉成长条面片拼接
