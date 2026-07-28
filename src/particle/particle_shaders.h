@@ -38,7 +38,9 @@ struct Particle {
 };
 layout(std430, binding = 0) coherent buffer ParticleBuffer { Particle particles[]; };
 layout(std430, binding = 1) coherent buffer FreeList { uint freeIndices[]; };
-layout(std430, binding = 2) coherent buffer Counters { uint freeCount; uint aliveCount; uint emitterAlive[32]; uint fwSfx[4]; };
+layout(std430, binding = 2) coherent buffer Counters {
+    uint freeCount; uint aliveCount; uint emitterAlive[32]; uint fwSfx[4]; uint fwRing;
+};
 
 layout(std140) uniform Env {
     vec4 uWindBase, uWindParams, uGround, uBoundsMin, uBoundsMax, uFrameParams;
@@ -48,6 +50,27 @@ layout(std140) uniform Env {
     vec4 uTypeMass[4]; // per-type mass: uTypeMass[type/4][type%4], 0=极轻(高阻力悬浮)
     vec4 uTypeBuoyancy[4]; // per-type buoyancy: 正=上升(px/s²)
 };
+
+// 烟花子粒子(拖尾/crackle/mortar) — 对齐 fireworks-master ParticlePool.New 环形覆盖:
+// 优先覆盖 phase>1.5 的拖尾/crackle; 冷启动才用 freeList。禁抢壳弹/爆星。
+bool fwAllocChild(out uint ti){
+    uint maxP = uint(uFrameParams.y);
+    uint base = atomicAdd(fwRing, 1u);
+    for(int k = 0; k < 24; k++){
+        uint cand = (base + uint(k) * 40503u + base * 2654435761u) % maxP;
+        float lf = particles[cand].velLife.w;
+        if(lf <= 0.0) continue;
+        if(uint(particles[cand].typeColor.x) == 13u && particles[cand].extra.w > 1.5){
+            ti = cand;
+            return true;
+        }
+    }
+    uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
+    if(pf == 0u || pf > maxP){ atomicAdd(freeCount, 1u); return false; }
+    ti = freeIndices[pf - 1u];
+    if(ti >= maxP || particles[ti].velLife.w > 0.0){ atomicAdd(freeCount, 1u); return false; }
+    return true;
+}
 uniform sampler2D uCollisionTex;
 uniform float uHasSceneBg; // 1=背景已上传, 可供暗部亮度采样
 
@@ -502,12 +525,14 @@ void main(){
     if(type==13u && life > 0.0 && initLife > 1e-4){
         // ================================================================
         // fireworks-master: particle.js + fireworks.js (完整层次)
-        // phase: 0=shell 1=flair 2=trail/ex/mortar  2.6=crackle
-        // pitchVel=decay  rollVel=gravity  shapeParam=bombSize  yawVel=seed(0-3)
+        // phase: 0=shell 1=flair 2=trail/mortar
+        // pitchVel=decay  rollVel=gravity  shapeParam=bombSize  yawVel=seed(0-6)
+        // 壳弹 pitch=已喷爆星计数; explodeEffect 已删
+        // 拖尾/crackle 走 fwAllocChild 环形覆盖 (对齐原版 ParticlePool)
         // fwSfx: 0 mortar / 1 lightBoom / 2 heavyBoom / 3 crackle
         // ================================================================
         float phase = p.extra.w;
-        int seedT = int(clamp(yawVel, 0.0, 3.0));
+        int seedT = int(clamp(yawVel, 0.0, 6.0));
         float bombSize = max(shapeParam, 20.0);
         float decay = max(pitchVel, 0.0);
         float pgrav = rollVel;
@@ -535,8 +560,8 @@ void main(){
         pos.x += vel.x * dt * moveScale;
         pos.y += vel.y * dt * moveScale;
         pos.z += vel.z * dt * moveScale;
-        // 触可见顶强制回落 + 硬钳制 (留爆花余量); 仅炮弹, 爆片可略超
-        if(phase < 0.5){
+        // 触可见顶强制回落 + 硬钳制 (留爆花余量); 仅炮弹, 爆片可略超; 盘龙不回落
+        if(phase < 0.5 && seedT != 5){
             if(pos.y > viewTop - 30.0){
                 pos.y = viewTop - 30.0;
                 if(vel.y > 0.0) vel.y = -0.01;
@@ -544,150 +569,311 @@ void main(){
             pos.y = min(pos.y, viewTop);
         }
 
-        roll = 0.0; pitch = 0.0;
+        roll = 0.0;
+        // 壳弹: pitch 复用「已喷爆星数」, 升空/续喷期间禁止清零
+        if(phase >= 0.5) pitch = 0.0;
         rollVel = pgrav;
 
-        // 子粒子: 禁人为保留槽; 只在 freeList 耗尽时停 (性能/池容量为准)
+        // 子粒子: 只在 freeList 真正耗尽时停; 禁人为砍数量/预算
         float trailMul = clamp(typeBounce, 0.15, 1.5);
 
         if(phase < 0.5){
-            {
-                float maxN = 1.0;
-                float tvx = 0.0, tvz = 0.0;
-                float tick = floor(time * 60.0);
-                if(seedT == 1) maxN = fract(sin((seed+tick)*0.017)*43758.5) * 14.0 * trailMul;
-                else if(seedT == 2){
-                    pos.x += cos(6.2831853 * time) * fract(sin(seed*0.019)*43758.5) * 3.0;
-                    pos.z += sin(6.2831853 * time) * fract(sin(seed*0.023)*43758.5) * 3.0;
-                    maxN = 1.0 * trailMul;
-                } else if(seedT == 3){
-                    float hs = fract(sin((seed+floor(time*30.0))*0.029)*24634.1);
-                    size = (hs > 0.5) ? max(size, 150.0) : max(size * 0.5, 10.0);
-                    maxN = fract(sin((seed+tick)*0.031)*19283.7) * 8.0 * trailMul;
-                    tvx = 2.0 - fract(sin(seed*0.031)*19283.7) * 4.0;
-                    tvz = 2.0 - fract(sin(seed*0.037)*15247.3) * 4.0;
-                } else {
-                    maxN = max(1.0, trailMul);
-                }
-                int nSpawn = int(clamp(maxN, 1.0, 14.0));
-                for(int i = 0; i < 14; i++){
-                    if(i >= nSpawn) break;
-                    uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
-                    if(pf == 0u || pf > uint(uFrameParams.y)){
-                        atomicAdd(freeCount, 1u); break;
-                    }
-                    uint ti = freeIndices[pf - 1u];
-                    if(ti >= uint(uFrameParams.y) || particles[ti].velLife.w > 0.0){
-                        atomicAdd(freeCount, 1u); break;
-                    }
-                    float hs = fract(sin((seed + float(i)*19.1 + time)*0.017)*43758.5);
-                    float tLife = max(hs * 1.8, 0.06);
-                    Particle tr;
-                    tr.posSize = vec4(pos, 10.0 + hs * 20.0);
-                    tr.velLife = vec4(tvx, 0.0, tvz, tLife);
-                    tr.rotation = vec4(0.0, 0.0, tLife, -0.2);
-                    tr.angVel = vec4(40.0, seed + hs * 80.0, bombSize, float(seedT));
-                    tr.typeColor = p.typeColor;
-                    tr.extra = vec4(p.extra.x, p.extra.y, 0.0, 2.0);
-                    particles[ti] = tr;
-                }
-            }
-            float rndTrig = fract(sin(seed * 0.041)*43758.5) * 20.0;
             float ageSec = initLife - life;
-            bool peaked = (vel.y <= -rndTrig) || (vel.y < 0.0 && ageSec > 0.25);
-            if(!peaked && ageSec > 4.0) peaked = true;
-            if(!peaked && pos.y >= viewTop - 50.0) peaked = true;
-            if(peaked){
-                if(bombSize > 200.0) atomicAdd(fwSfx[2], 1u);
-                else atomicAdd(fwSfx[1], 1u);
-
-                // 原版 explodeEffect: 100+rand*200; 仅 freeList 耗尽才停
-                int nEx = 100 + int(fract(sin(seed*0.047)*43758.5) * 200.0);
-                nEx = min(nEx, 300);
-                for(int e = 0; e < 300; e++){
-                    if(e >= nEx) break;
-                    uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
-                    if(pf == 0u || pf > uint(uFrameParams.y)){
-                        atomicAdd(freeCount, 1u); break;
-                    }
-                    uint ti = freeIndices[pf - 1u];
-                    if(ti >= uint(uFrameParams.y) || particles[ti].velLife.w > 0.0){
-                        atomicAdd(freeCount, 1u); break;
-                    }
-                    float he = fract(sin((seed + float(e)*11.3)*0.023)*43758.5);
-                    float eLife = 0.08 + he * 0.95;
-                    Particle ex;
-                    // 原版 size=rand*80, vel=±1
-                    ex.posSize = vec4(pos, max(he * 80.0, 8.0));
-                    ex.velLife = vec4(1.0-fract(he*3.1)*2.0, 1.0-fract(he*5.7)*2.0, 1.0-fract(he*7.3)*2.0, eLife);
-                    ex.rotation = vec4(0.0, 0.0, eLife, -0.5);
-                    ex.angVel = vec4(he * 50.0, seed + float(e), bombSize, float(seedT));
-                    // 原版 explode 未设 rgb → 默认白 (r||1)
-                    ex.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
-                    ex.extra = vec4(p.extra.x, p.extra.y, 0.0, 2.0);
-                    particles[ti] = ex;
+            if(seedT == 5){
+                // 盘龙升天: 无普通升空/无开爆 — 隐形壳螺旋上冲;
+                // 主体/拖尾都以零速落在路径上: 头短寿命成密集体, 尾长寿命成跟随尾迹
+                size = 0.25;
+                float ang = time * 9.5 + seed * 0.07;
+                vel.y = max(vel.y, 9.0);
+                vel.x = cos(ang) * 1.35;
+                vel.z = sin(ang) * 1.35;
+                pos.x += cos(ang) * 5.5;
+                pos.z += sin(ang) * 5.5;
+                int nBody = 10 + int(clamp(trailMul, 0.2, 1.5) * 8.0);
+                nBody = min(nBody, 18);
+                for(int i = 0; i < 18; i++){
+                    if(i >= nBody) break;
+                    uint ti;
+                    if(!fwAllocChild(ti)) break;
+                    float hs = fract(sin((seed + float(i)*19.1 + time)*0.017)*43758.5);
+                    float hs2 = fract(sin((seed + float(i)*7.3)*0.029)*24634.1);
+                    float phi = ang + float(i) * 0.37 + hs * 0.9;
+                    float rad = 1.2 + hs2 * 3.2;
+                    float bLife = 0.18 + hs * 0.28; // 短命亮头, 贴路径
+                    Particle bd;
+                    bd.posSize = vec4(pos.x + cos(phi)*rad, pos.y + (hs-0.5)*4.0, pos.z + sin(phi)*rad,
+                                      max(bombSize * 0.22, 28.0) * (0.80 + hs * 0.45));
+                    // 零速: 不向上喷, 留在壳当前位置形成主体
+                    bd.velLife = vec4(0.0, 0.0, 0.0, bLife);
+                    bd.rotation = vec4(0.0, 0.0, bLife, -0.02);
+                    bd.angVel = vec4(18.0 + hs * 28.0, seed + float(i)*13.0, bombSize, 5.0);
+                    bd.typeColor = p.typeColor;
+                    bd.extra = vec4(p.extra.x, p.extra.y, 0.0, 1.0);
+                    particles[ti] = bd;
                 }
-
-                float grav = -0.1 - fract(sin(seed*0.053)*43758.5) * 2.0;
-                float maxLife = 1.0 + fract(sin(seed*0.059)*24634.1) * 6.0;
-                float speed = 2.0 + fract(sin(seed*0.061)*19283.7) * 2.0;
-                float offset = 2.0 / bombSize;
-                float inc = 3.14159265 * (3.0 - sqrt(5.0));
-                // 原版 for i < size (可达 ~370); 仅受 freeList 约束
-                int nFlair = int(clamp(bombSize, 20.0, 350.0));
-                for(int i = 0; i < 350; i++){
-                    if(i >= nFlair) break;
-                    uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
-                    if(pf == 0u || pf > uint(uFrameParams.y)){
-                        atomicAdd(freeCount, 1u); break;
-                    }
-                    uint ti = freeIndices[pf - 1u];
-                    if(ti >= uint(uFrameParams.y) || particles[ti].velLife.w > 0.0){
-                        atomicAdd(freeCount, 1u); break;
-                    }
-                    float fi = float(i);
-                    float vx, vy, vz;
-                    if(seedT == 1){
-                        vy = abs(((fi * offset) - 1.0) + (offset * 0.5));
-                        float rr = sqrt(max(1.0 - vy * vy, 0.0));
-                        float phi = mod(fi + 1.0, float(nFlair)) * inc;
-                        vx = cos(phi) * rr * speed; vz = sin(phi) * rr * speed; vy *= speed;
-                    } else if(seedT == 2){
-                        float hs = fract(sin((seed + fi)*0.029)*24634.1);
-                        vy = 1.0 + hs * 2.0;
-                        vx = sin(fi * 6.2831853 * speed) * (2.0 - fract(hs*3.0)*4.0);
-                        vz = sin(fi * 6.2831853 * speed) * (2.0 - fract(hs*5.0)*4.0);
+                // 密集长拖尾: 落在路径后方; 60% 白色 crackle, 40% 彩色跟随尾迹
+                int nTrail = 14 + int(clamp(trailMul, 0.2, 1.5) * 12.0);
+                nTrail = min(nTrail, 28);
+                int spawnedCrackle = 0;
+                for(int i = 0; i < 28; i++){
+                    if(i >= nTrail) break;
+                    uint ti;
+                    if(!fwAllocChild(ti)) break;
+                    float hs = fract(sin((seed + float(i)*23.7 + time*1.7)*0.019)*43758.5);
+                    float hs2 = fract(sin((seed + float(i)*11.3)*0.031)*24634.1);
+                    float hs3 = fract(sin((seed + float(i)*31.9 + time)*0.047)*19283.7);
+                    float phi = ang + float(i) * 0.29 + hs * 1.1;
+                    float rad = 0.6 + hs2 * 4.5;
+                    float back = 2.0 + hs * 10.0;
+                    vec3 tp = vec3(pos.x + cos(phi)*rad - vel.x * back * 0.15,
+                                   pos.y - back,
+                                   pos.z + sin(phi)*rad - vel.z * back * 0.15);
+                    if(hs3 < 0.60){
+                        // 白色 crackle
+                        float cLife = 0.12 + hs * 1.6;
+                        float cSize = max(hs2 * 70.0, 4.0);
+                        Particle cr;
+                        cr.posSize = vec4(tp, cSize);
+                        cr.velLife = vec4(1.0-hs*2.0, 1.0-hs2*2.0, 1.0-hs3*2.0, cLife);
+                        cr.rotation = vec4(0.0, 0.0, cLife, -0.2);
+                        cr.angVel = vec4(max(hs * 50.0, 1.0), seed + float(i)*31.0, bombSize, 5.0);
+                        cr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
+                        cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.6);
+                        particles[ti] = cr;
+                        spawnedCrackle++;
                     } else {
-                        vy = ((fi * offset) - 1.0) + (offset * 0.5);
-                        float rr = sqrt(max(1.0 - vy * vy, 0.0));
-                        float phi = mod(fi + 1.0, float(nFlair)) * inc;
-                        vx = cos(phi) * rr * speed; vz = sin(phi) * rr * speed; vy *= speed;
+                        float tLife = 1.6 + hs * 2.8;
+                        Particle tr;
+                        tr.posSize = vec4(tp, max(bombSize * 0.10, 12.0) * (0.55 + hs * 0.70));
+                        tr.velLife = vec4(0.0, 0.0, 0.0, tLife);
+                        tr.rotation = vec4(0.0, 0.0, tLife, -0.04);
+                        tr.angVel = vec4(12.0 + hs * 22.0, seed + float(i)*17.0, bombSize, 5.0);
+                        tr.typeColor = p.typeColor;
+                        tr.extra = vec4(max(p.extra.x, 0.90), p.extra.y, 0.0, 2.0);
+                        particles[ti] = tr;
                     }
-                    float hl = fract(sin((seed + fi * 13.7)*0.031)*19283.7);
-                    float fLife = 0.5 + hl * maxLife;
-                    Particle fl;
-                    fl.posSize = vec4(pos, bombSize);
-                    fl.velLife = vec4(vx, vy, vz, fLife);
-                    fl.rotation = vec4(0.0, 0.0, fLife, grav);
-                    fl.angVel = vec4(max(hl * 100.0, 1.0), seed + fi * 17.0, bombSize, float(seedT));
-                    fl.typeColor = p.typeColor;
-                    fl.extra = vec4(p.extra.x, p.extra.y, 0.0, 1.0);
-                    particles[ti] = fl;
                 }
-                // 壳弹改「余晖占位」继续占 emitterAlive, 避免爆炸未完又升新弹
-                // (个数=1 时必须等本发表演完才归还配额)
-                p.extra.w = 3.0;
-                life = 2.8;
-                initLife = 2.8;
-                size = 0.0;
-                vel = vec3(0.0);
+                if(spawnedCrackle > 0 && fract(sin((seed+floor(time*8.0))*0.091)*43758.5) < 0.35)
+                    atomicAdd(fwSfx[3], 1u);
+                if((pos.y >= viewTop - 35.0 && ageSec > 0.20) || ageSec > 4.5){
+                    life = 0.0; size = 0.0; vel = vec3(0.0);
+                }
+            } else {
+                {
+                    float maxN = 1.0;
+                    float tvx = 0.0, tvz = 0.0;
+                    float tick = floor(time * 60.0);
+                    if(seedT == 1) maxN = fract(sin((seed+tick)*0.017)*43758.5) * 14.0 * trailMul;
+                    else if(seedT == 2){
+                        pos.x += cos(6.2831853 * time) * fract(sin(seed*0.019)*43758.5) * 3.0;
+                        pos.z += sin(6.2831853 * time) * fract(sin(seed*0.023)*43758.5) * 3.0;
+                        maxN = 1.0 * trailMul;
+                    } else if(seedT == 3){
+                        float hs = fract(sin((seed+floor(time*30.0))*0.029)*24634.1);
+                        size = (hs > 0.5) ? max(size, 150.0) : max(size * 0.5, 10.0);
+                        maxN = fract(sin((seed+tick)*0.031)*19283.7) * 8.0 * trailMul;
+                        tvx = 2.0 - fract(sin(seed*0.031)*19283.7) * 4.0;
+                        tvz = 2.0 - fract(sin(seed*0.037)*15247.3) * 4.0;
+                    } else if(seedT == 4){
+                        maxN = 0.0; // 满天星升空无拖尾
+                    } else if(seedT == 6){
+                        maxN = 0.0; // 大椰树: 下方单独喷主体色普通拖尾
+                    } else {
+                        maxN = max(1.0, trailMul);
+                    }
+                    int nSpawn = int(clamp(maxN, 0.0, 14.0));
+                    for(int i = 0; i < 14; i++){
+                        if(i >= nSpawn) break;
+                        uint ti;
+                        if(!fwAllocChild(ti)) break;
+                        float hs = fract(sin((seed + float(i)*19.1 + time)*0.017)*43758.5);
+                        float tLife = max(hs * 1.8, 0.06);
+                        Particle tr;
+                        tr.posSize = vec4(pos, 28.0 + hs * 42.0);
+                        tr.velLife = vec4(tvx, 0.0, tvz, tLife);
+                        tr.rotation = vec4(0.0, 0.0, tLife, -0.2);
+                        tr.angVel = vec4(10.0 + hs * 14.0, seed + hs * 80.0, bombSize, float(seedT));
+                        tr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
+                        tr.extra = vec4(p.extra.x, p.extra.y, 0.0, 2.0);
+                        particles[ti] = tr;
+                    }
+                    // 大椰树升空: 大量跟随主体色的普通拖尾 (非 crackle)
+                    if(seedT == 6){
+                        int nTr = 10 + int(clamp(trailMul, 0.2, 1.5) * 12.0);
+                        nTr = min(nTr, 24);
+                        for(int i = 0; i < 24; i++){
+                            if(i >= nTr) break;
+                            uint ti;
+                            if(!fwAllocChild(ti)) break;
+                            float hs = fract(sin((seed + float(i)*21.3 + time)*0.023)*43758.5);
+                            float hs2 = fract(sin((seed + float(i)*9.7)*0.037)*24634.1);
+                            float tLife = 0.55 + hs * 1.8;
+                            Particle tr;
+                            tr.posSize = vec4(pos.x + (hs-0.5)*4.0, pos.y - hs * 3.0, pos.z + (hs2-0.5)*4.0,
+                                              max(bombSize * 0.14, 22.0) * (0.65 + hs * 0.65));
+                            tr.velLife = vec4(0.0, 0.0, 0.0, tLife);
+                            tr.rotation = vec4(0.0, 0.0, tLife, -0.05);
+                            tr.angVel = vec4(8.0 + hs * 12.0, seed + float(i)*29.0, bombSize, 6.0);
+                            tr.typeColor = p.typeColor;
+                            tr.extra = vec4(max(p.extra.x, 0.90), p.extra.y, 0.0, 2.0);
+                            particles[ti] = tr;
+                        }
+                    }
+                }
+                // 过顶即爆 — 原版 action; 池不足跨帧续喷, 喷完立刻 Reset
+                bool peaked = (vel.y <= 0.0 && ageSec > 0.35)
+                           || (ageSec > 3.5)
+                           || (pos.y >= viewTop - 50.0 && ageSec > 0.20);
+                if(peaked){
+                    if(vel.y > 0.0) vel.y = 0.0;
+                    vel.x *= 0.5; vel.z *= 0.5;
+
+                    int already = int(max(pitch, 0.0));
+                    int nFlair = int(clamp(bombSize, 40.0, 350.0));
+                    if(seedT == 4) nFlair = int(clamp(bombSize * 1.55, 80.0, 350.0));
+                    else if(seedT == 6) nFlair = int(clamp(bombSize * 1.15, 90.0, 320.0));
+                    int spawned = 0;
+
+                    if(already == 0){
+                        if(bombSize > 200.0) atomicAdd(fwSfx[2], 1u);
+                        else atomicAdd(fwSfx[1], 1u);
+                    }
+
+                    float grav = -0.1 - fract(sin(seed*0.053)*43758.5) * 2.0;
+                    float maxLife = 1.0 + fract(sin(seed*0.059)*24634.1) * 6.0;
+                    float speed = 2.0 + fract(sin(seed*0.061)*19283.7) * 2.0;
+                    if(seedT == 4) speed *= 1.25;
+                    else if(seedT == 6){
+                        speed *= 1.35;
+                        // 更强重力 → 盘状射出后下垂成椰冠伞形
+                        grav = -1.2 - fract(sin(seed*0.053)*43758.5) * 2.2;
+                        maxLife = 1.4 + fract(sin(seed*0.059)*24634.1) * 4.5;
+                    }
+                    float offset = 2.0 / max(bombSize, 1.0);
+                    float inc = 3.14159265 * (3.0 - sqrt(5.0));
+                    for(int i = 0; i < 350; i++){
+                        int idxF = already + i;
+                        if(idxF >= nFlair) break;
+                        uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
+                        if(pf == 0u || pf > uint(uFrameParams.y)){
+                            atomicAdd(freeCount, 1u); break;
+                        }
+                        uint ti = freeIndices[pf - 1u];
+                        if(ti >= uint(uFrameParams.y) || particles[ti].velLife.w > 0.0){
+                            atomicAdd(freeCount, 1u); break;
+                        }
+                        float fi = float(idxF);
+                        float vx, vy, vz;
+                        if(seedT == 1){
+                            vy = abs(((fi * offset) - 1.0) + (offset * 0.5));
+                            float rr = sqrt(max(1.0 - vy * vy, 0.0));
+                            float phi = mod(fi + 1.0, float(nFlair)) * inc;
+                            vx = cos(phi) * rr * speed; vz = sin(phi) * rr * speed; vy *= speed;
+                        } else if(seedT == 2){
+                            float hs = fract(sin((seed + fi)*0.029)*24634.1);
+                            vy = 1.0 + hs * 2.0;
+                            vx = sin(fi * 6.2831853 * speed) * (2.0 - fract(hs*3.0)*4.0);
+                            vz = sin(fi * 6.2831853 * speed) * (2.0 - fract(hs*5.0)*4.0);
+                        } else if(seedT == 4){
+                            float hs = fract(sin((seed + fi)*0.029)*24634.1);
+                            float hs2 = fract(sin((seed + fi)*0.041)*19283.7);
+                            float hs3 = fract(sin((seed + fi)*0.053)*15247.3);
+                            vy = ((fi * offset) - 1.0) + (offset * 0.5);
+                            float rr = sqrt(max(1.0 - vy * vy, 0.0));
+                            float phi = mod(fi + 1.0, float(nFlair)) * inc;
+                            vx = cos(phi) * rr * speed; vz = sin(phi) * rr * speed; vy *= speed;
+                            vx += (hs - 0.5) * speed * 1.4;
+                            vy += (hs2 - 0.5) * speed * 1.0;
+                            vz += (hs3 - 0.5) * speed * 1.4;
+                        } else if(seedT == 6){
+                            // 盘状伞形: 近水平径向环 + 轻微仰角; 初速度×0.5
+                            float hs = fract(sin((seed + fi)*0.029)*24634.1);
+                            float hs2 = fract(sin((seed + fi)*0.041)*19283.7);
+                            float phi = fi * 6.2831853 / max(float(nFlair), 1.0) + hs * 0.15;
+                            float elev = 0.18 + hs * 0.32;
+                            float spd = speed * (1.05 + hs2 * 0.55) * 0.5;
+                            float ch = cos(elev), sh = sin(elev);
+                            vx = cos(phi) * ch * spd;
+                            vz = sin(phi) * ch * spd;
+                            vy = sh * spd * (0.85 + hs2 * 0.35);
+                        } else {
+                            vy = ((fi * offset) - 1.0) + (offset * 0.5);
+                            float rr = sqrt(max(1.0 - vy * vy, 0.0));
+                            float phi = mod(fi + 1.0, float(nFlair)) * inc;
+                            vx = cos(phi) * rr * speed; vz = sin(phi) * rr * speed; vy *= speed;
+                        }
+                        float hl = fract(sin((seed + fi * 13.7)*0.031)*19283.7);
+                        float fLife = 0.5 + hl * maxLife;
+                        if(seedT == 4) fLife = 0.55 + hl * 0.85;
+                        else if(seedT == 6) fLife = (0.9 + hl * maxLife) * 2.0; // 主体生命×2
+                        float fSize = bombSize;
+                        if(seedT == 4) fSize = 0.25;
+                        else if(seedT == 6) fSize = max(bombSize * 0.75, 36.0);
+                        Particle fl;
+                        fl.posSize = vec4(pos, fSize);
+                        fl.velLife = vec4(vx, vy, vz, fLife);
+                        fl.rotation = vec4(0.0, 0.0, fLife, grav);
+                        fl.angVel = vec4(max(hl * 100.0, 1.0), seed + fi * 17.0, bombSize, float(seedT));
+                        fl.typeColor = p.typeColor;
+                        fl.extra = vec4(p.extra.x, p.extra.y, 0.0, 1.0);
+                        particles[ti] = fl;
+                        spawned++;
+                    }
+
+                    int total = already + spawned;
+                    pitch = float(total);
+                    if(total >= nFlair || ageSec > 6.0){
+                        life = 0.0; size = 0.0; vel = vec3(0.0);
+                    } else {
+                        life = max(life, 1.0);
+                        size = max(size, bombSize * 0.35);
+                        vel = vec3(0.0);
+                    }
+                }
             }
-        } else if(p.extra.w > 2.9){
-            // 占位壳: 不动不画, 只耗寿命 → orphan 归还配额
-            vel = vec3(0.0);
-            size = 0.0;
         } else if(phase < 1.5){
-            if(seedT == 1){
+            if(seedT == 5){
+                // 盘龙主体头: 贴路径零速亮点; 再落长尾迹跟随, 到顶消失
+                size = max(size, 22.0);
+                vel = vec3(0.0);
+                if(pos.y >= viewTop - 40.0){ life = 0.0; size = 0.0; }
+                else {
+                    // 主体尾迹同样 60% 白色 crackle
+                    int nWake = 2 + int(clamp(trailMul, 0.2, 1.5) * 2.0);
+                    nWake = min(nWake, 4);
+                    for(int w = 0; w < 4; w++){
+                        if(w >= nWake) break;
+                        uint ti;
+                        if(!fwAllocChild(ti)) break;
+                        float hs = fract(sin((seed + float(w)*9.1 + time)*0.021)*43758.5);
+                        float hs2 = fract(sin((seed + float(w)*17.3)*0.037)*24634.1);
+                        vec3 tp = vec3(pos.x + (hs-0.5)*3.0, pos.y - hs * 2.5, pos.z + (fract(hs*7.0)-0.5)*3.0);
+                        if(hs2 < 0.60){
+                            float cLife = 0.10 + hs * 1.4;
+                            Particle cr;
+                            cr.posSize = vec4(tp, max(hs * 60.0, 4.0));
+                            cr.velLife = vec4(1.0-hs*2.0, 1.0-hs2*2.0, 1.0-fract(hs*5.0)*2.0, cLife);
+                            cr.rotation = vec4(0.0, 0.0, cLife, -0.2);
+                            cr.angVel = vec4(max(hs * 45.0, 1.0), seed + float(w)*29.0, bombSize, 5.0);
+                            cr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
+                            cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.6);
+                            particles[ti] = cr;
+                        } else {
+                            float tLife = 1.4 + hs * 2.6;
+                            Particle tr;
+                            tr.posSize = vec4(tp, max(size * 0.45, 10.0) * (0.50 + hs * 0.55));
+                            tr.velLife = vec4(0.0, 0.0, 0.0, tLife);
+                            tr.rotation = vec4(0.0, 0.0, tLife, -0.03);
+                            tr.angVel = vec4(10.0 + hs * 20.0, seed + float(w)*19.0, bombSize, 5.0);
+                            tr.typeColor = p.typeColor;
+                            tr.extra = vec4(max(p.extra.x, 0.88), p.extra.y, 0.0, 2.0);
+                            particles[ti] = tr;
+                        }
+                    }
+                }
+            } else if(seedT == 4){
+                size = 0.25; // 满天星: 锁定隐形, 禁 decay 误杀
+            } else if(seedT == 1){
                 float hs = fract(sin((seed + floor(time*20.0))*0.019)*43758.5);
                 size = (hs > 0.5) ? 250.0 : 10.0;
             } else if(seedT == 2 && vel.y < 0.0){
@@ -697,83 +883,82 @@ void main(){
                 float hs = fract(sin((seed + floor(time*15.0))*0.023)*24634.1);
                 size = (hs > 0.5) ? 150.0 : 10.0;
             }
-            // 原版 crackle: 仅 size>250 && life<1 && rand<0.05
-            // 禁中弹提前 crackle — 会 Reset 掉彩色 flair 头部!
-            if(bombSize > 250.0 && life < 1.0){
-                if(fract(sin((seed+floor(time*20.0))*0.071)*43758.5) < 0.05){
-                    // 原版 10+rand*150; 每发一次喷一片星雨
-                    int nCr = 10 + int(fract(sin(seed*0.083)*43758.5) * 150.0);
-                    nCr = min(nCr, 160);
-                    int spawned = 0;
-                    for(int c = 0; c < 160; c++){
-                        if(c >= nCr) break;
-                        uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
-                        if(pf == 0u || pf > uint(uFrameParams.y)){
-                            atomicAdd(freeCount, 1u); break;
-                        }
-                        uint ti = freeIndices[pf - 1u];
-                        if(ti >= uint(uFrameParams.y) || particles[ti].velLife.w > 0.0){
-                            atomicAdd(freeCount, 1u); break;
-                        }
-                        float hc = fract(sin((seed + float(c)*7.1 + time)*0.027)*24634.1);
-                        float hc2 = fract(sin((seed + float(c)*13.3)*0.041)*19283.7);
-                        float hc3 = fract(sin((seed + float(c)*19.7)*0.053)*15247.3);
-                        float hc4 = fract(sin((seed + float(c)*23.9)*0.067)*31415.9);
-                        float cLife = 0.1 + hc * 2.0;
-                        float cSize = max(hc2 * 80.0, 3.0);
-                        float cDecay = max(hc3 * 50.0, 1.0);
-                        Particle cr;
-                        cr.posSize = vec4(pos, cSize);
-                        // 原版 vx/vy/vz = 1-rand*2 (无额外倍率)
-                        cr.velLife = vec4(1.0-hc*2.0, 1.0-hc2*2.0, 1.0-hc3*2.0, cLife);
-                        cr.rotation = vec4(0.0, 0.0, cLife, -0.2);
-                        cr.angVel = vec4(cDecay, seed + float(c)*31.0, bombSize, float(seedT));
-                        // 原版 crackleEffect + particlepool (setHSL 再 r||1):
-                        // seed0/1: r=g=b=0 → 全白
-                        // seed2: 半白 / 半弹色
-                        // seed3: 全弹色 (color.rgb, 经 ||1)
-                        if(seedT == 3){
-                            cr.typeColor = p.typeColor;
-                        } else if(seedT == 2 && hc4 > 0.5){
-                            cr.typeColor = p.typeColor;
-                        } else {
-                            cr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97); // 银白星
-                        }
-                        cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.6);
-                        particles[ti] = cr;
-                        spawned++;
+            // crackle: 满天星百分百; 盘龙无; 大椰树同蓝球绽放门槛/尺寸, 仅橙色; 其它仍按原版门槛
+            bool doCrackle = false;
+            if(seedT == 4){
+                if(life < max(initLife * 0.50, 0.28)) doCrackle = true;
+            } else if(seedT != 5 && bombSize > 250.0 && life < 1.0){
+                // seed0(蓝球等)/seed6(大椰树) 同一套触发
+                if(fract(sin((seed+floor(time*20.0))*0.071)*43758.5) < 0.05) doCrackle = true;
+            }
+            if(doCrackle){
+                int nCr = 10 + int(fract(sin(seed*0.083)*43758.5) * 150.0);
+                nCr = min(nCr, 160);
+                if(seedT == 4) nCr = 40 + int(fract(sin(seed*0.083)*43758.5) * 120.0);
+                nCr = min(nCr, 160);
+                int spawnedCr = 0;
+                for(int c = 0; c < 160; c++){
+                    if(c >= nCr) break;
+                    uint ti;
+                    if(!fwAllocChild(ti)) break;
+                    float hc = fract(sin((seed + float(c)*7.1 + time)*0.027)*24634.1);
+                    float hc2 = fract(sin((seed + float(c)*13.3)*0.041)*19283.7);
+                    float hc3 = fract(sin((seed + float(c)*19.7)*0.053)*15247.3);
+                    float hc4 = fract(sin((seed + float(c)*23.9)*0.067)*31415.9);
+                    float cLife = 0.1 + hc * 2.0;
+                    float cSize = max(hc2 * 80.0, 3.0);
+                    float cDecay = max(hc3 * 50.0, 1.0);
+                    Particle cr;
+                    cr.posSize = vec4(pos, cSize);
+                    cr.velLife = vec4(1.0-hc*2.0, 1.0-hc2*2.0, 1.0-hc3*2.0, cLife);
+                    cr.rotation = vec4(0.0, 0.0, cLife, -0.2);
+                    cr.angVel = vec4(cDecay, seed + float(c)*31.0, bombSize, float(seedT));
+                    if(seedT == 6){
+                        // 大椰树: 与蓝球同尺寸/速度, 仅改橙色
+                        float oHue = 22.0 + hc4 * 16.0;
+                        cr.typeColor = vec4(13.0, p.typeColor.y, floor(oHue) + 0.99, 0.50);
+                    } else if(seedT == 4){
+                        // 满天星: 一半主体色(默认黄/可自定义), 一半白
+                        if(hc4 > 0.5) cr.typeColor = p.typeColor;
+                        else cr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
+                    } else if(seedT == 3){
+                        cr.typeColor = p.typeColor;
+                    } else if(seedT == 2 && hc4 > 0.5){
+                        cr.typeColor = p.typeColor;
+                    } else {
+                        cr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
                     }
-                    if(spawned > 0){
-                        if(seedT == 2) atomicAdd(fwSfx[1], 1u);
-                        else if(seedT == 3) atomicAdd(fwSfx[2], 1u);
-                        else atomicAdd(fwSfx[3], 1u);
-                        life = 0.0; size = 0.0;
-                    }
+                    cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.6);
+                    particles[ti] = cr;
+                    spawnedCr++;
+                }
+                if(spawnedCr > 0){
+                    if(seedT == 2) atomicAdd(fwSfx[1], 1u);
+                    else if(seedT == 3) atomicAdd(fwSfx[2], 1u);
+                    else atomicAdd(fwSfx[3], 1u);
+                    life = 0.0; size = 0.0;
                 }
             }
-            // 原版 flairEffect 每帧必喷拖尾; 池满则自然跳过
-            {
-                uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
-                if(pf == 0u || pf > uint(uFrameParams.y)){
-                    atomicAdd(freeCount, 1u);
-                } else {
-                    uint ti = freeIndices[pf - 1u];
-                    if(ti >= uint(uFrameParams.y) || particles[ti].velLife.w > 0.0)
-                        atomicAdd(freeCount, 1u);
-                    else {
-                        float hs = fract(sin((seed + time * 7.0)*0.017)*43758.5);
-                        float tLife = max(hs * 2.5, 0.08);
-                        Particle tr;
-                        tr.posSize = vec4(pos, 20.0 + hs * 40.0);
-                        tr.velLife = vec4(0.0, 0.0, 0.0, tLife);
-                        tr.rotation = vec4(0.0, 0.0, tLife, -0.2);
-                        tr.angVel = vec4(50.0, seed + hs * 100.0, bombSize, float(seedT));
-                        // 原版 flair 拖尾: 默认 r=1,g=0,b=0 → ||1 成白; seed3 半概率弹色
-                        if(seedT == 3 && hs > 0.5) tr.typeColor = p.typeColor;
-                        else tr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
-                        tr.extra = vec4(max(p.extra.x, 0.85), p.extra.y, 0.0, 2.0);
-                        particles[ti] = tr;
-                    }
+            // flair 拖尾: 仅普通尾迹; 大椰树跟主体色; 满天星/盘龙无; 其它白点
+            if(seedT != 4 && seedT != 5 && life > 0.0){
+                int nTr = (seedT == 6) ? (2 + int(clamp(trailMul, 0.2, 1.5) * 2.0)) : 1;
+                nTr = min(nTr, 4);
+                for(int t = 0; t < 4; t++){
+                    if(t >= nTr) break;
+                    uint ti;
+                    if(!fwAllocChild(ti)) break;
+                    float hs = fract(sin((seed + time * 7.0 + float(t)*13.0)*0.017)*43758.5);
+                    float tLife = max(hs * 2.5, 0.08);
+                    if(seedT == 6) tLife = 0.9 + hs * 2.2;
+                    Particle tr;
+                    tr.posSize = vec4(pos, 36.0 + hs * 52.0);
+                    tr.velLife = vec4(0.0, 0.0, 0.0, tLife);
+                    tr.rotation = vec4(0.0, 0.0, tLife, -0.2);
+                    tr.angVel = vec4(10.0 + hs * 14.0, seed + hs * 100.0, bombSize, float(seedT));
+                    if(seedT == 6 || (seedT == 3 && hs > 0.5)) tr.typeColor = p.typeColor;
+                    else tr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
+                    tr.extra = vec4(max(p.extra.x, 0.85), p.extra.y, 0.0, 2.0);
+                    particles[ti] = tr;
                 }
             }
         }
@@ -889,8 +1074,6 @@ void main(){
             pos.x = clamp(pos.x, -halfW + 2.0, halfW - 2.0);
             pos.y = clamp(pos.y, -halfH + 2.0, halfH - 2.0);
             oob = false;
-        } else if(phaseFw > 2.9){
-            oob = false; // 占位壳: 只等寿命结束归还配额
         } else {
             // 爆星/曳尾/crackle: 飞出图片即回收
             oob = (pos.x < -halfW || pos.x > halfW || pos.y < -halfH || pos.y > halfH);
@@ -936,13 +1119,27 @@ layout(local_size_x=64) in;
 struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra;};
 layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
-layout(std430,binding=2) buffer Counters{uint freeCount;uint aliveCount;uint emitterAlive[32];uint fwSfx[4];};
+layout(std430,binding=2) buffer Counters{uint freeCount;uint aliveCount;uint emitterAlive[32];uint fwSfx[4];uint fwRing;};
 struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone;};
 layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed;};
 layout(std430,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
 uint rngState;
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
 float rnd(){return float(xs())/4294967296.0;}
+bool fwAllocChild(out uint ti){
+    uint base=atomicAdd(fwRing,1u);
+    for(int k=0;k<24;k++){
+        uint cand=(base+uint(k)*40503u+base*2654435761u)%uMaxParticles;
+        float lf=particles[cand].velLife.w;
+        if(lf<=0.0)continue;
+        if(uint(particles[cand].typeColor.x)==13u&&particles[cand].extra.w>1.5){ti=cand;return true;}
+    }
+    uint pf=atomicAdd(freeCount,0xFFFFFFFFu);
+    if(pf==0u||pf>uMaxParticles){atomicAdd(freeCount,1u);return false;}
+    ti=freeIndices[pf-1u];
+    if(ti>=uMaxParticles||particles[ti].velLife.w>0.0){atomicAdd(freeCount,1u);return false;}
+    return true;
+}
 void main(){
     uint ei=gl_GlobalInvocationID.x; uint acc=0; int em=-1; uint li=0;
     for(uint i=0;i<uEmitterCount;i++){uint c=uint(emitters[i].emitParams.x);if(ei<acc+c){em=int(i);li=ei-acc;break;}acc+=c;}
@@ -1072,18 +1269,30 @@ void main(){
         case 11: shapeParam=0.0; irv=(rnd()-0.5)*0.2; break;
         case 12: shapeParam=0.0; irv=(rnd()-0.5)*0.15; break;
         case 13: {
-            // fireworks-master bomb(): size=20+rand*min(350,maxSize)
-            float maxS = clamp(max(psize, 30.0), 30.0, 350.0);
-            float bsz = clamp(20.0 + rnd() * maxS, 20.0, 350.0);
+            // lifeParams.z=弹体上限; 在 [≥75%上限, 上限] 抽, 避免 20+rand*max 抽到暗淡稀疏劣质弹
+            float maxS = clamp(e.lifeParams.z, 40.0, 350.0);
+            float lo = max(maxS * 0.75, min(maxS, 120.0));
+            float bsz = mix(lo, maxS, rnd());
+            bsz = clamp(bsz, 40.0, 350.0);
             psize = bsz;
             shapeParam = bsz;
+            // 0-3 原版; 4→大椰树(6); 5→满天星(4); 7→盘龙升天(5)
             float seedF = float(variant % 4u);
             if(e.typeParams.z < 0.0) seedF = float(int(rnd()*4.0));
+            else if(variant == 4u) seedF = 6.0;
+            else if(variant == 5u) seedF = 4.0;
+            else if(variant == 7u) seedF = 5.0;
             iyv = seedF;
             ipv = 10.0 + rnd() * 20.0;
             irv = -9.82;
             vel = vec3(0.0, 10.0 + min(bsz / 30.0, 7.0), 0.0);
             life = 20.0; initLife = 20.0;
+            // 盘龙: 隐形引导壳, 持续螺旋上冲 (无迫击炮火星/无开爆)
+            if(abs(seedF - 5.0) < 0.5){
+                psize = 0.25;
+                irv = -0.5;
+                vel = vec3(0.0, 12.0 + min(bsz / 40.0, 5.0), 0.0);
+            }
             break;
         }
         case 14: shapeParam=0.75+rnd()*0.7; break; // Splash: 撞击强度
@@ -1177,18 +1386,24 @@ void main(){
         );
         int ci = int(floor(rnd() * float(N)));
         ci = clamp(ci, 0, N - 1);
+        // 白色/银白出现概率 ×0.2 (原加权约 7/20, 保留时再乘 0.2)
+        if(fS[ci] < 0.20 && rnd() >= 0.2){
+            ci = int(floor(rnd() * 13.0)); // 重抽到彩色槽 0..12
+            ci = clamp(ci, 0, 12);
+        }
         // 银白: 编码 S≥0.01 以便 VS 识别; 彩色: S=0.99 L=0.5
         float sEnc = (fS[ci] < 0.20) ? max(fS[ci], 0.01) : 0.99;
         float lUse = (fS[ci] < 0.20) ? fL[ci] : 0.50;
         p.typeColor = vec4(13.0, texIdx, floor(fH[ci]) + sEnc, lUse);
     } else if(pt==13u){
-        // 指定色: 银白(低S高L)保留; 彩色 S=1 L=0.5
+        // 非随机模型: 完整尊重自定义主体色 (H/S/L), 不强制冲成 S=1 L=0.5
         float hInt = floor(e.typeParams.z);
         float sIn = fract(e.typeParams.z);
         if(sIn < 0.001) sIn = 0.0;
-        bool nearWhite = (sIn < 0.25) && (e.typeParams.w > 0.82);
-        float sUse = nearWhite ? max(sIn, 0.01) : 0.99;
-        float L = nearWhite ? max(e.typeParams.w, 0.92) : 0.50;
+        float sUse = clamp(sIn, 0.0, 0.99);
+        // 近白仍保留可识别的低S, 避免 VS/着色当成无色崩掉
+        if(sUse < 0.01 && e.typeParams.w > 0.85) sUse = 0.01;
+        float L = clamp(e.typeParams.w, 0.0, 1.0);
         p.typeColor = vec4(13.0, texIdx, hInt + sUse, L);
     }
     float phaseW = 0.0;
@@ -1197,23 +1412,22 @@ void main(){
     p.extra=vec4(e.sizeDir.w,float(em),1.0,phaseW); // x=alpha, y=发射器索引, z=1已计入配额, w=水花/水波相位
     particles[pi]=p;
     // fireworks-master mortarEffect: 升空音 + 少量地面火星 (禁 80 颗抽干 freeList)
-    if(pt==13u){
+    // 盘龙升天无普通升空/迫击炮火星
+    if(pt==13u && abs(iyv - 5.0) > 0.5){
         atomicAdd(fwSfx[0], 1u);
         int nM = 12 + int(rnd()*12.0);
         nM = min(nM, 24);
         for(int m=0;m<24;m++){
             if(m>=nM) break;
-            uint pf=atomicAdd(freeCount,0xFFFFFFFFu);
-            if(pf==0u||pf>uMaxParticles){atomicAdd(freeCount,1u);break;}
-            uint mi=freeIndices[pf-1u];
-            if(mi>=uMaxParticles||particles[mi].velLife.w>0.0){atomicAdd(freeCount,1u);break;}
+            uint mi;
+            if(!fwAllocChild(mi)) break;
             float hm=rnd();
             float mLife=max(hm*2.5,0.12);
             Particle mp;
             mp.posSize=vec4(pos.x+(rnd()-0.5)*16.0, pos.y+rnd()*6.0, pos.z+(rnd()-0.5)*16.0, 10.0+hm*22.0);
             mp.velLife=vec4(0.0,0.0,0.0,mLife);
             mp.rotation=vec4(0.0,0.0,mLife,rnd()*0.6);
-            mp.angVel=vec4(20.0+rnd()*20.0, rnd()*1000.0, psize, float(variant%4u));
+            mp.angVel=vec4(20.0+rnd()*20.0, rnd()*1000.0, psize, iyv);
             mp.typeColor=vec4(13.0, texIdx, 30.05, 0.35);
             mp.extra=vec4(e.sizeDir.w,float(em),0.0,2.0);
             particles[mi]=mp;
@@ -1289,8 +1503,8 @@ void main(){
     uint type=uint(typeF);
     vType=type;
     vAtlasColor=0;
-    // 烟花占位壳 / 零尺寸: 不画
-    if(type==13u && (size < 0.5 || vSplash > 2.9)){
+    // 烟花零尺寸: 不画
+    if(type==13u && size < 0.5){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
     // 禁止billboard: 叶/瓣/纸 + 体积天气; 雪花6/闪电9/火焰10 走 billboard
@@ -1347,9 +1561,13 @@ void main(){
         if(phase < 0.5) mul = 0.24;       // shell
         else if(phase < 1.5) mul = 0.30;  // flair 头部 ×1.5 (原 0.20)
         else if(phase > 2.4) mul = 0.28;  // crackle
-        else mul = 0.12;                  // trail
-        float szPx = max(size * mul * screenScale, 2.5);
-        rs = clamp(szPx, 2.5, 63.0); // 头部放大后放宽上限
+        else {
+            // 普通拖尾: 用曳尾滑条放大点径, 禁过小不可见
+            float tw = clamp(uFwTrail, 0.0, 1.5);
+            mul = 0.28 * (0.70 + tw * 0.55);
+        }
+        float szPx = max(size * mul * screenScale, (phase > 1.5 && phase < 2.4) ? 4.5 : 2.5);
+        rs = clamp(szPx, (phase > 1.5 && phase < 2.4) ? 4.5 : 2.5, 63.0);
     }
     if(type==9u){
         // 正方形画布: 电弧外形 100% 由 FS SDF 决定, 禁拉成长条面片拼接
@@ -1393,11 +1611,10 @@ void main(){
     if(satOverride > 0.001) sat = satOverride;
     float litUse=lit;
     if((type==11u||type==12u) && sat>0.04) litUse=min(lit, 0.78);
-    // 烟花: 银白(低S高L)保留; 彩色才 S=1 L=0.5 — 勿把银冲成纯红!
+    // 烟花: 银白保留; 彩色完整尊重粒子 H/S/L (非随机自定义主体色)
     if(type==13u){
         bool isSilver = (satOverride < 0.22 && lit > 0.82) || (sat < 0.22 && lit > 0.82);
         if(isSilver){ sat = 0.0; litUse = max(lit, 0.94); }
-        else { sat = 1.0; litUse = 0.50; }
     }
     float h=hue/360.0;
     float C=(1.0-abs(2.0*litUse-1.0))*sat;
@@ -2234,10 +2451,10 @@ void renderFirework(inout vec3 rgb, inout float alpha){
     if(phase < 0.5) inten = 1.25;
     else if(phase < 1.5) inten = 2.0;   // 头部
     else if(phase > 2.4) inten = 1.7;   // crackle
-    else inten = 1.1;
+    else inten = 1.9 * 0.66;            // 普通拖尾亮度×0.66
     float boom = 1.0 + 0.35 * clamp(uTypeVfx[13].x, 0.0, 1.5);
-    // 勿强制 /peak: 银白必须保持白, 彩色顶点色已是纯色相
-    rgb = colUse * inten * boom * max(tc.rgb, vec3(0.55));
+    float trailBoost = (phase > 1.5 && phase < 2.4) ? (0.85 + 0.45 * clamp(uTypeVfx[13].y, 0.0, 1.5)) : 1.0;
+    rgb = colUse * inten * boom * trailBoost * max(tc.rgb, vec3(0.55));
     alpha = tc.a * max(vColor.a, 0.85);
 }
 

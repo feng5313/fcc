@@ -61,8 +61,8 @@ bool ParticleUI::init(int screenW, int screenH) {
         return false;
     }
     dbgPrint("[particle_ui] textures OK, initParticleSystem...\n"); fflush(stderr);
-    // 大池给烟花子粒子(壳数另由「烟花个数」配额); 原版池≈10万, 这里 48k 以性能为准耗尽
-    if (!initParticleSystem(49152)) {
+    // 初始池 256k; 运行时仍可按发射器峰值 ensureCapacity 继续扩
+    if (!initParticleSystem(262144)) {
         dbgPrint("[particle_ui] Failed to init particle system\n");
         return false;
     }
@@ -1412,7 +1412,9 @@ void ParticleUI::renderUI() {
         const bool randomModel = (paramTexIdx_ == 0);
         ImGui::BeginDisabled(isRipple);
         ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1), "%s%s",
-            (selectedType_ == (int)ParticleType::Lightning) ? _(u8"主颜色") : _(u8"颜色"),
+            (selectedType_ == (int)ParticleType::Lightning) ? _(u8"主颜色")
+            : (selectedType_ == (int)ParticleType::Firework) ? _(u8"主体颜色")
+            : _(u8"颜色"),
             randomModel ? _(u8" 忽略") : "");
         {
             // HSL(hue, sat, lit) → RGB float[4] for ImGui::ColorPicker4

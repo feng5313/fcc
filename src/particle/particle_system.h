@@ -244,8 +244,15 @@ public:
     ~ParticleSystem();
 
     // 初始化GPU资源 (在渲染上下文创建后调用)
-    bool init(int maxParticles = 512);
+    // maxParticles: 启动容量 (默认 256k); 运行时按发射器需求 ensureCapacity 可继续扩
+    bool init(int maxParticles = 262144);
     void shutdown();
+
+    // 按当前发射器峰值需求扩容粒子 SSBO (不够才分配; 失败则保持原容量)
+    bool ensureCapacity(int minParticles);
+    // 由发射器配置估算所需容量 (烟花按壳数×爆炸峰值)
+    int recommendedCapacity() const;
+    int getMaxParticles() const { return maxParticles_; }
 
     // 添加发射器, 返回发射器ID
     void killAllParticles(); // 杀死所有活跃粒子, 重建空闲列表
@@ -410,7 +417,7 @@ private:
 extern ParticleSystem* g_particleSystem;
 
 // 初始化/销毁全局实例
-bool initParticleSystem(int maxParticles = 4096);
+bool initParticleSystem(int maxParticles = 262144);
 void shutdownParticleSystem();
 
 } // namespace particles

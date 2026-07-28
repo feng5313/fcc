@@ -180,8 +180,8 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Firework:
             p.windFactor = 0.15f;
-            p.sizeBase = 160.0f; // bomb maxSize; 便于进入 crackle 二次层
-            p.sizeVariance = 50.0f;
+            p.sizeBase = 160.0f; // UI 默认弹体上限; 会话 maxSize 自 160 起按发 +20
+            p.sizeVariance = 0.0f; // 弹体数由 GPU 在上限内抽, 禁 CPU 方差打穿
             p.lifeBase = 3.2f;
             p.lifeVariance = 0.8f;
             p.speedBase = 520.0f; // 升空要够猛

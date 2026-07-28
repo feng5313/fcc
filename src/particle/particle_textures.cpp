@@ -95,15 +95,15 @@ const VariantName g_fireNames[10] = {
     {u8"白热核","WhiteHot"}, {u8"余烬","Embers"}, {u8"喷射火舌","Jet"}, {u8"地火丛","Ground"}
 };
 const VariantName g_fireworkNames[10] = {
-    // 实际效果 = seed(variant%4) 爆炸形态 + 经典色; 贴图同为十字星
+    // seed: 0球 1半球闪 2盘旋 3彩闪 4满天星 5盘龙升天 6大椰树; 贴图同为十字星
     {u8"金球绽放","GoldSphere"},     // 0 seed0 斐波那契球
     {u8"闪烁半球","FlashHemi"},      // 1 seed1 半球+尺寸闪
     {u8"盘旋喷泉","SpiralFountain"}, // 2 seed2 盘旋下落
     {u8"彩闪绽放","ColorFlash"},     // 3 seed3 闪烁+彩 crackle
-    {u8"绿球绽放","GreenSphere"},    // 4 seed0
-    {u8"银闪半球","SilverHemi"},     // 5 seed1
+    {u8"大椰树","PalmTree"},         // 4 seed6 主体色普通拖尾+绿伞形开爆+零速橙crackle
+    {u8"满天星","StarrySky"},        // 5 seed4 碎密全向小星
     {u8"橙盘旋","OrangeSpiral"},     // 6 seed2
-    {u8"粉彩闪","PinkFlash"},        // 7 seed3
+    {u8"盘龙升天","DragonRise"},     // 7 seed5 螺旋升顶+跟随长尾迹(无升空/无开爆)
     {u8"蓝球绽放","BlueSphere"},     // 8 seed0
     {u8"黄闪半球","YellowHemi"}      // 9 seed1
 };
@@ -241,10 +241,10 @@ void getFireworkClassicColor(int variantIndex, float& hue, float& sat, float& li
     case 1: hue=8.f;   sat=1.00f; lit=0.50f; break; // 锶红
     case 2: hue=215.f; sat=1.00f; lit=0.50f; break; // 铜蓝
     case 3: hue=290.f; sat=1.00f; lit=0.50f; break; // 紫
-    case 4: hue=128.f; sat=1.00f; lit=0.50f; break; // 钡绿
-    case 5: hue=0.f;   sat=0.01f; lit=0.96f; break; // 银白 (须低S高L, 勿被冲成纯色)
+    case 4: hue=128.f; sat=1.00f; lit=0.50f; break; // 大椰树 钡绿主体
+    case 5: hue=55.f;  sat=1.00f; lit=0.50f; break; // 满天星 默认可自定义半黄 (另一半白在 crackle)
     case 6: hue=28.f;  sat=1.00f; lit=0.50f; break; // 橙
-    case 7: hue=330.f; sat=1.00f; lit=0.50f; break; // 粉
+    case 7: hue=55.f;  sat=1.00f; lit=0.50f; break; // 盘龙升天 纯黄
     case 8: hue=222.f; sat=1.00f; lit=0.50f; break; // 天蓝
     default:hue=55.f;  sat=1.00f; lit=0.50f; break; // 钠黄
     }

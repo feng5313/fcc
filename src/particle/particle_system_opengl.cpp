@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cmath>
+#include <climits>
 #include <vector>
 #include <algorithm>
 #include <initializer_list>
@@ -179,6 +180,18 @@ static PFN_CHECKFRAMEBUFFERSTATUS myCheckFramebufferStatus = nullptr;
 #ifndef GL_CLAMP_TO_EDGE
 #define GL_CLAMP_TO_EDGE 0x812F
 #endif
+#ifndef GL_NO_ERROR
+#define GL_NO_ERROR 0
+#endif
+#ifndef GL_COPY_READ_BUFFER
+#define GL_COPY_READ_BUFFER 0x8F36
+#endif
+#ifndef GL_COPY_WRITE_BUFFER
+#define GL_COPY_WRITE_BUFFER 0x8F37
+#endif
+
+typedef void (*PFN_COPYBUFFERSUBDATA)(GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr);
+static PFN_COPYBUFFERSUBDATA myCopyBufferSubData = nullptr;
 
 static bool glFuncsLoaded = false;
 
@@ -199,6 +212,7 @@ static bool loadGLFuncs() {
     myMapBuffer = (PFN_MAPBUFFER)getGLFunc("glMapBuffer");
     myUnmapBuffer = (PFN_UNMAPBUFFER)getGLFunc("glUnmapBuffer");
     myGetBufferSubData = (PFN_GETBUFFERSUBDATA)getGLFunc("glGetBufferSubData");
+    myCopyBufferSubData = (PFN_COPYBUFFERSUBDATA)getGLFunc("glCopyBufferSubData");
     myGetUniformBlockIndex = (PFN_GETUNIFORMBLOCKINDEX)getGLFunc("glGetUniformBlockIndex");
     myUniformBlockBinding = (PFN_UNIFORMBLOCKBINDING)getGLFunc("glUniformBlockBinding");
     myUniform2f = (PFN_UNIFORM2F)getGLFunc("glUniform2f");
@@ -573,6 +587,159 @@ void ParticleSystem::killAllParticles() {
     stats_.emitAccumulator = 0;
 }
 
+int ParticleSystem::recommendedCapacity() const {
+    // 按发射器峰值估算; 烟花爆炸子粒子远大于「烟花个数」配额
+    long long need = 8192;
+    for (const auto& em : emitters_) {
+        if (em.type >= ParticleType::Count) continue;
+        int n = std::max(em.maxParticles, 1);
+        if (em.type == ParticleType::Firework) {
+            // 每壳: flair 走 freeList; 拖尾/crackle 环形覆盖不占净额度
+            need = std::max(need, (long long)n * 800LL);
+        } else {
+            need += (long long)n * 3LL;
+        }
+    }
+    need += need / 4; // 25% headroom
+    if (need < 8192) need = 8192;
+    if (need > INT_MAX / 2) need = INT_MAX / 2;
+    return (int)need;
+}
+
+bool ParticleSystem::ensureCapacity(int minParticles) {
+    if (!initialized_ || !gpu_) return false;
+    if (minParticles <= maxParticles_) return true;
+
+    int oldCap = maxParticles_;
+    int newCap = oldCap > 0 ? oldCap : 8192;
+    while (newCap < minParticles) {
+        long long next = (long long)newCap + (long long)newCap / 2;
+        if (next <= newCap) next = (long long)newCap + 16384;
+        if (next > (long long)INT_MAX / 2) {
+            newCap = INT_MAX / 2;
+            break;
+        }
+        newCap = (int)next;
+    }
+    if (newCap <= oldCap) return true;
+
+    dbgPrint("[particles] grow pool %d → %d (need≥%d, ~%.1fMB)\n",
+             oldCap, newCap, minParticles,
+             (double)newCap * (double)PARTICLE_SIZE / (1024.0 * 1024.0));
+
+    GLuint newPart = 0, newFree = 0;
+    glGenBuffers(1, &newPart);
+    glGenBuffers(1, &newFree);
+    if (!newPart || !newFree) {
+        if (newPart) glDeleteBuffers(1, &newPart);
+        if (newFree) glDeleteBuffers(1, &newFree);
+        return false;
+    }
+
+    const size_t partBytes = (size_t)newCap * (size_t)PARTICLE_SIZE;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, newPart);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, partBytes, nullptr, GL_DYNAMIC_COPY);
+    GLenum err = glGetError();
+    if (err != GL_NO_ERROR) {
+        dbgPrint("[particles] grow FAILED glBufferData particles err=0x%x\n", (unsigned)err);
+        glDeleteBuffers(1, &newPart);
+        glDeleteBuffers(1, &newFree);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        return false;
+    }
+
+    // 拷贝旧粒子; 新槽清零 (life=0)
+    if (oldCap > 0 && gpu_->particleSSBO && myCopyBufferSubData) {
+        glBindBuffer(GL_COPY_READ_BUFFER, gpu_->particleSSBO);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, newPart);
+        myCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER,
+                            0, 0, (GLsizeiptr)((size_t)oldCap * (size_t)PARTICLE_SIZE));
+        glBindBuffer(GL_COPY_READ_BUFFER, 0);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+    } else if (oldCap > 0 && gpu_->particleSSBO && myGetBufferSubData) {
+        // 无 CopyBuffer 时回退: 分块读旧写新
+        const int kChunk = 2048;
+        std::vector<uint8_t> chunk((size_t)kChunk * (size_t)PARTICLE_SIZE);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+        for (int i = 0; i < oldCap; i += kChunk) {
+            int n = std::min(kChunk, oldCap - i);
+            size_t off = (size_t)i * (size_t)PARTICLE_SIZE;
+            size_t bytes = (size_t)n * (size_t)PARTICLE_SIZE;
+            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)off, (GLsizeiptr)bytes, chunk.data());
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, newPart);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)off, (GLsizeiptr)bytes, chunk.data());
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+        }
+    }
+    {
+        const int kChunk = 2048;
+        std::vector<uint8_t> z((size_t)kChunk * (size_t)PARTICLE_SIZE, 0);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, newPart);
+        for (int i = oldCap; i < newCap; i += kChunk) {
+            int n = std::min(kChunk, newCap - i);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                            (GLintptr)((size_t)i * (size_t)PARTICLE_SIZE),
+                            (GLsizeiptr)((size_t)n * (size_t)PARTICLE_SIZE),
+                            z.data());
+        }
+    }
+
+    // freeList: 保留旧空闲槽, 追加 [oldCap, newCap)
+    uint32_t freeCount = (uint32_t)oldCap;
+    std::vector<uint32_t> freeList((size_t)newCap, 0);
+    if (oldCap > 0 && gpu_->counterSSBO) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+        uint32_t fc = 0;
+        if (myGetBufferSubData)
+            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(fc), &fc);
+        if (fc > 0 && fc <= (uint32_t)oldCap && gpu_->freeListSSBO) {
+            freeCount = fc;
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->freeListSSBO);
+            if (myGetBufferSubData)
+                myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                                   (GLsizeiptr)(freeCount * sizeof(uint32_t)), freeList.data());
+        } else {
+            // 读失败: 重建为「全部空闲」(等同 killAll, 保安全)
+            freeCount = (uint32_t)oldCap;
+            for (int i = 0; i < oldCap; i++)
+                freeList[i] = (uint32_t)(oldCap - 1 - i);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, newPart);
+            std::vector<uint8_t> z((size_t)oldCap * (size_t)PARTICLE_SIZE, 0);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, z.size(), z.data());
+            stats_.activeParticles = 0;
+        }
+    }
+    for (int i = oldCap; i < newCap; i++)
+        freeList[freeCount++] = (uint32_t)i;
+
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, newFree);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)((size_t)newCap * sizeof(uint32_t)),
+                 nullptr, GL_DYNAMIC_COPY);
+    err = glGetError();
+    if (err != GL_NO_ERROR) {
+        dbgPrint("[particles] grow FAILED freeList err=0x%x\n", (unsigned)err);
+        glDeleteBuffers(1, &newPart);
+        glDeleteBuffers(1, &newFree);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        return false;
+    }
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                    (GLsizeiptr)(freeCount * sizeof(uint32_t)), freeList.data());
+
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(uint32_t), &freeCount);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    if (gpu_->particleSSBO) glDeleteBuffers(1, &gpu_->particleSSBO);
+    if (gpu_->freeListSSBO) glDeleteBuffers(1, &gpu_->freeListSSBO);
+    gpu_->particleSSBO = newPart;
+    gpu_->freeListSSBO = newFree;
+    maxParticles_ = newCap;
+    gpu_->maxParticles = newCap;
+    stats_.maxParticles = newCap;
+    return true;
+}
+
 void ParticleSystem::uploadEmitterData() {
     if (!gpu_ || emitters_.empty()) return;
 
@@ -607,13 +774,6 @@ void ParticleSystem::uploadEmitterData() {
         if (em.windFactorOverride >= 0) tp.windFactor = em.windFactorOverride;
         if (em.sizeOverride >= 0) tp.sizeBase = em.sizeOverride;
         if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
-        // fireworks-master: 会话中 maxSize 递增 → 爆星层次逐步变大
-        if (em.type == ParticleType::Firework && em.emitRate > 0.0f) {
-            static float s_fwMaxSize = 80.0f;
-            // 原版每次 bomb maxSize+=20; 这里按帧爬升, 尽快进入 crackle 层 (>90/250)
-            s_fwMaxSize = std::min(350.0f, s_fwMaxSize + 1.5f);
-            tp.sizeBase = std::min(350.0f, std::max(tp.sizeBase, s_fwMaxSize));
-        }
 
         EmitterGPUData g = {};
         g.posShape[0] = em.posX; g.posShape[1] = em.posY; g.posShape[2] = em.posZ;
@@ -660,9 +820,16 @@ void ParticleSystem::uploadEmitterData() {
         em.emitAccumulator -= (float)emitThisFrame;
         if (emitThisFrame < 0) { emitThisFrame = 0; em.emitAccumulator = 0.0f; }
         if (fullscreenWater) emitThisFrame = 0;
-        // 烟花: 单帧最多补到配额缺口, 禁止 initialFill 连发多壳
+        // 烟花: 弹体上限=UI 与会话 maxSize 取大; 禁 sizeVariance 打穿上限导致暗淡稀疏
         if (em.type == ParticleType::Firework) {
             emitThisFrame = std::min(emitThisFrame, std::max(em.maxParticles, 1));
+            static float s_fwMaxSize = 160.0f; // 与默认 UI 对齐; 勿从 10 起爬出劣质头几发
+            float uiSize = (em.sizeOverride >= 0.0f) ? em.sizeOverride : tp.sizeBase;
+            float maxS = std::min(350.0f, std::max(uiSize, s_fwMaxSize));
+            g.lifeParams[2] = maxS;
+            g.lifeParams[3] = 0.0f; // 弹体数=size, 勿再 ±sizeVariance
+            if (emitThisFrame > 0)
+                s_fwMaxSize = std::min(350.0f, s_fwMaxSize + 20.0f * (float)emitThisFrame);
         }
         g.emitParams[0] = (float)emitThisFrame;
         g.emitParams[1] = (em.speedOverride >= 0.0f) ? em.speedOverride : tp.speedBase;
@@ -750,6 +917,9 @@ void ParticleSystem::uploadEmitterData() {
 
 void ParticleSystem::update(float dt) {
     if (!initialized_ || !gpu_) return;
+
+    // 容量跟需求走: 烟花个数/类型一变就扩; 显存不够则保持现状
+    ensureCapacity(recommendedCapacity());
 
     env_.deltaTime = dt;
     env_.time += dt;
@@ -1007,6 +1177,10 @@ void ParticleSystem::update(float dt) {
             {
                 int fc = (int)cntSnap[0];
                 stats_.activeParticles = (fc >= 0 && fc <= maxParticles_) ? (maxParticles_ - fc) : 0;
+                // 空闲不足 10%: 下帧会再 ensure; 这里预扩一档避免当帧爆池空炸
+                if (fc >= 0 && fc < std::max(1024, maxParticles_ / 10)) {
+                    ensureCapacity(std::max(recommendedCapacity(), maxParticles_ + maxParticles_ / 2));
+                }
                 s_stickyTypes = 0;
                 for (size_t i = 0; i < emitters_.size() && i < 32; ++i) {
                     uint32_t alive = cntSnap[2 + i];
