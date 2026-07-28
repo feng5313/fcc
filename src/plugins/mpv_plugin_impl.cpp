@@ -1082,7 +1082,10 @@ static void std_plugin_update(double curTime) {
         if (needUpdate) {
             // 指纹对比：如果新封面与当前显示的封面完全相同，跳过切图流程
             const std::string& curFp = s_coverBrowser.fingerprint();
-            if (!s_lastFingerprint.empty() && curFp == s_lastFingerprint) {
+            if (!s_lastFingerprint.empty() && curFp == s_lastFingerprint
+                && s_coverOverrideActive
+                && s_hostApi->is_display_overridden
+                && s_hostApi->is_display_overridden()) {
                 pluginLog("[封面] 跳过切图(相同封面): fp='%s' idx=%d label='%s' path='%s'\n",
                           curFp.c_str(), curIdx, curLabel.c_str(), curMusicPath.c_str());
                 // 封面像素未变，但 label/path 可能变了 → 仍需同步 overlay key

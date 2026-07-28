@@ -208,60 +208,55 @@ inline std::string getAudioChannelMode() {
 
 // ---- Music cover browsing (delegates to plugin legacy API) ----
 // Legacy mpv() funcs use VideoPluginHandle*, which is ABI-compatible with void*
+// music_cover_* 是纯文件 I/O，不依赖 VideoPlayer；只要插件已加载即可调用。
 inline bool musicCoverAvailable() {
     auto* mpv = plugins().mpv();
     return mpv && mpv->music_cover_build;
 }
 inline int musicCoverBuild(const std::string& musicPath) {
     auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->music_cover_build) return 0;
+    // vh 可为 null：vp_music_cover_build 不使用 handle
     auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_build) return 0;
     return mpv->music_cover_build((VideoPluginHandle*)vh, musicPath.c_str());
 }
 inline int musicCoverNavigate(int direction) {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_navigate) return 0;
-    return mpv->music_cover_navigate((VideoPluginHandle*)vh, direction);
+    if (!mpv || !mpv->music_cover_navigate) return 0;
+    return mpv->music_cover_navigate((VideoPluginHandle*)plugins().videoHandle(), direction);
 }
 inline bool musicCoverGetPixels(const uint8_t** outPx, int* outW, int* outH) {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_get_pixels) return false;
-    return mpv->music_cover_get_pixels((VideoPluginHandle*)vh, outPx, outW, outH);
+    if (!mpv || !mpv->music_cover_get_pixels) return false;
+    return mpv->music_cover_get_pixels((VideoPluginHandle*)plugins().videoHandle(), outPx, outW, outH);
 }
 inline int musicCoverIndex() {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_index) return 0;
-    return mpv->music_cover_index((VideoPluginHandle*)vh);
+    if (!mpv || !mpv->music_cover_index) return 0;
+    return mpv->music_cover_index((VideoPluginHandle*)plugins().videoHandle());
 }
 inline int musicCoverCount() {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_count) return 0;
-    return mpv->music_cover_count((VideoPluginHandle*)vh);
+    if (!mpv || !mpv->music_cover_count) return 0;
+    return mpv->music_cover_count((VideoPluginHandle*)plugins().videoHandle());
 }
 inline std::string musicCoverLabel() {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_label) return "";
+    if (!mpv || !mpv->music_cover_label) return "";
     char buf[128];
-    mpv->music_cover_label((VideoPluginHandle*)vh, buf, sizeof(buf));
+    mpv->music_cover_label((VideoPluginHandle*)plugins().videoHandle(), buf, sizeof(buf));
     return buf;
 }
 inline void musicCoverReset() {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_reset) return;
-    mpv->music_cover_reset((VideoPluginHandle*)vh);
+    if (!mpv || !mpv->music_cover_reset) return;
+    mpv->music_cover_reset((VideoPluginHandle*)plugins().videoHandle());
 }
 inline std::string musicCoverSourcePath() {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_source_path) return "";
+    if (!mpv || !mpv->music_cover_source_path) return "";
     char buf[1024];
-    if (mpv->music_cover_source_path((VideoPluginHandle*)vh, buf, sizeof(buf)))
+    if (mpv->music_cover_source_path((VideoPluginHandle*)plugins().videoHandle(), buf, sizeof(buf)))
         return buf;
     return "";
 }
@@ -269,41 +264,35 @@ inline std::string musicCoverSourcePath() {
 // ---- Music cover popup API ----
 inline void musicCoverSelect(int idx) {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_select) return;
-    mpv->music_cover_select((VideoPluginHandle*)vh, idx);
+    if (!mpv || !mpv->music_cover_select) return;
+    mpv->music_cover_select((VideoPluginHandle*)plugins().videoHandle(), idx);
 }
 inline int musicCoverItemSource(int idx) {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_item_source) return 0;
-    return mpv->music_cover_item_source((VideoPluginHandle*)vh, idx);
+    if (!mpv || !mpv->music_cover_item_source) return 0;
+    return mpv->music_cover_item_source((VideoPluginHandle*)plugins().videoHandle(), idx);
 }
 inline std::string musicCoverItemLabel(int idx) {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_item_label) return "";
+    if (!mpv || !mpv->music_cover_item_label) return "";
     char buf[128];
-    mpv->music_cover_item_label((VideoPluginHandle*)vh, idx, buf, sizeof(buf));
+    mpv->music_cover_item_label((VideoPluginHandle*)plugins().videoHandle(), idx, buf, sizeof(buf));
     return buf;
 }
 inline bool musicCoverLoadFile(const std::string& path) {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_load_file) return false;
-    return mpv->music_cover_load_file((VideoPluginHandle*)vh, path.c_str());
+    if (!mpv || !mpv->music_cover_load_file) return false;
+    return mpv->music_cover_load_file((VideoPluginHandle*)plugins().videoHandle(), path.c_str());
 }
 inline void musicCoverSetNoneMode(bool enabled) {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_set_none_mode) return;
-    mpv->music_cover_set_none_mode((VideoPluginHandle*)vh, enabled);
+    if (!mpv || !mpv->music_cover_set_none_mode) return;
+    mpv->music_cover_set_none_mode((VideoPluginHandle*)plugins().videoHandle(), enabled);
 }
 inline bool musicCoverGetNoneMode() {
     auto* mpv = plugins().mpv();
-    auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_cover_get_none_mode) return false;
-    return mpv->music_cover_get_none_mode((VideoPluginHandle*)vh);
+    if (!mpv || !mpv->music_cover_get_none_mode) return false;
+    return mpv->music_cover_get_none_mode((VideoPluginHandle*)plugins().videoHandle());
 }
 
 // ---- Music lyrics ----

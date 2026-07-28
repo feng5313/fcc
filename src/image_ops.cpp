@@ -185,6 +185,8 @@ void showImage(int idx) {
         if (isMusic) {
             media::musicCoverBuild(newSource);
             media::musicLyricsBuild(newSource);
+            // 封面列表就绪后立即同步 overlay key（线框/物理参数绑定）
+            syncMusicOverlayKey();
         }
     } else {
         GLTexture tex = loadTextureSync(newSource);
