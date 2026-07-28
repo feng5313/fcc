@@ -493,8 +493,10 @@ bool checkSoftBodyRebuild() {
     // 直到新rebuild完成并上传正确数据。
     s_gpuUploaded = true;
     // 5帧倒计时：确保异步rebuild期间GPU bufRender（含旧封面变形数据）不被VS读取
-    // 这是防止首帧乱模的关键保护，不可移除
-    s_deformClearCountdown = 5;
+    // 只在cd==0时设5；cd>0说明前一次rebuild保护期还在进行中，不重设
+    // 修复: 快速切图时needRebuild反复触发, cd被反复重设为5导致永远不递减→布料卡死
+    if (s_deformClearCountdown == 0)
+      s_deformClearCountdown = 5;
 #endif
 
     // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从全图布料→混合)
@@ -735,6 +737,22 @@ void updateSoftBody(float dt) {
   if (!s_initialized)
     initSoftBodyRender();
   bool rebuildTriggered = checkSoftBodyRebuild();
+
+  // cd递减: 无条件递减, 独立于needRebuild/await状态
+  // 修复: 之前cd递减在GPU物理路径深处, 当needRebuild=true→return
+  // 或await=true→return时, cd永远不递减, 导致快速切图时布料永久卡死
+  if (s_deformClearCountdown > 0)
+    s_deformClearCountdown--;
+
+#ifdef FCC_USE_DX11
+  // 安全网: checkSoftBodyRebuild可能因resultReady处理设gpuUploaded=false后
+  // uploadToGPU因时序问题未执行, 此处强制补偿
+  if (s_useGPU.load(std::memory_order_acquire) && g_softbody.active &&
+      !s_gpuUploaded && !s_awaitingAsyncRebuild && g_softbody.particleCount > 0) {
+    uploadToGPU();
+  }
+#endif
+
   if (rebuildTriggered)
     return;
   // sbEnabled只控制布料, 不影响全图布料 — 不在这里return
@@ -1119,11 +1137,9 @@ void updateSoftBody(float dt) {
         // 交互是一次性的, 步进后清除 (drag每帧重新设置)
         clearGPUInteraction();
 
-        // countdown>0时（预留安全期）不绑定deform buffer
-        // 正常情况countdown=0: rebuild完成后uploadToGPU上传全新正确的
-        // 粒子/约束/穹顶数据，stepPhysics产出正确的renderUAV，可立即绑定
+        // cd>0: deform buffer保持清除(cd递减已在updateSoftBody开头处理)
+        // cd==0: 绑定GPU输出缓冲到VS — 零CPU回读
         if (s_deformClearCountdown > 0) {
-          s_deformClearCountdown--;
           s_gpuActive = false;
           if (render::g_backend)
             render::g_backend->setDeformBuffer(nullptr, 0);
