@@ -487,6 +487,14 @@ void VideoPlayer::setPaused(bool paused) {
     mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &flag);
 }
 
+void VideoPlayer::stop() {
+    if (!m_mpv) return;
+    const char* cmd[] = {"stop", nullptr};
+    mpv_command(m_mpv, cmd);
+    m_fileLoaded = false;
+    m_paused = true;
+}
+
 // ---- Track list ----
 int VideoPlayer::trackCount() {
     if (!m_mpv) return 0;
@@ -589,10 +597,14 @@ std::string VideoPlayer::getAudioChannelMode() {
 // 获取内嵌歌词（从mpv metadata中查找含"lyric"的键值）
 std::string VideoPlayer::getLyricsMetadata() {
     if (!m_mpv) return "";
-    mpv_node node;
     std::string result;
+
+    // 方法1: 尝试用 MPV_FORMAT_NODE 获取完整 metadata
+    mpv_node node;
+    bool gotNode = false;
     if (mpv_get_property(m_mpv, "metadata", MPV_FORMAT_NODE, &node) >= 0) {
         if (node.format == MPV_FORMAT_NODE_MAP && node.u.list) {
+            gotNode = true;
             for (int i = 0; i < node.u.list->num; i++) {
                 const char* key = node.u.list->keys[i];
                 if (!key) continue;
@@ -611,5 +623,27 @@ std::string VideoPlayer::getLyricsMetadata() {
         }
         mpv_free_node_contents(&node);
     }
+
+    // 方法2: 如果 NODE 方式失败，尝试用 mpv_get_property_string 逐个尝试常见键名
+    if (result.empty()) {
+        static const char* lyricKeys[] = {
+            "metadata/by-key/LYRICS",
+            "metadata/by-key/Lyrics",
+            "metadata/by-key/lyrics",
+            "metadata/by-key/UNSYNCED LYRICS",
+            "metadata/by-key/UNSYNCEDLYRICS",
+            "metadata/by-key/lyrics-XXX"
+        };
+        for (auto& keyPath : lyricKeys) {
+            char* val = mpv_get_property_string(m_mpv, keyPath);
+            if (val && val[0]) {
+                result = val;
+                mpv_free(val);
+                break;
+            }
+            if (val) mpv_free(val);
+        }
+    }
+
     return result;
 }

@@ -81,6 +81,10 @@ public:
     // ---- Update all plugins (called each frame) ----
     void update(double curTime);
 
+    // ---- Check if any plugin has registered UI draw callbacks ----
+    // Used by main loop to keep rendering when plugin UI may be active
+    bool hasDrawCallbacks() const { return !m_uiDrawCallbacks.empty(); }
+
     // ---- Legacy compatibility (for existing code) ----
     bool mpvAvailable() const;
     bool mpvLoading() const;
@@ -157,6 +161,8 @@ public:
         void   (*music_lyrics_source_label)(VideoPluginHandle*, int, char*, int);
         int    (*music_lyrics_selected_source)(VideoPluginHandle*);
         void   (*music_lyrics_select_source)(VideoPluginHandle*, int);
+        // Save embedded lyrics into music file
+        bool   (*music_lyrics_save_embedded)(const char*, const char*);
     };
 
 

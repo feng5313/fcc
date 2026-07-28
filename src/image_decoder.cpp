@@ -298,6 +298,19 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
             return r;
         }
     }
+    // Video files: extract first frame via ffmpeg
+    if (ext == ".mp4" || ext == ".mkv" || ext == ".avi" || ext == ".mov" ||
+        ext == ".wmv" || ext == ".flv" || ext == ".webm" || ext == ".m4v" ||
+        ext == ".mpg" || ext == ".mpeg" || ext == ".ts" || ext == ".m2ts" ||
+        ext == ".3gp" || ext == ".vob" || ext == ".ogv" || ext == ".mts")
+    {
+        PixelData r = decodeViaFfmpeg(path);
+        if (r.pixels) {
+            r.origW = r.w;
+            r.origH = r.h;
+            return r;
+        }
+    }
 #endif
 
     // Try plugin-based decoder first (v4)

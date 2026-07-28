@@ -1,0 +1,2303 @@
+// ============================================================================
+// fcc Lua Plugin — Embeds LuaJIT and exposes fcc API to Lua scripts
+//
+// Features:
+// 1. Embeds LuaJIT 2.1 interpreter
+// 2. Creates 'fcc' Lua module wrapping all FccHostApi callbacks
+// 3. Auto-loads scripts from <exe_dir>/scripts/*.lua
+// 4. Supports event callbacks: on_update(time), on_image_loaded(source, w, h)
+// 5. HTTP functions: http_get, http_post (via WinINet)
+// 6. Category: FCC_CAT_PYTHON (reuse same category for scripting bridge)
+//
+// Build: Links against lua51.lib (LuaJIT static), no external DLL needed
+// ============================================================================
+#define _CRT_SECURE_NO_WARNINGS
+#include "fcc_plugin_api.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <wininet.h>
+#endif
+
+#include <lua.hpp>
+#include <luajit.h>
+
+#include <string>
+#include <vector>
+#include <filesystem>
+#include <cstring>
+#include <cstdio>
+#include <algorithm>
+#include <fstream>
+#include <thread>
+#include <mutex>
+#include <atomic>
+#include <deque>
+#include <tuple>
+#include <condition_variable>
+#include <unordered_map>
+
+namespace fs = std::filesystem;
+
+// ============================================================================
+// Global state
+// ============================================================================
+static const FccHostApi* g_host = nullptr;
+static lua_State* g_L = nullptr;
+static bool g_luaReady = false;
+
+// Registered Lua callbacks (function references on the registry)
+static std::vector<int> g_cbUpdates;
+static std::vector<int> g_cbImageLoaded;
+static std::vector<int> g_cbInputs;
+
+// Thread for async event processing (legacy, replaced by g_workThread)
+
+// Pending image events
+static std::deque<std::tuple<std::string, int, int>> g_pendingImageEvents;
+static std::mutex g_imageEventMutex;
+static std::condition_variable g_imageEventCV;
+
+// Callback mutex (protects g_cb* vectors)
+static std::mutex g_callbackMutex;
+
+static std::atomic<bool> g_shuttingDown{false};
+
+// ============================================================================
+// Async task queue + worker thread + result polling
+// ARCHITECTURE (MANDATORY — do NOT bypass):
+//   - Main thread: enqueues tasks via fcc_lua_exec(), polls results via fcc_lua_poll()
+//   - Worker thread: owns the Lua state exclusively, executes tasks, stores results
+//   - NO other thread may touch g_L. No locks needed around Lua state access.
+// ============================================================================
+
+struct LuaTask {
+    std::string code;       // Lua code to execute
+    uint64_t id = 0;        // Unique task ID
+};
+
+struct LuaResult {
+    uint64_t id = 0;
+    std::string output;     // Result string (from Lua return value or print)
+    bool ok = false;
+    std::string error;      // Error message if !ok
+};
+
+static std::deque<LuaTask> g_taskQueue;
+static std::mutex g_taskQueueMutex;
+static std::condition_variable g_taskQueueCV;
+
+static std::deque<LuaResult> g_resultQueue;
+static std::mutex g_resultQueueMutex;
+
+// Render-thread UI callbacks (executed inside ImGui frame on main/render thread)
+static std::vector<int> g_cbRenderUI;
+static std::mutex g_luaRenderMutex; // Protects Lua state during render-thread callbacks
+
+static std::thread g_workThread;
+static std::atomic<bool> g_workThreadRunning{false};
+static std::atomic<uint64_t> g_nextTaskId{1};
+
+// Pending update/image events for worker thread to process
+static std::atomic<bool> g_needUpdateCallback{false};
+static double g_pendingUpdateTime = 0.0;
+
+// Keybind event queue: keybind C callbacks push action_id strings,
+// worker thread drains them and dispatches to registered Lua handlers
+static std::deque<std::string> g_keybindEvents;
+static std::mutex g_keybindMutex;
+// Map action_id → Lua registry ref (handler function)
+static std::unordered_map<std::string, int> g_keybindHandlers;
+static std::mutex g_keybindHandlerMutex;
+
+// ============================================================================
+// Deferred draw command queue — Lua enqueues on worker thread, render thread executes
+// ============================================================================
+struct DrawCmd {
+    enum Type { TEXT, TEXT_SHADOWED, RECT } type;
+    std::string font_family;
+    float x, y, size;
+    float r, g, b, a;        // main color
+    float sr, sg, sb, sa;      // shadow color
+    float radius;
+    float w, h;               // rect dimensions
+    std::string text;
+};
+static std::vector<DrawCmd> g_drawQueue;
+static std::mutex g_drawQueueMutex;
+static bool g_drawRegistered = false;  // whether we've registered the render callback
+
+// ============================================================================
+// Helper: log via host API
+// ============================================================================
+static inline void luaLog(const char* fmt, ...) {
+    if (!g_host || !g_host->log) return;
+    char buf[1024];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    g_host->log("%s", buf);
+}
+
+// ============================================================================
+// JSON: minimal parser for Lua
+// Provides a simple JSON encode/decode utility for Lua scripts
+// ============================================================================
+
+// Push a JSON value onto the Lua stack (recursive)
+static void lua_push_json_value(lua_State* L, const char*& p, const char* end);
+
+static void lua_skip_ws(const char*& p, const char* end) {
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+}
+
+static void lua_push_json_string(lua_State* L, const char*& p, const char* end) {
+    // p points to opening '"'
+    p++; // skip "
+    std::string s;
+    while (p < end && *p != '"') {
+        if (*p == '\\' && p + 1 < end) {
+            p++;
+            switch (*p) {
+                case '"': s += '"'; break;
+                case '\\': s += '\\'; break;
+                case '/': s += '/'; break;
+                case 'n': s += '\n'; break;
+                case 'r': s += '\r'; break;
+                case 't': s += '\t'; break;
+                case 'b': s += '\b'; break;
+                case 'f': s += '\f'; break;
+                case 'u': {
+                    // Simple unicode escape: read 4 hex digits
+                    if (p + 4 < end) {
+                        char hex[5] = {p[1], p[2], p[3], p[4], 0};
+                        unsigned cp = (unsigned)strtoul(hex, nullptr, 16);
+                        p += 4;
+                        // Encode as UTF-8
+                        if (cp < 0x80) s += (char)cp;
+                        else if (cp < 0x800) {
+                            s += (char)(0xC0 | (cp >> 6));
+                            s += (char)(0x80 | (cp & 0x3F));
+                        } else {
+                            s += (char)(0xE0 | (cp >> 12));
+                            s += (char)(0x80 | ((cp >> 6) & 0x3F));
+                            s += (char)(0x80 | (cp & 0x3F));
+                        }
+                    }
+                    break;
+                }
+                default: s += *p; break;
+            }
+        } else {
+            s += *p;
+        }
+        p++;
+    }
+    if (p < end) p++; // skip closing "
+    lua_pushlstring(L, s.c_str(), s.size());
+}
+
+static void lua_push_json_value(lua_State* L, const char*& p, const char* end) {
+    lua_skip_ws(p, end);
+    if (p >= end) { lua_pushnil(L); return; }
+
+    if (*p == '"') {
+        lua_push_json_string(L, p, end);
+    } else if (*p == '{') {
+        p++; // skip {
+        lua_newtable(L);
+        lua_skip_ws(p, end);
+        while (p < end && *p != '}') {
+            lua_skip_ws(p, end);
+            if (*p == '"') {
+                lua_push_json_string(L, p, end); // key
+                lua_skip_ws(p, end);
+                if (p < end && *p == ':') p++;
+                lua_push_json_value(L, p, end); // value
+                lua_rawset(L, -3);
+            }
+            lua_skip_ws(p, end);
+            if (p < end && *p == ',') p++;
+            lua_skip_ws(p, end);
+        }
+        if (p < end) p++; // skip }
+    } else if (*p == '[') {
+        p++; // skip [
+        lua_newtable(L);
+        int idx = 1;
+        lua_skip_ws(p, end);
+        while (p < end && *p != ']') {
+            lua_push_json_value(L, p, end);
+            lua_rawseti(L, -2, idx++);
+            lua_skip_ws(p, end);
+            if (p < end && *p == ',') p++;
+            lua_skip_ws(p, end);
+        }
+        if (p < end) p++; // skip ]
+    } else if (strncmp(p, "true", 4) == 0) {
+        lua_pushboolean(L, 1);
+        p += 4;
+    } else if (strncmp(p, "false", 5) == 0) {
+        lua_pushboolean(L, 0);
+        p += 5;
+    } else if (strncmp(p, "null", 4) == 0) {
+        lua_pushnil(L);
+        p += 4;
+    } else {
+        // number
+        char* numend;
+        double d = strtod(p, &numend);
+        if (numend == p) {
+            lua_pushnil(L);
+            p++;
+        } else {
+            // Push as integer if no decimal point
+            if (d == (double)(long long)d && strchr(p, '.') == nullptr && strpbrk(p, "eE") == nullptr)
+                lua_pushinteger(L, (lua_Integer)d);
+            else
+                lua_pushnumber(L, d);
+            p = numend;
+        }
+    }
+}
+
+// json_decode(string) → Lua value
+static int l_json_decode(lua_State* L) {
+    size_t len;
+    const char* str = luaL_checklstring(L, 1, &len);
+    const char* p = str;
+    const char* end = str + len;
+    lua_push_json_value(L, p, end);
+    return 1;
+}
+
+// Minimal JSON encode: encode Lua table to JSON string
+static void json_encode_value(lua_State* L, int idx, std::string& out);
+
+static void json_encode_string(const char* s, size_t len, std::string& out) {
+    out += '"';
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out += (char)c;
+                }
+        }
+    }
+    out += '"';
+}
+
+static void json_encode_value(lua_State* L, int idx, std::string& out) {
+    int t = lua_type(L, idx);
+    switch (t) {
+        case LUA_TNIL: out += "null"; break;
+        case LUA_TBOOLEAN: out += lua_toboolean(L, idx) ? "true" : "false"; break;
+        case LUA_TNUMBER:
+            {
+                double d = lua_tonumber(L, idx);
+                if (d == (double)(lua_Integer)d)
+                    out += std::to_string((long long)d);
+                else {
+                    char buf[32];
+                    snprintf(buf, sizeof(buf), "%.17g", d);
+                    out += buf;
+                }
+            }
+            break;
+        case LUA_TSTRING: {
+            size_t len; const char* s = lua_tolstring(L, idx, &len);
+            json_encode_string(s, len, out);
+            break;
+        }
+        case LUA_TTABLE: {
+            // Check if array or object
+            bool is_array = true;
+            int n = 0;
+            lua_pushnil(L);
+            while (lua_next(L, idx)) {
+                n++;
+                if (lua_type(L, -2) != LUA_TNUMBER) { is_array = false; }
+                lua_pop(L, 1);
+            }
+            if (is_array && n > 0) {
+                out += '[';
+                for (int i = 1; i <= n; i++) {
+                    if (i > 1) out += ',';
+                    lua_rawgeti(L, idx, i);
+                    json_encode_value(L, lua_gettop(L), out);
+                    lua_pop(L, 1);
+                }
+                out += ']';
+            } else if (n == 0) {
+                // Empty table — check if it's empty array or empty object
+                lua_pushnil(L);
+                if (lua_next(L, idx)) { lua_pop(L, 2); out += '{}'; }
+                else out += "[]";
+            } else {
+                out += '{';
+                bool first = true;
+                lua_pushnil(L);
+                while (lua_next(L, idx)) {
+                    if (!first) out += ',';
+                    first = false;
+                    // key
+                    int kt = lua_type(L, -2);
+                    if (kt == LUA_TSTRING) {
+                        size_t klen; const char* ks = lua_tolstring(L, -2, &klen);
+                        json_encode_string(ks, klen, out);
+                    } else if (kt == LUA_TNUMBER) {
+                        out += '"';
+                        double kd = lua_tonumber(L, -2);
+                        if (kd == (double)(lua_Integer)kd)
+                            out += std::to_string((long long)kd);
+                        else {
+                            char buf[32];
+                            snprintf(buf, sizeof(buf), "%.17g", kd);
+                            out += buf;
+                        }
+                        out += '"';
+                    }
+                    out += ':';
+                    json_encode_value(L, lua_gettop(L) - 1, out);
+                    lua_pop(L, 1);
+                }
+                out += '}';
+            }
+            break;
+        }
+        default:
+            out += "null";
+    }
+}
+
+// json_encode(value) → JSON string
+static int l_json_encode(lua_State* L) {
+    std::string out;
+    json_encode_value(L, 1, out);
+    lua_pushlstring(L, out.c_str(), out.size());
+    return 1;
+}
+
+// ============================================================================
+// HTTP functions using WinINet (synchronous, runs in script thread)
+// ============================================================================
+
+#ifdef _WIN32
+#pragma comment(lib, "wininet.lib")
+
+// http_get(url [, headers_table]) → body_string or nil, error_string
+static int l_http_get(lua_State* L) {
+    const char* url = luaL_checkstring(L, 1);
+    // headers table is truly optional
+    bool hasHeaders = !lua_isnoneornil(L, 2);
+    if (hasHeaders) luaL_checktype(L, 2, LUA_TTABLE);
+
+    // Parse URL: extract scheme, host, path
+    std::string surl(url);
+    std::string scheme, host, path;
+    size_t schemeEnd = surl.find("://");
+    if (schemeEnd == std::string::npos) {
+        lua_pushnil(L);
+        lua_pushstring(L, "Invalid URL: no scheme");
+        return 2;
+    }
+    scheme = surl.substr(0, schemeEnd);
+    size_t hostStart = schemeEnd + 3;
+    size_t pathStart = surl.find('/', hostStart);
+    if (pathStart == std::string::npos) {
+        host = surl.substr(hostStart);
+        path = "/";
+    } else {
+        host = surl.substr(hostStart, pathStart - hostStart);
+        path = surl.substr(pathStart);
+    }
+
+    DWORD accessType = (scheme == "https") ? INTERNET_OPEN_TYPE_DIRECT : INTERNET_OPEN_TYPE_DIRECT;
+    INTERNET_PORT port = (scheme == "https") ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
+    DWORD flags = (scheme == "https") ? (INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE) : INTERNET_FLAG_RELOAD;
+
+    HINTERNET hInternet = InternetOpenA("fcc-lua/1.0", accessType, NULL, NULL, 0);
+    if (!hInternet) {
+        lua_pushnil(L);
+        lua_pushstring(L, "InternetOpen failed");
+        return 2;
+    }
+    HINTERNET hConnect = InternetConnectA(hInternet, host.c_str(), port, NULL, NULL,
+                                            INTERNET_SERVICE_HTTP, 0, 0);
+    if (!hConnect) {
+        InternetCloseHandle(hInternet);
+        lua_pushnil(L);
+        lua_pushstring(L, "InternetConnect failed");
+        return 2;
+    }
+    HINTERNET hRequest = HttpOpenRequestA(hConnect, "GET", path.c_str(), NULL, NULL, NULL, flags, 0);
+    if (!hRequest) {
+        InternetCloseHandle(hConnect);
+        InternetCloseHandle(hInternet);
+        lua_pushnil(L);
+        lua_pushstring(L, "HttpOpenRequest failed");
+        return 2;
+    }
+
+    // Add custom headers
+    if (!lua_isnoneornil(L, 2)) {
+        lua_pushnil(L);
+        while (lua_next(L, 2)) {
+            const char* key = lua_tostring(L, -2);
+            const char* val = lua_tostring(L, -1);
+            if (key && val) {
+                std::string hdr = std::string(key) + ": " + val + "\r\n";
+                HttpAddRequestHeadersA(hRequest, hdr.c_str(), (DWORD)-1, HTTP_ADDREQ_FLAG_ADD);
+            }
+            lua_pop(L, 1);
+        }
+    }
+
+    BOOL ok = HttpSendRequestA(hRequest, NULL, 0, NULL, 0);
+
+    std::string body;
+    if (ok) {
+        char buf[16384];
+        DWORD bytesRead;
+        while (InternetReadFile(hRequest, buf, sizeof(buf), &bytesRead) && bytesRead > 0) {
+            body.append(buf, bytesRead);
+        }
+    }
+
+    InternetCloseHandle(hRequest);
+    InternetCloseHandle(hConnect);
+    InternetCloseHandle(hInternet);
+
+    if (!ok) {
+        lua_pushnil(L);
+        lua_pushstring(L, "HttpSendRequest failed");
+        return 2;
+    }
+
+    lua_pushlstring(L, body.c_str(), body.size());
+    return 1;
+}
+
+// http_post(url, post_data [, headers_table]) → body_string or nil, error_string
+static int l_http_post(lua_State* L) {
+    const char* url = luaL_checkstring(L, 1);
+    size_t dataLen;
+    const char* postData = luaL_optlstring(L, 2, "", &dataLen);
+    luaL_checktype(L, 3, LUA_TTABLE);  // headers (optional)
+
+    std::string surl(url);
+    std::string scheme, host, path;
+    size_t schemeEnd = surl.find("://");
+    if (schemeEnd == std::string::npos) {
+        lua_pushnil(L);
+        lua_pushstring(L, "Invalid URL: no scheme");
+        return 2;
+    }
+    scheme = surl.substr(0, schemeEnd);
+    size_t hostStart = schemeEnd + 3;
+    size_t pathStart = surl.find('/', hostStart);
+    if (pathStart == std::string::npos) {
+        host = surl.substr(hostStart);
+        path = "/";
+    } else {
+        host = surl.substr(hostStart, pathStart - hostStart);
+        path = surl.substr(pathStart);
+    }
+
+    INTERNET_PORT port = (scheme == "https") ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
+    DWORD flags = (scheme == "https") ? (INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE) : INTERNET_FLAG_RELOAD;
+
+    HINTERNET hInternet = InternetOpenA("fcc-lua/1.0", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
+    if (!hInternet) {
+        lua_pushnil(L);
+        lua_pushstring(L, "InternetOpen failed");
+        return 2;
+    }
+    HINTERNET hConnect = InternetConnectA(hInternet, host.c_str(), port, NULL, NULL,
+                                            INTERNET_SERVICE_HTTP, 0, 0);
+    if (!hConnect) {
+        InternetCloseHandle(hInternet);
+        lua_pushnil(L);
+        lua_pushstring(L, "InternetConnect failed");
+        return 2;
+    }
+    HINTERNET hRequest = HttpOpenRequestA(hConnect, "POST", path.c_str(), NULL, NULL, NULL, flags, 0);
+    if (!hRequest) {
+        InternetCloseHandle(hConnect);
+        InternetCloseHandle(hInternet);
+        lua_pushnil(L);
+        lua_pushstring(L, "HttpOpenRequest failed");
+        return 2;
+    }
+
+    // Add custom headers
+    if (!lua_isnoneornil(L, 3)) {
+        lua_pushnil(L);
+        while (lua_next(L, 3)) {
+            const char* key = lua_tostring(L, -2);
+            const char* val = lua_tostring(L, -1);
+            if (key && val) {
+                std::string hdr = std::string(key) + ": " + val + "\r\n";
+                HttpAddRequestHeadersA(hRequest, hdr.c_str(), (DWORD)-1, HTTP_ADDREQ_FLAG_ADD);
+            }
+            lua_pop(L, 1);
+        }
+    }
+
+    BOOL ok = HttpSendRequestA(hRequest, NULL, 0, (LPVOID)postData, (DWORD)dataLen);
+
+    std::string body;
+    if (ok) {
+        char buf[16384];
+        DWORD bytesRead;
+        while (InternetReadFile(hRequest, buf, sizeof(buf), &bytesRead) && bytesRead > 0) {
+            body.append(buf, bytesRead);
+        }
+    }
+
+    InternetCloseHandle(hRequest);
+    InternetCloseHandle(hConnect);
+    InternetCloseHandle(hInternet);
+
+    if (!ok) {
+        lua_pushnil(L);
+        lua_pushstring(L, "HttpSendRequest failed");
+        return 2;
+    }
+
+    lua_pushlstring(L, body.c_str(), body.size());
+    return 1;
+}
+#else
+static int l_http_get(lua_State* L) { lua_pushnil(L); lua_pushstring(L, "HTTP not supported on this platform"); return 2; }
+static int l_http_post(lua_State* L) { lua_pushnil(L); lua_pushstring(L, "HTTP not supported on this platform"); return 2; }
+#endif
+
+// ============================================================================
+// File IO functions for Lua
+// ============================================================================
+
+// read_file(path) → string or nil
+static int l_read_file(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+#ifdef _WIN32
+    // UTF-8 → UTF-16 for Windows path support (Chinese/Unicode)
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    if (wlen <= 0) { lua_pushnil(L); return 1; }
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), wlen);
+    FILE* f = _wfopen(wpath.c_str(), L"rb");
+#else
+    FILE* f = fopen(path, "rb");
+#endif
+    if (!f) { lua_pushnil(L); return 1; }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0) { fclose(f); lua_pushnil(L); return 1; }
+    std::string buf(sz, '\0');
+    size_t rd = fread(&buf[0], 1, sz, f);
+    fclose(f);
+    buf.resize(rd);
+    lua_pushlstring(L, buf.c_str(), buf.size());
+    return 1;
+}
+
+// write_file(path, data) → true or nil
+static int l_write_file(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    size_t len;
+    const char* data = luaL_checklstring(L, 2, &len);
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    if (wlen <= 0) { lua_pushnil(L); return 1; }
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), wlen);
+    FILE* f = _wfopen(wpath.c_str(), L"wb");
+#else
+    FILE* f = fopen(path, "wb");
+#endif
+    if (!f) { lua_pushnil(L); return 1; }
+    fwrite(data, 1, len, f);
+    fclose(f);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// file_exists(path) → bool
+static int l_file_exists(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    if (wlen <= 0) { lua_pushboolean(L, 0); return 1; }
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), wlen);
+    DWORD attr = GetFileAttributesW(wpath.c_str());
+    lua_pushboolean(L, attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
+#else
+    FILE* f = fopen(path, "rb");
+    if (f) { fclose(f); lua_pushboolean(L, 1); }
+    else lua_pushboolean(L, 0);
+#endif
+    return 1;
+}
+
+// ============================================================================
+// Music tag reader: extract TITLE and ARTIST from file tags
+// Supports: FLAC (Vorbis comment), MP3 (ID3v2), M4A/MP4 (atoms), OGG
+// ============================================================================
+
+// Read file into vector (Windows UTF-8 path safe)
+static bool readFileVec(const std::string& path, std::vector<uint8_t>& out) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return false;
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    HANDLE h = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD sz = GetFileSize(h, nullptr);
+    if (sz == INVALID_FILE_SIZE || sz == 0 || sz > 64*1024*1024) { CloseHandle(h); return false; }
+    out.resize(sz);
+    DWORD rd = 0;
+    BOOL ok = ReadFile(h, out.data(), sz, &rd, nullptr);
+    CloseHandle(h);
+    return ok && rd == sz;
+#else
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 64*1024*1024) { fclose(f); return false; }
+    out.resize(sz);
+    size_t rd = fread(out.data(), 1, sz, f);
+    fclose(f);
+    return rd == (size_t)sz;
+#endif
+}
+
+// Decode ID3 text field (encoding: 0=ISO-8859-1, 1=UTF-16+BOM, 2=UTF-16BE, 3=UTF-8)
+static std::string decodeID3Text(const uint8_t* data, size_t len, uint8_t enc) {
+    if (len == 0) return "";
+    if (enc == 3) return std::string((const char*)data, len);
+    if (enc == 0) {
+        std::string r; r.reserve(len * 2);
+        for (size_t i = 0; i < len; i++) {
+            if (data[i] < 0x80) r += (char)data[i];
+            else { r += (char)(0xC0 | (data[i] >> 6)); r += (char)(0x80 | (data[i] & 0x3F)); }
+        }
+        return r;
+    }
+    // UTF-16
+    bool be = (enc == 2);
+    if (enc == 1 && len >= 2) {
+        if (data[0] == 0xFF && data[1] == 0xFE) { data += 2; len -= 2; be = false; }
+        else if (data[0] == 0xFE && data[1] == 0xFF) { data += 2; len -= 2; be = true; }
+    }
+    std::string r;
+    for (size_t i = 0; i + 1 < len; i += 2) {
+        uint16_t cp = be ? (data[i] << 8) | data[i+1] : data[i] | (data[i+1] << 8);
+        if (cp < 0x80) r += (char)cp;
+        else if (cp < 0x800) { r += (char)(0xC0|(cp>>6)); r += (char)(0x80|(cp&0x3F)); }
+        else { r += (char)(0xE0|(cp>>12)); r += (char)(0x80|((cp>>6)&0x3F)); r += (char)(0x80|(cp&0x3F)); }
+    }
+    return r;
+}
+
+// Read TITLE and ARTIST from FLAC Vorbis comment
+static void readFlacTags(const uint8_t* d, size_t n, std::string& title, std::string& artist) {
+    if (n < 4 || d[0]!='f'||d[1]!='L'||d[2]!='a'||d[3]!='C') return;
+    size_t pos = 4;
+    while (pos + 4 <= n) {
+        bool last = (d[pos] & 0x80) != 0;
+        uint8_t bt = d[pos] & 0x7F;
+        uint32_t bl = (d[pos+1]<<16)|(d[pos+2]<<8)|d[pos+3];
+        if (pos+4+bl > n) break;
+        if (bt == 4) { // VORBIS_COMMENT
+            const uint8_t* bd = d + pos + 4;
+            if (bl < 4) break;
+            uint32_t vlen = *(uint32_t*)bd;
+            size_t cp = 4 + vlen;
+            if (cp + 4 > bl) break;
+            uint32_t cc = *(uint32_t*)(bd + cp); cp += 4;
+            for (uint32_t i = 0; i < cc && cp + 4 <= bl; i++) {
+                uint32_t cl = *(uint32_t*)(bd + cp); cp += 4;
+                if (cp + cl > bl) break;
+                std::string cm((const char*)(bd+cp), cl); cp += cl;
+                size_t eq = cm.find('=');
+                if (eq == std::string::npos) continue;
+                std::string key = cm.substr(0, eq);
+                std::string val = cm.substr(eq+1);
+                // Uppercase compare
+                std::string ku; for (char c : key) ku += (char)toupper((unsigned char)c);
+                if (ku == "TITLE" && title.empty()) title = val;
+                else if (ku == "ARTIST" && artist.empty()) artist = val;
+            }
+            return;
+        }
+        if (last) break;
+        pos += 4 + bl;
+    }
+}
+
+// Read TITLE and ARTIST from MP3 ID3v2 (TIT2/TPE1)
+static void readMP3Tags(const uint8_t* d, size_t n, std::string& title, std::string& artist) {
+    if (n < 10 || d[0]!='I'||d[1]!='D'||d[2]!='3') return;
+    uint8_t ver = d[3];
+    uint8_t flags = d[5];
+    uint32_t tagSz = (d[6]<<21)|(d[7]<<14)|(d[8]<<7)|d[9];
+    size_t total = 10 + tagSz;
+    if (total > n) total = n;
+    size_t pos = 10;
+    if (flags & 0x40) { // extended header
+        uint32_t esz = (ver>=4) ? ((d[pos]<<21)|(d[pos+1]<<14)|(d[pos+2]<<7)|d[pos+3])
+                                : ((d[pos]<<24)|(d[pos+1]<<16)|(d[pos+2]<<8)|d[pos+3]);
+        pos += 4 + esz;
+    }
+    while (pos + 10 <= total) {
+        char fid[5] = {0}; memcpy(fid, d+pos, 4);
+        bool valid = true;
+        for (int i = 0; i < 4; i++) { char c = fid[i]; if (!((c>='A'&&c<='Z')||(c>='0'&&c<='9'))) { valid=false; break; } }
+        if (!valid || fid[0]==0) break;
+        uint32_t fsz = (ver>=4) ? ((d[pos+4]<<21)|(d[pos+5]<<14)|(d[pos+6]<<7)|d[pos+7])
+                                : ((d[pos+4]<<24)|(d[pos+5]<<16)|(d[pos+6]<<8)|d[pos+7]);
+        if (fsz == 0) { pos += 10; continue; }
+        size_t fdo = pos + 10;
+        if (fdo + fsz > total) break;
+        if (fsz >= 1) {
+            uint8_t enc = d[fdo];
+            std::string text = decodeID3Text(d + fdo + 1, fsz - 1, enc);
+            if (strcmp(fid,"TIT2")==0 && title.empty()) title = text;
+            else if (strcmp(fid,"TPE1")==0 && artist.empty()) artist = text;
+        }
+        pos = fdo + fsz;
+    }
+}
+
+// Read TITLE and ARTIST from M4A/MP4 (©nam/©ART atoms)
+static void readM4ATags(const uint8_t* d, size_t n, std::string& title, std::string& artist) {
+    // Recursive atom search: find 'moov' > 'udta' > 'ilst' > ©nam/©ART
+    auto findAtom = [&](size_t start, size_t end, const char type[4], size_t& dataStart, size_t& dataEnd) -> bool {
+        size_t pos = start;
+        while (pos + 8 <= end) {
+            uint32_t sz = (d[pos]<<24)|(d[pos+1]<<16)|(d[pos+2]<<8)|d[pos+3];
+            if (sz < 8 || pos+sz > end) return false;
+            if (memcmp(d+pos+4, type, 4) == 0) { dataStart = pos+8; dataEnd = pos+sz; return true; }
+            pos += sz;
+        }
+        return false;
+    };
+    size_t moovS, moovE; if (!findAtom(0, n, "moov", moovS, moovE)) return;
+    size_t udtaS, udtaE; if (!findAtom(moovS, moovE, "udta", udtaS, udtaE)) return;
+    size_t ilstS, ilstE; if (!findAtom(udtaS, udtaE, "ilst", ilstS, ilstE)) return;
+    // ©nam = 0xA96E616D, ©ART = 0xA9415254
+    char namType[4] = {(char)0xA9,'n','a','m'};
+    char artType[4] = {(char)0xA9,'A','R','T'};
+    size_t tagS, tagE;
+    if (findAtom(ilstS, ilstE, namType, tagS, tagE)) {
+        // Inside ©nam, find 'data' atom: flags(4) + reserved(4) + text
+        size_t dS, dE;
+        if (findAtom(tagS, tagE, "data", dS, dE)) {
+            if (dS + 8 <= dE) title = std::string((const char*)(d+dS+8), dE-dS-8);
+        }
+    }
+    if (findAtom(ilstS, ilstE, artType, tagS, tagE)) {
+        size_t dS, dE;
+        if (findAtom(tagS, tagE, "data", dS, dE)) {
+            if (dS + 8 <= dE) artist = std::string((const char*)(d+dS+8), dE-dS-8);
+        }
+    }
+}
+
+// Read TITLE and ARTIST from OGG Vorbis comment
+static void readOGGTags(const uint8_t* d, size_t n, std::string& title, std::string& artist) {
+    for (size_t i = 0; i + 7 < n; i++) {
+        if (d[i]==3 && d[i+1]=='v'&&d[i+2]=='o'&&d[i+3]=='r'&&d[i+4]=='b'&&d[i+5]=='i'&&d[i+6]=='s') {
+            const uint8_t* bd = d + i + 7;
+            size_t avail = n - i - 7;
+            if (avail < 4) break;
+            uint32_t vlen = *(uint32_t*)bd;
+            size_t cp = 4 + vlen;
+            if (cp + 4 > avail) break;
+            uint32_t cc = *(uint32_t*)(bd + cp); cp += 4;
+            for (uint32_t j = 0; j < cc && cp + 4 <= avail; j++) {
+                uint32_t cl = *(uint32_t*)(bd+cp); cp += 4;
+                if (cp + cl > avail) break;
+                std::string cm((const char*)(bd+cp), cl); cp += cl;
+                size_t eq = cm.find('=');
+                if (eq == std::string::npos) continue;
+                std::string key = cm.substr(0, eq), val = cm.substr(eq+1);
+                std::string ku; for (char c : key) ku += (char)toupper((unsigned char)c);
+                if (ku == "TITLE" && title.empty()) title = val;
+                else if (ku == "ARTIST" && artist.empty()) artist = val;
+            }
+            return;
+        }
+    }
+}
+
+// read_music_tags(path) → title, artist (or nil if unsupported format)
+static int l_read_music_tags(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    std::vector<uint8_t> data;
+    if (!readFileVec(path, data)) { lua_pushnil(L); return 1; }
+
+    // Get extension
+    std::string ext;
+    const char* dot = strrchr(path, '.');
+    if (dot) { ext = dot; for (auto& c : ext) c = (char)tolower((unsigned char)c); }
+
+    std::string title, artist;
+    if (ext == ".flac") readFlacTags(data.data(), data.size(), title, artist);
+    else if (ext == ".mp3") readMP3Tags(data.data(), data.size(), title, artist);
+    else if (ext == ".m4a" || ext == ".mp4") readM4ATags(data.data(), data.size(), title, artist);
+    else if (ext == ".ogg" || ext == ".oga") readOGGTags(data.data(), data.size(), title, artist);
+    else { lua_pushnil(L); return 1; }
+
+    lua_pushstring(L, title.c_str());
+    lua_pushstring(L, artist.c_str());
+    return 2;
+}
+
+// url_encode(string) → encoded string
+static int l_url_encode(lua_State* L) {
+    const char* s = luaL_checkstring(L, 1);
+    std::string out;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
+        if (isalnum(*p) || *p == '-' || *p == '_' || *p == '.' || *p == '~') {
+            out += (char)*p;
+        } else if (*p == ' ') {
+            out += '+';
+        } else {
+            char buf[4];
+            snprintf(buf, sizeof(buf), "%%%02X", *p);
+            out += buf;
+        }
+    }
+    lua_pushstring(L, out.c_str());
+    return 1;
+}
+
+// base64_decode(string) → decoded string
+static int l_base64_decode(lua_State* L) {
+    // Runtime-initialized base64 lookup table (C++ doesn't support C99 designated initializers)
+    static int8_t b64tab[256];
+    static bool b64init = false;
+    if (!b64init) {
+        memset(b64tab, -1, sizeof(b64tab));
+        const char* b64chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; b64chars[i]; i++) b64tab[(unsigned char)b64chars[i]] = (int8_t)i;
+        b64init = true;
+    }
+    size_t len;
+    const char* src = luaL_checklstring(L, 1, &len);
+    std::string out;
+    out.reserve(len * 3 / 4);
+    uint32_t acc = 0;
+    int bits = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '=') break;
+        int8_t v = b64tab[c];
+        if (v < 0) continue;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out += (char)((acc >> bits) & 0xFF);
+        }
+    }
+    lua_pushlstring(L, out.c_str(), out.size());
+    return 1;
+}
+
+// ============================================================================
+// fcc Lua module — wraps FccHostApi callbacks
+// ============================================================================
+
+// ---- Config ----
+static int l_config_get(lua_State* L) {
+    const char* key = luaL_checkstring(L, 1);
+    const char* typ = luaL_optstring(L, 2, "string");
+    if (strcmp(typ, "float") == 0)
+        lua_pushnumber(L, g_host->config_get_float(key));
+    else if (strcmp(typ, "int") == 0)
+        lua_pushinteger(L, g_host->config_get_int(key));
+    else if (strcmp(typ, "bool") == 0)
+        lua_pushboolean(L, g_host->config_get_bool(key));
+    else {
+        const char* v = g_host->config_get_string(key);
+        if (v) lua_pushstring(L, v); else lua_pushnil(L);
+    }
+    return 1;
+}
+static int l_config_set(lua_State* L) {
+    const char* key = luaL_checkstring(L, 1);
+    int t = lua_type(L, 2);
+    if (t == LUA_TBOOLEAN)
+        g_host->config_set_bool(key, lua_toboolean(L, 2));
+    else if (t == LUA_TNUMBER) {
+        double nv = lua_tonumber(L, 2);
+        if (nv == (double)(int)nv)
+            g_host->config_set_int(key, (int)nv);
+        else
+            g_host->config_set_float(key, (float)nv);
+    }
+    return 0;
+}
+
+// ---- Viewer ----
+static int l_viewer_get_scale(lua_State* L) { lua_pushnumber(L, g_host->viewer_get_scale()); return 1; }
+static int l_viewer_set_scale(lua_State* L) { g_host->viewer_set_scale((float)luaL_checknumber(L, 1)); return 0; }
+static int l_viewer_set_scale_direct(lua_State* L) { g_host->viewer_set_scale_direct((float)luaL_checknumber(L, 1)); return 0; }
+static int l_viewer_get_offset(lua_State* L) { lua_pushnumber(L, g_host->viewer_get_offset_x()); lua_pushnumber(L, g_host->viewer_get_offset_y()); return 2; }
+static int l_viewer_set_offset(lua_State* L) { g_host->viewer_set_offset((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2)); return 0; }
+static int l_viewer_get_rotation(lua_State* L) { lua_pushinteger(L, g_host->viewer_get_rotation()); return 1; }
+static int l_viewer_set_rotation(lua_State* L) { g_host->viewer_set_rotation((int)luaL_checkinteger(L, 1)); return 0; }
+static int l_viewer_get_screen_size(lua_State* L) { int w,h; g_host->viewer_get_screen_size(&w,&h); lua_pushinteger(L,w); lua_pushinteger(L,h); return 2; }
+static int l_viewer_get_image_size(lua_State* L) { int w,h; g_host->viewer_get_image_size(&w,&h); lua_pushinteger(L,w); lua_pushinteger(L,h); return 2; }
+static int l_viewer_get_current_source(lua_State* L) { const char* s=g_host->viewer_get_current_source(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+static int l_viewer_navigate(lua_State* L) { g_host->viewer_navigate((int)luaL_checkinteger(L,1)); return 0; }
+static int l_viewer_get_base_size(lua_State* L) { float w,h; g_host->viewer_get_base_size(&w,&h); lua_pushnumber(L,w); lua_pushnumber(L,h); return 2; }
+static int l_viewer_set_base_size(lua_State* L) { g_host->viewer_set_base_size((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2)); return 0; }
+static int l_viewer_get_music_fullscreen(lua_State* L) { lua_pushboolean(L, g_host->viewer_get_music_fullscreen()); return 1; }
+static int l_viewer_set_music_fullscreen(lua_State* L) { g_host->viewer_set_music_fullscreen(lua_toboolean(L,1)); return 0; }
+static int l_viewer_get_is_music(lua_State* L) { lua_pushboolean(L, g_host->viewer_get_is_music()); return 1; }
+
+// ---- Texture ----
+static int l_get_texture_pixels(lua_State* L) {
+    int w,h; const uint8_t* px = g_host->get_texture_pixels(&w,&h);
+    if(!px||w<=0||h<=0){lua_pushnil(L);return 1;}
+    lua_pushlstring(L,(const char*)px,(size_t)w*h*4); lua_pushinteger(L,w); lua_pushinteger(L,h); return 3;
+}
+static int l_get_original_pixels(lua_State* L) {
+    int w,h; const uint8_t* px = g_host->get_original_pixels(&w,&h);
+    if(!px||w<=0||h<=0){lua_pushnil(L);return 1;}
+    lua_pushlstring(L,(const char*)px,(size_t)w*h*4); lua_pushinteger(L,w); lua_pushinteger(L,h); return 3;
+}
+static int l_upload_texture(lua_State* L) {
+    size_t len; const char* data=luaL_checklstring(L,1,&len);
+    int w=(int)luaL_checkinteger(L,2), h=(int)luaL_checkinteger(L,3);
+    lua_pushinteger(L, g_host->upload_texture((const uint8_t*)data,w,h)); return 1;
+}
+static int l_free_texture(lua_State* L) { g_host->free_texture((unsigned int)luaL_checkinteger(L,1)); return 0; }
+
+// ---- Display override ----
+static int l_set_display_override(lua_State* L) {
+    size_t len; const char* data=luaL_checklstring(L,1,&len);
+    int w=(int)luaL_checkinteger(L,2), h=(int)luaL_checkinteger(L,3);
+    lua_pushboolean(L, g_host->set_display_override((const uint8_t*)data,w,h)); return 1;
+}
+static int l_clear_display_override(lua_State* L) { g_host->clear_display_override(); return 0; }
+static int l_is_display_overridden(lua_State* L) { lua_pushboolean(L, g_host->is_display_overridden()); return 1; }
+
+// ---- Video ----
+static int l_video_play(lua_State* L) { g_host->video_play(luaL_checkstring(L,1)); return 0; }
+static int l_video_pause(lua_State* L) { g_host->video_pause(); return 0; }
+static int l_video_resume(lua_State* L) { g_host->video_resume(); return 0; }
+static int l_video_seek(lua_State* L) { g_host->video_seek(luaL_checknumber(L,1)); return 0; }
+static int l_video_position(lua_State* L) { lua_pushnumber(L, g_host->video_position()); return 1; }
+static int l_video_duration(lua_State* L) { lua_pushnumber(L, g_host->video_duration()); return 1; }
+static int l_video_set_volume(lua_State* L) { g_host->video_set_volume((int)luaL_checkinteger(L,1)); return 0; }
+static int l_video_set_speed(lua_State* L) { g_host->video_set_speed(luaL_checknumber(L,1)); return 0; }
+static int l_video_get_speed(lua_State* L) { lua_pushnumber(L, g_host->video_get_speed()); return 1; }
+static int l_video_set_loop(lua_State* L) { g_host->video_set_loop(lua_toboolean(L,1)); return 0; }
+static int l_video_get_loop(lua_State* L) { lua_pushboolean(L, g_host->video_get_loop()); return 1; }
+static int l_video_set_paused(lua_State* L) { g_host->video_set_paused(lua_toboolean(L,1)); return 0; }
+static int l_video_is_paused(lua_State* L) { lua_pushboolean(L, g_host->video_is_paused()); return 1; }
+static int l_video_frame_step(lua_State* L) { g_host->video_frame_step(lua_toboolean(L,1)); return 0; }
+static int l_video_get_frame_size(lua_State* L) { int w,h; g_host->video_get_frame_size(&w,&h); lua_pushinteger(L,w); lua_pushinteger(L,h); return 2; }
+static int l_video_tracks_json(lua_State* L) { const char* s=g_host->video_tracks_json(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+
+// ---- Physics ----
+static int l_physics_set_enabled(lua_State* L) { g_host->physics_set_enabled(lua_toboolean(L,1)); return 0; }
+static int l_physics_is_enabled(lua_State* L) { lua_pushboolean(L, g_host->physics_is_enabled()); return 1; }
+static int l_physics_get_params(lua_State* L) { float g,m,d,s,k; g_host->physics_get_params(&g,&m,&d,&s,&k); lua_pushnumber(L,g); lua_pushnumber(L,m); lua_pushnumber(L,d); lua_pushnumber(L,s); lua_pushnumber(L,k); return 5; }
+static int l_physics_set_params(lua_State* L) { g_host->physics_set_params((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3),(float)luaL_checknumber(L,4),(float)luaL_checknumber(L,5)); return 0; }
+static int l_physics_poke(lua_State* L) { g_host->physics_poke((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3)); return 0; }
+static int l_physics_reset(lua_State* L) { g_host->physics_reset(); return 0; }
+static int l_physics_get_mesh_divisions(lua_State* L) { lua_pushinteger(L, g_host->physics_get_mesh_divisions()); return 1; }
+static int l_physics_get_particle_count(lua_State* L) { lua_pushinteger(L, g_host->physics_get_particle_count()); return 1; }
+static int l_physics_apply_force(lua_State* L) { g_host->physics_apply_force((int)luaL_checkinteger(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3)); return 0; }
+static int l_physics_apply_impulse(lua_State* L) { g_host->physics_apply_impulse((int)luaL_checkinteger(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3)); return 0; }
+static int l_physics_set_wind(lua_State* L) { g_host->physics_set_wind(lua_toboolean(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3),(float)luaL_checknumber(L,4)); return 0; }
+static int l_physics_max_displacement(lua_State* L) { lua_pushnumber(L, g_host->physics_max_displacement()); return 1; }
+static int l_physics_get_positions(lua_State* L) {
+    int n=g_host->physics_get_particle_count(); const float* pos=g_host->physics_get_positions();
+    if(!pos||n<=0){lua_pushnil(L);return 1;}
+    lua_pushlstring(L,(const char*)pos,(size_t)n*2*sizeof(float)); lua_pushinteger(L,n); return 2;
+}
+static int l_physics_get_velocities(lua_State* L) {
+    int n=g_host->physics_get_particle_count(); const float* vel=g_host->physics_get_velocities();
+    if(!vel||n<=0){lua_pushnil(L);return 1;}
+    lua_pushlstring(L,(const char*)vel,(size_t)n*2*sizeof(float)); lua_pushinteger(L,n); return 2;
+}
+
+// ---- Softbody (legacy aliases) ----
+static int l_softbody_poke(lua_State* L) { g_host->softbody_poke((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3)); return 0; }
+static int l_softbody_reset(lua_State* L) { g_host->softbody_reset(); return 0; }
+static int l_softbody_set_enabled(lua_State* L) { g_host->softbody_set_enabled(lua_toboolean(L,1)); return 0; }
+
+// ---- UI ----
+static int l_show_toast(lua_State* L) { g_host->ui_show_toast(luaL_checkstring(L,1)); return 0; }
+
+// ---- Logging ----
+static int l_log(lua_State* L) { const char* s=luaL_checkstring(L,1); if(g_host->log) g_host->log("[Lua] %s", s); return 0; }
+
+// ---- Window ----
+static int l_window_set_always_on_top(lua_State* L) { g_host->window_set_always_on_top(lua_toboolean(L,1)); return 0; }
+static int l_window_set_opacity(lua_State* L) { g_host->window_set_opacity((float)luaL_checknumber(L,1)); return 0; }
+static int l_window_invalidate(lua_State* L) { g_host->window_invalidate(); return 0; }
+
+// ---- Plugin fullscreen UI flag (prevents mouse-exit-to-close) ----
+static int l_set_fullscreen_ui(lua_State* L) {
+    bool active = lua_toboolean(L, 1) != 0;
+    if (g_host && g_host->config_set_bool)
+        g_host->config_set_bool("__plugin_fullscreen_ui", active);
+    return 0;
+}
+
+// ---- FBO ----
+static int l_get_render_fbo(lua_State* L) { lua_pushinteger(L, g_host->get_render_fbo()); return 1; }
+static int l_get_fbo_size(lua_State* L) { int w,h; g_host->get_fbo_size(&w,&h); lua_pushinteger(L,w); lua_pushinteger(L,h); return 2; }
+
+// ---- File dialogs ----
+static int l_file_save_dialog(lua_State* L) {
+    const char* filter=luaL_checkstring(L,1), *def=luaL_checkstring(L,2);
+    const char* r=g_host->file_save_dialog(filter,def); if(r) lua_pushstring(L,r); else lua_pushnil(L); return 1;
+}
+static int l_file_open_dialog(lua_State* L) {
+    const char* filter=luaL_checkstring(L,1);
+    const char* r=g_host->file_open_dialog(filter); if(r) lua_pushstring(L,r); else lua_pushnil(L); return 1;
+}
+
+// ---- File operations ----
+static int l_get_current_file_path(lua_State* L) { const char* s=g_host->get_current_file_path(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+static int l_navigate_file(lua_State* L) { g_host->navigate_file((int)luaL_checkinteger(L,1)); return 0; }
+static int l_navigate_to(lua_State* L) { g_host->navigate_to((int)luaL_checkinteger(L,1)); return 0; }
+static int l_get_file_count(lua_State* L) { lua_pushinteger(L, g_host->get_file_count()); return 1; }
+static int l_get_current_file_index(lua_State* L) { lua_pushinteger(L, g_host->get_current_file_index()); return 1; }
+
+// ---- Clipboard ----
+static int l_clipboard_copy_image(lua_State* L) {
+    size_t len; const char* data=luaL_checklstring(L,1,&len);
+    int w=(int)luaL_checkinteger(L,2), h=(int)luaL_checkinteger(L,3);
+    lua_pushboolean(L, g_host->clipboard_copy_image((const uint8_t*)data,w,h)); return 1;
+}
+static int l_clipboard_copy_text(lua_State* L) { g_host->clipboard_copy_text(luaL_checkstring(L,1)); return 0; }
+static int l_clipboard_get_text(lua_State* L) { const char* s=g_host->clipboard_get_text(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+
+// ---- System info ----
+static int l_get_fcc_version(lua_State* L) { const char* s=g_host->get_fcc_version(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+static int l_get_exe_dir(lua_State* L) { const char* s=g_host->get_exe_dir(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+static int l_get_config_dir(lua_State* L) { const char* s=g_host->get_config_dir(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+
+// ---- Command line ----
+static int l_has_arg(lua_State* L) { lua_pushboolean(L, g_host->has_arg(luaL_checkstring(L,1))); return 1; }
+static int l_get_arg_value(lua_State* L) { const char* s=g_host->get_arg_value(luaL_checkstring(L,1)); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
+
+// ---- Embedded resources ----
+static int l_get_embedded_resource(lua_State* L) {
+    const char* name=luaL_checkstring(L,1); int sz=0;
+    const uint8_t* data=g_host->get_embedded_resource(name,&sz);
+    if(!data||sz<=0){lua_pushnil(L);return 1;}
+    lua_pushlstring(L,(const char*)data,(size_t)sz); return 1;
+}
+
+// ---- Music cover label persistence ----
+static int l_get_music_cover_label(lua_State* L) {
+    const char* musicPath=luaL_checkstring(L,1);
+    char buf[512]; bool ok=g_host->get_music_cover_label(musicPath,buf,sizeof(buf));
+    if(ok) lua_pushstring(L,buf); else lua_pushnil(L); return 1;
+}
+static int l_set_music_cover_label(lua_State* L) {
+    g_host->set_music_cover_label(luaL_checkstring(L,1),luaL_checkstring(L,2)); return 0;
+}
+
+// ---- High-level UI drawing ----
+static int l_ui_begin(lua_State* L) {
+    const char* title=luaL_checkstring(L,1);
+    float x=(float)luaL_optnumber(L,2,0), y=(float)luaL_optnumber(L,3,0);
+    float w=(float)luaL_optnumber(L,4,0), h=(float)luaL_optnumber(L,5,0);
+    int flags=(int)luaL_optinteger(L,6,0);
+    lua_pushboolean(L, g_host->ui_begin(title,x,y,w,h,flags)); return 1;
+}
+static int l_ui_end(lua_State* L) { g_host->ui_end(); return 0; }
+static int l_ui_text(lua_State* L) { g_host->ui_text(luaL_checkstring(L,1)); return 0; }
+static int l_ui_text_colored(lua_State* L) {
+    g_host->ui_text_colored((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2),(float)luaL_checknumber(L,3),(float)luaL_checknumber(L,4),luaL_checkstring(L,5)); return 0;
+}
+static int l_ui_push_font(lua_State* L) { if (g_host && g_host->ui_push_font) g_host->ui_push_font(); return 0; }
+static int l_ui_pop_font(lua_State* L) { if (g_host && g_host->ui_pop_font) g_host->ui_pop_font(); return 0; }
+static int l_ui_button(lua_State* L) { lua_pushboolean(L, g_host->ui_button(luaL_checkstring(L,1))); return 1; }
+static int l_ui_separator(lua_State* L) { g_host->ui_separator(); return 0; }
+static int l_ui_progress(lua_State* L) { g_host->ui_progress((float)luaL_checknumber(L,1)); return 0; }
+static int l_ui_checkbox(lua_State* L) {
+    bool v=lua_toboolean(L,2); bool changed=g_host->ui_checkbox(luaL_checkstring(L,1),&v);
+    lua_pushboolean(L,v); lua_pushboolean(L,changed); return 2;
+}
+static int l_ui_slider_float(lua_State* L) {
+    float v=(float)luaL_checknumber(L,2); bool changed=g_host->ui_slider_float(luaL_checkstring(L,1),&v,(float)luaL_checknumber(L,3),(float)luaL_checknumber(L,4));
+    lua_pushnumber(L,v); lua_pushboolean(L,changed); return 2;
+}
+static int l_ui_slider_int(lua_State* L) {
+    int v=(int)luaL_checkinteger(L,2); bool changed=g_host->ui_slider_int(luaL_checkstring(L,1),&v,(int)luaL_checkinteger(L,3),(int)luaL_checkinteger(L,4));
+    lua_pushinteger(L,v); lua_pushboolean(L,changed); return 2;
+}
+static int l_ui_get_time(lua_State* L) { lua_pushnumber(L, g_host->ui_get_time()); return 1; }
+static int l_ui_same_line(lua_State* L) { g_host->ui_same_line(); return 0; }
+static int l_ui_image(lua_State* L) {
+    unsigned int texId = (unsigned int)luaL_checkinteger(L, 1);
+    float w = (float)luaL_checknumber(L, 2);
+    float h = (float)luaL_checknumber(L, 3);
+    if (g_host && g_host->ui_image) g_host->ui_image(texId, w, h);
+    return 0;
+}
+static int l_ui_image_button(lua_State* L) {
+    const char* label = luaL_checkstring(L, 1);
+    unsigned int texId = (unsigned int)luaL_checkinteger(L, 2);
+    float w = (float)luaL_checknumber(L, 3);
+    float h = (float)luaL_checknumber(L, 4);
+    if (g_host->ui_image_button) lua_pushboolean(L, g_host->ui_image_button(label, texId, w, h));
+    else lua_pushboolean(L, false);
+    return 1;
+}
+static int l_ui_get_window_pos(lua_State* L) { float x,y; g_host->ui_get_window_pos(&x,&y); lua_pushnumber(L,x); lua_pushnumber(L,y); return 2; }
+static int l_ui_get_window_size(lua_State* L) { float w,h; g_host->ui_get_window_size(&w,&h); lua_pushnumber(L,w); lua_pushnumber(L,h); return 2; }
+static int l_ui_set_window_pos(lua_State* L) { g_host->ui_set_window_pos((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2)); return 0; }
+static int l_ui_is_window_hovered(lua_State* L) { lua_pushboolean(L, g_host->ui_is_window_hovered()); return 1; }
+static int l_ui_get_content_region_avail(lua_State* L) { float w,h; g_host->ui_get_content_region_avail(&w,&h); lua_pushnumber(L,w); lua_pushnumber(L,h); return 2; }
+static int l_ui_set_window_size(lua_State* L) { g_host->ui_set_window_size((float)luaL_checknumber(L,1),(float)luaL_checknumber(L,2)); return 0; }
+
+// ---- Utility: upscale_nearest ----
+static int l_upscale_nearest(lua_State* L) {
+    size_t len; const char* data=luaL_checklstring(L,1,&len);
+    int w=(int)luaL_checkinteger(L,2), h=(int)luaL_checkinteger(L,3);
+    int nw=(int)luaL_checkinteger(L,4), nh=(int)luaL_checkinteger(L,5);
+    if(w<=0||h<=0||nw<=0||nh<=0||len<(size_t)w*h*4){lua_pushnil(L);return 1;}
+    const uint8_t* src=(const uint8_t*)data;
+    std::string dst((size_t)nw*nh*4,'\0');
+    uint8_t* d=(uint8_t*)dst.data();
+    for(int y=0;y<nh;y++){int sy=(y*h)/nh;for(int x=0;x<nw;x++){int sx=(x*w)/nw;
+        const uint8_t* s=src+(sy*w+sx)*4;uint8_t* p=d+(y*nw+x)*4;p[0]=s[0];p[1]=s[1];p[2]=s[2];p[3]=s[3];}}
+    lua_pushlstring(L,dst.c_str(),dst.size()); return 1;
+}
+static int l_upscale_bilinear(lua_State* L) {
+    size_t len; const char* data=luaL_checklstring(L,1,&len);
+    int w=(int)luaL_checkinteger(L,2), h=(int)luaL_checkinteger(L,3);
+    int nw=(int)luaL_checkinteger(L,4), nh=(int)luaL_checkinteger(L,5);
+    if(w<=0||h<=0||nw<=0||nh<=0||len<(size_t)w*h*4){lua_pushnil(L);return 1;}
+    const uint8_t* src=(const uint8_t*)data;
+    std::string dst((size_t)nw*nh*4,'\0'); uint8_t* d=(uint8_t*)dst.data();
+    for(int y=0;y<nh;y++){float fy=(float)y*(h-1)/(nh-1>0?nh-1:1);int y0=(int)fy,y1=y0+1<h?y0+1:y0;float wy=fy-y0;
+        for(int x=0;x<nw;x++){float fx=(float)x*(w-1)/(nw-1>0?nw-1:1);int x0=(int)fx,x1=x0+1<w?x0+1:x0;float wx=fx-x0;
+            for(int c=0;c<4;c++){float v=src[(y0*w+x0)*4+c]*(1-wx)*(1-wy)+src[(y0*w+x1)*4+c]*wx*(1-wy)+src[(y1*w+x0)*4+c]*(1-wx)*wy+src[(y1*w+x1)*4+c]*wx*wy;
+                d[(y*nw+x)*4+c]=(uint8_t)(v+0.5f);}}}
+    lua_pushlstring(L,dst.c_str(),dst.size()); return 1;
+}
+// ---- Events ----
+static int l_on_update(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbUpdates.push_back(r);} return 0; }
+static int l_on_render(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbRenderUI.push_back(r);} return 0; }
+static int l_on_image_loaded(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbImageLoaded.push_back(r);} return 0; }
+static int l_on_input(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbInputs.push_back(r);} return 0; }
+
+// ============================================================================
+// Keybind support — C callback → Lua handler dispatch via worker thread
+// ============================================================================
+
+// Static C callback for each registered keybind action (shared, uses actionId to dispatch)
+static void keybindCCallback(const char* actionId, void* /*userdata*/) {
+    if (!actionId) return;
+    {std::lock_guard<std::mutex> lk(g_keybindMutex);
+     g_keybindEvents.push_back(std::string(actionId));}
+    // Wake worker thread to process
+    g_taskQueueCV.notify_one();
+}
+
+// register_keybind(action_id, label, category, default_key, default_mods, display, handler_fn)
+// Registers a keybind action with default binding. When triggered, handler_fn() is called on worker thread.
+static int l_register_keybind(lua_State* L) {
+    if (!g_host || !g_host->keybind_register_action) {
+        luaLog("[Lua] keybind_register_action not available");
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const char* action_id = luaL_checkstring(L, 1);
+    const char* label = luaL_checkstring(L, 2);
+    const char* category = luaL_checkstring(L, 3);
+    int default_key = (int)luaL_checkinteger(L, 4);
+    int default_mods = (int)luaL_optinteger(L, 5, 0);
+    const char* display = luaL_optstring(L, 6, "");
+    luaL_checktype(L, 7, LUA_TFUNCTION);
+    int handlerRef = luaL_ref(L, LUA_REGISTRYINDEX);
+
+    // Store handler ref
+    {std::lock_guard<std::mutex> lk(g_keybindHandlerMutex);
+     g_keybindHandlers[action_id] = handlerRef;}
+
+    // Register with host
+    g_host->keybind_register_action(action_id, label, category, keybindCCallback, nullptr);
+
+    // Register default binding (keyboard=0, key, mods, display)
+    if (default_key > 0 && g_host->keybind_register_binding) {
+        g_host->keybind_register_binding(action_id, 0 /*keyboard*/, default_key, default_mods, display);
+    }
+
+    luaLog("[Lua] Registered keybind: %s (key=%d mods=%d)", action_id, default_key, default_mods);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// ---- Menu item registration ----
+// Menu callbacks fire on the main thread (inside ImGui render context).
+// We push an action string to g_keybindEvents queue, which the worker thread
+// picks up and dispatches to the Lua handler (under g_luaRenderMutex lock).
+static std::unordered_map<std::string, int> g_menuHandlers;
+static std::mutex g_menuHandlerMutex;
+
+static void menuCallbackBridge(void* userdata) {
+    const char* actionId = (const char*)userdata;
+    if (!actionId) return;
+    {std::lock_guard<std::mutex> lk(g_keybindMutex);
+     g_keybindEvents.push_back(std::string(actionId));}
+    g_taskQueueCV.notify_one();
+}
+
+static int l_register_menu_item(lua_State* L) {
+    if (!g_host || !g_host->ui_register_menu) {
+        luaLog("[Lua] ui_register_menu not available");
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const char* label = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    int handlerRef = luaL_ref(L, LUA_REGISTRYINDEX);
+
+    // Use label as action ID (must be unique)
+    {std::lock_guard<std::mutex> lk(g_menuHandlerMutex);
+     g_menuHandlers[label] = handlerRef;}
+
+    // Also register as keybind handler so worker thread can dispatch it
+    {std::lock_guard<std::mutex> lk(g_keybindHandlerMutex);
+     g_keybindHandlers[label] = handlerRef;}
+
+    // Register with host — userdata is the label string
+    // Use a persistent C-string allocation to survive unordered_map rehashing
+    static std::unordered_map<std::string, char*> s_menuActionPtrs;
+    if (s_menuActionPtrs.find(label) == s_menuActionPtrs.end()) {
+        s_menuActionPtrs[label] = strdup(label);
+    }
+    g_host->ui_register_menu(label, menuCallbackBridge, s_menuActionPtrs[label]);
+
+    luaLog("[Lua] Registered menu item: %s", label);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// ============================================================================
+// Render-thread draw callback — drains g_drawQueue and executes on render thread
+// Called via ui_register_draw, which runs inside the ImGui frame on the main/render thread.
+// ============================================================================
+static void renderDrawCallback(void* /*userdata*/) {
+    if (!g_host) return;
+
+    // Execute Lua render-thread UI callbacks (inside ImGui frame, safe to call ImGui)
+    if (g_L && !g_cbRenderUI.empty()) {
+        std::vector<int> cbs;
+        {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbRenderUI;}
+        // Lock Lua state mutex to prevent concurrent access from worker thread
+        std::lock_guard<std::mutex> lk(g_luaRenderMutex);
+        for (int ref : cbs) {
+            int top = lua_gettop(g_L);
+            lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
+            int r = lua_pcall(g_L, 0, 0, 0);
+            if (r != LUA_OK) {
+                const char* err = lua_tostring(g_L, -1);
+                luaLog("[Lua] on_render error: %s", err ? err : "(unknown)");
+            }
+            lua_settop(g_L, top);
+        }
+    }
+
+    std::vector<DrawCmd> cmds;
+    {
+        std::lock_guard<std::mutex> lk(g_drawQueueMutex);
+        cmds.swap(g_drawQueue);
+    }
+    for (auto& c : cmds) {
+        switch (c.type) {
+            case DrawCmd::TEXT:
+                if (g_host->draw_text_screen)
+                    g_host->draw_text_screen(c.font_family.c_str(), c.x, c.y, c.size,
+                        c.r, c.g, c.b, c.a, c.text.c_str());
+                break;
+            case DrawCmd::TEXT_SHADOWED:
+                if (g_host->draw_text_shadowed)
+                    g_host->draw_text_shadowed(c.font_family.c_str(), c.x, c.y, c.size,
+                        c.r, c.g, c.b, c.a,
+                        c.sr, c.sg, c.sb, c.sa,
+                        c.radius, c.text.c_str());
+                break;
+            case DrawCmd::RECT:
+                if (g_host->draw_rect_screen)
+                    g_host->draw_rect_screen(c.x, c.y, c.w, c.h,
+                        c.r, c.g, c.b, c.a);
+                break;
+        }
+    }
+}
+
+// ---- Deferred draw API for Lua ----
+static int l_draw_clear(lua_State* L) {
+    std::lock_guard<std::mutex> lk(g_drawQueueMutex);
+    g_drawQueue.clear();
+    return 0;
+}
+static int l_draw_text(lua_State* L) {
+    DrawCmd c{};
+    c.type = DrawCmd::TEXT;
+    c.x = (float)luaL_checknumber(L, 1);
+    c.y = (float)luaL_checknumber(L, 2);
+    c.text = luaL_checkstring(L, 3);
+    c.size = (float)luaL_optnumber(L, 4, 24.0f);
+    c.r = (float)luaL_optnumber(L, 5, 1.0f);
+    c.g = (float)luaL_optnumber(L, 6, 1.0f);
+    c.b = (float)luaL_optnumber(L, 7, 1.0f);
+    c.a = (float)luaL_optnumber(L, 8, 1.0f);
+    const char* ff = lua_tostring(L, 9);
+    if (ff) c.font_family = ff;
+    {std::lock_guard<std::mutex> lk(g_drawQueueMutex); g_drawQueue.push_back(std::move(c));}
+    return 0;
+}
+static int l_draw_text_shadow(lua_State* L) {
+    DrawCmd c{};
+    c.type = DrawCmd::TEXT_SHADOWED;
+    c.x = (float)luaL_checknumber(L, 1);
+    c.y = (float)luaL_checknumber(L, 2);
+    c.text = luaL_checkstring(L, 3);
+    c.size = (float)luaL_optnumber(L, 4, 24.0f);
+    c.r = (float)luaL_optnumber(L, 5, 1.0f);
+    c.g = (float)luaL_optnumber(L, 6, 1.0f);
+    c.b = (float)luaL_optnumber(L, 7, 1.0f);
+    c.a = (float)luaL_optnumber(L, 8, 1.0f);
+    c.sr = (float)luaL_optnumber(L, 9, 0.0f);
+    c.sg = (float)luaL_optnumber(L, 10, 0.0f);
+    c.sb = (float)luaL_optnumber(L, 11, 0.0f);
+    c.sa = (float)luaL_optnumber(L, 12, 0.86f);
+    c.radius = (float)luaL_optnumber(L, 13, 2.0f);
+    const char* ff = lua_tostring(L, 14);
+    if (ff) c.font_family = ff;
+    {std::lock_guard<std::mutex> lk(g_drawQueueMutex); g_drawQueue.push_back(std::move(c));}
+    return 0;
+}
+static int l_draw_rect(lua_State* L) {
+    DrawCmd c{};
+    c.type = DrawCmd::RECT;
+    c.x = (float)luaL_checknumber(L, 1);
+    c.y = (float)luaL_checknumber(L, 2);
+    c.w = (float)luaL_checknumber(L, 3);
+    c.h = (float)luaL_checknumber(L, 4);
+    c.r = (float)luaL_optnumber(L, 5, 0.0f);
+    c.g = (float)luaL_optnumber(L, 6, 0.0f);
+    c.b = (float)luaL_optnumber(L, 7, 0.0f);
+    c.a = (float)luaL_optnumber(L, 8, 0.5f);
+    {std::lock_guard<std::mutex> lk(g_drawQueueMutex); g_drawQueue.push_back(std::move(c));}
+    return 0;
+}
+static int l_image_get_rect(lua_State* L) {
+    if (!g_host || !g_host->image_get_rect_lua) { lua_pushnil(L); return 1; }
+    float x, y, w, h;
+    g_host->image_get_rect_lua(&x, &y, &w, &h);
+    lua_pushnumber(L, x); lua_pushnumber(L, y); lua_pushnumber(L, w); lua_pushnumber(L, h);
+    return 4;
+}
+static int l_calc_text_width(lua_State* L) {
+    if (!g_host || !g_host->calc_text_width) { lua_pushnumber(L, 0); return 1; }
+    const char* text = luaL_checkstring(L, 1);
+    float size = (float)luaL_optnumber(L, 2, 24.0f);
+    lua_pushnumber(L, g_host->calc_text_width(text, size));
+    return 1;
+}
+
+// ============================================================================
+// v9: Image browser Lua API
+// ============================================================================
+
+// decode_image(path, maxDim?) → rgba_string, w, h (or nil on error)
+static int l_decode_image(lua_State* L) {
+    if (!g_host || !g_host->decode_image_file) { lua_pushnil(L); return 1; }
+    const char* path = luaL_checkstring(L, 1);
+    int maxDim = (int)luaL_optinteger(L, 2, 0);
+    uint8_t* buf = nullptr; int w = 0, h = 0;
+    if (!g_host->decode_image_file(path, maxDim, &buf, &w, &h) || !buf) {
+        lua_pushnil(L); return 1;
+    }
+    lua_pushlstring(L, (const char*)buf, (size_t)w * h * 4);
+    lua_pushinteger(L, w);
+    lua_pushinteger(L, h);
+    return 3;
+}
+
+// save_image(path, rgba, w, h, format, quality?) → bool
+static int l_save_image(lua_State* L) {
+    if (!g_host || !g_host->save_image_file) { lua_pushboolean(L, 0); return 1; }
+    const char* path = luaL_checkstring(L, 1);
+    size_t len; const char* data = luaL_checklstring(L, 2, &len);
+    int w = (int)luaL_checkinteger(L, 3);
+    int h = (int)luaL_checkinteger(L, 4);
+    const char* fmt = luaL_checkstring(L, 5);
+    int q = (int)luaL_optinteger(L, 6, 0);
+    if (len < (size_t)w * h * 4) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->save_image_file(path, (const uint8_t*)data, w, h, fmt, q));
+    return 1;
+}
+
+// list_files(dir, pattern?) → JSON string or nil
+static int l_list_files(lua_State* L) {
+    if (!g_host || !g_host->list_files) { lua_pushnil(L); return 1; }
+    const char* dir = luaL_checkstring(L, 1);
+    const char* pattern = luaL_optstring(L, 2, "*");
+    // First call with null to get needed size (returns -1 if buf too small)
+    char stackBuf[8192];
+    int n = g_host->list_files(dir, pattern, stackBuf, sizeof(stackBuf));
+    if (n >= 0) {
+        lua_pushstring(L, stackBuf);
+        lua_pushinteger(L, n);
+        return 2;
+    }
+    // Buffer too small, try heap
+    for (int sz = 65536; sz <= 1024*1024; sz *= 2) {
+        std::vector<char> heap(sz);
+        n = g_host->list_files(dir, pattern, heap.data(), sz);
+        if (n >= 0) {
+            lua_pushstring(L, heap.data());
+            lua_pushinteger(L, n);
+            return 2;
+        }
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+// get_file_path(index) → path string or nil
+static int l_get_file_path(lua_State* L) {
+    if (!g_host || !g_host->get_file_path_at) { lua_pushnil(L); return 1; }
+    int idx = (int)luaL_checkinteger(L, 1);
+    const char* s = g_host->get_file_path_at(idx);
+    if (s) lua_pushstring(L, s); else lua_pushnil(L);
+    return 1;
+}
+
+// get_file_size(path) → int64 bytes or -1
+static int l_get_file_size(lua_State* L) {
+    if (!g_host || !g_host->get_file_size) { lua_pushnumber(L, -1); return 1; }
+    lua_pushnumber(L, (double)g_host->get_file_size(luaL_checkstring(L, 1)));
+    return 1;
+}
+
+// get_file_modified(path) → int64 unix timestamp or -1
+static int l_get_file_modified(lua_State* L) {
+    if (!g_host || !g_host->get_file_modified) { lua_pushnumber(L, -1); return 1; }
+    lua_pushnumber(L, (double)g_host->get_file_modified(luaL_checkstring(L, 1)));
+    return 1;
+}
+
+// copy_file(src, dst) → bool
+static int l_copy_file(lua_State* L) {
+    if (!g_host || !g_host->copy_file) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->copy_file(luaL_checkstring(L,1), luaL_checkstring(L,2)));
+    return 1;
+}
+
+// move_file(src, dst) → bool
+static int l_move_file(lua_State* L) {
+    if (!g_host || !g_host->move_file) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->move_file(luaL_checkstring(L,1), luaL_checkstring(L,2)));
+    return 1;
+}
+
+// delete_file(path) → bool
+static int l_delete_file(lua_State* L) {
+    if (!g_host || !g_host->delete_file) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->delete_file(luaL_checkstring(L,1)));
+    return 1;
+}
+
+// create_dir(path) → bool
+static int l_create_dir(lua_State* L) {
+    if (!g_host || !g_host->create_dir) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->create_dir(luaL_checkstring(L,1)));
+    return 1;
+}
+
+// v10: Async thumbnail pipeline (independent from main preloader)
+// request_thumbnail(path, maxDim) — async background decode at small size
+static int l_request_thumbnail(lua_State* L) {
+    if (!g_host || !g_host->request_thumbnail) return 0;
+    const char* path = luaL_checkstring(L, 1);
+    int maxDim = (int)luaL_optinteger(L, 2, 128);
+    g_host->request_thumbnail(path, maxDim);
+    return 0;
+}
+
+// poll_thumbnail(path) → texId(>0), w, h, origW, origH OR nil (not ready yet)
+static int l_poll_thumbnail(lua_State* L) {
+    if (!g_host || !g_host->poll_thumbnail) { lua_pushnil(L); return 1; }
+    const char* path = luaL_checkstring(L, 1);
+    int w = 0, h = 0, origW = 0, origH = 0;
+    unsigned int texId = g_host->poll_thumbnail(path, &w, &h, &origW, &origH);
+    if (texId > 0) {
+        lua_pushinteger(L, (lua_Integer)texId);
+        lua_pushinteger(L, w);
+        lua_pushinteger(L, h);
+        lua_pushinteger(L, origW);
+        lua_pushinteger(L, origH);
+        return 5;
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+// free_thumbnail(texId)
+static int l_free_thumbnail(lua_State* L) {
+    if (g_host && g_host->free_thumbnail)
+        g_host->free_thumbnail((unsigned int)luaL_checkinteger(L, 1));
+    return 0;
+}
+
+// v11: ImGui layout API
+static int l_ui_begin_child(lua_State* L) {
+    const char* id = luaL_checkstring(L, 1);
+    float w = (float)luaL_optnumber(L, 2, 0);
+    float h = (float)luaL_optnumber(L, 3, 0);
+    int border = (int)luaL_optinteger(L, 4, 0);
+    if (g_host && g_host->ui_begin_child) lua_pushboolean(L, g_host->ui_begin_child(id, w, h, border));
+    else lua_pushboolean(L, false);
+    return 1;
+}
+static int l_ui_end_child(lua_State* L) {
+    if (g_host && g_host->ui_end_child) g_host->ui_end_child();
+    return 0;
+}
+static int l_ui_push_style_color(lua_State* L) {
+    int target = (int)luaL_checkinteger(L, 1);
+    float r = (float)luaL_checknumber(L, 2);
+    float g = (float)luaL_checknumber(L, 3);
+    float b = (float)luaL_checknumber(L, 4);
+    float a = (float)luaL_optnumber(L, 5, 1.0f);
+    if (g_host && g_host->ui_push_style_color) g_host->ui_push_style_color(target, r, g, b, a);
+    return 0;
+}
+static int l_ui_pop_style_color(lua_State* L) {
+    int n = (int)luaL_optinteger(L, 1, 1);
+    if (g_host && g_host->ui_pop_style_color) g_host->ui_pop_style_color(n);
+    return 0;
+}
+static int l_ui_set_cursor_pos(lua_State* L) {
+    if (g_host && g_host->ui_set_cursor_pos)
+        g_host->ui_set_cursor_pos((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2));
+    return 0;
+}
+static int l_ui_get_cursor_pos(lua_State* L) {
+    float x = 0, y = 0;
+    if (g_host && g_host->ui_get_cursor_pos) g_host->ui_get_cursor_pos(&x, &y);
+    lua_pushnumber(L, x); lua_pushnumber(L, y);
+    return 2;
+}
+static int l_ui_calc_text_size(lua_State* L) {
+    const char* text = luaL_checkstring(L, 1);
+    float w = 0, h = 0;
+    if (g_host && g_host->ui_calc_text_size) g_host->ui_calc_text_size(text, &w, &h);
+    lua_pushnumber(L, w); lua_pushnumber(L, h);
+    return 2;
+}
+static int l_ui_invisible_button(lua_State* L) {
+    const char* id = luaL_checkstring(L, 1);
+    float w = (float)luaL_checknumber(L, 2);
+    float h = (float)luaL_checknumber(L, 3);
+    if (g_host && g_host->ui_invisible_button) lua_pushboolean(L, g_host->ui_invisible_button(id, w, h));
+    else lua_pushboolean(L, false);
+    return 1;
+}
+static int l_ui_draw_rect_filled(lua_State* L) {
+    float x = (float)luaL_checknumber(L, 1);
+    float y = (float)luaL_checknumber(L, 2);
+    float w = (float)luaL_checknumber(L, 3);
+    float h = (float)luaL_checknumber(L, 4);
+    float r = (float)luaL_optnumber(L, 5, 1.0f);
+    float g = (float)luaL_optnumber(L, 6, 1.0f);
+    float b = (float)luaL_optnumber(L, 7, 1.0f);
+    float a = (float)luaL_optnumber(L, 8, 1.0f);
+    if (g_host && g_host->ui_draw_rect_filled) g_host->ui_draw_rect_filled(x, y, w, h, r, g, b, a);
+    return 0;
+}
+// ui_get_scroll_y() → float
+static int l_ui_get_scroll_y(lua_State* L) {
+    if (g_host && g_host->ui_get_scroll_y) lua_pushnumber(L, g_host->ui_get_scroll_y());
+    else lua_pushnumber(L, 0.0f);
+    return 1;
+}
+// ui_input_text(id, buf, bufSize, hint) → modified(bool), newBuf(string)
+static int l_ui_input_text(lua_State* L) {
+    const char* id = luaL_checkstring(L, 1);
+    size_t bufLen;
+    const char* bufIn = luaL_checklstring(L, 2, &bufLen);
+    int bufSize = (int)luaL_checkinteger(L, 3);
+    const char* hint = luaL_optstring(L, 4, nullptr);
+    if (bufSize < 1) { lua_pushboolean(L, 0); lua_pushstring(L, bufIn); return 2; }
+    // Copy into mutable buffer
+    char* buf = new char[bufSize];
+    strncpy(buf, bufIn, bufSize - 1);
+    buf[bufSize - 1] = '\0';
+    bool changed = false;
+    if (g_host && g_host->ui_input_text) changed = g_host->ui_input_text(id, buf, bufSize, hint);
+    lua_pushboolean(L, changed);
+    lua_pushstring(L, buf);
+    delete[] buf;
+    return 2;
+}
+
+// ui_set_scroll_here_y(ratio) — scroll to make current cursor position visible
+// ratio: 0.0 = top, 0.5 = center, 1.0 = bottom
+static int l_ui_set_scroll_here_y(lua_State* L) {
+    float ratio = (float)luaL_optnumber(L, 1, 0.5f);
+    if (g_host && g_host->ui_set_scroll_here_y) g_host->ui_set_scroll_here_y(ratio);
+    return 0;
+}
+
+// ---- v12: Popup / context menu / item state ----
+static int l_ui_open_popup(lua_State* L) {
+    if (g_host && g_host->ui_open_popup) g_host->ui_open_popup(luaL_checkstring(L, 1));
+    return 0;
+}
+static int l_ui_begin_popup(lua_State* L) {
+    if (g_host && g_host->ui_begin_popup) lua_pushboolean(L, g_host->ui_begin_popup(luaL_checkstring(L, 1)));
+    else lua_pushboolean(L, false);
+    return 1;
+}
+static int l_ui_end_popup(lua_State* L) {
+    if (g_host && g_host->ui_end_popup) g_host->ui_end_popup();
+    return 0;
+}
+static int l_ui_menu_item(lua_State* L) {
+    const char* label = luaL_checkstring(L, 1);
+    const char* shortcut = luaL_optstring(L, 2, nullptr);
+    bool selected = lua_toboolean(L, 3) != 0;
+    bool enabled = (lua_gettop(L) >= 4) ? (lua_toboolean(L, 4) != 0) : true;
+    if (g_host && g_host->ui_menu_item)
+        lua_pushboolean(L, g_host->ui_menu_item(label, shortcut, selected, enabled));
+    else lua_pushboolean(L, false);
+    return 1;
+}
+static int l_ui_selectable(lua_State* L) {
+    const char* label = luaL_checkstring(L, 1);
+    bool selected = lua_toboolean(L, 2) != 0;
+    if (g_host && g_host->ui_selectable)
+        lua_pushboolean(L, g_host->ui_selectable(label, selected));
+    else lua_pushboolean(L, false);
+    return 1;
+}
+static int l_ui_combo(lua_State* L) {
+    const char* label = luaL_checkstring(L, 1);
+    int cur = (int)luaL_checkinteger(L, 2);
+    const char* items = luaL_checkstring(L, 3);
+    if (g_host && g_host->ui_combo)
+        lua_pushboolean(L, g_host->ui_combo(label, &cur, items));
+    else lua_pushboolean(L, false);
+    lua_pushinteger(L, cur);
+    return 2;
+}
+static int l_ui_is_item_hovered(lua_State* L) {
+    lua_pushboolean(L, (g_host && g_host->ui_is_item_hovered) ? g_host->ui_is_item_hovered() : false);
+    return 1;
+}
+static int l_ui_is_item_double_clicked(lua_State* L) {
+    lua_pushboolean(L, (g_host && g_host->ui_is_item_double_clicked) ? g_host->ui_is_item_double_clicked() : false);
+    return 1;
+}
+
+// ---- v13: Style variables and context menu ----
+static int l_ui_push_style_var_float(lua_State* L) {
+    if (g_host && g_host->ui_push_style_var_float)
+        g_host->ui_push_style_var_float((int)luaL_checkinteger(L, 1), (float)luaL_checknumber(L, 2));
+    return 0;
+}
+static int l_ui_push_style_var_vec2(lua_State* L) {
+    if (g_host && g_host->ui_push_style_var_vec2)
+        g_host->ui_push_style_var_vec2((int)luaL_checkinteger(L, 1), (float)luaL_checknumber(L, 2), (float)luaL_checknumber(L, 3));
+    return 0;
+}
+static int l_ui_pop_style_var(lua_State* L) {
+    if (g_host && g_host->ui_pop_style_var)
+        g_host->ui_pop_style_var((int)luaL_optinteger(L, 1, 1));
+    return 0;
+}
+static int l_ui_begin_popup_context_item(lua_State* L) {
+    if (g_host && g_host->ui_begin_popup_context_item)
+        lua_pushboolean(L, g_host->ui_begin_popup_context_item(luaL_checkstring(L, 1)));
+    else
+        lua_pushboolean(L, false);
+    return 1;
+}
+
+// ---- v14: i18n and mouse position ----
+static int l_tr(lua_State* L) {
+    if (g_host && g_host->tr) {
+        const char* r = g_host->tr(luaL_checkstring(L, 1));
+        lua_pushstring(L, r ? r : luaL_checkstring(L, 1));
+    } else {
+        lua_pushstring(L, luaL_checkstring(L, 1));
+    }
+    return 1;
+}
+static int l_ui_get_mouse_pos(lua_State* L) {
+    float x = 0, y = 0;
+    if (g_host && g_host->ui_get_mouse_pos) g_host->ui_get_mouse_pos(&x, &y);
+    lua_pushnumber(L, x); lua_pushnumber(L, y);
+    return 2;
+}
+static int l_get_language(lua_State* L) {
+    if (g_host && g_host->get_language) {
+        const char* r = g_host->get_language();
+        lua_pushstring(L, r ? r : "en_US");
+    } else {
+        lua_pushstring(L, "en_US");
+    }
+    return 1;
+}
+static int l_add_translation(lua_State* L) {
+    const char* lang = luaL_checkstring(L, 1);
+    const char* key   = luaL_checkstring(L, 2);
+    const char* val   = luaL_checkstring(L, 3);
+    if (g_host && g_host->add_translation) g_host->add_translation(lang, key, val);
+    return 0;
+}
+static int l_remove_file_from_list(lua_State* L) {
+    if (!g_host || !g_host->remove_file_from_list) { lua_pushinteger(L, 0); return 1; }
+    lua_pushinteger(L, (lua_Integer)g_host->remove_file_from_list(luaL_checkstring(L, 1)));
+    return 1;
+}
+
+// ---- Lua module table ----
+static const luaL_Reg fcc_funcs[] = {
+    {"config_get",l_config_get},{"config_set",l_config_set},
+    {"viewer_get_scale",l_viewer_get_scale},{"viewer_set_scale",l_viewer_set_scale},
+    {"viewer_set_scale_direct",l_viewer_set_scale_direct},
+    {"viewer_get_offset",l_viewer_get_offset},{"viewer_set_offset",l_viewer_set_offset},
+    {"viewer_get_rotation",l_viewer_get_rotation},{"viewer_set_rotation",l_viewer_set_rotation},
+    {"viewer_get_screen_size",l_viewer_get_screen_size},{"viewer_get_image_size",l_viewer_get_image_size},
+    {"viewer_get_current_source",l_viewer_get_current_source},{"viewer_navigate",l_viewer_navigate},
+    {"viewer_get_base_size",l_viewer_get_base_size},{"viewer_set_base_size",l_viewer_set_base_size},
+    {"viewer_get_music_fullscreen",l_viewer_get_music_fullscreen},{"viewer_set_music_fullscreen",l_viewer_set_music_fullscreen},
+    {"viewer_get_is_music",l_viewer_get_is_music},
+    {"get_texture_pixels",l_get_texture_pixels},{"get_original_pixels",l_get_original_pixels},
+    {"upload_texture",l_upload_texture},{"free_texture",l_free_texture},
+    {"set_display_override",l_set_display_override},{"clear_display_override",l_clear_display_override},
+    {"is_display_overridden",l_is_display_overridden},
+    {"video_play",l_video_play},{"video_pause",l_video_pause},{"video_resume",l_video_resume},
+    {"video_seek",l_video_seek},{"video_position",l_video_position},{"video_duration",l_video_duration},
+    {"video_set_volume",l_video_set_volume},{"video_set_speed",l_video_set_speed},{"video_get_speed",l_video_get_speed},
+    {"video_set_loop",l_video_set_loop},{"video_get_loop",l_video_get_loop},
+    {"video_set_paused",l_video_set_paused},{"video_is_paused",l_video_is_paused},
+    {"video_frame_step",l_video_frame_step},{"video_get_frame_size",l_video_get_frame_size},
+    {"video_tracks_json",l_video_tracks_json},
+    {"physics_set_enabled",l_physics_set_enabled},{"physics_is_enabled",l_physics_is_enabled},
+    {"physics_get_params",l_physics_get_params},{"physics_set_params",l_physics_set_params},
+    {"physics_poke",l_physics_poke},{"physics_reset",l_physics_reset},
+    {"physics_get_mesh_divisions",l_physics_get_mesh_divisions},{"physics_get_particle_count",l_physics_get_particle_count},
+    {"physics_apply_force",l_physics_apply_force},{"physics_apply_impulse",l_physics_apply_impulse},
+    {"physics_set_wind",l_physics_set_wind},{"physics_max_displacement",l_physics_max_displacement},
+    {"physics_get_positions",l_physics_get_positions},{"physics_get_velocities",l_physics_get_velocities},
+    {"softbody_poke",l_softbody_poke},{"softbody_reset",l_softbody_reset},{"softbody_set_enabled",l_softbody_set_enabled},
+    {"show_toast",l_show_toast},
+    {"ui_begin",l_ui_begin},{"ui_end",l_ui_end},{"ui_text",l_ui_text},{"ui_text_colored",l_ui_text_colored},
+    {"ui_push_font",l_ui_push_font},{"ui_pop_font",l_ui_pop_font},
+    {"ui_button",l_ui_button},{"ui_separator",l_ui_separator},{"ui_progress",l_ui_progress},
+    {"ui_checkbox",l_ui_checkbox},{"ui_slider_float",l_ui_slider_float},{"ui_slider_int",l_ui_slider_int},
+    {"ui_get_time",l_ui_get_time},{"ui_same_line",l_ui_same_line},
+    {"ui_image",l_ui_image},{"ui_image_button",l_ui_image_button},
+    {"ui_get_window_pos",l_ui_get_window_pos},{"ui_get_window_size",l_ui_get_window_size},
+    {"ui_set_window_pos",l_ui_set_window_pos},{"ui_is_window_hovered",l_ui_is_window_hovered},
+    {"ui_get_content_region_avail",l_ui_get_content_region_avail},{"ui_set_window_size",l_ui_set_window_size},
+    {"log",l_log},
+    {"window_set_always_on_top",l_window_set_always_on_top},{"window_set_opacity",l_window_set_opacity},
+    {"window_invalidate",l_window_invalidate},
+    {"set_fullscreen_ui",l_set_fullscreen_ui},
+    {"get_render_fbo",l_get_render_fbo},{"get_fbo_size",l_get_fbo_size},
+    {"file_save_dialog",l_file_save_dialog},{"file_open_dialog",l_file_open_dialog},
+    {"get_current_file_path",l_get_current_file_path},{"navigate_file",l_navigate_file},{"navigate_to",l_navigate_to},
+    {"get_file_count",l_get_file_count},{"get_current_file_index",l_get_current_file_index},
+    {"clipboard_copy_image",l_clipboard_copy_image},{"clipboard_copy_text",l_clipboard_copy_text},
+    {"clipboard_get_text",l_clipboard_get_text},
+    {"get_fcc_version",l_get_fcc_version},{"get_exe_dir",l_get_exe_dir},{"get_config_dir",l_get_config_dir},
+    {"has_arg",l_has_arg},{"get_arg_value",l_get_arg_value},
+    {"get_embedded_resource",l_get_embedded_resource},
+    {"get_music_cover_label",l_get_music_cover_label},{"set_music_cover_label",l_set_music_cover_label},
+    {"on_update",l_on_update},{"on_render",l_on_render},{"on_image_loaded",l_on_image_loaded},{"on_input",l_on_input},
+    {"upscale_nearest",l_upscale_nearest},{"upscale_bilinear",l_upscale_bilinear},
+    {"http_get",l_http_get},{"http_post",l_http_post},
+    {"read_file",l_read_file},{"write_file",l_write_file},{"file_exists",l_file_exists},
+    {"read_music_tags",l_read_music_tags},
+    {"url_encode",l_url_encode},{"base64_decode",l_base64_decode},
+    {"json_decode",l_json_decode},{"json_encode",l_json_encode},
+    // v8: deferred screen-space draw API
+    {"draw_clear",l_draw_clear},{"draw_text",l_draw_text},
+    {"draw_text_shadow",l_draw_text_shadow},{"draw_rect",l_draw_rect},
+    {"image_get_rect",l_image_get_rect},{"calc_text_width",l_calc_text_width},
+    // v9: image browser API
+    {"decode_image",l_decode_image},{"save_image",l_save_image},
+    {"list_files",l_list_files},{"get_file_path",l_get_file_path},
+    {"get_file_size",l_get_file_size},{"get_file_modified",l_get_file_modified},
+    {"copy_file",l_copy_file},{"move_file",l_move_file},
+    {"delete_file",l_delete_file},{"create_dir",l_create_dir},
+    // v10: async thumbnail pipeline
+    {"request_thumbnail",l_request_thumbnail},{"poll_thumbnail",l_poll_thumbnail},
+    {"free_thumbnail",l_free_thumbnail},
+    // v11: ImGui layout API
+    {"ui_begin_child",l_ui_begin_child},{"ui_end_child",l_ui_end_child},
+    {"ui_push_style_color",l_ui_push_style_color},{"ui_pop_style_color",l_ui_pop_style_color},
+    {"ui_set_cursor_pos",l_ui_set_cursor_pos},{"ui_get_cursor_pos",l_ui_get_cursor_pos},
+    {"ui_calc_text_size",l_ui_calc_text_size},
+    {"ui_invisible_button",l_ui_invisible_button},
+    {"ui_draw_rect_filled",l_ui_draw_rect_filled},
+    {"ui_get_scroll_y",l_ui_get_scroll_y},
+    {"ui_input_text",l_ui_input_text},
+    {"ui_set_scroll_here_y",l_ui_set_scroll_here_y},
+    // v12: popup/menu/item-state
+    {"ui_open_popup",l_ui_open_popup},{"ui_begin_popup",l_ui_begin_popup},
+    {"ui_end_popup",l_ui_end_popup},{"ui_menu_item",l_ui_menu_item},
+    {"ui_selectable",l_ui_selectable},{"ui_combo",l_ui_combo},
+    {"ui_is_item_hovered",l_ui_is_item_hovered},
+    {"ui_is_item_double_clicked",l_ui_is_item_double_clicked},
+    // v13: style variables and context menu
+    {"ui_push_style_var_float",l_ui_push_style_var_float},
+    {"ui_push_style_var_vec2",l_ui_push_style_var_vec2},
+    {"ui_pop_style_var",l_ui_pop_style_var},
+    {"ui_begin_popup_context_item",l_ui_begin_popup_context_item},
+    // v14: i18n and mouse position
+    {"tr",l_tr},
+    {"ui_get_mouse_pos",l_ui_get_mouse_pos},
+    {"get_language",l_get_language},
+    {"add_translation",l_add_translation},
+    {"remove_file_from_list",l_remove_file_from_list},
+    // menu item registration
+    {"register_menu_item",l_register_menu_item},
+    // keybind
+    {"register_keybind",l_register_keybind},
+    {NULL,NULL}
+};
+static int luaopen_fcc(lua_State* L) {
+    lua_newtable(L);
+    luaL_register(L, NULL, fcc_funcs);
+    return 1;
+}
+
+// ============================================================================
+// Auto-load scripts from scripts/ directory
+// ============================================================================
+static void loadAutoScripts() {
+    if (!g_host) return;
+    const char* exeDir = g_host->get_exe_dir();
+    if (!exeDir) return;
+
+    std::vector<std::pair<std::string, std::string>> scriptsToLoad;
+
+    fs::path scriptsListPath = fs::path(exeDir) / "scripts.txt";
+    bool usedList = false;
+    if (fs::exists(scriptsListPath)) {
+        std::ifstream fin(scriptsListPath);
+        std::string line;
+        while (std::getline(fin, line)) {
+            size_t s = line.find_first_not_of(" \t\r\n");
+            if (s == std::string::npos) continue;
+            size_t e = line.find_last_not_of(" \t\r\n");
+            line = line.substr(s, e - s + 1);
+            if (line.empty() || line[0] == '#') continue;
+            fs::path scriptPath(line);
+            if (!scriptPath.is_absolute()) scriptPath = fs::path(exeDir) / line;
+            if (fs::exists(scriptPath)) {
+                scriptsToLoad.push_back({scriptPath.string(), scriptPath.filename().string()});
+                usedList = true;
+            }
+        }
+    }
+
+    if (!usedList) {
+        fs::path scriptsDir = fs::path(exeDir) / "scripts";
+        if (fs::exists(scriptsDir)) {
+            for (auto& entry : fs::directory_iterator(scriptsDir)) {
+                if (entry.path().extension() == ".lua") {
+                    scriptsToLoad.push_back({entry.path().string(), entry.path().filename().string()});
+                }
+            }
+        }
+    }
+
+    std::sort(scriptsToLoad.begin(), scriptsToLoad.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    for (auto& [path, name] : scriptsToLoad) {
+        luaLog("[Lua] Loading script: %s", name.c_str());
+        int r = luaL_dofile(g_L, path.c_str());
+        if (r != LUA_OK) {
+            const char* err = lua_tostring(g_L, -1);
+            luaLog("[Lua] Error loading %s: %s", name.c_str(), err ? err : "(unknown)");
+        }
+        lua_settop(g_L, 0);
+    }
+    luaLog("[Lua] Loaded %d script(s)", (int)scriptsToLoad.size());
+}
+
+// ============================================================================
+// Worker thread: owns Lua state exclusively
+// Processes: exec tasks, update callbacks, image-loaded callbacks
+// ============================================================================
+static void workerThreadFunc() {
+    while (g_workThreadRunning.load()) {
+        // --- Drain task queue ---
+        std::vector<LuaTask> tasks;
+        {
+            std::unique_lock<std::mutex> lk(g_taskQueueMutex);
+            g_taskQueueCV.wait_for(lk, std::chrono::milliseconds(10),
+                [] { return !g_taskQueue.empty() || !g_workThreadRunning.load(); });
+            while (!g_taskQueue.empty()) {
+                tasks.push_back(std::move(g_taskQueue.front()));
+                g_taskQueue.pop_front();
+            }
+        }
+        if (!g_workThreadRunning.load()) break;
+
+        for (auto& task : tasks) {
+            if (!g_L) break;
+            std::lock_guard<std::mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+            int top = lua_gettop(g_L);
+            // Execute code and capture return value as string
+            std::string output;
+            bool ok = true;
+            std::string errMsg;
+
+            // Wrap in a function to capture return value
+            std::string wrapped = "return (function() " + task.code + " end)()";
+            int r = luaL_dostring(g_L, wrapped.c_str());
+            if (r != LUA_OK) {
+                ok = false;
+                const char* err = lua_tostring(g_L, -1);
+                if (err) errMsg = err;
+                luaLog("[Lua] exec error: %s", err ? err : "(unknown)");
+            } else {
+                // Convert return value to string
+                if (lua_isstring(g_L, -1)) {
+                    size_t len; const char* s = lua_tolstring(g_L, -1, &len);
+                    output.assign(s, len);
+                } else if (lua_isnil(g_L, -1)) {
+                    output = "";
+                } else if (lua_isboolean(g_L, -1)) {
+                    output = lua_toboolean(g_L, -1) ? "true" : "false";
+                }
+            }
+            lua_settop(g_L, top);
+
+            // Store result
+            {
+                std::lock_guard<std::mutex> lk(g_resultQueueMutex);
+                g_resultQueue.push_back({task.id, output, ok, errMsg});
+            }
+        }
+
+        // --- Process update callbacks (throttled) ---
+        if (g_needUpdateCallback.exchange(false)) {
+            if (g_L) {
+                std::lock_guard<std::mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+                std::vector<int> cbs;
+                {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbUpdates;}
+                double t = g_pendingUpdateTime;
+                for (int ref : cbs) {
+                    int top = lua_gettop(g_L);
+                    lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
+                    lua_pushnumber(g_L, t);
+                    int r = lua_pcall(g_L, 1, 0, 0);
+                    if (r != LUA_OK) {
+                        const char* err = lua_tostring(g_L, -1);
+                        luaLog("[Lua] on_update error: %s", err ? err : "(unknown)");
+                    }
+                    lua_settop(g_L, top);
+                }
+            }
+        }
+
+        // --- Process image loaded callbacks ---
+        {
+            std::tuple<std::string, int, int> evt;
+            bool hasEvt = false;
+            {
+                std::lock_guard<std::mutex> lk(g_imageEventMutex);
+                if (!g_pendingImageEvents.empty()) {
+                    evt = std::move(g_pendingImageEvents.front());
+                    g_pendingImageEvents.pop_front();
+                    hasEvt = true;
+                }
+            }
+            if (hasEvt && g_L) {
+                std::lock_guard<std::mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+                auto& [source, w, h] = evt;
+                std::vector<int> cbs;
+                {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbImageLoaded;}
+                for (int ref : cbs) {
+                    int top = lua_gettop(g_L);
+                    lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
+                    lua_pushstring(g_L, source.c_str());
+                    lua_pushinteger(g_L, w);
+                    lua_pushinteger(g_L, h);
+                    int r = lua_pcall(g_L, 3, 0, 0);
+                    if (r != LUA_OK) {
+                        const char* err = lua_tostring(g_L, -1);
+                        luaLog("[Lua] on_image_loaded error: %s", err ? err : "(unknown)");
+                    }
+                    lua_settop(g_L, top);
+                }
+            }
+        }
+
+        // --- Process keybind events ---
+        {
+            std::vector<std::string> events;
+            {std::lock_guard<std::mutex> lk(g_keybindMutex);
+             while (!g_keybindEvents.empty()) {
+                 events.push_back(std::move(g_keybindEvents.front()));
+                 g_keybindEvents.pop_front();
+             }}
+            for (auto& actionId : events) {
+                if (!g_L) break;
+                int handlerRef = -1;
+                {std::lock_guard<std::mutex> lk(g_keybindHandlerMutex);
+                 auto it = g_keybindHandlers.find(actionId);
+                 if (it != g_keybindHandlers.end()) handlerRef = it->second;}
+                if (handlerRef < 0) continue;
+                std::lock_guard<std::mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+                int top = lua_gettop(g_L);
+                lua_rawgeti(g_L, LUA_REGISTRYINDEX, handlerRef);
+                int r = lua_pcall(g_L, 0, 0, 0);
+                if (r != LUA_OK) {
+                    const char* err = lua_tostring(g_L, -1);
+                    luaLog("[Lua] keybind handler '%s' error: %s", actionId.c_str(), err ? err : "(unknown)");
+                }
+                lua_settop(g_L, top);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Image change detection
+// ============================================================================
+static std::string s_lastImageSource;
+static void checkImageChanged(double curTime) {
+    std::vector<int> cbs;
+    {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbImageLoaded;}
+    if (cbs.empty() || !g_host) return;
+    const char* src = g_host->viewer_get_current_source();
+    if (!src) return;
+    std::string source(src);
+    if (source == s_lastImageSource) return;
+    s_lastImageSource = source;
+    int w, h;
+    g_host->viewer_get_image_size(&w, &h);
+    {std::lock_guard<std::mutex> lk(g_imageEventMutex);
+     g_pendingImageEvents.clear();
+     g_pendingImageEvents.push_back({source, w, h});}
+    g_imageEventCV.notify_one();
+}
+
+// ============================================================================
+// Per-frame update — signals worker thread (never touches Lua state)
+// ============================================================================
+static double s_lastUpdateTime = 0;
+static const double UPDATE_THROTTLE = 0.1;
+static void pluginUpdate(double curTime) {
+    if (!g_luaReady) return;
+    // Throttle update callbacks
+    if (curTime - s_lastUpdateTime < UPDATE_THROTTLE) return;
+    s_lastUpdateTime = curTime;
+    // Signal worker thread to process on_update callbacks
+    g_pendingUpdateTime = curTime;
+    g_needUpdateCallback.store(true);
+    g_taskQueueCV.notify_one();
+}
+
+// ============================================================================
+// Plugin lifecycle
+// ============================================================================
+static const FccPluginApi* s_api = nullptr;
+static FccPluginApi s_pluginApi;
+
+static bool pluginInit(const FccHostApi* host) {
+    g_host = host;
+    if (!host) return false;
+    if (g_luaReady) { host->log("[Lua] Already initialized"); return true; }
+
+    host->log("[Lua] Initializing LuaJIT plugin");
+    g_L = luaL_newstate();
+    if (!g_L) { host->log("[Lua] Failed to create Lua state"); return false; }
+    luaL_openlibs(g_L);
+    // Register fcc module as global (Lua 5.1 / LuaJIT compatible)
+    luaopen_fcc(g_L);
+    lua_setglobal(g_L, "fcc");
+    g_luaReady = true;
+    host->log("[Lua] LuaJIT %s ready", LUAJIT_VERSION);
+
+    loadAutoScripts();
+
+    // Register render-thread draw callback (runs on main/render thread inside ImGui frame)
+    if (host->ui_register_draw && !g_drawRegistered) {
+        host->ui_register_draw(renderDrawCallback, nullptr);
+        g_drawRegistered = true;
+        host->log("[Lua] Registered render draw callback");
+    }
+
+    // Start worker thread (owns Lua state exclusively)
+    g_workThreadRunning.store(true);
+    g_workThread = std::thread(workerThreadFunc);
+    checkImageChanged(0.0);
+    return true;
+}
+
+static void pluginShutdown() {
+    if (g_host) g_host->log("[Lua] Shutting down...");
+    g_shuttingDown.store(true);
+    // Stop worker thread (it owns Lua state, so close after it stops)
+    g_workThreadRunning.store(false);
+    g_taskQueueCV.notify_all();
+    g_imageEventCV.notify_all();
+    if (g_workThread.joinable()) g_workThread.join();
+    // Now safe to close Lua state (worker thread is stopped)
+    // Clear render callbacks first so renderDrawCallback stops touching Lua
+    {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbRenderUI.clear();}
+    if (g_luaReady && g_L) {
+        std::lock_guard<std::mutex> rlk(g_luaRenderMutex);
+        for (int ref : g_cbUpdates) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
+        for (int ref : g_cbRenderUI) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
+        for (int ref : g_cbImageLoaded) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
+        for (int ref : g_cbInputs) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
+        g_cbUpdates.clear(); g_cbRenderUI.clear(); g_cbImageLoaded.clear(); g_cbInputs.clear();
+        lua_close(g_L); g_L = nullptr;
+    }
+    g_luaReady = false;
+}
+
+static int pluginCommand(int argc, char** argv) {
+    if (argc < 2) return -1;
+    std::string subcmd = argv[1];
+    if (subcmd != "lua") return -1;
+    if (argc < 3) {
+        printf("fcc lua <file.lua> [args...]\n  Run a Lua script with fcc API\n");
+        return 0;
+    }
+    if (!g_luaReady) { fprintf(stderr, "[fcc lua] LuaJIT not initialized\n"); return 1; }
+    // Enqueue script execution on worker thread and wait for result via poll
+    // For command-line, read file and enqueue as task
+    std::ifstream f(argv[2]);
+    if (!f.is_open()) { fprintf(stderr, "[fcc lua] Cannot open %s\n", argv[2]); return 1; }
+    std::string code((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    f.close();
+    uint64_t taskId = g_nextTaskId.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> lk(g_taskQueueMutex);
+        g_taskQueue.push_back({code, taskId});
+    }
+    g_taskQueueCV.notify_one();
+    // Poll for result (command-line can block)
+    while (true) {
+        LuaResult result;
+        bool got = false;
+        {
+            std::lock_guard<std::mutex> lk(g_resultQueueMutex);
+            if (!g_resultQueue.empty() && g_resultQueue.front().id == taskId) {
+                result = std::move(g_resultQueue.front());
+                g_resultQueue.pop_front();
+                got = true;
+            }
+        }
+        if (got) {
+            if (!result.ok && !result.error.empty())
+                fprintf(stderr, "[fcc lua] Error: %s\n", result.error.c_str());
+            return result.ok ? 0 : 1;
+        }
+        Sleep(10);
+    }
+}
+
+// ============================================================================
+// Plugin entry point
+// ============================================================================
+const FccPluginApi* fcc_plugin_get_api(void) {
+    if (s_api) return s_api;
+    s_pluginApi.version = FCC_PLUGIN_API_VERSION;
+    s_pluginApi.category = FCC_CAT_PYTHON;
+    s_pluginApi.name = "lua_bridge";
+    s_pluginApi.description = "LuaJIT embedded interpreter for fcc scripting";
+    s_pluginApi.init = pluginInit;
+    s_pluginApi.shutdown = pluginShutdown;
+    s_pluginApi.update = [](double t) { pluginUpdate(t); checkImageChanged(t); };
+    s_pluginApi.funcs = nullptr;
+    s_pluginApi.handle_command = pluginCommand;
+    memset(s_pluginApi.reserved, 0, sizeof(s_pluginApi.reserved));
+    s_api = &s_pluginApi;
+    return s_api;
+}
+
+// ============================================================================
+// Exported API — ASYNC EXEC + POLL RESULT
+// ARCHITECTURE (MANDATORY):
+//   fcc_lua_exec(code)  → enqueues task, returns task_id (>0) or -1 on error
+//   fcc_lua_poll(buf, sz) → pops one result into buf, returns task_id or 0 if none
+//   Main thread MUST poll, NEVER block waiting for results.
+// ============================================================================
+
+// Enqueue Lua code for async execution on worker thread.
+// Returns: task_id > 0 on success, -1 on error.
+// Thread-safe, non-blocking.
+extern "C" __declspec(dllexport) int64_t fcc_lua_exec(const char* code) {
+    if (!g_luaReady || !code || !g_L) return -1;
+    if (g_shuttingDown.load()) return -1;
+    uint64_t taskId = g_nextTaskId.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> lk(g_taskQueueMutex);
+        g_taskQueue.push_back({std::string(code), taskId});
+    }
+    g_taskQueueCV.notify_one();
+    return (int64_t)taskId;
+}
+
+// Poll for a completed task result (non-blocking).
+// Writes result string to buf (up to sz bytes), returns task_id or 0 if no result ready.
+// Thread-safe, non-blocking.
+extern "C" __declspec(dllexport) int64_t fcc_lua_poll(char* buf, int sz) {
+    if (!buf || sz <= 0) return 0;
+    std::lock_guard<std::mutex> lk(g_resultQueueMutex);
+    if (g_resultQueue.empty()) return 0;
+    LuaResult r = std::move(g_resultQueue.front());
+    g_resultQueue.pop_front();
+    int n = (int)r.output.size();
+    if (n > sz - 1) n = sz - 1;
+    memcpy(buf, r.output.c_str(), n);
+    buf[n] = 0;
+    return (int64_t)r.id;
+}

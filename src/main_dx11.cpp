@@ -807,7 +807,6 @@ int main(int argc, char **argv) {
       glfwMakeContextCurrent(glParticleCtx);
       if (imgl3wInit() == 0 && particles::initParticleUI(fbW, fbH)) {
         dbgPrint("[fcc] 粒子系统初始化成功\n");
-        setTestRunnerGLContext(glParticleCtx);
         // RTX等NVIDIA: 零拷贝 GL↔DX11，避免全分辨率CPU回读卡在~120fps
         if (particleInteropOpen(s_particleInterop))
           dbgPrint("[fcc] 粒子DX互操作: 零拷贝启用\n");
@@ -939,7 +938,7 @@ int main(int argc, char **argv) {
   // ---- 粒子系统：仅当首图本身带粒子或 --particle 时才在出图前初始化 ----
   // 无粒子的图完全跳过，避免白白卡 ~100ms；按P/切到带粒子图时再懒加载
   {
-    bool needParticles = openParticle || autoTest;
+    bool needParticles = openParticle;
     if (!needParticles && g_viewer.dimsLoaded) {
       auto partIt = g_overlay.imageParticles.find(g_overlay.currentImage);
       needParticles = partIt != g_overlay.imageParticles.end() &&
@@ -1093,24 +1092,44 @@ int main(int argc, char **argv) {
       tPlugin = platformGetTime() - _tPlugStart;
 
       // 挂起的异步图像加载
+      // showImage 中 loadTextureSync 失败时设置了 pendingImagePath，
+      // 此时 currentIndex/overlay 已经切换，只有 textureId/尺寸是旧的。
+      // pending handler 直接更新纹理+尺寸，不重调 showImage（会命中 early-return）。
       if (!g_viewer.pendingImagePath.empty()) {
         GLTexture tex = loadTexture(g_viewer.pendingImagePath);
         if (tex.id) {
+          int idx = g_viewer.images.currentIndex();
+          g_viewer.pendingImagePath.clear();
           g_viewer.isVideo = false;
           g_viewer.isAnimatedGif = false;
           g_viewer.isMusic = false;
-          g_viewer.currentSource = g_viewer.pendingImagePath;
-          g_viewer.pendingImagePath.clear();
-          int idx = g_viewer.images.currentIndex();
+          g_viewer.currentSource = g_viewer.images.source(idx);
           g_viewer.images.setDimensions(idx, tex.origW, tex.origH);
-          g_viewer.images.entry(idx).loadFailed = false;
           g_viewer.calcBaseSize(tex.origW, tex.origH);
           g_viewer.dimsLoaded = true;
-          // DX11: tex.id 是纹理池索引，直接存储供 3D 后端使用
           g_viewer.textureId = (ImTextureID)(intptr_t)tex.id;
           g_viewer.currentTexW = tex.w;
           g_viewer.currentTexH = tex.h;
           g_viewer.imageDownsampled = tex.downsampled;
+          // displayMode 尺寸调整（与 showImage 中 skipVideoInit 后的逻辑一致）
+          if (g_viewer.displayMode == 1) {
+            float fbw, fbh;
+            g_viewer.computeFullscreenSize(fbw, fbh);
+            if (fbw > 0) {
+              g_viewer.baseW = fbw; g_viewer.baseH = fbh;
+            }
+            g_viewer.scale = 1.0f;
+            g_viewer.targetScale = 1.0f;
+          } else if (g_viewer.displayMode == 2) {
+            float ow, oh;
+            g_viewer.computeOriginalSize(ow, oh, 0.82f);
+            if (ow > 0) { g_viewer.baseW = ow; g_viewer.baseH = oh; }
+            g_viewer.scale = 1.0f;
+            g_viewer.targetScale = 1.0f;
+          }
+          g_viewer.targetScale = g_viewer.scale;
+          g_viewer.targetOffsetX = g_viewer.offsetX;
+          g_viewer.targetOffsetY = g_viewer.offsetY;
           g_viewer.needsUpdate = true;
           g_viewer.showInfoBar();
           dbgPrint("[异步] 挂起加载完成: %s %dx%d\n",
@@ -1147,14 +1166,51 @@ int main(int argc, char **argv) {
                         isCurvePhysicsOpen() || isAssocPromptOpen() ||
                         (particles::g_particleUI &&
                          (particles::g_particleUI->isPanelOpen() ||
-                          particles::g_particleUI->isActive()));
-        if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
+                          particles::g_particleUI->isActive())) ||
+                        plugins().hasDrawCallbacks();
+        if (!autoTest && !testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad &&
-            !softBodyActive && !videoPlaying && !uiActive) {
+            !softBodyActive && !videoPlaying && !uiActive &&
+            g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
+            g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) < 0) {
           std::this_thread::sleep_for(std::chrono::microseconds(500));
           continue;
         }
         g_viewer.needsUpdate = false;
+      }
+
+      // 消费延迟导航请求（由plugin线程通过cb_navigate_file/cb_remove_file_from_list设置）
+      // 在renderFrame之前执行，避免同步loadTextureSync阻塞渲染线程
+      {
+        // deferredNavigateAbs 优先（来自remove_file_from_list等需要绝对索引的场景）
+        int absIdx = g_viewer.deferredNavigateAbs.exchange(
+            -1, std::memory_order_relaxed);
+        int delta = 0;
+        int navigateTarget = -1;
+        if (absIdx >= 0) {
+          int n = (int)g_viewer.images.size();
+          if (n > 0 && absIdx < n) navigateTarget = absIdx;
+        } else {
+          delta = g_viewer.deferredNavigateDelta.exchange(
+              0, std::memory_order_relaxed);
+          if (delta != 0) {
+            int n = (int)g_viewer.images.size();
+            if (n > 0) {
+              int newIdx = g_viewer.images.currentIndex() + delta;
+              while (newIdx < 0) newIdx += n;
+              while (newIdx >= n) newIdx -= n;
+              navigateTarget = newIdx;
+            }
+          }
+        }
+        if (navigateTarget >= 0) {
+          double _tNavStart = platformGetTime();
+          showImage(navigateTarget);
+          double _navMs = (platformGetTime() - _tNavStart) * 1000.0;
+          if (_navMs > 20.0)
+            dbgPrint("[DEFER] showImage(%d) took %.0fms (slow!)\n",
+                     navigateTarget, _navMs);
+        }
       }
 
       renderFrame();
@@ -1196,7 +1252,7 @@ int main(int argc, char **argv) {
         //   66~150ms: 1步          — GPU严重积压，最小负载
         //   >150ms: 0步(跳过)       — GPU饱和，让GPU追赶
         if (s_prevFrameTotal > 0.150)
-          s_physStepsThisFrame = 0;
+          s_physStepsThisFrame = (autoTest || testAll) ? 1 : 0;  // 测试模式至少1步
         else if (s_prevFrameTotal > 0.066)
           s_physStepsThisFrame = 1;
         else if (s_prevFrameTotal > 0.033)
@@ -1424,7 +1480,7 @@ int main(int argc, char **argv) {
       static bool s_particleUseInteropFlip = false;
       static int s_overlayX = 0, s_overlayY = 0, s_overlayW = 0, s_overlayH = 0;
       if (s_particleInitDone && particles::g_particleUI && glParticleCtx &&
-          (particles::g_particleUI->isActive() || autoTest)) {
+          particles::g_particleUI->isActive()) {
         int particleW = g_dx11.width;
         int particleH = g_dx11.height;
         if (particleW < 1) particleW = 1;
@@ -1475,25 +1531,7 @@ int main(int argc, char **argv) {
         bool rendered = false;
         bool usedInterop = false;
 
-        if (autoTest) {
-            // 验收用固定分辨率: 避免 4K FBO clear/read 拖垮计时与超时预算
-            const int testW = 960, testH = 540;
-            int particleBufSize = testW * testH * 4;
-            if (particleBufSize > s_particleBufSize) {
-                delete[] s_particleBuf;
-                s_particleBuf = new uint8_t[particleBufSize];
-                s_particleBufSize = particleBufSize;
-            }
-            AutoTestRenderRequest req = autoTestGetRenderRequest();
-            if (req.valid) {
-                rendered = particles::g_particleUI->renderSingleParticleToPixels(
-                    s_particleBuf, testW, testH,
-                    req.type, req.texIdx, req.hue, req.lit, req.size);
-                if (rendered) autoTestNotifyRendered();
-            }
-            particleW = testW;
-            particleH = testH;
-        } else if (particles::g_particleUI->isActive()) {
+        if (particles::g_particleUI->isActive()) {
             // ImageArea 裁切 RT 很小: 走 PBO→私有 DX 纹理, 彻底避开 interop 共享采样同步
             // (共享纹理每展示帧采样会 GL↔DX 同步, 实测锁死 ~100fps)
             const bool preferPbo =
@@ -1564,21 +1602,6 @@ int main(int argc, char **argv) {
                 s_particleUseInteropFlip = false;
               }
             }
-        }
-
-        if (autoTest && rendered) {
-          setParticleDiagBuffer(s_particleBuf, particleW, particleH);
-          if (s_particleTexW != particleW || s_particleTexH != particleH || !s_particleTex) {
-            if (s_particleTex && s_particleTex != s_particleInterop.dxTexId)
-              dx11DestroyTexture(s_particleTex);
-            s_particleTex = dx11CreateStreamingTexture(particleW, particleH);
-            s_particleTexW = particleW;
-            s_particleTexH = particleH;
-            s_particleTexIsStreaming = true;
-          }
-          if (s_particleTex)
-            dx11UpdateTexture(s_particleTex, s_particleBuf, particleW, particleH);
-          s_particleUseInteropFlip = false;
         }
 
         if (!rendered && !usedInterop) {

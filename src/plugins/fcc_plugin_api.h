@@ -265,6 +265,10 @@ typedef struct FccHostApi {
     void (*ui_get_window_size)(float* w, float* h);
     void (*ui_set_window_pos)(float x, float y);
     bool (*ui_is_window_hovered)();
+    // Display a texture (from upload_texture) as an image in the ImGui UI
+    void (*ui_image)(unsigned int texture_id, float w, float h);
+    // ImageButton: returns true if clicked
+    bool (*ui_image_button)(const char* label, unsigned int texture_id, float w, float h);
 
     // ---- v3 additions: plugin interop ----
     // Find another plugin's function table by category.
@@ -411,8 +415,10 @@ typedef struct FccHostApi {
     const char* (*file_open_dialog)(const char* filter);
     // Get the current image's file path
     const char* (*get_current_file_path)();
-    // Navigate to next/previous file
+    // Navigate to next/previous file (relative)
     void (*navigate_file)(int delta);
+    // Navigate to absolute file index
+    void (*navigate_to)(int idx);
     // Get total file count and current index
     int  (*get_file_count)();
     int  (*get_current_file_index)();
@@ -485,6 +491,166 @@ typedef struct FccHostApi {
                                 float height);
     // Set current window size (for dynamic resizing, e.g. follow image height)
     void (*ui_set_window_size)(float w, float h);
+
+    // ---- v8: Screen-space drawing API ----
+    // These functions allow plugins to draw directly onto the screen using the
+    // ImGui background draw list. They MUST be called within a ui_register_draw
+    // callback (i.e. on the render thread, inside the ImGui frame).
+    //
+    // Colors are 0.0-1.0 floats (r,g,b,a).
+
+    // Draw text at screen coordinates with given font size.
+    // font_family: nullptr=default, or font family name from config (e.g. "Microsoft YaHei")
+    void (*draw_text_screen)(const char* font_family, float x, float y, float size,
+                             float r, float g, float b, float a, const char* text);
+    // Draw text with outline shadow at screen coordinates.
+    // radius: shadow offset radius in pixels (e.g. 2.0 = draw shadow text at ±2px in 8 directions)
+    void (*draw_text_shadowed)(const char* font_family, float x, float y, float size,
+                               float r, float g, float b, float a,
+                               float sr, float sg, float sb, float sa,
+                               float radius, const char* text);
+    // Draw filled rectangle at screen coordinates (semi-transparent background, etc.)
+    void (*draw_rect_screen)(float x, float y, float w, float h,
+                             float r, float g, float b, float a);
+    // Calculate text width in pixels at given font size (approximate, for layout)
+    float (*calc_text_width)(const char* text, float size);
+    // Get current image/music cover display rectangle (screen coordinates)
+    void (*image_get_rect_lua)(float* x, float* y, float* w, float* h);
+
+    // ---- v9: Image browser API ----
+    // These functions allow plugins to implement a full image browser in script.
+
+    // Decode an arbitrary image file to RGBA pixels.
+    // path: UTF-8 file path
+    // maxDim: maximum dimension (0 = no limit, downsample large images)
+    // outBuf: receives pointer to RGBA pixel data (caller must NOT free, valid until next call)
+    // Returns true on success, fills *outW, *outH.
+    bool (*decode_image_file)(const char* path, int maxDim,
+                              uint8_t** outBuf, int* outW, int* outH);
+    // Free pixels returned by decode_image_file (optional, data is overwritten on next call)
+    void (*free_decoded_pixels)(uint8_t* buf);
+    // Encode RGBA pixels to an image file (PNG/JPEG/BMP/TGA).
+    // path: output file path (extension determines format)
+    // rgba: pixel data, w*h*4 bytes
+    // format: "png", "jpeg", "bmp", "tga"
+    // quality: JPEG quality 1-100 (ignored for others, 0=default)
+    // Returns true on success.
+    bool (*save_image_file)(const char* path, const uint8_t* rgba, int w, int h,
+                            const char* format, int quality);
+    // List files in a directory.
+    // dir: UTF-8 directory path
+    // pattern: file extension filter (e.g. "*.jpg;*.png"), or "*" for all
+    // outBuf: receives JSON array of file info: [{"name":"file.jpg","size":12345,"isDir":false},...]
+    // outBufSize: size of outBuf, returns -1 if too small
+    // Returns number of entries, or -1 on error.
+    int (*list_files)(const char* dir, const char* pattern,
+                      char* outBuf, int outBufSize);
+    // Get the file path at a specific index in the current image list.
+    // Returns NULL if index out of range. Caller must NOT free.
+    const char* (*get_file_path_at)(int index);
+
+    // ---- v9: File system operations ----
+    // Get file size in bytes (-1 on error)
+    int64_t (*get_file_size)(const char* path);
+    // Get file last-modified time (Unix timestamp, -1 on error)
+    int64_t (*get_file_modified)(const char* path);
+    // Copy a file. Returns true on success.
+    bool (*copy_file)(const char* src, const char* dst);
+    // Move/rename a file. Returns true on success.
+    bool (*move_file)(const char* src, const char* dst);
+    // Delete a file. Returns true on success.
+    bool (*delete_file)(const char* path);
+    // Create a directory. Returns true on success (or already exists).
+    bool (*create_dir)(const char* path);
+
+    // ---- v10: Async thumbnail pipeline ----
+    // Request background decoding of a thumbnail (independent from main preloader cache).
+    // maxDim: max thumbnail dimension in pixels (e.g. 128)
+    // Thread-safe, non-blocking.
+    void (*request_thumbnail)(const char* path, int maxDim);
+    // Check if a thumbnail is decoded and upload to GPU texture.
+    // Returns texId (>0) and fills outW/outH if ready, 0 if not ready.
+    // outOrigW/outOrigH receive the original image dimensions (before downsampling).
+    // Must be called on render thread.
+    unsigned int (*poll_thumbnail)(const char* path, int* outW, int* outH,
+                                    int* outOrigW, int* outOrigH);
+    // Free a thumbnail texture created by poll_thumbnail.
+    void (*free_thumbnail)(unsigned int texId);
+
+    // ---- v11: ImGui layout API ----
+    // Begin a scrollable child region (for thumbnail grid scrolling)
+    bool (*ui_begin_child)(const char* id, float w, float h, int border);
+    void (*ui_end_child)();
+    // Push/pop style colors (ImGuiCol_XXX enum values)
+    void (*ui_push_style_color)(int target, float r, float g, float b, float a);
+    void (*ui_pop_style_color)(int n);
+    // Cursor position control
+    void (*ui_set_cursor_pos)(float x, float y);
+    void (*ui_get_cursor_pos)(float* x, float* y);
+    // Get text size for layout calculations
+    void (*ui_calc_text_size)(const char* text, float* outW, float* outH);
+    // Get scroll info
+    void (*ui_set_scroll_here_y)(float centerRatio);
+    // Invisible button for custom hit-testing
+    bool (*ui_invisible_button)(const char* id, float w, float h);
+    // Draw colored rectangle (for selection highlights)
+    void (*ui_draw_rect_filled)(float x, float y, float w, float h, float r, float g, float b, float a);
+    // Get current scroll Y position (inside BeginChild, for virtual scrolling)
+    float (*ui_get_scroll_y)();
+    // Text input field. buf is modified in-place. hint is placeholder text (can be NULL).
+    // Returns true if text was modified this frame.
+    bool (*ui_input_text)(const char* id, char* buf, int bufSize, const char* hint);
+
+    // ---- v12: Popup / context menu / item state ----
+    // Open a popup with the given ID (call inside a ui_register_draw callback)
+    void (*ui_open_popup)(const char* id);
+    // Begin a popup. Returns true if the popup is open (render contents inside).
+    bool (*ui_begin_popup)(const char* id);
+    // End a popup (must be called if ui_begin_popup returned true)
+    void (*ui_end_popup)();
+    // Menu item. Returns true if clicked.
+    bool (*ui_menu_item)(const char* label, const char* shortcut, bool selected, bool enabled);
+    // Selectable item (for custom list items). Returns true if clicked.
+    bool (*ui_selectable)(const char* label, bool selected);
+    // Combo box. items is a null-separated list of strings. Returns true if changed.
+    bool (*ui_combo)(const char* label, int* current, const char* items_separated_by_zeros);
+    // Is the last submitted item hovered?
+    bool (*ui_is_item_hovered)();
+    // Is the last submitted item double-clicked?
+    bool (*ui_is_item_double_clicked)();
+
+    // ---- v13: Style variables and context menu ----
+    // Push a scalar style variable (e.g. WindowRounding, FrameRounding).
+    // target: ImGuiStyleVar_ enum value.
+    void (*ui_push_style_var_float)(int target, float val);
+    // Push a Vec2 style variable (e.g. WindowPadding, ItemSpacing).
+    void (*ui_push_style_var_vec2)(int target, float x, float y);
+    // Pop n style variables.
+    void (*ui_pop_style_var)(int n);
+    // Begin a popup context menu on the last submitted item (right-click).
+    // Returns true if the popup is open (render menu contents inside).
+    bool (*ui_begin_popup_context_item)(const char* id);
+
+    // ---- v14: i18n and mouse position ----
+    // Translate a key string using the application's i18n system.
+    // Returns the translated string for the current language, or the key itself if not found.
+    const char* (*tr)(const char* key);
+    // Get the current mouse position in screen coordinates.
+    void (*ui_get_mouse_pos)(float* x, float* y);
+    // Get the current UI language code (e.g. "zh_CN", "en_US", "ja_JP").
+    const char* (*get_language)();
+    // Register a translation for a key in a specific language.
+    // This allows plugins/lua scripts to add their own multilingual text.
+    void (*add_translation)(const char* lang_code, const char* key, const char* value);
+    // Remove a file from the image list by path and navigate to next/prev.
+    // Returns 0 if list still has files, 1 if list is now empty (caller should exit).
+    int (*remove_file_from_list)(const char* path);
+
+    // ---- v15: Font control for plugin UI ----
+    // Push the application's UI font (user-selected font + uiFontSize) onto ImGui font stack.
+    // Use ui_pop_font() to restore. Ensures plugin text matches main UI appearance.
+    void (*ui_push_font)();
+    void (*ui_pop_font)();
 
 } FccHostApi;
 

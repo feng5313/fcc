@@ -15,6 +15,8 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <thread>
+#include <chrono>
 
 // ============================================================================
 // 全局封面浏览器（单例：同一时间只有一个活跃的音乐播放器）
@@ -357,8 +359,13 @@ bool vp_music_lyrics_build(VideoPluginHandle* h, const char* musicPath) {
     if (!musicPath) return false;
     try {
         VideoPlayer* player = (h && h->player) ? h->player : nullptr;
+        pluginLog("[歌词] vp_music_lyrics_build: path=%s handle=%p player=%p\n",
+                  musicPath, (void*)h, (void*)player);
         s_lyrics.build(musicPath, player);
-        return s_lyrics.hasLyrics();
+        bool has = s_lyrics.hasLyrics();
+        pluginLog("[歌词] vp_music_lyrics_build 结果: hasLyrics=%d sources=%d\n",
+                  (int)has, s_lyrics.sourceCount() - 1);
+        return has;
     } catch(...) { return false; }
 }
 bool vp_music_lyrics_has(VideoPluginHandle* h) {
@@ -407,6 +414,46 @@ int vp_music_lyrics_selected_source(VideoPluginHandle* h) {
 }
 void vp_music_lyrics_select_source(VideoPluginHandle* h, int idx) {
     s_lyrics.selectSource(idx);
+}
+
+// ---- Save lyrics embedded into music file ----
+// Implemented in tag_writer.cpp (pure file I/O, no ffmpeg)
+// Forward declaration for the C++ function in tag_writer.cpp
+} // extern "C"
+bool saveLyricsEmbedded(const std::string& musicPath, const std::string& lrcText);
+extern "C" {
+
+bool vp_music_lyrics_save_embedded(const char* musicPath, const char* lrcText) {
+    if (!musicPath || !lrcText) return false;
+    try {
+        std::string path(musicPath);
+        std::string lyrics(lrcText);
+
+        // Record playback state for restoration after save
+        double savedPos = 0;
+        bool wasPaused = false;
+        VideoPlayer* player = (s_activeHandle && s_activeHandle->player) ? s_activeHandle->player : nullptr;
+
+        if (player) {
+            savedPos = player->position();
+            wasPaused = player->isPaused();
+            // Stop playback to release the file handle
+            player->stop();
+            // Small delay to let mpv release the file handle
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        }
+
+        pluginLog("[歌词] 保存内嵌歌词: %s (%zu bytes)\n", path.c_str(), lyrics.size());
+        bool ok = saveLyricsEmbedded(path, lyrics);
+
+        if (player) {
+            // Reload the file and restore position
+            pluginLog("[歌词] 重新加载文件并恢复播放位置: %.1f\n", savedPos);
+            player->loadFile(path, savedPos, wasPaused);
+        }
+
+        return ok;
+    } catch(...) { return false; }
 }
 
 } // extern "C"

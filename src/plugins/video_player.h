@@ -49,6 +49,9 @@ public:
     void setPaused(bool paused);
     bool isPaused() const { return m_paused; }
 
+    /// Stop playback and release the file handle (mpv "stop" command)
+    void stop();
+
     double duration() const { return m_duration; }
     double position() const;
 

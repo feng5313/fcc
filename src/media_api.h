@@ -376,4 +376,11 @@ inline void musicLyricsSelectSource(int idx) {
     mpv->music_lyrics_select_source((VideoPluginHandle*)vh, idx);
 }
 
+// Save lyrics text into the music file as embedded tag (ID3v2 USLT / FLAC LYRICS)
+inline bool musicLyricsSaveEmbedded(const std::string& musicPath, const std::string& lrcText) {
+    auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->music_lyrics_save_embedded) return false;
+    return mpv->music_lyrics_save_embedded(musicPath.c_str(), lrcText.c_str());
+}
+
 } // namespace media

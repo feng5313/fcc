@@ -15,6 +15,8 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/music_cover.cpp
     src/plugins/music_lyrics.cpp
     src/plugins/airwave.cpp
+    src/plugins/tag_writer.cpp
+    src/plugins/tag_reader.cpp
     src/log.cpp
 )
 add_library(fcc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})
@@ -37,7 +39,34 @@ if(EXISTS "${MPV_DIR}/include/mpv/client.h")
             target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
             target_link_libraries(fcc_mpv_plugin PRIVATE libmpv)
         else()
-            target_link_libraries(fcc_mpv_plugin PRIVATE "${MPV_DIR}/dll/libmpv-2.dll")
+            # No pre-built .lib import library; try to generate one from .def
+            set(MPV_DEF_FILE "${MPV_DIR}/lib/libmpv-2.def")
+            set(MPV_IMP_LIB "${MPV_DIR}/lib/mpv.lib")
+            if(EXISTS "${MPV_DEF_FILE}")
+                # Find lib.exe from the VS toolchain
+                if(NOT DEFINED CMAKE_LINKER)
+                    get_filename_component(_linker_dir "${CMAKE_LINKER}" DIRECTORY)
+                else()
+                    set(_linker_dir "")
+                endif()
+                find_program(LIB_EXE NAMES lib HINTS "${_linker_dir}" PATHS
+                    "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC"
+                    PATH_SUFFIXES "bin/Hostx64/x64" "bin/Hostx86/x64"
+                    NO_DEFAULT_PATH)
+                if(LIB_EXE)
+                    execute_process(
+                        COMMAND "${LIB_EXE}" "/DEF:${MPV_DEF_FILE}" "/OUT:${MPV_IMP_LIB}" "/MACHINE:X64"
+                        RESULT_VARIABLE LIB_RESULT
+                        OUTPUT_VARIABLE LIB_OUTPUT
+                        ERROR_VARIABLE LIB_ERROR
+                    )
+                endif()
+            endif()
+            if(EXISTS "${MPV_IMP_LIB}")
+                target_link_libraries(fcc_mpv_plugin PRIVATE "${MPV_IMP_LIB}")
+            else()
+                message(FATAL_ERROR "Cannot link libmpv: no .lib found. Run: lib.exe /DEF:libmpv-2.def /OUT:mpv.lib /MACHINE:X64 in ${MPV_DIR}/lib")
+            endif()
         endif()
     else()
         target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
@@ -56,16 +85,19 @@ if(WIN32)
     endif()
 endif()
 
-# Copy MPV plugin DLL next to exe
-add_custom_command(TARGET fcc_mpv_plugin POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    $<TARGET_FILE:fcc_mpv_plugin> $<TARGET_FILE_DIR:fcc>)
+# Set plugin DLL output directory to plugins/ subfolder (NOT Release root)
+set(PLUGIN_OUT_DIR "$<TARGET_FILE_DIR:fcc>/plugins")
 
-# Copy libmpv-2.dll for the plugin (runtime dependency)
+set_target_properties(fcc_mpv_plugin PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR}
+    LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})
+
+# Copy libmpv-2.dll to plugins/ directory (runtime dependency for mpv plugin)
 if(EXISTS "${MPV_DIR}/dll/libmpv-2.dll")
     add_custom_command(TARGET fcc_mpv_plugin POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${PLUGIN_OUT_DIR}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${MPV_DIR}/dll/libmpv-2.dll" $<TARGET_FILE_DIR:fcc>)
+        "${MPV_DIR}/dll/libmpv-2.dll" "${PLUGIN_OUT_DIR}/")
 endif()
 
 # ============================================================================
@@ -218,4 +250,60 @@ endif()
 
 else()
     message(STATUS "FCC_BUILD_PYTHON_PLUGIN is OFF — skipping Python plugin build")
+endif()
+
+# ============================================================================
+# fcc_lua_plugin.dll — LuaJIT scripting bridge
+# ============================================================================
+set(LUAJIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/luajit")
+set(LUAJIT_SRC_DIR "${LUAJIT_DIR}/src")
+
+# Check that LuaJIT has been compiled (lua51.lib must exist)
+set(LUAJIT_LIB "${LUAJIT_SRC_DIR}/lua51.lib")
+if(EXISTS "${LUAJIT_LIB}")
+
+    set(LUA_PLUGIN_SOURCES
+        src/plugins/lua_plugin.cpp
+    )
+    add_library(fcc_lua_plugin SHARED ${LUA_PLUGIN_SOURCES})
+    target_include_directories(fcc_lua_plugin PRIVATE
+        src src/plugins 3rd "${LUAJIT_SRC_DIR}")
+    set_target_properties(fcc_lua_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
+    if(MSVC)
+        target_compile_options(fcc_lua_plugin PRIVATE /utf-8 /W1 /bigobj /EHa)
+        add_compile_definitions(NOMINMAX)
+        set_target_properties(fcc_lua_plugin PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+    endif()
+
+    # Link LuaJIT static library
+    target_link_libraries(fcc_lua_plugin PRIVATE "${LUAJIT_LIB}")
+
+    # Link WinINet for HTTP functions
+    if(WIN32)
+        target_link_libraries(fcc_lua_plugin PRIVATE wininet)
+    endif()
+
+    message(STATUS "fcc_lua_plugin: LuaJIT linked")
+
+    # Set plugin DLL output directory to plugins/ subfolder
+    set_target_properties(fcc_lua_plugin PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR}
+        LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})
+
+    # Copy Lua scripts to scripts/ directory
+    file(GLOB LUA_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*.lua")
+    if(LUA_SCRIPTS)
+        add_custom_command(TARGET fcc_lua_plugin POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/scripts")
+        foreach(SCRIPT ${LUA_SCRIPTS})
+            add_custom_command(TARGET fcc_lua_plugin POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${SCRIPT}" "$<TARGET_FILE_DIR:fcc>/scripts/")
+        endforeach()
+    endif()
+
+else()
+    message(WARNING "LuaJIT lua51.lib not found at ${LUAJIT_LIB} — fcc_lua_plugin will not be built. Run msvcbuild.bat static in 3rd/luajit/src first.")
 endif()

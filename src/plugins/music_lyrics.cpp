@@ -329,18 +329,47 @@ bool MusicLyrics::detectLRCFile(const std::string& musicPath) {
     return false;
 }
 
-// ── 检测内嵌歌词 ──
+// ── 检测内嵌歌词（直接从文件读取标签，不依赖 mpv metadata 时序）──
+// 声明在 tag_reader.cpp 中
+extern std::string readEmbeddedLyrics(const std::string& musicPath, bool* formatChecked);
+
 void MusicLyrics::detectEmbedded(VideoPlayer* player) {
-    if (!player) return;
-    std::string lyrics = player->getLyricsMetadata();
-    if (lyrics.empty()) return;
-    // 防御性编码检测：内嵌歌词可能来自 ID3v1 等 GBK 编码的 tag
-    lyrics = detectAndConvertToUTF8(lyrics);
-    Source src;
-    src.label = "Embedded";
-    if (parseLRCInto(src, lyrics)) {
-        pluginLog("[歌词] 检测到内嵌歌词 (%d 行)\n", (int)src.lines.size());
-        m_sources.push_back(std::move(src));
+    // 方法1（优先）：直接从文件读取标签 — 即时、可靠、无时序依赖
+    if (!m_lastPath.empty()) {
+        bool fmtChecked = false;
+        std::string lyrics = readEmbeddedLyrics(m_lastPath, &fmtChecked);
+        if (fmtChecked) {
+            m_fileDirectChecked = true; // 格式已解析，无论有无歌词都不需mpv重试
+        }
+        if (!lyrics.empty()) {
+            // 防御性编码检测：内嵌歌词可能来自 GBK 编码的 tag
+            lyrics = detectAndConvertToUTF8(lyrics);
+            Source src;
+            src.label = "Embedded";
+            if (parseLRCInto(src, lyrics)) {
+                pluginLog("[歌词] 检测到内嵌歌词 (文件直读, %d 行)\n", (int)src.lines.size());
+                m_sources.push_back(std::move(src));
+                return;
+            } else {
+                pluginLog("[歌词] 内嵌歌词解析失败 (parseLRCInto返回false, %zu bytes)\n", lyrics.size());
+            }
+        } else {
+            pluginLog("[歌词] 文件直读无歌词 (fmtChecked=%d)\n", (int)fmtChecked);
+        }
+    }
+
+    // 方法2（后备）：从 mpv metadata 读取 — 可能因时序问题返回空
+    // 仅在文件直读未能确认格式时使用（如格式不支持或读取失败）
+    if (!m_fileDirectChecked && player) {
+        std::string lyrics = player->getLyricsMetadata();
+        if (lyrics.empty()) return;
+        lyrics = detectAndConvertToUTF8(lyrics);
+        Source src;
+        src.label = "Embedded";
+        if (parseLRCInto(src, lyrics)) {
+            pluginLog("[歌词] 检测到内嵌歌词 (mpv metadata, %d 行)\n", (int)src.lines.size());
+            m_sources.push_back(std::move(src));
+        }
     }
 }
 
@@ -356,6 +385,7 @@ void MusicLyrics::refreshActiveLines() {
 
 // ── 构建歌词：检测所有源 ──
 void MusicLyrics::build(const std::string& musicPath, VideoPlayer* player) {
+    pluginLog("[歌词] build() 开始: path=%s player=%p\n", musicPath.c_str(), (void*)player);
     m_sources.clear();
     m_selectedSource = 0;
     m_lines.clear();
@@ -364,6 +394,7 @@ void MusicLyrics::build(const std::string& musicPath, VideoPlayer* player) {
     m_buildGen++;
     m_needRetry = false;
     m_retryCount = 0;
+    m_fileDirectChecked = false;
 
     if (musicPath.empty()) return;
 
@@ -379,10 +410,12 @@ void MusicLyrics::build(const std::string& musicPath, VideoPlayer* player) {
         refreshActiveLines();
         pluginLog("[歌词] 默认选中源: %s (共 %d 源)\n",
                   m_sources[0].label.c_str(), (int)m_sources.size());
-    } else {
-        // 内嵌歌词可能延迟可用
+    } else if (!m_fileDirectChecked) {
+        // 只有当文件直读未能确认格式时才需要重试（如格式不支持）
         m_needRetry = true;
-        pluginLog("[歌词] 无可用源，内嵌歌词将重试\n");
+        pluginLog("[歌词] 无可用源，内嵌歌词将重试 (格式未确认)\n");
+    } else {
+        pluginLog("[歌词] 无可用源 (文件已确认无内嵌歌词)\n");
     }
 }
 
@@ -394,6 +427,14 @@ void MusicLyrics::tryEmbedded(VideoPlayer* player) {
         if (s.label == "Embedded") { m_needRetry = false; return; }
 
     if (!player) { m_needRetry = false; return; }
+
+    // 诊断: 每30次重试输出一次日志
+    if (m_retryCount % 30 == 1) {
+        std::string meta = player->getLyricsMetadata();
+        // 也检查 metadata 列表的原始键
+        pluginLog("[歌词] 重试#%d getLyricsMetadata=%s\n", m_retryCount,
+                  meta.empty() ? "empty" : "has data");
+    }
 
     // 检测内嵌
     int prevCount = (int)m_sources.size();
@@ -408,6 +449,8 @@ void MusicLyrics::tryEmbedded(VideoPlayer* player) {
             m_selectedSource = (int)m_sources.size(); // 选最新加入的内嵌源
             refreshActiveLines();
         }
+    } else if (m_retryCount >= m_maxRetry) {
+        pluginLog("[歌词] 内嵌歌词重试达到上限 (%d次)，放弃\n", m_maxRetry);
     }
 }
 

@@ -1203,7 +1203,7 @@ void renderContextMenu() {
     if (!plugins().menuItems().empty()) {
       ImGui::Separator();
       for (auto &mi : plugins().menuItems()) {
-        if (ImGui::MenuItem(mi.label.c_str())) {
+        if (ImGui::MenuItem(_(mi.label.c_str()))) {
           mi.callback();
           ImGui::CloseCurrentPopup();
         }
@@ -2367,6 +2367,7 @@ typedef struct FccHostApi {
     const char* (*file_open_dialog)(const char* filter);
     const char* (*get_current_file_path)();
     void        (*navigate_file)(int delta);
+    void        (*navigate_to)(int idx);
     int         (*get_file_count)();
     int         (*get_current_file_index)();
 

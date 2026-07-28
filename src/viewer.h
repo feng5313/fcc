@@ -75,6 +75,16 @@ struct ViewerState {
     bool exitArmed = false; // 保护期结束后生效
     bool lmbWasDown = false;
 
+    // 插件全屏UI激活（如explorer浏览器）：阻止鼠标移出退出逻辑
+    bool pluginFullscreenUI = false;
+
+    // Deferred navigation (set by plugin thread, consumed by main loop)
+    // Avoids blocking render thread with synchronous showImage during filmstrip click
+    std::atomic<int> deferredNavigateDelta{0};
+    // Deferred absolute navigation target (set by remove_file_from_list etc.)
+    // -1 = no request, >=0 = show this absolute index. Takes priority over delta.
+    std::atomic<int> deferredNavigateAbs{-1};
+
     // 速退模式关闭（=驻留）：鼠标在图片区域外透传给桌面，不被新fcc进程杀死
     bool residentMode = false;
     // 进入线框编辑前保存的驻留模式状态，退出时恢复
@@ -102,6 +112,7 @@ struct ViewerState {
 
     // 异步图像加载
     std::string pendingImagePath;   // 后台解码中的路径
+    int pendingImageIdx = -1;       // 保留字段（不再使用，pending handler直接更新纹理）
     double pendingImageStartTime = 0; // 后台任务开始时间（超时回退用）
     unsigned int placeholderTexId = 0;  // 黑色占位纹理
 

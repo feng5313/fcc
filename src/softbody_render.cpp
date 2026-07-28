@@ -176,10 +176,10 @@ bool s_gpuActive = false; // GPU物理是否在本帧活跃
 
 // 异步rebuild状态
 std::atomic<bool> s_rebuildRunning{false}; // 后台线程正在执行
-std::atomic<bool> s_rebuildPending{false}; // 有新的rebuild请求
+std::atomic<bool> s_rebuildPending{false}; // 废弃保留兼容
 std::atomic<uint64_t> s_rebuildGen{0};     // 世代号: 递增则废弃进行中的异步结果
 std::mutex s_rebuildMutex;                 // 仅保护g_softbody短时交换/同步写入
-bool s_rebuildResultReady = false;         // 后台完成，等待主线程GPU上传
+std::atomic<bool> s_rebuildResultReady{false}; // 后台完成，等待主线程GPU上传
 // 当前画面仍依赖进行中的hybrid异步结果时为true。
 // 切到纯布料/清空时会清掉，即使旧线程还在算scratch也不阻塞物理。
 bool s_awaitingAsyncRebuild = false;
@@ -269,6 +269,9 @@ static void uploadToGPU() {
     return;
 
   int count = g_softbody.particleCount;
+  if (count <= 0 || count > 1000000)
+    return;
+
   std::vector<sbgpu::GPUParticleInit> gp(count);
   for (int i = 0; i < count; i++) {
     auto &p = g_softbody.particles[i];
@@ -488,13 +491,14 @@ bool checkSoftBodyRebuild() {
     // 重置旧重建结果标记：防止后续 s_rebuildResultReady 检测
     // 将上次重建（已过时）的顶点缓冲上传覆盖刚写入的平坦VBO，
     // 导致渲染首帧使用错误顶点而乱模。
-    s_rebuildResultReady = false;
-    // 阻止旧GPU数据被uploadToGPU/stepPhysics使用，
-    // 直到新rebuild完成并上传正确数据。
+    s_rebuildResultReady.store(false, std::memory_order_release);
     s_gpuUploaded = true;
-    // 5帧倒计时：确保异步rebuild期间GPU bufRender（含旧封面变形数据）不被VS读取
-    // 这是防止首帧乱模的关键保护，不可移除
-    s_deformClearCountdown = 5;
+    // 倒计时：确保异步rebuild期间GPU bufRender（含旧封面变形数据）不被VS读取
+    // 只在cd==0时设值；cd>0说明前一次rebuild保护期还在进行中，不重设
+    // 修复: 快速切图时needRebuild反复触发, cd被反复重设导致永远不递减→布料卡死
+    // cd=2: 异步rebuild通常1帧完成+upload，2帧保护足够防止旧变形数据闪烁
+    if (s_deformClearCountdown == 0)
+      s_deformClearCountdown = 2;
 #endif
 
     // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从全图布料→混合)
@@ -549,11 +553,13 @@ bool checkSoftBodyRebuild() {
                        (g_config.clothEnabled || s_clothOverride) &&
                        !s_clothForceDisable;
 
-    // 曲线存在时永远混合模式(曲线=柔体 + 曲线外=布料)
-    // 无曲线时纯布料模式
+    // 路径选择:
+    // - 无曲线的全图布料: 同步路径 (rebuildFullMesh ~4ms, 可接受)
+    //   异步线程在vsync=0时可能得不到CPU时间, 导致3帧延迟→布料冲击超时
+    // - 有曲线的混合模式: 异步路径 (rebuildHybrid ~15ms, physDiv=256)
     int meshDiv = s_meshDiv;
-    bool hybrid = hasCurves;
-    bool cloth = !hasCurves && clothActive;
+    bool hybrid = clothActive && hasCurves;  // 仅混合模式走异步
+    bool cloth = clothActive && !hasCurves;  // 纯全图布料走同步
     auto curvesCopy = curves;
 
 #ifdef FCC_USE_DX11
@@ -583,11 +589,9 @@ bool checkSoftBodyRebuild() {
     if (cloth || (!hybrid && !cloth)) {
       // ================================================================
       // 同步路径: 纯布料(physDiv=64, <5ms)或清空
-      // 废弃进行中的hybrid异步结果，绝不阻塞等待旧线程（旧实现会卡数秒）
-      // 异步线程只写scratch，世代不匹配则丢弃，无数据竞争
       // ================================================================
       s_rebuildGen.fetch_add(1, std::memory_order_acq_rel);
-      s_rebuildResultReady = false;
+      s_rebuildResultReady.store(false, std::memory_order_release);
       s_rebuildPending.store(false, std::memory_order_release);
       s_awaitingAsyncRebuild = false;
       if (s_rebuildRunning.load(std::memory_order_acquire)) {
@@ -595,7 +599,6 @@ bool checkSoftBodyRebuild() {
       }
 
       {
-        // 锁仅与异步线程的短时swap互斥；不会等到hybrid重建结束
         std::lock_guard<std::mutex> lk(s_rebuildMutex);
         if (cloth) {
           g_softbody.hybridMode = false;
@@ -632,90 +635,95 @@ bool checkSoftBodyRebuild() {
       // 同步rebuild: 同帧完成uploadToGPU，数据正确，不需要countdown保护
       s_deformClearCountdown = 0;
 
-    } else if (s_rebuildRunning.load(std::memory_order_acquire)) {
-      s_rebuildPending.store(true, std::memory_order_release);
-      s_awaitingAsyncRebuild = true;
     } else {
       // ================================================================
-      // 异步路径: 仅混合模式(有曲线, physDiv=256≈65K质点+曲线相交)
+      // 异步路径: 所有hybrid/cloth激活时走此路径
       // 在私有scratch上重建，完成后短时加锁swap；世代不匹配则丢弃
       // ================================================================
-      s_rebuildRunning.store(true, std::memory_order_release);
-      s_rebuildPending.store(false, std::memory_order_release);
-      s_rebuildResultReady = false;
-      s_awaitingAsyncRebuild = true;
-      const uint64_t gen = s_rebuildGen.load(std::memory_order_acquire);
-      const bool applyImpulse = g_softbody.applyImpulse;
-      const float imgMinX = std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f);
-      const float imgMaxX = std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f);
-      const float imgMinY = std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f);
-      const float imgMaxY = std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f);
-
-      std::thread([meshDiv, gen, applyImpulse, imgMinX, imgMaxX, imgMinY,
-                   imgMaxY, curvesCopy = std::move(curvesCopy)]() {
-        SoftBodyDeformer local;
-        local.hybridMode = true;
-        local.fullMeshMode = true;
-        local.applyImpulse = applyImpulse;
-        local.setCurves(curvesCopy);
-        local.setImageBounds(imgMinX, imgMaxX, imgMinY, imgMaxY);
-        double tRb = platformGetTime();
-        local.rebuild(meshDiv);
-        local.computeRenderVertices();
-        dbgPrint("[rebuild计时] hybrid异步段: %.1fms\n",
-                 (platformGetTime() - tRb) * 1000.0);
-
-        std::lock_guard<std::mutex> lk(s_rebuildMutex);
-        if (gen == s_rebuildGen.load(std::memory_order_acquire)) {
-          g_softbody = std::move(local);
-          s_rebuildResultReady = true;
-        } else {
-          dbgPrint("[物理rebuild] 丢弃过期hybrid结果 gen=%llu cur=%llu\n",
-                   (unsigned long long)gen,
-                   (unsigned long long)s_rebuildGen.load(std::memory_order_relaxed));
+      // 如果旧rebuild还在运行，短暂等待完成（通常4-15ms）
+      if (s_rebuildRunning.load(std::memory_order_acquire)) {
+        s_rebuildGen.fetch_add(1, std::memory_order_acq_rel);
+        double tWait = platformGetTime();
+        while (s_rebuildRunning.load(std::memory_order_acquire)) {
+          if (platformGetTime() - tWait > 0.05) {
+            dbgPrint("[物理rebuild] 等待旧rebuild超时50ms!\n");
+            break;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        s_rebuildRunning.store(false, std::memory_order_release);
-      }).detach();
+        s_rebuildResultReady.store(false, std::memory_order_release);
+      }
+      // 启动新异步rebuild
+      {
+        s_rebuildRunning.store(true, std::memory_order_release);
+        s_rebuildResultReady.store(false, std::memory_order_release);
+        s_awaitingAsyncRebuild = true;
+        const uint64_t gen = s_rebuildGen.load(std::memory_order_acquire);
+        const bool applyImpulse = g_softbody.applyImpulse;
+        const float imgMinX = std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f);
+        const float imgMaxX = std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f);
+        const float imgMinY = std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f);
+        const float imgMaxY = std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f);
+
+        std::thread([meshDiv, gen, applyImpulse, imgMinX, imgMaxX, imgMinY,
+                     imgMaxY, curvesCopy = std::move(curvesCopy)]() {
+          SoftBodyDeformer local;
+          local.hybridMode = true;
+          local.fullMeshMode = true;
+          local.applyImpulse = applyImpulse;
+          local.setCurves(curvesCopy);
+          local.setImageBounds(imgMinX, imgMaxX, imgMinY, imgMaxY);
+          double tRb = platformGetTime();
+          local.rebuild(meshDiv);
+          local.computeRenderVertices();
+          dbgPrint("[rebuild计时] hybrid异步段: %.1fms\n",
+                   (platformGetTime() - tRb) * 1000.0);
+
+          std::lock_guard<std::mutex> lk(s_rebuildMutex);
+          if (gen == s_rebuildGen.load(std::memory_order_acquire)) {
+            g_softbody = std::move(local);
+            s_rebuildResultReady.store(true, std::memory_order_release);
+          } else {
+            dbgPrint("[物理rebuild] 丢弃过期hybrid结果 gen=%llu cur=%llu\n",
+                     (unsigned long long)gen,
+                     (unsigned long long)s_rebuildGen.load(std::memory_order_relaxed));
+          }
+          s_rebuildRunning.store(false, std::memory_order_release);
+        }).detach();
+      }
+      // 异步rebuild已启动: 清除needRebuild标志
+      // 如果rebuild线程极快完成（全图布料3-5ms），同帧内resultReady=true时
+      // 需要needRebuild=false才能正常处理结果（否则被line 722丢弃）
+      needRebuild = false;
     }
-#endif // FCC_USE_DX11
   }
+#endif // FCC_USE_DX11
 
 #ifdef FCC_USE_DX11
-  // 主线程: 检查异步rebuild是否完成，完成则上传GPU
-  // 修复C: 当 needRebuild=true 时，竞态条件可能导致旧的rebuild线程
-  // 在清除 s_rebuildResultReady 之后又将其设为 true。
-  // 此时处理旧结果是错误的（参数不匹配当前封面），必须丢弃。
-  if (s_rebuildResultReady) {
-    if (needRebuild) {
+  // 主线程: 检查异步rebuild是否完成
+  if (s_rebuildResultReady.load(std::memory_order_acquire)) {
+    std::lock_guard<std::mutex> lk(s_rebuildMutex);
+    // 锁内二次确认（防止读到旧值后线程又被修改）
+    if (!s_rebuildResultReady.load(std::memory_order_relaxed)) {
+      // 已被其他路径处理
+    } else if (needRebuild) {
       // 旧rebuild线程竞态完成 — 结果已过时，丢弃
-      std::lock_guard<std::mutex> lk(s_rebuildMutex);
-      s_rebuildResultReady = false;
+      s_rebuildResultReady.store(false, std::memory_order_release);
       // 保持 s_gpuUploaded=true，阻止 uploadToGPU/stepPhysics 使用旧数据
     } else {
-      std::lock_guard<std::mutex> lk(s_rebuildMutex);
-      s_rebuildResultReady = false;
-      if (s_rebuildPending.load(std::memory_order_acquire)) {
-        s_rebuildPending.store(false, std::memory_order_release);
-        s_lastTextureId = (ImTextureID)0;
-        s_gpuUploaded = true;
-        s_awaitingAsyncRebuild = true;
-      } else {
-        s_gpuUploaded = false;
-        s_awaitingAsyncRebuild = false;
-        // 上传初始平坦VBO
-        if (render::g_backend && g_mesh != render::INVALID_MESH &&
-            g_softbody.vertexCount > 0)
-          render::g_backend->updateMeshVertices(
-              g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
-      }
+      s_rebuildResultReady.store(false, std::memory_order_release);
+      // 正常完成: 标记数据已就绪
+      s_gpuUploaded = false;
+      s_awaitingAsyncRebuild = false;
+      // 上传初始平坦VBO
+      if (render::g_backend && g_mesh != render::INVALID_MESH &&
+          g_softbody.vertexCount > 0)
+        render::g_backend->updateMeshVertices(
+            g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+      // 锁内uploadToGPU: g_softbody数据在此期间不会被异步线程修改
+      // （异步线程需要获取同一个锁才能swap）
+      uploadToGPU();
     }
-  }
-  // 异步被世代废弃后不会置 resultReady；若仍有pending则下一帧强制rebuild
-  if (!s_rebuildRunning.load(std::memory_order_acquire) &&
-      s_rebuildPending.load(std::memory_order_acquire)) {
-    s_rebuildPending.store(false, std::memory_order_release);
-    s_lastTextureId = (ImTextureID)0;
-    s_awaitingAsyncRebuild = true;
   }
   if (s_useGPU.load(std::memory_order_acquire) && g_softbody.active && !s_gpuUploaded) {
     std::lock_guard<std::mutex> lk(s_rebuildMutex);
@@ -733,6 +741,22 @@ void updateSoftBody(float dt) {
   if (!s_initialized)
     initSoftBodyRender();
   bool rebuildTriggered = checkSoftBodyRebuild();
+
+  // cd递减: 无条件递减, 独立于needRebuild/await状态
+  if (s_deformClearCountdown > 0)
+    s_deformClearCountdown--;
+
+#ifdef FCC_USE_DX11
+  // 安全网: checkSoftBodyRebuild可能因resultReady处理设gpuUploaded=false后
+  // uploadToGPU因时序问题未执行, 此处强制补偿
+  // 必须在锁内: 防止异步rebuild线程swap g_softbody时数据竞争
+  if (s_useGPU.load(std::memory_order_acquire) && g_softbody.active &&
+      !s_gpuUploaded && !s_awaitingAsyncRebuild && g_softbody.particleCount > 0) {
+    std::lock_guard<std::mutex> lk(s_rebuildMutex);
+    uploadToGPU();
+  }
+#endif
+
   if (rebuildTriggered)
     return;
   // sbEnabled只控制布料, 不影响全图布料 — 不在这里return
@@ -1117,11 +1141,9 @@ void updateSoftBody(float dt) {
         // 交互是一次性的, 步进后清除 (drag每帧重新设置)
         clearGPUInteraction();
 
-        // countdown>0时（预留安全期）不绑定deform buffer
-        // 正常情况countdown=0: rebuild完成后uploadToGPU上传全新正确的
-        // 粒子/约束/穹顶数据，stepPhysics产出正确的renderUAV，可立即绑定
+        // cd>0: deform buffer保持清除(cd递减已在updateSoftBody开头处理)
+        // cd==0: 绑定GPU输出缓冲到VS — 零CPU回读
         if (s_deformClearCountdown > 0) {
-          s_deformClearCountdown--;
           s_gpuActive = false;
           if (render::g_backend)
             render::g_backend->setDeformBuffer(nullptr, 0);
@@ -1210,3 +1232,30 @@ float getClothWindForceY() { return s_clothWindForceY; }
 bool isBreezeActive() { return s_windActive && s_windRuntimeEnabled && !s_directWindActive; }
 float getBreezeForceX() { return s_breezeForceX; }
 float getBreezeForceY() { return s_breezeForceY; }
+
+// 布料内部调试状态 (测试诊断用)
+SoftBodyDebugState getSoftBodyDebugState() {
+  SoftBodyDebugState s = {};
+  s.active = g_softbody.active;
+  s.particleCount = g_softbody.particleCount;
+  s.hybridMode = g_softbody.hybridMode;
+  s.physDiv = g_softbody.physDiv;
+#ifdef FCC_USE_DX11
+  s.gpuActive = s_gpuActive;
+  s.gpuUploaded = s_gpuUploaded;
+  s.awaitingRebuild = s_awaitingAsyncRebuild;
+  s.deformCountdown = s_deformClearCountdown;
+  s.clothForceDisable = s_clothForceDisable;
+  s.clothOverride = s_clothOverride;
+  s.meshDiv = s_meshDiv;
+#else
+  s.gpuActive = false;
+  s.gpuUploaded = true;
+  s.awaitingRebuild = false;
+  s.deformCountdown = 0;
+  s.clothForceDisable = false;
+  s.clothOverride = false;
+  s.meshDiv = 0;
+#endif
+  return s;
+}

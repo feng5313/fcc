@@ -50,10 +50,13 @@ void showImage(int idx) {
         return;
     }
 
+
+
     idx = v.images.setCurrentIndex(idx);
 
     if (!v.currentSource.empty()) g_prevSource = v.currentSource;
     std::string newSource = v.images.source(idx);
+
     g_overlay.setCurrentImage(newSource);  // 先加载元数据(旋转+曲线)到imageRotations
 
     // 然后再读取旋转（此时已从元数据加载）

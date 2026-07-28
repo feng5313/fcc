@@ -32,6 +32,10 @@
 #include <string>
 #include <cstring>
 #include <vector>
+#include <fstream>
+#include <mutex>
+#include <atomic>
+#include <thread>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -59,6 +63,43 @@ static bool s_popupRectValid = false;
 
 // 延迟打开封面文件选择对话框
 static bool s_pendingCoverFileDlg = false;
+
+// 延迟下载歌词：异步入队 Lua 任务 + 轮询结果
+static bool s_pendingDownloadLyrics = false;
+static int64_t s_luaTaskId = 0;      // 当前等待的 Lua 任务 ID (>0 = pending)
+static std::string s_luaTaskPath;     // 当前任务对应的音乐文件路径
+
+// fcc_lua_exec / fcc_lua_poll 函数指针类型
+typedef int64_t (*lua_exec_fn)(const char*);
+typedef int64_t (*lua_poll_fn)(char*, int);
+
+// 获取 Lua 插件导出函数 (缓存函数指针)
+static lua_exec_fn getLuaExec() {
+    static lua_exec_fn fn = nullptr;
+    if (!fn) {
+        HMODULE h = LoadLibraryA("plugins/fcc_lua_plugin.dll");
+        if (!h) h = LoadLibraryA("fcc_lua_plugin.dll");
+        if (h) fn = (lua_exec_fn)GetProcAddress(h, "fcc_lua_exec");
+    }
+    return fn;
+}
+static lua_poll_fn getLuaPoll() {
+    static lua_poll_fn fn = nullptr;
+    if (!fn) {
+        HMODULE h = LoadLibraryA("plugins/fcc_lua_plugin.dll");
+        if (!h) h = LoadLibraryA("fcc_lua_plugin.dll");
+        if (h) fn = (lua_poll_fn)GetProcAddress(h, "fcc_lua_poll");
+    }
+    return fn;
+}
+
+// 延迟保存内嵌歌词
+static bool s_pendingSaveEmbeddedLyrics = false;
+// 后台保存结果反馈（线程安全：后台线程写原子flag+string，主线程读取并清零）
+static std::atomic<int> s_saveEmbeddedResult{0}; // 0=未完成, 1=成功, -1=失败
+static std::mutex s_saveEmbeddedMsgMutex;
+static std::string s_saveEmbeddedMsg;
+
 // 封面按钮屏幕位置（用于弹出框居中基准）
 static float s_coverBtnX = 0, s_coverBtnW = 0;
 
@@ -802,18 +843,11 @@ bool renderMusicControlPanel() {
       curX+=pbS+gap;
      }
 
-    // ── 歌词开关 ──
+    // ── 歌词按钮：始终弹出菜单（歌词开关 + 下载歌词 + 歌词源） ──
     if(showLyrics) {
      ImGui::SetCursorScreenPos({curX,btnY});
      if(iconBtn("##mlyr",IC_Lyrics,{pbS,pbS},s_lyricsVisible?a:(a/2),s_lyricsVisible)){
-         int srcCount = media::musicLyricsSourceCount();
-         if(srcCount > 2) {
-             // 多源：弹出选择列表
-             ImGui::OpenPopup("##mlyrpop");
-         } else {
-             // 单源或无源：切换显示
-             s_lyricsVisible=!s_lyricsVisible;
-         }
+         ImGui::OpenPopup("##mlyrpop");
          v.needsUpdate=true;setPanelResident(v);
      }
      curX+=pbS+gap;
@@ -997,65 +1031,87 @@ bool renderMusicControlPanel() {
      }
     }
 
-    // ── 歌词源选择弹出小窗 ──
+    // ── 歌词菜单弹出小窗（下载 + 保存 + 源选择，"无歌词"源即关闭显示） ──
     {
         int srcCount = media::musicLyricsSourceCount();
-        if(srcCount > 2) {
-            int curSrc = media::musicLyricsSelectedSource();
-            float popW = 200.0f;
-            float itemH = std::max(24.0f, btnS);
-            // +1 for "显示/隐藏歌词" toggle item
-            float popH = itemH * (srcCount + 1);
-            float popX = std::clamp(s_pX + panelW * 0.5f - popW * 0.5f, s_pX + 8.0f, s_pX + s_pW - popW - 8.0f);
-            float popY = btnY - popH - 2;
-            if(popY < 0) popY = s_pY + s_pH + 2;
+        int curSrc = media::musicLyricsSelectedSource();
+        float popW = 200.0f;
+        float itemH = std::max(24.0f, btnS);
+        // 布局: 下载(1) + 保存(1) + 分隔线(1) + 歌词源(srcCount) = srcCount + 3
+        float popH = itemH * (srcCount + 3);
+        float popX = std::clamp(s_pX + panelW * 0.5f - popW * 0.5f, s_pX + 8.0f, s_pX + s_pW - popW - 8.0f);
+        float popY = btnY - popH - 2;
+        if(popY < 0) popY = s_pY + s_pH + 2;
 
-            ImGui::SetNextWindowPos({popX, popY});
-            ImGui::SetNextWindowSize({popW, popH});
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{4,2});
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,4);
-            ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(15,15,20,235));
-            if(ImGui::BeginPopup("##mlyrpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
-                  ImGuiWindowFlags_NoMove)){
-                {ImRect pr=ImGui::GetCurrentWindow()->Rect();
-                 s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
-                ImFont* pfont=ImGui::GetFont();
-                float pfs=ImGui::GetFontSize();
+        ImGui::SetNextWindowPos({popX, popY});
+        ImGui::SetNextWindowSize({popW, popH});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{4,2});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,4);
+        ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(15,15,20,235));
+        if(ImGui::BeginPopup("##mlyrpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
+              ImGuiWindowFlags_NoMove)){
+            {ImRect pr=ImGui::GetCurrentWindow()->Rect();
+             s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
+            ImFont* pfont=ImGui::GetFont();
+            float pfs=ImGui::GetFontSize();
 
-                // 显示/隐藏歌词开关
-                {
-                    const char* toggleLabel = s_lyricsVisible ? _("隐藏歌词") : _("显示歌词");
-                    ImVec2 ipos=ImGui::GetCursorScreenPos();
-                    ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
-                    ImGuiID iid=ImGui::GetID("##mlyrtoggle");
-                    ImGui::ItemSize({popW-8,itemH},0);
-                    if(ImGui::ItemAdd(ibb,iid)){
-                        bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
-                        ImDrawList* idl=ImGui::GetWindowDrawList();
-                        ImU32 ibg=iclicked?cAct(255):(ihov?cHov(255):0);
-                        if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
-                        ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,toggleLabel);
-                        ImU32 icol = IM_COL32(100,200,255,255);
-                        idl->AddText(pfont,pfs,{ibb.Min.x+10,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},icol,toggleLabel);
-                        if(iclicked){
-                            s_lyricsVisible=!s_lyricsVisible;
-                            ImGui::CloseCurrentPopup();
-                            setPanelResident(v);
-                        }
+            // 下载歌词
+            {
+                const char* dlLabel = _("下载歌词");
+                ImVec2 ipos=ImGui::GetCursorScreenPos();
+                ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
+                ImGuiID iid=ImGui::GetID("##mlyrdownload");
+                ImGui::ItemSize({popW-8,itemH},0);
+                if(ImGui::ItemAdd(ibb,iid)){
+                    bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
+                    ImDrawList* idl=ImGui::GetWindowDrawList();
+                    ImU32 ibg=iclicked?cAct(255):(ihov?cHov(255):0);
+                    if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
+                    ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,dlLabel);
+                    ImU32 icol = IM_COL32(100,200,255,255);
+                    idl->AddText(pfont,pfs,{ibb.Min.x+10,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},icol,dlLabel);
+                    if(iclicked){
+                        ImGui::CloseCurrentPopup();
+                        setPanelResident(v);
+                        s_pendingDownloadLyrics = true;
                     }
                 }
+            }
 
-                // 分隔线
-                {
-                    ImVec2 sp=ImGui::GetCursorScreenPos();
-                    ImDrawList* idl=ImGui::GetWindowDrawList();
-                    idl->AddLine({sp.x,sp.y},{sp.x+popW-8,sp.y},IM_COL32(60,60,70,200),1.0f);
-                    ImGui::ItemSize({popW-8,2},0);
+            // 保存为内嵌歌词
+            {
+                const char* svLabel = _("保存为内嵌歌词");
+                ImVec2 spos=ImGui::GetCursorScreenPos();
+                ImRect sbb(spos,{spos.x+popW-8,spos.y+itemH});
+                ImGuiID sid=ImGui::GetID("##mlyrsaveembedded");
+                ImGui::ItemSize({popW-8,itemH},0);
+                if(ImGui::ItemAdd(sbb,sid)){
+                    bool shov,sheld; bool sclicked=ImGui::ButtonBehavior(sbb,sid,&shov,&sheld);
+                    ImDrawList* sdl=ImGui::GetWindowDrawList();
+                    ImU32 sbg=sclicked?cAct(255):(shov?cHov(255):0);
+                    if(sbg) sdl->AddRectFilled(sbb.Min,sbb.Max,sbg,2.0f);
+                    ImVec2 stsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,svLabel);
+                    ImU32 scol=IM_COL32(100,220,150,255);
+                    sdl->AddText(pfont,pfs,{sbb.Min.x+10,sbb.Min.y+itemH*0.5f-stsz.y*0.5f},scol,svLabel);
+                    if(sclicked){
+                        ImGui::CloseCurrentPopup();
+                        setPanelResident(v);
+                        s_pendingSaveEmbeddedLyrics = true;
+                    }
                 }
+            }
 
-                // 歌词源列表
+            // 分隔线
+            {
+                ImVec2 sp=ImGui::GetCursorScreenPos();
+                ImDrawList* idl=ImGui::GetWindowDrawList();
+                idl->AddLine({sp.x,sp.y},{sp.x+popW-8,sp.y},IM_COL32(60,60,70,200),1.0f);
+                ImGui::ItemSize({popW-8,2},0);
+            }
+
+            // 歌词源列表
                 for(int si=0; si<srcCount; si++){
                     std::string lbl = media::musicLyricsSourceLabel(si);
                     if(si==0) lbl = _("无歌词");  // i18n
@@ -1089,11 +1145,10 @@ bool renderMusicControlPanel() {
                         }
                     }
                 }
-                ImGui::EndPopup();
-            }
-            ImGui::PopStyleColor();
-            ImGui::PopStyleVar(4);
+            ImGui::EndPopup();
         }
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(4);
     }
 
     // ── 封面选择弹出小窗 ──
@@ -1334,6 +1389,120 @@ bool renderMusicControlPanel() {
             setPanelResident(v);
         }
 #endif
+    }
+
+    // 异步歌词下载：入队 Lua 任务（主线程不阻塞）
+    if(s_pendingDownloadLyrics){
+        s_pendingDownloadLyrics = false;
+        std::string curPath = v.currentSource;
+        if(!curPath.empty()){
+            // 使用Lua长括号字符串[[]]避免反斜杠转义问题(Windows路径\d等)
+            // 但路径中可能包含]]，需要处理：替换]]为] ]（极端罕见情况）
+            std::string safePath = curPath;
+            for(size_t pos = 0; (pos = safePath.find("]]", pos)) != std::string::npos; )
+                safePath.replace(pos, 2, "] ]");
+            std::string code = "fcc.download_lyrics([[" + safePath + "]])";
+            auto fn = getLuaExec();
+            if(fn){
+                s_luaTaskId = fn(code.c_str());
+                s_luaTaskPath = curPath;
+            }
+            v.needsUpdate = true;
+            setPanelResident(v);
+        }
+    }
+
+    // 轮询 Lua 任务结果（主线程，非阻塞）
+    if(s_luaTaskId > 0){
+        auto pollFn = getLuaPoll();
+        if(pollFn){
+            char buf[4096];
+            int64_t resultId = pollFn(buf, sizeof(buf));
+            if(resultId > 0){
+                // 任务完成 — 重建歌词以加载新下载的 .lrc 文件
+                s_luaTaskId = 0;
+                std::string donePath = s_luaTaskPath;
+                s_luaTaskPath.clear();
+                if(!donePath.empty()){
+                    media::musicLyricsBuild(donePath);
+                    s_lyricsVisible = true; // 确保歌词显示
+                }
+            }
+            // resultId == 0: 无结果，跳过，下一帧继续轮询
+        }
+    }
+
+    // 后台保存内嵌歌词结果反馈（主线程检查）
+    if(s_saveEmbeddedResult.load() != 0){
+        int result = s_saveEmbeddedResult.exchange(0);
+        std::string msg;
+        {std::lock_guard<std::mutex> lk(s_saveEmbeddedMsgMutex); msg = s_saveEmbeddedMsg;}
+        if(result > 0){
+            v.showToast(msg.empty() ? "歌词已保存到文件" : msg);
+            // 保存成功后重建歌词以刷新
+            if(!v.currentSource.empty()){
+                media::musicLyricsBuild(v.currentSource);
+            }
+        } else {
+            v.showToast(msg.empty() ? "保存失败" : msg);
+        }
+        v.needsUpdate = true;
+    }
+
+    // 延迟处理保存内嵌歌词（读取同名 .lrc 文件，写入音乐文件标签）
+    if(s_pendingSaveEmbeddedLyrics){
+        s_pendingSaveEmbeddedLyrics = false;
+        std::string curPath = v.currentSource;
+        if(!curPath.empty()){
+            // 构造 .lrc 文件路径
+            size_t dotPos = curPath.rfind('.');
+            std::string lrcPath;
+            if(dotPos != std::string::npos){
+                lrcPath = curPath.substr(0, dotPos) + ".lrc";
+            } else {
+                lrcPath = curPath + ".lrc";
+            }
+            // 读取 .lrc 文件 (Windows: UTF-8→UTF-16 宽字符路径以支持中文)
+            std::string lrcContent;
+            bool lrcLoaded = false;
+#ifdef _WIN32
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, lrcPath.c_str(), -1, nullptr, 0);
+            if(wlen > 0){
+                std::wstring wlrcPath(wlen, 0);
+                MultiByteToWideChar(CP_UTF8, 0, lrcPath.c_str(), -1, &wlrcPath[0], wlen);
+                std::ifstream lrcFile(wlrcPath.c_str(), std::ios::binary);
+                if(lrcFile.is_open()){
+                    lrcContent.assign((std::istreambuf_iterator<char>(lrcFile)),
+                                      std::istreambuf_iterator<char>());
+                    lrcFile.close();
+                    lrcLoaded = true;
+                }
+            }
+#else
+            std::ifstream lrcFile(lrcPath, std::ios::binary);
+            if(lrcFile.is_open()){
+                lrcContent.assign((std::istreambuf_iterator<char>(lrcFile)),
+                                  std::istreambuf_iterator<char>());
+                lrcFile.close();
+                lrcLoaded = true;
+            }
+#endif
+            if(lrcLoaded && !lrcContent.empty()){
+                v.showToast("正在保存歌词...");
+                // 在后台线程保存（文件IO可能较慢）
+                s_saveEmbeddedResult.store(0);
+                std::thread([curPath, lrcContent](){
+                    bool ok = media::musicLyricsSaveEmbedded(curPath, lrcContent);
+                    s_saveEmbeddedResult.store(ok ? 1 : -1);
+                    {std::lock_guard<std::mutex> lk(s_saveEmbeddedMsgMutex);
+                     s_saveEmbeddedMsg = ok ? "歌词已保存到文件" : "保存失败（文件可能被占用）";}
+                }).detach();
+            } else {
+                v.showToast("无 .lrc 歌词文件，请先下载歌词");
+            }
+            v.needsUpdate = true;
+            setPanelResident(v);
+        }
     }
 
     if(mouseInTrig){v.needsUpdate=true;s_lastMoveT=v.currentTime;}

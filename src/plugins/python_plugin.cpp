@@ -470,6 +470,10 @@ static PyObject* py_navigate_file(PyObject*, PyObject* args) {
     int d;  PyArg_ParseTuple(args, "i", &d);
     g_host->navigate_file(d);  Py_RETURN_NONE;
 }
+static PyObject* py_navigate_to(PyObject*, PyObject* args) {
+    int idx;  PyArg_ParseTuple(args, "i", &idx);
+    g_host->navigate_to(idx);  Py_RETURN_NONE;
+}
 static PyObject* py_get_file_count(PyObject*, PyObject*) {
     return PyLong_FromLong(g_host->get_file_count());
 }
@@ -742,6 +746,7 @@ static PyMethodDef fcc_methods[] = {
     // Files
     {"get_current_file_path",    py_get_current_file_path,    METH_NOARGS,  "Get current file path"},
     {"navigate_file",            py_navigate_file,            METH_VARARGS,  "Navigate files: +1/-1"},
+    {"navigate_to",              py_navigate_to,              METH_VARARGS,  "Navigate to absolute file index"},
     {"get_file_count",           py_get_file_count,           METH_NOARGS,  "Get total file count"},
     {"get_current_file_index",   py_get_current_file_index,   METH_NOARGS,  "Get current file index"},
     // System

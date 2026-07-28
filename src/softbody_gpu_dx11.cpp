@@ -851,7 +851,7 @@ void uploadParticles(const GPUParticleInit *particles, int count, int gridDiv,
       if (s_srvPz) { s_srvPz->Release(); s_srvPz = nullptr; }
     }
     if (!s_bufPz) {
-      s_bufPz = createSB(metaCount, 4);
+      s_bufPz = createSB(metaCount, 16); // float4 = 16 bytes (RWStructuredBuffer<float4> in shader)
       s_uavPz = createUAV(s_bufPz);
       s_srvPz = createSRV(s_bufPz);
     }
@@ -933,10 +933,17 @@ void uploadDomeZ(const float *domeZ, int count) {
 
   // Initialize bufPz with domeZ values (rest z = initial z position)
   if (s_bufPz) {
-    // Pack domeZ into float4 (only x used, yzw=0)
-    std::vector<f4> pzData(count);
-    for (int i = 0; i < count; i++)
-      pzData[i] = {domeZ[i], domeZ[i], 0.0f, 0.0f}; // x=current z, y=prev z
+    // bufPz 大小 = s_maxParticles (由 uploadParticles 创建)
+    // UpdateSubresource(pDstBox=nullptr) 要求源数据 = 目标缓冲区大小
+    int pzCount = s_maxParticles;
+    if (pzCount < count) pzCount = count;
+    std::vector<f4> pzData(pzCount);
+    for (int i = 0; i < pzCount; i++) {
+      if (i < count)
+        pzData[i] = {domeZ[i], domeZ[i], 0.0f, 0.0f}; // x=current z, y=prev z
+      else
+        pzData[i] = {0, 0, 0, 0};
+    }
     g_dx11.context->UpdateSubresource(s_bufPz, 0, nullptr, pzData.data(), 0, 0);
   }
 }
