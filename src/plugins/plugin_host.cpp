@@ -35,6 +35,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
 #endif
 
 #include <cstring>
@@ -873,22 +874,37 @@ static bool cb_move_file(const char* src, const char* dst) {
 }
 static bool cb_delete_file(const char* path) {
     if (!path) return false;
-#ifdef _WIN32
-    extern HWND g_hwnd;
     std::string spath(path);
+
+    // If deleting the currently open media, release mpv's file handle first.
+    // Otherwise SHFileOperation can block indefinitely on a locked file.
+    if ((g_viewer.isMusic || g_viewer.isVideo) && g_viewer.currentSource == spath) {
+        auto* mpv = PluginHost::instance().mpv();
+        auto* vh = (VideoPluginHandle*)PluginHost::instance().videoHandle();
+        if (mpv && mpv->stop && vh) {
+            mpv->stop(vh);
+#ifdef _WIN32
+            Sleep(50);
+#endif
+        }
+    }
+
+#ifdef _WIN32
     int wlen = MultiByteToWideChar(CP_UTF8, 0, spath.c_str(), -1, nullptr, 0);
     std::wstring wpath(wlen, 0);
     MultiByteToWideChar(CP_UTF8, 0, spath.c_str(), -1, wpath.data(), wlen);
     wpath.push_back(L'\0');
     SHFILEOPSTRUCTW fos = {};
-    fos.hwnd = g_hwnd;
+    // hwnd MUST be null here: calling SHFileOperation with the app hwnd from
+    // inside an ImGui/plugin draw callback nests a message pump and deadlocks.
+    fos.hwnd = nullptr;
     fos.wFunc = FO_DELETE;
     fos.pFrom = wpath.c_str();
-    fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
+    fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
     return SHFileOperationW(&fos) == 0;
 #else
     std::error_code ec;
-    return fs::remove(utf8ToPath(std::string(path)), ec);
+    return fs::remove(utf8ToPath(spath), ec);
 #endif
 }
 static bool cb_create_dir(const char* path) {
@@ -2220,6 +2236,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         BRIDGE_FN(set_loop);
         BRIDGE_FN(loop);
         m_mpvFuncs.eof_reached = RESOLVE_FN(dll, decltype(m_mpvFuncs.eof_reached), "vp_eof_reached");
+        m_mpvFuncs.stop = RESOLVE_FN(dll, decltype(m_mpvFuncs.stop), "vp_stop");
         BRIDGE_FN(track_count);
         BRIDGE_FN(track_info);
         BRIDGE_FN(set_sid);

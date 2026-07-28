@@ -124,6 +124,7 @@ public:
         void   (*set_loop)(VideoPluginHandle*, bool);
         bool   (*loop)(VideoPluginHandle*);
         bool   (*eof_reached)(VideoPluginHandle*);
+        void   (*stop)(VideoPluginHandle*);
         int    (*track_count)(VideoPluginHandle*);
         bool   (*track_info)(VideoPluginHandle*, int, char*, int, int*, char*, int, char*, int, bool*);
         void   (*set_sid)(VideoPluginHandle*, int);

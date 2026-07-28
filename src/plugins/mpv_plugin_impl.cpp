@@ -221,6 +221,10 @@ bool vp_is_paused(VideoPluginHandle* h) {
     try { return h->player->isPaused(); } catch(...) { return false; }
 }
 
+void vp_stop(VideoPluginHandle* h) {
+    if (h && h->player) try { h->player->stop(); } catch(...) {}
+}
+
 double vp_duration(VideoPluginHandle* h) {
     if (!h || !h->player) return 0;
     try { return h->player->duration(); } catch(...) { return 0; }

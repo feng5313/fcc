@@ -1116,11 +1116,19 @@ static void processKeyboard(double curTime) {
         std::wstring wpath(wlen, 0);
         MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
         wpath.push_back(L'\0');
+        // Release media file handle before recycle (mpv may lock the file).
+        if (v.isMusic || v.isVideo) {
+          auto *mpv = plugins().mpv();
+          auto *vh = (VideoPluginHandle *)plugins().videoHandle();
+          if (mpv && mpv->stop && vh)
+            mpv->stop(vh);
+        }
         SHFILEOPSTRUCTW fos = {};
-        fos.hwnd = g_hwnd;
+        // null hwnd: avoid nested message pump / UI deadlock with shell.
+        fos.hwnd = nullptr;
         fos.wFunc = FO_DELETE;
         fos.pFrom = wpath.c_str();
-        fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
+        fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
         int result = SHFileOperationW(&fos);
         if (result == 0) {
           std::string filename =

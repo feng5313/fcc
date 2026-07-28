@@ -132,7 +132,8 @@ M.requestToggle = false
 M.requestClose  = false
 M.ctxAction     = nil
 M.pendingNav    = nil
-M.pendingDelete = nil   -- deferred: path to remove from list after ui_end
+M.pendingDelete = nil   -- deferred: recycle + remove from list after ui_end
+M.pendingCopyFile = nil -- deferred: save-as dialog after ui_end
 M.snapNext      = false -- snap scroll to target on next renderFilmstrip (prevents open-jump)
 
 -- Thumbnail cache
@@ -224,8 +225,8 @@ local function pollThumbs()
 end
 
 -- ── Deferred context-menu actions ───────────────────────────────────────────
--- Note: delete/copy_path run inside ImGui frame (lightweight).
--- delete_file + remove_file_from_list are deferred to post-End (heavy: showImage).
+-- copy_path is fine mid-frame. copy_file (save dialog) and delete (SHFileOperation)
+-- must run after ui_end — shell APIs mid-ImGui deadlock the UI thread.
 local function processContextAction()
     if not M.ctxAction then return end
     local act = M.ctxAction
@@ -235,23 +236,11 @@ local function processContextAction()
         fcc.clipboard_copy_text(act.path)
         fcc.show_toast(tr("路径已复制") .. ": " .. fn)
     elseif act.type == "copy_file" then
-        local savePath = fcc.file_save_dialog(fn, fn)
-        if savePath and savePath ~= "" then
-            if fcc.copy_file(act.path, savePath) then
-                fcc.show_toast(tr("已复制到") .. ": " .. savePath)
-            else
-                fcc.show_toast(tr("复制失败"))
-            end
-        end
+        -- Defer file dialog to post-End
+        M.pendingCopyFile = act.path
     elseif act.type == "delete" then
-        -- Step 1: Move to recycle bin (lightweight, no texture loading)
-        if fcc.delete_file(act.path) then
-            fcc.show_toast(tr("已删除") .. ": " .. fn)
-            -- Step 2 deferred to post-End (remove_file_from_list calls showImage)
-            M.pendingDelete = act.path
-        else
-            fcc.show_toast(tr("删除失败"))
-        end
+        -- Defer recycle + unlist entirely to post-End
+        M.pendingDelete = act.path
     end
 end
 
@@ -631,19 +620,40 @@ local function renderUI()
         lastFileIdx = -1  -- force centerOn next frame
     end
 
-    -- Deferred delete: remove from list + auto-advance (after ui_end)
+    -- Deferred copy-to (file dialog after ui_end)
+    if M.pendingCopyFile then
+        local cpath = M.pendingCopyFile
+        M.pendingCopyFile = nil
+        local fn = cpath:match("[^/\\]+$") or cpath
+        local savePath = fcc.file_save_dialog(fn, fn)
+        if savePath and savePath ~= "" then
+            if fcc.copy_file(cpath, savePath) then
+                fcc.show_toast(tr("已复制到") .. ": " .. savePath)
+            else
+                fcc.show_toast(tr("复制失败"))
+            end
+        end
+    end
+
+    -- Deferred delete: recycle bin + remove from list (after ui_end)
     if M.pendingDelete then
         local dpath = M.pendingDelete
         M.pendingDelete = nil
-        local result = fcc.remove_file_from_list(dpath)
-        if result == 1 then
-            -- List empty — C++ already set shouldExit, just clean up UI
-            M.visible = false
-            fcc.set_fullscreen_ui(false)
-            m_wasVisible = false
+        local fn = dpath:match("[^/\\]+$") or dpath
+        if fcc.delete_file(dpath) then
+            fcc.show_toast(tr("已删除") .. ": " .. fn)
+            local result = fcc.remove_file_from_list(dpath)
+            if result == 1 then
+                -- List empty — C++ already set shouldExit, just clean up UI
+                M.visible = false
+                fcc.set_fullscreen_ui(false)
+                m_wasVisible = false
+            else
+                -- Force recenter on new current file next frame
+                lastFileIdx = -1
+            end
         else
-            -- Force recenter on new current file next frame
-            lastFileIdx = -1
+            fcc.show_toast(tr("删除失败"))
         end
     end
 end
