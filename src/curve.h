@@ -58,6 +58,23 @@ inline BezierCurve makeBezierCurve(std::vector<ImVec2> anchors) {
   return c;
 }
 
+/// 仅「布料」属性线框参与柔体/布料物理
+inline bool curveParticipatesInSoftbody(const BezierCurve &c) {
+  return c.objectKind == ObjectKind::Cloth;
+}
+
+inline size_t countSoftbodyCurves(const std::vector<BezierCurve> &curves) {
+  size_t n = 0;
+  for (const auto &c : curves)
+    if (curveParticipatesInSoftbody(c) && c.anchors.size() >= 3)
+      ++n;
+  return n;
+}
+
+inline bool hasSoftbodyCurves(const std::vector<BezierCurve> &curves) {
+  return countSoftbodyCurves(curves) > 0;
+}
+
 /// 当前图中「水面」线框 bit 掩码 (bit i = 第 i 条); 0 = 无水面 → 水波全图
 uint32_t waterSurfaceCurveBits();
 

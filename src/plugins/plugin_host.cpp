@@ -1474,7 +1474,7 @@ static int cb_physics_get_mesh_divisions() {
     return g_softbody.physDiv;
 }
 static bool cb_physics_has_curves() {
-    return !g_overlay.currentCurves().empty();
+    return hasSoftbodyCurves(g_overlay.currentCurves());
 }
 static bool cb_physics_has_airwave_settings() {
     auto it = g_overlay.imagePhysics.find(g_overlay.currentImage);

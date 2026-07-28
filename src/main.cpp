@@ -515,8 +515,8 @@ int main(int argc, char **argv) {
                            g_overlay.isDraggingCurve ||
                            g_overlay.hoverCurveIdx >= 0;
       bool hasVisibleCurves =
-          !g_overlay.currentCurves().empty(); // 有曲线就有布料，不管visible
-      bool softBodyActive = hasVisibleCurves; // 布料活跃=有曲线数???
+          hasSoftbodyCurves(g_overlay.currentCurves()); // 有布料线框才有柔体
+      bool softBodyActive = hasVisibleCurves; // 布料活跃=有布料属性线框
       if (animating)
         g_viewer.showInfoBar();
       bool needsRefresh = g_viewer.infoBarVisible;

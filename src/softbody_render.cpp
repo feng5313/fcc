@@ -360,9 +360,10 @@ bool checkSoftBodyRebuild() {
 
   // sbEnabled只控制布料(曲线), 不控制全图布料
   // sbEnabled=false: 跳过曲线布料, 全图布料照常
+  // 仅「布料」属性线框参与柔体；水面/天空等不计入
   const auto &curves = g_overlay.currentCurves();
   bool sbOn = g_config.sbEnabled;
-  size_t curCount = sbOn ? curves.size() : 0;
+  size_t curCount = sbOn ? countSoftbodyCurves(curves) : 0;
   bool imgChanged = g_overlay.currentImage != s_lastImage;
 
   SBConfigSnapshot curConfig = snapshotConfig();
@@ -448,16 +449,16 @@ bool checkSoftBodyRebuild() {
     needRebuild = true;
   }
 
-  // 线框独立物理参数变化检测: 比较当前所有曲线的physics参数快照
+  // 线框独立物理参数 / 物体属性变化检测
   {
     static std::string s_lastCurvePhysicsHash;
     std::string curHash;
     for (size_t ci = 0; ci < curves.size(); ci++) {
       const auto &ph = curves[ci].physics;
       char buf[128];
-      snprintf(buf, sizeof(buf), "%d:%.4f:%.4f:%.4f:%.4f|",
-               ph.active ? 1 : 0, ph.massMult, ph.damping, ph.stiffness,
-               ph.springK);
+      snprintf(buf, sizeof(buf), "%d:%d:%.4f:%.4f:%.4f:%.4f|",
+               (int)curves[ci].objectKind, ph.active ? 1 : 0, ph.massMult,
+               ph.damping, ph.stiffness, ph.springK);
       curHash += buf;
     }
     if (curHash != s_lastCurvePhysicsHash) {
@@ -576,7 +577,13 @@ bool checkSoftBodyRebuild() {
     int meshDiv = s_meshDiv;
     bool hybrid = hasCurves;
     bool cloth = !hasCurves && clothActive;
-    auto curvesCopy = curves;
+    // 仅传入布料属性线框；setCurves 内也会再过滤一层
+    std::vector<BezierCurve> curvesCopy;
+    curvesCopy.reserve(curves.size());
+    for (const auto &c : curves) {
+      if (curveParticipatesInSoftbody(c))
+        curvesCopy.push_back(c);
+    }
 
 #ifdef FCC_USE_DX11
     // 无条件上传平坦VBO：无论 s_rebuildRunning 是否 true 都必须执行。
@@ -788,7 +795,7 @@ void updateSoftBody(float dt) {
   // 力度包络: sin(π·t), t∈[0,1] → 0→max→0 渐进渐消
   s_windActive = false;
   float windScaleX = 0, windScaleY = 0;
-  bool windHasCurves = !g_overlay.currentCurves().empty();
+  bool windHasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
   
   // 直接风力覆盖模式 (插件声浪系统): 优先于微风随机触发
   // 声浪可作用于全图布料(无需曲线)，只要柔体活跃即可
@@ -909,7 +916,7 @@ void updateSoftBody(float dt) {
   s_smoothVelX = s_smoothVelX * (1.0f - smoothFactor) + dragVelX * smoothFactor;
   s_smoothVelY = s_smoothVelY * (1.0f - smoothFactor) + dragVelY * smoothFactor;
 
-  bool hasCurves = !g_overlay.currentCurves().empty();
+  bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
 
   if (hasCurves || g_softbody.active) {
 #ifdef FCC_USE_DX11

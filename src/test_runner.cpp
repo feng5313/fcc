@@ -608,8 +608,8 @@ static void testPhase7b_Run() {
             s_p7bTexChangedFrame = s_p7bFrameCnt;
         }
 
-        // 判断是否有布料
-        bool hasCurves = !g_overlay.currentCurves().empty();
+        // 判断是否有布料（仅「布料」属性线框）
+        bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
         bool clothActive = (g_viewer.textureId != 0 &&
                             (g_config.clothEnabled || sb.clothOverride) &&
                             !sb.clothForceDisable);

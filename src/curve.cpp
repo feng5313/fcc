@@ -96,7 +96,7 @@ void updateGlobalPhysicsDefaults() {
   if (!hasImagePhysics && !hasImageAirwave) {
     // idleMult=0可能是由曲线图片自动设置的(非用户选择)
     // 快照前恢复为1.0，防止污染全局默认值
-    bool hasCurves = !g_overlay.currentCurves().empty();
+    bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
     if (hasCurves)
       g_config.airwaveIdleMult = 1.0f;
     s_physicsDefaults.snapshotFromConfig(g_config);
@@ -322,7 +322,7 @@ void OverlayState::setCurrentImage(const std::string &path) {
       if (!prevHasPhysics && !prevHasAirwave) {
         // idleMult=0可能是由曲线图片自动设置的(非用户选择)
         // 快照前恢复为1.0，防止污染全局默认值
-        bool prevHadCurves = !currentCurves().empty();
+        bool prevHadCurves = hasSoftbodyCurves(currentCurves());
         if (prevHadCurves)
           g_config.airwaveIdleMult = 1.0f;
         ensurePhysicsDefaults();
@@ -359,7 +359,7 @@ void OverlayState::setCurrentImage(const std::string &path) {
     // 当前图片有柔体线框数据 + 无持久化声浪设置 → idleMult=0(关闭全图布料效果)
     // 当前图片无线框 + 无持久化声浪设置 → idleMult=1.0(启用全图布料效果)
     // 用户可通过声浪面板修改idleMult为非0并持久化(此时airwaveActive=true)
-    bool hasCurves = !currentCurves().empty();
+    bool hasCurves = hasSoftbodyCurves(currentCurves());
     bool hasAirwaveOverride = (pit != imagePhysics.end() && pit->second.airwaveActive);
     if (hasAirwaveOverride) {
       // idleMult已在上面从per-image覆盖中设置
@@ -2169,9 +2169,7 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
   if (curves.empty() && !g_overlay.isDrawing)
     return;
 
-  ImU32 curveColor = IM_COL32(33, 150, 243, 255);
   ImU32 handleColor = IM_COL32(255, 255, 255, 220);
-  ImU32 handleBorderColor = IM_COL32(33, 150, 243, 255);
   ImU32 hoverColor = IM_COL32(255, 193, 7, 255);
   int segmentsPerArc = 24;
 
@@ -2179,6 +2177,9 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     const auto &curve = curves[ci];
     if (curve.anchors.size() < 3)
       continue;
+
+    ImU32 curveColor = objectKindColor(curve.objectKind);
+    ImU32 handleBorderColor = curveColor;
 
     auto samples = sampleClosedCurve(curve.anchors, segmentsPerArc);
     for (auto &p : samples) {
@@ -2205,14 +2206,14 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
   }
 
   if (g_overlay.isDrawing && g_overlay.drawPoints.size() > 1) {
-    ImU32 drawColor = IM_COL32(33, 150, 243, 180);
+    ImU32 drawColor = objectKindColor(kDefaultObjectKind, 180);
     for (size_t i = 1; i < g_overlay.drawPoints.size(); i++) {
       dl->AddLine(g_overlay.drawPoints[i - 1], g_overlay.drawPoints[i],
                   drawColor, 2.0f);
     }
     if (g_overlay.drawPoints.size() > 2) {
       dl->AddLine(g_overlay.drawPoints.back(), g_overlay.drawPoints[0],
-                  IM_COL32(33, 150, 243, 80), 1.0f);
+                  objectKindColor(kDefaultObjectKind, 80), 1.0f);
     }
   }
 }

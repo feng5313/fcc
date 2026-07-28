@@ -1468,7 +1468,8 @@ void SoftBodyDeformer::rebuildFullMesh() {
 void SoftBodyDeformer::setCurves(const std::vector<BezierCurve> &inCurves) {
   curves.clear();
   for (const auto &c : inCurves) {
-    if (c.anchors.size() < 3)
+    // 非布料属性线框不参与柔体计算
+    if (!curveParticipatesInSoftbody(c) || c.anchors.size() < 3)
       continue;
     SoftBodyCurve sc;
     sc.physics = c.physics; // 复制线框独立物理参数

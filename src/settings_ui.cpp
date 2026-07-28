@@ -3064,6 +3064,16 @@ void renderCurvePhysicsWindow() {
         _(objectKindKey(kKindOrder[5])),
         _(objectKindKey(kKindOrder[6])),
     };
+    {
+      ImVec4 swatch = ImGui::ColorConvertU32ToFloat4(
+          objectKindColor(curve.objectKind));
+      ImGui::ColorButton("##objectKindSwatch", swatch,
+                         ImGuiColorEditFlags_NoTooltip |
+                             ImGuiColorEditFlags_NoDragDrop,
+                         ImVec2(ImGui::GetFrameHeight(),
+                                ImGui::GetFrameHeight()));
+      ImGui::SameLine();
+    }
     if (ImGui::Combo(_("物体属性"), &sel, kindNames, (int)ObjectKind::Count)) {
       if (sel < 0) sel = 0;
       if (sel >= (int)ObjectKind::Count) sel = 0; // 布料
