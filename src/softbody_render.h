@@ -73,3 +73,20 @@ float getClothWindForceY();
 bool isBreezeActive();
 float getBreezeForceX();
 float getBreezeForceY();
+
+/// 布料内部调试状态（测试诊断用）
+struct SoftBodyDebugState {
+  bool active;            // g_softbody.active — 布料是否激活
+  bool gpuActive;         // s_gpuActive — deform buffer是否绑定到VS（冲击事件标志）
+  bool gpuUploaded;       // s_gpuUploaded — GPU数据已上传
+  bool awaitingRebuild;   // s_awaitingAsyncRebuild — 是否在等待异步rebuild
+  int deformCountdown;    // s_deformClearCountdown — deform清除倒计时
+  int particleCount;      // g_softbody.particleCount — 物理质点数
+  bool hybridMode;        // g_softbody.hybridMode — 混合模式(有曲线)
+  bool clothForceDisable; // s_clothForceDisable — 声浪系统强制禁用全图布料
+  bool clothOverride;     // s_clothOverride — 声浪系统强制启用全图布料
+  int physDiv;            // g_softbody.physDiv — 物理网格密度
+  int meshDiv;            // s_meshDiv — 渲染网格密度
+};
+/// 获取布料内部调试状态（测试诊断用）
+SoftBodyDebugState getSoftBodyDebugState();

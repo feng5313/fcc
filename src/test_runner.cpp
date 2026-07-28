@@ -496,165 +496,222 @@ static void testPhase8_i18n() {
 }
 
 // ============================================================================
-// Phase 7b: Rapid sequential navigate test (simulate user clicking thumbnails)
-// Verifies that multiple deferred navigations don't lose or misroute requests.
-// PIXEL VERIFICATION: samples FBO center to confirm the displayed image matches.
-struct PixelSig {
-    long r = 0, g = 0, b = 0;
-    bool valid = false;
-};
-static std::unordered_map<int, PixelSig> s_pixelBaseline; // idx → first-seen pixel signature
+// Phase 7b: 快速切图布料冲击验证（第三版 — 不依赖PostRender）
+//
+// 核心设计：
+//   全部逻辑在 runAutoTest (帧开头) 中执行，不依赖 PostRender。
+//   因为当BUG发生时（showImage阻塞/死锁），PostRender不会被调用。
+//
+//   runAutoTest 在帧开头执行（line 908），此时读到的是上一帧
+//   updateSoftBody (line 1162) 执行后的状态。延迟1帧可接受。
+//
+// 导航序列: 从起始图出发，前后各3张交替切换，100个来回×12步=1200步
+// 每步验证:
+//   1) 图片切换成功 (textureId变化)
+//   2) textureId变化后3帧内clothExpected的图片必须有gpuActive=true
+//   超时 = BUG，报告log+轨迹立即退出
+// ============================================================================
 
-static int s_p7bState = 0;
-// 10 reps × 12 steps each: +1,back,+2,back,+3,back,-1,back,-2,back,-3,back
+// ── 布料状态轨迹（诊断用） ──
+struct SbTrace {
+    int frame;
+    bool gpuActive;
+    bool awaiting;
+    int countdown;
+    bool active;
+    int particles;
+    bool gpuUploaded;
+    bool hybridMode;
+    bool clothForceDisable;
+};
+
+// ── Phase 7b 状态 ──
 static int s_p7bTargetSeq[1200];
 static int s_p7bSeqLen = 0;
 static int s_p7bStep = 0;
-static void testPhase7b_RapidNavigate() {
-    if (s_p7bState == 0) {
-        logBoth("\n--- Phase 7b: 来回切图验证(前后3张×100次+像素检测) ---\n");
-        int startIdx = plugins().hostApi()->get_current_file_index();
-        s_p7bSeqLen = 0;
-        for (int rep = 0; rep < 100; rep++) {
-            for (int offset = 1; offset <= 3; offset++) {
-                int fwd = (startIdx + offset) % s_fileCount;
-                s_p7bTargetSeq[s_p7bSeqLen++] = fwd;
-                s_p7bTargetSeq[s_p7bSeqLen++] = startIdx;
+static int s_p7bSubState = 0;      // 0=导航, 1=等待结果
+static int s_p7bFrameCnt = 0;      // 每步内的帧计数
+static int s_p7bCurTarget = -1;
+static intptr_t s_p7bPrevTexId = 0;
+static int s_p7bTexChangedFrame = -1; // textureId变化的帧号
+static SbTrace s_p7bTrace[30];
+static int s_p7bTraceLen = 0;
+static bool s_p7bInited = false;
+
+// 在 runAutoTest 中调用（帧开头）
+static void testPhase7b_Run() {
+    // ── 子状态0: 初始化或发起新的一步 ──
+    if (s_p7bSubState == 0) {
+        if (!s_p7bInited) {
+            logBoth("\n--- Phase 7b: 快速切图×100来回+布料冲击验证 ---\n");
+            int startIdx = plugins().hostApi()->get_current_file_index();
+            logBoth("[信息] 起始图 idx=%d\n", startIdx);
+
+            s_p7bSeqLen = 0;
+            for (int rep = 0; rep < 100; rep++) {
+                for (int offset = 1; offset <= 3; offset++) {
+                    s_p7bTargetSeq[s_p7bSeqLen++] = (startIdx + offset) % s_fileCount;
+                    s_p7bTargetSeq[s_p7bSeqLen++] = startIdx;
+                }
+                for (int offset = 1; offset <= 3; offset++) {
+                    s_p7bTargetSeq[s_p7bSeqLen++] = (startIdx - offset + s_fileCount) % s_fileCount;
+                    s_p7bTargetSeq[s_p7bSeqLen++] = startIdx;
+                }
             }
-            for (int offset = 1; offset <= 3; offset++) {
-                int bwd = (startIdx - offset + s_fileCount) % s_fileCount;
-                s_p7bTargetSeq[s_p7bSeqLen++] = bwd;
-                s_p7bTargetSeq[s_p7bSeqLen++] = startIdx;
+            logBoth("[信息] 总共 %d 步导航 (100来回×12步)\n", s_p7bSeqLen);
+            if (!g_config.clothEnabled) {
+                logBoth("[信息] clothEnabled=false, 强制设为true\n");
+                g_config.clothEnabled = true;
             }
+            s_p7bStep = 0;
+            s_p7bInited = true;
         }
-        logBoth("[信息] 总共 %d 次导航\n", s_p7bSeqLen);
-        s_p7bState = 1;
-        s_p7bStep = 0;
+
+        // 全部完成？
+        if (s_p7bStep >= s_p7bSeqLen) {
+            logBoth("[信息] 快速切图 %d 步全部完成, 无BUG复现\n", s_p7bSeqLen);
+            CHECK(true, "快速切图100次布料冲击事件全部正确");
+            s_phase = 8;
+            return;
+        }
+
+        // 发起导航
+        s_p7bCurTarget = s_p7bTargetSeq[s_p7bStep];
+        s_p7bPrevTexId = (intptr_t)g_viewer.textureId;
+        plugins().hostApi()->navigate_to(s_p7bCurTarget);
+        s_p7bFrameCnt = 0;
+        s_p7bTexChangedFrame = -1;
+        s_p7bTraceLen = 0;
+        s_p7bSubState = 1;
         return;
     }
 
-    if (s_p7bState == 1) {
-        static int s_waitFrames = 0;
-        static intptr_t s_prevTexId = 0;
-        if (s_p7bStep < s_p7bSeqLen) {
-            if (s_waitFrames == 0) {
-                s_prevTexId = (intptr_t)g_viewer.textureId;
-                int target = s_p7bTargetSeq[s_p7bStep];
-                // Use absolute navigation (navigate_to) to avoid delta race conditions
-                plugins().hostApi()->navigate_to(target);
-                s_waitFrames = 1;
-                return;
-            }
-            if (s_waitFrames < 5) {
-                s_waitFrames++;
-                return;
-            }
-            // If still pending, wait more (preload may be slow for large images)
-            if (!g_viewer.pendingImagePath.empty()) {
-                s_waitFrames++;
-                if (s_waitFrames > 60) {
-                    logBoth("[警告] step=%d pending超时(60帧)，继续检测\n", s_p7bStep);
-                    s_waitFrames = 0;
-                }
-                return;
-            }
-            s_waitFrames = 0;
+    // ── 子状态1: 每帧检测切换结果 ──
+    if (s_p7bSubState == 1) {
+        s_p7bFrameCnt++;
+        SoftBodyDebugState sb = getSoftBodyDebugState();
 
-            // VERIFY: index, texture, source filename
-            int target = s_p7bTargetSeq[s_p7bStep];
-            int actualIdx = plugins().hostApi()->get_current_file_index();
-            std::string actualSrc = g_viewer.currentSource;
-            std::string expectedSrc = g_viewer.images.source(target);
+        // 收集轨迹（前20帧）
+        if (s_p7bTraceLen < 30) {
+            s_p7bTrace[s_p7bTraceLen++] = {
+                s_p7bFrameCnt, sb.gpuActive, sb.awaitingRebuild,
+                sb.deformCountdown, sb.active, sb.particleCount, sb.gpuUploaded,
+                sb.hybridMode, sb.clothForceDisable
+            };
+        }
 
-            bool idxOk = (actualIdx == target);
-            intptr_t curTexId = (intptr_t)g_viewer.textureId;
+        intptr_t curTexId = (intptr_t)g_viewer.textureId;
+        bool texChanged = (curTexId != s_p7bPrevTexId);
 
-            std::string actualFname = actualSrc;
-            size_t pos = actualFname.find_last_of("/\\");
-            if (pos != std::string::npos) actualFname = actualFname.substr(pos + 1);
-            std::string expectedFname = expectedSrc;
-            pos = expectedFname.find_last_of("/\\");
-            if (pos != std::string::npos) expectedFname = expectedFname.substr(pos + 1);
-            bool srcOk = (actualFname == expectedFname);
-            bool texChanged = (curTexId != s_prevTexId);
+        // 记录textureId变化的帧
+        if (texChanged && s_p7bTexChangedFrame < 0) {
+            s_p7bTexChangedFrame = s_p7bFrameCnt;
+        }
 
-            // PIXEL VERIFICATION: sample FBO center region for pixel signature
-            // g_pixelBuffer contains the DX11 backbuffer readback (RGBA, bottom-up)
-            bool pixelOk = true;
-            int pixDiff = 0;
-            if (g_pixelBuffer && g_fboW > 0 && g_fboH > 0) {
-                // Sample 48x48 region at center of FBO
-                long sumR = 0, sumG = 0, sumB = 0;
-                int count = 0;
-                int scx = g_fboW / 2 - 24;
-                int scy = g_fboH / 2 - 24;
-                for (int dy = 0; dy < 48; dy++) {
-                    for (int dx = 0; dx < 48; dx++) {
-                        int px = scx + dx, py = scy + dy;
-                        if (px < 0 || px >= g_fboW || py < 0 || py >= g_fboH) continue;
-                        // g_pixelBuffer is bottom-up: row 0 = bottom of screen
-                        int off = ((g_fboH - 1 - py) * g_fboW + px) * 4;
-                        sumR += g_pixelBuffer[off];
-                        sumG += g_pixelBuffer[off + 1];
-                        sumB += g_pixelBuffer[off + 2];
-                        count++;
-                    }
-                }
-                if (count > 0) {
-                    PixelSig cur = { sumR / count, sumG / count, sumB / count, true };
-                    auto it = s_pixelBaseline.find(target);
-                    if (it == s_pixelBaseline.end()) {
-                        // First time seeing this image: record baseline
-                        s_pixelBaseline[target] = cur;
-                    } else {
-                        PixelSig& base = it->second;
-                        pixDiff = std::max({
-                            std::abs((int)(cur.r - base.r)),
-                            std::abs((int)(cur.g - base.g)),
-                            std::abs((int)(cur.b - base.b))
-                        });
-                        // Tolerance: 70 (physics deformation can shift pixels ~50)
-                        // A wrong image typically differs by >100
-                        pixelOk = (pixDiff < 70);
-                    }
-                }
-            }
+        // 判断是否有布料
+        bool hasCurves = !g_overlay.currentCurves().empty();
+        bool clothActive = (g_viewer.textureId != 0 &&
+                            (g_config.clothEnabled || sb.clothOverride) &&
+                            !sb.clothForceDisable);
+        bool clothExpected = hasCurves || clothActive;
 
-            dbgPrint("[TEST7b] step=%d(rep=%d) target=%d → idx=%d(%s) tex=%lld→%lld(%s) pixelDiff=%d(%s) src=%s\n",
-                     s_p7bStep, s_p7bStep / 12, target, actualIdx, idxOk ? "OK" : "FAIL",
-                     (long long)s_prevTexId, (long long)curTexId,
-                     texChanged ? "CHANGED" : "SAME",
-                     pixDiff, pixelOk ? "OK" : "MISMATCH",
-                     actualFname.c_str());
-
-            if (!idxOk || !srcOk || !texChanged || !pixelOk) {
-                char buf[512];
-                snprintf(buf, sizeof(buf),
-                    "切图step=%d(rep=%d): idx=%d(期望%d) tex=%lld→%lld(%s) pixelDiff=%d(%s) src=%s",
-                    s_p7bStep, s_p7bStep / 12, actualIdx, target,
-                    (long long)s_prevTexId, (long long)curTexId,
-                    texChanged ? "CHANGED" : "SAME",
-                    pixDiff, pixelOk ? "OK" : "MISMATCH",
-                    actualFname.c_str());
-                logBoth("[FAIL] %s\n", buf);
-                logBoth("[FAIL] prevStep=%d(prevTex=%lld) → curIdx=%d curTex=%lld dims=%d baseW=%.0f baseH=%.0f scale=%.3f\n",
-                        s_p7bStep > 0 ? s_p7bTargetSeq[s_p7bStep - 1] : -1,
-                        (long long)s_prevTexId, actualIdx, (long long)curTexId,
-                        (int)g_viewer.dimsLoaded, g_viewer.baseW, g_viewer.baseH, g_viewer.scale);
-                logBoth("[FAIL] === BUG复现！立即退出 ===\n");
-                logBoth("[FAIL] === BUG复现！立即退出 ===\n");
-            }
-
-            s_p7bStep++;
+        // 整体超时保护：30帧内必须完成（图片加载+物理恢复）
+        if (s_p7bFrameCnt > 30) {
+            logBoth("[FAIL] step=%d(rep=%d) 整体超时30帧! texChgFrame=%d "
+                    "gpu=%d clothExp=%d tex=%lld→%lld src=%s\n",
+                    s_p7bStep, s_p7bStep / 12, (int)s_p7bTexChangedFrame,
+                    (int)sb.gpuActive, (int)clothExpected,
+                    (long long)s_p7bPrevTexId, (long long)curTexId,
+                    g_viewer.currentSource.c_str());
+            s_phase = 9;
             return;
         }
-        // All steps done
-        logBoth("[信息] 来回切图 %d 次全部验证完成\n", s_p7bSeqLen);
-        CHECK(true, "来回切图每次都正确切换(含像素验证)");
 
-        s_p7bState = 0;
-        s_phase = 8;
-        return;
+        // textureId还没变 — 等待图片加载
+        if (!texChanged) {
+            // 检查是否在加载中
+            if (!g_viewer.pendingImagePath.empty()) {
+                return; // 异步加载中
+            }
+            // 没在加载但textureId没变，可能是showImage还没执行（deferred）
+            // 或切到同一张图（showImage early-return）
+            // 继续等
+            return;
+        }
+
+        // textureId已变化！
+        // 对于有柔体的图片：变化后最多再等3帧必须有gpuActive=true
+        // 注意：当前读到的是上一帧updateSoftBody后的状态
+        //       textureId变化那帧的updateSoftBody可能已执行了rebuild
+        //       所以从变化帧起算，再等2-3帧足够
+
+        if (clothExpected) {
+            if (sb.gpuActive) {
+                // 冲击事件已发生！通过
+                logBoth("[OK] step=%d(rep=%d) idx=%d texChg@f%d gpu@f%d "
+                        "clothExp=%d(cv=%d) p=%d wait=%d src=%s\n",
+                        s_p7bStep, s_p7bStep / 12, s_p7bCurTarget,
+                        (int)s_p7bTexChangedFrame, s_p7bFrameCnt,
+                        (int)clothExpected, (int)hasCurves,
+                        sb.particleCount, s_p7bFrameCnt,
+                        g_viewer.currentSource.c_str());
+                s_p7bStep++;
+                s_p7bSubState = 0;
+                return;
+            }
+            // gpuActive还是false
+            int framesSinceTexChg = s_p7bFrameCnt - s_p7bTexChangedFrame;
+            if (framesSinceTexChg >= 3) {
+                // BUG！textureId变化后3帧无冲击！
+                std::string fname = g_viewer.currentSource;
+                size_t pos = fname.find_last_of("/\\");
+                if (pos != std::string::npos) fname = fname.substr(pos + 1);
+
+                logBoth("[FAIL] step=%d(rep=%d): GPU_DEAD! texChg@f%d→%d帧无冲击 "
+                        "clothExp=%d(cv=%d,ca=%d,fd=%d) gpu=%d mesh(a=%d,p=%d,hy=%d) "
+                        "await=%d cd=%d gpuUp=%d tex=%lld→%lld src=%s\n",
+                        s_p7bStep, s_p7bStep / 12,
+                        (int)s_p7bTexChangedFrame, framesSinceTexChg,
+                        (int)clothExpected, (int)hasCurves, (int)clothActive,
+                        (int)sb.clothForceDisable,
+                        (int)sb.gpuActive, (int)sb.active, sb.particleCount,
+                        (int)sb.hybridMode,
+                        (int)sb.awaitingRebuild, sb.deformCountdown,
+                        (int)sb.gpuUploaded,
+                        (long long)s_p7bPrevTexId, (long long)curTexId,
+                        fname.c_str());
+
+                logBoth("[FAIL] 状态轨迹:\n");
+                for (int i = 0; i < s_p7bTraceLen; i++) {
+                    auto& t = s_p7bTrace[i];
+                    logBoth("[FAIL]   f=%d gpu=%d await=%d cd=%d active=%d p=%d "
+                            "gpuUp=%d hy=%d fd=%d\n",
+                            t.frame, (int)t.gpuActive, (int)t.awaiting,
+                            t.countdown, (int)t.active, t.particles,
+                            (int)t.gpuUploaded, (int)t.hybridMode,
+                            (int)t.clothForceDisable);
+                }
+                logBoth("[FAIL] === BUG复现！textureId变化后%d帧内无全图布料冲击 ===\n",
+                        framesSinceTexChg);
+                s_phase = 9;
+                return;
+            }
+            // 还在3帧窗口内，继续等
+            return;
+        } else {
+            // 无柔体图片(rigid): gpuActive=false是正常的
+            // 确保至少等了3帧让clothRigid判定生效
+            if (s_p7bFrameCnt - s_p7bTexChangedFrame >= 3) {
+                logBoth("[OK] step=%d(rep=%d) idx=%d rigid texChg@f%d wait=%d src=%s\n",
+                        s_p7bStep, s_p7bStep / 12, s_p7bCurTarget,
+                        (int)s_p7bTexChangedFrame, s_p7bFrameCnt,
+                        g_viewer.currentSource.c_str());
+                s_p7bStep++;
+                s_p7bSubState = 0;
+                return;
+            }
+            return;
+        }
     }
 }
 
@@ -681,6 +738,11 @@ static void testPhase9_Summary() {
     double totalTime = (platformGetTime() - s_programStartTime) * 1000.0;
     logBoth("[PERF] 全流程: %.1fms\n", totalTime);
     CHECK(totalTime < kHardTimeoutSec * 1000.0, "全流程在超时范围内");
+
+    // Phase 7b BUG复现时强制FAIL（s_phase从70直接跳到9=BUG退出）
+    if (s_phase == 9 && s_p7bInited && s_p7bStep < s_p7bSeqLen) {
+        CHECK(false, "Phase 7b: 快速切图布料冲击BUG已复现(见上方FAIL日志)");
+    }
 
     logBoth("\n========== 验收汇总 ==========\n");
     logBoth("[汇总] CHECK PASS=%d FAIL=%d\n", s_pass, s_fail);
@@ -748,7 +810,13 @@ void runAutoTest(double curTime) {
     }
 
     if (s_phase == 7) { testPhase7_Navigation(); return; }  // phase advances internally
-    if (s_phase == 70) { testPhase7b_RapidNavigate(); return; }  // phase advances internally
+
+    // Phase 7b: 快速切图布料冲击验证（全部在runAutoTest中执行）
+    if (s_phase == 70) {
+        testPhase7b_Run();
+        return;
+    }
+
     if (s_phase == 8) { testPhase8_i18n(); s_phase = 9; return; }
 
     if (s_phase == 9) {

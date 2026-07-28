@@ -1061,7 +1061,7 @@ int main(int argc, char **argv) {
                          (particles::g_particleUI->isPanelOpen() ||
                           particles::g_particleUI->isActive())) ||
                         plugins().hasDrawCallbacks();
-        if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
+        if (!autoTest && !testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad &&
             !softBodyActive && !videoPlaying && !uiActive &&
             g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
@@ -1145,7 +1145,7 @@ int main(int argc, char **argv) {
         //   66~150ms: 1步          — GPU严重积压，最小负载
         //   >150ms: 0步(跳过)       — GPU饱和，让GPU追赶
         if (s_prevFrameTotal > 0.150)
-          s_physStepsThisFrame = 0;
+          s_physStepsThisFrame = (autoTest || testAll) ? 1 : 0;  // 测试模式至少1步
         else if (s_prevFrameTotal > 0.066)
           s_physStepsThisFrame = 1;
         else if (s_prevFrameTotal > 0.033)
