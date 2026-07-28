@@ -1276,12 +1276,11 @@ void main(){
             bsz = clamp(bsz, 40.0, 350.0);
             psize = bsz;
             shapeParam = bsz;
-            // 0-3 原版; 4→大椰树(6); 5→满天星(4); 7→盘龙升天(5)
+            // 按模型变体映射 seed; 随机模型也走完整 10 种 (含满天星/盘龙/大椰树)
             float seedF = float(variant % 4u);
-            if(e.typeParams.z < 0.0) seedF = float(int(rnd()*4.0));
-            else if(variant == 4u) seedF = 6.0;
-            else if(variant == 5u) seedF = 4.0;
-            else if(variant == 7u) seedF = 5.0;
+            if(variant == 4u) seedF = 6.0;      // 大椰树
+            else if(variant == 5u) seedF = 4.0; // 满天星
+            else if(variant == 7u) seedF = 5.0; // 盘龙升天
             iyv = seedF;
             ipv = 10.0 + rnd() * 20.0;
             irv = -9.82;
@@ -1395,6 +1394,10 @@ void main(){
         float sEnc = (fS[ci] < 0.20) ? max(fS[ci], 0.01) : 0.99;
         float lUse = (fS[ci] < 0.20) ? fL[ci] : 0.50;
         p.typeColor = vec4(13.0, texIdx, floor(fH[ci]) + sEnc, lUse);
+        // 特殊模型在随机池中保留经典主体色, 便于辨认效果
+        if(abs(iyv - 4.0) < 0.5) p.typeColor = vec4(13.0, texIdx, 55.99, 0.50);      // 满天星 黄
+        else if(abs(iyv - 5.0) < 0.5) p.typeColor = vec4(13.0, texIdx, 55.99, 0.50); // 盘龙 黄
+        else if(abs(iyv - 6.0) < 0.5) p.typeColor = vec4(13.0, texIdx, 128.99, 0.50); // 大椰树 绿
     } else if(pt==13u){
         // 非随机模型: 完整尊重自定义主体色 (H/S/L), 不强制冲成 S=1 L=0.5
         float hInt = floor(e.typeParams.z);
