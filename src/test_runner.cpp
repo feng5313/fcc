@@ -22,6 +22,8 @@
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
 #include "keybind_system.h"
+#include "softbody.h"
+#include "softbody_render.h"
 
 #include <cstdio>
 #include <cstring>
