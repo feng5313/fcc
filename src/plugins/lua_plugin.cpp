@@ -1092,6 +1092,7 @@ static int l_file_open_dialog(lua_State* L) {
 // ---- File operations ----
 static int l_get_current_file_path(lua_State* L) { const char* s=g_host->get_current_file_path(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
 static int l_navigate_file(lua_State* L) { g_host->navigate_file((int)luaL_checkinteger(L,1)); return 0; }
+static int l_navigate_to(lua_State* L) { g_host->navigate_to((int)luaL_checkinteger(L,1)); return 0; }
 static int l_get_file_count(lua_State* L) { lua_pushinteger(L, g_host->get_file_count()); return 1; }
 static int l_get_current_file_index(lua_State* L) { lua_pushinteger(L, g_host->get_current_file_index()); return 1; }
 
@@ -1842,7 +1843,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"set_fullscreen_ui",l_set_fullscreen_ui},
     {"get_render_fbo",l_get_render_fbo},{"get_fbo_size",l_get_fbo_size},
     {"file_save_dialog",l_file_save_dialog},{"file_open_dialog",l_file_open_dialog},
-    {"get_current_file_path",l_get_current_file_path},{"navigate_file",l_navigate_file},
+    {"get_current_file_path",l_get_current_file_path},{"navigate_file",l_navigate_file},{"navigate_to",l_navigate_to},
     {"get_file_count",l_get_file_count},{"get_current_file_index",l_get_current_file_index},
     {"clipboard_copy_image",l_clipboard_copy_image},{"clipboard_copy_text",l_clipboard_copy_text},
     {"clipboard_get_text",l_clipboard_get_text},

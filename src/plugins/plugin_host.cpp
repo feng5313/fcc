@@ -1526,6 +1526,15 @@ static void cb_navigate_file(int delta) {
     // (which does loadTextureSync + physics rebuild, potentially 100-500ms).
     g_viewer.deferredNavigateDelta.store(delta, std::memory_order_relaxed);
 }
+static void cb_navigate_to(int idx) {
+    // Navigate to absolute file index using deferred navigation
+    int n = (int)g_viewer.images.size();
+    if (n == 0) return;
+    // Wrap around
+    while (idx < 0) idx += n;
+    while (idx >= n) idx -= n;
+    g_viewer.deferredNavigateAbs.store(idx, std::memory_order_relaxed);
+}
 static int cb_get_file_count() {
     return (int)g_viewer.images.size();
 }
@@ -1884,6 +1893,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->file_open_dialog = cb_file_open_dialog;
     m_hostApi->get_current_file_path = cb_get_current_file_path;
     m_hostApi->navigate_file = cb_navigate_file;
+    m_hostApi->navigate_to = cb_navigate_to;
     m_hostApi->get_file_count = cb_get_file_count;
     m_hostApi->get_current_file_index = cb_get_current_file_index;
 

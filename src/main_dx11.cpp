@@ -985,19 +985,48 @@ int main(int argc, char **argv) {
       tPlugin = platformGetTime() - _tPlugStart;
 
       // 挂起的异步图像加载
+      // showImage 中 loadTextureSync 失败时设置了 pendingImagePath，
+      // 此时 currentIndex/overlay 已经切换，只有 textureId/尺寸是旧的。
+      // pending handler 直接更新纹理+尺寸，不重调 showImage（会命中 early-return）。
       if (!g_viewer.pendingImagePath.empty()) {
         GLTexture tex = loadTexture(g_viewer.pendingImagePath);
         if (tex.id) {
-          // Texture ready: re-call showImage to perform full atomic switch.
-          // Cache is now guaranteed to hit, so showImage will complete quickly.
-          int pendingIdx = g_viewer.pendingImageIdx;
+          int idx = g_viewer.images.currentIndex();
           g_viewer.pendingImagePath.clear();
-          g_viewer.pendingImageIdx = -1;
-          if (pendingIdx >= 0) {
-            dbgPrint("[异步] 纹理就绪，重新执行showImage(%d): %s %dx%d\n",
-                     pendingIdx, g_viewer.images.source(pendingIdx).c_str(), tex.w, tex.h);
-            showImage(pendingIdx);
+          g_viewer.isVideo = false;
+          g_viewer.isAnimatedGif = false;
+          g_viewer.isMusic = false;
+          g_viewer.currentSource = g_viewer.images.source(idx);
+          g_viewer.images.setDimensions(idx, tex.origW, tex.origH);
+          g_viewer.calcBaseSize(tex.origW, tex.origH);
+          g_viewer.dimsLoaded = true;
+          g_viewer.textureId = (ImTextureID)(intptr_t)tex.id;
+          g_viewer.currentTexW = tex.w;
+          g_viewer.currentTexH = tex.h;
+          g_viewer.imageDownsampled = tex.downsampled;
+          // displayMode 尺寸调整（与 showImage 中 skipVideoInit 后的逻辑一致）
+          if (g_viewer.displayMode == 1) {
+            float fbw, fbh;
+            g_viewer.computeFullscreenSize(fbw, fbh);
+            if (fbw > 0) {
+              g_viewer.baseW = fbw; g_viewer.baseH = fbh;
+            }
+            g_viewer.scale = 1.0f;
+            g_viewer.targetScale = 1.0f;
+          } else if (g_viewer.displayMode == 2) {
+            float ow, oh;
+            g_viewer.computeOriginalSize(ow, oh, 0.82f);
+            if (ow > 0) { g_viewer.baseW = ow; g_viewer.baseH = oh; }
+            g_viewer.scale = 1.0f;
+            g_viewer.targetScale = 1.0f;
           }
+          g_viewer.targetScale = g_viewer.scale;
+          g_viewer.targetOffsetX = g_viewer.offsetX;
+          g_viewer.targetOffsetY = g_viewer.offsetY;
+          g_viewer.needsUpdate = true;
+          g_viewer.showInfoBar();
+          dbgPrint("[异步] 挂起加载完成: %s %dx%d\n",
+                   g_viewer.currentSource.c_str(), tex.w, tex.h);
         }
       }
 

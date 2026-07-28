@@ -598,18 +598,16 @@ local function renderUI()
     fcc.ui_pop_style_var(4)
     fcc.ui_pop_style_color(3)
 
-    -- Deferred navigation (avoids blocking render thread with showImage)
+    -- Deferred navigation (after ui_end to avoid blocking ImGui)
+    -- Use absolute index navigation to avoid race conditions where
+    -- currentIndex hasn't been updated yet (e.g. during async image load).
+    -- navigate_to stores deferredNavigateAbs which is consumed next frame.
     if M.pendingNav then
         local nav = M.pendingNav
         M.pendingNav = nil
-        local curIdx = fcc.get_current_file_index()
-        if nav.idx ~= curIdx then
-            fcc.navigate_file(nav.idx - curIdx)
-        end
-        -- Do NOT call centerOn here — navigate_file changes curIdx,
+        fcc.navigate_to(nav.idx)
+        -- Do NOT call centerOn here — navigate_to changes curIdx,
         -- which triggers centerOn next frame via the curIdx~=lastFileIdx check.
-        -- Calling centerOn twice (here + next frame) causes scroll target
-        -- conflicts → visual bounce. Let next frame handle it cleanly.
         lastFileIdx = -1  -- force centerOn next frame
     end
 

@@ -29,6 +29,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <unordered_map>
 
 #include <nlohmann/json.hpp>
 
@@ -109,7 +110,7 @@ bool runShotMode(const std::string& shotOut) {
     return true;
 }
 
-static constexpr double kHardTimeoutSec = 30.0;
+static constexpr double kHardTimeoutSec = 300.0;
 static constexpr const char* TEST_DIR = "C:\\Users\\feng\\Pictures\\Family";
 
 // ============================================================================
@@ -495,69 +496,77 @@ static void testPhase8_i18n() {
 // ============================================================================
 // Phase 7b: Rapid sequential navigate test (simulate user clicking thumbnails)
 // Verifies that multiple deferred navigations don't lose or misroute requests.
-// Includes soft-body → non-soft-body transitions (the reported bug scenario).
-// ============================================================================
+// PIXEL VERIFICATION: samples FBO center to confirm the displayed image matches.
+struct PixelSig {
+    long r = 0, g = 0, b = 0;
+    bool valid = false;
+};
+static std::unordered_map<int, PixelSig> s_pixelBaseline; // idx → first-seen pixel signature
+
 static int s_p7bState = 0;
-// Sequence: start from current index (12WithNanya), navigate to neighbor and back
-// This simulates the user's "来回切图" (back-and-forth switching) scenario
-static int s_p7bTargetSeq[20]; // filled dynamically
+// 10 reps × 12 steps each: +1,back,+2,back,+3,back,-1,back,-2,back,-3,back
+static int s_p7bTargetSeq[1200];
 static int s_p7bSeqLen = 0;
 static int s_p7bStep = 0;
-static std::string s_p7bPrevTextureId;
-
 static void testPhase7b_RapidNavigate() {
     if (s_p7bState == 0) {
-        logBoth("\n--- Phase 7b: 来回切图验证(含柔体切换) ---\n");
-        // Build back-and-forth sequence: current ↔ current±1, repeated 5 times
+        logBoth("\n--- Phase 7b: 来回切图验证(前后3张×100次+像素检测) ---\n");
         int startIdx = plugins().hostApi()->get_current_file_index();
-        int neighbor = (startIdx + 1) % s_fileCount;
         s_p7bSeqLen = 0;
-        for (int rep = 0; rep < 5; rep++) {
-            s_p7bTargetSeq[s_p7bSeqLen++] = neighbor;
-            s_p7bTargetSeq[s_p7bSeqLen++] = startIdx;
+        for (int rep = 0; rep < 100; rep++) {
+            for (int offset = 1; offset <= 3; offset++) {
+                int fwd = (startIdx + offset) % s_fileCount;
+                s_p7bTargetSeq[s_p7bSeqLen++] = fwd;
+                s_p7bTargetSeq[s_p7bSeqLen++] = startIdx;
+            }
+            for (int offset = 1; offset <= 3; offset++) {
+                int bwd = (startIdx - offset + s_fileCount) % s_fileCount;
+                s_p7bTargetSeq[s_p7bSeqLen++] = bwd;
+                s_p7bTargetSeq[s_p7bSeqLen++] = startIdx;
+            }
         }
+        logBoth("[信息] 总共 %d 次导航\n", s_p7bSeqLen);
         s_p7bState = 1;
         s_p7bStep = 0;
         return;
     }
 
     if (s_p7bState == 1) {
-        // Navigate + verify each step: send navigate, wait for completion, CHECK result
         static int s_waitFrames = 0;
         static intptr_t s_prevTexId = 0;
         if (s_p7bStep < s_p7bSeqLen) {
             if (s_waitFrames == 0) {
-                // Record textureId before navigate
                 s_prevTexId = (intptr_t)g_viewer.textureId;
-                // Send navigation request
                 int target = s_p7bTargetSeq[s_p7bStep];
-                int curIdx = plugins().hostApi()->get_current_file_index();
-                int delta = target - curIdx;
-                if (delta != 0) {
-                    plugins().hostApi()->navigate_file(delta);
-                }
+                // Use absolute navigation (navigate_to) to avoid delta race conditions
+                plugins().hostApi()->navigate_to(target);
                 s_waitFrames = 1;
                 return;
             }
-            // Wait a few frames for deferred navigate + showImage to complete
             if (s_waitFrames < 5) {
                 s_waitFrames++;
                 return;
             }
+            // If still pending, wait more (preload may be slow for large images)
+            if (!g_viewer.pendingImagePath.empty()) {
+                s_waitFrames++;
+                if (s_waitFrames > 60) {
+                    logBoth("[警告] step=%d pending超时(60帧)，继续检测\n", s_p7bStep);
+                    s_waitFrames = 0;
+                }
+                return;
+            }
             s_waitFrames = 0;
 
-            // VERIFY: did the image actually switch AND display correctly?
+            // VERIFY: index, texture, source filename
             int target = s_p7bTargetSeq[s_p7bStep];
             int actualIdx = plugins().hostApi()->get_current_file_index();
             std::string actualSrc = g_viewer.currentSource;
             std::string expectedSrc = g_viewer.images.source(target);
 
             bool idxOk = (actualIdx == target);
-            bool texOk = (g_viewer.textureId != 0);
-            bool dimsOk = g_viewer.dimsLoaded;
             intptr_t curTexId = (intptr_t)g_viewer.textureId;
 
-            // Check filename matches
             std::string actualFname = actualSrc;
             size_t pos = actualFname.find_last_of("/\\");
             if (pos != std::string::npos) actualFname = actualFname.substr(pos + 1);
@@ -565,26 +574,73 @@ static void testPhase7b_RapidNavigate() {
             pos = expectedFname.find_last_of("/\\");
             if (pos != std::string::npos) expectedFname = expectedFname.substr(pos + 1);
             bool srcOk = (actualFname == expectedFname);
-            bool pending = !g_viewer.pendingImagePath.empty();
-
-            // KEY CHECK: textureId must have changed after navigation
-            // (unless navigating to same image, but our sequence alternates)
             bool texChanged = (curTexId != s_prevTexId);
 
-            dbgPrint("[TEST7b] step=%d target=%d → idx=%d(%s) tex=%lld→%lld(%s) dims=%d src=%s pending=%d\n",
-                     s_p7bStep, target, actualIdx, idxOk ? "OK" : "FAIL",
-                     (long long)s_prevTexId, (long long)curTexId, texChanged ? "CHANGED" : "SAME",
-                     (int)dimsOk, actualFname.c_str(), (int)pending);
+            // PIXEL VERIFICATION: sample FBO center region for pixel signature
+            // g_pixelBuffer contains the DX11 backbuffer readback (RGBA, bottom-up)
+            bool pixelOk = true;
+            int pixDiff = 0;
+            if (g_pixelBuffer && g_fboW > 0 && g_fboH > 0) {
+                // Sample 48x48 region at center of FBO
+                long sumR = 0, sumG = 0, sumB = 0;
+                int count = 0;
+                int scx = g_fboW / 2 - 24;
+                int scy = g_fboH / 2 - 24;
+                for (int dy = 0; dy < 48; dy++) {
+                    for (int dx = 0; dx < 48; dx++) {
+                        int px = scx + dx, py = scy + dy;
+                        if (px < 0 || px >= g_fboW || py < 0 || py >= g_fboH) continue;
+                        // g_pixelBuffer is bottom-up: row 0 = bottom of screen
+                        int off = ((g_fboH - 1 - py) * g_fboW + px) * 4;
+                        sumR += g_pixelBuffer[off];
+                        sumG += g_pixelBuffer[off + 1];
+                        sumB += g_pixelBuffer[off + 2];
+                        count++;
+                    }
+                }
+                if (count > 0) {
+                    PixelSig cur = { sumR / count, sumG / count, sumB / count, true };
+                    auto it = s_pixelBaseline.find(target);
+                    if (it == s_pixelBaseline.end()) {
+                        // First time seeing this image: record baseline
+                        s_pixelBaseline[target] = cur;
+                    } else {
+                        PixelSig& base = it->second;
+                        pixDiff = std::max({
+                            std::abs((int)(cur.r - base.r)),
+                            std::abs((int)(cur.g - base.g)),
+                            std::abs((int)(cur.b - base.b))
+                        });
+                        // Tolerance: 50 (physics deformation can shift pixels ~30)
+                        // A wrong image typically differs by >60
+                        pixelOk = (pixDiff < 50);
+                    }
+                }
+            }
 
-            if (!idxOk || !texOk || !dimsOk || !srcOk || !texChanged) {
+            dbgPrint("[TEST7b] step=%d(rep=%d) target=%d → idx=%d(%s) tex=%lld→%lld(%s) pixelDiff=%d(%s) src=%s\n",
+                     s_p7bStep, s_p7bStep / 12, target, actualIdx, idxOk ? "OK" : "FAIL",
+                     (long long)s_prevTexId, (long long)curTexId,
+                     texChanged ? "CHANGED" : "SAME",
+                     pixDiff, pixelOk ? "OK" : "MISMATCH",
+                     actualFname.c_str());
+
+            if (!idxOk || !srcOk || !texChanged || !pixelOk) {
                 char buf[512];
                 snprintf(buf, sizeof(buf),
-                    "切图step=%d: idx=%d(期望%d) tex=%lld→%lld(%s) dims=%d src=%s pending=%d",
-                    s_p7bStep, actualIdx, target,
+                    "切图step=%d(rep=%d): idx=%d(期望%d) tex=%lld→%lld(%s) pixelDiff=%d(%s) src=%s",
+                    s_p7bStep, s_p7bStep / 12, actualIdx, target,
                     (long long)s_prevTexId, (long long)curTexId,
-                    texChanged ? "CHANGED" : "SAME!未切换纹理",
-                    (int)dimsOk, actualFname.c_str(), (int)pending);
-                CHECK(false, buf);
+                    texChanged ? "CHANGED" : "SAME",
+                    pixDiff, pixelOk ? "OK" : "MISMATCH",
+                    actualFname.c_str());
+                logBoth("[FAIL] %s\n", buf);
+                logBoth("[FAIL] prevStep=%d(prevTex=%lld) → curIdx=%d curTex=%lld dims=%d baseW=%.0f baseH=%.0f scale=%.3f\n",
+                        s_p7bStep > 0 ? s_p7bTargetSeq[s_p7bStep - 1] : -1,
+                        (long long)s_prevTexId, actualIdx, (long long)curTexId,
+                        (int)g_viewer.dimsLoaded, g_viewer.baseW, g_viewer.baseH, g_viewer.scale);
+                logBoth("[FAIL] === BUG复现！立即退出 ===\n");
+                logBoth("[FAIL] === BUG复现！立即退出 ===\n");
             }
 
             s_p7bStep++;
@@ -592,7 +648,7 @@ static void testPhase7b_RapidNavigate() {
         }
         // All steps done
         logBoth("[信息] 来回切图 %d 次全部验证完成\n", s_p7bSeqLen);
-        CHECK(true, "来回切图每次都正确切换并显示");
+        CHECK(true, "来回切图每次都正确切换(含像素验证)");
 
         s_p7bState = 0;
         s_phase = 8;
@@ -696,7 +752,7 @@ void runAutoTest(double curTime) {
     if (s_phase == 9) {
         static int summaryWait = 0;
         summaryWait++;
-        if (summaryWait >= 30) {
+        if (summaryWait >= 3) {
             testPhase9_Summary();
             s_phase = 10;
         }

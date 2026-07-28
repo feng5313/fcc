@@ -50,40 +50,7 @@ void showImage(int idx) {
         return;
     }
 
-    // For non-first-image navigation: check texture cache BEFORE switching anything.
-    // If cache miss, enqueue async preload and return without changing currentIndex/overlay.
-    // This ensures overlay (physics/curves) and texture switch atomically.
-    // pending handler will re-call showImage(idx) when texture is ready.
-    if (!v.firstFit) {
-        std::string preloadSource = v.images.source(idx);
-        bool isVideo = ImageList::isVideoFile(v.images.entry(idx).path);
-        bool isMusic = ImageList::isMusicFile(v.images.entry(idx).path);
-        bool isGif = false;
-        {
-            std::string ext = v.images.entry(idx).path.extension().string();
-            std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-            isGif = (ext == ".gif");
-        }
-        if (!isVideo && !isGif && !isMusic) {
-            GLTexture cached = loadTextureFromCache(preloadSource);
-            if (!cached.id) {
-                // Cache miss: enqueue preload, return without changing state.
-                // Do NOT call setCurrentIndex — keep old currentIndex so that
-                // (a) explorer.lua scroll doesn't jump to wrong position
-                // (b) pending handler's showImage(idx) won't hit the early-return
-                v.pendingImagePath = preloadSource;
-                v.pendingImageIdx = idx;  // remember target index
-                v.pendingImageStartTime = v.currentTime;
-                v.images.entry(idx).loadFailed = false;
-                enqueuePreload(preloadSource);
-                dbgPrint("[显示图片] 缓存未命中，异步预加载: %s (idx=%d)\n", preloadSource.c_str(), idx);
-                return;
-            }
-            // Cache hit: clear stale pending, fall through to normal path
-            v.pendingImagePath.clear();
-            v.pendingImageIdx = -1;
-        }
-    }
+
 
     idx = v.images.setCurrentIndex(idx);
 

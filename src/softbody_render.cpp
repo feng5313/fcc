@@ -550,10 +550,12 @@ bool checkSoftBodyRebuild() {
                        !s_clothForceDisable;
 
     // 曲线存在时永远混合模式(曲线=柔体 + 曲线外=布料)
-    // 无曲线时纯布料模式
+    // 统一路径：有曲线和无曲线都走 hybrid 异步路径
+    // 无曲线时 hybrid 等价于空曲线集的全图布料，功能完全一致
+    // 这消除了同步cloth/异步hybrid切换时的竞态条件
     int meshDiv = s_meshDiv;
-    bool hybrid = hasCurves;
-    bool cloth = !hasCurves && clothActive;
+    bool hybrid = clothActive;  // 所有激活的布料都走hybrid路径
+    bool cloth = false;         // 不再使用同步cloth路径
     auto curvesCopy = curves;
 
 #ifdef FCC_USE_DX11

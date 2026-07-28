@@ -2367,6 +2367,7 @@ typedef struct FccHostApi {
     const char* (*file_open_dialog)(const char* filter);
     const char* (*get_current_file_path)();
     void        (*navigate_file)(int delta);
+    void        (*navigate_to)(int idx);
     int         (*get_file_count)();
     int         (*get_current_file_index)();
 

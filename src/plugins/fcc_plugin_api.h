@@ -415,8 +415,10 @@ typedef struct FccHostApi {
     const char* (*file_open_dialog)(const char* filter);
     // Get the current image's file path
     const char* (*get_current_file_path)();
-    // Navigate to next/previous file
+    // Navigate to next/previous file (relative)
     void (*navigate_file)(int delta);
+    // Navigate to absolute file index
+    void (*navigate_to)(int idx);
     // Get total file count and current index
     int  (*get_file_count)();
     int  (*get_current_file_index)();

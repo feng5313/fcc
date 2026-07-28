@@ -112,7 +112,7 @@ struct ViewerState {
 
     // 异步图像加载
     std::string pendingImagePath;   // 后台解码中的路径
-    int pendingImageIdx = -1;       // 后台解码目标索引（用于异步加载后重新showImage）
+    int pendingImageIdx = -1;       // 保留字段（不再使用，pending handler直接更新纹理）
     double pendingImageStartTime = 0; // 后台任务开始时间（超时回退用）
     unsigned int placeholderTexId = 0;  // 黑色占位纹理
 
