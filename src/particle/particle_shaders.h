@@ -51,25 +51,28 @@ layout(std140) uniform Env {
     vec4 uTypeBuoyancy[4]; // per-type buoyancy: 正=上升(px/s²)
 };
 
-// 烟花子粒子(拖尾/crackle/mortar) — 对齐 fireworks-master ParticlePool.New 环形覆盖:
-// 优先覆盖 phase>1.5 的拖尾/crackle; 冷启动才用 freeList。禁抢壳弹/爆星。
+// 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
+// 1) freeList (陈旧活槽丢弃清堵, 不回滚 freeCount); 2) 覆盖 phase>1.5 拖尾/crackle。
+// 禁抢壳弹/爆星; 禁占已在 freeList 的死槽 (双重分配会瞬灭)。
 bool fwAllocChild(out uint ti){
     uint maxP = uint(uFrameParams.y);
+    for(int t = 0; t < 8; t++){
+        uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
+        if(pf == 0u || pf > maxP){ atomicAdd(freeCount, 1u); break; }
+        uint cand = freeIndices[pf - 1u];
+        if(cand < maxP && particles[cand].velLife.w <= 0.0){ ti = cand; return true; }
+        // 陈旧条目: 已消耗, 不 restore (清堵)
+    }
     uint base = atomicAdd(fwRing, 1u);
-    for(int k = 0; k < 24; k++){
+    for(int k = 0; k < 64; k++){
         uint cand = (base + uint(k) * 40503u + base * 2654435761u) % maxP;
         float lf = particles[cand].velLife.w;
         if(lf <= 0.0) continue;
         if(uint(particles[cand].typeColor.x) == 13u && particles[cand].extra.w > 1.5){
-            ti = cand;
-            return true;
+            ti = cand; return true;
         }
     }
-    uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
-    if(pf == 0u || pf > maxP){ atomicAdd(freeCount, 1u); return false; }
-    ti = freeIndices[pf - 1u];
-    if(ti >= maxP || particles[ti].velLife.w > 0.0){ atomicAdd(freeCount, 1u); return false; }
-    return true;
+    return false;
 }
 uniform sampler2D uCollisionTex;
 uniform float uHasSceneBg; // 1=背景已上传, 可供暗部亮度采样
@@ -754,14 +757,9 @@ void main(){
                     for(int i = 0; i < 350; i++){
                         int idxF = already + i;
                         if(idxF >= nFlair) break;
-                        uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
-                        if(pf == 0u || pf > uint(uFrameParams.y)){
-                            atomicAdd(freeCount, 1u); break;
-                        }
-                        uint ti = freeIndices[pf - 1u];
-                        if(ti >= uint(uFrameParams.y) || particles[ti].velLife.w > 0.0){
-                            atomicAdd(freeCount, 1u); break;
-                        }
+                        uint ti;
+                        // 必须 fwAllocChild: freeList 耗尽时抢拖尾槽, 避免爆星残缺
+                        if(!fwAllocChild(ti)) break;
                         float fi = float(idxF);
                         float vx, vy, vz;
                         if(seedT == 1){
@@ -822,9 +820,10 @@ void main(){
 
                     int total = already + spawned;
                     pitch = float(total);
-                    if(total >= nFlair || ageSec > 6.0){
+                    if(total >= nFlair || ageSec > 10.0){
                         life = 0.0; size = 0.0; vel = vec3(0.0);
                     } else {
+                        // 跨帧续喷直至爆星齐全 (池紧时靠 fwAllocChild 抢拖尾)
                         life = max(life, 1.0);
                         size = max(size, bombSize * 0.35);
                         vel = vec3(0.0);
@@ -1127,18 +1126,21 @@ uint rngState;
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
 float rnd(){return float(xs())/4294967296.0;}
 bool fwAllocChild(out uint ti){
+    for(int t=0;t<8;t++){
+        uint pf=atomicAdd(freeCount,0xFFFFFFFFu);
+        if(pf==0u||pf>uMaxParticles){atomicAdd(freeCount,1u);break;}
+        uint cand=freeIndices[pf-1u];
+        if(cand<uMaxParticles&&particles[cand].velLife.w<=0.0){ti=cand;return true;}
+        // 陈旧条目丢弃, 不 restore
+    }
     uint base=atomicAdd(fwRing,1u);
-    for(int k=0;k<24;k++){
+    for(int k=0;k<64;k++){
         uint cand=(base+uint(k)*40503u+base*2654435761u)%uMaxParticles;
         float lf=particles[cand].velLife.w;
         if(lf<=0.0)continue;
         if(uint(particles[cand].typeColor.x)==13u&&particles[cand].extra.w>1.5){ti=cand;return true;}
     }
-    uint pf=atomicAdd(freeCount,0xFFFFFFFFu);
-    if(pf==0u||pf>uMaxParticles){atomicAdd(freeCount,1u);return false;}
-    ti=freeIndices[pf-1u];
-    if(ti>=uMaxParticles||particles[ti].velLife.w>0.0){atomicAdd(freeCount,1u);return false;}
-    return true;
+    return false;
 }
 void main(){
     uint ei=gl_GlobalInvocationID.x; uint acc=0; int em=-1; uint li=0;
@@ -1152,15 +1154,18 @@ void main(){
         uint prevAlive=atomicAdd(emitterAlive[em],1u);
         if(prevAlive>=emMax){atomicAdd(emitterAlive[em],0xFFFFFFFFu);return;}
     }
-    uint prevFree=atomicAdd(freeCount,0xFFFFFFFFu); // 原子递减
-    if(prevFree==0u||prevFree>uMaxParticles){
-        atomicAdd(freeCount,1u);
-        if(emMax>0u)atomicAdd(emitterAlive[em],0xFFFFFFFFu);
-        return;
+    uint pi=0xFFFFFFFFu;
+    for(int t=0;t<8;t++){
+        uint prevFree=atomicAdd(freeCount,0xFFFFFFFFu);
+        if(prevFree==0u||prevFree>uMaxParticles){
+            atomicAdd(freeCount,1u);
+            break;
+        }
+        uint cand=freeIndices[prevFree-1u];
+        if(cand<uMaxParticles && particles[cand].velLife.w<=0.0){ pi=cand; break; }
+        // 陈旧活槽: 丢弃不清 count, 继续找下一个
     }
-    uint pi=freeIndices[prevFree-1u];
     if(pi>=uMaxParticles){
-        atomicAdd(freeCount,1u);
         if(emMax>0u)atomicAdd(emitterAlive[em],0xFFFFFFFFu);
         return;
     }

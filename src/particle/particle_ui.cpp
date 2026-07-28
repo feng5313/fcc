@@ -61,8 +61,8 @@ bool ParticleUI::init(int screenW, int screenH) {
         return false;
     }
     dbgPrint("[particle_ui] textures OK, initParticleSystem...\n"); fflush(stderr);
-    // 初始池 256k; 运行时仍可按发射器峰值 ensureCapacity 继续扩
-    if (!initParticleSystem(262144)) {
+    // 固定池 1M; 禁用运行时动态扩容 (否则帧率不回升)
+    if (!initParticleSystem(1048576)) {
         dbgPrint("[particle_ui] Failed to init particle system\n");
         return false;
     }
