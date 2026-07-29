@@ -2222,27 +2222,12 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
   if (curves.empty() && !g_overlay.isDrawing)
     return;
 
-  // Overlay is rebuilt ≤120Hz but DrawData is replayed every Present.
-  // AA lines/circles explode triangle count → huge Present cost at uncapped FPS.
-  const ImDrawListFlags savedFlags = dl->Flags;
-  dl->Flags &= ~(ImDrawListFlags_AntiAliasedLines |
-                 ImDrawListFlags_AntiAliasedLinesUseTex |
-                 ImDrawListFlags_AntiAliasedFill);
-
   ImU32 handleColor = IM_COL32(255, 255, 255, 220);
   ImU32 hoverColor = IM_COL32(255, 193, 7, 255);
-
-  // Tessellation budget: keep overlays readable without ~24 segs × N anchors.
-  // ~8 segs is enough for cloth frames; scale up slightly when few curves.
-  int segmentsPerArc = 8;
-  if (curves.size() <= 8)
-    segmentsPerArc = 12;
-  else if (curves.size() >= 128)
-    segmentsPerArc = 4;
+  int segmentsPerArc = 24;
 
   // Reused buffer avoids per-curve heap alloc on every ImGui rebuild.
   static std::vector<ImVec2> s_samples;
-  s_samples.clear();
 
   for (size_t ci = 0; ci < curves.size(); ci++) {
     const auto &curve = curves[ci];
@@ -2257,8 +2242,8 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       p = normalizedToScreen(p, centerX, centerY, dispW, dispH, rotationDeg);
 
     if (s_samples.size() >= 2)
-      dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, true,
-                      2.0f);
+      dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.5f,
+                      ImDrawFlags_Closed);
 
     for (size_t ai = 0; ai < curve.anchors.size(); ai++) {
       ImVec2 sp = normalizedToScreen(curve.anchors[ai], centerX, centerY, dispW,
@@ -2267,27 +2252,22 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
                        (int)ai == g_overlay.dragAnchorIdx) ||
                       ((int)ci == g_overlay.hoverCurveIdx &&
                        (int)ai == g_overlay.hoverAnchorIdx);
-      float r = isActive ? grabRadius : 3.5f;
+      float r = isActive ? grabRadius : 4.5f;
       ImU32 fillColor = isActive ? hoverColor : handleColor;
-      // Axis-aligned rects are far cheaper than tessellated circles.
-      dl->AddRectFilled(ImVec2(sp.x - r, sp.y - r), ImVec2(sp.x + r, sp.y + r),
-                        fillColor);
-      dl->AddRect(ImVec2(sp.x - r, sp.y - r), ImVec2(sp.x + r, sp.y + r),
-                  handleBorderColor, 0.f, 0, 1.5f);
+      dl->AddCircleFilled(sp, r, fillColor);
+      dl->AddCircle(sp, r, handleBorderColor, 0, 2.0f);
     }
   }
 
   if (g_overlay.isDrawing && g_overlay.drawPoints.size() > 1) {
     ImU32 drawColor = objectKindColor(kDefaultObjectKind, 180);
     dl->AddPolyline(g_overlay.drawPoints.data(),
-                    (int)g_overlay.drawPoints.size(), drawColor, false, 2.0f);
+                    (int)g_overlay.drawPoints.size(), drawColor, 2.0f, 0);
     if (g_overlay.drawPoints.size() > 2) {
       dl->AddLine(g_overlay.drawPoints.back(), g_overlay.drawPoints[0],
                   objectKindColor(kDefaultObjectKind, 80), 1.0f);
     }
   }
-
-  dl->Flags = savedFlags;
 }
 
 bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
