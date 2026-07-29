@@ -1684,6 +1684,7 @@ enum TimingSlot : int {
   kTsPending,
   kTsNav,
   kTsUI,
+  kTsPerfPanel,
   kTsPhys,
   kTsDxBegin,
   kTsVideo,
@@ -1750,6 +1751,7 @@ void updateTimingPeaksFromFrame(const FramePerfTimings &t) {
   noteTimingPeak(kTsPending, t.pendingMs, t.frameMs);
   noteTimingPeak(kTsNav, t.navMs, t.frameMs);
   noteTimingPeak(kTsUI, t.uiMs, t.frameMs);
+  noteTimingPeak(kTsPerfPanel, t.perfPanelMs, t.frameMs);
   noteTimingPeak(kTsPhys, t.physMs, t.frameMs);
   noteTimingPeak(kTsDxBegin, t.dxBeginMs, t.frameMs);
   noteTimingPeak(kTsVideo, t.videoMs, t.frameMs);
@@ -1760,7 +1762,8 @@ void updateTimingPeaksFromFrame(const FramePerfTimings &t) {
   noteTimingPeak(kTsPresent, t.presentMs, t.frameMs);
   float accounted = t.uiMs + t.hitMs + t.videoMs + t.pluginMs + t.physMs +
                     t.meshMs + t.partMs + t.imguiMs + t.presentMs + t.pumpMs +
-                    t.inputMs + t.preMs + t.pendingMs + t.navMs + t.dxBeginMs;
+                    t.inputMs + t.preMs + t.pendingMs + t.navMs + t.dxBeginMs +
+                    t.perfPanelMs;
   float other = t.frameMs - accounted;
   if (other < 0.f)
     other = 0.f;
@@ -1829,6 +1832,12 @@ bool isPerfPanelVisible() { return s_perfPanelVisible; }
 
 void setPerfPanelVisible(bool visible) { s_perfPanelVisible = visible; }
 
+float s_perfPanelDrawMs = 0.f;
+
+void clearPerfPanelDrawMs() { s_perfPanelDrawMs = 0.f; }
+
+float getPerfPanelDrawMs() { return s_perfPanelDrawMs; }
+
 bool togglePerfPanel() {
   s_perfPanelVisible = !s_perfPanelVisible;
   if (s_perfPanelVisible) {
@@ -1874,6 +1883,14 @@ void updateFramePerfStats(const FramePerfTimings &t) {
       s_fpsBucketStart = now;
   }
 
+  // Process metrics while panel open (outside draw so UI timer stays honest).
+#ifdef _WIN32
+  if (s_perfPanelVisible && now - s_lastProcSample >= 0.5) {
+    s_lastProcSample = now;
+    sampleProcessPerf(now);
+  }
+#endif
+
   // Timing peaks only after FPS avg is stable (same gate as FPS min/max).
   updateTimingPeaksFromFrame(t);
 }
@@ -1882,6 +1899,8 @@ void drawPerfPanel() {
   // Closed => zero ImGui / zero analysis work.
   if (!s_perfPanelVisible)
     return;
+
+  const double tDraw0 = platformGetTime();
 
   SoftBodyDebugState sb = getSoftBodyDebugState();
   const char *backend =
@@ -1892,7 +1911,7 @@ void drawPerfPanel() {
   float accounted = fp.uiMs + fp.hitMs + fp.videoMs + fp.pluginMs + fp.physMs +
                     fp.meshMs + fp.partMs + fp.imguiMs + fp.presentMs +
                     fp.pumpMs + fp.inputMs + fp.preMs + fp.pendingMs +
-                    fp.navMs + fp.dxBeginMs;
+                    fp.navMs + fp.dxBeginMs + fp.perfPanelMs;
   float otherMs = fp.frameMs - accounted;
   if (otherMs < 0.f)
     otherMs = 0.f;
@@ -1910,13 +1929,6 @@ void drawPerfPanel() {
       s_rateGpuSteps = sb.gpuSteps;
       s_rateStamp = now;
     }
-#ifdef _WIN32
-    // Process/GPU metrics: only while panel open, ~2 Hz.
-    if (now - s_lastProcSample >= 0.5) {
-      s_lastProcSample = now;
-      sampleProcessPerf(now);
-    }
-#endif
   }
 
   ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
@@ -2079,6 +2091,7 @@ void drawPerfPanel() {
   perfTimeRow("Pending", fp.pendingMs, fp.frameMs, kTsPending);
   perfTimeRow("Navigate", fp.navMs, fp.frameMs, kTsNav);
   perfTimeRow("UI", fp.uiMs, fp.frameMs, kTsUI);
+  perfTimeRow("Perf panel", fp.perfPanelMs, fp.frameMs, kTsPerfPanel);
   perfTimeRow("Physics", fp.physMs, fp.frameMs, kTsPhys);
   perfTimeRow("DX begin", fp.dxBeginMs, fp.frameMs, kTsDxBegin);
   perfTimeRow("Video", fp.videoMs, fp.frameMs, kTsVideo);
@@ -2224,4 +2237,5 @@ void drawPerfPanel() {
   }
 
   ImGui::End();
+  s_perfPanelDrawMs = (float)((platformGetTime() - tDraw0) * 1000.0);
 }

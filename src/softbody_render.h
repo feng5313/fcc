@@ -39,8 +39,15 @@ struct FramePerfTimings {
   float pendingMs = 0; // async image texture load
   float navMs = 0;     // deferred showImage
   float dxBeginMs = 0; // dx11BeginFrame + Clear
+  // Observer: drawPerfPanel cost (split out of uiMs so opening the panel
+  // does not inflate the "UI" stage %).
+  float perfPanelMs = 0;
 };
 void updateFramePerfStats(const FramePerfTimings &t);
+
+/// Call before UI pass; drawPerfPanel fills it; main loop reads after.
+void clearPerfPanelDrawMs();
+float getPerfPanelDrawMs();
 
 /// CPU 柔体诊断数值 (性能面板 / 日志)
 float getLastCpuSoftBodyPhysMs();

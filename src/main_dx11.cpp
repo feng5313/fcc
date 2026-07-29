@@ -1394,10 +1394,11 @@ int main(int argc, char **argv) {
       }
 
       double _tUIStart = platformGetTime();
-      // 高帧率时 ImGui 建帧降到 ~60Hz：音乐面板+声浪UI 曾占 ui≈0.15ms/帧。
-      // 交互/拖拽/设置打开时仍全帧重建。跳过的帧复用上一帧 DrawData 做 Present。
+      // 图片/Present 可不限帧；ImGui 建帧单独 ≤120fps 且 ≤主 FPS。
+      // 跳过的帧复用上一帧 DrawData 做 Present。
+      clearPerfPanelDrawMs();
       static bool s_imguiEverBuilt = false;
-      if (!s_imguiEverBuilt || shouldRebuildImGui(curTime, 1.0 / 60.0)) {
+      if (!s_imguiEverBuilt || shouldRebuildImGui(curTime)) {
         renderFrame();
         s_imguiEverBuilt = true;
       } else {
@@ -1868,7 +1869,13 @@ int main(int argc, char **argv) {
         double frameMs = s_prevFrameTotal * 1000.0;
         FramePerfTimings perf = {};
         perf.frameMs = (float)frameMs;
-        perf.uiMs = (float)(tUI * 1000.0);
+        // Split observer cost out of UI so "UI" reflects app chrome, not the meter.
+        float panelMs = getPerfPanelDrawMs();
+        float uiAllMs = (float)(tUI * 1000.0);
+        perf.perfPanelMs = panelMs;
+        perf.uiMs = uiAllMs - panelMs;
+        if (perf.uiMs < 0.f)
+          perf.uiMs = 0.f;
         perf.hitMs = (float)(tHit * 1000.0);
         perf.videoMs = (float)(tVideo * 1000.0);
         perf.pluginMs = (float)(tPlugin * 1000.0);
