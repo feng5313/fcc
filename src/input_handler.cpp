@@ -2220,25 +2220,38 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   }
 
 
-  // 更新悬停状态
+  // 更新悬停状态（线框可见时）。全帧率扫锚点在 uncapped FPS 下很贵；
+  // 限到 ~120Hz，且仅在 hover 索引变化时置 needsUpdate。
   if (!lmbDown && v.dimsLoaded && g_overlay.visible) {
-    float dispW = v.baseW * v.scale;
-    float dispH = v.baseH * v.scale;
-    float cx = v.screenW * 0.5f + v.offsetX;
-    float cy = v.screenH * 0.5f + v.offsetY;
-    int ci, ai;
-    if (findNearestAnchor((float)v.lastMouseX, (float)v.lastMouseY, cx, cy,
-                          dispW, dispH, (float)v.rotation,
-                          g_config.bezierHandleRadius, ci, ai)) {
-      g_overlay.hoverCurveIdx = ci;
-      g_overlay.hoverAnchorIdx = ai;
-      v.needsUpdate = true;
-    } else {
-      if (g_overlay.hoverCurveIdx >= 0) {
+    static double s_lastHoverScan = -1e9;
+    static float s_hoverScanX = 1e30f, s_hoverScanY = 1e30f;
+    const float mx = (float)v.lastMouseX;
+    const float my = (float)v.lastMouseY;
+    const bool moved =
+        (std::fabs(mx - s_hoverScanX) > 0.5f) ||
+        (std::fabs(my - s_hoverScanY) > 0.5f);
+    if (moved || (curTime - s_lastHoverScan) >= (1.0 / 120.0)) {
+      s_lastHoverScan = curTime;
+      s_hoverScanX = mx;
+      s_hoverScanY = my;
+      float dispW = v.baseW * v.scale;
+      float dispH = v.baseH * v.scale;
+      float cx = v.screenW * 0.5f + v.offsetX;
+      float cy = v.screenH * 0.5f + v.offsetY;
+      int ci = -1, ai = -1;
+      int prevCi = g_overlay.hoverCurveIdx;
+      int prevAi = g_overlay.hoverAnchorIdx;
+      if (findNearestAnchor(mx, my, cx, cy, dispW, dispH, (float)v.rotation,
+                            g_config.bezierHandleRadius, ci, ai)) {
+        g_overlay.hoverCurveIdx = ci;
+        g_overlay.hoverAnchorIdx = ai;
+      } else {
         g_overlay.hoverCurveIdx = -1;
         g_overlay.hoverAnchorIdx = -1;
-        v.needsUpdate = true;
       }
+      if (g_overlay.hoverCurveIdx != prevCi ||
+          g_overlay.hoverAnchorIdx != prevAi)
+        v.needsUpdate = true;
     }
   }
 
