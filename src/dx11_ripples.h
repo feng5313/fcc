@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// DX11 全图水波 — jquery.ripples 后处理 (MIT 算法)
+// DX11 图片区域水波 — jquery.ripples 后处理 (MIT 算法)
 // https://github.com/sirxemic/jquery.ripples
 //
 // 在 image+softbody 画完后、粒子 overlay 之前:
@@ -11,7 +11,7 @@
 namespace dx11ripples {
 
 struct Params {
-    // jquery.ripples: 画布=DX backbuffer; drop/render 同一像素空间
+    // jquery.ripples: 高度场=图片 UV; drop/render 同一图片空间
     // moveStrength=0.01, clickStrength=0.14, dropRadius=20, perturbance=0.03 @ 60Hz
     // damp=0.995 (速度衰减)
     float dropRadiusPx = 20.0f;

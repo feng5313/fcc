@@ -1456,18 +1456,11 @@ int main(int argc, char **argv) {
       double t3DStart = platformGetTime();
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
-      // 水波 mask: 有「水面」线框 → 所有水面线框并集; 否则全图
+      // 水波 mask: 有「水面」线框则并集限制, 否则全图
+      // (按 ObjectKind 全量扫描, 不限 32 条; Ripple 槽忽略 curveBits)
       {
-        uint32_t waterBits = waterSurfaceCurveBits();
-        static uint32_t s_lastWaterBits = 0xFFFFFFFFu;
-        bool maskChanged = (waterBits != 0) != (s_lastWaterBits != 0) ||
-                           (waterBits != s_lastWaterBits);
-        fxcurvemask::sync(fxcurvemask::Slot::Ripple, waterBits != 0, waterBits);
-        if (maskChanged) {
-          s_lastWaterBits = waterBits;
-          dbgPrint("[水波mask] bits=0x%08X active=%d (0=全图)\n",
-                   waterBits, waterBits != 0 ? 1 : 0);
-        }
+        const bool anyWater = hasWaterSurfaceCurves();
+        fxcurvemask::sync(fxcurvemask::Slot::Ripple, anyWater, 0);
       }
       // 粒子 overlay 不再做曲线区域限制 (全图)
       fxcurvemask::sync(fxcurvemask::Slot::Particle, false, 0);

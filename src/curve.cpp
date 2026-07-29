@@ -41,7 +41,18 @@ namespace fs = std::filesystem;
 
 OverlayState g_overlay;
 
+bool hasWaterSurfaceCurves() {
+  const auto& curves = g_overlay.currentCurves();
+  for (const auto& c : curves) {
+    if (c.objectKind == ObjectKind::Water && c.anchors.size() >= 3)
+      return true;
+  }
+  return false;
+}
+
 uint32_t waterSurfaceCurveBits() {
+  // 仅前 32 条位图 (兼容旧接口)。水波 mask 请用 hasWaterSurfaceCurves —
+  // Ripple 槽按 ObjectKind::Water 全量扫描, 不限 32 条。
   uint32_t bits = 0;
   const auto& curves = g_overlay.currentCurves();
   for (size_t i = 0; i < curves.size() && i < 32; i++) {
@@ -593,6 +604,42 @@ static std::string getFccJsonPath(const std::string &imagePath) {
   if (dir.empty())
     return ".fcc.json";
   return dir + "/" + ".fcc.json";
+}
+
+// .fcc.json 是否含该图的用户编辑线框/物理。
+// save() 只写 json、不改图片文件 → 若 json 有 curves/physics, 必须优先于
+// 可能过期的文件内嵌元数据 (否则水面 objectKind 等改动加载后丢失)。
+static bool fccJsonHasOverlayEdits(const std::string &imagePath) {
+  std::string jsonPath = getFccJsonPath(imagePath);
+  std::string fname = getFilename(imagePath);
+#ifdef _WIN32
+  std::ifstream jf;
+  {
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+    if (wlen <= 1)
+      return false;
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+    jf.open(wpath);
+  }
+#else
+  std::ifstream jf(jsonPath);
+#endif
+  if (!jf)
+    return false;
+  json jroot;
+  try {
+    jf >> jroot;
+  } catch (...) {
+    return false;
+  }
+  if (!jroot.is_object() || !jroot.contains("images") || !jroot["images"].is_object())
+    return false;
+  auto it = jroot["images"].find(fname);
+  if (it == jroot["images"].end() || !it->is_object())
+    return false;
+  return it->contains("curves") || it->contains("physics") ||
+         it->contains("undo") || it->contains("redo");
 }
 
 // 序列化曲线数组
@@ -1630,6 +1677,14 @@ void OverlayState::load(const std::string &imagePath) {
 
   // 1b. 普通文件: 尝试从图片元数据读取 (curves/rotation/physics/particles)
   //     undo/redo 不从元数据读取, 而是从 .fcc.json 读取
+  //     save() 只写 .fcc.json → 若 json 已有该图 curves/physics, 优先于
+  //     可能过期的文件内嵌元数据 (与内嵌封面路径一致)。
+  if (fccJsonHasOverlayEdits(imagePath)) {
+    dbgPrint("[元数据] '%s': 使用.fcc.json(优先于图片元数据)\n",
+             getFilename(imagePath).c_str());
+    loadFromJson(imagePath);
+    return;
+  }
   if (image_meta::supportsMetadata(imagePath)) {
     std::string meta = image_meta::readMeta(imagePath);
     if (!meta.empty()) {

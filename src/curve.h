@@ -93,6 +93,9 @@ inline bool hasBindCurves(const std::vector<BezierCurve> &curves) {
 }
 
 /// 当前图中「水面」线框 bit 掩码 (bit i = 第 i 条); 0 = 无水面 → 水波全图
+/// 是否存在可用于水波 mask 的「水面」线框 (不限条数)
+bool hasWaterSurfaceCurves();
+/// 前 32 条水面线框 bit 位图 (兼容旧接口; 水波请用 hasWaterSurfaceCurves)
 uint32_t waterSurfaceCurveBits();
 
 // ============================================================================

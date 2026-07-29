@@ -1,10 +1,10 @@
 // ============================================================================
-// DX11 全图水波 — jquery.ripples 算法 (MIT)
+// DX11 图片区域水波 — jquery.ripples 算法 (MIT)
 // https://github.com/sirxemic/jquery.ripples
 //
 // 坐标约定 (D3D 原生, 禁止混用 WebGL 底左):
-//   高度场 / 场景采样 UV: (0,0)=左上
-//   落点与 render 用同一 screen→HF 映射 (perspective 时含 1/z)
+//   高度场 = 图片 UV [0,1]² (与线框 / 水面 mask 同一空间)
+//   屏幕像素经 ImageMap ↔ 图片 UV; 平移缩放不破坏波纹相对图片位置
 // ============================================================================
 #ifdef FCC_USE_DX11
 
@@ -82,14 +82,75 @@ void diagLog(const char* fmt, ...) {
     dbgPrint("%s", buf);
 }
 
-// UV → 窗口像素 (windowToRippleUV 的逆)
-void rippleUVToWindow(float u, float v, float W, float H, float& x, float& y) {
-    float L = (std::max)(W, H);
-    x = u * L - (L - W) * 0.5f;
-    y = v * L - (L - H) * 0.5f;
+// 图片显示矩形 (DX 像素) — 与 fxcurvemask / 线框 overlay 同一公式
+struct ImageXform {
+    float cx = 0, cy = 0, dw = 1, dh = 1, cosR = 1, sinR = 0;
+    bool ok = false;
+};
+
+ImageXform makeImageXform() {
+    ImageXform m;
+    if (!g_viewer.dimsLoaded || g_viewer.baseW < 1.0f || g_viewer.baseH < 1.0f)
+        return m;
+    float sx = (float)g_dx11.width /
+               (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
+    float sy = (float)g_dx11.height /
+               (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
+    m.cx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sx;
+    m.cy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sy;
+    m.dw = (std::max)(1.0f, g_viewer.baseW * g_viewer.scale * sx);
+    m.dh = (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * sy);
+    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+    m.cosR = cosf(rad);
+    m.sinR = sinf(rad);
+    m.ok = true;
+    return m;
 }
 
-// 全屏/高度场共用: UV(0,0)=左上 (= D3D 纹理 V=0)
+bool screenToImageUV(const ImageXform& m, float px, float py, float& u, float& v) {
+    float dx = px - m.cx, dy = py - m.cy;
+    float lx = m.cosR * dx + m.sinR * dy;
+    float ly = -m.sinR * dx + m.cosR * dy;
+    u = lx / m.dw + 0.5f;
+    v = ly / m.dh + 0.5f;
+    return u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f;
+}
+
+// 图片 UV → 高度场 UV (透视时与 PS imageToHf 一致)
+void imageUVToHf(float iu, float iv, float dw, float dh, float persp,
+                 float& u, float& v) {
+    const float p = (std::max)(0.0f, (std::min)(1.0f, persp));
+    if (p < 1e-5f) {
+        u = iu;
+        v = iv;
+        return;
+    }
+    const float asp = dw / (std::max)(dh, 1e-4f);
+    const float Htri = 1.0f + (0.5f - 1.0f) * p;
+    const float eH = 1.0f + (1.0f / 6.0f - 1.0f) * p;
+    const float xEllip = eH / (std::max)(Htri, 1e-4f);
+    const float apexY = 1.0f - Htri;
+    const float tanA = std::tan(15.0f * 3.141592653589793f / 180.0f);
+    float t = 0.0f;
+    if (iv > apexY) {
+        t = (iv - apexY) / (std::max)(Htri, 1e-4f);
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+    }
+    const float rowHalfPersp =
+        (std::min)(0.5f, t * Htri / (std::max)(tanA * asp, 1e-4f));
+    const float rowHalf = 0.5f + (rowHalfPersp - 0.5f) * p;
+    const float xMapGeo = 0.5f / (std::max)(rowHalf, 1e-4f);
+    const float xMap = xMapGeo * xEllip;
+    u = 0.5f + (iu - 0.5f) * xMap;
+    v = iv + (t - iv) * p;
+    if (u < 0.0f) u = 0.0f;
+    if (u > 1.0f) u = 1.0f;
+    if (v < 0.0f) v = 0.0f;
+    if (v > 1.0f) v = 1.0f;
+}
+
+// 高度场/全屏 quad: UV(0,0)=左上 (= D3D 纹理 V=0)
 static const char* kVSTopLeft = R"(
 struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 VS_OUT main(uint vid : SV_VertexID) {
@@ -148,12 +209,7 @@ float4 main(PS_IN i) : SV_Target {
 }
 )";
 
-// i.uv 顶左; perspective 0=俯视 1=极限
-// ---------------------------------------------------------------------------
-// 显示区: 等腰三角 Htri=lerp(1,1/2,p), 顶角150°(底角15°), 落点=采样同一公式
-// 波纹形状: 正方形内接圆 → 宽1×高 eH 矩形内接椭圆; eH=lerp(1,1/6,p)
-//   (HF 等圆经 xEllip=eH/Htri 横向压缩后, 屏上环高宽比=eH; 非压缩显示区高度)
-// ---------------------------------------------------------------------------
+// 高度场 = 图片 UV; 屏幕像素 → 图片 UV 后采样/折射
 static const char* kPSRender = R"(
 cbuffer CB : register(b0) {
     float2 delta;
@@ -165,27 +221,26 @@ cbuffer CB : register(b0) {
     float2 cosSin;
     float perspective;
     float aspect;
-    float2 _padPersp;
+    float2 screenSize;
 };
 Texture2D sceneTex : register(t0);
 Texture2D ripplesTex : register(t1);
 Texture2D maskTex : register(t2);
 SamplerState samp : register(s0);
-SamplerState sampMask : register(s1); // POINT — 水面硬边
+SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 static const float PI = 3.141592653589793;
-static const float BASE_ANG = 15.0 * PI / 180.0; // 顶角150° → 底角15°
+static const float BASE_ANG = 15.0 * PI / 180.0;
 
-float2 screenToHf(float2 s, float p, float asp,
-                  out float tNear, out float rowHalf, out float dHyDsy, out float xMap) {
-    float Htri = lerp(1.0, 0.5, p);          // 显示三角高度 (p=1 → 半屏)
-    float eH = lerp(1.0, 1.0 / 6.0, p);      // 波纹椭圆高/宽 (p=1 → 1/6)
-    float xEllip = eH / max(Htri, 1e-4);     // 等圆→目标椭圆的额外 X 压缩
+float2 imageToHf(float2 s, float p, float asp,
+                 out float tNear, out float rowHalf, out float dHyDsy, out float xMap) {
+    float Htri = lerp(1.0, 0.5, p);
+    float eH = lerp(1.0, 1.0 / 6.0, p);
+    float xEllip = eH / max(Htri, 1e-4);
     float apexY = 1.0 - Htri;
     float tanA = tan(BASE_ANG);
     tNear = s.y; rowHalf = 0.5; dHyDsy = 1.0; xMap = 1.0;
     if (p < 1e-4) return s;
-
     float t = 0.0;
     if (s.y > apexY)
         t = saturate((s.y - apexY) / max(Htri, 1e-4));
@@ -193,51 +248,74 @@ float2 screenToHf(float2 s, float p, float asp,
     float rowHalfPersp = min(0.5, t * Htri / max(tanA * asp, 1e-4));
     rowHalf = lerp(0.5, rowHalfPersp, p);
     dHyDsy = lerp(1.0, 1.0 / max(Htri, 1e-4), p);
-    float xMapGeo = 0.5 / max(rowHalf, 1e-4); // 行宽展开 → 三角扩散
-    xMap = xMapGeo * xEllip;                  // ×椭圆压缩 → 单环高宽比=eH
-
+    float xMapGeo = 0.5 / max(rowHalf, 1e-4);
+    xMap = xMapGeo * xEllip;
     float2 h;
     h.x = 0.5 + (s.x - 0.5) * xMap;
     h.y = lerp(s.y, t, p);
     return h;
 }
 
+float2 pixelToImageUV(float2 px) {
+    float2 d = px - imageCenter;
+    float lx = cosSin.x * d.x + cosSin.y * d.y;
+    float ly = -cosSin.y * d.x + cosSin.x * d.y;
+    return float2(lx / max(imageDisp.x, 1e-3) + 0.5,
+                  ly / max(imageDisp.y, 1e-3) + 0.5);
+}
+
+float2 imageUVToScreenUV(float2 iuv) {
+    float2 local = (iuv - 0.5) * imageDisp;
+    float2 sp = imageCenter + float2(
+        cosSin.x * local.x - cosSin.y * local.y,
+        cosSin.y * local.x + cosSin.x * local.y);
+    return sp / max(screenSize, float2(1, 1));
+}
+
 float4 main(PS_IN i) : SV_Target {
     float4 plain = sceneTex.Sample(samp, i.uv);
+    float2 iuv = pixelToImageUV(i.pos.xy);
+    if (any(iuv < 0.0) || any(iuv > 1.0)) return plain;
+
     float m = 1.0;
     if (useMask > 0.5) {
-        float2 d = i.pos.xy - imageCenter;
-        float lx = cosSin.x * d.x + cosSin.y * d.y;
-        float ly = -cosSin.y * d.x + cosSin.x * d.y;
-        float2 iuv = float2(lx / max(imageDisp.x, 1e-3) + 0.5,
-                            ly / max(imageDisp.y, 1e-3) + 0.5);
-        if (any(iuv < 0.0) || any(iuv > 1.0)) m = 0.0;
-        else m = maskTex.Sample(sampMask, iuv).r;
-        if (m < 0.5) return plain; // 硬裁剪: 仅水面线框并集内显示水波
+        m = maskTex.Sample(sampMask, iuv).r;
+        if (m < 0.5) return plain;
     }
+
     float p = saturate(perspective);
     float asp = max(aspect, 1e-4);
-    float2 s = i.uv;
-    float tNear = s.y, rowHalf = 0.5, dHyDsy = 1.0, xMap = 1.0;
-    float2 hf = screenToHf(s, p, asp, tNear, rowHalf, dHyDsy, xMap);
+    float tNear = iuv.y, rowHalf = 0.5, dHyDsy = 1.0, xMap = 1.0;
+    float2 hf = imageToHf(iuv, p, asp, tNear, rowHalf, dHyDsy, xMap);
     if (p > 1e-4) {
         float Htri = lerp(1.0, 0.5, p);
         float apexY = 1.0 - Htri;
-        if (s.y <= apexY) return plain;
-        if (abs(s.x - 0.5) > rowHalf) return plain;
+        if (iuv.y <= apexY) return plain;
+        if (abs(iuv.x - 0.5) > rowHalf) return plain;
     }
-    float2 ripplesCoord = saturate(hf) * containerRatio + (1.0 - containerRatio) * 0.5;
-    float2 dUx = float2(delta.x * xMap * containerRatio.x, 0);
-    float2 dUy = float2(0, delta.y * max(dHyDsy, 1e-4) * containerRatio.y);
+
+    float2 ripplesCoord = saturate(hf);
+    float2 dUx = float2(delta.x * xMap, 0);
+    float2 dUy = float2(0, delta.y * max(dHyDsy, 1e-4));
     float height = ripplesTex.Sample(samp, ripplesCoord).r;
     float heightX = ripplesTex.Sample(samp, ripplesCoord + dUx).r;
     float heightY = ripplesTex.Sample(samp, ripplesCoord + dUy).r;
     float3 dxv = float3(delta.x * xMap, heightX - height, 0);
     float3 dyv = float3(0, heightY - height, delta.y * max(dHyDsy, 1e-4));
-    float2 offset = -normalize(cross(dyv, dxv)).xz;
+    float3 nrm = cross(dyv, dxv);
+    float nlen = length(nrm);
+    float2 offset = (nlen > 1e-8) ? (-nrm.xz / nlen) : float2(0, 0);
     offset *= lerp(1.0, lerp(0.30, 1.25, tNear), p);
     float specular = pow(max(0.0, dot(offset, normalize(float2(-0.6, 1.0)))), 4.0);
-    float4 bg = sceneTex.Sample(samp, saturate(i.uv + offset * perturbance));
+
+    float2 iuv2 = iuv + offset * perturbance;
+    float4 bg = plain;
+    bool sampleOk = all(iuv2 >= 0.0) && all(iuv2 <= 1.0);
+    if (sampleOk && useMask > 0.5)
+        sampleOk = maskTex.Sample(sampMask, iuv2).r >= 0.5;
+    if (sampleOk)
+        bg = sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
+
     float4 warped = float4(bg.rgb + specular * bg.a, bg.a);
     return lerp(plain, warped, m);
 }
@@ -255,11 +333,12 @@ struct CBRender {
     float cosSin[2];
     float perspective; // offset 48 — 须与 HLSL cb0[3].x 一致
     float aspect;      // offset 52
-    float padPersp[2];
+    float screenSize[2]; // offset 56 — DX 背板宽高
 };
 static_assert(sizeof(CBRender) == 64, "CBRender must be 64 bytes for DX11 cbuffer");
 static_assert(offsetof(CBRender, perspective) == 48, "perspective @48");
 static_assert(offsetof(CBRender, aspect) == 52, "aspect @52");
+static_assert(offsetof(CBRender, screenSize) == 56, "screenSize @56");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_psDrop = nullptr;
@@ -288,15 +367,15 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 17;
+static constexpr int kShaderGen = 20;
 
-// 轨迹平滑: 滤波后的指针 + 上次落点 (沿平滑轨迹取样)
-float s_smX = -1, s_smY = -1;
+// 轨迹平滑 / 落点 — 图片 UV 空间
+float s_smU = -1, s_smV = -1;
 bool s_smValid = false;
-float s_dropX = -1, s_dropY = -1;
+float s_dropU = -1, s_dropV = -1;
 
 struct PendingDrop {
-    float x, y, radiusPx, strength;
+    float u, v, radiusPx, strength;
 };
 std::vector<PendingDrop> s_pendingDrops;
 
@@ -306,55 +385,6 @@ static constexpr double kSimHz = 60.0;
 static constexpr double kSimDt = 1.0 / kSimHz;
 static constexpr float kMoveStrength = 0.01f;
 static constexpr float kClickStrength = 0.14f;
-
-// 窗口像素(顶左) → 方形高度场 UV (与 PS render 同一公式)
-void windowToRippleUV(float x, float y, float W, float H, float& u, float& v) {
-    float L = (std::max)(W, H);
-    u = x / L + (L - W) / (2.0f * L);
-    v = y / L + (L - H) / (2.0f * L);
-}
-
-// 与 HLSL screenToHf 一致, 再 letterbox
-// 显示 Htri→1/2; 波纹椭圆 eH→1/6 (xEllip=eH/Htri)
-void windowToRippleUVPersp(float x, float y, float W, float H, float persp,
-                           float& u, float& v) {
-    const float p = (std::max)(0.0f, (std::min)(1.0f, persp));
-    if (p < 1e-5f || W < 1.0f || H < 1.0f) {
-        windowToRippleUV(x, y, W, H, u, v);
-        return;
-    }
-    const float sx = x / W;
-    const float sy = y / H;
-    const float asp = W / (std::max)(H, 1e-4f);
-    const float Htri = 1.0f + (0.5f - 1.0f) * p;
-    const float eH = 1.0f + (1.0f / 6.0f - 1.0f) * p;
-    const float xEllip = eH / (std::max)(Htri, 1e-4f);
-    const float apexY = 1.0f - Htri;
-    const float tanA = std::tan(15.0f * 3.141592653589793f / 180.0f);
-
-    float t = 0.0f;
-    if (sy > apexY) {
-        t = (sy - apexY) / (std::max)(Htri, 1e-4f);
-        if (t < 0.0f) t = 0.0f;
-        if (t > 1.0f) t = 1.0f;
-    }
-    const float rowHalfPersp =
-        (std::min)(0.5f, t * Htri / (std::max)(tanA * asp, 1e-4f));
-    const float rowHalf = 0.5f + (rowHalfPersp - 0.5f) * p;
-    const float xMapGeo = 0.5f / (std::max)(rowHalf, 1e-4f);
-    const float xMap = xMapGeo * xEllip;
-    float hx = 0.5f + (sx - 0.5f) * xMap;
-    float hy = sy + (t - sy) * p;
-    if (hx < 0.0f) hx = 0.0f;
-    if (hx > 1.0f) hx = 1.0f;
-    if (hy < 0.0f) hy = 0.0f;
-    if (hy > 1.0f) hy = 1.0f;
-
-    float L = (std::max)(W, H);
-    u = hx * (W / L) + (L - W) / (2.0f * L);
-    v = hy * (H / L) + (L - H) / (2.0f * L);
-}
-
 
 float s_perspective = 0.0f;
 
@@ -512,19 +542,12 @@ void logGpuPeak(float expectX, float expectY, float elW, float elH, float expect
     g_dx11.context->Unmap(s_heightStaging, 0);
     float gpuU = ((float)bestX + 0.5f) / (float)s_res;
     float gpuV = ((float)bestY + 0.5f) / (float)s_res;
-    float gpuX = 0, gpuY = 0;
-    rippleUVToWindow(gpuU, gpuV, elW, elH, gpuX, gpuY);
-    // 若高度场 V 被翻了, 峰值会在 (u, 1-v)
-    float flipX = 0, flipY = 0;
-    rippleUVToWindow(gpuU, 1.0f - gpuV, elW, elH, flipX, flipY);
+    (void)elW; (void)elH; (void)expectX; (void)expectY;
     diagLog(
-        "GPUPEAK texel=(%d,%d) h=%.5f gpuUV=(%.4f,%.4f) gpuPx=(%.1f,%.1f) "
-        "expectUV=(%.4f,%.4f) expectPx=(%.1f,%.1f) "
-        "err=(%.1f,%.1f) flipYerr=(%.1f,%.1f)\n",
-        bestX, bestY, best, gpuU, gpuV, gpuX, gpuY,
-        expectU, expectV, expectX, expectY,
-        gpuX - expectX, gpuY - expectY,
-        flipX - expectX, flipY - expectY);
+        "GPUPEAK texel=(%d,%d) h=%.5f gpuUV=(%.4f,%.4f) expectUV=(%.4f,%.4f) "
+        "duv=(%.4f,%.4f)\n",
+        bestX, bestY, best, gpuU, gpuV, expectU, expectV,
+        gpuU - expectU, gpuV - expectV);
 }
 
 void destroyScene() {
@@ -612,37 +635,37 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     g_dx11.context->PSSetShaderResources(0, 3, nullSrv);
 }
 
-void dropAt(float x, float y, float elW, float elH, float radiusPx, float strength, const char* kind) {
-    if (elW < 1 || elH < 1) return;
-    // 重低音冲击：高频落点；禁止 diag/GPU peek（否则每秒数十次 fflush+OutputDebugString 会打掉上千 FPS）
-    const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' && kind[2] == 's' && kind[3] == 's');
+void dropAtImageUV(float iu, float iv, float dw, float dh,
+                     float radiusPx, float strength, const char* kind) {
+    if (dw < 1.0f || dh < 1.0f) return;
+    if (iu < 0.0f || iu > 1.0f || iv < 0.0f || iv > 1.0f) return;
+    const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
+                        kind[2] == 's' && kind[3] == 's');
 
-    // 透视>0: 只在半高三角内落点
-    float sx = x / elW, sy = y / elH;
-    float Htri = 1.0f, eH = 1.0f, apexY = 0.0f, rowHalf = 0.5f, xMap = 1.0f, t = sy;
+    float Htri = 1.0f, eH = 1.0f, apexY = 0.0f, rowHalf = 0.5f, xMap = 1.0f, t = iv;
     if (s_perspective > 1e-5f) {
         const float p = s_perspective;
         Htri = 1.0f + (0.5f - 1.0f) * p;
         eH = 1.0f + (1.0f / 6.0f - 1.0f) * p;
         apexY = 1.0f - Htri;
-        const float asp = elW / (std::max)(elH, 1e-4f);
+        const float asp = dw / (std::max)(dh, 1e-4f);
         const float tanA = std::tan(15.0f * 3.141592653589793f / 180.0f);
-        if (sy <= apexY) {
+        if (iv <= apexY) {
             if (!quiet)
-                diagLog("DROP skip outside tri (above apex) sy=%.3f apex=%.3f p=%.2f\n",
-                        sy, apexY, p);
+                diagLog("DROP skip outside tri (above apex) iv=%.3f apex=%.3f p=%.2f\n",
+                        iv, apexY, p);
             return;
         }
-        t = (sy - apexY) / (std::max)(Htri, 1e-4f);
+        t = (iv - apexY) / (std::max)(Htri, 1e-4f);
         if (t < 0.0f) t = 0.0f;
         if (t > 1.0f) t = 1.0f;
         const float rowHalfPersp =
             (std::min)(0.5f, t * Htri / (std::max)(tanA * asp, 1e-4f));
         rowHalf = 0.5f + (rowHalfPersp - 0.5f) * p;
-        if (std::fabs(sx - 0.5f) > rowHalf) {
+        if (std::fabs(iu - 0.5f) > rowHalf) {
             if (!quiet)
-                diagLog("DROP skip outside tri |dx|=%.3f rowHalf=%.3f p=%.2f\n",
-                        std::fabs(sx - 0.5f), rowHalf, p);
+                diagLog("DROP skip outside tri |du|=%.3f rowHalf=%.3f p=%.2f\n",
+                        std::fabs(iu - 0.5f), rowHalf, p);
             return;
         }
         const float xEllip = eH / (std::max)(Htri, 1e-4f);
@@ -650,19 +673,19 @@ void dropAt(float x, float y, float elW, float elH, float radiusPx, float streng
         xMap = xMapGeo * xEllip;
     }
 
-    float L = (std::max)(elW, elH);
+    float L = (std::max)(dw, dh);
     CBDrop cb = {};
-    windowToRippleUVPersp(x, y, elW, elH, s_perspective, cb.dropUV[0], cb.dropUV[1]);
+    imageUVToHf(iu, iv, dw, dh, s_perspective, cb.dropUV[0], cb.dropUV[1]);
     cb.radius = radiusPx / L;
     cb.strength = strength;
 
     if (!quiet) {
         diagLog(
-            "DROP %s inputPx=(%.1f,%.1f) dropUV=(%.4f,%.4f) "
+            "DROP %s iuv=(%.4f,%.4f) hf=(%.4f,%.4f) "
             "p=%.2f Htri=%.2f eH=%.3f xMap=%.2f rowHalf=%.3f t=%.3f "
             "rPx=%.1f str=%.3f\n",
             kind ? kind : "?",
-            x, y, cb.dropUV[0], cb.dropUV[1],
+            iu, iv, cb.dropUV[0], cb.dropUV[1],
             s_perspective, Htri, eH, xMap, rowHalf, t,
             radiusPx, strength);
     }
@@ -672,7 +695,7 @@ void dropAt(float x, float y, float elW, float elH, float radiusPx, float streng
 
     if (!quiet && s_dropDiagLeft > 0) {
         s_dropDiagLeft--;
-        logGpuPeak(x, y, elW, elH, cb.dropUV[0], cb.dropUV[1]);
+        logGpuPeak(iu * dw, iv * dh, dw, dh, cb.dropUV[0], cb.dropUV[1]);
     }
 }
 
@@ -687,31 +710,29 @@ void updateSim(float damp) {
     std::swap(s_write, s_read);
 }
 
-void applyRender(float perturbance, float perspective) {
+void applyRender(float perturbance, float perspective, const ImageXform& xf) {
     CBRender cb = {};
     float d = 1.0f / (float)s_res;
     cb.delta[0] = d;
     cb.delta[1] = d;
-    float maxSide = (float)(std::max)(g_dx11.width, g_dx11.height);
-    cb.containerRatio[0] = (float)g_dx11.width / maxSide;
-    cb.containerRatio[1] = (float)g_dx11.height / maxSide;
+    // 高度场已是图片 UV, letterbox 比例恒为 1
+    cb.containerRatio[0] = 1.0f;
+    cb.containerRatio[1] = 1.0f;
     cb.perturbance = perturbance;
-    // 有「水面」线框并集 → useMask=1; 否则全图水波
     const bool maskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
-    auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
     cb.useMask = maskOn ? 1.0f : 0.0f;
-    cb.imageCenter[0] = map.centerX;
-    cb.imageCenter[1] = map.centerY;
-    cb.imageDisp[0] = map.dispW;
-    cb.imageDisp[1] = map.dispH;
-    cb.cosSin[0] = map.cosR;
-    cb.cosSin[1] = map.sinR;
+    cb.imageCenter[0] = xf.cx;
+    cb.imageCenter[1] = xf.cy;
+    cb.imageDisp[0] = xf.dw;
+    cb.imageDisp[1] = xf.dh;
+    cb.cosSin[0] = xf.cosR;
+    cb.cosSin[1] = xf.sinR;
     cb.perspective = perspective;
     if (cb.perspective < 0.0f) cb.perspective = 0.0f;
     if (cb.perspective > 1.0f) cb.perspective = 1.0f;
-    cb.aspect = (g_dx11.height > 0)
-                    ? ((float)g_dx11.width / (float)g_dx11.height)
-                    : 1.0f;
+    cb.aspect = xf.dw / (std::max)(xf.dh, 1e-4f);
+    cb.screenSize[0] = (float)g_dx11.width;
+    cb.screenSize[1] = (float)g_dx11.height;
 
     static float s_loggedPersp = -1.0f;
     static int s_loggedMask = -1;
@@ -755,15 +776,14 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
     if (!ensureShaders()) return;
 
-    const float elW = (float)g_dx11.width;
-    const float elH = (float)g_dx11.height;
-    const float L = (std::max)(elW, elH);
+    ImageXform xf = makeImageXform();
+    if (!xf.ok) return;
 
-    // jquery 视觉半径保持 ~20px; 4K 用更高高度场保证 texel 够用 (禁止放大半径)
+    const float L = (std::max)(xf.dw, xf.dh);
+
     float radiusPx = p.dropRadiusPx > 0 ? p.dropRadiusPx : 20.0f;
     int res = p.resolution > 0 ? p.resolution : 256;
     if (res <= 256) {
-        // 目标: 20px 落点 ≈ 6–8 texel → res ≈ L * 7 / radiusPx
         float need = L * 7.0f / (std::max)(radiusPx, 1.0f);
         if (need >= 1500.0f) res = 1024;
         else if (need >= 700.0f) res = 512;
@@ -776,7 +796,6 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     if (s_perspective < 0.0f) s_perspective = 0.0f;
     if (s_perspective > 1.0f) s_perspective = 1.0f;
 
-    // 水面 mask 开关变化时清空高度场, 避免全图残留波纹泄漏进/出水面区域
     {
         static int s_prevMaskOn = -1;
         int maskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple) ? 1 : 0;
@@ -789,7 +808,6 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         s_prevMaskOn = maskOn;
     }
 
-    // 透视跳变时清空高度场, 避免旧矩形波残留掩盖三角压缩
     {
         static float s_prevPersp = -1.0f;
         if (s_prevPersp < 0.0f)
@@ -806,15 +824,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     float strengthMul = p.strengthScale > 0 ? p.strengthScale : 1.0f;
     const float moveStr = kMoveStrength * strengthMul;
     const float clickStr = kClickStrength * strengthMul;
-    // jquery 默认 damp=0.995; UI「衰减速度」越大衰减越快
     float damp = p.damp;
     if (damp < 0.90f) damp = 0.90f;
     if (damp > 0.9998f) damp = 0.9998f;
-    // 轻轨迹取样间距 (~半个水滴半径), 保持灵动连缀
-    const float dropSpacing = (std::max)(8.0f, radiusPx * 0.5f);
+    const float dropSpacingUV = (std::max)(8.0f, radiusPx * 0.5f) / L;
 
-    const bool inElement = inside &&
-        mouseX >= 0.0f && mouseY >= 0.0f && mouseX < elW && mouseY < elH;
+    float mu = 0, mv = 0;
+    const bool onImage = inside && screenToImageUV(xf, mouseX, mouseY, mu, mv);
 
     double now = platformGetTime();
     if (s_simLastTime <= 0.0) s_simLastTime = now;
@@ -823,100 +839,76 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     if (frameDt < 0.0) frameDt = 0.0;
     if (frameDt > 0.25) frameDt = 0.25;
 
-    // 轻量 EMA (~18ms): 去抖但不拖成黏油
-    float smX = mouseX, smY = mouseY;
-    if (!inElement) {
+    float smU = mu, smV = mv;
+    if (!onImage) {
         s_smValid = false;
-        s_dropX = s_dropY = -1.0f;
+        s_dropU = s_dropV = -1.0f;
         s_prevX = s_prevY = -1.0f;
     } else {
         if (!s_smValid) {
-            s_smX = mouseX;
-            s_smY = mouseY;
+            s_smU = mu;
+            s_smV = mv;
             s_smValid = true;
         } else {
-            float jump = std::sqrt((mouseX - s_smX) * (mouseX - s_smX) +
-                                   (mouseY - s_smY) * (mouseY - s_smY));
+            float jump = std::sqrt((mu - s_smU) * (mu - s_smU) +
+                                   (mv - s_smV) * (mv - s_smV)) * L;
             if (jump > 120.0f) {
-                s_smX = mouseX;
-                s_smY = mouseY;
+                s_smU = mu;
+                s_smV = mv;
             } else {
                 const float tau = 0.018f;
                 float a = 1.0f - std::exp((float)(-frameDt / tau));
                 if (a < 0.12f) a = 0.12f;
                 if (a > 0.85f) a = 0.85f;
-                s_smX += (mouseX - s_smX) * a;
-                s_smY += (mouseY - s_smY) * a;
+                s_smU += (mu - s_smU) * a;
+                s_smV += (mv - s_smV) * a;
             }
         }
-        smX = s_smX;
-        smY = s_smY;
+        smU = s_smU;
+        smV = s_smV;
     }
 
-    {
-        static float s_logMx = -1e9f, s_logMy = -1e9f;
-        if (std::fabs(mouseX - s_logMx) + std::fabs(mouseY - s_logMy) > 2.0f) {
-            POINT sp = {};
-            GetCursorPos(&sp);
-            POINT cp = sp;
-            if (g_hwnd) ScreenToClient(g_hwnd, &cp);
-            diagLog(
-                "MOUSE in=%d down=%d raw=(%.1f,%.1f) smooth=(%.1f,%.1f) d=(%.1f,%.1f) "
-                "screen=(%d,%d) client=(%d,%d) res=%d rPx=%.1f spacing=%.1f\n",
-                inElement ? 1 : 0, buttonDown ? 1 : 0,
-                mouseX, mouseY, smX, smY, mouseX - smX, mouseY - smY,
-                (int)sp.x, (int)sp.y, (int)cp.x, (int)cp.y,
-                s_res, radiusPx, dropSpacing);
-            s_logMx = mouseX;
-            s_logMy = mouseY;
-        }
-    }
-
-    // 声浪重低音排队的随机冲击 (在鼠标落点之前写入; 有水面 mask 则只落在并集内)
     if (!s_pendingDrops.empty()) {
         const bool maskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
         for (const auto& d : s_pendingDrops) {
-            if (maskOn && !fxcurvemask::containsScreenPixel(
-                    fxcurvemask::Slot::Ripple, d.x, d.y))
+            if (maskOn && !fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, d.u, d.v))
                 continue;
-            dropAt(d.x, d.y, elW, elH, d.radiusPx, d.strength, "bass");
+            dropAtImageUV(d.u, d.v, xf.dw, xf.dh, d.radiusPx, d.strength, "bass");
         }
         s_pendingDrops.clear();
     }
 
-    // 落点只走平滑轨迹; 点击贴齐并单次落下
-    if (inElement) {
+    if (onImage) {
         if (buttonDown && !s_prevDown) {
-            s_smX = mouseX;
-            s_smY = mouseY;
-            smX = mouseX;
-            smY = mouseY;
-            dropAt(smX, smY, elW, elH, radiusPx * 1.5f, clickStr, "click");
-            s_dropX = smX;
-            s_dropY = smY;
+            s_smU = mu;
+            s_smV = mv;
+            smU = mu;
+            smV = mv;
+            dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 1.5f, clickStr, "click");
+            s_dropU = smU;
+            s_dropV = smV;
         } else {
-            // 沿平滑轨迹按 spacing 取样 (吃抖动; 每帧最多 4 点)
-            if (s_dropX < 0.0f) {
-                dropAt(smX, smY, elW, elH, radiusPx, moveStr, "move");
-                s_dropX = smX;
-                s_dropY = smY;
+            if (s_dropU < 0.0f) {
+                dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx, moveStr, "move");
+                s_dropU = smU;
+                s_dropV = smV;
             } else {
                 int nDrop = 0;
                 for (;;) {
-                    float dx = smX - s_dropX;
-                    float dy = smY - s_dropY;
-                    float dist = std::sqrt(dx * dx + dy * dy);
-                    if (dist < dropSpacing || nDrop >= 4) break;
-                    float t = dropSpacing / dist;
-                    s_dropX += dx * t;
-                    s_dropY += dy * t;
-                    dropAt(s_dropX, s_dropY, elW, elH, radiusPx, moveStr, "move");
+                    float du = smU - s_dropU;
+                    float dv = smV - s_dropV;
+                    float dist = std::sqrt(du * du + dv * dv);
+                    if (dist < dropSpacingUV || nDrop >= 4) break;
+                    float t = dropSpacingUV / dist;
+                    s_dropU += du * t;
+                    s_dropV += dv * t;
+                    dropAtImageUV(s_dropU, s_dropV, xf.dw, xf.dh, radiusPx, moveStr, "move");
                     nDrop++;
                 }
             }
         }
-        s_prevX = smX;
-        s_prevY = smY;
+        s_prevX = smU;
+        s_prevY = smV;
     }
     s_prevDown = buttonDown;
 
@@ -930,8 +922,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
 
-    applyRender(p.perturbance > 0 ? p.perturbance : 0.03f,
-                p.perspective);
+    applyRender(p.perturbance > 0 ? p.perturbance : 0.03f, p.perspective, xf);
 
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
@@ -948,25 +939,21 @@ void injectRandomDrops(int count, float radiusPx, float strength) {
     if (radiusPx < 1.0f) radiusPx = 1.0f;
     if (strength < 0.0f) strength = 0.0f;
 
-    const int elW = g_dx11.width;
-    const int elH = g_dx11.height;
     const bool maskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
     s_pendingDrops.reserve(s_pendingDrops.size() + (size_t)count);
     for (int i = 0; i < count; i++) {
-        float x = 0.5f, y = 0.5f;
+        float u = 0.5f, v = 0.5f;
         bool ok = false;
-        // 有水面 mask: 重试落在并集内; 无 mask: 全图随机
         for (int attempt = 0; attempt < (maskOn ? 48 : 1); attempt++) {
-            x = (float)(rand() % elW) + 0.5f;
-            y = (float)(rand() % elH) + 0.5f;
-            if (!maskOn || fxcurvemask::containsScreenPixel(
-                    fxcurvemask::Slot::Ripple, x, y)) {
+            u = (float)(rand() % 10000) / 9999.0f;
+            v = (float)(rand() % 10000) / 9999.0f;
+            if (!maskOn || fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v)) {
                 ok = true;
                 break;
             }
         }
         if (!ok) continue;
-        s_pendingDrops.push_back({x, y, radiusPx, strength});
+        s_pendingDrops.push_back({u, v, radiusPx, strength});
     }
 }
 
@@ -978,8 +965,8 @@ void shutdown() {
     s_prevX = s_prevY = -1;
     s_prevDown = false;
     s_smValid = false;
-    s_smX = s_smY = -1;
-    s_dropX = s_dropY = -1;
+    s_smU = s_smV = -1;
+    s_dropU = s_dropV = -1;
     s_pendingDrops.clear();
     s_simAccum = 0.0;
     s_simLastTime = 0.0;
