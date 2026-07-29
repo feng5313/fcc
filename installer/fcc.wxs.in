@@ -29,8 +29,8 @@
              InstallerVersion='500'
              Languages='2052'
              Compressed='yes'
-             InstallScope='perUser'
-             InstallPrivileges='limited'
+             InstallScope='perMachine'
+             InstallPrivileges='elevated'
              Platform='x64' />
 
     <Media Id='1' Cabinet='fcc.cab' EmbedCab='yes' />
@@ -42,6 +42,14 @@
     <Property Id='WIXUI_INSTALLDIR' Value='INSTALLDIR' />
     <Property Id='ARPPRODUCTICON' Value='fcc.ico' />
     <Property Id='ARPHELPLINK' Value='https://github.com/nicengi/fcc' />
+
+    <!-- Install context: perUser to AppData.
+         Package metadata says perMachine/elevated to trigger UAC on double-click,
+         which bypasses Windows Server's DisableMsi default (blocks non-elevated).
+         At runtime, MSIINSTALLPERUSER=1 forces perUser install path.
+         ALLUSERS is not set (absent = perUser when MSIINSTALLPERUSER=1).
+         DisableMsi=1 allows "per-user elevated" installs, so this works. -->
+    <Property Id='MSIINSTALLPERUSER' Value='1' Secure='yes' />
 
     <!-- Three install options, default all ON -->
     <Property Id='RUN_SHADER_CACHE' Value='1' Secure='yes' />
@@ -104,7 +112,7 @@
     </InstallExecuteSequence>
 
     <!-- ================================================================== -->
-    <!-- Directory structure (perMachine scope, default dir: %LOCALAPPDATA%\fcc) -->
+    <!-- Directory structure: %LOCALAPPDATA%\fcc                             -->
     <!-- ================================================================== -->
     <Directory Id='TARGETDIR' Name='SourceDir'>
       <Directory Id='LocalAppDataFolder'>
@@ -137,6 +145,7 @@
                     IconIndex='0'
                     Advertise='yes' />
         </File>
+        <RemoveFolder Id='RemoveInstallDir' On='uninstall' />
       </Component>
     </DirectoryRef>
 
@@ -171,6 +180,7 @@
       <Component Id='lua_plugin' Guid='*' Win64='yes'>
         <File Id='fcc_lua_plugin_dll' Name='fcc_lua_plugin.dll' DiskId='1'
               Source='@MSI_STAGING_DIR@\plugins\fcc_lua_plugin.dll' KeyPath='yes' />
+        <RemoveFolder Id='RemovePluginsDir' On='uninstall' />
       </Component>
     </DirectoryRef>
 
@@ -183,6 +193,7 @@
       <Component Id='lrc_lua' Guid='*' Win64='yes'>
         <File Id='lrc_lua_file' Name='lrc.lua' DiskId='1'
               Source='@MSI_STAGING_DIR@\scripts\lrc.lua' KeyPath='yes' />
+        <RemoveFolder Id='RemoveScriptsDir' On='uninstall' />
       </Component>
     </DirectoryRef>
 
