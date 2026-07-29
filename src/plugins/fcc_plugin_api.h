@@ -654,6 +654,10 @@ typedef struct FccHostApi {
     void (*ui_push_font)();
     void (*ui_pop_font)();
 
+    // ---- v16: Bass-burst drive (append-only; do not insert mid-struct) ----
+    // intensity 0..1, remaining window seconds. remainSec<=0 clears the boost window.
+    void (*set_bass_burst_drive)(float intensity01, float remainSec);
+
 } FccHostApi;
 
 // ============================================================================

@@ -406,6 +406,7 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     m_totalPrev = 0;
     m_beatCooldown = 0;
     m_bassBurstCooldown = 0;
+    m_bassDrivePushed = false;
     m_currentEvent = EventType::Idle;
     m_currentMult = m_idleMult;
     m_dirTimer = 0;
@@ -803,9 +804,12 @@ void AirWaveSystem::computeIntensity(float dt) {
 
     // 重低音爆发 — 独立检测, 基于bass频段 (与律动独立, 可同时触发)
     // bassRatio = bassEnergy / bassAvg, 阈值2.5倍即可
+    // 爆发窗口 = 声浪持续时间 m_duration (粒子发射倍增 / 水波冲击共用)
     if (bassRatio > 2.5f && m_analysis.bassDerivative > 0 && m_bassBurstCooldown <= 0) {
         m_analysis.bassBurstFlag = 1;
-        m_bassBurstCooldown = 0.4f;
+        float burstWin = m_duration;
+        if (burstWin < 0.05f) burstWin = 0.05f;
+        m_bassBurstCooldown = burstWin;
     }
 
     // ---- 力度倍率叠加 (不互斥) ----
@@ -827,6 +831,23 @@ void AirWaveSystem::computeIntensity(float dt) {
     // 连续力度 = baseWindForce * intensity(全频) * eventBoost * volume * idleMult
     // intensity保证连续性(0~1), eventBoost提供事件放大, idleMult控制整体强度
     m_currentMult = eventBoost;
+
+    // 粒子/水波驱动: 爆发窗口内按 live bassRatio → intensity01
+    // t = clamp((bassRatio - 2.5) / 5, 0, 1) → emitMult 2..16
+    // 仅在窗口开着或需要清零时回调，避免每帧跨 DLL 写 0
+    auto* host = (const FccHostApi*)m_hostApi;
+    if (host && host->set_bass_burst_drive) {
+        if (m_enabled && m_bassBurstCooldown > 0.0f) {
+            float t = (bassRatio - 2.5f) / 5.0f;
+            if (t < 0.0f) t = 0.0f;
+            if (t > 1.0f) t = 1.0f;
+            host->set_bass_burst_drive(t, m_bassBurstCooldown);
+            m_bassDrivePushed = true;
+        } else if (m_bassDrivePushed) {
+            host->set_bass_burst_drive(0.0f, 0.0f);
+            m_bassDrivePushed = false;
+        }
+    }
 }
 
 void AirWaveSystem::applyForces(float dt) {
@@ -932,6 +953,10 @@ void AirWaveSystem::update(double playbackPos, float dt) {
                 host->physics_set_direct_wind(false, 0, 0, 0, 0);
             if (host->physics_set_cloth_wind)
                 host->physics_set_cloth_wind(false, 0, 0);
+            if (m_bassDrivePushed && host->set_bass_burst_drive) {
+                host->set_bass_burst_drive(0.0f, 0.0f);
+                m_bassDrivePushed = false;
+            }
             // 恢复布料override
             if (m_clothOverrideActive && host->physics_set_cloth_override) {
                 host->physics_set_cloth_override(false);
@@ -973,6 +998,10 @@ void AirWaveSystem::update(double playbackPos, float dt) {
                 host->physics_set_direct_wind(false, 0, 0, 0, 0);
             if (host->physics_set_cloth_wind)
                 host->physics_set_cloth_wind(false, 0, 0);
+            if (m_bassDrivePushed && host->set_bass_burst_drive) {
+                host->set_bass_burst_drive(0.0f, 0.0f);
+                m_bassDrivePushed = false;
+            }
         }
         return;
     }

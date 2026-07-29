@@ -22,6 +22,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdarg>
+#include <cstdlib>
+#include <vector>
 #include <algorithm>
 #include <d3dcompiler.h>
 
@@ -169,6 +171,7 @@ Texture2D sceneTex : register(t0);
 Texture2D ripplesTex : register(t1);
 Texture2D maskTex : register(t2);
 SamplerState samp : register(s0);
+SamplerState sampMask : register(s1); // POINT — 水面硬边
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 static const float PI = 3.141592653589793;
 static const float BASE_ANG = 15.0 * PI / 180.0; // 顶角150° → 底角15°
@@ -209,8 +212,8 @@ float4 main(PS_IN i) : SV_Target {
         float2 iuv = float2(lx / max(imageDisp.x, 1e-3) + 0.5,
                             ly / max(imageDisp.y, 1e-3) + 0.5);
         if (any(iuv < 0.0) || any(iuv > 1.0)) m = 0.0;
-        else m = maskTex.Sample(samp, iuv).r;
-        if (m < 0.001) return plain;
+        else m = maskTex.Sample(sampMask, iuv).r;
+        if (m < 0.5) return plain; // 硬裁剪: 仅水面线框并集内显示水波
     }
     float p = saturate(perspective);
     float asp = max(aspect, 1e-4);
@@ -264,6 +267,7 @@ ID3D11PixelShader* s_psUpdate = nullptr;
 ID3D11PixelShader* s_psRender = nullptr;
 ID3D11Buffer* s_cb = nullptr;
 ID3D11SamplerState* s_samp = nullptr;
+ID3D11SamplerState* s_sampMask = nullptr;
 ID3D11RasterizerState* s_rs = nullptr;
 ID3D11DepthStencilState* s_dss = nullptr;
 ID3D11BlendState* s_bsOpaque = nullptr;
@@ -284,12 +288,17 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 16;
+static constexpr int kShaderGen = 17;
 
 // 轨迹平滑: 滤波后的指针 + 上次落点 (沿平滑轨迹取样)
 float s_smX = -1, s_smY = -1;
 bool s_smValid = false;
 float s_dropX = -1, s_dropY = -1;
+
+struct PendingDrop {
+    float x, y, radiusPx, strength;
+};
+std::vector<PendingDrop> s_pendingDrops;
 
 double s_simAccum = 0.0;
 double s_simLastTime = 0.0;
@@ -363,6 +372,7 @@ void releaseShaders() {
     SAFE_RELEASE(s_psDrop);
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_cb);
+    SAFE_RELEASE(s_sampMask);
     SAFE_RELEASE(s_samp);
     SAFE_RELEASE(s_rs);
     SAFE_RELEASE(s_dss);
@@ -390,7 +400,8 @@ int precompileShadersImpl() {
 }
 
 bool ensureShaders() {
-    if (s_vs && s_shaderGen == kShaderGen) return true;
+    if (s_vs && s_psRender && s_psDrop && s_psUpdate && s_shaderGen == kShaderGen)
+        return true;
     releaseShaders();
     s_shaderGen = kShaderGen;
 
@@ -414,6 +425,11 @@ bool ensureShaders() {
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     g_dx11.device->CreateSamplerState(&sd, &s_samp);
+
+    D3D11_SAMPLER_DESC sdMask = {};
+    sdMask.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sdMask.AddressU = sdMask.AddressV = sdMask.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    g_dx11.device->CreateSamplerState(&sdMask, &s_sampMask);
 
     D3D11_RASTERIZER_DESC rd = {};
     rd.FillMode = D3D11_FILL_SOLID;
@@ -578,7 +594,8 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     g_dx11.context->VSSetShader(s_vs, nullptr, 0);
     g_dx11.context->PSSetShader(ps, nullptr, 0);
-    g_dx11.context->PSSetSamplers(0, 1, &s_samp);
+    ID3D11SamplerState* samps[2] = { s_samp, s_sampMask ? s_sampMask : s_samp };
+    g_dx11.context->PSSetSamplers(0, 2, samps);
 
     D3D11_MAPPED_SUBRESOURCE mapped;
     if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -597,6 +614,8 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
 
 void dropAt(float x, float y, float elW, float elH, float radiusPx, float strength, const char* kind) {
     if (elW < 1 || elH < 1) return;
+    // 重低音冲击：高频落点；禁止 diag/GPU peek（否则每秒数十次 fflush+OutputDebugString 会打掉上千 FPS）
+    const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' && kind[2] == 's' && kind[3] == 's');
 
     // 透视>0: 只在半高三角内落点
     float sx = x / elW, sy = y / elH;
@@ -609,8 +628,9 @@ void dropAt(float x, float y, float elW, float elH, float radiusPx, float streng
         const float asp = elW / (std::max)(elH, 1e-4f);
         const float tanA = std::tan(15.0f * 3.141592653589793f / 180.0f);
         if (sy <= apexY) {
-            diagLog("DROP skip outside tri (above apex) sy=%.3f apex=%.3f p=%.2f\n",
-                    sy, apexY, p);
+            if (!quiet)
+                diagLog("DROP skip outside tri (above apex) sy=%.3f apex=%.3f p=%.2f\n",
+                        sy, apexY, p);
             return;
         }
         t = (sy - apexY) / (std::max)(Htri, 1e-4f);
@@ -620,8 +640,9 @@ void dropAt(float x, float y, float elW, float elH, float radiusPx, float streng
             (std::min)(0.5f, t * Htri / (std::max)(tanA * asp, 1e-4f));
         rowHalf = 0.5f + (rowHalfPersp - 0.5f) * p;
         if (std::fabs(sx - 0.5f) > rowHalf) {
-            diagLog("DROP skip outside tri |dx|=%.3f rowHalf=%.3f p=%.2f\n",
-                    std::fabs(sx - 0.5f), rowHalf, p);
+            if (!quiet)
+                diagLog("DROP skip outside tri |dx|=%.3f rowHalf=%.3f p=%.2f\n",
+                        std::fabs(sx - 0.5f), rowHalf, p);
             return;
         }
         const float xEllip = eH / (std::max)(Htri, 1e-4f);
@@ -635,19 +656,21 @@ void dropAt(float x, float y, float elW, float elH, float radiusPx, float streng
     cb.radius = radiusPx / L;
     cb.strength = strength;
 
-    diagLog(
-        "DROP %s inputPx=(%.1f,%.1f) dropUV=(%.4f,%.4f) "
-        "p=%.2f Htri=%.2f eH=%.3f xMap=%.2f rowHalf=%.3f t=%.3f "
-        "rPx=%.1f str=%.3f\n",
-        kind ? kind : "?",
-        x, y, cb.dropUV[0], cb.dropUV[1],
-        s_perspective, Htri, eH, xMap, rowHalf, t,
-        radiusPx, strength);
+    if (!quiet) {
+        diagLog(
+            "DROP %s inputPx=(%.1f,%.1f) dropUV=(%.4f,%.4f) "
+            "p=%.2f Htri=%.2f eH=%.3f xMap=%.2f rowHalf=%.3f t=%.3f "
+            "rPx=%.1f str=%.3f\n",
+            kind ? kind : "?",
+            x, y, cb.dropUV[0], cb.dropUV[1],
+            s_perspective, Htri, eH, xMap, rowHalf, t,
+            radiusPx, strength);
+    }
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psDrop,
                s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
     std::swap(s_write, s_read);
 
-    if (s_dropDiagLeft > 0) {
+    if (!quiet && s_dropDiagLeft > 0) {
         s_dropDiagLeft--;
         logGpuPeak(x, y, elW, elH, cb.dropUV[0], cb.dropUV[1]);
     }
@@ -673,8 +696,10 @@ void applyRender(float perturbance, float perspective) {
     cb.containerRatio[0] = (float)g_dx11.width / maxSide;
     cb.containerRatio[1] = (float)g_dx11.height / maxSide;
     cb.perturbance = perturbance;
+    // 有「水面」线框并集 → useMask=1; 否则全图水波
+    const bool maskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
     auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
-    cb.useMask = map.useMask;
+    cb.useMask = maskOn ? 1.0f : 0.0f;
     cb.imageCenter[0] = map.centerX;
     cb.imageCenter[1] = map.centerY;
     cb.imageDisp[0] = map.dispW;
@@ -689,17 +714,23 @@ void applyRender(float perturbance, float perspective) {
                     : 1.0f;
 
     static float s_loggedPersp = -1.0f;
-    if (std::fabs(cb.perspective - s_loggedPersp) > 0.01f) {
+    static int s_loggedMask = -1;
+    if (std::fabs(cb.perspective - s_loggedPersp) > 0.01f ||
+        (int)cb.useMask != s_loggedMask) {
         s_loggedPersp = cb.perspective;
-        diagLog("PERSP applyRender=%.3f aspect=%.3f mask=%.0f %dx%d\n",
+        s_loggedMask = (int)cb.useMask;
+        diagLog("PERSP applyRender=%.3f aspect=%.3f mask=%.0f center=(%.1f,%.1f) disp=(%.1f,%.1f) %dx%d\n",
                 cb.perspective, cb.aspect, cb.useMask,
+                cb.imageCenter[0], cb.imageCenter[1],
+                cb.imageDisp[0], cb.imageDisp[1],
                 g_dx11.width, g_dx11.height);
     }
 
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     drawQuadTo(rtv, g_dx11.width, g_dx11.height, s_psRender,
                s_sceneSrv, s_heightSrv[s_read],
-               fxcurvemask::srv(fxcurvemask::Slot::Ripple), &cb, sizeof(cb));
+               maskOn ? fxcurvemask::srv(fxcurvemask::Slot::Ripple) : nullptr,
+               &cb, sizeof(cb));
 }
 
 } // namespace
@@ -744,6 +775,19 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     s_perspective = p.perspective;
     if (s_perspective < 0.0f) s_perspective = 0.0f;
     if (s_perspective > 1.0f) s_perspective = 1.0f;
+
+    // 水面 mask 开关变化时清空高度场, 避免全图残留波纹泄漏进/出水面区域
+    {
+        static int s_prevMaskOn = -1;
+        int maskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple) ? 1 : 0;
+        if (s_prevMaskOn >= 0 && maskOn != s_prevMaskOn) {
+            float clear[4] = {0, 0, 0, 0};
+            if (s_heightRtv[0]) g_dx11.context->ClearRenderTargetView(s_heightRtv[0], clear);
+            if (s_heightRtv[1]) g_dx11.context->ClearRenderTargetView(s_heightRtv[1], clear);
+            diagLog("WATER-MASK clearHF %d -> %d\n", s_prevMaskOn, maskOn);
+        }
+        s_prevMaskOn = maskOn;
+    }
 
     // 透视跳变时清空高度场, 避免旧矩形波残留掩盖三角压缩
     {
@@ -828,6 +872,18 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         }
     }
 
+    // 声浪重低音排队的随机冲击 (在鼠标落点之前写入; 有水面 mask 则只落在并集内)
+    if (!s_pendingDrops.empty()) {
+        const bool maskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
+        for (const auto& d : s_pendingDrops) {
+            if (maskOn && !fxcurvemask::containsScreenPixel(
+                    fxcurvemask::Slot::Ripple, d.x, d.y))
+                continue;
+            dropAt(d.x, d.y, elW, elH, d.radiusPx, d.strength, "bass");
+        }
+        s_pendingDrops.clear();
+    }
+
     // 落点只走平滑轨迹; 点击贴齐并单次落下
     if (inElement) {
         if (buttonDown && !s_prevDown) {
@@ -886,6 +942,34 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     g_dx11.context->RSSetViewports(1, &vp);
 }
 
+void injectRandomDrops(int count, float radiusPx, float strength) {
+    if (count <= 0) return;
+    if (!g_dx11.device || g_dx11.width < 2 || g_dx11.height < 2) return;
+    if (radiusPx < 1.0f) radiusPx = 1.0f;
+    if (strength < 0.0f) strength = 0.0f;
+
+    const int elW = g_dx11.width;
+    const int elH = g_dx11.height;
+    const bool maskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
+    s_pendingDrops.reserve(s_pendingDrops.size() + (size_t)count);
+    for (int i = 0; i < count; i++) {
+        float x = 0.5f, y = 0.5f;
+        bool ok = false;
+        // 有水面 mask: 重试落在并集内; 无 mask: 全图随机
+        for (int attempt = 0; attempt < (maskOn ? 48 : 1); attempt++) {
+            x = (float)(rand() % elW) + 0.5f;
+            y = (float)(rand() % elH) + 0.5f;
+            if (!maskOn || fxcurvemask::containsScreenPixel(
+                    fxcurvemask::Slot::Ripple, x, y)) {
+                ok = true;
+                break;
+            }
+        }
+        if (!ok) continue;
+        s_pendingDrops.push_back({x, y, radiusPx, strength});
+    }
+}
+
 void shutdown() {
     destroyHeight();
     destroyScene();
@@ -896,6 +980,7 @@ void shutdown() {
     s_smValid = false;
     s_smX = s_smY = -1;
     s_dropX = s_dropY = -1;
+    s_pendingDrops.clear();
     s_simAccum = 0.0;
     s_simLastTime = 0.0;
     s_dropDiagLeft = 30;

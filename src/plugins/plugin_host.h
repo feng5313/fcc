@@ -209,6 +209,13 @@ public:
     void setDisplayTextureHandle(unsigned int handle, int w, int h);
     void getDisplayTextureHandle(unsigned int* handle, int* w, int* h) const;
 
+    // ---- Bass-burst drive (airwave → particles / ripples) ----
+    void setBassBurstDrive(float intensity01, float remainSec);
+    float bassBurstIntensity() const { return m_bassBurstIntensity; }
+    float bassBurstRemain() const { return m_bassBurstRemain; }
+    // 1 when idle; 2..16 while bass-burst window active
+    float bassBurstEmitMult() const;
+
     // ---- v4: Physics plugin hooks ----
     bool hasCustomPhysics() const;
     bool customPhysicsStep(double curTime, float dt);
@@ -331,6 +338,10 @@ private:
     unsigned int m_displayTexHandle = 0;
     int m_displayTexW = 0;
     int m_displayTexH = 0;
+
+    // Bass-burst drive from airwave (for particle emit boost / ripple impacts)
+    float m_bassBurstIntensity = 0;
+    float m_bassBurstRemain = 0;
 
     std::string m_lastError;
 

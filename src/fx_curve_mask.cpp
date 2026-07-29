@@ -34,12 +34,20 @@ struct SlotState {
 
 SlotState s_slots[(int)Slot::Count];
 
-size_t curveSignature(const std::vector<BezierCurve>& curves, uint32_t bits) {
-    size_t h = (size_t)bits * 0x9e3779b97f4a7c15ULL;
-    for (size_t ci = 0; ci < curves.size() && ci < 32; ci++) {
-        if (((bits >> ci) & 1u) == 0) continue;
+// bits 模式: 按 bit 选曲线 (Particle); waterKind 模式: 全部 ObjectKind::Water (Ripple, 不限 32)
+size_t curveSignature(const std::vector<BezierCurve>& curves, uint32_t bits,
+                      bool waterKind) {
+    size_t h = waterKind ? 0xC0FFEEu : ((size_t)bits * 0x9e3779b97f4a7c15ULL);
+    const size_t n = waterKind ? curves.size() : (std::min)(curves.size(), (size_t)32);
+    for (size_t ci = 0; ci < n; ci++) {
+        if (waterKind) {
+            if (curves[ci].objectKind != ObjectKind::Water) continue;
+        } else if (((bits >> ci) & 1u) == 0) {
+            continue;
+        }
         const auto& a = curves[ci].anchors;
         h ^= a.size() + 0x9e3779b9;
+        h = h * 1315423911u + (size_t)curves[ci].objectKind * 0x85ebca6bu;
         for (const auto& p : a) {
             uint32_t ux, uy;
             memcpy(&ux, &p.x, 4);
@@ -73,12 +81,18 @@ bool ensureTex(SlotState& s, int res) {
     return s.srv != nullptr;
 }
 
-void rasterize(SlotState& s, const std::vector<BezierCurve>& curves, uint32_t bits, int res) {
+void rasterize(SlotState& s, const std::vector<BezierCurve>& curves, uint32_t bits,
+               int res, bool waterKind) {
     s.cpu.assign((size_t)res * (size_t)res, 0);
     std::vector<std::vector<ImVec2>> polys;
     polys.reserve(8);
-    for (size_t ci = 0; ci < curves.size() && ci < 32; ci++) {
-        if (((bits >> ci) & 1u) == 0) continue;
+    const size_t n = waterKind ? curves.size() : (std::min)(curves.size(), (size_t)32);
+    for (size_t ci = 0; ci < n; ci++) {
+        if (waterKind) {
+            if (curves[ci].objectKind != ObjectKind::Water) continue;
+        } else if (((bits >> ci) & 1u) == 0) {
+            continue;
+        }
         if (curves[ci].anchors.size() < 3) continue;
         auto dense = sampleClosedCurve(curves[ci].anchors, 16);
         if (dense.size() >= 3)
@@ -124,17 +138,28 @@ bool sync(Slot slot, bool enabled, uint32_t curveBits, int resolution) {
     }
 
     const auto& curves = g_overlay.currentCurves();
-    uint32_t bits = curveBits;
+    // Ripple: 按「水面」属性收录全部线框 (可 >32 条); Particle: 仍用 bit 位图
+    const bool waterKind = (slot == Slot::Ripple);
+    uint32_t bits = waterKind ? 0 : curveBits;
 
     bool any = false;
-    for (size_t i = 0; i < curves.size() && i < 32; i++) {
-        if (((bits >> i) & 1u) && curves[i].anchors.size() >= 3) {
-            any = true;
-            break;
+    if (waterKind) {
+        for (const auto& c : curves) {
+            if (c.objectKind == ObjectKind::Water && c.anchors.size() >= 3) {
+                any = true;
+                break;
+            }
+        }
+    } else {
+        for (size_t i = 0; i < curves.size() && i < 32; i++) {
+            if (((bits >> i) & 1u) && curves[i].anchors.size() >= 3) {
+                any = true;
+                break;
+            }
         }
     }
     int res = std::clamp(resolution, 64, 512);
-    size_t sig = curveSignature(curves, bits) ^ (any ? 1u : 0u);
+    size_t sig = curveSignature(curves, bits, waterKind) ^ (any ? 1u : 0u);
     const std::string& img = g_overlay.currentImage;
     if (s.active && s.lastEnabled && s.lastBits == bits && s.lastCurveSig == sig &&
         s.lastImage == img && s.res == res && s.srv) {
@@ -146,7 +171,7 @@ bool sync(Slot slot, bool enabled, uint32_t curveBits, int resolution) {
         return false;
     }
     if (any)
-        rasterize(s, curves, bits, res);
+        rasterize(s, curves, bits, res, waterKind);
     else
         s.cpu.assign((size_t)res * (size_t)res, 0);
     D3D11_BOX box = {};
@@ -195,6 +220,18 @@ bool containsUV(Slot slot, float u, float v) {
     int x = std::clamp((int)(u * (float)s.res), 0, s.res - 1);
     int y = std::clamp((int)(v * (float)s.res), 0, s.res - 1);
     return s.cpu[(size_t)y * (size_t)s.res + (size_t)x] > 127;
+}
+
+bool containsScreenPixel(Slot slot, float screenX, float screenY) {
+    if (!active(slot)) return true;
+    ImageMap map = currentImageMap(slot);
+    if (map.useMask < 0.5f) return true;
+    float dx = screenX - map.centerX, dy = screenY - map.centerY;
+    float lx = map.cosR * dx + map.sinR * dy;
+    float ly = -map.sinR * dx + map.cosR * dy;
+    float u = lx / map.dispW + 0.5f;
+    float v = ly / map.dispH + 0.5f;
+    return containsUV(slot, u, v);
 }
 
 void shutdown() {

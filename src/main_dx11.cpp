@@ -1456,10 +1456,18 @@ int main(int argc, char **argv) {
       double t3DStart = platformGetTime();
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
-      // 水波 mask: 有「水面」线框则限制在其并集, 否则全图
+      // 水波 mask: 有「水面」线框 → 所有水面线框并集; 否则全图
       {
         uint32_t waterBits = waterSurfaceCurveBits();
+        static uint32_t s_lastWaterBits = 0xFFFFFFFFu;
+        bool maskChanged = (waterBits != 0) != (s_lastWaterBits != 0) ||
+                           (waterBits != s_lastWaterBits);
         fxcurvemask::sync(fxcurvemask::Slot::Ripple, waterBits != 0, waterBits);
+        if (maskChanged) {
+          s_lastWaterBits = waterBits;
+          dbgPrint("[水波mask] bits=0x%08X active=%d (0=全图)\n",
+                   waterBits, waterBits != 0 ? 1 : 0);
+        }
       }
       // 粒子 overlay 不再做曲线区域限制 (全图)
       fxcurvemask::sync(fxcurvemask::Slot::Particle, false, 0);
@@ -1537,14 +1545,40 @@ int main(int argc, char **argv) {
         if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
           inside = inside && g_viewer.mouseOnImage;
         if (inside && fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-          auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
-          float dx = mx - map.centerX, dy = my - map.centerY;
-          float lx = map.cosR * dx + map.sinR * dy;
-          float ly = -map.sinR * dx + map.cosR * dy;
-          float u = lx / map.dispW + 0.5f, v = ly / map.dispH + 0.5f;
-          inside = fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v);
+          inside = fxcurvemask::containsScreenPixel(
+              fxcurvemask::Slot::Ripple, mx, my);
         }
         bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        // 重低音爆发窗口: 随机水波冲击 30~160/s (强度随 bass t)
+        {
+          static double s_bassDropAccum = 0.0;
+          static double s_bassDropLastT = 0.0;
+          if (plugins().bassBurstRemain() > 0.0f) {
+            float t = plugins().bassBurstIntensity();
+            if (t < 0.0f) t = 0.0f;
+            if (t > 1.0f) t = 1.0f;
+            const float rate = 30.0f + (160.0f - 30.0f) * t;
+            double dtDrop = (s_bassDropLastT > 0.0) ? (curTime - s_bassDropLastT) : (1.0 / 60.0);
+            s_bassDropLastT = curTime;
+            if (dtDrop < 0.0) dtDrop = 0.0;
+            if (dtDrop > 0.25) dtDrop = 0.25;
+            s_bassDropAccum += (double)rate * dtDrop;
+            int n = (int)s_bassDropAccum;
+            // 高帧率下单帧最多 4 点：目标是 30~160/s，不是每帧刷屏 GPU
+            if (n > 4) n = 4;
+            if (n > 0) {
+              s_bassDropAccum -= (double)n;
+              const float rad = rp.dropRadiusPx * (0.7f + 0.3f * t);
+              const float str =
+                  0.14f * (rp.strengthScale > 0.0f ? rp.strengthScale : 1.0f) *
+                  (0.5f + 0.5f * t);
+              dx11ripples::injectRandomDrops(n, rad, str);
+            }
+          } else {
+            s_bassDropLastT = 0.0;
+            s_bassDropAccum = 0.0;
+          }
+        }
         dx11ripples::frame(mx, my, inside, down, rp);
       }
       tMesh = platformGetTime() - t3DStart;
