@@ -21,6 +21,7 @@
 #include "image_ops.h"
 #include "image_save.h"
 #include "input_handler.h"
+#include "input_events.h"
 #include "keybind_system.h"
 #include "log.h"
 #include "platform_time.h"
@@ -213,15 +214,32 @@ bool g_fccKeyboardFocusLost = false;
 // Win32 消息处理
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
                               LPARAM lParam) {
-  if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
-    return true;
+  // Track keys BEFORE ImGui so keybinds see physical edges even when ImGui
+  // consumes the message.
   switch (msg) {
+  case WM_KEYDOWN:
+  case WM_SYSKEYDOWN:
+    inputOnKeyMessage((int)wParam, true, (lParam & (1 << 30)) != 0);
+    break;
+  case WM_KEYUP:
+  case WM_SYSKEYUP:
+    inputOnKeyMessage((int)wParam, false, false);
+    break;
   case WM_SETFOCUS:
     g_fccKeyboardFocusLost = false;
+    inputOnFocusChanged(true);
     break;
   case WM_KILLFOCUS:
     g_fccKeyboardFocusLost = true;
+    inputOnFocusChanged(false);
     break;
+  default:
+    break;
+  }
+
+  if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
+    return true;
+  switch (msg) {
   case WM_CLOSE:
     dbgPrint("[窗口] 收到WM_CLOSE\n");
     DestroyWindow(hWnd);

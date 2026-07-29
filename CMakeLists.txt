@@ -298,6 +298,7 @@ add_executable(fcc WIN32
     src/image_ops.cpp
     src/renderer.cpp
     src/input_handler.cpp
+    src/input_events.cpp
     src/curve.cpp
     src/softbody.cpp
     src/softbody_render.cpp

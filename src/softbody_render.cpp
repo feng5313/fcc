@@ -2072,8 +2072,8 @@ void drawPerfPanel() {
                       "pk%");
   perfTimeRow("Msg pump", fp.pumpMs, fp.frameMs, kTsPump);
   perfTimeRow("Hit-test", fp.hitMs, fp.frameMs, kTsHit);
-  // Input = processWin32Input (keyboard / mouse / hotkeys)
-  perfTimeRow("Input", fp.inputMs, fp.frameMs, kTsInput);
+  // KB/Mouse = event-driven key dispatch + mouse poll (not IME)
+  perfTimeRow("KB/Mouse", fp.inputMs, fp.frameMs, kTsInput);
   perfTimeRow("Pre", fp.preMs, fp.frameMs, kTsPre);
   perfTimeRow("Plugin", fp.pluginMs, fp.frameMs, kTsPlugin);
   perfTimeRow("Pending", fp.pendingMs, fp.frameMs, kTsPending);
