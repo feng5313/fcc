@@ -237,7 +237,10 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);wc.lpszClassName=L"fccInst";RegisterClassW(&wc);
     HDC hdc=GetDC(0);int dpi=GetDeviceCaps(hdc,LOGPIXELSY);ReleaseDC(0,hdc);
     int ww=MulDiv(760,dpi,96),wh=MulDiv(520,dpi,96);
+    // Center window on screen
+    int sw=GetSystemMetrics(SM_CXSCREEN),sh=GetSystemMetrics(SM_CYSCREEN);
+    int wx=(sw-ww)/2,wy=(sh-wh)/2;
     std::wstring wt=std::wstring(AppName())+L" "+FCC_APP_VERSION+L" "+L(S_SetupTitle);
     HWND hW=CreateWindowExW(0,L"fccInst",wt.c_str(),
-        (WS_OVERLAPPEDWINDOW&~WS_THICKFRAME&~WS_MAXIMIZEBOX),CW_USEDEFAULT,CW_USEDEFAULT,ww,wh,0,0,hI,0);
+        (WS_OVERLAPPEDWINDOW&~WS_THICKFRAME&~WS_MAXIMIZEBOX),wx,wy,ww,wh,0,0,hI,0);
     ShowWindow(hW,SW_SHOW);UpdateWindow(hW);MSG m;while(GetMessageW(&m,0,0,0)){if(!IsDialogMessageW(hW,&m)){TranslateMessage(&m);DispatchMessageW(&m);}}return 0;}
