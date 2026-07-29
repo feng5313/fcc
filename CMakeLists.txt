@@ -587,7 +587,7 @@ if(FCC_BUILD_MSI)
             "${MSI_WXS_FILE}"
 
         # light: 链接 .wixobj → .msi (with localization + UI + util extensions)
-        # -sice: suppress perUser ICE warnings (ICE38/ICE64/ICE91 are expected for perUser)
+        # Suppress ICE38/64/91: components install to user AppData dir in perMachine scope
         COMMAND "${WIX_LIGHT}"
             -nologo
             -ext "${WIX_UI_EXTENSION}"

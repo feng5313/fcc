@@ -104,7 +104,7 @@
     </InstallExecuteSequence>
 
     <!-- ================================================================== -->
-    <!-- Directory structure (perUser: %LOCALAPPDATA%\fcc)                   -->
+    <!-- Directory structure (perMachine scope, default dir: %LOCALAPPDATA%\fcc) -->
     <!-- ================================================================== -->
     <Directory Id='TARGETDIR' Name='SourceDir'>
       <Directory Id='LocalAppDataFolder'>
