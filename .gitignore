@@ -69,3 +69,16 @@ temp_fsline.py
 *.wixobj
 *.wixpdb
 msi_staging/
+/*.wxs
+
+# WiX dark.exe decompiler output
+/*-x64.wxs
+
+# lib.exe import library byproducts (generated from .def)
+*.exp
+
+# Auto-incremented version file
+VERSION
+
+# Stray files
+output9.txt
