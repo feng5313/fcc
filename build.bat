@@ -108,6 +108,7 @@ if errorlevel 1 (
 if "%BUILD_MSI%"=="1" (
     echo.
     echo === Build MSI installer ===
+    del /q fcc-*-x64.msi 2>nul
     cmake --build . --config %BUILD_CONFIG% --target msi
     if errorlevel 1 (
         echo WARNING: MSI build failed
