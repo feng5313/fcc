@@ -421,3 +421,161 @@ endif()
 # Main exe does NOT link libmpv directly — it loads the plugin at runtime.
 # ============================================================================
 include(src/plugins/plugin_cmake.cmake)
+
+# ============================================================================
+# MSI Installer 打包 (WiX v3.14)
+#   cmake --build . --target msi  或  build.bat msi
+#
+# 流程:
+#   1. 依赖 fcc / fcc_mpv_plugin / fcc_lua_plugin 目标
+#   2. 收集构建产物到 staging/ 目录
+#   3. configure_file: installer/fcc.wxs.in → fcc.wxs
+#   4. candle.exe 编译 fcc.wxs → fcc.wixobj
+#   5. light.exe 链接 → fcc-{version}-x64.msi
+# ============================================================================
+option(FCC_BUILD_MSI "Build MSI installer package (requires WiX Toolset)" OFF)
+
+if(FCC_BUILD_MSI)
+
+    # 查找 WiX Toolset
+    find_program(WIX_CANDLE
+        NAMES candle
+        PATHS
+        "C:/Program Files (x86)/WiX Toolset v3.14/bin"
+        "C:/Program Files/WiX Toolset v3.14/bin"
+        "C:/Program Files (x86)/WiX Toolset 3.14/bin"
+        "C:/Program Files/WiX Toolset 3.14/bin"
+    )
+    find_program(WIX_LIGHT
+        NAMES light
+        PATHS
+        "C:/Program Files (x86)/WiX Toolset v3.14/bin"
+        "C:/Program Files/WiX Toolset v3.14/bin"
+        "C:/Program Files (x86)/WiX Toolset 3.14/bin"
+        "C:/Program Files/WiX Toolset 3.14/bin"
+    )
+    get_filename_component(WIX_BIN_DIR "${WIX_CANDLE}" DIRECTORY)
+    set(WIX_UI_EXTENSION "${WIX_BIN_DIR}/WixUIExtension.dll")
+    set(WIX_UTIL_EXTENSION "${WIX_BIN_DIR}/WixUtilExtension.dll")
+
+    if(NOT WIX_CANDLE OR NOT WIX_LIGHT)
+        message(FATAL_ERROR "WiX Toolset not found. Install WiX v3.14 or set WIX_CANDLE/WIX_LIGHT manually.")
+    endif()
+    message(STATUS "WiX candle: ${WIX_CANDLE}")
+    message(STATUS "WiX light:  ${WIX_LIGHT}")
+
+    # 解析版本号 (已在文件开头解析 FCC_VERSION)
+    string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _msi_ver "${FCC_VERSION}")
+    set(FCC_VERSION_MAJOR ${CMAKE_MATCH_1})
+    set(FCC_VERSION_MINOR ${CMAKE_MATCH_2})
+    set(FCC_VERSION_BUILD ${CMAKE_MATCH_3})
+    if(NOT FCC_VERSION_MAJOR)
+        set(FCC_VERSION_MAJOR 1)
+        set(FCC_VERSION_MINOR 0)
+        set(FCC_VERSION_BUILD 0)
+    endif()
+
+    # UpgradeCode: 固定不变，用于 MajorUpgrade 识别同一产品的不同版本
+    set(FCC_UPGRADE_CODE "8C7B6A3F-2D5E-4F1A-9B8C-3E6D7A5F4C2B")
+
+    # staging 目录: 收集所有需要打包的文件
+    set(MSI_STAGING_DIR "${CMAKE_CURRENT_BINARY_DIR}/msi_staging")
+    set(MSI_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+
+    # 配置 WiX 源文件
+    set(MSI_WXS_FILE "${CMAKE_CURRENT_BINARY_DIR}/fcc.wxs")
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc.wxs.in"
+        "${MSI_WXS_FILE}"
+        @ONLY
+    )
+
+    # 拷贝资源文件到 staging (fcc.ico)
+    set(MSI_STAGING_FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico"
+    )
+
+    # 收集脚本文件
+    file(GLOB MSI_SCRIPT_FILES "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*.lua")
+
+    # 自定义命令: 收集文件到 staging
+    add_custom_command(
+        OUTPUT "${MSI_STAGING_DIR}/fcc.exe.stamp"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${MSI_STAGING_DIR}/plugins"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${MSI_STAGING_DIR}/scripts"
+
+        # 主程序
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:fcc>" "${MSI_STAGING_DIR}/fcc.exe"
+
+        # 图标
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${MSI_STAGING_DIR}/fcc.ico"
+
+        # MPV 插件
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:fcc_mpv_plugin>" "${MSI_STAGING_DIR}/plugins/fcc_mpv_plugin.dll"
+
+        # libmpv-2.dll (在 plugins 目录)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv/dll/libmpv-2.dll"
+            "${MSI_STAGING_DIR}/plugins/libmpv-2.dll"
+
+        # Lua 插件
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:fcc_lua_plugin>" "${MSI_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
+
+        # Lua 脚本
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/explorer.lua"
+            "${MSI_STAGING_DIR}/scripts/explorer.lua"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/lrc.lua"
+            "${MSI_STAGING_DIR}/scripts/lrc.lua"
+
+        # 写入 stamp 文件
+        COMMAND ${CMAKE_COMMAND} -E touch "${MSI_STAGING_DIR}/fcc.exe.stamp"
+
+        DEPENDS fcc fcc_mpv_plugin fcc_lua_plugin
+        COMMENT "Collecting build artifacts for MSI staging"
+        VERBATIM
+    )
+
+    # MSI 文件名包含版本号
+    set(MSI_FILE_NAME "fcc-${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}-x64.msi")
+    set(MSI_OUTPUT_FILE "${MSI_OUTPUT_DIR}/${MSI_FILE_NAME}")
+
+    # candle + light
+    add_custom_target(msi
+        DEPENDS "${MSI_STAGING_DIR}/fcc.exe.stamp"
+
+        # candle: 编译 .wxs → .wixobj
+        COMMAND "${WIX_CANDLE}"
+            -nologo
+            -arch x64
+            -dSTAGING_DIR="${MSI_STAGING_DIR}"
+            -dFCC_VERSION_MAJOR=${FCC_VERSION_MAJOR}
+            -dFCC_VERSION_MINOR=${FCC_VERSION_MINOR}
+            -dFCC_VERSION_BUILD=${FCC_VERSION_BUILD}
+            -out "${CMAKE_CURRENT_BINARY_DIR}/fcc.wixobj"
+            "${MSI_WXS_FILE}"
+
+        # light: 链接 .wixobj → .msi
+        COMMAND "${WIX_LIGHT}"
+            -nologo
+            -ext "${WIX_UI_EXTENSION}"
+            -cultures:zh-CN
+            -out "${MSI_OUTPUT_FILE}"
+            "${CMAKE_CURRENT_BINARY_DIR}/fcc.wixobj"
+
+        # 清理临时文件
+        COMMAND ${CMAKE_COMMAND} -E remove "${CMAKE_CURRENT_BINARY_DIR}/fcc.wixpdb"
+
+        COMMENT "Building MSI installer: ${MSI_FILE_NAME}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+        VERBATIM
+    )
+
+    message(STATUS "MSI target: cmake --build . --target msi → ${MSI_FILE_NAME}")
+
+endif()

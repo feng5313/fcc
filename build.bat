@@ -1,10 +1,19 @@
 @echo off
 cd /d "%~dp0"
 
-rem Usage: build.bat [Release or RelWithDebInfo or Debug]
-rem Default RelWithDebInfo: optimized build with PDB for profiling
+rem Usage: build.bat [Release|RelWithDebInfo|Debug|msi]
+rem Default: RelWithDebInfo (optimized build with PDB for profiling)
+rem msi:    Release build + MSI installer package (requires WiX Toolset v3.14)
+
 set "BUILD_CONFIG=RelWithDebInfo"
-if not "%~1"=="" set "BUILD_CONFIG=%~1"
+set "BUILD_MSI=0"
+
+if /I "%~1"=="msi" (
+    set "BUILD_CONFIG=Release"
+    set "BUILD_MSI=1"
+) else if not "%~1"=="" (
+    set "BUILD_CONFIG=%~1"
+)
 
 rem === Setup MSVC environment ===
 if not defined VCINSTALLDIR (
@@ -39,7 +48,12 @@ echo === CMake configure (MSVC / DX11) [%BUILD_CONFIG%] ===
 if not exist build mkdir build
 cd build
 copy ..\res\fcc.ico .\ >nul 2>&1
-cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%
+
+if "%BUILD_MSI%"=="1" (
+    cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_MSI=ON
+) else (
+    cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%
+)
 if errorlevel 1 (
     echo CMAKE CONFIGURE FAILED
     exit /b 1
@@ -51,6 +65,21 @@ if errorlevel 1 (
     echo BUILD FAILED
     exit /b 1
 )
+
+if "%BUILD_MSI%"=="1" (
+    echo.
+    echo === Build MSI installer ===
+    cmake --build . --config %BUILD_CONFIG% --target msi
+    if errorlevel 1 (
+        echo WARNING: MSI build failed
+    ) else (
+        echo OK: MSI installer generated
+        dir /b fcc-*-x64.msi 2>nul
+    )
+    cd ..
+    exit /b 0
+)
+
 echo.
 echo === Generate local shader cache ===
 if not exist "%BUILD_CONFIG%\shader_cache" mkdir "%BUILD_CONFIG%\shader_cache"

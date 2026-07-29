@@ -63,3 +63,9 @@ src/icc_jpg.h
 # Runtime config & temp scripts
 res/.fcc.json
 temp_fsline.py
+
+# MSI installer artifacts
+*.msi
+*.wixobj
+*.wixpdb
+msi_staging/

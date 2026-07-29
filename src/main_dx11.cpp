@@ -365,6 +365,9 @@ int main(int argc, char **argv) {
       if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help") ||
           !strncmp(argv[i], "--convert", 9) ||
           !strcmp(argv[i], "--gen-shader-cache") ||
+          !strcmp(argv[i], "--shader_cache") ||
+          !strcmp(argv[i], "--associate_file_types") ||
+          !strcmp(argv[i], "--unassociate_file_types") ||
           !strcmp(argv[i], "--test-particle-gl")) {
         isCli = true;
       }
@@ -417,6 +420,9 @@ int main(int argc, char **argv) {
           "  --convert <输出路径>    格式转换（无UI），扩展名决定格式\n"
           "  --quality <N>           JPEG/WebP 质量 1-100（默认95）\n"
           "  --gen-shader-cache [目录] 预编译本机 HLSL 缓存（安装/构建用）\n"
+          "  --shader_cache           生成着色器缓存到 exe 旁 shader_cache 目录\n"
+          "  --associate_file_types   关联所有支持的媒体文件类型并退出\n"
+          "  --unassociate_file_types 取消所有媒体文件类型关联并退出\n"
           "  --shot <输出.png>       截图模式\n"
           "  --auto-test             自动化测试（音乐封面检测）\n"
           "  --test-all              全量测试\n"
@@ -431,11 +437,14 @@ int main(int argc, char **argv) {
 
 #ifdef FCC_USE_DX11
   // 安装/构建: 预编译全部内置 HLSL → DXBC 磁盘缓存（无需窗口/设备）
+  // --shader_cache 是 --gen-shader-cache 的无参数别名（生成到 exe 旁 shader_cache）
   for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--gen-shader-cache") != 0)
+    if (strcmp(argv[i], "--gen-shader-cache") != 0 &&
+        strcmp(argv[i], "--shader_cache") != 0)
       continue;
+    bool isAlias = (strcmp(argv[i], "--shader_cache") == 0);
     const char* outDir = nullptr;
-    if (i + 1 < argc && argv[i + 1][0] != '-')
+    if (!isAlias && i + 1 < argc && argv[i + 1][0] != '-')
       outDir = argv[i + 1];
 
     char bundled[MAX_PATH] = {};
@@ -464,6 +473,38 @@ int main(int argc, char **argv) {
     return (got == expect) ? 0 : 2;
   }
 #endif
+
+  // 安装时使用: 注册所有支持的媒体文件类型关联，然后退出
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--associate_file_types") != 0)
+      continue;
+    std::string exePath = getFccExePath();
+    cliPrint("注册文件类型关联...\n");
+    // 同步注册（安装时需要确认完成后再继续）
+    for (const auto& ext : getImageExts())
+      registerOneExtension(exePath, ext);
+    for (const auto& ext : getVideoExts())
+      registerOneExtension(exePath, ext);
+    for (const auto& ext : getMusicExts())
+      registerOneExtension(exePath, ext);
+    cliPrint("文件类型关联完成\n");
+    return 0;
+  }
+
+  // 卸载时使用: 取消所有支持的媒体文件类型关联，然后退出
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--unassociate_file_types") != 0)
+      continue;
+    cliPrint("取消文件类型关联...\n");
+    for (const auto& ext : getImageExts())
+      unregisterOneExtension(ext);
+    for (const auto& ext : getVideoExts())
+      unregisterOneExtension(ext);
+    for (const auto& ext : getMusicExts())
+      unregisterOneExtension(ext);
+    cliPrint("文件类型关联已取消\n");
+    return 0;
+  }
 
   // 粒子 OpenGL 着色器冒烟测试（无窗口业务逻辑）
   for (int i = 1; i < argc; i++) {
