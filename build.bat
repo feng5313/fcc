@@ -20,16 +20,55 @@ if not defined VCINSTALLDIR (
     call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvarsall.bat" x64
 )
 
+rem === Initialize git submodules ===
+echo === Initializing git submodules ===
+git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit
+if errorlevel 1 (
+    echo ERROR: Failed to init git submodules
+    exit /b 1
+)
+echo OK: git submodules initialized
+
+rem === Generate libmpv import library (mpv.lib from .def) ===
+if not exist "3rd\mpv\lib\mpv.lib" (
+    if exist "3rd\mpv\lib\libmpv-2.def" (
+        echo === Generating libmpv import library ===
+        lib /DEF:"3rd\mpv\lib\libmpv-2.def" /OUT:"3rd\mpv\lib\mpv.lib" /MACHINE:X64
+        if errorlevel 1 (
+            echo ERROR: Failed to generate mpv.lib
+            exit /b 1
+        )
+        echo OK: mpv.lib generated
+    ) else (
+        echo ERROR: 3rd\mpv\lib\libmpv-2.def not found
+        exit /b 1
+    )
+) else (
+    echo OK: mpv.lib already exists
+)
+
+rem === Check WiX Toolset (only for msi build) ===
+if "%BUILD_MSI%"=="1" (
+    if not exist "C:\Program Files (x86)\WiX Toolset v3.14\bin\candle.exe" (
+        echo === WiX Toolset not found, installing... ===
+        winget install WiXToolset.WiXToolset --accept-package-agreements --accept-source-agreements --force
+        if errorlevel 1 (
+            echo ERROR: Failed to install WiX Toolset. Please install manually:
+            echo        winget install WiXToolset.WiXToolset --force
+            exit /b 1
+        )
+        echo OK: WiX Toolset installed
+    ) else (
+        echo OK: WiX Toolset v3.14 found
+    )
+)
+
 rem === Build LuaJIT static library (if not already built) ===
 if not exist "3rd\luajit\src\lua51.lib" (
     echo === Building LuaJIT static library ===
     if not exist "3rd\luajit\src\msvcbuild.bat" (
-        echo === Initializing LuaJIT submodule ===
-        git submodule update --init 3rd/luajit
-        if errorlevel 1 (
-            echo ERROR: Failed to init LuaJIT submodule
-            exit /b 1
-        )
+        echo ERROR: LuaJIT submodule not initialized
+        exit /b 1
     )
     pushd 3rd\luajit\src
     call msvcbuild.bat static

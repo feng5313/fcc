@@ -238,6 +238,27 @@ if(EXISTS "${FW_MP3_DIR}/up1.mp3")
         DEPENDS "${FW_MP3_HDR}"
         SOURCES ${FW_MP3_SRCS}
     )
+else()
+    # mp3 源文件不存在（如新 worktree 或 CI 环境）: 生成空占位头文件
+    # 使编译能通过，程序运行时只是没有烟花音效
+    file(WRITE "${FW_MP3_HDR}"
+"// Auto-generated placeholder: firework mp3 sources not available\n"
+"// Place .mp3 files in res/sounds/firework/ and reconfigure to enable sounds\n"
+"#pragma once\n"
+"#include <cstddef>\n"
+"\n"
+"struct FireworkEmbeddedMp3 {\n"
+"    const char* name;\n"
+"    const char* bank;\n"
+"    int index;\n"
+"    const unsigned char* mp3;\n"
+"    size_t mp3Size;\n"
+"};\n"
+"\n"
+"static const FireworkEmbeddedMp3* g_firework_mp3_table = nullptr;\n"
+"static constexpr size_t g_firework_mp3_count = 0;\n"
+    )
+    message(STATUS "firework_mp3.h: placeholder generated (no mp3 sources found)")
 endif()
 
 # fcc executable
