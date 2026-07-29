@@ -75,14 +75,14 @@ static void DoUninstall(){std::wstring dir=AppDataDir(),exe=dir+L"\\fcc.exe";
     DeleteFileW((DesktopDir()+L"\\"+lnkName+L".lnk").c_str());RegDeleteTreeW(HKEY_CURRENT_USER,UNK);
     RmDirR(dir+L"\\plugins");RmDirR(dir+L"\\scripts");RmDirR(dir+L"\\shader_cache");
     DeleteFileW((dir+L"\\fcc.ico").c_str());
-    // Self-deleting: spawn cmd.exe with a retry loop to delete the dir after we exit.
-    // Use STARTF_USESHOWWINDOW to hide the cmd window.
+    // Self-deleting: spawn cmd.exe hidden to delete dir after we exit.
+    // Use ping for delay (timeout.exe pops up a console).
     char dirA[MAX_PATH]; WideCharToMultiByte(CP_ACP,0,dir.c_str(),-1,dirA,MAX_PATH,0,0);
     char cmdLine[2048];
-    sprintf_s(cmdLine,2048,"cmd.exe /c \"timeout /t 2 /nobreak >nul & del /q \"%s\\*\" >nul 2>&1 & rmdir /q \"%s\" >nul 2>&1 & if exist \"%s\" (timeout /t 2 /nobreak >nul & del /q \"%s\\*\" >nul 2>&1 & rmdir /q \"%s\" >nul 2>&1)\"",dirA,dirA,dirA,dirA,dirA);
+    sprintf_s(cmdLine,2048,"cmd.exe /c \"ping -n 3 127.0.0.1 >nul & del /q \"%s\\*\" >nul 2>&1 & rmdir /q \"%s\" >nul 2>&1\"",dirA,dirA);
     STARTUPINFOA si{}; si.cb=sizeof(si); si.dwFlags=STARTF_USESHOWWINDOW; si.wShowWindow=SW_HIDE;
     PROCESS_INFORMATION pi{};
-    CreateProcessA(0,cmdLine,0,0,FALSE,CREATE_NO_WINDOW|DETACHED_PROCESS,0,0,&si,&pi);
+    CreateProcessA(0,cmdLine,0,0,FALSE,CREATE_NO_WINDOW,0,0,&si,&pi);
     if(pi.hProcess) CloseHandle(pi.hProcess); if(pi.hThread) CloseHandle(pi.hThread);}
 
 // === Wizard UI ===
