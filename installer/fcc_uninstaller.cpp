@@ -98,11 +98,18 @@ static bool DoUninstall(){
     std::wstring dir=AppDataDir(),exe=dir+L"\\fcc.exe";
     // 1. Unassociate file types
     RunCmd(exe,L"--unassociate_file_types");
-    // 2. Delete shortcuts
-    std::wstring sm=StartMenuDir();
-    std::wstring lnkName=std::wstring(AppName())+L" "+FCC_APP_VERSION;
-    DeleteFileW((sm+L"\\"+lnkName+L".lnk").c_str());RemoveDirectoryW(sm.c_str());
-    DeleteFileW((DesktopDir()+L"\\"+lnkName+L".lnk").c_str());
+    // 2. Delete shortcuts (all versions / both locale names, in case of leftover upgrades)
+    static const wchar_t* prefs[]={L"\u98ce\u5439\u5439 ",L"Flow See See "};
+    std::wstring sm=StartMenuDir(),desk=DesktopDir();
+    for(int i=0;i<2;i++){
+        std::wstring pat=prefs[i];pat+=L"*.lnk";
+        WIN32_FIND_DATAW fd;HANDLE h;
+        h=FindFirstFileW((desk+L"\\"+pat).c_str(),&fd);
+        if(h!=INVALID_HANDLE_VALUE){do{DeleteFileW((desk+L"\\"+fd.cFileName).c_str());}while(FindNextFileW(h,&fd));FindClose(h);}
+        h=FindFirstFileW((sm+L"\\"+pat).c_str(),&fd);
+        if(h!=INVALID_HANDLE_VALUE){do{DeleteFileW((sm+L"\\"+fd.cFileName).c_str());}while(FindNextFileW(h,&fd));FindClose(h);}
+    }
+    RemoveDirectoryW(sm.c_str());
     // 3. Delete registry entry
     RegDeleteTreeW(HKEY_CURRENT_USER,UNK);
     // 4. Delete install files

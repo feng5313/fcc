@@ -1,14 +1,18 @@
 @echo off
 cd /d "%~dp0"
 
-rem Usage: build.bat [Release|RelWithDebInfo|Debug|installer]
+rem Usage: build.bat [Release|RelWithDebInfo|Debug|install]
 rem Default: RelWithDebInfo (optimized build with PDB for profiling)
-rem installer: Release build + standalone installer EXE
+rem install: Release build + installer EXE + silent install to %%LOCALAPPDATA%%\fcc
 
 set "BUILD_CONFIG=RelWithDebInfo"
 set "BUILD_INSTALLER=0"
 
-if /I "%~1"=="installer" (
+if /I "%~1"=="install" (
+    set "BUILD_CONFIG=Release"
+    set "BUILD_INSTALLER=1"
+) else if /I "%~1"=="installer" (
+    rem backward-compatible alias of "install"
     set "BUILD_CONFIG=Release"
     set "BUILD_INSTALLER=1"
 ) else if not "%~1"=="" (
@@ -95,14 +99,43 @@ if "%BUILD_INSTALLER%"=="1" (
     echo === Build installer EXE ===
     cmake --build . --config %BUILD_CONFIG% --target installer
     if errorlevel 1 (
-        echo WARNING: installer build failed
-    ) else (
-        echo OK: installer EXE generated
-        dir /b fcc-setup-*-x64.exe 2>nul
+        echo ERROR: installer build failed
+        cd ..
+        exit /b 1
     )
+    echo OK: installer EXE generated
+    dir /b fcc-setup-*-x64.exe 2>nul
+    echo.
+    echo === Silent install ===
+    taskkill /f /im fcc.exe >nul 2>&1
+    ping -n 2 127.0.0.1 >nul 2>&1
+    call :silent_install
+    if errorlevel 1 (
+        cd ..
+        exit /b 1
+    )
+    echo OK: installed to %LOCALAPPDATA%\fcc
     cd ..
     exit /b 0
 )
+
+goto :after_silent_install
+:silent_install
+rem Install the last matching setup EXE (highest version by wildcard expand order)
+set "SETUP_EXE="
+for %%F in (fcc-setup-*-x64.exe) do set "SETUP_EXE=%%~fF"
+if not defined SETUP_EXE (
+    echo ERROR: fcc-setup-*-x64.exe not found
+    exit /b 1
+)
+echo Running "%SETUP_EXE%" /S ...
+start /wait "" "%SETUP_EXE%" /S
+if errorlevel 1 (
+    echo ERROR: silent install failed
+    exit /b 1
+)
+exit /b 0
+:after_silent_install
 
 echo.
 echo === Generate local shader cache ===

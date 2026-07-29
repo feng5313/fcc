@@ -99,6 +99,18 @@ static bool MkDirR(const std::wstring&d){DWORD a=GetFileAttributesW(d.c_str());i
 static void RmDirR(const std::wstring&d){std::wstring pat=d+L"\\*";WIN32_FIND_DATAW fd;HANDLE h=FindFirstFileW(pat.c_str(),&fd);if(h==INVALID_HANDLE_VALUE)return;do{if(!wcscmp(fd.cFileName,L".")||!wcscmp(fd.cFileName,L".."))continue;std::wstring f=d+L"\\"+fd.cFileName;if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)RmDirR(f);else DeleteFileW(f.c_str());}while(FindNextFileW(h,&fd));FindClose(h);RemoveDirectoryW(d.c_str());}
 static bool RunCmd(const std::wstring&exe,const std::wstring&params){SHELLEXECUTEINFOW si{};si.cbSize=sizeof(si);si.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;si.lpVerb=L"open";si.lpFile=exe.c_str();si.lpParameters=params.c_str();si.nShow=SW_HIDE;if(!ShellExecuteExW(&si)||!si.hProcess)return false;WaitForSingleObject(si.hProcess,120000);CloseHandle(si.hProcess);return true;}
 static bool MkLnk(const std::wstring&tgt,const std::wstring&lnk,const std::wstring&ico){IShellLinkW*sl=0;IPersistFile*pf=0;bool ok=false;CoInitialize(0);if(SUCCEEDED(CoCreateInstance(CLSID_ShellLink,0,CLSCTX_INPROC_SERVER,IID_IShellLinkW,(void**)&sl))){sl->SetPath(tgt.c_str());std::wstring wd=tgt.substr(0,tgt.find_last_of(L'\\'));sl->SetWorkingDirectory(wd.c_str());if(!ico.empty())sl->SetIconLocation(ico.c_str(),0);if(SUCCEEDED(sl->QueryInterface(IID_IPersistFile,(void**)&pf))){if(SUCCEEDED(pf->Save(lnk.c_str(),TRUE)))ok=true;pf->Release();}sl->Release();}CoUninitialize();return ok;}
+// Remove versioned shortcuts left by previous installs (name includes version, so overwrite would leave orphans).
+static void DelLnksByPrefix(const std::wstring&dir,const wchar_t*prefix){
+    std::wstring pat=dir+L"\\"+prefix+L"*.lnk";WIN32_FIND_DATAW fd;HANDLE h=FindFirstFileW(pat.c_str(),&fd);
+    if(h==INVALID_HANDLE_VALUE)return;
+    do{DeleteFileW((dir+L"\\"+fd.cFileName).c_str());}while(FindNextFileW(h,&fd));
+    FindClose(h);}
+static void CleanOldShortcuts(){
+    // Both locale names: user language may have changed since last install.
+    static const wchar_t* prefs[]={L"\u98ce\u5439\u5439 ",L"Flow See See "};
+    std::wstring desk=DesktopDir(),sm=StartMenuDir();
+    for(int i=0;i<2;i++){DelLnksByPrefix(desk,prefs[i]);DelLnksByPrefix(sm,prefs[i]);}
+}
 
 // === Extract ===
 static bool Extract(HMODULE hM,const EF&ef,const std::wstring&dst){HRSRC hr=FindResourceW(hM,ef.rn,RT_RCDATA);if(!hr)return false;HGLOBAL hm=LoadResource(hM,hr);if(!hm)return false;DWORD sz=SizeofResource(hM,hr);void*d=LockResource(hm);if(!d||!sz)return false;std::wstring f=dst+L"\\"+ef.tp;size_t pos=f.find_last_of(L'\\');if(pos!=std::wstring::npos)MkDirR(f.substr(0,pos));HANDLE hf=CreateFileW(f.c_str(),GENERIC_WRITE,0,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);if(hf==INVALID_HANDLE_VALUE)return false;DWORD wr=0;WriteFile(hf,d,sz,&wr,0);CloseHandle(hf);return wr==sz;}
@@ -112,6 +124,7 @@ static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
     if(o.sc){MkDirR(dir+L"\\shader_cache");RunCmd(exe,L"--gen-shader-cache \""+dir+L"\\shader_cache\"");}
     if(o.as)RunCmd(exe,L"--associate_file_types");
     std::wstring ico=dir+L"\\fcc.ico",sm=StartMenuDir();MkDirR(sm);
+    CleanOldShortcuts(); // overwrite install: drop old versioned desktop/start-menu icons first
     std::wstring lnkName=std::wstring(AppName())+L" "+FCC_APP_VERSION;
     MkLnk(exe,sm+L"\\"+lnkName+L".lnk",ico);
     if(o.dk)MkLnk(exe,DesktopDir()+L"\\"+lnkName+L".lnk",ico);
@@ -164,7 +177,7 @@ static void MakePage(HWND hD){
         HWND t=CreateWindowW(L"STATIC",L(S_OptTitle),WS_CHILD|WS_VISIBLE,20,15,500,30,hD,(HMENU)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
         const wchar_t*ots[3]={L(S_Opt1),L(S_Opt2),L(S_Opt3)};
         bool*vals[3]={&UI.opts.sc,&UI.opts.as,&UI.opts.dk};
-        for(int i=0;i<3;i++){HWND b=CreateWindowW(L"BUTTON",ots[i],WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,25,70+i*42,550,30,hD,(HMENU)(301+i),UI.hM,0);SendMessageW(b,WM_SETFONT,(WPARAM)UI.hF,1);SendMessageW(b,BM_SETCHECK,*vals[i]?BST_CHECKED:BST_UNCHECKED,0);}
+        for(int i=0;i<3;i++){HWND b=CreateWindowW(L"BUTTON",ots[i],WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,25,70+i*42,550,30,hD,(HMENU)(INT_PTR)(301+i),UI.hM,0);SendMessageW(b,WM_SETFONT,(WPARAM)UI.hF,1);SendMessageW(b,BM_SETCHECK,*vals[i]?BST_CHECKED:BST_UNCHECKED,0);}
     }else if(UI.pg==PG_INS){
         HWND t=CreateWindowW(L"STATIC",L(S_InstMsg),WS_CHILD|WS_VISIBLE|SS_CENTER,20,160,580,40,hD,(HMENU)400,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
     }else{
@@ -236,6 +249,23 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
     return DefWindowProcW(hW,msg,wp,lp);}
 int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // Silent install: /S /silent --silent (used by build.bat install)
+    if(cmd&&*cmd){
+        std::wstring c(cmd);
+        for(auto&ch:c)if(ch>=L'A'&&ch<=L'Z')ch=(wchar_t)(ch-L'A'+L'a');
+        bool silent=false;
+        for(size_t i=0;i<c.size();){
+            while(i<c.size()&&c[i]==L' ')i++;
+            size_t j=i;while(j<c.size()&&c[j]!=L' ')j++;
+            std::wstring tok=c.substr(i,j-i);
+            if(tok==L"/s"||tok==L"-s"||tok==L"/silent"||tok==L"--silent"){silent=true;break;}
+            i=j;
+        }
+        if(silent){
+            IOpts o{true,true,true}; // shader cache + file assoc + desktop shortcut
+            return DoInstall(hI,AppDataDir(),o)?0:1;
+        }
+    }
     WNDCLASSW wc={};wc.lpfnWndProc=WndProc;wc.hInstance=hI;wc.hCursor=LoadCursor(0,IDC_ARROW);
     wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);wc.lpszClassName=L"fccInst";RegisterClassW(&wc);
     HDC hdc=GetDC(0);int dpi=GetDeviceCaps(hdc,LOGPIXELSY);ReleaseDC(0,hdc);

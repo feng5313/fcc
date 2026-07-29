@@ -447,7 +447,7 @@ include(src/plugins/plugin_cmake.cmake)
 
 # ============================================================================
 # Standalone Installer EXE
-#   cmake --build . --target installer  或  build.bat installer
+#   cmake --build . --target installer  或  build.bat install
 # ============================================================================
 # Builds fcc-setup-{version}-x64.exe with embedded files as RCDATA resources.
 # The installer:
@@ -457,8 +457,10 @@ include(src/plugins/plugin_cmake.cmake)
 #   - Creates desktop + start menu shortcuts (optional, ON by default)
 #   - Registers uninstall in HKCU (control panel → uninstall)
 #   - Has license agreement screen and multi-language UI
+#   - Supports silent install: fcc-setup-*.exe /S
 #
 # Usage: cmake -DFCC_BUILD_INSTALLER=ON .. && cmake --build . --target installer
+#        build.bat install  → build + silent install
 # ============================================================================
 option(FCC_BUILD_INSTALLER "Build standalone installer EXE" OFF)
 
@@ -523,7 +525,7 @@ if(FCC_BUILD_INSTALLER)
 
         # 0b. Build minimal uninstaller (~100KB, icon embedded, no file resources)
         COMMAND "${CMAKE_C_COMPILER}"
-            /nologo /O2 /MT /W3 /D_CRT_SECURE_NO_WARNINGS /D_UNICODE /DUNICODE
+            /nologo /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /D_UNICODE /DUNICODE
             /DFCC_APP_VERSION=L\"${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}\"
             "${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc_uninstaller.cpp"
             "${CMAKE_CURRENT_BINARY_DIR}/fcc_app_icon.res"
@@ -536,7 +538,7 @@ if(FCC_BUILD_INSTALLER)
 
         # 2. Compile installer .cpp + link with both .res files → installer.exe
         COMMAND "${CMAKE_C_COMPILER}"
-            /nologo /O2 /MT /W3 /D_CRT_SECURE_NO_WARNINGS /D_UNICODE /DUNICODE
+            /nologo /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /D_UNICODE /DUNICODE
             /DFCC_APP_VERSION=L\"${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}\"
             "${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc_installer.cpp"
             "${CMAKE_CURRENT_BINARY_DIR}/fcc_installer_resources.res"
