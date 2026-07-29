@@ -68,22 +68,47 @@ static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
     RegSetValueExW(k,L"Publisher",0,REG_SZ,(BYTE*)L"fcc",8);
     DWORD one=1;RegSetValueExW(k,L"NoModify",0,REG_DWORD,(BYTE*)&one,4);RegSetValueExW(k,L"NoRepair",0,REG_DWORD,(BYTE*)&one,4);
     RegCloseKey(k);return true;}
-static void DoUninstall(){std::wstring dir=AppDataDir(),exe=dir+L"\\fcc.exe";
-    RunCmd(exe,L"--unassociate_file_types");std::wstring sm=StartMenuDir();
+// Cleanup mode: running from %TEMP%, delete install dir entirely, then self-delete.
+static void DoCleanup(const std::wstring&dir){
+    // Wait briefly for the original uninstaller to exit and release file locks
+    Sleep(500);
+    // Delete everything in the install directory
+    RmDirR(dir);
+    // Self-delete: schedule this temp exe for deletion on next reboot
+    wchar_t self[MAX_PATH];GetModuleFileNameW(0,self,MAX_PATH);
+    MoveFileExW(self,0,MOVEFILE_DELAY_UNTIL_REBOOT);
+    // Best-effort immediate self-delete via rename-on-reboot already scheduled.
+    // Also try direct delete (works if OS hasn't locked us)
+    DeleteFileW(self);
+}
+static bool DoUninstall(){
+    std::wstring dir=AppDataDir(),exe=dir+L"\\fcc.exe";
+    // 1. Unassociate file types
+    RunCmd(exe,L"--unassociate_file_types");
+    // 2. Delete shortcuts
+    std::wstring sm=StartMenuDir();
     std::wstring lnkName=APP_NAME L" " FCC_APP_VERSION;
     DeleteFileW((sm+L"\\"+lnkName+L".lnk").c_str());RemoveDirectoryW(sm.c_str());
-    DeleteFileW((DesktopDir()+L"\\"+lnkName+L".lnk").c_str());RegDeleteTreeW(HKEY_CURRENT_USER,UNK);
+    DeleteFileW((DesktopDir()+L"\\"+lnkName+L".lnk").c_str());
+    // 3. Delete registry entry
+    RegDeleteTreeW(HKEY_CURRENT_USER,UNK);
+    // 4. Delete install files (except uninstall.exe itself which is running)
     RmDirR(dir+L"\\plugins");RmDirR(dir+L"\\scripts");RmDirR(dir+L"\\shader_cache");
+    DeleteFileW((dir+L"\\fcc.exe").c_str());
     DeleteFileW((dir+L"\\fcc.ico").c_str());
-    // Self-deleting: spawn cmd.exe hidden to delete dir after we exit.
-    // Use ping for delay (timeout.exe pops up a console).
-    char dirA[MAX_PATH]; WideCharToMultiByte(CP_ACP,0,dir.c_str(),-1,dirA,MAX_PATH,0,0);
-    char cmdLine[2048];
-    sprintf_s(cmdLine,2048,"cmd.exe /c \"ping -n 3 127.0.0.1 >nul & del /q \"%s\\*\" >nul 2>&1 & rmdir /q \"%s\" >nul 2>&1\"",dirA,dirA);
-    STARTUPINFOA si{}; si.cb=sizeof(si); si.dwFlags=STARTF_USESHOWWINDOW; si.wShowWindow=SW_HIDE;
+    // 5. Copy self to temp and launch cleanup from there (no cmd.exe, no window flash)
+    wchar_t selfPath[MAX_PATH];GetModuleFileNameW(0,selfPath,MAX_PATH);
+    wchar_t tmpDir[MAX_PATH];GetTempPathW(MAX_PATH,tmpDir);
+    std::wstring tmpExe=std::wstring(tmpDir)+L"fcc_cleanup.exe";
+    CopyFileW(selfPath,tmpExe.c_str(),FALSE);
+    std::wstring cleanupCmd=L"\""+tmpExe+L"\" --cleanup \""+dir+L"\"";
+    STARTUPINFOW si{};si.cb=sizeof(si);
     PROCESS_INFORMATION pi{};
-    CreateProcessA(0,cmdLine,0,0,FALSE,CREATE_NO_WINDOW,0,0,&si,&pi);
-    if(pi.hProcess) CloseHandle(pi.hProcess); if(pi.hThread) CloseHandle(pi.hThread);}
+    CreateProcessW(0,(LPWSTR)cleanupCmd.c_str(),0,0,FALSE,CREATE_NO_WINDOW,0,0,&si,&pi);
+    if(pi.hProcess)CloseHandle(pi.hProcess);
+    if(pi.hThread)CloseHandle(pi.hThread);
+    return true;
+}
 
 // === Wizard UI ===
 enum Pg{PG_WEL,PG_LIC,PG_OPT,PG_INS,PG_DONE};
@@ -127,7 +152,10 @@ static void MakePage(HWND hD){
         HWND t=CreateWindowW(L"STATIC",L"\u6b63\u5728\u5b89\u88c5...",WS_CHILD|WS_VISIBLE|SS_CENTER,20,160,580,40,hD,(HMENU)400,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
     }else{HWND t=CreateWindowW(L"STATIC",APP_NAME L" " FCC_APP_VERSION L" \u5b89\u88c5\u5b8c\u6210\uff01",WS_CHILD|WS_VISIBLE|SS_CENTER,20,140,580,40,hD,(HMENU)400,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
         HWND d=CreateWindowW(L"STATIC",APP_NAME L" " FCC_APP_VERSION L" \u5df2\u6210\u529f\u5b89\u88c5\u5230\u60a8\u7684\u8ba1\u7b97\u673a\u3002",WS_CHILD|WS_VISIBLE|SS_CENTER,20,195,580,30,hD,(HMENU)401,UI.hM,0);SendMessageW(d,WM_SETFONT,(WPARAM)UI.hF,1);}
-    UpdBtns();}
+    UpdBtns();
+    // Force synchronous full repaint to erase any previously drawn content (e.g. welcome image)
+    InvalidateRect(hD,0,TRUE);
+    UpdateWindow(hD);}
 static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_CREATE:{
@@ -175,21 +203,21 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
             return 0;}
         if(id==202&&code==BN_CLICKED){UI.licOk=SendMessageW((HWND)lp,BM_GETCHECK,0,0)==BST_CHECKED;UpdBtns();return 0;}
         break;}
+    case WM_ERASEBKGND:{HDC hdc=(HDC)wp;RECT rc;GetClientRect(hW,&rc);FillRect(hdc,&rc,(HBRUSH)(COLOR_BTNFACE+1));return 1;}
     case WM_PAINT:{
         PAINTSTRUCT ps;HDC hdc=BeginPaint(hW,&ps);
         // Draw fcc.jpg on welcome page at fixed position
         if(UI.pg==PG_WEL&&UI.img){
-            // Image area: x=20 y=100 w=560 h=280 (in client coords, already DPI-scaled)
-            HDC hdc2=GetDC(hW);
-            Gdiplus::Graphics g(hdc2);
-            int ix=20,iy=100,iw=560,ih=280;
+            // Scale coordinates by DPI (base values are for 96 DPI)
+            HDC sc=GetDC(0);int dpi=GetDeviceCaps(sc,LOGPIXELSY);ReleaseDC(0,sc);
+            Gdiplus::Graphics g(hdc);
+            int ix=MulDiv(20,dpi,96),iy=MulDiv(100,dpi,96),iw=MulDiv(560,dpi,96),ih=MulDiv(280,dpi,96);
             float sw=(float)UI.img->GetWidth(),sh=(float)UI.img->GetHeight();
             float sx=(float)iw/sw,sy=(float)ih/sh;
             float scale=(sx<sy)?sx:sy;
             int dw=(int)(sw*scale),dh=(int)(sh*scale);
             int dx=ix+(iw-dw)/2,dy=iy+(ih-dh)/2;
             g.DrawImage(UI.img,dx,dy,dw,dh);
-            ReleaseDC(hW,hdc2);
         }
         EndPaint(hW,&ps);return 0;}
     case WM_CLOSE:PostQuitMessage(0);return 0;}
@@ -197,6 +225,17 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
 int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     // Per-Monitor DPI awareness (Windows 10 1703+)
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if(wcsstr(cmd,L"--cleanup")){
+        // Extract the directory argument after --cleanup
+        const wchar_t*p=wcsstr(cmd,L"--cleanup");
+        p+=9; // skip "--cleanup"
+        while(*p==L' ')p++;
+        std::wstring dir;
+        if(*p==L'"'){p++;while(*p&&*p!=L'"')dir+=*p++;}
+        else while(*p&&*p!=L' ')dir+=*p++;
+        DoCleanup(dir);
+        return 0;
+    }
     if(wcsstr(cmd,L"--uninstall")){
         if(MessageBoxW(0,L"\u786e\u5b9a\u8981\u5378\u8f7d " APP_NAME L" " FCC_APP_VERSION L" \u5417\uff1f\n\n\u5c06\u5220\u9664\u6240\u6709\u6587\u4ef6\u3001\u5feb\u6377\u65b9\u5f0f\u548c\u6587\u4ef6\u5173\u8054\u3002",L"\u5378\u8f7d " APP_NAME,MB_YESNO|MB_ICONQUESTION)==IDYES){
             DoUninstall();MessageBoxW(0,APP_NAME L" " FCC_APP_VERSION L" \u5df2\u6210\u529f\u5378\u8f7d\u3002",L"\u5378\u8f7d " APP_NAME,MB_OK|MB_ICONINFORMATION);}return 0;}
