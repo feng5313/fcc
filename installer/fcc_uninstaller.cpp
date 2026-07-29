@@ -1,0 +1,99 @@
+// fcc Uninstaller — Minimal standalone EXE (~100KB).
+// Embedded as RCDATA in installer, extracted at install time.
+// No embedded files, no GDI+, no wizard UI — just uninstall logic + confirmation dialog.
+// Localized: Chinese locale → Chinese UI, otherwise English.
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <shlobj.h>
+#include <shellapi.h>
+#include <string>
+#ifndef FCC_APP_VERSION
+#define FCC_APP_VERSION L"1.0.0"
+#endif
+#pragma comment(lib,"shell32.lib")
+#pragma comment(lib,"ole32.lib")
+#pragma comment(lib,"advapi32.lib")
+#pragma comment(linker,"\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+
+// === Localization ===
+static bool IsZh(){return PRIMARYLANGID(GetUserDefaultUILanguage())==LANG_CHINESE;}
+static const wchar_t* AppName(){return IsZh()?L"\u98ce\u5439\u5439":L"Flow See See";}
+struct L10n{const wchar_t* zh;const wchar_t* en;};
+static const wchar_t* L(const L10n&s){return IsZh()?s.zh:s.en;}
+static const L10n
+    S_UnConf ={L"\u786e\u5b9a\u8981\u5378\u8f7d\u5417\uff1f\n\n\u5c06\u5220\u9664\u6240\u6709\u6587\u4ef6\u3001\u5feb\u6377\u65b9\u5f0f\u548c\u6587\u4ef6\u5173\u8054\u3002",
+                L"Are you sure you want to uninstall?\n\nAll files, shortcuts and file associations will be removed."},
+    S_UnTitle={L"\u5378\u8f7d",  L"Uninstall"},
+    S_UnOK   ={L"\u5df2\u6210\u529f\u5378\u8f7d\u3002", L"has been successfully uninstalled."};
+
+static const wchar_t* UNK=L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\fcc";
+
+// === Path helpers ===
+static std::wstring AppDataDir(){wchar_t p[MAX_PATH];SHGetFolderPathW(0,CSIDL_LOCAL_APPDATA,0,0,p);return std::wstring(p)+L"\\fcc";}
+static std::wstring DesktopDir(){wchar_t p[MAX_PATH];SHGetFolderPathW(0,CSIDL_DESKTOPDIRECTORY,0,0,p);return std::wstring(p);}
+static std::wstring StartMenuDir(){wchar_t p[MAX_PATH];SHGetFolderPathW(0,CSIDL_PROGRAMS,0,0,p);return std::wstring(p)+L"\\fcc";}
+static void RmDirR(const std::wstring&d){std::wstring pat=d+L"\\*";WIN32_FIND_DATAW fd;HANDLE h=FindFirstFileW(pat.c_str(),&fd);if(h==INVALID_HANDLE_VALUE)return;do{if(!wcscmp(fd.cFileName,L".")||!wcscmp(fd.cFileName,L".."))continue;std::wstring f=d+L"\\"+fd.cFileName;if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)RmDirR(f);else DeleteFileW(f.c_str());}while(FindNextFileW(h,&fd));FindClose(h);RemoveDirectoryW(d.c_str());}
+static bool RunCmd(const std::wstring&exe,const std::wstring&params){SHELLEXECUTEINFOW si{};si.cbSize=sizeof(si);si.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;si.lpVerb=L"open";si.lpFile=exe.c_str();si.lpParameters=params.c_str();si.nShow=SW_HIDE;if(!ShellExecuteExW(&si)||!si.hProcess)return false;WaitForSingleObject(si.hProcess,120000);CloseHandle(si.hProcess);return true;}
+
+// === Cleanup: running from %TEMP%, delete install dir, self-delete on reboot ===
+static void DoCleanup(const std::wstring&dir){
+    Sleep(500);
+    RmDirR(dir);
+    wchar_t self[MAX_PATH];GetModuleFileNameW(0,self,MAX_PATH);
+    MoveFileExW(self,0,MOVEFILE_DELAY_UNTIL_REBOOT);
+    DeleteFileW(self);
+}
+
+static bool DoUninstall(){
+    std::wstring dir=AppDataDir(),exe=dir+L"\\fcc.exe";
+    // 1. Unassociate file types
+    RunCmd(exe,L"--unassociate_file_types");
+    // 2. Delete shortcuts
+    std::wstring sm=StartMenuDir();
+    std::wstring lnkName=std::wstring(AppName())+L" "+FCC_APP_VERSION;
+    DeleteFileW((sm+L"\\"+lnkName+L".lnk").c_str());RemoveDirectoryW(sm.c_str());
+    DeleteFileW((DesktopDir()+L"\\"+lnkName+L".lnk").c_str());
+    // 3. Delete registry entry
+    RegDeleteTreeW(HKEY_CURRENT_USER,UNK);
+    // 4. Delete install files
+    RmDirR(dir+L"\\plugins");RmDirR(dir+L"\\scripts");RmDirR(dir+L"\\shader_cache");
+    DeleteFileW((dir+L"\\fcc.exe").c_str());
+    DeleteFileW((dir+L"\\fcc.ico").c_str());
+    // 5. Copy self to temp and launch cleanup from there
+    wchar_t selfPath[MAX_PATH];GetModuleFileNameW(0,selfPath,MAX_PATH);
+    wchar_t tmpDir[MAX_PATH];GetTempPathW(MAX_PATH,tmpDir);
+    std::wstring tmpExe=std::wstring(tmpDir)+L"fcc_cleanup.exe";
+    CopyFileW(selfPath,tmpExe.c_str(),FALSE);
+    std::wstring cleanupCmd=L"\""+tmpExe+L"\" --cleanup \""+dir+L"\"";
+    STARTUPINFOW si{};si.cb=sizeof(si);
+    PROCESS_INFORMATION pi{};
+    CreateProcessW(0,(LPWSTR)cleanupCmd.c_str(),0,0,FALSE,CREATE_NO_WINDOW,0,0,&si,&pi);
+    if(pi.hProcess)CloseHandle(pi.hProcess);
+    if(pi.hThread)CloseHandle(pi.hThread);
+    return true;
+}
+
+int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // --cleanup mode: delete install dir from temp, self-delete
+    if(wcsstr(cmd,L"--cleanup")){
+        const wchar_t*p=wcsstr(cmd,L"--cleanup");
+        p+=9;while(*p==L' ')p++;
+        std::wstring dir;
+        if(*p==L'"'){p++;while(*p&&*p!=L'"')dir+=*p++;}
+        else while(*p&&*p!=L' ')dir+=*p++;
+        DoCleanup(dir);
+        return 0;
+    }
+    // --uninstall mode: show confirmation, do uninstall
+    std::wstring an=std::wstring(AppName())+L" "+FCC_APP_VERSION;
+    std::wstring ut=std::wstring(L(S_UnTitle))+L" "+AppName();
+    std::wstring uc=an+L"\n"+L(S_UnConf);
+    if(MessageBoxW(0,uc.c_str(),ut.c_str(),MB_YESNO|MB_ICONQUESTION)==IDYES){
+        DoUninstall();
+        std::wstring us=an+L" "+L(S_UnOK);
+        MessageBoxW(0,us.c_str(),ut.c_str(),MB_OK|MB_ICONINFORMATION);
+    }
+    return 0;
+}

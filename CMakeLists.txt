@@ -502,6 +502,7 @@ if(FCC_BUILD_MSI)
         "FILE_fcc_exe RCDATA \"${MSI_STAGING_DIR}/fcc.exe\"\n"
         "FILE_fcc_ico RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico\"\n"
         "FILE_fcc_jpg RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.jpg\"\n"
+        "FILE_uninstaller RCDATA \"${CMAKE_CURRENT_BINARY_DIR}/fcc_uninstaller.exe\"\n"
         "FILE_mpv_plugin RCDATA \"${MSI_STAGING_DIR}/plugins/fcc_mpv_plugin.dll\"\n"
         "FILE_libmpv RCDATA \"${MSI_STAGING_DIR}/plugins/libmpv-2.dll\"\n"
         "FILE_lua_plugin RCDATA \"${MSI_STAGING_DIR}/plugins/fcc_lua_plugin.dll\"\n"
@@ -516,15 +517,31 @@ if(FCC_BUILD_MSI)
     add_custom_target(msi
         DEPENDS "${MSI_STAGING_DIR}/fcc.exe.stamp"
 
-        # 1. Compile .rc → .res with rc.exe
+        # 0a. Compile icon .rc → .res (shared by installer and uninstaller)
+        COMMAND rc.exe /nologo /I "${CMAKE_CURRENT_SOURCE_DIR}"
+            /fo "${CMAKE_CURRENT_BINARY_DIR}/fcc_app_icon.res"
+            "${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc_app_icon.rc"
+
+        # 0b. Build minimal uninstaller (~100KB, icon embedded, no file resources)
+        COMMAND "${CMAKE_C_COMPILER}"
+            /nologo /O2 /MT /W3 /D_CRT_SECURE_NO_WARNINGS /D_UNICODE /DUNICODE
+            /DFCC_APP_VERSION=L\"${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}\"
+            "${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc_uninstaller.cpp"
+            "${CMAKE_CURRENT_BINARY_DIR}/fcc_app_icon.res"
+            /link /out:"${CMAKE_CURRENT_BINARY_DIR}/fcc_uninstaller.exe"
+            /SUBSYSTEM:WINDOWS
+            user32.lib shell32.lib ole32.lib advapi32.lib
+
+        # 1. Compile embedded-files .rc → .res with rc.exe
         COMMAND rc.exe /nologo /fo "${CMAKE_CURRENT_BINARY_DIR}/fcc_installer_resources.res" "${INSTALLER_RC}"
 
-        # 2. Compile .cpp → .obj + link with .res → installer.exe
+        # 2. Compile installer .cpp + link with both .res files → installer.exe
         COMMAND "${CMAKE_C_COMPILER}"
             /nologo /O2 /MT /W3 /D_CRT_SECURE_NO_WARNINGS /D_UNICODE /DUNICODE
             /DFCC_APP_VERSION=L\"${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}\"
             "${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc_installer.cpp"
             "${CMAKE_CURRENT_BINARY_DIR}/fcc_installer_resources.res"
+            "${CMAKE_CURRENT_BINARY_DIR}/fcc_app_icon.res"
             /link /out:"${INSTALLER_OUTPUT_FILE}"
             /SUBSYSTEM:WINDOWS
             user32.lib gdi32.lib shell32.lib ole32.lib advapi32.lib shlwapi.lib
