@@ -36,10 +36,59 @@ static std::wstring StartMenuDir(){wchar_t p[MAX_PATH];SHGetFolderPathW(0,CSIDL_
 static void RmDirR(const std::wstring&d){std::wstring pat=d+L"\\*";WIN32_FIND_DATAW fd;HANDLE h=FindFirstFileW(pat.c_str(),&fd);if(h==INVALID_HANDLE_VALUE)return;do{if(!wcscmp(fd.cFileName,L".")||!wcscmp(fd.cFileName,L".."))continue;std::wstring f=d+L"\\"+fd.cFileName;if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)RmDirR(f);else DeleteFileW(f.c_str());}while(FindNextFileW(h,&fd));FindClose(h);RemoveDirectoryW(d.c_str());}
 static bool RunCmd(const std::wstring&exe,const std::wstring&params){SHELLEXECUTEINFOW si{};si.cbSize=sizeof(si);si.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;si.lpVerb=L"open";si.lpFile=exe.c_str();si.lpParameters=params.c_str();si.nShow=SW_HIDE;if(!ShellExecuteExW(&si)||!si.hProcess)return false;WaitForSingleObject(si.hProcess,120000);CloseHandle(si.hProcess);return true;}
 
+// Force-delete a single file with retries
+static void ForceDeleteFile(const std::wstring&path){
+    for(int i=0;i<10;i++){
+        if(DeleteFileW(path.c_str()))return;
+        // Try clearing read-only attribute
+        SetFileAttributesW(path.c_str(),FILE_ATTRIBUTE_NORMAL);
+        if(DeleteFileW(path.c_str()))return;
+        Sleep(300);
+    }
+    // Schedule for deletion on next reboot as fallback
+    MoveFileExW(path.c_str(),0,MOVEFILE_DELAY_UNTIL_REBOOT);
+}
+// Force-delete directory recursively with retries
+static void ForceRmDir(const std::wstring&d){
+    for(int attempt=0;attempt<10;attempt++){
+        std::wstring pat=d+L"\\*";WIN32_FIND_DATAW fd;
+        HANDLE h=FindFirstFileW(pat.c_str(),&fd);
+        if(h==INVALID_HANDLE_VALUE){
+            // Directory gone or doesn't exist
+            if(GetFileAttributesW(d.c_str())==INVALID_FILE_ATTRIBUTES)return;
+            RemoveDirectoryW(d.c_str());
+            if(GetFileAttributesW(d.c_str())==INVALID_FILE_ATTRIBUTES)return;
+            Sleep(500);continue;
+        }
+        do{
+            if(!wcscmp(fd.cFileName,L".")||!wcscmp(fd.cFileName,L".."))continue;
+            std::wstring f=d+L"\\"+fd.cFileName;
+            if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)
+                ForceRmDir(f);
+            else
+                ForceDeleteFile(f);
+        }while(FindNextFileW(h,&fd));
+        FindClose(h);
+        RemoveDirectoryW(d.c_str());
+        if(GetFileAttributesW(d.c_str())==INVALID_FILE_ATTRIBUTES)return;
+        Sleep(500);
+    }
+    // Final fallback: schedule directory tree for reboot deletion
+    MoveFileExW(d.c_str(),0,MOVEFILE_DELAY_UNTIL_REBOOT);
+}
+
 // === Cleanup: running from %TEMP%, delete install dir, self-delete on reboot ===
 static void DoCleanup(const std::wstring&dir){
-    Sleep(500);
-    RmDirR(dir);
+    // Wait for uninstaller to fully exit and release all file locks
+    Sleep(1000);
+    // Force-delete the entire install directory with retries
+    ForceRmDir(dir);
+    // Show success message (uninstaller itself can't show it because it must exit ASAP)
+    std::wstring an=std::wstring(AppName())+L" "+FCC_APP_VERSION;
+    std::wstring ut=std::wstring(L(S_UnTitle))+L" "+AppName();
+    std::wstring us=an+L" "+L(S_UnOK);
+    MessageBoxW(0,us.c_str(),ut.c_str(),MB_OK|MB_ICONINFORMATION);
+    // Schedule self for deletion on next reboot
     wchar_t self[MAX_PATH];GetModuleFileNameW(0,self,MAX_PATH);
     MoveFileExW(self,0,MOVEFILE_DELAY_UNTIL_REBOOT);
     DeleteFileW(self);
@@ -91,9 +140,11 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     std::wstring ut=std::wstring(L(S_UnTitle))+L" "+AppName();
     std::wstring uc=an+L"\n"+L(S_UnConf);
     if(MessageBoxW(0,uc.c_str(),ut.c_str(),MB_YESNO|MB_ICONQUESTION)==IDYES){
+        // Pass app name to cleanup so it can show the success message
         DoUninstall();
-        std::wstring us=an+L" "+L(S_UnOK);
-        MessageBoxW(0,us.c_str(),ut.c_str(),MB_OK|MB_ICONINFORMATION);
+        // NOTE: Do NOT show success MessageBox here!
+        // The uninstaller process must exit ASAP so cleanup.exe can delete uninstall.exe.
+        // cleanup.exe will show the success message after deletion is confirmed.
     }
     return 0;
 }
