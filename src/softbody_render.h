@@ -25,11 +25,22 @@ bool isPerfPanelVisible();
 bool togglePerfPanel();
 void setPerfPanelVisible(bool visible);
 void drawPerfPanel();
-/// 主循环每帧更新分项耗时 (毫秒), 供性能面板显示
-void updateFramePerfStats(float uiMs, float hitMs, float videoMs, float pluginMs,
-                          float physMs, float meshMs, float partMs,
-                          float imguiMs, float render3dMs, float presentMs,
-                          float frameMs);
+
+/// 主循环每帧分项耗时 (毫秒). 赋值极轻; 面板关闭时也只写这份快照。
+struct FramePerfTimings {
+  float frameMs = 0;
+  float uiMs = 0, hitMs = 0, videoMs = 0, pluginMs = 0;
+  float physMs = 0, meshMs = 0, partMs = 0, imguiMs = 0;
+  float render3dMs = 0, presentMs = 0;
+  // Previously lumped into "Other" (~30%):
+  float pumpMs = 0;    // PeekMessage + raw input
+  float inputMs = 0;   // processWin32Input
+  float preMs = 0;     // particle/video pending, format scan, etc.
+  float pendingMs = 0; // async image texture load
+  float navMs = 0;     // deferred showImage
+  float dxBeginMs = 0; // dx11BeginFrame + Clear
+};
+void updateFramePerfStats(const FramePerfTimings &t);
 
 /// CPU 柔体诊断数值 (性能面板 / 日志)
 float getLastCpuSoftBodyPhysMs();

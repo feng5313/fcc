@@ -30,19 +30,30 @@
 #include "imgui.h"
 #include <algorithm>
 #include <atomic>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <mutex>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <psapi.h>
+#include <tlhelp32.h>
+#include <pdh.h>
+#endif
+
+#ifdef FCC_USE_DX11
+#include "dx11_context.h"
+#include <dxgi1_4.h>
 #endif
 
 // ============================================================================
@@ -1350,12 +1361,468 @@ SoftBodyDebugState getSoftBodyDebugState() {
 
 namespace {
 bool s_perfPanelVisible = false;
-struct FramePerfSnapshot {
-  float uiMs = 0, hitMs = 0, videoMs = 0, pluginMs = 0;
-  float physMs = 0, meshMs = 0, partMs = 0, imguiMs = 0;
-  float render3dMs = 0, presentMs = 0, frameMs = 0;
+FramePerfTimings s_framePerf;
+
+// Rate tracking only while panel is open (no cost when closed).
+uint64_t s_rateCpuSteps = 0, s_rateGpuSteps = 0;
+double s_rateStamp = 0;
+float s_cpuStepsPerSec = 0, s_gpuStepsPerSec = 0;
+
+// FPS: 1-second samples for curve; peak/valley only after avg stabilizes.
+constexpr int kFpsHistSize = 60; // 60 seconds of history
+float s_fpsHist[kFpsHistSize] = {};
+int s_fpsHistWrite = 0;
+int s_fpsHistCount = 0;
+float s_fpsMin = 0.f; // peak/valley after stable
+float s_fpsMax = 0.f;
+bool s_fpsMinMaxValid = false;
+bool s_fpsAvgStable = false;
+float s_fpsAvgEma = 0.f;       // EMA of 1s averages
+int s_fpsStableStreak = 0;     // consecutive stable 1s samples
+double s_fpsSum1s = 0;         // lifetime sum of 1s avg samples
+uint64_t s_fpsN1s = 0;
+float s_fpsInstant = 0.f;
+float s_fpsLast1s = 0.f;       // last completed 1-second average
+// Accumulator for current incomplete second
+double s_fpsBucketStart = -1.0;
+int s_fpsBucketFrames = 0;
+double s_fpsBucketMsSum = 0.0;
+
+struct ProcessPerfSnapshot {
+  float cpuPercent = 0.f; // 0..100 of whole machine (Task Manager style)
+  uint64_t workingSet = 0;
+  uint64_t privateBytes = 0;
+  uint64_t peakWorkingSet = 0;
+  unsigned threadCount = 0;
+  unsigned handleCount = 0;
+  char gpuName[128] = {};
+  uint64_t vramBudget = 0;
+  uint64_t vramUsage = 0;
+  uint64_t vramDedicated = 0;
+  float gpuUtilPercent = -1.f; // <0 = n/a
+  bool valid = false;
 };
-FramePerfSnapshot s_framePerf;
+ProcessPerfSnapshot s_procPerf;
+double s_lastProcSample = -1e9;
+ULARGE_INTEGER s_prevCpu = {};
+double s_prevCpuWall = 0;
+
+#ifdef _WIN32
+struct PdhGpuState {
+  HMODULE mod = nullptr;
+  PDH_HQUERY query = nullptr;
+  PDH_HCOUNTER counter = nullptr;
+  bool inited = false;
+  bool failed = false;
+  using PdhOpenQueryW_fn = PDH_STATUS(WINAPI *)(LPCWSTR, DWORD_PTR, PDH_HQUERY *);
+  using PdhAddEnglishCounterW_fn =
+      PDH_STATUS(WINAPI *)(PDH_HQUERY, LPCWSTR, DWORD_PTR, PDH_HCOUNTER *);
+  using PdhCollectQueryData_fn = PDH_STATUS(WINAPI *)(PDH_HQUERY);
+  using PdhGetFormattedCounterArrayW_fn =
+      PDH_STATUS(WINAPI *)(PDH_HCOUNTER, DWORD, LPDWORD, LPDWORD,
+                           PPDH_FMT_COUNTERVALUE_ITEM_W);
+  using PdhCloseQuery_fn = PDH_STATUS(WINAPI *)(PDH_HQUERY);
+  PdhOpenQueryW_fn OpenQuery = nullptr;
+  PdhAddEnglishCounterW_fn AddCounter = nullptr;
+  PdhCollectQueryData_fn Collect = nullptr;
+  PdhGetFormattedCounterArrayW_fn GetArray = nullptr;
+  PdhCloseQuery_fn CloseQuery = nullptr;
+};
+PdhGpuState s_pdh;
+
+bool ensurePdh() {
+  if (s_pdh.inited || s_pdh.failed)
+    return s_pdh.inited;
+  s_pdh.mod = LoadLibraryW(L"pdh.dll");
+  if (!s_pdh.mod) {
+    s_pdh.failed = true;
+    return false;
+  }
+  s_pdh.OpenQuery =
+      (PdhGpuState::PdhOpenQueryW_fn)GetProcAddress(s_pdh.mod, "PdhOpenQueryW");
+  s_pdh.AddCounter = (PdhGpuState::PdhAddEnglishCounterW_fn)GetProcAddress(
+      s_pdh.mod, "PdhAddEnglishCounterW");
+  s_pdh.Collect = (PdhGpuState::PdhCollectQueryData_fn)GetProcAddress(
+      s_pdh.mod, "PdhCollectQueryData");
+  s_pdh.GetArray = (PdhGpuState::PdhGetFormattedCounterArrayW_fn)GetProcAddress(
+      s_pdh.mod, "PdhGetFormattedCounterArrayW");
+  s_pdh.CloseQuery = (PdhGpuState::PdhCloseQuery_fn)GetProcAddress(
+      s_pdh.mod, "PdhCloseQuery");
+  if (!s_pdh.OpenQuery || !s_pdh.AddCounter || !s_pdh.Collect || !s_pdh.GetArray ||
+      !s_pdh.CloseQuery) {
+    s_pdh.failed = true;
+    return false;
+  }
+  if (s_pdh.OpenQuery(nullptr, 0, &s_pdh.query) != ERROR_SUCCESS) {
+    s_pdh.failed = true;
+    return false;
+  }
+  if (s_pdh.AddCounter(s_pdh.query, L"\\GPU Engine(*)\\Utilization Percentage",
+                       0, &s_pdh.counter) != ERROR_SUCCESS) {
+    s_pdh.CloseQuery(s_pdh.query);
+    s_pdh.query = nullptr;
+    s_pdh.failed = true;
+    return false;
+  }
+  s_pdh.Collect(s_pdh.query);
+  s_pdh.inited = true;
+  return true;
+}
+
+float sampleGpuUtilPercent() {
+  if (!ensurePdh() || !s_pdh.query)
+    return -1.f;
+  if (s_pdh.Collect(s_pdh.query) != ERROR_SUCCESS)
+    return -1.f;
+
+  DWORD pid = GetCurrentProcessId();
+  wchar_t pidTag[32];
+  swprintf(pidTag, 32, L"pid_%u_", pid);
+
+  DWORD bufSize = 0, itemCount = 0;
+  PDH_STATUS st = s_pdh.GetArray(s_pdh.counter, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
+                                 &bufSize, &itemCount, nullptr);
+  // First call sizes the buffer (PDH_MORE_DATA / non-success with bufSize set).
+  if (bufSize == 0)
+    return -1.f;
+  (void)st;
+
+  std::vector<uint8_t> buf(bufSize);
+  itemCount = 0;
+  if (s_pdh.GetArray(s_pdh.counter, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, &bufSize,
+                     &itemCount,
+                     reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W *>(
+                         buf.data())) != ERROR_SUCCESS ||
+      itemCount == 0)
+    return -1.f;
+
+  auto *items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W *>(buf.data());
+  float best = 0.f;
+  bool any = false;
+  for (DWORD i = 0; i < itemCount; i++) {
+    if (!items[i].szName)
+      continue;
+    if (wcsstr(items[i].szName, pidTag) == nullptr)
+      continue;
+    if (!wcsstr(items[i].szName, L"engtype_3D") &&
+        !wcsstr(items[i].szName, L"engtype_Compute") &&
+        !wcsstr(items[i].szName, L"engtype_Copy"))
+      continue;
+    float v = (float)items[i].FmtValue.doubleValue;
+    if (v < 0.f)
+      v = 0.f;
+    if (v > best)
+      best = v;
+    any = true;
+  }
+  return any ? best : 0.f;
+}
+
+unsigned countProcessThreads() {
+  DWORD pid = GetCurrentProcessId();
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (snap == INVALID_HANDLE_VALUE)
+    return 0;
+  THREADENTRY32 te = {};
+  te.dwSize = sizeof(te);
+  unsigned n = 0;
+  if (Thread32First(snap, &te)) {
+    do {
+      if (te.th32OwnerProcessID == pid)
+        n++;
+    } while (Thread32Next(snap, &te));
+  }
+  CloseHandle(snap);
+  return n;
+}
+
+void sampleProcessPerf(double now) {
+  ProcessPerfSnapshot snap = s_procPerf;
+
+  FILETIME create{}, exitT{}, kernel{}, user{};
+  if (GetProcessTimes(GetCurrentProcess(), &create, &exitT, &kernel, &user)) {
+    ULARGE_INTEGER k{}, u{};
+    k.LowPart = kernel.dwLowDateTime;
+    k.HighPart = kernel.dwHighDateTime;
+    u.LowPart = user.dwLowDateTime;
+    u.HighPart = user.dwHighDateTime;
+    ULARGE_INTEGER cur;
+    cur.QuadPart = k.QuadPart + u.QuadPart;
+    if (s_prevCpuWall > 0 && now > s_prevCpuWall) {
+      double cpuDeltaSec = (double)(cur.QuadPart - s_prevCpu.QuadPart) / 1e7;
+      double wallDelta = now - s_prevCpuWall;
+      SYSTEM_INFO si = {};
+      GetSystemInfo(&si);
+      unsigned cores = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
+      snap.cpuPercent =
+          (float)((cpuDeltaSec / wallDelta) / (double)cores * 100.0);
+      if (snap.cpuPercent < 0.f)
+        snap.cpuPercent = 0.f;
+      if (snap.cpuPercent > 100.f)
+        snap.cpuPercent = 100.f;
+    }
+    s_prevCpu = cur;
+    s_prevCpuWall = now;
+  }
+
+  PROCESS_MEMORY_COUNTERS_EX pmc = {};
+  pmc.cb = sizeof(pmc);
+  if (GetProcessMemoryInfo(GetCurrentProcess(),
+                           reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&pmc),
+                           sizeof(pmc))) {
+    snap.workingSet = pmc.WorkingSetSize;
+    snap.privateBytes = pmc.PrivateUsage;
+    snap.peakWorkingSet = pmc.PeakWorkingSetSize;
+  }
+
+  DWORD handles = 0;
+  if (GetProcessHandleCount(GetCurrentProcess(), &handles))
+    snap.handleCount = handles;
+  snap.threadCount = countProcessThreads();
+
+#ifdef FCC_USE_DX11
+  if (g_dx11.dxgiDevice) {
+    IDXGIAdapter *adapter = nullptr;
+    if (SUCCEEDED(g_dx11.dxgiDevice->GetParent(__uuidof(IDXGIAdapter),
+                                               (void **)&adapter)) &&
+        adapter) {
+      DXGI_ADAPTER_DESC desc = {};
+      if (SUCCEEDED(adapter->GetDesc(&desc))) {
+        snap.gpuName[0] = '\0';
+        WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, snap.gpuName,
+                            (int)sizeof(snap.gpuName), nullptr, nullptr);
+        snap.vramDedicated = desc.DedicatedVideoMemory;
+      }
+      IDXGIAdapter3 *a3 = nullptr;
+      if (SUCCEEDED(adapter->QueryInterface(__uuidof(IDXGIAdapter3),
+                                            (void **)&a3)) &&
+          a3) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO vmi = {};
+        if (SUCCEEDED(a3->QueryVideoMemoryInfo(
+                0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vmi))) {
+          snap.vramUsage = vmi.CurrentUsage;
+          snap.vramBudget = vmi.Budget;
+        }
+        a3->Release();
+      }
+      adapter->Release();
+    }
+  }
+#endif
+
+  snap.gpuUtilPercent = sampleGpuUtilPercent();
+  snap.valid = true;
+  s_procPerf = snap;
+}
+#endif // _WIN32
+
+void fmtBytes(char *buf, size_t n, uint64_t b) {
+  if (b >= (1ull << 30))
+    snprintf(buf, n, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0));
+  else if (b >= (1ull << 20))
+    snprintf(buf, n, "%.1f MB", b / (1024.0 * 1024.0));
+  else
+    snprintf(buf, n, "%.0f KB", b / 1024.0);
+}
+
+void fmtUptime(char *buf, size_t n, double sec) {
+  if (sec < 0)
+    sec = 0;
+  int s = (int)sec;
+  int h = s / 3600;
+  int m = (s % 3600) / 60;
+  int ss = s % 60;
+  if (h > 0)
+    snprintf(buf, n, "%d:%02d:%02d", h, m, ss);
+  else
+    snprintf(buf, n, "%02d:%02d", m, ss);
+}
+
+const char *particleTypeEn(particles::ParticleType t) {
+  using PT = particles::ParticleType;
+  switch (t) {
+  case PT::Leaf: return "Leaf";
+  case PT::Petal: return "Petal";
+  case PT::Dandelion: return "Dandelion";
+  case PT::Paper: return "Paper";
+  case PT::Spark: return "Spark";
+  case PT::Firefly: return "Firefly";
+  case PT::Snow: return "Snow";
+  case PT::Rain: return "Rain";
+  case PT::Hail: return "Hail";
+  case PT::Lightning: return "Lightning";
+  case PT::Fire: return "Fire";
+  case PT::Steam: return "Steam";
+  case PT::Smoke: return "Smoke";
+  case PT::Firework: return "Firework";
+  case PT::Splash: return "Splash";
+  case PT::Ripple: return "Ripple";
+  default: return "?";
+  }
+}
+
+const char *objectKindEn(ObjectKind k) {
+  switch (k) {
+  case ObjectKind::Ground: return "Ground";
+  case ObjectKind::Water: return "Water";
+  case ObjectKind::Sky: return "Sky";
+  case ObjectKind::Prop: return "Prop";
+  case ObjectKind::Cloth: return "Cloth";
+  case ObjectKind::Ornament: return "Ornament";
+  case ObjectKind::Face: return "Face";
+  default: return "?";
+  }
+}
+
+// Auto-scale near-zero timings so values stay readable; track session peaks.
+enum TimingSlot : int {
+  kTsPump = 0,
+  kTsHit,
+  kTsInput,
+  kTsPre,
+  kTsPlugin,
+  kTsPending,
+  kTsNav,
+  kTsUI,
+  kTsPhys,
+  kTsDxBegin,
+  kTsVideo,
+  kTsMesh,
+  kTsPart,
+  kTsImGui,
+  kTs3D,
+  kTsPresent,
+  kTsOther,
+  kTsCpuPhys,
+  kTsCpuBake,
+  kTsCount
+};
+struct TimingPeak {
+  float peakMs = 0.f;
+  float peakPct = 0.f;
+};
+TimingPeak s_timingPeaks[kTsCount] = {};
+
+void fmtDurFixed(char *buf, size_t n, float ms) {
+  if (ms >= 1.f)
+    snprintf(buf, n, "%7.3fms", ms);
+  else if (ms >= 1e-3f)
+    snprintf(buf, n, "%7.1fus", ms * 1e3f);
+  else
+    snprintf(buf, n, "%7.0fns", ms * 1e6f);
+}
+
+void noteTimingPeak(TimingSlot slot, float ms, float frameMs) {
+  // Same gate as FPS min/max: ignore warmup / unstable frames.
+  if (!s_fpsAvgStable || slot < 0 || slot >= kTsCount)
+    return;
+  float pct = (frameMs > 1e-6f) ? (ms / frameMs * 100.f) : 0.f;
+  if (ms > s_timingPeaks[slot].peakMs)
+    s_timingPeaks[slot].peakMs = ms;
+  if (pct > s_timingPeaks[slot].peakPct)
+    s_timingPeaks[slot].peakPct = pct;
+}
+
+void perfTimeRow(const char *label, float ms, float frameMs, TimingSlot slot) {
+  noteTimingPeak(slot, ms, frameMs);
+  float pct = (frameMs > 1e-6f) ? (ms / frameMs * 100.f) : 0.f;
+  char cur[16];
+  fmtDurFixed(cur, sizeof(cur), ms);
+  if (!s_fpsAvgStable) {
+    ImGui::Text("%-10s %s %5.1f%%  |   ----  ----", label, cur, pct);
+    return;
+  }
+  const TimingPeak &pk = s_timingPeaks[slot];
+  char peak[16];
+  fmtDurFixed(peak, sizeof(peak), pk.peakMs);
+  ImGui::Text("%-10s %s %5.1f%%  | %s %5.1f%%", label, cur, pct, peak,
+              pk.peakPct);
+}
+
+void updateTimingPeaksFromFrame(const FramePerfTimings &t) {
+  if (!s_fpsAvgStable)
+    return;
+  noteTimingPeak(kTsPump, t.pumpMs, t.frameMs);
+  noteTimingPeak(kTsHit, t.hitMs, t.frameMs);
+  noteTimingPeak(kTsInput, t.inputMs, t.frameMs);
+  noteTimingPeak(kTsPre, t.preMs, t.frameMs);
+  noteTimingPeak(kTsPlugin, t.pluginMs, t.frameMs);
+  noteTimingPeak(kTsPending, t.pendingMs, t.frameMs);
+  noteTimingPeak(kTsNav, t.navMs, t.frameMs);
+  noteTimingPeak(kTsUI, t.uiMs, t.frameMs);
+  noteTimingPeak(kTsPhys, t.physMs, t.frameMs);
+  noteTimingPeak(kTsDxBegin, t.dxBeginMs, t.frameMs);
+  noteTimingPeak(kTsVideo, t.videoMs, t.frameMs);
+  noteTimingPeak(kTsMesh, t.meshMs, t.frameMs);
+  noteTimingPeak(kTsPart, t.partMs, t.frameMs);
+  noteTimingPeak(kTsImGui, t.imguiMs, t.frameMs);
+  noteTimingPeak(kTs3D, t.render3dMs, t.frameMs);
+  noteTimingPeak(kTsPresent, t.presentMs, t.frameMs);
+  float accounted = t.uiMs + t.hitMs + t.videoMs + t.pluginMs + t.physMs +
+                    t.meshMs + t.partMs + t.imguiMs + t.presentMs + t.pumpMs +
+                    t.inputMs + t.preMs + t.pendingMs + t.navMs + t.dxBeginMs;
+  float other = t.frameMs - accounted;
+  if (other < 0.f)
+    other = 0.f;
+  noteTimingPeak(kTsOther, other, t.frameMs);
+}
+
+float fpsHistGetter(void *data, int idx) {
+  (void)data;
+  if (s_fpsHistCount <= 0)
+    return 0.f;
+  if (s_fpsHistCount < kFpsHistSize)
+    return s_fpsHist[idx];
+  int i = (s_fpsHistWrite + idx) % kFpsHistSize;
+  return s_fpsHist[i];
+}
+
+void pushFps1sSample(float fps1s) {
+  if (fps1s <= 0.f || fps1s > 1e6f)
+    return;
+  s_fpsLast1s = fps1s;
+  s_fpsHist[s_fpsHistWrite] = fps1s;
+  s_fpsHistWrite = (s_fpsHistWrite + 1) % kFpsHistSize;
+  if (s_fpsHistCount < kFpsHistSize)
+    s_fpsHistCount++;
+  s_fpsSum1s += fps1s;
+  s_fpsN1s++;
+
+  // Stabilize average: EMA must stay within 5% for 3 consecutive seconds,
+  // and we need at least 5 one-second samples.
+  if (!s_fpsAvgStable) {
+    if (s_fpsAvgEma <= 0.f)
+      s_fpsAvgEma = fps1s;
+    else
+      s_fpsAvgEma = s_fpsAvgEma * 0.7f + fps1s * 0.3f;
+    float rel = std::fabs(fps1s - s_fpsAvgEma) /
+                (s_fpsAvgEma > 1.f ? s_fpsAvgEma : 1.f);
+    if (s_fpsN1s >= 5 && rel < 0.05f)
+      s_fpsStableStreak++;
+    else
+      s_fpsStableStreak = 0;
+    if (s_fpsStableStreak >= 3) {
+      s_fpsAvgStable = true;
+      s_fpsMin = fps1s;
+      s_fpsMax = fps1s;
+      s_fpsMinMaxValid = true;
+      // Drop any pre-stable noise; peaks start from this point.
+      for (int i = 0; i < kTsCount; i++)
+        s_timingPeaks[i] = {};
+    }
+  } else {
+    if (!s_fpsMinMaxValid) {
+      s_fpsMin = s_fpsMax = fps1s;
+      s_fpsMinMaxValid = true;
+    } else {
+      if (fps1s < s_fpsMin)
+        s_fpsMin = fps1s;
+      if (fps1s > s_fpsMax)
+        s_fpsMax = fps1s;
+    }
+    s_fpsAvgEma = s_fpsAvgEma * 0.85f + fps1s * 0.15f;
+  }
+}
 } // namespace
 
 bool isPerfPanelVisible() { return s_perfPanelVisible; }
@@ -1364,27 +1831,55 @@ void setPerfPanelVisible(bool visible) { s_perfPanelVisible = visible; }
 
 bool togglePerfPanel() {
   s_perfPanelVisible = !s_perfPanelVisible;
+  if (s_perfPanelVisible) {
+    SoftBodyDebugState sb = getSoftBodyDebugState();
+    s_rateCpuSteps = sb.cpuSteps;
+    s_rateGpuSteps = sb.gpuSteps;
+    s_rateStamp = g_viewer.currentTime;
+    s_cpuStepsPerSec = s_gpuStepsPerSec = 0;
+    s_lastProcSample = -1e9; // force refresh on open
+  }
   return s_perfPanelVisible;
 }
 
-void updateFramePerfStats(float uiMs, float hitMs, float videoMs, float pluginMs,
-                          float physMs, float meshMs, float partMs,
-                          float imguiMs, float render3dMs, float presentMs,
-                          float frameMs) {
-  s_framePerf.uiMs = uiMs;
-  s_framePerf.hitMs = hitMs;
-  s_framePerf.videoMs = videoMs;
-  s_framePerf.pluginMs = pluginMs;
-  s_framePerf.physMs = physMs;
-  s_framePerf.meshMs = meshMs;
-  s_framePerf.partMs = partMs;
-  s_framePerf.imguiMs = imguiMs;
-  s_framePerf.render3dMs = render3dMs;
-  s_framePerf.presentMs = presentMs;
-  s_framePerf.frameMs = frameMs;
+void updateFramePerfStats(const FramePerfTimings &t) {
+  s_framePerf = t;
+
+  float fps = (t.frameMs > 1e-4f) ? (1000.f / t.frameMs) : 0.f;
+  if (fps > 0.f && fps < 1e6f)
+    s_fpsInstant = fps;
+
+  // Bucket frames into 1-second windows → one curve sample per second.
+  double now = g_viewer.currentTime;
+  if (now <= 0.0)
+    now = s_fpsBucketStart >= 0.0 ? s_fpsBucketStart + t.frameMs * 1e-3
+                                  : 0.0;
+  if (s_fpsBucketStart < 0.0)
+    s_fpsBucketStart = now;
+  s_fpsBucketFrames++;
+  s_fpsBucketMsSum += (t.frameMs > 0.f) ? t.frameMs : 0.0;
+
+  while (now - s_fpsBucketStart >= 1.0) {
+    float fps1s = 0.f;
+    if (s_fpsBucketMsSum > 1e-3)
+      fps1s = (float)(s_fpsBucketFrames * 1000.0 / s_fpsBucketMsSum);
+    else if (s_fpsBucketFrames > 0)
+      fps1s = (float)s_fpsBucketFrames; // fallback ~1s wall
+    pushFps1sSample(fps1s);
+    s_fpsBucketStart += 1.0;
+    s_fpsBucketFrames = 0;
+    s_fpsBucketMsSum = 0.0;
+    // If we lagged multiple seconds, avoid stuffing empty samples forever.
+    if (now - s_fpsBucketStart >= 1.0 && s_fpsBucketFrames == 0)
+      s_fpsBucketStart = now;
+  }
+
+  // Timing peaks only after FPS avg is stable (same gate as FPS min/max).
+  updateTimingPeaksFromFrame(t);
 }
 
 void drawPerfPanel() {
+  // Closed => zero ImGui / zero analysis work.
   if (!s_perfPanelVisible)
     return;
 
@@ -1393,74 +1888,340 @@ void drawPerfPanel() {
       sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE");
   const char *mode = g_viewer.isMusic ? "music"
       : (g_viewer.isVideo || g_viewer.isAnimatedGif) ? "video" : "image";
-  float accounted = s_framePerf.uiMs + s_framePerf.hitMs + s_framePerf.videoMs +
-                    s_framePerf.pluginMs + s_framePerf.physMs +
-                    s_framePerf.meshMs + s_framePerf.partMs +
-                    s_framePerf.imguiMs + s_framePerf.presentMs;
-  // render3d includes mesh+part+imgui; keep it as total 3D pass for reference
-  float otherMs = s_framePerf.frameMs - accounted;
+  const FramePerfTimings &fp = s_framePerf;
+  float accounted = fp.uiMs + fp.hitMs + fp.videoMs + fp.pluginMs + fp.physMs +
+                    fp.meshMs + fp.partMs + fp.imguiMs + fp.presentMs +
+                    fp.pumpMs + fp.inputMs + fp.preMs + fp.pendingMs +
+                    fp.navMs + fp.dxBeginMs;
+  float otherMs = fp.frameMs - accounted;
   if (otherMs < 0.f)
     otherMs = 0.f;
 
+  // Step rate (~1 Hz refresh) while open only.
+  {
+    double now = g_viewer.currentTime;
+    double dt = now - s_rateStamp;
+    if (dt >= 1.0) {
+      s_cpuStepsPerSec =
+          (float)((double)(sb.cpuSteps - s_rateCpuSteps) / dt);
+      s_gpuStepsPerSec =
+          (float)((double)(sb.gpuSteps - s_rateGpuSteps) / dt);
+      s_rateCpuSteps = sb.cpuSteps;
+      s_rateGpuSteps = sb.gpuSteps;
+      s_rateStamp = now;
+    }
+#ifdef _WIN32
+    // Process/GPU metrics: only while panel open, ~2 Hz.
+    if (now - s_lastProcSample >= 0.5) {
+      s_lastProcSample = now;
+      sampleProcessPerf(now);
+    }
+#endif
+  }
+
   ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
+  // Fixed-ish panel size: plot fills THIS window, not the screen.
+  // (AlwaysAutoResize + wide PlotLines previously inflated to near full-screen.)
+  ImGui::SetNextWindowSize(ImVec2(480, 0), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(400, 160), ImVec2(720, FLT_MAX));
   ImGui::SetNextWindowBgAlpha(0.88f);
-  ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize |
-                           ImGuiWindowFlags_NoFocusOnAppearing |
-                           ImGuiWindowFlags_NoCollapse;
+  ImGuiWindowFlags flags =
+      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoCollapse;
   if (!ImGui::Begin("Performance", &s_perfPanelVisible, flags)) {
     ImGui::End();
     return;
   }
 
-  ImGui::Text("FPS            %.0f", g_viewer.fps);
-  ImGui::Text("Frame          %.3f ms", s_framePerf.frameMs);
-  ImGui::Text("Mode           %s", mode);
-  ImGui::Text("VSync          %s   maxFps %d",
-              g_config.vsync ? "ON" : "OFF", g_config.maxFps);
-  ImGui::Separator();
-  ImGui::Text("UI             %.3f ms", s_framePerf.uiMs);
-  ImGui::Text("Hit-test       %.3f ms", s_framePerf.hitMs);
-  ImGui::Text("Video          %.3f ms", s_framePerf.videoMs);
-  ImGui::Text("Plugin         %.3f ms", s_framePerf.pluginMs);
-  ImGui::Text("Physics        %.3f ms", s_framePerf.physMs);
-  ImGui::Text("Mesh           %.3f ms", s_framePerf.meshMs);
-  ImGui::Text("Particles      %.3f ms", s_framePerf.partMs);
-  ImGui::Text("ImGui          %.3f ms", s_framePerf.imguiMs);
-  ImGui::Text("3D total       %.3f ms", s_framePerf.render3dMs);
-  ImGui::Text("Present        %.3f ms", s_framePerf.presentMs);
-  ImGui::Text("Other/idle     %.3f ms", otherMs);
-  ImGui::Separator();
-  ImGui::Text("Softbody       %s", backend);
-  ImGui::Text("forceCPU       %d", (int)sb.forceCPU);
-  ImGui::Text("gpuInit        %d", (int)sb.gpuInited);
-  ImGui::Text("gpuActive      %d", (int)sb.gpuActive);
-  ImGui::Text("gpuUploaded    %d", (int)sb.gpuUploaded);
-  ImGui::Text("cpuSteps       %llu", (unsigned long long)sb.cpuSteps);
-  ImGui::Text("gpuSteps       %llu", (unsigned long long)sb.gpuSteps);
-  ImGui::Text("active         %d   hybrid %d", (int)sb.active,
-              (int)sb.hybridMode);
-  ImGui::Text("awaitingRebuild %d", (int)sb.awaitingRebuild);
-  ImGui::Text("deformCountdown %d", sb.deformCountdown);
-  ImGui::Text("physDiv        %d   meshDiv %d", sb.physDiv, sb.meshDiv);
-  ImGui::Text("particles      %d", sb.particleCount);
-  ImGui::Text("sbEnabled      %d   clothEnabled %d", (int)g_config.sbEnabled,
-              (int)g_config.clothEnabled);
-  ImGui::Text("clothOverride  %d   clothForceDis %d", (int)sb.clothOverride,
-              (int)sb.clothForceDisable);
-  ImGui::Text("waitPhysReady  %d", (int)g_config.waitPhysicsReady);
-  ImGui::Separator();
-  ImGui::Text("Breeze         %.4f  %.4f  (%s)", getBreezeForceX(),
-              getBreezeForceY(), isBreezeActive() ? "on" : "off");
-  ImGui::Text("Airwave        %.4f  %.4f  (%s)", getDirectWindForceX(),
-              getDirectWindForceY(), isDirectWindActive() ? "on" : "off");
-  ImGui::Text("ClothWind      %.4f  %.4f  (%s)", getClothWindForceX(),
-              getClothWindForceY(), isClothWindActive() ? "on" : "off");
-  if (sb.forceCPU) {
-    ImGui::Separator();
-    ImGui::Text("CPU workers    %u", getCpuSoftBodyWorkerCount());
-    ImGui::Text("Pool speedup   %.1fx", getCpuPoolSelfTestSpeedup());
-    ImGui::Text("CPU phys       %.2f ms", getLastCpuSoftBodyPhysMs());
-    ImGui::Text("CPU bake       %.2f ms", getLastCpuSoftBodyBakeMs());
+  // ---- Frame / FPS ----
+  float fpsAvg = (s_fpsN1s > 0) ? (float)(s_fpsSum1s / (double)s_fpsN1s) : 0.f;
+  char uptimeBuf[32];
+  double uptime = (g_viewer.startTime > 0)
+                      ? (g_viewer.currentTime - g_viewer.startTime)
+                      : 0.0;
+  fmtUptime(uptimeBuf, sizeof(uptimeBuf), uptime);
+
+  ImGui::Text("FPS          %6.1f   (smooth %.0f)   1s %6.1f", s_fpsInstant,
+              g_viewer.fps, s_fpsLast1s);
+  if (s_fpsAvgStable && s_fpsMinMaxValid)
+    ImGui::Text("FPS stats    avg %6.1f   min %6.1f   max %6.1f", fpsAvg,
+                s_fpsMin, s_fpsMax);
+  else if (s_fpsN1s > 0)
+    ImGui::Text("FPS stats    avg %6.1f   min/max (stabilizing %d/3)", fpsAvg,
+                s_fpsStableStreak);
+  else
+    ImGui::TextUnformatted("FPS stats    (collecting 1s samples...)");
+
+  // Curve width = current panel content width (not screen).
+  {
+    const float yAxisW = 40.f;
+    const float xAxisH = ImGui::GetTextLineHeight();
+    const float plotH = 80.f;
+    float plotW = ImGui::GetContentRegionAvail().x - yAxisW;
+    if (plotW < 120.f)
+      plotW = 120.f;
+
+    float yMax = 60.f;
+    for (int i = 0; i < s_fpsHistCount; i++) {
+      float v = fpsHistGetter(nullptr, i);
+      if (v > yMax)
+        yMax = v;
+    }
+    yMax = std::ceil(yMax / 10.f) * 10.f;
+    if (yMax < 30.f)
+      yMax = 30.f;
+
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImU32 axisCol = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+
+    ImVec2 cursor = ImGui::GetCursorScreenPos();
+    {
+      char tMax[16], tMid[16];
+      snprintf(tMax, sizeof(tMax), "%.0f", yMax);
+      snprintf(tMid, sizeof(tMid), "%.0f", yMax * 0.5f);
+      ImVec2 tsMax = ImGui::CalcTextSize(tMax);
+      ImVec2 tsMid = ImGui::CalcTextSize(tMid);
+      ImVec2 ts0 = ImGui::CalcTextSize("0");
+      dl->AddText(ImVec2(cursor.x + yAxisW - tsMax.x - 3.f, cursor.y), axisCol,
+                  tMax);
+      dl->AddText(ImVec2(cursor.x + yAxisW - tsMid.x - 3.f,
+                         cursor.y + plotH * 0.5f - tsMid.y * 0.5f),
+                  axisCol, tMid);
+      dl->AddText(ImVec2(cursor.x + yAxisW - ts0.x - 3.f,
+                         cursor.y + plotH - ts0.y),
+                  axisCol, "0");
+    }
+
+    ImGui::Dummy(ImVec2(yAxisW, plotH));
+    ImGui::SameLine(0, 0);
+    ImVec2 plotMin = ImGui::GetCursorScreenPos();
+    if (s_fpsHistCount > 1) {
+      ImGui::PlotLines("##fpscurve", fpsHistGetter, nullptr, s_fpsHistCount, 0,
+                       nullptr, 0.f, yMax, ImVec2(plotW, plotH));
+    } else {
+      ImGui::Dummy(ImVec2(plotW, plotH));
+      dl->AddRectFilled(plotMin,
+                        ImVec2(plotMin.x + plotW, plotMin.y + plotH),
+                        ImGui::GetColorU32(ImGuiCol_FrameBg));
+      dl->AddText(ImVec2(plotMin.x + 8, plotMin.y + plotH * 0.5f - 6), axisCol,
+                  "1 sample / sec");
+    }
+
+    int span = s_fpsHistCount > 0 ? s_fpsHistCount : kFpsHistSize;
+    char left[16], mid[16];
+    snprintf(left, sizeof(left), "-%ds", span);
+    snprintf(mid, sizeof(mid), "-%ds", span / 2);
+    ImVec2 tsMid = ImGui::CalcTextSize(mid);
+    ImVec2 tsNow = ImGui::CalcTextSize("now");
+    dl->AddText(ImVec2(plotMin.x, plotMin.y + plotH + 2.f), axisCol, left);
+    dl->AddText(ImVec2(plotMin.x + plotW * 0.5f - tsMid.x * 0.5f,
+                       plotMin.y + plotH + 2.f),
+                axisCol, mid);
+    dl->AddText(ImVec2(plotMin.x + plotW - tsNow.x, plotMin.y + plotH + 2.f),
+                axisCol, "now");
+    ImGui::Dummy(ImVec2(0, xAxisH + 4.f));
   }
+
+  ImGui::Text("Uptime       %s", uptimeBuf);
+  if (fp.frameMs >= 1.f)
+    ImGui::Text("Frame        %.3f ms", fp.frameMs);
+  else
+    ImGui::Text("Frame        %.1f us", fp.frameMs * 1e3f);
+  ImGui::Text("Mode         %s", mode);
+  ImGui::Text("VSync        %s", g_config.vsync ? "ON" : "OFF");
+  ImGui::Text("Display      %.0fx%.0f  scale %.3f", g_viewer.screenW,
+              g_viewer.screenH, g_viewer.scale);
+  ImGui::Text("Image        %dx%d  base %.0fx%.0f", g_viewer.currentNaturalW,
+              g_viewer.currentNaturalH, g_viewer.baseW, g_viewer.baseH);
+
+  // ---- Process / GPU (sampled while open) ----
+  ImGui::Separator();
+  ImGui::TextUnformatted("Process");
+#ifdef _WIN32
+  if (s_procPerf.valid) {
+    char ws[32], priv[32], peak[32], vramU[32], vramB[32], vramD[32];
+    fmtBytes(ws, sizeof(ws), s_procPerf.workingSet);
+    fmtBytes(priv, sizeof(priv), s_procPerf.privateBytes);
+    fmtBytes(peak, sizeof(peak), s_procPerf.peakWorkingSet);
+    fmtBytes(vramU, sizeof(vramU), s_procPerf.vramUsage);
+    fmtBytes(vramB, sizeof(vramB), s_procPerf.vramBudget);
+    fmtBytes(vramD, sizeof(vramD), s_procPerf.vramDedicated);
+    ImGui::Text("CPU          %6.1f %%", s_procPerf.cpuPercent);
+    ImGui::Text("RAM WS       %8s   private %8s   peak %8s", ws, priv, peak);
+    ImGui::Text("Threads      %u   handles %u", s_procPerf.threadCount,
+                s_procPerf.handleCount);
+    if (s_procPerf.gpuName[0])
+      ImGui::Text("GPU          %s", s_procPerf.gpuName);
+    if (s_procPerf.gpuUtilPercent >= 0.f)
+      ImGui::Text("GPU util     %6.1f %%", s_procPerf.gpuUtilPercent);
+    else
+      ImGui::TextUnformatted("GPU util     n/a");
+    ImGui::Text("VRAM         %8s / %8s  (adapter %8s)", vramU, vramB, vramD);
+  } else {
+    ImGui::TextUnformatted("(sampling...)");
+  }
+#else
+  ImGui::TextUnformatted("(Windows only)");
+#endif
+
+  ImGui::Separator();
+  ImGui::TextUnformatted("Timing");
+  if (!s_fpsAvgStable)
+    ImGui::TextDisabled("peaks wait until FPS avg stabilizes (%d/3)",
+                        s_fpsStableStreak);
+  ImGui::TextDisabled("%-10s %8s %5s  | %8s %5s", "stage", "now", "%", "peak",
+                      "pk%");
+  perfTimeRow("Msg pump", fp.pumpMs, fp.frameMs, kTsPump);
+  perfTimeRow("Hit-test", fp.hitMs, fp.frameMs, kTsHit);
+  // Input = processWin32Input (keyboard / mouse / hotkeys)
+  perfTimeRow("Input", fp.inputMs, fp.frameMs, kTsInput);
+  perfTimeRow("Pre", fp.preMs, fp.frameMs, kTsPre);
+  perfTimeRow("Plugin", fp.pluginMs, fp.frameMs, kTsPlugin);
+  perfTimeRow("Pending", fp.pendingMs, fp.frameMs, kTsPending);
+  perfTimeRow("Navigate", fp.navMs, fp.frameMs, kTsNav);
+  perfTimeRow("UI", fp.uiMs, fp.frameMs, kTsUI);
+  perfTimeRow("Physics", fp.physMs, fp.frameMs, kTsPhys);
+  perfTimeRow("DX begin", fp.dxBeginMs, fp.frameMs, kTsDxBegin);
+  perfTimeRow("Video", fp.videoMs, fp.frameMs, kTsVideo);
+  perfTimeRow("Mesh", fp.meshMs, fp.frameMs, kTsMesh);
+  perfTimeRow("Particles", fp.partMs, fp.frameMs, kTsPart);
+  perfTimeRow("ImGui", fp.imguiMs, fp.frameMs, kTsImGui);
+  perfTimeRow("3D total", fp.render3dMs, fp.frameMs, kTs3D);
+  perfTimeRow("Present", fp.presentMs, fp.frameMs, kTsPresent);
+  perfTimeRow("Other", otherMs, fp.frameMs, kTsOther);
+
+  // ---- Softbody ----
+  ImGui::Separator();
+  ImGui::TextUnformatted("Softbody");
+  ImGui::Text("Backend      %s", backend);
+  ImGui::Text("Flags        forceCPU=%d gpuInit=%d gpuActive=%d uploaded=%d",
+              (int)sb.forceCPU, (int)sb.gpuInited, (int)sb.gpuActive,
+              (int)sb.gpuUploaded);
+  ImGui::Text("State        active=%d hybrid=%d fullMesh=%d awaiting=%d",
+              (int)sb.active, (int)sb.hybridMode, (int)g_softbody.fullMeshMode,
+              (int)sb.awaitingRebuild);
+  ImGui::Text("Enable       sb=%d cloth=%d override=%d forceDis=%d waitReady=%d",
+              (int)g_config.sbEnabled, (int)g_config.clothEnabled,
+              (int)sb.clothOverride, (int)sb.clothForceDisable,
+              (int)g_config.waitPhysicsReady);
+  ImGui::Text("Grid         physDiv=%d meshDiv=%d verts=%d", sb.physDiv,
+              sb.meshDiv, g_softbody.vertexCount);
+  ImGui::Text("Sim          particles=%d active=%zu constraints=%zu colors=%zu",
+              sb.particleCount, g_softbody.activeIndices.size(),
+              g_softbody.constraints.size(), g_softbody.conColorCounts.size());
+  ImGui::Text("SB curves    deform=%zu bind=%zu", g_softbody.curves.size(),
+              g_softbody.bindCurves.size());
+  ImGui::Text("Iters        sb=%d collide=%d deformCD=%d",
+              g_config.sbIterations, g_config.sbCollisionIterations,
+              sb.deformCountdown);
+  ImGui::Text("Steps        cpu=%llu (%.1f/s)  gpu=%llu (%.1f/s)",
+              (unsigned long long)sb.cpuSteps, s_cpuStepsPerSec,
+              (unsigned long long)sb.gpuSteps, s_gpuStepsPerSec);
+  ImGui::Text("Wind breeze  %+8.4f %+8.4f  %s", getBreezeForceX(),
+              getBreezeForceY(), isBreezeActive() ? "on " : "off");
+  ImGui::Text("Wind airwave %+8.4f %+8.4f  %s", getDirectWindForceX(),
+              getDirectWindForceY(), isDirectWindActive() ? "on " : "off");
+  ImGui::Text("Wind cloth   %+8.4f %+8.4f  %s", getClothWindForceX(),
+              getClothWindForceY(), isClothWindActive() ? "on " : "off");
+  if (sb.forceCPU) {
+    ImGui::Text("CPU workers  %u  pool %.1fx", getCpuSoftBodyWorkerCount(),
+                getCpuPoolSelfTestSpeedup());
+    perfTimeRow("CPU phys", getLastCpuSoftBodyPhysMs(), s_framePerf.frameMs,
+                kTsCpuPhys);
+    perfTimeRow("CPU bake", getLastCpuSoftBodyBakeMs(), s_framePerf.frameMs,
+                kTsCpuBake);
+  }
+
+  // ---- Particles (CPU-side cached stats only; no GPU readback) ----
+  ImGui::Separator();
+  ImGui::TextUnformatted("Particles");
+  {
+    bool uiOpen =
+        particles::g_particleUI && particles::g_particleUI->isUIVisible();
+    size_t savedN = 0;
+    auto pit = g_overlay.imageParticles.find(g_overlay.currentImage);
+    if (pit != g_overlay.imageParticles.end())
+      savedN = pit->second.size();
+    ImGui::Text("UI          %s   savedConfigs=%zu", uiOpen ? "open" : "closed",
+                savedN);
+
+    if (!particles::g_particleSystem) {
+      ImGui::TextUnformatted("System      (not initialized)");
+    } else {
+      auto &ps = *particles::g_particleSystem;
+      const auto &st = ps.getStats();
+      const auto &env = ps.getEnvironment();
+      int emN = ps.getEmitterCount();
+      ImGui::Text("System      alive=%d / max=%d  emitters=%d  emitAcc=%d",
+                  st.activeParticles, st.maxParticles, emN, st.emitAccumulator);
+      ImGui::Text("Env wind    %+8.4f %+8.4f  turb=%6.3f  view=%5.2f  scene=%d",
+                  env.windBaseX, env.windBaseY, env.windTurbulence,
+                  ps.getViewAngle(), (int)ps.hasSceneBg());
+
+      constexpr int kMaxEmRows = 12;
+      int shown = 0;
+      for (int i = 0; i < emN && shown < kMaxEmRows; i++) {
+        const auto &em = ps.getEmitter(i);
+        if (em.type >= particles::ParticleType::Count)
+          continue;
+        ImGui::Text("  em%-2d %-10s rate=%.1f max=%d size=%.0f life=%.1f "
+                    "windF=%.2f tex=%d",
+                    i, particleTypeEn(em.type), em.emitRate, em.maxParticles,
+                    em.sizeOverride, em.lifeOverride, em.windFactorOverride,
+                    em.textureIndex);
+        shown++;
+      }
+      if (emN > shown)
+        ImGui::Text("  ... +%d emitters", emN - shown);
+    }
+
+    if (savedN > 0) {
+      const auto &list = pit->second;
+      constexpr int kMaxCfg = 8;
+      int n = (int)std::min(savedN, (size_t)kMaxCfg);
+      for (int i = 0; i < n; i++) {
+        const auto &s = list[i];
+        ImGui::Text("  cfg%-2d active=%d type=%d preset=%d count=%d rate=%.1f "
+                    "size=%.0f",
+                    i, (int)s.active, s.selectedType, s.preset, s.particleCount,
+                    s.paramEmitRate, s.paramSize);
+      }
+      if ((int)savedN > n)
+        ImGui::Text("  ... +%d configs", (int)savedN - n);
+    }
+  }
+
+  // ---- Overlay / curves ----
+  ImGui::Separator();
+  ImGui::TextUnformatted("Overlay");
+  {
+    const auto &curves = g_overlay.currentCurves();
+    int kindCount[(int)ObjectKind::Count] = {};
+    int nPhys = 0;
+    for (const auto &c : curves) {
+      int k = (int)c.objectKind;
+      if (k >= 0 && k < (int)ObjectKind::Count)
+        kindCount[k]++;
+      if (c.physics.active)
+        nPhys++;
+    }
+    ImGui::Text("Visible      %s   total=%zu  localPhys=%d",
+                g_overlay.visible ? "yes" : "no", curves.size(), nPhys);
+
+    char kindsBuf[192];
+    size_t pos = 0;
+    kindsBuf[0] = '\0';
+    for (int k = 0; k < (int)ObjectKind::Count; k++) {
+      if (kindCount[k] <= 0)
+        continue;
+      int n = snprintf(kindsBuf + pos, sizeof(kindsBuf) - pos, "%s%s=%d",
+                       pos ? "  " : "", objectKindEn((ObjectKind)k),
+                       kindCount[k]);
+      if (n < 0 || (size_t)n >= sizeof(kindsBuf) - pos)
+        break;
+      pos += (size_t)n;
+    }
+    ImGui::Text("Kinds       %s", pos ? kindsBuf : "(none)");
+  }
+
   ImGui::End();
 }

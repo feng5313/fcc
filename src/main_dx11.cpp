@@ -1122,6 +1122,7 @@ int main(int argc, char **argv) {
   // 阶段计时
   double tPlugin = 0, tPhysics = 0, t3D = 0, tPresent = 0, tVideo = 0, tUI = 0, tHit = 0;
   double tMesh = 0, tPart = 0, tImGui = 0;
+  double tPump = 0, tInput = 0, tPre = 0, tPending = 0, tNav = 0, tDxBegin = 0;
 
   // 自适应物理步数：根据上一帧总耗时动态限制物理步数
   // 防止GPU管线饱和 → D3D11内部同步阻塞CPU → 死亡螺旋
@@ -1140,6 +1141,7 @@ int main(int argc, char **argv) {
     double frameStart = platformGetTime();
     tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
     tMesh = tPart = tImGui = 0;
+    tPump = tInput = tPre = tPending = tNav = tDxBegin = 0;
 
     // ── auto-test: 每帧最先执行，不受异常影响 ──
     if (autoTest) {
@@ -1180,6 +1182,7 @@ int main(int argc, char **argv) {
     }
 
     // Win32 消息泵
+    double _tPumpStart = platformGetTime();
     processRawInput();
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
@@ -1191,6 +1194,7 @@ int main(int argc, char **argv) {
         g_viewer.shouldExit = true;
       }
     }
+    tPump = platformGetTime() - _tPumpStart;
     if (g_viewer.shouldExit)
       break;
 
@@ -1201,10 +1205,13 @@ int main(int argc, char **argv) {
     updateWindowHitRegion();
     tHit = platformGetTime() - _tHitStart;
 
+    double _tInputStart = platformGetTime();
     processWin32Input(curTime);
+    tInput = platformGetTime() - _tInputStart;
 
     // ── 剩余帧逻辑 (粒子/导航/渲染/物理/Present) ──
     try {
+      double _tPreStart = platformGetTime();
       // 粒子懒加载：按P或切到带粒子的图时再初始化（会卡一下，但不影响无粒子首图）
       if (g_viewer.requestParticleInit && !s_particleInitDone) {
         g_viewer.requestParticleInit = false;
@@ -1277,6 +1284,8 @@ int main(int argc, char **argv) {
           }
         }
       }
+      tPre = platformGetTime() - _tPreStart;
+
       // 插件 update 回调
       double _tPlugStart = platformGetTime();
       plugins().update(curTime);
@@ -1287,6 +1296,7 @@ int main(int argc, char **argv) {
       // 此时 currentIndex/overlay 已经切换，只有 textureId/尺寸是旧的。
       // pending handler 直接更新纹理+尺寸，不重调 showImage（会命中 early-return）。
       if (!g_viewer.pendingImagePath.empty()) {
+        double _tPendingStart = platformGetTime();
         GLTexture tex = loadTexture(g_viewer.pendingImagePath);
         if (tex.id) {
           int idx = g_viewer.images.currentIndex();
@@ -1326,6 +1336,7 @@ int main(int argc, char **argv) {
           dbgPrint("[异步] 挂起加载完成: %s %dx%d\n",
                    g_viewer.currentSource.c_str(), tex.w, tex.h);
         }
+        tPending = platformGetTime() - _tPendingStart;
       }
 
       // 增量加载后台扫描到的系统字体
@@ -1397,7 +1408,8 @@ int main(int argc, char **argv) {
         if (navigateTarget >= 0) {
           double _tNavStart = platformGetTime();
           showImage(navigateTarget);
-          double _navMs = (platformGetTime() - _tNavStart) * 1000.0;
+          tNav = platformGetTime() - _tNavStart;
+          double _navMs = tNav * 1000.0;
           if (_navMs > 20.0)
             dbgPrint("[DEFER] showImage(%d) took %.0fms (slow!)\n",
                      navigateTarget, _navMs);
@@ -1486,8 +1498,12 @@ int main(int argc, char **argv) {
 
       skipPhysicsFirstFrame:
       // ---- DX11 渲染 ----
-      dx11BeginFrame();
-      dx11Clear(0.0f, 0.0f, 0.0f, 0.0f); // 完全透明
+      {
+        double _tDxBegin = platformGetTime();
+        dx11BeginFrame();
+        dx11Clear(0.0f, 0.0f, 0.0f, 0.0f); // 完全透明
+        tDxBegin = platformGetTime() - _tDxBegin;
+      }
 
       bool displayOverridden = plugins().isDisplayOverridden();
 
@@ -1873,13 +1889,25 @@ int main(int argc, char **argv) {
         double frameEnd = platformGetTime();
         s_prevFrameTotal = frameEnd - frameStart;
         double frameMs = s_prevFrameTotal * 1000.0;
-        updateFramePerfStats(
-            (float)(tUI * 1000.0), (float)(tHit * 1000.0),
-            (float)(tVideo * 1000.0), (float)(tPlugin * 1000.0),
-            (float)(tPhysics * 1000.0), (float)(tMesh * 1000.0),
-            (float)(tPart * 1000.0), (float)(tImGui * 1000.0),
-            (float)(t3D * 1000.0), (float)(tPresent * 1000.0),
-            (float)frameMs);
+        FramePerfTimings perf = {};
+        perf.frameMs = (float)frameMs;
+        perf.uiMs = (float)(tUI * 1000.0);
+        perf.hitMs = (float)(tHit * 1000.0);
+        perf.videoMs = (float)(tVideo * 1000.0);
+        perf.pluginMs = (float)(tPlugin * 1000.0);
+        perf.physMs = (float)(tPhysics * 1000.0);
+        perf.meshMs = (float)(tMesh * 1000.0);
+        perf.partMs = (float)(tPart * 1000.0);
+        perf.imguiMs = (float)(tImGui * 1000.0);
+        perf.render3dMs = (float)(t3D * 1000.0);
+        perf.presentMs = (float)(tPresent * 1000.0);
+        perf.pumpMs = (float)(tPump * 1000.0);
+        perf.inputMs = (float)(tInput * 1000.0);
+        perf.preMs = (float)(tPre * 1000.0);
+        perf.pendingMs = (float)(tPending * 1000.0);
+        perf.navMs = (float)(tNav * 1000.0);
+        perf.dxBeginMs = (float)(tDxBegin * 1000.0);
+        updateFramePerfStats(perf);
         if (frameMs > 100.0) {
           s_slowFrameCount++;
           dbgPrint("[帧时序] SLOW %.0fms (ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f 3d=%.1f pres=%.1f) #%d\n",
