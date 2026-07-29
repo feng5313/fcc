@@ -235,7 +235,8 @@ bool shouldRebuildImGui(double now, double intervalSec) {
                  || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
     }
     bool panelOpen = isSettingsOpen()
-                  || (particles::g_particleUI && particles::g_particleUI->isUIVisible());
+                  || (particles::g_particleUI && particles::g_particleUI->isUIVisible())
+                  || isPerfPanelVisible();
     bool force = mouseDown || overlayBusy || animating || imguiBusy || panelOpen
               || g_viewer.infoBarVisible;
     if (force || (now - s_lastBuild) >= intervalSec) {
@@ -463,7 +464,7 @@ void renderFrame() {
     extern void renderContextMenu();
     renderContextMenu();
 
-    drawForceCPUProofOverlay();
+    drawPerfPanel();
 
     ImGui::End();
     ImGui::PopStyleVar(2);

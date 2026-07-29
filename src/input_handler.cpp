@@ -1077,6 +1077,9 @@ static void processKeyboard(double curTime) {
           v.requestParticleInit = true;
           v.requestParticlePanel = true;
         }
+      } else if (action == "toggle_perf_panel") {
+        bool on = togglePerfPanel();
+        v.showToast(on ? "Perf panel: ON" : "Perf panel: OFF");
       } else if (action == "toggle_cloth") {
         g_config.clothEnabled = !g_config.clothEnabled;
         v.showToast(g_config.clothEnabled ? _("全图布料: 开")

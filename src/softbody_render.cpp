@@ -18,6 +18,7 @@
 #include "softbody.h"
 #include "viewer.h"
 #include "settings_ui.h" // isCurvePhysicsOpen
+#include "i18n.h"
 
 #ifdef FCC_USE_DX11
 #include "softbody_gpu.h"
@@ -1347,32 +1348,119 @@ SoftBodyDebugState getSoftBodyDebugState() {
   return s;
 }
 
-void drawForceCPUProofOverlay() {
-  if (!isForceCPUSoftBody())
+namespace {
+bool s_perfPanelVisible = false;
+struct FramePerfSnapshot {
+  float uiMs = 0, hitMs = 0, videoMs = 0, pluginMs = 0;
+  float physMs = 0, meshMs = 0, partMs = 0, imguiMs = 0;
+  float render3dMs = 0, presentMs = 0, frameMs = 0;
+};
+FramePerfSnapshot s_framePerf;
+} // namespace
+
+bool isPerfPanelVisible() { return s_perfPanelVisible; }
+
+void setPerfPanelVisible(bool visible) { s_perfPanelVisible = visible; }
+
+bool togglePerfPanel() {
+  s_perfPanelVisible = !s_perfPanelVisible;
+  return s_perfPanelVisible;
+}
+
+void updateFramePerfStats(float uiMs, float hitMs, float videoMs, float pluginMs,
+                          float physMs, float meshMs, float partMs,
+                          float imguiMs, float render3dMs, float presentMs,
+                          float frameMs) {
+  s_framePerf.uiMs = uiMs;
+  s_framePerf.hitMs = hitMs;
+  s_framePerf.videoMs = videoMs;
+  s_framePerf.pluginMs = pluginMs;
+  s_framePerf.physMs = physMs;
+  s_framePerf.meshMs = meshMs;
+  s_framePerf.partMs = partMs;
+  s_framePerf.imguiMs = imguiMs;
+  s_framePerf.render3dMs = render3dMs;
+  s_framePerf.presentMs = presentMs;
+  s_framePerf.frameMs = frameMs;
+}
+
+void drawPerfPanel() {
+  if (!s_perfPanelVisible)
     return;
+
   SoftBodyDebugState sb = getSoftBodyDebugState();
-  ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_Always);
-  ImGui::SetNextWindowBgAlpha(0.82f);
-  ImGuiWindowFlags flags =
-      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize |
-      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
-  if (ImGui::Begin("##cpu_softbody_proof", nullptr, flags)) {
-    ImGui::TextUnformatted("SOFTBODY BACKEND: CPU (--cpu)");
+  const char *backend =
+      sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE");
+  const char *mode = g_viewer.isMusic ? "music"
+      : (g_viewer.isVideo || g_viewer.isAnimatedGif) ? "video" : "image";
+  float accounted = s_framePerf.uiMs + s_framePerf.hitMs + s_framePerf.videoMs +
+                    s_framePerf.pluginMs + s_framePerf.physMs +
+                    s_framePerf.meshMs + s_framePerf.partMs +
+                    s_framePerf.imguiMs + s_framePerf.presentMs;
+  // render3d includes mesh+part+imgui; keep it as total 3D pass for reference
+  float otherMs = s_framePerf.frameMs - accounted;
+  if (otherMs < 0.f)
+    otherMs = 0.f;
+
+  ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowBgAlpha(0.88f);
+  ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize |
+                           ImGuiWindowFlags_NoFocusOnAppearing |
+                           ImGuiWindowFlags_NoCollapse;
+  if (!ImGui::Begin("Performance", &s_perfPanelVisible, flags)) {
+    ImGui::End();
+    return;
+  }
+
+  ImGui::Text("FPS            %.0f", g_viewer.fps);
+  ImGui::Text("Frame          %.3f ms", s_framePerf.frameMs);
+  ImGui::Text("Mode           %s", mode);
+  ImGui::Text("VSync          %s   maxFps %d",
+              g_config.vsync ? "ON" : "OFF", g_config.maxFps);
+  ImGui::Separator();
+  ImGui::Text("UI             %.3f ms", s_framePerf.uiMs);
+  ImGui::Text("Hit-test       %.3f ms", s_framePerf.hitMs);
+  ImGui::Text("Video          %.3f ms", s_framePerf.videoMs);
+  ImGui::Text("Plugin         %.3f ms", s_framePerf.pluginMs);
+  ImGui::Text("Physics        %.3f ms", s_framePerf.physMs);
+  ImGui::Text("Mesh           %.3f ms", s_framePerf.meshMs);
+  ImGui::Text("Particles      %.3f ms", s_framePerf.partMs);
+  ImGui::Text("ImGui          %.3f ms", s_framePerf.imguiMs);
+  ImGui::Text("3D total       %.3f ms", s_framePerf.render3dMs);
+  ImGui::Text("Present        %.3f ms", s_framePerf.presentMs);
+  ImGui::Text("Other/idle     %.3f ms", otherMs);
+  ImGui::Separator();
+  ImGui::Text("Softbody       %s", backend);
+  ImGui::Text("forceCPU       %d", (int)sb.forceCPU);
+  ImGui::Text("gpuInit        %d", (int)sb.gpuInited);
+  ImGui::Text("gpuActive      %d", (int)sb.gpuActive);
+  ImGui::Text("gpuUploaded    %d", (int)sb.gpuUploaded);
+  ImGui::Text("cpuSteps       %llu", (unsigned long long)sb.cpuSteps);
+  ImGui::Text("gpuSteps       %llu", (unsigned long long)sb.gpuSteps);
+  ImGui::Text("active         %d   hybrid %d", (int)sb.active,
+              (int)sb.hybridMode);
+  ImGui::Text("awaitingRebuild %d", (int)sb.awaitingRebuild);
+  ImGui::Text("deformCountdown %d", sb.deformCountdown);
+  ImGui::Text("physDiv        %d   meshDiv %d", sb.physDiv, sb.meshDiv);
+  ImGui::Text("particles      %d", sb.particleCount);
+  ImGui::Text("sbEnabled      %d   clothEnabled %d", (int)g_config.sbEnabled,
+              (int)g_config.clothEnabled);
+  ImGui::Text("clothOverride  %d   clothForceDis %d", (int)sb.clothOverride,
+              (int)sb.clothForceDisable);
+  ImGui::Text("waitPhysReady  %d", (int)g_config.waitPhysicsReady);
+  ImGui::Separator();
+  ImGui::Text("Breeze         %.4f  %.4f  (%s)", getBreezeForceX(),
+              getBreezeForceY(), isBreezeActive() ? "on" : "off");
+  ImGui::Text("Airwave        %.4f  %.4f  (%s)", getDirectWindForceX(),
+              getDirectWindForceY(), isDirectWindActive() ? "on" : "off");
+  ImGui::Text("ClothWind      %.4f  %.4f  (%s)", getClothWindForceX(),
+              getClothWindForceY(), isClothWindActive() ? "on" : "off");
+  if (sb.forceCPU) {
     ImGui::Separator();
-    ImGui::Text("forceCPU=%d  gpuInit=%d", (int)sb.forceCPU, (int)sb.gpuInited);
-    ImGui::Text("cpuSteps=%llu  gpuSteps=%llu",
-                (unsigned long long)sb.cpuSteps,
-                (unsigned long long)sb.gpuSteps);
-    ImGui::Text("workers=%u  poolSpeedup=%.1fx", getCpuSoftBodyWorkerCount(),
-                getCpuPoolSelfTestSpeedup());
-    ImGui::Text("phys=%.2fms  bake=%.2fms  div=%d  particles=%d",
-                getLastCpuSoftBodyPhysMs(), getLastCpuSoftBodyBakeMs(),
-                sb.physDiv, sb.particleCount);
-    ImGui::TextUnformatted("gpuSteps=0 OK. FPS由渲染+偶发物理决定, 非限帧.");
-    ImGui::TextUnformatted("CPU%%低: 单步~2ms, 16核整机占比本就个位数.");
-    if (sb.gpuSteps != 0)
-      ImGui::TextColored(ImVec4(1, 0.2f, 0.2f, 1),
-                         "ERROR: GPU softbody stepped!");
+    ImGui::Text("CPU workers    %u", getCpuSoftBodyWorkerCount());
+    ImGui::Text("Pool speedup   %.1fx", getCpuPoolSelfTestSpeedup());
+    ImGui::Text("CPU phys       %.2f ms", getLastCpuSoftBodyPhysMs());
+    ImGui::Text("CPU bake       %.2f ms", getLastCpuSoftBodyBakeMs());
   }
   ImGui::End();
 }

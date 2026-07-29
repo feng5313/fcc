@@ -1832,6 +1832,13 @@ int main(int argc, char **argv) {
         double frameEnd = platformGetTime();
         s_prevFrameTotal = frameEnd - frameStart;
         double frameMs = s_prevFrameTotal * 1000.0;
+        updateFramePerfStats(
+            (float)(tUI * 1000.0), (float)(tHit * 1000.0),
+            (float)(tVideo * 1000.0), (float)(tPlugin * 1000.0),
+            (float)(tPhysics * 1000.0), (float)(tMesh * 1000.0),
+            (float)(tPart * 1000.0), (float)(tImGui * 1000.0),
+            (float)(t3D * 1000.0), (float)(tPresent * 1000.0),
+            (float)frameMs);
         if (frameMs > 100.0) {
           s_slowFrameCount++;
           dbgPrint("[帧时序] SLOW %.0fms (ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f 3d=%.1f pres=%.1f) #%d\n",

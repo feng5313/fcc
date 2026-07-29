@@ -20,12 +20,22 @@ bool isSoftBodyGPUReady();
 void setForceCPUSoftBody(bool enabled);
 bool isForceCPUSoftBody();
 
-/// --cpu 证据: 最近一次 CPU 柔体耗时 / 线程池自检加速比
+/// 性能面板 (默认关闭; Ctrl+P 切换, 可在键鼠设置自定义)
+bool isPerfPanelVisible();
+bool togglePerfPanel();
+void setPerfPanelVisible(bool visible);
+void drawPerfPanel();
+/// 主循环每帧更新分项耗时 (毫秒), 供性能面板显示
+void updateFramePerfStats(float uiMs, float hitMs, float videoMs, float pluginMs,
+                          float physMs, float meshMs, float partMs,
+                          float imguiMs, float render3dMs, float presentMs,
+                          float frameMs);
+
+/// CPU 柔体诊断数值 (性能面板 / 日志)
 float getLastCpuSoftBodyPhysMs();
 float getLastCpuSoftBodyBakeMs();
 float getCpuPoolSelfTestSpeedup();
 unsigned getCpuSoftBodyWorkerCount();
-void drawForceCPUProofOverlay();
 
 /// 同步完成首次物理rebuild + GPU上传 + 首次物理步进
 /// 用于waitPhysicsReady=true时，在主循环前准备就绪
