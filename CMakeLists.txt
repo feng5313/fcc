@@ -445,11 +445,9 @@ endif()
 include(src/plugins/plugin_cmake.cmake)
 
 # ============================================================================
-# MSI Installer 打包 (WiX v3.14)
-#   cmake --build . --target msi  或  build.bat msi
+# Standalone Installer EXE
+#   cmake --build . --target installer  或  build.bat installer
 # ============================================================================
-# Installer EXE (standalone, no MSI/Windows Installer dependency)
-#
 # Builds fcc-setup-{version}-x64.exe with embedded files as RCDATA resources.
 # The installer:
 #   - Extracts files to %LOCALAPPDATA%\fcc (perUser, no admin needed)
@@ -459,11 +457,11 @@ include(src/plugins/plugin_cmake.cmake)
 #   - Registers uninstall in HKCU (control panel → uninstall)
 #   - Has license agreement screen and multi-language UI
 #
-# Usage: cmake -DFCC_BUILD_MSI=ON .. && cmake --build . --target installer
+# Usage: cmake -DFCC_BUILD_INSTALLER=ON .. && cmake --build . --target installer
 # ============================================================================
-option(FCC_BUILD_MSI "Build standalone installer EXE" OFF)
+option(FCC_BUILD_INSTALLER "Build standalone installer EXE" OFF)
 
-if(FCC_BUILD_MSI)
+if(FCC_BUILD_INSTALLER)
 
     string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
     set(FCC_VERSION_MAJOR ${CMAKE_MATCH_1})
@@ -475,22 +473,22 @@ if(FCC_BUILD_MSI)
         set(FCC_VERSION_BUILD 0)
     endif()
 
-    set(MSI_STAGING_DIR "${CMAKE_CURRENT_BINARY_DIR}/installer_staging")
+    set(INSTALLER_STAGING_DIR "${CMAKE_CURRENT_BINARY_DIR}/installer_staging")
     set(INSTALLER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
 
     # 1. Collect all files into staging directory
     add_custom_command(
-        OUTPUT "${MSI_STAGING_DIR}/fcc.exe.stamp"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${MSI_STAGING_DIR}/plugins"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${MSI_STAGING_DIR}/scripts"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${MSI_STAGING_DIR}/fcc.exe"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${MSI_STAGING_DIR}/fcc.ico"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_mpv_plugin>" "${MSI_STAGING_DIR}/plugins/fcc_mpv_plugin.dll"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv/dll/libmpv-2.dll" "${MSI_STAGING_DIR}/plugins/libmpv-2.dll"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${MSI_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/scripts/explorer.lua" "${MSI_STAGING_DIR}/scripts/explorer.lua"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/scripts/lrc.lua" "${MSI_STAGING_DIR}/scripts/lrc.lua"
-        COMMAND ${CMAKE_COMMAND} -E touch "${MSI_STAGING_DIR}/fcc.exe.stamp"
+        OUTPUT "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/plugins"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/scripts"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_mpv_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv/dll/libmpv-2.dll" "${INSTALLER_STAGING_DIR}/plugins/libmpv-2.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/scripts/explorer.lua" "${INSTALLER_STAGING_DIR}/scripts/explorer.lua"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/scripts/lrc.lua" "${INSTALLER_STAGING_DIR}/scripts/lrc.lua"
+        COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         DEPENDS fcc fcc_mpv_plugin fcc_lua_plugin
         COMMENT "Collecting files for installer staging"
         VERBATIM
@@ -499,23 +497,23 @@ if(FCC_BUILD_MSI)
     # 2. Generate .rc file with RCDATA resource declarations
     set(INSTALLER_RC "${CMAKE_CURRENT_BINARY_DIR}/fcc_installer_resources.rc")
     file(WRITE "${INSTALLER_RC}"
-        "FILE_fcc_exe RCDATA \"${MSI_STAGING_DIR}/fcc.exe\"\n"
+        "FILE_fcc_exe RCDATA \"${INSTALLER_STAGING_DIR}/fcc.exe\"\n"
         "FILE_fcc_ico RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico\"\n"
         "FILE_fcc_jpg RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.jpg\"\n"
         "FILE_uninstaller RCDATA \"${CMAKE_CURRENT_BINARY_DIR}/fcc_uninstaller.exe\"\n"
-        "FILE_mpv_plugin RCDATA \"${MSI_STAGING_DIR}/plugins/fcc_mpv_plugin.dll\"\n"
-        "FILE_libmpv RCDATA \"${MSI_STAGING_DIR}/plugins/libmpv-2.dll\"\n"
-        "FILE_lua_plugin RCDATA \"${MSI_STAGING_DIR}/plugins/fcc_lua_plugin.dll\"\n"
-        "FILE_explorer_lua RCDATA \"${MSI_STAGING_DIR}/scripts/explorer.lua\"\n"
-        "FILE_lrc_lua RCDATA \"${MSI_STAGING_DIR}/scripts/lrc.lua\"\n"
+        "FILE_mpv_plugin RCDATA \"${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll\"\n"
+        "FILE_libmpv RCDATA \"${INSTALLER_STAGING_DIR}/plugins/libmpv-2.dll\"\n"
+        "FILE_lua_plugin RCDATA \"${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll\"\n"
+        "FILE_explorer_lua RCDATA \"${INSTALLER_STAGING_DIR}/scripts/explorer.lua\"\n"
+        "FILE_lrc_lua RCDATA \"${INSTALLER_STAGING_DIR}/scripts/lrc.lua\"\n"
     )
 
     # 3. Build installer EXE
     set(INSTALLER_FILE_NAME "fcc-setup-${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}-x64.exe")
     set(INSTALLER_OUTPUT_FILE "${INSTALLER_OUTPUT_DIR}/${INSTALLER_FILE_NAME}")
 
-    add_custom_target(msi
-        DEPENDS "${MSI_STAGING_DIR}/fcc.exe.stamp"
+    add_custom_target(installer
+        DEPENDS "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
 
         # 0a. Compile icon .rc → .res (shared by installer and uninstaller)
         COMMAND rc.exe /nologo /I "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -550,6 +548,6 @@ if(FCC_BUILD_MSI)
         VERBATIM
     )
 
-    message(STATUS "Installer target: cmake --build . --target msi → ${INSTALLER_FILE_NAME}")
+    message(STATUS "Installer target: cmake --build . --target installer → ${INSTALLER_FILE_NAME}")
 
 endif()

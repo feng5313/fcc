@@ -1,16 +1,16 @@
 @echo off
 cd /d "%~dp0"
 
-rem Usage: build.bat [Release|RelWithDebInfo|Debug|msi]
+rem Usage: build.bat [Release|RelWithDebInfo|Debug|installer]
 rem Default: RelWithDebInfo (optimized build with PDB for profiling)
-rem msi:    Release build + MSI installer package (requires WiX Toolset v3.14)
+rem installer: Release build + standalone installer EXE
 
 set "BUILD_CONFIG=RelWithDebInfo"
-set "BUILD_MSI=0"
+set "BUILD_INSTALLER=0"
 
-if /I "%~1"=="msi" (
+if /I "%~1"=="installer" (
     set "BUILD_CONFIG=Release"
-    set "BUILD_MSI=1"
+    set "BUILD_INSTALLER=1"
 ) else if not "%~1"=="" (
     set "BUILD_CONFIG=%~1"
 )
@@ -47,21 +47,6 @@ if not exist "3rd\mpv\lib\mpv.lib" (
     echo OK: mpv.lib already exists
 )
 
-rem === Check WiX Toolset (only for msi build) ===
-if "%BUILD_MSI%"=="1" (
-    if not exist "C:\Program Files (x86)\WiX Toolset v3.14\bin\candle.exe" (
-        echo === WiX Toolset not found, installing... ===
-        winget install WiXToolset.WiXToolset --accept-package-agreements --accept-source-agreements --force
-        if errorlevel 1 (
-            echo ERROR: Failed to install WiX Toolset. Please install manually:
-            echo        winget install WiXToolset.WiXToolset --force
-            exit /b 1
-        )
-        echo OK: WiX Toolset installed
-    ) else (
-        echo OK: WiX Toolset v3.14 found
-    )
-)
 
 rem === Build LuaJIT static library (if not already built) ===
 if not exist "3rd\luajit\src\lua51.lib" (
@@ -88,8 +73,8 @@ if not exist build mkdir build
 cd build
 copy ..\res\fcc.ico .\ >nul 2>&1
 
-if "%BUILD_MSI%"=="1" (
-    cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_MSI=ON
+if "%BUILD_INSTALLER%"=="1" (
+    cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=ON
 ) else (
     cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%
 )
@@ -105,16 +90,15 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if "%BUILD_MSI%"=="1" (
+if "%BUILD_INSTALLER%"=="1" (
     echo.
-    echo === Build MSI installer ===
-    del /q fcc-*-x64.msi 2>nul
-    cmake --build . --config %BUILD_CONFIG% --target msi
+    echo === Build installer EXE ===
+    cmake --build . --config %BUILD_CONFIG% --target installer
     if errorlevel 1 (
-        echo WARNING: MSI build failed
+        echo WARNING: installer build failed
     ) else (
-        echo OK: MSI installer generated
-        dir /b fcc-*-x64.msi 2>nul
+        echo OK: installer EXE generated
+        dir /b fcc-setup-*-x64.exe 2>nul
     )
     cd ..
     exit /b 0
