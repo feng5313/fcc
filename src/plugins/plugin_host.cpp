@@ -2484,6 +2484,7 @@ bool PluginHost::load(bool mpvEnabled) {
     }
 
     m_scanThread = std::thread([this, mpvEnabled]() {
+        try {
         std::string exeDir = getExeDir();
 
         // 1. Scan exe directory (top-level DLLs)
@@ -2514,6 +2515,12 @@ bool PluginHost::load(bool mpvEnabled) {
             for (auto& ext : m_registeredExtensions) dbgPrint("%s ", ext.c_str());
             dbgPrint("\n");
         }
+        } catch (...) {
+            dbgPrint("[Plugin] Exception in scan thread, forcing flags clear\n");
+        }
+        // Ensure all loading flags are cleared even on exception/early return
+        m_pluginsScanning.store(false, std::memory_order_release);
+        m_mpvLoading.store(false, std::memory_order_release);
     });
     m_scanThread.detach();
 
@@ -2530,9 +2537,9 @@ void PluginHost::unload() {
     }
     s_thumbThreads.clear();
 
-    // Wait for async scanning to finish
-    while (m_pluginsScanning.load(std::memory_order_acquire)) Sleep(1);
-    while (m_mpvLoading.load(std::memory_order_acquire)) Sleep(1);
+    // Wait for async scanning to finish (with timeout to avoid hang)
+    {int _waitMs=0; while(m_pluginsScanning.load(std::memory_order_acquire)&&_waitMs<5000){Sleep(10);_waitMs+=10;}}
+    {int _waitMs=0; while(m_mpvLoading.load(std::memory_order_acquire)&&_waitMs<5000){Sleep(10);_waitMs+=10;}}
 
     // Shutdown standard plugins
     for (auto& p : m_plugins) {

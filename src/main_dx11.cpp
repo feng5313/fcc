@@ -2013,18 +2013,12 @@ int main(int argc, char **argv) {
   // ============================================================================
   double cleanupStart = platformGetTime();
   dbgPrint("[fcc] 清理开始\n");
-  // 先关闭媒体播放（需要调用mpv插件函数），再卸载插件
   if (g_viewer.mediaInitialized) {
     media::shutdown();
     g_viewer.mediaInitialized = false;
   }
-  double tUnloadStart = platformGetTime();
   plugins().unload();
-  dbgPrint("[fcc] 插件卸载: %.0fms\n", (platformGetTime() - tUnloadStart) * 1000);
-  double tPreloaderStop = platformGetTime();
   stopPreloader();
-  dbgPrint("[fcc] 预加载器已停止: %.0fms\n",
-           (platformGetTime() - tPreloaderStop) * 1000);
 
   if (glParticleCtx) {
     glfwMakeContextCurrent(glParticleCtx);
@@ -2058,5 +2052,6 @@ int main(int argc, char **argv) {
   dx11Shutdown();
   cleanupPlatformWin32();
   dbgPrint("[fcc] 清理完成: %.0fms\n", (platformGetTime() - cleanupStart) * 1000);
-  return 0;
+  // Force terminate all threads (some detached threads may prevent clean exit)
+  ExitProcess(0);
 }
