@@ -1713,7 +1713,8 @@ void fmtDurFixed(char *buf, size_t n, float ms) {
 }
 
 void noteTimingPeak(TimingSlot slot, float ms, float frameMs) {
-  if (slot < 0 || slot >= kTsCount)
+  // Same gate as FPS min/max: ignore warmup / unstable frames.
+  if (!s_fpsAvgStable || slot < 0 || slot >= kTsCount)
     return;
   float pct = (frameMs > 1e-6f) ? (ms / frameMs * 100.f) : 0.f;
   if (ms > s_timingPeaks[slot].peakMs)
@@ -1725,16 +1726,22 @@ void noteTimingPeak(TimingSlot slot, float ms, float frameMs) {
 void perfTimeRow(const char *label, float ms, float frameMs, TimingSlot slot) {
   noteTimingPeak(slot, ms, frameMs);
   float pct = (frameMs > 1e-6f) ? (ms / frameMs * 100.f) : 0.f;
-  const TimingPeak &pk = s_timingPeaks[slot];
-  char cur[16], peak[16];
+  char cur[16];
   fmtDurFixed(cur, sizeof(cur), ms);
+  if (!s_fpsAvgStable) {
+    ImGui::Text("%-10s %s %5.1f%%  |   ----  ----", label, cur, pct);
+    return;
+  }
+  const TimingPeak &pk = s_timingPeaks[slot];
+  char peak[16];
   fmtDurFixed(peak, sizeof(peak), pk.peakMs);
   ImGui::Text("%-10s %s %5.1f%%  | %s %5.1f%%", label, cur, pct, peak,
               pk.peakPct);
 }
 
 void updateTimingPeaksFromFrame(const FramePerfTimings &t) {
-  // Always cheap: keep session peaks even when panel is closed.
+  if (!s_fpsAvgStable)
+    return;
   noteTimingPeak(kTsPump, t.pumpMs, t.frameMs);
   noteTimingPeak(kTsHit, t.hitMs, t.frameMs);
   noteTimingPeak(kTsInput, t.inputMs, t.frameMs);
@@ -1799,6 +1806,9 @@ void pushFps1sSample(float fps1s) {
       s_fpsMin = fps1s;
       s_fpsMax = fps1s;
       s_fpsMinMaxValid = true;
+      // Drop any pre-stable noise; peaks start from this point.
+      for (int i = 0; i < kTsCount; i++)
+        s_timingPeaks[i] = {};
     }
   } else {
     if (!s_fpsMinMaxValid) {
@@ -1834,7 +1844,6 @@ bool togglePerfPanel() {
 
 void updateFramePerfStats(const FramePerfTimings &t) {
   s_framePerf = t;
-  updateTimingPeaksFromFrame(t);
 
   float fps = (t.frameMs > 1e-4f) ? (1000.f / t.frameMs) : 0.f;
   if (fps > 0.f && fps < 1e6f)
@@ -1864,6 +1873,9 @@ void updateFramePerfStats(const FramePerfTimings &t) {
     if (now - s_fpsBucketStart >= 1.0 && s_fpsBucketFrames == 0)
       s_fpsBucketStart = now;
   }
+
+  // Timing peaks only after FPS avg is stable (same gate as FPS min/max).
+  updateTimingPeaksFromFrame(t);
 }
 
 void drawPerfPanel() {
@@ -2053,6 +2065,9 @@ void drawPerfPanel() {
 
   ImGui::Separator();
   ImGui::TextUnformatted("Timing");
+  if (!s_fpsAvgStable)
+    ImGui::TextDisabled("peaks wait until FPS avg stabilizes (%d/3)",
+                        s_fpsStableStreak);
   ImGui::TextDisabled("%-10s %8s %5s  | %8s %5s", "stage", "now", "%", "peak",
                       "pk%");
   perfTimeRow("Msg pump", fp.pumpMs, fp.frameMs, kTsPump);
