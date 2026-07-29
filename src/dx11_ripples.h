@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// DX11 全图水波 — jquery.ripples 后处理 (MIT 算法)
+// DX11 图片区域水波 — jquery.ripples 后处理 (MIT 算法)
 // https://github.com/sirxemic/jquery.ripples
 //
 // 在 image+softbody 画完后、粒子 overlay 之前:
@@ -11,7 +11,7 @@
 namespace dx11ripples {
 
 struct Params {
-    // jquery.ripples: 画布=DX backbuffer; drop/render 同一像素空间
+    // jquery.ripples: 高度场=图片 UV; drop/render 同一图片空间
     // moveStrength=0.01, clickStrength=0.14, dropRadius=20, perturbance=0.03 @ 60Hz
     // damp=0.995 (速度衰减)
     float dropRadiusPx = 20.0f;
@@ -31,6 +31,10 @@ bool shouldRun();
 
 /// 每帧: 鼠标窗口像素(原点左上) + 是否在客户区/按下
 void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p);
+
+/// 重低音冲击: 排队随机落点 (在下一帧 frame() 内写入高度场)
+/// count: 本帧落点数; radiusPx/strength 与鼠标落点同单位
+void injectRandomDrops(int count, float radiusPx, float strength);
 
 void shutdown();
 

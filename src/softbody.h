@@ -33,6 +33,57 @@ struct SoftBodyCurve {
   CurvePhysicsParams physics; // 线框独立物理参数
 };
 
+// ---- 曲线归属动态位集 (不限条数; hybrid 时 bit0=全图布料) ----
+struct CurveBitMask {
+  std::vector<uint64_t> w;
+  void clear() { w.clear(); }
+  bool any() const {
+    for (uint64_t x : w)
+      if (x)
+        return true;
+    return false;
+  }
+  void set(int bit) {
+    if (bit < 0)
+      return;
+    size_t i = (size_t)bit >> 6;
+    if (i >= w.size())
+      w.resize(i + 1, 0);
+    w[i] |= (uint64_t)1 << (bit & 63);
+  }
+  bool test(int bit) const {
+    if (bit < 0)
+      return false;
+    size_t i = (size_t)bit >> 6;
+    return i < w.size() && ((w[i] >> (bit & 63)) & 1ull) != 0;
+  }
+  CurveBitMask &operator|=(const CurveBitMask &o) {
+    if (o.w.size() > w.size())
+      w.resize(o.w.size(), 0);
+    for (size_t i = 0; i < o.w.size(); ++i)
+      w[i] |= o.w[i];
+    return *this;
+  }
+  bool intersects(const CurveBitMask &o) const {
+    size_t n = w.size() < o.w.size() ? w.size() : o.w.size();
+    for (size_t i = 0; i < n; ++i)
+      if (w[i] & o.w[i])
+        return true;
+    return false;
+  }
+  CurveBitMask &operator=(uint64_t v) {
+    if (v == 0)
+      w.clear();
+    else
+      w.assign(1, v);
+    return *this;
+  }
+};
+inline bool operator==(const CurveBitMask &m, int z) {
+  return z == 0 ? !m.any() : false;
+}
+inline bool operator!=(const CurveBitMask &m, int z) { return !(m == z); }
+
 // ---- 质点状态 (物理坐标=米, SI单位) ----
 struct SBParticle {
   // 静止位置(物理空间, 米)
@@ -51,8 +102,13 @@ struct SBParticle {
   float boundaryFade;
   // 预计算的穹顶z高度(rebuild时计算, 每帧不变)
   float domeZ = 0;
-  // 曲线归属位掩码
-  uint32_t curveMask = 0;
+  // 曲线归属位掩码 (不限条数)
+  CurveBitMask curveMask;
+  // rebuild时按线框烘焙的物理参数 (update不再查曲线表)
+  float physSpringK = 0;  // kEff = springK*stiffness (已含网格缩放)
+  float physDampRate = 0; // zeta*omega → damping=exp(-rate*dt)
+  float physGravity = 0;  // 已含 gravityFactor * massSign
+  float physActive = 0;   // >0.5 使用烘焙参数
 };
 
 // ---- PBD距离约束 (2D, 保持相邻质点间距) ----
@@ -85,6 +141,11 @@ struct SoftBodyDeformer {
   std::vector<SBConstraint> constraints;
   std::vector<int> activeIndices;
 
+  // PBD 约束图着色: 同色约束不共享粒子 → 可并行
+  std::vector<int> constraintsByColor; // 按颜色重排的约束索引
+  std::vector<int> conColorStarts;
+  std::vector<int> conColorCounts;
+
   std::vector<float> vertexBuffer; // [ndcX,ndcY,0,u,v]*vertexCount
 
   // mesh UV ↔ 图片归一化坐标 转换参数
@@ -95,6 +156,10 @@ struct SoftBodyDeformer {
   void rebuild(int meshDiv);
   void rebuildFullMesh();
   void rebuildHybrid(int div);
+  /// rebuild后: 把线框独立物理参数烘焙到粒子 (不限条数)
+  void bakeParticlePhysics();
+  /// rebuild后: 约束图贪心着色 (同色可并行求解)
+  void buildConstraintColors();
   void setCurves(const std::vector<struct BezierCurve> &inCurves);
   void setBindCurves(const std::vector<struct BezierCurve> &inCurves);
   /// 将人脸/静物区域内质点钉死(invMass=0); freeCount 可选同步扣减

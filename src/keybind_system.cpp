@@ -158,6 +158,7 @@ void KeyBindSystem::initDefaults() {
       {"toggle_cloth", "切换全图布料物理开关", "显示", false},
       {"toggle_fullscreen", "切换全屏（同双击左键，三态循环）", "显示", false},
       {"toggle_particle_panel", "切换粒子效果面板", "显示", false},
+      {"toggle_perf_panel", "切换性能面板", "显示", false},
       {"screenshot", "视频截帧保存到图片目录", "显示", false},
       {"toggle_pause", "视频暂停/播放切换", "显示", false},
 
@@ -265,6 +266,8 @@ void KeyBindSystem::initDefaults() {
        "F"},
       {BindInputType::Keyboard, GLFW_KEY_P, BIND_MOD_NONE,
        "toggle_particle_panel", "P"},
+      {BindInputType::Keyboard, GLFW_KEY_P, BIND_MOD_CTRL, "toggle_perf_panel",
+       "Ctrl+P"},
       {BindInputType::Keyboard, GLFW_KEY_F11, BIND_MOD_NONE, "screenshot",
        "F11"},
       {BindInputType::Keyboard, GLFW_KEY_SPACE, BIND_MOD_NONE, "toggle_pause",

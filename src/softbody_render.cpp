@@ -18,6 +18,7 @@
 #include "softbody.h"
 #include "viewer.h"
 #include "settings_ui.h" // isCurvePhysicsOpen
+#include "i18n.h"
 
 #ifdef FCC_USE_DX11
 #include "softbody_gpu.h"
@@ -174,6 +175,10 @@ bool s_prevClothForceDisable = false;
 std::atomic<bool> s_useGPU{false};  // 原子: 后台线程initGPU完成后设true
 bool s_gpuUploaded = false;
 bool s_gpuActive = false; // GPU物理是否在本帧活跃
+// 命令行 --cpu: 强制使用 CPU 物理路径 (跳过 GPU init/upload/step)
+bool s_forceCPU = false;
+std::atomic<uint64_t> s_cpuPhysSteps{0};
+std::atomic<uint64_t> s_gpuPhysSteps{0};
 
 // 异步rebuild状态
 std::atomic<bool> s_rebuildRunning{false}; // 后台线程正在执行
@@ -191,12 +196,32 @@ int s_deformClearCountdown = 0;           // >0: 保持deform buffer清除
 #endif
 } // namespace
 
+void setForceCPUSoftBody(bool enabled) {
+#ifdef FCC_USE_DX11
+  s_forceCPU = enabled;
+#else
+  (void)enabled;
+#endif
+}
+
+bool isForceCPUSoftBody() {
+#ifdef FCC_USE_DX11
+  return s_forceCPU;
+#else
+  return true;
+#endif
+}
+
 void initSoftBodyRender() {
   if (s_initialized)
     return;
   s_initialized = true;
   // srand已在main()入口通过高精度时间种子初始化，此处不再重复
 #ifdef FCC_USE_DX11
+  if (s_forceCPU) {
+    dbgPrint("[布料渲染] CPU模式 (--cpu 强制)\n");
+    return;
+  }
   // 异步初始化GPU：在后台线程编译compute shader，
   // 不阻塞首图显示。GPU就绪前物理效果不可用，图片直接显示。
   std::thread([]() {
@@ -215,6 +240,7 @@ void initSoftBodyRender() {
 
 bool isSoftBodyGPUReady() {
 #ifdef FCC_USE_DX11
+  if (s_forceCPU) return true;
   return s_useGPU.load(std::memory_order_acquire);
 #else
   return true;
@@ -266,6 +292,8 @@ bool prepareFirstFramePhysics() {
 // ============================================================================
 #ifdef FCC_USE_DX11
 static void uploadToGPU() {
+  if (s_forceCPU)
+    return;
   if (!s_useGPU.load(std::memory_order_acquire) || !g_softbody.active)
     return;
 
@@ -299,8 +327,13 @@ static void uploadToGPU() {
       invMass = 0.0f;
     gp[i].invMass = invMass;
     gp[i].boundaryFade = bf;
-    gp[i].curveMask = p.curveMask;
+    gp[i].curveMask = (!p.curveMask.w.empty()) ? (uint32_t)(p.curveMask.w[0] & 0xffffffffu) : 0u;
     gp[i].curveIdx = p.curveIdx;
+    // 直接复用 CPU rebuild 已烘焙的粒子物理参数
+    gp[i].physSpringK = p.physSpringK;
+    gp[i].physDampRate = p.physDampRate;
+    gp[i].physGravity = p.physGravity;
+    gp[i].physActive = (p.physActive > 0.5f) ? 1.0f : -1.0f;
   }
 
   int physDiv = g_softbody.fullMeshMode ? g_softbody.physDiv : s_meshDiv;
@@ -798,9 +831,8 @@ void updateSoftBody(float dt) {
   }
 #endif
 
-  if (rebuildTriggered)
-    return;
-  // sbEnabled只控制布料, 不影响全图布料 — 不在这里return
+  // 微风计时/导出必须在 rebuild 早退之前: 粒子每帧采样 getBreezeForce,
+  // rebuild 若跳过会导致 breeze 卡在 0。声浪 direct/cloth 由插件写入, 不依赖此处。
 
   // 微风(Wind)初始化: 首次从config加载运行时开关
   if (!s_windConfigLoaded) {
@@ -811,72 +843,64 @@ void updateSoftBody(float dt) {
                          ((float)rand() / (float)RAND_MAX);
   }
 
-  // 微风定时触发逻辑 — 持续力模式, 对布料(曲线)和全图布料生效
-  // 力度包络: sin(π·t), t∈[0,1] → 0→max→0 渐进渐消
+  // 微风 + 声浪可同时作用 (注释原承诺; 旧 if/else 会在声浪开启时掐死微风,
+  // 粒子 getBreezeForce 恒为 0, 仅靠 direct 且布料通道粒子未接 → 表现为"不受风")
   s_windActive = false;
+  float breezeOnlyX = 0, breezeOnlyY = 0;
   float windScaleX = 0, windScaleY = 0;
   bool windHasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
-  
-  // 直接风力覆盖模式 (插件声浪系统): 优先于微风随机触发
-  // 声浪可作用于全图布料(无需曲线)，只要柔体活跃即可
-  // 注意: 不再自动关闭微风 — 声浪和微风可以同时作用
-  if (s_directWindActive && g_softbody.active) {
-    s_windActive = true;
-    windScaleX = s_directWindForceX;
-    windScaleY = s_directWindForceY;
-  } else if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
+
+  if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
     double curTimeWind = platformGetTime();
-    // 检查是否需要触发新微风
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
-      // 触发新微风: 计算随机力(牛顿)
       float magnitude = (g_config.windForceMin +
                         (g_config.windForceMax - g_config.windForceMin) *
                             ((float)rand() / (float)RAND_MAX)) * g_config.forceFactor;
-
-      // 方向计算
       float dirX, dirY;
       if (g_config.windDirection < 0.5f) {
-        // 随机方向
         float angle = (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
         dirX = sinf(angle);
         dirY = cosf(angle);
       } else {
-        // 几点钟方向: 12=上, 3=右, 6=下, 9=左
         float hour = g_config.windDirection;
         float angle = (hour / 12.0f) * 2.0f * 3.14159265f;
         dirX = sinf(angle);
-        dirY = -cosf(angle); // 物理空间+Y=下, 12点钟=上=-Y
+        dirY = -cosf(angle);
       }
-
       s_windForceX = dirX * magnitude;
       s_windForceY = dirY * magnitude;
       s_windStartTime = curTimeWind;
       s_windEndTime = curTimeWind + g_config.windDuration;
-
-      // 设置下次触发时间 = 当前微风结束后 + 随机间隔
       s_windNextTime = s_windEndTime + g_config.windIntervalMin +
                        (g_config.windIntervalMax - g_config.windIntervalMin) *
                            ((float)rand() / (float)RAND_MAX);
     }
-
-    // 微风持续中: 计算渐进渐消包络
     if (curTimeWind < s_windEndTime && curTimeWind >= s_windStartTime) {
       float t =
           (float)((curTimeWind - s_windStartTime) / g_config.windDuration);
       t = std::clamp(t, 0.0f, 1.0f);
-      // sin(π·t): t=0→0, t=0.5→1(峰值), t=1→0
       float envelope = sinf(3.14159265f * t);
-      windScaleX = s_windForceX * envelope;
-      windScaleY = s_windForceY * envelope;
+      breezeOnlyX = s_windForceX * envelope;
+      breezeOnlyY = s_windForceY * envelope;
       s_windActive = true;
     }
   }
 
-  // 存储微风的enveloped力 (供粒子系统叠加使用)
-  // 仅存储来自微风随机触发的力 (不含directWind/声浪的direct分量)
-  // 声浪力通过getDirectWindForceX/Y()单独获取
-  s_breezeForceX = (s_windRuntimeEnabled && s_windActive && !s_directWindActive) ? windScaleX : 0.0f;
-  s_breezeForceY = (s_windRuntimeEnabled && s_windActive && !s_directWindActive) ? windScaleY : 0.0f;
+  if (s_directWindActive && g_softbody.active) {
+    s_windActive = true;
+    windScaleX = s_directWindForceX;
+    windScaleY = s_directWindForceY;
+  }
+  windScaleX += breezeOnlyX;
+  windScaleY += breezeOnlyY;
+
+  // 微风分量单独导出给粒子 (声浪走 getDirectWindForce / getClothWindForce)
+  s_breezeForceX = breezeOnlyX;
+  s_breezeForceY = breezeOnlyY;
+
+  if (rebuildTriggered)
+    return;
+  // sbEnabled只控制布料, 不影响全图布料 — 不在这里return
 
   auto &v = g_viewer;
 
@@ -937,6 +961,45 @@ void updateSoftBody(float dt) {
   s_smoothVelY = s_smoothVelY * (1.0f - smoothFactor) + dragVelY * smoothFactor;
 
   bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
+
+#ifdef FCC_USE_DX11
+  // ================================================================
+  // --cpu: 强制 CPU 柔体。必须最先处理并 return, 禁止落入 sbgpu::stepPhysics
+  // 注意: 画面仍由 DX11 绘制 (任何路径都要 GPU 渲染), 这不等于柔体在 GPU 上算
+  // ================================================================
+  if (s_forceCPU) {
+    if (s_awaitingAsyncRebuild)
+      return;
+    if ((hasCurves || g_softbody.active) && g_softbody.active) {
+      g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
+      s_cpuPhysSteps.fetch_add(1, std::memory_order_relaxed);
+
+      if (s_interactType != 0) {
+        if (s_interactType == 1 || s_interactType == 11) {
+          g_softbody.poke(s_interactU, s_interactV, s_interactStrength);
+        } else if (s_interactType == 2 || s_interactType == 12) {
+          if (g_softbody.draggedIdx < 0)
+            g_softbody.grabNearest(s_interactU, s_interactV, s_interactRadius);
+          g_softbody.dragGrabbed(s_interactU, s_interactV);
+        } else if (s_interactType == 3 || s_interactType == 13) {
+          g_softbody.poke(s_interactU, s_interactV, s_interactStrength);
+        }
+      } else if (g_softbody.draggedIdx >= 0) {
+        g_softbody.releaseGrabbed();
+      }
+      clearGPUInteraction();
+
+      if (render::g_backend && g_mesh != render::INVALID_MESH &&
+          g_softbody.vertexCount > 0) {
+        render::g_backend->setDeformBuffer(nullptr, 0);
+        render::g_backend->updateMeshVertices(
+            g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+      }
+      s_gpuActive = false;
+    }
+    return;
+  }
+#endif
 
   if (hasCurves || g_softbody.active) {
 #ifdef FCC_USE_DX11
@@ -1150,34 +1213,10 @@ void updateSoftBody(float dt) {
         if (render::g_backend)
           render::g_backend->setDeformBuffer(nullptr, 0);
       } else {
-        // 填充per-curve物理参数 (GPU shader根据curveIdx查找)
-        {
-          int nCurves = (int)g_softbody.curves.size();
-          params.curvePhysCount = std::min(nCurves, 8);
-          for (int i = 0; i < 8; i++) {
-            if (i < params.curvePhysCount &&
-                g_softbody.curves[i].physics.active) {
-              const auto &cp = g_softbody.curves[i].physics;
-              float cEffMult = fabsf(cp.massMult);
-              float cPerMass = std::max(fabsf(g_config.sbMass) * cEffMult, g_config.sbMinMass) / gridCells;
-              float cSpringKScaled2 = cp.springK * sbScaleRatio * sbScaleRatio;
-              float cKEff = cSpringKScaled2 * cp.stiffness;
-              float cOmega = sqrtf(cKEff / cPerMass);
-              float cZeta = std::clamp(cp.damping * g_config.forceFactor, 0.0f, 1.0f);
-              float cDamping = expf(-cZeta * cOmega * actualDt);
-              float cMassSign = (g_config.sbMass * cp.massMult >= 0.0f) ? 1.0f : -1.0f;
-              float cGrav = g_config.sbGravity * g_config.gravityFactor * cMassSign;
-              params.curvePhysActive[i] = true;
-              params.curvePhysSpringK[i] = cKEff;
-              params.curvePhysDamping[i] = cDamping;
-              params.curvePhysGravity[i] = cGrav;
-            } else {
-              params.curvePhysActive[i] = false;
-            }
-          }
-        }
-
+        // 粒子物理已在 uploadToGPU 按线框烘焙; 每帧只传子步 dt
+        params.dt = actualDt;
         sbgpu::stepPhysics(params);
+        s_gpuPhysSteps.fetch_add(1, std::memory_order_relaxed);
 
         // 交互是一次性的, 步进后清除 (drag每帧重新设置)
         clearGPUInteraction();
@@ -1270,7 +1309,7 @@ float getClothWindForceX() { return s_clothWindForceX; }
 float getClothWindForceY() { return s_clothWindForceY; }
 
 // 微风enveloped力值getter (供粒子系统叠加使用)
-bool isBreezeActive() { return s_windActive && s_windRuntimeEnabled && !s_directWindActive; }
+bool isBreezeActive() { return s_windRuntimeEnabled && (s_breezeForceX != 0.0f || s_breezeForceY != 0.0f); }
 float getBreezeForceX() { return s_breezeForceX; }
 float getBreezeForceY() { return s_breezeForceY; }
 
@@ -1289,6 +1328,10 @@ SoftBodyDebugState getSoftBodyDebugState() {
   s.clothForceDisable = s_clothForceDisable;
   s.clothOverride = s_clothOverride;
   s.meshDiv = s_meshDiv;
+  s.forceCPU = s_forceCPU;
+  s.gpuInited = s_useGPU.load(std::memory_order_acquire);
+  s.cpuSteps = s_cpuPhysSteps.load(std::memory_order_relaxed);
+  s.gpuSteps = s_gpuPhysSteps.load(std::memory_order_relaxed);
 #else
   s.gpuActive = false;
   s.gpuUploaded = true;
@@ -1297,6 +1340,127 @@ SoftBodyDebugState getSoftBodyDebugState() {
   s.clothForceDisable = false;
   s.clothOverride = false;
   s.meshDiv = 0;
+  s.forceCPU = true;
+  s.gpuInited = false;
+  s.cpuSteps = 0;
+  s.gpuSteps = 0;
 #endif
   return s;
+}
+
+namespace {
+bool s_perfPanelVisible = false;
+struct FramePerfSnapshot {
+  float uiMs = 0, hitMs = 0, videoMs = 0, pluginMs = 0;
+  float physMs = 0, meshMs = 0, partMs = 0, imguiMs = 0;
+  float render3dMs = 0, presentMs = 0, frameMs = 0;
+};
+FramePerfSnapshot s_framePerf;
+} // namespace
+
+bool isPerfPanelVisible() { return s_perfPanelVisible; }
+
+void setPerfPanelVisible(bool visible) { s_perfPanelVisible = visible; }
+
+bool togglePerfPanel() {
+  s_perfPanelVisible = !s_perfPanelVisible;
+  return s_perfPanelVisible;
+}
+
+void updateFramePerfStats(float uiMs, float hitMs, float videoMs, float pluginMs,
+                          float physMs, float meshMs, float partMs,
+                          float imguiMs, float render3dMs, float presentMs,
+                          float frameMs) {
+  s_framePerf.uiMs = uiMs;
+  s_framePerf.hitMs = hitMs;
+  s_framePerf.videoMs = videoMs;
+  s_framePerf.pluginMs = pluginMs;
+  s_framePerf.physMs = physMs;
+  s_framePerf.meshMs = meshMs;
+  s_framePerf.partMs = partMs;
+  s_framePerf.imguiMs = imguiMs;
+  s_framePerf.render3dMs = render3dMs;
+  s_framePerf.presentMs = presentMs;
+  s_framePerf.frameMs = frameMs;
+}
+
+void drawPerfPanel() {
+  if (!s_perfPanelVisible)
+    return;
+
+  SoftBodyDebugState sb = getSoftBodyDebugState();
+  const char *backend =
+      sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE");
+  const char *mode = g_viewer.isMusic ? "music"
+      : (g_viewer.isVideo || g_viewer.isAnimatedGif) ? "video" : "image";
+  float accounted = s_framePerf.uiMs + s_framePerf.hitMs + s_framePerf.videoMs +
+                    s_framePerf.pluginMs + s_framePerf.physMs +
+                    s_framePerf.meshMs + s_framePerf.partMs +
+                    s_framePerf.imguiMs + s_framePerf.presentMs;
+  // render3d includes mesh+part+imgui; keep it as total 3D pass for reference
+  float otherMs = s_framePerf.frameMs - accounted;
+  if (otherMs < 0.f)
+    otherMs = 0.f;
+
+  ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowBgAlpha(0.88f);
+  ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize |
+                           ImGuiWindowFlags_NoFocusOnAppearing |
+                           ImGuiWindowFlags_NoCollapse;
+  if (!ImGui::Begin("Performance", &s_perfPanelVisible, flags)) {
+    ImGui::End();
+    return;
+  }
+
+  ImGui::Text("FPS            %.0f", g_viewer.fps);
+  ImGui::Text("Frame          %.3f ms", s_framePerf.frameMs);
+  ImGui::Text("Mode           %s", mode);
+  ImGui::Text("VSync          %s   maxFps %d",
+              g_config.vsync ? "ON" : "OFF", g_config.maxFps);
+  ImGui::Separator();
+  ImGui::Text("UI             %.3f ms", s_framePerf.uiMs);
+  ImGui::Text("Hit-test       %.3f ms", s_framePerf.hitMs);
+  ImGui::Text("Video          %.3f ms", s_framePerf.videoMs);
+  ImGui::Text("Plugin         %.3f ms", s_framePerf.pluginMs);
+  ImGui::Text("Physics        %.3f ms", s_framePerf.physMs);
+  ImGui::Text("Mesh           %.3f ms", s_framePerf.meshMs);
+  ImGui::Text("Particles      %.3f ms", s_framePerf.partMs);
+  ImGui::Text("ImGui          %.3f ms", s_framePerf.imguiMs);
+  ImGui::Text("3D total       %.3f ms", s_framePerf.render3dMs);
+  ImGui::Text("Present        %.3f ms", s_framePerf.presentMs);
+  ImGui::Text("Other/idle     %.3f ms", otherMs);
+  ImGui::Separator();
+  ImGui::Text("Softbody       %s", backend);
+  ImGui::Text("forceCPU       %d", (int)sb.forceCPU);
+  ImGui::Text("gpuInit        %d", (int)sb.gpuInited);
+  ImGui::Text("gpuActive      %d", (int)sb.gpuActive);
+  ImGui::Text("gpuUploaded    %d", (int)sb.gpuUploaded);
+  ImGui::Text("cpuSteps       %llu", (unsigned long long)sb.cpuSteps);
+  ImGui::Text("gpuSteps       %llu", (unsigned long long)sb.gpuSteps);
+  ImGui::Text("active         %d   hybrid %d", (int)sb.active,
+              (int)sb.hybridMode);
+  ImGui::Text("awaitingRebuild %d", (int)sb.awaitingRebuild);
+  ImGui::Text("deformCountdown %d", sb.deformCountdown);
+  ImGui::Text("physDiv        %d   meshDiv %d", sb.physDiv, sb.meshDiv);
+  ImGui::Text("particles      %d", sb.particleCount);
+  ImGui::Text("sbEnabled      %d   clothEnabled %d", (int)g_config.sbEnabled,
+              (int)g_config.clothEnabled);
+  ImGui::Text("clothOverride  %d   clothForceDis %d", (int)sb.clothOverride,
+              (int)sb.clothForceDisable);
+  ImGui::Text("waitPhysReady  %d", (int)g_config.waitPhysicsReady);
+  ImGui::Separator();
+  ImGui::Text("Breeze         %.4f  %.4f  (%s)", getBreezeForceX(),
+              getBreezeForceY(), isBreezeActive() ? "on" : "off");
+  ImGui::Text("Airwave        %.4f  %.4f  (%s)", getDirectWindForceX(),
+              getDirectWindForceY(), isDirectWindActive() ? "on" : "off");
+  ImGui::Text("ClothWind      %.4f  %.4f  (%s)", getClothWindForceX(),
+              getClothWindForceY(), isClothWindActive() ? "on" : "off");
+  if (sb.forceCPU) {
+    ImGui::Separator();
+    ImGui::Text("CPU workers    %u", getCpuSoftBodyWorkerCount());
+    ImGui::Text("Pool speedup   %.1fx", getCpuPoolSelfTestSpeedup());
+    ImGui::Text("CPU phys       %.2f ms", getLastCpuSoftBodyPhysMs());
+    ImGui::Text("CPU bake       %.2f ms", getLastCpuSoftBodyBakeMs());
+  }
+  ImGui::End();
 }

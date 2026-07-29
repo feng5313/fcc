@@ -795,6 +795,15 @@ void I18n::initDefaults() {
     // Keybind action descriptions & help texts
     t["切换全屏（同双击左键，三态循环）"] = "Toggle fullscreen (same as double-click LMB, tri-state cycle)";
     t["切换粒子效果面板"] = "Toggle particle effects panel";
+    t["切换性能面板"] = "Toggle performance panel";
+    t["性能面板"] = "Performance";
+    t["帧率"] = "FPS";
+    t["帧耗时"] = "Frame time";
+    t["柔体后端"] = "Softbody backend";
+    t["性能面板: 开"] = "Perf panel: ON";
+    t["性能面板: 关"] = "Perf panel: OFF";
+    t["快捷键可在键鼠设置中修改 (默认 Ctrl+P)"] =
+        "Shortcut editable in Key/Mouse settings (default Ctrl+P)";
     t["线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"] = "RMB drag to draw Bezier curve when overlay visible (always bound, fixed)";
     t["线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"] = "RMB long-press toggles overlay visibility when visible (always bound, fixed)";
     t["拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"] = "Wheel resizes curve during curve drag (context-triggered, fixed)";
@@ -1306,6 +1315,15 @@ void I18n::initDefaults() {
     // Keybind action descriptions & help texts
     t["切换全屏（同双击左键，三态循环）"] = "全画面切替（左ダブルクリックと同じ、三状態切替）";
     t["切换粒子效果面板"] = "パーティクル効果パネルの切替";
+    t["切换性能面板"] = "パフォーマンスパネル切替";
+    t["性能面板"] = "パフォーマンス";
+    t["帧率"] = "FPS";
+    t["帧耗时"] = "フレーム時間";
+    t["柔体后端"] = "ソフトボディ";
+    t["性能面板: 开"] = "パフォーマンス: オン";
+    t["性能面板: 关"] = "パフォーマンス: オフ";
+    t["快捷键可在键鼠设置中修改 (默认 Ctrl+P)"] =
+        "ショートカットはキー設定で変更可 (既定 Ctrl+P)";
     t["线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"] = "オーバーレイ表示中に右ドラッグでベジェ曲線を描画（常に右クリック固定、変更不可）";
     t["线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"] = "オーバーレイ表示中に右長押しで表示/非表示切替（常に右クリック固定、変更不可）";
     t["拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"] = "曲線ドラッグ中にホイールでサイズ変更（コンテキスト発動、変更不可）";
@@ -1910,6 +1928,15 @@ void I18n::initDefaults() {
     // Keybind action descriptions & help texts
     t["切换全屏（同双击左键，三态循环）"] = "Basculer plein écran (double-clic gauche, cycle tri-état)";
     t["切换粒子效果面板"] = "Basculer le panneau d'effets de particules";
+    t["切换性能面板"] = "Basculer le panneau de performances";
+    t["性能面板"] = "Performances";
+    t["帧率"] = "IPS";
+    t["帧耗时"] = "Temps de frame";
+    t["柔体后端"] = "Backend softbody";
+    t["性能面板: 开"] = "Perf : ON";
+    t["性能面板: 关"] = "Perf : OFF";
+    t["快捷键可在键鼠设置中修改 (默认 Ctrl+P)"] =
+        "Raccourci modifiable dans Réglages clavier/souris (défaut Ctrl+P)";
     t["线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"] = "Glisser clic droit pour dessiner courbe Bézier si calque visible (fixe, non modifiable)";
     t["线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"] = "Maintenir clic droit bascule la visibilité du calque (fixe, non modifiable)";
     t["拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"] = "Molette redimensionne la courbe pendant le glissement (contextuel, non modifiable)";
@@ -2516,6 +2543,15 @@ void I18n::initDefaults() {
     // Keybind action descriptions & help texts
     t["切换全屏（同双击左键，三态循环）"] = "Vollbild umschalten (Doppelkick links, Dreifach-Zustandszyklus)";
     t["切换粒子效果面板"] = "Partikel-Effekt-Panel umschalten";
+    t["切换性能面板"] = "Leistungspanel umschalten";
+    t["性能面板"] = "Leistung";
+    t["帧率"] = "FPS";
+    t["帧耗时"] = "Framezeit";
+    t["柔体后端"] = "Softbody-Backend";
+    t["性能面板: 开"] = "Perf: AN";
+    t["性能面板: 关"] = "Perf: AUS";
+    t["快捷键可在键鼠设置中修改 (默认 Ctrl+P)"] =
+        "Shortcut in Tastatur/Maus-Einstellungen änderbar (Standard Ctrl+P)";
     t["线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"] = "Rechts ziehen um Bézier-Kurve zu zeichnen wenn Overlay sichtbar (fest, nicht änderbar)";
     t["线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"] = "Rechts gedrückt halten schaltet Overlay-Sichtbarkeit um (fest, nicht änderbar)";
     t["拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"] = "Rad ändert Kurvengröße während Ziehen (kontextgesteuert, nicht änderbar)";
@@ -3121,6 +3157,15 @@ void I18n::initDefaults() {
     // Keybind action descriptions & help texts
     t["切换全屏（同双击左键，三态循环）"] = "Pantalla completa (doble clic izq., ciclo tri-estado)";
     t["切换粒子效果面板"] = "Mostrar/ocultar panel de partículas";
+    t["切换性能面板"] = "Mostrar/ocultar panel de rendimiento";
+    t["性能面板"] = "Rendimiento";
+    t["帧率"] = "FPS";
+    t["帧耗时"] = "Tiempo de frame";
+    t["柔体后端"] = "Backend softbody";
+    t["性能面板: 开"] = "Perf: ON";
+    t["性能面板: 关"] = "Perf: OFF";
+    t["快捷键可在键鼠设置中修改 (默认 Ctrl+P)"] =
+        "Atajo editable en Ajustes teclado/ratón (por defecto Ctrl+P)";
     t["线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"] = "Arrastrar clic derecho dibuja curva Bézier con overlay visible (fijo, no modificable)";
     t["线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"] = "Mantener clic derecho alterna visibilidad del overlay (fijo, no modificable)";
     t["拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"] = "Rueda redimensiona curva durante arrastre (contextual, no modificable)";

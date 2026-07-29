@@ -428,6 +428,7 @@ int main(int argc, char **argv) {
           "  --test-all              全量测试\n"
           "  --log-positions         记录位置\n"
           "  --no-exit               不自动退出\n"
+          "  --cpu                   强制 CPU 柔体 (不限帧; 左上角显示证据)\n"
           "  -h, --help              显示帮助\n\n"
           "支持格式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n",
           FCC_VERSION_STR, FCC_BUILD_TYPE);
@@ -595,6 +596,8 @@ int main(int argc, char **argv) {
   ap.add_argument("--shot").help("截图输出路径");
   ap.add_argument("--no-exit").flag().help("不自动退出");
   ap.add_argument("--particle").flag().help("启动时自动打开粒子面板");
+  ap.add_argument("--cpu").flag().help(
+      "强制 CPU 柔体模拟 (不限帧; 左上角显示 backend/cpuSteps/gpuSteps 证据)");
 
   // 格式转换模式
   ap.add_argument("--convert")
@@ -626,6 +629,13 @@ int main(int argc, char **argv) {
   std::string shotOut =
       ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
   bool openParticle = ap.get<bool>("--particle");
+  // forceCPU 仅设置柔体后端; 不限帧 (限帧会让人误以为在隐瞒性能)
+  bool forceCPU = ap.get<bool>("--cpu");
+  if (forceCPU) {
+    setForceCPUSoftBody(true);
+    dbgPrint("[--cpu] 柔体强制 CPU (不限帧). 物理按 physicsFps 步进, 显示帧率独立.\n"
+             "  左上角: backend/cpuSteps/gpuSteps. 整机CPU%%低=单步工作量小, 不是限核.\n");
+  }
 
   // ---- 配置已由 settingsInit 从 fcc.json 加载 ----
 
@@ -1111,6 +1121,7 @@ int main(int argc, char **argv) {
   static int s_slowFrameCount = 0;
   // 阶段计时
   double tPlugin = 0, tPhysics = 0, t3D = 0, tPresent = 0, tVideo = 0, tUI = 0, tHit = 0;
+  double tMesh = 0, tPart = 0, tImGui = 0;
 
   // 自适应物理步数：根据上一帧总耗时动态限制物理步数
   // 防止GPU管线饱和 → D3D11内部同步阻塞CPU → 死亡螺旋
@@ -1128,6 +1139,7 @@ int main(int argc, char **argv) {
   while (running) {
     double frameStart = platformGetTime();
     tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
+    tMesh = tPart = tImGui = 0;
 
     // ── auto-test: 每帧最先执行，不受异常影响 ──
     if (autoTest) {
@@ -1393,7 +1405,15 @@ int main(int argc, char **argv) {
       }
 
       double _tUIStart = platformGetTime();
-      renderFrame();
+      // 高帧率时 ImGui 建帧降到 ~60Hz：音乐面板+声浪UI 曾占 ui≈0.15ms/帧。
+      // 交互/拖拽/设置打开时仍全帧重建。跳过的帧复用上一帧 DrawData 做 Present。
+      static bool s_imguiEverBuilt = false;
+      if (!s_imguiEverBuilt || shouldRebuildImGui(curTime, 1.0 / 60.0)) {
+        renderFrame();
+        s_imguiEverBuilt = true;
+      } else {
+        updateViewerFrameLogic();
+      }
       tUI = platformGetTime() - _tUIStart;
 
       if (g_logPositions && g_viewer.dimsLoaded) {
@@ -1435,8 +1455,10 @@ int main(int argc, char **argv) {
         //   33~66ms(15~30fps): 2步  — GPU开始积压，减载
         //   66~150ms: 1步          — GPU严重积压，最小负载
         //   >150ms: 0步(跳过)       — GPU饱和，让GPU追赶
+        // 自适应步数 (GPU/CPU 共用累加器; --cpu 不再每显示帧强制步进,
+        // 否则柔体~2ms/帧会把显示帧率钉在 ~300fps, 看起来像“限帧”)
         if (s_prevFrameTotal > 0.150)
-          s_physStepsThisFrame = (autoTest || testAll) ? 1 : 0;  // 测试模式至少1步
+          s_physStepsThisFrame = (autoTest || testAll) ? 1 : 0;
         else if (s_prevFrameTotal > 0.066)
           s_physStepsThisFrame = 1;
         else if (s_prevFrameTotal > 0.033)
@@ -1487,13 +1509,14 @@ int main(int argc, char **argv) {
       double t3DStart = platformGetTime();
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
-      // 水波 mask: 有「水面」线框则限制在其并集, 否则全图
+      // 水波 mask: 有「水面」线框则并集限制, 否则全图
+      // 按 ObjectKind::Water 全量扫描 (不限条数)
       {
-        uint32_t waterBits = waterSurfaceCurveBits();
-        fxcurvemask::sync(fxcurvemask::Slot::Ripple, waterBits != 0, waterBits);
+        const bool anyWater = hasWaterSurfaceCurves();
+        fxcurvemask::sync(fxcurvemask::Slot::Ripple, anyWater);
       }
       // 粒子 overlay 不再做曲线区域限制 (全图)
-      fxcurvemask::sync(fxcurvemask::Slot::Particle, false, 0);
+      fxcurvemask::sync(fxcurvemask::Slot::Particle, false);
 
       // Full-image ripples (jquery.ripples): distort+replace image+softbody RT before particle overlay.
       // Must NOT be a particle FBO alpha blend cover.
@@ -1568,18 +1591,46 @@ int main(int argc, char **argv) {
         if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
           inside = inside && g_viewer.mouseOnImage;
         if (inside && fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-          auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
-          float dx = mx - map.centerX, dy = my - map.centerY;
-          float lx = map.cosR * dx + map.sinR * dy;
-          float ly = -map.sinR * dx + map.cosR * dy;
-          float u = lx / map.dispW + 0.5f, v = ly / map.dispH + 0.5f;
-          inside = fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v);
+          inside = fxcurvemask::containsScreenPixel(
+              fxcurvemask::Slot::Ripple, mx, my);
         }
         bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        // 重低音爆发窗口: 随机水波冲击 30~160/s (强度随 bass t)
+        {
+          static double s_bassDropAccum = 0.0;
+          static double s_bassDropLastT = 0.0;
+          if (plugins().bassBurstRemain() > 0.0f) {
+            float t = plugins().bassBurstIntensity();
+            if (t < 0.0f) t = 0.0f;
+            if (t > 1.0f) t = 1.0f;
+            const float rate = 30.0f + (160.0f - 30.0f) * t;
+            double dtDrop = (s_bassDropLastT > 0.0) ? (curTime - s_bassDropLastT) : (1.0 / 60.0);
+            s_bassDropLastT = curTime;
+            if (dtDrop < 0.0) dtDrop = 0.0;
+            if (dtDrop > 0.25) dtDrop = 0.25;
+            s_bassDropAccum += (double)rate * dtDrop;
+            int n = (int)s_bassDropAccum;
+            // 高帧率下单帧最多 4 点：目标是 30~160/s，不是每帧刷屏 GPU
+            if (n > 4) n = 4;
+            if (n > 0) {
+              s_bassDropAccum -= (double)n;
+              const float rad = rp.dropRadiusPx * (0.7f + 0.3f * t);
+              const float str =
+                  0.14f * (rp.strengthScale > 0.0f ? rp.strengthScale : 1.0f) *
+                  (0.5f + 0.5f * t);
+              dx11ripples::injectRandomDrops(n, rad, str);
+            }
+          } else {
+            s_bassDropLastT = 0.0;
+            s_bassDropAccum = 0.0;
+          }
+        }
         dx11ripples::frame(mx, my, inside, down, rp);
       }
+      tMesh = platformGetTime() - t3DStart;
 
       // 粒子系统渲染
+      double _tPartStart = platformGetTime();
       // 优先: WGL_NV_DX_interop2 零拷贝 (GL直接写DX共享纹理) → 可达接近无粒子帧率
       // 回退: FBO→PBO→CPU→streaming DX纹理 (旧路径, ~120fps上限)
       static uint32_t s_particleTex = 0;
@@ -1640,12 +1691,13 @@ int main(int argc, char **argv) {
         bool usedInterop = false;
 
         if (particles::g_particleUI->isActive()) {
-            // ImageArea 裁切 RT 很小: 走 PBO→私有 DX 纹理, 彻底避开 interop 共享采样同步
-            // (共享纹理每展示帧采样会 GL↔DX 同步, 实测锁死 ~100fps)
-            const bool preferPbo =
-                (particleW * particleH) <= (1280 * 1280) && !autoTest;
-            // ---- 零拷贝路径 (仅大 RT / 全屏) ----
-            if (!preferPbo && (s_particleInterop.available || s_particleInterop.dxDevice)) {
+            // 一律优先 interop→Copy 到私有 DEFAULT 纹理再叠加。
+            // 旧逻辑对 ≤1280² 强制 PBO：音乐封套常落在此档 (如 1280×720),
+            // CPU 回读在 softbody CS 同帧下把 part 拉到 ~0.5–1ms, 帧率锁死 ~1k;
+            // 同图大显示走 interop 时 part~0.01ms、~4k。展示帧已不直接采共享纹,
+            // 小 RT 强制 PBO 已无必要。
+            // ---- 零拷贝路径 ----
+            if (s_particleInterop.available || s_particleInterop.dxDevice) {
               if (!s_particleInterop.available)
                 particleInteropOpen(s_particleInterop);
               if (s_particleInterop.available &&
@@ -1681,7 +1733,7 @@ int main(int argc, char **argv) {
               }
             }
 
-            // ---- PBO 路径 (ImageArea 小 RT 默认; 或 interop 失败回退) ----
+            // ---- PBO 路径 (仅 interop 不可用/失败时回退) ----
             if (!usedInterop) {
               int particleBufSize = particleW * particleH * 4;
               if (particleBufSize > s_particleBufSize) {
@@ -1708,6 +1760,18 @@ int main(int argc, char **argv) {
                 if (s_particleTex)
                   dx11UpdateTexture(s_particleTex, s_particleBuf, particleW, particleH);
                 s_particleUseInteropFlip = false;
+              }
+            }
+            {
+              static int s_lastPathW = 0, s_lastPathH = 0;
+              static bool s_lastPathInterop = false;
+              if (rendered && (particleW != s_lastPathW || particleH != s_lastPathH ||
+                               usedInterop != s_lastPathInterop)) {
+                dbgPrint("[particle_path] %s %dx%d\n",
+                         usedInterop ? "interop" : "pbo", particleW, particleH);
+                s_lastPathW = particleW;
+                s_lastPathH = particleH;
+                s_lastPathInterop = usedInterop;
               }
             }
         }
@@ -1750,10 +1814,14 @@ int main(int argc, char **argv) {
         dx11DrawTexturedRectMasked(s_particleTex, ox, oy, ow, oh,
                                    true, s_particleUseInteropFlip, msrv, msrv ? map8 : nullptr);
       }
+      double _tAfterPart = platformGetTime();
+      tPart = _tAfterPart - _tPartStart;
 
       // ImGui 渲染（最上层）
       ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-      t3D = platformGetTime() - t3DStart;
+      double _tAfterImGui = platformGetTime();
+      tImGui = _tAfterImGui - _tAfterPart;
+      t3D = _tAfterImGui - t3DStart;
 
       // 测试回读 — 必须在 Present 之前读取 backbuffer
       // （FLIP_DISCARD swap chain 在 Present 后 backbuffer 内容未定义）
@@ -1805,6 +1873,13 @@ int main(int argc, char **argv) {
         double frameEnd = platformGetTime();
         s_prevFrameTotal = frameEnd - frameStart;
         double frameMs = s_prevFrameTotal * 1000.0;
+        updateFramePerfStats(
+            (float)(tUI * 1000.0), (float)(tHit * 1000.0),
+            (float)(tVideo * 1000.0), (float)(tPlugin * 1000.0),
+            (float)(tPhysics * 1000.0), (float)(tMesh * 1000.0),
+            (float)(tPart * 1000.0), (float)(tImGui * 1000.0),
+            (float)(t3D * 1000.0), (float)(tPresent * 1000.0),
+            (float)frameMs);
         if (frameMs > 100.0) {
           s_slowFrameCount++;
           dbgPrint("[帧时序] SLOW %.0fms (ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f 3d=%.1f pres=%.1f) #%d\n",
@@ -1815,23 +1890,40 @@ int main(int argc, char **argv) {
         static double s_fpsLogTime = 0;
         static double s_sumFrame = 0, s_sumUI = 0, s_sumHit = 0, s_sumVid = 0;
         static double s_sumPlug = 0, s_sumPhys = 0, s_sum3D = 0, s_sumPres = 0;
+        static double s_sumMesh = 0, s_sumPart = 0, s_sumImGui = 0;
         static int s_sumN = 0;
         s_sumFrame += s_prevFrameTotal;
         s_sumUI += tUI; s_sumHit += tHit; s_sumVid += tVideo;
         s_sumPlug += tPlugin; s_sumPhys += tPhysics; s_sum3D += t3D; s_sumPres += tPresent;
+        s_sumMesh += tMesh; s_sumPart += tPart; s_sumImGui += tImGui;
         s_sumN++;
         if ((frameEnd - s_fpsLogTime) > 3.0 && s_sumN > 0) {
           s_fpsLogTime = frameEnd;
           double inv = 1000.0 / (double)s_sumN;
           const char* mode = g_viewer.isMusic ? "music"
               : (g_viewer.isVideo || g_viewer.isAnimatedGif) ? "video" : "image";
+          SoftBodyDebugState sb = getSoftBodyDebugState();
+          const char *sbBackend = sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE");
           dbgPrint("[帧率] mode=%s fps=%.0f avgMs=%.3f "
-                   "(ui=%.3f hit=%.3f vid=%.3f plug=%.3f phys=%.3f 3d=%.3f pres=%.3f n=%d)\n",
+                   "(ui=%.3f hit=%.3f vid=%.3f plug=%.3f phys=%.3f "
+                   "mesh=%.3f part=%.3f imgui=%.3f 3d=%.3f pres=%.3f n=%d) "
+                   "sb(backend=%s forceCPU=%d gpuInit=%d cpuSteps=%llu gpuSteps=%llu "
+                   "active=%d hybrid=%d div=%d particles=%d forceDis=%d gpuActive=%d) "
+                   "wind(br=%.4f/%.4f aw=%.4f/%.4f cl=%.4f/%.4f)\n",
                    mode, g_viewer.fps, s_sumFrame * inv,
                    s_sumUI * inv, s_sumHit * inv, s_sumVid * inv, s_sumPlug * inv,
-                   s_sumPhys * inv, s_sum3D * inv, s_sumPres * inv, s_sumN);
+                   s_sumPhys * inv, s_sumMesh * inv, s_sumPart * inv, s_sumImGui * inv,
+                   s_sum3D * inv, s_sumPres * inv, s_sumN,
+                   sbBackend, (int)sb.forceCPU, (int)sb.gpuInited,
+                   (unsigned long long)sb.cpuSteps, (unsigned long long)sb.gpuSteps,
+                   (int)sb.active, (int)sb.hybridMode, sb.physDiv, sb.particleCount,
+                   (int)sb.clothForceDisable, (int)sb.gpuActive,
+                   getBreezeForceX(), getBreezeForceY(),
+                   getDirectWindForceX(), getDirectWindForceY(),
+                   getClothWindForceX(), getClothWindForceY());
           s_sumFrame = s_sumUI = s_sumHit = s_sumVid = 0;
           s_sumPlug = s_sumPhys = s_sum3D = s_sumPres = 0;
+          s_sumMesh = s_sumPart = s_sumImGui = 0;
           s_sumN = 0;
         }
       }

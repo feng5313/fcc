@@ -26,7 +26,9 @@ set_target_properties(fcc_mpv_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 if(MSVC)
     target_compile_options(fcc_mpv_plugin PRIVATE /utf-8 /W1 /bigobj)
     add_compile_definitions(NOMINMAX)
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+    # 与主程序一致: /MT。勿改 CMAKE_MSVC_RUNTIME_LIBRARY 全局（会污染后续 target）
+    set_target_properties(fcc_mpv_plugin PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
 # Link libmpv
@@ -273,8 +275,9 @@ if(EXISTS "${LUAJIT_LIB}")
     if(MSVC)
         target_compile_options(fcc_lua_plugin PRIVATE /utf-8 /W1 /bigobj /EHa)
         add_compile_definitions(NOMINMAX)
+        # LuaJIT static (msvcbuild.bat static) 使用 /MT(LIBCMT)；须与之匹配，否则 LNK4098
         set_target_properties(fcc_lua_plugin PROPERTIES
-            MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+            MSVC_RUNTIME_LIBRARY "MultiThreaded")
     endif()
 
     # Link LuaJIT static library

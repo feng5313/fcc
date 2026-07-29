@@ -1541,6 +1541,9 @@ static void cb_physics_set_cloth_force_disable(bool disabled) {
 static void cb_physics_set_cloth_wind(bool active, float forceX, float forceY) {
     setClothWind(active, forceX, forceY);
 }
+static void cb_set_bass_burst_drive(float intensity01, float remainSec) {
+    PluginHost::instance().setBassBurstDrive(intensity01, remainSec);
+}
 
 // ---- File operations ----
 #ifdef _WIN32
@@ -2062,6 +2065,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->remove_file_from_list = cb_remove_file_from_list;
     m_hostApi->ui_push_font = cb_ui_push_font;
     m_hostApi->ui_pop_font = cb_ui_pop_font;
+    // v16 — append-only (keep ABI of prior fields stable)
+    m_hostApi->set_bass_burst_drive = cb_set_bass_burst_drive;
 }
 
 // ============================================================================
@@ -2759,6 +2764,23 @@ void PluginHost::getDisplayTextureHandle(unsigned int* handle, int* w, int* h) c
     if (handle) *handle = m_displayTexHandle;
     if (w) *w = m_displayTexW;
     if (h) *h = m_displayTexH;
+}
+
+void PluginHost::setBassBurstDrive(float intensity01, float remainSec) {
+    if (remainSec <= 0.0f) {
+        m_bassBurstIntensity = 0.0f;
+        m_bassBurstRemain = 0.0f;
+        return;
+    }
+    if (intensity01 < 0.0f) intensity01 = 0.0f;
+    if (intensity01 > 1.0f) intensity01 = 1.0f;
+    m_bassBurstIntensity = intensity01;
+    m_bassBurstRemain = remainSec;
+}
+
+float PluginHost::bassBurstEmitMult() const {
+    if (m_bassBurstRemain <= 0.0f) return 1.0f;
+    return 2.0f + 14.0f * m_bassBurstIntensity;
 }
 
 // ---- Physics plugin hooks ----

@@ -148,6 +148,8 @@ int main(int argc, char **argv) {
       noExit = true;
     } else if (strcmp(argv[i], "--no-exit") == 0) {
       noExit = true;
+    } else if (strcmp(argv[i], "--cpu") == 0) {
+      setForceCPUSoftBody(true);
     } else if (strcmp(argv[i], "--shot") == 0) {
       shotMode = true;
       if (i + 1 < argc && argv[i + 1][0] != '-')

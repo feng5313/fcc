@@ -250,11 +250,14 @@ private:
     float m_forceHist[HISTORY_LEN] = {};
     float m_intensityHist[HISTORY_LEN] = {};
     int m_histOffset = 0;
-    float m_histAccumulator = 0;  // 历史采样时间累加器 (固定间隔采样)
+    float m_histAccumulator = 0;
+    float m_analysisAccumulator = 0;  // 历史采样时间累加器 (固定间隔采样)
 
     // 事件冷却 (防止连续触发)
     float m_beatCooldown = 0;
     float m_bassBurstCooldown = 0;
+    // 是否已向 host 推送过 bass drive（用于边沿清零，避免每帧写 0）
+    bool m_bassDrivePushed = false;
 
     // 律动检测历史采样累加器 (fps解耦, 固定60采样/秒)
     float m_beatAccumulator = 0;

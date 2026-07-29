@@ -14,6 +14,7 @@
 #include "particle_textures.h"
 #include "firework_sfx.h"
 #include "log.h"
+#include "../plugins/plugin_host.h"
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -32,6 +33,22 @@
 // GL 4.3+ 函数指针 (compute shader, SSBO)
 // imgui loader只提供基本GL函数, compute shader相关需手动加载
 namespace particles {
+
+namespace {
+bool isBassBurstBoostType(ParticleType t) {
+    return t == ParticleType::Leaf || t == ParticleType::Petal
+        || t == ParticleType::Dandelion || t == ParticleType::Paper
+        || t == ParticleType::Spark;
+}
+int bassBoostedMaxParticles(const EmitterConfig& em, float boost, int poolCap) {
+    if (boost <= 1.001f || !isBassBurstBoostType(em.type))
+        return std::max(em.maxParticles, 1);
+    int n = (int)(em.maxParticles * boost + 0.5f);
+    if (n < 1) n = 1;
+    if (n > poolCap) n = poolCap;
+    return n;
+}
+} // namespace
 
 // 手动加载的GL4.3+函数指针
 typedef void (*PFN_DISPATCHCOMPUTE)(GLuint, GLuint, GLuint);
@@ -635,11 +652,18 @@ void ParticleSystem::uploadEmitterData() {
 
     std::vector<EmitterGPUData> gpuEmitters;
     float totalEmit = 0;
+    const float bassBoost = plugins().bassBurstEmitMult();
+    const bool bassBoosting = bassBoost > 1.001f;
     // 初始填充检测: 活跃粒子数低于总目标的80%时, 新粒子使用随机初始寿命
     // 这样第一批粒子在不同时间死亡 → 连续流动效果, 而非集中涌现后集中消亡
     uint32_t totalAliveLimit = 0;
-    for (auto& em : emitters_)
-        if (em.type < ParticleType::Count) totalAliveLimit += (uint32_t)em.maxParticles;
+    for (auto& em : emitters_) {
+        if (em.type >= ParticleType::Count) continue;
+        if (bassBoosting)
+            totalAliveLimit += (uint32_t)bassBoostedMaxParticles(em, bassBoost, maxParticles_);
+        else
+            totalAliveLimit += (uint32_t)em.maxParticles;
+    }
     bool initialFill = (uint32_t)stats_.activeParticles < (totalAliveLimit * 8 / 10);
 
     for (auto& em : emitters_) {
@@ -652,12 +676,17 @@ void ParticleSystem::uploadEmitterData() {
         if (em.sizeOverride >= 0) tp.sizeBase = em.sizeOverride;
         if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
 
+        const float typeBoost = (bassBoosting && isBassBurstBoostType(em.type)) ? bassBoost : 1.0f;
+        const int effMaxP = bassBoosting
+            ? bassBoostedMaxParticles(em, bassBoost, maxParticles_)
+            : std::max(em.maxParticles, 1);
+
         EmitterGPUData g = {};
         g.posShape[0] = em.posX; g.posShape[1] = em.posY; g.posShape[2] = em.posZ;
         g.posShape[3] = (float)em.shape;
         g.sizeDir[0] = em.sizeX; g.sizeDir[1] = em.sizeY; g.sizeDir[2] = em.sizeZ;
         g.sizeDir[3] = em.colorAlpha; // alpha传递到Emit CS的sizeDir.w
-        g.velParams[0] = (float)std::max(em.maxParticles, 1); // 每发射器活跃上限 (Emit CS)
+        g.velParams[0] = (float)effMaxP; // 每发射器活跃上限 (Emit CS)
         g.typeParams[0] = (float)em.type;
         // textureIndex: emitter中存储的是相对变体索引(0=第一种, 1=第二种...)
         // tp.textureIndex是该类型的atlas基地址(如TEX_PETAL_BASE=10)
@@ -692,7 +721,7 @@ void ParticleSystem::uploadEmitterData() {
         // 本帧发射数量 = emitRate * dt + 小数累积 (防止低发射率丢帧)
         // 全图水波/旧水花: 不发射 GPU 粒子 (高度场另算); emitRate 仅驱动落点频率
         const bool fullscreenWater = (em.type == ParticleType::Ripple || em.type == ParticleType::Splash);
-        em.emitAccumulator += fullscreenWater ? 0.0f : em.emitRate * env_.deltaTime;
+        em.emitAccumulator += fullscreenWater ? 0.0f : em.emitRate * typeBoost * env_.deltaTime;
         int emitThisFrame = (int)em.emitAccumulator;
         em.emitAccumulator -= (float)emitThisFrame;
         if (emitThisFrame < 0) { emitThisFrame = 0; em.emitAccumulator = 0.0f; }
@@ -863,9 +892,14 @@ void ParticleSystem::update(float dt) {
     int totalEmit = stats_.emitAccumulator;
     int emCap = 0;
     bool sparseOk = true;
+    const float bassBoostCs = plugins().bassBurstEmitMult();
+    const bool bassBoostingCs = bassBoostCs > 1.001f;
     for (const auto& em : emitters_) {
         if (em.type >= ParticleType::Count) continue;
-        emCap += std::max(em.maxParticles, 0);
+        if (bassBoostingCs)
+            emCap += bassBoostedMaxParticles(em, bassBoostCs, maxParticles_);
+        else
+            emCap += std::max(em.maxParticles, 0);
         if (em.type == ParticleType::Firework && em.emitRate > 0.0f)
             sparseOk = false;
     }
@@ -1001,9 +1035,15 @@ void ParticleSystem::update(float dt) {
             // aliveLimit: 所有发射器maxParticles的总和(限制活跃粒子总数)
             // 每个发射器的maxParticles表示"该发射器期望的粒子数"，多发射器场景总限制=各发射器之和
             uint32_t aliveLimit = 0;
-            for (auto& em : emitters_)
-                if (em.type < ParticleType::Count)
+            const float bassBoostAlive = plugins().bassBurstEmitMult();
+            const bool bassBoostingAlive = bassBoostAlive > 1.001f;
+            for (auto& em : emitters_) {
+                if (em.type >= ParticleType::Count) continue;
+                if (bassBoostingAlive)
+                    aliveLimit += (uint32_t)bassBoostedMaxParticles(em, bassBoostAlive, maxParticles_);
+                else
                     aliveLimit += (uint32_t)em.maxParticles;
+            }
             emitUBO.aliveLimit = aliveLimit;
             // 时间种子: 每帧使用不同的种子确保GPU发射的随机性
             // xorshift初始状态不能为0, 用单调递增的帧计数+rand组合确保非零且每次不同
