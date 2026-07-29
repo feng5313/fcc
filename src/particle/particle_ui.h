@@ -61,9 +61,6 @@ struct ParticleSettings {
     float fwSfxVolume = 1.0f;
     // 视角: 0=俯视 … 0.5=平视 … 1=仰视
     float viewAngle = 0.5f;
-    // 指定闭合曲线并集 → 限制水波/全部粒子显示范围 (图片级, 各 slot 共享)
-    bool fxCurveClip = false;
-    uint32_t fxCurveBits = 0xFFFFFFFFu; // bit i = 选用第 i 条曲线; 全 1=全选
 };
 
 // 预设效果
@@ -154,11 +151,6 @@ public:
     Scope getScope() const { return scope_; }
     void setScope(Scope s) { scope_ = s; }
     bool isImageAreaScope() const { return scope_ == Scope::ImageArea; }
-    // 曲线区域限制 (水波 + 全部粒子 overlay)
-    bool fxCurveClipEnabled() const { return fxCurveClip_; }
-    uint32_t fxCurveBits() const { return fxCurveBits_; }
-    void setFxCurveClip(bool en) { fxCurveClip_ = en; }
-    void setFxCurveBits(uint32_t bits) { fxCurveBits_ = bits; }
     // 获取当前显示范围（屏幕坐标系：左、上、右、下）
     // FullScreen: 整个屏幕; ImageArea: 当前图片的AABB
     void getScopeRect(float& left, float& top, float& right, float& bottom) const;
@@ -234,8 +226,6 @@ private:
     bool showUI_ = false;
     bool pixelCollision_ = false;
     Scope scope_ = Scope::ImageArea; // 固定为图片区域
-    bool fxCurveClip_ = false;
-    uint32_t fxCurveBits_ = 0xFFFFFFFFu;
 
     // 单粒子类型实时参数 (用于UI调节)
     int selectedType_ = 0;          // 当前选中的粒子类型 (0-13)

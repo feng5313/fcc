@@ -72,6 +72,8 @@ struct SoftBodyDeformer {
   int particleCount = 0; // 物理质点数 = physDiv²
 
   std::vector<SoftBodyCurve> curves;
+  // 人脸/静物线框: 其内部质点绑定(不参与柔体/全图布料变形)
+  std::vector<SoftBodyCurve> bindCurves;
   bool active = false;
   bool fullMeshMode = false; // 无曲线时: 整张图片mesh作为布料(全图布料效果)
   bool hybridMode =
@@ -94,6 +96,9 @@ struct SoftBodyDeformer {
   void rebuildFullMesh();
   void rebuildHybrid(int div);
   void setCurves(const std::vector<struct BezierCurve> &inCurves);
+  void setBindCurves(const std::vector<struct BezierCurve> &inCurves);
+  /// 将人脸/静物区域内质点钉死(invMass=0); freeCount 可选同步扣减
+  void pinBindRegions(int *freeCount = nullptr);
   void setImageBounds(float minX, float maxX, float minY, float maxY);
   void update(float dt, float imageVelX, float imageVelY, float mouseU = -1.0f,
               float mouseV = -1.0f);

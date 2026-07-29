@@ -154,10 +154,8 @@ void I18n::initDefaults() {
     t["物体属性-布料"] = "布料";
     t["物体属性-挂饰"] = "挂饰";
     t["物体属性-人脸"] = "人脸";
-    t["「水面」线框用于限制水波范围; 无水面线框时水波全图适用"] =
-        "「水面」线框用于限制水波范围; 无水面线框时水波全图适用";
-    t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
-        "仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。";
+    t["「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"] =
+        "「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图";
     t["透视效果"] = "透视效果";
     t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
         "0=俯视; 1=立看水平面, 底角20°等腰三角且底边放大覆盖≥半图(下大上小且扁)";
@@ -235,10 +233,8 @@ void I18n::initDefaults() {
     t["物体属性-布料"] = "Cloth";
     t["物体属性-挂饰"] = "Ornament";
     t["物体属性-人脸"] = "Face";
-    t["「水面」线框用于限制水波范围; 无水面线框时水波全图适用"] =
-        "Water curves clip ripples; if none, ripples apply full-image";
-    t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
-        "Particles only inside selected curves. Ripples use curves marked Water.";
+    t["「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"] =
+        "Water: ripple mask. Face/Prop: rigid (no softbody/cloth warp). No water curves → full-image ripples";
     t["透视效果"] = "Perspective";
     t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
         "0=top-down; 1=side view, 20° triangle with enlarged base covering ≥half image";
@@ -856,10 +852,8 @@ void I18n::initDefaults() {
     t["物体属性-布料"] = "布";
     t["物体属性-挂饰"] = "飾り";
     t["物体属性-人脸"] = "顔";
-    t["「水面」线框用于限制水波范围; 无水面线框时水波全图适用"] =
-        "「水面」曲線で波紋範囲を制限; なければ全画面";
-    t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
-        "選択した曲線内のみ粒子を表示。波紋は「水面」曲線で範囲指定。";
+    t["「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"] =
+        "「水面」は波紋範囲; 「顔/静物」は布・ソフトボディで歪まない; 水面なしは全画面";
     t["透视效果"] = "透視効果";
     t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
         "0=俯瞰; 1=水平面を立視、底角20°二等辺(下大上小・扁平)";
@@ -1456,10 +1450,8 @@ void I18n::initDefaults() {
     t["物体属性-布料"] = "Tissu";
     t["物体属性-挂饰"] = "Ornement";
     t["物体属性-人脸"] = "Visage";
-    t["「水面」线框用于限制水波范围; 无水面线框时水波全图适用"] =
-        "Courbes Eau limitent les ondulations; sinon plein écran";
-    t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
-        "Particules dans les courbes cochées. Ondulations = courbes Eau.";
+    t["「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"] =
+        "Eau: masque ondulation. Visage/Accessoire: rigide (pas de déformation tissu). Sans eau → plein écran";
     t["透视效果"] = "Perspective";
     t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
         "0=vue dessus; 1=plan d'eau, triangle 20° (proche grand, loin plat)";
@@ -2064,10 +2056,8 @@ void I18n::initDefaults() {
     t["物体属性-布料"] = "Stoff";
     t["物体属性-挂饰"] = "Schmuck";
     t["物体属性-人脸"] = "Gesicht";
-    t["「水面」线框用于限制水波范围; 无水面线框时水波全图适用"] =
-        "Wasser-Kurven begrenzen Wellen; sonst vollflächig";
-    t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
-        "Partikel nur in gewählten Kurven. Wellen = Wasser-Kurven.";
+    t["「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"] =
+        "Wasser: Wellenmaske. Gesicht/Requisite: starr (kein Stoff-Warp). Ohne Wasser → vollflächig";
     t["透视效果"] = "Perspektive";
     t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
         "0=Draufsicht; 1=Wasserfläche, 20°-Dreieck (nah groß, fern flach)";
@@ -2672,10 +2662,8 @@ void I18n::initDefaults() {
     t["物体属性-布料"] = "Tela";
     t["物体属性-挂饰"] = "Adorno";
     t["物体属性-人脸"] = "Rostro";
-    t["「水面」线框用于限制水波范围; 无水面线框时水波全图适用"] =
-        "Curvas Agua limitan ondas; si no hay, imagen completa";
-    t["仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"] =
-        "Partículas solo en curvas marcadas. Ondas = curvas Agua.";
+    t["「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"] =
+        "Agua: máscara de ondas. Rostro/Accesorio: rígido (sin warp de tela). Sin agua → imagen completa";
     t["透视效果"] = "Perspectiva";
     t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
         "0=cenital; 1=plano de agua, triángulo 20° (cerca grande, lejos plano)";

@@ -1140,6 +1140,8 @@ static void std_plugin_update(double curTime) {
                 && s_hostApi->is_display_overridden()) {
                 pluginLog("[封面] 跳过切图(相同封面): fp='%s' idx=%d label='%s' path='%s'\n",
                           curFp.c_str(), curIdx, curLabel.c_str(), curMusicPath.c_str());
+                if (s_activeHandle && s_activeHandle->player)
+                    s_activeHandle->player->setVideoEnabled(false);
                 // 封面像素未变，但 label/path 可能变了 → 仍需同步 overlay key
                 // 以确保正确的物理曲线(.fcc.json)被加载
                 if (s_hostApi->sync_music_overlay)
@@ -1160,6 +1162,10 @@ static void std_plugin_update(double curTime) {
                 if (s_coverBrowser.getPixels(&px, &w, &h) && px && w > 0 && h > 0) {
                     s_hostApi->set_display_override(px, w, h);
                     s_coverOverrideActive = true;
+                    // 封面已由 display override 提供：关掉 mpv 视频轨，避免 album-art
+                    // 解码 + SW 渲染与 DX11/粒子抢 GPU（图片模式无此开销 → 4000+fps）
+                    if (s_activeHandle && s_activeHandle->player)
+                        s_activeHandle->player->setVideoEnabled(false);
                     s_lastFingerprint = curFp;
                     pluginLog("[封面] 更新封面: idx=%d gen=%d pathChg=%d buildChg=%d label='%s' path='%s' %dx%d\n",
                               curIdx, curBuildGen, (int)pathChanged, (int)buildChanged,
@@ -1190,6 +1196,8 @@ static void std_plugin_update(double curTime) {
     } else if (s_coverOverrideActive) {
         s_hostApi->clear_display_override();
         s_coverOverrideActive = false;
+        if (s_activeHandle && s_activeHandle->player)
+            s_activeHandle->player->setVideoEnabled(true);
         s_lastSentIdx = -2;
         s_lastMusicPath.clear();
         s_lastBuildGen = 0;
@@ -1298,6 +1306,9 @@ static void std_plugin_update(double curTime) {
         airwave::g_airwave.restoreClothOverride();
         if (s_hostApi && s_hostApi->physics_set_cloth_force_disable)
             s_hostApi->physics_set_cloth_force_disable(false);
+        // 离开音乐模式: 恢复视频轨（视频播放需要）
+        if (s_activeHandle && s_activeHandle->player)
+            s_activeHandle->player->setVideoEnabled(true);
         s_lastAirwavePath.clear();
         s_lastUpdateTime = 0;
         s_airwaveAccumulator = 0;

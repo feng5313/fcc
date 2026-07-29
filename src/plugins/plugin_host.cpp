@@ -2715,7 +2715,13 @@ const char* PluginHost::getArgValue(const char* key) const {
 // ---- Display override support ----
 bool PluginHost::setDisplayOverride(const uint8_t* rgba, int w, int h) {
     if (!rgba || w <= 0 || h <= 0) return false;
-    int size = w * h * 4;
+    const size_t size = (size_t)w * (size_t)h * 4u;
+    // 相同像素不递增 version：避免音乐封面重复 set → musicOvrChanged → 柔体连环 rebuild
+    if (m_displayOverrideActive && w == m_displayOverrideW &&
+        h == m_displayOverrideH && m_displayOverridePixels.size() == size &&
+        memcmp(m_displayOverridePixels.data(), rgba, size) == 0) {
+        return true;
+    }
     m_displayOverridePixels.resize(size);
     memcpy(m_displayOverridePixels.data(), rgba, size);
     m_displayOverrideW = w;

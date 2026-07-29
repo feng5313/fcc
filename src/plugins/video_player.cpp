@@ -290,6 +290,14 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     int err = mpv_command(m_mpv, cmd);
     if (err < 0) { dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err)); return false; }
 
+    // loadfile 会重置 file-local 的 vid/audio-display；封面 override 关闭视频轨时须重施加
+    if (!m_videoEnabled) {
+        mpv_set_property_string(m_mpv, "vid", "no");
+        mpv_set_property_string(m_mpv, "audio-display", "no");
+        m_asyncRenderW.store(0, std::memory_order_relaxed);
+        m_asyncRenderH.store(0, std::memory_order_relaxed);
+    }
+
     // loop-file 由 FILE_LOADED 事件处理器设置（mpv 加载新文件后的可靠时机）。
     // m_loop 由面板的 setLoop() 调用提前设置好正确值。
 
@@ -552,6 +560,23 @@ void VideoPlayer::setAid(int id) {
     if (!m_mpv) return;
     if (id <= 0) mpv_set_property_string(m_mpv, "aid", "no");
     else { char buf[16]; snprintf(buf, sizeof(buf), "%d", id); mpv_set_property_string(m_mpv, "aid", buf); }
+}
+
+void VideoPlayer::setVideoEnabled(bool enabled) {
+    if (m_videoEnabled == enabled) return;
+    m_videoEnabled = enabled;
+    if (!m_mpv) return;
+    // vid=no: 停解码器；audio-display=no: 禁止 mpv 把内嵌封面当视频轨再拉起
+    if (enabled) {
+        mpv_set_property_string(m_mpv, "audio-display", "cover");
+        mpv_set_property_string(m_mpv, "vid", "auto");
+    } else {
+        mpv_set_property_string(m_mpv, "vid", "no");
+        mpv_set_property_string(m_mpv, "audio-display", "no");
+        m_asyncRenderW.store(0, std::memory_order_relaxed);
+        m_asyncRenderH.store(0, std::memory_order_relaxed);
+    }
+    dbgPrint("[视频] setVideoEnabled(%d)\n", (int)enabled);
 }
 
 int VideoPlayer::getAid() {

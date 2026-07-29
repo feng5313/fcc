@@ -4,6 +4,7 @@
 #include "music_cover.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <filesystem>
@@ -608,8 +609,21 @@ void MusicCover::updateFingerprint() {
     } else if (item.source == Source::EMBEDDED && item.itemLabel == "fcc.jpg") {
         // 程序内嵌 fcc.jpg：固定标识
         m_fingerprint = "fcc.jpg";
+    } else if (item.source == Source::EMBEDDED) {
+        // 音乐内嵌封面：尺寸+采样校验和，切歌同图可跳过重传 / 避免假 version++
+        uint32_t sum = (uint32_t)item.rawData.size();
+        const size_t n = item.rawData.size();
+        const size_t step = std::max<size_t>(1, n / 64);
+        for (size_t i = 0; i < n; i += step)
+            sum = sum * 16777619u ^ item.rawData[i];
+        char buf[64];
+        if (item.decW > 0 && item.decH > 0)
+            snprintf(buf, sizeof(buf), "E:%ux%u:%08x", (unsigned)item.decW,
+                     (unsigned)item.decH, sum);
+        else
+            snprintf(buf, sizeof(buf), "E:%zu:%08x", n, sum);
+        m_fingerprint = buf;
     } else {
-        // 音乐内嵌封面：不比较，每次都视为不同
         m_fingerprint.clear();
     }
 }

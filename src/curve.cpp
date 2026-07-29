@@ -572,8 +572,6 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.glowB         = pj.value("glowB", ps.glowB);
     ps.fwSfxVolume   = pj.value("fwSfxVolume", ps.fwSfxVolume);
     ps.viewAngle     = pj.value("viewAngle", ps.viewAngle);
-    ps.fxCurveClip   = pj.value("fxCurveClip", ps.fxCurveClip);
-    ps.fxCurveBits   = pj.value("fxCurveBits", ps.fxCurveBits);
     return ps;
 }
 
@@ -843,8 +841,6 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
         p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
         p["fwSfxVolume"] = round6(ps.fwSfxVolume);
         p["viewAngle"] = round6(ps.viewAngle);
-        p["fxCurveClip"] = ps.fxCurveClip;
-        p["fxCurveBits"] = ps.fxCurveBits;
         pArr.push_back(p);
       }
       imgObj["particles"] = pArr;
@@ -1241,8 +1237,6 @@ static std::string serializeSingleImage(
       p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
       p["fwSfxVolume"] = round6(ps.fwSfxVolume);
       p["viewAngle"] = round6(ps.viewAngle);
-        p["fxCurveClip"] = ps.fxCurveClip;
-        p["fxCurveBits"] = ps.fxCurveBits;
       parr.push_back(p);
     }
     obj["particles"] = parr;
@@ -1277,8 +1271,6 @@ static std::string serializeSingleImage(
     p["glowR"] = round6(particle->glowR); p["glowG"] = round6(particle->glowG); p["glowB"] = round6(particle->glowB);
     p["fwSfxVolume"] = round6(particle->fwSfxVolume);
     p["viewAngle"] = round6(particle->viewAngle);
-    p["fxCurveClip"] = particle->fxCurveClip;
-    p["fxCurveBits"] = particle->fxCurveBits;
     obj["particle"] = p;
   }
   // 注意: undo/redo 不写入图片元数据, 仅持久化到 .fcc.json

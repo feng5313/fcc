@@ -904,6 +904,7 @@ void SoftBodyDeformer::rebuild(int div) {
   }
 
   active = !constraints.empty();
+  pinBindRegions(&freeCount);
   computeDomeZ();
   computeRenderVertices();
   dbgPrint("[布料] rebuild: pdiv=%d(渲染=%d), 质点=%zu(自由=%d), 约束=%zu, "
@@ -1262,12 +1263,13 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
   }
 
   active = !constraints.empty();
+  pinBindRegions(&freeCount);
   computeDomeZ();
   computeRenderVertices();
   dbgPrint("[混合] rebuildHybrid: physDiv=%d, 质点=%zu(自由=%d), 约束=%zu, "
-           "曲线=%zu\n",
+           "曲线=%zu 绑定=%zu\n",
            pdiv, activeIndices.size(), freeCount, constraints.size(),
-           curves.size());
+           curves.size(), bindCurves.size());
 }
 
 // ============================================================================
@@ -1456,45 +1458,81 @@ void SoftBodyDeformer::rebuildFullMesh() {
   }
 
   active = !constraints.empty();
+  pinBindRegions(&freeCount);
   computeRenderVertices();
-  dbgPrint("[全图布料] rebuildFullMesh: physDiv=%d, 质点=%zu(全部自由), "
-           "约束=%zu, scale=%.3f, renderDiv=%d\n",
-           pdiv, activeIndices.size(), constraints.size(), scale, meshDiv);
+  dbgPrint("[全图布料] rebuildFullMesh: physDiv=%d, 质点=%zu(自由=%d), "
+           "约束=%zu, scale=%.3f, renderDiv=%d 绑定=%zu\n",
+           pdiv, activeIndices.size(), freeCount, constraints.size(), scale,
+           meshDiv, bindCurves.size());
 }
 
 // ============================================================================
-// setCurves
+// setCurves / setBindCurves / pinBindRegions
 // ============================================================================
+static SoftBodyCurve makeSoftBodyCurveFromBezier(const BezierCurve &c) {
+  SoftBodyCurve sc;
+  sc.physics = c.physics;
+  sc.densePath = sampleClosedCurve(c.anchors, 16);
+  sc.bbMin = ImVec2(1e9f, 1e9f);
+  sc.bbMax = ImVec2(-1e9f, -1e9f);
+  sc.centroid = ImVec2(0, 0);
+  for (const auto &a : sc.densePath) {
+    sc.bbMin.x = std::min(sc.bbMin.x, a.x);
+    sc.bbMax.x = std::max(sc.bbMax.x, a.x);
+    sc.bbMin.y = std::min(sc.bbMin.y, a.y);
+    sc.bbMax.y = std::max(sc.bbMax.y, a.y);
+  }
+  for (const auto &a : c.anchors) {
+    sc.centroid.x += a.x;
+    sc.centroid.y += a.y;
+  }
+  int n = (int)c.anchors.size();
+  sc.centroid.x /= n;
+  sc.centroid.y /= n;
+  sc.radiusX = (sc.bbMax.x - sc.bbMin.x) * 0.5f;
+  sc.radiusY = (sc.bbMax.y - sc.bbMin.y) * 0.5f;
+  sc.centerNDC =
+      ImVec2(sc.centroid.x * 2.0f - 1.0f, sc.centroid.y * 2.0f - 1.0f);
+  return sc;
+}
+
 void SoftBodyDeformer::setCurves(const std::vector<BezierCurve> &inCurves) {
   curves.clear();
   for (const auto &c : inCurves) {
     // 非布料属性线框不参与柔体计算
     if (!curveParticipatesInSoftbody(c) || c.anchors.size() < 3)
       continue;
-    SoftBodyCurve sc;
-    sc.physics = c.physics; // 复制线框独立物理参数
-    sc.densePath = sampleClosedCurve(c.anchors, 16);
-    sc.bbMin = ImVec2(1e9f, 1e9f);
-    sc.bbMax = ImVec2(-1e9f, -1e9f);
-    sc.centroid = ImVec2(0, 0);
-    for (const auto &a : sc.densePath) {
-      sc.bbMin.x = std::min(sc.bbMin.x, a.x);
-      sc.bbMax.x = std::max(sc.bbMax.x, a.x);
-      sc.bbMin.y = std::min(sc.bbMin.y, a.y);
-      sc.bbMax.y = std::max(sc.bbMax.y, a.y);
-    }
-    for (const auto &a : c.anchors) {
-      sc.centroid.x += a.x;
-      sc.centroid.y += a.y;
-    }
-    int n = (int)c.anchors.size();
-    sc.centroid.x /= n;
-    sc.centroid.y /= n;
-    sc.radiusX = (sc.bbMax.x - sc.bbMin.x) * 0.5f;
-    sc.radiusY = (sc.bbMax.y - sc.bbMin.y) * 0.5f;
-    sc.centerNDC =
-        ImVec2(sc.centroid.x * 2.0f - 1.0f, sc.centroid.y * 2.0f - 1.0f);
-    curves.push_back(std::move(sc));
+    curves.push_back(makeSoftBodyCurveFromBezier(c));
+  }
+}
+
+void SoftBodyDeformer::setBindCurves(const std::vector<BezierCurve> &inCurves) {
+  bindCurves.clear();
+  for (const auto &c : inCurves) {
+    if (!curveBindsSoftbodyParticles(c) || c.anchors.size() < 3)
+      continue;
+    bindCurves.push_back(makeSoftBodyCurveFromBezier(c));
+  }
+}
+
+void SoftBodyDeformer::pinBindRegions(int *freeCount) {
+  if (bindCurves.empty() || physDiv < 2 || particles.empty())
+    return;
+  CurveAttrGrids attr;
+  buildCurveAttrGrids(attr, bindCurves, physDiv, imgMinX, imgMaxX, imgMinY,
+                      imgMaxY, /*bitShift=*/0);
+  for (int idx = 0; idx < particleCount; idx++) {
+    if (attr.bestCurve[idx] < 0)
+      continue;
+    auto &p = particles[idx];
+    if (freeCount && p.invMass > 0)
+      (*freeCount)--;
+    p.invMass = 0;
+    p.boundaryFade = 0;
+    p.px = p.restX;
+    p.py = p.restY;
+    p.prevX = p.restX;
+    p.prevY = p.restY;
   }
 }
 
@@ -2139,6 +2177,7 @@ void SoftBodyDeformer::reset() {
 // ============================================================================
 void SoftBodyDeformer::clear() {
   curves.clear();
+  bindCurves.clear();
   constraints.clear();
   activeIndices.clear();
   active = false;

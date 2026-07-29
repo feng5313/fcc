@@ -1,8 +1,9 @@
 @echo off
 cd /d "%~dp0"
 
-rem Usage: build.bat [Release|RelWithDebInfo|Debug]
-set "BUILD_CONFIG=Release"
+rem Usage: build.bat [Release or RelWithDebInfo or Debug]
+rem Default RelWithDebInfo: optimized build with PDB for profiling
+set "BUILD_CONFIG=RelWithDebInfo"
 if not "%~1"=="" set "BUILD_CONFIG=%~1"
 
 rem === Setup MSVC environment ===
@@ -74,6 +75,8 @@ if /I "%BUILD_CONFIG%"=="Release" (
     if exist "C:\Tools\fcc\fcc.pdb" del /f /q "C:\Tools\fcc\fcc.pdb" >nul 2>&1
 ) else (
     copy /y %BUILD_CONFIG%\fcc.pdb "C:\Tools\fcc\fcc.pdb" >nul 2>&1
+    if exist "%BUILD_CONFIG%\plugins\fcc_mpv_plugin.pdb" copy /y "%BUILD_CONFIG%\plugins\fcc_mpv_plugin.pdb" "C:\Tools\fcc\plugins\" >nul 2>&1
+    if exist "%BUILD_CONFIG%\plugins\fcc_lua_plugin.pdb" copy /y "%BUILD_CONFIG%\plugins\fcc_lua_plugin.pdb" "C:\Tools\fcc\plugins\" >nul 2>&1
 )
 rem Plugin DLLs
 if not exist "C:\Tools\fcc\plugins" mkdir "C:\Tools\fcc\plugins"

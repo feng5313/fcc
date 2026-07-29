@@ -566,37 +566,12 @@ void ParticleUI::updateAndRender(float dt) {
 #endif
 
     Environment& env = g_particleSystem->getEnvironment();
-    // 风向: (3-clock)*30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
-    float windAngleDeg;
-    if (windDirection_ < 0.5f) {
-        windAngleDeg = (float)(rand() % 360);
-    } else {
-        windAngleDeg = (3.0f - windDirection_) * 30.0f;
-    }
-    float windRad = windAngleDeg * 3.14159265f / 180.0f;
-    env.windBaseX = cosf(windRad) * windStrength_;
-    env.windBaseY = sinf(windRad) * windStrength_;
-    env.windBaseZ = 0.0f;
     env.windTurbulence = turbulence_;
     g_particleSystem->setViewAngle(viewAngle_);
 
-    // === 叠加微风+声浪力 (粒子系统接收三个风力源的叠加效果) ===
-    // 微风/声浪坐标系: +Y=下(物理空间); 粒子世界坐标系: +Y=上 → Y轴需翻转
-    // 系数使用per-image持久化值(breezeScale_/airwaveScale_), 若为0则使用全局默认值
-    {
-        float bs = (breezeScale_ > 0.0f) ? breezeScale_ : g_config.particleBreezeScale;
-        float as = (airwaveScale_ > 0.0f) ? airwaveScale_ : g_config.particleAirwaveScale;
-        float breezeX = getBreezeForceX() * bs;
-        float breezeY = -getBreezeForceY() * bs; // Y轴翻转
-
-        float airwaveX = getDirectWindForceX() * as;
-        float airwaveY = -getDirectWindForceY() * as; // Y轴翻转
-
-        env.windBaseX += breezeX + airwaveX;
-        env.windBaseY += breezeY + airwaveY;
-    }
-
     // === 视图增量: ImageArea FBO=图片AABB → 平移由 DX 叠加矩形承担, 世界内仅缩放 ===
+    // 注意: 面板风+微风+声浪必须在 syncAllEmitterTransforms 之后、update 之前写入。
+    // 966d15a 起每帧 sync 曾调用 setupEnvironment() 重写 windBase, 把外部风力抹掉。
     env.viewScale = 1.0f;
     env.viewPivotX = 0.0f;
     env.viewPivotY = 0.0f;
@@ -658,6 +633,29 @@ void ParticleUI::updateAndRender(float dt) {
         env.boundMinZ = -800.0f;
         env.boundMaxZ = 800.0f;
         env.groundY = -screenH_ * 0.5f;
+    }
+
+    // === 写入本帧最终风力 (必须在 sync 之后、update 之前) ===
+    // 风向: (3-clock)*30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
+    {
+        float windAngleDeg;
+        if (windDirection_ < 0.5f) {
+            windAngleDeg = (float)(rand() % 360);
+        } else {
+            windAngleDeg = (3.0f - windDirection_) * 30.0f;
+        }
+        float windRad = windAngleDeg * 3.14159265f / 180.0f;
+        env.windBaseX = cosf(windRad) * windStrength_;
+        env.windBaseY = sinf(windRad) * windStrength_;
+        env.windBaseZ = 0.0f;
+        env.windTurbulence = turbulence_;
+
+        // 叠加微风+声浪: 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
+        // 系数: per-image breezeScale_/airwaveScale_, 0 则用全局默认
+        float bs = (breezeScale_ > 0.0f) ? breezeScale_ : g_config.particleBreezeScale;
+        float as = (airwaveScale_ > 0.0f) ? airwaveScale_ : g_config.particleAirwaveScale;
+        env.windBaseX += getBreezeForceX() * bs + getDirectWindForceX() * as;
+        env.windBaseY += -(getBreezeForceY() * bs + getDirectWindForceY() * as);
     }
 
     g_particleSystem->update(dt);
@@ -774,49 +772,6 @@ void ParticleUI::renderUI() {
             rebuildCurrentSlotEmitter();
         } else {
             clearEmitters(); // 仅清除当前slot的发射器, 其它slot继续发射
-        }
-    }
-
-    // === 曲线区域限制 (图片级: 水波 + 全部粒子) ===
-    {
-        extern OverlayState g_overlay;
-        if (ImGui::Checkbox(TI(u8"曲线区域限制", "##fxcurve").c_str(), &fxCurveClip_)) {
-            if (fxCurveClip_ && fxCurveBits_ == 0) {
-                // 首次打开且未选: 默认全选已有曲线
-                const auto& curves = g_overlay.currentCurves();
-                for (size_t i = 0; i < curves.size() && i < 32; i++)
-                    fxCurveBits_ |= (1u << i);
-                if (fxCurveBits_ == 0)
-                    fxCurveBits_ = 0xFFFFFFFFu;
-            }
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", _(u8"仅在勾选的闭合曲线内显示粒子。水波范围由线框「物体属性=水面」决定。"));
-        if (fxCurveClip_) {
-            const auto& curves = g_overlay.currentCurves();
-            if (curves.empty()) {
-                ImGui::TextDisabled("%s", _(u8"当前图尚无曲线"));
-            } else {
-                ImGui::Indent();
-                if (ImGui::SmallButton(TI(u8"全选", "##fxall").c_str())) {
-                    fxCurveBits_ = 0;
-                    for (size_t i = 0; i < curves.size() && i < 32; i++)
-                        fxCurveBits_ |= (1u << i);
-                }
-                ImGui::SameLine();
-                if (ImGui::SmallButton(TI(u8"全不选", "##fxnone").c_str()))
-                    fxCurveBits_ = 0;
-                for (size_t i = 0; i < curves.size() && i < 32; i++) {
-                    bool on = ((fxCurveBits_ >> i) & 1u) != 0;
-                    char buf[64];
-                    snprintf(buf, sizeof(buf), "%s %zu##fxc%zu", _(u8"曲线"), i + 1, i);
-                    if (ImGui::Checkbox(buf, &on)) {
-                        if (on) fxCurveBits_ |= (1u << i);
-                        else fxCurveBits_ &= ~(1u << i);
-                    }
-                }
-                ImGui::Unindent();
-            }
         }
     }
 
@@ -1756,8 +1711,6 @@ ParticleSettings ParticleUI::getSettings() const {
     s.glowR = glowR_; s.glowG = glowG_; s.glowB = glowB_;
     s.fwSfxVolume = fwSfxVolume_;
     s.viewAngle = viewAngle_;
-    s.fxCurveClip = fxCurveClip_;
-    s.fxCurveBits = fxCurveBits_;
     return s;
 }
 
@@ -1810,8 +1763,6 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
         else if (h01 < 5.0f/6.0f) { glowR_=X+M; glowG_=M;   glowB_=C+M; }
         else                      { glowR_=C+M; glowG_=M;   glowB_=X+M; }
     }
-    fxCurveClip_ = s.fxCurveClip;
-    fxCurveBits_ = s.fxCurveBits;
 }
 
 void ParticleUI::applyEmitterPose(const ParticleSettings& s, EmitterConfig& e) const {
@@ -1905,7 +1856,12 @@ void ParticleUI::syncAllEmitterTransforms() {
     // 图片拖动/缩放后: 粒子靠 viewDelta 跟随, 但发射器若停在旧世界坐标,
     // 新粒子会在图外生成并被边界立刻回收 → 短寿命的第2+配置表现为"停发"
     if (!g_particleSystem) return;
-    setupEnvironment();
+    // 只刷新 scope 供 applyEmitterPose 使用。禁止调用 setupEnvironment():
+    // 它会重写 windBase, 抹掉 updateAndRender 叠加的微风/声浪 (根因自 966d15a)。
+    scopeW_ = (float)screenW_;
+    scopeH_ = (float)screenH_;
+    scopeOffX_ = 0.0f;
+    scopeOffY_ = 0.0f;
 
     extern OverlayState g_overlay;
     auto it = g_overlay.imageParticles.find(g_overlay.currentImage);

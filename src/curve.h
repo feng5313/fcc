@@ -63,6 +63,11 @@ inline bool curveParticipatesInSoftbody(const BezierCurve &c) {
   return c.objectKind == ObjectKind::Cloth;
 }
 
+/// 「人脸/静物」线框内柔体质点绑定(invMass=0), 不被柔体/全图布料扭曲
+inline bool curveBindsSoftbodyParticles(const BezierCurve &c) {
+  return c.objectKind == ObjectKind::Face || c.objectKind == ObjectKind::Prop;
+}
+
 inline size_t countSoftbodyCurves(const std::vector<BezierCurve> &curves) {
   size_t n = 0;
   for (const auto &c : curves)
@@ -73,6 +78,18 @@ inline size_t countSoftbodyCurves(const std::vector<BezierCurve> &curves) {
 
 inline bool hasSoftbodyCurves(const std::vector<BezierCurve> &curves) {
   return countSoftbodyCurves(curves) > 0;
+}
+
+inline size_t countBindCurves(const std::vector<BezierCurve> &curves) {
+  size_t n = 0;
+  for (const auto &c : curves)
+    if (curveBindsSoftbodyParticles(c) && c.anchors.size() >= 3)
+      ++n;
+  return n;
+}
+
+inline bool hasBindCurves(const std::vector<BezierCurve> &curves) {
+  return countBindCurves(curves) > 0;
 }
 
 /// 当前图中「水面」线框 bit 掩码 (bit i = 第 i 条); 0 = 无水面 → 水波全图

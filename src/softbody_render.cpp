@@ -125,6 +125,7 @@ namespace {
 bool s_initialized = false;
 float s_prevOffX = 0, s_prevOffY = 0;
 size_t s_lastCurveCount = (size_t)-1;
+size_t s_lastBindCount = (size_t)-1;
 std::string s_lastImage;
 int s_meshDiv = 0;
 float s_smoothVelX = 0, s_smoothVelY = 0;
@@ -360,10 +361,11 @@ bool checkSoftBodyRebuild() {
 
   // sbEnabled只控制布料(曲线), 不控制全图布料
   // sbEnabled=false: 跳过曲线布料, 全图布料照常
-  // 仅「布料」属性线框参与柔体；水面/天空等不计入
+  // 仅「布料」属性线框参与柔体；「人脸/静物」单独绑定防全图布料扭曲
   const auto &curves = g_overlay.currentCurves();
   bool sbOn = g_config.sbEnabled;
   size_t curCount = sbOn ? countSoftbodyCurves(curves) : 0;
+  size_t bindCount = countBindCurves(curves);
   bool imgChanged = g_overlay.currentImage != s_lastImage;
 
   SBConfigSnapshot curConfig = snapshotConfig();
@@ -433,8 +435,10 @@ bool checkSoftBodyRebuild() {
   }
 
   bool needRebuild = false;
-  if (curCount != s_lastCurveCount || imgChanged || musicOvrChanged) {
+  if (curCount != s_lastCurveCount || bindCount != s_lastBindCount ||
+      imgChanged || musicOvrChanged) {
     s_lastCurveCount = curCount;
+    s_lastBindCount = bindCount;
     s_lastImage = g_overlay.currentImage;
     needRebuild = true;
   }
@@ -577,12 +581,16 @@ bool checkSoftBodyRebuild() {
     int meshDiv = s_meshDiv;
     bool hybrid = hasCurves;
     bool cloth = !hasCurves && clothActive;
-    // 仅传入布料属性线框；setCurves 内也会再过滤一层
+    // 布料属性 → 柔体; 人脸/静物 → 绑定(区域内不被全图布料扭曲)
     std::vector<BezierCurve> curvesCopy;
+    std::vector<BezierCurve> bindCopy;
     curvesCopy.reserve(curves.size());
+    bindCopy.reserve(curves.size());
     for (const auto &c : curves) {
       if (curveParticipatesInSoftbody(c))
         curvesCopy.push_back(c);
+      else if (curveBindsSoftbodyParticles(c))
+        bindCopy.push_back(c);
     }
 
 #ifdef FCC_USE_DX11
@@ -627,6 +635,7 @@ bool checkSoftBodyRebuild() {
           g_softbody.hybridMode = false;
           g_softbody.fullMeshMode = true;
           g_softbody.setCurves({});
+          g_softbody.setBindCurves(bindCopy);
           g_softbody.setImageBounds(
               std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
               std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
@@ -635,10 +644,10 @@ bool checkSoftBodyRebuild() {
           double tRb = platformGetTime();
           g_softbody.rebuild(meshDiv);
           g_softbody.computeRenderVertices();
-          dbgPrint("[物理rebuild] 同步cloth: %.1fms physDiv=%d 质点=%d 约束=%zu\n",
+          dbgPrint("[物理rebuild] 同步cloth: %.1fms physDiv=%d 质点=%d 约束=%zu 绑定=%zu\n",
                    (platformGetTime() - tRb) * 1000.0,
                    g_softbody.physDiv, g_softbody.particleCount,
-                   g_softbody.constraints.size());
+                   g_softbody.constraints.size(), g_softbody.bindCurves.size());
 
           if (render::g_backend && g_mesh != render::INVALID_MESH &&
               g_softbody.vertexCount > 0)
@@ -680,18 +689,20 @@ bool checkSoftBodyRebuild() {
       const float imgMaxY = std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f);
 
       std::thread([meshDiv, gen, applyImpulse, imgMinX, imgMaxX, imgMinY,
-                   imgMaxY, curvesCopy = std::move(curvesCopy)]() {
+                   imgMaxY, curvesCopy = std::move(curvesCopy),
+                   bindCopy = std::move(bindCopy)]() {
         SoftBodyDeformer local;
         local.hybridMode = true;
         local.fullMeshMode = true;
         local.applyImpulse = applyImpulse;
         local.setCurves(curvesCopy);
+        local.setBindCurves(bindCopy);
         local.setImageBounds(imgMinX, imgMaxX, imgMinY, imgMaxY);
         double tRb = platformGetTime();
         local.rebuild(meshDiv);
         local.computeRenderVertices();
-        dbgPrint("[rebuild计时] hybrid异步段: %.1fms\n",
-                 (platformGetTime() - tRb) * 1000.0);
+        dbgPrint("[rebuild计时] hybrid异步段: %.1fms (绑定=%zu)\n",
+                 (platformGetTime() - tRb) * 1000.0, local.bindCurves.size());
 
         std::lock_guard<std::mutex> lk(s_rebuildMutex);
         if (gen == s_rebuildGen.load(std::memory_order_acquire)) {
@@ -723,11 +734,19 @@ bool checkSoftBodyRebuild() {
     } else {
       s_rebuildResultReady.store(false, std::memory_order_release);
       if (s_rebuildPending.load(std::memory_order_acquire)) {
-        // 完成期间又来了新请求：丢弃本次结果，下一帧靠 textureId 清零强制 rebuild
+        // 完成期间又有新请求: 先应用当前结果恢复可交互状态, 再标记下一帧重建。
+        // 禁止清 s_lastTextureId / 置 awaiting：清 texture 跟踪会令每帧
+        // textureChanged→rebuild→pending 连环风暴；awaiting 会跳过物理。
         s_rebuildPending.store(false, std::memory_order_release);
-        s_lastTextureId = (ImTextureID)0;
-        s_gpuUploaded = true;
-        s_awaitingAsyncRebuild = true;
+        s_gpuUploaded = false;
+        s_awaitingAsyncRebuild = false;
+        if (render::g_backend && g_mesh != render::INVALID_MESH &&
+            g_softbody.vertexCount > 0)
+          render::g_backend->updateMeshVertices(
+              g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+        uploadToGPU();
+        s_lastCurveCount = (size_t)-1; // 下一帧按当前参数再 rebuild
+        s_lastBindCount = (size_t)-1;
       } else {
         s_gpuUploaded = false;
         s_awaitingAsyncRebuild = false;
@@ -743,8 +762,9 @@ bool checkSoftBodyRebuild() {
   if (!s_rebuildRunning.load(std::memory_order_acquire) &&
       s_rebuildPending.load(std::memory_order_acquire)) {
     s_rebuildPending.store(false, std::memory_order_release);
-    s_lastTextureId = (ImTextureID)0;
-    s_awaitingAsyncRebuild = true;
+    s_lastCurveCount = (size_t)-1;
+    s_lastBindCount = (size_t)-1;
+    // 不清 s_lastTextureId、不置 awaitingAsyncRebuild（同上，避免风暴/跳物理）
   }
   if (s_useGPU.load(std::memory_order_acquire) && g_softbody.active && !s_gpuUploaded) {
     std::lock_guard<std::mutex> lk(s_rebuildMutex);

@@ -157,7 +157,7 @@ static PFN_CHECKFRAMEBUFFERSTATUS myCheckFramebufferStatus = nullptr;
 #define GL_TRIANGLES 0x0004
 #endif
 #ifndef GL_LEQUAL
-#define GL_LEQUAL 0x0103
+#define GL_LEQUAL 0x0203  // was wrongly 0x0103 → glDepthFunc GL_INVALID_ENUM every frame
 #endif
 #ifndef GL_DEPTH_TEST
 #define GL_DEPTH_TEST 0x0B71
@@ -857,12 +857,25 @@ void ParticleSystem::update(float dt) {
     envUBO.boundsMax[1] = env_.boundMaxY;
     envUBO.boundsMax[2] = env_.boundMaxZ;
     envUBO.boundsMax[3] = env_.viewPivotY; // 缩放枢轴 Y
-    // CS处理范围: 处理全部粒子
-    // 旧方案使用csRange优化(只处理活跃范围), 但当粒子死亡回收到高索引时,
-    // freeList[slot]=idx 受 slot<csRange 保护导致索引丢失 → 第二批粒子无法发射
-    // compute shader对死亡粒子(life<=0)立即return, 开销极小, 直接处理全部更安全
+    // CS 处理范围: 与 renderInstanceCount_ 同理
+    // 无烟花时活跃粒子在低索引，按发射器容量裁剪可避免每帧扫满池 1M
+    // 有烟花时环形抢槽会写高索引 → 必须满池 (否则 freeList 回收会被 csRange 截断)
     int totalEmit = stats_.emitAccumulator;
+    int emCap = 0;
+    bool sparseOk = true;
+    for (const auto& em : emitters_) {
+        if (em.type >= ParticleType::Count) continue;
+        emCap += std::max(em.maxParticles, 0);
+        if (em.type == ParticleType::Firework && em.emitRate > 0.0f)
+            sparseOk = false;
+    }
+    int alive = std::max(stats_.activeParticles, 0);
     int csRange = maxParticles_;
+    if (sparseOk) {
+        csRange = std::max(emCap, alive) * 2 + 256;
+        if (csRange < 512) csRange = 512;
+        if (csRange > maxParticles_) csRange = maxParticles_;
+    }
 
     envUBO.frameParams[0] = dt;
     envUBO.frameParams[1] = (float)csRange; // CS只处理[0, csRange)范围的粒子
@@ -1093,8 +1106,25 @@ void ParticleSystem::update(float dt) {
         typeMask |= s_stickyTypes;
     }
     drawTypeMask_ = typeMask ? typeMask : 0u;
-    // 实例数仍须覆盖池索引 (粒子稀疏分布); 靠类型跳过砍掉无用 pass
-    renderInstanceCount_ = maxParticles_;
+    // 与上方 CS csRange 同一套上界 (无烟花时低索引密集)
+    {
+        int emCap = 0;
+        bool sparseOk = true;
+        for (const auto& em : emitters_) {
+            if (em.type >= ParticleType::Count) continue;
+            emCap += std::max(em.maxParticles, 0);
+            if (em.type == ParticleType::Firework && em.emitRate > 0.0f)
+                sparseOk = false;
+        }
+        if ((typeMask & (1u << 13)) != 0)
+            sparseOk = false;
+        int alive = std::max(stats_.activeParticles, 0);
+        int need = std::max(emCap, alive) * 2 + 256;
+        if (need < 512) need = 512;
+        if (!sparseOk || need > maxParticles_)
+            need = maxParticles_;
+        renderInstanceCount_ = need;
+    }
 
     glUseProgram(0);
 }

@@ -1068,8 +1068,8 @@ int main(int argc, char **argv) {
 
   // 帧时序诊断
   static int s_slowFrameCount = 0;
-  // 阶段计时（仅慢帧输出）
-  double tPlugin = 0, tPhysics = 0, t3D = 0, tPresent = 0, tVideo = 0;
+  // 阶段计时
+  double tPlugin = 0, tPhysics = 0, t3D = 0, tPresent = 0, tVideo = 0, tUI = 0, tHit = 0;
 
   // 自适应物理步数：根据上一帧总耗时动态限制物理步数
   // 防止GPU管线饱和 → D3D11内部同步阻塞CPU → 死亡螺旋
@@ -1086,6 +1086,7 @@ int main(int argc, char **argv) {
 
   while (running) {
     double frameStart = platformGetTime();
+    tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
 
     // ── auto-test: 每帧最先执行，不受异常影响 ──
     if (autoTest) {
@@ -1143,7 +1144,9 @@ int main(int argc, char **argv) {
     double curTime = platformGetTime();
 
     // 更新窗口交互区域(在processWin32Input之前,确保WindowFromPoint使用当前区域)
+    double _tHitStart = platformGetTime();
     updateWindowHitRegion();
+    tHit = platformGetTime() - _tHitStart;
 
     processWin32Input(curTime);
 
@@ -1348,7 +1351,9 @@ int main(int argc, char **argv) {
         }
       }
 
+      double _tUIStart = platformGetTime();
       renderFrame();
+      tUI = platformGetTime() - _tUIStart;
 
       if (g_logPositions && g_viewer.dimsLoaded) {
         float cx, cy;
@@ -1424,9 +1429,10 @@ int main(int argc, char **argv) {
       bool displayOverridden = plugins().isDisplayOverridden();
 
       // 媒体（视频/GIF/音乐）：渲染到纹理
-      // 音乐模式下即使display override也要调用renderVideoFrame处理mpv事件
-      // （position/duration等属性更新依赖processMpvEvents，在renderToSW中调用）
-      bool skipVideoRender = displayOverridden && !g_viewer.isMusic;
+      // 有 display override（含音乐封面）时跳过 SW 视频路径。
+      // mpv 事件已在专用渲染线程 processMpvEvents；封面 override 激活时插件侧会
+      // vid=no，无需再 renderToSW 去“钉尺寸”。
+      bool skipVideoRender = displayOverridden;
       if (!skipVideoRender && g_viewer.mediaInitialized &&
           (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
         double _tVideoStart = platformGetTime();
@@ -1445,14 +1451,8 @@ int main(int argc, char **argv) {
         uint32_t waterBits = waterSurfaceCurveBits();
         fxcurvemask::sync(fxcurvemask::Slot::Ripple, waterBits != 0, waterBits);
       }
-      // 粒子 overlay mask: 粒子面板「曲线区域限制」
-      if (particles::g_particleUI) {
-        fxcurvemask::sync(fxcurvemask::Slot::Particle,
-                          particles::g_particleUI->fxCurveClipEnabled(),
-                          particles::g_particleUI->fxCurveBits());
-      } else {
-        fxcurvemask::sync(fxcurvemask::Slot::Particle, false, 0);
-      }
+      // 粒子 overlay 不再做曲线区域限制 (全图)
+      fxcurvemask::sync(fxcurvemask::Slot::Particle, false, 0);
 
       // Full-image ripples (jquery.ripples): distort+replace image+softbody RT before particle overlay.
       // Must NOT be a particle FBO alpha blend cover.
@@ -1697,18 +1697,10 @@ int main(int argc, char **argv) {
         s_particleTexW = 0; s_particleTexH = 0;
       }
 
-      // 粒子纹理叠加: ImageArea 只混合图片矩形; 可选曲线 mask
+      // 粒子纹理叠加: ImageArea 只混合图片矩形
       if (s_particleTex) {
         float map8[8] = {};
         ID3D11ShaderResourceView* msrv = nullptr;
-        if (fxcurvemask::active(fxcurvemask::Slot::Particle)) {
-          auto m = fxcurvemask::currentImageMap(fxcurvemask::Slot::Particle);
-          map8[0] = m.useMask;
-          map8[2] = m.centerX; map8[3] = m.centerY;
-          map8[4] = m.dispW;   map8[5] = m.dispH;
-          map8[6] = m.cosR;    map8[7] = m.sinR;
-          msrv = fxcurvemask::srv(fxcurvemask::Slot::Particle);
-        }
         int ox = s_overlayX, oy = s_overlayY, ow = s_overlayW, oh = s_overlayH;
         // ImageArea 已算好图片像素矩形; 勿因「铺满屏」误判回退成全屏
         if (ow <= 0 || oh <= 0) {
@@ -1774,17 +1766,32 @@ int main(int argc, char **argv) {
         double frameMs = s_prevFrameTotal * 1000.0;
         if (frameMs > 100.0) {
           s_slowFrameCount++;
-          dbgPrint("[帧时序] SLOW %.0fms (vid=%.1f plug=%.1f phys=%.1f 3d=%.1f pres=%.1f steps=%d) #%d\n",
-                   frameMs, tVideo * 1000.0, tPlugin * 1000.0, tPhysics * 1000.0,
-                   t3D * 1000.0, tPresent * 1000.0, s_physStepsThisFrame, s_slowFrameCount);
+          dbgPrint("[帧时序] SLOW %.0fms (ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f 3d=%.1f pres=%.1f) #%d\n",
+                   frameMs, tUI * 1000.0, tHit * 1000.0, tVideo * 1000.0, tPlugin * 1000.0,
+                   tPhysics * 1000.0, t3D * 1000.0, tPresent * 1000.0, s_slowFrameCount);
         }
-        // 视频播放时每3秒输出一次帧率统计
+        // 3秒窗口累加均值（单帧常因精度显示成 0.0，掩盖音乐路径真实开销）
         static double s_fpsLogTime = 0;
-        if ((g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic) && (frameEnd - s_fpsLogTime) > 3.0) {
+        static double s_sumFrame = 0, s_sumUI = 0, s_sumHit = 0, s_sumVid = 0;
+        static double s_sumPlug = 0, s_sumPhys = 0, s_sum3D = 0, s_sumPres = 0;
+        static int s_sumN = 0;
+        s_sumFrame += s_prevFrameTotal;
+        s_sumUI += tUI; s_sumHit += tHit; s_sumVid += tVideo;
+        s_sumPlug += tPlugin; s_sumPhys += tPhysics; s_sum3D += t3D; s_sumPres += tPresent;
+        s_sumN++;
+        if ((frameEnd - s_fpsLogTime) > 3.0 && s_sumN > 0) {
           s_fpsLogTime = frameEnd;
-          dbgPrint("[帧率] fps=%.0f frameMs=%.1f (vid=%.1f plug=%.1f phys=%.1f 3d=%.1f pres=%.1f)\n",
-                   g_viewer.fps, frameMs, tVideo * 1000.0, tPlugin * 1000.0,
-                   tPhysics * 1000.0, t3D * 1000.0, tPresent * 1000.0);
+          double inv = 1000.0 / (double)s_sumN;
+          const char* mode = g_viewer.isMusic ? "music"
+              : (g_viewer.isVideo || g_viewer.isAnimatedGif) ? "video" : "image";
+          dbgPrint("[帧率] mode=%s fps=%.0f avgMs=%.3f "
+                   "(ui=%.3f hit=%.3f vid=%.3f plug=%.3f phys=%.3f 3d=%.3f pres=%.3f n=%d)\n",
+                   mode, g_viewer.fps, s_sumFrame * inv,
+                   s_sumUI * inv, s_sumHit * inv, s_sumVid * inv, s_sumPlug * inv,
+                   s_sumPhys * inv, s_sum3D * inv, s_sumPres * inv, s_sumN);
+          s_sumFrame = s_sumUI = s_sumHit = s_sumVid = 0;
+          s_sumPlug = s_sumPhys = s_sum3D = s_sumPres = 0;
+          s_sumN = 0;
         }
       }
 

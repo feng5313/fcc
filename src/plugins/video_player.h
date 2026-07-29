@@ -73,6 +73,10 @@ public:
     void setAid(int id);
     int  getAid();
 
+    // 音乐封面走 display override 时关闭视频轨，停止 album-art 解码/SW 渲染抢 GPU
+    void setVideoEnabled(bool enabled);
+    bool videoEnabled() const { return m_videoEnabled; }
+
     // Audio channels
     int getAudioChannels();
     void setAudioChannels(const char* mode);
@@ -89,6 +93,7 @@ public:
 private:
     bool m_hasVideo = false;
     bool m_hasAudio = false;
+    bool m_videoEnabled = true;
     bool m_loop = true;
     bool m_fileChanged = false;
     bool m_fileLoaded = false;
