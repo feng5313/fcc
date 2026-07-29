@@ -33,6 +33,57 @@ struct SoftBodyCurve {
   CurvePhysicsParams physics; // 线框独立物理参数
 };
 
+// ---- 曲线归属动态位集 (不限条数; hybrid 时 bit0=全图布料) ----
+struct CurveBitMask {
+  std::vector<uint64_t> w;
+  void clear() { w.clear(); }
+  bool any() const {
+    for (uint64_t x : w)
+      if (x)
+        return true;
+    return false;
+  }
+  void set(int bit) {
+    if (bit < 0)
+      return;
+    size_t i = (size_t)bit >> 6;
+    if (i >= w.size())
+      w.resize(i + 1, 0);
+    w[i] |= (uint64_t)1 << (bit & 63);
+  }
+  bool test(int bit) const {
+    if (bit < 0)
+      return false;
+    size_t i = (size_t)bit >> 6;
+    return i < w.size() && ((w[i] >> (bit & 63)) & 1ull) != 0;
+  }
+  CurveBitMask &operator|=(const CurveBitMask &o) {
+    if (o.w.size() > w.size())
+      w.resize(o.w.size(), 0);
+    for (size_t i = 0; i < o.w.size(); ++i)
+      w[i] |= o.w[i];
+    return *this;
+  }
+  bool intersects(const CurveBitMask &o) const {
+    size_t n = w.size() < o.w.size() ? w.size() : o.w.size();
+    for (size_t i = 0; i < n; ++i)
+      if (w[i] & o.w[i])
+        return true;
+    return false;
+  }
+  CurveBitMask &operator=(uint64_t v) {
+    if (v == 0)
+      w.clear();
+    else
+      w.assign(1, v);
+    return *this;
+  }
+};
+inline bool operator==(const CurveBitMask &m, int z) {
+  return z == 0 ? !m.any() : false;
+}
+inline bool operator!=(const CurveBitMask &m, int z) { return !(m == z); }
+
 // ---- 质点状态 (物理坐标=米, SI单位) ----
 struct SBParticle {
   // 静止位置(物理空间, 米)
@@ -51,8 +102,8 @@ struct SBParticle {
   float boundaryFade;
   // 预计算的穹顶z高度(rebuild时计算, 每帧不变)
   float domeZ = 0;
-  // 曲线归属位掩码
-  uint32_t curveMask = 0;
+  // 曲线归属位掩码 (不限条数)
+  CurveBitMask curveMask;
 };
 
 // ---- PBD距离约束 (2D, 保持相邻质点间距) ----

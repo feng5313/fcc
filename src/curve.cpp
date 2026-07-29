@@ -50,19 +50,6 @@ bool hasWaterSurfaceCurves() {
   return false;
 }
 
-uint32_t waterSurfaceCurveBits() {
-  // 仅前 32 条位图 (兼容旧接口)。水波 mask 请用 hasWaterSurfaceCurves —
-  // Ripple 槽按 ObjectKind::Water 全量扫描, 不限 32 条。
-  uint32_t bits = 0;
-  const auto& curves = g_overlay.currentCurves();
-  for (size_t i = 0; i < curves.size() && i < 32; i++) {
-    if (curves[i].objectKind != ObjectKind::Water) continue;
-    if (curves[i].anchors.size() < 3) continue;
-    bits |= (1u << i);
-  }
-  return bits;
-}
-
 // ============================================================================
 // PhysicsParams 方法
 // ============================================================================

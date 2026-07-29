@@ -1457,13 +1457,13 @@ int main(int argc, char **argv) {
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
       // 水波 mask: 有「水面」线框则并集限制, 否则全图
-      // (按 ObjectKind 全量扫描, 不限 32 条; Ripple 槽忽略 curveBits)
+      // 按 ObjectKind::Water 全量扫描 (不限条数)
       {
         const bool anyWater = hasWaterSurfaceCurves();
-        fxcurvemask::sync(fxcurvemask::Slot::Ripple, anyWater, 0);
+        fxcurvemask::sync(fxcurvemask::Slot::Ripple, anyWater);
       }
       // 粒子 overlay 不再做曲线区域限制 (全图)
-      fxcurvemask::sync(fxcurvemask::Slot::Particle, false, 0);
+      fxcurvemask::sync(fxcurvemask::Slot::Particle, false);
 
       // Full-image ripples (jquery.ripples): distort+replace image+softbody RT before particle overlay.
       // Must NOT be a particle FBO alpha blend cover.

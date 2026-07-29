@@ -299,7 +299,7 @@ static void uploadToGPU() {
       invMass = 0.0f;
     gp[i].invMass = invMass;
     gp[i].boundaryFade = bf;
-    gp[i].curveMask = p.curveMask;
+    gp[i].curveMask = (!p.curveMask.w.empty()) ? (uint32_t)(p.curveMask.w[0] & 0xffffffffu) : 0u;
     gp[i].curveIdx = p.curveIdx;
   }
 

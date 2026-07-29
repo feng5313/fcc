@@ -121,7 +121,7 @@ static ImVec2 nearestPointOnPolygon(float x, float y,
 struct CurveAttrGrids {
   int pdiv = 0;
   int nCurves = 0;
-  std::vector<uint32_t> mask;  // 每格包含的曲线位
+  std::vector<CurveBitMask> mask; // 每格包含的曲线位 (不限条数)
   std::vector<int> bestCurve;  // 内部距最大的曲线, -1=外
   std::vector<float> bestDist; // 对应内部距 (图片UV)
   std::vector<float> curveDist; // [ci * pdiv² + idx], 外=-1
@@ -193,7 +193,7 @@ static void buildCurveAttrGrids(CurveAttrGrids &out,
   out.pdiv = pdiv;
   out.nCurves = (int)curves.size();
   const int cells = pdiv * pdiv;
-  out.mask.assign((size_t)cells, 0u);
+  out.mask.assign((size_t)cells, CurveBitMask{});
   out.bestCurve.assign((size_t)cells, -1);
   out.bestDist.assign((size_t)cells, -1.0f);
   out.curveDist.assign((size_t)out.nCurves * (size_t)cells, -1.0f);
@@ -271,13 +271,13 @@ static void buildCurveAttrGrids(CurveAttrGrids &out,
 
   // 合并: mask / bestCurve / bestDist
   for (int ci = 0; ci < out.nCurves; ci++) {
-    const uint32_t bit = 1u << (ci + bitShift);
+    const int bit = ci + bitShift;
     const float *src = out.curveDist.data() + (size_t)ci * (size_t)cells;
     for (int idx = 0; idx < cells; idx++) {
       float d = src[idx];
       if (d < 0.0f)
         continue;
-      out.mask[idx] |= bit;
+      out.mask[idx].set(bit);
       if (d > out.bestDist[idx]) {
         out.bestDist[idx] = d;
         out.bestCurve[idx] = ci;
@@ -785,11 +785,11 @@ void SoftBodyDeformer::rebuild(int div) {
   float invMassCloth = 1.0f / massPerCloth;
 
   // 预计算每条曲线的粒子数
-  int curveParticleCount[32] = {};
+  std::vector<int> curveParticleCount(curves.size(), 0);
   for (int idx : activeIndices) {
-    uint32_t mask = particles[idx].curveMask;
-    for (int ci = 0; ci < (int)curves.size() && ci < 32; ci++)
-      if (mask & (1u << ci))
+    const auto &mask = particles[idx].curveMask;
+    for (int ci = 0; ci < (int)curves.size(); ci++)
+      if (mask.test(ci))
         curveParticleCount[ci]++;
   }
 
@@ -801,9 +801,9 @@ void SoftBodyDeformer::rebuild(int div) {
       float fade;
       int count;
     };
-    Entry entries[32];
-    int n = 0;
-    for (int ci = 0; ci < (int)curves.size() && n < 32; ci++) {
+    std::vector<Entry> entries;
+    entries.reserve(curves.size());
+    for (int ci = 0; ci < (int)curves.size(); ci++) {
       float dB = attr.dist(ci, idx);
       if (dB < 0.0f)
         continue;
@@ -812,14 +812,13 @@ void SoftBodyDeformer::rebuild(int div) {
       float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
       float fadeRange = std::max(refR * 0.3f, cellSizeImg * 12.0f);
       float raw = std::min(dB / fadeRange, 1.0f);
-      entries[n].fade = raw * raw * (3.0f - 2.0f * raw);
-      entries[n].count = curveParticleCount[ci];
-      n++;
+      entries.push_back({raw * raw * (3.0f - 2.0f * raw), curveParticleCount[ci]});
     }
+    int n = (int)entries.size();
     if (n <= 1)
       return 1.0f;
     // 按粒子数降序 (外层在前)
-    std::sort(entries, entries + n,
+    std::sort(entries.begin(), entries.end(),
               [](const Entry &a, const Entry &b) { return a.count > b.count; });
     // 每个内层独立贡献, 取max — 只增加不减小
     float ratio = 1.0f;
@@ -860,10 +859,10 @@ void SoftBodyDeformer::rebuild(int div) {
 
   // PBD kCorr 预计算表: 每条曲线独立stiffness → kCorr
   int sbIters = std::max(1, g_config.sbIterations);
-  float kCorrTable[33]; // [0]=global, [ci+1]=curve ci
+  std::vector<float> kCorrTable(curves.size() + 1);
   kCorrTable[0] =
       1.0f - powf(1.0f - g_config.sbStiffness, 1.0f / sbIters);
-  for (size_t ci = 0; ci < curves.size() && ci < 32; ci++)
+  for (size_t ci = 0; ci < curves.size(); ci++)
     kCorrTable[ci + 1] = curves[ci].physics.active
                              ? 1.0f - powf(1.0f - curves[ci].physics.stiffness,
                                            1.0f / sbIters)
@@ -891,7 +890,7 @@ void SoftBodyDeformer::rebuild(int div) {
           float conKCorr = kCorrTable[0];
           int ci = particles[idx].curveIdx;
           if (ci >= 0 && ci == particles[idx2].curveIdx &&
-              ci < 32 && curves[ci].physics.active)
+              ci < (int)curves.size() && curves[ci].physics.active)
             conKCorr = kCorrTable[ci + 1];
           constraints.push_back({idx, idx2, dist, conKCorr});
         }
@@ -986,7 +985,8 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
       p.prevX = mx;
       p.prevY = my;
       p.curveIdx = attr.bestCurve[idx];
-      p.curveMask = 1u | attr.mask[idx]; // bit0=全图布料 + 曲线bits
+      p.curveMask = attr.mask[idx];
+      p.curveMask.set(0); // bit0=全图布料 + 曲线bits
     }
   }
 
@@ -1150,12 +1150,12 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
   float massPerCloth = std::max(g_config.sbClothMass, g_config.sbMinMass) / gridCells;
   float invMassCloth = 1.0f / massPerCloth;
 
-  // 预计算每条曲线的粒子数
-  int curveParticleCountH[32] = {};
+  // 预计算每条曲线的粒子数 (hybrid: bit0=布料, bit(ci+1)=曲线ci)
+  std::vector<int> curveParticleCountH(curves.size(), 0);
   for (int idx : activeIndices) {
-    uint32_t mask = particles[idx].curveMask;
-    for (int ci = 0; ci < (int)curves.size() && ci < 31; ci++)
-      if (mask & (1u << (ci + 1)))
+    const auto &mask = particles[idx].curveMask;
+    for (int ci = 0; ci < (int)curves.size(); ci++)
+      if (mask.test(ci + 1))
         curveParticleCountH[ci]++;
   }
 
@@ -1164,9 +1164,9 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
       float fade;
       int count;
     };
-    Entry entries[32];
-    int n = 0;
-    for (int ci = 0; ci < (int)curves.size() && n < 32; ci++) {
+    std::vector<Entry> entries;
+    entries.reserve(curves.size());
+    for (int ci = 0; ci < (int)curves.size(); ci++) {
       float dB = attr.dist(ci, idx);
       if (dB < 0.0f)
         continue;
@@ -1175,13 +1175,12 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
       float cellSizeImg = 1.0f / ((pdiv - 1) * std::max(rangeX, rangeY));
       float fadeRange = std::max(refR * 0.3f, cellSizeImg * 12.0f);
       float raw = std::min(dB / fadeRange, 1.0f);
-      entries[n].fade = raw * raw * (3.0f - 2.0f * raw);
-      entries[n].count = curveParticleCountH[ci];
-      n++;
+      entries.push_back({raw * raw * (3.0f - 2.0f * raw), curveParticleCountH[ci]});
     }
+    int n = (int)entries.size();
     if (n <= 1)
       return 1.0f;
-    std::sort(entries, entries + n,
+    std::sort(entries.begin(), entries.end(),
               [](const Entry &a, const Entry &b) { return a.count > b.count; });
     float ratio = 1.0f;
     float mult = g_config.sbNestingMassMult;
@@ -1222,9 +1221,9 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
   int sbIters = std::max(1, g_config.sbIterations);
   float clothStiffEff = g_config.sbClothStiffness; // 高: 全图布料=钢丝网
   float curveStiffEff = g_config.sbStiffness; // 曲线PBD刚度=用户配置值
-  float kCorrTable[33];
+  std::vector<float> kCorrTable(curves.size() + 1);
   kCorrTable[0] = 1.0f - powf(1.0f - clothStiffEff, 1.0f / sbIters); // 全图布料
-  for (size_t ci = 0; ci < curves.size() && ci < 32; ci++)
+  for (size_t ci = 0; ci < curves.size(); ci++)
     kCorrTable[ci + 1] = curves[ci].physics.active
                              ? 1.0f - powf(1.0f - curves[ci].physics.stiffness,
                                            1.0f / sbIters)
@@ -1246,7 +1245,7 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
           float conKCorr = kCorrTable[0];
           int ci = particles[idx].curveIdx;
           if (ci >= 0 && ci == particles[idx2].curveIdx &&
-              ci < 32 && curves[ci].physics.active)
+              ci < (int)curves.size() && curves[ci].physics.active)
             conKCorr = kCorrTable[ci + 1];
           // 对角约束(bending)弱于对齐约束(stretch):
           // stretch保持距离, bending允许弯曲 → 穹顶形变形
@@ -1640,8 +1639,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
     float massSign;
     bool active;
   };
-  CurvePhysCache curvePhys[32];
-  for (int ci = 0; ci < (int)curves.size() && ci < 32; ci++) {
+  std::vector<CurvePhysCache> curvePhys(curves.size());
+  for (int ci = 0; ci < (int)curves.size(); ci++) {
     if (curves[ci].physics.active) {
       float cMass = fabsf(curves[ci].physics.massMult);
       float cPerMass = std::max(cMass * fabsf(g_config.sbMass), g_config.sbMinMass) / (float)(physDiv * physDiv);
@@ -1681,7 +1680,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
       float pKEff = springKScaled * stiffness;
       float pMassSign = massSign;
       int ci = p.curveIdx;
-      if (ci >= 0 && ci < 32 && ci < (int)curves.size() &&
+      if (ci >= 0 && ci < (int)curves.size() &&
           curvePhys[ci].active) {
         pDamping = curvePhys[ci].damping;
         pKEff = curvePhys[ci].kEff;
@@ -2261,7 +2260,7 @@ void SoftBodyDeformer::resolveCollisions() {
             const auto &pb = particles[idx2];
 
             // 跳过共享曲线的对(同布料或重叠融合区)
-            if ((pa.curveMask & pb.curveMask) != 0)
+            if (pa.curveMask.intersects(pb.curveMask))
               continue;
 
             float ddx = pb.px - pa.px;
