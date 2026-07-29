@@ -1675,10 +1675,11 @@ const char *objectKindEn(ObjectKind k) {
 }
 
 // Auto-scale near-zero timings so values stay readable; track session peaks.
-enum TimingSlot : int {
+  enum TimingSlot : int {
   kTsPump = 0,
   kTsHit,
   kTsInput,
+  kTsCursor,
   kTsPre,
   kTsPlugin,
   kTsPending,
@@ -1746,6 +1747,7 @@ void updateTimingPeaksFromFrame(const FramePerfTimings &t) {
   noteTimingPeak(kTsPump, t.pumpMs, t.frameMs);
   noteTimingPeak(kTsHit, t.hitMs, t.frameMs);
   noteTimingPeak(kTsInput, t.inputMs, t.frameMs);
+  noteTimingPeak(kTsCursor, t.cursorMs, t.frameMs);
   noteTimingPeak(kTsPre, t.preMs, t.frameMs);
   noteTimingPeak(kTsPlugin, t.pluginMs, t.frameMs);
   noteTimingPeak(kTsPending, t.pendingMs, t.frameMs);
@@ -1762,8 +1764,8 @@ void updateTimingPeaksFromFrame(const FramePerfTimings &t) {
   noteTimingPeak(kTsPresent, t.presentMs, t.frameMs);
   float accounted = t.uiMs + t.hitMs + t.videoMs + t.pluginMs + t.physMs +
                     t.meshMs + t.partMs + t.imguiMs + t.presentMs + t.pumpMs +
-                    t.inputMs + t.preMs + t.pendingMs + t.navMs + t.dxBeginMs +
-                    t.perfPanelMs;
+                    t.inputMs + t.cursorMs + t.preMs + t.pendingMs + t.navMs +
+                    t.dxBeginMs + t.perfPanelMs;
   float other = t.frameMs - accounted;
   if (other < 0.f)
     other = 0.f;
@@ -1910,8 +1912,8 @@ void drawPerfPanel() {
   const FramePerfTimings &fp = s_framePerf;
   float accounted = fp.uiMs + fp.hitMs + fp.videoMs + fp.pluginMs + fp.physMs +
                     fp.meshMs + fp.partMs + fp.imguiMs + fp.presentMs +
-                    fp.pumpMs + fp.inputMs + fp.preMs + fp.pendingMs +
-                    fp.navMs + fp.dxBeginMs + fp.perfPanelMs;
+                    fp.pumpMs + fp.inputMs + fp.cursorMs + fp.preMs +
+                    fp.pendingMs + fp.navMs + fp.dxBeginMs + fp.perfPanelMs;
   float otherMs = fp.frameMs - accounted;
   if (otherMs < 0.f)
     otherMs = 0.f;
@@ -2084,8 +2086,10 @@ void drawPerfPanel() {
                       "pk%");
   perfTimeRow("Msg pump", fp.pumpMs, fp.frameMs, kTsPump);
   perfTimeRow("Hit-test", fp.hitMs, fp.frameMs, kTsHit);
-  // KB/Mouse = event-driven key dispatch + mouse poll (not IME)
+  // KB/Mouse = keyboard + mouse buttons/drag (not cursor poll)
   perfTimeRow("KB/Mouse", fp.inputMs, fp.frameMs, kTsInput);
+  // Cursor = GetCursorPos / WindowFromPoint / hide (was inside KB/Mouse)
+  perfTimeRow("Cursor", fp.cursorMs, fp.frameMs, kTsCursor);
   perfTimeRow("Pre", fp.preMs, fp.frameMs, kTsPre);
   perfTimeRow("Plugin", fp.pluginMs, fp.frameMs, kTsPlugin);
   perfTimeRow("Pending", fp.pendingMs, fp.frameMs, kTsPending);

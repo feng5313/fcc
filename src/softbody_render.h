@@ -34,7 +34,8 @@ struct FramePerfTimings {
   float render3dMs = 0, presentMs = 0;
   // Previously lumped into "Other" (~30%):
   float pumpMs = 0;    // PeekMessage + raw input
-  float inputMs = 0;   // event-driven keyboard + mouse poll
+  float inputMs = 0;   // keyboard + mouse buttons/drag
+  float cursorMs = 0;  // GetCursorPos / WindowFromPoint / cursor hide
   float preMs = 0;     // particle/video pending, format scan, etc.
   float pendingMs = 0; // async image texture load
   float navMs = 0;     // deferred showImage

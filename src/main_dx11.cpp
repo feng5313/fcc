@@ -1099,7 +1099,8 @@ int main(int argc, char **argv) {
   // 阶段计时
   double tPlugin = 0, tPhysics = 0, t3D = 0, tPresent = 0, tVideo = 0, tUI = 0, tHit = 0;
   double tMesh = 0, tPart = 0, tImGui = 0;
-  double tPump = 0, tInput = 0, tPre = 0, tPending = 0, tNav = 0, tDxBegin = 0;
+  double tPump = 0, tInput = 0, tCursor = 0, tPre = 0, tPending = 0, tNav = 0,
+         tDxBegin = 0;
 
   // 自适应物理步数：根据上一帧总耗时动态限制物理步数
   // 防止GPU管线饱和 → D3D11内部同步阻塞CPU → 死亡螺旋
@@ -1118,7 +1119,7 @@ int main(int argc, char **argv) {
     double frameStart = platformGetTime();
     tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
     tMesh = tPart = tImGui = 0;
-    tPump = tInput = tPre = tPending = tNav = tDxBegin = 0;
+    tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
 
     // ── auto-test: 每帧最先执行，不受异常影响 ──
     if (autoTest) {
@@ -1182,9 +1183,10 @@ int main(int argc, char **argv) {
     updateWindowHitRegion();
     tHit = platformGetTime() - _tHitStart;
 
-    double _tInputStart = platformGetTime();
-    processWin32Input(curTime);
-    tInput = platformGetTime() - _tInputStart;
+    Win32InputBreakdown inputBreak;
+    processWin32Input(curTime, &inputBreak);
+    tInput = inputBreak.kbMouseSec;
+    tCursor = inputBreak.cursorSec;
 
     // ── 剩余帧逻辑 (粒子/导航/渲染/物理/Present) ──
     try {
@@ -1887,6 +1889,7 @@ int main(int argc, char **argv) {
         perf.presentMs = (float)(tPresent * 1000.0);
         perf.pumpMs = (float)(tPump * 1000.0);
         perf.inputMs = (float)(tInput * 1000.0);
+        perf.cursorMs = (float)(tCursor * 1000.0);
         perf.preMs = (float)(tPre * 1000.0);
         perf.pendingMs = (float)(tPending * 1000.0);
         perf.navMs = (float)(tNav * 1000.0);

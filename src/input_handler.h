@@ -10,9 +10,12 @@ void registerInputCallbacks();
 /// 必须在 glfwPollEvents() 之前调用——GLFW 会吞掉 WM_INPUT 消息。
 void processRawInput();
 
-/// 处理 Win32 键盘/鼠标轮询。
-/// 在 Windows 主循环中 glfwPollEvents() 之后调用。
-void processWin32Input(double curTime);
+/// 处理 Win32 键盘/鼠标。可选填充分项耗时（秒）。
+struct Win32InputBreakdown {
+  double cursorSec = 0;  // GetCursorPos / hit / WindowFromPoint / cursor hide
+  double kbMouseSec = 0; // keyboard dispatch + mouse buttons / drag
+};
+void processWin32Input(double curTime, Win32InputBreakdown *out = nullptr);
 
 /// 测试标志（从命令行设置，主循环读取）
 extern bool g_testAll;
