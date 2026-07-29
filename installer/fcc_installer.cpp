@@ -218,14 +218,17 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
     case WM_PAINT:{
         PAINTSTRUCT ps;HDC hdc=BeginPaint(hW,&ps);
         if(UI.pg==PG_WEL&&UI.img){
-            HDC sc=GetDC(0);int dpi=GetDeviceCaps(sc,LOGPIXELSY);ReleaseDC(0,sc);
-            Gdiplus::Graphics g(hdc);
-            int ix=MulDiv(20,dpi,96),iy=MulDiv(100,dpi,96),iw=MulDiv(560,dpi,96),ih=MulDiv(280,dpi,96);
+            // Center image in the full client area (below the title text)
+            RECT rc;GetClientRect(hW,&rc);
+            int cw=rc.right,ch=rc.bottom;
             float sw=(float)UI.img->GetWidth(),sh=(float)UI.img->GetHeight();
-            float sx=(float)iw/sw,sy=(float)ih/sh;
-            float scale=(sx<sy)?sx:sy;
+            // Reserve top ~25% for title text, bottom ~15% for buttons
+            int availY=(int)(ch*0.60);
+            int startY=(int)(ch*0.25);
+            float scale=((float)cw*0.85f/sw<availY/sh)?(float)cw*0.85f/sw:(float)availY/sh;
             int dw=(int)(sw*scale),dh=(int)(sh*scale);
-            int dx=ix+(iw-dw)/2,dy=iy+(ih-dh)/2;
+            int dx=(cw-dw)/2,dy=startY+(availY-dh)/2;
+            Gdiplus::Graphics g(hdc);
             g.DrawImage(UI.img,dx,dy,dw,dh);
         }
         EndPaint(hW,&ps);return 0;}
