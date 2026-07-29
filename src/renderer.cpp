@@ -218,28 +218,25 @@ void updateViewerFrameLogic() {
     }
 }
 
-bool shouldRebuildImGui(double now, double intervalSec) {
+bool shouldRebuildImGui(double now, double minIntervalSec) {
     static double s_lastBuild = -1e9;
-    // 鼠标按下 / 拖线框 / 动画：必须每帧重建，否则点击丢失、拖拽卡顿
-    bool mouseDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0
-                  || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0
-                  || (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
-    bool overlayBusy = g_overlay.isDrawing || g_overlay.isDraggingPoint
-                    || g_overlay.isDraggingCurve;
-    bool animating = g_viewer.zoomAnimating || g_viewer.rotAnimating
-                  || g_viewer.offsetAnimating || g_viewer.isDragging;
-    // 设置/粒子等窗口打开时保持全帧（NewFrame 前仍可读上一帧状态）
-    bool imguiBusy = false;
-    if (ImGui::GetCurrentContext()) {
-        imguiBusy = ImGui::IsAnyItemActive()
-                 || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    // 图片/Present 可不限帧；ImGui 建帧单独限速：
+    //   - 上限 120fps（minIntervalSec 默认 1/120）
+    //   - 且不超过当前主循环 FPS（g_viewer.fps）
+    constexpr double kImGuiMaxHz = 120.0;
+    double maxHz = kImGuiMaxHz;
+    if (minIntervalSec > 1e-6) {
+        double fromArg = 1.0 / minIntervalSec;
+        if (fromArg < maxHz)
+            maxHz = fromArg;
     }
-    bool panelOpen = isSettingsOpen()
-                  || (particles::g_particleUI && particles::g_particleUI->isUIVisible())
-                  || isPerfPanelVisible();
-    bool force = mouseDown || overlayBusy || animating || imguiBusy || panelOpen
-              || g_viewer.infoBarVisible;
-    if (force || (now - s_lastBuild) >= intervalSec) {
+    double mainHz = g_viewer.fps;
+    if (mainHz >= 1.0 && mainHz < maxHz)
+        maxHz = mainHz;
+    if (maxHz < 1.0)
+        maxHz = 1.0;
+    const double interval = 1.0 / maxHz;
+    if ((now - s_lastBuild) >= interval) {
         s_lastBuild = now;
         return true;
     }

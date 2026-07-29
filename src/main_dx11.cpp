@@ -21,6 +21,7 @@
 #include "image_ops.h"
 #include "image_save.h"
 #include "input_handler.h"
+#include "input_events.h"
 #include "keybind_system.h"
 #include "log.h"
 #include "platform_time.h"
@@ -213,15 +214,32 @@ bool g_fccKeyboardFocusLost = false;
 // Win32 消息处理
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
                               LPARAM lParam) {
-  if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
-    return true;
+  // Track keys BEFORE ImGui so keybinds see physical edges even when ImGui
+  // consumes the message.
   switch (msg) {
+  case WM_KEYDOWN:
+  case WM_SYSKEYDOWN:
+    inputOnKeyMessage((int)wParam, true, (lParam & (1 << 30)) != 0);
+    break;
+  case WM_KEYUP:
+  case WM_SYSKEYUP:
+    inputOnKeyMessage((int)wParam, false, false);
+    break;
   case WM_SETFOCUS:
     g_fccKeyboardFocusLost = false;
+    inputOnFocusChanged(true);
     break;
   case WM_KILLFOCUS:
     g_fccKeyboardFocusLost = true;
+    inputOnFocusChanged(false);
     break;
+  default:
+    break;
+  }
+
+  if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
+    return true;
+  switch (msg) {
   case WM_CLOSE:
     dbgPrint("[窗口] 收到WM_CLOSE\n");
     DestroyWindow(hWnd);
@@ -1122,7 +1140,8 @@ int main(int argc, char **argv) {
   // 阶段计时
   double tPlugin = 0, tPhysics = 0, t3D = 0, tPresent = 0, tVideo = 0, tUI = 0, tHit = 0;
   double tMesh = 0, tPart = 0, tImGui = 0;
-  double tPump = 0, tInput = 0, tPre = 0, tPending = 0, tNav = 0, tDxBegin = 0;
+  double tPump = 0, tInput = 0, tCursor = 0, tPre = 0, tPending = 0, tNav = 0,
+         tDxBegin = 0;
 
   // 自适应物理步数：根据上一帧总耗时动态限制物理步数
   // 防止GPU管线饱和 → D3D11内部同步阻塞CPU → 死亡螺旋
@@ -1141,7 +1160,7 @@ int main(int argc, char **argv) {
     double frameStart = platformGetTime();
     tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
     tMesh = tPart = tImGui = 0;
-    tPump = tInput = tPre = tPending = tNav = tDxBegin = 0;
+    tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
 
     // ── auto-test: 每帧最先执行，不受异常影响 ──
     if (autoTest) {
@@ -1205,9 +1224,10 @@ int main(int argc, char **argv) {
     updateWindowHitRegion();
     tHit = platformGetTime() - _tHitStart;
 
-    double _tInputStart = platformGetTime();
-    processWin32Input(curTime);
-    tInput = platformGetTime() - _tInputStart;
+    Win32InputBreakdown inputBreak;
+    processWin32Input(curTime, &inputBreak);
+    tInput = inputBreak.kbMouseSec;
+    tCursor = inputBreak.cursorSec;
 
     // ── 剩余帧逻辑 (粒子/导航/渲染/物理/Present) ──
     try {
@@ -1417,10 +1437,11 @@ int main(int argc, char **argv) {
       }
 
       double _tUIStart = platformGetTime();
-      // 高帧率时 ImGui 建帧降到 ~60Hz：音乐面板+声浪UI 曾占 ui≈0.15ms/帧。
-      // 交互/拖拽/设置打开时仍全帧重建。跳过的帧复用上一帧 DrawData 做 Present。
+      // 图片/Present 可不限帧；ImGui 建帧单独 ≤120fps 且 ≤主 FPS。
+      // 跳过的帧复用上一帧 DrawData 做 Present。
+      clearPerfPanelDrawMs();
       static bool s_imguiEverBuilt = false;
-      if (!s_imguiEverBuilt || shouldRebuildImGui(curTime, 1.0 / 60.0)) {
+      if (!s_imguiEverBuilt || shouldRebuildImGui(curTime)) {
         renderFrame();
         s_imguiEverBuilt = true;
       } else {
@@ -1891,7 +1912,13 @@ int main(int argc, char **argv) {
         double frameMs = s_prevFrameTotal * 1000.0;
         FramePerfTimings perf = {};
         perf.frameMs = (float)frameMs;
-        perf.uiMs = (float)(tUI * 1000.0);
+        // Split observer cost out of UI so "UI" reflects app chrome, not the meter.
+        float panelMs = getPerfPanelDrawMs();
+        float uiAllMs = (float)(tUI * 1000.0);
+        perf.perfPanelMs = panelMs;
+        perf.uiMs = uiAllMs - panelMs;
+        if (perf.uiMs < 0.f)
+          perf.uiMs = 0.f;
         perf.hitMs = (float)(tHit * 1000.0);
         perf.videoMs = (float)(tVideo * 1000.0);
         perf.pluginMs = (float)(tPlugin * 1000.0);
@@ -1903,6 +1930,7 @@ int main(int argc, char **argv) {
         perf.presentMs = (float)(tPresent * 1000.0);
         perf.pumpMs = (float)(tPump * 1000.0);
         perf.inputMs = (float)(tInput * 1000.0);
+        perf.cursorMs = (float)(tCursor * 1000.0);
         perf.preMs = (float)(tPre * 1000.0);
         perf.pendingMs = (float)(tPending * 1000.0);
         perf.navMs = (float)(tNav * 1000.0);

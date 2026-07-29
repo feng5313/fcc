@@ -2173,10 +2173,10 @@ std::vector<ImVec2> sampleClosedCurve(const std::vector<ImVec2> &anchors,
                                       int segmentsPerArc) {
   std::vector<ImVec2> points;
   int n = (int)anchors.size();
-  if (n < 3)
+  if (n < 3 || segmentsPerArc < 1)
     return points;
 
-  points.reserve(n * segmentsPerArc);
+  points.reserve((size_t)n * (size_t)segmentsPerArc);
   for (int i = 0; i < n; i++) {
     const ImVec2 &p0 = anchors[(i - 1 + n) % n];
     const ImVec2 &p1 = anchors[i];
@@ -2188,6 +2188,25 @@ std::vector<ImVec2> sampleClosedCurve(const std::vector<ImVec2> &anchors,
     }
   }
   return points;
+}
+
+static void sampleClosedCurveInto(const std::vector<ImVec2> &anchors,
+                                  int segmentsPerArc, std::vector<ImVec2> &out) {
+  out.clear();
+  int n = (int)anchors.size();
+  if (n < 3 || segmentsPerArc < 1)
+    return;
+  out.reserve((size_t)n * (size_t)segmentsPerArc);
+  for (int i = 0; i < n; i++) {
+    const ImVec2 &p0 = anchors[(i - 1 + n) % n];
+    const ImVec2 &p1 = anchors[i];
+    const ImVec2 &p2 = anchors[(i + 1) % n];
+    const ImVec2 &p3 = anchors[(i + 2) % n];
+    for (int j = 0; j < segmentsPerArc; j++) {
+      float t = (float)j / (float)segmentsPerArc;
+      out.push_back(catmullRom(p0, p1, p2, p3, t));
+    }
+  }
 }
 
 // ============================================================================
@@ -2207,6 +2226,9 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
   ImU32 hoverColor = IM_COL32(255, 193, 7, 255);
   int segmentsPerArc = 24;
 
+  // Reused buffer avoids per-curve heap alloc on every ImGui rebuild.
+  static std::vector<ImVec2> s_samples;
+
   for (size_t ci = 0; ci < curves.size(); ci++) {
     const auto &curve = curves[ci];
     if (curve.anchors.size() < 3)
@@ -2215,15 +2237,13 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     ImU32 curveColor = objectKindColor(curve.objectKind);
     ImU32 handleBorderColor = curveColor;
 
-    auto samples = sampleClosedCurve(curve.anchors, segmentsPerArc);
-    for (auto &p : samples) {
+    sampleClosedCurveInto(curve.anchors, segmentsPerArc, s_samples);
+    for (auto &p : s_samples)
       p = normalizedToScreen(p, centerX, centerY, dispW, dispH, rotationDeg);
-    }
 
-    for (size_t i = 0; i < samples.size(); i++) {
-      size_t next = (i + 1) % samples.size();
-      dl->AddLine(samples[i], samples[next], curveColor, 2.5f);
-    }
+    if (s_samples.size() >= 2)
+      dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.5f,
+                      ImDrawFlags_Closed);
 
     for (size_t ai = 0; ai < curve.anchors.size(); ai++) {
       ImVec2 sp = normalizedToScreen(curve.anchors[ai], centerX, centerY, dispW,
@@ -2241,10 +2261,8 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
 
   if (g_overlay.isDrawing && g_overlay.drawPoints.size() > 1) {
     ImU32 drawColor = objectKindColor(kDefaultObjectKind, 180);
-    for (size_t i = 1; i < g_overlay.drawPoints.size(); i++) {
-      dl->AddLine(g_overlay.drawPoints[i - 1], g_overlay.drawPoints[i],
-                  drawColor, 2.0f);
-    }
+    dl->AddPolyline(g_overlay.drawPoints.data(),
+                    (int)g_overlay.drawPoints.size(), drawColor, 2.0f, 0);
     if (g_overlay.drawPoints.size() > 2) {
       dl->AddLine(g_overlay.drawPoints.back(), g_overlay.drawPoints[0],
                   objectKindColor(kDefaultObjectKind, 80), 1.0f);
@@ -2256,7 +2274,7 @@ bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
                        float dispW, float dispH, float rotationDeg,
                        float grabRadius, int &outCurveIdx, int &outAnchorIdx) {
   const auto &curves = g_overlay.currentCurves();
-  float bestDist = grabRadius;
+  float bestDist2 = grabRadius * grabRadius;
   bool found = false;
 
   for (size_t ci = 0; ci < curves.size(); ci++) {
@@ -2265,9 +2283,9 @@ bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
                                      dispW, dispH, rotationDeg);
       float dx = sp.x - mouseX;
       float dy = sp.y - mouseY;
-      float dist = sqrtf(dx * dx + dy * dy);
-      if (dist < bestDist) {
-        bestDist = dist;
+      float dist2 = dx * dx + dy * dy;
+      if (dist2 < bestDist2) {
+        bestDist2 = dist2;
         outCurveIdx = (int)ci;
         outAnchorIdx = (int)ai;
         found = true;

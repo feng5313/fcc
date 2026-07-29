@@ -27,8 +27,8 @@ void updateViewerFrameLogic();
 /// 高帧率下可由主循环降频调用（交互时仍应每帧调用）
 void renderFrame();
 
-/// 是否应重建 ImGui（有交互/面板打开/距上次≥interval）
-bool shouldRebuildImGui(double now, double intervalSec = 1.0 / 60.0);
+/// 是否重建 ImGui（与显示帧解耦）。默认上限 120fps，且不超过主循环 FPS。
+bool shouldRebuildImGui(double now, double minIntervalSec = 1.0 / 120.0);
 
 /// 渲染视频帧到 GL 纹理（管理暂存/显示纹理交换）
 void renderVideoFrame();

@@ -2,6 +2,7 @@
 // fcc — 输入处理实现：GLFW 回调 + Win32 原始输入
 // ============================================================================
 #include "input_handler.h"
+#include "input_events.h"
 #include "config.h"
 #include "curve.h"
 #include "i18n.h"
@@ -266,16 +267,25 @@ static const VKMapEntry g_vkToGlfw[] = {
 static constexpr int g_vkToGlfwCount =
     sizeof(g_vkToGlfw) / sizeof(g_vkToGlfw[0]);
 
-// Get current modifier flags
+// Get current modifier flags (event-driven state)
 static int getCurrentMods() {
   int mods = 0;
-  if (GetAsyncKeyState(VK_CONTROL) & 0x8000)
+  if (inputKeyDown(VK_CONTROL))
     mods |= BIND_MOD_CTRL;
-  if (GetAsyncKeyState(VK_SHIFT) & 0x8000)
+  if (inputKeyDown(VK_SHIFT))
     mods |= BIND_MOD_SHIFT;
-  if (GetAsyncKeyState(VK_MENU) & 0x8000)
+  if (inputKeyDown(VK_MENU))
     mods |= BIND_MOD_ALT;
   return mods;
+}
+
+static void inputEnsureVkMap() {
+  static bool once = false;
+  if (once)
+    return;
+  once = true;
+  for (int i = 0; i < g_vkToGlfwCount; i++)
+    inputRegisterVkGlfw(g_vkToGlfw[i].vk, g_vkToGlfw[i].glfw);
 }
 
 void setTestFlags(bool testAll, bool testDragMode, bool logPositions,
@@ -288,7 +298,7 @@ void setTestFlags(bool testAll, bool testDragMode, bool logPositions,
 }
 
 // ============================================================================
-// GLFW 回调（非 Windows — Windows 使用 GetAsyncKeyState 轮询）
+// GLFW 回调（非 Windows — Windows 使用 WndProc 事件驱动键盘）
 // ============================================================================
 static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
                         int mods) {
@@ -811,13 +821,15 @@ static void toggleFullscreen(ViewerState &v) {
 
 static void processKeyboard(double curTime) {
   auto &v = g_viewer;
+  inputEnsureVkMap();
+  inputPollSpecialKeys(); // media keys etc.
 
-  // 更新全局按键边缘触发状态（每帧调用，跨设置/非设置模式共享）
-  bool escNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
-  bool enterNow = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
-  bool f1Now = (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
-  bool f10Now = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
-  bool qNow = (GetAsyncKeyState(0x51) & 0x8000) != 0;
+  // 更新全局按键边缘触发状态（事件驱动；跨设置/非设置模式共享）
+  bool escNow = inputKeyDown(VK_ESCAPE);
+  bool enterNow = inputKeyDown(VK_RETURN);
+  bool f1Now = inputKeyDown(VK_F1);
+  bool f10Now = inputKeyDown(VK_F10);
+  bool qNow = inputKeyDown(0x51);
 
   // 设置窗口/物理参数窗口/粒子面板打开时：处理Esc关闭，其他键盘事件不透传到图片/视频
   // 必须放在所有其他检查之前！
@@ -832,27 +844,17 @@ static void processKeyboard(double curTime) {
       g_escWasDownGlobal = escNow;
       g_enterWasDownGlobal = enterNow;
 
-      // 扫描键盘按键，检测新按下（Esc除外）
+      // 扫描键盘按键，检测新按下（Esc除外）— 仅看本帧 pressed 边缘
       if (!escNow) {
         int mods = getCurrentMods();
-        static bool s_keyWasDownCapture[4608] = {};
-        static bool s_firstCaptureFrame = false;
-        if (!s_firstCaptureFrame) {
-          for (int i = 0; i < g_vkToGlfwCount; i++)
-            s_keyWasDownCapture[g_vkToGlfw[i].glfw] =
-                (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
-          s_firstCaptureFrame = true;
-        }
         for (int i = 0; i < g_vkToGlfwCount; i++) {
-          bool down = (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
-          if (down && !s_keyWasDownCapture[g_vkToGlfw[i].glfw]) {
-            keybinds().onCaptureInput(BindInputType::Keyboard,
-                                      g_vkToGlfw[i].glfw, mods);
-            settingsSave();
-            s_firstCaptureFrame = false;
-            break;
-          }
-          s_keyWasDownCapture[g_vkToGlfw[i].glfw] = down;
+          int vk = g_vkToGlfw[i].vk;
+          if (!inputKeyPressed(vk))
+            continue;
+          keybinds().onCaptureInput(BindInputType::Keyboard,
+                                    g_vkToGlfw[i].glfw, mods);
+          settingsSave();
+          break;
         }
       }
       return;
@@ -865,10 +867,11 @@ static void processKeyboard(double curTime) {
       int popupMods = getCurrentMods();
       for (int i = 0; i < g_vkToGlfwCount; i++) {
         int glfwKey = g_vkToGlfw[i].glfw;
-        bool down = (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
-        bool wasDown = g_keyWasDown[glfwKey];
+        int vk = g_vkToGlfw[i].vk;
+        bool down = inputKeyDown(vk);
+        bool pressed = inputKeyPressed(vk);
         g_keyWasDown[glfwKey] = down;
-        if (!down || wasDown)
+        if (!pressed)
           continue;
         auto acts =
             keybinds().findActions(BindInputType::Keyboard, glfwKey, popupMods);
@@ -913,10 +916,9 @@ static void processKeyboard(double curTime) {
   if (v.residentMode && GetForegroundWindow() != g_hwnd) {
     g_escWasDownGlobal = escNow;
     g_enterWasDownGlobal = enterNow;
-    // 同步所有键状态，防止遮挡期间积累边缘触发→回到fcc后误触发
+    // 焦点外：清空边缘，同步电平，避免回来后误触发
     for (int i = 0; i < g_vkToGlfwCount; i++)
-      g_keyWasDown[g_vkToGlfw[i].glfw] =
-          (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
+      g_keyWasDown[g_vkToGlfw[i].glfw] = inputKeyDown(g_vkToGlfw[i].vk);
     return;
   }
 
@@ -927,10 +929,8 @@ static void processKeyboard(double curTime) {
   if (g_fccKeyboardFocusLost) {
     g_escWasDownGlobal = escNow;
     g_enterWasDownGlobal = enterNow;
-    // 同步所有键状态，防止遮挡期间积累边缘触发→回到fcc后误触发
     for (int i = 0; i < g_vkToGlfwCount; i++)
-      g_keyWasDown[g_vkToGlfw[i].glfw] =
-          (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
+      g_keyWasDown[g_vkToGlfw[i].glfw] = inputKeyDown(g_vkToGlfw[i].vk);
     return;
   }
 
@@ -945,22 +945,22 @@ static void processKeyboard(double curTime) {
   if (v.shouldExit)
     return;
 
-  bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-  bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-  bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+  bool ctrl = inputKeyDown(VK_CONTROL);
+  bool shift = inputKeyDown(VK_SHIFT);
+  bool alt = inputKeyDown(VK_MENU);
   int mods = getCurrentMods();
 
   // ========================================================================
-  // 统一keybind按键扫描：检测边缘触发，通过findAction分发操作
-  // 替代原来所有硬编码的GetAsyncKeyState单键检查
+  // 事件驱动 keybind 分发：仅处理本帧 pressed 边缘（WndProc → input_events）
   // ========================================================================
   for (int i = 0; i < g_vkToGlfwCount; i++) {
     int glfwKey = g_vkToGlfw[i].glfw;
-    bool down = (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
-    bool wasDown = g_keyWasDown[glfwKey];
+    int vk = g_vkToGlfw[i].vk;
+    bool down = inputKeyDown(vk);
+    bool pressed = inputKeyPressed(vk);
     g_keyWasDown[glfwKey] = down;
 
-    if (!down || wasDown)
+    if (!pressed)
       continue; // 只处理边缘触发
 
     // 查找此按键+modifier对应的所有action（允许一个按键触发多个操作）
@@ -1398,9 +1398,21 @@ static void processKeyboard(double curTime) {
     };
     static std::map<int, RepeatState> s_repeatStates; // key=glfwKey
 
+    // IMPORTANT: only resolve bindings for keys that are currently down.
+    // Previously this loop called findActions() for ~80 keys every frame
+    // (heap alloc + linear scan) even when idle — that alone could show as
+    // Input ~30% of a short frame.
     for (int i = 0; i < g_vkToGlfwCount; i++) {
       int glfwKey = g_vkToGlfw[i].glfw;
-      bool down = (GetAsyncKeyState(g_vkToGlfw[i].vk) & 0x8000) != 0;
+      int vk = g_vkToGlfw[i].vk;
+      bool down = inputKeyDown(vk);
+
+      if (!down) {
+        auto it = s_repeatStates.find(glfwKey);
+        if (it != s_repeatStates.end())
+          it->second.wasDown = false;
+        continue;
+      }
 
       // 用专属mods（当前实际按下的修饰键）
       int repMods = getCurrentMods();
@@ -1544,46 +1556,48 @@ static void processKeyboard(double curTime) {
   }
 }
 
-static void processMouse(double curTime, bool wasSettingsOpen = false) {
+// Cursor tracking only (GetCursorPos / region / WindowFromPoint / hide).
+// Returns false if mouse button path should be skipped this frame.
+struct CursorTrackState {
+  POINT cursorPos{};
+  bool onImg = false;
+  bool mouseOnOurWindow = false;
+  bool settingsActive = false;
+  double mouseMoveDist = 0;
+};
+
+static void processMouse(double curTime, bool wasSettingsOpen,
+                         const CursorTrackState &track);
+
+static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &s) {
   auto &v = g_viewer;
 
-  // 设置窗口/物理参数窗口/粒子面板打开时（或本帧刚关闭）：鼠标退出逻辑不生效
-  bool particlePanelOpen = (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
-  bool settingsActive =
-      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || isAssocPromptOpen() || wasSettingsOpen || particlePanelOpen;
+  bool particlePanelOpen =
+      (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
+  s.settingsActive = isSettingsOpen() || isPhysicsParamsOpen() ||
+                     isCurvePhysicsOpen() || isAssocPromptOpen() ||
+                     wasSettingsOpen || particlePanelOpen;
 
-  // 鼠标位置跟踪
-  POINT cursorPos;
-  if (!GetCursorPos(&cursorPos))
-    return;
+  if (!GetCursorPos(&s.cursorPos))
+    return false;
 
-  // 检查鼠标是否在交互区域内（图片+面板区域）
-  // SetWindowRgn已裁剪窗口命中区域, 区域外鼠标穿透到桌面
-  // 但WindowFromPoint在交互区域内时仍返回fcc窗口（即使被其他窗口遮挡）
-  // 所以用 WindowFromPoint 检查是否有其他窗口遮挡fcc
-  bool onImg = v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y);
-  bool inInteractive = fccIsPointInteractive(cursorPos.x, cursorPos.y);
+  s.onImg = v.isPointOnImage((float)s.cursorPos.x, (float)s.cursorPos.y);
+  bool inInteractive = fccIsPointInteractive(s.cursorPos.x, s.cursorPos.y);
 
-  // 检查fcc是否为光标位置的实际最顶层窗口
-  // 防止其他窗口(如任务管理器)遮挡fcc时, 轮询输入误捕获幽灵点击
-  // SetWindowRgn处理区域外穿透, WindowFromPoint确认交互区域内是否有其他窗口遮挡
-  HWND hwndAtPoint = WindowFromPoint(cursorPos);
+  // Topmost window under cursor — avoids ghost clicks when covered.
+  HWND hwndAtPoint = WindowFromPoint(s.cursorPos);
   bool fccOnTop = (hwndAtPoint == g_hwnd);
+  s.mouseOnOurWindow =
+      (inInteractive || s.onImg) && (fccOnTop || v.isDragging);
 
-  bool mouseOnOurWindow = (inInteractive || onImg) && (fccOnTop || v.isDragging);
-
-  // 更新鼠标位置（无论在哪个窗口上都需要跟踪）
-  double newMouseX = (double)cursorPos.x;
-  double newMouseY = (double)cursorPos.y;
-  double mouseMoveDist =
+  double newMouseX = (double)s.cursorPos.x;
+  double newMouseY = (double)s.cursorPos.y;
+  s.mouseMoveDist =
       std::sqrt((newMouseX - v.lastMouseX) * (newMouseX - v.lastMouseX) +
                 (newMouseY - v.lastMouseY) * (newMouseY - v.lastMouseY));
 
-  // 鼠标静止自动隐藏：移动时显示，静止超过配置延迟后隐藏
-  // cursorHideDelay = 10.0 (最大值) 表示不隐藏
   if (g_config.cursorHideDelay < 10.0f) {
-    if (mouseMoveDist > 1.0) {
-      // 鼠标移动了：显示光标
+    if (s.mouseMoveDist > 1.0) {
       if (v.cursorHidden) {
         while (ShowCursor(TRUE) < 0) {
         }
@@ -1592,7 +1606,6 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
       v.cursorHiddenTime = curTime;
     } else if (!v.cursorHidden &&
                (curTime - v.cursorHiddenTime) >= g_config.cursorHideDelay) {
-      // 静止超时：隐藏光标
       while (ShowCursor(FALSE) >= 0) {
       }
       v.cursorHidden = true;
@@ -1602,18 +1615,31 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   v.lastMouseX = newMouseX;
   v.lastMouseY = newMouseY;
 
-  // 鼠标穿透由 updateWindowHitRegion 处理（每帧更新窗口命中区域）
   if (v.residentMode) {
-    if (!mouseOnOurWindow && !v.isDragging) {
+    if (!s.mouseOnOurWindow && !v.isDragging) {
       v.mouseWasOnImage = false;
-      return; // 速退关闭(驻留)：鼠标不在图片上(或被其他窗口遮挡)且非拖拽中→不处理后续鼠标逻辑
+      return false;
     }
   }
-  v.mouseOnImage = onImg;
+  v.mouseOnImage = s.onImg;
+  return true;
+}
 
-  // 设置窗口/物理参数窗口/右键菜单/粒子面板打开时：鼠标事件不透传到图片区域
-  // 但点击设置窗口外的图片区域时关闭设置窗口
-  if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || isAssocPromptOpen()) {
+static void processMouse(double curTime, bool wasSettingsOpen,
+                         const CursorTrackState &track) {
+  auto &v = g_viewer;
+  const POINT &cursorPos = track.cursorPos;
+  const bool onImg = track.onImg;
+  const bool mouseOnOurWindow = track.mouseOnOurWindow;
+  const bool settingsActive = track.settingsActive;
+  const double mouseMoveDist = track.mouseMoveDist;
+  (void)wasSettingsOpen;
+  bool particlePanelOpen =
+      (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
+
+  // 设置窗口/物理参数窗口/右键菜单打开时：鼠标事件不透传到图片区域
+  if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
+      isAssocPromptOpen()) {
     v.isDragging = false;
     // 点击外部关闭设置窗口的逻辑已移至 renderSettingsWindow（ImGui渲染阶段）
     // 因为渲染阶段才有准确的设置窗口rect
@@ -1629,7 +1655,7 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   // 粒子面板打开时不阻止鼠标操作！
   // ImGui面板自动捕获其窗口区域内的鼠标，面板外的鼠标事件正常透传到图片区域
   // 注意：settingsActive 已包含 particlePanelOpen，不会因鼠标离开图片而触发退出
-  bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+  bool ctrlDown = inputKeyDown(VK_CONTROL);
   // 视频控制面板区域不算"离开图片"（防止面板上移动鼠标导致退出）
   // 计算视频显示底部位置，面板在视频底部下方
   bool isVideoMedia = (v.isVideo || v.isAnimatedGif || v.isMusic);
@@ -2194,25 +2220,38 @@ static void processMouse(double curTime, bool wasSettingsOpen = false) {
   }
 
 
-  // 更新悬停状态
+  // 更新悬停状态（线框可见时）。全帧率扫锚点在 uncapped FPS 下很贵；
+  // 限到 ~120Hz，且仅在 hover 索引变化时置 needsUpdate。
   if (!lmbDown && v.dimsLoaded && g_overlay.visible) {
-    float dispW = v.baseW * v.scale;
-    float dispH = v.baseH * v.scale;
-    float cx = v.screenW * 0.5f + v.offsetX;
-    float cy = v.screenH * 0.5f + v.offsetY;
-    int ci, ai;
-    if (findNearestAnchor((float)v.lastMouseX, (float)v.lastMouseY, cx, cy,
-                          dispW, dispH, (float)v.rotation,
-                          g_config.bezierHandleRadius, ci, ai)) {
-      g_overlay.hoverCurveIdx = ci;
-      g_overlay.hoverAnchorIdx = ai;
-      v.needsUpdate = true;
-    } else {
-      if (g_overlay.hoverCurveIdx >= 0) {
+    static double s_lastHoverScan = -1e9;
+    static float s_hoverScanX = 1e30f, s_hoverScanY = 1e30f;
+    const float mx = (float)v.lastMouseX;
+    const float my = (float)v.lastMouseY;
+    const bool moved =
+        (std::fabs(mx - s_hoverScanX) > 0.5f) ||
+        (std::fabs(my - s_hoverScanY) > 0.5f);
+    if (moved || (curTime - s_lastHoverScan) >= (1.0 / 120.0)) {
+      s_lastHoverScan = curTime;
+      s_hoverScanX = mx;
+      s_hoverScanY = my;
+      float dispW = v.baseW * v.scale;
+      float dispH = v.baseH * v.scale;
+      float cx = v.screenW * 0.5f + v.offsetX;
+      float cy = v.screenH * 0.5f + v.offsetY;
+      int ci = -1, ai = -1;
+      int prevCi = g_overlay.hoverCurveIdx;
+      int prevAi = g_overlay.hoverAnchorIdx;
+      if (findNearestAnchor(mx, my, cx, cy, dispW, dispH, (float)v.rotation,
+                            g_config.bezierHandleRadius, ci, ai)) {
+        g_overlay.hoverCurveIdx = ci;
+        g_overlay.hoverAnchorIdx = ai;
+      } else {
         g_overlay.hoverCurveIdx = -1;
         g_overlay.hoverAnchorIdx = -1;
-        v.needsUpdate = true;
       }
+      if (g_overlay.hoverCurveIdx != prevCi ||
+          g_overlay.hoverAnchorIdx != prevAi)
+        v.needsUpdate = true;
     }
   }
 
@@ -2323,26 +2362,46 @@ void toggleResidentMode() {
   v.needsUpdate = true;
 }
 
-void processWin32Input(double curTime) {
+void processWin32Input(double curTime, Win32InputBreakdown *out) {
   // 在processKeyboard之前记录设置窗口/物理参数窗口状态
   // 因为processKeyboard可能关闭设置窗口，processMouse不应该在同一帧因设置刚关闭而退出
   bool wasSettingsOpen =
-      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || isAssocPromptOpen();
+      isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
+      isAssocPromptOpen();
+
+  double t0 = platformGetTime();
   processKeyboard(curTime);
-  processMouse(curTime, wasSettingsOpen);
+  inputClearEdges(); // 边缘已在本帧分发完毕
+  double t1 = platformGetTime();
+
+  CursorTrackState track{};
+  bool doButtons = trackCursor(curTime, wasSettingsOpen, track);
+  double t2 = platformGetTime();
+
+  if (doButtons)
+    processMouse(curTime, wasSettingsOpen, track);
+  double t3 = platformGetTime();
 
   // displayMode 0（当前尺寸）时：持续追踪用户的缩放和偏移，
   // 这样双击循环回到"当前尺寸"时恢复的是最新位置
   {
-    auto& v = g_viewer;
+    auto &v = g_viewer;
     if (v.displayMode == 0) {
       v.savedScale = v.scale;
       v.savedOffsetX = v.offsetX;
       v.savedOffsetY = v.offsetY;
     }
   }
+
+  if (out) {
+    out->kbMouseSec = (t1 - t0) + (t3 - t2);
+    out->cursorSec = t2 - t1;
+  }
 }
 
 #else
-void processWin32Input(double) {}
+void processWin32Input(double, Win32InputBreakdown *out) {
+  if (out)
+    *out = {};
+}
 #endif
