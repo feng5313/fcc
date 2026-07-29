@@ -22,9 +22,13 @@ struct GPUParticleInit {
   float ndcX, ndcY;   // 原始NDC坐标
   float invMass;      // 逆质量(0=固定)
   float boundaryFade; // 边界衰减
-  uint32_t curveMask; // 曲线归属位掩码
-  int32_t curveIdx;   // 所属曲线(-1=无)
-  float pad;          // 对齐
+  uint32_t curveMask; // 曲线归属(CPU侧; GPU未用)
+  int32_t curveIdx;   // 所属曲线(-1=无; 仅rebuild烘焙用)
+  // rebuild 时按线框烘焙到粒子, 运行时不再查曲线表
+  float physSpringK;  // springK_eff
+  float physDampRate; // zeta*omega (shader: exp(-rate*dt))
+  float physGravity;  // 重力
+  float physActive;   // >0.5 使用烘焙参数, 否则用全局
 };
 
 // ---- GPU配置参数 (每帧更新) ----
@@ -77,12 +81,7 @@ struct GPUPhysicsParams {
   float windClothForceX;  // 布料风力X(仅布料粒子)
   float windClothForceY;  // 布料风力Y(仅布料粒子)
   float windClothActive;  // 1=布料风力激活
-  // per-curve physics params (最多8条曲线)
-  int curvePhysCount;         // 有效曲线数
-  bool curvePhysActive[8];    // 每条曲线是否有自定义参数
-  float curvePhysSpringK[8];  // per-curve springK_eff
-  float curvePhysDamping[8];  // per-curve damping factor
-  float curvePhysGravity[8];  // per-curve gravity
+  float dt;               // 物理子步时长(秒), 用于粒子烘焙 dampRate
 };
 
 // ---- GPU引擎状态 ----

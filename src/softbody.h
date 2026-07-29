@@ -104,6 +104,11 @@ struct SBParticle {
   float domeZ = 0;
   // 曲线归属位掩码 (不限条数)
   CurveBitMask curveMask;
+  // rebuild时按线框烘焙的物理参数 (update不再查曲线表)
+  float physSpringK = 0;  // kEff = springK*stiffness (已含网格缩放)
+  float physDampRate = 0; // zeta*omega → damping=exp(-rate*dt)
+  float physGravity = 0;  // 已含 gravityFactor * massSign
+  float physActive = 0;   // >0.5 使用烘焙参数
 };
 
 // ---- PBD距离约束 (2D, 保持相邻质点间距) ----
@@ -146,6 +151,8 @@ struct SoftBodyDeformer {
   void rebuild(int meshDiv);
   void rebuildFullMesh();
   void rebuildHybrid(int div);
+  /// rebuild后: 把线框独立物理参数烘焙到粒子 (不限条数)
+  void bakeParticlePhysics();
   void setCurves(const std::vector<struct BezierCurve> &inCurves);
   void setBindCurves(const std::vector<struct BezierCurve> &inCurves);
   /// 将人脸/静物区域内质点钉死(invMass=0); freeCount 可选同步扣减

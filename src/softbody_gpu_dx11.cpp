@@ -48,21 +48,12 @@ cbuffer CB : register(b0) {
     float4 p6;   // domeCount, curveDamping, imgAspect, stepIndex(0=first substep)
     float4 p7;   // windForceX, windForceY, windActive, windClothBoost
     float4 p8;   // windWavelength, windFrequency, windTime, windAffectsCloth
-    float4 p9;   // clothWindForceX, clothWindForceY, clothWindActive, _pad
-    // per-curve physics: up to 8 curves [springK_eff, damping, gravity, active]
-    float4 cp0;  // curve 0: springK_eff, damping, gravity, active(1=use)
-    float4 cp1;  // curve 1
-    float4 cp2;  // curve 2
-    float4 cp3;  // curve 3
-    float4 cp4;  // curve 4
-    float4 cp5;  // curve 5
-    float4 cp6;  // curve 6
-    float4 cp7;  // curve 7
+    float4 p9;   // clothWindForceX, clothWindForceY, clothWindActive, dt
 };
 RWStructuredBuffer<float4> bufPos  : register(u0); // xy=pos, z=bf, w=invMass
 RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
 RWStructuredBuffer<float4> bufPz   : register(u2); // x=curZ, y=prevZ (3D Verlet)
-StructuredBuffer<int> bufCurveIdx : register(t2);  // per-particle curveIdx
+StructuredBuffer<float4> bufParticlePhys : register(t2); // springK, dampRate, gravity, active (rebuild烘焙)
 StructuredBuffer<float> bufDomeZ  : register(t3);  // per-particle domeZ (rest z)
 
 // ---- Perlin 2D 噪声 (GPU实现, 波峰位置随机化) ----
@@ -95,24 +86,15 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float invM = pos.w; // invMass直接使用, 不做1/invMass往返
     float scale = p5.y; // sbScale
 
-    // 查找per-curve物理参数
-    int curveIdx = bufCurveIdx[idx];
-    float4 cp = float4(-1,-1,-1,-1); // inactive
-    if (curveIdx == 0) cp = cp0;
-    else if (curveIdx == 1) cp = cp1;
-    else if (curveIdx == 2) cp = cp2;
-    else if (curveIdx == 3) cp = cp3;
-    else if (curveIdx == 4) cp = cp4;
-    else if (curveIdx == 5) cp = cp5;
-    else if (curveIdx == 6) cp = cp6;
-    else if (curveIdx == 7) cp = cp7;
+    // 粒子独立物理参数 (rebuild时按线框烘焙, 不限条数)
+    float4 cp = bufParticlePhys[idx]; // x=springK, y=dampRate, z=gravity, w=active
     bool hasCurvePhys = (cp.w > 0.5);
 
     // 混合模式: 曲线和全图布料有各自的damping
     int mode = (int)(p3.x + 0.5);  // 0=curve, 1=cloth-only, 2=hybrid
     float dampFactor = p0.y;  // 默认=全图布料damping
     if (mode == 2 && bf > 0.0) dampFactor = p6.y;  // 曲线damping
-    if (hasCurvePhys) dampFactor = cp.y;  // per-curve damping override
+    if (hasCurvePhys) dampFactor = exp(-cp.y * p9.w); // bake: dampRate * dt
 
     // Verlet velocity with damping
     float2 vel = (pos.xy - prev.xy) * dampFactor;
@@ -607,9 +589,9 @@ static ID3D11ShaderResourceView *s_srvDome = nullptr;
 static int s_domeCount = 0;
 static ID3D11Buffer *s_bufDomeZ = nullptr;
 static ID3D11ShaderResourceView *s_srvDomeZ = nullptr;
-// per-particle curveIdx buffer
-static ID3D11Buffer *s_bufCurveIdx = nullptr;
-static ID3D11ShaderResourceView *s_srvCurveIdx = nullptr;
+// per-particle baked physics (springK, dampRate, gravity, active)
+static ID3D11Buffer *s_bufParticlePhys = nullptr;
+static ID3D11ShaderResourceView *s_srvParticlePhys = nullptr;
 // per-particle dynamic z buffer (3D Verlet integration)
 static ID3D11Buffer *s_bufPz = nullptr;
 static ID3D11UnorderedAccessView *s_uavPz = nullptr;
@@ -707,7 +689,7 @@ static void initGPUImpl() {
   cbd.Usage = D3D11_USAGE_DYNAMIC;
   cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
   cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-  cbd.ByteWidth = 288; // 18 float4 (p0~p9 + cp0~cp7)
+  cbd.ByteWidth = 160; // 10 float4 (p0~p9)
   g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cbufParams);
   cbd.ByteWidth =
       32; // CBPBD: kcorr, maxStretchSB, maxStretchCloth, start, count + pad
@@ -821,28 +803,33 @@ void uploadParticles(const GPUParticleInit *particles, int count, int gridDiv,
   g_dx11.context->UpdateSubresource(s_bufPrev, 0, nullptr, prevData.data(), 0,
                                     0);
 
-  // 上传per-particle curveIdx + dynamic z (bufPz)
+  // 上传per-particle 烘焙物理参数 + dynamic z (bufPz)
   {
     int metaCount = std::max(uploadCount, 1);
-    // curveIdx
-    if (!s_bufCurveIdx) {
-      s_bufCurveIdx = createSB(metaCount, 4);
-      s_srvCurveIdx = createSRV(s_bufCurveIdx);
+    if (!s_bufParticlePhys) {
+      s_bufParticlePhys = createSB(metaCount, 16);
+      s_srvParticlePhys = createSRV(s_bufParticlePhys);
     } else {
       D3D11_BUFFER_DESC bd;
-      s_bufCurveIdx->GetDesc(&bd);
-      if ((int)bd.ByteWidth / 4 < metaCount) {
-        if (s_bufCurveIdx) { s_bufCurveIdx->Release(); s_bufCurveIdx = nullptr; }
-        if (s_srvCurveIdx) { s_srvCurveIdx->Release(); s_srvCurveIdx = nullptr; }
-        s_bufCurveIdx = createSB(metaCount, 4);
-        s_srvCurveIdx = createSRV(s_bufCurveIdx);
+      s_bufParticlePhys->GetDesc(&bd);
+      if ((int)bd.ByteWidth / 16 < metaCount) {
+        if (s_bufParticlePhys) { s_bufParticlePhys->Release(); s_bufParticlePhys = nullptr; }
+        if (s_srvParticlePhys) { s_srvParticlePhys->Release(); s_srvParticlePhys = nullptr; }
+        s_bufParticlePhys = createSB(metaCount, 16);
+        s_srvParticlePhys = createSRV(s_bufParticlePhys);
       }
     }
-    std::vector<int> curveIdxData(metaCount, -1);
-    for (int i = 0; i < count && i < metaCount; i++)
-      curveIdxData[i] = particles[i].curveIdx;
-    g_dx11.context->UpdateSubresource(s_bufCurveIdx, 0, nullptr,
-                                      curveIdxData.data(), 0, 0);
+    std::vector<f4> physData(metaCount);
+    for (int i = 0; i < metaCount; i++) {
+      if (i < count) {
+        auto &pt = particles[i];
+        physData[i] = {pt.physSpringK, pt.physDampRate, pt.physGravity, pt.physActive};
+      } else {
+        physData[i] = {0, 0, 0, -1.0f};
+      }
+    }
+    g_dx11.context->UpdateSubresource(s_bufParticlePhys, 0, nullptr,
+                                      physData.data(), 0, 0);
 
     // bufPz: dynamic z-coordinate, initialized to domeZ (rest z)
     if (!s_bufPz || s_maxParticles < metaCount) {
@@ -1061,7 +1048,6 @@ void stepPhysics(const GPUPhysicsParams &params) {
   // 上传参数
   struct CB {
     float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4], p6[4], p7[4], p8[4], p9[4];
-    float cp0[4], cp1[4], cp2[4], cp3[4], cp4[4], cp5[4], cp6[4], cp7[4];
   } cb;
   cb.p0[0] = params.dt2;
   cb.p0[1] = params.damping;
@@ -1103,24 +1089,7 @@ void stepPhysics(const GPUPhysicsParams &params) {
   cb.p9[0] = params.windClothForceX;
   cb.p9[1] = params.windClothForceY;
   cb.p9[2] = params.windClothActive;
-  cb.p9[3] = 0.0f; // pad
-
-  // per-curve physics params (cp0~cp7)
-  {
-    float *cps[] = {cb.cp0, cb.cp1, cb.cp2, cb.cp3,
-                    cb.cp4, cb.cp5, cb.cp6, cb.cp7};
-    for (int i = 0; i < 8; i++) {
-      if (i < params.curvePhysCount && params.curvePhysActive[i]) {
-        cps[i][0] = params.curvePhysSpringK[i]; // springK_eff
-        cps[i][1] = params.curvePhysDamping[i]; // damping factor
-        cps[i][2] = params.curvePhysGravity[i]; // gravity
-        cps[i][3] = 1.0f; // active
-      } else {
-        cps[i][0] = cps[i][1] = cps[i][2] = 0.0f;
-        cps[i][3] = -1.0f; // inactive
-      }
-    }
-  }
+  cb.p9[3] = params.dt; // 子步dt → 粒子 dampRate 烘焙回放
 
   float kcorr = 1.0f - powf(1.0f - params.stiffness,
                             1.0f / std::max(1, params.iterations));
@@ -1148,9 +1117,9 @@ void stepPhysics(const GPUPhysicsParams &params) {
       // UAV: u0=pos, u1=prev, u2=pz
       ID3D11UnorderedAccessView *uavs3[] = {s_uavPos, s_uavPrev, s_uavPz};
       ctx->CSSetUnorderedAccessViews(0, 3, uavs3, nullptr);
-      ID3D11ShaderResourceView *srvCurveIdx = s_srvCurveIdx;
-      if (srvCurveIdx)
-        ctx->CSSetShaderResources(2, 1, &srvCurveIdx);
+      ID3D11ShaderResourceView *srvPhys = s_srvParticlePhys;
+      if (srvPhys)
+        ctx->CSSetShaderResources(2, 1, &srvPhys);
       ID3D11ShaderResourceView *srvDomeZ = s_srvDomeZ;
       if (srvDomeZ)
         ctx->CSSetShaderResources(3, 1, &srvDomeZ);
@@ -1249,11 +1218,11 @@ void shutdownGPU() {
   REL(s_srvRender);
   REL(s_srvDome);
   REL(s_srvDomeZ);
-  REL(s_bufCurveIdx);
+  REL(s_bufParticlePhys);
   REL(s_bufPz);
   REL(s_uavPz);
   REL(s_srvPz);
-  REL(s_srvCurveIdx);
+  REL(s_srvParticlePhys);
   REL(s_cbufParams);
   REL(s_cbufPBD);
   if (s_stagingBuf) {

@@ -905,6 +905,7 @@ void SoftBodyDeformer::rebuild(int div) {
   active = !constraints.empty();
   pinBindRegions(&freeCount);
   computeDomeZ();
+  bakeParticlePhysics();
   computeRenderVertices();
   dbgPrint("[布料] rebuild: pdiv=%d(渲染=%d), 质点=%zu(自由=%d), 约束=%zu, "
            "hybrid=%d\n",
@@ -1264,6 +1265,7 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
   active = !constraints.empty();
   pinBindRegions(&freeCount);
   computeDomeZ();
+  bakeParticlePhysics();
   computeRenderVertices();
   dbgPrint("[混合] rebuildHybrid: physDiv=%d, 质点=%zu(自由=%d), 约束=%zu, "
            "曲线=%zu 绑定=%zu\n",
@@ -1458,11 +1460,45 @@ void SoftBodyDeformer::rebuildFullMesh() {
 
   active = !constraints.empty();
   pinBindRegions(&freeCount);
+  bakeParticlePhysics();
   computeRenderVertices();
   dbgPrint("[全图布料] rebuildFullMesh: physDiv=%d, 质点=%zu(自由=%d), "
            "约束=%zu, scale=%.3f, renderDiv=%d 绑定=%zu\n",
            pdiv, activeIndices.size(), freeCount, constraints.size(), scale,
            meshDiv, bindCurves.size());
+}
+
+// ============================================================================
+// bakeParticlePhysics — rebuild后把线框物理参数写入粒子
+// ============================================================================
+void SoftBodyDeformer::bakeParticlePhysics() {
+  const float REF_DIV = 16.0f;
+  int pdiv = physDiv > 0 ? physDiv : 1;
+  float gridCells = (float)(pdiv * pdiv);
+  float sr = REF_DIV / (float)pdiv;
+  float sr2 = sr * sr;
+
+  for (auto &p : particles) {
+    p.physSpringK = 0.0f;
+    p.physDampRate = 0.0f;
+    p.physGravity = 0.0f;
+    p.physActive = 0.0f;
+    int ci = p.curveIdx;
+    if (ci < 0 || ci >= (int)curves.size() || !curves[ci].physics.active)
+      continue;
+    const auto &cp = curves[ci].physics;
+    float cMass = fabsf(cp.massMult);
+    float cPerMass =
+        std::max(cMass * fabsf(g_config.sbMass), g_config.sbMinMass) / gridCells;
+    float cKEff = cp.springK * sr2 * cp.stiffness;
+    float cOmega = sqrtf(std::max(cKEff / cPerMass, 0.0f));
+    float cZeta = std::clamp(cp.damping * g_config.forceFactor, 0.0f, 1.0f);
+    float cMassSign = (g_config.sbMass * cp.massMult >= 0.0f) ? 1.0f : -1.0f;
+    p.physSpringK = cKEff;
+    p.physDampRate = cZeta * cOmega;
+    p.physGravity = g_config.sbGravity * g_config.gravityFactor * cMassSign;
+    p.physActive = 1.0f;
+  }
 }
 
 // ============================================================================
@@ -1632,40 +1668,6 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   // 正确做法: k_corr = 1-(1-s)^(1/N), 使总效果恰好=s
   float k_corr = 1.0f - powf(1.0f - stiffness, 1.0f / std::max(1, iterations));
 
-  // 线框独立物理参数: 预计算每条曲线的damping/springK/massSign
-  struct CurvePhysCache {
-    float damping;
-    float kEff;     // springK * stiffness
-    float massSign;
-    bool active;
-  };
-  std::vector<CurvePhysCache> curvePhys(curves.size());
-  for (int ci = 0; ci < (int)curves.size(); ci++) {
-    if (curves[ci].physics.active) {
-      float cMass = fabsf(curves[ci].physics.massMult);
-      float cPerMass = std::max(cMass * fabsf(g_config.sbMass), g_config.sbMinMass) / (float)(physDiv * physDiv);
-      float cSpringK = curves[ci].physics.springK;
-      // 线框独立参数也需网格分辨率缩放
-      if (physDiv > 0) {
-        float sr = REF_DIV / (float)physDiv;
-        cSpringK *= sr * sr;
-      }
-      float cStiffness = curves[ci].physics.stiffness;
-      float cKEff = cSpringK * cStiffness;
-      float cOmega = sqrtf(cKEff / cPerMass);
-      float cZeta = std::clamp(curves[ci].physics.damping * g_config.forceFactor, 0.0f, 1.0f);
-      curvePhys[ci].damping = expf(-cZeta * cOmega * actualDt);
-      curvePhys[ci].kEff = cKEff;
-      curvePhys[ci].massSign = (curves[ci].physics.massMult >= 0.0f) ? 1.0f : -1.0f;
-      curvePhys[ci].active = true;
-    } else {
-      curvePhys[ci].damping = damping;
-      curvePhys[ci].kEff = springKScaled * stiffness;
-      curvePhys[ci].massSign = massSign;
-      curvePhys[ci].active = false;
-    }
-  }
-
   for (int step = 0; step < SUBSTEPS; step++) {
     // ================================================================
     // 步骤1: Verlet积分
@@ -1675,17 +1677,10 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
         continue;
       auto &p = particles[idx];
 
-      // 线框独立物理参数: 查找当前粒子所属曲线的自定义参数
-      float pDamping = damping;
-      float pKEff = springKScaled * stiffness;
-      float pMassSign = massSign;
-      int ci = p.curveIdx;
-      if (ci >= 0 && ci < (int)curves.size() &&
-          curvePhys[ci].active) {
-        pDamping = curvePhys[ci].damping;
-        pKEff = curvePhys[ci].kEff;
-        pMassSign = curvePhys[ci].massSign;
-      }
+      // 线框独立物理参数: rebuild时已烘焙到粒子
+      bool hasPhys = (p.physActive > 0.5f);
+      float pDamping = hasPhys ? expf(-p.physDampRate * actualDt) : damping;
+      float pKEff = hasPhys ? p.physSpringK : (springKScaled * stiffness);
 
       // Verlet速度: v = (pos - prevPos) * damping
       float vx = (p.px - p.prevX) * pDamping;
@@ -1719,7 +1714,7 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
       // 曲线模式: 位置弹簧 + 重力 + 拖拽惯性力（果冻效果）
       // 弹簧力统一k, 不用bf/dome调制
       // 重力直接施加, 不用gravityOffset预补偿
-      // 线框独立物理参数: pKEff/pMassSign 已按曲线覆盖
+      // 线框独立物理参数: pKEff/physGravity 已按粒子烘焙
       //
       // Z依赖边缘支撑: domeHeight(→domeZ)越小, 边缘xy支撑越强
       // 物理意义: 平坦布料边缘支撑好(不易下垂), 凸起布料边缘支撑差
@@ -1729,7 +1724,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
       float k_curve = pKEff;
       float g_curve = (fullMeshMode && !hybridMode)
                           ? 0.0f
-                          : g_config.sbGravity * g_config.gravityFactor * pMassSign;
+                          : (hasPhys ? p.physGravity
+                                     : g_config.sbGravity * g_config.gravityFactor * massSign);
 
       // Z依赖边缘支撑: domeHeight越小, domeInv越大 → 边缘支撑越强
       // domeHeight=0 → domeInv=1.0 (全支撑); domeHeight=0.10 → domeInv≈0.5

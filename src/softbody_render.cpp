@@ -301,6 +301,11 @@ static void uploadToGPU() {
     gp[i].boundaryFade = bf;
     gp[i].curveMask = (!p.curveMask.w.empty()) ? (uint32_t)(p.curveMask.w[0] & 0xffffffffu) : 0u;
     gp[i].curveIdx = p.curveIdx;
+    // 直接复用 CPU rebuild 已烘焙的粒子物理参数
+    gp[i].physSpringK = p.physSpringK;
+    gp[i].physDampRate = p.physDampRate;
+    gp[i].physGravity = p.physGravity;
+    gp[i].physActive = (p.physActive > 0.5f) ? 1.0f : -1.0f;
   }
 
   int physDiv = g_softbody.fullMeshMode ? g_softbody.physDiv : s_meshDiv;
@@ -1141,33 +1146,8 @@ void updateSoftBody(float dt) {
         if (render::g_backend)
           render::g_backend->setDeformBuffer(nullptr, 0);
       } else {
-        // 填充per-curve物理参数 (GPU shader根据curveIdx查找)
-        {
-          int nCurves = (int)g_softbody.curves.size();
-          params.curvePhysCount = std::min(nCurves, 8);
-          for (int i = 0; i < 8; i++) {
-            if (i < params.curvePhysCount &&
-                g_softbody.curves[i].physics.active) {
-              const auto &cp = g_softbody.curves[i].physics;
-              float cEffMult = fabsf(cp.massMult);
-              float cPerMass = std::max(fabsf(g_config.sbMass) * cEffMult, g_config.sbMinMass) / gridCells;
-              float cSpringKScaled2 = cp.springK * sbScaleRatio * sbScaleRatio;
-              float cKEff = cSpringKScaled2 * cp.stiffness;
-              float cOmega = sqrtf(cKEff / cPerMass);
-              float cZeta = std::clamp(cp.damping * g_config.forceFactor, 0.0f, 1.0f);
-              float cDamping = expf(-cZeta * cOmega * actualDt);
-              float cMassSign = (g_config.sbMass * cp.massMult >= 0.0f) ? 1.0f : -1.0f;
-              float cGrav = g_config.sbGravity * g_config.gravityFactor * cMassSign;
-              params.curvePhysActive[i] = true;
-              params.curvePhysSpringK[i] = cKEff;
-              params.curvePhysDamping[i] = cDamping;
-              params.curvePhysGravity[i] = cGrav;
-            } else {
-              params.curvePhysActive[i] = false;
-            }
-          }
-        }
-
+        // 粒子物理已在 uploadToGPU 按线框烘焙; 每帧只传子步 dt
+        params.dt = actualDt;
         sbgpu::stepPhysics(params);
 
         // 交互是一次性的, 步进后清除 (drag每帧重新设置)
