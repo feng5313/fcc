@@ -104,16 +104,14 @@
     </InstallExecuteSequence>
 
     <!-- ================================================================== -->
-    <!-- Directory structure (perUser: LocalAppData)                         -->
+    <!-- Directory structure (perUser: %LOCALAPPDATA%\fcc)                   -->
     <!-- ================================================================== -->
     <Directory Id='TARGETDIR' Name='SourceDir'>
       <Directory Id='LocalAppDataFolder'>
-        <Directory Id='ProgramsFolder' Name='Programs'>
-          <Directory Id='INSTALLDIR' Name='fcc'>
-            <Directory Id='PluginsDir' Name='plugins' />
-            <Directory Id='ScriptsDir' Name='scripts' />
-            <Directory Id='ShaderCacheDir' Name='shader_cache' />
-          </Directory>
+        <Directory Id='INSTALLDIR' Name='fcc'>
+          <Directory Id='PluginsDir' Name='plugins' />
+          <Directory Id='ScriptsDir' Name='scripts' />
+          <Directory Id='ShaderCacheDir' Name='shader_cache' />
         </Directory>
       </Directory>
 
