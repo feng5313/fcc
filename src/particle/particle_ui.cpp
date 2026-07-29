@@ -9,6 +9,7 @@
 #include "image_decoder.h" // PixelData
 #include "gl_helpers.h"  // ensureFBO, g_fbo, myGl*
 #include "softbody_render.h"  // getBreezeForceX/Y, getDirectWindForceX/Y
+#include "plugins/plugin_host.h"  // display override (music cover)
 #include "config.h"  // g_config
 #include "i18n.h"   // _()
 #include "log.h"
@@ -650,12 +651,19 @@ void ParticleUI::updateAndRender(float dt) {
         env.windBaseZ = 0.0f;
         env.windTurbulence = turbulence_;
 
-        // 叠加微风+声浪: 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
+        // 叠加微风+声浪(曲线通道)+声浪(布料通道):
+        // 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
         // 系数: per-image breezeScale_/airwaveScale_, 0 则用全局默认
         float bs = (breezeScale_ > 0.0f) ? breezeScale_ : g_config.particleBreezeScale;
         float as = (airwaveScale_ > 0.0f) ? airwaveScale_ : g_config.particleAirwaveScale;
-        env.windBaseX += getBreezeForceX() * bs + getDirectWindForceX() * as;
-        env.windBaseY += -(getBreezeForceY() * bs + getDirectWindForceY() * as);
+        float wx = getBreezeForceX() * bs
+                 + getDirectWindForceX() * as
+                 + getClothWindForceX() * as;
+        float wy = getBreezeForceY() * bs
+                 + getDirectWindForceY() * as
+                 + getClothWindForceY() * as;
+        env.windBaseX += wx;
+        env.windBaseY += -wy;
     }
 
     g_particleSystem->update(dt);
@@ -2171,7 +2179,7 @@ void ParticleUI::syncViewerImageToScene() {
     }
 
     // ImageArea: 用当前图的像素缓存做折射源 (切图才重传, 零每帧回读)
-    if (scope_ != Scope::ImageArea || !g_viewer.dimsLoaded || g_viewer.currentSource.empty()) {
+    if (scope_ != Scope::ImageArea || !g_viewer.dimsLoaded) {
         sceneUVMode_ = 0;
         g_particleSystem->setSceneUVMode(0);
         // 无 ImageArea 原图时不清纹理; 水花仍可画, 暗部过滤仅在有图时生效
@@ -2181,11 +2189,51 @@ void ParticleUI::syncViewerImageToScene() {
     // ImageArea FBO = 图片 AABB: 折射 UV 覆盖整个 FBO
     g_particleSystem->setImgRectFbo(0.0f, 0.0f, (float)screenW_, (float)screenH_);
 
+    // 音乐封面等: display override 才是可见图; currentSource 往往是 .mp3/.flac。
+    // 旧逻辑对音频路径每粒子帧 readFileBytes+stbi → part≈0.5ms, 音乐锁死 ~1kfps。
+    if (plugins().isDisplayOverridden()) {
+        int ovW = 0, ovH = 0;
+        const uint8_t* ov = plugins().displayOverridePixels(&ovW, &ovH);
+        uint64_t ver = plugins().displayOverrideVersion();
+        char keyBuf[64];
+        snprintf(keyBuf, sizeof(keyBuf), "display_override:%llu",
+                 (unsigned long long)ver);
+        const std::string ovrKey(keyBuf);
+        if (sceneImageSource_ == ovrKey && sceneUVMode_ == 1) {
+            g_particleSystem->setSceneUVMode(1);
+            if (g_collisionSystem->isReady())
+                g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
+            g_particleSystem->setHasSceneBg(true);
+            return;
+        }
+        if (ov && ovW > 0 && ovH > 0) {
+            g_collisionSystem->uploadBackground(ov, ovW, ovH, false);
+            g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
+            sceneImageSource_ = ovrKey;
+            sceneUVMode_ = 1;
+            g_particleSystem->setSceneUVMode(1);
+            g_particleSystem->setHasSceneBg(true);
+            return;
+        }
+    }
+
+    if (g_viewer.currentSource.empty()) {
+        sceneUVMode_ = 0;
+        g_particleSystem->setSceneUVMode(0);
+        return;
+    }
+
     if (sceneImageSource_ == g_viewer.currentSource && sceneUVMode_ == 1) {
         g_particleSystem->setSceneUVMode(1);
         if (g_collisionSystem && g_collisionSystem->isReady())
             g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
         g_particleSystem->setHasSceneBg(true);
+        return;
+    }
+    // 解码失败也记住 source, 避免每粒子帧对非图片文件反复整文件读入
+    if (sceneImageSource_ == g_viewer.currentSource && sceneUVMode_ == 0) {
+        g_particleSystem->setSceneUVMode(0);
+        g_particleSystem->setHasSceneBg(false);
         return;
     }
 
@@ -2207,6 +2255,7 @@ void ParticleUI::syncViewerImageToScene() {
         }
     }
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
+        sceneImageSource_ = g_viewer.currentSource;
         sceneUVMode_ = 0;
         g_particleSystem->setSceneUVMode(0);
         g_particleSystem->setHasSceneBg(false);

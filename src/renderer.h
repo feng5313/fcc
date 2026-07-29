@@ -20,8 +20,15 @@ void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
 /// 使用 3D 网格着色器渲染当前图像（在 ImGui::Render 之前调用）
 void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH);
 
-/// 渲染 ImGui 帧：缩放/旋转动画、图像交互区域、信息栏、提示文字
+/// 每帧更新: 时间、缩放/旋转动画、FPS（不含 ImGui）
+void updateViewerFrameLogic();
+
+/// 渲染 ImGui 帧：图像交互区域、信息栏、提示文字、控制面板
+/// 高帧率下可由主循环降频调用（交互时仍应每帧调用）
 void renderFrame();
+
+/// 是否应重建 ImGui（有交互/面板打开/距上次≥interval）
+bool shouldRebuildImGui(double now, double intervalSec = 1.0 / 60.0);
 
 /// 渲染视频帧到 GL 纹理（管理暂存/显示纹理交换）
 void renderVideoFrame();

@@ -273,6 +273,10 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
         return result;
 
     fs::path fp = utf8ToPath(path);
+    // 音视频不是可解码图: 禁止整文件读入 (粒子场景曾对 music currentSource 每帧重试)
+    if (ImageList::isMusicFile(fp) || ImageList::isVideoFile(fp))
+        return result;
+
     std::string ext = fp.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 

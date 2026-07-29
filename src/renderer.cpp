@@ -153,7 +153,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
 // ============================================================================
 static double getTimeNow() { return platformGetTime(); }
 
-void renderFrame() {
+void updateViewerFrameLogic() {
     auto& v = g_viewer;
     v.currentTime = getTimeNow();
 
@@ -208,13 +208,46 @@ void renderFrame() {
     if (v.infoBarVisible && v.currentTime > v.infoBarHideTime)
         v.infoBarVisible = false;
 
-    // FPS 计算
+    // FPS 计算（必须每展示帧计数，不能跟 ImGui 降频）
     v.frameCount++;
     if (v.currentTime - v.fpsUpdateTime >= 0.5) {
         v.fps = v.frameCount / (v.currentTime - v.fpsUpdateTime);
         v.fpsUpdateTime = v.currentTime;
         v.frameCount = 0;
     }
+}
+
+bool shouldRebuildImGui(double now, double intervalSec) {
+    static double s_lastBuild = -1e9;
+    // 鼠标按下 / 拖线框 / 动画：必须每帧重建，否则点击丢失、拖拽卡顿
+    bool mouseDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0
+                  || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0
+                  || (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+    bool overlayBusy = g_overlay.isDrawing || g_overlay.isDraggingPoint
+                    || g_overlay.isDraggingCurve;
+    bool animating = g_viewer.zoomAnimating || g_viewer.rotAnimating
+                  || g_viewer.offsetAnimating || g_viewer.isDragging;
+    // 设置/粒子等窗口打开时保持全帧（NewFrame 前仍可读上一帧状态）
+    bool imguiBusy = false;
+    if (ImGui::GetCurrentContext()) {
+        imguiBusy = ImGui::IsAnyItemActive()
+                 || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    }
+    bool panelOpen = isSettingsOpen()
+                  || (particles::g_particleUI && particles::g_particleUI->isUIVisible());
+    bool force = mouseDown || overlayBusy || animating || imguiBusy || panelOpen
+              || g_viewer.infoBarVisible;
+    if (force || (now - s_lastBuild) >= intervalSec) {
+        s_lastBuild = now;
+        return true;
+    }
+    return false;
+}
+
+void renderFrame() {
+    updateViewerFrameLogic();
+
+    auto& v = g_viewer;
 
     // ImGui 帧
 #ifdef FCC_USE_DX11

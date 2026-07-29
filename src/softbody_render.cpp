@@ -798,9 +798,8 @@ void updateSoftBody(float dt) {
   }
 #endif
 
-  if (rebuildTriggered)
-    return;
-  // sbEnabled只控制布料, 不影响全图布料 — 不在这里return
+  // 微风计时/导出必须在 rebuild 早退之前: 粒子每帧采样 getBreezeForce,
+  // rebuild 若跳过会导致 breeze 卡在 0。声浪 direct/cloth 由插件写入, 不依赖此处。
 
   // 微风(Wind)初始化: 首次从config加载运行时开关
   if (!s_windConfigLoaded) {
@@ -811,72 +810,64 @@ void updateSoftBody(float dt) {
                          ((float)rand() / (float)RAND_MAX);
   }
 
-  // 微风定时触发逻辑 — 持续力模式, 对布料(曲线)和全图布料生效
-  // 力度包络: sin(π·t), t∈[0,1] → 0→max→0 渐进渐消
+  // 微风 + 声浪可同时作用 (注释原承诺; 旧 if/else 会在声浪开启时掐死微风,
+  // 粒子 getBreezeForce 恒为 0, 仅靠 direct 且布料通道粒子未接 → 表现为"不受风")
   s_windActive = false;
+  float breezeOnlyX = 0, breezeOnlyY = 0;
   float windScaleX = 0, windScaleY = 0;
   bool windHasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
-  
-  // 直接风力覆盖模式 (插件声浪系统): 优先于微风随机触发
-  // 声浪可作用于全图布料(无需曲线)，只要柔体活跃即可
-  // 注意: 不再自动关闭微风 — 声浪和微风可以同时作用
-  if (s_directWindActive && g_softbody.active) {
-    s_windActive = true;
-    windScaleX = s_directWindForceX;
-    windScaleY = s_directWindForceY;
-  } else if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
+
+  if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
     double curTimeWind = platformGetTime();
-    // 检查是否需要触发新微风
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
-      // 触发新微风: 计算随机力(牛顿)
       float magnitude = (g_config.windForceMin +
                         (g_config.windForceMax - g_config.windForceMin) *
                             ((float)rand() / (float)RAND_MAX)) * g_config.forceFactor;
-
-      // 方向计算
       float dirX, dirY;
       if (g_config.windDirection < 0.5f) {
-        // 随机方向
         float angle = (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
         dirX = sinf(angle);
         dirY = cosf(angle);
       } else {
-        // 几点钟方向: 12=上, 3=右, 6=下, 9=左
         float hour = g_config.windDirection;
         float angle = (hour / 12.0f) * 2.0f * 3.14159265f;
         dirX = sinf(angle);
-        dirY = -cosf(angle); // 物理空间+Y=下, 12点钟=上=-Y
+        dirY = -cosf(angle);
       }
-
       s_windForceX = dirX * magnitude;
       s_windForceY = dirY * magnitude;
       s_windStartTime = curTimeWind;
       s_windEndTime = curTimeWind + g_config.windDuration;
-
-      // 设置下次触发时间 = 当前微风结束后 + 随机间隔
       s_windNextTime = s_windEndTime + g_config.windIntervalMin +
                        (g_config.windIntervalMax - g_config.windIntervalMin) *
                            ((float)rand() / (float)RAND_MAX);
     }
-
-    // 微风持续中: 计算渐进渐消包络
     if (curTimeWind < s_windEndTime && curTimeWind >= s_windStartTime) {
       float t =
           (float)((curTimeWind - s_windStartTime) / g_config.windDuration);
       t = std::clamp(t, 0.0f, 1.0f);
-      // sin(π·t): t=0→0, t=0.5→1(峰值), t=1→0
       float envelope = sinf(3.14159265f * t);
-      windScaleX = s_windForceX * envelope;
-      windScaleY = s_windForceY * envelope;
+      breezeOnlyX = s_windForceX * envelope;
+      breezeOnlyY = s_windForceY * envelope;
       s_windActive = true;
     }
   }
 
-  // 存储微风的enveloped力 (供粒子系统叠加使用)
-  // 仅存储来自微风随机触发的力 (不含directWind/声浪的direct分量)
-  // 声浪力通过getDirectWindForceX/Y()单独获取
-  s_breezeForceX = (s_windRuntimeEnabled && s_windActive && !s_directWindActive) ? windScaleX : 0.0f;
-  s_breezeForceY = (s_windRuntimeEnabled && s_windActive && !s_directWindActive) ? windScaleY : 0.0f;
+  if (s_directWindActive && g_softbody.active) {
+    s_windActive = true;
+    windScaleX = s_directWindForceX;
+    windScaleY = s_directWindForceY;
+  }
+  windScaleX += breezeOnlyX;
+  windScaleY += breezeOnlyY;
+
+  // 微风分量单独导出给粒子 (声浪走 getDirectWindForce / getClothWindForce)
+  s_breezeForceX = breezeOnlyX;
+  s_breezeForceY = breezeOnlyY;
+
+  if (rebuildTriggered)
+    return;
+  // sbEnabled只控制布料, 不影响全图布料 — 不在这里return
 
   auto &v = g_viewer;
 
@@ -1270,7 +1261,7 @@ float getClothWindForceX() { return s_clothWindForceX; }
 float getClothWindForceY() { return s_clothWindForceY; }
 
 // 微风enveloped力值getter (供粒子系统叠加使用)
-bool isBreezeActive() { return s_windActive && s_windRuntimeEnabled && !s_directWindActive; }
+bool isBreezeActive() { return s_windRuntimeEnabled && (s_breezeForceX != 0.0f || s_breezeForceY != 0.0f); }
 float getBreezeForceX() { return s_breezeForceX; }
 float getBreezeForceY() { return s_breezeForceY; }
 

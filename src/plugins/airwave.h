@@ -250,7 +250,8 @@ private:
     float m_forceHist[HISTORY_LEN] = {};
     float m_intensityHist[HISTORY_LEN] = {};
     int m_histOffset = 0;
-    float m_histAccumulator = 0;  // 历史采样时间累加器 (固定间隔采样)
+    float m_histAccumulator = 0;
+    float m_analysisAccumulator = 0;  // 历史采样时间累加器 (固定间隔采样)
 
     // 事件冷却 (防止连续触发)
     float m_beatCooldown = 0;

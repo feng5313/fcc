@@ -531,42 +531,18 @@ void AirWaveSystem::releaseGPU() {
 
 void AirWaveSystem::allocatePCMGPUBuffer(int64_t totalSamples) {
 #ifdef _WIN32
-    if (!m_device || totalSamples <= 0) return;
+    if (totalSamples <= 0) return;
 
-    // CPU端PCM镜像 (用于Goertzel分析, 彻底避免GPU readback)
-    m_cpuPCM.resize(totalSamples, 0.0f);
+    // CPU端PCM镜像 (Goertzel分析用)。分析已改为纯CPU，不再分配 DX11
+    // StructuredBuffer：整曲 UpdateSubresource 会与柔体 CS 抢同一 device context。
+    m_cpuPCM.assign((size_t)totalSamples, 0.0f);
 
-    // 释放旧缓冲
     if (m_pcmSRV) { m_pcmSRV->Release(); m_pcmSRV = nullptr; }
     if (m_pcmBuffer) { m_pcmBuffer->Release(); m_pcmBuffer = nullptr; }
 
-    D3D11_BUFFER_DESC bd = {};
-    bd.Usage = D3D11_USAGE_DEFAULT;
-    bd.ByteWidth = (UINT)(totalSamples * sizeof(float));
-    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-    bd.StructureByteStride = sizeof(float);
-
-    HRESULT hr = m_device->CreateBuffer(&bd, nullptr, &m_pcmBuffer);
-    if (FAILED(hr)) {
-        pluginLog("[声浪] GPU预分配缓冲失败: 0x%08X (%lld samples)\n", hr, (long long)totalSamples);
-        return;
-    }
-
-    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-    srvDesc.Format = DXGI_FORMAT_UNKNOWN;
-    srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-    srvDesc.Buffer.FirstElement = 0;
-    srvDesc.Buffer.NumElements = (UINT)totalSamples;
-    hr = m_device->CreateShaderResourceView(m_pcmBuffer, &srvDesc, &m_pcmSRV);
-    if (FAILED(hr)) {
-        pluginLog("[声浪] 创建PCM SRV失败\n");
-        return;
-    }
-
     m_pcmFrameCount = totalSamples;
     m_gpuUploadedSamples = 0;
-    pluginLog("[声浪] GPU预分配缓冲: %lld samples (%.1fMB)\n",
+    pluginLog("[声浪] CPU PCM缓冲: %lld samples (%.1fMB, 无GPU上传)\n",
               (long long)totalSamples, totalSamples * 4.0 / (1024 * 1024));
 #endif
 }
@@ -575,21 +551,9 @@ void AirWaveSystem::uploadSegmentToGPU(const float* pcm, int64_t sampleCount, in
 #ifdef _WIN32
     if (!pcm || sampleCount <= 0) return;
 
-    // CPU端镜像: 拷贝到m_cpuPCM (用于CPU Goertzel分析)
+    // 仅写入CPU镜像供 Goertzel；不再 UpdateSubresource
     if ((int64_t)m_cpuPCM.size() >= offset + sampleCount) {
         memcpy(m_cpuPCM.data() + offset, pcm, (size_t)sampleCount * sizeof(float));
-    }
-
-    // GPU端: 上传到GPU StructuredBuffer (保留, 供面板UI或其他用途)
-    if (m_context && m_pcmBuffer) {
-        D3D11_BOX box;
-        box.left = (UINT)(offset * sizeof(float));
-        box.right = (UINT)((offset + sampleCount) * sizeof(float));
-        box.top = 0;
-        box.bottom = 1;
-        box.front = 0;
-        box.back = 1;
-        m_context->UpdateSubresource(m_pcmBuffer, 0, &box, pcm, 0, 0);
     }
 
     m_gpuUploadedSamples = std::max(m_gpuUploadedSamples, offset + sampleCount);
@@ -597,15 +561,15 @@ void AirWaveSystem::uploadSegmentToGPU(const float* pcm, int64_t sampleCount, in
 }
 
 void AirWaveSystem::checkGPUAllocation() {
-    if (!m_gpuAllocPending || !m_gpuReady) return;
-
+    if (!m_gpuAllocPending) return;
+    // 不依赖 DX11 analysis 资源；PCM 仅 CPU
     allocatePCMGPUBuffer(m_gpuAllocSamples);
     m_gpuAllocPending = false;
     m_gpuAllocSamples = 0;
 }
 
 void AirWaveSystem::processPendingSegments() {
-    if (!m_gpuReady || !m_pcmBuffer) return;
+    if (m_cpuPCM.empty()) return;
 
     std::vector<SegmentData> segments;
     {
@@ -616,7 +580,7 @@ void AirWaveSystem::processPendingSegments() {
 
     for (auto& seg : segments) {
         uploadSegmentToGPU(seg.pcm.data(), (int64_t)seg.pcm.size(), seg.offsetSamples);
-        pluginLog("[声浪] 段上传GPU: %lld samples @ offset %lld (总已上传 %lld/%lld)\n",
+        pluginLog("[声浪] 段写入CPU: %lld samples @ offset %lld (总 %lld/%lld)\n",
                   (long long)seg.pcm.size(), (long long)seg.offsetSamples,
                   (long long)m_gpuUploadedSamples, (long long)m_pcmFrameCount);
     }
@@ -733,6 +697,22 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
         5000, 6000, 8000, 10000, 12000, 14000, 16000, 18000, 20000
     };
 
+    // Hann 窗预计算一次；窗乘也只做一遍（旧代码在 32 个频段内重复 cosf+乘）
+    static float s_hann[WINDOW_SIZE];
+    static bool s_hannReady = false;
+    if (!s_hannReady) {
+        for (int i = 0; i < WINDOW_SIZE; i++)
+            s_hann[i] = 0.5f - 0.5f * cosf(2.0f * 3.14159265358979f *
+                                           (float)i / (float)(WINDOW_SIZE - 1));
+        s_hannReady = true;
+    }
+    float windowed[WINDOW_SIZE];
+    const int nAvail = (int)m_gpuUploadedSamples;
+    for (int i = 0; i < WINDOW_SIZE; i++) {
+        int idx = startIdx + i;
+        windowed[i] = (idx >= 0 && idx < nAvail) ? (m_cpuPCM[idx] * s_hann[i]) : 0.0f;
+    }
+
     float bandEnergy[32];
 
     for (int b = 0; b < 32; b++) {
@@ -744,13 +724,7 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
 
         float s1 = 0, s2 = 0;
         for (int i = 0; i < WINDOW_SIZE; i++) {
-            int idx = startIdx + i;
-            if (idx < 0 || idx >= (int)m_gpuUploadedSamples) break;
-            float sample = m_cpuPCM[idx];
-            // Hann窗
-            float w = 0.5f - 0.5f * cosf(2.0f * 3.14159265358979f * (float)i / (float)(WINDOW_SIZE - 1));
-            sample *= w;
-            float s0 = sample + coeff * s1 - s2;
+            float s0 = windowed[i] + coeff * s1 - s2;
             s2 = s1;
             s1 = s0;
         }
@@ -1004,7 +978,13 @@ void AirWaveSystem::update(double playbackPos, float dt) {
     }
 
     if (m_gpuUploadedSamples > 0) {
-        runAnalysisCPU(playbackPos);
+        // Goertzel ~1ms；力衰减仍 60Hz，分析 30Hz 足够驱动强度/律动
+        m_analysisAccumulator += dt;
+        constexpr float ANALYSIS_INTERVAL = 1.0f / 30.0f;
+        if (m_analysisAccumulator >= ANALYSIS_INTERVAL) {
+            m_analysisAccumulator = std::fmod(m_analysisAccumulator, ANALYSIS_INTERVAL);
+            runAnalysisCPU(playbackPos);
+        }
     }
 
     computeIntensity(dt);

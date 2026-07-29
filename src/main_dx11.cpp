@@ -1070,6 +1070,7 @@ int main(int argc, char **argv) {
   static int s_slowFrameCount = 0;
   // 阶段计时
   double tPlugin = 0, tPhysics = 0, t3D = 0, tPresent = 0, tVideo = 0, tUI = 0, tHit = 0;
+  double tMesh = 0, tPart = 0, tImGui = 0;
 
   // 自适应物理步数：根据上一帧总耗时动态限制物理步数
   // 防止GPU管线饱和 → D3D11内部同步阻塞CPU → 死亡螺旋
@@ -1087,6 +1088,7 @@ int main(int argc, char **argv) {
   while (running) {
     double frameStart = platformGetTime();
     tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
+    tMesh = tPart = tImGui = 0;
 
     // ── auto-test: 每帧最先执行，不受异常影响 ──
     if (autoTest) {
@@ -1352,7 +1354,15 @@ int main(int argc, char **argv) {
       }
 
       double _tUIStart = platformGetTime();
-      renderFrame();
+      // 高帧率时 ImGui 建帧降到 ~60Hz：音乐面板+声浪UI 曾占 ui≈0.15ms/帧。
+      // 交互/拖拽/设置打开时仍全帧重建。跳过的帧复用上一帧 DrawData 做 Present。
+      static bool s_imguiEverBuilt = false;
+      if (!s_imguiEverBuilt || shouldRebuildImGui(curTime, 1.0 / 60.0)) {
+        renderFrame();
+        s_imguiEverBuilt = true;
+      } else {
+        updateViewerFrameLogic();
+      }
       tUI = platformGetTime() - _tUIStart;
 
       if (g_logPositions && g_viewer.dimsLoaded) {
@@ -1537,8 +1547,10 @@ int main(int argc, char **argv) {
         bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         dx11ripples::frame(mx, my, inside, down, rp);
       }
+      tMesh = platformGetTime() - t3DStart;
 
       // 粒子系统渲染
+      double _tPartStart = platformGetTime();
       // 优先: WGL_NV_DX_interop2 零拷贝 (GL直接写DX共享纹理) → 可达接近无粒子帧率
       // 回退: FBO→PBO→CPU→streaming DX纹理 (旧路径, ~120fps上限)
       static uint32_t s_particleTex = 0;
@@ -1599,12 +1611,13 @@ int main(int argc, char **argv) {
         bool usedInterop = false;
 
         if (particles::g_particleUI->isActive()) {
-            // ImageArea 裁切 RT 很小: 走 PBO→私有 DX 纹理, 彻底避开 interop 共享采样同步
-            // (共享纹理每展示帧采样会 GL↔DX 同步, 实测锁死 ~100fps)
-            const bool preferPbo =
-                (particleW * particleH) <= (1280 * 1280) && !autoTest;
-            // ---- 零拷贝路径 (仅大 RT / 全屏) ----
-            if (!preferPbo && (s_particleInterop.available || s_particleInterop.dxDevice)) {
+            // 一律优先 interop→Copy 到私有 DEFAULT 纹理再叠加。
+            // 旧逻辑对 ≤1280² 强制 PBO：音乐封套常落在此档 (如 1280×720),
+            // CPU 回读在 softbody CS 同帧下把 part 拉到 ~0.5–1ms, 帧率锁死 ~1k;
+            // 同图大显示走 interop 时 part~0.01ms、~4k。展示帧已不直接采共享纹,
+            // 小 RT 强制 PBO 已无必要。
+            // ---- 零拷贝路径 ----
+            if (s_particleInterop.available || s_particleInterop.dxDevice) {
               if (!s_particleInterop.available)
                 particleInteropOpen(s_particleInterop);
               if (s_particleInterop.available &&
@@ -1640,7 +1653,7 @@ int main(int argc, char **argv) {
               }
             }
 
-            // ---- PBO 路径 (ImageArea 小 RT 默认; 或 interop 失败回退) ----
+            // ---- PBO 路径 (仅 interop 不可用/失败时回退) ----
             if (!usedInterop) {
               int particleBufSize = particleW * particleH * 4;
               if (particleBufSize > s_particleBufSize) {
@@ -1667,6 +1680,18 @@ int main(int argc, char **argv) {
                 if (s_particleTex)
                   dx11UpdateTexture(s_particleTex, s_particleBuf, particleW, particleH);
                 s_particleUseInteropFlip = false;
+              }
+            }
+            {
+              static int s_lastPathW = 0, s_lastPathH = 0;
+              static bool s_lastPathInterop = false;
+              if (rendered && (particleW != s_lastPathW || particleH != s_lastPathH ||
+                               usedInterop != s_lastPathInterop)) {
+                dbgPrint("[particle_path] %s %dx%d\n",
+                         usedInterop ? "interop" : "pbo", particleW, particleH);
+                s_lastPathW = particleW;
+                s_lastPathH = particleH;
+                s_lastPathInterop = usedInterop;
               }
             }
         }
@@ -1709,10 +1734,14 @@ int main(int argc, char **argv) {
         dx11DrawTexturedRectMasked(s_particleTex, ox, oy, ow, oh,
                                    true, s_particleUseInteropFlip, msrv, msrv ? map8 : nullptr);
       }
+      double _tAfterPart = platformGetTime();
+      tPart = _tAfterPart - _tPartStart;
 
       // ImGui 渲染（最上层）
       ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-      t3D = platformGetTime() - t3DStart;
+      double _tAfterImGui = platformGetTime();
+      tImGui = _tAfterImGui - _tAfterPart;
+      t3D = _tAfterImGui - t3DStart;
 
       // 测试回读 — 必须在 Present 之前读取 backbuffer
       // （FLIP_DISCARD swap chain 在 Present 后 backbuffer 内容未定义）
@@ -1774,23 +1803,36 @@ int main(int argc, char **argv) {
         static double s_fpsLogTime = 0;
         static double s_sumFrame = 0, s_sumUI = 0, s_sumHit = 0, s_sumVid = 0;
         static double s_sumPlug = 0, s_sumPhys = 0, s_sum3D = 0, s_sumPres = 0;
+        static double s_sumMesh = 0, s_sumPart = 0, s_sumImGui = 0;
         static int s_sumN = 0;
         s_sumFrame += s_prevFrameTotal;
         s_sumUI += tUI; s_sumHit += tHit; s_sumVid += tVideo;
         s_sumPlug += tPlugin; s_sumPhys += tPhysics; s_sum3D += t3D; s_sumPres += tPresent;
+        s_sumMesh += tMesh; s_sumPart += tPart; s_sumImGui += tImGui;
         s_sumN++;
         if ((frameEnd - s_fpsLogTime) > 3.0 && s_sumN > 0) {
           s_fpsLogTime = frameEnd;
           double inv = 1000.0 / (double)s_sumN;
           const char* mode = g_viewer.isMusic ? "music"
               : (g_viewer.isVideo || g_viewer.isAnimatedGif) ? "video" : "image";
+          SoftBodyDebugState sb = getSoftBodyDebugState();
           dbgPrint("[帧率] mode=%s fps=%.0f avgMs=%.3f "
-                   "(ui=%.3f hit=%.3f vid=%.3f plug=%.3f phys=%.3f 3d=%.3f pres=%.3f n=%d)\n",
+                   "(ui=%.3f hit=%.3f vid=%.3f plug=%.3f phys=%.3f "
+                   "mesh=%.3f part=%.3f imgui=%.3f 3d=%.3f pres=%.3f n=%d) "
+                   "sb(active=%d hybrid=%d div=%d particles=%d forceDis=%d gpu=%d) "
+                   "wind(br=%.4f/%.4f aw=%.4f/%.4f cl=%.4f/%.4f)\n",
                    mode, g_viewer.fps, s_sumFrame * inv,
                    s_sumUI * inv, s_sumHit * inv, s_sumVid * inv, s_sumPlug * inv,
-                   s_sumPhys * inv, s_sum3D * inv, s_sumPres * inv, s_sumN);
+                   s_sumPhys * inv, s_sumMesh * inv, s_sumPart * inv, s_sumImGui * inv,
+                   s_sum3D * inv, s_sumPres * inv, s_sumN,
+                   (int)sb.active, (int)sb.hybridMode, sb.physDiv, sb.particleCount,
+                   (int)sb.clothForceDisable, (int)sb.gpuActive,
+                   getBreezeForceX(), getBreezeForceY(),
+                   getDirectWindForceX(), getDirectWindForceY(),
+                   getClothWindForceX(), getClothWindForceY());
           s_sumFrame = s_sumUI = s_sumHit = s_sumVid = 0;
           s_sumPlug = s_sumPhys = s_sum3D = s_sumPres = 0;
+          s_sumMesh = s_sumPart = s_sumImGui = 0;
           s_sumN = 0;
         }
       }
