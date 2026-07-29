@@ -223,18 +223,10 @@
     </Feature>
 
     <!-- UI -->
-    <UI Id='FccUI'>
+    <UI>
       <UIRef Id='WixUI_InstallDir' />
 
-      <!-- Insert OptionsDlg between InstallDirDlg and VerifyReadyDlg -->
-      <Publish Dialog='InstallDirDlg' Control='Next' Event='NewDialog' Value='OptionsDlg'>1</Publish>
-      <Publish Dialog='OptionsDlg' Control='Back' Event='NewDialog' Value='InstallDirDlg'>1</Publish>
-      <Publish Dialog='OptionsDlg' Control='Next' Event='NewDialog' Value='VerifyReadyDlg'>1</Publish>
-      <Publish Dialog='VerifyReadyDlg' Control='Back' Event='NewDialog' Value='OptionsDlg' Order='1'>NOT Installed</Publish>
-    </UI>
-
-    <!-- Custom options dialog with 3 checkboxes -->
-    <UI>
+      <!-- Custom options dialog with 3 checkboxes -->
       <Dialog Id='OptionsDlg' Width='370' Height='270' Title='[ProductName] Setup Options' TrackDiskSpace='yes'>
 
         <Control Id='BannerBitmap' Type='Bitmap' X='0' Y='0' Width='370' Height='44'
@@ -267,6 +259,16 @@
           <Publish Event='SpawnDialog' Value='CancelDlg'>1</Publish>
         </Control>
       </Dialog>
+
+      <!-- Insert OptionsDlg between InstallDirDlg and VerifyReadyDlg -->
+      <!-- Override the default InstallDirDlg->VerifyReadyDlg flow -->
+      <!-- WixUI_InstallDir's own Publish has condition with WIXUI_INSTALLDIR_VALID,
+           we must use higher Order to take precedence -->
+      <Publish Dialog='InstallDirDlg' Control='Next' Event='NewDialog' Value='OptionsDlg' Order='5'>NOT Installed</Publish>
+      <Publish Dialog='InstallDirDlg' Control='Next' Event='NewDialog' Value='VerifyReadyDlg' Order='4'>Installed</Publish>
+      <Publish Dialog='OptionsDlg' Control='Back' Event='NewDialog' Value='InstallDirDlg'>1</Publish>
+      <Publish Dialog='OptionsDlg' Control='Next' Event='NewDialog' Value='VerifyReadyDlg'>1</Publish>
+      <Publish Dialog='VerifyReadyDlg' Control='Back' Event='NewDialog' Value='OptionsDlg' Order='1'>NOT Installed</Publish>
     </UI>
 
     <UIRef Id='WixUI_ErrorProgressText' />
