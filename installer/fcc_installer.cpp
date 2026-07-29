@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <gdiplus.h>
 #include <string>
 #ifndef FCC_APP_VERSION
 #define FCC_APP_VERSION L"1.0.0"
@@ -12,6 +13,7 @@
 #pragma comment(lib,"shell32.lib")
 #pragma comment(lib,"ole32.lib")
 #pragma comment(lib,"advapi32.lib")
+#pragma comment(lib,"gdiplus.lib")
 #pragma comment(linker,"\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 // === Embedded files (RCDATA resources, see CMakeLists.txt) ===
@@ -48,8 +50,9 @@ static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
     if(o.sc){MkDirR(dir+L"\\shader_cache");RunCmd(exe,L"--gen-shader-cache \""+dir+L"\\shader_cache\"");}
     if(o.as)RunCmd(exe,L"--associate_file_types");
     std::wstring ico=dir+L"\\fcc.ico",sm=StartMenuDir();MkDirR(sm);
-    MkLnk(exe,sm+L"\\fcc.lnk",ico);
-    if(o.dk)MkLnk(exe,DesktopDir()+L"\\fcc.lnk",ico);
+    std::wstring lnkName=L"fcc " FCC_APP_VERSION;
+    MkLnk(exe,sm+L"\\"+lnkName+L".lnk",ico);
+    if(o.dk)MkLnk(exe,DesktopDir()+L"\\"+lnkName+L".lnk",ico);
     // Copy self as uninstaller
     wchar_t selfPath[MAX_PATH]; GetModuleFileNameW(0,selfPath,MAX_PATH);
     std::wstring unExe=dir+L"\\uninstall.exe";
@@ -66,8 +69,9 @@ static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
     RegCloseKey(k);return true;}
 static void DoUninstall(){std::wstring dir=AppDataDir(),exe=dir+L"\\fcc.exe";
     RunCmd(exe,L"--unassociate_file_types");std::wstring sm=StartMenuDir();
-    DeleteFileW((sm+L"\\fcc.lnk").c_str());RemoveDirectoryW(sm.c_str());
-    DeleteFileW((DesktopDir()+L"\\fcc.lnk").c_str());RegDeleteTreeW(HKEY_CURRENT_USER,UNK);
+    std::wstring lnkName=L"fcc " FCC_APP_VERSION;
+    DeleteFileW((sm+L"\\"+lnkName+L".lnk").c_str());RemoveDirectoryW(sm.c_str());
+    DeleteFileW((DesktopDir()+L"\\"+lnkName+L".lnk").c_str());RegDeleteTreeW(HKEY_CURRENT_USER,UNK);
     RmDirR(dir+L"\\plugins");RmDirR(dir+L"\\scripts");RmDirR(dir+L"\\shader_cache");
     DeleteFileW((dir+L"\\fcc.ico").c_str());
     // Self-deleting: spawn cmd.exe with a retry loop to delete the dir after we exit.
@@ -82,7 +86,16 @@ static void DoUninstall(){std::wstring dir=AppDataDir(),exe=dir+L"\\fcc.exe";
 
 // === Wizard UI ===
 enum Pg{PG_WEL,PG_LIC,PG_OPT,PG_INS,PG_DONE};
-static struct{HFONT hF,hTF,hBF;Pg pg=PG_WEL;bool licOk=false;IOpts opts{1,1,1};HMODULE hM;HWND hW;HICON hIco;}UI;
+static struct{HFONT hF,hTF,hBF;Pg pg=PG_WEL;bool licOk=false;IOpts opts{1,1,1};HMODULE hM;HWND hW;HICON hIco;
+    Gdiplus::GdiplusStartupInput gdiSI;ULONG_PTR gdiToken;Gdiplus::Image* img=0;}UI;
+// Load fcc.jpg from RCDATA resource into Gdiplus::Image
+static void LoadWelcomeImage(){
+    HRSRC hR=FindResourceW(UI.hM,L"FILE_fcc_jpg",RT_RCDATA);
+    if(!hR)return;DWORD sz=SizeofResource(UI.hM,hR);HGLOBAL hG=LoadResource(UI.hM,hR);void*d=LockResource(hG);
+    HGLOBAL hCopy=GlobalAlloc(GMEM_MOVEABLE,sz);void*p=GlobalLock(hCopy);memcpy(p,d,sz);GlobalUnlock(hCopy);
+    IStream* stream=0;CreateStreamOnHGlobal(hCopy,TRUE,&stream);
+    UI.img=new Gdiplus::Image(stream);
+    stream->Release();}
 static void UpdBtns(){bool ins=UI.pg==PG_INS;bool done=UI.pg==PG_DONE;
     ShowWindow(GetDlgItem(UI.hW,101),(done||ins)?SW_HIDE:SW_SHOW);
     EnableWindow(GetDlgItem(UI.hW,101),UI.pg>PG_WEL&&!ins&&!done);
@@ -95,15 +108,15 @@ static void ClearPage(HWND hD){HWND c=GetWindow(hD,GW_CHILD);while(c){HWND n=Get
 static void MakePage(HWND hD){
     ClearPage(hD);
     if(UI.pg==PG_WEL){
-        HWND t=CreateWindowW(L"STATIC",L"\u6b22\u8fce\u5b89\u88c5 fcc " FCC_APP_VERSION,WS_CHILD|WS_VISIBLE|SS_LEFT,20,20,560,40,hD,(HMENU)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
-        HWND d=CreateWindowW(L"STATIC",L"\u672c\u5411\u5bfc\u5c06\u5bfc\u60a8\u5b8c\u6210 fcc " FCC_APP_VERSION L" \u7684\u5b89\u88c5\u3002\u70b9\u51fb\u201c\u4e0b\u4e00\u6b65\u201d\u7ee7\u7eed\u3002",WS_CHILD|WS_VISIBLE|SS_LEFT,20,75,560,30,hD,(HMENU)501,UI.hM,0);SendMessageW(d,WM_SETFONT,(WPARAM)UI.hF,1);
-        // Icon on welcome page
-        if(UI.hIco){HWND ico=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_ICON,260,120,64,64,hD,(HMENU)502,UI.hM,0);SendMessageW(ico,STM_SETICON,(WPARAM)UI.hIco,0);}
+        HWND t=CreateWindowW(L"STATIC",L"\u6b22\u8fce\u5b89\u88c5 fcc " FCC_APP_VERSION,WS_CHILD|WS_VISIBLE|SS_LEFT,20,15,560,40,hD,(HMENU)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
+        HWND d=CreateWindowW(L"STATIC",L"\u672c\u5411\u5bfc\u5c06\u5bfc\u60a8\u5b8c\u6210 fcc " FCC_APP_VERSION L" \u7684\u5b89\u88c5\u3002\u70b9\u51fb\u201c\u4e0b\u4e00\u6b65\u201d\u7ee7\u7eed\u3002",WS_CHILD|WS_VISIBLE|SS_LEFT,20,60,560,30,hD,(HMENU)501,UI.hM,0);SendMessageW(d,WM_SETFONT,(WPARAM)UI.hF,1);
+        // fcc.jpg displayed via custom paint (WM_PAINT handles ID 503)
+        CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE,20,100,560,280,hD,(HMENU)503,UI.hM,0);
     }else if(UI.pg==PG_LIC){
         HWND t=CreateWindowW(L"STATIC",L"\u8bb8\u53ef\u534f\u8bae",WS_CHILD|WS_VISIBLE,20,15,500,30,hD,(HMENU)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
         HWND e=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|ES_MULTILINE|ES_READONLY,20,55,580,260,hD,(HMENU)201,UI.hM,0);SendMessageW(e,WM_SETFONT,(WPARAM)UI.hF,1);
-        const char*lic="MIT License\r\n\r\nCopyright (c) 2024-2026 fcc\r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\r\n\r\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND.\r\n\r\n===\r\nMIT \u5f00\u6e90\u534f\u8bae\r\n\u7248\u6743\u6240\u6709 (c) 2024-2026 fcc\r\n\u514d\u8d39\u6388\u4e88\u4efb\u4f55\u4eba\u83b7\u53d6\u672c\u8f6f\u4ef6\u526f\u672c\u5e76\u81ea\u7531\u5904\u7406\uff0c\u4ec5\u9700\u4fdd\u7559\u7248\u6743\u58f0\u660e\u3002\r\n\u672c\u8f6f\u4ef6\u6309\u201c\u539f\u6837\u201d\u63d0\u4f9b\uff0c\u4e0d\u63d0\u4f9b\u4efb\u4f55\u4fdd\u8bc1\u3002";
-        int wl=MultiByteToWideChar(CP_UTF8,0,lic,-1,0,0);wchar_t*wb=new wchar_t[wl];MultiByteToWideChar(CP_UTF8,0,lic,-1,wb,wl);SetWindowTextW(e,wb);delete[]wb;
+        const wchar_t* lic=L"MIT License\r\n\r\nCopyright (c) 2024-2026 fcc\r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\r\n\r\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND.\r\n\r\n========================================\r\n\r\nMIT \u5f00\u6e90\u534f\u8bae\r\n\r\n\u7248\u6743\u6240\u6709 (c) 2024-2026 fcc\r\n\r\n\u514d\u8d39\u6388\u4e88\u4efb\u4f55\u4eba\u83b7\u53d6\u672c\u8f6f\u4ef6\u526f\u672c\u5e76\u81ea\u7531\u5904\u7406\uff0c\u4ec5\u9700\u4fdd\u7559\u7248\u6743\u58f0\u660e\u3002\r\n\u672c\u8f6f\u4ef6\u6309\u201c\u539f\u6837\u201d\u63d0\u4f9b\uff0c\u4e0d\u63d0\u4f9b\u4efb\u4f55\u4fdd\u8bc1\u3002";
+        SetWindowTextW(e,lic);
         HWND c=CreateWindowW(L"BUTTON",L"\u6211\u63a5\u53d7\u8bb8\u53ef\u534f\u8bae\u4e2d\u7684\u6761\u6b3e(&A)",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,20,325,400,30,hD,(HMENU)202,UI.hM,0);SendMessageW(c,WM_SETFONT,(WPARAM)UI.hF,1);SendMessageW(c,BM_SETCHECK,UI.licOk?BST_CHECKED:BST_UNCHECKED,0);
     }else if(UI.pg==PG_OPT){
         HWND t=CreateWindowW(L"STATIC",L"\u5b89\u88c5\u9009\u9879",WS_CHILD|WS_VISIBLE,20,15,500,30,hD,(HMENU)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
@@ -119,6 +132,8 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_CREATE:{
         UI.hW=hW;UI.hM=((LPCREATESTRUCT)lp)->hInstance;
+        // GDI+ init for JPEG loading
+        Gdiplus::GdiplusStartup(&UI.gdiToken,&UI.gdiSI,0);
         // DPI-aware fonts: use system DPI to scale
         HDC hdc=GetDC(0);int dpi=GetDeviceCaps(hdc,LOGPIXELSY);ReleaseDC(0,hdc);
         int fs=MulDiv(18,dpi,96); // body font
@@ -127,6 +142,8 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
         UI.hF=CreateFontW(fs,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
         UI.hTF=CreateFontW(ts,0,0,0,FW_BOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
         UI.hBF=CreateFontW(bs,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
+        // Load welcome image (fcc.jpg) from RCDATA
+        LoadWelcomeImage();
         // Load icon from RCDATA resource
         HRSRC hR=FindResourceW(UI.hM,L"FILE_fcc_ico",RT_RCDATA);
         if(hR){HGLOBAL hG=LoadResource(UI.hM,hR);DWORD sz=SizeofResource(UI.hM,hR);void*d=LockResource(hG);
@@ -158,6 +175,23 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
             return 0;}
         if(id==202&&code==BN_CLICKED){UI.licOk=SendMessageW((HWND)lp,BM_GETCHECK,0,0)==BST_CHECKED;UpdBtns();return 0;}
         break;}
+    case WM_PAINT:{
+        PAINTSTRUCT ps;HDC hdc=BeginPaint(hW,&ps);
+        // Draw fcc.jpg on welcome page (STATIC 503 area)
+        if(UI.pg==PG_WEL&&UI.img){HWND hS=GetDlgItem(hW,503);
+            RECT rc;GetClientRect(hS,&rc);POINT pt={0,0};ClientToScreen(hS,&pt);ScreenToClient(hW,&pt);
+            int x=pt.x,y=pt.y,w=rc.right-rc.left,h=rc.bottom-rc.top;
+            Gdiplus::Graphics g(hdc);
+            // Scale image to fit area while maintaining aspect ratio
+            float iw=(float)UI.img->GetWidth(),ih=(float)UI.img->GetHeight();
+            float sx=(float)w/iw,sy=(float)h/ih;
+            float scale=(sx<sy)?sx:sy;
+            int dw=(int)(iw*scale),dh=(int)(ih*scale);
+            int dx=x+(w-dw)/2,dy=y+(h-dh)/2;
+            g.DrawImage(UI.img,dx,dy,dw,dh);
+        }
+        EndPaint(hW,&ps);return 0;}
+    case WM_ERASEBKGND:return 1; // we handle all painting
     case WM_CLOSE:PostQuitMessage(0);return 0;}
     return DefWindowProcW(hW,msg,wp,lp);}
 int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){

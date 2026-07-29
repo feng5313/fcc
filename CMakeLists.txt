@@ -501,6 +501,7 @@ if(FCC_BUILD_MSI)
     file(WRITE "${INSTALLER_RC}"
         "FILE_fcc_exe RCDATA \"${MSI_STAGING_DIR}/fcc.exe\"\n"
         "FILE_fcc_ico RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico\"\n"
+        "FILE_fcc_jpg RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.jpg\"\n"
         "FILE_mpv_plugin RCDATA \"${MSI_STAGING_DIR}/plugins/fcc_mpv_plugin.dll\"\n"
         "FILE_libmpv RCDATA \"${MSI_STAGING_DIR}/plugins/libmpv-2.dll\"\n"
         "FILE_lua_plugin RCDATA \"${MSI_STAGING_DIR}/plugins/fcc_lua_plugin.dll\"\n"
