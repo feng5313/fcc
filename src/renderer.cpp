@@ -22,6 +22,7 @@
 // 粒子系统
 #include "particle/particle_ui.h"
 #include "font_registry.h"
+#include "softbody_render.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -461,6 +462,8 @@ void renderFrame() {
     settingsTryOpenContextMenu();
     extern void renderContextMenu();
     renderContextMenu();
+
+    drawForceCPUProofOverlay();
 
     ImGui::End();
     ImGui::PopStyleVar(2);

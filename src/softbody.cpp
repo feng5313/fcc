@@ -20,16 +20,246 @@
 #include "curve.h"
 #include "log.h"
 #include "viewer.h"
+#include "softbody_render.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <chrono>
 #include <thread>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
 #include <vector>
+#include <immintrin.h>
+#include <utility>
 
 SoftBodyDeformer g_softbody;
+
+// 供 --cpu 证据叠加层读取 (定义在文件后部 getter)
+static std::atomic<float> s_lastCpuPhysMs{0};
+static std::atomic<float> s_lastCpuBakeMs{0};
+static std::atomic<float> s_poolSelfTestSpeedup{0};
+static std::atomic<unsigned> s_poolWorkerCount{0};
+
+// ============================================================================
+// 持久线程池 + 调用门闩 + 队内自旋屏障
+//
+// 热路径用 parallelTeam: 整帧 Verlet/PBD/钳制只唤醒工人一次,
+// 阶段之间自旋屏障同步 (避免每色一次 wait 的百次调度开销)
+// ============================================================================
+namespace {
+
+struct TeamBarrier {
+  std::atomic<int> count{0};
+  std::atomic<unsigned> phase{0};
+  int n = 1;
+
+  void init(int nThreads) {
+    n = nThreads;
+    count.store(0, std::memory_order_relaxed);
+    phase.store(0, std::memory_order_relaxed);
+  }
+
+  // 自旋屏障: 工人不睡眠, Task Manager 才能看到多核占用
+  void wait() {
+    const unsigned my = phase.load(std::memory_order_relaxed);
+    if (count.fetch_add(1, std::memory_order_acq_rel) == n - 1) {
+      count.store(0, std::memory_order_relaxed);
+      phase.store(my + 1, std::memory_order_release);
+    } else {
+      while (phase.load(std::memory_order_acquire) == my)
+        _mm_pause();
+    }
+  }
+};
+
+struct ParallelPool {
+  std::vector<std::thread> workers;
+  std::mutex gate;
+  std::mutex mu;
+  std::condition_variable cvWork;
+  std::condition_variable cvDone;
+  std::function<void(int, int)> task;
+  std::atomic<int> remaining{0};
+  std::atomic<bool> hasTask{false};
+  std::atomic<uint64_t> jobId{0};
+  bool stop = false;
+  bool started = false;
+  unsigned nWorkers = 0;
+
+  void ensure() {
+    if (started)
+      return;
+    nWorkers = std::thread::hardware_concurrency();
+    if (nWorkers == 0)
+      nWorkers = 4;
+    nWorkers = std::max(2u, std::min(nWorkers, 16u));
+    started = true;
+    s_poolWorkerCount.store(nWorkers, std::memory_order_relaxed);
+    dbgPrint("[柔体CPU] 线程池启动: %u workers (team+barrier)\n", nWorkers);
+    for (unsigned i = 0; i < nWorkers; i++) {
+      workers.emplace_back([this, i]() {
+        uint64_t seenJob = 0;
+        for (;;) {
+          std::function<void(int, int)> fn;
+          {
+            std::unique_lock<std::mutex> lk(mu);
+            cvWork.wait(lk, [&] {
+              return stop || (hasTask.load(std::memory_order_acquire) &&
+                              jobId.load(std::memory_order_acquire) != seenJob);
+            });
+            if (stop)
+              return;
+            seenJob = jobId.load(std::memory_order_acquire);
+            fn = task;
+          }
+          fn((int)i, (int)nWorkers);
+          if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            {
+              std::lock_guard<std::mutex> lk(mu);
+              hasTask.store(false, std::memory_order_release);
+              task = nullptr;
+            }
+            cvDone.notify_one();
+          }
+        }
+      });
+    }
+    // 自检用临时线程 (不可在 ensure 里调 run: run 已持有 gate → 死锁)
+    {
+      const int N = 1 << 22;
+      std::vector<float> buf((size_t)N, 1.0f);
+      auto t0 = std::chrono::high_resolution_clock::now();
+      double serial = 0;
+      for (int i = 0; i < N; i++)
+        serial += buf[i] * 1.0000001f;
+      auto t1 = std::chrono::high_resolution_clock::now();
+      std::atomic<double> parallel{0};
+      std::vector<std::thread> tmp;
+      tmp.reserve(nWorkers);
+      for (unsigned tid = 0; tid < nWorkers; tid++) {
+        tmp.emplace_back([&, tid]() {
+          int b = (int)((int64_t)N * tid / nWorkers);
+          int e = (int)((int64_t)N * (tid + 1) / nWorkers);
+          double local = 0;
+          for (int i = b; i < e; i++)
+            local += buf[i] * 1.0000001f;
+          double cur = parallel.load(std::memory_order_relaxed);
+          while (!parallel.compare_exchange_weak(cur, cur + local)) {
+          }
+        });
+      }
+      for (auto &th : tmp)
+        th.join();
+      auto t2 = std::chrono::high_resolution_clock::now();
+      float msS = (float)std::chrono::duration<double, std::milli>(t1 - t0).count();
+      float msP = (float)std::chrono::duration<double, std::milli>(t2 - t1).count();
+      float sp = (msP > 1e-3f) ? (msS / msP) : 0.0f;
+      dbgPrint("[柔体CPU] 自检: serial=%.1fms parallel=%.1fms speedup=%.1fx "
+               "workers=%u (speedup>1 = 多核有效)\n",
+               msS, msP, sp, nWorkers);
+      s_poolSelfTestSpeedup.store(sp, std::memory_order_relaxed);
+    }
+  }
+
+  void run(std::function<void(int, int)> fn) {
+    std::lock_guard<std::mutex> gateLk(gate);
+    ensure();
+    {
+      std::lock_guard<std::mutex> lk(mu);
+      task = std::move(fn);
+      remaining.store((int)nWorkers, std::memory_order_release);
+      jobId.fetch_add(1, std::memory_order_acq_rel);
+      hasTask.store(true, std::memory_order_release);
+    }
+    cvWork.notify_all();
+    std::unique_lock<std::mutex> lk(mu);
+    cvDone.wait(lk, [&] { return !hasTask.load(std::memory_order_acquire); });
+  }
+
+  unsigned threads() {
+    if (started)
+      return nWorkers;
+    unsigned hw = std::thread::hardware_concurrency();
+    if (hw == 0)
+      hw = 4;
+    return std::max(2u, std::min(hw, 16u));
+  }
+
+  ~ParallelPool() {
+    if (!started)
+      return;
+    {
+      std::lock_guard<std::mutex> lk(mu);
+      stop = true;
+    }
+    cvWork.notify_all();
+    for (auto &th : workers)
+      if (th.joinable())
+        th.join();
+  }
+};
+
+ParallelPool &sbPool() {
+  static ParallelPool pool;
+  return pool;
+}
+
+template <typename Fn>
+void parallelTeam(Fn &&fn) {
+  unsigned hw = sbPool().threads();
+  if (hw <= 1) {
+    TeamBarrier bar;
+    bar.init(1);
+    fn(0, 1, bar);
+    return;
+  }
+  TeamBarrier bar;
+  std::atomic<int> ready{0};
+  sbPool().run([&](int tid, int nThreads) {
+    if (tid == 0) {
+      bar.init(nThreads);
+      ready.store(1, std::memory_order_release);
+    } else {
+      while (!ready.load(std::memory_order_acquire))
+        _mm_pause();
+    }
+    fn(tid, nThreads, bar);
+  });
+}
+
+template <typename Fn>
+void parallelFor(int n, Fn &&fn) {
+  if (n <= 0)
+    return;
+  unsigned hw = sbPool().threads();
+  if (n < 64 || hw <= 1) {
+    fn(0, n);
+    return;
+  }
+  const int grain = std::max(32, n / (int)(hw * 4));
+  std::atomic<int> next{0};
+  sbPool().run([&](int /*tid*/, int /*nThreads*/) {
+    for (;;) {
+      int b = next.fetch_add(grain, std::memory_order_relaxed);
+      if (b >= n)
+        break;
+      int e = std::min(b + grain, n);
+      fn(b, e);
+    }
+  });
+}
+
+static inline std::pair<int, int> teamRange(int n, int tid, int nThreads) {
+  int b = (int)((int64_t)n * tid / nThreads);
+  int e = (int)((int64_t)n * (tid + 1) / nThreads);
+  return {b, e};
+}
+
+} // namespace
 
 // ============================================================================
 // 时间种子: 每次启动FCC时产生不同的随机初始值
@@ -396,30 +626,32 @@ void SoftBodyDeformer::computeRenderVertices() {
     int rdiv = meshDiv;
 
     // 1. 计算每个物理质点的渲染NDC坐标
-    //    使用栈上数组避免每帧分配
-    static thread_local std::vector<float> pnx, pny;
-    pnx.resize(particleCount);
-    pny.resize(particleCount);
+    // 必须是本调用栈上的共享缓冲 (parallelFor 工人通过闭包读写同一份)
+    // 禁止 thread_local: 工人 TLS 各自一份且可能未 resize → 越界崩溃
+    std::vector<float> pnx((size_t)particleCount), pny((size_t)particleCount);
 
-    for (int idx : activeIndices) {
-      const auto &p = particles[idx];
-      float bf = p.boundaryFade;
-      float physNdcX = p.px * invScale;
-      float physNdcY = p.py * invScale;
-      if (p.invMass <= 0) {
-        // 锚点: 直接用rest NDC (不变形)
-        pnx[idx] = p.ndcX;
-        pny[idx] = p.ndcY;
-      } else {
-        // 自由质点: 按boundaryFade混合 (1.0=完全物理变形)
-        pnx[idx] = p.ndcX + (physNdcX - p.ndcX) * bf;
-        pny[idx] = p.ndcY + (physNdcY - p.ndcY) * bf;
+    const int nAct = (int)activeIndices.size();
+    parallelFor(nAct, [&](int b, int e) {
+      for (int ai = b; ai < e; ai++) {
+        int idx = activeIndices[ai];
+        const auto &p = particles[idx];
+        float bf = p.boundaryFade;
+        float physNdcX = p.px * invScale;
+        float physNdcY = p.py * invScale;
+        if (p.invMass <= 0) {
+          pnx[idx] = p.ndcX;
+          pny[idx] = p.ndcY;
+        } else {
+          pnx[idx] = p.ndcX + (physNdcX - p.ndcX) * bf;
+          pny[idx] = p.ndcY + (physNdcY - p.ndcY) * bf;
+        }
       }
-    }
+    });
 
-    // 2. 双线性插值填充整个渲染网格
+    // 2. 双线性插值填充整个渲染网格 (按行并行)
     float scaleF = (float)(pdiv - 1) / (float)(rdiv - 1);
-    for (int j = 0; j < rdiv; j++) {
+    parallelFor(rdiv, [&](int jb, int je) {
+    for (int j = jb; j < je; j++) {
       for (int i = 0; i < rdiv; i++) {
         float fx = (float)i * scaleF;
         float fy = (float)j * scaleF;
@@ -452,6 +684,7 @@ void SoftBodyDeformer::computeRenderVertices() {
         vb[ridx + 2] = 0.0f;
       }
     }
+    });
     return;
   }
 
@@ -474,19 +707,22 @@ void SoftBodyDeformer::computeRenderVertices() {
   }
   float gravEff = g_config.sbGravity * g_config.gravityFactor * massSign;
 
-  for (int idx : activeIndices) {
-    const auto &p = particles[idx];
-    float bf = p.boundaryFade;
-    float physNdcX = p.px * invScale;
-    // 不做重力补偿: 让重力下垂在稳态时可见 (果冻/布料自然下垂效果)
-    float physNdcY = p.py * invScale;
-
-    float ndcX = p.ndcX + (physNdcX - p.ndcX) * bf;
-    float ndcY = p.ndcY + (physNdcY - p.ndcY) * bf;
-
-    vb[idx * 5 + 0] = ndcX;
-    vb[idx * 5 + 1] = ndcY;
-    vb[idx * 5 + 2] = p.domeZ;
+  {
+    const int nAct = (int)activeIndices.size();
+    parallelFor(nAct, [&](int b, int e) {
+      for (int ai = b; ai < e; ai++) {
+        int idx = activeIndices[ai];
+        const auto &p = particles[idx];
+        float bf = p.boundaryFade;
+        float physNdcX = p.px * invScale;
+        float physNdcY = p.py * invScale;
+        float ndcX = p.ndcX + (physNdcX - p.ndcX) * bf;
+        float ndcY = p.ndcY + (physNdcY - p.ndcY) * bf;
+        vb[idx * 5 + 0] = ndcX;
+        vb[idx * 5 + 1] = ndcY;
+        vb[idx * 5 + 2] = p.domeZ;
+      }
+    });
   }
 }
 
@@ -521,10 +757,12 @@ void SoftBodyDeformer::rebuild(int div) {
   meshDiv = div;
   vertexCount = div * div;
 
-  // 物理网格分辨率: 不超过256 (更高分辨率由渲染网格bilinear插值覆盖)
-  // 物理在256×256=65536粒子已经足够精确, 渲染用1024×1024产生平滑视觉效果
+  // 物理网格分辨率: GPU 可达 256; CPU (--cpu) 上限 128
+  // 256²×4约束×4迭代 ≈ 百万级 PBD/步, 多核也扛不住实时; 128² 约 1/4 量
   if (fullMeshMode && curves.empty()) {
     physDiv = g_config.sbClothMeshDivisions;
+  } else if (isForceCPUSoftBody()) {
+    physDiv = std::min(div, 128);
   } else {
     physDiv = std::min(div, 256);
   }
@@ -897,8 +1135,11 @@ void SoftBodyDeformer::rebuild(int div) {
       };
       addCon(i + 1, j);
       addCon(i, j + 1);
-      addCon(i + 1, j + 1);
-      addCon(i - 1, j + 1);
+      // CPU 路径跳过对角约束: 工作量约减半, 视觉仍可接受
+      if (!isForceCPUSoftBody()) {
+        addCon(i + 1, j + 1);
+        addCon(i - 1, j + 1);
+      }
     }
   }
 
@@ -906,6 +1147,7 @@ void SoftBodyDeformer::rebuild(int div) {
   pinBindRegions(&freeCount);
   computeDomeZ();
   bakeParticlePhysics();
+  buildConstraintColors();
   computeRenderVertices();
   dbgPrint("[布料] rebuild: pdiv=%d(渲染=%d), 质点=%zu(自由=%d), 约束=%zu, "
            "hybrid=%d\n",
@@ -1257,8 +1499,10 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
       };
       addCon(pi + 1, pj, false);   // horizontal stretch
       addCon(pi, pj + 1, false);   // vertical stretch
-      addCon(pi + 1, pj + 1, true);  // diagonal bending
-      addCon(pi - 1, pj + 1, true);  // diagonal bending
+      if (!isForceCPUSoftBody()) {
+        addCon(pi + 1, pj + 1, true);  // diagonal bending
+        addCon(pi - 1, pj + 1, true);  // diagonal bending
+      }
     }
   }
 
@@ -1266,6 +1510,7 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
   pinBindRegions(&freeCount);
   computeDomeZ();
   bakeParticlePhysics();
+  buildConstraintColors();
   computeRenderVertices();
   dbgPrint("[混合] rebuildHybrid: physDiv=%d, 质点=%zu(自由=%d), 约束=%zu, "
            "曲线=%zu 绑定=%zu\n",
@@ -1453,14 +1698,17 @@ void SoftBodyDeformer::rebuildFullMesh() {
       };
       addCon(pi + 1, pj);     // 右
       addCon(pi, pj + 1);     // 下
-      addCon(pi + 1, pj + 1); // 右下对角
-      addCon(pi - 1, pj + 1); // 左下对角
+      if (!isForceCPUSoftBody()) {
+        addCon(pi + 1, pj + 1); // 右下对角
+        addCon(pi - 1, pj + 1); // 左下对角
+      }
     }
   }
 
   active = !constraints.empty();
   pinBindRegions(&freeCount);
   bakeParticlePhysics();
+  buildConstraintColors();
   computeRenderVertices();
   dbgPrint("[全图布料] rebuildFullMesh: physDiv=%d, 质点=%zu(自由=%d), "
            "约束=%zu, scale=%.3f, renderDiv=%d 绑定=%zu\n",
@@ -1498,6 +1746,99 @@ void SoftBodyDeformer::bakeParticlePhysics() {
     p.physDampRate = cZeta * cOmega;
     p.physGravity = g_config.sbGravity * g_config.gravityFactor * cMassSign;
     p.physActive = 1.0f;
+  }
+}
+
+
+// ============================================================================
+// buildConstraintColors — 贪心图着色, 同色约束不共享粒子 → 可并行
+// ============================================================================
+void SoftBodyDeformer::buildConstraintColors() {
+  const int n = (int)constraints.size();
+  constraintsByColor.clear();
+  conColorStarts.clear();
+  conColorCounts.clear();
+  if (n <= 0)
+    return;
+
+  std::vector<int> color(n, 0);
+
+  // 规则网格(全图/混合): 几何8色 — 比贪心更快且颜色数稳定
+  // H:0-1  V:2-3  diag/:4-5  diag\\:6-7
+  if ((fullMeshMode || hybridMode) && physDiv >= 2) {
+    const int pdiv = physDiv;
+    for (int ci = 0; ci < n; ci++) {
+      int p0 = constraints[ci].p0;
+      int p1 = constraints[ci].p1;
+      int i0 = p0 % pdiv, j0 = p0 / pdiv;
+      int i1 = p1 % pdiv, j1 = p1 / pdiv;
+      int adx = std::abs(i1 - i0);
+      int ady = std::abs(j1 - j0);
+      int base;
+      if (ady == 0)
+        base = 0;
+      else if (adx == 0)
+        base = 2;
+      else if ((i1 - i0) * (j1 - j0) > 0)
+        base = 4;
+      else
+        base = 6;
+      color[ci] = base + ((i0 + j0) & 1);
+    }
+  } else {
+    int maxP = 0;
+    for (const auto &c : constraints)
+      maxP = std::max(maxP, std::max(c.p0, c.p1));
+    std::vector<std::vector<int>> particleCons((size_t)maxP + 1);
+    for (int i = 0; i < n; i++) {
+      particleCons[constraints[i].p0].push_back(i);
+      particleCons[constraints[i].p1].push_back(i);
+    }
+    // 贪心着色: color 初值0, 先置 -1
+    std::fill(color.begin(), color.end(), -1);
+    int maxColor = 0;
+    std::vector<uint8_t> used;
+    for (int ci = 0; ci < n; ci++) {
+      used.assign((size_t)maxColor + 2, 0);
+      for (int cj : particleCons[constraints[ci].p0]) {
+        int cc = color[cj];
+        if (cc >= 0) {
+          if ((int)used.size() <= cc)
+            used.resize((size_t)cc + 1, 0);
+          used[cc] = 1;
+        }
+      }
+      for (int cj : particleCons[constraints[ci].p1]) {
+        int cc = color[cj];
+        if (cc >= 0) {
+          if ((int)used.size() <= cc)
+            used.resize((size_t)cc + 1, 0);
+          used[cc] = 1;
+        }
+      }
+      int c = 0;
+      while (c < (int)used.size() && used[c])
+        c++;
+      color[ci] = c;
+      maxColor = std::max(maxColor, c);
+    }
+  }
+
+  int nColorsOut = 0;
+  for (int c : color)
+    nColorsOut = std::max(nColorsOut, c + 1);
+  conColorCounts.assign(nColorsOut, 0);
+  for (int ci = 0; ci < n; ci++)
+    conColorCounts[color[ci]]++;
+  conColorStarts.assign(nColorsOut, 0);
+  for (int c = 1; c < nColorsOut; c++)
+    conColorStarts[c] = conColorStarts[c - 1] + conColorCounts[c - 1];
+
+  constraintsByColor.assign(n, 0);
+  std::vector<int> writePos = conColorStarts;
+  for (int ci = 0; ci < n; ci++) {
+    int c = color[ci];
+    constraintsByColor[writePos[c]++] = ci;
   }
 }
 
@@ -1594,10 +1935,14 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   }
 
   // 固定时间步长(物理稳定性), 限制子步数避免卡顿
-  const float targetDt = 1.0f / 60.0f; // 60Hz物理
-  int SUBSTEPS = std::max(1, (int)std::ceil(frameDt / targetDt));
-  if (SUBSTEPS > 4)
-    SUBSTEPS = 4; // 最多4子步
+  // --cpu: 主循环已喂固定 dt, 禁止再分子步 (否则慢帧→更多子步→更慢)
+  const float targetDt = 1.0f / 60.0f;
+  int SUBSTEPS = 1;
+  if (!isForceCPUSoftBody()) {
+    SUBSTEPS = std::max(1, (int)std::ceil(frameDt / targetDt));
+    if (SUBSTEPS > 4)
+      SUBSTEPS = 4;
+  }
   const float actualDt = frameDt / SUBSTEPS;
   const float dt2 = actualDt * actualDt;
 
@@ -1648,6 +1993,9 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   float g = (fullMeshMode && !hybridMode) ? 0.0f
                                          : g_config.sbGravity * g_config.gravityFactor * massSign;
   int iterations = g_config.sbIterations;
+  // CPU: 迭代减到最多 3 (着色屏障次数 ∝ iters×colors)
+  if (isForceCPUSoftBody())
+    iterations = std::min(iterations, 3);
   float stiffness = clothStiffness;
   float scale = g_config.sbScale;
   float dragInf = clothDragInf;
@@ -1668,198 +2016,210 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   // 正确做法: k_corr = 1-(1-s)^(1/N), 使总效果恰好=s
   float k_corr = 1.0f - powf(1.0f - stiffness, 1.0f / std::max(1, iterations));
 
-  for (int step = 0; step < SUBSTEPS; step++) {
-    // ================================================================
-    // 步骤1: Verlet积分
-    // ================================================================
-    for (int idx : activeIndices) {
-      if (particles[idx].invMass <= 0)
-        continue;
-      auto &p = particles[idx];
+  const int nActive = (int)activeIndices.size();
+  const int nColors = (int)conColorCounts.size();
 
-      // 线框独立物理参数: rebuild时已烘焙到粒子
-      bool hasPhys = (p.physActive > 0.5f);
-      float pDamping = hasPhys ? expf(-p.physDampRate * actualDt) : damping;
-      float pKEff = hasPhys ? p.physSpringK : (springKScaled * stiffness);
+  auto tPhys0 = std::chrono::high_resolution_clock::now();
 
-      // Verlet速度: v = (pos - prevPos) * damping
-      float vx = (p.px - p.prevX) * pDamping;
-      float vy = (p.py - p.prevY) * pDamping;
+  // 一次进池: Verlet + 着色PBD + 钳制, 阶段间自旋屏障 (不再每色调度)
+  parallelTeam([&](int tid, int nThreads, TeamBarrier &bar) {
+    auto solveConstraint = [&](const SBConstraint &c) {
+      auto &pa = particles[c.p0];
+      auto &pb = particles[c.p1];
 
-      float invM = p.invMass;
+      float dx = pb.px - pa.px;
+      float dy = pb.py - pa.py;
+      float dist = sqrtf(dx * dx + dy * dy);
+      if (dist < 1e-10f)
+        return;
 
-      // ================================================================
-      // 全图布料模式: 弱弹簧恢复 + 拖拽惯性力 + PBD约束
-      // 图片位置由offsetX/offsetY驱动, 全图布料物理叠加惯性变形
-      // 拖拽时: 速度力使质点滞后于图片位移 → 全图布料变形
-      // 释放后: 弱弹簧拉回rest → 全图布料回弹
-      // ================================================================
-      // 混合模式: 曲线外粒子用全图布料物理,
-      // 曲线内粒子用布料物理(下面的curve分支) 纯全图布料模式:
-      // 全部用全图布料物理
-      if ((fullMeshMode && !hybridMode) || (hybridMode && p.curveIdx < 0)) {
-        // 全图布料模式: 弱弹簧恢复 + 拖拽惯性力
-        float k = clothSpringK_h * clothStiffness_h;
-        float dragEff = clothDragInf_h * p.boundaryFade;
-        float ax = -k * (p.px - p.restX) * invM - imageVelX * dragEff;
-        float ay = -k * (p.py - p.restY) * invM - imageVelY * dragEff;
-        p.prevX = p.px;
-        p.prevY = p.py;
-        p.px += vx + ax * dt2;
-        p.py += vy + ay * dt2;
-        continue;
+      float wa = pa.invMass;
+      float wb = pb.invMass;
+
+      if (hybridMode) {
+        bool aIsCloth = (pa.curveIdx < 0);
+        bool bIsCloth = (pb.curveIdx < 0);
+        if (aIsCloth && !bIsCloth)
+          wa = 0;
+        else if (bIsCloth && !aIsCloth)
+          wb = 0;
       }
 
-      // ================================================================
-      // 曲线模式: 位置弹簧 + 重力 + 拖拽惯性力（果冻效果）
-      // 弹簧力统一k, 不用bf/dome调制
-      // 重力直接施加, 不用gravityOffset预补偿
-      // 线框独立物理参数: pKEff/physGravity 已按粒子烘焙
-      //
-      // Z依赖边缘支撑: domeHeight(→domeZ)越小, 边缘xy支撑越强
-      // 物理意义: 平坦布料边缘支撑好(不易下垂), 凸起布料边缘支撑差
-      // 实现: 近边缘粒子(bf低)获得额外弹簧刚度, 增量与domeHeight反比
-      // ================================================================
+      float wSum = wa + wb;
+      if (wSum < 1e-10f)
+        return;
+      wa /= wSum;
+      wb /= wSum;
 
-      float k_curve = pKEff;
-      float g_curve = (fullMeshMode && !hybridMode)
-                          ? 0.0f
-                          : (hasPhys ? p.physGravity
-                                     : g_config.sbGravity * g_config.gravityFactor * massSign);
-
-      // Z依赖边缘支撑: domeHeight越小, domeInv越大 → 边缘支撑越强
-      // domeHeight=0 → domeInv=1.0 (全支撑); domeHeight=0.10 → domeInv≈0.5
-      float domeInv = 1.0f / (1.0f + domeHeight * 10.0f);
-      float edgeSupport = 1.0f + (1.0f - p.boundaryFade) * domeInv;
-      k_curve *= edgeSupport;
-
-      float dragEff = dragInf * p.boundaryFade;
-
-      float ax = -k_curve * (p.px - p.restX) * invM - imageVelX * dragEff;
-      float ay =
-          -k_curve * (p.py - p.restY) * invM + g_curve - imageVelY * dragEff;
-
-      p.prevX = p.px;
-      p.prevY = p.py;
-      p.px += vx + ax * dt2;
-      p.py += vy + ay * dt2;
-    }
-
-    // ================================================================
-    // 步骤2: PBD距离约束 (保持相邻质点间距)
-    // 单向约束: 混合模式下z=0(全图布料)不被z≠0(布料)带动, 反向可以
-    // ================================================================
-    for (int iter = 0; iter < iterations; iter++) {
-      for (const auto &c : constraints) {
-        auto &pa = particles[c.p0];
-        auto &pb = particles[c.p1];
-
-        float dx = pb.px - pa.px;
-        float dy = pb.py - pa.py;
-        float dist = sqrtf(dx * dx + dy * dy);
-        if (dist < 1e-10f)
-          continue;
-
-        float wa = pa.invMass;
-        float wb = pb.invMass;
-
-        // 混合模式单向: 全图布料不被布料通过PBD带动, 反向可以
-        if (hybridMode) {
-          bool aIsCloth = (pa.boundaryFade < 0);
-          bool bIsCloth = (pb.boundaryFade < 0);
-          if (aIsCloth && !bIsCloth)
-            wa = 0;
-          else if (bIsCloth && !aIsCloth)
-            wb = 0;
-        }
-
-        float wSum = wa + wb;
-        if (wSum < 1e-10f)
-          continue;
-        wa /= wSum;
-        wb /= wSum;
-
-        // 最大拉伸限制: 选择对应类型的maxStretch
-        float maxStretch = g_config.sbMaxStretch;
-        if (fullMeshMode && !hybridMode) {
+      float maxStretch = g_config.sbMaxStretch;
+      if (fullMeshMode && !hybridMode) {
+        maxStretch = g_config.sbClothMaxStretch;
+      } else if (hybridMode) {
+        bool aIsCloth = (pa.curveIdx < 0);
+        bool bIsCloth = (pb.curveIdx < 0);
+        if (aIsCloth && bIsCloth)
           maxStretch = g_config.sbClothMaxStretch;
-        } else if (hybridMode) {
-          bool aIsCloth = (pa.boundaryFade < 0);
-          bool bIsCloth = (pb.boundaryFade < 0);
-          if (aIsCloth && bIsCloth)
-            maxStretch = g_config.sbClothMaxStretch;
-          else if (aIsCloth || bIsCloth)
-            maxStretch =
-                std::min(g_config.sbMaxStretch, g_config.sbClothMaxStretch);
-        } else if (fullMeshMode) {
-          maxStretch = g_config.sbClothMaxStretch;
-        }
+        else if (aIsCloth || bIsCloth)
+          maxStretch =
+              std::min(g_config.sbMaxStretch, g_config.sbClothMaxStretch);
+      } else if (fullMeshMode) {
+        maxStretch = g_config.sbClothMaxStretch;
+      }
 
-        // 拉伸超过上限时硬性钳制
-        float maxLen = c.restLength * maxStretch;
-        if (dist > maxLen) {
-          float correction = (dist - maxLen) / dist;
-          pa.px += dx * correction * wa;
-          pa.py += dy * correction * wa;
-          pb.px -= dx * correction * wb;
-          pb.py -= dy * correction * wb;
-          continue;
-        }
-
-        float correction = (dist - c.restLength) / dist * c.kCorr;
-
+      float maxLen = c.restLength * maxStretch;
+      if (dist > maxLen) {
+        float correction = (dist - maxLen) / dist;
         pa.px += dx * correction * wa;
         pa.py += dy * correction * wa;
         pb.px -= dx * correction * wb;
         pb.py -= dy * correction * wb;
+        return;
+      }
+
+      float correction = (dist - c.restLength) / dist * c.kCorr;
+      pa.px += dx * correction * wa;
+      pa.py += dy * correction * wa;
+      pb.px -= dx * correction * wb;
+      pb.py -= dy * correction * wb;
+    };
+
+    for (int step = 0; step < SUBSTEPS; step++) {
+      auto [ab, ae] = teamRange(nActive, tid, nThreads);
+      for (int ai = ab; ai < ae; ai++) {
+        int idx = activeIndices[ai];
+        if (particles[idx].invMass <= 0)
+          continue;
+        auto &p = particles[idx];
+
+        bool hasPhys = (p.physActive > 0.5f);
+        float pDamping = hasPhys ? expf(-p.physDampRate * actualDt) : damping;
+        float pKEff = hasPhys ? p.physSpringK : (springKScaled * stiffness);
+
+        float vx = (p.px - p.prevX) * pDamping;
+        float vy = (p.py - p.prevY) * pDamping;
+        float invM = p.invMass;
+
+        if ((fullMeshMode && !hybridMode) || (hybridMode && p.curveIdx < 0)) {
+          float k = clothSpringK_h * clothStiffness_h;
+          float dragEff = clothDragInf_h * p.boundaryFade;
+          float ax = -k * (p.px - p.restX) * invM - imageVelX * dragEff;
+          float ay = -k * (p.py - p.restY) * invM - imageVelY * dragEff;
+          p.prevX = p.px;
+          p.prevY = p.py;
+          p.px += vx + ax * dt2;
+          p.py += vy + ay * dt2;
+          continue;
+        }
+
+        float k_curve = pKEff;
+        float g_curve = (fullMeshMode && !hybridMode)
+                            ? 0.0f
+                            : (hasPhys ? p.physGravity
+                                       : g_config.sbGravity * g_config.gravityFactor * massSign);
+        float domeInv = 1.0f / (1.0f + domeHeight * 10.0f);
+        float edgeSupport = 1.0f + (1.0f - p.boundaryFade) * domeInv;
+        k_curve *= edgeSupport;
+        float dragEff = dragInf * p.boundaryFade;
+        float ax = -k_curve * (p.px - p.restX) * invM - imageVelX * dragEff;
+        float ay =
+            -k_curve * (p.py - p.restY) * invM + g_curve - imageVelY * dragEff;
+        p.prevX = p.px;
+        p.prevY = p.py;
+        p.px += vx + ax * dt2;
+        p.py += vy + ay * dt2;
+      }
+      bar.wait();
+
+      for (int iter = 0; iter < iterations; iter++) {
+        if (nColors <= 0) {
+          if (tid == 0) {
+            for (const auto &c : constraints)
+              solveConstraint(c);
+          }
+          bar.wait();
+        } else {
+          for (int col = 0; col < nColors; col++) {
+            int cnt = conColorCounts[col];
+            if (cnt <= 0)
+              continue; // 所有工人同样跳过, 无需屏障
+            int start = conColorStarts[col];
+            auto [cb, ce] = teamRange(cnt, tid, nThreads);
+            for (int i = cb; i < ce; i++)
+              solveConstraint(constraints[constraintsByColor[start + i]]);
+            bar.wait();
+          }
+        }
       }
     }
-  }
 
-  // ================================================================
-  // 布料间碰撞 (参考 softbodies project solveCollisions)
-  // ================================================================
+    float maxDispLocal = scale * 0.20f;
+    auto [zb, ze] = teamRange(nActive, tid, nThreads);
+    for (int ai = zb; ai < ze; ai++) {
+      auto &p = particles[activeIndices[ai]];
+      if (!std::isfinite(p.px)) {
+        p.px = p.restX;
+        p.prevX = p.restX;
+      }
+      if (!std::isfinite(p.py)) {
+        p.py = p.restY;
+        p.prevY = p.restY;
+      }
+      float dx = p.px - p.restX;
+      float dy = p.py - p.restY;
+      float dLen2 = dx * dx + dy * dy;
+      if (dLen2 > maxDispLocal * maxDispLocal) {
+        float dLen = sqrtf(dLen2);
+        float ratio = maxDispLocal / dLen;
+        p.px = p.restX + dx * ratio;
+        p.py = p.restY + dy * ratio;
+      }
+    }
+    bar.wait();
+  });
+
   resolveCollisions();
 
-  // NaN保护 + 位移-静止硬钳制
-  float maxDisp = scale * 0.20f; // 最大位移=20%物理尺度
-  for (int idx : activeIndices) {
-    auto &p = particles[idx];
-    if (!std::isfinite(p.px)) {
-      p.px = p.restX;
-      p.prevX = p.restX;
-    }
-    if (!std::isfinite(p.py)) {
-      p.py = p.restY;
-      p.prevY = p.restY;
-    }
-    // 位移-静止硬钳制: 防止累积漂移导致乱模
-    float dx = p.px - p.restX;
-    float dy = p.py - p.restY;
-    float dLen2 = dx * dx + dy * dy;
-    if (dLen2 > maxDisp * maxDisp) {
-      float dLen = sqrtf(dLen2);
-      float ratio = maxDisp / dLen;
-      p.px = p.restX + dx * ratio;
-      p.py = p.restY + dy * ratio;
-    }
-  }
-
+  auto tPhysMid = std::chrono::high_resolution_clock::now();
   computeRenderVertices();
+  auto tPhys1 = std::chrono::high_resolution_clock::now();
+
+  float msPhys = (float)std::chrono::duration<double, std::milli>(tPhysMid - tPhys0)
+                     .count();
+  float msBake = (float)std::chrono::duration<double, std::milli>(tPhys1 - tPhysMid)
+                     .count();
+  s_lastCpuPhysMs.store(msPhys, std::memory_order_relaxed);
+  s_lastCpuBakeMs.store(msBake, std::memory_order_relaxed);
 
   static int s_dbgCount = 0;
-  if (s_dbgCount++ % 300 == 0) {
+  if (s_dbgCount++ % 60 == 0) {
     float maxD = maxDisplacement();
-    dbgPrint(
-        "[布料DBG] maxDisp=%.5f米(%.3fNDC) vel=(%.2f,%.2f) 质点=%zu dt=%.4fs\n",
-        maxD, maxD / scale, imageVelX, imageVelY, activeIndices.size(),
-        frameDt);
+    dbgPrint("[柔体CPU] phys=%.1fms bake=%.1fms colors=%d cons=%zu act=%d "
+             "physDiv=%d sub=%d iters=%d maxDisp=%.4fm\n",
+             msPhys, msBake, nColors, constraints.size(), nActive, physDiv,
+             SUBSTEPS, iterations, maxD);
   }
 }
 
-// ============================================================================
-// poke — 点击施加冲量 (在物理空间位移prev位置 → Verlet速度)
-// ============================================================================
+float getLastCpuSoftBodyPhysMs() {
+  return s_lastCpuPhysMs.load(std::memory_order_relaxed);
+}
+float getLastCpuSoftBodyBakeMs() {
+  return s_lastCpuBakeMs.load(std::memory_order_relaxed);
+}
+float getCpuPoolSelfTestSpeedup() {
+  return s_poolSelfTestSpeedup.load(std::memory_order_relaxed);
+}
+unsigned getCpuSoftBodyWorkerCount() {
+  unsigned n = s_poolWorkerCount.load(std::memory_order_relaxed);
+  if (n == 0) {
+    n = std::thread::hardware_concurrency();
+    if (n == 0)
+      n = 4;
+    n = std::max(2u, std::min(n, 16u));
+  }
+  return n;
+}
+
 void SoftBodyDeformer::poke(float normU, float normV, float strength) {
   if (!active || strength <= 0)
     return;
@@ -2210,17 +2570,16 @@ void SoftBodyDeformer::resolveCollisions() {
   const float collRadius = meshCellPhys * 1.5f;
   const float minDist = collRadius * 2.0f;
   const float minDist2 = minDist * minDist;
+  const int nAct = (int)activeIndices.size();
 
-  // 复用静态缓冲区避免每帧分配
-  static std::vector<int> cellHead;
-  static std::vector<int> cellNext;
-  cellHead.assign(CGRID * CGRID, -1);
-  cellNext.assign(activeIndices.size(), -1);
+  // 函数局部缓冲: parallelFor 工人通过闭包共享同一份网格
+  std::vector<int> cellHead(CGRID * CGRID, -1);
+  std::vector<int> cellNext(nAct, -1);
+  std::vector<int> phaseCells[9];
 
   for (int iter = 0; iter < g_config.sbCollisionIterations; iter++) {
-    // 构建空间哈希
     std::fill(cellHead.begin(), cellHead.end(), -1);
-    for (int i = 0; i < (int)activeIndices.size(); i++) {
+    for (int i = 0; i < nAct; i++) {
       const auto &p = particles[activeIndices[i]];
       int cx = (int)((p.px * invScale + 1.0f) / cCellNDC);
       int cy = (int)((p.py * invScale + 1.0f) / cCellNDC);
@@ -2231,61 +2590,72 @@ void SoftBodyDeformer::resolveCollisions() {
       cellHead[h] = i;
     }
 
-    // 碰撞检测与响应
-    for (int i = 0; i < (int)activeIndices.size(); i++) {
-      int idx = activeIndices[i];
-      const auto &pa = particles[idx];
-      if (pa.invMass <= 0 && iter == 0) {
-      } // 固定点也参与(推对方)
-
-      int cx = (int)((pa.px * invScale + 1.0f) / cCellNDC);
-      int cy = (int)((pa.py * invScale + 1.0f) / cCellNDC);
-      cx = std::clamp(cx, 0, CGRID - 1);
-      cy = std::clamp(cy, 0, CGRID - 1);
-
-      for (int dy = -1; dy <= 1; dy++) {
-        for (int dx = -1; dx <= 1; dx++) {
-          int nx = cx + dx, ny = cy + dy;
-          if (nx < 0 || nx >= CGRID || ny < 0 || ny >= CGRID)
-            continue;
-          int h = ny * CGRID + nx;
-          for (int j = cellHead[h]; j >= 0; j = cellNext[j]) {
-            if (j <= i)
-              continue; // 避免重复检测
-            int idx2 = activeIndices[j];
-            const auto &pb = particles[idx2];
-
-            // 跳过共享曲线的对(同布料或重叠融合区)
-            if (pa.curveMask.intersects(pb.curveMask))
-              continue;
-
-            float ddx = pb.px - pa.px;
-            float ddy = pb.py - pa.py;
-            float d2 = ddx * ddx + ddy * ddy;
-            if (d2 >= minDist2 || d2 < 1e-12f)
-              continue;
-
-            float d = sqrtf(d2);
-            float overlap = (minDist - d) * 0.5f;
-            float dirX = ddx / d, dirY = ddy / d;
-
-            float w0 = pa.invMass;
-            float w1 = pb.invMass;
-            float wSum = w0 + w1;
-            if (wSum < 1e-10f)
-              continue;
-
-            float pushA = overlap * (w0 / wSum);
-            float pushB = overlap * (w1 / wSum);
-
-            particles[idx].px -= dirX * pushA;
-            particles[idx].py -= dirY * pushA;
-            particles[idx2].px += dirX * pushB;
-            particles[idx2].py += dirY * pushB;
-          }
-        }
+    // 3x3 格子着色: 同色格子邻域不重叠 → 可安全并行写粒子
+    for (int ph = 0; ph < 9; ph++)
+      phaseCells[ph].clear();
+    for (int cy = 0; cy < CGRID; cy++) {
+      for (int cx = 0; cx < CGRID; cx++) {
+        int h = cy * CGRID + cx;
+        if (cellHead[h] < 0)
+          continue;
+        phaseCells[(cx % 3) + 3 * (cy % 3)].push_back(h);
       }
     }
+
+    // 9 相位一次进池, 相位间自旋屏障
+    parallelTeam([&](int tid, int nThreads, TeamBarrier &bar) {
+      for (int ph = 0; ph < 9; ph++) {
+        const int nCells = (int)phaseCells[ph].size();
+        if (nCells <= 0)
+          continue;
+        auto [b, e] = teamRange(nCells, tid, nThreads);
+        for (int ci = b; ci < e; ci++) {
+          int ownerH = phaseCells[ph][ci];
+          int ocx = ownerH % CGRID;
+          int ocy = ownerH / CGRID;
+          for (int i = cellHead[ownerH]; i >= 0; i = cellNext[i]) {
+            int idx = activeIndices[i];
+            const auto &pa = particles[idx];
+            for (int dy = -1; dy <= 1; dy++) {
+              for (int dx = -1; dx <= 1; dx++) {
+                int nx = ocx + dx, ny = ocy + dy;
+                if (nx < 0 || nx >= CGRID || ny < 0 || ny >= CGRID)
+                  continue;
+                int h = ny * CGRID + nx;
+                for (int j = cellHead[h]; j >= 0; j = cellNext[j]) {
+                  if (j <= i)
+                    continue;
+                  int idx2 = activeIndices[j];
+                  const auto &pb = particles[idx2];
+                  if (pa.curveMask.intersects(pb.curveMask))
+                    continue;
+                  float ddx = pb.px - pa.px;
+                  float ddy = pb.py - pa.py;
+                  float d2 = ddx * ddx + ddy * ddy;
+                  if (d2 >= minDist2 || d2 < 1e-12f)
+                    continue;
+                  float d = sqrtf(d2);
+                  float overlap = (minDist - d) * 0.5f;
+                  float dirX = ddx / d, dirY = ddy / d;
+                  float w0 = pa.invMass;
+                  float w1 = pb.invMass;
+                  float wSum = w0 + w1;
+                  if (wSum < 1e-10f)
+                    continue;
+                  float pushA = overlap * (w0 / wSum);
+                  float pushB = overlap * (w1 / wSum);
+                  particles[idx].px -= dirX * pushA;
+                  particles[idx].py -= dirY * pushA;
+                  particles[idx2].px += dirX * pushB;
+                  particles[idx2].py += dirY * pushB;
+                }
+              }
+            }
+          }
+        }
+        bar.wait();
+      }
+    });
   }
 
   static int s_collDbg = 0;

@@ -141,6 +141,11 @@ struct SoftBodyDeformer {
   std::vector<SBConstraint> constraints;
   std::vector<int> activeIndices;
 
+  // PBD 约束图着色: 同色约束不共享粒子 → 可并行
+  std::vector<int> constraintsByColor; // 按颜色重排的约束索引
+  std::vector<int> conColorStarts;
+  std::vector<int> conColorCounts;
+
   std::vector<float> vertexBuffer; // [ndcX,ndcY,0,u,v]*vertexCount
 
   // mesh UV ↔ 图片归一化坐标 转换参数
@@ -153,6 +158,8 @@ struct SoftBodyDeformer {
   void rebuildHybrid(int div);
   /// rebuild后: 把线框独立物理参数烘焙到粒子 (不限条数)
   void bakeParticlePhysics();
+  /// rebuild后: 约束图贪心着色 (同色可并行求解)
+  void buildConstraintColors();
   void setCurves(const std::vector<struct BezierCurve> &inCurves);
   void setBindCurves(const std::vector<struct BezierCurve> &inCurves);
   /// 将人脸/静物区域内质点钉死(invMass=0); freeCount 可选同步扣减

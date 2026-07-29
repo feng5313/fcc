@@ -13,11 +13,13 @@
 #include "dx11_context.h"
 #include "log.h"
 #include "softbody_gpu.h"
+#include "softbody_render.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <mutex>
@@ -1041,6 +1043,11 @@ void uploadConstraints(const int *conP0, const int *conP1, const float *conRest,
 // stepPhysics
 // ============================================================================
 void stepPhysics(const GPUPhysicsParams &params) {
+  // --cpu 时绝不允许走到这里; 若触发即路径被绕过
+  if (isForceCPUSoftBody()) {
+    dbgPrint("[FATAL] sbgpu::stepPhysics 在 --cpu 下被调用 — 柔体后端被绕过\n");
+    std::abort();
+  }
   if (!s_gpuReady || !g_gpuState.active)
     return;
   auto *ctx = g_dx11.context;

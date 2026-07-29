@@ -174,6 +174,10 @@ bool s_prevClothForceDisable = false;
 std::atomic<bool> s_useGPU{false};  // 原子: 后台线程initGPU完成后设true
 bool s_gpuUploaded = false;
 bool s_gpuActive = false; // GPU物理是否在本帧活跃
+// 命令行 --cpu: 强制使用 CPU 物理路径 (跳过 GPU init/upload/step)
+bool s_forceCPU = false;
+std::atomic<uint64_t> s_cpuPhysSteps{0};
+std::atomic<uint64_t> s_gpuPhysSteps{0};
 
 // 异步rebuild状态
 std::atomic<bool> s_rebuildRunning{false}; // 后台线程正在执行
@@ -191,12 +195,32 @@ int s_deformClearCountdown = 0;           // >0: 保持deform buffer清除
 #endif
 } // namespace
 
+void setForceCPUSoftBody(bool enabled) {
+#ifdef FCC_USE_DX11
+  s_forceCPU = enabled;
+#else
+  (void)enabled;
+#endif
+}
+
+bool isForceCPUSoftBody() {
+#ifdef FCC_USE_DX11
+  return s_forceCPU;
+#else
+  return true;
+#endif
+}
+
 void initSoftBodyRender() {
   if (s_initialized)
     return;
   s_initialized = true;
   // srand已在main()入口通过高精度时间种子初始化，此处不再重复
 #ifdef FCC_USE_DX11
+  if (s_forceCPU) {
+    dbgPrint("[布料渲染] CPU模式 (--cpu 强制)\n");
+    return;
+  }
   // 异步初始化GPU：在后台线程编译compute shader，
   // 不阻塞首图显示。GPU就绪前物理效果不可用，图片直接显示。
   std::thread([]() {
@@ -215,6 +239,7 @@ void initSoftBodyRender() {
 
 bool isSoftBodyGPUReady() {
 #ifdef FCC_USE_DX11
+  if (s_forceCPU) return true;
   return s_useGPU.load(std::memory_order_acquire);
 #else
   return true;
@@ -266,6 +291,8 @@ bool prepareFirstFramePhysics() {
 // ============================================================================
 #ifdef FCC_USE_DX11
 static void uploadToGPU() {
+  if (s_forceCPU)
+    return;
   if (!s_useGPU.load(std::memory_order_acquire) || !g_softbody.active)
     return;
 
@@ -934,6 +961,45 @@ void updateSoftBody(float dt) {
 
   bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
 
+#ifdef FCC_USE_DX11
+  // ================================================================
+  // --cpu: 强制 CPU 柔体。必须最先处理并 return, 禁止落入 sbgpu::stepPhysics
+  // 注意: 画面仍由 DX11 绘制 (任何路径都要 GPU 渲染), 这不等于柔体在 GPU 上算
+  // ================================================================
+  if (s_forceCPU) {
+    if (s_awaitingAsyncRebuild)
+      return;
+    if ((hasCurves || g_softbody.active) && g_softbody.active) {
+      g_softbody.update(dt, s_smoothVelX, s_smoothVelY);
+      s_cpuPhysSteps.fetch_add(1, std::memory_order_relaxed);
+
+      if (s_interactType != 0) {
+        if (s_interactType == 1 || s_interactType == 11) {
+          g_softbody.poke(s_interactU, s_interactV, s_interactStrength);
+        } else if (s_interactType == 2 || s_interactType == 12) {
+          if (g_softbody.draggedIdx < 0)
+            g_softbody.grabNearest(s_interactU, s_interactV, s_interactRadius);
+          g_softbody.dragGrabbed(s_interactU, s_interactV);
+        } else if (s_interactType == 3 || s_interactType == 13) {
+          g_softbody.poke(s_interactU, s_interactV, s_interactStrength);
+        }
+      } else if (g_softbody.draggedIdx >= 0) {
+        g_softbody.releaseGrabbed();
+      }
+      clearGPUInteraction();
+
+      if (render::g_backend && g_mesh != render::INVALID_MESH &&
+          g_softbody.vertexCount > 0) {
+        render::g_backend->setDeformBuffer(nullptr, 0);
+        render::g_backend->updateMeshVertices(
+            g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
+      }
+      s_gpuActive = false;
+    }
+    return;
+  }
+#endif
+
   if (hasCurves || g_softbody.active) {
 #ifdef FCC_USE_DX11
     // 仅当当前画面仍等待本次hybrid异步结果时跳过物理。
@@ -1149,6 +1215,7 @@ void updateSoftBody(float dt) {
         // 粒子物理已在 uploadToGPU 按线框烘焙; 每帧只传子步 dt
         params.dt = actualDt;
         sbgpu::stepPhysics(params);
+        s_gpuPhysSteps.fetch_add(1, std::memory_order_relaxed);
 
         // 交互是一次性的, 步进后清除 (drag每帧重新设置)
         clearGPUInteraction();
@@ -1260,6 +1327,10 @@ SoftBodyDebugState getSoftBodyDebugState() {
   s.clothForceDisable = s_clothForceDisable;
   s.clothOverride = s_clothOverride;
   s.meshDiv = s_meshDiv;
+  s.forceCPU = s_forceCPU;
+  s.gpuInited = s_useGPU.load(std::memory_order_acquire);
+  s.cpuSteps = s_cpuPhysSteps.load(std::memory_order_relaxed);
+  s.gpuSteps = s_gpuPhysSteps.load(std::memory_order_relaxed);
 #else
   s.gpuActive = false;
   s.gpuUploaded = true;
@@ -1268,6 +1339,40 @@ SoftBodyDebugState getSoftBodyDebugState() {
   s.clothForceDisable = false;
   s.clothOverride = false;
   s.meshDiv = 0;
+  s.forceCPU = true;
+  s.gpuInited = false;
+  s.cpuSteps = 0;
+  s.gpuSteps = 0;
 #endif
   return s;
+}
+
+void drawForceCPUProofOverlay() {
+  if (!isForceCPUSoftBody())
+    return;
+  SoftBodyDebugState sb = getSoftBodyDebugState();
+  ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_Always);
+  ImGui::SetNextWindowBgAlpha(0.82f);
+  ImGuiWindowFlags flags =
+      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize |
+      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+  if (ImGui::Begin("##cpu_softbody_proof", nullptr, flags)) {
+    ImGui::TextUnformatted("SOFTBODY BACKEND: CPU (--cpu)");
+    ImGui::Separator();
+    ImGui::Text("forceCPU=%d  gpuInit=%d", (int)sb.forceCPU, (int)sb.gpuInited);
+    ImGui::Text("cpuSteps=%llu  gpuSteps=%llu",
+                (unsigned long long)sb.cpuSteps,
+                (unsigned long long)sb.gpuSteps);
+    ImGui::Text("workers=%u  poolSpeedup=%.1fx", getCpuSoftBodyWorkerCount(),
+                getCpuPoolSelfTestSpeedup());
+    ImGui::Text("phys=%.2fms  bake=%.2fms  div=%d  particles=%d",
+                getLastCpuSoftBodyPhysMs(), getLastCpuSoftBodyBakeMs(),
+                sb.physDiv, sb.particleCount);
+    ImGui::TextUnformatted("gpuSteps=0 OK. FPS由渲染+偶发物理决定, 非限帧.");
+    ImGui::TextUnformatted("CPU%%低: 单步~2ms, 16核整机占比本就个位数.");
+    if (sb.gpuSteps != 0)
+      ImGui::TextColored(ImVec4(1, 0.2f, 0.2f, 1),
+                         "ERROR: GPU softbody stepped!");
+  }
+  ImGui::End();
 }

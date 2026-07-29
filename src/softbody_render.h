@@ -15,6 +15,18 @@ void initSoftBodyRender();
 /// GPU物理引擎是否就绪（异步初始化完成）
 bool isSoftBodyGPUReady();
 
+/// 强制使用 CPU 物理路径（命令行 --cpu）
+/// 必须在 initSoftBodyRender 之前调用。
+void setForceCPUSoftBody(bool enabled);
+bool isForceCPUSoftBody();
+
+/// --cpu 证据: 最近一次 CPU 柔体耗时 / 线程池自检加速比
+float getLastCpuSoftBodyPhysMs();
+float getLastCpuSoftBodyBakeMs();
+float getCpuPoolSelfTestSpeedup();
+unsigned getCpuSoftBodyWorkerCount();
+void drawForceCPUProofOverlay();
+
 /// 同步完成首次物理rebuild + GPU上传 + 首次物理步进
 /// 用于waitPhysicsReady=true时，在主循环前准备就绪
 /// 返回true表示物理已就绪，首帧即可显示带物理效果
@@ -87,6 +99,10 @@ struct SoftBodyDebugState {
   bool clothOverride;     // s_clothOverride — 声浪系统强制启用全图布料
   int physDiv;            // g_softbody.physDiv — 物理网格密度
   int meshDiv;            // s_meshDiv — 渲染网格密度
+  bool forceCPU;          // --cpu 强制 CPU 柔体
+  bool gpuInited;         // s_useGPU — compute shader 是否已初始化
+  uint64_t cpuSteps;      // 累计 CPU SoftBodyDeformer::update 次数
+  uint64_t gpuSteps;      // 累计 sbgpu::stepPhysics 次数
 };
 /// 获取布料内部调试状态（测试诊断用）
 SoftBodyDebugState getSoftBodyDebugState();

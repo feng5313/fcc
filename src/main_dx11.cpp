@@ -422,6 +422,7 @@ int main(int argc, char **argv) {
           "  --test-all              全量测试\n"
           "  --log-positions         记录位置\n"
           "  --no-exit               不自动退出\n"
+          "  --cpu                   强制 CPU 柔体 (不限帧; 左上角显示证据)\n"
           "  -h, --help              显示帮助\n\n"
           "支持格式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n",
           FCC_VERSION_STR, FCC_BUILD_TYPE);
@@ -554,6 +555,8 @@ int main(int argc, char **argv) {
   ap.add_argument("--shot").help("截图输出路径");
   ap.add_argument("--no-exit").flag().help("不自动退出");
   ap.add_argument("--particle").flag().help("启动时自动打开粒子面板");
+  ap.add_argument("--cpu").flag().help(
+      "强制 CPU 柔体模拟 (不限帧; 左上角显示 backend/cpuSteps/gpuSteps 证据)");
 
   // 格式转换模式
   ap.add_argument("--convert")
@@ -585,6 +588,13 @@ int main(int argc, char **argv) {
   std::string shotOut =
       ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
   bool openParticle = ap.get<bool>("--particle");
+  // forceCPU 仅设置柔体后端; 不限帧 (限帧会让人误以为在隐瞒性能)
+  bool forceCPU = ap.get<bool>("--cpu");
+  if (forceCPU) {
+    setForceCPUSoftBody(true);
+    dbgPrint("[--cpu] 柔体强制 CPU (不限帧). 物理按 physicsFps 步进, 显示帧率独立.\n"
+             "  左上角: backend/cpuSteps/gpuSteps. 整机CPU%%低=单步工作量小, 不是限核.\n");
+  }
 
   // ---- 配置已由 settingsInit 从 fcc.json 加载 ----
 
@@ -1404,8 +1414,10 @@ int main(int argc, char **argv) {
         //   33~66ms(15~30fps): 2步  — GPU开始积压，减载
         //   66~150ms: 1步          — GPU严重积压，最小负载
         //   >150ms: 0步(跳过)       — GPU饱和，让GPU追赶
+        // 自适应步数 (GPU/CPU 共用累加器; --cpu 不再每显示帧强制步进,
+        // 否则柔体~2ms/帧会把显示帧率钉在 ~300fps, 看起来像“限帧”)
         if (s_prevFrameTotal > 0.150)
-          s_physStepsThisFrame = (autoTest || testAll) ? 1 : 0;  // 测试模式至少1步
+          s_physStepsThisFrame = (autoTest || testAll) ? 1 : 0;
         else if (s_prevFrameTotal > 0.066)
           s_physStepsThisFrame = 1;
         else if (s_prevFrameTotal > 0.033)
@@ -1843,15 +1855,19 @@ int main(int argc, char **argv) {
           const char* mode = g_viewer.isMusic ? "music"
               : (g_viewer.isVideo || g_viewer.isAnimatedGif) ? "video" : "image";
           SoftBodyDebugState sb = getSoftBodyDebugState();
+          const char *sbBackend = sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE");
           dbgPrint("[帧率] mode=%s fps=%.0f avgMs=%.3f "
                    "(ui=%.3f hit=%.3f vid=%.3f plug=%.3f phys=%.3f "
                    "mesh=%.3f part=%.3f imgui=%.3f 3d=%.3f pres=%.3f n=%d) "
-                   "sb(active=%d hybrid=%d div=%d particles=%d forceDis=%d gpu=%d) "
+                   "sb(backend=%s forceCPU=%d gpuInit=%d cpuSteps=%llu gpuSteps=%llu "
+                   "active=%d hybrid=%d div=%d particles=%d forceDis=%d gpuActive=%d) "
                    "wind(br=%.4f/%.4f aw=%.4f/%.4f cl=%.4f/%.4f)\n",
                    mode, g_viewer.fps, s_sumFrame * inv,
                    s_sumUI * inv, s_sumHit * inv, s_sumVid * inv, s_sumPlug * inv,
                    s_sumPhys * inv, s_sumMesh * inv, s_sumPart * inv, s_sumImGui * inv,
                    s_sum3D * inv, s_sumPres * inv, s_sumN,
+                   sbBackend, (int)sb.forceCPU, (int)sb.gpuInited,
+                   (unsigned long long)sb.cpuSteps, (unsigned long long)sb.gpuSteps,
                    (int)sb.active, (int)sb.hybridMode, sb.physDiv, sb.particleCount,
                    (int)sb.clothForceDisable, (int)sb.gpuActive,
                    getBreezeForceX(), getBreezeForceY(),
