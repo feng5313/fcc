@@ -4,14 +4,15 @@
   CMake configure_file template
 
   Design:
-  1. perMachine install to Program Files
-  2. Three optional post-install actions controlled by Property (all ON by default):
+  1. perUser install to %LOCALAPPDATA%\Programs\fcc (no admin required)
+  2. Three optional post-install actions (all ON by default):
      RUN_SHADER_CACHE=1     Generate shader cache after install
      RUN_ASSOCIATE=1        Associate media file types after install
      CREATE_DESKTOP_SHORTCUT=1  Create desktop shortcut
-  3. User controls via custom options dialog checkboxes
-  4. MajorUpgrade support
-  5. CustomAction uses Directory + ExeCommand, immediate mode
+  3. Custom OptionsDlg with checkboxes
+  4. License agreement (RTF)
+  5. MajorUpgrade support
+  6. Deferred CAs with Impersonate for correct HKCU writes
 -->
 <Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
   <Product Id='*'
@@ -28,62 +29,91 @@
              InstallerVersion='500'
              Languages='2052'
              Compressed='yes'
-             InstallScope='perMachine'
+             InstallScope='perUser'
+             InstallPrivileges='limited'
              Platform='x64' />
 
     <Media Id='1' Cabinet='fcc.cab' EmbedCab='yes' />
 
     <MajorUpgrade Schedule='afterInstallInitialize'
-                  DowngradeErrorMessage='A newer version of fcc is already installed.' />
+                  DowngradeErrorMessage='!(loc.DowngradeError)' />
 
     <!-- Properties -->
     <Property Id='WIXUI_INSTALLDIR' Value='INSTALLDIR' />
     <Property Id='ARPPRODUCTICON' Value='fcc.ico' />
     <Property Id='ARPHELPLINK' Value='https://github.com/nicengi/fcc' />
 
-    <!-- Three install options, default all ON. Secure=yes for msiexec silent install -->
+    <!-- Three install options, default all ON -->
     <Property Id='RUN_SHADER_CACHE' Value='1' Secure='yes' />
     <Property Id='RUN_ASSOCIATE' Value='1' Secure='yes' />
     <Property Id='CREATE_DESKTOP_SHORTCUT' Value='1' Secure='yes' />
 
-    <!-- Custom Actions: run fcc.exe after InstallFiles -->
+    <!-- License agreement RTF file -->
+    <WixVariable Id='WixUILicenseRtf' Value='@MSI_STAGING_DIR@\License.rtf' />
+
+    <!-- ================================================================== -->
+    <!-- Custom Actions                                                      -->
+    <!-- Deferred + Impersonate=yes: run as current user for HKCU writes     -->
+    <!-- CustomActionData set by immediate CAs                               -->
+    <!-- ================================================================== -->
+
+    <!-- Set CustomActionData (immediate) -->
+    <CustomAction Id='SetGenShaderCacheData'
+                  Property='GenShaderCache'
+                  Value='&quot;[INSTALLDIR]fcc.exe&quot; --gen-shader-cache &quot;[INSTALLDIR]shader_cache&quot;'
+                  Execute='immediate' />
+    <CustomAction Id='SetAssociateData'
+                  Property='AssociateFileTypes'
+                  Value='&quot;[INSTALLDIR]fcc.exe&quot; --associate_file_types'
+                  Execute='immediate' />
+    <CustomAction Id='SetUnassociateData'
+                  Property='UnassociateFileTypes'
+                  Value='&quot;[INSTALLDIR]fcc.exe&quot; --unassociate_file_types'
+                  Execute='immediate' />
+
+    <!-- Deferred execution via CAQuietExec (WixUtilExtension) -->
     <CustomAction Id='GenShaderCache'
-                  Directory='INSTALLDIR'
-                  ExeCommand='&quot;[INSTALLDIR]fcc.exe&quot; --gen-shader-cache &quot;[INSTALLDIR]shader_cache&quot;'
-                  Execute='immediate'
-                  Return='ignore' />
-
+                  BinaryKey='WixCA' DllEntry='CAQuietExec'
+                  Execute='deferred' Impersonate='yes' Return='ignore' />
     <CustomAction Id='AssociateFileTypes'
-                  Directory='INSTALLDIR'
-                  ExeCommand='&quot;[INSTALLDIR]fcc.exe&quot; --associate_file_types'
-                  Execute='immediate'
-                  Return='ignore' />
-
+                  BinaryKey='WixCA' DllEntry='CAQuietExec'
+                  Execute='deferred' Impersonate='yes' Return='ignore' />
     <CustomAction Id='UnassociateFileTypes'
-                  Directory='INSTALLDIR'
-                  ExeCommand='&quot;[INSTALLDIR]fcc.exe&quot; --unassociate_file_types'
-                  Execute='immediate'
-                  Return='ignore' />
+                  BinaryKey='WixCA' DllEntry='CAQuietExec'
+                  Execute='deferred' Impersonate='yes' Return='ignore' />
 
     <InstallExecuteSequence>
+      <Custom Action='SetGenShaderCacheData' After='InstallInitialize'>
+        NOT Installed AND RUN_SHADER_CACHE = 1
+      </Custom>
+      <Custom Action='SetAssociateData' After='SetGenShaderCacheData'>
+        NOT Installed AND RUN_ASSOCIATE = 1
+      </Custom>
       <Custom Action='GenShaderCache' After='InstallFiles'>
         NOT Installed AND RUN_SHADER_CACHE = 1
       </Custom>
       <Custom Action='AssociateFileTypes' After='GenShaderCache'>
         NOT Installed AND RUN_ASSOCIATE = 1
       </Custom>
+      <Custom Action='SetUnassociateData' After='InstallInitialize'>
+        REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE
+      </Custom>
       <Custom Action='UnassociateFileTypes' Before='RemoveFiles'>
         REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE
       </Custom>
     </InstallExecuteSequence>
 
-    <!-- Directory structure -->
+    <!-- ================================================================== -->
+    <!-- Directory structure (perUser: LocalAppData)                         -->
+    <!-- ================================================================== -->
     <Directory Id='TARGETDIR' Name='SourceDir'>
-      <Directory Id='ProgramFiles64Folder'>
-        <Directory Id='INSTALLDIR' Name='fcc'>
-          <Directory Id='PluginsDir' Name='plugins' />
-          <Directory Id='ScriptsDir' Name='scripts' />
-          <Directory Id='ShaderCacheDir' Name='shader_cache' />
+      <Directory Id='LocalAppDataFolder'>
+        <Directory Id='ProgramsFolder' Name='Programs'>
+          <Directory Id='INSTALLDIR' Name='fcc'>
+            <Directory Id='PluginsDir' Name='plugins' />
+            <Directory Id='ScriptsDir' Name='scripts' />
+            <Directory Id='ShaderCacheDir' Name='shader_cache' />
+          </Directory>
         </Directory>
       </Directory>
 
@@ -94,7 +124,9 @@
       <Directory Id='DesktopFolder' Name='Desktop' />
     </Directory>
 
-    <!-- Main exe component with advertised Start Menu shortcut -->
+    <!-- ================================================================== -->
+    <!-- Components: Main exe + Start Menu shortcut                          -->
+    <!-- ================================================================== -->
     <DirectoryRef Id='INSTALLDIR'>
       <Component Id='fcc.exe' Guid='*' Win64='yes'>
         <File Id='fcc_exe' Name='fcc.exe' DiskId='1'
@@ -107,12 +139,10 @@
                     IconIndex='0'
                     Advertise='yes' />
         </File>
-        <RegistryValue Root='HKLM' Key='SOFTWARE\fcc'
-                       Name='InstallDir' Type='string' Value='[INSTALLDIR]' />
       </Component>
     </DirectoryRef>
 
-    <!-- shader_cache directory: lives under ShaderCacheDir -->
+    <!-- shader_cache directory -->
     <DirectoryRef Id='ShaderCacheDir'>
       <Component Id='shader_cache_dir' Guid='A1B2C3D4-E5F6-4789-9ABC-DEF012345678' Win64='yes' KeyPath='yes'>
         <CreateFolder />
@@ -158,7 +188,7 @@
       </Component>
     </DirectoryRef>
 
-    <!-- Desktop shortcut: HKCU keypath for per-user folder in per-machine install -->
+    <!-- Desktop shortcut -->
     <DirectoryRef Id='DesktopFolder'>
       <Component Id='DesktopShortcutComp' Guid='*' Win64='yes'>
         <Condition>CREATE_DESKTOP_SHORTCUT = 1</Condition>
@@ -175,7 +205,7 @@
       </Component>
     </DirectoryRef>
 
-    <!-- Start Menu folder cleanup: HKCU keypath -->
+    <!-- Start Menu folder cleanup -->
     <DirectoryRef Id='StartMenuDir'>
       <Component Id='StartMenuFolderComp' Guid='*' Win64='yes'>
         <RegistryValue Root='HKCU' Key='SOFTWARE\fcc'
@@ -185,14 +215,16 @@
       </Component>
     </DirectoryRef>
 
-    <!-- Features -->
-    <Feature Id='Complete' Level='1' Title='fcc'
-             Description='fcc'
+    <!-- ================================================================== -->
+    <!-- Features                                                            -->
+    <!-- ================================================================== -->
+    <Feature Id='Complete' Level='1' Title='!(loc.FeatureComplete)'
+             Description='!(loc.FeatureCompleteDesc)'
              Display='expand' ConfigurableDirectory='INSTALLDIR'
              Absent='disallow'>
 
-      <Feature Id='CoreFiles' Level='1' Title='Core'
-               Description='fcc.exe'
+      <Feature Id='CoreFiles' Level='1' Title='!(loc.FeatureCore)'
+               Description='!(loc.FeatureCoreDesc)'
                Absent='disallow'>
         <ComponentRef Id='fcc.exe' />
         <ComponentRef Id='fcc.ico' />
@@ -200,55 +232,57 @@
         <ComponentRef Id='StartMenuFolderComp' />
       </Feature>
 
-      <Feature Id='Plugins' Level='1' Title='Plugins'
-               Description='MPV and Lua plugins'
+      <Feature Id='Plugins' Level='1' Title='!(loc.FeaturePlugins)'
+               Description='!(loc.FeaturePluginsDesc)'
                Absent='allow'>
         <ComponentRef Id='mpv_plugin' />
         <ComponentRef Id='libmpv' />
         <ComponentRef Id='lua_plugin' />
       </Feature>
 
-      <Feature Id='Scripts' Level='1' Title='Scripts'
-               Description='Lua scripts'
+      <Feature Id='Scripts' Level='1' Title='!(loc.FeatureScripts)'
+               Description='!(loc.FeatureScriptsDesc)'
                Absent='allow'>
         <ComponentRef Id='explorer_lua' />
         <ComponentRef Id='lrc_lua' />
       </Feature>
 
-      <Feature Id='DesktopFeature' Level='1' Title='Desktop Shortcut'
-               Description='Create desktop shortcut'>
+      <Feature Id='DesktopFeature' Level='1' Title='!(loc.FeatureDesktop)'
+               Description='!(loc.FeatureDesktopDesc)'>
         <ComponentRef Id='DesktopShortcutComp' />
       </Feature>
 
     </Feature>
 
-    <!-- UI -->
+    <!-- ================================================================== -->
+    <!-- UI                                                                  -->
+    <!-- ================================================================== -->
     <UI>
       <UIRef Id='WixUI_InstallDir' />
 
       <!-- Custom options dialog with 3 checkboxes -->
-      <Dialog Id='OptionsDlg' Width='370' Height='270' Title='[ProductName] Setup Options' TrackDiskSpace='yes'>
+      <Dialog Id='OptionsDlg' Width='370' Height='270' Title='[ProductName] !(loc.OptionsTitle)' TrackDiskSpace='yes'>
 
         <Control Id='BannerBitmap' Type='Bitmap' X='0' Y='0' Width='370' Height='44'
                  TabSkip='no' Text='WixUI_Bmp_Banner' />
         <Control Id='Title' Type='Text' X='15' Y='6' Width='200' Height='15' Transparent='yes'
-                 Text='{\WixUI_Font_Title}Install Options' />
+                 Text='{\WixUI_Font_Title}!(loc.OptionsTitle)' />
         <Control Id='Description' Type='Text' X='25' Y='23' Width='280' Height='15' Transparent='yes'
-                 Text='Select post-install actions' />
+                 Text='!(loc.OptionsDesc)' />
         <Control Id='BannerLine' Type='Line' X='0' Y='44' Width='370' Height='0' />
         <Control Id='BottomLine' Type='Line' X='0' Y='234' Width='370' Height='0' />
 
         <Control Id='ShaderCacheCheckbox' Type='CheckBox' X='20' Y='65' Width='330' Height='18'
                  Property='RUN_SHADER_CACHE' CheckBoxValue='1'
-                 Text='Precompile shader cache (faster first launch)' />
+                 Text='!(loc.OptShaderCache)' />
 
         <Control Id='AssociateCheckbox' Type='CheckBox' X='20' Y='90' Width='330' Height='18'
                  Property='RUN_ASSOCIATE' CheckBoxValue='1'
-                 Text='Associate image, video and music files with fcc' />
+                 Text='!(loc.OptAssociate)' />
 
         <Control Id='DesktopCheckbox' Type='CheckBox' X='20' Y='115' Width='330' Height='18'
                  Property='CREATE_DESKTOP_SHORTCUT' CheckBoxValue='1'
-                 Text='Create desktop shortcut' />
+                 Text='!(loc.OptDesktop)' />
 
         <Control Id='Back' Type='PushButton' X='180' Y='243' Width='56' Height='17'
                  Text='!(loc.WixUIBack)' />
@@ -261,9 +295,6 @@
       </Dialog>
 
       <!-- Insert OptionsDlg between InstallDirDlg and VerifyReadyDlg -->
-      <!-- Override the default InstallDirDlg->VerifyReadyDlg flow -->
-      <!-- WixUI_InstallDir's own Publish has condition with WIXUI_INSTALLDIR_VALID,
-           we must use higher Order to take precedence -->
       <Publish Dialog='InstallDirDlg' Control='Next' Event='NewDialog' Value='OptionsDlg' Order='5'>NOT Installed</Publish>
       <Publish Dialog='InstallDirDlg' Control='Next' Event='NewDialog' Value='VerifyReadyDlg' Order='4'>Installed</Publish>
       <Publish Dialog='OptionsDlg' Control='Back' Event='NewDialog' Value='InstallDirDlg'>1</Publish>

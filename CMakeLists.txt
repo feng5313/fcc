@@ -554,6 +554,11 @@ if(FCC_BUILD_MSI)
             "${CMAKE_CURRENT_SOURCE_DIR}/scripts/lrc.lua"
             "${MSI_STAGING_DIR}/scripts/lrc.lua"
 
+        # 许可协议 RTF
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/installer/License.rtf"
+            "${MSI_STAGING_DIR}/License.rtf"
+
         # 写入 stamp 文件
         COMMAND ${CMAKE_COMMAND} -E touch "${MSI_STAGING_DIR}/fcc.exe.stamp"
 
@@ -581,11 +586,17 @@ if(FCC_BUILD_MSI)
             -out "${CMAKE_CURRENT_BINARY_DIR}/fcc.wixobj"
             "${MSI_WXS_FILE}"
 
-        # light: 链接 .wixobj → .msi
+        # light: 链接 .wixobj → .msi (with localization + UI + util extensions)
+        # -sice: suppress perUser ICE warnings (ICE38/ICE64/ICE91 are expected for perUser)
         COMMAND "${WIX_LIGHT}"
             -nologo
             -ext "${WIX_UI_EXTENSION}"
+            -ext "${WIX_UTIL_EXTENSION}"
             -cultures:zh-CN
+            -loc "${CMAKE_CURRENT_SOURCE_DIR}/installer/zh-CN.wxl"
+            -sice:ICE38
+            -sice:ICE64
+            -sice:ICE91
             -out "${MSI_OUTPUT_FILE}"
             "${CMAKE_CURRENT_BINARY_DIR}/fcc.wixobj"
 

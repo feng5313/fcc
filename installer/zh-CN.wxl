@@ -1,0 +1,26 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<WixLocalization Culture='zh-CN' Codepage='936' xmlns='http://schemas.microsoft.com/wix/2006/localization'>
+
+  <!-- Downgrade error -->
+  <String Id='DowngradeError'>已安装更高版本的 fcc，无需降级。</String>
+
+  <!-- Feature titles/descriptions -->
+  <String Id='FeatureComplete'>fcc</String>
+  <String Id='FeatureCompleteDesc'>完整安装 fcc</String>
+  <String Id='FeatureCore'>核心程序</String>
+  <String Id='FeatureCoreDesc'>fcc.exe 主程序和必要文件</String>
+  <String Id='FeaturePlugins'>插件</String>
+  <String Id='FeaturePluginsDesc'>视频播放(MPV)和Lua脚本插件</String>
+  <String Id='FeatureScripts'>脚本</String>
+  <String Id='FeatureScriptsDesc'>内置 Lua 脚本 (explorer, lrc)</String>
+  <String Id='FeatureDesktop'>桌面快捷方式</String>
+  <String Id='FeatureDesktopDesc'>在桌面创建 fcc 快捷方式</String>
+
+  <!-- OptionsDlg -->
+  <String Id='OptionsTitle'>安装选项</String>
+  <String Id='OptionsDesc'>选择安装后操作（全部默认开启）</String>
+  <String Id='OptShaderCache'>预编译着色器缓存（提升首次启动速度）</String>
+  <String Id='OptAssociate'>关联图片、视频、音乐文件到 fcc</String>
+  <String Id='OptDesktop'>创建桌面快捷方式</String>
+
+</WixLocalization>
