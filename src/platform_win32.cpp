@@ -13,6 +13,8 @@
 #include "font_registry.h"
 #include "particle/particle_ui.h"
 #include "desktop_wallpaper.h"
+#include "music_control_panel.h"
+#include "video_control_panel.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -262,21 +264,20 @@ void updateWindowHitRegion() {
 
     HRGN rgn = CreateRectRgn(0, 0, 0, 0); // 空区域开始
 
-    // 图片区域
+    // 图片区域（不含阴影——阴影区域鼠标事件透穿给桌面）
     if (g_viewer.dimsLoaded) {
         float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
         float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
         float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
         float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-        float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
         float rad = g_viewer.rotation * 3.14159265f / 180.0f;
         float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
         float bbHalfW = halfW * c + halfH * s;
         float bbHalfH = halfW * s + halfH * c;
-        int x1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
-        int y1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
-        int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
-        int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
+        int x1 = std::max(0, (int)(cx - bbHalfW));
+        int y1 = std::max(0, (int)(cy - bbHalfH));
+        int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW));
+        int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH));
         if (x2 > x1 && y2 > y1) {
             HRGN imgRgn = CreateRectRgn(x1, y1, x2, y2);
             CombineRgn(rgn, rgn, imgRgn, RGN_OR);
@@ -291,10 +292,12 @@ void updateWindowHitRegion() {
         DeleteObject(bar);
     }
 
-    // 视频面板触发区域
+    // 视频/音乐面板区域（仅面板可见时纳入窗口区域，不含触发区扩展）
     {
         bool isVideoMedia = (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic);
-        if (isVideoMedia && g_viewer.dimsLoaded && g_viewer.baseW > 0) {
+        bool panelVisible = g_viewer.isMusic ? musicControlPanelVisible()
+                                              : videoControlPanelVisible();
+        if (isVideoMedia && panelVisible && g_viewer.dimsLoaded && g_viewer.baseW > 0) {
             float panelH = dpi((float)g_config.videoPanelHeight);
             float dispW = g_viewer.baseW * g_viewer.scale;
             float dispH = g_viewer.baseH * g_viewer.scale;
@@ -307,19 +310,19 @@ void updateWindowHitRegion() {
             if (panelY < 0) panelY = 0;
             if (panelX < 0) { panelW += panelX; panelX = 0; }
             if (panelX + panelW > g_viewer.screenW) panelW = g_viewer.screenW - panelX;
-            int trigY1 = (int)(panelY - panelH * 0.8f);
-            int trigY2 = (int)(panelY + panelH);
-            if (trigY1 < 0) trigY1 = 0;
-            HRGN panel = CreateRectRgn((int)panelX, trigY1, (int)(panelX + panelW), trigY2);
+            // 仅面板自身矩形，不含触发区扩展（触发区仅用于检测鼠标悬停显示面板）
+            HRGN panel = CreateRectRgn((int)panelX, (int)panelY, (int)(panelX + panelW), (int)(panelY + panelH));
             CombineRgn(rgn, rgn, panel, RGN_OR);
             DeleteObject(panel);
-            float lyricH = g_lyricsDisplayHeight > 0 ? g_lyricsDisplayHeight : 50.0f;
-            int lyricTop = std::max(0, (int)(panelY - 10.0f - lyricH));
-            int lyricBot = std::min((int)g_viewer.screenH, (int)(panelY - 10.0f));
-            if (lyricBot > lyricTop) {
-                HRGN lyric = CreateRectRgn(0, lyricTop, (int)g_viewer.screenW, lyricBot);
-                CombineRgn(rgn, rgn, lyric, RGN_OR);
-                DeleteObject(lyric);
+            // 歌词区域：仅当歌词实际显示时
+            if (g_lyricsDisplayHeight > 0.0f) {
+                int lyricTop = std::max(0, (int)(panelY - 10.0f - g_lyricsDisplayHeight));
+                int lyricBot = std::min((int)g_viewer.screenH, (int)(panelY - 10.0f));
+                if (lyricBot > lyricTop) {
+                    HRGN lyric = CreateRectRgn(0, lyricTop, (int)g_viewer.screenW, lyricBot);
+                    CombineRgn(rgn, rgn, lyric, RGN_OR);
+                    DeleteObject(lyric);
+                }
             }
         }
     }
