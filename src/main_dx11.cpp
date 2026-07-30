@@ -1580,7 +1580,12 @@ int main(int argc, char **argv) {
       {
         double _tDxBegin = platformGetTime();
         dx11BeginFrame();
-        dx11Clear(0.0f, 0.0f, 0.0f, 0.0f); // 完全透明
+#ifdef _WIN32
+        if (desktopWallpaperIsActive())
+          dx11Clear(0.0f, 0.0f, 0.0f, 1.0f); // 桌面背景：不满屏时黑底
+        else
+#endif
+          dx11Clear(0.0f, 0.0f, 0.0f, 0.0f); // 完全透明
         tDxBegin = platformGetTime() - _tDxBegin;
       }
 

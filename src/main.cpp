@@ -593,7 +593,10 @@ int main(int argc, char **argv) {
 
     myGlBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     glViewport(0, 0, g_fboW, g_fboH);
-    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    if (desktopWallpaperIsActive())
+      glClearColor(0.0f, 0.0f, 0.0f, 1.0f); // 桌面背景：不满屏时黑底
+    else
+      glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     // 布料物理更新（在渲染图片之前，直接修改图片网格顶点）

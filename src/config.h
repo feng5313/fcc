@@ -245,6 +245,7 @@ struct FccConfig {
   std::string desktopWallpaperPrevStyle;
   std::string desktopWallpaperPrevTile;
   std::string desktopWallpaperPrevBackup; // 本地备份文件路径
+  std::string desktopWallpaperPrevBg;     // 桌面背景色 "R G B"（Fit 不满屏时用）
 };
 
 extern FccConfig g_config;

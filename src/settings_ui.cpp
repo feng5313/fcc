@@ -253,6 +253,7 @@ static json configToJson() {
   j["desktop_wallpaper"]["prev_style"] = g_config.desktopWallpaperPrevStyle;
   j["desktop_wallpaper"]["prev_tile"] = g_config.desktopWallpaperPrevTile;
   j["desktop_wallpaper"]["prev_backup"] = g_config.desktopWallpaperPrevBackup;
+  j["desktop_wallpaper"]["prev_bg"] = g_config.desktopWallpaperPrevBg;
   return j;
 }
 
@@ -516,6 +517,8 @@ static void jsonToConfig(const json &j) {
       get("desktop_wallpaper", "prev_tile", g_config.desktopWallpaperPrevTile);
   g_config.desktopWallpaperPrevBackup =
       get("desktop_wallpaper", "prev_backup", g_config.desktopWallpaperPrevBackup);
+  g_config.desktopWallpaperPrevBg =
+      get("desktop_wallpaper", "prev_bg", g_config.desktopWallpaperPrevBg);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }

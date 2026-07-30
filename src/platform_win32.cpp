@@ -403,16 +403,18 @@ void updateWindowHitRegion() {
         }
     }
 
-    // 1. 确定是否为全屏粒子模式
+    // 1. 确定是否为全屏粒子模式 / 桌面背景模式（需整屏黑底可见）
     bool particleFullScreen = particles::g_particleUI &&
         particles::g_particleUI->isActive() &&
         !particles::g_particleUI->isImageAreaScope();
+    bool desktopFullScreen = desktopWallpaperIsActive();
+    bool forceFullScreen = particleFullScreen || desktopFullScreen;
 
     // 2. 更新 s_interactiveRgn（供fccIsPointInteractive使用，用于滚轮/鼠标交互判断）
-    //    全屏粒子模式：交互区域=全屏（与SetWindowRgn保持一致）
+    //    全屏粒子/桌面背景：交互区域=全屏（与SetWindowRgn保持一致）
     //    否则：交互区域=图片+面板区域
     if (s_interactiveRgn) DeleteObject(s_interactiveRgn);
-    if (particleFullScreen) {
+    if (forceFullScreen) {
         s_interactiveRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
     } else {
         s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
@@ -421,7 +423,7 @@ void updateWindowHitRegion() {
 
     // 3. 确定 SetWindowRgn 的目标区域（与 s_interactiveRgn 保持一致）
     HRGN targetRgn;
-    if (particleFullScreen) {
+    if (forceFullScreen) {
         targetRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
     } else {
         targetRgn = CreateRectRgn(0, 0, 1, 1);

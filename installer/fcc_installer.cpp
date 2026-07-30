@@ -9,6 +9,7 @@
 #include <gdiplus.h>
 #include <tlhelp32.h>
 #include <string>
+#include <cstdlib>
 #ifndef FCC_APP_VERSION
 #define FCC_APP_VERSION L"1.0.0"
 #endif
@@ -131,6 +132,71 @@ static void KillFcc(){
         if(!found)return;
         Sleep(400);
     }
+}
+
+// 覆盖安装前：检测是否启用了桌面背景模式（杀进程后需恢复）
+static bool JsonDesktopWallpaperEnabled(const std::wstring& jsonPath){
+    HANDLE hf=CreateFileW(jsonPath.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+    if(hf==INVALID_HANDLE_VALUE)return false;
+    DWORD sz=GetFileSize(hf,nullptr);
+    if(sz==0||sz>4*1024*1024){CloseHandle(hf);return false;}
+    std::string data(sz,'\0');DWORD rd=0;
+    BOOL ok=ReadFile(hf,&data[0],sz,&rd,nullptr);CloseHandle(hf);
+    if(!ok||rd==0)return false;
+    data.resize(rd);
+    size_t p=data.find("\"desktop_wallpaper\"");
+    if(p==std::string::npos)return false;
+    size_t e=data.find("\"enabled\"",p);
+    if(e==std::string::npos||e>p+500)return false;
+    size_t c=data.find(':',e);
+    if(c==std::string::npos)return false;
+    size_t i=c+1;
+    while(i<data.size()&&(data[i]==' '||data[i]=='\t'||data[i]=='\r'||data[i]=='\n'))i++;
+    return data.compare(i,4,"true")==0;
+}
+static bool HasDesktopWallpaperRunKey(){
+    HKEY key=nullptr;
+    if(RegOpenKeyExW(HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_READ,&key)!=ERROR_SUCCESS)
+        return false;
+    wchar_t buf[1024]={};DWORD typ=0,cb=sizeof(buf);
+    LONG er=RegQueryValueExW(key,L"fcc_desktop_wallpaper",nullptr,&typ,(LPBYTE)buf,&cb);
+    RegCloseKey(key);
+    return er==ERROR_SUCCESS&&buf[0]!=0;
+}
+static bool HasDesktopWallpaperPidFile(const std::wstring& dir){
+    std::wstring path=dir+L"\\desktop_wallpaper.pid";
+    HANDLE hf=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+    if(hf==INVALID_HANDLE_VALUE)return false;
+    char buf[32]={};DWORD rd=0;ReadFile(hf,buf,sizeof(buf)-1,&rd,nullptr);CloseHandle(hf);
+    if(rd==0)return false;
+    DWORD pid=(DWORD)strtoul(buf,nullptr,10);
+    if(pid==0)return false;
+    HANDLE h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if(!h)return false;
+    DWORD exitCode=0;bool alive=GetExitCodeProcess(h,&exitCode)&&exitCode==STILL_ACTIVE;
+    CloseHandle(h);
+    return alive;
+}
+static bool ShouldRestoreDesktopWallpaper(const std::wstring& dir){
+    if(JsonDesktopWallpaperEnabled(dir+L"\\fcc.json"))return true;
+    if(HasDesktopWallpaperRunKey())return true;
+    if(HasDesktopWallpaperPidFile(dir))return true;
+    return false;
+}
+// 安装完成后恢复桌面背景进程（不等待）
+static void RestartDesktopWallpaper(const std::wstring& dir){
+    std::wstring exe=dir+L"\\fcc.exe";
+    if(GetFileAttributesW(exe.c_str())==INVALID_FILE_ATTRIBUTES)return;
+    SHELLEXECUTEINFOW si{};
+    si.cbSize=sizeof(si);
+    si.fMask=SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;
+    si.lpVerb=L"open";
+    si.lpFile=exe.c_str();
+    si.lpParameters=L"--desktop-wallpaper";
+    si.lpDirectory=dir.c_str();
+    si.nShow=SW_SHOWNORMAL;
+    ShellExecuteExW(&si);
 }
 // Remove prior shortcuts (exact name + legacy "Name version.lnk") for both locales.
 static void DelLnksByPrefix(const std::wstring&dir,const wchar_t*prefix){
@@ -262,13 +328,19 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
             if(UI.pg==PG_OPT){UI.opts.sc=SendMessageW(GetDlgItem(hW,301),BM_GETCHECK,0,0)==BST_CHECKED;UI.opts.as=SendMessageW(GetDlgItem(hW,302),BM_GETCHECK,0,0)==BST_CHECKED;UI.opts.dk=SendMessageW(GetDlgItem(hW,303),BM_GETCHECK,0,0)==BST_CHECKED;}
             UI.pg=(Pg)(UI.pg+1);MakePage(hW);
             if(UI.pg==PG_INS){
+                std::wstring instDir=AppDataDir();
+                bool restoreDesktop=ShouldRestoreDesktopWallpaper(instDir);
                 if(IsFccRunning()){
                     if(MessageBoxW(hW,L(S_KillAsk),L(S_KillTitle),MB_YESNO|MB_ICONQUESTION)!=IDYES){
                         UI.pg=PG_OPT;MakePage(hW);return 0; // user declined — back to options
                     }
+                    // 杀进程前再确认一次（运行中的桌面模式）
+                    if(!restoreDesktop)restoreDesktop=ShouldRestoreDesktopWallpaper(instDir);
                     KillFcc();
                 }
-                bool ok=DoInstall(UI.hM,AppDataDir(),UI.opts);UI.pg=PG_DONE;MakePage(hW);if(!ok)MessageBoxW(hW,L(S_InstErr),L(S_InstErrT),MB_ICONERROR);
+                bool ok=DoInstall(UI.hM,instDir,UI.opts);
+                if(ok&&restoreDesktop)RestartDesktopWallpaper(instDir);
+                UI.pg=PG_DONE;MakePage(hW);if(!ok)MessageBoxW(hW,L(S_InstErr),L(S_InstErrT),MB_ICONERROR);
             }
             return 0;}
         if(id==202&&code==BN_CLICKED){UI.licOk=SendMessageW((HWND)lp,BM_GETCHECK,0,0)==BST_CHECKED;UpdBtns();return 0;}
@@ -309,8 +381,12 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
         }
         if(silent){
             IOpts o{true,true,true}; // shader cache + file assoc + desktop shortcut
+            std::wstring instDir=AppDataDir();
+            bool restoreDesktop=ShouldRestoreDesktopWallpaper(instDir);
             if(IsFccRunning())KillFcc(); // silent: force-kill without prompt
-            return DoInstall(hI,AppDataDir(),o)?0:1;
+            bool ok=DoInstall(hI,instDir,o);
+            if(ok&&restoreDesktop)RestartDesktopWallpaper(instDir);
+            return ok?0:1;
         }
     }
     WNDCLASSW wc={};wc.lpfnWndProc=WndProc;wc.hInstance=hI;wc.hCursor=LoadCursor(0,IDC_ARROW);

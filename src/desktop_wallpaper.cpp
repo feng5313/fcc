@@ -32,7 +32,11 @@
 #include <cstdio>
 
 #include "image_save.h"
+#include "stb_image.h"
 #include "stb_image_write.h"
+
+#include <algorithm>
+#include <cmath>
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -168,6 +172,7 @@ static void persistConfig(bool enabled, const std::string& mediaPath) {
     g_config.desktopWallpaperPrevStyle.clear();
     g_config.desktopWallpaperPrevTile.clear();
     g_config.desktopWallpaperPrevBackup.clear();
+    g_config.desktopWallpaperPrevBg.clear();
   }
   settingsSave();
 }
@@ -296,6 +301,54 @@ static void setWallpaperStyleValues(const std::wstring& style,
   RegCloseKey(key);
 }
 
+/// 读桌面背景色（Fit/Center 不满屏时露出的颜色），格式 "R G B"
+static std::wstring readDesktopBackgroundColor() {
+  HKEY key = nullptr;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Colors", 0, KEY_READ,
+                    &key) != ERROR_SUCCESS)
+    return L"0 0 0";
+  wchar_t buf[64] = {};
+  DWORD typ = 0, cb = sizeof(buf);
+  LONG er = RegQueryValueExW(key, L"Background", nullptr, &typ, (LPBYTE)buf, &cb);
+  RegCloseKey(key);
+  if (er == ERROR_SUCCESS && buf[0]) return buf;
+  return L"0 0 0";
+}
+
+static bool parseRgbTriple(const std::wstring& s, int& r, int& g, int& b) {
+  r = g = b = 0;
+  if (s.empty()) return false;
+  int n = swscanf(s.c_str(), L"%d %d %d", &r, &g, &b);
+  if (n < 3) return false;
+  r = std::clamp(r, 0, 255);
+  g = std::clamp(g, 0, 255);
+  b = std::clamp(b, 0, 255);
+  return true;
+}
+
+static void applyDesktopBackgroundColor(const std::wstring& rgb) {
+  int r = 0, g = 0, b = 0;
+  if (!parseRgbTriple(rgb, r, g, b)) {
+    r = g = b = 0;
+  }
+  HKEY key = nullptr;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Colors", 0,
+                    KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+    wchar_t buf[64];
+    _snwprintf(buf, 64, L"%d %d %d", r, g, b);
+    RegSetValueExW(key, L"Background", 0, REG_SZ, (const BYTE*)buf,
+                   (DWORD)((wcslen(buf) + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+  }
+  int elements[] = {COLOR_BACKGROUND, COLOR_DESKTOP};
+  COLORREF colors[] = {RGB(r, g, b), RGB(r, g, b)};
+  SetSysColors(2, elements, colors);
+}
+
+static void setDesktopBackgroundBlack() {
+  applyDesktopBackgroundColor(L"0 0 0");
+}
+
 static bool writeWideTextFile(const std::wstring& wpath, const std::wstring& text) {
   FILE* fp = _wfopen(wpath.c_str(), L"wb");
   if (!fp) return false;
@@ -355,6 +408,10 @@ static bool hasValidSavedPrevious() {
 static void savePreviousWallpaper() {
   // 已有有效的非 fcc 备份则不覆盖
   if (hasValidSavedPrevious()) {
+    if (g_config.desktopWallpaperPrevBg.empty()) {
+      g_config.desktopWallpaperPrevBg =
+          wideToUtf8(readDesktopBackgroundColor());
+    }
     dbgPrint("[desktop] keep existing previous wallpaper in config\n");
     return;
   }
@@ -364,10 +421,14 @@ static void savePreviousWallpaper() {
   g_config.desktopWallpaperPrevStyle.clear();
   g_config.desktopWallpaperPrevTile.clear();
   g_config.desktopWallpaperPrevBackup.clear();
+  g_config.desktopWallpaperPrevBg.clear();
 
   std::wstring cur = getOriginalWallpaperPath();
   if (cur.empty()) {
     dbgPrint("[desktop] no original wallpaper path to save\n");
+    // 仍保存背景色，取消时能还原
+    std::wstring bg = readDesktopBackgroundColor();
+    g_config.desktopWallpaperPrevBg = wideToUtf8(bg);
     return;
   }
 
@@ -383,19 +444,22 @@ static void savePreviousWallpaper() {
 
   std::wstring style, tile;
   getWallpaperStyle(style, tile);
+  std::wstring bg = readDesktopBackgroundColor();
 
   g_config.desktopWallpaperPrevPath = wideToUtf8(cur);
   g_config.desktopWallpaperPrevStyle = wideToUtf8(style);
   g_config.desktopWallpaperPrevTile = wideToUtf8(tile);
   g_config.desktopWallpaperPrevBackup = wideToUtf8(bak);
+  g_config.desktopWallpaperPrevBg = wideToUtf8(bg);
 
-  std::wstring meta = cur + L"\n" + style + L"\n" + tile + L"\n" + bak;
+  std::wstring meta = cur + L"\n" + style + L"\n" + tile + L"\n" + bak + L"\n" + bg;
   writeWideTextFile(utf8ToWide(previousWallpaperMetaPath()), meta);
 
-  dbgPrint("[desktop] saved previous wallpaper: %s style=%s bak=%s\n",
+  dbgPrint("[desktop] saved previous wallpaper: %s style=%s bak=%s bg=%s\n",
            g_config.desktopWallpaperPrevPath.c_str(),
            g_config.desktopWallpaperPrevStyle.c_str(),
-           g_config.desktopWallpaperPrevBackup.c_str());
+           g_config.desktopWallpaperPrevBackup.c_str(),
+           g_config.desktopWallpaperPrevBg.c_str());
 }
 
 static void clearSavedPreviousWallpaper() {
@@ -403,6 +467,7 @@ static void clearSavedPreviousWallpaper() {
   g_config.desktopWallpaperPrevStyle.clear();
   g_config.desktopWallpaperPrevTile.clear();
   g_config.desktopWallpaperPrevBackup.clear();
+  g_config.desktopWallpaperPrevBg.clear();
   std::error_code ec;
   fs::remove(fs::path(utf8ToWide(previousWallpaperMetaPath())), ec);
   clearPrevWallpaperBackupFiles();
@@ -449,6 +514,7 @@ static void restorePreviousWallpaper() {
   std::wstring style = utf8ToWide(g_config.desktopWallpaperPrevStyle);
   std::wstring tile = utf8ToWide(g_config.desktopWallpaperPrevTile);
   std::wstring bakPath = utf8ToWide(g_config.desktopWallpaperPrevBackup);
+  std::wstring bg = utf8ToWide(g_config.desktopWallpaperPrevBg);
 
   if (prevPath.empty() && bakPath.empty()) {
     std::wstring meta = readWideTextFile(utf8ToWide(previousWallpaperMetaPath()));
@@ -466,6 +532,7 @@ static void restorePreviousWallpaper() {
       if (pos < meta.size()) style = nextField(meta, pos);
       if (pos < meta.size()) tile = nextField(meta, pos);
       if (pos < meta.size()) bakPath = nextField(meta, pos);
+      if (pos < meta.size()) bg = nextField(meta, pos);
     }
   }
   if (style.empty()) style = L"10";
@@ -504,6 +571,9 @@ static void restorePreviousWallpaper() {
     refreshDesktopAfterWallpaperChange();
   }
 
+  if (!bg.empty())
+    applyDesktopBackgroundColor(bg);
+
   clearSavedPreviousWallpaper();
 }
 
@@ -517,6 +587,7 @@ static bool applySystemWallpaper(const std::wstring& wpath) {
       GetFileAttributesW(wpath.c_str()) == INVALID_FILE_ATTRIBUTES)
     return false;
   setWallpaperStyleFit();
+  setDesktopBackgroundBlack(); // Fit 不满屏时露出黑色
   BOOL ok = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, (void*)wpath.c_str(),
                                   SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
   if (!ok) {
@@ -542,6 +613,48 @@ static bool writeRgbJpg(const std::wstring& wpath, const uint8_t* rgba, int w,
   return ok != 0;
 }
 
+/// 将图片 Fit 到虚拟桌面尺寸，两侧/上下填黑，避免系统壁纸露出非黑色桌面色
+static bool writeLetterboxedWallpaperJpg(const std::wstring& wpath,
+                                         const uint8_t* rgba, int w, int h) {
+  if (!rgba || w <= 0 || h <= 0) return false;
+  int sw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+  int sh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  if (sw <= 0) sw = GetSystemMetrics(SM_CXSCREEN);
+  if (sh <= 0) sh = GetSystemMetrics(SM_CYSCREEN);
+  if (sw <= 0 || sh <= 0)
+    return writeRgbJpg(wpath, rgba, w, h);
+
+  float scale = std::min((float)sw / (float)w, (float)sh / (float)h);
+  int dw = std::max(1, (int)std::lround(w * scale));
+  int dh = std::max(1, (int)std::lround(h * scale));
+  if (dw > sw) dw = sw;
+  if (dh > sh) dh = sh;
+  int ox = (sw - dw) / 2;
+  int oy = (sh - dh) / 2;
+
+  std::vector<uint8_t> canvas((size_t)sw * (size_t)sh * 4, 0);
+  for (size_t i = 3; i < canvas.size(); i += 4)
+    canvas[i] = 255;
+
+  for (int y = 0; y < dh; ++y) {
+    int sy = (int)(((int64_t)y * h) / dh);
+    if (sy >= h) sy = h - 1;
+    for (int x = 0; x < dw; ++x) {
+      int sx = (int)(((int64_t)x * w) / dw);
+      if (sx >= w) sx = w - 1;
+      const uint8_t* s = rgba + ((size_t)sy * (size_t)w + (size_t)sx) * 4;
+      uint8_t* d =
+          canvas.data() +
+          ((size_t)(oy + y) * (size_t)sw + (size_t)(ox + x)) * 4;
+      d[0] = s[0];
+      d[1] = s[1];
+      d[2] = s[2];
+      d[3] = 255;
+    }
+  }
+  return writeRgbJpg(wpath, canvas.data(), sw, sh);
+}
+
 static bool endsWithIgnoreCase(const std::string& s, const char* suf) {
   size_t n = strlen(suf);
   if (s.size() < n) return false;
@@ -564,10 +677,24 @@ static bool copyFileToWallpaperCache(const std::string& srcUtf8,
                                      std::wstring& outWpath) {
   std::wstring src = utf8ToWide(srcUtf8);
   outWpath = utf8ToWide(wallpaperCachePath());
+
+  // 优先解码后黑底 letterbox，保证静态壁纸不满屏时也是黑边
+  FILE* fp = _wfopen(src.c_str(), L"rb");
+  if (fp) {
+    int w = 0, h = 0, ch = 0;
+    unsigned char* px = stbi_load_from_file(fp, &w, &h, &ch, 4);
+    fclose(fp);
+    if (px && w > 0 && h > 0) {
+      bool ok = writeLetterboxedWallpaperJpg(outWpath, px, w, h);
+      stbi_image_free(px);
+      if (ok) return true;
+    } else if (px) {
+      stbi_image_free(px);
+    }
+  }
+
   if (!CopyFileW(src.c_str(), outWpath.c_str(), FALSE)) {
-    // 同路径则直接用源文件
     if (_wcsicmp(src.c_str(), outWpath.c_str()) == 0) return true;
-    // 复制失败时若源已是 jpg/bmp 可直接用源路径
     if (isImageExtUsableAsWallpaper(srcUtf8)) {
       outWpath = src;
       return true;
@@ -593,7 +720,7 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath) {
     const uint8_t* px = nullptr;
     int cw = 0, ch = 0;
     if (media::musicCoverGetPixels(&px, &cw, &ch) && px && cw > 0 && ch > 0) {
-      return writeRgbJpg(outWpath, px, cw, ch);
+      return writeLetterboxedWallpaperJpg(outWpath, px, cw, ch);
     }
     dbgPrint("[desktop] music cover export failed\n");
     return false;
@@ -604,7 +731,7 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath) {
     const uint8_t* cached = nullptr;
     int cw = 0, ch = 0;
     if (getLastVideoSWFrame(&cached, &cw, &ch) && cached && cw > 0 && ch > 0) {
-      if (writeRgbJpg(outWpath, cached, cw, ch))
+      if (writeLetterboxedWallpaperJpg(outWpath, cached, cw, ch))
         return true;
     }
     if (!media::available()) {
@@ -617,13 +744,13 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath) {
     if (cw > 0 && ch > 0) {
       std::vector<uint8_t> pixels((size_t)cw * ch * 4);
       if (media::renderToSW(pixels.data(), cw, ch) &&
-          writeRgbJpg(outWpath, pixels.data(), cw, ch))
+          writeLetterboxedWallpaperJpg(outWpath, pixels.data(), cw, ch))
         return true;
     }
     if (fw > 0 && fh > 0) {
       std::vector<uint8_t> pixels((size_t)fw * fh * 4);
       if (media::renderToSW(pixels.data(), fw, fh) &&
-          writeRgbJpg(outWpath, pixels.data(), fw, fh))
+          writeLetterboxedWallpaperJpg(outWpath, pixels.data(), fw, fh))
         return true;
     }
     dbgPrint("[desktop] video frame export failed (cached=%dx%d frame=%dx%d)\n",
@@ -642,11 +769,10 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath) {
   if (isImageExtUsableAsWallpaper(src)) {
     return copyFileToWallpaperCache(src, outWpath);
   }
-  // 其他格式：用 convertImage 转 jpg
+  // 其他格式：用 convertImage 转 jpg，再黑底 letterbox
   std::string dst = wallpaperCachePath();
   if (convertImage(src, dst, 95)) {
-    outWpath = utf8ToWide(dst);
-    return true;
+    return copyFileToWallpaperCache(dst, outWpath);
   }
   return false;
 }
