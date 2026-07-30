@@ -262,6 +262,19 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   }
   case WM_INPUT:
     break;
+  case WM_NCHITTEST: {
+    // 阴影区域透穿：窗口在 SetWindowRgn 内（阴影像素可见），
+    // 但不在交互区域内（s_interactiveRgn，精确到图片/面板本身）→ HTTRANSPARENT
+    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+    HRGN hitRgn = getInteractiveRgn();
+    HRGN visRgn = getVisualRgn();
+    if (hitRgn && visRgn) {
+      ScreenToClient(hWnd, &pt);
+      if (PtInRegion(visRgn, pt.x, pt.y) && !PtInRegion(hitRgn, pt.x, pt.y))
+        return HTTRANSPARENT;
+    }
+    break;
+  }
   }
   return DefWindowProcW(hWnd, msg, wParam, lParam);
 }

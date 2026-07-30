@@ -238,9 +238,11 @@ void killMusicInstances() {
 // 图片静止时区域不变→跳过SetWindowRgn→避免DWM每帧重组合
 // 拖拽/动画时区域变化→正常调用SetWindowRgn
 // ============================================================================
-static HRGN s_interactiveRgn = nullptr;
+static HRGN s_interactiveRgn = nullptr;  // 精确交互区域（不含阴影），供fccIsPointInteractive + WM_NCHITTEST
+static HRGN s_visualRgn = nullptr;      // 视觉区域（含阴影），供 WM_NCHITTEST 判断阴影区域
 static HRGN s_lastSetRgn = nullptr;  // 上次SetWindowRgn的区域，用于EqualRgn对比
 HRGN getInteractiveRgn() { return s_interactiveRgn; }
+HRGN getVisualRgn() { return s_visualRgn; }
 
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
@@ -258,13 +260,15 @@ void updateMousePassthrough(bool mouseOnImage) {
 }
 
 // 更新窗口交互区域: 图片+信息栏+面板, 区域外鼠标穿透
-// SetWindowRgn设置精确命中区域
+// SetWindowRgn设置含阴影的视觉区域（保持阴影像素可见）
+// s_interactiveRgn保存不含阴影的精确交互区域（WM_NCHITTEST用它让阴影透穿）
 void updateWindowHitRegion() {
     if (!g_hwnd) return;
 
-    HRGN rgn = CreateRectRgn(0, 0, 0, 0); // 空区域开始
+    // hitRgn: 精确交互区域（不含阴影）— 用于鼠标命中判断
+    HRGN hitRgn = CreateRectRgn(0, 0, 0, 0);
 
-    // 图片区域（不含阴影——阴影区域鼠标事件透穿给桌面）
+    // ── 图片区域（精确，不含阴影）──
     if (g_viewer.dimsLoaded) {
         float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
         float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
@@ -280,7 +284,7 @@ void updateWindowHitRegion() {
         int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH));
         if (x2 > x1 && y2 > y1) {
             HRGN imgRgn = CreateRectRgn(x1, y1, x2, y2);
-            CombineRgn(rgn, rgn, imgRgn, RGN_OR);
+            CombineRgn(hitRgn, hitRgn, imgRgn, RGN_OR);
             DeleteObject(imgRgn);
         }
     }
@@ -288,11 +292,11 @@ void updateWindowHitRegion() {
     // 信息栏
     if (g_viewer.infoBarVisible) {
         HRGN bar = CreateRectRgn(0, 0, (int)g_viewer.screenW, 40);
-        CombineRgn(rgn, rgn, bar, RGN_OR);
+        CombineRgn(hitRgn, hitRgn, bar, RGN_OR);
         DeleteObject(bar);
     }
 
-    // 视频/音乐面板区域（仅面板可见时纳入窗口区域，不含触发区扩展）
+    // 视频/音乐面板区域（仅面板可见时纳入，不含触发区扩展）
     {
         bool isVideoMedia = (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic);
         bool panelVisible = g_viewer.isMusic ? musicControlPanelVisible()
@@ -310,17 +314,16 @@ void updateWindowHitRegion() {
             if (panelY < 0) panelY = 0;
             if (panelX < 0) { panelW += panelX; panelX = 0; }
             if (panelX + panelW > g_viewer.screenW) panelW = g_viewer.screenW - panelX;
-            // 仅面板自身矩形，不含触发区扩展（触发区仅用于检测鼠标悬停显示面板）
             HRGN panel = CreateRectRgn((int)panelX, (int)panelY, (int)(panelX + panelW), (int)(panelY + panelH));
-            CombineRgn(rgn, rgn, panel, RGN_OR);
+            CombineRgn(hitRgn, hitRgn, panel, RGN_OR);
             DeleteObject(panel);
-            // 歌词区域：仅当歌词实际显示时
+            // 歌词区域：仅当歌词实际显示时，宽度限制在图片范围内（与面板同宽）
             if (g_lyricsDisplayHeight > 0.0f) {
                 int lyricTop = std::max(0, (int)(panelY - 10.0f - g_lyricsDisplayHeight));
                 int lyricBot = std::min((int)g_viewer.screenH, (int)(panelY - 10.0f));
                 if (lyricBot > lyricTop) {
-                    HRGN lyric = CreateRectRgn(0, lyricTop, (int)g_viewer.screenW, lyricBot);
-                    CombineRgn(rgn, rgn, lyric, RGN_OR);
+                    HRGN lyric = CreateRectRgn((int)panelX, lyricTop, (int)(panelX + panelW), lyricBot);
+                    CombineRgn(hitRgn, hitRgn, lyric, RGN_OR);
                     DeleteObject(lyric);
                 }
             }
@@ -332,25 +335,25 @@ void updateWindowHitRegion() {
         float winLeft, winTop, winRight, winBottom;
         if (getSettingsWindowRect(winLeft, winTop, winRight, winBottom)) {
             HRGN sr = CreateRectRgn((int)winLeft, (int)winTop, (int)winRight, (int)winBottom);
-            CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
+            CombineRgn(hitRgn, hitRgn, sr, RGN_OR); DeleteObject(sr);
         } else {
             HRGN sr = CreateRectRgn((int)(g_viewer.screenW*0.1f), (int)(g_viewer.screenH*0.1f),
                                     (int)(g_viewer.screenW*0.9f), (int)(g_viewer.screenH*0.9f));
-            CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
+            CombineRgn(hitRgn, hitRgn, sr, RGN_OR); DeleteObject(sr);
         }
     }
     if (isPhysicsParamsOpen()) {
         float winLeft, winTop, winRight, winBottom;
         if (getPhysicsParamsWindowRect(winLeft, winTop, winRight, winBottom)) {
             HRGN sr = CreateRectRgn((int)winLeft, (int)winTop, (int)winRight, (int)winBottom);
-            CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
+            CombineRgn(hitRgn, hitRgn, sr, RGN_OR); DeleteObject(sr);
         }
     }
     if (isCurvePhysicsOpen()) {
         float winLeft, winTop, winRight, winBottom;
         if (getCurvePhysicsWindowRect(winLeft, winTop, winRight, winBottom)) {
             HRGN sr = CreateRectRgn((int)winLeft, (int)winTop, (int)winRight, (int)winBottom);
-            CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
+            CombineRgn(hitRgn, hitRgn, sr, RGN_OR); DeleteObject(sr);
         }
     }
 
@@ -359,13 +362,12 @@ void updateWindowHitRegion() {
         float apL, apT, apR, apB;
         if (getAssocPromptRect(apL, apT, apR, apB)) {
             HRGN sr = CreateRectRgn((int)apL, (int)apT, (int)apR, (int)apB);
-            CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
+            CombineRgn(hitRgn, hitRgn, sr, RGN_OR); DeleteObject(sr);
         } else {
-            // 窗口尚未渲染过，用中央区域占位
             HRGN sr = CreateRectRgn(
                 (int)(g_viewer.screenW * 0.25f), (int)(g_viewer.screenH * 0.25f),
                 (int)(g_viewer.screenW * 0.75f), (int)(g_viewer.screenH * 0.75f));
-            CombineRgn(rgn, rgn, sr, RGN_OR); DeleteObject(sr);
+            CombineRgn(hitRgn, hitRgn, sr, RGN_OR); DeleteObject(sr);
         }
     }
 
@@ -375,12 +377,11 @@ void updateWindowHitRegion() {
         particles::g_particleUI->getPanelRect(pl, pt, pr, pb);
         if (particles::g_particleUI->isPanelRectValid() && pr > pl && pb > pt) {
             HRGN pr2 = CreateRectRgn((int)pl, (int)pt, (int)pr, (int)pb);
-            CombineRgn(rgn, rgn, pr2, RGN_OR); DeleteObject(pr2);
+            CombineRgn(hitRgn, hitRgn, pr2, RGN_OR); DeleteObject(pr2);
         }
     }
 
     // 插件UI窗口（如声浪面板）：合并所有可见的非主窗口ImGui窗口到命中区域
-    // 参照物理参数窗口的合并机制，确保插件面板能完整显示和交互
     {
         ImGuiContext& g = *GImGui;
         for (ImGuiWindow* window : g.Windows) {
@@ -388,21 +389,43 @@ void updateWindowHitRegion() {
             if (window->Flags & ImGuiWindowFlags_ChildWindow) continue;
             const char* name = window->Name;
             if (!name) continue;
-            // 跳过本体窗口
             if (strcmp(name, "##fcc") == 0) continue;
             if (strstr(name, "Raw GLFW events") != nullptr) continue;
-            // 设置窗口、物理参数窗口等已单独处理，跳过
             if (strstr(name, "###Settings") != nullptr) continue;
             if (strstr(name, "###PhysicsParamsWin") != nullptr) continue;
             if (strstr(name, "###CurvePhysics") != nullptr) continue;
-            // 合并窗口区域（含标题栏）
             ImVec2 pos = window->Pos;
             ImVec2 size = window->Size;
             HRGN pluginRgn = CreateRectRgn(
                 (int)pos.x, (int)pos.y,
                 (int)(pos.x + size.x), (int)(pos.y + size.y));
-            CombineRgn(rgn, rgn, pluginRgn, RGN_OR);
+            CombineRgn(hitRgn, hitRgn, pluginRgn, RGN_OR);
             DeleteObject(pluginRgn);
+        }
+    }
+
+    // ── 构建 visualRgn：hitRgn + 阴影扩展（用于 SetWindowRgn，保持阴影像素可见）──
+    HRGN visualRgn = CreateRectRgn(0, 0, 1, 1);
+    CombineRgn(visualRgn, hitRgn, nullptr, RGN_COPY);
+    // 图片阴影扩展
+    if (g_viewer.dimsLoaded && g_config.shadowEnabled) {
+        float shadowPx = g_config.shadowBlur + g_config.shadowSpread;
+        float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+        float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+        float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+        float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
+        float bbHalfW = halfW * c + halfH * s;
+        float bbHalfH = halfW * s + halfH * c;
+        int x1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
+        int y1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
+        int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
+        int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
+        if (x2 > x1 && y2 > y1) {
+            HRGN shadowRgn = CreateRectRgn(x1, y1, x2, y2);
+            CombineRgn(visualRgn, visualRgn, shadowRgn, RGN_OR);
+            DeleteObject(shadowRgn);
         }
     }
 
@@ -413,34 +436,34 @@ void updateWindowHitRegion() {
     bool desktopFullScreen = desktopWallpaperIsActive();
     bool forceFullScreen = particleFullScreen || desktopFullScreen;
 
-    // 2. 更新 s_interactiveRgn（供fccIsPointInteractive使用，用于滚轮/鼠标交互判断）
-    //    全屏粒子/桌面背景：交互区域=全屏（与SetWindowRgn保持一致）
-    //    否则：交互区域=图片+面板区域
+    // 2. 更新 s_interactiveRgn（精确交互区域，不含阴影）
     if (s_interactiveRgn) DeleteObject(s_interactiveRgn);
+    if (s_visualRgn) DeleteObject(s_visualRgn);
     if (forceFullScreen) {
         s_interactiveRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+        s_visualRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
     } else {
         s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
-        CombineRgn(s_interactiveRgn, rgn, nullptr, RGN_COPY);
+        CombineRgn(s_interactiveRgn, hitRgn, nullptr, RGN_COPY);
+        s_visualRgn = CreateRectRgn(0, 0, 1, 1);
+        CombineRgn(s_visualRgn, visualRgn, nullptr, RGN_COPY);
     }
 
-    // 3. 确定 SetWindowRgn 的目标区域（与 s_interactiveRgn 保持一致）
+    // 3. SetWindowRgn 使用 visualRgn（含阴影，保持阴影像素可见）
     HRGN targetRgn;
     if (forceFullScreen) {
         targetRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
     } else {
         targetRgn = CreateRectRgn(0, 0, 1, 1);
-        CombineRgn(targetRgn, rgn, nullptr, RGN_COPY);
+        CombineRgn(targetRgn, visualRgn, nullptr, RGN_COPY);
     }
-    DeleteObject(rgn);
+    DeleteObject(hitRgn);
+    DeleteObject(visualRgn);
 
-    // 3. EqualRgn优化: 仅在区域真正变化时才调用SetWindowRgn
-    //    图片静止时区域不变→跳过→避免DWM每帧重组合
+    // EqualRgn优化: 仅在区域真正变化时才调用SetWindowRgn
     if (s_lastSetRgn && EqualRgn(s_lastSetRgn, targetRgn)) {
         DeleteObject(targetRgn);
     } else {
-        // ⚠️ 必须在SetWindowRgn之前拷贝！
-        // SetWindowRgn后系统接管targetRgn所有权，不能再使用该句柄
         if (s_lastSetRgn) DeleteObject(s_lastSetRgn);
         s_lastSetRgn = CreateRectRgn(0, 0, 1, 1);
         CombineRgn(s_lastSetRgn, targetRgn, nullptr, RGN_COPY);
@@ -635,6 +658,9 @@ void cleanupPlatformWin32() {
         if (g_offscreenDC[i]) DeleteDC(g_offscreenDC[i]);
     }
 #endif
+    if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
+    if (s_visualRgn) { DeleteObject(s_visualRgn); s_visualRgn = nullptr; }
+    if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
     if (g_hwnd) DestroyWindow(g_hwnd);
 }
 
