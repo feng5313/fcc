@@ -79,6 +79,15 @@ static std::wstring getLocalizedAppName() {
     return isZhUi() ? L"\u98ce\u5439\u5439" : L"Flow See See";
 }
 
+// Explorer「类型」列显示名：按后缀区分（不可用应用名，否则全部显示为「风吹吹」）
+static std::wstring getProgIdTypeName(const std::wstring& ext) {
+    std::wstring e = ext;
+    for (auto& c : e) c = (wchar_t)towupper(c);
+    if (isZhUi())
+        return e + L" \u6587\u4ef6";  // "JPG 文件"
+    return e + L" File";
+}
+
 // 7-Zip: GetExtProgramKeyName(ext) = prefix + ext
 static std::wstring getProgIdForExt(const std::wstring& ext) {
     return L"fcc." + ext;
@@ -886,10 +895,10 @@ static bool cleanupLegacyIccProgIds() {
     return cleaned > 0;
 }
 
-// 刷新已注册关联的显示名 + Applications FriendlyAppName（中文系统 → 风吹吹）
+// 刷新已注册关联的类型显示名 + Applications FriendlyAppName
+// FriendlyAppName 用应用名；ProgID 默认值用「JPG 文件」等按后缀区分的类型名
 // 返回是否实际写入了注册表
 static bool refreshAssociationDisplayNames(const std::wstring& exePath) {
-    std::wstring title = getLocalizedAppName();
     bool dirty = registerFccFriendlyAppName(exePath);
 
     const char* const allExts[] = {
@@ -902,14 +911,17 @@ static bool refreshAssociationDisplayNames(const std::wstring& exePath) {
         "ac3", "dts", "alac", "caf"
     };
     constexpr int kNumAll = sizeof(allExts) / sizeof(allExts[0]);
-    for (int i = 0; i < kNumAll; i++)
-        dirty |= updateProgIdDisplayName(toWStr(allExts[i]), title);
+    for (int i = 0; i < kNumAll; i++) {
+        std::wstring wExt = toWStr(allExts[i]);
+        dirty |= updateProgIdDisplayName(wExt, getProgIdTypeName(wExt));
+    }
     return dirty;
 }
 
 // 一次性迁移标记：安装/首次启动清理完成后，禁止每次打开再后台触碰关联注册表
 // 需要重新跑迁移时递增此版本号
-static constexpr DWORD kLegacyAssocCleanupVer = 1;
+// v2: 将误写成应用名的 ProgID 类型显示名恢复为按后缀区分
+static constexpr DWORD kLegacyAssocCleanupVer = 2;
 
 static bool isLegacyAssocCleanupDone() {
     HKEY hKey;
@@ -957,7 +969,7 @@ void registerOneExtension(const std::string& exePath, const std::string& ext) {
     std::wstring wExt = toWStr(extNoDot);
     std::wstring wExe = toWStr(exePath);
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
-    std::wstring title = getLocalizedAppName();
+    std::wstring title = getProgIdTypeName(wExt);
 
     registerFccFriendlyAppName(wExe);
     addShellExtensionInfo(wExt, title, command, wExe, 0);
@@ -1034,21 +1046,23 @@ std::string getExtProgId(const std::string& ext) {
 static void doRegisterBatch(const std::string& exePath, const char* const* exts, int count) {
     std::wstring wExe = toWStr(exePath);
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
-    std::wstring title = getLocalizedAppName();
     registerFccFriendlyAppName(wExe);
     int registered = 0;
+    bool dirty = false;
     for (int i = 0; i < count; i++) {
         std::string dotExt = std::string(".") + exts[i];
         std::wstring wExt = toWStr(exts[i]);
-        // 已关联：只刷新显示名，避免重写 UserChoice
+        std::wstring title = getProgIdTypeName(wExt);
+        // 已关联：只刷新类型显示名，避免重写 UserChoice
         if (isExtAssociatedWithFcc(dotExt)) {
-            updateProgIdDisplayName(wExt, title);
+            dirty |= updateProgIdDisplayName(wExt, title);
             continue;
         }
         addShellExtensionInfo(wExt, title, command, wExe, 0);
         registered++;
+        dirty = true;
     }
-    if (registered > 0)
+    if (dirty)
         notifyShell();
     dbgPrint("[关联] 注册了 %d/%d 个新扩展名\n", registered, count);
 }

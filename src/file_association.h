@@ -37,7 +37,8 @@ void registerOneExtension(const std::string& exePath, const std::string& ext);
 // 取消单个扩展名关联
 void unregisterOneExtension(const std::string& ext);
 
-// 清理旧版残留（icc.* ProgID、MuiCache 英文名等），并按系统语言刷新关联显示名。
+// 清理旧版残留（icc.* ProgID、MuiCache 英文名等），并刷新关联：
+// FriendlyAppName=应用名；ProgID 类型名=「JPG 文件」等（按后缀区分，避免资源管理器类型列全是应用名）。
 // 一次性执行：完成后写入标记，后续启动不再后台触碰文件关联 / 广播壳刷新。
 void cleanupLegacyAssociations();
 
