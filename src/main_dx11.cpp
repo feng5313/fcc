@@ -1610,19 +1610,32 @@ int main(int argc, char **argv) {
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
       // 水波 mask: 有「水面」线框则并集限制, 否则全图
-      // 按 ObjectKind::Water 全量扫描 (不限条数)
+      // 地面 mask: 有「地面」线框则并集限制雨落地水花/水波, 否则按原算法
       {
         const bool anyWater = hasWaterSurfaceCurves();
+        const bool anyGround = hasGroundSurfaceCurves();
         fxcurvemask::sync(fxcurvemask::Slot::Ripple, anyWater);
+        fxcurvemask::sync(fxcurvemask::Slot::Ground, anyGround);
         // 有水面线框时自动补水波粒子 (如无); 清除仅在 deleteCurve 时触发
         if (anyWater) {
           ensureParticleSystem(false);
           if (particles::g_particleUI)
             particles::g_particleUI->ensureWaterRippleParticle();
         }
+        // 同步地面 mask → GL 雨帘 (落地水花/水波落点)
+        if (particles::g_particleSystem) {
+          if (fxcurvemask::active(fxcurvemask::Slot::Ground)) {
+            auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ground);
+            particles::g_particleSystem->setGroundMask(
+                fxcurvemask::cpuData(fxcurvemask::Slot::Ground),
+                fxcurvemask::resolution(fxcurvemask::Slot::Ground),
+                map.centerX, map.centerY, map.dispW, map.dispH,
+                map.cosR, map.sinR);
+          } else {
+            particles::g_particleSystem->clearGroundMask();
+          }
+        }
       }
-      // 粒子 overlay 不再做曲线区域限制 (全图)
-      fxcurvemask::sync(fxcurvemask::Slot::Particle, false);
 
       // Full-image ripples (jquery.ripples): distort+replace image+softbody RT before particle overlay.
       // Must NOT be a particle FBO alpha blend cover.
@@ -1738,17 +1751,26 @@ int main(int argc, char **argv) {
             s_bassDropAccum = 0.0;
           }
         }
-        // 雨丝/冰雹: 仅在水面线框并集 (已生成水波 mask) 内随机冲击
+        // 雨丝/冰雹落地冲击:
+        //   有地面 mask → 落点仅在地面并集内
+        //   无地面、有水面 → 原算法 (水面并集内)
         // 数量←发射率(+雨密度); 大小←雨丝粗细/冰雹尺寸; 强度←水花强度/冰雹尺寸
         {
           static double s_rainDropAccum = 0.0;
           static double s_hailDropAccum = 0.0;
           static double s_weatherDropLastT = 0.0;
+          const bool groundMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ground);
           const bool waterMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
+          // 仅地面 → 高度场落点用地面 mask; 有水面 → 原算法用水面 (与 render 裁剪一致);
+          // 地面+水面并存时雨帘 FS 负责地面水花, 高度场仍打在水面。
+          const bool weatherMaskOn = groundMaskOn || waterMaskOn;
+          const fxcurvemask::Slot weatherSlot =
+              (groundMaskOn && !waterMaskOn) ? fxcurvemask::Slot::Ground
+                                            : fxcurvemask::Slot::Ripple;
           float rainRate = 0.0f, rainRadSum = 0.0f, rainStrSum = 0.0f;
           float hailRate = 0.0f, hailRadSum = 0.0f, hailStrSum = 0.0f;
           int rainN = 0, hailN = 0;
-          if (waterMaskOn && particles::g_particleSystem) {
+          if (weatherMaskOn && particles::g_particleSystem) {
             for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
               const auto& e = particles::g_particleSystem->getEmitter(i);
               if (e.emitRate <= 0.0f) continue;
@@ -1796,7 +1818,7 @@ int main(int argc, char **argv) {
               if (n > 5) n = 5;
               if (n > 0) {
                 s_rainDropAccum -= (double)n;
-                dx11ripples::injectRandomDrops(n, rad, str);
+                dx11ripples::injectRandomDrops(n, rad, str, weatherSlot);
               }
             } else {
               s_rainDropAccum = 0.0;
@@ -1813,7 +1835,7 @@ int main(int argc, char **argv) {
               if (n > 4) n = 4;
               if (n > 0) {
                 s_hailDropAccum -= (double)n;
-                dx11ripples::injectRandomDrops(n, rad, str);
+                dx11ripples::injectRandomDrops(n, rad, str, weatherSlot);
               }
             } else {
               s_hailDropAccum = 0.0;

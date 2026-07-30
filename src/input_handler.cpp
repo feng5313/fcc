@@ -835,17 +835,14 @@ static void processKeyboard(double curTime) {
   // 必须放在所有其他检查之前！
   bool particlePanelOpen = (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || isAssocPromptOpen()) {
-    // 如果按键绑定系统正在捕获：Esc取消捕获（不关闭设置），其他键被捕获
+    // 如果按键绑定系统正在捕获：所有按键（含Esc）都被捕获为绑定
     if (keybinds().isCapturing()) {
-      if (escNow && !g_escWasDownGlobal) {
-        keybinds().cancelCapture();
-      }
       g_f1WasDownGlobal = f1Now;
       g_escWasDownGlobal = escNow;
       g_enterWasDownGlobal = enterNow;
 
-      // 扫描键盘按键，检测新按下（Esc除外）— 仅看本帧 pressed 边缘
-      if (!escNow) {
+      // 扫描键盘按键，检测新按下 — 仅看本帧 pressed 边缘
+      {
         int mods = getCurrentMods();
         for (int i = 0; i < g_vkToGlfwCount; i++) {
           int vk = g_vkToGlfw[i].vk;

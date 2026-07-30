@@ -376,6 +376,7 @@ float s_dropU = -1, s_dropV = -1;
 
 struct PendingDrop {
     float u, v, radiusPx, strength;
+    int maskSlot; // (int)fxcurvemask::Slot; 采样时的 mask, 用于落点复核
 };
 std::vector<PendingDrop> s_pendingDrops;
 
@@ -719,7 +720,12 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf) {
     cb.containerRatio[0] = 1.0f;
     cb.containerRatio[1] = 1.0f;
     cb.perturbance = perturbance;
-    const bool maskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
+    // 渲染裁剪: 水面优先 (鼠标/水波发射器); 仅地面时用地面
+    const bool waterOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
+    const bool groundOn = fxcurvemask::active(fxcurvemask::Slot::Ground);
+    const fxcurvemask::Slot renderSlot =
+        waterOn ? fxcurvemask::Slot::Ripple : fxcurvemask::Slot::Ground;
+    const bool maskOn = waterOn || groundOn;
     cb.useMask = maskOn ? 1.0f : 0.0f;
     cb.imageCenter[0] = xf.cx;
     cb.imageCenter[1] = xf.cy;
@@ -750,7 +756,7 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf) {
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     drawQuadTo(rtv, g_dx11.width, g_dx11.height, s_psRender,
                s_sceneSrv, s_heightSrv[s_read],
-               maskOn ? fxcurvemask::srv(fxcurvemask::Slot::Ripple) : nullptr,
+               maskOn ? fxcurvemask::srv(renderSlot) : nullptr,
                &cb, sizeof(cb));
 }
 
@@ -770,12 +776,14 @@ bool shouldRun() {
         if (e.type == particles::ParticleType::Ripple ||
             e.type == particles::ParticleType::Splash)
             return true;
-        // 雨丝/冰雹冲击仅在有水面 mask 时驱动高度场
+        // 雨丝/冰雹冲击: 水面或地面 mask 任一即可驱动高度场
         if (e.type == particles::ParticleType::Rain ||
             e.type == particles::ParticleType::Hail)
             hasWeather = true;
     }
-    return hasWeather && fxcurvemask::active(fxcurvemask::Slot::Ripple);
+    return hasWeather &&
+           (fxcurvemask::active(fxcurvemask::Slot::Ripple) ||
+            fxcurvemask::active(fxcurvemask::Slot::Ground));
 }
 
 void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p) {
@@ -804,7 +812,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
 
     {
         static int s_prevMaskOn = -1;
-        int maskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple) ? 1 : 0;
+        int maskOn = (fxcurvemask::active(fxcurvemask::Slot::Ripple) ||
+                      fxcurvemask::active(fxcurvemask::Slot::Ground))
+                         ? 1
+                         : 0;
         if (s_prevMaskOn >= 0 && maskOn != s_prevMaskOn) {
             float clear[4] = {0, 0, 0, 0};
             if (s_heightRtv[0]) g_dx11.context->ClearRenderTargetView(s_heightRtv[0], clear);
@@ -875,9 +886,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
 
     if (!s_pendingDrops.empty()) {
-        const bool maskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
         for (const auto& d : s_pendingDrops) {
-            if (maskOn && !fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, d.u, d.v))
+            auto slot = (fxcurvemask::Slot)d.maskSlot;
+            if (fxcurvemask::active(slot) &&
+                !fxcurvemask::containsUV(slot, d.u, d.v))
                 continue;
             dropAtImageUV(d.u, d.v, xf.dw, xf.dh, d.radiusPx, d.strength, "bass");
         }
@@ -939,13 +951,14 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     g_dx11.context->RSSetViewports(1, &vp);
 }
 
-void injectRandomDrops(int count, float radiusPx, float strength) {
+void injectRandomDrops(int count, float radiusPx, float strength,
+                       fxcurvemask::Slot maskSlot) {
     if (count <= 0) return;
     if (!g_dx11.device || g_dx11.width < 2 || g_dx11.height < 2) return;
     if (radiusPx < 1.0f) radiusPx = 1.0f;
     if (strength < 0.0f) strength = 0.0f;
 
-    const bool maskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
+    const bool maskOn = fxcurvemask::active(maskSlot);
     s_pendingDrops.reserve(s_pendingDrops.size() + (size_t)count);
     for (int i = 0; i < count; i++) {
         float u = 0.5f, v = 0.5f;
@@ -953,13 +966,13 @@ void injectRandomDrops(int count, float radiusPx, float strength) {
         for (int attempt = 0; attempt < (maskOn ? 48 : 1); attempt++) {
             u = (float)(rand() % 10000) / 9999.0f;
             v = (float)(rand() % 10000) / 9999.0f;
-            if (!maskOn || fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v)) {
+            if (!maskOn || fxcurvemask::containsUV(maskSlot, u, v)) {
                 ok = true;
                 break;
             }
         }
         if (!ok) continue;
-        s_pendingDrops.push_back({u, v, radiusPx, strength});
+        s_pendingDrops.push_back({u, v, radiusPx, strength, (int)maskSlot});
     }
 }
 

@@ -14,6 +14,42 @@
 local fcc = fcc  -- 全局 fcc 模块
 
 -- ---------------------------------------------------------------------------
+-- i18n: register translations at load time
+-- Keys are Chinese (serves as fallback). Values are per-language.
+-- ---------------------------------------------------------------------------
+local function regI18n()
+    local langs = {
+        en_US = {
+            ["歌词已下载"] = "Lyrics downloaded",
+            ["未找到歌词"] = "No lyrics found",
+        },
+        ja_JP = {
+            ["歌词已下载"] = "歌詞をダウンロードしました",
+            ["未找到歌词"] = "歌詞が見つかりません",
+        },
+        fr_FR = {
+            ["歌词已下载"] = "Paroles téléchargées",
+            ["未找到歌词"] = "Paroles introuvables",
+        },
+        de_DE = {
+            ["歌词已下载"] = "Songtext heruntergeladen",
+            ["未找到歌词"] = "Kein Songtext gefunden",
+        },
+        es_ES = {
+            ["歌词已下载"] = "Letras descargadas",
+            ["未找到歌词"] = "No se encontraron letras",
+        },
+    }
+    for lang, entries in pairs(langs) do
+        for key, val in pairs(entries) do
+            fcc.add_translation(lang, key, val)
+        end
+    end
+end
+
+local function tr(key) return fcc.tr(key) end
+
+-- ---------------------------------------------------------------------------
 -- 工具函数
 -- ---------------------------------------------------------------------------
 
@@ -453,7 +489,7 @@ function fcc.download_lyrics_by_id(music_path, source, song_id)
     if lyrics and #lyrics > 0 then
         fcc.write_file(lrc_path, lyrics)
         fcc.log("歌词已保存(" .. source .. "): " .. lrc_path)
-        fcc.show_toast("歌词已下载(" .. source .. ")")
+        fcc.show_toast(tr("歌词已下载") .. "(" .. source .. ")")
         return true, source
     end
 
@@ -479,7 +515,7 @@ function fcc.download_lyrics(music_path)
     -- 直接使用全局候选列表（避免JSON往返的开销和潜在问题）
     local candidates = fcc._lyric_candidates
     if not candidates or #candidates == 0 then
-        fcc.show_toast("未找到歌词")
+        fcc.show_toast(tr("未找到歌词"))
         return false, "not found"
     end
 
@@ -509,5 +545,8 @@ function fcc.download_lyrics(music_path)
     local best2 = candidates[1]
     return fcc.download_lyrics_by_id(music_path, best2.source, best2.id)
 end
+
+-- Register i18n translations
+regI18n()
 
 fcc.log("lrc.lua 歌词下载脚本已加载（自动最佳匹配模式）")

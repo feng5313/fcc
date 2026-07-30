@@ -57,6 +57,9 @@ local function regI18n()
     local langs = {
         en_US = {
             ["切换预览条"] = "Toggle Filmstrip",
+            ["关闭预览条"] = "Close Filmstrip",
+            ["缩小预览条缩略图"] = "Filmstrip Smaller",
+            ["放大预览条缩略图"] = "Filmstrip Larger",
             ["复制路径"] = "Copy Path",
             ["复制到..."] = "Copy To...",
             ["移入回收站"] = "Move to Recycle Bin",
@@ -68,6 +71,9 @@ local function regI18n()
         },
         ja_JP = {
             ["切换预览条"] = "フィルムストリップ切替",
+            ["关闭预览条"] = "フィルムストリップを閉じる",
+            ["缩小预览条缩略图"] = "フィルムストリップ縮小",
+            ["放大预览条缩略图"] = "フィルムストリップ拡大",
             ["复制路径"] = "パスをコピー",
             ["复制到..."] = "コピー先...",
             ["移入回收站"] = "ごみ箱に移動",
@@ -79,6 +85,9 @@ local function regI18n()
         },
         fr_FR = {
             ["切换预览条"] = "Bande de film",
+            ["关闭预览条"] = "Fermer la bande",
+            ["缩小预览条缩略图"] = "Réduire la bande",
+            ["放大预览条缩略图"] = "Agrandir la bande",
             ["复制路径"] = "Copier le chemin",
             ["复制到..."] = "Copier vers...",
             ["移入回收站"] = "Corbeille",
@@ -90,6 +99,9 @@ local function regI18n()
         },
         de_DE = {
             ["切换预览条"] = "Filmleiste",
+            ["关闭预览条"] = "Filmleiste schließen",
+            ["缩小预览条缩略图"] = "Filmleiste verkleinern",
+            ["放大预览条缩略图"] = "Filmleiste vergrößern",
             ["复制路径"] = "Pfad kopieren",
             ["复制到..."] = "Kopieren nach...",
             ["移入回收站"] = "Papierkorb",
@@ -101,6 +113,9 @@ local function regI18n()
         },
         es_ES = {
             ["切换预览条"] = "Banda de película",
+            ["关闭预览条"] = "Cerrar banda",
+            ["缩小预览条缩略图"] = "Reducir banda",
+            ["放大预览条缩略图"] = "Ampliar banda",
             ["复制路径"] = "Copiar ruta",
             ["复制到..."] = "Copiar a...",
             ["移入回收站"] = "Papelera",
@@ -684,14 +699,14 @@ end
 -- ===========================================================================
 regI18n()
 
-fcc.register_keybind("toggle_explorer",   "Toggle Filmstrip",   "Plugin",
+fcc.register_keybind("toggle_explorer",   "切换预览条",         "插件",
     257, 0, "Enter",   function() M.requestToggle = true end)
-fcc.register_keybind("explorer_close",    "Close Filmstrip",    "Plugin",
+fcc.register_keybind("explorer_close",    "关闭预览条",         "插件",
     256, 0, "Escape",  function() M.requestClose = true end)
-fcc.register_keybind("explorer_zoom_out", "Filmstrip Smaller",  "Plugin",
-    45,  0, "-",       function() if M.visible then M.pendingZoom = -1 end end)
-fcc.register_keybind("explorer_zoom_in",  "Filmstrip Larger",   "Plugin",
-    61,  0, "=",       function() if M.visible then M.pendingZoom = 1 end end)
+fcc.register_keybind("explorer_zoom_out", "缩小预览条缩略图",    "插件",
+    264, 1, "Ctrl+↓",  function() if M.visible then M.pendingZoom = -1 end end)
+fcc.register_keybind("explorer_zoom_in",  "放大预览条缩略图",    "插件",
+    265, 1, "Ctrl+↑",  function() if M.visible then M.pendingZoom = 1 end end)
 
 -- Main context menu — label translated by settings_ui.cpp _()
 fcc.register_menu_item("切换预览条", function() M.requestToggle = true end)
@@ -713,4 +728,4 @@ M._debug = function()
 end
 filmstrip_debug = M._debug
 
-log("Filmstrip v9 loaded. Enter=toggle Esc=close +/-=zoom Click=navigate Right-click=menu")
+log("Filmstrip v9 loaded. Enter=toggle Esc=close Ctrl+↑/↓=zoom Click=navigate Right-click=menu")

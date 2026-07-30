@@ -18,8 +18,58 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <mmdeviceapi.h>
 #include <GL/gl.h>
 static PROC(APIENTRY* p_wglGetProcAddress)(LPCSTR) = nullptr;
+
+#pragma comment(lib, "ole32.lib")
+
+namespace {
+
+// Windows 端点通知：mpv WASAPI AO 死后其内部 IMMNotificationClient 不再跑，
+// 必须自己听 OnDeviceStateChanged / OnDefaultDeviceChanged 才能在声卡恢复时唤醒。
+struct AudioEndpointNotify : public IMMNotificationClient {
+    LONG refcnt = 1;
+    VideoPlayer* owner = nullptr;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IMMNotificationClient)) {
+            *ppv = static_cast<IMMNotificationClient*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refcnt); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        LONG r = InterlockedDecrement(&refcnt);
+        if (r == 0) delete this;
+        return (ULONG)r;
+    }
+    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override {
+        if (owner) owner->notifyAudioDeviceChanged();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override {
+        if (owner) owner->notifyAudioDeviceChanged();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override {
+        if (owner) owner->notifyAudioDeviceChanged();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole, LPCWSTR) override {
+        if (flow == eRender && owner) owner->notifyAudioDeviceChanged();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override {
+        return S_OK; // 属性刷屏忽略
+    }
+};
+
+} // namespace
 #endif
 
 #include "mpv/client.h"
@@ -208,6 +258,8 @@ bool VideoPlayer::init(bool useDx11) {
         m_mpv = nullptr;
         return false;
     }
+    // 与官方 lua 一致：initialize 后再确认一次（部分构建对 init 前 option 不生效）
+    mpv_set_property_string(m_mpv, "options/audio-fallback-to-null", "yes");
 
     // Create render context based on backend
     if (useDx11) {
@@ -252,11 +304,14 @@ bool VideoPlayer::init(bool useDx11) {
         startRenderThread();
     }
 
-    dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d, ao-fallback-null)\n", useDx11);
+    startAudioDeviceWatch();
+
+    dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d, ao-fallback-null+IMM)\n", useDx11);
     return true;
 }
 
 void VideoPlayer::shutdown() {
+    stopAudioDeviceWatch();
     stopRenderThread();
     if (m_mpvGl) {
         mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
@@ -269,7 +324,62 @@ void VideoPlayer::shutdown() {
     }
     m_currentAo.clear();
     m_aoReloadPending = false;
+    m_aoNeedsRecovery = false;
     m_aoReloadDueMs = 0;
+    m_lastAoRecoveryAttemptMs = 0;
+    m_audioDeviceDirty.store(false);
+}
+
+void VideoPlayer::notifyAudioDeviceChanged() {
+    m_audioDeviceDirty.store(true, std::memory_order_release);
+}
+
+bool VideoPlayer::startAudioDeviceWatch() {
+#ifdef _WIN32
+    stopAudioDeviceWatch();
+    HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    (void)hrCo; // S_OK / S_FALSE / RPC_E_CHANGED_MODE 均可继续
+
+    IMMDeviceEnumerator* enumerator = nullptr;
+    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                  __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
+    if (FAILED(hr) || !enumerator) {
+        dbgPrint("[视频] IMMDeviceEnumerator 创建失败 hr=0x%08lx\n", (unsigned long)hr);
+        return false;
+    }
+    AudioEndpointNotify* notify = new AudioEndpointNotify();
+    notify->owner = this;
+    hr = enumerator->RegisterEndpointNotificationCallback(notify);
+    if (FAILED(hr)) {
+        dbgPrint("[视频] RegisterEndpointNotificationCallback 失败 hr=0x%08lx\n", (unsigned long)hr);
+        notify->Release();
+        enumerator->Release();
+        return false;
+    }
+    m_devEnum = enumerator;
+    m_devNotify = notify;
+    dbgPrint("[视频] IMM 声卡热插拔监听已启动\n");
+    return true;
+#else
+    return false;
+#endif
+}
+
+void VideoPlayer::stopAudioDeviceWatch() {
+#ifdef _WIN32
+    auto* enumerator = (IMMDeviceEnumerator*)m_devEnum;
+    auto* notify = (AudioEndpointNotify*)m_devNotify;
+    if (enumerator && notify) {
+        enumerator->UnregisterEndpointNotificationCallback(notify);
+    }
+    if (notify) {
+        notify->owner = nullptr;
+        notify->Release();
+    }
+    if (enumerator) enumerator->Release();
+    m_devEnum = nullptr;
+    m_devNotify = nullptr;
+#endif
 }
 
 void VideoPlayer::updateCurrentAo(const char* aoName) {
@@ -279,31 +389,63 @@ void VideoPlayer::updateCurrentAo(const char* aoName) {
              m_currentAo.empty() ? "(none)" : m_currentAo.c_str(),
              name[0] ? name : "(none)");
     m_currentAo = name;
+    // null/空 = AO 已死或未就绪；已加载文件时进入恢复态，直到重新拿到真实 AO
+    if (m_currentAo == "null" || m_currentAo.empty()) {
+        if (m_fileLoaded) m_aoNeedsRecovery = true;
+    } else {
+        m_aoNeedsRecovery = false;
+    }
 }
 
-void VideoPlayer::scheduleAoReloadIfNull() {
-    // 与官方 ao-null-reload.lua 一致：仅在已落到 null 时重载，避免正常切设备时乱打 ao-reload
-    if (m_currentAo != "null") return;
+void VideoPlayer::scheduleAoReload(const char* reason) {
     if (m_aoReloadPending) return;
     m_aoReloadPending = true;
     m_aoReloadDueMs = GetTickCount64() + 500;
-    dbgPrint("[视频] audio-device-list changed while ao=null → schedule ao-reload in 500ms\n");
+    dbgPrint("[视频] schedule ao-reload (%s) in 500ms (current-ao=%s)\n",
+             reason ? reason : "?",
+             m_currentAo.empty() ? "(none)" : m_currentAo.c_str());
 }
 
 void VideoPlayer::flushPendingAoReload() {
-    if (!m_aoReloadPending || !m_mpv) return;
+    if (!m_mpv) return;
+
+    // Windows IMM 或 mpv 设备列表变化 → 置脏后在此合并调度
+    if (m_audioDeviceDirty.exchange(false, std::memory_order_acq_rel))
+        scheduleAoReload("imm-device");
+
+    // AO 卡在 null：设备恢复时 mpv 可能不再推送 audio-device-list，周期性重试
+    if (m_aoNeedsRecovery && m_fileLoaded && !m_aoReloadPending) {
+        uint64_t now = GetTickCount64();
+        if (m_lastAoRecoveryAttemptMs == 0 || now - m_lastAoRecoveryAttemptMs >= 2000)
+            scheduleAoReload("null-retry");
+    }
+
+    if (!m_aoReloadPending) return;
     if (GetTickCount64() < m_aoReloadDueMs) return;
+
     m_aoReloadPending = false;
     m_aoReloadDueMs = 0;
-    // 到期时若已不是 null（例如别处已恢复），跳过
-    if (m_currentAo != "null") {
-        dbgPrint("[视频] ao-reload skipped (current-ao=%s)\n",
-                 m_currentAo.empty() ? "(none)" : m_currentAo.c_str());
-        return;
-    }
+    m_lastAoRecoveryAttemptMs = GetTickCount64();
+
+    // 强制回到 auto，避免曾写死的 device id 在设备重现后仍指向失效端点
+    mpv_set_property_string(m_mpv, "audio-device", "auto");
     const char* cmd[] = {"ao-reload", nullptr};
     int err = mpv_command(m_mpv, cmd);
-    dbgPrint("[视频] ao-reload %s\n", err < 0 ? mpv_error_string(err) : "ok");
+    dbgPrint("[视频] ao-reload %s (current-ao was %s)\n",
+             err < 0 ? mpv_error_string(err) : "ok",
+             m_currentAo.empty() ? "(none)" : m_currentAo.c_str());
+
+    // 部分情况下 AO 起来了但音轨未重新绑定：短暂 aid 切换强制重开音频路径
+    if (m_fileLoaded) {
+        char* aidStr = mpv_get_property_string(m_mpv, "aid");
+        mpv_set_property_string(m_mpv, "aid", "no");
+        if (aidStr && aidStr[0] && strcmp(aidStr, "no") != 0)
+            mpv_set_property_string(m_mpv, "aid", aidStr);
+        else
+            mpv_set_property_string(m_mpv, "aid", "1");
+        if (aidStr) mpv_free(aidStr);
+        dbgPrint("[视频] aid cycled after ao-reload\n");
+    }
 }
 
 bool VideoPlayer::loadFile(const std::string& path, double startTime, bool startPaused) {
@@ -417,7 +559,8 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                     self->updateCurrentAo(nullptr);
             }
             else if (strcmp(prop->name, "audio-device-list") == 0 && self) {
-                self->scheduleAoReloadIfNull();
+                // 不再要求 current-ao==null：WASAPI 可能已死但仍报告 wasapi
+                self->scheduleAoReload("device-list");
             }
         }
     }

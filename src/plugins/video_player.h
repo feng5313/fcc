@@ -90,6 +90,9 @@ public:
     // Returns duration in seconds, or <0 on failure.
     static double probeDuration(const std::string& path);
 
+    // IMMNotificationClient 回调入口（任意线程）
+    void notifyAudioDeviceChanged();
+
 private:
     bool m_hasVideo = false;
     bool m_hasAudio = false;
@@ -139,10 +142,12 @@ private:
     void stopRenderThread();
     void renderThreadFunc();
 
-    // 声卡失效 → ao=null；设备列表变化后防抖 ao-reload（复刻 mpv ao-null-reload.lua）
+    // 声卡热插拔恢复：Windows IMM 通知 + mpv audio-device-list → 防抖 ao-reload
     void updateCurrentAo(const char* aoName);
-    void scheduleAoReloadIfNull();
+    void scheduleAoReload(const char* reason);
     void flushPendingAoReload();
+    bool startAudioDeviceWatch();
+    void stopAudioDeviceWatch();
 
     static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
         bool& fileLoaded, bool& videoReconfigured, bool& firstFrameReady,
@@ -153,7 +158,13 @@ private:
 
     std::string m_currentAo;
     bool m_aoReloadPending = false;
+    bool m_aoNeedsRecovery = false; // current-ao 为 null/空且已加载文件
     uint64_t m_aoReloadDueMs = 0;
+    uint64_t m_lastAoRecoveryAttemptMs = 0;
+    std::atomic<bool> m_audioDeviceDirty{false};
+
+    void* m_devEnum = nullptr;   // IMMDeviceEnumerator*
+    void* m_devNotify = nullptr; // AudioEndpointNotify*
 
     static void* s_getProcAddress(void* ctx, const char* name);
     static void s_updateCallback(void* ctx);

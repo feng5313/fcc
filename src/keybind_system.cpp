@@ -815,7 +815,12 @@ void KeyBindSystem::renderTab() {
         if (bindCount > 0)
           ImGui::SameLine(0, 8);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(ImVec4(1, 1, 0, 1), "%s", _("按键中...(Esc取消)"));
+        ImGui::TextColored(ImVec4(1, 1, 0, 1), "%s", _("按键中..."));
+        ImGui::SameLine(0, 4);
+        if (ImGui::SmallButton(
+                (std::string(_("取消")) + "##cancel_" + act.name).c_str())) {
+          cancelCapture();
+        }
       } else if (bindCount < 3) {
         if (bindCount > 0)
           ImGui::SameLine(0, 8);

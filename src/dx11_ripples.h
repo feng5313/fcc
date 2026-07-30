@@ -8,6 +8,8 @@
 // ============================================================================
 #ifdef FCC_USE_DX11
 
+#include "fx_curve_mask.h"
+
 namespace dx11ripples {
 
 struct Params {
@@ -32,9 +34,11 @@ bool shouldRun();
 /// 每帧: 鼠标窗口像素(原点左上) + 是否在客户区/按下
 void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p);
 
-/// 排队随机落点 (下一帧 frame() 写入高度场; 有水面 mask 时落在并集内)
+/// 排队随机落点 (下一帧 frame() 写入高度场)
+/// maskSlot: 采样/过滤用的曲线 mask; 默认水面
 /// count: 本帧落点数; radiusPx/strength 与鼠标落点同单位
-void injectRandomDrops(int count, float radiusPx, float strength);
+void injectRandomDrops(int count, float radiusPx, float strength,
+                       fxcurvemask::Slot maskSlot = fxcurvemask::Slot::Ripple);
 
 void shutdown();
 

@@ -282,6 +282,11 @@ public:
     // 仅在实际上传了场景图时为 true (禁止空黑纹理被当成处处暗部)
     void setHasSceneBg(bool v) { hasSceneBg_ = v; }
     bool hasSceneBg() const { return hasSceneBg_; }
+    /// 地面属性线框 mask (R8, 图片 UV); r8=nullptr 或 res<=0 → 清除
+    void setGroundMask(const uint8_t* r8, int res,
+                       float centerX, float centerY, float dispW, float dispH,
+                       float cosR, float sinR);
+    void clearGroundMask();
     void setImgRectFbo(float left, float bottom, float width, float height) {
         imgRectFbo_[0] = left; imgRectFbo_[1] = bottom;
         imgRectFbo_[2] = width; imgRectFbo_[3] = height;
@@ -360,6 +365,13 @@ private:
     bool hasSceneBg_ = false; // 场景图已上传可供暗部采样
     float imgRectFbo_[4] = {0, 0, 1, 1}; // left,bottom,width,height in gl_FragCoord space
 
+    // 地面 mask (雨落地水花/水波落点); DX 像素 ImageMap
+    uint32_t groundMaskTex_ = 0;
+    int groundMaskRes_ = 0;
+    bool groundMaskActive_ = false;
+    float groundMaskCenterX_ = 0, groundMaskCenterY_ = 0;
+    float groundMaskDispW_ = 1, groundMaskDispH_ = 1;
+    float groundMaskCosR_ = 1, groundMaskSinR_ = 0;
     // 纹理图集UV数据
     float atlasUVs_[256 * 4] = {}; // 最多256个槽位, 每个(u0,v0,u1,v1)
     int atlasCount_ = 0;

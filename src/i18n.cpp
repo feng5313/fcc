@@ -333,7 +333,7 @@ void I18n::initDefaults() {
     t["设置"] = "Settings";
     t["添加"] = "Add";
     t["删除"] = "Remove";
-    t["按键中...(Esc取消)"] = "Press key... (Esc to cancel)";
+    t["按键中..."] = "Press key...";
     // Settings labels
     t["阴影开关"] = "Shadow";
     t["预加载数量"] = "Preload count";
@@ -958,7 +958,7 @@ void I18n::initDefaults() {
     t["设置"] = "設定";
     t["添加"] = "追加";
     t["删除"] = "削除";
-    t["按键中...(Esc取消)"] = "キー入力待ち... (Escで取消)";
+    t["按键中..."] = "キー入力待ち...";
     t["阴影开关"] = "影";
     t["预加载数量"] = "プリロード数";
     t["边距比例"] = "フィット余白";
@@ -1570,7 +1570,7 @@ void I18n::initDefaults() {
     t["设置"] = "Paramètres";
     t["添加"] = "Ajouter";
     t["删除"] = "Supprimer";
-    t["按键中...(Esc取消)"] = "Appuyez... (Esc pour annuler)";
+    t["按键中..."] = "Appuyez...";
     t["冲突"] = "Conflit";
     t["共享按键"] = "Touche partagée";
     t["滚轮上"] = "Molette haut";
@@ -2190,7 +2190,7 @@ void I18n::initDefaults() {
     t["设置"] = "Einstellungen";
     t["添加"] = "Hinzufügen";
     t["删除"] = "Entfernen";
-    t["按键中...(Esc取消)"] = "Taste drücken... (Esc zum Abbrechen)";
+    t["按键中..."] = "Taste drücken...";
     t["冲突"] = "Konflikt";
     t["共享按键"] = "Geteilte Taste";
     t["滚轮上"] = "Rad auf";
@@ -2808,7 +2808,7 @@ void I18n::initDefaults() {
     t["设置"] = "Ajustes";
     t["添加"] = "Añadir";
     t["删除"] = "Quitar";
-    t["按键中...(Esc取消)"] = "Pulsa tecla... (Esc cancela)";
+    t["按键中..."] = "Pulsa tecla...";
     t["冲突"] = "Conflicto";
     t["共享按键"] = "Tecla compartida";
     t["滚轮上"] = "Rueda arriba";

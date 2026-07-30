@@ -94,6 +94,8 @@ inline bool hasBindCurves(const std::vector<BezierCurve> &curves) {
 
 /// 是否存在可用于水波 mask 的「水面」线框 (不限条数)
 bool hasWaterSurfaceCurves();
+/// 是否存在可用于地面 mask 的「地面」线框 (不限条数)
+bool hasGroundSurfaceCurves();
 
 // ============================================================================
 // PhysicsParams: 本图专用物理参数 (覆盖全局默认值)

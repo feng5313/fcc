@@ -452,7 +452,8 @@ void main(){
     life -= dt;
 
     // === 地面碰撞 (真实物理响应驱动后续体积相位) ===
-    // 雨配套地面水花仍由全屏雨帘 FS groundImpacts 绘制 (暗部/密度/底部10%带)
+    // 雨配套地面水花仍由全屏雨帘 FS groundImpacts 绘制
+    // 有地面属性线框 → mask 内随机落点; 无则暗部/密度/底部10%带
     // 水面线框区域内的真实水波冲击由 DX11 dx11_ripples::injectRandomDrops 驱动
     // mesh 雨丝碰地即灭, 避免错误 mesh 相位
     float groundY = uGround.x;
@@ -4136,12 +4137,33 @@ uniform float uSplash; // 水花强度 vfxC
 uniform int uTestMode;
 uniform sampler2D uSceneTex;
 uniform int uHasScene;
+uniform sampler2D uGroundMask;
+uniform int uUseGroundMask; // 1=落点仅在地面 mask 内
+uniform vec2 uImgCenter;    // DX 像素
+uniform vec2 uImgDisp;
+uniform vec2 uImgCosSin;    // cos, sin
 uniform vec3 uRainColor;
 uniform int uUseCustomColor; // 1=非随机模型用自定义色
 out vec4 fragColor;
 
 float hash21(vec2 p){
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+// 图片 UV → GL 屏幕 UV (y=0 底)
+vec2 imageUvToScreenUv(vec2 iu){
+  float lx = (iu.x - 0.5) * uImgDisp.x;
+  float ly = (iu.y - 0.5) * uImgDisp.y;
+  float dx = uImgCosSin.x * lx - uImgCosSin.y * ly;
+  float dy = uImgCosSin.y * lx + uImgCosSin.x * ly;
+  float sx = uImgCenter.x + dx;
+  float sy = uImgCenter.y + dy;
+  return vec2(sx / max(uScreenSize.x, 1.0), 1.0 - sy / max(uScreenSize.y, 1.0));
+}
+
+bool groundMaskHit(vec2 imageUv){
+  if(uUseGroundMask == 0) return true;
+  return texture(uGroundMask, clamp(imageUv, 0.0, 1.0)).r > 0.5;
 }
 
 // 无网格雨帘: 3x3 邻域软采样 + 大抖动中心, 禁止一格一丝瓷砖感
@@ -4174,7 +4196,8 @@ float rainLayer(vec2 uv, float densX, float densY, float speed, float lean, floa
 }
 
 // 返回: x=暗玻璃水体(含水花), y=脊线高光
-// 水花=早期冠溅; 水波=后期环(密度×2, 大小×0.5); 底部10%; 暗部亮度<50%; 粗细最多+50%尺寸
+// 无地面 mask: 水花=早期冠溅; 水波=后期环; 底部10%; 暗部亮度<50%
+// 有地面 mask: 落点仅在 mask 内随机 (图片 UV → 屏幕)
 vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float streak){
   if(splashStr < 0.001) return vec2(0.0);
   float streakN = clamp(streak / 1.5, 0.0, 1.0);
@@ -4186,6 +4209,7 @@ vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float stre
   // 密度×2; 生命周期×3 → rate÷3
   float rate = mix(2.2, 7.0, clamp(inten * 0.65, 0.0, 1.0)) * 2.0 / 3.0;
   float str = clamp(splashStr, 0.0, 1.5);
+  bool useGnd = (uUseGroundMask != 0);
   for(int k=0;k<16;k++){
     float fk = float(k);
     float phase = uTime * rate * (0.38 + 0.07 * fk) + fk * 0.37;
@@ -4194,13 +4218,32 @@ vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float stre
     float envelope = smoothstep(0.0, 0.06, age) * smoothstep(1.0, 0.40, age);
     float rnd = hash21(vec2(id, fk * 3.7));
     if(rnd > mix(0.55, 0.22, clamp(inten * 0.5, 0.0, 1.0))) continue;
-    float px = fract(hash21(vec2(id + 2.1, fk)) + lean * 0.08);
-    float gY = hash21(vec2(id + 5.3, fk + 1.9)) * 0.10;
-    // 暗部: 落点亮度<50% (与折射同一 top-down UV)
-    if(uHasScene != 0){
-      vec2 sUV = clamp(vec2(px, 1.0 - gY), 0.0, 1.0);
-      float lum = dot(texture(uSceneTex, sUV).rgb, vec3(0.299, 0.587, 0.114));
-      if(lum >= 0.5) continue;
+    float px = 0.0;
+    float gY = 0.0;
+    bool okPos = false;
+    if(useGnd){
+      // 地面 mask 内拒绝采样 (图片 UV)
+      for(int attempt=0; attempt<12; attempt++){
+        float au = fract(hash21(vec2(id + 2.1 + float(attempt)*1.7, fk)));
+        float av = fract(hash21(vec2(id + 5.3 + float(attempt)*2.3, fk + 1.9)));
+        if(!groundMaskHit(vec2(au, av))) continue;
+        vec2 suv = imageUvToScreenUv(vec2(au, av));
+        px = suv.x;
+        gY = suv.y;
+        okPos = true;
+        break;
+      }
+      if(!okPos) continue;
+    } else {
+      px = fract(hash21(vec2(id + 2.1, fk)) + lean * 0.08);
+      gY = hash21(vec2(id + 5.3, fk + 1.9)) * 0.10;
+      // 暗部: 落点亮度<50% (与折射同一 top-down UV)
+      if(uHasScene != 0){
+        vec2 sUV = clamp(vec2(px, 1.0 - gY), 0.0, 1.0);
+        float lum = dot(texture(uSceneTex, sUV).rgb, vec3(0.299, 0.587, 0.114));
+        if(lum >= 0.5) continue;
+      }
+      okPos = true;
     }
     vec2 p = (uv - vec2(px, gY)) * vec2(1.0, uScreenSize.y / max(uScreenSize.x, 1.0));
     float rad = length(vec2(p.x * 0.5, p.y)); // 横椭圆 2:1
@@ -4229,7 +4272,7 @@ vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float stre
     body += (splash * 0.45 + rip * 0.38) * envelope * str;
     crestAcc += (crest * 0.80 + tip * 0.70 + crown * splFade * 0.25) * envelope * str;
   }
-  float gate = smoothstep(0.14, 0.0, uv.y); // 底部带
+  float gate = useGnd ? 1.0 : smoothstep(0.14, 0.0, uv.y); // 有地面 mask 时不限底部带
   return vec2(body * gate, crestAcc * gate);
 }
 
@@ -4303,8 +4346,9 @@ void main(){
         sc = vec3(0.22, 0.28, 0.32) * (0.55 + 0.90 * w);
       }
       // 片元暗部门控: 当前像素场景亮度≥50% 一律不画水花/水波 (解决椭圆扩进亮部)
+      // 有地面 mask 时落点已由 mask 约束, 不再按亮度裁切
       float baseLum = dot(texture(uSceneTex, clamp(baseUV, 0.0, 1.0)).rgb, vec3(0.299,0.587,0.114));
-      bool pixelDark = (uHasScene == 0) || (baseLum < 0.5);
+      bool pixelDark = (uUseGroundMask != 0) || (uHasScene == 0) || (baseLum < 0.5);
       if(pixelDark){
         vec3 refr = sc * exp(-0.08 * cover);
         float crest = pow(smoothstep(0.04, 0.16, gLen), 7.0) + pow(crestW, 6.0) * 0.30;

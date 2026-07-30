@@ -10,7 +10,7 @@
 
 // 全局物体属性代码
 enum class ObjectKind : int {
-  Ground = 0,   // 地面
+  Ground = 0,   // 地面 — 有此属性的线框并集 → 地面 mask (雨落地水花/水波); 否则按原算法
   Water = 1,    // 水面 — 有此属性的线框并集 → 水波 mask; 否则水波全图
   Sky = 2,      // 天空
   Prop = 3,     // 静物

@@ -1,13 +1,14 @@
 // ============================================================================
 // 闭合曲线并集 → DX11 R8 mask (图片 UV)
 // Slot::Ripple  — 全部 ObjectKind::Water 并集 (不限条数)
-// Slot::Particle — 保留槽位 (已停用)
+// Slot::Ground  — 全部 ObjectKind::Ground 并集 (不限条数)
 // ============================================================================
 #ifdef FCC_USE_DX11
 
 #include "fx_curve_mask.h"
 #include "curve.h"
 #include "dx11_context.h"
+#include "object_kind.h"
 #include "softbody.h"
 #include "viewer.h"
 #include "log.h"
@@ -34,11 +35,14 @@ struct SlotState {
 
 SlotState s_slots[(int)Slot::Count];
 
-// Ripple: 全部 ObjectKind::Water (不限条数)
-size_t curveSignature(const std::vector<BezierCurve>& curves) {
-    size_t h = 0xC0FFEEu;
+ObjectKind kindForSlot(Slot slot) {
+    return (slot == Slot::Ground) ? ObjectKind::Ground : ObjectKind::Water;
+}
+
+size_t curveSignature(const std::vector<BezierCurve>& curves, ObjectKind kind) {
+    size_t h = 0xC0FFEEu ^ ((size_t)kind * 0x9e3779b9u);
     for (size_t ci = 0; ci < curves.size(); ci++) {
-        if (curves[ci].objectKind != ObjectKind::Water) continue;
+        if (curves[ci].objectKind != kind) continue;
         const auto& a = curves[ci].anchors;
         h ^= a.size() + 0x9e3779b9;
         h = h * 1315423911u + (size_t)curves[ci].objectKind * 0x85ebca6bu;
@@ -82,12 +86,12 @@ bool ensureTex(SlotState& s, int res) {
     return true;
 }
 
-void rasterizeWater(SlotState& s, const std::vector<BezierCurve>& curves, int res) {
+void rasterizeKind(SlotState& s, const std::vector<BezierCurve>& curves, ObjectKind kind, int res) {
     s.cpu.assign((size_t)res * (size_t)res, 0);
     std::vector<std::vector<ImVec2>> polys;
     polys.reserve(8);
     for (size_t ci = 0; ci < curves.size(); ci++) {
-        if (curves[ci].objectKind != ObjectKind::Water) continue;
+        if (curves[ci].objectKind != kind) continue;
         if (curves[ci].anchors.size() < 3) continue;
         auto dense = sampleClosedCurve(curves[ci].anchors, 16);
         if (dense.size() >= 3)
@@ -126,22 +130,23 @@ bool sync(Slot slot, bool enabled, int resolution) {
         s.active = false;
         return false;
     }
-    if (!enabled || slot != Slot::Ripple) {
+    if (!enabled || (slot != Slot::Ripple && slot != Slot::Ground)) {
         s.active = false;
         s.lastEnabled = false;
         return false;
     }
 
+    const ObjectKind kind = kindForSlot(slot);
     const auto& curves = g_overlay.currentCurves();
     bool any = false;
     for (const auto& c : curves) {
-        if (c.objectKind == ObjectKind::Water && c.anchors.size() >= 3) {
+        if (c.objectKind == kind && c.anchors.size() >= 3) {
             any = true;
             break;
         }
     }
     int res = std::clamp(resolution, 64, 512);
-    size_t sig = curveSignature(curves) ^ (any ? 1u : 0u);
+    size_t sig = curveSignature(curves, kind) ^ (any ? 1u : 0u);
     const std::string& img = g_overlay.currentImage;
     if (s.active && s.lastEnabled && s.lastCurveSig == sig &&
         s.lastImage == img && s.res == res && s.srv) {
@@ -153,7 +158,7 @@ bool sync(Slot slot, bool enabled, int resolution) {
         return false;
     }
     if (any)
-        rasterizeWater(s, curves, res);
+        rasterizeKind(s, curves, kind, res);
     else
         s.cpu.assign((size_t)res * (size_t)res, 0);
     D3D11_BOX box = {};
@@ -213,6 +218,17 @@ bool containsScreenPixel(Slot slot, float screenX, float screenY) {
     float u = lx / map.dispW + 0.5f;
     float v = ly / map.dispH + 0.5f;
     return containsUV(slot, u, v);
+}
+
+const uint8_t* cpuData(Slot slot) {
+    const SlotState& s = slotRef(slot);
+    if (!active(slot) || s.cpu.empty()) return nullptr;
+    return s.cpu.data();
+}
+
+int resolution(Slot slot) {
+    const SlotState& s = slotRef(slot);
+    return active(slot) ? s.res : 0;
 }
 
 void shutdown() {

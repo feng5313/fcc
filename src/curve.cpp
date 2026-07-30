@@ -50,6 +50,15 @@ bool hasWaterSurfaceCurves() {
   return false;
 }
 
+bool hasGroundSurfaceCurves() {
+  const auto& curves = g_overlay.currentCurves();
+  for (const auto& c : curves) {
+    if (c.objectKind == ObjectKind::Ground && c.anchors.size() >= 3)
+      return true;
+  }
+  return false;
+}
+
 // ============================================================================
 // PhysicsParams 方法
 // ============================================================================

@@ -450,6 +450,7 @@ void ParticleSystem::shutdown() {
     if (meshInfoSSBO_) { glDeleteBuffers(1, &meshInfoSSBO_); meshInfoSSBO_ = 0; }
     if (meshProgram_) { glDeleteProgram(meshProgram_); meshProgram_ = 0; }
     if (rainProgram_) { glDeleteProgram(rainProgram_); rainProgram_ = 0; }
+    clearGroundMask();
     destroyRippleSim();
     initialized_ = false;
     emitters_.clear();
@@ -1232,6 +1233,56 @@ void ParticleSystem::queryRainDrawParams(float& intensity, float& fallSpeedPx, f
     streak = std::clamp(streakSum / (float)n, 0.0f, 1.5f);
 }
 
+void ParticleSystem::clearGroundMask() {
+    if (groundMaskTex_) {
+        glDeleteTextures(1, &groundMaskTex_);
+        groundMaskTex_ = 0;
+    }
+    groundMaskRes_ = 0;
+    groundMaskActive_ = false;
+}
+
+void ParticleSystem::setGroundMask(const uint8_t* r8, int res,
+                                   float centerX, float centerY, float dispW, float dispH,
+                                   float cosR, float sinR) {
+    if (!r8 || res < 8) {
+        clearGroundMask();
+        return;
+    }
+    if (!groundMaskTex_) {
+        glGenTextures(1, &groundMaskTex_);
+        glBindTexture(GL_TEXTURE_2D, groundMaskTex_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, groundMaskTex_);
+    }
+    // R8 → GL_R8 (imgui GL loader 未定义 GL_R8/GL_RED)
+#ifndef GL_R8
+#define GL_R8 0x8229
+#endif
+#ifndef GL_RED
+#define GL_RED 0x1903
+#endif
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    if (groundMaskRes_ != res) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, res, res, 0, GL_RED, GL_UNSIGNED_BYTE, r8);
+        groundMaskRes_ = res;
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, res, res, GL_RED, GL_UNSIGNED_BYTE, r8);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    groundMaskCenterX_ = centerX;
+    groundMaskCenterY_ = centerY;
+    groundMaskDispW_ = dispW > 1.0f ? dispW : 1.0f;
+    groundMaskDispH_ = dispH > 1.0f ? dispH : 1.0f;
+    groundMaskCosR_ = cosR;
+    groundMaskSinR_ = sinR;
+    groundMaskActive_ = true;
+}
+
 void ParticleSystem::drawFullscreenRain(bool testMode) {
     ensureRainProgram();
     if (!rainProgram_ || !gpu_ || !gpu_->dummyVAO) return;
@@ -1308,6 +1359,20 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     loc = myGetUniformLocation(rainProgram_, "uHasScene");
     // 仅真实上传的场景图启用暗部过滤 (空黑纹理不算)
     if (loc >= 0) myUniform1i(loc, (collisionTexture_ && hasSceneBg_) ? 1 : 0);
+    // 地面 mask → 落地水花/水波落点
+    glActiveTexture(GL_TEXTURE0 + 2);
+    if (groundMaskActive_ && groundMaskTex_) glBindTexture(GL_TEXTURE_2D, groundMaskTex_);
+    else glBindTexture(GL_TEXTURE_2D, 0);
+    loc = myGetUniformLocation(rainProgram_, "uGroundMask");
+    if (loc >= 0) myUniform1i(loc, 2);
+    loc = myGetUniformLocation(rainProgram_, "uUseGroundMask");
+    if (loc >= 0) myUniform1i(loc, (groundMaskActive_ && groundMaskTex_) ? 1 : 0);
+    loc = myGetUniformLocation(rainProgram_, "uImgCenter");
+    if (loc >= 0) myUniform2f(loc, groundMaskCenterX_, groundMaskCenterY_);
+    loc = myGetUniformLocation(rainProgram_, "uImgDisp");
+    if (loc >= 0) myUniform2f(loc, groundMaskDispW_, groundMaskDispH_);
+    loc = myGetUniformLocation(rainProgram_, "uImgCosSin");
+    if (loc >= 0) myUniform2f(loc, groundMaskCosR_, groundMaskSinR_);
     glActiveTexture(GL_TEXTURE0);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     myBindVertexArray(gpu_->dummyVAO);
