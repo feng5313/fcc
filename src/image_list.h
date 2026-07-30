@@ -21,7 +21,7 @@ struct ImageEntry {
 class ImageList {
 public:
     // 从文件或目录路径构建列表
-    // anchorFile 决定排序顺序（按距离排列）
+    // 排序对齐该目录 Windows 资源管理器当前视图顺序；若无打开窗口则用名称自然序
     void build(const fs::path& inputPath);
 
     // 仅加载单个文件，不扫描同目录（用于无参数启动内嵌图片）

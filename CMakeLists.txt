@@ -424,7 +424,7 @@ if(WIN32)
     endif()
 
     if(FCC_USE_DX11)
-        target_link_libraries(fcc PRIVATE d3d11 dxgi dcomp d3dcompiler ole32)
+        target_link_libraries(fcc PRIVATE d3d11 dxgi dcomp d3dcompiler ole32 oleaut32 shlwapi shell32)
         message(STATUS "链接: d3d11 dxgi dcomp")
         
         # DELAYLOAD: 延迟加载低频DLL — 首次调用时才加载,不阻塞启动

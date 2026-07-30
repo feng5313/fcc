@@ -4,9 +4,20 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <exdisp.h>
+#include <shobjidl.h>
+
+#pragma comment(lib, "oleaut32.lib")
+#pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
+
 // MSVC下fs::path::string()返回系统代码页编码，需要转换为UTF-8
 static std::string pathToUtf8(const fs::path& p) {
     std::wstring ws = p.wstring();
@@ -17,8 +28,195 @@ static std::string pathToUtf8(const fs::path& p) {
     WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
     return s;
 }
+
+// Normalize for path equality: absolute, lowercase, '\\', no trailing slash.
+static std::wstring normPathKey(const fs::path& p) {
+    std::error_code ec;
+    fs::path abs = fs::weakly_canonical(p, ec);
+    if (ec) abs = fs::absolute(p, ec);
+    if (ec) abs = p;
+    std::wstring s = abs.wstring();
+    for (auto& c : s) {
+        if (c == L'/') c = L'\\';
+        else c = (wchar_t)towlower(c);
+    }
+    while (s.size() > 3 && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
+    return s;
+}
+
+static bool logicalPathLess(const fs::path& a, const fs::path& b) {
+    // Match Explorer "Name" sort (natural / logical compare on filename).
+    int cmp = StrCmpLogicalW(a.filename().c_str(), b.filename().c_str());
+    if (cmp != 0) return cmp < 0;
+    return StrCmpLogicalW(a.c_str(), b.c_str()) < 0;
+}
+
+// If an Explorer window is open on `dir`, return its current view item order (true).
+static bool tryExplorerViewOrder(const fs::path& dir, std::vector<fs::path>& outOrdered) {
+    outOrdered.clear();
+    const std::wstring wantDir = normPathKey(dir);
+    if (wantDir.empty()) return false;
+
+    HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool comOwned = (hrInit == S_OK);
+    if (FAILED(hrInit) && hrInit != S_FALSE && hrInit != RPC_E_CHANGED_MODE) return false;
+
+    bool ok = false;
+    IShellWindows* psw = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL,
+                                IID_PPV_ARGS(&psw))) || !psw) {
+        if (comOwned) CoUninitialize();
+        return false;
+    }
+
+    long nWin = 0;
+    psw->get_Count(&nWin);
+    for (long i = 0; i < nWin; ++i) {
+        VARIANT vIndex;
+        VariantInit(&vIndex);
+        vIndex.vt = VT_I4;
+        vIndex.lVal = i;
+        IDispatch* pdisp = nullptr;
+        if (FAILED(psw->Item(vIndex, &pdisp)) || !pdisp) {
+            VariantClear(&vIndex);
+            continue;
+        }
+        VariantClear(&vIndex);
+
+        IShellBrowser* psb = nullptr;
+        HRESULT hr = IUnknown_QueryService(pdisp, SID_STopLevelBrowser,
+                                           IID_PPV_ARGS(&psb));
+        pdisp->Release();
+        if (FAILED(hr) || !psb) continue;
+
+        IShellView* psv = nullptr;
+        if (FAILED(psb->QueryActiveShellView(&psv)) || !psv) {
+            psb->Release();
+            continue;
+        }
+
+        IFolderView* pfv = nullptr;
+        if (FAILED(psv->QueryInterface(IID_PPV_ARGS(&pfv))) || !pfv) {
+            psv->Release();
+            psb->Release();
+            continue;
+        }
+
+        // Resolve folder path for this view
+        IPersistFolder2* ppf = nullptr;
+        std::wstring viewDir;
+        if (SUCCEEDED(pfv->GetFolder(IID_PPV_ARGS(&ppf))) && ppf) {
+            PIDLIST_ABSOLUTE pidl = nullptr;
+            if (SUCCEEDED(ppf->GetCurFolder(&pidl)) && pidl) {
+                wchar_t pathBuf[MAX_PATH] = {};
+                if (SHGetPathFromIDListW(pidl, pathBuf))
+                    viewDir = normPathKey(fs::path(pathBuf));
+                CoTaskMemFree(pidl);
+            }
+            ppf->Release();
+        }
+
+        if (viewDir.empty() || viewDir != wantDir) {
+            pfv->Release();
+            psv->Release();
+            psb->Release();
+            continue;
+        }
+
+        // Enumerate items in the view's current sort order
+        int itemCount = 0;
+        if (FAILED(pfv->ItemCount(SVGIO_ALLVIEW, &itemCount)) || itemCount <= 0) {
+            pfv->Release();
+            psv->Release();
+            psb->Release();
+            continue;
+        }
+
+        IShellFolder* psf = nullptr;
+        pfv->GetFolder(IID_PPV_ARGS(&psf));
+
+        for (int k = 0; k < itemCount; ++k) {
+            PITEMID_CHILD pidlChild = nullptr;
+            if (FAILED(pfv->Item(k, &pidlChild)) || !pidlChild) continue;
+
+            wchar_t filePath[MAX_PATH] = {};
+            bool got = false;
+            if (psf) {
+                IShellItem* psi = nullptr;
+                if (SUCCEEDED(SHCreateItemWithParent(nullptr, psf, pidlChild,
+                                                     IID_PPV_ARGS(&psi))) && psi) {
+                    PWSTR name = nullptr;
+                    if (SUCCEEDED(psi->GetDisplayName(SIGDN_FILESYSPATH, &name)) && name) {
+                        wcsncpy_s(filePath, name, _TRUNCATE);
+                        got = true;
+                        CoTaskMemFree(name);
+                    }
+                    psi->Release();
+                }
+            }
+            CoTaskMemFree(pidlChild);
+            if (!got || !filePath[0]) continue;
+            DWORD attrs = GetFileAttributesW(filePath);
+            if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY))
+                continue;
+            outOrdered.push_back(fs::path(filePath));
+        }
+
+        if (psf) psf->Release();
+        pfv->Release();
+        psv->Release();
+        psb->Release();
+        ok = !outOrdered.empty();
+        break; // first matching Explorer window
+    }
+
+    psw->Release();
+    if (comOwned) CoUninitialize();
+    return ok;
+}
+
+// Reorder `files` to match Explorer's current view for `dir` when possible;
+// otherwise natural-name sort (StrCmpLogicalW) like Explorer's Name column.
+static void sortLikeFileExplorer(const fs::path& dir, std::vector<fs::path>& files) {
+    if (files.size() <= 1) return;
+
+    std::vector<fs::path> explorerOrder;
+    if (tryExplorerViewOrder(dir, explorerOrder)) {
+        std::unordered_map<std::wstring, fs::path> pending;
+        pending.reserve(files.size() * 2);
+        for (auto& f : files) pending[normPathKey(f)] = f;
+
+        std::vector<fs::path> ordered;
+        ordered.reserve(files.size());
+        for (auto& ep : explorerOrder) {
+            auto it = pending.find(normPathKey(ep));
+            if (it == pending.end()) continue;
+            ordered.push_back(std::move(it->second));
+            pending.erase(it);
+        }
+        if (!ordered.empty()) {
+            std::vector<fs::path> rest;
+            rest.reserve(pending.size());
+            for (auto& kv : pending) rest.push_back(std::move(kv.second));
+            std::sort(rest.begin(), rest.end(), logicalPathLess);
+            ordered.insert(ordered.end(), rest.begin(), rest.end());
+            files = std::move(ordered);
+            dbgPrint("[ImageList] Order matched open Explorer window (%zu files)\n",
+                     files.size());
+            return;
+        }
+    }
+
+    std::sort(files.begin(), files.end(), logicalPathLess);
+    dbgPrint("[ImageList] Order = Explorer Name (logical) sort (%zu files)\n",
+             files.size());
+}
 #else
 static std::string pathToUtf8(const fs::path& p) { return p.string(); }
+
+static void sortLikeFileExplorer(const fs::path&, std::vector<fs::path>& files) {
+    std::sort(files.begin(), files.end());
+}
 #endif
 
 // UTF-8 字符串 → fs::path（MSVC 用 wchar 中转；其他平台直接构造）
@@ -179,12 +377,22 @@ void ImageList::build(const fs::path& inputPath) {
 
     if (files.empty()) return;
 
-    // 排序以确保一致的顺序
-    std::sort(files.begin(), files.end());
+    // Match Windows Explorer sort for this directory (open view order, else Name/logical)
+    fs::path sortDir = fs::is_directory(inputPath) ? inputPath : inputPath.parent_path();
+    sortLikeFileExplorer(sortDir, files);
 
     // 查找锚点文件（即输入文件）
     int anchorIdx = -1;
     if (fs::is_regular_file(inputPath)) {
+#ifdef _WIN32
+        std::wstring want = normPathKey(inputPath);
+        for (int i = 0; i < (int)files.size(); ++i) {
+            if (normPathKey(files[i]) == want) {
+                anchorIdx = i;
+                break;
+            }
+        }
+#else
         fs::path absInput = fs::absolute(inputPath);
         std::string b = pathToUtf8(absInput);
         std::transform(b.begin(), b.end(), b.begin(), [](unsigned char c){ return c == '/' ? '\\' : std::tolower(c); });
@@ -197,6 +405,7 @@ void ImageList::build(const fs::path& inputPath) {
                 break;
             }
         }
+#endif
     }
 
     // 填充条目
@@ -351,20 +560,47 @@ int ImageList::addPluginFiles(const fs::path& inputDir,
     }
 
     if (added > 0) {
-        // Re-sort to maintain consistent ordering
-        int n = (int)entries.size();
-        std::vector<int> order(n);
-        for (int i = 0; i < n; i++) order[i] = i;
-        std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-            return entries[a].path < entries[b].path;
-        });
-        std::vector<ImageEntry> newEntries(n);
-        std::vector<std::string> newSources(n);
+        // Re-sort with same Explorer-matching rules as build()
+        std::vector<fs::path> paths;
+        paths.reserve(entries.size());
+        for (auto& e : entries) paths.push_back(e.path);
+        sortLikeFileExplorer(inputDir, paths);
+
+        std::unordered_map<std::wstring, int> oldIdx;
+#ifdef _WIN32
+        for (int i = 0; i < (int)entries.size(); ++i)
+            oldIdx[normPathKey(entries[i].path)] = i;
+#else
+        for (int i = 0; i < (int)entries.size(); ++i)
+            oldIdx[entries[i].path.wstring()] = i;
+#endif
+        std::vector<ImageEntry> newEntries;
+        std::vector<std::string> newSources;
+        newEntries.reserve(paths.size());
+        newSources.reserve(paths.size());
         int newCurrent = 0;
-        for (int i = 0; i < n; i++) {
-            newEntries[i] = std::move(entries[order[i]]);
-            newSources[i] = std::move(sources[order[i]]);
-            if (order[i] == currentIdx) newCurrent = i;
+#ifdef _WIN32
+        std::wstring curKey;
+        if (currentIdx >= 0 && currentIdx < (int)entries.size())
+            curKey = normPathKey(entries[currentIdx].path);
+#endif
+        for (auto& p : paths) {
+#ifdef _WIN32
+            auto it = oldIdx.find(normPathKey(p));
+#else
+            auto it = oldIdx.find(p.wstring());
+#endif
+            if (it == oldIdx.end()) continue;
+            int oi = it->second;
+#ifdef _WIN32
+            if (!curKey.empty() && normPathKey(p) == curKey)
+                newCurrent = (int)newEntries.size();
+#else
+            if (oi == currentIdx)
+                newCurrent = (int)newEntries.size();
+#endif
+            newEntries.push_back(std::move(entries[oi]));
+            newSources.push_back(std::move(sources[oi]));
         }
         entries = std::move(newEntries);
         sources = std::move(newSources);
