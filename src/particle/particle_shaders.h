@@ -452,9 +452,7 @@ void main(){
     life -= dt;
 
     // === 地面碰撞 (真实物理响应驱动后续体积相位) ===
-    // 雨配套地面水花仍由全屏雨帘 FS groundImpacts 绘制
-    // 有地面属性线框 → mask 内随机落点; 无则暗部/密度/底部10%带
-    // 水面线框区域内的真实水波冲击由 DX11 dx11_ripples::injectRandomDrops 驱动
+    // 雨配套假水花: 非水面区域 FS 绘制; 水面 mask 内避让 (DX 真水波), 可同屏共存
     // mesh 雨丝碰地即灭, 避免错误 mesh 相位
     float groundY = uGround.x;
     // 烟花自管物理/寿命, 禁地面阻尼毁掉 rollVel(gravity)/pitchVel(decay)
@@ -4212,6 +4210,11 @@ uniform int uUseGroundMask; // 1=落点仅在地面 mask 内
 uniform vec2 uImgCenter;    // DX 像素
 uniform vec2 uImgDisp;
 uniform vec2 uImgCosSin;    // cos, sin
+uniform sampler2D uWaterMask;
+uniform int uUseWaterMask;  // 1=假水花避开水面 (DX 真水波区域)
+uniform vec2 uWaterCenter;
+uniform vec2 uWaterDisp;
+uniform vec2 uWaterCosSin;
 uniform sampler2D uAtmosMask;
 uniform int uAtmosMode;
 uniform int uMaskUvLocal;
@@ -4264,6 +4267,27 @@ bool groundMaskHit(vec2 imageUv){
   return texture(uGroundMask, clamp(imageUv, 0.0, 1.0)).r > 0.5;
 }
 
+bool waterMaskHit(vec2 imageUv){
+  if(uUseWaterMask == 0) return false;
+  if(imageUv.x < 0.0 || imageUv.x > 1.0 || imageUv.y < 0.0 || imageUv.y > 1.0) return false;
+  return texture(uWaterMask, clamp(imageUv, 0.0, 1.0)).r > 0.5;
+}
+
+// GL 屏幕 UV (y=0 底) → 图片 UV; 优先水面变换 (避让用水面 map)
+vec2 screenGlUvToImageUv(vec2 suv){
+  if(uMaskUvLocal != 0)
+    return vec2(suv.x, 1.0 - suv.y);
+  vec2 ctr = (uUseWaterMask != 0) ? uWaterCenter : uImgCenter;
+  vec2 disp = (uUseWaterMask != 0) ? uWaterDisp : uImgDisp;
+  vec2 cs = (uUseWaterMask != 0) ? uWaterCosSin : uImgCosSin;
+  float sx = suv.x * uScreenSize.x;
+  float sy = (1.0 - suv.y) * uScreenSize.y;
+  float dx = sx - ctr.x, dy = sy - ctr.y;
+  float lx = cs.x * dx + cs.y * dy;
+  float ly = -cs.y * dx + cs.x * dy;
+  return vec2(lx / max(disp.x, 1.0) + 0.5, ly / max(disp.y, 1.0) + 0.5);
+}
+
 // 无网格雨帘: 3x3 邻域软采样 + 大抖动中心, 禁止一格一丝瓷砖感
 float rainLayer(vec2 uv, float densX, float densY, float speed, float lean, float thick, float thresh, float seed){
   if(thick < 1e-4 || thresh <= 0.0) return 0.0;
@@ -4294,17 +4318,19 @@ float rainLayer(vec2 uv, float densX, float densY, float speed, float lean, floa
 }
 
 // 返回: x=暗玻璃水体(含水花), y=脊线高光
-// 无地面 mask: 水花=早期冠溅; 水波=后期环; 底部10%; 暗部亮度<50%
-// 有地面 mask: 落点仅在 mask 内随机 (图片 UV → 屏幕)
+// 无地面 mask: 底部10%暗部假水花; 有地面 mask: 仅地面内
+// 水面 mask 内永不落假水花 (留给 DX 真水波, 可与非水面假水花同屏共存)
+// 「水花大小」控空间尺寸: 0=关, 默认0.65≈标准可见, 1.5=最大; 「雨丝粗细」±25%
 vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float streak){
   if(splashStr < 0.001) return vec2(0.0);
+  float splashN = clamp(splashStr / 1.5, 0.0, 1.0);
   float streakN = clamp(streak / 1.5, 0.0, 1.0);
-  float sizeMul = 1.0 + 0.5 * streakN; // 雨丝粗细 → 尺寸最多 +50%
-  float sm = sizeMul * 0.5 * 2.0;      // 水波基准尺度 ×2
-  float smSpl = (sizeMul * 0.5) * 0.3; // 水花大小 ×0.3 (不跟水波放大)
+  // 默认 splash=0.65 → sizeMul≈1.0 (可见基准); 可调到约 0.3~1.7
+  float sizeMul = mix(0.30, 1.70, splashN) * mix(0.75, 1.25, streakN);
+  float sm = sizeMul * 0.95;    // 水波环
+  float smSpl = sizeMul * 0.28; // 水花冠
   float body = 0.0;
   float crestAcc = 0.0;
-  // 密度×2; 生命周期×3 → rate÷3
   float rate = mix(2.2, 7.0, clamp(inten * 0.65, 0.0, 1.0)) * 2.0 / 3.0;
   float str = clamp(splashStr, 0.0, 1.5);
   bool useGnd = (uUseGroundMask != 0);
@@ -4320,11 +4346,12 @@ vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float stre
     float gY = 0.0;
     bool okPos = false;
     if(useGnd){
-      // 地面 mask 内拒绝采样 (图片 UV)
+      // 地面 mask 内采样, 且避开水面
       for(int attempt=0; attempt<12; attempt++){
         float au = fract(hash21(vec2(id + 2.1 + float(attempt)*1.7, fk)));
         float av = fract(hash21(vec2(id + 5.3 + float(attempt)*2.3, fk + 1.9)));
         if(!groundMaskHit(vec2(au, av))) continue;
+        if(waterMaskHit(vec2(au, av))) continue;
         vec2 suv = imageUvToScreenUv(vec2(au, av));
         px = suv.x;
         gY = suv.y;
@@ -4335,6 +4362,8 @@ vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float stre
     } else {
       px = fract(hash21(vec2(id + 2.1, fk)) + lean * 0.08);
       gY = hash21(vec2(id + 5.3, fk + 1.9)) * 0.10;
+      // 水面区域内不画假水花
+      if(waterMaskHit(screenGlUvToImageUv(vec2(px, gY)))) continue;
       // 暗部: 落点亮度<50% (与折射同一 top-down UV)
       if(uHasScene != 0){
         vec2 sUV = clamp(vec2(px, 1.0 - gY), 0.0, 1.0);
@@ -4413,15 +4442,24 @@ void main(){
       a += rainLayer(uv*2.05+9.2,  110.0*dScale, 22.0, sBase*22.0*1.22, lean*1.18,  thick*0.5,  max(thresh-0.12, 0.0), 73.0) * 0.26;
       a *= mix(0.5, 1.3, clamp(inten * 0.5, 0.0, 1.0));
     }
-    // === 标准 splashStr 公式; 密度项×2 ===
-    float splashStr = clamp(uSplash * 0.85 + densMul * 0.35 * 2.0, 0.0, 1.5);
-    // 生成率跟 inten, 密度×2 同步抬升有效强度驱动
+    // === 假水花: 非水面; 水面由 DX 真水波负责 ===
+    // uSplash=0 → 关; 否则尺寸跟「水花大小」, 密度略抬强度不抬尺寸
+    float splashN = clamp(uSplash / 1.5, 0.0, 1.0);
+    float splashStr = (uSplash < 0.001) ? 0.0
+      : clamp(uSplash * 0.90 + densMul * 0.20, 0.0, 1.5);
     float intenEff = clamp(inten * mix(1.0, 2.0, clamp(densMul/1.5, 0.0, 1.0)), 0.0, 2.5);
-    vec2 gi = groundImpacts(uv, lean, intenEff, splashStr * mix(0.7, 1.3, clamp(intenEff,0.0,1.0)), uStreak);
+    vec2 gi = groundImpacts(uv, lean, intenEff, splashStr, uStreak);
+    if(uUseWaterMask != 0){
+      vec2 fuv = (uMaskUvLocal != 0)
+        ? vec2(uv.x, 1.0 - uv.y)
+        : screenGlUvToImageUv(uv);
+      if(waterMaskHit(fuv)) gi = vec2(0.0);
+    }
     float rainA = a;
-    // 对比度再×2 → 相对原版共×4
-    float bodyW = clamp(gi.x * 0.85 * 4.0, 0.0, 0.90);
-    float crestW = clamp(gi.y * 0.90 * 4.0, 0.0, 0.98);
+    // 对比度: 默认约×2.4 (旧硬×4过大); 随水花大小可调
+    float contrast = mix(1.6, 3.6, splashN);
+    float bodyW = clamp(gi.x * 0.85 * contrast, 0.0, 0.90);
+    float crestW = clamp(gi.y * 0.90 * contrast, 0.0, 0.98);
     vec3 waterRgb = vec3(0.0);
     float waterA = 0.0;
     if(bodyW + crestW > 0.01){

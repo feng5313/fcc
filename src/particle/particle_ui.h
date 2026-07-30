@@ -125,6 +125,10 @@ public:
     int selectedType() const { return selectedType_; }
     /// 水波透视滑条当前值 (面板编辑中的值; 渲染侧应与此同步)
     float ripplePerspective() const { return vfxE_; }
+    /// 选中水波时面板上的 A/B/C/D/E (半径/折射/强度/衰减/透视)
+    void ripplePanelVfx(float& a, float& b, float& c, float& d, float& e) const {
+        a = vfxA_; b = vfxB_; c = vfxC_; d = vfxD_; e = vfxE_;
+    }
     /// 有水面线框且尚无水波粒子时, 自动补一个激活的水波配置 (不切换当前编辑槽)
     void ensureWaterRippleParticle();
     /// 删除最后一个水面线框时调用: 清除全部水波粒子配置

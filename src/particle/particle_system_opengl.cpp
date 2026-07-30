@@ -451,6 +451,7 @@ void ParticleSystem::shutdown() {
     if (meshProgram_) { glDeleteProgram(meshProgram_); meshProgram_ = 0; }
     if (rainProgram_) { glDeleteProgram(rainProgram_); rainProgram_ = 0; }
     clearGroundMask();
+    clearWaterMask();
     clearAtmosMask();
     destroyRippleSim();
     initialized_ = false;
@@ -1183,17 +1184,19 @@ void ParticleSystem::ensureRainProgram() {
 }
 
 float ParticleSystem::queryRainIntensity() const {
-    float inten = 0.0f, fall = 0.0f, opac = 0.0f, wf = 0.0f, dens = 0.0f, streak = 0.0f;
-    queryRainDrawParams(inten, fall, opac, wf, dens, streak);
+    float inten = 0.0f, fall = 0.0f, opac = 0.0f, wf = 0.0f, dens = 0.0f, streak = 0.0f, splash = 0.0f;
+    queryRainDrawParams(inten, fall, opac, wf, dens, streak, splash);
     return inten;
 }
 
 void ParticleSystem::queryRainDrawParams(float& intensity, float& fallSpeedPx, float& opacity,
-                                         float& windFactor, float& density, float& streak) const {
+                                         float& windFactor, float& density, float& streak,
+                                         float& splash) const {
     float rate = 0.0f;
     float alphaSum = 0.0f;
     float densSum = 0.0f;
     float streakSum = 0.0f;
+    float splashSum = 0.0f;
     float speedSum = 0.0f;
     float windSum = 0.0f;
     int n = 0;
@@ -1204,6 +1207,7 @@ void ParticleSystem::queryRainDrawParams(float& intensity, float& fallSpeedPx, f
         alphaSum += std::clamp(e.colorAlpha, 0.0f, 1.0f);
         densSum += e.vfxA;
         streakSum += e.vfxB;
+        splashSum += e.vfxC;
         float sp = (e.speedOverride >= 0.0f) ? e.speedOverride : rainDef.speedBase;
         speedSum += sp;
         float wf = (e.windFactorOverride >= 0.0f) ? e.windFactorOverride : rainDef.windFactor;
@@ -1220,9 +1224,11 @@ void ParticleSystem::queryRainDrawParams(float& intensity, float& fallSpeedPx, f
         if (typeVfx_[7][3] >= 0.5f) {
             density = typeVfx_[7][0];
             streak = typeVfx_[7][1];
+            splash = typeVfx_[7][2];
         } else {
             density = 0.85f;
             streak = 0.70f;
+            splash = 0.65f;
         }
         return;
     }
@@ -1232,6 +1238,7 @@ void ParticleSystem::queryRainDrawParams(float& intensity, float& fallSpeedPx, f
     windFactor = std::clamp(windSum / (float)n, 0.0f, 15.0f);
     density = std::clamp(densSum / (float)n, 0.0f, 1.5f);
     streak = std::clamp(streakSum / (float)n, 0.0f, 1.5f);
+    splash = std::clamp(splashSum / (float)n, 0.0f, 1.5f);
 }
 
 void ParticleSystem::clearGroundMask() {
@@ -1239,6 +1246,13 @@ void ParticleSystem::clearGroundMask() {
     groundMaskCpu_.clear();
     groundMaskRes_ = 0;
     groundMaskDirty_ = true; // flush 时删 GL 纹理
+}
+
+void ParticleSystem::clearWaterMask() {
+    waterMaskActive_ = false;
+    waterMaskCpu_.clear();
+    waterMaskRes_ = 0;
+    waterMaskDirty_ = true;
 }
 
 void ParticleSystem::setGroundMask(const uint8_t* r8, int res,
@@ -1261,6 +1275,27 @@ void ParticleSystem::setGroundMask(const uint8_t* r8, int res,
     groundMaskActive_ = true;
     maskUvLocal_ = uvLocal;
     groundMaskDirty_ = true;
+}
+
+void ParticleSystem::setWaterMask(const uint8_t* r8, int res,
+                                  float centerX, float centerY, float dispW, float dispH,
+                                  float cosR, float sinR, bool uvLocal) {
+    if (!r8 || res < 8) {
+        clearWaterMask();
+        return;
+    }
+    size_t n = (size_t)res * (size_t)res;
+    waterMaskCpu_.assign(r8, r8 + n);
+    waterMaskRes_ = res;
+    waterMaskCenterX_ = centerX;
+    waterMaskCenterY_ = centerY;
+    waterMaskDispW_ = dispW > 1.0f ? dispW : 1.0f;
+    waterMaskDispH_ = dispH > 1.0f ? dispH : 1.0f;
+    waterMaskCosR_ = cosR;
+    waterMaskSinR_ = sinR;
+    waterMaskActive_ = true;
+    maskUvLocal_ = uvLocal;
+    waterMaskDirty_ = true;
 }
 
 void ParticleSystem::clearAtmosMask() {
@@ -1326,6 +1361,31 @@ void ParticleSystem::flushMaskTextures() {
         groundMaskDirty_ = false;
     }
 
+    if (!waterMaskActive_ || waterMaskCpu_.empty() || waterMaskRes_ < 1) {
+        if (waterMaskTex_) {
+            glDeleteTextures(1, &waterMaskTex_);
+            waterMaskTex_ = 0;
+        }
+        waterMaskDirty_ = false;
+    } else if (waterMaskDirty_) {
+        if (!waterMaskTex_) {
+            glGenTextures(1, &waterMaskTex_);
+            glBindTexture(GL_TEXTURE_2D, waterMaskTex_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, waterMaskRes_, waterMaskRes_, 0,
+                         GL_RED, GL_UNSIGNED_BYTE, waterMaskCpu_.data());
+        } else {
+            glBindTexture(GL_TEXTURE_2D, waterMaskTex_);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, waterMaskRes_, waterMaskRes_, 0,
+                         GL_RED, GL_UNSIGNED_BYTE, waterMaskCpu_.data());
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        waterMaskDirty_ = false;
+    }
+
     if (atmosMaskMode_ <= 0 || atmosMaskCpu_.empty() || atmosMaskCpuRes_ < 1) {
         if (atmosMaskTex_) {
             glDeleteTextures(1, &atmosMaskTex_);
@@ -1388,8 +1448,8 @@ void ParticleSystem::bindAtmosMaskUniforms(uint32_t program, int texUnit) {
 void ParticleSystem::drawFullscreenRain(bool testMode) {
     ensureRainProgram();
     if (!rainProgram_ || !gpu_ || !gpu_->dummyVAO) return;
-    float inten = 0.0f, fallPx = 500.0f, opac = 1.0f, wF = 0.25f, dens = 0.85f, streak = 0.7f;
-    queryRainDrawParams(inten, fallPx, opac, wF, dens, streak);
+    float inten = 0.0f, fallPx = 500.0f, opac = 1.0f, wF = 0.25f, dens = 0.85f, streak = 0.7f, splash = 0.65f;
+    queryRainDrawParams(inten, fallPx, opac, wF, dens, streak, splash);
     if (testMode) {
         inten = 1.0f;
         opac = 1.0f;
@@ -1415,7 +1475,8 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     loc = myGetUniformLocation(rainProgram_, "uStreak");
     if (loc >= 0) myUniform1f(loc, streak);
     loc = myGetUniformLocation(rainProgram_, "uSplash");
-    if (loc >= 0) myUniform1f(loc, typeVfx_[7][2] > 0.01f ? typeVfx_[7][2] : 0.65f);
+    // 直接用发射器「水花强度」, 允许 0; 禁止回落到 0.65
+    if (loc >= 0) myUniform1f(loc, splash);
     loc = myGetUniformLocation(rainProgram_, "uTestMode");
     if (loc >= 0) myUniform1i(loc, testMode ? 1 : 0);
     // 非随机模型: 雨帘用自定义色 (参考树叶)
@@ -1477,6 +1538,20 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     if (loc >= 0) myUniform2f(loc, groundMaskDispW_, groundMaskDispH_);
     loc = myGetUniformLocation(rainProgram_, "uImgCosSin");
     if (loc >= 0) myUniform2f(loc, groundMaskCosR_, groundMaskSinR_);
+    // 水面 mask → 假水花避开 (DX 真水波区域)
+    glActiveTexture(GL_TEXTURE0 + 4);
+    if (waterMaskActive_ && waterMaskTex_) glBindTexture(GL_TEXTURE_2D, waterMaskTex_);
+    else glBindTexture(GL_TEXTURE_2D, 0);
+    loc = myGetUniformLocation(rainProgram_, "uWaterMask");
+    if (loc >= 0) myUniform1i(loc, 4);
+    loc = myGetUniformLocation(rainProgram_, "uUseWaterMask");
+    if (loc >= 0) myUniform1i(loc, (waterMaskActive_ && waterMaskTex_) ? 1 : 0);
+    loc = myGetUniformLocation(rainProgram_, "uWaterCenter");
+    if (loc >= 0) myUniform2f(loc, waterMaskCenterX_, waterMaskCenterY_);
+    loc = myGetUniformLocation(rainProgram_, "uWaterDisp");
+    if (loc >= 0) myUniform2f(loc, waterMaskDispW_, waterMaskDispH_);
+    loc = myGetUniformLocation(rainProgram_, "uWaterCosSin");
+    if (loc >= 0) myUniform2f(loc, waterMaskCosR_, waterMaskSinR_);
     bindMaskUvUniforms(rainProgram_);
     bindAtmosMaskUniforms(rainProgram_, 3);
     glActiveTexture(GL_TEXTURE0);

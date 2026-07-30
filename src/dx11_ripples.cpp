@@ -795,10 +795,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
 
     const float L = (std::max)(xf.dw, xf.dh);
 
-    float radiusPx = p.dropRadiusPx > 0 ? p.dropRadiusPx : 20.0f;
+    float radiusPx = p.dropRadiusPx >= 0.0f ? p.dropRadiusPx : 20.0f;
     int res = p.resolution > 0 ? p.resolution : 256;
     if (res <= 256) {
-        float need = L * 7.0f / (std::max)(radiusPx, 1.0f);
+        float need = L * 7.0f / (std::max)(radiusPx, 0.5f);
         if (need >= 1500.0f) res = 1024;
         else if (need >= 700.0f) res = 512;
         else res = 256;
@@ -838,16 +838,19 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         }
     }
 
-    float strengthMul = p.strengthScale > 0 ? p.strengthScale : 1.0f;
+    // strengthScale=0 → 无涟漪 (禁止回退成 1.0)
+    float strengthMul = p.strengthScale >= 0.0f ? p.strengthScale : 1.0f;
     const float moveStr = kMoveStrength * strengthMul;
     const float clickStr = kClickStrength * strengthMul;
     float damp = p.damp;
     if (damp < 0.90f) damp = 0.90f;
     if (damp > 0.9998f) damp = 0.9998f;
-    const float dropSpacingUV = (std::max)(8.0f, radiusPx * 0.5f) / L;
+    const float dropSpacingUV = (std::max)(8.0f, (std::max)(radiusPx, 0.5f) * 0.5f) / L;
 
     float mu = 0, mv = 0;
     const bool onImage = inside && screenToImageUV(xf, mouseX, mouseY, mu, mv);
+    // 半径/强度≈0: 仍推进仿真与折射, 但不写新落点
+    const bool allowNewDrops = (radiusPx >= 0.05f && strengthMul >= 1e-4f);
 
     double now = platformGetTime();
     if (s_simLastTime <= 0.0) s_simLastTime = now;
@@ -896,7 +899,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         s_pendingDrops.clear();
     }
 
-    if (onImage) {
+    if (onImage && allowNewDrops) {
         if (buttonDown && !s_prevDown) {
             s_smU = mu;
             s_smV = mv;
@@ -927,6 +930,9 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         }
         s_prevX = smU;
         s_prevY = smV;
+    } else if (onImage) {
+        s_prevX = smU;
+        s_prevY = smV;
     }
     s_prevDown = buttonDown;
 
@@ -940,7 +946,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
 
-    applyRender(p.perturbance > 0 ? p.perturbance : 0.03f, p.perspective, xf);
+    applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective, xf);
 
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
@@ -955,8 +961,9 @@ void injectRandomDrops(int count, float radiusPx, float strength,
                        fxcurvemask::Slot maskSlot, bool avoidObstacle) {
     if (count <= 0) return;
     if (!g_dx11.device || g_dx11.width < 2 || g_dx11.height < 2) return;
-    if (radiusPx < 1.0f) radiusPx = 1.0f;
+    if (radiusPx < 0.05f) radiusPx = 0.05f;
     if (strength < 0.0f) strength = 0.0f;
+    if (strength < 1e-6f) return; // 涟漪强度≈0: 不排队
 
     const bool maskOn = fxcurvemask::active(maskSlot);
     const bool obstOn = avoidObstacle && fxcurvemask::active(fxcurvemask::Slot::Obstacle);

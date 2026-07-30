@@ -834,6 +834,19 @@ bool MusicCover::navigateToLabel(const std::string& label) {
     return false;
 }
 
+bool MusicCover::navigateToFirstMusicEmbedded() {
+    for (int i = 0; i < (int)m_items.size(); i++) {
+        // 跳过程序内嵌 fcc.jpg，只找音乐文件自身的内嵌封面
+        if (m_items[i].source == Source::EMBEDDED && m_items[i].itemLabel != "fcc.jpg") {
+            m_idx = i;
+            updateFingerprint();
+            pluginLog("[封面] 选中第一张音乐内嵌封面: idx=%d label='%s'\n", i, m_items[i].itemLabel.c_str());
+            return true;
+        }
+    }
+    return false;
+}
+
 bool MusicCover::select(int idx) {
     if (idx < 0 || idx >= (int)m_items.size()) return false;
     m_idx = idx;

@@ -1100,6 +1100,8 @@ static void std_plugin_update(double curTime) {
         // 注意：build() 会 reset() 将 m_idx 清零，此时 curLabel 已是新歌曲的第一张封面，
         // 不能用 curLabel 判断切歌前的状态，必须用 s_lastFingerprint 追溯
         bool wasFccJpg = (s_lastFingerprint == "fcc.jpg");
+        // 切歌前是否有实际显示的封面（首次打开时 s_lastFingerprint 为空）
+        bool hadPrevCover = !s_lastFingerprint.empty();
         if (s_coverForceNone || wasFccJpg) {
             // "无"/默认封面模式：切歌时始终选中 fcc.jpg，不恢复上次封面
             if (s_coverBrowser.navigateToLabel("fcc.jpg")) {
@@ -1110,22 +1112,42 @@ static void std_plugin_update(double curTime) {
                 if (s_hostApi->sync_music_overlay)
                     s_hostApi->sync_music_overlay();
             }
-        } else if (s_hostApi->get_music_cover_label) {
-            char savedLabel[256];
-            bool found = s_hostApi->get_music_cover_label(curMusicPath.c_str(), savedLabel, sizeof(savedLabel));
-            pluginLog("[封面] 恢复检查: pathChg=%d buildChg=%d path='%s' found=%d label='%s'\n",
-                      (int)pathChanged, (int)buildChanged, curMusicPath.c_str(), (int)found,
-                      found ? savedLabel : "(none)");
-            if (found) {
-                if (s_coverBrowser.navigateToLabel(savedLabel)) {
+        } else {
+            // 切歌前不是 fcc.jpg，且 none 模式关闭
+            // 优先从 .fcc.json 恢复上次保存的封面标签
+            bool restored = false;
+            if (s_hostApi->get_music_cover_label) {
+                char savedLabel[256];
+                bool found = s_hostApi->get_music_cover_label(curMusicPath.c_str(), savedLabel, sizeof(savedLabel));
+                pluginLog("[封面] 恢复检查: pathChg=%d buildChg=%d path='%s' found=%d label='%s'\n",
+                          (int)pathChanged, (int)buildChanged, curMusicPath.c_str(), (int)found,
+                          found ? savedLabel : "(none)");
+                if (found && s_coverBrowser.navigateToLabel(savedLabel)) {
                     pluginLog("[封面] 恢复上次封面: '%s'\n", savedLabel);
-                    curIdx = s_coverBrowser.index();
-                    curLabel = s_coverBrowser.label();
-                    needUpdate = true;
-                    // 封面已恢复 → 通知本体更新 overlay key + 旋转状态
-                    if (s_hostApi->sync_music_overlay)
-                        s_hostApi->sync_music_overlay();
+                    restored = true;
                 }
+            }
+            // .fcc.json 无记录或恢复失败
+            if (!restored) {
+                if (hadPrevCover) {
+                    // 切歌（非首次打开）：切歌前不是 fcc.jpg，
+                    // 不应停留在 build() 默认的 fcc.jpg，改为选中第一张音乐内嵌封面
+                    if (s_coverBrowser.navigateToFirstMusicEmbedded()) {
+                        pluginLog("[封面] 切歌前非fcc封面，自动选中音乐内嵌封面\n");
+                        curIdx = s_coverBrowser.index();
+                        curLabel = s_coverBrowser.label();
+                        needUpdate = true;
+                        if (s_hostApi->sync_music_overlay)
+                            s_hostApi->sync_music_overlay();
+                    }
+                }
+                // 首次打开（hadPrevCover=false）：保持 build() 默认选中 fcc.jpg
+            } else {
+                curIdx = s_coverBrowser.index();
+                curLabel = s_coverBrowser.label();
+                needUpdate = true;
+                if (s_hostApi->sync_music_overlay)
+                    s_hostApi->sync_music_overlay();
             }
         }
     }

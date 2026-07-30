@@ -2130,14 +2130,31 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   static int s_dragCurveIdx = -1, s_dragAnchorIdx = -1;
   static bool s_dragWholeCurve = false;
 
-  // 面板区域的左键操作交给ImGui控件
+  // 面板区域：控件交给ImGui，空白区域允许拖动图片/视频
   if (mouseOnPanel) {
+    // 弹出框（选歌/字幕/音轨等）上不启动拖拽——交给ImGui处理
+    // 面板空白区域（无ImGui控件）允许拖动图片/视频，面板跟随图片移动
+    bool onWidget = mouseOnPopup ||
+                    (ImGui::GetHoveredID() != 0) ||
+                    (ImGui::GetActiveID() != 0);
+
+    if (!onWidget) {
+      if (lmbDown && !v.lmbWasDown) {
+        v.isDragging = true;
+        v.hasDragged = false;
+        v.mouseDownTime = curTime;
+        v.dragStartX = cursorPos.x;
+        v.dragStartY = cursorPos.y;
+        v.dragOffX = v.offsetX;
+        v.dragOffY = v.offsetY;
+      }
+    }
     // 面板上释放鼠标：重置拖拽状态
     if (!lmbDown && v.lmbWasDown) {
       v.isDragging = false;
     }
     v.lmbWasDown = lmbDown;
-    return; // 面板区域不处理后续
+    return; // 面板区域不处理后续（贝塞尔曲线、右键等）
   }
 
   // ImGui插件窗口(声浪面板等)正在捕获鼠标时, 不处理图片交互

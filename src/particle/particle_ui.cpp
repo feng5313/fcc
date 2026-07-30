@@ -1316,8 +1316,8 @@ void ParticleUI::renderUI() {
                 const char *la = u8"强度", *lb = u8"细节", *lc = u8"次级";
                 switch (pt) {
                 case ParticleType::Rain:
-                    // 风速走环境「风力/风向」+「风感度」; 此处密度/粗细/水花
-                    la = u8"密度"; lb = u8"雨丝粗细"; lc = u8"水花强度"; break;
+                    // 风速走环境「风力/风向」+「风感度」; 密度/粗细/水花(含假水花尺寸)
+                    la = u8"密度"; lb = u8"雨丝粗细"; lc = u8"水花大小"; break;
                 case ParticleType::Ripple:
                     // jquery.ripples: 落点半径 / 折射 / (保留槽)
                     la = u8"水滴半径"; lb = u8"折射幅度"; lc = u8"涟漪强度"; break;
@@ -1370,12 +1370,15 @@ void ParticleUI::renderUI() {
                     em.glowR = glowR_; em.glowG = glowG_; em.glowB = glowB_;
                     em.sfxVolume = fwSfxVolume_;
                 }
-                // 透视: 同步到系统内全部水波 emitter (避免 frame 读到其它 slot 旧 vfxE=0)
+                // 透视/半径/折射/强度/衰减: 同步到系统内全部水波 emitter
+                // (避免雨丝/冰雹读到其它 slot 旧默认值而无视当前水波滑条)
                 if (pt == ParticleType::Ripple && g_particleSystem) {
                     for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
                         EmitterConfig& em = g_particleSystem->getEmitter(i);
-                        if (em.type == ParticleType::Ripple || em.type == ParticleType::Splash)
-                            em.vfxE = vfxE_;
+                        if (em.type == ParticleType::Ripple || em.type == ParticleType::Splash) {
+                            em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_;
+                            em.vfxD = vfxD_; em.vfxE = vfxE_;
+                        }
                     }
                 }
             }

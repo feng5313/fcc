@@ -287,6 +287,11 @@ public:
                        float centerX, float centerY, float dispW, float dispH,
                        float cosR, float sinR, bool uvLocal = true);
     void clearGroundMask();
+    /// 水面 mask: 雨帘假水花避开此区域 (与 DX 真水波共存)
+    void setWaterMask(const uint8_t* r8, int res,
+                      float centerX, float centerY, float dispW, float dispH,
+                      float cosR, float sinR, bool uvLocal = true);
+    void clearWaterMask();
     /// 天空/障碍 atmos mask: mode 0=关, 1=天空(云雾仅内), 2=障碍(天气效果避让)
     void setAtmosMask(const uint8_t* r8, int res, int mode,
                       float centerX, float centerY, float dispW, float dispH,
@@ -380,6 +385,15 @@ private:
     float groundMaskCenterX_ = 0, groundMaskCenterY_ = 0;
     float groundMaskDispW_ = 1, groundMaskDispH_ = 1;
     float groundMaskCosR_ = 1, groundMaskSinR_ = 0;
+    // 水面 mask (假水花避让)
+    uint32_t waterMaskTex_ = 0;
+    int waterMaskRes_ = 0;
+    bool waterMaskActive_ = false;
+    bool waterMaskDirty_ = false;
+    std::vector<uint8_t> waterMaskCpu_;
+    float waterMaskCenterX_ = 0, waterMaskCenterY_ = 0;
+    float waterMaskDispW_ = 1, waterMaskDispH_ = 1;
+    float waterMaskCosR_ = 1, waterMaskSinR_ = 0;
     bool maskUvLocal_ = true; // ImageArea: FBO=图片矩形
 
     // 天空/障碍 atmos mask (与地面 mask 独立)
@@ -436,7 +450,8 @@ private:
     void drawFullscreenRain(bool testMode);
     float queryRainIntensity() const;
     void queryRainDrawParams(float& intensity, float& fallSpeedPx, float& opacity,
-                             float& windFactor, float& density, float& streak) const;
+                             float& windFactor, float& density, float& streak,
+                             float& splash) const;
     // 全图水波 (jquery.ripples MIT)
     void ensureRippleSim();
     void destroyRippleSim();

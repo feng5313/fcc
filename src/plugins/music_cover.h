@@ -27,6 +27,10 @@ public:
     /// 导航到指定标签的封面（用于恢复上次查看的封面），返回是否成功
     bool navigateToLabel(const std::string& label);
 
+    /// 导航到第一张音乐内嵌封面（排除 fcc.jpg），用于切歌时非fcc封面的自动选择
+    /// 返回是否成功（无音乐内嵌封面时返回 false，保持当前选中不变）
+    bool navigateToFirstMusicEmbedded();
+
     /// 重置（切歌时调用）
     void reset();
 

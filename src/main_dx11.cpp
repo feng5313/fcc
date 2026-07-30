@@ -1625,7 +1625,8 @@ int main(int argc, char **argv) {
           if (particles::g_particleUI)
             particles::g_particleUI->ensureWaterRippleParticle();
         }
-        // 同步地面 mask → GL 雨帘 (落地水花/水波落点)
+        // 同步地面/水面 mask → GL 雨帘
+        // 假水花: 非水面区域保留; 水面区域避开 (DX 真水波), 两套可同屏共存
         const bool uvLocal = particles::g_particleUI &&
                              particles::g_particleUI->isImageAreaScope();
         if (particles::g_particleSystem) {
@@ -1638,6 +1639,16 @@ int main(int argc, char **argv) {
                 map.cosR, map.sinR, uvLocal);
           } else {
             particles::g_particleSystem->clearGroundMask();
+          }
+          if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+            auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
+            particles::g_particleSystem->setWaterMask(
+                fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
+                fxcurvemask::resolution(fxcurvemask::Slot::Ripple),
+                map.centerX, map.centerY, map.dispW, map.dispH,
+                map.cosR, map.sinR, uvLocal);
+          } else {
+            particles::g_particleSystem->clearWaterMask();
           }
           // 天空优先: 云雾仅在天空内; 无天空则障碍 mask 裁切天气效果
           if (fxcurvemask::active(fxcurvemask::Slot::Sky)) {
@@ -1691,8 +1702,9 @@ int main(int argc, char **argv) {
                 rp.damp = 0.995f + (0.92f - 0.995f) * t;
               }
             }
-            if (rp.dropRadiusPx < 1.0f) rp.dropRadiusPx = 1.0f;
-            if (rp.perturbance < 1e-4f) rp.perturbance = 1e-4f;
+            // 允许接近 0 (用户把水滴半径/涟漪拉到最低时应几乎无波)
+            if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
+            if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
             if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
             if (rp.damp < 0.90f) rp.damp = 0.90f;
             if (rp.damp > 0.9998f) rp.damp = 0.9998f;
@@ -1702,12 +1714,34 @@ int main(int argc, char **argv) {
             // 注意: 不 break, 扫完全部 Ripple
           }
         }
-        // 面板滑条是编辑中的真值 (选中水波时直接覆盖 emitter 聚合值)
+        // 面板滑条是编辑中的真值 (选中水波时覆盖 emitter 聚合 — 含半径/折射/强度/衰减/透视)
         if (particles::g_particleUI) {
           int st = particles::g_particleUI->selectedType();
           if (st == (int)particles::ParticleType::Ripple ||
               st == (int)particles::ParticleType::Splash) {
-            rp.perspective = particles::g_particleUI->ripplePerspective();
+            float a = 0.f, b = 0.f, c = 0.f, d = 0.f, e = 0.f;
+            particles::g_particleUI->ripplePanelVfx(a, b, c, d, e);
+            rp.dropRadiusPx = 20.0f * (a / 0.70f);
+            rp.perturbance = 0.03f * (b / 0.55f);
+            rp.strengthScale = c / 0.60f;
+            {
+              float x = d;
+              if (x < 0.0f) x = 0.0f;
+              if (x > 1.5f) x = 1.5f;
+              if (x <= 0.60f) {
+                float t = x / 0.60f;
+                rp.damp = 0.9995f + (0.995f - 0.9995f) * t;
+              } else {
+                float t = (x - 0.60f) / (1.5f - 0.60f);
+                rp.damp = 0.995f + (0.92f - 0.995f) * t;
+              }
+            }
+            if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
+            if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
+            if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
+            if (rp.damp < 0.90f) rp.damp = 0.90f;
+            if (rp.damp > 0.9998f) rp.damp = 0.9998f;
+            rp.perspective = e;
           }
         }
         if (rp.perspective < 0.0f) rp.perspective = 0.0f;
@@ -1732,7 +1766,7 @@ int main(int argc, char **argv) {
             my = (float)g_viewer.lastMouseY * (float)g_dx11.height / sy;
           }
         }
-        // 鼠标落点仅「水波」类型; 雨丝/冰雹只走下方随机冲击
+        // 鼠标轨迹水波: 只要有水波粒子在跑就启用 (与面板当前选中类型无关)
         bool inside = false;
         bool down = false;
         if (hasRippleEmitter) {
@@ -1766,62 +1800,58 @@ int main(int argc, char **argv) {
             if (n > 0) {
               s_bassDropAccum -= (double)n;
               const float rad = rp.dropRadiusPx * (0.7f + 0.3f * t);
+              const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
               const float str =
-                  0.14f * (rp.strengthScale > 0.0f ? rp.strengthScale : 1.0f) *
-                  (0.5f + 0.5f * t);
-              dx11ripples::injectRandomDrops(n, rad, str);
+                  0.14f * strScale * (0.5f + 0.5f * t);
+              if (rad >= 0.05f && str >= 1e-6f)
+                dx11ripples::injectRandomDrops(n, rad, str);
             }
           } else {
             s_bassDropLastT = 0.0;
             s_bassDropAccum = 0.0;
           }
         }
-        // 雨丝/冰雹落地冲击:
-        //   有地面 mask → 落点仅在地面并集内
-        //   无地面、有水面 → 原算法 (水面并集内)
-        // 数量←发射率(+雨密度); 大小←雨丝粗细/冰雹尺寸; 强度←水花强度/冰雹尺寸
+        // 雨丝/冰雹 → 水面高度场冲击 (再乘水波 半径/涟漪强度)
+        // 雨: 稀疏落点, 单点需明显强于鼠标 move(0.01), 否则几乎看不见
+        // 冰雹: click 量级再 ×0.33 (此前偏大)
         {
           static double s_rainDropAccum = 0.0;
           static double s_hailDropAccum = 0.0;
           static double s_weatherDropLastT = 0.0;
           const bool groundMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ground);
           const bool waterMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
-          // 仅地面 → 高度场落点用地面 mask; 有水面 → 原算法用水面 (与 render 裁剪一致);
-          // 地面+水面并存时雨帘 FS 负责地面水花, 高度场仍打在水面。
+          // 仅地面 → 高度场用地面; 有水面 → 用水面 (与 render 裁剪一致);
+          // 地面+水面并存: FS 假水花管非水面, 高度场打水面。
           const bool weatherMaskOn = groundMaskOn || waterMaskOn;
           const fxcurvemask::Slot weatherSlot =
               (groundMaskOn && !waterMaskOn) ? fxcurvemask::Slot::Ground
                                             : fxcurvemask::Slot::Ripple;
-          float rainRate = 0.0f, rainRadSum = 0.0f, rainStrSum = 0.0f;
-          float hailRate = 0.0f, hailRadSum = 0.0f, hailStrSum = 0.0f;
+          const float baseRad = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 0.0f;
+          const float baseStr = rp.strengthScale > 0.0f ? rp.strengthScale : 0.0f;
+          const float kRainStr = 0.05f;           // ~5× mousemove, 稀疏点可见
+          const float kHailStr = 0.14f * 0.33f;   // click 强度保留一档
+          const float kWeatherRadMul = 0.3f;     // 雨/雹水面水花大小 ×0.3
+          const float kHailRadMul = 1.5f * kWeatherRadMul;
+          const bool rippleDriveOn = (baseRad >= 0.05f && baseStr >= 1e-4f);
+          float rainRate = 0.0f;
+          float hailRate = 0.0f;
           int rainN = 0, hailN = 0;
-          if (weatherMaskOn && particles::g_particleSystem) {
+          if (rippleDriveOn && weatherMaskOn && particles::g_particleSystem) {
             for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
               const auto& e = particles::g_particleSystem->getEmitter(i);
               if (e.emitRate <= 0.0f) continue;
               if (e.type == particles::ParticleType::Rain) {
-                // 密度 vfxA 缩放数量; 粗细 vfxB → 半径; 水花 vfxC → 强度
                 float dens = e.vfxA;
                 if (dens < 0.0f) dens = 0.0f;
                 if (dens > 1.5f) dens = 1.5f;
-                float streak = e.vfxB;
-                if (streak < 0.0f) streak = 0.0f;
-                if (streak > 1.5f) streak = 1.5f;
-                float splash = e.vfxC;
-                if (splash < 0.0f) splash = 0.0f;
-                if (splash > 1.5f) splash = 1.5f;
-                rainRate += e.emitRate * (0.35f + 0.65f * (dens / 0.85f));
-                rainRadSum += 10.0f * (streak / 0.70f);
-                rainStrSum += 0.045f * (splash / 0.65f);
+                // 密度=0 → 不触发水面水波; 拉满相对旧满密度数量 ×5
+                if (dens < 1e-4f) continue;
+                const float densN = dens / 1.5f; // 0..1
+                const float kOldFull = 0.7f + 0.8f * (1.5f / 0.85f);
+                rainRate += e.emitRate * densN * kOldFull * 5.0f;
                 rainN++;
               } else if (e.type == particles::ParticleType::Hail) {
-                float sz = e.sizeOverride > 0.0f ? e.sizeOverride : 10.0f;
-                if (sz < 5.0f) sz = 5.0f;
-                if (sz > 24.0f) sz = 24.0f;
-                // 冰雹冲击略少于发射率 (每颗更重)
-                hailRate += e.emitRate * 0.55f;
-                hailRadSum += sz * 2.0f;
-                hailStrSum += 0.11f * (sz / 10.0f);
+                hailRate += e.emitRate * 0.35f;
                 hailN++;
               }
             }
@@ -1832,15 +1862,12 @@ int main(int argc, char **argv) {
             if (dtDrop < 0.0) dtDrop = 0.0;
             if (dtDrop > 0.25) dtDrop = 0.25;
             if (rainN > 0 && rainRate > 0.0f) {
-              if (rainRate > 120.0f) rainRate = 120.0f;
-              float rad = rainRadSum / (float)rainN;
-              float str = rainStrSum / (float)rainN;
-              if (rad < 4.0f) rad = 4.0f;
-              if (rad > 28.0f) rad = 28.0f;
-              if (str < 0.0f) str = 0.0f;
+              if (rainRate > 500.0f) rainRate = 500.0f;
+              float rad = baseRad * kWeatherRadMul;
+              float str = kRainStr * baseStr;
               s_rainDropAccum += (double)rainRate * dtDrop;
               int n = (int)s_rainDropAccum;
-              if (n > 5) n = 5;
+              if (n > 25) n = 25;
               if (n > 0) {
                 s_rainDropAccum -= (double)n;
                 dx11ripples::injectRandomDrops(n, rad, str, weatherSlot, true);
@@ -1849,15 +1876,12 @@ int main(int argc, char **argv) {
               s_rainDropAccum = 0.0;
             }
             if (hailN > 0 && hailRate > 0.0f) {
-              if (hailRate > 80.0f) hailRate = 80.0f;
-              float rad = hailRadSum / (float)hailN;
-              float str = hailStrSum / (float)hailN;
-              if (rad < 8.0f) rad = 8.0f;
-              if (rad > 48.0f) rad = 48.0f;
-              if (str < 0.0f) str = 0.0f;
+              if (hailRate > 24.0f) hailRate = 24.0f;
+              float rad = baseRad * kHailRadMul;
+              float str = kHailStr * baseStr;
               s_hailDropAccum += (double)hailRate * dtDrop;
               int n = (int)s_hailDropAccum;
-              if (n > 4) n = 4;
+              if (n > 2) n = 2;
               if (n > 0) {
                 s_hailDropAccum -= (double)n;
                 dx11ripples::injectRandomDrops(n, rad, str, weatherSlot, true);
