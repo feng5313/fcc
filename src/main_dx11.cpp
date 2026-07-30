@@ -1062,32 +1062,39 @@ int main(int argc, char **argv) {
     if (wantWater) s_partWantWater.store(true);
     int st = s_partAsync.load();
     if (st == 1 || st == 2) return; // 已在飞/待收尾
+    // st==3: 等 pump 回收失败窗口后再踢; 勿叠建
+    if (st == 3) return;
+
+    // glfwInit / glfwCreateWindow 必须在主线程。Win32 下窗口归创建线程所有；
+    // 若在 detach 后台线程里创建，线程退出后 HWND/GL 上下文失效 → 粒子永不显示。
+    // 重活 (shader 编译 / initParticleUI) 仍放到后台，避免卡住 Present。
+    if (!glfwInit()) {
+      dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n");
+      return;
+    }
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    GLFWwindow* win =
+        glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
+    glfwDefaultWindowHints();
+    if (!win) {
+      dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
+      return;
+    }
+    // 主线程不持有 current；交给后台做重初始化
+    glfwMakeContextCurrent(nullptr);
+
     s_partAsyncFbW = fbW;
     s_partAsyncFbH = fbH;
     s_partAsync.store(1);
-    dbgPrint("[fcc] >>> 粒子系统异步初始化启动\n");
-    std::thread([]() {
+    dbgPrint("[fcc] >>> 粒子系统异步初始化启动 (窗口已在主线程创建)\n");
+    std::thread([win]() {
 #ifdef _WIN32
       SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
       double t0 = platformGetTime();
-      if (!glfwInit()) {
-        dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n");
-        s_partAsync.store(3);
-        return;
-      }
-      glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-      glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-      glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-      glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-      GLFWwindow* win =
-          glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
-      glfwDefaultWindowHints();
-      if (!win) {
-        dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
-        s_partAsync.store(3);
-        return;
-      }
       glfwMakeContextCurrent(win);
       bool ok = (imgl3wInit() == 0 &&
                  particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH));
@@ -1099,7 +1106,8 @@ int main(int argc, char **argv) {
           fprintf(ef, "\n---- initParticleUI FAILED (async) ----\n");
           fclose(ef);
         }
-        glfwDestroyWindow(win);
+        // 窗口在主线程创建，销毁也回到主线程 (pump 见 failed 状态时处理)
+        s_partAsyncCtx = win;
         s_partAsync.store(3);
         return;
       }
@@ -1111,6 +1119,16 @@ int main(int argc, char **argv) {
   };
 
   auto pumpParticleAsync = [&]() {
+    // 后台 init 失败: 主线程销毁窗口 (创建线程=主线程), 允许 kick 重试
+    if (!s_particleInitDone && s_partAsync.load() == 3) {
+      if (s_partAsyncCtx) {
+        glfwDestroyWindow(s_partAsyncCtx);
+        s_partAsyncCtx = nullptr;
+      }
+      s_partAsync.store(0);
+      dbgPrint("[fcc] 粒子系统异步初始化失败, 已回收GL窗口\n");
+      return;
+    }
     // 采纳后台 GL 上下文 (本帧只接入, 下帧再分档收尾, 避免叠加重活)
     if (!s_particleInitDone && s_partAsync.load() == 2) {
       glParticleCtx = s_partAsyncCtx;
