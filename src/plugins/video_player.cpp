@@ -55,13 +55,6 @@ void VideoPlayer::s_updateCallback(void* ctx) {
     VideoPlayer* self = (VideoPlayer*)ctx;
     self->m_needRender.store(true, std::memory_order_release);
 }
-// Forward declaration — processMpvEvents is defined later but used by renderThreadFunc
-static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
-    bool& fileLoaded, bool& videoReconfigured, bool& firstFrameReady,
-    bool& pendingPause, double& pendingSeek, double& duration,
-    double& position, double& speed, int& frameW, int& frameH,
-    bool& hasVideo, bool& hasAudio, bool& paused, bool& eofReached,
-    bool loop);
 
 // ── Async SW render thread (DX11 path) ──
 // Renders mpv frames to a triple buffer off the main thread.
@@ -202,6 +195,8 @@ bool VideoPlayer::init(bool useDx11) {
     // FILE_LOADED 事件中会根据 m_loop 再次设置（单文件循环=inf，列表/不循环=no）。
     mpv_set_option_string(m_mpv, "loop-file", "inf");
     mpv_set_option_string(m_mpv, "audio-wait-open", "1");
+    // AO 初始化失败时落到 null（而非无 AO），便于检测并在设备恢复后 ao-reload
+    mpv_set_option_string(m_mpv, "audio-fallback-to-null", "yes");
     // 字幕编码自动检测：auto(uchardet) → utf8 → gbk 回退链
     // 确保非 UTF-8 的中文字幕文件（GBK/GB2312）能正确解码
     mpv_set_option_string(m_mpv, "sub-codepage", "auto:utf8:gbk");
@@ -248,13 +243,16 @@ bool VideoPlayer::init(bool useDx11) {
     mpv_observe_property(m_mpv, 5, "height", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 6, "aid", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, 7, "eof-reached", MPV_FORMAT_FLAG);
+    // 设备列表变化 + 当前 AO：声卡恢复时触发 ao-reload（load-scripts=no，不能靠 lua）
+    mpv_observe_property(m_mpv, 8, "audio-device-list", MPV_FORMAT_NONE);
+    mpv_observe_property(m_mpv, 9, "current-ao", MPV_FORMAT_STRING);
 
     // Start async render thread for SW (DX11) path
     if (useDx11) {
         startRenderThread();
     }
 
-    dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d)\n", useDx11);
+    dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d, ao-fallback-null)\n", useDx11);
     return true;
 }
 
@@ -269,6 +267,43 @@ void VideoPlayer::shutdown() {
         mpv_terminate_destroy(m_mpv);
         m_mpv = nullptr;
     }
+    m_currentAo.clear();
+    m_aoReloadPending = false;
+    m_aoReloadDueMs = 0;
+}
+
+void VideoPlayer::updateCurrentAo(const char* aoName) {
+    const char* name = aoName ? aoName : "";
+    if (m_currentAo == name) return;
+    dbgPrint("[视频] current-ao: %s -> %s\n",
+             m_currentAo.empty() ? "(none)" : m_currentAo.c_str(),
+             name[0] ? name : "(none)");
+    m_currentAo = name;
+}
+
+void VideoPlayer::scheduleAoReloadIfNull() {
+    // 与官方 ao-null-reload.lua 一致：仅在已落到 null 时重载，避免正常切设备时乱打 ao-reload
+    if (m_currentAo != "null") return;
+    if (m_aoReloadPending) return;
+    m_aoReloadPending = true;
+    m_aoReloadDueMs = GetTickCount64() + 500;
+    dbgPrint("[视频] audio-device-list changed while ao=null → schedule ao-reload in 500ms\n");
+}
+
+void VideoPlayer::flushPendingAoReload() {
+    if (!m_aoReloadPending || !m_mpv) return;
+    if (GetTickCount64() < m_aoReloadDueMs) return;
+    m_aoReloadPending = false;
+    m_aoReloadDueMs = 0;
+    // 到期时若已不是 null（例如别处已恢复），跳过
+    if (m_currentAo != "null") {
+        dbgPrint("[视频] ao-reload skipped (current-ao=%s)\n",
+                 m_currentAo.empty() ? "(none)" : m_currentAo.c_str());
+        return;
+    }
+    const char* cmd[] = {"ao-reload", nullptr};
+    int err = mpv_command(m_mpv, cmd);
+    dbgPrint("[视频] ao-reload %s\n", err < 0 ? mpv_error_string(err) : "ok");
 }
 
 bool VideoPlayer::loadFile(const std::string& path, double startTime, bool startPaused) {
@@ -305,7 +340,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     return true;
 }
 
-static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
+void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
     bool& fileLoaded, bool& videoReconfigured, bool& firstFrameReady,
     bool& pendingPause, double& pendingSeek, double& duration,
     double& position, double& speed, int& frameW, int& frameH,
@@ -339,6 +374,10 @@ static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
         else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
             videoReconfigured = true;
         }
+        else if (event->event_id == MPV_EVENT_AUDIO_RECONFIG) {
+            // AO 重建完成；current-ao 的 PROPERTY_CHANGE 会同步更新缓存
+            dbgPrint("[视频] AUDIO_RECONFIG\n");
+        }
         else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
             mpv_event_property* prop = (mpv_event_property*)event->data;
             if (strcmp(prop->name, "time-pos") == 0 && prop->format == MPV_FORMAT_DOUBLE)
@@ -371,8 +410,19 @@ static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 }
                 eofReached = newVal;
             }
+            else if (strcmp(prop->name, "current-ao") == 0 && self) {
+                if (prop->format == MPV_FORMAT_STRING && prop->data)
+                    self->updateCurrentAo(*(const char**)prop->data);
+                else if (prop->format == MPV_FORMAT_NONE || !prop->data)
+                    self->updateCurrentAo(nullptr);
+            }
+            else if (strcmp(prop->name, "audio-device-list") == 0 && self) {
+                self->scheduleAoReloadIfNull();
+            }
         }
     }
+    if (self)
+        self->flushPendingAoReload();
 }
 
 bool VideoPlayer::renderToFBO(unsigned int fbo, int w, int h) {

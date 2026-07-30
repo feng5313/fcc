@@ -139,6 +139,22 @@ private:
     void stopRenderThread();
     void renderThreadFunc();
 
+    // 声卡失效 → ao=null；设备列表变化后防抖 ao-reload（复刻 mpv ao-null-reload.lua）
+    void updateCurrentAo(const char* aoName);
+    void scheduleAoReloadIfNull();
+    void flushPendingAoReload();
+
+    static void processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
+        bool& fileLoaded, bool& videoReconfigured, bool& firstFrameReady,
+        bool& pendingPause, double& pendingSeek, double& duration,
+        double& position, double& speed, int& frameW, int& frameH,
+        bool& hasVideo, bool& hasAudio, bool& paused, bool& eofReached,
+        bool loop);
+
+    std::string m_currentAo;
+    bool m_aoReloadPending = false;
+    uint64_t m_aoReloadDueMs = 0;
+
     static void* s_getProcAddress(void* ctx, const char* name);
     static void s_updateCallback(void* ctx);
 };

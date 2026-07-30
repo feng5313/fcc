@@ -210,6 +210,7 @@ if(EXISTS "${FCC_JPG_SRC}")
 endif()
 
 # ---- Auto-generate build/firework_mp3.h from res/sounds/firework/*.mp3 ----
+# 源文件必须在仓库中 (与 fcc.jpg 同理); 缺失则占位编译但烟花无声
 set(FW_MP3_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/sounds/firework")
 set(FW_MP3_HDR "${CMAKE_CURRENT_BINARY_DIR}/firework_mp3.h")
 set(FW_MP3_SRCS
@@ -219,6 +220,18 @@ set(FW_MP3_SRCS
     "${FW_MP3_DIR}/crackle1.mp3" "${FW_MP3_DIR}/crackle2.mp3"
 )
 if(EXISTS "${FW_MP3_DIR}/up1.mp3")
+    # configure 阶段始终重新生成, 避免旧 placeholder 残留导致内嵌 count=0
+    execute_process(
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_firework_mp3.py" --output "${FW_MP3_HDR}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        RESULT_VARIABLE FW_MP3_GEN_RESULT
+        ERROR_VARIABLE FW_MP3_GEN_ERR
+    )
+    if(NOT FW_MP3_GEN_RESULT EQUAL 0)
+        message(WARNING "Failed to generate build/firework_mp3.h: ${FW_MP3_GEN_ERR}")
+    else()
+        message(STATUS "firework_mp3.h: embedded from res/sounds/firework/*.mp3")
+    endif()
     add_custom_command(
         OUTPUT "${FW_MP3_HDR}"
         COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_firework_mp3.py" --output "${FW_MP3_HDR}"
@@ -227,21 +240,12 @@ if(EXISTS "${FW_MP3_DIR}/up1.mp3")
         COMMENT "Regenerating firework_mp3.h from res/sounds/firework/*.mp3"
         VERBATIM
     )
-    execute_process(
-        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_firework_mp3.py" --output "${FW_MP3_HDR}"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        RESULT_VARIABLE FW_MP3_GEN_RESULT
-    )
-    if(NOT FW_MP3_GEN_RESULT EQUAL 0)
-        message(WARNING "Failed to generate build/firework_mp3.h")
-    endif()
     add_custom_target(firework_mp3_header ALL
         DEPENDS "${FW_MP3_HDR}"
         SOURCES ${FW_MP3_SRCS}
     )
 else()
-    # mp3 源文件不存在（如新 worktree 或 CI 环境）: 生成空占位头文件
-    # 使编译能通过，程序运行时只是没有烟花音效
+    # mp3 源文件不存在: 占位头文件保证能编过，运行时无烟花音效
     file(WRITE "${FW_MP3_HDR}"
 "// Auto-generated placeholder: firework mp3 sources not available\n"
 "// Place .mp3 files in res/sounds/firework/ and reconfigure to enable sounds\n"
@@ -259,7 +263,7 @@ else()
 "static const FireworkEmbeddedMp3* g_firework_mp3_table = nullptr;\n"
 "static constexpr size_t g_firework_mp3_count = 0;\n"
     )
-    message(STATUS "firework_mp3.h: placeholder generated (no mp3 sources found)")
+    message(WARNING "firework_mp3.h: PLACEHOLDER (no res/sounds/firework/*.mp3) — firework SFX silent")
 endif()
 
 # fcc executable

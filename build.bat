@@ -147,59 +147,12 @@ if errorlevel 1 (
     echo OK: %BUILD_CONFIG%\shader_cache
 )
 echo.
-echo === Copy to C:\Tools\fcc ===
-taskkill /f /im fcc.exe >nul 2>&1
-ping -n 3 127.0.0.1 >nul 2>&1
-if not exist "C:\Tools\fcc" mkdir "C:\Tools\fcc"
-copy /y %BUILD_CONFIG%\fcc.exe "C:\Tools\fcc\fcc.exe"
-if errorlevel 1 echo WARNING: fcc.exe copy failed
-if exist "%BUILD_CONFIG%\shader_cache" (
-    if not exist "C:\Tools\fcc\shader_cache" mkdir "C:\Tools\fcc\shader_cache"
-    xcopy /y /e /i "%BUILD_CONFIG%\shader_cache\*" "C:\Tools\fcc\shader_cache\" >nul
-)
-if /I "%BUILD_CONFIG%"=="Release" (
-    if exist "C:\Tools\fcc\fcc.pdb" del /f /q "C:\Tools\fcc\fcc.pdb" >nul 2>&1
+if exist "%BUILD_CONFIG%\fcc.exe" (
+    echo BUILD OK - %CD%\%BUILD_CONFIG%\fcc.exe [%BUILD_CONFIG%]
 ) else (
-    copy /y %BUILD_CONFIG%\fcc.pdb "C:\Tools\fcc\fcc.pdb" >nul 2>&1
-    if exist "%BUILD_CONFIG%\plugins\fcc_mpv_plugin.pdb" copy /y "%BUILD_CONFIG%\plugins\fcc_mpv_plugin.pdb" "C:\Tools\fcc\plugins\" >nul 2>&1
-    if exist "%BUILD_CONFIG%\plugins\fcc_lua_plugin.pdb" copy /y "%BUILD_CONFIG%\plugins\fcc_lua_plugin.pdb" "C:\Tools\fcc\plugins\" >nul 2>&1
+    echo BUILD FAILED
+    cd ..
+    exit /b 1
 )
-rem Plugin DLLs
-if not exist "C:\Tools\fcc\plugins" mkdir "C:\Tools\fcc\plugins"
-copy /y "%BUILD_CONFIG%\plugins\fcc_mpv_plugin.dll" "C:\Tools\fcc\plugins\fcc_mpv_plugin.dll" >nul 2>&1
-if not exist "C:\Tools\fcc\plugins\fcc_mpv_plugin.dll" copy /y "%BUILD_CONFIG%\fcc_mpv_plugin.dll" "C:\Tools\fcc\plugins\fcc_mpv_plugin.dll" >nul 2>&1
-copy /y "..\3rd\mpv\dll\libmpv-2.dll" "C:\Tools\fcc\plugins\" >nul 2>&1
-rem Lua plugin
-if exist "%BUILD_CONFIG%\plugins\fcc_lua_plugin.dll" (
-    copy /y "%BUILD_CONFIG%\plugins\fcc_lua_plugin.dll" "C:\Tools\fcc\plugins\fcc_lua_plugin.dll"
-    echo OK: fcc_lua_plugin.dll deployed
-) else if exist "%BUILD_CONFIG%\fcc_lua_plugin.dll" (
-    copy /y "%BUILD_CONFIG%\fcc_lua_plugin.dll" "C:\Tools\fcc\plugins\fcc_lua_plugin.dll"
-    echo OK: fcc_lua_plugin.dll deployed
-) else (
-    echo WARNING: fcc_lua_plugin.dll not found
-)
-rem Python plugin
-if exist "%BUILD_CONFIG%\plugins\fcc_python_plugin.dll" (
-    copy /y %BUILD_CONFIG%\plugins\fcc_python_plugin.dll "C:\Tools\fcc\plugins\" >nul 2>&1
-)
-if exist "%BUILD_CONFIG%\plugins\python" (
-    xcopy /y /s /i "%BUILD_CONFIG%\plugins\python" "C:\Tools\fcc\plugins\python\" >nul 2>&1
-)
-rem Scripts directory (Lua scripts)
-if exist "%BUILD_CONFIG%\scripts" (
-    echo copy scripts
-    xcopy /y /s /i "%BUILD_CONFIG%\scripts" "C:\Tools\fcc\scripts\" >nul 2>&1
-) else if exist "..\scripts" (
-    echo copy scripts
-    xcopy /y /s /i "..\scripts" "C:\Tools\fcc\scripts\" >nul 2>&1
-)
-rem Firework sounds
-if exist "..\res\sounds\firework\*.mp3" (
-    if not exist "C:\Tools\fcc\res\sounds\firework" mkdir "C:\Tools\fcc\res\sounds\firework"
-    copy /y "..\res\sounds\firework\*.mp3" "C:\Tools\fcc\res\sounds\firework\" >nul
-)
-echo.
-if exist "C:\Tools\fcc\fcc.exe" (echo BUILD OK - C:\Tools\fcc\fcc.exe [%BUILD_CONFIG%]) else (echo BUILD FAILED)
 
 cd ..
