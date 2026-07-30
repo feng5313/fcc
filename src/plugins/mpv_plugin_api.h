@@ -27,6 +27,11 @@ void vp_shutdown(VideoPluginHandle* handle);
 
 // ---- File operations ----
 bool vp_load_file(VideoPluginHandle* handle, const char* path, double startTime, bool startPaused);
+// Prefetch next/prev media on standby instances (async). Each slot only
+// demuxes ~3 seconds around the resume/playhead position.
+void vp_prefetch(VideoPluginHandle* handle, const char* path, double startTime);
+// Drop pending prefetch queue entries (e.g. on navigate).
+void vp_prefetch_clear(VideoPluginHandle* handle);
 
 // ---- Rendering ----
 // Render to OpenGL FBO (returns true if a new frame was rendered)

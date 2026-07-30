@@ -612,6 +612,69 @@ void presentLayeredWindow() {
 #endif // !FCC_USE_DX11
 
 // ============================================================================
+// 剪贴板：文件本体 + 路径文本
+// ============================================================================
+// 与 shellapi.h 中 DROPFILES 布局一致（1 字节对齐），避免头文件包含顺序问题
+#pragma pack(push, 1)
+struct FccDropFiles {
+    DWORD pFiles;
+    POINT pt;
+    BOOL fNC;
+    BOOL fWide;
+};
+#pragma pack(pop)
+
+bool copyFileToClipboard(const std::string& utf8Path) {
+    if (utf8Path.empty())
+        return false;
+
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, nullptr, 0);
+    if (wlen <= 0)
+        return false;
+    std::wstring wpath(static_cast<size_t>(wlen - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, wpath.data(), wlen);
+
+    // CF_HDROP: 宽路径 + 双重 NUL 终止
+    size_t dropSize = sizeof(FccDropFiles) + (wpath.size() + 2) * sizeof(wchar_t);
+    HGLOBAL hDrop = GlobalAlloc(GMEM_MOVEABLE, dropSize);
+    if (!hDrop)
+        return false;
+    auto* df = static_cast<FccDropFiles*>(GlobalLock(hDrop));
+    memset(df, 0, dropSize);
+    df->pFiles = sizeof(FccDropFiles);
+    df->fWide = TRUE;
+    wchar_t* dropDst = reinterpret_cast<wchar_t*>(reinterpret_cast<char*>(df) + sizeof(FccDropFiles));
+    memcpy(dropDst, wpath.c_str(), (wpath.size() + 1) * sizeof(wchar_t));
+    dropDst[wpath.size() + 1] = L'\0';
+    GlobalUnlock(hDrop);
+
+    // 纯文本路径（供记事本 / VS Code 等粘贴）
+    size_t textBytes = (wpath.size() + 1) * sizeof(wchar_t);
+    HGLOBAL hText = GlobalAlloc(GMEM_MOVEABLE, textBytes);
+    if (!hText) {
+        GlobalFree(hDrop);
+        return false;
+    }
+    memcpy(GlobalLock(hText), wpath.c_str(), textBytes);
+    GlobalUnlock(hText);
+
+    if (!OpenClipboard(g_hwnd)) {
+        GlobalFree(hDrop);
+        GlobalFree(hText);
+        return false;
+    }
+    EmptyClipboard();
+    // 成功后所有权交给剪贴板，勿再 GlobalFree
+    bool ok = SetClipboardData(CF_HDROP, hDrop) != nullptr;
+    if (!ok)
+        GlobalFree(hDrop);
+    if (!SetClipboardData(CF_UNICODETEXT, hText))
+        GlobalFree(hText);
+    CloseClipboard();
+    return ok;
+}
+
+// ============================================================================
 // 清理（关闭时调用）
 // ============================================================================
 void cleanupPlatformWin32() {

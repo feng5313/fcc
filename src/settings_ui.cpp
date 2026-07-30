@@ -3,6 +3,7 @@
 // ============================================================================
 #include "settings_ui.h"
 #include "file_association.h"
+#include "file_write_guard.h"
 #include "i18n.h"
 #include "image_meta.h"
 #include "fcc_version.h"
@@ -571,6 +572,7 @@ std::string settingsJsonPath() { return s_jsonPath; }
 void settingsSave() {
   if (s_jsonPath.empty())
     return;
+  FileWriteGuard writeGuard;
   try {
     // Sync particle custom presets to g_config before serializing
     if (particles::g_particleUI) {
@@ -729,6 +731,36 @@ bool getPhysicsParamsWindowRect(float &left, float &top, float &right,
 
 // Config dirty flag — set by context menu / settings UI to trigger auto-save
 static bool s_configDirty = false;
+
+void settingsFlushPending() {
+  if (!s_configDirty)
+    return;
+  s_configDirty = false;
+  if (s_jsonPath.empty())
+    return;
+  // 退出专用快写：不碰粒子 UI、不 pretty-print（dump(2) 大文件很慢）
+  FileWriteGuard writeGuard;
+  try {
+    json cfg = configToJson();
+    for (auto &[key, val] : cfg.items())
+      s_userSettings[key] = val;
+    std::ofstream ofs(s_jsonPath, std::ios::binary | std::ios::trunc);
+    ofs << s_userSettings.dump(-1);
+  } catch (...) {
+  }
+}
+
+[[noreturn]] void fccForceExitNow(int waitMs) {
+  // 脏配置尽量落盘；有进行中的写则最多等 waitMs，然后强杀进程。
+  // 必须用 TerminateProcess：ExitProcess 会跑 DLL_PROCESS_DETACH（mpv 等常卡数秒）。
+  try { settingsFlushPending(); } catch (...) {}
+  if (fileWriteInFlight().load(std::memory_order_acquire) > 0)
+    waitFileWritesIdle(waitMs > 0 ? waitMs : 0);
+#ifdef _WIN32
+  TerminateProcess(GetCurrentProcess(), 0);
+#endif
+  for (;;) { /* noreturn */ }
+}
 
 // ============================================================================
 // Right-click context menu
@@ -1215,35 +1247,10 @@ void renderContextMenu() {
       if (sc.empty())
         sc = "Ctrl+C";
       if (ImGui::MenuItem(_("复制文件"), sc.c_str())) {
-      std::string path = v.images.source(v.images.currentIndex());
-      if (!path.empty()) {
-        int wlen =
-            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-        std::wstring wpath(wlen, 0);
-        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-        size_t dropSize = sizeof(DROPFILES) + wpath.size() * sizeof(wchar_t) +
-                          sizeof(wchar_t);
-        HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, dropSize);
-        if (hMem) {
-          auto *df = (DROPFILES *)GlobalLock(hMem);
-          memset(df, 0, dropSize);
-          df->pFiles = sizeof(DROPFILES);
-          df->fWide = TRUE;
-          wchar_t *dst = (wchar_t *)((char *)df + sizeof(DROPFILES));
-          wcscpy(dst, wpath.c_str());
-          dst[wpath.size()] = 0;
-          GlobalUnlock(hMem);
-          if (OpenClipboard(nullptr)) {
-            EmptyClipboard();
-            SetClipboardData(CF_HDROP, hMem);
-            CloseClipboard();
-            v.showToast(_("已复制"));
-          } else {
-            GlobalFree(hMem);
-          }
-        }
-      }
-      ImGui::CloseCurrentPopup();
+        std::string path = v.images.source(v.images.currentIndex());
+        if (!path.empty() && copyFileToClipboard(path))
+          v.showToast(_("已复制"));
+        ImGui::CloseCurrentPopup();
       }
     }
     if (!isVid && !v.isMusic) {

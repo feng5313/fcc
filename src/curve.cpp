@@ -1,5 +1,6 @@
 #include "curve.h"
 #include "config.h"
+#include "file_write_guard.h"
 #include "image_meta.h"
 #include "log.h"
 #include "viewer.h"
@@ -743,6 +744,7 @@ historyToJsonObj(const std::vector<std::vector<BezierCurve>> &hist) {
 void OverlayState::saveToJson(const std::string &imagePath) const {
   if (imagePath.empty())
     return;
+  FileWriteGuard writeGuard;
   std::string jsonPath = getFccJsonPath(imagePath);
   std::string dir = getDir(imagePath);
 

@@ -2281,6 +2281,8 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         BRIDGE_FN(init);
         BRIDGE_FN(shutdown);
         BRIDGE_FN(load_file);
+        m_mpvFuncs.prefetch = RESOLVE_FN(dll, decltype(m_mpvFuncs.prefetch), "vp_prefetch");
+        m_mpvFuncs.prefetch_clear = RESOLVE_FN(dll, decltype(m_mpvFuncs.prefetch_clear), "vp_prefetch_clear");
         BRIDGE_FN(render_to_fbo);
         BRIDGE_FN(render_to_sw);
         BRIDGE_FN(is_ready);
@@ -2604,6 +2606,12 @@ void PluginHost::unload() {
     {int _waitMs=0; while(m_pluginsScanning.load(std::memory_order_acquire)&&_waitMs<5000){Sleep(10);_waitMs+=10;}}
     {int _waitMs=0; while(m_mpvLoading.load(std::memory_order_acquire)&&_waitMs<5000){Sleep(10);_waitMs+=10;}}
 
+    // 必须在 FreeLibrary 前销毁 video handle（其内含预读线程 / VideoPlayer）
+    if (m_videoFuncs && m_videoHandle && m_videoFuncs->destroy) {
+        m_videoFuncs->destroy(m_videoHandle);
+        m_videoHandle = nullptr;
+    }
+
     // Shutdown standard plugins
     for (auto& p : m_plugins) {
         if (p.initialized && p.api && p.api->shutdown) {
@@ -2613,6 +2621,7 @@ void PluginHost::unload() {
     }
     m_plugins.clear();
 
+    m_mpvDll = nullptr; // 已在上面 FreeLibrary（与 video 插件同一句柄）
     m_mpvLoaded.store(false, std::memory_order_release);
     m_mpvFailed.store(false, std::memory_order_release);
     m_videoFuncs.reset();
@@ -2641,6 +2650,10 @@ void PluginHost::toggleMpv(bool enabled) {
             }
         }
         // Unload mpv plugin
+        if (m_videoFuncs && m_videoHandle && m_videoFuncs->destroy) {
+            m_videoFuncs->destroy(m_videoHandle);
+            m_videoHandle = nullptr;
+        }
         for (auto it = m_plugins.begin(); it != m_plugins.end(); ) {
             if (it->category == FCC_CAT_VIDEO) {
                 if (it->initialized && it->api && it->api->shutdown)
@@ -2649,9 +2662,8 @@ void PluginHost::toggleMpv(bool enabled) {
                 it = m_plugins.erase(it);
             } else { ++it; }
         }
-        if (m_mpvDll) { FreeLibrary((HMODULE)m_mpvDll); m_mpvDll = nullptr; }
+        m_mpvDll = nullptr;
         m_videoFuncs.reset();
-        m_videoHandle = nullptr;
         m_mpvLoaded.store(false, std::memory_order_release);
     }
 }

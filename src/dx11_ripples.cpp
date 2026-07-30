@@ -117,6 +117,8 @@ bool screenToImageUV(const ImageXform& m, float px, float py, float& u, float& v
 }
 
 // 图片 UV → 高度场 UV (透视时与 PS imageToHf 一致)
+// 透视只做三角区几何展开: 每行占满高度场宽度, 不乘 xEllip (否则底部只用 ~1/3 纹素 → 像素块+假高光)
+// 扁椭圆外形由落点各向异性半径 (radiusX/Y) 负责
 void imageUVToHf(float iu, float iv, float dw, float dh, float persp,
                  float& u, float& v) {
     const float p = (std::max)(0.0f, (std::min)(1.0f, persp));
@@ -127,8 +129,6 @@ void imageUVToHf(float iu, float iv, float dw, float dh, float persp,
     }
     const float asp = dw / (std::max)(dh, 1e-4f);
     const float Htri = 1.0f + (0.5f - 1.0f) * p;
-    const float eH = 1.0f + (1.0f / 6.0f - 1.0f) * p;
-    const float xEllip = eH / (std::max)(Htri, 1e-4f);
     const float apexY = 1.0f - Htri;
     const float tanA = std::tan(15.0f * 3.141592653589793f / 180.0f);
     float t = 0.0f;
@@ -140,8 +140,7 @@ void imageUVToHf(float iu, float iv, float dw, float dh, float persp,
     const float rowHalfPersp =
         (std::min)(0.5f, t * Htri / (std::max)(tanA * asp, 1e-4f));
     const float rowHalf = 0.5f + (rowHalfPersp - 0.5f) * p;
-    const float xMapGeo = 0.5f / (std::max)(rowHalf, 1e-4f);
-    const float xMap = xMapGeo * xEllip;
+    const float xMap = 0.5f / (std::max)(rowHalf, 1e-4f);
     u = 0.5f + (iu - 0.5f) * xMap;
     v = iv + (t - iv) * p;
     if (u < 0.0f) u = 0.0f;
@@ -163,12 +162,14 @@ VS_OUT main(uint vid : SV_VertexID) {
 }
 )";
 
-// dropUV/radius 已是高度场 UV, 禁止再 center*0.5+0.5
+// dropUV/radiusXY 已是高度场 UV; 椭圆半径实现透视扁波 (禁止再 center*0.5+0.5)
 static const char* kPSDrop = R"(
 cbuffer CB : register(b0) {
     float2 dropUV;
-    float radius;
+    float radiusX;
+    float radiusY;
     float strength;
+    float3 _pad;
 };
 Texture2D tex : register(t0);
 SamplerState samp : register(s0);
@@ -176,7 +177,8 @@ struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 static const float PI = 3.141592653589793;
 float4 main(PS_IN i) : SV_Target {
     float4 info = tex.Sample(samp, i.uv);
-    float drop = max(0.0, 1.0 - length(dropUV - i.uv) / max(radius, 1e-5));
+    float2 r = max(float2(radiusX, radiusY), float2(1e-5, 1e-5));
+    float drop = max(0.0, 1.0 - length((dropUV - i.uv) / r));
     drop = 0.5 - cos(drop * PI) * 0.5;
     info.r += drop * strength;
     return info;
@@ -235,8 +237,6 @@ static const float BASE_ANG = 15.0 * PI / 180.0;
 float2 imageToHf(float2 s, float p, float asp,
                  out float tNear, out float rowHalf, out float dHyDsy, out float xMap) {
     float Htri = lerp(1.0, 0.5, p);
-    float eH = lerp(1.0, 1.0 / 6.0, p);
-    float xEllip = eH / max(Htri, 1e-4);
     float apexY = 1.0 - Htri;
     float tanA = tan(BASE_ANG);
     tNear = s.y; rowHalf = 0.5; dHyDsy = 1.0; xMap = 1.0;
@@ -248,8 +248,8 @@ float2 imageToHf(float2 s, float p, float asp,
     float rowHalfPersp = min(0.5, t * Htri / max(tanA * asp, 1e-4));
     rowHalf = lerp(0.5, rowHalfPersp, p);
     dHyDsy = lerp(1.0, 1.0 / max(Htri, 1e-4), p);
-    float xMapGeo = 0.5 / max(rowHalf, 1e-4);
-    xMap = xMapGeo * xEllip;
+    // 仅几何展开占满高度场; 扁波由落点椭圆半径完成
+    xMap = 0.5 / max(rowHalf, 1e-4);
     float2 h;
     h.x = 0.5 + (s.x - 0.5) * xMap;
     h.y = lerp(s.y, t, p);
@@ -306,7 +306,9 @@ float4 main(PS_IN i) : SV_Target {
     float nlen = length(nrm);
     float2 offset = (nlen > 1e-8) ? (-nrm.xz / nlen) : float2(0, 0);
     offset *= lerp(1.0, lerp(0.30, 1.25, tNear), p);
-    float specular = pow(max(0.0, dot(offset, normalize(float2(-0.6, 1.0)))), 4.0);
+    // 透视时以折射位移为主, 压低高光以免盖过像素位移
+    float specular = pow(max(0.0, dot(offset, normalize(float2(-0.6, 1.0)))), 4.0)
+                   * lerp(1.0, 0.40, p);
 
     float2 iuv2 = iuv + offset * perturbance;
     float4 bg = plain;
@@ -324,7 +326,13 @@ float4 main(PS_IN i) : SV_Target {
 }
 )";
 
-struct CBDrop { float dropUV[2]; float radius; float strength; };
+struct CBDrop {
+    float dropUV[2];
+    float radiusX;
+    float radiusY;
+    float strength;
+    float pad[3];
+};
 struct CBUpdate { float delta[2]; float damp; float pad; };
 struct CBRender {
     float delta[2];
@@ -370,7 +378,7 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 20;
+static constexpr int kShaderGen = 21;
 
 // 轨迹平滑 / 落点 — 图片 UV 空间
 float s_smU = -1, s_smV = -1;
@@ -647,6 +655,7 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
                         kind[2] == 's' && kind[3] == 's');
 
     float Htri = 1.0f, eH = 1.0f, apexY = 0.0f, rowHalf = 0.5f, xMap = 1.0f, t = iv;
+    float dHyDsy = 1.0f;
     if (s_perspective > 1e-5f) {
         const float p = s_perspective;
         Htri = 1.0f + (0.5f - 1.0f) * p;
@@ -672,25 +681,27 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
                         std::fabs(iu - 0.5f), rowHalf, p);
             return;
         }
-        const float xEllip = eH / (std::max)(Htri, 1e-4f);
-        const float xMapGeo = 0.5f / (std::max)(rowHalf, 1e-4f);
-        xMap = xMapGeo * xEllip;
+        xMap = 0.5f / (std::max)(rowHalf, 1e-4f);
+        dHyDsy = 1.0f + (1.0f / (std::max)(Htri, 1e-4f) - 1.0f) * p;
     }
 
     float L = (std::max)(dw, dh);
+    const float radiusUV = radiusPx / L;
     CBDrop cb = {};
     imageUVToHf(iu, iv, dw, dh, s_perspective, cb.dropUV[0], cb.dropUV[1]);
-    cb.radius = radiusPx / L;
+    // 图片空间: 宽 radiusUV × 高 radiusUV*eH → 高度场椭圆半径 (透视扁波)
+    cb.radiusX = radiusUV * xMap;
+    cb.radiusY = radiusUV * eH * dHyDsy;
     cb.strength = strength;
 
     if (!quiet) {
         diagLog(
             "DROP %s iuv=(%.4f,%.4f) hf=(%.4f,%.4f) "
-            "p=%.2f Htri=%.2f eH=%.3f xMap=%.2f rowHalf=%.3f t=%.3f "
+            "p=%.2f Htri=%.2f eH=%.3f xMap=%.2f rXY=(%.4f,%.4f) rowHalf=%.3f t=%.3f "
             "rPx=%.1f str=%.3f\n",
             kind ? kind : "?",
             iu, iv, cb.dropUV[0], cb.dropUV[1],
-            s_perspective, Htri, eH, xMap, rowHalf, t,
+            s_perspective, Htri, eH, xMap, cb.radiusX, cb.radiusY, rowHalf, t,
             radiusPx, strength);
     }
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psDrop,

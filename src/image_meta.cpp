@@ -5,6 +5,7 @@
 // PNG:  在IEND前插入 tEXt chunk [len] "tEXt" "fcc-meta\0" [JSON data] [CRC]
 // ============================================================================
 #include "image_meta.h"
+#include "file_write_guard.h"
 #include "log.h"
 #include <fstream>
 #include <vector>
@@ -370,6 +371,7 @@ std::string readMetaFromMemory(const uint8_t* data, size_t size) {
 }
 
 bool writeMeta(const std::string& imagePath, const std::string& data) {
+    FileWriteGuard writeGuard;
     std::vector<uint8_t> src;
     if (!readFileAll(imagePath, src)) return false;
 

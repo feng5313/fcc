@@ -9,6 +9,7 @@
 #include <cstring>
 #include <cmath>
 #include <chrono>
+#include <algorithm>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -24,9 +25,18 @@ static PROC(APIENTRY* p_wglGetProcAddress)(LPCSTR) = nullptr;
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "avrt.lib")
+#pragma comment(lib, "psapi.lib")
 #include <avrt.h>
+#include <psapi.h>
 
 namespace {
+
+static size_t processWorkingSetBytes() {
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
+        return (size_t)pmc.WorkingSetSize;
+    return 0;
+}
 
 // Windows 端点通知：mpv WASAPI AO 死后其内部 IMMNotificationClient 不再跑，
 // 必须自己听 OnDeviceStateChanged / OnDefaultDeviceChanged 才能在声卡恢复时唤醒。
@@ -72,6 +82,10 @@ struct AudioEndpointNotify : public IMMNotificationClient {
 };
 
 } // namespace
+#else
+namespace {
+static size_t processWorkingSetBytes() { return 0; }
+}
 #endif
 
 #include "mpv/client.h"
@@ -131,10 +145,15 @@ void VideoPlayer::stopRenderThread() {
 
 void VideoPlayer::renderThreadFunc() {
 #ifdef _WIN32
-    // 音乐/音视频事件泵：最高优先级 + MMCSS Pro Audio，避免柔体/声浪解码抢占导致卡顿爆音
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    // 播放槽：最高优先级 + MMCSS Pro Audio；预读槽用普通优先级，避免双实例互抢
     DWORD mmcssTask = 0;
-    HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &mmcssTask);
+    HANDLE mmcss = nullptr;
+    if (!m_standby) {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &mmcssTask);
+    } else {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
 #endif
     while (m_renderThreadRunning.load(std::memory_order_relaxed)) {
         if (!m_mpvGl || !m_mpv) {
@@ -152,6 +171,11 @@ void VideoPlayer::renderThreadFunc() {
             m_pendingPause, m_pendingSeek, m_duration, m_position, m_speed,
             m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached,
             m_loop);
+
+        // 周期性刷新内存估算缓存（仅本线程碰 mpv）
+        static thread_local int s_memTick = 0;
+        if ((++s_memTick % 30) == 0)
+            refreshMemoryEstimateFromMpv();
 
         // Check if mpv has a new frame to render
         uint64_t flags = mpv_render_context_update(m_mpvGl);
@@ -171,9 +195,21 @@ void VideoPlayer::renderThreadFunc() {
         int w = m_asyncRenderW.load();
         int h = m_asyncRenderH.load();
         if (w <= 0 || h <= 0) {
-            // 音乐模式 setVideoEnabled(false) 后 w/h=0，勿 busy-spin
-            Sleep(1);
-            continue;
+            // 播放槽：等主线程给出目标尺寸（音乐关轨时保持 0，勿 busy-spin）
+            // 预读槽：主线程不会调 renderToSW，用片源尺寸自渲染以锁存 firstFrameReady
+            if (!m_standby || !m_videoEnabled) {
+                Sleep(1);
+                continue;
+            }
+            w = m_frameW;
+            h = m_frameH;
+            // 限制预读 SW 缓冲，避免双实例各持一份 5K RGBA
+            const int maxEdge = 1920;
+            if (w > maxEdge || h > maxEdge) {
+                const float s = (float)maxEdge / (float)((w > h) ? w : h);
+                w = (std::max)(1, (int)(w * s));
+                h = (std::max)(1, (int)(h * s));
+            }
         }
 
         // Pick a buffer that neither the main thread is reading nor was just written
@@ -219,9 +255,40 @@ void VideoPlayer::renderThreadFunc() {
 #endif
 }
 
-bool VideoPlayer::init(bool useDx11) {
+void VideoPlayer::setDemuxerProfile(bool playback) {
+    if (!m_mpv) return;
+    if (playback) {
+        // 正式播放：较长预读，扛高码率尖峰
+        mpv_set_property_string(m_mpv, "demuxer-readahead-secs", "10");
+        mpv_set_property_string(m_mpv, "demuxer-max-bytes", "200MiB");
+    } else {
+        // 预读槽：只暖开「切出/续播点附近几秒」，够秒切首帧即可
+        mpv_set_property_string(m_mpv, "demuxer-readahead-secs", "3");
+        mpv_set_property_string(m_mpv, "demuxer-max-bytes", "24MiB");
+    }
+}
+
+void VideoPlayer::setStandbyMode(bool standby, bool adjustDemuxer) {
+    m_standby = standby;
+    if (adjustDemuxer)
+        setDemuxerProfile(!standby);
+#ifdef _WIN32
+    if (m_renderThreadRunning.load(std::memory_order_relaxed) && m_renderThread.joinable()) {
+        HANDLE th = (HANDLE)m_renderThread.native_handle();
+        SetThreadPriority(th, standby ? THREAD_PRIORITY_BELOW_NORMAL
+                                      : THREAD_PRIORITY_TIME_CRITICAL);
+    }
+#endif
+    if (!standby && !m_devEnum)
+        startAudioDeviceWatch();
+}
+
+bool VideoPlayer::init(bool useDx11, bool standby) {
     if (m_mpv) return true;
     m_useDx11 = useDx11;
+    m_standby = standby;
+
+    const size_t wsBefore = processWorkingSetBytes();
 
     m_mpv = mpv_create();
     if (!m_mpv) { dbgPrint("[视频] mpv_create 失败\n"); return false; }
@@ -230,7 +297,7 @@ bool VideoPlayer::init(bool useDx11) {
     if (useDx11) {
         // DX11 backend: SW rendering, use hardware decoding with copy-back
         mpv_set_option_string(m_mpv, "hwdec", "auto-copy");
-        mpv_set_option_string(m_mpv, "vd-lavc-threads", "4");
+        mpv_set_option_string(m_mpv, "vd-lavc-threads", standby ? "2" : "4");
     } else {
         // OpenGL backend: hardware decoding via GL interop
         mpv_set_option_string(m_mpv, "hwdec", "auto-safe");
@@ -252,12 +319,16 @@ bool VideoPlayer::init(bool useDx11) {
     mpv_set_option_string(m_mpv, "audio-buffer", "0.2");
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
     mpv_set_option_string(m_mpv, "video-timing-offset", "0");
-    // 增大解复用器预读：高码率文件(如5K HEVC ~90Mbps)需要更大预读缓冲，
-    // 避免初始播放时解码器等待数据导致前几秒卡顿。
-    // 默认1秒(~11MB)不够，设为10秒可预读约~110MB，覆盖初始解码管线warmup期。
-    mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "10");
-    // 增大解复用器最大缓冲区大小(MB)，默认值可能不够高码率文件使用
-    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "200MiB");
+    // 播放槽大预读；预读槽只缓冲续播点附近约 3 秒
+    if (standby) {
+        mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "3");
+        mpv_set_option_string(m_mpv, "demuxer-max-bytes", "24MiB");
+    } else {
+        // 增大解复用器预读：高码率文件(如5K HEVC ~90Mbps)需要更大预读缓冲，
+        // 避免初始播放时解码器等待数据导致前几秒卡顿。
+        mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "10");
+        mpv_set_option_string(m_mpv, "demuxer-max-bytes", "200MiB");
+    }
     mpv_set_option_string(m_mpv, "demuxer-seekable-cache", "yes");
     // 默认 loop-file=inf：mpv 加载新文件时将 file-local option 重置为此全局默认值。
     // FILE_LOADED 事件中会根据 m_loop 再次设置（单文件循环=inf，列表/不循环=no）。
@@ -268,6 +339,11 @@ bool VideoPlayer::init(bool useDx11) {
     // 字幕编码自动检测：auto(uchardet) → utf8 → gbk 回退链
     // 确保非 UTF-8 的中文字幕文件（GBK/GB2312）能正确解码
     mpv_set_option_string(m_mpv, "sub-codepage", "auto:utf8:gbk");
+    if (standby) {
+        // 预读槽保持静音，晋升为播放槽后再恢复音量
+        mpv_set_option_string(m_mpv, "volume", "0");
+        m_volume = 0;
+    }
 
     int err = mpv_initialize(m_mpv);
     if (err < 0) {
@@ -322,10 +398,73 @@ bool VideoPlayer::init(bool useDx11) {
         startRenderThread();
     }
 
-    startAudioDeviceWatch();
+    // 仅播放槽监听声卡热插拔；预读槽省一轮 IMM 回调
+    if (!standby)
+        startAudioDeviceWatch();
 
-    dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d, ao-fallback-null+IMM)\n", useDx11);
+    const size_t wsAfter = processWorkingSetBytes();
+    if (wsAfter > wsBefore)
+        m_baseOverheadBytes = wsAfter - wsBefore;
+    else
+        m_baseOverheadBytes = standby ? (48ull << 20) : (64ull << 20); // 回退估计
+
+    dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d, standby=%d, overhead=%.1fMB)\n",
+             useDx11, (int)standby, m_baseOverheadBytes / (1024.0 * 1024.0));
     return true;
+}
+
+size_t VideoPlayer::estimateMemoryBytes() const {
+    // 禁止在此调用任何 mpv_*：渲染线程持有内部锁时主线程 get_property 会卡死。
+    size_t bytes = m_baseOverheadBytes;
+    for (int i = 0; i < 3; ++i)
+        bytes += m_frames[i].pixels.capacity();
+
+    size_t dec = m_cachedDecMem.load(std::memory_order_relaxed);
+    if (dec > 0) {
+        bytes += dec;
+    } else if (m_frameW > 0 && m_frameH > 0 && m_fileLoaded) {
+        bytes += (size_t)m_frameW * (size_t)m_frameH * 4ull * 3ull;
+    }
+
+    size_t demux = m_cachedDemuxBytes.load(std::memory_order_relaxed);
+    if (demux > 0) {
+        bytes += demux;
+    } else if (m_fileLoaded || !m_currentPath.empty()) {
+        bytes += m_standby ? (24ull << 20) : (200ull << 20);
+    }
+    return bytes;
+}
+
+void VideoPlayer::refreshMemoryEstimateFromMpv() {
+    // 仅应在拥有该实例 mpv 调用权的渲染线程中调用
+    if (!m_mpv) return;
+
+    int64_t decMem = 0;
+    if (mpv_get_property(m_mpv, "decoder-frame-memory", MPV_FORMAT_INT64, &decMem) >= 0 &&
+        decMem > 0)
+        m_cachedDecMem.store((size_t)decMem, std::memory_order_relaxed);
+
+    int64_t fwBytes = 0;
+    mpv_node node{};
+    if (mpv_get_property(m_mpv, "demuxer-cache-state", MPV_FORMAT_NODE, &node) >= 0) {
+        if (node.format == MPV_FORMAT_NODE_MAP && node.u.list) {
+            mpv_node_list* list = node.u.list;
+            for (int i = 0; i < list->num; ++i) {
+                if (list->keys && list->keys[i] &&
+                    strcmp(list->keys[i], "fw-bytes") == 0 &&
+                    list->values[i].format == MPV_FORMAT_INT64) {
+                    fwBytes = list->values[i].u.int64;
+                    break;
+                }
+            }
+        }
+        mpv_free_node_contents(&node);
+    }
+    if (fwBytes > 0)
+        m_cachedDemuxBytes.store((size_t)fwBytes, std::memory_order_relaxed);
+    else if (m_fileLoaded || !m_currentPath.empty())
+        m_cachedDemuxBytes.store(m_standby ? (24ull << 20) : (200ull << 20),
+                                 std::memory_order_relaxed);
 }
 
 void VideoPlayer::shutdown() {
@@ -340,6 +479,15 @@ void VideoPlayer::shutdown() {
         mpv_terminate_destroy(m_mpv);
         m_mpv = nullptr;
     }
+    for (int i = 0; i < 3; ++i) {
+        m_frames[i].pixels.clear();
+        m_frames[i].pixels.shrink_to_fit();
+        m_frames[i].w = m_frames[i].h = 0;
+    }
+    m_currentPath.clear();
+    m_baseOverheadBytes = 0;
+    m_fileLoaded = false;
+    m_firstFrameReady = false;
     m_currentAo.clear();
     m_aoReloadPending = false;
     m_aoNeedsRecovery = false;
@@ -475,6 +623,11 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     m_paused = startPaused; m_pendingSeek = startTime; m_pendingPause = startPaused;
     m_hasVideo = false; m_hasAudio = false; m_speed = 1.0;
     m_eofReached = false;
+    m_currentPath = path;
+    // 丢弃上一文件遗留的 SW 帧，避免预读晋升瞬间闪旧画面
+    m_latestReady.store(-1, std::memory_order_release);
+    m_frameVersion.store(0, std::memory_order_release);
+    m_consumedVersion.store(0, std::memory_order_release);
 
     // 先静音再操作 pause/loadfile：keep-open 旧文件解暂停与 AO 重配的噪音都被压住
     m_volumeMutedForLoad = true;
@@ -489,6 +642,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     int err = mpv_command(m_mpv, cmd);
     if (err < 0) {
         m_volumeMutedForLoad = false;
+        m_currentPath.clear();
         dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err));
         return false;
     }
@@ -728,8 +882,11 @@ void VideoPlayer::stop() {
     const char* cmd[] = {"stop", nullptr};
     mpv_command(m_mpv, cmd);
     m_fileLoaded = false;
+    m_firstFrameReady = false;
     m_paused = true;
     m_volumeMutedForLoad = false;
+    m_currentPath.clear();
+    m_latestReady.store(-1, std::memory_order_release);
 }
 
 // ---- Track list ----

@@ -29,6 +29,7 @@
 #include "preloader.h"
 #include "renderer.h"
 #include "settings_ui.h"
+#include "file_write_guard.h"
 #include "test_runner.h"
 #include "texture_cache.h"
 #ifdef _WIN32
@@ -666,42 +667,7 @@ int main(int argc, char **argv) {
   }
 
   // ============================================================================
-  // 清理
+  // 退出：刷盘后立刻结束（不做资源清理）
   // ============================================================================
-  dbgPrint("[fcc] 清理开始\n");
-  particles::shutdownParticleUI();
-  plugins().unload();
-  if (g_viewer.mediaInitialized) {
-    media::shutdown();
-    g_viewer.mediaInitialized = false;
-  }
-  stopPreloader();
-  dbgPrint("[fcc] 预加载器已停止\n");
-
-  if (render::g_backend) {
-    if (g_mesh != render::INVALID_MESH)
-      render::g_backend->destroyMesh(g_mesh);
-    render::g_backend->shutdown();
-    render::destroyBackend(render::g_backend);
-    render::g_backend = nullptr;
-  }
-  for (auto &[k, t] : g_textureCache)
-    if (t.id)
-      glDeleteTextures(1, &t.id);
-
-  if (g_fbo)
-    myGlDeleteFramebuffers(1, &g_fbo);
-  if (g_fboTexture)
-    glDeleteTextures(1, &g_fboTexture);
-  ImGui_ImplOpenGL3_Shutdown();
-  ImGui_ImplGlfw_Shutdown();
-  ImGui::DestroyContext();
-  delete[] g_pixelBuffer;
-
-#ifdef _WIN32
-  cleanupPlatformWin32();
-#endif
-  glfwDestroyWindow(g_window);
-  glfwTerminate();
-  return 0;
+  fccForceExitNow(400);
 }

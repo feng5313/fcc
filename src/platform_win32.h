@@ -51,6 +51,9 @@ void hideGlfwWindow(GLFWwindow* win);
 /// 全局分层窗口句柄
 extern HWND g_hwnd;
 
+/// 将文件同时以 CF_HDROP（资源管理器粘贴文件）和 CF_UNICODETEXT（编辑器粘贴路径）放入剪贴板
+bool copyFileToClipboard(const std::string& utf8Path);
+
 /// 清理平台资源（关闭时调用）
 void cleanupPlatformWin32();
 

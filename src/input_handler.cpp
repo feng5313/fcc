@@ -5,6 +5,7 @@
 #include "input_events.h"
 #include "config.h"
 #include "curve.h"
+#include "file_write_guard.h"
 #include "i18n.h"
 #include "image_list.h"
 #include "image_ops.h"
@@ -116,6 +117,7 @@ static void stbiWriteCallback(void *context, void *data, int size) {
 }
 
 void saveVideoFrame() {
+  FileWriteGuard writeGuard;
   auto &v = g_viewer;
   if (!media::available())
     return;
@@ -1187,34 +1189,12 @@ static void processKeyboard(double curTime) {
             v.showToast(_("无曲线可复制"));
           }
         } else {
-          // 非线框模式: 复制文件到系统剪贴板
+          // 非线框模式: 复制文件到系统剪贴板（HDROP + 路径文本）
           std::string path = v.images.source(v.images.currentIndex());
-          int wlen =
-              MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-          std::wstring wpath(wlen, 0);
-          MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-          size_t dropSize = sizeof(DROPFILES) + wpath.size() * sizeof(wchar_t) +
-                            sizeof(wchar_t);
-          HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, dropSize);
-          if (hMem) {
-            auto *df = (DROPFILES *)GlobalLock(hMem);
-            memset(df, 0, dropSize);
-            df->pFiles = sizeof(DROPFILES);
-            df->fWide = TRUE;
-            wchar_t *dst = (wchar_t *)((char *)df + sizeof(DROPFILES));
-            wcscpy(dst, wpath.c_str());
-            dst[wpath.size()] = 0;
-            GlobalUnlock(hMem);
-            if (OpenClipboard(g_hwnd)) {
-              EmptyClipboard();
-              SetClipboardData(CF_HDROP, hMem);
-              CloseClipboard();
-              v.showToast("已复制: " +
-                              std::filesystem::path(path).filename().string(),
-                          3.0);
-            } else {
-              GlobalFree(hMem);
-            }
+          if (!path.empty() && copyFileToClipboard(path)) {
+            v.showToast("已复制: " +
+                            std::filesystem::path(path).filename().string(),
+                        3.0);
           }
         }
       } else if (action == "paste_curve") {

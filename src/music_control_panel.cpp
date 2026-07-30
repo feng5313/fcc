@@ -7,6 +7,7 @@
 #include "music_control_panel.h"
 #include "viewer.h"
 #include "config.h"
+#include "file_write_guard.h"
 #include "media_api.h"
 #include "image_ops.h"
 #include "image_list.h"
@@ -1492,6 +1493,7 @@ bool renderMusicControlPanel() {
                 // 在后台线程保存（文件IO可能较慢）
                 s_saveEmbeddedResult.store(0);
                 std::thread([curPath, lrcContent](){
+                    FileWriteGuard writeGuard;
                     bool ok = media::musicLyricsSaveEmbedded(curPath, lrcContent);
                     s_saveEmbeddedResult.store(ok ? 1 : -1);
                     {std::lock_guard<std::mutex> lk(s_saveEmbeddedMsgMutex);

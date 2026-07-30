@@ -74,7 +74,11 @@ if not exist "3rd\luajit\src\lua51.lib" (
 
 echo === CMake configure (MSVC / DX11) [%BUILD_CONFIG%] ===
 if not exist build mkdir build
-cd build
+pushd build
+if errorlevel 1 (
+    echo ERROR: Failed to enter build directory
+    exit /b 1
+)
 copy ..\res\fcc.ico .\ >nul 2>&1
 
 if "%BUILD_INSTALLER%"=="1" (
@@ -84,6 +88,7 @@ if "%BUILD_INSTALLER%"=="1" (
 )
 if errorlevel 1 (
     echo CMAKE CONFIGURE FAILED
+    popd
     exit /b 1
 )
 
@@ -91,6 +96,7 @@ echo === Build (%BUILD_CONFIG%, parallel) ===
 cmake --build . --config %BUILD_CONFIG% -- /m
 if errorlevel 1 (
     echo BUILD FAILED
+    popd
     exit /b 1
 )
 
@@ -106,7 +112,7 @@ if "%BUILD_INSTALLER%"=="1" (
     cmake --build . --config %BUILD_CONFIG% --target installer
     if errorlevel 1 (
         echo ERROR: installer build failed
-        cd ..
+        popd
         exit /b 1
     )
     echo OK: installer EXE generated
@@ -117,11 +123,11 @@ if "%BUILD_INSTALLER%"=="1" (
     ping -n 2 127.0.0.1 >nul 2>&1
     call :silent_install
     if errorlevel 1 (
-        cd ..
+        popd
         exit /b 1
     )
     echo OK: installed to %LOCALAPPDATA%\fcc
-    cd ..
+    popd
     exit /b 0
 )
 
@@ -157,8 +163,8 @@ if exist "%BUILD_CONFIG%\fcc.exe" (
     echo BUILD OK - %CD%\%BUILD_CONFIG%\fcc.exe [%BUILD_CONFIG%]
 ) else (
     echo BUILD FAILED
-    cd ..
+    popd
     exit /b 1
 )
 
-cd ..
+popd

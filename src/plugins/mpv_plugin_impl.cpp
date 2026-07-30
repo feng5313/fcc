@@ -16,8 +16,26 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <cmath>
 #include <thread>
 #include <chrono>
+#include <string>
+#include <vector>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <condition_variable>
+#include <atomic>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 // ============================================================================
 // 全局封面浏览器（单例：同一时间只有一个活跃的音乐播放器）
@@ -34,6 +52,47 @@ static bool s_airwavePanelJustOpened = false;
 static std::pair<std::string, std::string> s_pendingSaveLabel;
 static double s_saveLabelTimer = 0.0;
 static double s_lastPluginUpdateTime = 0.0;
+
+// 预读内存预算：保留启动时空闲物理内存的 30%
+static size_t s_startupAvailPhys = 0;
+static size_t s_memReserveBytes = 0; // = 30% * startupAvail
+static bool s_startupMemCaptured = false;
+
+static size_t systemAvailPhys() {
+#ifdef _WIN32
+    MEMORYSTATUSEX mi{};
+    mi.dwLength = sizeof(mi);
+    if (GlobalMemoryStatusEx(&mi))
+        return (size_t)mi.ullAvailPhys;
+#endif
+    return 0;
+}
+
+static void captureStartupMemoryBudget() {
+    if (s_startupMemCaptured) return;
+    s_startupAvailPhys = systemAvailPhys();
+    if (s_startupAvailPhys == 0)
+        s_startupAvailPhys = 4ull << 30; // 回退 4GB
+    s_memReserveBytes = (size_t)(s_startupAvailPhys * 0.30);
+    s_startupMemCaptured = true;
+    dbgPrint("[视频] 启动空闲内存=%.1fMB，保留30%%=%.1fMB 供系统；其余可用于 mpv 预读池\n",
+             s_startupAvailPhys / (1024.0 * 1024.0),
+             s_memReserveBytes / (1024.0 * 1024.0));
+}
+
+static bool systemMemoryOk() {
+    captureStartupMemoryBudget();
+    return systemAvailPhys() >= s_memReserveBytes;
+}
+
+static uint64_t nowMs() {
+#ifdef _WIN32
+    return GetTickCount64();
+#else
+    using namespace std::chrono;
+    return (uint64_t)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+#endif
+}
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
 void pluginLog(const char* fmt, ...) {
@@ -62,20 +121,436 @@ bool getEmbeddedFccPng(const uint8_t** outData, int* outSize) {
     return false;
 }
 
-// Track the active VideoPlayer handle for plugin_update access
-// (reserved for future use)
+// 多实例预读池：不限制个数，只受「启动空闲 30% 必须仍空闲」约束。
+// 预读内容仅续播点附近约 3 秒（见 VideoPlayer::setDemuxerProfile）。
+// 重活（init/loadFile）在后台线程执行，避免切视频时主线程卡死。
+enum class SlotState : uint8_t { Idle = 0, Loading = 1, Ready = 2 };
 
-// VideoPluginHandle is just a wrapper around VideoPlayer*
-struct VideoPluginHandle {
-    VideoPlayer* player;
+struct PrefetchSlot {
+    VideoPlayer* vp = nullptr;
+    uint64_t lastUsedMs = 0;
+    SlotState state = SlotState::Idle;
+    std::string path; // 与 vp->currentPath 同步，Loading 期间也可匹配
 };
+
+struct PrefetchReq {
+    std::string path;
+    double startTime = -1.0;
+};
+
+struct VideoPluginHandle {
+    std::vector<PrefetchSlot> slots;
+    VideoPlayer* player = nullptr; // == slots[activeIdx].vp，兼容旧调用点
+    int activeIdx = 0;
+    bool useDx11 = false;
+    bool inited = false;
+    std::mutex poolMu;
+
+    // 异步预读队列（仅非活跃槽；主线程只 enqueue）
+    std::mutex qMu;
+    std::condition_variable qCv;
+    std::deque<PrefetchReq> q;
+    std::thread worker;
+    std::atomic<bool> workerStop{false};
+    std::atomic<bool> workerStarted{false};
+
+    VideoPlayer* active() const {
+        if (activeIdx < 0 || activeIdx >= (int)slots.size()) return nullptr;
+        return slots[activeIdx].vp;
+    }
+    void syncPlayerPtr() { player = active(); }
+    void touch(int idx) {
+        if (idx >= 0 && idx < (int)slots.size())
+            slots[idx].lastUsedMs = nowMs();
+    }
+};
+
+static size_t poolTrackedBytes(const VideoPluginHandle* h) {
+    if (!h) return 0;
+    size_t sum = 0;
+    for (const auto& s : h->slots)
+        if (s.vp) sum += s.vp->estimateMemoryBytes();
+    return sum;
+}
+
+static int findSlotByPathLocked(VideoPluginHandle* h, const char* path, bool includeActive,
+                                bool readyOnly) {
+    if (!h || !path) return -1;
+    for (int i = 0; i < (int)h->slots.size(); ++i) {
+        if (!includeActive && i == h->activeIdx) continue;
+        if (h->slots[i].path != path) continue;
+        if (readyOnly && h->slots[i].state != SlotState::Ready) continue;
+        return i;
+    }
+    return -1;
+}
+
+static int findSlotByPath(VideoPluginHandle* h, const char* path, bool includeActive) {
+    return findSlotByPathLocked(h, path, includeActive, false);
+}
+
+/// 续播：startTime>=0 跳到切出点；<0 表示无进度 → 从头。
+/// 已在目标附近则不 seek：absolute+exact 在高码率上会卡数秒（画面停在旧帧）。
+static void applyResumePosition(VideoPlayer* p, double startTime, bool forceSeek = false) {
+    if (!p) return;
+    const double target = (startTime >= 0.0) ? startTime : 0.0;
+    if (!forceSeek && p->firstFrameReady()) {
+        const double cur = p->position();
+        if (std::fabs(cur - target) < 0.5) {
+            dbgPrint("[视频] 续播跳过 seek (cur=%.2f target=%.2f)\n", cur, target);
+            return;
+        }
+    }
+    p->seek(target);
+}
+
+/// 驱逐最久未用的非活跃槽。持锁进入；shutdown/delete 必须在锁外，避免与退出 join 死锁。
+static void evictLruUntilMemoryOk(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk) {
+    if (!h) return;
+    while (!h->workerStop.load(std::memory_order_acquire) &&
+           !systemMemoryOk() && h->slots.size() > 1) {
+        int victim = -1;
+        uint64_t oldest = UINT64_MAX;
+        for (int i = 0; i < (int)h->slots.size(); ++i) {
+            if (i == h->activeIdx) continue;
+            if (h->slots[i].state == SlotState::Loading) continue;
+            if (h->slots[i].lastUsedMs < oldest) {
+                oldest = h->slots[i].lastUsedMs;
+                victim = i;
+            }
+        }
+        if (victim < 0) break;
+        PrefetchSlot& s = h->slots[victim];
+        size_t freed = s.vp ? s.vp->estimateMemoryBytes() : 0;
+        dbgPrint("[视频] 内存不足，驱逐预读槽#%d path=%s tracked=%.1fMB avail=%.1fMB reserve=%.1fMB\n",
+                 victim,
+                 (s.vp && !s.vp->currentPath().empty()) ? s.vp->currentPath().c_str() : "(empty)",
+                 freed / (1024.0 * 1024.0),
+                 systemAvailPhys() / (1024.0 * 1024.0),
+                 s_memReserveBytes / (1024.0 * 1024.0));
+        VideoPlayer* doomed = s.vp;
+        s.vp = nullptr;
+        h->slots.erase(h->slots.begin() + victim);
+        if (victim < h->activeIdx)
+            h->activeIdx--;
+        h->syncPlayerPtr();
+        lk.unlock();
+        if (doomed) {
+            try { doomed->shutdown(); } catch (...) {}
+            delete doomed;
+        }
+        lk.lock();
+    }
+}
+
+/// 找可复用的空闲槽（已 stop / 无路径），或在内存允许时新建
+static int acquireStandbySlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk) {
+    if (!h || !h->inited) return -1;
+    if (h->workerStop.load(std::memory_order_acquire)) return -1;
+
+    // 1) 复用已有 Idle/空路径 非活跃槽
+    for (int i = 0; i < (int)h->slots.size(); ++i) {
+        if (i == h->activeIdx) continue;
+        if (h->slots[i].state == SlotState::Loading) continue;
+        VideoPlayer* vp = h->slots[i].vp;
+        if (vp && (h->slots[i].state == SlotState::Idle || h->slots[i].path.empty())) {
+            h->touch(i);
+            return i;
+        }
+    }
+
+    // 2) 内存紧：先驱逐 LRU 再试复用
+    if (!systemMemoryOk())
+        evictLruUntilMemoryOk(h, lk);
+
+    if (h->workerStop.load(std::memory_order_acquire)) return -1;
+
+    for (int i = 0; i < (int)h->slots.size(); ++i) {
+        if (i == h->activeIdx) continue;
+        if (h->slots[i].state == SlotState::Loading) continue;
+        VideoPlayer* vp = h->slots[i].vp;
+        if (vp && (h->slots[i].state == SlotState::Idle || h->slots[i].path.empty())) {
+            h->touch(i);
+            return i;
+        }
+    }
+
+    // 3) 仍紧：复用最久未用的 Ready 槽（覆盖其文件）
+    if (!systemMemoryOk()) {
+        int victim = -1;
+        uint64_t oldest = UINT64_MAX;
+        for (int i = 0; i < (int)h->slots.size(); ++i) {
+            if (i == h->activeIdx) continue;
+            if (h->slots[i].state == SlotState::Loading) continue;
+            if (h->slots[i].lastUsedMs < oldest) {
+                oldest = h->slots[i].lastUsedMs;
+                victim = i;
+            }
+        }
+        if (victim >= 0) {
+            h->touch(victim);
+            return victim;
+        }
+        return -1;
+    }
+
+    // 4) need new instance: return -2, caller inits outside lock
+    return -2;
+}
+
+static int createStandbySlotUnlocked(VideoPluginHandle* h) {
+    if (!h || h->workerStop.load(std::memory_order_acquire)) return -1;
+    auto* vp = new VideoPlayer();
+    if (!vp->init(h->useDx11, true)) {
+        delete vp;
+        dbgPrint("[video] prefetch instance init failed\\n");
+        return -1;
+    }
+    if (h->workerStop.load(std::memory_order_acquire) || !systemMemoryOk()) {
+        dbgPrint("[video] prefetch init aborted: stop or below reserve\\n");
+        vp->shutdown();
+        delete vp;
+        return -1;
+    }
+    {
+        std::lock_guard<std::mutex> lk(h->poolMu);
+        if (h->workerStop.load(std::memory_order_acquire)) {
+            // 已进入退出：不要再挂进池
+        } else {
+            PrefetchSlot slot;
+            slot.vp = vp;
+            slot.lastUsedMs = nowMs();
+            slot.state = SlotState::Idle;
+            slot.path.clear();
+            h->slots.push_back(slot);
+            int idx = (int)h->slots.size() - 1;
+            dbgPrint("[video] prefetch pool size=%d tracked=%.1fMB avail=%.1fMB (~3s window)\\n",
+                     (int)h->slots.size(),
+                     poolTrackedBytes(h) / (1024.0 * 1024.0),
+                     systemAvailPhys() / (1024.0 * 1024.0));
+            return idx;
+        }
+    }
+    vp->shutdown();
+    delete vp;
+    return -1;
+}
+
+
+static bool promoteSlot(VideoPluginHandle* h, int toIdx, double startTime, bool startPaused) {
+    if (!h || toIdx < 0 || toIdx >= (int)h->slots.size() || toIdx == h->activeIdx)
+        return false;
+    VideoPlayer* from = h->active();
+    VideoPlayer* to = h->slots[toIdx].vp;
+    if (!from || !to) return false;
+
+    const int vol = from->volume();
+    const bool loop = from->loop();
+    const double speed = from->speed();
+
+    from->setPaused(true);
+    from->setVolume(0);
+    // 降级：只降渲染优先级，保留 demuxer 缓冲，来回切才能秒续
+    from->setStandbyMode(true, false);
+    const int demotedIdx = h->activeIdx;
+    h->touch(demotedIdx);
+
+    h->activeIdx = toIdx;
+    h->syncPlayerPtr();
+    s_activeHandle = h;
+    h->touch(toIdx);
+
+    to->setStandbyMode(false, true);
+    to->setDemuxerProfile(true); // 晋升后恢复完整 10s 播放预读
+    to->setVolume(vol);
+    to->setLoop(loop);
+    to->setSpeed(speed);
+    to->markFileChanged();
+    // 预读槽若已停在续播点，禁止再 exact seek（否则卡几秒才动）
+    applyResumePosition(to, startTime, false);
+    to->setPaused(startPaused);
+
+    // 降级槽保留切出点附近 ~3 秒内容，便于来回切换
+    h->slots[demotedIdx].path = from->currentPath();
+    h->slots[demotedIdx].state = SlotState::Ready;
+    h->slots[toIdx].path = to->currentPath();
+    h->slots[toIdx].state = SlotState::Idle;
+
+    dbgPrint("[视频] 预读命中 swap -> #%d %s resume=%.2f pool=%zu\n",
+             toIdx, to->currentPath().c_str(), startTime, h->slots.size());
+    return true;
+}
+
+static void markSlotIdleLocked(VideoPluginHandle* h, int slot, VideoPlayer* vp) {
+    if (!h || slot < 0 || slot >= (int)h->slots.size()) return;
+    if (h->slots[slot].vp != vp) return;
+    h->slots[slot].state = SlotState::Idle;
+    h->slots[slot].path.clear();
+}
+
+static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double startTime) {
+    if (!h || path.empty()) return;
+    if (h->workerStop.load(std::memory_order_acquire) || !h->inited) return;
+
+    VideoPlayer* vp = nullptr;
+    int slot = -1;
+    {
+        std::unique_lock<std::mutex> lk(h->poolMu);
+        if (h->workerStop.load(std::memory_order_acquire) || !h->inited) return;
+
+        VideoPlayer* active = h->active();
+        if (active && active->currentPath() == path) return;
+
+        int existing = findSlotByPath(h, path.c_str(), false);
+        if (existing >= 0) {
+            PrefetchSlot& s = h->slots[existing];
+            if (s.state == SlotState::Loading) return;
+            if (s.vp) {
+                applyResumePosition(s.vp, startTime);
+                s.vp->setPaused(true);
+                s.vp->setVolume(0);
+                s.state = SlotState::Ready;
+                s.path = path;
+                h->touch(existing);
+            }
+            return;
+        }
+
+        slot = acquireStandbySlot(h, lk);
+        if (slot == -2) {
+            // 锁外新建
+        } else if (slot < 0) {
+            return;
+        } else {
+            vp = h->slots[slot].vp;
+            h->slots[slot].state = SlotState::Loading;
+            h->slots[slot].path = path;
+        }
+    }
+
+    if (h->workerStop.load(std::memory_order_acquire)) {
+        if (vp) {
+            std::lock_guard<std::mutex> lk(h->poolMu);
+            markSlotIdleLocked(h, slot, vp);
+        }
+        return;
+    }
+
+    if (slot == -2) {
+        slot = createStandbySlotUnlocked(h);
+        if (slot < 0) return;
+        std::lock_guard<std::mutex> lk(h->poolMu);
+        if (slot >= (int)h->slots.size() || h->workerStop.load(std::memory_order_acquire))
+            return;
+        vp = h->slots[slot].vp;
+        h->slots[slot].state = SlotState::Loading;
+        h->slots[slot].path = path;
+    }
+
+    if (!vp || h->workerStop.load(std::memory_order_acquire)) {
+        if (vp) {
+            std::lock_guard<std::mutex> lk(h->poolMu);
+            markSlotIdleLocked(h, slot, vp);
+        }
+        return;
+    }
+
+    // 锁外 loadFile：只暖开续播点附近 ~3 秒
+    vp->setStandbyMode(true);
+    vp->setDemuxerProfile(false);
+    bool ok = false;
+    try {
+        ok = vp->loadFile(path, startTime, true);
+    } catch (...) {
+        ok = false;
+    }
+
+    std::unique_lock<std::mutex> lk(h->poolMu);
+    if (slot < 0 || slot >= (int)h->slots.size() || h->slots[slot].vp != vp) return;
+    if (h->workerStop.load(std::memory_order_acquire) || !ok) {
+        try { vp->stop(); } catch (...) {}
+        markSlotIdleLocked(h, slot, vp);
+        return;
+    }
+    h->slots[slot].state = SlotState::Ready;
+    h->slots[slot].path = path;
+    h->touch(slot);
+    if (!systemMemoryOk()) {
+        h->slots[slot].lastUsedMs = UINT64_MAX / 2;
+        evictLruUntilMemoryOk(h, lk);
+    }
+    dbgPrint("[视频] 预读就绪 #%d %s @%.2f (~3s) inst=%.1fMB\n",
+             slot, path.c_str(), startTime,
+             vp->estimateMemoryBytes() / (1024.0 * 1024.0));
+}
+
+static void prefetchWorkerMain(VideoPluginHandle* h) {
+    while (!h->workerStop.load(std::memory_order_acquire)) {
+        PrefetchReq req;
+        {
+            std::unique_lock<std::mutex> lk(h->qMu);
+            h->qCv.wait(lk, [&] {
+                return h->workerStop.load(std::memory_order_acquire) || !h->q.empty();
+            });
+            if (h->workerStop.load(std::memory_order_acquire)) break;
+            req = std::move(h->q.front());
+            h->q.pop_front();
+        }
+        try {
+            prefetchDoSync(h, req.path, req.startTime);
+        } catch (...) {
+            dbgPrint("[视频] 预读线程异常\n");
+        }
+    }
+}
+
+static void ensurePrefetchWorker(VideoPluginHandle* h) {
+    if (!h || h->workerStarted.load(std::memory_order_acquire)) return;
+    bool expected = false;
+    if (!h->workerStarted.compare_exchange_strong(expected, true)) return;
+    h->workerStop.store(false, std::memory_order_release);
+    h->worker = std::thread(prefetchWorkerMain, h);
+}
+
+static void stopPrefetchWorker(VideoPluginHandle* h) {
+    if (!h || !h->workerStarted.load(std::memory_order_acquire)) return;
+    h->workerStop.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(h->qMu);
+        h->q.clear();
+    }
+    h->qCv.notify_all();
+
+    // 尽量打断进行中的 load（勿在持 poolMu 时 join worker）
+    std::vector<VideoPlayer*> abortList;
+    {
+        std::unique_lock<std::mutex> lk(h->poolMu, std::try_to_lock);
+        if (lk.owns_lock()) {
+            for (auto& s : h->slots) {
+                if (s.state == SlotState::Loading && s.vp)
+                    abortList.push_back(s.vp);
+            }
+        }
+    }
+    for (VideoPlayer* vp : abortList) {
+        try { vp->stop(); } catch (...) {}
+    }
+
+    if (h->worker.joinable()) h->worker.join();
+    h->workerStarted.store(false, std::memory_order_release);
+}
 
 extern "C" {
 
 VideoPluginHandle* vp_create() {
+    captureStartupMemoryBudget();
     auto* h = new VideoPluginHandle;
-    h->player = new VideoPlayer();
-    // Multi-instance: do not steal the playback active slot from an existing handle.
+    PrefetchSlot s;
+    s.vp = new VideoPlayer();
+    s.lastUsedMs = nowMs();
+    h->slots.push_back(s);
+    h->activeIdx = 0;
+    h->syncPlayerPtr();
     if (!s_activeHandle)
         s_activeHandle = h;
     return h;
@@ -91,9 +566,22 @@ void vp_destroy(VideoPluginHandle* h) {
     if (s_activeHandle == h)
         s_activeHandle = nullptr;
     try {
-        if (h->player) {
-            h->player->shutdown();
-            delete h->player;
+        h->inited = false;
+        stopPrefetchWorker(h);
+        std::vector<VideoPlayer*> players;
+        {
+            std::lock_guard<std::mutex> lk(h->poolMu);
+            for (auto& s : h->slots) {
+                players.push_back(s.vp);
+                s.vp = nullptr;
+            }
+            h->slots.clear();
+            h->player = nullptr;
+        }
+        for (VideoPlayer* vp : players) {
+            if (!vp) continue;
+            try { vp->shutdown(); } catch (...) {}
+            delete vp;
         }
     } catch (...) {
         dbgPrint("[插件] vp_destroy 异常(已捕获)\n");
@@ -102,9 +590,20 @@ void vp_destroy(VideoPluginHandle* h) {
 }
 
 bool vp_init(VideoPluginHandle* h, bool useDx11) {
-    if (!h || !h->player) return false;
+    if (!h || h->slots.empty() || !h->slots[0].vp) return false;
     try {
-        return h->player->init(useDx11);
+        captureStartupMemoryBudget();
+        h->useDx11 = useDx11;
+        if (!h->slots[0].vp->init(useDx11, false))
+            return false;
+        h->activeIdx = 0;
+        h->syncPlayerPtr();
+        h->touch(0);
+        h->inited = true;
+        ensurePrefetchWorker(h);
+        dbgPrint("[视频] 播放实例已初始化；异步预读池（每槽续播点~3秒，保留启动空闲30%%=%.1fMB）\n",
+                 s_memReserveBytes / (1024.0 * 1024.0));
+        return true;
     } catch (const std::exception& e) {
         dbgPrint("[插件] vp_init 异常: %s\n", e.what());
         return false;
@@ -115,17 +614,69 @@ bool vp_init(VideoPluginHandle* h, bool useDx11) {
 }
 
 void vp_shutdown(VideoPluginHandle* h) {
-    if (!h || !h->player) return;
-    try { h->player->shutdown(); }
-    catch (...) { dbgPrint("[插件] vp_shutdown 异常(已捕获)\n"); }
+    if (!h) return;
+    try {
+        h->inited = false;
+        stopPrefetchWorker(h);
+        // 只保留活跃槽对象，其余预读实例在锁外销毁，避免持锁 join 渲染线程
+        std::vector<VideoPlayer*> extras;
+        VideoPlayer* keep = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(h->poolMu);
+            if (!h->slots.empty()) {
+                int keepIdx = h->activeIdx;
+                if (keepIdx < 0 || keepIdx >= (int)h->slots.size())
+                    keepIdx = 0;
+                keep = h->slots[keepIdx].vp;
+                h->slots[keepIdx].vp = nullptr;
+                for (int i = 0; i < (int)h->slots.size(); ++i) {
+                    if (h->slots[i].vp) {
+                        extras.push_back(h->slots[i].vp);
+                        h->slots[i].vp = nullptr;
+                    }
+                }
+                h->slots.clear();
+                PrefetchSlot s;
+                s.vp = keep;
+                s.state = SlotState::Idle;
+                s.path.clear();
+                s.lastUsedMs = nowMs();
+                h->slots.push_back(s);
+                h->activeIdx = 0;
+                h->syncPlayerPtr();
+            }
+        }
+        for (VideoPlayer* vp : extras) {
+            if (!vp) continue;
+            try { vp->shutdown(); } catch (...) {}
+            delete vp;
+        }
+        if (keep) {
+            try { keep->shutdown(); } catch (...) {}
+        }
+    } catch (...) { dbgPrint("[插件] vp_shutdown 异常(已捕获)\n"); }
 }
 
 bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool startPaused) {
     if (!h || !h->player || !path) return false;
     try {
-        // Playback load marks this handle as the active instance for cover/lyrics hooks.
         s_activeHandle = h;
-        return h->player->loadFile(path, startTime, startPaused);
+        {
+            std::lock_guard<std::mutex> lk(h->poolMu);
+            // 仅 Ready 槽可秒切；Loading 中则冷加载，避免等预读线程
+            int hit = findSlotByPathLocked(h, path, false, true);
+            if (hit >= 0 && promoteSlot(h, hit, startTime, startPaused))
+                return true;
+        }
+        h->player->setDemuxerProfile(true);
+        bool ok = h->player->loadFile(path, startTime, startPaused);
+        if (ok) {
+            std::lock_guard<std::mutex> lk(h->poolMu);
+            h->slots[h->activeIdx].path = path;
+            h->slots[h->activeIdx].state = SlotState::Idle;
+            h->touch(h->activeIdx);
+        }
+        return ok;
     } catch (const std::exception& e) {
         dbgPrint("[插件] vp_load_file 异常: %s\n", e.what());
         return false;
@@ -133,6 +684,45 @@ bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool
         dbgPrint("[插件] vp_load_file 未知异常\n");
         return false;
     }
+}
+
+void vp_prefetch_clear(VideoPluginHandle* h) {
+    if (!h) return;
+    std::lock_guard<std::mutex> lk(h->qMu);
+    h->q.clear();
+}
+
+void vp_prefetch(VideoPluginHandle* h, const char* path, double startTime) {
+    if (!h || !h->inited || !path || !path[0]) return;
+    ensurePrefetchWorker(h);
+    try {
+        PrefetchReq req{std::string(path), startTime};
+        std::lock_guard<std::mutex> lk(h->qMu);
+        for (auto it = h->q.begin(); it != h->q.end(); ++it) {
+            if (it->path == path) {
+                it->startTime = startTime;
+                PrefetchReq moved = std::move(*it);
+                h->q.erase(it);
+                h->q.push_front(std::move(moved));
+                h->qCv.notify_one();
+                return;
+            }
+        }
+        h->q.push_front(std::move(req));
+        while (h->q.size() > 8)
+            h->q.pop_back();
+        h->qCv.notify_one();
+    } catch (...) {
+        dbgPrint("[插件] vp_prefetch 未知异常\n");
+    }
+}
+
+void vp_stop(VideoPluginHandle* h) {
+    if (!h) return;
+    try {
+        // 切到静止图：停活跃；预读槽保留（仍受内存驱逐）
+        if (h->player) h->player->stop();
+    } catch (...) {}
 }
 
 bool vp_render_to_fbo(VideoPluginHandle* h, unsigned int fbo, int w, int hgt) {
@@ -219,10 +809,6 @@ void vp_set_paused(VideoPluginHandle* h, bool paused) {
 bool vp_is_paused(VideoPluginHandle* h) {
     if (!h || !h->player) return false;
     try { return h->player->isPaused(); } catch(...) { return false; }
-}
-
-void vp_stop(VideoPluginHandle* h) {
-    if (h && h->player) try { h->player->stop(); } catch(...) {}
 }
 
 double vp_duration(VideoPluginHandle* h) {

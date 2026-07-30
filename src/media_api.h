@@ -44,6 +44,22 @@ inline bool loadFile(const std::string& path, double startTime = -1.0, bool star
     return vf && vh && vf->load_file ? vf->load_file(vh, path.c_str(), startTime, startPaused) : false;
 }
 
+/// Warm standby mpv instance(s) with neighbor media (paused, resume pos).
+/// Each slot only demuxes ~3s around the resume point. Pool grows by free RAM.
+inline void prefetch(const std::string& path, double startTime = -1.0) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->prefetch || path.empty()) return;
+    mpv->prefetch((VideoPluginHandle*)vh, path.c_str(), startTime);
+}
+
+inline void prefetchClear() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->prefetch_clear) return;
+    mpv->prefetch_clear((VideoPluginHandle*)vh);
+}
+
 // ---- Rendering ----
 inline bool renderToFBO(unsigned int fbo, int w, int hgt) {
     auto* vf = plugins().videoFuncs();

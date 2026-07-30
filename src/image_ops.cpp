@@ -33,6 +33,53 @@ extern render::Backend* g_backend;
 
 static double getTimeNow() { return platformGetTime(); }
 
+// 最近一次方向键/滚轮导航方向，用于优先预读下一文件
+static int s_lastNavDir = 1;
+
+static bool isMediaPath(const fs::path& p) {
+    if (ImageList::isVideoFile(p) || ImageList::isMusicFile(p)) return true;
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+    return ext == ".gif";
+}
+
+static void prefetchNeighborMedia(int preferDir) {
+    auto& v = g_viewer;
+    if (!v.mediaInitialized || !media::available() || v.images.empty()) return;
+    const int n = (int)v.images.size();
+    if (n <= 1) return;
+    const int cur = v.images.currentIndex();
+
+    auto enqueue = [&](const std::string& path, const fs::path& fspath) {
+        if (path.empty() || path == v.currentSource) return;
+        if (!isMediaPath(fspath)) return;
+        double startTime = -1.0;
+        if (!ImageList::isMusicFile(fspath)) {
+            auto it = v.videoPositions.find(path);
+            if (it != v.videoPositions.end())
+                startTime = it->second;
+        }
+        media::prefetch(path, startTime);
+    };
+
+    // 清掉过期预读任务，只保留本轮邻居
+    media::prefetchClear();
+
+    if (!g_prevSource.empty())
+        enqueue(g_prevSource, utf8ToPath(g_prevSource));
+
+    // 只预读附近几个文件（各槽内再只缓冲续播点附近约 3 秒）
+    constexpr int kNear = 3;
+    const int dir0 = preferDir >= 0 ? 1 : -1;
+    for (int step = 1; step <= kNear && step < n; ++step) {
+        const int iFwd = ((cur + dir0 * step) % n + n) % n;
+        enqueue(v.images.source(iFwd), v.images.entry(iFwd).path);
+        const int iBack = ((cur - dir0 * step) % n + n) % n;
+        if (iBack != iFwd)
+            enqueue(v.images.source(iBack), v.images.entry(iBack).path);
+    }
+}
+
 // ============================================================================
 // 导航
 // ============================================================================
@@ -52,9 +99,15 @@ void showImage(int idx) {
         return;
     }
 
-
-
+    const int oldIdx = v.images.currentIndex();
     idx = v.images.setCurrentIndex(idx);
+    // 推断导航方向，供媒体预读优先下一侧
+    if (idx != oldIdx && !v.images.empty()) {
+        const int n = (int)v.images.size();
+        const int fwd = (idx - oldIdx + n) % n;
+        const int back = (oldIdx - idx + n) % n;
+        s_lastNavDir = (fwd <= back) ? 1 : -1;
+    }
 
     if (!v.currentSource.empty()) g_prevSource = v.currentSource;
     std::string newSource = v.images.source(idx);
@@ -295,7 +348,7 @@ void showImage(int idx) {
     v.needsUpdate = true;
     v.mouseWasOnImage = false;
 
-    // 后台预加载队列
+    // 后台预加载队列（图片像素；视频由 media::prefetch 多实例池预读）
     size_t memBudget = getMemoryBudget();
     int dynPreload = (int)(memBudget / (50 * 1024 * 1024));
     if (dynPreload < 3) dynPreload = 3;
@@ -303,12 +356,17 @@ void showImage(int idx) {
     auto preload = v.images.preloadOrder(dynPreload);
     for (int pidx : preload) enqueuePreload(v.images.source(pidx));
 
+    // 视频/音乐/GIF：按距离预读邻居（池容量只受启动空闲内存30%保留约束）
+    if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.mediaInitialized)
+        prefetchNeighborMedia(s_lastNavDir);
+
     // 音乐文件不显示信息栏
     if (!v.isMusic) v.showInfoBar();
 }
 
 void showImageSkipSmall(int direction) {
     if (g_viewer.images.empty()) return;
+    s_lastNavDir = (direction >= 0) ? 1 : -1;
     int n = (int)g_viewer.images.size();
     int nextIdx = ((g_viewer.images.currentIndex() + direction) % n + n) % n;
     showImage(nextIdx);

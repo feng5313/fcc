@@ -20,7 +20,8 @@ public:
 
     // useDx11=true: create SW render context (for DX11 backend)
     // useDx11=false: create OpenGL render context (for GL backend)
-    bool init(bool useDx11 = false);
+    // standby=true: lighter demuxer + normal-priority render thread (prefetch slot)
+    bool init(bool useDx11 = false, bool standby = false);
     void shutdown();
 
     bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false);
@@ -32,6 +33,23 @@ public:
     bool hasAudio() const { return m_hasAudio; }
     bool fileChanged() const { return m_fileChanged; }
     bool firstFrameReady() const { return m_firstFrameReady; }
+    bool fileLoaded() const { return m_fileLoaded; }
+    const std::string& currentPath() const { return m_currentPath; }
+    /// After promote-from-prefetch: force renderer to pick up new dims/frame.
+    void markFileChanged() { m_fileChanged = true; }
+    /// Playback vs prefetch demuxer budget (applies to the next opened file).
+    void setDemuxerProfile(bool playback);
+    /// Promote/demote between playback and prefetch slot (priority + demuxer).
+    /// adjustDemuxer=false：仅改线程优先级（降级已加载实例时勿缩 demuxer，否则切回卡顿）。
+    void setStandbyMode(bool standby, bool adjustDemuxer = true);
+    bool standbyMode() const { return m_standby; }
+
+    /// 估算本实例占用（不调用 mpv API，避免与渲染线程死锁）
+    size_t estimateMemoryBytes() const;
+    /// 由渲染线程刷新解码器/缓存占用缓存（可调 mpv）
+    void refreshMemoryEstimateFromMpv();
+    /// 初始化时测得的空实例基线（含 libmpv/render）
+    size_t baseOverheadBytes() const { return m_baseOverheadBytes; }
 
     int frameW() const { return m_frameW; }
     int frameH() const { return m_frameH; }
@@ -116,6 +134,12 @@ private:
     bool m_eofReached = false;
     // loadFile 期间临时把 volume 置 0，避免 keep-open 旧文件解暂停 / AO 重配时爆音
     bool m_volumeMutedForLoad = false;
+    bool m_standby = false;
+    std::string m_currentPath;
+    size_t m_baseOverheadBytes = 0; // init 前后工作集差值
+    // 由渲染线程更新；主线程只读，禁止在此路径调 mpv_get_property（会死锁）
+    std::atomic<size_t> m_cachedDecMem{0};
+    std::atomic<size_t> m_cachedDemuxBytes{0};
 
     mpv_handle* m_mpv = nullptr;
     mpv_render_context* m_mpvGl = nullptr;

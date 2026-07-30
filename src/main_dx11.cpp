@@ -29,6 +29,7 @@
 #include "render_backend.h"
 #include "renderer.h"
 #include "settings_ui.h"
+#include "file_write_guard.h"
 #include "texture_cache.h"
 #include "font_registry.h"
 #include "particle/particle_ui.h"
@@ -219,6 +220,10 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   // Track keys BEFORE ImGui so keybinds see physical edges even when ImGui
   // consumes the message.
   switch (msg) {
+  case WM_CLOSE:
+    // 最先处理：不要让 ImGui / DestroyWindow / 当前帧拖住退出
+    fccForceExitNow(200);
+    return 0;
   case WM_KEYDOWN:
   case WM_SYSKEYDOWN:
     inputOnKeyMessage((int)wParam, true, (lParam & (1 << 30)) != 0);
@@ -242,12 +247,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
     return true;
   switch (msg) {
-  case WM_CLOSE:
-    dbgPrint("[窗口] 收到WM_CLOSE\n");
-    DestroyWindow(hWnd);
-    return 0;
   case WM_DESTROY:
-    dbgPrint("[窗口] 收到WM_DESTROY\n");
     ::PostQuitMessage(0);
     return 0;
   case WM_DPICHANGED: {
@@ -1436,14 +1436,13 @@ int main(int argc, char **argv) {
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
       if (msg.message == WM_QUIT) {
-        dbgPrint("[窗口] 收到WM_QUIT\n");
-        running = false;
-        g_viewer.shouldExit = true;
+        dbgPrint("[窗口] 收到WM_QUIT → 强制退出\n");
+        fccForceExitNow(200);
       }
     }
     tPump = platformGetTime() - _tPumpStart;
     if (g_viewer.shouldExit)
-      break;
+      fccForceExitNow(200);
 
     double curTime = platformGetTime();
 
@@ -1456,6 +1455,9 @@ int main(int argc, char **argv) {
     processWin32Input(curTime, &inputBreak);
     tInput = inputBreak.kbMouseSec;
     tCursor = inputBreak.cursorSec;
+    // Esc/菜单退出：绝不能再跑本帧物理/视频/Present（可卡数秒）
+    if (g_viewer.shouldExit)
+      fccForceExitNow(200);
 
     // ── 剩余帧逻辑 (粒子/导航/渲染/物理/Present) ──
     try {
@@ -2483,50 +2485,6 @@ int main(int argc, char **argv) {
     }
   }
 
-  // ============================================================================
-  // 清理
-  // ============================================================================
-  double cleanupStart = platformGetTime();
-  dbgPrint("[fcc] 清理开始\n");
-  if (g_viewer.mediaInitialized) {
-    media::shutdown();
-    g_viewer.mediaInitialized = false;
-  }
-  plugins().unload();
-  stopPreloader();
-
-  if (glParticleCtx) {
-    glfwMakeContextCurrent(glParticleCtx);
-    particleInteropClose(s_particleInterop);
-    glfwMakeContextCurrent(nullptr);
-    glfwDestroyWindow(glParticleCtx);
-    glParticleCtx = nullptr;
-  }
-
-  if (render::g_backend) {
-    if (g_mesh != render::INVALID_MESH)
-      render::g_backend->destroyMesh(g_mesh);
-    render::g_backend->shutdown();
-    render::destroyBackend(render::g_backend);
-    render::g_backend = nullptr;
-  }
-
-  for (auto &[k, t] : g_textureCache) {
-    if (t.id)
-      dx11DestroyTexture(t.id);
-  }
-
-  fxcurvemask::shutdown();
-  dx11ripples::shutdown();
-
-  ImGui_ImplDX11_Shutdown();
-  ImGui_ImplWin32_Shutdown();
-  ImGui::DestroyContext();
-  delete[] g_pixelBuffer;
-
-  dx11Shutdown();
-  cleanupPlatformWin32();
-  dbgPrint("[fcc] 清理完成: %.0fms\n", (platformGetTime() - cleanupStart) * 1000);
-  // Force terminate all threads (some detached threads may prevent clean exit)
-  ExitProcess(0);
+  // 兜底（正常路径已在 WM_CLOSE / WM_QUIT 里 ExitProcess）
+  fccForceExitNow(200);
 }

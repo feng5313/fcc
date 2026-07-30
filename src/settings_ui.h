@@ -12,6 +12,12 @@ void settingsInit(const std::string& exeDir);
 // Save settings to fcc.json
 void settingsSave();
 
+// Flush dirty config to disk (for instant exit before ExitProcess)
+void settingsFlushPending();
+
+/// 刷盘（最多 waitMs）后立刻结束进程。不返回。
+[[noreturn]] void fccForceExitNow(int waitMs = 400);
+
 // Render right-click context menu (call inside ImGui frame)
 // Returns true if a menu item was clicked (consumes the right-click)
 void renderContextMenu();

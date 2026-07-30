@@ -7,6 +7,7 @@
 #include "viewer.h"
 #include "image_decoder.h"
 #include "config.h"
+#include "file_write_guard.h"
 #include "log.h"
 
 #ifdef _WIN32
@@ -214,6 +215,7 @@ static bool encodeViaFfmpeg(const std::wstring& outPath, const uint8_t* rgba,
 // ============================================================================
 static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
                      int w, int h, Fmt fmt, int jpegQ, std::string& errMsg) {
+    FileWriteGuard writeGuard;
     bool ok = false;
     int comp = 4;
 

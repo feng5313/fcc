@@ -20,7 +20,7 @@ struct Params {
     float perturbance = 0.03f;
     float strengthScale = 1.0f;
     float damp = 0.995f;
-    // 0=俯视; 1=半高三角显示 + 波纹为宽1×高1/6内接椭圆
+    // 0=俯视圆波; 1=半高三角显示; 波纹外形扁为宽1×高1/6 (高度场仍全分辨率, 仅落点椭圆)
     float perspective = 1.0f;
     int resolution = 256;
 };
