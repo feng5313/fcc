@@ -37,8 +37,12 @@ void registerOneExtension(const std::string& exePath, const std::string& ext);
 // 取消单个扩展名关联
 void unregisterOneExtension(const std::string& ext);
 
-// 清理旧版残留（icc.* ProgID、MuiCache 英文名等），并按系统语言刷新关联显示名
+// 清理旧版残留（icc.* ProgID、MuiCache 英文名等），并按系统语言刷新关联显示名。
+// 一次性执行：完成后写入标记，后续启动不再后台触碰文件关联 / 广播壳刷新。
 void cleanupLegacyAssociations();
+
+// 同步补全尚未关联的扩展名（已关联则跳过；无新增不刷壳）。供「自动」启动路径调用。
+void ensureFileAssociations(const std::string& exePath, bool includeVideoMusic);
 
 // 注册/取消右键上下文菜单（"用 fcc 打开"）
 // 注册到所有支持的媒体文件类型上

@@ -448,13 +448,13 @@ int main(int argc, char **argv) {
   if (!inputIsMusic)
     g_viewer.showInfoBar();
 
-  // ---- 文件关联注册（严格异步后台，绝不拖慢首图） ----
-  // 首先清理旧版 icc.* 注册表残留（icc→fcc 改名兼容），然后注册新关联
-  // 清理旧版 icc.* 注册表残留
+  // ---- 文件关联：一次性清理旧版残留；「自动」开启时补全未关联类型 ----
   {
     std::string fccExe = getFccExePath();
     if (!fccExe.empty()) {
       cleanupLegacyAssociations();
+      if (g_config.autoAssociate)
+        ensureFileAssociations(fccExe, plugins().mpvAvailable());
     }
   }
 

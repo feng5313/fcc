@@ -1168,13 +1168,17 @@ int main(int argc, char **argv) {
       ensureParticleSystem(openParticle);
   }
 
-  // ---- 文件关联：异步清理旧版 icc.* 注册表残留 ----
+  // ---- 文件关联：一次性清理旧版残留；「自动」开启时异步补全未关联类型 ----
   {
     std::string fccExe = getFccExePath();
     if (!fccExe.empty()) {
-      std::thread([fccExe]() {
+      bool doAuto = g_config.autoAssociate;
+      bool mpvOk = plugins().mpvAvailable();
+      std::thread([fccExe, doAuto, mpvOk]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         cleanupLegacyAssociations();
+        if (doAuto)
+          ensureFileAssociations(fccExe, mpvOk);
       }).detach();
     }
   }

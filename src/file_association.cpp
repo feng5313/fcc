@@ -90,15 +90,29 @@ static void regSetString(HKEY hKey, const wchar_t* name, const wchar_t* data) {
         static_cast<DWORD>((wcslen(data) + 1) * sizeof(wchar_t)));
 }
 
+// 仅当值不同时写入，返回是否实际修改了注册表
+static bool regSetStringIfChanged(HKEY hKey, const wchar_t* name, const wchar_t* data) {
+    wchar_t cur[512] = {};
+    DWORD len = sizeof(cur);
+    DWORD type = 0;
+    LONG r = RegQueryValueExW(hKey, name, nullptr, &type,
+                              reinterpret_cast<BYTE*>(cur), &len);
+    if (r == ERROR_SUCCESS && type == REG_SZ && wcscmp(cur, data) == 0)
+        return false;
+    regSetString(hKey, name, data);
+    return true;
+}
+
 // 写入 HKCU\Software\Classes\Applications\fcc.exe 的 FriendlyAppName（打开方式列表）
-static void registerFccFriendlyAppName(const std::wstring& exePath) {
+// 返回是否写入了新值
+static bool registerFccFriendlyAppName(const std::wstring& exePath) {
     const wchar_t* appKey = L"Software\\Classes\\Applications\\fcc.exe";
     HKEY hKey;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, appKey, 0, nullptr, 0,
-                        KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS)
-        return;
+                        KEY_READ | KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS)
+        return false;
     std::wstring name = getLocalizedAppName();
-    regSetString(hKey, L"FriendlyAppName", name.c_str());
+    bool dirty = regSetStringIfChanged(hKey, L"FriendlyAppName", name.c_str());
     RegCloseKey(hKey);
 
     // 同步 open\command，避免残留指向旧路径
@@ -106,32 +120,36 @@ static void registerFccFriendlyAppName(const std::wstring& exePath) {
         HKEY hCmd;
         if (RegCreateKeyExW(HKEY_CURRENT_USER,
                             L"Software\\Classes\\Applications\\fcc.exe\\shell\\open\\command",
-                            0, nullptr, 0, KEY_WRITE, nullptr, &hCmd, nullptr) == ERROR_SUCCESS) {
+                            0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &hCmd, nullptr) == ERROR_SUCCESS) {
             std::wstring cmd = L"\"" + exePath + L"\" \"%1\"";
-            regSetString(hCmd, nullptr, cmd.c_str());
+            dirty |= regSetStringIfChanged(hCmd, nullptr, cmd.c_str());
             RegCloseKey(hCmd);
         }
     }
+    return dirty;
 }
 
 // 更新已存在的 fcc.* ProgID 默认显示名（不改动 UserChoice / 命令）
-static void updateProgIdDisplayName(const std::wstring& ext, const std::wstring& title) {
+static bool updateProgIdDisplayName(const std::wstring& ext, const std::wstring& title) {
     std::wstring progIdPath = L"Software\\Classes\\" + getProgIdForExt(ext);
     HKEY hKey;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, progIdPath.c_str(), 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
-        regSetString(hKey, nullptr, title.c_str());
-        RegCloseKey(hKey);
-    }
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, progIdPath.c_str(), 0,
+                      KEY_QUERY_VALUE | KEY_SET_VALUE, &hKey) != ERROR_SUCCESS)
+        return false;
+    bool dirty = regSetStringIfChanged(hKey, nullptr, title.c_str());
+    RegCloseKey(hKey);
+    return dirty;
 }
 
 // 清理 MuiCache 中旧英文应用名残留（中文系统上 Task Manager / 打开方式会缓存 FileDescription）
-static void cleanupLegacyFriendlyAppNameMuiCache() {
+// 返回是否删除了任何值
+static bool cleanupLegacyFriendlyAppNameMuiCache() {
     const wchar_t* muiPath =
         L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache";
     HKEY hKey;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, muiPath, 0,
                       KEY_READ | KEY_SET_VALUE, &hKey) != ERROR_SUCCESS)
-        return;
+        return false;
 
     // 先收集再删除，避免枚举中途改键
     std::vector<std::wstring> toDelete;
@@ -176,6 +194,7 @@ static void cleanupLegacyFriendlyAppNameMuiCache() {
 
     if (!toDelete.empty())
         dbgPrint("[关联] 清理了 %d 条 MuiCache FriendlyAppName 残留\n", (int)toDelete.size());
+    return !toDelete.empty();
 }
 
 // ============================================================================
@@ -802,8 +821,9 @@ bool isExtAssociatedWithFcc(const std::string& ext) {
 // ============================================================================
 // 清理旧版 icc.* ProgID 残留（从 icc 改名为 fcc 的一次性迁移）
 // 删除所有 icc.<ext> ProgID 键，以及 .ext 默认值指向 icc.* 的关联
+// 返回是否实际修改了注册表（调用方决定是否 notifyShell）
 // ============================================================================
-static void cleanupLegacyIccProgIds() {
+static bool cleanupLegacyIccProgIds() {
     // 合并所有扩展名列表
     const char* const allExts[] = {
         "jpg", "jpeg", "png", "gif", "webp", "bmp", "tga",
@@ -858,18 +878,19 @@ static void cleanupLegacyIccProgIds() {
     }
 
     // 清理 HKCU\Software\Classes\Applications\icc.exe
-    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\icc.exe");
+    if (RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\icc.exe") == ERROR_SUCCESS)
+        cleaned++;
 
-    if (cleaned > 0) {
-        notifyShell();
+    if (cleaned > 0)
         dbgPrint("[关联] 清理了 %d 个旧版 icc.* 注册表残留\n", cleaned);
-    }
+    return cleaned > 0;
 }
 
 // 刷新已注册关联的显示名 + Applications FriendlyAppName（中文系统 → 风吹吹）
-static void refreshAssociationDisplayNames(const std::wstring& exePath) {
+// 返回是否实际写入了注册表
+static bool refreshAssociationDisplayNames(const std::wstring& exePath) {
     std::wstring title = getLocalizedAppName();
-    registerFccFriendlyAppName(exePath);
+    bool dirty = registerFccFriendlyAppName(exePath);
 
     const char* const allExts[] = {
         "jpg", "jpeg", "png", "gif", "webp", "bmp", "tga",
@@ -882,18 +903,53 @@ static void refreshAssociationDisplayNames(const std::wstring& exePath) {
     };
     constexpr int kNumAll = sizeof(allExts) / sizeof(allExts[0]);
     for (int i = 0; i < kNumAll; i++)
-        updateProgIdDisplayName(toWStr(allExts[i]), title);
+        dirty |= updateProgIdDisplayName(toWStr(allExts[i]), title);
+    return dirty;
+}
+
+// 一次性迁移标记：安装/首次启动清理完成后，禁止每次打开再后台触碰关联注册表
+// 需要重新跑迁移时递增此版本号
+static constexpr DWORD kLegacyAssocCleanupVer = 1;
+
+static bool isLegacyAssocCleanupDone() {
+    HKEY hKey;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\fcc", 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        return false;
+    DWORD ver = 0, size = sizeof(ver), type = 0;
+    LONG r = RegQueryValueExW(hKey, L"LegacyAssocCleanupVer", nullptr, &type,
+                              reinterpret_cast<BYTE*>(&ver), &size);
+    RegCloseKey(hKey);
+    return r == ERROR_SUCCESS && type == REG_DWORD && ver >= kLegacyAssocCleanupVer;
+}
+
+static void markLegacyAssocCleanupDone() {
+    HKEY hKey;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\fcc", 0, nullptr, 0,
+                        KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS)
+        return;
+    DWORD ver = kLegacyAssocCleanupVer;
+    RegSetValueExW(hKey, L"LegacyAssocCleanupVer", 0, REG_DWORD,
+                   reinterpret_cast<const BYTE*>(&ver), sizeof(ver));
+    RegCloseKey(hKey);
 }
 
 void cleanupLegacyAssociations() {
-    cleanupLegacyIccProgIds();
-    cleanupLegacyFriendlyAppNameMuiCache();
+    // 安装后禁止每次启动后台全自动触碰文件关联：
+    // 仅做一次性旧版残留迁移；无变更不广播 SHCNE_ASSOCCHANGED（避免桌面图标闪烁）
+    if (isLegacyAssocCleanupDone())
+        return;
 
-    // 用当前语言刷新 ProgID / FriendlyAppName（中文 → 风吹吹）
+    bool dirty = false;
+    dirty |= cleanupLegacyIccProgIds();
+    dirty |= cleanupLegacyFriendlyAppNameMuiCache();
+
     wchar_t exeBuf[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
-    refreshAssociationDisplayNames(exeBuf);
-    notifyShell();
+    dirty |= refreshAssociationDisplayNames(exeBuf);
+
+    markLegacyAssocCleanupDone();
+    if (dirty)
+        notifyShell();
 }
 
 void registerOneExtension(const std::string& exePath, const std::string& ext) {
@@ -997,6 +1053,16 @@ static void doRegisterBatch(const std::string& exePath, const char* const* exts,
     dbgPrint("[关联] 注册了 %d/%d 个新扩展名\n", registered, count);
 }
 
+void ensureFileAssociations(const std::string& exePath, bool includeVideoMusic) {
+    if (exePath.empty())
+        return;
+    doRegisterBatch(exePath, kImageExts, kNumImageExts);
+    if (includeVideoMusic) {
+        doRegisterBatch(exePath, kVideoExts, kNumVideoExts);
+        doRegisterBatch(exePath, kMusicExts, kNumMusicExts);
+    }
+}
+
 static void doUnregisterBatch(const char* const* exts, int count) {
     for (int i = 0; i < count; i++)
         deleteShellExtensionInfo(toWStr(exts[i]));
@@ -1064,6 +1130,7 @@ bool isExtAssociatedWithFcc(const std::string&) { return false; }
 void registerOneExtension(const std::string&, const std::string&) {}
 void unregisterOneExtension(const std::string&) {}
 void cleanupLegacyAssociations() {}
+void ensureFileAssociations(const std::string&, bool) {}
 void registerContextMenu(const std::string&) {}
 void unregisterContextMenu() {}
 bool isContextMenuRegistered() { return false; }

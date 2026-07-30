@@ -233,6 +233,7 @@ struct FccConfig {
   bool associateImages = false;     // 图片文件关联开关（即时生效）
   bool associateVideos = false;     // 视频文件关联开关（即时生效，需MPV插件）
   bool associateMusic = false;      // 音乐文件关联开关（即时生效，需MPV插件）
+  bool autoAssociate = true;        // 全自动关联：启动时补全未关联的支持类型（默认开）
 
   // 首次启动关联提示（"不再提示"标志，持久化到 fcc.json）
   bool assocPromptDismissed = false;

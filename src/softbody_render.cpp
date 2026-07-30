@@ -141,13 +141,9 @@ size_t s_lastBindCount = (size_t)-1;
 std::string s_lastImage;
 int s_meshDiv = 0;
 float s_smoothVelX = 0, s_smoothVelY = 0;
-float s_lastScale = -1.0f;
 ImTextureID s_lastTextureId = 0;
 SBConfigSnapshot s_lastConfig = {};
 bool s_configInitialized = false;
-// 缩放debounce状态(文件级, prepareFirstFramePhysics需要清除s_pendingScale)
-double s_lastScaleChangeTime = 0;
-float s_pendingScale = -1.0f;
 
 // 微风(Wind)运行时状态
 bool s_windRuntimeEnabled = true; // 运行时开关(从config初始化, W键切换)
@@ -286,10 +282,6 @@ bool prepareFirstFramePhysics() {
   // 4. 处理rebuild结果+上传GPU+首次物理步进
   updateSoftBody(physDt);
 
-  // 5. 同步scale状态: 防止主循环中scale debounce误触发第二次rebuild
-  s_lastScale = g_viewer.scale;
-  s_pendingScale = -1.0f;
-
   bool ready = s_gpuActive;
   dbgPrint("[物理预初始化] 同步完成, gpuActive=%d\n", (int)ready);
   return ready;
@@ -425,32 +417,9 @@ bool checkSoftBodyRebuild() {
   if (configChanged)
     s_lastConfig = curConfig;
 
-  auto computeImgBounds = [&]() {
-    auto &v = g_viewer;
-    float shadowPx = g_config.shadowEnabled
-                         ? (g_config.shadowBlur + g_config.shadowSpread)
-                         : 0.0f;
-    float dispW = v.baseW * v.scale, dispH = v.baseH * v.scale;
-    float totalW = dispW + shadowPx * 2.0f, totalH = dispH + shadowPx * 2.0f;
-    float padX = (totalW > 1.0f) ? shadowPx / totalW : 0.0f;
-    float padY = (totalH > 1.0f) ? shadowPx / totalH : 0.0f;
-    g_softbody.setImageBounds(padX, 1.0f - padX, padY, 1.0f - padY);
-  };
-
-  // 缩放debounce
-  bool scaleChanged = false;
-  if (g_viewer.dimsLoaded && g_viewer.scale > 0) {
-    if (std::abs(g_viewer.scale - s_lastScale) > 0.001f) {
-      s_pendingScale = g_viewer.scale;
-      s_lastScaleChangeTime = g_viewer.currentTime;
-    }
-  }
-  if (s_pendingScale > 0 &&
-      g_viewer.currentTime - s_lastScaleChangeTime >= 0.1) {
-    s_lastScale = s_pendingScale;
-    s_pendingScale = -1.0f;
-    scaleChanged = true;
-  }
+  // 缩放不触发 rebuild：粒子在 NDC/sbScale 空间，显示缩放由 MVP/viewScale
+  // 处理。旧逻辑在缩放停稳 100ms 后全量 rebuild，主线程/GPU 尖峰会饿死
+  // WASAPI，表现为音乐卡顿、噪音、听感加速。
 
   // ── 音乐模式封面变更检测 ──
   // checkSoftBodyRebuild() 在 DX11 渲染之前运行，无法只靠 textureId 感知本帧
@@ -491,8 +460,6 @@ bool checkSoftBodyRebuild() {
     needRebuild = true;
   }
   if (configChanged)
-    needRebuild = true;
-  if (scaleChanged)
     needRebuild = true;
   // cloth override/forceDisable 变化时触发rebuild
   if (s_clothOverride != s_prevClothOverride || s_clothForceDisable != s_prevClothForceDisable) {
@@ -597,10 +564,10 @@ bool checkSoftBodyRebuild() {
 
     g_softbody.applyImpulse = impulseTrigger;
 
-    dbgPrint("[物理rebuild] imgChg=%d texChg=%d cfgChg=%d scaleChg=%d curveChg=%d "
+    dbgPrint("[物理rebuild] imgChg=%d texChg=%d cfgChg=%d curveChg=%d "
              "impulse=%d img='%s'\n",
              (int)imgChanged, (int)textureChanged, (int)configChanged,
-             (int)scaleChanged, (int)(curCount != s_lastCurveCount),
+             (int)(curCount != s_lastCurveCount),
              (int)g_softbody.applyImpulse,
              g_overlay.currentImage.c_str());
 

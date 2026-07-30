@@ -175,6 +175,10 @@ static bool readPCMFile(const char* path, std::vector<float>& outPCM) {
 }
 
 void AirWaveSystem::decodeThreadFunc(const std::string path) {
+#ifdef _WIN32
+    // 声浪预解码让位于 mpv 音频线程，避免抢占导致播放卡顿
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
     m_decoding = true;
     pluginLog("[声浪] 开始分段解码: %s\n", path.c_str());
 

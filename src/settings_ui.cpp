@@ -243,6 +243,7 @@ static json configToJson() {
   j["association"]["associate_images"] = g_config.associateImages;
   j["association"]["associate_videos"] = g_config.associateVideos;
   j["association"]["associate_music"] = g_config.associateMusic;
+  j["association"]["auto_associate"] = g_config.autoAssociate;
   j["association"]["prompt_dismissed"] = g_config.assocPromptDismissed;
   // Startup behavior
   j["startup"]["wait_physics_ready"] = g_config.waitPhysicsReady;
@@ -501,6 +502,8 @@ static void jsonToConfig(const json &j) {
       get("association", "associate_videos", g_config.associateVideos);
   g_config.associateMusic =
       get("association", "associate_music", g_config.associateMusic);
+  g_config.autoAssociate =
+      get("association", "auto_associate", g_config.autoAssociate);
   g_config.assocPromptDismissed =
       get("association", "prompt_dismissed", g_config.assocPromptDismissed);
   g_config.waitPhysicsReady =
@@ -1479,12 +1482,35 @@ void renderSettingsWindow() {
 
       // ---- 文件关联（完全参考 7-Zip SystemPage）----
       // 从注册表读取真实状态，直接操作注册表，无中间 config 覆盖
+      // 扩展名列表与 ImageList / 解码器 / mpv 支持集一致
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("文件关联"));
       {
         static std::string s_exePath;
         static bool s_exeInit = false;
         if (!s_exeInit) { s_exePath = getFccExePath(); s_exeInit = true; }
+
+        ImGui::SameLine(0, 20);
+        if (ImGui::Checkbox(_("自动"), &g_config.autoAssociate)) {
+          s_configDirty = true;
+          if (g_config.autoAssociate) {
+            // 打开全自动：立即补全全部支持类型关联
+            if (!s_exePath.empty()) {
+              registerImageFileAssociationsAsync(s_exePath);
+              if (plugins().mpvAvailable()) {
+                registerVideoFileAssociationsAsync(s_exePath);
+                registerMusicFileAssociationsAsync(s_exePath);
+              }
+            }
+            g_config.associateImages = true;
+            if (plugins().mpvAvailable()) {
+              g_config.associateVideos = true;
+              g_config.associateMusic = true;
+            }
+          }
+        }
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", _("启动时自动注册"));
 
         const ImVec4 catColor[3] = {
           ImVec4(0.5f, 0.8f, 0.5f, 1),
@@ -1528,10 +1554,22 @@ void renderSettingsWindow() {
           ImGui::PopID();
 
           // 每个扩展名：从注册表读取状态（7-Zip ReadFromRegistry）
+          // 先判断是否换行再 SameLine，避免末尾 SameLine 把下一节「显示」拽到同一行重叠
           ImGui::Indent(16);
           float availW = ImGui::GetContentRegionAvail().x * 0.9f;
           float lineW = 0;
+          bool sameLinePending = false;
+          const float boxPad = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x
+                               + ImGui::GetStyle().ItemSpacing.x;
           for (auto& ext : g.exts) {
+            float itemW = ImGui::CalcTextSize(ext.c_str()).x + boxPad;
+            if (lineW > 0.0f && lineW + itemW > availW) {
+              lineW = 0;
+              sameLinePending = false;
+            }
+            if (sameLinePending)
+              ImGui::SameLine();
+
             bool on = isExtAssociatedWithFcc(ext);
             ImGui::PushID(ext.c_str());
             if (ImGui::Checkbox(ext.c_str(), &on)) {
@@ -1540,16 +1578,15 @@ void renderSettingsWindow() {
               s_configDirty = true;
             }
             ImGui::PopID();
-            float w = ImGui::GetItemRectSize().x + ImGui::GetStyle().ItemSpacing.x;
-            lineW += w;
-            if (lineW < availW) ImGui::SameLine();
-            else lineW = 0;
+            lineW += ImGui::GetItemRectSize().x + ImGui::GetStyle().ItemSpacing.x;
+            sameLinePending = true;
           }
           ImGui::Unindent(16);
         }
       }
 
       // ---- 显示 ----
+      ImGui::Separator();
       ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("显示"));
       {
         ImGui::SameLine(0, 20);
@@ -3303,6 +3340,9 @@ static bool shouldShowAssocPrompt() {
   if (!g_viewer.embeddedDisplay)
     return false;
   if (g_config.assocPromptDismissed)
+    return false;
+  // 「自动」开启时由启动路径补全关联，不再弹提示
+  if (g_config.autoAssociate)
     return false;
   // 等待插件扫描完成（确保知道 MPV 是否可用）
   if (!plugins().pluginsScanned())

@@ -23,6 +23,8 @@
 static PROC(APIENTRY* p_wglGetProcAddress)(LPCSTR) = nullptr;
 
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "avrt.lib")
+#include <avrt.h>
 
 namespace {
 
@@ -128,6 +130,12 @@ void VideoPlayer::stopRenderThread() {
 }
 
 void VideoPlayer::renderThreadFunc() {
+#ifdef _WIN32
+    // 音乐/音视频事件泵：最高优先级 + MMCSS Pro Audio，避免柔体/声浪解码抢占导致卡顿爆音
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    DWORD mmcssTask = 0;
+    HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &mmcssTask);
+#endif
     while (m_renderThreadRunning.load(std::memory_order_relaxed)) {
         if (!m_mpvGl || !m_mpv) {
             Sleep(1);
@@ -155,12 +163,16 @@ void VideoPlayer::renderThreadFunc() {
         }
 
         if (!m_fileLoaded || m_frameW <= 0 || m_frameH <= 0 || !m_videoReconfigured) {
+            // UPDATE_FRAME 已置位但尚未可渲染：休眠，避免音乐关视频轨时空转抢 CPU
+            Sleep(1);
             continue;
         }
 
         int w = m_asyncRenderW.load();
         int h = m_asyncRenderH.load();
         if (w <= 0 || h <= 0) {
+            // 音乐模式 setVideoEnabled(false) 后 w/h=0，勿 busy-spin
+            Sleep(1);
             continue;
         }
 
@@ -201,6 +213,10 @@ void VideoPlayer::renderThreadFunc() {
         m_firstFrameReady = true;
         m_fileChanged = false;
     }
+#ifdef _WIN32
+    if (mmcss)
+        AvRevertMmThreadCharacteristics(mmcss);
+#endif
 }
 
 bool VideoPlayer::init(bool useDx11) {
@@ -232,6 +248,8 @@ bool VideoPlayer::init(bool useDx11) {
     mpv_set_option_string(m_mpv, "keep-open", "yes");
     mpv_set_option_string(m_mpv, "video-sync", "audio");
     mpv_set_option_string(m_mpv, "audio-pitch-correction", "yes");
+    // 略增音频缓冲，短时 CPU 尖峰时降低 WASAPI 欠载导致的卡顿/噪音
+    mpv_set_option_string(m_mpv, "audio-buffer", "0.2");
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
     mpv_set_option_string(m_mpv, "video-timing-offset", "0");
     // 增大解复用器预读：高码率文件(如5K HEVC ~90Mbps)需要更大预读缓冲，

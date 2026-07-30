@@ -750,6 +750,7 @@ void I18n::initDefaults() {
     t["交互与缩放"] = "Interaction & Zoom";
     t["全图布料增强"] = "Full-cloth Boost";
     t["全部"] = "All";
+    t["自动"] = "Auto";
     t["启动时自动注册"] = "Auto-register at startup";
     t["设置文件关联"] = "Set File Association";
     t["(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
@@ -1276,6 +1277,7 @@ void I18n::initDefaults() {
     t["交互与缩放"] = "操作とズーム";
     t["全图布料增强"] = "全体布料ブースト";
     t["全部"] = "すべて";
+    t["自动"] = "自動";
     t["启动时自动注册"] = "起動時に自動登録";
     t["设置文件关联"] = "ファイル関連付けの設定";
     t["(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
@@ -1893,6 +1895,7 @@ void I18n::initDefaults() {
     t["交互与缩放"] = "Interaction et zoom";
     t["全图布料增强"] = "Boost tissu complet";
     t["全部"] = "Tout";
+    t["自动"] = "Auto";
     t["启动时自动注册"] = "Enregistrer au démarrage";
     t["设置文件关联"] = "Configurer l'association de fichiers";
     t["(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
@@ -2513,6 +2516,7 @@ void I18n::initDefaults() {
     t["交互与缩放"] = "Interaktion und Zoom";
     t["全图布料增强"] = "Gesamtgewebe-Boost";
     t["全部"] = "Alle";
+    t["自动"] = "Auto";
     t["启动时自动注册"] = "Beim Start automatisch registrieren";
     t["设置文件关联"] = "Dateizuordnung einrichten";
     t["(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
@@ -3132,6 +3136,7 @@ void I18n::initDefaults() {
     t["交互与缩放"] = "Interacción y zoom";
     t["全图布料增强"] = "Refuerzo de tela completa";
     t["全部"] = "Todos";
+    t["自动"] = "Auto";
     t["启动时自动注册"] = "Registrar automáticamente al iniciar";
     t["设置文件关联"] = "Configurar asociación de archivos";
     t["(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
