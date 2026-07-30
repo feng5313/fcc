@@ -470,7 +470,7 @@ bool renderMusicControlPanel() {
     // 面板宽度 = min(图片显示宽度, 屏幕宽度)，不设下限
     float panelX=imgCX-dispW*0.5f, panelW=std::min(dispW,(float)v.screenW);
     float panelY=imgBottomY;
-    float panelH=(float)g_config.videoPanelHeight;
+    float panelH=(float)dpii(g_config.videoPanelHeight);
 
     if(panelY+panelH>v.screenH) panelY=v.screenH-panelH;
     if(panelY<0) panelY=0;
@@ -1552,16 +1552,16 @@ void renderMusicLyrics() {
     }
     float imgCX = v.screenW * 0.5f + v.offsetX;  // 图片中心X，跟随拖动
 
-    float panelH = (float)g_config.videoPanelHeight;
+    float panelH = (float)dpii(g_config.videoPanelHeight);
     float panelY = imgBottomY;
     if (panelY + panelH > v.screenH) panelY = v.screenH - panelH;
     if (panelY < 0) panelY = 0;
 
     // 歌词区域底部 = 面板顶部再上移10px，避免与进度条/面板重叠
-    float lyricsBottomY = panelY - 10.0f;
+    float lyricsBottomY = panelY - dpi(10.0f);
 
     // 字体/颜色来自配置
-    const float fontSize = (float)g_config.lyricsFontSize;
+    const float fontSize = dpi((float)g_config.lyricsFontSize);
     const float nextFontSize = fontSize * 0.83f;
     ImU32 mainCol = IM_COL32(g_config.lyricsColorR, g_config.lyricsColorG, g_config.lyricsColorB, 255);
     ImU32 nextCol = IM_COL32(

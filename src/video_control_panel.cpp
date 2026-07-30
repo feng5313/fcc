@@ -357,7 +357,7 @@ bool renderVideoControlPanel() {
     float imgCX=v.screenW*0.5f+v.offsetX, imgCY=v.screenH*0.5f+v.offsetY;
     float panelX=imgCX-dispW*0.5f, panelW=dispW;
     float panelY=imgCY+dispH*0.5f;
-    float panelH=(float)g_config.videoPanelHeight;
+    float panelH=(float)dpii(g_config.videoPanelHeight);
 
     if(panelY+panelH>v.screenH) panelY=v.screenH-panelH;
     if(panelY<0) panelY=0;

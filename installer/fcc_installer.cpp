@@ -7,6 +7,7 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <gdiplus.h>
+#include <tlhelp32.h>
 #include <string>
 #ifndef FCC_APP_VERSION
 #define FCC_APP_VERSION L"1.0.0"
@@ -55,7 +56,10 @@ static const L10n
                    L"has been successfully installed on your computer."},
     S_InstErr   ={L"\u65e0\u6cd5\u63d0\u53d6\u5b89\u88c5\u6587\u4ef6\u3002", L"Failed to extract installation files."},
     S_InstErrT  ={L"\u5b89\u88c5\u9519\u8bef",                   L"Installation Error"},
-    S_SetupTitle={L"\u5b89\u88c5\u7a0b\u5e8f",                   L"Setup"};
+    S_SetupTitle={L"\u5b89\u88c5\u7a0b\u5e8f",                   L"Setup"},
+    S_KillTitle ={L"\u7a0b\u5e8f\u6b63\u5728\u8fd0\u884c",         L"Application Running"},
+    S_KillAsk   ={L"\u68c0\u6d4b\u5230 fcc.exe \u6b63\u5728\u8fd0\u884c\u3002\u8986\u76d6\u5b89\u88c5\u9700\u8981\u5148\u5173\u95ed\u8be5\u7a0b\u5e8f\u3002\n\n\u662f\u5426\u7ed3\u675f\u8fdb\u7a0b\u5e76\u7ee7\u7eed\u5b89\u88c5\uff1f",
+                   L"fcc.exe is currently running. Overwrite install requires closing it first.\n\nEnd the process and continue installation?"};
 
 // License text (always bilingual — both Chinese and English included)
 static const wchar_t* LICENSE_TEXT=
@@ -99,6 +103,35 @@ static bool MkDirR(const std::wstring&d){DWORD a=GetFileAttributesW(d.c_str());i
 static void RmDirR(const std::wstring&d){std::wstring pat=d+L"\\*";WIN32_FIND_DATAW fd;HANDLE h=FindFirstFileW(pat.c_str(),&fd);if(h==INVALID_HANDLE_VALUE)return;do{if(!wcscmp(fd.cFileName,L".")||!wcscmp(fd.cFileName,L".."))continue;std::wstring f=d+L"\\"+fd.cFileName;if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)RmDirR(f);else DeleteFileW(f.c_str());}while(FindNextFileW(h,&fd));FindClose(h);RemoveDirectoryW(d.c_str());}
 static bool RunCmd(const std::wstring&exe,const std::wstring&params){SHELLEXECUTEINFOW si{};si.cbSize=sizeof(si);si.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;si.lpVerb=L"open";si.lpFile=exe.c_str();si.lpParameters=params.c_str();si.nShow=SW_HIDE;if(!ShellExecuteExW(&si)||!si.hProcess)return false;WaitForSingleObject(si.hProcess,120000);CloseHandle(si.hProcess);return true;}
 static bool MkLnk(const std::wstring&tgt,const std::wstring&lnk,const std::wstring&ico){IShellLinkW*sl=0;IPersistFile*pf=0;bool ok=false;CoInitialize(0);if(SUCCEEDED(CoCreateInstance(CLSID_ShellLink,0,CLSCTX_INPROC_SERVER,IID_IShellLinkW,(void**)&sl))){sl->SetPath(tgt.c_str());std::wstring wd=tgt.substr(0,tgt.find_last_of(L'\\'));sl->SetWorkingDirectory(wd.c_str());if(!ico.empty())sl->SetIconLocation(ico.c_str(),0);if(SUCCEEDED(sl->QueryInterface(IID_IPersistFile,(void**)&pf))){if(SUCCEEDED(pf->Save(lnk.c_str(),TRUE)))ok=true;pf->Release();}sl->Release();}CoUninitialize();return ok;}
+static bool IsFccRunning(){
+    DWORD myPid=GetCurrentProcessId();
+    HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if(snap==INVALID_HANDLE_VALUE)return false;
+    PROCESSENTRY32W pe{};pe.dwSize=sizeof(pe);bool found=false;
+    if(Process32FirstW(snap,&pe)){
+        do{if(_wcsicmp(pe.szExeFile,L"fcc.exe")==0&&pe.th32ProcessID!=myPid){found=true;break;}}
+        while(Process32NextW(snap,&pe));
+    }
+    CloseHandle(snap);return found;}
+static void KillFcc(){
+    DWORD myPid=GetCurrentProcessId();
+    for(int attempt=0;attempt<3;attempt++){
+        HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+        if(snap==INVALID_HANDLE_VALUE)return;
+        PROCESSENTRY32W pe{};pe.dwSize=sizeof(pe);bool found=false;
+        if(Process32FirstW(snap,&pe)){
+            do{
+                if(_wcsicmp(pe.szExeFile,L"fcc.exe")!=0||pe.th32ProcessID==myPid)continue;
+                found=true;
+                HANDLE h=OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE,FALSE,pe.th32ProcessID);
+                if(h){TerminateProcess(h,0);WaitForSingleObject(h,3000);CloseHandle(h);}
+            }while(Process32NextW(snap,&pe));
+        }
+        CloseHandle(snap);
+        if(!found)return;
+        Sleep(400);
+    }
+}
 // Remove prior shortcuts (exact name + legacy "Name version.lnk") for both locales.
 static void DelLnksByPrefix(const std::wstring&dir,const wchar_t*prefix){
     std::wstring pat=dir+L"\\"+prefix+L"*.lnk";WIN32_FIND_DATAW fd;HANDLE h=FindFirstFileW(pat.c_str(),&fd);
@@ -228,7 +261,15 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
             if(UI.pg==PG_LIC){if(!UI.licOk)return 0;}
             if(UI.pg==PG_OPT){UI.opts.sc=SendMessageW(GetDlgItem(hW,301),BM_GETCHECK,0,0)==BST_CHECKED;UI.opts.as=SendMessageW(GetDlgItem(hW,302),BM_GETCHECK,0,0)==BST_CHECKED;UI.opts.dk=SendMessageW(GetDlgItem(hW,303),BM_GETCHECK,0,0)==BST_CHECKED;}
             UI.pg=(Pg)(UI.pg+1);MakePage(hW);
-            if(UI.pg==PG_INS){bool ok=DoInstall(UI.hM,AppDataDir(),UI.opts);UI.pg=PG_DONE;MakePage(hW);if(!ok)MessageBoxW(hW,L(S_InstErr),L(S_InstErrT),MB_ICONERROR);}
+            if(UI.pg==PG_INS){
+                if(IsFccRunning()){
+                    if(MessageBoxW(hW,L(S_KillAsk),L(S_KillTitle),MB_YESNO|MB_ICONQUESTION)!=IDYES){
+                        UI.pg=PG_OPT;MakePage(hW);return 0; // user declined — back to options
+                    }
+                    KillFcc();
+                }
+                bool ok=DoInstall(UI.hM,AppDataDir(),UI.opts);UI.pg=PG_DONE;MakePage(hW);if(!ok)MessageBoxW(hW,L(S_InstErr),L(S_InstErrT),MB_ICONERROR);
+            }
             return 0;}
         if(id==202&&code==BN_CLICKED){UI.licOk=SendMessageW((HWND)lp,BM_GETCHECK,0,0)==BST_CHECKED;UpdBtns();return 0;}
         break;}
@@ -268,6 +309,7 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
         }
         if(silent){
             IOpts o{true,true,true}; // shader cache + file assoc + desktop shortcut
+            if(IsFccRunning())KillFcc(); // silent: force-kill without prompt
             return DoInstall(hI,AppDataDir(),o)?0:1;
         }
     }

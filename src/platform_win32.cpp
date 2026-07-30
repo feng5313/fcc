@@ -48,6 +48,82 @@
 // 全局变量
 // ============================================================================
 HWND g_hwnd = nullptr;
+static float g_dpiScale = 1.0f;
+
+// ============================================================================
+// DPI 感知 + 缩放
+// ============================================================================
+#ifndef DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+#define DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 ((HANDLE)-4)
+#endif
+#ifndef MDT_EFFECTIVE_DPI
+#define MDT_EFFECTIVE_DPI 0
+#endif
+
+void enableDpiAwareness() {
+    // Win10 1703+: Per-Monitor V2（推荐）
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32) {
+        using PFN = BOOL(WINAPI*)(HANDLE);
+        if (auto fn = (PFN)GetProcAddress(user32, "SetProcessDpiAwarenessContext")) {
+            if (fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+                refreshDpiScale(nullptr);
+                dbgPrint("[dpi] Per-Monitor V2, scale=%.2f\n", g_dpiScale);
+                return;
+            }
+        }
+    }
+    // Win8.1+: Per-Monitor
+    HMODULE shcore = LoadLibraryW(L"shcore.dll");
+    if (shcore) {
+        using PFN = HRESULT(WINAPI*)(int);
+        if (auto fn = (PFN)GetProcAddress(shcore, "SetProcessDpiAwareness")) {
+            if (SUCCEEDED(fn(2 /* PROCESS_PER_MONITOR_DPI_AWARE */))) {
+                refreshDpiScale(nullptr);
+                dbgPrint("[dpi] Per-Monitor, scale=%.2f\n", g_dpiScale);
+                FreeLibrary(shcore);
+                return;
+            }
+        }
+        FreeLibrary(shcore);
+    }
+    // 旧系统回退
+    SetProcessDPIAware();
+    refreshDpiScale(nullptr);
+    dbgPrint("[dpi] System DPI Aware, scale=%.2f\n", g_dpiScale);
+}
+
+float refreshDpiScale(HWND hwnd) {
+    UINT dpiX = 96;
+    HMONITOR mon = hwnd
+        ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    HMODULE shcore = LoadLibraryW(L"shcore.dll");
+    if (shcore) {
+        using PFN = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+        if (auto fn = (PFN)GetProcAddress(shcore, "GetDpiForMonitor")) {
+            UINT x = 96, y = 96;
+            if (SUCCEEDED(fn(mon, MDT_EFFECTIVE_DPI, &x, &y)) && x > 0)
+                dpiX = x;
+        }
+        FreeLibrary(shcore);
+    } else {
+        HDC hdc = GetDC(nullptr);
+        if (hdc) {
+            dpiX = (UINT)GetDeviceCaps(hdc, LOGPIXELSY);
+            ReleaseDC(nullptr, hdc);
+        }
+    }
+    g_dpiScale = (float)dpiX / 96.0f;
+    if (g_dpiScale < 0.5f) g_dpiScale = 1.0f;
+    return g_dpiScale;
+}
+
+float dpiScale() { return g_dpiScale; }
+float dpi(float logicalPx) { return logicalPx * g_dpiScale; }
+int dpii(int logicalPx) {
+    return (int)(logicalPx * g_dpiScale + (logicalPx >= 0 ? 0.5f : -0.5f));
+}
 
 // 用于 UpdateLayeredWindow 的离屏 DC — 双缓冲防止撕裂
 static HDC g_offscreenDC[2] = {nullptr, nullptr};
@@ -208,7 +284,7 @@ void updateWindowHitRegion() {
     {
         bool isVideoMedia = (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic);
         if (isVideoMedia && g_viewer.dimsLoaded && g_viewer.baseW > 0) {
-            float panelH = (float)g_config.videoPanelHeight;
+            float panelH = dpi((float)g_config.videoPanelHeight);
             float dispW = g_viewer.baseW * g_viewer.scale;
             float dispH = g_viewer.baseH * g_viewer.scale;
             float imgCX = g_viewer.screenW * 0.5f + g_viewer.offsetX;

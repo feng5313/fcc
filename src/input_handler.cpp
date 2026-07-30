@@ -1664,6 +1664,38 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
       isAssocPromptOpen()) {
     v.isDragging = false;
+    // 局部物体参数窗开启时仍更新控制点悬停，以便手柄显示放大版本
+    if (isCurvePhysicsOpen() && g_overlay.visible && v.dimsLoaded &&
+        v.baseW > 0) {
+      float mx = (float)cursorPos.x;
+      float my = (float)cursorPos.y;
+      int prevCi = g_overlay.hoverCurveIdx;
+      int prevAi = g_overlay.hoverAnchorIdx;
+      bool overUi = isPointInCurvePhysicsWindow(mx, my) ||
+                    isPointInPhysicsParamsWindow(mx, my) ||
+                    isPointInSettingsWindow(mx, my);
+      if (overUi) {
+        g_overlay.hoverCurveIdx = -1;
+        g_overlay.hoverAnchorIdx = -1;
+      } else {
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float cx = v.screenW * 0.5f + v.offsetX;
+        float cy = v.screenH * 0.5f + v.offsetY;
+        int ci = -1, ai = -1;
+        if (findNearestAnchor(mx, my, cx, cy, dispW, dispH, (float)v.rotation,
+                              g_config.bezierHandleRadius, ci, ai)) {
+          g_overlay.hoverCurveIdx = ci;
+          g_overlay.hoverAnchorIdx = ai;
+        } else {
+          g_overlay.hoverCurveIdx = -1;
+          g_overlay.hoverAnchorIdx = -1;
+        }
+      }
+      if (g_overlay.hoverCurveIdx != prevCi ||
+          g_overlay.hoverAnchorIdx != prevAi)
+        v.needsUpdate = true;
+    }
     // 点击外部关闭设置窗口的逻辑已移至 renderSettingsWindow（ImGui渲染阶段）
     // 因为渲染阶段才有准确的设置窗口rect
     // 更新按键状态防止状态残留
@@ -1688,7 +1720,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     float dispH = v.baseH * v.scale;
     float imgCX = v.screenW * 0.5f + v.offsetX;
     float imgCY = v.screenH * 0.5f + v.offsetY;
-    float panelH = (float)g_config.videoPanelHeight;
+    float panelH = (float)dpii(g_config.videoPanelHeight);
     float panelX = imgCX - dispW * 0.5f;
     float panelW = dispW;
     float panelY = imgCY + dispH * 0.5f;
@@ -2069,7 +2101,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   float dispH_x = v.baseH * v.scale;
   float imgCX_x = v.screenW * 0.5f + v.offsetX;
   float imgCY_x = v.screenH * 0.5f + v.offsetY;
-  float panelH_x = (float)g_config.videoPanelHeight;
+  float panelH_x = (float)dpii(g_config.videoPanelHeight);
   float panelX_x = imgCX_x - dispW_x * 0.5f;
   float panelW_x = dispW_x;
   float panelY_x = imgCY_x + dispH_x * 0.5f;

@@ -26,6 +26,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include "platform_win32.h"
 static std::string pathFilenameToUtf8(const fs::path& p) {
     std::wstring ws = p.filename().wstring();
     if (ws.empty()) return {};
@@ -36,6 +37,7 @@ static std::string pathFilenameToUtf8(const fs::path& p) {
     return s;
 }
 #else
+#include "platform_win32.h"
 static std::string pathFilenameToUtf8(const fs::path& p) { return p.filename().string(); }
 #endif
 
@@ -264,8 +266,8 @@ void renderFrame() {
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
     ImGui::NewFrame();
 
-    // 每帧NewFrame后立即设置字号（直接修改当前帧生效的值）
-    float uiSize = (float)g_config.uiFontSize;
+    // 每帧NewFrame后立即设置字号（直接修改当前帧生效的值；乘以系统 DPI）
+    float uiSize = dpi((float)g_config.uiFontSize);
     ImGui::GetStyle().FontSizeBase = uiSize;
     // 通过PushFont(nullptr, size)强制将新字号应用到当前帧字体栈
     ImGui::PushFont(nullptr, uiSize);
@@ -273,7 +275,7 @@ void renderFrame() {
     // 全局UI字体：若用户选择了非默认字体，应用到整个UI（歌词除外，歌词有自己的字体选择）
     ImFont* uiFont = getUIFont();
     if (uiFont)
-        ImGui::PushFont(uiFont, (float)g_config.uiFontSize);
+        ImGui::PushFont(uiFont, uiSize);
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |

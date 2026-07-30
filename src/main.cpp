@@ -96,6 +96,11 @@ ViewerState g_viewer;
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
 
+  // Windows 高 DPI：须在任何窗口创建之前启用
+#ifdef _WIN32
+  enableDpiAwareness();
+#endif
+
   // === 全局随机数种子: 高精度时间初始化 ===
   // 确保每次启动FCC时，所有用到rand()的地方都产生不同的随机序列
   {
@@ -276,6 +281,11 @@ int main(int argc, char **argv) {
   ImGuiIO &io = ImGui::GetIO();
   io.IniFilename = nullptr;
 #ifdef _WIN32
+  {
+    ImGuiStyle &style = ImGui::GetStyle();
+    if (dpiScale() != 1.0f)
+      style.ScaleAllSizes(dpiScale());
+  }
   {
     const wchar_t *fontPaths[] = {
         L"C:\\Windows\\Fonts\\msyh.ttc",

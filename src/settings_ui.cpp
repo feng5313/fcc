@@ -1361,12 +1361,12 @@ void renderSettingsWindow() {
   auto &v = g_viewer;
 
   // 设置窗口宽高：从 fcc.json 读取，默认 800x800
-  float initW = (float)g_config.settingsWindowWidth;
-  float initH = (float)g_config.settingsWindowHeight;
+  float initW = dpi((float)g_config.settingsWindowWidth);
+  float initH = dpi((float)g_config.settingsWindowHeight);
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(400, 300),
+  ImGui::SetNextWindowSizeConstraints(ImVec2(dpi(400), dpi(300)),
                                       ImVec2(v.screenW, v.screenH));
   ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY * 0.5f),
                           ImGuiCond_FirstUseEver);

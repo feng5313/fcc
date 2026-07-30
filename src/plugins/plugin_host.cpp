@@ -36,6 +36,9 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include "../platform_win32.h"
+#else
+#include "../platform_win32.h"
 #endif
 
 #include <algorithm>
@@ -175,7 +178,7 @@ static int cb_config_get_int(const char* key) {
     if (strcmp(key, "clickThresholdMs") == 0) return g_config.clickThresholdMs;
     if (strcmp(key, "infoBarDurationMs") == 0) return g_config.infoBarDurationMs;
     if (strcmp(key, "jpegQuality") == 0) return g_config.jpegQuality;
-    if (strcmp(key, "videoPanelHeight") == 0) return g_config.videoPanelHeight;
+    if (strcmp(key, "videoPanelHeight") == 0) return dpii(g_config.videoPanelHeight);
     if (strcmp(key, "bezierControlPoints") == 0) return g_config.bezierControlPoints;
     if (strcmp(key, "physicsFps") == 0) return g_config.physicsFps;
     if (strcmp(key, "sbMeshDivisions") == 0) return g_config.sbMeshDivisions;
@@ -512,7 +515,7 @@ static void cb_ui_text_colored(float r, float g, float b, float a, const char* t
 // If no custom UI font is set, pushes default font at uiFontSize (still ensures correct size).
 static void cb_ui_push_font() {
     ImFont* uiFont = getUIFont();
-    float sz = (float)g_config.uiFontSize;
+    float sz = dpi((float)g_config.uiFontSize);
     if (uiFont) {
         ImGui::PushFont(uiFont, sz);
     } else {

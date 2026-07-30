@@ -19,6 +19,8 @@ extern "C" void dx11DestroyTexture(uint32_t);
 #include "imgui_impl_opengl3_loader.h"
 #endif
 
+#include "platform_win32.h"
+
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -380,8 +382,8 @@ void navigateMusicCover(int direction) {
 static float minPanelScale(const ViewerState& v) {
     if (v.baseW <= 0) return g_config.minScale;
     // 电源按钮宽度 ≈ btnS = panelH - (progH+5) = panelH - 8
-    float btnS = (float)g_config.videoPanelHeight - 8.0f;
-    float minPanelW = btnS + 16.0f; // 电源按钮 + 左右各8px边距
+    float btnS = dpi((float)g_config.videoPanelHeight) - dpi(8.0f);
+    float minPanelW = btnS + dpi(16.0f); // 电源按钮 + 左右各8px边距
     float s = minPanelW / v.baseW;
     return std::max(s, g_config.minScale);
 }

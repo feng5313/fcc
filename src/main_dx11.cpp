@@ -248,6 +248,17 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
     dbgPrint("[窗口] 收到WM_DESTROY\n");
     ::PostQuitMessage(0);
     return 0;
+  case WM_DPICHANGED: {
+    float oldScale = dpiScale();
+    refreshDpiScale(hWnd);
+    float newScale = dpiScale();
+    if (ImGui::GetCurrentContext() && oldScale > 0.01f &&
+        std::fabs(newScale - oldScale) > 0.01f) {
+      ImGui::GetStyle().ScaleAllSizes(newScale / oldScale);
+      dbgPrint("[dpi] WM_DPICHANGED %.2f -> %.2f\n", oldScale, newScale);
+    }
+    return 0;
+  }
   case WM_INPUT:
     break;
   }
@@ -256,6 +267,11 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
 
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
+
+  // Windows 高 DPI：须在任何窗口创建 / GetSystemMetrics 之前启用
+#ifdef _WIN32
+  enableDpiAwareness();
+#endif
 
   // === 全局随机数种子: 高精度时间初始化 ===
   // 确保每次启动FCC时，所有用到rand()的地方（粒子系统、微风、声浪等）
@@ -813,9 +829,10 @@ int main(int argc, char **argv) {
     enqueuePreload(firstImageSource);
   }
 
+  const int iconPx = dpii(32);
   HICON hIcon =
       (HICON)LoadImageW(GetModuleHandle(nullptr), MAKEINTRESOURCEW(101),
-                        IMAGE_ICON, 32, 32, LR_SHARED);
+                        IMAGE_ICON, iconPx, iconPx, LR_SHARED);
   if (!hIcon)
     hIcon = (HICON)LoadImageW(GetModuleHandle(nullptr), MAKEINTRESOURCEW(101),
                               IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
@@ -871,6 +888,9 @@ int main(int argc, char **argv) {
   // 像素点对点：关闭需要双线性过滤的特性，启用NoBakedLines支持Nearest采样
   ImGuiStyle &style = ImGui::GetStyle();
   style.AntiAliasedLinesUseTex = false;
+  // UI 间距/边框按系统 DPI 缩放（字号在每帧按 dpi 乘算，见 renderer）
+  if (dpiScale() != 1.0f)
+    style.ScaleAllSizes(dpiScale());
   io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines;
   // 主字体：加载第一个可用字体（作为全局默认）
   {
@@ -903,10 +923,10 @@ int main(int argc, char **argv) {
   }
   // 启动后台异步扫描系统字体（供歌词等功能选用）
   startFontScan();
-  style.FontSizeBase = (float)g_config.uiFontSize;
-  dbgPrint("[字体] FontLoaderName=%s FontLoaderFlags=0x%x\n",
+  style.FontSizeBase = dpi((float)g_config.uiFontSize);
+  dbgPrint("[字体] FontLoaderName=%s FontLoaderFlags=0x%x dpi=%.2f\n",
            io.Fonts->FontLoaderName ? io.Fonts->FontLoaderName : "NULL",
-           io.Fonts->FontLoaderFlags);
+           io.Fonts->FontLoaderFlags, dpiScale());
 
   // ---- DX11 初始化 ----
   double tDx11Start = platformGetTime();

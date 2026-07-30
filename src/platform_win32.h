@@ -11,6 +11,19 @@
 
 struct GLFWwindow;
 
+/// 启用 Per-Monitor DPI 感知（须在创建窗口 / GetSystemMetrics 之前调用）
+void enableDpiAwareness();
+
+/// 刷新并缓存主显示器（或指定窗口所在显示器）的 DPI 缩放（96 DPI = 1.0）
+float refreshDpiScale(HWND hwnd = nullptr);
+
+/// 当前缓存的 DPI 缩放因子
+float dpiScale();
+
+/// 逻辑像素 → 物理像素
+float dpi(float logicalPx);
+int dpii(int logicalPx);
+
 /// 从 Windows 命令行获取 Unicode 安全的 UTF-8 argv
 std::vector<std::string> getUtf8Argv();
 
@@ -54,3 +67,10 @@ void updateWindowHitRegion();
 HRGN getInteractiveRgn();
 
 #endif // _WIN32
+
+#ifndef _WIN32
+// 非 Windows：DPI 缩放恒为 1
+inline float dpiScale() { return 1.0f; }
+inline float dpi(float logicalPx) { return logicalPx; }
+inline int dpii(int logicalPx) { return logicalPx; }
+#endif
