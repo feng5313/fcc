@@ -37,7 +37,7 @@ void registerOneExtension(const std::string& exePath, const std::string& ext);
 // 取消单个扩展名关联
 void unregisterOneExtension(const std::string& ext);
 
-// 清理旧版 icc.* 注册表残留（icc→fcc 改名兼容，启动时调用一次）
+// 清理旧版残留（icc.* ProgID、MuiCache 英文名等），并按系统语言刷新关联显示名
 void cleanupLegacyAssociations();
 
 // 注册/取消右键上下文菜单（"用 fcc 打开"）

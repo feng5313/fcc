@@ -1,5 +1,7 @@
 #include <windows.h>
 
+#pragma code_page(65001)
+
 #define IDI_ICON1 101
 
 IDI_ICON1 ICON "@FCC_ICO_FULL_PATH@"
@@ -14,6 +16,7 @@ FILETYPE        VFT_APP
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN
+        // English (United States) — code page 1252
         BLOCK "040904E4"
         BEGIN
             VALUE "CompanyName",      "Feng\0"
@@ -24,9 +27,21 @@ BEGIN
             VALUE "ProductName",      "Flow See See\0"
             VALUE "ProductVersion",   "1.0.0.0\0"
         END
+        // Chinese (Simplified, PRC) — Unicode; shell/Task Manager pick this on zh UI
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName",      "Feng\0"
+            VALUE "FileDescription",  "风吹吹\0"
+            VALUE "FileVersion",      "1.0.0.0\0"
+            VALUE "InternalName",     "fcc\0"
+            VALUE "OriginalFilename", "fcc.exe\0"
+            VALUE "ProductName",      "风吹吹\0"
+            VALUE "ProductVersion",   "1.0.0.0\0"
+        END
     END
     BLOCK "VarFileInfo"
     BEGIN
-        VALUE "Translation", 0x409, 0x4E4
+        // Chinese first: on zh UI, APIs that miss exact code-page match fall back here
+        VALUE "Translation", 0x804, 1200, 0x409, 1252
     END
 END

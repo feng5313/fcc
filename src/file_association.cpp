@@ -70,6 +70,15 @@ static std::string fromWStr(const std::wstring& ws) {
     return s;
 }
 
+// 系统 UI 为中文时，进程描述 / 关联程序名使用完整中文应用名「风吹吹」
+static bool isZhUi() {
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
+}
+
+static std::wstring getLocalizedAppName() {
+    return isZhUi() ? L"\u98ce\u5439\u5439" : L"Flow See See";
+}
+
 // 7-Zip: GetExtProgramKeyName(ext) = prefix + ext
 static std::wstring getProgIdForExt(const std::wstring& ext) {
     return L"fcc." + ext;
@@ -79,6 +88,94 @@ static void regSetString(HKEY hKey, const wchar_t* name, const wchar_t* data) {
     RegSetValueExW(hKey, name, 0, REG_SZ,
         reinterpret_cast<const BYTE*>(data),
         static_cast<DWORD>((wcslen(data) + 1) * sizeof(wchar_t)));
+}
+
+// 写入 HKCU\Software\Classes\Applications\fcc.exe 的 FriendlyAppName（打开方式列表）
+static void registerFccFriendlyAppName(const std::wstring& exePath) {
+    const wchar_t* appKey = L"Software\\Classes\\Applications\\fcc.exe";
+    HKEY hKey;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, appKey, 0, nullptr, 0,
+                        KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS)
+        return;
+    std::wstring name = getLocalizedAppName();
+    regSetString(hKey, L"FriendlyAppName", name.c_str());
+    RegCloseKey(hKey);
+
+    // 同步 open\command，避免残留指向旧路径
+    if (!exePath.empty()) {
+        HKEY hCmd;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER,
+                            L"Software\\Classes\\Applications\\fcc.exe\\shell\\open\\command",
+                            0, nullptr, 0, KEY_WRITE, nullptr, &hCmd, nullptr) == ERROR_SUCCESS) {
+            std::wstring cmd = L"\"" + exePath + L"\" \"%1\"";
+            regSetString(hCmd, nullptr, cmd.c_str());
+            RegCloseKey(hCmd);
+        }
+    }
+}
+
+// 更新已存在的 fcc.* ProgID 默认显示名（不改动 UserChoice / 命令）
+static void updateProgIdDisplayName(const std::wstring& ext, const std::wstring& title) {
+    std::wstring progIdPath = L"Software\\Classes\\" + getProgIdForExt(ext);
+    HKEY hKey;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, progIdPath.c_str(), 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
+        regSetString(hKey, nullptr, title.c_str());
+        RegCloseKey(hKey);
+    }
+}
+
+// 清理 MuiCache 中旧英文应用名残留（中文系统上 Task Manager / 打开方式会缓存 FileDescription）
+static void cleanupLegacyFriendlyAppNameMuiCache() {
+    const wchar_t* muiPath =
+        L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache";
+    HKEY hKey;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, muiPath, 0,
+                      KEY_READ | KEY_SET_VALUE, &hKey) != ERROR_SUCCESS)
+        return;
+
+    // 先收集再删除，避免枚举中途改键
+    std::vector<std::wstring> toDelete;
+    DWORD index = 0;
+    wchar_t valueName[512];
+    BYTE valueData[512];
+    for (;;) {
+        DWORD nameLen = 512;
+        DWORD dataLen = sizeof(valueData);
+        DWORD type = 0;
+        LONG r = RegEnumValueW(hKey, index, valueName, &nameLen, nullptr,
+                               &type, valueData, &dataLen);
+        if (r == ERROR_NO_MORE_ITEMS) break;
+        if (r != ERROR_SUCCESS) { index++; continue; }
+        index++;
+
+        // 只处理 fcc.exe 的 FriendlyAppName 缓存项
+        const wchar_t* suffix = L".FriendlyAppName";
+        size_t nlen = wcslen(valueName);
+        size_t slen = wcslen(suffix);
+        if (nlen < slen || _wcsicmp(valueName + (nlen - slen), suffix) != 0)
+            continue;
+        // 确认是 fcc.exe（路径末尾）
+        if (nlen < slen + 7) continue;
+        if (_wcsnicmp(valueName + (nlen - slen - 7), L"fcc.exe", 7) != 0)
+            continue;
+        if (type != REG_SZ) continue;
+
+        const wchar_t* val = reinterpret_cast<const wchar_t*>(valueData);
+        // 始终清理已废弃的 "Flow See See - Image Viewer"
+        bool obsolete = (_wcsicmp(val, L"Flow See See - Image Viewer") == 0);
+        // 中文 UI 上英文 "Flow See See" 也是残余
+        if (!obsolete && isZhUi() && _wcsicmp(val, L"Flow See See") == 0)
+            obsolete = true;
+        if (obsolete)
+            toDelete.push_back(valueName);
+    }
+
+    for (const auto& name : toDelete)
+        RegDeleteValueW(hKey, name.c_str());
+    RegCloseKey(hKey);
+
+    if (!toDelete.empty())
+        dbgPrint("[关联] 清理了 %d 条 MuiCache FriendlyAppName 残留\n", (int)toDelete.size());
 }
 
 // ============================================================================
@@ -769,8 +866,34 @@ static void cleanupLegacyIccProgIds() {
     }
 }
 
+// 刷新已注册关联的显示名 + Applications FriendlyAppName（中文系统 → 风吹吹）
+static void refreshAssociationDisplayNames(const std::wstring& exePath) {
+    std::wstring title = getLocalizedAppName();
+    registerFccFriendlyAppName(exePath);
+
+    const char* const allExts[] = {
+        "jpg", "jpeg", "png", "gif", "webp", "bmp", "tga",
+        "tif", "tiff", "ico", "svg", "pcx",
+        "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm",
+        "m4v", "mpg", "mpeg", "ts", "m2ts", "3gp", "vob", "ogv", "mts",
+        "mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "opus",
+        "wma", "ape", "mka", "aiff", "aif", "amr", "mid", "midi",
+        "ac3", "dts", "alac", "caf"
+    };
+    constexpr int kNumAll = sizeof(allExts) / sizeof(allExts[0]);
+    for (int i = 0; i < kNumAll; i++)
+        updateProgIdDisplayName(toWStr(allExts[i]), title);
+}
+
 void cleanupLegacyAssociations() {
     cleanupLegacyIccProgIds();
+    cleanupLegacyFriendlyAppNameMuiCache();
+
+    // 用当前语言刷新 ProgID / FriendlyAppName（中文 → 风吹吹）
+    wchar_t exeBuf[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
+    refreshAssociationDisplayNames(exeBuf);
+    notifyShell();
 }
 
 void registerOneExtension(const std::string& exePath, const std::string& ext) {
@@ -778,10 +901,9 @@ void registerOneExtension(const std::string& exePath, const std::string& ext) {
     std::wstring wExt = toWStr(extNoDot);
     std::wstring wExe = toWStr(exePath);
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
+    std::wstring title = getLocalizedAppName();
 
-    std::wstring title = wExt + L" File";
-    if (!title.empty()) title[0] = towupper(title[0]);
-
+    registerFccFriendlyAppName(wExe);
     addShellExtensionInfo(wExt, title, command, wExe, 0);
     notifyShell();
 }
@@ -856,15 +978,17 @@ std::string getExtProgId(const std::string& ext) {
 static void doRegisterBatch(const std::string& exePath, const char* const* exts, int count) {
     std::wstring wExe = toWStr(exePath);
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
+    std::wstring title = getLocalizedAppName();
+    registerFccFriendlyAppName(wExe);
     int registered = 0;
     for (int i = 0; i < count; i++) {
         std::string dotExt = std::string(".") + exts[i];
-        // 只注册尚未关联到 fcc 的扩展名
-        if (isExtAssociatedWithFcc(dotExt))
-            continue;
         std::wstring wExt = toWStr(exts[i]);
-        std::wstring title = wExt + L" File";
-        if (!title.empty()) title[0] = towupper(title[0]);
+        // 已关联：只刷新显示名，避免重写 UserChoice
+        if (isExtAssociatedWithFcc(dotExt)) {
+            updateProgIdDisplayName(wExt, title);
+            continue;
+        }
         addShellExtensionInfo(wExt, title, command, wExe, 0);
         registered++;
     }
