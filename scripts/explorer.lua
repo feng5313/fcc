@@ -38,14 +38,70 @@ local C = {
 
 -- ── Layout ──────────────────────────────────────────────────────────────────
 -- Display sizes (zoom). Always decode at max display size so GPU never upscales.
+-- Layout: fixed height (THUMB), width follows aspect ratio (no square letterboxing).
 local ThumbSizes = {48, 64, 80, 96, 112, 128, 160, 192, 224, 256}
 local thumbIdx   = 4
 local THUMB_REQ  = ThumbSizes[#ThumbSizes]  -- 256
 local THUMB_GAP  = 4
 local BAR_PAD    = 8
+local MAX_ASPECT = 2.5  -- cap ultra-wide so panoramas don't dominate the strip
 local function THUMB()  return ThumbSizes[thumbIdx] end
-local function CELL_W() return THUMB() + THUMB_GAP end
 local function BAR_H()  return math.floor(THUMB() * 1.35) + BAR_PAD * 2 end
+
+-- Aspect for layout/draw; unknown → square until thumb arrives.
+local function thumbAspect(path)
+    local t = path and M.thumbs and M.thumbs[path]
+    if t and t.w > 0 and t.h > 0 then return t.w / t.h end
+    if t and t.origW > 0 and t.origH > 0 then return t.origW / t.origH end
+    return 1.0
+end
+
+-- Draw size: fit to fixed height, width = height * aspect (clamped).
+local function thumbDrawSize(path, thumbSz, scale)
+    scale = scale or 1.0
+    local aspect = thumbAspect(path)
+    if aspect > MAX_ASPECT then aspect = MAX_ASPECT end
+    if aspect < 1.0 / MAX_ASPECT then aspect = 1.0 / MAX_ASPECT end
+    local ih = thumbSz * scale
+    local iw = ih * aspect
+    return iw, ih
+end
+
+-- Prefix layout: layoutX[i]=cell left, layoutW[i]=cell width, totalW=sum.
+local function buildLayout(fileCount, thumbSz)
+    local layoutX, layoutW = {}, {}
+    local pos = 0
+    for i = 0, fileCount - 1 do
+        local path = fcc.get_file_path(i)
+        local iw = select(1, thumbDrawSize(path, thumbSz, 1.0))
+        local cw = iw + THUMB_GAP
+        layoutX[i] = pos
+        layoutW[i] = cw
+        pos = pos + cw
+    end
+    return layoutX, layoutW, pos
+end
+
+local function findVisibleRange(layoutX, layoutW, fileCount, scrollOffset, viewW, margin)
+    if fileCount <= 0 then return 0, -1 end
+    margin = margin or 0
+    local left = scrollOffset - margin
+    local right = scrollOffset + viewW + margin
+    -- first i with cell right > left
+    local lo, hi = 0, fileCount - 1
+    while lo < hi do
+        local mid = math.floor((lo + hi) / 2)
+        if layoutX[mid] + layoutW[mid] <= left then lo = mid + 1 else hi = mid end
+    end
+    local first = lo
+    -- last i with cell left < right
+    lo, hi = first, fileCount - 1
+    while lo < hi do
+        local mid = math.floor((lo + hi + 1) / 2)
+        if layoutX[mid] < right then lo = mid else hi = mid - 1 end
+    end
+    return first, lo
+end
 
 -- ── Animation constants ─────────────────────────────────────────────────────
 local EDGE_ZONE_FRAC  = 0.15
@@ -237,17 +293,15 @@ end
 local M_contentOffset       = 0  -- current animated centering offset
 local M_contentOffsetTarget = 0  -- target centering offset (lerped toward)
 
-local function centerOn(idx, fileCount)
-    local cw = CELL_W()
+local function centerOn(idx, fileCount, layoutX, layoutW, totalW)
     local contentW = winW - 2 * BAR_PAD
-    local totalW = fileCount * cw
-    -- If all thumbnails fit in the viewport, center them instead of left-aligning
     if totalW <= contentW then
         M_contentOffsetTarget = (contentW - totalW) * 0.5
         M.scrollTarget = 0
     else
         M_contentOffsetTarget = 0
-        M.scrollTarget = idx * cw + cw * 0.5 - contentW * 0.5
+        local cx = (layoutX[idx] or 0) + (layoutW[idx] or THUMB()) * 0.5
+        M.scrollTarget = cx - contentW * 0.5
         local maxOff = totalW - contentW
         M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget))
     end
@@ -279,16 +333,34 @@ local function renderFilmstrip()
     if fileCount <= 0 then return end
 
     local curIdx  = fcc.get_current_file_index()
-    local cw      = CELL_W()
     local thumbSz = THUMB()
     local now     = fcc.ui_get_time()
     local dt      = M.lastTime > 0 and math.min(0.05, now - M.lastTime) or 0.016
     M.lastTime = now
 
+    -- Prefetch a broad band first so aspect ratios settle before layout (variable width).
+    do
+        local estCw = thumbSz + THUMB_GAP
+        local estFirst = math.max(0, math.floor(M.scrollOffset / estCw) - 8)
+        local estLast  = math.min(fileCount - 1, math.ceil((M.scrollOffset + winW) / estCw) + 8)
+        for i = estFirst, estLast do
+            local path = fcc.get_file_path(i)
+            if path and path ~= "" then requestThumb(path) end
+        end
+        pollThumbs()
+    end
+
+    local layoutX, layoutW, totalW = buildLayout(fileCount, thumbSz)
+    local contentW = winW - 2 * BAR_PAD
+    local maxOff = math.max(0, totalW - contentW)
+    -- Aspect discovery can shrink/grow total width — keep scroll in range
+    M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget))
+    M.scrollOffset = math.max(0, math.min(maxOff, M.scrollOffset))
+
     -- 1. Recenter when current file changes externally
     if curIdx ~= lastFileIdx then
         lastFileIdx = curIdx
-        centerOn(curIdx, fileCount)
+        centerOn(curIdx, fileCount, layoutX, layoutW, totalW)
     end
 
     -- 1b. Snap to target on first frame after open (prevents jump from stale position)
@@ -300,31 +372,24 @@ local function renderFilmstrip()
 
     -- 1c. Wheel → scroll strip; Ctrl+Wheel → zoom only (no scroll / no edge-scroll).
     local ctrlHeld = fcc.ui_key_ctrl and fcc.ui_key_ctrl() or false
+    local wheelStep = thumbSz + THUMB_GAP
     if fcc.ui_is_window_hovered() then
         local wheel = fcc.ui_get_mouse_wheel and fcc.ui_get_mouse_wheel() or 0
         if wheel ~= 0 then
             if ctrlHeld then
                 M.pendingZoom = M.pendingZoom + ((wheel > 0) and 1 or -1)
             else
-                local contentW = winW - 2 * BAR_PAD
-                local maxOff = math.max(0, fileCount * cw - contentW)
-                M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget - wheel * cw * 3))
+                M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget - wheel * wheelStep * 3))
             end
         end
     end
 
     -- 2. Progressive edge scroll (off while Ctrl held — must not mix with zoom)
     if M.edgeScrollSpeed ~= 0 and not ctrlHeld then
-        local contentW = winW - 2 * BAR_PAD
-        M.scrollTarget = M.scrollTarget + M.edgeScrollSpeed * dt
-        local maxOff = math.max(0, fileCount * cw - contentW)
-        M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget))
+        M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget + M.edgeScrollSpeed * dt))
     end
 
     -- 3. Frame-rate-independent smooth scroll.
-    --    Only scrollOffset is animated; M_contentOffset is always snapped
-    --    to its target (it changes infrequently — only on short/long list
-    --    transitions). This avoids dual-animation conflicts that cause bounce.
     M.scrollOffset = smoothApproach(M.scrollOffset, M.scrollTarget, dt)
     M_contentOffset = M_contentOffsetTarget
 
@@ -335,12 +400,8 @@ local function renderFilmstrip()
     if math.abs(targetScale - M.hoverScale) < 0.01 then M.hoverScale = targetScale end
 
     -- 5. Background is provided by ImGui COL_WindowBg (alpha=0.5, 50% transparent)
-    --    Do NOT draw a second rect — double alpha-compositing would increase opacity.
 
     -- 6. Content origin — use fixed BAR_PAD instead of ImGui cursor pos.
-    --    ImGui cursor position can fluctuate frame-to-frame due to layout
-    --    interactions (InvisibleButton sizes, popup state, etc.), which
-    --    causes visual jitter/bounce in thumbnail positions.
     local orgX = BAR_PAD
     local orgY = BAR_PAD
 
@@ -348,43 +409,39 @@ local function renderFilmstrip()
     local contentH   = winH - 2 * BAR_PAD
     local baseBottom = orgY + contentH - math.floor(thumbSz * 0.15)
 
-    -- 8. Visible range
-    local firstVisible = math.max(0, math.floor(M.scrollOffset / cw) - 1)
-    local lastVisible  = math.min(fileCount - 1,
-        math.ceil((M.scrollOffset + winW) / cw) + 1)
+    -- 8. Visible range (variable cell widths)
+    local firstVisible, lastVisible = findVisibleRange(
+        layoutX, layoutW, fileCount, M.scrollOffset, winW, thumbSz)
 
-    -- 9. Request / poll (keep all thumbs — small enough, no eviction)
+    -- 9. Request / poll near visible band
     for i = math.max(0, firstVisible - 3), math.min(fileCount - 1, lastVisible + 3) do
         local path = fcc.get_file_path(i)
-        if path and path ~= "" then
-            requestThumb(path)
-        end
+        if path and path ~= "" then requestThumb(path) end
     end
     pollThumbs()
 
     -- 10. Render thumbnails (no borders — clean Picasa style)
+    --     Hovered thumb is drawn last so it sits above neighbors (ImGui later = on top).
+    local HOVER_ZOOM = 1.33
     M.hoveredIdx = -1
 
-    for i = firstVisible, lastVisible do
+    local function drawThumb(i, scale)
         local path = fcc.get_file_path(i)
-        if not path or path == "" then goto next_thumb end
+        if not path or path == "" then return end
 
-        -- Cell center X in window-local coords (apply centering offset when content < viewport)
-        local centerX = i * cw + cw * 0.5 - M.scrollOffset + orgX + M_contentOffset
-        if centerX < -cw or centerX > winW + cw then goto next_thumb end
+        local cellW = layoutW[i]
+        local centerX = layoutX[i] + cellW * 0.5 - M.scrollOffset + orgX + M_contentOffset
+        if centerX < -cellW * 2 or centerX > winW + cellW * 2 then return end
 
-        local isHov = (i == M.lastHoverIdx)
+        local iw, ih = thumbDrawSize(path, thumbSz, scale)
+        iw = math.floor(iw + 0.5)
+        ih = math.floor(ih + 0.5)
 
-        local scale = isHov and (1.0 + 0.20 * M.hoverScale) or 1.0
-        local dw = math.floor(thumbSz * scale)
-        local dh = math.floor(thumbSz * scale)
+        local dx = math.floor(centerX - iw * 0.5)
+        local dy = math.floor(baseBottom - ih)
 
-        local dx = math.floor(centerX - dw * 0.5)
-        local dy = math.floor(baseBottom - dh)
-
-        -- Invisible button for hit-testing
         fcc.ui_set_cursor_pos(dx, dy)
-        local clicked   = fcc.ui_invisible_button("##thumb_" .. i, dw, dh)
+        local clicked   = fcc.ui_invisible_button("##thumb_" .. i, iw, ih)
         local hovered   = fcc.ui_is_item_hovered()
         local dClicked  = fcc.ui_is_item_double_clicked()
 
@@ -393,7 +450,6 @@ local function renderFilmstrip()
             M.lastHoverIdx = i
         end
 
-        -- Right-click context menu
         if fcc.ui_begin_popup_context_item("##ctx_" .. i) then
             if fcc.ui_menu_item(tr("复制路径"), nil, false, true) then
                 M.ctxAction = {type="copy_path", path=path}
@@ -407,81 +463,71 @@ local function renderFilmstrip()
             fcc.ui_end_popup()
         end
 
-        -- No card background — thumbnails float on transparent bar (Picasa style)
-
-        -- Thumbnail image or placeholder
         local t = M.thumbs[path]
-        if t and t.state == "ready" and t.texId > 0 then
-            local maxDim = math.max(t.w, t.h)
-            if maxDim > 0 then
-                local fitScale = thumbSz / maxDim * scale
-                local iw = math.floor(t.w * fitScale + 0.5)
-                local ih = math.floor(t.h * fitScale + 0.5)
-                fcc.ui_set_cursor_pos(
-                    math.floor(centerX - iw * 0.5),
-                    math.floor(baseBottom - ih))
-                fcc.ui_image(t.texId, iw, ih)
-            end
+        if t and t.state == "ready" and t.texId > 0 and iw > 0 and ih > 0 then
+            fcc.ui_set_cursor_pos(dx, dy)
+            fcc.ui_image(t.texId, iw, ih)
         else
             local lbl = (t and t.state == "failed") and "X" or ". . ."
             local tw, th = fcc.ui_calc_text_size(lbl)
             fcc.ui_set_cursor_pos(
                 math.floor(centerX - tw * 0.5),
-                math.floor(dy + dh * 0.5 - th * 0.5))
+                math.floor(dy + ih * 0.5 - th * 0.5))
             fcc.ui_text_colored(C.tDim[1], C.tDim[2], C.tDim[3], C.tDim[4], lbl)
         end
 
-        -- Click → defer navigation to post-End
         if clicked or dClicked then
             M.pendingNav = { idx = i, fileCount = fileCount }
         end
+    end
 
-        ::next_thumb::
+    -- Pass 1: everyone except the hovered thumb
+    for i = firstVisible, lastVisible do
+        if i ~= M.lastHoverIdx then
+            drawThumb(i, 1.0)
+        end
+    end
+    -- Pass 2: hovered thumb on top at zoom scale
+    if M.lastHoverIdx >= firstVisible and M.lastHoverIdx <= lastVisible then
+        local scale = 1.0 + (HOVER_ZOOM - 1.0) * M.hoverScale
+        drawThumb(M.lastHoverIdx, scale)
     end
 
     -- 11. Progressive edge scroll using mouse position (only when content overflows)
-    --     Computed before the hover label so edge-scroll can swap label to id/total.
     M.edgeScrollSpeed = 0
-    if fcc.ui_is_window_hovered() then
-        local contentW = winW - 2 * BAR_PAD
-        local totalW = fileCount * cw
-        if totalW > contentW then
-            local edgeW = math.floor(winW * EDGE_ZONE_FRAC)
-            local mouseX = fcc.ui_get_mouse_pos()
-            local localX = mouseX - winX
+    if fcc.ui_is_window_hovered() and totalW > contentW then
+        local edgeW = math.floor(winW * EDGE_ZONE_FRAC)
+        local mouseX = fcc.ui_get_mouse_pos()
+        local localX = mouseX - winX
 
-            if localX < edgeW then
-                local ratio = 1.0 - (localX / edgeW)
-                M.edgeScrollSpeed = -(EDGE_MIN_SPEED + (EDGE_MAX_SPEED - EDGE_MIN_SPEED) * ratio)
-            elseif localX > winW - edgeW then
-                local ratio = (localX - (winW - edgeW)) / edgeW
-                M.edgeScrollSpeed = EDGE_MIN_SPEED + (EDGE_MAX_SPEED - EDGE_MIN_SPEED) * ratio
-            end
+        if localX < edgeW then
+            local ratio = 1.0 - (localX / edgeW)
+            M.edgeScrollSpeed = -(EDGE_MIN_SPEED + (EDGE_MAX_SPEED - EDGE_MIN_SPEED) * ratio)
+        elseif localX > winW - edgeW then
+            local ratio = (localX - (winW - edgeW)) / edgeW
+            M.edgeScrollSpeed = EDGE_MIN_SPEED + (EDGE_MAX_SPEED - EDGE_MIN_SPEED) * ratio
         end
     end
 
     -- 10b. Hover label below thumbnail
-    --     Normal: filename + resolution/duration.
-    --     While scrolling, hovering the single leftmost or rightmost visible
-    --     thumbnail shows id/total instead of file info.
     if M.hoveredIdx >= 0 then
         local hoverPath = fcc.get_file_path(M.hoveredIdx)
         if hoverPath and hoverPath ~= "" then
-            local hcw = CELL_W()
-            local hCenterX = M.hoveredIdx * hcw + hcw * 0.5 - M.scrollOffset + orgX + M_contentOffset
+            local hcw = layoutW[M.hoveredIdx] or thumbSz
+            local hCenterX = (layoutX[M.hoveredIdx] or 0) + hcw * 0.5
+                - M.scrollOffset + orgX + M_contentOffset
 
-            -- Find the leftmost / rightmost thumbnails currently intersecting the viewport
             local leftMost, rightMost = nil, nil
-            local half = thumbSz * 0.5
             for i = firstVisible, lastVisible do
-                local cx = i * cw + cw * 0.5 - M.scrollOffset + orgX + M_contentOffset
+                local cw = layoutW[i]
+                local cx = layoutX[i] + cw * 0.5 - M.scrollOffset + orgX + M_contentOffset
+                local half = cw * 0.5
                 if cx + half > 0 and cx - half < winW then
                     if not leftMost then leftMost = i end
                     rightMost = i
                 end
             end
             local atEdgeThumb = (M.hoveredIdx == leftMost) or (M.hoveredIdx == rightMost)
-            -- Scrolling: edge-driven speed active, or smooth scroll still catching up
             local isScrolling = M.edgeScrollSpeed ~= 0
                 or math.abs(M.scrollOffset - M.scrollTarget) > 0.5
 
@@ -514,14 +560,12 @@ local function renderFilmstrip()
             end
 
             local tw, th = fcc.ui_calc_text_size(displayText)
-            -- Position: centered below the thumbnail
             local labelY = math.floor(baseBottom + 2)
-            -- Clamp X so as much text as possible stays on-screen (no ellipsis truncation)
             local labelX = math.floor(hCenterX - tw * 0.5)
             local minX = BAR_PAD
             local maxX = winW - BAR_PAD - tw
             if maxX < minX then
-                labelX = minX  -- text wider than bar: left-align, allow overflow right
+                labelX = minX
             else
                 labelX = math.max(minX, math.min(maxX, labelX))
             end
@@ -565,19 +609,16 @@ local function renderUI()
     end
 
     if M.pendingZoom ~= 0 then
-        local oldCw = CELL_W()
         local oldSz = THUMB()
         thumbIdx = math.max(1, math.min(#ThumbSizes, thumbIdx + M.pendingZoom))
         M.pendingZoom = 0
-        if oldSz ~= THUMB() and oldCw > 0 then
-            -- Keep the same content under the viewport center (no jump / "scroll")
-            local newCw = CELL_W()
-            local contentW = winW - 2 * BAR_PAD
-            local center = M.scrollTarget + contentW * 0.5
-            local centerIdx = center / oldCw
-            local maxOff = math.max(0, fcc.get_file_count() * newCw - contentW)
-            M.scrollTarget = math.max(0, math.min(maxOff, centerIdx * newCw - contentW * 0.5))
-            M.scrollOffset = M.scrollTarget
+        local newSz = THUMB()
+        if oldSz ~= newSz and oldSz > 0 then
+            -- Variable-width layout scales with thumb height — rescale scroll
+            local ratio = newSz / oldSz
+            M.scrollTarget = M.scrollTarget * ratio
+            M.scrollOffset = M.scrollOffset * ratio
+            lastFileIdx = -1  -- re-clamp / re-center with new layout next frame
         end
     end
 

@@ -934,13 +934,19 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
       if (ImGui::MenuItem(_("原始尺寸"), nullptr)) {
-        // 缩放100%，1像素=1像素（超屏缩小）
+        // 缩放 100%：1 像素 = 1 屏幕像素（超屏不缩小）
+        if (v.displayMode == 0) {
+          v.savedScale = v.scale;
+          v.savedOffsetX = v.offsetX;
+          v.savedOffsetY = v.offsetY;
+        }
         v.videoFullscreen = false;
+        v.musicFullscreen = false;
         v.displayMode = 2;
         v.scale = 1.0f;
         v.targetScale = 1.0f;
         float ow, oh;
-        v.computeOriginalSize(ow, oh, 0.82f);
+        v.computeOriginalSize(ow, oh);
         if (ow > 0) { v.baseW = ow; v.baseH = oh; }
         v.needsUpdate = true;
         ImGui::CloseCurrentPopup();

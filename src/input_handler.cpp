@@ -809,16 +809,17 @@ static void toggleFullscreen(ViewerState &v) {
     v.displayMode = 1;
     v.videoFullscreen = true;
   } else if (v.displayMode == 1) {
-    // 全屏 → 原始尺寸：如果当前尺寸已接近100%则跳过
+    // 全屏 → 原始尺寸(100%)：若当前已接近 100% 则直接回到当前尺寸
     float natW, natH;
-    v.computeOriginalSize(natW, natH, 0.82f);
+    v.computeOriginalSize(natW, natH);
     if (natW > 0) {
-      // 5%跳过：当前baseW/baseH与100%尺寸差别<5%
-      float curDispW = v.isRotated90() ? v.baseH : v.baseW;
-      float curDispH = v.isRotated90() ? v.baseW : v.baseH;
+      // 显示尺寸 = base * scale；与真实原始尺寸差 <5% 则跳过
+      float curDispW = (v.isRotated90() ? v.baseH : v.baseW) * v.scale;
+      float curDispH = (v.isRotated90() ? v.baseW : v.baseH) * v.scale;
       float natDispW = v.isRotated90() ? natH : natW;
       float natDispH = v.isRotated90() ? natW : natH;
-      if (curDispW > 0 && std::abs(curDispW - natDispW) / natDispW < 0.05f
+      if (natDispW > 0 && natDispH > 0
+          && std::abs(curDispW - natDispW) / natDispW < 0.05f
           && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
         v.scale = v.savedScale;
         v.offsetX = v.savedOffsetX;

@@ -1569,7 +1569,7 @@ int main(int argc, char **argv) {
             g_viewer.targetScale = 1.0f;
           } else if (g_viewer.displayMode == 2) {
             float ow, oh;
-            g_viewer.computeOriginalSize(ow, oh, 0.82f);
+            g_viewer.computeOriginalSize(ow, oh);
             if (ow > 0) { g_viewer.baseW = ow; g_viewer.baseH = oh; }
             g_viewer.scale = 1.0f;
             g_viewer.targetScale = 1.0f;

@@ -332,9 +332,9 @@ void showImage(int idx) {
         v.targetScale = 1.0f;
         v.offsetY = 0;
     } else if (v.displayMode == 2) {
-        // 原始尺寸模式切换图片：按旋转后尺寸算超屏缩放，baseW/baseH保持未旋转
+        // 原始尺寸模式切换图片：始终 100%（1 像素 = 1 屏幕像素）
         float ow, oh;
-        v.computeOriginalSize(ow, oh, 0.82f);
+        v.computeOriginalSize(ow, oh);
         if (ow > 0) { v.baseW = ow; v.baseH = oh; }
         v.scale = 1.0f;
         v.targetScale = 1.0f;
