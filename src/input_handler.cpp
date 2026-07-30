@@ -860,9 +860,9 @@ static void processKeyboard(double curTime) {
       return;
     }
 
-    // 非捕获模式：处理close_popup和toggle设置类action（通过keybind系统），阻止其他操作
-    // close_popup按优先级关闭：线框物理 → 图片物理 → 设置
-    // toggle_settings/toggle_keybind_settings: 设置打开时关闭设置（toggle语义）
+    // 非捕获模式：仅放行关闭/开关弹窗类快捷键，阻止其它操作透传到看图
+    // close_popup：按优先级关闭 线框物理 → 图片物理 → 设置
+    // 各窗口自身开关：再按同一快捷键可关闭（不要求鼠标仍在控制点上）
     {
       int popupMods = getCurrentMods();
       for (int i = 0; i < g_vkToGlfwCount; i++) {
@@ -875,26 +875,44 @@ static void processKeyboard(double curTime) {
           continue;
         auto acts =
             keybinds().findActions(BindInputType::Keyboard, glfwKey, popupMods);
-        if (std::find(acts.begin(), acts.end(), "close_popup") != acts.end()) {
-          if (isCurvePhysicsOpen()) {
+
+        auto has = [&](const char *id) {
+          return std::find(acts.begin(), acts.end(), id) != acts.end();
+        };
+
+        if (has("close_popup")) {
+          if (isCurvePhysicsOpen())
             closeCurvePhysicsParams();
-          } else if (isPhysicsParamsOpen()) {
+          else if (isPhysicsParamsOpen())
             closePhysicsParams();
-          } else {
+          else if (isSettingsOpen())
             closeSettings();
-          }
+          else if (isAssocPromptOpen())
+            closeAssocPrompt();
           break;
         }
-        // toggle_settings/toggle_keybind_settings: 设置打开时关闭
-        if (std::find(acts.begin(), acts.end(), "toggle_settings") != acts.end() ||
-            std::find(acts.begin(), acts.end(), "toggle_keybind_settings") != acts.end()) {
-          if (isCurvePhysicsOpen()) {
-            closeCurvePhysicsParams();
-          } else if (isPhysicsParamsOpen()) {
-            closePhysicsParams();
-          } else {
+        // 设置 / 键鼠设置：只开关设置窗，不误关物理参数窗
+        if (has("toggle_settings")) {
+          if (isSettingsOpen())
             closeSettings();
-          }
+          else
+            openSettingsToTab(0);
+          break;
+        }
+        if (has("toggle_keybind_settings")) {
+          toggleKeybindSettings();
+          break;
+        }
+        // 全图物理参数：窗口已开则关闭
+        if (has("open_image_physics")) {
+          if (isPhysicsParamsOpen())
+            closePhysicsParams();
+          break;
+        }
+        // 局部物体参数：窗口已开则关闭（不依赖控制点悬停）
+        if (has("edit_curve_physics")) {
+          if (isCurvePhysicsOpen())
+            closeCurvePhysicsParams();
           break;
         }
       }

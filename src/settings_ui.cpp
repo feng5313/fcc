@@ -3000,7 +3000,7 @@ void renderCurvePhysicsWindow() {
 
   auto &v = g_viewer;
 
-  // 点击窗口外部 → 关闭
+  // 点击窗口外部：点到其他线框控制点 → 切换编辑目标；点图片空白 → 关闭
   {
     POINT cp;
     if (GetCursorPos(&cp)) {
@@ -3015,12 +3015,28 @@ void renderCurvePhysicsWindow() {
              my <= s_curvePhysicsWinPos.y + s_curvePhysicsWinSize.y);
         bool inSettings = isPointInSettingsWindow(mx, my);
         bool inPhysics = isPointInPhysicsParamsWindow(mx, my);
-        // 只有点击在图片区域内时才关闭，点击图片外部区域不关闭
         if (!inWindow && !inSettings && !inPhysics &&
             g_viewer.isPointOnImage(mx, my)) {
-          closeCurvePhysicsParams();
-          s_cpLmbWasDown = lmbDown;
-          return;
+          int ci = -1, ai = -1;
+          bool onAnchor = false;
+          if (g_overlay.visible && v.dimsLoaded && v.baseW > 0) {
+            float dispW = v.baseW * v.scale;
+            float dispH = v.baseH * v.scale;
+            float cx = v.screenW * 0.5f + v.offsetX;
+            float cy = v.screenH * 0.5f + v.offsetY;
+            onAnchor = findNearestAnchor(mx, my, cx, cy, dispW, dispH,
+                                         (float)v.rotation,
+                                         g_config.bezierHandleRadius, ci, ai);
+          }
+          if (onAnchor) {
+            // 切到该控制点所属线框（同线框则保持当前编辑）
+            if (ci != s_curvePhysicsCurveIdx)
+              openCurvePhysicsParams(ci);
+          } else {
+            closeCurvePhysicsParams();
+            s_cpLmbWasDown = lmbDown;
+            return;
+          }
         }
       }
       s_cpLmbWasDown = lmbDown;

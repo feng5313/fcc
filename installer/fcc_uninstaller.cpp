@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <string>
 #ifndef FCC_APP_VERSION
 #define FCC_APP_VERSION L"1.0.0"
@@ -35,6 +36,28 @@ static std::wstring DesktopDir(){wchar_t p[MAX_PATH];SHGetFolderPathW(0,CSIDL_DE
 static std::wstring StartMenuDir(){wchar_t p[MAX_PATH];SHGetFolderPathW(0,CSIDL_PROGRAMS,0,0,p);return std::wstring(p)+L"\\fcc";}
 static void RmDirR(const std::wstring&d){std::wstring pat=d+L"\\*";WIN32_FIND_DATAW fd;HANDLE h=FindFirstFileW(pat.c_str(),&fd);if(h==INVALID_HANDLE_VALUE)return;do{if(!wcscmp(fd.cFileName,L".")||!wcscmp(fd.cFileName,L".."))continue;std::wstring f=d+L"\\"+fd.cFileName;if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)RmDirR(f);else DeleteFileW(f.c_str());}while(FindNextFileW(h,&fd));FindClose(h);RemoveDirectoryW(d.c_str());}
 static bool RunCmd(const std::wstring&exe,const std::wstring&params){SHELLEXECUTEINFOW si{};si.cbSize=sizeof(si);si.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;si.lpVerb=L"open";si.lpFile=exe.c_str();si.lpParameters=params.c_str();si.nShow=SW_HIDE;if(!ShellExecuteExW(&si)||!si.hProcess)return false;WaitForSingleObject(si.hProcess,120000);CloseHandle(si.hProcess);return true;}
+
+// Force-kill all fcc.exe so install files are not locked (including resident instances).
+static void KillFcc(){
+    DWORD myPid=GetCurrentProcessId();
+    for(int attempt=0;attempt<3;attempt++){
+        HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+        if(snap==INVALID_HANDLE_VALUE)return;
+        PROCESSENTRY32W pe{};pe.dwSize=sizeof(pe);
+        bool found=false;
+        if(Process32FirstW(snap,&pe)){
+            do{
+                if(_wcsicmp(pe.szExeFile,L"fcc.exe")!=0||pe.th32ProcessID==myPid)continue;
+                found=true;
+                HANDLE h=OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE,FALSE,pe.th32ProcessID);
+                if(h){TerminateProcess(h,0);WaitForSingleObject(h,3000);CloseHandle(h);}
+            }while(Process32NextW(snap,&pe));
+        }
+        CloseHandle(snap);
+        if(!found)return;
+        Sleep(400);
+    }
+}
 
 // Force-delete a single file with retries
 static void ForceDeleteFile(const std::wstring&path){
@@ -96,8 +119,11 @@ static void DoCleanup(const std::wstring&dir){
 
 static bool DoUninstall(){
     std::wstring dir=AppDataDir(),exe=dir+L"\\fcc.exe";
+    // 0. Kill running fcc.exe first (incl. resident) so files can be deleted
+    KillFcc();
     // 1. Unassociate file types
     RunCmd(exe,L"--unassociate_file_types");
+    KillFcc(); // unassociate may briefly spawn fcc.exe
     // 2. Delete shortcuts (current name + legacy versioned, both locales)
     static const wchar_t* names[]={L"\u98ce\u5439\u5439",L"Flow See See"};
     std::wstring sm=StartMenuDir(),desk=DesktopDir();
