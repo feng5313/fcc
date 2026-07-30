@@ -96,6 +96,12 @@ if errorlevel 1 (
 
 if "%BUILD_INSTALLER%"=="1" (
     echo.
+    echo === Clean old installer artifacts ===
+    del /q fcc-setup-*-x64.exe 2>nul
+    del /q fcc-setup-*-x64.exe.manifest 2>nul
+    del /q fcc_uninstaller.exe.manifest 2>nul
+    echo OK: old setup EXE and manifest cleaned
+    echo.
     echo === Build installer EXE ===
     cmake --build . --config %BUILD_CONFIG% --target installer
     if errorlevel 1 (

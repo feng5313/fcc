@@ -2030,7 +2030,7 @@ int main(int argc, char **argv) {
             if (n > 4) n = 4;
             if (n > 0) {
               s_bassDropAccum -= (double)n;
-              const float rad = rp.dropRadiusPx * (0.7f + 0.3f * t);
+              const float rad = rp.dropRadiusPx * (0.7f + 0.3f * t) * 0.5f; // 声浪低音冲击水波半径 ×0.5
               const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
               const float str =
                   0.14f * strScale * (0.5f + 0.5f * t);
