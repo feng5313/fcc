@@ -215,19 +215,6 @@ bool g_fccKeyboardFocusLost = false;
 // Win32 消息处理
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
                               LPARAM lParam) {
-  // WM_NCHITTEST 必须最先处理：阴影区域返回 HTTRANSPARENT 实现鼠标透穿
-  // 不能放在 ImGui handler 之后——ImGui 可能消费该消息导致永远不执行
-  if (msg == WM_NCHITTEST) {
-    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-    HRGN hitRgn = getInteractiveRgn();
-    HRGN visRgn = getVisualRgn();
-    if (hitRgn && visRgn) {
-      ScreenToClient(hWnd, &pt);
-      if (PtInRegion(visRgn, pt.x, pt.y) && !PtInRegion(hitRgn, pt.x, pt.y))
-        return HTTRANSPARENT;
-    }
-  }
-
   // Track keys BEFORE ImGui so keybinds see physical edges even when ImGui
   // consumes the message.
   switch (msg) {

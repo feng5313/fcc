@@ -66,9 +66,6 @@ void updateWindowHitRegion();
 /// 获取当前交互区域 (供input_handler判断鼠标是否在交互区域)
 HRGN getInteractiveRgn();
 
-/// 获取当前视觉区域（含阴影，供 WM_NCHITTEST 判断阴影区域透穿）
-HRGN getVisualRgn();
-
 #endif // _WIN32
 
 #ifndef _WIN32

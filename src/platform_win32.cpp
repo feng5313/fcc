@@ -238,11 +238,9 @@ void killMusicInstances() {
 // 图片静止时区域不变→跳过SetWindowRgn→避免DWM每帧重组合
 // 拖拽/动画时区域变化→正常调用SetWindowRgn
 // ============================================================================
-static HRGN s_interactiveRgn = nullptr;  // 精确交互区域（不含阴影），供fccIsPointInteractive + WM_NCHITTEST
-static HRGN s_visualRgn = nullptr;      // 视觉区域（含阴影），供 WM_NCHITTEST 判断阴影区域
+static HRGN s_interactiveRgn = nullptr;  // 精确交互区域（不含阴影），供fccIsPointInteractive + SetWindowRgn
 static HRGN s_lastSetRgn = nullptr;  // 上次SetWindowRgn的区域，用于EqualRgn对比
 HRGN getInteractiveRgn() { return s_interactiveRgn; }
-HRGN getVisualRgn() { return s_visualRgn; }
 
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
@@ -405,31 +403,6 @@ void updateWindowHitRegion() {
         }
     }
 
-    // ── 构建 visualRgn：hitRgn + 阴影扩展（用于 SetWindowRgn，保持阴影像素可见）──
-    HRGN visualRgn = CreateRectRgn(0, 0, 1, 1);
-    CombineRgn(visualRgn, hitRgn, nullptr, RGN_COPY);
-    // 图片阴影扩展
-    if (g_viewer.dimsLoaded && g_config.shadowEnabled) {
-        float shadowPx = g_config.shadowBlur + g_config.shadowSpread;
-        float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
-        float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
-        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
-        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-        float rad = g_viewer.rotation * 3.14159265f / 180.0f;
-        float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
-        float bbHalfW = halfW * c + halfH * s;
-        float bbHalfH = halfW * s + halfH * c;
-        int x1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
-        int y1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
-        int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
-        int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
-        if (x2 > x1 && y2 > y1) {
-            HRGN shadowRgn = CreateRectRgn(x1, y1, x2, y2);
-            CombineRgn(visualRgn, visualRgn, shadowRgn, RGN_OR);
-            DeleteObject(shadowRgn);
-        }
-    }
-
     // 1. 确定是否为全屏粒子模式 / 桌面背景模式（需整屏黑底可见）
     bool particleFullScreen = particles::g_particleUI &&
         particles::g_particleUI->isActive() &&
@@ -438,28 +411,20 @@ void updateWindowHitRegion() {
     bool forceFullScreen = particleFullScreen || desktopFullScreen;
 
     // 2. 更新 s_interactiveRgn（精确交互区域，不含阴影）
+    //    DComp窗口渲染独立于SetWindowRgn，SetWindowRgn仅控制鼠标命中
+    //    因此hitRgn不含阴影→阴影区域鼠标透穿，但阴影通过DComp正常显示
     if (s_interactiveRgn) DeleteObject(s_interactiveRgn);
-    if (s_visualRgn) DeleteObject(s_visualRgn);
+    HRGN targetRgn;
     if (forceFullScreen) {
         s_interactiveRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
-        s_visualRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
+        targetRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
     } else {
         s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
         CombineRgn(s_interactiveRgn, hitRgn, nullptr, RGN_COPY);
-        s_visualRgn = CreateRectRgn(0, 0, 1, 1);
-        CombineRgn(s_visualRgn, visualRgn, nullptr, RGN_COPY);
-    }
-
-    // 3. SetWindowRgn 使用 visualRgn（含阴影，保持阴影像素可见）
-    HRGN targetRgn;
-    if (forceFullScreen) {
-        targetRgn = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)g_viewer.screenH);
-    } else {
         targetRgn = CreateRectRgn(0, 0, 1, 1);
-        CombineRgn(targetRgn, visualRgn, nullptr, RGN_COPY);
+        CombineRgn(targetRgn, hitRgn, nullptr, RGN_COPY);
     }
     DeleteObject(hitRgn);
-    DeleteObject(visualRgn);
 
     // EqualRgn优化: 仅在区域真正变化时才调用SetWindowRgn
     if (s_lastSetRgn && EqualRgn(s_lastSetRgn, targetRgn)) {
@@ -660,7 +625,6 @@ void cleanupPlatformWin32() {
     }
 #endif
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
-    if (s_visualRgn) { DeleteObject(s_visualRgn); s_visualRgn = nullptr; }
     if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
     if (g_hwnd) DestroyWindow(g_hwnd);
 }
