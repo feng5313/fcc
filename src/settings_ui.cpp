@@ -71,6 +71,18 @@ void openSettingsToTab(int tab) {
 }
 // Note: tab index 0=General, 1=Physics, 2=Input, 3=Plugins, 4=About
 
+void toggleKeybindSettings() {
+  if (s_settingsOpen && s_currentTab == SettingsTab::Input) {
+    closeSettings();
+  } else {
+    openSettingsToTab(2);
+  }
+}
+
+bool isKeybindSettingsOpen() {
+  return s_settingsOpen && s_currentTab == SettingsTab::Input;
+}
+
 // ============================================================================
 // Load / Save fcc.json
 // ============================================================================
@@ -659,6 +671,12 @@ void closePhysicsParams() {
   s_physicsParamsOpen = false;
   s_physicsParamsWinValid = false;
 }
+void togglePhysicsParams() {
+  if (s_physicsParamsOpen)
+    closePhysicsParams();
+  else
+    openPhysicsParams();
+}
 bool isPhysicsParamsOpen() { return s_physicsParamsOpen; }
 
 bool isPointInPhysicsParamsWindow(float x, float y) {
@@ -721,6 +739,24 @@ bool settingsConsumesInput() {
 static bool s_contextMenuOpen = false;
 
 bool isContextMenuOpen() { return s_contextMenuOpen; }
+
+bool saveCurrentToFileMetadata() {
+  auto &v = g_viewer;
+  std::string imgPath = g_overlay.currentImage.empty()
+                            ? v.images.source(v.images.currentIndex())
+                            : g_overlay.currentImage;
+  if (imgPath.empty())
+    return false;
+  bool isEmbedded = imgPath.find('#') != std::string::npos ||
+                    imgPath.find("embedded://") == 0;
+  if (!isEmbedded && !image_meta::supportsMetadata(imgPath))
+    return false;
+  if (isEmbedded) {
+    g_overlay.saveToJson(imgPath);
+    return true;
+  }
+  return g_overlay.saveToMetadata(imgPath);
+}
 
 void renderContextMenu() {
   auto &v = g_viewer;
@@ -945,23 +981,26 @@ void renderContextMenu() {
       s_configDirty = true;
       ImGui::CloseCurrentPopup();
     }
-    // 全图物理参数 (本图专用, 仅线框编辑模式显示)
+    // 全图物理参数 (本图专用, 仅线框编辑模式显示) — 开关
     {
       std::string ipSc = keybinds().shortcutForAction("open_image_physics");
       if (g_overlay.visible &&
           ImGui::MenuItem(_("全图物理参数"),
-                          ipSc.empty() ? nullptr : ipSc.c_str())) {
-        openPhysicsParams();
+                          ipSc.empty() ? nullptr : ipSc.c_str(),
+                          isPhysicsParamsOpen())) {
+        togglePhysicsParams();
         ImGui::CloseCurrentPopup();
       }
     }
-    // 局部物体参数（仅线框可见且右键点击控制点时可用）
+    // 局部物体参数（仅线框可见且右键点击控制点时可用）— 开关
     {
       std::string cpSc = keybinds().shortcutForAction("edit_curve_physics");
+      bool localSelected =
+          isCurvePhysicsOpen() && curvePhysicsCurveIdx() == s_menuCtrlPtCurve;
       if (g_overlay.visible &&
           ImGui::MenuItem(_("局部物体参数"), cpSc.empty() ? nullptr : cpSc.c_str(),
-                          false, s_menuCtrlPtCurve >= 0)) {
-        openCurvePhysicsParams(s_menuCtrlPtCurve);
+                          localSelected, s_menuCtrlPtCurve >= 0)) {
+        toggleCurvePhysicsParams(s_menuCtrlPtCurve);
         ImGui::CloseCurrentPopup();
       }
     }
@@ -1095,15 +1134,12 @@ void renderContextMenu() {
       bool canSaveMeta = !imgPath.empty();
       if (!isEmbedded)
         canSaveMeta = canSaveMeta && image_meta::supportsMetadata(imgPath);
-      if (ImGui::MenuItem(_("保存到文件元数据"), nullptr, false, canSaveMeta)) {
-        bool ok = false;
-        if (isEmbedded) {
-          g_overlay.saveToJson(imgPath);
-          ok = true;
-        } else {
-          ok = g_overlay.saveToMetadata(imgPath);
-        }
-        if (ok) {
+      std::string metaSc = keybinds().shortcutForAction("save_to_metadata");
+      if (metaSc.empty())
+        metaSc = "Ctrl+Shift+S";
+      if (ImGui::MenuItem(_("保存到文件元数据"), metaSc.c_str(), false,
+                          canSaveMeta)) {
+        if (saveCurrentToFileMetadata()) {
           v.showToast(_("已保存到文件元数据"));
         } else {
           v.showToast(_("保存失败"));
@@ -1217,8 +1253,8 @@ void renderContextMenu() {
       std::string sc = keybinds().shortcutForAction("toggle_keybind_settings");
       if (sc.empty())
         sc = "F1";
-      if (ImGui::MenuItem(_("键鼠设置"), sc.c_str())) {
-        openSettingsToTab(2);
+      if (ImGui::MenuItem(_("键鼠设置"), sc.c_str(), isKeybindSettingsOpen())) {
+        toggleKeybindSettings();
         ImGui::CloseCurrentPopup();
       }
     }
@@ -2929,7 +2965,14 @@ void closeCurvePhysicsParams() {
   s_curvePhysicsWinValid = false;
   s_curvePhysicsCurveIdx = -1;
 }
+void toggleCurvePhysicsParams(int curveIdx) {
+  if (s_curvePhysicsOpen && s_curvePhysicsCurveIdx == curveIdx)
+    closeCurvePhysicsParams();
+  else
+    openCurvePhysicsParams(curveIdx);
+}
 bool isCurvePhysicsOpen() { return s_curvePhysicsOpen; }
+int curvePhysicsCurveIdx() { return s_curvePhysicsCurveIdx; }
 
 bool getCurvePhysicsWindowRect(float &left, float &top, float &right,
                                float &bottom) {

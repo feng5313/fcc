@@ -1931,6 +1931,7 @@ void SoftBodyDeformer::pinBindRegions(int *freeCount) {
       std::max(g_config.sbClothMass, g_config.sbMinMass) / gridCells;
   float invMassCloth = 1.0f / massPerCloth;
 
+  // 锚点 → 每绑定区一个统一 bf(质心到锚点距离), 区内惯性一致且贴近周围布料
   float anchorNdcX[4], anchorNdcY[4];
   int validAnchors = 0;
   for (int a = 0; a < 4; a++) {
@@ -1941,22 +1942,42 @@ void SoftBodyDeformer::pinBindRegions(int *freeCount) {
       validAnchors++;
     }
   }
+  const int nReg = (int)bindCurves.size();
+  std::vector<float> cenX((size_t)nReg, 0.0f), cenY((size_t)nReg, 0.0f);
+  std::vector<int> cenN((size_t)nReg, 0);
   float maxAnchorDist = 1e-6f;
   for (int idx = 0; idx < particleCount; idx++) {
-    if (attr.bestCurve[idx] < 0)
+    int ri = attr.bestCurve[idx];
+    if (ri < 0 || ri >= nReg)
       continue;
-    auto &p = particles[idx];
+    cenX[ri] += particles[idx].ndcX;
+    cenY[ri] += particles[idx].ndcY;
+    cenN[ri]++;
+    for (int a = 0; a < validAnchors; a++) {
+      float dx = particles[idx].ndcX - anchorNdcX[a];
+      float dy = particles[idx].ndcY - anchorNdcY[a];
+      float dist = sqrtf(dx * dx + dy * dy);
+      if (dist > maxAnchorDist)
+        maxAnchorDist = dist;
+    }
+  }
+  std::vector<float> regionBF((size_t)nReg, 1.0f);
+  for (int ri = 0; ri < nReg; ri++) {
+    if (cenN[ri] <= 0)
+      continue;
+    float cx = cenX[ri] / (float)cenN[ri];
+    float cy = cenY[ri] / (float)cenN[ri];
     float minD2 = 1e9f;
     for (int a = 0; a < validAnchors; a++) {
-      float dx = p.ndcX - anchorNdcX[a];
-      float dy = p.ndcY - anchorNdcY[a];
+      float dx = cx - anchorNdcX[a];
+      float dy = cy - anchorNdcY[a];
       float d2 = dx * dx + dy * dy;
       if (d2 < minD2)
         minD2 = d2;
     }
-    float dist = sqrtf(minD2);
-    if (dist > maxAnchorDist)
-      maxAnchorDist = dist;
+    float normDist = std::min(sqrtf(minD2) / maxAnchorDist, 1.0f);
+    float fade = normDist * normDist * (3.0f - 2.0f * normDist);
+    regionBF[ri] = std::max(0.05f, fade);
   }
 
   for (int idx = 0; idx < particleCount; idx++) {
@@ -1974,22 +1995,12 @@ void SoftBodyDeformer::pinBindRegions(int *freeCount) {
     if (isAnchor)
       continue;
 
-    // 同 Pass 2b: 布料类型参与物理; bindRegionId 供刚性投影
+    // 布料类型 + 全区统一 bf(惯性一致, 不消除惯性) + bindRegionId 供刚性投影
     bool wasFree = p.invMass > 0;
     p.bindRegionId = ri;
     p.curveIdx = -1;
     p.invMass = invMassCloth;
-    float minD2 = 1e9f;
-    for (int a = 0; a < validAnchors; a++) {
-      float dx = p.ndcX - anchorNdcX[a];
-      float dy = p.ndcY - anchorNdcY[a];
-      float d2 = dx * dx + dy * dy;
-      if (d2 < minD2)
-        minD2 = d2;
-    }
-    float normDist = std::min(sqrtf(minD2) / maxAnchorDist, 1.0f);
-    float fade = normDist * normDist * (3.0f - 2.0f * normDist);
-    p.boundaryFade = std::max(0.05f, fade);
+    p.boundaryFade = (ri < nReg) ? regionBF[ri] : 1.0f;
     if (freeCount && !wasFree)
       (*freeCount)++;
   }

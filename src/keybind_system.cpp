@@ -140,6 +140,7 @@ void KeyBindSystem::initDefaults() {
 
       // Editing
       {"save_image", "另存为/格式转换", "编辑", false},
+      {"save_to_metadata", "保存到文件元数据", "编辑", false},
       {"copy_curve", "复制曲线/文件到剪贴板", "编辑", false},
       {"cut_curve", "剪切曲线", "编辑", false},
       {"paste_curve", "粘贴曲线", "编辑", false},
@@ -147,8 +148,8 @@ void KeyBindSystem::initDefaults() {
       {"redo", "重做操作", "编辑", false},
       {"delete_curve", "删除选中曲线", "编辑", false},
       {"delete_all_curves", "删除所有曲线", "编辑", false},
-      {"edit_curve_physics", "鼠标在控制点上时打开局部物体参数", "编辑", false},
-      {"open_image_physics", "打开全图物理参数", "编辑", false},
+      {"edit_curve_physics", "鼠标在控制点上时开关局部物体参数", "编辑", false},
+      {"open_image_physics", "打开/关闭全图物理参数", "编辑", false},
       {"delete_file", "移动当前文件到回收站", "编辑", false},
 
       // Display
@@ -179,7 +180,7 @@ void KeyBindSystem::initDefaults() {
 
       // Settings (FIXED — cannot be rebound)
       {"toggle_settings", "打开/关闭设置界面", "设置", true},
-      {"toggle_keybind_settings", "打开键鼠设置界面", "设置", true},
+      {"toggle_keybind_settings", "打开/关闭键鼠设置界面", "设置", true},
   };
 
   // Default bindings
@@ -238,6 +239,8 @@ void KeyBindSystem::initDefaults() {
       // Editing
       {BindInputType::Keyboard, GLFW_KEY_S, BIND_MOD_CTRL, "save_image",
        "Ctrl+S"},
+      {BindInputType::Keyboard, GLFW_KEY_S, BIND_MOD_CTRL | BIND_MOD_SHIFT,
+       "save_to_metadata", "Ctrl+Shift+S"},
       {BindInputType::Keyboard, GLFW_KEY_C, BIND_MOD_CTRL, "copy_curve",
        "Ctrl+C"},
       {BindInputType::Keyboard, GLFW_KEY_X, BIND_MOD_CTRL, "cut_curve",

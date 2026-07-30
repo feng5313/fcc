@@ -119,8 +119,9 @@ void I18n::initDefaults() {
     t["删除曲线"] = "删除线框";
     t["删除选中曲线"] = "删除选中线框";
     t["删除所有曲线"] = "删除所有线框";
-    t["鼠标在控制点上时打开局部物体参数"] = "鼠标在控制点上时打开局部物体参数";
-    t["打开全图物理参数"] = "打开全图物理参数";
+    t["鼠标在控制点上时开关局部物体参数"] = "鼠标在控制点上时开关局部物体参数";
+    t["打开/关闭全图物理参数"] = "打开/关闭全图物理参数";
+    t["打开/关闭键鼠设置界面"] = "打开/关闭键鼠设置界面";
     t["已复制曲线"] = "已复制线框";
     t["已剪切曲线"] = "已剪切线框";
     t["已粘贴曲线"] = "已粘贴线框";
@@ -538,8 +539,8 @@ void I18n::initDefaults() {
     t["删除选中曲线"] = "Delete selected curve (D)";
     t["删除曲线"] = "Delete Curve";
     t["删除所有曲线"] = "Delete all curves";
-    t["鼠标在控制点上时打开局部物体参数"] = "Open local object params (hover over control point)";
-    t["打开全图物理参数"] = "Open global physics params";
+    t["鼠标在控制点上时开关局部物体参数"] = "Toggle local object params (hover over control point)";
+    t["打开/关闭全图物理参数"] = "Open/close global physics params";
     t["移动当前文件到回收站"] = "Move file to recycle bin (Delete)";
     t["切换曲线覆盖层显示"] = "Toggle curve overlay (B)";
     t["切换微风效果"] = "Toggle wind effect (W)";
@@ -564,7 +565,7 @@ void I18n::initDefaults() {
     t["切换速退模式"] = "Toggle quick exit (S)";
     t["退出程序"] = "Exit program";
     t["打开/关闭设置界面"] = "Open/close settings";
-    t["打开键鼠设置界面"] = "Open/close keybind settings";
+    t["打开/关闭键鼠设置界面"] = "Open/close keybind settings";
     t["冲突"] = "Conflict";
     t["共享按键"] = "Shared key";
     t["滚轮上"] = "Wheel Up";
@@ -591,7 +592,7 @@ void I18n::initDefaults() {
         "Wheel during curve drag: Scale curve size while dragging "
         "(context-only, cannot be changed)";
     t["F1: 固定打开键鼠设置界面（不可修改）"] =
-        "F1: Open keybind settings (fixed)";
+        "F1: Open/close keybind settings (fixed)";
     t["F10: 固定打开设置界面（不可修改）"] = "F10: Open settings (fixed)";
     t["Esc: 设置窗口打开时关闭窗口，否则退出程序（不可修改）"] =
         "Esc: Close settings window if open, otherwise exit (fixed)";
@@ -1084,7 +1085,7 @@ void I18n::initDefaults() {
     t["缩小图片"] = "縮小";
     t["退出程序"] = "プログラム終了";
     t["打开/关闭设置界面"] = "設定画面を開く/閉じる";
-    t["打开键鼠设置界面"] = "キー/マウス設定を開く/閉じる";
+    t["打开/关闭键鼠设置界面"] = "キー/マウス設定を開く/閉じる";
     t["切换速退模式"] = "常駐モード切替";
     t["冲突"] = "競合";
     t["共享按键"] = "共有キー";
@@ -1214,8 +1215,8 @@ void I18n::initDefaults() {
     t["切换曲线覆盖层显示"] = "カーブoverlay切替";
     t["切换布料物理开关"] = "ソフト物理切替";
     t["删除所有曲线"] = "全カーブ削除";
-    t["鼠标在控制点上时打开局部物体参数"] = "制御点上でローカル物体パラメータを開く";
-    t["打开全图物理参数"] = "全体物理パラメータを開く";
+    t["鼠标在控制点上时开关局部物体参数"] = "制御点上でローカル物体パラメータを切替";
+    t["打开/关闭全图物理参数"] = "全体物理パラメータを開く/閉じる";
     t["删除选中曲线"] = "カーブ削除";
     t["删除曲线"] = "カーブ削除";
     t["剪切曲线"] = "カーブ切取";
@@ -1668,7 +1669,7 @@ void I18n::initDefaults() {
     t["设置改变即时生效，Esc关闭"] = "Changements immédiats, Esc pour fermer";
     // Keybind — Settings category
     t["打开/关闭设置界面"] = "Ouvrir/fermer les paramètres";
-    t["打开键鼠设置界面"] = "Ouvrir/fermer les paramètres clavier/souris";
+    t["打开/关闭键鼠设置界面"] = "Ouvrir/fermer les paramètres clavier/souris";
     t["插件API参考 v1"] = "Référence API Plugins v1";
     t["供第三方开发者参考 —— 纯DLL插件，无需fcc头文件"] =
         "Pour développeurs tiers — DLL pure, sans en-têtes fcc";
@@ -1825,8 +1826,8 @@ void I18n::initDefaults() {
     t["切换布料物理开关"] = "Basculer corps mou";
     t["切换速退模式"] = "Toggle quick exit (S)";
     t["删除所有曲线"] = "Suppr. toutes courbes";
-    t["鼠标在控制点上时打开局部物体参数"] = "Ouvrir paramètres objet local (sur point de contrôle)";
-    t["打开全图物理参数"] = "Ouvrir paramètres physiques globaux";
+    t["鼠标在控制点上时开关局部物体参数"] = "Basculer paramètres objet local (sur point de contrôle)";
+    t["打开/关闭全图物理参数"] = "Ouvrir/fermer paramètres physiques globaux";
     t["删除选中曲线"] = "Suppr. courbe (D)";
     t["删除曲线"] = "Supprimer courbe";
     t["剪切曲线"] = "Couper courbe";
@@ -2283,7 +2284,7 @@ void I18n::initDefaults() {
     t["设置改变即时生效，Esc关闭"] = "Änderungen sofort, Esc zum Schließen";
     // Keybind — Settings category
     t["打开/关闭设置界面"] = "Einstellungen öffnen/schließen";
-    t["打开键鼠设置界面"] = "Tasten/Maus-Einstellungen öffnen/schließen";
+    t["打开/关闭键鼠设置界面"] = "Tasten/Maus-Einstellungen öffnen/schließen";
     t["插件API参考 v1"] = "Plugin-API-Referenz v1";
     t["供第三方开发者参考 —— 纯DLL插件，无需fcc头文件"] =
         "Für Drittentwickler — reine DLL, keine fcc-Header nötig";
@@ -2440,8 +2441,8 @@ void I18n::initDefaults() {
     t["切换布料物理开关"] = "Weichkoerper umsch.";
     t["切换速退模式"] = "Toggle quick exit (S)";
     t["删除所有曲线"] = "Alle Kurven loesch.";
-    t["鼠标在控制点上时打开局部物体参数"] = "Lokale Objektparameter öffnen (auf Kontrollpunkt)";
-    t["打开全图物理参数"] = "Globale Physikparameter öffnen";
+    t["鼠标在控制点上时开关局部物体参数"] = "Lokale Objektparameter umschalten (auf Kontrollpunkt)";
+    t["打开/关闭全图物理参数"] = "Globale Physikparameter öffnen/schließen";
     t["删除选中曲线"] = "Kurve loesch. (D)";
     t["删除曲线"] = "Kurve löschen";
     t["剪切曲线"] = "Kurve ausschneiden";
@@ -2896,7 +2897,7 @@ void I18n::initDefaults() {
     t["设置改变即时生效，Esc关闭"] = "Cambios al instante, Esc para cerrar";
     // Keybind — Settings category
     t["打开/关闭设置界面"] = "Abrir/cerrar ajustes";
-    t["打开键鼠设置界面"] = "Abrir/cerrar ajustes de teclado/ratón";
+    t["打开/关闭键鼠设置界面"] = "Abrir/cerrar ajustes de teclado/ratón";
     t["插件API参考 v1"] = "Referencia API de Plugins v1";
     t["供第三方开发者参考 —— 纯DLL插件，无需fcc头文件"] =
         "Para desarrolladores — DLL pura, sin cabeceras fcc";
@@ -3054,8 +3055,8 @@ void I18n::initDefaults() {
     t["切换布料物理开关"] = "Alternar cuerpo blando";
     t["切换速退模式"] = "Toggle quick exit (S)";
     t["删除所有曲线"] = "Eliminar todas curvas";
-    t["鼠标在控制点上时打开局部物体参数"] = "Abrir parámetros de objeto local (sobre punto de control)";
-    t["打开全图物理参数"] = "Abrir parámetros físicos globales";
+    t["鼠标在控制点上时开关局部物体参数"] = "Alternar parámetros de objeto local (sobre punto de control)";
+    t["打开/关闭全图物理参数"] = "Abrir/cerrar parámetros físicos globales";
     t["删除选中曲线"] = "Eliminar curva (D)";
     t["删除曲线"] = "Eliminar curva";
     t["剪切曲线"] = "Cortar curva";

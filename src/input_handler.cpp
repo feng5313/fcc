@@ -1023,13 +1023,7 @@ static void processKeyboard(double curTime) {
         else
           openSettingsToTab(0);
       } else if (action == "toggle_keybind_settings") {
-        if (isSettingsOpen()) {
-          dbgPrint("[设置] 关闭键鼠设置\n");
-          closeSettings();
-        } else {
-          dbgPrint("[设置] 打开键鼠设置\n");
-          openSettingsToTab(2);
-        }
+        toggleKeybindSettings();
       } else if (action == "rotate_right") {
         rotateBy90(90);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
@@ -1099,14 +1093,19 @@ static void processKeyboard(double curTime) {
         }
         v.needsUpdate = true;
       } else if (action == "edit_curve_physics") {
-        // 鼠标在控制点上时打开局部物体参数窗口
-        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
-            g_overlay.hoverAnchorIdx >= 0) {
-          openCurvePhysicsParams(g_overlay.hoverCurveIdx);
+        // 鼠标在控制点上时开关局部物体参数窗口；已打开时再按可关闭
+        if (isCurvePhysicsOpen() &&
+            (g_overlay.hoverCurveIdx < 0 || g_overlay.hoverAnchorIdx < 0)) {
+          closeCurvePhysicsParams();
+        } else if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+                   g_overlay.hoverAnchorIdx >= 0) {
+          toggleCurvePhysicsParams(g_overlay.hoverCurveIdx);
         }
       } else if (action == "open_image_physics") {
-        // 打开全图物理参数窗口（仅线框编辑模式）
-        if (g_overlay.visible)
+        // 开关全图物理参数窗口（仅线框编辑模式）
+        if (isPhysicsParamsOpen())
+          closePhysicsParams();
+        else if (g_overlay.visible)
           openPhysicsParams();
       } else if (action == "delete_all_curves") {
         g_overlay.deleteCurrentCurves();
@@ -1152,6 +1151,12 @@ static void processKeyboard(double curTime) {
           showSaveAsDialog();
         } else if (v.isVideo || v.isAnimatedGif || v.isMusic) {
           v.showToast(_("不支持视频格式转换"));
+        }
+      } else if (action == "save_to_metadata") {
+        if (saveCurrentToFileMetadata()) {
+          v.showToast(_("已保存到文件元数据"));
+        } else {
+          v.showToast(_("保存失败"));
         }
       } else if (action == "resident_mode") {
         toggleResidentMode();

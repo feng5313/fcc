@@ -42,6 +42,10 @@ void toggleSettings();
 // Open settings window to a specific tab (0=General, 1=Physics, 2=Input, 3=Plugins)
 void openSettingsToTab(int tab);
 
+// Toggle keybind (Input) settings tab: close if already on that tab, else open/switch to it
+void toggleKeybindSettings();
+bool isKeybindSettingsOpen();
+
 // Returns true if mouse/keyboard should be consumed by settings UI
 bool settingsConsumesInput();
 
@@ -51,9 +55,14 @@ std::string settingsJsonPath();
 // Returns true if the right-click context menu popup is currently open
 bool isContextMenuOpen();
 
+// Save current image curves/physics/rotation into file metadata (or .fcc.json for embedded)
+// Returns true on success. Caller should show toast.
+bool saveCurrentToFileMetadata();
+
 // ---- 物理参数窗口 (per-image) ----
 void openPhysicsParams();
 void closePhysicsParams();
+void togglePhysicsParams();
 bool isPhysicsParamsOpen();
 bool isPointInPhysicsParamsWindow(float x, float y);
 bool getPhysicsParamsWindowRect(float &left, float &top, float &right, float &bottom);
@@ -63,7 +72,10 @@ void renderPhysicsParamsWindow();
 // ---- 线框独立物理参数窗口 (per-curve) ----
 void openCurvePhysicsParams(int curveIdx);
 void closeCurvePhysicsParams();
+// Toggle: same curve → close; different/closed → open for curveIdx
+void toggleCurvePhysicsParams(int curveIdx);
 bool isCurvePhysicsOpen();
+int curvePhysicsCurveIdx();
 bool isPointInCurvePhysicsWindow(float x, float y);
 bool getCurvePhysicsWindowRect(float &left, float &top, float &right, float &bottom);
 void renderCurvePhysicsWindow();
