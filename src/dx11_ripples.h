@@ -36,9 +36,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
 
 /// 排队随机落点 (下一帧 frame() 写入高度场)
 /// maskSlot: 采样/过滤用的曲线 mask; 默认水面
-/// count: 本帧落点数; radiusPx/strength 与鼠标落点同单位
+/// avoidObstacle: 无天空时避开障碍 mask (布料/静物/人脸/挂饰)
 void injectRandomDrops(int count, float radiusPx, float strength,
-                       fxcurvemask::Slot maskSlot = fxcurvemask::Slot::Ripple);
+                       fxcurvemask::Slot maskSlot = fxcurvemask::Slot::Ripple,
+                       bool avoidObstacle = false);
 
 void shutdown();
 

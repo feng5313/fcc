@@ -59,6 +59,26 @@ bool hasGroundSurfaceCurves() {
   return false;
 }
 
+bool hasSkySurfaceCurves() {
+  const auto& curves = g_overlay.currentCurves();
+  for (const auto& c : curves) {
+    if (c.objectKind == ObjectKind::Sky && c.anchors.size() >= 3)
+      return true;
+  }
+  return false;
+}
+
+bool hasObstacleCurves() {
+  const auto& curves = g_overlay.currentCurves();
+  for (const auto& c : curves) {
+    if (c.anchors.size() < 3) continue;
+    if (c.objectKind == ObjectKind::Cloth || c.objectKind == ObjectKind::Prop ||
+        c.objectKind == ObjectKind::Face || c.objectKind == ObjectKind::Ornament)
+      return true;
+  }
+  return false;
+}
+
 // ============================================================================
 // PhysicsParams 方法
 // ============================================================================

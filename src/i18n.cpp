@@ -615,7 +615,7 @@ void I18n::initDefaults() {
     t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1fs (%d%%)";
     t["  速度:%.0f%%"] = "  Speed:%.0f%%";
     t["  EDSR:处理中..."] = "  EDSR:Processing...";
-    t[" [速退关]"] = " [Quick Exit Off]";
+
     t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:速退  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] =
         "Wheel:Zoom  L/R:Navigate  RMB:Draw  LMB:Drag  S:Resident  R:Rotate  "
@@ -1238,7 +1238,7 @@ void I18n::initDefaults() {
     t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1f秒 (%d%%)";
     t["  速度:%.0f%%"] = "  速度:%.0f%%";
     t["  EDSR:处理中..."] = "  EDSR:処理中...";
-    t[" [速退关]"] = " [常駐オフ]";
+
     t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:速退  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] = "ホイール:ズーム  ←→:ナビ  右:曲線  左:ドラッグ  "
                             "S:常駐  R:回転  B:表示  D:削除  Esc:終了";
@@ -1854,7 +1854,7 @@ void I18n::initDefaults() {
     t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1fs (%d%%)";
     t["  速度:%.0f%%"] = "  Vitesse:%.0f%%";
     t["  EDSR:处理中..."] = "  EDSR:Traitement...";
-    t[" [速退关]"] = " [Quick Exit Off]";
+
     t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:速退  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] =
         "Molette:Zoom  ←→:Navig  D:Courbe  G:Glisser  S:Résident  R:Rotation  "
@@ -2474,7 +2474,7 @@ void I18n::initDefaults() {
     t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1fs (%d%%)";
     t["  速度:%.0f%%"] = "  Tempo:%.0f%%";
     t["  EDSR:处理中..."] = "  EDSR:Verarbeitung...";
-    t[" [速退关]"] = " [Quick Exit Off]";
+
     t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:速退  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] =
         "Rad:Zoom  ←→:Navig  RMT:Kurve  LMT:Ziehen  S:Verweilen  R:Rotieren  "
@@ -3093,7 +3093,7 @@ void I18n::initDefaults() {
     t["  %.1f/%.1f秒 (%d%%)"] = "  %.1f/%.1fs (%d%%)";
     t["  速度:%.0f%%"] = "  Veloc:%.0f%%";
     t["  EDSR:处理中..."] = "  EDSR:Procesando...";
-    t[" [速退关]"] = " [Quick Exit Off]";
+
     t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:速退  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] =
         "Rueda:Zoom  ←→:Naveg  Der:Curva  Izq:Arrastrar  S:Residente  R:Rotar  "

@@ -1,7 +1,5 @@
 // ============================================================================
 // 闭合曲线并集 → DX11 R8 mask (图片 UV)
-// Slot::Ripple  — 全部 ObjectKind::Water 并集 (不限条数)
-// Slot::Ground  — 全部 ObjectKind::Ground 并集 (不限条数)
 // ============================================================================
 #ifdef FCC_USE_DX11
 
@@ -35,14 +33,25 @@ struct SlotState {
 
 SlotState s_slots[(int)Slot::Count];
 
-ObjectKind kindForSlot(Slot slot) {
-    return (slot == Slot::Ground) ? ObjectKind::Ground : ObjectKind::Water;
+bool isObstacleKind(ObjectKind k) {
+    return k == ObjectKind::Cloth || k == ObjectKind::Prop ||
+           k == ObjectKind::Face || k == ObjectKind::Ornament;
 }
 
-size_t curveSignature(const std::vector<BezierCurve>& curves, ObjectKind kind) {
-    size_t h = 0xC0FFEEu ^ ((size_t)kind * 0x9e3779b9u);
+bool kindMatchesSlot(ObjectKind k, Slot slot) {
+    switch (slot) {
+    case Slot::Ripple: return k == ObjectKind::Water;
+    case Slot::Ground: return k == ObjectKind::Ground;
+    case Slot::Sky: return k == ObjectKind::Sky;
+    case Slot::Obstacle: return isObstacleKind(k);
+    default: return false;
+    }
+}
+
+size_t curveSignature(const std::vector<BezierCurve>& curves, Slot slot) {
+    size_t h = 0xC0FFEEu ^ ((size_t)slot * 0x9e3779b9u);
     for (size_t ci = 0; ci < curves.size(); ci++) {
-        if (curves[ci].objectKind != kind) continue;
+        if (!kindMatchesSlot(curves[ci].objectKind, slot)) continue;
         const auto& a = curves[ci].anchors;
         h ^= a.size() + 0x9e3779b9;
         h = h * 1315423911u + (size_t)curves[ci].objectKind * 0x85ebca6bu;
@@ -86,12 +95,12 @@ bool ensureTex(SlotState& s, int res) {
     return true;
 }
 
-void rasterizeKind(SlotState& s, const std::vector<BezierCurve>& curves, ObjectKind kind, int res) {
+void rasterizeSlot(SlotState& s, const std::vector<BezierCurve>& curves, Slot slot, int res) {
     s.cpu.assign((size_t)res * (size_t)res, 0);
     std::vector<std::vector<ImVec2>> polys;
     polys.reserve(8);
     for (size_t ci = 0; ci < curves.size(); ci++) {
-        if (curves[ci].objectKind != kind) continue;
+        if (!kindMatchesSlot(curves[ci].objectKind, slot)) continue;
         if (curves[ci].anchors.size() < 3) continue;
         auto dense = sampleClosedCurve(curves[ci].anchors, 16);
         if (dense.size() >= 3)
@@ -116,6 +125,14 @@ void rasterizeKind(SlotState& s, const std::vector<BezierCurve>& curves, ObjectK
     }
 }
 
+bool anyCurvesForSlot(const std::vector<BezierCurve>& curves, Slot slot) {
+    for (const auto& c : curves) {
+        if (kindMatchesSlot(c.objectKind, slot) && c.anchors.size() >= 3)
+            return true;
+    }
+    return false;
+}
+
 SlotState& slotRef(Slot slot) {
     int i = (int)slot;
     if (i < 0 || i >= (int)Slot::Count) i = 0;
@@ -130,23 +147,16 @@ bool sync(Slot slot, bool enabled, int resolution) {
         s.active = false;
         return false;
     }
-    if (!enabled || (slot != Slot::Ripple && slot != Slot::Ground)) {
+    if (!enabled || (int)slot < 0 || (int)slot >= (int)Slot::Count) {
         s.active = false;
         s.lastEnabled = false;
         return false;
     }
 
-    const ObjectKind kind = kindForSlot(slot);
     const auto& curves = g_overlay.currentCurves();
-    bool any = false;
-    for (const auto& c : curves) {
-        if (c.objectKind == kind && c.anchors.size() >= 3) {
-            any = true;
-            break;
-        }
-    }
+    bool any = anyCurvesForSlot(curves, slot);
     int res = std::clamp(resolution, 64, 512);
-    size_t sig = curveSignature(curves, kind) ^ (any ? 1u : 0u);
+    size_t sig = curveSignature(curves, slot) ^ (any ? 1u : 0u);
     const std::string& img = g_overlay.currentImage;
     if (s.active && s.lastEnabled && s.lastCurveSig == sig &&
         s.lastImage == img && s.res == res && s.srv) {
@@ -158,7 +168,7 @@ bool sync(Slot slot, bool enabled, int resolution) {
         return false;
     }
     if (any)
-        rasterizeKind(s, curves, kind, res);
+        rasterizeSlot(s, curves, slot, res);
     else
         s.cpu.assign((size_t)res * (size_t)res, 0);
     D3D11_BOX box = {};

@@ -20,7 +20,6 @@
 #include <functional>
 #include <string>
 #include <vector>
-#include <vector>
 
 namespace particles {
 
@@ -283,10 +282,16 @@ public:
     void setHasSceneBg(bool v) { hasSceneBg_ = v; }
     bool hasSceneBg() const { return hasSceneBg_; }
     /// 地面属性线框 mask (R8, 图片 UV); r8=nullptr 或 res<=0 → 清除
+    /// uvLocal: true=粒子 FBO 即图片矩形 (ImageArea), frag 直接映射图片 UV
     void setGroundMask(const uint8_t* r8, int res,
                        float centerX, float centerY, float dispW, float dispH,
-                       float cosR, float sinR);
+                       float cosR, float sinR, bool uvLocal = true);
     void clearGroundMask();
+    /// 天空/障碍 atmos mask: mode 0=关, 1=天空(云雾仅内), 2=障碍(天气效果避让)
+    void setAtmosMask(const uint8_t* r8, int res, int mode,
+                      float centerX, float centerY, float dispW, float dispH,
+                      float cosR, float sinR, bool uvLocal = true);
+    void clearAtmosMask();
     void setImgRectFbo(float left, float bottom, float width, float height) {
         imgRectFbo_[0] = left; imgRectFbo_[1] = bottom;
         imgRectFbo_[2] = width; imgRectFbo_[3] = height;
@@ -366,12 +371,30 @@ private:
     float imgRectFbo_[4] = {0, 0, 1, 1}; // left,bottom,width,height in gl_FragCoord space
 
     // 地面 mask (雨落地水花/水波落点); DX 像素 ImageMap
+    // 纹理必须在粒子 GL 上下文上传 (main 线程设参时可能无上下文)
     uint32_t groundMaskTex_ = 0;
     int groundMaskRes_ = 0;
     bool groundMaskActive_ = false;
+    bool groundMaskDirty_ = false;
+    std::vector<uint8_t> groundMaskCpu_;
     float groundMaskCenterX_ = 0, groundMaskCenterY_ = 0;
     float groundMaskDispW_ = 1, groundMaskDispH_ = 1;
     float groundMaskCosR_ = 1, groundMaskSinR_ = 0;
+    bool maskUvLocal_ = true; // ImageArea: FBO=图片矩形
+
+    // 天空/障碍 atmos mask (与地面 mask 独立)
+    uint32_t atmosMaskTex_ = 0;
+    int atmosMaskRes_ = 0;
+    int atmosMaskMode_ = 0; // 0=off, 1=sky, 2=obstacle
+    bool atmosMaskDirty_ = false;
+    std::vector<uint8_t> atmosMaskCpu_;
+    int atmosMaskCpuRes_ = 0;
+    float atmosMaskCenterX_ = 0, atmosMaskCenterY_ = 0;
+    float atmosMaskDispW_ = 1, atmosMaskDispH_ = 1;
+    float atmosMaskCosR_ = 1, atmosMaskSinR_ = 0;
+    void flushMaskTextures(); // 粒子 GL 上下文内上传脏 mask
+    void bindAtmosMaskUniforms(uint32_t program, int texUnit);
+    void bindMaskUvUniforms(uint32_t program);
     // 纹理图集UV数据
     float atlasUVs_[256 * 4] = {}; // 最多256个槽位, 每个(u0,v0,u1,v1)
     int atlasCount_ = 0;

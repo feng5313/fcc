@@ -1609,13 +1609,16 @@ int main(int argc, char **argv) {
       double t3DStart = platformGetTime();
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
-      // 水波 mask: 有「水面」线框则并集限制, 否则全图
-      // 地面 mask: 有「地面」线框则并集限制雨落地水花/水波, 否则按原算法
+      // 水波/地面/天空/障碍 mask
       {
         const bool anyWater = hasWaterSurfaceCurves();
         const bool anyGround = hasGroundSurfaceCurves();
+        const bool anySky = hasSkySurfaceCurves();
+        const bool anyObstacle = !anySky && hasObstacleCurves();
         fxcurvemask::sync(fxcurvemask::Slot::Ripple, anyWater);
         fxcurvemask::sync(fxcurvemask::Slot::Ground, anyGround);
+        fxcurvemask::sync(fxcurvemask::Slot::Sky, anySky);
+        fxcurvemask::sync(fxcurvemask::Slot::Obstacle, anyObstacle);
         // 有水面线框时自动补水波粒子 (如无); 清除仅在 deleteCurve 时触发
         if (anyWater) {
           ensureParticleSystem(false);
@@ -1623,6 +1626,8 @@ int main(int argc, char **argv) {
             particles::g_particleUI->ensureWaterRippleParticle();
         }
         // 同步地面 mask → GL 雨帘 (落地水花/水波落点)
+        const bool uvLocal = particles::g_particleUI &&
+                             particles::g_particleUI->isImageAreaScope();
         if (particles::g_particleSystem) {
           if (fxcurvemask::active(fxcurvemask::Slot::Ground)) {
             auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ground);
@@ -1630,9 +1635,29 @@ int main(int argc, char **argv) {
                 fxcurvemask::cpuData(fxcurvemask::Slot::Ground),
                 fxcurvemask::resolution(fxcurvemask::Slot::Ground),
                 map.centerX, map.centerY, map.dispW, map.dispH,
-                map.cosR, map.sinR);
+                map.cosR, map.sinR, uvLocal);
           } else {
             particles::g_particleSystem->clearGroundMask();
+          }
+          // 天空优先: 云雾仅在天空内; 无天空则障碍 mask 裁切天气效果
+          if (fxcurvemask::active(fxcurvemask::Slot::Sky)) {
+            auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Sky);
+            particles::g_particleSystem->setAtmosMask(
+                fxcurvemask::cpuData(fxcurvemask::Slot::Sky),
+                fxcurvemask::resolution(fxcurvemask::Slot::Sky),
+                1, // sky mode
+                map.centerX, map.centerY, map.dispW, map.dispH,
+                map.cosR, map.sinR, uvLocal);
+          } else if (fxcurvemask::active(fxcurvemask::Slot::Obstacle)) {
+            auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Obstacle);
+            particles::g_particleSystem->setAtmosMask(
+                fxcurvemask::cpuData(fxcurvemask::Slot::Obstacle),
+                fxcurvemask::resolution(fxcurvemask::Slot::Obstacle),
+                2, // obstacle mode
+                map.centerX, map.centerY, map.dispW, map.dispH,
+                map.cosR, map.sinR, uvLocal);
+          } else {
+            particles::g_particleSystem->clearAtmosMask();
           }
         }
       }
@@ -1818,7 +1843,7 @@ int main(int argc, char **argv) {
               if (n > 5) n = 5;
               if (n > 0) {
                 s_rainDropAccum -= (double)n;
-                dx11ripples::injectRandomDrops(n, rad, str, weatherSlot);
+                dx11ripples::injectRandomDrops(n, rad, str, weatherSlot, true);
               }
             } else {
               s_rainDropAccum = 0.0;
@@ -1835,7 +1860,7 @@ int main(int argc, char **argv) {
               if (n > 4) n = 4;
               if (n > 0) {
                 s_hailDropAccum -= (double)n;
-                dx11ripples::injectRandomDrops(n, rad, str, weatherSlot);
+                dx11ripples::injectRandomDrops(n, rad, str, weatherSlot, true);
               }
             } else {
               s_hailDropAccum = 0.0;

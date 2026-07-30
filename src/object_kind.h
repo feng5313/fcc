@@ -12,11 +12,11 @@
 enum class ObjectKind : int {
   Ground = 0,   // 地面 — 有此属性的线框并集 → 地面 mask (雨落地水花/水波); 否则按原算法
   Water = 1,    // 水面 — 有此属性的线框并集 → 水波 mask; 否则水波全图
-  Sky = 2,      // 天空
-  Prop = 3,     // 静物
-  Cloth = 4,    // 布料（默认）
-  Ornament = 5, // 挂饰
-  Face = 6,     // 人脸
+  Sky = 2,      // 天空 — 有则云雾仅在天空 mask 内; 无则布料等生成障碍 mask
+  Prop = 3,     // 静物 — 无天空时参与障碍 mask
+  Cloth = 4,    // 布料（默认）— 无天空时参与障碍 mask
+  Ornament = 5, // 挂饰 — 无天空时参与障碍 mask
+  Face = 6,     // 人脸 — 无天空时参与障碍 mask
   Count = 7
 };
 

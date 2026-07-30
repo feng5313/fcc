@@ -952,24 +952,25 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
 }
 
 void injectRandomDrops(int count, float radiusPx, float strength,
-                       fxcurvemask::Slot maskSlot) {
+                       fxcurvemask::Slot maskSlot, bool avoidObstacle) {
     if (count <= 0) return;
     if (!g_dx11.device || g_dx11.width < 2 || g_dx11.height < 2) return;
     if (radiusPx < 1.0f) radiusPx = 1.0f;
     if (strength < 0.0f) strength = 0.0f;
 
     const bool maskOn = fxcurvemask::active(maskSlot);
+    const bool obstOn = avoidObstacle && fxcurvemask::active(fxcurvemask::Slot::Obstacle);
     s_pendingDrops.reserve(s_pendingDrops.size() + (size_t)count);
     for (int i = 0; i < count; i++) {
         float u = 0.5f, v = 0.5f;
         bool ok = false;
-        for (int attempt = 0; attempt < (maskOn ? 48 : 1); attempt++) {
+        for (int attempt = 0; attempt < ((maskOn || obstOn) ? 64 : 1); attempt++) {
             u = (float)(rand() % 10000) / 9999.0f;
             v = (float)(rand() % 10000) / 9999.0f;
-            if (!maskOn || fxcurvemask::containsUV(maskSlot, u, v)) {
-                ok = true;
-                break;
-            }
+            if (maskOn && !fxcurvemask::containsUV(maskSlot, u, v)) continue;
+            if (obstOn && fxcurvemask::containsUV(fxcurvemask::Slot::Obstacle, u, v)) continue;
+            ok = true;
+            break;
         }
         if (!ok) continue;
         s_pendingDrops.push_back({u, v, radiusPx, strength, (int)maskSlot});

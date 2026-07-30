@@ -1687,7 +1687,43 @@ uniform float uTime;
 uniform vec4 uTypeVfx[16]; // per-type A/B/C
 uniform vec2 uEnvWind; // 环境风向量 (风力滑条×风向), 火焰顺风歪斜
 uniform vec3 uLtGlow;  // 闪电光晕色 (fl.html glowColor)
+uniform vec2 uScreenSize;
+uniform sampler2D uAtmosMask;
+uniform int uAtmosMode; // 0=off 1=sky 2=obstacle
+uniform int uMaskUvLocal; // 1=FBO即图片矩形 (ImageArea)
+uniform vec2 uAtmosCenter;
+uniform vec2 uAtmosDisp;
+uniform vec2 uAtmosCosSin;
 out vec4 fragColor;
+
+vec2 fragToImageUv(){
+  if(uMaskUvLocal != 0){
+    // ImageArea: 粒子 FBO 与图片显示矩形 1:1; 图片 v=0 在顶
+    return vec2(gl_FragCoord.x / max(uScreenSize.x, 1.0),
+                1.0 - gl_FragCoord.y / max(uScreenSize.y, 1.0));
+  }
+  float sx = gl_FragCoord.x;
+  float sy = uScreenSize.y - gl_FragCoord.y;
+  float dx = sx - uAtmosCenter.x, dy = sy - uAtmosCenter.y;
+  float lx = uAtmosCosSin.x * dx + uAtmosCosSin.y * dy;
+  float ly = -uAtmosCosSin.y * dx + uAtmosCosSin.x * dy;
+  return vec2(lx / max(uAtmosDisp.x, 1.0) + 0.5, ly / max(uAtmosDisp.y, 1.0) + 0.5);
+}
+
+// GL frag → 图片 UV; mode1=天空仅云雾内可见; mode2=障碍内天气不可见
+bool atmosAllows(uint pType){
+  if(uAtmosMode == 0) return true;
+  vec2 iu = fragToImageUv();
+  bool inImg = iu.x >= 0.0 && iu.x <= 1.0 && iu.y >= 0.0 && iu.y <= 1.0;
+  bool hit = inImg && texture(uAtmosMask, clamp(iu, 0.0, 1.0)).r > 0.5;
+  if(uAtmosMode == 1){
+    if(pType != 11u) return true;
+    return hit;
+  }
+  // obstacle: 雪/雨/雹/电/云雾/烟花
+  if(pType!=6u && pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return true;
+  return !hit;
+}
 
 vec4 sampleAtlas(vec2 uv){
     if(vFlipScale<0.0) uv.x=1.0-uv.x;
@@ -2472,6 +2508,7 @@ void renderFirework(inout vec3 rgb, inout float alpha){
 
 void main(){
     if(vLifeRatio<=0.0) discard;
+    if(!atmosAllows(vType)) discard;
 
     if(vType==13u){
         vec3 rgb; float a; renderFirework(rgb, a);
@@ -3004,7 +3041,39 @@ uniform sampler2D uSceneTex;
 uniform int uHasScene; // 1=可采样背景做真折射
 uniform int uSceneUVMode; // 0=全屏UV, 1=图片UV(uImgRect)
 uniform vec4 uImgRect; // FBO 像素: left, bottom, width, height (gl_FragCoord 空间)
+uniform sampler2D uAtmosMask;
+uniform int uAtmosMode;
+uniform int uMaskUvLocal;
+uniform vec2 uAtmosCenter;
+uniform vec2 uAtmosDisp;
+uniform vec2 uAtmosCosSin;
 out vec4 fragColor;
+
+vec2 fragToImageUv(){
+  if(uMaskUvLocal != 0){
+    return vec2(gl_FragCoord.x / max(uScreenSize.x, 1.0),
+                1.0 - gl_FragCoord.y / max(uScreenSize.y, 1.0));
+  }
+  float sx = gl_FragCoord.x;
+  float sy = uScreenSize.y - gl_FragCoord.y;
+  float dx = sx - uAtmosCenter.x, dy = sy - uAtmosCenter.y;
+  float lx = uAtmosCosSin.x * dx + uAtmosCosSin.y * dy;
+  float ly = -uAtmosCosSin.y * dx + uAtmosCosSin.x * dy;
+  return vec2(lx / max(uAtmosDisp.x, 1.0) + 0.5, ly / max(uAtmosDisp.y, 1.0) + 0.5);
+}
+
+bool atmosAllows(uint pType){
+  if(uAtmosMode == 0) return true;
+  vec2 iu = fragToImageUv();
+  bool inImg = iu.x >= 0.0 && iu.x <= 1.0 && iu.y >= 0.0 && iu.y <= 1.0;
+  bool hit = inImg && texture(uAtmosMask, clamp(iu, 0.0, 1.0)).r > 0.5;
+  if(uAtmosMode == 1){
+    if(pType != 11u) return true;
+    return hit;
+  }
+  if(pType!=6u && pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return true;
+  return !hit;
+}
 
 vec3 hash33(vec3 p){p=fract(p*vec3(0.1031,0.1030,0.0973));p+=dot(p,p.yxz+19.19);return fract((p.xxy+p.yxx)*p.zyx)*2.0-1.0;}
 float perlin3D(vec3 p){
@@ -4021,6 +4090,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
 
 void main(){
  if(vLifeRatio<=0.0)discard;
+ if(!atmosAllows(vType)) discard;
  // 雨丝走全屏 FS; mesh 雨不画 (落地水花/水波也由全屏 rain FS 负责)
  if(vType==7u) discard;
  float endFade=smoothstep(0.0,0.1,vLifeRatio);
@@ -4142,6 +4212,12 @@ uniform int uUseGroundMask; // 1=落点仅在地面 mask 内
 uniform vec2 uImgCenter;    // DX 像素
 uniform vec2 uImgDisp;
 uniform vec2 uImgCosSin;    // cos, sin
+uniform sampler2D uAtmosMask;
+uniform int uAtmosMode;
+uniform int uMaskUvLocal;
+uniform vec2 uAtmosCenter;
+uniform vec2 uAtmosDisp;
+uniform vec2 uAtmosCosSin;
 uniform vec3 uRainColor;
 uniform int uUseCustomColor; // 1=非随机模型用自定义色
 out vec4 fragColor;
@@ -4150,8 +4226,30 @@ float hash21(vec2 p){
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
 }
 
+vec2 fragToImageUv(){
+  if(uMaskUvLocal != 0){
+    return vec2(gl_FragCoord.x / max(uScreenSize.x, 1.0),
+                1.0 - gl_FragCoord.y / max(uScreenSize.y, 1.0));
+  }
+  float sx = gl_FragCoord.x;
+  float sy = uScreenSize.y - gl_FragCoord.y;
+  float dx = sx - uAtmosCenter.x, dy = sy - uAtmosCenter.y;
+  float lx = uAtmosCosSin.x * dx + uAtmosCosSin.y * dy;
+  float ly = -uAtmosCosSin.y * dx + uAtmosCosSin.x * dy;
+  return vec2(lx / max(uAtmosDisp.x, 1.0) + 0.5, ly / max(uAtmosDisp.y, 1.0) + 0.5);
+}
+
+bool atmosObstacleBlocks(){
+  if(uAtmosMode != 2) return false;
+  vec2 iu = fragToImageUv();
+  if(iu.x < 0.0 || iu.x > 1.0 || iu.y < 0.0 || iu.y > 1.0) return false;
+  return texture(uAtmosMask, clamp(iu, 0.0, 1.0)).r > 0.5;
+}
+
 // 图片 UV → GL 屏幕 UV (y=0 底)
 vec2 imageUvToScreenUv(vec2 iu){
+  if(uMaskUvLocal != 0)
+    return vec2(iu.x, 1.0 - iu.y);
   float lx = (iu.x - 0.5) * uImgDisp.x;
   float ly = (iu.y - 0.5) * uImgDisp.y;
   float dx = uImgCosSin.x * lx - uImgCosSin.y * ly;
@@ -4277,6 +4375,7 @@ vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float stre
 }
 
 void main(){
+  if(atmosObstacleBlocks()) discard;
   vec2 frag = gl_FragCoord.xy;
   vec2 uv = frag / max(uScreenSize, vec2(1.0));
   float H = max(uScreenSize.y, 1.0);

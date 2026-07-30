@@ -451,6 +451,7 @@ void ParticleSystem::shutdown() {
     if (meshProgram_) { glDeleteProgram(meshProgram_); meshProgram_ = 0; }
     if (rainProgram_) { glDeleteProgram(rainProgram_); rainProgram_ = 0; }
     clearGroundMask();
+    clearAtmosMask();
     destroyRippleSim();
     initialized_ = false;
     emitters_.clear();
@@ -1234,46 +1235,23 @@ void ParticleSystem::queryRainDrawParams(float& intensity, float& fallSpeedPx, f
 }
 
 void ParticleSystem::clearGroundMask() {
-    if (groundMaskTex_) {
-        glDeleteTextures(1, &groundMaskTex_);
-        groundMaskTex_ = 0;
-    }
-    groundMaskRes_ = 0;
     groundMaskActive_ = false;
+    groundMaskCpu_.clear();
+    groundMaskRes_ = 0;
+    groundMaskDirty_ = true; // flush 时删 GL 纹理
 }
 
 void ParticleSystem::setGroundMask(const uint8_t* r8, int res,
                                    float centerX, float centerY, float dispW, float dispH,
-                                   float cosR, float sinR) {
+                                   float cosR, float sinR, bool uvLocal) {
     if (!r8 || res < 8) {
         clearGroundMask();
         return;
     }
-    if (!groundMaskTex_) {
-        glGenTextures(1, &groundMaskTex_);
-        glBindTexture(GL_TEXTURE_2D, groundMaskTex_);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    } else {
-        glBindTexture(GL_TEXTURE_2D, groundMaskTex_);
-    }
-    // R8 → GL_R8 (imgui GL loader 未定义 GL_R8/GL_RED)
-#ifndef GL_R8
-#define GL_R8 0x8229
-#endif
-#ifndef GL_RED
-#define GL_RED 0x1903
-#endif
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    if (groundMaskRes_ != res) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, res, res, 0, GL_RED, GL_UNSIGNED_BYTE, r8);
-        groundMaskRes_ = res;
-    } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, res, res, GL_RED, GL_UNSIGNED_BYTE, r8);
-    }
-    glBindTexture(GL_TEXTURE_2D, 0);
+    // 仅缓存 CPU; 纹理在粒子 GL 上下文 flushMaskTextures 时上传
+    size_t n = (size_t)res * (size_t)res;
+    groundMaskCpu_.assign(r8, r8 + n);
+    groundMaskRes_ = res;
     groundMaskCenterX_ = centerX;
     groundMaskCenterY_ = centerY;
     groundMaskDispW_ = dispW > 1.0f ? dispW : 1.0f;
@@ -1281,6 +1259,130 @@ void ParticleSystem::setGroundMask(const uint8_t* r8, int res,
     groundMaskCosR_ = cosR;
     groundMaskSinR_ = sinR;
     groundMaskActive_ = true;
+    maskUvLocal_ = uvLocal;
+    groundMaskDirty_ = true;
+}
+
+void ParticleSystem::clearAtmosMask() {
+    atmosMaskMode_ = 0;
+    atmosMaskCpu_.clear();
+    atmosMaskCpuRes_ = 0;
+    atmosMaskDirty_ = true; // flush 时删 GL 纹理
+}
+
+void ParticleSystem::setAtmosMask(const uint8_t* r8, int res, int mode,
+                                  float centerX, float centerY, float dispW, float dispH,
+                                  float cosR, float sinR, bool uvLocal) {
+    if (!r8 || res < 8 || mode <= 0) {
+        clearAtmosMask();
+        return;
+    }
+    size_t n = (size_t)res * (size_t)res;
+    atmosMaskCpu_.assign(r8, r8 + n);
+    atmosMaskCpuRes_ = res;
+    atmosMaskCenterX_ = centerX;
+    atmosMaskCenterY_ = centerY;
+    atmosMaskDispW_ = dispW > 1.0f ? dispW : 1.0f;
+    atmosMaskDispH_ = dispH > 1.0f ? dispH : 1.0f;
+    atmosMaskCosR_ = cosR;
+    atmosMaskSinR_ = sinR;
+    atmosMaskMode_ = mode;
+    maskUvLocal_ = uvLocal;
+    atmosMaskDirty_ = true;
+}
+
+void ParticleSystem::flushMaskTextures() {
+#ifndef GL_R8
+#define GL_R8 0x8229
+#endif
+#ifndef GL_RED
+#define GL_RED 0x1903
+#endif
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+    if (!groundMaskActive_ || groundMaskCpu_.empty() || groundMaskRes_ < 1) {
+        if (groundMaskTex_) {
+            glDeleteTextures(1, &groundMaskTex_);
+            groundMaskTex_ = 0;
+        }
+        groundMaskDirty_ = false;
+    } else if (groundMaskDirty_) {
+        if (!groundMaskTex_) {
+            glGenTextures(1, &groundMaskTex_);
+            glBindTexture(GL_TEXTURE_2D, groundMaskTex_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, groundMaskRes_, groundMaskRes_, 0,
+                         GL_RED, GL_UNSIGNED_BYTE, groundMaskCpu_.data());
+        } else {
+            glBindTexture(GL_TEXTURE_2D, groundMaskTex_);
+            // res 变化时重建
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, groundMaskRes_, groundMaskRes_, 0,
+                         GL_RED, GL_UNSIGNED_BYTE, groundMaskCpu_.data());
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        groundMaskDirty_ = false;
+    }
+
+    if (atmosMaskMode_ <= 0 || atmosMaskCpu_.empty() || atmosMaskCpuRes_ < 1) {
+        if (atmosMaskTex_) {
+            glDeleteTextures(1, &atmosMaskTex_);
+            atmosMaskTex_ = 0;
+        }
+        atmosMaskRes_ = 0;
+        atmosMaskDirty_ = false;
+    } else if (atmosMaskDirty_) {
+        if (!atmosMaskTex_ || atmosMaskRes_ != atmosMaskCpuRes_) {
+            if (atmosMaskTex_) {
+                glDeleteTextures(1, &atmosMaskTex_);
+                atmosMaskTex_ = 0;
+            }
+            glGenTextures(1, &atmosMaskTex_);
+            glBindTexture(GL_TEXTURE_2D, atmosMaskTex_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, atmosMaskCpuRes_, atmosMaskCpuRes_, 0,
+                         GL_RED, GL_UNSIGNED_BYTE, atmosMaskCpu_.data());
+            atmosMaskRes_ = atmosMaskCpuRes_;
+        } else {
+            glBindTexture(GL_TEXTURE_2D, atmosMaskTex_);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, atmosMaskCpuRes_, atmosMaskCpuRes_,
+                            GL_RED, GL_UNSIGNED_BYTE, atmosMaskCpu_.data());
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        atmosMaskDirty_ = false;
+    }
+}
+
+void ParticleSystem::bindMaskUvUniforms(uint32_t program) {
+    if (!program) return;
+    GLint loc = myGetUniformLocation(program, "uMaskUvLocal");
+    if (loc >= 0) myUniform1i(loc, maskUvLocal_ ? 1 : 0);
+}
+
+void ParticleSystem::bindAtmosMaskUniforms(uint32_t program, int texUnit) {
+    if (!program) return;
+    flushMaskTextures();
+    bindMaskUvUniforms(program);
+    GLint loc = myGetUniformLocation(program, "uAtmosMask");
+    if (loc >= 0) myUniform1i(loc, texUnit);
+    loc = myGetUniformLocation(program, "uAtmosMode");
+    if (loc >= 0) myUniform1i(loc, atmosMaskMode_);
+    loc = myGetUniformLocation(program, "uAtmosCenter");
+    if (loc >= 0) myUniform2f(loc, atmosMaskCenterX_, atmosMaskCenterY_);
+    loc = myGetUniformLocation(program, "uAtmosDisp");
+    if (loc >= 0) myUniform2f(loc, atmosMaskDispW_, atmosMaskDispH_);
+    loc = myGetUniformLocation(program, "uAtmosCosSin");
+    if (loc >= 0) myUniform2f(loc, atmosMaskCosR_, atmosMaskSinR_);
+    glActiveTexture(GL_TEXTURE0 + texUnit);
+    if (atmosMaskMode_ > 0 && atmosMaskTex_)
+        glBindTexture(GL_TEXTURE_2D, atmosMaskTex_);
+    else
+        glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 void ParticleSystem::drawFullscreenRain(bool testMode) {
@@ -1359,6 +1461,8 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     loc = myGetUniformLocation(rainProgram_, "uHasScene");
     // 仅真实上传的场景图启用暗部过滤 (空黑纹理不算)
     if (loc >= 0) myUniform1i(loc, (collisionTexture_ && hasSceneBg_) ? 1 : 0);
+    // 地面/atmos mask 纹理须在粒子 GL 上下文上传后再绑定
+    flushMaskTextures();
     // 地面 mask → 落地水花/水波落点
     glActiveTexture(GL_TEXTURE0 + 2);
     if (groundMaskActive_ && groundMaskTex_) glBindTexture(GL_TEXTURE_2D, groundMaskTex_);
@@ -1373,6 +1477,8 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     if (loc >= 0) myUniform2f(loc, groundMaskDispW_, groundMaskDispH_);
     loc = myGetUniformLocation(rainProgram_, "uImgCosSin");
     if (loc >= 0) myUniform2f(loc, groundMaskCosR_, groundMaskSinR_);
+    bindMaskUvUniforms(rainProgram_);
+    bindAtmosMaskUniforms(rainProgram_, 3);
     glActiveTexture(GL_TEXTURE0);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     myBindVertexArray(gpu_->dummyVAO);
@@ -1618,6 +1724,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     // 确保compute shader写入对vertex shader可见
     myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
+    // 曲线 mask 纹理必须在本 GL 上下文上传
+    flushMaskTextures();
+
     // 设置渲染状态
     glViewport(0, 0, screenW_, screenH_);
     glEnable(GL_BLEND);
@@ -1689,6 +1798,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1i(loc, sceneUVMode_);
         loc = myGetUniformLocation(meshProgram_, "uImgRect");
         if (loc >= 0) myUniform4fv(loc, 1, imgRectFbo_);
+        bindAtmosMaskUniforms(meshProgram_, 2);
         glActiveTexture(GL_TEXTURE0);
 
         myBindVertexArray(gpu_->dummyVAO);
@@ -1757,6 +1867,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             loc = myGetUniformLocation(gpu_->renderProgram, "uLtGlow");
             if (loc >= 0) myUniform3f(loc, gr, gg, gb);
         }
+        bindAtmosMaskUniforms(gpu_->renderProgram, 2);
+        glActiveTexture(GL_TEXTURE0);
 
         // Pass 2a: 非发光 billboard
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -1931,6 +2043,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureAtlas);
 
+    flushMaskTextures();
+
     // ===== Pass 0a: 全图水波 (验收/注入) =====
     if (lastInjectType_ == 15 || lastInjectType_ == 14)
         drawFullscreenRipples(true);
@@ -1983,6 +2097,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1i(loc, sceneUVMode_);
         loc = myGetUniformLocation(meshProgram_, "uImgRect");
         if (loc >= 0) myUniform4fv(loc, 1, imgRectFbo_);
+        bindAtmosMaskUniforms(meshProgram_, 2);
         glActiveTexture(GL_TEXTURE0);
         myBindVertexArray(gpu_->dummyVAO);
         int t0 = (lastInjectType_ >= 0 && lastInjectType_ < 16) ? lastInjectType_ : 0;
@@ -2035,6 +2150,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         loc = myGetUniformLocation(gpu_->renderProgram, "uLtGlow");
         if (loc >= 0) myUniform3f(loc, gr, gg, gb);
     }
+    bindAtmosMaskUniforms(gpu_->renderProgram, 2);
+    glActiveTexture(GL_TEXTURE0);
 
     // Pass 2a: 非发光类型 (normal alpha blend)
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
