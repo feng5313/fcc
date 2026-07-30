@@ -124,6 +124,12 @@ inline bool isPaused() {
     auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
     return vf && vh && vf->is_paused ? vf->is_paused(vh) : false;
 }
+/// 停止播放并释放当前文件（mpv stop）；切到静止图时关闭 AO，避免再切回视频时爆音
+inline void stop() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (mpv && vh && mpv->stop) mpv->stop((VideoPluginHandle*)vh);
+}
 inline double duration() {
     auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
     return vf && vh && vf->duration ? vf->duration(vh) : 0;

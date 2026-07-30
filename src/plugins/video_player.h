@@ -114,6 +114,8 @@ private:
     bool m_paused = false;
     bool m_pendingPause = false;
     bool m_eofReached = false;
+    // loadFile 期间临时把 volume 置 0，避免 keep-open 旧文件解暂停 / AO 重配时爆音
+    bool m_volumeMutedForLoad = false;
 
     mpv_handle* m_mpv = nullptr;
     mpv_render_context* m_mpvGl = nullptr;

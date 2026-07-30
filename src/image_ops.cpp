@@ -91,7 +91,12 @@ void showImage(int idx) {
             dbgPrint("[显示图片] 文件已到末尾(eof=%d,pos=%.2f,dur=%.2f)，清除保存位置\n",
                      (int)isEof, pos, dur);
         }
-        v.videoPaused[v.currentSource] = media::isPaused();
+        // 仅在真正开始播放后记录暂停状态。加载过渡期 isPaused 不可靠
+        // （此前会把加载中暂停存成用户暂停，导致再切入该视频不播放）。
+        if (media::firstFrameReady())
+            v.videoPaused[v.currentSource] = media::isPaused();
+        else
+            v.videoPaused.erase(v.currentSource);
         media::setPaused(true);
         dbgPrint("[显示图片] 已暂停视频音频 %s\n", v.currentSource.c_str());
     }
@@ -210,13 +215,15 @@ void showImage(int idx) {
             }
         }
     } else {
+        // 切到静止图：先释放 keep-open 文件与 AO（仅 pause 会留下音频设备），
+        // 避免再切回视频时 loadFile 解暂停 / AO 重配产生噪音
+        if (media::available()) media::stop();
         GLTexture tex = loadTextureSync(newSource);
         if (tex.id) {
             v.isVideo = false;
             v.isAnimatedGif = false;
             v.isMusic = false;
             v.pendingVideoInit = false;  // 取消延迟视频初始化
-            if (media::available()) media::setPaused(true);
             if (v.placeholderTexId) {
 #ifdef FCC_USE_DX11
                 dx11DestroyTexture(v.placeholderTexId);

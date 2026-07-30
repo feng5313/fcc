@@ -470,20 +470,28 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     if (!m_mpv) return false;
     m_frameW = 0; m_frameH = 0; m_position = 0; m_duration = 0;
     m_fileLoaded = false; m_firstFrameReady = false; m_videoReconfigured = false;
-    m_paused = false; m_pendingSeek = startTime; m_pendingPause = startPaused;
+    // m_paused 记录目标状态（供 isPaused/续播），不要写成 true，否则快速切视频会把
+    // “加载中暂停”存进 videoPaused，下次进来就一直不播。
+    m_paused = startPaused; m_pendingSeek = startTime; m_pendingPause = startPaused;
     m_hasVideo = false; m_hasAudio = false; m_speed = 1.0;
     m_eofReached = false;
 
+    // 先静音再操作 pause/loadfile：keep-open 旧文件解暂停与 AO 重配的噪音都被压住
+    m_volumeMutedForLoad = true;
+    mpv_set_property_string(m_mpv, "volume", "0");
+    // 与原先一致：loadfile 前先取消暂停，真正是否暂停由 FILE_LOADED 按 pendingPause 决定
     int unpause = 0;
     mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &unpause);
-    char volStr[16]; snprintf(volStr, sizeof(volStr), "%d", m_volume);
-    mpv_set_property_string(m_mpv, "volume", volStr);
     char spdStr[16]; snprintf(spdStr, sizeof(spdStr), "%.3f", m_speed);
     mpv_set_property_string(m_mpv, "speed", spdStr);
 
     const char* cmd[] = {"loadfile", path.c_str(), nullptr};
     int err = mpv_command(m_mpv, cmd);
-    if (err < 0) { dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err)); return false; }
+    if (err < 0) {
+        m_volumeMutedForLoad = false;
+        dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err));
+        return false;
+    }
 
     // loadfile 会重置 file-local 的 vid/audio-display；封面 override 关闭视频轨时须重施加
     if (!m_videoEnabled) {
@@ -514,6 +522,13 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             fileLoaded = true;
             // 清除残留的 EOF 状态（防止上一首的 eof-reached 导致误触发切换）
             eofReached = false;
+            // 先恢复音量再解暂停，避免加载过渡期的 AO 爆音被听见
+            if (self) {
+                self->m_volumeMutedForLoad = false;
+                char volStr[16];
+                snprintf(volStr, sizeof(volStr), "%d", self->m_volume);
+                mpv_set_property_string(mpv, "volume", volStr);
+            }
             if (pendingPause) {
                 paused = true; int flag=1; mpv_set_property(mpv,"pause",MPV_FORMAT_FLAG,&flag); pendingPause=false;
                 dbgPrint("[视频] FILE_LOADED: 暂停播放 (pendingPause)\n");
@@ -657,6 +672,8 @@ void VideoPlayer::setVolume(int vol) {
     if (vol == m_volume) return;
     m_volume = vol;
     if (!m_mpv) return;
+    // 加载静音期只更新目标音量，等 FILE_LOADED 再写回 mpv
+    if (m_volumeMutedForLoad) return;
     char volStr[16]; snprintf(volStr, sizeof(volStr), "%d", vol);
     mpv_set_property_string(m_mpv, "volume", volStr);
 }
@@ -712,6 +729,7 @@ void VideoPlayer::stop() {
     mpv_command(m_mpv, cmd);
     m_fileLoaded = false;
     m_paused = true;
+    m_volumeMutedForLoad = false;
 }
 
 // ---- Track list ----
