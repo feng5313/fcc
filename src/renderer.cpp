@@ -57,6 +57,12 @@ static std::string pathFilenameToUtf8(const fs::path& p) { return p.filename().s
 #endif
 #include <GLFW/glfw3.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <string>
+#include <vector>
+
 // 视频 FBO 的 GL 常量
 #ifndef GL_FRAMEBUFFER
 #define GL_FRAMEBUFFER 0x8D40
@@ -583,6 +589,29 @@ static void setMusicDefaultDisplay(ViewerState& v) {
 // File-level music cover state (resettable by plugin via invalidateMusicCoverTexture)
 static bool s_musicHasCover = false;
 
+// 最近一次成功的视频 SW 帧（截帧 / 桌面背景用；不依赖未消费新帧）
+static std::vector<uint8_t> s_lastVideoSwPixels;
+static int s_lastVideoSwW = 0;
+static int s_lastVideoSwH = 0;
+
+bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH) {
+    if (s_lastVideoSwPixels.empty() || s_lastVideoSwW <= 0 || s_lastVideoSwH <= 0)
+        return false;
+    if (outPixels) *outPixels = s_lastVideoSwPixels.data();
+    if (outW) *outW = s_lastVideoSwW;
+    if (outH) *outH = s_lastVideoSwH;
+    return true;
+}
+
+static void cacheLastVideoSWFrame(const uint8_t* px, int w, int h) {
+    if (!px || w <= 0 || h <= 0) return;
+    size_t n = (size_t)w * (size_t)h * 4;
+    s_lastVideoSwPixels.resize(n);
+    memcpy(s_lastVideoSwPixels.data(), px, n);
+    s_lastVideoSwW = w;
+    s_lastVideoSwH = h;
+}
+
 void invalidateMusicCoverTexture() {
     s_musicHasCover = false;
 }
@@ -675,6 +704,7 @@ void renderVideoFrame() {
     }
 
     if (frameRendered) {
+        cacheLastVideoSWFrame(s_swPixels.data(), renderW, renderH);
         if (!render::g_backend) return;
         // 纹理尺寸匹配时用流式更新(DYNAMIC+Map DISCARD)，尺寸变化时重建
         if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
@@ -726,6 +756,20 @@ void renderVideoFrame() {
     }
 }
 #else
+// OpenGL 路径也提供同名 API（从 FBO 回读）
+static std::vector<uint8_t> s_lastVideoSwPixelsGL;
+static int s_lastVideoSwWGL = 0;
+static int s_lastVideoSwHGL = 0;
+
+bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH) {
+    if (s_lastVideoSwPixelsGL.empty() || s_lastVideoSwWGL <= 0 || s_lastVideoSwHGL <= 0)
+        return false;
+    if (outPixels) *outPixels = s_lastVideoSwPixelsGL.data();
+    if (outW) *outW = s_lastVideoSwWGL;
+    if (outH) *outH = s_lastVideoSwHGL;
+    return true;
+}
+
 static bool s_musicHasCoverGL = false;
 void invalidateMusicCoverTexture() {
     s_musicHasCoverGL = false;
@@ -819,6 +863,17 @@ void renderVideoFrame() {
     }
 
     if (frameRendered) {
+        // 回读当前帧供截帧/桌面背景
+        {
+            size_t n = (size_t)renderW * (size_t)renderH * 4;
+            s_lastVideoSwPixelsGL.resize(n);
+            myGlBindFramebuffer(GL_FRAMEBUFFER, renderFbo);
+            glReadPixels(0, 0, renderW, renderH, GL_RGBA, GL_UNSIGNED_BYTE,
+                         s_lastVideoSwPixelsGL.data());
+            myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
+            s_lastVideoSwWGL = renderW;
+            s_lastVideoSwHGL = renderH;
+        }
         // 尺寸更新
         if (vw > 0 && vh > 0) {
             if (v.isMusic) {

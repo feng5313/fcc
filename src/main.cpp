@@ -31,6 +31,10 @@
 #include "settings_ui.h"
 #include "test_runner.h"
 #include "texture_cache.h"
+#ifdef _WIN32
+#include "desktop_wallpaper.h"
+#include "platform_win32.h"
+#endif
 
 // 粒子系统
 #include "particle/particle_ui.h"
@@ -131,6 +135,7 @@ int main(int argc, char **argv) {
   bool debugMode = false, autoTest = false, testAll = false;
   bool shotMode = false, testDragMode = false, logPositions = false,
        noExit = false;
+  bool desktopWallpaperCli = false;
   std::string shotOut;
 
   if (argc < 2) {
@@ -155,6 +160,8 @@ int main(int argc, char **argv) {
       noExit = true;
     } else if (strcmp(argv[i], "--cpu") == 0) {
       setForceCPUSoftBody(true);
+    } else if (strcmp(argv[i], "--desktop-wallpaper") == 0) {
+      desktopWallpaperCli = true;
     } else if (strcmp(argv[i], "--shot") == 0) {
       shotMode = true;
       if (i + 1 < argc && argv[i + 1][0] != '-')
@@ -175,7 +182,20 @@ int main(int argc, char **argv) {
   if (debugMode || autoTest || testAll)
     setDebugEnabled(true, "");
 
-  // ---- 配置：由 settingsInit 从 fcc.json 加载 ----
+  // ---- 配置：尽早加载（桌面背景恢复需要 path） ----
+  {
+    char exePathBuf[MAX_PATH];
+    GetModuleFileNameA(nullptr, exePathBuf, MAX_PATH);
+    char *s = strrchr(exePathBuf, '\\');
+    if (s)
+      *s = '\0';
+    settingsInit(exePathBuf);
+  }
+#ifdef _WIN32
+  if (desktopWallpaperPrepareStartup(desktopWallpaperCli, pathArg)) {
+    dbgPrint("[fcc] 桌面背景模式启动\n");
+  }
+#endif
 
   // ---- 内嵌图片: 无参数运行时加载 fcc.jpg ----
   if (pathArg == "__embedded__") {
@@ -351,16 +371,6 @@ int main(int argc, char **argv) {
     dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
   }
 
-  // ---- 加载配置（必须在插件加载之前） ----
-  {
-    char exePathBuf[MAX_PATH];
-    GetModuleFileNameA(nullptr, exePathBuf, MAX_PATH);
-    char *s = strrchr(exePathBuf, '\\');
-    if (s)
-      *s = '\0';
-    settingsInit(exePathBuf);
-  }
-
   // ---- 加载插件 DLL ----
   plugins().setCommandLine(argc, argv);
   plugins().load(g_config.mpvPluginEnabled);
@@ -381,6 +391,8 @@ int main(int argc, char **argv) {
     stopPreloader();
     return 1;
   }
+  if (desktopWallpaperIsActive())
+    SetPropW(g_hwnd, L"fcc_desktop_mode", (HANDLE)1);
   ShowWindow(g_hwnd, SW_SHOWNORMAL);
   hideGlfwWindow(g_window);
 
@@ -411,10 +423,18 @@ int main(int argc, char **argv) {
   if (inputIsMusic || !g_config.defaultResidentMode) {
     applyResidentMode(true);
   }
+#ifdef _WIN32
+  if (desktopWallpaperIsActive())
+    desktopWallpaperApplyWindow();
+#endif
 
   // ---- 启动预加载器 + 加载第一张图???----
   startPreloader();
   showImage(g_viewer.images.currentIndex());
+#ifdef _WIN32
+  if (desktopWallpaperIsActive())
+    desktopWallpaperApplyWindow();
+#endif
 
   if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty() &&
       !g_viewer.isVideo && !g_viewer.isAnimatedGif) {

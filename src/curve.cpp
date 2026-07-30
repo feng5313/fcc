@@ -368,12 +368,14 @@ void OverlayState::setCurrentImage(const std::string &path) {
     }
 
     // 粒子设置: 自动加载该媒体绑定的粒子效果列表 (不自动打开面板)
+    // 无配置时必须 applySettingsList({}) 清掉上一张图的发射器
+    // (仅 setActive(false) 会残留水波等 emitter → 切图后水波不重置)
     if (particles::g_particleUI) {
       auto partIt = imageParticles.find(normPath);
       if (partIt != imageParticles.end() && !partIt->second.empty()) {
         particles::g_particleUI->applySettingsList(partIt->second);
       } else {
-        particles::g_particleUI->setActive(false);
+        particles::g_particleUI->applySettingsList({});
       }
     } else {
       // 尚未懒加载：切到带粒子的图时请求初始化
@@ -401,18 +403,28 @@ bool OverlayState::addCurveFromFreehand(
 void OverlayState::deleteCurrentCurves() {
   auto &curves = currentCurves();
   if (!curves.empty()) {
+    const bool hadWater = hasWaterSurfaceCurves();
     pushUndo();
     curves.clear();
     save(currentImage);
+    // 删除含水面线框时清除自动水波粒子
+    if (hadWater && particles::g_particleUI)
+      particles::g_particleUI->clearWaterRippleParticles();
   }
 }
 
 void OverlayState::deleteCurve(int curveIdx) {
   auto &curves = currentCurves();
   if (curveIdx >= 0 && curveIdx < (int)curves.size()) {
+    // 仅当删掉的是水面线框、且删后已无其余水面时清除水波粒子
+    const bool wasWater =
+        curves[curveIdx].objectKind == ObjectKind::Water &&
+        curves[curveIdx].anchors.size() >= 3;
     pushUndo();
     curves.erase(curves.begin() + curveIdx);
     save(currentImage);
+    if (wasWater && !hasWaterSurfaceCurves() && particles::g_particleUI)
+      particles::g_particleUI->clearWaterRippleParticles();
   }
 }
 

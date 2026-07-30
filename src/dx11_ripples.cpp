@@ -761,15 +761,21 @@ int precompileShaders() {
 }
 
 bool shouldRun() {
-    if (!particles::g_particleUI || !particles::g_particleUI->isActive())
-        return false;
-    if (!particles::g_particleSystem) return false;
+    // 多 slot: 不以当前编辑槽 active_ 为准 (水面自动补的水波可能在其它槽)
+    if (!particles::g_particleUI || !particles::g_particleSystem) return false;
+    bool hasWeather = false;
     for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
         const auto& e = particles::g_particleSystem->getEmitter(i);
-        if (e.type == particles::ParticleType::Ripple && e.emitRate > 0.0f)
+        if (e.emitRate <= 0.0f) continue;
+        if (e.type == particles::ParticleType::Ripple ||
+            e.type == particles::ParticleType::Splash)
             return true;
+        // 雨丝/冰雹冲击仅在有水面 mask 时驱动高度场
+        if (e.type == particles::ParticleType::Rain ||
+            e.type == particles::ParticleType::Hail)
+            hasWeather = true;
     }
-    return false;
+    return hasWeather && fxcurvemask::active(fxcurvemask::Slot::Ripple);
 }
 
 void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p) {

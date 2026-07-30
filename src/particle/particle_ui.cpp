@@ -5,6 +5,7 @@
 #include "particle_collision.h"
 #include "particle_mesh.h"
 #include "viewer.h"  // g_viewer
+#include "curve.h"   // OverlayState / imageParticles
 #include "texture_cache.h" // g_pixelCache
 #include "image_decoder.h" // PixelData
 #include "gl_helpers.h"  // ensureFBO, g_fbo, myGl*
@@ -2145,6 +2146,197 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings>& list) {
         emitterIds_ = slotEmitterGroups_[currentSlot_];
     else
         emitterIds_.clear();
+}
+
+namespace {
+
+ParticleSettings makeDefaultRippleSettings() {
+    ParticleSettings s;
+    s.active = true;
+    s.preset = -1;
+    s.selectedType = (int)ParticleType::Ripple;
+    TypeParams tp = getDefaultParams(ParticleType::Ripple);
+    s.paramGravity = 9.8f;
+    s.paramWindFactor = tp.windFactor;
+    s.paramSize = tp.sizeBase;
+    s.paramLife = tp.lifeBase;
+    s.paramSpeed = tp.speedBase;
+    s.paramBounce = (tp.bounceFactor > 0.01f) ? tp.bounceFactor : 0.3f;
+    s.paramMass = getDefaultMass(ParticleType::Ripple);
+    s.paramAlpha = 1.0f;
+    s.paramTexIdx = 0;
+    s.paramMeshIdx = 0;
+    s.particleCount = 1;
+    s.paramEmitRate = 12.0f;
+    s.emitPositionMode = 0;
+    s.emitPosX = 0.5f;
+    s.emitPosY = 0.5f;
+    s.windStrength = 0.5f;
+    s.windDirection = 3.0f;
+    s.turbulence = 1.0f;
+    s.scope = 1;
+    getDefaultVfx(ParticleType::Ripple, s.vfxA, s.vfxB, s.vfxC);
+    s.vfxD = getDefaultVfxD(ParticleType::Ripple);
+    s.vfxE = getDefaultVfxE(ParticleType::Ripple); // 透视默认 1
+    getParticleClassicColor(ParticleType::Ripple, s.paramHue, s.paramSaturation, s.paramLightness);
+    return s;
+}
+
+} // namespace
+
+void ParticleUI::ensureWaterRippleParticle() {
+    if (!g_particleSystem) return;
+
+    // 已有激活水波发射器则跳过
+    for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
+        const auto& e = g_particleSystem->getEmitter(i);
+        if (e.emitRate <= 0.0f) continue;
+        if (e.type == ParticleType::Ripple || e.type == ParticleType::Splash)
+            return;
+    }
+
+    extern OverlayState g_overlay;
+    const std::string& path = g_overlay.currentImage;
+    if (path.empty()) return;
+
+    auto& vec = g_overlay.imageParticles[path];
+    // 写回当前编辑槽, 避免自动补槽覆盖未保存修改
+    if (!vec.empty() && currentSlot_ >= 0 && currentSlot_ < (int)vec.size())
+        vec[currentSlot_] = getSettings();
+
+    int rippleIdx = -1;
+    for (int i = 0; i < (int)vec.size(); i++) {
+        int st = vec[i].selectedType;
+        if (st == (int)ParticleType::Splash) st = (int)ParticleType::Ripple;
+        if (st == (int)ParticleType::Ripple) {
+            rippleIdx = i;
+            break;
+        }
+    }
+
+    ParticleSettings ripple;
+    if (rippleIdx >= 0) {
+        ripple = vec[rippleIdx];
+        ripple.active = true;
+        if (ripple.paramEmitRate < 1.0f) ripple.paramEmitRate = 12.0f;
+        vec[rippleIdx] = ripple;
+    } else {
+        ripple = makeDefaultRippleSettings();
+        vec.push_back(ripple);
+        rippleIdx = (int)vec.size() - 1;
+    }
+
+    if (rippleIdx >= (int)slotEmitterGroups_.size())
+        slotEmitterGroups_.resize(rippleIdx + 1);
+
+    for (int id : slotEmitterGroups_[rippleIdx])
+        g_particleSystem->removeEmitter(id);
+    slotEmitterGroups_[rippleIdx].clear();
+
+    const bool editingThis = (currentSlot_ == rippleIdx);
+    ParticleSettings panelBackup = getSettings();
+    const int presetBackup = currentPreset_;
+    const bool activeBackup = active_;
+
+    setMembersFromSettings(ripple);
+    currentPreset_ = -1;
+    setupEnvironment();
+    createCustomEmitter(ripple, slotEmitterGroups_[rippleIdx]);
+
+    if (editingThis) {
+        // 当前槽就是水波: 面板保持水波并激活
+        active_ = true;
+        emitterIds_ = slotEmitterGroups_[rippleIdx];
+        vec[rippleIdx] = getSettings();
+    } else {
+        setMembersFromSettings(panelBackup);
+        currentPreset_ = presetBackup;
+        active_ = activeBackup;
+        if (currentSlot_ >= 0 && currentSlot_ < (int)slotEmitterGroups_.size())
+            emitterIds_ = slotEmitterGroups_[currentSlot_];
+        else
+            emitterIds_.clear();
+    }
+
+    lastAppliedSettings_ = vec;
+    g_overlay.save(path);
+    dbgPrint("[particle] auto-added water ripple slot=%d (perspective=%.2f)\n",
+             rippleIdx, ripple.vfxE);
+}
+
+void ParticleUI::clearWaterRippleParticles() {
+    if (!g_particleSystem) return;
+
+    extern OverlayState g_overlay;
+    const std::string& path = g_overlay.currentImage;
+    if (path.empty()) return;
+
+    auto it = g_overlay.imageParticles.find(path);
+    if (it == g_overlay.imageParticles.end() || it->second.empty()) {
+        // 仍清掉可能残留的水波发射器
+        bool anyRippleEm = false;
+        for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
+            const auto& e = g_particleSystem->getEmitter(i);
+            if (e.type == ParticleType::Ripple || e.type == ParticleType::Splash) {
+                anyRippleEm = true;
+                break;
+            }
+        }
+        if (!anyRippleEm) return;
+    }
+
+    auto& vec = g_overlay.imageParticles[path];
+    if (!vec.empty() && currentSlot_ >= 0 && currentSlot_ < (int)vec.size())
+        vec[currentSlot_] = getSettings();
+
+    // 从后往前删水波槽, 避免下标错乱
+    bool removed = false;
+    int oldSlot = currentSlot_;
+    for (int i = (int)vec.size() - 1; i >= 0; i--) {
+        int st = vec[i].selectedType;
+        if (st == (int)ParticleType::Splash) st = (int)ParticleType::Ripple;
+        if (st != (int)ParticleType::Ripple) continue;
+
+        if (i < (int)slotEmitterGroups_.size()) {
+            for (int id : slotEmitterGroups_[i])
+                g_particleSystem->removeEmitter(id);
+            slotEmitterGroups_.erase(slotEmitterGroups_.begin() + i);
+        }
+        vec.erase(vec.begin() + i);
+        removed = true;
+        if (oldSlot == i)
+            oldSlot = -1; // 当前编辑槽被删
+        else if (oldSlot > i)
+            oldSlot--;
+    }
+
+    if (!removed) return;
+
+    if (vec.empty()) {
+        currentSlot_ = 0;
+        emitterIds_.clear();
+        active_ = false;
+        currentPreset_ = -1;
+        pendingKillAll_ = true;
+        g_overlay.imageParticles.erase(path);
+        lastAppliedSettings_.clear();
+    } else {
+        if (oldSlot < 0 || oldSlot >= (int)vec.size())
+            oldSlot = (int)vec.size() - 1;
+        currentSlot_ = oldSlot;
+        setMembersFromSettings(vec[currentSlot_]);
+        active_ = vec[currentSlot_].active;
+        currentPreset_ = vec[currentSlot_].preset;
+        if (currentSlot_ < (int)slotEmitterGroups_.size())
+            emitterIds_ = slotEmitterGroups_[currentSlot_];
+        else
+            emitterIds_.clear();
+        lastAppliedSettings_ = vec;
+        g_overlay.imageParticles[path] = vec;
+    }
+
+    g_overlay.save(path);
+    dbgPrint("[particle] cleared water ripple particles (no water curves)\n");
 }
 
 void shutdownParticleUI() {

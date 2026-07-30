@@ -336,6 +336,10 @@ add_executable(fcc WIN32
     src/font_registry.cpp
 )
 
+if(WIN32)
+    target_sources(fcc PRIVATE src/desktop_wallpaper.cpp)
+endif()
+
 # 确保 fcc 编译前 fcc_jpg.h / firework_mp3.h 已重新生成
 if(TARGET fcc_jpg_header)
     add_dependencies(fcc fcc_jpg_header)

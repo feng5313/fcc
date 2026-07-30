@@ -33,6 +33,10 @@ bool shouldRebuildImGui(double now, double minIntervalSec = 1.0 / 120.0);
 /// 渲染视频帧到 GL 纹理（管理暂存/显示纹理交换）
 void renderVideoFrame();
 
+/// 获取最近一次成功解码的视频/GIF SW 帧（RGBA），用于截帧/桌面背景。
+/// 不依赖 renderToSW 的“未消费新帧”语义，暂停时也可取到最后一帧。
+bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH);
+
 // renderer 模块拥有的全局变量
 // 注意：g_backend 已移至 render_backend.h，由所有渲染消费者共享
 extern render::MeshHandle g_mesh;

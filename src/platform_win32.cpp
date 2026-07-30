@@ -12,6 +12,7 @@
 #include "settings_ui.h"
 #include "font_registry.h"
 #include "particle/particle_ui.h"
+#include "desktop_wallpaper.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -164,6 +165,11 @@ void killExistingInstance() {
         if (Process32FirstW(snap, &pe)) {
             do {
                 if (_wcsicmp(pe.szExeFile, L"fcc.exe") == 0 && pe.th32ProcessID != myPid) {
+                    // 桌面背景进程：PID 文件保护（WorkerW 子窗口时 FindWindow 找不到）
+                    if (desktopWallpaperIsProtectedPid(pe.th32ProcessID)) {
+                        dbgPrint("[fcc] 跳过桌面背景实例 PID=%lu\n", pe.th32ProcessID);
+                        continue;
+                    }
                     // 检查目标进程是否受保护（速退关闭(驻留) 或 插件忙碌）
                     bool isProtected = false;
                     HWND hw = nullptr;
@@ -175,6 +181,8 @@ void killExistingInstance() {
                         if (GetPropW(hw, L"fcc_resident")) { isProtected = true; break; }
                         // 插件忙碌（任意 fcc_plugin_* 属性）
                         if (GetPropW(hw, L"fcc_plugin_busy")) { isProtected = true; break; }
+                        // Windows 桌面背景模式：不被其他 fcc 进程替代/杀死
+                        if (GetPropW(hw, L"fcc_desktop_mode")) { isProtected = true; break; }
                     }
                     if (isProtected) {
                         dbgPrint("[fcc] 跳过受保护实例 PID=%lu\n", pe.th32ProcessID);
@@ -206,6 +214,9 @@ void killMusicInstances() {
         if (wndPid == myPid || wndPid == 0) continue;
         // 只终止标记了 fcc_music_mode 的实例
         if (!GetPropW(hw, L"fcc_music_mode")) continue;
+        // 桌面背景进程即使是音乐模式也不杀
+        if (GetPropW(hw, L"fcc_desktop_mode")) continue;
+        if (desktopWallpaperIsProtectedPid(wndPid)) continue;
         HANDLE hProc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, wndPid);
         if (hProc) {
             TerminateProcess(hProc, 0);

@@ -39,6 +39,7 @@
 #include "dx11_ripples.h"
 #include "fx_curve_mask.h"
 #include "platform_win32.h"
+#include "desktop_wallpaper.h"
 #include <windowsx.h>
 #endif
 
@@ -632,6 +633,11 @@ int main(int argc, char **argv) {
   ap.add_argument("--particle").flag().help("启动时自动打开粒子面板");
   ap.add_argument("--cpu").flag().help(
       "强制 CPU 柔体模拟 (不限帧; 左上角显示 backend/cpuSteps/gpuSteps 证据)");
+#ifdef _WIN32
+  ap.add_argument("--desktop-wallpaper")
+      .flag()
+      .help("以 Windows 桌面背景模式启动（登录恢复）");
+#endif
 
   // 格式转换模式
   ap.add_argument("--convert")
@@ -665,6 +671,11 @@ int main(int argc, char **argv) {
   bool openParticle = ap.get<bool>("--particle");
   // forceCPU 仅设置柔体后端; 不限帧 (限帧会让人误以为在隐瞒性能)
   bool forceCPU = ap.get<bool>("--cpu");
+#ifdef _WIN32
+  bool desktopWallpaperCli = ap.get<bool>("--desktop-wallpaper");
+#else
+  bool desktopWallpaperCli = false;
+#endif
   if (forceCPU) {
     setForceCPUSoftBody(true);
     dbgPrint("[--cpu] 柔体强制 CPU (不限帧). 物理按 physicsFps 步进, 显示帧率独立.\n"
@@ -713,6 +724,13 @@ int main(int argc, char **argv) {
       *s = '\0';
     settingsInit(exePathBuf);
   }
+
+#ifdef _WIN32
+  // 登录恢复：注入桌面背景媒体路径（须在目录扫描之前）
+  if (desktopWallpaperPrepareStartup(desktopWallpaperCli, pathArg)) {
+    dbgPrint("[fcc] 桌面背景模式启动\n");
+  }
+#endif
 
   // ---- MPV插件可用性检查（用于决定视频是否进入图片列表） ----
   bool mpvPluginAvailable = false;
@@ -864,6 +882,13 @@ int main(int argc, char **argv) {
     dbgPrint("创建窗口失败\n");
     return 1;
   }
+
+#ifdef _WIN32
+  // 尽早打上桌面模式保护标记，避免后续 killMusicInstances 误杀
+  if (desktopWallpaperIsActive()) {
+    SetPropW(g_hwnd, L"fcc_desktop_mode", (HANDLE)1);
+  }
+#endif
 
   ShowWindow(g_hwnd, SW_SHOWNORMAL);
 
@@ -1039,6 +1064,13 @@ int main(int argc, char **argv) {
     applyResidentMode(true); // residentMode=true = 速退关闭
   }
 
+#ifdef _WIN32
+  // 桌面背景模式：挂到 WorkerW、全屏适应整图（覆盖普通 always_on_top）
+  if (desktopWallpaperIsActive()) {
+    desktopWallpaperApplyWindow();
+  }
+#endif
+
   // 音乐模式单实例：标记当前窗口为音乐模式，并终止其他音乐模式实例
   if (inputIsMusic) {
     SetPropW(g_hwnd, L"fcc_music_mode", (HANDLE)1);
@@ -1073,6 +1105,12 @@ int main(int argc, char **argv) {
       g_viewer.images
           .currentIndex()); // 首图从像素缓存直接上传（预加载器已并行解码）
   double tLoadEnd = platformGetTime();
+
+#ifdef _WIN32
+  // 首图尺寸已就绪后再做一次全屏适应（启动早期 naturalW 可能为 0）
+  if (desktopWallpaperIsActive())
+    desktopWallpaperApplyWindow();
+#endif
 
   // 同步完成物理rebuild + GPU上传 + 首步物理步进
   // 先写入合法 currentTime，避免 prepare 内 scale debounce 用 time=0 留下脏状态
@@ -1571,6 +1609,12 @@ int main(int argc, char **argv) {
       {
         const bool anyWater = hasWaterSurfaceCurves();
         fxcurvemask::sync(fxcurvemask::Slot::Ripple, anyWater);
+        // 有水面线框时自动补水波粒子 (如无); 清除仅在 deleteCurve 时触发
+        if (anyWater) {
+          ensureParticleSystem(false);
+          if (particles::g_particleUI)
+            particles::g_particleUI->ensureWaterRippleParticle();
+        }
       }
       // 粒子 overlay 不再做曲线区域限制 (全图)
       fxcurvemask::sync(fxcurvemask::Slot::Particle, false);
@@ -1579,11 +1623,13 @@ int main(int argc, char **argv) {
       // Must NOT be a particle FBO alpha blend cover.
       if (dx11ripples::shouldRun()) {
         dx11ripples::Params rp;
+        bool hasRippleEmitter = false;
         if (particles::g_particleSystem) {
           for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
             const auto& e = particles::g_particleSystem->getEmitter(i);
             if (e.type != particles::ParticleType::Ripple || e.emitRate <= 0.0f)
               continue;
+            hasRippleEmitter = true;
             // jquery DEFAULTS @ UI 参考点 0.70/0.55/0.60; 当前 UI 默认 0.30/0.30/0.30
             // UI 默认 vfxA/B/C = 0.30 → 较弱水波; 调到 0.70/0.55/0.60 ≈ jquery 原型
             rp.dropRadiusPx = 20.0f * (e.vfxA / 0.70f);
@@ -1643,20 +1689,25 @@ int main(int argc, char **argv) {
             my = (float)g_viewer.lastMouseY * (float)g_dx11.height / sy;
           }
         }
-        bool inside = (mx >= 0.0f && my >= 0.0f &&
-                       mx < (float)g_dx11.width && my < (float)g_dx11.height);
-        if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
-          inside = inside && g_viewer.mouseOnImage;
-        if (inside && fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-          inside = fxcurvemask::containsScreenPixel(
-              fxcurvemask::Slot::Ripple, mx, my);
+        // 鼠标落点仅「水波」类型; 雨丝/冰雹只走下方随机冲击
+        bool inside = false;
+        bool down = false;
+        if (hasRippleEmitter) {
+          inside = (mx >= 0.0f && my >= 0.0f &&
+                    mx < (float)g_dx11.width && my < (float)g_dx11.height);
+          if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
+            inside = inside && g_viewer.mouseOnImage;
+          if (inside && fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+            inside = fxcurvemask::containsScreenPixel(
+                fxcurvemask::Slot::Ripple, mx, my);
+          }
+          down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         }
-        bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         // 重低音爆发窗口: 随机水波冲击 30~160/s (强度随 bass t)
         {
           static double s_bassDropAccum = 0.0;
           static double s_bassDropLastT = 0.0;
-          if (plugins().bassBurstRemain() > 0.0f) {
+          if (hasRippleEmitter && plugins().bassBurstRemain() > 0.0f) {
             float t = plugins().bassBurstIntensity();
             if (t < 0.0f) t = 0.0f;
             if (t > 1.0f) t = 1.0f;
@@ -1680,6 +1731,92 @@ int main(int argc, char **argv) {
           } else {
             s_bassDropLastT = 0.0;
             s_bassDropAccum = 0.0;
+          }
+        }
+        // 雨丝/冰雹: 仅在水面线框并集 (已生成水波 mask) 内随机冲击
+        // 数量←发射率(+雨密度); 大小←雨丝粗细/冰雹尺寸; 强度←水花强度/冰雹尺寸
+        {
+          static double s_rainDropAccum = 0.0;
+          static double s_hailDropAccum = 0.0;
+          static double s_weatherDropLastT = 0.0;
+          const bool waterMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
+          float rainRate = 0.0f, rainRadSum = 0.0f, rainStrSum = 0.0f;
+          float hailRate = 0.0f, hailRadSum = 0.0f, hailStrSum = 0.0f;
+          int rainN = 0, hailN = 0;
+          if (waterMaskOn && particles::g_particleSystem) {
+            for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
+              const auto& e = particles::g_particleSystem->getEmitter(i);
+              if (e.emitRate <= 0.0f) continue;
+              if (e.type == particles::ParticleType::Rain) {
+                // 密度 vfxA 缩放数量; 粗细 vfxB → 半径; 水花 vfxC → 强度
+                float dens = e.vfxA;
+                if (dens < 0.0f) dens = 0.0f;
+                if (dens > 1.5f) dens = 1.5f;
+                float streak = e.vfxB;
+                if (streak < 0.0f) streak = 0.0f;
+                if (streak > 1.5f) streak = 1.5f;
+                float splash = e.vfxC;
+                if (splash < 0.0f) splash = 0.0f;
+                if (splash > 1.5f) splash = 1.5f;
+                rainRate += e.emitRate * (0.35f + 0.65f * (dens / 0.85f));
+                rainRadSum += 10.0f * (streak / 0.70f);
+                rainStrSum += 0.045f * (splash / 0.65f);
+                rainN++;
+              } else if (e.type == particles::ParticleType::Hail) {
+                float sz = e.sizeOverride > 0.0f ? e.sizeOverride : 10.0f;
+                if (sz < 5.0f) sz = 5.0f;
+                if (sz > 24.0f) sz = 24.0f;
+                // 冰雹冲击略少于发射率 (每颗更重)
+                hailRate += e.emitRate * 0.55f;
+                hailRadSum += sz * 2.0f;
+                hailStrSum += 0.11f * (sz / 10.0f);
+                hailN++;
+              }
+            }
+          }
+          if (rainRate > 0.0f || hailRate > 0.0f) {
+            double dtDrop = (s_weatherDropLastT > 0.0) ? (curTime - s_weatherDropLastT) : (1.0 / 60.0);
+            s_weatherDropLastT = curTime;
+            if (dtDrop < 0.0) dtDrop = 0.0;
+            if (dtDrop > 0.25) dtDrop = 0.25;
+            if (rainN > 0 && rainRate > 0.0f) {
+              if (rainRate > 120.0f) rainRate = 120.0f;
+              float rad = rainRadSum / (float)rainN;
+              float str = rainStrSum / (float)rainN;
+              if (rad < 4.0f) rad = 4.0f;
+              if (rad > 28.0f) rad = 28.0f;
+              if (str < 0.0f) str = 0.0f;
+              s_rainDropAccum += (double)rainRate * dtDrop;
+              int n = (int)s_rainDropAccum;
+              if (n > 5) n = 5;
+              if (n > 0) {
+                s_rainDropAccum -= (double)n;
+                dx11ripples::injectRandomDrops(n, rad, str);
+              }
+            } else {
+              s_rainDropAccum = 0.0;
+            }
+            if (hailN > 0 && hailRate > 0.0f) {
+              if (hailRate > 80.0f) hailRate = 80.0f;
+              float rad = hailRadSum / (float)hailN;
+              float str = hailStrSum / (float)hailN;
+              if (rad < 8.0f) rad = 8.0f;
+              if (rad > 48.0f) rad = 48.0f;
+              if (str < 0.0f) str = 0.0f;
+              s_hailDropAccum += (double)hailRate * dtDrop;
+              int n = (int)s_hailDropAccum;
+              if (n > 4) n = 4;
+              if (n > 0) {
+                s_hailDropAccum -= (double)n;
+                dx11ripples::injectRandomDrops(n, rad, str);
+              }
+            } else {
+              s_hailDropAccum = 0.0;
+            }
+          } else {
+            s_weatherDropLastT = 0.0;
+            s_rainDropAccum = 0.0;
+            s_hailDropAccum = 0.0;
           }
         }
         dx11ripples::frame(mx, my, inside, down, rp);
@@ -2005,18 +2142,27 @@ int main(int argc, char **argv) {
       }
 
       // 帧率限制 (第二层): maxFps始终生效, 与VSync叠加
+      // 桌面背景进程硬上限 120fps
       // vsync=true + maxFps=60: Present(1)锁定到刷新率, sleep进一步限制到60fps
       // vsync=true + maxFps=200: 仅Present(1), 不额外sleep
       // vsync=false + maxFps=60: 仅sleep限制
       // vsync=false + maxFps=200: 无限制
-      if (!autoTest && !testAll &&
-          g_config.maxFps > 0 && g_config.maxFps < 200) {
-        double targetFrameTime = 1.0 / (double)g_config.maxFps;
-        double elapsed = platformGetTime() - frameStart;
-        if (elapsed < targetFrameTime) {
-          double sleepSec = targetFrameTime - elapsed;
-          std::this_thread::sleep_for(
-              std::chrono::microseconds((long long)(sleepSec * 1e6)));
+      {
+        int fpsCap = g_config.maxFps;
+#ifdef _WIN32
+        if (desktopWallpaperIsActive()) {
+          if (fpsCap <= 0 || fpsCap >= 200 || fpsCap > 120)
+            fpsCap = 120;
+        }
+#endif
+        if (!autoTest && !testAll && fpsCap > 0 && fpsCap < 200) {
+          double targetFrameTime = 1.0 / (double)fpsCap;
+          double elapsed = platformGetTime() - frameStart;
+          if (elapsed < targetFrameTime) {
+            double sleepSec = targetFrameTime - elapsed;
+            std::this_thread::sleep_for(
+                std::chrono::microseconds((long long)(sleepSec * 1e6)));
+          }
         }
       }
     } catch (const std::exception &e) {

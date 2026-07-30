@@ -1,0 +1,42 @@
+#pragma once
+// ============================================================================
+// fcc — Windows 桌面背景：把当前图片/视频帧/音乐封面设为系统壁纸，
+// 并将本进程标记为桌面模式（不被其他 fcc 进程杀死），登录后自动恢复。
+//
+// 窗口属性名: L"fcc_desktop_mode"（与 fcc_resident / fcc_plugin_busy 同级保护）
+// ============================================================================
+#include <string>
+
+#ifdef _WIN32
+
+/// 当前进程是否处于桌面背景模式
+bool desktopWallpaperIsActive();
+
+/// fcc.json 中是否启用了桌面背景（用于登录恢复）
+bool desktopWallpaperConfigEnabled();
+
+/// 登录恢复用的媒体路径（空=无）
+std::string desktopWallpaperRestorePath();
+
+/// 将当前打开的图片 / 视频当前帧 / 音乐当前封面设为 Windows 桌面背景，
+/// 并把本进程标为桌面模式（保护 + WorkerW 底层显示 + 开机自启）。
+bool desktopWallpaperEnable();
+
+/// 取消桌面背景：恢复先前系统壁纸、解除桌面模式、移除开机自启。
+/// 可从任意 fcc 进程调用（会终止桌面模式进程）。
+bool desktopWallpaperDisable();
+
+/// 当前是否处于可取消状态（本进程桌面模式 / 配置已启用 / 桌面进程仍在）
+bool desktopWallpaperCanCancel();
+
+/// 窗口创建后调用：若处于桌面模式则挂到 WorkerW、去置顶、全屏适应整图。
+void desktopWallpaperApplyWindow();
+
+/// 启动参数 --desktop-wallpaper 或配置启用时，在建列表前注入恢复路径。
+/// 返回 true 表示应按桌面模式启动。
+bool desktopWallpaperPrepareStartup(bool cliFlag, std::string& pathArg);
+
+/// 供 killExistingInstance / killMusicInstances：该 PID 是否为桌面背景进程
+bool desktopWallpaperIsProtectedPid(unsigned long pid);
+
+#endif // _WIN32

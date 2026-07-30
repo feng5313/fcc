@@ -105,7 +105,7 @@ inline float getDefaultVfxD(ParticleType t) {
 inline float getDefaultVfxE(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
-    case ParticleType::Ripple: return 0.0f;
+    case ParticleType::Ripple: return 1.0f; // 透视效果默认全开
     case ParticleType::Fire:   return 1.00f; // 升腾倍率: 1=半速默认(speedBase=28)
     case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
     default:                   return 0.0f;

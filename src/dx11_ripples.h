@@ -19,20 +19,20 @@ struct Params {
     float strengthScale = 1.0f;
     float damp = 0.995f;
     // 0=俯视; 1=半高三角显示 + 波纹为宽1×高1/6内接椭圆
-    float perspective = 0.0f;
+    float perspective = 1.0f;
     int resolution = 256;
 };
 
 /// 仅预编译水波 HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。
 int precompileShaders();
 
-/// 当前帧是否应跑全图水波 (粒子「水波」类型激活)
+/// 当前帧是否应跑水波高度场 (「水波」或雨丝/冰雹冲击)
 bool shouldRun();
 
 /// 每帧: 鼠标窗口像素(原点左上) + 是否在客户区/按下
 void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p);
 
-/// 重低音冲击: 排队随机落点 (在下一帧 frame() 内写入高度场)
+/// 排队随机落点 (下一帧 frame() 写入高度场; 有水面 mask 时落在并集内)
 /// count: 本帧落点数; radiusPx/strength 与鼠标落点同单位
 void injectRandomDrops(int count, float radiusPx, float strength);
 

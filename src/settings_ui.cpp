@@ -31,6 +31,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "desktop_wallpaper.h"
 #include "platform_win32.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -245,6 +246,13 @@ static json configToJson() {
   j["association"]["prompt_dismissed"] = g_config.assocPromptDismissed;
   // Startup behavior
   j["startup"]["wait_physics_ready"] = g_config.waitPhysicsReady;
+  // Desktop wallpaper
+  j["desktop_wallpaper"]["enabled"] = g_config.desktopWallpaperEnabled;
+  j["desktop_wallpaper"]["path"] = g_config.desktopWallpaperPath;
+  j["desktop_wallpaper"]["prev_path"] = g_config.desktopWallpaperPrevPath;
+  j["desktop_wallpaper"]["prev_style"] = g_config.desktopWallpaperPrevStyle;
+  j["desktop_wallpaper"]["prev_tile"] = g_config.desktopWallpaperPrevTile;
+  j["desktop_wallpaper"]["prev_backup"] = g_config.desktopWallpaperPrevBackup;
   return j;
 }
 
@@ -496,6 +504,18 @@ static void jsonToConfig(const json &j) {
       get("association", "prompt_dismissed", g_config.assocPromptDismissed);
   g_config.waitPhysicsReady =
       get("startup", "wait_physics_ready", g_config.waitPhysicsReady);
+  g_config.desktopWallpaperEnabled =
+      get("desktop_wallpaper", "enabled", g_config.desktopWallpaperEnabled);
+  g_config.desktopWallpaperPath =
+      get("desktop_wallpaper", "path", g_config.desktopWallpaperPath);
+  g_config.desktopWallpaperPrevPath =
+      get("desktop_wallpaper", "prev_path", g_config.desktopWallpaperPrevPath);
+  g_config.desktopWallpaperPrevStyle =
+      get("desktop_wallpaper", "prev_style", g_config.desktopWallpaperPrevStyle);
+  g_config.desktopWallpaperPrevTile =
+      get("desktop_wallpaper", "prev_tile", g_config.desktopWallpaperPrevTile);
+  g_config.desktopWallpaperPrevBackup =
+      get("desktop_wallpaper", "prev_backup", g_config.desktopWallpaperPrevBackup);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }
@@ -1157,6 +1177,30 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
+
+#ifdef _WIN32
+    // ---- Windows 桌面背景（二级菜单） ----
+    {
+      ImGui::Separator();
+      if (ImGui::BeginMenu(_("Windows桌面背景"))) {
+        std::string mediaPath = v.images.source(v.images.currentIndex());
+        if (mediaPath.empty()) mediaPath = v.currentSource;
+        bool canSet = !mediaPath.empty() &&
+                      mediaPath.find("embedded://") == std::string::npos;
+        // 二级：设置 / 取消（「设置」各语言已有词条）
+        if (ImGui::MenuItem(_("设置"), nullptr, false, canSet)) {
+          desktopWallpaperEnable();
+          ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("取消"), nullptr, false,
+                            desktopWallpaperCanCancel())) {
+          desktopWallpaperDisable();
+          ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndMenu();
+      }
+    }
+#endif
 
     // ---- 文件操作 ----
     ImGui::Separator();

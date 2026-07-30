@@ -452,7 +452,8 @@ void main(){
     life -= dt;
 
     // === 地面碰撞 (真实物理响应驱动后续体积相位) ===
-    // 雨配套水花/水波改由全屏雨帘 FS groundImpacts 绘制 (暗部/密度/底部10%带)
+    // 雨配套地面水花仍由全屏雨帘 FS groundImpacts 绘制 (暗部/密度/底部10%带)
+    // 水面线框区域内的真实水波冲击由 DX11 dx11_ripples::injectRandomDrops 驱动
     // mesh 雨丝碰地即灭, 避免错误 mesh 相位
     float groundY = uGround.x;
     // 烟花自管物理/寿命, 禁地面阻尼毁掉 rollVel(gravity)/pitchVel(decay)

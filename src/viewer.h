@@ -86,6 +86,7 @@ struct ViewerState {
     std::atomic<int> deferredNavigateAbs{-1};
 
     // 速退模式关闭（=驻留）：鼠标在图片区域外透传给桌面，不被新fcc进程杀死
+    // 桌面背景模式（fcc_desktop_mode）：同样受保护，且不被音乐模式实例杀死
     bool residentMode = false;
     // 进入线框编辑前保存的驻留模式状态，退出时恢复
     bool savedResidentMode = false;
