@@ -129,6 +129,8 @@ float getClothWindForceY();
 bool isBreezeActive();
 float getBreezeForceX();
 float getBreezeForceY();
+/// 微风力度 → 粒子数量/发射率倍率 (1=无风, 峰值力度 → 16)
+float getBreezeEmitMult();
 
 /// 布料内部调试状态（测试诊断用）
 struct SoftBodyDebugState {

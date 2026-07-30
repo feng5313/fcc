@@ -1417,6 +1417,20 @@ bool isBreezeActive() { return s_windRuntimeEnabled && (s_breezeForceX != 0.0f |
 float getBreezeForceX() { return s_breezeForceX; }
 float getBreezeForceY() { return s_breezeForceY; }
 
+float getBreezeEmitMult() {
+  float fx = s_breezeForceX;
+  float fy = s_breezeForceY;
+  float mag = sqrtf(fx * fx + fy * fy);
+  if (mag < 1e-8f) return 1.0f;
+  // 峰值 = 配置力度最大 × forceFactor (包络=1 时)
+  float peak = g_config.windForceMax * g_config.forceFactor;
+  if (peak < 1e-8f) return 1.0f;
+  float t = mag / peak;
+  if (t < 0.0f) t = 0.0f;
+  if (t > 1.0f) t = 1.0f;
+  return 1.0f + 15.0f * t; // 1..16
+}
+
 // 布料内部调试状态 (测试诊断用)
 SoftBodyDebugState getSoftBodyDebugState() {
   SoftBodyDebugState s = {};

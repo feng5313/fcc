@@ -15,6 +15,7 @@
 #include "firework_sfx.h"
 #include "log.h"
 #include "../plugins/plugin_host.h"
+#include "../softbody_render.h" // getBreezeEmitMult
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -35,13 +36,19 @@
 namespace particles {
 
 namespace {
-bool isBassBurstBoostType(ParticleType t) {
+bool isWindEmitBoostType(ParticleType t) {
     return t == ParticleType::Leaf || t == ParticleType::Petal
         || t == ParticleType::Dandelion || t == ParticleType::Paper
         || t == ParticleType::Spark;
 }
-int bassBoostedMaxParticles(const EmitterConfig& em, float boost, int poolCap) {
-    if (boost <= 1.001f || !isBassBurstBoostType(em.type))
+// 低音冲击(6..32) 与 微风(1..16) 取较大值
+float particleEmitBoost() {
+    float bass = plugins().bassBurstEmitMult();
+    float breeze = getBreezeEmitMult();
+    return (bass > breeze) ? bass : breeze;
+}
+int boostedMaxParticles(const EmitterConfig& em, float boost, int poolCap) {
+    if (boost <= 1.001f || !isWindEmitBoostType(em.type))
         return std::max(em.maxParticles, 1);
     int n = (int)(em.maxParticles * boost + 0.5f);
     if (n < 1) n = 1;
@@ -655,15 +662,15 @@ void ParticleSystem::uploadEmitterData() {
 
     std::vector<EmitterGPUData> gpuEmitters;
     float totalEmit = 0;
-    const float bassBoost = plugins().bassBurstEmitMult();
-    const bool bassBoosting = bassBoost > 1.001f;
+    const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取大
+    const bool emitBoosting = emitBoost > 1.001f;
     // 初始填充检测: 活跃粒子数低于总目标的80%时, 新粒子使用随机初始寿命
     // 这样第一批粒子在不同时间死亡 → 连续流动效果, 而非集中涌现后集中消亡
     uint32_t totalAliveLimit = 0;
     for (auto& em : emitters_) {
         if (em.type >= ParticleType::Count) continue;
-        if (bassBoosting)
-            totalAliveLimit += (uint32_t)bassBoostedMaxParticles(em, bassBoost, maxParticles_);
+        if (emitBoosting)
+            totalAliveLimit += (uint32_t)boostedMaxParticles(em, emitBoost, maxParticles_);
         else
             totalAliveLimit += (uint32_t)em.maxParticles;
     }
@@ -679,9 +686,9 @@ void ParticleSystem::uploadEmitterData() {
         if (em.sizeOverride >= 0) tp.sizeBase = em.sizeOverride;
         if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
 
-        const float typeBoost = (bassBoosting && isBassBurstBoostType(em.type)) ? bassBoost : 1.0f;
-        const int effMaxP = bassBoosting
-            ? bassBoostedMaxParticles(em, bassBoost, maxParticles_)
+        const float typeBoost = (emitBoosting && isWindEmitBoostType(em.type)) ? emitBoost : 1.0f;
+        const int effMaxP = emitBoosting
+            ? boostedMaxParticles(em, emitBoost, maxParticles_)
             : std::max(em.maxParticles, 1);
 
         EmitterGPUData g = {};
@@ -895,12 +902,12 @@ void ParticleSystem::update(float dt) {
     int totalEmit = stats_.emitAccumulator;
     int emCap = 0;
     bool sparseOk = true;
-    const float bassBoostCs = plugins().bassBurstEmitMult();
-    const bool bassBoostingCs = bassBoostCs > 1.001f;
+    const float emitBoostCs = particleEmitBoost();
+    const bool emitBoostingCs = emitBoostCs > 1.001f;
     for (const auto& em : emitters_) {
         if (em.type >= ParticleType::Count) continue;
-        if (bassBoostingCs)
-            emCap += bassBoostedMaxParticles(em, bassBoostCs, maxParticles_);
+        if (emitBoostingCs)
+            emCap += boostedMaxParticles(em, emitBoostCs, maxParticles_);
         else
             emCap += std::max(em.maxParticles, 0);
         if (em.type == ParticleType::Firework && em.emitRate > 0.0f)
@@ -1038,12 +1045,12 @@ void ParticleSystem::update(float dt) {
             // aliveLimit: 所有发射器maxParticles的总和(限制活跃粒子总数)
             // 每个发射器的maxParticles表示"该发射器期望的粒子数"，多发射器场景总限制=各发射器之和
             uint32_t aliveLimit = 0;
-            const float bassBoostAlive = plugins().bassBurstEmitMult();
-            const bool bassBoostingAlive = bassBoostAlive > 1.001f;
+            const float emitBoostAlive = particleEmitBoost();
+            const bool emitBoostingAlive = emitBoostAlive > 1.001f;
             for (auto& em : emitters_) {
                 if (em.type >= ParticleType::Count) continue;
-                if (bassBoostingAlive)
-                    aliveLimit += (uint32_t)bassBoostedMaxParticles(em, bassBoostAlive, maxParticles_);
+                if (emitBoostingAlive)
+                    aliveLimit += (uint32_t)boostedMaxParticles(em, emitBoostAlive, maxParticles_);
                 else
                     aliveLimit += (uint32_t)em.maxParticles;
             }
