@@ -664,6 +664,16 @@ typedef struct FccHostApi {
     // True while Ctrl is held (ImGuiIO::KeyCtrl).
     bool (*ui_key_ctrl)();
 
+    // ---- v18: Soft vertical gradient rect (window-local, append-only) ----
+    // Top edge uses aTop, bottom edge uses aBottom (same RGB). GPU-interpolated — no banding.
+    void (*ui_draw_rect_gradient_v)(float x, float y, float w, float h,
+                                    float r, float g, float b, float aTop, float aBottom);
+
+    // ---- v19: Priority thumbnail request (append-only) ----
+    // Same as request_thumbnail, but higher `priority` is decoded sooner.
+    // Re-requesting the same path keeps the max priority seen so far.
+    void (*request_thumbnail_pri)(const char* path, int maxDim, int priority);
+
 } FccHostApi;
 
 // ============================================================================

@@ -2,7 +2,7 @@
 -- explorer.lua v9 — Picasa-style Bottom Filmstrip for fcc
 --
 -- Key design:
---   • Background: COL_WindowBg alpha=0.5 (50% transparent, see-through to image)
+--   • Background: soft top fade → 50% opaque (shadow-like), see-through to image
 --   • No thumbnail borders (clean Picasa look)
 --   • Progressive edge scroll: 0.2x~10x reference speed, mouse position drives speed
 --   • i18n: Lua-managed translations via fcc.add_translation + fcc.tr (5 languages)
@@ -30,11 +30,29 @@ local COL_Border   = 5
 -- 1=NoResize  2=NoCollapse  4=NoMove  16=NoScrollbar  64=NoTitleBar
 local WIN_FLAGS = 1 + 2 + 4 + 16 + 64  -- = 87
 
--- ── Palette (50% transparent → alpha=0.5, see through to image below) ───────
+-- ── Palette (bar body alpha=0.5; top fades to 0 for a soft shadow edge) ─────
 local C = {
     barBg    = {0.071, 0.071, 0.082, 0.5},
     tDim     = {0.430, 0.430, 0.470, 1.0},
 }
+
+-- Soft vertical gradient: transparent at top → barBg alpha below (window-local).
+-- Uses GPU MultiColor fill — stacked translucent rects cause stripe banding.
+local function drawBarBackground(w, h)
+    if w <= 0 or h <= 0 then return end
+    local r, g, b = C.barBg[1], C.barBg[2], C.barBg[3]
+    local aMax = C.barBg[4]
+    local fadeH = math.min(h * 0.45, math.max(32, h * 0.28))
+    if fadeH > h then fadeH = h end
+    if fcc.ui_draw_rect_gradient_v then
+        fcc.ui_draw_rect_gradient_v(0, 0, w, fadeH, r, g, b, 0.0, aMax)
+        if fadeH < h then
+            fcc.ui_draw_rect_filled(0, fadeH, w, h - fadeH, r, g, b, aMax)
+        end
+    elseif fcc.ui_draw_rect_filled then
+        fcc.ui_draw_rect_filled(0, 0, w, h, r, g, b, aMax)
+    end
+end
 
 -- ── Layout ──────────────────────────────────────────────────────────────────
 -- Display sizes (zoom). Always decode at max display size so GPU never upscales.
@@ -225,48 +243,104 @@ local function log(msg) fcc.log("[filmstrip] " .. tostring(msg)) end
 local function tr(key)  return fcc.tr(key) end
 
 -- ── Thumbnail lifecycle ─────────────────────────────────────────────────────
-local function requestThumb(path)
+-- Host pops highest priority first. priority ≈ 1e6 - distPx (center of strip wins).
+local function requestThumb(path, priority)
+    priority = priority or 0
     local t = M.thumbs[path]
     if t then
         if t.state == "ready" and t.texId > 0 then return end
-        if t.state == "requested" then return end
+        if t.state == "requested" then
+            -- Re-announce so host can raise priority if we scrolled toward it
+            fcc.request_thumbnail(path, THUMB_REQ, priority)
+            return
+        end
         t.state = "requested"
         t.reqTime = fcc.ui_get_time()
-        fcc.request_thumbnail(path, THUMB_REQ)
+        fcc.request_thumbnail(path, THUMB_REQ, priority)
         return
     end
     M.thumbs[path] = { texId=0, w=0, h=0, origW=0, origH=0, duration=-1,
                        fname="", state="requested", reqTime=fcc.ui_get_time() }
     M.thumbOrder[#M.thumbOrder + 1] = path
-    -- Cache filename at request time (avoids repeated string matching on hover)
     M.thumbs[path].fname = path:match("[^/\\]+$") or path
-    fcc.request_thumbnail(path, THUMB_REQ)
+    fcc.request_thumbnail(path, THUMB_REQ, priority)
 end
 
 local MAX_POLL = 24
-local function pollThumbs()
+
+local function pollOne(path, now)
+    local t = M.thumbs[path]
+    if not t or t.state ~= "requested" then return false end
+    local texId, w, h, origW, origH, durationSec = fcc.poll_thumbnail(path)
+    if texId and texId > 0 then
+        t.texId = texId
+        t.w = w
+        t.h = h
+        t.origW = origW or 0
+        t.origH = origH or 0
+        t.duration = durationSec or -1
+        t.state = "ready"
+        return true
+    elseif now - (t.reqTime or 0) > 10.0 then
+        t.state = "failed"
+    end
+    return false
+end
+
+-- priorityPaths: optional list of {path=, dist=} sorted nearest-first
+local function pollThumbs(priorityPaths)
     local polled = 0
     local now = fcc.ui_get_time()
-    for i = 1, #M.thumbOrder do
-        if polled >= MAX_POLL then break end
-        local path = M.thumbOrder[i]
-        local t = M.thumbs[path]
-        if t and t.state == "requested" then
-            local texId, w, h, origW, origH, durationSec = fcc.poll_thumbnail(path)
-            if texId and texId > 0 then
-                t.texId = texId
-                t.w = w
-                t.h = h
-                t.origW = origW or 0
-                t.origH = origH or 0
-                t.duration = durationSec or -1
-                t.state = "ready"
-                polled = polled + 1
-            elseif now - (t.reqTime or 0) > 10.0 then
-                t.state = "failed"
+    local seen = {}
+    if priorityPaths then
+        for i = 1, #priorityPaths do
+            if polled >= MAX_POLL then break end
+            local path = priorityPaths[i].path
+            if path and not seen[path] then
+                seen[path] = true
+                if pollOne(path, now) then polled = polled + 1 end
             end
         end
     end
+    for i = 1, #M.thumbOrder do
+        if polled >= MAX_POLL then break end
+        local path = M.thumbOrder[i]
+        if path and not seen[path] then
+            seen[path] = true
+            if pollOne(path, now) then polled = polled + 1 end
+        end
+    end
+end
+
+-- Request missing thumbs; closer to strip center ⇒ higher host priority.
+-- viewCenterX: content X of viewport center (same space as layoutX).
+local function requestThumbsCenterFirst(i0, i1, fileCount, layoutX, layoutW, viewCenterX)
+    i0 = math.max(0, i0)
+    i1 = math.min(fileCount - 1, i1)
+    if i1 < i0 then return {} end
+    local items = {}
+    for i = i0, i1 do
+        local path = fcc.get_file_path(i)
+        if path and path ~= "" then
+            local t = M.thumbs[path]
+            if not (t and t.state == "ready" and t.texId > 0) then
+                local cw = (layoutW and layoutW[i]) or (THUMB() + THUMB_GAP)
+                local cx = (layoutX and layoutX[i] or (i * cw)) + cw * 0.5
+                local dist = math.abs(cx - viewCenterX)
+                -- Integer priority: center ≈ 1e6, edges lower
+                local pri = math.floor(1000000 - dist)
+                items[#items + 1] = { path = path, dist = dist, idx = i, pri = pri }
+            end
+        end
+    end
+    for i = 1, #items do
+        requestThumb(items[i].path, items[i].pri)
+    end
+    table.sort(items, function(a, b)
+        if a.dist ~= b.dist then return a.dist < b.dist end
+        return a.idx < b.idx
+    end)
+    return items
 end
 
 -- ── Deferred context-menu actions ───────────────────────────────────────────
@@ -338,20 +412,19 @@ local function renderFilmstrip()
     local dt      = M.lastTime > 0 and math.min(0.05, now - M.lastTime) or 0.016
     M.lastTime = now
 
-    -- Prefetch a broad band first so aspect ratios settle before layout (variable width).
+    -- Prefetch a broad band so aspect ratios settle before layout.
+    local contentW = winW - 2 * BAR_PAD
     do
         local estCw = thumbSz + THUMB_GAP
+        local viewCenterX = M.scrollOffset - M_contentOffset + contentW * 0.5
         local estFirst = math.max(0, math.floor(M.scrollOffset / estCw) - 8)
         local estLast  = math.min(fileCount - 1, math.ceil((M.scrollOffset + winW) / estCw) + 8)
-        for i = estFirst, estLast do
-            local path = fcc.get_file_path(i)
-            if path and path ~= "" then requestThumb(path) end
-        end
-        pollThumbs()
+        local pri = requestThumbsCenterFirst(estFirst, estLast, fileCount, nil, nil, viewCenterX)
+        pollThumbs(pri)
     end
 
     local layoutX, layoutW, totalW = buildLayout(fileCount, thumbSz)
-    local contentW = winW - 2 * BAR_PAD
+    contentW = winW - 2 * BAR_PAD
     local maxOff = math.max(0, totalW - contentW)
     -- Aspect discovery can shrink/grow total width — keep scroll in range
     M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget))
@@ -399,7 +472,8 @@ local function renderFilmstrip()
     M.hoverScale = targetScale + (M.hoverScale - targetScale) * math.exp(-hoverRate * dt)
     if math.abs(targetScale - M.hoverScale) < 0.01 then M.hoverScale = targetScale end
 
-    -- 5. Background is provided by ImGui COL_WindowBg (alpha=0.5, 50% transparent)
+    -- 5. Soft shadow background (WindowBg is fully clear; we paint the fade)
+    drawBarBackground(winW, winH)
 
     -- 6. Content origin — use fixed BAR_PAD instead of ImGui cursor pos.
     local orgX = BAR_PAD
@@ -413,12 +487,14 @@ local function renderFilmstrip()
     local firstVisible, lastVisible = findVisibleRange(
         layoutX, layoutW, fileCount, M.scrollOffset, winW, thumbSz)
 
-    -- 9. Request / poll near visible band
-    for i = math.max(0, firstVisible - 3), math.min(fileCount - 1, lastVisible + 3) do
-        local path = fcc.get_file_path(i)
-        if path and path ~= "" then requestThumb(path) end
+    -- 9. Request / poll — AFTER scroll settle; center of strip = highest priority
+    do
+        local viewCenterX = M.scrollOffset - M_contentOffset + contentW * 0.5
+        local pri = requestThumbsCenterFirst(
+            firstVisible - 3, lastVisible + 3, fileCount,
+            layoutX, layoutW, viewCenterX)
+        pollThumbs(pri)
     end
-    pollThumbs()
 
     -- 10. Render thumbnails (no borders — clean Picasa style)
     --     Hovered thumb is drawn last so it sits above neighbors (ImGui later = on top).
@@ -642,8 +718,8 @@ local function renderUI()
     winW = sw
     winH = bh
 
-    -- Push styles: 4 vars + 3 colors
-    fcc.ui_push_style_color(COL_WindowBg, C.barBg[1], C.barBg[2], C.barBg[3], C.barBg[4])
+    -- WindowBg fully clear — body + soft top fade painted in drawBarBackground
+    fcc.ui_push_style_color(COL_WindowBg, C.barBg[1], C.barBg[2], C.barBg[3], 0.0)
     fcc.ui_push_style_color(COL_PopupBg, 0.110, 0.110, 0.122, 0.98)
     fcc.ui_push_style_color(COL_Border, 0.0, 0.0, 0.0, 0.0)
     fcc.ui_push_style_var_float(SVAR_WindowRounding, 0.0)

@@ -1549,12 +1549,15 @@ static int l_create_dir(lua_State* L) {
 }
 
 // v10: Async thumbnail pipeline (independent from main preloader)
-// request_thumbnail(path, maxDim) — async background decode at small size
+// request_thumbnail(path, maxDim [, priority]) — higher priority decodes sooner
 static int l_request_thumbnail(lua_State* L) {
-    if (!g_host || !g_host->request_thumbnail) return 0;
     const char* path = luaL_checkstring(L, 1);
     int maxDim = (int)luaL_optinteger(L, 2, 128);
-    g_host->request_thumbnail(path, maxDim);
+    int priority = (int)luaL_optinteger(L, 3, 0);
+    if (g_host && g_host->request_thumbnail_pri)
+        g_host->request_thumbnail_pri(path, maxDim, priority);
+    else if (g_host && g_host->request_thumbnail)
+        g_host->request_thumbnail(path, maxDim);
     return 0;
 }
 
@@ -1650,6 +1653,20 @@ static int l_ui_draw_rect_filled(lua_State* L) {
     float b = (float)luaL_optnumber(L, 7, 1.0f);
     float a = (float)luaL_optnumber(L, 8, 1.0f);
     if (g_host && g_host->ui_draw_rect_filled) g_host->ui_draw_rect_filled(x, y, w, h, r, g, b, a);
+    return 0;
+}
+static int l_ui_draw_rect_gradient_v(lua_State* L) {
+    float x = (float)luaL_checknumber(L, 1);
+    float y = (float)luaL_checknumber(L, 2);
+    float w = (float)luaL_checknumber(L, 3);
+    float h = (float)luaL_checknumber(L, 4);
+    float r = (float)luaL_optnumber(L, 5, 1.0f);
+    float g = (float)luaL_optnumber(L, 6, 1.0f);
+    float b = (float)luaL_optnumber(L, 7, 1.0f);
+    float aTop = (float)luaL_optnumber(L, 8, 0.0f);
+    float aBot = (float)luaL_optnumber(L, 9, 1.0f);
+    if (g_host && g_host->ui_draw_rect_gradient_v)
+        g_host->ui_draw_rect_gradient_v(x, y, w, h, r, g, b, aTop, aBot);
     return 0;
 }
 // ui_get_scroll_y() → float
@@ -1893,6 +1910,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"ui_calc_text_size",l_ui_calc_text_size},
     {"ui_invisible_button",l_ui_invisible_button},
     {"ui_draw_rect_filled",l_ui_draw_rect_filled},
+    {"ui_draw_rect_gradient_v",l_ui_draw_rect_gradient_v},
     {"ui_get_scroll_y",l_ui_get_scroll_y},
     {"ui_input_text",l_ui_input_text},
     {"ui_set_scroll_here_y",l_ui_set_scroll_here_y},

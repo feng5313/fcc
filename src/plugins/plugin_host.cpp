@@ -935,12 +935,50 @@ struct ThumbEntry {
 
 static std::unordered_map<std::string, ThumbEntry> s_thumbCache;
 static std::mutex s_thumbMutex;
-static std::deque<std::pair<std::string, int>> s_thumbQueue; // path, maxDim
+
+struct ThumbReq {
+    std::string path;
+    int maxDim = 256;
+    int priority = 0;   // higher = decode sooner
+    uint64_t seq = 0;   // FIFO among equal priority
+};
+static std::deque<ThumbReq> s_thumbQueue;
 static std::mutex s_thumbQueueMutex;
 static std::condition_variable s_thumbCV;
 static std::atomic<bool> s_thumbThreadRunning{false};
+static std::atomic<uint64_t> s_thumbSeq{0};
 static std::vector<std::thread> s_thumbThreads;  // thread pool for parallel decode
 static const int THUMB_THREAD_COUNT = std::max(2, std::min(8, (int)std::thread::hardware_concurrency()));
+
+// Pop highest-priority request (stable FIFO on ties).
+static bool popBestThumbReq(ThumbReq& out) {
+    if (s_thumbQueue.empty()) return false;
+    auto best = s_thumbQueue.begin();
+    for (auto it = s_thumbQueue.begin() + 1; it != s_thumbQueue.end(); ++it) {
+        if (it->priority > best->priority ||
+            (it->priority == best->priority && it->seq < best->seq))
+            best = it;
+    }
+    out = std::move(*best);
+    s_thumbQueue.erase(best);
+    return true;
+}
+
+static void enqueueThumbReq(const std::string& spath, int maxDim, int priority) {
+    for (auto& q : s_thumbQueue) {
+        if (q.path == spath) {
+            if (priority > q.priority) q.priority = priority;
+            if (maxDim > q.maxDim) q.maxDim = maxDim;
+            return;
+        }
+    }
+    ThumbReq req;
+    req.path = spath;
+    req.maxDim = maxDim;
+    req.priority = priority;
+    req.seq = s_thumbSeq.fetch_add(1);
+    s_thumbQueue.push_back(std::move(req));
+}
 
 // Forward decl — defined with music overlay helpers below
 static bool cb_get_music_cover_label(const char* musicPath, char* buf, int bufSize);
@@ -977,25 +1015,23 @@ static void thumbResizeBilinear(const uint8_t* src, int sw, int sh,
 
 static void thumbWorker() {
     while (s_thumbThreadRunning.load()) {
-        std::pair<std::string, int> item;
+        ThumbReq item;
         {
             std::unique_lock<std::mutex> lk(s_thumbQueueMutex);
             s_thumbCV.wait_for(lk, std::chrono::milliseconds(50),
                 [] { return !s_thumbQueue.empty() || !s_thumbThreadRunning.load(); });
             if (!s_thumbThreadRunning.load()) return;
-            if (s_thumbQueue.empty()) continue;
-            item = s_thumbQueue.front();
-            s_thumbQueue.pop_front();
+            if (!popBestThumbReq(item)) continue;
         }
         // Check if already decoded or being processed by another thread
         {
             std::lock_guard<std::mutex> lk(s_thumbMutex);
-            auto it = s_thumbCache.find(item.first);
+            auto it = s_thumbCache.find(item.path);
             if (it != s_thumbCache.end() && (it->second.ready || it->second.failed || it->second.processing)) continue;
-            s_thumbCache[item.first].processing = true;  // claim ownership
+            s_thumbCache[item.path].processing = true;  // claim ownership
         }
         // 音乐文件: 封面提取（内嵌 → .fcc.json → fcc.jpg）+ 独立 mpv 实例探测时长
-        if (ImageList::isMusicFile(utf8ToPath(item.first))) {
+        if (ImageList::isMusicFile(utf8ToPath(item.path))) {
             bool ok = false;
             uint8_t* px = nullptr;
             int tw = 0, th = 0, ow = 0, oh = 0;
@@ -1003,15 +1039,15 @@ static void thumbWorker() {
             if (mpv && mpv->music_cover_thumbnail) {
                 char savedLabel[512] = {};
                 const char* labelArg = nullptr;
-                if (cb_get_music_cover_label(item.first.c_str(), savedLabel, sizeof(savedLabel)))
+                if (cb_get_music_cover_label(item.path.c_str(), savedLabel, sizeof(savedLabel)))
                     labelArg = savedLabel;
-                ok = mpv->music_cover_thumbnail(item.first.c_str(), labelArg, item.second,
+                ok = mpv->music_cover_thumbnail(item.path.c_str(), labelArg, item.maxDim,
                                                 &px, &tw, &th, &ow, &oh);
             }
             // Publish cover first so filmstrip can paint progressively.
             {
                 std::lock_guard<std::mutex> lk(s_thumbMutex);
-                auto& e = s_thumbCache[item.first];
+                auto& e = s_thumbCache[item.path];
                 e.processing = false;
                 if (ok && px && tw > 0 && th > 0) {
                     size_t sz = (size_t)tw * th * 4;
@@ -1028,10 +1064,10 @@ static void thumbWorker() {
             if (px) free(px);
             // Duration via temporary libmpv instance (never touches playback handle / no external procs).
             if (ok && mpv && mpv->probe_duration) {
-                double dur = mpv->probe_duration(item.first.c_str());
+                double dur = mpv->probe_duration(item.path.c_str());
                 if (dur > 0.0) {
                     std::lock_guard<std::mutex> lk(s_thumbMutex);
-                    auto it = s_thumbCache.find(item.first);
+                    auto it = s_thumbCache.find(item.path);
                     if (it != s_thumbCache.end() && it->second.ready)
                         it->second.durationSec = dur;
                 }
@@ -1039,15 +1075,15 @@ static void thumbWorker() {
             continue;
         }
         // 视频: decodeFileDownsampled 会直接拒绝 A/V（防整文件读入），此处用 ffmpeg 抽首帧。
-        if (ImageList::isVideoFile(utf8ToPath(item.first))) {
+        if (ImageList::isVideoFile(utf8ToPath(item.path))) {
             bool ok = false;
             int tw = 0, th = 0, ow = 0, oh = 0;
             std::vector<uint8_t> rgba;
 #ifdef _WIN32
-            PixelData pd = decodeViaFfmpeg(item.first);
+            PixelData pd = decodeViaFfmpeg(item.path);
             if (pd.pixels && pd.w > 0 && pd.h > 0) {
                 ow = pd.w; oh = pd.h;
-                int maxDim = item.second > 0 ? item.second : 256;
+                int maxDim = item.maxDim > 0 ? item.maxDim : 256;
                 if (pd.w > maxDim || pd.h > maxDim) {
                     double scale = std::min((double)maxDim / pd.w, (double)maxDim / pd.h);
                     tw = std::max(1, (int)(pd.w * scale + 0.5));
@@ -1064,7 +1100,7 @@ static void thumbWorker() {
 #endif
             {
                 std::lock_guard<std::mutex> lk(s_thumbMutex);
-                auto& e = s_thumbCache[item.first];
+                auto& e = s_thumbCache[item.path];
                 e.processing = false;
                 if (ok && tw > 0 && th > 0) {
                     e.pixels = std::move(rgba);
@@ -1078,10 +1114,10 @@ static void thumbWorker() {
             }
             auto* mpv = PluginHost::instance().mpv();
             if (ok && mpv && mpv->probe_duration) {
-                double dur = mpv->probe_duration(item.first.c_str());
+                double dur = mpv->probe_duration(item.path.c_str());
                 if (dur > 0.0) {
                     std::lock_guard<std::mutex> lk(s_thumbMutex);
-                    auto it = s_thumbCache.find(item.first);
+                    auto it = s_thumbCache.find(item.path);
                     if (it != s_thumbCache.end() && it->second.ready)
                         it->second.durationSec = dur;
                 }
@@ -1089,16 +1125,16 @@ static void thumbWorker() {
             continue;
         }
         // Decode thumbnail at small size
-        PixelData pd = decodeFileDownsampled(item.first, item.second);
+        PixelData pd = decodeFileDownsampled(item.path, item.maxDim);
         if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
             std::lock_guard<std::mutex> lk(s_thumbMutex);
-            auto& e = s_thumbCache[item.first];
+            auto& e = s_thumbCache[item.path];
             e.processing = false;
             e.failed = true;
             continue;
         }
         std::lock_guard<std::mutex> lk(s_thumbMutex);
-        auto& e = s_thumbCache[item.first];
+        auto& e = s_thumbCache[item.path];
         size_t sz = (size_t)pd.w * pd.h * 4;
         e.pixels.assign(pd.pixels->data(), pd.pixels->data() + sz);
         e.w = pd.w; e.h = pd.h; e.ready = true;
@@ -1117,23 +1153,25 @@ static void ensureThumbThread() {
     }
 }
 
-static void cb_request_thumbnail(const char* path, int maxDim) {
+static void cb_request_thumbnail_pri(const char* path, int maxDim, int priority) {
     if (!path || !path[0]) return;
     std::string spath(path);
     if (maxDim <= 0) maxDim = 256;
     {
         std::lock_guard<std::mutex> lk(s_thumbMutex);
         auto it = s_thumbCache.find(spath);
-        if (it != s_thumbCache.end() && 
+        if (it != s_thumbCache.end() &&
             (it->second.ready || it->second.failed || it->second.processing)) return;
     }
     {
         std::lock_guard<std::mutex> lk(s_thumbQueueMutex);
-        for (auto& q : s_thumbQueue) if (q.first == spath) return; // dedup
-        s_thumbQueue.push_back({spath, maxDim});
+        enqueueThumbReq(spath, maxDim, priority);
     }
     ensureThumbThread();
-    s_thumbCV.notify_all();  // wake all pool threads to process queue in parallel
+    s_thumbCV.notify_all();
+}
+static void cb_request_thumbnail(const char* path, int maxDim) {
+    cb_request_thumbnail_pri(path, maxDim, 0);
 }
 
 static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
@@ -1221,6 +1259,21 @@ static void cb_ui_draw_rect_filled(float x, float y, float w, float h, float r, 
         ImVec2(sx, sy),
         ImVec2(sx + w, sy + h),
         IM_COL32((int)(r*255), (int)(g*255), (int)(b*255), (int)(a*255)));
+}
+static void cb_ui_draw_rect_gradient_v(float x, float y, float w, float h,
+                                       float r, float g, float b, float aTop, float aBottom) {
+    if (w <= 0.f || h <= 0.f) return;
+    ImVec2 winPos = ImGui::GetWindowPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float sx = winPos.x + x - ImGui::GetScrollX();
+    float sy = winPos.y + y - ImGui::GetScrollY();
+    int R = (int)(r * 255.f), G = (int)(g * 255.f), B = (int)(b * 255.f);
+    ImU32 colTop = IM_COL32(R, G, B, (int)(aTop * 255.f));
+    ImU32 colBot = IM_COL32(R, G, B, (int)(aBottom * 255.f));
+    // TL, TR, BR, BL — vertical fade
+    dl->AddRectFilledMultiColor(
+        ImVec2(sx, sy), ImVec2(sx + w, sy + h),
+        colTop, colTop, colBot, colBot);
 }
 static float cb_ui_get_scroll_y() {
     return ImGui::GetScrollY();
@@ -2162,6 +2215,10 @@ void PluginHost::buildHostApi() {
     // v17 — mouse wheel / Ctrl for plugin UI
     m_hostApi->ui_get_mouse_wheel = cb_ui_get_mouse_wheel;
     m_hostApi->ui_key_ctrl = cb_ui_key_ctrl;
+    // v18 — soft vertical gradient rect
+    m_hostApi->ui_draw_rect_gradient_v = cb_ui_draw_rect_gradient_v;
+    // v19 — priority thumbnail requests
+    m_hostApi->request_thumbnail_pri = cb_request_thumbnail_pri;
 }
 
 // ============================================================================
