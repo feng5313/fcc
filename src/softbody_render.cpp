@@ -341,10 +341,14 @@ static void uploadToGPU() {
     gp[i].curveMask = (!p.curveMask.w.empty()) ? (uint32_t)(p.curveMask.w[0] & 0xffffffffu) : 0u;
     gp[i].curveIdx = p.curveIdx;
     // 直接复用 CPU rebuild 已烘焙的粒子物理参数
+    // physActive: >0.5 曲线物理; >=10 人脸/静物绑定区(10+regionId); 否则全局
     gp[i].physSpringK = p.physSpringK;
     gp[i].physDampRate = p.physDampRate;
     gp[i].physGravity = p.physGravity;
-    gp[i].physActive = (p.physActive > 0.5f) ? 1.0f : -1.0f;
+    if (p.bindRegionId >= 0)
+      gp[i].physActive = 10.0f + (float)p.bindRegionId;
+    else
+      gp[i].physActive = (p.physActive > 0.5f) ? 1.0f : -1.0f;
   }
 
   int physDiv = g_softbody.fullMeshMode ? g_softbody.physDiv : s_meshDiv;
@@ -405,7 +409,7 @@ bool checkSoftBodyRebuild() {
 
   // sbEnabled只控制布料(曲线), 不控制全图布料
   // sbEnabled=false: 跳过曲线布料, 全图布料照常
-  // 仅「布料」属性线框参与柔体；「人脸/静物」单独绑定防全图布料扭曲
+  // 仅「布料」属性线框参与柔体；「人脸/静物」刚性跟随全图布料(内部不变形)
   const auto &curves = g_overlay.currentCurves();
   bool sbOn = g_config.sbEnabled;
   size_t curCount = sbOn ? countSoftbodyCurves(curves) : 0;
@@ -625,7 +629,7 @@ bool checkSoftBodyRebuild() {
     int meshDiv = s_meshDiv;
     bool hybrid = hasCurves;
     bool cloth = !hasCurves && clothActive;
-    // 布料属性 → 柔体; 人脸/静物 → 绑定(区域内不被全图布料扭曲)
+    // 布料属性 → 柔体; 人脸/静物 → 刚性绑定全图布料(整体跟随、内部不变形)
     std::vector<BezierCurve> curvesCopy;
     std::vector<BezierCurve> bindCopy;
     curvesCopy.reserve(curves.size());

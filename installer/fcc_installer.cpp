@@ -99,17 +99,22 @@ static bool MkDirR(const std::wstring&d){DWORD a=GetFileAttributesW(d.c_str());i
 static void RmDirR(const std::wstring&d){std::wstring pat=d+L"\\*";WIN32_FIND_DATAW fd;HANDLE h=FindFirstFileW(pat.c_str(),&fd);if(h==INVALID_HANDLE_VALUE)return;do{if(!wcscmp(fd.cFileName,L".")||!wcscmp(fd.cFileName,L".."))continue;std::wstring f=d+L"\\"+fd.cFileName;if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)RmDirR(f);else DeleteFileW(f.c_str());}while(FindNextFileW(h,&fd));FindClose(h);RemoveDirectoryW(d.c_str());}
 static bool RunCmd(const std::wstring&exe,const std::wstring&params){SHELLEXECUTEINFOW si{};si.cbSize=sizeof(si);si.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;si.lpVerb=L"open";si.lpFile=exe.c_str();si.lpParameters=params.c_str();si.nShow=SW_HIDE;if(!ShellExecuteExW(&si)||!si.hProcess)return false;WaitForSingleObject(si.hProcess,120000);CloseHandle(si.hProcess);return true;}
 static bool MkLnk(const std::wstring&tgt,const std::wstring&lnk,const std::wstring&ico){IShellLinkW*sl=0;IPersistFile*pf=0;bool ok=false;CoInitialize(0);if(SUCCEEDED(CoCreateInstance(CLSID_ShellLink,0,CLSCTX_INPROC_SERVER,IID_IShellLinkW,(void**)&sl))){sl->SetPath(tgt.c_str());std::wstring wd=tgt.substr(0,tgt.find_last_of(L'\\'));sl->SetWorkingDirectory(wd.c_str());if(!ico.empty())sl->SetIconLocation(ico.c_str(),0);if(SUCCEEDED(sl->QueryInterface(IID_IPersistFile,(void**)&pf))){if(SUCCEEDED(pf->Save(lnk.c_str(),TRUE)))ok=true;pf->Release();}sl->Release();}CoUninitialize();return ok;}
-// Remove versioned shortcuts left by previous installs (name includes version, so overwrite would leave orphans).
+// Remove prior shortcuts (exact name + legacy "Name version.lnk") for both locales.
 static void DelLnksByPrefix(const std::wstring&dir,const wchar_t*prefix){
     std::wstring pat=dir+L"\\"+prefix+L"*.lnk";WIN32_FIND_DATAW fd;HANDLE h=FindFirstFileW(pat.c_str(),&fd);
     if(h==INVALID_HANDLE_VALUE)return;
     do{DeleteFileW((dir+L"\\"+fd.cFileName).c_str());}while(FindNextFileW(h,&fd));
     FindClose(h);}
 static void CleanOldShortcuts(){
-    // Both locale names: user language may have changed since last install.
-    static const wchar_t* prefs[]={L"\u98ce\u5439\u5439 ",L"Flow See See "};
+    static const wchar_t* names[]={L"\u98ce\u5439\u5439",L"Flow See See"};
     std::wstring desk=DesktopDir(),sm=StartMenuDir();
-    for(int i=0;i<2;i++){DelLnksByPrefix(desk,prefs[i]);DelLnksByPrefix(sm,prefs[i]);}
+    for(int i=0;i<2;i++){
+        DeleteFileW((desk+L"\\"+names[i]+L".lnk").c_str());
+        DeleteFileW((sm+L"\\"+names[i]+L".lnk").c_str());
+        // legacy versioned shortcuts: "Name 1.2.3.lnk"
+        std::wstring pref=std::wstring(names[i])+L" ";
+        DelLnksByPrefix(desk,pref.c_str());DelLnksByPrefix(sm,pref.c_str());
+    }
 }
 
 // === Extract ===
@@ -124,8 +129,8 @@ static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
     if(o.sc){MkDirR(dir+L"\\shader_cache");RunCmd(exe,L"--gen-shader-cache \""+dir+L"\\shader_cache\"");}
     if(o.as)RunCmd(exe,L"--associate_file_types");
     std::wstring ico=dir+L"\\fcc.ico",sm=StartMenuDir();MkDirR(sm);
-    CleanOldShortcuts(); // overwrite install: drop old versioned desktop/start-menu icons first
-    std::wstring lnkName=std::wstring(AppName())+L" "+FCC_APP_VERSION;
+    CleanOldShortcuts(); // overwrite install: drop old desktop/start-menu icons first
+    std::wstring lnkName=AppName(); // no version in shortcut name
     MkLnk(exe,sm+L"\\"+lnkName+L".lnk",ico);
     if(o.dk)MkLnk(exe,DesktopDir()+L"\\"+lnkName+L".lnk",ico);
     // uninstall.exe is extracted as part of G_F[] (FILE_uninstaller)

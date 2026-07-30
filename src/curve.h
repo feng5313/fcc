@@ -63,7 +63,7 @@ inline bool curveParticipatesInSoftbody(const BezierCurve &c) {
   return c.objectKind == ObjectKind::Cloth;
 }
 
-/// 「人脸/静物」线框内柔体质点绑定(invMass=0), 不被柔体/全图布料扭曲
+/// 「人脸/静物」线框: 区域内刚性跟随全图布料(整体位移、内部不变形), 不参与柔体
 inline bool curveBindsSoftbodyParticles(const BezierCurve &c) {
   return c.objectKind == ObjectKind::Face || c.objectKind == ObjectKind::Prop;
 }

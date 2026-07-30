@@ -98,11 +98,13 @@ static bool DoUninstall(){
     std::wstring dir=AppDataDir(),exe=dir+L"\\fcc.exe";
     // 1. Unassociate file types
     RunCmd(exe,L"--unassociate_file_types");
-    // 2. Delete shortcuts (all versions / both locale names, in case of leftover upgrades)
-    static const wchar_t* prefs[]={L"\u98ce\u5439\u5439 ",L"Flow See See "};
+    // 2. Delete shortcuts (current name + legacy versioned, both locales)
+    static const wchar_t* names[]={L"\u98ce\u5439\u5439",L"Flow See See"};
     std::wstring sm=StartMenuDir(),desk=DesktopDir();
     for(int i=0;i<2;i++){
-        std::wstring pat=prefs[i];pat+=L"*.lnk";
+        DeleteFileW((desk+L"\\"+names[i]+L".lnk").c_str());
+        DeleteFileW((sm+L"\\"+names[i]+L".lnk").c_str());
+        std::wstring pat=std::wstring(names[i])+L" *.lnk";
         WIN32_FIND_DATAW fd;HANDLE h;
         h=FindFirstFileW((desk+L"\\"+pat).c_str(),&fd);
         if(h!=INVALID_HANDLE_VALUE){do{DeleteFileW((desk+L"\\"+fd.cFileName).c_str());}while(FindNextFileW(h,&fd));FindClose(h);}

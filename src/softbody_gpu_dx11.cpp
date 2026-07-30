@@ -90,7 +90,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     // 粒子独立物理参数 (rebuild时按线框烘焙, 不限条数)
     float4 cp = bufParticlePhys[idx]; // x=springK, y=dampRate, z=gravity, w=active
-    bool hasCurvePhys = (cp.w > 0.5);
+    bool hasCurvePhys = (cp.w > 0.5 && cp.w < 9.5);
 
     // 混合模式: 曲线和全图布料有各自的damping
     int mode = (int)(p3.x + 0.5);  // 0=curve, 1=cloth-only, 2=hybrid
@@ -566,6 +566,65 @@ void main(uint3 tid : SV_DispatchThreadID) {
 }
 )HLSL";
 
+// CS4: 人脸/静物绑定区刚性投影 — Jacobi 邻域平均
+// physActive>=10 标记绑定粒子; 与绑定邻域+布料邻域平均位移 → 整体跟随、内部趋近刚性
+static const char *kCS_BindRigid = R"HLSL(
+cbuffer CB : register(b0) {
+    float4 p0; float4 p1; float4 p2; float4 p3;
+    float4 p4; float4 p5; float4 p6; float4 p7; float4 p8; float4 p9;
+};
+RWStructuredBuffer<float4> bufPos  : register(u0); // xy=pos, z=bf, w=invMass
+RWStructuredBuffer<float4> bufPrev : register(u1); // xy=prev, zw=rest
+StructuredBuffer<float4> bufParticlePhys : register(t2);
+
+[numthreads(64,1,1)]
+void main(uint3 tid : SV_DispatchThreadID) {
+    uint idx = tid.x;
+    uint pdiv = (uint)p2.z;
+    uint count = (uint)p2.w;
+    if (idx >= count || pdiv < 2) return;
+
+    float4 cp = bufParticlePhys[idx];
+    if (cp.w < 9.5) return; // 非绑定区
+
+    float4 pos = bufPos[idx];
+    if (pos.w <= 0.0) return;
+    float4 prev = bufPrev[idx];
+    float2 rest = prev.zw;
+
+    uint i = idx % pdiv;
+    uint j = idx / pdiv;
+    int mode = (int)(p3.x + 0.5); // 1=cloth-only, 2=hybrid
+
+    float2 sumDisp = pos.xy - rest;
+    int n = 1;
+
+    int di[4] = { -1, 1, 0, 0 };
+    int dj[4] = { 0, 0, -1, 1 };
+    [unroll] for (int k = 0; k < 4; k++) {
+        int ni = (int)i + di[k];
+        int nj = (int)j + dj[k];
+        if (ni < 0 || nj < 0 || ni >= (int)pdiv || nj >= (int)pdiv) continue;
+        uint nidx = (uint)nj * pdiv + (uint)ni;
+        float4 np = bufPos[nidx];
+        if (np.w <= 0.0) continue; // 跳过固定锚点
+        float4 ncp = bufParticlePhys[nidx];
+        bool nBind = (ncp.w >= 9.5);
+        bool nCloth = (mode == 1) || (np.z < 0.0); // 纯布料 或 混合下负bf
+        if (!nBind && !nCloth) continue; // 跳过柔体内部
+        float4 nprev = bufPrev[nidx];
+        sumDisp += np.xy - nprev.zw;
+        n++;
+    }
+
+    float2 avg = sumDisp / (float)n;
+    float2 newPos = rest + avg;
+    bufPos[idx] = float4(newPos, pos.z, pos.w);
+    // 清区内相对速度, 避免下一子步再撕开; 布料会通过PBD重新带动
+    bufPrev[idx] = float4(newPos, prev.zw);
+}
+)HLSL";
+
 // ============================================================================
 // DX11 资源
 // ============================================================================
@@ -573,6 +632,7 @@ static ID3D11ComputeShader *s_csVerlet = nullptr;
 static ID3D11ComputeShader *s_csPBD = nullptr;
 static ID3D11ComputeShader *s_csRender = nullptr;
 static ID3D11ComputeShader *s_csRenderBilinear = nullptr;
+static ID3D11ComputeShader *s_csBindRigid = nullptr;
 
 static ID3D11Buffer *s_bufPos = nullptr;
 static ID3D11Buffer *s_bufPrev = nullptr;
@@ -682,7 +742,9 @@ static void initGPUImpl() {
   s_csPBD = compileCS(kCS_PBD, "PBD");
   s_csRender = compileCS(kCS_Render, "Render");
   s_csRenderBilinear = compileCS(kCS_RenderBilinear, "RenderBilinear");
-  if (!s_csVerlet || !s_csPBD || !s_csRender || !s_csRenderBilinear) {
+  s_csBindRigid = compileCS(kCS_BindRigid, "BindRigid");
+  if (!s_csVerlet || !s_csPBD || !s_csRender || !s_csRenderBilinear ||
+      !s_csBindRigid) {
     dbgPrint("[GPU布料] CS编译失败\n");
     return;
   }
@@ -709,7 +771,8 @@ bool initGPU() {
 
 int precompileShaders() {
   // 只走 dx11CompileShader 写磁盘缓存，不 CreateComputeShader（安装/编译期可用）
-  static const char* kSrcs[] = {kCS_Verlet, kCS_PBD, kCS_Render, kCS_RenderBilinear};
+  static const char* kSrcs[] = {kCS_Verlet, kCS_PBD, kCS_Render, kCS_RenderBilinear,
+                                kCS_BindRigid};
   int ok = 0;
   for (const char* src : kSrcs) {
     ID3DBlob* blob = nullptr;
@@ -1176,6 +1239,23 @@ void stepPhysics(const GPUPhysicsParams &params) {
     }
   } // endif !clothRigid
 
+  // === 人脸/静物绑定区刚性投影 (整体跟随布料, 内部不变形) ===
+  if (!params.clothRigid && s_csBindRigid && s_srvParticlePhys) {
+    const int kBindRigidIters = 24;
+    ctx->CSSetShader(s_csBindRigid, nullptr, 0);
+    ctx->CSSetConstantBuffers(0, 1, &s_cbufParams);
+    ID3D11UnorderedAccessView *uavsBind[] = {s_uavPos, s_uavPrev};
+    ctx->CSSetUnorderedAccessViews(0, 2, uavsBind, nullptr);
+    ID3D11ShaderResourceView *srvPhysBind = s_srvParticlePhys;
+    ctx->CSSetShaderResources(2, 1, &srvPhysBind);
+    for (int it = 0; it < kBindRigidIters; it++)
+      ctx->Dispatch((params.particleCount + 63) / 64, 1, 1);
+    ID3D11UnorderedAccessView *nullUAVsBind[] = {nullptr, nullptr};
+    ctx->CSSetUnorderedAccessViews(0, 2, nullUAVsBind, nullptr);
+    ID3D11ShaderResourceView *nullSRVBind[] = {nullptr};
+    ctx->CSSetShaderResources(2, 1, nullSRVBind);
+  }
+
   // === 渲染输出 ===
   // mode 1(纯全图布料) 和 mode 2(混合) 都用Bilinear(physDiv可能<gridDiv)
   bool useBilinear = (params.fullMeshMode > 0);
@@ -1210,6 +1290,7 @@ void shutdownGPU() {
   REL(s_csPBD);
   REL(s_csRender);
   REL(s_csRenderBilinear);
+  REL(s_csBindRigid);
   REL(s_bufPos);
   REL(s_bufPrev);
   REL(s_bufCon);

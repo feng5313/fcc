@@ -143,6 +143,15 @@ void showImage(int idx) {
             v.videoFullscreen = false;
             v.displayMode = 0;
             v.needsUpdate = true;
+            // 延迟初始化期间也给出占位尺寸，避免歌词短暂出现在正中
+            if (isMusic && v.baseH < 1.0f) {
+                float maxW = v.musicFullscreen ? (float)v.screenW
+                                               : (float)v.screenW * 0.95f;
+                if (maxW < 1.0f) maxW = (float)g_config.musicCoverWidth;
+                if (v.baseW < 1.0f)
+                    v.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+                v.baseH = v.baseW * 9.0f / 16.0f;
+            }
             dbgPrint("[显示图片] MPV插件加载中，媒体初始化已延迟: %s\n", newSource.c_str());
             goto skipVideoInit;
         }
@@ -187,6 +196,16 @@ void showImage(int idx) {
             media::musicLyricsBuild(newSource);
             // 封面列表就绪后立即同步 overlay key（线框/物理参数绑定）
             syncMusicOverlayKey();
+            // 封面帧到达前先给出占位尺寸（默认封面 16:9），避免歌词按 baseH=0
+            // 画在屏幕正中，真实封面到达后 applyMusicCoverSize 会校正并保持底部不动。
+            if (v.baseH < 1.0f) {
+                float maxW = v.musicFullscreen ? (float)v.screenW
+                                               : (float)v.screenW * 0.95f;
+                if (maxW < 1.0f) maxW = (float)g_config.musicCoverWidth;
+                if (v.baseW < 1.0f)
+                    v.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+                v.baseH = v.baseW * 9.0f / 16.0f;
+            }
         }
     } else {
         GLTexture tex = loadTextureSync(newSource);
@@ -594,5 +613,13 @@ void tryCompletePendingVideo() {
         media::musicLyricsBuild(v.currentSource);
         // 封面列表构建完成，同步 overlay key（首次加载时正确设置线框数据源）
         syncMusicOverlayKey();
+        if (v.baseH < 1.0f) {
+            float maxW = v.musicFullscreen ? (float)v.screenW
+                                           : (float)v.screenW * 0.95f;
+            if (maxW < 1.0f) maxW = (float)g_config.musicCoverWidth;
+            if (v.baseW < 1.0f)
+                v.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+            v.baseH = v.baseW * 9.0f / 16.0f;
+        }
     }
 }

@@ -535,10 +535,10 @@ static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
     }
     // 高度 = 宽度 / 宽高比
     float newBaseH = v.baseW * (float)texH / (float)texW;
-    // 补偿offsetY：使图片底部位置不变（面板不随封面切换而移动）
+    // 补偿offsetY：使图片底部位置不变（面板/歌词不随封面切换或占位→真实封面而跳动）
     // 图片底部 = screenH/2 + offsetY + baseH*scale/2
     // 保持底部不变：dOffsetY = -(newBaseH - oldBaseH)*scale/2
-    if (v.dimsLoaded && v.baseH > 0 && std::abs(newBaseH - v.baseH) > 0.01f) {
+    if (v.baseH > 0 && std::abs(newBaseH - v.baseH) > 0.01f) {
         float dY = -(newBaseH - v.baseH) * v.scale * 0.5f;
         v.offsetY += dY;
         v.targetOffsetY = v.offsetY;

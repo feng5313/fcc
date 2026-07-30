@@ -438,52 +438,8 @@ local function renderFilmstrip()
         ::next_thumb::
     end
 
-    -- 10b. Show filename + resolution/duration below the hovered thumbnail
-    -- Music mode: duration instead of resolution. Never truncate the label.
-    if M.hoveredIdx >= 0 then
-        local hoverPath = fcc.get_file_path(M.hoveredIdx)
-        if hoverPath and hoverPath ~= "" then
-            local ht = M.thumbs[hoverPath]
-            local fname = (ht and ht.fname) or hoverPath:match("[^/\\]+$") or hoverPath
-            local displayText = fname
-            local isMusic = fcc.viewer_get_is_music and fcc.viewer_get_is_music()
-            if isMusic then
-                local dur = ht and ht.duration
-                if dur and dur > 0 then
-                    local sec = math.floor(dur + 0.5)
-                    local h = math.floor(sec / 3600)
-                    local m = math.floor((sec % 3600) / 60)
-                    local s = sec % 60
-                    local durStr
-                    if h > 0 then
-                        durStr = string.format("%d:%02d:%02d", h, m, s)
-                    else
-                        durStr = string.format("%d:%02d", m, s)
-                    end
-                    displayText = fname .. "  " .. durStr
-                end
-            elseif ht and ht.origW > 0 and ht.origH > 0 then
-                displayText = fname .. "  " .. ht.origW .. "x" .. ht.origH
-            end
-            local tw, th = fcc.ui_calc_text_size(displayText)
-            local hcw = CELL_W()
-            local hCenterX = M.hoveredIdx * hcw + hcw * 0.5 - M.scrollOffset + orgX + M_contentOffset
-            -- Position: centered below the thumbnail
-            local labelY = math.floor(baseBottom + 2)
-            -- Clamp X so as much text as possible stays on-screen (no ellipsis truncation)
-            local labelX = math.floor(hCenterX - tw * 0.5)
-            local minX = BAR_PAD
-            local maxX = winW - BAR_PAD - tw
-            if maxX < minX then
-                labelX = minX  -- text wider than bar: left-align, allow overflow right
-            else
-                labelX = math.max(minX, math.min(maxX, labelX))
-            end
-            fcc.ui_set_cursor_pos(labelX, labelY)
-            fcc.ui_text_colored(0.85, 0.85, 0.90, 1.0, displayText)
-        end
-    end
     -- 11. Progressive edge scroll using mouse position (only when content overflows)
+    --     Computed before the hover label so edge-scroll can swap label to id/total.
     M.edgeScrollSpeed = 0
     if fcc.ui_is_window_hovered() then
         local contentW = winW - 2 * BAR_PAD
@@ -503,6 +459,76 @@ local function renderFilmstrip()
         end
     end
 
+    -- 10b. Hover label below thumbnail
+    --     Normal: filename + resolution/duration.
+    --     While scrolling, hovering the single leftmost or rightmost visible
+    --     thumbnail shows id/total instead of file info.
+    if M.hoveredIdx >= 0 then
+        local hoverPath = fcc.get_file_path(M.hoveredIdx)
+        if hoverPath and hoverPath ~= "" then
+            local hcw = CELL_W()
+            local hCenterX = M.hoveredIdx * hcw + hcw * 0.5 - M.scrollOffset + orgX + M_contentOffset
+
+            -- Find the leftmost / rightmost thumbnails currently intersecting the viewport
+            local leftMost, rightMost = nil, nil
+            local half = thumbSz * 0.5
+            for i = firstVisible, lastVisible do
+                local cx = i * cw + cw * 0.5 - M.scrollOffset + orgX + M_contentOffset
+                if cx + half > 0 and cx - half < winW then
+                    if not leftMost then leftMost = i end
+                    rightMost = i
+                end
+            end
+            local atEdgeThumb = (M.hoveredIdx == leftMost) or (M.hoveredIdx == rightMost)
+            -- Scrolling: edge-driven speed active, or smooth scroll still catching up
+            local isScrolling = M.edgeScrollSpeed ~= 0
+                or math.abs(M.scrollOffset - M.scrollTarget) > 0.5
+
+            local displayText
+            if isScrolling and atEdgeThumb then
+                displayText = string.format("%d/%d", M.hoveredIdx + 1, fileCount)
+            else
+                local ht = M.thumbs[hoverPath]
+                local fname = (ht and ht.fname) or hoverPath:match("[^/\\]+$") or hoverPath
+                displayText = fname
+                local isMusic = fcc.viewer_get_is_music and fcc.viewer_get_is_music()
+                if isMusic then
+                    local dur = ht and ht.duration
+                    if dur and dur > 0 then
+                        local sec = math.floor(dur + 0.5)
+                        local h = math.floor(sec / 3600)
+                        local m = math.floor((sec % 3600) / 60)
+                        local s = sec % 60
+                        local durStr
+                        if h > 0 then
+                            durStr = string.format("%d:%02d:%02d", h, m, s)
+                        else
+                            durStr = string.format("%d:%02d", m, s)
+                        end
+                        displayText = fname .. "  " .. durStr
+                    end
+                elseif ht and ht.origW > 0 and ht.origH > 0 then
+                    displayText = fname .. "  " .. ht.origW .. "x" .. ht.origH
+                end
+            end
+
+            local tw, th = fcc.ui_calc_text_size(displayText)
+            -- Position: centered below the thumbnail
+            local labelY = math.floor(baseBottom + 2)
+            -- Clamp X so as much text as possible stays on-screen (no ellipsis truncation)
+            local labelX = math.floor(hCenterX - tw * 0.5)
+            local minX = BAR_PAD
+            local maxX = winW - BAR_PAD - tw
+            if maxX < minX then
+                labelX = minX  -- text wider than bar: left-align, allow overflow right
+            else
+                labelX = math.max(minX, math.min(maxX, labelX))
+            end
+            fcc.ui_set_cursor_pos(labelX, labelY)
+            fcc.ui_text_colored(0.85, 0.85, 0.90, 1.0, displayText)
+        end
+    end
+
     -- 12. Decay hover
     if M.hoveredIdx < 0 then
         M.lastHoverIdx = -1
@@ -510,11 +536,6 @@ local function renderFilmstrip()
 
     -- 13. Deferred context-menu actions
     processContextAction()
-
-    -- 14. Size indicator
-    fcc.ui_set_cursor_pos(BAR_PAD, winH - BAR_PAD - 12)
-    fcc.ui_text_colored(C.tDim[1], C.tDim[2], C.tDim[3], C.tDim[4],
-        THUMB() .. "px  " .. (curIdx + 1) .. "/" .. fileCount)
 end
 
 -- ── Main render entry ───────────────────────────────────────────────────────

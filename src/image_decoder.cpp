@@ -273,7 +273,8 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
         return result;
 
     fs::path fp = utf8ToPath(path);
-    // 音视频不是可解码图: 禁止整文件读入 (粒子场景曾对 music currentSource 每帧重试)
+    // 音视频不是可解码图: 禁止整文件读入 (粒子场景曾对 music currentSource 每帧重试)。
+    // 视频缩略图由 thumbWorker 走 decodeViaFfmpeg，不经过此函数。
     if (ImageList::isMusicFile(fp) || ImageList::isVideoFile(fp))
         return result;
 

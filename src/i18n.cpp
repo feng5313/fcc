@@ -154,8 +154,8 @@ void I18n::initDefaults() {
     t["物体属性-布料"] = "布料";
     t["物体属性-挂饰"] = "挂饰";
     t["物体属性-人脸"] = "人脸";
-    t["「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"] =
-        "「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图";
+    t["「水面」限制水波范围; 「人脸/静物」刚性跟随全图布料(内部不变形); 无水面线框时水波全图"] =
+        "「水面」限制水波范围; 「人脸/静物」刚性跟随全图布料(内部不变形); 无水面线框时水波全图";
     t["透视效果"] = "透视效果";
     t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
         "0=俯视; 1=立看水平面, 底角20°等腰三角且底边放大覆盖≥半图(下大上小且扁)";
@@ -233,8 +233,8 @@ void I18n::initDefaults() {
     t["物体属性-布料"] = "Cloth";
     t["物体属性-挂饰"] = "Ornament";
     t["物体属性-人脸"] = "Face";
-    t["「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"] =
-        "Water: ripple mask. Face/Prop: rigid (no softbody/cloth warp). No water curves → full-image ripples";
+    t["「水面」限制水波范围; 「人脸/静物」刚性跟随全图布料(内部不变形); 无水面线框时水波全图"] =
+        "Water: ripple mask. Face/Prop: rigid follow full cloth (no internal warp). No water curves → full-image ripples";
     t["透视效果"] = "Perspective";
     t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
         "0=top-down; 1=side view, 20° triangle with enlarged base covering ≥half image";
@@ -861,8 +861,8 @@ void I18n::initDefaults() {
     t["物体属性-布料"] = "布";
     t["物体属性-挂饰"] = "飾り";
     t["物体属性-人脸"] = "顔";
-    t["「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"] =
-        "「水面」は波紋範囲; 「顔/静物」は布・ソフトボディで歪まない; 水面なしは全画面";
+    t["「水面」限制水波范围; 「人脸/静物」刚性跟随全图布料(内部不变形); 无水面线框时水波全图"] =
+        "「水面」は波紋範囲; 「顔/静物」は全画面布に剛体追従(内部歪みなし); 水面なしは全画面";
     t["透视效果"] = "透視効果";
     t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
         "0=俯瞰; 1=水平面を立視、底角20°二等辺(下大上小・扁平)";
@@ -1468,8 +1468,8 @@ void I18n::initDefaults() {
     t["物体属性-布料"] = "Tissu";
     t["物体属性-挂饰"] = "Ornement";
     t["物体属性-人脸"] = "Visage";
-    t["「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"] =
-        "Eau: masque ondulation. Visage/Accessoire: rigide (pas de déformation tissu). Sans eau → plein écran";
+    t["「水面」限制水波范围; 「人脸/静物」刚性跟随全图布料(内部不变形); 无水面线框时水波全图"] =
+        "Eau: masque ondulation. Visage/Accessoire: suivi rigide du tissu (sans déformation interne). Sans eau → plein écran";
     t["透视效果"] = "Perspective";
     t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
         "0=vue dessus; 1=plan d'eau, triangle 20° (proche grand, loin plat)";
@@ -2083,8 +2083,8 @@ void I18n::initDefaults() {
     t["物体属性-布料"] = "Stoff";
     t["物体属性-挂饰"] = "Schmuck";
     t["物体属性-人脸"] = "Gesicht";
-    t["「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"] =
-        "Wasser: Wellenmaske. Gesicht/Requisite: starr (kein Stoff-Warp). Ohne Wasser → vollflächig";
+    t["「水面」限制水波范围; 「人脸/静物」刚性跟随全图布料(内部不变形); 无水面线框时水波全图"] =
+        "Wasser: Wellenmaske. Gesicht/Requisite: starr dem Stoff folgen (keine innere Verformung). Ohne Wasser → vollflächig";
     t["透视效果"] = "Perspektive";
     t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
         "0=Draufsicht; 1=Wasserfläche, 20°-Dreieck (nah groß, fern flach)";
@@ -2698,8 +2698,8 @@ void I18n::initDefaults() {
     t["物体属性-布料"] = "Tela";
     t["物体属性-挂饰"] = "Adorno";
     t["物体属性-人脸"] = "Rostro";
-    t["「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"] =
-        "Agua: máscara de ondas. Rostro/Accesorio: rígido (sin warp de tela). Sin agua → imagen completa";
+    t["「水面」限制水波范围; 「人脸/静物」刚性跟随全图布料(内部不变形); 无水面线框时水波全图"] =
+        "Agua: máscara de ondas. Rostro/Accesorio: seguimiento rígido de tela (sin deformación interna). Sin agua → imagen completa";
     t["透视效果"] = "Perspectiva";
     t["0=俯视; 1=立看水平面, 底角20°等腰三角(下大上小且扁)"] =
         "0=cenital; 1=plano de agua, triángulo 20° (cerca grande, lejos plano)";

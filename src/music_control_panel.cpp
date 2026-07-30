@@ -1543,8 +1543,13 @@ void renderMusicLyrics() {
     if (curLine.empty() && nextLine.empty()) return;
 
     // ── 位置计算（与 renderMusicControlPanel 完全一致）──
-    // 图片底部 = 面板顶部
-    float imgBottomY = v.screenH * 0.5f + v.offsetY + v.baseH * v.scale * 0.5f;
+    // 图片底部 = 面板顶部。封面尺寸未就绪时贴屏幕底，避免出现在正中。
+    float imgBottomY;
+    if (v.baseH > 0.0f) {
+        imgBottomY = v.screenH * 0.5f + v.offsetY + v.baseH * v.scale * 0.5f;
+    } else {
+        imgBottomY = v.screenH;
+    }
     float imgCX = v.screenW * 0.5f + v.offsetX;  // 图片中心X，跟随拖动
 
     float panelH = (float)g_config.videoPanelHeight;

@@ -3081,7 +3081,7 @@ void renderCurvePhysicsWindow() {
       s_cpDirty = true;
     }
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("%s", _("「水面」限制水波范围; 「人脸/静物」区域内不被柔体与全图布料扭曲; 无水面线框时水波全图"));
+      ImGui::SetTooltip("%s", _("「水面」限制水波范围; 「人脸/静物」刚性跟随全图布料(内部不变形); 无水面线框时水波全图"));
   }
 
   ImGui::Separator();

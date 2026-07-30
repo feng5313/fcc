@@ -796,6 +796,7 @@ void SoftBodyDeformer::rebuild(int div) {
       particles[idx].ndcY = ndcY2;
       particles[idx].curveMask = 0;
       particles[idx].boundaryFade = 0;
+      particles[idx].bindRegionId = -1;
     }
   }
   activeIndices.clear();
@@ -1897,18 +1898,140 @@ void SoftBodyDeformer::pinBindRegions(int *freeCount) {
   CurveAttrGrids attr;
   buildCurveAttrGrids(attr, bindCurves, physDiv, imgMinX, imgMaxX, imgMinY,
                       imgMaxY, /*bitShift=*/0);
+
+  // 先清绑定标记
+  for (int idx = 0; idx < particleCount; idx++)
+    particles[idx].bindRegionId = -1;
+
+  // 全图布料/混合: 转为布料类型(同柔体边缘, 跟随全图布料晃动)并标记绑定区;
+  //   随后 projectBindRegionsRigid 做区内刚性投影 → 整体跟随、内部不变形。
+  // 纯柔体(无全图布料): 仍钉死。
+  const bool followCloth = fullMeshMode || hybridMode;
+  if (!followCloth) {
+    for (int idx = 0; idx < particleCount; idx++) {
+      int ri = attr.bestCurve[idx];
+      if (ri < 0)
+        continue;
+      auto &p = particles[idx];
+      p.bindRegionId = ri;
+      if (freeCount && p.invMass > 0)
+        (*freeCount)--;
+      p.invMass = 0;
+      p.boundaryFade = 0;
+      p.px = p.restX;
+      p.py = p.restY;
+      p.prevX = p.restX;
+      p.prevY = p.restY;
+    }
+    return;
+  }
+
+  float gridCells = (float)(physDiv * physDiv);
+  float massPerCloth =
+      std::max(g_config.sbClothMass, g_config.sbMinMass) / gridCells;
+  float invMassCloth = 1.0f / massPerCloth;
+
+  float anchorNdcX[4], anchorNdcY[4];
+  int validAnchors = 0;
+  for (int a = 0; a < 4; a++) {
+    int ai = clothAnchors[a];
+    if (ai >= 0 && ai < particleCount) {
+      anchorNdcX[validAnchors] = particles[ai].ndcX;
+      anchorNdcY[validAnchors] = particles[ai].ndcY;
+      validAnchors++;
+    }
+  }
+  float maxAnchorDist = 1e-6f;
   for (int idx = 0; idx < particleCount; idx++) {
     if (attr.bestCurve[idx] < 0)
       continue;
     auto &p = particles[idx];
-    if (freeCount && p.invMass > 0)
-      (*freeCount)--;
-    p.invMass = 0;
-    p.boundaryFade = 0;
-    p.px = p.restX;
-    p.py = p.restY;
-    p.prevX = p.restX;
-    p.prevY = p.restY;
+    float minD2 = 1e9f;
+    for (int a = 0; a < validAnchors; a++) {
+      float dx = p.ndcX - anchorNdcX[a];
+      float dy = p.ndcY - anchorNdcY[a];
+      float d2 = dx * dx + dy * dy;
+      if (d2 < minD2)
+        minD2 = d2;
+    }
+    float dist = sqrtf(minD2);
+    if (dist > maxAnchorDist)
+      maxAnchorDist = dist;
+  }
+
+  for (int idx = 0; idx < particleCount; idx++) {
+    int ri = attr.bestCurve[idx];
+    if (ri < 0)
+      continue;
+    auto &p = particles[idx];
+    bool isAnchor = false;
+    for (int a = 0; a < 4; a++) {
+      if (clothAnchors[a] == idx) {
+        isAnchor = true;
+        break;
+      }
+    }
+    if (isAnchor)
+      continue;
+
+    // 同 Pass 2b: 布料类型参与物理; bindRegionId 供刚性投影
+    bool wasFree = p.invMass > 0;
+    p.bindRegionId = ri;
+    p.curveIdx = -1;
+    p.invMass = invMassCloth;
+    float minD2 = 1e9f;
+    for (int a = 0; a < validAnchors; a++) {
+      float dx = p.ndcX - anchorNdcX[a];
+      float dy = p.ndcY - anchorNdcY[a];
+      float d2 = dx * dx + dy * dy;
+      if (d2 < minD2)
+        minD2 = d2;
+    }
+    float normDist = std::min(sqrtf(minD2) / maxAnchorDist, 1.0f);
+    float fade = normDist * normDist * (3.0f - 2.0f * normDist);
+    p.boundaryFade = std::max(0.05f, fade);
+    if (freeCount && !wasFree)
+      (*freeCount)++;
+  }
+}
+
+void SoftBodyDeformer::projectBindRegionsRigid() {
+  if (bindCurves.empty() || particleCount <= 0)
+    return;
+  // 无全图布料时粒子已钉死, 无需投影
+  if (!fullMeshMode && !hybridMode)
+    return;
+
+  const int nReg = (int)bindCurves.size();
+  std::vector<float> sdx((size_t)nReg, 0.0f), sdy((size_t)nReg, 0.0f);
+  std::vector<float> svx((size_t)nReg, 0.0f), svy((size_t)nReg, 0.0f);
+  std::vector<int> cnt((size_t)nReg, 0);
+
+  for (int idx = 0; idx < particleCount; idx++) {
+    int r = particles[idx].bindRegionId;
+    if (r < 0 || r >= nReg)
+      continue;
+    auto &p = particles[idx];
+    sdx[r] += p.px - p.restX;
+    sdy[r] += p.py - p.restY;
+    svx[r] += p.px - p.prevX;
+    svy[r] += p.py - p.prevY;
+    cnt[r]++;
+  }
+  for (int idx = 0; idx < particleCount; idx++) {
+    int r = particles[idx].bindRegionId;
+    if (r < 0 || r >= nReg || cnt[r] <= 0)
+      continue;
+    auto &p = particles[idx];
+    float invN = 1.0f / (float)cnt[r];
+    float dx = sdx[r] * invN;
+    float dy = sdy[r] * invN;
+    float vx = svx[r] * invN;
+    float vy = svy[r] * invN;
+    p.px = p.restX + dx;
+    p.py = p.restY + dy;
+    p.prevX = p.px - vx;
+    p.prevY = p.py - vy;
   }
 }
 
@@ -2178,6 +2301,8 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
   });
 
   resolveCollisions();
+
+  projectBindRegionsRigid();
 
   auto tPhysMid = std::chrono::high_resolution_clock::now();
   computeRenderVertices();
@@ -2542,6 +2667,7 @@ void SoftBodyDeformer::clear() {
     for (auto &p : particles) {
       p.invMass = 0;
       p.curveIdx = -1;
+      p.bindRegionId = -1;
     }
     initFlatMesh();
   }

@@ -38,6 +38,7 @@
 #include <shellapi.h>
 #endif
 
+#include <algorithm>
 #include <cstring>
 #include <cstdlib>
 #include <cmath>
@@ -993,6 +994,65 @@ static void thumbWorker() {
             }
             if (px) free(px);
             // Duration via temporary libmpv instance (never touches playback handle / no external procs).
+            if (ok && mpv && mpv->probe_duration) {
+                double dur = mpv->probe_duration(item.first.c_str());
+                if (dur > 0.0) {
+                    std::lock_guard<std::mutex> lk(s_thumbMutex);
+                    auto it = s_thumbCache.find(item.first);
+                    if (it != s_thumbCache.end() && it->second.ready)
+                        it->second.durationSec = dur;
+                }
+            }
+            continue;
+        }
+        // 视频: decodeFileDownsampled 会直接拒绝 A/V（防整文件读入），此处用 ffmpeg 抽首帧。
+        if (ImageList::isVideoFile(utf8ToPath(item.first))) {
+            bool ok = false;
+            int tw = 0, th = 0, ow = 0, oh = 0;
+            std::vector<uint8_t> rgba;
+#ifdef _WIN32
+            PixelData pd = decodeViaFfmpeg(item.first);
+            if (pd.pixels && pd.w > 0 && pd.h > 0) {
+                ow = pd.w; oh = pd.h;
+                int maxDim = item.second > 0 ? item.second : 128;
+                if (pd.w > maxDim || pd.h > maxDim) {
+                    double scale = std::min((double)maxDim / pd.w, (double)maxDim / pd.h);
+                    tw = std::max(1, (int)(pd.w * scale));
+                    th = std::max(1, (int)(pd.h * scale));
+                    rgba.resize((size_t)tw * th * 4);
+                    const uint8_t* src = pd.pixels->data();
+                    for (int dy = 0; dy < th; dy++) {
+                        int sy = std::min(pd.h - 1, (int)(dy / scale));
+                        for (int dx = 0; dx < tw; dx++) {
+                            int sx = std::min(pd.w - 1, (int)(dx / scale));
+                            size_t di = ((size_t)dy * tw + dx) * 4;
+                            size_t si = ((size_t)sy * pd.w + sx) * 4;
+                            rgba[di] = src[si]; rgba[di+1] = src[si+1];
+                            rgba[di+2] = src[si+2]; rgba[di+3] = src[si+3];
+                        }
+                    }
+                } else {
+                    tw = pd.w; th = pd.h;
+                    rgba.assign(pd.pixels->begin(), pd.pixels->end());
+                }
+                ok = true;
+            }
+#endif
+            {
+                std::lock_guard<std::mutex> lk(s_thumbMutex);
+                auto& e = s_thumbCache[item.first];
+                e.processing = false;
+                if (ok && tw > 0 && th > 0) {
+                    e.pixels = std::move(rgba);
+                    e.w = tw; e.h = th;
+                    e.origW = ow; e.origH = oh;
+                    e.durationSec = -1.0;
+                    e.ready = true;
+                } else {
+                    e.failed = true;
+                }
+            }
+            auto* mpv = PluginHost::instance().mpv();
             if (ok && mpv && mpv->probe_duration) {
                 double dur = mpv->probe_duration(item.first.c_str());
                 if (dur > 0.0) {

@@ -98,6 +98,8 @@ struct SBParticle {
   float ndcX, ndcY;
   // 所属曲线(-1=外部)
   int curveIdx;
+  // 人脸/静物绑定区索引(>=0); -1=非绑定。混合/全图布料下刚性跟随布料整体位移
+  int bindRegionId = -1;
   // 到曲线边界的归一化距离(0=边缘, 1=中心)
   float boundaryFade;
   // 预计算的穹顶z高度(rebuild时计算, 每帧不变)
@@ -128,7 +130,7 @@ struct SoftBodyDeformer {
   int particleCount = 0; // 物理质点数 = physDiv²
 
   std::vector<SoftBodyCurve> curves;
-  // 人脸/静物线框: 其内部质点绑定(不参与柔体/全图布料变形)
+  // 人脸/静物线框: 区域内布料类型+刚性投影(整体跟随全图布料, 内部不变形)
   std::vector<SoftBodyCurve> bindCurves;
   bool active = false;
   bool fullMeshMode = false; // 无曲线时: 整张图片mesh作为布料(全图布料效果)
@@ -162,8 +164,10 @@ struct SoftBodyDeformer {
   void buildConstraintColors();
   void setCurves(const std::vector<struct BezierCurve> &inCurves);
   void setBindCurves(const std::vector<struct BezierCurve> &inCurves);
-  /// 将人脸/静物区域内质点钉死(invMass=0); freeCount 可选同步扣减
+  /// 人脸/静物区域: 全图布料/混合下转为布料类型并标记绑定区; 纯柔体仍钉死
   void pinBindRegions(int *freeCount = nullptr);
+  /// 绑定区刚性投影: 区内统一位移(跟随布料整体, 内部不变形)
+  void projectBindRegionsRigid();
   void setImageBounds(float minX, float maxX, float minY, float maxY);
   void update(float dt, float imageVelX, float imageVelY, float mouseU = -1.0f,
               float mouseV = -1.0f);

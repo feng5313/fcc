@@ -983,13 +983,13 @@ static void processKeyboard(double curTime) {
         }
         continue;
       }
-      // exit: 退出程序（若本键已关闭弹窗，或插件全屏UI激活时，则跳过退出）
+      // exit: 退出程序（若本键已关闭弹窗，则跳过退出）
       if (action == "exit") {
         if (popupClosedThisKey)
           continue;
-        if (v.pluginFullscreenUI) {
-          // 插件全屏UI（如预览条）打开时，Esc只关闭插件UI不退出程序
-          // explorer_close等插件action会在后续循环中处理
+        // 插件全屏UI（如预览条）打开时：仅 Esc 先关 UI 不退出（同键有 explorer_close）。
+        // Q 等其它 exit 绑定仍应直接退出程序。
+        if (v.pluginFullscreenUI && glfwKey == GLFW_KEY_ESCAPE) {
           popupClosedThisKey = true;
           continue;
         }
