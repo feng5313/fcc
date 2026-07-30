@@ -648,6 +648,39 @@ static void processRawInputImpl() {
               continue;
           }
 
+          // 鼠标在插件 ImGui 窗口上（预览条等）时，滚轮交给插件 UI，不缩放/切图
+          // 用 ImGui 鼠标坐标（与 window->Pos 同一空间），避免 GetCursorPos 屏幕坐标错位
+          if (GImGui) {
+            ImVec2 mp = ImGui::GetMousePos();
+            ImGuiContext &g = *GImGui;
+            bool pluginWin = false;
+            for (ImGuiWindow *window : g.Windows) {
+              if (!window->Active || window->Hidden)
+                continue;
+              if (window->Flags & ImGuiWindowFlags_ChildWindow)
+                continue;
+              if (strcmp(window->Name, "##fcc") == 0)
+                continue;
+              if (strstr(window->Name, "Raw GLFW events") != nullptr)
+                continue;
+              if (strstr(window->Name, "###Settings") != nullptr)
+                continue;
+              if (strstr(window->Name, "###PhysicsParamsWin") != nullptr)
+                continue;
+              if (strstr(window->Name, "###CurvePhysics") != nullptr)
+                continue;
+              ImVec2 pos = window->Pos;
+              ImVec2 size = window->Size;
+              if (mp.x >= pos.x && mp.x <= pos.x + size.x &&
+                  mp.y >= pos.y && mp.y <= pos.y + size.y) {
+                pluginWin = true;
+                break;
+              }
+            }
+            if (pluginWin)
+              continue;
+          }
+
           int mods = getCurrentMods();
           int wheelDir = (delta > 0) ? FCC_WHEEL_UP : FCC_WHEEL_DOWN;
 

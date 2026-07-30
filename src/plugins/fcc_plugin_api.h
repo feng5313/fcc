@@ -658,6 +658,12 @@ typedef struct FccHostApi {
     // intensity 0..1, remaining window seconds. remainSec<=0 clears the boost window.
     void (*set_bass_burst_drive)(float intensity01, float remainSec);
 
+    // ---- v17: Mouse wheel / modifier for plugin UI (append-only) ----
+    // Vertical mouse wheel delta this ImGui frame (ImGuiIO::MouseWheel). >0 = up.
+    float (*ui_get_mouse_wheel)();
+    // True while Ctrl is held (ImGuiIO::KeyCtrl).
+    bool (*ui_key_ctrl)();
+
 } FccHostApi;
 
 // ============================================================================

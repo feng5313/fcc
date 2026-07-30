@@ -37,8 +37,10 @@ local C = {
 }
 
 -- ── Layout ──────────────────────────────────────────────────────────────────
-local ThumbSizes = {48, 64, 80, 96, 112, 128}
+-- Display sizes (zoom). Always decode at max display size so GPU never upscales.
+local ThumbSizes = {48, 64, 80, 96, 112, 128, 160, 192, 224, 256}
 local thumbIdx   = 4
+local THUMB_REQ  = ThumbSizes[#ThumbSizes]  -- 256
 local THUMB_GAP  = 4
 local BAR_PAD    = 8
 local function THUMB()  return ThumbSizes[thumbIdx] end
@@ -174,7 +176,7 @@ local function requestThumb(path)
         if t.state == "requested" then return end
         t.state = "requested"
         t.reqTime = fcc.ui_get_time()
-        fcc.request_thumbnail(path, THUMB())
+        fcc.request_thumbnail(path, THUMB_REQ)
         return
     end
     M.thumbs[path] = { texId=0, w=0, h=0, origW=0, origH=0, duration=-1,
@@ -182,35 +184,7 @@ local function requestThumb(path)
     M.thumbOrder[#M.thumbOrder + 1] = path
     -- Cache filename at request time (avoids repeated string matching on hover)
     M.thumbs[path].fname = path:match("[^/\\]+$") or path
-    fcc.request_thumbnail(path, THUMB())
-end
-
-local function clearAllThumbs()
-    for _, t in pairs(M.thumbs) do
-        if t.texId and t.texId > 0 then fcc.free_thumbnail(t.texId) end
-    end
-    M.thumbs = {}
-    M.thumbOrder = {}
-end
-
-local function evictThumbs(keepSet)
-    local toFree = {}
-    for path in pairs(M.thumbs) do
-        if not keepSet[path] then toFree[#toFree + 1] = path end
-    end
-    for _, path in ipairs(toFree) do
-        local t = M.thumbs[path]
-        if t and t.texId and t.texId > 0 then fcc.free_thumbnail(t.texId) end
-        M.thumbs[path] = nil
-    end
-    local j = 1
-    for i = 1, #M.thumbOrder do
-        if M.thumbs[M.thumbOrder[i]] then
-            M.thumbOrder[j] = M.thumbOrder[i]
-            j = j + 1
-        end
-    end
-    for i = j, #M.thumbOrder do M.thumbOrder[i] = nil end
+    fcc.request_thumbnail(path, THUMB_REQ)
 end
 
 local MAX_POLL = 24
@@ -324,8 +298,23 @@ local function renderFilmstrip()
         M_contentOffset = M_contentOffsetTarget
     end
 
-    -- 2. Apply progressive edge scroll
-    if M.edgeScrollSpeed ~= 0 then
+    -- 1c. Wheel → scroll strip; Ctrl+Wheel → zoom only (no scroll / no edge-scroll).
+    local ctrlHeld = fcc.ui_key_ctrl and fcc.ui_key_ctrl() or false
+    if fcc.ui_is_window_hovered() then
+        local wheel = fcc.ui_get_mouse_wheel and fcc.ui_get_mouse_wheel() or 0
+        if wheel ~= 0 then
+            if ctrlHeld then
+                M.pendingZoom = M.pendingZoom + ((wheel > 0) and 1 or -1)
+            else
+                local contentW = winW - 2 * BAR_PAD
+                local maxOff = math.max(0, fileCount * cw - contentW)
+                M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget - wheel * cw * 3))
+            end
+        end
+    end
+
+    -- 2. Progressive edge scroll (off while Ctrl held — must not mix with zoom)
+    if M.edgeScrollSpeed ~= 0 and not ctrlHeld then
         local contentW = winW - 2 * BAR_PAD
         M.scrollTarget = M.scrollTarget + M.edgeScrollSpeed * dt
         local maxOff = math.max(0, fileCount * cw - contentW)
@@ -364,16 +353,13 @@ local function renderFilmstrip()
     local lastVisible  = math.min(fileCount - 1,
         math.ceil((M.scrollOffset + winW) / cw) + 1)
 
-    -- 9. Request / poll / evict
-    local keepSet = {}
+    -- 9. Request / poll (keep all thumbs — small enough, no eviction)
     for i = math.max(0, firstVisible - 3), math.min(fileCount - 1, lastVisible + 3) do
         local path = fcc.get_file_path(i)
         if path and path ~= "" then
-            keepSet[path] = true
             requestThumb(path)
         end
     end
-    evictThumbs(keepSet)
     pollThumbs()
 
     -- 10. Render thumbnails (no borders — clean Picasa style)
@@ -579,12 +565,19 @@ local function renderUI()
     end
 
     if M.pendingZoom ~= 0 then
+        local oldCw = CELL_W()
         local oldSz = THUMB()
         thumbIdx = math.max(1, math.min(#ThumbSizes, thumbIdx + M.pendingZoom))
         M.pendingZoom = 0
-        if oldSz ~= THUMB() then
-            clearAllThumbs()
-            lastFileIdx = -1  -- force recenter with new cell width
+        if oldSz ~= THUMB() and oldCw > 0 then
+            -- Keep the same content under the viewport center (no jump / "scroll")
+            local newCw = CELL_W()
+            local contentW = winW - 2 * BAR_PAD
+            local center = M.scrollTarget + contentW * 0.5
+            local centerIdx = center / oldCw
+            local maxOff = math.max(0, fcc.get_file_count() * newCw - contentW)
+            M.scrollTarget = math.max(0, math.min(maxOff, centerIdx * newCw - contentW * 0.5))
+            M.scrollOffset = M.scrollTarget
         end
     end
 
@@ -728,4 +721,4 @@ M._debug = function()
 end
 filmstrip_debug = M._debug
 
-log("Filmstrip v9 loaded. Enter=toggle Esc=close Ctrl+↑/↓=zoom Click=navigate Right-click=menu")
+log("Filmstrip v9 loaded. Enter=toggle Esc=close Wheel=scroll Ctrl+Wheel/↑↓=zoom Click=navigate Right-click=menu")

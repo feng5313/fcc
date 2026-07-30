@@ -1777,6 +1777,18 @@ static int l_ui_get_mouse_pos(lua_State* L) {
     lua_pushnumber(L, x); lua_pushnumber(L, y);
     return 2;
 }
+static int l_ui_get_mouse_wheel(lua_State* L) {
+    float w = 0.0f;
+    if (g_host && g_host->ui_get_mouse_wheel) w = g_host->ui_get_mouse_wheel();
+    lua_pushnumber(L, w);
+    return 1;
+}
+static int l_ui_key_ctrl(lua_State* L) {
+    bool down = false;
+    if (g_host && g_host->ui_key_ctrl) down = g_host->ui_key_ctrl();
+    lua_pushboolean(L, down ? 1 : 0);
+    return 1;
+}
 static int l_get_language(lua_State* L) {
     if (g_host && g_host->get_language) {
         const char* r = g_host->get_language();
@@ -1898,6 +1910,8 @@ static const luaL_Reg fcc_funcs[] = {
     // v14: i18n and mouse position
     {"tr",l_tr},
     {"ui_get_mouse_pos",l_ui_get_mouse_pos},
+    {"ui_get_mouse_wheel",l_ui_get_mouse_wheel},
+    {"ui_key_ctrl",l_ui_key_ctrl},
     {"get_language",l_get_language},
     {"add_translation",l_add_translation},
     {"remove_file_from_list",l_remove_file_from_list},

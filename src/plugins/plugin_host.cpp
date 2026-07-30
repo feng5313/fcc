@@ -945,6 +945,36 @@ static const int THUMB_THREAD_COUNT = std::max(2, std::min(8, (int)std::thread::
 // Forward decl — defined with music overlay helpers below
 static bool cb_get_music_cover_label(const char* musicPath, char* buf, int bufSize);
 
+// Bilinear downsample (nearest-neighbor thumbs look heavily aliased when zoomed).
+static void thumbResizeBilinear(const uint8_t* src, int sw, int sh,
+                                uint8_t* dst, int dw, int dh) {
+    if (!src || !dst || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+    const float xScale = (dw > 1) ? (float)(sw - 1) / (float)(dw - 1) : 0.f;
+    const float yScale = (dh > 1) ? (float)(sh - 1) / (float)(dh - 1) : 0.f;
+    for (int dy = 0; dy < dh; dy++) {
+        float fy = dy * yScale;
+        int y0 = (int)fy;
+        int y1 = (y0 + 1 < sh) ? y0 + 1 : y0;
+        float ty = fy - (float)y0;
+        for (int dx = 0; dx < dw; dx++) {
+            float fx = dx * xScale;
+            int x0 = (int)fx;
+            int x1 = (x0 + 1 < sw) ? x0 + 1 : x0;
+            float tx = fx - (float)x0;
+            const uint8_t* p00 = src + ((size_t)y0 * sw + x0) * 4;
+            const uint8_t* p10 = src + ((size_t)y0 * sw + x1) * 4;
+            const uint8_t* p01 = src + ((size_t)y1 * sw + x0) * 4;
+            const uint8_t* p11 = src + ((size_t)y1 * sw + x1) * 4;
+            uint8_t* out = dst + ((size_t)dy * dw + dx) * 4;
+            for (int c = 0; c < 4; c++) {
+                float top = p00[c] * (1.f - tx) + p10[c] * tx;
+                float bot = p01[c] * (1.f - tx) + p11[c] * tx;
+                out[c] = (uint8_t)(top * (1.f - ty) + bot * ty + 0.5f);
+            }
+        }
+    }
+}
+
 static void thumbWorker() {
     while (s_thumbThreadRunning.load()) {
         std::pair<std::string, int> item;
@@ -1017,23 +1047,14 @@ static void thumbWorker() {
             PixelData pd = decodeViaFfmpeg(item.first);
             if (pd.pixels && pd.w > 0 && pd.h > 0) {
                 ow = pd.w; oh = pd.h;
-                int maxDim = item.second > 0 ? item.second : 128;
+                int maxDim = item.second > 0 ? item.second : 256;
                 if (pd.w > maxDim || pd.h > maxDim) {
                     double scale = std::min((double)maxDim / pd.w, (double)maxDim / pd.h);
-                    tw = std::max(1, (int)(pd.w * scale));
-                    th = std::max(1, (int)(pd.h * scale));
+                    tw = std::max(1, (int)(pd.w * scale + 0.5));
+                    th = std::max(1, (int)(pd.h * scale + 0.5));
                     rgba.resize((size_t)tw * th * 4);
-                    const uint8_t* src = pd.pixels->data();
-                    for (int dy = 0; dy < th; dy++) {
-                        int sy = std::min(pd.h - 1, (int)(dy / scale));
-                        for (int dx = 0; dx < tw; dx++) {
-                            int sx = std::min(pd.w - 1, (int)(dx / scale));
-                            size_t di = ((size_t)dy * tw + dx) * 4;
-                            size_t si = ((size_t)sy * pd.w + sx) * 4;
-                            rgba[di] = src[si]; rgba[di+1] = src[si+1];
-                            rgba[di+2] = src[si+2]; rgba[di+3] = src[si+3];
-                        }
-                    }
+                    thumbResizeBilinear(pd.pixels->data(), pd.w, pd.h,
+                                        rgba.data(), tw, th);
                 } else {
                     tw = pd.w; th = pd.h;
                     rgba.assign(pd.pixels->begin(), pd.pixels->end());
@@ -1099,7 +1120,7 @@ static void ensureThumbThread() {
 static void cb_request_thumbnail(const char* path, int maxDim) {
     if (!path || !path[0]) return;
     std::string spath(path);
-    if (maxDim <= 0) maxDim = 128;
+    if (maxDim <= 0) maxDim = 256;
     {
         std::lock_guard<std::mutex> lk(s_thumbMutex);
         auto it = s_thumbCache.find(spath);
@@ -1141,11 +1162,13 @@ static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
     unsigned int tex = 0;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    // Mipmaps: filmstrip often draws below decode size; trilinear avoids shimmer/jaggies
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, entry.w, entry.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, entry.pixels.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
     glBindTexture(GL_TEXTURE_2D, 0);
 #endif
     if (outW) *outW = entry.w;
@@ -1260,6 +1283,12 @@ static void cb_ui_get_mouse_pos(float* x, float* y) {
     ImVec2 p = ImGui::GetMousePos();
     if (x) *x = p.x;
     if (y) *y = p.y;
+}
+static float cb_ui_get_mouse_wheel() {
+    return ImGui::GetIO().MouseWheel;
+}
+static bool cb_ui_key_ctrl() {
+    return ImGui::GetIO().KeyCtrl;
 }
 static const char* cb_get_language() {
     return I18n::instance().currentLanguageCode().c_str();
@@ -2130,6 +2159,9 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_pop_font = cb_ui_pop_font;
     // v16 — append-only (keep ABI of prior fields stable)
     m_hostApi->set_bass_burst_drive = cb_set_bass_burst_drive;
+    // v17 — mouse wheel / Ctrl for plugin UI
+    m_hostApi->ui_get_mouse_wheel = cb_ui_get_mouse_wheel;
+    m_hostApi->ui_key_ctrl = cb_ui_key_ctrl;
 }
 
 // ============================================================================
