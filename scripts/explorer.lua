@@ -364,21 +364,33 @@ local function processContextAction()
 end
 
 -- ── Center-on-index ─────────────────────────────────────────────────────────
-local M_contentOffset       = 0  -- current animated centering offset
-local M_contentOffsetTarget = 0  -- target centering offset (lerped toward)
+-- Scroll may go negative / past end so FIRST and LAST items can sit at viewport center.
+local M_contentOffset       = 0  -- kept for draw formula compat (always 0 now)
+local M_contentOffsetTarget = 0
+
+local function itemCenterX(idx, layoutX, layoutW)
+    return (layoutX[idx] or 0) + (layoutW[idx] or THUMB()) * 0.5
+end
+
+-- Scroll range that can place any item's center under the viewport midline.
+local function scrollRange(fileCount, layoutX, layoutW, contentW)
+    if fileCount <= 0 then return 0, 0 end
+    local minOff = itemCenterX(0, layoutX, layoutW) - contentW * 0.5
+    local maxOff = itemCenterX(fileCount - 1, layoutX, layoutW) - contentW * 0.5
+    if maxOff < minOff then maxOff = minOff end
+    return minOff, maxOff
+end
+
+local function clampScroll(v, minOff, maxOff)
+    return math.max(minOff, math.min(maxOff, v))
+end
 
 local function centerOn(idx, fileCount, layoutX, layoutW, totalW)
     local contentW = winW - 2 * BAR_PAD
-    if totalW <= contentW then
-        M_contentOffsetTarget = (contentW - totalW) * 0.5
-        M.scrollTarget = 0
-    else
-        M_contentOffsetTarget = 0
-        local cx = (layoutX[idx] or 0) + (layoutW[idx] or THUMB()) * 0.5
-        M.scrollTarget = cx - contentW * 0.5
-        local maxOff = totalW - contentW
-        M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget))
-    end
+    M_contentOffsetTarget = 0
+    if fileCount <= 0 or idx < 0 or idx >= fileCount then return end
+    local minOff, maxOff = scrollRange(fileCount, layoutX, layoutW, contentW)
+    M.scrollTarget = clampScroll(itemCenterX(idx, layoutX, layoutW) - contentW * 0.5, minOff, maxOff)
 end
 
 -- ── Frame-rate-independent smooth approach (ease-out, no bounce) ─────────────
@@ -425,12 +437,12 @@ local function renderFilmstrip()
 
     local layoutX, layoutW, totalW = buildLayout(fileCount, thumbSz)
     contentW = winW - 2 * BAR_PAD
-    local maxOff = math.max(0, totalW - contentW)
-    -- Aspect discovery can shrink/grow total width — keep scroll in range
-    M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget))
-    M.scrollOffset = math.max(0, math.min(maxOff, M.scrollOffset))
+    local minOff, maxOff = scrollRange(fileCount, layoutX, layoutW, contentW)
+    -- Aspect discovery can change layout — keep scroll in centerable range
+    M.scrollTarget = clampScroll(M.scrollTarget, minOff, maxOff)
+    M.scrollOffset = clampScroll(M.scrollOffset, minOff, maxOff)
 
-    -- 1. Recenter when current file changes externally
+    -- 1. Recenter when current file changes externally (incl. first/last → screen center)
     if curIdx ~= lastFileIdx then
         lastFileIdx = curIdx
         centerOn(curIdx, fileCount, layoutX, layoutW, totalW)
@@ -452,19 +464,19 @@ local function renderFilmstrip()
             if ctrlHeld then
                 M.pendingZoom = M.pendingZoom + ((wheel > 0) and 1 or -1)
             else
-                M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget - wheel * wheelStep * 3))
+                M.scrollTarget = clampScroll(M.scrollTarget - wheel * wheelStep * 3, minOff, maxOff)
             end
         end
     end
 
     -- 2. Progressive edge scroll (off while Ctrl held — must not mix with zoom)
     if M.edgeScrollSpeed ~= 0 and not ctrlHeld then
-        M.scrollTarget = math.max(0, math.min(maxOff, M.scrollTarget + M.edgeScrollSpeed * dt))
+        M.scrollTarget = clampScroll(M.scrollTarget + M.edgeScrollSpeed * dt, minOff, maxOff)
     end
 
     -- 3. Frame-rate-independent smooth scroll.
     M.scrollOffset = smoothApproach(M.scrollOffset, M.scrollTarget, dt)
-    M_contentOffset = M_contentOffsetTarget
+    M_contentOffset = 0
 
     -- 4. Hover scale animation (frame-rate independent)
     local targetScale = (M.hoveredIdx >= 0) and 1.0 or 0.0
@@ -569,9 +581,9 @@ local function renderFilmstrip()
         drawThumb(M.lastHoverIdx, scale)
     end
 
-    -- 11. Progressive edge scroll using mouse position (only when content overflows)
+    -- 11. Progressive edge scroll (any multi-item strip can overscroll to center ends)
     M.edgeScrollSpeed = 0
-    if fcc.ui_is_window_hovered() and totalW > contentW then
+    if fcc.ui_is_window_hovered() and maxOff > minOff then
         local edgeW = math.floor(winW * EDGE_ZONE_FRAC)
         local mouseX = fcc.ui_get_mouse_pos()
         local localX = mouseX - winX
