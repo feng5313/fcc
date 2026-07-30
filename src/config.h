@@ -129,8 +129,8 @@ struct FccConfig {
 
   // 视频控制面板高度（像素，鼠标悬停底部时显示）
   int videoPanelHeight = 32;
-  // 视频面板自动隐藏（true=默认自动隐藏，鼠标悬停时显示）
-  bool videoPanelAutoHide = true;
+  // 视频面板自动隐藏（false=默认始终显示，true=鼠标悬停时才显示）
+  bool videoPanelAutoHide = false;
 
   // 音乐控制面板自动隐藏（false=默认不隐藏）
   bool musicPanelAutoHide = false;

@@ -745,6 +745,16 @@ bool vp_render_to_sw(VideoPluginHandle* h, uint8_t* outPixels, int w, int hgt) {
     }
 }
 
+bool vp_copy_latest_sw(VideoPluginHandle* h, uint8_t* outPixels, int* outW, int* outH) {
+    if (!h || !h->player) return false;
+    try {
+        return h->player->copyLatestSW(outPixels, outW, outH);
+    } catch (...) {
+        dbgPrint("[插件] vp_copy_latest_sw 异常(已捕获)\n");
+        return false;
+    }
+}
+
 bool vp_is_ready(VideoPluginHandle* h) {
     return h && h->player ? h->player->isReady() : false;
 }

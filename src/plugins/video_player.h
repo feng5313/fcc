@@ -27,6 +27,10 @@ public:
     bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false);
     bool renderToFBO(unsigned int fbo, int w, int h);
     bool renderToSW(uint8_t* outPixels, int w, int h);
+    /// 复制最新已就绪 SW 帧（不要求“未消费新帧”，暂停时也可用）。
+    /// outPixels==nullptr 时只填写 *outW/*outH。
+    /// outPixels!=nullptr 时要求 *outW/*outH 与缓冲一致并写入像素。
+    bool copyLatestSW(uint8_t* outPixels, int* outW, int* outH);
 
     bool isReady() const { return m_mpvGl != nullptr; }
     bool hasVideo() const { return m_hasVideo; }

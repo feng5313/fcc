@@ -13,6 +13,7 @@
 #include "keybind_system.h"
 #include "log.h"
 
+#include "log.h"
 #include "media_api.h"
 #include "music_control_panel.h"
 #include "plugins/plugin_host.h"
@@ -20,6 +21,7 @@
 #include "settings_ui.h"
 #include "softbody.h"
 #include "softbody_render.h"
+#include "stb_image_write.h"
 #include "test_runner.h" // 用于 cvScreenshotTest
 #include "video_control_panel.h"
 #include "viewer.h"
@@ -95,11 +97,6 @@ static std::string getVideoFrameSaveDir() {
   return getUserPicturesDir();
 }
 
-// stb_image_write函数声明（实现在test_runner.cpp，链接期可用）
-extern "C" int stbi_write_png_to_func(void *func, void *context, int w, int h,
-                                      int comp, const void *data,
-                                      int stride_in_bytes);
-
 // UTF-8 → UTF-16
 static std::wstring utf8ToWide(const std::string &s) {
   if (s.empty())
@@ -116,46 +113,121 @@ static void stbiWriteCallback(void *context, void *data, int size) {
   fwrite(data, 1, size, (FILE *)context);
 }
 
+static std::string sanitizeFileStem(std::string s) {
+  for (char &c : s) {
+    if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' ||
+        c == '<' || c == '>' || c == '|')
+      c = '_';
+  }
+  while (!s.empty() && (s.back() == ' ' || s.back() == '.'))
+    s.pop_back();
+  if (s.empty())
+    s = "frame";
+  return s;
+}
+
+static bool grabVideoFramePixels(std::vector<uint8_t> &pixels, int &fw, int &fh) {
+  // 1) 渲染器缓存（DX11 SW / GL FBO 回读），暂停时仍保留最后一帧
+  const uint8_t *cached = nullptr;
+  int cw = 0, ch = 0;
+  if (getLastVideoSWFrame(&cached, &cw, &ch) && cached && cw > 0 && ch > 0) {
+    pixels.assign(cached, cached + (size_t)cw * ch * 4);
+    fw = cw;
+    fh = ch;
+    return true;
+  }
+  // 2) 播放器 triple-buffer 直接 peek（不依赖“未消费新帧”）
+  if (media::copyLatestSW(pixels, fw, fh))
+    return true;
+  // 3) 回退 renderToSW（仅当恰有新帧时成功）
+  if (!media::available())
+    return false;
+  fw = media::frameW();
+  fh = media::frameH();
+  if (fw <= 0 || fh <= 0)
+    return false;
+  pixels.resize((size_t)fw * fh * 4);
+  if (media::renderToSW(pixels.data(), fw, fh))
+    return true;
+  // 尺寸可能被渲染封顶，再用缓存尺寸重试
+  if (cw > 0 && ch > 0) {
+    fw = cw;
+    fh = ch;
+    pixels.resize((size_t)fw * fh * 4);
+    if (media::renderToSW(pixels.data(), fw, fh))
+      return true;
+  }
+  return false;
+}
+
 void saveVideoFrame() {
   FileWriteGuard writeGuard;
   auto &v = g_viewer;
-  if (!media::available())
-    return;
-  int fw = media::frameW();
-  int fh = media::frameH();
-  if (fw <= 0 || fh <= 0)
-    return;
-  std::vector<uint8_t> pixels(fw * fh * 4);
-  if (!media::renderToSW(pixels.data(), fw, fh))
+  if (!v.isVideo && !v.isAnimatedGif)
     return;
 
-  std::string dir = getVideoFrameSaveDir();
-  std::wstring wDir = utf8ToWide(dir);
-  std::filesystem::create_directories(std::filesystem::path(wDir));
-  std::string stem =
-      fs::path(v.images.source(v.images.currentIndex())).stem().string();
-  double pos = media::position();
-  int totalMs = (int)(pos * 1000);
-  char timeStr[32];
-  snprintf(timeStr, sizeof(timeStr), "%02d_%02d_%03d", totalMs / 60000,
-           (totalMs / 1000) % 60, totalMs % 1000);
-  std::string filename = stem + "_" + timeStr + ".png";
-  std::string outPath = dir + "\\" + filename;
-  int dup = 1;
-  while (std::filesystem::exists(std::filesystem::path(utf8ToWide(outPath)))) {
-    filename = stem + "_" + timeStr + "_" + std::to_string(dup++) + ".png";
-    outPath = dir + "\\" + filename;
-  }
-  // 用 _wfopen 打开（支持Unicode路径），stbi_write_png_to_func 写入
-  std::wstring wOutPath = utf8ToWide(outPath);
-  FILE *fp = _wfopen(wOutPath.c_str(), L"wb");
-  if (fp && stbi_write_png_to_func(stbiWriteCallback, fp, fw, fh, 4,
-                                   pixels.data(), fw * 4)) {
+  try {
+    std::vector<uint8_t> pixels;
+    int fw = 0, fh = 0;
+    if (!grabVideoFramePixels(pixels, fw, fh)) {
+      dbgPrint("[截帧] 无法获取当前帧 (cached/peek/renderToSW 均失败)\n");
+      v.showToast(std::string(_("视频截帧")) + " FAILED");
+      return;
+    }
+
+    std::string dir = getVideoFrameSaveDir();
+    std::wstring wDir = utf8ToWide(dir);
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(wDir), ec);
+
+    // 用宽路径取 stem，避免中文文件名在 path::string() 下损坏/抛异常
+    std::string src = v.images.source(v.images.currentIndex());
+    if (src.empty())
+      src = v.currentSource;
+    std::wstring wStem = std::filesystem::path(utf8ToWide(src)).stem().wstring();
+    std::string stem = sanitizeFileStem(wideToUtf8(wStem));
+
+    double pos = media::available() ? media::position() : 0.0;
+    int totalMs = (int)(pos * 1000);
+    if (totalMs < 0)
+      totalMs = 0;
+    char timeStr[32];
+    snprintf(timeStr, sizeof(timeStr), "%02d_%02d_%03d", totalMs / 60000,
+             (totalMs / 1000) % 60, totalMs % 1000);
+    std::string filename = stem + "_" + timeStr + ".jpg";
+    std::string outPath = dir + "\\" + filename;
+    int dup = 1;
+    while (std::filesystem::exists(std::filesystem::path(utf8ToWide(outPath)),
+                                   ec)) {
+      filename = stem + "_" + timeStr + "_" + std::to_string(dup++) + ".jpg";
+      outPath = dir + "\\" + filename;
+    }
+
+    std::wstring wOutPath = utf8ToWide(outPath);
+    FILE *fp = _wfopen(wOutPath.c_str(), L"wb");
+    if (!fp) {
+      dbgPrint("[截帧] 无法创建文件: %s\n", outPath.c_str());
+      v.showToast(std::string(_("视频截帧")) + " FAILED");
+      return;
+    }
+    int q = g_config.jpegQuality;
+    if (q < 1) q = 1;
+    if (q > 100) q = 100;
+    int ok = stbi_write_jpg_to_func(stbiWriteCallback, fp, fw, fh, 4,
+                                    pixels.data(), q);
     fclose(fp);
-    v.showToast(std::string(_("视频截帧")) + " -> " + filename);
-  } else {
-    if (fp)
-      fclose(fp);
+    if (ok) {
+      dbgPrint("[截帧] 已保存 %dx%d -> %s\n", fw, fh, outPath.c_str());
+      v.showToast(std::string(_("视频截帧")) + " -> " + filename);
+    } else {
+      dbgPrint("[截帧] JPEG 编码失败 %dx%d\n", fw, fh);
+      v.showToast(std::string(_("视频截帧")) + " FAILED");
+    }
+  } catch (const std::exception &e) {
+    dbgPrint("[截帧] 异常: %s\n", e.what());
+    v.showToast(std::string(_("视频截帧")) + " FAILED");
+  } catch (...) {
+    dbgPrint("[截帧] 未知异常\n");
     v.showToast(std::string(_("视频截帧")) + " FAILED");
   }
 }

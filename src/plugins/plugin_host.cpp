@@ -2374,6 +2374,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.prefetch_clear = RESOLVE_FN(dll, decltype(m_mpvFuncs.prefetch_clear), "vp_prefetch_clear");
         BRIDGE_FN(render_to_fbo);
         BRIDGE_FN(render_to_sw);
+        m_mpvFuncs.copy_latest_sw = RESOLVE_FN(dll, decltype(m_mpvFuncs.copy_latest_sw), "vp_copy_latest_sw");
         BRIDGE_FN(is_ready);
         BRIDGE_FN(has_video);
         BRIDGE_FN(has_audio);

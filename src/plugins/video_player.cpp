@@ -821,6 +821,26 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
     return true;
 }
 
+bool VideoPlayer::copyLatestSW(uint8_t* outPixels, int* outW, int* outH) {
+    if (!outW || !outH) return false;
+    int readyIdx = m_latestReady.load(std::memory_order_acquire);
+    if (readyIdx < 0 || readyIdx > 2) return false;
+    FrameBuf& fb = m_frames[readyIdx];
+    if (fb.w <= 0 || fb.h <= 0 || fb.pixels.empty()) return false;
+
+    if (!outPixels) {
+        *outW = fb.w;
+        *outH = fb.h;
+        return true;
+    }
+    if (*outW != fb.w || *outH != fb.h) return false;
+
+    m_mainReading.store(readyIdx, std::memory_order_relaxed);
+    memcpy(outPixels, fb.pixels.data(), (size_t)fb.w * fb.h * 4);
+    m_mainReading.store(-1, std::memory_order_release);
+    return true;
+}
+
 void VideoPlayer::setVolume(int vol) {
     vol = std::max(0, std::min(100, vol));
     if (vol == m_volume) return;

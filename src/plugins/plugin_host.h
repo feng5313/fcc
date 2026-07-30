@@ -106,6 +106,7 @@ public:
         void  (*prefetch_clear)(VideoPluginHandle*);
         bool  (*render_to_fbo)(VideoPluginHandle*, unsigned int, int, int);
         bool  (*render_to_sw)(VideoPluginHandle*, uint8_t*, int, int);
+        bool  (*copy_latest_sw)(VideoPluginHandle*, uint8_t*, int*, int*);
         bool  (*is_ready)(VideoPluginHandle*);
         bool  (*has_video)(VideoPluginHandle*);
         bool  (*has_audio)(VideoPluginHandle*);

@@ -73,6 +73,17 @@ inline bool renderToSW(uint8_t* outPixels, int w, int hgt) {
     return vf && vh && vf->render_to_sw ? vf->render_to_sw(vh, outPixels, w, hgt) : false;
 }
 
+/// 复制最新已就绪 SW 帧到 pixels（暂停/已消费后仍可用）。成功时填写 w/h。
+inline bool copyLatestSW(std::vector<uint8_t>& pixels, int& w, int& h) {
+    auto* mpv = plugins().mpv();
+    auto* vh = (VideoPluginHandle*)plugins().videoHandle();
+    if (!mpv || !vh || !mpv->copy_latest_sw) return false;
+    w = 0; h = 0;
+    if (!mpv->copy_latest_sw(vh, nullptr, &w, &h) || w <= 0 || h <= 0) return false;
+    pixels.resize((size_t)w * (size_t)h * 4);
+    return mpv->copy_latest_sw(vh, pixels.data(), &w, &h);
+}
+
 // ---- State queries ----
 inline bool isReady() {
     auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
