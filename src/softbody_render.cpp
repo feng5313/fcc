@@ -178,6 +178,9 @@ bool s_prevClothOverride = false; // 用于检测变化触发rebuild
 // 布料强制禁用 (插件声浪系统): 即使 clothEnabled=true 也禁用全图布料
 // 用于有线框时声浪 idleMult=0 → 冻结外层布料粒子
 bool s_clothForceDisable = false;
+
+// --always-clothes: 严格全图布料; 禁止 force-disable / 禁止平面图抢先显示
+bool s_alwaysClothes = false;
 bool s_prevClothForceDisable = false;
 
 #ifdef FCC_USE_DX11
@@ -593,12 +596,16 @@ bool checkSoftBodyRebuild() {
     // 全图气动(idleMult)自动默认: 线框状态首次变化时
     // 有线框 + 无持久化声浪设置 → idleMult=0 (关闭全图布料效果)
     // 无线框 + 无持久化声浪设置 → idleMult=1.0 (启用全图布料效果)
+    // --always-clothes: 禁止因线框把全图布料效果关掉
     {
       auto awIt = g_overlay.imagePhysics.find(g_overlay.currentImage);
       bool hasAirwaveOverride =
           (awIt != g_overlay.imagePhysics.end() && awIt->second.airwaveActive);
       if (!hasAirwaveOverride) {
-        if (curveJustAdded) {
+        if (s_alwaysClothes) {
+          if (g_config.airwaveIdleMult < 1.0f)
+            g_config.airwaveIdleMult = 1.0f;
+        } else if (curveJustAdded) {
           g_config.airwaveIdleMult = 0.0f;
         } else if (curveJustRemoved) {
           // 曲线被删除: 从有→无，恢复 idleMult=1.0
@@ -1316,11 +1323,71 @@ void setDirectWind(bool active, float forceX, float forceY,
 }
 
 void setClothOverride(bool enabled) {
+  if (s_alwaysClothes) {
+    s_clothOverride = true;
+    return;
+  }
   s_clothOverride = enabled;
 }
 
 void setClothForceDisable(bool disabled) {
+  if (s_alwaysClothes) {
+    s_clothForceDisable = false; // 严格禁止关闭全图布料
+    return;
+  }
   s_clothForceDisable = disabled;
+}
+
+void setAlwaysClothes(bool enabled) {
+  s_alwaysClothes = enabled;
+  if (enabled) {
+    s_clothOverride = true;
+    s_clothForceDisable = false;
+  }
+}
+
+bool alwaysClothes() { return s_alwaysClothes; }
+
+bool isFullClothDisplayReady() {
+  // 视频/音乐/动图：不走全图布料门禁（由主循环按纹理帧判定）
+  if (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)
+    return true;
+
+  if (!g_viewer.dimsLoaded || g_viewer.textureId == 0)
+    return false;
+
+  // 布料关闭且非 always-clothes：允许平面图
+  const bool wantCloth =
+      g_config.clothEnabled || s_clothOverride || s_alwaysClothes;
+  if (!wantCloth)
+    return true;
+
+  // 布料开启（默认）：rebuild/平坦 VBO 窗口禁止上屏（改由 hold 上一帧）
+  if (!g_softbody.active || g_softbody.particleCount <= 0)
+    return false;
+  if (s_deformClearCountdown > 0)
+    return false;
+  if (s_awaitingAsyncRebuild)
+    return false;
+  if (s_rebuildRunning.load(std::memory_order_acquire))
+    return false;
+
+  // --always-clothes: 额外要求全图布料网格 + 禁止 force-disable
+  if (s_alwaysClothes) {
+    if (!g_softbody.fullMeshMode)
+      return false;
+    if (s_clothForceDisable)
+      return false;
+  }
+
+  if (s_forceCPU)
+    return g_softbody.vertexCount > 0;
+#ifdef FCC_USE_DX11
+  // GPU: deform SRV 必须已绑定, 否则 VS 用平坦网格 = 平面图掩盖
+  return s_gpuActive;
+#else
+  return g_softbody.vertexCount > 0;
+#endif
 }
 
 void setClothWind(bool active, float forceX, float forceY) {

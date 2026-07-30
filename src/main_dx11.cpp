@@ -76,6 +76,7 @@ extern "C" int imgl3wInit(void);
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -464,6 +465,7 @@ int main(int argc, char **argv) {
           "  --log-positions         记录位置\n"
           "  --no-exit               不自动退出\n"
           "  --cpu                   强制 CPU 柔体 (不限帧; 左上角显示证据)\n"
+          "  --always-clothes        仅静止图+强制全图布料; 布料未就绪绝不显示平面图\n"
           "  -h, --help              显示帮助\n\n"
           "支持格式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n",
           FCC_VERSION_STR, FCC_BUILD_TYPE);
@@ -633,6 +635,9 @@ int main(int argc, char **argv) {
   ap.add_argument("--particle").flag().help("启动时自动打开粒子面板");
   ap.add_argument("--cpu").flag().help(
       "强制 CPU 柔体模拟 (不限帧; 左上角显示 backend/cpuSteps/gpuSteps 证据)");
+  ap.add_argument("--always-clothes")
+      .flag()
+      .help("严格全图布料: 排除视频/音乐/GIF; 布料未就绪禁止显示平面图");
 #ifdef _WIN32
   ap.add_argument("--desktop-wallpaper")
       .flag()
@@ -671,6 +676,7 @@ int main(int argc, char **argv) {
   bool openParticle = ap.get<bool>("--particle");
   // forceCPU 仅设置柔体后端; 不限帧 (限帧会让人误以为在隐瞒性能)
   bool forceCPU = ap.get<bool>("--cpu");
+  bool alwaysClothesCli = ap.get<bool>("--always-clothes");
 #ifdef _WIN32
   bool desktopWallpaperCli = ap.get<bool>("--desktop-wallpaper");
 #else
@@ -749,13 +755,45 @@ int main(int argc, char **argv) {
            GetFileAttributesA(dllPath2.c_str()) != INVALID_FILE_ATTRIBUTES);
     }
   }
-  ImageList::setIncludeVideos(mpvPluginAvailable);
+  // --always-clothes: 必须在目录扫描前生效
+  if (alwaysClothesCli) {
+    setAlwaysClothes(true);
+    ImageList::setClothOnlyImages(true);
+    g_config.clothEnabled = true;
+    g_config.waitPhysicsReady = true;
+    if (g_config.airwaveIdleMult < 1.0f)
+      g_config.airwaveIdleMult = 1.0f;
+    dbgPrint("[--always-clothes] 仅静止图 + 强制全图布料; "
+             "布料未就绪绝不 Present 平面图\n");
+  }
+
+  ImageList::setIncludeVideos(alwaysClothesCli ? false : mpvPluginAvailable);
   // 音乐文件：仅当命令行参数是音乐文件时才加入列表
   bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
-  ImageList::setIncludeMusic(mpvPluginAvailable && inputIsMusic);
+  if (alwaysClothesCli && inputIsMusic) {
+    cliPrint("错误: --always-clothes 不支持音乐文件: %s\n", pathArg.c_str());
+    return 1;
+  }
+  ImageList::setIncludeMusic(mpvPluginAvailable && inputIsMusic &&
+                             !alwaysClothesCli);
   // 音乐独占模式：不添加图片/视频到列表
   // 仅当MPV可用时才启用音乐独占模式，否则会导致音乐文件无法播放却卡死
-  ImageList::setMusicOnly(inputIsMusic && mpvPluginAvailable);
+  ImageList::setMusicOnly(inputIsMusic && mpvPluginAvailable &&
+                          !alwaysClothesCli);
+
+  if (alwaysClothesCli && ImageList::isVideoFile(utf8ToPath(pathArg))) {
+    cliPrint("错误: --always-clothes 不支持视频文件: %s\n", pathArg.c_str());
+    return 1;
+  }
+  {
+    std::string ext = utf8ToPath(pathArg).extension().string();
+    for (char& c : ext)
+      c = (char)tolower((unsigned char)c);
+    if (alwaysClothesCli && ext == ".gif") {
+      cliPrint("错误: --always-clothes 不支持动图 GIF: %s\n", pathArg.c_str());
+      return 1;
+    }
+  }
 
   // 如果输入是媒体文件但MPV不可用，直接退出
   if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
@@ -794,6 +832,10 @@ int main(int argc, char **argv) {
     if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
                                 ImageList::isMusicFile(utf8ToPath(pathArg))))
       cliPrint("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n",
+               pathArg.c_str());
+    else if (alwaysClothesCli)
+      cliPrint("错误: --always-clothes 未找到可做全图布料的静止图 "
+               "(已排除视频/音乐/GIF): %s\n",
                pathArg.c_str());
     else
       dbgPrint("未找到图片\n");
@@ -1180,13 +1222,20 @@ int main(int argc, char **argv) {
   double tLoadStart = platformGetTime();
 
   // 等待物理GPU Shader编译完成（异步线程已启动，通常只需~6ms）
-  if (g_config.waitPhysicsReady) {
+  // --always-clothes: 禁止超时后“继续显示首图”(那是平面图掩盖)
+  if (g_config.waitPhysicsReady || alwaysClothes()) {
     double tWaitStart = platformGetTime();
-    // 最多等待500ms，防止GPU初始化失败时永久阻塞
+    const double kGpuWait =
+        alwaysClothes() ? 5.0 : 0.5;
     while (!isSoftBodyGPUReady()) {
       double waited = platformGetTime() - tWaitStart;
-      if (waited > 0.5) {
-        dbgPrint("[启动] 等待物理Shader超时(500ms)，继续显示首图\n");
+      if (waited > kGpuWait) {
+        if (alwaysClothes()) {
+          dbgPrint("[启动] --always-clothes: 等待物理Shader超时(%.0fs)\n",
+                   kGpuWait);
+        } else {
+          dbgPrint("[启动] 等待物理Shader超时(500ms)，继续显示首图\n");
+        }
         break;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -1206,6 +1255,11 @@ int main(int argc, char **argv) {
   g_viewer.currentTime = g_viewer.startTime;
   const bool canPrepPhys = g_viewer.dimsLoaded &&
       !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic;
+  if (alwaysClothes() && !canPrepPhys) {
+    cliPrint("错误: --always-clothes 当前项无法做全图布料\n");
+    stopPreloader();
+    return 1;
+  }
   if (canPrepPhys)
     kickFirstFramePhysics();
 
@@ -1232,7 +1286,11 @@ int main(int argc, char **argv) {
   }
 
   if (canPrepPhys) {
-    prepareFirstFramePhysics();
+    bool physReady = prepareFirstFramePhysics();
+    if (alwaysClothes() && !physReady) {
+      // 再强等一轮; 仍失败则进入主循环但禁止画图直到就绪
+      dbgPrint("[启动] --always-clothes: prepare 未就绪, 主循环前禁出图\n");
+    }
 #ifdef FCC_USE_DX11
     if (g_dx11.context)
       g_dx11.context->Flush();
@@ -1240,7 +1298,9 @@ int main(int argc, char **argv) {
     if (hasWaterSurfaceCurves() || hasGroundSurfaceCurves())
       dx11ripples::warmUpForFirstFrame();
 #endif
-    suppressTextureRebuildFrames(4);
+    // hold 帧已覆盖切换空洞; suppress 会让新纹理+旧 deform 短暂错配
+    if (!g_config.clothEnabled && !alwaysClothes())
+      suppressTextureRebuildFrames(4);
   }
 
   double tTotalEnd = platformGetTime();
@@ -1628,12 +1688,18 @@ int main(int argc, char **argv) {
       // 主动减少GPU负载，打破"帧慢→物理积压→GPU更忙→帧更慢"死亡螺旋
       {
         double _tPhysStart = platformGetTime();
+        if (alwaysClothes()) {
+          g_config.clothEnabled = true; // 设置里关掉也不允许
+          if (g_config.airwaveIdleMult < 1.0f)
+            g_config.airwaveIdleMult = 1.0f;
+        }
 
-        // 第一帧: waitPhysicsReady时继续跑物理(形变已在prepare中就绪)；
-        // 未等待时跳过物理，优先把平面图Present出去
+        // 第一帧: waitPhysicsReady/默认布料门禁时继续跑物理；
+        // 仅显式关闭等待时才跳过物理抢先 Present（仍会被 hold/门禁挡住平面图）
         if (!s_firstFrameSkipped) {
           s_firstFrameSkipped = true;
-          if (!g_config.waitPhysicsReady) {
+          if (!g_config.waitPhysicsReady && !g_config.clothEnabled &&
+              !alwaysClothes()) {
             s_lastFrameTime = curTime;
             tPhysics = platformGetTime() - _tPhysStart;
             goto skipPhysicsFirstFrame;
@@ -1683,24 +1749,16 @@ int main(int argc, char **argv) {
 
       skipPhysicsFirstFrame:
       // ---- DX11 渲染 ----
+      // 规则: 从首图起任意时刻必须有画面。布料/媒体未就绪时 hold 上一帧, 禁止透明漏桌面。
       {
         double _tDxBegin = platformGetTime();
         dx11BeginFrame();
-#ifdef _WIN32
-        if (desktopWallpaperIsActive())
-          dx11Clear(0.0f, 0.0f, 0.0f, 1.0f); // 桌面背景：不满屏时黑底
-        else
-#endif
-          dx11Clear(0.0f, 0.0f, 0.0f, 0.0f); // 完全透明
         tDxBegin = platformGetTime() - _tDxBegin;
       }
 
       bool displayOverridden = plugins().isDisplayOverridden();
 
-      // 媒体（视频/GIF/音乐）：渲染到纹理
-      // 有 display override（含音乐封面）时跳过 SW 视频路径。
-      // mpv 事件已在专用渲染线程 processMpvEvents；封面 override 激活时插件侧会
-      // vid=no，无需再 renderToSW 去“钉尺寸”。
+      // 媒体（视频/GIF/音乐）：先更新到纹理, 再判定是否可上屏
       bool skipVideoRender = displayOverridden;
       if (!skipVideoRender && g_viewer.mediaInitialized &&
           (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
@@ -1708,15 +1766,46 @@ int main(int argc, char **argv) {
         renderVideoFrame();
         tVideo = platformGetTime() - _tVideoStart;
       }
-
-      // renderVideoFrame 可能改写 textureId；覆盖层必须再次抢回优先权
       syncDisplayOverrideToViewer();
 
+      const bool mediaNeedsFrame =
+          g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
+      const bool mediaReady =
+          !mediaNeedsFrame ||
+          (g_viewer.dimsLoaded && g_viewer.textureId != 0);
+      const bool contentReady = mediaReady && isFullClothDisplayReady();
+
       double t3DStart = platformGetTime();
-      renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
+      if (contentReady) {
+#ifdef _WIN32
+        if (desktopWallpaperIsActive())
+          dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
+        else
+#endif
+          dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+        renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
+      } else {
+        // 未就绪: 铺上一帧; 尚无 hold 时用不透明黑底 (绝不用 alpha=0)
+        if (dx11HoldFrameValid()) {
+          dx11HoldFrameBlit();
+        } else {
+          dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
+        }
+        static int s_holdGateLog = 0;
+        if (s_holdGateLog < 6) {
+          SoftBodyDebugState sb = getSoftBodyDebugState();
+          dbgPrint("[display-gate] hold/black: mediaReady=%d clothReady=%d "
+                   "active=%d gpuActive=%d deformCD=%d awaitRb=%d tex=%d\n",
+                   (int)mediaReady, (int)isFullClothDisplayReady(),
+                   (int)sb.active, (int)sb.gpuActive, sb.deformCountdown,
+                   (int)sb.awaitingRebuild, (int)(g_viewer.textureId != 0));
+          s_holdGateLog++;
+        }
+      }
 
       // 水波/地面/天空/障碍 mask — 启动期已 prebake; 此处 sync 早退为主
-      {
+      // 内容未就绪时仍可轻量 sync 停用, 但不跑重活/特效 (避免画在 hold 上错乱)
+      if (contentReady) {
         const bool anyWater = hasWaterSurfaceCurves();
         const bool anyGround = hasGroundSurfaceCurves();
         const bool anySky = hasSkySurfaceCurves();
@@ -1816,8 +1905,8 @@ int main(int argc, char **argv) {
         }
       }
 
-      // Full-image ripples: 粒子异步收尾完成后再跑 (依赖 emitter / warmUp)
-      if (s_partFinishStage >= 4 && dx11ripples::shouldRun()) {
+      // Full-image ripples: 内容可上屏且粒子异步收尾完成后才跑
+      if (contentReady && s_partFinishStage >= 4 && dx11ripples::shouldRun()) {
         dx11ripples::Params rp;
         bool hasRippleEmitter = false;
         if (particles::g_particleSystem) {
@@ -2049,8 +2138,9 @@ int main(int argc, char **argv) {
       static int s_particleBufSize = 0;
       static bool s_particleUseInteropFlip = false;
       static int s_overlayX = 0, s_overlayY = 0, s_overlayW = 0, s_overlayH = 0;
-      if (s_particleInitDone && s_partFinishStage >= 4 && particles::g_particleUI &&
-          glParticleCtx && particles::g_particleUI->isActive()) {
+      if (contentReady && s_particleInitDone && s_partFinishStage >= 4 &&
+          particles::g_particleUI && glParticleCtx &&
+          particles::g_particleUI->isActive()) {
         int particleW = g_dx11.width;
         int particleH = g_dx11.height;
         if (particleW < 1) particleW = 1;
@@ -2211,8 +2301,8 @@ int main(int argc, char **argv) {
         s_particleTexW = 0; s_particleTexH = 0;
       }
 
-      // 粒子纹理叠加: ImageArea 只混合图片矩形
-      if (s_particleTex) {
+      // 粒子纹理叠加: ImageArea 只混合图片矩形 (hold 帧期间不叠加, 避免错图特效)
+      if (contentReady && s_particleTex) {
         float map8[8] = {};
         ID3D11ShaderResourceView* msrv = nullptr;
         int ox = s_overlayX, oy = s_overlayY, ow = s_overlayW, oh = s_overlayH;
@@ -2225,6 +2315,10 @@ int main(int argc, char **argv) {
       }
       double _tAfterPart = platformGetTime();
       tPart = _tAfterPart - _tPartStart;
+
+      // 成功画出本帧内容后抓 hold, 供切图/rebuild 期间铺底 (ImGui 不入 hold)
+      if (contentReady)
+        dx11HoldFrameCapture();
 
       // ImGui 渲染（最上层）
       ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());

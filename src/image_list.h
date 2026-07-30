@@ -49,6 +49,13 @@ public:
     static void setMusicOnly(bool v) { s_musicOnly = v; }
     static bool musicOnly() { return s_musicOnly; }
 
+    /// --always-clothes: 列表只收静止图（排除视频/音乐/动图 GIF）
+    static void setClothOnlyImages(bool v) { s_clothOnlyImages = v; }
+    static bool clothOnlyImages() { return s_clothOnlyImages; }
+
+    /// 是否可作为全图布料展示（静止图；非视频/音乐/GIF）
+    static bool isClothEligible(const fs::path& p);
+
     int currentIndex() const { return currentIdx; }
     int setCurrentIndex(int idx);
 
@@ -89,4 +96,5 @@ private:
     static bool s_includeVideos;  // 默认 true（向后兼容）
     static bool s_includeMusic;   // 默认 false，按命令行参数类型决定
     static bool s_musicOnly;      // 默认 false，音乐独占模式
+    static bool s_clothOnlyImages; // --always-clothes：仅静止图
 };

@@ -102,6 +102,14 @@ void setClothOverride(bool enabled);
 /// Used when airwave idleMult=0 (e.g. curves exist → no full-image cloth needed)
 void setClothForceDisable(bool disabled);
 
+/// --always-clothes: 严格只要全图布料；禁止关掉全图布料 / 禁止平面图抢先 Present
+void setAlwaysClothes(bool enabled);
+bool alwaysClothes();
+
+/// 全图布料是否已可安全上屏（deform 已绑定、非 rebuild/平坦 VBO 窗口）
+/// clothEnabled（默认开）时生效；关闭布料则允许平面图
+bool isFullClothDisplayReady();
+
 /// 设置布料专用风力 (插件声浪系统气动方向)
 /// 独立于direct_wind，仅作用于全图布料粒子，不影响曲线柔体
 void setClothWind(bool active, float forceX, float forceY);

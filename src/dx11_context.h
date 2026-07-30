@@ -85,4 +85,11 @@ void dx11SetShaderCacheWriteDir(const char* dir);
 /// 返回 exe 旁默认 shader_cache 路径（用于安装时生成）
 bool dx11GetBundledShaderCacheDir(char* out, size_t outSz);
 
+/// 上一帧保持：切换图/视频/布料 rebuild 时禁止透明漏桌面
+/// 规则：从首图起任意时刻都必须有画面（无 hold 时用不透明黑底兜底）
+bool dx11HoldFrameValid();
+void dx11HoldFrameCapture(); // 从当前 RT (MSAA/backbuffer) 抓取
+void dx11HoldFrameBlit();    // 不透明铺满当前 RT
+void dx11HoldFrameInvalidate();
+
 #endif // FCC_USE_DX11

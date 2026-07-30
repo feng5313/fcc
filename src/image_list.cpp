@@ -59,6 +59,25 @@ static constexpr int numImageExtensions = sizeof(imageExtensions) / sizeof(image
 bool ImageList::s_includeVideos = true;
 bool ImageList::s_includeMusic = false;
 bool ImageList::s_musicOnly = false;
+bool ImageList::s_clothOnlyImages = false;
+
+bool ImageList::isClothEligible(const fs::path& p) {
+    if (isVideoFile(p) || isMusicFile(p)) return false;
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    // 动图走视频管线，无全图布料
+    if (ext == ".gif") return false;
+    // 内嵌图 / 静止图扩展名
+    for (int i = 0; i < numImageExtensions; ++i) {
+        if (ext == imageExtensions[i]) return true;
+    }
+    extern bool isPluginImageFormat(const std::string& ext);
+    if (isPluginImageFormat(ext)) return true;
+    std::string s = pathToUtf8(p);
+    if (s.substr(0, 10) == "embedded:/") return true;
+    return false;
+}
 
 bool ImageList::isImageFile(const fs::path& p) {
     std::string ext = p.extension().string();
@@ -71,6 +90,9 @@ bool ImageList::isImageFile(const fs::path& p) {
         }
         return false;
     }
+    // --always-clothes: 严格只收可做全图布料的静止图
+    if (s_clothOnlyImages)
+        return isClothEligible(p);
     for (int i = 0; i < numImageExtensions; ++i) {
         if (ext == imageExtensions[i]) return true;
     }

@@ -275,10 +275,12 @@ void dx11Resize(int w, int h) {
             dbgPrint("[DX11] resize到 %dx%d, 禁用MSAA\n", w, h);
         }
         g_dx11.width = w; g_dx11.height = h;
+        dx11HoldFrameInvalidate();
     }
 }
 
 void dx11Shutdown() {
+    dx11HoldFrameInvalidate();
     SAFE_RELEASE(g_dx11.msaaRtv);
     SAFE_RELEASE(g_dx11.msaaTex);
     SAFE_RELEASE(g_dx11.rtv);
@@ -310,6 +312,171 @@ void dx11Clear(float r, float g, float b, float a) {
     float color[4] = { r, g, b, a };
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->ClearRenderTargetView(rtv, color);
+}
+
+// ============================================================================
+// 上一帧保持 — 禁止切换时 alpha=0 漏出桌面
+// ============================================================================
+static ID3D11Texture2D* s_holdTex = nullptr;
+static ID3D11ShaderResourceView* s_holdSrv = nullptr;
+static ID3D11VertexShader* s_holdVS = nullptr;
+static ID3D11PixelShader* s_holdPS = nullptr;
+static ID3D11SamplerState* s_holdSamp = nullptr;
+static ID3D11BlendState* s_holdBlend = nullptr;
+static ID3D11RasterizerState* s_holdRS = nullptr;
+static ID3D11DepthStencilState* s_holdDSS = nullptr;
+static int s_holdW = 0, s_holdH = 0;
+static bool s_holdValid = false;
+
+static const char* kHoldVS = R"(
+struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+VSOut main(uint id : SV_VertexID) {
+    VSOut o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.pos = float4(o.uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return o;
+}
+)";
+static const char* kHoldPS = R"(
+Texture2D tex : register(t0);
+SamplerState samp : register(s0);
+float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
+    return tex.Sample(samp, uv);
+}
+)";
+
+static void releaseHoldResources() {
+    SAFE_RELEASE(s_holdSrv);
+    SAFE_RELEASE(s_holdTex);
+    s_holdW = s_holdH = 0;
+    s_holdValid = false;
+}
+
+bool dx11HoldFrameValid() {
+    return s_holdValid && s_holdTex && s_holdSrv &&
+           s_holdW == g_dx11.width && s_holdH == g_dx11.height;
+}
+
+void dx11HoldFrameInvalidate() {
+    releaseHoldResources();
+}
+
+static bool ensureHoldTex(int w, int h) {
+    if (w < 1 || h < 1 || !g_dx11.device) return false;
+    if (s_holdTex && s_holdW == w && s_holdH == h && s_holdSrv) return true;
+    releaseHoldResources();
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_holdTex)))
+        return false;
+    if (FAILED(g_dx11.device->CreateShaderResourceView(s_holdTex, nullptr, &s_holdSrv))) {
+        SAFE_RELEASE(s_holdTex);
+        return false;
+    }
+    s_holdW = w;
+    s_holdH = h;
+    return true;
+}
+
+static bool ensureHoldPipeline() {
+    if (s_holdVS && s_holdPS && s_holdSamp && s_holdBlend) return true;
+    if (!g_dx11.device) return false;
+    ID3DBlob* vsBlob = nullptr;
+    ID3DBlob* psBlob = nullptr;
+    if (!dx11CompileShader(kHoldVS, "main", "vs_5_0", &vsBlob) || !vsBlob)
+        return false;
+    if (!dx11CompileShader(kHoldPS, "main", "ps_5_0", &psBlob) || !psBlob) {
+        vsBlob->Release();
+        return false;
+    }
+    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(),
+                                      nullptr, &s_holdVS);
+    g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(),
+                                     nullptr, &s_holdPS);
+    vsBlob->Release();
+    psBlob->Release();
+    if (!s_holdSamp) {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sd, &s_holdSamp);
+    }
+    if (!s_holdBlend) {
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        g_dx11.device->CreateBlendState(&bd, &s_holdBlend);
+    }
+    if (!s_holdRS) {
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        g_dx11.device->CreateRasterizerState(&rd, &s_holdRS);
+    }
+    if (!s_holdDSS) {
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = FALSE;
+        g_dx11.device->CreateDepthStencilState(&dd, &s_holdDSS);
+    }
+    return s_holdVS && s_holdPS && s_holdSamp && s_holdBlend;
+}
+
+void dx11HoldFrameCapture() {
+    if (!g_dx11.context || !g_dx11.swapChain) return;
+    int w = g_dx11.width, h = g_dx11.height;
+    if (!ensureHoldTex(w, h)) return;
+
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+        g_dx11.context->ResolveSubresource(s_holdTex, 0, g_dx11.msaaTex, 0,
+                                           DXGI_FORMAT_B8G8R8A8_UNORM);
+    } else {
+        ID3D11Texture2D* backBuf = nullptr;
+        if (FAILED(g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                               (void**)&backBuf)) ||
+            !backBuf)
+            return;
+        g_dx11.context->CopyResource(s_holdTex, backBuf);
+        backBuf->Release();
+    }
+    s_holdValid = true;
+
+    // 恢复当前帧 RT
+    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+}
+
+void dx11HoldFrameBlit() {
+    if (!dx11HoldFrameValid() || !g_dx11.context) return;
+    if (!ensureHoldPipeline()) return;
+
+    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)g_dx11.width;
+    vp.Height = (float)g_dx11.height;
+    vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+    g_dx11.context->OMSetBlendState(s_holdBlend, nullptr, 0xffffffff);
+    g_dx11.context->OMSetDepthStencilState(s_holdDSS, 0);
+    g_dx11.context->RSSetState(s_holdRS);
+    g_dx11.context->IASetInputLayout(nullptr);
+    g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_dx11.context->VSSetShader(s_holdVS, nullptr, 0);
+    g_dx11.context->PSSetShader(s_holdPS, nullptr, 0);
+    g_dx11.context->PSSetShaderResources(0, 1, &s_holdSrv);
+    g_dx11.context->PSSetSamplers(0, 1, &s_holdSamp);
+    g_dx11.context->Draw(3, 0);
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    g_dx11.context->PSSetShaderResources(0, 1, &nullSrv);
 }
 
 void dx11Present(int syncInterval) {
