@@ -10,6 +10,7 @@
 #include "softbody.h"
 #include "viewer.h"
 #include "log.h"
+#include "platform_time.h"
 
 #include <algorithm>
 #include <cmath>
@@ -95,34 +96,91 @@ bool ensureTex(SlotState& s, int res) {
     return true;
 }
 
+void boxBlurR8(std::vector<uint8_t>& img, int res, int radius) {
+    if (radius < 1 || res < 2) return;
+    std::vector<uint8_t> tmp((size_t)res * (size_t)res);
+    std::vector<int> pref((size_t)res + 1);
+
+    // 横向
+    for (int y = 0; y < res; y++) {
+        const uint8_t* row = img.data() + (size_t)y * (size_t)res;
+        pref[0] = 0;
+        for (int x = 0; x < res; x++)
+            pref[x + 1] = pref[x] + (int)row[x];
+        uint8_t* out = tmp.data() + (size_t)y * (size_t)res;
+        for (int x = 0; x < res; x++) {
+            int x0 = x - radius; if (x0 < 0) x0 = 0;
+            int x1 = x + radius; if (x1 >= res) x1 = res - 1;
+            int sum = pref[x1 + 1] - pref[x0];
+            int cnt = x1 - x0 + 1;
+            out[x] = (uint8_t)((sum + cnt / 2) / cnt);
+        }
+    }
+    // 纵向
+    for (int x = 0; x < res; x++) {
+        pref[0] = 0;
+        for (int y = 0; y < res; y++)
+            pref[y + 1] = pref[y] + (int)tmp[(size_t)y * (size_t)res + (size_t)x];
+        for (int y = 0; y < res; y++) {
+            int y0 = y - radius; if (y0 < 0) y0 = 0;
+            int y1 = y + radius; if (y1 >= res) y1 = res - 1;
+            int sum = pref[y1 + 1] - pref[y0];
+            int cnt = y1 - y0 + 1;
+            img[(size_t)y * (size_t)res + (size_t)x] =
+                (uint8_t)((sum + cnt / 2) / cnt);
+        }
+    }
+}
+
 void rasterizeSlot(SlotState& s, const std::vector<BezierCurve>& curves, Slot slot, int res) {
     s.cpu.assign((size_t)res * (size_t)res, 0);
-    std::vector<std::vector<ImVec2>> polys;
+    struct PolyBB {
+        std::vector<ImVec2> pts;
+        float minU = 0, maxU = 1, minV = 0, maxV = 1;
+    };
+    std::vector<PolyBB> polys;
     polys.reserve(8);
+    // densify 8: 足够平滑, 比 16 少一半边 → PIP 更快
     for (size_t ci = 0; ci < curves.size(); ci++) {
         if (!kindMatchesSlot(curves[ci].objectKind, slot)) continue;
         if (curves[ci].anchors.size() < 3) continue;
-        auto dense = sampleClosedCurve(curves[ci].anchors, 16);
-        if (dense.size() >= 3)
-            polys.push_back(std::move(dense));
+        auto dense = sampleClosedCurve(curves[ci].anchors, 8);
+        if (dense.size() < 3) continue;
+        PolyBB p;
+        p.minU = p.maxU = dense[0].x;
+        p.minV = p.maxV = dense[0].y;
+        for (const auto& q : dense) {
+            if (q.x < p.minU) p.minU = q.x;
+            if (q.x > p.maxU) p.maxU = q.x;
+            if (q.y < p.minV) p.minV = q.y;
+            if (q.y > p.maxV) p.maxV = q.y;
+        }
+        p.pts = std::move(dense);
+        polys.push_back(std::move(p));
     }
     if (polys.empty()) return;
+
+    const int blurR = 3;
+    const float pad = ((float)blurR + 1.0f) / (float)res;
 
     for (int y = 0; y < res; y++) {
         float v = ((float)y + 0.5f) / (float)res;
         for (int x = 0; x < res; x++) {
             float u = ((float)x + 0.5f) / (float)res;
-            bool inside = false;
             for (const auto& poly : polys) {
-                if (pointInPolygon(u, v, poly)) {
-                    inside = true;
+                if (u < poly.minU - pad || u > poly.maxU + pad ||
+                    v < poly.minV - pad || v > poly.maxV + pad)
+                    continue;
+                if (pointInPolygon(u, v, poly.pts)) {
+                    s.cpu[(size_t)y * (size_t)res + (size_t)x] = 255;
                     break;
                 }
             }
-            if (inside)
-                s.cpu[(size_t)y * (size_t)res + (size_t)x] = 255;
         }
     }
+
+    // 单次盒模糊 + 线性采样即可柔边; 两次会多一倍无意义开销
+    boxBlurR8(s.cpu, res, blurR);
 }
 
 bool anyCurvesForSlot(const std::vector<BezierCurve>& curves, Slot slot) {
@@ -131,6 +189,23 @@ bool anyCurvesForSlot(const std::vector<BezierCurve>& curves, Slot slot) {
             return true;
     }
     return false;
+}
+
+bool slotNeedsRasterize(const SlotState& s, const std::vector<BezierCurve>& curves,
+                        Slot slot, bool enabled, int res, size_t* outSig) {
+    if (!enabled) return false;
+    bool any = anyCurvesForSlot(curves, slot);
+    size_t sig = curveSignature(curves, slot) ^ (any ? 1u : 0u) ^ 0xB10Bu;
+    if (outSig) *outSig = sig;
+    if (!any) {
+        // 清空也算一次轻量更新; 不算重栅格化
+        return false;
+    }
+    const std::string& img = g_overlay.currentImage;
+    if (s.active && s.lastEnabled && s.lastCurveSig == sig &&
+        s.lastImage == img && s.res == res && s.srv)
+        return false;
+    return true;
 }
 
 SlotState& slotRef(Slot slot) {
@@ -156,7 +231,7 @@ bool sync(Slot slot, bool enabled, int resolution) {
     const auto& curves = g_overlay.currentCurves();
     bool any = anyCurvesForSlot(curves, slot);
     int res = std::clamp(resolution, 64, 512);
-    size_t sig = curveSignature(curves, slot) ^ (any ? 1u : 0u);
+    size_t sig = curveSignature(curves, slot) ^ (any ? 1u : 0u) ^ 0xB10Bu;
     const std::string& img = g_overlay.currentImage;
     if (s.active && s.lastEnabled && s.lastCurveSig == sig &&
         s.lastImage == img && s.res == res && s.srv) {
@@ -182,6 +257,51 @@ bool sync(Slot slot, bool enabled, int resolution) {
     s.lastImage = img;
     s.active = true;
     return true;
+}
+
+bool wouldRasterize(Slot slot, bool enabled, int resolution) {
+    if (!enabled || (int)slot < 0 || (int)slot >= (int)Slot::Count) return false;
+    if (!g_dx11.device) return false;
+    int res = std::clamp(resolution, 64, 512);
+    return slotNeedsRasterize(slotRef(slot), g_overlay.currentCurves(), slot, enabled, res, nullptr);
+}
+
+namespace {
+int s_prebakeIdx = 0;
+struct PrebakeJob { Slot slot; bool en; };
+void fillPrebakeJobs(PrebakeJob out[4]) {
+    const bool anyWater = hasWaterSurfaceCurves();
+    const bool anyGround = hasGroundSurfaceCurves();
+    const bool anySky = hasSkySurfaceCurves();
+    const bool anyObstacle = !anySky && hasObstacleCurves();
+    out[0] = { Slot::Ripple, anyWater };
+    out[1] = { Slot::Ground, anyGround };
+    out[2] = { Slot::Sky, anySky };
+    out[3] = { Slot::Obstacle, anyObstacle };
+}
+} // namespace
+
+void prebakeResetProgress() { s_prebakeIdx = 0; }
+
+bool prebakeProgressOne(int resolution) {
+    PrebakeJob jobs[4];
+    fillPrebakeJobs(jobs);
+    if (s_prebakeIdx >= 4) return false;
+    int i = s_prebakeIdx++;
+    double t0 = platformGetTime();
+    sync(jobs[i].slot, jobs[i].en, resolution);
+    if (jobs[i].en)
+        dbgPrint("[mask] prebake slot=%d en=1: %.1fms\n", i,
+                 (platformGetTime() - t0) * 1000.0);
+    return s_prebakeIdx < 4;
+}
+
+void prebakeForCurrentImage(int resolution) {
+    prebakeResetProgress();
+    double t0 = platformGetTime();
+    while (prebakeProgressOne(resolution)) {
+    }
+    dbgPrint("[mask] prebake 全部完成: %.1fms\n", (platformGetTime() - t0) * 1000.0);
 }
 
 bool active(Slot slot) {

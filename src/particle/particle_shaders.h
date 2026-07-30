@@ -1709,18 +1709,19 @@ vec2 fragToImageUv(){
 }
 
 // GL frag → 图片 UV; mode1=天空仅云雾内可见; mode2=障碍内天气不可见
-bool atmosAllows(uint pType){
-  if(uAtmosMode == 0) return true;
+// 返回连续覆盖率 [0,1], 供柔边淡出 (禁止硬 discard 锯齿)
+float atmosCoverage(uint pType){
+  if(uAtmosMode == 0) return 1.0;
   vec2 iu = fragToImageUv();
   bool inImg = iu.x >= 0.0 && iu.x <= 1.0 && iu.y >= 0.0 && iu.y <= 1.0;
-  bool hit = inImg && texture(uAtmosMask, clamp(iu, 0.0, 1.0)).r > 0.5;
+  float m = inImg ? texture(uAtmosMask, clamp(iu, 0.0, 1.0)).r : 0.0;
   if(uAtmosMode == 1){
-    if(pType != 11u) return true;
-    return hit;
+    if(pType != 11u) return 1.0;
+    return m;
   }
   // obstacle: 雪/雨/雹/电/云雾/烟花
-  if(pType!=6u && pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return true;
-  return !hit;
+  if(pType!=6u && pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return 1.0;
+  return 1.0 - m;
 }
 
 vec4 sampleAtlas(vec2 uv){
@@ -2506,12 +2507,14 @@ void renderFirework(inout vec3 rgb, inout float alpha){
 
 void main(){
     if(vLifeRatio<=0.0) discard;
-    if(!atmosAllows(vType)) discard;
+    float atmosW = atmosCoverage(vType);
+    if(atmosW < 0.002) discard;
 
     if(vType==13u){
         vec3 rgb; float a; renderFirework(rgb, a);
+        a *= atmosW;
         if(a < 0.004) discard;
-        fragColor = vec4(rgb, a); // additive SRC_ALPHA,ONE
+        fragColor = vec4(rgb * atmosW, a); // additive SRC_ALPHA,ONE
         return;
     }
 
@@ -2524,6 +2527,7 @@ void main(){
         else if(vType==9u) renderLightning(rgb, a);
         else if(vType==10u) renderFire(rgb, a);
         else volumetricRaymarch(rgb, a);
+        a *= atmosW;
         if(a < 0.004) discard;
         // 预乘 over (与蒸汽/烟 mesh 一致); 禁非预乘倾倒亮 rgb
         fragColor = vec4(rgb * a, a);
@@ -2533,7 +2537,7 @@ void main(){
     // 雪花: 翻滚时 pitch 负值翻转 UV, 体现双面面片
     vec4 tc = sampleAtlas(vUV);
     float lifeAlpha=smoothstep(0.0,0.1,vLifeRatio);
-    float a=tc.a*vColor.a*lifeAlpha;
+    float a=tc.a*vColor.a*lifeAlpha*atmosW;
     if(vType==6u){
         // 闪光特效: 轻微提亮 (不改外形)
         float sparkle = clamp(uTypeVfx[6].y, 0.0, 1.5);
@@ -2556,7 +2560,7 @@ void main(){
             col += tintCol() * vGlow * 0.30;
         }
         // additive SRC_ALPHA,ONE: 直通色×形状alpha; 贴图边必须已归零
-        fragColor=vec4(col, a);
+        fragColor=vec4(col * atmosW, a);
         return;
     } else {
         if(vAtlasColor != 0){
@@ -3060,17 +3064,17 @@ vec2 fragToImageUv(){
   return vec2(lx / max(uAtmosDisp.x, 1.0) + 0.5, ly / max(uAtmosDisp.y, 1.0) + 0.5);
 }
 
-bool atmosAllows(uint pType){
-  if(uAtmosMode == 0) return true;
+float atmosCoverage(uint pType){
+  if(uAtmosMode == 0) return 1.0;
   vec2 iu = fragToImageUv();
   bool inImg = iu.x >= 0.0 && iu.x <= 1.0 && iu.y >= 0.0 && iu.y <= 1.0;
-  bool hit = inImg && texture(uAtmosMask, clamp(iu, 0.0, 1.0)).r > 0.5;
+  float m = inImg ? texture(uAtmosMask, clamp(iu, 0.0, 1.0)).r : 0.0;
   if(uAtmosMode == 1){
-    if(pType != 11u) return true;
-    return hit;
+    if(pType != 11u) return 1.0;
+    return m;
   }
-  if(pType!=6u && pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return true;
-  return !hit;
+  if(pType!=6u && pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return 1.0;
+  return 1.0 - m;
 }
 
 vec3 hash33(vec3 p){p=fract(p*vec3(0.1031,0.1030,0.0973));p+=dot(p,p.yxz+19.19);return fract((p.xxy+p.yxx)*p.zyx)*2.0-1.0;}
@@ -4088,7 +4092,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
 
 void main(){
  if(vLifeRatio<=0.0)discard;
- if(!atmosAllows(vType)) discard;
+ float atmosW = atmosCoverage(vType);
+ if(atmosW < 0.002) discard;
  // 雨丝走全屏 FS; mesh 雨不画 (落地水花/水波也由全屏 rain FS 负责)
  if(vType==7u) discard;
  float endFade=smoothstep(0.0,0.1,vLifeRatio);
@@ -4104,6 +4109,7 @@ void main(){
   } else if(vType==15u || (vType==7u && vSplash>=1.5)){
    a *= gl_FrontFacing ? 0.78 : 0.35;
   }
+  a *= atmosW;
   // 云雾/烟雾: 预乘 over — 亮云 rgb 已是固有色, *a 得白软边 (禁止边缘灰 rgb 造成黑圈)
   if(vType==11u||vType==12u){
    vec3 col=clamp(rgb, 0.0, 1.0);
@@ -4113,11 +4119,11 @@ void main(){
   } else {
    if(a<0.004)discard;
    // 闪电: 非预乘, 配合 SRC_ALPHA,ONE 只乘一次 a
-   if(vType==9u) fragColor=vec4(rgb, clamp(a,0.0,1.0));
+   if(vType==9u) fragColor=vec4(rgb * atmosW, clamp(a,0.0,1.0));
    else fragColor=vec4(rgb*a, a);
   }
   return;
-}
+ }
 
  // 叶/瓣/冰雹等实体 atlas mesh
  vec2 uv=vUV;
@@ -4159,14 +4165,14 @@ void main(){
   col+=vec3(0.92,0.97,1.0)*spec; // 高光
   col=mix(col, col*vec3(0.70,0.78,0.92), crack);
   // 半透明感: alpha 随透光略降, 仍可挡
-  float a=clamp(vColor.a*endFade*(0.78+0.18*(1.0-trans*0.5)),0.0,1.0);
+  float a=clamp(vColor.a*endFade*(0.78+0.18*(1.0-trans*0.5))*atmosW,0.0,1.0);
   if(a<0.005)discard;
   fragColor=vec4(col*a,a);
   return;
  }
  if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 aa=uAtlasUVs[vTexIdx];uv=mix(aa.xy,aa.zw,uv);}
  vec4 tc=texture(uTextureAtlas,uv);
- float a=tc.a*vColor.a*endFade;
+ float a=tc.a*vColor.a*endFade*atmosW;
  if(a<0.005)discard;
  vec3 col;
  if(false){
@@ -4242,11 +4248,11 @@ vec2 fragToImageUv(){
   return vec2(lx / max(uAtmosDisp.x, 1.0) + 0.5, ly / max(uAtmosDisp.y, 1.0) + 0.5);
 }
 
-bool atmosObstacleBlocks(){
-  if(uAtmosMode != 2) return false;
+float atmosObstacleWeight(){
+  if(uAtmosMode != 2) return 1.0;
   vec2 iu = fragToImageUv();
-  if(iu.x < 0.0 || iu.x > 1.0 || iu.y < 0.0 || iu.y > 1.0) return false;
-  return texture(uAtmosMask, clamp(iu, 0.0, 1.0)).r > 0.5;
+  if(iu.x < 0.0 || iu.x > 1.0 || iu.y < 0.0 || iu.y > 1.0) return 1.0;
+  return 1.0 - texture(uAtmosMask, clamp(iu, 0.0, 1.0)).r;
 }
 
 // 图片 UV → GL 屏幕 UV (y=0 底)
@@ -4262,15 +4268,15 @@ vec2 imageUvToScreenUv(vec2 iu){
   return vec2(sx / max(uScreenSize.x, 1.0), 1.0 - sy / max(uScreenSize.y, 1.0));
 }
 
-bool groundMaskHit(vec2 imageUv){
-  if(uUseGroundMask == 0) return true;
-  return texture(uGroundMask, clamp(imageUv, 0.0, 1.0)).r > 0.5;
+float groundMaskCoverage(vec2 imageUv){
+  if(uUseGroundMask == 0) return 1.0;
+  return texture(uGroundMask, clamp(imageUv, 0.0, 1.0)).r;
 }
 
-bool waterMaskHit(vec2 imageUv){
-  if(uUseWaterMask == 0) return false;
-  if(imageUv.x < 0.0 || imageUv.x > 1.0 || imageUv.y < 0.0 || imageUv.y > 1.0) return false;
-  return texture(uWaterMask, clamp(imageUv, 0.0, 1.0)).r > 0.5;
+float waterMaskCoverage(vec2 imageUv){
+  if(uUseWaterMask == 0) return 0.0;
+  if(imageUv.x < 0.0 || imageUv.x > 1.0 || imageUv.y < 0.0 || imageUv.y > 1.0) return 0.0;
+  return texture(uWaterMask, clamp(imageUv, 0.0, 1.0)).r;
 }
 
 // GL 屏幕 UV (y=0 底) → 图片 UV; 优先水面变换 (避让用水面 map)
@@ -4350,8 +4356,8 @@ vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float stre
       for(int attempt=0; attempt<12; attempt++){
         float au = fract(hash21(vec2(id + 2.1 + float(attempt)*1.7, fk)));
         float av = fract(hash21(vec2(id + 5.3 + float(attempt)*2.3, fk + 1.9)));
-        if(!groundMaskHit(vec2(au, av))) continue;
-        if(waterMaskHit(vec2(au, av))) continue;
+        if(groundMaskCoverage(vec2(au, av)) < 0.15) continue;
+        if(waterMaskCoverage(vec2(au, av)) > 0.5) continue;
         vec2 suv = imageUvToScreenUv(vec2(au, av));
         px = suv.x;
         gY = suv.y;
@@ -4363,7 +4369,7 @@ vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float stre
       px = fract(hash21(vec2(id + 2.1, fk)) + lean * 0.08);
       gY = hash21(vec2(id + 5.3, fk + 1.9)) * 0.10;
       // 水面区域内不画假水花
-      if(waterMaskHit(screenGlUvToImageUv(vec2(px, gY)))) continue;
+      if(waterMaskCoverage(screenGlUvToImageUv(vec2(px, gY))) > 0.5) continue;
       // 暗部: 落点亮度<50% (与折射同一 top-down UV)
       if(uHasScene != 0){
         vec2 sUV = clamp(vec2(px, 1.0 - gY), 0.0, 1.0);
@@ -4404,7 +4410,8 @@ vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float stre
 }
 
 void main(){
-  if(atmosObstacleBlocks()) discard;
+  float atmosW = atmosObstacleWeight();
+  if(atmosW < 0.002) discard;
   vec2 frag = gl_FragCoord.xy;
   vec2 uv = frag / max(uScreenSize, vec2(1.0));
   float H = max(uScreenSize.y, 1.0);
@@ -4453,7 +4460,7 @@ void main(){
       vec2 fuv = (uMaskUvLocal != 0)
         ? vec2(uv.x, 1.0 - uv.y)
         : screenGlUvToImageUv(uv);
-      if(waterMaskHit(fuv)) gi = vec2(0.0);
+      gi *= (1.0 - waterMaskCoverage(fuv)); // 柔边淡出, 非硬切
     }
     float rainA = a;
     // 对比度: 默认约×2.4 (旧硬×4过大); 随水花大小可调
@@ -4496,16 +4503,16 @@ void main(){
       }
     }
     a = rainA + waterA;
-    a *= clamp(uOpacity, 0.0, 1.0);
+    a *= clamp(uOpacity, 0.0, 1.0) * atmosW;
     a = clamp(a, 0.0, 1.0);
     if(a < 0.01) discard;
     vec3 rainCol = (uUseCustomColor != 0) ? uRainColor : vec3(0.72, 0.80, 0.90);
-    float op = max(uOpacity, 0.001);
+    float op = max(uOpacity, 0.001) * atmosW;
     vec3 premul = rainCol * (rainA * op) + waterRgb * (waterA * op);
     fragColor = vec4(premul, a);
     return;
   }
-  a *= clamp(uOpacity, 0.0, 1.0);
+  a *= clamp(uOpacity, 0.0, 1.0) * atmosW;
   a = clamp(a, 0.0, 1.0);
   if(a < 0.01) discard;
   vec3 col = (uUseCustomColor != 0) ? uRainColor : vec3(0.78, 0.84, 0.92);

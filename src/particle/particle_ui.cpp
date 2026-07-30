@@ -2262,7 +2262,7 @@ void ParticleUI::ensureWaterRippleParticle() {
     }
 
     lastAppliedSettings_ = vec;
-    g_overlay.save(path);
+    // 不在此处 save: 热路径写盘会造成显示后卡顿; 配置已写入 imageParticles 内存
     dbgPrint("[particle] auto-added water ripple slot=%d (perspective=%.2f)\n",
              rippleIdx, ripple.vfxE);
 }

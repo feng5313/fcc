@@ -61,6 +61,13 @@ unsigned getCpuSoftBodyWorkerCount();
 /// 返回true表示物理已就绪，首帧即可显示带物理效果
 bool prepareFirstFramePhysics();
 
+/// 非阻塞启动首次 rebuild (hybrid 异步线程)。
+/// 可与粒子初始化等重活并行，随后再调用 prepareFirstFramePhysics 等待收尾。
+void kickFirstFramePhysics();
+
+/// 首帧 Present 后短暂忽略“仅 textureId 变化”的 rebuild, 防止出图后立刻被拍平再卡一枪
+void suppressTextureRebuildFrames(int frames);
+
 /// 每帧调用：物理步进 + 更新图片网格VBO
 void updateSoftBody(float dt);
 

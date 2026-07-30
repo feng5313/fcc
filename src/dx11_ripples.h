@@ -28,6 +28,9 @@ struct Params {
 /// 仅预编译水波 HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。
 int precompileShaders();
 
+/// 首帧 Present 前预热: 确保 shader/高度场已创建, 避免出图后首帧编译/建纹理卡顿
+void warmUpForFirstFrame();
+
 /// 当前帧是否应跑水波高度场 (「水波」或雨丝/冰雹冲击)
 bool shouldRun();
 

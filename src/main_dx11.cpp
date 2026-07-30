@@ -985,65 +985,160 @@ int main(int argc, char **argv) {
 
   // initSoftBodyRender() 已在 dx11Init 后调用（异步线程编译shader）
 
-  // ---- 粒子系统：懒加载（无粒子需求时完全跳过，避免无意义卡顿） ----
-  // ImGui 非线程安全，必须在主线程；不可在布料已Present后无条件阻塞初始化。
+  // ---- 粒子系统：全程异步（后台 GL 初始化；主线程分帧收尾 DX/设置）----
+  // 禁止在 Present 前/同帧同步 init（会卡 100ms+）。ImGui 面板仅主线程。
   GLFWwindow* glParticleCtx = nullptr;
   static bool s_particleInitDone = false;
   static ParticleDxInterop s_particleInterop;
-  auto ensureParticleSystem = [&](bool openPanel) -> bool {
-    // 上次失败也允许重试 (勿永久锁死 s_particleInitDone)
-    if (s_particleInitDone && particles::g_particleUI)
-      return true;
-    if (!s_particleInitDone)
-      s_particleInitDone = true;
-    dbgPrint("[fcc] >>> 粒子系统懒加载初始化\n");
-    double tPartInit = platformGetTime();
-    if (!glfwInit()) {
-      dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n");
-      s_particleInitDone = false;
-      return false;
-    }
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    if (!glParticleCtx)
-      glParticleCtx = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
-    bool ok = false;
-    if (glParticleCtx) {
-      glfwMakeContextCurrent(glParticleCtx);
-      if (imgl3wInit() == 0 && particles::initParticleUI(fbW, fbH)) {
-        dbgPrint("[fcc] 粒子系统初始化成功\n");
-        // RTX等NVIDIA: 零拷贝 GL↔DX11，避免全分辨率CPU回读卡在~120fps
-        if (particleInteropOpen(s_particleInterop))
-          dbgPrint("[fcc] 粒子DX互操作: 零拷贝启用\n");
-        ok = true;
-        const std::string& curPath = g_overlay.currentImage;
-        auto partIt = g_overlay.imageParticles.find(curPath);
-        if (partIt != g_overlay.imageParticles.end() && !partIt->second.empty()) {
-          particles::g_particleUI->applySettingsList(partIt->second);
-          dbgPrint("[fcc] 恢复粒子设置: slots=%zu\n", partIt->second.size());
-        } else if (openPanel) {
+  static uint32_t s_particleTex = 0;
+  static int s_particleTexW = 0, s_particleTexH = 0;
+  static bool s_particleTexIsStreaming = false;
+  // 0=idle 1=running 2=gl_ready 3=failed
+  static std::atomic<int> s_partAsync{0};
+  static std::atomic<bool> s_partWantPanel{false};
+  static std::atomic<bool> s_partWantWater{false};
+  static GLFWwindow* s_partAsyncCtx = nullptr;
+  static int s_partAsyncFbW = 0, s_partAsyncFbH = 0;
+  // 主线程收尾: 1=apply 2=interop 3=water/warmUp 4=done
+  static int s_partFinishStage = 0;
+
+  auto kickParticleInitAsync = [&](bool openPanel, bool wantWater) {
+    if (s_particleInitDone && particles::g_particleUI) {
+      if (openPanel) s_partWantPanel.store(true);
+      if (wantWater) s_partWantWater.store(true);
+      if (s_partFinishStage >= 4) {
+        if (wantWater && particles::g_particleUI)
+          particles::g_particleUI->ensureWaterRippleParticle();
+        if (openPanel && particles::g_particleUI && !particles::g_particleUI->isUIVisible())
           particles::g_particleUI->toggleUI();
-        }
-      } else {
+      } else if (s_partFinishStage == 0) {
+        s_partFinishStage = 1;
+      }
+      return;
+    }
+    if (openPanel) s_partWantPanel.store(true);
+    if (wantWater) s_partWantWater.store(true);
+    int st = s_partAsync.load();
+    if (st == 1 || st == 2) return; // 已在飞/待收尾
+    s_partAsyncFbW = fbW;
+    s_partAsyncFbH = fbH;
+    s_partAsync.store(1);
+    dbgPrint("[fcc] >>> 粒子系统异步初始化启动\n");
+    std::thread([]() {
+#ifdef _WIN32
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+      double t0 = platformGetTime();
+      if (!glfwInit()) {
+        dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n");
+        s_partAsync.store(3);
+        return;
+      }
+      glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+      glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+      glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+      glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+      GLFWwindow* win =
+          glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
+      glfwDefaultWindowHints();
+      if (!win) {
+        dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
+        s_partAsync.store(3);
+        return;
+      }
+      glfwMakeContextCurrent(win);
+      bool ok = (imgl3wInit() == 0 &&
+                 particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH));
+      glfwMakeContextCurrent(nullptr);
+      if (!ok) {
         dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
-        s_particleInitDone = false; // 允许下次再试
         FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
         if (ef) {
-          fprintf(ef, "\n---- initParticleUI FAILED ----\n");
+          fprintf(ef, "\n---- initParticleUI FAILED (async) ----\n");
           fclose(ef);
         }
+        glfwDestroyWindow(win);
+        s_partAsync.store(3);
+        return;
       }
-      glfwMakeContextCurrent(nullptr);
-    } else {
-      dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
-      s_particleInitDone = false;
+      s_partAsyncCtx = win;
+      s_partAsync.store(2);
+      dbgPrint("[fcc] 粒子系统异步GL就绪: %.0fms\n",
+               (platformGetTime() - t0) * 1000.0);
+    }).detach();
+  };
+
+  auto pumpParticleAsync = [&]() {
+    // 采纳后台 GL 上下文 (本帧只接入, 下帧再分档收尾, 避免叠加重活)
+    if (!s_particleInitDone && s_partAsync.load() == 2) {
+      glParticleCtx = s_partAsyncCtx;
+      s_partAsyncCtx = nullptr;
+      s_particleInitDone = true;
+      s_partFinishStage = 1;
+      s_partAsync.store(0);
+      dbgPrint("[fcc] 粒子系统接入主线程, 开始分帧收尾\n");
+      return;
     }
-    glfwDefaultWindowHints();
-    dbgPrint("[fcc] 粒子系统初始化耗时: %.0fms\n",
-             (platformGetTime() - tPartInit) * 1000);
-    return ok;
+    if (!s_particleInitDone || !glParticleCtx || !particles::g_particleUI)
+      return;
+    if (s_partFinishStage <= 0 || s_partFinishStage >= 4)
+      return;
+
+    glfwMakeContextCurrent(glParticleCtx);
+    if (s_partFinishStage == 1) {
+      double t0 = platformGetTime();
+      const std::string& curPath = g_overlay.currentImage;
+      auto partIt = g_overlay.imageParticles.find(curPath);
+      if (partIt != g_overlay.imageParticles.end() && !partIt->second.empty()) {
+        particles::g_particleUI->applySettingsList(partIt->second);
+        dbgPrint("[fcc] 异步收尾: 恢复粒子设置 slots=%zu (%.1fms)\n",
+                 partIt->second.size(), (platformGetTime() - t0) * 1000.0);
+      } else {
+        dbgPrint("[fcc] 异步收尾: 无预置粒子设置 (%.1fms)\n",
+                 (platformGetTime() - t0) * 1000.0);
+      }
+      s_partFinishStage = 2;
+    } else if (s_partFinishStage == 2) {
+      double t0 = platformGetTime();
+      static bool s_fboFuncsInitAsync = false;
+      if (!s_fboFuncsInitAsync) {
+        initFBOFuncs();
+        s_fboFuncsInitAsync = true;
+      }
+      int pw = (std::max)(1, g_dx11.width > 0 ? g_dx11.width : fbW);
+      int ph = (std::max)(1, g_dx11.height > 0 ? g_dx11.height : fbH);
+      if (particleInteropOpen(s_particleInterop))
+        dbgPrint("[fcc] 粒子DX互操作: 零拷贝启用\n");
+      if (s_particleInterop.available)
+        particleInteropEnsureSize(s_particleInterop, pw, ph);
+      if (!s_particleTex)
+        s_particleTex = dx11CreateColorTexture(pw, ph);
+      if (s_particleTex) {
+        s_particleTexW = pw;
+        s_particleTexH = ph;
+        s_particleTexIsStreaming = false;
+      }
+      dbgPrint("[fcc] 异步收尾: interop/RT %dx%d (%.1fms)\n", pw, ph,
+               (platformGetTime() - t0) * 1000.0);
+      s_partFinishStage = 3;
+    } else if (s_partFinishStage == 3) {
+      double t0 = platformGetTime();
+      const bool wantWater =
+          s_partWantWater.exchange(false) || hasWaterSurfaceCurves();
+      if (wantWater)
+        particles::g_particleUI->ensureWaterRippleParticle();
+#ifdef FCC_USE_DX11
+      if (dx11ripples::shouldRun())
+        dx11ripples::warmUpForFirstFrame();
+#endif
+      if (s_partWantPanel.exchange(false) &&
+          particles::g_particleUI && !particles::g_particleUI->isUIVisible())
+        particles::g_particleUI->toggleUI();
+      dbgPrint("[fcc] 异步收尾完成 (%.1fms)\n",
+               (platformGetTime() - t0) * 1000.0);
+      s_partFinishStage = 4;
+    }
+    glfwMakeContextCurrent(nullptr);
   };
 
   // ---- SR 超分辨率引擎 ----
@@ -1106,24 +1201,46 @@ int main(int argc, char **argv) {
           .currentIndex()); // 首图从像素缓存直接上传（预加载器已并行解码）
   double tLoadEnd = platformGetTime();
 
+  // 先写入合法 currentTime，再 kick 物理 rebuild（与后续壁纸适应/粒子init并行）
+  g_viewer.startTime = platformGetTime();
+  g_viewer.currentTime = g_viewer.startTime;
+  const bool canPrepPhys = g_viewer.dimsLoaded &&
+      !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic;
+  if (canPrepPhys)
+    kickFirstFramePhysics();
+
 #ifdef _WIN32
   // 首图尺寸已就绪后再做一次全屏适应（启动早期 naturalW 可能为 0）
   if (desktopWallpaperIsActive())
     desktopWallpaperApplyWindow();
 #endif
 
-  // 同步完成物理rebuild + GPU上传 + 首步物理步进
-  // 先写入合法 currentTime，避免 prepare 内 scale debounce 用 time=0 留下脏状态
-  g_viewer.startTime = platformGetTime();
-  g_viewer.currentTime = g_viewer.startTime;
-  if (g_viewer.dimsLoaded &&
-      !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic) {
+  // 粒子: 仅异步 kick，绝不阻塞 Present / prepare
+  {
+    bool needParticles = openParticle;
+    if (!needParticles && g_viewer.dimsLoaded) {
+      auto partIt = g_overlay.imageParticles.find(g_overlay.currentImage);
+      needParticles = partIt != g_overlay.imageParticles.end() &&
+                      !partIt->second.empty();
+    }
+    if (!needParticles && g_viewer.dimsLoaded && hasWaterSurfaceCurves())
+      needParticles = true;
+    if (needParticles) {
+      kickParticleInitAsync(openParticle, hasWaterSurfaceCurves());
+      dbgPrint("[启动] 粒子异步初始化已启动 (不阻塞出图)\n");
+    }
+  }
+
+  if (canPrepPhys) {
     prepareFirstFramePhysics();
 #ifdef FCC_USE_DX11
-    // 确保 prepare 里的 CS 写完 deform，再进入首帧 Present
     if (g_dx11.context)
       g_dx11.context->Flush();
+    // DX 水波资源可与粒子并行预热 (不依赖粒子 GL 就绪; 用保守半径)
+    if (hasWaterSurfaceCurves() || hasGroundSurfaceCurves())
+      dx11ripples::warmUpForFirstFrame();
 #endif
+    suppressTextureRebuildFrames(4);
   }
 
   double tTotalEnd = platformGetTime();
@@ -1155,18 +1272,7 @@ int main(int argc, char **argv) {
     // 主循环中会持续检查（插件加载后可能改变状态）
   }
 
-  // ---- 粒子系统：仅当首图本身带粒子或 --particle 时才在出图前初始化 ----
-  // 无粒子的图完全跳过，避免白白卡 ~100ms；按P/切到带粒子图时再懒加载
-  {
-    bool needParticles = openParticle;
-    if (!needParticles && g_viewer.dimsLoaded) {
-      auto partIt = g_overlay.imageParticles.find(g_overlay.currentImage);
-      needParticles = partIt != g_overlay.imageParticles.end() &&
-                      !partIt->second.empty();
-    }
-    if (needParticles)
-      ensureParticleSystem(openParticle);
-  }
+  // 粒子已异步 kick（与物理 prepare 并行）；主循环分帧收尾
 
   // ---- 文件关联：一次性清理旧版残留；「自动」开启时异步补全未关联类型 ----
   {
@@ -1294,19 +1400,15 @@ int main(int argc, char **argv) {
     // ── 剩余帧逻辑 (粒子/导航/渲染/物理/Present) ──
     try {
       double _tPreStart = platformGetTime();
-      // 粒子懒加载：按P或切到带粒子的图时再初始化（会卡一下，但不影响无粒子首图）
-      if (g_viewer.requestParticleInit && !s_particleInitDone) {
-        g_viewer.requestParticleInit = false;
+      // 粒子: 请求只 kick 异步线程；主线程每帧最多推进一档收尾 (禁同步阻塞)
+      if (g_viewer.requestParticleInit) {
         bool openPanel = g_viewer.requestParticlePanel;
-        g_viewer.requestParticlePanel = false;
-        ensureParticleSystem(openPanel);
-        // 初始化耗时不计入自适应物理步数
-        s_prevFrameTotal = 0;
-        s_lastFrameTime = platformGetTime();
-      } else {
+        bool wantWater = hasWaterSurfaceCurves();
         g_viewer.requestParticleInit = false;
         g_viewer.requestParticlePanel = false;
+        kickParticleInitAsync(openPanel, wantWater);
       }
+      pumpParticleAsync();
 
       // 延迟视频初始化（等待MPV插件异步加载完成）
       tryCompletePendingVideo();
@@ -1613,27 +1715,64 @@ int main(int argc, char **argv) {
       double t3DStart = platformGetTime();
       renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
 
-      // 水波/地面/天空/障碍 mask
+      // 水波/地面/天空/障碍 mask — 启动期已 prebake; 此处 sync 早退为主
       {
         const bool anyWater = hasWaterSurfaceCurves();
         const bool anyGround = hasGroundSurfaceCurves();
         const bool anySky = hasSkySurfaceCurves();
         const bool anyObstacle = !anySky && hasObstacleCurves();
-        fxcurvemask::sync(fxcurvemask::Slot::Ripple, anyWater);
-        fxcurvemask::sync(fxcurvemask::Slot::Ground, anyGround);
-        fxcurvemask::sync(fxcurvemask::Slot::Sky, anySky);
-        fxcurvemask::sync(fxcurvemask::Slot::Obstacle, anyObstacle);
-        // 有水面线框时自动补水波粒子 (如无); 清除仅在 deleteCurve 时触发
+        // 出图后前几帧禁止重栅格化 (prebake 已完成); 只更新启用/停用
+        static int s_maskQuietFrames = 3;
+        static std::string s_maskQuietImg;
+        if (g_overlay.currentImage != s_maskQuietImg) {
+          s_maskQuietImg = g_overlay.currentImage;
+          s_maskQuietFrames = 3;
+        }
+        const bool allowHeavy = (s_maskQuietFrames <= 0);
+        if (s_maskQuietFrames > 0) s_maskQuietFrames--;
+
+        struct MaskJob { fxcurvemask::Slot slot; bool en; };
+        const MaskJob jobs[] = {
+            { fxcurvemask::Slot::Ripple, anyWater },
+            { fxcurvemask::Slot::Ground, anyGround },
+            { fxcurvemask::Slot::Sky, anySky },
+            { fxcurvemask::Slot::Obstacle, anyObstacle },
+        };
+        if (!allowHeavy) {
+          // 安静期: 禁止 wouldRasterize/curveSignature (扫全曲线也很贵); 已 prebake 的保留
+          for (const auto& j : jobs) {
+            if (!j.en)
+              fxcurvemask::sync(j.slot, false);
+          }
+        } else {
+          int heavyLeft = 1;
+          for (const auto& j : jobs) {
+            if (!j.en) {
+              fxcurvemask::sync(j.slot, false);
+              continue;
+            }
+            const bool heavy = fxcurvemask::wouldRasterize(j.slot, true);
+            if (heavy && heavyLeft <= 0)
+              continue;
+            if (heavy) heavyLeft--;
+            fxcurvemask::sync(j.slot, true);
+          }
+        }
+        // 水面水波粒子: 异步收尾完成后再 ensure; 未就绪则只排队
         if (anyWater) {
-          ensureParticleSystem(false);
-          if (particles::g_particleUI)
+          if (particles::g_particleUI && s_partFinishStage >= 4)
             particles::g_particleUI->ensureWaterRippleParticle();
+          else {
+            s_partWantWater.store(true);
+            if (!particles::g_particleUI)
+              g_viewer.requestParticleInit = true;
+          }
         }
         // 同步地面/水面 mask → GL 雨帘
         // 假水花: 非水面区域保留; 水面区域避开 (DX 真水波), 两套可同屏共存
         const bool uvLocal = particles::g_particleUI &&
                              particles::g_particleUI->isImageAreaScope();
-        if (particles::g_particleSystem) {
+        if (particles::g_particleSystem && s_partFinishStage >= 4) {
           if (fxcurvemask::active(fxcurvemask::Slot::Ground)) {
             auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ground);
             particles::g_particleSystem->setGroundMask(
@@ -1677,9 +1816,8 @@ int main(int argc, char **argv) {
         }
       }
 
-      // Full-image ripples (jquery.ripples): distort+replace image+softbody RT before particle overlay.
-      // Must NOT be a particle FBO alpha blend cover.
-      if (dx11ripples::shouldRun()) {
+      // Full-image ripples: 粒子异步收尾完成后再跑 (依赖 emitter / warmUp)
+      if (s_partFinishStage >= 4 && dx11ripples::shouldRun()) {
         dx11ripples::Params rp;
         bool hasRippleEmitter = false;
         if (particles::g_particleSystem) {
@@ -1903,19 +2041,16 @@ int main(int argc, char **argv) {
       }
       tMesh = platformGetTime() - t3DStart;
 
-      // 粒子系统渲染
+      // 粒子系统渲染 (异步收尾完成前不碰 GL/DX, 避免出图后卡顿)
       double _tPartStart = platformGetTime();
       // 优先: WGL_NV_DX_interop2 零拷贝 (GL直接写DX共享纹理) → 可达接近无粒子帧率
       // 回退: FBO→PBO→CPU→streaming DX纹理 (旧路径, ~120fps上限)
-      static uint32_t s_particleTex = 0;
-      static int s_particleTexW = 0, s_particleTexH = 0;
       static uint8_t* s_particleBuf = nullptr;
       static int s_particleBufSize = 0;
-      static bool s_particleTexIsStreaming = false;
       static bool s_particleUseInteropFlip = false;
       static int s_overlayX = 0, s_overlayY = 0, s_overlayW = 0, s_overlayH = 0;
-      if (s_particleInitDone && particles::g_particleUI && glParticleCtx &&
-          particles::g_particleUI->isActive()) {
+      if (s_particleInitDone && s_partFinishStage >= 4 && particles::g_particleUI &&
+          glParticleCtx && particles::g_particleUI->isActive()) {
         int particleW = g_dx11.width;
         int particleH = g_dx11.height;
         if (particleW < 1) particleW = 1;
@@ -2175,9 +2310,9 @@ int main(int argc, char **argv) {
         updateFramePerfStats(perf);
         if (frameMs > 100.0) {
           s_slowFrameCount++;
-          dbgPrint("[帧时序] SLOW %.0fms (ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f 3d=%.1f pres=%.1f) #%d\n",
+          dbgPrint("[帧时序] SLOW %.0fms (ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f 3d=%.1f pres=%.1f) #%d\n",
                    frameMs, tUI * 1000.0, tHit * 1000.0, tVideo * 1000.0, tPlugin * 1000.0,
-                   tPhysics * 1000.0, t3D * 1000.0, tPresent * 1000.0, s_slowFrameCount);
+                   tPhysics * 1000.0, tMesh * 1000.0, tPart * 1000.0, t3D * 1000.0, tPresent * 1000.0, s_slowFrameCount);
         }
         // 3秒窗口累加均值（单帧常因精度显示成 0.0，掩盖音乐路径真实开销）
         static double s_fpsLogTime = 0;

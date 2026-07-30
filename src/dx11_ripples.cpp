@@ -280,7 +280,7 @@ float4 main(PS_IN i) : SV_Target {
     float m = 1.0;
     if (useMask > 0.5) {
         m = maskTex.Sample(sampMask, iuv).r;
-        if (m < 0.5) return plain;
+        if (m < 0.004) return plain; // 柔边: 近零才裁掉, 中间用 lerp
     }
 
     float p = saturate(perspective);
@@ -311,8 +311,11 @@ float4 main(PS_IN i) : SV_Target {
     float2 iuv2 = iuv + offset * perturbance;
     float4 bg = plain;
     bool sampleOk = all(iuv2 >= 0.0) && all(iuv2 <= 1.0);
-    if (sampleOk && useMask > 0.5)
-        sampleOk = maskTex.Sample(sampMask, iuv2).r >= 0.5;
+    float m2 = 1.0;
+    if (sampleOk && useMask > 0.5) {
+        m2 = maskTex.Sample(sampMask, iuv2).r;
+        sampleOk = m2 >= 0.004;
+    }
     if (sampleOk)
         bg = sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
 
@@ -458,7 +461,7 @@ bool ensureShaders() {
     g_dx11.device->CreateSamplerState(&sd, &s_samp);
 
     D3D11_SAMPLER_DESC sdMask = {};
-    sdMask.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sdMask.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; // 柔边 mask 需线性采样
     sdMask.AddressU = sdMask.AddressV = sdMask.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     g_dx11.device->CreateSamplerState(&sdMask, &s_sampMask);
 
@@ -764,6 +767,64 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf) {
 
 int precompileShaders() {
     return precompileShadersImpl();
+}
+
+void warmUpForFirstFrame() {
+    if (!g_dx11.device || !g_dx11.context) return;
+    double t0 = platformGetTime();
+    if (!ensureShaders()) return;
+
+    // 必须与 frame() 同一套分辨率启发式, 否则首帧会从 256 升到 512/1024 重建纹理 → 出图后巨卡
+    // UI 默认 vfxA≈0.30 → dropRadius≈8.6px; 若按 20px 预热会严重低估 res
+    ImageXform xf = makeImageXform();
+    float L = 1.0f;
+    if (xf.ok)
+        L = (std::max)(xf.dw, xf.dh);
+    else if (g_dx11.width > 0 && g_dx11.height > 0)
+        L = (float)(std::max)(g_dx11.width, g_dx11.height);
+
+    float radiusPx = 20.0f;
+    bool gotR = false;
+    if (particles::g_particleSystem) {
+        for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
+            const auto& e = particles::g_particleSystem->getEmitter(i);
+            if (e.emitRate <= 0.0f) continue;
+            if (e.type != particles::ParticleType::Ripple &&
+                e.type != particles::ParticleType::Splash)
+                continue;
+            float r = 20.0f * (e.vfxA / 0.70f);
+            if (!gotR || r < radiusPx) {
+                radiusPx = r;
+                gotR = true;
+            }
+        }
+    }
+    if (particles::g_particleUI) {
+        int st = particles::g_particleUI->selectedType();
+        if (st == (int)particles::ParticleType::Ripple ||
+            st == (int)particles::ParticleType::Splash) {
+            float a = 0.f, b = 0.f, c = 0.f, d = 0.f, e = 0.f;
+            particles::g_particleUI->ripplePanelVfx(a, b, c, d, e);
+            radiusPx = 20.0f * (a / 0.70f);
+        }
+    }
+    if (!gotR)
+        radiusPx = 5.0f; // 无 emitter 时保守小半径 → 预热到真实升档 res, 避免出图后重建
+    if (radiusPx < 0.5f) radiusPx = 0.5f;
+
+    float need = L * 7.0f / radiusPx;
+    int res = 256;
+    if (need >= 1500.0f) res = 1024;
+    else if (need >= 700.0f) res = 512;
+    ensureHeight((std::max)(64, res));
+
+    // 全屏场景拷贝目标也要预先建好 (captureScene 首调同样会卡)
+    if (g_dx11.width > 0 && g_dx11.height > 0)
+        ensureScene(g_dx11.width, g_dx11.height);
+
+    dbgPrint("[ripples] warmUp: %.1fms res=%d rad=%.1f scene=%dx%d L=%.0f\n",
+             (platformGetTime() - t0) * 1000.0, res, radiusPx,
+             g_dx11.width, g_dx11.height, L);
 }
 
 bool shouldRun() {

@@ -22,6 +22,7 @@
 
 #ifdef FCC_USE_DX11
 #include "softbody_gpu.h"
+#include "fx_curve_mask.h"
 #endif
 
 #include "platform_time.h"
@@ -31,6 +32,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -254,17 +256,51 @@ bool isSoftBodyGPUReady() {
 #endif
 }
 
+void kickFirstFramePhysics() {
+  if (!isSoftBodyGPUReady()) {
+    dbgPrint("[物理预初始化] kick 跳过: GPU未就绪\n");
+    return;
+  }
+  float physDt = 1.0f / (float)g_config.physicsFps;
+  double t0 = platformGetTime();
+  // 触发 hybrid 异步 rebuild / 同步 cloth rebuild；不在此等待
+  updateSoftBody(physDt);
+  dbgPrint("[物理预初始化] kick: %.1fms running=%d awaiting=%d gpuActive=%d\n",
+           (platformGetTime() - t0) * 1000.0,
+           (int)s_rebuildRunning.load(std::memory_order_acquire),
+           (int)s_awaitingAsyncRebuild, (int)s_gpuActive);
+}
+
+static int s_suppressTexRebuildFrames = 0;
+void suppressTextureRebuildFrames(int frames) {
+  s_suppressTexRebuildFrames = frames > 0 ? frames : 0;
+}
+
 bool prepareFirstFramePhysics() {
-  if (!isSoftBodyGPUReady())
-    return false;
+  // GPU 未就绪则短等, 禁止直接 return 导致首显无物理
+  {
+    double t0 = platformGetTime();
+    while (!isSoftBodyGPUReady()) {
+      if (platformGetTime() - t0 > 0.5) {
+        dbgPrint("[物理预初始化] GPU未就绪, 跳过\n");
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  }
 
   float physDt = 1.0f / (float)g_config.physicsFps;
+  double tPrep = platformGetTime();
 
-  // 1. 触发首次rebuild (同步cloth同帧完成upload；hybrid走异步)
-  updateSoftBody(physDt);
+  // 1. 若尚未 kick，在此触发 rebuild
+  if (!s_rebuildRunning.load(std::memory_order_acquire) &&
+      !s_gpuActive && !s_awaitingAsyncRebuild) {
+    updateSoftBody(physDt);
+  }
 
 #ifdef FCC_USE_DX11
-  // 2. 等待异步rebuild线程完成(仅hybrid)
+  // 2. 等待异步rebuild; 空闲时推进 mask 预烘焙, 避免出图后首帧再烤
+  fxcurvemask::prebakeResetProgress();
   if (s_rebuildRunning.load(std::memory_order_acquire)) {
     double tStart = platformGetTime();
     while (s_rebuildRunning.load(std::memory_order_acquire)) {
@@ -272,20 +308,31 @@ bool prepareFirstFramePhysics() {
         dbgPrint("[物理预初始化] rebuild等待超时\n");
         return false;
       }
+      // 有待烤 mask 就干活, 否则短睡
+      if (fxcurvemask::prebakeProgressOne())
+        continue;
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    dbgPrint("[物理预初始化] 等待rebuild: %.1fms\n",
+             (platformGetTime() - tStart) * 1000.0);
+  }
+  // rebuild 已结束或本来就是同步 cloth: 把剩余 mask 烤完
+  while (fxcurvemask::prebakeProgressOne()) {
   }
 
   // 3. 清除deform countdown
   s_deformClearCountdown = 0;
 
   // 4. 处理rebuild结果+上传GPU+首次物理步进
+  double tStep = platformGetTime();
   updateSoftBody(physDt);
-
   bool ready = s_gpuActive;
-  dbgPrint("[物理预初始化] 同步完成, gpuActive=%d\n", (int)ready);
+  dbgPrint("[物理预初始化] 收尾步进: %.1fms gpuActive=%d 总计: %.1fms\n",
+           (platformGetTime() - tStep) * 1000.0, (int)ready,
+           (platformGetTime() - tPrep) * 1000.0);
   return ready;
 #else
+  (void)tPrep;
   return true;
 #endif
 }
@@ -501,9 +548,17 @@ bool checkSoftBodyRebuild() {
 
   bool textureChanged = (g_viewer.textureId != s_lastTextureId);
   if (textureChanged) {
-    s_lastTextureId = g_viewer.textureId;
-    needRebuild = true;
+    // 出图后几帧: 插件/封面同步可能改 textureId, 若因此 rebuild 会拍平网格+异步重算 → 出图后卡顿
+    if (s_suppressTexRebuildFrames > 0 && !imgChanged) {
+      s_lastTextureId = g_viewer.textureId;
+      textureChanged = false;
+    } else {
+      s_lastTextureId = g_viewer.textureId;
+      needRebuild = true;
+    }
   }
+  if (s_suppressTexRebuildFrames > 0)
+    s_suppressTexRebuildFrames--;
 
   if (needRebuild) {
     // 立即清除GPU deform buffer，防止异步rebuild期间VS着色器

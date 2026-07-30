@@ -1262,19 +1262,24 @@ void ParticleSystem::setGroundMask(const uint8_t* r8, int res,
         clearGroundMask();
         return;
     }
-    // 仅缓存 CPU; 纹理在粒子 GL 上下文 flushMaskTextures 时上传
-    size_t n = (size_t)res * (size_t)res;
-    groundMaskCpu_.assign(r8, r8 + n);
-    groundMaskRes_ = res;
+    // 变换每帧更新; 像素仅变化时拷贝/标记脏 (避免显示后每帧 GL 上传卡顿)
     groundMaskCenterX_ = centerX;
     groundMaskCenterY_ = centerY;
     groundMaskDispW_ = dispW > 1.0f ? dispW : 1.0f;
     groundMaskDispH_ = dispH > 1.0f ? dispH : 1.0f;
     groundMaskCosR_ = cosR;
     groundMaskSinR_ = sinR;
-    groundMaskActive_ = true;
     maskUvLocal_ = uvLocal;
-    groundMaskDirty_ = true;
+    size_t n = (size_t)res * (size_t)res;
+    bool same = groundMaskActive_ && groundMaskRes_ == res &&
+                groundMaskCpu_.size() == n &&
+                std::memcmp(groundMaskCpu_.data(), r8, n) == 0;
+    if (!same) {
+        groundMaskCpu_.assign(r8, r8 + n);
+        groundMaskRes_ = res;
+        groundMaskDirty_ = true;
+    }
+    groundMaskActive_ = true;
 }
 
 void ParticleSystem::setWaterMask(const uint8_t* r8, int res,
@@ -1284,18 +1289,23 @@ void ParticleSystem::setWaterMask(const uint8_t* r8, int res,
         clearWaterMask();
         return;
     }
-    size_t n = (size_t)res * (size_t)res;
-    waterMaskCpu_.assign(r8, r8 + n);
-    waterMaskRes_ = res;
     waterMaskCenterX_ = centerX;
     waterMaskCenterY_ = centerY;
     waterMaskDispW_ = dispW > 1.0f ? dispW : 1.0f;
     waterMaskDispH_ = dispH > 1.0f ? dispH : 1.0f;
     waterMaskCosR_ = cosR;
     waterMaskSinR_ = sinR;
-    waterMaskActive_ = true;
     maskUvLocal_ = uvLocal;
-    waterMaskDirty_ = true;
+    size_t n = (size_t)res * (size_t)res;
+    bool same = waterMaskActive_ && waterMaskRes_ == res &&
+                waterMaskCpu_.size() == n &&
+                std::memcmp(waterMaskCpu_.data(), r8, n) == 0;
+    if (!same) {
+        waterMaskCpu_.assign(r8, r8 + n);
+        waterMaskRes_ = res;
+        waterMaskDirty_ = true;
+    }
+    waterMaskActive_ = true;
 }
 
 void ParticleSystem::clearAtmosMask() {
@@ -1312,18 +1322,23 @@ void ParticleSystem::setAtmosMask(const uint8_t* r8, int res, int mode,
         clearAtmosMask();
         return;
     }
-    size_t n = (size_t)res * (size_t)res;
-    atmosMaskCpu_.assign(r8, r8 + n);
-    atmosMaskCpuRes_ = res;
     atmosMaskCenterX_ = centerX;
     atmosMaskCenterY_ = centerY;
     atmosMaskDispW_ = dispW > 1.0f ? dispW : 1.0f;
     atmosMaskDispH_ = dispH > 1.0f ? dispH : 1.0f;
     atmosMaskCosR_ = cosR;
     atmosMaskSinR_ = sinR;
-    atmosMaskMode_ = mode;
     maskUvLocal_ = uvLocal;
-    atmosMaskDirty_ = true;
+    size_t n = (size_t)res * (size_t)res;
+    bool same = atmosMaskMode_ == mode && atmosMaskCpuRes_ == res &&
+                atmosMaskCpu_.size() == n &&
+                std::memcmp(atmosMaskCpu_.data(), r8, n) == 0;
+    if (!same) {
+        atmosMaskCpu_.assign(r8, r8 + n);
+        atmosMaskCpuRes_ = res;
+        atmosMaskDirty_ = true;
+    }
+    atmosMaskMode_ = mode;
 }
 
 void ParticleSystem::flushMaskTextures() {
