@@ -258,28 +258,27 @@ void updateMousePassthrough(bool mouseOnImage) {
 }
 
 // 更新窗口交互区域: 图片+信息栏+面板, 区域外鼠标穿透
-// SetWindowRgn设置含阴影的视觉区域（保持阴影像素可见）
-// s_interactiveRgn保存不含阴影的精确交互区域（WM_NCHITTEST用它让阴影透穿）
+// SetWindowRgn设置窗口命中区域（DComp窗口同时也裁剪渲染，因此须含阴影）
 void updateWindowHitRegion() {
     if (!g_hwnd) return;
 
-    // hitRgn: 精确交互区域（不含阴影）— 用于鼠标命中判断
     HRGN hitRgn = CreateRectRgn(0, 0, 0, 0);
 
-    // ── 图片区域（精确，不含阴影）──
+    // 图片区域（含阴影——SetWindowRgn在DComp窗口同时裁剪渲染和命中）
     if (g_viewer.dimsLoaded) {
         float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
         float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
         float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
         float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+        float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
         float rad = g_viewer.rotation * 3.14159265f / 180.0f;
         float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
         float bbHalfW = halfW * c + halfH * s;
         float bbHalfH = halfW * s + halfH * c;
-        int x1 = std::max(0, (int)(cx - bbHalfW));
-        int y1 = std::max(0, (int)(cy - bbHalfH));
-        int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW));
-        int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH));
+        int x1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
+        int y1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
+        int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
+        int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
         if (x2 > x1 && y2 > y1) {
             HRGN imgRgn = CreateRectRgn(x1, y1, x2, y2);
             CombineRgn(hitRgn, hitRgn, imgRgn, RGN_OR);
@@ -410,9 +409,7 @@ void updateWindowHitRegion() {
     bool desktopFullScreen = desktopWallpaperIsActive();
     bool forceFullScreen = particleFullScreen || desktopFullScreen;
 
-    // 2. 更新 s_interactiveRgn（精确交互区域，不含阴影）
-    //    DComp窗口渲染独立于SetWindowRgn，SetWindowRgn仅控制鼠标命中
-    //    因此hitRgn不含阴影→阴影区域鼠标透穿，但阴影通过DComp正常显示
+    // 2. 更新 s_interactiveRgn（与 SetWindowRgn 一致，供fccIsPointInteractive使用）
     if (s_interactiveRgn) DeleteObject(s_interactiveRgn);
     HRGN targetRgn;
     if (forceFullScreen) {
