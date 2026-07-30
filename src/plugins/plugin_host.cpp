@@ -2952,7 +2952,10 @@ void PluginHost::setBassBurstDrive(float intensity01, float remainSec) {
 
 float PluginHost::bassBurstEmitMult() const {
     if (m_bassBurstRemain <= 0.0f) return 1.0f;
-    return 2.0f + 14.0f * m_bassBurstIntensity;
+    // 树叶/花瓣等数量与发射率:
+    //   低音力度较低 (t=0): 原×2 → ×3 → ×6
+    //   低音力度最高 (t=1): 原×16 → ×2 → ×32
+    return 6.0f + 26.0f * m_bassBurstIntensity;
 }
 
 // ---- Physics plugin hooks ----

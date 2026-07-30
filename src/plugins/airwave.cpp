@@ -837,7 +837,7 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_currentMult = eventBoost;
 
     // 粒子/水波驱动: 爆发窗口内按 live bassRatio → intensity01
-    // t = clamp((bassRatio - 2.5) / 5, 0, 1) → emitMult 2..16
+    // t = clamp((bassRatio - 2.5) / 5, 0, 1) → emitMult 6..32
     // 仅在窗口开着或需要清零时回调，避免每帧跨 DLL 写 0
     auto* host = (const FccHostApi*)m_hostApi;
     if (host && host->set_bass_burst_drive) {

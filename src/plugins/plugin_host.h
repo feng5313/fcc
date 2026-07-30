@@ -217,7 +217,7 @@ public:
     void setBassBurstDrive(float intensity01, float remainSec);
     float bassBurstIntensity() const { return m_bassBurstIntensity; }
     float bassBurstRemain() const { return m_bassBurstRemain; }
-    // 1 when idle; 2..16 while bass-burst window active
+    // 1 when idle; 6..32 while bass-burst window active
     float bassBurstEmitMult() const;
 
     // ---- v4: Physics plugin hooks ----
