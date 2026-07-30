@@ -21,6 +21,7 @@
 // ── 全局变量定义 ──
 std::vector<FontFamily> g_fontFamilies;
 float g_lyricsDisplayHeight = 0.0f;
+float g_lyricsDisplayX1 = 0.0f, g_lyricsDisplayX2 = 0.0f;
 
 // ── 后台扫描状态 ──
 struct PendingFont {

@@ -31,6 +31,8 @@ ImFont* getUIFont();
 
 // 歌词显示区域的实际高度（动态计算，供窗口裁剪区域使用）
 extern float g_lyricsDisplayHeight;
+// 歌词显示区域的实际水平范围（动态计算，供窗口命中区域精确匹配歌词文字）
+extern float g_lyricsDisplayX1, g_lyricsDisplayX2;
 
 // ── 异步字体扫描 ──
 

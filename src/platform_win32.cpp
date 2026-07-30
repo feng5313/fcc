@@ -317,12 +317,13 @@ void updateWindowHitRegion() {
             HRGN panel = CreateRectRgn((int)panelX, (int)panelY, (int)(panelX + panelW), (int)(panelY + panelH));
             CombineRgn(hitRgn, hitRgn, panel, RGN_OR);
             DeleteObject(panel);
-            // 歌词区域：仅当歌词实际显示时，宽度限制在图片范围内（与面板同宽）
+            // 歌词区域：仅当歌词实际显示时，宽度精确匹配歌词文字渲染范围
             if (g_lyricsDisplayHeight > 0.0f) {
                 int lyricTop = std::max(0, (int)(panelY - 10.0f - g_lyricsDisplayHeight));
                 int lyricBot = std::min((int)g_viewer.screenH, (int)(panelY - 10.0f));
                 if (lyricBot > lyricTop) {
-                    HRGN lyric = CreateRectRgn((int)panelX, lyricTop, (int)(panelX + panelW), lyricBot);
+                    HRGN lyric = CreateRectRgn((int)g_lyricsDisplayX1, lyricTop,
+                                               (int)g_lyricsDisplayX2, lyricBot);
                     CombineRgn(hitRgn, hitRgn, lyric, RGN_OR);
                     DeleteObject(lyric);
                 }

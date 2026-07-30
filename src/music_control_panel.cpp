@@ -1518,9 +1518,9 @@ void renderMusicLyrics() {
     auto& v = g_viewer;
 
     // 仅在音乐模式且歌词开关开启时渲染
-    if (!v.isMusic || !media::available()) { g_lyricsDisplayHeight = 0; return; }
-    if (!s_lyricsVisible) { g_lyricsDisplayHeight = 0; return; }
-    if (!media::musicLyricsHas()) { g_lyricsDisplayHeight = 0; return; }
+    if (!v.isMusic || !media::available()) { g_lyricsDisplayHeight = 0; g_lyricsDisplayX1 = g_lyricsDisplayX2 = 0; return; }
+    if (!s_lyricsVisible) { g_lyricsDisplayHeight = 0; g_lyricsDisplayX1 = g_lyricsDisplayX2 = 0; return; }
+    if (!media::musicLyricsHas()) { g_lyricsDisplayHeight = 0; g_lyricsDisplayX1 = g_lyricsDisplayX2 = 0; return; }
 
     // 获取当前播放位置
     double pos = media::position();
@@ -1540,7 +1540,7 @@ void renderMusicLyrics() {
     curLine = trimStr(curLine);
     nextLine = trimStr(nextLine);
 
-    if (curLine.empty() && nextLine.empty()) return;
+    if (curLine.empty() && nextLine.empty()) { g_lyricsDisplayHeight = 0; g_lyricsDisplayX1 = g_lyricsDisplayX2 = 0; return; }
 
     // ── 位置计算（与 renderMusicControlPanel 完全一致）──
     // 图片底部 = 面板顶部。封面尺寸未就绪时贴屏幕底，避免出现在正中。
@@ -1635,11 +1635,35 @@ void renderMusicLyrics() {
 
     ImGui::PopFont();
 
-    // 计算歌词区域实际高度（供窗口裁剪区域使用）
+    // 计算歌词区域实际高度+水平范围（供窗口命中区域精确匹配）
     float topY = curY;
     if (!nextLine.empty()) topY = std::min(topY, nextY);
     float actualH = (lyricsBottomY - topY) + 10.0f;  // 含gap+阴影余量
     g_lyricsDisplayHeight = std::max(actualH, 30.0f);
+
+    // 精确水平范围：取当前行和下一行的文字实际渲染边界（含阴影偏移余量）
+    {
+        float minX = 1e30f, maxX = -1e30f;
+        if (!curLine.empty()) {
+            ImVec2 ts = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, curLine.c_str());
+            float x = imgCX - ts.x * 0.5f;
+            minX = std::min(minX, x - 3.0f);
+            maxX = std::max(maxX, x + ts.x + 3.0f);
+        }
+        // 重新获取下一行的字体大小（在PushFont/PopFont之后需用fontSize而非nextFontSize计算）
+        if (!nextLine.empty()) {
+            ImVec2 ts = font->CalcTextSizeA(nextFontSize, FLT_MAX, 0.0f, nextLine.c_str());
+            float x = imgCX - ts.x * 0.5f;
+            minX = std::min(minX, x - 3.0f);
+            maxX = std::max(maxX, x + ts.x + 3.0f);
+        }
+        if (minX < 1e29f && maxX > -1e29f) {
+            g_lyricsDisplayX1 = minX;
+            g_lyricsDisplayX2 = maxX;
+        } else {
+            g_lyricsDisplayHeight = 0; // 无实际歌词内容
+        }
+    }
 
     // 歌词变化时触发重绘
     v.needsUpdate = true;
