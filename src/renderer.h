@@ -30,6 +30,12 @@ void renderFrame();
 /// 是否重建 ImGui（与显示帧解耦）。默认上限 120fps，且不超过主循环 FPS。
 bool shouldRebuildImGui(double now, double minIntervalSec = 1.0 / 120.0);
 
+/// 信息栏右上角"退出"按钮的屏幕矩形（仅当信息栏可见时有效）。
+/// 由 renderFrame() 写入，由 input_handler.cpp 在鼠标点击时读取。
+/// 字段：x1,y1,x2,y2；valid 表示本帧是否实际渲染了按钮。
+struct InfoBarCloseBtnRect { float x1=0, y1=0, x2=0, y2=0; bool valid=false; };
+extern InfoBarCloseBtnRect g_infoBarCloseBtn;
+
 /// 渲染视频帧到 GL 纹理（管理暂存/显示纹理交换）
 void renderVideoFrame();
 

@@ -1832,6 +1832,28 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     return;
   }
 
+  // 信息栏右上角"退出"按钮：左键点击退出程序
+  // 拦截此区域的点击，不进入图片拖拽/单击逻辑
+  {
+    bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    bool onCloseBtn = g_infoBarCloseBtn.valid &&
+                      cursorPos.x >= (long)g_infoBarCloseBtn.x1 &&
+                      cursorPos.x <= (long)g_infoBarCloseBtn.x2 &&
+                      cursorPos.y >= (long)g_infoBarCloseBtn.y1 &&
+                      cursorPos.y <= (long)g_infoBarCloseBtn.y2;
+    if (onCloseBtn) {
+      // 点击释放时退出（避免按住时误触发）
+      if (!lmbDownNow && v.lmbWasDown) {
+        dbgPrint("[退出] 信息栏退出按钮被点击\n");
+        v.shouldExit = true;
+      }
+      // 在按钮区域：更新按键状态并阻止后续拖拽逻辑
+      v.lmbWasDown = lmbDownNow;
+      v.mouseOnImage = false;
+      return;
+    }
+  }
+
   // 图像拖拽 — 全图布料模式下同样更新offsetX/offsetY
   // 全图布料物理变形由updateSoftBody中的速度力驱动（叠加在位移之上）
   if (v.isDragging) {

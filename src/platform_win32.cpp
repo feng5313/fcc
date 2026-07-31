@@ -264,6 +264,14 @@ void updateWindowHitRegion() {
 
     HRGN hitRgn = CreateRectRgn(0, 0, 0, 0);
 
+    // 顶部信息栏触发条：始终存在（即使信息栏隐藏），
+    // 保证鼠标移到屏幕顶部时能被检测到 → 触发显示信息栏
+    {
+        HRGN topStrip = CreateRectRgn(0, 0, (int)g_viewer.screenW, 8);
+        CombineRgn(hitRgn, hitRgn, topStrip, RGN_OR);
+        DeleteObject(topStrip);
+    }
+
     // 图片区域（含阴影——SetWindowRgn在DComp窗口同时裁剪渲染和命中）
     if (g_viewer.dimsLoaded) {
         float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;

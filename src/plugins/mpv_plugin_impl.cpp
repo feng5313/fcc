@@ -498,7 +498,6 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     const uint64_t epochAtStart = h->prefetchEpoch.load(std::memory_order_acquire);
     VideoPlayer* vp = nullptr;
     uint64_t myLoadId = 0;
-    bool needRecreate = false; // Option A：复用槽持有不同文件时重建实例
     {
         std::unique_lock<std::mutex> lk(h->poolMu);
         if (h->workerStop.load(std::memory_order_acquire) || !h->inited) return;
@@ -543,24 +542,6 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
         myLoadId = ++h->slots[slot].loadId;
         h->slots[slot].state = SlotState::Loading;
         h->slots[slot].path = path;
-
-        // Option A (串帧根因修复)：若复用的槽 vp 之前持有 *另一个* 文件，
-        // mpv 的内部 VO/解码器/render_context 即便经过 stopRenderThread +
-        // invalidatePublishedSW + loadfile 仍可能短暂保留旧文件 B 的纹理。
-        // 新文件 D 的首个 VIDEO_RECONFIG 触发后，mpv_render_context_render
-        // 可能仍把 B 的像素写入我们的 triple buffer——而所有元数据闸门
-        // （filename / m_loadedPath / m_sawFirstReconfigAfterLoad）此时都
-        // 反映 D，无法分辨。结果是 D 的 epoch 被盖在 B 的像素上，后续切换
-        // 时 B 帧闪现（"被跳过的视频帧后插在另外两个视频之间"）。
-        // 唯一可靠的修复：复用槽加载不同文件前，彻底 shutdown + 重建实例，
-        // 保证 mpv 内部状态完全干净。仅复用「同路径」或「从未加载」的槽
-        // 才允许直接 loadFile（秒切回刚被 demote 的同文件不受影响）。
-        const std::string prevPath = vp->currentPath();
-        needRecreate = !prevPath.empty() && prevPath != path;
-        if (needRecreate) {
-            dbgPrint("[视频] 复用槽残留不同文件 (was=%s, new=%s) — 重建实例杜绝串帧\n",
-                     prevPath.c_str(), path.c_str());
-        }
     }
 
     if (!vp || h->workerStop.load(std::memory_order_acquire) ||
@@ -573,63 +554,14 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
         return;
     }
 
-    // 重建实例：锁外执行（shutdown/init 会 join 渲染线程，不能持 poolMu）。
-    // 重建后 vp 指针改变；完成后必须按 loadId 在池中重新定位（与原 vp 回查
-    // 同样的语义，见下方 findSlotIndexByVp）。
-    if (needRecreate) {
-        VideoPlayer* newVp = nullptr;
-        try {
-            // 先停旧实例（释放文件句柄、渲染线程、IMM 通知），不能简单 delete
-            // 否则 mpv_render_context/IMM 析构在线程外触发断言。
-            vp->shutdown();
-            // 旧实例 delete 安全：shutdown 后无渲染线程、无 mpv_wait_event 持有者
-            delete vp;
-            vp = nullptr;
-            // 新建 + init（standby=true → 普通优先级渲染线程、缩 demux）
-            newVp = new VideoPlayer();
-            if (!newVp->init(h->useDx11, true)) {
-                dbgPrint("[视频] 复用槽重建 init 失败\n");
-                delete newVp;
-                newVp = nullptr;
-            }
-        } catch (...) {
-            dbgPrint("[视频] 复用槽重建异常\n");
-            if (newVp) { try { newVp->shutdown(); } catch (...) {} delete newVp; newVp = nullptr; }
-        }
-        if (!newVp) {
-            // 重建失败：作废槽位，避免 vp 悬空
-            std::lock_guard<std::mutex> lk(h->poolMu);
-            const int slotIdx = findSlotIndexByVp(h, vp);
-            if (slotIdx >= 0) {
-                h->slots[slotIdx].vp = nullptr;
-                h->slots[slotIdx].state = SlotState::Idle;
-                h->slots[slotIdx].path.clear();
-                h->slots[slotIdx].loadId++;
-            }
-            return;
-        }
-        // 把新实例挂回原槽（按 loadId 定位，防驱逐移动下标）
-        std::unique_lock<std::mutex> lk(h->poolMu);
-        int slotIdx = -1;
-        for (int i = 0; i < (int)h->slots.size(); ++i) {
-            if (h->slots[i].loadId == myLoadId && h->slots[i].state == SlotState::Loading) {
-                slotIdx = i; break;
-            }
-        }
-        const bool stale =
-            slotIdx < 0 ||
-            h->workerStop.load(std::memory_order_acquire) ||
-            epochAtStart != h->prefetchEpoch.load(std::memory_order_relaxed) ||
-            h->slots[slotIdx].path != path;
-        if (stale) {
-            lk.unlock();
-            try { newVp->shutdown(); } catch (...) {}
-            delete newVp;
-            return;
-        }
-        h->slots[slotIdx].vp = newVp;
-        vp = newVp;
-    }
+    // Option A 重建已移除：复用槽加载不同文件时不再 shutdown+new VideoPlayer，
+    // 避免每次预读都付出 mpv_create+init (~50-150ms) → 快速←→ 时队列堆积 → 卡顿。
+    // 串帧防御改由 VideoPlayer 内部的五道 publish-time 闸门承担（原子
+    // m_sawFirstReconfigAfterLoad + m_loadedPath==m_currentPath + mpv filename
+    // basename 校验 + invalidatePublishedSW 物理清空 + pathEpoch 校验）。
+    // 预读槽即便短暂持有旧文件残留像素，也仅写进自己的 triple buffer，
+    // 而预读槽不是活跃槽，其像素从不被主线程 blit——只有 promote 后的活跃槽
+    // 才会走 copyLatestSW/renderToSW，此时它的 path 已与新文件一致。
 
     // 锁外 loadFile。驱逐可能移动槽下标，完成后必须按 vp 回查。
     vp->setStandbyMode(true);

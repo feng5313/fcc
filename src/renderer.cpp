@@ -88,6 +88,9 @@ render::MeshHandle g_mesh = render::INVALID_MESH;
 GLFWwindow* g_window = nullptr;
 #endif
 
+// 信息栏退出按钮矩形（每帧由 renderFrame 更新）
+InfoBarCloseBtnRect g_infoBarCloseBtn;
+
 // ============================================================================
 // MVP 构建
 // ============================================================================
@@ -215,6 +218,14 @@ void updateViewerFrameLogic() {
             v.offsetY += dy * lerp;
         }
         v.needsUpdate = true;
+    }
+
+    // 信息栏：鼠标移到屏幕顶部信息栏区域时显示（即使隐藏也会显示）
+    // 触发区高度覆盖整个信息栏(32px)，鼠标停留在信息栏上时保持显示
+    constexpr float kInfoBarHoverTriggerH = 32.0f;
+    if (v.lastMouseY >= 0 && v.lastMouseY < kInfoBarHoverTriggerH &&
+        v.lastMouseX >= 0 && v.lastMouseX < v.screenW) {
+        v.showInfoBar();
     }
 
     // 信息栏自动隐藏
@@ -440,7 +451,43 @@ void renderFrame() {
         ImGui::TextUnformatted(center);
         ImGui::PopFont();
 
+        // 右上角"退出"按钮（大叉 ✕）：红色 X 图标，鼠标悬停高亮，点击退出程序
+        {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            // 按钮尺寸跟随信息栏高度（信息栏高 32px，按钮 24x24 居中）
+            float btnSize = 24.0f;
+            float pad = 6.0f;
+            float bx2 = v.screenW - pad;             // 右边
+            float by2 = 32.0f * 0.5f + btnSize * 0.5f; // 垂直居中于信息栏
+            float bx1 = bx2 - btnSize;
+            float by1 = by2 - btnSize;
+            // 悬停检测：使用 imgui 的全局鼠标位置（不受 NoInputs 影响）
+            ImVec2 mp = ImGui::GetIO().MousePos;
+            bool hov = (mp.x >= bx1 && mp.x <= bx2 && mp.y >= by1 && mp.y <= by2);
+            // 背景：悬停时半透明白底
+            if (hov) {
+                dl->AddRectFilled(ImVec2(bx1, by1), ImVec2(bx2, by2),
+                                  IM_COL32(255, 255, 255, (int)(50 * alpha)), 4.0f);
+            }
+            // X 图标（红色，悬停时加亮）
+            ImU32 xCol = hov ? IM_COL32(255, 110, 110, (int)(255 * alpha))
+                             : IM_COL32(220, 90, 90, (int)(230 * alpha));
+            float inset = btnSize * 0.28f;
+            float tk = std::max(1.5f, btnSize * 0.09f);
+            dl->AddLine(ImVec2(bx1 + inset, by1 + inset),
+                        ImVec2(bx2 - inset, by2 - inset), xCol, tk);
+            dl->AddLine(ImVec2(bx2 - inset, by1 + inset),
+                        ImVec2(bx1 + inset, by2 - inset), xCol, tk);
+            // 记录按钮矩形（屏幕坐标）供 input_handler.cpp 检测点击
+            g_infoBarCloseBtn.x1 = bx1; g_infoBarCloseBtn.y1 = by1;
+            g_infoBarCloseBtn.x2 = bx2; g_infoBarCloseBtn.y2 = by2;
+            g_infoBarCloseBtn.valid = true;
+        }
+
         ImGui::PopStyleColor();
+    } else {
+        // 信息栏隐藏时按钮矩形无效
+        g_infoBarCloseBtn.valid = false;
     }
 
     // 提示文字（Toast）— 显示在鼠标光标上方
