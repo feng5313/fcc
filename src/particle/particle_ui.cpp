@@ -266,6 +266,7 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int>& ids) {
         em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_; em.vfxD = vfxD_; em.vfxE = vfxE_;
         em.glowR = glowR_; em.glowG = glowG_; em.glowB = glowB_;
         em.sfxVolume = fwSfxVolume_;
+        em.fwMaxRandomKinds = fwMaxRandomKinds_;
         if ((ParticleType)selectedType_ == ParticleType::Fire) {
             // 风感度 0~1 → 发射域 4~12 (与 VS 歪斜共用同一滑条)
             float wf = std::clamp(paramWindFactor_, 0.0f, 1.0f);
@@ -397,9 +398,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Firework:
-            // 配额=并发烟花壳数; 从图片底部升空, 不易飞出画面
+            // 配额=并发烟花壳数; 默认全图升空
             particleCount_ = 5; paramEmitRate_ = 3.0f;
-            emitPositionMode_ = 2; // 底部
+            emitPositionMode_ = 0; // 全图
             windStrength_ = 0.15f; turbulence_ = 0.25f;
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
@@ -1043,7 +1044,7 @@ void ParticleUI::renderUI() {
     {
         // 烟花: 并发「一场烟花」(升空壳+爆花占位) 数; 非爆星/曳尾粒子总数
         const bool isFw = ((ParticleType)selectedType_ == ParticleType::Firework);
-        const char* countLabel = isFw ? _(u8"烟花个数") : _(u8"最大粒子数");
+        const char* countLabel = isFw ? u8"烟花个数" : u8"最大粒子数";
         int countMax = isFw ? 120 : 300;
         if (isFw && particleCount_ > countMax) particleCount_ = countMax;
         if (ImGui::SliderInt(TI(countLabel, "##count").c_str(), &particleCount_, 1, countMax)) {
@@ -1101,47 +1102,47 @@ void ParticleUI::renderUI() {
             const char* baseLabel = _(u8"默认");
             switch ((ParticleType)selectedType_) {
                 case ParticleType::Leaf: {
-                    for (int i = 0; i < 10; i++) variantNames[i] = g_leafNames[i].cn;
+                    for (int i = 0; i < 10; i++) variantNames[i] = _(g_leafNames[i].cn);
                     variantCount = 10; baseLabel = _(u8"随机");
                     break;
                 }
                 case ParticleType::Petal: {
-                    for (int i = 0; i < 12; i++) variantNames[i] = g_petalNames[i].cn;
+                    for (int i = 0; i < 12; i++) variantNames[i] = _(g_petalNames[i].cn);
                     variantCount = 12; baseLabel = _(u8"随机");
                     break;
                 }
                 case ParticleType::Snow: {
-                    for (int i = 0; i < 10; i++) variantNames[i] = g_snowNames[i].cn;
+                    for (int i = 0; i < 10; i++) variantNames[i] = _(g_snowNames[i].cn);
                     variantCount = 10; baseLabel = _(u8"随机");
                     break;
                 }
                 case ParticleType::Steam: {
-                    for (int i = 0; i < 10; i++) variantNames[i] = g_steamNames[i].cn;
+                    for (int i = 0; i < 10; i++) variantNames[i] = _(g_steamNames[i].cn);
                     variantCount = 10; baseLabel = _(u8"随机");
                     break;
                 }
                 case ParticleType::Smoke: {
-                    for (int i = 0; i < 10; i++) variantNames[i] = g_smokeNames[i].cn;
+                    for (int i = 0; i < 10; i++) variantNames[i] = _(g_smokeNames[i].cn);
                     variantCount = 10; baseLabel = _(u8"随机");
                     break;
                 }
                 case ParticleType::Hail: {
-                    for (int i = 0; i < 10; i++) variantNames[i] = g_hailNames[i].cn;
+                    for (int i = 0; i < 10; i++) variantNames[i] = _(g_hailNames[i].cn);
                     variantCount = 10; baseLabel = _(u8"随机");
                     break;
                 }
                 case ParticleType::Lightning: {
-                    for (int i = 0; i < 10; i++) variantNames[i] = g_lightningNames[i].cn;
+                    for (int i = 0; i < 10; i++) variantNames[i] = _(g_lightningNames[i].cn);
                     variantCount = 10; baseLabel = _(u8"随机");
                     break;
                 }
                 case ParticleType::Fire: {
-                    for (int i = 0; i < 10; i++) variantNames[i] = g_fireNames[i].cn;
+                    for (int i = 0; i < 10; i++) variantNames[i] = _(g_fireNames[i].cn);
                     variantCount = 10; baseLabel = _(u8"随机");
                     break;
                 }
                 case ParticleType::Firework: {
-                    for (int i = 0; i < 10; i++) variantNames[i] = g_fireworkNames[i].cn;
+                    for (int i = 0; i < 10; i++) variantNames[i] = _(g_fireworkNames[i].cn);
                     variantCount = 10; baseLabel = _(u8"随机");
                     break;
                 }
@@ -1230,13 +1231,17 @@ void ParticleUI::renderUI() {
                 ImGui::SliderFloat(TI(u8"大小(随机上限)", "##size").c_str(), &paramSize_, 0.0f, 1000.0f, "%.0f");
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", _(u8"实际大小在 上限×30% ~ 上限 之间随机"));
+            } else if (spt == ParticleType::Firework) {
+                if (paramSize_ > 3.0f) paramSize_ = 1.0f; // 旧版弹体上限→寿命系数
+                ImGui::SliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, 0.0f, 3.0f, "%.2f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", _(u8"爆星寿命系数(不影响crackle); 默认1"));
             } else {
                 {
                     float szMin = 2.0f;
                     float szMax = 150.0f;
                     if (spt == ParticleType::Lightning) szMax = 480.0f;
                     else if (spt == ParticleType::Fire) { szMin = 0.0f; szMax = 160.0f; }
-                    else if (spt == ParticleType::Firework) szMax = 350.0f;
                     ImGui::SliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin, szMax, "%.1f");
                 }
             }
@@ -1349,6 +1354,12 @@ void ParticleUI::renderUI() {
                 float vfxCMax = 1.5f;
                 ImGui::SliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.2f");
                 if (pt == ParticleType::Firework) {
+                    if (fwMaxRandomKinds_ < 1) fwMaxRandomKinds_ = 1;
+                    if (fwMaxRandomKinds_ > 10) fwMaxRandomKinds_ = 10;
+                    ImGui::SliderInt(TI(u8"随机同时种类", "##fwkinds").c_str(),
+                                     &fwMaxRandomKinds_, 1, 10);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", _(u8"随机模型时, 画面上同时存在的烟花种类上限"));
                     int volPct = (int)lroundf(fwSfxVolume_ * 100.0f);
                     if (volPct < 0) volPct = 0;
                     if (volPct > 100) volPct = 100;
@@ -1378,6 +1389,7 @@ void ParticleUI::renderUI() {
                     em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_; em.vfxD = vfxD_; em.vfxE = vfxE_;
                     em.glowR = glowR_; em.glowG = glowG_; em.glowB = glowB_;
                     em.sfxVolume = fwSfxVolume_;
+                    em.fwMaxRandomKinds = fwMaxRandomKinds_;
                 }
                 // 透视/半径/折射/强度/衰减: 同步到系统内全部水波 emitter
                 // (避免雨丝/冰雹读到其它 slot 旧默认值而无视当前水波滑条)
@@ -1465,6 +1477,7 @@ void ParticleUI::renderUI() {
                 em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_; em.vfxD = vfxD_; em.vfxE = vfxE_;
                 em.glowR = glowR_; em.glowG = glowG_; em.glowB = glowB_;
                 em.sfxVolume = fwSfxVolume_;
+                em.fwMaxRandomKinds = fwMaxRandomKinds_;
                 if ((ParticleType)selectedType_ == ParticleType::Fire) {
                     float wf = std::clamp(paramWindFactor_, 0.0f, 1.0f);
                     float sep = 4.0f * (1.0f + 2.0f * wf);
@@ -1681,6 +1694,7 @@ bool initParticleUI(int screenW, int screenH) {
                     cp.settings.glowG = p.value("glowG", 0.7412f);
                     cp.settings.glowB = p.value("glowB", 0.9725f);
                     cp.settings.fwSfxVolume = p.value("fwSfxVolume", 1.0f);
+                    cp.settings.fwMaxRandomKinds = std::clamp(p.value("fwMaxRandomKinds", 3), 1, 10);
                     cp.settings.paramMass = p.value("paramMass", 1.0f);
                     cp.settings.pixelCollision = p.value("pixelCollision", false);
                     cp.settings.breezeScale = p.value("breezeScale", 0.0f);
@@ -1731,6 +1745,7 @@ ParticleSettings ParticleUI::getSettings() const {
     s.vfxA = vfxA_; s.vfxB = vfxB_; s.vfxC = vfxC_; s.vfxD = vfxD_; s.vfxE = vfxE_;
     s.glowR = glowR_; s.glowG = glowG_; s.glowB = glowB_;
     s.fwSfxVolume = fwSfxVolume_;
+    s.fwMaxRandomKinds = fwMaxRandomKinds_;
     s.viewAngle = viewAngle_;
     return s;
 }
@@ -1749,6 +1764,9 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     paramGravity_ = 9.8f;  // 固定常量
     paramWindFactor_ = s.paramWindFactor;
     paramSize_ = s.paramSize;
+    // 烟花「大小」已改为寿命系数 0~3; 旧存档弹体上限(>3)回落默认1
+    if (selectedType_ == (int)ParticleType::Firework && (paramSize_ < 0.0f || paramSize_ > 3.0f))
+        paramSize_ = 1.0f;
     paramLife_ = s.paramLife;
     paramEmitRate_ = s.paramEmitRate;
     paramSpeed_ = s.paramSpeed;
@@ -1767,6 +1785,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     vfxA_ = s.vfxA; vfxB_ = s.vfxB; vfxC_ = s.vfxC; vfxD_ = s.vfxD; vfxE_ = s.vfxE;
     glowR_ = s.glowR; glowG_ = s.glowG; glowB_ = s.glowB;
     fwSfxVolume_ = std::clamp(s.fwSfxVolume, 0.0f, 1.0f);
+    fwMaxRandomKinds_ = std::clamp(s.fwMaxRandomKinds, 1, 10);
     viewAngle_ = s.viewAngle;
     // 旧存档仅有 vfxE 色相: 重建 RGB
     if (s.selectedType == (int)ParticleType::Lightning &&
@@ -1972,6 +1991,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
     e.vfxA = s.vfxA; e.vfxB = s.vfxB; e.vfxC = s.vfxC; e.vfxD = s.vfxD; e.vfxE = s.vfxE;
     e.glowR = s.glowR; e.glowG = s.glowG; e.glowB = s.glowB;
     e.sfxVolume = std::clamp(s.fwSfxVolume, 0.0f, 1.0f);
+    e.fwMaxRandomKinds = std::clamp(s.fwMaxRandomKinds, 1, 10);
     e.lifeOverride = s.paramLife;
     e.speedOverride = s.paramSpeed;
     e.massOverride = s.paramMass;
@@ -2040,11 +2060,11 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
             e.speedOverride = std::clamp(e.speedOverride, 500.0f, 3000.0f);
             if (e.massOverride < -900.0f) e.massOverride = 8.0f;
             } else if (t == 13) {
-            // 烟花: 配额=并发壳数; 发射率滑条 1~30
+            // 烟花: 配额=并发壳数; 发射率滑条 1~30; 大小=爆星寿命系数
             e.maxParticles = std::clamp(e.maxParticles, 1, 120);
             e.emitRate = std::clamp(e.emitRate, 1.0f, 30.0f);
-            if (e.sizeOverride <= 0.0f) e.sizeOverride = 160.0f;
-            e.sizeOverride = std::clamp(e.sizeOverride, 40.0f, 350.0f);
+            if (e.sizeOverride < 0.0f || e.sizeOverride > 3.0f) e.sizeOverride = 1.0f;
+            e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 3.0f);
             if (e.lifeOverride <= 0.0f) e.lifeOverride = 3.2f;
             e.lifeOverride = std::clamp(e.lifeOverride, 1.5f, 5.5f);
             if (e.speedOverride <= 0.0f) e.speedOverride = 520.0f;

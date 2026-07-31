@@ -399,7 +399,8 @@ bool ParticleSystem::init(int maxParticles) {
     // [0]=freeCount, [1]=aliveCount, [2..33]=emitterAlive[32]
     glGenBuffers(1, &gpu_->counterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-    std::vector<uint32_t> counters(40, 0);
+    // freeCount,aliveCount,emitterAlive[32],fwSfx[4],fwRing,fwKindAlive[10],fwCrackleQuota = 50
+    std::vector<uint32_t> counters(56, 0);
     counters[0] = (uint32_t)maxParticles; // freeCount
     glBufferData(GL_SHADER_STORAGE_BUFFER, counters.size() * sizeof(uint32_t),
                  counters.data(), GL_DYNAMIC_COPY);
@@ -606,9 +607,9 @@ void ParticleSystem::killAllParticles() {
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     maxParticles_ * sizeof(uint32_t), freeIndices.data());
 
-    // 重置计数器: freeCount=maxParticles, aliveCount=0, emitterAlive[*]=0
+    // 重置计数器: freeCount=maxParticles, 其余清零
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-    std::vector<uint32_t> counters(36, 0);
+    std::vector<uint32_t> counters(56, 0);
     counters[0] = (uint32_t)maxParticles_;
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     counters.size() * sizeof(uint32_t), counters.data());
@@ -756,7 +757,7 @@ void ParticleSystem::uploadEmitterData() {
         em.emitAccumulator -= (float)emitThisFrame;
         if (emitThisFrame < 0) { emitThisFrame = 0; em.emitAccumulator = 0.0f; }
         if (fullscreenWater) emitThisFrame = 0;
-        // 烟花: 弹体上限=UI 与会话 maxSize 取大; 禁 sizeVariance 打穿上限导致暗淡稀疏
+        // 烟花: 弹体数走会话上限(与 UI「大小」无关); 「大小」=爆星寿命系数→typePhysics.w
         if (isFirework) {
             // 单帧按发射率×本帧 dt 封顶 (至少 1), 禁止用 maxParticles 当单帧上限
             int rateCap = (int)std::ceil((double)em.emitRate * (double)emitDt + 1e-9);
@@ -765,11 +766,14 @@ void ParticleSystem::uploadEmitterData() {
             if (fwEmitSoftStart_)
                 emitThisFrame = std::min(emitThisFrame, 1);
             emitThisFrame = std::min(emitThisFrame, std::max(em.maxParticles, 1));
-            static float s_fwMaxSize = 160.0f; // 与默认 UI 对齐; 勿从 10 起爬出劣质头几发
-            float uiSize = (em.sizeOverride >= 0.0f) ? em.sizeOverride : tp.sizeBase;
-            float maxS = std::min(350.0f, std::max(uiSize, s_fwMaxSize));
+            static float s_fwMaxSize = 160.0f; // 弹体数会话上限; 勿从过低起爬出劣质头几发
+            float maxS = std::min(350.0f, s_fwMaxSize);
             g.lifeParams[2] = maxS;
-            g.lifeParams[3] = 0.0f; // 弹体数=size, 勿再 ±sizeVariance
+            // lifeParams.w: 随机同时种类上限 (原 sizeVariance 对烟花无用)
+            int maxKinds = em.fwMaxRandomKinds;
+            if (maxKinds < 1) maxKinds = 1;
+            if (maxKinds > 10) maxKinds = 10;
+            g.lifeParams[3] = (float)maxKinds;
             if (emitThisFrame > 0)
                 s_fwMaxSize = std::min(350.0f, s_fwMaxSize + 20.0f * (float)emitThisFrame);
         }
@@ -795,6 +799,9 @@ void ParticleSystem::uploadEmitterData() {
             // 闪电: w=递归深度 (fl.html Detail); 大小走粒子 sizeOverride
             if (ti == (int)ParticleType::Lightning)
                 typeVfx_[ti][3] = em.vfxD;
+            // 烟花: w 仅作「已初始化」哨兵; 寿命系数走 typePhysics.w (0 合法)
+            if (ti == (int)ParticleType::Firework)
+                typeVfx_[ti][3] = 1.0f;
         }
 
         // 方向归一化
@@ -883,6 +890,14 @@ void ParticleSystem::update(float dt) {
 
     ensureUBO();
     uploadEmitterData();
+
+    // 烟花 crackle 帧配额清零 (防首批 freeList 充裕时单帧喷出远超稳态的数量)
+    {
+        uint32_t zero = 0;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 49 * sizeof(uint32_t), sizeof(zero), &zero);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
 
     // ---- Pass 1: 物理步进 ----
     glUseProgram(gpu_->physicsProgram);
@@ -987,9 +1002,16 @@ void ParticleSystem::update(float dt) {
             // 雪花: bounce 槽位空闲 → 写入翻滚 vfxC, 供物理 CS 驱动旋转
             if (i == (int)ParticleType::Snow && typeVfx_[i][3] >= 0.5f)
                 envUBO.typePhysics[i*4+1] = typeVfx_[i][2];
-            // 烟花: bounce 槽位 → 曳尾密度 vfxB, 供物理 CS spawn 拖尾粒子
-            if (i == (int)ParticleType::Firework && typeVfx_[i][3] >= 0.5f)
+            // 烟花: bounce→曳尾密度; turb 槽→爆星寿命系数(UI「大小」0~3)
+            if (i == (int)ParticleType::Firework && typeVfx_[i][3] >= 0.5f) {
                 envUBO.typePhysics[i*4+1] = typeVfx_[i][1];
+                float lifeScale = getDefaultParams(ParticleType::Firework).sizeBase;
+                for (auto& em : emitters_) {
+                    if ((int)em.type != i) continue;
+                    if (em.sizeOverride >= 0.0f) lifeScale = em.sizeOverride;
+                }
+                envUBO.typePhysics[i*4+3] = std::clamp(lifeScale, 0.0f, 3.0f);
+            }
             // 闪电: 分形几何全在 FS (vfxA粗细/B抖动/C分支/D深度), 勿把大数值塞进 bounce/turb
             // 冰雹/雨: turb 槽位 → 下落速度(px/s), 供 CS 驱动终端速度 (速度滑条真正生效)
             if ((i == (int)ParticleType::Hail || i == (int)ParticleType::Rain)) {
@@ -1134,7 +1156,7 @@ void ParticleSystem::update(float dt) {
             if (!needSfx) s_counterReadAge = 0;
             else s_counterReadAge = std::min(s_counterReadAge, kReadEvery);
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-            uint32_t cntSnap[40] = {};
+            uint32_t cntSnap[56] = {};
             if (myGetBufferSubData)
                 myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(cntSnap), cntSnap);
             else if (myMapBuffer && myUnmapBuffer) {

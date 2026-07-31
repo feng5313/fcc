@@ -186,6 +186,8 @@ struct EmitterConfig {
     float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f; // #38bdf8
     // 烟花音效音量 (0~1; 其它类型忽略)
     float sfxVolume = 1.0f;
+    // 烟花随机模型: 同时存在的模型种类上限 (1~10)
+    int fwMaxRandomKinds = 3;
 };
 
 // ============================================================================

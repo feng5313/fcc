@@ -40,6 +40,8 @@ layout(std430, binding = 0) coherent buffer ParticleBuffer { Particle particles[
 layout(std430, binding = 1) coherent buffer FreeList { uint freeIndices[]; };
 layout(std430, binding = 2) coherent buffer Counters {
     uint freeCount; uint aliveCount; uint emitterAlive[32]; uint fwSfx[4]; uint fwRing;
+    uint fwKindAlive[10]; // 烟花随机: 各模型变体(0..9)当前壳/占位场数
+    uint fwCrackleQuota;  // 本帧已喷 crackle 数 (CPU 每帧清零; 防首批池空闲时爆量)
 };
 
 layout(std140) uniform Env {
@@ -134,6 +136,12 @@ void main(){
                     uint old=atomicAdd(emitterAlive[emId],0xFFFFFFFFu);
                     if(old==0u)atomicAdd(emitterAlive[emId],1u);
                 }
+                // 烟花壳/配额占位消亡: 归还随机种类计数 (TEX_FW_BASE=132)
+                if(uint(p.typeColor.x)==13u){
+                    uint vk=uint(clamp(p.typeColor.y-132.0,0.0,9.0));
+                    uint ok=atomicAdd(fwKindAlive[vk],0xFFFFFFFFu);
+                    if(ok==0u)atomicAdd(fwKindAlive[vk],1u);
+                }
                 p.extra.z=0.0;
             }
             p.rotation.z=0.0;
@@ -167,8 +175,10 @@ void main(){
     float typeBounce = tp.y;    // 类型反弹系数 (冰雹等); 烟花复用=曳尾密度
     float windFactor = tp.z;
     float turbFactor = tp.w;
-    // 烟花: 禁用统一物理, 整段按 fireworks-master/particle.js 自管
+    // 烟花: UI「大小」→爆星寿命系数 (turb 槽复用); 禁用统一物理
+    float fwStarLifeScale = 1.0;
     if(type==13u){
+        fwStarLifeScale = clamp(tp.w, 0.0, 3.0);
         gravity = 0.0; windFactor = 0.0; turbFactor = 0.0;
     }
     // 闪电段/领袖: 无重力, 纯 CS 路径延伸
@@ -753,15 +763,20 @@ void main(){
                     }
 
                     float grav = -0.1 - fract(sin(seed*0.053)*43758.5) * 2.0;
+                    // 主体爆星寿命相对旧值×0.5, 再乘 UI「大小」系数 (不影响 crackle)
                     float maxLife = 1.0 + fract(sin(seed*0.059)*24634.1) * 6.0;
                     float speed = 2.0 + fract(sin(seed*0.061)*19283.7) * 2.0;
-                    if(seedT == 4) speed *= 1.25;
+                    // 满天星: 爆炸初速×2 → crackle 覆盖约×2
+                    if(seedT == 4) speed *= 1.25 * 2.0;
                     else if(seedT == 6){
                         speed *= 1.35;
                         // 更强重力 → 盘状射出后下垂成椰冠伞形
                         grav = -1.2 - fract(sin(seed*0.053)*43758.5) * 2.2;
                         maxLife = 1.4 + fract(sin(seed*0.059)*24634.1) * 4.5;
                     }
+                    float starLifeMul = 0.5 * fwStarLifeScale;
+                    // 盘旋喷泉/橙盘旋(seed2)、大椰树(seed6): 主体寿命×1.3
+                    if(seedT == 2 || seedT == 6) starLifeMul *= 1.3;
                     float offset = 2.0 / max(bombSize, 1.0);
                     float inc = 3.14159265 * (3.0 - sqrt(5.0));
                     for(int i = 0; i < 350; i++){
@@ -811,9 +826,9 @@ void main(){
                             vx = cos(phi) * rr * speed; vz = sin(phi) * rr * speed; vy *= speed;
                         }
                         float hl = fract(sin((seed + fi * 13.7)*0.031)*19283.7);
-                        float fLife = 0.5 + hl * maxLife;
-                        if(seedT == 4) fLife = 0.55 + hl * 0.85;
-                        else if(seedT == 6) fLife = (0.9 + hl * maxLife) * 0.5; // 主体生命×0.5
+                        float fLife = (0.5 + hl * maxLife) * starLifeMul;
+                        if(seedT == 4) fLife = (0.55 + hl * 0.85) * starLifeMul;
+                        else if(seedT == 6) fLife = (0.9 + hl * maxLife) * 0.5 * starLifeMul; // 椰树原已×0.5
                         float fSize = bombSize;
                         if(seedT == 4) fSize = 0.25;
                         else if(seedT == 6) fSize = max(bombSize * 0.75, 36.0);
@@ -832,7 +847,7 @@ void main(){
                     pitch = float(total);
                     if(total >= nFlair || ageSec > 10.0){
                         // 喷完爆星后不立刻归还配额: 隐形占位至爆花大致消散
-                        float hold = clamp(maxLife * 0.85, 2.5, 6.5);
+                        float hold = clamp(maxLife * 0.85 * starLifeMul, 0.05, 3.25);
                         life = hold; initLife = hold; size = 0.0; vel = vec3(0.0);
                         p.extra.w = 3.0; phase = 3.0;
                     } else {
@@ -904,12 +919,17 @@ void main(){
                 if(fract(sin((seed+floor(time*20.0))*0.071)*43758.5) < 0.05) doCrackle = true;
             }
             if(doCrackle){
-                int nCr = 10 + int(fract(sin(seed*0.083)*43758.5) * 150.0);
-                nCr = min(nCr, 160);
-                if(seedT == 4) nCr = 40 + int(fract(sin(seed*0.083)*43758.5) * 120.0);
-                nCr = min(nCr, 160);
+                // 单星数量; 满天星略多。再受本帧全局配额约束 (池空闲时勿喷出数千)
+                int nCr = 8 + int(fract(sin(seed*0.083)*43758.5) * 28.0);
+                if(seedT == 4) nCr = 12 + int(fract(sin(seed*0.083)*43758.5) * 36.0);
+                nCr = min(nCr, 48);
+                const uint kCrackleFrameMax = 720u;
+                uint prevQ = atomicAdd(fwCrackleQuota, uint(nCr));
+                if(prevQ >= kCrackleFrameMax) nCr = 0;
+                else if(prevQ + uint(nCr) > kCrackleFrameMax)
+                    nCr = int(kCrackleFrameMax - prevQ);
                 int spawnedCr = 0;
-                for(int c = 0; c < 160; c++){
+                for(int c = 0; c < 48; c++){
                     if(c >= nCr) break;
                     uint ti;
                     if(!fwAllocChild(ti)) break;
@@ -1132,7 +1152,10 @@ layout(local_size_x=64) in;
 struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra;};
 layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
-layout(std430,binding=2) buffer Counters{uint freeCount;uint aliveCount;uint emitterAlive[32];uint fwSfx[4];uint fwRing;};
+layout(std430,binding=2) buffer Counters{
+    uint freeCount;uint aliveCount;uint emitterAlive[32];uint fwSfx[4];uint fwRing;
+    uint fwKindAlive[10];uint fwCrackleQuota;
+};
 struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone;};
 layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed;};
 layout(std430,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
@@ -1224,6 +1247,28 @@ void main(){
     if (e.extraParams.z > 0.5) {
         // 锁定变体: 使用精确值
         texIdx = e.typeParams.y;
+    } else if (pt == 13u) {
+        // 烟花随机: 同时存在种类 ≤ lifeParams.w (1~10)
+        uint maxK = uint(clamp(e.lifeParams.w, 1.0, 10.0));
+        uint nActive = 0u;
+        uint activeMask = 0u;
+        for (uint k = 0u; k < 10u; k++) {
+            if (fwKindAlive[k] > 0u) { activeMask |= (1u << k); nActive++; }
+        }
+        uint vPick = 0u;
+        if (nActive >= maxK && nActive > 0u) {
+            uint pick = uint(floor(rnd() * float(nActive)));
+            uint seen = 0u;
+            for (uint k = 0u; k < 10u; k++) {
+                if ((activeMask & (1u << k)) != 0u) {
+                    if (seen == pick) { vPick = k; break; }
+                    seen++;
+                }
+            }
+        } else {
+            vPick = uint(floor(rnd() * 10.0));
+        }
+        texIdx = e.typeParams.y + float(vPick);
     } else {
         // 随机选择变体
         texIdx = e.typeParams.y + floor(rnd()*numVariants);
@@ -1437,6 +1482,11 @@ void main(){
     if(uint(e.typeParams.x)==15u) phaseW = 2.0; // Ripple
     p.extra=vec4(e.sizeDir.w,float(em),1.0,phaseW); // x=alpha, y=发射器索引, z=1已计入配额, w=水花/水波相位
     particles[pi]=p;
+    // 烟花壳占配额: 计入随机种类存活数 (与 orphan 归还成对)
+    if(pt==13u){
+        uint vk=min(variant,9u);
+        atomicAdd(fwKindAlive[vk],1u);
+    }
     // fireworks-master mortarEffect: 升空音 + 少量地面火星 (禁 80 颗抽干 freeList)
     // 盘龙升天无普通升空/迫击炮火星
     if(pt==13u && abs(iyv - 5.0) > 0.5){

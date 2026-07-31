@@ -595,6 +595,7 @@ void settingsSave() {
         p["paramAlpha"] = s.paramAlpha; p["paramBounce"] = s.paramBounce; p["paramMass"] = s.paramMass; p["pixelCollision"] = s.pixelCollision;
         p["vfxA"] = s.vfxA; p["vfxB"] = s.vfxB; p["vfxC"] = s.vfxC;
         p["fwSfxVolume"] = s.fwSfxVolume;
+        p["fwMaxRandomKinds"] = s.fwMaxRandomKinds;
         p["viewAngle"] = s.viewAngle;
         cpJson.push_back(p);
       }

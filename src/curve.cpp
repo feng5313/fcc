@@ -611,6 +611,7 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.glowG         = pj.value("glowG", ps.glowG);
     ps.glowB         = pj.value("glowB", ps.glowB);
     ps.fwSfxVolume   = pj.value("fwSfxVolume", ps.fwSfxVolume);
+    ps.fwMaxRandomKinds = std::clamp(pj.value("fwMaxRandomKinds", ps.fwMaxRandomKinds), 1, 10);
     ps.viewAngle     = pj.value("viewAngle", ps.viewAngle);
     return ps;
 }
@@ -917,6 +918,7 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
         p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD); p["vfxE"] = round6(ps.vfxE);
         p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
         p["fwSfxVolume"] = round6(ps.fwSfxVolume);
+        p["fwMaxRandomKinds"] = ps.fwMaxRandomKinds;
         p["viewAngle"] = round6(ps.viewAngle);
         pArr.push_back(p);
       }
@@ -1313,6 +1315,7 @@ static std::string serializeSingleImage(
       p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD); p["vfxE"] = round6(ps.vfxE);
       p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
       p["fwSfxVolume"] = round6(ps.fwSfxVolume);
+      p["fwMaxRandomKinds"] = ps.fwMaxRandomKinds;
       p["viewAngle"] = round6(ps.viewAngle);
       parr.push_back(p);
     }
@@ -1347,6 +1350,7 @@ static std::string serializeSingleImage(
     p["vfxA"] = round6(particle->vfxA); p["vfxB"] = round6(particle->vfxB); p["vfxC"] = round6(particle->vfxC); p["vfxD"] = round6(particle->vfxD); p["vfxE"] = round6(particle->vfxE);
     p["glowR"] = round6(particle->glowR); p["glowG"] = round6(particle->glowG); p["glowB"] = round6(particle->glowB);
     p["fwSfxVolume"] = round6(particle->fwSfxVolume);
+    p["fwMaxRandomKinds"] = particle->fwMaxRandomKinds;
     p["viewAngle"] = round6(particle->viewAngle);
     obj["particle"] = p;
   }

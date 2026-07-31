@@ -59,6 +59,8 @@ struct ParticleSettings {
     float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f; // 闪电光晕 RGB #38bdf8
     // 烟花音效总音量 (0~1, 仅 Firework 使用)
     float fwSfxVolume = 1.0f;
+    // 烟花随机模型: 同时存在种类上限 (1~10, 默认3)
+    int fwMaxRandomKinds = 3;
     // 视角: 0=俯视 … 0.5=平视 … 1=仰视
     float viewAngle = 0.5f;
 };
@@ -269,6 +271,7 @@ private:
     float vfxE_ = 0.0f; // 水波透视 (选中水波时默认 1; 见 getDefaultVfxE)
     float glowR_ = 0.2196f, glowG_ = 0.7412f, glowB_ = 0.9725f; // 闪电光晕 RGB
     float fwSfxVolume_ = 1.0f; // 烟花音效音量 0~1
+    int fwMaxRandomKinds_ = 3; // 随机模型同时种类 1~10
     float viewAngle_ = 0.5f; // 0=俯视 … 0.5=平视 … 1=仰视
 
     // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
