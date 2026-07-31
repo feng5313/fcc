@@ -478,6 +478,9 @@ int main(int argc, char **argv) {
     if (g_viewer.shouldExit)
       break;
 
+    if (g_viewer.images.pollAsyncSort())
+      g_viewer.needsUpdate = true;
+
     double curTime = glfwGetTime();
 
 

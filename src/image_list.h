@@ -1,9 +1,13 @@
 #pragma once
 
-#include <string>
-#include <vector>
-#include <unordered_map>
+#include <atomic>
 #include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -20,12 +24,21 @@ struct ImageEntry {
 
 class ImageList {
 public:
-    // 从文件或目录路径构建列表
-    // 排序对齐该目录 Windows 资源管理器当前视图顺序；若无打开窗口则用名称自然序
+    ImageList() = default;
+    ~ImageList();
+    ImageList(const ImageList&) = delete;
+    ImageList& operator=(const ImageList&) = delete;
+
+    // 主线程只放入输入文件（或目录里立刻找到的一张）以便尽快显示；
+    // 同目录全量枚举 + 名称逻辑排序在后台完成，经 pollAsyncSort 应用。
     void build(const fs::path& inputPath);
 
     // 仅加载单个文件，不扫描同目录（用于无参数启动内嵌图片）
     void buildSingle(const fs::path& inputPath);
+
+    /// 主线程每帧调用：若后台扫描/排序完成则替换列表（按路径保持当前项与已加载尺寸）
+    /// @return true 表示列表已更新
+    bool pollAsyncSort();
 
     bool empty() const { return entries.empty(); }
     size_t size() const { return entries.size(); }
@@ -90,6 +103,14 @@ public:
     bool contains(const fs::path& p) const;
 
 private:
+    void cancelAsyncList();
+    /// 后台：枚举 dir 内媒体 + Explorer/逻辑排序
+    void startAsyncScanAndSort(fs::path dir);
+    /// 后台：仅对已有 paths 做 Explorer/逻辑排序（不重新枚举）
+    void startAsyncSortOnly(fs::path dir, std::vector<fs::path> files);
+    /// 用 paths 重建列表；复用同路径条目的尺寸等状态；按路径保持 current
+    bool applyPaths(const std::vector<fs::path>& paths);
+
     std::vector<ImageEntry> entries;
     std::vector<std::string> sources;  // EUI-NEO 图像源的绝对路径字符串
     int currentIdx = 0;
@@ -97,4 +118,14 @@ private:
     static bool s_includeMusic;   // 默认 false，按命令行参数类型决定
     static bool s_musicOnly;      // 默认 false，音乐独占模式
     static bool s_clothOnlyImages; // --always-clothes：仅静止图
+
+    // 后台扫描/排序结果（shared_ptr 可安全 detach）
+    struct AsyncListState {
+        std::atomic<uint64_t> gen{0};
+        std::mutex mu;
+        std::vector<fs::path> pending;
+        std::atomic<bool> ready{false};
+    };
+    std::shared_ptr<AsyncListState> m_list = std::make_shared<AsyncListState>();
+    std::thread m_listThread;
 };

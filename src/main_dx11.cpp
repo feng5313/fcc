@@ -844,7 +844,7 @@ int main(int argc, char **argv) {
   dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
            g_viewer.images.currentIndex(),
            g_viewer.images.source(g_viewer.images.currentIndex()).c_str());
-  dbgPrint("[启动] 目录扫描: %.0fms (%zu 张图片)\n",
+  dbgPrint("[启动] 首图就绪: %.0fms (列表后台扫描中, 当前 %zu 项)\n",
            (tDirEnd - tDirStart) * 1000, g_viewer.images.size());
 
   g_overlay.rotations = &g_viewer.imageRotations;
@@ -1480,6 +1480,9 @@ int main(int argc, char **argv) {
     // ── 剩余帧逻辑 (粒子/导航/渲染/物理/Present) ──
     try {
       double _tPreStart = platformGetTime();
+      // 目录列表后台排序完成：按路径保持当前项并刷新胶片条等
+      if (g_viewer.images.pollAsyncSort())
+        g_viewer.needsUpdate = true;
       // 粒子: 请求只 kick 异步线程；主线程每帧最多推进一档收尾 (禁同步阻塞)
       if (g_viewer.requestParticleInit) {
         bool openPanel = g_viewer.requestParticlePanel;
