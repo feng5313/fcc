@@ -55,6 +55,15 @@ int boostedMaxParticles(const EmitterConfig& em, float boost, int poolCap) {
     if (n > poolCap) n = poolCap;
     return n;
 }
+float fireWindFactorFromEmitters(const std::vector<EmitterConfig>& emitters) {
+    float wf = 0.2f;
+    for (const auto& em : emitters) {
+        if (em.type != ParticleType::Fire) continue;
+        if (em.windFactorOverride >= 0.0f) wf = em.windFactorOverride;
+        break;
+    }
+    return std::clamp(wf, 0.0f, 1.0f);
+}
 } // namespace
 
 // 手动加载的GL4.3+函数指针
@@ -1951,6 +1960,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
         loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
         if (loc >= 0) myUniform2f(loc, env_.windBaseX, env_.windBaseY);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uFireWindFactor");
+        if (loc >= 0) myUniform1f(loc, fireWindFactorFromEmitters(emitters_));
         loc = myGetUniformLocation(gpu_->renderProgram, "uFwTrail");
         if (loc >= 0) myUniform1f(loc, typeVfx_[13][1]);
         {
@@ -2235,6 +2246,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
     loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
     if (loc >= 0) myUniform2f(loc, env_.windBaseX, env_.windBaseY);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uFireWindFactor");
+    if (loc >= 0) myUniform1f(loc, fireWindFactorFromEmitters(emitters_));
     loc = myGetUniformLocation(gpu_->renderProgram, "uFwTrail");
     if (loc >= 0) myUniform1f(loc, typeVfx_[13][1]);
     {

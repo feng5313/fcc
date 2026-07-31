@@ -40,10 +40,10 @@ inline const char* objectKindKey(ObjectKind k) {
 inline ImU32 objectKindColor(ObjectKind k, int alpha = 255) {
   switch (k) {
   case ObjectKind::Ground:   return IM_COL32(141, 110,  99, alpha); // 棕褐 — 土地
-  case ObjectKind::Water:    return IM_COL32(  0, 188, 212, alpha); // 青蓝 — 水面
-  case ObjectKind::Sky:      return IM_COL32( 66, 165, 245, alpha); // 天蓝
+  case ObjectKind::Water:    return IM_COL32( 76, 175,  80, alpha); // 绿 — 水面
+  case ObjectKind::Sky:      return IM_COL32(126,  87, 194, alpha); // 蓝紫 — 天空
   case ObjectKind::Prop:     return IM_COL32(158, 158, 158, alpha); // 灰 — 静物
-  case ObjectKind::Cloth:    return IM_COL32( 33, 150, 243, alpha); // 蓝 — 布料（原默认色）
+  case ObjectKind::Cloth:    return IM_COL32( 33, 150, 243, alpha); // 蓝 — 布料
   case ObjectKind::Ornament: return IM_COL32(255, 167,  38, alpha); // 金橙 — 挂饰
   case ObjectKind::Face:     return IM_COL32(255, 138, 101, alpha); // 肤色 — 人脸
   default:                  return objectKindColor(kDefaultObjectKind, alpha);

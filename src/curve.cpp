@@ -2285,7 +2285,7 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       p = normalizedToScreen(p, centerX, centerY, dispW, dispH, rotationDeg);
 
     if (s_samples.size() >= 2)
-      dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.5f,
+      dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.0f,
                       ImDrawFlags_Closed);
 
     for (size_t ai = 0; ai < curve.anchors.size(); ai++) {

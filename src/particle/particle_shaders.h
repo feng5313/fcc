@@ -175,7 +175,7 @@ void main(){
         windFactor = 0.0;
         turbFactor = 0.0;
     }
-    // 火焰: 禁风场平移粒子 (歪斜在 FS; 分离=发射域∝风感度)
+    // 火焰: 禁风场平移 (歪斜=VS×风感度; 分离=发射域∝风感度)
     if(type==10u){
         windFactor = 0.0;
         turbFactor *= 0.15;
@@ -1455,6 +1455,7 @@ uniform int uSkipMeshTypes;
 uniform float uTime;
 uniform float uFwTrail; // 烟花曳尾长度 (vfxB)
 uniform vec2 uEnvWind; // 火焰 VS 顶点风偏剪切
+uniform float uFireWindFactor; // 火焰风感度 0~1 (乘歪斜幅度)
 uniform vec4 uTypeVfx[16]; // 雪花蓬松→尺寸等
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
@@ -1586,14 +1587,16 @@ void main(){
     }
     if(type==10u){
         // 火舌: UV 保持直立; 顶点按 tipW 剪切成平行四边形 (根不动、顶随风)
+        // 歪斜幅度 ∝ 环境风 × 风感度 (CS 禁平移, 视觉歪斜全在此)
         rot = vec2(off.x, off.y);
         flipSY = 1.0;
         float tipT = clamp((off.y + 1.0) * 0.5, 0.0, 1.0);
         float tipW = tipT * tipT;
-        // wind=16 时 tip 侧移约 2.4 半宽 (~50°), 风力>3 仍落在几何内无空域
-        float leanK = 2.4;
-        rot.x += -(uEnvWind.x / 16.0) * leanK * tipW;
-        rot.y +=  (uEnvWind.y / 16.0) * leanK * tipW;
+        // wind=16 时 tip 侧移约 2.4 半宽 (~50°); 再乘风感度 0~1
+        // 顺风倾斜: 9点风(-X)→左偏, 3点风(+X)→右偏 (禁对 X 取反)
+        float leanK = 2.4 * clamp(uFireWindFactor, 0.0, 1.0);
+        rot.x += (uEnvWind.x / 16.0) * leanK * tipW;
+        rot.y += (uEnvWind.y / 16.0) * leanK * tipW;
     }
     vec2 po=rot*vec2(rs,rs*flipSY);
     vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);

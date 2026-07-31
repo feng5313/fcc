@@ -267,8 +267,9 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int>& ids) {
         em.glowR = glowR_; em.glowG = glowG_; em.glowB = glowB_;
         em.sfxVolume = fwSfxVolume_;
         if ((ParticleType)selectedType_ == ParticleType::Fire) {
-            float wf = std::max(paramWindFactor_, 0.15f);
-            float sep = 4.0f * (1.0f + wf);
+            // 风感度 0~1 → 发射域 4~12 (与 VS 歪斜共用同一滑条)
+            float wf = std::clamp(paramWindFactor_, 0.0f, 1.0f);
+            float sep = 4.0f * (1.0f + 2.0f * wf);
             em.sizeX = sep; em.sizeY = sep; em.sizeZ = 24.0f;
         }
         em.lifeOverride = paramLife_;
@@ -407,7 +408,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             emitPositionMode_ = 4; emitPosX_ = 0.50f; emitPosY_ = 0.78f; // 固定位置
             paramAlpha_ = 0.97f;
             windStrength_ = 0.35f; turbulence_ = 0.35f;
-            paramWindFactor_ = 2.5f;
+            // paramWindFactor_ 已由 getDefaultParams = 0.2
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Smoke:
@@ -1214,7 +1215,15 @@ void ParticleUI::renderUI() {
         }
         // 重力=9.8统一常量, 不可调 — 物理行为由质量决定
         ImGui::SliderFloat(TI(u8"质量", "##mass").c_str(), &paramMass_, -5.0f, 20.0f, "%.1f");
-        ImGui::SliderFloat(TI(u8"风感度", "##windf").c_str(), &paramWindFactor_, 0.0f, 15.0f, "%.1f");
+        {
+            // 质量默认=0 (漂浮类): 风感度 0~1; 其余仍 0~15
+            const bool mass0Default =
+                (getDefaultMass((ParticleType)selectedType_) == 0.0f);
+            const float windMax = mass0Default ? 1.0f : 15.0f;
+            if (paramWindFactor_ > windMax) paramWindFactor_ = windMax;
+            ImGui::SliderFloat(TI(u8"风感度", "##windf").c_str(), &paramWindFactor_,
+                               0.0f, windMax, mass0Default ? "%.2f" : "%.1f");
+        }
         {
             ParticleType spt = (ParticleType)selectedType_;
             if (spt == ParticleType::Steam || spt == ParticleType::Smoke) {
@@ -1457,8 +1466,8 @@ void ParticleUI::renderUI() {
                 em.glowR = glowR_; em.glowG = glowG_; em.glowB = glowB_;
                 em.sfxVolume = fwSfxVolume_;
                 if ((ParticleType)selectedType_ == ParticleType::Fire) {
-                    float wf = std::max(paramWindFactor_, 0.15f);
-                    float sep = 4.0f * (1.0f + wf);
+                    float wf = std::clamp(paramWindFactor_, 0.0f, 1.0f);
+                    float sep = 4.0f * (1.0f + 2.0f * wf);
                     em.sizeX = sep; em.sizeY = sep; em.sizeZ = 24.0f;
                 }
                 if (paramMeshIdx_ == 0) em.shape = EmitterShape::Box;
@@ -1847,8 +1856,8 @@ void ParticleUI::applyEmitterPose(const ParticleSettings& s, EmitterConfig& e) c
             e.posZ = 0;
             int st = s.selectedType;
             if (st == (int)ParticleType::Fire) {
-                float wf = std::max(s.paramWindFactor, 0.15f);
-                float sep = 4.0f * (1.0f + wf); // 风感度高→分离大
+                float wf = std::clamp(s.paramWindFactor, 0.0f, 1.0f);
+                float sep = 4.0f * (1.0f + 2.0f * wf); // 0→4, 1→12
                 e.sizeX = sep; e.sizeY = sep; e.sizeZ = 24.0f;
             } else if (st == (int)ParticleType::Lightning || st == (int)ParticleType::Firework) {
                 e.sizeX = 4.0f; e.sizeY = 4.0f; e.sizeZ = 8.0f;
@@ -1994,9 +2003,9 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
                 e.sizeOverride = std::clamp(e.sizeOverride, 40.0f, 160.0f);
                 e.lifeOverride = std::min(e.lifeOverride > 0 ? e.lifeOverride : 2.0f, 3.0f);
                 // 质量由面板 paramMass 决定 (默认0: 升腾靠体积特效); 禁强制改写
-                // 分离域 ∝ 风感度: 基准4 * (1+windFactor)
-                float wf = std::max(s.paramWindFactor, 0.15f);
-                float sep = 4.0f * (1.0f + wf);
+                // 分离域 ∝ 风感度: 0→4, 1→12
+                float wf = std::clamp(s.paramWindFactor, 0.0f, 1.0f);
+                float sep = 4.0f * (1.0f + 2.0f * wf);
                 e.sizeX = sep; e.sizeY = sep; e.sizeZ = 24.0f;
             } else if (t == 15) {
                 // 全图水波: emitRate=落点/秒, 无 GPU 粒子配额

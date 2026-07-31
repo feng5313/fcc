@@ -68,7 +68,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_PETAL_BASE;
             break;
         case ParticleType::Dandelion:
-            p.windFactor = 5.0f;
+            p.windFactor = 1.0f; // 质量默认0 → 风感度范围 0~1
             p.sizeBase = 18.0f;
             p.sizeVariance = 6.0f;
             p.lifeBase = 20.0f;
@@ -166,7 +166,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_LIGHT_BASE;
             break;
         case ParticleType::Fire:
-            p.windFactor = 0.08f;
+            p.windFactor = 0.2f; // 质量默认0 → 风感度 0~1; 乘 VS 歪斜 + 发射分离
             p.sizeBase = 30.0f;   // 默认30, UI 0~160
             p.sizeVariance = 10.0f;
             p.lifeBase = 2.0f;
