@@ -12,6 +12,7 @@
 #include "log.h"
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
+#include "i18n.h"
 
 #ifdef FCC_USE_DX11
 extern "C" void dx11DestroyTexture(uint32_t);
@@ -20,6 +21,14 @@ extern "C" void dx11DestroyTexture(uint32_t);
 #endif
 
 #include "platform_win32.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -76,6 +85,94 @@ static void prefetchNeighborMedia(int preferDir) {
         if (iBack != iFwd)
             enqueue(v.images.source(iBack), v.images.entry(iBack).path);
     }
+}
+
+// ============================================================================
+// 删除（延后到帧头，避免 Del 按键回调里同步 stop/删文件撞 mpv）
+// ============================================================================
+void requestDeleteCurrentFile() {
+    auto& v = g_viewer;
+    if (v.images.empty()) return;
+    std::string path = v.images.source(v.images.currentIndex());
+    if (path.empty()) return;
+    // 重复按 Del：保留首次排队路径
+    if (v.pendingDeletePath.empty())
+        v.pendingDeletePath = std::move(path);
+}
+
+void processPendingDelete() {
+    auto& v = g_viewer;
+    if (v.pendingDeletePath.empty()) return;
+    std::string path = std::move(v.pendingDeletePath);
+    v.pendingDeletePath.clear();
+
+    int idx = -1;
+    for (int i = 0; i < (int)v.images.size(); ++i) {
+        if (v.images.source(i) == path) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx < 0) return;
+
+    const fs::path& fspath = v.images.entry(idx).path;
+    bool isGif = false;
+    {
+        std::string ext = fspath.extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        isGif = (ext == ".gif");
+    }
+    if (ImageList::isVideoFile(fspath) || ImageList::isMusicFile(fspath) || isGif)
+        media::releasePath(path);
+
+#ifdef _WIN32
+    // 等 mpv 放句柄；与 cb_delete_file 一致
+    Sleep(50);
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) {
+        v.showToast(_("删除失败"), 3.0);
+        return;
+    }
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    wpath.push_back(L'\0');
+    SHFILEOPSTRUCTW fos = {};
+    fos.hwnd = nullptr;
+    fos.wFunc = FO_DELETE;
+    fos.pFrom = wpath.c_str();
+    fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+    int result = SHFileOperationW(&fos);
+#else
+    std::error_code ec;
+    int result = fs::remove(utf8ToPath(path), ec) ? 0 : 1;
+#endif
+    if (result != 0) {
+        v.showToast(_("删除失败"), 3.0);
+        return;
+    }
+
+    std::string filename;
+    {
+        size_t slash = path.find_last_of("/\\");
+        filename = (slash == std::string::npos) ? path : path.substr(slash + 1);
+    }
+    v.currentSource.clear();
+    v.dimsLoaded = false;
+    if (v.pendingVideoPath == path) {
+        v.pendingVideoInit = false;
+        v.pendingVideoPath.clear();
+    }
+    v.videoPositions.erase(path);
+    v.videoPaused.erase(path);
+
+    int newIdx = v.images.removeAt(idx);
+    if (v.images.empty()) {
+        v.shouldExit = true;
+    } else {
+        v.deferredNavigateAbs.store(newIdx, std::memory_order_relaxed);
+        v.showToast("已删除: " + filename, 3.0);
+    }
+    v.needsUpdate = true;
 }
 
 // ============================================================================

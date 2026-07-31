@@ -1648,6 +1648,11 @@ int main(int argc, char **argv) {
         g_viewer.needsUpdate = false;
       }
 
+      // 消费延迟删除（Del/菜单仅排队；此处再 stop/回收站/导航，避开按键回调撞 mpv）
+      processPendingDelete();
+      if (g_viewer.shouldExit)
+        fccForceExitNow(200);
+
       // 消费延迟导航请求（由plugin线程通过cb_navigate_file/cb_remove_file_from_list设置）
       // 在renderFrame之前执行，避免同步loadTextureSync阻塞渲染线程
       {

@@ -84,6 +84,8 @@ struct ViewerState {
     // Deferred absolute navigation target (set by remove_file_from_list etc.)
     // -1 = no request, >=0 = show this absolute index. Takes priority over delta.
     std::atomic<int> deferredNavigateAbs{-1};
+    // Del 只排队路径，主循环帧头再 stop/删文件/导航，避免按键回调里撞 mpv 渲染线程
+    std::string pendingDeletePath;
 
     // 速退模式关闭（=驻留）：鼠标在图片区域外透传给桌面，不被新fcc进程杀死
     // 桌面背景模式（fcc_desktop_mode）：同样受保护，且不被音乐模式实例杀死

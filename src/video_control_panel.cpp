@@ -299,8 +299,9 @@ bool renderVideoControlPanel() {
     }
 
     // 列表循环模式：视频结束时自动跳到下一个视频（跳过图片）
+    // stop/删文件后 currentSource 已空或未加载：勿按残留 eof 同步 showImage
     static double s_lastSkipTime = -10.0;
-    if(s_loopMode==2){
+    if(s_loopMode==2 && !v.currentSource.empty() && media::firstFrameReady()){
         double dur=media::duration();
         double pos=media::position();
         bool eof = media::eofReached();
@@ -343,7 +344,7 @@ bool renderVideoControlPanel() {
         }
     }
     // 不循环模式：视频结束时暂停在最后一帧
-    if(s_loopMode==0){
+    if(s_loopMode==0 && !v.currentSource.empty() && media::firstFrameReady()){
         double dur=media::duration();
         double pos=media::position();
         bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1);

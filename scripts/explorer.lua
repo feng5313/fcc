@@ -104,7 +104,7 @@ local function buildLayout(fileCount, thumbSz)
     local fp = layoutFingerprint(fileCount)
     if layoutCache.n == fileCount and layoutCache.sz == thumbSz
        and layoutCache.fp == fp and layoutCache.x then
-        return layoutCache.x, layoutCache.w, layoutCache.total
+        return layoutCache.x, layoutCache.w, layoutCache.total, fp
     end
     local layoutX, layoutW = {}, {}
     local pos = 0
@@ -122,7 +122,7 @@ local function buildLayout(fileCount, thumbSz)
     layoutCache.x = layoutX
     layoutCache.w = layoutW
     layoutCache.total = pos
-    return layoutX, layoutW, pos
+    return layoutX, layoutW, pos, fp
 end
 
 local function findVisibleRange(layoutX, layoutW, fileCount, scrollOffset, viewW, margin)
@@ -240,6 +240,7 @@ M.scrollOffset  = 0
 M.scrollTarget  = 0
 M.hoveredIdx    = -1
 M.hoverScale    = 0
+M.currentScale  = 1.0
 M.lastHoverIdx  = -1
 M.edgeScrollSpeed = 0
 M.lastTime      = 0
@@ -304,6 +305,11 @@ end
 local winX, winY = 0, 0
 local winW, winH = 0, 0
 local lastFileIdx  = -1
+local lastFilePath = nil   -- Del 后下标常不变，需靠路径变化触发居中
+local lastFileCount = -1
+local lastLayoutFp = nil
+local followCurrent = true   -- ←/→/Del 后跟焦；用户滚轮后取消
+local suppressEdgeUntil = 0  -- 跟焦后短暂禁止边缘滚动，避免立刻把中心顶偏
 local m_wasVisible = false
 local lastScreenWidth = 0  -- track screen resize to trigger recenter
 
@@ -503,18 +509,32 @@ local function renderFilmstrip()
         pollThumbs(pri)
     end
 
-    local layoutX, layoutW, totalW = buildLayout(fileCount, thumbSz)
+    local layoutX, layoutW, totalW, layoutFp = buildLayout(fileCount, thumbSz)
     contentW = winW - 2 * BAR_PAD
     local minOff, maxOff = scrollRange(fileCount, layoutX, layoutW, contentW)
-    -- Aspect discovery can change layout — keep scroll in centerable range
+
+    -- 跟焦：当前项变化，或跟焦中布局宽高比变了（缩略图陆续到位）都要重新居中并立刻对齐。
+    -- 边缘滚动会在 centerOn 之后把 target 顶飞 → 「跳到奇怪位置」；跟焦后短暂禁用。
+    local curPath = fcc.get_file_path(curIdx) or ""
+    local fileChanged = curIdx ~= lastFileIdx or curPath ~= lastFilePath or fileCount ~= lastFileCount
+    local layoutChanged = layoutFp ~= lastLayoutFp
+    if fileChanged then
+        followCurrent = true
+        lastFileIdx = curIdx
+        lastFilePath = curPath
+        lastFileCount = fileCount
+    end
+    lastLayoutFp = layoutFp
+
+    if followCurrent and (fileChanged or layoutChanged) then
+        centerOn(curIdx, fileCount, layoutX, layoutW, totalW)
+        M.scrollOffset = M.scrollTarget
+        M_contentOffset = M_contentOffsetTarget
+        suppressEdgeUntil = now + 0.4
+    end
+
     M.scrollTarget = clampScroll(M.scrollTarget, minOff, maxOff)
     M.scrollOffset = clampScroll(M.scrollOffset, minOff, maxOff)
-
-    -- 1. Recenter when current file changes externally (incl. first/last → screen center)
-    if curIdx ~= lastFileIdx then
-        lastFileIdx = curIdx
-        centerOn(curIdx, fileCount, layoutX, layoutW, totalW)
-    end
 
     -- 1b. Snap to target on first frame after open (prevents jump from stale position)
     if M.snapNext then
@@ -532,13 +552,15 @@ local function renderFilmstrip()
             if ctrlHeld then
                 M.pendingZoom = M.pendingZoom + ((wheel > 0) and 1 or -1)
             else
+                followCurrent = false -- 用户主动滚条，停止强制居中
                 M.scrollTarget = clampScroll(M.scrollTarget - wheel * wheelStep * 3, minOff, maxOff)
             end
         end
     end
 
-    -- 2. Progressive edge scroll (off while Ctrl held — must not mix with zoom)
-    if M.edgeScrollSpeed ~= 0 and not ctrlHeld then
+    -- 2. Progressive edge scroll (off while Ctrl held / 刚跟焦后)
+    if M.edgeScrollSpeed ~= 0 and not ctrlHeld and now >= suppressEdgeUntil then
+        followCurrent = false
         M.scrollTarget = clampScroll(M.scrollTarget + M.edgeScrollSpeed * dt, minOff, maxOff)
     end
 
@@ -546,11 +568,17 @@ local function renderFilmstrip()
     M.scrollOffset = smoothApproach(M.scrollOffset, M.scrollTarget, dt)
     M_contentOffset = 0
 
-    -- 4. Hover scale animation (frame-rate independent)
-    local targetScale = (M.hoveredIdx >= 0) and 1.0 or 0.0
-    local hoverRate = 14.88  -- ~0.22 per frame at 60fps → exp(-14.88/60) ≈ 0.78
-    M.hoverScale = targetScale + (M.hoverScale - targetScale) * math.exp(-hoverRate * dt)
-    if math.abs(targetScale - M.hoverScale) < 0.01 then M.hoverScale = targetScale end
+    -- 4. Hover / 当前项放大动画
+    local hoverRate = 14.88
+    local targetHover = (M.hoveredIdx >= 0) and 1.0 or 0.0
+    M.hoverScale = targetHover + (M.hoverScale - targetHover) * math.exp(-hoverRate * dt)
+    if math.abs(targetHover - M.hoverScale) < 0.01 then M.hoverScale = targetHover end
+    -- 当前文件始终放大；←/→ 切换时从 0 弹到满缩放
+    if M.currentScale == nil then M.currentScale = 1.0 end
+    if fileChanged then M.currentScale = 0.15 end
+    local targetCur = 1.0
+    M.currentScale = targetCur + (M.currentScale - targetCur) * math.exp(-hoverRate * dt)
+    if math.abs(targetCur - M.currentScale) < 0.01 then M.currentScale = targetCur end
 
     -- 5. Soft shadow background (WindowBg is fully clear; we paint the fade)
     drawBarBackground(winW, winH)
@@ -577,8 +605,8 @@ local function renderFilmstrip()
     end
 
     -- 10. Render thumbnails (no borders — clean Picasa style)
-    --     Hovered thumb is drawn last so it sits above neighbors (ImGui later = on top).
-    local HOVER_ZOOM = 1.33
+    --     当前项放大居中（←/→ 跟焦）；悬停同倍率。
+    local THUMB_ZOOM = 1.33  -- 当前项与悬停共用
     M.hoveredIdx = -1
 
     local function drawThumb(i, scale)
@@ -637,16 +665,27 @@ local function renderFilmstrip()
         end
     end
 
-    -- Pass 1: everyone except the hovered thumb
+    local curScale = 1.0 + (THUMB_ZOOM - 1.0) * (M.currentScale or 1.0)
+    local hoverScaleDraw = 1.0 + (THUMB_ZOOM - 1.0) * M.hoverScale
+    local hoverIdx = M.lastHoverIdx
+
+    -- Pass 1: 普通项（不含当前、不含悬停）
     for i = firstVisible, lastVisible do
-        if i ~= M.lastHoverIdx then
+        if i ~= curIdx and i ~= hoverIdx then
             drawThumb(i, 1.0)
         end
     end
-    -- Pass 2: hovered thumb on top at zoom scale
-    if M.lastHoverIdx >= firstVisible and M.lastHoverIdx <= lastVisible then
-        local scale = 1.0 + (HOVER_ZOOM - 1.0) * M.hoverScale
-        drawThumb(M.lastHoverIdx, scale)
+    -- Pass 2: 当前项放大置顶（跟焦已居中）
+    if curIdx >= firstVisible and curIdx <= lastVisible then
+        local sc = curScale
+        if hoverIdx == curIdx then
+            sc = math.max(curScale, hoverScaleDraw)
+        end
+        drawThumb(curIdx, sc)
+    end
+    -- Pass 3: 悬停项置顶（若不是当前项）
+    if hoverIdx >= firstVisible and hoverIdx <= lastVisible and hoverIdx ~= curIdx then
+        drawThumb(hoverIdx, hoverScaleDraw)
     end
 
     -- 11. Progressive edge scroll (any multi-item strip can overscroll to center ends)
@@ -790,12 +829,17 @@ local function renderUI()
     end
 
     local fileCount = fcc.get_file_count()
-    -- 换文件夹时清空缩略图，避免跨目录 GPU/主机缓存残留
+    -- 换文件夹时清空缩略图。勿把 fileCount 算进签名：Del 每次都会变，
+    -- 误清全部缩略图 → 布局先按默认比例居中，图回来后宽度变了就偏到奇怪位置。
     do
-        local sig = tostring(fileCount) .. "|" .. tostring(fcc.get_file_path(0) or "")
+        local p0 = fcc.get_file_path(0) or ""
+        local dir = p0:match("^(.*)[/\\]") or p0
+        local sig = dir
         if lastThumbFolderSig and lastThumbFolderSig ~= sig then
             clearAllThumbs()
             lastFileIdx = -1
+            lastFilePath = nil
+            lastFileCount = -1
         end
         lastThumbFolderSig = sig
     end

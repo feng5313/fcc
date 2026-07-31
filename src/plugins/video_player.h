@@ -148,6 +148,10 @@ private:
     bool m_outputMuted = false; // 降级待命：输出静音，保留 m_volume
     bool m_standby = false;
     size_t m_demuxBudgetBytes = 0; // 由 setDemuxerProfile / init 按空闲内存动态填
+    // 待应用到 mpv 的 demux 档（避免 promote 时 stop/join 渲染线程）
+    std::atomic<int> m_pendingDemuxPlayback{-1}; // -1=无；0=待命；1=播放
+    std::atomic<size_t> m_pendingDemuxMax{0};
+    std::atomic<size_t> m_pendingDemuxBack{0};
     std::string m_currentPath;
     size_t m_baseOverheadBytes = 0; // init 前后工作集差值
     // 由渲染线程更新；主线程只读，禁止在此路径调 mpv_get_property（会死锁）
@@ -164,6 +168,7 @@ private:
     std::atomic<bool> m_hasPendingSeekRel{false};
 
     void flushPendingControls();
+    void flushPendingDemuxer();
     void queueMpvVolume(int mpvVol);
     /// 渲染线程未跑时立即 flush；否则等渲染线程消费
     void kickPendingControls();

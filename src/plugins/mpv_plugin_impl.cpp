@@ -99,7 +99,7 @@ bool getEmbeddedFccPng(const uint8_t** outData, int* outSize) {
 // 多实例预读池：槽数 = 一半空闲核；内存 = 一半当前空闲物理内存（均动态，不写死）。
 // 预读内容仅续播点附近约数秒（见 VideoPlayer::setDemuxerProfile）。
 // 重活（init/loadFile）在后台线程执行，避免切视频时主线程卡死。
-enum class SlotState : uint8_t { Idle = 0, Loading = 1, Ready = 2 };
+enum class SlotState : uint8_t { Idle = 0, Loading = 1, Ready = 2, Busy = 3 };
 
 struct PrefetchSlot {
     VideoPlayer* vp = nullptr;
@@ -108,6 +108,10 @@ struct PrefetchSlot {
     std::string path; // 与 vp->currentPath 同步，Loading 期间也可匹配
     uint64_t loadId = 0; // 每次开始 load 递增；完成后校验，防止下标错位/过期加载
 };
+
+static bool slotImmutable(SlotState s) {
+    return s == SlotState::Loading || s == SlotState::Busy;
+}
 
 struct PrefetchReq {
     std::string path;
@@ -201,7 +205,7 @@ static void evictLruUntilMemoryOk(VideoPluginHandle* h, std::unique_lock<std::mu
         uint64_t oldest = UINT64_MAX;
         for (int i = 0; i < (int)h->slots.size(); ++i) {
             if (i == h->activeIdx) continue;
-            if (h->slots[i].state == SlotState::Loading) continue;
+            if (slotImmutable(h->slots[i].state)) continue;
             if (h->slots[i].lastUsedMs < oldest) {
                 oldest = h->slots[i].lastUsedMs;
                 victim = i;
@@ -238,7 +242,7 @@ static int pickLruStandbySlot(VideoPluginHandle* h) {
     uint64_t oldest = UINT64_MAX;
     for (int i = 0; i < (int)h->slots.size(); ++i) {
         if (i == h->activeIdx) continue;
-        if (h->slots[i].state == SlotState::Loading) continue;
+        if (slotImmutable(h->slots[i].state)) continue;
         if (h->slots[i].lastUsedMs < oldest) {
             oldest = h->slots[i].lastUsedMs;
             victim = i;
@@ -255,7 +259,7 @@ static int acquireStandbySlot(VideoPluginHandle* h, std::unique_lock<std::mutex>
     // 1) 复用已有 Idle/空路径 非活跃槽
     for (int i = 0; i < (int)h->slots.size(); ++i) {
         if (i == h->activeIdx) continue;
-        if (h->slots[i].state == SlotState::Loading) continue;
+        if (slotImmutable(h->slots[i].state)) continue;
         VideoPlayer* vp = h->slots[i].vp;
         if (vp && (h->slots[i].state == SlotState::Idle || h->slots[i].path.empty())) {
             h->touch(i);
@@ -271,7 +275,7 @@ static int acquireStandbySlot(VideoPluginHandle* h, std::unique_lock<std::mutex>
 
     for (int i = 0; i < (int)h->slots.size(); ++i) {
         if (i == h->activeIdx) continue;
-        if (h->slots[i].state == SlotState::Loading) continue;
+        if (slotImmutable(h->slots[i].state)) continue;
         VideoPlayer* vp = h->slots[i].vp;
         if (vp && (h->slots[i].state == SlotState::Idle || h->slots[i].path.empty())) {
             h->touch(i);
@@ -339,53 +343,85 @@ static int createStandbySlotUnlocked(VideoPluginHandle* h) {
 }
 
 
-static bool promoteSlot(VideoPluginHandle* h, int toIdx, double startTime, bool startPaused) {
+static int findSlotIndexByVp(VideoPluginHandle* h, VideoPlayer* vp);
+
+static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
+                        int toIdx, double startTime, bool startPaused) {
     if (!h || toIdx < 0 || toIdx >= (int)h->slots.size() || toIdx == h->activeIdx)
         return false;
     VideoPlayer* from = h->active();
     VideoPlayer* to = h->slots[toIdx].vp;
     if (!from || !to) return false;
+    // tryPromote 已要求 Ready；Busy/Loading 不可晋升
+    if (h->slots[toIdx].state != SlotState::Ready)
+        return false;
 
     const int vol = from->volume();
     const bool loop = from->loop();
     const double speed = from->speed();
-
-    from->setPaused(true);
-    // 降级只静音输出，保留 m_volume；setVolume(0) 会抹掉用户音量并导致来回切无声
-    from->setOutputMuted(true);
-    // 降级必须缩 demux：保留 200MiB×N 会在快速浏览时把工作集堆到几十 GB
-    from->setStandbyMode(true, true);
     const int demotedIdx = h->activeIdx;
-    h->touch(demotedIdx);
 
+    // 钉住两端：解锁后预读/驱逐不得复用或 delete 这两个实例（否则 UAF → Del 二次崩）
+    h->slots[demotedIdx].state = SlotState::Busy;
+    h->slots[toIdx].state = SlotState::Busy;
     h->activeIdx = toIdx;
     h->syncPlayerPtr();
     s_activeHandle = h;
+    h->touch(demotedIdx);
     h->touch(toIdx);
 
+    lk.unlock();
+    from->setPaused(true);
+    from->setOutputMuted(true);
+    from->setStandbyMode(true, true);
+
     to->setStandbyMode(false, true);
-    to->setDemuxerProfile(true); // 晋升后恢复播放预读
-    // 预读槽常在 outputMuted / mutedForLoad；必须强制写回，否则有概率整段无声
+    to->setDemuxerProfile(true);
     to->setOutputMuted(false);
     to->applyVolumeNow(vol);
     to->setLoop(loop);
     to->setSpeed(speed);
     to->markFileChanged();
-    // 预读槽若已停在续播点，禁止再 exact seek（否则卡几秒才动）
     applyResumePosition(to, startTime, false);
-    // 预读以 pause 加载；晋升时必须清 pending 并应用用户期望的播放态
     to->setPaused(startPaused);
     if (!startPaused)
-        to->setPaused(false); // 再刷一次，覆盖可能并发的 FILE_LOADED
+        to->setPaused(false);
+    lk.lock();
 
-    // 降级槽保留路径，便于来回切换命中（demux 已缩到待命档）
-    h->slots[demotedIdx].path = from->currentPath();
-    h->slots[demotedIdx].state = SlotState::Ready;
-    h->slots[toIdx].path = to->currentPath();
-    h->slots[toIdx].state = SlotState::Idle;
+    const int fromIdx = findSlotIndexByVp(h, from);
+    const int newToIdx = findSlotIndexByVp(h, to);
+    if (fromIdx < 0 || newToIdx < 0) {
+        dbgPrint("[视频] promote 后槽已丢失，回滚 Busy\n");
+        if (fromIdx >= 0) {
+            h->slots[fromIdx].state = from->currentPath().empty() ? SlotState::Idle : SlotState::Ready;
+            if (!from->currentPath().empty())
+                h->slots[fromIdx].path = from->currentPath();
+        }
+        if (newToIdx >= 0) {
+            h->slots[newToIdx].state = to->currentPath().empty() ? SlotState::Idle : SlotState::Ready;
+            if (!to->currentPath().empty())
+                h->slots[newToIdx].path = to->currentPath();
+        }
+        return false;
+    }
+    if (h->slots[newToIdx].vp == to) {
+        h->activeIdx = newToIdx;
+        h->syncPlayerPtr();
+        s_activeHandle = h;
+    }
+
+    if (from->currentPath().empty()) {
+        h->slots[fromIdx].path.clear();
+        h->slots[fromIdx].state = SlotState::Idle;
+    } else {
+        h->slots[fromIdx].path = from->currentPath();
+        h->slots[fromIdx].state = SlotState::Ready;
+    }
+    h->slots[newToIdx].path = to->currentPath();
+    h->slots[newToIdx].state = SlotState::Idle;
 
     dbgPrint("[视频] 预读命中 swap -> #%d %s resume=%.2f pool=%zu\n",
-             toIdx, to->currentPath().c_str(), startTime, h->slots.size());
+             newToIdx, to->currentPath().c_str(), startTime, h->slots.size());
     return true;
 }
 
@@ -695,7 +731,7 @@ bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool
             std::unique_lock<std::mutex> lk(h->poolMu);
             // 仅 Ready 槽可秒切；Loading 中则冷加载，避免等预读线程
             int hit = findSlotByPathLocked(h, path, false, true);
-            if (hit >= 0 && promoteSlot(h, hit, startTime, startPaused)) {
+            if (hit >= 0 && promoteSlot(h, lk, hit, startTime, startPaused)) {
                 evictLruUntilMemoryOk(h, lk);
                 return true;
             }
@@ -733,7 +769,7 @@ bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bo
             return true;
         }
         int hit = findSlotByPathLocked(h, path, false, true);
-        if (hit >= 0 && promoteSlot(h, hit, startTime, startPaused)) {
+        if (hit >= 0 && promoteSlot(h, lk, hit, startTime, startPaused)) {
             evictLruUntilMemoryOk(h, lk);
             return true;
         }
@@ -785,7 +821,8 @@ void vp_release_path(VideoPluginHandle* h, const char* path) {
     }
     h->qCv.notify_all();
 
-    std::vector<VideoPlayer*> toStop;
+    // Busy 钉住直到 stop 完成，避免预读在 stop 前复用同一实例（Del→切→Del UAF）
+    std::vector<std::pair<int, VideoPlayer*>> toStop;
     {
         std::lock_guard<std::mutex> lk(h->poolMu);
         for (int i = 0; i < (int)h->slots.size(); ++i) {
@@ -793,15 +830,19 @@ void vp_release_path(VideoPluginHandle* h, const char* path) {
             if (!s.vp) continue;
             const bool match = (s.path == spath) || (s.vp->currentPath() == spath);
             if (!match) continue;
-            toStop.push_back(s.vp);
+            toStop.push_back({i, s.vp});
             s.loadId++;
-            // 活跃槽也要清 path：否则 stop 后槽上仍挂已删路径，晋升/查找会错乱
-            s.state = SlotState::Idle;
+            s.state = SlotState::Busy;
             s.path.clear();
         }
     }
-    for (VideoPlayer* vp : toStop) {
+    for (auto& [idx, vp] : toStop) {
         try { vp->stop(); } catch (...) {}
+        std::lock_guard<std::mutex> lk(h->poolMu);
+        if (idx >= 0 && idx < (int)h->slots.size() && h->slots[idx].vp == vp) {
+            h->slots[idx].state = SlotState::Idle;
+            h->slots[idx].path.clear();
+        }
     }
 }
 

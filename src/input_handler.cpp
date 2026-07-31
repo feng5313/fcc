@@ -1245,38 +1245,7 @@ static void processKeyboard(double curTime) {
         v.showToast(_("所有曲线已删除"));
         v.needsUpdate = true;
       } else if (action == "delete_file") {
-        std::string path = v.images.source(v.images.currentIndex());
-        int wlen =
-            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-        std::wstring wpath(wlen, 0);
-        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-        wpath.push_back(L'\0');
-        // 释放活跃+预读槽句柄，再进回收站（预览条开着时预读槽也会锁文件）
-        if (v.isMusic || v.isVideo || v.isAnimatedGif)
-          media::releasePath(path);
-        SHFILEOPSTRUCTW fos = {};
-        // null hwnd: avoid nested message pump / UI deadlock with shell.
-        fos.hwnd = nullptr;
-        fos.wFunc = FO_DELETE;
-        fos.pFrom = wpath.c_str();
-        fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
-        int result = SHFileOperationW(&fos);
-        if (result == 0) {
-          std::string filename =
-              std::filesystem::path(path).filename().string();
-          // 迫使 showImage 重新加载（removeAt 后下标可能不变）
-          v.currentSource.clear();
-          v.dimsLoaded = false;
-          int newIdx = v.images.removeAt(v.images.currentIndex());
-          if (v.images.empty()) {
-            v.shouldExit = true;
-          } else {
-            showImage(newIdx);
-            v.showToast("已删除: " + filename, 3.0);
-          }
-        } else {
-          v.showToast(_("删除失败"), 3.0);
-        }
+        requestDeleteCurrentFile();
       } else if (action == "save_image") {
         std::string src = v.images.source(v.images.currentIndex());
         if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {

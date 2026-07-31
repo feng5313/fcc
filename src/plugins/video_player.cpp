@@ -130,8 +130,11 @@ void VideoPlayer::s_updateCallback(void* ctx) {
 // mpv_render_context_render() is synchronous and CPU-heavy (YUV→RGBA),
 // so offloading it eliminates the main-thread stall that caused stutter.
 void VideoPlayer::startRenderThread() {
-    if (m_renderThreadRunning.load()) return;
-    m_renderThreadRunning.store(true);
+    // 防御：running=false 但仍 joinable 时先回收，避免 operator= 触发 std::terminate
+    if (m_renderThreadRunning.load(std::memory_order_relaxed)) return;
+    if (m_renderThread.joinable())
+        m_renderThread.join();
+    m_renderThreadRunning.store(true, std::memory_order_release);
     m_renderIdx.store(0);
     m_latestReady.store(-1);
     m_mainReading.store(-1);
@@ -139,9 +142,8 @@ void VideoPlayer::startRenderThread() {
 }
 
 void VideoPlayer::stopRenderThread() {
-    if (!m_renderThreadRunning.load()) return;
-    m_renderThreadRunning.store(false);
-    m_needRender.store(true); // wake the thread
+    m_renderThreadRunning.store(false, std::memory_order_release);
+    m_needRender.store(true, std::memory_order_release);
     if (m_renderThread.joinable())
         m_renderThread.join();
 }
@@ -258,6 +260,22 @@ void VideoPlayer::renderThreadFunc() {
 #endif
 }
 
+void VideoPlayer::flushPendingDemuxer() {
+    if (!m_mpv) return;
+    int play = m_pendingDemuxPlayback.exchange(-1, std::memory_order_acq_rel);
+    if (play < 0) return;
+    size_t maxB = m_pendingDemuxMax.load(std::memory_order_acquire);
+    size_t backB = m_pendingDemuxBack.load(std::memory_order_acquire);
+    char maxBuf[32], backBuf[32];
+    snprintf(maxBuf, sizeof(maxBuf), "%zu", maxB);
+    snprintf(backBuf, sizeof(backBuf), "%zu", backB);
+    mpv_set_property_string(m_mpv, "demuxer-readahead-secs", play ? "5" : "2");
+    mpv_set_property_string(m_mpv, "demuxer-max-bytes", maxBuf);
+    mpv_set_property_string(m_mpv, "demuxer-max-back-bytes", backBuf);
+    if (!play)
+        m_cachedDemuxBytes.store(maxB, std::memory_order_relaxed);
+}
+
 void VideoPlayer::setDemuxerProfile(bool playback) {
     if (!m_mpv) return;
     m_demuxBudgetBytes = videoDemuxBudgetBytes(playback);
@@ -265,22 +283,25 @@ void VideoPlayer::setDemuxerProfile(bool playback) {
     if (back < (1ull << 20)) back = 1ull << 20;
     if (back > m_demuxBudgetBytes / 2) back = std::max(size_t(1ull << 20), m_demuxBudgetBytes / 2);
 
-    char maxBuf[32], backBuf[32];
-    snprintf(maxBuf, sizeof(maxBuf), "%zu", m_demuxBudgetBytes);
-    snprintf(backBuf, sizeof(backBuf), "%zu", back);
+    m_pendingDemuxMax.store(m_demuxBudgetBytes, std::memory_order_release);
+    m_pendingDemuxBack.store(back, std::memory_order_release);
+    m_pendingDemuxPlayback.store(playback ? 1 : 0, std::memory_order_release);
+    m_needRender.store(true, std::memory_order_release);
 
-    // 与渲染线程互斥：否则 promote/demote 时改 demux 属性会崩
+    // 渲染线程在跑：由它 flush，禁止主线程 stop/join（promote 高频路径会崩）
+    if (m_renderThreadRunning.load(std::memory_order_acquire))
+        return;
+
     std::lock_guard<std::mutex> gate(m_mpvGate);
-    const bool restart = m_renderThreadRunning.load(std::memory_order_relaxed);
-    if (restart)
-        stopRenderThread();
-    mpv_set_property_string(m_mpv, "demuxer-readahead-secs", playback ? "5" : "2");
-    mpv_set_property_string(m_mpv, "demuxer-max-bytes", maxBuf);
-    mpv_set_property_string(m_mpv, "demuxer-max-back-bytes", backBuf);
-    if (restart && m_mpv)
-        startRenderThread();
-    if (!playback)
-        m_cachedDemuxBytes.store(m_demuxBudgetBytes, std::memory_order_relaxed);
+    if (!m_renderThreadRunning.load(std::memory_order_relaxed))
+        flushPendingDemuxer();
+#ifdef _WIN32
+    if (m_renderThreadRunning.load(std::memory_order_relaxed) && m_renderThread.joinable()) {
+        HANDLE th = (HANDLE)m_renderThread.native_handle();
+        SetThreadPriority(th, m_standby ? THREAD_PRIORITY_BELOW_NORMAL
+                                        : THREAD_PRIORITY_TIME_CRITICAL);
+    }
+#endif
 }
 
 void VideoPlayer::setStandbyMode(bool standby, bool adjustDemuxer) {
@@ -288,14 +309,21 @@ void VideoPlayer::setStandbyMode(bool standby, bool adjustDemuxer) {
     if (adjustDemuxer)
         setDemuxerProfile(!standby);
 #ifdef _WIN32
+    // 仅改优先级，不 join；必须持 gate，避免与 stop() 并发用失效句柄
+    std::lock_guard<std::mutex> gate(m_mpvGate);
     if (m_renderThreadRunning.load(std::memory_order_relaxed) && m_renderThread.joinable()) {
         HANDLE th = (HANDLE)m_renderThread.native_handle();
         SetThreadPriority(th, standby ? THREAD_PRIORITY_BELOW_NORMAL
                                       : THREAD_PRIORITY_TIME_CRITICAL);
     }
 #endif
-    if (!standby && !m_devEnum)
+    if (standby) {
+        stopAudioDeviceWatch();
+        m_aoReloadPending = false;
+        m_aoNeedsRecovery = false;
+    } else if (!m_devEnum) {
         startAudioDeviceWatch();
+    }
 }
 
 bool VideoPlayer::init(bool useDx11, bool standby) {
@@ -597,7 +625,7 @@ void VideoPlayer::scheduleAoReload(const char* reason) {
 }
 
 void VideoPlayer::flushPendingAoReload() {
-    if (!m_mpv) return;
+    if (!m_mpv || m_standby) return; // 待命槽不碰 AO，避免多实例并发 ao-reload
 
     // Windows IMM 或 mpv 设备列表变化 → 置脏后在此合并调度
     if (m_audioDeviceDirty.exchange(false, std::memory_order_acq_rel))
@@ -647,7 +675,6 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     m_paused = startPaused; m_pendingSeek = startTime; m_pendingPause = startPaused;
     m_hasVideo = false; m_hasAudio = false; m_speed = 1.0;
     m_eofReached = false;
-    m_currentPath = path;
     m_pendingVolume.store(-1, std::memory_order_relaxed);
     m_pendingPauseCmd.store(-1, std::memory_order_relaxed);
     m_pendingStop.store(false, std::memory_order_relaxed);
@@ -658,8 +685,9 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
 
     // 渲染线程持有同一 mpv：主线程/预读线程必须先停线程再 loadfile（Del 后切下一项尤甚）
     std::lock_guard<std::mutex> gate(m_mpvGate);
-    const bool restart = m_renderThreadRunning.load(std::memory_order_relaxed);
-    if (restart)
+    // currentPath 必须在 gate 内写入：否则与 stop() 并发时会被清掉，留下「已加载但 path 空」
+    m_currentPath = path;
+    if (m_renderThreadRunning.load(std::memory_order_relaxed))
         stopRenderThread();
 
     // 先静音再操作 pause/loadfile：keep-open 旧文件解暂停与 AO 重配的噪音都被压住
@@ -695,6 +723,10 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     // stop() 后渲染线程是停的；load 成功必须拉起（含冷启动首次）
     if (m_mpv && m_mpvGl)
         startRenderThread();
+
+    // stop() 会卸 IMM；播放实例需重新监听声卡热插拔
+    if (!m_standby)
+        startAudioDeviceWatch();
 
     m_needRender.store(true); m_fileChanged = true;
     return true;
@@ -895,17 +927,13 @@ void VideoPlayer::queueMpvVolume(int mpvVol) {
 
 void VideoPlayer::kickPendingControls() {
     m_needRender.store(true, std::memory_order_release);
-    // stop() 后渲染线程故意不拉起：此时主线程可在 gate 下直接 flush，
-    // 避免面板 setLoop 等与「空转渲染线程」并发撞 mpv。
-    if (!m_renderThreadRunning.load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> gate(m_mpvGate);
-        if (!m_renderThreadRunning.load(std::memory_order_relaxed))
-            flushPendingControls();
-    }
+    // 禁止在主线程 flush：与即将 start 的渲染线程会撞 mpv。
+    // stop() 后线程停着，pending 等下次 loadFile 拉起渲染线程再消费。
 }
 
 void VideoPlayer::flushPendingControls() {
     if (!m_mpv) return;
+    flushPendingDemuxer();
     if (m_pendingStop.exchange(false, std::memory_order_acq_rel)) {
         const char* cmd[] = {"stop", nullptr};
         mpv_command(m_mpv, cmd);
@@ -1018,17 +1046,41 @@ void VideoPlayer::stop() {
     // 渲染线程持有 mpv 时，主线程/预读/插件线程直接 mpv_command 会崩。
     // 停渲染线程后独占 stop，且故意不拉起：删除后同帧面板还会 setLoop，
     // 若此时空转渲染线程已在跑，主线程再写 mpv 必崩。下次 loadFile 再拉起。
+    // 先卸 IMM：stop/ao 拆解时设备回调与主线程写 mpv 叠在一起易崩
+    stopAudioDeviceWatch();
     std::lock_guard<std::mutex> gate(m_mpvGate);
-    if (m_renderThreadRunning.load(std::memory_order_relaxed))
-        stopRenderThread();
+    stopRenderThread();
+    m_aoReloadPending = false;
+    m_aoNeedsRecovery = false;
+    m_aoReloadDueMs = 0;
+    m_audioDeviceDirty.store(false, std::memory_order_relaxed);
     if (m_mpv) {
+        // 排空渲染线程留下的事件，再 pause/stop，减少 libmpv 内部竞态
+        for (;;) {
+            mpv_event* ev = mpv_wait_event(m_mpv, 0);
+            if (!ev || ev->event_id == MPV_EVENT_NONE) break;
+        }
+        int pause = 1;
+        mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &pause);
+        mpv_set_property_string(m_mpv, "volume", "0");
         const char* cmd[] = {"stop", nullptr};
         mpv_command(m_mpv, cmd);
+        for (;;) {
+            mpv_event* ev = mpv_wait_event(m_mpv, 0);
+            if (!ev || ev->event_id == MPV_EVENT_NONE) break;
+        }
     }
     m_fileLoaded = false;
     m_firstFrameReady = false;
+    m_videoReconfigured = false;
+    m_eofReached = false;
+    m_duration = 0;
+    m_position = 0;
+    m_frameW = 0;
+    m_frameH = 0;
     m_paused = true;
     m_volumeMutedForLoad = false;
+    m_outputMuted = false;
     m_pendingVolume.store(-1, std::memory_order_relaxed);
     m_pendingPauseCmd.store(-1, std::memory_order_relaxed);
     m_pendingStop.store(false, std::memory_order_relaxed);
@@ -1036,13 +1088,56 @@ void VideoPlayer::stop() {
     m_pendingSpeedMilli.store(-1, std::memory_order_relaxed);
     m_pendingSeekAbsMs.store(-1, std::memory_order_relaxed);
     m_hasPendingSeekRel.store(false, std::memory_order_relaxed);
+    m_pendingDemuxPlayback.store(-1, std::memory_order_relaxed);
     m_currentPath.clear();
     m_latestReady.store(-1, std::memory_order_release);
 }
 
 // ---- Track list ----
+int VideoPlayer::getSid() {
+    if (!m_mpv) return 0;
+    // 渲染线程持有 mpv 时禁止 get_property
+    if (m_renderThreadRunning.load(std::memory_order_acquire)) return 0;
+    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
+    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return 0;
+    int64_t val = 0;
+    if (mpv_get_property(m_mpv, "sid", MPV_FORMAT_INT64, &val) < 0) return 0;
+    return (int)val;
+}
+
+void VideoPlayer::setAid(int id) {
+    if (!m_mpv) return;
+    if (m_renderThreadRunning.load(std::memory_order_acquire)) return;
+    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
+    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return;
+    if (id <= 0) mpv_set_property_string(m_mpv, "aid", "no");
+    else { char buf[16]; snprintf(buf, sizeof(buf), "%d", id); mpv_set_property_string(m_mpv, "aid", buf); }
+}
+
+void VideoPlayer::setSid(int id) {
+    if (!m_mpv) return;
+    if (m_renderThreadRunning.load(std::memory_order_acquire)) return;
+    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
+    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return;
+    if (id <= 0) mpv_set_property_string(m_mpv, "sid", "no");
+    else { char buf[16]; snprintf(buf, sizeof(buf), "%d", id); mpv_set_property_string(m_mpv, "sid", buf); }
+}
+
+int VideoPlayer::getAid() {
+    if (!m_mpv) return 0;
+    if (m_renderThreadRunning.load(std::memory_order_acquire)) return 0;
+    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
+    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return 0;
+    int64_t val = 0;
+    if (mpv_get_property(m_mpv, "aid", MPV_FORMAT_INT64, &val) < 0) return 0;
+    return (int)val;
+}
+
 int VideoPlayer::trackCount() {
     if (!m_mpv) return 0;
+    if (m_renderThreadRunning.load(std::memory_order_acquire)) return 0;
+    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
+    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return 0;
     int64_t cnt = 0;
     if (mpv_get_property(m_mpv, "track-list/count", MPV_FORMAT_INT64, &cnt) < 0) return 0;
     return (int)cnt;
@@ -1050,7 +1145,10 @@ int VideoPlayer::trackCount() {
 
 bool VideoPlayer::trackInfo(int idx, char* type, int type_sz, int* id,
                             char* title, int title_sz, char* lang, int lang_sz, bool* selected) {
-    if (!m_mpv) return false;
+    if (!m_mpv || !type || !selected) return false;
+    if (m_renderThreadRunning.load(std::memory_order_acquire)) return false;
+    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
+    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return false;
     char prop[64];
     // type
     snprintf(prop, sizeof(prop), "track-list/%d/type", idx);
@@ -1066,12 +1164,12 @@ bool VideoPlayer::trackInfo(int idx, char* type, int type_sz, int* id,
     snprintf(prop, sizeof(prop), "track-list/%d/title", idx);
     char* tval = mpv_get_property_string(m_mpv, prop);
     if (tval) { snprintf(title, title_sz, "%s", tval); mpv_free(tval); }
-    else title[0] = 0;
+    else if (title && title_sz > 0) title[0] = 0;
     // lang
     snprintf(prop, sizeof(prop), "track-list/%d/lang", idx);
     char* lval = mpv_get_property_string(m_mpv, prop);
     if (lval) { snprintf(lang, lang_sz, "%s", lval); mpv_free(lval); }
-    else lang[0] = 0;
+    else if (lang && lang_sz > 0) lang[0] = 0;
     // selected
     snprintf(prop, sizeof(prop), "track-list/%d/selected", idx);
     int selFlag = 0;
@@ -1080,29 +1178,13 @@ bool VideoPlayer::trackInfo(int idx, char* type, int type_sz, int* id,
     return true;
 }
 
-void VideoPlayer::setSid(int id) {
-    if (!m_mpv) return;
-    if (id <= 0) mpv_set_property_string(m_mpv, "sid", "no");
-    else { char buf[16]; snprintf(buf, sizeof(buf), "%d", id); mpv_set_property_string(m_mpv, "sid", buf); }
-}
-
-int VideoPlayer::getSid() {
-    if (!m_mpv) return 0;
-    int64_t val = 0;
-    if (mpv_get_property(m_mpv, "sid", MPV_FORMAT_INT64, &val) < 0) return 0;
-    return (int)val;
-}
-
-void VideoPlayer::setAid(int id) {
-    if (!m_mpv) return;
-    if (id <= 0) mpv_set_property_string(m_mpv, "aid", "no");
-    else { char buf[16]; snprintf(buf, sizeof(buf), "%d", id); mpv_set_property_string(m_mpv, "aid", buf); }
-}
-
 void VideoPlayer::setVideoEnabled(bool enabled) {
     if (m_videoEnabled == enabled) return;
     m_videoEnabled = enabled;
     if (!m_mpv) return;
+    if (m_renderThreadRunning.load(std::memory_order_acquire)) return;
+    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
+    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return;
     // vid=no: 停解码器；audio-display=no: 禁止 mpv 把内嵌封面当视频轨再拉起
     if (enabled) {
         mpv_set_property_string(m_mpv, "audio-display", "cover");
@@ -1116,39 +1198,31 @@ void VideoPlayer::setVideoEnabled(bool enabled) {
     dbgPrint("[视频] setVideoEnabled(%d)\n", (int)enabled);
 }
 
-int VideoPlayer::getAid() {
-    if (!m_mpv) return 0;
-    int64_t val = 0;
-    if (mpv_get_property(m_mpv, "aid", MPV_FORMAT_INT64, &val) < 0) return 0;
-    return (int)val;
-}
-
 // ── 声道 ──
-// 获取音频声道数（用于判断是否多声道）
 int VideoPlayer::getAudioChannels() {
     if (!m_mpv) return 2;
-    char* s = mpv_get_property_string(m_mpv, "audio-params");
-    if (!s) return 2;
-    // audio-params 是一个 mpv_node map，但我们用更简单的方法：
-    // 直接用 audio-channels 属性获取当前声道模式
-    mpv_free(s);
-    // 尝试获取 channel-count
+    if (m_renderThreadRunning.load(std::memory_order_acquire)) return 2;
+    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
+    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return 2;
     int64_t ch = 2;
-    if (mpv_get_property(m_mpv, "audio-params/channel-count", MPV_FORMAT_INT64, &ch) >= 0) {
+    if (mpv_get_property(m_mpv, "audio-params/channel-count", MPV_FORMAT_INT64, &ch) >= 0)
         return (int)ch;
-    }
     return 2;
 }
 
-// 设置声道模式："stereo" 或 "5.1" 等
 void VideoPlayer::setAudioChannels(const char* mode) {
-    if (!m_mpv) return;
+    if (!m_mpv || !mode) return;
+    if (m_renderThreadRunning.load(std::memory_order_acquire)) return;
+    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
+    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return;
     mpv_set_property_string(m_mpv, "audio-channels", mode);
 }
 
-// 获取当前声道模式
 std::string VideoPlayer::getAudioChannelMode() {
     if (!m_mpv) return "stereo";
+    if (m_renderThreadRunning.load(std::memory_order_acquire)) return "stereo";
+    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
+    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return "stereo";
     char* s = mpv_get_property_string(m_mpv, "audio-channels");
     if (!s) return "stereo";
     std::string r(s);
@@ -1156,21 +1230,19 @@ std::string VideoPlayer::getAudioChannelMode() {
     return r;
 }
 
-// 获取内嵌歌词（从mpv metadata中查找含"lyric"的键值）
 std::string VideoPlayer::getLyricsMetadata() {
     if (!m_mpv) return "";
+    if (m_renderThreadRunning.load(std::memory_order_acquire)) return "";
+    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
+    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return "";
     std::string result;
 
-    // 方法1: 尝试用 MPV_FORMAT_NODE 获取完整 metadata
     mpv_node node;
-    bool gotNode = false;
     if (mpv_get_property(m_mpv, "metadata", MPV_FORMAT_NODE, &node) >= 0) {
         if (node.format == MPV_FORMAT_NODE_MAP && node.u.list) {
-            gotNode = true;
             for (int i = 0; i < node.u.list->num; i++) {
                 const char* key = node.u.list->keys[i];
                 if (!key) continue;
-                // 检查键名是否包含 "lyric"（大小写不敏感）
                 std::string upperKey;
                 for (const char* p = key; *p; p++)
                     upperKey.push_back((char)toupper((unsigned char)*p));
@@ -1186,7 +1258,6 @@ std::string VideoPlayer::getLyricsMetadata() {
         mpv_free_node_contents(&node);
     }
 
-    // 方法2: 如果 NODE 方式失败，尝试用 mpv_get_property_string 逐个尝试常见键名
     if (result.empty()) {
         static const char* lyricKeys[] = {
             "metadata/by-key/LYRICS",

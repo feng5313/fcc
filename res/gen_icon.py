@@ -10,7 +10,7 @@ try:
     img = Image.open(png_path)
     if img.mode != 'RGBA':
         img = img.convert('RGBA')
-    SIZES = [256, 128, 64, 48, 32, 16]
+    SIZES = [512, 256, 128, 64, 48, 32, 16]
     icons = [img.resize((s, s), Image.LANCZOS) for s in SIZES]
     icons[0].save(ico_path, format='ICO', sizes=[(s, s) for s in SIZES])
     print(f'OK: {png_path} -> {ico_path} ({len(SIZES)} sizes)')

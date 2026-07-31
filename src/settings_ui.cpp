@@ -1274,32 +1274,7 @@ void renderContextMenu() {
       if (sc.empty())
         sc = "Del";
       if (ImGui::MenuItem(_("移入回收站"), sc.c_str())) {
-        std::string path = v.images.source(v.images.currentIndex());
-        if (!path.empty()) {
-          if (v.isMusic || v.isVideo || v.isAnimatedGif)
-            media::releasePath(path);
-          int wlen =
-              MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-          std::wstring wpath(wlen, 0);
-          MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-          wpath.push_back(L'\0');
-          SHFILEOPSTRUCTW fos = {};
-          fos.hwnd = nullptr;
-          fos.wFunc = FO_DELETE;
-          fos.pFrom = wpath.c_str();
-          fos.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
-          if (SHFileOperationW(&fos) == 0) {
-            v.currentSource.clear();
-            v.dimsLoaded = false;
-            int newIdx = v.images.removeAt(v.images.currentIndex());
-            if (v.images.empty())
-              v.shouldExit = true;
-            else {
-              showImage(newIdx);
-              v.showToast(_("已删除"));
-            }
-          }
-        }
+        requestDeleteCurrentFile();
         ImGui::CloseCurrentPopup();
       }
     }

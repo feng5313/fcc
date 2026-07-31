@@ -111,69 +111,7 @@ PixelData decodeSVG(const std::string& path) {
 }
 
 // ============================================================================
-// ICO 解码（Win32）
-// ============================================================================
-#ifdef _WIN32
-PixelData decodeICO(const std::string& path) {
-    PixelData result;
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return result;
-    std::wstring wpath(wlen, 0);
-    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-
-    HICON hIcon = (HICON)LoadImageW(nullptr, wpath.c_str(), IMAGE_ICON, 0, 0,
-                                     LR_LOADFROMFILE | LR_DEFAULTSIZE);
-    if (!hIcon) {
-        dbgPrint("[解码] ICO 加载失败: %s 错误=%lu\n", path.c_str(), GetLastError());
-        return result;
-    }
-
-    ICONINFO ii = {};
-    if (!GetIconInfo(hIcon, &ii)) {
-        DestroyIcon(hIcon);
-        return result;
-    }
-
-    BITMAP bm = {};
-    GetObjectW(ii.hbmColor, sizeof(bm), &bm);
-    int w = bm.bmWidth;
-    int h = bm.bmHeight;
-
-    if (w > 0 && h > 0 && ii.hbmColor) {
-        BITMAPINFO bi = {};
-        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth = w;
-        bi.bmiHeader.biHeight = -h; // 自顶向下
-        bi.bmiHeader.biPlanes = 1;
-        bi.bmiHeader.biBitCount = 32;
-        bi.bmiHeader.biCompression = BI_RGB;
-
-        auto pixels = std::make_shared<std::vector<uint8_t>>((size_t)w * h * 4, 0);
-        HDC hdc = GetDC(nullptr);
-        int rows = GetDIBits(hdc, ii.hbmColor, 0, h, pixels->data(), &bi, DIB_RGB_COLORS);
-        ReleaseDC(nullptr, hdc);
-
-        if (rows > 0) {
-            // GetDIBits 返回 BGRA，转换为 RGBA
-            for (size_t i = 0; i + 3 < pixels->size(); i += 4) {
-                std::swap((*pixels)[i], (*pixels)[i + 2]); // B <-> R
-            }
-            result.pixels = pixels;
-            result.w = w;
-            result.h = h;
-            dbgPrint("[解码] ICO: %dx%d\n", w, h);
-        }
-    }
-
-    if (ii.hbmColor) DeleteObject(ii.hbmColor);
-    if (ii.hbmMask) DeleteObject(ii.hbmMask);
-    DestroyIcon(hIcon);
-    return result;
-}
-#endif // _WIN32
-
-// ============================================================================
-// WIC 解码（WebP / TIFF 等）
+// WIC 工厂（ICO / WebP / TIFF 共用）
 // ============================================================================
 #ifdef _WIN32
 static bool ensureDecoderCOM() {
@@ -195,6 +133,183 @@ static IWICImagingFactory* getDecoderWICFactory() {
     return s_factory;
 }
 
+// ============================================================================
+// ICO 解码（Win32）
+// 多分辨率 ICO：选面积最大的一帧（目录项宽高字节无法表达 >255，须读实际帧尺寸）
+// ============================================================================
+static PixelData decodeICOViaWIC(const std::string& path) {
+    PixelData result;
+    if (!ensureDecoderCOM()) return result;
+    IWICImagingFactory* factory = getDecoderWICFactory();
+    if (!factory) return result;
+
+    auto fdata = readFileBytes(path);
+    if (fdata.empty()) return result;
+
+    IWICStream* stream = nullptr;
+    HRESULT hr = factory->CreateStream(&stream);
+    if (FAILED(hr) || !stream) return result;
+
+    hr = stream->InitializeFromMemory(fdata.data(), (DWORD)fdata.size());
+    if (FAILED(hr)) { stream->Release(); return result; }
+
+    IWICBitmapDecoder* pDecoder = nullptr;
+    hr = factory->CreateDecoderFromStream(stream, nullptr,
+          WICDecodeMetadataCacheOnDemand, &pDecoder);
+    if (FAILED(hr) || !pDecoder) { stream->Release(); return result; }
+
+    UINT frameCount = 0;
+    pDecoder->GetFrameCount(&frameCount);
+    if (frameCount == 0) {
+        pDecoder->Release(); stream->Release();
+        return result;
+    }
+
+    UINT bestIdx = 0;
+    UINT bestArea = 0;
+    for (UINT i = 0; i < frameCount; i++) {
+        IWICBitmapFrameDecode* pProbe = nullptr;
+        if (FAILED(pDecoder->GetFrame(i, &pProbe)) || !pProbe) continue;
+        UINT fw = 0, fh = 0;
+        pProbe->GetSize(&fw, &fh);
+        pProbe->Release();
+        UINT area = fw * fh;
+        if (area > bestArea) {
+            bestArea = area;
+            bestIdx = i;
+        }
+    }
+
+    IWICBitmapFrameDecode* pFrame = nullptr;
+    hr = pDecoder->GetFrame(bestIdx, &pFrame);
+    if (FAILED(hr) || !pFrame) {
+        pDecoder->Release(); stream->Release();
+        return result;
+    }
+
+    UINT w = 0, h = 0;
+    pFrame->GetSize(&w, &h);
+    if (w == 0 || h == 0 || w > 65535 || h > 65535) {
+        pFrame->Release(); pDecoder->Release(); stream->Release();
+        return result;
+    }
+
+    IWICFormatConverter* pConv = nullptr;
+    hr = factory->CreateFormatConverter(&pConv);
+    if (FAILED(hr) || !pConv) {
+        pFrame->Release(); pDecoder->Release(); stream->Release();
+        return result;
+    }
+
+    hr = pConv->Initialize(pFrame, GUID_WICPixelFormat32bppRGBA,
+                           WICBitmapDitherTypeNone, nullptr, 0.0,
+                           WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) {
+        pConv->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
+        return result;
+    }
+
+    auto pixels = std::make_shared<std::vector<uint8_t>>((size_t)w * h * 4);
+    hr = pConv->CopyPixels(nullptr, w * 4, (UINT)pixels->size(), pixels->data());
+    pConv->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
+    if (FAILED(hr)) return result;
+
+    result.pixels = pixels;
+    result.w = (int)w;
+    result.h = (int)h;
+    return result;
+}
+
+static PixelData decodeICOViaLoadImage(const std::string& path) {
+    PixelData result;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return result;
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+
+    // 从 ICONDIR 取最大名义尺寸，避免 LR_DEFAULTSIZE 落到系统 32x32
+    int wantW = 0, wantH = 0;
+    {
+        auto data = readFileBytes(path);
+        if (data.size() >= 6) {
+            const uint16_t type = (uint16_t)(data[2] | (data[3] << 8));
+            const uint16_t count = (uint16_t)(data[4] | (data[5] << 8));
+            if ((type == 1 || type == 2) && count > 0 &&
+                data.size() >= 6u + (size_t)count * 16u) {
+                for (uint16_t i = 0; i < count; i++) {
+                    const uint8_t* e = data.data() + 6 + (size_t)i * 16;
+                    int ew = e[0] ? (int)e[0] : 256;
+                    int eh = e[1] ? (int)e[1] : 256;
+                    if ((size_t)ew * (size_t)eh > (size_t)wantW * (size_t)wantH) {
+                        wantW = ew;
+                        wantH = eh;
+                    }
+                }
+            }
+        }
+    }
+
+    HICON hIcon = (HICON)LoadImageW(nullptr, wpath.c_str(), IMAGE_ICON,
+                                     wantW, wantH, LR_LOADFROMFILE);
+    if (!hIcon) {
+        dbgPrint("[解码] ICO 加载失败: %s 错误=%lu\n", path.c_str(), GetLastError());
+        return result;
+    }
+
+    ICONINFO ii = {};
+    if (!GetIconInfo(hIcon, &ii)) {
+        DestroyIcon(hIcon);
+        return result;
+    }
+
+    BITMAP bm = {};
+    if (ii.hbmColor)
+        GetObjectW(ii.hbmColor, sizeof(bm), &bm);
+    int w = bm.bmWidth;
+    int h = bm.bmHeight;
+
+    if (w > 0 && h > 0 && ii.hbmColor) {
+        BITMAPINFO bi = {};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h; // 自顶向下
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+
+        auto pixels = std::make_shared<std::vector<uint8_t>>((size_t)w * h * 4, 0);
+        HDC hdc = GetDC(nullptr);
+        int rows = GetDIBits(hdc, ii.hbmColor, 0, h, pixels->data(), &bi, DIB_RGB_COLORS);
+        ReleaseDC(nullptr, hdc);
+
+        if (rows > 0) {
+            for (size_t i = 0; i + 3 < pixels->size(); i += 4)
+                std::swap((*pixels)[i], (*pixels)[i + 2]); // B <-> R
+            result.pixels = pixels;
+            result.w = w;
+            result.h = h;
+        }
+    }
+
+    if (ii.hbmColor) DeleteObject(ii.hbmColor);
+    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+    DestroyIcon(hIcon);
+    return result;
+}
+
+PixelData decodeICO(const std::string& path) {
+    // WIC 能读出各帧真实像素尺寸（含 PNG 压缩的 512 等）
+    PixelData result = decodeICOViaWIC(path);
+    if (!result.pixels)
+        result = decodeICOViaLoadImage(path);
+    if (result.pixels)
+        dbgPrint("[解码] ICO: %dx%d\n", result.w, result.h);
+    return result;
+}
+
+// ============================================================================
+// WIC 解码（WebP / TIFF 等）
+// ============================================================================
 static bool decodeWICFromMemory(const uint8_t* data, size_t size,
                                 std::vector<uint8_t>& outRGBA, int& outW, int& outH) {
     if (!data || size == 0 || !ensureDecoderCOM()) return false;

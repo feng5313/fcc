@@ -9,6 +9,11 @@ void showImage(int idx);
 /// 尝试完成延迟的视频初始化（MPV插件异步加载完成后调用，每帧调用一次）
 void tryCompletePendingVideo();
 
+/// 排队删除当前文件（Del/菜单）；由 processPendingDelete 在帧头执行
+void requestDeleteCurrentFile();
+/// 消费 pendingDeletePath：releasePath → 回收站 → removeAt → deferredNavigateAbs
+void processPendingDelete();
+
 /// 导航到上一张/下一张图像（循环环绕）
 void showImageSkipSmall(int direction);
 
