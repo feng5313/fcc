@@ -68,6 +68,17 @@ inline void prefetchClear() {
     mpv->prefetch_clear((VideoPluginHandle*)vh);
 }
 
+/// 删除文件前释放仍占用该路径的 mpv 实例（含预读槽）
+inline void releasePath(const std::string& path) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || path.empty()) return;
+    if (mpv->release_path)
+        mpv->release_path((VideoPluginHandle*)vh, path.c_str());
+    else if (mpv->stop)
+        mpv->stop((VideoPluginHandle*)vh);
+}
+
 // ---- Rendering ----
 inline bool renderToFBO(unsigned int fbo, int w, int hgt) {
     auto* vf = plugins().videoFuncs();
