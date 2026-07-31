@@ -861,9 +861,7 @@ void tryCompletePendingVideo() {
     v.pendingVideoInit = false;
     v.pendingVideoPath.clear();
     if (v.isMusic) {
-        media::musicCoverBuild(v.currentSource);
-        media::musicLyricsBuild(v.currentSource);
-        syncMusicOverlayKey();
+        // 封面已在 promote 前构建，这里只补充尺寸
         if (v.baseH < 1.0f) {
             float maxW = v.musicFullscreen ? (float)v.screenW
                                            : (float)v.screenW * 0.95f;
