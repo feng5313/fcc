@@ -279,6 +279,12 @@ void suppressTextureRebuildFrames(int frames) {
   s_suppressTexRebuildFrames = frames > 0 ? frames : 0;
 }
 
+// hi-res 升级等"同图分辨率变化"场景: 同步 s_lastTextureId 但跳过 rebuild + impulse
+static bool s_textureContentOnlySwap = false;
+void noteTextureContentOnlySwap() {
+  s_textureContentOnlySwap = true;
+}
+
 bool prepareFirstFramePhysics() {
   // GPU 未就绪则短等, 禁止直接 return 导致首显无物理
   {
@@ -457,6 +463,11 @@ bool checkSoftBodyRebuild() {
   size_t curCount = sbOn ? countSoftbodyCurves(curves) : 0;
   size_t bindCount = countBindCurves(curves);
   bool imgChanged = g_overlay.currentImage != s_lastImage;
+  // 切图但新纹理还没上传时 (pendingImagePath 非空), imgChanged 会先于 textureChanged.
+  // 如果此刻 rebuild+impulse, 会基于旧纹理(A) 施加冲击 → "A 抖了" bug.
+  // 用 s_pendingImgChange 推迟: imgChanged 但 textureId 没变时, 记住"图片已切, 等新纹理",
+  // 不立即 rebuild; 等新纹理上传 (textureChanged) 时再一起 rebuild+impulse.
+  static bool s_pendingImgChange = false;
 
   SBConfigSnapshot curConfig = snapshotConfig();
   if (!s_configInitialized) {
@@ -502,8 +513,18 @@ bool checkSoftBodyRebuild() {
   }
 
   bool needRebuild = false;
+  // imgChanged 触发 rebuild 的条件: 必须同时 textureChanged (新纹理已上传).
+  // 否则记录 pending, 等新纹理到达时再 rebuild (避免对旧图施加冲击).
+  bool imgChangedWithTex = imgChanged && (g_viewer.textureId != s_lastTextureId);
+  if (imgChanged && !imgChangedWithTex) {
+    // 图片已切但新纹理未上传: 标记 pending, 本帧不 rebuild
+    s_pendingImgChange = true;
+  }
+  if (imgChangedWithTex) {
+    s_pendingImgChange = false;  // 已连同纹理变化处理
+  }
   if (curCount != s_lastCurveCount || bindCount != s_lastBindCount ||
-      imgChanged || musicOvrChanged) {
+      imgChangedWithTex || musicOvrChanged) {
     s_lastCurveCount = curCount;
     s_lastBindCount = bindCount;
     s_lastImage = g_overlay.currentImage;
@@ -551,9 +572,20 @@ bool checkSoftBodyRebuild() {
 
   bool textureChanged = (g_viewer.textureId != s_lastTextureId);
   if (textureChanged) {
-    // 出图后几帧: 插件/封面同步可能改 textureId, 若因此 rebuild 会拍平网格+异步重算 → 出图后卡顿
-    if (s_suppressTexRebuildFrames > 0 && !imgChanged) {
+    if (s_textureContentOnlySwap) {
+      // hi-res 升级: 同一张图分辨率变化. mesh UV 是归一化的, 无需 rebuild.
+      // 同步 s_lastTextureId (允许渲染新纹理, 不 hold frame), 跳过 impulse (避免双重冲击).
       s_lastTextureId = g_viewer.textureId;
+      s_textureContentOnlySwap = false;
+      textureChanged = false;
+      dbgPrint("[物理rebuild] 纹理内容替换(hi-res升级), 跳过rebuild+impulse\n");
+    } else if (s_suppressTexRebuildFrames > 0 && !imgChanged) {
+      // 出图后几帧: 插件/封面同步可能改 textureId, 若因此 rebuild 会拍平网格+异步重算 → 出图后卡顿
+      // 注意: 绝不在这里同步 s_lastTextureId!
+      // 如果同步了, isFullClothDisplayReady() 的"纹理-mesh 一致性门禁"会放行,
+      // 导致用"新纹理 + 旧mesh(未基于新纹理rebuild)" 渲染 → UV 错位 → 单色闪.
+      // 保留 s_lastTextureId 为旧值, 让门禁 hold 上一帧, 直到 suppress 结束后
+      // 真正 rebuild (届时 s_lastTextureId 才同步为新值).
       textureChanged = false;
     } else {
       s_lastTextureId = g_viewer.textureId;

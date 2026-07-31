@@ -68,6 +68,14 @@ void kickFirstFramePhysics();
 /// 首帧 Present 后短暂忽略“仅 textureId 变化”的 rebuild, 防止出图后立刻被拍平再卡一枪
 void suppressTextureRebuildFrames(int frames);
 
+/// 标记"纹理仅内容替换" (如 hi-res 升级: 同一张图, 分辨率变化).
+/// 下次 checkSoftBodyRebuild 看到 textureId 变化时:
+///   - 同步 s_lastTextureId = textureId (允许渲染, 不 hold frame)
+///   - 但不触发 rebuild (mesh UV 是归一化的, 分辨率变化无需重建)
+///   - 不触发 applyImpulse (避免双重冲击)
+/// 这是一次性消费标记.
+void noteTextureContentOnlySwap();
+
 /// 每帧调用：物理步进 + 更新图片网格VBO
 void updateSoftBody(float dt);
 

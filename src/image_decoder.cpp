@@ -384,15 +384,29 @@ PixelData decodeViaWIC(const std::string& path) {
 }
 
 // ============================================================================
-// decodeViaWICQuick — 用 IWICBitmapScaler 直接得到屏幕尺寸 RGBA
-// WIC 工厂已在 getDecoderWICFactory() 初始化。JPEG 解码器内部支持 DCT 级
-// 下采样（1/2/1/4/1/8），PNG/WebP/TIFF 经完整解码后由 Scaler 像素级缩放，
-// 仍比 stb_image 全量解码后 box-filter 快（WIC 是 Windows 原生 SIMD 优化）。
-// 不需要先分配全分辨率缓冲。
+// decodeViaWICQuick — JPEG DCT 级缩放（IWICBitmapSourceTransform）
+// 关键设计: 完全放弃 IWICBitmapScaler (Fant/Linear 在 Win11 24H2 + 大缩放比
+// 下有"单色块"输出 bug, 全局/分块抽样检测也会漏判, 用户已多次反馈).
+// 改用 IWICBitmapSourceTransform::CopyPixels: 让 JPEG 解码器在 DCT 级
+// 直接缩放到 1/2/1/4/1/8 (解码过程中缩放, 不经 BitmapScaler).
+//   - JPEG: 原生支持 1/2/1/4/1/8 → 极快且无单色 bug
+//   - PNG/WebP/TIFF/BMP: 不支持 transform 缩放 → 返回空, 由 decodeFileQuick
+//     回退到 decodeFileDownsampled (stb_image 全量+box-filter, 稳定但慢)
 // ============================================================================
 PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     PixelData result;
     if (maxDim <= 0) return result;
+
+    // 仅 JPEG 走此路径; 其它格式由调用方回退 stb
+    size_t dotPos = path.find_last_of('.');
+    std::string ext;
+    if (dotPos != std::string::npos) {
+        ext = path.substr(dotPos);
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return (char)std::tolower(c); });
+    }
+    if (ext != ".jpg" && ext != ".jpeg") return result;
+
     if (!ensureDecoderCOM()) return result;
     IWICImagingFactory* factory = getDecoderWICFactory();
     if (!factory) return result;
@@ -419,7 +433,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
         return result;
     }
 
-    // 探测原始尺寸（用于 origW/origH 与决定是否真的需要缩放）
+    // 探测原始尺寸
     UINT origW = 0, origH = 0;
     pFrame->GetSize(&origW, &origH);
     if (origW == 0 || origH == 0 || origW > 65535 || origH > 65535) {
@@ -428,8 +442,6 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     }
 
     // ====== 内存预算预检 ======
-    // 在分配任何 RGBA 缓冲区之前，按实际系统空闲内存钳制 maxDim。
-    // 这样无论图片多大，解码后的 RGBA 字节数都不会撑爆内存。
     {
         size_t budget = getAvailableImageBudget();
         int clamped = clampMaxDimByBudget((int)origW, (int)origH, maxDim, budget);
@@ -440,7 +452,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
         }
     }
 
-    // 已在 maxDim 内且原图 RGBA 字节数在预算内：直接解码（不再走 Scaler，避免质量损失）
+    // 已在 maxDim 内: 直接全分辨率解码 (FormatConverter 无缩放, 不涉及 BitmapScaler)
     if ((int)origW <= maxDim && (int)origH <= maxDim) {
         IWICFormatConverter* pConv = nullptr;
         hr = factory->CreateFormatConverter(&pConv);
@@ -461,6 +473,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
                 result.origW = (int)origW;
                 result.origH = (int)origH;
                 result.downsampled = false;
+                dbgPrint("[解码] WIC全分辨率: %dx%d (%s)\n", origW, origH, path.c_str());
             }
         }
         pConv->Release();
@@ -468,86 +481,159 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
         return result;
     }
 
-    // 需要缩放：等比缩到 maxDim 内
+    // ====== JPEG DCT 级缩放 (核心) ======
+    // QueryInterface 拿 IWICBitmapSourceTransform, 它在 JPEG 解码器上原生支持.
+    // 这是解码器在解码过程中直接输出缩放后像素, 完全绕过 BitmapScaler → 无单色 bug.
+    IWICBitmapSourceTransform* pTransform = nullptr;
+    hr = pFrame->QueryInterface(IID_PPV_ARGS(&pTransform));
+    if (FAILED(hr) || !pTransform) {
+        // 该 JPEG 解码器不支持 transform (理论上 Windows 原生 JPEG codec 总支持,
+        // 但保险起见返回空让上层回退 stb)
+        if (pTransform) pTransform->Release();
+        pFrame->Release(); pDecoder->Release(); stream->Release();
+        return result;
+    }
+
+    // 让解码器告诉我们最接近 maxDim 的可缩放尺寸 (1/2/1/4/1/8 倍)
     double scale = std::min((double)maxDim / origW, (double)maxDim / origH);
     UINT targetW = (UINT)(origW * scale);
     UINT targetH = (UINT)(origH * scale);
     if (targetW < 1) targetW = 1;
     if (targetH < 1) targetH = 1;
 
-    // ============================================================
-    // 关键: WIC BitmapScaler 在超大 JPEG 上存在已知缺陷——
-    // 当缩放比 < 0.5（即下采样到一半以下）时，Fant 模式可能在
-    // 某些 AI 放大 / 高频 JPEG 上输出单色块（亮度的某一行被
-    // 解码器跳过，整片像素落回默认值）。让上层回退到 stb_image
-    // 的 box-filter 全分辨率解码（虽然内存稍多但稳定）。
-    // ============================================================
-    if (scale < 0.5) {
-        dbgPrint("[解码] WIC缩略图放弃: scale=%.3f<0.5 (orig %ux%u -> %ux%u) 回退到 stb (%s)\n",
-                 scale, origW, origH, targetW, targetH, path.c_str());
-        pFrame->Release(); pDecoder->Release(); stream->Release();
-        return result;  // 返回空让 decodeFileQuick 回退到 decodeFileDownsampled
-    }
-
-    IWICFormatConverter* pConv = nullptr;
-    hr = factory->CreateFormatConverter(&pConv);
-    if (FAILED(hr) || !pConv) {
-        pFrame->Release(); pDecoder->Release(); stream->Release();
-        return result;
-    }
-    hr = pConv->Initialize(pFrame, GUID_WICPixelFormat32bppRGBA,
-                           WICBitmapDitherTypeNone, nullptr, 0.0,
-                           WICBitmapPaletteTypeCustom);
+    hr = pTransform->GetClosestSize(&targetW, &targetH);
     if (FAILED(hr)) {
-        pConv->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
+        pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
+        return result;
+    }
+    if (targetW < 1 || targetH < 1 || targetW > 65535 || targetH > 65535) {
+        pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
         return result;
     }
 
-    IWICBitmapScaler* pScaler = nullptr;
-    hr = factory->CreateBitmapScaler(&pScaler);
-    if (FAILED(hr) || !pScaler) {
-        pConv->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
-        return result;
-    }
-    // Fant 模式 = 区域平均，适合下采样（与 box-filter 等价但 SIMD 优化）
-    hr = pScaler->Initialize(pConv, targetW, targetH,
-                             WICBitmapInterpolationModeFant);
+    // 查询解码器原生支持的像素格式 (JPEG 通常是 24bpp BGR 或 32bpp BGRX).
+    // 不强制 RGBA — IWICBitmapSourceTransform::CopyPixels 的像素格式转换支持
+    // 因 codec 而异, 强制传 RGBA 常导致 WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT 失败 →
+    // 之前会回退 stb 全量解码 (慢 1-2 秒). 现在用原生格式 CopyPixels 再自己转 RGBA.
+    WICPixelFormatGUID nativeFormat = GUID_WICPixelFormat32bppRGBA;
+    hr = pTransform->GetClosestPixelFormat(&nativeFormat);
     if (FAILED(hr)) {
-        pScaler->Release(); pConv->Release(); pFrame->Release();
-        pDecoder->Release(); stream->Release();
+        dbgPrint("[解码] WIC GetClosestPixelFormat 失败 hr=0x%08x, 回退stb (%s)\n",
+                 (unsigned)hr, path.c_str());
+        pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
         return result;
     }
 
-    auto pixels = std::make_shared<std::vector<uint8_t>>((size_t)targetW * targetH * 4);
-    hr = pScaler->CopyPixels(nullptr, targetW * 4, (UINT)pixels->size(), pixels->data());
+    // 确定每像素字节数与是否需要转换
+    int bpp = 4;
+    bool needSwapBGRA = false;       // BGR(X) -> RGB(A) 交换 R/B
+    bool sourceHasAlpha = false;
+    if (nativeFormat == GUID_WICPixelFormat32bppBGRA ||
+        nativeFormat == GUID_WICPixelFormat32bppBGR) {
+        bpp = 4; needSwapBGRA = true;
+        sourceHasAlpha = (nativeFormat == GUID_WICPixelFormat32bppBGRA);
+    } else if (nativeFormat == GUID_WICPixelFormat32bppPBGRA) {
+        bpp = 4; needSwapBGRA = true; sourceHasAlpha = true;
+    } else if (nativeFormat == GUID_WICPixelFormat24bppBGR ||
+               nativeFormat == GUID_WICPixelFormat24bppRGB) {
+        bpp = 3; needSwapBGRA = (nativeFormat == GUID_WICPixelFormat24bppBGR);
+    } else if (nativeFormat == GUID_WICPixelFormat32bppRGBA ||
+               nativeFormat == GUID_WICPixelFormat32bppPRGBA) {
+        bpp = 4; needSwapBGRA = false; sourceHasAlpha = true;
+    } else {
+        // 其它格式: 尝试强制 RGBA (某些 codec 支持)
+        nativeFormat = GUID_WICPixelFormat32bppRGBA;
+        bpp = 4; needSwapBGRA = false;
+    }
 
-    pScaler->Release(); pConv->Release(); pFrame->Release();
+    // 用原生格式 CopyPixels (最快, codec 内部无需转换)
+    UINT srcStride = targetW * bpp;
+    UINT srcBufSize = srcStride * targetH;
+    std::vector<uint8_t> rawPixels(srcBufSize);
+
+    hr = pTransform->CopyPixels(nullptr,            // 全图
+                                targetW, targetH,
+                                &nativeFormat,
+                                WICBitmapTransformRotate0,
+                                srcStride, srcBufSize, rawPixels.data());
+
+    if (FAILED(hr)) {
+        // 原生格式也失败: 再试 RGBA (兼容老 codec)
+        nativeFormat = GUID_WICPixelFormat32bppRGBA;
+        bpp = 4; needSwapBGRA = false; sourceHasAlpha = true;
+        srcStride = targetW * 4;
+        srcBufSize = srcStride * targetH;
+        rawPixels.resize(srcBufSize);
+        hr = pTransform->CopyPixels(nullptr, targetW, targetH, &nativeFormat,
+                                    WICBitmapTransformRotate0,
+                                    srcStride, srcBufSize, rawPixels.data());
+        if (FAILED(hr)) {
+            dbgPrint("[解码] WIC transform CopyPixels 失败 hr=0x%08x (native+RGBA均失败), 回退stb (%s)\n",
+                     (unsigned)hr, path.c_str());
+            pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
+            return result;
+        }
+    }
+
+    pTransform->Release(); pFrame->Release();
     pDecoder->Release(); stream->Release();
 
-    if (FAILED(hr)) return result;
+    // 转换成 RGBA (如果需要)
+    auto pixels = std::make_shared<std::vector<uint8_t>>((size_t)targetW * targetH * 4);
+    if (bpp == 4 && !needSwapBGRA) {
+        // 已经是 RGBA, 直接拷贝
+        memcpy(pixels->data(), rawPixels.data(), (size_t)targetW * targetH * 4);
+    } else if (bpp == 4 && needSwapBGRA) {
+        // BGRA -> RGBA (交换 R/B)
+        const uint8_t* src = rawPixels.data();
+        uint8_t* dst = pixels->data();
+        size_t cnt = (size_t)targetW * targetH;
+        for (size_t i = 0; i < cnt; i++) {
+            dst[i*4+0] = src[i*4+2];  // R <- B
+            dst[i*4+1] = src[i*4+1];  // G
+            dst[i*4+2] = src[i*4+0];  // B <- R
+            dst[i*4+3] = sourceHasAlpha ? src[i*4+3] : 255;
+        }
+    } else if (bpp == 3) {
+        // 24bpp -> RGBA
+        const uint8_t* src = rawPixels.data();
+        uint8_t* dst = pixels->data();
+        size_t cnt = (size_t)targetW * targetH;
+        if (needSwapBGRA) {
+            for (size_t i = 0; i < cnt; i++) {
+                dst[i*4+0] = src[i*3+2];  // R <- B
+                dst[i*4+1] = src[i*3+1];  // G
+                dst[i*4+2] = src[i*3+0];  // B <- R
+                dst[i*4+3] = 255;
+            }
+        } else {
+            for (size_t i = 0; i < cnt; i++) {
+                dst[i*4+0] = src[i*3+0];
+                dst[i*4+1] = src[i*3+1];
+                dst[i*4+2] = src[i*3+2];
+                dst[i*4+3] = 255;
+            }
+        }
+    }
 
-    // ============================================================
-    // 像素正确性校验：抽样若干像素检测是否为单色填充。
-    // WIC 在某些 JPEG 上偶尔会输出全黑/全灰/单一颜色块。
-    // 若发现极差 < 8（几乎纯色）且原图不是纯色，则回退到 stb。
-    // ============================================================
+    // 单色兜底检测: DCT transform 理论上不该出单色, 但某些异常 JPEG 或驱动 bug
+    // 可能导致全黑/全白输出. 全局抽样 RGB 极差 < 8 且大图 → 判定单色, 回退 stb.
     {
-        uint8_t minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0;
+        const uint8_t* px = pixels->data();
+        uint8_t mnR = 255, mxR = 0, mnG = 255, mxG = 0, mnB = 255, mxB = 0;
         const size_t step = (pixels->size() >= 4096 * 4) ? 4096 : 4;
         for (size_t i = 0; i + 3 < pixels->size(); i += step) {
-            uint8_t r = (*pixels)[i], g = (*pixels)[i+1], b = (*pixels)[i+2];
-            if (r < minR) minR = r; if (r > maxR) maxR = r;
-            if (g < minG) minG = g; if (g > maxG) maxG = g;
-            if (b < minB) minB = b; if (b > maxB) maxB = b;
+            uint8_t r = px[i], g = px[i+1], b = px[i+2];
+            if (r < mnR) mnR = r; if (r > mxR) mxR = r;
+            if (g < mnG) mnG = g; if (g > mxG) mxG = g;
+            if (b < mnB) mnB = b; if (b > mxB) mxB = b;
         }
-        int maxRange = (int)maxR - minR;
-        int maxRangeG = (int)maxG - minG;
-        int maxRangeB = (int)maxB - minB;
-        if (maxRange < 8 && maxRangeG < 8 && maxRangeB < 8
-            && (origW * origH) > 200000) {  // 仅对大图报警（小图本可能是单色）
-            dbgPrint("[解码] WIC缩略图疑似单色 R[%u..%u] G[%u..%u] B[%u..%u] (orig %ux%u) 回退到 stb (%s)\n",
-                     minR, maxR, minG, maxG, minB, maxB, origW, origH, path.c_str());
-            return result;  // 返回空让 decodeFileQuick 回退
+        if (((int)mxR - mnR < 8) && ((int)mxG - mnG < 8) && ((int)mxB - mnB < 8) &&
+            ((size_t)origW * origH > 200000)) {
+            dbgPrint("[解码] WIC DCT单色检测命中 R[%u..%u] G[%u..%u] B[%u..%u] "
+                     "(orig %ux%u) 回退stb (%s)\n",
+                     mnR, mxR, mnG, mxG, mnB, mxB, origW, origH, path.c_str());
+            return result;  // 返回空, 让 decodeFileQuick 回退 stb
         }
     }
 
@@ -557,8 +643,8 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     result.origW = (int)origW;
     result.origH = (int)origH;
     result.downsampled = true;
-    dbgPrint("[解码] WIC缩略图: %dx%d (orig %dx%d) (%s)\n",
-             targetW, targetH, origW, origH, path.c_str());
+    dbgPrint("[解码] WIC DCT缩放: %dx%d (orig %dx%d, 缩放比 1/%.2f) (%s)\n",
+             targetW, targetH, origW, origH, (double)origW / targetW, path.c_str());
     return result;
 }
 #endif // _WIN32
@@ -1041,21 +1127,18 @@ PixelData decodeFileQuick(const std::string& path, int maxDim) {
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
 #ifdef _WIN32
-    // 注意: 历史上 JPEG/PNG/WebP/TIFF/BMP 走 WIC IWICBitmapScaler 快速缩略图,
-    // 但 WIC 在超大 JPEG + 极小缩放比下有"局部单色块"输出 bug (难以可靠检测),
-    // 且 decodeViaWICQuick 内部的全局抽样检测可能漏判. 现在解码已异步化,
-    // 慢一点不影响主线程帧率 → 统一改走 stb_image box-filter (稳定可靠).
-    // 仅当 quick 解码走 WIC 路径(未来重写)时再启用此分支.
-#if 0
-    if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" ||
-        ext == ".webp" || ext == ".tiff" || ext == ".tif" || ext == ".bmp") {
+    // JPEG: 优先 WIC IWICBitmapSourceTransform DCT 级缩放 (1/2/1/4/1/8)
+    // 这是 JPEG 解码器在解码过程中直接输出缩放后像素, 完全绕过 BitmapScaler,
+    // 不会出现 Windows 11 24H2 BitmapScaler 的单色块 bug.
+    // 大 JPEG (如 5436x7680) 缩到屏幕尺寸 ~10ms, 远快于 stb 全量解码+box-filter.
+    if (ext == ".jpg" || ext == ".jpeg") {
         PixelData r = decodeViaWICQuick(path, maxDim);
         if (r.pixels) return r;
+        // WIC 失败 → 回退 stb_image box-filter (慢但稳定)
+        dbgPrint("[解码] WIC DCT失败, 回退stb box-filter (%s)\n", path.c_str());
     }
 #endif
-#endif
 
-    // 统一路径: stb_image 完整解码 → box-filter 降采样到 maxDim
-    // (异步化后慢一点没关系; 优先稳定可靠)
+    // 其它格式 (PNG/WebP/TIFF/BMP/SVG/ICO/PCX/GIF): stb_image 完整解码 → box-filter
     return decodeFileDownsampled(path, maxDim);
 }

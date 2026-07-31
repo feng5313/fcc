@@ -237,12 +237,74 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
 // 纹理上传辅助（仅主线程）
 // ============================================================================
 static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
-    unsigned int tex = gpuCreateTexture(pd.pixels->data(), pd.w, pd.h);
+    int upW = pd.w;
+    int upH = pd.h;
+    std::vector<uint8_t> downsampledBuf;
+    const uint8_t* upPixels = pd.pixels->data();
 
-    GLTexture result{tex, pd.w, pd.h,
+    // ====== 大图上传前智能降采样 ======
+    // 超大图(如 5436x7680, 167MB RGBA)直接 glTexSubImage2D/DX11 CreateTexture2D
+    // 会卡主线程数百 ms~2 秒. 但屏幕分辨率有限(通常 ≤2560x1440), 超过屏幕 2 倍
+    // 的纹理细节肉眼无法分辨, 纯属浪费 PCIe 带宽和 GPU 显存.
+    // 策略: 若像素尺寸 > max(screenW, screenH) * 2, 在 CPU 端 box-filter 降采样
+    // 到屏幕 2 倍再上传. origW/origH 保留原始尺寸 (mesh/UV 基于原始尺寸, 无视觉差异).
+    {
+        int screenMax = (int)std::max(g_viewer.screenW, g_viewer.screenH);
+        if (screenMax <= 0) screenMax = 1920;
+        int uploadCap = screenMax * 2;  // 屏幕短边 2 倍, 覆盖放大场景
+        if (uploadCap < 1024) uploadCap = 1024;
+        if (uploadCap > 4096) uploadCap = 4096;
+
+        if (upW > uploadCap || upH > uploadCap) {
+            double scale = std::min((double)uploadCap / upW, (double)uploadCap / upH);
+            int tW = (int)(upW * scale);
+            int tH = (int)(upH * scale);
+            if (tW < 1) tW = 1;
+            if (tH < 1) tH = 1;
+            downsampledBuf.resize((size_t)tW * tH * 4);
+            // box-filter 区域平均降采样
+            for (int dy = 0; dy < tH; dy++) {
+                int srcY0 = (int)((double)dy / scale);
+                int srcY1 = (int)((double)(dy + 1) / scale);
+                if (srcY1 <= srcY0) srcY1 = srcY0 + 1;
+                if (srcY1 > upH) srcY1 = upH;
+                for (int dx = 0; dx < tW; dx++) {
+                    int srcX0 = (int)((double)dx / scale);
+                    int srcX1 = (int)((double)(dx + 1) / scale);
+                    if (srcX1 <= srcX0) srcX1 = srcX0 + 1;
+                    if (srcX1 > upW) srcX1 = upW;
+                    int r = 0, g = 0, b = 0, a = 0, cnt = 0;
+                    for (int sy = srcY0; sy < srcY1; sy++) {
+                        const uint8_t* row = upPixels + ((size_t)sy * upW + srcX0) * 4;
+                        for (int sx = srcX0; sx < srcX1; sx++) {
+                            r += row[0]; g += row[1]; b += row[2]; a += row[3];
+                            row += 4; cnt++;
+                        }
+                    }
+                    if (cnt <= 0) cnt = 1;
+                    uint8_t* dst = downsampledBuf.data() + ((size_t)dy * tW + dx) * 4;
+                    dst[0] = (uint8_t)(r / cnt);
+                    dst[1] = (uint8_t)(g / cnt);
+                    dst[2] = (uint8_t)(b / cnt);
+                    dst[3] = (uint8_t)(a / cnt);
+                }
+            }
+            dbgPrint("[纹理上传] 大图降采样: %dx%d -> %dx%d (屏幕上限 %d, 省 %.1fMB) (%s)\n",
+                     upW, upH, tW, tH, uploadCap,
+                     ((double)(upW * upH - tW * tH) * 4) / (1024.0 * 1024.0),
+                     path.c_str());
+            upPixels = downsampledBuf.data();
+            upW = tW;
+            upH = tH;
+        }
+    }
+
+    unsigned int tex = gpuCreateTexture(upPixels, upW, upH);
+
+    GLTexture result{tex, upW, upH,
                      (pd.origW > 0 ? pd.origW : pd.w),
                      (pd.origH > 0 ? pd.origH : pd.h),
-                     pd.downsampled,
+                     pd.downsampled || (upW != pd.w),
                      ++g_accessCounter};
     {
         std::lock_guard<std::mutex> lock(g_textureMutex);
@@ -255,7 +317,7 @@ static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
         std::lock_guard<std::mutex> lk(g_texMutex3D);
         render::CachedTex ct;
         ct.handle = (render::TexHandle)tex;
-        ct.w = pd.w; ct.h = pd.h;
+        ct.w = upW; ct.h = upH;
         g_texCache3D[path] = ct;
     }
     return result;
@@ -395,16 +457,31 @@ void enqueueQuickDecode(const std::string& path, int maxDim) {
     }
 
     std::thread([path, maxDim]() {
+        double tStart = 0;
+#ifdef _WIN32
+        LARGE_INTEGER f, c1, c2;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&c1);
+        tStart = (double)c1.QuadPart / (double)f.QuadPart;
+#endif
         // 异步解码屏幕尺寸缩略图（WIC scaler / stb box-filter）
         PixelData pd = decodeFileQuick(path, maxDim);
+#ifdef _WIN32
+        QueryPerformanceCounter(&c2);
+        double tEnd = (double)c2.QuadPart / (double)f.QuadPart;
+#else
+        double tEnd = 0;
+#endif
         if (pd.pixels && pd.w > 0 && pd.h > 0) {
             // 工作线程只写像素缓存（不能调用 GL）
             std::lock_guard<std::mutex> lk(g_pixelMutex);
             g_pixelCache[path] = pd;
-            dbgPrint("[渐进加载] quick解码完成: %s %dx%d (orig %dx%d)\n",
-                     path.c_str(), pd.w, pd.h, pd.origW, pd.origH);
+            dbgPrint("[渐进加载] quick解码完成: %s %dx%d (orig %dx%d) 耗时%.0fms\n",
+                     path.c_str(), pd.w, pd.h, pd.origW, pd.origH,
+                     (tEnd - tStart) * 1000.0);
         } else {
-            dbgPrint("[渐进加载] quick解码失败: %s\n", path.c_str());
+            dbgPrint("[渐进加载] quick解码失败: %s 耗时%.0fms\n",
+                     path.c_str(), (tEnd - tStart) * 1000.0);
         }
         std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
         g_quickInFlight.erase(path);
@@ -507,14 +584,15 @@ void pollHiResUpgrade() {
     //   物理效果基于正确的全分辨率像素重新启动冲量。
     // - 若间隔 ≥ 0.5s，说明布料已经在动，按原逻辑抑制 4 帧防止拍平。
     // ============================================================
-    double now = g_viewer.currentTime;
-    double elapsed = now - g_lastQuickShowTime;
-    if (elapsed >= 0.5) {
-        suppressTextureRebuildFrames(4);
-        dbgPrint("[渐进加载] 纹理升级完成 (抑制rebuild): %s %dx%d -> %dx%d\n",
-                 readyPath.c_str(), newTex.origW, newTex.origH, newTex.w, newTex.h);
-    } else {
-        dbgPrint("[渐进加载] 纹理升级完成 (允许rebuild, 间隔%.0fms): %s %dx%d -> %dx%d\n",
-                 elapsed * 1000.0, readyPath.c_str(), newTex.origW, newTex.origH, newTex.w, newTex.h);
-    }
+    // ============================================================
+    // hi-res 升级 = 同一张图分辨率变化. mesh UV 是归一化的, 分辨率变化无需 rebuild.
+    // 统一标记为"仅内容替换":
+    //   - 同步 s_lastTextureId (允许直接渲染新纹理, 不 hold frame)
+    //   - 跳过 rebuild (mesh 不变)
+    //   - 跳过 applyImpulse (避免对同一张图二次冲击, 用户已反馈过"抖2次")
+    // 旧的"间隔<0.5s 触发 rebuild+impulse"逻辑是错误的, 已移除.
+    // ============================================================
+    noteTextureContentOnlySwap();
+    dbgPrint("[渐进加载] 纹理升级完成 (仅内容替换, 跳过rebuild+impulse): %s %dx%d -> %dx%d\n",
+             readyPath.c_str(), newTex.origW, newTex.origH, newTex.w, newTex.h);
 }

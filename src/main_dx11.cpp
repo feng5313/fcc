@@ -1564,7 +1564,9 @@ int main(int argc, char **argv) {
       // pending handler 直接更新纹理+尺寸，不重调 showImage（会命中 early-return）。
       if (!g_viewer.pendingImagePath.empty()) {
         double _tPendingStart = platformGetTime();
+        double _tLoadStart = platformGetTime();
         GLTexture tex = loadTexture(g_viewer.pendingImagePath);
+        double _tLoadEnd = platformGetTime();
         if (tex.id) {
           int idx = g_viewer.images.currentIndex();
           g_viewer.pendingImagePath.clear();
@@ -1607,8 +1609,9 @@ int main(int argc, char **argv) {
           g_viewer.targetOffsetY = g_viewer.offsetY;
           g_viewer.needsUpdate = true;
           g_viewer.showInfoBar();
-          dbgPrint("[异步] 挂起加载完成: %s %dx%d\n",
-                   g_viewer.currentSource.c_str(), tex.w, tex.h);
+          dbgPrint("[异步] 挂起加载完成: %s %dx%d (loadTexture+upload %.1fms)\n",
+                   g_viewer.currentSource.c_str(), tex.w, tex.h,
+                   (_tLoadEnd - _tLoadStart) * 1000.0);
         }
         tPending = platformGetTime() - _tPendingStart;
       }

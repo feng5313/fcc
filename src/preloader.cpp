@@ -50,12 +50,28 @@ static void preloaderWorker() {
             g_decoding.insert(path);
         }
 
-        // 解码（decodeFileDownsampled：stb_image / SVG / ICO / WIC / PCX）
-        PixelData pd = decodeFileDownsampled(path, g_maxTextureSize);
+        // 两阶段预加载:
+        // 1. 先 decodeFileQuick (屏幕尺寸, JPEG 走 DCT transform 极快 ~10ms)
+        //    → 用户切图时立即命中缓存秒切, 无需等全分辨率解码.
+        // 2. 再 decodeFileDownsampled (全分辨率, 慢) 覆盖缓存, 为放大查看准备.
+        //    仅当 quick 是降采样的 (原图大于屏幕) 才升级, 否则跳过省 CPU.
+        int screenMax = (int)std::max(g_viewer.screenW, g_viewer.screenH);
+        if (screenMax <= 0) screenMax = 1920;
+        int quickDim = screenMax + screenMax / 4;  // 屏幕 1.25 倍
 
-        {
+        PixelData quickPd = decodeFileQuick(path, quickDim);
+        if (quickPd.pixels) {
             std::lock_guard<std::mutex> lk(g_pixelMutex);
-            if (pd.pixels) g_pixelCache[path] = pd;
+            g_pixelCache[path] = quickPd;
+        }
+        // 全分辨率升级 (仅当 quick 降采样过, 即原图大于屏幕)
+        if (quickPd.pixels && quickPd.downsampled &&
+            (quickPd.origW > quickPd.w || quickPd.origH > quickPd.h)) {
+            PixelData fullPd = decodeFileDownsampled(path, g_maxTextureSize);
+            if (fullPd.pixels) {
+                std::lock_guard<std::mutex> lk(g_pixelMutex);
+                g_pixelCache[path] = fullPd;
+            }
         }
         evictPixelCache(g_viewer.currentSource, g_prevSource);
         {
