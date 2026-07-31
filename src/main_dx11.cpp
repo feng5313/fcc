@@ -34,6 +34,7 @@
 #include "font_registry.h"
 #include "particle/particle_ui.h"
 #include "particle_dx_interop.h"
+#include "gl_shader_cache.h"
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -42,6 +43,7 @@
 #include "platform_win32.h"
 #include "desktop_wallpaper.h"
 #include <windowsx.h>
+#pragma comment(lib, "dbghelp.lib")
 #endif
 
 // DX11 纹理管理接口（定义在 render_backend_dx11.cpp 中）
@@ -83,6 +85,7 @@ extern "C" int imgl3wInit(void);
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <eh.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
@@ -289,12 +292,13 @@ int main(int argc, char **argv) {
   // === D3D11设备异步创建: 在main最入口处启动 ===
   // D3D11CreateDevice在4K显示配置下耗时~400ms
   // 尽早启动后台线程创建设备，与后续所有初始化（VEH/配置/窗口/插件等）并行
-  // --gen-shader-cache 仅需 d3dcompiler，跳过设备创建
+  // --gen-shader-cache / --gen-gl-shader-cache 不需要 DX11 设备
 #ifdef FCC_USE_DX11
   {
     bool skipDevice = false;
     for (int i = 1; i < argc; i++) {
-      if (!strcmp(argv[i], "--gen-shader-cache")) { skipDevice = true; break; }
+      if (!strcmp(argv[i], "--gen-shader-cache") ||
+          !strcmp(argv[i], "--gen-gl-shader-cache")) { skipDevice = true; break; }
     }
     if (!skipDevice)
       dx11CreateDeviceAsync();
@@ -346,7 +350,12 @@ int main(int argc, char **argv) {
 
   // 尽早加载配置，读取 debug 开关决定是否启用日志
   // 配置由 settingsInit 从 fcc.json 加载，debug 开关需尽早读取
+  // --debug 命令行可强制开启（无需改 fcc.json）
   {
+    bool cliDebug = false;
+    for (int i = 1; i < argc; i++) {
+      if (!strcmp(argv[i], "--debug")) { cliDebug = true; break; }
+    }
     char exePath[MAX_PATH];
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
       std::string exeDir = std::string(exePath);
@@ -364,6 +373,7 @@ int main(int argc, char **argv) {
         }
       } catch (...) {}
     }
+    if (cliDebug) g_config.debug = true;
     setDebugEnabled(g_config.debug, "");
     dbgPrint("[fcc] main 入口, argc=%d\n", argc);
     for (int i = 0; i < argc; i++)
@@ -401,10 +411,12 @@ int main(int argc, char **argv) {
       if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help") ||
           !strncmp(argv[i], "--convert", 9) ||
           !strcmp(argv[i], "--gen-shader-cache") ||
+          !strcmp(argv[i], "--gen-gl-shader-cache") ||
           !strcmp(argv[i], "--shader_cache") ||
           !strcmp(argv[i], "--associate_file_types") ||
           !strcmp(argv[i], "--unassociate_file_types") ||
-          !strcmp(argv[i], "--test-particle-gl")) {
+          !strcmp(argv[i], "--test-particle-gl") ||
+          !strcmp(argv[i], "--debug")) {
         isCli = true;
       }
     }
@@ -456,6 +468,7 @@ int main(int argc, char **argv) {
           "  --convert <输出路径>    格式转换（无UI），扩展名决定格式\n"
           "  --quality <N>           JPEG/WebP 质量 1-100（默认95）\n"
           "  --gen-shader-cache [目录] 预编译本机 HLSL 缓存（安装/构建用）\n"
+          "  --gen-gl-shader-cache [目录] 预编译 GL 粒子 shader 缓存（安装/构建用）\n"
           "  --shader_cache           生成着色器缓存到 exe 旁 shader_cache 目录\n"
           "  --associate_file_types   关联所有支持的媒体文件类型并退出\n"
           "  --unassociate_file_types 取消所有媒体文件类型关联并退出\n"
@@ -508,9 +521,118 @@ int main(int argc, char **argv) {
     int got = nRender + nSoft + nRipple;
     cliPrint("完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n",
              nRender, nSoft, nRipple, got, expect, ms);
+
+    // GL 端 shader cache (粒子系统): 建隐藏 GL context + 跑一次 init/render,
+    // 所有粒子 shader 走 glShaderCache::buildProgram* 写盘到 <outDir>/gl/
+    if (outDir && outDir[0]) {
+      cliPrint("生成 GL shader cache (粒子系统) → %s\\gl\\\n", outDir);
+      double tg0 = platformGetTime();
+      if (glfwInit()) {
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+        GLFWwindow* gw = glfwCreateWindow(16, 16, "particle_gl_cache", nullptr, nullptr);
+        if (gw) {
+          glfwMakeContextCurrent(gw);
+          if (imgl3wInit() == 0) {
+            // 缓存目录设到 --gen-shader-cache 指定目录下的 gl/ 子目录
+            std::string glDir = std::string(outDir) + "\\gl";
+            glShaderCache::setCacheDir(glDir.c_str());
+            glShaderCache::init();
+            bool ok = particles::initParticleUI(1280, 720);
+            if (ok && particles::g_particleSystem) {
+              // 触发所有 lazy shader (mesh/rain 等): 跑若干帧 update/render
+              particles::g_particleSystem->setScreenSize(1280, 720);
+              for (int f = 0; f < 4; f++) {
+                particles::g_particleSystem->update(1.0f / 60.0f);
+                particles::g_particleSystem->render(
+                    particles::g_particleTextures ? particles::g_particleTextures->getTextureHandle() : 0);
+              }
+              // mesh shader 由 addMeshEmitter 触发; 这里显式调一次 ensure
+              particles::g_particleSystem->ensureRainShader();
+              cliPrint("GL shader cache 完成: hits=%d misses=%d (%.0f ms)\n",
+                       glShaderCache::hitCount(), glShaderCache::missCount(),
+                       (platformGetTime() - tg0) * 1000.0);
+            } else {
+              cliPrint("GL shader cache WARNING: 粒子系统初始化失败\n");
+            }
+            if (particles::g_particleUI) {
+              particles::g_particleUI->shutdown();
+              delete particles::g_particleUI;
+              particles::g_particleUI = nullptr;
+            }
+          } else {
+            cliPrint("GL shader cache WARNING: imgl3wInit 失败\n");
+          }
+          glfwMakeContextCurrent(nullptr);
+          glfwDestroyWindow(gw);
+        } else {
+          cliPrint("GL shader cache WARNING: 无法创建 GL 4.3 上下文\n");
+        }
+        glfwTerminate();
+      }
+    }
     return (got == expect) ? 0 : 2;
   }
 #endif
+
+  // --gen-gl-shader-cache [目录]: 仅预编译 GL 端粒子 shader
+  // (与 --gen-shader-cache 中的 GL 段等价, 但跳过 HLSL, 用于单独刷新 GL cache)
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--gen-gl-shader-cache") != 0)
+      continue;
+    const char* outDir = nullptr;
+    if (i + 1 < argc && argv[i + 1][0] != '-')
+      outDir = argv[i + 1];
+    char bundled[MAX_PATH] = {};
+    if (!outDir && dx11GetBundledShaderCacheDir(bundled, sizeof(bundled)))
+      outDir = bundled;
+    if (!outDir || !outDir[0]) {
+      cliPrint("错误: 未指定输出目录, 也无法确定默认 shader_cache 目录\n");
+      return 1;
+    }
+    cliPrint("生成 GL shader cache (粒子系统) → %s\\gl\\\n", outDir);
+    if (!glfwInit()) {
+      cliPrint("错误: glfwInit 失败\n");
+      return 1;
+    }
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    GLFWwindow* gw = glfwCreateWindow(16, 16, "particle_gl_cache", nullptr, nullptr);
+    if (!gw) { cliPrint("错误: 无法创建 GL 4.3 上下文\n"); glfwTerminate(); return 2; }
+    glfwMakeContextCurrent(gw);
+    if (imgl3wInit() != 0) {
+      cliPrint("错误: imgl3wInit 失败\n");
+      glfwDestroyWindow(gw); glfwTerminate(); return 3;
+    }
+    std::string glDir = std::string(outDir) + "\\gl";
+    glShaderCache::setCacheDir(glDir.c_str());
+    glShaderCache::init();
+    bool ok = particles::initParticleUI(1280, 720);
+    if (ok && particles::g_particleSystem) {
+      particles::g_particleSystem->setScreenSize(1280, 720);
+      for (int f = 0; f < 4; f++) {
+        particles::g_particleSystem->update(1.0f / 60.0f);
+        particles::g_particleSystem->render(
+            particles::g_particleTextures ? particles::g_particleTextures->getTextureHandle() : 0);
+      }
+      particles::g_particleSystem->ensureRainShader();
+      cliPrint("GL shader cache 完成: hits=%d misses=%d\n",
+               glShaderCache::hitCount(), glShaderCache::missCount());
+    }
+    if (particles::g_particleUI) {
+      particles::g_particleUI->shutdown();
+      delete particles::g_particleUI;
+      particles::g_particleUI = nullptr;
+    }
+    glfwMakeContextCurrent(nullptr);
+    glfwDestroyWindow(gw);
+    glfwTerminate();
+    return ok ? 0 : 10;
+  }
 
   // 安装时使用: 注册所有支持的媒体文件类型关联，然后退出
   for (int i = 1; i < argc; i++) {
@@ -603,7 +725,22 @@ int main(int argc, char **argv) {
   }
 
 #ifdef _WIN32
-  killExistingInstance();
+  // --debug / --auto-test / --test-all 是测试场景，需要独占运行，
+  // 不做单实例互杀（避免被驻留实例挡住或把命令行转发给老实例）
+  {
+    bool testMode = false;
+    for (int i = 1; i < argc; i++) {
+      if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--auto-test")
+          || !strcmp(argv[i], "--test-all")) {
+        testMode = true; break;
+      }
+    }
+    if (testMode) {
+      dbgPrint("[fcc] 测试模式(--debug/--auto-test): 跳过单实例检查\n");
+    } else {
+      killExistingInstance();
+    }
+  }
   auto utf8Argv = getUtf8Argv();
   int realArgc = (int)utf8Argv.size();
   std::vector<char *> argvPtrs;
@@ -651,6 +788,10 @@ int main(int argc, char **argv) {
       .help("JPEG/WebP 质量 (1-100)")
       .scan<'i', int>()
       .default_value(0);
+  ap.add_argument("--debug")
+      .help("强制开启调试日志")
+      .default_value(false)
+      .implicit_value(true);
 
   try {
     ap.parse_args(argc, argv);
@@ -1202,6 +1343,46 @@ int main(int argc, char **argv) {
       if (s_partWantPanel.exchange(false) &&
           particles::g_particleUI && !particles::g_particleUI->isUIVisible())
         particles::g_particleUI->toggleUI();
+
+      // 粒子渲染 warmUp: 用图片实际显示尺寸跑一次完整 interop 路径
+      // (ensureSize+render+end+copy), 让 GPU 首次 pipeline state 设置 / DX↔GL 互操作
+      // 同步 / 共享纹理创建都在出图后收尾阶段完成, 而不是首帧渲染时卡 150ms
+      if (particles::g_particleUI && particles::g_particleUI->isActive()
+          && g_viewer.dimsLoaded && s_particleInterop.available) {
+        double tw0 = platformGetTime();
+        // 估算图片在屏幕上的实际像素尺寸 (与主循环 tPart 阶段同算法)
+        int ww = g_dx11.width, hh = g_dx11.height;
+        if (particles::g_particleUI->isImageAreaScope()) {
+          float l, t, r, b;
+          particles::g_particleUI->getScopeRect(l, t, r, b);
+          float vsx = (float)ww / (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
+          float vsy = (float)hh / (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
+          int iw = (int)floorf((r - l) * vsx + 0.5f);
+          int ih = (int)floorf((b - t) * vsy + 0.5f);
+          if (iw > 0 && ih > 0) { ww = iw; hh = ih; }
+        }
+        if (ww < 1) ww = 1;
+        if (hh < 1) hh = 1;
+        if (particleInteropEnsureSize(s_particleInterop, ww, hh) &&
+            particleInteropBegin(s_particleInterop)) {
+          particles::g_particleUI->setCollisionFBO(s_particleInterop.glFbo, ww, hh);
+          particles::g_particleUI->renderToBoundFBO(ww, hh, 1.0f / 60.0f);
+          particleInteropEnd(s_particleInterop);
+          // copy 路径也 warmUp 一次
+          if (s_particleTex && (s_particleTexW != ww || s_particleTexH != hh)) {
+            if (s_particleTex != s_particleInterop.dxTexId)
+              dx11DestroyTexture(s_particleTex);
+            s_particleTex = 0;
+          }
+          if (!s_particleTex)
+            s_particleTex = dx11CreateColorTexture(ww, hh);
+          if (s_particleTex)
+            dx11CopyTexture(s_particleTex, s_particleInterop.dxTexId);
+          s_particleTexW = ww; s_particleTexH = hh;
+          dbgPrint("[fcc] 粒子渲染 warmUp %dx%d: %.0fms\n", ww, hh,
+                   (platformGetTime() - tw0) * 1000.0);
+        }
+      }
       dbgPrint("[fcc] 异步收尾完成 (%.1fms)\n",
                (platformGetTime() - t0) * 1000.0);
       s_partFinishStage = 4;
@@ -1410,8 +1591,123 @@ int main(int argc, char **argv) {
   static bool s_atDone = false;
   static double s_atPassTime = 0;
 
+  // SEH → C++ 翻译器：把"主循环未知异常"具体化（access violation 地址等）
+  // 只前 5 次打印详情，避免日志爆炸；不在异常上下文里调 backward（会触发二次异常）
+  static std::atomic<int> g_sehCount{0};
+  // 当前渲染阶段标记（用于 SEH 时定位）
+  static thread_local std::string g_curStageStr{"init"};
+
+  // SEH 时抓栈: 用 dbghelp StackWalk64 + SymGetLineFromAddr64 (前 3 次)
+  // 静态符号句柄, 仅 CaptureContext + StackWalk, 无堆分配, 异常上下文安全
+  // imagehlp.h (由 imgui 链路间接包含) 已声明 STACKFRAME64 / SYMBOL_INFOW / IMAGEHLP_LINEW64
+  // + dbghelp.lib 提供实现
+  static std::atomic<int> g_stackSymInit{0};
+  static DWORD g_machineType =
+#ifdef _M_X64
+    IMAGE_FILE_MACHINE_AMD64;
+#else
+    IMAGE_FILE_MACHINE_I386;
+#endif
+  static auto captureStack = [](CONTEXT* ctx, int sehNum) {
+    if (g_stackSymInit.exchange(1) == 0) {
+      SymInitialize(GetCurrentProcess(), nullptr, TRUE);
+    }
+    HANDLE hProc = GetCurrentProcess(), hThr = GetCurrentThread();
+    CONTEXT ctxCopy = *ctx;
+    STACKFRAME64 sf{}; sf.AddrPC.Mode = AddrModeFlat;
+#ifdef _M_X64
+    sf.AddrPC.Offset = ctxCopy.Rip; sf.AddrStack.Offset = ctxCopy.Rsp; sf.AddrFrame.Offset = ctxCopy.Rbp;
+#else
+    sf.AddrPC.Offset = ctxCopy.Eip; sf.AddrStack.Offset = ctxCopy.Esp; sf.AddrFrame.Offset = ctxCopy.Ebp;
+#endif
+    char symBuf[sizeof(SYMBOL_INFOW) + 256 * sizeof(wchar_t)];
+    SYMBOL_INFOW* sym = (SYMBOL_INFOW*)symBuf; sym->SizeOfStruct = sizeof(SYMBOL_INFOW); sym->MaxNameLen = 256;
+    DWORD64 disp = 0;
+    dbgPrint("[fcc][SEH #%d STACK] ----\n", sehNum);
+    // 直接解析异常地址的符号
+    if (SymFromAddrW(hProc, sf.AddrPC.Offset, &disp, sym)) {
+      char narrow[256]; int len = WideCharToMultiByte(CP_UTF8, 0, sym->Name, (int)sym->NameLen, narrow, 256, nullptr, nullptr);
+      narrow[len < 0 ? 0 : len] = 0;
+      DWORD lineDisp = 0;
+      IMAGEHLP_LINEW64 line{}; line.SizeOfStruct = sizeof(IMAGEHLP_LINEW64);
+      BOOL gotLine = SymGetLineFromAddrW64(hProc, sf.AddrPC.Offset, (PDWORD)&lineDisp, &line);
+      if (gotLine)
+        dbgPrint("  EXC %p %s  %s:%d\n", (void*)sf.AddrPC.Offset, narrow, line.FileName, (int)line.LineNumber);
+      else
+        dbgPrint("  EXC %p %s\n", (void*)sf.AddrPC.Offset, narrow);
+    } else {
+      DWORD le = GetLastError();
+      dbgPrint("  EXC %p (no sym) err=%lu\n", (void*)sf.AddrPC.Offset, le);
+    }
+    for (int i = 0; i < 12; ++i) {
+      BOOL ok = StackWalk64(g_machineType, hProc, hThr, &sf, &ctxCopy, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr);
+      if (!ok) {
+        DWORD le = GetLastError();
+        dbgPrint("  #%d StackWalk64 FAIL err=%lu rip=%p rsp=%p\n", i, le, (void*)sf.AddrPC.Offset, (void*)sf.AddrStack.Offset);
+        break;
+      }
+      DWORD lineDisp = 0;
+      IMAGEHLP_LINEW64 line{};
+      line.SizeOfStruct = sizeof(IMAGEHLP_LINEW64);
+      bool gotLine = (SymGetLineFromAddrW64(hProc, sf.AddrPC.Offset, (PDWORD)&lineDisp, &line) == TRUE);
+      if (SymFromAddrW(hProc, sf.AddrPC.Offset, &disp, sym)) {
+        char narrow[256]; int len = WideCharToMultiByte(CP_UTF8, 0, sym->Name, (int)sym->NameLen, narrow, 256, nullptr, nullptr);
+        narrow[len < 0 ? 0 : len] = 0;
+        if (gotLine)
+          dbgPrint("  #%d %p %s  %s:%d\n", i, (void*)sf.AddrPC.Offset, narrow, line.FileName, (int)line.LineNumber);
+        else
+          dbgPrint("  #%d %p %s\n", i, (void*)sf.AddrPC.Offset, narrow);
+      } else {
+        dbgPrint("  #%d %p (no sym)\n", i, (void*)sf.AddrPC.Offset);
+      }
+    }
+    dbgPrint("[fcc][SEH #%d STACK] ----\n", sehNum);
+  };
+
+  _set_se_translator([](unsigned int code, _EXCEPTION_POINTERS* ep) {
+    const char* name = "未知SEH";
+    switch (code) {
+      case EXCEPTION_ACCESS_VIOLATION:    name = "ACCESS_VIOLATION"; break;
+      case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:name = "ARRAY_BOUNDS"; break;
+      case EXCEPTION_DATATYPE_MISALIGNMENT:name = "MISALIGNMENT"; break;
+      case EXCEPTION_ILLEGAL_INSTRUCTION: name = "ILLEGAL_INSTR"; break;
+      case EXCEPTION_INT_DIVIDE_BY_ZERO:  name = "DIV_BY_ZERO"; break;
+      case EXCEPTION_PRIV_INSTRUCTION:    name = "PRIV_INSTR"; break;
+      case EXCEPTION_STACK_OVERFLOW:      name = "STACK_OVERFLOW"; break;
+      case EXCEPTION_FLT_DIVIDE_BY_ZERO:  name = "FLT_DIV_ZERO"; break;
+      case EXCEPTION_FLT_INVALID_OPERATION:name = "FLT_INVALID"; break;
+      default: break;
+    }
+    void* addr = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+    ULONG_PTR info0 = ep && ep->ExceptionRecord && ep->ExceptionRecord->NumberParameters >= 1
+                      ? ep->ExceptionRecord->ExceptionInformation[0] : 0;
+    ULONG_PTR info1 = ep && ep->ExceptionRecord && ep->ExceptionRecord->NumberParameters >= 2
+                      ? ep->ExceptionRecord->ExceptionInformation[1] : 0;
+    int n = g_sehCount.fetch_add(1) + 1;
+    dbgPrint("[fcc][SEH #%d] %s code=0x%08X at %p rw=%llu faultAddr=0x%llX stage=%s\n",
+             n, name, code, addr, (unsigned long long)info0, (unsigned long long)info1,
+             g_curStageStr.c_str());
+    static int s_stackCaptured = 0;
+    if (s_stackCaptured < 1 && ep && ep->ContextRecord) {
+      s_stackCaptured++;
+      captureStack(ep->ContextRecord, n);
+    }
+    throw std::runtime_error(name);
+  });
+
   while (running) {
     double frameStart = platformGetTime();
+    // 卡顿诊断：相邻帧间隔 >30ms 即打印（不受异常 short-circuit 影响）
+    {
+      static double s_lastFrameStart = 0;
+      if (s_lastFrameStart > 0) {
+        double dtMs = (frameStart - s_lastFrameStart) * 1000.0;
+        if (dtMs > 30.0) {
+          dbgPrint("[帧间隔] dt=%.1fms (上一帧含异常处理/pumpParticle/收尾)\n", dtMs);
+        }
+      }
+      s_lastFrameStart = frameStart;
+    }
     tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
     tMesh = tPart = tImGui = 0;
     tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
@@ -1487,6 +1783,7 @@ int main(int argc, char **argv) {
 
     // ── 剩余帧逻辑 (粒子/导航/渲染/物理/Present) ──
     try {
+      g_curStageStr = "pre";
       double _tPreStart = platformGetTime();
       // 目录列表后台排序完成：按路径保持当前项并刷新胶片条等
       if (g_viewer.images.pollAsyncSort()) {
@@ -1509,7 +1806,9 @@ int main(int argc, char **argv) {
         g_viewer.requestParticlePanel = false;
         kickParticleInitAsync(openPanel, wantWater);
       }
+      g_curStageStr = "pumpParticle";
       pumpParticleAsync();
+      g_curStageStr = "pre2";
 
       // 延迟视频初始化（等待MPV插件异步加载完成）
       tryCompletePendingVideo();
@@ -1573,6 +1872,7 @@ int main(int argc, char **argv) {
 
       // 插件 update 回调
       double _tPlugStart = platformGetTime();
+      g_curStageStr = "plugin";
       plugins().update(curTime);
       tPlugin = platformGetTime() - _tPlugStart;
 
@@ -1747,6 +2047,7 @@ int main(int argc, char **argv) {
       syncDisplayOverrideToViewer();
 
       // 布料物理更新 — 固定步长累加器(不受显示帧率影响)
+      g_curStageStr = "physics";
       // 自适应步数: 根据上一帧总耗时动态限制物理步数
       // GPU管线饱和时(D3D11命令队列满→任何D3D11调用内部同步阻塞CPU)
       // 主动减少GPU负载，打破"帧慢→物理积压→GPU更忙→帧更慢"死亡螺旋
@@ -1847,6 +2148,7 @@ int main(int argc, char **argv) {
       const bool contentReady = mediaReady && isFullClothDisplayReady();
 
       double t3DStart = platformGetTime();
+      g_curStageStr = "3d-draw";
       if (contentReady) {
 #ifdef _WIN32
         if (desktopWallpaperIsActive())
@@ -2208,6 +2510,7 @@ int main(int argc, char **argv) {
       tMesh = platformGetTime() - t3DStart;
 
       // 粒子系统渲染 (异步收尾完成前不碰 GL/DX, 避免出图后卡顿)
+      g_curStageStr = "particle";
       double _tPartStart = platformGetTime();
       // 优先: WGL_NV_DX_interop2 零拷贝 (GL直接写DX共享纹理) → 可达接近无粒子帧率
       // 回退: FBO→PBO→CPU→streaming DX纹理 (旧路径, ~120fps上限)
@@ -2274,14 +2577,19 @@ int main(int argc, char **argv) {
             // 小 RT 强制 PBO 已无必要。
             // ---- 零拷贝路径 ----
             if (s_particleInterop.available || s_particleInterop.dxDevice) {
+              double _tPartDetailStart = platformGetTime();
               if (!s_particleInterop.available)
                 particleInteropOpen(s_particleInterop);
+              double _tAfterEnsureOpen = platformGetTime();
               if (s_particleInterop.available &&
                   particleInteropEnsureSize(s_particleInterop, particleW, particleH) &&
                   particleInteropBegin(s_particleInterop)) {
+                double _tAfterBegin = platformGetTime();
                 particles::g_particleUI->setCollisionFBO(s_particleInterop.glFbo, particleW, particleH);
                 rendered = particles::g_particleUI->renderToBoundFBO(particleW, particleH, particleDt);
+                double _tAfterRender = platformGetTime();
                 particleInteropEnd(s_particleInterop);
+                double _tAfterEnd = platformGetTime();
                 usedInterop = rendered;
                 if (rendered) {
                   // 展示帧禁止直接采样 interop 共享纹理 (每帧会 GL↔DX 同步 → 锁死 ~100fps)
@@ -2295,8 +2603,21 @@ int main(int argc, char **argv) {
                   }
                   if (!s_particleTex)
                     s_particleTex = dx11CreateColorTexture(particleW, particleH);
+                  double _tAfterCreateTex = platformGetTime();
                   if (s_particleTex &&
                       dx11CopyTexture(s_particleTex, s_particleInterop.dxTexId)) {
+                    double _tAfterCopy = platformGetTime();
+                    double totalMs = (_tAfterCopy - _tPartDetailStart) * 1000.0;
+                    if (totalMs > 20.0) {
+                      dbgPrint("[part-detail] interop %dx%d total=%.1fms (openEnsure=%.1f begin=%.1f render=%.1f end=%.1f createTex=%.1f copy=%.1f)\n",
+                               particleW, particleH, totalMs,
+                               (_tAfterEnsureOpen - _tPartDetailStart) * 1000.0,
+                               (_tAfterBegin - _tAfterEnsureOpen) * 1000.0,
+                               (_tAfterRender - _tAfterBegin) * 1000.0,
+                               (_tAfterEnd - _tAfterRender) * 1000.0,
+                               (_tAfterCreateTex - _tAfterEnd) * 1000.0,
+                               (_tAfterCopy - _tAfterCreateTex) * 1000.0);
+                    }
                     s_particleTexW = particleW;
                     s_particleTexH = particleH;
                     s_particleTexIsStreaming = false;
@@ -2394,10 +2715,17 @@ int main(int argc, char **argv) {
       tPart = _tAfterPart - _tPartStart;
 
       // 成功画出本帧内容后抓 hold, 供切图/rebuild 期间铺底 (ImGui 不入 hold)
+      g_curStageStr = "holdCapture";
       if (contentReady)
         dx11HoldFrameCapture();
 
       // ImGui 渲染（最上层）
+      // dx11HoldFrameCapture 会把 RT 清成 nullptr; imgui backend 自己管 RT,
+      // 但实测在 NVIDIA 驱动下首次 RenderDrawData 时 RT 为 null 会触发 d3d11.dll
+      // 内部 access violation (faultAddr=0xC9). 显式恢复主 RTV 规避.
+      if (g_dx11.context && g_dx11.rtv)
+        g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+      g_curStageStr = "imgui";
       ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
       double _tAfterImGui = platformGetTime();
       tImGui = _tAfterImGui - _tAfterPart;
@@ -2411,6 +2739,7 @@ int main(int argc, char **argv) {
 
 
       double _tPresStart = platformGetTime();
+      g_curStageStr = "present";
       // VSync: vsync=true时Present(1)让FLIP_DISCARD交换链同步到VBlank
       //   Present(1)在帧延迟管线满时阻塞CPU, 自然锁定到显示器刷新率
       int syncInterval = (!autoTest && !testAll && g_config.vsync) ? 1 : 0;
@@ -2552,10 +2881,13 @@ int main(int argc, char **argv) {
         }
       }
     } catch (const std::exception &e) {
-      dbgPrint("[fcc] 主循环异常: %s\n", e.what());
+      dbgPrint("[fcc] 主循环异常: %s (阶段=%s 时序 pre=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f imgui=%.1f)\n",
+               e.what(), g_curStageStr.c_str(),
+               tPre * 1000.0, tPlugin * 1000.0, tPhysics * 1000.0,
+               tMesh * 1000.0, tPart * 1000.0, tImGui * 1000.0);
       g_viewer.needsUpdate = true;
     } catch (...) {
-      dbgPrint("[fcc] 主循环未知异常 (非std::exception)\n");
+      dbgPrint("[fcc] 主循环未知异常 (阶段=%s)\n", g_curStageStr.c_str());
       g_viewer.needsUpdate = true;
     }
   }

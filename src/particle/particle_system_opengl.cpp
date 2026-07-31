@@ -14,6 +14,7 @@
 #include "particle_textures.h"
 #include "firework_sfx.h"
 #include "log.h"
+#include "gl_shader_cache.h"
 #include "../plugins/plugin_host.h"
 #include "../softbody_render.h" // getBreezeEmitMult
 
@@ -283,9 +284,10 @@ static bool loadGLFuncs() {
 }
 
 // ============================================================================
-// 着色器编译辅助
+// 着色器编译辅助 (后备: glShaderCache 不支持时由其内部独立实现等价逻辑)
+// 保留供调试/外部测试程序复用, 默认走 glShaderCache::buildProgram*
 // ============================================================================
-static GLuint compileShader(GLenum type, const char* src) {
+[[maybe_unused]] static GLuint compileShader(GLenum type, const char* src) {
     GLuint shader = glCreateShader(type);
     glShaderSource(shader, 1, &src, nullptr);
     glCompileShader(shader);
@@ -307,7 +309,7 @@ static GLuint compileShader(GLenum type, const char* src) {
     return shader;
 }
 
-static GLuint linkProgram(std::initializer_list<GLuint> shaders) {
+[[maybe_unused]] static GLuint linkProgram(std::initializer_list<GLuint> shaders) {
     GLuint prog = glCreateProgram();
     for (auto s : shaders) glAttachShader(prog, s);
     glLinkProgram(prog);
@@ -413,22 +415,15 @@ bool ParticleSystem::init(int maxParticles) {
     glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 128, nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
-    // ---- 编译Compute Shaders ----
-    GLuint csPhysics = compileShader(GL_COMPUTE_SHADER, kCS_Physics);
-    if (!csPhysics) { shutdown(); return false; }
-    gpu_->physicsProgram = linkProgram({csPhysics});
+    // ---- 编译Compute Shaders (走 GL program binary cache) ----
+    gpu_->physicsProgram = glShaderCache::buildProgramCS("particle_physics", kCS_Physics);
     if (!gpu_->physicsProgram) { shutdown(); return false; }
 
-    GLuint csEmit = compileShader(GL_COMPUTE_SHADER, kCS_Emit);
-    if (!csEmit) { shutdown(); return false; }
-    gpu_->emitProgram = linkProgram({csEmit});
+    gpu_->emitProgram = glShaderCache::buildProgramCS("particle_emit", kCS_Emit);
     if (!gpu_->emitProgram) { shutdown(); return false; }
 
     // ---- 编译渲染着色器 ----
-    GLuint vs = compileShader(GL_VERTEX_SHADER, kVS_Particle);
-    GLuint fs = compileShader(GL_FRAGMENT_SHADER, kFS_Particle);
-    if (!vs || !fs) { shutdown(); return false; }
-    gpu_->renderProgram = linkProgram({vs, fs});
+    gpu_->renderProgram = glShaderCache::buildProgramVSFS("particle_render", kVS_Particle, kFS_Particle);
     if (!gpu_->renderProgram) { shutdown(); return false; }
 
     // ---- 创建空VAO ----
@@ -554,13 +549,8 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
 
     // 编译mesh渲染着色器 (如果还没编译)
     if (!meshProgram_) {
-        GLuint vs = compileShader(GL_VERTEX_SHADER, kVS_ParticleMesh);
-        GLuint fs = compileShader(GL_FRAGMENT_SHADER, kFS_ParticleMesh);
-        dbgPrint("[particles] mesh shader: vs=%d fs=%d\n", (int)vs, (int)fs);
-        if (vs && fs) {
-            meshProgram_ = linkProgram({vs, fs});
-            dbgPrint("[particles] mesh program: %d\n", (int)meshProgram_);
-        }
+        meshProgram_ = glShaderCache::buildProgramVSFS("particle_mesh", kVS_ParticleMesh, kFS_ParticleMesh);
+        dbgPrint("[particles] mesh program: %d\n", (int)meshProgram_);
     }
     ensureRainProgram();
     // 全图水波: DX11 后处理, 不在此初始化 GL 高度场
@@ -1230,14 +1220,11 @@ void ParticleSystem::update(float dt) {
 
 void ParticleSystem::ensureRainProgram() {
     if (rainProgram_) return;
-    GLuint vs = compileShader(GL_VERTEX_SHADER, kVS_FullscreenRain);
-    GLuint fs = compileShader(GL_FRAGMENT_SHADER, kFS_FullscreenRain);
-    dbgPrint("[particles] fullscreen rain shader: vs=%d fs=%d\n", (int)vs, (int)fs);
-    if (vs && fs) {
-        rainProgram_ = linkProgram({vs, fs});
-        dbgPrint("[particles] rain program: %d\n", (int)rainProgram_);
-    }
+    rainProgram_ = glShaderCache::buildProgramVSFS("particle_rain", kVS_FullscreenRain, kFS_FullscreenRain);
+    dbgPrint("[particles] rain program: %d\n", (int)rainProgram_);
 }
+
+void ParticleSystem::ensureRainShader() { ensureRainProgram(); }
 
 float ParticleSystem::queryRainIntensity() const {
     float inten = 0.0f, fall = 0.0f, opac = 0.0f, wf = 0.0f, dens = 0.0f, streak = 0.0f, splash = 0.0f;

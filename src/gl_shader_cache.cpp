@@ -1,0 +1,375 @@
+// ============================================================================
+// gl_shader_cache — 实现
+// ============================================================================
+#include "gl_shader_cache.h"
+#include "log.h"
+
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shlwapi.h>
+#endif
+
+// GL 头由调用方通过 imgui_impl_opengl3_loader.h 引入;
+// 但 imgui 的 loader 不含 GL_ARB_get_program_binary 扩展, 这里自己声明类型/常量
+#include "imgui.h"
+#define IMGUI_IMPL_OPENGL_LOADER_IMGUIL3W
+#include "imgui_impl_opengl3.h"
+#include "imgui_impl_opengl3_loader.h"
+
+// program binary 扩展 (GL 4.1+, ARB_get_program_binary 或 ES3)
+#ifndef GL_PROGRAM_BINARY_LENGTH
+#define GL_PROGRAM_BINARY_LENGTH 0x8741
+#endif
+#ifndef GL_NUM_PROGRAM_BINARY_FORMATS
+#define GL_NUM_PROGRAM_BINARY_FORMATS 0x87FE
+#endif
+#ifndef GL_PROGRAM_BINARY_FORMATS
+#define GL_PROGRAM_BINARY_FORMATS 0x87FF
+#endif
+#ifndef GL_COMPUTE_SHADER
+#define GL_COMPUTE_SHADER 0x91B9
+#endif
+#ifndef GL_VERTEX_SHADER
+#define GL_VERTEX_SHADER 0x8B31
+#endif
+#ifndef GL_FRAGMENT_SHADER
+#define GL_FRAGMENT_SHADER 0x8B30
+#endif
+// 自定义函数指针类型 (避开 loader 头里没有的 PFNGL...)
+typedef void (*GLSC_GetProgramBinaryProc)(unsigned int program, GLsizei bufSize,
+                                          GLsizei* length, GLenum* binaryFormat, void* binary);
+typedef void (*GLSC_ProgramBinaryProc)(unsigned int program, GLenum binaryFormat,
+                                      const void* binary, GLsizei length);
+
+namespace fs = std::filesystem;
+
+namespace glShaderCache {
+
+namespace {
+
+// ---- SHA1 (公域实现, 简化版) ----
+struct Sha1Ctx {
+    uint32_t h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE;
+    uint32_t h3 = 0x10325476, h4 = 0xC3D2E1F0;
+    uint64_t totalBits = 0;
+    uint8_t buf[64];
+    int bufLen = 0;
+};
+
+static inline uint32_t rotl(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
+
+static void sha1ProcessBlock(Sha1Ctx& c, const uint8_t* p) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((uint32_t)p[i*4] << 24) | ((uint32_t)p[i*4+1] << 16) |
+               ((uint32_t)p[i*4+2] << 8) | ((uint32_t)p[i*4+3]);
+    }
+    for (int i = 16; i < 80; i++)
+        w[i] = rotl(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
+
+    uint32_t a = c.h0, b = c.h1, cc = c.h2, d = c.h3, e = c.h4;
+    for (int i = 0; i < 80; i++) {
+        uint32_t f, k;
+        if (i < 20)      { f = (b & cc) | (~b & d);            k = 0x5A827999; }
+        else if (i < 40) { f = b ^ cc ^ d;                     k = 0x6ED9EBA1; }
+        else if (i < 60) { f = (b & cc) | (b & d) | (cc & d);  k = 0x8F1BBCDC; }
+        else             { f = b ^ cc ^ d;                     k = 0xCA62C1D6; }
+        uint32_t t = rotl(a, 5) + f + e + k + w[i];
+        e = d; d = cc; cc = rotl(b, 30); b = a; a = t;
+    }
+    c.h0 += a; c.h1 += b; c.h2 += cc; c.h3 += d; c.h4 += e;
+}
+
+static void sha1Update(Sha1Ctx& c, const void* data, size_t len) {
+    const uint8_t* p = (const uint8_t*)data;
+    c.totalBits += (uint64_t)len * 8;
+    while (len > 0) {
+        int n = 64 - c.bufLen;
+        if ((size_t)n > len) n = (int)len;
+        memcpy(c.buf + c.bufLen, p, n);
+        c.bufLen += n; p += n; len -= n;
+        if (c.bufLen == 64) {
+            sha1ProcessBlock(c, c.buf);
+            c.bufLen = 0;
+        }
+    }
+}
+
+static std::string sha1Final(Sha1Ctx& c) {
+    uint64_t bits = c.totalBits;
+    uint8_t pad = 0x80;
+    sha1Update(c, &pad, 1);
+    uint8_t zero = 0;
+    while (c.bufLen != 56) sha1Update(c, &zero, 1);
+    uint8_t lenBytes[8];
+    for (int i = 0; i < 8; i++) lenBytes[i] = (uint8_t)(bits >> (56 - 8*i));
+    sha1Update(c, lenBytes, 8);
+    if (c.bufLen) sha1ProcessBlock(c, c.buf);
+
+    char hex[41];
+    snprintf(hex, sizeof(hex), "%08x%08x%08x%08x%08x",
+             c.h0, c.h1, c.h2, c.h3, c.h4);
+    return hex;
+}
+
+// ---- 全局状态 ----
+std::string g_cacheDir;
+bool g_inited = false;
+bool g_supported = false;
+std::vector<unsigned int> g_binaryFormats;
+std::atomic<int> g_hits{0};
+std::atomic<int> g_misses{0};
+
+// 在缓存目录里预先放好的 vendor/renderer/GL_VERSION 字符串, 用于哈希避免跨驱动/跨设备复用
+std::string g_driverSig;
+
+GLSC_GetProgramBinaryProc   pGetProgramBinary     = nullptr;
+GLSC_ProgramBinaryProc      pProgramBinary        = nullptr;
+
+void detectSupport() {
+    g_supported = false;
+    g_binaryFormats.clear();
+    if (!pGetProgramBinary || !pProgramBinary) return;
+    GLint nFormats = 0;
+    glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &nFormats);
+    if (nFormats <= 0) return;
+    std::vector<GLint> formats(nFormats);
+    glGetIntegerv(GL_PROGRAM_BINARY_FORMATS, formats.data());
+    for (int f : formats) g_binaryFormats.push_back((unsigned int)f);
+    g_supported = !g_binaryFormats.empty();
+}
+
+std::string defaultCacheDir() {
+#ifdef _WIN32
+    char exe[MAX_PATH];
+    if (GetModuleFileNameA(nullptr, exe, MAX_PATH) > 0) {
+        std::string d = exe;
+        size_t pos = d.find_last_of('\\');
+        if (pos != std::string::npos) d = d.substr(0, pos);
+        return d + "\\shader_cache\\gl";
+    }
+#endif
+    return "shader_cache/gl";
+}
+
+std::string driverSignature() {
+    const char* vendor   = (const char*)glGetString(GL_VENDOR);
+    const char* renderer = (const char*)glGetString(GL_RENDERER);
+    const char* version  = (const char*)glGetString(GL_VERSION);
+    std::string s;
+    s += vendor   ? vendor   : "?";
+    s += "|";
+    s += renderer ? renderer : "?";
+    s += "|";
+    s += version  ? version  : "?";
+    return s;
+}
+
+std::string cacheKey(const char* name,
+                     int stageCount,
+                     const unsigned int* types,
+                     const char* const* sources) {
+    Sha1Ctx c;
+    sha1Update(c, g_driverSig.data(), g_driverSig.size());
+    sha1Update(c, "|", 1);
+    for (int i = 0; i < stageCount; i++) {
+        sha1Update(c, &types[i], sizeof(types[i]));
+        size_t n = strlen(sources[i]);
+        sha1Update(c, sources[i], n);
+        sha1Update(c, "\n", 1);
+    }
+    std::string h = sha1Final(c);
+    // 用逻辑名做可读前缀, 哈希做唯一后缀
+    std::string safeName = name ? name : "prog";
+    for (auto& ch : safeName) {
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+              (ch >= '0' && ch <= '9') || ch == '_' || ch == '-'))
+            ch = '_';
+    }
+    if (safeName.size() > 24) safeName = safeName.substr(0, 24);
+    return safeName + "_" + h;
+}
+
+// 命中 cache 则装载并返回 program id; 否则返回 0
+unsigned int tryLoadFromCache(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return 0;
+    std::ostringstream ss; ss << in.rdbuf();
+    std::string data = ss.str();
+    if (data.size() < 8) return 0;
+
+    // 文件格式: [4B format][4B length][payload]
+    uint32_t format = 0, length = 0;
+    memcpy(&format, data.data(), 4);
+    memcpy(&length, data.data() + 4, 4);
+    if ((size_t)length + 8 > data.size()) return 0;
+
+    const void* payload = data.data() + 8;
+    GLuint prog = glCreateProgram();
+    if (!prog) return 0;
+    pProgramBinary(prog, format, payload, length);
+
+    // glProgramBinary 后必须查询 LINK_STATUS 确认真正可用
+    GLint ok = GL_FALSE;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (ok != GL_TRUE) {
+        glDeleteProgram(prog);
+        return 0;
+    }
+    return prog;
+}
+
+bool saveToCache(const std::string& path, unsigned int prog) {
+    if (g_binaryFormats.empty()) return false;
+    GLint length = 0;
+    glGetProgramiv(prog, GL_PROGRAM_BINARY_LENGTH, &length);
+    if (length <= 0) return false;
+    std::vector<uint8_t> buf((size_t)length);
+    GLenum format = 0;
+    pGetProgramBinary(prog, length, nullptr, &format, buf.data());
+    // 只写驱动支持的格式 (避免无效写入)
+    bool formatOk = false;
+    for (auto f : g_binaryFormats) if (f == format) { formatOk = true; break; }
+    if (!formatOk) return false;
+
+    std::error_code ec;
+    fs::create_directories(fs::path(path).parent_path(), ec);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    uint32_t fmt = (uint32_t)format;
+    uint32_t len = (uint32_t)length;
+    out.write((const char*)&fmt, 4);
+    out.write((const char*)&len, 4);
+    out.write((const char*)buf.data(), length);
+    return out.good();
+}
+
+// 后备: 运行时编译 + 链接 (与原 compileShader/linkProgram 等价)
+unsigned int buildByCompile(int stageCount,
+                            const unsigned int* types,
+                            const char* const* sources) {
+    std::vector<GLuint> shaders;
+    shaders.reserve(stageCount);
+    for (int i = 0; i < stageCount; i++) {
+        GLuint s = glCreateShader(types[i]);
+        glShaderSource(s, 1, &sources[i], nullptr);
+        glCompileShader(s);
+        GLint ok = GL_FALSE;
+        glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+        if (!ok) {
+            char log[4096];
+            glGetShaderInfoLog(s, sizeof(log), nullptr, log);
+            dbgPrint("[gl_shader_cache] compile error:\n%s\n", log);
+            glDeleteShader(s);
+            for (GLuint sh : shaders) glDeleteShader(sh);
+            return 0;
+        }
+        shaders.push_back(s);
+    }
+    GLuint prog = glCreateProgram();
+    for (GLuint s : shaders) glAttachShader(prog, s);
+    glLinkProgram(prog);
+    GLint ok = GL_FALSE;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[4096];
+        glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
+        dbgPrint("[gl_shader_cache] link error:\n%s\n", log);
+        glDeleteProgram(prog);
+        prog = 0;
+    }
+    for (GLuint s : shaders) glDeleteShader(s);
+    return prog;
+}
+
+} // namespace
+
+void init() {
+    if (g_inited) return;
+    g_inited = true;
+
+    // 通过 imgl3w 拿 program binary 扩展入口 (loader 没内置, 手动 getProcAddress)
+    pGetProgramBinary = (GLSC_GetProgramBinaryProc)imgl3wGetProcAddress("glGetProgramBinary");
+    pProgramBinary    = (GLSC_ProgramBinaryProc)imgl3wGetProcAddress("glProgramBinary");
+
+    if (g_cacheDir.empty()) g_cacheDir = defaultCacheDir();
+    g_driverSig = driverSignature();
+    detectSupport();
+
+    dbgPrint("[gl_shader_cache] dir=%s supported=%d formats=%zu driver=%s\n",
+             g_cacheDir.c_str(), (int)g_supported, g_binaryFormats.size(),
+             g_driverSig.c_str());
+}
+
+void setCacheDir(const char* dir) {
+    if (dir && *dir) g_cacheDir = dir;
+}
+
+unsigned int buildProgram(const char* name,
+                          int stageCount,
+                          const unsigned int* shaderTypes,
+                          const char* const* shaderSources) {
+    if (!g_inited) init();
+
+    // cache key + 文件路径
+    std::string key = cacheKey(name, stageCount, shaderTypes, shaderSources);
+    std::string path = g_cacheDir + "\\" + key + ".bin";
+
+    // 1) 尝试命中
+    if (g_supported) {
+        if (unsigned int prog = tryLoadFromCache(path)) {
+            g_hits.fetch_add(1);
+            dbgPrint("[gl_shader_cache] HIT %s (%s)\n", name ? name : "?", key.c_str());
+            return prog;
+        }
+    }
+
+    // 2) 未命中 → 编译 + 链接
+    g_misses.fetch_add(1);
+    unsigned int prog = buildByCompile(stageCount, shaderTypes, shaderSources);
+    if (!prog) return 0;
+
+    // 3) 写 cache (失败不影响返回)
+    if (g_supported) {
+        if (saveToCache(path, prog)) {
+            dbgPrint("[gl_shader_cache] MISS→WRITE %s (%s)\n", name ? name : "?", key.c_str());
+        } else {
+            dbgPrint("[gl_shader_cache] MISS→NOWRITE %s (%s)\n", name ? name : "?", key.c_str());
+        }
+    } else {
+        dbgPrint("[gl_shader_cache] MISS→NOCACHE_DRV %s\n", name ? name : "?");
+    }
+    return prog;
+}
+
+unsigned int buildProgramVSFS(const char* name, const char* vsSrc, const char* fsSrc) {
+    unsigned int types[2] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
+    const char* srcs[2] = { vsSrc, fsSrc };
+    return buildProgram(name, 2, types, srcs);
+}
+
+unsigned int buildProgramCS(const char* name, const char* csSrc) {
+    unsigned int type = GL_COMPUTE_SHADER;
+    return buildProgram(name, 1, &type, &csSrc);
+}
+
+int hitCount()  { return g_hits.load(); }
+int missCount() { return g_misses.load(); }
+
+} // namespace glShaderCache
