@@ -32,7 +32,8 @@ bool vp_try_promote(VideoPluginHandle* handle, const char* path, double startTim
 // Prefetch next/prev media on standby instances (async). Pool is hard-capped;
 // each slot only demuxes a small window around the resume/playhead position.
 void vp_prefetch(VideoPluginHandle* handle, const char* path, double startTime);
-// Drop pending prefetch queue entries (e.g. on navigate).
+// Drop pending queue entries only (keeps in-flight Loading / Ready slots).
+// Used when re-focusing on ±1 neighbors after navigate.
 void vp_prefetch_clear(VideoPluginHandle* handle);
 // 释放仍打开 path 的预读/播放实例（删除文件前必须调用，否则句柄未放干净易崩）
 void vp_release_path(VideoPluginHandle* handle, const char* path);

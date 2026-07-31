@@ -65,6 +65,7 @@ inline void prefetchClear() {
     auto* mpv = plugins().mpv();
     auto* vh = plugins().videoHandle();
     if (!mpv || !vh || !mpv->prefetch_clear) return;
+    // Soft: clears pending queue only (in-flight Loading / Ready kept)
     mpv->prefetch_clear((VideoPluginHandle*)vh);
 }
 

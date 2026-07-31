@@ -60,7 +60,7 @@ static void prefetchNeighborMedia(int preferDir) {
     const int cur = v.images.currentIndex();
 
     auto enqueue = [&](const std::string& path, const fs::path& fspath) {
-        if (path.empty() || path == v.currentSource) return;
+        if (path.empty()) return;
         if (!isMediaPath(fspath)) return;
         double startTime = -1.0;
         if (!ImageList::isMusicFile(fspath)) {
@@ -71,19 +71,26 @@ static void prefetchNeighborMedia(int preferDir) {
         media::prefetch(path, startTime);
     };
 
-    // 快速←/→：丢掉过期队列目标，只预读紧邻 ±1（池容量随空闲核伸缩）
+    // 软清队列（保留进行中 Loading）：丢掉远距排队，工人只做 ±1。
+    // 勿再 enqueue g_prevSource——胶片条远跳后它常是远处文件，会挤掉邻居槽。
     media::prefetchClear();
-    if (!g_prevSource.empty())
-        enqueue(g_prevSource, utf8ToPath(g_prevSource));
 
     constexpr int kNear = 1;
     const int dir0 = preferDir >= 0 ? 1 : -1;
+    // push_front：后入队优先级更高。先背向、再导航方向，最后 pending 当前。
     for (int step = 1; step <= kNear && step < n; ++step) {
-        const int iFwd = ((cur + dir0 * step) % n + n) % n;
-        enqueue(v.images.source(iFwd), v.images.entry(iFwd).path);
         const int iBack = ((cur - dir0 * step) % n + n) % n;
-        if (iBack != iFwd)
+        const int iFwd = ((cur + dir0 * step) % n + n) % n;
+        if (iBack != cur)
             enqueue(v.images.source(iBack), v.images.entry(iBack).path);
+        if (iFwd != cur && iFwd != iBack)
+            enqueue(v.images.source(iFwd), v.images.entry(iFwd).path);
+    }
+    // showImage 在 promote 失败时已 prefetch 当前；软清队列会把它丢掉，这里以最高优先补回
+    if (v.pendingVideoInit && !v.pendingVideoPath.empty()) {
+        const int pidx = v.images.currentIndex();
+        if (pidx >= 0 && pidx < n && v.images.source(pidx) == v.pendingVideoPath)
+            enqueue(v.pendingVideoPath, v.images.entry(pidx).path);
     }
 }
 

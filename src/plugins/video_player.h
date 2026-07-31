@@ -40,7 +40,10 @@ public:
     bool fileLoaded() const { return m_fileLoaded; }
     const std::string& currentPath() const { return m_currentPath; }
     /// After promote-from-prefetch: force renderer to pick up new dims/frame.
+    /// Does not drop SW frames that were published for the current path (秒切).
     void markFileChanged() { m_fileChanged = true; }
+    /// Drop published SW frames so main never blits another file's pixels.
+    void invalidatePublishedSW();
     /// Playback vs prefetch demuxer budget (applies to the next opened file).
     void setDemuxerProfile(bool playback);
     /// Promote/demote between playback and prefetch slot (priority + demuxer).
@@ -193,6 +196,9 @@ private:
     std::atomic<int> m_renderIdx{0};                // Buffer index render thread writes to
     std::atomic<uint64_t> m_frameVersion{0};        // Incremented each time a new frame is published
     std::atomic<uint64_t> m_consumedVersion{0};     // Last version consumed by main thread
+    // pathEpoch bumps on path change/stop; only frames published under the same epoch are blit-able
+    std::atomic<uint64_t> m_pathEpoch{1};
+    std::atomic<uint64_t> m_readyEpoch{0};          // Epoch of frame at m_latestReady (0=none)
     std::atomic<int> m_asyncRenderW{0};             // Desired render width
     std::atomic<int> m_asyncRenderH{0};             // Desired render height
     std::atomic<bool> m_renderThreadRunning{false};

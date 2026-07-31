@@ -137,6 +137,7 @@ void VideoPlayer::startRenderThread() {
     m_renderThreadRunning.store(true, std::memory_order_release);
     m_renderIdx.store(0);
     m_latestReady.store(-1);
+    m_readyEpoch.store(0, std::memory_order_release);
     m_mainReading.store(-1);
     m_renderThread = std::thread(&VideoPlayer::renderThreadFunc, this);
 }
@@ -146,6 +147,17 @@ void VideoPlayer::stopRenderThread() {
     m_needRender.store(true, std::memory_order_release);
     if (m_renderThread.joinable())
         m_renderThread.join();
+}
+
+void VideoPlayer::invalidatePublishedSW() {
+    // 作废已发布帧：主线程不得再 blit 上一文件/邻居槽残留 RGBA
+    m_latestReady.store(-1, std::memory_order_release);
+    m_readyEpoch.store(0, std::memory_order_release);
+    m_pathEpoch.fetch_add(1, std::memory_order_acq_rel);
+    m_frameVersion.store(0, std::memory_order_release);
+    m_consumedVersion.store(0, std::memory_order_release);
+    for (int i = 0; i < 3; ++i)
+        m_frames[i].w = m_frames[i].h = 0;
 }
 
 void VideoPlayer::renderThreadFunc() {
@@ -247,8 +259,10 @@ void VideoPlayer::renderThreadFunc() {
         mpv_render_context_render(m_mpvGl, renderParams);
         mpv_render_context_report_swap(m_mpvGl);
 
-        // Publish: set writeIdx as latest ready, bump version
+        // Publish under current pathEpoch so loadFile/stop 作废后旧像素不可 blit
+        const uint64_t epoch = m_pathEpoch.load(std::memory_order_acquire);
         m_renderIdx.store(writeIdx);
+        m_readyEpoch.store(epoch, std::memory_order_release);
         m_latestReady.store(writeIdx, std::memory_order_release);
         m_frameVersion.fetch_add(1, std::memory_order_release);
         m_firstFrameReady = true;
@@ -669,7 +683,6 @@ void VideoPlayer::flushPendingAoReload() {
 bool VideoPlayer::loadFile(const std::string& path, double startTime, bool startPaused) {
     if (!m_mpv) return false;
     m_frameW = 0; m_frameH = 0; m_position = 0; m_duration = 0;
-    m_fileLoaded = false; m_firstFrameReady = false; m_videoReconfigured = false;
     // m_paused 记录目标状态（供 isPaused/续播），不要写成 true，否则快速切视频会把
     // “加载中暂停”存进 videoPaused，下次进来就一直不播。
     m_paused = startPaused; m_pendingSeek = startTime; m_pendingPause = startPaused;
@@ -678,17 +691,17 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     m_pendingVolume.store(-1, std::memory_order_relaxed);
     m_pendingPauseCmd.store(-1, std::memory_order_relaxed);
     m_pendingStop.store(false, std::memory_order_relaxed);
-    // 丢弃上一文件遗留的 SW 帧，避免预读晋升瞬间闪旧画面
-    m_latestReady.store(-1, std::memory_order_release);
-    m_frameVersion.store(0, std::memory_order_release);
-    m_consumedVersion.store(0, std::memory_order_release);
 
-    // 渲染线程持有同一 mpv：主线程/预读线程必须先停线程再 loadfile（Del 后切下一项尤甚）
+    // 渲染线程持有同一 mpv：必须先停线程再作废 SW / loadfile。
+    // 若先清 latestReady 再 join，渲染线程可能把上一文件帧重新 publish → 切视频闪邻居画面。
     std::lock_guard<std::mutex> gate(m_mpvGate);
-    // currentPath 必须在 gate 内写入：否则与 stop() 并发时会被清掉，留下「已加载但 path 空」
-    m_currentPath = path;
     if (m_renderThreadRunning.load(std::memory_order_relaxed))
         stopRenderThread();
+
+    m_fileLoaded = false; m_firstFrameReady = false; m_videoReconfigured = false;
+    invalidatePublishedSW();
+    // currentPath 必须在 gate 内写入：否则与 stop() 并发时会被清掉，留下「已加载但 path 空」
+    m_currentPath = path;
 
     // 先静音再操作 pause/loadfile：keep-open 旧文件解暂停与 AO 重配的噪音都被压住
     m_volumeMutedForLoad = true;
@@ -704,6 +717,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     if (err < 0) {
         m_volumeMutedForLoad = false;
         m_currentPath.clear();
+        invalidatePublishedSW();
         dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err));
         // 失败也保持线程停着（与 stop 一致）；有画面需求时由下次成功 load 拉起
         return false;
@@ -878,6 +892,11 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
     if (readyIdx < 0 || readyIdx > 2) {
         return false;
     }
+    // 拒绝 path 变更前发布的帧（槽复用/loadFile 竞态残留）
+    const uint64_t pathEp = m_pathEpoch.load(std::memory_order_acquire);
+    const uint64_t readyEp = m_readyEpoch.load(std::memory_order_acquire);
+    if (readyEp == 0 || readyEp != pathEp)
+        return false;
 
     FrameBuf& fb = m_frames[readyIdx];
     if (fb.w != w || fb.h != h || fb.pixels.empty()) {
@@ -903,6 +922,9 @@ bool VideoPlayer::copyLatestSW(uint8_t* outPixels, int* outW, int* outH) {
     if (!outW || !outH) return false;
     int readyIdx = m_latestReady.load(std::memory_order_acquire);
     if (readyIdx < 0 || readyIdx > 2) return false;
+    const uint64_t pathEp = m_pathEpoch.load(std::memory_order_acquire);
+    const uint64_t readyEp = m_readyEpoch.load(std::memory_order_acquire);
+    if (readyEp == 0 || readyEp != pathEp) return false;
     FrameBuf& fb = m_frames[readyIdx];
     if (fb.w <= 0 || fb.h <= 0 || fb.pixels.empty()) return false;
 
@@ -942,7 +964,7 @@ void VideoPlayer::flushPendingControls() {
         m_paused = true;
         m_volumeMutedForLoad = false;
         m_currentPath.clear();
-        m_latestReady.store(-1, std::memory_order_release);
+        invalidatePublishedSW();
     }
     int vol = m_pendingVolume.exchange(-1, std::memory_order_acq_rel);
     if (vol >= 0) {
@@ -1090,7 +1112,7 @@ void VideoPlayer::stop() {
     m_hasPendingSeekRel.store(false, std::memory_order_relaxed);
     m_pendingDemuxPlayback.store(-1, std::memory_order_relaxed);
     m_currentPath.clear();
-    m_latestReady.store(-1, std::memory_order_release);
+    invalidatePublishedSW();
 }
 
 // ---- Track list ----

@@ -1852,21 +1852,31 @@ static void cb_navigate_to(int idx) {
     // Wrap around
     while (idx < 0) idx += n;
     while (idx >= n) idx -= n;
-    // 预览条点未播视频：先异步预读目标，减少下一帧 cold loadFile 卡顿
+    // 预览条点选：目标最高优先，同时踢 ±1，下一帧 showImage / ←→ 可 promote
     if (media::available() && idx >= 0 && idx < n) {
-        const auto& ent = g_viewer.images.entry(idx);
-        std::string ext = ent.path.extension().string();
-        for (char& c : ext) c = (char)tolower((unsigned char)c);
-        if (ImageList::isVideoFile(ent.path) || ImageList::isMusicFile(ent.path) || ext == ".gif") {
+        auto kick = [&](int i) {
+            if (i < 0 || i >= n) return;
+            const auto& ent = g_viewer.images.entry(i);
+            std::string ext = ent.path.extension().string();
+            for (char& c : ext) c = (char)tolower((unsigned char)c);
+            if (!ImageList::isVideoFile(ent.path) && !ImageList::isMusicFile(ent.path) &&
+                ext != ".gif")
+                return;
             double startTime = -1.0;
-            const std::string& src = g_viewer.images.source(idx);
+            const std::string& src = g_viewer.images.source(i);
             if (!ImageList::isMusicFile(ent.path)) {
                 auto it = g_viewer.videoPositions.find(src);
                 if (it != g_viewer.videoPositions.end())
                     startTime = it->second;
             }
             media::prefetch(src, startTime);
+        };
+        // push_front：后调用优先级更高 → 先 ±1，最后目标
+        if (n > 1) {
+            kick((idx - 1 + n) % n);
+            kick((idx + 1) % n);
         }
+        kick(idx);
     }
     g_viewer.deferredNavigateAbs.store(idx, std::memory_order_relaxed);
 }

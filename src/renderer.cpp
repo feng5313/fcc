@@ -593,8 +593,12 @@ static bool s_musicHasCover = false;
 static std::vector<uint8_t> s_lastVideoSwPixels;
 static int s_lastVideoSwW = 0;
 static int s_lastVideoSwH = 0;
+static std::string s_lastVideoSwPath;
 
 bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH) {
+    // 路径必须与当前片源一致，避免切视频后仍返回邻居/上一文件帧
+    if (s_lastVideoSwPath.empty() || s_lastVideoSwPath != g_viewer.currentSource)
+        return false;
     if (s_lastVideoSwPixels.empty() || s_lastVideoSwW <= 0 || s_lastVideoSwH <= 0)
         return false;
     if (outPixels) *outPixels = s_lastVideoSwPixels.data();
@@ -610,6 +614,7 @@ static void cacheLastVideoSWFrame(const uint8_t* px, int w, int h) {
     memcpy(s_lastVideoSwPixels.data(), px, n);
     s_lastVideoSwW = w;
     s_lastVideoSwH = h;
+    s_lastVideoSwPath = g_viewer.currentSource;
 }
 
 void invalidateMusicCoverTexture() {
@@ -760,8 +765,11 @@ void renderVideoFrame() {
 static std::vector<uint8_t> s_lastVideoSwPixelsGL;
 static int s_lastVideoSwWGL = 0;
 static int s_lastVideoSwHGL = 0;
+static std::string s_lastVideoSwPathGL;
 
 bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH) {
+    if (s_lastVideoSwPathGL.empty() || s_lastVideoSwPathGL != g_viewer.currentSource)
+        return false;
     if (s_lastVideoSwPixelsGL.empty() || s_lastVideoSwWGL <= 0 || s_lastVideoSwHGL <= 0)
         return false;
     if (outPixels) *outPixels = s_lastVideoSwPixelsGL.data();
@@ -873,6 +881,7 @@ void renderVideoFrame() {
             myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
             s_lastVideoSwWGL = renderW;
             s_lastVideoSwHGL = renderH;
+            s_lastVideoSwPathGL = v.currentSource;
         }
         // 尺寸更新
         if (vw > 0 && vh > 0) {
