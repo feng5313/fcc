@@ -105,6 +105,7 @@ public:
         bool  (*try_promote)(VideoPluginHandle*, const char*, double, bool) = nullptr;
         void  (*prefetch)(VideoPluginHandle*, const char*, double);
         void  (*prefetch_clear)(VideoPluginHandle*);
+        void  (*release_path)(VideoPluginHandle*, const char*);
         bool  (*render_to_fbo)(VideoPluginHandle*, unsigned int, int, int);
         bool  (*render_to_sw)(VideoPluginHandle*, uint8_t*, int, int);
         bool  (*copy_latest_sw)(VideoPluginHandle*, uint8_t*, int*, int*);

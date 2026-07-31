@@ -364,7 +364,8 @@ static bool promoteSlot(VideoPluginHandle* h, int toIdx, double startTime, bool 
 
     to->setStandbyMode(false, true);
     to->setDemuxerProfile(true); // 晋升后恢复播放预读
-    to->setVolume(vol);
+    // 预读槽常在 mutedForLoad 或 m_volume=0；必须强制写回，否则有概率整段无声
+    to->applyVolumeNow(vol);
     to->setLoop(loop);
     to->setSpeed(speed);
     to->markFileChanged();
@@ -764,6 +765,39 @@ void vp_prefetch_clear(VideoPluginHandle* h) {
         std::lock_guard<std::mutex> lk(h->poolMu);
         for (VideoPlayer* vp : abortList)
             markSlotIdleLocked(h, vp);
+    }
+}
+
+void vp_release_path(VideoPluginHandle* h, const char* path) {
+    if (!h || !path || !path[0]) return;
+    const std::string spath(path);
+    h->prefetchEpoch.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> lk(h->qMu);
+        h->q.erase(std::remove_if(h->q.begin(), h->q.end(),
+                                  [&](const PrefetchReq& r) { return r.path == spath; }),
+                   h->q.end());
+    }
+    h->qCv.notify_all();
+
+    std::vector<VideoPlayer*> toStop;
+    {
+        std::lock_guard<std::mutex> lk(h->poolMu);
+        for (int i = 0; i < (int)h->slots.size(); ++i) {
+            PrefetchSlot& s = h->slots[i];
+            if (!s.vp) continue;
+            const bool match = (s.path == spath) || (s.vp->currentPath() == spath);
+            if (!match) continue;
+            toStop.push_back(s.vp);
+            s.loadId++;
+            if (i != h->activeIdx) {
+                s.state = SlotState::Idle;
+                s.path.clear();
+            }
+        }
+    }
+    for (VideoPlayer* vp : toStop) {
+        try { vp->stop(); } catch (...) {}
     }
 }
 

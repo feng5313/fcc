@@ -2496,6 +2496,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.try_promote = RESOLVE_FN(dll, decltype(m_mpvFuncs.try_promote), "vp_try_promote");
         m_mpvFuncs.prefetch = RESOLVE_FN(dll, decltype(m_mpvFuncs.prefetch), "vp_prefetch");
         m_mpvFuncs.prefetch_clear = RESOLVE_FN(dll, decltype(m_mpvFuncs.prefetch_clear), "vp_prefetch_clear");
+        m_mpvFuncs.release_path = RESOLVE_FN(dll, decltype(m_mpvFuncs.release_path), "vp_release_path");
         BRIDGE_FN(render_to_fbo);
         BRIDGE_FN(render_to_sw);
         m_mpvFuncs.copy_latest_sw = RESOLVE_FN(dll, decltype(m_mpvFuncs.copy_latest_sw), "vp_copy_latest_sw");
