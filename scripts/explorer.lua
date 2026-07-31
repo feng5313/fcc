@@ -255,6 +255,50 @@ M.snapNext      = false -- snap scroll to target on next renderFilmstrip (preven
 -- Thumbnail cache
 M.thumbs     = {}
 M.thumbOrder = {}
+local THUMB_GPU_CAP = 220  -- GPU 缩略图上限（256² 很小）；过小会反复重解，极大拖慢
+local lastThumbFolderSig = nil
+
+local function freeThumbEntry(path, dropHost)
+    local t = M.thumbs[path]
+    if not t then return end
+    if t.texId and t.texId > 0 and fcc.free_thumbnail then
+        fcc.free_thumbnail(t.texId)
+    end
+    -- 仅在关条/换目录时 drop 主机缓存；滚动淘汰只放 GPU，避免立刻重解
+    if dropHost and fcc.drop_thumbnail then fcc.drop_thumbnail(path) end
+    M.thumbs[path] = nil
+end
+
+local function clearAllThumbs()
+    for path, _ in pairs(M.thumbs) do
+        freeThumbEntry(path, true)
+    end
+    M.thumbs = {}
+    M.thumbOrder = {}
+end
+
+-- keepSet: path → true for currently visible/priority thumbs
+local function trimThumbGpu(keepSet)
+    keepSet = keepSet or {}
+    while #M.thumbOrder > THUMB_GPU_CAP do
+        local victim, victimIdx = nil, nil
+        for i = 1, #M.thumbOrder do
+            local p = M.thumbOrder[i]
+            if not keepSet[p] then
+                victim = p
+                victimIdx = i
+                break
+            end
+        end
+        if not victim then
+            victim = M.thumbOrder[1]
+            victimIdx = 1
+        end
+        if not victim then break end
+        freeThumbEntry(victim, false)
+        table.remove(M.thumbOrder, victimIdx)
+    end
+end
 
 -- Window geometry
 local winX, winY = 0, 0
@@ -291,7 +335,7 @@ local function requestThumb(path, priority)
     fcc.request_thumbnail(path, THUMB_REQ, priority)
 end
 
-local MAX_POLL = 12  -- GPU 上传在渲染线程；过大易卡，过小缩略图太慢
+local MAX_POLL = 32  -- 每帧多上传一些，避免主机 ready 积压被 LRU 踢掉
 
 local function pollOne(path, now)
     local t = M.thumbs[path]
@@ -305,9 +349,18 @@ local function pollOne(path, now)
         t.origH = origH or 0
         t.duration = durationSec or -1
         t.state = "ready"
+        -- 移到 order 末尾，滚动淘汰优先踢最久未用的
+        for i = #M.thumbOrder, 1, -1 do
+            if M.thumbOrder[i] == path then
+                table.remove(M.thumbOrder, i)
+                break
+            end
+        end
+        M.thumbOrder[#M.thumbOrder + 1] = path
         return true
     elseif now - (t.reqTime or 0) > 10.0 then
         t.state = "failed"
+        if fcc.drop_thumbnail then fcc.drop_thumbnail(path) end
     end
     return false
 end
@@ -331,9 +384,11 @@ local function requestThumbsCenterFirst(i0, i1, fileCount, layoutX, layoutW, vie
     i1 = math.min(fileCount - 1, i1)
     if i1 < i0 then return {} end
     local items = {}
+    local keepSet = {}
     for i = i0, i1 do
         local path = fcc.get_file_path(i)
         if path and path ~= "" then
+            keepSet[path] = true
             local t = M.thumbs[path]
             if not (t and t.state == "ready" and t.texId > 0) then
                 local cw = (layoutW and layoutW[i]) or (THUMB() + THUMB_GAP)
@@ -352,6 +407,7 @@ local function requestThumbsCenterFirst(i0, i1, fileCount, layoutX, layoutW, vie
         if a.dist ~= b.dist then return a.dist < b.dist end
         return a.idx < b.idx
     end)
+    trimThumbGpu(keepSet)
     return items
 end
 
@@ -436,13 +492,13 @@ local function renderFilmstrip()
     local dt      = M.lastTime > 0 and math.min(0.05, now - M.lastTime) or 0.016
     M.lastTime = now
 
-    -- Prefetch a narrow band (was ±8; large video folders overload thumb workers)
+    -- Prefetch visible ±8（竖屏缩略图窄，同屏条目多，带宽略加大）
     local contentW = winW - 2 * BAR_PAD
     do
         local estCw = thumbSz + THUMB_GAP
         local viewCenterX = M.scrollOffset - M_contentOffset + contentW * 0.5
-        local estFirst = math.max(0, math.floor(M.scrollOffset / estCw) - 5)
-        local estLast  = math.min(fileCount - 1, math.ceil((M.scrollOffset + winW) / estCw) + 5)
+        local estFirst = math.max(0, math.floor(M.scrollOffset / estCw) - 8)
+        local estLast  = math.min(fileCount - 1, math.ceil((M.scrollOffset + winW) / estCw) + 8)
         local pri = requestThumbsCenterFirst(estFirst, estLast, fileCount, nil, nil, viewCenterX)
         pollThumbs(pri)
     end
@@ -696,6 +752,7 @@ local function renderUI()
         else
             fcc.set_fullscreen_ui(false)
             m_wasVisible = false
+            clearAllThumbs()
         end
     end
 
@@ -705,6 +762,7 @@ local function renderUI()
             M.visible = false
             fcc.set_fullscreen_ui(false)
             m_wasVisible = false
+            clearAllThumbs()
         end
     end
 
@@ -726,8 +784,20 @@ local function renderUI()
         if m_wasVisible then
             m_wasVisible = false
             fcc.set_fullscreen_ui(false)
+            clearAllThumbs()
         end
         return
+    end
+
+    local fileCount = fcc.get_file_count()
+    -- 换文件夹时清空缩略图，避免跨目录 GPU/主机缓存残留
+    do
+        local sig = tostring(fileCount) .. "|" .. tostring(fcc.get_file_path(0) or "")
+        if lastThumbFolderSig and lastThumbFolderSig ~= sig then
+            clearAllThumbs()
+            lastFileIdx = -1
+        end
+        lastThumbFolderSig = sig
     end
 
     local sw, sh = fcc.viewer_get_screen_size()

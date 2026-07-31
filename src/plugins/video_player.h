@@ -110,7 +110,7 @@ public:
     // Probe duration via temporary demux-only libmpv (no external processes).
     // Safe to call from worker threads; does not touch any VideoPlayer instance.
     static double probeDuration(const std::string& path);
-    // Extract one video frame via temporary SW libmpv (no external ffmpeg)
+    // Extract one video frame via pooled SW libmpv (reused instances; no ffmpeg)
     static bool extractVideoThumb(const std::string& path, int maxDim,
                                   std::vector<uint8_t>& outRgba,
                                   int& outW, int& outH, int& outOrigW, int& outOrigH);

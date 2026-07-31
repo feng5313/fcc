@@ -354,10 +354,11 @@ void showImage(int idx) {
     v.mouseWasOnImage = false;
 
     // 后台预加载队列（图片像素；视频由 media::prefetch 多实例池预读）
+    // 预览条场景切图极快：邻居数必须小，否则全分辨率 RGBA 瞬间堆满内存
     size_t memBudget = getMemoryBudget();
-    int dynPreload = (int)(memBudget / (50 * 1024 * 1024));
-    if (dynPreload < 3) dynPreload = 3;
-    if (dynPreload > 200) dynPreload = 200;
+    int dynPreload = (int)(memBudget / (80 * 1024 * 1024));
+    if (dynPreload < 2) dynPreload = 2;
+    if (dynPreload > 8) dynPreload = 8;
     auto preload = v.images.preloadOrder(dynPreload);
     for (int pidx : preload) enqueuePreload(v.images.source(pidx));
 

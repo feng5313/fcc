@@ -62,12 +62,27 @@ inline int estimateIdleLogicalCores() {
 #endif
 }
 
-/// 可用并行度：空闲核心数的一半，至少 1，至多留一核给 UI/播放
+/// 可用并行度：当前空闲逻辑核的一半（至少 1，至多留一核给 UI/播放）
 inline int parallelBudgetFromIdleCores() {
     const int hw = std::max(1, (int)std::thread::hardware_concurrency());
     const int idle = estimateIdleLogicalCores();
     int n = idle / 2;
     if (n < 1) n = 1;
+    const int cap = (hw > 1) ? (hw - 1) : 1;
+    if (n > cap) n = cap;
+    return n;
+}
+
+/// 缩略图/抽帧并发：与全局原则相同 —— 一半空闲核
+inline int thumbParallelBudget() {
+    return parallelBudgetFromIdleCores();
+}
+
+/// 抽帧池容量上限：全空闲时「一半空闲核」能达到的峰值（惰性创建实例）
+inline int thumbPoolCapacity() {
+    const int hw = std::max(1, (int)std::thread::hardware_concurrency());
+    int n = hw / 2;
+    if (n < 2) n = std::min(2, hw);
     const int cap = (hw > 1) ? (hw - 1) : 1;
     if (n > cap) n = cap;
     return n;

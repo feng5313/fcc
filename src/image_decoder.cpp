@@ -417,6 +417,56 @@ PixelData decodeViaPlugin(const std::string& path, const std::string& ext) {
     return result;
 }
 
+// Box-filter 降采样到 maxDim（最长边）
+static PixelData applyMaxDim(PixelData pd, int maxDim) {
+    if (!pd.pixels || maxDim <= 0 || (pd.w <= maxDim && pd.h <= maxDim))
+        return pd;
+    if (pd.origW <= 0) pd.origW = pd.w;
+    if (pd.origH <= 0) pd.origH = pd.h;
+
+    double scale = std::min((double)maxDim / pd.w, (double)maxDim / pd.h);
+    int targetW = (int)(pd.w * scale);
+    int targetH = (int)(pd.h * scale);
+    if (targetW < 1) targetW = 1;
+    if (targetH < 1) targetH = 1;
+
+    auto out = std::make_shared<std::vector<uint8_t>>((size_t)targetW * targetH * 4);
+    const uint8_t* src = pd.pixels->data();
+    const int w = pd.w, h = pd.h;
+    for (int dy = 0; dy < targetH; dy++) {
+        int srcY0 = (int)((double)dy / scale);
+        int srcY1 = (int)((double)(dy + 1) / scale);
+        if (srcY1 > h) srcY1 = h;
+        if (srcY0 >= h) srcY0 = h - 1;
+        for (int dx = 0; dx < targetW; dx++) {
+            int srcX0 = (int)((double)dx / scale);
+            int srcX1 = (int)((double)(dx + 1) / scale);
+            if (srcX1 > w) srcX1 = w;
+            if (srcX0 >= w) srcX0 = w - 1;
+            long long r = 0, g = 0, b = 0, a = 0;
+            int cnt = 0;
+            for (int sy = srcY0; sy < srcY1; sy++) {
+                for (int sx = srcX0; sx < srcX1; sx++) {
+                    const uint8_t* p = src + ((size_t)sy * w + sx) * 4;
+                    r += p[0]; g += p[1]; b += p[2]; a += p[3];
+                    cnt++;
+                }
+            }
+            if (cnt == 0) cnt = 1;
+            uint8_t* q = out->data() + ((size_t)dy * targetW + dx) * 4;
+            q[0] = (uint8_t)(r / cnt);
+            q[1] = (uint8_t)(g / cnt);
+            q[2] = (uint8_t)(b / cnt);
+            q[3] = (uint8_t)(a / cnt);
+        }
+    }
+    pd.pixels = out;
+    pd.w = targetW;
+    pd.h = targetH;
+    pd.downsampled = true;
+    return pd;
+}
+
 // ============================================================================
 // decodeFileDownsampled — 带尺寸上限的解码
 // ============================================================================
@@ -436,19 +486,19 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
     std::string ext = fp.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
-    // SVG/ICO/PCX/WIC 格式：使用原始解码，origW/origH = w/h
+    // SVG/ICO/PCX/WIC：先完整解码，再强制 maxDim（缩略图绝不能留下全分辨率 RGBA）
     if (ext == ".svg") {
         result = decodeSVG(path);
         result.origW = result.w;
         result.origH = result.h;
-        return result;
+        return applyMaxDim(std::move(result), maxDim);
     }
 #ifdef _WIN32
     if (ext == ".ico") {
         result = decodeICO(path);
         result.origW = result.w;
         result.origH = result.h;
-        return result;
+        return applyMaxDim(std::move(result), maxDim);
     }
 #endif
     if (ext == ".pcx") {
@@ -456,7 +506,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
         if (r.pixels) {
             r.origW = r.w;
             r.origH = r.h;
-            return r;
+            return applyMaxDim(std::move(r), maxDim);
         }
     }
 #ifdef _WIN32
@@ -465,21 +515,15 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
         if (r.pixels) {
             r.origW = r.w;
             r.origH = r.h;
-            return r;
+            return applyMaxDim(std::move(r), maxDim);
         }
     }
 #endif
 
     // Try plugin-based decoder first (v4)
     result = decodeViaPlugin(path, ext);
-    if (result.pixels) {
-        // Apply downsampling if needed
-        if (result.w > maxDim || result.h > maxDim) {
-            // Plugin already decoded — we'd need to downsample here
-            // For now, return as-is (plugin can handle maxDim in create_thumbnail)
-        }
-        return result;
-    }
+    if (result.pixels)
+        return applyMaxDim(std::move(result), maxDim);
 
     auto fdata = readFileBytes(path);
     if (fdata.empty()) return result;

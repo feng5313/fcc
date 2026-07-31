@@ -935,10 +935,12 @@ struct ThumbEntry {
     bool ready = false;
     bool failed = false;
     bool processing = false;  // being decoded by a worker thread
+    uint64_t readySeq = 0;    // for LRU trim of unpolled ready entries
 };
 
 static std::unordered_map<std::string, ThumbEntry> s_thumbCache;
 static std::mutex s_thumbMutex;
+static std::atomic<uint64_t> s_thumbReadySeq{0};
 
 struct ThumbReq {
     std::string path;
@@ -954,12 +956,81 @@ static std::atomic<uint64_t> s_thumbSeq{0};
 static std::vector<std::thread> s_thumbThreads;  // thread pool for parallel decode
 // 线程池按逻辑核心数建满，实际并发由「一半空闲核心」预算门控
 static const int THUMB_THREAD_COUNT = std::max(2, (int)std::thread::hardware_concurrency());
-static const size_t THUMB_QUEUE_CAP = 96;
+static const size_t THUMB_QUEUE_CAP = 160;
+static const size_t THUMB_CACHE_MAX_ENTRIES = 256;
+static const size_t THUMB_CACHE_MAX_BYTES = (size_t)96 * 1024 * 1024; // 未 poll 的 RGBA
 static std::atomic<int> s_thumbActive{0};
+static std::atomic<int> s_videoThumbInFlight{0};
+
+// Drop ready/failed orphans when over budget (must hold s_thumbMutex).
+// 优先踢 failed；ready 只踢最旧的，避免「解码完尚未 poll 就被丢掉 → 反复重解」
+static void trimThumbCacheLocked() {
+    for (int safety = 0; safety < 1000; safety++) {
+        size_t bytes = 0;
+        size_t readyOrFailed = 0;
+        for (auto& [k, e] : s_thumbCache) {
+            if (e.processing) continue;
+            readyOrFailed++;
+            bytes += e.pixels.size();
+        }
+        if (readyOrFailed <= THUMB_CACHE_MAX_ENTRIES && bytes <= THUMB_CACHE_MAX_BYTES)
+            break;
+
+        std::string victim;
+        uint64_t oldest = ~uint64_t(0);
+        bool foundFailed = false;
+        for (auto& [k, e] : s_thumbCache) {
+            if (e.processing) continue;
+            if (e.failed) {
+                victim = k;
+                foundFailed = true;
+                break;
+            }
+        }
+        if (!foundFailed) {
+            for (auto& [k, e] : s_thumbCache) {
+                if (e.processing || !e.ready) continue;
+                if (e.readySeq < oldest) {
+                    oldest = e.readySeq;
+                    victim = k;
+                }
+            }
+        }
+        if (victim.empty()) break;
+        s_thumbCache.erase(victim);
+    }
+}
+
+static void publishThumbReady(const std::string& path, std::vector<uint8_t>&& px,
+                              int tw, int th, int ow, int oh, double durationSec) {
+    std::lock_guard<std::mutex> lk(s_thumbMutex);
+    auto& e = s_thumbCache[path];
+    e.processing = false;
+    e.failed = false;
+    e.pixels = std::move(px);
+    e.w = tw; e.h = th;
+    e.origW = ow > 0 ? ow : tw;
+    e.origH = oh > 0 ? oh : th;
+    e.durationSec = durationSec;
+    e.ready = true;
+    e.readySeq = s_thumbReadySeq.fetch_add(1);
+    trimThumbCacheLocked();
+}
+
+static void publishThumbFailed(const std::string& path) {
+    std::lock_guard<std::mutex> lk(s_thumbMutex);
+    auto& e = s_thumbCache[path];
+    e.processing = false;
+    e.failed = true;
+    e.ready = false;
+    e.pixels.clear();
+    e.pixels.shrink_to_fit();
+    trimThumbCacheLocked();
+}
 
 static bool acquireThumbSlot() {
     while (s_thumbThreadRunning.load()) {
-        const int budget = parallelBudgetFromIdleCores();
+        const int budget = thumbParallelBudget();
         int cur = s_thumbActive.load(std::memory_order_relaxed);
         if (cur < budget) {
             if (s_thumbActive.compare_exchange_weak(cur, cur + 1,
@@ -967,7 +1038,7 @@ static bool acquireThumbSlot() {
                 return true;
             continue;
         }
-        Sleep(10);
+        Sleep(5);
     }
     return false;
 }
@@ -1055,13 +1126,14 @@ static void thumbResizeBilinear(const uint8_t* src, int sw, int sh,
 
 static void thumbWorker() {
 #ifdef _WIN32
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    // 视频抽帧很吃 CPU，低于 Normal 会在滚动时被系统饿死
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
 #endif
     while (s_thumbThreadRunning.load()) {
         ThumbReq item;
         {
             std::unique_lock<std::mutex> lk(s_thumbQueueMutex);
-            s_thumbCV.wait_for(lk, std::chrono::milliseconds(50),
+            s_thumbCV.wait_for(lk, std::chrono::milliseconds(30),
                 [] { return !s_thumbQueue.empty() || !s_thumbThreadRunning.load(); });
             if (!s_thumbThreadRunning.load()) return;
             if (!popBestThumbReq(item)) continue;
@@ -1073,7 +1145,6 @@ static void thumbWorker() {
             if (it != s_thumbCache.end() && (it->second.ready || it->second.failed || it->second.processing)) continue;
             s_thumbCache[item.path].processing = true;  // claim ownership
         }
-        // 门控：只用一半当前空闲核心
         if (!acquireThumbSlot()) {
             std::lock_guard<std::mutex> lk(s_thumbMutex);
             auto it = s_thumbCache.find(item.path);
@@ -1096,70 +1167,64 @@ static void thumbWorker() {
                 ok = mpv->music_cover_thumbnail(item.path.c_str(), labelArg, item.maxDim,
                                                 &px, &tw, &th, &ow, &oh);
             }
-            {
-                std::lock_guard<std::mutex> lk(s_thumbMutex);
-                auto& e = s_thumbCache[item.path];
-                e.processing = false;
-                if (ok && px && tw > 0 && th > 0) {
-                    size_t sz = (size_t)tw * th * 4;
-                    e.pixels.assign(px, px + sz);
-                    e.w = tw; e.h = th;
-                    e.origW = ow > 0 ? ow : tw;
-                    e.origH = oh > 0 ? oh : th;
-                    e.durationSec = -1.0;
-                    e.ready = true;
-                } else {
-                    e.failed = true;
-                }
+            if (ok && px && tw > 0 && th > 0) {
+                std::vector<uint8_t> buf(px, px + (size_t)tw * th * 4);
+                free(px);
+                publishThumbReady(item.path, std::move(buf), tw, th, ow, oh, -1.0);
+            } else {
+                if (px) free(px);
+                publishThumbFailed(item.path);
             }
-            if (px) free(px);
             continue;
         }
-        // 视频缩略图：进程内 libmpv 抽一帧
+        // 视频缩略图：复用进程内 libmpv 池；瞬时并发 = 一半空闲核
         if (ImageList::isVideoFile(utf8ToPath(item.path))) {
+            const int videoLim = thumbParallelBudget();
+            int prev = s_videoThumbInFlight.fetch_add(1);
+            if (prev >= videoLim) {
+                s_videoThumbInFlight.fetch_sub(1);
+                {
+                    std::lock_guard<std::mutex> lk(s_thumbMutex);
+                    auto it = s_thumbCache.find(item.path);
+                    if (it != s_thumbCache.end()) it->second.processing = false;
+                }
+                {
+                    std::lock_guard<std::mutex> lk(s_thumbQueueMutex);
+                    enqueueThumbReq(item.path, item.maxDim, item.priority);
+                }
+                Sleep(2);
+                continue;
+            }
             bool ok = false;
             uint8_t* px = nullptr;
             int tw = 0, th = 0, ow = 0, oh = 0;
             auto* mpv = PluginHost::instance().mpv();
+            // 视频条用较小 maxDim 加速 SW 缩放（显示端可双线性放大）
+            const int vdim = item.maxDim > 0 ? std::min(item.maxDim, 192) : 192;
             if (mpv && mpv->video_thumbnail) {
-                ok = mpv->video_thumbnail(item.path.c_str(), item.maxDim > 0 ? item.maxDim : 256,
+                ok = mpv->video_thumbnail(item.path.c_str(), vdim,
                                           &px, &tw, &th, &ow, &oh);
             }
-            {
-                std::lock_guard<std::mutex> lk(s_thumbMutex);
-                auto& e = s_thumbCache[item.path];
-                e.processing = false;
-                if (ok && px && tw > 0 && th > 0) {
-                    size_t sz = (size_t)tw * th * 4;
-                    e.pixels.assign(px, px + sz);
-                    e.w = tw; e.h = th;
-                    e.origW = ow > 0 ? ow : tw;
-                    e.origH = oh > 0 ? oh : th;
-                    e.durationSec = -1.0;
-                    e.ready = true;
-                } else {
-                    e.failed = true;
-                }
+            s_videoThumbInFlight.fetch_sub(1);
+            if (ok && px && tw > 0 && th > 0) {
+                std::vector<uint8_t> buf(px, px + (size_t)tw * th * 4);
+                free(px);
+                publishThumbReady(item.path, std::move(buf), tw, th, ow, oh, -1.0);
+            } else {
+                if (px) free(px);
+                publishThumbFailed(item.path);
             }
-            if (px) free(px);
             continue;
         }
         // Decode thumbnail at small size
         PixelData pd = decodeFileDownsampled(item.path, item.maxDim);
         if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
-            std::lock_guard<std::mutex> lk(s_thumbMutex);
-            auto& e = s_thumbCache[item.path];
-            e.processing = false;
-            e.failed = true;
+            publishThumbFailed(item.path);
             continue;
         }
-        std::lock_guard<std::mutex> lk(s_thumbMutex);
-        auto& e = s_thumbCache[item.path];
         size_t sz = (size_t)pd.w * pd.h * 4;
-        e.pixels.assign(pd.pixels->data(), pd.pixels->data() + sz);
-        e.w = pd.w; e.h = pd.h; e.ready = true;
-        e.origW = pd.origW; e.origH = pd.origH;
-        e.processing = false;
+        std::vector<uint8_t> buf(pd.pixels->data(), pd.pixels->data() + sz);
+        publishThumbReady(item.path, std::move(buf), pd.w, pd.h, pd.origW, pd.origH, -1.0);
     }
 }
 
@@ -1180,8 +1245,11 @@ static void cb_request_thumbnail_pri(const char* path, int maxDim, int priority)
     {
         std::lock_guard<std::mutex> lk(s_thumbMutex);
         auto it = s_thumbCache.find(spath);
-        if (it != s_thumbCache.end() &&
-            (it->second.ready || it->second.failed || it->second.processing)) return;
+        if (it != s_thumbCache.end()) {
+            // failed 允许重试；ready/processing 跳过
+            if (it->second.ready || it->second.processing) return;
+            if (it->second.failed) s_thumbCache.erase(it);
+        }
     }
     {
         std::lock_guard<std::mutex> lk(s_thumbQueueMutex);
@@ -1192,6 +1260,22 @@ static void cb_request_thumbnail_pri(const char* path, int maxDim, int priority)
 }
 static void cb_request_thumbnail(const char* path, int maxDim) {
     cb_request_thumbnail_pri(path, maxDim, 0);
+}
+
+static void cb_drop_thumbnail(const char* path) {
+    if (!path || !path[0]) return;
+    std::string spath(path);
+    {
+        std::lock_guard<std::mutex> lk(s_thumbMutex);
+        s_thumbCache.erase(spath);
+    }
+    {
+        std::lock_guard<std::mutex> lk(s_thumbQueueMutex);
+        for (auto it = s_thumbQueue.begin(); it != s_thumbQueue.end(); ) {
+            if (it->path == spath) it = s_thumbQueue.erase(it);
+            else ++it;
+        }
+    }
 }
 
 static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
@@ -2211,6 +2295,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->request_thumbnail = cb_request_thumbnail;
     m_hostApi->poll_thumbnail = cb_poll_thumbnail;
     m_hostApi->free_thumbnail = cb_free_thumbnail;
+    m_hostApi->request_thumbnail_pri = cb_request_thumbnail_pri;
+    m_hostApi->drop_thumbnail = cb_drop_thumbnail;
     // v11: ImGui layout API
     m_hostApi->ui_begin_child = cb_ui_begin_child;
     m_hostApi->ui_end_child = cb_ui_end_child;
@@ -2255,6 +2341,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_draw_rect_gradient_v = cb_ui_draw_rect_gradient_v;
     // v19 — priority thumbnail requests
     m_hostApi->request_thumbnail_pri = cb_request_thumbnail_pri;
+    m_hostApi->drop_thumbnail = cb_drop_thumbnail;
 }
 
 // ============================================================================

@@ -674,6 +674,10 @@ typedef struct FccHostApi {
     // Re-requesting the same path keeps the max priority seen so far.
     void (*request_thumbnail_pri)(const char* path, int maxDim, int priority);
 
+    // Drop host-side thumbnail cache/queue entry (e.g. after Lua timeout or GPU eviction).
+    // Does not free GPU textures — call free_thumbnail for those.
+    void (*drop_thumbnail)(const char* path);
+
 } FccHostApi;
 
 // ============================================================================

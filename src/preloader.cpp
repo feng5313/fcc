@@ -6,6 +6,7 @@
 #include "image_list.h"
 #include "texture_cache.h"
 #include "gl_helpers.h"
+#include "viewer.h"
 #include "log.h"
 
 #include <algorithm>
@@ -56,6 +57,7 @@ static void preloaderWorker() {
             std::lock_guard<std::mutex> lk(g_pixelMutex);
             if (pd.pixels) g_pixelCache[path] = pd;
         }
+        evictPixelCache(g_viewer.currentSource, g_prevSource);
         {
             std::lock_guard<std::mutex> lk(g_decodingMutex);
             g_decoding.erase(path);
@@ -89,8 +91,20 @@ void stopPreloader() {
 }
 
 void enqueuePreload(const std::string& path) {
+    // 像素缓存已满时不再堆积预读，避免预览滚动时解码队列无限涨
+    {
+        std::lock_guard<std::mutex> lk(g_pixelMutex);
+        size_t bytes = 0;
+        for (auto& [k, pd] : g_pixelCache) {
+            if (pd.pixels) bytes += pd.pixels->size();
+        }
+        if (g_pixelCache.size() >= 48 || bytes >= (size_t)512 * 1024 * 1024)
+            return;
+    }
     std::lock_guard<std::mutex> lock(g_preloadMutex);
     for (auto& p : g_preloadQueue) if (p == path) return;
+    // 队列也硬封顶
+    if (g_preloadQueue.size() >= 24) return;
     g_preloadQueue.push_back(path);
     g_preloadCV.notify_one();
 }

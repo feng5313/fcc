@@ -4,12 +4,15 @@
 // ============================================================================
 #include "video_player.h"
 #include "../log.h"
+#include "../cpu_idle.h"
 
 #include <cstdio>
 #include <cstring>
 #include <cmath>
 #include <chrono>
 #include <algorithm>
+#include <mutex>
+#include <atomic>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1150,55 +1153,105 @@ bool VideoPlayer::extractVideoThumb(const std::string& path, int maxDim,
     outRgba.clear();
     if (path.empty() || maxDim <= 0) return false;
 
-    mpv_handle* mpv = mpv_create();
-    if (!mpv) return false;
-
-    mpv_set_option_string(mpv, "vo", "libmpv");
-    mpv_set_option_string(mpv, "ao", "null");
-    mpv_set_option_string(mpv, "pause", "yes");
-    mpv_set_option_string(mpv, "idle", "yes");
-    mpv_set_option_string(mpv, "terminal", "no");
-    mpv_set_option_string(mpv, "osc", "no");
-    mpv_set_option_string(mpv, "osd-bar", "no");
-    mpv_set_option_string(mpv, "config", "no");
-    mpv_set_option_string(mpv, "load-scripts", "no");
-    mpv_set_option_string(mpv, "keep-open", "yes");
-    mpv_set_option_string(mpv, "loop-file", "no");
-    mpv_set_option_string(mpv, "msg-level", "all=no");
-    mpv_set_option_string(mpv, "hwdec", "no");
-    mpv_set_option_string(mpv, "cache", "no");
-    mpv_set_option_string(mpv, "demuxer-readahead-secs", "0");
-    mpv_set_option_string(mpv, "vd-lavc-threads", "1");
-
-    if (mpv_initialize(mpv) < 0) {
-        mpv_destroy(mpv);
-        return false;
-    }
-
-    mpv_render_context* ctx = nullptr;
-    mpv_render_param params[] = {
-        {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
-        {MPV_RENDER_PARAM_INVALID, nullptr}
+    // 持久化 SW-mpv 池：容量 = 一半逻辑核（全空闲时并行预算峰值），按需创建。
+    // 瞬时并发由调用方按「一半空闲核」门控，不在此写死。
+    struct Slot {
+        std::mutex mtx;
+        mpv_handle* mpv = nullptr;
+        mpv_render_context* ctx = nullptr;
+        bool initFailed = false;
     };
-    if (mpv_render_context_create(&ctx, mpv, params) < 0 || !ctx) {
-        mpv_terminate_destroy(mpv);
-        return false;
+    static constexpr int kPoolHardCap = 64;
+    static Slot pool[kPoolHardCap];
+    static std::atomic<int> rr{0};
+
+    const int poolN = std::max(1, std::min(kPoolHardCap, thumbPoolCapacity()));
+
+    auto ensureSlot = [](Slot& s) -> bool {
+        if (s.initFailed) return false;
+        if (s.mpv && s.ctx) return true;
+        mpv_handle* mpv = mpv_create();
+        if (!mpv) { s.initFailed = true; return false; }
+        mpv_set_option_string(mpv, "vo", "libmpv");
+        mpv_set_option_string(mpv, "ao", "null");
+        mpv_set_option_string(mpv, "aid", "no");
+        mpv_set_option_string(mpv, "sid", "no");
+        mpv_set_option_string(mpv, "pause", "yes");
+        mpv_set_option_string(mpv, "idle", "yes");
+        mpv_set_option_string(mpv, "terminal", "no");
+        mpv_set_option_string(mpv, "osc", "no");
+        mpv_set_option_string(mpv, "osd-bar", "no");
+        mpv_set_option_string(mpv, "config", "no");
+        mpv_set_option_string(mpv, "load-scripts", "no");
+        mpv_set_option_string(mpv, "keep-open", "yes");
+        mpv_set_option_string(mpv, "loop-file", "no");
+        mpv_set_option_string(mpv, "msg-level", "all=no");
+        mpv_set_option_string(mpv, "hwdec", "no");
+        mpv_set_option_string(mpv, "cache", "no");
+        mpv_set_option_string(mpv, "demuxer-readahead-secs", "0");
+        mpv_set_option_string(mpv, "demuxer-max-bytes", "1MiB");
+        mpv_set_option_string(mpv, "demuxer-max-back-bytes", "64KiB");
+        mpv_set_option_string(mpv, "vd-lavc-threads", "1");
+        mpv_set_option_string(mpv, "hr-seek", "no");
+        if (mpv_initialize(mpv) < 0) {
+            mpv_destroy(mpv);
+            s.initFailed = true;
+            return false;
+        }
+        mpv_render_context* ctx = nullptr;
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        if (mpv_render_context_create(&ctx, mpv, params) < 0 || !ctx) {
+            mpv_terminate_destroy(mpv);
+            s.initFailed = true;
+            return false;
+        }
+        s.mpv = mpv;
+        s.ctx = ctx;
+        return true;
+    };
+
+    Slot* slot = nullptr;
+    for (int attempt = 0; attempt < poolN * 3; ++attempt) {
+        int i = (int)((unsigned)rr.fetch_add(1) % (unsigned)poolN);
+        if (pool[i].mtx.try_lock()) {
+            slot = &pool[i];
+            break;
+        }
+    }
+    if (!slot) {
+        int i = (int)((unsigned)rr.fetch_add(1) % (unsigned)poolN);
+        pool[i].mtx.lock();
+        slot = &pool[i];
+    }
+    std::lock_guard<std::mutex> lk(slot->mtx, std::adopt_lock);
+
+    if (!ensureSlot(*slot)) return false;
+    mpv_handle* mpv = slot->mpv;
+    mpv_render_context* ctx = slot->ctx;
+
+    // 丢掉上一次残留事件
+    for (int i = 0; i < 32; ++i) {
+        mpv_event* ev = mpv_wait_event(mpv, 0.0);
+        if (ev->event_id == MPV_EVENT_NONE) break;
     }
 
     const char* cmd[] = {"loadfile", path.c_str(), "replace", nullptr};
-    if (mpv_command(mpv, cmd) < 0) {
-        mpv_render_context_free(ctx);
-        mpv_terminate_destroy(mpv);
-        return false;
-    }
+    if (mpv_command(mpv, cmd) < 0) return false;
 
     int64_t fw = 0, fh = 0;
     bool gotFrame = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
     while (std::chrono::steady_clock::now() < deadline) {
-        mpv_event* ev = mpv_wait_event(mpv, 0.05);
-        if (ev->event_id == MPV_EVENT_SHUTDOWN || ev->event_id == MPV_EVENT_END_FILE)
+        mpv_event* ev = mpv_wait_event(mpv, 0.02);
+        if (ev->event_id == MPV_EVENT_SHUTDOWN)
             break;
+        if (ev->event_id == MPV_EVENT_END_FILE) {
+            // replace 加载过程中可能有上文件的 END_FILE，继续等
+            continue;
+        }
 
         if (fw <= 0 || fh <= 0) {
             mpv_get_property(mpv, "width", MPV_FORMAT_INT64, &fw);
@@ -1238,8 +1291,13 @@ bool VideoPlayer::extractVideoThumb(const std::string& path, int maxDim,
         break;
     }
 
-    mpv_render_context_free(ctx);
-    mpv_terminate_destroy(mpv);
+    // 停住当前文件，释放 demux 压力（实例保留）
+    mpv_command_string(mpv, "stop");
+    for (int i = 0; i < 16; ++i) {
+        mpv_event* ev = mpv_wait_event(mpv, 0.0);
+        if (ev->event_id == MPV_EVENT_NONE) break;
+    }
+
     if (!gotFrame) {
         outRgba.clear();
         return false;

@@ -57,7 +57,10 @@ size_t getMemoryBudget() {
     MEMORYSTATUSEX memInfo;
     memInfo.dwLength = sizeof(memInfo);
     GlobalMemoryStatusEx(&memInfo);
-    return (size_t)memInfo.ullAvailPhys / 2;
+    // 取可用物理内存一半，但硬封顶 2GB，避免大内存机器把预加载/纹理撑到几十 GB
+    size_t half = (size_t)memInfo.ullAvailPhys / 2;
+    const size_t hardCap = (size_t)2 * 1024 * 1024 * 1024;
+    return half < hardCap ? half : hardCap;
 #else
     return (size_t)4 * 1024 * 1024 * 1024; // 4GB 回退值
 #endif
@@ -147,6 +150,35 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
     }
 }
 
+void evictPixelCache(const std::string& protectCurrent, const std::string& protectPrev) {
+    // 未上传/已上传均可踢：GPU 纹理已独立持有像素。硬上限防止预览条把 RGBA 堆到几十 GB。
+    const size_t maxBytes = (size_t)512 * 1024 * 1024;
+    const size_t maxEntries = 48;
+
+    std::lock_guard<std::mutex> plk(g_pixelMutex);
+    for (int safety = 0; safety < 1000; safety++) {
+        size_t bytes = 0;
+        for (auto& [k, pd] : g_pixelCache) {
+            if (pd.pixels) bytes += pd.pixels->size();
+        }
+        if (bytes <= maxBytes && g_pixelCache.size() <= maxEntries)
+            break;
+
+        std::string victim;
+        size_t victimBytes = 0;
+        for (auto& [k, pd] : g_pixelCache) {
+            if (k == protectCurrent || k == protectPrev) continue;
+            size_t sz = pd.pixels ? pd.pixels->size() : 0;
+            if (victim.empty() || sz > victimBytes) {
+                victim = k;
+                victimBytes = sz;
+            }
+        }
+        if (victim.empty()) break;
+        g_pixelCache.erase(victim);
+    }
+}
+
 // ============================================================================
 // 纹理上传辅助（仅主线程）
 // ============================================================================
@@ -163,6 +195,7 @@ static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
         g_textureCache[path] = result;
         evictTextures(g_viewer.currentSource, g_prevSource);
     }
+    evictPixelCache(g_viewer.currentSource, g_prevSource);
     // 同步 3D 后端纹理缓存
     if (render::g_backend) {
         std::lock_guard<std::mutex> lk(g_texMutex3D);

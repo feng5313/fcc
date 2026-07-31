@@ -50,6 +50,9 @@ size_t estimatePixelCacheSize();
 /// 动态 LRU 驱逐：驱逐直到进程内存保持在预算内
 void evictTextures(const std::string& protectCurrent, const std::string& protectPrev);
 
+/// 驱逐未上传的像素缓存（预加载积压的主因）。硬上限约 512MB / 48 条。
+void evictPixelCache(const std::string& protectCurrent, const std::string& protectPrev);
+
 // ---- 纹理加载（仅主线程 — GL 调用）----
 /// 尝试缓存 → 像素缓存 → 上传到 GL
 GLTexture loadTexture(const std::string& path);

@@ -1589,6 +1589,13 @@ static int l_free_thumbnail(lua_State* L) {
     return 0;
 }
 
+// drop_thumbnail(path) — drop host-side cache/queue entry
+static int l_drop_thumbnail(lua_State* L) {
+    if (g_host && g_host->drop_thumbnail)
+        g_host->drop_thumbnail(luaL_checkstring(L, 1));
+    return 0;
+}
+
 // v11: ImGui layout API
 static int l_ui_begin_child(lua_State* L) {
     const char* id = luaL_checkstring(L, 1);
@@ -1902,7 +1909,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"delete_file",l_delete_file},{"create_dir",l_create_dir},
     // v10: async thumbnail pipeline
     {"request_thumbnail",l_request_thumbnail},{"poll_thumbnail",l_poll_thumbnail},
-    {"free_thumbnail",l_free_thumbnail},
+    {"free_thumbnail",l_free_thumbnail},{"drop_thumbnail",l_drop_thumbnail},
     // v11: ImGui layout API
     {"ui_begin_child",l_ui_begin_child},{"ui_end_child",l_ui_end_child},
     {"ui_push_style_color",l_ui_push_style_color},{"ui_pop_style_color",l_ui_pop_style_color},
