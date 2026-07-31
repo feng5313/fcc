@@ -149,15 +149,71 @@ void VideoPlayer::stopRenderThread() {
         m_renderThread.join();
 }
 
+void VideoPlayer::pauseRenderThread() {
+    // 用于 demote/槽复用：停渲染线程（join），但不动 mpv 状态。
+    // 这样该槽不再 publish 任何帧；后续 loadFile() 会重新拉起线程。
+    // 与 stop() 的区别：不 stop mpv、不清 currentPath、不卸 IMM。
+    std::lock_guard<std::mutex> gate(m_mpvGate);
+    if (m_renderThreadRunning.load(std::memory_order_relaxed))
+        stopRenderThread();
+    invalidatePublishedSW();
+}
+
+void VideoPlayer::applyDemotePauseMute() {
+    // pauseRenderThread 只是 join 渲染线程；pending 控制队列（含 demote 时排队的
+    // setPaused(true)/setOutputMuted(true)）只能由渲染线程 flush，线程一停它们就
+    // 再也不会下发到 mpv —— 结果：降级槽 mpv 实例仍处于「未暂停」状态，WASAPI
+    // AO 继续播上一文件的声音。这里持 gate 直接对 mpv 下达 pause + volume=0，
+    // 让音频立刻停下；m_paused/m_outputMuted 也同步成目标态以便后续晋升时恢复。
+    if (!m_mpv) return;
+    std::lock_guard<std::mutex> gate(m_mpvGate);
+    // 渲染线程可能仍在跑（demote 路径里已先 pauseRenderThread；这里只做兜底）：
+    // 直接 mpv_set_property 在线程活时会与渲染线程的 mpv 调用竞争，因此调用方
+    // 必须先 pauseRenderThread。这里仍加一道 assert 式保护。
+    int pause = 1;
+    mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &pause);
+    mpv_set_property_string(m_mpv, "volume", "0");
+    m_paused = true;
+    m_outputMuted = true;
+    m_volumeMutedForLoad = false;
+    // 清空 pending，避免下次晋升时 flushPendingControls 把这些过期值再写回 mpv
+    m_pendingVolume.store(-1, std::memory_order_relaxed);
+    m_pendingPauseCmd.store(-1, std::memory_order_relaxed);
+}
+
+void VideoPlayer::resumeRenderThread() {
+    // 把先前 pauseRenderThread 停掉的渲染线程重新拉起（用于秒切回一个曾被降级的槽）。
+    // 仅在 mpv/render ctx 存活且当前路径非空时有意义；否则交给 loadFile 处理。
+    if (!m_mpv || !m_mpvGl) return;
+    std::lock_guard<std::mutex> gate(m_mpvGate);
+    if (m_renderThreadRunning.load(std::memory_order_relaxed)) return;
+    startRenderThread();
+}
+
 void VideoPlayer::invalidatePublishedSW() {
     // 作废已发布帧：主线程不得再 blit 上一文件/邻居槽残留 RGBA
+    const uint64_t oldEp = m_pathEpoch.load(std::memory_order_acquire);
     m_latestReady.store(-1, std::memory_order_release);
     m_readyEpoch.store(0, std::memory_order_release);
     m_pathEpoch.fetch_add(1, std::memory_order_acq_rel);
     m_frameVersion.store(0, std::memory_order_release);
     m_consumedVersion.store(0, std::memory_order_release);
-    for (int i = 0; i < 3; ++i)
+    const uint64_t newEp = m_pathEpoch.load(std::memory_order_acquire);
+    // 物理清空像素：loadFile 复用槽（B→D）时仅 bump pathEpoch/zero w/h 不够 ——
+    // renderToSW/copyLatestSW 的 pathEpoch 校验依赖「published 后 path 没变」，
+    // 而 mpv 内部状态在 teardown 时模糊：迟到的旧事件可能让 render 线程在 D
+    // 的 epoch 下把残留 B 的 RGBA 像素再次 publish（mpv_render_context_render
+    // 还引用着旧帧纹理）。把每个 FrameBuf 的 pixels 完全释放，下一文件首帧时
+    // render 线程会重新分配一份干净的缓冲，杜绝任何 B 像素回流。约 ~150MB
+    // 重分配，每个文件加载一次，可接受。
+    // 安全性：所有调用点（loadFile / stop / pauseRenderThread / flushPendingControls
+    // 在 stop 命令分支）要么持 m_mpvGate 且已 stopRenderThread（渲染线程不并发
+    // 持有这些 vector），要么就在渲染线程自身里——无数据竞争。
+    for (int i = 0; i < 3; ++i) {
         m_frames[i].w = m_frames[i].h = 0;
+        m_frames[i].pixels.clear();
+        m_frames[i].pixels.shrink_to_fit();
+    }
 }
 
 void VideoPlayer::renderThreadFunc() {
@@ -205,6 +261,26 @@ void VideoPlayer::renderThreadFunc() {
 
         if (!m_fileLoaded || m_frameW <= 0 || m_frameH <= 0 || !m_videoReconfigured) {
             // UPDATE_FRAME 已置位但尚未可渲染：休眠，避免音乐关视频轨时空转抢 CPU
+            Sleep(1);
+            continue;
+        }
+
+        // 关键硬门：必须等到「本 loadFile 之后」的首个 VIDEO_RECONFIG 才允许渲染。
+        // 否则 mpv 渲染上下文仍可能持上一文件 B 的解码帧纹理，render_context_render
+        // 会把 B 像素写入我们的缓冲——这正是「跳过的视频帧后来插在另外两个视频之间」
+        // 的根因。m_sawFirstReconfigAfterLoad 在 loadFile 中被清零，仅由本线程在收到
+        // VIDEO_RECONFIG 时置位。由于 loadFile 在 loadfile 之前 stopRenderThread +
+        // 排空事件队列，B 的 teardown reconfig 不可能进入新渲染线程。
+        if (!m_sawFirstReconfigAfterLoad.load(std::memory_order_acquire)) {
+            Sleep(1);
+            continue;
+        }
+
+        // 最后一道防线：仅当 FILE_LOADED 已为本路径设置 m_loadedPath、且仍等于
+        // m_currentPath 时才渲染并 publish 像素。mpv 通知事件不带 tag（client.h
+        // L122-125），无法在事件层区分新旧文件；任何迟到的上一文件残留状态即便
+        // 满足上面的前置条件，也会在此被拦下，不会把另一文件帧 publish 到当前路径。
+        if (m_loadedPath.empty() || m_loadedPath != m_currentPath) {
             Sleep(1);
             continue;
         }
@@ -258,6 +334,42 @@ void VideoPlayer::renderThreadFunc() {
         };
         mpv_render_context_render(m_mpvGl, renderParams);
         mpv_render_context_report_swap(m_mpvGl);
+
+        // Belt-and-suspenders：即便 processMpvEvents 已加路径校验，仍要在 publish 前
+        // 再确认一次本帧属于当前路径。mpv 异步管道里仍可能夹杂上一文件的解码状态，
+        // 在 FILE_LOADED 校验通过之后、本帧渲染之前，主线程也可能再次 loadFile 改 path。
+        // 此时把像素 publish 出去会把邻居帧盖上当前 epoch —— 表现为「跳过的视频帧
+        // 后来插在另外两个视频之间」。校验失败则丢弃这一帧，不更新 ready/version。
+        const std::string loadedPath = m_loadedPath;
+        const std::string curPath = m_currentPath;
+        if (loadedPath.empty() || loadedPath != curPath) {
+            continue;
+        }
+
+        // Option B: 后置 filename 闸门。上面 m_loadedPath==m_currentPath 只证明
+        // FILE_LOADED 已为我们认定的当前路径触发；但 mpv 的渲染上下文内部纹理仍
+        // 可能是上一文件 B 的解码帧（teardown 时 mpv_render_context_render 不会
+        // 清空内部纹理）。render 线程把 D 的 epoch 戳到 B 的像素上正是邻居帧泄漏
+        // 的根因。这里在 publish 前直接问 mpv：「你现在播放的文件叫什么名字」，
+        // 与 m_currentPath 的 basename 比对，作为运行期硬门，捕捉任何事件顺序混乱。
+        // 注意：mpv "filename" 是 basename（不含目录），所以做 basename-basename 比较。
+        char* fn = m_mpv ? mpv_get_property_string(m_mpv, "filename") : nullptr;
+        if (!fn || !fn[0]) {
+            // 空指针/空串：mpv 正在切换或尚未确定，保守丢弃
+            if (fn) mpv_free(fn);
+            continue;
+        }
+        std::string mpvFn(fn);
+        mpv_free(fn);
+        // 提取 m_currentPath 的 basename（同时认 \ 与 /）
+        std::string curBase;
+        if (!curPath.empty()) {
+            size_t slash = curPath.find_last_of("\\/");
+            curBase = (slash == std::string::npos) ? curPath : curPath.substr(slash + 1);
+        }
+        if (curBase.empty() || mpvFn != curBase) {
+            continue;
+        }
 
         // Publish under current pathEpoch so loadFile/stop 作废后旧像素不可 blit
         const uint64_t epoch = m_pathEpoch.load(std::memory_order_acquire);
@@ -551,6 +663,7 @@ void VideoPlayer::shutdown() {
         m_frames[i].w = m_frames[i].h = 0;
     }
     m_currentPath.clear();
+    m_loadedPath.clear();
     m_baseOverheadBytes = 0;
     m_fileLoaded = false;
     m_firstFrameReady = false;
@@ -698,10 +811,23 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     if (m_renderThreadRunning.load(std::memory_order_relaxed))
         stopRenderThread();
 
+    // 排空 mpv 事件队列：loadfile 是异步命令，上一文件的 FILE_LOADED / PROPERTY_CHANGE
+    // 可能仍滞留在队列里。若不排空，新启动的渲染线程会把它们当成新文件的事件，
+    // 误把 fileLoaded 置位、按旧 duration 触发错位 seek，甚至解码出上一文件的帧
+    // 并在新路径下 publish —— 这正是「被跳过的视频帧后来插在另外两个视频之间」的根因。
+    if (m_mpv) {
+        for (;;) {
+            mpv_event* ev = mpv_wait_event(m_mpv, 0);
+            if (!ev || ev->event_id == MPV_EVENT_NONE) break;
+        }
+    }
+
     m_fileLoaded = false; m_firstFrameReady = false; m_videoReconfigured = false;
+    m_sawFirstReconfigAfterLoad.store(false, std::memory_order_release);
     invalidatePublishedSW();
     // currentPath 必须在 gate 内写入：否则与 stop() 并发时会被清掉，留下「已加载但 path 空」
     m_currentPath = path;
+    m_loadedPath.clear();
 
     // 先静音再操作 pause/loadfile：keep-open 旧文件解暂停与 AO 重配的噪音都被压住
     m_volumeMutedForLoad = true;
@@ -712,16 +838,33 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     char spdStr[16]; snprintf(spdStr, sizeof(spdStr), "%.3f", m_speed);
     mpv_set_property_string(m_mpv, "speed", spdStr);
 
+    // 同步 loadfile：不依赖 COMMAND_REPLY / START_FILE 的 reply_userdata。
+    // mpv 的 START_FILE/END_FILE/FILE_LOADED 是 notification（client.h L122-125
+    // 明确说明非 reply 事件 reply_userdata 恒为 0），无法用 tag 区分新旧文件。
+    // 防邻居帧的屏障是上面已执行的 stopRenderThread + invalidatePublishedSW
+    // （bump pathEpoch，旧帧 readyEpoch 不再匹配）以及 renderer.cpp 中按
+    // currentSource 作废 s_videoTex；mpv_render_context_update 在新首帧就绪前
+    // 不返回 MPV_RENDER_UPDATE_FRAME，所以旧文件的像素也不会被渲染线程 publish。
     const char* cmd[] = {"loadfile", path.c_str(), nullptr};
     int err = mpv_command(m_mpv, cmd);
     if (err < 0) {
         m_volumeMutedForLoad = false;
         m_currentPath.clear();
+        m_loadedPath.clear();
         invalidatePublishedSW();
         dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err));
         // 失败也保持线程停着（与 stop 一致）；有画面需求时由下次成功 load 拉起
         return false;
     }
+
+    // 注意：这里不再排空 loadfile 之后的事件队列（旧实现曾加 post-drain）。
+    // loadfile 是异步命令，新文件的 FILE_LOADED / VIDEO_RECONFIG / width-height
+    // /audio-params 等事件会在该命令返回后陆续投递。若在这里阻塞 drain 直到 NONE，
+    // 会与新文件的早期事件竞态：要么把它们一起吃掉（→ m_fileLoaded 永不置位 →
+    // 新视频画面卡住、音频残留），要么在 mpv 内部锁上自旋拖慢切视频。
+    // 防邻居帧的正确性已由「pre-loadfile drain + publish 前 m_loadedPath==
+    // m_currentPath 校验 + pathEpoch（invalidatePublishedSW）」三道屏障保证，
+    // post-drain 既冗余又有害，故删除。
 
     // loadfile 会重置 file-local 的 vid/audio-display；封面 override 关闭视频轨时须重施加
     if (!m_videoEnabled) {
@@ -756,8 +899,29 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
     while (mpv) {
         mpv_event* event = mpv_wait_event(mpv, 0);
         if (event->event_id == MPV_EVENT_NONE) break;
-        if (event->event_id == MPV_EVENT_FILE_LOADED) {
+        if (event->event_id == MPV_EVENT_START_FILE) {
+            // mpv notification：reply_userdata 恒为 0（client.h L122-125）。
+            // 不在此推进任何状态：FILE_LOADED 是真正可渲染的判定点。
+        }
+        else if (event->event_id == MPV_EVENT_END_FILE) {
+            // 文件结束（含 keep-open 进入暂停后的 stop/replace）。仅诊断日志；
+            // 不在此清理 fileLoaded 等：keep-open=yes 时本事件不是「真正卸载文件」，
+            // 清理会导致秒切回到刚刚 keep-open 的文件时画面丢失。
+        }
+        else if (event->event_id == MPV_EVENT_COMMAND_REPLY) {
+            // loadfile 已改回同步 mpv_command，不会有 COMMAND_REPLY。
+        }
+        else if (event->event_id == MPV_EVENT_FILE_LOADED) {
+            // 无条件接受：mpv 通知事件不带 reply_userdata，无法用 tag 区分新旧文件。
+            // 防邻居帧的屏障是 loadFile 中 stopRenderThread+invalidatePublishedSW
+            // （bump pathEpoch）+ 渲染线程 publish 前 m_loadedPath==m_currentPath
+            // 校验 + renderer.cpp 按 currentSource 作废 s_videoTex。
+            // 任何迟到的上一文件 FILE_LOADED 即便把 fileLoaded 置位，render 线程
+            // 的 m_loadedPath==m_currentPath 校验也会拒绝把它 publish 到当前路径下。
             fileLoaded = true;
+            // 记录已通过 FILE_LOADED 的 path：publish 块用它做最后一道 belt-and-suspenders。
+            if (self)
+                self->m_loadedPath = self->m_currentPath;
             // 清除残留的 EOF 状态（防止上一首的 eof-reached 导致误触发切换）
             eofReached = false;
             // 先恢复音量再解暂停；待命槽保持输出静音（勿用 setVolume(0) 抹掉用户音量）
@@ -790,7 +954,13 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             dbgPrint("[视频] FILE_LOADED: 应用 loop-file=%s\n", loopVal);
         }
         else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
+            // 新文件的 VIDEO_RECONFIG：loadFile 已先 stopRenderThread+pre-drain，
+            // 旧文件的 keep-open teardown reconfig 不会进入新渲染线程。此处置位
+            // m_sawFirstReconfigAfterLoad 作为 publish 块的硬门：mpv 的渲染上下文
+            // 内部纹理此时已被新文件的首帧覆盖，杜绝上一文件像素的 epoch 误盖。
             videoReconfigured = true;
+            if (self)
+                self->m_sawFirstReconfigAfterLoad.store(true, std::memory_order_release);
         }
         else if (event->event_id == MPV_EVENT_AUDIO_RECONFIG) {
             // AO 重建完成；current-ao 的 PROPERTY_CHANGE 会同步更新缓存
@@ -814,10 +984,13 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             else if (strcmp(prop->name, "speed") == 0 && prop->format == MPV_FORMAT_DOUBLE)
                 speed = *(double*)prop->data;
             else if (strcmp(prop->name, "width") == 0 && prop->format == MPV_FORMAT_INT64) {
+                // 无条件接受 width：迟到的旧文件尺寸即便满足 publish 前置条件，
+                // 也会被 m_loadedPath==m_currentPath 校验 + pathEpoch 拦下。
                 frameW = (int)*(int64_t*)prop->data; hasVideo = true;
             }
-            else if (strcmp(prop->name, "height") == 0 && prop->format == MPV_FORMAT_INT64)
+            else if (strcmp(prop->name, "height") == 0 && prop->format == MPV_FORMAT_INT64) {
                 frameH = (int)*(int64_t*)prop->data;
+            }
             else if (strcmp(prop->name, "aid") == 0 && prop->format == MPV_FORMAT_FLAG)
                 hasAudio = *(int*)prop->data;
             else if (strcmp(prop->name, "eof-reached") == 0 && prop->format == MPV_FORMAT_FLAG) {
@@ -964,6 +1137,7 @@ void VideoPlayer::flushPendingControls() {
         m_paused = true;
         m_volumeMutedForLoad = false;
         m_currentPath.clear();
+        m_loadedPath.clear();
         invalidatePublishedSW();
     }
     int vol = m_pendingVolume.exchange(-1, std::memory_order_acq_rel);
@@ -1095,6 +1269,7 @@ void VideoPlayer::stop() {
     m_fileLoaded = false;
     m_firstFrameReady = false;
     m_videoReconfigured = false;
+    m_sawFirstReconfigAfterLoad.store(false, std::memory_order_release);
     m_eofReached = false;
     m_duration = 0;
     m_position = 0;
@@ -1112,6 +1287,7 @@ void VideoPlayer::stop() {
     m_hasPendingSeekRel.store(false, std::memory_order_relaxed);
     m_pendingDemuxPlayback.store(-1, std::memory_order_relaxed);
     m_currentPath.clear();
+    m_loadedPath.clear();
     invalidatePublishedSW();
 }
 

@@ -24,6 +24,10 @@
 #include "font_registry.h"
 #include "softbody_render.h"
 
+#ifdef FCC_USE_DX11
+#include "dx11_context.h"
+#endif
+
 #ifdef _WIN32
 #include <windows.h>
 #include "platform_win32.h"
@@ -669,6 +673,9 @@ void renderVideoFrame() {
     static std::vector<uint8_t> s_swPixels;
     static render::TexHandle s_videoTex = render::INVALID_TEX;
     static int s_swW = 0, s_swH = 0;
+    // 纹理所属片源路径：切视频时作废旧纹理，避免主线程在新首帧就绪前
+    // blit 上一活跃/邻居预读槽残留的 RGBA（hold 画面由 dx11HoldFrameBlit 提供）
+    static std::string s_videoTexSource;
 
     // 音乐模式特殊处理：封面帧只渲染一次，之后不再覆盖
     static std::string s_musicCoverSource;
@@ -683,6 +690,28 @@ void renderVideoFrame() {
     } else {
         s_musicHasCover = false;
         s_musicCoverSource.clear();
+    }
+
+    // 片源变更：丢弃上一文件的纹理与 SW 缓存。新首帧未到达前 mediaReady=false，
+    // 主循环以 dx11HoldFrameBlit 铺上一帧（用户实际看到的上一画面）或黑底，
+    // 绝不会把邻居/上一活跃文件的 RGBA 误 blit 到屏幕。
+    if (s_videoTexSource != v.currentSource) {
+        if (s_videoTex != render::INVALID_TEX && render::g_backend)
+            render::g_backend->destroyTexture(s_videoTex);
+        s_videoTex = render::INVALID_TEX;
+        s_swW = 0; s_swH = 0;
+        s_videoTexSource = v.currentSource;
+        // 清掉对旧纹理的引用，gate 会落回 hold/black
+        if (v.textureId)
+            v.textureId = (ImTextureID)0;
+        // SW 缓存也作废：截帧/桌面背景不再返回邻居帧
+        s_lastVideoSwPixels.clear();
+        s_lastVideoSwW = 0;
+        s_lastVideoSwH = 0;
+        s_lastVideoSwPath.clear();
+        // 注意：不在此 dx11HoldFrameInvalidate()。hold 缓存的是「上一帧合成画面」，
+        // 片源切换时若作废，main_dx11 的 gate 会落回 dx11Clear(0,0,0,1) 黑底兜底，
+        // 直到新首帧到达 —— 这就是用户看到的「黑帧」。
     }
 
     size_t needSize = (size_t)renderW * renderH * 4;
@@ -831,6 +860,26 @@ void renderVideoFrame() {
     static unsigned int s_videoTex = 0;
     static unsigned int s_videoFbo = 0;
     static int s_videoW = 0, s_videoH = 0;
+    // 纹理所属片源路径：切视频时作废旧 GL 纹理/FBO，避免主线程在新首帧就绪前
+    // blit 上一活跃/邻居预读槽残留的 RGBA。GL 路径无 dx11HoldFrameBlit，
+    // 由上层 clear/hold 兜底（绝不可继续显示旧纹理）。
+    static std::string s_videoTexSourceGL;
+
+    if (s_videoTexSourceGL != v.currentSource) {
+        if (s_videoTex) glDeleteTextures(1, &s_videoTex);
+        if (s_videoFbo) myGlDeleteFramebuffers(1, &s_videoFbo);
+        s_videoTex = 0;
+        s_videoFbo = 0;
+        s_videoW = 0; s_videoH = 0;
+        s_videoTexSourceGL = v.currentSource;
+        if (v.textureId)
+            v.textureId = (ImTextureID)0;
+        // SW 缓存也作废：截帧/桌面背景不再返回邻居帧
+        s_lastVideoSwPixelsGL.clear();
+        s_lastVideoSwWGL = 0;
+        s_lastVideoSwHGL = 0;
+        s_lastVideoSwPathGL.clear();
+    }
 
     bool needNew = (s_videoTex == 0) ||
                    (vw > 0 && vh > 0 && (s_videoW != renderW || s_videoH != renderH));

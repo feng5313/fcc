@@ -50,10 +50,15 @@ struct FccConfig {
   float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
 
   // 右键绘制参数（布料区域编辑模式）
-  float sbRmbDrawMinDiameter = 8.0f;       // 右键绘制最小直径(像素): 形状最大边界尺寸小于此值则忽略
-  float sbRmbDrawArcTimeMax = 5.0f;        // 弧线判定最大用时(秒): 绘制耗时超过此值不判为弧线
-  float sbRmbDrawArcTurnbackDeg = 200.0f;  // 弧线掉头角度阈值(度): 累计转角超过此值则掉头比例>10%, 不判为弧线
-  float sbRmbDrawArcSagittaRatio = 10.0f;  // 弧线弦高比阈值: 弦长/最大弦高>此值转为圆形, 否则转为椭圆
+  float sbRmbDrawMinDiameter =
+      8.0f; // 右键绘制最小直径(像素): 形状最大边界尺寸小于此值则忽略
+  float sbRmbDrawArcTimeMax =
+      5.0f; // 弧线判定最大用时(秒): 绘制耗时超过此值不判为弧线
+  float sbRmbDrawArcTurnbackDeg =
+      200.0f; // 弧线掉头角度阈值(度): 累计转角超过此值则掉头比例>10%,
+              // 不判为弧线
+  float sbRmbDrawArcSagittaRatio =
+      10.0f; // 弧线弦高比阈值: 弦长/最大弦高>此值转为圆形, 否则转为椭圆
 
   // 物理
   float gravityFactor =
@@ -71,12 +76,12 @@ struct FccConfig {
   int meshDivisions = 512; // 渲染网格细分数(物理网格≤256由bilinear插值)
   int sbIterations = 4;    // PBD距离约束迭代
   float sbDamping =
-      160.0f; // 阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼,
+      200.0f; // 阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼,
               // >1000=过阻尼) 实际zeta = sbDamping * forceFactor(0.001) 5=振荡,
               // 160=果冻感, 300=较快恢复(1-2秒), 1000=临界(不振荡), 1600=重阻尼
   float sbPokeStrength = 9.0f;    // 戳刺力度(m)
-  float sbStiffness = 0.66f;      // PBD约束刚度(0~1): 保持相邻间距
-  float sbSpringK = 16.0f;        // 位置弹簧刚度(N/m): rest=原图=重力平衡
+  float sbStiffness = 0.88f;      // PBD约束刚度(0~1): 保持相邻间距
+  float sbSpringK = 18.0f;        // 位置弹簧刚度(N/m): rest=原图=重力平衡
   float sbInitialImpulse = 0.0f;  // 初始冲量(米): prevY偏移, 模拟重力释放
   float sbDragInfluence = 0.4f;   // 拖拽惯性(m/s²)
   float sbNestingMassMult = 3.0f; // 嵌套曲线质量倍率: 每嵌套层内框质量乘以此值
@@ -230,10 +235,10 @@ struct FccConfig {
   std::string videoFrameDir;
 
   // 文件关联
-  bool associateImages = false;     // 图片文件关联开关（即时生效）
-  bool associateVideos = false;     // 视频文件关联开关（即时生效，需MPV插件）
-  bool associateMusic = false;      // 音乐文件关联开关（即时生效，需MPV插件）
-  bool autoAssociate = true;        // 全自动关联：启动时补全未关联的支持类型（默认开）
+  bool associateImages = false; // 图片文件关联开关（即时生效）
+  bool associateVideos = false; // 视频文件关联开关（即时生效，需MPV插件）
+  bool associateMusic = false;  // 音乐文件关联开关（即时生效，需MPV插件）
+  bool autoAssociate = true; // 全自动关联：启动时补全未关联的支持类型（默认开）
 
   // 首次启动关联提示（"不再提示"标志，持久化到 fcc.json）
   bool assocPromptDismissed = false;
@@ -246,7 +251,7 @@ struct FccConfig {
   std::string desktopWallpaperPrevStyle;
   std::string desktopWallpaperPrevTile;
   std::string desktopWallpaperPrevBackup; // 本地备份文件路径
-  std::string desktopWallpaperPrevBg;     // 桌面背景色 "R G B"（Fit 不满屏时用）
+  std::string desktopWallpaperPrevBg; // 桌面背景色 "R G B"（Fit 不满屏时用）
 };
 
 extern FccConfig g_config;

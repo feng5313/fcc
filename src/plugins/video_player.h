@@ -44,6 +44,20 @@ public:
     void markFileChanged() { m_fileChanged = true; }
     /// Drop published SW frames so main never blits another file's pixels.
     void invalidatePublishedSW();
+    /// Stop the render thread (joins) without issuing mpv stop — used on demote
+    /// so a standby slot can no longer publish frames into its triple buffer.
+    /// The mpv handle/render ctx stay alive for later loadFile()/restart.
+    void pauseRenderThread();
+    /// Restart the render thread if it was paused (e.g. re-promote of a previously
+    /// demoted slot without reloading). No-op if already running.
+    void resumeRenderThread();
+    /// Demote-time belt: synchronously issue mpv pause + volume 0 while we hold
+    /// m_mpvGate (after pauseRenderThread joins the render thread). The pending
+    /// control queue is only drained by the render thread; once it is joined the
+    /// queued setPaused(true) never reaches mpv, so the demoted slot's AO keeps
+    /// playing the previous file's audio in the background. This directly issues
+    /// the pause/mute on the mpv handle to stop audio immediately.
+    void applyDemotePauseMute();
     /// Playback vs prefetch demuxer budget (applies to the next opened file).
     void setDemuxerProfile(bool playback);
     /// Promote/demote between playback and prefetch slot (priority + demuxer).
@@ -135,6 +149,18 @@ private:
     bool m_firstFrameReady = false;
     bool m_videoReconfigured = false;
     bool m_useDx11 = false;
+    // 防「被跳过的视频帧后插在另外两个视频之间」：mpv 的渲染上下文在 loadfile 之后
+    // 仍可能短暂持有上一文件 B 的解码帧纹理。FILE_LOADED + filename 检查都通过，
+    // 但 mpv_render_context_render 返回的 RGBA 实际是 B 的像素 → 渲染线程用 D 的
+    // epoch 把 B 像素 publish 出去 → D→E 切换时 B 帧闪现。
+    // 真正可靠的硬门是「新文件的首个 VIDEO_RECONFIG 事件」：B 的 keep-open teardown
+    // reconfig 在 loadFile 的 stopRenderThread 前已发生（或被 pre-loadfile drain
+    // 吃掉），新渲染线程随后接收到的 VIDEO_RECONFIG 必然属于新文件。
+    // std::atomic 必须：loadFile 在主线程（持 m_mpvGate）写 false，渲染线程在
+    // processMpvEvents 写 true、在 publish 前置条件读。即便 gate 已 join 渲染线程，
+    // C++ 内存模型下 plain bool 跨线程读写是 UB，编译器/CPU 可重排或缓存旧值，
+    // 导致 gate 在部分交错下失效 → 串帧残留。acq/rel 序保证可见性与顺序。
+    std::atomic<bool> m_sawFirstReconfigAfterLoad{false};
 
     int m_frameW = 0;
     int m_frameH = 0;
@@ -156,6 +182,12 @@ private:
     std::atomic<size_t> m_pendingDemuxMax{0};
     std::atomic<size_t> m_pendingDemuxBack{0};
     std::string m_currentPath;
+    // 由渲染线程在 FILE_LOADED 中写入，与 m_currentPath 一同作为 publish 前最后一道
+    // belt-and-suspenders 校验。mpv 的 START_FILE/END_FILE/FILE_LOADED 均为
+    // notification（reply_userdata 恒为 0），不能用 tag 区分新旧文件；防邻居帧
+    // 的真正屏障是 loadFile 中 stopRenderThread+invalidatePublishedSW（bump
+    // pathEpoch）+ renderer 纹理按 currentSource 作废。
+    std::string m_loadedPath;
     size_t m_baseOverheadBytes = 0; // init 前后工作集差值
     // 由渲染线程更新；主线程只读，禁止在此路径调 mpv_get_property（会死锁）
     std::atomic<size_t> m_cachedDecMem{0};
