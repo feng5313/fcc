@@ -621,6 +621,10 @@ void ParticleSystem::killAllParticles() {
 
     stats_.activeParticles = 0;
     stats_.emitAccumulator = 0;
+    // 切图/重建后禁止沿用旧累积, 否则首帧按 maxParticles 打光
+    for (auto& em : emitters_)
+        em.emitAccumulator = 0.0f;
+    fwEmitSoftStart_ = true;
 }
 
 int ParticleSystem::recommendedCapacity() const {
@@ -740,13 +744,26 @@ void ParticleSystem::uploadEmitterData() {
         // 本帧发射数量 = emitRate * dt + 小数累积 (防止低发射率丢帧)
         // 全图水波/旧水花: 不发射 GPU 粒子 (高度场另算); emitRate 仅驱动落点频率
         const bool fullscreenWater = (em.type == ParticleType::Ripple || em.type == ParticleType::Splash);
-        em.emitAccumulator += fullscreenWater ? 0.0f : em.emitRate * typeBoost * env_.deltaTime;
+        const bool isFirework = (em.type == ParticleType::Firework);
+        // 烟花: 切图/卡顿后 dt 可达 0.25s; 若按满 dt×发射率累积再以 maxParticles 封顶,
+        // 首帧会一次打出整份「烟花个数」, 远超发射率观感
+        float emitDt = env_.deltaTime;
+        if (emitDt < 0.0f) emitDt = 0.0f;
+        if (isFirework && emitDt > (1.0f / 30.0f))
+            emitDt = 1.0f / 30.0f;
+        em.emitAccumulator += fullscreenWater ? 0.0f : em.emitRate * typeBoost * emitDt;
         int emitThisFrame = (int)em.emitAccumulator;
         em.emitAccumulator -= (float)emitThisFrame;
         if (emitThisFrame < 0) { emitThisFrame = 0; em.emitAccumulator = 0.0f; }
         if (fullscreenWater) emitThisFrame = 0;
         // 烟花: 弹体上限=UI 与会话 maxSize 取大; 禁 sizeVariance 打穿上限导致暗淡稀疏
-        if (em.type == ParticleType::Firework) {
+        if (isFirework) {
+            // 单帧按发射率×本帧 dt 封顶 (至少 1), 禁止用 maxParticles 当单帧上限
+            int rateCap = (int)std::ceil((double)em.emitRate * (double)emitDt + 1e-9);
+            if (rateCap < 1) rateCap = 1;
+            emitThisFrame = std::min(emitThisFrame, rateCap);
+            if (fwEmitSoftStart_)
+                emitThisFrame = std::min(emitThisFrame, 1);
             emitThisFrame = std::min(emitThisFrame, std::max(em.maxParticles, 1));
             static float s_fwMaxSize = 160.0f; // 与默认 UI 对齐; 勿从 10 起爬出劣质头几发
             float uiSize = (em.sizeOverride >= 0.0f) ? em.sizeOverride : tp.sizeBase;
@@ -800,6 +817,7 @@ void ParticleSystem::uploadEmitterData() {
         gpuEmitters.push_back(g);
         totalEmit += emitThisFrame;
     }
+    fwEmitSoftStart_ = false;
 
     stats_.emitAccumulator = (int)totalEmit;
 

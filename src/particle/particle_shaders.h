@@ -52,8 +52,8 @@ layout(std140) uniform Env {
 };
 
 // 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
-// 1) freeList (陈旧活槽丢弃清堵, 不回滚 freeCount); 2) 覆盖 phase>1.5 拖尾/crackle。
-// 禁抢壳弹/爆星; 禁占已在 freeList 的死槽 (双重分配会瞬灭)。
+// 1) freeList (陈旧活槽丢弃清堵, 不回滚 freeCount); 2) 覆盖 1.5<phase<2.9 拖尾/crackle。
+// 禁抢壳弹/爆星/配额占位(phase≥3); 禁占已在 freeList 的死槽 (双重分配会瞬灭)。
 bool fwAllocChild(out uint ti){
     uint maxP = uint(uFrameParams.y);
     for(int t = 0; t < 8; t++){
@@ -68,8 +68,10 @@ bool fwAllocChild(out uint ti){
         uint cand = (base + uint(k) * 40503u + base * 2654435761u) % maxP;
         float lf = particles[cand].velLife.w;
         if(lf <= 0.0) continue;
-        if(uint(particles[cand].typeColor.x) == 13u && particles[cand].extra.w > 1.5){
-            ti = cand; return true;
+        // 仅抢拖尾/crackle; 绝抢 phase≥3 配额占位 (否则 emitterAlive 泄漏→停发)
+        if(uint(particles[cand].typeColor.x) == 13u){
+            float pw = particles[cand].extra.w;
+            if(pw > 1.5 && pw < 2.9){ ti = cand; return true; }
         }
     }
     return false;
@@ -528,11 +530,12 @@ void main(){
     if(type==13u && life > 0.0 && initLife > 1e-4){
         // ================================================================
         // fireworks-master: particle.js + fireworks.js (完整层次)
-        // phase: 0=shell 1=flair 2=trail/mortar
+        // phase: 0=shell 1=flair 2=trail/mortar 3=quota-hold(隐形占「烟花个数」)
         // pitchVel=decay  rollVel=gravity  shapeParam=bombSize  yawVel=seed(0-6)
         // 壳弹 pitch=已喷爆星计数; explodeEffect 已删
         // 拖尾/crackle 走 fwAllocChild 环形覆盖 (对齐原版 ParticlePool)
         // fwSfx: 0 mortar / 1 lightBoom / 2 heavyBoom / 3 crackle
+        // 「烟花个数」= 壳弹+爆花占位 (extra.z=1); 爆星/曳尾 extra.z=0 不占配额
         // ================================================================
         float phase = p.extra.w;
         int seedT = int(clamp(yawVel, 0.0, 6.0));
@@ -541,7 +544,12 @@ void main(){
         float pgrav = rollVel;
         float pmass = (phase > 2.5) ? 0.02 : ((phase > 1.5) ? 0.002 : ((phase > 0.5) ? 0.001 : 0.5));
 
-        if(phase < 0.5) size = max(size - dt * decay * 0.25, bombSize * 0.35);
+        // 配额占位: 爆开后隐形倒数, 期满 orphan 才归还名额 (避免爆花仍在空又连发新壳)
+        if(phase >= 2.9){
+            size = 0.0;
+            vel = vec3(0.0);
+            roll = 0.0; pitch = 0.0;
+        } else if(phase < 0.5) size = max(size - dt * decay * 0.25, bombSize * 0.35);
         else size = size - dt * decay;
 
         float Cd = 0.47, rho = 1.22, A = 3.14159265 / 10000.0;
@@ -659,7 +667,9 @@ void main(){
                 if(spawnedCrackle > 0 && fract(sin((seed+floor(time*8.0))*0.091)*43758.5) < 0.35)
                     atomicAdd(fwSfx[3], 1u);
                 if((pos.y >= viewTop - 35.0 && ageSec > 0.20) || ageSec > 4.5){
-                    life = 0.0; size = 0.0; vel = vec3(0.0);
+                    // 盘龙结束: 占配额至尾迹消散
+                    life = 3.5; initLife = 3.5; size = 0.0; vel = vec3(0.0);
+                    p.extra.w = 3.0; phase = 3.0;
                 }
             } else {
                 {
@@ -821,7 +831,10 @@ void main(){
                     int total = already + spawned;
                     pitch = float(total);
                     if(total >= nFlair || ageSec > 10.0){
-                        life = 0.0; size = 0.0; vel = vec3(0.0);
+                        // 喷完爆星后不立刻归还配额: 隐形占位至爆花大致消散
+                        float hold = clamp(maxLife * 0.85, 2.5, 6.5);
+                        life = hold; initLife = hold; size = 0.0; vel = vec3(0.0);
+                        p.extra.w = 3.0; phase = 3.0;
                     } else {
                         // 跨帧续喷直至爆星齐全 (池紧时靠 fwAllocChild 抢拖尾)
                         life = max(life, 1.0);
@@ -962,7 +975,8 @@ void main(){
             }
         }
 
-        if(life <= 0.0 || size <= 0.0){ life = 0.0; size = 0.0; }
+        // hold(phase≥3) 允许 size=0 继续占配额; 其它零尺寸/零寿命才灭
+        if(p.extra.w < 2.9 && (life <= 0.0 || size <= 0.0)){ life = 0.0; size = 0.0; }
     }
 
     // === 闪电: 仅领袖粒子; 整条电弧由 FS SDF 绘制 (禁段粒子铁丝/方边) ===
@@ -1068,8 +1082,8 @@ void main(){
         float halfW = uCollision.w * 0.5;
         float halfH = uCollision2.x * 0.5;
         float phaseFw = p.extra.w;
-        if(phaseFw < 0.5){
-            // 壳弹: 钳在图片内, 不 OOB 杀 (否则升空被吃)
+        if(phaseFw < 0.5 || phaseFw >= 2.9){
+            // 壳弹/配额占位: 钳在图片内, 不 OOB 杀
             pos.x = clamp(pos.x, -halfW + 2.0, halfW - 2.0);
             pos.y = clamp(pos.y, -halfH + 2.0, halfH - 2.0);
             oob = false;
@@ -1138,7 +1152,11 @@ bool fwAllocChild(out uint ti){
         uint cand=(base+uint(k)*40503u+base*2654435761u)%uMaxParticles;
         float lf=particles[cand].velLife.w;
         if(lf<=0.0)continue;
-        if(uint(particles[cand].typeColor.x)==13u&&particles[cand].extra.w>1.5){ti=cand;return true;}
+        // 仅抢拖尾/crackle; 绝抢 phase≥3 配额占位 (否则 emitterAlive 泄漏→停发)
+        if(uint(particles[cand].typeColor.x)==13u){
+            float pw=particles[cand].extra.w;
+            if(pw>1.5&&pw<2.9){ti=cand;return true;}
+        }
     }
     return false;
 }

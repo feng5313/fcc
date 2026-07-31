@@ -366,6 +366,8 @@ private:
     GPUResources* gpu_ = nullptr;
 
     int maxParticles_ = 0;
+    // 烟花: killAll/切图后首帧禁止按大 dt 一次打光整份壳配额
+    bool fwEmitSoftStart_ = false;
 
     // 碰撞系统
     uint32_t collisionTexture_ = 0;

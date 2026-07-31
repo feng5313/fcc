@@ -1041,7 +1041,7 @@ void ParticleUI::renderUI() {
     ImGui::SliderFloat(TI(u8"湍流", "##turb").c_str(), &turbulence_, 0.0f, 2.0f, "%.2f");
     ImGui::SliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_, 0.0f, 1.0f, "%.2f");
     {
-        // 烟花: 此数=并发发射的烟花壳数, 不是爆星/曳尾/crackle 子粒子总数
+        // 烟花: 并发「一场烟花」(升空壳+爆花占位) 数; 非爆星/曳尾粒子总数
         const bool isFw = ((ParticleType)selectedType_ == ParticleType::Firework);
         const char* countLabel = isFw ? _(u8"烟花个数") : _(u8"最大粒子数");
         int countMax = isFw ? 120 : 300;
@@ -1058,7 +1058,7 @@ void ParticleUI::renderUI() {
             }
         }
         if (isFw && ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", _(u8"同时升空的烟花壳数量; 爆炸子粒子不计入此配额"));
+            ImGui::SetTooltip("%s", _(u8"同时存在的烟花场数(升空至爆花消散); 爆星/曳尾不另占名额"));
     }
     ImGui::EndDisabled();
 
