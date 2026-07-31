@@ -391,10 +391,20 @@ static void cb_softbody_set_enabled(bool enabled) {
 
 // UI hooks
 static void cb_ui_register_menu(const char* label, void(*callback)(void*), void* userdata) {
+    auto& items = PluginHost::instance().menuItems();
+    // ImGui.MenuItem uses the visible label as its ID hash. Two items sharing
+    // the same label cause an ID collision assertion. Dedup by label: refresh
+    // the callback if the label already exists, otherwise append.
+    for (auto& mi : items) {
+        if (mi.label == label) {
+            mi.callback = [callback, userdata]() { callback(userdata); };
+            return;
+        }
+    }
     PluginHost::MenuItem item;
     item.label = label;
     item.callback = [callback, userdata]() { callback(userdata); };
-    PluginHost::instance().menuItems().push_back(item);
+    items.push_back(item);
 }
 static void cb_ui_show_toast(const char* text) {
     g_viewer.showToast(text);
@@ -2392,8 +2402,11 @@ void PluginHost::scanPlugins(const std::string& dir) {
         // Check if name starts with "fcc_"
         if (name.find("fcc_") != 0) continue;
 
-        // Record discovered plugin for settings UI
-        m_discoveredDLLs.push_back(name);
+        // Record discovered plugin for settings UI (dedup: rescans append,
+        // ImGui.Checkbox uses the filename as its ID and would collide otherwise)
+        if (std::find(m_discoveredDLLs.begin(), m_discoveredDLLs.end(), name) == m_discoveredDLLs.end()) {
+            m_discoveredDLLs.push_back(name);
+        }
 
         // Check if this plugin is disabled via generic plugin switches
         auto it = g_config.pluginSwitches.find(name);
@@ -2433,6 +2446,15 @@ void PluginHost::scanPluginsRecursive(const std::string& dir, int maxDepth) {
 
 bool PluginHost::loadStandardPlugin(const std::string& path) {
 #ifdef _WIN32
+    // Skip if already loaded (rescans — e.g. toggleMpv — would otherwise
+    // double-register and corrupt bridged state like m_videoFuncs/m_videoHandle).
+    for (auto& existing : m_plugins) {
+        if (existing.dllPath == path) {
+            dbgPrint("[Plugin] Already loaded: %s (skipped)\n", path.c_str());
+            return existing.initialized;
+        }
+    }
+
     HMODULE dll = LoadLibraryA(path.c_str());
     if (!dll) {
         DWORD err = GetLastError();
