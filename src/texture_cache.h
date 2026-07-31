@@ -72,6 +72,15 @@ GLTexture loadTextureFromCache(const std::string& path);
 /// quickMaxDim>0 时走 decodeFileQuick 生成屏幕尺寸缩略图（用于渐进式加载）
 GLTexture loadTextureSync(const std::string& path, int quickMaxDim = 0);
 
+// ---- 渐进式加载：异步 quick 解码管线 ----
+/// 异步解码屏幕尺寸缩略图（避免阻塞主线程，特别是大图解码数百 ms 时）
+/// 解码完成后写入 g_pixelCache 并标记 g_pendingQuickDecode；
+/// 主循环 pollQuickDecode() 检查并切图
+void enqueueQuickDecode(const std::string& path, int maxDim);
+/// 主循环每帧调用：检查 quick 解码是否就绪，完成则切图并触发物理 rebuild
+/// 返回 true 表示本帧切了图
+bool pollQuickDecode();
+
 // ---- 渐进式加载：全分辨率升级管线 ----
 /// 请求后台全分辨率解码（仅当 quickMaxDim 路径降采样过才有意义）
 /// 复用预加载线程池，完成后写入 g_pixelCache 并标记 g_pendingHiResUpgrade

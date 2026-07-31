@@ -403,16 +403,21 @@ void showImage(int idx) {
         // 切到静止图：先释放 keep-open 文件与 AO（仅 pause 会留下音频设备），
         // 避免再切回视频时 loadFile 解暂停 / AO 重配产生噪音
         if (media::available()) media::stop();
-        // 渐进式加载：先用屏幕尺寸缩略图快速显示，后台再升级全分辨率
+
+        // 渐进式加载 - 严格异步, 主线程绝不阻塞:
+        // 1. 先尝试缓存命中(loadTexture 只查 GL/像素缓存, 无 IO/解码)
+        // 2. cache miss 则入队异步 quick 解码, 期间继续显示旧图让物理正常运行
         // 屏幕短边 * 1.2 倍余量保证清晰度（覆盖到周边像素避免放大模糊）
         int quickDim = (int)std::min(v.screenW, v.screenH) * 1.2f;
         if (quickDim < 256) quickDim = 256;
-        GLTexture tex = loadTextureSync(newSource, quickDim);
+
+        // 先查缓存（命中 = 零 IO/解码, 即时切图）
+        GLTexture tex = loadTexture(newSource);
         if (tex.id) {
             v.isVideo = false;
             v.isAnimatedGif = false;
             v.isMusic = false;
-            v.pendingVideoInit = false;  // 取消延迟视频初始化
+            v.pendingVideoInit = false;
             if (v.placeholderTexId) {
 #ifdef FCC_USE_DX11
                 dx11DestroyTexture(v.placeholderTexId);
@@ -422,7 +427,6 @@ void showImage(int idx) {
                 v.placeholderTexId = 0;
             }
             v.currentSource = newSource;
-            // 使用原始尺寸（降采样前）进行 fit-to-screen 计算和信息显示
             v.images.setDimensions(idx, tex.origW, tex.origH);
             v.images.entry(idx).loadFailed = false;
             v.calcBaseSize(tex.origW, tex.origH);
@@ -432,20 +436,20 @@ void showImage(int idx) {
             v.currentTexH = tex.h;
             v.imageDownsampled = tex.downsampled;
             v.pendingImagePath.clear();
-            // 后台排队全分辨率升级（仅当确实降采样过）
+            markQuickShowTime(v.currentTime);
+            // 后台排队全分辨率升级（仅当缓存里是降采样过的）
             if (tex.downsampled && (tex.origW > tex.w || tex.origH > tex.h)) {
-                markQuickShowTime(v.currentTime);  // 让 pollHiResUpgrade 判断是否紧随 quick
                 enqueueHiResUpgrade(newSource);
             }
         } else {
-            v.isVideo = false;
-            v.isAnimatedGif = false;
-            v.isMusic = false;
+            // cache miss: 异步入队 quick 解码, 期间保留旧画面（不卡主线程）
+            // 物理引擎继续基于旧图 step, 出图瞬间 accumulator 不会累积大 dt → 冲击完整
             v.pendingImagePath = newSource;
             v.pendingImageStartTime = v.currentTime;
             v.images.entry(idx).loadFailed = false;
-            enqueuePreload(newSource);
-            dbgPrint("[显示图片] 挂起: %s（预加载器运行中）\n", newSource.c_str());
+            v.placeholderTexId = 0;
+            enqueueQuickDecode(newSource, quickDim);
+            dbgPrint("[显示图片] 异步quick入队: %s (屏幕尺寸%d)\n", newSource.c_str(), quickDim);
             return;
         }
     }

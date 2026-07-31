@@ -1263,17 +1263,14 @@ void updateSoftBody(float dt) {
         s_gpuActive = false;
         if (render::g_backend)
           render::g_backend->setDeformBuffer(nullptr, 0);
-      } else if (g_softbody.firstImpulseStep) {
-        // rebuild 后首物理步保护: 跳过本帧 GPU 物理步进, 防止大 dt 把
-        // 冲击偏移瞬间消耗在弹簧约束上 (= "跳变了一下" 而非完整振荡).
-        // 粒子位置已上传 (px=rest, prevX=rest-imp), deform buffer 保持解绑,
-        // 下一步再用真实 dt 释放冲击能量 → 振荡完整.
-        g_softbody.firstImpulseStep = false;
-        clearGPUInteraction();
-        s_gpuActive = false;
-        if (render::g_backend)
-          render::g_backend->setDeformBuffer(nullptr, 0);
       } else {
+        // 标准 GPU 物理路径 — rebuild 后立即开始 step, deform buffer 绑定:
+        // 主循环喂 updateSoftBody 的是 physicsFixedDt(11ms), dt 永远小, 不存在
+        // "大 dt 耗散冲击能量"问题. firstImpulseStep 在 GPU 路径下不需要保护.
+        // 注: applyImpulse 时 prevX 已被设为 restX-imp, GPU Verlet 首步会
+        // 计算 vel=imp 并把 pos 推到 rest+imp, 弹簧约束随后拉回 → 完整振荡.
+        // 画面从静止状态平滑过渡到冲击位移, 不会"先静止一帧再瞬间跳变".
+        g_softbody.firstImpulseStep = false;  // 消费掉标记, 避免后续误用
         // 粒子物理已在 uploadToGPU 按线框烘焙; 每帧只传子步 dt
         params.dt = actualDt;
         sbgpu::stepPhysics(params);
@@ -1387,6 +1384,15 @@ bool isFullClothDisplayReady() {
   if (s_awaitingAsyncRebuild)
     return false;
   if (s_rebuildRunning.load(std::memory_order_acquire))
+    return false;
+
+  // ====== 关键: 纹理-mesh 一致性门禁 ======
+  // pending handler 切图后, renderFrame 会在物理 step 之前调用;
+  // 如果此时 textureId 已切但 mesh 还没基于新纹理 rebuild,
+  // 渲染会用"新纹理+旧mesh" → UV 错位 → 闪现单色块.
+  // 解决: 检查 s_lastTextureId(上次 rebuild 绑定的纹理) 与 g_viewer.textureId(当前纹理)
+  // 是否一致; 不一致说明 mesh 还未基于新纹理 rebuild, 禁止上屏 (hold 上一帧).
+  if (s_lastTextureId != g_viewer.textureId)
     return false;
 
   // --always-clothes: 额外要求全图布料网格 + 禁止 force-disable

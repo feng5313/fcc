@@ -371,10 +371,51 @@ static std::mutex g_pendingHiResMutex;
 static std::set<std::string> g_hiResInFlight;  // 防止重复入队
 static std::mutex g_hiResInFlightMutex;
 
+// ====== 异步 quick 解码管线 ======
+// 工作线程: decodeFileQuick 解码屏幕尺寸缩略图 → 写入 g_pixelCache
+// 主线程: pending handler 调用 loadTexture(pendingImagePath) 触发 GL 上传 + 切图
+// (loadTexture 内部 uploadPixelData 是 GL 调用, 必须在主线程)
+static std::set<std::string> g_quickInFlight;  // 防止重复入队
+static std::mutex g_quickInFlightMutex;
+
 // 记录 quick 出图（屏幕尺寸缩略图）的全局时间戳，
 // 用于 pollHiResUpgrade 判断 hi-res 升级是否紧随 quick（决定是否抑制 rebuild）
 static double g_lastQuickShowTime = 0.0;
 void markQuickShowTime(double t) { g_lastQuickShowTime = t; }
+
+void enqueueQuickDecode(const std::string& path, int maxDim) {
+    if (path.empty()) return;
+    if (maxDim <= 0) return;
+    if (path.substr(0, 10) == "embedded:/") return;
+
+    {
+        std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
+        if (g_quickInFlight.count(path)) return;  // 已在解码
+        g_quickInFlight.insert(path);
+    }
+
+    std::thread([path, maxDim]() {
+        // 异步解码屏幕尺寸缩略图（WIC scaler / stb box-filter）
+        PixelData pd = decodeFileQuick(path, maxDim);
+        if (pd.pixels && pd.w > 0 && pd.h > 0) {
+            // 工作线程只写像素缓存（不能调用 GL）
+            std::lock_guard<std::mutex> lk(g_pixelMutex);
+            g_pixelCache[path] = pd;
+            dbgPrint("[渐进加载] quick解码完成: %s %dx%d (orig %dx%d)\n",
+                     path.c_str(), pd.w, pd.h, pd.origW, pd.origH);
+        } else {
+            dbgPrint("[渐进加载] quick解码失败: %s\n", path.c_str());
+        }
+        std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
+        g_quickInFlight.erase(path);
+    }).detach();
+}
+
+bool pollQuickDecode() {
+    // 不需要单独 poller: pendingImagePath + loadTexture 已在主循环 pending handler 中
+    // 处理 GL 上传 + 切图. 这里保留接口为空操作, 兼容现有调用约定.
+    return false;
+}
 
 void enqueueHiResUpgrade(const std::string& path) {
     if (path.empty()) return;

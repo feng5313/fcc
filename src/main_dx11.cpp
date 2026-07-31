@@ -1579,6 +1579,13 @@ int main(int argc, char **argv) {
           g_viewer.currentTexW = tex.w;
           g_viewer.currentTexH = tex.h;
           g_viewer.imageDownsampled = tex.downsampled;
+          // 异步 quick 出图完成: 记录时刻, 让 pollHiResUpgrade 判断是否紧随 quick
+          markQuickShowTime(g_viewer.currentTime);
+          // 如果当前是降采样过的屏幕缩略图, 后台排队全分辨率升级
+          if (tex.downsampled &&
+              (tex.origW > tex.w || tex.origH > tex.h)) {
+            enqueueHiResUpgrade(g_viewer.currentSource);
+          }
           // displayMode 尺寸调整（与 showImage 中 skipVideoInit 后的逻辑一致）
           if (g_viewer.displayMode == 1) {
             float fbw, fbh;

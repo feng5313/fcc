@@ -1041,15 +1041,21 @@ PixelData decodeFileQuick(const std::string& path, int maxDim) {
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
 #ifdef _WIN32
-    // WIC 缩略图优先：JPEG/PNG/WebP/TIFF/BMP（系统编解码器原生支持）
+    // 注意: 历史上 JPEG/PNG/WebP/TIFF/BMP 走 WIC IWICBitmapScaler 快速缩略图,
+    // 但 WIC 在超大 JPEG + 极小缩放比下有"局部单色块"输出 bug (难以可靠检测),
+    // 且 decodeViaWICQuick 内部的全局抽样检测可能漏判. 现在解码已异步化,
+    // 慢一点不影响主线程帧率 → 统一改走 stb_image box-filter (稳定可靠).
+    // 仅当 quick 解码走 WIC 路径(未来重写)时再启用此分支.
+#if 0
     if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" ||
         ext == ".webp" || ext == ".tiff" || ext == ".tif" || ext == ".bmp") {
         PixelData r = decodeViaWICQuick(path, maxDim);
         if (r.pixels) return r;
-        // WIC 失败 → 回退到 stb_image box-filter 路径
     }
 #endif
+#endif
 
-    // 其它格式 (SVG/ICO/PCX/GIF/插件) 复用 decodeFileDownsampled 的 box-filter
+    // 统一路径: stb_image 完整解码 → box-filter 降采样到 maxDim
+    // (异步化后慢一点没关系; 优先稳定可靠)
     return decodeFileDownsampled(path, maxDim);
 }
