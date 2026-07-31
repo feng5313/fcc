@@ -1614,7 +1614,10 @@ int main(int argc, char **argv) {
     }
     HANDLE hProc = GetCurrentProcess(), hThr = GetCurrentThread();
     CONTEXT ctxCopy = *ctx;
-    STACKFRAME64 sf{}; sf.AddrPC.Mode = AddrModeFlat;
+    STACKFRAME64 sf{};
+    sf.AddrPC.Mode = AddrModeFlat;
+    sf.AddrStack.Mode = AddrModeFlat;
+    sf.AddrFrame.Mode = AddrModeFlat;
 #ifdef _M_X64
     sf.AddrPC.Offset = ctxCopy.Rip; sf.AddrStack.Offset = ctxCopy.Rsp; sf.AddrFrame.Offset = ctxCopy.Rbp;
 #else

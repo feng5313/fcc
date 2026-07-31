@@ -342,11 +342,12 @@ bool pollFontLoading(int maxPerFrame) {
     }
 
     if (added) {
-        // 重建 ImGui atlas (仅DX11模式需要手动失效)
-#ifdef FCC_USE_DX11
-        extern void ImGui_ImplDX11_InvalidateDeviceObjects();
-        ImGui_ImplDX11_InvalidateDeviceObjects();
-#endif
+        // 新版 imgui (1.92+) 有 RendererHasTextures 机制: AddFont 后 atlas 自动
+        // 标记 WantCreate/WantUpdates, 由 RenderDrawData 内部 ImGui_ImplDX11_UpdateTexture
+        // 重建. 不应再手动调 ImGui_ImplDX11_InvalidateDeviceObjects() ——
+        // 老式手动失效会反复释放 VS/PS/VB/IB/CB/Sampler, 触发
+        // ImGui_ImplDX11_SetupRenderState 中 device_ctx->Map(pVertexConstantBuffer)
+        // 的 ACCESS_VIOLATION (D3DKMTOpenResource faultAddr=0xC9).
     }
 
     return added;
