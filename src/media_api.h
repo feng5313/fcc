@@ -53,7 +53,7 @@ inline bool tryPromote(const std::string& path, double startTime = -1.0, bool st
 }
 
 /// Warm standby mpv instance(s) with neighbor media (paused, resume pos).
-/// Each slot only demuxes ~3s around the resume point. Pool grows by free RAM.
+/// Pool is hard-capped; each slot only demuxes a small window around resume.
 inline void prefetch(const std::string& path, double startTime = -1.0) {
     auto* mpv = plugins().mpv();
     auto* vh = plugins().videoHandle();

@@ -260,15 +260,19 @@ void VideoPlayer::renderThreadFunc() {
 
 void VideoPlayer::setDemuxerProfile(bool playback) {
     if (!m_mpv) return;
-    if (playback) {
-        // 正式播放：较长预读，扛高码率尖峰
-        mpv_set_property_string(m_mpv, "demuxer-readahead-secs", "10");
-        mpv_set_property_string(m_mpv, "demuxer-max-bytes", "200MiB");
-    } else {
-        // 预读槽：只暖开「切出/续播点附近几秒」，够秒切首帧即可
-        mpv_set_property_string(m_mpv, "demuxer-readahead-secs", "3");
-        mpv_set_property_string(m_mpv, "demuxer-max-bytes", "24MiB");
-    }
+    m_demuxBudgetBytes = videoDemuxBudgetBytes(playback);
+    size_t back = playback ? (m_demuxBudgetBytes / 3) : (m_demuxBudgetBytes / 8);
+    if (back < (1ull << 20)) back = 1ull << 20;
+    if (back > m_demuxBudgetBytes / 2) back = std::max(size_t(1ull << 20), m_demuxBudgetBytes / 2);
+
+    char maxBuf[32], backBuf[32];
+    snprintf(maxBuf, sizeof(maxBuf), "%zu", m_demuxBudgetBytes);
+    snprintf(backBuf, sizeof(backBuf), "%zu", back);
+    mpv_set_property_string(m_mpv, "demuxer-readahead-secs", playback ? "5" : "2");
+    mpv_set_property_string(m_mpv, "demuxer-max-bytes", maxBuf);
+    mpv_set_property_string(m_mpv, "demuxer-max-back-bytes", backBuf);
+    if (!playback)
+        m_cachedDemuxBytes.store(m_demuxBudgetBytes, std::memory_order_relaxed);
 }
 
 void VideoPlayer::setStandbyMode(bool standby, bool adjustDemuxer) {
@@ -322,15 +326,19 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     mpv_set_option_string(m_mpv, "audio-buffer", "0.2");
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
     mpv_set_option_string(m_mpv, "video-timing-offset", "0");
-    // 播放槽大预读；预读槽只缓冲续播点附近约 3 秒
-    if (standby) {
-        mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "3");
-        mpv_set_option_string(m_mpv, "demuxer-max-bytes", "24MiB");
-    } else {
-        // 增大解复用器预读：高码率文件(如5K HEVC ~90Mbps)需要更大预读缓冲，
-        // 避免初始播放时解码器等待数据导致前几秒卡顿。
-        mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "10");
-        mpv_set_option_string(m_mpv, "demuxer-max-bytes", "200MiB");
+    // demux 上限随「一半空闲内存 / 池容量」动态计算，不写死 MiB
+    {
+        m_demuxBudgetBytes = videoDemuxBudgetBytes(!standby);
+        size_t back = standby ? (m_demuxBudgetBytes / 8) : (m_demuxBudgetBytes / 3);
+        if (back < (1ull << 20)) back = 1ull << 20;
+        if (back > m_demuxBudgetBytes / 2)
+            back = std::max(size_t(1ull << 20), m_demuxBudgetBytes / 2);
+        char maxBuf[32], backBuf[32];
+        snprintf(maxBuf, sizeof(maxBuf), "%zu", m_demuxBudgetBytes);
+        snprintf(backBuf, sizeof(backBuf), "%zu", back);
+        mpv_set_option_string(m_mpv, "demuxer-readahead-secs", standby ? "2" : "5");
+        mpv_set_option_string(m_mpv, "demuxer-max-bytes", maxBuf);
+        mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", backBuf);
     }
     mpv_set_option_string(m_mpv, "demuxer-seekable-cache", "yes");
     // 默认 loop-file=inf：mpv 加载新文件时将 file-local option 重置为此全局默认值。
@@ -433,7 +441,8 @@ size_t VideoPlayer::estimateMemoryBytes() const {
     if (demux > 0) {
         bytes += demux;
     } else if (m_fileLoaded || !m_currentPath.empty()) {
-        bytes += m_standby ? (24ull << 20) : (200ull << 20);
+        bytes += m_demuxBudgetBytes ? m_demuxBudgetBytes
+                                    : videoDemuxBudgetBytes(!m_standby);
     }
     return bytes;
 }
@@ -466,7 +475,8 @@ void VideoPlayer::refreshMemoryEstimateFromMpv() {
     if (fwBytes > 0)
         m_cachedDemuxBytes.store((size_t)fwBytes, std::memory_order_relaxed);
     else if (m_fileLoaded || !m_currentPath.empty())
-        m_cachedDemuxBytes.store(m_standby ? (24ull << 20) : (200ull << 20),
+        m_cachedDemuxBytes.store(m_demuxBudgetBytes ? m_demuxBudgetBytes
+                                                    : videoDemuxBudgetBytes(!m_standby),
                                  std::memory_order_relaxed);
 }
 
@@ -847,12 +857,20 @@ bool VideoPlayer::copyLatestSW(uint8_t* outPixels, int* outW, int* outH) {
 
 void VideoPlayer::setVolume(int vol) {
     vol = std::max(0, std::min(100, vol));
-    if (vol == m_volume) return;
     m_volume = vol;
     if (!m_mpv) return;
-    // 加载静音期只更新目标音量，等 FILE_LOADED 再写回 mpv
+    // 加载静音期只更新目标音量，等 FILE_LOADED / applyVolumeNow 再写回 mpv
     if (m_volumeMutedForLoad) return;
-    char volStr[16]; snprintf(volStr, sizeof(volStr), "%d", vol);
+    char volStr[16]; snprintf(volStr, sizeof(volStr), "%d", m_volume);
+    mpv_set_property_string(m_mpv, "volume", volStr);
+}
+
+void VideoPlayer::applyVolumeNow(int vol) {
+    vol = std::max(0, std::min(100, vol));
+    m_volume = vol;
+    m_volumeMutedForLoad = false;
+    if (!m_mpv) return;
+    char volStr[16]; snprintf(volStr, sizeof(volStr), "%d", m_volume);
     mpv_set_property_string(m_mpv, "volume", volStr);
 }
 

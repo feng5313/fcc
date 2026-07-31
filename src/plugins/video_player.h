@@ -44,7 +44,7 @@ public:
     /// Playback vs prefetch demuxer budget (applies to the next opened file).
     void setDemuxerProfile(bool playback);
     /// Promote/demote between playback and prefetch slot (priority + demuxer).
-    /// adjustDemuxer=false：仅改线程优先级（降级已加载实例时勿缩 demuxer，否则切回卡顿）。
+    /// adjustDemuxer=false：仅改线程优先级（一般应同时缩 demux，避免多槽堆内存）。
     void setStandbyMode(bool standby, bool adjustDemuxer = true);
     bool standbyMode() const { return m_standby; }
 
@@ -60,6 +60,8 @@ public:
 
     void setVolume(int vol);
     int volume() const { return m_volume; }
+    /// 清除加载静音闩并立即写入 mpv（晋升播放槽时用，避免无声）
+    void applyVolumeNow(int vol);
 
     void seek(double seconds);
     void seekRelative(double delta);
@@ -142,6 +144,7 @@ private:
     // loadFile 期间临时把 volume 置 0，避免 keep-open 旧文件解暂停 / AO 重配时爆音
     bool m_volumeMutedForLoad = false;
     bool m_standby = false;
+    size_t m_demuxBudgetBytes = 0; // 由 setDemuxerProfile / init 按空闲内存动态填
     std::string m_currentPath;
     size_t m_baseOverheadBytes = 0; // init 前后工作集差值
     // 由渲染线程更新；主线程只读，禁止在此路径调 mpv_get_property（会死锁）

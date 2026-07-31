@@ -87,3 +87,63 @@ inline int thumbPoolCapacity() {
     if (n > cap) n = cap;
     return n;
 }
+
+/// 视频预读池总槽数（含当前播放实例）：随当前空闲核变化，禁止写死常数。
+/// = max(2, 一半空闲核)，且不超过全空闲峰值（thumbPoolCapacity）。
+inline int videoPrefetchPoolCapacity() {
+    int n = parallelBudgetFromIdleCores();
+    if (n < 2) n = 2; // 至少当前 + 一个邻居
+    const int peak = thumbPoolCapacity();
+    if (n > peak) n = peak;
+    return n;
+}
+
+// ---- 内存：与「一半空闲核」对称 —— 预算 = 当前空闲物理内存的一半（不写死 GB）----
+
+inline size_t systemAvailPhysBytes() {
+#ifdef _WIN32
+    MEMORYSTATUSEX mi{};
+    mi.dwLength = sizeof(mi);
+    if (GlobalMemoryStatusEx(&mi))
+        return (size_t)mi.ullAvailPhys;
+#endif
+    return 0;
+}
+
+inline size_t systemTotalPhysBytes() {
+#ifdef _WIN32
+    MEMORYSTATUSEX mi{};
+    mi.dwLength = sizeof(mi);
+    if (GlobalMemoryStatusEx(&mi))
+        return (size_t)mi.ullTotalPhys;
+#endif
+    return 0;
+}
+
+/// 预读池可用内存预算 = 当前空闲物理内存的一半
+inline size_t videoPrefetchMemBudgetBytes() {
+    return systemAvailPhysBytes() / 2;
+}
+
+/// 池已跟踪占用是否仍在预算内（跟踪值偏小则仍靠 OS avail 间接收紧）
+inline bool videoPrefetchMemoryOk(size_t poolTrackedBytes) {
+    const size_t budget = videoPrefetchMemBudgetBytes();
+    if (budget == 0)
+        return poolTrackedBytes == 0;
+    return poolTrackedBytes <= budget;
+}
+
+/// 单槽 demux 预算：总预算 / 池容量；playback 用满份额，standby 用 1/4
+inline size_t videoDemuxBudgetBytes(bool playback) {
+    const size_t budget = videoPrefetchMemBudgetBytes();
+    const int slots = std::max(1, videoPrefetchPoolCapacity());
+    size_t per = budget / (size_t)slots;
+    if (per < (1ull << 20))
+        per = 1ull << 20; // mpv 至少给 1MiB，避免 0
+    if (playback)
+        return per;
+    size_t stand = per / 4;
+    if (stand < (1ull << 20))
+        stand = 1ull << 20;
+    return stand;
+}

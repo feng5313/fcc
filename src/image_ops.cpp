@@ -62,12 +62,12 @@ static void prefetchNeighborMedia(int preferDir) {
         media::prefetch(path, startTime);
     };
 
-    // 不清空整队：预览条快速点选时保留已在飞的目标预读（clear 会打断冷启动预热）
+    // 快速←/→：丢掉过期队列目标，只预读紧邻 ±1（池容量随空闲核伸缩）
+    media::prefetchClear();
     if (!g_prevSource.empty())
         enqueue(g_prevSource, utf8ToPath(g_prevSource));
 
-    // 只预读附近几个文件（各槽内再只缓冲续播点附近约 3 秒）
-    constexpr int kNear = 3;
+    constexpr int kNear = 1;
     const int dir0 = preferDir >= 0 ? 1 : -1;
     for (int step = 1; step <= kNear && step < n; ++step) {
         const int iFwd = ((cur + dir0 * step) % n + n) % n;
@@ -90,7 +90,9 @@ void showImage(int idx) {
         return;
     }
 
-    if (idx == v.images.currentIndex() && v.textureId && v.dimsLoaded) {
+    // 删除后 removeAt 常使「下标不变、路径已变」；必须比路径，否则会跳过加载 → 仍握已删文件崩溃
+    if (idx == v.images.currentIndex() && v.textureId && v.dimsLoaded &&
+        v.currentSource == v.images.source(idx)) {
         if (v.fixedRotation >= 0) v.rotation = v.fixedRotation;
         else { auto it = v.imageRotations.find(v.images.source(idx)); v.rotation = (it != v.imageRotations.end()) ? it->second : 0; }
         v.rotAnimating = false;
@@ -362,7 +364,7 @@ void showImage(int idx) {
     auto preload = v.images.preloadOrder(dynPreload);
     for (int pidx : preload) enqueuePreload(v.images.source(pidx));
 
-    // 视频/音乐/GIF：按距离预读邻居（池容量只受启动空闲内存30%保留约束）
+    // 视频/音乐/GIF：预读紧邻（槽数/内存均为一半空闲资源，动态）
     if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.mediaInitialized)
         prefetchNeighborMedia(s_lastNavDir);
 
@@ -662,6 +664,12 @@ void toggleWheelMode() {
 void tryCompletePendingVideo() {
     auto& v = g_viewer;
     if (!v.pendingVideoInit) return;
+    // 已切到别的文件：丢弃过期 pending，避免死等旧预读
+    if (!v.pendingVideoPath.empty() && v.pendingVideoPath != v.currentSource) {
+        v.pendingVideoInit = false;
+        v.pendingVideoPath.clear();
+        return;
+    }
     // MPV插件加载失败 — 取消pending，标记失败，退出程序
     if (plugins().mpvFailed()) {
         dbgPrint("[视频] MPV插件不可用，取消延迟视频初始化，退出程序\n");
