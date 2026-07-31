@@ -3,7 +3,7 @@
 // airwave.h — 音乐实时音频驱动的声浪系统
 //
 // 工作流程:
-//   1. 后台线程异步解码完整音频为单声道 float32 PCM (使用 ffmpeg.exe 或 mpv)
+//   1. 后台线程异步解码完整音频为单声道 float32 PCM (使用 mpv)
 //   2. PCM 数据上传到 GPU (DX11 StructuredBuffer)
 //   3. 每帧 GPU compute shader 分析当前播放位置的频段能量 + 律动检测
 //   4. 根据分析结果计算声浪力度 U (律动/重低音爆发/背景扰动)

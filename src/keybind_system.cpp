@@ -121,6 +121,10 @@ void KeyBindSystem::initDefaults() {
       // Navigation
       {"next_image", "导航到下一张图片", "导航", false},
       {"prev_image", "导航到上一张图片", "导航", false},
+      {"first_image", "导航到第一张图片", "导航", false},
+      {"last_image", "导航到最后一张图片", "导航", false},
+      {"page_up_image", "往前跳转列表的1/10", "导航", false},
+      {"page_down_image", "往后跳转列表的1/10", "导航", false},
       {"zoom_in", "放大图片", "导航", false},
       {"zoom_out", "缩小图片", "导航", false},
       {"nudge_left", "微调图片位置向左", "导航", false},
@@ -190,6 +194,14 @@ void KeyBindSystem::initDefaults() {
        "→"},
       {BindInputType::Keyboard, GLFW_KEY_LEFT, BIND_MOD_NONE, "prev_image",
        "←"},
+      {BindInputType::Keyboard, GLFW_KEY_HOME, BIND_MOD_NONE, "first_image",
+       "Home"},
+      {BindInputType::Keyboard, GLFW_KEY_END, BIND_MOD_NONE, "last_image",
+       "End"},
+      {BindInputType::Keyboard, GLFW_KEY_PAGE_UP, BIND_MOD_NONE, "page_up_image",
+       "PageUp"},
+      {BindInputType::Keyboard, GLFW_KEY_PAGE_DOWN, BIND_MOD_NONE,
+       "page_down_image", "PageDown"},
       {BindInputType::Keyboard, GLFW_KEY_UP, BIND_MOD_NONE, "zoom_in", "↑"},
       {BindInputType::Keyboard, GLFW_KEY_DOWN, BIND_MOD_NONE, "zoom_out", "↓"},
       {BindInputType::Keyboard, GLFW_KEY_LEFT, BIND_MOD_ALT, "nudge_left",
@@ -598,6 +610,14 @@ int KeyBindSystem::parseKey(const std::string &name) {
     return GLFW_KEY_ENTER;
   if (name == "Tab")
     return GLFW_KEY_TAB;
+  if (name == "Home")
+    return GLFW_KEY_HOME;
+  if (name == "End")
+    return GLFW_KEY_END;
+  if (name == "PageUp")
+    return GLFW_KEY_PAGE_UP;
+  if (name == "PageDown")
+    return GLFW_KEY_PAGE_DOWN;
   return 0;
 }
 
@@ -774,7 +794,7 @@ void KeyBindSystem::renderTab() {
             std::string conflictDesc = conflict;
             for (auto &a : m_actions) {
               if (a.name == conflict) {
-                conflictDesc = a.description;
+                conflictDesc = _(a.description.c_str());
                 break;
               }
             }

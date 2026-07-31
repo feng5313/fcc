@@ -24,6 +24,8 @@ namespace fs = std::filesystem;
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <wincodec.h>
+#include <objbase.h>
 #endif
 
 // stb_image（单头文件，此处实现）
@@ -171,68 +173,221 @@ PixelData decodeICO(const std::string& path) {
 #endif // _WIN32
 
 // ============================================================================
-// ffmpeg 管道解码（罕见格式：PCX, WebP, TIFF）
+// WIC 解码（WebP / TIFF 等）
 // ============================================================================
 #ifdef _WIN32
-PixelData decodeViaFfmpeg(const std::string& path) {
+static bool ensureDecoderCOM() {
+    static bool s_ok = []() {
+        HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        return (hr == S_OK || hr == S_FALSE);
+    }();
+    return s_ok;
+}
+
+static IWICImagingFactory* getDecoderWICFactory() {
+    static IWICImagingFactory* s_factory = []() -> IWICImagingFactory* {
+        if (!ensureDecoderCOM()) return nullptr;
+        IWICImagingFactory* factory = nullptr;
+        HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                      CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+        return SUCCEEDED(hr) ? factory : nullptr;
+    }();
+    return s_factory;
+}
+
+static bool decodeWICFromMemory(const uint8_t* data, size_t size,
+                                std::vector<uint8_t>& outRGBA, int& outW, int& outH) {
+    if (!data || size == 0 || !ensureDecoderCOM()) return false;
+    IWICImagingFactory* factory = getDecoderWICFactory();
+    if (!factory) return false;
+
+    IWICStream* stream = nullptr;
+    HRESULT hr = factory->CreateStream(&stream);
+    if (FAILED(hr) || !stream) return false;
+
+    hr = stream->InitializeFromMemory(const_cast<BYTE*>(data), (DWORD)size);
+    if (FAILED(hr)) { stream->Release(); return false; }
+
+    IWICBitmapDecoder* pDecoder = nullptr;
+    hr = factory->CreateDecoderFromStream(stream, nullptr,
+          WICDecodeMetadataCacheOnDemand, &pDecoder);
+    if (FAILED(hr) || !pDecoder) { stream->Release(); return false; }
+
+    IWICBitmapFrameDecode* pFrame = nullptr;
+    hr = pDecoder->GetFrame(0, &pFrame);
+    if (FAILED(hr) || !pFrame) {
+        pDecoder->Release(); stream->Release();
+        return false;
+    }
+
+    UINT w = 0, h = 0;
+    pFrame->GetSize(&w, &h);
+    if (w == 0 || h == 0 || w > 65535 || h > 65535) {
+        pFrame->Release(); pDecoder->Release(); stream->Release();
+        return false;
+    }
+
+    IWICFormatConverter* pConv = nullptr;
+    hr = factory->CreateFormatConverter(&pConv);
+    if (FAILED(hr) || !pConv) {
+        pFrame->Release(); pDecoder->Release(); stream->Release();
+        return false;
+    }
+
+    hr = pConv->Initialize(pFrame, GUID_WICPixelFormat32bppRGBA,
+                           WICBitmapDitherTypeNone, nullptr, 0.0,
+                           WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) {
+        pConv->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
+        return false;
+    }
+
+    outRGBA.resize((size_t)w * h * 4);
+    hr = pConv->CopyPixels(nullptr, w * 4, (UINT)outRGBA.size(), outRGBA.data());
+    pConv->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
+    if (FAILED(hr)) { outRGBA.clear(); return false; }
+
+    outW = (int)w;
+    outH = (int)h;
+    return true;
+}
+
+PixelData decodeViaWIC(const std::string& path) {
     PixelData result;
-
-    std::wstring wpath(path.size(), 0);
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    wpath.resize(wlen - 1);
-    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-
-    // 探测尺寸
-    std::wstring wprobe = L"ffprobe.exe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 \"" + wpath + L"\"";
-    SECURITY_ATTRIBUTES sa = {}; sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE;
-    HANDLE hRd, hWr;
-    CreatePipe(&hRd, &hWr, &sa, 0);
-    SetHandleInformation(hRd, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW si = {}; si.cb = sizeof(si); si.hStdOutput = hWr; si.dwFlags = STARTF_USESTDHANDLES;
-    PROCESS_INFORMATION pi = {};
-    BOOL ok = CreateProcessW(nullptr, wprobe.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(hWr);
-    if (!ok) { CloseHandle(hRd); return result; }
-
-    char probeOut[4096] = {};
-    DWORD rd;
-    ReadFile(hRd, probeOut, sizeof(probeOut)-1, &rd, nullptr);
-    WaitForSingleObject(pi.hProcess, 2000);
-    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(hRd);
-
+    auto fdata = readFileBytes(path);
+    if (fdata.empty()) return result;
+    std::vector<uint8_t> rgba;
     int w = 0, h = 0;
-    if (sscanf(probeOut, "%d,%d", &w, &h) < 2 || w <= 0 || h <= 0) return result;
-
-    // 解码一帧
-    std::wstring wffmpeg = L"ffmpeg.exe -i \"" + wpath + L"\" -vframes 1 -f rawvideo -pix_fmt rgba -loglevel error -";
-    CreatePipe(&hRd, &hWr, &sa, 0);
-    SetHandleInformation(hRd, HANDLE_FLAG_INHERIT, 0);
-    si = {}; si.cb = sizeof(si); si.hStdOutput = hWr; si.dwFlags = STARTF_USESTDHANDLES;
-    pi = {};
-    ok = CreateProcessW(nullptr, wffmpeg.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(hWr);
-    if (!ok) { CloseHandle(hRd); return result; }
-
-    auto pixels = std::make_shared<std::vector<uint8_t>>((size_t)w * h * 4, 0);
-    size_t need = (size_t)w * h * 4;
-    size_t got = 0;
-    while (got < need) {
-        DWORD chunkRd;
-        if (!ReadFile(hRd, pixels->data() + got, (DWORD)(need - got), &chunkRd, nullptr) || chunkRd == 0) break;
-        got += chunkRd;
-    }
-    WaitForSingleObject(pi.hProcess, 2000);
-    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(hRd);
-
-    if (got == need) {
-        result.pixels = pixels;
-        result.w = w;
-        result.h = h;
-        dbgPrint("[解码] ffmpeg: %dx%d (%s)\n", w, h, path.c_str());
-    }
+    if (!decodeWICFromMemory(fdata.data(), fdata.size(), rgba, w, h))
+        return result;
+    result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(rgba));
+    result.w = w;
+    result.h = h;
+    dbgPrint("[解码] WIC: %dx%d (%s)\n", w, h, path.c_str());
     return result;
 }
 #endif // _WIN32
+
+// ============================================================================
+// 内置 PCX 解码（常见 8bpp / 24bpp RLE）
+// ============================================================================
+PixelData decodePCX(const std::string& path) {
+    PixelData result;
+    auto data = readFileBytes(path);
+    if (data.size() < 128) return result;
+
+    const uint8_t* hdr = data.data();
+    if (hdr[0] != 0x0A) return result; // manufacturer
+    const uint8_t encoding = hdr[2];
+    const uint8_t bitsPerPixel = hdr[3];
+    const int xmin = hdr[4] | (hdr[5] << 8);
+    const int ymin = hdr[6] | (hdr[7] << 8);
+    const int xmax = hdr[8] | (hdr[9] << 8);
+    const int ymax = hdr[10] | (hdr[11] << 8);
+    const int nPlanes = hdr[65];
+    const int bytesPerLine = hdr[66] | (hdr[67] << 8);
+    int w = xmax - xmin + 1;
+    int h = ymax - ymin + 1;
+    if (w <= 0 || h <= 0 || w > 65535 || h > 65535) return result;
+    if (bytesPerLine <= 0 || nPlanes <= 0 || nPlanes > 4) return result;
+    if (bitsPerPixel != 1 && bitsPerPixel != 8) return result;
+
+    const size_t planeBytes = (size_t)bytesPerLine * (size_t)nPlanes;
+    std::vector<uint8_t> scan(planeBytes);
+    size_t pos = 128;
+
+    auto readScanline = [&]() -> bool {
+        size_t out = 0;
+        while (out < planeBytes) {
+            if (pos >= data.size()) return false;
+            uint8_t b = data[pos++];
+            if (encoding == 1 && (b & 0xC0) == 0xC0) {
+                int count = b & 0x3F;
+                if (pos >= data.size()) return false;
+                uint8_t val = data[pos++];
+                while (count-- > 0 && out < planeBytes)
+                    scan[out++] = val;
+            } else {
+                scan[out++] = b;
+            }
+        }
+        return true;
+    };
+
+    auto pixels = std::make_shared<std::vector<uint8_t>>((size_t)w * h * 4, 0);
+    uint8_t palette[768] = {};
+    bool hasPalette = false;
+
+    // 8bpp 单平面：文件末尾 0x0C + 768 字节调色板
+    if (bitsPerPixel == 8 && nPlanes == 1 && data.size() >= 128 + 1 + 768) {
+        size_t palOff = data.size() - 769;
+        if (data[palOff] == 0x0C) {
+            memcpy(palette, data.data() + palOff + 1, 768);
+            hasPalette = true;
+        }
+    }
+    // 无 VGA 调色板时用 header 16 色调色板扩展
+    if (!hasPalette && bitsPerPixel == 8 && nPlanes == 1) {
+        for (int i = 0; i < 16; i++) {
+            palette[i * 3 + 0] = hdr[16 + i * 3 + 0];
+            palette[i * 3 + 1] = hdr[16 + i * 3 + 1];
+            palette[i * 3 + 2] = hdr[16 + i * 3 + 2];
+        }
+        hasPalette = true;
+    }
+
+    for (int y = 0; y < h; y++) {
+        if (!readScanline()) return PixelData{};
+        uint8_t* dst = pixels->data() + (size_t)y * w * 4;
+        if (bitsPerPixel == 8 && nPlanes == 1) {
+            for (int x = 0; x < w; x++) {
+                uint8_t idx = scan[x];
+                dst[x * 4 + 0] = palette[idx * 3 + 0];
+                dst[x * 4 + 1] = palette[idx * 3 + 1];
+                dst[x * 4 + 2] = palette[idx * 3 + 2];
+                dst[x * 4 + 3] = 255;
+            }
+        } else if (bitsPerPixel == 8 && nPlanes == 3) {
+            const uint8_t* r = scan.data();
+            const uint8_t* g = scan.data() + bytesPerLine;
+            const uint8_t* b = scan.data() + bytesPerLine * 2;
+            for (int x = 0; x < w; x++) {
+                dst[x * 4 + 0] = r[x];
+                dst[x * 4 + 1] = g[x];
+                dst[x * 4 + 2] = b[x];
+                dst[x * 4 + 3] = 255;
+            }
+        } else if (bitsPerPixel == 8 && nPlanes == 4) {
+            const uint8_t* r = scan.data();
+            const uint8_t* g = scan.data() + bytesPerLine;
+            const uint8_t* b = scan.data() + bytesPerLine * 2;
+            const uint8_t* a = scan.data() + bytesPerLine * 3;
+            for (int x = 0; x < w; x++) {
+                dst[x * 4 + 0] = r[x];
+                dst[x * 4 + 1] = g[x];
+                dst[x * 4 + 2] = b[x];
+                dst[x * 4 + 3] = a[x];
+            }
+        } else if (bitsPerPixel == 1 && nPlanes == 1) {
+            for (int x = 0; x < w; x++) {
+                uint8_t bit = (scan[x / 8] >> (7 - (x % 8))) & 1;
+                uint8_t v = bit ? 255 : 0;
+                dst[x * 4 + 0] = v;
+                dst[x * 4 + 1] = v;
+                dst[x * 4 + 2] = v;
+                dst[x * 4 + 3] = 255;
+            }
+        } else {
+            return PixelData{};
+        }
+    }
+
+    result.pixels = pixels;
+    result.w = w;
+    result.h = h;
+    dbgPrint("[解码] PCX: %dx%d (%s)\n", w, h, path.c_str());
+    return result;
+}
 
 // ============================================================================
 // Helper: try decoding via plugin
@@ -273,15 +428,15 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
         return result;
 
     fs::path fp = utf8ToPath(path);
-    // 音视频不是可解码图: 禁止整文件读入 (粒子场景曾对 music currentSource 每帧重试)。
-    // 视频缩略图由 thumbWorker 走 decodeViaFfmpeg，不经过此函数。
+    // 音视频不是可解码图: 禁止整文件读入。
+    // 视频缩略图由 thumbWorker → libmpv vp_video_thumbnail，不经过此函数。
     if (ImageList::isMusicFile(fp) || ImageList::isVideoFile(fp))
         return result;
 
     std::string ext = fp.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
-    // SVG/ICO/ffmpeg 格式：使用原始解码，origW/origH = w/h
+    // SVG/ICO/PCX/WIC 格式：使用原始解码，origW/origH = w/h
     if (ext == ".svg") {
         result = decodeSVG(path);
         result.origW = result.w;
@@ -295,21 +450,18 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
         result.origH = result.h;
         return result;
     }
-    if (ext == ".pcx" || ext == ".webp" || ext == ".tiff" || ext == ".tif") {
-        PixelData r = decodeViaFfmpeg(path);
+#endif
+    if (ext == ".pcx") {
+        PixelData r = decodePCX(path);
         if (r.pixels) {
             r.origW = r.w;
             r.origH = r.h;
             return r;
         }
     }
-    // Video files: extract first frame via ffmpeg
-    if (ext == ".mp4" || ext == ".mkv" || ext == ".avi" || ext == ".mov" ||
-        ext == ".wmv" || ext == ".flv" || ext == ".webm" || ext == ".m4v" ||
-        ext == ".mpg" || ext == ".mpeg" || ext == ".ts" || ext == ".m2ts" ||
-        ext == ".3gp" || ext == ".vob" || ext == ".ogv" || ext == ".mts")
-    {
-        PixelData r = decodeViaFfmpeg(path);
+#ifdef _WIN32
+    if (ext == ".webp" || ext == ".tiff" || ext == ".tif") {
+        PixelData r = decodeViaWIC(path);
         if (r.pixels) {
             r.origW = r.w;
             r.origH = r.h;
@@ -341,12 +493,29 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
     bool mustFreeStbi = false;
     bool didDownsample = false;
 
-    // stb_image 解码（始终请求 RGBA）
+    // stb_image 解码（始终请求 RGBA；含 GIF 首帧）
     {
         int ch;
         rgbaData = stbi_load_from_memory(fdata.data(), (int)fdata.size(), &w, &h, &ch, 4);
         mustFreeStbi = rgbaData != nullptr;
     }
+
+#ifdef _WIN32
+    // stb 失败时再试 WIC（扩展名未识别的 WebP/TIFF 等）
+    if (!rgbaData) {
+        std::vector<uint8_t> rgba;
+        int ww = 0, hh = 0;
+        if (decodeWICFromMemory(fdata.data(), fdata.size(), rgba, ww, hh)) {
+            rgbaData = (unsigned char*)malloc(rgba.size());
+            if (rgbaData) {
+                memcpy(rgbaData, rgba.data(), rgba.size());
+                w = ww; h = hh;
+                mustFreeStbi = false;
+                if (probedW <= 0) { probedW = ww; probedH = hh; }
+            }
+        }
+    }
+#endif
 
     // 降采样：如果图像尺寸超过 maxDim，用 box-filter 缩小
     if (rgbaData && (w > maxDim || h > maxDim)) {
@@ -434,8 +603,18 @@ PixelData decodeFile(const std::string& path) {
         result.origH = result.h;
         return result;
     }
-    if (ext == ".pcx" || ext == ".webp" || ext == ".tiff" || ext == ".tif") {
-        PixelData r = decodeViaFfmpeg(path);
+#endif
+    if (ext == ".pcx") {
+        PixelData r = decodePCX(path);
+        if (r.pixels) {
+            r.origW = r.w;
+            r.origH = r.h;
+            return r;
+        }
+    }
+#ifdef _WIN32
+    if (ext == ".webp" || ext == ".tiff" || ext == ".tif") {
+        PixelData r = decodeViaWIC(path);
         if (r.pixels) {
             r.origW = r.w;
             r.origH = r.h;
@@ -461,6 +640,21 @@ PixelData decodeFile(const std::string& path) {
         mustFreeStbi = rgbaData != nullptr;
         if (rgbaData) dbgPrint("[解码] stb: %dx%d (%s)\n", w, h, path.c_str());
     }
+#ifdef _WIN32
+    if (!rgbaData) {
+        std::vector<uint8_t> rgba;
+        int ww = 0, hh = 0;
+        if (decodeWICFromMemory(fdata.data(), fdata.size(), rgba, ww, hh)) {
+            result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(rgba));
+            result.w = ww;
+            result.h = hh;
+            result.origW = ww;
+            result.origH = hh;
+            dbgPrint("[解码] WIC: %dx%d (%s)\n", ww, hh, path.c_str());
+            return result;
+        }
+    }
+#endif
     if (!rgbaData) return result;
 
     result.pixels = std::make_shared<std::vector<uint8_t>>(rgbaData, rgbaData + (size_t)w * h * 4);

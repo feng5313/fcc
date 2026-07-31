@@ -102,6 +102,7 @@ public:
         void  (*shutdown)(VideoPluginHandle*);
         bool  (*load_file)(VideoPluginHandle*, const char*, double, bool);
         // Optional: multi-instance video prefetch pool (GetProcAddress)
+        bool  (*try_promote)(VideoPluginHandle*, const char*, double, bool) = nullptr;
         void  (*prefetch)(VideoPluginHandle*, const char*, double);
         void  (*prefetch_clear)(VideoPluginHandle*);
         bool  (*render_to_fbo)(VideoPluginHandle*, unsigned int, int, int);
@@ -159,6 +160,8 @@ public:
                                         uint8_t**, int*, int*, int*, int*);
         // Independent libmpv duration probe (does not touch playback instance)
         double (*probe_duration)(const char*);
+        // Video frame thumb via libmpv SW (no external ffmpeg)
+        bool   (*video_thumbnail)(const char*, int, uint8_t**, int*, int*, int*, int*);
         // Music lyrics
         bool   (*music_lyrics_build)(VideoPluginHandle*, const char*);
         bool   (*music_lyrics_has)(VideoPluginHandle*);

@@ -1,7 +1,6 @@
 // ============================================================================
 // fcc — 图片另存为（格式转换）实现
-// stb_image_write: PNG, JPEG, BMP, TGA
-// ffmpeg 管道: WebP, TIFF, GIF, PCX
+// stb_image_write: PNG, JPEG, BMP, TGA（不依赖 ffmpeg）
 // ============================================================================
 #include "image_save.h"
 #include "viewer.h"
@@ -100,11 +99,11 @@ void cliPrint(const char* fmt, ...) {
 #endif
 
 // ============================================================================
-// 输出格式枚举
+// 输出格式枚举（仅 stb_image_write 支持的编码格式）
 // ============================================================================
 enum class Fmt {
-    PNG, JPEG, BMP, TGA,        // stb_image_write
-    WEBP, TIFF, GIF, PCX,       // ffmpeg 管道
+    PNG, JPEG, BMP, TGA,
+    UNSUPPORTED,
 };
 
 // 从扩展名推断格式
@@ -113,13 +112,9 @@ static Fmt fmtFromExt(const std::string& ext) {
     std::transform(e.begin(), e.end(), e.begin(), ::tolower);
     if      (e == ".png")                  return Fmt::PNG;
     else if (e == ".jpg" || e == ".jpeg")  return Fmt::JPEG;
-    else if (e == ".webp")                 return Fmt::WEBP;
     else if (e == ".bmp")                  return Fmt::BMP;
-    else if (e == ".tif" || e == ".tiff")  return Fmt::TIFF;
-    else if (e == ".gif")                  return Fmt::GIF;
     else if (e == ".tga")                  return Fmt::TGA;
-    else if (e == ".pcx")                  return Fmt::PCX;
-    return Fmt::PNG;  // 默认
+    return Fmt::UNSUPPORTED;
 }
 
 // ============================================================================
@@ -131,122 +126,40 @@ static void stbiWriteCallback(void* context, void* data, int size) {
 }
 
 // ============================================================================
-// ffmpeg 管道编码：将 RGBA 像素通过 ffmpeg.exe 编码为目标格式
-// ============================================================================
-#ifdef _WIN32
-static bool encodeViaFfmpeg(const std::wstring& outPath, const uint8_t* rgba,
-                            int w, int h, Fmt fmt) {
-    std::wstring cmd = L"ffmpeg.exe -y -f rawvideo -pix_fmt rgba -s ";
-    cmd += std::to_wstring(w) + L"x" + std::to_wstring(h);
-    cmd += L" -i pipe:0 ";
-
-    const wchar_t* codec = nullptr;
-    std::wstring extra;
-    switch (fmt) {
-        case Fmt::WEBP: codec = L"libwebp";   extra = L"-lossless 0 -q:v 90"; break;
-        case Fmt::TIFF: codec = L"tiff";      extra = L""; break;
-        case Fmt::GIF:  codec = L"gif";       extra = L"-loop 0"; break;
-        case Fmt::PCX:  codec = L"pcx";       extra = L""; break;
-        default: return false;
-    }
-
-    if (codec)
-        cmd += std::wstring(L"-c:v ") + codec + L" ";
-    if (!extra.empty())
-        cmd += extra + L" ";
-    cmd += L"\"" + outPath + L"\"";
-
-    SECURITY_ATTRIBUTES sa = {};
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-
-    HANDLE hChildStdinRd, hChildStdinWr;
-    CreatePipe(&hChildStdinRd, &hChildStdinWr, &sa, 0);
-    SetHandleInformation(hChildStdinWr, HANDLE_FLAG_INHERIT, 0);
-
-    STARTUPINFOW si = {};
-    si.cb = sizeof(si);
-    si.hStdInput  = hChildStdinRd;
-    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-    si.hStdError  = GetStdHandle(STD_ERROR_HANDLE);
-    si.dwFlags    = STARTF_USESTDHANDLES;
-    PROCESS_INFORMATION pi = {};
-
-    BOOL ok = CreateProcessW(nullptr, const_cast<LPWSTR>(cmd.c_str()),
-                             nullptr, nullptr, TRUE,
-                             CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(hChildStdinRd);
-    if (!ok) {
-        CloseHandle(hChildStdinWr);
-        dbgPrint("[另存为] ffmpeg 启动失败\n");
-        return false;
-    }
-
-    // 写入 RGBA 数据
-    size_t totalSize = (size_t)w * h * 4;
-    const uint8_t* ptr = rgba;
-    while (totalSize > 0) {
-        DWORD toWrite = (totalSize > 4 * 1024 * 1024) ? 4 * 1024 * 1024 : (DWORD)totalSize;
-        DWORD written = 0;
-        if (!WriteFile(hChildStdinWr, ptr, toWrite, &written, nullptr) || written == 0)
-            break;
-        ptr += written;
-        totalSize -= written;
-    }
-    CloseHandle(hChildStdinWr);
-
-    WaitForSingleObject(pi.hProcess, 30000);
-    DWORD exitCode = 1;
-    GetExitCodeProcess(pi.hProcess, &exitCode);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-
-    if (exitCode != 0) {
-        dbgPrint("[另存为] ffmpeg 退出码=%lu\n", exitCode);
-        return false;
-    }
-    return true;
-}
-#endif
-
-// ============================================================================
 // 核心编码函数（共享：GUI + CLI）
 // 成功返回 true，失败返回 false（errMsg 填充错误信息）
 // ============================================================================
 static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
                      int w, int h, Fmt fmt, int jpegQ, std::string& errMsg) {
+    if (fmt == Fmt::UNSUPPORTED) {
+        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA）";
+        return false;
+    }
+
     FileWriteGuard writeGuard;
     bool ok = false;
     int comp = 4;
 
-    if (fmt == Fmt::PNG || fmt == Fmt::JPEG || fmt == Fmt::BMP || fmt == Fmt::TGA) {
-        FILE* f = _wfopen(outPathW.c_str(), L"wb");
-        if (!f) { errMsg = "无法创建文件"; return false; }
-        switch (fmt) {
-            case Fmt::PNG:
-                ok = stbi_write_png_to_func(stbiWriteCallback, f, w, h, comp, rgba, w * 4);
-                break;
-            case Fmt::JPEG:
-                ok = stbi_write_jpg_to_func(stbiWriteCallback, f, w, h, comp, rgba, jpegQ);
-                break;
-            case Fmt::BMP:
-                ok = stbi_write_bmp_to_func(stbiWriteCallback, f, w, h, comp, rgba);
-                break;
-            case Fmt::TGA:
-                ok = stbi_write_tga_to_func(stbiWriteCallback, f, w, h, comp, rgba);
-                break;
-            default: break;
-        }
-        fclose(f);
-        if (!ok) errMsg = "stb_image_write 编码失败";
-    } else {
-#ifdef _WIN32
-        ok = encodeViaFfmpeg(outPathW, rgba, w, h, fmt);
-        if (!ok) errMsg = "ffmpeg 编码失败";
-#else
-        errMsg = "此平台不支持该格式";
-#endif
+    FILE* f = _wfopen(outPathW.c_str(), L"wb");
+    if (!f) { errMsg = "无法创建文件"; return false; }
+    switch (fmt) {
+        case Fmt::PNG:
+            ok = stbi_write_png_to_func(stbiWriteCallback, f, w, h, comp, rgba, w * 4);
+            break;
+        case Fmt::JPEG:
+            ok = stbi_write_jpg_to_func(stbiWriteCallback, f, w, h, comp, rgba, jpegQ);
+            break;
+        case Fmt::BMP:
+            ok = stbi_write_bmp_to_func(stbiWriteCallback, f, w, h, comp, rgba);
+            break;
+        case Fmt::TGA:
+            ok = stbi_write_tga_to_func(stbiWriteCallback, f, w, h, comp, rgba);
+            break;
+        default:
+            break;
     }
+    fclose(f);
+    if (!ok) errMsg = "stb_image_write 编码失败";
     return ok;
 }
 
@@ -263,6 +176,10 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
     }
 
     Fmt fmt = fmtFromExt(dstFs.extension().string());
+    if (fmt == Fmt::UNSUPPORTED) {
+        cliPrint("错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA）: %s\n", dstPath.c_str());
+        return false;
+    }
     int q = (jpegQuality > 0) ? jpegQuality : g_config.jpegQuality;
 
     cliPrint("转换: %s → %s\n", srcPath.c_str(), dstPath.c_str());
@@ -309,16 +226,12 @@ bool showSaveAsDialog() {
     fs::path defaultPath = srcFs.parent_path() / (stem + ".png");
     std::wstring defaultPathW = defaultPath.wstring();
 
-    // ---- 过滤器（双 null 结尾） ----
+    // ---- 过滤器（双 null 结尾）——仅可编码格式 ----
     const wchar_t* filter =
         L"PNG \x56fe\x7247 (*.png)\0"          L"*.png\0"
         L"JPEG \x56fe\x7247 (*.jpg;*.jpeg)\0"   L"*.jpg;*.jpeg\0"
-        L"WebP \x56fe\x7247 (*.webp)\0"         L"*.webp\0"
         L"BMP \x56fe\x7247 (*.bmp)\0"           L"*.bmp\0"
-        L"TIFF \x56fe\x7247 (*.tif;*.tiff)\0"   L"*.tif;*.tiff\0"
-        L"GIF \x56fe\x7247 (*.gif)\0"           L"*.gif\0"
         L"TGA \x56fe\x7247 (*.tga)\0"           L"*.tga\0"
-        L"PCX \x56fe\x7247 (*.pcx)\0"           L"*.pcx\0"
         L"\0";
 
     wchar_t fileBuf[MAX_PATH];
@@ -349,12 +262,8 @@ bool showSaveAsDialog() {
     switch (ofn.nFilterIndex) {
         case 1: fmt = Fmt::PNG;  break;
         case 2: fmt = Fmt::JPEG; break;
-        case 3: fmt = Fmt::WEBP; break;
-        case 4: fmt = Fmt::BMP;  break;
-        case 5: fmt = Fmt::TIFF; break;
-        case 6: fmt = Fmt::GIF;  break;
-        case 7: fmt = Fmt::TGA;  break;
-        case 8: fmt = Fmt::PCX;  break;
+        case 3: fmt = Fmt::BMP;  break;
+        case 4: fmt = Fmt::TGA;  break;
         default: fmt = fmtFromExt(outPath.extension().string()); break;
     }
 

@@ -49,7 +49,7 @@ static void preloaderWorker() {
             g_decoding.insert(path);
         }
 
-        // 解码（decodeFileDownsampled 处理所有格式：stb_image / SVG / ICO / ffmpeg）
+        // 解码（decodeFileDownsampled：stb_image / SVG / ICO / WIC / PCX）
         PixelData pd = decodeFileDownsampled(path, g_maxTextureSize);
 
         {

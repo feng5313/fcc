@@ -516,6 +516,10 @@ void I18n::initDefaults() {
     // Keybind action descriptions
     t["导航到下一张图片"] = "Navigate to next image";
     t["导航到上一张图片"] = "Navigate to previous image";
+    t["导航到第一张图片"] = "Jump to first image";
+    t["导航到最后一张图片"] = "Jump to last image";
+    t["往前跳转列表的1/10"] = "Jump backward by 1/10 of the list";
+    t["往后跳转列表的1/10"] = "Jump forward by 1/10 of the list";
     t["音乐模式下一张封面"] = "Next music cover";
     t["音乐模式上一张封面"] = "Previous music cover";
     t["音乐封面"] = "Music Cover";
@@ -1241,6 +1245,10 @@ void I18n::initDefaults() {
     // Keybind action descriptions
     t["导航到下一张图片"] = "次の画像へ";
     t["导航到上一张图片"] = "前の画像へ";
+    t["导航到第一张图片"] = "最初の画像へ";
+    t["导航到最后一张图片"] = "最後の画像へ";
+    t["往前跳转列表的1/10"] = "リストの1/10戻る";
+    t["往后跳转列表的1/10"] = "リストの1/10進む";
     t["音乐模式下一张封面"] = "次の音楽カバ";
     t["音乐模式上一张封面"] = "前の音楽カバ";
     t["音乐封面"] = "音楽カバー";
@@ -2132,6 +2140,10 @@ void I18n::initDefaults() {
     t["音乐模式上一张封面"] = "Pochette precedente";
     t["音乐封面"] = "Pochettes";
     t["导航到下一张图片"] = "Image suivante (Droite)";
+    t["导航到第一张图片"] = "Aller à la première image";
+    t["导航到最后一张图片"] = "Aller à la dernière image";
+    t["往前跳转列表的1/10"] = "Reculer de 1/10 de la liste";
+    t["往后跳转列表的1/10"] = "Avancer de 1/10 de la liste";
     t["全图布料: 关"] = "Tissu: Off";
     t["全图布料: 开"] = "Tissu: On";
     t["微调图片位置向上"] = "Ajuster haut";
@@ -2904,6 +2916,10 @@ void I18n::initDefaults() {
     t["音乐模式上一张封面"] = "Vorheriges Cover";
     t["音乐封面"] = "Cover";
     t["导航到下一张图片"] = "Naechstes Bild (Rechts)";
+    t["导航到第一张图片"] = "Zum ersten Bild";
+    t["导航到最后一张图片"] = "Zum letzten Bild";
+    t["往前跳转列表的1/10"] = "1/10 der Liste zurück";
+    t["往后跳转列表的1/10"] = "1/10 der Liste vor";
     t["全图布料: 关"] = "Stoff: Aus";
     t["全图布料: 开"] = "Stoff: Ein";
     t["微调图片位置向上"] = "Pos. fein hoch";
@@ -3675,6 +3691,10 @@ void I18n::initDefaults() {
     t["音乐模式上一张封面"] = "Portada anterior";
     t["音乐封面"] = "Portadas";
     t["导航到下一张图片"] = "Imagen siguiente (Derecha)";
+    t["导航到第一张图片"] = "Ir a la primera imagen";
+    t["导航到最后一张图片"] = "Ir a la última imagen";
+    t["往前跳转列表的1/10"] = "Saltar atrás 1/10 de la lista";
+    t["往后跳转列表的1/10"] = "Saltar adelante 1/10 de la lista";
     t["全图布料: 关"] = "Tela: No";
     t["全图布料: 开"] = "Tela: Si";
     t["微调图片位置向上"] = "Ajustar arriba";

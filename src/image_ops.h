@@ -12,6 +12,13 @@ void tryCompletePendingVideo();
 /// 导航到上一张/下一张图像（循环环绕）
 void showImageSkipSmall(int direction);
 
+/// 跳到第一张 / 最后一张
+void showImageFirst();
+void showImageLast();
+
+/// 按列表长度的 1/10 跳转（direction: -1 往前 / +1 往后；到端点停止不环绕）
+void showImagePage(int direction);
+
 /// 音乐模式下切换封面图片（右键菜单调用）
 /// 非音乐模式或无封面时无操作
 void navigateMusicCover(int direction);

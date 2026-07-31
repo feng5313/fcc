@@ -399,7 +399,7 @@ bool ParticleSystem::init(int maxParticles) {
     // [0]=freeCount, [1]=aliveCount, [2..33]=emitterAlive[32]
     glGenBuffers(1, &gpu_->counterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-    // freeCount,aliveCount,emitterAlive[32],fwSfx[4],fwRing,fwKindAlive[10],fwCrackleQuota = 50
+    // freeCount..fwKindAlive[10],fwCrackleQuota,fwDragonBatch = 51
     std::vector<uint32_t> counters(56, 0);
     counters[0] = (uint32_t)maxParticles; // freeCount
     glBufferData(GL_SHADER_STORAGE_BUFFER, counters.size() * sizeof(uint32_t),

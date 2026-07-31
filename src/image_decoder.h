@@ -2,7 +2,8 @@
 // ============================================================================
 // fcc — 图像解码管线
 // 线程安全解码：后台线程解码为 RGBA 像素，主线程上传至 GL 纹理。
-// 支持：stb_image, SVG (nanosvg), ICO (Win32), 罕见格式通过 ffmpeg
+// 支持：stb_image (含 GIF 首帧), SVG (nanosvg), ICO (Win32),
+//       WIC (WebP/TIFF), 内置 PCX。不依赖 ffmpeg/ffprobe。
 // ============================================================================
 
 #include <cstdint>
@@ -28,9 +29,12 @@ PixelData decodeSVG(const std::string& path);
 #ifdef _WIN32
 PixelData decodeICO(const std::string& path);
 
-/// 通过 ffmpeg.exe 管道解码（用于 PCX, WebP, TIFF 及其他罕见格式）
-PixelData decodeViaFfmpeg(const std::string& path);
+/// WIC 解码（WebP / TIFF 等系统编解码器支持的格式）
+PixelData decodeViaWIC(const std::string& path);
 #endif
+
+/// 内置 PCX 解码（不支持编码）
+PixelData decodePCX(const std::string& path);
 
 /// 解码文件为 RGBA 像素（线程安全，无 GL 调用）
 PixelData decodeFile(const std::string& path);

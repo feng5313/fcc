@@ -22,6 +22,7 @@
 #include "../image_list.h"
 #include "../image_ops.h"  // showImage() — needed by navigation callbacks
 #include "../font_registry.h"  // getUIFont() — for plugin font control
+#include "../cpu_idle.h"
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -45,12 +46,15 @@
 #include <cstring>
 #include <cstdlib>
 #include <cmath>
+#include <cctype>
 #include <string>
 #include <unordered_map>
 #include <filesystem>
 #include <fstream>
 #include <chrono>
 #include <mutex>
+#include <deque>
+#include <condition_variable>
 
 namespace fs = std::filesystem;
 
@@ -948,7 +952,29 @@ static std::condition_variable s_thumbCV;
 static std::atomic<bool> s_thumbThreadRunning{false};
 static std::atomic<uint64_t> s_thumbSeq{0};
 static std::vector<std::thread> s_thumbThreads;  // thread pool for parallel decode
-static const int THUMB_THREAD_COUNT = std::max(2, std::min(8, (int)std::thread::hardware_concurrency()));
+// 线程池按逻辑核心数建满，实际并发由「一半空闲核心」预算门控
+static const int THUMB_THREAD_COUNT = std::max(2, (int)std::thread::hardware_concurrency());
+static const size_t THUMB_QUEUE_CAP = 96;
+static std::atomic<int> s_thumbActive{0};
+
+static bool acquireThumbSlot() {
+    while (s_thumbThreadRunning.load()) {
+        const int budget = parallelBudgetFromIdleCores();
+        int cur = s_thumbActive.load(std::memory_order_relaxed);
+        if (cur < budget) {
+            if (s_thumbActive.compare_exchange_weak(cur, cur + 1,
+                    std::memory_order_acq_rel, std::memory_order_relaxed))
+                return true;
+            continue;
+        }
+        Sleep(10);
+    }
+    return false;
+}
+
+static void releaseThumbSlot() {
+    s_thumbActive.fetch_sub(1, std::memory_order_acq_rel);
+}
 
 // Pop highest-priority request (stable FIFO on ties).
 static bool popBestThumbReq(ThumbReq& out) {
@@ -962,6 +988,19 @@ static bool popBestThumbReq(ThumbReq& out) {
     out = std::move(*best);
     s_thumbQueue.erase(best);
     return true;
+}
+
+static void trimThumbQueueLocked() {
+    while (s_thumbQueue.size() > THUMB_QUEUE_CAP) {
+        // 丢掉优先级最低（同等则最旧）的请求，避免滚动时队列爆炸
+        auto worst = s_thumbQueue.begin();
+        for (auto it = s_thumbQueue.begin() + 1; it != s_thumbQueue.end(); ++it) {
+            if (it->priority < worst->priority ||
+                (it->priority == worst->priority && it->seq < worst->seq))
+                worst = it;
+        }
+        s_thumbQueue.erase(worst);
+    }
 }
 
 static void enqueueThumbReq(const std::string& spath, int maxDim, int priority) {
@@ -978,6 +1017,7 @@ static void enqueueThumbReq(const std::string& spath, int maxDim, int priority) 
     req.priority = priority;
     req.seq = s_thumbSeq.fetch_add(1);
     s_thumbQueue.push_back(std::move(req));
+    trimThumbQueueLocked();
 }
 
 // Forward decl — defined with music overlay helpers below
@@ -1014,6 +1054,9 @@ static void thumbResizeBilinear(const uint8_t* src, int sw, int sh,
 }
 
 static void thumbWorker() {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
     while (s_thumbThreadRunning.load()) {
         ThumbReq item;
         {
@@ -1030,7 +1073,16 @@ static void thumbWorker() {
             if (it != s_thumbCache.end() && (it->second.ready || it->second.failed || it->second.processing)) continue;
             s_thumbCache[item.path].processing = true;  // claim ownership
         }
-        // 音乐文件: 封面提取（内嵌 → .fcc.json → fcc.jpg）+ 独立 mpv 实例探测时长
+        // 门控：只用一半当前空闲核心
+        if (!acquireThumbSlot()) {
+            std::lock_guard<std::mutex> lk(s_thumbMutex);
+            auto it = s_thumbCache.find(item.path);
+            if (it != s_thumbCache.end()) it->second.processing = false;
+            return;
+        }
+        struct SlotGuard { ~SlotGuard() { releaseThumbSlot(); } } slotGuard;
+
+        // 音乐文件: 封面提取（内嵌 → .fcc.json → fcc.jpg）
         if (ImageList::isMusicFile(utf8ToPath(item.path))) {
             bool ok = false;
             uint8_t* px = nullptr;
@@ -1044,7 +1096,6 @@ static void thumbWorker() {
                 ok = mpv->music_cover_thumbnail(item.path.c_str(), labelArg, item.maxDim,
                                                 &px, &tw, &th, &ow, &oh);
             }
-            // Publish cover first so filmstrip can paint progressively.
             {
                 std::lock_guard<std::mutex> lk(s_thumbMutex);
                 auto& e = s_thumbCache[item.path];
@@ -1062,66 +1113,35 @@ static void thumbWorker() {
                 }
             }
             if (px) free(px);
-            // Duration via temporary libmpv instance (never touches playback handle / no external procs).
-            if (ok && mpv && mpv->probe_duration) {
-                double dur = mpv->probe_duration(item.path.c_str());
-                if (dur > 0.0) {
-                    std::lock_guard<std::mutex> lk(s_thumbMutex);
-                    auto it = s_thumbCache.find(item.path);
-                    if (it != s_thumbCache.end() && it->second.ready)
-                        it->second.durationSec = dur;
-                }
-            }
             continue;
         }
-        // 视频: decodeFileDownsampled 会直接拒绝 A/V（防整文件读入），此处用 ffmpeg 抽首帧。
+        // 视频缩略图：进程内 libmpv 抽一帧
         if (ImageList::isVideoFile(utf8ToPath(item.path))) {
             bool ok = false;
+            uint8_t* px = nullptr;
             int tw = 0, th = 0, ow = 0, oh = 0;
-            std::vector<uint8_t> rgba;
-#ifdef _WIN32
-            PixelData pd = decodeViaFfmpeg(item.path);
-            if (pd.pixels && pd.w > 0 && pd.h > 0) {
-                ow = pd.w; oh = pd.h;
-                int maxDim = item.maxDim > 0 ? item.maxDim : 256;
-                if (pd.w > maxDim || pd.h > maxDim) {
-                    double scale = std::min((double)maxDim / pd.w, (double)maxDim / pd.h);
-                    tw = std::max(1, (int)(pd.w * scale + 0.5));
-                    th = std::max(1, (int)(pd.h * scale + 0.5));
-                    rgba.resize((size_t)tw * th * 4);
-                    thumbResizeBilinear(pd.pixels->data(), pd.w, pd.h,
-                                        rgba.data(), tw, th);
-                } else {
-                    tw = pd.w; th = pd.h;
-                    rgba.assign(pd.pixels->begin(), pd.pixels->end());
-                }
-                ok = true;
+            auto* mpv = PluginHost::instance().mpv();
+            if (mpv && mpv->video_thumbnail) {
+                ok = mpv->video_thumbnail(item.path.c_str(), item.maxDim > 0 ? item.maxDim : 256,
+                                          &px, &tw, &th, &ow, &oh);
             }
-#endif
             {
                 std::lock_guard<std::mutex> lk(s_thumbMutex);
                 auto& e = s_thumbCache[item.path];
                 e.processing = false;
-                if (ok && tw > 0 && th > 0) {
-                    e.pixels = std::move(rgba);
+                if (ok && px && tw > 0 && th > 0) {
+                    size_t sz = (size_t)tw * th * 4;
+                    e.pixels.assign(px, px + sz);
                     e.w = tw; e.h = th;
-                    e.origW = ow; e.origH = oh;
+                    e.origW = ow > 0 ? ow : tw;
+                    e.origH = oh > 0 ? oh : th;
                     e.durationSec = -1.0;
                     e.ready = true;
                 } else {
                     e.failed = true;
                 }
             }
-            auto* mpv = PluginHost::instance().mpv();
-            if (ok && mpv && mpv->probe_duration) {
-                double dur = mpv->probe_duration(item.path.c_str());
-                if (dur > 0.0) {
-                    std::lock_guard<std::mutex> lk(s_thumbMutex);
-                    auto it = s_thumbCache.find(item.path);
-                    if (it != s_thumbCache.end() && it->second.ready)
-                        it->second.durationSec = dur;
-                }
-            }
+            if (px) free(px);
             continue;
         }
         // Decode thumbnail at small size
@@ -1750,6 +1770,22 @@ static void cb_navigate_to(int idx) {
     // Wrap around
     while (idx < 0) idx += n;
     while (idx >= n) idx -= n;
+    // 预览条点未播视频：先异步预读目标，减少下一帧 cold loadFile 卡顿
+    if (media::available() && idx >= 0 && idx < n) {
+        const auto& ent = g_viewer.images.entry(idx);
+        std::string ext = ent.path.extension().string();
+        for (char& c : ext) c = (char)tolower((unsigned char)c);
+        if (ImageList::isVideoFile(ent.path) || ImageList::isMusicFile(ent.path) || ext == ".gif") {
+            double startTime = -1.0;
+            const std::string& src = g_viewer.images.source(idx);
+            if (!ImageList::isMusicFile(ent.path)) {
+                auto it = g_viewer.videoPositions.find(src);
+                if (it != g_viewer.videoPositions.end())
+                    startTime = it->second;
+            }
+            media::prefetch(src, startTime);
+        }
+    }
     g_viewer.deferredNavigateAbs.store(idx, std::memory_order_relaxed);
 }
 static int cb_get_file_count() {
@@ -2370,6 +2406,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         BRIDGE_FN(init);
         BRIDGE_FN(shutdown);
         BRIDGE_FN(load_file);
+        m_mpvFuncs.try_promote = RESOLVE_FN(dll, decltype(m_mpvFuncs.try_promote), "vp_try_promote");
         m_mpvFuncs.prefetch = RESOLVE_FN(dll, decltype(m_mpvFuncs.prefetch), "vp_prefetch");
         m_mpvFuncs.prefetch_clear = RESOLVE_FN(dll, decltype(m_mpvFuncs.prefetch_clear), "vp_prefetch_clear");
         BRIDGE_FN(render_to_fbo);
@@ -2426,6 +2463,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.music_cover_get_none_mode = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_get_none_mode), "vp_music_cover_get_none_mode");
         m_mpvFuncs.music_cover_thumbnail = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_thumbnail), "vp_music_cover_thumbnail");
         m_mpvFuncs.probe_duration = RESOLVE_FN(dll, decltype(m_mpvFuncs.probe_duration), "vp_probe_duration");
+        m_mpvFuncs.video_thumbnail = RESOLVE_FN(dll, decltype(m_mpvFuncs.video_thumbnail), "vp_video_thumbnail");
         // Music lyrics functions
         m_mpvFuncs.music_lyrics_build = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_build), "vp_music_lyrics_build");
         m_mpvFuncs.music_lyrics_has = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_has), "vp_music_lyrics_has");

@@ -86,7 +86,26 @@ local function thumbDrawSize(path, thumbSz, scale)
 end
 
 -- Prefix layout: layoutX[i]=cell left, layoutW[i]=cell width, totalW=sum.
+-- Cache by (fileCount, thumbSz, aspectFingerprint) — avoid O(N) every frame.
+local layoutCache = { n = -1, sz = -1, fp = "", x = nil, w = nil, total = 0 }
+local function layoutFingerprint(fileCount)
+    -- Sample ready thumbs' aspects; changes when new thumbs arrive near viewport
+    local bits = {}
+    local step = math.max(1, math.floor(fileCount / 64))
+    for i = 0, fileCount - 1, step do
+        local path = fcc.get_file_path(i)
+        local a = thumbAspect(path)
+        bits[#bits + 1] = string.format("%.2f", a)
+    end
+    return table.concat(bits, ",")
+end
+
 local function buildLayout(fileCount, thumbSz)
+    local fp = layoutFingerprint(fileCount)
+    if layoutCache.n == fileCount and layoutCache.sz == thumbSz
+       and layoutCache.fp == fp and layoutCache.x then
+        return layoutCache.x, layoutCache.w, layoutCache.total
+    end
     local layoutX, layoutW = {}, {}
     local pos = 0
     for i = 0, fileCount - 1 do
@@ -97,6 +116,12 @@ local function buildLayout(fileCount, thumbSz)
         layoutW[i] = cw
         pos = pos + cw
     end
+    layoutCache.n = fileCount
+    layoutCache.sz = thumbSz
+    layoutCache.fp = fp
+    layoutCache.x = layoutX
+    layoutCache.w = layoutW
+    layoutCache.total = pos
     return layoutX, layoutW, pos
 end
 
@@ -266,7 +291,7 @@ local function requestThumb(path, priority)
     fcc.request_thumbnail(path, THUMB_REQ, priority)
 end
 
-local MAX_POLL = 24
+local MAX_POLL = 12  -- GPU 上传在渲染线程；过大易卡，过小缩略图太慢
 
 local function pollOne(path, now)
     local t = M.thumbs[path]
@@ -287,28 +312,15 @@ local function pollOne(path, now)
     return false
 end
 
--- priorityPaths: optional list of {path=, dist=} sorted nearest-first
+-- 只轮询本帧可见/优先路径，禁止扫整份 thumbOrder（大目录会越滚越卡）
 local function pollThumbs(priorityPaths)
     local polled = 0
     local now = fcc.ui_get_time()
-    local seen = {}
-    if priorityPaths then
-        for i = 1, #priorityPaths do
-            if polled >= MAX_POLL then break end
-            local path = priorityPaths[i].path
-            if path and not seen[path] then
-                seen[path] = true
-                if pollOne(path, now) then polled = polled + 1 end
-            end
-        end
-    end
-    for i = 1, #M.thumbOrder do
+    if not priorityPaths then return end
+    for i = 1, #priorityPaths do
         if polled >= MAX_POLL then break end
-        local path = M.thumbOrder[i]
-        if path and not seen[path] then
-            seen[path] = true
-            if pollOne(path, now) then polled = polled + 1 end
-        end
+        local path = priorityPaths[i].path
+        if path and pollOne(path, now) then polled = polled + 1 end
     end
 end
 
@@ -424,13 +436,13 @@ local function renderFilmstrip()
     local dt      = M.lastTime > 0 and math.min(0.05, now - M.lastTime) or 0.016
     M.lastTime = now
 
-    -- Prefetch a broad band so aspect ratios settle before layout.
+    -- Prefetch a narrow band (was ±8; large video folders overload thumb workers)
     local contentW = winW - 2 * BAR_PAD
     do
         local estCw = thumbSz + THUMB_GAP
         local viewCenterX = M.scrollOffset - M_contentOffset + contentW * 0.5
-        local estFirst = math.max(0, math.floor(M.scrollOffset / estCw) - 8)
-        local estLast  = math.min(fileCount - 1, math.ceil((M.scrollOffset + winW) / estCw) + 8)
+        local estFirst = math.max(0, math.floor(M.scrollOffset / estCw) - 5)
+        local estLast  = math.min(fileCount - 1, math.ceil((M.scrollOffset + winW) / estCw) + 5)
         local pri = requestThumbsCenterFirst(estFirst, estLast, fileCount, nil, nil, viewCenterX)
         pollThumbs(pri)
     end

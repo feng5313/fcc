@@ -62,9 +62,7 @@ static void prefetchNeighborMedia(int preferDir) {
         media::prefetch(path, startTime);
     };
 
-    // 清掉过期预读任务，只保留本轮邻居
-    media::prefetchClear();
-
+    // 不清空整队：预览条快速点选时保留已在飞的目标预读（clear 会打断冷启动预热）
     if (!g_prevSource.empty())
         enqueue(g_prevSource, utf8ToPath(g_prevSource));
 
@@ -131,25 +129,28 @@ void showImage(int idx) {
     // 注意：EOF 状态不保存位置（列表循环切歌时当前文件已播到末尾，
     //       保存末尾位置会导致切回时立即 EOF 无法播放）
     if ((v.isVideo || v.isAnimatedGif) && media::available() && !v.currentSource.empty()) {
-        bool isEof = media::eofReached();
-        double dur = media::duration();
-        double pos = media::position();
-        bool atEnd = isEof || (dur > 0 && pos >= dur - 0.1);
-        if (pos > 0 && !atEnd) {
-            v.videoPositions[v.currentSource] = pos;
-            dbgPrint("[显示图片] 已保存位置 %.2f 至 %s\n", pos, v.currentSource.c_str());
-        } else if (atEnd) {
-            // 接近末尾或 EOF：清除保存的位置，下次从头播放
-            v.videoPositions.erase(v.currentSource);
-            dbgPrint("[显示图片] 文件已到末尾(eof=%d,pos=%.2f,dur=%.2f)，清除保存位置\n",
-                     (int)isEof, pos, dur);
-        }
-        // 仅在真正开始播放后记录暂停状态。加载过渡期 isPaused 不可靠
-        // （此前会把加载中暂停存成用户暂停，导致再切入该视频不播放）。
-        if (media::firstFrameReady())
-            v.videoPaused[v.currentSource] = media::isPaused();
-        else
+        // 异步预读尚未晋升时 player 仍是上一文件，禁止把旧状态写到新 currentSource
+        // （否则会把「暂停」误记到未播视频上，切回去就不自动播放）
+        if (!v.pendingVideoInit) {
+            bool isEof = media::eofReached();
+            double dur = media::duration();
+            double pos = media::position();
+            bool atEnd = isEof || (dur > 0 && pos >= dur - 0.1);
+            if (pos > 0 && !atEnd) {
+                v.videoPositions[v.currentSource] = pos;
+                dbgPrint("[显示图片] 已保存位置 %.2f 至 %s\n", pos, v.currentSource.c_str());
+            } else if (atEnd) {
+                v.videoPositions.erase(v.currentSource);
+                dbgPrint("[显示图片] 文件已到末尾(eof=%d,pos=%.2f,dur=%.2f)，清除保存位置\n",
+                         (int)isEof, pos, dur);
+            }
+            if (media::firstFrameReady())
+                v.videoPaused[v.currentSource] = media::isPaused();
+            else
+                v.videoPaused.erase(v.currentSource);
+        } else {
             v.videoPaused.erase(v.currentSource);
+        }
         media::setPaused(true);
         dbgPrint("[显示图片] 已暂停视频音频 %s\n", v.currentSource.c_str());
     }
@@ -227,19 +228,28 @@ void showImage(int idx) {
                 dbgPrint("[显示图片] media::init 失败\n");
                 return;
             }
-            // 全局默认 loop-file=inf，不需要预设 false。
-            // 面板会在首次渲染时根据 s_loopMode 正确设置循环模式。
             media::setVolume(v.videoVolume);
             v.mediaInitialized = true;
             dbgPrint("[显示图片] 媒体播放器已初始化（持久）\n");
         }
 
-        if (!media::loadFile(newSource, startTime, startPaused)) {
-            v.images.entry(idx).loadFailed = true;
-            dbgPrint("[显示图片] loadFile 失败: %s\n", newSource.c_str());
-            return;
+        // UI 线程禁止 cold loadFile：Ready 则秒切，否则只排队异步预读
+        bool promoted = media::tryPromote(newSource, startTime, startPaused);
+        if (!promoted) {
+            media::prefetch(newSource, startTime);
+            v.pendingVideoInit = true;
+            v.pendingVideoPath = newSource;
+            v.pendingVideoStartTime = startTime;
+            v.pendingVideoStartPaused = startPaused;
+            v.pendingVideoIsVideo = isVideo;
+            v.pendingVideoIsGif = isGif;
+            dbgPrint("[显示图片] 媒体异步预读中: %s\n", newSource.c_str());
+        } else {
+            v.pendingVideoInit = false;
+            v.pendingVideoPath.clear();
+            dbgPrint("[显示图片] 媒体秒切(promote): %s\n", newSource.c_str());
         }
-        // 不清除旧纹理/尺寸 — 保留上一张画面显示，等媒体首帧就绪后原子切换
+        // 保留上一帧画面，等新视频首帧就绪
         v.currentSource = newSource;
         v.images.entry(idx).loadFailed = false;
         v.imageDownsampled = false;
@@ -249,23 +259,18 @@ void showImage(int idx) {
         v.videoFullscreen = false;
         v.displayMode = 0;
         v.needsUpdate = true;
-        dbgPrint("[显示图片] 媒体 loadFile: %s (music=%d)\n", newSource.c_str(), (int)isMusic);
-        // 音乐模式：构建封面图片列表
-        if (isMusic) {
+        if (isMusic && promoted) {
             media::musicCoverBuild(newSource);
             media::musicLyricsBuild(newSource);
-            // 封面列表就绪后立即同步 overlay key（线框/物理参数绑定）
             syncMusicOverlayKey();
-            // 封面帧到达前先给出占位尺寸（默认封面 16:9），避免歌词按 baseH=0
-            // 画在屏幕正中，真实封面到达后 applyMusicCoverSize 会校正并保持底部不动。
-            if (v.baseH < 1.0f) {
-                float maxW = v.musicFullscreen ? (float)v.screenW
-                                               : (float)v.screenW * 0.95f;
-                if (maxW < 1.0f) maxW = (float)g_config.musicCoverWidth;
-                if (v.baseW < 1.0f)
-                    v.baseW = std::min((float)g_config.musicCoverWidth, maxW);
-                v.baseH = v.baseW * 9.0f / 16.0f;
-            }
+        }
+        if (isMusic && v.baseH < 1.0f) {
+            float maxW = v.musicFullscreen ? (float)v.screenW
+                                           : (float)v.screenW * 0.95f;
+            if (maxW < 1.0f) maxW = (float)g_config.musicCoverWidth;
+            if (v.baseW < 1.0f)
+                v.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+            v.baseH = v.baseW * 9.0f / 16.0f;
         }
     } else {
         // 切到静止图：先释放 keep-open 文件与 AO（仅 pause 会留下音频设备），
@@ -369,6 +374,34 @@ void showImageSkipSmall(int direction) {
     s_lastNavDir = (direction >= 0) ? 1 : -1;
     int n = (int)g_viewer.images.size();
     int nextIdx = ((g_viewer.images.currentIndex() + direction) % n + n) % n;
+    showImage(nextIdx);
+}
+
+void showImageFirst() {
+    if (g_viewer.images.empty()) return;
+    if (g_viewer.images.currentIndex() == 0) return;
+    s_lastNavDir = -1;
+    showImage(0);
+}
+
+void showImageLast() {
+    if (g_viewer.images.empty()) return;
+    const int last = (int)g_viewer.images.size() - 1;
+    if (g_viewer.images.currentIndex() == last) return;
+    s_lastNavDir = 1;
+    showImage(last);
+}
+
+void showImagePage(int direction) {
+    if (g_viewer.images.empty()) return;
+    const int n = (int)g_viewer.images.size();
+    const int step = std::max(1, n / 10);
+    const int cur = g_viewer.images.currentIndex();
+    int nextIdx = cur + (direction >= 0 ? step : -step);
+    if (nextIdx < 0) nextIdx = 0;
+    if (nextIdx >= n) nextIdx = n - 1;
+    if (nextIdx == cur) return;
+    s_lastNavDir = (direction >= 0) ? 1 : -1;
     showImage(nextIdx);
 }
 
@@ -641,9 +674,6 @@ void tryCompletePendingVideo() {
     }
     if (!plugins().mpvAvailable()) return;  // MPV仍在加载中
 
-    // MPV已就绪，完成视频初始化
-    dbgPrint("[视频] MPV插件已就绪，完成延迟视频初始化: %s\n", v.pendingVideoPath.c_str());
-
     if (!v.mediaInitialized) {
 #ifdef FCC_USE_DX11
         if (!media::init(true)) {
@@ -654,31 +684,27 @@ void tryCompletePendingVideo() {
             dbgPrint("[视频] 延迟初始化失败: media::init 失败\n");
             return;
         }
-        // 全局默认 loop-file=inf，不需要预设 false。
-        // 面板会在首次渲染时根据 s_loopMode 正确设置循环模式。
         media::setVolume(v.videoVolume);
         v.mediaInitialized = true;
         dbgPrint("[视频] 媒体播放器已初始化（延迟）\n");
     }
 
-    if (!media::loadFile(v.pendingVideoPath, v.pendingVideoStartTime, v.pendingVideoStartPaused)) {
-        dbgPrint("[视频] 延迟 loadFile 失败: %s\n", v.pendingVideoPath.c_str());
-    }
+    // 只尝试晋升 Ready 槽，绝不在主线程 cold load（避免卡预览条滚动）
+    media::prefetch(v.pendingVideoPath, v.pendingVideoStartTime);
+    if (!media::tryPromote(v.pendingVideoPath, v.pendingVideoStartTime, v.pendingVideoStartPaused))
+        return;
 
+    dbgPrint("[视频] 异步预读完成并晋升: %s\n", v.pendingVideoPath.c_str());
     v.isVideo = v.pendingVideoIsVideo;
     v.isAnimatedGif = v.pendingVideoIsGif;
-    // 音乐状态保持不变（已由showImage设置）
     v.videoFullscreen = false;
     v.displayMode = 0;
     v.needsUpdate = true;
     v.pendingVideoInit = false;
     v.pendingVideoPath.clear();
-    dbgPrint("[视频] 延迟视频初始化完成\n");
-    // 音乐模式：构建封面图片列表
     if (v.isMusic) {
         media::musicCoverBuild(v.currentSource);
         media::musicLyricsBuild(v.currentSource);
-        // 封面列表构建完成，同步 overlay key（首次加载时正确设置线框数据源）
         syncMusicOverlayKey();
         if (v.baseH < 1.0f) {
             float maxW = v.musicFullscreen ? (float)v.screenW

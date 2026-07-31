@@ -160,84 +160,12 @@ static bool decodeViaWIC(const uint8_t* data, size_t size,
 #endif // _WIN32
 
 // ============================================================================
-// ffmpeg 管道解码 — 终极回退方案
-// 支持所有 ffmpeg 支持的格式: WebP, TIFF, PCX, HEIF, AVIF 等
-// ============================================================================
-#ifdef _WIN32
-static bool decodeViaFfmpegFile(const std::string& path,
-                                std::vector<uint8_t>& outRGBA, int& outW, int& outH) {
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return false;
-    std::wstring wpath(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-
-    SECURITY_ATTRIBUTES sa = {}; sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE;
-
-    // 1. ffprobe 获取尺寸
-    std::wstring cmdProbe = L"ffprobe.exe -v error -select_streams v:0 "
-                            L"-show_entries stream=width,height -of csv=p=0 \"";
-    cmdProbe += wpath + L"\"";
-
-    HANDLE hRd, hWr;
-    CreatePipe(&hRd, &hWr, &sa, 0);
-    SetHandleInformation(hRd, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW si = {}; si.cb = sizeof(si);
-    si.hStdOutput = hWr; si.dwFlags = STARTF_USESTDHANDLES;
-    PROCESS_INFORMATION pi = {};
-    BOOL ok = CreateProcessW(nullptr, cmdProbe.data(), nullptr, nullptr, TRUE,
-                             CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(hWr);
-    if (!ok) { CloseHandle(hRd); return false; }
-
-    char probeOut[4096] = {};
-    DWORD rd;
-    ReadFile(hRd, probeOut, sizeof(probeOut) - 1, &rd, nullptr);
-    WaitForSingleObject(pi.hProcess, 2000);
-    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(hRd);
-
-    int w = 0, h = 0;
-    if (sscanf(probeOut, "%d,%d", &w, &h) < 2 || w <= 0 || h <= 0) return false;
-
-    // 2. ffmpeg 解码为 RGBA raw
-    std::wstring cmdFF = L"ffmpeg.exe -i \"" + wpath +
-                         L"\" -vframes 1 -f rawvideo -pix_fmt rgba -loglevel error -";
-    CreatePipe(&hRd, &hWr, &sa, 0);
-    SetHandleInformation(hRd, HANDLE_FLAG_INHERIT, 0);
-    si = {}; si.cb = sizeof(si);
-    si.hStdOutput = hWr; si.dwFlags = STARTF_USESTDHANDLES;
-    pi = {};
-    ok = CreateProcessW(nullptr, cmdFF.data(), nullptr, nullptr, TRUE,
-                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(hWr);
-    if (!ok) { CloseHandle(hRd); return false; }
-
-    size_t need = (size_t)w * h * 4;
-    outRGBA.resize(need);
-    size_t got = 0;
-    while (got < need) {
-        DWORD chunkRd;
-        if (!ReadFile(hRd, outRGBA.data() + got, (DWORD)(need - got), &chunkRd, nullptr)
-            || chunkRd == 0) break;
-        got += chunkRd;
-    }
-    WaitForSingleObject(pi.hProcess, 2000);
-    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(hRd);
-
-    if (got != need) { outRGBA.clear(); return false; }
-
-    outW = w; outH = h;
-    pluginLog("[MusicCover] ffmpeg 解码成功: %dx%d (%s)\n", w, h, path.c_str());
-    return true;
-}
-#endif // _WIN32
-
-// ============================================================================
-// 统一图像字节解码器: stb_image → WIC → ffmpeg(tempfile)
+// 统一图像字节解码器: stb_image → WIC（无 ffmpeg）
 // data/size: 原始图像字节 (JPEG, PNG, WebP, TIFF, BMP, GIF 等)
-// filePath: 可选，DIRECTORY_FILE 时用于 ffmpeg 直接读取文件 (避免 temp)
+// filePath: 保留参数以兼容调用方（现已不使用外部进程）
 // ============================================================================
 static bool decodeImageData(const uint8_t* data, size_t size,
-                            const std::string& filePath,
+                            const std::string& /*filePath*/,
                             std::vector<uint8_t>& outRGBA, int& outW, int& outH) {
     // 1. stb_image (JPEG, PNG, BMP, GIF, PSD, TGA, HDR, PNM, PIC)
     {
@@ -255,34 +183,6 @@ static bool decodeImageData(const uint8_t* data, size_t size,
 #ifdef _WIN32
     if (decodeViaWIC(data, size, outRGBA, outW, outH))
         return true;
-#endif
-
-    // 3. ffmpeg (终极回退 — 支持一切)
-#ifdef _WIN32
-    if (!filePath.empty()) {
-        // DIRECTORY_FILE: ffmpeg 直接读文件
-        if (decodeViaFfmpegFile(filePath, outRGBA, outW, outH))
-            return true;
-    } else {
-        // EMBEDDED: 写临时文件后用 ffmpeg 解码
-        wchar_t tmpDir[MAX_PATH];
-        GetTempPathW(MAX_PATH, tmpDir);
-        wchar_t tmpFile[MAX_PATH];
-        GetTempFileNameW(tmpDir, L"cover", 0, tmpFile);
-        FILE* tf = nullptr;
-        std::wstring wtmp(tmpFile);
-        tf = _wfopen(wtmp.c_str(), L"wb");
-        if (tf) {
-            fwrite(data, 1, size, tf);
-            fclose(tf);
-            int ulen = WideCharToMultiByte(CP_UTF8, 0, tmpFile, -1, nullptr, 0, nullptr, nullptr);
-            std::string utf8Path(ulen - 1, 0);
-            WideCharToMultiByte(CP_UTF8, 0, tmpFile, -1, utf8Path.data(), ulen, nullptr, nullptr);
-            bool ok = decodeViaFfmpegFile(utf8Path, outRGBA, outW, outH);
-            _wremove(wtmp.c_str());
-            if (ok) return true;
-        }
-    }
 #endif
 
     return false;
@@ -728,7 +628,7 @@ void MusicCover::buildDirectory(const std::string& musicPath) {
         item.filePath = pathToUtf8(imgPath);
         item.itemLabel = imgPath.filename().string();
         // 立即预解码验证：避免后续 navigate/select 时在主线程惰性解码，
-        // 防止 WIC COM 创建/ffmpeg 管道子进程阻塞主线程导致卡住十几秒。
+        // 防止 WIC COM 创建阻塞主线程导致卡住。
         if (ensureDecoded(item)) {
             m_items.push_back(std::move(item));
             validCount++;

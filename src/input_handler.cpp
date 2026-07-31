@@ -819,6 +819,14 @@ static void processRawInputImpl() {
               showImageSkipSmall(1);
             } else if (action == "prev_image") {
               showImageSkipSmall(-1);
+            } else if (action == "first_image") {
+              showImageFirst();
+            } else if (action == "last_image") {
+              showImageLast();
+            } else if (action == "page_up_image") {
+              showImagePage(-1);
+            } else if (action == "page_down_image") {
+              showImagePage(1);
             } else if (action == "video_seek_fwd" &&
                        (g_viewer.isVideo || g_viewer.isAnimatedGif ||
                         g_viewer.isMusic)) {
@@ -1129,7 +1137,9 @@ static void processKeyboard(double curTime) {
           keybinds().executePluginAction(action);
         continue;
       }
-      if (action == "next_image" || action == "prev_image") {
+      if (action == "next_image" || action == "prev_image" ||
+          action == "first_image" || action == "last_image" ||
+          action == "page_up_image" || action == "page_down_image") {
         deferredNav = action; // 延迟到循环结束后执行
         continue;
       }
@@ -1476,6 +1486,14 @@ static void processKeyboard(double curTime) {
         showImageSkipSmall(1);
       else if (deferredNav == "prev_image")
         showImageSkipSmall(-1);
+      else if (deferredNav == "first_image")
+        showImageFirst();
+      else if (deferredNav == "last_image")
+        showImageLast();
+      else if (deferredNav == "page_up_image")
+        showImagePage(-1);
+      else if (deferredNav == "page_down_image")
+        showImagePage(1);
     }
   }
 
@@ -1487,6 +1505,7 @@ static void processKeyboard(double curTime) {
     // 需要长按repeat的action集合
     auto isRepeatable = [](const std::string &action) -> bool {
       return action == "next_image" || action == "prev_image" ||
+             action == "page_up_image" || action == "page_down_image" ||
              action == "zoom_in" || action == "zoom_out" ||
              action == "nudge_left" || action == "nudge_right" ||
              action == "nudge_up" || action == "nudge_down" ||
@@ -1494,6 +1513,7 @@ static void processKeyboard(double curTime) {
              action == "video_speed_up" || action == "video_speed_dn" ||
              action == "rotate_cw_fine" || action == "rotate_ccw_fine";
       // 注意: 插件动作(toggle类)默认不可repeat — 避免Enter键疯狂抖动
+      // first/last 到端即止，不参与长按重复
     };
 
     // 用于长按repeat的状态
@@ -1560,6 +1580,10 @@ static void processKeyboard(double curTime) {
               showImageSkipSmall(1);
             else if (action == "prev_image")
               showImageSkipSmall(-1);
+            else if (action == "page_up_image")
+              showImagePage(-1);
+            else if (action == "page_down_image")
+              showImagePage(1);
             else if (action == "zoom_in") {
               float step = g_config.keyboardZoomFactor;
               if (ctrl)

@@ -107,10 +107,13 @@ public:
     // Metadata: get lyrics from embedded metadata tags
     std::string getLyricsMetadata();
 
-    // Lightweight independent mpv instance: demux only, no render/audio output.
+    // Probe duration via temporary demux-only libmpv (no external processes).
     // Safe to call from worker threads; does not touch any VideoPlayer instance.
-    // Returns duration in seconds, or <0 on failure.
     static double probeDuration(const std::string& path);
+    // Extract one video frame via temporary SW libmpv (no external ffmpeg)
+    static bool extractVideoThumb(const std::string& path, int maxDim,
+                                  std::vector<uint8_t>& outRgba,
+                                  int& outW, int& outH, int& outOrigW, int& outOrigH);
 
     // IMMNotificationClient 回调入口（任意线程）
     void notifyAudioDeviceChanged();

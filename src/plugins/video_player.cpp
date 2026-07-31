@@ -689,6 +689,7 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             } else {
                 // Explicitly unpause: when transitioning from keep-open EOF state,
                 // mpv may inherit the paused state. Force unpause to start playback.
+                // 若主线程已 setPaused(false) 清掉 pendingPause，此处也会解暂停，保证自动播放。
                 paused = false; int flag=0; mpv_set_property(mpv,"pause",MPV_FORMAT_FLAG,&flag);
                 dbgPrint("[视频] FILE_LOADED: 强制取消暂停（确保新文件开始播放）\n");
             }
@@ -892,6 +893,9 @@ void VideoPlayer::togglePause() { setPaused(!m_paused); }
 
 void VideoPlayer::setPaused(bool paused) {
     m_paused = paused;
+    // 清除 pending：预读槽 loadFile(paused=true) 后若已晋升并 setPaused(false)，
+    // 迟到的 FILE_LOADED 不得再按 pendingPause 把画面冻住。
+    m_pendingPause = paused;
     if (!m_mpv) return;
     int flag = paused ? 1 : 0;
     mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &flag);
@@ -1137,4 +1141,108 @@ double VideoPlayer::probeDuration(const std::string& path) {
     if (duration > 0.0 && std::isfinite(duration))
         return duration;
     return -1.0;
+}
+
+bool VideoPlayer::extractVideoThumb(const std::string& path, int maxDim,
+                                    std::vector<uint8_t>& outRgba,
+                                    int& outW, int& outH, int& outOrigW, int& outOrigH) {
+    outW = outH = outOrigW = outOrigH = 0;
+    outRgba.clear();
+    if (path.empty() || maxDim <= 0) return false;
+
+    mpv_handle* mpv = mpv_create();
+    if (!mpv) return false;
+
+    mpv_set_option_string(mpv, "vo", "libmpv");
+    mpv_set_option_string(mpv, "ao", "null");
+    mpv_set_option_string(mpv, "pause", "yes");
+    mpv_set_option_string(mpv, "idle", "yes");
+    mpv_set_option_string(mpv, "terminal", "no");
+    mpv_set_option_string(mpv, "osc", "no");
+    mpv_set_option_string(mpv, "osd-bar", "no");
+    mpv_set_option_string(mpv, "config", "no");
+    mpv_set_option_string(mpv, "load-scripts", "no");
+    mpv_set_option_string(mpv, "keep-open", "yes");
+    mpv_set_option_string(mpv, "loop-file", "no");
+    mpv_set_option_string(mpv, "msg-level", "all=no");
+    mpv_set_option_string(mpv, "hwdec", "no");
+    mpv_set_option_string(mpv, "cache", "no");
+    mpv_set_option_string(mpv, "demuxer-readahead-secs", "0");
+    mpv_set_option_string(mpv, "vd-lavc-threads", "1");
+
+    if (mpv_initialize(mpv) < 0) {
+        mpv_destroy(mpv);
+        return false;
+    }
+
+    mpv_render_context* ctx = nullptr;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
+        {MPV_RENDER_PARAM_INVALID, nullptr}
+    };
+    if (mpv_render_context_create(&ctx, mpv, params) < 0 || !ctx) {
+        mpv_terminate_destroy(mpv);
+        return false;
+    }
+
+    const char* cmd[] = {"loadfile", path.c_str(), "replace", nullptr};
+    if (mpv_command(mpv, cmd) < 0) {
+        mpv_render_context_free(ctx);
+        mpv_terminate_destroy(mpv);
+        return false;
+    }
+
+    int64_t fw = 0, fh = 0;
+    bool gotFrame = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    while (std::chrono::steady_clock::now() < deadline) {
+        mpv_event* ev = mpv_wait_event(mpv, 0.05);
+        if (ev->event_id == MPV_EVENT_SHUTDOWN || ev->event_id == MPV_EVENT_END_FILE)
+            break;
+
+        if (fw <= 0 || fh <= 0) {
+            mpv_get_property(mpv, "width", MPV_FORMAT_INT64, &fw);
+            mpv_get_property(mpv, "height", MPV_FORMAT_INT64, &fh);
+        }
+        if (fw <= 0 || fh <= 0) continue;
+
+        uint64_t flags = mpv_render_context_update(ctx);
+        if (!(flags & MPV_RENDER_UPDATE_FRAME)) continue;
+
+        outOrigW = (int)fw;
+        outOrigH = (int)fh;
+        int tw = (int)fw, th = (int)fh;
+        if (tw > maxDim || th > maxDim) {
+            const double s = std::min((double)maxDim / tw, (double)maxDim / th);
+            tw = std::max(1, (int)(tw * s + 0.5));
+            th = std::max(1, (int)(th * s + 0.5));
+        }
+
+        outRgba.assign((size_t)tw * th * 4, 0);
+        int swSize[2] = {tw, th};
+        const char* swFormat = "rgba";
+        size_t swStride = (size_t)tw * 4;
+        mpv_render_param renderParams[] = {
+            {MPV_RENDER_PARAM_SW_SIZE, swSize},
+            {MPV_RENDER_PARAM_SW_FORMAT, (void*)swFormat},
+            {MPV_RENDER_PARAM_SW_STRIDE, &swStride},
+            {MPV_RENDER_PARAM_SW_POINTER, outRgba.data()},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        if (mpv_render_context_render(ctx, renderParams) >= 0) {
+            mpv_render_context_report_swap(ctx);
+            outW = tw;
+            outH = th;
+            gotFrame = true;
+        }
+        break;
+    }
+
+    mpv_render_context_free(ctx);
+    mpv_terminate_destroy(mpv);
+    if (!gotFrame) {
+        outRgba.clear();
+        return false;
+    }
+    return true;
 }

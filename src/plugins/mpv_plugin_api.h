@@ -27,6 +27,8 @@ void vp_shutdown(VideoPluginHandle* handle);
 
 // ---- File operations ----
 bool vp_load_file(VideoPluginHandle* handle, const char* path, double startTime, bool startPaused);
+// 仅当预读槽 Ready 时晋升；绝不在调用线程做 cold load（供 UI/导航用）
+bool vp_try_promote(VideoPluginHandle* handle, const char* path, double startTime, bool startPaused);
 // Prefetch next/prev media on standby instances (async). Each slot only
 // demuxes ~3 seconds around the resume/playhead position.
 void vp_prefetch(VideoPluginHandle* handle, const char* path, double startTime);
@@ -136,6 +138,12 @@ bool vp_music_cover_thumbnail(const char* musicPath, const char* savedLabel, int
 // Does not touch any playback VideoPlayer. Thread-safe across concurrent probes.
 // Returns seconds, or <0 on failure. Never spawns external processes.
 double vp_probe_duration(const char* path);
+
+// Extract one video frame for filmstrip thumbs via temporary SW libmpv.
+// Never spawns ffmpeg/ffprobe. Caller must free(*outPx) on success.
+bool vp_video_thumbnail(const char* path, int maxDim,
+                        uint8_t** outPx, int* outW, int* outH,
+                        int* outOrigW, int* outOrigH);
 
 // ---- Music lyrics ----
 // Build lyrics for a music file (tries LRC file then embedded metadata)

@@ -368,7 +368,10 @@ static bool promoteSlot(VideoPluginHandle* h, int toIdx, double startTime, bool 
     to->markFileChanged();
     // 预读槽若已停在续播点，禁止再 exact seek（否则卡几秒才动）
     applyResumePosition(to, startTime, false);
+    // 预读以 pause 加载；晋升时必须清 pending 并应用用户期望的播放态
     to->setPaused(startPaused);
+    if (!startPaused)
+        to->setPaused(false); // 再刷一次，覆盖可能并发的 FILE_LOADED
 
     // 降级槽保留切出点附近 ~3 秒内容，便于来回切换
     h->slots[demotedIdx].path = from->currentPath();
@@ -485,6 +488,10 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
 }
 
 static void prefetchWorkerMain(VideoPluginHandle* h) {
+#ifdef _WIN32
+    // 低于 UI，但高于 IDLE，避免预读太慢导致切过去一直停在上一帧
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
     while (!h->workerStop.load(std::memory_order_acquire)) {
         PrefetchReq req;
         {
@@ -682,6 +689,28 @@ bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool
         return false;
     } catch (...) {
         dbgPrint("[插件] vp_load_file 未知异常\n");
+        return false;
+    }
+}
+
+bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bool startPaused) {
+    if (!h || !h->player || !path) return false;
+    try {
+        s_activeHandle = h;
+        std::lock_guard<std::mutex> lk(h->poolMu);
+        if (h->player && h->player->currentPath() == path) {
+            applyResumePosition(h->player, startTime, false);
+            h->player->setPaused(startPaused);
+            if (!startPaused) h->player->setPaused(false);
+            h->slots[h->activeIdx].path = path;
+            h->touch(h->activeIdx);
+            return true;
+        }
+        int hit = findSlotByPathLocked(h, path, false, true);
+        if (hit >= 0 && promoteSlot(h, hit, startTime, startPaused))
+            return true;
+        return false;
+    } catch (...) {
         return false;
     }
 }
@@ -999,6 +1028,34 @@ double vp_probe_duration(const char* path) {
         return VideoPlayer::probeDuration(path);
     } catch (...) {
         return -1.0;
+    }
+}
+
+bool vp_video_thumbnail(const char* path, int maxDim,
+                        uint8_t** outPx, int* outW, int* outH,
+                        int* outOrigW, int* outOrigH) {
+    if (outPx) *outPx = nullptr;
+    if (outW) *outW = 0;
+    if (outH) *outH = 0;
+    if (outOrigW) *outOrigW = 0;
+    if (outOrigH) *outOrigH = 0;
+    if (!path || !path[0] || maxDim <= 0 || !outPx || !outW || !outH) return false;
+    try {
+        std::vector<uint8_t> rgba;
+        int w = 0, h = 0, ow = 0, oh = 0;
+        if (!VideoPlayer::extractVideoThumb(path, maxDim, rgba, w, h, ow, oh) || rgba.empty())
+            return false;
+        uint8_t* buf = (uint8_t*)malloc(rgba.size());
+        if (!buf) return false;
+        memcpy(buf, rgba.data(), rgba.size());
+        *outPx = buf;
+        *outW = w;
+        *outH = h;
+        if (outOrigW) *outOrigW = ow;
+        if (outOrigH) *outOrigH = oh;
+        return true;
+    } catch (...) {
+        return false;
     }
 }
 

@@ -44,6 +44,14 @@ inline bool loadFile(const std::string& path, double startTime = -1.0, bool star
     return vf && vh && vf->load_file ? vf->load_file(vh, path.c_str(), startTime, startPaused) : false;
 }
 
+/// 仅 Ready 预读槽秒切；失败则返回 false（调用方应 prefetch + 异步等待，勿在 UI 线程 cold load）
+inline bool tryPromote(const std::string& path, double startTime = -1.0, bool startPaused = false) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->try_promote || path.empty()) return false;
+    return mpv->try_promote((VideoPluginHandle*)vh, path.c_str(), startTime, startPaused);
+}
+
 /// Warm standby mpv instance(s) with neighbor media (paused, resume pos).
 /// Each slot only demuxes ~3s around the resume point. Pool grows by free RAM.
 inline void prefetch(const std::string& path, double startTime = -1.0) {
