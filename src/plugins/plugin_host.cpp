@@ -884,18 +884,11 @@ static bool cb_delete_file(const char* path) {
     if (!path) return false;
     std::string spath(path);
 
-    // If deleting the currently open media, release mpv's file handle first.
-    // Otherwise SHFileOperation can block indefinitely on a locked file.
-    if ((g_viewer.isMusic || g_viewer.isVideo) && g_viewer.currentSource == spath) {
-        auto* mpv = PluginHost::instance().mpv();
-        auto* vh = (VideoPluginHandle*)PluginHost::instance().videoHandle();
-        if (mpv && mpv->stop && vh) {
-            mpv->stop(vh);
+    // 删除前释放活跃与预读槽对该文件的句柄（预览条开启时尤其必要）
+    media::releasePath(spath);
 #ifdef _WIN32
-            Sleep(50);
+    Sleep(50);
 #endif
-        }
-    }
 
 #ifdef _WIN32
     int wlen = MultiByteToWideChar(CP_UTF8, 0, spath.c_str(), -1, nullptr, 0);
@@ -1462,6 +1455,11 @@ static int cb_remove_file_from_list(const char* path) {
         if (g_viewer.images.source(i) == spath) { targetIdx = i; break; }
     }
     if (targetIdx < 0) return 0;
+    // 删除当前项时清 currentSource，避免 showImage 因下标未变而跳过加载
+    if (targetIdx == g_viewer.images.currentIndex()) {
+        g_viewer.currentSource.clear();
+        g_viewer.dimsLoaded = false;
+    }
     int newIdx = g_viewer.images.removeAt(targetIdx);
     if (g_viewer.images.empty()) {
         g_viewer.shouldExit = true;  // no files left — exit program

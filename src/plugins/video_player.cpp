@@ -268,9 +268,17 @@ void VideoPlayer::setDemuxerProfile(bool playback) {
     char maxBuf[32], backBuf[32];
     snprintf(maxBuf, sizeof(maxBuf), "%zu", m_demuxBudgetBytes);
     snprintf(backBuf, sizeof(backBuf), "%zu", back);
+
+    // 与渲染线程互斥：否则 promote/demote 时改 demux 属性会崩
+    std::lock_guard<std::mutex> gate(m_mpvGate);
+    const bool restart = m_renderThreadRunning.load(std::memory_order_relaxed);
+    if (restart)
+        stopRenderThread();
     mpv_set_property_string(m_mpv, "demuxer-readahead-secs", playback ? "5" : "2");
     mpv_set_property_string(m_mpv, "demuxer-max-bytes", maxBuf);
     mpv_set_property_string(m_mpv, "demuxer-max-back-bytes", backBuf);
+    if (restart && m_mpv)
+        startRenderThread();
     if (!playback)
         m_cachedDemuxBytes.store(m_demuxBudgetBytes, std::memory_order_relaxed);
 }
@@ -482,15 +490,18 @@ void VideoPlayer::refreshMemoryEstimateFromMpv() {
 
 void VideoPlayer::shutdown() {
     stopAudioDeviceWatch();
-    stopRenderThread();
-    if (m_mpvGl) {
-        mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
-        mpv_render_context_free(m_mpvGl);
-        m_mpvGl = nullptr;
-    }
-    if (m_mpv) {
-        mpv_terminate_destroy(m_mpv);
-        m_mpv = nullptr;
+    {
+        std::lock_guard<std::mutex> gate(m_mpvGate);
+        stopRenderThread();
+        if (m_mpvGl) {
+            mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+            mpv_render_context_free(m_mpvGl);
+            m_mpvGl = nullptr;
+        }
+        if (m_mpv) {
+            mpv_terminate_destroy(m_mpv);
+            m_mpv = nullptr;
+        }
     }
     for (int i = 0; i < 3; ++i) {
         m_frames[i].pixels.clear();
@@ -637,10 +648,19 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     m_hasVideo = false; m_hasAudio = false; m_speed = 1.0;
     m_eofReached = false;
     m_currentPath = path;
+    m_pendingVolume.store(-1, std::memory_order_relaxed);
+    m_pendingPauseCmd.store(-1, std::memory_order_relaxed);
+    m_pendingStop.store(false, std::memory_order_relaxed);
     // 丢弃上一文件遗留的 SW 帧，避免预读晋升瞬间闪旧画面
     m_latestReady.store(-1, std::memory_order_release);
     m_frameVersion.store(0, std::memory_order_release);
     m_consumedVersion.store(0, std::memory_order_release);
+
+    // 渲染线程持有同一 mpv：主线程/预读线程必须先停线程再 loadfile（Del 后切下一项尤甚）
+    std::lock_guard<std::mutex> gate(m_mpvGate);
+    const bool restart = m_renderThreadRunning.load(std::memory_order_relaxed);
+    if (restart)
+        stopRenderThread();
 
     // 先静音再操作 pause/loadfile：keep-open 旧文件解暂停与 AO 重配的噪音都被压住
     m_volumeMutedForLoad = true;
@@ -657,6 +677,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
         m_volumeMutedForLoad = false;
         m_currentPath.clear();
         dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err));
+        // 失败也保持线程停着（与 stop 一致）；有画面需求时由下次成功 load 拉起
         return false;
     }
 
@@ -670,6 +691,10 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
 
     // loop-file 由 FILE_LOADED 事件处理器设置（mpv 加载新文件后的可靠时机）。
     // m_loop 由面板的 setLoop() 调用提前设置好正确值。
+
+    // stop() 后渲染线程是停的；load 成功必须拉起（含冷启动首次）
+    if (m_mpv && m_mpvGl)
+        startRenderThread();
 
     m_needRender.store(true); m_fileChanged = true;
     return true;
@@ -689,11 +714,15 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             fileLoaded = true;
             // 清除残留的 EOF 状态（防止上一首的 eof-reached 导致误触发切换）
             eofReached = false;
-            // 先恢复音量再解暂停，避免加载过渡期的 AO 爆音被听见
+            // 先恢复音量再解暂停；待命槽保持输出静音（勿用 setVolume(0) 抹掉用户音量）
             if (self) {
                 self->m_volumeMutedForLoad = false;
+                int vol = self->m_outputMuted ? 0 : self->m_volume;
+                const int pending = self->m_pendingVolume.load(std::memory_order_acquire);
+                if (pending >= 0)
+                    vol = pending;
                 char volStr[16];
-                snprintf(volStr, sizeof(volStr), "%d", self->m_volume);
+                snprintf(volStr, sizeof(volStr), "%d", vol);
                 mpv_set_property_string(mpv, "volume", volStr);
             }
             if (pendingPause) {
@@ -765,8 +794,11 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             }
         }
     }
-    if (self)
+    if (self) {
+        // 在 FILE_LOADED 之后刷：晋升时 applyVolumeNow 的 pending 覆盖加载期恢复值
+        self->flushPendingControls();
         self->flushPendingAoReload();
+    }
 }
 
 bool VideoPlayer::renderToFBO(unsigned int fbo, int w, int h) {
@@ -855,59 +887,120 @@ bool VideoPlayer::copyLatestSW(uint8_t* outPixels, int* outW, int* outH) {
     return true;
 }
 
+void VideoPlayer::queueMpvVolume(int mpvVol) {
+    mpvVol = std::max(0, std::min(100, mpvVol));
+    m_pendingVolume.store(mpvVol, std::memory_order_release);
+    kickPendingControls();
+}
+
+void VideoPlayer::kickPendingControls() {
+    m_needRender.store(true, std::memory_order_release);
+    // stop() 后渲染线程故意不拉起：此时主线程可在 gate 下直接 flush，
+    // 避免面板 setLoop 等与「空转渲染线程」并发撞 mpv。
+    if (!m_renderThreadRunning.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> gate(m_mpvGate);
+        if (!m_renderThreadRunning.load(std::memory_order_relaxed))
+            flushPendingControls();
+    }
+}
+
+void VideoPlayer::flushPendingControls() {
+    if (!m_mpv) return;
+    if (m_pendingStop.exchange(false, std::memory_order_acq_rel)) {
+        const char* cmd[] = {"stop", nullptr};
+        mpv_command(m_mpv, cmd);
+        m_fileLoaded = false;
+        m_firstFrameReady = false;
+        m_paused = true;
+        m_volumeMutedForLoad = false;
+        m_currentPath.clear();
+        m_latestReady.store(-1, std::memory_order_release);
+    }
+    int vol = m_pendingVolume.exchange(-1, std::memory_order_acq_rel);
+    if (vol >= 0) {
+        char volStr[16];
+        snprintf(volStr, sizeof(volStr), "%d", vol);
+        mpv_set_property_string(m_mpv, "volume", volStr);
+    }
+    int pauseCmd = m_pendingPauseCmd.exchange(-1, std::memory_order_acq_rel);
+    if (pauseCmd >= 0) {
+        int flag = pauseCmd ? 1 : 0;
+        mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &flag);
+    }
+    int loopCmd = m_pendingLoop.exchange(-1, std::memory_order_acq_rel);
+    if (loopCmd >= 0) {
+        mpv_set_property_string(m_mpv, "loop-file", loopCmd ? "inf" : "no");
+    }
+    int spdMilli = m_pendingSpeedMilli.exchange(-1, std::memory_order_acq_rel);
+    if (spdMilli >= 0) {
+        char spdStr[16];
+        snprintf(spdStr, sizeof(spdStr), "%.3f", spdMilli / 1000.0);
+        mpv_set_property_string(m_mpv, "speed", spdStr);
+    }
+    int seekAbs = m_pendingSeekAbsMs.exchange(-1, std::memory_order_acq_rel);
+    if (seekAbs >= 0) {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%.3f", seekAbs / 1000.0);
+        const char* seekCmd[] = {"seek", cmd, "absolute+exact", nullptr};
+        mpv_command_async(m_mpv, 0, seekCmd);
+    }
+    if (m_hasPendingSeekRel.exchange(false, std::memory_order_acq_rel)) {
+        int seekRel = m_pendingSeekRelMs.exchange(0, std::memory_order_acq_rel);
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%.3f", seekRel / 1000.0);
+        const char* seekCmd[] = {"seek", cmd, "relative+exact", nullptr};
+        mpv_command_async(m_mpv, 0, seekCmd);
+    }
+}
+
 void VideoPlayer::setVolume(int vol) {
     vol = std::max(0, std::min(100, vol));
     m_volume = vol;
-    if (!m_mpv) return;
-    // 加载静音期只更新目标音量，等 FILE_LOADED / applyVolumeNow 再写回 mpv
     if (m_volumeMutedForLoad) return;
-    char volStr[16]; snprintf(volStr, sizeof(volStr), "%d", m_volume);
-    mpv_set_property_string(m_mpv, "volume", volStr);
+    queueMpvVolume(m_outputMuted ? 0 : m_volume);
 }
 
 void VideoPlayer::applyVolumeNow(int vol) {
     vol = std::max(0, std::min(100, vol));
     m_volume = vol;
     m_volumeMutedForLoad = false;
-    if (!m_mpv) return;
-    char volStr[16]; snprintf(volStr, sizeof(volStr), "%d", m_volume);
-    mpv_set_property_string(m_mpv, "volume", volStr);
+    m_outputMuted = false;
+    queueMpvVolume(m_volume);
+}
+
+void VideoPlayer::setOutputMuted(bool muted) {
+    m_outputMuted = muted;
+    if (m_volumeMutedForLoad) return;
+    queueMpvVolume(muted ? 0 : m_volume);
 }
 
 void VideoPlayer::seek(double seconds) {
-    if (!m_mpv) return;
     if (seconds < 0) seconds = 0;
-    char cmd[64]; snprintf(cmd, sizeof(cmd), "%.3f", seconds);
-    const char* seekCmd[] = {"seek", cmd, "absolute+exact", nullptr};
-    mpv_command_async(m_mpv, 0, seekCmd);
+    m_pendingSeekAbsMs.store((int)(seconds * 1000.0 + 0.5), std::memory_order_release);
+    kickPendingControls();
 }
 
 void VideoPlayer::seekRelative(double delta) {
-    if (!m_mpv) return;
-    char cmd[64]; snprintf(cmd, sizeof(cmd), "%.3f", delta);
-    const char* seekCmd[] = {"seek", cmd, "relative+exact", nullptr};
-    mpv_command_async(m_mpv, 0, seekCmd);
+    m_pendingSeekRelMs.store((int)(delta * 1000.0 + (delta >= 0 ? 0.5 : -0.5)),
+                             std::memory_order_release);
+    m_hasPendingSeekRel.store(true, std::memory_order_release);
+    kickPendingControls();
 }
 
 void VideoPlayer::setSpeed(double speed) {
     speed = std::max(0.1, std::min(10.0, speed));
     if (std::abs(speed - m_speed) < 0.01) return;
     m_speed = speed;
-    if (!m_mpv) return;
-    char spdStr[16]; snprintf(spdStr, sizeof(spdStr), "%.3f", speed);
-    mpv_set_property_string(m_mpv, "speed", spdStr);
+    m_pendingSpeedMilli.store((int)(speed * 1000.0 + 0.5), std::memory_order_release);
+    kickPendingControls();
 }
 
 double VideoPlayer::position() const { return m_position; }
 
 void VideoPlayer::setLoop(bool loop) {
     m_loop = loop;
-    if (!m_mpv) return;
-    const char* val = loop ? "inf" : "no";
-    int err = mpv_set_property_string(m_mpv, "loop-file", val);
-    if (err < 0) {
-        dbgPrint("[视频] setLoop(%s) 失败: %s\n", val, mpv_error_string(err));
-    }
+    m_pendingLoop.store(loop ? 1 : 0, std::memory_order_release);
+    kickPendingControls();
 }
 
 void VideoPlayer::togglePause() { setPaused(!m_paused); }
@@ -917,19 +1010,32 @@ void VideoPlayer::setPaused(bool paused) {
     // 清除 pending：预读槽 loadFile(paused=true) 后若已晋升并 setPaused(false)，
     // 迟到的 FILE_LOADED 不得再按 pendingPause 把画面冻住。
     m_pendingPause = paused;
-    if (!m_mpv) return;
-    int flag = paused ? 1 : 0;
-    mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &flag);
+    m_pendingPauseCmd.store(paused ? 1 : 0, std::memory_order_release);
+    kickPendingControls();
 }
 
 void VideoPlayer::stop() {
-    if (!m_mpv) return;
-    const char* cmd[] = {"stop", nullptr};
-    mpv_command(m_mpv, cmd);
+    // 渲染线程持有 mpv 时，主线程/预读/插件线程直接 mpv_command 会崩。
+    // 停渲染线程后独占 stop，且故意不拉起：删除后同帧面板还会 setLoop，
+    // 若此时空转渲染线程已在跑，主线程再写 mpv 必崩。下次 loadFile 再拉起。
+    std::lock_guard<std::mutex> gate(m_mpvGate);
+    if (m_renderThreadRunning.load(std::memory_order_relaxed))
+        stopRenderThread();
+    if (m_mpv) {
+        const char* cmd[] = {"stop", nullptr};
+        mpv_command(m_mpv, cmd);
+    }
     m_fileLoaded = false;
     m_firstFrameReady = false;
     m_paused = true;
     m_volumeMutedForLoad = false;
+    m_pendingVolume.store(-1, std::memory_order_relaxed);
+    m_pendingPauseCmd.store(-1, std::memory_order_relaxed);
+    m_pendingStop.store(false, std::memory_order_relaxed);
+    m_pendingLoop.store(-1, std::memory_order_relaxed);
+    m_pendingSpeedMilli.store(-1, std::memory_order_relaxed);
+    m_pendingSeekAbsMs.store(-1, std::memory_order_relaxed);
+    m_hasPendingSeekRel.store(false, std::memory_order_relaxed);
     m_currentPath.clear();
     m_latestReady.store(-1, std::memory_order_release);
 }

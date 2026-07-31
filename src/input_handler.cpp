@@ -1251,13 +1251,9 @@ static void processKeyboard(double curTime) {
         std::wstring wpath(wlen, 0);
         MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
         wpath.push_back(L'\0');
-        // Release media file handle before recycle (mpv may lock the file).
-        if (v.isMusic || v.isVideo) {
-          auto *mpv = plugins().mpv();
-          auto *vh = (VideoPluginHandle *)plugins().videoHandle();
-          if (mpv && mpv->stop && vh)
-            mpv->stop(vh);
-        }
+        // 释放活跃+预读槽句柄，再进回收站（预览条开着时预读槽也会锁文件）
+        if (v.isMusic || v.isVideo || v.isAnimatedGif)
+          media::releasePath(path);
         SHFILEOPSTRUCTW fos = {};
         // null hwnd: avoid nested message pump / UI deadlock with shell.
         fos.hwnd = nullptr;
@@ -1268,6 +1264,9 @@ static void processKeyboard(double curTime) {
         if (result == 0) {
           std::string filename =
               std::filesystem::path(path).filename().string();
+          // 迫使 showImage 重新加载（removeAt 后下标可能不变）
+          v.currentSource.clear();
+          v.dimsLoaded = false;
           int newIdx = v.images.removeAt(v.images.currentIndex());
           if (v.images.empty()) {
             v.shouldExit = true;

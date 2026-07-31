@@ -60,8 +60,10 @@ public:
 
     void setVolume(int vol);
     int volume() const { return m_volume; }
-    /// 清除加载静音闩并立即写入 mpv（晋升播放槽时用，避免无声）
+    /// 清除加载静音/输出静音并排队写入 mpv（渲染线程执行，避免跨线程崩/丢声）
     void applyVolumeNow(int vol);
+    /// 降级槽静音但不改用户音量记忆（勿 setVolume(0)）
+    void setOutputMuted(bool muted);
 
     void seek(double seconds);
     void seekRelative(double delta);
@@ -143,6 +145,7 @@ private:
     bool m_eofReached = false;
     // loadFile 期间临时把 volume 置 0，避免 keep-open 旧文件解暂停 / AO 重配时爆音
     bool m_volumeMutedForLoad = false;
+    bool m_outputMuted = false; // 降级待命：输出静音，保留 m_volume
     bool m_standby = false;
     size_t m_demuxBudgetBytes = 0; // 由 setDemuxerProfile / init 按空闲内存动态填
     std::string m_currentPath;
@@ -150,6 +153,22 @@ private:
     // 由渲染线程更新；主线程只读，禁止在此路径调 mpv_get_property（会死锁）
     std::atomic<size_t> m_cachedDecMem{0};
     std::atomic<size_t> m_cachedDemuxBytes{0};
+    // 跨线程控制：仅渲染线程（或已停渲染线程时）写 mpv
+    std::atomic<int> m_pendingVolume{-1};   // -1=无；0..100=写入 mpv
+    std::atomic<int> m_pendingPauseCmd{-1}; // -1=无；0=播；1=暂停
+    std::atomic<bool> m_pendingStop{false};
+    std::atomic<int> m_pendingLoop{-1};         // -1=无；0=no；1=inf
+    std::atomic<int> m_pendingSpeedMilli{-1};   // -1=无；否则 speed*1000
+    std::atomic<int> m_pendingSeekAbsMs{-1};    // -1=无；>=0 绝对毫秒
+    std::atomic<int> m_pendingSeekRelMs{0};
+    std::atomic<bool> m_hasPendingSeekRel{false};
+
+    void flushPendingControls();
+    void queueMpvVolume(int mpvVol);
+    /// 渲染线程未跑时立即 flush；否则等渲染线程消费
+    void kickPendingControls();
+    /// 停渲染线程期间独占 mpv（防主线程/预读/插件线程并发 join）
+    std::mutex m_mpvGate;
 
     mpv_handle* m_mpv = nullptr;
     mpv_render_context* m_mpvGl = nullptr;

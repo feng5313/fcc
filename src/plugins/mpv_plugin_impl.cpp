@@ -351,7 +351,8 @@ static bool promoteSlot(VideoPluginHandle* h, int toIdx, double startTime, bool 
     const double speed = from->speed();
 
     from->setPaused(true);
-    from->setVolume(0);
+    // 降级只静音输出，保留 m_volume；setVolume(0) 会抹掉用户音量并导致来回切无声
+    from->setOutputMuted(true);
     // 降级必须缩 demux：保留 200MiB×N 会在快速浏览时把工作集堆到几十 GB
     from->setStandbyMode(true, true);
     const int demotedIdx = h->activeIdx;
@@ -364,7 +365,8 @@ static bool promoteSlot(VideoPluginHandle* h, int toIdx, double startTime, bool 
 
     to->setStandbyMode(false, true);
     to->setDemuxerProfile(true); // 晋升后恢复播放预读
-    // 预读槽常在 mutedForLoad 或 m_volume=0；必须强制写回，否则有概率整段无声
+    // 预读槽常在 outputMuted / mutedForLoad；必须强制写回，否则有概率整段无声
+    to->setOutputMuted(false);
     to->applyVolumeNow(vol);
     to->setLoop(loop);
     to->setSpeed(speed);
@@ -430,7 +432,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
             if (s.vp) {
                 applyResumePosition(s.vp, startTime);
                 s.vp->setPaused(true);
-                s.vp->setVolume(0);
+                s.vp->setOutputMuted(true);
                 s.state = SlotState::Ready;
                 s.path = path;
                 h->touch(existing);
@@ -473,12 +475,15 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     // 锁外 loadFile。驱逐可能移动槽下标，完成后必须按 vp 回查。
     vp->setStandbyMode(true);
     vp->setDemuxerProfile(false);
+    vp->setOutputMuted(true); // FILE_LOADED 不得把预读槽恢复成有声
     bool ok = false;
     try {
         ok = vp->loadFile(path, startTime, true);
     } catch (...) {
         ok = false;
     }
+    if (ok)
+        vp->setOutputMuted(true);
 
     std::unique_lock<std::mutex> lk(h->poolMu);
     const int idx = findSlotIndexByVp(h, vp);
@@ -790,10 +795,9 @@ void vp_release_path(VideoPluginHandle* h, const char* path) {
             if (!match) continue;
             toStop.push_back(s.vp);
             s.loadId++;
-            if (i != h->activeIdx) {
-                s.state = SlotState::Idle;
-                s.path.clear();
-            }
+            // 活跃槽也要清 path：否则 stop 后槽上仍挂已删路径，晋升/查找会错乱
+            s.state = SlotState::Idle;
+            s.path.clear();
         }
     }
     for (VideoPlayer* vp : toStop) {
