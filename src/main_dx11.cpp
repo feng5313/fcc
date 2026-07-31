@@ -1003,6 +1003,14 @@ int main(int argc, char **argv) {
   }
   double tDx11End = platformGetTime();
 
+  // 立即将交换链 buffer 初始化为全透明并 Present。
+  // 原因：dcompDevice->Commit() 后 DWM 已开始合成交换链画面，
+  // 但 FLIP_DISCARD 模型下 buffer 初始内容未定义，
+  // 在主循环首次 Present 前会显示垃圾数据（小黑方块）。
+  dx11BeginFrame();
+  dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+  dx11Present(0);
+
   // 预初始化布料GPU渲染（异步后台线程编译shader，与首图加载并行）
   initSoftBodyRender();
 
@@ -1481,8 +1489,18 @@ int main(int argc, char **argv) {
     try {
       double _tPreStart = platformGetTime();
       // 目录列表后台排序完成：按路径保持当前项并刷新胶片条等
-      if (g_viewer.images.pollAsyncSort())
+      if (g_viewer.images.pollAsyncSort()) {
         g_viewer.needsUpdate = true;
+        // 关键: 异步扫描刚发现新文件 (如启动时只传入 A.jpg, 扫描后才发现 B.jpg).
+        // showImage(A) 在扫描完成前执行, 当时列表只有 A, 无法预加载 B.
+        // 这里列表刚更新, 立即预加载当前图的邻居 → 用户切到 B 时命中缓存秒切.
+        size_t memBudget = getMemoryBudget();
+        int dynPreload = (int)(memBudget / (80 * 1024 * 1024));
+        if (dynPreload < 2) dynPreload = 2;
+        if (dynPreload > 8) dynPreload = 8;
+        auto preload = g_viewer.images.preloadOrder(dynPreload);
+        for (int pidx : preload) enqueuePreload(g_viewer.images.source(pidx));
+      }
       // 粒子: 请求只 kick 异步线程；主线程每帧最多推进一档收尾 (禁同步阻塞)
       if (g_viewer.requestParticleInit) {
         bool openPanel = g_viewer.requestParticlePanel;
@@ -1777,7 +1795,12 @@ int main(int argc, char **argv) {
 
         if (frameDt > 0 && frameDt < 0.25f) {
           s_physicsAccumulator += frameDt;
-          int maxPhysicsSteps = s_physStepsThisFrame;
+          // 切图进行中 (新图纹理未就绪): 冻结物理.
+          // 否则 checkSoftBodyRebuild 可能基于 currentImage 已切但 textureId 还是旧图,
+          // 对旧图 mesh 施加冲击 → "A 抖了2秒才显示B" bug.
+          // 冻结期间 hold frame 显示静止的 A, 等 B 纹理就绪后恢复物理.
+          bool imageTransitioning = !g_viewer.pendingImagePath.empty();
+          int maxPhysicsSteps = imageTransitioning ? 0 : s_physStepsThisFrame;
           while (s_physicsAccumulator >= physicsFixedDt && maxPhysicsSteps-- > 0) {
             plugins().physicsPreUpdate(curTime, (float)physicsFixedDt);
             if (!plugins().customPhysicsStep(curTime, (float)physicsFixedDt)) {
@@ -1786,7 +1809,9 @@ int main(int argc, char **argv) {
             plugins().physicsPostUpdate(curTime, (float)physicsFixedDt);
             s_physicsAccumulator -= physicsFixedDt;
           }
-          if (s_physicsAccumulator > physicsFixedDt * 3)
+          if (imageTransitioning)
+            s_physicsAccumulator = 0;  // 切图期间不累积, 避免恢复后大 dt 冲击
+          else if (s_physicsAccumulator > physicsFixedDt * 3)
             s_physicsAccumulator = 0;
         }
         physicsFixedDt = 1.0 / g_config.physicsFps;
@@ -1831,16 +1856,22 @@ int main(int argc, char **argv) {
           dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
         renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
       } else {
-        // 未就绪: 铺上一帧; 尚无 hold 时用不透明黑底 (绝不用 alpha=0)
+        // 未就绪: 铺上一帧 (hold); 尚无 hold 时用透明底 (与 contentReady 路径一致)。
+        // 桌面壁纸模式例外: 用不透明黑底 (壁纸必须满屏)。
         if (dx11HoldFrameValid()) {
           dx11HoldFrameBlit();
         } else {
-          dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
+#ifdef _WIN32
+          if (desktopWallpaperIsActive())
+            dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
+          else
+#endif
+            dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
         }
         static int s_holdGateLog = 0;
         if (s_holdGateLog < 6) {
           SoftBodyDebugState sb = getSoftBodyDebugState();
-          dbgPrint("[display-gate] hold/black: mediaReady=%d clothReady=%d "
+          dbgPrint("[display-gate] hold/transparent: mediaReady=%d clothReady=%d "
                    "active=%d gpuActive=%d deformCD=%d awaitRb=%d tex=%d\n",
                    (int)mediaReady, (int)isFullClothDisplayReady(),
                    (int)sb.active, (int)sb.gpuActive, sb.deformCountdown,
@@ -2524,7 +2555,7 @@ int main(int argc, char **argv) {
       dbgPrint("[fcc] 主循环异常: %s\n", e.what());
       g_viewer.needsUpdate = true;
     } catch (...) {
-      dbgPrint("[fcc] 主循环未知异常\n");
+      dbgPrint("[fcc] 主循环未知异常 (非std::exception)\n");
       g_viewer.needsUpdate = true;
     }
   }

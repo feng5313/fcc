@@ -487,8 +487,8 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     IWICBitmapSourceTransform* pTransform = nullptr;
     hr = pFrame->QueryInterface(IID_PPV_ARGS(&pTransform));
     if (FAILED(hr) || !pTransform) {
-        // 该 JPEG 解码器不支持 transform (理论上 Windows 原生 JPEG codec 总支持,
-        // 但保险起见返回空让上层回退 stb)
+        dbgPrint("[解码DCT] QueryInterface 失败 hr=0x%08x (orig %ux%u) (%s)\n",
+                 (unsigned)hr, origW, origH, path.c_str());
         if (pTransform) pTransform->Release();
         pFrame->Release(); pDecoder->Release(); stream->Release();
         return result;
@@ -503,13 +503,19 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
 
     hr = pTransform->GetClosestSize(&targetW, &targetH);
     if (FAILED(hr)) {
+        dbgPrint("[解码DCT] GetClosestSize 失败 hr=0x%08x (%s)\n",
+                 (unsigned)hr, path.c_str());
         pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
         return result;
     }
     if (targetW < 1 || targetH < 1 || targetW > 65535 || targetH > 65535) {
+        dbgPrint("[解码DCT] GetClosestSize 非法尺寸 %ux%u (%s)\n",
+                 targetW, targetH, path.c_str());
         pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
         return result;
     }
+    dbgPrint("[解码DCT] %ux%u -> %ux%u (req %d) [step1 ok] (%s)\n",
+             origW, origH, targetW, targetH, maxDim, path.c_str());
 
     // 查询解码器原生支持的像素格式 (JPEG 通常是 24bpp BGR 或 32bpp BGRX).
     // 不强制 RGBA — IWICBitmapSourceTransform::CopyPixels 的像素格式转换支持
@@ -551,6 +557,14 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     UINT srcBufSize = srcStride * targetH;
     std::vector<uint8_t> rawPixels(srcBufSize);
 
+    dbgPrint("[解码DCT] CopyPixels: fmt=%s bpp=%d %ux%u [step2 ok] (%s)\n",
+             (nativeFormat == GUID_WICPixelFormat32bppBGRA) ? "BGRA32" :
+             (nativeFormat == GUID_WICPixelFormat32bppBGR) ? "BGRX32" :
+             (nativeFormat == GUID_WICPixelFormat24bppBGR) ? "BGR24" :
+             (nativeFormat == GUID_WICPixelFormat24bppRGB) ? "RGB24" :
+             (nativeFormat == GUID_WICPixelFormat32bppRGBA) ? "RGBA32" : "other",
+             bpp, targetW, targetH, path.c_str());
+
     hr = pTransform->CopyPixels(nullptr,            // 全图
                                 targetW, targetH,
                                 &nativeFormat,
@@ -558,6 +572,8 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
                                 srcStride, srcBufSize, rawPixels.data());
 
     if (FAILED(hr)) {
+        dbgPrint("[解码DCT] CopyPixels(原生)失败 hr=0x%08x, 尝试RGBA (%s)\n",
+                 (unsigned)hr, path.c_str());
         // 原生格式也失败: 再试 RGBA (兼容老 codec)
         nativeFormat = GUID_WICPixelFormat32bppRGBA;
         bpp = 4; needSwapBGRA = false; sourceHasAlpha = true;
@@ -568,7 +584,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
                                     WICBitmapTransformRotate0,
                                     srcStride, srcBufSize, rawPixels.data());
         if (FAILED(hr)) {
-            dbgPrint("[解码] WIC transform CopyPixels 失败 hr=0x%08x (native+RGBA均失败), 回退stb (%s)\n",
+            dbgPrint("[解码DCT] CopyPixels(RGBA)也失败 hr=0x%08x, 回退stb (%s)\n",
                      (unsigned)hr, path.c_str());
             pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
             return result;
@@ -1135,7 +1151,7 @@ PixelData decodeFileQuick(const std::string& path, int maxDim) {
         PixelData r = decodeViaWICQuick(path, maxDim);
         if (r.pixels) return r;
         // WIC 失败 → 回退 stb_image box-filter (慢但稳定)
-        dbgPrint("[解码] WIC DCT失败, 回退stb box-filter (%s)\n", path.c_str());
+        dbgPrint("[解码] WIC DCT失败, 回退stb box-filter maxDim=%d (%s)\n", maxDim, path.c_str());
     }
 #endif
 

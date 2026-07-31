@@ -39,39 +39,35 @@ static void preloaderWorker() {
         // 跳过视频文件 — 预加载器只处理图片
         if (ImageList::isVideoFile(utf8ToPath(path))) continue;
 
-        // 如果已缓存或正在解码则跳过
+        // 如果已缓存则跳过
         {
             std::lock_guard<std::mutex> lk(g_pixelMutex);
             if (g_pixelCache.find(path) != g_pixelCache.end()) continue;
         }
+        // 如果正在被其它线程解码则跳过 (避免重复解码阻塞队列)
         {
             std::lock_guard<std::mutex> lk(g_decodingMutex);
             if (g_decoding.count(path)) continue;
             g_decoding.insert(path);
         }
 
-        // 两阶段预加载:
-        // 1. 先 decodeFileQuick (屏幕尺寸, JPEG 走 DCT transform 极快 ~10ms)
-        //    → 用户切图时立即命中缓存秒切, 无需等全分辨率解码.
-        // 2. 再 decodeFileDownsampled (全分辨率, 慢) 覆盖缓存, 为放大查看准备.
-        //    仅当 quick 是降采样的 (原图大于屏幕) 才升级, 否则跳过省 CPU.
+        // 预加载: 只解码到屏幕分辨率 (decodeFileQuick).
+        // JPEG 走 DCT transform ~10ms/张, 所有邻居快速就绪 → 切图秒切.
+        // 全分辨率升级由 enqueueHiResUpgrade 在切图后按需触发 (放大看细节才需要).
+        // 之前用 decodeFileDownsampled(path, g_maxTextureSize) 全分辨率预加载,
+        // 大图 stb 解码 1-2 秒/张, 邻居来不及就绪 → 切图 miss → 卡顿.
         int screenMax = (int)std::max(g_viewer.screenW, g_viewer.screenH);
         if (screenMax <= 0) screenMax = 1920;
         int quickDim = screenMax + screenMax / 4;  // 屏幕 1.25 倍
 
-        PixelData quickPd = decodeFileQuick(path, quickDim);
-        if (quickPd.pixels) {
+        PixelData pd = decodeFileQuick(path, quickDim);
+        if (pd.pixels) {
             std::lock_guard<std::mutex> lk(g_pixelMutex);
-            g_pixelCache[path] = quickPd;
-        }
-        // 全分辨率升级 (仅当 quick 降采样过, 即原图大于屏幕)
-        if (quickPd.pixels && quickPd.downsampled &&
-            (quickPd.origW > quickPd.w || quickPd.origH > quickPd.h)) {
-            PixelData fullPd = decodeFileDownsampled(path, g_maxTextureSize);
-            if (fullPd.pixels) {
-                std::lock_guard<std::mutex> lk(g_pixelMutex);
-                g_pixelCache[path] = fullPd;
-            }
+            g_pixelCache[path] = pd;
+            dbgPrint("[预加载] 解码完成: %s %dx%d (orig %dx%d)\n",
+                     path.c_str(), pd.w, pd.h, pd.origW, pd.origH);
+        } else {
+            dbgPrint("[预加载] 解码失败: %s\n", path.c_str());
         }
         evictPixelCache(g_viewer.currentSource, g_prevSource);
         {
@@ -111,17 +107,29 @@ void enqueuePreload(const std::string& path) {
     // 预算基于实际系统空闲内存（不再硬编码 512MB）。
     {
         std::lock_guard<std::mutex> lk(g_pixelMutex);
+        if (g_pixelCache.find(path) != g_pixelCache.end()) {
+            dbgPrint("[预加载] 跳过(已在像素缓存): %s\n", path.c_str());
+            return;
+        }
         size_t bytes = 0;
         for (auto& [k, pd] : g_pixelCache) {
             if (pd.pixels) bytes += pd.pixels->size();
         }
-        if (g_pixelCache.size() >= 48 || bytes >= getMemoryBudget())
+        if (g_pixelCache.size() >= 48 || bytes >= getMemoryBudget()) {
+            dbgPrint("[预加载] 拒绝入队(预算满): %s entries=%zu bytes=%.1fMB budget=%.1fMB\n",
+                     path.c_str(), g_pixelCache.size(), (double)bytes/(1024*1024),
+                     (double)getMemoryBudget()/(1024*1024));
             return;
+        }
     }
     std::lock_guard<std::mutex> lock(g_preloadMutex);
     for (auto& p : g_preloadQueue) if (p == path) return;
     // 队列也硬封顶
-    if (g_preloadQueue.size() >= 24) return;
+    if (g_preloadQueue.size() >= 24) {
+        dbgPrint("[预加载] 拒绝入队(队列满 %zu): %s\n", g_preloadQueue.size(), path.c_str());
+        return;
+    }
     g_preloadQueue.push_back(path);
+    dbgPrint("[预加载] 入队: %s (队列长度%zu)\n", path.c_str(), g_preloadQueue.size());
     g_preloadCV.notify_one();
 }

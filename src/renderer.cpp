@@ -371,15 +371,10 @@ void renderFrame() {
             actualZoom = (int)std::round(v.scale * 100);
         }
 
-        // 尺寸显示：原始尺寸，如果被降采样则标注纹理尺寸
+        // 尺寸显示：只显示原始尺寸（不显示降采样/小分辨率提示）
         char dimStr[64];
-        if (v.imageDownsampled && v.currentTexW > 0) {
-            snprintf(dimStr, sizeof(dimStr), "%dx%d→%dx%d",
-                     v.currentNaturalW, v.currentNaturalH, v.currentTexW, v.currentTexH);
-        } else {
-            snprintf(dimStr, sizeof(dimStr), "%dx%d",
-                     v.currentNaturalW, v.currentNaturalH);
-        }
+        snprintf(dimStr, sizeof(dimStr), "%dx%d",
+                 v.currentNaturalW, v.currentNaturalH);
 
         if (g_config.showFps) {
             snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%  %.0f FPS%s%s",

@@ -356,6 +356,7 @@ GLTexture loadTexture(const std::string& path) {
         auto it = g_textureCache.find(path);
         if (it != g_textureCache.end() && it->second.id != 0) {
             it->second.lastUsed = ++g_accessCounter;
+            dbgPrint("[loadTexture] GL纹理缓存命中: %s %dx%d\n", path.c_str(), it->second.w, it->second.h);
             return it->second;
         }
     }
@@ -367,7 +368,11 @@ GLTexture loadTexture(const std::string& path) {
             pd = it->second;
         }
     }
-    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return {0, 0, 0, 0, 0, false, 0};
+    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
+        dbgPrint("[loadTexture] 完全miss (无GL纹理, 无像素缓存): %s\n", path.c_str());
+        return {0, 0, 0, 0, 0, false, 0};
+    }
+    dbgPrint("[loadTexture] 像素缓存命中, 上传GPU: %s %dx%d\n", path.c_str(), pd.w, pd.h);
     return uploadPixelData(path, pd);
 }
 

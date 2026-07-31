@@ -2805,8 +2805,10 @@ bool PluginHost::load(bool mpvEnabled) {
             for (auto& ext : m_registeredExtensions) dbgPrint("%s ", ext.c_str());
             dbgPrint("\n");
         }
+        } catch (const std::exception& e) {
+            dbgPrint("[Plugin] Exception in scan thread: %s\n", e.what());
         } catch (...) {
-            dbgPrint("[Plugin] Exception in scan thread, forcing flags clear\n");
+            dbgPrint("[Plugin] Unknown exception in scan thread, forcing flags clear\n");
         }
         // Ensure all loading flags are cleared even on exception/early return
         m_pluginsScanning.store(false, std::memory_order_release);

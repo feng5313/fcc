@@ -610,7 +610,8 @@ int main(int argc, char **argv) {
     float frameDt = 0.0f;
     {
       frameDt = (float)(curTime - (s_lastFrameTime > 0 ? s_lastFrameTime : curTime));
-      if (frameDt > 0)
+      // 切图进行中 (新图纹理未就绪): 冻结物理, 避免对旧图施加冲击.
+      if (frameDt > 0 && g_viewer.pendingImagePath.empty())
         updateSoftBody(frameDt);
       s_lastFrameTime = curTime;
     }

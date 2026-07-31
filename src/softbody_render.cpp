@@ -659,10 +659,12 @@ bool checkSoftBodyRebuild() {
     g_softbody.applyImpulse = impulseTrigger;
 
     dbgPrint("[物理rebuild] imgChg=%d texChg=%d cfgChg=%d curveChg=%d "
-             "impulse=%d img='%s'\n",
+             "impulse=%d pendingImg=%d imgChgWTex=%d texId=%p lastTex=%p img='%s'\n",
              (int)imgChanged, (int)textureChanged, (int)configChanged,
              (int)(curCount != s_lastCurveCount),
-             (int)g_softbody.applyImpulse,
+             (int)g_softbody.applyImpulse, (int)s_pendingImgChange,
+             (int)imgChangedWithTex,
+             g_viewer.textureId, s_lastTextureId,
              g_overlay.currentImage.c_str());
 
     if (render::g_backend && g_mesh != render::INVALID_MESH)

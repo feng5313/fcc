@@ -386,7 +386,9 @@ void showImage(int idx) {
         v.videoFullscreen = false;
         v.displayMode = 0;
         v.needsUpdate = true;
-        if (isMusic && promoted) {
+        if (isMusic && media::musicCoverAvailable()) {
+            // 封面提取是纯文件I/O，不依赖MPV播放器加载状态。
+            // 无论 promote 成功与否，都立即构建封面。
             media::musicCoverBuild(newSource);
             media::musicLyricsBuild(newSource);
             syncMusicOverlayKey();
@@ -838,6 +840,15 @@ void tryCompletePendingVideo() {
 
     // 只尝试晋升 Ready 槽，绝不在主线程 cold load（避免卡预览条滚动）
     media::prefetch(v.pendingVideoPath, v.pendingVideoStartTime);
+
+    // 封面/歌词提取是纯文件I/O，不依赖MPV播放器加载状态。
+    // 尽早构建封面，与MPV媒体加载并行，避免面板显示后等待封面1~2秒。
+    if (v.isMusic && media::musicCoverAvailable()) {
+        media::musicCoverBuild(v.currentSource);
+        media::musicLyricsBuild(v.currentSource);
+        syncMusicOverlayKey();
+    }
+
     if (!media::tryPromote(v.pendingVideoPath, v.pendingVideoStartTime, v.pendingVideoStartPaused))
         return;
 
