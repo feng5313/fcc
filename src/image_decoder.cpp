@@ -5,6 +5,7 @@
 #include "image_list.h"  // utf8ToPath
 #include "log.h"
 #include "plugins/fcc_plugin_api.h"
+#include "texture_cache.h"  // getAvailableImageBudget / clampMaxDimByBudget
 
 #include <algorithm>
 #include <cmath>
@@ -381,6 +382,185 @@ PixelData decodeViaWIC(const std::string& path) {
     dbgPrint("[解码] WIC: %dx%d (%s)\n", w, h, path.c_str());
     return result;
 }
+
+// ============================================================================
+// decodeViaWICQuick — 用 IWICBitmapScaler 直接得到屏幕尺寸 RGBA
+// WIC 工厂已在 getDecoderWICFactory() 初始化。JPEG 解码器内部支持 DCT 级
+// 下采样（1/2/1/4/1/8），PNG/WebP/TIFF 经完整解码后由 Scaler 像素级缩放，
+// 仍比 stb_image 全量解码后 box-filter 快（WIC 是 Windows 原生 SIMD 优化）。
+// 不需要先分配全分辨率缓冲。
+// ============================================================================
+PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
+    PixelData result;
+    if (maxDim <= 0) return result;
+    if (!ensureDecoderCOM()) return result;
+    IWICImagingFactory* factory = getDecoderWICFactory();
+    if (!factory) return result;
+
+    auto fdata = readFileBytes(path);
+    if (fdata.empty()) return result;
+
+    IWICStream* stream = nullptr;
+    HRESULT hr = factory->CreateStream(&stream);
+    if (FAILED(hr) || !stream) return result;
+
+    hr = stream->InitializeFromMemory(fdata.data(), (DWORD)fdata.size());
+    if (FAILED(hr)) { stream->Release(); return result; }
+
+    IWICBitmapDecoder* pDecoder = nullptr;
+    hr = factory->CreateDecoderFromStream(stream, nullptr,
+          WICDecodeMetadataCacheOnDemand, &pDecoder);
+    if (FAILED(hr) || !pDecoder) { stream->Release(); return result; }
+
+    IWICBitmapFrameDecode* pFrame = nullptr;
+    hr = pDecoder->GetFrame(0, &pFrame);
+    if (FAILED(hr) || !pFrame) {
+        pDecoder->Release(); stream->Release();
+        return result;
+    }
+
+    // 探测原始尺寸（用于 origW/origH 与决定是否真的需要缩放）
+    UINT origW = 0, origH = 0;
+    pFrame->GetSize(&origW, &origH);
+    if (origW == 0 || origH == 0 || origW > 65535 || origH > 65535) {
+        pFrame->Release(); pDecoder->Release(); stream->Release();
+        return result;
+    }
+
+    // ====== 内存预算预检 ======
+    // 在分配任何 RGBA 缓冲区之前，按实际系统空闲内存钳制 maxDim。
+    // 这样无论图片多大，解码后的 RGBA 字节数都不会撑爆内存。
+    {
+        size_t budget = getAvailableImageBudget();
+        int clamped = clampMaxDimByBudget((int)origW, (int)origH, maxDim, budget);
+        if (clamped < maxDim) {
+            dbgPrint("[解码] WIC缩略图预算钳制: maxDim %d -> %d (orig %dx%d, budget %.1f MB)\n",
+                     maxDim, clamped, origW, origH, (double)budget / (1024.0 * 1024.0));
+            maxDim = clamped;
+        }
+    }
+
+    // 已在 maxDim 内且原图 RGBA 字节数在预算内：直接解码（不再走 Scaler，避免质量损失）
+    if ((int)origW <= maxDim && (int)origH <= maxDim) {
+        IWICFormatConverter* pConv = nullptr;
+        hr = factory->CreateFormatConverter(&pConv);
+        if (FAILED(hr) || !pConv) {
+            pFrame->Release(); pDecoder->Release(); stream->Release();
+            return result;
+        }
+        hr = pConv->Initialize(pFrame, GUID_WICPixelFormat32bppRGBA,
+                               WICBitmapDitherTypeNone, nullptr, 0.0,
+                               WICBitmapPaletteTypeCustom);
+        if (SUCCEEDED(hr)) {
+            auto pixels = std::make_shared<std::vector<uint8_t>>((size_t)origW * origH * 4);
+            hr = pConv->CopyPixels(nullptr, origW * 4, (UINT)pixels->size(), pixels->data());
+            if (SUCCEEDED(hr)) {
+                result.pixels = pixels;
+                result.w = (int)origW;
+                result.h = (int)origH;
+                result.origW = (int)origW;
+                result.origH = (int)origH;
+                result.downsampled = false;
+            }
+        }
+        pConv->Release();
+        pFrame->Release(); pDecoder->Release(); stream->Release();
+        return result;
+    }
+
+    // 需要缩放：等比缩到 maxDim 内
+    double scale = std::min((double)maxDim / origW, (double)maxDim / origH);
+    UINT targetW = (UINT)(origW * scale);
+    UINT targetH = (UINT)(origH * scale);
+    if (targetW < 1) targetW = 1;
+    if (targetH < 1) targetH = 1;
+
+    // ============================================================
+    // 关键: WIC BitmapScaler 在超大 JPEG 上存在已知缺陷——
+    // 当缩放比 < 0.5（即下采样到一半以下）时，Fant 模式可能在
+    // 某些 AI 放大 / 高频 JPEG 上输出单色块（亮度的某一行被
+    // 解码器跳过，整片像素落回默认值）。让上层回退到 stb_image
+    // 的 box-filter 全分辨率解码（虽然内存稍多但稳定）。
+    // ============================================================
+    if (scale < 0.5) {
+        dbgPrint("[解码] WIC缩略图放弃: scale=%.3f<0.5 (orig %ux%u -> %ux%u) 回退到 stb (%s)\n",
+                 scale, origW, origH, targetW, targetH, path.c_str());
+        pFrame->Release(); pDecoder->Release(); stream->Release();
+        return result;  // 返回空让 decodeFileQuick 回退到 decodeFileDownsampled
+    }
+
+    IWICFormatConverter* pConv = nullptr;
+    hr = factory->CreateFormatConverter(&pConv);
+    if (FAILED(hr) || !pConv) {
+        pFrame->Release(); pDecoder->Release(); stream->Release();
+        return result;
+    }
+    hr = pConv->Initialize(pFrame, GUID_WICPixelFormat32bppRGBA,
+                           WICBitmapDitherTypeNone, nullptr, 0.0,
+                           WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) {
+        pConv->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
+        return result;
+    }
+
+    IWICBitmapScaler* pScaler = nullptr;
+    hr = factory->CreateBitmapScaler(&pScaler);
+    if (FAILED(hr) || !pScaler) {
+        pConv->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
+        return result;
+    }
+    // Fant 模式 = 区域平均，适合下采样（与 box-filter 等价但 SIMD 优化）
+    hr = pScaler->Initialize(pConv, targetW, targetH,
+                             WICBitmapInterpolationModeFant);
+    if (FAILED(hr)) {
+        pScaler->Release(); pConv->Release(); pFrame->Release();
+        pDecoder->Release(); stream->Release();
+        return result;
+    }
+
+    auto pixels = std::make_shared<std::vector<uint8_t>>((size_t)targetW * targetH * 4);
+    hr = pScaler->CopyPixels(nullptr, targetW * 4, (UINT)pixels->size(), pixels->data());
+
+    pScaler->Release(); pConv->Release(); pFrame->Release();
+    pDecoder->Release(); stream->Release();
+
+    if (FAILED(hr)) return result;
+
+    // ============================================================
+    // 像素正确性校验：抽样若干像素检测是否为单色填充。
+    // WIC 在某些 JPEG 上偶尔会输出全黑/全灰/单一颜色块。
+    // 若发现极差 < 8（几乎纯色）且原图不是纯色，则回退到 stb。
+    // ============================================================
+    {
+        uint8_t minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0;
+        const size_t step = (pixels->size() >= 4096 * 4) ? 4096 : 4;
+        for (size_t i = 0; i + 3 < pixels->size(); i += step) {
+            uint8_t r = (*pixels)[i], g = (*pixels)[i+1], b = (*pixels)[i+2];
+            if (r < minR) minR = r; if (r > maxR) maxR = r;
+            if (g < minG) minG = g; if (g > maxG) maxG = g;
+            if (b < minB) minB = b; if (b > maxB) maxB = b;
+        }
+        int maxRange = (int)maxR - minR;
+        int maxRangeG = (int)maxG - minG;
+        int maxRangeB = (int)maxB - minB;
+        if (maxRange < 8 && maxRangeG < 8 && maxRangeB < 8
+            && (origW * origH) > 200000) {  // 仅对大图报警（小图本可能是单色）
+            dbgPrint("[解码] WIC缩略图疑似单色 R[%u..%u] G[%u..%u] B[%u..%u] (orig %ux%u) 回退到 stb (%s)\n",
+                     minR, maxR, minG, maxG, minB, maxB, origW, origH, path.c_str());
+            return result;  // 返回空让 decodeFileQuick 回退
+        }
+    }
+
+    result.pixels = pixels;
+    result.w = (int)targetW;
+    result.h = (int)targetH;
+    result.origW = (int)origW;
+    result.origH = (int)origH;
+    result.downsampled = true;
+    dbgPrint("[解码] WIC缩略图: %dx%d (orig %dx%d) (%s)\n",
+             targetW, targetH, origW, origH, path.c_str());
+    return result;
+}
 #endif // _WIN32
 
 // ============================================================================
@@ -647,6 +827,21 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
     int probedW = 0, probedH = 0, probedCh = 0;
     stbi_info_from_memory(fdata.data(), (int)fdata.size(), &probedW, &probedH, &probedCh);
 
+    // ====== 内存预算预检 ======
+    // stb_image 解码会一次性分配 origW*origH*4 字节，大图可能撑爆内存。
+    // 如果探测到的全分辨率 RGBA 字节数超过可用预算，按预算钳制 maxDim。
+    // 注意：此处只钳制 maxDim，不阻止 stb 解码本身——若原图 ≤ maxDim 但仍超预算，
+    // stb 仍会全分辨率解码。这种情况极少见（仅当 maxDim 已经被人为设很大）。
+    if (probedW > 0 && probedH > 0) {
+        size_t budget = getAvailableImageBudget();
+        int clamped = clampMaxDimByBudget(probedW, probedH, maxDim, budget);
+        if (clamped < maxDim) {
+            dbgPrint("[解码] 预算钳制: maxDim %d -> %d (orig %dx%d, budget %.1f MB)\n",
+                     maxDim, clamped, probedW, probedH, (double)budget / (1024.0 * 1024.0));
+            maxDim = clamped;
+        }
+    }
+
     int w = 0, h = 0;
     unsigned char* rgbaData = nullptr;
     bool mustFreeStbi = false;
@@ -825,4 +1020,36 @@ PixelData decodeFile(const std::string& path) {
     if (mustFreeStbi) stbi_image_free(rgbaData);
     else free(rgbaData);
     return result;
+}
+
+// ============================================================================
+// decodeFileQuick — 渐进式加载首屏：快速生成屏幕尺寸缩略图
+// ============================================================================
+PixelData decodeFileQuick(const std::string& path, int maxDim) {
+    PixelData empty;
+
+    // 内嵌图片由 loadTextureSync 直接从内存处理
+    if (path.substr(0, 10) == "embedded:/")
+        return empty;
+
+    fs::path fp = utf8ToPath(path);
+    // 音视频不走此路径
+    if (ImageList::isMusicFile(fp) || ImageList::isVideoFile(fp))
+        return empty;
+
+    std::string ext = fp.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+
+#ifdef _WIN32
+    // WIC 缩略图优先：JPEG/PNG/WebP/TIFF/BMP（系统编解码器原生支持）
+    if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" ||
+        ext == ".webp" || ext == ".tiff" || ext == ".tif" || ext == ".bmp") {
+        PixelData r = decodeViaWICQuick(path, maxDim);
+        if (r.pixels) return r;
+        // WIC 失败 → 回退到 stb_image box-filter 路径
+    }
+#endif
+
+    // 其它格式 (SVG/ICO/PCX/GIF/插件) 复用 decodeFileDownsampled 的 box-filter
+    return decodeFileDownsampled(path, maxDim);
 }

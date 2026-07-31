@@ -71,12 +71,34 @@ static void prefetchNeighborMedia(int preferDir) {
         media::prefetch(path, startTime);
     };
 
-    // 软清队列（保留进行中 Loading）：丢掉远距排队，工人只做 ±1。
-    // 勿再 enqueue g_prevSource——胶片条远跳后它常是远处文件，会挤掉邻居槽。
-    media::prefetchClear();
-
+    // 焦点集合 = {current, current±1}：prefetchDoSync 完成时据此丢弃
+    // 已不再相关的过时 load（胶片条远跳前正在加载的远处文件）。
+    // 必须在 prefetchFocus 之前算好，因为 prefetchFocus 内部会 enqueue
+    // 这些路径——而 enqueue 又必须发生在焦点更新之后，否则刚 enqueue
+    // 的请求里命中不到「焦点内」也不会被错丢。
     constexpr int kNear = 1;
     const int dir0 = preferDir >= 0 ? 1 : -1;
+    std::vector<std::string> focus;
+    focus.reserve(2 * kNear + 2);
+    focus.push_back(v.images.source(cur));
+    for (int step = 1; step <= kNear && step < n; ++step) {
+        const int iBack = ((cur - dir0 * step) % n + n) % n;
+        const int iFwd = ((cur + dir0 * step) % n + n) % n;
+        focus.push_back(v.images.source(iBack));
+        if (iFwd != iBack && iFwd != cur)
+            focus.push_back(v.images.source(iFwd));
+    }
+    // showImage 在 promote 失败时已 prefetch 当前；软清队列会把它丢掉，这里以最高优先补回
+    if (v.pendingVideoInit && !v.pendingVideoPath.empty()) {
+        const int pidx = v.images.currentIndex();
+        if (pidx >= 0 && pidx < n && v.images.source(pidx) == v.pendingVideoPath)
+            focus.push_back(v.pendingVideoPath);
+    }
+
+    // 原子地：清队列 + 更新焦点集合。这一步必须在 enqueue 之前完成，
+    // 保证 worker 处理新请求时焦点集合已是最新。
+    media::prefetchFocus(focus);
+
     // push_front：后入队优先级更高。先背向、再导航方向，最后 pending 当前。
     for (int step = 1; step <= kNear && step < n; ++step) {
         const int iBack = ((cur - dir0 * step) % n + n) % n;
@@ -86,7 +108,6 @@ static void prefetchNeighborMedia(int preferDir) {
         if (iFwd != cur && iFwd != iBack)
             enqueue(v.images.source(iFwd), v.images.entry(iFwd).path);
     }
-    // showImage 在 promote 失败时已 prefetch 当前；软清队列会把它丢掉，这里以最高优先补回
     if (v.pendingVideoInit && !v.pendingVideoPath.empty()) {
         const int pidx = v.images.currentIndex();
         if (pidx >= 0 && pidx < n && v.images.source(pidx) == v.pendingVideoPath)
@@ -382,7 +403,11 @@ void showImage(int idx) {
         // 切到静止图：先释放 keep-open 文件与 AO（仅 pause 会留下音频设备），
         // 避免再切回视频时 loadFile 解暂停 / AO 重配产生噪音
         if (media::available()) media::stop();
-        GLTexture tex = loadTextureSync(newSource);
+        // 渐进式加载：先用屏幕尺寸缩略图快速显示，后台再升级全分辨率
+        // 屏幕短边 * 1.2 倍余量保证清晰度（覆盖到周边像素避免放大模糊）
+        int quickDim = (int)std::min(v.screenW, v.screenH) * 1.2f;
+        if (quickDim < 256) quickDim = 256;
+        GLTexture tex = loadTextureSync(newSource, quickDim);
         if (tex.id) {
             v.isVideo = false;
             v.isAnimatedGif = false;
@@ -407,6 +432,11 @@ void showImage(int idx) {
             v.currentTexH = tex.h;
             v.imageDownsampled = tex.downsampled;
             v.pendingImagePath.clear();
+            // 后台排队全分辨率升级（仅当确实降采样过）
+            if (tex.downsampled && (tex.origW > tex.w || tex.origH > tex.h)) {
+                markQuickShowTime(v.currentTime);  // 让 pollHiResUpgrade 判断是否紧随 quick
+                enqueueHiResUpgrade(newSource);
+            }
         } else {
             v.isVideo = false;
             v.isAnimatedGif = false;

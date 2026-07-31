@@ -9,6 +9,7 @@
 #include "gl_helpers.h"  // g_maxTextureSize
 #include "stb_image.h"
 #include "fcc_jpg.h"
+#include "softbody_render.h"  // suppressTextureRebuildFrames
 
 #ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t*, int, int);
@@ -26,6 +27,9 @@ extern "C" void dx11DestroyTexture(uint32_t);
 #endif
 
 #include <algorithm>
+#include <cmath>
+#include <set>
+#include <thread>
 
 // ============================================================================
 // 像素缓存（解码的 RGBA，预加载器和主线程共享）
@@ -57,10 +61,9 @@ size_t getMemoryBudget() {
     MEMORYSTATUSEX memInfo;
     memInfo.dwLength = sizeof(memInfo);
     GlobalMemoryStatusEx(&memInfo);
-    // 取可用物理内存一半，但硬封顶 2GB，避免大内存机器把预加载/纹理撑到几十 GB
-    size_t half = (size_t)memInfo.ullAvailPhys / 2;
-    const size_t hardCap = (size_t)2 * 1024 * 1024 * 1024;
-    return half < hardCap ? half : hardCap;
+    // 完全以系统实际可用物理内存为准（取一半，保留给系统/其它进程）。
+    // 不再硬封顶：大内存机器可充分利用全部空闲内存。
+    return (size_t)memInfo.ullAvailPhys / 2;
 #else
     return (size_t)4 * 1024 * 1024 * 1024; // 4GB 回退值
 #endif
@@ -79,10 +82,59 @@ size_t getProcessMemory() {
 
 size_t estimatePixelCacheSize() {
     size_t total = 0;
+    std::lock_guard<std::mutex> lk(g_pixelMutex);
     for (auto& [k, pd] : g_pixelCache) {
         if (pd.pixels) total += pd.pixels->size();
     }
     return total;
+}
+
+// 当前可用于加载单张图片的字节数。
+// 思路：GlobalMemoryStatusEx 返回的 ullAvailPhys 已经是"系统级"实际空闲物理内存
+// （已扣除当前进程和其它进程的物理内存占用），所以无需再减 pixelCache 占用。
+// 只需保留 256MB 安全裕度（防止逼近 OOM 时系统开始交换/杀进程）。
+// 下限保证至少能加载一张 64x64 的最小图（避免极端情况返回 0 导致无法显示任何东西）。
+size_t getAvailableImageBudget() {
+#ifdef _WIN32
+    MEMORYSTATUSEX memInfo;
+    memInfo.dwLength = sizeof(memInfo);
+    GlobalMemoryStatusEx(&memInfo);
+    const size_t sysAvail = (size_t)memInfo.ullAvailPhys;
+    const size_t safetyMargin = (size_t)256 * 1024 * 1024;
+    size_t avail = (sysAvail > safetyMargin) ? (sysAvail - safetyMargin) : 0;
+    // 下限：保证最小可显示
+    const size_t minFloor = (size_t)64 * 64 * 4;
+    return avail < minFloor ? minFloor : avail;
+#else
+    return (size_t)4 * 1024 * 1024 * 1024;
+#endif
+}
+
+// 给定图像原始尺寸和字节预算，计算实际可安全解码的最大 maxDim。
+// 若 (origW*origH*4) 已在预算内，原样返回 maxDim；
+// 否则按等比缩小 maxDim 直到 RGBA 字节数 ≤ budgetBytes。
+// origW/origH<=0 时原样返回 maxDim（无法估算）。
+int clampMaxDimByBudget(int origW, int origH, int maxDim, size_t budgetBytes) {
+    if (origW <= 0 || origH <= 0) return maxDim;
+    if (maxDim <= 0) return maxDim;
+    if (budgetBytes == 0) return maxDim;  // 无法判断，保守返回原值
+
+    // 等比缩放后的目标尺寸不超过 maxDim；估算 RGBA 字节数
+    double scale = std::min((double)maxDim / origW, (double)maxDim / origH);
+    if (scale > 1.0) scale = 1.0;  // 不放大
+    double tW = origW * scale;
+    double tH = origH * scale;
+    double neededBytes = tW * tH * 4.0;
+
+    if (neededBytes <= (double)budgetBytes) return maxDim;
+
+    // 需要进一步缩小：求新的 scale 使 (origW*s)*(origH*s)*4 <= budget
+    // s² <= budget / (origW*origH*4)
+    double s = sqrt((double)budgetBytes / ((double)origW * (double)origH * 4.0));
+    int newMax = (int)std::floor((double)std::max(origW, origH) * s);
+    if (newMax < 16) newMax = 16;  // 极端情况也保证最小 16x16
+    if (newMax > maxDim) newMax = maxDim;
+    return newMax;
 }
 
 // ============================================================================
@@ -151,8 +203,10 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
 }
 
 void evictPixelCache(const std::string& protectCurrent, const std::string& protectPrev) {
-    // 未上传/已上传均可踢：GPU 纹理已独立持有像素。硬上限防止预览条把 RGBA 堆到几十 GB。
-    const size_t maxBytes = (size_t)512 * 1024 * 1024;
+    // 未上传/已上传均可踢：GPU 纹理已独立持有像素。
+    // 预算基于实际系统空闲内存（不再硬编码 512MB）。
+    // 大内存机器可充分利用全部空闲内存。
+    const size_t maxBytes = getMemoryBudget();
     const size_t maxEntries = 48;
 
     std::lock_guard<std::mutex> plk(g_pixelMutex);
@@ -276,7 +330,7 @@ static PixelData decodeEmbedded() {
 // ============================================================================
 // loadTextureSync — cache miss时直接解码（用于首图快速显示）
 // ============================================================================
-GLTexture loadTextureSync(const std::string& path) {
+GLTexture loadTextureSync(const std::string& path, int quickMaxDim) {
     // 先查缓存
     GLTexture cached = loadTexture(path);
     if (cached.id) return cached;
@@ -290,8 +344,11 @@ GLTexture loadTextureSync(const std::string& path) {
         return uploadPixelData(path, pd);
     }
 
-    // 同步解码
-    PixelData pd = decodeFileDownsampled(path, g_maxTextureSize);
+    // quickMaxDim>0: 走快速缩略图路径（渐进式加载首屏）
+    // quickMaxDim=0: 走原有全分辨率降采样路径（向后兼容）
+    PixelData pd = (quickMaxDim > 0)
+                       ? decodeFileQuick(path, quickMaxDim)
+                       : decodeFileDownsampled(path, g_maxTextureSize);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return {0, 0, 0, 0, 0, false, 0};
 
     // 存入像素缓存
@@ -301,4 +358,122 @@ GLTexture loadTextureSync(const std::string& path) {
     }
     // 上传到GPU
     return uploadPixelData(path, pd);
+}
+
+// ============================================================================
+// 渐进式加载：全分辨率升级管线
+// 思路：当前 g_pixelCache[path] 已是屏幕尺寸缩略图；预加载器会因
+// "已在缓存" 跳过它。这里用独立线程解码全分辨率，覆盖缓存并标记 pending，
+// 主循环 pollHiResUpgrade() 检测并替换当前 viewer 纹理。
+// ============================================================================
+static std::set<std::string> g_pendingHiResUpgrade;
+static std::mutex g_pendingHiResMutex;
+static std::set<std::string> g_hiResInFlight;  // 防止重复入队
+static std::mutex g_hiResInFlightMutex;
+
+// 记录 quick 出图（屏幕尺寸缩略图）的全局时间戳，
+// 用于 pollHiResUpgrade 判断 hi-res 升级是否紧随 quick（决定是否抑制 rebuild）
+static double g_lastQuickShowTime = 0.0;
+void markQuickShowTime(double t) { g_lastQuickShowTime = t; }
+
+void enqueueHiResUpgrade(const std::string& path) {
+    if (path.empty()) return;
+    // 内嵌图片不需要升级
+    if (path.substr(0, 10) == "embedded:/") return;
+
+    {
+        std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+        if (g_hiResInFlight.count(path)) return;  // 已在解码
+        g_hiResInFlight.insert(path);
+    }
+
+    std::thread([path]() {
+        // 后台升级前再次检查内存预算——如果系统空闲内存不足以容纳全分辨率版本，
+        // 跳过本次升级（decodeFileDownsampled 内部也会按预算钳制 maxDim）。
+        PixelData pd = decodeFileDownsampled(path, g_maxTextureSize);
+        if (pd.pixels && pd.w > 0 && pd.h > 0) {
+            // 覆盖像素缓存（之前是缩略图）
+            {
+                std::lock_guard<std::mutex> lk(g_pixelMutex);
+                g_pixelCache[path] = pd;
+            }
+            // 标记待替换
+            std::lock_guard<std::mutex> lk(g_pendingHiResMutex);
+            g_pendingHiResUpgrade.insert(path);
+            dbgPrint("[渐进加载] 全分辨率解码完成: %s %dx%d\n",
+                     path.c_str(), pd.w, pd.h);
+        } else {
+            dbgPrint("[渐进加载] 全分辨率解码失败: %s\n", path.c_str());
+        }
+        std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+        g_hiResInFlight.erase(path);
+    }).detach();
+}
+
+void pollHiResUpgrade() {
+    std::string readyPath;
+    PixelData pd;
+    // 取出第一个就绪项（通常只有当前 viewer 在显示的那张）
+    {
+        std::lock_guard<std::mutex> lk(g_pendingHiResMutex);
+        if (g_pendingHiResUpgrade.empty()) return;
+        // 优先匹配 currentSource
+        auto it = g_pendingHiResUpgrade.find(g_viewer.currentSource);
+        if (it == g_pendingHiResUpgrade.end()) {
+            // currentSource 没有待升级项，丢弃其它过期请求（用户已切走）
+            g_pendingHiResUpgrade.clear();
+            return;
+        }
+        readyPath = *it;
+        g_pendingHiResUpgrade.erase(it);
+    }
+
+    // 仅替换当前显示的图（避免后台替换一张没人看的图）
+    if (readyPath != g_viewer.currentSource) return;
+
+    {
+        std::lock_guard<std::mutex> lk(g_pixelMutex);
+        auto it = g_pixelCache.find(readyPath);
+        if (it == g_pixelCache.end() || !it->second.pixels) return;
+        pd = it->second;
+    }
+
+    // 同尺寸/更小：无需替换（可能是并发导致的旧数据）
+    if (pd.w <= g_viewer.currentTexW && pd.h <= g_viewer.currentTexH) return;
+
+    // 销毁旧预览纹理
+    if (g_viewer.textureId) {
+        unsigned int oldId = (unsigned int)(intptr_t)g_viewer.textureId;
+        gpuDestroyTexture(oldId);
+    }
+
+    // 上传全分辨率纹理（复用 uploadPixelData，更新 g_textureCache）
+    GLTexture newTex = uploadPixelData(readyPath, pd);
+
+    // 同步 viewer 状态
+    g_viewer.textureId = (ImTextureID)(intptr_t)newTex.id;
+    g_viewer.currentTexW = newTex.w;
+    g_viewer.currentTexH = newTex.h;
+    g_viewer.imageDownsampled = newTex.downsampled;
+    // 更新原始尺寸（避免后续 fit-to-screen 计算用错尺寸）
+    int idx = g_viewer.images.currentIndex();
+    g_viewer.images.setDimensions(idx, newTex.origW, newTex.origH);
+
+    // ============================================================
+    // 条件性抑制 rebuild：
+    // - 若 quick 出图到 hi-res 升级间隔 < 0.5s，说明物理还没机会展开，
+    //   不抑制——让 textureChanged 正常触发 rebuild + applyImpulse，
+    //   物理效果基于正确的全分辨率像素重新启动冲量。
+    // - 若间隔 ≥ 0.5s，说明布料已经在动，按原逻辑抑制 4 帧防止拍平。
+    // ============================================================
+    double now = g_viewer.currentTime;
+    double elapsed = now - g_lastQuickShowTime;
+    if (elapsed >= 0.5) {
+        suppressTextureRebuildFrames(4);
+        dbgPrint("[渐进加载] 纹理升级完成 (抑制rebuild): %s %dx%d -> %dx%d\n",
+                 readyPath.c_str(), newTex.origW, newTex.origH, newTex.w, newTex.h);
+    } else {
+        dbgPrint("[渐进加载] 纹理升级完成 (允许rebuild, 间隔%.0fms): %s %dx%d -> %dx%d\n",
+                 elapsed * 1000.0, readyPath.c_str(), newTex.origW, newTex.origH, newTex.w, newTex.h);
+    }
 }

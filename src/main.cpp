@@ -543,6 +543,9 @@ int main(int argc, char **argv) {
       }
     }
 
+    // 渐进式加载：检查后台全分辨率解码是否完成，完成则替换当前纹理
+    pollHiResUpgrade();
+
     // 脏标志优化：图像静止时跳???GPU 管线
     {
       bool animating = g_viewer.zoomAnimating || g_viewer.rotAnimating ||

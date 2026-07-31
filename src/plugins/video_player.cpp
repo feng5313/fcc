@@ -213,6 +213,7 @@ void VideoPlayer::invalidatePublishedSW() {
         m_frames[i].w = m_frames[i].h = 0;
         m_frames[i].pixels.clear();
         m_frames[i].pixels.shrink_to_fit();
+        m_frames[i].path.clear();
     }
 }
 
@@ -373,6 +374,11 @@ void VideoPlayer::renderThreadFunc() {
 
         // Publish under current pathEpoch so loadFile/stop 作废后旧像素不可 blit
         const uint64_t epoch = m_pathEpoch.load(std::memory_order_acquire);
+        // 帧出生证：把通过全部闸门（loadedPath==currentPath==basename）的路径
+        // 直接写进像素所属的 FrameBuf。主线程 copyLatestSW/renderToSW 读出时
+        // 与期望路径直接比对，不再依赖 epoch/loadedPath 等间接状态。
+        // 这里 curBase 已经和 mpv 实际 filename 比对一致，是像素归属的真相。
+        fb.path = curPath;
         m_renderIdx.store(writeIdx);
         m_readyEpoch.store(epoch, std::memory_order_release);
         m_latestReady.store(writeIdx, std::memory_order_release);
@@ -958,9 +964,18 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             // 旧文件的 keep-open teardown reconfig 不会进入新渲染线程。此处置位
             // m_sawFirstReconfigAfterLoad 作为 publish 块的硬门：mpv 的渲染上下文
             // 内部纹理此时已被新文件的首帧覆盖，杜绝上一文件像素的 epoch 误盖。
-            videoReconfigured = true;
-            if (self)
+            //
+            // 路径闸门：仅当 FILE_LOADED 已为本路径（m_loadedPath==m_currentPath）
+            // 置位时才认这个 RECONFIG。否则可能是 keep-on teardown 的旧文件
+            // RECONFIG 排在新文件 FILE_LOADED 之后到达——此时 mpv 内部纹理仍是
+            // 旧文件残留，若放它置位 m_sawFirstReconfigAfterLoad，紧随其后的
+            // mpv_render_context_render 会把旧像素 publish 到新 pathEpoch 下 → 串帧。
+            if (self &&
+                !self->m_loadedPath.empty() &&
+                self->m_loadedPath == self->m_currentPath) {
+                videoReconfigured = true;
                 self->m_sawFirstReconfigAfterLoad.store(true, std::memory_order_release);
+            }
         }
         else if (event->event_id == MPV_EVENT_AUDIO_RECONFIG) {
             // AO 重建完成；current-ao 的 PROPERTY_CHANGE 会同步更新缓存
@@ -1075,6 +1090,11 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
     if (fb.w != w || fb.h != h || fb.pixels.empty()) {
         return false;
     }
+    // 出生证比对：像素里写的 path 必须等于本实例当前播放路径。
+    // 这是 epoch/loadedPath/sawFirstReconfig 等间接闸门之后的最终硬门——
+    // 像素自身记录它属于哪个文件，任何上层状态混乱都无法让旧文件帧通过。
+    if (fb.path.empty() || fb.path != m_currentPath)
+        return false;
 
     // Only copy if there's a NEW frame (version changed since last consume)
     uint64_t curVer = m_frameVersion.load(std::memory_order_acquire);
@@ -1100,6 +1120,8 @@ bool VideoPlayer::copyLatestSW(uint8_t* outPixels, int* outW, int* outH) {
     if (readyEp == 0 || readyEp != pathEp) return false;
     FrameBuf& fb = m_frames[readyIdx];
     if (fb.w <= 0 || fb.h <= 0 || fb.pixels.empty()) return false;
+    // 出生证比对（同 renderToSW）
+    if (fb.path.empty() || fb.path != m_currentPath) return false;
 
     if (!outPixels) {
         *outW = fb.w;
@@ -1112,6 +1134,27 @@ bool VideoPlayer::copyLatestSW(uint8_t* outPixels, int* outW, int* outH) {
     memcpy(outPixels, fb.pixels.data(), (size_t)fb.w * fb.h * 4);
     m_mainReading.store(-1, std::memory_order_release);
     return true;
+}
+
+bool VideoPlayer::mpvFileMatchesCurrent() const {
+    if (!m_mpv || m_currentPath.empty()) return false;
+    char* fn = mpv_get_property_string(m_mpv, "filename");
+    if (!fn || !fn[0]) {
+        if (fn) mpv_free(fn);
+        return false;
+    }
+    std::string mpvFn(fn);
+    mpv_free(fn);
+    size_t slash = m_currentPath.find_last_of("\\/");
+    std::string curBase = (slash == std::string::npos) ? m_currentPath : m_currentPath.substr(slash + 1);
+    return !curBase.empty() && mpvFn == curBase;
+}
+
+void VideoPlayer::clearPathState() {
+    m_currentPath.clear();
+    m_loadedPath.clear();
+    m_sawFirstReconfigAfterLoad.store(false, std::memory_order_release);
+    invalidatePublishedSW();
 }
 
 void VideoPlayer::queueMpvVolume(int mpvVol) {

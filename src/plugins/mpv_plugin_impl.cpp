@@ -136,6 +136,15 @@ struct VideoPluginHandle {
     std::atomic<bool> workerStop{false};
     std::atomic<bool> workerStarted{false};
 
+    /// 「当前焦点集合」（current, current±1）。
+    /// 由 vp_prefetch_focus 写入；prefetchDoSync 完成后据此判断是否丢弃
+    /// 已不再相关的过时 load（胶片条远跳后最常见的卡顿来源）。
+    /// 独立小锁，避免与 poolMu/qMu 嵌套（worker 持 poolMu 时可安全读取）。
+    std::mutex focusMu;
+    std::vector<std::string> focusPaths;
+    /// focusGen 仅用于诊断：每次更新 focus 集合时递增。
+    std::atomic<uint64_t> focusGen{0};
+
     VideoPlayer* active() const {
         if (activeIdx < 0 || activeIdx >= (int)slots.size()) return nullptr;
         return slots[activeIdx].vp;
@@ -146,6 +155,20 @@ struct VideoPluginHandle {
             slots[idx].lastUsedMs = nowMs();
     }
 };
+
+/// path 是否在 focus 集合内。
+/// focus 集合为空时返回 true（视为"未指定焦点"，不丢弃），
+/// 避免 cold-start / 非 prefetchNeighborMedia 路径
+/// （如从 Windows 资源管理器直接双击进入）误杀刚加载好的当前文件。
+static bool pathInFocus(VideoPluginHandle* h, const std::string& path) {
+    if (!h) return true;
+    std::lock_guard<std::mutex> lk(h->focusMu);
+    if (h->focusPaths.empty()) return true;
+    for (const auto& p : h->focusPaths) {
+        if (p == path) return true;
+    }
+    return false;
+}
 
 static size_t poolTrackedBytes(const VideoPluginHandle* h) {
     if (!h) return 0;
@@ -421,6 +444,31 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
 
     to->setStandbyMode(false, true);
     to->setDemuxerProfile(true);
+    // 串帧防御：promote 秒切回曾降级的槽时，该实例在待命期间其 mpv 内部状态
+    // 可能已被别的文件污染（keep-on 继续解码、迟到的 loadfile 事件、teardown
+    // reconfig 等）。先停掉它的渲染线程（幂等：已停则空操作），持 mpvGate 主动
+    // 校验 mpv 当前 filename 是否真的等于 m_currentPath 的 basename。
+    // 不一致 → 拒绝本次 promote（返回 false），让上层改走 cold loadFile 重新加载，
+    // 确保屏幕上显示的永远是「实例内部确实正在播放的那个文件」。
+    to->pauseRenderThread();
+    if (!to->mpvFileMatchesCurrent()) {
+        dbgPrint("[视频] promote 拒绝：槽内 mpv 文件与目标不一致，改走 cold load: %s\n",
+                 to->currentPath().c_str());
+        to->clearPathState();
+        // 回滚：to 保持 Idle（path 已不可信），from 复位为原 active
+        h->activeIdx = demotedIdx;
+        h->syncPlayerPtr();
+        s_activeHandle = h;
+        h->slots[toIdx].state = SlotState::Idle;
+        h->slots[toIdx].path.clear();
+        h->slots[demotedIdx].state = from->currentPath().empty() ? SlotState::Idle : SlotState::Ready;
+        if (!from->currentPath().empty())
+            h->slots[demotedIdx].path = from->currentPath();
+        // from 的渲染线程在 437 行已被 pause；若它仍是有画面的当前文件，拉回来
+        if (!from->currentPath().empty())
+            from->resumeRenderThread();
+        return false;
+    }
     // 降级过的槽渲染线程可能已 pause；晋升时确保拉起（已是 Ready 但曾被 demote 过）。
     to->resumeRenderThread();
     to->setOutputMuted(false);
@@ -617,6 +665,23 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     }
     const int readyIdx = findSlotIndexByVp(h, vp);
     if (readyIdx < 0) return;
+
+    // 焦点丢弃：当前 focus 集合（current±1 等）若已不含本路径，
+    // 说明此 load 完成时用户已远跳到别处——把它标 Idle 而不是 Ready，
+    // 这样不会占用一个 Ready 名额，下次 acquireStandbySlot 立刻可复用。
+    if (!pathInFocus(h, path)) {
+        lk.unlock();
+        try { vp->stop(); } catch (...) {}
+        lk.lock();
+        const int dropIdx = findSlotIndexByVp(h, vp);
+        if (dropIdx >= 0) {
+            markSlotIdleLocked(h, vp);
+            dbgPrint("[视频] 预读完成但已离开焦点 → 标 Idle #%d %s\n",
+                     dropIdx, path.c_str());
+        }
+        return;
+    }
+
     h->slots[readyIdx].state = SlotState::Ready;
     h->slots[readyIdx].path = path;
     h->touch(readyIdx);
@@ -871,6 +936,35 @@ void vp_prefetch_clear(VideoPluginHandle* h) {
         h->q.clear();
     }
     h->qCv.notify_all();
+}
+
+void vp_prefetch_focus(VideoPluginHandle* h, const char* const* keepPaths, int keepCount) {
+    if (!h) return;
+    // 1) 清空预读队列（与 vp_prefetch_clear 相同，丢掉所有远距排队）
+    // 2) 更新焦点集合；prefetchDoSync 完成时会读此集合，
+    //    若加载的路径已不在焦点内，把槽位标 Idle 而不是 Ready。
+    //    这样可以避免「胶片条远跳前启动的远处 Loading 完成后占着 Ready 名额」，
+    //    让新的 ±1 邻居加载结果立即被采纳。
+    //
+    // 锁顺序约定：qMu 先于 focusMu（避免与 worker / prefetch 调用点交叉死锁）。
+    // worker 在 prefetchDoSync 里读取 focus 时仅持 focusMu，不与 qMu 嵌套。
+    {
+        std::lock_guard<std::mutex> qlk(h->qMu);
+        h->q.clear();
+        std::vector<std::string> newFocus;
+        if (keepPaths && keepCount > 0) {
+            newFocus.reserve((size_t)keepCount);
+            for (int i = 0; i < keepCount; ++i) {
+                if (keepPaths[i] && keepPaths[i][0])
+                    newFocus.emplace_back(keepPaths[i]);
+            }
+        }
+        std::lock_guard<std::mutex> flk(h->focusMu);
+        h->focusPaths = std::move(newFocus);
+    }
+    h->focusGen.fetch_add(1, std::memory_order_acq_rel);
+    h->qCv.notify_all();
+    dbgPrint("[视频] focus 更新: %d 路径\n", (int)(keepPaths ? keepCount : 0));
 }
 
 void vp_release_path(VideoPluginHandle* h, const char* path) {

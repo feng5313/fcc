@@ -38,6 +38,22 @@ void vp_prefetch_clear(VideoPluginHandle* handle);
 // 释放仍打开 path 的预读/播放实例（删除文件前必须调用，否则句柄未放干净易崩）
 void vp_release_path(VideoPluginHandle* handle, const char* path);
 
+// Refresh neighbor prefetch focus after a current-video change.
+// Atomically:
+//   1. Drops all pending prefetch queue entries.
+//   2. Records `keepPaths` as the new "current focus set" (typically
+//      {current, current±1}). Any in-flight Loading slot whose path is NOT
+//      in this set is marked stale via loadId bump, so the worker's
+//      in-progress loadFile will be discarded (slot returned to Idle)
+//      instead of being promoted to Ready. This prevents a distant
+//      prefetch started before a filmstrip jump from blocking the ±1
+//      neighbors of the new current file from loading in time.
+//      Slots that are Ready, or Loading a still-relevant path, are
+//      preserved.
+//   keepPaths may be NULL (treated as empty set).
+void vp_prefetch_focus(VideoPluginHandle* handle,
+                       const char* const* keepPaths, int keepCount);
+
 // ---- Rendering ----
 // Render to OpenGL FBO (returns true if a new frame was rendered)
 bool vp_render_to_fbo(VideoPluginHandle* handle, unsigned int fbo, int w, int h);

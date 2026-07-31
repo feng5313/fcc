@@ -91,14 +91,15 @@ void stopPreloader() {
 }
 
 void enqueuePreload(const std::string& path) {
-    // 像素缓存已满时不再堆积预读，避免预览滚动时解码队列无限涨
+    // 像素缓存已用满内存预算时不再堆积预读，避免预览滚动时解码队列无限涨。
+    // 预算基于实际系统空闲内存（不再硬编码 512MB）。
     {
         std::lock_guard<std::mutex> lk(g_pixelMutex);
         size_t bytes = 0;
         for (auto& [k, pd] : g_pixelCache) {
             if (pd.pixels) bytes += pd.pixels->size();
         }
-        if (g_pixelCache.size() >= 48 || bytes >= (size_t)512 * 1024 * 1024)
+        if (g_pixelCache.size() >= 48 || bytes >= getMemoryBudget())
             return;
     }
     std::lock_guard<std::mutex> lock(g_preloadMutex);

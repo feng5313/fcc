@@ -452,12 +452,12 @@ void renderFrame() {
         ImGui::PopFont();
 
         // 右上角"退出"按钮（大叉 ✕）：红色 X 图标，鼠标悬停高亮，点击退出程序
+        // 按钮右侧与信息栏右边缘对齐
         {
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            // 按钮尺寸跟随信息栏高度（信息栏高 32px，按钮 24x24 居中）
+            // 按钮尺寸跟随信息栏高度（信息栏高 32px，按钮 24x24 垂直居中）
             float btnSize = 24.0f;
-            float pad = 6.0f;
-            float bx2 = v.screenW - pad;             // 右边
+            float bx2 = v.screenW;                   // 右边贴齐信息栏右边缘
             float by2 = 32.0f * 0.5f + btnSize * 0.5f; // 垂直居中于信息栏
             float bx1 = bx2 - btnSize;
             float by1 = by2 - btnSize;

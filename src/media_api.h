@@ -69,6 +69,27 @@ inline void prefetchClear() {
     mpv->prefetch_clear((VideoPluginHandle*)vh);
 }
 
+/// 切换当前视频后调用：原子地清空预读队列 + 更新焦点集合。
+/// 焦点集合（current ±1 等）告诉 prefetch worker：当前正在 Loading 但
+/// 已不在焦点内的路径完成后应丢弃（标 Idle 而不是 Ready），
+/// 这样胶片条远跳或快速 ←→ 时，新的 ±1 邻居加载结果会立即被采纳。
+inline void prefetchFocus(const std::vector<std::string>& keepPaths) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->prefetch_focus) {
+        // 旧插件：退化为只清队列
+        if (mpv && vh && mpv->prefetch_clear)
+            mpv->prefetch_clear((VideoPluginHandle*)vh);
+        return;
+    }
+    std::vector<const char*> ptrs;
+    ptrs.reserve(keepPaths.size());
+    for (const auto& p : keepPaths) ptrs.push_back(p.c_str());
+    mpv->prefetch_focus((VideoPluginHandle*)vh,
+                        ptrs.empty() ? nullptr : ptrs.data(),
+                        (int)ptrs.size());
+}
+
 /// 删除文件前释放仍占用该路径的 mpv 实例（含预读槽）
 inline void releasePath(const std::string& path) {
     auto* mpv = plugins().mpv();

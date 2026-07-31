@@ -138,6 +138,8 @@ struct SoftBodyDeformer {
       false; // 有曲线+全图布料开关开: 曲线区域布料 + 曲线外全图布料同时运行
   bool applyImpulse =
       false; // 仅切图/首次加载时为true, 线框编辑触发的rebuild为false
+  bool firstImpulseStep =
+      false; // rebuild完成后的首物理步: 用零dt推进, 防止大dt耗散冲击能量
 
   std::vector<SBParticle> particles; // [particleCount]
   std::vector<SBConstraint> constraints;

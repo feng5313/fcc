@@ -31,6 +31,11 @@ PixelData decodeICO(const std::string& path);
 
 /// WIC 解码（WebP / TIFF 等系统编解码器支持的格式）
 PixelData decodeViaWIC(const std::string& path);
+
+/// WIC 缩略图：用 IWICBitmapScaler 直接得到屏幕尺寸的 RGBA
+/// 无需先解码到全分辨率（JPEG DCT 级下采样；PNG/WebP/TIFF 解码中缩放）
+/// 仅适用于 WIC 支持的格式（jpg/png/webp/tiff/bmp），其它格式返回空
+PixelData decodeViaWICQuick(const std::string& path, int maxDim);
 #endif
 
 /// 内置 PCX 解码（不支持编码）
@@ -41,3 +46,9 @@ PixelData decodeFile(const std::string& path);
 
 /// 带可选最大尺寸限制的解码（对大图进行降采样）
 PixelData decodeFileDownsampled(const std::string& path, int maxDim);
+
+/// 快速解码为屏幕尺寸缩略图（用于渐进式加载首屏预览）
+/// Windows 下 JPEG/PNG/WebP/TIFF/BMP 走 WIC IWICBitmapScaler；
+/// 其它格式 (SVG/ICO/PCX/GIF) 回退到 decodeFileDownsampled (box-filter maxDim)
+/// origW/origH 始终是真实原始尺寸，w/h 是缩略尺寸，downsampled 标识是否需要后续升级
+PixelData decodeFileQuick(const std::string& path, int maxDim);

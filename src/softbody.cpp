@@ -2068,6 +2068,20 @@ void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
     return;
   }
 
+  // 首物理步保护: rebuild 后第一帧不推进 Verlet
+  // 背景: 大图加载可能阻塞主线程数百 ms, 之后第一帧 frameDt 很大.
+  // 标准 Velocity-Verlet: px_new = 2*px - prevX + a*dt^2
+  //   即使 dt^2=0, 速度项 (px - prevX) 仍会被无弹簧约束地应用 → 冲击偏移
+  //   瞬间到位 = "跳变了一下" 而非完整振荡.
+  // 解决: 首物理步完全跳过 Verlet 积分, 仅写渲染缓冲让 GPU 看到静止状态,
+  //   下一步再用真实 dt 推进 (此时弹簧力会同步作用, 振荡完整).
+  const bool firstImpulse = firstImpulseStep;
+  firstImpulseStep = false;
+  if (firstImpulse) {
+    computeRenderVertices();
+    return;
+  }
+
   // 固定时间步长(物理稳定性), 限制子步数避免卡顿
   // --cpu: 主循环已喂固定 dt, 禁止再分子步 (否则慢帧→更多子步→更慢)
   const float targetDt = 1.0f / 60.0f;
@@ -2674,6 +2688,7 @@ void SoftBodyDeformer::clear() {
   active = false;
   fullMeshMode = false;
   hybridMode = false;
+  firstImpulseStep = false;
   if (meshDiv > 0) {
     for (auto &p : particles) {
       p.invMass = 0;

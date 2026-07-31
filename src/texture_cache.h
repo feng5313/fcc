@@ -47,10 +47,21 @@ size_t getMemoryBudget();
 size_t getProcessMemory();
 size_t estimatePixelCacheSize();
 
+/// 当前可用于加载单张图片的字节数（系统空闲物理内存减去安全裕度）。
+/// 加载图片前应据此钳制 maxDim，避免单图撑爆系统内存导致 OOM/交换。
+size_t getAvailableImageBudget();
+
+/// 给定图像原始尺寸和字节预算，计算实际可安全解码的最大 maxDim。
+/// 若 (origW*origH*4) 已在预算内，原样返回 maxDim；
+/// 否则按等比缩小 maxDim 直到 RGBA 字节数 ≤ budgetBytes。
+/// origW/origH<=0 时原样返回 maxDim（无法估算）。
+int clampMaxDimByBudget(int origW, int origH, int maxDim, size_t budgetBytes);
+
 /// 动态 LRU 驱逐：驱逐直到进程内存保持在预算内
 void evictTextures(const std::string& protectCurrent, const std::string& protectPrev);
 
-/// 驱逐未上传的像素缓存（预加载积压的主因）。硬上限约 512MB / 48 条。
+/// 驱逐未上传的像素缓存（预加载积压的主因）。
+/// 上限基于实际系统空闲内存（getMemoryBudget()），不再硬编码。
 void evictPixelCache(const std::string& protectCurrent, const std::string& protectPrev);
 
 // ---- 纹理加载（仅主线程 — GL 调用）----
@@ -58,4 +69,16 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
 GLTexture loadTexture(const std::string& path);
 GLTexture loadTextureFromCache(const std::string& path);
 /// 同步加载：缓存miss时直接解码→上传（不经过预加载器，用于首图快速显示）
-GLTexture loadTextureSync(const std::string& path);
+/// quickMaxDim>0 时走 decodeFileQuick 生成屏幕尺寸缩略图（用于渐进式加载）
+GLTexture loadTextureSync(const std::string& path, int quickMaxDim = 0);
+
+// ---- 渐进式加载：全分辨率升级管线 ----
+/// 请求后台全分辨率解码（仅当 quickMaxDim 路径降采样过才有意义）
+/// 复用预加载线程池，完成后写入 g_pixelCache 并标记 g_pendingHiResUpgrade
+void enqueueHiResUpgrade(const std::string& path);
+/// 主循环每帧调用：检查升级是否就绪，替换当前 viewer 纹理
+/// 替换后调用 suppressTextureRebuildFrames 防止物理被拍平
+void pollHiResUpgrade();
+/// quick 路径出图时记录时间戳（g_viewer.currentTime），
+/// 让 pollHiResUpgrade 据此判断 hi-res 升级是否紧随 quick
+void markQuickShowTime(double t);

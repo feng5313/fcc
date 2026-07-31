@@ -32,6 +32,15 @@ public:
     /// outPixels!=nullptr 时要求 *outW/*outH 与缓冲一致并写入像素。
     bool copyLatestSW(uint8_t* outPixels, int* outW, int* outH);
 
+    /// promote 秒切校验：主动询问 mpv 当前实际播放的 filename，
+    /// 与 m_currentPath 的 basename 比对。不一致说明该实例在待命/降级期间
+    /// 内部状态已被别的文件污染（demote 后 keep-on 解码、迟到的 loadfile 等），
+    /// 直接放行会把别的文件的帧当作当前文件 publish → 串帧。
+    /// 调用方（promoteSlot）据此决定是否强制 reload。
+    bool mpvFileMatchesCurrent() const;
+    /// 清除实例层的路径状态（promote 校验失败时作废不可信的 path）。
+    void clearPathState();
+
     bool isReady() const { return m_mpvGl != nullptr; }
     bool hasVideo() const { return m_hasVideo; }
     bool hasAudio() const { return m_hasAudio; }
@@ -221,6 +230,12 @@ private:
     struct FrameBuf {
         std::vector<uint8_t> pixels;
         int w = 0, h = 0;
+        // 帧出生证：render 线程在 publish 时写入「本像素已通过全部闸门、
+        // 与 mpv filename 一致」的那个路径。主线程读出后直接与期望路径比对，
+        // 不匹配则丢弃。这是 epoch / loadedPath / sawFirstReconfig 等多重
+        // 间接推断之后的最终硬门：像素自身记录它属于哪个文件。
+        // 空 = 未渲染过 / 已 invalidate。
+        std::string path;
     };
     FrameBuf m_frames[3];                          // Triple buffer
     std::atomic<int> m_latestReady{-1};             // Index of latest ready frame (-1=none)

@@ -1606,6 +1606,14 @@ int main(int argc, char **argv) {
         tPending = platformGetTime() - _tPendingStart;
       }
 
+      // 渐进式加载：检查后台全分辨率解码是否完成，完成则替换当前纹理
+      // （不会触发布料物理 rebuild，已通过 suppressTextureRebuildFrames 抑制）
+      {
+        double _tHiResStart = platformGetTime();
+        pollHiResUpgrade();
+        tPending += platformGetTime() - _tHiResStart;
+      }
+
       // 增量加载后台扫描到的系统字体
       // 前10帧跳过字体加载：让首图+物理先稳定
       // 之后每帧最多5个字体（分摊到~28帧），避免atlas重建卡顿

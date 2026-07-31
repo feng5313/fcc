@@ -1842,11 +1842,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                       cursorPos.y >= (long)g_infoBarCloseBtn.y1 &&
                       cursorPos.y <= (long)g_infoBarCloseBtn.y2;
     if (onCloseBtn) {
-      // 点击释放时退出（避免按住时误触发）
-      if (!lmbDownNow && v.lmbWasDown) {
+      // 仅当按下动作也发生在按钮上时才触发退出（防止从图片拖拽到此释放误触发）
+      static bool s_lmbPressedOnCloseBtn = false;
+      if (lmbDownNow && !v.lmbWasDown) {
+        s_lmbPressedOnCloseBtn = true;
+      }
+      if (!lmbDownNow && v.lmbWasDown && s_lmbPressedOnCloseBtn) {
         dbgPrint("[退出] 信息栏退出按钮被点击\n");
         v.shouldExit = true;
+        s_lmbPressedOnCloseBtn = false;
       }
+      if (!lmbDownNow) s_lmbPressedOnCloseBtn = false;
       // 在按钮区域：更新按键状态并阻止后续拖拽逻辑
       v.lmbWasDown = lmbDownNow;
       v.mouseOnImage = false;

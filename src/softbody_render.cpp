@@ -721,6 +721,10 @@ bool checkSoftBodyRebuild() {
           double tRb = platformGetTime();
           g_softbody.rebuild(meshDiv);
           g_softbody.computeRenderVertices();
+          // 首物理步用零 dt 推进, 防止大图加载期间累积的 frameDt 把冲击能量
+          // 瞬间消耗在弹簧约束上 (表现为"跳变了一下"而非完整振荡)
+          if (g_softbody.applyImpulse)
+            g_softbody.firstImpulseStep = true;
           dbgPrint("[物理rebuild] 同步cloth: %.1fms physDiv=%d 质点=%d 约束=%zu 绑定=%zu\n",
                    (platformGetTime() - tRb) * 1000.0,
                    g_softbody.physDiv, g_softbody.particleCount,
@@ -778,6 +782,9 @@ bool checkSoftBodyRebuild() {
         double tRb = platformGetTime();
         local.rebuild(meshDiv);
         local.computeRenderVertices();
+        // 异步路径同样保护首物理步: 防止 frameDt 大时冲击被耗散
+        if (local.applyImpulse)
+          local.firstImpulseStep = true;
         dbgPrint("[rebuild计时] hybrid异步段: %.1fms (绑定=%zu)\n",
                  (platformGetTime() - tRb) * 1000.0, local.bindCurves.size());
 
@@ -1252,6 +1259,16 @@ void updateSoftBody(float dt) {
                         !g_softbody.hybridMode &&
                         g_softbody.curves.empty();
       if (clothRigid) {
+        clearGPUInteraction();
+        s_gpuActive = false;
+        if (render::g_backend)
+          render::g_backend->setDeformBuffer(nullptr, 0);
+      } else if (g_softbody.firstImpulseStep) {
+        // rebuild 后首物理步保护: 跳过本帧 GPU 物理步进, 防止大 dt 把
+        // 冲击偏移瞬间消耗在弹簧约束上 (= "跳变了一下" 而非完整振荡).
+        // 粒子位置已上传 (px=rest, prevX=rest-imp), deform buffer 保持解绑,
+        // 下一步再用真实 dt 释放冲击能量 → 振荡完整.
+        g_softbody.firstImpulseStep = false;
         clearGPUInteraction();
         s_gpuActive = false;
         if (render::g_backend)
