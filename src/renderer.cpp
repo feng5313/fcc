@@ -495,15 +495,48 @@ void renderFrame() {
                                     };
 
                                     std::string make, model;
-                                    readStr(L"System.Photo.CameraManufacturer", make);
-                                    readStr(L"System.Photo.CameraModel", model);
-                                    readStr(L"System.Photo.LensModel", s_cachedExif.lens);
-                                    readStr(L"System.Photo.ExposureTime", s_cachedExif.exposure);
-                                    readStr(L"System.Photo.DateTaken", s_cachedExif.dateTime);
+                                    // WIC native query syntax: /app1/ifd/... (EXIF standard tag IDs)
+                                    readStr(L"/app1/ifd/{ushort=271}", make);              // Make
+                                    readStr(L"/app1/ifd/{ushort=272}", model);             // Model
+                                    readStr(L"/app1/ifd/exif/{ushort=36867}", s_cachedExif.dateTime); // DateTimeOriginal
+                                    // LensModel: may be in EXIF or in IFD depending on camera
+                                    readStr(L"/app1/ifd/exif/{ushort=42036}", s_cachedExif.lens);
+                                    if (s_cachedExif.lens.empty())
+                                        readStr(L"/app1/ifd/{ushort=42036}", s_cachedExif.lens);
 
-                                    readRational(L"System.Photo.FNumber", s_cachedExif.fnum);
-                                    readRational(L"System.Photo.FocalLength", s_cachedExif.focalLen);
-                                    readUI16(L"System.Photo.ISOSpeed", s_cachedExif.iso);
+                                    // RATIONAL fields: WIC returns VT_UI8 (hi=dword=denominator, lo=dword=numerator)
+                                    readRational(L"/app1/ifd/exif/{ushort=33437}", s_cachedExif.fnum);      // FNumber
+                                    readRational(L"/app1/ifd/exif/{ushort=37386}", s_cachedExif.focalLen);  // FocalLength
+
+                                    // ExposureTime is RATIONAL: format as "1/200" or "0.5"
+                                    {
+                                        PropVariantInit(&pv);
+                                        if (SUCCEEDED(pReader->GetMetadataByName(L"/app1/ifd/exif/{ushort=33434}", &pv)) && pv.vt == VT_UI8) {
+                                            ULARGE_INTEGER uli; uli.QuadPart = pv.uhVal.QuadPart;
+                                            unsigned num = uli.LowPart, den = uli.HighPart;
+                                            if (den > 0 && num > 0) {
+                                                if (num == 1) {
+                                                    snprintf(tmp2, sizeof(tmp2), "1/%d", den);
+                                                } else if (den == 1) {
+                                                    snprintf(tmp2, sizeof(tmp2), "%.1f", (double)num);
+                                                } else {
+                                                    // Try to express as 1/N (common for fast shutter)
+                                                    double val = (double)num / den;
+                                                    if (val < 1.0 && val > 0) {
+                                                        int inv = (int)(1.0 / val + 0.5);
+                                                        snprintf(tmp2, sizeof(tmp2), "1/%d", inv);
+                                                    } else {
+                                                        snprintf(tmp2, sizeof(tmp2), "%.1f", val);
+                                                    }
+                                                }
+                                                s_cachedExif.exposure = tmp2;
+                                            }
+                                        }
+                                        PropVariantClear(&pv);
+                                    }
+
+                                    // ISOSpeedRatings: SHORT array, WIC returns VT_UI2
+                                    readUI16(L"/app1/ifd/exif/{ushort=34855}", s_cachedExif.iso);
 
                                     // 组合相机 = Make + Model
                                     if (!model.empty()) {
