@@ -72,9 +72,9 @@ void I18n::initDefaults() {
     t["全图布料右键拖拽半径"] = "全图布料右键拖拽半径";
     t["全图布料右键拖拽力度"] = "全图布料右键拖拽力度";
     t["切换全图布料物理开关"] = "切换全图布料物理开关";
-    // 软体编辑→布料区域编辑 (zh_CN)
-    t["布料区域编辑"] = "布料区域编辑";
-    t["退出布料编辑"] = "退出布料编辑";
+    // 软体编辑→局部物体编辑 (zh_CN)
+    t["局部物体编辑"] = "局部物体编辑";
+    t["退出物体编辑"] = "退出物体编辑";
     t["粒子系统编辑"] = "粒子系统编辑";
     t["退出粒子编辑"] = "退出粒子编辑";
     t["右键画线框"] = "右键画线框";
@@ -311,8 +311,8 @@ void I18n::initDefaults() {
     t["减速"] = "Slow Down";
     t["速退模式"] = "Quick Exit Mode";
     t["关闭速退模式"] = "Disable Quick Exit";
-    t["退出布料编辑"] = "Exit Cloth Edit";
-    t["布料区域编辑"] = "Cloth Area Edit";
+    t["退出物体编辑"] = "Exit Object Edit";
+    t["局部物体编辑"] = "Local Object Edit";
     t["粒子系统编辑"] = "Particle System Edit";
     t["退出粒子编辑"] = "Exit Particle Edit";
     t["右键画线框"] = "Right-click to draw";
@@ -1087,8 +1087,8 @@ void I18n::initDefaults() {
     t["减速"] = "速度ダウン";
     t["速退模式"] = "常駐モード";
     t["关闭速退模式"] = "常駐モード終了";
-    t["退出布料编辑"] = "クロス編集終了";
-    t["布料区域编辑"] = "クロスエリア編集";
+    t["退出物体编辑"] = "オブジェクト編集終了";
+    t["局部物体编辑"] = "ローカルオブジェクト編集";
     t["粒子系统编辑"] = "パーティクル編集";
     t["退出粒子编辑"] = "パーティクル編集終了";
     t["右键画线框"] = "右クリックで描画";
@@ -1855,8 +1855,8 @@ void I18n::initDefaults() {
     t["减速"] = "Ralentir";
     t["速退模式"] = "Mode résident";
     t["关闭速退模式"] = "Quitter le mode résident";
-    t["退出布料编辑"] = "Quitter l'édition tissu";
-    t["布料区域编辑"] = "Édition zone tissu";
+    t["退出物体编辑"] = "Quitter l'édition objet";
+    t["局部物体编辑"] = "Édition objet local";
     t["粒子系统编辑"] = "Édition particules";
     t["退出粒子编辑"] = "Quitter l'édition particules";
     t["右键画线框"] = "Clic droit pour dessiner";
@@ -2631,8 +2631,8 @@ void I18n::initDefaults() {
     t["减速"] = "Langsamer";
     t["速退模式"] = "Quick Exit Mode";
     t["关闭速退模式"] = "Quick Exit Mode beenden";
-    t["退出布料编辑"] = "Stoffbearbeitung beenden";
-    t["布料区域编辑"] = "Stoffbereichsbearbeitung";
+    t["退出物体编辑"] = "Objektbearbeitung beenden";
+    t["局部物体编辑"] = "Lokale Objektbearbeitung";
     t["粒子系统编辑"] = "Partikelsystem bearbeiten";
     t["退出粒子编辑"] = "Partikelbearbeitung beenden";
     t["右键画线框"] = "Rechtsklick zum Zeichnen";
@@ -3405,8 +3405,8 @@ void I18n::initDefaults() {
     t["减速"] = "Ralentizar";
     t["速退模式"] = "Quick Exit Mode";
     t["关闭速退模式"] = "Disable Quick Exit";
-    t["退出布料编辑"] = "Salir edición tela";
-    t["布料区域编辑"] = "Edición zona tela";
+    t["退出物体编辑"] = "Salir edición objeto";
+    t["局部物体编辑"] = "Edición objeto local";
     t["粒子系统编辑"] = "Edición de partículas";
     t["退出粒子编辑"] = "Salir edición partículas";
     t["右键画线框"] = "Clic derecho para dibujar";

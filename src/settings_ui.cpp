@@ -1073,7 +1073,7 @@ void renderContextMenu() {
       std::string sc = keybinds().shortcutForAction("toggle_overlay");
       if (sc.empty())
         sc = "B";
-      if (ImGui::MenuItem(g_overlay.visible ? _("退出布料编辑") : _("布料区域编辑"),
+      if (ImGui::MenuItem(g_overlay.visible ? _("退出物体编辑") : _("局部物体编辑"),
                           sc.c_str())) {
         toggleOverlayWithResident();
         ImGui::CloseCurrentPopup();

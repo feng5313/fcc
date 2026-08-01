@@ -49,7 +49,7 @@ struct FccConfig {
   int bezierControlPoints = 8;      // 每条曲线的控制点数量
   float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
 
-  // 右键绘制参数（布料区域编辑模式）
+  // 右键绘制参数（局部物体编辑模式）
   float sbRmbDrawMinDiameter =
       8.0f; // 右键绘制最小直径(像素): 形状最大边界尺寸小于此值则忽略
   float sbRmbDrawArcTimeMax =
