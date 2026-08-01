@@ -1372,10 +1372,13 @@ void main(){
         if(pt==7u) psize = clamp(psize, 4.0, 16.0);
         else if(pt==10u) psize = clamp(psize, 60.0, 220.0);
         else if(pt==11u || pt==12u){
-            // 大小参数=随机上限; 实际 = [上限×30%, 上限]
-            float szHi=max(e.lifeParams.z, 0.0);
-            psize=mix(szHi*0.30, szHi, rnd());
-            psize=clamp(psize, 0.0, 1000.0);
+            // 语义对齐: paramSize = 最大云絮团块视觉直径(像素)
+            // 云絮直径 = 1.176 * psize (0.76 rKill半径 * 0.85 ext * 2 * screenScale修正)
+            // → psize = paramSize * 0.85 使最大粒子云絮直径 == paramSize
+            float D=max(e.lifeParams.z, 0.0);
+            float pmax=D*0.85;
+            psize=mix(pmax*0.5, pmax, rnd());
+            psize=clamp(psize, 0.0, 1200.0);
         }
         else if(pt==14u) psize = clamp(psize, 36.0, 88.0);
         else if(pt==15u) psize = clamp(psize, 42.0, 100.0);
@@ -3235,10 +3238,17 @@ float volFbm2(vec3 p){
 // rKill 只用升序 smoothstep; 盒衰减只防漏边不参与外形
 float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, float seed,
                    float edgeWiden, float wispy, int style, out float nOut){
+ // 性能 early-out: raymarch 进入盒面时 boxR≈1.0, 前几步 dens 必然为 0
+ // boxKill 在 boxR>0.88 时 = 0; rKill 在 r>rHi 时 = 0
+ // 这些区域跳过全部 perlin3D (6次/fragment×无效步数), 只做 1 次距离判断
+ float boxR0=length(p);
+ if(boxR0 > 0.88){ nOut=0.0; return 0.0; }
  float softN=clamp(soft/1.5, 0.0, 1.0);
  float softEff=clamp(softN+(edgeWiden-1.0)*0.08, 0.0, 1.0);
  // 用近球形度量, 避免 scl 把某一轴拉到盒壁
  float r=length(p*scl);
+ // rKill 二级 early-out: r 已超过 rHi 最大值(0.76), dens 必为 0
+ if(r > 0.78){ nOut=0.0; return 0.0; }
  // 最软也要 fallK≥3.2 / rHi≤0.78, 否则填满盒子 → 左右竖切边
  float fallK=mix(9.0, 3.4, softEff);
  if(style==1) fallK=mix(8.2, 3.8, softEff);
@@ -3248,8 +3258,7 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
  if(style==1){ rLo=mix(0.22, 0.38, softEff); rHi=mix(0.52, 0.72, softEff); }
  float rKill=1.0-smoothstep(rLo, rHi, r);
  // 额外保险: 靠近盒壁强制灭 dens
- float boxR=length(p);
- float boxKill=1.0-smoothstep(0.72, 0.88, boxR);
+ float boxKill=1.0-smoothstep(0.72, 0.88, boxR0);
  float env=volSoftEllipsoidCloud(p, scl, fallK)*rKill*boxKill;
  float t=(eRate<=1e-5)?0.0:(uTime*eRate);
  float freq=(style==0)?2.00:((style==1)?1.50:((style==2)?1.55:1.35));
@@ -3263,8 +3272,8 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
   q3+=vec3(t*0.20, -t*rise*0.40, -t*0.28);
   float tw=t*((style==0)?0.50:0.26);
   vec3 w=vec3(perlin3D(q*0.40+vec3(tw,0.0,0.0)),
-              perlin3D(q*0.40+vec3(0.0,tw+19.0,0.0)),
-              perlin3D(q*0.40+vec3(0.0,0.0,tw+37.0)));
+             perlin3D(q*0.40+vec3(0.0,tw+19.0,0.0)),
+             perlin3D(q*0.40+vec3(0.0,0.0,tw+37.0)));
   q+=w*(0.20+0.55*clamp(eRate,0.0,1.5));
  }
  float n=perlin3D(q)*0.5+0.5;
@@ -3952,6 +3961,18 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  if(!rayBox(ro, rd, tEnter, tExit)){alpha=0.0;return;}
  tEnter=max(tEnter,0.0);
  float path=max(tExit-tEnter,0.04);
+ // 性能 early-out (云雾 type 11/12): 射线与有效云絮球(半径0.92)是否相交
+ // 有效云絮在 boxR<0.88 内 (boxKill); 半径0.92保守包含全部有效区
+ // 若射线最近点到原点距离>0.92, 整条射线 dens 必为0 → 跳过全部 STEPS×perlin3D
+ if(vType==11u||vType==12u){
+  // 射线点 p(t)=ro+rd*t; |p|^2 最小处 t*=-dot(ro,rd) (rd 单位向量)
+  float tStar=-dot(ro,rd);
+  float dMin=1e9;
+  if(tStar<=tEnter) dMin=length(ro+rd*tEnter);
+  else if(tStar>=tExit) dMin=length(ro+rd*tExit);
+  else dMin=length(ro+rd*tStar);
+  if(dMin>0.92){alpha=0.0;return;}
+ }
  int STEPS=9;
  if(vType==7u && vSplash<0.5) STEPS=7;
  else if(vType==9u) STEPS=20; // 电弧防断线

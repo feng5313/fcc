@@ -157,9 +157,26 @@ std::vector<std::string> getUtf8Argv() {
 
 // ============================================================================
 // 单实例强制（速退关闭(驻留)实例受保护，速退开启实例被终止）
+// 注意：仅当目标进程与本进程的 exe 完整路径相同时才视为"同一实例"。
+//       不同路径（例如 D:\work\fcc\build\debug\fcc.exe 与发布版安装路径）互不影响。
 // ============================================================================
+static bool getProcessFullPath(HANDLE hProc, wchar_t* buf, DWORD bufCnt) {
+    // QueryFullProcessImageNameW: Vista+, kernel32 (PROCESS_QUERY_LIMITED_INFORMATION)
+    return QueryFullProcessImageNameW(hProc, 0, buf, &bufCnt) != FALSE;
+}
+
 void killExistingInstance() {
     DWORD myPid = GetCurrentProcessId();
+    // 本进程 exe 完整路径（用于路径比较；不同构建/安装路径互不杀）
+    wchar_t myPath[MAX_PATH] = {};
+    {
+        HANDLE hSelf = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, myPid);
+        if (hSelf) {
+            getProcessFullPath(hSelf, myPath, MAX_PATH);
+            CloseHandle(hSelf);
+        }
+        if (myPath[0] == 0) GetModuleFileNameW(nullptr, myPath, MAX_PATH);
+    }
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap != INVALID_HANDLE_VALUE) {
         PROCESSENTRY32W pe = {};
@@ -167,6 +184,20 @@ void killExistingInstance() {
         if (Process32FirstW(snap, &pe)) {
             do {
                 if (_wcsicmp(pe.szExeFile, L"fcc.exe") == 0 && pe.th32ProcessID != myPid) {
+                    // 仅当目标进程 exe 完整路径与本进程相同才视为"同一实例"
+                    // 不同路径（开发版 vs 发布版，不同构建目录）互不干扰
+                    wchar_t theirPath[MAX_PATH] = {};
+                    HANDLE hQ = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+                    if (hQ) {
+                        getProcessFullPath(hQ, theirPath, MAX_PATH);
+                        CloseHandle(hQ);
+                    }
+                    if (myPath[0] && theirPath[0] &&
+                        _wcsicmp(myPath, theirPath) != 0) {
+                        dbgPrint("[fcc] 跳过不同路径实例 PID=%lu (%ls)\n",
+                                 pe.th32ProcessID, theirPath);
+                        continue;
+                    }
                     // 桌面背景进程：PID 文件保护（WorkerW 子窗口时 FindWindow 找不到）
                     if (desktopWallpaperIsProtectedPid(pe.th32ProcessID)) {
                         dbgPrint("[fcc] 跳过桌面背景实例 PID=%lu\n", pe.th32ProcessID);
@@ -206,9 +237,20 @@ void killExistingInstance() {
 
 // ============================================================================
 // 音乐模式单实例：终止其他音乐模式的 fcc.exe 进程（即使速退关闭(驻留)也终止）
+// 注意：同样要求 exe 完整路径相同，避免开发版/发布版相互干扰
 // ============================================================================
 void killMusicInstances() {
     DWORD myPid = GetCurrentProcessId();
+    // 本进程 exe 完整路径
+    wchar_t myPath[MAX_PATH] = {};
+    {
+        HANDLE hSelf = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, myPid);
+        if (hSelf) {
+            getProcessFullPath(hSelf, myPath, MAX_PATH);
+            CloseHandle(hSelf);
+        }
+        if (myPath[0] == 0) GetModuleFileNameW(nullptr, myPath, MAX_PATH);
+    }
     HWND hw = nullptr;
     while ((hw = FindWindowExW(nullptr, hw, L"fccWindow", nullptr)) != nullptr) {
         DWORD wndPid = 0;
@@ -219,6 +261,17 @@ void killMusicInstances() {
         // 桌面背景进程即使是音乐模式也不杀
         if (GetPropW(hw, L"fcc_desktop_mode")) continue;
         if (desktopWallpaperIsProtectedPid(wndPid)) continue;
+        // 不同 exe 路径的实例互不干扰（开发版 vs 发布版）
+        wchar_t theirPath[MAX_PATH] = {};
+        HANDLE hQ = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, wndPid);
+        if (hQ) {
+            getProcessFullPath(hQ, theirPath, MAX_PATH);
+            CloseHandle(hQ);
+        }
+        if (myPath[0] && theirPath[0] && _wcsicmp(myPath, theirPath) != 0) {
+            dbgPrint("[fcc] 跳过不同路径音乐实例 PID=%lu (%ls)\n", wndPid, theirPath);
+            continue;
+        }
         HANDLE hProc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, wndPid);
         if (hProc) {
             TerminateProcess(hProc, 0);

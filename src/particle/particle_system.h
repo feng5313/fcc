@@ -339,6 +339,10 @@ public:
     // 返回粒子索引, -1=没有存活粒子
     int readFirstAliveParticle(float out[24], int maxSearch = 0) const;
 
+    // 统计存活粒子 size 分布 (供 auto-test 诊断 paramSize→psize 链路)
+    // 返回存活粒子数; outMin/outMax/outAvg 填入 size 统计
+    int getParticleSizeStats(float& outMin, float& outMax, float& outAvg) const;
+
     // jquery.ripples interactive: 元素内像素坐标(原点左上) + 按下态
     void setRipplePointer(float x, float y, bool inside, bool buttonDown);
 

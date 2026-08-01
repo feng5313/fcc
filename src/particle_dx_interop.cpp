@@ -227,7 +227,7 @@ void particleInteropEnd(ParticleDxInterop& io) {
     return;
   pBindFBO(GL_FRAMEBUFFER, 0);
   if (pFlush)
-    pFlush(); // 确保 GL 写完成后再交给 DX11 采样
+    pFlush(); // 确保 GL 写完成后再交给 DX11 采样 (移除反降FPS: GL命令未及时提交)
   void* objs[1] = {io.dxObject};
   pUnlock(io.dxDevice, 1, objs);
 }

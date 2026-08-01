@@ -2345,4 +2345,39 @@ int ParticleSystem::readFirstAliveParticle(float out[24], int maxSearch) const {
     return foundIdx;
 }
 
+int ParticleSystem::getParticleSizeStats(float& outMin, float& outMax, float& outAvg) const {
+    outMin = 1e9f; outMax = 0; outAvg = 0;
+    if (!gpu_ || !initialized_) return 0;
+    int cnt = maxParticles_;
+    int bytes = cnt * 24 * (int)sizeof(float);
+    std::vector<float> buf(cnt * 24, 0.0f);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    bool ok = false;
+    if (myGetBufferSubData) {
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, bytes, buf.data());
+        ok = true;
+    } else if (myMapBuffer) {
+        float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+        if (ptr) { memcpy(buf.data(), ptr, bytes); if (myUnmapBuffer) myUnmapBuffer(GL_SHADER_STORAGE_BUFFER); ok = true; }
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (!ok) return 0;
+    // Particle layout: 24 floats/particle, life=float[7], size=float[3]
+    float sum = 0.0f; int n = 0;
+    for (int i = 0; i < cnt; i++) {
+        float life = buf[i * 24 + 7];
+        if (life > 0.0f) {
+            float sz = buf[i * 24 + 3];
+            if (sz > 0.0f) {
+                if (sz < outMin) outMin = sz;
+                if (sz > outMax) outMax = sz;
+                sum += sz; n++;
+            }
+        }
+    }
+    if (n > 0) outAvg = sum / n;
+    else { outMin = 0; outMax = 0; outAvg = 0; }
+    return n;
+}
+
 } // namespace particles
