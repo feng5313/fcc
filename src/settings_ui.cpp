@@ -3216,8 +3216,6 @@ void renderCurvePhysicsWindow() {
       curve.objectKind = kKindOrder[sel];
       s_cpDirty = true;
     }
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("%s", _("「水面」限制水波; 「地面」限制雨落地水花; 「天空」限制云雾范围; 无天空时布料/静物/人脸/挂饰为障碍(天气效果避让); 「人脸/静物」刚性跟随全图布料"));
   }
 
   ImGui::Separator();

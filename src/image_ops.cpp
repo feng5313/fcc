@@ -603,13 +603,7 @@ void navigateMusicCover(int direction) {
     int count = media::musicCoverCount();
     if (count > 1) {
         media::musicCoverNavigate(direction);
-        // 保存当前封面标签到 .fcc.json
-        if (!g_viewer.currentSource.empty()) {
-            std::string normPath = g_viewer.currentSource;
-            for (auto& c : normPath) if (c == '\\') c = '/';
-            g_overlay.musicCoverLabels[normPath] = media::musicCoverLabel();
-            g_overlay.saveToJson(normPath);
-        }
+        // 不持久化：只有封面按钮弹出框内的主动选择才持久化到 .fcc.json
         syncMusicOverlayKey();
         g_viewer.needsUpdate = true;
     }

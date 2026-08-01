@@ -54,6 +54,11 @@ static std::pair<std::string, std::string> s_pendingSaveLabel;
 static double s_saveLabelTimer = 0.0;
 static double s_lastPluginUpdateTime = 0.0;
 
+// 用户主动选择标志：仅当用户从封面按钮弹出框中主动选择封面时设为 true。
+// std_plugin_update() 据此决定是否持久化 music_cover_label 到 .fcc.json。
+// 自动选择（build默认、切歌恢复、右键翻页等）不会设置此标志。
+static bool s_userSelectedCover = false;
+
 // 预读内存：实时「一半当前空闲物理内存」预算（见 videoPrefetchMemBudgetBytes），不写死 GB。
 
 static size_t systemAvailPhys() {
@@ -1269,6 +1274,8 @@ bool vp_music_cover_raw_data(VideoPluginHandle* h, const uint8_t** outData, int*
 void vp_music_cover_select(VideoPluginHandle* h, int idx) {
     try { s_coverBrowser.select(idx); }
     catch(...) {}
+    // 用户从封面弹出框主动选择 → 标记需要持久化
+    s_userSelectedCover = true;
 }
 int vp_music_cover_item_source(VideoPluginHandle* h, int idx) {
     try { return s_coverBrowser.itemSourceAt(idx); }
@@ -1283,8 +1290,12 @@ void vp_music_cover_item_label(VideoPluginHandle* h, int idx, char* buf, int buf
 }
 bool vp_music_cover_load_file(VideoPluginHandle* h, const char* path) {
     if (!path) return false;
-    try { return s_coverBrowser.loadExternalFile(path); }
-    catch(...) { return false; }
+    bool ok;
+    try { ok = s_coverBrowser.loadExternalFile(path); }
+    catch(...) { ok = false; }
+    // 用户从封面弹出框主动加载外部图片 → 标记需要持久化
+    if (ok) s_userSelectedCover = true;
+    return ok;
 }
 void vp_music_cover_set_none_mode(VideoPluginHandle* h, bool enabled) {
     s_coverForceNone = enabled;
@@ -2050,6 +2061,8 @@ static void std_plugin_update(double curTime) {
 
     // 切歌后恢复用户上次查看的封面
     if ((pathChanged || buildChanged) && !curMusicPath.empty() && curCount > 1) {
+        // 切歌是自动行为，清除用户主动选择标志
+        s_userSelectedCover = false;
         // 检查切歌前实际显示的封面是否为 fcc.jpg
         // 注意：build() 会 reset() 将 m_idx 清零，此时 curLabel 已是新歌曲的第一张封面，
         // 不能用 curLabel 判断切歌前的状态，必须用 s_lastFingerprint 追溯
@@ -2122,11 +2135,13 @@ static void std_plugin_update(double curTime) {
                 // 以确保正确的物理曲线(.fcc.json)被加载
                 if (s_hostApi->sync_music_overlay)
                     s_hostApi->sync_music_overlay();
-                if (!curMusicPath.empty() && !curLabel.empty()) {
+                if (s_userSelectedCover && !curMusicPath.empty() && !curLabel.empty()
+                    && curLabel != "fcc.jpg" && curLabel != "fcc.png") {
                     s_pendingSaveLabel.first = curMusicPath;
                     s_pendingSaveLabel.second = curLabel;
                     s_saveLabelTimer = 1.0;
                 }
+                s_userSelectedCover = false;
                 s_lastSentIdx = curIdx;
                 s_lastCount = curCount;
                 s_lastCoverPath = curLabel;
@@ -2151,11 +2166,13 @@ static void std_plugin_update(double curTime) {
                     // → 柔体重建 → 声浪 physics_set_direct_wind 才能生效
                     if (s_hostApi->sync_music_overlay)
                         s_hostApi->sync_music_overlay();
-                    if (!curMusicPath.empty() && !curLabel.empty()) {
+                    if (s_userSelectedCover && !curMusicPath.empty() && !curLabel.empty()
+                        && curLabel != "fcc.jpg" && curLabel != "fcc.png") {
                         s_pendingSaveLabel.first = curMusicPath;
                         s_pendingSaveLabel.second = curLabel;
                         s_saveLabelTimer = 1.0;
                     }
+                    s_userSelectedCover = false;
                     // 成功才更新跟踪变量：避免 getPixels 失败时 display override 永远不更新
                     s_lastSentIdx = curIdx;
                     s_lastCount = curCount;
