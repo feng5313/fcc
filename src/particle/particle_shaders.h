@@ -2956,10 +2956,17 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
             ext = vec3(fat*(1.0+0.12*ageLoc+turb), tall*(1.05+0.30*rise), fat*(1.0+0.12*ageLoc+turb));
             pitch = 0.0; roll = 0.0;
         } else if(type==11u || type==12u){
-            // 扁盒: 云雾/烟雾呈扁平团状 (paramSize=1000 → 宽2000×高500)
-            // extX=extZ(水平展开), extY=0.25×extX (压扁); raymarch空间仍球形
-            // 屏幕投影: 云絮宽=2*0.76*extX*psize*ss, 高=2*0.76*extY*psize*ss
-            ext = vec3(2.00, 0.50, 2.00);
+            // 云雾/烟雾: 扁盒包围盒, raymarch空间球形
+            // 棉花白云(sv5)需要更圆润有体积(extY=1.2), 水汽白云(sv4)中等(extY=0.8)
+            // 其他蒸汽/烟雾保持扁平(extY=0.5)
+            int cloudSV = int(clamp(texIdxF - (type==11u ? 112.0 : 122.0), 0.0, 9.0));
+            if(type==11u && cloudSV==5){
+                ext = vec3(2.00, 1.20, 2.00);  // 棉花白云: 宽厚比≈1.7:1, 凝实有体积
+            } else if(type==11u && cloudSV==4){
+                ext = vec3(2.00, 0.80, 2.00);  // 水汽白云: 中等厚度
+            } else {
+                ext = vec3(2.00, 0.50, 2.00);  // 蒸汽/烟雾/雾气: 扁平
+            }
             pitch = 0.0; roll = 0.0;
         } else if(type==6u){
             ext = vec3(1.15, 1.05, 1.15); // 加大雪晶包围盒, 避免裁切
@@ -3811,8 +3818,9 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
       }
   }
   else emitCol=applyUserColor(albedo);
-  // sDens(密度滑条)控制稀薄程度: 高→更不透明(absorb↑), 低→更稀薄(absorb↓)
-  absorb=dens*absMul*clamp(sDens, 0.3, 1.8);
+   // sDens(密度滑条)只影响最终alpha透明度, 不碰 absorb/raymarch深度
+   // absorb固定 → 云团形状/大小完全不变; sDens只控制整体稀薄/浓密
+   absorb=dens*absMul;
  } else if(type==12u){
   // 烟雾: dens 管透明与结构; 固有色恒定亮度, 暗度滑条只定固有色
   int sv=clamp(vTexIdx-122, 0, 9);
@@ -3838,7 +3846,7 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   // 烟雾: 改用 style 1 (云絮状) 替代 style 3 (毒气状), 消除洋葱层次感
   // 洋葱层来源: style3 dens 高频起伏 + 高absorb → raymarch每步transm衰减不均 → 同心壳层
   // style1 的 fluff 调制更柔和 (smoothstep 0.28-0.68), dens 起伏平缓, 无壳层
-  dens=volCloudCore(p, scl, smD*densMul*1.15, sSoft, eRate, vSeed+3.0, 1.15, 0.50, 1, n)*lifeGate;
+   dens=volCloudCore(p, scl, densMul*1.15, sSoft, eRate, vSeed+3.0, 1.15, 0.50, 1, n)*lifeGate;
   dens=clamp(dens, 0.0, 1.45);
   float darkW=smDark;
   if(sv==4||sv==5) darkW*=0.40;
@@ -4079,6 +4087,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   rgb=min(rgb, vec3(1.25,1.05,0.75));
  }
  alpha=clamp((1.0-transm)*vColor.a*lifeFade*bodyFade,0.0,1.0);
+ // 云雾/烟雾: 密度滑条只影响最终透明度, 不影响形状/大小
+ if(vType==11u||vType==12u){
+  float sDensFinal=clamp((vType==11u?uTypeVfx[11].x:uTypeVfx[12].x),0.0,1.5);
+  alpha*=clamp(sDensFinal*1.2, 0.15, 1.5);
+ }
  // 水花/水波: 屏幕折射 — 适度像素位移 (过大则光影来源错乱)
  bool isWater=(vType==14u||vType==15u||(vType==7u&&vSplash>=0.5));
  if(isWater){

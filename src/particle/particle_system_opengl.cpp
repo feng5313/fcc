@@ -1913,6 +1913,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             loc = myGetUniformLocation(meshProgram_, "uLtGlow");
             if (loc >= 0) myUniform3f(loc, gr, gg, gb);
         }
+        // 方向光照 (棉花白云后处理用)
+        loc = myGetUniformLocation(meshProgram_, "uLightDir");
+        if (loc >= 0) myUniform3f(loc, lightDirRoll_, lightDirPitch_, lightDirStr_);
         // 场景背景 → 水花/水波屏幕空间折射
         glActiveTexture(GL_TEXTURE0 + 1);
         if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
@@ -2218,6 +2221,9 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
             loc = myGetUniformLocation(meshProgram_, "uLtGlow");
             if (loc >= 0) myUniform3f(loc, gr, gg, gb);
         }
+        // 方向光照 (棉花白云后处理用)
+        loc = myGetUniformLocation(meshProgram_, "uLightDir");
+        if (loc >= 0) myUniform3f(loc, lightDirRoll_, lightDirPitch_, lightDirStr_);
         glActiveTexture(GL_TEXTURE0 + 1);
         if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
         else glBindTexture(GL_TEXTURE_2D, 0);
