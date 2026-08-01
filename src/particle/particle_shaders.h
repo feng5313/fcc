@@ -41,7 +41,6 @@ layout(std430, binding = 1) coherent buffer FreeList { uint freeIndices[]; };
 layout(std430, binding = 2) coherent buffer Counters {
     uint freeCount; uint aliveCount; uint emitterAlive[32]; uint fwSfx[4]; uint fwRing;
     uint fwKindAlive[10]; // 烟花随机: 各模型变体(0..9)当前壳/占位场数
-    uint fwCrackleQuota;  // 本帧已喷 crackle 数 (CPU 每帧清零; 防首批池空闲时爆量)
 };
 
 layout(std140) uniform Env {
@@ -632,7 +631,9 @@ void main(){
                     bd.extra = vec4(p.extra.x, p.extra.y, 0.0, 1.0);
                     particles[ti] = bd;
                 }
-                // 密集长拖尾: 落在路径后方; 60% 白色 crackle, 40% 彩色跟随尾迹
+                // 盘龙升空 crackle (定制效果): 落在路径后方的密集火星。
+                // 60% 白色 + 40% 彩色 (跟主体色), 统一 phase=2.5 (盘龙定制 crackle)
+                // 跟普通末期 crackle (phase=2.6) 分开, 避免语义混淆。
                 int nTrail = 14 + int(clamp(trailMul, 0.2, 1.5) * 12.0);
                 nTrail = min(nTrail, 28);
                 int spawnedCrackle = 0;
@@ -649,30 +650,21 @@ void main(){
                     vec3 tp = vec3(pos.x + cos(phi)*rad - vel.x * back * 0.15,
                                    pos.y - back,
                                    pos.z + sin(phi)*rad - vel.z * back * 0.15);
-                    if(hs3 < 0.60){
-                        // 白色 crackle
-                        float cLife = 0.12 + hs * 1.6;
-                        float cSize = max(hs2 * 70.0, 4.0);
-                        Particle cr;
-                        cr.posSize = vec4(tp, cSize);
-                        cr.velLife = vec4(1.0-hs*2.0, 1.0-hs2*2.0, 1.0-hs3*2.0, cLife);
-                        cr.rotation = vec4(0.0, 0.0, cLife, -0.2);
-                        cr.angVel = vec4(max(hs * 50.0, 1.0), seed + float(i)*31.0, bombSize, 5.0);
-                        cr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
-                        cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.6);
-                        particles[ti] = cr;
-                        spawnedCrackle++;
-                    } else {
-                        float tLife = 1.6 + hs * 2.8;
-                        Particle tr;
-                        tr.posSize = vec4(tp, max(bombSize * 0.10, 12.0) * (0.55 + hs * 0.70));
-                        tr.velLife = vec4(0.0, 0.0, 0.0, tLife);
-                        tr.rotation = vec4(0.0, 0.0, tLife, -0.04);
-                        tr.angVel = vec4(12.0 + hs * 22.0, seed + float(i)*17.0, bombSize, 5.0);
-                        tr.typeColor = p.typeColor;
-                        tr.extra = vec4(max(p.extra.x, 0.90), p.extra.y, 0.0, 2.0);
-                        particles[ti] = tr;
-                    }
+                    float cLife = (hs3 < 0.60) ? (0.12 + hs * 1.6) : (1.6 + hs * 2.8);
+                    float cSize = (hs3 < 0.60) ? max(hs2 * 70.0, 4.0)
+                                               : max(bombSize * 0.10, 12.0) * (0.55 + hs * 0.70);
+                    float decay = (hs3 < 0.60) ? max(hs * 50.0, 1.0) : (12.0 + hs * 22.0);
+                    Particle cr;
+                    cr.posSize = vec4(tp, cSize);
+                    cr.velLife = vec4(1.0-hs*2.0, 1.0-hs2*2.0, 1.0-hs3*2.0, cLife);
+                    cr.rotation = vec4(0.0, 0.0, cLife, -0.2);
+                    cr.angVel = vec4(decay, seed + float(i)*17.0 + hs * 80.0, bombSize, 5.0);
+                    // 60% 白色 (盘龙招牌亮闪) / 40% 彩色 (跟主体色)
+                    cr.typeColor = (hs3 < 0.60) ? vec4(13.0, p.typeColor.y, 0.01, 0.97)
+                                                : p.typeColor;
+                    cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.5); // 盘龙定制 crackle
+                    particles[ti] = cr;
+                    spawnedCrackle++;
                 }
                 if(spawnedCrackle > 0 && fract(sin((seed+floor(time*8.0))*0.091)*43758.5) < 0.35)
                     atomicAdd(fwSfx[3], 1u);
@@ -865,7 +857,7 @@ void main(){
                 vel = vec3(0.0);
                 if(pos.y >= viewTop - 40.0){ life = 0.0; size = 0.0; }
                 else {
-                    // 主体尾迹同样 60% 白色 crackle
+                    // 盘龙主体头部 crackle (定制效果): 60% 白色 + 40% 彩色, 统一 phase=2.5
                     int nWake = 2 + int(clamp(trailMul, 0.2, 1.5) * 2.0);
                     nWake = min(nWake, 4);
                     for(int w = 0; w < 4; w++){
@@ -875,27 +867,19 @@ void main(){
                         float hs = fract(sin((seed + float(w)*9.1 + time)*0.021)*43758.5);
                         float hs2 = fract(sin((seed + float(w)*17.3)*0.037)*24634.1);
                         vec3 tp = vec3(pos.x + (hs-0.5)*3.0, pos.y - hs * 2.5, pos.z + (fract(hs*7.0)-0.5)*3.0);
-                        if(hs2 < 0.60){
-                            float cLife = 0.10 + hs * 1.4;
-                            Particle cr;
-                            cr.posSize = vec4(tp, max(hs * 60.0, 4.0));
-                            cr.velLife = vec4(1.0-hs*2.0, 1.0-hs2*2.0, 1.0-fract(hs*5.0)*2.0, cLife);
-                            cr.rotation = vec4(0.0, 0.0, cLife, -0.2);
-                            cr.angVel = vec4(max(hs * 45.0, 1.0), seed + float(w)*29.0, bombSize, 5.0);
-                            cr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
-                            cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.6);
-                            particles[ti] = cr;
-                        } else {
-                            float tLife = 1.4 + hs * 2.6;
-                            Particle tr;
-                            tr.posSize = vec4(tp, max(size * 0.45, 10.0) * (0.50 + hs * 0.55));
-                            tr.velLife = vec4(0.0, 0.0, 0.0, tLife);
-                            tr.rotation = vec4(0.0, 0.0, tLife, -0.03);
-                            tr.angVel = vec4(10.0 + hs * 20.0, seed + float(w)*19.0, bombSize, 5.0);
-                            tr.typeColor = p.typeColor;
-                            tr.extra = vec4(max(p.extra.x, 0.88), p.extra.y, 0.0, 2.0);
-                            particles[ti] = tr;
-                        }
+                        float cLife = (hs2 < 0.60) ? (0.10 + hs * 1.4) : (1.4 + hs * 2.6);
+                        float cSize = (hs2 < 0.60) ? max(hs * 60.0, 4.0)
+                                                   : max(size * 0.45, 10.0) * (0.50 + hs * 0.55);
+                        float decay = (hs2 < 0.60) ? max(hs * 45.0, 1.0) : (10.0 + hs * 20.0);
+                        Particle cr;
+                        cr.posSize = vec4(tp, cSize);
+                        cr.velLife = vec4(1.0-hs*2.0, 1.0-hs2*2.0, 1.0-fract(hs*5.0)*2.0, cLife);
+                        cr.rotation = vec4(0.0, 0.0, cLife, -0.2);
+                        cr.angVel = vec4(decay, seed + float(w)*19.0, bombSize, 5.0);
+                        cr.typeColor = (hs2 < 0.60) ? vec4(13.0, p.typeColor.y, 0.01, 0.97)
+                                                    : p.typeColor;
+                        cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.5); // 盘龙定制 crackle
+                        particles[ti] = cr;
                     }
                 }
             } else if(seedT == 4){
@@ -910,26 +894,31 @@ void main(){
                 float hs = fract(sin((seed + floor(time*15.0))*0.023)*24634.1);
                 size = (hs > 0.5) ? 150.0 : 10.0;
             }
-            // crackle: 满天星百分百; 盘龙无; 大椰树同蓝球绽放门槛/尺寸, 仅橙色; 其它仍按原版门槛
+            // crackle: 严格对齐原版 fireworks.js 末期随机触发
+            //   原版: if(size>250 && particle.life<1.0) if(Math.random()<0.05) {...Reset();}
+            //   原版 maxLife=1+rand*6≈1~7s (平均 4s), life<1.0 等价于「最后 ~25% 寿命」。
+            //   fcc 短寿命下照搬 1.0 会让粒子出生即在末期 → 改用相对末期 life<initLife*0.25,
+            //   即主粒子飞完 75% 寿命后才进入 5%/帧 触发窗口。盘龙 (seedT==5) 无原版对应。
+            //   用 phase==1.0 作为「未触发」锁存: 触发后置 1.1, 防止同一主粒子重复爆发。
+            //   注意 starLifeMul=0.5 把视觉寿命砍半, 故末期阈值用绝对值 0.5s
+            //   (等价于原版 life<1.0 在原版 2× 寿命下的「真正临死前」)。
+            //   但需保证已飞过至少 50% 寿命 (initLife*0.5), 否则短寿命粒子一出生即触发。
             bool doCrackle = false;
-            if(seedT == 4){
-                if(life < max(initLife * 0.50, 0.28)) doCrackle = true;
-            } else if(seedT != 5 && bombSize > 250.0 && life < 1.0){
-                // seed0(蓝球等)/seed6(大椰树) 同一套触发
-                if(fract(sin((seed+floor(time*20.0))*0.071)*43758.5) < 0.05) doCrackle = true;
+            const float kCrackleLifeThr = 0.5;
+            float ageRatio = (initLife > 1e-4) ? (1.0 - life / initLife) : 1.0;
+            // ageRatio>0.8: 不论寿命长短, 必须飞过 80% 寿命才进末期窗口
+            // phase==1.0 锁存: 触发后置 1.1, 防止同一主粒子重复爆发
+            // 对齐原版: 每粒子每帧独立 5% 概率
+            if(seedT != 5 && bombSize > 250.0 && life < kCrackleLifeThr && ageRatio > 0.8 && abs(phase - 1.0) < 0.05){
+                float r = fract(sin(dot(vec2(float(idx), time), vec2(12.9898, 78.233))) * 43758.5453);
+                if(r < 0.05){ doCrackle = true; phase = 1.1; p.extra.w = 1.1; }
             }
             if(doCrackle){
-                // 单星数量; 满天星略多。再受本帧全局配额约束 (池空闲时勿喷出数千)
-                int nCr = 8 + int(fract(sin(seed*0.083)*43758.5) * 28.0);
-                if(seedT == 4) nCr = 12 + int(fract(sin(seed*0.083)*43758.5) * 36.0);
-                nCr = min(nCr, 48);
-                const uint kCrackleFrameMax = 720u;
-                uint prevQ = atomicAdd(fwCrackleQuota, uint(nCr));
-                if(prevQ >= kCrackleFrameMax) nCr = 0;
-                else if(prevQ + uint(nCr) > kCrackleFrameMax)
-                    nCr = int(kCrackleFrameMax - prevQ);
+                // 单星数量: 对齐原版 10+rand*150 (上限 160)
+                int nCr = 10 + int(fract(sin(seed*0.083)*43758.5) * 150.0);
+                nCr = min(nCr, 160);
                 int spawnedCr = 0;
-                for(int c = 0; c < 48; c++){
+                for(int c = 0; c < 160; c++){
                     if(c >= nCr) break;
                     uint ti;
                     if(!fwAllocChild(ti)) break;
@@ -938,8 +927,8 @@ void main(){
                     float hc3 = fract(sin((seed + float(c)*19.7)*0.053)*15247.3);
                     float hc4 = fract(sin((seed + float(c)*23.9)*0.067)*31415.9);
                     float cLife = 0.1 + hc * 2.0;
-                    float cSize = max(hc2 * 80.0, 3.0);
-                    float cDecay = max(hc3 * 50.0, 1.0);
+                    float cSize = hc2 * 80.0;             // 对齐原版: 无下限, 多数粒子很小很暗
+                    float cDecay = hc3 * 50.0;            // 对齐原版: 可为 0 (粒子靠 life 终结)
                     Particle cr;
                     cr.posSize = vec4(pos, cSize);
                     cr.velLife = vec4(1.0-hc*2.0, 1.0-hc2*2.0, 1.0-hc3*2.0, cLife);
@@ -987,6 +976,8 @@ void main(){
                     tr.velLife = vec4(0.0, 0.0, 0.0, tLife);
                     tr.rotation = vec4(0.0, 0.0, tLife, -0.2);
                     tr.angVel = vec4(10.0 + hs * 14.0, seed + hs * 100.0, bombSize, float(seedT));
+                    // 拖尾配色: 多分支 (勿简化为单一主体色)
+                    //   大椰树 / 部分爆球 → 主体色; 其它 → 白色 (与 crackle 同色但不走 crackle 渲染路径)
                     if(seedT == 6 || (seedT == 3 && hs > 0.5)) tr.typeColor = p.typeColor;
                     else tr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
                     tr.extra = vec4(max(p.extra.x, 0.85), p.extra.y, 0.0, 2.0);
@@ -1154,10 +1145,10 @@ layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
 layout(std430,binding=2) buffer Counters{
     uint freeCount;uint aliveCount;uint emitterAlive[32];uint fwSfx[4];uint fwRing;
-    uint fwKindAlive[10];uint fwCrackleQuota;
+    uint fwKindAlive[10];
 };
 struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone;};
-layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed;};
+layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed; float uElapsedTime;};
 layout(std430,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
 uint rngState;
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
@@ -1175,10 +1166,11 @@ bool fwAllocChild(out uint ti){
         uint cand=(base+uint(k)*40503u+base*2654435761u)%uMaxParticles;
         float lf=particles[cand].velLife.w;
         if(lf<=0.0)continue;
-        // 仅抢拖尾/crackle; 绝抢 phase≥3 配额占位 (否则 emitterAlive 泄漏→停发)
+        // 仅抢普通拖尾 (phase 1.5~2.4); 绝不抢 crackle (phase≥2.5) 让其完整活到 life 终结,
+        // 也绝不抢 phase≥3 配额占位 (否则 emitterAlive 泄漏→停发)
         if(uint(particles[cand].typeColor.x)==13u){
             float pw=particles[cand].extra.w;
-            if(pw>1.5&&pw<2.9){ti=cand;return true;}
+            if(pw>1.5&&pw<2.4){ti=cand;return true;}
         }
     }
     return false;
@@ -1339,8 +1331,12 @@ void main(){
         case 13: {
             // lifeParams.z=弹体上限; 在 [≥75%上限, 上限] 抽, 避免 20+rand*max 抽到暗淡稀疏劣质弹
             float maxS = clamp(e.lifeParams.z, 40.0, 350.0);
-            float lo = max(maxS * 0.75, min(maxS, 120.0));
-            float bsz = mix(lo, maxS, rnd());
+            // 对齐原版 fireworks.js: size = 20 + rand * min(350, maxSize)
+            // maxSize 从 20 起每发烟花 +20 (原版 this.maxSize += 20)
+            // 用 elapsedTime × emitRate 近似发射次数; 5 发后 maxSize 才到 120, 后期才偶有大烟花
+            float launchCount = uElapsedTime * 3.0;  // emitRate≈3/s
+            float maxSizeCur = min(maxS, 20.0 + floor(launchCount) * 20.0);
+            float bsz = 20.0 + rnd() * maxSizeCur;
             bsz = clamp(bsz, 40.0, 350.0);
             psize = bsz;
             shapeParam = bsz;
@@ -1637,7 +1633,7 @@ void main(){
         float mul = 0.22;
         if(phase < 0.5) mul = 0.24 * 0.6;       // shell 主体×0.6
         else if(phase < 1.5) mul = 0.30 * 0.6;  // flair 主体×0.6
-        else if(phase > 2.4) mul = 0.28;        // crackle 不变
+        else if(phase > 2.4) mul = 0.28;        // crackle (含末期 2.6 和盘龙定制 2.5)
         else {
             // 普通拖尾×0.5; 曳尾滑条仍影响点径
             float tw = clamp(uFwTrail, 0.0, 1.5);
@@ -2566,9 +2562,10 @@ void renderFirework(inout vec3 rgb, inout float alpha){
     float phase = vSplash;
     float inten = 1.5;
     if(phase < 0.5) inten = 1.25;
-    else if(phase < 1.5) inten = 2.0;   // 头部
-    else if(phase > 2.4) inten = 1.7;   // crackle
-    else inten = 1.9 * 0.66;            // 普通拖尾亮度×0.66
+    else if(phase < 1.5) inten = 2.0;            // 头部
+    else if(phase > 2.55) inten = 1.7;           // 末期 crackle (phase=2.6)
+    else if(phase > 2.45) inten = 1.5;           // 盘龙定制 crackle (phase=2.5, 持续喷不末期)
+    else inten = 1.9 * 0.66;                     // 普通拖尾亮度×0.66
     float boom = 1.0 + 0.35 * clamp(uTypeVfx[13].x, 0.0, 1.5);
     float trailBoost = (phase > 1.5 && phase < 2.4) ? (0.85 + 0.45 * clamp(uTypeVfx[13].y, 0.0, 1.5)) : 1.0;
     rgb = colUse * inten * boom * trailBoost * max(tc.rgb, vec3(0.55));

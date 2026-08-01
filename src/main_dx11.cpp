@@ -804,6 +804,7 @@ int main(int argc, char **argv) {
   dbgPrint("[fcc] 版本: %s 构建类型: %s 调试信息: %s 编译时间: %s %s\n",
            FCC_VERSION_STR, FCC_BUILD_TYPE, FCC_DEBUG_INFO, FCC_BUILD_DATE,
            FCC_BUILD_TIME);
+  dbgPrint("[fcc] 构建标识: %s\n", FCC_BUILD_ID);
   dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), 0,
            pathArg.c_str());
   bool autoTest = ap.get<bool>("--auto-test");

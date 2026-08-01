@@ -398,11 +398,11 @@ bool ParticleSystem::init(int maxParticles) {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 创建计数器SSBO ----
-    // [0]=freeCount, [1]=aliveCount, [2..33]=emitterAlive[32]
+    // [0]=freeCount, [1]=aliveCount, [2..33]=emitterAlive[32], [34..37]=fwSfx[4],
+    // [38]=fwRing, [39..48]=fwKindAlive[10]  → 共 49 个 uint
     glGenBuffers(1, &gpu_->counterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-    // freeCount..fwKindAlive[10],fwCrackleQuota,fwDragonBatch = 51
-    std::vector<uint32_t> counters(56, 0);
+    std::vector<uint32_t> counters(56, 0); // 56 留余量 (历史含更多字段, 不缩以免影响子结构)
     counters[0] = (uint32_t)maxParticles; // freeCount
     glBufferData(GL_SHADER_STORAGE_BUFFER, counters.size() * sizeof(uint32_t),
                  counters.data(), GL_DYNAMIC_COPY);
@@ -481,7 +481,7 @@ void ParticleSystem::ensureUBO() {
     if (!emitUBO_) {
         glGenBuffers(1, &emitUBO_);
         glBindBuffer(GL_UNIFORM_BUFFER, emitUBO_);
-        glBufferData(GL_UNIFORM_BUFFER, 16, nullptr, GL_DYNAMIC_DRAW);
+        glBufferData(GL_UNIFORM_BUFFER, 32, nullptr, GL_DYNAMIC_DRAW); // 16 uint + 1 float + padding
         glBindBuffer(GL_UNIFORM_BUFFER, 0);
     }
 }
@@ -881,14 +881,6 @@ void ParticleSystem::update(float dt) {
     ensureUBO();
     uploadEmitterData();
 
-    // 烟花 crackle 帧配额清零 (防首批 freeList 充裕时单帧喷出远超稳态的数量)
-    {
-        uint32_t zero = 0;
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 49 * sizeof(uint32_t), sizeof(zero), &zero);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-    }
-
     // ---- Pass 1: 物理步进 ----
     glUseProgram(gpu_->physicsProgram);
 
@@ -1076,6 +1068,7 @@ void ParticleSystem::update(float dt) {
         if (emitBlockIdx != GL_INVALID_INDEX) {
             struct EmitUBO {
                 uint32_t emitterCount, maxParticles, aliveLimit, timeSeed;
+                float elapsedTime;
             } emitUBO;
             emitUBO.emitterCount = 0;
             for (auto& em : emitters_)
@@ -1099,6 +1092,7 @@ void ParticleSystem::update(float dt) {
             static uint32_t s_frameSeed = 0;
             s_frameSeed++;
             emitUBO.timeSeed = s_frameSeed * 2654435761u + (uint32_t)(rand() << 8) + 1u;
+            emitUBO.elapsedTime = (float)env_.time;
 
             glBindBuffer(GL_UNIFORM_BUFFER, emitUBO_);
             glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(emitUBO), &emitUBO);
