@@ -62,8 +62,10 @@ static std::string pathFilenameToUtf8(const fs::path& p) { return p.filename().s
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -389,6 +391,65 @@ void renderFrame() {
         ImGui::GetWindowDrawList()->AddRectFilled(
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
+
+        // ── 左侧：文件详细信息（左对齐，从 x=10 开始）──
+        // 文件大小 + 修改时间，浅灰色小字体
+        {
+            float baseSizeL = ImGui::GetStyle().FontSizeBase;
+            char leftInfo[256] = "";
+            const auto& filePath = v.images.entry(idx).path;
+
+            // 文件大小
+            std::error_code ecSz;
+            auto fsize = fs::file_size(filePath, ecSz);
+            if (!ecSz && fsize > 0) {
+                char sizeStr[48];
+                if (fsize >= 1024 * 1024 * 1024)
+                    snprintf(sizeStr, sizeof(sizeStr), "%.2f GB", fsize / 1073741824.0);
+                else if (fsize >= 1024 * 1024)
+                    snprintf(sizeStr, sizeof(sizeStr), "%.1f MB", fsize / 1048576.0);
+                else if (fsize >= 1024)
+                    snprintf(sizeStr, sizeof(sizeStr), "%.1f KB", fsize / 1024.0);
+                else
+                    snprintf(sizeStr, sizeof(sizeStr), "%llu B", (unsigned long long)fsize);
+                snprintf(leftInfo, sizeof(leftInfo), "%s", sizeStr);
+            }
+
+            // 文件修改时间
+            std::error_code ecTm;
+            auto ftime = fs::last_write_time(filePath, ecTm);
+            if (!ecTm) {
+                // C++17: file_time_type epoch 截断为秒 → time_t
+                auto sctp = std::chrono::time_point_cast<std::chrono::seconds>(ftime);
+                time_t t = (time_t)sctp.time_since_epoch().count();
+                struct tm tmv;
+                #ifdef _WIN32
+                localtime_s(&tmv, &t);
+                #else
+                localtime_r(&t, &tmv);
+                #endif
+                char timeStr[48];
+                strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M", &tmv);
+                if (leftInfo[0])
+                    snprintf(leftInfo + strlen(leftInfo),
+                             sizeof(leftInfo) - strlen(leftInfo),
+                             "  %s", timeStr);
+                else
+                    snprintf(leftInfo, sizeof(leftInfo), "%s", timeStr);
+            }
+
+            // 绘制左侧文件详细信息（浅灰小字，左对齐）
+            if (leftInfo[0]) {
+                ImGui::PushFont(nullptr, baseSizeL * 0.72f);
+                ImGui::PushStyleColor(ImGuiCol_Text,
+                    IM_COL32(190, 190, 190, (int)(220 * alpha)));
+                ImGui::SetCursorScreenPos(ImVec2(10, 9));
+                ImGui::TextUnformatted(leftInfo);
+                ImGui::PopStyleColor();
+                ImGui::PopFont();
+            }
+        }
+
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
 
         // 应用名（中文风吹吹/非中文FCC，绿色，字体15）

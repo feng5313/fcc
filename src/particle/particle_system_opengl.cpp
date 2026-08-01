@@ -1985,6 +1985,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, fireWindFactorFromEmitters(emitters_));
         loc = myGetUniformLocation(gpu_->renderProgram, "uFwTrail");
         if (loc >= 0) myUniform1f(loc, typeVfx_[13][1]);
+        // 棉花白云光照方向
+        loc = myGetUniformLocation(gpu_->renderProgram, "uLightDir");
+        if (loc >= 0) myUniform3f(loc, lightDirRoll_, lightDirPitch_, lightDirStr_);
         {
             // 闪电光晕: 直接用 emitter RGB (禁色相往返)
             float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
@@ -2271,6 +2274,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (loc >= 0) myUniform1f(loc, fireWindFactorFromEmitters(emitters_));
     loc = myGetUniformLocation(gpu_->renderProgram, "uFwTrail");
     if (loc >= 0) myUniform1f(loc, typeVfx_[13][1]);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uLightDir");
+    if (loc >= 0) myUniform3f(loc, lightDirRoll_, lightDirPitch_, lightDirStr_);
     {
         float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
         for (auto& em : emitters_) {

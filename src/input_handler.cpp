@@ -1736,6 +1736,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   bool particlePanelOpen =
       (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
 
+  // 粒子面板刚被关闭（X按钮/Esc/快捷键）: 鼠标可能停留在原面板区域(不在图片上)，
+  // 此时不应触发"鼠标移出图片区域退出"，直接重置为未进入图片状态
+  static bool s_particlePanelWasOpen = false;
+  if (s_particlePanelWasOpen && !particlePanelOpen) {
+    v.mouseWasOnImage = false;
+  }
+  s_particlePanelWasOpen = particlePanelOpen;
+
   // 设置窗口/物理参数窗口/右键菜单打开时：鼠标事件不透传到图片区域
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
       isAssocPromptOpen()) {

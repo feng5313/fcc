@@ -885,6 +885,12 @@ void I18n::initDefaults() {
     t["余烬闪烁"] = "Ember Sparkle";
     t["体积"] = "Volume";
     t["变化速度"] = "Change Speed";
+    t["光照方向"] = "Light Direction";
+    t["光照俯仰"] = "Light Pitch";
+    t["光照强度"] = "Light Intensity";
+    t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "Horizontal light rotation 0-360°, controls highlight side";
+    t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "Light pitch angle 0-360°, 0=top, 90=horizontal, 180=bottom";
+    t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=no directional lighting, 1=default 3D, 2=strong highlights";
     t["随机同时种类"] = "Max Random Types";
     t["随机模型时, 画面上同时存在的烟花种类上限"] =
         "Max concurrent firework types when model is Random";
@@ -1723,6 +1729,12 @@ void I18n::initDefaults() {
     t["余烬闪烁"] = "残火のきらめき";
     t["体积"] = "ボリューム";
     t["变化速度"] = "変化速度";
+    t["光照方向"] = "光照方向";
+    t["光照俯仰"] = "光の仰角";
+    t["光照强度"] = "光の強さ";
+    t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "水平回転 0-360°, ハイライト側を制御";
+    t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "仰角 0-360°, 0=真上, 90=水平, 180=真下";
+    t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=方向光オフ, 1=標準, 2=強いハイライト";
     t["随机同时种类"] = "ランダム同時種類";
     t["随机模型时, 画面上同时存在的烟花种类上限"] =
         "ランダムモデル時に同時表示できる花火種類の上限";
@@ -2498,6 +2510,12 @@ void I18n::initDefaults() {
     t["余烬闪烁"] = "Scintillement de braise";
     t["体积"] = "Volume";
     t["变化速度"] = "Vitesse de changement";
+    t["光照方向"] = "Direction lumière";
+    t["光照俯仰"] = "Inclinaison lumière";
+    t["光照强度"] = "Intensité lumière";
+    t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "Rotation horizontale 0-360°, côté du highlight";
+    t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "Inclinaison 0-360°, 0=haut, 90=horizontal, 180=bas";
+    t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=désactivé, 1=par défaut, 2=fort";
     t["随机同时种类"] = "Types aléatoires max";
     t["随机模型时, 画面上同时存在的烟花种类上限"] =
         "Nb. max de types de feux simultanés en mode Aléatoire";
@@ -3275,6 +3293,12 @@ void I18n::initDefaults() {
     t["余烬闪烁"] = "Glut-Funkeln";
     t["体积"] = "Volumen";
     t["变化速度"] = "Änderungsgeschwindigkeit";
+    t["光照方向"] = "Lichtrichtung";
+    t["光照俯仰"] = "Lichtneigung";
+    t["光照强度"] = "Lichtintensität";
+    t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "Horizontale Rotation 0-360°, Highlight-Seite";
+    t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "Neigung 0-360°, 0=oben, 90=horizontal, 180=unten";
+    t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=aus, 1=Standard, 2=stark";
     t["随机同时种类"] = "Max. Zufallstypen";
     t["随机模型时, 画面上同时存在的烟花种类上限"] =
         "Max. gleichzeitige Feuerwerk-Typen im Zufallsmodus";
@@ -4051,6 +4075,12 @@ void I18n::initDefaults() {
     t["余烬闪烁"] = "Destello de brasas";
     t["体积"] = "Volumen";
     t["变化速度"] = "Vel. de cambio";
+    t["光照方向"] = "Dirección luz";
+    t["光照俯仰"] = "Inclinación luz";
+    t["光照强度"] = "Intensidad luz";
+    t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "Rotación horizontal 0-360°, lado del highlight";
+    t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "Inclinación 0-360°, 0=arriba, 90=horizontal, 180=abajo";
+    t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=desactivado, 1=predeterminado, 2=fuerte";
     t["随机同时种类"] = "Tipos aleatorios máx.";
     t["随机模型时, 画面上同时存在的烟花种类上限"] =
         "Máx. tipos de fuegos simultáneos en modo Aleatorio";

@@ -1355,6 +1355,23 @@ void ParticleUI::renderUI() {
                 ImGui::SliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
                 float vfxCMax = 1.5f;
                 ImGui::SliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.2f");
+                // 棉花白云光照方向 (仅 Steam 类型)
+                if (pt == ParticleType::Steam) {
+                    ImGui::Separator();
+                    ImGui::SliderFloat(TI(_(u8"光照方向"), "##lightRoll").c_str(), &lightDirRoll_, 0.0f, 360.0f, "%.0f°");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", _(u8"光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"));
+                    ImGui::SliderFloat(TI(_(u8"光照俯仰"), "##lightPitch").c_str(), &lightDirPitch_, 0.0f, 360.0f, "%.0f°");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", _(u8"光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"));
+                    ImGui::SliderFloat(TI(_(u8"光照强度"), "##lightStr").c_str(), &lightDirStr_, 0.0f, 2.0f, "%.2f");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", _(u8"0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"));
+                    // 同步到粒子系统
+                    if (g_particleSystem) {
+                        g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
+                    }
+                }
                 if (pt == ParticleType::Firework) {
                     if (fwMaxRandomKinds_ < 1) fwMaxRandomKinds_ = 1;
                     if (fwMaxRandomKinds_ > 10) fwMaxRandomKinds_ = 10;

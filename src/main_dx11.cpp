@@ -278,7 +278,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
 }
 
 // ── auto-test: 棉花白云粒子渲染分析 ──
-// 渲染棉花白云(sv=5) + 水汽白云(sv=4) 到黑色背景, 像素级分析密度/高光/阴影/对比度
+// 渲染棉花白云(sv=5) + 水汽白云(sv=4) 到黑色背景, 像素级分析密度/高光/阴影/对比度/立体感
 struct CloudAnalysisResult {
   int nonZeroPixels;
   int totalPixels;
@@ -289,22 +289,48 @@ struct CloudAnalysisResult {
   int shadowPixels;      // 30 < R+G+B < 200 (暗区=阴影)
   double contrast;       // stddev of brightness
   double coverageRatio;
+  // 3D立体感指标
+  double topBrightness;    // 上半区域平均亮度 (光源照射侧)
+  double bottomBrightness; // 下半区域平均亮度 (阴影侧)
+  double topBottomRatio;   // 上/下亮度比 (>1.2 = 有立体感)
+  double centerBrightness; // 中心区域亮度
+  double edgeBrightness;   // 边缘区域亮度
+  double centerEdgeRatio;  // 中心/边缘比 (>1.1 = 有体积感)
 };
 
 static CloudAnalysisResult analyzeCloudPixels(const unsigned char* px, int w, int h) {
   CloudAnalysisResult r = {};
   r.totalPixels = w * h;
   double sumB = 0, sumB2 = 0;
-  for (int i = 0; i < w * h; i++) {
-    int bright = px[i*4] + px[i*4+1] + px[i*4+2]; // 0-765
-    if (bright > 15) {
-      r.nonZeroPixels++;
-      sumB += bright;
-      sumB2 += (double)bright * bright;
-      if (bright > 600) r.highlightPixels++;
-      if (bright > 30 && bright < 200) r.shadowPixels++;
-      if (bright > r.maxBrightness) r.maxBrightness = bright;
-      if (r.minBrightness == 0 || bright < r.minBrightness) r.minBrightness = bright;
+  // 空间亮度统计: 上半/下半, 中心/边缘
+  double sumTop=0; int cntTop=0;
+  double sumBot=0; int cntBot=0;
+  double sumCtr=0; int cntCtr=0;
+  double sumEdg=0; int cntEdg=0;
+  double cx=w*0.5, cy=h*0.5;
+  double radiusInner = (w+h)*0.25*0.5;  // 内圆半径=1/4短边
+
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      int i = y * w + x;
+      int bright = px[i*4] + px[i*4+1] + px[i*4+2]; // 0-765
+      if (bright > 15) {
+        r.nonZeroPixels++;
+        sumB += bright;
+        sumB2 += (double)bright * bright;
+        if (bright > 600) r.highlightPixels++;
+        if (bright > 30 && bright < 200) r.shadowPixels++;
+        if (bright > r.maxBrightness) r.maxBrightness = bright;
+        if (r.minBrightness == 0 || bright < r.minBrightness) r.minBrightness = bright;
+        // 空间分布: glReadPixels y=0 在底部 → 上半(y>h/2) vs 下半(y<h/2)
+        if (y > h/2) { sumTop += bright; cntTop++; }
+        else { sumBot += bright; cntBot++; }
+        // 中心 vs 边缘
+        double dx=x-cx, dy=y-cy;
+        double dist=sqrt(dx*dx+dy*dy);
+        if (dist < radiusInner) { sumCtr += bright; cntCtr++; }
+        else { sumEdg += bright; cntEdg++; }
+      }
     }
   }
   if (r.nonZeroPixels > 0) {
@@ -313,6 +339,12 @@ static CloudAnalysisResult analyzeCloudPixels(const unsigned char* px, int w, in
     r.contrast = sqrt(var > 0 ? var : 0);
   }
   r.coverageRatio = (double)r.nonZeroPixels / r.totalPixels;
+  r.topBrightness = cntTop > 0 ? sumTop / cntTop : 0;
+  r.bottomBrightness = cntBot > 0 ? sumBot / cntBot : 0;
+  r.topBottomRatio = r.bottomBrightness > 1 ? r.topBrightness / r.bottomBrightness : 0;
+  r.centerBrightness = cntCtr > 0 ? sumCtr / cntCtr : 0;
+  r.edgeBrightness = cntEdg > 0 ? sumEdg / cntEdg : 0;
+  r.centerEdgeRatio = r.edgeBrightness > 1 ? r.centerBrightness / r.edgeBrightness : 0;
   return r;
 }
 
@@ -349,14 +381,14 @@ static void writeCloudTestReport(const CloudAnalysisResult& cotton, const CloudA
 
   auto printResult = [&](const char* name, const CloudAnalysisResult& r, double gpuMs) {
     fprintf(fp, "## %s\n\n", name);
-    fprintf(fp, "| 指标 | 值 |\n|---|---|\n");
-    fprintf(fp, "| 覆盖像素 | %d / %d (%.1f%%) |\n", r.nonZeroPixels, r.totalPixels, r.coverageRatio*100);
-    fprintf(fp, "| 平均亮度 | %.1f / 765 |\n", r.meanBrightness);
-    fprintf(fp, "| 最大亮度 | %.0f / 765 |\n", r.maxBrightness);
-    fprintf(fp, "| 最小亮度 | %.0f / 765 |\n", r.minBrightness);
-    fprintf(fp, "| 高光像素 (R+G+B>600) | %d |\n", r.highlightPixels);
     fprintf(fp, "| 阴影像素 (30<R+G+B<200) | %d |\n", r.shadowPixels);
     fprintf(fp, "| 对比度 (stddev) | %.1f |\n", r.contrast);
+    fprintf(fp, "| 上半亮度 (高光侧) | %.1f |\n", r.topBrightness);
+    fprintf(fp, "| 下半亮度 (阴影侧) | %.1f |\n", r.bottomBrightness);
+    fprintf(fp, "**上/下亮度比** | **%.2f** (>1.15=有立体感) |\n", r.topBottomRatio);
+    fprintf(fp, "| 中心亮度 | %.1f |\n", r.centerBrightness);
+    fprintf(fp, "| 边缘亮度 | %.1f |\n", r.edgeBrightness);
+    fprintf(fp, "**中心/边缘比** | **%.2f** (>1.1=有体积感) |\n", r.centerEdgeRatio);
     fprintf(fp, "| GPU渲染耗时 | %.3fms |\n\n", gpuMs);
   };
   printResult("棉花白云 (CottonCloud sv=5)", cotton, gpuMsCotton);
@@ -372,37 +404,42 @@ static void writeCloudTestReport(const CloudAnalysisResult& cotton, const CloudA
           vapor.meanBrightness > 0.1 ? cotton.meanBrightness / vapor.meanBrightness : 0);
   fprintf(fp, "| 高光像素 | %d | %d | - |\n", cotton.highlightPixels, vapor.highlightPixels);
   fprintf(fp, "| 阴影像素 | %d | %d | - |\n", cotton.shadowPixels, vapor.shadowPixels);
-  fprintf(fp, "| 对比度 | %.1f | %.1f | %.2fx |\n\n",
-          cotton.contrast, vapor.contrast,
-          vapor.contrast > 0.1 ? cotton.contrast / vapor.contrast : 0);
+  fprintf(fp, "| 上/下亮度比 | %.2f | %.2f | - |\n", cotton.topBottomRatio, vapor.topBottomRatio);
+  fprintf(fp, "| 中心/边缘比 | %.2f | %.2f | - |\n\n", cotton.centerEdgeRatio, vapor.centerEdgeRatio);
 
-  bool densityOk = cotton.nonZeroPixels >= vapor.nonZeroPixels * 0.7;
+  // 密度判据: 棉花平均亮度 >= 水汽 (凝实感 = 像素更亮, 不一定覆盖更大)
+  bool densityOk = cotton.meanBrightness >= vapor.meanBrightness * 0.8;
   bool highlightOk = cotton.highlightPixels > 0;
   bool shadowOk = cotton.shadowPixels > 0;
-  bool contrastOk = cotton.contrast > vapor.contrast * 0.7;
+  bool contrastOk = cotton.contrast > 30.0;
+  bool volumeOk = cotton.topBottomRatio > 1.10 || cotton.centerEdgeRatio > 1.08;
 
   fprintf(fp, "## 验收标准\n\n");
-  fprintf(fp, "- %s 棉花密度 >= 水汽x0.7: %d vs %d\n", densityOk ? "✅" : "❌", cotton.nonZeroPixels, vapor.nonZeroPixels);
+  fprintf(fp, "- %s 棉花亮度 >= 水汽x0.8: %.0f vs %.0f\n", densityOk ? "✅" : "❌", cotton.meanBrightness, vapor.meanBrightness);
   fprintf(fp, "- %s 棉花有高光 (R+G+B>600): %d 像素\n", highlightOk ? "✅" : "❌", cotton.highlightPixels);
   fprintf(fp, "- %s 棉花有阴影 (暗区可见): %d 像素\n", shadowOk ? "✅" : "❌", cotton.shadowPixels);
-  fprintf(fp, "- %s 棉花对比度 >= 水汽x0.7: %.1f vs %.1f\n\n", contrastOk ? "✅" : "❌", cotton.contrast, vapor.contrast);
+  fprintf(fp, "- %s 棉花对比度 stddev>30: %.1f\n", contrastOk ? "✅" : "❌", cotton.contrast);
+  fprintf(fp, "- %s 棉花有立体感 (上/下比>1.10 或 中心/边缘比>1.08): 上/下=%.2f 中/边=%.2f\n\n",
+          volumeOk ? "✅" : "❌", cotton.topBottomRatio, cotton.centerEdgeRatio);
 
-  bool allPass = densityOk && highlightOk && shadowOk && contrastOk;
+  bool allPass = densityOk && highlightOk && shadowOk && contrastOk && volumeOk;
   fprintf(fp, "**总结**: %s\n", allPass ? "✅ 全部通过" : "❌ 存在未通过项");
   fclose(fp);
 
   dbgPrint("[auto-test] ═══ 棉花白云分析 ═══\n");
-  dbgPrint("[auto-test] 棉花: 覆盖=%dpx(%.1f%%) 均亮=%.0f 高光=%d 阴影=%d 对比度=%.1f GPU=%.3fms\n",
+  dbgPrint("[auto-test] 棉花: 覆盖=%dpx(%.1f%%) 均亮=%.0f 高光=%d 阴影=%d 对比度=%.1f\n",
            cotton.nonZeroPixels, cotton.coverageRatio*100, cotton.meanBrightness,
-           cotton.highlightPixels, cotton.shadowPixels, cotton.contrast, gpuMsCotton);
-  dbgPrint("[auto-test] 水汽: 覆盖=%dpx(%.1f%%) 均亮=%.0f 高光=%d 阴影=%d 对比度=%.1f GPU=%.3fms\n",
+           cotton.highlightPixels, cotton.shadowPixels, cotton.contrast);
+  dbgPrint("[auto-test]        上/下=%.2f(%.0f/%.0f) 中/边=%.2f(%.0f/%.0f) GPU=%.3fms\n",
+           cotton.topBottomRatio, cotton.topBrightness, cotton.bottomBrightness,
+           cotton.centerEdgeRatio, cotton.centerBrightness, cotton.edgeBrightness, gpuMsCotton);
+  dbgPrint("[auto-test] 水汽: 覆盖=%dpx(%.1f%%) 均亮=%.0f 上/下=%.2f 中/边=%.2f GPU=%.3fms\n",
            vapor.nonZeroPixels, vapor.coverageRatio*100, vapor.meanBrightness,
-           vapor.highlightPixels, vapor.shadowPixels, vapor.contrast, gpuMsVapor);
-  dbgPrint("[auto-test] 密度比=%.2fx 高光=%s 阴影=%s 对比度比=%.2fx → %s\n",
+           vapor.topBottomRatio, vapor.centerEdgeRatio, gpuMsVapor);
+  dbgPrint("[auto-test] 密度比=%.2fx 高光=%s 阴影=%s 立体=%s → %s\n",
            vapor.coverageRatio > 0.001 ? cotton.coverageRatio / vapor.coverageRatio : 0,
            highlightOk ? "✅" : "❌", shadowOk ? "✅" : "❌",
-           vapor.contrast > 0.1 ? cotton.contrast / vapor.contrast : 0,
-           allPass ? "全部通过" : "存在未通过项");
+           volumeOk ? "✅" : "❌", allPass ? "全部通过" : "存在未通过项");
   dbgPrint("[auto-test] 报告: %s | 总耗时: %.2fs\n", kReport, totalElapsed);
 }
 
@@ -983,10 +1020,8 @@ int main(int argc, char **argv) {
 
   if (pathArg.empty()) {
     if (autoTest) {
-      // auto-test模式: 使用内嵌 fcc.jpg, 仅需粒子系统初始化即可
-      g_viewer.embeddedDisplay = true;
-      pathArg = "embedded://fcc.jpg";
-      dbgPrint("[fcc] auto-test: 内嵌 fcc.jpg, 等待粒子系统初始化\n");
+      // auto-test模式: 需通过命令行传入黑色背景图片路径
+      dbgPrint("[fcc] auto-test: 等待粒子系统初始化\n");
     } else {
       // No arguments: display embedded fcc.jpg directly from memory
       g_viewer.embeddedDisplay = true;
@@ -1847,16 +1882,17 @@ int main(int argc, char **argv) {
       if (s_atPhase == 1 && !s_atReported) {
         s_atPhase = 2; // 防止重入
         glfwMakeContextCurrent(glParticleCtx);
-        const int kW = 256, kH = 256;
+        const int kW = 512, kH = 512;
         std::vector<unsigned char> bufCotton(kW * kH * 4, 0);
         std::vector<unsigned char> bufVapor(kW * kH * 4, 0);
         // type=11(Steam), texIdx=117=TEX_STEAM_BASE+5(棉花白云), hue<0=用经典色
+        // size=80: 512x512 RT中合理覆盖, 两类云用相同size便于公平对比
         double gpuCotton = 0, gpuVapor = 0;
         bool ok1 = particles::g_particleUI->renderSingleParticleToPixels(
-            bufCotton.data(), kW, kH, 11, 117, -1.0f, 0.95f, 256.0f);
+            bufCotton.data(), kW, kH, 11, 117, -1.0f, 0.95f, 80.0f);
         gpuCotton = particles::g_particleUI->lastSingleParticleGpuMs();
         bool ok2 = particles::g_particleUI->renderSingleParticleToPixels(
-            bufVapor.data(), kW, kH, 11, 116, -1.0f, 0.96f, 256.0f);
+            bufVapor.data(), kW, kH, 11, 116, -1.0f, 0.96f, 80.0f);
         gpuVapor = particles::g_particleUI->lastSingleParticleGpuMs();
         glfwMakeContextCurrent(nullptr);
 

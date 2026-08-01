@@ -330,6 +330,8 @@ public:
                               float size, float posZ = 0.0f);
     // 仅渲染(不执行update/physics/emit)
     void renderOnly(uint32_t textureAtlas);
+    // 棉花白云光照方向
+    void setLightDir(float roll, float pitch, float strength) { lightDirRoll_ = roll; lightDirPitch_ = pitch; lightDirStr_ = strength; }
 
     // 获取particleSSBO句柄 (供test_runner直接读回粒子数据)
     uint32_t getParticleSSBO() const;
@@ -451,6 +453,10 @@ private:
     int statsReadbackCounter_ = 0; // 统计信息回读帧计数器
     int renderInstanceCount_ = 1;  // render()实例数: 基于活跃粒子数+安全余量
     int lastInjectType_ = -1;      // injectSingleParticle 的类型 (renderOnly 优化)
+    // 全局方向光照: roll/pitch [0,360), strength [0,2]
+    float lightDirRoll_ = 0.0f;   // 光照方向旋转角 (度)
+    float lightDirPitch_ = 0.0f;  // 光照俯仰角 (度)
+    float lightDirStr_ = 1.0f;    // 0=无方向光照, 1=默认, 2=强
     // 本帧需要绘制的粒子类型位掩码 (bit t = type t). 跳过无发射器/无存活的类型, 避免满池×全类型拖垮FPS
     uint32_t drawTypeMask_ = 0xFFFFFFFFu;
 

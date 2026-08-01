@@ -275,6 +275,9 @@ private:
     float fwSfxVolume_ = 1.0f; // 烟花音效音量 0~1
     int fwMaxRandomKinds_ = 3; // 随机模型同时种类 1~10
     float viewAngle_ = 0.5f; // 0=俯视 … 0.5=平视 … 1=仰视
+    float lightDirRoll_ = 0.0f;   // 光照方向旋转 (度, 0-360)
+    float lightDirPitch_ = 0.0f;  // 光照俯仰 (度, 0-360)
+    float lightDirStr_ = 1.0f;    // 光照强度: 0=关, 1=默认, 2=强
 
     // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
     bool pendingKillAll_ = false;  // 需要killAllParticles
