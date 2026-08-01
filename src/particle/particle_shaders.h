@@ -4127,15 +4127,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float aGate=(sv>=8)?0.12:0.08;
     alpha=smoothstep(aGate, 0.42, cover)*((sv>=8)?0.55:0.68);
     rgb=albedo;
-   } else {
-    // 毒气/乌云
-    float cap=(sv==6||sv==7)?0.48:0.90;
-    float mx=max(rgb.r,max(rgb.g,rgb.b));
-    if(mx>cap) rgb*=cap/mx;
-    rgb=min(rgb, vec3(cap));
-    float aBoost=(sv==2||sv==3)?1.45:1.25;
-    alpha=clamp(alpha*aBoost, 0.0, 0.92);
-   }
+    } else {
+     // 毒气/乌云: 参照白云消除洋葱颜色层次 — rgb 取固有色, alpha 随密度
+     vec3 albedo=applyUserColor(vec3(1.0));
+     float cover=clamp(alpha, 0.0, 1.0);
+     float aBoost=(sv==2||sv==3)?1.45:1.25;
+     alpha=clamp(smoothstep(0.08, 0.52, cover)*aBoost, 0.0, 0.92);
+     rgb=albedo;
+    }
   } else {
    int sv=clamp(vTexIdx-122, 0, 9);
    float cap=0.42;
