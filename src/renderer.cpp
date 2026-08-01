@@ -30,6 +30,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <objbase.h>
+#include <wincodec.h>
+#include <propvarutil.h>
 #include "platform_win32.h"
 static std::string pathFilenameToUtf8(const fs::path& p) {
     std::wstring ws = p.filename().wstring();
@@ -392,53 +395,182 @@ void renderFrame() {
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
 
-        // ── 左侧：文件详细信息（左对齐，从 x=10 开始）──
-        // 文件大小 + 修改时间，浅灰色小字体
+        // ── 左侧：EXIF 信息（左对齐，从 x=10 开始）──
         {
             float baseSizeL = ImGui::GetStyle().FontSizeBase;
-            char leftInfo[256] = "";
+
+            // ── WIC EXIF 读取（缓存：每文件只读一次）──
+            // EXIF 包含：相机型号、拍摄参数(光圈/快门/ISO/焦距)、GPS 坐标等
+            struct ExifInfo {
+                std::string camera;  // Make + Model
+                std::string lens;    // LensModel
+                std::string fnum;    // 光圈 f/x.x
+                std::string exposure; // 快门速度
+                std::string iso;     // ISO
+                std::string focalLen; // 焦距 mm
+                std::string dateTime; // 拍摄时间（EXIF DateTimeOriginal）
+            };
+
+            // 缓存：按文件路径 → EXIF 信息（避免每帧重读）
+            static std::string s_cachedPath;
+            static ExifInfo s_cachedExif;
+            static bool s_cachedValid = false;
+
             const auto& filePath = v.images.entry(idx).path;
+            // UTF-8 路径字符串用于缓存键比较
+            std::string pathStr;
+            #ifdef _WIN32
+            {
+                std::wstring ws = filePath.wstring();
+                int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                if (len > 0) { pathStr.resize(len - 1); WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, pathStr.data(), len, nullptr, nullptr); }
+            }
+            #else
+            pathStr = filePath.string();
+            #endif
 
-            // 文件大小
-            std::error_code ecSz;
-            auto fsize = fs::file_size(filePath, ecSz);
-            if (!ecSz && fsize > 0) {
-                char sizeStr[48];
-                if (fsize >= 1024 * 1024 * 1024)
-                    snprintf(sizeStr, sizeof(sizeStr), "%.2f GB", fsize / 1073741824.0);
-                else if (fsize >= 1024 * 1024)
-                    snprintf(sizeStr, sizeof(sizeStr), "%.1f MB", fsize / 1048576.0);
-                else if (fsize >= 1024)
-                    snprintf(sizeStr, sizeof(sizeStr), "%.1f KB", fsize / 1024.0);
-                else
-                    snprintf(sizeStr, sizeof(sizeStr), "%llu B", (unsigned long long)fsize);
-                snprintf(leftInfo, sizeof(leftInfo), "%s", sizeStr);
+            if (pathStr != s_cachedPath) {
+                s_cachedPath = pathStr;
+                s_cachedValid = false;
+                s_cachedExif = ExifInfo{};
+
+            #ifdef _WIN32
+                // WIC EXIF 读取
+                IWICImagingFactory* factory = nullptr;
+                HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+                if (SUCCEEDED(hr) && factory) {
+                    // UTF-8 → UTF-16
+                    int wlen = MultiByteToWideChar(CP_UTF8, 0, pathStr.c_str(), -1, nullptr, 0);
+                    if (wlen > 0) {
+                        std::wstring wpath(wlen, 0);
+                        MultiByteToWideChar(CP_UTF8, 0, pathStr.c_str(), -1, wpath.data(), wlen);
+                        IWICBitmapDecoder* pDecoder = nullptr;
+                        hr = factory->CreateDecoderFromFilename(wpath.c_str(), nullptr,
+                              GENERIC_READ, WICDecodeMetadataCacheOnDemand, &pDecoder);
+                        if (SUCCEEDED(hr) && pDecoder) {
+                            IWICBitmapFrameDecode* pFrame = nullptr;
+                            if (SUCCEEDED(pDecoder->GetFrame(0, &pFrame)) && pFrame) {
+                                IWICMetadataQueryReader* pReader = nullptr;
+                                if (SUCCEEDED(pFrame->GetMetadataQueryReader(&pReader)) && pReader) {
+                                    PROPVARIANT pv;
+                                    // 读取各 EXIF 字段
+                                    auto readStr = [&](const wchar_t* query, std::string& out) {
+                                        PropVariantInit(&pv);
+                                        if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && pv.vt == VT_LPSTR) {
+                                            out = pv.pszVal ? pv.pszVal : "";
+                                        }
+                                        PropVariantClear(&pv);
+                                    };
+                                    auto readUI16 = [&](const wchar_t* query, std::string& out) {
+                                        PropVariantInit(&pv);
+                                        if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && pv.vt == VT_UI2) {
+                                            char b[32]; snprintf(b, sizeof(b), "%u", pv.uiVal); out = b;
+                                        }
+                                        PropVariantClear(&pv);
+                                    };
+                                    auto readUI4 = [&](const wchar_t* query, std::string& out) {
+                                        PropVariantInit(&pv);
+                                        if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && (pv.vt == VT_UI4 || pv.vt == VT_UI2)) {
+                                            unsigned v = (pv.vt == VT_UI4) ? pv.ulVal : pv.uiVal;
+                                            char b[32]; snprintf(b, sizeof(b), "%u", v); out = b;
+                                        }
+                                        PropVariantClear(&pv);
+                                    };
+                                    char tmp2[64];
+                                    auto readRational = [&](const wchar_t* query, std::string& out) {
+                                        PropVariantInit(&pv);
+                                        if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && pv.vt == VT_UI8) {
+                                            ULARGE_INTEGER uli; uli.QuadPart = pv.uhVal.QuadPart;
+                                            unsigned num = uli.LowPart, den = uli.HighPart;
+                                            if (den > 0) {
+                                                if (num % den == 0)
+                                                    snprintf(tmp2, sizeof(tmp2), "%.0f", (double)num / den);
+                                                else
+                                                    snprintf(tmp2, sizeof(tmp2), "%.1f", (double)num / den);
+                                                out = tmp2;
+                                            }
+                                        }
+                                        PropVariantClear(&pv);
+                                    };
+
+                                    std::string make, model;
+                                    readStr(L"System.Photo.CameraManufacturer", make);
+                                    readStr(L"System.Photo.CameraModel", model);
+                                    readStr(L"System.Photo.LensModel", s_cachedExif.lens);
+                                    readStr(L"System.Photo.ExposureTime", s_cachedExif.exposure);
+                                    readStr(L"System.Photo.DateTaken", s_cachedExif.dateTime);
+
+                                    readRational(L"System.Photo.FNumber", s_cachedExif.fnum);
+                                    readRational(L"System.Photo.FocalLength", s_cachedExif.focalLen);
+                                    readUI16(L"System.Photo.ISOSpeed", s_cachedExif.iso);
+
+                                    // 组合相机 = Make + Model
+                                    if (!model.empty()) {
+                                        s_cachedExif.camera = make.empty() ? model : (make + " " + model);
+                                    } else if (!make.empty()) {
+                                        s_cachedExif.camera = make;
+                                    }
+                                    // 光圈格式
+                                    if (!s_cachedExif.fnum.empty())
+                                        s_cachedExif.fnum = "f/" + s_cachedExif.fnum;
+                                    // 焦距单位
+                                    if (!s_cachedExif.focalLen.empty())
+                                        s_cachedExif.focalLen += "mm";
+                                    // 快门格式：WIC 返回 "1/200" 形式
+                                    if (!s_cachedExif.exposure.empty())
+                                        s_cachedExif.exposure += "s";
+
+                                    pReader->Release();
+                                    s_cachedValid = true;
+                                }
+                                pFrame->Release();
+                            }
+                            pDecoder->Release();
+                        }
+                    }
+                    factory->Release();
+                }
+            #endif
             }
 
-            // 文件修改时间
-            std::error_code ecTm;
-            auto ftime = fs::last_write_time(filePath, ecTm);
-            if (!ecTm) {
-                // C++17: file_time_type epoch 截断为秒 → time_t
-                auto sctp = std::chrono::time_point_cast<std::chrono::seconds>(ftime);
-                time_t t = (time_t)sctp.time_since_epoch().count();
-                struct tm tmv;
-                #ifdef _WIN32
-                localtime_s(&tmv, &t);
-                #else
-                localtime_r(&t, &tmv);
-                #endif
-                char timeStr[48];
-                strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M", &tmv);
-                if (leftInfo[0])
-                    snprintf(leftInfo + strlen(leftInfo),
-                             sizeof(leftInfo) - strlen(leftInfo),
-                             "  %s", timeStr);
-                else
-                    snprintf(leftInfo, sizeof(leftInfo), "%s", timeStr);
+            // 格式化 EXIF 显示
+            char leftInfo[512] = "";
+            if (s_cachedValid) {
+                const char* sep = "  |  ";
+                if (!s_cachedExif.camera.empty()) {
+                    strncat(leftInfo, s_cachedExif.camera.c_str(), sizeof(leftInfo)-strlen(leftInfo)-1);
+                }
+                // 拍摄参数：光圈 快门 ISO 焦距
+                char params[256] = "";
+                bool first = true;
+                auto appendP = [&](const char* s) {
+                    if (!s[0]) return;
+                    if (!first) strncat(params, " ", sizeof(params)-strlen(params)-1);
+                    strncat(params, s, sizeof(params)-strlen(params)-1);
+                    first = false;
+                };
+                appendP(s_cachedExif.fnum.c_str());
+                appendP(s_cachedExif.exposure.c_str());
+                appendP(s_cachedExif.iso.empty() ? "" : (std::string("ISO") + s_cachedExif.iso).c_str());
+                appendP(s_cachedExif.focalLen.c_str());
+                if (params[0]) {
+                    if (leftInfo[0]) strncat(leftInfo, sep, sizeof(leftInfo)-strlen(leftInfo)-1);
+                    strncat(leftInfo, params, sizeof(leftInfo)-strlen(leftInfo)-1);
+                }
+                // 镜头
+                if (!s_cachedExif.lens.empty()) {
+                    if (leftInfo[0]) strncat(leftInfo, sep, sizeof(leftInfo)-strlen(leftInfo)-1);
+                    strncat(leftInfo, s_cachedExif.lens.c_str(), sizeof(leftInfo)-strlen(leftInfo)-1);
+                }
+                // 拍摄时间
+                if (!s_cachedExif.dateTime.empty()) {
+                    if (leftInfo[0]) strncat(leftInfo, sep, sizeof(leftInfo)-strlen(leftInfo)-1);
+                    strncat(leftInfo, s_cachedExif.dateTime.c_str(), sizeof(leftInfo)-strlen(leftInfo)-1);
+                }
             }
 
-            // 绘制左侧文件详细信息（浅灰小字，左对齐）
+            // 绘制左侧 EXIF 信息（浅灰小字，左对齐）
             if (leftInfo[0]) {
                 ImGui::PushFont(nullptr, baseSizeL * 0.72f);
                 ImGui::PushStyleColor(ImGuiCol_Text,
