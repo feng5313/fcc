@@ -17,7 +17,11 @@
 #include "platform_win32.h"
 #include "input_handler.h"
 #include "settings_ui.h"
+#include "video_control_panel.h"
+#include "music_control_panel.h"
 #include "renderer.h"
+#include "curve.h"
+#include "keybind_system.h"
 #include "log.h"
 #include "i18n.h"
 
@@ -54,6 +58,13 @@ static bool s_active = false;
 static HWND s_workerw = nullptr;
 static LONG_PTR s_savedExStyle = 0;
 static bool s_haveSavedExStyle = false;
+
+// fcc 自身设壁纸时置 true，防止 WM_SETTINGCHANGE 触发误判
+static bool s_selfSettingWallpaper = false;
+// 外部修改标志：WndProc 检测到 SPI_SETDESKWALLPAPER 且非自身触发时置 true
+static bool s_externalWallpaperChange = false;
+// 当前桌面模式的适应模式
+static DesktopWallpaperFitMode s_currentMode = DesktopWallpaperFitMode::Fit;
 
 // ---------------------------------------------------------------------------
 // UTF-8 helpers
@@ -164,9 +175,28 @@ std::string desktopWallpaperRestorePath() { return g_config.desktopWallpaperPath
 
 bool desktopWallpaperIsActive() { return s_active; }
 
-static void persistConfig(bool enabled, const std::string& mediaPath) {
+bool desktopWallpaperConsumeExternalChange() {
+  if (!s_active) return false;
+  if (s_externalWallpaperChange) {
+    s_externalWallpaperChange = false;
+    return true;
+  }
+  return false;
+}
+
+void desktopWallpaperNotifySettingChange(unsigned int wParam) {
+  if (!s_active) return;
+  if (wParam != SPI_SETDESKWALLPAPER) return;
+  if (s_selfSettingWallpaper) return; // fcc 自身触发，忽略
+  s_externalWallpaperChange = true;
+  dbgPrint("[desktop] external wallpaper change detected\n");
+}
+
+static void persistConfig(bool enabled, const std::string& mediaPath,
+                          int mode = 0) {
   g_config.desktopWallpaperEnabled = enabled;
   g_config.desktopWallpaperPath = enabled ? mediaPath : std::string();
+  g_config.desktopWallpaperMode = enabled ? mode : 0;
   if (!enabled) {
     g_config.desktopWallpaperPrevPath.clear();
     g_config.desktopWallpaperPrevStyle.clear();
@@ -581,15 +611,27 @@ static void setWallpaperStyleFit() {
   setWallpaperStyleValues(L"6", L"0");
 }
 
-static bool applySystemWallpaper(const std::wstring& wpath) {
+static bool applySystemWallpaper(const std::wstring& wpath,
+                                DesktopWallpaperFitMode mode) {
   // 设置 fcc 静态壁纸允许用我们的 cache 文件
   if (wpath.empty() ||
       GetFileAttributesW(wpath.c_str()) == INVALID_FILE_ATTRIBUTES)
     return false;
-  setWallpaperStyleFit();
-  setDesktopBackgroundBlack(); // Fit 不满屏时露出黑色
+  if (mode == DesktopWallpaperFitMode::Fit) {
+    setWallpaperStyleFit();
+    setDesktopBackgroundBlack(); // Fit 不满屏时露出黑色
+  } else if (mode == DesktopWallpaperFitMode::Clone) {
+    // Clone: 静态壁纸仅作后备（WorkerW 实时画面才是主体），居中即可
+    setWallpaperStyleValues(L"0", L"0"); // Center
+    setDesktopBackgroundBlack();
+  } else {
+    // Stretch: WallpaperStyle=2, Tile=0
+    setWallpaperStyleValues(L"2", L"0");
+  }
+  s_selfSettingWallpaper = true;
   BOOL ok = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, (void*)wpath.c_str(),
                                   SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+  s_selfSettingWallpaper = false;
   if (!ok) {
     dbgPrint("[desktop] SPI_SETDESKWALLPAPER failed err=%lu\n", GetLastError());
     return false;
@@ -654,6 +696,44 @@ static bool writeLetterboxedWallpaperJpg(const std::wstring& wpath,
   }
   return writeRgbJpg(wpath, canvas.data(), sw, sh);
 }
+/// 将 RGBA 像素拉伸到虚拟桌面尺寸（Stretch 模式，无 letterbox）
+static bool writeStretchedWallpaperJpg(const std::wstring& wpath,
+                                       const uint8_t* rgba, int w, int h) {
+  if (!rgba || w <= 0 || h <= 0) return false;
+  int sw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+  int sh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  if (sw <= 0) sw = GetSystemMetrics(SM_CXSCREEN);
+  if (sh <= 0) sh = GetSystemMetrics(SM_CYSCREEN);
+  if (sw <= 0 || sh <= 0)
+    return writeRgbJpg(wpath, rgba, w, h);
+
+  std::vector<uint8_t> canvas((size_t)sw * (size_t)sh * 4, 0);
+  for (size_t i = 3; i < canvas.size(); i += 4)
+    canvas[i] = 255;
+
+  for (int y = 0; y < sh; ++y) {
+    int sy = (int)(((int64_t)y * h) / sh);
+    if (sy >= h) sy = h - 1;
+    for (int x = 0; x < sw; ++x) {
+      int sx = (int)(((int64_t)x * w) / sw);
+      if (sx >= w) sx = w - 1;
+      const uint8_t* s = rgba + ((size_t)sy * (size_t)w + (size_t)sx) * 4;
+      uint8_t* d = canvas.data() + ((size_t)y * (size_t)sw + (size_t)x) * 4;
+      d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = 255;
+    }
+  }
+  return writeRgbJpg(wpath, canvas.data(), sw, sh);
+}
+
+/// 根据适应模式选择写入方式
+static bool writeWallpaperJpg(const std::wstring& wpath,
+                              const uint8_t* rgba, int w, int h,
+                              DesktopWallpaperFitMode mode) {
+  if (mode == DesktopWallpaperFitMode::Stretch)
+    return writeStretchedWallpaperJpg(wpath, rgba, w, h);
+  return writeLetterboxedWallpaperJpg(wpath, rgba, w, h);
+}
+
 
 static bool endsWithIgnoreCase(const std::string& s, const char* suf) {
   size_t n = strlen(suf);
@@ -674,18 +754,19 @@ static bool isImageExtUsableAsWallpaper(const std::string& path) {
 }
 
 static bool copyFileToWallpaperCache(const std::string& srcUtf8,
-                                     std::wstring& outWpath) {
+                                     std::wstring& outWpath,
+                                     DesktopWallpaperFitMode mode) {
   std::wstring src = utf8ToWide(srcUtf8);
   outWpath = utf8ToWide(wallpaperCachePath());
 
-  // 优先解码后黑底 letterbox，保证静态壁纸不满屏时也是黑边
+  // 解码后根据模式 letterbox/stretch，保证静态壁纸与 fcc 实时画面一致
   FILE* fp = _wfopen(src.c_str(), L"rb");
   if (fp) {
     int w = 0, h = 0, ch = 0;
     unsigned char* px = stbi_load_from_file(fp, &w, &h, &ch, 4);
     fclose(fp);
     if (px && w > 0 && h > 0) {
-      bool ok = writeLetterboxedWallpaperJpg(outWpath, px, w, h);
+      bool ok = writeWallpaperJpg(outWpath, px, w, h, mode);
       stbi_image_free(px);
       if (ok) return true;
     } else if (px) {
@@ -705,7 +786,9 @@ static bool copyFileToWallpaperCache(const std::string& srcUtf8,
   return true;
 }
 
-static bool exportCurrentToWallpaperFile(std::wstring& outWpath) {
+
+static bool exportCurrentToWallpaperFile(std::wstring& outWpath,
+                                         DesktopWallpaperFitMode mode) {
   auto& v = g_viewer;
   outWpath = utf8ToWide(wallpaperCachePath());
 
@@ -715,12 +798,12 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath) {
     if (!coverSrc.empty() && coverSrc.find("embedded://") != 0 &&
         coverSrc.find('#') == std::string::npos &&
         isImageExtUsableAsWallpaper(coverSrc)) {
-      return copyFileToWallpaperCache(coverSrc, outWpath);
+      return copyFileToWallpaperCache(coverSrc, outWpath, mode);
     }
     const uint8_t* px = nullptr;
     int cw = 0, ch = 0;
     if (media::musicCoverGetPixels(&px, &cw, &ch) && px && cw > 0 && ch > 0) {
-      return writeLetterboxedWallpaperJpg(outWpath, px, cw, ch);
+      return writeWallpaperJpg(outWpath, px, cw, ch, mode);
     }
     dbgPrint("[desktop] music cover export failed\n");
     return false;
@@ -731,7 +814,7 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath) {
     const uint8_t* cached = nullptr;
     int cw = 0, ch = 0;
     if (getLastVideoSWFrame(&cached, &cw, &ch) && cached && cw > 0 && ch > 0) {
-      if (writeLetterboxedWallpaperJpg(outWpath, cached, cw, ch))
+      if (writeWallpaperJpg(outWpath, cached, cw, ch, mode))
         return true;
     }
     if (!media::available()) {
@@ -744,13 +827,13 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath) {
     if (cw > 0 && ch > 0) {
       std::vector<uint8_t> pixels((size_t)cw * ch * 4);
       if (media::renderToSW(pixels.data(), cw, ch) &&
-          writeLetterboxedWallpaperJpg(outWpath, pixels.data(), cw, ch))
+          writeWallpaperJpg(outWpath, pixels.data(), cw, ch, mode))
         return true;
     }
     if (fw > 0 && fh > 0) {
       std::vector<uint8_t> pixels((size_t)fw * fh * 4);
       if (media::renderToSW(pixels.data(), fw, fh) &&
-          writeLetterboxedWallpaperJpg(outWpath, pixels.data(), fw, fh))
+          writeWallpaperJpg(outWpath, pixels.data(), fw, fh, mode))
         return true;
     }
     dbgPrint("[desktop] video frame export failed (cached=%dx%d frame=%dx%d)\n",
@@ -767,12 +850,12 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath) {
     return false;
   }
   if (isImageExtUsableAsWallpaper(src)) {
-    return copyFileToWallpaperCache(src, outWpath);
+    return copyFileToWallpaperCache(src, outWpath, mode);
   }
   // 其他格式：用 convertImage 转 jpg，再黑底 letterbox
   std::string dst = wallpaperCachePath();
   if (convertImage(src, dst, 95)) {
-    return copyFileToWallpaperCache(dst, outWpath);
+    return copyFileToWallpaperCache(dst, outWpath, mode);
   }
   return false;
 }
@@ -805,21 +888,38 @@ static HWND findDesktopWorkerW() {
   return workerw;
 }
 
-static void fitImageToScreen() {
+static void fitImageToScreen(DesktopWallpaperFitMode mode = DesktopWallpaperFitMode::Fit) {
   auto& v = g_viewer;
   if (v.currentNaturalW <= 0 || v.currentNaturalH <= 0) return;
+
+  // Clone: 完全保留用户当前的缩放/偏移/旋转，不做任何修改
+  if (mode == DesktopWallpaperFitMode::Clone) {
+    v.needsUpdate = true;
+    return;
+  }
+
   v.videoFullscreen = true;
   v.displayMode = 1;
   v.scale = 1.0f;
   v.targetScale = 1.0f;
   v.offsetY = 0;
-  float fbw = 0, fbh = 0;
-  v.computeFullscreenSize(fbw, fbh);
-  if (fbw > 0) {
-    v.baseW = fbw;
-    v.baseH = fbh;
-    float dispW = v.isRotated90() ? fbh : fbw;
-    v.offsetX = (dispW >= v.screenW * 0.8f) ? 0 : v.offsetX;
+
+  if (mode == DesktopWallpaperFitMode::Stretch) {
+    // 拉伸：图片填满整个屏幕，忽略宽高比
+    v.baseW = v.screenW;
+    v.baseH = v.screenH;
+    v.offsetX = 0;
+    v.offsetY = 0;
+  } else {
+    // 适应：保持宽高比
+    float fbw = 0, fbh = 0;
+    v.computeFullscreenSize(fbw, fbh);
+    if (fbw > 0) {
+      v.baseW = fbw;
+      v.baseH = fbh;
+      float dispW = v.isRotated90() ? fbh : fbw;
+      v.offsetX = (dispW >= v.screenW * 0.8f) ? 0 : v.offsetX;
+    }
   }
   v.needsUpdate = true;
 }
@@ -837,11 +937,30 @@ void desktopWallpaperApplyWindow() {
 
   markDesktopProp(true);
 
+  // 关闭所有弹出窗口、预览条、退出线框编辑模式
+  closeSettings();
+  closePhysicsParams();
+  closeCurvePhysicsParams();
+  closeAssocPrompt();
+  g_contextMenuTriggered = false;
+  forceHideVideoControlPanel();
+  forceHideMusicControlPanel();
+  // 退出线框编辑模式（保留水波等鼠标交互特效）
+  if (g_overlay.visible) {
+    g_overlay.visible = false;
+    g_overlay.resetInteraction();
+  }
+  // 关闭插件全屏 UI（预览条等）
+  if (g_viewer.pluginFullscreenUI) {
+    keybinds().executePluginAction("explorer_close");
+    g_viewer.pluginFullscreenUI = false;
+  }
+
   // 登录恢复时再次应用缓存壁纸（确保系统壁纸仍在）
   {
     std::wstring cache = utf8ToWide(wallpaperCachePath());
     if (GetFileAttributesW(cache.c_str()) != INVALID_FILE_ATTRIBUTES)
-      applySystemWallpaper(cache);
+      applySystemWallpaper(cache, s_currentMode);
   }
 
   // 去掉 TOPMOST，避免盖住任务栏/其他窗口；保留分层风格
@@ -869,7 +988,7 @@ void desktopWallpaperApplyWindow() {
 
   // 驻留：区域外透传，且受 kill 保护（桌面 prop 额外保护）
   applyResidentMode(true);
-  fitImageToScreen();
+  fitImageToScreen(s_currentMode);
 }
 
 static void detachDesktopWindow() {
@@ -922,7 +1041,7 @@ static void killOtherDesktopInstances() {
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
-bool desktopWallpaperEnable() {
+bool desktopWallpaperEnable(DesktopWallpaperFitMode mode) {
   auto& v = g_viewer;
   std::string mediaPath = v.images.source(v.images.currentIndex());
   if (mediaPath.empty()) mediaPath = v.currentSource;
@@ -931,8 +1050,10 @@ bool desktopWallpaperEnable() {
     return false;
   }
 
+  s_currentMode = mode;
+
   std::wstring wallPath;
-  bool haveStill = exportCurrentToWallpaperFile(wallPath);
+  bool haveStill = exportCurrentToWallpaperFile(wallPath, mode);
   bool isLiveMedia = v.isVideo || v.isAnimatedGif || v.isMusic;
 
   // 视频/音乐：静态壁纸导出失败仍可进入直播桌面模式（WorkerW 继续播放）
@@ -945,7 +1066,7 @@ bool desktopWallpaperEnable() {
   savePreviousWallpaper();
 
   if (haveStill) {
-    if (!applySystemWallpaper(wallPath)) {
+    if (!applySystemWallpaper(wallPath, mode)) {
       if (!isLiveMedia) {
         v.showToast(_("设为桌面背景失败"));
         return false;
@@ -958,7 +1079,7 @@ bool desktopWallpaperEnable() {
   s_active = true;
   markDesktopProp(true);
   writeDesktopPid();
-  persistConfig(true, mediaPath);
+  persistConfig(true, mediaPath, (int)mode);
   setAutorun(true);
   desktopWallpaperApplyWindow();
 
@@ -985,6 +1106,7 @@ bool desktopWallpaperDisable() {
   }
 
   s_active = false;
+  s_currentMode = DesktopWallpaperFitMode::Fit;
   detachDesktopWindow();
   clearDesktopPid();
   // 先恢复系统壁纸并刷新桌面，再删 fcc 缓存（避免灰屏）
@@ -1027,6 +1149,11 @@ bool desktopWallpaperPrepareStartup(bool cliFlag, std::string& pathArg) {
   }
 
   s_active = true;
+  switch (g_config.desktopWallpaperMode) {
+    case 1:  s_currentMode = DesktopWallpaperFitMode::Stretch; break;
+    case 2:  s_currentMode = DesktopWallpaperFitMode::Clone;   break;
+    default: s_currentMode = DesktopWallpaperFitMode::Fit;     break;
+  }
   writeDesktopPid();
   dbgPrint("[desktop] startup restore path=%s\n", pathArg.c_str());
   return true;

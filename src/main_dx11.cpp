@@ -266,6 +266,13 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   }
   case WM_INPUT:
     break;
+#ifdef _WIN32
+  case WM_SETTINGCHANGE: {
+    // 检测外部壁纸修改：用户在 Windows 设置中更换壁纸时自动取消桌面模式
+    desktopWallpaperNotifySettingChange((unsigned int)wParam);
+    break;
+  }
+#endif
   }
   return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
@@ -1959,6 +1966,15 @@ int main(int argc, char **argv) {
       processPendingDelete();
       if (g_viewer.shouldExit)
         fccForceExitNow(200);
+
+#ifdef _WIN32
+      // 桌面模式：检测外部壁纸修改 → 自动取消桌面背景并退出
+      if (desktopWallpaperConsumeExternalChange()) {
+        dbgPrint("[desktop] external wallpaper change → disable + exit\n");
+        desktopWallpaperDisable();
+        g_viewer.shouldExit = true;
+      }
+#endif
 
       // 消费延迟导航请求（由plugin线程通过cb_navigate_file/cb_remove_file_from_list设置）
       // 在renderFrame之前执行，避免同步loadTextureSync阻塞渲染线程

@@ -251,6 +251,7 @@ static json configToJson() {
   // Desktop wallpaper
   j["desktop_wallpaper"]["enabled"] = g_config.desktopWallpaperEnabled;
   j["desktop_wallpaper"]["path"] = g_config.desktopWallpaperPath;
+  j["desktop_wallpaper"]["mode"] = g_config.desktopWallpaperMode;
   j["desktop_wallpaper"]["prev_path"] = g_config.desktopWallpaperPrevPath;
   j["desktop_wallpaper"]["prev_style"] = g_config.desktopWallpaperPrevStyle;
   j["desktop_wallpaper"]["prev_tile"] = g_config.desktopWallpaperPrevTile;
@@ -513,6 +514,8 @@ static void jsonToConfig(const json &j) {
       get("desktop_wallpaper", "enabled", g_config.desktopWallpaperEnabled);
   g_config.desktopWallpaperPath =
       get("desktop_wallpaper", "path", g_config.desktopWallpaperPath);
+  g_config.desktopWallpaperMode =
+      get("desktop_wallpaper", "mode", g_config.desktopWallpaperMode);
   g_config.desktopWallpaperPrevPath =
       get("desktop_wallpaper", "prev_path", g_config.desktopWallpaperPrevPath);
   g_config.desktopWallpaperPrevStyle =
@@ -1232,9 +1235,17 @@ void renderContextMenu() {
         if (mediaPath.empty()) mediaPath = v.currentSource;
         bool canSet = !mediaPath.empty() &&
                       mediaPath.find("embedded://") == std::string::npos;
-        // 二级：设置 / 取消（「设置」各语言已有词条）
-        if (ImGui::MenuItem(_("设置"), nullptr, false, canSet)) {
-          desktopWallpaperEnable();
+        // 二级：克隆 / 适应 / 拉伸 / 取消
+        if (ImGui::MenuItem(_("克隆"), nullptr, false, canSet)) {
+          desktopWallpaperEnable(DesktopWallpaperFitMode::Clone);
+          ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("适应"), nullptr, false, canSet)) {
+          desktopWallpaperEnable(DesktopWallpaperFitMode::Fit);
+          ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("拉伸"), nullptr, false, canSet)) {
+          desktopWallpaperEnable(DesktopWallpaperFitMode::Stretch);
           ImGui::CloseCurrentPopup();
         }
         if (ImGui::MenuItem(_("取消"), nullptr, false,

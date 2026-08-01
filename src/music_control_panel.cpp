@@ -370,6 +370,13 @@ bool isMouseOnMusicPopup(float mx,float my){
            my>=s_popupY && my<=s_popupY+s_popupH;
 }
 
+void forceHideMusicControlPanel(){
+    s_alpha=0;
+    s_loopApplied=false;
+    s_listPopupOpen=false;
+    s_popupRectValid=false;
+}
+
 // 收集所有音乐文件索引（带缓存，避免每帧遍历）
 static std::vector<int> s_cachedMusicIndices;
 static size_t s_cachedImageListSize = 0;

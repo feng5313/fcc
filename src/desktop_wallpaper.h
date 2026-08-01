@@ -18,9 +18,16 @@ bool desktopWallpaperConfigEnabled();
 /// 登录恢复用的媒体路径（空=无）
 std::string desktopWallpaperRestorePath();
 
+/// 桌面背景适应模式（与 Windows 系统同名设置一致）
+enum class DesktopWallpaperFitMode {
+  Clone = 2,    ///< 克隆：保持当前缩放比例、位置、旋转不变
+  Fit = 0,      ///< 适应：保持宽高比缩放到屏幕内，多余区域黑色（WallpaperStyle=6）
+  Stretch = 1,  ///< 拉伸：拉伸到整个屏幕（WallpaperStyle=2）
+};
+
 /// 将当前打开的图片 / 视频当前帧 / 音乐当前封面设为 Windows 桌面背景，
 /// 并把本进程标为桌面模式（保护 + WorkerW 底层显示 + 开机自启）。
-bool desktopWallpaperEnable();
+bool desktopWallpaperEnable(DesktopWallpaperFitMode mode = DesktopWallpaperFitMode::Fit);
 
 /// 取消桌面背景：恢复先前系统壁纸、解除桌面模式、移除开机自启。
 /// 可从任意 fcc 进程调用（会终止桌面模式进程）。
@@ -38,5 +45,14 @@ bool desktopWallpaperPrepareStartup(bool cliFlag, std::string& pathArg);
 
 /// 供 killExistingInstance / killMusicInstances：该 PID 是否为桌面背景进程
 bool desktopWallpaperIsProtectedPid(unsigned long pid);
+
+/// 检测是否有外部程序修改了桌面壁纸（如用户在 Windows 设置中更换）。
+/// 若壁纸不再是 fcc 设置的文件，返回 true。
+/// 由主循环每帧调用（WndProc 中设置标志，主循环消费）。
+bool desktopWallpaperConsumeExternalChange();
+
+/// WndProc 调用：当收到 SPI_SETDESKWALLPAPER 广播时通知桌面壁纸模块。
+/// 内部会忽略 fcc 自身触发的壁纸修改。
+void desktopWallpaperNotifySettingChange(unsigned int wParam);
 
 #endif // _WIN32

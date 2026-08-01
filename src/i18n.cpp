@@ -281,6 +281,9 @@ void I18n::initDefaults() {
     t["媒体"] = "Media";
     t["视频截帧"] = "Capture Frame";
     t["Windows桌面背景"] = "Windows Desktop Background";
+    t["克隆"] = "Clone";
+    t["适应"] = "Fit";
+    t["拉伸"] = "Stretch";
     t["已设为 Windows 桌面背景"] = "Set as Windows Desktop Background";
     t["已取消 Windows 桌面背景"] = "Windows Desktop Background cleared";
     t["设为桌面背景失败"] = "Failed to set desktop background";
@@ -1089,6 +1092,9 @@ void I18n::initDefaults() {
     t["已添加椭圆"] = "楕円を追加しました";
     t["视频截帧"] = "動画フレーム保存";
     t["Windows桌面背景"] = "Windowsデスクトップ背景";
+    t["克隆"] = "クローン";
+    t["适应"] = "フィット";
+    t["拉伸"] = "ストレッチ";
     t["已设为 Windows 桌面背景"] = "Windowsデスクトップ背景に設定しました";
     t["已取消 Windows 桌面背景"] = "Windowsデスクトップ背景を解除しました";
     t["设为桌面背景失败"] = "デスクトップ背景の設定に失敗しました";
@@ -1855,6 +1861,9 @@ void I18n::initDefaults() {
     t["已添加椭圆"] = "Ellipse ajoutée";
     t["视频截帧"] = "Capture d'image vidéo";
     t["Windows桌面背景"] = "Fond d'écran Windows";
+    t["克隆"] = "Cloner";
+    t["适应"] = "Ajuster";
+    t["拉伸"] = "Étirer";
     t["已设为 Windows 桌面背景"] = "Défini comme fond d'écran Windows";
     t["已取消 Windows 桌面背景"] = "Fond d'écran Windows annulé";
     t["设为桌面背景失败"] = "Échec de la définition du fond d'écran";
@@ -2629,6 +2638,9 @@ void I18n::initDefaults() {
     t["已添加椭圆"] = "Ellipse hinzugefügt";
     t["视频截帧"] = "Videobild speichern";
     t["Windows桌面背景"] = "Windows-Desktophintergrund";
+    t["克隆"] = "Klonen";
+    t["适应"] = "Anpassen";
+    t["拉伸"] = "Strecken";
     t["已设为 Windows 桌面背景"] = "Als Windows-Desktophintergrund festgelegt";
     t["已取消 Windows 桌面背景"] = "Windows-Desktophintergrund entfernt";
     t["设为桌面背景失败"] = "Desktophintergrund konnte nicht festgelegt werden";
@@ -3401,6 +3413,9 @@ void I18n::initDefaults() {
     t["已添加椭圆"] = "Elipse añadida";
     t["视频截帧"] = "Captura de fotograma";
     t["Windows桌面背景"] = "Fondo de escritorio de Windows";
+    t["克隆"] = "Clonar";
+    t["适应"] = "Ajustar";
+    t["拉伸"] = "Estirar";
     t["已设为 Windows 桌面背景"] = "Establecido como fondo de escritorio de Windows";
     t["已取消 Windows 桌面背景"] = "Fondo de escritorio de Windows cancelado";
     t["设为桌面背景失败"] = "Error al establecer el fondo de escritorio";

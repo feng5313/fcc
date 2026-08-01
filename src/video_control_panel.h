@@ -16,3 +16,6 @@ void videoControlPanelRect(float& outX, float& outY, float& outW, float& outH);
 
 /// 检查鼠标是否在视频面板的弹出框上
 bool isMouseOnVideoPopup(float mx, float my);
+
+/// 强制隐藏视频控制面板（关闭所有弹出框、alpha 归零）
+void forceHideVideoControlPanel();

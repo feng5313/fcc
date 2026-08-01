@@ -259,6 +259,12 @@ bool isMouseOnVideoPopup(float mx,float my){
            my>=s_popupY && my<=s_popupY+s_popupH;
 }
 
+void forceHideVideoControlPanel(){
+    s_alpha=0;
+    s_loopApplied=false;
+    s_popupRectValid=false;
+}
+
 static void toggleFS(){
     auto& v=g_viewer;
     v.videoFullscreen=!v.videoFullscreen;
