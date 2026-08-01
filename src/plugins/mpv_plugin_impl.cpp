@@ -2135,8 +2135,7 @@ static void std_plugin_update(double curTime) {
                 // 以确保正确的物理曲线(.fcc.json)被加载
                 if (s_hostApi->sync_music_overlay)
                     s_hostApi->sync_music_overlay();
-                if (s_userSelectedCover && !curMusicPath.empty() && !curLabel.empty()
-                    && curLabel != "fcc.jpg" && curLabel != "fcc.png") {
+                if (s_userSelectedCover && !curMusicPath.empty() && !curLabel.empty()) {
                     s_pendingSaveLabel.first = curMusicPath;
                     s_pendingSaveLabel.second = curLabel;
                     s_saveLabelTimer = 1.0;
@@ -2166,8 +2165,7 @@ static void std_plugin_update(double curTime) {
                     // → 柔体重建 → 声浪 physics_set_direct_wind 才能生效
                     if (s_hostApi->sync_music_overlay)
                         s_hostApi->sync_music_overlay();
-                    if (s_userSelectedCover && !curMusicPath.empty() && !curLabel.empty()
-                        && curLabel != "fcc.jpg" && curLabel != "fcc.png") {
+                    if (s_userSelectedCover && !curMusicPath.empty() && !curLabel.empty()) {
                         s_pendingSaveLabel.first = curMusicPath;
                         s_pendingSaveLabel.second = curLabel;
                         s_saveLabelTimer = 1.0;

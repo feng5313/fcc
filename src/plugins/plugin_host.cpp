@@ -2062,8 +2062,6 @@ static bool cb_get_music_cover_label(const char* musicPath, char* buf, int bufSi
 }
 static void cb_set_music_cover_label(const char* musicPath, const char* label) {
     if (!musicPath || !label) return;
-    // fcc.jpg 是程序默认封面，不应持久化为 per-song 标签
-    if (strcmp(label, "fcc.jpg") == 0 || strcmp(label, "fcc.png") == 0) return;
     std::string normPath = musicPath;
     for (auto& c : normPath) if (c == '\\') c = '/';
     g_overlay.musicCoverLabels[normPath] = label;

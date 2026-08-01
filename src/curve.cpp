@@ -875,10 +875,8 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
     }
 
     // music cover label (记住用户最后查看的封面)
-    // fcc.jpg/fcc.png 是程序默认封面，不应持久化为 per-song 标签
     auto mit = musicCoverLabels.find(fullImgPath);
-    if (mit != musicCoverLabels.end() && !mit->second.empty()
-        && mit->second != "fcc.jpg" && mit->second != "fcc.png") {
+    if (mit != musicCoverLabels.end() && !mit->second.empty()) {
       imgObj["music_cover_label"] = mit->second;
       hasData = true;
     }
@@ -1140,11 +1138,8 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
     }
 
     // music cover label
-    // fcc.jpg/fcc.png 是程序默认封面，跳过加载（清理旧版残留数据）
     if (imgObj.contains("music_cover_label")) {
-      std::string lbl = imgObj["music_cover_label"].get<std::string>();
-      if (lbl != "fcc.jpg" && lbl != "fcc.png")
-        musicCoverLabels[fullImgPath] = lbl;
+      musicCoverLabels[fullImgPath] = imgObj["music_cover_label"].get<std::string>();
     }
 
     // particle settings 列表 (支持多个粒子配置; 向后兼容旧的单 "particle" 对象)
