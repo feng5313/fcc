@@ -601,9 +601,11 @@ void ParticleUI::updateAndRender(float dt) {
     }
 
     // === scope变化检测: scope切换时重新应用 ===
-    static Scope s_lastScope = Scope::FullScreen;
-    if (s_lastScope != scope_) {
-        s_lastScope = scope_;
+    // 注: lastScope_ 为成员变量, 在 applySettingsList/init 中已同步为当前 scope_,
+    // 避免首次 updateAndRender 因 static 默认值(FullScreen) 与 scope_(ImageArea) 不匹配
+    // 触发 rebuildAllEmitters → applySettingsList → pendingKillAll → 首两帧 30ms×2 卡顿
+    if (lastScope_ != scope_) {
+        lastScope_ = scope_;
         haveLastImgWorld_ = false;
         rebuildAllEmitters();
     }
@@ -2127,6 +2129,7 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings>& list) {
     // 保存设置列表, 用于screenSize变化时重新应用
     lastAppliedSettings_ = list;
     haveLastImgWorld_ = false; // 切图/重载后重新对齐 viewDelta 基准
+    lastScope_ = scope_;       // 同步: 避免首帧 updateAndRender 误判 scope 变化触发 rebuildAll
 
     // 清除所有旧slot的emitter
     clearAllSlotEmitters();

@@ -100,6 +100,8 @@ public:
     void applySettings(const ParticleSettings& s);
     // 应用多个slot的设置列表 (切媒体时加载)
     void applySettingsList(const std::vector<ParticleSettings>& list);
+    // 清除 pendingKillAll_ 标志 (异步首帧应用时, 粒子系统刚init无需killAll)
+    void clearPendingKillAll() { pendingKillAll_ = false; }
     // 延迟应用设置 (ParticleUI初始化完成前, 由setCurrentImage调用)
     void setPendingSettings(const ParticleSettings& s) { hasPendingSettings_ = true; pendingSettings_ = s; }
 
@@ -276,6 +278,7 @@ private:
 
     // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
     bool pendingKillAll_ = false;  // 需要killAllParticles
+    Scope lastScope_ = Scope::ImageArea; // scope 变化检测基线 (applySettingsList/init 同步)
 
     // 碰撞FBO句柄 (由外部设置)
     uint32_t collisionFBO_ = 0;

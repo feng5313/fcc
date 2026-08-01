@@ -1296,11 +1296,17 @@ int main(int argc, char **argv) {
     glfwMakeContextCurrent(glParticleCtx);
     if (s_partFinishStage == 1) {
       double t0 = platformGetTime();
+      // 异步粒子初始化刚完成, particles::g_particleUI 是新建的, 此时还没有任何旧粒子或 emitter
+      // 必须应用 settings 才能让发射器创建并使 active_=true (否则渲染循环跳过整个粒子路径)
+      // 但首次应用不需要 killAll (粒子系统刚 init, SSBO 已经是全零/全空闲; 若设 pendingKillAll_
+      // 会让首两帧多花 30ms×2 做 CPU 分配+glBufferSubData 清零 96MB 数据)
       const std::string& curPath = g_overlay.currentImage;
       auto partIt = g_overlay.imageParticles.find(curPath);
       if (partIt != g_overlay.imageParticles.end() && !partIt->second.empty()) {
         particles::g_particleUI->applySettingsList(partIt->second);
-        dbgPrint("[fcc] 异步收尾: 恢复粒子设置 slots=%zu (%.1fms)\n",
+        // applySettingsList 内部已 setPendingKillAll=true; 首次应用时清掉它 (无旧粒子可清)
+        particles::g_particleUI->clearPendingKillAll();
+        dbgPrint("[fcc] 异步收尾: 首次应用粒子设置 slots=%zu (%.1fms, 已跳过 killAll)\n",
                  partIt->second.size(), (platformGetTime() - t0) * 1000.0);
       } else {
         dbgPrint("[fcc] 异步收尾: 无预置粒子设置 (%.1fms)\n",
@@ -1344,45 +1350,6 @@ int main(int argc, char **argv) {
           particles::g_particleUI && !particles::g_particleUI->isUIVisible())
         particles::g_particleUI->toggleUI();
 
-      // 粒子渲染 warmUp: 用图片实际显示尺寸跑一次完整 interop 路径
-      // (ensureSize+render+end+copy), 让 GPU 首次 pipeline state 设置 / DX↔GL 互操作
-      // 同步 / 共享纹理创建都在出图后收尾阶段完成, 而不是首帧渲染时卡 150ms
-      if (particles::g_particleUI && particles::g_particleUI->isActive()
-          && g_viewer.dimsLoaded && s_particleInterop.available) {
-        double tw0 = platformGetTime();
-        // 估算图片在屏幕上的实际像素尺寸 (与主循环 tPart 阶段同算法)
-        int ww = g_dx11.width, hh = g_dx11.height;
-        if (particles::g_particleUI->isImageAreaScope()) {
-          float l, t, r, b;
-          particles::g_particleUI->getScopeRect(l, t, r, b);
-          float vsx = (float)ww / (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
-          float vsy = (float)hh / (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
-          int iw = (int)floorf((r - l) * vsx + 0.5f);
-          int ih = (int)floorf((b - t) * vsy + 0.5f);
-          if (iw > 0 && ih > 0) { ww = iw; hh = ih; }
-        }
-        if (ww < 1) ww = 1;
-        if (hh < 1) hh = 1;
-        if (particleInteropEnsureSize(s_particleInterop, ww, hh) &&
-            particleInteropBegin(s_particleInterop)) {
-          particles::g_particleUI->setCollisionFBO(s_particleInterop.glFbo, ww, hh);
-          particles::g_particleUI->renderToBoundFBO(ww, hh, 1.0f / 60.0f);
-          particleInteropEnd(s_particleInterop);
-          // copy 路径也 warmUp 一次
-          if (s_particleTex && (s_particleTexW != ww || s_particleTexH != hh)) {
-            if (s_particleTex != s_particleInterop.dxTexId)
-              dx11DestroyTexture(s_particleTex);
-            s_particleTex = 0;
-          }
-          if (!s_particleTex)
-            s_particleTex = dx11CreateColorTexture(ww, hh);
-          if (s_particleTex)
-            dx11CopyTexture(s_particleTex, s_particleInterop.dxTexId);
-          s_particleTexW = ww; s_particleTexH = hh;
-          dbgPrint("[fcc] 粒子渲染 warmUp %dx%d: %.0fms\n", ww, hh,
-                   (platformGetTime() - tw0) * 1000.0);
-        }
-      }
       dbgPrint("[fcc] 异步收尾完成 (%.1fms)\n",
                (platformGetTime() - t0) * 1000.0);
       s_partFinishStage = 4;
@@ -2580,19 +2547,19 @@ int main(int argc, char **argv) {
             // 小 RT 强制 PBO 已无必要。
             // ---- 零拷贝路径 ----
             if (s_particleInterop.available || s_particleInterop.dxDevice) {
-              double _tPartDetailStart = platformGetTime();
               if (!s_particleInterop.available)
                 particleInteropOpen(s_particleInterop);
-              double _tAfterEnsureOpen = platformGetTime();
+              // 在 interopBegin lock 之前同步 scene 背景纹理
+              // (旧实现在 lock 状态下调 glTexImage2D 触发严重 GL/DX 同步,
+              //  首帧切图时 syncViewerImageToScene 多耗 ~35ms)
+              if (s_particleInterop.available && particles::g_particleUI)
+                particles::g_particleUI->syncViewerImageToScene();
               if (s_particleInterop.available &&
                   particleInteropEnsureSize(s_particleInterop, particleW, particleH) &&
                   particleInteropBegin(s_particleInterop)) {
-                double _tAfterBegin = platformGetTime();
                 particles::g_particleUI->setCollisionFBO(s_particleInterop.glFbo, particleW, particleH);
                 rendered = particles::g_particleUI->renderToBoundFBO(particleW, particleH, particleDt);
-                double _tAfterRender = platformGetTime();
                 particleInteropEnd(s_particleInterop);
-                double _tAfterEnd = platformGetTime();
                 usedInterop = rendered;
                 if (rendered) {
                   // 展示帧禁止直接采样 interop 共享纹理 (每帧会 GL↔DX 同步 → 锁死 ~100fps)
@@ -2606,21 +2573,8 @@ int main(int argc, char **argv) {
                   }
                   if (!s_particleTex)
                     s_particleTex = dx11CreateColorTexture(particleW, particleH);
-                  double _tAfterCreateTex = platformGetTime();
                   if (s_particleTex &&
                       dx11CopyTexture(s_particleTex, s_particleInterop.dxTexId)) {
-                    double _tAfterCopy = platformGetTime();
-                    double totalMs = (_tAfterCopy - _tPartDetailStart) * 1000.0;
-                    if (totalMs > 20.0) {
-                      dbgPrint("[part-detail] interop %dx%d total=%.1fms (openEnsure=%.1f begin=%.1f render=%.1f end=%.1f createTex=%.1f copy=%.1f)\n",
-                               particleW, particleH, totalMs,
-                               (_tAfterEnsureOpen - _tPartDetailStart) * 1000.0,
-                               (_tAfterBegin - _tAfterEnsureOpen) * 1000.0,
-                               (_tAfterRender - _tAfterBegin) * 1000.0,
-                               (_tAfterEnd - _tAfterRender) * 1000.0,
-                               (_tAfterCreateTex - _tAfterEnd) * 1000.0,
-                               (_tAfterCopy - _tAfterCreateTex) * 1000.0);
-                    }
                     s_particleTexW = particleW;
                     s_particleTexH = particleH;
                     s_particleTexIsStreaming = false;
