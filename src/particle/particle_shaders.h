@@ -3256,13 +3256,13 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
  float fallK=mix(9.0, 3.4, softEff);
  if(style==1) fallK=mix(8.2, 3.8, softEff);
  if(style==0) fallK=mix(8.5, 3.6, softEff);
- if(style==4) fallK=mix(14.0, 9.0, softEff);   // 棉花白云: 高 fallK → 椭球边缘极锐
+  if(style==4) fallK=mix(10.5, 6.0, softEff);   // 棉花白云: 适度 fallK → 边缘清晰但体积充实
  float rLo=mix(0.26, 0.42, softEff);
  float rHi=mix(0.58, 0.76, softEff);
  if(style==1){ rLo=mix(0.22, 0.38, softEff); rHi=mix(0.52, 0.72, softEff); }
- if(style==4){ rLo=mix(0.66, 0.70, softEff); rHi=mix(0.74, 0.78, softEff); } // 棉花: 过渡带极窄(减80%) + rHi抬满
- float rKill=1.0-smoothstep(rLo, rHi, r);
- rKill=pow(rKill, (style==4)?1.6:1.0);  // 棉花: 进一步锐化外缘
+  if(style==4){ rLo=mix(0.30, 0.38, softEff); rHi=mix(0.60, 0.74, softEff); } // 棉花: 宽体积+锐过渡(比style1略窄)
+  float rKill=1.0-smoothstep(rLo, rHi, r);
+  rKill=pow(rKill, (style==4)?1.15:1.0);  // 棉花: 轻微锐化外缘
  // 额外保险: 靠近盒壁强制灭 dens
  float boxKill=1.0-smoothstep(0.72, 0.88, boxR0);
  float env=volSoftEllipsoidCloud(p, scl, fallK)*rKill*boxKill;
@@ -3305,8 +3305,8 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
   ridge2 = pow(smoothstep(0.12, 0.88, ridge2), 1.3);
   float fluff=n*0.45+n2*0.38+n3*0.17;                       // sv4 基线 fluff
   float baseFluff=mix(0.02, 1.20, smoothstep(0.30, 0.70, fluff))*mix(0.30, 1.0, n2);
-  body = baseFluff*0.70 + (ridge1*0.55 + ridge2*0.35)*0.55;  // 70% fluff基线 + 30% ridged凝实
-  body = clamp(body, 0.0, 1.30);
+   body = baseFluff*0.88 + (ridge1*0.55 + ridge2*0.35)*0.45;  // 88% fluff基线 + ridged凝实叠加
+   body = clamp(body, 0.0, 1.35);
  } else if(style==2){
   // 雾气: 薄纱仍可见
   body=mix(0.14, 1.00, n)*mix(0.28, 1.0, n2)*mix(0.50, 1.0, n3);
@@ -4172,12 +4172,21 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  if(vType==11u||vType==12u){
   if(vType==11u){
    int sv=clamp(vTexIdx-112, 0, 9);
-   if(sv==4 || sv==5){
-    // 白云 — 效果锁定, 禁止改动
-    vec3 albedo=applyUserColor(vec3(1.0));
-    float cover=clamp(alpha, 0.0, 1.0);
-    alpha=smoothstep(0.10, 0.55, cover);
-    rgb=albedo;
+    if(sv==5){
+     // 棉花白云: 保留 raymarch accum 中的立体光照 (高光/阴影), 只调 alpha
+     vec3 albedo=applyUserColor(vec3(1.0));
+     float cover=clamp(alpha, 0.0, 1.0);
+     alpha=smoothstep(0.08, 0.50, cover);
+     // accum 已含方向光照 → 归一化亮度后叠加到 albedo 基色
+     float bright=clamp(dot(rgb, vec3(0.333)), 0.0, 1.8);
+     rgb=mix(albedo*0.35, albedo*1.6, clamp(bright, 0.0, 1.0));
+     rgb=min(rgb, vec3(1.65));
+    } else if(sv==4){
+     // 水汽白云 — 固有色恒定
+     vec3 albedo=applyUserColor(vec3(1.0));
+     float cover=clamp(alpha, 0.0, 1.0);
+     alpha=smoothstep(0.10, 0.55, cover);
+     rgb=albedo;
    } else if(sv==0 || sv==1 || sv>=8){
     // 水蒸气/雾气: 可见但比白云淡 (alpha/亮度双压)
     vec3 albedo=applyUserColor(vec3(1.0));

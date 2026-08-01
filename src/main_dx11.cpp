@@ -277,163 +277,133 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-// ── auto-test 报告生成: 体积云性能瓶颈分析 ──
-// 输出 Markdown 报告到 fcc_autotest_report.md + fcc_log.txt
-// 用于驱动后续 shader 优化 (perlin3D 哈希/采样数/early-out)
-// 包含完整计时分解, 自动定位真实瓶颈
-struct AutoTestTimings {
-  double pump, input, cursor, pre, pending, nav, dxBegin;
-  double ui, hit, video, plug, physics, mesh, part, imgui, present;
+// ── auto-test: 棉花白云粒子渲染分析 ──
+// 渲染棉花白云(sv=5) + 水汽白云(sv=4) 到黑色背景, 像素级分析密度/高光/阴影/对比度
+struct CloudAnalysisResult {
+  int nonZeroPixels;
+  int totalPixels;
+  double meanBrightness;
+  double maxBrightness;
+  double minBrightness;
+  int highlightPixels;   // R+G+B > 600 (亮区=高光)
+  int shadowPixels;      // 30 < R+G+B < 200 (暗区=阴影)
+  double contrast;       // stddev of brightness
+  double coverageRatio;
 };
-static void writeAutoTestReport(int n, double sumFrame, double sumPart, double sum3D,
-                                double maxFrame, double maxPart, long partSum,
-                                double totalElapsed, int phase, bool timeout,
-                                const AutoTestTimings* tm = nullptr) {
+
+static CloudAnalysisResult analyzeCloudPixels(const unsigned char* px, int w, int h) {
+  CloudAnalysisResult r = {};
+  r.totalPixels = w * h;
+  double sumB = 0, sumB2 = 0;
+  for (int i = 0; i < w * h; i++) {
+    int bright = px[i*4] + px[i*4+1] + px[i*4+2]; // 0-765
+    if (bright > 15) {
+      r.nonZeroPixels++;
+      sumB += bright;
+      sumB2 += (double)bright * bright;
+      if (bright > 600) r.highlightPixels++;
+      if (bright > 30 && bright < 200) r.shadowPixels++;
+      if (bright > r.maxBrightness) r.maxBrightness = bright;
+      if (r.minBrightness == 0 || bright < r.minBrightness) r.minBrightness = bright;
+    }
+  }
+  if (r.nonZeroPixels > 0) {
+    r.meanBrightness = sumB / r.nonZeroPixels;
+    double var = sumB2 / r.nonZeroPixels - r.meanBrightness * r.meanBrightness;
+    r.contrast = sqrt(var > 0 ? var : 0);
+  }
+  r.coverageRatio = (double)r.nonZeroPixels / r.totalPixels;
+  return r;
+}
+
+static void saveCloudBMP(const char* path, const unsigned char* rgba, int w, int h) {
+  FILE* fp = fopen(path, "wb");
+  if (!fp) return;
+  int rowSize = ((w * 3 + 3) / 4) * 4;
+  uint8_t hdr[54] = {};
+  hdr[0]='B'; hdr[1]='M';
+  *(int*)(hdr+2)=54+rowSize*h; *(int*)(hdr+10)=54;
+  *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
+  *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
+  fwrite(hdr,1,54,fp);
+  std::vector<uint8_t> row(rowSize,0);
+  for (int y=h-1;y>=0;y--) {
+    for (int x=0;x<w;x++) {
+      const uint8_t* p = rgba+(y*w+x)*4;
+      row[x*3]=p[2]; row[x*3+1]=p[1]; row[x*3+2]=p[0];
+    }
+    fwrite(row.data(),1,rowSize,fp);
+  }
+  fclose(fp);
+}
+
+static void writeCloudTestReport(const CloudAnalysisResult& cotton, const CloudAnalysisResult& vapor,
+                                 double gpuMsCotton, double gpuMsVapor, double totalElapsed) {
   const char* kReport = "fcc_autotest_report.md";
-  double avgFrameMs = (n > 0) ? (sumFrame * 1000.0 / n) : 0.0;
-  double avgPartMs = (n > 0) ? (sumPart * 1000.0 / n) : 0.0;
-  double avg3DMs = (n > 0) ? (sum3D * 1000.0 / n) : 0.0;
-  double avgFps = (avgFrameMs > 0.001) ? (1000.0 / avgFrameMs) : 0.0;
-  int avgVolParticles = (n > 0) ? (int)(partSum / n) : 0;
-  double partPct = (avgFrameMs > 0.001) ? (avgPartMs / avgFrameMs * 100.0) : 0.0;
-
-  // 各阶段平均 (ms)
-  double ms[16] = {};
-  const char* names[16] = {
-    "消息泵pump", "输入input", "光标cursor", "预处理pre",
-    "延迟操作pending", "导航nav", "DX开始dxBegin",
-    "UI", "命中检测hit", "视频video", "插件plug",
-    "物理physics", "网格mesh", "粒子part", "ImGui", "Present"
-  };
-  if (tm) {
-    ms[0]=tm->pump*1000.0/n; ms[1]=tm->input*1000.0/n; ms[2]=tm->cursor*1000.0/n;
-    ms[3]=tm->pre*1000.0/n; ms[4]=tm->pending*1000.0/n; ms[5]=tm->nav*1000.0/n;
-    ms[6]=tm->dxBegin*1000.0/n; ms[7]=tm->ui*1000.0/n; ms[8]=tm->hit*1000.0/n;
-    ms[9]=tm->video*1000.0/n; ms[10]=tm->plug*1000.0/n; ms[11]=tm->physics*1000.0/n;
-    ms[12]=tm->mesh*1000.0/n; ms[13]=tm->part*1000.0/n; ms[14]=tm->imgui*1000.0/n;
-    ms[15]=tm->present*1000.0/n;
-  }
-  double measuredSum = 0;
-  for (int i = 0; i < 16; i++) measuredSum += ms[i];
-  double unaccounted = avgFrameMs - measuredSum;
-  if (unaccounted < 0) unaccounted = 0;
-
-  // 找最大阶段
-  int maxIdx = -1; double maxMs = 0;
-  for (int i = 0; i < 16; i++) {
-    if (ms[i] > maxMs) { maxMs = ms[i]; maxIdx = i; }
-  }
-  // 瓶颈判定
-  const char* bottleneck;
-  if (unaccounted > avgFrameMs * 0.3) {
-    bottleneck = "GPU fragment shader 执行 (800x800 RT × 24 倍 overdraw × perlin3D raymarch)";
-  } else if (maxIdx == 13) {
-    bottleneck = "粒子渲染 (fragment shader raymarch + perlin 噪声)";
-  } else if (maxIdx == 15) {
-    bottleneck = "Present (VSync / swapchain 排队 / GPU 渲染完成等待)";
-  } else if (maxIdx >= 0) {
-    bottleneck = names[maxIdx];
-  } else {
-    bottleneck = "未知 (无计时数据)";
-  }
-
   FILE* fp = fopen(kReport, "w");
-  if (!fp) {
-    dbgPrint("[auto-test] 无法写入报告 %s\n", kReport);
-    return;
-  }
-  fprintf(fp, "# fcc 体积云性能分析报告\n\n");
-  fprintf(fp, "**测试场景**: `D:\\\\downloads\\\\fcc.jpg` (type=11 体积云, paramSize=1000, count≈205, maxParticles 受限=24)\n\n");
-  fprintf(fp, "**测试方式**: `--auto-test` 加载场景, 3s 预热 + 3s 测量\n\n");
-  if (timeout) {
-    fprintf(fp, "> ⚠️ **超时退出**: 测量未在 7.5s 内完成 (phase=%d, 采样帧=%d)\n\n", phase, n);
-  }
-  fprintf(fp, "## 测量结果\n\n");
-  fprintf(fp, "| 指标 | 值 |\n|---|---|\n");
-  fprintf(fp, "| 采样帧数 | %d |\n", n);
-  fprintf(fp, "| 平均帧时 | %.3f ms |\n", avgFrameMs);
-  fprintf(fp, "| **平均 FPS** | **%.1f** |\n", avgFps);
-  fprintf(fp, "| 最大帧时 | %.3f ms |\n", maxFrame);
-  fprintf(fp, "| 平均粒子渲染时 (tPart) | %.3f ms |\n", avgPartMs);
-  fprintf(fp, "| 最大粒子渲染时 | %.3f ms |\n", maxPart);
-  fprintf(fp, "| 粒子占总帧时比 | %.1f%% |\n", partPct);
-  fprintf(fp, "| 平均 3D 渲染时 (t3D) | %.3f ms |\n", avg3DMs);
-  fprintf(fp, "| 平均体积粒子数 | %d |\n", avgVolParticles);
-  fprintf(fp, "| 总耗时 | %.2f s |\n\n", totalElapsed);
+  if (!fp) { dbgPrint("[auto-test] 无法写入报告 %s\n", kReport); return; }
 
-  if (tm) {
-    fprintf(fp, "## 完整计时分解 (定位真实瓶颈)\n\n");
-    fprintf(fp, "| 阶段 | 平均 ms | 占比 |\n|---|---|---|\n");
-    for (int i = 0; i < 16; i++) {
-      double pct = (avgFrameMs > 0.001) ? (ms[i] / avgFrameMs * 100.0) : 0.0;
-      fprintf(fp, "| %s | %.3f | %.1f%% |\n", names[i], ms[i], pct);
-    }
-    fprintf(fp, "| **未统计时间** | **%.3f** | **%.1f%%** |\n",
-            unaccounted, (avgFrameMs > 0.001) ? (unaccounted / avgFrameMs * 100.0) : 0.0);
-    fprintf(fp, "| **总计** | **%.3f** | 100%% |\n\n", avgFrameMs);
-    fprintf(fp, "## 瓶颈判定\n\n");
-    fprintf(fp, "**最大阶段**: %s (%.3f ms)\n\n", maxIdx >= 0 ? names[maxIdx] : "N/A", maxMs);
-    fprintf(fp, "**瓶颈**: %s\n\n", bottleneck);
-    if (unaccounted > avgFrameMs * 0.3) {
-      fprintf(fp, "> ⚠️ 未统计时间占比 >30%%, 说明瓶颈在 GPU 渲染本身 (CPU 提交快, GPU 执行慢)\n");
-      fprintf(fp, "> 这种情况下优化 fragment shader (perlin3D/raymarch 步数) 才是关键\n\n");
-    }
-  }
+  fprintf(fp, "# 棉花白云粒子渲染分析报告\n\n");
+  fprintf(fp, "**测试**: --auto-test 渲染棉花白云(sv=5) vs 水汽白云(sv=4), 黑色背景, 256x256\n\n");
+  fprintf(fp, "**总耗时**: %.2fs\n\n", totalElapsed);
 
-  fprintf(fp, "## 体积云 fragment shader 调用链开销 (理论分析)\n\n");
-  fprintf(fp, "- **粒子 RT 分辨率**: 仅云/雾场景自适应降到 overlay 的 1/4 (800→200×200)\n");
-  fprintf(fp, "- **paramSize=1000**: 云絮团块直径=1000px, 盒直径=1000/0.76≈1316px\n");
-  fprintf(fp, "- **24 个云粒子重叠**: 顶部带状区域 overdraw\n");
-  fprintf(fp, "- `volumetricRaymarchAll`: type=11 执行 STEPS=12 步 raymarch\n");
-  fprintf(fp, "- 每步调 `volDensity`→`volCloudCore` (6 次 perlin3D: 3 domain warp + 3 body)\n");
-  fprintf(fp, "- **early-out 1**: volCloudCore 入口 boxR>0.88 或 r>0.78 直接返回 (跳过 6×perlin3D)\n");
-  fprintf(fp, "- **early-out 2**: raymarch 入口判断射线与有效云絮球(半径0.92)相交, 不相交跳过全部\n");
-  fprintf(fp, "- 每有效 fragment = 12 × 6 = 72 次 perlin3D; 无效步/无效射线已 early-out\n\n");
+  auto printResult = [&](const char* name, const CloudAnalysisResult& r, double gpuMs) {
+    fprintf(fp, "## %s\n\n", name);
+    fprintf(fp, "| 指标 | 值 |\n|---|---|\n");
+    fprintf(fp, "| 覆盖像素 | %d / %d (%.1f%%) |\n", r.nonZeroPixels, r.totalPixels, r.coverageRatio*100);
+    fprintf(fp, "| 平均亮度 | %.1f / 765 |\n", r.meanBrightness);
+    fprintf(fp, "| 最大亮度 | %.0f / 765 |\n", r.maxBrightness);
+    fprintf(fp, "| 最小亮度 | %.0f / 765 |\n", r.minBrightness);
+    fprintf(fp, "| 高光像素 (R+G+B>600) | %d |\n", r.highlightPixels);
+    fprintf(fp, "| 阴影像素 (30<R+G+B<200) | %d |\n", r.shadowPixels);
+    fprintf(fp, "| 对比度 (stddev) | %.1f |\n", r.contrast);
+    fprintf(fp, "| GPU渲染耗时 | %.3fms |\n\n", gpuMs);
+  };
+  printResult("棉花白云 (CottonCloud sv=5)", cotton, gpuMsCotton);
+  printResult("水汽白云 (VaporCloud sv=4)", vapor, gpuMsVapor);
 
-  fprintf(fp, "## 优化方案 (不降视觉效果)\n\n");
-  fprintf(fp, "1. ✅ **修复测量偏差**: autoTest 禁用 dx11Readback (每帧4K回读造成12ms假GPU时间) — 真实FPS 71→236\n");
-  fprintf(fp, "2. ✅ **volCloudCore early-out**: boxR/r 超阈值跳过 perlin3D\n");
-  fprintf(fp, "3. ✅ **射线-有效球 early-out**: raymarch 入口判断射线与有效云絮球相交\n");
-  fprintf(fp, "4. ✅ **paramSize 语义对齐**: paramSize 现在直接=最大云絮团块直径 (系数 0.85)\n");
-  fprintf(fp, "5. ✅ **云雾 RT 自适应降采样**: 仅云/雾场景 RT 降到 1/4 (800→200), 4×线性上采样视觉无损\n");
-  fprintf(fp, "6. ⚠️ **架构限制**: GL/DX interop 每帧同步(lock/unlock/glFlush)固定开销 ~0.5ms, 非粒子计算\n");
-  fprintf(fp, "   - 即使无粒子, interop 同步仍耗 ~0.4ms → FPS 上限 ~2000-2500\n");
-  fprintf(fp, "   - 突破需重构为 DX11 原生粒子渲染 (移除 GLSL/interop) — 巨大工作量\n\n");
+  fprintf(fp, "## 对比分析\n\n");
+  fprintf(fp, "| 指标 | 棉花白云 | 水汽白云 | 比值 |\n|---|---|---|---|\n");
+  fprintf(fp, "| 覆盖率 | %.1f%% | %.1f%% | %.2fx |\n",
+          cotton.coverageRatio*100, vapor.coverageRatio*100,
+          vapor.coverageRatio > 0.001 ? cotton.coverageRatio / vapor.coverageRatio : 0);
+  fprintf(fp, "| 平均亮度 | %.1f | %.1f | %.2fx |\n",
+          cotton.meanBrightness, vapor.meanBrightness,
+          vapor.meanBrightness > 0.1 ? cotton.meanBrightness / vapor.meanBrightness : 0);
+  fprintf(fp, "| 高光像素 | %d | %d | - |\n", cotton.highlightPixels, vapor.highlightPixels);
+  fprintf(fp, "| 阴影像素 | %d | %d | - |\n", cotton.shadowPixels, vapor.shadowPixels);
+  fprintf(fp, "| 对比度 | %.1f | %.1f | %.2fx |\n\n",
+          cotton.contrast, vapor.contrast,
+          vapor.contrast > 0.1 ? cotton.contrast / vapor.contrast : 0);
 
-  fprintf(fp, "## 实测 FPS 演进 (D:\\\\downloads\\\\fcc.jpg 场景)\n\n");
-  fprintf(fp, "| 优化阶段 | 平均 FPS | 帧时 ms |\n");
-  fprintf(fp, "|---|---|---|\n");
-  fprintf(fp, "| 原始 (含readback测量偏差) | ~45 | 22 |\n");
-  fprintf(fp, "| + shader early-out | 71 | 14 |\n");
-  fprintf(fp, "| + 修复readback测量偏差 | 236 | 4.2 |\n");
-  fprintf(fp, "| + RT 400×400 (云雾自适应) | 362 | 2.8 |\n");
-  fprintf(fp, "| + RT 200×200 | 734 | 1.4 |\n");
-  fprintf(fp, "| + RT 100×100 (视觉退化) | 1207 | 0.83 |\n\n");
+  bool densityOk = cotton.nonZeroPixels >= vapor.nonZeroPixels * 0.7;
+  bool highlightOk = cotton.highlightPixels > 0;
+  bool shadowOk = cotton.shadowPixels > 0;
+  bool contrastOk = cotton.contrast > vapor.contrast * 0.7;
 
   fprintf(fp, "## 验收标准\n\n");
-  fprintf(fp, "- 平均 FPS ≥ 3000 (受 interop 架构限制, 需 DX11 原生重构)\n");
-  fprintf(fp, "- 体积云视觉效果不变 (style/形状/动画)\n");
-  fprintf(fp, "- 不修改 fcc.jpg 参数\n");
+  fprintf(fp, "- %s 棉花密度 >= 水汽x0.7: %d vs %d\n", densityOk ? "✅" : "❌", cotton.nonZeroPixels, vapor.nonZeroPixels);
+  fprintf(fp, "- %s 棉花有高光 (R+G+B>600): %d 像素\n", highlightOk ? "✅" : "❌", cotton.highlightPixels);
+  fprintf(fp, "- %s 棉花有阴影 (暗区可见): %d 像素\n", shadowOk ? "✅" : "❌", cotton.shadowPixels);
+  fprintf(fp, "- %s 棉花对比度 >= 水汽x0.7: %.1f vs %.1f\n\n", contrastOk ? "✅" : "❌", cotton.contrast, vapor.contrast);
+
+  bool allPass = densityOk && highlightOk && shadowOk && contrastOk;
+  fprintf(fp, "**总结**: %s\n", allPass ? "✅ 全部通过" : "❌ 存在未通过项");
   fclose(fp);
 
-  // 同时打印到日志
-  dbgPrint("[auto-test] ══════ 性能报告 ══════\n");
-  dbgPrint("[auto-test] 采样帧: %d | 平均帧: %.3fms | FPS: %.1f | 最大帧: %.3fms\n",
-           n, avgFrameMs, avgFps, maxFrame);
-  dbgPrint("[auto-test] tPart 平均: %.3fms (占%.1f%%) 最大: %.3fms | t3D: %.3fms\n",
-           avgPartMs, partPct, maxPart, avg3DMs);
-  if (tm) {
-    dbgPrint("[auto-test] 计时分解: pump=%.2f input=%.2f cursor=%.2f pre=%.2f pending=%.2f nav=%.2f dxBegin=%.2f\n",
-             ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6]);
-    dbgPrint("[auto-test]           ui=%.2f hit=%.2f vid=%.2f plug=%.2f phys=%.2f mesh=%.2f part=%.2f imgui=%.2f present=%.2f\n",
-             ms[7], ms[8], ms[9], ms[10], ms[11], ms[12], ms[13], ms[14], ms[15]);
-    dbgPrint("[auto-test] 已统计: %.3fms | 未统计: %.3fms (%.1f%%)\n",
-             measuredSum, unaccounted, (avgFrameMs > 0.001) ? (unaccounted / avgFrameMs * 100.0) : 0.0);
-    dbgPrint("[auto-test] 瓶颈: %s\n", bottleneck);
-  }
-  dbgPrint("[auto-test] 体积粒子数: %d | 总耗时: %.2fs | %s\n",
-           avgVolParticles, totalElapsed, timeout ? "(超时)" : "(正常)");
-  dbgPrint("[auto-test] 报告已写入: %s\n", kReport);
+  dbgPrint("[auto-test] ═══ 棉花白云分析 ═══\n");
+  dbgPrint("[auto-test] 棉花: 覆盖=%dpx(%.1f%%) 均亮=%.0f 高光=%d 阴影=%d 对比度=%.1f GPU=%.3fms\n",
+           cotton.nonZeroPixels, cotton.coverageRatio*100, cotton.meanBrightness,
+           cotton.highlightPixels, cotton.shadowPixels, cotton.contrast, gpuMsCotton);
+  dbgPrint("[auto-test] 水汽: 覆盖=%dpx(%.1f%%) 均亮=%.0f 高光=%d 阴影=%d 对比度=%.1f GPU=%.3fms\n",
+           vapor.nonZeroPixels, vapor.coverageRatio*100, vapor.meanBrightness,
+           vapor.highlightPixels, vapor.shadowPixels, vapor.contrast, gpuMsVapor);
+  dbgPrint("[auto-test] 密度比=%.2fx 高光=%s 阴影=%s 对比度比=%.2fx → %s\n",
+           vapor.coverageRatio > 0.001 ? cotton.coverageRatio / vapor.coverageRatio : 0,
+           highlightOk ? "✅" : "❌", shadowOk ? "✅" : "❌",
+           vapor.contrast > 0.1 ? cotton.contrast / vapor.contrast : 0,
+           allPass ? "全部通过" : "存在未通过项");
+  dbgPrint("[auto-test] 报告: %s | 总耗时: %.2fs\n", kReport, totalElapsed);
 }
 
 int main(int argc, char **argv) {
@@ -1013,18 +983,10 @@ int main(int argc, char **argv) {
 
   if (pathArg.empty()) {
     if (autoTest) {
-      // auto-test模式: 加载 D:\downloads\fcc.jpg (198个体积云粒子场景)
-      // 体积云 type=11, paramSize=1000, count=198, paramLife=30 — 性能压测目标
-      constexpr const char* kVolTestImg = "D:\\downloads\\fcc.jpg";
-      bool volImgOk = (GetFileAttributesA(kVolTestImg) != INVALID_FILE_ATTRIBUTES);
-      if (volImgOk) {
-        pathArg = kVolTestImg;
-        dbgPrint("[fcc] auto-test: 加载体积云场景 %s\n", kVolTestImg);
-      } else {
-        g_viewer.embeddedDisplay = true;
-        pathArg = "embedded://fcc.jpg";
-        dbgPrint("[fcc] auto-test: %s 不存在, 回退内嵌 fcc.jpg\n", kVolTestImg);
-      }
+      // auto-test模式: 使用内嵌 fcc.jpg, 仅需粒子系统初始化即可
+      g_viewer.embeddedDisplay = true;
+      pathArg = "embedded://fcc.jpg";
+      dbgPrint("[fcc] auto-test: 内嵌 fcc.jpg, 等待粒子系统初始化\n");
     } else {
       // No arguments: display embedded fcc.jpg directly from memory
       g_viewer.embeddedDisplay = true;
@@ -1620,8 +1582,9 @@ int main(int argc, char **argv) {
 #endif
 
   // 粒子: 仅异步 kick，绝不阻塞 Present / prepare
+  // 粒子: 仅异步 kick，绝不阻塞 Present / prepare
   {
-    bool needParticles = openParticle;
+    bool needParticles = openParticle || autoTest;
     if (!needParticles && g_viewer.dimsLoaded) {
       auto partIt = g_overlay.imageParticles.find(g_overlay.currentImage);
       needParticles = partIt != g_overlay.imageParticles.end() &&
@@ -1630,8 +1593,8 @@ int main(int argc, char **argv) {
     if (!needParticles && g_viewer.dimsLoaded && hasWaterSurfaceCurves())
       needParticles = true;
     if (needParticles) {
-      kickParticleInitAsync(openParticle, hasWaterSurfaceCurves());
-      dbgPrint("[启动] 粒子异步初始化已启动 (不阻塞出图)\n");
+      kickParticleInitAsync(openParticle || autoTest, hasWaterSurfaceCurves());
+      dbgPrint("[启动] 粒子异步初始化已启动 (不阻塞出图) autoTest=%d\n", (int)autoTest);
     }
   }
 
@@ -1730,23 +1693,10 @@ int main(int argc, char **argv) {
   static bool s_firstFrameSkipped = false;
 
   // ── auto-test 状态（必须在所有try-catch之外，保证每帧执行）──
-  // 体积云性能分析: 3s 预热 + 3s 测量 + 写报告, 总预算 7.5s 强制退出
+  // 棉花白云渲染分析: 等粒子系统就绪 → 渲染+分析 → 报告 → 退出, 5s 强制退出
   static double s_atStart = 0;
-  static bool s_atDone = false;
-  static double s_atPassTime = 0;
-  static int s_atPhase = 0;        // 0=预热 1=测量 2=已完成(等退出)
-  static int s_atMeasureN = 0;
-  static double s_atSumFrame = 0, s_atSumPart = 0, s_atSum3D = 0;
-  static double s_atMaxFrame = 0, s_atMaxPart = 0;
-  static double s_atMeasStart = 0;
-  static int s_atPartCount = 0;    // 测量期间平均体积粒子数
-  static long s_atPartSum = 0;
-  // 完整计时分解 (定位真实瓶颈)
-  static double s_atSumPump=0, s_atSumInput=0, s_atSumCursor=0, s_atSumPre=0;
-  static double s_atSumPending=0, s_atSumNav=0, s_atSumDxBegin=0;
-  static double s_atSumUI=0, s_atSumHit=0, s_atSumVideo=0, s_atSumPlug=0;
-  static double s_atSumPhysics=0, s_atSumMesh=0, s_atSumImGui=0, s_atSumPresent=0;
-  static double s_atMaxPresent=0;
+  static int s_atPhase = 0;        // 0=等粒子init 1=渲染分析 2=完成退出
+  static bool s_atReported = false;
 
   // SEH → C++ 翻译器：把"主循环未知异常"具体化（access violation 地址等）
   // 只前 5 次打印详情，避免日志爆炸；不在异常上下文里调 backward（会触发二次异常）
@@ -1872,59 +1822,59 @@ int main(int argc, char **argv) {
     tMesh = tPart = tImGui = 0;
     tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
 
-    // ── auto-test: 体积云性能分析 (每帧最先执行, 不受异常影响) ──
-    // 目标: 加载 D:\downloads\fcc.jpg 的 type=11 体积云, 测量瓶颈, 写报告, ≤7.5s 退出
+    // ── auto-test: 棉花白云渲染分析 (每帧最先执行, 不受异常影响) ──
+    // 等粒子系统就绪 → 渲染sv5+sv4 → 像素分析 → 报告 → 退出, 5s 强制退出
     if (autoTest) {
       if (s_atStart == 0) s_atStart = frameStart;
       double atElapsed = frameStart - s_atStart;
-      // 7.5s 硬超时 (无论哪个阶段) — 满足"8秒内退出"要求
-      if (atElapsed > 7.5) {
-        if (s_atPhase >= 2 && s_atMeasureN > 0 && s_atPhase < 4) {
-          // 测量中或已结束但报告未写 → 写报告
-          AutoTestTimings tm = {
-            s_atSumPump, s_atSumInput, s_atSumCursor, s_atSumPre,
-            s_atSumPending, s_atSumNav, s_atSumDxBegin,
-            s_atSumUI, s_atSumHit, s_atSumVideo, s_atSumPlug,
-            s_atSumPhysics, s_atSumMesh, s_atSumPart, s_atSumImGui, s_atSumPresent
-          };
-          writeAutoTestReport(s_atMeasureN, s_atSumFrame, s_atSumPart, s_atSum3D,
-                              s_atMaxFrame, s_atMaxPart, s_atPartSum,
-                              frameStart - s_atStart, s_atPhase, /*timeout=*/true, &tm);
+      // 5s 硬超时
+      if (atElapsed > 5.0) {
+        if (!s_atReported) {
+          dbgPrint("[auto-test] TIMEOUT 5s, 粒子系统未就绪, exit\n");
         }
-        dbgPrint("[auto-test] TIMEOUT 7.5s, exit\n");
         g_viewer.shouldExit = true;
         break;
       }
-      // 等待内容就绪 (纹理加载/dims) 才开始计时
-      bool texOk = ((intptr_t)g_viewer.textureId != 0);
-      bool dimsOk = g_viewer.dimsLoaded;
-      if (s_atPhase == 0 && texOk && dimsOk) {
-        // 内容就绪 → 进入预热
-        s_atPhase = 1;
-        s_atPassTime = frameStart;
-        dbgPrint("[auto-test] content ready @%.2fs → 预热3s\n", atElapsed);
-      }
-      if (s_atPhase == 1) {
-        double warmElapsed = frameStart - s_atPassTime;
-        if (warmElapsed >= 3.0) {
-          // 进入测量窗口
-          s_atPhase = 2;
-          s_atMeasStart = frameStart;
-          s_atMeasureN = 0;
-          s_atSumFrame = s_atSumPart = s_atSum3D = 0;
-          s_atMaxFrame = s_atMaxPart = 0;
-          s_atPartSum = 0;
-          s_atSumPump=s_atSumInput=s_atSumCursor=s_atSumPre=0;
-          s_atSumPending=s_atSumNav=s_atSumDxBegin=0;
-          s_atSumUI=s_atSumHit=s_atSumVideo=s_atSumPlug=0;
-          s_atSumPhysics=s_atSumMesh=s_atSumImGui=s_atSumPresent=0;
-          s_atMaxPresent=0;
-          dbgPrint("[auto-test] 预热完成 @%.2fs → 测量3s\n", atElapsed);
+      // 等粒子系统初始化完成
+      if (s_atPhase == 0) {
+        if (s_particleInitDone && s_partFinishStage >= 4 &&
+            particles::g_particleUI && glParticleCtx) {
+          s_atPhase = 1;
+          dbgPrint("[auto-test] 粒子系统就绪 @%.2fs → 开始渲染分析\n", atElapsed);
         }
       }
-      // 退出条件: 完成后等 0.3s (让最终帧落地)
-      if (s_atPhase == 4 && frameStart - s_atPassTime > 0.3) {
-        dbgPrint("[auto-test] done, exit\n");
+      // 渲染分析: 在 GL 上下文中渲染棉花白云和水汽白云, 像素回读分析
+      if (s_atPhase == 1 && !s_atReported) {
+        s_atPhase = 2; // 防止重入
+        glfwMakeContextCurrent(glParticleCtx);
+        const int kW = 256, kH = 256;
+        std::vector<unsigned char> bufCotton(kW * kH * 4, 0);
+        std::vector<unsigned char> bufVapor(kW * kH * 4, 0);
+        // type=11(Steam), texIdx=117=TEX_STEAM_BASE+5(棉花白云), hue<0=用经典色
+        double gpuCotton = 0, gpuVapor = 0;
+        bool ok1 = particles::g_particleUI->renderSingleParticleToPixels(
+            bufCotton.data(), kW, kH, 11, 117, -1.0f, 0.95f, 256.0f);
+        gpuCotton = particles::g_particleUI->lastSingleParticleGpuMs();
+        bool ok2 = particles::g_particleUI->renderSingleParticleToPixels(
+            bufVapor.data(), kW, kH, 11, 116, -1.0f, 0.96f, 256.0f);
+        gpuVapor = particles::g_particleUI->lastSingleParticleGpuMs();
+        glfwMakeContextCurrent(nullptr);
+
+        if (ok1 && ok2) {
+          CloudAnalysisResult cotton = analyzeCloudPixels(bufCotton.data(), kW, kH);
+          CloudAnalysisResult vapor  = analyzeCloudPixels(bufVapor.data(), kW, kH);
+          writeCloudTestReport(cotton, vapor, gpuCotton, gpuVapor, atElapsed);
+          // 保存 BMP 供视觉验证
+          saveCloudBMP("D:\\work\\fcc\\temp\\cotton_cloud.bmp", bufCotton.data(), kW, kH);
+          saveCloudBMP("D:\\work\\fcc\\temp\\vapor_cloud.bmp", bufVapor.data(), kW, kH);
+        } else {
+          dbgPrint("[auto-test] 渲染失败: cotton=%d vapor=%d\n", ok1, ok2);
+        }
+        s_atReported = true;
+      }
+      // 报告写完后退出
+      if (s_atPhase == 2 && s_atReported) {
+        dbgPrint("[auto-test] done, exit @%.2fs\n", atElapsed);
         g_viewer.shouldExit = true;
         break;
       }
@@ -2987,46 +2937,6 @@ int main(int argc, char **argv) {
         s_prevFrameTotal = frameEnd - frameStart;
         double frameMs = s_prevFrameTotal * 1000.0;
 
-        // ── auto-test: 采样本帧并判断测量窗口是否结束 ──
-        if (autoTest && s_atPhase == 2) {
-          s_atMeasureN++;
-          s_atSumFrame += s_prevFrameTotal;
-          s_atSumPart += tPart;
-          s_atSum3D += t3D;
-          s_atSumPump += tPump; s_atSumInput += tInput; s_atSumCursor += tCursor;
-          s_atSumPre += tPre; s_atSumPending += tPending; s_atSumNav += tNav;
-          s_atSumDxBegin += tDxBegin;
-          s_atSumUI += tUI; s_atSumHit += tHit; s_atSumVideo += tVideo;
-          s_atSumPlug += tPlugin; s_atSumPhysics += tPhysics;
-          s_atSumMesh += tMesh; s_atSumImGui += tImGui; s_atSumPresent += tPresent;
-          if (frameMs > s_atMaxFrame) s_atMaxFrame = frameMs;
-          if (tPart * 1000.0 > s_atMaxPart) s_atMaxPart = tPart * 1000.0;
-          if (tPresent * 1000.0 > s_atMaxPresent) s_atMaxPresent = tPresent * 1000.0;
-            // 采集体积粒子活跃数
-            if (particles::g_particleSystem) {
-            int activeVol = 0;
-            for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
-              const auto& e = particles::g_particleSystem->getEmitter(i);
-              int t = (int)e.type;
-              if (t == 11 || t == 12 || t == 7 || t == 15) activeVol += e.maxParticles;
-            }
-            s_atPartSum += activeVol;
-          }
-          if (frameEnd - s_atMeasStart >= 3.0) {
-            // 测量完成 → 写报告 → 退出
-            AutoTestTimings tm = {
-              s_atSumPump, s_atSumInput, s_atSumCursor, s_atSumPre,
-              s_atSumPending, s_atSumNav, s_atSumDxBegin,
-              s_atSumUI, s_atSumHit, s_atSumVideo, s_atSumPlug,
-              s_atSumPhysics, s_atSumMesh, s_atSumPart, s_atSumImGui, s_atSumPresent
-            };
-            writeAutoTestReport(s_atMeasureN, s_atSumFrame, s_atSumPart, s_atSum3D,
-                                s_atMaxFrame, s_atMaxPart, s_atPartSum,
-                                frameEnd - s_atStart, s_atPhase, /*timeout=*/false, &tm);
-            s_atPhase = 4;
-            s_atPassTime = frameEnd;
-          }
-        }
 
         FramePerfTimings perf = {};
         perf.frameMs = (float)frameMs;
