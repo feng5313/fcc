@@ -237,6 +237,7 @@ void saveVideoFrame() {
 // ============================================================================
 bool g_testAll = false;
 bool g_testAllMode = false;
+bool g_autoTest = false;  // --auto-test 模式: 跳过鼠标移出退出等干扰
 bool g_testDragMode = false;
 bool g_logPositions = false;
 bool g_noExit = false;
@@ -1813,7 +1814,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     v.mouseWasOnImage = false;
   } else if ((onImg || mouseInPanel) && mouseOnOurWindow) {
     v.mouseWasOnImage = true;
-  } else if (!g_testAll && !g_noExit && !v.residentMode && !v.isMusic &&
+  } else if (!g_testAll && !g_autoTest && !g_noExit && !v.residentMode && !v.isMusic &&
               !settingsActive && !v.pluginFullscreenUI && v.mouseWasOnImage && !v.isDragging &&
               !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
               !g_overlay.isDraggingCurve && mouseMoveDist > 1.0) {

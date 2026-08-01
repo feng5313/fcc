@@ -20,6 +20,7 @@ void processWin32Input(double curTime, Win32InputBreakdown *out = nullptr);
 /// 测试标志（从命令行设置，主循环读取）
 extern bool g_testAll;
 extern bool g_testAllMode;
+extern bool g_autoTest;
 extern bool g_testDragMode;
 extern bool g_logPositions;
 extern bool g_noExit;

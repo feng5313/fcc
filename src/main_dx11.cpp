@@ -974,6 +974,7 @@ int main(int argc, char **argv) {
   dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), 0,
            pathArg.c_str());
   bool autoTest = ap.get<bool>("--auto-test");
+  g_autoTest = autoTest;
   bool testAll = ap.get<bool>("--test-all");
   bool testDragMode = ap.get<bool>("--test-drag");
   bool logPositions = ap.get<bool>("--log-positions");
