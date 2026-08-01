@@ -2534,7 +2534,7 @@ void toggleResidentMode() {
   }
   applyResidentMode(!v.residentMode);
   // residentMode=true → 速退关闭；residentMode=false → 速退开启
-  v.showToast(v.residentMode ? _("速退模式: 关") : _("速退模式: 开"));
+  v.showToast(v.residentMode ? _("速退模式: 关") : _("速退模式：鼠标离图即退出"));
   v.needsUpdate = true;
 }
 

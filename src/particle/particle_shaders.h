@@ -3256,15 +3256,18 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
  float fallK=mix(9.0, 3.4, softEff);
  if(style==1) fallK=mix(8.2, 3.8, softEff);
  if(style==0) fallK=mix(8.5, 3.6, softEff);
+ if(style==4) fallK=mix(14.0, 9.0, softEff);   // 棉花白云: 高 fallK → 椭球边缘极锐
  float rLo=mix(0.26, 0.42, softEff);
  float rHi=mix(0.58, 0.76, softEff);
  if(style==1){ rLo=mix(0.22, 0.38, softEff); rHi=mix(0.52, 0.72, softEff); }
+ if(style==4){ rLo=mix(0.66, 0.70, softEff); rHi=mix(0.74, 0.78, softEff); } // 棉花: 过渡带极窄(减80%) + rHi抬满
  float rKill=1.0-smoothstep(rLo, rHi, r);
+ rKill=pow(rKill, (style==4)?1.6:1.0);  // 棉花: 进一步锐化外缘
  // 额外保险: 靠近盒壁强制灭 dens
  float boxKill=1.0-smoothstep(0.72, 0.88, boxR0);
  float env=volSoftEllipsoidCloud(p, scl, fallK)*rKill*boxKill;
  float t=(eRate<=1e-5)?0.0:(uTime*eRate);
- float freq=(style==0)?2.00:((style==1)?1.50:((style==2)?1.55:1.35));
+ float freq=(style==0)?2.00:((style==1)?1.50:((style==2)?1.55:((style==4)?1.25:1.35)));
  vec3 q=p*scl*freq + vec3(seed*0.011, seed*0.006, seed*0.015);
  vec3 q2=p*scl*(freq*2.10) + vec3(seed*0.019, 0.0, seed*0.010);
  vec3 q3=p*scl*(freq*3.40) + vec3(seed*0.027, seed*0.013, 0.0);
@@ -3291,17 +3294,18 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
   body=mix(body*0.22, body, strand);
   body*=mix(0.70, 1.0, 1.0-wispy*0.35);
  } else if(style==1){
-  // 云棉絮凝实感: ridged中频 + 多频叠加 + 幂函数强化对比
-  // ridged: 1-|2n-1| 创造团块边缘锐利感 (真实白云的堆积边界)
-  float ridge1 = 1.0 - abs(2.0*n - 1.0);          // 中频脊线 → 团块轮廓
+  // 水汽云: 柔和半透明水汽感 (低对比 fluff, 边缘柔, 与棉花白云 style4 形成对比)
+  float fluff=n*0.45+n2*0.38+n3*0.17;
+  body=mix(0.02, 1.20, smoothstep(0.30, 0.70, fluff))*mix(0.30, 1.0, n2);
+ } else if(style==4){
+  // 棉花白云: sv4 fluff 基线 (保证可见) + ridged 团块凝实叠加 + 锐边
+  float ridge1 = 1.0 - abs(2.0*n - 1.0);
   float ridge2 = 1.0 - abs(2.0*n2 - 1.0);
-  ridge1 = pow(smoothstep(0.15, 0.95, ridge1), 1.4);
-  ridge2 = pow(smoothstep(0.20, 0.90, ridge2), 1.2);
-  // 低频大块 + ridged团块边缘: 凝实核心 + 锐利轮廓
-  float core = smoothstep(0.30, 0.75, n*0.55 + n2*0.45);  // 低频核心位置
-  float edge = ridge1*0.60 + ridge2*0.40;                  // 团块边缘锐化
-  body = core*0.55 + edge*0.65;                            // 核心+边缘叠加
-  body *= mix(0.30, 1.05, n2);                             // n2 调局部密度变化
+  ridge1 = pow(smoothstep(0.10, 0.90, ridge1), 1.5);
+  ridge2 = pow(smoothstep(0.12, 0.88, ridge2), 1.3);
+  float fluff=n*0.45+n2*0.38+n3*0.17;                       // sv4 基线 fluff
+  float baseFluff=mix(0.02, 1.20, smoothstep(0.30, 0.70, fluff))*mix(0.30, 1.0, n2);
+  body = baseFluff*0.70 + (ridge1*0.55 + ridge2*0.35)*0.55;  // 70% fluff基线 + 30% ridged凝实
   body = clamp(body, 0.0, 1.30);
  } else if(style==2){
   // 雾气: 薄纱仍可见
@@ -3759,7 +3763,7 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   vec3 scl=vec3(1.0);
   vec3 albedo=vec3(1.0);
   bool brightCloud=true;
-  // 白云01/02 (sv4/5) 参数锁定不动
+  // 水汽白云(sv4)/棉花白云(sv5)
   if(sv==0){ // 水蒸气01 — 可见但弱于白云
    densMul=1.30; absMul=0.72; scl=vec3(1.12,0.98,1.12);
    edgeW=0.95; wispy=0.60; style=0;
@@ -3772,12 +3776,13 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   } else if(sv==3){ // 毒气02
    densMul=1.35; absMul=0.75; brightCloud=false; albedo=vec3(0.55,0.30,0.75);
    edgeW=1.15; wispy=0.35; style=3; scl=vec3(1.02,1.02,1.02);
-  } else if(sv==4){ // 白云01 — 饱满圆润棉絮
+  } else if(sv==4){ // 水汽白云 — 饱满圆润棉絮
    densMul=1.25; absMul=1.00; scl=vec3(1.05,1.05,1.05);
    edgeW=0.95; wispy=0.60; style=1;
-  } else if(sv==5){ // 白云02 — 偏圆润, 略高
-   densMul=1.20; absMul=0.95; scl=vec3(0.98,1.12,0.98);
-   edgeW=1.05; wispy=0.55; style=1;
+  } else if(sv==5){ // 棉花白云 — 凝实/锐边/立体光照 (style4 专用)
+   // 参数接近 sv4 水汽云基线 (保证可见), 立体光照只改 emitCol 不碰 absorb
+   densMul=1.30; absMul=1.05; scl=vec3(0.98,1.10,0.98);
+   edgeW=0.80; wispy=0.30; style=4;
   } else if(sv==6){ // 乌云01 — 扁平厚重, 水平铺展 (与白云形态对比)
    densMul=1.40; absMul=1.10; brightCloud=false; albedo=vec3(0.28,0.30,0.34);
    edgeW=1.25; wispy=0.30; style=1; scl=vec3(1.35,0.72,1.35);
@@ -3795,7 +3800,24 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   dens=volCloudCore(p, scl, max(sDens,0.35)*densMul, sSoft, eRate, vSeed, edgeW, wispy, style, n)*lifeGate;
   dens=clamp(dens, 0.0, 1.35);
   // 亮云固有色恒定 — 絮状只改 dens/alpha, 禁止边缘把 emit 压黑
-  if(brightCloud) emitCol=applyUserColor(vec3(1.0));
+  if(brightCloud){
+    if(sv==5){
+      // 棉花白云: 强方向光照 (顶亮底暗) + 团块表面散射 → 立体高光/阴影
+      vec3 L=normalize(vec3(0.40, 1.00, 0.50));     // 光源: 上偏右前
+      float ndl=dot(normalize(p+1e-5), L)*0.5+0.5;  // 位置 lambert [0,1]
+      float hi=pow(smoothstep(0.45, 1.0, ndl), 1.5); // 高光区 (迎光, 强)
+      float lo=smoothstep(0.0, 0.55, ndl);           // 阴影区 (背光)
+      float surf=smoothstep(0.35, 0.95, n);          // 团块表面起伏 (凸起更亮)
+      vec3 base=applyUserColor(vec3(1.0));
+      vec3 shadowCol=base*vec3(0.35, 0.38, 0.48);    // 阴影深而偏冷
+      vec3 hiCol=min(base*vec3(1.55, 1.45, 1.30), vec3(1.8)); // 高光强而偏暖
+      emitCol=mix(shadowCol, base, lo);
+      emitCol=mix(emitCol, hiCol, hi*0.90);
+      emitCol*=mix(0.70, 1.20, surf);
+    } else {
+      emitCol=applyUserColor(vec3(1.0));
+    }
+  }
   else emitCol=applyUserColor(albedo);
   absorb=dens*absMul;
  } else if(type==12u){
@@ -4003,7 +4025,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  if(vType==11u){
   int svG=clamp(vTexIdx-112, 0, 9);
   // 白云再×1.5; 蒸汽×3; 雾气×2
-  if(svG==4||svG==5) emitGain=2.475*1.5;
+  if(svG==5) emitGain=2.475*1.8;        // 棉花白云: 更亮更凝实
+  else if(svG==4) emitGain=2.475*1.2;   // 水汽白云: 柔和
   else if(svG==2||svG==3) emitGain=2.20;
   else if(svG>=8) emitGain=1.35*2.0; // 雾气
   else emitGain=1.45*3.0; // 水蒸气

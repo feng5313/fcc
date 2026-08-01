@@ -385,7 +385,7 @@ void renderFrame() {
                      idx + 1, v.images.size(), fn.c_str(), typeTag,
                      dimStr, actualZoom, volStr, posStr);
         }
-        std::string resident = v.residentMode ? std::string("  ") + _("速退模式: 关") : "";
+        std::string modeHint = v.residentMode ? std::string("  ") + _("速退模式: 关") : std::string("  ") + _("速退模式：鼠标离图即退出");
         ImGui::GetWindowDrawList()->AddRectFilled(
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
@@ -402,7 +402,7 @@ void renderFrame() {
 
         // 信息提示
         char center[800];
-        snprintf(center, sizeof(center), "%s%s", info, resident.c_str());
+        snprintf(center, sizeof(center), "%s%s", info, modeHint.c_str());
 
         // 计算总宽度：appName + ver + 4空格 + center
         float baseSize = ImGui::GetStyle().FontSizeBase;

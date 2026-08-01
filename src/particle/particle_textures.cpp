@@ -66,7 +66,7 @@ const VariantName g_snowNames[10] = {
 const VariantName g_steamNames[10] = {
     {u8"水蒸气01","Steam01"}, {u8"水蒸气02","Steam02"},
     {u8"毒气01","Toxic01"}, {u8"毒气02","Toxic02"},
-    {u8"白云01","WhiteCloud01"}, {u8"白云02","WhiteCloud02"},
+    {u8"水汽白云","VaporCloud"}, {u8"棉花白云","CottonCloud"},
     {u8"乌云01","DarkCloud01"}, {u8"乌云02","DarkCloud02"},
     {u8"雾气01","Mist01"}, {u8"雾气02","Mist02"}
 };
@@ -209,7 +209,7 @@ void getSteamClassicColor(int variantIndex, float& hue, float& sat, float& lit) 
     case 1: hue=40.f;  sat=0.02f; lit=0.96f; break; // 水蒸气02 暖白团汽
     case 2: hue=95.f;  sat=0.75f; lit=0.48f; break; // 毒气01 黄绿
     case 3: hue=285.f; sat=0.55f; lit=0.42f; break; // 毒气02 紫雾
-    case 4: hue=0.f;   sat=0.00f; lit=0.96f; break; // 白云01 洁白
+    case 4: hue=0.f;   sat=0.00f; lit=0.96f; break; // 水汽白云 洁白
     case 5: hue=210.f; sat=0.02f; lit=0.95f; break; // 白云02 微蓝白
     case 6: hue=220.f; sat=0.08f; lit=0.28f; break; // 乌云01 暴雨灰
     case 7: hue=230.f; sat=0.12f; lit=0.22f; break; // 乌云02 铅灰

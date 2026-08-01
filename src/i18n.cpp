@@ -247,7 +247,7 @@ void I18n::initDefaults() {
     t["无图片可保存"] = "No image to save";
     t["解码失败"] = "Decode failed";
     t["速退模式: 关"] = "Quick Exit: Off";
-    t["速退模式: 开"] = "Quick Exit: On";
+    t["速退模式：鼠标离图即退出"] = "Quick Exit: Exit on mouse leave";
     t["滚轮缩放"] = "Wheel: Zoom";
     t["滚轮切换"] = "Wheel: Switch";
     // Common UI
@@ -785,8 +785,8 @@ void I18n::initDefaults() {
     t["水蒸气02"] = "Steam02";
     t["毒气01"] = "Toxic01";
     t["毒气02"] = "Toxic02";
-    t["白云01"] = "WhiteCloud01";
-    t["白云02"] = "WhiteCloud02";
+    t["水汽白云"] = "VaporCloud";
+    t["棉花白云"] = "CottonCloud";
     t["乌云01"] = "DarkCloud01";
     t["乌云02"] = "DarkCloud02";
     t["雾气01"] = "Mist01";
@@ -1036,7 +1036,7 @@ void I18n::initDefaults() {
     t["无图片可保存"] = "保存する画像がありません";
     t["解码失败"] = "デコード失敗";
     t["速退模式: 关"] = "常駐: オン";
-    t["速退模式: 开"] = "常駐: オフ";
+    t["速退模式：鼠标离图即退出"] = "速退モード：マウス離脱で終了";
     t["滚轮缩放"] = "ホイール: ズーム";
     t["滚轮切换"] = "ホイール: 切替";
     t["设置"] = "設定";
@@ -1623,8 +1623,8 @@ void I18n::initDefaults() {
     t["水蒸气02"] = "Steam02";
     t["毒气01"] = "Toxic01";
     t["毒气02"] = "Toxic02";
-    t["白云01"] = "WhiteCloud01";
-    t["白云02"] = "WhiteCloud02";
+    t["水汽白云"] = "VaporCloud";
+    t["棉花白云"] = "CottonCloud";
     t["乌云01"] = "DarkCloud01";
     t["乌云02"] = "DarkCloud02";
     t["雾气01"] = "Mist01";
@@ -1805,7 +1805,7 @@ void I18n::initDefaults() {
     t["无图片可保存"] = "Aucune image à enregistrer";
     t["解码失败"] = "Échec du décodage";
     t["速退模式: 关"] = "Résident: Activé";
-    t["速退模式: 开"] = "Résident: Désactivé";
+    t["速退模式：鼠标离图即退出"] = "Sortie rapide : sortie au départ de la souris";
     t["设置"] = "Paramètres";
     t["关闭"] = "Fermer";
     t["语言"] = "Langue";
@@ -2398,8 +2398,8 @@ void I18n::initDefaults() {
     t["水蒸气02"] = "Steam02";
     t["毒气01"] = "Toxic01";
     t["毒气02"] = "Toxic02";
-    t["白云01"] = "WhiteCloud01";
-    t["白云02"] = "WhiteCloud02";
+    t["水汽白云"] = "VaporCloud";
+    t["棉花白云"] = "CottonCloud";
     t["乌云01"] = "DarkCloud01";
     t["乌云02"] = "DarkCloud02";
     t["雾气01"] = "Mist01";
@@ -2582,7 +2582,7 @@ void I18n::initDefaults() {
     t["无图片可保存"] = "Kein Bild zu speichern";
     t["解码失败"] = "Dekodierung fehlgeschlagen";
     t["速退模式: 关"] = "Quick Exit: Off";
-    t["速退模式: 开"] = "Quick Exit: On";
+    t["速退模式：鼠标离图即退出"] = "Schnell-Beenden: Beenden beim Verlassen der Maus";
     t["设置"] = "Einstellungen";
     t["关闭"] = "Schließen";
     t["语言"] = "Sprache";
@@ -3175,8 +3175,8 @@ void I18n::initDefaults() {
     t["水蒸气02"] = "Steam02";
     t["毒气01"] = "Toxic01";
     t["毒气02"] = "Toxic02";
-    t["白云01"] = "WhiteCloud01";
-    t["白云02"] = "WhiteCloud02";
+    t["水汽白云"] = "VaporCloud";
+    t["棉花白云"] = "CottonCloud";
     t["乌云01"] = "DarkCloud01";
     t["乌云02"] = "DarkCloud02";
     t["雾气01"] = "Mist01";
@@ -3359,7 +3359,7 @@ void I18n::initDefaults() {
     t["无图片可保存"] = "Sin imagen para guardar";
     t["解码失败"] = "Decodificación fallida";
     t["速退模式: 关"] = "Quick Exit: Off";
-    t["速退模式: 开"] = "Quick Exit: On";
+    t["速退模式：鼠标离图即退出"] = "Salida rápida: Cerrar al retirar el ratón";
     t["设置"] = "Configuración";
     t["关闭"] = "Cerrar";
     t["语言"] = "Idioma";
@@ -3951,8 +3951,8 @@ void I18n::initDefaults() {
     t["水蒸气02"] = "Steam02";
     t["毒气01"] = "Toxic01";
     t["毒气02"] = "Toxic02";
-    t["白云01"] = "WhiteCloud01";
-    t["白云02"] = "WhiteCloud02";
+    t["水汽白云"] = "VaporCloud";
+    t["棉花白云"] = "CottonCloud";
     t["乌云01"] = "DarkCloud01";
     t["乌云02"] = "DarkCloud02";
     t["雾气01"] = "Mist01";

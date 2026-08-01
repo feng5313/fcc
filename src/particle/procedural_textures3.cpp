@@ -79,7 +79,7 @@ Texture generateSteamVariant(int variant, uint32_t seed) {
     case 1: R=1.00f; G=0.97f; B=0.93f; break;          // 水蒸气02
     case 2: R=0.55f; G=0.90f; B=0.20f; mul=0.95f; break; // 毒气01
     case 3: R=0.65f; G=0.35f; B=0.85f; mul=0.95f; break; // 毒气02
-    case 4: R=1.00f; G=1.00f; B=1.00f; break;          // 白云01
+    case 4: R=1.00f; G=1.00f; B=1.00f; break;          // 水汽白云
     case 5: R=0.95f; G=0.97f; B=1.00f; break;          // 白云02
     case 6: R=0.35f; G=0.37f; B=0.42f; mul=0.85f; break; // 乌云01
     case 7: R=0.28f; G=0.30f; B=0.36f; mul=0.80f; break; // 乌云02
