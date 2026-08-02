@@ -1153,6 +1153,7 @@ void SoftBodyDeformer::rebuild(int div) {
   pinBindRegions(&freeCount);
   computeDomeZ();
   bakeParticlePhysics();
+  applyPendantPhysics();
   buildConstraintColors();
   computeRenderVertices();
   dbgPrint("[布料] rebuild: pdiv=%d(渲染=%d), 质点=%zu(自由=%d), 约束=%zu, "
@@ -1520,6 +1521,7 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
   pinBindRegions(&freeCount);
   computeDomeZ();
   bakeParticlePhysics();
+  applyPendantPhysics();
   buildConstraintColors();
   computeRenderVertices();
   dbgPrint("[混合] rebuildHybrid: physDiv=%d, 质点=%zu(自由=%d), 约束=%zu, "
@@ -1765,6 +1767,109 @@ void SoftBodyDeformer::bakeParticlePhysics() {
     p.physDampRate = cZeta * cOmega;
     p.physGravity = g_config.sbGravity * g_config.gravityFactor * cMassSign;
     p.physActive = 1.0f;
+  }
+}
+
+// ============================================================================
+// applyPendantPhysics — 挂坠特殊物理: 质量集中于底部10%, 所有粒子自由变形
+//
+// 物理模型:
+//   挂坠 = 钟摆系统 (轻杆/链 + 重底部)
+//   底部10%粒子: 集中挂坠总质量 → 重力下产生钟摆力矩
+//   顶部90%粒子: 极低质量(均匀分布的1%) → 近乎无惯性, 被PBD约束带动
+//   → PBD约束维持形状: 重底部拉动轻顶部 → 自然摆动
+//
+// 所有挂坠粒子:
+//   boundaryFade = 1.0  (完全跟随物理位移, 无边缘钉死)
+//   domeZ = 0           (无穹顶效果)
+// ============================================================================
+void SoftBodyDeformer::applyPendantPhysics() {
+  if (curves.empty() || activeIndices.empty())
+    return;
+
+  bool hasPendant = false;
+  for (const auto &c : curves)
+    if (c.isPendant) { hasPendant = true; break; }
+  if (!hasPendant)
+    return;
+
+  // 曲线bit位置: hybrid模式bitShift=1 (bit0=全图布料)
+  int bitShift = hybridMode ? 1 : 0;
+
+  for (size_t ci = 0; ci < curves.size(); ci++) {
+    if (!curves[ci].isPendant)
+      continue;
+    int curveBit = (int)ci + bitShift;
+
+    // 收集此挂坠曲线的所有粒子
+    std::vector<int> pendantIdx;
+    pendantIdx.reserve(128);
+    for (int idx : activeIndices) {
+      if (particles[idx].curveMask.test(curveBit))
+        pendantIdx.push_back(idx);
+    }
+    if (pendantIdx.empty())
+      continue;
+
+    // 确定底部: NDC y增大=向下 (y=-1顶部, y=+1底部)
+    float maxY = -1e9f, minY = 1e9f;
+    for (int idx : pendantIdx) {
+      float y = particles[idx].ndcY;
+      maxY = std::max(maxY, y);
+      minY = std::min(minY, y);
+    }
+    float yRange = maxY - minY;
+    if (yRange < 1e-6f)
+      continue; // 过于扁平, 跳过
+
+    // 底部10%阈值: Y值最高的10%范围
+    float bottomThresh = minY + yRange * 0.9f;
+
+    std::vector<int> bottomIdx, topIdx;
+    for (int idx : pendantIdx) {
+      if (particles[idx].ndcY >= bottomThresh)
+        bottomIdx.push_back(idx);
+      else
+        topIdx.push_back(idx);
+    }
+
+    // 兜底: 阈值法未分到任何底部粒子时, 按数量排序取最低10%
+    if (bottomIdx.empty()) {
+      std::sort(pendantIdx.begin(), pendantIdx.end(),
+                [&](int a, int b) {
+                  return particles[a].ndcY > particles[b].ndcY;
+                });
+      int nBottom = std::max(1, (int)(pendantIdx.size() * 0.1f));
+      bottomIdx.assign(pendantIdx.begin(), pendantIdx.begin() + nBottom);
+      topIdx.assign(pendantIdx.begin() + nBottom, pendantIdx.end());
+    }
+
+    // 质量分配: 集中于底部
+    float massMult = curves[ci].physics.massMult;
+    float totalMass = std::max(
+        fabsf(massMult) * fabsf(g_config.sbMass), g_config.sbMinMass);
+
+    // 底部: 总质量均分到底部粒子
+    float bottomMass = totalMass / (float)bottomIdx.size();
+    // 顶部: 均匀分布质量的1% (极轻但非零, 避免invMass=∞数值爆炸)
+    float uniformMass = totalMass / (float)pendantIdx.size();
+    float topMass = std::max(uniformMass * 0.01f, 1e-8f);
+
+    for (int idx : bottomIdx) {
+      particles[idx].invMass = 1.0f / bottomMass;
+      particles[idx].boundaryFade = 1.0f;
+      particles[idx].domeZ = 0.0f;
+    }
+    for (int idx : topIdx) {
+      particles[idx].invMass = 1.0f / topMass;
+      particles[idx].boundaryFade = 1.0f;
+      particles[idx].domeZ = 0.0f;
+    }
+
+    dbgPrint("[挂坠] 曲线#%zu: 总粒子=%zu 底部=%zu 顶部=%zu "
+             "bottomMass=%.2fkg topMass=%.4fkg yRange=%.3f\n",
+             ci, pendantIdx.size(), bottomIdx.size(), topIdx.size(),
+             bottomMass, topMass, yRange);
   }
 }
 
