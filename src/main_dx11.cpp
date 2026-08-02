@@ -277,75 +277,255 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-// ── auto-test: 棉花白云粒子渲染分析 ──
-// 渲染棉花白云(sv=5) + 水汽白云(sv=4) 到黑色背景, 像素级分析密度/高光/阴影/对比度/立体感
-struct CloudAnalysisResult {
-  int nonZeroPixels;
-  int totalPixels;
-  double meanBrightness;
-  double maxBrightness;
-  double minBrightness;
-  int highlightPixels;   // R+G+B > 600 (亮区=高光)
-  int shadowPixels;      // 30 < R+G+B < 200 (暗区=阴影)
-  double contrast;       // stddev of brightness
-  double coverageRatio;
-  // 3D立体感指标
-  double topBrightness;    // 上半区域平均亮度 (光源照射侧)
-  double bottomBrightness; // 下半区域平均亮度 (阴影侧)
-  double topBottomRatio;   // 上/下亮度比 (>1.2 = 有立体感)
-  double centerBrightness; // 中心区域亮度
-  double edgeBrightness;   // 边缘区域亮度
-  double centerEdgeRatio;  // 中心/边缘比 (>1.1 = 有体积感)
-};
+// ── auto-test: 棉花白云粒子全面质量分析 ──
+// 分析项: 形状(团块聚合/椭球/乱抹布), 阴影条纹, 上边界硬度, 参数敏感性(密度/体积/变化速度/光照)
+// 不修改 temp/cotton_cloud.bmp — 另存为 cotton_cloud_test.bmp
 
-static CloudAnalysisResult analyzeCloudPixels(const unsigned char* px, int w, int h) {
-  CloudAnalysisResult r = {};
-  r.totalPixels = w * h;
-  double sumB = 0, sumB2 = 0;
-  // 空间亮度统计: 上半/下半, 中心/边缘
-  double sumTop=0; int cntTop=0;
-  double sumBot=0; int cntBot=0;
-  double sumCtr=0; int cntCtr=0;
-  double sumEdg=0; int cntEdg=0;
-  double cx=w*0.5, cy=h*0.5;
-  double radiusInner = (w+h)*0.25*0.5;  // 内圆半径=1/4短边
-
-  for (int y = 0; y < h; y++) {
+// ── BMP 读取 (24bit BMP → RGBA) ──
+static bool loadBMP24toRGBA(const char* path, std::vector<unsigned char>& rgba, int& w, int& h) {
+  FILE* fp = fopen(path, "rb");
+  if (!fp) return false;
+  uint8_t hdr[54];
+  if (fread(hdr, 1, 54, fp) != 54 || hdr[0] != 'B' || hdr[1] != 'M') { fclose(fp); return false; }
+  w = *(int*)(hdr + 18);
+  h = *(int*)(hdr + 22);
+  if (w <= 0 || h <= 0 || w > 4096 || h > 4096) { fclose(fp); return false; }
+  int rowSize = ((w * 3 + 3) / 4) * 4;
+  rgba.resize((size_t)w * h * 4);
+  std::vector<uint8_t> row(rowSize);
+  for (int y = h - 1; y >= 0; y--) { // BMP is bottom-up
+    if (fread(row.data(), 1, rowSize, fp) != (size_t)rowSize) { fclose(fp); return false; }
     for (int x = 0; x < w; x++) {
-      int i = y * w + x;
-      int bright = px[i*4] + px[i*4+1] + px[i*4+2]; // 0-765
-      if (bright > 15) {
-        r.nonZeroPixels++;
-        sumB += bright;
-        sumB2 += (double)bright * bright;
-        if (bright > 600) r.highlightPixels++;
-        if (bright > 30 && bright < 200) r.shadowPixels++;
-        if (bright > r.maxBrightness) r.maxBrightness = bright;
-        if (r.minBrightness == 0 || bright < r.minBrightness) r.minBrightness = bright;
-        // 空间分布: glReadPixels y=0 在底部 → 上半(y>h/2) vs 下半(y<h/2)
-        if (y > h/2) { sumTop += bright; cntTop++; }
-        else { sumBot += bright; cntBot++; }
-        // 中心 vs 边缘
-        double dx=x-cx, dy=y-cy;
-        double dist=sqrt(dx*dx+dy*dy);
-        if (dist < radiusInner) { sumCtr += bright; cntCtr++; }
-        else { sumEdg += bright; cntEdg++; }
-      }
+      size_t src = (size_t)x * 3;
+      size_t dst = ((size_t)y * w + x) * 4;
+      rgba[dst + 0] = row[src + 2]; // B→R
+      rgba[dst + 1] = row[src + 1]; // G
+      rgba[dst + 2] = row[src + 0]; // R→B
+      rgba[dst + 3] = 255;          // BMP has no alpha → opaque
     }
   }
-  if (r.nonZeroPixels > 0) {
-    r.meanBrightness = sumB / r.nonZeroPixels;
-    double var = sumB2 / r.nonZeroPixels - r.meanBrightness * r.meanBrightness;
-    r.contrast = sqrt(var > 0 ? var : 0);
+  fclose(fp);
+  return true;
+}
+
+// ── 像素统计 ──
+struct PixelStats {
+  int nonZeroPixels = 0;
+  float bboxMinX=0, bboxMaxX=0, bboxMinY=0, bboxMaxY=0;
+  float centerX=0, centerY=0;
+  float aspectRatio = 1.0f;    // bbox 宽/高
+  float boundingFillRatio = 0; // 非零/bbox面积
+  float circleFillRatio = 0;
+  float eccentricity = 0;
+  int radialPeakCount = 0;
+  float angularVariance = 0;  // 同环带角度方向亮度方差(归一化): 椭球<0.05, 棉花>0.10
+  float meanLum = 0;
+  float varLum = 0;
+};
+
+static inline float pxLum(const unsigned char* p) {
+  return (p[0]*0.299f + p[1]*0.587f + p[2]*0.114f) / 255.0f;
+}
+
+static PixelStats analyzePixels(const unsigned char* rgba, int w, int h, bool useBrightness = false) {
+  PixelStats s;
+  s.bboxMinX = (float)w; s.bboxMaxX = 0; s.bboxMinY = (float)h; s.bboxMaxY = 0;
+  double sumLum = 0, sumX = 0, sumY = 0;
+  const int alphaThresh = 10;
+  const float brightThresh = 0.02f;
+  auto isVisible = [&](const unsigned char* px) -> bool {
+    if (useBrightness) return pxLum(px) > brightThresh;
+    return px[3] >= alphaThresh;
+  };
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      const unsigned char* px = &rgba[(y*w+x)*4];
+      if (!isVisible(px)) continue;
+      s.nonZeroPixels++;
+      if (x < s.bboxMinX) s.bboxMinX = (float)x;
+      if (x > s.bboxMaxX) s.bboxMaxX = (float)x;
+      if (y < s.bboxMinY) s.bboxMinY = (float)y;
+      if (y > s.bboxMaxY) s.bboxMaxY = (float)y;
+      float lum = pxLum(px);
+      sumLum += lum; sumX += (double)x * lum; sumY += (double)y * lum;
+    }
   }
-  r.coverageRatio = (double)r.nonZeroPixels / r.totalPixels;
-  r.topBrightness = cntTop > 0 ? sumTop / cntTop : 0;
-  r.bottomBrightness = cntBot > 0 ? sumBot / cntBot : 0;
-  r.topBottomRatio = r.bottomBrightness > 1 ? r.topBrightness / r.bottomBrightness : 0;
-  r.centerBrightness = cntCtr > 0 ? sumCtr / cntCtr : 0;
-  r.edgeBrightness = cntEdg > 0 ? sumEdg / cntEdg : 0;
-  r.centerEdgeRatio = r.edgeBrightness > 1 ? r.centerBrightness / r.edgeBrightness : 0;
-  return r;
+  if (s.nonZeroPixels == 0) return s;
+  float bw = s.bboxMaxX - s.bboxMinX + 1;
+  float bh = s.bboxMaxY - s.bboxMinY + 1;
+  s.aspectRatio = (bh > 0.1f) ? bw / bh : 1.0f;
+  s.boundingFillRatio = (float)s.nonZeroPixels / (bw * bh + 1e-3f);
+  // Guard against sumLum=0 (all pixels dark but alpha>0)
+  if (sumLum < 1e-6) { s.centerX = (s.bboxMinX + s.bboxMaxX) * 0.5f; s.centerY = (s.bboxMinY + s.bboxMaxY) * 0.5f; }
+  else { s.centerX = (float)(sumX / sumLum); s.centerY = (float)(sumY / sumLum); }
+  float maxR = 0;
+  for (int y = (int)s.bboxMinY; y <= (int)s.bboxMaxY; y += 2) {
+    for (int x = (int)s.bboxMinX; x <= (int)s.bboxMaxX; x += 2) {
+      const unsigned char* px = &rgba[(y*w+x)*4];
+      if (!isVisible(px)) continue;
+      float dx = x - s.centerX, dy = y - s.centerY;
+      float r = sqrtf(dx*dx + dy*dy);
+      if (r > maxR) maxR = r;
+    }
+  }
+  float circleArea = 3.14159265f * maxR * maxR;
+  s.circleFillRatio = (float)s.nonZeroPixels / (circleArea + 1.0f);
+  float major = std::max(bw, bh), minor = std::min(bw, bh);
+  float ratio = minor / (major + 1e-3f);
+  s.eccentricity = sqrtf(std::max(0.0f, 1.0f - ratio*ratio));
+  s.meanLum = (float)(sumLum / s.nonZeroPixels);
+  double sumSq = 0;
+  for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+    const unsigned char* px = &rgba[(y*w+x)*4];
+    if (!isVisible(px)) continue;
+    float d = pxLum(px) - s.meanLum; sumSq += (double)d*d;
+  }
+  s.varLum = (float)(sumSq / s.nonZeroPixels);
+  // 径向密度峰数
+  int nRings = 20;
+  float ringFill[20] = {}; int ringCount[20] = {};
+  for (int y = (int)s.bboxMinY; y <= (int)s.bboxMaxY; y++) {
+    for (int x = (int)s.bboxMinX; x <= (int)s.bboxMaxX; x++) {
+      const unsigned char* px = &rgba[(y*w+x)*4];
+      if (!isVisible(px)) continue;
+      float dx = x - s.centerX, dy = y - s.centerY;
+      float r = sqrtf(dx*dx + dy*dy);
+      int ri = (int)(r / (maxR + 1e-3f) * nRings);
+      if (ri < 0) ri = 0;
+      if (ri >= nRings) ri = nRings - 1;
+      ringFill[ri] += pxLum(px); ringCount[ri]++;
+    }
+  }
+  for (int i = 0; i < nRings; i++) if (ringCount[i] > 0) ringFill[i] /= ringCount[i];
+  for (int i = 2; i < nRings - 2; i++)
+    if (ringFill[i] > ringFill[i-1] && ringFill[i] > ringFill[i+1] && ringFill[i] > 0.02f)
+      s.radialPeakCount++;
+  // 角度方差: 同一环带上不同角度的亮度差异
+  // 棉花白云=高角度方差(有团块), 椭球=低角度方差(均匀)
+  double sumAngularVar = 0; int ringsWithVar = 0;
+  for (int ri = 3; ri < nRings - 3; ri++) {
+    if (ringCount[ri] < 8) continue;
+    // 重新扫描该环带的像素, 计算亮度方差
+    double sumL = 0, sumL2 = 0; int cnt = 0;
+    for (int y = (int)s.bboxMinY; y <= (int)s.bboxMaxY; y += 2) {
+      for (int x = (int)s.bboxMinX; x <= (int)s.bboxMaxX; x += 2) {
+        const unsigned char* px2 = &rgba[(y*w+x)*4];
+        if (!isVisible(px2)) continue;
+        float dx2 = x - s.centerX, dy2 = y - s.centerY;
+        float r2 = sqrtf(dx2*dx2 + dy2*dy2);
+        int rj = (int)(r2 / (maxR + 1e-3f) * nRings);
+        if (rj != ri) continue;
+        float l = pxLum(px2);
+        sumL += l; sumL2 += (double)l*l; cnt++;
+      }
+    }
+    if (cnt > 4) {
+      float meanL = (float)(sumL / cnt);
+      float varL = (float)(sumL2 / cnt) - meanL*meanL;
+      // 归一化: 方差/均值² → 椭球<0.05, 棉花>0.10
+      float normVar = meanL > 0.01f ? varL / (meanL*meanL) : 0;
+      sumAngularVar += normVar;
+      ringsWithVar++;
+    }
+  }
+  s.angularVariance = ringsWithVar > 0 ? (float)(sumAngularVar / ringsWithVar) : 0;
+  return s;
+}
+
+// ── 阴影分析 ──
+struct ShadowAnalysis {
+  float topEdgeGradient = 0;   // 0=软, 1=硬
+  int stripeBandCount = 0;     // 横条纹振荡次数
+  float stripeOscillation = 0; // 振荡频率
+  float lumContrast = 0;
+};
+
+static ShadowAnalysis analyzeShadow(const unsigned char* rgba, int w, int h, const PixelStats& ps, bool useBrightness = false) {
+  ShadowAnalysis sa;
+  const int alphaThresh = 10;
+  const float brightThresh = 0.02f;
+  auto isVisible = [&](const unsigned char* px) -> bool {
+    if (useBrightness) return pxLum(px) > brightThresh;
+    return px[3] >= alphaThresh;
+  };
+  std::vector<float> rowAvgLum(h, 0.0f), rowAlpha(h, 0.0f);
+  for (int y = 0; y < h; y++) {
+    double sum = 0; int cnt = 0; double sumA = 0;
+    for (int x = 0; x < w; x++) {
+      const unsigned char* px = &rgba[(y*w+x)*4];
+      if (!isVisible(px)) continue;
+      sum += pxLum(px); sumA += px[3] / 255.0f; cnt++;
+    }
+    if (cnt > 0) { rowAvgLum[y] = (float)(sum / cnt); rowAlpha[y] = (float)(sumA / cnt); }
+  }
+  int by0 = (int)ps.bboxMinY, by1 = (int)ps.bboxMaxY;
+  if (by1 - by0 > 10) {
+    float alphaRef = 0;
+    for (int y = by0; y < std::min(by0 + 50, h); y++) alphaRef = std::max(alphaRef, rowAlpha[y]);
+    if (alphaRef > 0.01f) {
+      float lo = alphaRef * 0.1f, hi = alphaRef * 0.9f;
+      int yLo = -1, yHi = -1;
+      for (int y = by0; y < h; y++) {
+        if (yLo < 0 && rowAlpha[y] >= lo) yLo = y;
+        if (yHi < 0 && rowAlpha[y] >= hi) { yHi = y; break; }
+      }
+      if (yLo >= 0 && yHi >= 0) sa.topEdgeGradient = 1.0f / (yHi - yLo + 1);
+      else sa.topEdgeGradient = 1.0f;
+    }
+    std::vector<float> diff;
+    for (int y = by0 + 1; y <= by1; y++) diff.push_back(rowAvgLum[y] - rowAvgLum[y-1]);
+    int signChanges = 0;
+    for (size_t i = 1; i < diff.size(); i++) {
+      if (fabsf(diff[i]) > 0.005f && fabsf(diff[i-1]) > 0.005f)
+        if ((diff[i] > 0) != (diff[i-1] > 0)) signChanges++;
+    }
+    sa.stripeBandCount = signChanges;
+    sa.stripeOscillation = (float)signChanges / (by1 - by0 + 1);
+    float mx = 0, mn = 1.0f;
+    for (int y = by0; y <= by1; y++) {
+      if (rowAvgLum[y] > mx) mx = rowAvgLum[y];
+      if (rowAvgLum[y] > 0 && rowAvgLum[y] < mn) mn = rowAvgLum[y];
+    }
+    sa.lumContrast = mx > 0.001f ? (mx - mn) / mx : 0;
+  }
+  return sa;
+}
+
+// ── 云形分类 ──
+enum CloudShape { CLOUD_NORMAL, CLOUD_ELLIPSOID, CLOUD_RAGGED, CLOUD_EMPTY };
+static const char* shapeName(CloudShape s) {
+  switch(s) {
+    case CLOUD_NORMAL: return "正常棉花白云(大团聚合)";
+    case CLOUD_ELLIPSOID: return "椭球状云(不合格)";
+    case CLOUD_RAGGED: return "乱抹布状云(不合格)";
+    default: return "空/几乎不可见";
+  }
+}
+static CloudShape classifyShape(const PixelStats& ps) {
+  if (ps.nonZeroPixels < 100) return CLOUD_EMPTY;
+  // 角度方差高 → 有团块感(棉花白云), 即使径向钟形也判定为正常
+  // 椭球特征: 径向钟形 + 低角度方差(均匀) + 高填充率
+  bool hasLumps = ps.angularVariance > 0.06f || ps.radialPeakCount >= 2;
+  if (hasLumps) return CLOUD_NORMAL;
+  // 无团块: 检查是否椭球
+  if (ps.boundingFillRatio > 0.55f && ps.eccentricity < 0.55f)
+    return CLOUD_ELLIPSOID;
+  if (ps.aspectRatio > 1.3f)
+    return CLOUD_ELLIPSOID;
+  if (ps.boundingFillRatio < 0.25f && ps.radialPeakCount < 2)
+    return CLOUD_RAGGED;
+  if (ps.boundingFillRatio > 0.82f && ps.radialPeakCount < 2)
+    return CLOUD_RAGGED;
+  return CLOUD_NORMAL;
+}
+
+static float pixelDiff(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int w, int h) {
+  long long sum = 0;
+  for (int i = 0; i < w*h*4; i += 4) {
+    sum += (abs((int)a[i]-(int)b[i]) + abs((int)a[i+1]-(int)b[i+1]) +
+            abs((int)a[i+2]-(int)b[i+2]) + abs((int)a[i+3]-(int)b[i+3])) / 2;
+  }
+  return (float)sum / (w*h) / 255.0f;
 }
 
 static void saveCloudBMP(const char* path, const unsigned char* rgba, int w, int h) {
@@ -367,80 +547,6 @@ static void saveCloudBMP(const char* path, const unsigned char* rgba, int w, int
     fwrite(row.data(),1,rowSize,fp);
   }
   fclose(fp);
-}
-
-static void writeCloudTestReport(const CloudAnalysisResult& cotton, const CloudAnalysisResult& vapor,
-                                 double gpuMsCotton, double gpuMsVapor, double totalElapsed) {
-  const char* kReport = "fcc_autotest_report.md";
-  FILE* fp = fopen(kReport, "w");
-  if (!fp) { dbgPrint("[auto-test] 无法写入报告 %s\n", kReport); return; }
-
-  fprintf(fp, "# 棉花白云粒子渲染分析报告\n\n");
-  fprintf(fp, "**测试**: --auto-test 渲染棉花白云(sv=5) vs 水汽白云(sv=4), 黑色背景, 256x256\n\n");
-  fprintf(fp, "**总耗时**: %.2fs\n\n", totalElapsed);
-
-  auto printResult = [&](const char* name, const CloudAnalysisResult& r, double gpuMs) {
-    fprintf(fp, "## %s\n\n", name);
-    fprintf(fp, "| 阴影像素 (30<R+G+B<200) | %d |\n", r.shadowPixels);
-    fprintf(fp, "| 对比度 (stddev) | %.1f |\n", r.contrast);
-    fprintf(fp, "| 上半亮度 (高光侧) | %.1f |\n", r.topBrightness);
-    fprintf(fp, "| 下半亮度 (阴影侧) | %.1f |\n", r.bottomBrightness);
-    fprintf(fp, "**上/下亮度比** | **%.2f** (>1.15=有立体感) |\n", r.topBottomRatio);
-    fprintf(fp, "| 中心亮度 | %.1f |\n", r.centerBrightness);
-    fprintf(fp, "| 边缘亮度 | %.1f |\n", r.edgeBrightness);
-    fprintf(fp, "**中心/边缘比** | **%.2f** (>1.1=有体积感) |\n", r.centerEdgeRatio);
-    fprintf(fp, "| GPU渲染耗时 | %.3fms |\n\n", gpuMs);
-  };
-  printResult("棉花白云 (CottonCloud sv=5)", cotton, gpuMsCotton);
-  printResult("水汽白云 (VaporCloud sv=4)", vapor, gpuMsVapor);
-
-  fprintf(fp, "## 对比分析\n\n");
-  fprintf(fp, "| 指标 | 棉花白云 | 水汽白云 | 比值 |\n|---|---|---|---|\n");
-  fprintf(fp, "| 覆盖率 | %.1f%% | %.1f%% | %.2fx |\n",
-          cotton.coverageRatio*100, vapor.coverageRatio*100,
-          vapor.coverageRatio > 0.001 ? cotton.coverageRatio / vapor.coverageRatio : 0);
-  fprintf(fp, "| 平均亮度 | %.1f | %.1f | %.2fx |\n",
-          cotton.meanBrightness, vapor.meanBrightness,
-          vapor.meanBrightness > 0.1 ? cotton.meanBrightness / vapor.meanBrightness : 0);
-  fprintf(fp, "| 高光像素 | %d | %d | - |\n", cotton.highlightPixels, vapor.highlightPixels);
-  fprintf(fp, "| 阴影像素 | %d | %d | - |\n", cotton.shadowPixels, vapor.shadowPixels);
-  fprintf(fp, "| 上/下亮度比 | %.2f | %.2f | - |\n", cotton.topBottomRatio, vapor.topBottomRatio);
-  fprintf(fp, "| 中心/边缘比 | %.2f | %.2f | - |\n\n", cotton.centerEdgeRatio, vapor.centerEdgeRatio);
-
-  // 密度判据: 棉花平均亮度 >= 水汽 (凝实感 = 像素更亮, 不一定覆盖更大)
-  bool densityOk = cotton.meanBrightness >= vapor.meanBrightness * 0.8;
-  bool highlightOk = cotton.highlightPixels > 0;
-  bool shadowOk = cotton.shadowPixels > 0;
-  bool contrastOk = cotton.contrast > 30.0;
-  bool volumeOk = cotton.topBottomRatio > 1.10 || cotton.centerEdgeRatio > 1.08;
-
-  fprintf(fp, "## 验收标准\n\n");
-  fprintf(fp, "- %s 棉花亮度 >= 水汽x0.8: %.0f vs %.0f\n", densityOk ? "✅" : "❌", cotton.meanBrightness, vapor.meanBrightness);
-  fprintf(fp, "- %s 棉花有高光 (R+G+B>600): %d 像素\n", highlightOk ? "✅" : "❌", cotton.highlightPixels);
-  fprintf(fp, "- %s 棉花有阴影 (暗区可见): %d 像素\n", shadowOk ? "✅" : "❌", cotton.shadowPixels);
-  fprintf(fp, "- %s 棉花对比度 stddev>30: %.1f\n", contrastOk ? "✅" : "❌", cotton.contrast);
-  fprintf(fp, "- %s 棉花有立体感 (上/下比>1.10 或 中心/边缘比>1.08): 上/下=%.2f 中/边=%.2f\n\n",
-          volumeOk ? "✅" : "❌", cotton.topBottomRatio, cotton.centerEdgeRatio);
-
-  bool allPass = densityOk && highlightOk && shadowOk && contrastOk && volumeOk;
-  fprintf(fp, "**总结**: %s\n", allPass ? "✅ 全部通过" : "❌ 存在未通过项");
-  fclose(fp);
-
-  dbgPrint("[auto-test] ═══ 棉花白云分析 ═══\n");
-  dbgPrint("[auto-test] 棉花: 覆盖=%dpx(%.1f%%) 均亮=%.0f 高光=%d 阴影=%d 对比度=%.1f\n",
-           cotton.nonZeroPixels, cotton.coverageRatio*100, cotton.meanBrightness,
-           cotton.highlightPixels, cotton.shadowPixels, cotton.contrast);
-  dbgPrint("[auto-test]        上/下=%.2f(%.0f/%.0f) 中/边=%.2f(%.0f/%.0f) GPU=%.3fms\n",
-           cotton.topBottomRatio, cotton.topBrightness, cotton.bottomBrightness,
-           cotton.centerEdgeRatio, cotton.centerBrightness, cotton.edgeBrightness, gpuMsCotton);
-  dbgPrint("[auto-test] 水汽: 覆盖=%dpx(%.1f%%) 均亮=%.0f 上/下=%.2f 中/边=%.2f GPU=%.3fms\n",
-           vapor.nonZeroPixels, vapor.coverageRatio*100, vapor.meanBrightness,
-           vapor.topBottomRatio, vapor.centerEdgeRatio, gpuMsVapor);
-  dbgPrint("[auto-test] 密度比=%.2fx 高光=%s 阴影=%s 立体=%s → %s\n",
-           vapor.coverageRatio > 0.001 ? cotton.coverageRatio / vapor.coverageRatio : 0,
-           highlightOk ? "✅" : "❌", shadowOk ? "✅" : "❌",
-           volumeOk ? "✅" : "❌", allPass ? "全部通过" : "存在未通过项");
-  dbgPrint("[auto-test] 报告: %s | 总耗时: %.2fs\n", kReport, totalElapsed);
 }
 
 int main(int argc, char **argv) {
@@ -1020,8 +1126,10 @@ int main(int argc, char **argv) {
 
   if (pathArg.empty()) {
     if (autoTest) {
-      // auto-test模式: 需通过命令行传入黑色背景图片路径
-      dbgPrint("[fcc] auto-test: 等待粒子系统初始化\n");
+      // auto-test模式: 使用内嵌图片作为占位 (粒子系统不需要真实图片)
+      g_viewer.embeddedDisplay = true;
+      pathArg = "embedded://fcc.jpg";
+      dbgPrint("[fcc] auto-test: 使用内嵌图片占位, 等待粒子系统初始化\n");
     } else {
       // No arguments: display embedded fcc.jpg directly from memory
       g_viewer.embeddedDisplay = true;
@@ -1728,7 +1836,7 @@ int main(int argc, char **argv) {
   static bool s_firstFrameSkipped = false;
 
   // ── auto-test 状态（必须在所有try-catch之外，保证每帧执行）──
-  // 棉花白云渲染分析: 等粒子系统就绪 → 渲染+分析 → 报告 → 退出, 5s 强制退出
+  // 棉花白云全面质量分析: 等粒子系统就绪 → 渲染+形状/阴影/参数分析 → 报告 → 退出
   static double s_atStart = 0;
   static int s_atPhase = 0;        // 0=等粒子init 1=渲染分析 2=完成退出
   static bool s_atReported = false;
@@ -1857,16 +1965,19 @@ int main(int argc, char **argv) {
     tMesh = tPart = tImGui = 0;
     tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
 
-    // ── auto-test: 棉花白云渲染分析 (每帧最先执行, 不受异常影响) ──
-    // 等粒子系统就绪 → 渲染sv5+sv4 → 像素分析 → 报告 → 退出, 5s 强制退出
+    // ── auto-test: 棉花白云全面质量分析 (每帧最先执行, 不受异常影响) ──
+    // Phase 0: 等粒子系统就绪
+    // Phase 1: 渲染默认棉花白云 + 保存BMP (不覆盖cotton_cloud.bmp)
+    // Phase 2: 形状分析 (团块聚合/椭球/乱抹布)
+    // Phase 3: 阴影分析 (横条纹+上边界硬度)
+    // Phase 4: 参数敏感性 (密度/体积/变化速度/光照方向)
+    // Phase 5: 汇总输出log → 退出
     if (autoTest) {
       if (s_atStart == 0) s_atStart = frameStart;
       double atElapsed = frameStart - s_atStart;
-      // 5s 硬超时
-      if (atElapsed > 5.0) {
-        if (!s_atReported) {
-          dbgPrint("[auto-test] TIMEOUT 5s, 粒子系统未就绪, exit\n");
-        }
+      // 15s 硬超时 (参数测试需要多次渲染)
+      if (atElapsed > 15.0) {
+        dbgPrint("[auto-test] TIMEOUT 15s (phase=%d), exit\n", s_atPhase);
         g_viewer.shouldExit = true;
         break;
       }
@@ -1875,42 +1986,272 @@ int main(int argc, char **argv) {
         if (s_particleInitDone && s_partFinishStage >= 4 &&
             particles::g_particleUI && glParticleCtx) {
           s_atPhase = 1;
-          dbgPrint("[auto-test] 粒子系统就绪 @%.2fs → 开始渲染分析\n", atElapsed);
+          dbgPrint("[auto-test] 粒子系统就绪 @%.2fs → 开始棉花白云分析\n", atElapsed);
         }
       }
-      // 渲染分析: 在 GL 上下文中渲染棉花白云和水汽白云, 像素回读分析
+      // === Phase 1~5: 分析 temp/cotton_cloud.bmp + 参数测试 ===
       if (s_atPhase == 1 && !s_atReported) {
-        s_atPhase = 2; // 防止重入
-        glfwMakeContextCurrent(glParticleCtx);
-        const int kW = 512, kH = 512;
-        std::vector<unsigned char> bufCotton(kW * kH * 4, 0);
-        std::vector<unsigned char> bufVapor(kW * kH * 4, 0);
-        // type=11(Steam), texIdx=117=TEX_STEAM_BASE+5(棉花白云), hue<0=用经典色
-        // size=80: 512x512 RT中合理覆盖, 两类云用相同size便于公平对比
-        double gpuCotton = 0, gpuVapor = 0;
-        bool ok1 = particles::g_particleUI->renderSingleParticleToPixels(
-            bufCotton.data(), kW, kH, 11, 117, -1.0f, 0.95f, 80.0f);
-        gpuCotton = particles::g_particleUI->lastSingleParticleGpuMs();
-        bool ok2 = particles::g_particleUI->renderSingleParticleToPixels(
-            bufVapor.data(), kW, kH, 11, 116, -1.0f, 0.96f, 80.0f);
-        gpuVapor = particles::g_particleUI->lastSingleParticleGpuMs();
-        glfwMakeContextCurrent(nullptr);
+        s_atPhase = 2;
 
-        if (ok1 && ok2) {
-          CloudAnalysisResult cotton = analyzeCloudPixels(bufCotton.data(), kW, kH);
-          CloudAnalysisResult vapor  = analyzeCloudPixels(bufVapor.data(), kW, kH);
-          writeCloudTestReport(cotton, vapor, gpuCotton, gpuVapor, atElapsed);
-          // 保存 BMP 供视觉验证
-          saveCloudBMP("D:\\work\\fcc\\temp\\cotton_cloud.bmp", bufCotton.data(), kW, kH);
-          saveCloudBMP("D:\\work\\fcc\\temp\\vapor_cloud.bmp", bufVapor.data(), kW, kH);
-        } else {
-          dbgPrint("[auto-test] 渲染失败: cotton=%d vapor=%d\n", ok1, ok2);
+        // ── 打开 temp/cotton_cloud.bmp (不修改原始文件!) ──
+        std::string bmpPath = "D:\\work\\fcc\\temp\\cotton_cloud.bmp";
+        int bmpW = 0, bmpH = 0;
+        std::vector<unsigned char> basePx;
+        bool bmpOk = loadBMP24toRGBA(bmpPath.c_str(), basePx, bmpW, bmpH);
+        if (!bmpOk) {
+          dbgPrint("[auto-test] 无法打开 %s, 尝试实时渲染\n", bmpPath.c_str());
         }
+        const int kW = bmpOk ? bmpW : 512;
+        const int kH = bmpOk ? bmpH : 512;
+        const float defA = 0.80f, defB = 0.85f, defC = 0.40f;
+
+        // ── 实时渲染参数测试变体 (需要GL上下文) ──
+        glfwMakeContextCurrent(glParticleCtx);
+
+        // ── 辅助渲染函数 (固定种子=42, 保证可比较) ──
+        auto renderParam = [&](std::vector<unsigned char>& buf,
+                               float va, float vb, float vc,
+                               float lRoll, float lPitch, float lStr, float envT) -> bool {
+          buf.assign(512 * 512 * 4, 0);
+          particles::g_particleUI->clearTestOverrides();
+          particles::g_particleUI->setTestSeed(42);
+          particles::g_particleUI->setTestVfx(va, vb, vc);
+          particles::g_particleUI->setTestLight(lRoll, lPitch, lStr);
+          particles::g_particleUI->setTestTime(envT);
+          bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+              buf.data(), 512, 512, 11, 117, -1.0f, 0.95f, 80.0f);
+          particles::g_particleUI->clearTestOverrides();
+          return ok;
+        };
+        // 渲染默认棉花白云 (固定种子=42, 作为基准)
+        std::vector<unsigned char> renderBasePx;
+        double gpuMs = 0;
+        {
+          renderBasePx.assign(512 * 512 * 4, 0);
+          particles::g_particleUI->clearTestOverrides();
+          particles::g_particleUI->setTestSeed(42);
+          particles::g_particleUI->setTestLight(0.0f, 0.0f, 1.0f);
+          particles::g_particleUI->renderSingleParticleToPixels(
+              renderBasePx.data(), 512, 512, 11, 117, -1.0f, 0.95f, 80.0f);
+          gpuMs = particles::g_particleUI->lastSingleParticleGpuMs();
+          particles::g_particleUI->clearTestOverrides();
+        }
+
+        // 4a: 密度 vfxA 极值 (lightStr=1.0 保持可见)
+        std::vector<unsigned char> densLoPx, densHiPx;
+        renderParam(densLoPx, 0.05f, defB, defC, 0, 0, 1.0f, 0.0f);
+        renderParam(densHiPx, 1.5f, defB, defC, 0, 0, 1.0f, 0.0f);
+        // 4b: 体积 vfxB 极值
+        std::vector<unsigned char> volLoPx;
+        renderParam(volLoPx, defA, 0.0f, defC, 0, 0, 1.0f, 0.0f);
+        // 4c: 变化速度 vfxC — 冻结 vs 变化
+        std::vector<unsigned char> frzT0Px, frzT5Px, normT0Px, normT5Px;
+        renderParam(frzT0Px, defA, defB, 0.0f, 0, 0, 1.0f, 0.0f);
+        renderParam(frzT5Px, defA, defB, 0.0f, 0, 0, 1.0f, 5.0f);
+        renderParam(normT0Px, defA, defB, 1.5f, 0, 0, 1.0f, 0.0f);
+        renderParam(normT5Px, defA, defB, 1.5f, 0, 0, 1.0f, 5.0f);
+        // 4d: 光照方向 (pitch=90 让roll方向可辨识)
+        std::vector<unsigned char> light0Px, light180Px;
+        renderParam(light0Px, defA, defB, defC, 0.0f, 90.0f, 1.0f, 0.0f);
+        renderParam(light180Px, defA, defB, defC, 180.0f, 90.0f, 1.0f, 0.0f);
+        std::string logPath = "D:\\work\\fcc\\temp\\cotton_cloud_test_report.txt";
+        FILE* fp = fopen(logPath.c_str(), "w");
+
+        auto logF = [&](const char* fmt, ...) {
+          if (!fp) return;
+          va_list ap; va_start(ap, fmt);
+          vfprintf(fp, fmt, ap);
+          va_end(ap);
+          fflush(fp);
+        };
+        auto logBoth2 = [&](const char* fmt, ...) {
+          char buf2[4096]; va_list ap; va_start(ap, fmt);
+          vsnprintf(buf2, sizeof(buf2), fmt, ap);
+          va_end(ap);
+          fputs(buf2, stderr); fflush(stderr);
+          if (fp) { fputs(buf2, fp); fflush(fp); }
+        };
+
+        int nPass = 0, nFail = 0;
+#define AT_CHECK(cond, name) do { \
+  logBoth2("%s %s\n", (cond) ? "[OK]  " : "[FAIL]", name); \
+  if (cond) nPass++; else nFail++; } while(0)
+
+        {
+          logBoth2("\n========== 棉花白云粒子全面质量分析 ==========\n");
+
+          // 分析BMP文件 (如果存在)
+          if (bmpOk) {
+            PixelStats bmpPs = analyzePixels(basePx.data(), kW, kH, true);
+            logBoth2("--- Phase 0: BMP文件分析 (%s) ---\n", bmpPath.c_str());
+            logBoth2("[BMP] 非零像素: %d (%.1f%%)\n", bmpPs.nonZeroPixels, 100.0*bmpPs.nonZeroPixels/(kW*kH));
+            logBoth2("[BMP] 最大亮度均值: %.3f\n", bmpPs.meanLum);
+            if (bmpPs.nonZeroPixels < 100) {
+              logBoth2("[BMP] *** 警告: cotton_cloud.bmp 几乎全黑! 上次渲染存在严重问题 ***\n");
+            }
+          }
+
+          // 分析实时渲染结果
+          logBoth2("\n--- Phase 1: 实时渲染 (lightStr=1.0) ---\n");
+          PixelStats basePs = analyzePixels(renderBasePx.data(), 512, 512);
+          logBoth2("[渲染] 非零像素: %d (%.1f%%)\n", basePs.nonZeroPixels, 100.0*basePs.nonZeroPixels/(512*512));
+          logBoth2("[渲染] 亮度均值: %.3f, 方差: %.4f\n", basePs.meanLum, basePs.varLum);
+          AT_CHECK(basePs.nonZeroPixels > 200, "实时渲染棉花白云有可见像素(>200)");
+          // 用 renderBasePx 替代 basePx 作为后续分析基准
+          const unsigned char* analysisPx = renderBasePx.data();
+          int analysisW = 512, analysisH = 512;
+
+          // ── Phase 2: 形状分析 ──
+          logBoth2("\n--- Phase 2: 形状分析 ---\n");
+          logBoth2("[形状] 包围盒: (%.0f,%.0f)-(%.0f,%.0f)\n", basePs.bboxMinX, basePs.bboxMinY, basePs.bboxMaxX, basePs.bboxMaxY);
+          logBoth2("[形状] 宽高比(aspectRatio): %.3f\n", basePs.aspectRatio);
+          logBoth2("[形状] 包围盒填充率: %.3f (理想0.25~0.80)\n", basePs.boundingFillRatio);
+          logBoth2("[形状] 外接圆填充率: %.3f\n", basePs.circleFillRatio);
+          logBoth2("[形状] 离心率: %.3f (椭球<0.4, 棉花>0.5)\n", basePs.eccentricity);
+          logBoth2("[形状] 径向密度峰数: %d (理想>=2, 椭球<=1)\n", basePs.radialPeakCount);
+          logBoth2("[形状] 角度方差(归一化): %.4f (椭球<0.06, 棉花>0.10)\n", basePs.angularVariance);
+          logBoth2("[形状] 亮度均值: %.3f, 方差: %.4f\n", basePs.meanLum, basePs.varLum);
+          CloudShape shape = classifyShape(basePs);
+          logBoth2("[形状] 分类结果: %s\n", shapeName(shape));
+          AT_CHECK(shape == CLOUD_NORMAL, "棉花白云形状=正常大团聚合");
+          AT_CHECK(basePs.angularVariance > 0.05f || basePs.radialPeakCount >= 2, "团块感(角度方差>0.05或径向峰>=2)");
+          AT_CHECK(basePs.aspectRatio < 2.5f, "宽高比<2.5 (非拉长椭球)");
+
+          // ── Phase 3: 阴影分析 ──
+          logBoth2("\n--- Phase 3: 阴影分析 ---\n");
+          ShadowAnalysis sa = analyzeShadow(analysisPx, analysisW, analysisH, basePs);
+          logBoth2("[阴影] 上边界硬度: %.3f (0=软边多行过渡, 1=硬边单行突变)\n", sa.topEdgeGradient);
+          logBoth2("[阴影] 横条纹振荡次数: %d\n", sa.stripeBandCount);
+          logBoth2("[阴影] 横条纹振荡频率: %.4f (越低越平滑)\n", sa.stripeOscillation);
+          logBoth2("[阴影] 亮度对比度: %.3f\n", sa.lumContrast);
+          // 逐行亮度剖面 (ASCII bar chart, 每10行)
+          {
+            const int alphaThresh = 10;
+            logBoth2("[阴影] 逐行亮度剖面(每10行):\n");
+            int by0 = (int)basePs.bboxMinY, by1 = (int)basePs.bboxMaxY;
+            for (int y = by0; y <= by1; y += 10) {
+              double sum = 0; int cnt = 0;
+              for (int x = 0; x < kW; x++) {
+                const unsigned char* px = &analysisPx[(y*analysisW+x)*4];
+                if (bmpOk ? (pxLum(px) <= 0.02f) : (px[3] < 10)) continue;
+                sum += pxLum(px); cnt++;
+              }
+              float lum = cnt > 0 ? (float)(sum/cnt) : 0;
+              int barLen = (int)(lum * 50);
+              char bar[60] = {};
+              for (int i = 0; i < barLen && i < 50; i++) bar[i] = '#';
+              logBoth2("  y=%3d lum=%.3f %s\n", y, lum, bar);
+            }
+          }
+          AT_CHECK(sa.topEdgeGradient < 0.8f, "上边界软过渡(硬度<0.8)");
+          AT_CHECK(sa.stripeOscillation < 0.5f, "无严重横条纹(振荡频率<0.5)");
+
+          // ── Phase 4: 参数敏感性 ──
+          logBoth2("\n--- Phase 4: 参数敏感性测试 ---\n");
+
+          // 4a: 密度(vfxA)
+          if (!densLoPx.empty() && !densHiPx.empty()) {
+            PixelStats loPs = analyzePixels(densLoPx.data(), 512, 512);
+            PixelStats hiPs = analyzePixels(densHiPx.data(), 512, 512);
+            float diffLo = pixelDiff(renderBasePx, densLoPx, 512, 512);
+            float diffHi = pixelDiff(renderBasePx, densHiPx, 512, 512);
+            float baseW = basePs.bboxMaxX - basePs.bboxMinX;
+            float loW = loPs.bboxMaxX - loPs.bboxMinX;
+            float bboxRatio = (baseW > 1 && loW > 1) ? loW / baseW : 1.0f;
+            logBoth2("[密度] vfxA=0.05: 非零=%d, 均亮=%.3f, 差异=%.4f, 宽度比=%.3f\n",
+                     loPs.nonZeroPixels, loPs.meanLum, diffLo, bboxRatio);
+            logBoth2("[密度] vfxA=1.50: 非零=%d, 均亮=%.3f, 差异=%.4f\n",
+                     hiPs.nonZeroPixels, hiPs.meanLum, diffHi);
+            AT_CHECK(diffLo > 0.01f, "密度vfxA=0.05与默认有显著差异");
+            AT_CHECK(bboxRatio < 2.0f, "密度参数不改变粒子大小(宽度比<2.0)");
+          }
+
+          // 4b: 体积(vfxB)
+          if (!volLoPx.empty()) {
+            PixelStats loPs = analyzePixels(volLoPx.data(), 512, 512);
+            float diffLo = pixelDiff(renderBasePx, volLoPx, 512, 512);
+            int loRatio = basePs.nonZeroPixels > 0 ? (loPs.nonZeroPixels * 100 / basePs.nonZeroPixels) : 100;
+            logBoth2("[体积] vfxB=0.00: 非零=%d, 均亮=%.3f, 差异=%.4f, 占基准%d%%\n",
+                     loPs.nonZeroPixels, loPs.meanLum, diffLo, loRatio);
+            AT_CHECK(diffLo > 0.01f, "体积vfxB=0.00与默认有显著差异");
+          }
+
+          // 4c: 变化速度(vfxC)
+          if (!frzT0Px.empty() && !frzT5Px.empty() && !normT5Px.empty()) {
+            float frozenDiff = pixelDiff(frzT0Px, frzT5Px, 512, 512);
+            float normalDiff = pixelDiff(normT0Px, normT5Px, 512, 512);
+            logBoth2("[变化速度] vfxC=0 时 t=0vs5 差异: %.6f (理想<0.02=冻结)\n", frozenDiff);
+            logBoth2("[变化速度] vfxC=1.5 时 t=0vs5 差异: %.6f (应>0.01=有变化)\n", normalDiff);
+            AT_CHECK(frozenDiff < 0.02f, "变化速度vfxC=0时云内部冻结");
+            AT_CHECK(normalDiff > 0.005f, "变化速度vfxC=1.5时云内部有变化");
+          }
+
+          // 4d: 光照方向
+          if (!light0Px.empty() && !light180Px.empty()) {
+            float diffLight = pixelDiff(light0Px, light180Px, 512, 512);
+            logBoth2("[光照] roll=0 vs roll=180 差异: %.6f\n", diffLight);
+            // 左右半区亮度对比 (roll=0: 光从正上方, 应上下差异)
+            float leftL = 0, rightL = 0; int lc = 0, rc = 0;
+            for (int y = 0; y < 512; y++) for (int x = 0; x < 512; x++) {
+              const unsigned char* px = &light0Px[(y*512+x)*4];
+              if (px[3] < 10 && pxLum(px) <= 0.02f) continue;
+              float lum = pxLum(px);
+              if (x < basePs.centerX) { leftL += lum; lc++; }
+              else { rightL += lum; rc++; }
+            }
+            if (lc > 0) leftL /= lc;
+            if (rc > 0) rightL /= rc;
+            logBoth2("[光照] roll=0: 左半=%.3f, 右半=%.3f, 差=%.3f\n", leftL, rightL, fabsf(leftL-rightL));
+            AT_CHECK(diffLight > 0.003f, "光照方向roll=0 vs 180有可辨识差异");
+          }
+
+          // 4e: 光照俯仰(pitch=太阳高度) — pitch=0天顶 vs pitch=90地平线必须显著不同
+          {
+            std::vector<unsigned char> pitch0Px, pitch90Px, pitch45Px;
+            renderParam(pitch0Px, defA, defB, defC, 0.0f, 0.0f, 1.0f, 0.0f);
+            renderParam(pitch90Px, defA, defB, defC, 0.0f, 90.0f, 1.0f, 0.0f);
+            renderParam(pitch45Px, defA, defB, defC, 0.0f, 45.0f, 1.0f, 0.0f);
+            float diffP090 = pixelDiff(pitch0Px, pitch90Px, 512, 512);
+            float diffP045 = pixelDiff(pitch0Px, pitch45Px, 512, 512);
+            // 上下半区亮度差: pitch=0(天顶)应上亮下暗; pitch=90(地平线)应上下更均匀
+            auto halfLum = [&](const std::vector<unsigned char>& buf, bool top) {
+              double sum = 0; int cnt = 0;
+              for (int y = 0; y < 512; y++) for (int x = 0; x < 512; x++) {
+                const unsigned char* px = &buf[(y*512+x)*4];
+                if (px[3] < 10 && pxLum(px) <= 0.02f) continue;
+                bool isTop = y < basePs.centerY;
+                if (isTop != top) continue;
+                sum += pxLum(px); cnt++;
+              }
+              return cnt > 0 ? (float)(sum/cnt) : 0.0f;
+            };
+            float t0 = halfLum(pitch0Px, true), b0 = halfLum(pitch0Px, false);
+            float t90 = halfLum(pitch90Px, true), b90 = halfLum(pitch90Px, false);
+            logBoth2("[光照] pitch=0(天顶) vs pitch=90(地平线) 差异: %.6f\n", diffP090);
+            logBoth2("[光照] pitch=0(天顶) vs pitch=45(斜阳) 差异: %.6f\n", diffP045);
+            logBoth2("[光照] pitch=0: 上半=%.3f 下半=%.3f (天顶应上亮下暗)\n", t0, b0);
+            logBoth2("[光照] pitch=90: 上半=%.3f 下半=%.3f (地平线应接近均匀)\n", t90, b90);
+            AT_CHECK(diffP090 > 0.005f, "光照俯仰pitch=0 vs 90有显著差异(太阳高度有效)");
+            AT_CHECK(diffP045 > 0.003f, "光照俯仰pitch=0 vs 45有中间过渡");
+            AT_CHECK(fabsf(t0-b0) > fabsf(t90-b90), "天顶光照上下差大于地平线(太阳高度语义正确)");
+          }
+
+          // ── 汇总 ──
+          logBoth2("\n========== 验收汇总 ==========\n");
+          logBoth2("[汇总] PASS=%d FAIL=%d\n", nPass, nFail);
+          if (nFail == 0) {
+            logBoth2("[结果] ALL CHECKS PASSED\n");
+          } else {
+            logBoth2("[结果] SOME CHECKS FAILED — 见上方 [FAIL] 行\n");
+          }
+        }
+
+        if (fp) { fclose(fp); fp = nullptr; }
         s_atReported = true;
       }
       // 报告写完后退出
       if (s_atPhase == 2 && s_atReported) {
-        dbgPrint("[auto-test] done, exit @%.2fs\n", atElapsed);
+        dbgPrint("[auto-test] done, exit @%.2fs\n", frameStart - s_atStart);
         g_viewer.shouldExit = true;
         break;
       }

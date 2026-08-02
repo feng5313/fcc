@@ -1,29 +1,22 @@
 // ============================================================================
-// test_runner.cpp — explorer.lua v9 需求验收测试 (--auto-test)
+// test_runner.cpp — 棉花白云粒子质量分析 (--auto-test)
 //
-// 测试目录: C:\Users\feng\Pictures\Family
-// 验收原则: 每个CHECK必须验证具体需求功能，在代码内分析并输出报告
+// 测试目标:
+//   1. 通过 ParticleUI::renderSingleParticleToPixels 渲染棉花白云单粒子
+//   2. 像素级分析: 形状(团块聚合/椭球/乱抹布), 阴影条纹, 上边界硬度
+//   3. 参数敏感性: 密度(vfxA), 体积(vfxB), 变化速度(vfxC), 光照方向
+//   4. 输出详细log到 temp/cotton_cloud_test_report.txt + 保存BMP
 //
-// 验收项:
-//   Phase 1: 文件列表加载
-//   Phase 2: 键绑定+菜单注册
-//   Phase 3: 触发预览条 + 帧存活
-//   Phase 4: 背景透明度验证 (alpha=0.2 → 底部区域可见下方图像)
-//   Phase 5: 缩略图渲染验证 (非背景像素存在, 无边框)
-//   Phase 6: Lua状态深度验证 (visible/thumbs/scroll/curIdx/cOff)
-//   Phase 7: 导航交互验证 (curIdx变化 + scroll平滑变化)
-//   Phase 8: i18n翻译注册验证
-//   Phase 9: 帧性能汇总
+// 云雾(Steam) type=11, texIdx基址TEX_STEAM_BASE=112
+// 棉花白云 = variant 5 → texIdx = 112+5 = 117
 // ============================================================================
 #include "test_runner.h"
 #include "viewer.h"
 #include "log.h"
 #include "gl_helpers.h"
 #include "platform_time.h"
-#include "plugins/plugin_host.h"
-#include "keybind_system.h"
-#include "softbody.h"
-#include "softbody_render.h"
+#include "particle/particle_ui.h"
+#include "particle/particle_system.h"
 
 #include <cstdio>
 #include <cstring>
@@ -31,9 +24,6 @@
 #include <string>
 #include <vector>
 #include <algorithm>
-#include <unordered_map>
-
-#include <nlohmann/json.hpp>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -47,6 +37,11 @@ static double s_programStartTime = 0;
 static int s_pass = 0, s_fail = 0;
 static FILE* s_logf = nullptr;
 static int s_phase = 0;
+
+static constexpr int CLOUD_TYPE = 11;       // ParticleType::Steam
+static constexpr int CLOUD_TEXIDX = 117;    // TEX_STEAM_BASE(112) + 5 = 棉花白云
+static constexpr int RENDER_W = 512;
+static constexpr int RENDER_H = 512;
 
 static void logBoth(const char* fmt, ...) {
     char buf[4096];
@@ -81,7 +76,33 @@ static std::string testOutDir() {
     return d;
 }
 
-// Screenshot mode (unchanged)
+// ============================================================================
+// BMP 读写
+// ============================================================================
+static void saveBMP(const char* path, const unsigned char* rgba, int w, int h) {
+    FILE* fp = fopen(path, "wb");
+    if (!fp) return;
+    int rowSize = ((w * 3 + 3) / 4) * 4;
+    uint8_t hdr[54] = {};
+    hdr[0]='B'; hdr[1]='M';
+    *(int*)(hdr+2)=54+rowSize*h; *(int*)(hdr+10)=54;
+    *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
+    *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
+    fwrite(hdr,1,54,fp);
+    std::vector<uint8_t> row(rowSize,0);
+    for (int y=h-1;y>=0;y--) {
+        for (int x=0;x<w;x++) {
+            const uint8_t* px = rgba+(y*w+x)*4;
+            row[x*3]=px[2]; row[x*3+1]=px[1]; row[x*3+2]=px[0];
+        }
+        fwrite(row.data(),1,rowSize,fp);
+    }
+    fclose(fp);
+}
+
+// ============================================================================
+// Screenshot mode (保持原有接口兼容)
+// ============================================================================
 static int s_shotWaitFrames = 0;
 bool runShotMode(const std::string& shotOut) {
     if (!g_viewer.dimsLoaded || !g_pixelBuffer) return false;
@@ -89,660 +110,588 @@ bool runShotMode(const std::string& shotOut) {
     if (s_shotWaitFrames < maxWait) { s_shotWaitFrames++; return false; }
     int w = g_fboW, h = g_fboH;
     std::string outFile = shotOut.empty() ? testOutDir() + "\\fcc_shot.bmp" : shotOut;
-    FILE* fp = fopen(outFile.c_str(), "wb");
-    if (fp) {
-        int rowSize = ((w * 3 + 3) / 4) * 4;
-        uint8_t hdr[54] = {};
-        hdr[0]='B'; hdr[1]='M';
-        *(int*)(hdr+2)=54+rowSize*h; *(int*)(hdr+10)=54;
-        *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
-        *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
-        fwrite(hdr,1,54,fp);
-        std::vector<uint8_t> row(rowSize,0);
-        for (int y=h-1;y>=0;y--) {
-            for (int x=0;x<w;x++) {
-                const uint8_t* px = g_pixelBuffer+(y*w+x)*4;
-                row[x*3]=px[2]; row[x*3+1]=px[1]; row[x*3+2]=px[0];
-            }
-            fwrite(row.data(),1,rowSize,fp);
-        }
-        fclose(fp);
-        dbgPrint("[shot] %dx%d -> %s\n",w,h,outFile.c_str());
-    }
+    saveBMP(outFile.c_str(), g_pixelBuffer, w, h);
+    dbgPrint("[shot] %dx%d -> %s\n",w,h,outFile.c_str());
     return true;
 }
 
-static constexpr double kHardTimeoutSec = 300.0;
-static constexpr const char* TEST_DIR = "C:\\Users\\feng\\Pictures\\Family";
+static constexpr double kHardTimeoutSec = 120.0;
 
 // ============================================================================
-// Lua bridge
+// 渲染辅助: 通过 ParticleUI 渲染棉花白云粒子
 // ============================================================================
-typedef int64_t (*lua_exec_fn)(const char*);
-typedef int64_t (*lua_poll_fn)(char*, int);
-static lua_exec_fn s_luaExec = nullptr;
-static lua_poll_fn s_luaPoll = nullptr;
-
-static void initLuaBridge() {
-    HMODULE h = LoadLibraryA("plugins/fcc_lua_plugin.dll");
-    if (!h) h = LoadLibraryA("fcc_lua_plugin.dll");
-    if (h) {
-        s_luaExec = (lua_exec_fn)GetProcAddress(h, "fcc_lua_exec");
-        s_luaPoll = (lua_poll_fn)GetProcAddress(h, "fcc_lua_poll");
-    }
+static bool renderCloudParticle(std::vector<uint8_t>& pixels, int w, int h) {
+    if (!particles::g_particleUI) return false;
+    pixels.resize((size_t)w * h * 4);
+    // hue=-1 → 随机模型哨兵=贴图经典色
+    return particles::g_particleUI->renderSingleParticleToPixels(
+        pixels.data(), w, h, CLOUD_TYPE, CLOUD_TEXIDX, -1.0f, 1.0f, 200.0f);
 }
 
-static std::string luaExecWait(const char* code) {
-    if (!s_luaExec || !s_luaPoll) return "[NO_LUA_BRIDGE]";
-    int64_t taskId = s_luaExec(code);
-    if (taskId < 0) return "[LUA_EXEC_FAILED]";
-    char buf[4096];
-    for (int i = 0; i < 300; i++) {
-        int64_t id = s_luaPoll(buf, sizeof(buf));
-        if (id == taskId) return std::string(buf);
-        Sleep(10);
-    }
-    return "[TIMEOUT]";
+static bool renderCloudParticleWithParams(std::vector<uint8_t>& pixels, int w, int h,
+                                           float vfxA, float vfxB, float vfxC,
+                                           float lightRoll, float lightPitch, float lightStr,
+                                           float envTime) {
+    if (!particles::g_particleUI) return false;
+    pixels.resize((size_t)w * h * 4);
+    particles::g_particleUI->clearTestOverrides();
+    particles::g_particleUI->setTestVfx(vfxA, vfxB, vfxC);
+    particles::g_particleUI->setTestLight(lightRoll, lightPitch, lightStr);
+    particles::g_particleUI->setTestTime(envTime);
+    bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+        pixels.data(), w, h, CLOUD_TYPE, CLOUD_TEXIDX, -1.0f, 1.0f, 200.0f);
+    particles::g_particleUI->clearTestOverrides();
+    return ok;
 }
 
 // ============================================================================
-// Test data
+// 像素分析工具
 // ============================================================================
-static int s_fileCount = 0;
-static int s_postTriggerFrames = 0;
-static double s_frameTimes[60];
-static int s_frameTimeCount = 0;
-static double s_lastFrameTime = 0;
-static double s_preNavScrollOffset = 0;
-static double s_postNavScrollOffset = 0;
-static int s_preNavCurIdx = -1;
-static int s_postNavCurIdx = -1;
-
-// ============================================================================
-// Phase 1: File list validation
-// ============================================================================
-static void testPhase1_Files() {
-    logBoth("\n--- Phase 1: 文件列表验证 ---\n");
-
-    const FccHostApi* api = plugins().hostApi();
-    CHECK(api != nullptr, "FccHostApi 可用");
-
-    s_fileCount = api->get_file_count();
-    logBoth("[信息] get_file_count: %d\n", s_fileCount);
-    CHECK(s_fileCount >= 2, "文件列表至少2个文件");
-
-    int validPaths = 0;
-    for (int i = 0; i < std::min(s_fileCount, 5); i++) {
-        const char* p = api->get_file_path_at(i);
-        if (p && p[0]) { validPaths++; }
-    }
-    CHECK(validPaths >= 2, "get_file_path返回有效路径");
-}
-
-// ============================================================================
-// Phase 2: Keybind + menu verification
-// ============================================================================
-static void testPhase2_Keybinds() {
-    logBoth("\n--- Phase 2: 键绑定+菜单项验证 ---\n");
-
-    auto checkKeybind = [](int key, const char* actionId, const char* desc) {
-        auto actions = keybinds().findActions(BindInputType::Keyboard, key, 0);
-        bool found = false;
-        for (auto& a : actions) if (a == actionId) found = true;
-        CHECK(found, desc);
-    };
-
-    checkKeybind(257, "toggle_explorer", "Enter → 开关预览条");
-    checkKeybind(256, "explorer_close", "Esc → 关闭预览条");
-    checkKeybind(45, "explorer_zoom_out", "- → 缩小缩略图");
-    checkKeybind(61, "explorer_zoom_in", "= → 放大缩略图");
-
-    bool hasMenuItem = false;
-    for (auto& mi : plugins().menuItems()) {
-        if (mi.label.find("Filmstrip") != std::string::npos ||
-            mi.label.find("预览条") != std::string::npos) {
-            hasMenuItem = true;
-            break;
-        }
-    }
-    CHECK(hasMenuItem, "主图右键菜单含'切换预览条'");
-}
-
-// ============================================================================
-// Phase 3: Trigger filmstrip + frame survival
-// ============================================================================
-static void testPhase3_Trigger() {
-    logBoth("\n--- Phase 3: 触发预览条 ---\n");
-
-    s_preNavCurIdx = plugins().hostApi()->get_current_file_index();
-    logBoth("[信息] 触发前 curIdx=%d\n", s_preNavCurIdx);
-
-    keybinds().executePluginAction("toggle_explorer");
-    s_postTriggerFrames = 0;
-    logBoth("[信息] toggle_explorer 已触发\n");
-}
-
-// ============================================================================
-// Phase 4: Frame survival + timing (post-render)
-// ============================================================================
-static bool testPhase4_FrameCheck(double curTime) {
-    if (!g_pixelBuffer || g_fboW <= 0 || g_fboH <= 0) return false;
-
-    if (s_lastFrameTime > 0) {
-        double ft = curTime - s_lastFrameTime;
-        if (s_frameTimeCount < 60) {
-            s_frameTimes[s_frameTimeCount++] = ft;
-        }
-    }
-    s_lastFrameTime = curTime;
-    s_postTriggerFrames++;
-
-    if (s_postTriggerFrames == 10) {
-        logBoth("[信息] 预览条渲染后已存活 %d 帧\n", s_postTriggerFrames);
-        CHECK(true, "预览条帧存活(无卡死)");
-    }
-
-    if (s_postTriggerFrames < 30) return false;
-    return true;
-}
-
-// ============================================================================
-// Phase 5: Background transparency + thumbnail rendering
-// ============================================================================
-static void testPhase5_TransparencyAndRender() {
-    logBoth("\n--- Phase 5: 背景透明度+缩略图渲染验证 ---\n");
-
-    // Filmstrip occupies bottom ~7% of screen
-    int bottomStart = (int)(g_fboH * 0.90);
-    int bottomEnd = g_fboH;
-    int regionH = bottomEnd - bottomStart;
-
-    // With alpha=0.5 background, the bar is 50% see-through.
-    // Background color = {0.071, 0.071, 0.082} → ~(18,18,21) in 0-255
-    // With alpha=0.5: result = imgBelow * 0.5 + (18,18,21) * 0.5
-    // If the bar were FULLY opaque (alpha=1.0), all pixels would be ~(18,18,21).
-    // With alpha=0.5, pixels should still vary based on image content below.
-
-    int bgR = 18, bgG = 18, bgB = 21;
-
-    int totalSamples = 0;
-    int nonBgPixels = 0;      // pixels differing from pure background
-    int variedPixels = 0;     // pixels that vary from neighbor (real image content)
-    int pureBgPixels = 0;     // pixels matching pure background exactly
-
-    // Also sample the area ABOVE the filmstrip for comparison
-    int aboveStart = (int)(g_fboH * 0.80);
-    int aboveEnd = (int)(g_fboH * 0.88);
-    int aboveNonBg = 0;
-    int aboveTotal = 0;
-
-    int step = g_fboW / 500; if (step < 1) step = 1;
-
-    for (int y = bottomStart; y < bottomEnd; y += 2) {
-        for (int x = 0; x < g_fboW; x += step) {
-            int idx = (y * g_fboW + x) * 4;
-            if (idx + 2 >= g_fboW * g_fboH * 4) break;
-            int r = g_pixelBuffer[idx];
-            int g = g_pixelBuffer[idx+1];
-            int b = g_pixelBuffer[idx+2];
-            totalSamples++;
-
-            int dr = abs(r - bgR), dg = abs(g - bgG), db = abs(b - bgB);
-            int sumDiff = dr + dg + db;
-
-            if (sumDiff < 5) {
-                pureBgPixels++;  // pixel matches pure background → opaque bg leak
-            } else if (sumDiff > 45) {
-                nonBgPixels++;
-                if (x + step < g_fboW) {
-                    int nidx = (y * g_fboW + (x + step)) * 4;
-                    int nr = g_pixelBuffer[nidx], ng = g_pixelBuffer[nidx+1], nb = g_pixelBuffer[nidx+2];
-                    if (abs(r-nr) + abs(g-ng) + abs(b-nb) > 10) variedPixels++;
-                }
-            }
-        }
-    }
-
-    // Sample area above filmstrip
-    for (int y = aboveStart; y < aboveEnd; y += 2) {
-        for (int x = 0; x < g_fboW; x += step) {
-            int idx = (y * g_fboW + x) * 4;
-            if (idx + 2 >= g_fboW * g_fboH * 4) break;
-            int r = g_pixelBuffer[idx];
-            int g = g_pixelBuffer[idx+1];
-            int b = g_pixelBuffer[idx+2];
-            aboveTotal++;
-            int dr = abs(r - bgR), dg = abs(g - bgG), db = abs(b - bgB);
-            if (dr + dg + db > 45) aboveNonBg++;
-        }
-    }
-
-    double nonBgRatio = totalSamples > 0 ? (double)nonBgPixels / totalSamples : 0;
-    double pureBgRatio = totalSamples > 0 ? (double)pureBgPixels / totalSamples : 0;
-    double aboveNonBgRatio = aboveTotal > 0 ? (double)aboveNonBg / aboveTotal : 0;
-
-    logBoth("[信息] 底部区域采样: %d 像素\n", totalSamples);
-    logBoth("[信息] 非背景像素比例: %.1f%%\n", nonBgRatio * 100);
-    logBoth("[信息] 纯背景像素比例(应低): %.1f%%\n", pureBgRatio * 100);
-    logBoth("[信息] 上方区域非背景比例: %.1f%%\n", aboveNonBgRatio * 100);
-
-    // 1. Must have non-background content (thumbnails rendered)
-    CHECK(nonBgRatio > 0.02, "底部有非背景内容(缩略图已渲染, >2%)");
-    // 2. Must have varied image pixels (actual photo content)
-    CHECK(variedPixels > 0, "检测到缩略图照片内容(非纯色块)");
-    // 3. Transparency check: most pixels in bar area should NOT be pure background
-    //    With alpha=0.5, pixels are a blend — pure bg color should not dominate
-    CHECK(pureBgRatio < 0.80, "背景透明(纯背景色像素<80%, alpha!=1.0)");
-    logBoth("[信息] 透明度验证: pureBg=%.1f%% (alpha=0.5时预期<80%%)\n", pureBgRatio * 100);
-
-    // 4. pluginFullscreenUI active
-    bool fsUI = g_viewer.pluginFullscreenUI;
-    logBoth("[信息] pluginFullscreenUI=%s\n", fsUI ? "true" : "false");
-    CHECK(fsUI, "pluginFullscreenUI=true (overlay激活)");
-}
-
-// ============================================================================
-// Phase 6: Lua state deep verification
-// ============================================================================
-static void testPhase6_LuaState() {
-    logBoth("\n--- Phase 6: Lua状态深度验证 ---\n");
-
-    std::string result = luaExecWait("return filmstrip_debug and filmstrip_debug() or 'nil'");
-    logBoth("[信息] filmstrip_debug(): %s\n", result.c_str());
-
-    bool visible = (result.find("visible=true") != std::string::npos);
-    CHECK(visible, "预览条 visible=true");
-
-    size_t fcPos = result.find("fileCount=");
-    int fc = 0;
-    if (fcPos != std::string::npos) sscanf(result.c_str() + fcPos, "fileCount=%d", &fc);
-    CHECK(fc == s_fileCount, "fileCount与API一致");
-    logBoth("[信息] filmstrip fileCount=%d, API fileCount=%d\n", fc, s_fileCount);
-
-    size_t thPos = result.find("thumbs=");
-    int tr = 0, tt = 0;
-    if (thPos != std::string::npos) sscanf(result.c_str() + thPos, "thumbs=%d/%d", &tr, &tt);
-    logBoth("[信息] 缩略图: %d/%d\n", tr, tt);
-    CHECK(tt > 0, "缩略图已请求(>0)");
-    CHECK(tr > 0, "缩略图解码成功(>0)");
-
-    bool hasScroll = (result.find("scroll=") != std::string::npos);
-    CHECK(hasScroll, "滚动状态已初始化");
-
-    bool hasCOff = (result.find("cOff=") != std::string::npos);
-    CHECK(hasCOff, "contentOffset状态存在(M_contentOffset lerp)");
-
-    size_t tsPos = result.find("thumbSize=");
-    int ts = 0;
-    if (tsPos != std::string::npos) sscanf(result.c_str() + tsPos, "thumbSize=%d", &ts);
-    CHECK(ts >= 48 && ts <= 128, "缩略图尺寸在有效范围(48-128)");
-    logBoth("[信息] thumbSize=%dpx\n", ts);
-
-    // Save pre-navigation scroll offset for Phase 7
-    size_t scPos = result.find("scroll=");
-    if (scPos != std::string::npos) {
-        sscanf(result.c_str() + scPos, "scroll=%lf", &s_preNavScrollOffset);
-    }
-}
-
-// ============================================================================
-// Phase 7: Navigation + smooth scroll verification
-// ============================================================================
-// Split into sub-phases because navigate_file uses deferred execution
-// (the actual showImage happens in the next renderFrame, not synchronously).
-static int s_p7State = 0;
-static int s_p7BeforeIdx = -1;
-static void testPhase7_Navigation() {
-    if (s_p7State == 0)
-        logBoth("\n--- Phase 7: 导航交互验证 ---\n");
-
-    if (s_fileCount <= 1) {
-        logBoth("[信息] 文件数不足，跳过导航测试\n");
-        s_phase = 70;
-        return;
-    }
-
-    if (s_p7State == 0) {
-        // Sub-phase 0: trigger navigation, then return to let main loop process it
-        s_p7BeforeIdx = plugins().hostApi()->get_current_file_index();
-        logBoth("[信息] 导航前 curIdx=%d scrollOffset=%.0f\n", s_p7BeforeIdx, s_preNavScrollOffset);
-        plugins().hostApi()->navigate_file(1);
-        s_p7State = 1;
-        return;  // return to main loop — deferred navigate will be consumed next frame
-    }
-
-    if (s_p7State == 1) {
-        // Sub-phase 1: wait a few frames for deferred navigate to complete
-        // (deferred consume happens before renderFrame, need at least 1 frame)
-        static int waitFrames = 0;
-        waitFrames++;
-        if (waitFrames < 5) return;  // wait ~5 frames
-        waitFrames = 0;
-
-        int afterIdx = plugins().hostApi()->get_current_file_index();
-        logBoth("[信息] navigate_file(1)后 curIdx=%d\n", afterIdx);
-        CHECK(afterIdx != s_p7BeforeIdx, "navigate_file改变了curIdx");
-
-        s_postNavCurIdx = afterIdx;
-        s_p7State = 2;
-        return;
-    }
-
-    if (s_p7State == 2) {
-        // Sub-phase 2: wait for scroll animation to settle, then verify state
-        static int settleFrames = 0;
-        settleFrames++;
-        if (settleFrames < 30) return;  // ~0.5s at 60fps
-        settleFrames = 0;
-
-        std::string result = luaExecWait("return filmstrip_debug and filmstrip_debug() or 'nil'");
-        logBoth("[信息] 导航后Lua状态: %s\n", result.c_str());
-
-        bool visible = (result.find("visible=true") != std::string::npos);
-        CHECK(visible, "导航后 visible=true (预览条仍然打开)");
-
-        // Compare Lua-side curIdx with current API value (may have changed
-        // during settle wait due to auto-test mouse hover triggering pendingNav)
-        int apiCurIdx = plugins().hostApi()->get_current_file_index();
-        size_t ciPos = result.find("curIdx=");
-        int fcIdx = -1;
-        if (ciPos != std::string::npos) sscanf(result.c_str() + ciPos, "curIdx=%d", &fcIdx);
-        CHECK(fcIdx == apiCurIdx, "filmstrip curIdx与API一致");
-
-        // Verify scroll target changed (centering kicked in)
-        size_t scPos = result.find("scroll=");
-        if (scPos != std::string::npos) {
-            sscanf(result.c_str() + scPos, "scroll=%lf", &s_postNavScrollOffset);
-        }
-        logBoth("[信息] 导航后 scrollOffset=%.0f (之前=%.0f)\n",
-                s_postNavScrollOffset, s_preNavScrollOffset);
-
-        bool hasScroll = (result.find("scroll=") != std::string::npos);
-        CHECK(hasScroll, "scroll状态存在(中心化动画已初始化)");
-
-        // Reset for potential re-runs
-        s_p7State = 0;
-        s_phase = 70;
-        return;
-    }
-}
-
-// ============================================================================
-// Phase 8: i18n translations verification
-// ============================================================================
-static void testPhase8_i18n() {
-    logBoth("\n--- Phase 8: i18n翻译验证 ---\n");
-
-    // Query Lua for tr() output on key strings
-    std::string r1 = luaExecWait("return fcc.tr('移入回收站')");
-    logBoth("[信息] tr('移入回收站') = '%s'\n", r1.c_str());
-    // In zh_CN, tr() should return the key itself (Chinese fallback)
-    CHECK(!r1.empty() && r1 != "[NO_LUA_BRIDGE]" && r1 != "[TIMEOUT]",
-          "tr('移入回收站')返回非空结果");
-
-    std::string r2 = luaExecWait("return fcc.tr('复制路径')");
-    logBoth("[信息] tr('复制路径') = '%s'\n", r2.c_str());
-    CHECK(!r2.empty(), "tr('复制路径')返回非空结果");
-
-    // Verify add_translation function exists
-    std::string r3 = luaExecWait("return type(fcc.add_translation)");
-    logBoth("[信息] type(fcc.add_translation) = '%s'\n", r3.c_str());
-    CHECK(r3.find("function") != std::string::npos, "fcc.add_translation 函数存在");
-
-    // Verify get_language function exists
-    std::string r4 = luaExecWait("return type(fcc.tr)");
-    logBoth("[信息] type(fcc.tr) = '%s'\n", r4.c_str());
-    CHECK(r4.find("function") != std::string::npos, "fcc.tr 函数存在");
-}
-
-// ============================================================================
-// Phase 7b: 快速切图布料冲击验证（第三版 — 不依赖PostRender）
-//
-// 核心设计：
-//   全部逻辑在 runAutoTest (帧开头) 中执行，不依赖 PostRender。
-//   因为当BUG发生时（showImage阻塞/死锁），PostRender不会被调用。
-//
-//   runAutoTest 在帧开头执行（line 908），此时读到的是上一帧
-//   updateSoftBody (line 1162) 执行后的状态。延迟1帧可接受。
-//
-// 导航序列: 从起始图出发，前后各3张交替切换，100个来回×12步=1200步
-// 每步验证:
-//   1) 图片切换成功 (textureId变化)
-//   2) textureId变化后3帧内clothExpected的图片必须有gpuActive=true
-//   超时 = BUG，报告log+轨迹立即退出
-// ============================================================================
-
-// ── 布料状态轨迹（诊断用） ──
-struct SbTrace {
-    int frame;
-    bool gpuActive;
-    bool awaiting;
-    int countdown;
-    bool active;
-    int particles;
-    bool gpuUploaded;
-    bool hybridMode;
-    bool clothForceDisable;
+struct PixelStats {
+    int totalPixels = 0;
+    int nonZeroPixels = 0;        // alpha>10 的像素
+    float boundingFillRatio = 0;   // 非零像素 / 包围盒面积
+    float bboxMinX, bboxMaxX, bboxMinY, bboxMaxY; // alpha>10 的包围盒
+    float centerX, centerY;       // 亮度质心
+    float aspectRatio = 1.0f;     // bbox 宽/高
+    // 径向密度峰值统计
+    int radialPeakCount = 0;      // 径向亮度剖面的峰数
+    // 填充率: 非零像素在最小外接圆内的占比
+    float circleFillRatio = 0;
+    // 离心率: 1=纯线, 0=圆
+    float eccentricity = 0;
+    // 灰度均值/方差
+    float meanLum = 0;
+    float varLum = 0;
 };
 
-// ── Phase 7b 状态 ──
-static int s_p7bTargetSeq[1200];
-static int s_p7bSeqLen = 0;
-static int s_p7bStep = 0;
-static int s_p7bSubState = 0;      // 0=导航, 1=等待结果
-static int s_p7bFrameCnt = 0;      // 每步内的帧计数
-static int s_p7bCurTarget = -1;
-static intptr_t s_p7bPrevTexId = 0;
-static int s_p7bTexChangedFrame = -1; // textureId变化的帧号
-static SbTrace s_p7bTrace[30];
-static int s_p7bTraceLen = 0;
-static bool s_p7bInited = false;
+// 从 RGBA 像素提取亮度
+static inline float pixelLum(const uint8_t* px) {
+    return (px[0]*0.299f + px[1]*0.587f + px[2]*0.114f) / 255.0f;
+}
 
-// 在 runAutoTest 中调用（帧开头）
-static void testPhase7b_Run() {
-    // ── 子状态0: 初始化或发起新的一步 ──
-    if (s_p7bSubState == 0) {
-        if (!s_p7bInited) {
-            logBoth("\n--- Phase 7b: 快速切图×100来回+布料冲击验证 ---\n");
-            int startIdx = plugins().hostApi()->get_current_file_index();
-            logBoth("[信息] 起始图 idx=%d\n", startIdx);
+static PixelStats analyzePixels(const std::vector<uint8_t>& rgba, int w, int h) {
+    PixelStats s;
+    s.totalPixels = w * h;
+    s.bboxMinX = w; s.bboxMaxX = 0; s.bboxMinY = h; s.bboxMaxY = 0;
 
-            s_p7bSeqLen = 0;
-            for (int rep = 0; rep < 100; rep++) {
-                for (int offset = 1; offset <= 3; offset++) {
-                    s_p7bTargetSeq[s_p7bSeqLen++] = (startIdx + offset) % s_fileCount;
-                    s_p7bTargetSeq[s_p7bSeqLen++] = startIdx;
-                }
-                for (int offset = 1; offset <= 3; offset++) {
-                    s_p7bTargetSeq[s_p7bSeqLen++] = (startIdx - offset + s_fileCount) % s_fileCount;
-                    s_p7bTargetSeq[s_p7bSeqLen++] = startIdx;
-                }
-            }
-            logBoth("[信息] 总共 %d 步导航 (100来回×12步)\n", s_p7bSeqLen);
-            if (!g_config.clothEnabled) {
-                logBoth("[信息] clothEnabled=false, 强制设为true\n");
-                g_config.clothEnabled = true;
-            }
-            s_p7bStep = 0;
-            s_p7bInited = true;
-        }
+    double sumLum = 0, sumX = 0, sumY = 0;
+    int alphaThresh = 10;
 
-        // 全部完成？
-        if (s_p7bStep >= s_p7bSeqLen) {
-            logBoth("[信息] 快速切图 %d 步全部完成, 无BUG复现\n", s_p7bSeqLen);
-            CHECK(true, "快速切图100次布料冲击事件全部正确");
-            s_phase = 8;
-            return;
-        }
-
-        // 发起导航
-        s_p7bCurTarget = s_p7bTargetSeq[s_p7bStep];
-        s_p7bPrevTexId = (intptr_t)g_viewer.textureId;
-        plugins().hostApi()->navigate_to(s_p7bCurTarget);
-        s_p7bFrameCnt = 0;
-        s_p7bTexChangedFrame = -1;
-        s_p7bTraceLen = 0;
-        s_p7bSubState = 1;
-        return;
-    }
-
-    // ── 子状态1: 每帧检测切换结果 ──
-    if (s_p7bSubState == 1) {
-        s_p7bFrameCnt++;
-        SoftBodyDebugState sb = getSoftBodyDebugState();
-
-        // 收集轨迹（前20帧）
-        if (s_p7bTraceLen < 30) {
-            s_p7bTrace[s_p7bTraceLen++] = {
-                s_p7bFrameCnt, sb.gpuActive, sb.awaitingRebuild,
-                sb.deformCountdown, sb.active, sb.particleCount, sb.gpuUploaded,
-                sb.hybridMode, sb.clothForceDisable
-            };
-        }
-
-        intptr_t curTexId = (intptr_t)g_viewer.textureId;
-        bool texChanged = (curTexId != s_p7bPrevTexId);
-
-        // 记录textureId变化的帧
-        if (texChanged && s_p7bTexChangedFrame < 0) {
-            s_p7bTexChangedFrame = s_p7bFrameCnt;
-        }
-
-        // 判断是否有布料（仅「布料」属性线框）
-        bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
-        bool clothActive = (g_viewer.textureId != 0 &&
-                            (g_config.clothEnabled || sb.clothOverride) &&
-                            !sb.clothForceDisable);
-        bool clothExpected = hasCurves || clothActive;
-
-        // 整体超时保护：30帧内必须完成（图片加载+物理恢复）
-        if (s_p7bFrameCnt > 30) {
-            logBoth("[FAIL] step=%d(rep=%d) 整体超时30帧! texChgFrame=%d "
-                    "gpu=%d clothExp=%d tex=%lld→%lld src=%s\n",
-                    s_p7bStep, s_p7bStep / 12, (int)s_p7bTexChangedFrame,
-                    (int)sb.gpuActive, (int)clothExpected,
-                    (long long)s_p7bPrevTexId, (long long)curTexId,
-                    g_viewer.currentSource.c_str());
-            s_phase = 9;
-            return;
-        }
-
-        // textureId还没变 — 等待图片加载
-        if (!texChanged) {
-            // 检查是否在加载中
-            if (!g_viewer.pendingImagePath.empty()) {
-                return; // 异步加载中
-            }
-            // 没在加载但textureId没变，可能是showImage还没执行（deferred）
-            // 或切到同一张图（showImage early-return）
-            // 继续等
-            return;
-        }
-
-        // textureId已变化！
-        // 对于有柔体的图片：变化后最多再等3帧必须有gpuActive=true
-        // 注意：当前读到的是上一帧updateSoftBody后的状态
-        //       textureId变化那帧的updateSoftBody可能已执行了rebuild
-        //       所以从变化帧起算，再等2-3帧足够
-
-        if (clothExpected) {
-            if (sb.gpuActive) {
-                // 冲击事件已发生！通过
-                logBoth("[OK] step=%d(rep=%d) idx=%d texChg@f%d gpu@f%d "
-                        "clothExp=%d(cv=%d) p=%d wait=%d src=%s\n",
-                        s_p7bStep, s_p7bStep / 12, s_p7bCurTarget,
-                        (int)s_p7bTexChangedFrame, s_p7bFrameCnt,
-                        (int)clothExpected, (int)hasCurves,
-                        sb.particleCount, s_p7bFrameCnt,
-                        g_viewer.currentSource.c_str());
-                s_p7bStep++;
-                s_p7bSubState = 0;
-                return;
-            }
-            // gpuActive还是false
-            int framesSinceTexChg = s_p7bFrameCnt - s_p7bTexChangedFrame;
-            if (framesSinceTexChg >= 3) {
-                // BUG！textureId变化后3帧无冲击！
-                std::string fname = g_viewer.currentSource;
-                size_t pos = fname.find_last_of("/\\");
-                if (pos != std::string::npos) fname = fname.substr(pos + 1);
-
-                logBoth("[FAIL] step=%d(rep=%d): GPU_DEAD! texChg@f%d→%d帧无冲击 "
-                        "clothExp=%d(cv=%d,ca=%d,fd=%d) gpu=%d mesh(a=%d,p=%d,hy=%d) "
-                        "await=%d cd=%d gpuUp=%d tex=%lld→%lld src=%s\n",
-                        s_p7bStep, s_p7bStep / 12,
-                        (int)s_p7bTexChangedFrame, framesSinceTexChg,
-                        (int)clothExpected, (int)hasCurves, (int)clothActive,
-                        (int)sb.clothForceDisable,
-                        (int)sb.gpuActive, (int)sb.active, sb.particleCount,
-                        (int)sb.hybridMode,
-                        (int)sb.awaitingRebuild, sb.deformCountdown,
-                        (int)sb.gpuUploaded,
-                        (long long)s_p7bPrevTexId, (long long)curTexId,
-                        fname.c_str());
-
-                logBoth("[FAIL] 状态轨迹:\n");
-                for (int i = 0; i < s_p7bTraceLen; i++) {
-                    auto& t = s_p7bTrace[i];
-                    logBoth("[FAIL]   f=%d gpu=%d await=%d cd=%d active=%d p=%d "
-                            "gpuUp=%d hy=%d fd=%d\n",
-                            t.frame, (int)t.gpuActive, (int)t.awaiting,
-                            t.countdown, (int)t.active, t.particles,
-                            (int)t.gpuUploaded, (int)t.hybridMode,
-                            (int)t.clothForceDisable);
-                }
-                logBoth("[FAIL] === BUG复现！textureId变化后%d帧内无全图布料冲击 ===\n",
-                        framesSinceTexChg);
-                s_phase = 9;
-                return;
-            }
-            // 还在3帧窗口内，继续等
-            return;
-        } else {
-            // 无柔体图片(rigid): gpuActive=false是正常的
-            // 确保至少等了3帧让clothRigid判定生效
-            if (s_p7bFrameCnt - s_p7bTexChangedFrame >= 3) {
-                logBoth("[OK] step=%d(rep=%d) idx=%d rigid texChg@f%d wait=%d src=%s\n",
-                        s_p7bStep, s_p7bStep / 12, s_p7bCurTarget,
-                        (int)s_p7bTexChangedFrame, s_p7bFrameCnt,
-                        g_viewer.currentSource.c_str());
-                s_p7bStep++;
-                s_p7bSubState = 0;
-                return;
-            }
-            return;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const uint8_t* px = &rgba[(y*w+x)*4];
+            if (px[3] < alphaThresh) continue;
+            s.nonZeroPixels++;
+            if (x < s.bboxMinX) s.bboxMinX = x;
+            if (x > s.bboxMaxX) s.bboxMaxX = x;
+            if (y < s.bboxMinY) s.bboxMinY = y;
+            if (y > s.bboxMaxY) s.bboxMaxY = y;
+            float lum = pixelLum(px);
+            sumLum += lum;
+            sumX += (double)x * lum;
+            sumY += (double)y * lum;
         }
     }
+
+    if (s.nonZeroPixels == 0) return s;
+
+    float bw = s.bboxMaxX - s.bboxMinX + 1;
+    float bh = s.bboxMaxY - s.bboxMinY + 1;
+    s.aspectRatio = (bh > 0.1f) ? bw / bh : 1.0f;
+    s.boundingFillRatio = (float)s.nonZeroPixels / (bw * bh + 1e-3f);
+
+    // 质心
+    s.centerX = (float)(sumX / sumLum);
+    s.centerY = (float)(sumY / sumLum);
+
+    // 最小外接圆半径
+    float maxR = 0;
+    for (int y = (int)s.bboxMinY; y <= (int)s.bboxMaxY; y += 2) {
+        for (int x = (int)s.bboxMinX; x <= (int)s.bboxMaxX; x += 2) {
+            const uint8_t* px = &rgba[(y*w+x)*4];
+            if (px[3] < alphaThresh) continue;
+            float dx = x - s.centerX, dy = y - s.centerY;
+            float r = sqrtf(dx*dx + dy*dy);
+            if (r > maxR) maxR = r;
+        }
+    }
+    float circleArea = 3.14159265f * maxR * maxR;
+    s.circleFillRatio = (float)s.nonZeroPixels / (circleArea + 1.0f);
+
+    // 离心率 (基于主成分分析简化: 用包围盒对角线比)
+    float diag = sqrtf(bw*bw + bh*bh);
+    if (diag > 0.1f) {
+        // ecc = sqrt(1 - (短轴/长轴)^2)
+        float major = std::max(bw, bh);
+        float minor = std::min(bw, bh);
+        float ratio = minor / major;
+        s.eccentricity = sqrtf(1.0f - ratio*ratio);
+    }
+
+    s.meanLum = (float)(sumLum / s.nonZeroPixels);
+
+    // 方差
+    double sumSq = 0;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const uint8_t* px = &rgba[(y*w+x)*4];
+            if (px[3] < alphaThresh) continue;
+            float d = pixelLum(px) - s.meanLum;
+            sumSq += d*d;
+        }
+    }
+    s.varLum = (float)(sumSq / s.nonZeroPixels);
+
+    // 径向密度剖面峰数统计
+    // 以质心为中心, 分 20 个等距环, 统计每个环内 alpha>10 的像素占比
+    int nRings = 20;
+    std::vector<float> ringFill(nRings, 0.0f);
+    std::vector<int> ringCount(nRings, 0);
+    for (int y = (int)s.bboxMinY; y <= (int)s.bboxMaxY; y++) {
+        for (int x = (int)s.bboxMinX; x <= (int)s.bboxMaxX; x++) {
+            const uint8_t* px = &rgba[(y*w+x)*4];
+            if (px[3] < alphaThresh) continue;
+            float dx = x - s.centerX, dy = y - s.centerY;
+            float r = sqrtf(dx*dx + dy*dy);
+            int ringIdx = (int)(r / maxR * nRings);
+            if (ringIdx >= nRings) ringIdx = nRings-1;
+            ringFill[ringIdx] += pixelLum(px);
+            ringCount[ringIdx]++;
+        }
+    }
+    // 归一化
+    for (int i = 0; i < nRings; i++) {
+        if (ringCount[i] > 0) ringFill[i] /= ringCount[i];
+    }
+    // 统计峰值数 (局部极大值)
+    int peaks = 0;
+    for (int i = 2; i < nRings-2; i++) {
+        if (ringFill[i] > ringFill[i-1] && ringFill[i] > ringFill[i+1] &&
+            ringFill[i] > 0.02f) {
+            peaks++;
+        }
+    }
+    s.radialPeakCount = peaks;
+
+    return s;
 }
 
 // ============================================================================
-// Phase 9: Summary
+// 阴影分析: 检测横条纹 + 上边界硬度
 // ============================================================================
-static void testPhase9_Summary() {
-    logBoth("\n--- Phase 9: 性能与汇总 ---\n");
+struct ShadowAnalysis {
+    // 逐行平均亮度数组
+    std::vector<float> rowAvgLum;
+    // 上边界 (alpha 从0突变的) 硬度: alpha 梯度最大值
+    float topEdgeGradient = 0;
+    int topEdgeY = -1;
+    // 横条纹: 亮度一阶差分的振荡频率
+    float stripeOscillation = 0;
+    int stripeBandCount = 0;
+    // 亮度剖面最大值/最小值比
+    float lumContrast = 0;
+};
 
-    if (s_frameTimeCount > 0) {
-        double sum = 0, maxFT = 0;
-        for (int i = 0; i < s_frameTimeCount; i++) {
-            sum += s_frameTimes[i];
-            if (s_frameTimes[i] > maxFT) maxFT = s_frameTimes[i];
+static ShadowAnalysis analyzeShadow(const std::vector<uint8_t>& rgba, int w, int h,
+                                     const PixelStats& ps) {
+    ShadowAnalysis sa;
+    int alphaThresh = 10;
+
+    // 逐行平均亮度 (仅统计 alpha>thresh 的像素)
+    sa.rowAvgLum.resize(h, 0.0f);
+    std::vector<float> rowAlpha(h, 0.0f); // 行平均 alpha
+    for (int y = 0; y < h; y++) {
+        double sum = 0; int cnt = 0; double sumA = 0;
+        for (int x = 0; x < w; x++) {
+            const uint8_t* px = &rgba[(y*w+x)*4];
+            if (px[3] < alphaThresh) continue;
+            sum += pixelLum(px);
+            sumA += px[3] / 255.0f;
+            cnt++;
         }
-        double avgFT = sum / s_frameTimeCount * 1000.0;
-        maxFT *= 1000.0;
-        logBoth("[PERF] 平均帧时间: %.1fms, 最大: %.1fms (%d帧采样)\n",
-            avgFT, maxFT, s_frameTimeCount);
-        CHECK(avgFT < 33.0, "平均帧时间<33ms(30fps+)");
-        CHECK(maxFT < 100.0, "最大帧时间<100ms(无卡顿)");
+        if (cnt > 0) {
+            sa.rowAvgLum[y] = (float)(sum / cnt);
+            rowAlpha[y] = (float)(sumA / cnt);
+        }
     }
 
-    double totalTime = (platformGetTime() - s_programStartTime) * 1000.0;
-    logBoth("[PERF] 全流程: %.1fms\n", totalTime);
-    CHECK(totalTime < kHardTimeoutSec * 1000.0, "全流程在超时范围内");
-
-    // Phase 7b BUG复现时强制FAIL（s_phase从70直接跳到9=BUG退出）
-    if (s_phase == 9 && s_p7bInited && s_p7bStep < s_p7bSeqLen) {
-        CHECK(false, "Phase 7b: 快速切图布料冲击BUG已复现(见上方FAIL日志)");
+    // 上边界: 找到 alpha 从 0→有值 的第一个 Y (在 bbox 上界附近)
+    // 测量 alpha 在顶部 10 行内的平均梯度
+    if (ps.bboxMaxY > ps.bboxMinY + 2) {
+        int by = (int)ps.bboxMinY;
+        float maxGrad = 0; int maxGradY = by;
+        for (int y = by; y < std::min(by + 30, h - 1); y++) {
+            float g = fabsf(rowAlpha[y+1] - rowAlpha[y]);
+            if (g > maxGrad) { maxGrad = g; maxGradY = y; }
+        }
+        // 顶边硬度: 理想软边应该多行渐变; 硬边 = 单行最大梯度接近 1.0
+        // 软边度量: alpha 从 10% 到 90% 跨越的行数
+        float alphaRef = 0;
+        // 找区域内最大 alpha 作为参考
+        for (int y = by; y < std::min(by + 50, h); y++) {
+            if (rowAlpha[y] > alphaRef) alphaRef = rowAlpha[y];
+        }
+        if (alphaRef > 0.01f) {
+            float lo = alphaRef * 0.1f, hi = alphaRef * 0.9f;
+            int yLo = -1, yHi = -1;
+            for (int y = by; y < h; y++) {
+                if (yLo < 0 && rowAlpha[y] >= lo) yLo = y;
+                if (yHi < 0 && rowAlpha[y] >= hi) { yHi = y; break; }
+            }
+            if (yLo >= 0 && yHi >= 0) {
+                int transition = yHi - yLo;
+                // 0行=极硬, 10+行=软
+                sa.topEdgeGradient = 1.0f / (transition + 1); // 0~1, 越大越硬
+            } else {
+                sa.topEdgeGradient = 1.0f; // 无渐变=硬
+            }
+        }
+        sa.topEdgeY = maxGradY;
     }
+
+    // 横条纹: 检测行亮度的一阶差分是否有周期性振荡
+    // 在 bbox 内, 计算 rowAvgLum 的一阶差分
+    int by0 = (int)ps.bboxMinY, by1 = (int)ps.bboxMaxY;
+    if (by1 - by0 > 10) {
+        std::vector<float> diff;
+        for (int y = by0 + 1; y <= by1; y++) {
+            diff.push_back(sa.rowAvgLum[y] - sa.rowAvgLum[y-1]);
+        }
+        // 统计符号变化次数 (振荡频率)
+        int signChanges = 0;
+        int zeroThresh = 0; // 差分绝对值阈值
+        for (size_t i = 1; i < diff.size(); i++) {
+            if (fabsf(diff[i]) > 0.005f && fabsf(diff[i-1]) > 0.005f) {
+                if ((diff[i] > 0) != (diff[i-1] > 0)) signChanges++;
+            }
+        }
+        sa.stripeBandCount = signChanges;
+        // 振荡指标 = 符号变化次数 / 亮度跨度 (行数)
+        sa.stripeOscillation = (float)signChanges / (by1 - by0);
+
+        // 亮度对比度
+        float mx = 0, mn = 1.0f;
+        for (int y = by0; y <= by1; y++) {
+            if (sa.rowAvgLum[y] > mx) mx = sa.rowAvgLum[y];
+            if (sa.rowAvgLum[y] > 0 && sa.rowAvgLum[y] < mn) mn = sa.rowAvgLum[y];
+        }
+        sa.lumContrast = (mx > 0.001f) ? (mx - mn) / mx : 0;
+    }
+
+    return sa;
+}
+
+// ============================================================================
+// 云形分类
+// ============================================================================
+enum CloudShape {
+    CLOUD_NORMAL,     // 正常棉花白云: 大团聚合, 边缘不规则, 多峰
+    CLOUD_ELLIPSOID,  // 椭球状云: 高离心率, 单峰, 填充率高
+    CLOUD_RAGGED,     // 乱抹布状: 填充率极低, 形状破碎
+    CLOUD_EMPTY       // 几乎没有粒子
+};
+
+static const char* shapeName(CloudShape s) {
+    switch(s) {
+        case CLOUD_NORMAL:    return "正常棉花白云(大团聚合)";
+        case CLOUD_ELLIPSOID: return "椭球状云(不合格)";
+        case CLOUD_RAGGED:    return "乱抹布状云(不合格)";
+        case CLOUD_EMPTY:     return "空/几乎不可见";
+        default: return "未知";
+    }
+}
+
+static CloudShape classifyShape(const PixelStats& ps) {
+    if (ps.nonZeroPixels < 100) return CLOUD_EMPTY;
+
+    // 椭球: 高填充率 + 低径向峰数(≤1) + 高离心率
+    // 棉花白云应该: 中等填充率(0.4~0.7) + 径向峰数≥2 + 中等离心率
+    // 乱抹布: 填充率<0.3 或 填充率>0.8但峰数=0
+
+    if (ps.radialPeakCount <= 1 && ps.boundingFillRatio > 0.55 && ps.eccentricity < 0.55) {
+        // 太圆太满 = 椭球
+        return CLOUD_ELLIPSOID;
+    }
+    if (ps.radialPeakCount <= 1 && ps.aspectRatio > 1.3f) {
+        // 拉长单峰 = 椭球
+        return CLOUD_ELLIPSOID;
+    }
+    if (ps.boundingFillRatio < 0.25f && ps.radialPeakCount < 2) {
+        // 太稀疏太碎
+        return CLOUD_RAGGED;
+    }
+    if (ps.boundingFillRatio > 0.82f && ps.radialPeakCount < 2) {
+        // 太满太平整 (抹布状实心)
+        return CLOUD_RAGGED;
+    }
+    return CLOUD_NORMAL;
+}
+
+// ============================================================================
+// 像素差异计算 (用于参数敏感性)
+// ============================================================================
+static float pixelDifference(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int w, int h) {
+    long long sum = 0; int cnt = 0;
+    for (int i = 0; i < w*h*4; i += 4) {
+        int da = abs((int)a[i+3] - (int)b[i+3]);
+        int dr = abs((int)a[i] - (int)b[i]);
+        int dg = abs((int)a[i+1] - (int)b[i+1]);
+        int db = abs((int)a[i+2] - (int)b[i+2]);
+        sum += (dr+dg+db)/3 + da;
+        cnt++;
+    }
+    return cnt > 0 ? (float)sum / cnt / 255.0f : 0;
+}
+
+// ============================================================================
+// Phase 1: 渲染默认棉花白云 + 保存BMP
+// ============================================================================
+static std::vector<uint8_t> s_defaultPixels;
+
+static void testPhase1_Render() {
+    logBoth("\n========== Phase 1: 渲染默认棉花白云 ==========\n");
+    logBoth("[信息] type=%d, texIdx=%d (棉花白云), size=200px\n", CLOUD_TYPE, CLOUD_TEXIDX);
+
+    bool ok = renderCloudParticle(s_defaultPixels, RENDER_W, RENDER_H);
+    if (!ok) {
+        logBoth("[FAIL] 无法渲染棉花白云粒子 (g_particleUI 未初始化?)\n");
+        CHECK(false, "棉花白云粒子渲染成功");
+        s_phase = 99;
+        return;
+    }
+
+    // 保存BMP (不覆盖原始 cotton_cloud.bmp, 保存为新文件)
+    std::string bmpPath = testOutDir() + "\\cotton_cloud_rendered.bmp";
+    saveBMP(bmpPath.c_str(), s_defaultPixels.data(), RENDER_W, RENDER_H);
+    logBoth("[信息] BMP已保存: %s\n", bmpPath.c_str());
+
+    // 统计非零像素
+    int nz = 0;
+    for (int i = 0; i < RENDER_W * RENDER_H; i++) {
+        if (s_defaultPixels[i*4+3] > 10) nz++;
+    }
+    logBoth("[信息] 非零像素: %d / %d (%.1f%%)\n", nz, RENDER_W*RENDER_H, 100.0f*nz/(RENDER_W*RENDER_H));
+
+    CHECK(nz > 200, "棉花白云粒子有可见像素 (>200)");
+    s_phase = 2;
+}
+
+// ============================================================================
+// Phase 2: 形状分析
+// ============================================================================
+static void testPhase2_Shape() {
+    logBoth("\n========== Phase 2: 形状分析 ==========\n");
+
+    PixelStats ps = analyzePixels(s_defaultPixels, RENDER_W, RENDER_H);
+
+    logBoth("[形状] 非零像素: %d\n", ps.nonZeroPixels);
+    logBoth("[形状] 包围盒: (%.0f,%.0f)-(%.0f,%.0f)\n", ps.bboxMinX, ps.bboxMinY, ps.bboxMaxX, ps.bboxMaxY);
+    logBoth("[形状] 宽高比(aspectRatio): %.3f\n", ps.aspectRatio);
+    logBoth("[形状] 包围盒填充率: %.3f (理想0.4~0.7)\n", ps.boundingFillRatio);
+    logBoth("[形状] 外接圆填充率: %.3f\n", ps.circleFillRatio);
+    logBoth("[形状] 离心率: %.3f (椭球<0.4, 棉花>0.5)\n", ps.eccentricity);
+    logBoth("[形状] 径向密度峰数: %d (理想≥2, 椭球≤1)\n", ps.radialPeakCount);
+    logBoth("[形状] 亮度均值: %.3f, 方差: %.4f\n", ps.meanLum, ps.varLum);
+
+    CloudShape shape = classifyShape(ps);
+    logBoth("[形状] 分类结果: %s\n", shapeName(shape));
+
+    // CHECK 条目
+    CHECK(shape == CLOUD_NORMAL, "棉花白云形状=正常大团聚合");
+    CHECK(ps.radialPeakCount >= 2, "径向密度多峰(≥2) — 非椭球");
+    CHECK(ps.aspectRatio < 2.5f, "宽高比<2.5 (非拉长椭球)");
+    CHECK(ps.boundingFillRatio > 0.25f && ps.boundingFillRatio < 0.82f, "包围盒填充率适中(0.25~0.82)");
+
+    s_phase = 3;
+}
+
+// ============================================================================
+// Phase 3: 阴影分析
+// ============================================================================
+static void testPhase3_Shadow() {
+    logBoth("\n========== Phase 3: 阴影分析 ==========\n");
+
+    PixelStats ps = analyzePixels(s_defaultPixels, RENDER_W, RENDER_H);
+    ShadowAnalysis sa = analyzeShadow(s_defaultPixels, RENDER_W, RENDER_H, ps);
+
+    logBoth("[阴影] 上边界Y: %d\n", sa.topEdgeY);
+    logBoth("[阴影] 上边界硬度: %.3f (0=软边多行过渡, 1=硬边单行突变)\n", sa.topEdgeGradient);
+    logBoth("[阴影] 横条纹振荡次数: %d\n", sa.stripeBandCount);
+    logBoth("[阴影] 横条纹振荡频率: %.4f (越低越平滑)\n", sa.stripeOscillation);
+    logBoth("[阴影] 亮度对比度: %.3f\n", sa.lumContrast);
+
+    // 打印逐行亮度剖面 (精简: 每10行一条)
+    logBoth("[阴影] 逐行亮度剖面(每10行采样):\n");
+    int by0 = (int)ps.bboxMinY, by1 = (int)ps.bboxMaxY;
+    for (int y = by0; y <= by1; y += 10) {
+        float lum = sa.rowAvgLum[y];
+        // 用ASCII条形图直观显示
+        int barLen = (int)(lum * 50);
+        char bar[60] = {};
+        for (int i = 0; i < barLen && i < 50; i++) bar[i] = '#';
+        bar[barLen] = 0;
+        logBoth("  y=%3d lum=%.3f %s\n", y, lum, bar);
+    }
+
+    CHECK(sa.topEdgeGradient < 0.8f, "上边界软过渡 (硬度<0.8)");
+    CHECK(sa.stripeOscillation < 0.5f, "无严重横条纹 (振荡频率<0.5)");
+    CHECK(sa.stripeBandCount < 15, "横条纹振荡次数<15");
+
+    s_phase = 4;
+}
+
+// ============================================================================
+// Phase 4: 参数敏感性测试
+// ============================================================================
+static void testPhase4_Params() {
+    logBoth("\n========== Phase 4: 参数敏感性测试 ==========\n");
+
+    // 默认参数渲染 (作为基准)
+    float defA = 0.80f, defB = 0.85f, defC = 0.40f; // getDefaultVfx(Steam)
+    std::vector<uint8_t> basePx;
+    bool ok = renderCloudParticleWithParams(basePx, RENDER_W, RENDER_H,
+        defA, defB, defC, 0.0f, 0.0f, 1.0f, 0.0f);
+    if (!ok) { logBoth("[FAIL] 基准渲染失败\n"); s_phase = 5; return; }
+    PixelStats basePs = analyzePixels(basePx, RENDER_W, RENDER_H);
+    logBoth("[基准] 非零像素=%d, 平均亮度=%.3f, 填充率=%.3f\n",
+        basePs.nonZeroPixels, basePs.meanLum, basePs.boundingFillRatio);
+
+    // ── 4a: 密度(vfxA) ──
+    // 期望: vfxA 控制稀薄程度 → vfxA=0.05 几乎不可见, vfxA=1.5 浓密
+    {
+        logBoth("\n--- 4a: 云雾密度(vfxA) ---\n");
+        std::vector<uint8_t> loPx, hiPx;
+        renderCloudParticleWithParams(loPx, RENDER_W, RENDER_H,
+            0.05f, defB, defC, 0,0, 0.0f, 0.0f); // lightStr=0=无光照
+        renderCloudParticleWithParams(hiPx, RENDER_W, RENDER_H,
+            1.5f, defB, defC, 0,0, 0.0f, 0.0f);
+        PixelStats loPs = analyzePixels(loPx, RENDER_W, RENDER_H);
+        PixelStats hiPs = analyzePixels(hiPx, RENDER_W, RENDER_H);
+        float diffLo = pixelDifference(basePx, loPx, RENDER_W, RENDER_H);
+        float diffHi = pixelDifference(basePx, hiPx, RENDER_W, RENDER_H);
+        logBoth("[密度] vfxA=0.05: 非零像素=%d, 平均亮度=%.3f, 与基准差异=%.4f\n",
+            loPs.nonZeroPixels, loPs.meanLum, diffLo);
+        logBoth("[密度] vfxA=1.50: 非零像素=%d, 平均亮度=%.3f, 与基准差异=%.4f\n",
+            hiPs.nonZeroPixels, hiPs.meanLum, diffHi);
+        // 密度应该影响 alpha/可见度, 不应改变包围盒大小
+        float bboxRatio = 1.0f;
+        float baseW = basePs.bboxMaxX - basePs.bboxMinX;
+        float loW = loPs.bboxMaxX - loPs.bboxMinX;
+        if (baseW > 1 && loW > 1) bboxRatio = loW / baseW;
+        logBoth("[密度] vfxA=0.05 vs 0.80 包围盒宽度比: %.3f (理想≈1.0, 不应改变大小)\n", bboxRatio);
+        CHECK(diffLo > 0.01f, "密度vfxA=0.05 与默认有显著差异");
+        CHECK(bboxRatio < 2.0f, "密度参数不改变粒子大小(宽度比<2.0)");
+    }
+
+    // ── 4b: 体积(vfxB) ──
+    // 期望: vfxB 控制厚度/体积 → vfxB=0 薄/少云, vfxB=1.5 厚/大
+    {
+        logBoth("\n--- 4b: 体积(vfxB) ---\n");
+        std::vector<uint8_t> loPx, hiPx;
+        renderCloudParticleWithParams(loPx, RENDER_W, RENDER_H,
+            defA, 0.0f, defC, 0,0, 0.0f, 0.0f);
+        renderCloudParticleWithParams(hiPx, RENDER_W, RENDER_H,
+            defA, 1.5f, defC, 0,0, 0.0f, 0.0f);
+        PixelStats loPs = analyzePixels(loPx, RENDER_W, RENDER_H);
+        PixelStats hiPs = analyzePixels(hiPx, RENDER_W, RENDER_H);
+        float diffLo = pixelDifference(basePx, loPx, RENDER_W, RENDER_H);
+        float diffHi = pixelDifference(basePx, hiPx, RENDER_W, RENDER_H);
+        logBoth("[体积] vfxB=0.00: 非零像素=%d, 平均亮度=%.3f, 与基准差异=%.4f\n",
+            loPs.nonZeroPixels, loPs.meanLum, diffLo);
+        logBoth("[体积] vfxB=1.50: 非零像素=%d, 平均亮度=%.3f, 与基准差异=%.4f\n",
+            hiPs.nonZeroPixels, hiPs.meanLum, diffHi);
+        CHECK(diffLo > 0.01f, "体积vfxB=0.00 与默认有显著差异");
+        // 体积=0 应该显著减少可见云量
+        int loRatio = basePs.nonZeroPixels > 0 ? (loPs.nonZeroPixels * 100 / basePs.nonZeroPixels) : 100;
+        logBoth("[体积] vfxB=0 时非零像素占基准的 %d%% (理想<60%%)\n", loRatio);
+    }
+
+    // ── 4c: 变化速度(vfxC) ──
+    // 期望: vfxC=0 应冻结云内部噪声动画 → t=0 和 t=5 的渲染结果应几乎相同
+    {
+        logBoth("\n--- 4c: 变化速度(vfxC) ---\n");
+        std::vector<uint8_t> t0Px, t5Px_frozen, t5Px_normal;
+        // vfxC=0: 时间不同但应无变化
+        renderCloudParticleWithParams(t0Px, RENDER_W, RENDER_H,
+            defA, defB, 0.0f, 0,0, 0.0f, 0.0f);
+        renderCloudParticleWithParams(t5Px_frozen, RENDER_W, RENDER_H,
+            defA, defB, 0.0f, 0,0, 0.0f, 5.0f);
+        // vfxC=1.5: 时间不同应有明显变化
+        renderCloudParticleWithParams(t5Px_normal, RENDER_W, RENDER_H,
+            defA, defB, 1.5f, 0,0, 0.0f, 5.0f);
+        float frozenDiff = pixelDifference(t0Px, t5Px_frozen, RENDER_W, RENDER_H);
+        float normalDiff_t0_vs_t5 = 0;
+        {
+            std::vector<uint8_t> t0normalPx;
+            renderCloudParticleWithParams(t0normalPx, RENDER_W, RENDER_H,
+                defA, defB, 1.5f, 0,0, 0.0f, 0.0f);
+            normalDiff_t0_vs_t5 = pixelDifference(t0normalPx, t5Px_normal, RENDER_W, RENDER_H);
+        }
+        logBoth("[变化速度] vfxC=0 时 t=0 vs t=5 像素差异: %.6f (理想<0.01=冻结)\n", frozenDiff);
+        logBoth("[变化速度] vfxC=1.5 时 t=0 vs t=5 像素差异: %.6f (应>0.01=有变化)\n", normalDiff_t0_vs_t5);
+        CHECK(frozenDiff < 0.02f, "变化速度vfxC=0 时云内部冻结(差异<0.02)");
+        CHECK(normalDiff_t0_vs_t5 > 0.01f, "变化速度vfxC=1.5 时云内部有变化(差异>0.01)");
+    }
+
+    // ── 4d: 光照方向 ──
+    // 期望: roll=0 vs roll=180 应有不同的高光分布
+    {
+        logBoth("\n--- 4d: 光照方向 ---\n");
+        std::vector<uint8_t> light0Px, light90Px, light180Px;
+        renderCloudParticleWithParams(light0Px, RENDER_W, RENDER_H,
+            defA, defB, defC, 0.0f, 0.0f, 1.0f, 0.0f);   // 正上方
+        renderCloudParticleWithParams(light90Px, RENDER_W, RENDER_H,
+            defA, defB, defC, 90.0f, 90.0f, 1.0f, 0.0f);  // 右侧
+        renderCloudParticleWithParams(light180Px, RENDER_W, RENDER_H,
+            defA, defB, defC, 180.0f, 0.0f, 1.0f, 0.0f);  // 后方
+        float diff0_90 = pixelDifference(light0Px, light90Px, RENDER_W, RENDER_H);
+        float diff0_180 = pixelDifference(light0Px, light180Px, RENDER_W, RENDER_H);
+        logBoth("[光照] roll=0 vs roll=90 像素差异: %.6f\n", diff0_90);
+        logBoth("[光照] roll=0 vs roll=180 像素差异: %.6f\n", diff0_180);
+
+        // 分析: 光照应使左右两侧亮度分布不同
+        PixelStats ps0 = analyzePixels(light0Px, RENDER_W, RENDER_H);
+        // 左右半区亮度对比
+        float leftLum0 = 0, rightLum0 = 0; int leftCnt0=0, rightCnt0=0;
+        for (int y = 0; y < RENDER_H; y++) {
+            for (int x = 0; x < RENDER_W; x++) {
+                const uint8_t* px = &light0Px[(y*RENDER_W+x)*4];
+                if (px[3] < 10) continue;
+                float lum = pixelLum(px);
+                if (x < ps0.centerX) { leftLum0 += lum; leftCnt0++; }
+                else { rightLum0 += lum; rightCnt0++; }
+            }
+        }
+        if (leftCnt0 > 0) leftLum0 /= leftCnt0;
+        if (rightCnt0 > 0) rightLum0 /= rightCnt0;
+        logBoth("[光照] roll=0: 左半区亮度=%.3f, 右半区亮度=%.3f, 差=%.3f\n",
+            leftLum0, rightLum0, fabsf(leftLum0 - rightLum0));
+
+        CHECK(diff0_180 > 0.005f, "光照方向 roll=0 vs 180 有可辨识差异");
+    }
+
+    s_phase = 5;
+}
+
+// ============================================================================
+// Phase 5: 汇总
+// ============================================================================
+static void testPhase5_Summary() {
+    logBoth("\n========== Phase 5: 汇总 ==========\n");
+
+    // 形状分类最终判定
+    PixelStats ps = analyzePixels(s_defaultPixels, RENDER_W, RENDER_H);
+    CloudShape shape = classifyShape(ps);
+
+    logBoth("\n--- 最终分类 ---\n");
+    logBoth("[判定] 棉花白云形状: %s\n", shapeName(shape));
+    logBoth("  径向峰数=%d, 离心率=%.3f, 填充率=%.3f, 宽高比=%.3f\n",
+        ps.radialPeakCount, ps.eccentricity, ps.boundingFillRatio, ps.aspectRatio);
+
+    ShadowAnalysis sa = analyzeShadow(s_defaultPixels, RENDER_W, RENDER_H, ps);
+    logBoth("[判定] 上边界硬度=%.3f, 横条纹振荡频率=%.4f\n",
+        sa.topEdgeGradient, sa.stripeOscillation);
 
     logBoth("\n========== 验收汇总 ==========\n");
     logBoth("[汇总] CHECK PASS=%d FAIL=%d\n", s_pass, s_fail);
@@ -762,12 +711,11 @@ void initTestRunner(bool autoTest) {
     s_autoTest = autoTest;
     if (autoTest) {
         s_programStartTime = platformGetTime();
-        std::string logPath = testOutDir() + "\\explorer_test_report.txt";
+        std::string logPath = testOutDir() + "\\cotton_cloud_test_report.txt";
         s_logf = fopen(logPath.c_str(), "w");
-        logBoth("\n========== explorer.lua v9 需求验收 (硬超时 %.0fs) ==========\n", kHardTimeoutSec);
-        logBoth("[信息] 测试目录: %s\n", TEST_DIR);
+        logBoth("\n========== 棉花白云粒子质量分析 (硬超时 %.0fs) ==========\n", kHardTimeoutSec);
+        logBoth("[信息] 渲染尺寸: %dx%d\n", RENDER_W, RENDER_H);
         logBoth("[信息] 报告文件: %s\n", logPath.c_str());
-        initLuaBridge();
     }
 }
 
@@ -780,68 +728,52 @@ void runAutoTest(double curTime) {
         forceExitWrapper(s_fail == 0 && s_pass > 0 ? 0 : 2);
     }
 
+    // Phase 0: 等待粒子系统初始化
     if (s_phase == 0) {
-        if (!g_viewer.dimsLoaded) {
-            if (curTime - s_programStartTime > 5.0) {
-                CHECK(false, "fcc初始化超时");
+        if (!particles::g_particleUI || !particles::g_particleUI->isActive()) {
+            // 尝试触发初始化 — 粒子系统在主循环中自动初始化
+            if (curTime - s_programStartTime > 10.0) {
+                logBoth("[FAIL] 粒子系统初始化超时\n");
+                CHECK(false, "粒子系统初始化");
                 forceExitWrapper(1);
             }
             return;
         }
-        logBoth("[信息] fcc已初始化\n");
-        s_phase = 1;
-        return;
-    }
-
-    if (s_phase == 1) { testPhase1_Files(); s_phase = 2; return; }
-    if (s_phase == 2) { testPhase2_Keybinds(); s_phase = 3; return; }
-    if (s_phase == 3) { testPhase3_Trigger(); s_phase = 4; return; }
-    if (s_phase == 4) return;  // handled by post-render
-    if (s_phase == 5) return;  // handled by post-render
-
-    if (s_phase == 6) {
-        static int waitFrames = 0;
-        waitFrames++;
-        if (waitFrames >= 120) { // ~2s for thumbnails
-            testPhase6_LuaState();
-            s_phase = 7;
+        // 还需要确保粒子系统 ready
+        if (particles::g_particleSystem && particles::g_particleSystem->isReady()) {
+            logBoth("[信息] 粒子系统已就绪\n");
+            s_phase = 1;
+        } else {
+            if (curTime - s_programStartTime > 10.0) {
+                logBoth("[FAIL] g_particleSystem 未就绪\n");
+                CHECK(false, "g_particleSystem isReady");
+                forceExitWrapper(1);
+            }
         }
         return;
     }
 
-    if (s_phase == 7) { testPhase7_Navigation(); return; }  // phase advances internally
-
-    // Phase 7b: 快速切图布料冲击验证（全部在runAutoTest中执行）
-    if (s_phase == 70) {
-        testPhase7b_Run();
-        return;
-    }
-
-    if (s_phase == 8) { testPhase8_i18n(); s_phase = 9; return; }
-
-    if (s_phase == 9) {
+    if (s_phase == 1) { testPhase1_Render(); return; }
+    if (s_phase == 2) { testPhase2_Shape(); return; }
+    if (s_phase == 3) { testPhase3_Shadow(); return; }
+    if (s_phase == 4) { testPhase4_Params(); return; }
+    if (s_phase == 5) {
         static int summaryWait = 0;
         summaryWait++;
         if (summaryWait >= 3) {
-            testPhase9_Summary();
+            testPhase5_Summary();
             s_phase = 10;
         }
         return;
     }
+    if (s_phase == 99) {
+        logBoth("\n========== 早期终止 (渲染失败) ==========\n");
+        logBoth("[汇总] CHECK PASS=%d FAIL=%d\n", s_pass, s_fail);
+        forceExitWrapper(s_fail == 0 ? 0 : 1);
+    }
 }
 
-// ============================================================================
-// Post-render test driver (RENDER thread)
-// ============================================================================
 void runAutoTestPostRender(double curTime) {
     (void)curTime;
-    if (!s_autoTest) return;
-
-    if (s_phase == 4) {
-        if (testPhase4_FrameCheck(curTime)) {
-            testPhase5_TransparencyAndRender();
-            s_phase = 6;
-        }
-        return;
-    }
+    // 不需要 post-render (所有测试都在主线程帧开头同步执行)
 }

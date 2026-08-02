@@ -197,6 +197,19 @@ public:
                                       int type, int texIdx, float hue, float lit, float size);
     double lastSingleParticleGpuMs() const { return lastSingleParticleGpuMs_; }
 
+    // === auto-test 参数override (在 renderSingleParticleToPixels 之前设置) ===
+    // 设置后, inject 之后 renderOnly 之前会覆盖 typeVfx / lightDir / envTime
+    void setTestVfx(float a, float b, float c) { testVfxA_ = a; testVfxB_ = b; testVfxC_ = c; }
+    void setTestLight(float roll, float pitch, float str) { testLightRoll_ = roll; testLightPitch_ = pitch; testLightStr_ = str; }
+    void setTestTime(float t) { testEnvTime_ = t; }
+    void clearTestOverrides() {
+        testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
+        testLightRoll_ = -999.0f; testLightPitch_ = -999.0f; testLightStr_ = -1.0f;
+        testEnvTime_ = -1.0f;
+        testSeed_ = -1;
+    }
+    void setTestSeed(int seed) { testSeed_ = seed; }
+
     // 测试接口: 清除所有发射器 (用于auto-test)
     void clearAllEmitters() { clearAllSlotEmitters(); }
     // 测试接口: 模拟UI面板自定义类型按钮点击 (与renderUI中按钮点击逻辑完全一致)
@@ -278,6 +291,12 @@ private:
     float lightDirRoll_ = 0.0f;   // 光照方向旋转 (度, 0-360)
     float lightDirPitch_ = 0.0f;  // 光照俯仰 (度, 0-360)
     float lightDirStr_ = 1.0f;    // 光照强度: 0=关, 1=默认, 2=强
+
+    // === auto-test 参数 override ===
+    float testVfxA_ = -1.0f, testVfxB_ = -1.0f, testVfxC_ = -1.0f;
+    float testLightRoll_ = -999.0f, testLightPitch_ = -999.0f, testLightStr_ = -1.0f;
+    float testEnvTime_ = -1.0f;
+    int testSeed_ = -1;
 
     // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
     bool pendingKillAll_ = false;  // 需要killAllParticles

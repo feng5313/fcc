@@ -2969,7 +2969,24 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
     }
 
     // 注入单个粒子到SSBO (清零+写1个粒子)
+    g_particleSystem->setTestSeed(testSeed_);
     g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size);
+
+    // === auto-test 参数 override: inject 之后、renderOnly 之前 ===
+    if (testVfxA_ >= 0.0f || testVfxB_ >= 0.0f || testVfxC_ >= 0.0f) {
+        float curA, curB, curC;
+        getDefaultVfx((ParticleType)type, curA, curB, curC);
+        g_particleSystem->setTypeVfxForTest(type,
+            testVfxA_ >= 0.0f ? testVfxA_ : curA,
+            testVfxB_ >= 0.0f ? testVfxB_ : curB,
+            testVfxC_ >= 0.0f ? testVfxC_ : curC);
+    }
+    if (testLightRoll_ >= -360.0f && testLightRoll_ != -999.0f) {
+        g_particleSystem->setLightDir(testLightRoll_, testLightPitch_, testLightStr_);
+    }
+    if (testEnvTime_ >= 0.0f) {
+        g_particleSystem->setEnvTimeForTest(testEnvTime_);
+    }
 
     // 计时纯 GPU 渲染: 多次提交摊销 glFinish 同步开销, 得到稳态帧耗时
     LARGE_INTEGER fre, t0, t1;
@@ -3002,7 +3019,25 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
     glClear(GL_COLOR_BUFFER_BIT);
     g_particleSystem->setScreenSize(w, h);
     screenW_ = w; screenH_ = h;
+    g_particleSystem->setTestSeed(testSeed_);
     g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size);
+
+    // === auto-test 参数 override (OpenGL 路径) ===
+    if (testVfxA_ >= 0.0f || testVfxB_ >= 0.0f || testVfxC_ >= 0.0f) {
+        float curA, curB, curC;
+        getDefaultVfx((ParticleType)type, curA, curB, curC);
+        g_particleSystem->setTypeVfxForTest(type,
+            testVfxA_ >= 0.0f ? testVfxA_ : curA,
+            testVfxB_ >= 0.0f ? testVfxB_ : curB,
+            testVfxC_ >= 0.0f ? testVfxC_ : curC);
+    }
+    if (testLightRoll_ >= -360.0f && testLightRoll_ != -999.0f) {
+        g_particleSystem->setLightDir(testLightRoll_, testLightPitch_, testLightStr_);
+    }
+    if (testEnvTime_ >= 0.0f) {
+        g_particleSystem->setEnvTimeForTest(testEnvTime_);
+    }
+
     g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, 0x80E1, GL_UNSIGNED_BYTE, pixelBuffer); // GL_BGRA

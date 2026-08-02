@@ -2103,7 +2103,7 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
         case 15: shapeParam = 1.0f; break; // Ripple impact
     }
     particle[12] = 0.0f;      // pitchVel = 0
-    particle[13] = (float)(rand() % 100000); // seed — 随机化, 避免每次效果相同
+    particle[13] = (testSeed_ >= 0) ? (float)testSeed_ : (float)(rand() % 100000); // seed — auto-test固定/运行时随机
     particle[14] = shapeParam; // shapeParam (aspect/flatness)
     particle[15] = 0.0f;      // yawVel
     // hue 编码小数部分为饱和度 (与发射路径一致)

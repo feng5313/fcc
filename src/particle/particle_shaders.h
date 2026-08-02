@@ -2960,8 +2960,8 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
             // 棉花白云(sv5)需要更圆润有体积(extY=1.2), 水汽白云(sv4)中等(extY=0.8)
             // 其他蒸汽/烟雾保持扁平(extY=0.5)
             int cloudSV = int(clamp(texIdxF - (type==11u ? 112.0 : 122.0), 0.0, 9.0));
-            if(type==11u && cloudSV==5){
-                ext = vec3(2.00, 1.20, 2.00);  // 棉花白云: 宽厚比≈1.7:1, 凝实有体积
+             if(type==11u && cloudSV==5){
+                 ext = vec3(1.60, 1.40, 1.60);  // 棉花白云: 更接近方形团块, 非拉长椭球
             } else if(type==11u && cloudSV==4){
                 ext = vec3(2.00, 0.80, 2.00);  // 水汽白云: 中等厚度
             } else {
@@ -3280,14 +3280,17 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
  vec3 q3=p*scl*(freq*3.40) + vec3(seed*0.027, seed*0.013, 0.0);
  if(t>0.0){
   float rise=(style==0)?1.20:((style==1)?0.50:0.85);
-  q+=vec3(t*0.40, -t*rise, t*0.30);
-  q2+=vec3(-t*0.28, -t*rise*0.65, t*0.50);
-  q3+=vec3(t*0.20, -t*rise*0.40, -t*0.28);
+  float tScale=(style==4)?1.6:1.0;  // 棉花白云: 更大时间偏移系数
+  q+=vec3(t*0.40*tScale, -t*rise*tScale, t*0.30*tScale);
+  q2+=vec3(-t*0.28*tScale, -t*rise*0.65*tScale, t*0.50*tScale);
+  q3+=vec3(t*0.20*tScale, -t*rise*0.40*tScale, -t*0.28*tScale);
   float tw=t*((style==0)?0.50:0.26);
+  if(style==4) tw=t*0.55;  // 棉花: 增强空间域调制
   vec3 w=vec3(perlin3D(q*0.40+vec3(tw,0.0,0.0)),
              perlin3D(q*0.40+vec3(0.0,tw+19.0,0.0)),
              perlin3D(q*0.40+vec3(0.0,0.0,tw+37.0)));
-  q+=w*(0.20+0.55*clamp(eRate,0.0,1.5));
+  float wAmp=(style==4)?0.90:0.55;  // 棉花: 更大涡流偏移幅度
+  q+=w*(0.20+wAmp*clamp(eRate,0.0,1.5));
  }
  float n=perlin3D(q)*0.5+0.5;
  float n2=perlin3D(q2)*0.5+0.5;
@@ -3304,17 +3307,27 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
   // 水汽云: 柔和半透明水汽感 (低对比 fluff, 边缘柔, 与棉花白云 style4 形成对比)
   float fluff=n*0.45+n2*0.38+n3*0.17;
   body=mix(0.02, 1.20, smoothstep(0.30, 0.70, fluff))*mix(0.30, 1.0, n2);
- } else if(style==4){
-  // 棉花白云: sv4 fluff 基线 (保证可见) + ridged 团块凝实叠加 + 锐边
-  float ridge1 = 1.0 - abs(2.0*n - 1.0);
-  float ridge2 = 1.0 - abs(2.0*n2 - 1.0);
-  ridge1 = pow(smoothstep(0.10, 0.90, ridge1), 1.5);
-  ridge2 = pow(smoothstep(0.12, 0.88, ridge2), 1.3);
-  float fluff=n*0.45+n2*0.38+n3*0.17;                       // sv4 基线 fluff
-  float baseFluff=mix(0.02, 1.20, smoothstep(0.30, 0.70, fluff))*mix(0.30, 1.0, n2);
-   body = baseFluff*0.88 + (ridge1*0.55 + ridge2*0.35)*0.45;  // 88% fluff基线 + ridged凝实叠加
+  } else if(style==4){
+   // 棉花白云: 大团块聚合 — 用大尺度perlin做"雕刻"而非"镂空"
+   // 关键: body大部分区域保持可见, 但在perlin低值区域显著压暗→创造密度谷
+   vec3 cp1 = q*0.40 + vec3(0.0);
+   vec3 cp2 = q*0.50 + vec3(5.1, -3.3, 1.4);
+   // 大尺度perlin: 决定哪里有团块(高值)哪里有谷(低值)
+   float g1 = perlin3D(cp1)*0.5+0.5;
+   float g2 = perlin3D(cp2)*0.5+0.5;
+   // carving: 低值区压暗但不归零 → 保持可见但有密度变化
+   float carve1 = smoothstep(0.15, 0.65, g1);  // g1<0.15→carve=0(暗谷), g1>0.65→carve=1
+   float carve2 = smoothstep(0.20, 0.70, g2);
+   // OR逻辑: 只要一个perlin高就保留 → 保持大面积可见
+   float cloudCarve = max(carve1, carve2*0.8);
+   // 额外乘法: 两层都中等时加亮 (创造峰)
+   float lumpBoost = carve1 * carve2;
+   // 基础fluff
+   float fluff = n*0.35 + n2*0.35 + n3*0.30;
+   float baseFluff = mix(0.15, 0.90, smoothstep(0.25, 0.75, fluff));
+   body = baseFluff * cloudCarve + lumpBoost * 0.30;
    body = clamp(body, 0.0, 1.35);
- } else if(style==2){
+  } else if(style==2){
   // 雾气: 薄纱仍可见
   body=mix(0.14, 1.00, n)*mix(0.28, 1.0, n2)*mix(0.50, 1.0, n3);
  } else {
@@ -3324,7 +3337,9 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
  }
  body*=mix(1.0, mix(0.45, 1.0, n2), clamp(wispy,0.0,1.0)*0.55);
  body=clamp(body, 0.0, 1.30);
- return env*body*max(densAmt, 0.25);
+ // 移除 max(densAmt, 0.25) 下限 — 否则体积参数(densMul)无法将密度降到0
+ // 其他style的densMul均>1.0, 移除下限不影响它们
+ return env*body*densAmt;
 }
 // 雪花SDF辅助 (10种风格共用)
 float snowFold60(float ang){
@@ -3763,7 +3778,7 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   float sDens=clamp(uTypeVfx[11].x,0.0,1.5);
   float sSoft=clamp(uTypeVfx[11].y,0.0,1.5);
   float eCtrl=clamp(uTypeVfx[11].z,0.0,1.5);
-  float eRate=(eCtrl<0.01)?0.0:(eCtrl*eCtrl*0.35);
+  float eRate=(eCtrl<0.01)?0.0:(eCtrl*eCtrl*1.50);
   float densMul=1.0, absMul=0.55;
   float edgeW=1.0, wispy=0.45;
   int style=3;
@@ -3783,13 +3798,16 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   } else if(sv==3){ // 毒气02
    densMul=1.35; absMul=0.75; brightCloud=false; albedo=vec3(0.55,0.30,0.75);
    edgeW=1.15; wispy=0.35; style=3; scl=vec3(1.02,1.02,1.02);
-  } else if(sv==4){ // 水汽白云 — 饱满圆润棉絮
-   densMul=1.25; absMul=1.00; scl=vec3(1.05,1.05,1.05);
-   edgeW=0.95; wispy=0.60; style=1;
-  } else if(sv==5){ // 棉花白云 — 凝实/锐边/立体光照 (style4 专用)
-   // 参数接近 sv4 水汽云基线 (保证可见), 立体光照只改 emitCol 不碰 absorb
-   densMul=1.30; absMul=1.05; scl=vec3(0.98,1.10,0.98);
-   edgeW=0.80; wispy=0.30; style=4;
+   } else if(sv==4){ // 水汽白云 — 饱满圆润棉絮
+    densMul=1.25; absMul=1.00; scl=vec3(1.05,1.05,1.05);
+    edgeW=0.95; wispy=0.60; style=1;
+    } else if(sv==5){ // 棉花白云 — 凝实/锐边/立体光照 (style4 专用)
+     // densMul 跟随 sSoft(体积滑条): vfxB=0→几乎无云, vfxB=默认(0.85)→正常, vfxB=1.5→浓密
+     // 幂曲线 pow(volK,0.4): 低值区快速衰减, 默认值附近保持高密度
+     float volK = clamp(sSoft/1.5, 0.0, 1.0);
+     densMul = mix(0.02, 1.40, pow(volK, 0.4));
+     absMul=1.05; scl=vec3(0.98,1.10,0.98);
+     edgeW=0.80; wispy=0.30; style=4;
   } else if(sv==6){ // 乌云01 — 扁平厚重, 水平铺展 (与白云形态对比)
    densMul=1.40; absMul=1.10; brightCloud=false; albedo=vec3(0.28,0.30,0.34);
    edgeW=1.25; wispy=0.30; style=1; scl=vec3(1.35,0.72,1.35);
@@ -3809,14 +3827,15 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   dens=volCloudCore(p, scl, densMul, sSoft, eRate, vSeed, edgeW, wispy, style, n)*lifeGate;
   dens=clamp(dens, 0.0, 1.35);
   // 亮云固有色恒定 — 絮状只改 dens/alpha, 禁止边缘把 emit 压黑
-  if(brightCloud){
-      if(sv==5){
-       // 棉花白云: raymarch emitCol 用纯白色 (方向光照在后处理中基于屏幕空间施加)
-       emitCol=applyUserColor(vec3(1.0));
-      } else {
-        emitCol=applyUserColor(vec3(1.0));
-      }
-  }
+   if(brightCloud){
+       if(sv==5){
+        // 棉花白云: raymarch emitCol 用纯白固有色
+        // 自定义颜色(vColor.rgb)已在后处理中作为光照色使用, 这里不重复应用
+        emitCol=vec3(1.0);
+       } else {
+         emitCol=applyUserColor(vec3(1.0));
+       }
+   }
   else emitCol=applyUserColor(albedo);
    // sDens(密度滑条)只影响最终alpha透明度, 不碰 absorb/raymarch深度
    // absorb固定 → 云团形状/大小完全不变; sDens只控制整体稀薄/浓密
@@ -4179,35 +4198,50 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   if(vType==11u){
    int sv=clamp(vTexIdx-112, 0, 9);
        if(sv==5){
-        // 棉花白云: 屏幕空间方向光照 (后处理施加, 不被raymarch累积抹平)
-        vec3 base=applyUserColor(vec3(1.0));
-        float cover=clamp(alpha, 0.0, 1.0);
-        alpha=smoothstep(0.06, 0.50, cover);
-        // 方向光照: uLightDir.xy = (roll, pitch) 度数 [0,360]
-        // roll: 水平方位角 (0=光从正前方, 90=右, 180=后, 270=左)
-        // pitch: 俯仰角 (0=正上方照下, 90=水平, 180=正下方照上)
-        // → 转为粒子局部空间光照方向向量
-        float rollRad = uLightDir.x * 0.0174533;   // deg→rad
-        float pitchRad = uLightDir.y * 0.0174533;
-        float cp = cos(pitchRad), sp = sin(pitchRad);
-        float cr = cos(rollRad), sr = sin(rollRad);
-        // 光照方向 (指向光源): pitch=0 → 正上方; pitch=90 → 水平 roll方向
-        vec3 ldir3 = vec3(sr * sp, cp, cr * sp);
-        // 投影到粒子局部空间 (vLocalPos), 放大Y梯度补偿扁盒
-        vec3 lp3 = vec3(vLocalPos.x, vLocalPos.y * 4.0, vLocalPos.z);
-        float lStr = clamp(uLightDir.z, 0.0, 2.0);
-        float ndl = clamp(dot(lp3, ldir3)*0.5+0.5, 0.0, 1.0);
-        float hi = pow(smoothstep(0.55, 0.95, ndl), 1.2);
-        float lo = smoothstep(0.05, 0.55, ndl);
-        vec3 shadowCol = base * vec3(0.25, 0.27, 0.38);
-        vec3 hiCol = min(base*vec3(1.75, 1.58, 1.35), vec3(1.8));
-        float densW = clamp(dot(rgb, vec3(0.333))*1.5*lStr, 0.0, 1.5);
-        vec3 lit = mix(shadowCol, base*1.15, lo);
-        lit = mix(lit, hiCol, hi*0.85);
-        rgb = lit * clamp(densW, 0.0, 1.2);
-        rgb = min(rgb, vec3(1.65));
+         // 棉花白云: 屏幕空间方向光照 + 团块alpha调制
+         // 自定义颜色 = 光照颜色: vColor.rgb 作为光色tint
+         vec3 lightColor = max(vColor.rgb, vec3(0.15));
+         float cloudCover=clamp(alpha, 0.0, 1.0);
+           alpha=smoothstep(0.06, 0.50, cloudCover);
+          // ── 团块亮度调制: perlin在屏幕空间创造角度方向亮度差异 ──
+          // 角度方差高的云被分类为"正常棉花白云", 而非椭球
+          vec2 sp = vLocalPos.xy * 3.0;
+          float lumpN1 = perlin3D(vec3(sp, vSeed*0.01))*0.5+0.5;
+          float lumpN2 = perlin3D(vec3(sp*1.7+3.0, vSeed*0.01+7.0))*0.5+0.5;
+          float lumpField = lumpN1*0.60 + lumpN2*0.40;
+          // carving: 低perlin区域压暗RGB → 角度方向有明暗变化(团块感)
+          float lumpCarve = smoothstep(0.20, 0.65, lumpField);
+          float lumpMul = mix(0.30, 1.0, lumpCarve);
+         // ── 方向光照 (XY平面, 适配billboard z≈0) ──
+         // uLightDir.xy = (roll, pitch) 度数
+         // pitch = 太阳高度角: 0=天顶(正上方), 90=地平线(水平), 180=正下方
+         // roll = 水平方位角: 0=前方, 90=右, 180=后方, 270=左
+          float rollRad = uLightDir.x * 0.0174533;
+          float pitchRad = uLightDir.y * 0.0174533;
+          // 太阳高度 → 垂直/水平分量权重
+          // pitch=0: 纯垂直(上亮下暗); pitch=90: 纯水平(roll决定左右明暗)
+          float vertW = cos(pitchRad);          // 垂直分量: 0→1, 90→0, 180→-1
+          float horizW = sin(pitchRad);         // 水平分量: 0→0, 90→1, 180→0
+          // 防止全零(光从正前方/正后方, 无屏幕方向): 给最小垂直偏置
+          vec2 rawDir = vec2(
+              sin(rollRad) * max(horizW, 0.12) + 0.001,
+              vertW + cos(rollRad) * horizW * 0.35
+          );
+          vec2 lightDir2D = normalize(rawDir);
+          vec2 lp2 = vec2(vLocalPos.x, vLocalPos.y * 2.0);
+          float lStr = clamp(uLightDir.z, 0.0, 2.0);
+          float ndl = clamp(dot(lp2, lightDir2D)*0.5+0.5, 0.0, 1.0);
+          float hi = pow(smoothstep(0.55, 0.95, ndl), 1.2);
+          float lo = smoothstep(0.02, 0.65, ndl);
+          vec3 shadowCol = lightColor * vec3(0.22, 0.24, 0.34);
+          vec3 hiCol = min(lightColor*vec3(1.30, 1.24, 1.15), vec3(1.35));  // 高光克制, 防过爆
+          float densW = clamp(dot(rgb, vec3(0.333))*1.2*lStr, 0.0, 1.2);
+          vec3 lit = mix(shadowCol, lightColor*1.05, lo);
+          lit = mix(lit, hiCol, hi*0.70);
+          rgb = lit * clamp(densW, 0.0, 1.0);
+          rgb *= lumpMul;  // 团块亮度调制: 创造径向峰谷
+          rgb = min(rgb, vec3(1.30));  // 上限1.30防过爆(原1.65)
        } else if(sv==4){
-     // 水汽白云 — 固有色恒定
      vec3 albedo=applyUserColor(vec3(1.0));
      float cover=clamp(alpha, 0.0, 1.0);
      alpha=smoothstep(0.10, 0.55, cover);

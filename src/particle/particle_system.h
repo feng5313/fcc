@@ -333,6 +333,16 @@ public:
     // 棉花白云光照方向
     void setLightDir(float roll, float pitch, float strength) { lightDirRoll_ = roll; lightDirPitch_ = pitch; lightDirStr_ = strength; }
 
+    // === auto-test 专用: 覆盖 typeVfx (在 injectSingleParticle 之后、renderOnly 之前调用) ===
+    void setTypeVfxForTest(int typeIdx, float a, float b, float c) {
+        if (typeIdx >= 0 && typeIdx < 16) {
+            typeVfx_[typeIdx][0] = a; typeVfx_[typeIdx][1] = b; typeVfx_[typeIdx][2] = c;
+        }
+    }
+    void setEnvTimeForTest(float t) { env_.time = t; }
+    // 固定种子 (测试用): -1=随机(默认), >=0=固定种子
+    void setTestSeed(int seed) { testSeed_ = seed; }
+
     // 获取particleSSBO句柄 (供test_runner直接读回粒子数据)
     uint32_t getParticleSSBO() const;
 
@@ -459,6 +469,7 @@ private:
     float lightDirStr_ = 1.0f;    // 0=无方向光照, 1=默认, 2=强
     // 本帧需要绘制的粒子类型位掩码 (bit t = type t). 跳过无发射器/无存活的类型, 避免满池×全类型拖垮FPS
     uint32_t drawTypeMask_ = 0xFFFFFFFFu;
+    int testSeed_ = -1; // auto-test固定种子: -1=随机, >=0=固定
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();
