@@ -362,7 +362,7 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 28;
+static constexpr int kShaderGen = 29;
 
 // 轨迹平滑 / 落点 — 图片 UV 空间
 float s_smU = -1, s_smV = -1;
@@ -640,8 +640,14 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
                         kind[2] == 's' && kind[3] == 's');
 
-    // 透视高度衰减已在渲染着色器中实现 (offset *= hCoef)
-    // 此处不再衰减 strength: 渲染法线归一化会抹掉 strength 差异
+    // 透视高度衰减: 触发点越高(顶部 v→0) 半径和强度越小
+    // 系数 = 1 - (透视特效 * 高度), 高度 = 1 - v ∈ [0,1]
+    const float p = (std::max)(0.0f, (std::min)(1.0f, s_perspective));
+    const float height = 1.0f - iv;
+    float hCoef = 1.0f - p * height;
+    if (hCoef < 0.1f) hCoef = 0.1f;  // 不完全归零: 避免视觉断层
+    radiusPx *= hCoef;
+    strength *= hCoef;
 
     float L = (std::max)(dw, dh);
     float radiusUV = radiusPx / L;
@@ -659,11 +665,11 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     if (!quiet) {
         diagLog(
             "DROP %s iuv=(%.4f,%.4f) hf=(%.4f,%.4f) "
-            "p=%.2f hCoef=%.3f rXY=(%.5f,%.5f) "
+            "rXY=(%.5f,%.5f) "
             "rPx=%.1f str=%.4f\n",
             kind ? kind : "?",
             iu, iv, cb.dropUV[0], cb.dropUV[1],
-            p, hCoef, cb.radiusX, cb.radiusY,
+            cb.radiusX, cb.radiusY,
             radiusPx, strength);
     }
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psDrop,
