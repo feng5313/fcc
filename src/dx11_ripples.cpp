@@ -175,12 +175,25 @@ float4 main(PS_IN i) : SV_Target {
     float4 info = tex.Sample(samp, i.uv);
     float2 dx = float2(delta.x, 0);
     float2 dy = float2(0, delta.y);
-    float average = (
+
+    // 9-point isotropic stencil (Mehrstellenverfahren):
+    //   cardinal(N,S,E,W) weight 4/20=0.20 each; diagonal(NE,NW,SE,SW) weight 1/20=0.05 each
+    //   总和 4×0.20 + 4×0.05 = 1.0 → 正确归一化
+    //   对角采样打破方形网格各向异性 → 点脉冲也呈圆形扩散 (非菱形/棋盘)
+    float cardinal = (
         tex.Sample(samp, i.uv - dx).r +
         tex.Sample(samp, i.uv - dy).r +
         tex.Sample(samp, i.uv + dx).r +
         tex.Sample(samp, i.uv + dy).r
-    ) * 0.25;
+    );
+    float diagonal = (
+        tex.Sample(samp, i.uv - dx - dy).r +
+        tex.Sample(samp, i.uv + dx - dy).r +
+        tex.Sample(samp, i.uv - dx + dy).r +
+        tex.Sample(samp, i.uv + dx + dy).r
+    );
+    float average = (4.0 * cardinal + diagonal) / 20.0;
+
     info.g += (average - info.r) * 2.0;
     info.g *= damp;
     info.r += info.g;
@@ -336,7 +349,7 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 23;
+static constexpr int kShaderGen = 24;
 
 // 轨迹平滑 / 落点 — 图片 UV 空间
 float s_smU = -1, s_smV = -1;
@@ -625,10 +638,14 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     strength *= hCoef;
 
     float L = (std::max)(dw, dh);
-    const float radiusUV = radiusPx / L;
+    float radiusUV = radiusPx / L;
     CBDrop cb = {};
     imageUVToHf(iu, iv, dw, dh, s_perspective, cb.dropUV[0], cb.dropUV[1]);
     // 圆形落点: 仿真各向异性传播会自然把波纹拉伸成 8:1 椭圆
+    // 最小texel半径: 防止亚像素点脉冲 (音乐/雨丝小落点 < 1 texel → 棋盘纹)
+    // 保证初始波形覆盖≥2 texel → 平滑圆形而非单texel激活
+    const float minRadiusUV = 2.0f / (float)s_res;
+    if (radiusUV < minRadiusUV) radiusUV = minRadiusUV;
     cb.radiusX = radiusUV;
     cb.radiusY = radiusUV;
     cb.strength = strength;
