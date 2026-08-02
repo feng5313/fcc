@@ -469,7 +469,7 @@ bool ensureHeight(int res) {
         td.Width = td.Height = (UINT)res;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; // 半精度: 高度场不需要32位精度, 带宽减半
+        td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; // 32位精度: 波纹衰减需要高精度, 16F在低值区精度不足导致闪退
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -484,7 +484,7 @@ bool ensureHeight(int res) {
         td.Width = td.Height = (UINT)res;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_STAGING;
         td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -501,22 +501,13 @@ void logGpuPeak(float expectX, float expectY, float elW, float elH, float expect
     g_dx11.context->CopyResource(s_heightStaging, s_heightTex[s_read]);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(g_dx11.context->Map(s_heightStaging, 0, D3D11_MAP_READ, 0, &mapped))) return;
-    // 高度场是 R16G16B16A16_FLOAT; 每像素8字节, R=偏移0的half
+    // 高度场是 R32G32B32A32_FLOAT; 每像素16字节
     int bestX = 0, bestY = 0;
     float best = -1e30f;
     for (int y = 0; y < s_res; y++) {
-        const uint16_t* row = (const uint16_t*)((const char*)mapped.pData + y * mapped.RowPitch);
+        const float* row = (const float*)((const char*)mapped.pData + y * mapped.RowPitch);
         for (int x = 0; x < s_res; x++) {
-            // R16F 在低16位; 用 _HL2F 将 half→float (Windows __half 内联)
-            uint16_t h = row[x * 4];
-            // half→float 转换
-            uint32_t sign = (h >> 15) & 1;
-            uint32_t expo = (h >> 10) & 0x1F;
-            uint32_t mant = h & 0x3FF;
-            float val;
-            if (expo == 0) val = (mant == 0) ? 0.0f : (mant / 1024.0f) * (1.0f / 16384.0f);
-            else { uint32_t f = (sign<<31)|((expo+112)<<23)|(mant<<13); memcpy(&val,&f,4); }
-            if (val > best) { best = val; bestX = x; bestY = y; }
+            float h = row[x * 4]; // R = height
         }
     }
     g_dx11.context->Unmap(s_heightStaging, 0);
@@ -666,17 +657,17 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     }
 }
 
-void updateSim(float damp, float dtScale) {
+void updateSim(float damp) {
     CBUpdate cb = {};
     float d = 1.0f / (float)s_res;
     // 各向异性传播: deltaX=d×speed, deltaY=(d/stretch)×speed
+    // 透视效果自然体现为Y方向传播慢 → 波纹变扁
+    // 波纹速度参数控制整体速度倍率
     float stretch = 1.0f + 7.0f * (std::max)(0.0f, (std::min)(1.0f, s_perspective));
     float s = (std::max)(0.01f, s_waveSpeed);
     cb.delta[0] = d * s;
     cb.delta[1] = (d / stretch) * s;
-    // damp 修正: 仿真步率提高时, 每步衰减系数按比例降低, 保持总体衰减率不变
-    // dtScale = kSimHz / targetHz; dampPerStep = damp^dtScale
-    cb.damp = std::pow(damp, dtScale);
+    cb.damp = damp;
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
                s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
     std::swap(s_write, s_read);
@@ -976,17 +967,11 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
 
     s_simAccum += frameDt;
     int steps = 0;
-    // 速度补偿: 各向异性导致面积扩散慢 stretch 倍
-    // 通过提高仿真步率补偿: targetHz = 60 × speed × √stretch
-    // damp 按 dtScale=60/targetHz 修正, 保持总体衰减率与60Hz一致
-    float stretch = 1.0f + 7.0f * s_perspective;
-    float targetHz = (float)kSimHz * (std::max)(0.01f, s_waveSpeed) * std::sqrt(stretch);
-    double targetDt = 1.0 / (double)targetHz;
-    float dtScale = (float)kSimHz / targetHz; // <1.0: 每步衰减更少
-    const int kMaxSteps = 4;
-    while (s_simAccum >= targetDt && steps < kMaxSteps) {
-        updateSim(damp, dtScale);
-        s_simAccum -= targetDt;
+    // 仿真固定60Hz, 不通过提高步率补偿速度 (避免damp/衰减率问题)
+    const int kMaxSteps = 3;
+    while (s_simAccum >= kSimDt && steps < kMaxSteps) {
+        updateSim(damp);
+        s_simAccum -= kSimDt;
         steps++;
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
