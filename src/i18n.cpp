@@ -874,7 +874,7 @@ void I18n::initDefaults() {
     t["密度"] = "Density";
     t["雨丝粗细"] = "Streak Width";
     t["水花大小"] = "Splash Size";
-    t["水滴半径"] = "Drop Radius";
+    t["水面远近"] = "Water Distance";
     t["折射幅度"] = "Refraction";
     t["涟漪强度"] = "Ripple Strength";
     t["晶透"] = "Clarity";
@@ -1721,7 +1721,7 @@ void I18n::initDefaults() {
     t["密度"] = "密度";
     t["雨丝粗细"] = "雨筋の太さ";
     t["水花大小"] = "水しぶきサイズ";
-    t["水滴半径"] = "水滴半径";
+    t["水面远近"] = "水面の距離";
     t["折射幅度"] = "屈折量";
     t["涟漪强度"] = "波紋の強さ";
     t["晶透"] = "透明感";
@@ -2505,7 +2505,7 @@ void I18n::initDefaults() {
     t["密度"] = "Densité";
     t["雨丝粗细"] = "Épaisseur des filets";
     t["水花大小"] = "Taille d'éclaboussure";
-    t["水滴半径"] = "Rayon de goutte";
+    t["水面远近"] = "Distance d'eau";
     t["折射幅度"] = "Réfraction";
     t["涟漪强度"] = "Force d'ondulation";
     t["晶透"] = "Clarté";
@@ -3291,7 +3291,7 @@ void I18n::initDefaults() {
     t["密度"] = "Dichte";
     t["雨丝粗细"] = "Streifenbreite";
     t["水花大小"] = "Spritzergröße";
-    t["水滴半径"] = "Tropfenradius";
+    t["水面远近"] = "Wasserabstand";
     t["折射幅度"] = "Brechung";
     t["涟漪强度"] = "Wellenstärke";
     t["晶透"] = "Klarheit";
@@ -4076,7 +4076,7 @@ void I18n::initDefaults() {
     t["密度"] = "Densidad";
     t["雨丝粗细"] = "Grosor de racha";
     t["水花大小"] = "Tamaño de salpicadura";
-    t["水滴半径"] = "Radio de gota";
+    t["水面远近"] = "Distancia de agua";
     t["折射幅度"] = "Refracción";
     t["涟漪强度"] = "Fuerza de onda";
     t["晶透"] = "Claridad";

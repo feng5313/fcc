@@ -1337,7 +1337,7 @@ void ParticleUI::renderUI() {
                     la = u8"密度"; lb = u8"雨丝粗细"; lc = u8"水花大小"; break;
                 case ParticleType::Ripple:
                     // jquery.ripples: 落点半径 / 折射 / (保留槽)
-                    la = u8"水滴半径"; lb = u8"折射幅度"; lc = u8"涟漪强度"; break;
+                    la = u8"水面远近"; lb = u8"折射幅度"; lc = u8"涟漪强度"; break;
                 case ParticleType::Snow:
                     la = u8"蓬松度"; lb = u8"闪光"; lc = u8"翻滚"; break;
                 case ParticleType::Hail:
@@ -1352,7 +1352,7 @@ void ParticleUI::renderUI() {
                     la = u8"烟雾密度"; lb = u8"暗度"; lc = u8"变化速度"; break;
                 default: break;
                 }
-                // 水波类型: 水滴半径 0~0.5步进0.01, 涟漪强度 0~1步进0.02
+                // 水波类型: 水面远近 0~0.5步进0.01, 涟漪强度 0~1步进0.02
                 bool isRipple = (pt == ParticleType::Ripple || pt == ParticleType::Splash);
                 float vfxAMax = isRipple ? 0.5f : 1.5f;
                 const char* vfxAFmt = isRipple ? "%.2f" : "%.2f";

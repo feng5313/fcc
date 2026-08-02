@@ -2815,8 +2815,7 @@ int main(int argc, char **argv) {
             if (e.type != particles::ParticleType::Ripple || e.emitRate <= 0.0f)
               continue;
             hasRippleEmitter = true;
-            // jquery DEFAULTS @ UI 参考点 0.70/0.55/0.60; 当前 UI 默认 0.30/0.30/0.30
-            // UI 默认 vfxA/B/C = 0.30 → 较弱水波; 调到 0.70/0.55/0.60 ≈ jquery 原型
+            // vfxA=水面远近(dropRadiusPx=波纹视觉大小), vfxB=折射幅度(perturbance), vfxC=涟漪强度(strengthScale)
             rp.dropRadiusPx = 20.0f * (e.vfxA / 0.50f);
             rp.perturbance = 0.03f * (e.vfxB / 0.50f);
             rp.strengthScale = e.vfxC / 0.30f;
@@ -2833,7 +2832,7 @@ int main(int argc, char **argv) {
                 rp.damp = 0.995f + (0.92f - 0.995f) * t;
               }
             }
-            // 允许接近 0 (用户把水滴半径/涟漪拉到最低时应几乎无波)
+            // 允许接近 0 (用户把水面远近/涟漪拉到最低时应几乎无波)
             if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
             if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
             if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;

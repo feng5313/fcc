@@ -1660,7 +1660,7 @@ void ParticleSystem::queryRippleDrawParams(float& dropRate, float& strength, flo
                                            float& radiusPx) const {
     // jquery.ripples DEFAULTS: dropRadius=20, perturbance=0.03
     // mousemove strength=0.01, mousedown=0.14
-    // UI: vfxA=水滴半径, vfxB=折射幅度, vfxC=涟漪强度
+    // UI: vfxA=水面远近, vfxB=折射幅度, vfxC=涟漪强度
     float rateSum = 0.0f, aSum = 0.0f, bSum = 0.0f, cSum = 0.0f;
     int n = 0;
     for (const auto& e : emitters_) {

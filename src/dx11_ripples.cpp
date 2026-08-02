@@ -155,11 +155,12 @@ float4 main(PS_IN i) : SV_Target {
     float4 info = tex.Sample(samp, i.uv);
     float2 r = max(float2(radiusX, radiusY), float2(1e-5, 1e-5));
     // 负高斯凹陷: 模拟水滴冲击产生的瞬时凹陷 (而非驻波圆顶)
-    // 余弦圆顶在2D波方程中产生中心驻波振荡 → 多个向外扩散环 (波幅渐小)
-    // 负高斯凹陷的 Laplacian 特性使波方程产生单向外行波 → 只有一个扩散环
-    // 数值仿真验证: cos_dome 中心振荡36-39次/rings@60=11-15; gauss_neg 振荡0-1次/rings@60=1-4
-    float nd = length((dropUV - i.uv) / r);  // 归一化距离 (0=中心, 1=名义半径)
-    float drop = -exp(-0.5 * nd * nd);       // 负高斯: 中心=-1 (凹陷), 边缘→0
+    // 消除驻波振荡: cos_dome振荡36次→多环; gauss(sigma=1.0)振荡=1→单环
+    // 消除模糊: sigma=0.5在nd=3处仍有1.1%残留→全图微折射→模糊; sigma=1.0在nd=3处仅0.01%→自然衰减→不模糊
+    // sigma必须=1.0: sigma≥2在R_texel=2时avg/h<0.56→过冲→驻波振荡回归; sigma<1远处残留→模糊
+    // 数值仿真: avg/h>0.72时不产生过冲振荡 (sigma=1.0→avg/h=0.744)
+    float nd = length((dropUV - i.uv) / r);   // 归一化距离 (0=中心, 1=名义半径)
+    float drop = -exp(-1.0 * nd * nd);         // 负高斯(sigma=1.0): 中心=-1, nd=3处≈0
     info.r += drop * strength;
     return info;
 }
@@ -352,7 +353,7 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 25;
+static constexpr int kShaderGen = 28;
 
 // 轨迹平滑 / 落点 — 图片 UV 空间
 float s_smU = -1, s_smV = -1;
