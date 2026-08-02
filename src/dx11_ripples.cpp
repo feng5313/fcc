@@ -360,10 +360,6 @@ static constexpr float kClickStrength = 0.14f;
 float s_perspective = 0.0f;
 float s_waveSpeed = 1.0f;
 
-// CPU端高度场能量估计: 跟踪 max(|height|) 的衰减
-// 用于跳过 captureScene + applyRender (当无涟漪时 ~0.13ms/帧节省)
-float s_energyEstimate = 0.0f;
-
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
     if (!dx11CompileShader(src, "main", "ps_5_0", &blob) || !blob) return false;
@@ -641,9 +637,6 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     radiusPx *= hCoef;
     strength *= hCoef;
 
-    // 能量估计: drop 向 HF 注入的高度 ≈ strength
-    s_energyEstimate = (std::max)(s_energyEstimate, std::fabs(strength));
-
     float L = (std::max)(dw, dh);
     const float radiusUV = radiusPx / L;
     CBDrop cb = {};
@@ -673,22 +666,20 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     }
 }
 
-void updateSim(float damp) {
+void updateSim(float damp, float dtScale) {
     CBUpdate cb = {};
     float d = 1.0f / (float)s_res;
     // 各向异性传播: deltaX=d×speed, deltaY=(d/stretch)×speed
-    // 不乘√stretch: 避免deltaX>d导致数值色散(波纹不连续/干涉)
-    // 速度补偿由 frame() 中增加仿真步数实现 (每帧 ceil(speed×√stretch) 步)
     float stretch = 1.0f + 7.0f * (std::max)(0.0f, (std::min)(1.0f, s_perspective));
     float s = (std::max)(0.01f, s_waveSpeed);
     cb.delta[0] = d * s;
     cb.delta[1] = (d / stretch) * s;
-    cb.damp = damp;
+    // damp 修正: 仿真步率提高时, 每步衰减系数按比例降低, 保持总体衰减率不变
+    // dtScale = kSimHz / targetHz; dampPerStep = damp^dtScale
+    cb.damp = std::pow(damp, dtScale);
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
                s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
     std::swap(s_write, s_read);
-    // 能量衰减: 每步乘 damp (与 GPU 端 info.g *= damp 一致)
-    s_energyEstimate *= damp;
 }
 
 void applyRender(float perturbance, float perspective, const ImageXform& xf) {
@@ -986,13 +977,15 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     s_simAccum += frameDt;
     int steps = 0;
     // 速度补偿: 各向异性导致面积扩散慢 stretch 倍
-    // 通过增加每帧步数补偿: 目标步率 = 60 × speed × √stretch
+    // 通过提高仿真步率补偿: targetHz = 60 × speed × √stretch
+    // damp 按 dtScale=60/targetHz 修正, 保持总体衰减率与60Hz一致
     float stretch = 1.0f + 7.0f * s_perspective;
     float targetHz = (float)kSimHz * (std::max)(0.01f, s_waveSpeed) * std::sqrt(stretch);
-    double targetDt = 1.0 / targetHz;
-    const int kMaxSteps = 6;
+    double targetDt = 1.0 / (double)targetHz;
+    float dtScale = (float)kSimHz / targetHz; // <1.0: 每步衰减更少
+    const int kMaxSteps = 4;
     while (s_simAccum >= targetDt && steps < kMaxSteps) {
-        updateSim(damp);
+        updateSim(damp, dtScale);
         s_simAccum -= targetDt;
         steps++;
     }
@@ -1053,7 +1046,6 @@ void shutdown() {
     s_pendingDrops.clear();
     s_simAccum = 0.0;
     s_simLastTime = 0.0;
-    s_energyEstimate = 0.0f;
     s_dropDiagLeft = 30;
 }
 

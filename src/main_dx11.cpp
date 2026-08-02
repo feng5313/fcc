@@ -3027,7 +3027,15 @@ int main(int argc, char **argv) {
             s_hailDropAccum = 0.0;
           }
         }
-        dx11ripples::frame(mx, my, inside, down, rp);
+        // 水波 frame() 限频120fps: 仿真固定步率, 渲染120fps足够流畅
+        // 5000fps时不限频会浪费大量CPU(DX11 API调用 ~40次/帧)
+        {
+          static double s_lastRippleFrame = 0.0;
+          if (curTime - s_lastRippleFrame >= 1.0 / 120.0) {
+            s_lastRippleFrame = curTime;
+            dx11ripples::frame(mx, my, inside, down, rp);
+          }
+        }
       }
       tMesh = platformGetTime() - t3DStart;
 
