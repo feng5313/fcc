@@ -116,37 +116,14 @@ bool screenToImageUV(const ImageXform& m, float px, float py, float& u, float& v
     return u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f;
 }
 
-// 图片 UV → 高度场 UV (透视时与 PS imageToHf 一致)
-// 透视只做三角区几何展开: 每行占满高度场宽度, 不乘 xEllip (否则底部只用 ~1/3 纹素 → 像素块+假高光)
-// 扁椭圆外形由落点各向异性半径 (radiusX/Y) 负责
+// 图片 UV → 高度场 UV: 恒等映射
+// 透视变扁由仿真各向异性传播 (kPSUpdate deltaY=8*deltaX) + 渲染各向异性法线采样 (dHyDsy=8) 实现
+// 不限制区域/高度: 全图水波
 void imageUVToHf(float iu, float iv, float dw, float dh, float persp,
                  float& u, float& v) {
-    const float p = (std::max)(0.0f, (std::min)(1.0f, persp));
-    if (p < 1e-5f) {
-        u = iu;
-        v = iv;
-        return;
-    }
-    const float asp = dw / (std::max)(dh, 1e-4f);
-    const float Htri = 1.0f + (0.5f - 1.0f) * p;
-    const float apexY = 1.0f - Htri;
-    const float tanA = std::tan(15.0f * 3.141592653589793f / 180.0f);
-    float t = 0.0f;
-    if (iv > apexY) {
-        t = (iv - apexY) / (std::max)(Htri, 1e-4f);
-        if (t < 0.0f) t = 0.0f;
-        if (t > 1.0f) t = 1.0f;
-    }
-    const float rowHalfPersp =
-        (std::min)(0.5f, t * Htri / (std::max)(tanA * asp, 1e-4f));
-    const float rowHalf = 0.5f + (rowHalfPersp - 0.5f) * p;
-    const float xMap = 0.5f / (std::max)(rowHalf, 1e-4f);
-    u = 0.5f + (iu - 0.5f) * xMap;
-    v = iv + (t - iv) * p;
-    if (u < 0.0f) u = 0.0f;
-    if (u > 1.0f) u = 1.0f;
-    if (v < 0.0f) v = 0.0f;
-    if (v > 1.0f) v = 1.0f;
+    (void)dw; (void)dh; (void)persp;
+    u = iu;
+    v = iv;
 }
 
 // 高度场/全屏 quad: UV(0,0)=左上 (= D3D 纹理 V=0)
@@ -187,7 +164,7 @@ float4 main(PS_IN i) : SV_Target {
 
 static const char* kPSUpdate = R"(
 cbuffer CB : register(b0) {
-    float2 delta;
+    float2 delta;       // delta.x=X步长, delta.y=Y步长 (各向异性: p=1时 deltaY=8*deltaX → 波纹8:1)
     float damp;
     float _pad;
 };
@@ -232,28 +209,15 @@ SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 static const float PI = 3.141592653589793;
-static const float BASE_ANG = 15.0 * PI / 180.0;
 
+// 图片UV → 高度场UV: 恒等映射 (全图水波)
+// 透视变扁: kPSUpdate 仿真各向异性 (deltaY=deltaX/stretch) → HF 中波纹 Y 方向传播慢 → 横向扁椭圆
+// dHyDsy = 1/stretch 匹配仿真各向异性, 控制渲染法线 Y 采样步长
 float2 imageToHf(float2 s, float p, float asp,
                  out float tNear, out float rowHalf, out float dHyDsy, out float xMap) {
-    float Htri = lerp(1.0, 0.5, p);
-    float apexY = 1.0 - Htri;
-    float tanA = tan(BASE_ANG);
-    tNear = s.y; rowHalf = 0.5; dHyDsy = 1.0; xMap = 1.0;
-    if (p < 1e-4) return s;
-    float t = 0.0;
-    if (s.y > apexY)
-        t = saturate((s.y - apexY) / max(Htri, 1e-4));
-    tNear = t;
-    float rowHalfPersp = min(0.5, t * Htri / max(tanA * asp, 1e-4));
-    rowHalf = lerp(0.5, rowHalfPersp, p);
-    dHyDsy = lerp(1.0, 1.0 / max(Htri, 1e-4), p);
-    // 仅几何展开占满高度场; 扁波由落点椭圆半径完成
-    xMap = 0.5 / max(rowHalf, 1e-4);
-    float2 h;
-    h.x = 0.5 + (s.x - 0.5) * xMap;
-    h.y = lerp(s.y, t, p);
-    return h;
+    float stretch = lerp(1.0, 8.0, p);
+    tNear = s.y; rowHalf = 0.5; dHyDsy = 1.0 / stretch; xMap = 1.0;
+    return s;
 }
 
 float2 pixelToImageUV(float2 px) {
@@ -280,19 +244,13 @@ float4 main(PS_IN i) : SV_Target {
     float m = 1.0;
     if (useMask > 0.5) {
         m = maskTex.Sample(sampMask, iuv).r;
-        if (m < 0.004) return plain; // 柔边: 近零才裁掉, 中间用 lerp
+        if (m < 0.25) return plain;
     }
 
     float p = saturate(perspective);
     float asp = max(aspect, 1e-4);
     float tNear = iuv.y, rowHalf = 0.5, dHyDsy = 1.0, xMap = 1.0;
     float2 hf = imageToHf(iuv, p, asp, tNear, rowHalf, dHyDsy, xMap);
-    if (p > 1e-4) {
-        float Htri = lerp(1.0, 0.5, p);
-        float apexY = 1.0 - Htri;
-        if (iuv.y <= apexY) return plain;
-        if (abs(iuv.x - 0.5) > rowHalf) return plain;
-    }
 
     float2 ripplesCoord = saturate(hf);
     float2 dUx = float2(delta.x * xMap, 0);
@@ -316,7 +274,7 @@ float4 main(PS_IN i) : SV_Target {
     float m2 = 1.0;
     if (sampleOk && useMask > 0.5) {
         m2 = maskTex.Sample(sampMask, iuv2).r;
-        sampleOk = m2 >= 0.004;
+        sampleOk = m2 >= 0.25;
     }
     if (sampleOk)
         bg = sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
@@ -378,7 +336,7 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 21;
+static constexpr int kShaderGen = 23;
 
 // 轨迹平滑 / 落点 — 图片 UV 空间
 float s_smU = -1, s_smV = -1;
@@ -654,54 +612,33 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
                         kind[2] == 's' && kind[3] == 's');
 
-    float Htri = 1.0f, eH = 1.0f, apexY = 0.0f, rowHalf = 0.5f, xMap = 1.0f, t = iv;
-    float dHyDsy = 1.0f;
-    if (s_perspective > 1e-5f) {
-        const float p = s_perspective;
-        Htri = 1.0f + (0.5f - 1.0f) * p;
-        eH = 1.0f + (1.0f / 6.0f - 1.0f) * p;
-        apexY = 1.0f - Htri;
-        const float asp = dw / (std::max)(dh, 1e-4f);
-        const float tanA = std::tan(15.0f * 3.141592653589793f / 180.0f);
-        if (iv <= apexY) {
-            if (!quiet)
-                diagLog("DROP skip outside tri (above apex) iv=%.3f apex=%.3f p=%.2f\n",
-                        iv, apexY, p);
-            return;
-        }
-        t = (iv - apexY) / (std::max)(Htri, 1e-4f);
-        if (t < 0.0f) t = 0.0f;
-        if (t > 1.0f) t = 1.0f;
-        const float rowHalfPersp =
-            (std::min)(0.5f, t * Htri / (std::max)(tanA * asp, 1e-4f));
-        rowHalf = 0.5f + (rowHalfPersp - 0.5f) * p;
-        if (std::fabs(iu - 0.5f) > rowHalf) {
-            if (!quiet)
-                diagLog("DROP skip outside tri |du|=%.3f rowHalf=%.3f p=%.2f\n",
-                        std::fabs(iu - 0.5f), rowHalf, p);
-            return;
-        }
-        xMap = 0.5f / (std::max)(rowHalf, 1e-4f);
-        dHyDsy = 1.0f + (1.0f / (std::max)(Htri, 1e-4f) - 1.0f) * p;
-    }
+    // 透视: 楔形坐标变换由仿真各向异性传播替代; 落点在 HF 中为圆形
+    // 高度系数: 触发点越高(顶部 v→0) 半径/强度越小
+    // 系数 = 1 - (透视特效 * 高度), 高度 = 1 - v ∈ [0,1]
+    const float p = (std::max)(0.0f, (std::min)(1.0f, s_perspective));
+    const float height = 1.0f - iv;
+    float hCoef = 1.0f - p * height;
+    if (hCoef < 0.1f) hCoef = 0.1f;  // 不完全归零: 避免双水波/视觉断层
+    radiusPx *= hCoef;
+    strength *= hCoef;
 
     float L = (std::max)(dw, dh);
     const float radiusUV = radiusPx / L;
     CBDrop cb = {};
     imageUVToHf(iu, iv, dw, dh, s_perspective, cb.dropUV[0], cb.dropUV[1]);
-    // 图片空间: 宽 radiusUV × 高 radiusUV*eH → 高度场椭圆半径 (透视扁波)
-    cb.radiusX = radiusUV * xMap;
-    cb.radiusY = radiusUV * eH * dHyDsy;
+    // 圆形落点: 仿真各向异性传播会自然把波纹拉伸成 8:1 椭圆
+    cb.radiusX = radiusUV;
+    cb.radiusY = radiusUV;
     cb.strength = strength;
 
     if (!quiet) {
         diagLog(
             "DROP %s iuv=(%.4f,%.4f) hf=(%.4f,%.4f) "
-            "p=%.2f Htri=%.2f eH=%.3f xMap=%.2f rXY=(%.4f,%.4f) rowHalf=%.3f t=%.3f "
-            "rPx=%.1f str=%.3f\n",
+            "p=%.2f hCoef=%.3f rXY=(%.5f,%.5f) "
+            "rPx=%.1f str=%.4f\n",
             kind ? kind : "?",
             iu, iv, cb.dropUV[0], cb.dropUV[1],
-            s_perspective, Htri, eH, xMap, cb.radiusX, cb.radiusY, rowHalf, t,
+            p, hCoef, cb.radiusX, cb.radiusY,
             radiusPx, strength);
     }
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psDrop,
@@ -718,7 +655,9 @@ void updateSim(float damp) {
     CBUpdate cb = {};
     float d = 1.0f / (float)s_res;
     cb.delta[0] = d;
-    cb.delta[1] = d;
+    // 各向异性传播: p=1 时 Y 步长 = d/8 → 波纹在 Y 方向传播慢 8 倍 → 自然形成横向 8:1 扁椭圆
+    float stretch = 1.0f + 7.0f * (std::max)(0.0f, (std::min)(1.0f, s_perspective));
+    cb.delta[1] = d / stretch;
     cb.damp = damp;
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
                s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));

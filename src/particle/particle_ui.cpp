@@ -1393,7 +1393,7 @@ void ParticleUI::renderUI() {
                         ImGui::SetTooltip("%s", _(u8"越大消失越快; 0.90=默认, 顶格≈1秒平复"));
                     ImGui::SliderFloat(TI(u8"透视效果", "##vfxE").c_str(), &vfxE_, 0.0f, 1.0f, "%.2f");
                     if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", _(u8"0=俯视圆波; 1=半高三角区, 波纹压扁为宽1×高1/6 (不降底部分辨率)"));
+                        ImGui::SetTooltip("%s", _(u8"0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"));
                 }
                 if (pt == ParticleType::Steam || pt == ParticleType::Smoke) {
                     if (ImGui::IsItemHovered())

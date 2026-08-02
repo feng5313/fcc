@@ -29,15 +29,16 @@ struct ImageMap {
     float _pad = 0;
 };
 
-/// enabled=false → 该槽停用. 默认 128: 柔边+线性采样足够, 避免首帧卡顿
-bool sync(Slot slot, bool enabled, int resolution = 128);
+/// enabled=false → 该槽停用. 默认 256: 柔边+线性采样足够, 避免首帧卡顿
+/// (128+blur3 时柔边达 7/128≈5.5% 图片宽, 水波会溢出水面线框远超 AA 范围)
+bool sync(Slot slot, bool enabled, int resolution = 256);
 /// 若本帧重栅格化会很重则返回 true (用于分帧摊销)
-bool wouldRasterize(Slot slot, bool enabled, int resolution = 128);
+bool wouldRasterize(Slot slot, bool enabled, int resolution = 256);
 
 /// 启动期预烘焙当前图全部启用 mask (主线程). 应在首帧 Present 前调用, 避免出图后卡顿.
-void prebakeForCurrentImage(int resolution = 128);
+void prebakeForCurrentImage(int resolution = 256);
 /// 与 hybrid rebuild 等待重叠: 每次推进一个待烘焙槽, 返回是否还有剩余.
-bool prebakeProgressOne(int resolution = 128);
+bool prebakeProgressOne(int resolution = 256);
 void prebakeResetProgress();
 
 bool active(Slot slot);

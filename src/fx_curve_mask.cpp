@@ -160,7 +160,7 @@ void rasterizeSlot(SlotState& s, const std::vector<BezierCurve>& curves, Slot sl
     }
     if (polys.empty()) return;
 
-    const int blurR = 3;
+    const int blurR = 1; // 窄柔边: 水波/雨花不溢出水面线框 (blur3@128 曾致 ~5.5% 宽溢出)
     const float pad = ((float)blurR + 1.0f) / (float)res;
 
     for (int y = 0; y < res; y++) {
@@ -179,7 +179,8 @@ void rasterizeSlot(SlotState& s, const std::vector<BezierCurve>& curves, Slot sl
         }
     }
 
-    // 单次盒模糊 + 线性采样即可柔边; 两次会多一倍无意义开销
+    // 单次盒模糊 + 线性采样即可柔边; blur=1 保持 3 纹素窄柔边 (≈1.2%@256),
+    // 避免 128+blur3 时 ~5.5% 图片宽的柔边让水波溢出水面线框 (远超 AA 像素范围)
     boxBlurR8(s.cpu, res, blurR);
 }
 
