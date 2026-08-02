@@ -84,7 +84,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     case ParticleType::Steam:     a=0.80f; b=0.85f; c=0.40f; break; // 密度/柔软/变化 — 变化默认缓滚
     case ParticleType::Smoke:     a=0.80f; b=0.65f; c=0.40f; break; // 密度/暗度/变化
     case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
-    case ParticleType::Ripple:    a=0.50f; b=0.50f; c=0.30f; break; // 水滴半径/折射幅度/涟漪强度 (衰减见 vfxD)
+    case ParticleType::Ripple:    a=0.16f; b=0.50f; c=0.30f; break; // 水滴半径/折射幅度/涟漪强度 (衰减见 vfxD)
     default:                      a=0.70f; b=0.60f; c=0.50f; break;
     }
 }
@@ -115,7 +115,7 @@ inline float getDefaultVfxE(ParticleType t) {
 inline float getDefaultVfxF(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
-    case ParticleType::Ripple: return 1.0f; // 波纹速度: 1=与俯视圆波同等面积扩散速度
+    case ParticleType::Ripple: return 1.5f; // 波纹速度: 1.5=俯视圆波1.5倍扩散速度
     default:                   return 0.0f;
     }
 }

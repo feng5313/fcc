@@ -1352,9 +1352,13 @@ void ParticleUI::renderUI() {
                     la = u8"烟雾密度"; lb = u8"暗度"; lc = u8"变化速度"; break;
                 default: break;
                 }
-                ImGui::SliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, 1.5f, "%.2f");
+                // 水波类型: 水滴半径 0~0.5步进0.01, 涟漪强度 0~1步进0.02
+                bool isRipple = (pt == ParticleType::Ripple || pt == ParticleType::Splash);
+                float vfxAMax = isRipple ? 0.5f : 1.5f;
+                const char* vfxAFmt = isRipple ? "%.2f" : "%.2f";
+                ImGui::SliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax, vfxAFmt);
                 ImGui::SliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
-                float vfxCMax = 1.5f;
+                float vfxCMax = isRipple ? 1.0f : 1.5f;
                 ImGui::SliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.2f");
                 // 棉花白云光照方向 (仅 Steam 类型)
                 if (pt == ParticleType::Steam) {
@@ -2235,7 +2239,7 @@ ParticleSettings makeDefaultRippleSettings() {
     getDefaultVfx(ParticleType::Ripple, s.vfxA, s.vfxB, s.vfxC);
     s.vfxD = getDefaultVfxD(ParticleType::Ripple);
     s.vfxE = getDefaultVfxE(ParticleType::Ripple); // 透视默认 0.8
-    s.vfxF = getDefaultVfxF(ParticleType::Ripple); // 波纹速度默认 1
+    s.vfxF = getDefaultVfxF(ParticleType::Ripple); // 波纹速度默认 1.5
     getParticleClassicColor(ParticleType::Ripple, s.paramHue, s.paramSaturation, s.paramLightness);
     return s;
 }
