@@ -475,7 +475,7 @@ void ParticleSystem::ensureUBO() {
     if (!envUBO_) {
         glGenBuffers(1, &envUBO_);
         glBindBuffer(GL_UNIFORM_BUFFER, envUBO_);
-        glBufferData(GL_UNIFORM_BUFFER, 512, nullptr, GL_DYNAMIC_DRAW);
+        glBufferData(GL_UNIFORM_BUFFER, 528, nullptr, GL_DYNAMIC_DRAW); // +16 bytes for uBreezeWind
         glBindBuffer(GL_UNIFORM_BUFFER, 0);
     }
     if (!emitUBO_) {
@@ -897,6 +897,7 @@ void ParticleSystem::update(float dt) {
         float typePhysics[16*4]; // per type: x=gravity, y=drag, z=windFactor, w=turbFactor
         float typeMass[16];      // per type mass (0=special floating), maps to vec4[4] in GLSL
         float typeBuoyancy[16];  // per type buoyancy (px/s², 正=上升), maps to vec4[4] in GLSL
+        float breezeWind[4];     // 微风/声浪风力 xyz + w=unused (与面板风分离)
     } envUBO;
 
     envUBO.windBase[0] = env_.windBaseX;
@@ -1021,6 +1022,12 @@ void ParticleSystem::update(float dt) {
         }
         envUBO.typeBuoyancy[i] = 0.0f;  // 废弃, 统一用负质量实现浮力
     }
+
+    // 微风/声浪风力 (与面板风分离, GPU端对雨/云雾等免疫类型不施加)
+    envUBO.breezeWind[0] = env_.breezeWindX;
+    envUBO.breezeWind[1] = env_.breezeWindY;
+    envUBO.breezeWind[2] = 0.0f;
+    envUBO.breezeWind[3] = 0.0f;
 
     // 更新预创建UBO (避免每帧alloc/free)
     glBindBuffer(GL_UNIFORM_BUFFER, envUBO_);
@@ -1983,7 +1990,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         loc = myGetUniformLocation(gpu_->renderProgram, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
         loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
-        if (loc >= 0) myUniform2f(loc, env_.windBaseX, env_.windBaseY);
+        if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX, env_.windBaseY + env_.breezeWindY);
         loc = myGetUniformLocation(gpu_->renderProgram, "uFireWindFactor");
         if (loc >= 0) myUniform1f(loc, fireWindFactorFromEmitters(emitters_));
         loc = myGetUniformLocation(gpu_->renderProgram, "uFwTrail");
@@ -2275,7 +2282,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     loc = myGetUniformLocation(gpu_->renderProgram, "uTypeVfx[0]");
     if (loc >= 0) myUniform4fv(loc, 16, &typeVfx_[0][0]);
     loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
-    if (loc >= 0) myUniform2f(loc, env_.windBaseX, env_.windBaseY);
+    if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX, env_.windBaseY + env_.breezeWindY);
     loc = myGetUniformLocation(gpu_->renderProgram, "uFireWindFactor");
     if (loc >= 0) myUniform1f(loc, fireWindFactorFromEmitters(emitters_));
     loc = myGetUniformLocation(gpu_->renderProgram, "uFwTrail");

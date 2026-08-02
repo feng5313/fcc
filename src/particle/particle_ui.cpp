@@ -657,7 +657,7 @@ void ParticleUI::updateAndRender(float dt) {
         env.windBaseZ = 0.0f;
         env.windTurbulence = turbulence_;
 
-        // 叠加微风+声浪(曲线通道)+声浪(布料通道):
+        // 微风+声浪(曲线通道)+声浪(布料通道) → 分离存储 (雨/云雾等类型不受影响):
         // 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
         // 系数: per-image breezeScale_/airwaveScale_, 0 则用全局默认
         float bs = (breezeScale_ > 0.0f) ? breezeScale_ : g_config.particleBreezeScale;
@@ -668,8 +668,8 @@ void ParticleUI::updateAndRender(float dt) {
         float wy = getBreezeForceY() * bs
                  + getDirectWindForceY() * as
                  + getClothWindForceY() * as;
-        env.windBaseX += wx;
-        env.windBaseY += -wy;
+        env.breezeWindX = wx;
+        env.breezeWindY = -wy;
     }
 
     g_particleSystem->update(dt);

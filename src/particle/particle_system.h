@@ -212,6 +212,10 @@ struct Environment {
     float windScale = 0.1f;       // 噪声空间尺度
     float windTimeScale = 0.3f;   // 时间变化速度
 
+    // 微风/声浪叠加风力 (与面板风力分离, GPU端对雨/云雾等类型不施加)
+    float breezeWindX = 0.0f;     // 微风/声浪风力X (已含坐标系翻转)
+    float breezeWindY = 0.0f;     // 微风/声浪风力Y
+
     // 碰撞平面 (地面)
     float groundY = -200.0f;      // 地面Y坐标
     float groundBounce = 0.3f;    // 地面反弹系数

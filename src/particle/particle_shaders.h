@@ -50,6 +50,7 @@ layout(std140) uniform Env {
     vec4 uTypePhysics[16];
     vec4 uTypeMass[4]; // per-type mass: uTypeMass[type/4][type%4], 0=极轻(高阻力悬浮)
     vec4 uTypeBuoyancy[4]; // per-type buoyancy: 正=上升(px/s²)
+    vec4 uBreezeWind; // 微风/声浪风力 xyz (与面板风分离; 雨/云雾免疫)
 };
 
 // 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
@@ -263,6 +264,10 @@ void main(){
     vec3 wp = pos*uWindParams.x + vec3(0, time*uWindParams.y, 0) + noiseOffset*0.1;
     vec3 wn = vec3(perlin3D(wp), perlin3D(wp+vec3(100)), perlin3D(wp+vec3(200)));
     vec3 windForce = (uWindBase.xyz*100.0 + wn*uWindBase.w*50.0*turbFactor) * windFactor;
+    // 微风/声浪风力: 雨(7)和云雾(11)免疫 (烟花13/lightning9/fire10 已 windFactor=0)
+    if(type != 7u && type != 11u) {
+        windForce += uBreezeWind.xyz * 100.0 * windFactor;
+    }
     accel += windForce * massInv;
 
     // --- 3. 多尺度湍流飘移 (v4: 大幅增强, 加入阵风和多层频率) ---
