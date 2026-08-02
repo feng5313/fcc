@@ -263,7 +263,7 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int>& ids) {
         EmitterConfig& em = g_particleSystem->getEmitter(id);
         em.windFactorOverride = paramWindFactor_;
         em.sizeOverride = paramSize_;
-        em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_; em.vfxD = vfxD_; em.vfxE = vfxE_;
+        em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_; em.vfxD = vfxD_; em.vfxE = vfxE_; em.vfxF = vfxF_;
         em.glowR = glowR_; em.glowG = glowG_; em.glowB = glowB_;
         em.sfxVolume = fwSfxVolume_;
         em.fwMaxRandomKinds = fwMaxRandomKinds_;
@@ -350,6 +350,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
     getDefaultVfx((ParticleType)typeIdx, vfxA_, vfxB_, vfxC_);
     vfxD_ = getDefaultVfxD((ParticleType)typeIdx);
     vfxE_ = getDefaultVfxE((ParticleType)typeIdx);
+    vfxF_ = getDefaultVfxF((ParticleType)typeIdx);
     if ((ParticleType)typeIdx == ParticleType::Lightning) {
         glowR_ = 0.2196f; glowG_ = 0.7412f; glowB_ = 0.9725f; // #38bdf8
     }
@@ -1390,10 +1391,13 @@ void ParticleUI::renderUI() {
                 if (pt == ParticleType::Ripple) {
                     ImGui::SliderFloat(TI(u8"衰减速度", "##vfxD").c_str(), &vfxD_, 0.0f, 1.5f, "%.2f");
                     if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", _(u8"越大消失越快; 0.90=默认, 顶格≈1秒平复"));
+                        ImGui::SetTooltip("%s", _(u8"越大消失越快; 0.80=默认, 顶格≈1秒平复"));
                     ImGui::SliderFloat(TI(u8"透视效果", "##vfxE").c_str(), &vfxE_, 0.0f, 1.0f, "%.2f");
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s", _(u8"0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"));
+                    ImGui::SliderFloat(TI(u8"波纹速度", "##vfxF").c_str(), &vfxF_, 0.1f, 3.0f, "%.2f");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", _(u8"波纹传播速度倍率; 1=标准速度, 越大扩散越快"));
                 }
                 if (pt == ParticleType::Steam || pt == ParticleType::Smoke) {
                     if (ImGui::IsItemHovered())
@@ -1405,7 +1409,7 @@ void ParticleUI::renderUI() {
                     if (!g_particleSystem) break;
                     if (id < 0 || id >= g_particleSystem->getEmitterCount()) continue;
                     EmitterConfig& em = g_particleSystem->getEmitter(id);
-                    em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_; em.vfxD = vfxD_; em.vfxE = vfxE_;
+                    em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_; em.vfxD = vfxD_; em.vfxE = vfxE_; em.vfxF = vfxF_;
                     em.glowR = glowR_; em.glowG = glowG_; em.glowB = glowB_;
                     em.sfxVolume = fwSfxVolume_;
                     em.fwMaxRandomKinds = fwMaxRandomKinds_;
@@ -1417,7 +1421,7 @@ void ParticleUI::renderUI() {
                         EmitterConfig& em = g_particleSystem->getEmitter(i);
                         if (em.type == ParticleType::Ripple || em.type == ParticleType::Splash) {
                             em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_;
-                            em.vfxD = vfxD_; em.vfxE = vfxE_;
+                            em.vfxD = vfxD_; em.vfxE = vfxE_; em.vfxF = vfxF_;
                         }
                     }
                 }
@@ -1493,7 +1497,7 @@ void ParticleUI::renderUI() {
                 }
                 // 雨: 透明度始终可调 (随机模型下颜色锁定, alpha 仍生效)
                 em.colorAlpha = paramAlpha_;
-                em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_; em.vfxD = vfxD_; em.vfxE = vfxE_;
+                em.vfxA = vfxA_; em.vfxB = vfxB_; em.vfxC = vfxC_; em.vfxD = vfxD_; em.vfxE = vfxE_; em.vfxF = vfxF_;
                 em.glowR = glowR_; em.glowG = glowG_; em.glowB = glowB_;
                 em.sfxVolume = fwSfxVolume_;
                 em.fwMaxRandomKinds = fwMaxRandomKinds_;
@@ -1709,6 +1713,7 @@ bool initParticleUI(int screenW, int screenH) {
                     cp.settings.vfxC = p.value("vfxC", 0.5f);
                     cp.settings.vfxD = p.value("vfxD", 0.6f);
                     cp.settings.vfxE = p.value("vfxE", 0.0f);
+                    cp.settings.vfxF = p.value("vfxF", 0.0f);
                     cp.settings.glowR = p.value("glowR", 0.2196f);
                     cp.settings.glowG = p.value("glowG", 0.7412f);
                     cp.settings.glowB = p.value("glowB", 0.9725f);
@@ -1761,7 +1766,7 @@ ParticleSettings ParticleUI::getSettings() const {
     s.emitPositionMode = emitPositionMode_;
     s.emitPosX = emitPosX_;
     s.emitPosY = emitPosY_;
-    s.vfxA = vfxA_; s.vfxB = vfxB_; s.vfxC = vfxC_; s.vfxD = vfxD_; s.vfxE = vfxE_;
+    s.vfxA = vfxA_; s.vfxB = vfxB_; s.vfxC = vfxC_; s.vfxD = vfxD_; s.vfxE = vfxE_; s.vfxF = vfxF_;
     s.glowR = glowR_; s.glowG = glowG_; s.glowB = glowB_;
     s.fwSfxVolume = fwSfxVolume_;
     s.fwMaxRandomKinds = fwMaxRandomKinds_;
@@ -1801,7 +1806,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     emitPositionMode_ = s.emitPositionMode;
     emitPosX_ = s.emitPosX;
     emitPosY_ = s.emitPosY;
-    vfxA_ = s.vfxA; vfxB_ = s.vfxB; vfxC_ = s.vfxC; vfxD_ = s.vfxD; vfxE_ = s.vfxE;
+    vfxA_ = s.vfxA; vfxB_ = s.vfxB; vfxC_ = s.vfxC; vfxD_ = s.vfxD; vfxE_ = s.vfxE; vfxF_ = s.vfxF;
     glowR_ = s.glowR; glowG_ = s.glowG; glowB_ = s.glowB;
     fwSfxVolume_ = std::clamp(s.fwSfxVolume, 0.0f, 1.0f);
     fwMaxRandomKinds_ = std::clamp(s.fwMaxRandomKinds, 1, 10);
@@ -2007,7 +2012,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
     }
     e.windFactorOverride = s.paramWindFactor;
     e.sizeOverride = s.paramSize;
-    e.vfxA = s.vfxA; e.vfxB = s.vfxB; e.vfxC = s.vfxC; e.vfxD = s.vfxD; e.vfxE = s.vfxE;
+    e.vfxA = s.vfxA; e.vfxB = s.vfxB; e.vfxC = s.vfxC; e.vfxD = s.vfxD; e.vfxE = s.vfxE; e.vfxF = s.vfxF;
     e.glowR = s.glowR; e.glowG = s.glowG; e.glowB = s.glowB;
     e.sfxVolume = std::clamp(s.fwSfxVolume, 0.0f, 1.0f);
     e.fwMaxRandomKinds = std::clamp(s.fwMaxRandomKinds, 1, 10);
@@ -2229,7 +2234,8 @@ ParticleSettings makeDefaultRippleSettings() {
     s.scope = 1;
     getDefaultVfx(ParticleType::Ripple, s.vfxA, s.vfxB, s.vfxC);
     s.vfxD = getDefaultVfxD(ParticleType::Ripple);
-    s.vfxE = getDefaultVfxE(ParticleType::Ripple); // 透视默认 1
+    s.vfxE = getDefaultVfxE(ParticleType::Ripple); // 透视默认 0.8
+    s.vfxF = getDefaultVfxF(ParticleType::Ripple); // 波纹速度默认 1
     getParticleClassicColor(ParticleType::Ripple, s.paramHue, s.paramSaturation, s.paramLightness);
     return s;
 }

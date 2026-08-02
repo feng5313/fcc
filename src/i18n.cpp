@@ -900,6 +900,9 @@ void I18n::initDefaults() {
     t["透视效果"] = "Perspective";
     t["0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"] =
         "0=top-down circles; 1=full-image perspective, ripples squashed 8×1 (no area/height limit)";
+    t["波纹速度"] = "Wave Speed";
+    t["波纹传播速度倍率; 1=标准速度, 越大扩散越快"] =
+        "Ripple propagation speed; 1=standard, higher=faster spread";
     t["全图水波不发射粒子; 在图上移动/点击产生水波"] =
         "Fullscreen ripples emit no particles; move/click on image to make waves";
     t["在图上移动/点击鼠标产生水波"] = "Move/click on the image to create ripples";
@@ -1744,6 +1747,9 @@ void I18n::initDefaults() {
     t["透视效果"] = "透視効果";
     t["0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"] =
         "0=俯瞰の円波; 1=全画面透視、波を8×1に圧縮（領域・高さ制限なし）";
+    t["波纹速度"] = "波紋速度";
+    t["波纹传播速度倍率; 1=标准速度, 越大扩散越快"] =
+        "波紋伝播速度倍率; 1=標準, 大きいほど早く広がる";
     t["全图水波不发射粒子; 在图上移动/点击产生水波"] =
         "全画面波紋はパーティクルを出さない; 画像上で移動/クリックで波";
     t["在图上移动/点击鼠标产生水波"] = "画像上で移動/クリックして波紋を発生";
@@ -2525,6 +2531,9 @@ void I18n::initDefaults() {
     t["透视效果"] = "Perspective";
     t["0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"] =
         "0=cercles vue dessus; 1=perspective plein écran, ondulations 8×1 (sans limite de zone/hauteur)";
+    t["波纹速度"] = "Vitesse des ondulations";
+    t["波纹传播速度倍率; 1=标准速度, 越大扩散越快"] =
+        "Vitesse de propagation; 1=standard, plus haut=plus rapide";
     t["全图水波不发射粒子; 在图上移动/点击产生水波"] =
         "Ondulations plein écran sans particules; bouger/cliquer sur l'image";
     t["在图上移动/点击鼠标产生水波"] = "Bouger/cliquer sur l'image pour créer des ondulations";
@@ -3308,6 +3317,9 @@ void I18n::initDefaults() {
     t["透视效果"] = "Perspektive";
     t["0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"] =
         "0=Kreise von oben; 1=Vollbild-Perspektive, Wellen 8×1 (ohne Bereichs-/Höhenlimit)";
+    t["波纹速度"] = "Wellengeschwindigkeit";
+    t["波纹传播速度倍率; 1=标准速度, 越大扩散越快"] =
+        "Wellenausbreitungsgeschwindigkeit; 1=Standard, höher=schneller";
     t["全图水波不发射粒子; 在图上移动/点击产生水波"] =
         "Vollbild-Wellen ohne Partikel; Bewegen/Klicken auf dem Bild";
     t["在图上移动/点击鼠标产生水波"] = "Bewegen/Klicken auf dem Bild erzeugt Wellen";
@@ -4090,6 +4102,9 @@ void I18n::initDefaults() {
     t["透视效果"] = "Perspectiva";
     t["0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"] =
         "0=círculos cenitales; 1=perspectiva a pantalla completa, ondas 8×1 (sin límite de zona/altura)";
+    t["波纹速度"] = "Velocidad de ondas";
+    t["波纹传播速度倍率; 1=标准速度, 越大扩散越快"] =
+        "Velocidad de propagación; 1=estándar, mayor=más rápido";
     t["全图水波不发射粒子; 在图上移动/点击产生水波"] =
         "Ondas a pantalla completa sin partículas; mueve/clic en la imagen";
     t["在图上移动/点击鼠标产生水波"] = "Mueve/haz clic en la imagen para crear ondas";

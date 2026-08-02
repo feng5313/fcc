@@ -357,6 +357,11 @@ static constexpr float kMoveStrength = 0.01f;
 static constexpr float kClickStrength = 0.14f;
 
 float s_perspective = 0.0f;
+float s_waveSpeed = 1.0f;
+
+// CPU端高度场能量估计: 跟踪 max(|height|) 的衰减
+// 用于跳过 captureScene + applyRender (当无涟漪时 ~0.13ms/帧节省)
+float s_energyEstimate = 0.0f;
 
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
@@ -622,6 +627,9 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     radiusPx *= hCoef;
     strength *= hCoef;
 
+    // 能量估计: drop 向 HF 注入的高度 ≈ strength
+    s_energyEstimate = (std::max)(s_energyEstimate, std::fabs(strength));
+
     float L = (std::max)(dw, dh);
     const float radiusUV = radiusPx / L;
     CBDrop cb = {};
@@ -654,14 +662,21 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
 void updateSim(float damp) {
     CBUpdate cb = {};
     float d = 1.0f / (float)s_res;
-    cb.delta[0] = d;
-    // 各向异性传播: p=1 时 Y 步长 = d/8 → 波纹在 Y 方向传播慢 8 倍 → 自然形成横向 8:1 扁椭圆
+    // 各向异性传播 + 面积速度补偿:
+    // stretch = 1 + 7*p (p=1时=8); 用 √stretch 补偿使波纹面积扩散速度 = 原版×speed²
+    // deltaX = d×√stretch×speed (X加速), deltaY = d×speed/√stretch (Y减速)
+    // → 椭圆形状比=stretch (保持8:1扁椭圆), 面积增长率=d²×speed² (speed=1同原版)
     float stretch = 1.0f + 7.0f * (std::max)(0.0f, (std::min)(1.0f, s_perspective));
-    cb.delta[1] = d / stretch;
+    float s = (std::max)(0.01f, s_waveSpeed);
+    float sq = std::sqrt(stretch);
+    cb.delta[0] = d * sq * s;
+    cb.delta[1] = d * s / sq;
     cb.damp = damp;
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
                s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
     std::swap(s_write, s_read);
+    // 能量衰减: 每步乘 damp (与 GPU 端 info.g *= damp 一致)
+    s_energyEstimate *= damp;
 }
 
 void applyRender(float perturbance, float perspective, const ImageXform& xf) {
@@ -742,7 +757,7 @@ void warmUpForFirstFrame() {
             if (e.type != particles::ParticleType::Ripple &&
                 e.type != particles::ParticleType::Splash)
                 continue;
-            float r = 20.0f * (e.vfxA / 0.70f);
+            float r = 20.0f * (e.vfxA / 0.50f);
             if (!gotR || r < radiusPx) {
                 radiusPx = r;
                 gotR = true;
@@ -753,9 +768,9 @@ void warmUpForFirstFrame() {
         int st = particles::g_particleUI->selectedType();
         if (st == (int)particles::ParticleType::Ripple ||
             st == (int)particles::ParticleType::Splash) {
-            float a = 0.f, b = 0.f, c = 0.f, d = 0.f, e = 0.f;
-            particles::g_particleUI->ripplePanelVfx(a, b, c, d, e);
-            radiusPx = 20.0f * (a / 0.70f);
+            float a = 0.f, b = 0.f, c = 0.f, d = 0.f, e = 0.f, f = 0.f;
+            particles::g_particleUI->ripplePanelVfx(a, b, c, d, e, f);
+            radiusPx = 20.0f * (a / 0.50f);
         }
     }
     if (!gotR)
@@ -815,11 +830,12 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         else res = 256;
     }
     if (!ensureHeight((std::max)(64, res))) return;
-    if (!captureScene()) return;
+    // captureScene 延迟到能量检查后: 无涟漪时跳过全屏拷贝(~0.03ms)
 
     s_perspective = p.perspective;
     if (s_perspective < 0.0f) s_perspective = 0.0f;
     if (s_perspective > 1.0f) s_perspective = 1.0f;
+    s_waveSpeed = (std::max)(0.01f, p.waveSpeed);
 
     {
         static int s_prevMaskOn = -1;
@@ -856,7 +872,8 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     float damp = p.damp;
     if (damp < 0.90f) damp = 0.90f;
     if (damp > 0.9998f) damp = 0.9998f;
-    const float dropSpacingUV = (std::max)(8.0f, (std::max)(radiusPx, 0.5f) * 0.5f) / L;
+    // 落点间距: ≥1.5×半径 避免小半径重叠触发 (原 max(8, radius*0.5) 太密)
+    const float dropSpacingUV = (std::max)((std::max)(radiusPx, 0.5f) * 1.5f, 12.0f) / L;
 
     float mu = 0, mv = 0;
     const bool onImage = inside && screenToImageUV(xf, mouseX, mouseY, mu, mv);
@@ -957,6 +974,21 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
 
+    // 性能优化: 能量极低时跳过 captureScene + applyRender (~0.13ms/帧)
+    // 阈值 5e-4: 低于此值折射位移 < 0.5像素, 人眼不可见
+    if (s_energyEstimate < 5e-4f) {
+        // 恢复 RT (上层可能已绑定 msaaRtv)
+        ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+        g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+        D3D11_VIEWPORT vp = {};
+        vp.Width = (float)g_dx11.width;
+        vp.Height = (float)g_dx11.height;
+        vp.MaxDepth = 1.0f;
+        g_dx11.context->RSSetViewports(1, &vp);
+        return;
+    }
+
+    if (!captureScene()) return;
     applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective, xf);
 
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
@@ -1008,6 +1040,7 @@ void shutdown() {
     s_pendingDrops.clear();
     s_simAccum = 0.0;
     s_simLastTime = 0.0;
+    s_energyEstimate = 0.0f;
     s_dropDiagLeft = 30;
 }
 

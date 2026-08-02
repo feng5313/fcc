@@ -596,7 +596,7 @@ void settingsSave() {
         p["paramSpeed"] = s.paramSpeed; p["paramHue"] = s.paramHue;
         p["paramLightness"] = s.paramLightness; p["paramSaturation"] = s.paramSaturation;
         p["paramAlpha"] = s.paramAlpha; p["paramBounce"] = s.paramBounce; p["paramMass"] = s.paramMass; p["pixelCollision"] = s.pixelCollision;
-        p["vfxA"] = s.vfxA; p["vfxB"] = s.vfxB; p["vfxC"] = s.vfxC;
+        p["vfxA"] = s.vfxA; p["vfxB"] = s.vfxB; p["vfxC"] = s.vfxC; p["vfxF"] = s.vfxF;
         p["fwSfxVolume"] = s.fwSfxVolume;
         p["fwMaxRandomKinds"] = s.fwMaxRandomKinds;
         p["viewAngle"] = s.viewAngle;

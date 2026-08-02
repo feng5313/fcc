@@ -2815,11 +2815,10 @@ int main(int argc, char **argv) {
             if (e.type != particles::ParticleType::Ripple || e.emitRate <= 0.0f)
               continue;
             hasRippleEmitter = true;
-            // jquery DEFAULTS @ UI 参考点 0.70/0.55/0.60; 当前 UI 默认 0.30/0.30/0.30
-            // UI 默认 vfxA/B/C = 0.30 → 较弱水波; 调到 0.70/0.55/0.60 ≈ jquery 原型
-            rp.dropRadiusPx = 20.0f * (e.vfxA / 0.70f);
-            rp.perturbance = 0.03f * (e.vfxB / 0.55f);
-            rp.strengthScale = e.vfxC / 0.60f;
+            // UI 参考点 = 当前默认值 (vfxA/B/C = 0.50/0.50/0.30)
+            rp.dropRadiusPx = 20.0f * (e.vfxA / 0.50f);
+            rp.perturbance = 0.03f * (e.vfxB / 0.50f);
+            rp.strengthScale = e.vfxC / 0.30f;
             // 衰减速度 vfxD: 0.60→jquery 0.995; 默认 0.90 稍快; 1.5(顶)→0.92 ≈1秒平复(@60Hz)
             {
               float x = e.vfxD;
@@ -2842,6 +2841,7 @@ int main(int argc, char **argv) {
             // 透视: 取所有水波 emitter 的 max(vfxE); 再与面板滑条取 max
             // (旧逻辑 break 首个 emitter → 多 slot 时 UI 改了当前槽但渲染仍读到 vfxE=0)
             if (e.vfxE > rp.perspective) rp.perspective = e.vfxE;
+            if (e.vfxF > 0.01f) rp.waveSpeed = e.vfxF; // 取最大值
             // 注意: 不 break, 扫完全部 Ripple
           }
         }
@@ -2850,11 +2850,11 @@ int main(int argc, char **argv) {
           int st = particles::g_particleUI->selectedType();
           if (st == (int)particles::ParticleType::Ripple ||
               st == (int)particles::ParticleType::Splash) {
-            float a = 0.f, b = 0.f, c = 0.f, d = 0.f, e = 0.f;
-            particles::g_particleUI->ripplePanelVfx(a, b, c, d, e);
-            rp.dropRadiusPx = 20.0f * (a / 0.70f);
-            rp.perturbance = 0.03f * (b / 0.55f);
-            rp.strengthScale = c / 0.60f;
+            float a = 0.f, b = 0.f, c = 0.f, d = 0.f, e = 0.f, f = 0.f;
+            particles::g_particleUI->ripplePanelVfx(a, b, c, d, e, f);
+            rp.dropRadiusPx = 20.0f * (a / 0.50f);
+            rp.perturbance = 0.03f * (b / 0.50f);
+            rp.strengthScale = c / 0.30f;
             {
               float x = d;
               if (x < 0.0f) x = 0.0f;
@@ -2873,6 +2873,7 @@ int main(int argc, char **argv) {
             if (rp.damp < 0.90f) rp.damp = 0.90f;
             if (rp.damp > 0.9998f) rp.damp = 0.9998f;
             rp.perspective = e;
+            rp.waveSpeed = (std::max)(0.01f, f);
           }
         }
         if (rp.perspective < 0.0f) rp.perspective = 0.0f;

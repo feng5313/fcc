@@ -56,6 +56,7 @@ struct ParticleSettings {
     float vfxC = 0.5f;
     float vfxD = 0.6f; // 水波: 衰减速度（选中水波时默认 0.90）
     float vfxE = 0.0f; // 水波透视(默认见 getDefaultVfxE=1); 闪电光晕色相(旧)
+    float vfxF = 0.0f; // 水波波纹速度(默认见 getDefaultVfxF=1)
     float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f; // 闪电光晕 RGB #38bdf8
     // 烟花音效总音量 (0~1, 仅 Firework 使用)
     float fwSfxVolume = 1.0f;
@@ -129,9 +130,9 @@ public:
     int selectedType() const { return selectedType_; }
     /// 水波透视滑条当前值 (面板编辑中的值; 渲染侧应与此同步)
     float ripplePerspective() const { return vfxE_; }
-    /// 选中水波时面板上的 A/B/C/D/E (半径/折射/强度/衰减/透视)
-    void ripplePanelVfx(float& a, float& b, float& c, float& d, float& e) const {
-        a = vfxA_; b = vfxB_; c = vfxC_; d = vfxD_; e = vfxE_;
+    /// 选中水波时面板上的 A/B/C/D/E/F (半径/折射/强度/衰减/透视/波纹速度)
+    void ripplePanelVfx(float& a, float& b, float& c, float& d, float& e, float& f) const {
+        a = vfxA_; b = vfxB_; c = vfxC_; d = vfxD_; e = vfxE_; f = vfxF_;
     }
     /// 有水面线框且尚无水波粒子时, 自动补一个激活的水波配置 (不切换当前编辑槽)
     void ensureWaterRippleParticle();
@@ -284,6 +285,7 @@ private:
     float vfxC_ = 0.5f;
     float vfxD_ = 0.6f; // 水波衰减速度（选中水波时默认 0.90）
     float vfxE_ = 0.0f; // 水波透视 (选中水波时默认 1; 见 getDefaultVfxE)
+    float vfxF_ = 0.0f; // 水波波纹速度 (选中水波时默认 1; 见 getDefaultVfxF)
     float glowR_ = 0.2196f, glowG_ = 0.7412f, glowB_ = 0.9725f; // 闪电光晕 RGB
     float fwSfxVolume_ = 1.0f; // 烟花音效音量 0~1
     int fwMaxRandomKinds_ = 3; // 随机模型同时种类 1~10

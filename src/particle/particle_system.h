@@ -84,7 +84,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     case ParticleType::Steam:     a=0.80f; b=0.85f; c=0.40f; break; // 密度/柔软/变化 — 变化默认缓滚
     case ParticleType::Smoke:     a=0.80f; b=0.65f; c=0.40f; break; // 密度/暗度/变化
     case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
-    case ParticleType::Ripple:    a=0.30f; b=0.30f; c=0.30f; break; // 水滴半径/折射幅度/涟漪强度 (衰减见 vfxD)
+    case ParticleType::Ripple:    a=0.50f; b=0.50f; c=0.30f; break; // 水滴半径/折射幅度/涟漪强度 (衰减见 vfxD)
     default:                      a=0.70f; b=0.60f; c=0.50f; break;
     }
 }
@@ -93,7 +93,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
 inline float getDefaultVfxD(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
-    case ParticleType::Ripple: return 0.90f; // 衰减速度
+    case ParticleType::Ripple: return 0.80f; // 衰减速度
     case ParticleType::Fire:   return 1.00f; // 分离度: 1=发射域×3 (4→12)
     case ParticleType::Lightning: return 7.0f; // 递归深度 1-8
     default:                   return 0.60f;
@@ -104,9 +104,18 @@ inline float getDefaultVfxD(ParticleType t) {
 inline float getDefaultVfxE(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
-    case ParticleType::Ripple: return 1.0f; // 透视效果默认全开
+    case ParticleType::Ripple: return 0.80f; // 透视效果 (默认开启8成)
     case ParticleType::Fire:   return 1.00f; // 升腾倍率: 1=半速默认(speedBase=28)
     case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
+    default:                   return 0.0f;
+    }
+}
+
+/// 六级特效默认值（水波:波纹速度倍率）
+inline float getDefaultVfxF(ParticleType t) {
+    switch (t) {
+    case ParticleType::Splash:
+    case ParticleType::Ripple: return 1.0f; // 波纹速度: 1=与俯视圆波同等面积扩散速度
     default:                   return 0.0f;
     }
 }
@@ -182,6 +191,7 @@ struct EmitterConfig {
     float vfxC = 0.5f;  // 三级: 水波/翻滚/闪电分支概率/热度/扩散…
     float vfxD = 0.6f;  // 四级: 水波衰减 / 闪电递归深度(1-8)
     float vfxE = 0.0f;  // 五级: 水波透视; 闪电: 光晕色相(兼容旧档)
+    float vfxF = 0.0f;  // 六级: 水波波纹速度
     // 闪电光晕 RGB (直接存储, 避免色相往返导致 ColorEdit 自动恢复)
     float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f; // #38bdf8
     // 烟花音效音量 (0~1; 其它类型忽略)
