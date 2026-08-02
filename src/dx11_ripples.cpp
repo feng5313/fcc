@@ -281,6 +281,15 @@ float4 main(PS_IN i) : SV_Target {
     float nlen = length(nrm);
     float2 offset = (nlen > 1e-8) ? (-nrm.xz / nlen) : float2(0, 0);
     offset *= lerp(1.0, lerp(0.30, 1.25, tNear), p);
+    // 高度衰减: 触发点越高(顶部 iuv.y→1) 折射位移越弱
+    // 系数 = 1 - (透视 * 高度), 高度 = 1 - iuv.y ∈ [0,1]
+    // 必须在渲染着色器中衰减: dropAtImageUV 衰减 strength 无效(法线归一化抹掉强度差异)
+    {
+        float ht = 1.0 - iuv.y;  // 图片空间高度: 0=底部, 1=顶部
+        float hCoef = 1.0 - p * ht;
+        hCoef = max(hCoef, 0.1);  // 不完全归零
+        offset *= hCoef;
+    }
     // 透视时以折射位移为主, 压低高光以免盖过像素位移
     float specular = pow(max(0.0, dot(offset, normalize(float2(-0.6, 1.0)))), 4.0)
                    * lerp(1.0, 0.40, p);
@@ -631,15 +640,8 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
                         kind[2] == 's' && kind[3] == 's');
 
-    // 透视: 楔形坐标变换由仿真各向异性传播替代; 落点在 HF 中为圆形
-    // 高度系数: 触发点越高(顶部 v→0) 半径/强度越小
-    // 系数 = 1 - (透视特效 * 高度), 高度 = 1 - v ∈ [0,1]
-    const float p = (std::max)(0.0f, (std::min)(1.0f, s_perspective));
-    const float height = 1.0f - iv;
-    float hCoef = 1.0f - p * height;
-    if (hCoef < 0.1f) hCoef = 0.1f;  // 不完全归零: 避免双水波/视觉断层
-    radiusPx *= hCoef;
-    strength *= hCoef;
+    // 透视高度衰减已在渲染着色器中实现 (offset *= hCoef)
+    // 此处不再衰减 strength: 渲染法线归一化会抹掉 strength 差异
 
     float L = (std::max)(dw, dh);
     float radiusUV = radiusPx / L;
