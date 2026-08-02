@@ -2913,35 +2913,23 @@ int main(int argc, char **argv) {
           }
           down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         }
-        // 重低音爆发窗口: 随机水波冲击 30~160/s (强度随 bass t)
+        // 重低音爆发: 每次爆发窗口只触发1个水波 (避免短时间内多个水波叠加→棋盘纹)
         {
-          static double s_bassDropAccum = 0.0;
-          static double s_bassDropLastT = 0.0;
+          static bool s_bassBurstFired = false; // 当前爆发窗口是否已触发
           if (hasRippleEmitter && plugins().bassBurstRemain() > 0.0f) {
-            float t = plugins().bassBurstIntensity();
-            if (t < 0.0f) t = 0.0f;
-            if (t > 1.0f) t = 1.0f;
-            const float rate = 30.0f + (160.0f - 30.0f) * t;
-            double dtDrop = (s_bassDropLastT > 0.0) ? (curTime - s_bassDropLastT) : (1.0 / 60.0);
-            s_bassDropLastT = curTime;
-            if (dtDrop < 0.0) dtDrop = 0.0;
-            if (dtDrop > 0.25) dtDrop = 0.25;
-            s_bassDropAccum += (double)rate * dtDrop;
-            int n = (int)s_bassDropAccum;
-            // 高帧率下单帧最多 4 点：目标是 30~160/s，不是每帧刷屏 GPU
-            if (n > 4) n = 4;
-            if (n > 0) {
-              s_bassDropAccum -= (double)n;
-              const float rad = rp.dropRadiusPx * (0.7f + 0.3f * t) * 0.5f; // 声浪低音冲击水波半径 ×0.5
+            if (!s_bassBurstFired) {
+              s_bassBurstFired = true;
+              float t = plugins().bassBurstIntensity();
+              if (t < 0.0f) t = 0.0f;
+              if (t > 1.0f) t = 1.0f;
+              const float rad = rp.dropRadiusPx * (0.7f + 0.3f * t) * 0.5f;
               const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
-              const float str =
-                  0.14f * strScale * (0.5f + 0.5f * t);
+              const float str = 0.14f * strScale * (0.5f + 0.5f * t);
               if (rad >= 0.05f && str >= 1e-6f)
-                dx11ripples::injectRandomDrops(n, rad, str);
+                dx11ripples::injectRandomDrops(1, rad, str);
             }
           } else {
-            s_bassDropLastT = 0.0;
-            s_bassDropAccum = 0.0;
+            s_bassBurstFired = false;
           }
         }
         // 雨丝/冰雹 → 水面高度场冲击 (再乘水波 半径/涟漪强度)
@@ -2995,12 +2983,12 @@ int main(int argc, char **argv) {
             if (dtDrop < 0.0) dtDrop = 0.0;
             if (dtDrop > 0.25) dtDrop = 0.25;
             if (rainN > 0 && rainRate > 0.0f) {
-              if (rainRate > 500.0f) rainRate = 500.0f;
+              if (rainRate > 60.0f) rainRate = 60.0f; // 限频: 每帧最多1个落点 (避免多水波叠加→棋盘纹)
               float rad = baseRad * kWeatherRadMul;
               float str = kRainStr * baseStr;
               s_rainDropAccum += (double)rainRate * dtDrop;
               int n = (int)s_rainDropAccum;
-              if (n > 25) n = 25;
+              if (n > 1) n = 1;
               if (n > 0) {
                 s_rainDropAccum -= (double)n;
                 dx11ripples::injectRandomDrops(n, rad, str, weatherSlot, true);
@@ -3014,7 +3002,7 @@ int main(int argc, char **argv) {
               float str = kHailStr * baseStr;
               s_hailDropAccum += (double)hailRate * dtDrop;
               int n = (int)s_hailDropAccum;
-              if (n > 2) n = 2;
+              if (n > 1) n = 1; // 每帧最多1个 (避免多水波叠加→棋盘纹)
               if (n > 0) {
                 s_hailDropAccum -= (double)n;
                 dx11ripples::injectRandomDrops(n, rad, str, weatherSlot, true);

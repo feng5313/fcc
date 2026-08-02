@@ -938,12 +938,12 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             s_smV = mv;
             smU = mu;
             smV = mv;
-            dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 1.5f, clickStr, "click");
+            dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 0.75f, clickStr, "click");
             s_dropU = smU;
             s_dropV = smV;
         } else {
             if (s_dropU < 0.0f) {
-                dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx, moveStr, "move");
+                dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move");
                 s_dropU = smU;
                 s_dropV = smV;
             } else {
@@ -956,7 +956,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
                     float t = dropSpacingUV / dist;
                     s_dropU += du * t;
                     s_dropV += dv * t;
-                    dropAtImageUV(s_dropU, s_dropV, xf.dw, xf.dh, radiusPx, moveStr, "move");
+                    dropAtImageUV(s_dropU, s_dropV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move");
                     nDrop++;
                 }
             }
