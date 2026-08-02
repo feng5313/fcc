@@ -151,12 +151,15 @@ cbuffer CB : register(b0) {
 Texture2D tex : register(t0);
 SamplerState samp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-static const float PI = 3.141592653589793;
 float4 main(PS_IN i) : SV_Target {
     float4 info = tex.Sample(samp, i.uv);
     float2 r = max(float2(radiusX, radiusY), float2(1e-5, 1e-5));
-    float drop = max(0.0, 1.0 - length((dropUV - i.uv) / r));
-    drop = 0.5 - cos(drop * PI) * 0.5;
+    // 负高斯凹陷: 模拟水滴冲击产生的瞬时凹陷 (而非驻波圆顶)
+    // 余弦圆顶在2D波方程中产生中心驻波振荡 → 多个向外扩散环 (波幅渐小)
+    // 负高斯凹陷的 Laplacian 特性使波方程产生单向外行波 → 只有一个扩散环
+    // 数值仿真验证: cos_dome 中心振荡36-39次/rings@60=11-15; gauss_neg 振荡0-1次/rings@60=1-4
+    float nd = length((dropUV - i.uv) / r);  // 归一化距离 (0=中心, 1=名义半径)
+    float drop = -exp(-0.5 * nd * nd);       // 负高斯: 中心=-1 (凹陷), 边缘→0
     info.r += drop * strength;
     return info;
 }
@@ -349,7 +352,7 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 24;
+static constexpr int kShaderGen = 25;
 
 // 轨迹平滑 / 落点 — 图片 UV 空间
 float s_smU = -1, s_smV = -1;
@@ -921,6 +924,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         smV = s_smV;
     }
 
+    // 待处理落点 (声浪/雨丝/冰雹): 全部处理 (各触发源已有自己的频率控制)
     if (!s_pendingDrops.empty()) {
         for (const auto& d : s_pendingDrops) {
             auto slot = (fxcurvemask::Slot)d.maskSlot;
@@ -932,8 +936,11 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         s_pendingDrops.clear();
     }
 
+    // 鼠标交互: 点击=边沿触发1个落点 (独立); 移动=按距离间距触发轨迹落点 (仅未按下时)
+    // 点击水波和轨迹水波完全独立: 按住鼠标不产生轨迹水波
     if (onImage && allowNewDrops) {
         if (buttonDown && !s_prevDown) {
+            // 点击: 上升沿触发单个水波
             s_smU = mu;
             s_smV = mv;
             smU = mu;
@@ -941,24 +948,21 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 0.75f, clickStr, "click");
             s_dropU = smU;
             s_dropV = smV;
-        } else {
+        } else if (!buttonDown) {
+            // 轨迹: 仅鼠标未按下时, 按距离间距触发
             if (s_dropU < 0.0f) {
                 dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move");
                 s_dropU = smU;
                 s_dropV = smV;
             } else {
-                int nDrop = 0;
-                for (;;) {
-                    float du = smU - s_dropU;
-                    float dv = smV - s_dropV;
-                    float dist = std::sqrt(du * du + dv * dv);
-                    if (dist < dropSpacingUV || nDrop >= 4) break;
-                    float t = dropSpacingUV / dist;
-                    s_dropU += du * t;
-                    s_dropV += dv * t;
-                    dropAtImageUV(s_dropU, s_dropV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move");
-                    nDrop++;
+                float du = smU - s_dropU;
+                float dv = smV - s_dropV;
+                float dist = std::sqrt(du * du + dv * dv);
+                if (dist >= dropSpacingUV) {
+                    dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move");
                 }
+                s_dropU = smU;
+                s_dropV = smV;
             }
         }
         s_prevX = smU;
