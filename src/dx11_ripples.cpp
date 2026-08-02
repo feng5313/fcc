@@ -910,6 +910,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         smV = s_smV;
     }
 
+    // ── drop/sim 限频60Hz ── (CPU密集: dropAtImageUV=GPU draw call, updateSim=GPU draw call)
+    // captureScene+applyRender 每帧执行 (保证水波不被下一帧 dx11Clear 覆盖)
+    static double s_lastLogicTime = 0.0;
+    const bool logicFrame = (now - s_lastLogicTime >= kSimDt);
+    if (logicFrame) s_lastLogicTime = now;
+
+    if (logicFrame) {
     if (!s_pendingDrops.empty()) {
         for (const auto& d : s_pendingDrops) {
             auto slot = (fxcurvemask::Slot)d.maskSlot;
@@ -975,10 +982,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         steps++;
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
+    } // end logicFrame
 
-    // captureScene + applyRender 每帧执行: 水波渲染不可跳过
-    // 性能优化已通过 RGBA16F(带宽减半) + drawQuadTo管线缓存 + 鼠标30fps限频 实现
-
+    // captureScene + applyRender 每帧执行 (不被限频):
+    // 水波折射效果必须每帧渲染到 RT, 否则下一帧 dx11Clear 会覆盖掉水波 → 闪烁
     if (!captureScene()) return;
     applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective, xf);
 

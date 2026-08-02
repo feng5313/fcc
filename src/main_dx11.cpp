@@ -3027,23 +3027,13 @@ int main(int argc, char **argv) {
             s_hailDropAccum = 0.0;
           }
         }
-        // 水波 frame() 限频120fps: 仿真固定步率, 渲染120fps足够流畅
-        // 5000fps时不限频会浪费大量CPU(DX11 API调用 ~40次/帧)
-        {
-          static double s_lastRippleFrame = 0.0;
-          if (curTime - s_lastRippleFrame >= 1.0 / 120.0) {
-            s_lastRippleFrame = curTime;
-            dx11ripples::frame(mx, my, inside, down, rp);
-          }
-        }
+        dx11ripples::frame(mx, my, inside, down, rp);
       }
       tMesh = platformGetTime() - t3DStart;
 
       // 粒子系统渲染 (异步收尾完成前不碰 GL/DX, 避免出图后卡顿)
       g_curStageStr = "particle";
       double _tPartStart = platformGetTime();
-      // 优先: WGL_NV_DX_interop2 零拷贝 (GL直接写DX共享纹理) → 可达接近无粒子帧率
-      // 回退: FBO→PBO→CPU→streaming DX纹理 (旧路径, ~120fps上限)
       static uint8_t* s_particleBuf = nullptr;
       static int s_particleBufSize = 0;
       static bool s_particleUseInteropFlip = false;
