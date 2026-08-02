@@ -998,19 +998,8 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
 
-    // 性能优化: 能量极低时跳过 captureScene + applyRender (~0.13ms/帧)
-    // 阈值 5e-4: 低于此值折射位移 < 0.5像素, 人眼不可见
-    if (s_energyEstimate < 5e-4f) {
-        // 恢复 RT (上层可能已绑定 msaaRtv)
-        ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
-        g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
-        D3D11_VIEWPORT vp = {};
-        vp.Width = (float)g_dx11.width;
-        vp.Height = (float)g_dx11.height;
-        vp.MaxDepth = 1.0f;
-        g_dx11.context->RSSetViewports(1, &vp);
-        return;
-    }
+    // captureScene + applyRender 每帧执行: 水波渲染不可跳过
+    // 性能优化已通过 RGBA16F(带宽减半) + drawQuadTo管线缓存 + 鼠标30fps限频 实现
 
     if (!captureScene()) return;
     applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective, xf);
