@@ -955,14 +955,16 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
                 s_dropU = smU;
                 s_dropV = smV;
             } else {
+                // 累积距离: 只在实际触发落点时才更新基准点
+                // 否则慢速移动每帧位移 < dropSpacingUV, 基准点每帧重置 → 永远触发不了
                 float du = smU - s_dropU;
                 float dv = smV - s_dropV;
                 float dist = std::sqrt(du * du + dv * dv);
                 if (dist >= dropSpacingUV) {
                     dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move");
+                    s_dropU = smU;
+                    s_dropV = smV;
                 }
-                s_dropU = smU;
-                s_dropV = smV;
             }
         }
         s_prevX = smU;
