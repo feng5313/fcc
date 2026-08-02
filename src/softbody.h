@@ -31,6 +31,7 @@ struct SoftBodyCurve {
   float radiusX = 0, radiusY = 0;
   ImVec2 centerNDC;
   CurvePhysicsParams physics; // 线框独立物理参数
+  bool isPendant = false;     // 挂坠: 特殊柔体 (质量集中底部、无弹簧、边缘不绑定)
 };
 
 // ---- 曲线归属动态位集 (不限条数; hybrid 时 bit0=全图布料) ----
@@ -162,6 +163,8 @@ struct SoftBodyDeformer {
   void rebuildHybrid(int div);
   /// rebuild后: 把线框独立物理参数烘焙到粒子 (不限条数)
   void bakeParticlePhysics();
+  /// 挂坠特殊处理: 质量集中于底部10%、boundaryFade=1.0、domeZ=0
+  void applyPendantPhysics();
   /// rebuild后: 约束图贪心着色 (同色可并行求解)
   void buildConstraintColors();
   void setCurves(const std::vector<struct BezierCurve> &inCurves);

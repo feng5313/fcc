@@ -948,11 +948,16 @@ void SoftBodyDeformer::rebuild(int div) {
       curveHitCount++;
     }
     if (curveHitCount > 0) {
+      // 挂坠曲线: 边缘不绑定, 所有粒子自由 (applyPendantPhysics 会覆盖质量)
+      int bestCi = attr.bestCurve[idx];
+      bool isPendant =
+          (bestCi >= 0 && bestCi < (int)curves.size() &&
+           curves[bestCi].isPendant);
       p.boundaryFade = fadeSum / curveHitCount;
       // 物理边界条件: 边缘粒子(bf低)固定(invMass=0)
       // 形成四面均匀的边界框架，中心粒子在重力下弯曲变形
       float edgeThreshold = 0.05f;
-      if (p.boundaryFade < edgeThreshold) {
+      if (!isPendant && p.boundaryFade < edgeThreshold) {
         p.invMass = 0.0f; // 固定: 边缘框架不动
       } else {
         p.invMass = 1.0f;
@@ -1246,7 +1251,11 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
           return true;
         return particles[nj * pdiv + ni].curveIdx < 0;
       };
-      bool isCurveEdge = (curveHitCount > 0 &&
+      // 挂坠曲线: 边缘不绑定, 跳过边缘检测
+      bool isPendantCurve =
+          (p.curveIdx >= 0 && p.curveIdx < (int)curves.size() &&
+           curves[p.curveIdx].isPendant);
+      bool isCurveEdge = (curveHitCount > 0 && !isPendantCurve &&
                           (checkNbEdge(pi - 1, pj) || checkNbEdge(pi + 1, pj) ||
                            checkNbEdge(pi, pj - 1) || checkNbEdge(pi, pj + 1)));
 
@@ -1741,6 +1750,15 @@ void SoftBodyDeformer::bakeParticlePhysics() {
         std::max(cMass * fabsf(g_config.sbMass), g_config.sbMinMass) / gridCells;
     float cKEff = cp.springK * sr2 * cp.stiffness;
     float cOmega = sqrtf(std::max(cKEff / cPerMass, 0.0f));
+    // 挂坠(springK=0→cOmega=0): 用钟摆参考频率 ω=sqrt(g/L)
+    // L≈线框高度(物理米), 使阻尼率有物理意义而非0(0=永不衰减)
+    if (curves[ci].isPendant && cOmega < 1e-6f) {
+      float pendantLen =
+          (curves[ci].bbMax.y - curves[ci].bbMin.y) * g_config.sbScale * 2.0f;
+      pendantLen = std::max(pendantLen, 0.01f);
+      float gAbs = fabsf(g_config.sbGravity * g_config.gravityFactor);
+      cOmega = sqrtf(std::max(gAbs / pendantLen, 0.0f));
+    }
     float cZeta = std::clamp(cp.damping * g_config.forceFactor, 0.0f, 1.0f);
     float cMassSign = (g_config.sbMass * cp.massMult >= 0.0f) ? 1.0f : -1.0f;
     p.physSpringK = cKEff;
@@ -1849,6 +1867,15 @@ void SoftBodyDeformer::buildConstraintColors() {
 static SoftBodyCurve makeSoftBodyCurveFromBezier(const BezierCurve &c) {
   SoftBodyCurve sc;
   sc.physics = c.physics;
+  sc.isPendant = curveIsPendant(c);
+  // 挂坠默认物理: 弹簧刚度=0 (自由摆动), 阻尼=10, PBD刚度保持正常
+  if (sc.isPendant && !sc.physics.active) {
+    sc.physics.active = true;
+    sc.physics.springK = 0.0f;
+    sc.physics.damping = 10.0f;
+    sc.physics.stiffness = 0.66f;
+    sc.physics.massMult = 1.0f;
+  }
   sc.densePath = sampleClosedCurve(c.anchors, 16);
   sc.bbMin = ImVec2(1e9f, 1e9f);
   sc.bbMax = ImVec2(-1e9f, -1e9f);
