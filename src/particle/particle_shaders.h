@@ -4105,12 +4105,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   if(mx>1.35) rgb*=1.35/mx;
   rgb=min(rgb, vec3(1.25,1.05,0.75));
  }
- alpha=clamp((1.0-transm)*vColor.a*lifeFade*bodyFade,0.0,1.0);
- // 云雾/烟雾: 密度滑条只影响最终透明度, 不影响形状/大小
- if(vType==11u||vType==12u){
-  float sDensFinal=clamp((vType==11u?uTypeVfx[11].x:uTypeVfx[12].x),0.0,1.5);
-  alpha*=clamp(sDensFinal*1.2, 0.15, 1.5);
- }
+  alpha=clamp((1.0-transm)*vColor.a*lifeFade*bodyFade,0.0,1.0);
+  // 云雾/烟雾: 密度滑条只影响整体亮度(稀薄感), 绝对不改变alpha阈值/形状/大小
+  if(vType==11u||vType==12u){
+   float sDensFinal=clamp((vType==11u?uTypeVfx[11].x:uTypeVfx[12].x),0.0,1.5);
+   // sDens(密度滑条): 只影响最终rgb亮度(稀薄感), 绝对不改变alpha/形状/大小
+   // sv==5棉花白云在后处理中单独应用; 其他云类型在此应用
+   float sDensEarly=clamp((vType==11u?uTypeVfx[11].x:uTypeVfx[12].x),0.0,1.5);
+   int svPre=clamp(vTexIdx-(vType==11u?112:122), 0, 9);
+   if(vType==12u || svPre!=5) rgb*=mix(0.35, 1.30, sDensEarly/1.5);
+  }
  // 水花/水波: 屏幕折射 — 适度像素位移 (过大则光影来源错乱)
  bool isWater=(vType==14u||vType==15u||(vType==7u&&vSplash>=0.5));
  if(isWater){
@@ -4214,33 +4218,36 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
           float lumpMul = mix(0.30, 1.0, lumpCarve);
          // ── 方向光照 (XY平面, 适配billboard z≈0) ──
          // uLightDir.xy = (roll, pitch) 度数
-         // pitch = 太阳高度角: 0=天顶(正上方), 90=地平线(水平), 180=正下方
+         // pitch = 太阳高度角: 0=天顶(正上方照下), 90=地平线(水平), 180=正下方
          // roll = 水平方位角: 0=前方, 90=右, 180=后方, 270=左
           float rollRad = uLightDir.x * 0.0174533;
           float pitchRad = uLightDir.y * 0.0174533;
-          // 太阳高度 → 垂直/水平分量权重
-          // pitch=0: 纯垂直(上亮下暗); pitch=90: 纯水平(roll决定左右明暗)
-          float vertW = cos(pitchRad);          // 垂直分量: 0→1, 90→0, 180→-1
-          float horizW = sin(pitchRad);         // 水平分量: 0→0, 90→1, 180→0
-          // 防止全零(光从正前方/正后方, 无屏幕方向): 给最小垂直偏置
-          vec2 rawDir = vec2(
-              sin(rollRad) * max(horizW, 0.12) + 0.001,
-              vertW + cos(rollRad) * horizW * 0.35
-          );
-          vec2 lightDir2D = normalize(rawDir);
-          vec2 lp2 = vec2(vLocalPos.x, vLocalPos.y * 2.0);
+          // 太阳方向在XY平面的投影:
+          // pitch=0(天顶) → (0,1) 纯垂直: 上亮下暗
+          // pitch=90(地平线) → (cos(roll),0) 纯水平: roll控制左右
+          // pitch=45(斜阳) → (cos(roll)*0.707, 0.707) 斜向
+          vec2 lightDir2D = normalize(vec2(
+              cos(rollRad) * sin(pitchRad) + 0.001,
+              cos(pitchRad)
+          ));
+          vec2 lp2 = vec2(vLocalPos.x, -vLocalPos.y * 2.0);  // 翻转Y: 屏幕坐标Y向下, 光照Y向上
           float lStr = clamp(uLightDir.z, 0.0, 2.0);
           float ndl = clamp(dot(lp2, lightDir2D)*0.5+0.5, 0.0, 1.0);
           float hi = pow(smoothstep(0.55, 0.95, ndl), 1.2);
           float lo = smoothstep(0.02, 0.65, ndl);
-          vec3 shadowCol = lightColor * vec3(0.22, 0.24, 0.34);
-          vec3 hiCol = min(lightColor*vec3(1.30, 1.24, 1.15), vec3(1.35));  // 高光克制, 防过爆
-          float densW = clamp(dot(rgb, vec3(0.333))*1.2*lStr, 0.0, 1.2);
-          vec3 lit = mix(shadowCol, lightColor*1.05, lo);
-          lit = mix(lit, hiCol, hi*0.70);
-          rgb = lit * clamp(densW, 0.0, 1.0);
-          rgb *= lumpMul;  // 团块亮度调制: 创造径向峰谷
-          rgb = min(rgb, vec3(1.30));  // 上限1.30防过爆(原1.65)
+          vec3 shadowCol = lightColor * vec3(0.30, 0.32, 0.42);
+          vec3 hiCol = min(lightColor*vec3(1.25, 1.20, 1.12), vec3(1.30));
+          // 光照直接决定rgb: lit已经是带光照信息的云体颜色
+          // lStr控制光照强度(0=无光照→纯阴影色, 1=正常, 2=强光)
+          vec3 lit = mix(shadowCol, lightColor, lo);
+          lit = mix(lit, hiCol, hi*0.60);
+          // mix光照强度: lStr=0时lit偏暗, lStr=1时正常, lStr>1时增强
+          rgb = mix(lightColor*0.55, lit, clamp(lStr, 0.0, 1.0));
+          rgb *= lumpMul;
+          // 密度参数: 在后处理之后施加, 改变整体亮度/稀薄感(不碰alpha/形状)
+          float sDensF = clamp(uTypeVfx[11].x, 0.0, 1.5);
+          rgb *= mix(0.30, 1.25, sDensF/1.5);
+          rgb = min(rgb, vec3(1.30));
        } else if(sv==4){
      vec3 albedo=applyUserColor(vec3(1.0));
      float cover=clamp(alpha, 0.0, 1.0);
