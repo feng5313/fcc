@@ -319,7 +319,6 @@ ID3D11SamplerState* s_sampMask = nullptr;
 ID3D11RasterizerState* s_rs = nullptr;
 ID3D11DepthStencilState* s_dss = nullptr;
 ID3D11BlendState* s_bsOpaque = nullptr;
-static ID3D11PixelShader* s_lastPS = nullptr;
 
 ID3D11Texture2D* s_heightTex[2] = {};
 ID3D11RenderTargetView* s_heightRtv[2] = {};
@@ -337,7 +336,7 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 24;
+static constexpr int kShaderGen = 23;
 
 // 轨迹平滑 / 落点 — 图片 UV 空间
 float s_smU = -1, s_smV = -1;
@@ -380,7 +379,6 @@ void releaseShaders() {
     SAFE_RELEASE(s_dss);
     SAFE_RELEASE(s_bsOpaque);
     s_inited = false;
-    s_lastPS = nullptr;
 }
 
 int precompileShadersImpl() {
@@ -469,7 +467,7 @@ bool ensureHeight(int res) {
         td.Width = td.Height = (UINT)res;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; // 32位精度: 波纹衰减需要高精度, 16F在低值区精度不足导致闪退
+        td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -501,13 +499,15 @@ void logGpuPeak(float expectX, float expectY, float elW, float elH, float expect
     g_dx11.context->CopyResource(s_heightStaging, s_heightTex[s_read]);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(g_dx11.context->Map(s_heightStaging, 0, D3D11_MAP_READ, 0, &mapped))) return;
-    // 高度场是 R32G32B32A32_FLOAT; 每像素16字节
+    const float* row0 = (const float*)mapped.pData;
+    (void)row0;
     int bestX = 0, bestY = 0;
     float best = -1e30f;
     for (int y = 0; y < s_res; y++) {
         const float* row = (const float*)((const char*)mapped.pData + y * mapped.RowPitch);
         for (int x = 0; x < s_res; x++) {
             float h = row[x * 4]; // R = height
+            if (h > best) { best = h; bestX = x; bestY = y; }
         }
     }
     g_dx11.context->Unmap(s_heightStaging, 0);
@@ -581,20 +581,15 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
-    // 首次调用或PS变化时设置完整管线状态; 后续调用只更新变化部分
-    if (s_lastPS != ps) {
-        g_dx11.context->OMSetBlendState(s_bsOpaque, nullptr, 0xffffffff);
-        g_dx11.context->OMSetDepthStencilState(s_dss, 0);
-        g_dx11.context->RSSetState(s_rs);
-        g_dx11.context->IASetInputLayout(nullptr);
-        g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        g_dx11.context->VSSetShader(s_vs, nullptr, 0);
-        g_dx11.context->PSSetShader(ps, nullptr, 0);
-        ID3D11SamplerState* samps[2] = { s_samp, s_sampMask ? s_sampMask : s_samp };
-        g_dx11.context->PSSetSamplers(0, 2, samps);
-        s_lastPS = ps;
-    }
-    // VS 不变, 无需重复设置
+    g_dx11.context->OMSetBlendState(s_bsOpaque, nullptr, 0xffffffff);
+    g_dx11.context->OMSetDepthStencilState(s_dss, 0);
+    g_dx11.context->RSSetState(s_rs);
+    g_dx11.context->IASetInputLayout(nullptr);
+    g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_dx11.context->VSSetShader(s_vs, nullptr, 0);
+    g_dx11.context->PSSetShader(ps, nullptr, 0);
+    ID3D11SamplerState* samps[2] = { s_samp, s_sampMask ? s_sampMask : s_samp };
+    g_dx11.context->PSSetSamplers(0, 2, samps);
 
     D3D11_MAPPED_SUBRESOURCE mapped;
     if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -660,13 +655,10 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
 void updateSim(float damp) {
     CBUpdate cb = {};
     float d = 1.0f / (float)s_res;
-    // 各向异性传播: deltaX=d×speed, deltaY=(d/stretch)×speed
-    // 透视效果自然体现为Y方向传播慢 → 波纹变扁
-    // 波纹速度参数控制整体速度倍率
+    cb.delta[0] = d * s_waveSpeed;
+    // 各向异性传播: p=1 时 Y 步长 = d/8 → 波纹在 Y 方向传播慢 8 倍 → 自然形成横向 8:1 扁椭圆
     float stretch = 1.0f + 7.0f * (std::max)(0.0f, (std::min)(1.0f, s_perspective));
-    float s = (std::max)(0.01f, s_waveSpeed);
-    cb.delta[0] = d * s;
-    cb.delta[1] = (d / stretch) * s;
+    cb.delta[1] = (d / stretch) * s_waveSpeed;
     cb.damp = damp;
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
                s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
@@ -824,7 +816,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         else res = 256;
     }
     if (!ensureHeight((std::max)(64, res))) return;
-    // captureScene 延迟到能量检查后: 无涟漪时跳过全屏拷贝(~0.03ms)
+    if (!captureScene()) return;
 
     s_perspective = p.perspective;
     if (s_perspective < 0.0f) s_perspective = 0.0f;
@@ -866,7 +858,6 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     float damp = p.damp;
     if (damp < 0.90f) damp = 0.90f;
     if (damp > 0.9998f) damp = 0.9998f;
-    // 落点间距: ≥1.5×半径 避免小半径重叠触发 (原 max(8, radius*0.5) 太密)
     const float dropSpacingUV = (std::max)((std::max)(radiusPx, 0.5f) * 1.5f, 12.0f) / L;
 
     float mu = 0, mv = 0;
@@ -910,13 +901,6 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         smV = s_smV;
     }
 
-    // ── drop/sim 限频60Hz ── (CPU密集: dropAtImageUV=GPU draw call, updateSim=GPU draw call)
-    // captureScene+applyRender 每帧执行 (保证水波不被下一帧 dx11Clear 覆盖)
-    static double s_lastLogicTime = 0.0;
-    const bool logicFrame = (now - s_lastLogicTime >= kSimDt);
-    if (logicFrame) s_lastLogicTime = now;
-
-    if (logicFrame) {
     if (!s_pendingDrops.empty()) {
         for (const auto& d : s_pendingDrops) {
             auto slot = (fxcurvemask::Slot)d.maskSlot;
@@ -928,10 +912,6 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         s_pendingDrops.clear();
     }
 
-    // 鼠标轨迹落点限频30fps: 降低CPU→GPU draw call 频率
-    static double s_lastMoveDropTime = 0.0;
-    const bool moveDropAllowed = (now - s_lastMoveDropTime >= 1.0 / 30.0);
-
     if (onImage && allowNewDrops) {
         if (buttonDown && !s_prevDown) {
             s_smU = mu;
@@ -941,13 +921,11 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 1.5f, clickStr, "click");
             s_dropU = smU;
             s_dropV = smV;
-            s_lastMoveDropTime = now;
-        } else if (moveDropAllowed) {
+        } else {
             if (s_dropU < 0.0f) {
                 dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx, moveStr, "move");
                 s_dropU = smU;
                 s_dropV = smV;
-                s_lastMoveDropTime = now;
             } else {
                 int nDrop = 0;
                 for (;;) {
@@ -961,7 +939,6 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
                     dropAtImageUV(s_dropU, s_dropV, xf.dw, xf.dh, radiusPx, moveStr, "move");
                     nDrop++;
                 }
-                if (nDrop > 0) s_lastMoveDropTime = now;
             }
         }
         s_prevX = smU;
@@ -974,7 +951,6 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
 
     s_simAccum += frameDt;
     int steps = 0;
-    // 仿真固定60Hz, 不通过提高步率补偿速度 (避免damp/衰减率问题)
     const int kMaxSteps = 3;
     while (s_simAccum >= kSimDt && steps < kMaxSteps) {
         updateSim(damp);
@@ -982,11 +958,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         steps++;
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
-    } // end logicFrame
 
-    // captureScene + applyRender 每帧执行 (不被限频):
-    // 水波折射效果必须每帧渲染到 RT, 否则下一帧 dx11Clear 会覆盖掉水波 → 闪烁
-    if (!captureScene()) return;
     applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective, xf);
 
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;

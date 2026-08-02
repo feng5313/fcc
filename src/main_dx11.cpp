@@ -2815,7 +2815,8 @@ int main(int argc, char **argv) {
             if (e.type != particles::ParticleType::Ripple || e.emitRate <= 0.0f)
               continue;
             hasRippleEmitter = true;
-            // UI 参考点 = 当前默认值 (vfxA/B/C = 0.50/0.50/0.30)
+            // jquery DEFAULTS @ UI 参考点 0.70/0.55/0.60; 当前 UI 默认 0.30/0.30/0.30
+            // UI 默认 vfxA/B/C = 0.30 → 较弱水波; 调到 0.70/0.55/0.60 ≈ jquery 原型
             rp.dropRadiusPx = 20.0f * (e.vfxA / 0.50f);
             rp.perturbance = 0.03f * (e.vfxB / 0.50f);
             rp.strengthScale = e.vfxC / 0.30f;
@@ -2841,7 +2842,7 @@ int main(int argc, char **argv) {
             // 透视: 取所有水波 emitter 的 max(vfxE); 再与面板滑条取 max
             // (旧逻辑 break 首个 emitter → 多 slot 时 UI 改了当前槽但渲染仍读到 vfxE=0)
             if (e.vfxE > rp.perspective) rp.perspective = e.vfxE;
-            if (e.vfxF > 0.01f) rp.waveSpeed = e.vfxF; // 取最大值
+            if (e.vfxF > 0.01f) rp.waveSpeed = e.vfxF;
             // 注意: 不 break, 扫完全部 Ripple
           }
         }
@@ -3034,6 +3035,8 @@ int main(int argc, char **argv) {
       // 粒子系统渲染 (异步收尾完成前不碰 GL/DX, 避免出图后卡顿)
       g_curStageStr = "particle";
       double _tPartStart = platformGetTime();
+      // 优先: WGL_NV_DX_interop2 零拷贝 (GL直接写DX共享纹理) → 可达接近无粒子帧率
+      // 回退: FBO→PBO→CPU→streaming DX纹理 (旧路径, ~120fps上限)
       static uint8_t* s_particleBuf = nullptr;
       static int s_particleBufSize = 0;
       static bool s_particleUseInteropFlip = false;

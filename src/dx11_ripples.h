@@ -22,7 +22,7 @@ struct Params {
     float damp = 0.995f;
     // 0=俯视圆波; 1=全图透视: 波纹压扁为宽8×高1 (不限制区域/高度; 落点随高度减小)
     float perspective = 1.0f;
-    float waveSpeed = 1.0f;  // 波纹传播速度倍率 (1=与俯视圆波同等面积扩散速度)
+    float waveSpeed = 1.0f;
     int resolution = 256;
 };
 
