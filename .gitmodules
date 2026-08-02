@@ -10,3 +10,6 @@
 [submodule "3rd/luajit"]
 	path = 3rd/luajit
 	url = https://github.com/LuaJIT/LuaJIT.git
+[submodule "3rd/freetype"]
+	path = 3rd/freetype
+	url = https://github.com/freetype/freetype.git

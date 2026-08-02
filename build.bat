@@ -26,7 +26,7 @@ if not defined VCINSTALLDIR (
 
 rem === Initialize git submodules ===
 echo === Initializing git submodules ===
-git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit
+git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype
 if errorlevel 1 (
     echo ERROR: Failed to init git submodules
     exit /b 1

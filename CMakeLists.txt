@@ -170,13 +170,7 @@ if(MSVC)
 endif()
 
 # ---- FreeType (for pixel-perfect font rendering) ----
-include(FetchContent)
-FetchContent_Declare(
-    freetype
-    GIT_REPOSITORY https://github.com/freetype/freetype.git
-    GIT_TAG        VER-2-13-2
-    GIT_SHALLOW    TRUE
-)
+# 通过 git submodule 管理（与 glfw/imgui/json/luajit 一致），避免 FetchContent 联网依赖
 set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
 set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
 set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
@@ -184,7 +178,12 @@ set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
 set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
 # FreeType VER-2-13-2 仍声明 cmake_minimum < 3.10；抬高策略下限消除 Deprecation Warning
 set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
-FetchContent_MakeAvailable(freetype)
+add_subdirectory(3rd/freetype)
+# 强制 FreeType 使用与主项目一致的 MSVC 运行时 (/MT)
+if(MSVC)
+    set_target_properties(freetype PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
 
 # Add imgui_freetype to imgui lib
 target_sources(imgui PRIVATE ${IMGUI_DIR}/misc/freetype/imgui_freetype.cpp)
