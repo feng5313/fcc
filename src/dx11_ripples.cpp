@@ -351,6 +351,7 @@ std::vector<PendingDrop> s_pendingDrops;
 
 double s_simAccum = 0.0;
 double s_simLastTime = 0.0;
+float s_subStepFrac = 0.0f; // waveSpeed>1 子步分数累加 (时间平均精确控速)
 static constexpr double kSimHz = 60.0;
 static constexpr double kSimDt = 1.0 / kSimHz;
 static constexpr float kMoveStrength = 0.01f;
@@ -655,10 +656,12 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
 void updateSim(float damp) {
     CBUpdate cb = {};
     float d = 1.0f / (float)s_res;
-    cb.delta[0] = d * s_waveSpeed;
+    // CFL 安定性: delta 不得超过 1 texel; waveSpeed>1 时由子步加速 (见 frame 仿真循环)
+    float speedScale = (std::min)(s_waveSpeed, 1.0f);
+    cb.delta[0] = d * speedScale;
     // 各向异性传播: p=1 时 Y 步长 = d/8 → 波纹在 Y 方向传播慢 8 倍 → 自然形成横向 8:1 扁椭圆
     float stretch = 1.0f + 7.0f * (std::max)(0.0f, (std::min)(1.0f, s_perspective));
-    cb.delta[1] = (d / stretch) * s_waveSpeed;
+    cb.delta[1] = (d / stretch) * speedScale;
     cb.damp = damp;
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
                s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
@@ -952,8 +955,24 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     s_simAccum += frameDt;
     int steps = 0;
     const int kMaxSteps = 3;
+    const int kMaxSubSteps = 9; // 3 base × max waveSpeed 3.0
     while (s_simAccum >= kSimDt && steps < kMaxSteps) {
-        updateSim(damp);
+        if (s_waveSpeed <= 1.0f) {
+            // waveSpeed ≤ 1: delta < 1 texel, CFL 安全, 直接步进
+            updateSim(damp);
+        } else {
+            // waveSpeed > 1: delta 已钳为 1 texel (CFL 安全), 用子步加速
+            // 分数累加器保证非整数 waveSpeed (如 1.5) 时间平均精确
+            s_subStepFrac += s_waveSpeed;
+            int subSteps = (int)s_subStepFrac;
+            s_subStepFrac -= (float)subSteps;
+            if (subSteps < 1) subSteps = 1;
+            if (subSteps > kMaxSubSteps) subSteps = kMaxSubSteps;
+            // 阻尼补偿: subDamp^n = damp → 每个 base step 总阻尼不变
+            float subDamp = std::pow(damp, 1.0f / (float)subSteps);
+            for (int i = 0; i < subSteps; i++)
+                updateSim(subDamp);
+        }
         s_simAccum -= kSimDt;
         steps++;
     }
@@ -1010,6 +1029,7 @@ void shutdown() {
     s_pendingDrops.clear();
     s_simAccum = 0.0;
     s_simLastTime = 0.0;
+    s_subStepFrac = 0.0f;
     s_dropDiagLeft = 30;
 }
 
