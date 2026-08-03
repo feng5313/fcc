@@ -2912,23 +2912,63 @@ int main(int argc, char **argv) {
           }
           down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         }
-        // 重低音爆发: 每次爆发窗口只触发1个水波 (避免短时间内多个水波叠加→棋盘纹)
+        // 声浪系数控制 bassBurst 触发水波的概率; 微风系数控制微风触发水波的概率
+        float rippleBreeze = 0.0f, rippleAirwave = 0.0f;
+        if (particles::g_particleUI) {
+          particles::g_particleUI->rippleWindScale(rippleBreeze, rippleAirwave);
+          if (rippleBreeze <= 0.0f) rippleBreeze = g_config.particleBreezeScale;
+          if (rippleAirwave <= 0.0f) rippleAirwave = g_config.particleAirwaveScale;
+        }
+        // 重低音爆发: 每次爆发窗口只触发1个水波 (声浪系数控制概率)
         {
           static bool s_bassBurstFired = false; // 当前爆发窗口是否已触发
           if (hasRippleEmitter && plugins().bassBurstRemain() > 0.0f) {
             if (!s_bassBurstFired) {
               s_bassBurstFired = true;
-              float t = plugins().bassBurstIntensity();
-              if (t < 0.0f) t = 0.0f;
-              if (t > 1.0f) t = 1.0f;
-              const float rad = rp.dropRadiusPx * (0.7f + 0.3f * t) * 0.5f;
+              // 声浪系数控制触发概率: airwaveScale/30000 → 0~1概率
+              float awProb = rippleAirwave / 30000.0f;
+              if (awProb > 1.0f) awProb = 1.0f;
+              if (awProb <= 0.0f || (float)(rand() % 10000) / 10000.0f < awProb) {
+                float t = plugins().bassBurstIntensity();
+                if (t < 0.0f) t = 0.0f;
+                if (t > 1.0f) t = 1.0f;
+                const float rad = rp.dropRadiusPx * (0.7f + 0.3f * t) * 0.5f;
+                const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
+                const float str = 0.14f * strScale * (0.5f + 0.5f * t);
+                if (rad >= 0.05f && str >= 1e-6f)
+                  dx11ripples::injectRandomDrops(1, rad, str);
+              }
+            }
+          } else {
+            s_bassBurstFired = false;
+          }
+        }
+        // 微风触发水波: 微风系数控制触发频率 (概率/帧)
+        {
+          static double s_breezeDropAccum = 0.0;
+          static double s_breezeDropLastT = 0.0;
+          if (hasRippleEmitter && rippleBreeze > 0.0f &&
+              (fxcurvemask::active(fxcurvemask::Slot::Ripple) ||
+               fxcurvemask::active(fxcurvemask::Slot::Ground))) {
+            double dtBreeze = (s_breezeDropLastT > 0.0) ? (curTime - s_breezeDropLastT) : (1.0 / 60.0);
+            s_breezeDropLastT = curTime;
+            if (dtBreeze < 0.0) dtBreeze = 0.0;
+            if (dtBreeze > 0.25) dtBreeze = 0.25;
+            // 微风系数 0~80000 → 触发频率 0~10/秒
+            float breezeRate = (rippleBreeze / 80000.0f) * 10.0f;
+            if (breezeRate > 10.0f) breezeRate = 10.0f;
+            s_breezeDropAccum += (double)breezeRate * dtBreeze;
+            if (s_breezeDropAccum >= 1.0) {
+              s_breezeDropAccum -= 1.0;
+              const float rad = rp.dropRadiusPx * 0.4f;
               const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
-              const float str = 0.14f * strScale * (0.5f + 0.5f * t);
+              const float str = 0.04f * strScale;
               if (rad >= 0.05f && str >= 1e-6f)
                 dx11ripples::injectRandomDrops(1, rad, str);
             }
           } else {
-            s_bassBurstFired = false;
+            s_breezeDropAccum = 0.0;
+            s_breezeDropLastT = 0.0;
           }
         }
         // 雨丝/冰雹 → 水面高度场冲击 (再乘水波 半径/涟漪强度)

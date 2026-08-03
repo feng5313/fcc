@@ -1520,7 +1520,6 @@ void ParticleUI::renderUI() {
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"外部风力叠加"));
-    ImGui::BeginDisabled(isRipple);
     // per-image持久化: breezeScale_/airwaveScale_ 仅持久化到.fcc.json (ParticleSettings)
     // 不写入全局g_config — 全局值仅作为首次默认值
     // 当breezeScale_为0(未初始化)时, 使用全局默认值初始化per-image值
@@ -1531,6 +1530,7 @@ void ParticleUI::renderUI() {
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"碰撞"));
+    ImGui::BeginDisabled(isRipple);
     ImGui::Checkbox(TI(u8"像素碰撞(反弹图像边界)", "##pcoll").c_str(), &pixelCollision_);
     ImGui::EndDisabled();
 
