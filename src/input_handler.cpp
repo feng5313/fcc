@@ -680,13 +680,16 @@ static void processRawInputImpl() {
 
           // 鼠标不在交互区域内，或有其他窗口遮挡时，滚轮不处理
           // RIDEV_INPUTSINK使fcc即使非前台也收到全部鼠标滚轮，必须检查遮挡
+          // 桌面壁纸模式：不处理滚轮事件
+          if (desktopWallpaperIsActive())
+            continue;
           {
             POINT cp;
             if (GetCursorPos(&cp)) {
               if (!fccIsPointInteractive(cp.x, cp.y))
                 continue;
               // 桌面壁纸模式：窗口 reparent 到 WorkerW，WindowFromPoint 返回桌面图标窗口
-              if (WindowFromPoint(cp) != g_hwnd && !desktopWallpaperIsActive())
+              if (WindowFromPoint(cp) != g_hwnd)
                 continue;
             }
           }
