@@ -980,8 +980,12 @@ static std::condition_variable s_thumbCV;
 static std::atomic<bool> s_thumbThreadRunning{false};
 static std::atomic<uint64_t> s_thumbSeq{0};
 static std::vector<std::thread> s_thumbThreads;  // thread pool for parallel decode
-// 线程池按逻辑核心数建满，实际并发由「一半空闲核心」预算门控
-static const int THUMB_THREAD_COUNT = std::max(2, (int)std::thread::hardware_concurrency());
+// 线程池：不需要96个线程！瓶颈在GPU解码而非CPU。
+// 6个线程足够覆盖图片解码（快）和视频抽帧（慢，GPU瓶颈）。
+static const int THUMB_THREAD_COUNT = 6;
+// 视频缩略图最大并发：GPU硬件解码容量有限，超过2-3个mpv实例会互相争抢
+// 导致播放卡顿。硬限制为2，保证播放器优先。
+static const int VIDEO_THUMB_MAX_CONCURRENT = 2;
 static const size_t THUMB_QUEUE_CAP = 512;
 static const size_t THUMB_CACHE_MAX_ENTRIES = 512;
 static const size_t THUMB_CACHE_MAX_BYTES = (size_t)96 * 1024 * 1024; // 未 poll 的 RGBA
@@ -1055,16 +1059,24 @@ static void publishThumbFailed(const std::string& path) {
 }
 
 static bool acquireThumbSlot() {
+    // 只要有空闲线程就行，不需要动态CPU预算
+    // 视频并发由 VIDEO_THUMB_MAX_CONCURRENT 单独控制
+    if (!s_thumbThreadRunning.load()) return false;
+    int cur = s_thumbActive.load(std::memory_order_relaxed);
+    if (cur < THUMB_THREAD_COUNT) {
+        if (s_thumbActive.compare_exchange_weak(cur, cur + 1,
+                std::memory_order_acq_rel, std::memory_order_relaxed))
+            return true;
+    }
+    // 所有线程忙——短暂等待
     while (s_thumbThreadRunning.load()) {
-        const int budget = thumbParallelBudget();
-        int cur = s_thumbActive.load(std::memory_order_relaxed);
-        if (cur < budget) {
+        Sleep(2);
+        cur = s_thumbActive.load(std::memory_order_relaxed);
+        if (cur < THUMB_THREAD_COUNT) {
             if (s_thumbActive.compare_exchange_weak(cur, cur + 1,
                     std::memory_order_acq_rel, std::memory_order_relaxed))
                 return true;
-            continue;
         }
-        Sleep(5);
     }
     return false;
 }
@@ -1203,12 +1215,11 @@ static void thumbWorker() {
             }
             continue;
         }
-        // 视频缩略图：复用进程内 libmpv 池；瞬时并发 = 一半空闲核
-        // 当播放器活跃时进一步降低并发，避免与播放争抢CPU/GPU导致卡顿
+        // 视频缩略图：硬限制并发为VIDEO_THUMB_MAX_CONCURRENT
+        // GPU硬件解码容量有限，过多并发mpv实例会导致播放卡顿+缩略图互相拖慢
         if (ImageList::isVideoFile(utf8ToPath(item.path))) {
-            const int videoLim = thumbParallelBudget();
             int prev = s_videoThumbInFlight.fetch_add(1);
-            if (prev >= videoLim) {
+            if (prev >= VIDEO_THUMB_MAX_CONCURRENT) {
                 s_videoThumbInFlight.fetch_sub(1);
                 {
                     std::lock_guard<std::mutex> lk(s_thumbMutex);
