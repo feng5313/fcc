@@ -180,21 +180,35 @@ static float shapePixie(float ux, float uy) {
 }
 
 // ============================================================================
-// 翅脉函数: 放射状主脉 + 横向副脉
+// 翅脉函数: 放射状主脉 (确定性, 不依赖噪声)
 // ============================================================================
 static float wingVeins(float ux, float uy, const NP& np, float density, float thickness) {
-    if (ux < 0.02f) return 0;
+    if (ux < 0.03f) return 0;
+    // 放射状主脉: 从翅根发出, 确定性角度
     float angle = atan2f(uy - 0.5f, std::max(ux, 0.01f));
     float mainV = 0;
-    for (int k = 0; k < 8; k++) {
-        float va = (float)k / 7.0f * 2.0f - 1.0f;
-        float target = va * 0.55f;
+    int nVeins = (int)(6 + density * 2);
+    for (int k = 0; k < nVeins; k++) {
+        float frac = (float)k / (nVeins - 1);
+        float target = (frac * 2.0f - 1.0f) * 0.60f;
+        // 主脉弯曲: 远离根部时轻微弧度
+        float bend = sinf(ux * 3.14159f) * 0.08f * (frac - 0.5f) * 2.0f;
+        target += bend;
         float d = fabsf(angle - target);
-        if (d < thickness) mainV = std::max(mainV, 1.0f - d / thickness);
+        float w = thickness * (1.0f - ux * 0.2f); // 翅尖处翅脉更细
+        if (d < w) mainV = std::max(mainV, 1.0f - d / w);
     }
-    float cross = np.r01(int(density*4), int(density*20));
-    float crossV = (cross > 0.50f && cross < 0.58f) ? 0.4f : 0;
-    return std::max(mainV * (1-ux*0.15f), crossV * 0.5f);
+    // 横向副脉: 确定性间隔
+    float crossV = 0;
+    int nCross = (int)(3 + density);
+    for (int k = 1; k <= nCross; k++) {
+        float crossPos = (float)k / (nCross + 1);
+        float d = fabsf(ux - crossPos);
+        if (d < thickness * 0.7f) {
+            crossV = std::max(crossV, (1.0f - d / (thickness * 0.7f)) * 0.5f);
+        }
+    }
+    return std::max(mainV, crossV);
 }
 
 // ============================================================================
@@ -238,28 +252,35 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
             // ================================================================
             // 物种着色
             // ================================================================
-            if (variant == 0) { // ── 闪蝶 Morpho: 金属蓝+黑宽边+白斑 ──
+            if (variant == 0) { // ── 闪蝶 Morpho: 金属蓝+清晰黑边+白斑点 ──
                 float edge = 1.0f - wingD;
-                float rim = smoothstepT(edge * 4.0f);
-                // 金属蓝: 用噪声模拟结构色
-                float blueVar = np.r01(5, 3);
-                hsv2rgb(205 + blueVar*15, 0.85f, 0.45f + wingD*0.25f, r, g, b);
-                // 高光带
-                float highlight = pow(wingD, 2.0f) * (0.8f + np.r02(8,2)*0.2f);
-                b += highlight * 0.3f;
-                // 翅缘黑边
-                r = mixf(r, 0.03f, rim*0.9f);
-                g = mixf(g, 0.02f, rim*0.9f);
-                b = mixf(b, 0.05f, rim*0.9f);
-                // 翅缘白斑点
-                if (rim > 0.3f && np.r02(14,14) > 0.45f) {
-                    r += 0.7f; g += 0.7f; b += 0.75f;
+                float rim = smoothstepT(edge * 3.5f);
+                // 金属蓝: 纯色块(不用噪声!), 中心更亮
+                float blueLight = 0.35f + wingD * 0.30f;
+                hsv2rgb(210, 0.88f, blueLight, r, g, b);
+                // 中心高光带 (确定性)
+                float highlight = pow(wingD, 2.5f);
+                b += highlight * 0.25f;
+                r += highlight * 0.05f;
+                // 翅缘黑边 (清晰边界)
+                r = mixf(r, 0.02f, rim*0.95f);
+                g = mixf(g, 0.02f, rim*0.95f);
+                b = mixf(b, 0.04f, rim*0.95f);
+                // 翅缘白斑点 (确定性位置, 沿边缘均匀分布)
+                if (rim > 0.4f) {
+                    float spotAngle = atan2f(uy - 0.5f, ux + 0.01f);
+                    float spotFrac = spotAngle / 0.5236f + 0.5f; spotFrac -= floorf(spotFrac); // 12等分
+                    if (spotFrac < 0.35f && wingD < 0.4f) {
+                        r = mixf(r, 0.92f, 0.85f);
+                        g = mixf(g, 0.92f, 0.85f);
+                        b = mixf(b, 0.95f, 0.85f);
+                    }
                 }
                 // 翅脉
-                float v = wingVeins(ux, uy, np, 1.0f, 0.06f);
-                r = mixf(r, r*0.3f, v*0.6f);
-                g = mixf(g, g*0.3f, v*0.6f);
-                b = mixf(b, b*0.3f, v*0.6f);
+                float v = wingVeins(ux, uy, np, 1.0f, 0.05f);
+                r = mixf(r, r*0.25f, v*0.7f);
+                g = mixf(g, g*0.25f, v*0.7f);
+                b = mixf(b, b*0.25f, v*0.7f);
                 a *= 0.95f;
 
             } else if (variant == 1) { // ── 凤蝶 Swallowtail: 黑底+黄带+红月牙 ──
@@ -317,25 +338,33 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 a *= 0.92f;
 
             } else if (variant == 3) { // ── 斑蝶 Monarch: 橙底+黑翅脉网+白点边 ──
-                // 橙色底
-                float orangeVar = np.r03(4,4);
-                hsv2rgb(28 - orangeVar*8, 0.88f, 0.55f + orangeVar*0.08f, r, g, b);
-                // 黑色翅脉网 (密集)
-                float v = wingVeins(ux, uy, np, 1.3f, 0.06f);
-                r = mixf(r, 0.04f, v*0.85f);
-                g = mixf(g, 0.03f, v*0.85f);
-                b = mixf(b, 0.03f, v*0.85f);
-                // 翅缘白点
+                // 橙色底 (纯色, 不用噪声)
+                hsv2rgb(28, 0.90f, 0.58f, r, g, b);
+                // 橙色微变化: 用ux确定性调制
+                float orangeShift = sinf(ux * 4.0f) * 0.04f;
+                hsv2rgb(28 + orangeShift * 20.0f, 0.88f, 0.55f + wingD * 0.06f, r, g, b);
+                // 黑色翅脉网 (密集, 确定性)
+                float v = wingVeins(ux, uy, np, 1.5f, 0.05f);
+                r = mixf(r, 0.03f, v*0.90f);
+                g = mixf(g, 0.02f, v*0.90f);
+                b = mixf(b, 0.02f, v*0.90f);
+                // 黑色翅缘
                 float edge = 1 - wingD;
-                if (edge > 0.2f) {
-                    float rim = smoothstepT((edge-0.2f)*3.0f);
-                    if (np.r02(11,11) > 0.38f) {
-                        r = mixf(r, 0.95f, rim*0.85f);
-                        g = mixf(g, 0.95f, rim*0.85f);
-                        b = mixf(b, 0.90f, rim*0.85f);
+                float rim = smoothstepT(edge * 4.5f);
+                r = mixf(r, 0.02f, rim*0.92f);
+                g = mixf(g, 0.02f, rim*0.92f);
+                b = mixf(b, 0.02f, rim*0.92f);
+                // 翅缘白点 (确定性均匀分布)
+                if (rim > 0.35f) {
+                    float spotAngle = atan2f(uy - 0.5f, ux + 0.01f);
+                    float spotFrac = spotAngle / 0.4363f + 0.5f; spotFrac -= floorf(spotFrac); // ~14等分
+                    if (spotFrac < 0.30f && wingD < 0.5f) {
+                        r = mixf(r, 0.95f, 0.80f);
+                        g = mixf(g, 0.95f, 0.80f);
+                        b = mixf(b, 0.92f, 0.80f);
                     }
                 }
-                a *= 0.93f;
+                a *= 0.94f;
 
             } else if (variant == 4) { // ── 蜜蜂: 透明膜翅+琥珀色+密翅脉 ──
                 // 基础: 半透明琥珀色 (不是白色!)

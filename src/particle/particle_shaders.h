@@ -3396,6 +3396,110 @@ vec3 fshsl(float h,float l,float s){
  else if(h<3.0/6.0)rgb=vec3(0,C,X);else if(h<4.0/6.0)rgb=vec3(0,X,C);
  else if(h<5.0/6.0)rgb=vec3(X,0,C);else rgb=vec3(C,0,X);
  return rgb+M;
+  return rgb+M;
+ }
+
+// === Worley 2D noise (GPU程序化纹理: 鳞片/斑点/细胞结构) ===
+// 返回 vec2(F1, F2): F1=最近特征点距离, F2=第二近
+vec3 worleyPermute(vec3 x){ return mod((34.0*x+1.0)*x, 289.0); }
+vec2 worley2D(vec2 P, float jitter){
+  float K=0.142857142857, Ko=0.428571428571;
+  vec2 Pi=mod(floor(P),289.0);
+  vec2 Pf=fract(P);
+  vec3 oi=vec3(-1.0,0.0,1.0);
+  vec3 of=vec3(-0.5,0.5,1.5);
+  vec3 px=worleyPermute(Pi.x+oi);
+  vec3 p=worleyPermute(px.x+Pi.y+oi);
+  vec3 ox=fract(p*K)-Ko; vec3 oy=mod(floor(p*K),7.0)*K-Ko;
+  vec3 dx=Pf.x+0.5+jitter*ox; vec3 dy=Pf.y-of+jitter*oy;
+  vec3 d1=dx*dx+dy*dy;
+  p=worleyPermute(px.y+Pi.y+oi);
+  ox=fract(p*K)-Ko; oy=mod(floor(p*K),7.0)*K-Ko;
+  dx=Pf.x-0.5+jitter*ox; dy=Pf.y-of+jitter*oy;
+  vec3 d2=dx*dx+dy*dy;
+  p=worleyPermute(px.z+Pi.y+oi);
+  ox=fract(p*K)-Ko; oy=mod(floor(p*K),7.0)*K-Ko;
+  dx=Pf.x-1.5+jitter*ox; dy=Pf.y-of+jitter*oy;
+  vec3 d3=dx*dx+dy*dy;
+  vec3 d1a=min(d1,d2); d2=max(d1,d2);
+  d2=min(d2,d3); d1=min(d1a,d2); d2=max(d1a,d2);
+  d1.xy=(d1.x<d1.y)?d1.xy:d1.yx;
+  d1.xz=(d1.x<d1.z)?d1.xz:d1.zx;
+  d1.yz=min(d1.yz,d2.yz); d1.y=min(d1.y,d1.z); d1.y=min(d1.y,d2.x);
+  return sqrt(d1.xy);
+  return sqrt(d1.xy);
+}
+
+// === Worley 3D noise (体积噪声: 烟雾/云层扰动) ===
+vec2 worley3D(vec3 P, float jitter){
+  float K=0.142857142857, Ko=0.428571428571;
+  float K2=0.020408163265306, Kz=0.166666666667, Kzo=0.416666666667;
+  vec3 Pi=mod(floor(P),289.0);
+  vec3 Pf=fract(P)-0.5;
+  vec3 Pfx=Pf.x+vec3(1.0,0.0,-1.0);
+  vec3 Pfy=Pf.y+vec3(1.0,0.0,-1.0);
+  vec3 Pfz=Pf.z+vec3(1.0,0.0,-1.0);
+  vec3 p=worleyPermute(Pi.x+vec3(-1.0,0.0,1.0));
+  vec3 p1=worleyPermute(p+Pi.y-1.0); vec3 p2=worleyPermute(p+Pi.y);
+  vec3 p3=worleyPermute(p+Pi.y+1.0);
+  vec3 p11=worleyPermute(p1+Pi.z-1.0); vec3 p12=worleyPermute(p1+Pi.z);
+  vec3 p13=worleyPermute(p1+Pi.z+1.0);
+  vec3 p21=worleyPermute(p2+Pi.z-1.0); vec3 p22=worleyPermute(p2+Pi.z);
+  vec3 p23=worleyPermute(p2+Pi.z+1.0);
+  vec3 p31=worleyPermute(p3+Pi.z-1.0); vec3 p32=worleyPermute(p3+Pi.z);
+  vec3 p33=worleyPermute(p3+Pi.z+1.0);
+  vec3 ox11=fract(p11*K)-Ko; vec3 oy11=mod(floor(p11*K),7.0)*K-Ko; vec3 oz11=floor(p11*K2)*Kz-Kzo;
+  vec3 ox12=fract(p12*K)-Ko; vec3 oy12=mod(floor(p12*K),7.0)*K-Ko; vec3 oz12=floor(p12*K2)*Kz-Kzo;
+  vec3 ox13=fract(p13*K)-Ko; vec3 oy13=mod(floor(p13*K),7.0)*K-Ko; vec3 oz13=floor(p13*K2)*Kz-Kzo;
+  vec3 ox21=fract(p21*K)-Ko; vec3 oy21=mod(floor(p21*K),7.0)*K-Ko; vec3 oz21=floor(p21*K2)*Kz-Kzo;
+  vec3 ox22=fract(p22*K)-Ko; vec3 oy22=mod(floor(p22*K),7.0)*K-Ko; vec3 oz22=floor(p22*K2)*Kz-Kzo;
+  vec3 ox23=fract(p23*K)-Ko; vec3 oy23=mod(floor(p23*K),7.0)*K-Ko; vec3 oz23=floor(p23*K2)*Kz-Kzo;
+  vec3 ox31=fract(p31*K)-Ko; vec3 oy31=mod(floor(p31*K),7.0)*K-Ko; vec3 oz31=floor(p31*K2)*Kz-Kzo;
+  vec3 ox32=fract(p32*K)-Ko; vec3 oy32=mod(floor(p32*K),7.0)*K-Ko; vec3 oz32=floor(p32*K2)*Kz-Kzo;
+  vec3 ox33=fract(p33*K)-Ko; vec3 oy33=mod(floor(p33*K),7.0)*K-Ko; vec3 oz33=floor(p33*K2)*Kz-Kzo;
+  #define WDIST(a,b,c) (a*a+b*b+c*c)
+  vec3 d11=vec3(WDIST(Pfx+jitter*ox11,Pfy.x+jitter*oy11,Pfz.x+jitter*oz11));
+  vec3 d12=vec3(WDIST(Pfx+jitter*ox12,Pfy.x+jitter*oy12,Pfz.y+jitter*oz12));
+  vec3 d13=vec3(WDIST(Pfx+jitter*ox13,Pfy.x+jitter*oy13,Pfz.z+jitter*oz13));
+  vec3 d21=vec3(WDIST(Pfx+jitter*ox21,Pfy.y+jitter*oy21,Pfz.x+jitter*oz21));
+  vec3 d22=vec3(WDIST(Pfx+jitter*ox22,Pfy.y+jitter*oy22,Pfz.y+jitter*oz22));
+  vec3 d23=vec3(WDIST(Pfx+jitter*ox23,Pfy.y+jitter*oy23,Pfz.z+jitter*oz23));
+  vec3 d31=vec3(WDIST(Pfx+jitter*ox31,Pfy.z+jitter*oy31,Pfz.x+jitter*oz31));
+  vec3 d32=vec3(WDIST(Pfx+jitter*ox32,Pfy.y+jitter*oy32,Pfz.y+jitter*oz32));
+  vec3 d33=vec3(WDIST(Pfx+jitter*ox33,Pfy.z+jitter*oy33,Pfz.z+jitter*oz33));
+  #undef WDIST
+  vec3 d1a=min(d11,d12); d12=max(d11,d12);
+  d11=min(d1a,d13); d13=max(d1a,d13); d12=min(d12,d13);
+  vec3 d2a=min(d21,d22); d22=max(d21,d22);
+  d21=min(d2a,d23); d23=max(d2a,d23); d22=min(d22,d23);
+  vec3 d3a=min(d31,d32); d32=max(d31,d32);
+  d31=min(d3a,d33); d33=max(d3a,d33); d32=min(d32,d33);
+  vec3 da=min(d11,d21); d21=max(d11,d21);
+  d11=min(da,d31); d31=max(da,d31);
+  d11.xy=(d11.x<d11.y)?d11.xy:d11.yx;
+  d11.xz=(d11.x<d11.z)?d11.xz:d11.zx;
+  d12=min(d12,d21); d12=min(d12,d22); d12=min(d12,d31); d12=min(d12,d32);
+  d11.yz=min(d11.yz,d12.xy); d11.y=min(d11.y,d12.z); d11.y=min(d11.y,d11.z);
+  return sqrt(d11.xy);
+}
+
+// === 参数化循环Worley: 用于炫彩发光蝶等动态效果 ===
+// density: 细胞密度(越大越密)
+// time: 时间(秒)
+// period: 循环周期(秒), 0=不循环
+// 返回 vec2(F1, F2)
+vec2 worleyAnim2D(vec2 uv, float density, float time, float period){
+  float jit = 1.0; // 固定最大jitter
+  if(period > 0.01){
+    // 循环: jitter用正弦波调制, period秒后回到初始状态
+    float phase = 6.2831853 * time / period;
+    // 双轴偏移产生2D运动轨迹
+    vec2 offset = vec2(sin(phase), cos(phase*0.73+1.3)) * 0.3;
+    return worley2D((uv + offset) * density, jit);
+  }
+  // 非循环: 线性偏移
+  vec2 offset = vec2(time*0.1, time*0.08);
+  return worley2D((uv + offset) * density, jit);
 }
 
 vec2 fragToImageUv(){
@@ -4619,7 +4723,7 @@ void main(){
       fragColor = vec4(col*a, a);
       return;
      }
-      // === 翅膀: fract(utag)直接采样单翅贴图 ===
+      // === 翅膀: GPU程序化纹理 (贴图alpha轮廓 + worley增强) ===
       vec2 wingUV = vec2(fract(utag), vUV.y);
       vec4 tc = vec4(1.0);
       if(vTexIdx>=0 && vTexIdx<uAtlasCount){
@@ -4629,21 +4733,41 @@ void main(){
       }
       float a = tc.a * vColor.a * endFade * atmosW;
       if(a < 0.005) discard;
-      // 强方向光照: 主光+环境光+透射
       float wingU = fract(utag);
-      // 翅膀根部AO暗化 (靠近身体处更暗)
+      // === GPU Worley噪声: 鳞片/翅脉/色斑结构 ===
+      vec2 wcoord = wingUV * vec2(12.0, 8.0) + float(isv) * 3.7;
+      vec2 wf = worley2D(wcoord, 1.0);
+      float scaleDetail = wf.y - wf.x; // F2-F1: 细胞边界强度
+      float scaleCenter = 1.0 - smoothstep(0.0, 0.3, wf.x); // 细胞中心亮度
+      // 放射状翅脉 (确定性)
+      float veinAngle = atan(vUV.y - 0.5, max(wingU, 0.01));
+      float vein = 0.0;
+      int nVeins = (isv==4||isv==5) ? 5 : 7;
+      for(int k=0; k<nVeins; k++){
+       float va = float(k)/float(nVeins-1)*2.0-1.0;
+       float target = va * 0.55f + sin(wingU*3.14)*0.06*(va-0.5)*2.0;
+       float vd = abs(veinAngle - target);
+       float vw = 0.035 * (1.0 - wingU*0.3);
+       if(vd < vw) vein = max(vein, 1.0 - vd/vw);
+      }
+      // 翅膀根部AO暗化
       float rootAO = smoothstep(0.0, 0.15, wingU);
-      // 透射光: 光线穿过翅膀时的颜色饱和度提升
+      // 透射光
       float transmit = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 2.0);
       vec3 col;
       if(vAtlasColor != 0){
-       // 经典配色: 贴图主导颜色
+       // 经典配色: 贴图颜色 + worley鳞片增强
        col = tc.rgb * (0.35 + vLight * 0.45 + vRim * 0.20);
-       // 结构色高光 (蝴蝶鳞片效果): 角度依赖色变
-       float irid = sin(vRim * 3.14159 + wingU * 6.0) * 0.5 + 0.5;
-       col += vec3(0.15, 0.10, 0.20) * irid * transmit * 0.3;
-       // 透射: 翅膀中心透光增强颜色
-       col += tc.rgb * transmit * 0.25;
+       // worley鳞片效果: 细胞边界微暗, 中心微亮 (模拟蝴蝶鳞片)
+       col *= (0.75 + scaleCenter * 0.25);
+       col *= (1.0 - scaleDetail * 0.15);
+       // 结构色虹彩 (角度依赖)
+       float irid = sin(vRim * 3.14159 + wingU * 6.0 + wf.x * 8.0) * 0.5 + 0.5;
+       col += vec3(0.15, 0.10, 0.20) * irid * transmit * 0.25;
+       // 透射
+       col += tc.rgb * transmit * 0.20;
+       // 翅脉暗化
+       col *= (1.0 - vein * 0.50);
        // 根部AO
        col *= (0.5 + rootAO * 0.5);
        if(vGlow > 0.01){
@@ -4651,18 +4775,45 @@ void main(){
         col *= (0.7 + vBlink * 0.3);
        }
       } else {
-       // 自定义颜色: 用户颜色与贴图alpha轮廓混合
        float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
        col = vColor.rgb * (0.30 + texLum * 0.50 + vLight * 0.20);
        col = mix(col, tc.rgb * vColor.rgb * 1.8, 0.25);
+       col *= (0.75 + scaleCenter * 0.20);
+       col *= (1.0 - vein * 0.40);
        col *= (0.5 + rootAO * 0.5);
        if(vGlow > 0.01){
         col += vColor.rgb * vGlow * 0.3;
         col *= (0.7 + vBlink * 0.3);
        }
-      }
-      fragColor = vec4(col * a, a);
-      return;
+       }
+       // === 炫彩发光蝶(isv==8): 预生成循环worley发光光影 ===
+       if(isv == 8){
+        // 循环worley: 8秒周期, 密度=15
+        vec2 wAnim = worleyAnim2D(wingUV, 15.0, uTime, 8.0);
+        float glowPattern = 1.0 - smoothstep(0.0, 0.35, wAnim.x); // F1小=靠近特征点=亮
+        // 色相循环: 基于worley和时间产生彩虹流动
+        float hue = mod(wAnim.x * 360.0 + uTime * 40.0, 360.0) / 360.0;
+        vec3 glowCol = fshsl(hue, 0.9, 0.6) * glowPattern;
+        // 第二层worley: 更密的小光斑
+        vec2 wAnim2 = worleyAnim2D(wingUV + 0.5, 25.0, uTime * 0.7, 6.0);
+        float sparkle = pow(1.0 - smoothstep(0.0, 0.15, wAnim2.x), 3.0);
+        glowCol += vec3(1.0, 0.9, 0.7) * sparkle * 0.6;
+        // 叠加到基础颜色 (additive)
+        col += glowCol * 0.5 * a;
+        col *= (0.8 + vBlink * 0.2);
+        // 发光强度增强
+        a = max(a, glowPattern * 0.3);
+       }
+       // === 小精灵(isv==9): 柔和循环worley光晕 ===
+       if(isv == 9){
+        vec2 wAnim = worleyAnim2D(wingUV, 10.0, uTime, 5.0);
+        float fairyGlow = 1.0 - smoothstep(0.0, 0.40, wAnim.x);
+        float hue2 = mod(uTime * 60.0 + wingU * 120.0, 360.0) / 360.0;
+        vec3 fairyCol = fshsl(hue2, 0.7, 0.7) * fairyGlow * 0.4;
+        col += fairyCol;
+       }
+       fragColor = vec4(col * a, a);
+       return;
      } else {
       // === 身体: 纯程序化着色 (不采样翅膀贴图) ===
      float bodyPos = clamp(utag - 2.0, 0.0, 1.0);
