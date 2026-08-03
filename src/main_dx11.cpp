@@ -2928,7 +2928,7 @@ int main(int argc, char **argv) {
               // 声浪系数控制触发概率: airwaveScale/30000 → 0~1概率
               float awProb = rippleAirwave / 30000.0f;
               if (awProb > 1.0f) awProb = 1.0f;
-              if (awProb <= 0.0f || (float)(rand() % 10000) / 10000.0f < awProb) {
+              if ((float)(rand() % 10000) / 10000.0f < awProb) {
                 float t = plugins().bassBurstIntensity();
                 if (t < 0.0f) t = 0.0f;
                 if (t > 1.0f) t = 1.0f;
