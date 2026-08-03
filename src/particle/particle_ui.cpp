@@ -375,7 +375,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Rain:
-            particleCount_ = 64; paramEmitRate_ = 40.0f; paramAlpha_ = 0.5f; emitPositionMode_ = 1; // 顶部
+            particleCount_ = 64; paramEmitRate_ = 40.0f; paramAlpha_ = 0.2f; emitPositionMode_ = 1; // 顶部
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Hail:
