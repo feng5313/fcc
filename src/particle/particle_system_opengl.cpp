@@ -2055,7 +2055,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 // 娴嬭瘯鎺ュ彛: 娉ㄥ叆鍗曠矑瀛?+ 浠呮覆鏌?
 // ============================================================================
 void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
-                                          float lightness, float size, float posZ) {
+                                          float lightness, float size, float posZ,
+                                          float rollDeg, float pitchDeg) {
     if (!gpu_ || !initialized_) return;
     lastInjectType_ = type;
     // Particle甯冨眬: 6脳vec4 = 24 floats = 96 bytes
@@ -2085,8 +2086,8 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     particle[5] = velY;
     particle[6] = velZ;
     particle[7] = initLife * (1.0f - age01); // remaining life
-    particle[8] = 0.0f;       // roll = 0 (姝ｉ潰鏈濆悜)
-    particle[9] = 0.0f;       // pitch = 0 (姝ｉ潰鏈濆悜)
+    particle[8] = rollDeg * 3.14159265f / 180.0f;   // roll (弧度)
+    particle[9] = pitchDeg * 3.14159265f / 180.0f;  // pitch (弧度)
     particle[10] = initLife;
     particle[11] = 0.0f;      // rollVel = 0
     // shapeParam: 鍙剁摚=aspect; 浣撶Н鎾炲嚮寮哄害; 鍏朵粬=flatness

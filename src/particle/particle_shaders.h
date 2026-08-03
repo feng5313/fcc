@@ -2972,35 +2972,37 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
 
     if(type==16u){
         // === 昆虫: 翅膀扇动动画 ===
-        // muv.x 编码: [0,0.5)=前左翅 [0.5,1)=前右翅 [1,1.5)=后左翅 [1.5,2)=后右翅 [2,3)=身体
+        // UV编码: u∈[0,1)=前翅, u∈[1,2)=后翅, u∈[2,3)=身体
+        // 左右翅共用相同UV, 左右区别靠mesh X位置正负
         float utag = muv.x;
         if(utag < 2.0){
-            // 翅膀顶点: 扇动旋转
-            // 判断左右: u∈[0,0.5)∪[1,1.5) = 左翅; u∈[0.5,1)∪[1.5,2) = 右翅
-            float fracU = fract(utag); // 0~0.5 左翅, 0.5~1 右翅
-            bool isLeft = (fracU < 0.5);
-            // 翅膀根部到翅尖距离 (fracU 重新映射: 0=根部, 1=翅尖)
-            float wingDist = isLeft ? (fracU * 2.0) : ((fracU - 0.5) * 2.0);
-            // 翅膀频率: vfxA 控制频率倍率 (0.5=半速, 1=默认, 2=双倍)
-            float wingFreq = 12.0 + 8.0 * uTypeVfx[16].x; // 12~20 Hz (昆虫拍翅频率范围)
-            // 每粒子相位差 (不同昆虫不同节奏)
+            float wingU = fract(utag);
+            bool isHind = (utag >= 1.0);
+            bool isLeft = (mpos.x < 0.0);
+            float wingDist = wingU;
+            int isv = clamp(int(texIdxF) - 148, 0, 9);
+            float wingFreq = 12.0 + 8.0 * uTypeVfx[16].x;
             float phase = fract(seed * 0.013) * 6.2832;
-            // 扇动角度: 振幅 ~70° (翅膀上扬/下扇)
-            float flapAngle = sin(uTime * wingFreq + phase) * 0.6 + 0.3;
-            // 翅膀绕根部Y轴旋转: 翅尖抬起/放下
-            // 旋转影响: mpos.x (展幅方向) → mpos.z (高度方向)
-            float ang = flapAngle * wingDist;
+            float flapAngle = sin(uTime * wingFreq + phase) * 0.5 + 0.5;
+            float maxFlap = 1.4;
+            // 甲虫(isv=5): 前翅=鞘翅几乎不扇(仅张开), 后翅=膜翅正常扇
+            bool isBeetle = (isv == 5);
+            if(isBeetle && !isHind){
+                maxFlap = 0.15; // 鞘翅仅微张
+                flapAngle = 0.6 + sin(uTime*4.0 + phase)*0.3; // 缓慢开合
+            }
+            float flap = flapAngle * maxFlap;
+            float ang = flap * wingDist;
+            if(isLeft) ang = -ang;
             float ca = cos(ang), sa = sin(ang);
-            if(!isLeft) ang = -ang; // 右翅镜像
-            ca = cos(ang); sa = sin(ang);
-            // 旋转: 翅膀平面上 → 绕Y轴旋转使翅尖抬起
             float newX = ca * mpos.x;
             float newZ = mpos.z + sa * abs(mpos.x) * sign(mpos.x);
             mpos.x = newX;
             mpos.z = newZ;
-            // 后翅扇动相位偏移 (延迟于前翅)
-            if(utag >= 1.0){
-                float ang2 = sin(uTime * wingFreq * 0.85 + phase + 0.5) * 0.5 + 0.25;
+            // 后翅: 相位偏移
+            if(isHind){
+                float hindMax = isBeetle ? 1.4 : maxFlap * 0.85;
+                float ang2 = (sin(uTime * wingFreq * 0.85 + phase + 0.5) * 0.5 + 0.5) * hindMax;
                 ang2 *= wingDist * (isLeft ? 1.0 : -1.0);
                 ca = cos(ang2); sa = sin(ang2);
                 newX = ca * mpos.x;
@@ -3008,10 +3010,9 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
                 mpos.x = newX;
                 mpos.z = newZ;
             }
-            // 法线跟随翅膀面旋转
             mnor = normalize(vec3(mnor.x * ca, mnor.y, mnor.z + sa));
         }
-        // 身体顶点保持不变
+        // 身体顶点(u≥2.0): 不变形
     }
 
     // ===== 体积粒子: 单位盒仅作 raymarch 包围盒, 外观完全由物理驱动密度场 =====
@@ -3146,6 +3147,10 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
         float hs[10]=float[10](1.00,0.85,1.10,0.95,1.25,0.55,1.40,0.80,1.05,1.00);
         sizeMul = 0.29 * hs[hv]; // 缩小80% (原1.45)
     }
+    if(type==16u){
+        // 昆虫mesh已归一化 X∈[-1,1] (同叶/瓣), sizeMul=1.0
+        sizeMul = 1.0;
+    }
     if(isVol){
         float cap=64.0;
         if(type==7u){
@@ -3253,6 +3258,14 @@ uniform vec2 uAtmosCenter;
 uniform vec2 uAtmosDisp;
 uniform vec2 uAtmosCosSin;
 out vec4 fragColor;
+vec3 fshsl(float h,float l,float s){
+ float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
+ vec3 rgb;
+ if(h<1.0/6.0)rgb=vec3(C,X,0);else if(h<2.0/6.0)rgb=vec3(X,C,0);
+ else if(h<3.0/6.0)rgb=vec3(0,C,X);else if(h<4.0/6.0)rgb=vec3(0,X,C);
+ else if(h<5.0/6.0)rgb=vec3(X,0,C);else rgb=vec3(C,0,X);
+ return rgb+M;
+}
 
 vec2 fragToImageUv(){
   if(uMaskUvLocal != 0){
@@ -4448,42 +4461,110 @@ void main(){
   return;
  }
 
- // 昆虫: 从动画后局部位置计算贴图UV, 采样身体+翅膀纹理
- if(vType==16u){
-  // vLocalPos 已包含翅膀扇动变形; 昆虫mesh展幅约±0.42, 身体长约±0.18
-  vec2 insectUV = vec2(
-   clamp((vLocalPos.x + 0.42) / 0.84, 0.0, 1.0),
-   clamp((vLocalPos.y + 0.18) / 0.36, 0.0, 1.0)
-  );
-  vec4 tc = vec4(1.0);
-  if(vTexIdx>=0 && vTexIdx<uAtlasCount){
-   vec4 aa = uAtlasUVs[vTexIdx];
-   vec2 auv = mix(aa.xy, aa.zw, insectUV);
-   tc = texture(uTextureAtlas, auv);
-  }
-  float a = tc.a * vColor.a * endFade * atmosW;
-  if(a < 0.005) discard;
-  vec3 col;
-  if(vAtlasColor != 0){
-   // 随机模型: 贴图色主导
-   col = tc.rgb * (vLight + vRim * 0.5) * 1.15;
-   if(vGlow > 0.01){
-    col += tc.rgb * vGlow * 0.5;
-    col *= (0.7 + vBlink * 0.3);
+   // 昆虫: 翅膀采样贴图, 身体程序化着色
+   if(vType==16u){
+    float utag = vUV.x;
+    int isv = clamp(vTexIdx - 148, 0, 9);
+
+    if(utag < 2.0){
+     // 甲虫后翅: 透明膜翅, 不采样鞘翅贴图
+     bool isBeetleHind = (isv == 5 && utag >= 1.0);
+     if(isBeetleHind){
+      // 程序化膜翅: 透明+翅脉
+      float wingU = fract(utag);
+      // 翅脉
+      float angle = atan(vUV.y - 0.5, max(wingU, 0.01));
+      float vein = 0.0;
+      for(int k=0;k<8;k++){
+       float va = float(k)/7.0*2.0-1.0;
+       float d = abs(angle - va*0.5);
+       if(d < 0.04) vein = max(vein, 1.0 - d/0.04);
+      }
+      float a = (0.30 + 0.10*wingU) * vColor.a * endFade * atmosW;
+      vec3 col = vec3(0.85, 0.88, 0.80) * (1.0 - vein*0.6) * (vLight + vRim*0.5);
+      if(vAtlasColor == 0) col = mix(col, vColor.rgb*0.8, 0.3);
+      a *= (1.0 - vein*0.2);
+      if(a < 0.005) discard;
+      fragColor = vec4(col*a, a);
+      return;
+     }
+     // === 翅膀: fract(utag)直接采样单翅贴图 ===
+     vec2 wingUV = vec2(fract(utag), vUV.y);
+     vec4 tc = vec4(1.0);
+     if(vTexIdx>=0 && vTexIdx<uAtlasCount){
+      vec4 aa = uAtlasUVs[vTexIdx];
+      vec2 auv = mix(aa.xy, aa.zw, wingUV);
+      tc = texture(uTextureAtlas, auv);
+     }
+     float a = tc.a * vColor.a * endFade * atmosW;
+     if(a < 0.005) discard;
+     vec3 col;
+     if(vAtlasColor != 0){
+      col = tc.rgb * (vLight + vRim * 0.5) * 1.15;
+      if(vGlow > 0.01){
+       col += tc.rgb * vGlow * 0.5;
+       col *= (0.7 + vBlink * 0.3);
+      }
+     } else {
+      float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+      col = vColor.rgb * (0.25 + texLum * 0.75) * (vLight + vRim * 0.5);
+      col = mix(col, tc.rgb * vColor.rgb * 2.0, 0.3);
+      if(vGlow > 0.01){
+       col += vColor.rgb * vGlow * 0.3;
+       col *= (0.7 + vBlink * 0.3);
+      }
+     }
+     fragColor = vec4(col * a, a);
+     return;
+    } else {
+     // === 身体: 纯程序化着色 (不采样翅膀贴图) ===
+     float bodyPos = clamp(utag - 2.0, 0.0, 1.0);
+     float bodyA = vColor.a * endFade * atmosW;
+     if(bodyA < 0.005) discard;
+     vec3 bodyCol;
+     if(vAtlasColor != 0){
+      bool isBee=(isv==4),isBeetle=(isv==5),isDragon=(isv==6),isDamsel=(isv==7),isFantasy=(isv>=8);
+      if(isBee){
+       if(bodyPos<0.15) bodyCol=vec3(0.08,0.07,0.05);
+       else if(bodyPos<0.4) bodyCol=vec3(0.65,0.50,0.10);
+       else{
+        float stripe=fract(bodyPos*12.0);
+        if(stripe>0.5) bodyCol=vec3(0.75,0.55,0.08);
+        else bodyCol=vec3(0.06,0.05,0.03);
+       }
+      } else if(isBeetle){
+       float bh=155.0+bodyPos*45.0;
+       bodyCol=fshsl(bh/360.0,0.18+0.10*(1.0-abs(bodyPos*2.0-1.0)),0.65);
+       float metalRim=pow(1.0-abs(vUV.y-0.5)*2.0,2.0);
+       bodyCol+=vec3(0.15,0.20,0.10)*metalRim;
+      } else if(isDragon||isDamsel){
+       float segStripe=fract(bodyPos*14.0);
+       float bh=isDragon?(165.0+bodyPos*40.0):(195.0+bodyPos*30.0);
+       bodyCol=fshsl(bh/360.0,0.30,0.55);
+       if(segStripe>0.75) bodyCol*=0.5;
+       float belly=1.0-abs(vUV.y-0.5)*2.0;
+       bodyCol+=vec3(0.10,0.15,0.20)*belly*0.5;
+      } else if(isFantasy){
+       float hue=280.0+bodyPos*60.0+sin(uTime*3.0+vSeed*0.1)*20.0;
+       bodyCol=fshsl(hue/360.0,0.50,0.80);
+       bodyCol+=vec3(0.2,0.1,0.3)*vGlow;
+      } else {
+       float darken=0.04+0.03*bodyPos;
+       bodyCol=vec3(darken,darken*0.9,darken*0.7);
+       float seg=fract(bodyPos*16.0);
+       if(seg>0.92) bodyCol+=vec3(0.15,0.12,0.10);
+      }
+      bodyCol*=(vLight+vRim*0.4);
+     } else {
+      bodyCol=vColor.rgb*(0.4+vLight*0.6);
+      float seg=fract(bodyPos*14.0);
+      if(seg>0.8) bodyCol*=0.6;
+     }
+     if(vGlow>0.01) bodyCol*=(0.8+vBlink*0.2);
+     fragColor=vec4(bodyCol*bodyA,bodyA);
+     return;
+    }
    }
-  } else {
-   // 自定义色: 贴图alpha形状 + 用户色
-   float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-   col = vColor.rgb * (0.25 + texLum * 0.75) * (vLight + vRim * 0.5);
-   col = mix(col, tc.rgb * vColor.rgb * 2.0, 0.3);
-   if(vGlow > 0.01){
-    col += vColor.rgb * vGlow * 0.3;
-    col *= (0.7 + vBlink * 0.3);
-   }
-  }
-  fragColor = vec4(col * a, a);
-  return;
- }
 
  vec2 uv = vUV;  // 初始化为 mesh 原始 UV, 有 atlas 时重映射
  // 叶/瓣/冰雹等实体 atlas mesh

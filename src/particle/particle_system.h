@@ -353,7 +353,7 @@ public:
     // === 测试接口: 直接写入单粒子数据到SSBO并渲染 ===
     // 写入一个正面朝向(pitch=0,roll=0)的静态粒子, 跳过物理模拟
     void injectSingleParticle(int type, int texIdx, float hue, float lightness,
-                              float size, float posZ = 0.0f);
+                              float size, float posZ = 0.0f, float rollDeg = 0.0f, float pitchDeg = 0.0f);
     // 仅渲染(不执行update/physics/emit)
     void renderOnly(uint32_t textureAtlas);
     // 棉花白云光照方向
@@ -361,7 +361,7 @@ public:
 
     // === auto-test 专用: 覆盖 typeVfx (在 injectSingleParticle 之后、renderOnly 之前调用) ===
     void setTypeVfxForTest(int typeIdx, float a, float b, float c) {
-        if (typeIdx >= 0 && typeIdx < 16) {
+        if (typeIdx >= 0 && typeIdx <= 16) {
             typeVfx_[typeIdx][0] = a; typeVfx_[typeIdx][1] = b; typeVfx_[typeIdx][2] = c;
         }
     }

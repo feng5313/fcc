@@ -199,9 +199,11 @@ public:
     bool renderToBoundFBO(int w, int h, float dt);
 
     // auto-test专用: 渲染单个粒子到pixelBuffer (黑色底图, 同步glReadPixels)
-    // type=0..13, texIdx=atlas slot index, hue/lit/size=粒子参数
+    // type=0..16, texIdx=atlas slot index, hue/lit/size=粒子参数
+    // rollDeg/pitchDeg: 粒子旋转角度 (0,0=正面俯视, 90,0=侧视)
     bool renderSingleParticleToPixels(unsigned char* pixelBuffer, int w, int h,
-                                      int type, int texIdx, float hue, float lit, float size);
+                                      int type, int texIdx, float hue, float lit, float size,
+                                      float rollDeg = 0.0f, float pitchDeg = 0.0f);
     double lastSingleParticleGpuMs() const { return lastSingleParticleGpuMs_; }
 
     // === auto-test 参数override (在 renderSingleParticleToPixels 之前设置) ===

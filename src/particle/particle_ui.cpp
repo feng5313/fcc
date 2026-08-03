@@ -2979,7 +2979,8 @@ bool ParticleUI::renderToPixels(unsigned char* pixelBuffer, int w, int h, float 
 // 在GL上下文中渲染单个粒子到pixelBuffer (同步glReadPixels)
 // ============================================================================
 bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w, int h,
-                                               int type, int texIdx, float hue, float lit, float size) {
+                                               int type, int texIdx, float hue, float lit, float size,
+                                               float rollDeg, float pitchDeg) {
     if (!g_particleSystem || !pixelBuffer) return false;
     if (!g_particleTextures) return false;
 
@@ -3085,7 +3086,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
 
     // 注入单个粒子到SSBO (清零+写1个粒子)
     g_particleSystem->setTestSeed(testSeed_);
-    g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size);
+    g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size, 0.0f, rollDeg, pitchDeg);
 
     // === auto-test 参数 override: inject 之后、renderOnly 之前 ===
     if (testVfxA_ >= 0.0f || testVfxB_ >= 0.0f || testVfxC_ >= 0.0f) {
@@ -3135,7 +3136,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
     g_particleSystem->setScreenSize(w, h);
     screenW_ = w; screenH_ = h;
     g_particleSystem->setTestSeed(testSeed_);
-    g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size);
+    g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size, 0.0f, rollDeg, pitchDeg);
 
     // === auto-test 参数 override (OpenGL 路径) ===
     if (testVfxA_ >= 0.0f || testVfxB_ >= 0.0f || testVfxC_ >= 0.0f) {
