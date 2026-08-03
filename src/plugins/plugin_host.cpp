@@ -3303,4 +3303,83 @@ bool PluginHost::getThumbnailRaw(const char* path, int maxDim,
     return false;
 }
 
+bool PluginHost::requestAndPollThumbnail(const char* path, int maxDim,
+                                         unsigned int* outTexId, int* outW, int* outH,
+                                         std::vector<uint8_t>* outPixels,
+                                         int timeoutMs) {
+    if (!path || !path[0] || maxDim <= 0 || !outTexId) return false;
+    std::string spath(path);
+
+    // 1. Request via the same pipeline the Lua filmstrip uses (request_thumbnail)
+    cb_request_thumbnail_pri(spath.c_str(), maxDim, 9999);
+
+    // 2. Wait for ready in the internal cache (same as filmstrip pollOne waiting)
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    bool cacheReady = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        bool failed = false;
+        {
+            std::lock_guard<std::mutex> lk(s_thumbMutex);
+            auto it = s_thumbCache.find(spath);
+            if (it != s_thumbCache.end() && it->second.ready) {
+                // Copy pixels BEFORE polling (poll erases the cache entry)
+                if (outPixels) *outPixels = it->second.pixels;
+                if (outW) *outW = it->second.w;
+                if (outH) *outH = it->second.h;
+                cacheReady = true;
+            } else if (it != s_thumbCache.end() && it->second.failed) {
+                failed = true;
+            }
+        }
+        if (cacheReady) break;
+        if (failed) return false;
+        Sleep(10);
+    }
+    if (!cacheReady) return false;
+
+    // 3. Poll via the EXACT filmstrip function (poll_thumbnail → dx11CreateTexture)
+    int w = 0, h = 0, ow = 0, oh = 0;
+    double dur = -1.0;
+    unsigned int tex = cb_poll_thumbnail(spath.c_str(), &w, &h, &ow, &oh, &dur);
+    if (tex > 0) {
+        *outTexId = tex;
+        if (outW) *outW = w;
+        if (outH) *outH = h;
+        return true;
+    }
+    return false;
+}
+
+void PluginHost::requestThumbnailRaw(const char* path, int maxDim) {
+    if (!path || !path[0]) return;
+    if (maxDim <= 0) maxDim = 256;
+    cb_request_thumbnail_pri(path, maxDim, 9999);
+}
+
+int64_t PluginHost::luaExec(const char* code) {
+    if (!code || !code[0]) return -1;
+    for (auto& p : m_plugins) {
+        if (p.dllHandle && p.name == "lua_bridge") {
+            typedef int64_t(WINAPI* LUA_EXEC_FN)(const char*);
+            auto fn = (LUA_EXEC_FN)GetProcAddress((HMODULE)p.dllHandle, "fcc_lua_exec");
+            if (fn) return fn(code);
+            break;
+        }
+    }
+    return -1;
+}
+
+int64_t PluginHost::luaPoll(char* buf, int bufSize) {
+    if (!buf || bufSize <= 0) return 0;
+    for (auto& p : m_plugins) {
+        if (p.dllHandle && p.name == "lua_bridge") {
+            typedef int64_t(WINAPI* LUA_POLL_FN)(char*, int);
+            auto fn = (LUA_POLL_FN)GetProcAddress((HMODULE)p.dllHandle, "fcc_lua_poll");
+            if (fn) return fn(buf, bufSize);
+            break;
+        }
+    }
+    return 0;
+}
+
 #endif

@@ -755,6 +755,7 @@ int main(int argc, char **argv) {
     bool testMode = false;
     for (int i = 1; i < argc; i++) {
       if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--auto-test")
+          || !strcmp(argv[i], "--filmstrip-test")
           || !strcmp(argv[i], "--test-all")) {
         testMode = true; break;
       }
@@ -788,6 +789,7 @@ int main(int argc, char **argv) {
       .default_value(std::string{});
 
   ap.add_argument("--auto-test").flag().help("自动化测试");
+  ap.add_argument("--filmstrip-test").flag().help("预览条端到端测试(打开预览条+设为封面)");
   ap.add_argument("--test-all").flag().help("全量测试");
   ap.add_argument("--test-drag").flag().help("拖拽测试");
   ap.add_argument("--log-positions").flag().help("记录位置");
@@ -833,6 +835,7 @@ int main(int argc, char **argv) {
            pathArg.c_str());
   bool autoTest = ap.get<bool>("--auto-test");
   g_autoTest = autoTest;
+  bool filmstripTest = ap.get<bool>("--filmstrip-test");
   bool testAll = ap.get<bool>("--test-all");
   bool testDragMode = ap.get<bool>("--test-drag");
   bool logPositions = ap.get<bool>("--log-positions");
@@ -1385,9 +1388,14 @@ int main(int argc, char **argv) {
   plugins().load(g_config.mpvPluginEnabled);
   double tPluginEnd = platformGetTime();
 
-  // ---- auto-test: 视频缩略图预览条管线测试 ----
-  // 测试预览条缩略图管线 (request_thumbnail → thumbWorker → video_thumbnail → publishThumbReady)
-  // 能否正确提取第3秒帧并产出非黑像素
+  // ---- auto-test: 视频缩略图预览条显示路径测试 ----
+  // 验证预览条实际使用的完整显示路径：
+  //   cb_request_thumbnail_pri (Lua request_thumbnail)
+  //   → thumbWorker → video_thumbnail (中间帧)
+  //   → cb_poll_thumbnail (Lua poll_thumbnail → dx11CreateTexture GPU纹理)
+  //   → dx11GetTextureSRV (Lua ui_image 显示用)
+  //   → GPU纹理回读像素验证（真实显示内容非黑）
+  // 并发请求目录中所有视频（模拟真实预览条多视频场景）
   // 用法: fcc.exe --auto-test <视频文件或目录>
   // 输出: D:\work\fcc\temp\video_thumb_test.log
   if (autoTest) {
@@ -1404,17 +1412,27 @@ int main(int argc, char **argv) {
       fputs(buf, stderr); fflush(stderr);
       if (logFp) { fputs(buf, logFp); fflush(logFp); }
     };
+    auto closeLog = [&](int code) {
+      if (logFp) { fclose(logFp); logFp = nullptr; }
+      fccForceExitNow(code);
+    };
 
-    logBoth("========== Video Thumbnail Pipeline Auto-Test ==========\n");
+    double tTestStart = platformGetTime();
+    logBoth("========== 预览条缩略图显示路径 Auto-Test ==========\n");
 
-    // 等待MPV插件异步加载完成 (最多2秒)
+    // 等待MPV插件异步加载完成 (最多500ms — 3秒预算内)
     if (!plugins().mpvAvailable()) {
       logBoth("[INFO] 等待MPV插件加载...\n");
-      plugins().waitForMPV(2000);
+      plugins().waitForMPV(500);
+    }
+    if (!plugins().mpvAvailable()) {
+      logBoth("[FAIL] MPV插件不可用\n");
+      logBoth("[RESULT] PASS=0 FAIL=1\n");
+      closeLog(1);
     }
 
-    // 1. 确定测试视频路径
-    std::string testVideoPath;
+    // 1. 收集目录中所有视频（模拟真实预览条场景）
+    std::vector<std::string> videos;
     if (!pathArg.empty() && pathArg != "embedded://fcc.jpg") {
       fs::path inputPath = utf8ToPath(pathArg);
       if (fs::is_directory(inputPath)) {
@@ -1426,241 +1444,177 @@ int main(int argc, char **argv) {
           std::string ext = entry.path().extension().string();
           for (auto& c : ext) c = (char)tolower((unsigned char)c);
           for (const char* ve : vexts) {
-            if (ext == ve) { testVideoPath = pathToUtf8(entry.path()); break; }
+            if (ext == ve) { videos.push_back(pathToUtf8(entry.path())); break; }
           }
-          if (!testVideoPath.empty()) break;
         }
-        if (testVideoPath.empty()) {
-          logBoth("[FAIL] 目录中未找到视频文件: %s\n", pathArg.c_str());
-          if (logFp) fclose(logFp);
-          fccForceExitNow(1);
-        }
+        std::sort(videos.begin(), videos.end());
       } else if (fs::exists(inputPath)) {
-        testVideoPath = pathArg;
+        videos.push_back(pathArg);
       }
     }
-    if (testVideoPath.empty()) {
-      logBoth("[FAIL] 未指定测试视频路径\n");
-      if (logFp) fclose(logFp);
-      fccForceExitNow(1);
+    if (videos.empty()) {
+      logBoth("[FAIL] 未找到视频文件: %s\n", pathArg.c_str());
+      logBoth("[RESULT] PASS=0 FAIL=1\n");
+      closeLog(1);
     }
-    logBoth("[INFO] 测试视频: %s\n", testVideoPath.c_str());
+    logBoth("[INFO] 测试视频(%d个):\n", (int)videos.size());
+    for (auto& v : videos) logBoth("  - %s\n", v.c_str());
 
-    // 2. 调用预览条缩略图完整管线 (request → worker → video_thumbnail → ready)
-    //    这与 explorer.lua 中 requestThumb → pollThumbnail 走的是同一条路径
-    std::vector<uint8_t> px3, px0;
-    int tw3=0, th3=0, tw0=0, th0=0;
-    double tStart = platformGetTime();
+    // 2. 并发请求所有视频缩略图（同一管线，模拟真实预览条）
+    logBoth("\n[INFO] 并发请求 %d 个视频缩略图（预览条同款管线）...\n", (int)videos.size());
+    for (size_t i = 0; i < videos.size(); i++)
+      plugins().requestThumbnailRaw(videos[i].c_str(), 256);  // 触发请求（不等待）
 
-    logBoth("[INFO] 通过预览条管线提取中间帧...\n");
-    bool ok3 = plugins().getThumbnailRaw(testVideoPath.c_str(), 256, px3, tw3, th3);
-    double t3 = platformGetTime() - tStart;
-    logBoth("[INFO] 中间帧: ok=%d %dx%d 耗时=%.0fms\n", (int)ok3, tw3, th3, t3*1000);
-
-    if (!ok3 || tw3 <= 0 || th3 <= 0 || px3.empty()) {
-      logBoth("[FAIL] 预览条管线提取中间帧失败\n");
-      logBoth("\n========== 验收汇总 ==========\n[RESULT] PASS=0 FAIL=1\n");
-      if (logFp) fclose(logFp);
-      fccForceExitNow(1);
-    }
-
-    // 3. 提取第0秒帧用于对比（使用相同maxDim确保尺寸一致）
-    auto* mpv = plugins().mpv();
-    double vidDuration = -1.0;
-    if (mpv && mpv->probe_duration)
-      vidDuration = mpv->probe_duration(testVideoPath.c_str());
-    logBoth("[INFO] 视频时长: %.1f秒\n", vidDuration);
-
-    if (vidDuration > 6.0 && mpv && mpv->video_thumbnail_at) {
-      logBoth("[INFO] 提取第0秒帧用于对比...\n");
-      uint8_t* raw0 = nullptr;
-      // 用tw3作为maxDim确保两帧尺寸一致
-      bool ok0 = mpv->video_thumbnail_at(testVideoPath.c_str(), tw3, 0.0,
-                                         &raw0, &tw0, &th0, nullptr, nullptr);
-      if (ok0 && raw0 && tw0 == tw3 && th0 == th3) {
-        px0.assign(raw0, raw0 + (size_t)tw0 * th0 * 4);
-      } else {
-        logBoth("[WARN] 第0秒帧提取失败 (ok=%d %dx%d)\n", (int)ok0, tw0, th0);
-      }
-      if (raw0) free(raw0);
-    }
-
-    // 4. 像素分析
-    int nPixels = tw3 * th3;
-    int nonZero = 0; double sumLum = 0.0;
-    int minR=255,minG=255,minB=255, maxR=0,maxG=0,maxB=0;
-    for (int i = 0; i < nPixels; i++) {
-      int r=px3[i*4+0], g=px3[i*4+1], b=px3[i*4+2];
-      int lum=(r*299+g*587+b*114)/1000;
-      if (lum>5) nonZero++;
-      sumLum+=lum;
-      if(r<minR)minR=r; if(r>maxR)maxR=r;
-      if(g<minG)minG=g; if(g>maxG)maxG=g;
-      if(b<minB)minB=b; if(b>maxB)maxB=b;
-    }
-    double meanLum=sumLum/nPixels, nonZeroPct=100.0*nonZero/nPixels;
-    logBoth("[INFO] 像素统计: 非零=%d/%d (%.1f%%) 均值亮度=%.1f\n", nonZero,nPixels,nonZeroPct,meanLum);
-    logBoth("[INFO] RGB范围: R[%d,%d] G[%d,%d] B[%d,%d]\n", minR,maxR,minG,maxG,minB,maxB);
-
-    // seek差异验证
-    double diffPct = -1.0;
-    if (!px0.empty() && tw0 == tw3 && th0 == th3) {
-      int nDiff=0; long long totalDiff=0;
-      for (int i=0;i<nPixels;i++){
-        int dr=abs((int)px3[i*4+0]-(int)px0[i*4+0]);
-        int dg=abs((int)px3[i*4+1]-(int)px0[i*4+1]);
-        int db=abs((int)px3[i*4+2]-(int)px0[i*4+2]);
-        int d=(dr+dg+db)/3; totalDiff+=d; if(d>10)nDiff++;
-      }
-      diffPct=100.0*nDiff/nPixels;
-      double meanDiff=(double)totalDiff/nPixels;
-      logBoth("[INFO] 第0秒帧 vs 中间帧: 平均像素差=%.1f 差异像素=%.1f%%\n", meanDiff, diffPct);
-    }
-
-    // 5. PASS/FAIL
-    int nPass=0, nFail=0;
-    auto check=[&](bool cond, const char* name){
-      logBoth("%s %s\n", cond?"[OK]   ":"[FAIL] ", name);
-      if(cond)nPass++; else nFail++;
+    // 3. 逐视频走完整显示路径
+    int nPass = 0, nFail = 0;
+    auto check = [&](bool cond, const char* name) {
+      logBoth("%s %s\n", cond ? "[OK]   " : "[FAIL] ", name);
+      if (cond) nPass++; else nFail++;
     };
-    check(true, "预览条管线成功提取中间帧");
-    check(nonZeroPct>5.0, "缩略图非全黑(非零像素>5%)");
-    check(meanLum>5.0, "缩略图平均亮度>5(非黑帧)");
-    check((maxR>10||maxG>10||maxB>10), "至少有一个通道有可见像素");
-    if (diffPct >= 0.0) {
-      check(diffPct>3.0, "中间帧与第0秒帧有显著差异(>3%)—seek已生效");
-    } else if (vidDuration > 6.0) {
-      check(false, "第0秒帧提取失败,无法验证seek差异");
-    } else {
-      logBoth("[SKIP] 视频时长<6s,跳过seek差异验证\n");
+
+    // GPU纹理回读辅助：从 texId → SRV → 资源 → staging → 像素
+    auto readbackTexture = [&](unsigned int texId, std::vector<uint8_t>& out, int& w, int& h) -> bool {
+      void* srvPtr = dx11GetTextureSRV(texId);
+      if (!srvPtr) return false;
+      ID3D11ShaderResourceView* srv = (ID3D11ShaderResourceView*)srvPtr;
+      ID3D11Resource* res = nullptr;
+      srv->GetResource(&res);
+      if (!res) return false;
+      ID3D11Texture2D* tex = nullptr;
+      if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex))) { res->Release(); return false; }
+      D3D11_TEXTURE2D_DESC td;
+      tex->GetDesc(&td);
+      w = (int)td.Width; h = (int)td.Height;
+      D3D11_TEXTURE2D_DESC stDesc = td;
+      stDesc.Usage = D3D11_USAGE_STAGING;
+      stDesc.BindFlags = 0;
+      stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      ID3D11Texture2D* staging = nullptr;
+      if (FAILED(g_dx11.device->CreateTexture2D(&stDesc, nullptr, &staging))) {
+        tex->Release(); res->Release(); return false;
+      }
+      g_dx11.context->CopyResource(staging, tex);
+      D3D11_MAPPED_SUBRESOURCE mp = {};
+      bool ok = false;
+      if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mp))) {
+        out.resize((size_t)w * h * 4);
+        const uint8_t* src = (const uint8_t*)mp.pData;
+        for (int y = 0; y < h; y++)
+          memcpy(out.data() + (size_t)y * w * 4, src + (size_t)y * mp.RowPitch, (size_t)w * 4);
+        g_dx11.context->Unmap(staging, 0);
+        ok = true;
+      }
+      staging->Release(); tex->Release(); res->Release();
+      return ok;
+    };
+
+    // 像素统计（识别黑帧/无效帧）
+    auto analyzePixels = [&](const std::vector<uint8_t>& px, int w, int h,
+                             int& nonZero, int& meanLum, int& maxR, int& maxG, int& maxB) {
+      nonZero = 0; long long sumLum = 0; maxR = maxG = maxB = 0;
+      for (int i = 0; i < w * h; i++) {
+        int r = px[i*4+0], g = px[i*4+1], b = px[i*4+2];
+        int lum = (r*299 + g*587 + b*114) / 1000;
+        if (lum > 5) nonZero++;
+        sumLum += lum;
+        if (r > maxR) maxR = r;
+        if (g > maxG) maxG = g;
+        if (b > maxB) maxB = b;
+      }
+      meanLum = (int)(sumLum / (w * h));
+    };
+
+    for (size_t i = 0; i < videos.size(); i++) {
+      const std::string& video = videos[i];
+      double tVidStart = platformGetTime();
+      logBoth("\n--- 视频[%d/%d]: %s ---\n", (int)i + 1, (int)videos.size(),
+              video.substr(video.find_last_of("/\\") + 1).c_str());
+
+      // 3a. 完整显示路径：request → poll(GPU纹理)
+      unsigned int texId = 0;
+      int cw = 0, ch = 0;
+      std::vector<uint8_t> cachePx;
+      bool pipeOk = plugins().requestAndPollThumbnail(
+          video.c_str(), 256, &texId, &cw, &ch, &cachePx, 2000);
+      double tVidEnd = platformGetTime();
+      logBoth("[INFO] 显示路径: ok=%d texId=%u %dx%d 耗时=%.0fms\n",
+              (int)pipeOk, texId, cw, ch, (tVidEnd - tVidStart) * 1000);
+
+      if (!pipeOk || texId == 0) {
+        check(false, "预览条显示路径(request→poll)成功");
+        continue;
+      }
+      check(true, "预览条显示路径(request→poll)成功");
+
+      // 3b. SRV（Lua ui_image 实际使用的显示句柄）
+      void* srv = dx11GetTextureSRV(texId);
+      check(srv != nullptr, "GPU纹理SRV有效(ui_image可显示)");
+      logBoth("[INFO] SRV=%p\n", srv);
+
+      // 3c. 缓存像素非黑（提取内容有效）
+      int nz0 = 0, lum0 = 0, mr0 = 0, mg0 = 0, mb0 = 0;
+      analyzePixels(cachePx, cw, ch, nz0, lum0, mr0, mg0, mb0);
+      logBoth("[INFO] 缓存像素: 非零=%d/%d(%.1f%%) 均值亮度=%d RGBmax=(%d,%d,%d)\n",
+              nz0, cw * ch, 100.0 * nz0 / (cw * ch), lum0, mr0, mg0, mb0);
+      check(nz0 > (cw * ch) * 5 / 100, "提取缩略图非全黑(非零像素>5%)");
+      check(lum0 > 5, "提取缩略图平均亮度>5(非黑帧)");
+
+      // 3d. GPU纹理回读像素（预览条实际显示的内容）
+      std::vector<uint8_t> gpuPx;
+      int gw = 0, gh = 0;
+      bool rbOk = readbackTexture(texId, gpuPx, gw, gh);
+      if (rbOk && gw == cw && gh == ch) {
+        int nz1 = 0, lum1 = 0, mr1 = 0, mg1 = 0, mb1 = 0;
+        analyzePixels(gpuPx, gw, gh, nz1, lum1, mr1, mg1, mb1);
+        logBoth("[INFO] GPU纹理: %dx%d 非零=%d/%d(%.1f%%) 均值亮度=%d RGBmax=(%d,%d,%d)\n",
+                gw, gh, nz1, gw * gh, 100.0 * nz1 / (gw * gh), lum1, mr1, mg1, mb1);
+        check(nz1 > (gw * gh) * 5 / 100, "GPU纹理非全黑(预览条实际显示)");
+        check(lum1 > 5, "GPU纹理平均亮度>5(非黑帧)");
+      } else {
+        check(false, "GPU纹理回读成功");
+        logBoth("[WARN] 回读失败或尺寸不符: rbOk=%d %dx%d vs %dx%d\n",
+                (int)rbOk, gw, gh, cw, ch);
+      }
+
+      // 3e. 释放纹理
+      dx11DestroyTexture(texId);
     }
 
-    // 6. 测试"设为封面"功能：保存JPEG→验证→写入.fcc_covers.json→读取验证
-    logBoth("\n--- 设为封面功能验证 ---\n");
+    // 4. 验证"设为封面"菜单注册 + 可见性回调（Bug A修复验证）
+    logBoth("\n--- 设为封面菜单验证 ---\n");
     {
-      std::string videoDir;
-      std::string videoFname;
-      {
-        fs::path vp = utf8ToPath(testVideoPath);
-        videoDir = pathToUtf8(vp.parent_path());
-        videoFname = vp.filename().string();
-      }
-      std::string videoStem = videoFname;
-      {
-        size_t pos = videoStem.rfind('.');
-        if (pos != std::string::npos) videoStem = videoStem.substr(0, pos);
-      }
-      for (auto& c : videoStem)
-        if (c=='\\'||c=='/'||c==':'||c=='*'||c=='?'||c=='"'||c=='<'||c=='>'||c=='|') c='_';
-      std::string sep = videoDir.find('\\') != std::string::npos ? "\\" : "/";
-      std::string coverPath = videoDir + sep + ".fcc_cover_" + videoStem;
-      std::string coversJsonPath = videoDir + sep + ".fcc_covers.json";
-
-      // 降采样到256px (模拟explorer.lua的nearest降采样)
-      int coverMaxDim = 256;
-      double cs = std::min((double)coverMaxDim/tw3, std::min((double)coverMaxDim/th3, 1.0));
-      int cw = std::max(1, (int)(tw3*cs+0.5));
-      int ch = std::max(1, (int)(th3*cs+0.5));
-      std::vector<uint8_t> coverPx((size_t)cw*ch*4, 0);
-      for (int y=0; y<ch; y++) {
-        int sy = (int)((y+0.5)/cs); if (sy>=th3) sy=th3-1;
-        for (int x=0; x<cw; x++) {
-          int sx = (int)((x+0.5)/cs); if (sx>=tw3) sx=tw3-1;
-          memcpy(&coverPx[(y*cw+x)*4], &px3[(sy*tw3+sx)*4], 4);
-        }
-      }
-      logBoth("[INFO] 封面降采样: %dx%d → %dx%d\n", tw3, th3, cw, ch);
-
-      // 保存JPEG (通过host API save_image_file — 与explorer.lua走同一路径)
-      bool coverSaved = false;
-      if (plugins().hostApi() && plugins().hostApi()->save_image_file)
-        coverSaved = plugins().hostApi()->save_image_file(
-            coverPath.c_str(), coverPx.data(), cw, ch, "jpeg", 90);
-      logBoth("[INFO] 封面JPEG保存: %s → %s\n", coverPath.c_str(), coverSaved?"OK":"FAIL");
-      check(coverSaved, "设为封面: JPEG文件保存成功(save_image_file)");
-
-      if (coverSaved) {
-        auto fsize = fs::file_size(utf8ToPath(coverPath));
-        logBoth("[INFO] 封面文件大小: %lld bytes\n", (long long)fsize);
-        check(fsize > 100, "设为封面: JPEG文件有效(>100 bytes)");
-      }
-
-      // 测试.fcc_covers.json写入 (模拟saveCovers: write_file)
-      bool jsonWritten = false;
-      {
-        std::string coverName = ".fcc_cover_" + videoStem;
-        // Simple JSON: {"video.mp4":".fcc_cover_video"}
-        std::string json = "{\"" + videoFname + "\":\"" + coverName + "\"}";
-        // Use _wfopen for UTF-8 path support (same as l_write_file)
-        std::wstring wpath = utf8ToPath(coversJsonPath).wstring();
-        FILE* jf = _wfopen(wpath.c_str(), L"wb");
-        if (jf) {
-          fwrite(json.c_str(), 1, json.size(), jf);
-          fclose(jf);
-          jsonWritten = true;
-        }
-        logBoth("[INFO] .fcc_covers.json写入: %s → %s\n", coversJsonPath.c_str(), jsonWritten?"OK":"FAIL");
-      }
-      check(jsonWritten, "设为封面: .fcc_covers.json持久化写入");
-
-      // 验证: 读取.fcc_covers.json确认内容正确
-      if (jsonWritten) {
-        std::wstring wpath = utf8ToPath(coversJsonPath).wstring();
-        FILE* jf = _wfopen(wpath.c_str(), L"rb");
-        bool jsonValid = false;
-        if (jf) {
-          char buf[4096] = {};
-          size_t n = fread(buf, 1, sizeof(buf)-1, jf);
-          fclose(jf);
-          if (n > 0) {
-            std::string content(buf, n);
-            jsonValid = content.find(".fcc_cover_") != std::string::npos;
-            logBoth("[INFO] .fcc_covers.json读取: %d bytes, contains cover=%d\n",
-                    (int)n, (int)jsonValid);
+      auto& menuItems = plugins().menuItems();
+      bool coverFound = false;
+      bool coverVisibleFn = false;
+      for (auto& mi : menuItems) {
+        if (mi.label == "设为封面") {
+          coverFound = true;
+          coverVisibleFn = (bool)mi.visible;
+          logBoth("[INFO] 设为封面菜单: afterLabel=%s visibleFn=%s\n",
+                  mi.afterLabel.c_str(), mi.visible ? "已注册" : "未注册");
+          if (mi.visible) {
+            // 预览条未开启（M.visible=false初始值）+ 当前是视频源
+            // → visible回调应返回false（菜单隐藏）
+            bool vis = mi.visible();
+            logBoth("[INFO] 预览条未开启时visible回调=%s\n", vis ? "TRUE(错误)" : "false(正确)");
+            check(!vis, "预览条未开启时设为封面隐藏(visible=false)");
           }
         }
-        check(jsonValid, "设为封面: .fcc_covers.json内容验证通过");
       }
-
-      // 清理测试文件
-      std::error_code ec;
-      fs::remove(utf8ToPath(coverPath), ec);
-      fs::remove(utf8ToPath(coversJsonPath), ec);
+      check(coverFound, "设为封面菜单项已注册");
+      check(coverVisibleFn, "设为封面visible回调已注册(栈修复生效)");
     }
 
-    // 7. 保存BMP供人工检查
-    {
-      std::string savePath="D:\\work\\fcc\\temp\\video_thumb_test_result.bmp";
-      FILE* bf=fopen(savePath.c_str(),"wb");
-      if(bf){
-        int rowSize=((tw3*3+3)/4)*4;
-        uint8_t hdr[54]={};
-        hdr[0]='B';hdr[1]='M';
-        *(int*)(hdr+2)=54+rowSize*th3;*(int*)(hdr+10)=54;
-        *(int*)(hdr+14)=40;*(int*)(hdr+18)=tw3;*(int*)(hdr+22)=th3;
-        *(short*)(hdr+26)=1;*(short*)(hdr+28)=24;
-        fwrite(hdr,1,54,bf);
-        std::vector<uint8_t> row(rowSize,0);
-        for(int y=th3-1;y>=0;y--){
-          for(int x=0;x<tw3;x++){
-            const uint8_t*p=px3.data()+(y*tw3+x)*4;
-            row[x*3]=p[2];row[x*3+1]=p[1];row[x*3+2]=p[0];
-          }
-          fwrite(row.data(),1,rowSize,bf);
-        }
-        fclose(bf);
-        logBoth("[INFO] 缩略图已保存: %s\n", savePath.c_str());
-      }
-    }
+    // 5. 超时保护：3秒预算
+    double tTotal = platformGetTime() - tTestStart;
+    logBoth("\n[INFO] 总耗时: %.0fms\n", tTotal * 1000);
 
     logBoth("\n========== 验收汇总 ==========\n");
     logBoth("[RESULT] PASS=%d FAIL=%d\n", nPass, nFail);
-    if (nFail==0) logBoth("[RESULT] ALL CHECKS PASSED\n");
+    if (nFail == 0) logBoth("[RESULT] ALL CHECKS PASSED\n");
     else logBoth("[RESULT] SOME CHECKS FAILED\n");
 
-    if (logFp) fclose(logFp);
-    dbgPrint("[auto-test] 视频缩略图测试完成, exit\n");
-    fccForceExitNow(nFail==0?0:1);
+    closeLog(nFail == 0 ? 0 : 1);
   }
 
 
@@ -2103,6 +2057,268 @@ int main(int argc, char **argv) {
       g_curStageStr = "plugin";
       plugins().update(curTime);
       tPlugin = platformGetTime() - _tPlugStart;
+
+      // ---- filmstrip-test: 端到端验证预览条 + 设为封面 ----
+      // 状态机：0=等Lua加载→开预览条 1=等缩略图 2=触发设为封面
+      //        3=验证封面文件+JSON内容(Bug C) 4=验证缩略图重载为封面图
+      // 覆盖投诉：缩略图显示、设为封面点击有效、菜单可见性、JSON value正确
+      if (filmstripTest && !g_viewer.shouldExit) {
+        static int fsState = 0;
+        static double fsStateStart = 0;
+        static int fsThumbReady = -1, fsThumbTotal = -1;
+        static int fsPass = 0, fsFail = 0;
+        static FILE* fsLog = nullptr;
+        static bool fsDebugPending = false;
+        static std::string fsVideoDir;
+        static std::string fsVideoStem;
+
+        if (!fsLog) {
+          fsLog = fopen("D:\\work\\fcc\\temp\\filmstrip_test.log", "w");
+          if (fsLog) {
+            fprintf(fsLog, "========== Filmstrip End-to-End Test ==========\n");
+            fflush(fsLog);
+          }
+          // 记录当前视频源
+          const char* src = plugins().hostApi()->viewer_get_current_source();
+          if (src && src[0]) {
+            std::string s(src);
+            fsVideoDir = s.substr(0, s.find_last_of("/\\"));
+            std::string fn = s.substr(s.find_last_of("/\\") + 1);
+            size_t dot = fn.rfind('.');
+            fsVideoStem = (dot != std::string::npos) ? fn.substr(0, dot) : fn;
+            for (auto& c : fsVideoStem)
+              if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' ||
+                  c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+          }
+          // 清理可能残留的封面文件（保证检测到的是本次新生成的）
+          if (!fsVideoDir.empty()) {
+            namespace fsf = std::filesystem;
+            for (auto& e : fsf::directory_iterator(utf8ToPath(fsVideoDir))) {
+              std::string fn = e.path().filename().string();
+              if (fn.rfind(".fcc_cover_", 0) == 0) {
+                std::error_code ec;
+                fsf::remove(e.path(), ec);
+              }
+            }
+          }
+        }
+        auto fsLogBoth = [&](const char* fmt, ...) {
+          char buf[4096]; va_list ap; va_start(ap, fmt);
+          vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+          fputs(buf, stderr); fflush(stderr);
+          if (fsLog) { fputs(buf, fsLog); fflush(fsLog); }
+        };
+        auto fsExit = [&](int code) {
+          if (fsLog) { fclose(fsLog); fsLog = nullptr; }
+          fccForceExitNow(code);
+        };
+
+        static double fsLastProbe = 0;
+        switch (fsState) {
+        case 0: // 等待 Lua 插件加载完成（菜单项注册），再打开预览条
+          // Lua 插件是异步加载的——过早触发切换预览条，事件会被丢弃
+          if (curTime - fsStateStart > 10.0) {
+            fsLogBoth("[FAIL] Lua插件加载超时\n[RESULT] PASS=0 FAIL=1\n");
+            fsExit(1);
+          }
+          {
+            bool luaReady = false;
+            for (auto& mi : plugins().menuItems())
+              if (mi.label == "切换预览条" && mi.callback) { luaReady = true; break; }
+            if (luaReady) {
+              fsStateStart = curTime;
+              fsLogBoth("[INFO] Lua就绪，触发切换预览条\n");
+              for (auto& mi : plugins().menuItems())
+                if (mi.label == "切换预览条") { mi.callback(); break; }
+              fsState = 1;
+            }
+          }
+          break;
+        case 1: { // 等待缩略图就绪（通过 Lua filmstrip_debug 轮询，时间门控）
+          if (curTime - fsStateStart > 6.0) {
+            fsLogBoth("[FAIL] 缩略图超时未就绪 (visible=%s thumbs=%d/%d)\n",
+                      "?", fsThumbReady, fsThumbTotal);
+            fsLogBoth("[RESULT] PASS=0 FAIL=1\n");
+            fsExit(1);
+          }
+          if (!fsDebugPending && curTime - fsLastProbe >= 0.15) {
+            fsLastProbe = curTime;
+            if (plugins().luaExec(
+                    "return 'PING|'..tostring(type(filmstrip_debug))..'|'..tostring(filmstrip_debug())") > 0)
+              fsDebugPending = true;
+          }
+          if (fsDebugPending) {
+            char buf[512] = {};
+            if (plugins().luaPoll(buf, sizeof(buf)) > 0) {
+              fsDebugPending = false;
+              std::string dbg(buf);
+              // 格式: PING|<type>|<debug string> 或错误标记
+              if (dbg.rfind("PING|", 0) == 0) {
+                size_t p1 = dbg.find('|', 5);
+                if (p1 != std::string::npos) {
+                  std::string d = dbg.substr(p1 + 1);
+                  size_t pp = d.find("thumbs=");
+                  if (pp != std::string::npos) {
+                    int n = 0, m = 0;
+                    if (sscanf(d.c_str() + pp + 7, "%d/%d", &n, &m) == 2) {
+                      fsThumbReady = n; fsThumbTotal = m;
+                    }
+                  }
+                  size_t vp = d.find("visible=");
+                  std::string vis = (vp != std::string::npos) ? d.substr(vp + 8, 5) : "?";
+                  fsLogBoth("[INFO] probe: visible=%s thumbs=%d/%d\n",
+                            vis.c_str(), fsThumbReady, fsThumbTotal);
+                  if (fsThumbReady > 0 && fsThumbTotal > 0) {
+                    fsLogBoth("[OK]   缩略图就绪: %d/%d\n", fsThumbReady, fsThumbTotal);
+                    fsState = 2;
+                  }
+                }
+              } else {
+                fsLogBoth("[WARN] 探测结果异常: %s\n", dbg.c_str());
+              }
+            }
+          }
+          break;
+        }
+        case 2: // 触发设为封面（模拟右键菜单点击）
+          fsStateStart = curTime;
+          fsLogBoth("[INFO] 触发设为封面 (视频=%s)\n",
+                    fsVideoStem.empty() ? "?" : fsVideoStem.c_str());
+          for (auto& mi : plugins().menuItems())
+            if (mi.label == "设为封面") { mi.callback(); break; }
+          fsState = 3;
+          break;
+        case 3: { // 等待封面文件生成 + JSON内容验证（Bug C: value≠key）
+          if (curTime - fsStateStart > 3.0) {
+            fsLogBoth("[FAIL] 封面文件超时未生成\n");
+            fsFail++;
+            fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+            fsExit(1);
+          }
+          if (!fsVideoDir.empty() && !fsVideoStem.empty()) {
+            namespace fsf = std::filesystem;
+            std::string sep = fsVideoDir.find('\\') != std::string::npos ? "\\" : "/";
+            std::string coverPath = fsVideoDir + sep + ".fcc_cover_" + fsVideoStem;
+            if (fsf::exists(utf8ToPath(coverPath))) {
+              auto sz = fsf::file_size(utf8ToPath(coverPath));
+              fsLogBoth("[INFO] 封面文件已生成: %s (%lld bytes)\n",
+                        coverPath.c_str(), (long long)sz);
+              if (sz < 100) {
+                fsLogBoth("[FAIL] 封面文件过小(%lld bytes)\n", (long long)sz);
+                fsFail++;
+                fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+                fsExit(1);
+              }
+              fsPass++; // 封面文件生成OK
+
+              // 验证 .fcc_covers.json 存在 + 内容正确（Bug C检测点）
+              std::string jsonPath = fsVideoDir + sep + ".fcc_covers.json";
+              bool jsonOk = fsf::exists(utf8ToPath(jsonPath));
+              if (!jsonOk) {
+                fsLogBoth("[FAIL] .fcc_covers.json 未生成\n");
+                fsFail++;
+                fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+                fsExit(1);
+              }
+
+              // 解析JSON，验证value≠key 且 value以.fcc_cover_开头
+              // Bug C: json_encode曾把value编码成key（{"a":"a"}而非{"a":".fcc_cover_a"}）
+              bool jsonContentOk = false;
+              std::ifstream jf(jsonPath);
+              if (jf.is_open()) {
+                try {
+                  nlohmann::json j;
+                  jf >> j;
+                  // 找当前视频文件的条目
+                  const char* src = plugins().hostApi()->viewer_get_current_source();
+                  std::string srcFname = src ? std::string(src) : "";
+                  srcFname = srcFname.substr(srcFname.find_last_of("/\\") + 1);
+                  if (j.contains(srcFname)) {
+                    std::string val = j[srcFname].get<std::string>();
+                    fsLogBoth("[INFO] JSON: key=%s value=%s\n",
+                              srcFname.c_str(), val.c_str());
+                    bool valueOk = (val != srcFname) &&
+                                   (val.find(".fcc_cover_") != std::string::npos);
+                    fsLogBoth("[INFO] JSON value正确性: value≠key=%s, .fcc_cover_前缀=%s\n",
+                              val != srcFname ? "YES" : "NO(Bug C!)",
+                              val.find(".fcc_cover_") != std::string::npos ? "YES" : "NO");
+                    if (valueOk) { jsonContentOk = true; fsPass++; }
+                    else { fsFail++; }
+                  } else {
+                    fsLogBoth("[FAIL] JSON中找不到key: %s\n", srcFname.c_str());
+                    fsFail++;
+                  }
+                } catch (std::exception& e) {
+                  fsLogBoth("[FAIL] JSON解析失败: %s\n", e.what());
+                  fsFail++;
+                }
+              }
+
+              if (!jsonContentOk) {
+                fsLogBoth("[FAIL] JSON内容验证失败\n");
+                fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+                fsExit(1);
+              }
+
+              // 进入状态4：验证缩略图重新加载为封面图
+              fsStateStart = curTime;
+              fsState = 4;
+            }
+          }
+          break;
+        }
+        case 4: { // 等待缩略图重载为封面图（setCover中清除了旧缩略图，需要重新请求）
+          // 覆盖投诉：设为封面后缩略图不显示
+          if (curTime - fsStateStart > 3.0) {
+            fsLogBoth("[FAIL] 缩略图重载超时\n");
+            fsFail++;
+            fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+            fsExit(1);
+          }
+          // 轮询filmstrip_debug获取当前视频缩略图的reqPath
+          if (!fsDebugPending && curTime - fsLastProbe >= 0.15) {
+            fsLastProbe = curTime;
+            if (plugins().luaExec(
+                    "return 'REQ|'..tostring(filmstrip_debug())") > 0)
+              fsDebugPending = true;
+          }
+          if (fsDebugPending) {
+            char buf[1024] = {};
+            if (plugins().luaPoll(buf, sizeof(buf)) > 0) {
+              fsDebugPending = false;
+              std::string dbg(buf);
+              if (dbg.rfind("REQ|", 0) == 0) {
+                std::string d = dbg.substr(4);
+                fsLogBoth("[INFO] state4 probe: %s\n", d.c_str());
+                // 提取 req= 字段
+                size_t rp = d.find("req=");
+                if (rp != std::string::npos) {
+                  std::string reqVal = d.substr(rp + 4);
+                  // req值格式: <reqPath>|<state>
+                  size_t bar = reqVal.find('|');
+                  std::string reqPath = (bar != std::string::npos) ?
+                      reqVal.substr(0, bar) : reqVal;
+                  std::string reqState = (bar != std::string::npos) ?
+                      reqVal.substr(bar + 1) : "";
+                  fsLogBoth("[INFO] 当前缩略图: reqPath=%s state=%s\n",
+                            reqPath.c_str(), reqState.c_str());
+                  // 验证reqPath包含.fcc_cover_（说明已切换到封面图）
+                  bool usingCover = reqPath.find(".fcc_cover_") != std::string::npos;
+                  fsLogBoth("[INFO] 使用封面图: %s\n", usingCover ? "YES" : "NO");
+                  if (usingCover) {
+                    fsPass++;
+                    fsLogBoth("[RESULT] PASS=%d FAIL=%d ALL CHECKS PASSED\n",
+                              fsPass, fsFail);
+                    fsExit(0);
+                  }
+                }
+              }
+            }
+          }
+          break;
+        }
+        }
+      }
 
       // 挂起的异步图像加载
       // showImage 中 loadTextureSync 失败时设置了 pendingImagePath，

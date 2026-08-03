@@ -926,7 +926,6 @@ local function renderUI()
     if M.pendingSetCover then
         local videoPath = M.pendingSetCover
         M.pendingSetCover = nil
-        log("setCover: processing pendingSetCover for " .. videoPath)
         local ok, err = pcall(function()
             if not fcc.grab_video_frame then
                 log("setCover: grab_video_frame API not available")
@@ -1146,11 +1145,9 @@ fcc.register_menu_item("切换预览条", function() M.requestToggle = true end)
 -- Visible only when current file is a video and filmstrip is open.
 fcc.register_menu_item("设为封面", function()
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
-    log("setCover callback: src=" .. tostring(src))
-    if src == "" then log("setCover: src empty, abort"); return end
-    if not isVideoPath(src) then log("setCover: not video, abort"); return end
+    if src == "" then return end
+    if not isVideoPath(src) then return end
     M.pendingSetCover = src
-    log("setCover: pendingSetCover=" .. src)
 end, "视频截帧", function()
     -- visible callback: only show for video files AND when filmstrip is open
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
@@ -1166,11 +1163,18 @@ M._debug = function()
         nt = nt + 1
         if t.state == "ready" then nr = nr + 1 end
     end
+    -- 当前视频缩略图实际请求路径（验证设为封面后使用封面图）
+    local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
+    local cur = M.thumbs[src]
+    local curInfo = "none"
+    if cur then
+        curInfo = tostring(cur.reqPath or "") .. "|" .. tostring(cur.state)
+    end
     return string.format(
-        "visible=%s fileCount=%d curIdx=%d scroll=%.0f/%.0f cOff=%.0f/%.0f thumbs=%d/%d thumbSize=%d hovered=%d edgeSpeed=%.0f",
+        "visible=%s fileCount=%d curIdx=%d scroll=%.0f/%.0f cOff=%.0f/%.0f thumbs=%d/%d thumbSize=%d hovered=%d edgeSpeed=%.0f req=%s",
         tostring(M.visible), fcc.get_file_count(), fcc.get_current_file_index(),
         M.scrollOffset, M.scrollTarget, M_contentOffset, M_contentOffsetTarget,
-        nr, nt, THUMB(), M.hoveredIdx, M.edgeScrollSpeed)
+        nr, nt, THUMB(), M.hoveredIdx, M.edgeScrollSpeed, curInfo)
 end
 filmstrip_debug = M._debug
 

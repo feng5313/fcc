@@ -374,7 +374,9 @@ static void json_encode_value(lua_State* L, int idx, std::string& out) {
                         out += '"';
                     }
                     out += ':';
-                    json_encode_value(L, lua_gettop(L) - 1, out);
+                    // After lua_next: key at -2, value at -1 (stack top).
+                    // Encode the VALUE (stack top), NOT the key!
+                    json_encode_value(L, lua_gettop(L), out);
                     lua_pop(L, 1);
                 }
                 out += '}';
@@ -1316,6 +1318,10 @@ static int l_register_menu_item(lua_State* L) {
     }
     const char* label = luaL_checkstring(L, 1);
     luaL_checktype(L, 2, LUA_TFUNCTION);
+    // CRITICAL: luaL_ref pops the TOP of the stack. The click handler is at
+    // position 2 with optional args 3 (afterLabel) and 4 (visible) after it.
+    // Copy it to the top so luaL_ref consumes the copy, NOT arg 4.
+    lua_pushvalue(L, 2);
     int handlerRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
     // Use label as action ID (must be unique)
@@ -1342,6 +1348,10 @@ static int l_register_menu_item(lua_State* L) {
             g_host->ui_set_menu_after(label, afterLabel.c_str());
         int visibleRef = 0;
         if (lua_gettop(L) >= 4 && lua_isfunction(L, 4)) {
+            // Same stack discipline: copy arg 4 to top, then luaL_ref consumes
+            // the copy. After handlerRef's pushvalue+pop above, the stack is
+            // back to [1]=label [2]=clickFn [3]=afterLabel [4]=visible.
+            lua_pushvalue(L, 4);
             visibleRef = luaL_ref(L, LUA_REGISTRYINDEX);
         }
         if (visibleRef != 0 && g_host->ui_set_menu_visible) {
@@ -2407,6 +2417,7 @@ extern "C" __declspec(dllexport) int64_t fcc_lua_exec(const char* code) {
 
 // Poll for a completed task result (non-blocking).
 // Writes result string to buf (up to sz bytes), returns task_id or 0 if no result ready.
+// If the task errored, appends "[LUA_ERROR: <msg>]" so callers can diagnose.
 // Thread-safe, non-blocking.
 extern "C" __declspec(dllexport) int64_t fcc_lua_poll(char* buf, int sz) {
     if (!buf || sz <= 0) return 0;
@@ -2414,9 +2425,12 @@ extern "C" __declspec(dllexport) int64_t fcc_lua_poll(char* buf, int sz) {
     if (g_resultQueue.empty()) return 0;
     LuaResult r = std::move(g_resultQueue.front());
     g_resultQueue.pop_front();
-    int n = (int)r.output.size();
+    std::string combined = r.output;
+    if (!r.ok && !r.error.empty())
+        combined += "[LUA_ERROR: " + r.error + "]";
+    int n = (int)combined.size();
     if (n > sz - 1) n = sz - 1;
-    memcpy(buf, r.output.c_str(), n);
+    memcpy(buf, combined.c_str(), n);
     buf[n] = 0;
     return (int64_t)r.id;
 }

@@ -274,6 +274,30 @@ public:
     bool getThumbnailRaw(const char* path, int maxDim,
                          std::vector<uint8_t>& outRgba, int& outW, int& outH,
                          int timeoutMs = 5000);
+
+    // ---- Auto-test: FULL filmstrip display path (request → poll → GPU texture) ----
+    // Exercises the EXACT functions the Lua filmstrip uses:
+    //   cb_request_thumbnail_pri (Lua request_thumbnail)
+    //   cb_poll_thumbnail        (Lua poll_thumbnail → dx11CreateTexture)
+    // outPixels (optional): copies the ready cache pixels BEFORE polling (for
+    //   non-black verification without consuming the GPU-texture path).
+    bool requestAndPollThumbnail(const char* path, int maxDim,
+                                 unsigned int* outTexId, int* outW, int* outH,
+                                 std::vector<uint8_t>* outPixels = nullptr,
+                                 int timeoutMs = 4000);
+
+    // ---- Auto-test: fire-and-forget thumbnail request (no wait) ----
+    // Same entry point as Lua request_thumbnail. Used to request multiple
+    // videos concurrently so the worker pool extracts them in parallel
+    // (reproducing the real filmstrip multi-video scenario).
+    void requestThumbnailRaw(const char* path, int maxDim);
+
+    // ---- Lua exec bridge (for end-to-end filmstrip test) ----
+    // Resolves fcc_lua_exec/fcc_lua_poll from the loaded lua_bridge plugin DLL.
+    // luaExec enqueues code on the Lua worker thread (async), returns task_id.
+    // luaPoll pops one completed result (non-blocking), returns task_id or 0.
+    int64_t luaExec(const char* code);
+    int64_t luaPoll(char* buf, int bufSize);
 private:
     PluginHost();
     ~PluginHost();

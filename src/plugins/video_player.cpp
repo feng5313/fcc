@@ -1590,10 +1590,18 @@ bool VideoPlayer::extractVideoThumb(const std::string& path, int maxDim,
     outRgba.clear();
     if (path.empty() || maxDim <= 0) return false;
 
-    // Use mpv's built-in screenshot-raw command to grab frame pixels.
-    // This bypasses render context entirely — no VO frame caching issues,
-    // no render-to-buffer, no start= reload hack.
-    // screenshot-raw returns the currently displayed frame as raw pixels.
+    // Robust thumbnail extraction via a dedicated libmpv instance:
+    //   1) load file (pause=yes → no playback)
+    //   2) seek to target time (keyframe-precise for speed)
+    //   3) PUMP the SW render context until a VALID (non-black) frame is
+    //      actually decoded and rendered — screenshot-raw has a race: the
+    //      time-pos property reaches the seek target BEFORE the frame is
+    //      decoded, so screenshot-raw can return an all-black frame for
+    //      large/CPU-contended videos. Rendering directly to our buffer and
+    //      validating content eliminates that race.
+    //   4) render at thumbnail size directly (no full-size + downscale)
+    //   5) fail (return false) if no valid frame within timeout — the
+    //      filmstrip then shows a clear failure instead of a fake black thumb
     mpv_handle* mpv = mpv_create();
     if (!mpv) return false;
 
@@ -1611,14 +1619,17 @@ bool VideoPlayer::extractVideoThumb(const std::string& path, int maxDim,
     mpv_set_option_string(mpv, "keep-open", "yes");
     mpv_set_option_string(mpv, "loop-file", "no");
     mpv_set_option_string(mpv, "msg-level", "all=no");
-    mpv_set_option_string(mpv, "hwdec", "no");
+    // auto-copy: HW-accelerated decode when available, frames copied to system
+    // memory for the SW render context. Critical for large videos — software
+    // decode of a middle-of-file frame can take seconds and starves under
+    // concurrent thumbnail requests (multiple worker threads).
+    mpv_set_option_string(mpv, "hwdec", "auto-copy");
     mpv_set_option_string(mpv, "cache", "yes");
     mpv_set_option_string(mpv, "demuxer-readahead-secs", "0");
     mpv_set_option_string(mpv, "demuxer-max-bytes", "2MiB");
     mpv_set_option_string(mpv, "demuxer-max-back-bytes", "0");
     mpv_set_option_string(mpv, "vd-lavc-threads", "2");
-    mpv_set_option_string(mpv, "hr-seek", "yes");
-    // Screenshot format: RGBA
+    // Screenshot format: RGBA (not used for extraction, kept harmless)
     mpv_set_option_string(mpv, "screenshot-format", "rgba");
     mpv_set_option_string(mpv, "screenshot-vaapi", "no");
 
@@ -1627,7 +1638,7 @@ bool VideoPlayer::extractVideoThumb(const std::string& path, int maxDim,
         return false;
     }
 
-    // Need render context for libmpv VO (screenshot-raw requires it)
+    // SW render context — the frame we render IS the thumbnail
     mpv_render_context* ctx = nullptr;
     mpv_render_param params[] = {
         {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
@@ -1669,151 +1680,113 @@ bool VideoPlayer::extractVideoThumb(const std::string& path, int maxDim,
         }
     }
     if (!fileLoaded || fw <= 0 || fh <= 0) { cleanup(); return false; }
+    outOrigW = (int)fw;
+    outOrigH = (int)fh;
 
-    // Determine seek target
+    // Determine seek target: middle of video by time (duration*0.5),
+    // fallback 3s when duration is unknown (streams).
     double seekTarget;
-    if (seekTime < 0.0) {
-        seekTarget = (duration > 0.0) ? duration * 0.5 : 3.0;
-    } else {
+    if (seekTime >= 0.0) {
         seekTarget = seekTime;
+    } else if (duration > 0.0) {
+        seekTarget = duration * 0.5;
+    } else {
+        seekTarget = 3.0;
     }
 
-    // Seek to target
+    // Keyframe-precise seek (fast — no decode-from-previous-keyframe).
+    // mpv "seek absolute" defaults to keyframe snapping; "exact" would force
+    // frame-accurate seek (slow) which is unnecessary for thumbnails.
     char seekStr[32];
     snprintf(seekStr, sizeof(seekStr), "%.3f", seekTarget);
-    const char* seekArgs[] = {"seek", seekStr, "absolute", "exact", nullptr};
+    const char* seekArgs[] = {"seek", seekStr, "absolute", nullptr};
     mpv_command(mpv, seekArgs);
 
-    // Wait for seek to complete (time-pos reaches target)
+    // Thumbnail render size
+    int tw = (int)fw, th = (int)fh;
+    if (tw > maxDim || th > maxDim) {
+        const double s = std::min((double)maxDim / tw, (double)maxDim / th);
+        tw = std::max(1, (int)(tw * s + 0.5));
+        th = std::max(1, (int)(th * s + 0.5));
+    }
+    outW = tw;
+    outH = th;
+    outRgba.assign((size_t)tw * th * 4, 0);
+
+    // Wait for the seek to actually complete (time-pos reaches target).
+    // The time-pos property is what tells us the seek took effect — without
+    // this, the first rendered frame after mpv_command(seek) can still be the
+    // PRE-seek (black/blank) frame. Pump the render context during the wait so
+    // the VO stays alive and consumes the decoded frame as soon as it arrives.
     {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
         while (std::chrono::steady_clock::now() < deadline) {
-            mpv_event* ev = mpv_wait_event(mpv, 0.05);
-            if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
-            if (ev->event_id == MPV_EVENT_END_FILE) continue;
+            mpv_render_context_update(ctx);
             double tp = -1.0;
-            if (mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &tp) >= 0) {
-                if (fabs(tp - seekTarget) < 0.5) break;
+            if (mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &tp) >= 0 &&
+                fabs(tp - seekTarget) < 1.0) {
+                break;
             }
+            mpv_event* ev = mpv_wait_event(mpv, 0.02);
+            if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
         }
     }
 
-    // Small delay to let VO update the frame after seek
-    // (screenshot-raw captures the VO's current frame)
-    // Pump render context to ensure frame is delivered to VO
+    // Pump render context until the seeked frame is actually decoded AND
+    // rendered with GENUINE content. Threshold: >5% of sampled pixels must be
+    // non-black (lum > 8). This rejects the pre-seek blank frame that the
+    // first MPV_RENDER_UPDATE_FRAME after a seek often delivers — the exact
+    // failure mode that made video thumbnails come out all-black.
+    int dsize[2] = {tw, th};
+    size_t dstride = (size_t)tw * 4;
+    mpv_render_param drp[] = {
+        {MPV_RENDER_PARAM_SW_SIZE, dsize},
+        {MPV_RENDER_PARAM_SW_FORMAT, (void*)"rgba"},
+        {MPV_RENDER_PARAM_SW_STRIDE, &dstride},
+        {MPV_RENDER_PARAM_SW_POINTER, outRgba.data()},
+        {MPV_RENDER_PARAM_INVALID, nullptr}
+    };
+    bool gotValidFrame = false;
     {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(4000);
         while (std::chrono::steady_clock::now() < deadline) {
             uint64_t flags = mpv_render_context_update(ctx);
             if (flags & MPV_RENDER_UPDATE_FRAME) {
-                // Render once to dummy buffer so VO has the frame
-                std::vector<uint8_t> dummy((size_t)fw * fh * 4, 0);
-                int dsize[2] = {(int)fw, (int)fh};
-                size_t dstride = (size_t)fw * 4;
-                mpv_render_param drp[] = {
-                    {MPV_RENDER_PARAM_SW_SIZE, dsize},
-                    {MPV_RENDER_PARAM_SW_FORMAT, (void*)"rgba"},
-                    {MPV_RENDER_PARAM_SW_STRIDE, &dstride},
-                    {MPV_RENDER_PARAM_SW_POINTER, dummy.data()},
-                    {MPV_RENDER_PARAM_INVALID, nullptr}
-                };
                 mpv_render_context_render(ctx, drp);
                 mpv_render_context_report_swap(ctx);
-                break;
+                // Strict content validation: sample every 4th pixel, require
+                // >5% non-black. A few scattered bright pixels = still blank.
+                int sampled = 0, nonBlack = 0;
+                const size_t step = 4;
+                for (size_t i = 0; i < outRgba.size(); i += 4 * step) {
+                    sampled++;
+                    if (outRgba[i] > 8 || outRgba[i + 1] > 8 || outRgba[i + 2] > 8)
+                        nonBlack++;
+                }
+                if (sampled > 0 && nonBlack * 100 / sampled > 5) {
+                    gotValidFrame = true;
+                    double tp = -1.0;
+                    mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &tp);
+                    fprintf(stderr, "[extractVideoThumb] seek=%s tp=%.3f %dx%d→%dx%d valid(nonBlack=%d/%d)\n",
+                            seekStr, tp, (int)fw, (int)fh, tw, th, nonBlack, sampled);
+                    fflush(stderr);
+                    break;
+                }
+                // Decoded frame still blank (pre-seek / in-flight) — keep pumping
             }
-            mpv_event* ev = mpv_wait_event(mpv, 0.05);
+            mpv_event* ev = mpv_wait_event(mpv, 0.02);
             if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
         }
     }
 
-    // Use mpv's screenshot-raw command to grab frame pixels
-    // This returns: { "w": int, "h": int, "stride": int, "format": str, "data": bytearray }
-    mpv_node args;
-    args.format = MPV_FORMAT_NODE_ARRAY;
-    mpv_node_list argsList;
-    args.u.list = &argsList;
-    argsList.num = 1;
-    mpv_node cmdName;
-    cmdName.format = MPV_FORMAT_STRING;
-    cmdName.u.string = (char*)"screenshot-raw";
-    argsList.values = &cmdName;
-    argsList.keys = nullptr;
-
-    mpv_node result;
-    memset(&result, 0, sizeof(result));
-
-    int rc = mpv_command_node(mpv, &args, &result);
-    if (rc < 0) {
-        fprintf(stderr, "[extractVideoThumb] screenshot-raw failed rc=%d\n", rc);
+    if (!gotValidFrame) {
+        fprintf(stderr, "[extractVideoThumb] NO VALID FRAME for %s seek=%s (%dx%d)\n",
+                path.c_str(), seekStr, (int)fw, (int)fh);
         fflush(stderr);
         cleanup();
         return false;
     }
 
-    // Parse result: expected NODE_MAP with w/h/stride/format/data
-    bool gotFrame = false;
-    if (result.format == MPV_FORMAT_NODE_MAP) {
-        mpv_node_list* rl = result.u.list;
-        int rw = 0, rh = 0, rstride = 0;
-        const void* rdata = nullptr;
-        size_t rsize = 0;
-        for (int i = 0; i < rl->num; i++) {
-            const char* key = rl->keys[i];
-            mpv_node* val = &rl->values[i];
-            if (strcmp(key, "w") == 0 && val->format == MPV_FORMAT_INT64)
-                rw = (int)val->u.int64;
-            else if (strcmp(key, "h") == 0 && val->format == MPV_FORMAT_INT64)
-                rh = (int)val->u.int64;
-            else if (strcmp(key, "stride") == 0 && val->format == MPV_FORMAT_INT64)
-                rstride = (int)val->u.int64;
-            else if (strcmp(key, "data") == 0 && val->format == MPV_FORMAT_BYTE_ARRAY) {
-                mpv_byte_array* ba = val->u.ba;
-                rdata = ba->data;
-                rsize = ba->size;
-            }
-        }
-
-        if (rw > 0 && rh > 0 && rdata && rsize > 0) {
-            outOrigW = rw;
-            outOrigH = rh;
-
-            // Downscale to maxDim
-            int tw = rw, th = rh;
-            if (tw > maxDim || th > maxDim) {
-                const double s = std::min((double)maxDim / tw, (double)maxDim / th);
-                tw = std::max(1, (int)(tw * s + 0.5));
-                th = std::max(1, (int)(th * s + 0.5));
-            }
-            outRgba.assign((size_t)tw * th * 4, 0);
-            outW = tw;
-            outH = th;
-
-            // Copy + downscale (nearest)
-            if (rstride == 0) rstride = rw * 4;
-            int srcStride = rstride;
-            double sx = (double)rw / tw;
-            double sy = (double)rh / th;
-            const uint8_t* src = (const uint8_t*)rdata;
-            for (int y = 0; y < th; y++) {
-                int srcY = (int)(y * sy);
-                if (srcY >= rh) srcY = rh - 1;
-                for (int x = 0; x < tw; x++) {
-                    int srcX = (int)(x * sx);
-                    if (srcX >= rw) srcX = rw - 1;
-                    memcpy(&outRgba[(y * tw + x) * 4],
-                           &src[srcY * srcStride + srcX * 4], 4);
-                }
-            }
-            gotFrame = true;
-            double tp = -1.0;
-            mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &tp);
-            fprintf(stderr, "[extractVideoThumb] screenshot-raw seek=%s tp=%.3f %dx%d→%dx%d\n",
-                    seekStr, tp, rw, rh, tw, th);
-            fflush(stderr);
-        }
-    }
-
-    mpv_free_node_contents(&result);
     cleanup();
-    return gotFrame;
+    return true;
 }
