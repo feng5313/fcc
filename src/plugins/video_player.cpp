@@ -1666,7 +1666,7 @@ public:
         if (sampled == 0) return true;
         int blackPct = blackCount * 100 / sampled;
         int whitePct = whiteCount * 100 / sampled;
-        return (blackPct > 90 || whitePct > 90);
+        return (blackPct > 80 || whitePct > 80);
     }
 
     // Helper: render one frame to outRgba
