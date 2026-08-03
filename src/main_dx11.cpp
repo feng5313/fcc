@@ -2071,6 +2071,7 @@ int main(int argc, char **argv) {
         static bool fsDebugPending = false;
         static std::string fsVideoDir;
         static std::string fsVideoStem;
+        static bool fsReopen = false;  // true = 已有封面→验证重开显示
 
         if (!fsLog) {
           fsLog = fopen("D:\\work\\fcc\\temp\\filmstrip_test.log", "w");
@@ -2090,14 +2091,24 @@ int main(int argc, char **argv) {
               if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' ||
                   c == '"' || c == '<' || c == '>' || c == '|') c = '_';
           }
-          // 清理可能残留的封面文件（保证检测到的是本次新生成的）
-          if (!fsVideoDir.empty()) {
-            namespace fsf = std::filesystem;
-            for (auto& e : fsf::directory_iterator(utf8ToPath(fsVideoDir))) {
-              std::string fn = e.path().filename().string();
-              if (fn.rfind(".fcc_cover_", 0) == 0) {
-                std::error_code ec;
-                fsf::remove(e.path(), ec);
+          // 如果已有 .fcc_covers.json + 封面文件 → 重开模式（验证持久化恢复）
+          std::string sep0 = fsVideoDir.find('\\') != std::string::npos ? "\\" : "/";
+          std::string existingJson = fsVideoDir + sep0 + ".fcc_covers.json";
+          std::string existingCover = fsVideoDir + sep0 + ".fcc_cover_" + fsVideoStem;
+          namespace fsf = std::filesystem;
+          if (fsf::exists(utf8ToPath(existingJson)) &&
+              fsf::exists(utf8ToPath(existingCover))) {
+            fsReopen = true;
+            fprintf(stderr, "[fcc] filmstrip-test: REOPEN模式 (已有封面)\n");
+          } else {
+            // 清理可能残留的封面文件（保证检测到的是本次新生成的）
+            if (!fsVideoDir.empty()) {
+              for (auto& e : fsf::directory_iterator(utf8ToPath(fsVideoDir))) {
+                std::string fn2 = e.path().filename().string();
+                if (fn2.rfind(".fcc_cover_", 0) == 0) {
+                  std::error_code ec;
+                  fsf::remove(e.path(), ec);
+                }
               }
             }
           }
@@ -2170,7 +2181,14 @@ int main(int argc, char **argv) {
                             vis.c_str(), fsThumbReady, fsThumbTotal);
                   if (fsThumbReady > 0 && fsThumbTotal > 0) {
                     fsLogBoth("[OK]   缩略图就绪: %d/%d\n", fsThumbReady, fsThumbTotal);
-                    fsState = 2;
+                    if (fsReopen) {
+                      // 重开模式：直接验证缩略图使用了封面图
+                      fsLogBoth("[INFO] REOPEN模式: 跳过设为封面，直接验证缩略图加载\n");
+                      fsStateStart = curTime;
+                      fsState = 4;
+                    } else {
+                      fsState = 2;
+                    }
                   }
                 }
               } else {

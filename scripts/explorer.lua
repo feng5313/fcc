@@ -300,6 +300,9 @@ local function getStem(path)
     return fname:gsub("%.[^.]+$", "")
 end
 
+-- Logging helper (must be defined before loadCovers/saveCovers which use it)
+local function log(msg) fcc.log("[filmstrip] " .. tostring(msg)) end
+
 -- Load .fcc_covers.json for the given directory
 local function loadCovers(dir)
     M.videoCovers = {}
@@ -404,7 +407,6 @@ local m_wasVisible = false
 local lastScreenWidth = 0  -- track screen resize to trigger recenter
 
 -- ── Utilities ───────────────────────────────────────────────────────────────
-local function log(msg) fcc.log("[filmstrip] " .. tostring(msg)) end
 local function tr(key)  return fcc.tr(key) end
 
 -- ── Thumbnail lifecycle ─────────────────────────────────────────────────────
