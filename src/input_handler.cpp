@@ -1068,6 +1068,24 @@ static void processKeyboard(double curTime) {
     return;
   }
 
+  // 桌面壁纸模式：仅允许退出键（ESC/Q）和关闭粒子面板，
+  // 禁止所有其他键盘操作（缩放/旋转/全屏/设置/面板等）
+  if (desktopWallpaperIsActive()) {
+    if (escNow && !g_escWasDownGlobal) {
+      if (particlePanelOpen && particles::g_particleUI)
+        particles::g_particleUI->toggleUI();
+      else
+        v.shouldExit = true;
+    }
+    g_escWasDownGlobal = escNow;
+    g_enterWasDownGlobal = enterNow;
+    g_f1WasDownGlobal = f1Now;
+    g_f10WasDownGlobal = f10Now;
+    for (int i = 0; i < g_vkToGlfwCount; i++)
+      g_keyWasDown[g_vkToGlfw[i].glfw] = inputKeyDown(g_vkToGlfw[i].vk);
+    return;
+  }
+
   // 所有退出/关闭弹窗逻辑统一由下方keybind dispatch循环处理
   // close_popup: 关闭粒子面板/设置窗口（ESC同时绑定close_popup和exit）
   // exit: 退出程序（ESC/Q绑定）
@@ -1741,6 +1759,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   (void)wasSettingsOpen;
   bool particlePanelOpen =
       (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
+
+  // 桌面壁纸模式：仅允许鼠标粒子互动（水波），禁止拖拽/缩放/右键菜单/面板/信息栏
+  if (desktopWallpaperIsActive()) {
+    v.mouseOnImage = onImg;
+    v.isDragging = false;
+    v.lmbWasDown = false;
+    return;
+  }
 
   // 粒子面板刚被关闭（X按钮/Esc/快捷键）: 鼠标可能停留在原面板区域(不在图片上)，
   // 此时不应触发"鼠标移出图片区域退出"，直接重置为未进入图片状态
