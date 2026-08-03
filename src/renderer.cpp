@@ -34,6 +34,7 @@
 #include <wincodec.h>
 #include <propvarutil.h>
 #include "platform_win32.h"
+#include "desktop_wallpaper.h"
 static std::string pathFilenameToUtf8(const fs::path& p) {
     std::wstring ws = p.filename().wstring();
     if (ws.empty()) return {};
@@ -336,8 +337,8 @@ void renderFrame() {
         }
     }
 
-    // 信息栏
-    if (v.infoBarVisible) {
+    // 信息栏（桌面壁纸模式不显示）
+    if (v.infoBarVisible && !desktopWallpaperIsActive()) {
         float alpha = 1.0f;
         float rem = (float)(v.infoBarHideTime - v.currentTime);
         if (rem < 0.3f) alpha = std::max(0.0f, rem / 0.3f);
@@ -735,11 +736,13 @@ void renderFrame() {
         ImGui::PopStyleColor();
     }
 
-    // 右键菜单（OpenPopup + BeginPopup + 菜单项必须全部在##fcc End之前）
-    extern void settingsTryOpenContextMenu();
-    settingsTryOpenContextMenu();
-    extern void renderContextMenu();
-    renderContextMenu();
+    // 右键菜单（桌面壁纸模式不显示）
+    if (!desktopWallpaperIsActive()) {
+      extern void settingsTryOpenContextMenu();
+      settingsTryOpenContextMenu();
+      extern void renderContextMenu();
+      renderContextMenu();
+    }
 
     drawPerfPanel();
 
@@ -750,24 +753,23 @@ void renderFrame() {
     plugins().broadcastUIDraw();
 
     // 视频控制面板（独立窗口，在##fcc End之后创建，确保z-order在##fcc之上）
-    if (g_viewer.isMusic) {
-        renderMusicLyrics();
-        renderMusicControlPanel();
+    // 桌面壁纸模式：隐藏所有面板/信息栏
+    if (!desktopWallpaperIsActive()) {
+      if (g_viewer.isMusic) {
+          renderMusicLyrics();
+          renderMusicControlPanel();
+      }
+      else
+          renderVideoControlPanel();
     }
-    else
-        renderVideoControlPanel();
 
-    // 设置窗口
-    renderSettingsWindow();
-
-    // 首次启动文件关联提示弹窗
-    renderAssocPrompt();
-
-    // 物理参数窗口 (per-image)
-    renderPhysicsParamsWindow();
-
-    // 线框独立物理参数窗口 (per-curve)
-    renderCurvePhysicsWindow();
+    // 设置窗口 / 关联提示 / 物理参数窗口（桌面壁纸模式不显示）
+    if (!desktopWallpaperIsActive()) {
+      renderSettingsWindow();
+      renderAssocPrompt();
+      renderPhysicsParamsWindow();
+      renderCurvePhysicsWindow();
+    }
 
     // 粒子系统UI
     if (particles::g_particleUI)
