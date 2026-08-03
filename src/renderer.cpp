@@ -337,8 +337,9 @@ void renderFrame() {
         }
     }
 
-    // 信息栏（桌面壁纸模式不显示）
-    if (v.infoBarVisible && !desktopWallpaperIsActive()) {
+    // 信息栏（桌面壁纸模式不显示；内嵌图片/音乐封面不显示）
+    if (v.infoBarVisible && !desktopWallpaperIsActive() &&
+        !(v.currentSource.size() >= 10 && v.currentSource.substr(0, 10) == "embedded:/")) {
         float alpha = 1.0f;
         float rem = (float)(v.infoBarHideTime - v.currentTime);
         if (rem < 0.3f) alpha = std::max(0.0f, rem / 0.3f);
@@ -397,6 +398,8 @@ void renderFrame() {
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
 
         // ── 左侧：EXIF 信息（左对齐，从 x=10 开始）──
+        // 音乐模式下 path 是音频文件(非图片)，跳过 EXIF 读取
+        if (!v.isMusic)
         {
             float baseSizeL = ImGui::GetStyle().FontSizeBase;
 
