@@ -1651,7 +1651,7 @@ public:
     // If the mpv instance is in a bad state, reset it so the next call re-inits.
     void reset() { destroy(); }
 
-    // Helper: check if RGBA buffer is mostly black or mostly white (>90%)
+    // Helper: check if RGBA buffer is mostly black or mostly white (>66%)
     // Returns true if the frame is a solid/near-solid black or white frame.
     static bool isMostlyBlank(const std::vector<uint8_t>& rgba) {
         int sampled = 0, blackCount = 0, whiteCount = 0;
