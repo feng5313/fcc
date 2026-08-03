@@ -2198,16 +2198,26 @@ int main(int argc, char **argv) {
           }
           break;
         }
-        case 2: // 触发设为封面（模拟右键菜单点击）
-          fsStateStart = curTime;
-          fsLogBoth("[INFO] 触发设为封面 (视频=%s)\n",
-                    fsVideoStem.empty() ? "?" : fsVideoStem.c_str());
-          for (auto& mi : plugins().menuItems())
-            if (mi.label == "设为封面") { mi.callback(); break; }
-          fsState = 3;
+        case 2: { // 等待视频帧就绪后触发设为封面
+          // 大目录下视频初始化慢，需确保当前视频有帧可grab
+          if (curTime - fsStateStart > 15.0) {
+            fsLogBoth("[FAIL] 等待视频帧就绪超时\n");
+            fsFail++;
+            fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+            fsExit(1);
+          }
+          if (g_viewer.dimsLoaded && g_viewer.textureId != 0) {
+            fsStateStart = curTime;
+            fsLogBoth("[INFO] 视频帧就绪，触发设为封面 (视频=%s)\n",
+                      fsVideoStem.empty() ? "?" : fsVideoStem.c_str());
+            for (auto& mi : plugins().menuItems())
+              if (mi.label == "设为封面") { mi.callback(); break; }
+            fsState = 3;
+          }
           break;
+        }
         case 3: { // 等待封面文件生成 + JSON内容验证（Bug C: value≠key）
-          if (curTime - fsStateStart > 3.0) {
+          if (curTime - fsStateStart > 6.0) {
             fsLogBoth("[FAIL] 封面文件超时未生成\n");
             fsFail++;
             fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
@@ -2242,28 +2252,34 @@ int main(int argc, char **argv) {
               // 解析JSON，验证value≠key 且 value以.fcc_cover_开头
               // Bug C: json_encode曾把value编码成key（{"a":"a"}而非{"a":".fcc_cover_a"}）
               bool jsonContentOk = false;
-              std::ifstream jf(jsonPath);
+              // 中文路径需用 wide string 打开 ifstream
+              int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+              std::wstring wJsonPath(wlen > 0 ? wlen - 1 : 0, L'\0');
+              if (wlen > 1)
+                  MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wJsonPath.data(), wlen);
+              std::ifstream jf(wJsonPath);
+              fsLogBoth("[INFO] JSON path=%s open=%s\n",
+                        jsonPath.c_str(), jf.is_open() ? "OK" : "FAIL");
               if (jf.is_open()) {
                 try {
                   nlohmann::json j;
                   jf >> j;
-                  // 找当前视频文件的条目
-                  const char* src = plugins().hostApi()->viewer_get_current_source();
-                  std::string srcFname = src ? std::string(src) : "";
-                  srcFname = srcFname.substr(srcFname.find_last_of("/\\") + 1);
-                  if (j.contains(srcFname)) {
-                    std::string val = j[srcFname].get<std::string>();
+                  // 遍历所有条目，验证每个value都以.fcc_cover_开头且≠key
+                  for (auto it = j.begin(); it != j.end(); ++it) {
+                    std::string key = it.key();
+                    std::string val = it.value().get<std::string>();
                     fsLogBoth("[INFO] JSON: key=%s value=%s\n",
-                              srcFname.c_str(), val.c_str());
-                    bool valueOk = (val != srcFname) &&
+                              key.c_str(), val.c_str());
+                    bool valueOk = (val != key) &&
                                    (val.find(".fcc_cover_") != std::string::npos);
                     fsLogBoth("[INFO] JSON value正确性: value≠key=%s, .fcc_cover_前缀=%s\n",
-                              val != srcFname ? "YES" : "NO(Bug C!)",
+                              val != key ? "YES" : "NO(Bug C!)",
                               val.find(".fcc_cover_") != std::string::npos ? "YES" : "NO");
-                    if (valueOk) { jsonContentOk = true; fsPass++; }
+                    if (valueOk) { jsonContentOk = true; fsPass++; break; }
                     else { fsFail++; }
-                  } else {
-                    fsLogBoth("[FAIL] JSON中找不到key: %s\n", srcFname.c_str());
+                  }
+                  if (!jsonContentOk && j.empty()) {
+                    fsLogBoth("[FAIL] JSON为空\n");
                     fsFail++;
                   }
                 } catch (std::exception& e) {

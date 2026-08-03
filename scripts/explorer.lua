@@ -430,10 +430,19 @@ local function requestThumb(path, priority)
             fcc.request_thumbnail(requestPath, THUMB_REQ, priority)
             return
         end
-        t.state = "requested"
-        t.reqTime = fcc.ui_get_time()
-        fcc.request_thumbnail(requestPath, THUMB_REQ, priority)
-        return
+        -- Failed entries: retry after 30s cooldown (was: never retried)
+        if t.state == "failed" then
+            local now = fcc.ui_get_time()
+            if t.failTime and (now - t.failTime) < 30.0 then
+                return  -- still cooling down
+            end
+            -- Cooldown expired → allow retry
+            t.state = "requested"
+            t.reqTime = now
+            t.failTime = nil
+            fcc.request_thumbnail(requestPath, THUMB_REQ, priority)
+            return
+        end
     end
     M.thumbs[path] = { texId=0, w=0, h=0, origW=0, origH=0, duration=-1,
                        fname="", state="requested", reqTime=fcc.ui_get_time(),
@@ -467,8 +476,9 @@ local function pollOne(path, now)
         end
         M.thumbOrder[#M.thumbOrder + 1] = path
         return true
-    elseif now - (t.reqTime or 0) > 10.0 then
+    elseif now - (t.reqTime or 0) > 60.0 then
         t.state = "failed"
+        t.failTime = now
         if fcc.drop_thumbnail then fcc.drop_thumbnail(pollPath) end
     end
     return false

@@ -982,8 +982,8 @@ static std::atomic<uint64_t> s_thumbSeq{0};
 static std::vector<std::thread> s_thumbThreads;  // thread pool for parallel decode
 // 线程池按逻辑核心数建满，实际并发由「一半空闲核心」预算门控
 static const int THUMB_THREAD_COUNT = std::max(2, (int)std::thread::hardware_concurrency());
-static const size_t THUMB_QUEUE_CAP = 160;
-static const size_t THUMB_CACHE_MAX_ENTRIES = 256;
+static const size_t THUMB_QUEUE_CAP = 512;
+static const size_t THUMB_CACHE_MAX_ENTRIES = 512;
 static const size_t THUMB_CACHE_MAX_BYTES = (size_t)96 * 1024 * 1024; // 未 poll 的 RGBA
 static std::atomic<int> s_thumbActive{0};
 static std::atomic<int> s_videoThumbInFlight{0};
@@ -1152,8 +1152,8 @@ static void thumbResizeBilinear(const uint8_t* src, int sw, int sh,
 
 static void thumbWorker() {
 #ifdef _WIN32
-    // 视频抽帧很吃 CPU，低于 Normal 会在滚动时被系统饿死
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    // 缩略图线程低于主线程和播放器，保证UI流畅和视频播放不卡顿
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
     while (s_thumbThreadRunning.load()) {
         ThumbReq item;
@@ -1204,6 +1204,7 @@ static void thumbWorker() {
             continue;
         }
         // 视频缩略图：复用进程内 libmpv 池；瞬时并发 = 一半空闲核
+        // 当播放器活跃时进一步降低并发，避免与播放争抢CPU/GPU导致卡顿
         if (ImageList::isVideoFile(utf8ToPath(item.path))) {
             const int videoLim = thumbParallelBudget();
             int prev = s_videoThumbInFlight.fetch_add(1);
