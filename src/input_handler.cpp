@@ -1068,15 +1068,8 @@ static void processKeyboard(double curTime) {
     return;
   }
 
-  // 桌面壁纸模式：仅允许退出键（ESC/Q）和关闭粒子面板，
-  // 禁止所有其他键盘操作（缩放/旋转/全屏/设置/面板等）
+  // 桌面壁纸模式：完全不接收键盘事件
   if (desktopWallpaperIsActive()) {
-    if (escNow && !g_escWasDownGlobal) {
-      if (particlePanelOpen && particles::g_particleUI)
-        particles::g_particleUI->toggleUI();
-      else
-        v.shouldExit = true;
-    }
     g_escWasDownGlobal = escNow;
     g_enterWasDownGlobal = enterNow;
     g_f1WasDownGlobal = f1Now;
