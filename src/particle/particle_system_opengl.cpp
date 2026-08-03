@@ -543,8 +543,8 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
         info[i*4]   = meshOffsets_[i];
         info[i*4+1] = meshCounts_[i];
     }
-    // 昆虫type=16: .z = vertsPerVariant (VS中variant偏移)
-    info[16*4+2] = particles::getInsectVertsPerVariant();
+    // 昆虫type=16: .z = 每variant展开顶点数 (meshVerts按indices展开, 必须用indices数而非顶点数!)
+    info[16*4+2] = meshCounts_[16] / 10;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, meshInfoSSBO_);
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(info), info, GL_STATIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
@@ -1024,6 +1024,9 @@ void ParticleSystem::update(float dt) {
             envUBO.typeMass[i] = 1.0f;
         }
         envUBO.typeBuoyancy[i] = 0.0f;  // 搴熷純, 缁熶竴鐢ㄨ礋璐ㄩ噺瀹炵幇娴姏
+        // 昆虫(16): 复用废弃的 buoyancy 槽位传递 vfxA (翅膀频率) 到 CS 物理
+        if (i == (int)ParticleType::Insect && typeVfx_[i][3] >= 0.5f)
+            envUBO.typeBuoyancy[i] = typeVfx_[i][0];
     }
 
     // 寰/澹版氮椋庡姏 (涓庨潰鏉块鍒嗙, GPU绔闆?浜戦浘绛夊厤鐤被鍨嬩笉鏂藉姞)
@@ -1971,7 +1974,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             if ((mask & (1u << t)) == 0) continue;
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
-            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], renderInstanceCount_);
+            // 昆虫(16): 10个variant合并, 只画单variant顶点数 (VS按variant偏移)
+            int drawCount = meshCounts_[t];
+            if (t == (int)ParticleType::Insect)
+                drawCount = meshCounts_[t] / 10;
+            myDrawArraysInstanced(GL_TRIANGLES, 0, drawCount, renderInstanceCount_);
         }
         // 闂數宸叉敼 CS 閾惧紡 billboard, 涓嶅啀鐢讳綋绉?mesh 鐧界洅
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -2263,11 +2270,15 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         int t1 = (lastInjectType_ >= 0 && lastInjectType_ < (int)ParticleType::Count) ? lastInjectType_ + 1 : (int)ParticleType::Count;
         for (int t = t0; t < t1; t++) {
             if (meshCounts_[t] <= 0) continue;
-            // 鍏ㄧ被鍨嬮涔? 绂侀棯鐢?mesh additive 娈嬬暀
+            // 全类型预乘, 禁闪电 mesh additive 残留
             myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
-            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[t], renderInstanceCount_);
+            // 昆虫(16): 10个variant合并在一个slot, 只画单variant的顶点数 (VS按variant偏移)
+            int drawCount = meshCounts_[t];
+            if (t == (int)ParticleType::Insect)
+                drawCount = meshCounts_[t] / 10;
+            myDrawArraysInstanced(GL_TRIANGLES, 0, drawCount, renderInstanceCount_);
         }
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         myBindVertexArray(0);

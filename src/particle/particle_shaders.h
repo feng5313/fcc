@@ -398,39 +398,109 @@ void main(){
     }
     pos.xy += uFrameParams.zw;
 
-    // === 昆虫: 3D飞行物理 ===
-    // 1. 朝向运动方向旋转(billboard roll跟随速度方向)
-    // 2. 翅膀扇动升力(周期性Y方向加速度)
-    // 3. 蜿蜒飞行轨迹(3D wander)
+    // === 昆虫: 3D飞行物理 (v2: per-species飞行模式) ===
     if(type==16u){
         float speedXY = length(vel.xy);
-        // 朝向运动方向: roll = atan2(vel.x, -vel.y) 即运动方向角度
+        int isv = clamp(int(shapeParam + 0.5), 0, 9); // variant from shapeParam
+        float flapPhase = fract(seed * 0.013) * 6.2832;
+        
+        // Per-species翅膀频率 (与VS一致)
+        float speciesFreq[10] = float[10](
+            7.0, 8.0, 9.0, 7.5, 14.0, 6.0, 28.0, 30.0, 6.5, 12.0
+        );
+        float baseFreq = speciesFreq[isv];
+        // vfxA通过废弃的uTypeBuoyancy[16]通道传入CS (见particle_system_opengl.cpp envUBO.typeBuoyancy)
+        float vfxA = uTypeBuoyancy[4].x; // type16/4=4, 16%4=0
+        float freqMul = 0.3 + vfxA * 1.4;
+        float wingFreq = baseFreq * freqMul;
+        
+        // 1. 朝向运动方向 (banking turn)
         if(speedXY > 5.0){
             float targetRoll = atan(vel.x, -vel.y);
-            // 平滑插值到目标朝向
             float dRoll = targetRoll - roll;
-            // 归一化到[-π, π]
             dRoll = mod(dRoll + 3.14159265, 6.2831853) - 3.14159265;
-            rollVel += dRoll * 8.0 * dt;
-            rollVel *= 0.82; // 强阻尼, 快速对齐
+            // 转弯时banking: 越急的转弯倾斜越大
+            float bankAmount = clamp(speedXY / 150.0, 0.0, 1.0);
+            rollVel += dRoll * (6.0 + 4.0*bankAmount) * dt;
+            rollVel *= 0.80;
         }
-        // 翅膀扇动升力: 周期性垂直推力 (模拟翅膀拍打空气)
-        float wingFreq = 14.0; // 固定升力频率 (vfxA仅控制渲染侧扇动)
-        float flapPhase = fract(seed * 0.013) * 6.2832;
-        float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 60.0 * massInv;
-        accel.y += flapLift;
-        // 蜿蜒飞行: 3D wander (与飘移不同的独立轨迹)
-        vec3 wanderDir = vec3(
-            perlin3D(vec3(seed*0.1, time*0.7, 0.0) + noiseOffset*0.005),
-            perlin3D(vec3(seed*0.1, time*0.5, 50.0) + noiseOffset*0.005),
-            perlin3D(vec3(seed*0.1, time*0.6, 100.0) + noiseOffset*0.005) * 0.7
-        );
-        accel += wanderDir * 200.0 * massInv;
-        // pitch: 随飞行方向上下俯仰
-        pitchVel += sin(time * 1.5 + seed*7.0) * 15.0 * dt;
-        pitchVel *= 0.85;
-        // 限制速度上限 (昆虫不会无限加速)
-        float maxSpeed = 250.0;
+        
+        // 2. Per-species飞行模式
+        if(isv <= 3 || isv == 8 || isv == 9){
+            // 蝶类(0-3,8,9): 慢速flutter + 大弧度转弯 + 上下bobbing
+            // 翅膀升力: 低频大力
+            float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 80.0 * massInv;
+            accel.y += flapLift;
+            // 下滑: 翅膀上扇时微降 (自然蝴蝶飞行)
+            float dipCycle = sin(time * wingFreq + flapPhase + 3.14159);
+            accel.y += max(0.0, dipCycle) * -40.0 * massInv;
+            // 大弧度蜿蜒: 慢速大半径转向
+            float turnFreq = 0.4 + seedA * 0.3;
+            accel.x += sin(time * turnFreq + seed * 3.0) * 180.0 * massInv;
+            accel.y += sin(time * turnFreq * 0.7 + seed * 5.0) * 120.0 * massInv;
+            // 随机大转向 (蝴蝶忽上忽下忽左忽右)
+            float dartChance = perlin3D(vec3(seed*0.1, time*0.3, 0.0) + noiseOffset*0.01);
+            if(dartChance > 0.6){
+                vec3 dartDir = vec3(
+                    perlin3D(vec3(seed*0.2, time*2.0, 10.0) + noiseOffset*0.01),
+                    perlin3D(vec3(seed*0.2, time*2.0, 20.0) + noiseOffset*0.01),
+                    0.0
+                );
+                accel += dartDir * 400.0 * (dartChance - 0.6) * massInv;
+            }
+        } else if(isv == 4){
+            // 蜜蜂: zigzag模糊飞行 + 快速方向变化
+            float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 70.0 * massInv;
+            accel.y += flapLift;
+            // 高频zigzag
+            float zigFreq = 3.5 + seedB * 2.0;
+            accel.x += sin(time * zigFreq + seed*10.0) * 300.0 * massInv;
+            accel.y += sin(time * zigFreq * 1.3 + seed*5.0) * 200.0 * massInv;
+            // 前进推力 (蜜蜂持续前进)
+            vec2 fwdDir = speedXY > 1.0 ? vel.xy / speedXY : vec2(sin(seed*100.0), cos(seed*100.0));
+            accel.xy += fwdDir * 80.0 * massInv;
+        } else if(isv == 5){
+            // 甲虫: 直线爬升 + 偶尔转向
+            float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 50.0 * massInv;
+            accel.y += flapLift;
+            // 持续前进推力
+            if(speedXY < 60.0){
+                vec2 fwdDir = vec2(cos(roll), sin(roll));
+                accel.xy += fwdDir * 150.0 * massInv;
+            }
+            // 偶尔大转向
+            float turnPulse = perlin3D(vec3(seed*0.05, time*0.15, 0.0) + noiseOffset*0.02);
+            if(abs(turnPulse) > 0.5){
+                accel.x += turnPulse * 200.0 * massInv;
+            }
+        } else {
+            // 蜻蜓/豆娘(6,7): hover悬停 + 突然dart冲刺
+            // 高频悬停: 快速微调位置保持稳定
+            float hoverX = sin(time * 4.0 + seed*3.0) * 50.0;
+            float hoverY = sin(time * 5.0 + seed*5.0) * 40.0;
+            accel.x += (hoverX - vel.x) * 2.0 * massInv;
+            accel.y += (hoverY - vel.y) * 2.0 * massInv;
+            // 突然dart冲刺 (蜻蜓捕食)
+            float dartPulse = perlin3D(vec3(seed*0.08, time*0.4, 0.0) + noiseOffset*0.02);
+            if(dartPulse > 0.55){
+                float dartStr = (dartPulse - 0.55) * 1200.0;
+                vec2 dartAng = vec2(cos(seed*50.0 + time), sin(seed*50.0 + time*1.3));
+                accel.xy += dartAng * dartStr * massInv;
+            }
+            // 翅膀高频升力
+            float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 60.0 * massInv;
+            accel.y += flapLift;
+        }
+        
+        // 3. pitch: 随飞行方向俯仰
+        pitchVel += sin(time * 1.5 + seed*7.0) * 18.0 * dt;
+        pitchVel *= 0.82;
+        
+        // 4. Z方向: 深度飞舞 (3D空间感)
+        accel.z += perlin3D(vec3(seed*0.1, time*0.4, 70.0) + noiseOffset*0.01) * 60.0 * massInv;
+        
+        // 5. 速度上限: per-species
+        float maxSpeed = (isv == 4) ? 200.0 : (isv >= 6 && isv <= 7) ? 350.0 : 180.0;
         float sp = length(vel);
         if(sp > maxSpeed){ vel *= maxSpeed / sp; }
     }
@@ -1698,7 +1768,7 @@ void main(){
     if(uSkipMeshTypes==2 && !(type==4u||type==5u||type==13u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==13u)){
+    if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==13u||type==16u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
     float depthF=1.0+pos.z*0.001;
@@ -3010,48 +3080,70 @@ int ti=clamp(uCurrentType,0,16);
     }
 
     if(type==16u){
-        // === 昆虫: 翅膀扇动动画 ===
-        // UV编码: u∈[0,1)=前翅, u∈[1,2)=后翅, u∈[2,3)=身体
-        // 左右翅共用相同UV, 左右区别靠mesh X位置正负
+        // === 昆虫: 翅膀扇动动画 (v2: per-species频率+身体颠簸) ===
         float utag = muv.x;
+        int isv = clamp(int(texIdxF) - 148, 0, 9);
+        float phase = fract(seed * 0.013) * 6.2832;
+        // Per-species翅膀频率(Hz): vfxA=0.5时物种默认, 1.0=×1.5, 2.0=×2
+        float speciesFreq[10] = float[10](
+            7.0,  // 闪蝶: 慢速优雅扇翅
+            8.0,  // 凤蝶: 略快
+            9.0,  // 粉蝶: 中等
+            7.5,  // 斑蝶: 慢
+            14.0, // 蜜蜂: 高频
+            6.0,  // 甲虫: 鞘翅慢速
+            28.0, // 蜻蜓: 极高频
+            30.0, // 豆娘: 极高频
+            6.5,  // 炫彩蝶: 慢速发光
+            12.0  // 小精灵: 中等
+        );
+        float baseFreq = speciesFreq[isv];
+        // vfxA映射: 0→0.3×, 0.5→1.0×, 1.0→1.5×, 2.0→2.5×
+        float freqMul = 0.3 + uTypeVfx[16].x * 1.4;
+        float wingFreq = baseFreq * freqMul;
+        // 翅膀扇动: 非对称波形 (下扇快, 上扇慢)
+        float rawFlap = sin(uTime * wingFreq + phase);
+        // flap01: 0=完全展开(翅膀水平), 1=完全折叠(翅膀竖起)
+        float flap01 = rawFlap * 0.5 + 0.5;
+        // 身体颠簸: 同步翅膀beat
+        if(utag >= 2.0){
+            mpos.y += sin(uTime * wingFreq + phase) * 0.015;
+            mpos.x += sin(uTime * wingFreq * 0.5 + phase + 1.5) * 0.008;
+            if(isv == 6 || isv == 7) mpos.y *= 0.5;
+        }
         if(utag < 2.0){
-            float wingU = fract(utag);
             bool isHind = (utag >= 1.0);
             bool isLeft = (mpos.x < 0.0);
-            float wingDist = wingU;
-            int isv = clamp(int(texIdxF) - 148, 0, 9);
-            float wingFreq = 12.0 + 8.0 * uTypeVfx[16].x;
-            float phase = fract(seed * 0.013) * 6.2832;
-            float flapAngle = sin(uTime * wingFreq + phase) * 0.5 + 0.5;
-            float maxFlap = 1.5708; // π/2=90°, 翅膀完全竖起折叠
-            // 甲虫(isv=5): 前翅=鞘翅几乎不扇(仅张开), 后翅=膜翅正常扇
-            bool isBeetle = (isv == 5);
-            if(isBeetle && !isHind){
-                maxFlap = 0.15; // 鞘翅仅微张
-                flapAngle = 0.6 + sin(uTime*4.0 + phase)*0.3; // 缓慢开合
+            // 刚性翅膀: 整片翅膀绕根部铰链旋转(统一角度)
+            // per-species 最大折叠角度
+            float maxFlap = 1.4; // ~80° 蝶类
+            if(isv == 5 && !isHind){
+                maxFlap = 0.15; // 甲虫鞘翅仅微张
+                flap01 = 0.5 + sin(uTime*3.0 + phase)*0.4;
+            } else if(isv == 4){
+                maxFlap = 1.2; // 蜜蜂中等振幅
+            } else if(isv == 6 || isv == 7){
+                maxFlap = 1.0; // 蜻蜓/豆娘
             }
-            float flap = flapAngle * maxFlap;
-            float ang = flap * wingDist;
+            // 绕身体中线(Y轴)旋转: 刚性角度(不乘wingDist!)
+            float ang = flap01 * maxFlap;
             if(isLeft) ang = -ang;
+            // 3D旋转: x'=x*cos, z'=z+x*sin (绕Y轴)
             float ca = cos(ang), sa = sin(ang);
-            float newX = ca * mpos.x;
-            float newZ = mpos.z + sa * abs(mpos.x) * sign(mpos.x);
-            mpos.x = newX;
-            mpos.z = newZ;
-            // 后翅: 相位偏移
+            float px = mpos.x;
+            mpos.x = ca * px;
+            mpos.z = mpos.z + sa * px;
+            // 后翅角度略小
             if(isHind){
-                float hindMax = isBeetle ? 1.4 : maxFlap * 0.85;
-                float ang2 = (sin(uTime * wingFreq * 0.85 + phase + 0.5) * 0.5 + 0.5) * hindMax;
-                ang2 *= wingDist * (isLeft ? 1.0 : -1.0);
+                float ang2 = flap01 * maxFlap * 0.80;
+                if(isLeft) ang2 = -ang2;
                 ca = cos(ang2); sa = sin(ang2);
-                newX = ca * mpos.x;
-                newZ = mpos.z + sa * abs(mpos.x) * sign(mpos.x);
-                mpos.x = newX;
-                mpos.z = newZ;
+                px = mpos.x;
+                mpos.x = ca * px;
+                mpos.z = mpos.z + sa * px;
             }
             mnor = normalize(vec3(mnor.x * ca, mnor.y, mnor.z + sa));
         }
-        // 身体顶点(u≥2.0): 不变形
     }
 
     // ===== 体积粒子: 单位盒仅作 raymarch 包围盒, 外观完全由物理驱动密度场 =====
@@ -4527,36 +4619,52 @@ void main(){
       fragColor = vec4(col*a, a);
       return;
      }
-     // === 翅膀: fract(utag)直接采样单翅贴图 ===
-     vec2 wingUV = vec2(fract(utag), vUV.y);
-     vec4 tc = vec4(1.0);
-     if(vTexIdx>=0 && vTexIdx<uAtlasCount){
-      vec4 aa = uAtlasUVs[vTexIdx];
-      vec2 auv = mix(aa.xy, aa.zw, wingUV);
-      tc = texture(uTextureAtlas, auv);
-     }
-     float a = tc.a * vColor.a * endFade * atmosW;
-     if(a < 0.005) discard;
-     vec3 col;
-     if(vAtlasColor != 0){
-      col = tc.rgb * (vLight + vRim * 0.5) * 1.15;
-      if(vGlow > 0.01){
-       col += tc.rgb * vGlow * 0.5;
-       col *= (0.7 + vBlink * 0.3);
+      // === 翅膀: fract(utag)直接采样单翅贴图 ===
+      vec2 wingUV = vec2(fract(utag), vUV.y);
+      vec4 tc = vec4(1.0);
+      if(vTexIdx>=0 && vTexIdx<uAtlasCount){
+       vec4 aa = uAtlasUVs[vTexIdx];
+       vec2 auv = mix(aa.xy, aa.zw, wingUV);
+       tc = texture(uTextureAtlas, auv);
       }
+      float a = tc.a * vColor.a * endFade * atmosW;
+      if(a < 0.005) discard;
+      // 强方向光照: 主光+环境光+透射
+      float wingU = fract(utag);
+      // 翅膀根部AO暗化 (靠近身体处更暗)
+      float rootAO = smoothstep(0.0, 0.15, wingU);
+      // 透射光: 光线穿过翅膀时的颜色饱和度提升
+      float transmit = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 2.0);
+      vec3 col;
+      if(vAtlasColor != 0){
+       // 经典配色: 贴图主导颜色
+       col = tc.rgb * (0.35 + vLight * 0.45 + vRim * 0.20);
+       // 结构色高光 (蝴蝶鳞片效果): 角度依赖色变
+       float irid = sin(vRim * 3.14159 + wingU * 6.0) * 0.5 + 0.5;
+       col += vec3(0.15, 0.10, 0.20) * irid * transmit * 0.3;
+       // 透射: 翅膀中心透光增强颜色
+       col += tc.rgb * transmit * 0.25;
+       // 根部AO
+       col *= (0.5 + rootAO * 0.5);
+       if(vGlow > 0.01){
+        col += tc.rgb * vGlow * 0.5;
+        col *= (0.7 + vBlink * 0.3);
+       }
+      } else {
+       // 自定义颜色: 用户颜色与贴图alpha轮廓混合
+       float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+       col = vColor.rgb * (0.30 + texLum * 0.50 + vLight * 0.20);
+       col = mix(col, tc.rgb * vColor.rgb * 1.8, 0.25);
+       col *= (0.5 + rootAO * 0.5);
+       if(vGlow > 0.01){
+        col += vColor.rgb * vGlow * 0.3;
+        col *= (0.7 + vBlink * 0.3);
+       }
+      }
+      fragColor = vec4(col * a, a);
+      return;
      } else {
-      float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-      col = vColor.rgb * (0.25 + texLum * 0.75) * (vLight + vRim * 0.5);
-      col = mix(col, tc.rgb * vColor.rgb * 2.0, 0.3);
-      if(vGlow > 0.01){
-       col += vColor.rgb * vGlow * 0.3;
-       col *= (0.7 + vBlink * 0.3);
-      }
-     }
-     fragColor = vec4(col * a, a);
-     return;
-    } else {
-     // === 身体: 纯程序化着色 (不采样翅膀贴图) ===
+      // === 身体: 纯程序化着色 (不采样翅膀贴图) ===
      float bodyPos = clamp(utag - 2.0, 0.0, 1.0);
      float bodyA = vColor.a * endFade * atmosW;
      if(bodyA < 0.005) discard;
