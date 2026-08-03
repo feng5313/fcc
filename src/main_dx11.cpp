@@ -225,7 +225,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   switch (msg) {
   case WM_CLOSE:
     // 最先处理：不要让 ImGui / DestroyWindow / 当前帧拖住退出
-    fccForceExitNow(200);
+    fccForceExitNow(0, 200);
     return 0;
   case WM_KEYDOWN:
   case WM_SYSKEYDOWN:
@@ -761,7 +761,7 @@ int main(int argc, char **argv) {
           "  -h, --help              显示帮助\n\n"
           "支持格式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n",
           FCC_VERSION_STR, FCC_BUILD_TYPE);
-      return 0;
+      fccForceExitNow(0);
     }
   }
 
@@ -786,7 +786,7 @@ int main(int argc, char **argv) {
 
     if (!dx11EnsureShaderCompiler()) {
       cliPrint("错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n");
-      return 1;
+      fccForceExitNow(1);
     }
 
     cliPrint("生成 shader cache → %s\n",
@@ -852,7 +852,7 @@ int main(int argc, char **argv) {
         glfwTerminate();
       }
     }
-    return (got == expect) ? 0 : 2;
+    fccForceExitNow((got == expect) ? 0 : 2);
   }
 #endif
 
@@ -869,23 +869,23 @@ int main(int argc, char **argv) {
       outDir = bundled;
     if (!outDir || !outDir[0]) {
       cliPrint("错误: 未指定输出目录, 也无法确定默认 shader_cache 目录\n");
-      return 1;
+      fccForceExitNow(1);
     }
     cliPrint("生成 GL shader cache (粒子系统) → %s\\gl\\\n", outDir);
     if (!glfwInit()) {
       cliPrint("错误: glfwInit 失败\n");
-      return 1;
+      fccForceExitNow(1);
     }
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     GLFWwindow* gw = glfwCreateWindow(16, 16, "particle_gl_cache", nullptr, nullptr);
-    if (!gw) { cliPrint("错误: 无法创建 GL 4.3 上下文\n"); glfwTerminate(); return 2; }
+    if (!gw) { cliPrint("错误: 无法创建 GL 4.3 上下文\n"); glfwTerminate(); fccForceExitNow(2); }
     glfwMakeContextCurrent(gw);
     if (imgl3wInit() != 0) {
       cliPrint("错误: imgl3wInit 失败\n");
-      glfwDestroyWindow(gw); glfwTerminate(); return 3;
+      glfwDestroyWindow(gw); glfwTerminate(); fccForceExitNow(3);
     }
     std::string glDir = std::string(outDir) + "\\gl";
     glShaderCache::setCacheDir(glDir.c_str());
@@ -910,7 +910,7 @@ int main(int argc, char **argv) {
     glfwMakeContextCurrent(nullptr);
     glfwDestroyWindow(gw);
     glfwTerminate();
-    return ok ? 0 : 10;
+    fccForceExitNow(ok ? 0 : 10);
   }
 
   // 安装时使用: 注册所有支持的媒体文件类型关联，然后退出
@@ -927,7 +927,7 @@ int main(int argc, char **argv) {
     for (const auto& ext : getMusicExts())
       registerOneExtension(exePath, ext);
     cliPrint("文件类型关联完成\n");
-    return 0;
+    fccForceExitNow(0);
   }
 
   // 卸载时使用: 取消所有支持的媒体文件类型关联，然后退出
@@ -942,7 +942,7 @@ int main(int argc, char **argv) {
     for (const auto& ext : getMusicExts())
       unregisterOneExtension(ext);
     cliPrint("文件类型关联已取消\n");
-    return 0;
+    fccForceExitNow(0);
   }
 
   // 粒子 OpenGL 着色器冒烟测试（无窗口业务逻辑）
@@ -952,7 +952,7 @@ int main(int argc, char **argv) {
     DeleteFileA("C:\\Tools\\fcc\\particle_shader_error.txt");
     if (!glfwInit()) {
       cliPrint("错误: glfwInit 失败\n");
-      return 1;
+      fccForceExitNow(1);
     }
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
@@ -961,12 +961,12 @@ int main(int argc, char **argv) {
     GLFWwindow* w = glfwCreateWindow(16, 16, "particle_gl_test", nullptr, nullptr);
     if (!w) {
       cliPrint("错误: 无法创建 GL 4.3 上下文\n");
-      return 2;
+      fccForceExitNow(2);
     }
     glfwMakeContextCurrent(w);
     if (imgl3wInit() != 0) {
       cliPrint("错误: imgl3wInit 失败\n");
-      return 3;
+      fccForceExitNow(3);
     }
     bool ok = particles::initParticleUI(1280, 720);
     cliPrint("粒子系统初始化: %s\n", ok ? "OK" : "FAIL");
@@ -1000,7 +1000,7 @@ int main(int argc, char **argv) {
     }
     glfwDestroyWindow(w);
     glfwTerminate();
-    return ok ? 0 : 10;
+    fccForceExitNow(ok ? 0 : 10);
   }
 
 #ifdef _WIN32
@@ -1032,7 +1032,7 @@ int main(int argc, char **argv) {
 
   // ---- Plugin subcommand dispatch ----
   // e.g. "fcc python pip install numpy" → python plugin handles it
-  if (plugins().tryCommand(argc, argv)) return 0;
+  if (plugins().tryCommand(argc, argv)) fccForceExitNow(0);
 
   // ---- argparse 命令行解析 ----
   argparse::ArgumentParser ap("fcc", "1.0", argparse::default_arguments::none);
@@ -1076,7 +1076,7 @@ int main(int argc, char **argv) {
     ap.parse_args(argc, argv);
   } catch (const std::exception &e) {
     cliPrint("错误: %s\n", e.what());
-    return 1;
+    fccForceExitNow(1);
   }
 
   std::string pathArg = ap.get<std::string>("path");
@@ -1118,10 +1118,10 @@ int main(int argc, char **argv) {
     int quality = ap.get<int>("--quality");
     if (pathArg.empty()) {
       printf("错误: --convert 需要指定源图片路径\n");
-      return 1;
+      fccForceExitNow(1);
     }
     bool ok = convertImage(pathArg, dstPath, quality);
-    return ok ? 0 : 1;
+    fccForceExitNow(ok ? 0 : 1);
   }
 
   if (pathArg.empty()) {
@@ -1194,7 +1194,7 @@ int main(int argc, char **argv) {
   bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
   if (alwaysClothesCli && inputIsMusic) {
     cliPrint("错误: --always-clothes 不支持音乐文件: %s\n", pathArg.c_str());
-    return 1;
+    fccForceExitNow(1);
   }
   ImageList::setIncludeMusic(mpvPluginAvailable && inputIsMusic &&
                              !alwaysClothesCli);
@@ -1205,7 +1205,7 @@ int main(int argc, char **argv) {
 
   if (alwaysClothesCli && ImageList::isVideoFile(utf8ToPath(pathArg))) {
     cliPrint("错误: --always-clothes 不支持视频文件: %s\n", pathArg.c_str());
-    return 1;
+    fccForceExitNow(1);
   }
   {
     std::string ext = utf8ToPath(pathArg).extension().string();
@@ -1213,7 +1213,7 @@ int main(int argc, char **argv) {
       c = (char)tolower((unsigned char)c);
     if (alwaysClothesCli && ext == ".gif") {
       cliPrint("错误: --always-clothes 不支持动图 GIF: %s\n", pathArg.c_str());
-      return 1;
+      fccForceExitNow(1);
     }
   }
 
@@ -1223,7 +1223,7 @@ int main(int argc, char **argv) {
     cliPrint("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"
              "请在设置中启用MPV插件后重启程序。\n",
              pathArg.c_str());
-    return 1;
+    fccForceExitNow(1);
   }
 
   // ---- 图像列表 ----
@@ -1261,7 +1261,7 @@ int main(int argc, char **argv) {
                pathArg.c_str());
     else
       dbgPrint("未找到图片\n");
-    return 1;
+    fccForceExitNow(1);
   }
   dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
            g_viewer.images.currentIndex(),
@@ -1344,7 +1344,7 @@ int main(int argc, char **argv) {
 
   if (!createLayeredWindow(fbW, fbH)) {
     dbgPrint("创建窗口失败\n");
-    return 1;
+    fccForceExitNow(1);
   }
 
 #ifdef _WIN32
@@ -1713,7 +1713,7 @@ int main(int argc, char **argv) {
   if (alwaysClothes() && !canPrepPhys) {
     cliPrint("错误: --always-clothes 当前项无法做全图布料\n");
     stopPreloader();
-    return 1;
+    fccForceExitNow(1);
   }
   if (canPrepPhys)
     kickFirstFramePhysics();
@@ -1772,7 +1772,7 @@ int main(int argc, char **argv) {
       !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic) {
     dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
     stopPreloader();
-    return 1;
+    fccForceExitNow(1);
   }
 
   // startTime 已在 prepare 前设置
@@ -2271,12 +2271,12 @@ int main(int argc, char **argv) {
       DispatchMessageW(&msg);
       if (msg.message == WM_QUIT) {
         dbgPrint("[窗口] 收到WM_QUIT → 强制退出\n");
-        fccForceExitNow(200);
+        fccForceExitNow(0, 200);
       }
     }
     tPump = platformGetTime() - _tPumpStart;
     if (g_viewer.shouldExit)
-      fccForceExitNow(200);
+      fccForceExitNow(0, 200);
 
     double curTime = platformGetTime();
 
@@ -2291,7 +2291,7 @@ int main(int argc, char **argv) {
     tCursor = inputBreak.cursorSec;
     // Esc/菜单退出：绝不能再跑本帧物理/视频/Present（可卡数秒）
     if (g_viewer.shouldExit)
-      fccForceExitNow(200);
+      fccForceExitNow(0, 200);
 
     // ── 剩余帧逻辑 (粒子/导航/渲染/物理/Present) ──
     try {
@@ -2499,7 +2499,7 @@ int main(int argc, char **argv) {
       // 消费延迟删除（Del/菜单仅排队；此处再 stop/回收站/导航，避开按键回调撞 mpv）
       processPendingDelete();
       if (g_viewer.shouldExit)
-        fccForceExitNow(200);
+        fccForceExitNow(0, 200);
 
 #ifdef _WIN32
       // 桌面模式：检测外部壁纸修改 → 自动取消桌面背景并退出
@@ -3460,5 +3460,5 @@ int main(int argc, char **argv) {
   }
 
   // 兜底（正常路径已在 WM_CLOSE / WM_QUIT 里 ExitProcess）
-  fccForceExitNow(200);
+  fccForceExitNow(0, 200);
 }

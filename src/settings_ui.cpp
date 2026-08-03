@@ -754,14 +754,14 @@ void settingsFlushPending() {
   }
 }
 
-[[noreturn]] void fccForceExitNow(int waitMs) {
+[[noreturn]] void fccForceExitNow(int exitCode, int waitMs) {
   // 脏配置尽量落盘；有进行中的写则最多等 waitMs，然后强杀进程。
   // 必须用 TerminateProcess：ExitProcess 会跑 DLL_PROCESS_DETACH（mpv 等常卡数秒）。
   try { settingsFlushPending(); } catch (...) {}
   if (fileWriteInFlight().load(std::memory_order_acquire) > 0)
     waitFileWritesIdle(waitMs > 0 ? waitMs : 0);
 #ifdef _WIN32
-  TerminateProcess(GetCurrentProcess(), 0);
+  TerminateProcess(GetCurrentProcess(), (UINT)exitCode);
 #endif
   for (;;) { /* noreturn */ }
 }

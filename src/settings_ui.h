@@ -15,8 +15,9 @@ void settingsSave();
 // Flush dirty config to disk (for instant exit before ExitProcess)
 void settingsFlushPending();
 
-/// 刷盘（最多 waitMs）后立刻结束进程。不返回。
-[[noreturn]] void fccForceExitNow(int waitMs = 400);
+/// 刷盘（最多 waitMs）后立刻结束进程，退出码 exitCode。不返回。
+/// 必须用此函数退出：TerminateProcess 避免 DLL_PROCESS_DETACH 卡死。
+[[noreturn]] void fccForceExitNow(int exitCode = 0, int waitMs = 400);
 
 // Render right-click context menu (call inside ImGui frame)
 // Returns true if a menu item was clicked (consumes the right-click)
