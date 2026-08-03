@@ -1068,10 +1068,13 @@ void injectDelayedDrops(int count, float radiusPx, float strength,
     if (strength < 1e-6f) return;
 
     const bool maskOn = fxcurvemask::active(maskSlot);
-    // 风向投影范围: u,v ∈ [0,1], proj ∈ [0, du+dv]
-    // 归一化: 最早的(投影最小, 风入口) → delay=0, 最晚的(投影最大, 风出口) → delay=maxDelaySec
-    float projMin = 0.0f, projMax = std::fabs(windDirU) + std::fabs(windDirV);
-    if (projMax < 1e-4f) projMax = 1.0f; // 无风向时不延迟
+    // 风向投影范围: u,v ∈ [0,1]
+    // proj = u*windDirU + v*windDirV, 范围 [min, max]
+    // 归一化: 投影最小(风入口) → delay=0, 投影最大(风出口) → delay=maxDelaySec
+    float projMin = (windDirU < 0.0f ? windDirU : 0.0f) + (windDirV < 0.0f ? windDirV : 0.0f);
+    float projMax = (windDirU > 0.0f ? windDirU : 0.0f) + (windDirV > 0.0f ? windDirV : 0.0f);
+    float projRange = projMax - projMin;
+    if (projRange < 1e-4f) projRange = 1.0f; // 无方向时不延迟
 
     double now = platformGetTime();
     s_pendingDrops.reserve(s_pendingDrops.size() + (size_t)count);
@@ -1089,7 +1092,7 @@ void injectDelayedDrops(int count, float radiusPx, float strength,
         // 按落点在风向上的投影计算延迟: 入口→出口 线性映射
         float proj = u * windDirU + v * windDirV;
         // 归一化到 [0,1]
-        float delayFrac = (proj - projMin) / projMax;
+        float delayFrac = (proj - projMin) / projRange;
         if (delayFrac < 0.0f) delayFrac = 0.0f;
         if (delayFrac > 1.0f) delayFrac = 1.0f;
         double delay = delayFrac * maxDelaySec;

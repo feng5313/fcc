@@ -2924,7 +2924,7 @@ int main(int argc, char **argv) {
           if (rippleBreeze <= 0.0f) rippleBreeze = g_config.particleBreezeScale;
           if (rippleAirwave <= 0.0f) rippleAirwave = g_config.particleAirwaveScale;
         }
-        // 重低音爆发→声浪冲击: 按风向从入口到出口延迟触发 (最多360ms时间差)
+        // 重低音爆发→声浪冲击: 从下往上延迟触发 (底部0ms→顶部360ms)
         {
           static bool s_bassBurstFired = false; // 当前爆发窗口是否已触发
           if (hasRippleEmitter && plugins().bassBurstRemain() > 0.0f) {
@@ -2944,20 +2944,11 @@ int main(int argc, char **argv) {
                 int nDrops = 2 + (int)(awScale + 0.5f);
                 if (nDrops < 3) nDrops = 3;
                 if (nDrops > 6) nDrops = 6;
-                // 风向: 时钟值→UV空间单位向量
-                // 3点=右(+u), 6点=下(+v), 9点=左(-u), 12点=上(-v)
-                float windClock = 3.0f; // 默认右
-                if (particles::g_particleUI) {
-                  windClock = particles::g_particleUI->rippleWindDir();
-                  if (windClock < 0.5f) windClock = 3.0f; // 随机→默认右
-                }
-                float windDeg = (3.0f - windClock) * 30.0f;
-                float windRad = windDeg * 3.14159265f / 180.0f;
-                float windDirU = cosf(windRad);
-                float windDirV = -sinf(windRad); // UV空间: v增大向下
+                // 从下往上延迟: UV空间 windDirV=-1 (v减小=向上)
+                // injectDelayedDrops按投影计算: v大(底部)→delay小, v小(顶部)→delay大
                 if (rad >= 0.05f && str >= 1e-6f)
                   dx11ripples::injectDelayedDrops(nDrops, rad, str,
-                                                  windDirU, windDirV, 0.36f);
+                                                  0.0f, -1.0f, 0.36f);
               }
             }
           } else {
