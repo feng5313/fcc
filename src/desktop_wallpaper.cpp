@@ -226,6 +226,7 @@ static void persistConfig(bool enabled, const std::string& mediaPath,
     g_config.desktopWallpaperScale = 1.0f;
     g_config.desktopWallpaperOffsetX = 0.0f;
     g_config.desktopWallpaperOffsetY = 0.0f;
+    g_config.desktopWallpaperVolume = -1;
     g_config.desktopWallpaperPrevPath.clear();
     g_config.desktopWallpaperPrevStyle.clear();
     g_config.desktopWallpaperPrevTile.clear();
@@ -1147,6 +1148,15 @@ bool desktopWallpaperEnable(DesktopWallpaperFitMode mode) {
   s_active = true;
   markDesktopProp(true);
   writeDesktopPid();
+
+  // 音量策略：Clone 维持当前音量, Fit/Stretch 静音
+  if (mode == DesktopWallpaperFitMode::Clone) {
+    g_config.desktopWallpaperVolume = v.videoVolume;
+  } else {
+    g_config.desktopWallpaperVolume = 0;
+    if (isLiveMedia) media::setVolume(0);
+  }
+
   persistConfig(true, mediaPath, (int)mode);
   setAutorun(true);
   desktopWallpaperApplyWindow();
@@ -1225,6 +1235,11 @@ bool desktopWallpaperPrepareStartup(bool cliFlag, std::string& pathArg) {
     default: s_currentMode = DesktopWallpaperFitMode::Fit;     break;
   }
   writeDesktopPid();
+
+  // 恢复桌面模式保存的音量（Clone=原音量, Fit/Stretch=0静音）
+  if (g_config.desktopWallpaperVolume >= 0)
+    g_viewer.videoVolume = g_config.desktopWallpaperVolume;
+
   dbgPrint("[desktop] startup restore path=%s\n", pathArg.c_str());
   return true;
 }

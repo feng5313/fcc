@@ -251,6 +251,8 @@ struct FccConfig {
   float desktopWallpaperScale = 1.0f;
   float desktopWallpaperOffsetX = 0.0f;
   float desktopWallpaperOffsetY = 0.0f;
+  // 桌面壁纸模式保存的音量（Clone=维持原音量, Fit/Stretch=0静音）
+  int desktopWallpaperVolume = -1; // -1=未设置
   // 启用前的系统壁纸（取消时恢复；勿存 TranscodedWallpaper / fcc 缓存）
   std::string desktopWallpaperPrevPath;
   std::string desktopWallpaperPrevStyle;
