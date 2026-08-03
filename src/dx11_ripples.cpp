@@ -372,6 +372,7 @@ float s_dropU = -1, s_dropV = -1;
 struct PendingDrop {
     float u, v, radiusPx, strength;
     int maskSlot; // (int)fxcurvemask::Slot; 采样时的 mask, 用于落点复核
+    double triggerTime = 0.0; // 绝对时间戳: 到此时刻才触发 (0=立即)
 };
 std::vector<PendingDrop> s_pendingDrops;
 
@@ -933,16 +934,25 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         smV = s_smV;
     }
 
-    // 待处理落点 (声浪/雨丝/冰雹): 全部处理 (各触发源已有自己的频率控制)
+    // 待处理落点 (声浪/雨丝/冰雹): 只处理 triggerTime<=now 的落点
+    // 未到时的保留 (声浪冲击按风向延迟: 入口→出口 0~360ms)
     if (!s_pendingDrops.empty()) {
-        for (const auto& d : s_pendingDrops) {
+        int n = (int)s_pendingDrops.size();
+        for (int i = 0; i < n; i++) {
+            auto& d = s_pendingDrops[i];
+            if (d.triggerTime > now) continue; // 还没到触发时刻
             auto slot = (fxcurvemask::Slot)d.maskSlot;
             if (fxcurvemask::active(slot) &&
                 !fxcurvemask::containsUV(slot, d.u, d.v))
                 continue;
             dropAtImageUV(d.u, d.v, xf.dw, xf.dh, d.radiusPx, d.strength, "bass");
+            d.triggerTime = -1.0; // 标记已处理
         }
-        s_pendingDrops.clear();
+        // 移除已处理的落点
+        s_pendingDrops.erase(
+            std::remove_if(s_pendingDrops.begin(), s_pendingDrops.end(),
+                           [](const PendingDrop& d) { return d.triggerTime < 0.0; }),
+            s_pendingDrops.end());
     }
 
     // 鼠标交互: 点击=边沿触发1个落点 (独立); 移动=按距离间距触发轨迹落点 (仅未按下时)
@@ -1044,7 +1054,46 @@ void injectRandomDrops(int count, float radiusPx, float strength,
             break;
         }
         if (!ok) continue;
-        s_pendingDrops.push_back({u, v, radiusPx, strength, (int)maskSlot});
+        s_pendingDrops.push_back({u, v, radiusPx, strength, (int)maskSlot, 0.0});
+    }
+}
+
+void injectDelayedDrops(int count, float radiusPx, float strength,
+                        float windDirU, float windDirV, float maxDelaySec,
+                        fxcurvemask::Slot maskSlot) {
+    if (count <= 0) return;
+    if (!g_dx11.device || g_dx11.width < 2 || g_dx11.height < 2) return;
+    if (radiusPx < 0.05f) radiusPx = 0.05f;
+    if (strength < 0.0f) strength = 0.0f;
+    if (strength < 1e-6f) return;
+
+    const bool maskOn = fxcurvemask::active(maskSlot);
+    // 风向投影范围: u,v ∈ [0,1], proj ∈ [0, du+dv]
+    // 归一化: 最早的(投影最小, 风入口) → delay=0, 最晚的(投影最大, 风出口) → delay=maxDelaySec
+    float projMin = 0.0f, projMax = std::fabs(windDirU) + std::fabs(windDirV);
+    if (projMax < 1e-4f) projMax = 1.0f; // 无风向时不延迟
+
+    double now = platformGetTime();
+    s_pendingDrops.reserve(s_pendingDrops.size() + (size_t)count);
+    for (int i = 0; i < count; i++) {
+        float u = 0.5f, v = 0.5f;
+        bool ok = false;
+        for (int attempt = 0; attempt < (maskOn ? 64 : 1); attempt++) {
+            u = (float)(rand() % 10000) / 9999.0f;
+            v = (float)(rand() % 10000) / 9999.0f;
+            if (maskOn && !fxcurvemask::containsUV(maskSlot, u, v)) continue;
+            ok = true;
+            break;
+        }
+        if (!ok) continue;
+        // 按落点在风向上的投影计算延迟: 入口→出口 线性映射
+        float proj = u * windDirU + v * windDirV;
+        // 归一化到 [0,1]
+        float delayFrac = (proj - projMin) / projMax;
+        if (delayFrac < 0.0f) delayFrac = 0.0f;
+        if (delayFrac > 1.0f) delayFrac = 1.0f;
+        double delay = delayFrac * maxDelaySec;
+        s_pendingDrops.push_back({u, v, radiusPx, strength, (int)maskSlot, now + delay});
     }
 }
 

@@ -45,6 +45,12 @@ void injectRandomDrops(int count, float radiusPx, float strength,
                        fxcurvemask::Slot maskSlot = fxcurvemask::Slot::Ripple,
                        bool avoidObstacle = false);
 
+/// 带风向延迟的排队落点: 从风入口到风出口依次触发 (最多 maxDelaySec)
+/// windDirU/windDirV: 风向在UV空间的单位向量 (右=+u, 下=+v)
+void injectDelayedDrops(int count, float radiusPx, float strength,
+                        float windDirU, float windDirV, float maxDelaySec,
+                        fxcurvemask::Slot maskSlot = fxcurvemask::Slot::Ripple);
+
 void shutdown();
 
 } // namespace dx11ripples

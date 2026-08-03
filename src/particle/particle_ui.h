@@ -138,6 +138,8 @@ public:
     void rippleWindScale(float& breeze, float& airwave) const {
         breeze = breezeScale_; airwave = airwaveScale_;
     }
+    /// 风向时钟值 (0=随机, 3=右, 6=下, 9=左, 12=上)
+    float rippleWindDir() const { return windDirection_; }
     /// 有水面线框且尚无水波粒子时, 自动补一个激活的水波配置 (不切换当前编辑槽)
     void ensureWaterRippleParticle();
     /// 删除最后一个水面线框时调用: 清除全部水波粒子配置
