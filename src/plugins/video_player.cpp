@@ -1660,13 +1660,13 @@ public:
             int r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
             int lum = (r * 299 + g * 587 + b * 114) / 1000;
             sampled++;
-            if (lum <= 8) blackCount++;         // near-black
-            else if (lum >= 247) whiteCount++;   // near-white
+            if (lum <= 16) blackCount++;         // near-black
+            else if (lum >= 232) whiteCount++;   // near-white
         }
         if (sampled == 0) return true;
         int blackPct = blackCount * 100 / sampled;
         int whitePct = whiteCount * 100 / sampled;
-        return (blackPct > 80 || whitePct > 80);
+        return (blackPct > 66 || whitePct > 66);
     }
 
     // Helper: render one frame to outRgba

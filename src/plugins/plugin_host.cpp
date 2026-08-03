@@ -1225,6 +1225,42 @@ static void thumbWorker() {
         // 视频缩略图：硬限制并发为VIDEO_THUMB_MAX_CONCURRENT
         // GPU硬件解码容量有限，过多并发mpv实例会导致播放卡顿+缩略图互相拖慢
         if (ImageList::isVideoFile(utf8ToPath(item.path))) {
+            // ---- Disk cache: check .fcc_cache/<filename>.jpg first ----
+            {
+                std::string dir = item.path;
+                size_t slash = dir.find_last_of("/\\");
+                std::string parentDir = (slash != std::string::npos) ? dir.substr(0, slash) : ".";
+                std::string fn = (slash != std::string::npos) ? dir.substr(slash + 1) : dir;
+                size_t dot = fn.rfind('.');
+                if (dot != std::string::npos) fn = fn.substr(0, dot);
+                // Sanitize filename for filesystem
+                for (auto& c : fn)
+                    if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+                std::string cacheDir = parentDir + "\\.fcc_cache";
+                std::string cachePath = cacheDir + "\\" + fn + ".jpg";
+
+                // Check if cache file exists and is recent enough (newer than video file)
+                namespace fsf = std::filesystem;
+                auto videoPath = utf8ToPath(item.path);
+                auto cacheFsPath = utf8ToPath(cachePath);
+                std::error_code ec;
+                if (fsf::exists(cacheFsPath, ec) && fsf::exists(videoPath, ec)) {
+                    auto videoTime = fsf::last_write_time(videoPath, ec);
+                    auto cacheTime = fsf::last_write_time(cacheFsPath, ec);
+                    if (!ec && cacheTime >= videoTime) {
+                        // Load cached thumbnail
+                        PixelData cpd = decodeFileDownsampled(cachePath, item.maxDim);
+                        if (cpd.pixels && cpd.w > 0 && cpd.h > 0) {
+                            size_t sz = (size_t)cpd.w * cpd.h * 4;
+                            std::vector<uint8_t> buf(cpd.pixels->data(), cpd.pixels->data() + sz);
+                            publishThumbReady(item.path, std::move(buf), cpd.w, cpd.h,
+                                              cpd.origW, cpd.origH, -1.0);
+                            continue;  // skip video extraction
+                        }
+                    }
+                }
+            }
+
             int prev = s_videoThumbInFlight.fetch_add(1);
             if (prev >= VIDEO_THUMB_MAX_CONCURRENT) {
                 s_videoThumbInFlight.fetch_sub(1);
@@ -1254,6 +1290,45 @@ static void thumbWorker() {
             if (ok && px && tw > 0 && th > 0) {
                 std::vector<uint8_t> buf(px, px + (size_t)tw * th * 4);
                 free(px);
+                // Save to disk cache (.fcc_cache/<filename>.jpg)
+                // stbi_write_jpg uses fopen (ANSI) → fails on Chinese paths.
+                // Encode to memory, then write via CreateFileW (UTF-16 path).
+                {
+                    std::string vdir = item.path;
+                    size_t sl = vdir.find_last_of("/\\");
+                    std::string pDir = (sl != std::string::npos) ? vdir.substr(0, sl) : ".";
+                    std::string vfn = (sl != std::string::npos) ? vdir.substr(sl + 1) : vdir;
+                    size_t dt = vfn.rfind('.');
+                    if (dt != std::string::npos) vfn = vfn.substr(0, dt);
+                    for (auto& c : vfn)
+                        if (c==':'||c=='*'||c=='?'||c=='"'||c=='<'||c=='>'||c=='|') c='_';
+                    std::string cDir = pDir + "\\.fcc_cache";
+                    std::string cPath = cDir + "\\" + vfn + ".jpg";
+                    std::error_code ec;
+                    std::filesystem::create_directories(utf8ToPath(cDir), ec);
+                    // Encode RGBA→JPG in memory, then write via wide-char API
+                    stbi_flip_vertically_on_write(1);
+                    std::vector<uint8_t> jpgBuf;
+                    auto captureFn = [](void* ctx, void* data, int size) {
+                        auto* p = (std::vector<uint8_t>*)ctx;
+                        p->insert(p->end(), (uint8_t*)data, (uint8_t*)data + size);
+                    };
+                    stbi_write_jpg_to_func(captureFn, &jpgBuf, tw, th, 4, buf.data(), 90);
+                    stbi_flip_vertically_on_write(0);
+                    if (!jpgBuf.empty()) {
+                        int wlen = MultiByteToWideChar(CP_UTF8, 0, cPath.c_str(), -1, nullptr, 0);
+                        std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
+                        if (wlen > 1)
+                            MultiByteToWideChar(CP_UTF8, 0, cPath.c_str(), -1, wPath.data(), wlen);
+                        HANDLE h = CreateFileW(wPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                        if (h != INVALID_HANDLE_VALUE) {
+                            DWORD wr = 0;
+                            WriteFile(h, jpgBuf.data(), (DWORD)jpgBuf.size(), &wr, nullptr);
+                            CloseHandle(h);
+                        }
+                    }
+                }
                 publishThumbReady(item.path, std::move(buf), tw, th, ow, oh, -1.0);
             } else {
                 if (px) free(px);
