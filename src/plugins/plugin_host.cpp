@@ -967,6 +967,11 @@ struct ThumbEntry {
 static std::unordered_map<std::string, ThumbEntry> s_thumbCache;
 static std::mutex s_thumbMutex;
 static std::atomic<uint64_t> s_thumbReadySeq{0};
+static std::atomic<uint64_t> s_thumbTotalReady{0};   // cumulative completed (never decreases)
+static std::atomic<uint64_t> s_thumbTotalFailed{0};  // cumulative failed
+// Completion history for auto-test priority verification
+static std::mutex s_completedMu;
+static std::vector<std::string> s_completedOrder; // paths in completion order
 
 struct ThumbReq {
     std::string path;
@@ -980,12 +985,11 @@ static std::condition_variable s_thumbCV;
 static std::atomic<bool> s_thumbThreadRunning{false};
 static std::atomic<uint64_t> s_thumbSeq{0};
 static std::vector<std::thread> s_thumbThreads;  // thread pool for parallel decode
-// 线程池：不需要96个线程！瓶颈在GPU解码而非CPU。
-// 6个线程足够覆盖图片解码（快）和视频抽帧（慢，GPU瓶颈）。
-static const int THUMB_THREAD_COUNT = 6;
-// 视频缩略图最大并发：GPU硬件解码容量有限，超过2-3个mpv实例会互相争抢
-// 导致播放卡顿。硬限制为2，保证播放器优先。
-static const int VIDEO_THUMB_MAX_CONCURRENT = 2;
+// 线程池：12个线程覆盖视频抽帧（先第一帧快路径）
+static const int THUMB_THREAD_COUNT = 12;
+// 视频缩略图最大并发：mpv用SW渲染+1解码线程，轻量级。
+// 12个并发配合先取第一帧策略。
+static const int VIDEO_THUMB_MAX_CONCURRENT = 12;
 static const size_t THUMB_QUEUE_CAP = 512;
 static const size_t THUMB_CACHE_MAX_ENTRIES = 512;
 static const size_t THUMB_CACHE_MAX_BYTES = (size_t)96 * 1024 * 1024; // 未 poll 的 RGBA
@@ -1044,6 +1048,8 @@ static void publishThumbReady(const std::string& path, std::vector<uint8_t>&& px
     e.durationSec = durationSec;
     e.ready = true;
     e.readySeq = s_thumbReadySeq.fetch_add(1);
+    s_thumbTotalReady.fetch_add(1);
+    { std::lock_guard<std::mutex> lk2(s_completedMu); s_completedOrder.push_back(path); }
     trimThumbCacheLocked();
 }
 
@@ -1055,6 +1061,7 @@ static void publishThumbFailed(const std::string& path) {
     e.ready = false;
     e.pixels.clear();
     e.pixels.shrink_to_fit();
+    s_thumbTotalFailed.fetch_add(1);
     trimThumbCacheLocked();
 }
 
@@ -3392,6 +3399,61 @@ int64_t PluginHost::luaPoll(char* buf, int bufSize) {
         }
     }
     return 0;
+}
+
+void PluginHost::requestThumbnailPri(const char* path, int maxDim, int priority) {
+    cb_request_thumbnail_pri(path, maxDim, priority);
+}
+
+// ---- Auto-test: thumbnail cache statistics ----
+PluginHost::ThumbCacheStats PluginHost::getThumbCacheStats() {
+    ThumbCacheStats s;
+    {
+        std::lock_guard<std::mutex> lk(s_thumbMutex);
+        for (auto& [k, e] : s_thumbCache) {
+            s.totalInCache++;
+            if (e.ready) s.ready++;
+            if (e.processing) s.processing++;
+            if (e.failed) s.failed++;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(s_thumbQueueMutex);
+        s.queueSize = (int)s_thumbQueue.size();
+    }
+    s.cumulativeReady = s_thumbTotalReady.load();
+    s.cumulativeFailed = s_thumbTotalFailed.load();
+    return s;
+}
+
+std::vector<std::string> PluginHost::getCompletedThumbPaths() {
+    std::lock_guard<std::mutex> lk(s_completedMu);
+    return s_completedOrder;
+}
+
+std::vector<std::string> PluginHost::sampleReadyThumbPaths(int maxCount) {
+    std::vector<std::string> result;
+    std::lock_guard<std::mutex> lk(s_thumbMutex);
+    for (auto& [k, e] : s_thumbCache) {
+        if (e.ready && !e.pixels.empty()) {
+            result.push_back(k);
+            if ((int)result.size() >= maxCount) break;
+        }
+    }
+    return result;
+}
+
+bool PluginHost::peekThumbnailPixels(const char* path,
+                                     std::vector<uint8_t>& outRgba, int& outW, int& outH) {
+    if (!path || !path[0]) return false;
+    std::string spath(path);
+    std::lock_guard<std::mutex> lk(s_thumbMutex);
+    auto it = s_thumbCache.find(spath);
+    if (it == s_thumbCache.end() || !it->second.ready) return false;
+    outRgba = it->second.pixels;  // copy (don't consume)
+    outW = it->second.w;
+    outH = it->second.h;
+    return !outRgba.empty() && outW > 0 && outH > 0;
 }
 
 #endif

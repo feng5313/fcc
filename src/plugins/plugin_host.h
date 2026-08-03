@@ -292,6 +292,35 @@ public:
     // (reproducing the real filmstrip multi-video scenario).
     void requestThumbnailRaw(const char* path, int maxDim);
 
+    // ---- Auto-test: fire-and-forget with explicit priority ----
+    void requestThumbnailPri(const char* path, int maxDim, int priority);
+
+    // ---- Auto-test: query thumbnail cache statistics ----
+    // Returns counts of entries in various states across cache + queue.
+    struct ThumbCacheStats {
+        int totalInCache = 0;  // entries in s_thumbCache
+        int ready = 0;         // ready (decoded, awaiting poll)
+        int processing = 0;    // being decoded by worker
+        int failed = 0;        // decode failed
+        int queueSize = 0;     // pending in queue
+        uint64_t cumulativeReady = 0;   // total completed ever (never decreases)
+        uint64_t cumulativeFailed = 0;  // total failed ever
+    };
+    ThumbCacheStats getThumbCacheStats();
+
+    // ---- Auto-test: sample ready thumbnails for pixel verification ----
+    // Returns up to maxCount ready thumbnail paths (for non-black pixel check).
+    std::vector<std::string> sampleReadyThumbPaths(int maxCount);
+
+    // ---- Auto-test: get raw pixels of a ready thumbnail (no GPU upload) ----
+    // Returns false if not ready. Does NOT consume the cache entry.
+    bool peekThumbnailPixels(const char* path,
+                             std::vector<uint8_t>& outRgba, int& outW, int& outH);
+
+    // ---- Auto-test: get list of all paths that were ever completed (ready or polled) ----
+    // Returns paths sorted by completion order (earliest first).
+    std::vector<std::string> getCompletedThumbPaths();
+
     // ---- Lua exec bridge (for end-to-end filmstrip test) ----
     // Resolves fcc_lua_exec/fcc_lua_poll from the loaded lua_bridge plugin DLL.
     // luaExec enqueues code on the Lua worker thread (async), returns task_id.

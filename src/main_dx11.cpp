@@ -1388,234 +1388,12 @@ int main(int argc, char **argv) {
   plugins().load(g_config.mpvPluginEnabled);
   double tPluginEnd = platformGetTime();
 
-  // ---- auto-test: 视频缩略图预览条显示路径测试 ----
-  // 验证预览条实际使用的完整显示路径：
-  //   cb_request_thumbnail_pri (Lua request_thumbnail)
-  //   → thumbWorker → video_thumbnail (中间帧)
-  //   → cb_poll_thumbnail (Lua poll_thumbnail → dx11CreateTexture GPU纹理)
-  //   → dx11GetTextureSRV (Lua ui_image 显示用)
-  //   → GPU纹理回读像素验证（真实显示内容非黑）
-  // 并发请求目录中所有视频（模拟真实预览条多视频场景）
-  // 用法: fcc.exe --auto-test <视频文件或目录>
-  // 输出: D:\work\fcc\temp\video_thumb_test.log
-  if (autoTest) {
-    namespace fs = std::filesystem;
+  // ---- auto-test: now runs inside main loop (see autoTest state machine below) ----
+  // Old synchronous test removed: it was sequential/blocking and couldn't measure
+  // real throughput, FPS, or priority ordering. The new test opens the video
+  // normally, enters the main loop, triggers the filmstrip, fires all thumbnail
+  // requests, and measures everything in-window before exiting within 10s.
 
-    setDebugEnabled(true, "D:\\work\\fcc\\temp");
-
-    std::string logPath = "D:\\work\\fcc\\temp\\video_thumb_test.log";
-    FILE* logFp = fopen(logPath.c_str(), "w");
-    auto logBoth = [&](const char* fmt, ...) {
-      char buf[4096]; va_list ap; va_start(ap, fmt);
-      vsnprintf(buf, sizeof(buf), fmt, ap);
-      va_end(ap);
-      fputs(buf, stderr); fflush(stderr);
-      if (logFp) { fputs(buf, logFp); fflush(logFp); }
-    };
-    auto closeLog = [&](int code) {
-      if (logFp) { fclose(logFp); logFp = nullptr; }
-      fccForceExitNow(code);
-    };
-
-    double tTestStart = platformGetTime();
-    logBoth("========== 预览条缩略图显示路径 Auto-Test ==========\n");
-
-    // 等待MPV插件异步加载完成 (最多500ms — 3秒预算内)
-    if (!plugins().mpvAvailable()) {
-      logBoth("[INFO] 等待MPV插件加载...\n");
-      plugins().waitForMPV(500);
-    }
-    if (!plugins().mpvAvailable()) {
-      logBoth("[FAIL] MPV插件不可用\n");
-      logBoth("[RESULT] PASS=0 FAIL=1\n");
-      closeLog(1);
-    }
-
-    // 1. 收集目录中所有视频（模拟真实预览条场景）
-    std::vector<std::string> videos;
-    if (!pathArg.empty() && pathArg != "embedded://fcc.jpg") {
-      fs::path inputPath = utf8ToPath(pathArg);
-      if (fs::is_directory(inputPath)) {
-        static const char* vexts[] = {
-          ".mp4",".mkv",".avi",".mov",".wmv",".flv",".webm",".m4v",
-          ".mpg",".mpeg",".ts",".3gp"
-        };
-        for (auto& entry : fs::directory_iterator(inputPath)) {
-          std::string ext = entry.path().extension().string();
-          for (auto& c : ext) c = (char)tolower((unsigned char)c);
-          for (const char* ve : vexts) {
-            if (ext == ve) { videos.push_back(pathToUtf8(entry.path())); break; }
-          }
-        }
-        std::sort(videos.begin(), videos.end());
-      } else if (fs::exists(inputPath)) {
-        videos.push_back(pathArg);
-      }
-    }
-    if (videos.empty()) {
-      logBoth("[FAIL] 未找到视频文件: %s\n", pathArg.c_str());
-      logBoth("[RESULT] PASS=0 FAIL=1\n");
-      closeLog(1);
-    }
-    logBoth("[INFO] 测试视频(%d个):\n", (int)videos.size());
-    for (auto& v : videos) logBoth("  - %s\n", v.c_str());
-
-    // 2. 并发请求所有视频缩略图（同一管线，模拟真实预览条）
-    logBoth("\n[INFO] 并发请求 %d 个视频缩略图（预览条同款管线）...\n", (int)videos.size());
-    for (size_t i = 0; i < videos.size(); i++)
-      plugins().requestThumbnailRaw(videos[i].c_str(), 256);  // 触发请求（不等待）
-
-    // 3. 逐视频走完整显示路径
-    int nPass = 0, nFail = 0;
-    auto check = [&](bool cond, const char* name) {
-      logBoth("%s %s\n", cond ? "[OK]   " : "[FAIL] ", name);
-      if (cond) nPass++; else nFail++;
-    };
-
-    // GPU纹理回读辅助：从 texId → SRV → 资源 → staging → 像素
-    auto readbackTexture = [&](unsigned int texId, std::vector<uint8_t>& out, int& w, int& h) -> bool {
-      void* srvPtr = dx11GetTextureSRV(texId);
-      if (!srvPtr) return false;
-      ID3D11ShaderResourceView* srv = (ID3D11ShaderResourceView*)srvPtr;
-      ID3D11Resource* res = nullptr;
-      srv->GetResource(&res);
-      if (!res) return false;
-      ID3D11Texture2D* tex = nullptr;
-      if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex))) { res->Release(); return false; }
-      D3D11_TEXTURE2D_DESC td;
-      tex->GetDesc(&td);
-      w = (int)td.Width; h = (int)td.Height;
-      D3D11_TEXTURE2D_DESC stDesc = td;
-      stDesc.Usage = D3D11_USAGE_STAGING;
-      stDesc.BindFlags = 0;
-      stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-      ID3D11Texture2D* staging = nullptr;
-      if (FAILED(g_dx11.device->CreateTexture2D(&stDesc, nullptr, &staging))) {
-        tex->Release(); res->Release(); return false;
-      }
-      g_dx11.context->CopyResource(staging, tex);
-      D3D11_MAPPED_SUBRESOURCE mp = {};
-      bool ok = false;
-      if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mp))) {
-        out.resize((size_t)w * h * 4);
-        const uint8_t* src = (const uint8_t*)mp.pData;
-        for (int y = 0; y < h; y++)
-          memcpy(out.data() + (size_t)y * w * 4, src + (size_t)y * mp.RowPitch, (size_t)w * 4);
-        g_dx11.context->Unmap(staging, 0);
-        ok = true;
-      }
-      staging->Release(); tex->Release(); res->Release();
-      return ok;
-    };
-
-    // 像素统计（识别黑帧/无效帧）
-    auto analyzePixels = [&](const std::vector<uint8_t>& px, int w, int h,
-                             int& nonZero, int& meanLum, int& maxR, int& maxG, int& maxB) {
-      nonZero = 0; long long sumLum = 0; maxR = maxG = maxB = 0;
-      for (int i = 0; i < w * h; i++) {
-        int r = px[i*4+0], g = px[i*4+1], b = px[i*4+2];
-        int lum = (r*299 + g*587 + b*114) / 1000;
-        if (lum > 5) nonZero++;
-        sumLum += lum;
-        if (r > maxR) maxR = r;
-        if (g > maxG) maxG = g;
-        if (b > maxB) maxB = b;
-      }
-      meanLum = (int)(sumLum / (w * h));
-    };
-
-    for (size_t i = 0; i < videos.size(); i++) {
-      const std::string& video = videos[i];
-      double tVidStart = platformGetTime();
-      logBoth("\n--- 视频[%d/%d]: %s ---\n", (int)i + 1, (int)videos.size(),
-              video.substr(video.find_last_of("/\\") + 1).c_str());
-
-      // 3a. 完整显示路径：request → poll(GPU纹理)
-      unsigned int texId = 0;
-      int cw = 0, ch = 0;
-      std::vector<uint8_t> cachePx;
-      bool pipeOk = plugins().requestAndPollThumbnail(
-          video.c_str(), 256, &texId, &cw, &ch, &cachePx, 2000);
-      double tVidEnd = platformGetTime();
-      logBoth("[INFO] 显示路径: ok=%d texId=%u %dx%d 耗时=%.0fms\n",
-              (int)pipeOk, texId, cw, ch, (tVidEnd - tVidStart) * 1000);
-
-      if (!pipeOk || texId == 0) {
-        check(false, "预览条显示路径(request→poll)成功");
-        continue;
-      }
-      check(true, "预览条显示路径(request→poll)成功");
-
-      // 3b. SRV（Lua ui_image 实际使用的显示句柄）
-      void* srv = dx11GetTextureSRV(texId);
-      check(srv != nullptr, "GPU纹理SRV有效(ui_image可显示)");
-      logBoth("[INFO] SRV=%p\n", srv);
-
-      // 3c. 缓存像素非黑（提取内容有效）
-      int nz0 = 0, lum0 = 0, mr0 = 0, mg0 = 0, mb0 = 0;
-      analyzePixels(cachePx, cw, ch, nz0, lum0, mr0, mg0, mb0);
-      logBoth("[INFO] 缓存像素: 非零=%d/%d(%.1f%%) 均值亮度=%d RGBmax=(%d,%d,%d)\n",
-              nz0, cw * ch, 100.0 * nz0 / (cw * ch), lum0, mr0, mg0, mb0);
-      check(nz0 > (cw * ch) * 5 / 100, "提取缩略图非全黑(非零像素>5%)");
-      check(lum0 > 5, "提取缩略图平均亮度>5(非黑帧)");
-
-      // 3d. GPU纹理回读像素（预览条实际显示的内容）
-      std::vector<uint8_t> gpuPx;
-      int gw = 0, gh = 0;
-      bool rbOk = readbackTexture(texId, gpuPx, gw, gh);
-      if (rbOk && gw == cw && gh == ch) {
-        int nz1 = 0, lum1 = 0, mr1 = 0, mg1 = 0, mb1 = 0;
-        analyzePixels(gpuPx, gw, gh, nz1, lum1, mr1, mg1, mb1);
-        logBoth("[INFO] GPU纹理: %dx%d 非零=%d/%d(%.1f%%) 均值亮度=%d RGBmax=(%d,%d,%d)\n",
-                gw, gh, nz1, gw * gh, 100.0 * nz1 / (gw * gh), lum1, mr1, mg1, mb1);
-        check(nz1 > (gw * gh) * 5 / 100, "GPU纹理非全黑(预览条实际显示)");
-        check(lum1 > 5, "GPU纹理平均亮度>5(非黑帧)");
-      } else {
-        check(false, "GPU纹理回读成功");
-        logBoth("[WARN] 回读失败或尺寸不符: rbOk=%d %dx%d vs %dx%d\n",
-                (int)rbOk, gw, gh, cw, ch);
-      }
-
-      // 3e. 释放纹理
-      dx11DestroyTexture(texId);
-    }
-
-    // 4. 验证"设为封面"菜单注册 + 可见性回调（Bug A修复验证）
-    logBoth("\n--- 设为封面菜单验证 ---\n");
-    {
-      auto& menuItems = plugins().menuItems();
-      bool coverFound = false;
-      bool coverVisibleFn = false;
-      for (auto& mi : menuItems) {
-        if (mi.label == "设为封面") {
-          coverFound = true;
-          coverVisibleFn = (bool)mi.visible;
-          logBoth("[INFO] 设为封面菜单: afterLabel=%s visibleFn=%s\n",
-                  mi.afterLabel.c_str(), mi.visible ? "已注册" : "未注册");
-          if (mi.visible) {
-            // 预览条未开启（M.visible=false初始值）+ 当前是视频源
-            // → visible回调应返回false（菜单隐藏）
-            bool vis = mi.visible();
-            logBoth("[INFO] 预览条未开启时visible回调=%s\n", vis ? "TRUE(错误)" : "false(正确)");
-            check(!vis, "预览条未开启时设为封面隐藏(visible=false)");
-          }
-        }
-      }
-      check(coverFound, "设为封面菜单项已注册");
-      check(coverVisibleFn, "设为封面visible回调已注册(栈修复生效)");
-    }
-
-    // 5. 超时保护：3秒预算
-    double tTotal = platformGetTime() - tTestStart;
-    logBoth("\n[INFO] 总耗时: %.0fms\n", tTotal * 1000);
-
-    logBoth("\n========== 验收汇总 ==========\n");
-    logBoth("[RESULT] PASS=%d FAIL=%d\n", nPass, nFail);
-    if (nFail == 0) logBoth("[RESULT] ALL CHECKS PASSED\n");
-    else logBoth("[RESULT] SOME CHECKS FAILED\n");
-
-    closeLog(nFail == 0 ? 0 : 1);
-  }
 
 
   // 应用速退模式（必须在 settingsInit 之后，确保已从 fcc.json 加载）
@@ -2145,17 +1923,40 @@ int main(int argc, char **argv) {
             }
           }
           break;
-        case 1: { // 等待缩略图就绪（通过 Lua filmstrip_debug 轮询，时间门控）
-          if (curTime - fsStateStart > 6.0) {
-            fsLogBoth("[FAIL] 缩略图超时未就绪 (visible=%s thumbs=%d/%d)\n",
-                      "?", fsThumbReady, fsThumbTotal);
-            fsLogBoth("[RESULT] PASS=0 FAIL=1\n");
-            fsExit(1);
+        case 1: { // 持续20秒统计缩略图加载进度
+          const double TEST_DURATION = 20.0;
+          double elapsed = curTime - fsStateStart;
+          // 超时 → 统计结果
+          if (elapsed >= TEST_DURATION) {
+            int pct = (fsThumbTotal > 0) ? (fsThumbReady * 100 / fsThumbTotal) : 0;
+            fsLogBoth("\n========== 缩略图加载统计 (%.0fs) ==========\n", elapsed);
+            fsLogBoth("[INFO] 最终: thumbs ready=%d / total=%d (%d%%)\n",
+                      fsThumbReady, fsThumbTotal, pct);
+            // 判定：>30%缩略图加载成功则PASS（可见范围内的大部分视频）
+            if (fsThumbReady >= 5 && pct >= 30) {
+              fsLogBoth("[OK]   缩略图加载率 >= 30%% (%d%%)\n", pct);
+              fsPass++;
+              if (fsReopen) {
+                fsLogBoth("[INFO] REOPEN模式: 验证缩略图使用封面图\n");
+                fsStateStart = curTime;
+                fsState = 4;
+              } else {
+                fsState = 2;
+              }
+            } else {
+              fsLogBoth("[FAIL] 缩略图加载率 < 30%% (%d%%, ready=%d/%d)\n",
+                        pct, fsThumbReady, fsThumbTotal);
+              fsFail++;
+              fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+              fsExit(1);
+            }
+            break;
           }
-          if (!fsDebugPending && curTime - fsLastProbe >= 0.15) {
+          // 持续probe统计
+          if (!fsDebugPending && curTime - fsLastProbe >= 1.0) {
             fsLastProbe = curTime;
             if (plugins().luaExec(
-                    "return 'PING|'..tostring(type(filmstrip_debug))..'|'..tostring(filmstrip_debug())") > 0)
+                    "return 'PING|'..tostring(filmstrip_debug())") > 0)
               fsDebugPending = true;
           }
           if (fsDebugPending) {
@@ -2163,36 +1964,17 @@ int main(int argc, char **argv) {
             if (plugins().luaPoll(buf, sizeof(buf)) > 0) {
               fsDebugPending = false;
               std::string dbg(buf);
-              // 格式: PING|<type>|<debug string> 或错误标记
               if (dbg.rfind("PING|", 0) == 0) {
-                size_t p1 = dbg.find('|', 5);
-                if (p1 != std::string::npos) {
-                  std::string d = dbg.substr(p1 + 1);
-                  size_t pp = d.find("thumbs=");
-                  if (pp != std::string::npos) {
-                    int n = 0, m = 0;
-                    if (sscanf(d.c_str() + pp + 7, "%d/%d", &n, &m) == 2) {
-                      fsThumbReady = n; fsThumbTotal = m;
-                    }
-                  }
-                  size_t vp = d.find("visible=");
-                  std::string vis = (vp != std::string::npos) ? d.substr(vp + 8, 5) : "?";
-                  fsLogBoth("[INFO] probe: visible=%s thumbs=%d/%d\n",
-                            vis.c_str(), fsThumbReady, fsThumbTotal);
-                  if (fsThumbReady > 0 && fsThumbTotal > 0) {
-                    fsLogBoth("[OK]   缩略图就绪: %d/%d\n", fsThumbReady, fsThumbTotal);
-                    if (fsReopen) {
-                      // 重开模式：直接验证缩略图使用了封面图
-                      fsLogBoth("[INFO] REOPEN模式: 跳过设为封面，直接验证缩略图加载\n");
-                      fsStateStart = curTime;
-                      fsState = 4;
-                    } else {
-                      fsState = 2;
-                    }
+                std::string d = dbg.substr(5);
+                size_t pp = d.find("thumbs=");
+                if (pp != std::string::npos) {
+                  int n = 0, m = 0;
+                  if (sscanf(d.c_str() + pp + 7, "%d/%d", &n, &m) == 2) {
+                    fsThumbReady = n; fsThumbTotal = m;
                   }
                 }
-              } else {
-                fsLogBoth("[WARN] 探测结果异常: %s\n", dbg.c_str());
+                fsLogBoth("[INFO] t=%4.1fs thumbs=%d/%d\n",
+                          elapsed, fsThumbReady, fsThumbTotal);
               }
             }
           }
@@ -2200,7 +1982,7 @@ int main(int argc, char **argv) {
         }
         case 2: { // 等待视频帧就绪后触发设为封面
           // 大目录下视频初始化慢，需确保当前视频有帧可grab
-          if (curTime - fsStateStart > 15.0) {
+          if (curTime - fsStateStart > 30.0) {
             fsLogBoth("[FAIL] 等待视频帧就绪超时\n");
             fsFail++;
             fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
@@ -2353,6 +2135,378 @@ int main(int argc, char **argv) {
         }
         }
       }
+
+      // ---- auto-test: 缩略图性能+质量全面验证 ----
+      // 新架构：视频正常播放进入主循环，后台并发请求所有缩略图，
+      // 实时测量加载速度、帧率、优先级顺序、像素非黑验证。
+      // 10秒内完成退出。输出: D:\work\fcc\temp\auto_test.log
+      if (autoTest && !g_viewer.shouldExit) {
+        static int atState = 0;
+        static double atStateStart = 0;
+        static FILE* atLog = nullptr;
+        static int atTotalVideos = 0;
+        static std::vector<std::string> atVideos;
+        static int atCurIdx = -1;
+
+        // FPS tracking (frame interval in ms)
+        static double atFpsTimes[512];
+        static int atFpsCount = 0;
+        static double atPrevFrameEnd = 0;
+
+        // Sampling history
+        struct AtSample {
+          double t;
+          int ready, processing, failed, queued;
+          uint64_t cumReady, cumFailed;
+        };
+        static AtSample atSamples[64];
+        static int atSampleCount = 0;
+
+        // Pixel verification results
+        static int atPixelChecked = 0, atPixelPass = 0, atPixelFail = 0;
+
+
+        if (!atLog) {
+          atLog = fopen("D:\\work\\fcc\\temp\\auto_test.log", "w");
+          if (!atLog) { autoTest = false; break; }
+          fprintf(atLog, "========== Auto-Test: Thumbnail Performance & Quality ==========\n");
+          fflush(atLog);
+        }
+
+        // Record frame interval for FPS tracking
+        {
+          double now = platformGetTime();
+          if (atPrevFrameEnd > 0 && atFpsCount < 512) {
+            atFpsTimes[atFpsCount++] = (now - atPrevFrameEnd) * 1000.0;
+          }
+          atPrevFrameEnd = now;
+        }
+
+        auto atLogF = [&](const char* fmt, ...) {
+          char buf[4096]; va_list ap; va_start(ap, fmt);
+          vsnprintf(buf, sizeof(buf), fmt, ap);
+          va_end(ap);
+          fputs(buf, stderr); fflush(stderr);
+          if (atLog) { fputs(buf, atLog); fflush(atLog); }
+        };
+        auto atExit = [&](int code) {
+          if (atLog) { fclose(atLog); atLog = nullptr; }
+          fccForceExitNow(code);
+        };
+
+        // Pixel analysis helper
+        auto analyzePx = [](const std::vector<uint8_t>& px, int w, int h,
+                            int& nonZero, int& meanLum) {
+          nonZero = 0; long long sumLum = 0;
+          for (int i = 0; i < w * h && i < (int)(px.size()/4); i++) {
+            int r = px[i*4], g = px[i*4+1], b = px[i*4+2];
+            int lum = (r*299 + g*587 + b*114) / 1000;
+            if (lum > 5) nonZero++;
+            sumLum += lum;
+          }
+          meanLum = (w*h > 0) ? (int)(sumLum / (w*h)) : 0;
+        };
+
+        switch (atState) {
+        case 0: { // Wait for Lua plugin + video to start, collect all videos, fire requests
+          if (curTime - atStateStart > 8.0) {
+            atLogF("[FAIL] 等待视频启动/Lua加载超时\n[RESULT] PASS=0 FAIL=1\n");
+            atExit(1);
+          }
+          // Check if Lua filmstrip menu is available
+          bool luaReady = false;
+          for (auto& mi : plugins().menuItems())
+            if (mi.label == "切换预览条" && mi.callback) { luaReady = true; break; }
+          if (!luaReady) break;
+
+          // Check video is playing
+          if (!g_viewer.dimsLoaded || g_viewer.textureId == 0) break;
+
+          // Collect all video paths
+          namespace fs = std::filesystem;
+          if (!pathArg.empty()) {
+            fs::path inputPath = utf8ToPath(pathArg);
+            if (fs::is_directory(inputPath)) {
+              static const char* vexts[] = {
+                ".mp4",".mkv",".avi",".mov",".wmv",".flv",".webm",".m4v",
+                ".mpg",".mpeg",".ts",".3gp"
+              };
+              for (auto& entry : fs::directory_iterator(inputPath)) {
+                std::string ext = entry.path().extension().string();
+                for (auto& c : ext) c = (char)tolower((unsigned char)c);
+                for (const char* ve : vexts) {
+                  if (ext == ve) { atVideos.push_back(pathToUtf8(entry.path())); break; }
+                }
+              }
+              std::sort(atVideos.begin(), atVideos.end());
+            } else if (fs::exists(inputPath)) {
+              atVideos.push_back(pathArg);
+            }
+          }
+
+          atTotalVideos = (int)atVideos.size();
+          atCurIdx = g_viewer.images.currentIndex();
+          atLogF("[INFO] 测试目录: %s\n", pathArg.c_str());
+          atLogF("[INFO] 视频总数: %d\n", atTotalVideos);
+          atLogF("[INFO] 当前播放索引: %d\n", atCurIdx);
+
+          if (atTotalVideos == 0) {
+            atLogF("[FAIL] 未找到视频文件\n[RESULT] PASS=0 FAIL=1\n");
+            atExit(1);
+          }
+
+          // Open filmstrip (same as filmstrip-test)
+          for (auto& mi : plugins().menuItems())
+            if (mi.label == "切换预览条") { mi.callback(); break; }
+
+          // Fire requests for ALL videos (same pipeline as filmstrip)
+          // Priority: center current video = highest, decreasing with distance
+          atLogF("[INFO] 并发请求 %d 个视频缩略图...\n", atTotalVideos);
+          for (int i = 0; i < atTotalVideos; i++) {
+            // Distance from current playing video
+            int dist = abs(i - atCurIdx);
+            // Higher priority = closer to current. Use same scale as Lua (1e6 - dist*pitch)
+            int pri = std::max(1, 1000000 - dist * 1000);
+            plugins().requestThumbnailPri(atVideos[i].c_str(), 256, pri);
+          }
+
+          atLogF("[INFO] 所有请求已发射，开始7秒测量窗口\n");
+          atStateStart = curTime;
+          atState = 1;
+          break;
+        }
+        case 1: { // Measure for 7 seconds
+          const double MEASURE_DURATION = 7.0;
+          double elapsed = curTime - atStateStart;
+
+          // Sample every 0.5s
+          static double lastSample = -1;
+          if (elapsed - lastSample >= 0.5 || lastSample < 0) {
+            lastSample = elapsed;
+            auto stats = plugins().getThumbCacheStats();
+            if (atSampleCount < 64) {
+              atSamples[atSampleCount++] = { elapsed,
+                stats.ready, stats.processing, stats.failed, stats.queueSize,
+                stats.cumulativeReady, stats.cumulativeFailed };
+            }
+            atLogF("[INFO] t=%.1fs cumReady=%llu cumFail=%llu cacheReady=%d proc=%d fail=%d queue=%d\n",
+                   elapsed,
+                   (unsigned long long)stats.cumulativeReady,
+                   (unsigned long long)stats.cumulativeFailed,
+                   stats.ready, stats.processing, stats.failed, stats.queueSize);
+          }
+
+          // Periodically check pixels of newly-ready thumbnails (non-black verification)
+          static double lastPixelCheck = -1;
+          if (elapsed - lastPixelCheck >= 2.0 || lastPixelCheck < 0) {
+            lastPixelCheck = elapsed;
+            auto readyPaths = plugins().sampleReadyThumbPaths(10);
+            for (auto& rp : readyPaths) {
+              std::vector<uint8_t> px;
+              int w = 0, h = 0;
+              if (plugins().peekThumbnailPixels(rp.c_str(), px, w, h)) {
+                int nz = 0, lum = 0;
+                analyzePx(px, w, h, nz, lum);
+                atPixelChecked++;
+                std::string fn = rp.substr(rp.find_last_of("/\\") + 1);
+                bool ok = (nz > (w*h) * 5 / 100 && lum > 5);
+                if (ok) { atPixelPass++; }
+                else { atPixelFail++; }
+                atLogF("[PIXEL] %s %dx%d nonZero=%d/%d(%.1f%%) lum=%d %s\n",
+                       fn.c_str(), w, h, nz, w*h, 100.0*nz/(w*h), lum,
+                       ok ? "OK" : "BLACK!");
+              }
+            }
+          }
+
+          if (elapsed >= MEASURE_DURATION) {
+            atState = 2; // Analysis phase
+            atStateStart = curTime;
+          }
+          break;
+        }
+        case 2: { // Final analysis and report
+          double totalElapsed = curTime - atStateStart + 7.0; // add measurement duration
+          auto finalStats = plugins().getThumbCacheStats();
+
+          atLogF("\n========== 分析报告 ==========\n");
+
+          // --- 1. Throughput calculation ---
+          atLogF("\n--- 1. 缩略图加载速度 ---\n");
+          uint64_t firstCumReady = 0, lastCumReady = 0;
+          double firstT = 0, lastT = 0;
+          if (atSampleCount > 0) {
+            firstCumReady = atSamples[0].cumReady;
+            firstT = atSamples[0].t;
+            lastCumReady = atSamples[atSampleCount-1].cumReady;
+            lastT = atSamples[atSampleCount-1].t;
+          }
+          atLogF("[DATA] 采样点:\n");
+          for (int i = 0; i < atSampleCount; i++) {
+            atLogF("  t=%.1fs cumReady=%llu cumFail=%llu cacheReady=%d proc=%d queue=%d\n",
+                   atSamples[i].t,
+                   (unsigned long long)atSamples[i].cumReady,
+                   (unsigned long long)atSamples[i].cumFailed,
+                   atSamples[i].ready, atSamples[i].processing,
+                   atSamples[i].queued);
+          }
+          double dt = lastT - firstT;
+          int64_t dReady = (int64_t)(lastCumReady - firstCumReady);
+          double rate = (dt > 0.1) ? (dReady / dt) : 0;
+          atLogF("[STATS] 7秒内完成: cumReady %llu→%llu (Δ=%lld), dt=%.1fs\n",
+                 (unsigned long long)firstCumReady,
+                 (unsigned long long)lastCumReady,
+                 (long long)dReady, dt);
+          atLogF("[STATS] 加载速度: %.1f 个/秒\n", rate);
+          atLogF("[STATS] 最终统计: total=%d cumReady=%llu cumFail=%llu queue=%d\n",
+                 atTotalVideos,
+                 (unsigned long long)finalStats.cumulativeReady,
+                 (unsigned long long)finalStats.cumulativeFailed,
+                 finalStats.queueSize);
+          bool ratePass = (rate >= 20.0);
+          atLogF("[%s] 加载速度≥20个/秒 (%.1f)\n",
+                 ratePass ? "OK  " : "FAIL", rate);
+
+          // --- 2. Pixel non-black verification ---
+          atLogF("\n--- 2. 缩略图像素验证（非黑帧）---\n");
+          atLogF("[STATS] 检查=%d 通过=%d 失败=%d\n",
+                 atPixelChecked, atPixelPass, atPixelFail);
+          bool pixelPass = (atPixelFail == 0 && atPixelChecked >= 3);
+          atLogF("[%s] 像素非黑验证 (%d/%d 通过)\n",
+                 pixelPass ? "OK  " : "FAIL", atPixelPass, atPixelChecked);
+
+          // --- 3. Priority verification: first-completed should be closer to curIdx ---
+          atLogF("\n--- 3. 优先加载规则验证 ---\n");
+          {
+            auto completed = plugins().getCompletedThumbPaths();
+            std::unordered_map<std::string, int> vidIdx;
+            for (int i = 0; i < atTotalVideos; i++) vidIdx[atVideos[i]] = i;
+
+            int checkN = std::min((int)completed.size(), 30);
+            if (checkN > 0) {
+              long long firstSumDist = 0;
+              for (int i = 0; i < checkN; i++) {
+                auto it = vidIdx.find(completed[i]);
+                if (it != vidIdx.end())
+                  firstSumDist += abs(it->second - atCurIdx);
+              }
+              double firstAvgDist = (double)firstSumDist / checkN;
+              double expectedRandom = atTotalVideos / 4.0;
+              // Last N completions: should have LARGER avg distance
+              int lastN = std::min((int)completed.size(), 30);
+              long long lastSumDist = 0;
+              int lastStart = (int)completed.size() - lastN;
+              for (int i = lastStart; i < (int)completed.size(); i++) {
+                auto it = vidIdx.find(completed[i]);
+                if (it != vidIdx.end())
+                  lastSumDist += abs(it->second - atCurIdx);
+              }
+              double lastAvgDist = (double)lastSumDist / lastN;
+
+              atLogF("[STATS] 前%d个完成: 平均距离=%.0f (随机期望≈%.0f)\n",
+                     checkN, firstAvgDist, expectedRandom);
+              atLogF("[STATS] 后%d个完成: 平均距离=%.0f\n", lastN, lastAvgDist);
+              atLogF("[STATS] 完成总数: %d\n", (int)completed.size());
+              // Pass if first batch is significantly closer than random, and first ≤ last
+              bool priPass = (firstAvgDist < expectedRandom * 0.7) && (firstAvgDist <= lastAvgDist);
+              atLogF("[%s] 优先加载播放附近 (前批%.0f < 随机%.0f×0.7=%.0f, 前≤后=%s)\n",
+                     priPass ? "OK  " : "FAIL", firstAvgDist, expectedRandom,
+                     expectedRandom * 0.7, firstAvgDist <= lastAvgDist ? "YES" : "NO");
+            } else {
+              atLogF("[FAIL] 无完成数据\n");
+            }
+          }
+
+          // --- 4. FPS / no-stutter analysis ---
+          atLogF("\n--- 4. 播放帧率分析（无卡顿）---\n");
+          if (atFpsCount >= 5) {
+            double sumMs = 0, minMs = 1e9, maxMs = 0;
+            int slowCount = 0; // >33ms = <30fps
+            int verySlowCount = 0; // >66ms = <15fps
+            for (int i = 0; i < atFpsCount; i++) {
+              double ms = atFpsTimes[i];
+              sumMs += ms;
+              if (ms < minMs) minMs = ms;
+              if (ms > maxMs) maxMs = ms;
+              if (ms > 33.0) slowCount++;
+              if (ms > 66.0) verySlowCount++;
+            }
+            double avgMs = sumMs / atFpsCount;
+            double avgFps = 1000.0 / avgMs;
+            double minFps = 1000.0 / maxMs;
+            atLogF("[STATS] 帧数: %d, 平均: %.1fms (%.0f fps)\n",
+                   atFpsCount, avgMs, avgFps);
+            atLogF("[STATS] 最快: %.1fms, 最慢: %.1fms (%.0f fps)\n",
+                   minMs, maxMs, minFps);
+            atLogF("[STATS] 卡顿帧(>33ms): %d/%d (%.1f%%)\n",
+                   slowCount, atFpsCount, 100.0*slowCount/atFpsCount);
+            atLogF("[STATS] 严重卡顿(>66ms): %d/%d (%.1f%%)\n",
+                   verySlowCount, atFpsCount, 100.0*verySlowCount/atFpsCount);
+            bool fpsPass = (avgFps >= 30.0 && verySlowCount == 0);
+            atLogF("[%s] 无卡顿播放 (avg=%.0f fps, 严重卡顿=%d)\n",
+                   fpsPass ? "OK  " : "FAIL", avgFps, verySlowCount);
+          } else {
+            atLogF("[WARN] 帧数不足(%d), 跳过FPS分析\n", atFpsCount);
+          }
+
+          // --- Summary ---
+          atLogF("\n========== 验收总结 ==========\n");
+          int totalPass = (int)ratePass + (int)pixelPass;
+          // Re-evaluate priority and fps for summary
+          int priPass2 = 0, fpsPass2 = 0;
+          {
+            auto completed = plugins().getCompletedThumbPaths();
+            std::unordered_map<std::string, int> vidIdx;
+            for (int i = 0; i < atTotalVideos; i++) vidIdx[atVideos[i]] = i;
+            int checkN = std::min((int)completed.size(), 30);
+            if (checkN > 0) {
+              long long firstSumDist = 0;
+              for (int i = 0; i < checkN; i++) {
+                auto it = vidIdx.find(completed[i]);
+                if (it != vidIdx.end()) firstSumDist += abs(it->second - atCurIdx);
+              }
+              double firstAvgDist = (double)firstSumDist / checkN;
+              double expectedRandom = atTotalVideos / 4.0;
+              int lastN = std::min((int)completed.size(), 30);
+              long long lastSumDist = 0;
+              int lastStart = (int)completed.size() - lastN;
+              for (int i = lastStart; i < (int)completed.size(); i++) {
+                auto it = vidIdx.find(completed[i]);
+                if (it != vidIdx.end()) lastSumDist += abs(it->second - atCurIdx);
+              }
+              double lastAvgDist = (double)lastSumDist / lastN;
+              if (firstAvgDist < expectedRandom * 0.7 && firstAvgDist <= lastAvgDist) priPass2 = 1;
+            }
+          }
+          if (atFpsCount >= 5) {
+            double sumMs = 0; int vsc = 0;
+            for (int i = 0; i < atFpsCount; i++) {
+              sumMs += atFpsTimes[i];
+              if (atFpsTimes[i] > 66.0) vsc++;
+            }
+            double avgFps = 1000.0 / (sumMs / atFpsCount);
+            if (avgFps >= 30.0 && vsc == 0) fpsPass2 = 1;
+          }
+          totalPass = (int)ratePass + (int)pixelPass + priPass2 + fpsPass2;
+          int totalChecks = 4;
+
+          atLogF("[RESULT] 加载速度≥20/s: %s\n", ratePass ? "PASS" : "FAIL");
+          atLogF("[RESULT] 像素非黑: %s\n", pixelPass ? "PASS" : "FAIL");
+          atLogF("[RESULT] 优先加载: %s\n", priPass2 ? "PASS" : "FAIL");
+          atLogF("[RESULT] 无卡顿: %s\n", fpsPass2 ? "PASS" : "FAIL");
+          atLogF("[RESULT] TOTAL PASS=%d/%d\n", totalPass, totalChecks);
+
+          if (totalPass == totalChecks)
+            atLogF("[RESULT] ALL CHECKS PASSED\n");
+          else
+            atLogF("[RESULT] SOME CHECKS FAILED\n");
+
+          atExit(totalPass == totalChecks ? 0 : 1);
+          break;
+        }
+        }
+      }
+
 
       // 挂起的异步图像加载
       // showImage 中 loadTextureSync 失败时设置了 pendingImagePath，

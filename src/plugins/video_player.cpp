@@ -1611,12 +1611,13 @@ class ThumbExtractor {
         mpv_set_option_string(m_mpv, "keep-open", "yes");
         mpv_set_option_string(m_mpv, "loop-file", "no");
         mpv_set_option_string(m_mpv, "msg-level", "all=no");
-        mpv_set_option_string(m_mpv, "hwdec", "auto-copy");
+        mpv_set_option_string(m_mpv, "hwdec", "no");  // SW decode — avoids DXVA contention with player
         mpv_set_option_string(m_mpv, "cache", "yes");
         mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "0");
-        mpv_set_option_string(m_mpv, "demuxer-max-bytes", "2MiB");
+        mpv_set_option_string(m_mpv, "demuxer-max-bytes", "1MiB");
         mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "0");
-        mpv_set_option_string(m_mpv, "vd-lavc-threads", "2");
+        mpv_set_option_string(m_mpv, "vd-lavc-threads", "3");
+        mpv_set_option_string(m_mpv, "vid", "1");
         mpv_set_option_string(m_mpv, "screenshot-format", "rgba");
         mpv_set_option_string(m_mpv, "screenshot-vaapi", "no");
         if (mpv_initialize(m_mpv) < 0) {
@@ -1650,6 +1651,45 @@ public:
     // If the mpv instance is in a bad state, reset it so the next call re-inits.
     void reset() { destroy(); }
 
+    // Helper: check if RGBA buffer is mostly black
+    static bool isMostlyBlack(const std::vector<uint8_t>& rgba) {
+        int sampled = 0, nonBlack = 0;
+        const size_t step = 4;  // sample every 4th pixel
+        for (size_t i = 0; i + 2 < rgba.size(); i += 4 * step) {
+            sampled++;
+            if (rgba[i] > 8 || rgba[i + 1] > 8 || rgba[i + 2] > 8)
+                nonBlack++;
+        }
+        return (sampled == 0 || nonBlack * 100 / sampled <= 5);
+    }
+
+    // Helper: render one frame to outRgba
+    bool renderFrame(int tw, int th, std::vector<uint8_t>& outRgba, int timeoutMs) {
+        outRgba.assign((size_t)tw * th * 4, 0);
+        int dsize[2] = {tw, th};
+        size_t dstride = (size_t)tw * 4;
+        mpv_render_param drp[] = {
+            {MPV_RENDER_PARAM_SW_SIZE, dsize},
+            {MPV_RENDER_PARAM_SW_FORMAT, (void*)"rgba"},
+            {MPV_RENDER_PARAM_SW_STRIDE, &dstride},
+            {MPV_RENDER_PARAM_SW_POINTER, outRgba.data()},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(timeoutMs);
+        while (std::chrono::steady_clock::now() < deadline) {
+            uint64_t flags = mpv_render_context_update(m_ctx);
+            if (flags & MPV_RENDER_UPDATE_FRAME) {
+                mpv_render_context_render(m_ctx, drp);
+                mpv_render_context_report_swap(m_ctx);
+                return true;
+            }
+            mpv_event* ev = mpv_wait_event(m_mpv, 0.01);
+            if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
+        }
+        return false;
+    }
+
     bool extract(const std::string& path, int maxDim,
                  std::vector<uint8_t>& outRgba,
                  int& outW, int& outH, int& outOrigW, int& outOrigH,
@@ -1664,18 +1704,21 @@ public:
         if (mpv_command(m_mpv, cmd) < 0) return false;
         m_loadedPath = path;
 
-        // Wait for FILE_LOADED + dimensions + duration
+        // Wait for FILE_LOADED + dimensions (aggressive 2s timeout)
         int64_t fw = 0, fh = 0;
         double duration = 0.0;
         bool fileLoaded = false;
         {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+            const auto deadline = std::chrono::steady_clock::now() +
+                                  std::chrono::milliseconds(1500);
             while (std::chrono::steady_clock::now() < deadline) {
-                mpv_event* ev = mpv_wait_event(m_mpv, 0.05);
+                mpv_event* ev = mpv_wait_event(m_mpv, 0.02);
                 if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
                 if (ev->event_id == MPV_EVENT_END_FILE) {
-                    // Could be error or normal end; check for duration
-                    if (!fileLoaded) { mpv_get_property(m_mpv, "duration", MPV_FORMAT_DOUBLE, &duration); continue; }
+                    if (!fileLoaded) {
+                        mpv_get_property(m_mpv, "duration", MPV_FORMAT_DOUBLE, &duration);
+                        continue;
+                    }
                 }
                 if (ev->event_id == MPV_EVENT_FILE_LOADED) {
                     fileLoaded = true;
@@ -1692,17 +1735,6 @@ public:
         outOrigW = (int)fw;
         outOrigH = (int)fh;
 
-        // Determine seek target: middle of video (duration*0.5)
-        double seekTarget;
-        if (seekTime >= 0.0) seekTarget = seekTime;
-        else if (duration > 0.0) seekTarget = duration * 0.5;
-        else seekTarget = 3.0;
-
-        char seekStr[32];
-        snprintf(seekStr, sizeof(seekStr), "%.3f", seekTarget);
-        const char* seekArgs[] = {"seek", seekStr, "absolute", nullptr};
-        mpv_command(m_mpv, seekArgs);
-
         // Thumbnail render size
         int tw = (int)fw, th = (int)fh;
         if (tw > maxDim || th > maxDim) {
@@ -1710,61 +1742,47 @@ public:
             tw = std::max(1, (int)(tw * s + 0.5));
             th = std::max(1, (int)(th * s + 0.5));
         }
-        outW = tw;
-        outH = th;
-        outRgba.assign((size_t)tw * th * 4, 0);
 
-        // Wait for seek to take effect
+        // Phase 1: Try first frame (fast — no seek needed, mpv loads paused at frame 0)
+        if (renderFrame(tw, th, outRgba, 500) && !isMostlyBlack(outRgba)) {
+            outW = tw; outH = th;
+            return true;
+        }
+
+        // Phase 2: First frame black → seek to middle keyframe
+        // If seekTime explicitly specified, use it; otherwise middle of video
+        double seekTarget;
+        if (seekTime >= 0.0) seekTarget = seekTime;
+        else if (duration > 0.0) seekTarget = duration * 0.5;
+        else seekTarget = 3.0;
+
+        char seekStr[32];
+        snprintf(seekStr, sizeof(seekStr), "%.3f", seekTarget);
+        const char* seekArgs[] = {"seek", seekStr, "absolute+keyframes", nullptr};
+        mpv_command(m_mpv, seekArgs);
+
+        // Wait for seek (1.5s timeout — keyframes seek is faster than exact)
         {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+            const auto deadline = std::chrono::steady_clock::now() +
+                                  std::chrono::milliseconds(1500);
             while (std::chrono::steady_clock::now() < deadline) {
                 mpv_render_context_update(m_ctx);
                 double tp = -1.0;
                 if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &tp) >= 0 &&
-                    fabs(tp - seekTarget) < 1.0)
+                    fabs(tp - seekTarget) < 2.0)
                     break;
                 mpv_event* ev = mpv_wait_event(m_mpv, 0.02);
                 if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
             }
         }
 
-        // Render + content validation
-        int dsize[2] = {tw, th};
-        size_t dstride = (size_t)tw * 4;
-        mpv_render_param drp[] = {
-            {MPV_RENDER_PARAM_SW_SIZE, dsize},
-            {MPV_RENDER_PARAM_SW_FORMAT, (void*)"rgba"},
-            {MPV_RENDER_PARAM_SW_STRIDE, &dstride},
-            {MPV_RENDER_PARAM_SW_POINTER, outRgba.data()},
-            {MPV_RENDER_PARAM_INVALID, nullptr}
-        };
-        bool gotValidFrame = false;
-        {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(4000);
-            while (std::chrono::steady_clock::now() < deadline) {
-                uint64_t flags = mpv_render_context_update(m_ctx);
-                if (flags & MPV_RENDER_UPDATE_FRAME) {
-                    mpv_render_context_render(m_ctx, drp);
-                    mpv_render_context_report_swap(m_ctx);
-                    int sampled = 0, nonBlack = 0;
-                    const size_t step = 4;
-                    for (size_t i = 0; i < outRgba.size(); i += 4 * step) {
-                        sampled++;
-                        if (outRgba[i] > 8 || outRgba[i + 1] > 8 || outRgba[i + 2] > 8)
-                            nonBlack++;
-                    }
-                    if (sampled > 0 && nonBlack * 100 / sampled > 5) {
-                        gotValidFrame = true;
-                        break;
-                    }
-                }
-                mpv_event* ev = mpv_wait_event(m_mpv, 0.02);
-                if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
-            }
+        // Render the seeked frame (1.5s timeout)
+        if (renderFrame(tw, th, outRgba, 1500) && !isMostlyBlack(outRgba)) {
+            outW = tw; outH = th;
+            return true;
         }
 
-        if (!gotValidFrame) return false;
-        return true;
+        return false;
     }
 };
 
