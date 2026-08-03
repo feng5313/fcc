@@ -1307,14 +1307,14 @@ static void thumbWorker() {
                     std::error_code ec;
                     std::filesystem::create_directories(utf8ToPath(cDir), ec);
                     // Encode RGBA→JPG in memory, then write via wide-char API
-                    stbi_flip_vertically_on_write(1);
+                    // Note: mpv renders top-to-bottom RGBA; stbi_write_jpg expects top-to-bottom too.
+                    // Do NOT flip — flipping was causing upside-down cached thumbnails.
                     std::vector<uint8_t> jpgBuf;
                     auto captureFn = [](void* ctx, void* data, int size) {
                         auto* p = (std::vector<uint8_t>*)ctx;
                         p->insert(p->end(), (uint8_t*)data, (uint8_t*)data + size);
                     };
                     stbi_write_jpg_to_func(captureFn, &jpgBuf, tw, th, 4, buf.data(), 90);
-                    stbi_flip_vertically_on_write(0);
                     if (!jpgBuf.empty()) {
                         int wlen = MultiByteToWideChar(CP_UTF8, 0, cPath.c_str(), -1, nullptr, 0);
                         std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
