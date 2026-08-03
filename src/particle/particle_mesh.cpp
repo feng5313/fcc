@@ -705,24 +705,63 @@ ParticleMesh generateVolumeBoxMeshSubdiv(int subdiv) {
 }
 
 // ============================================================================
-// ============================================================================
 // 昆虫模型: 3D身体(头/胸/腹+触角) + 4片翅膀面片
+// 每种variant生成独立的mesh (不同身体比例/翅膀大小/形态)
+//
+// 10种昆虫合并到 slot[16] 中, 每种顶点数相同:
+//   VS中: variant = clamp(texIdxF-148, 0, 9)
+//         baseOffset = meshInfo[16].x + variant * kVertsPerVariant
 //
 // UV编码方案 (VS/FS中解码):
-//   u ∈ [0.0, 1.0): 前翅 (左/右共用相同UV, fract(u)=翅根→翅尖)
+//   u ∈ [0.0, 1.0): 前翅
 //   u ∈ [1.0, 2.0): 后翅
-//   u ∈ [2.0, 3.0): 身体 (fract(u-2)=头→腹尾)
-//
-// 关键: 左翅和右翅有完全相同的UV!
-//   左右区别纯靠mesh几何位置(X正负), 不靠UV镜像
-//   贴图只画一只翅膀, 左右翅共用
-//
-// 翅膀v: 0=后缘(trailing edge), 1=前缘(leading edge)
-// 身体v: 截面圆周角度 0~1
+//   u ∈ [2.0, 3.0): 身体
+//   左右翅共用相同UV, 左右区别靠mesh X位置正负
 // ============================================================================
-ParticleMesh generateInsectMesh() {
+struct InsectParams {
+    float bodyLen;    // 身体半长(归一化前)
+    float bodyHeadR;  // 头部半径
+    float bodyThoraxR;// 胸部半径
+    float bodyAbdomenR;// 腹部半径
+    float foreWingLen; // 前翅长度
+    float foreWingWid; // 前翅宽度
+    float hindWingLen; // 后翅长度
+    float hindWingWid; // 后翅宽度
+    float antLen;      // 触角长度
+    int   bodySeg;     // 身体截面分段
+    int   bodyRings;   // 身体Y分段
+    int   wingSubX;    // 翅膀X细分为统一值
+    int   wingSubY;    // 翅膀Y细分为统一值
+};
+
+static InsectParams getInsectParams(int variant) {
+    const float S = 2.6316f; // 归一化缩放
+    // 统一分段数: 保证每个variant顶点数相同
+    const int bodySeg = 10, bodyRings = 18, wingSubX = 8, wingSubY = 6;
+    switch (variant) {
+        case 0: return {0.15f*S,0.025f*S,0.035f*S,0.030f*S, 0.38f*S,0.20f*S, 0.30f*S,0.16f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY}; // 闪蝶
+        case 1: return {0.16f*S,0.024f*S,0.033f*S,0.028f*S, 0.40f*S,0.18f*S, 0.32f*S,0.14f*S, 0.16f*S, bodySeg,bodyRings,wingSubX,wingSubY}; // 凤蝶
+        case 2: return {0.13f*S,0.022f*S,0.030f*S,0.026f*S, 0.36f*S,0.19f*S, 0.28f*S,0.15f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY}; // 粉蝶
+        case 3: return {0.15f*S,0.025f*S,0.034f*S,0.029f*S, 0.38f*S,0.18f*S, 0.30f*S,0.14f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY}; // 斑蝶
+        case 4: return {0.11f*S,0.038f*S,0.045f*S,0.040f*S, 0.22f*S,0.10f*S, 0.18f*S,0.08f*S, 0.10f*S, bodySeg,bodyRings,wingSubX,wingSubY}; // 蜜蜂
+        case 5: return {0.10f*S,0.040f*S,0.050f*S,0.045f*S, 0.26f*S,0.16f*S, 0.22f*S,0.12f*S, 0.08f*S, bodySeg,bodyRings,wingSubX,wingSubY}; // 甲虫
+        case 6: return {0.22f*S,0.018f*S,0.025f*S,0.020f*S, 0.48f*S,0.08f*S, 0.44f*S,0.06f*S, 0.18f*S, bodySeg,bodyRings,wingSubX,wingSubY}; // 蜻蜓
+        case 7: return {0.20f*S,0.015f*S,0.020f*S,0.017f*S, 0.42f*S,0.06f*S, 0.38f*S,0.05f*S, 0.16f*S, bodySeg,bodyRings,wingSubX,wingSubY}; // 豆娘
+        case 8: return {0.16f*S,0.024f*S,0.034f*S,0.029f*S, 0.42f*S,0.21f*S, 0.34f*S,0.17f*S, 0.15f*S, bodySeg,bodyRings,wingSubX,wingSubY}; // 炫彩蝶
+        case 9: return {0.12f*S,0.020f*S,0.028f*S,0.024f*S, 0.36f*S,0.18f*S, 0.28f*S,0.14f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY}; // 小精灵
+        default: return getInsectParams(0);
+    }
+}
+
+// 全局: 每个variant的顶点数(统一), 用于VS偏移计算
+static int g_insectVertsPerVariant = 0;
+
+int getInsectVertsPerVariant() { return g_insectVertsPerVariant; }
+
+ParticleMesh generateInsectMesh(int variant) {
+    variant = std::max(0, std::min(9, variant));
+    InsectParams ip = getInsectParams(variant);
     ParticleMesh m;
-    const float S = 2.6316f; // 归一化缩放 (1/0.38)
 
     auto addQuad = [&](float x0,float y0,float z0, float u0,float v0,
                        float x1,float y1,float z1, float u1,float v1,
@@ -738,66 +777,57 @@ ParticleMesh generateInsectMesh() {
         pushTri(m.indices, base, base+2, base+3);
     };
 
-    // === 身体: 沿Y轴三段封闭截面管 (头/胸/腹) ===
-    const float bodyHeadY  = 0.15f * S;   // 头顶
-    const float bodyNeckY  = 0.12f * S;   // 头胸交界
-    const float bodyWaistY = 0.08f * S;   // 胸腹交界
-    const float bodyTailY  = -0.10f * S;  // 腹尾
-    const float headR   = 0.025f * S;
-    const float thoraxR = 0.035f * S;
-    const float abdomenR= 0.030f * S;
-    const int bodySeg = 10;               // 截面圆周分段
+    // === 身体: 沿Y轴三段封闭截面管 ===
+    const float bodyHeadY  = ip.bodyLen;
+    const float bodyNeckY  = ip.bodyLen * 0.8f;
+    const float bodyWaistY = ip.bodyLen * 0.53f;
+    const float bodyTailY  = -ip.bodyLen * 0.67f;
 
     auto bodyRadius = [&](float y) -> float {
         if (y >= bodyNeckY) {
-            float t = (bodyHeadY - y) / (bodyHeadY - bodyNeckY + 0.001f);
-            return headR * sinf(t * 3.14159f);
+            float t = (bodyHeadY - y) / (bodyHeadY - bodyNeckY + 1e-5f);
+            return ip.bodyHeadR * sinf(t * 3.14159f);
         } else if (y >= bodyWaistY) {
-            float t = (bodyNeckY - y) / (bodyNeckY - bodyWaistY + 0.001f);
-            return mixf(headR * 0.8f, thoraxR, sinf(t * 3.14159f));
+            float t = (bodyNeckY - y) / (bodyNeckY - bodyWaistY + 1e-5f);
+            return mixf(ip.bodyHeadR * 0.8f, ip.bodyThoraxR, sinf(t * 3.14159f));
         } else {
-            float t = (bodyWaistY - y) / (bodyWaistY - bodyTailY + 0.001f);
-            return abdomenR * sinf(t * 3.14159f) * (0.7f + 0.3f * sinf(t * 3.14159f));
+            float t = (bodyWaistY - y) / (bodyWaistY - bodyTailY + 1e-5f);
+            return ip.bodyAbdomenR * sinf(t * 3.14159f) * (0.7f + 0.3f * sinf(t * 3.14159f));
         }
     };
 
-    // 生成身体网格
-    const int nBodyY = 18;
-    for (int j = 0; j < nBodyY; j++) {
-        float t0 = (float)j / nBodyY, t1 = (float)(j+1) / nBodyY;
+    for (int j = 0; j < ip.bodyRings; j++) {
+        float t0 = (float)j / ip.bodyRings, t1 = (float)(j+1) / ip.bodyRings;
         float y0 = bodyHeadY + (bodyTailY - bodyHeadY) * t0;
         float y1 = bodyHeadY + (bodyTailY - bodyHeadY) * t1;
-        float r0 = bodyRadius(y0);
-        float r1 = bodyRadius(y1);
-        for (int i = 0; i < bodySeg; i++) {
-            float a0 = (float)i / bodySeg * 6.28318f;
-            float a1 = (float)(i+1) / bodySeg * 6.28318f;
-            float ca0=cosf(a0), sa0=sinf(a0), ca1=cosf(a1), sa1=sinf(a1);
-            // UV tag: body = 2.0 + bodySection
+        float r0 = bodyRadius(y0), r1 = bodyRadius(y1);
+        for (int i = 0; i < ip.bodySeg; i++) {
+            float a0 = (float)i / ip.bodySeg * 6.28318f;
+            float a1 = (float)(i+1) / ip.bodySeg * 6.28318f;
+            float ca0=cosf(a0),sa0=sinf(a0),ca1=cosf(a1),sa1=sinf(a1);
             float uMid = 2.0f + (t0 + t1) * 0.5f;
             addQuad(
-                r0*ca0, y0, r0*sa0, uMid, (float)i/bodySeg,
-                r1*ca0, y1, r1*sa0, uMid, (float)i/bodySeg,
-                r1*ca1, y1, r1*sa1, uMid, (float)(i+1)/bodySeg,
-                r0*ca1, y0, r0*sa1, uMid, (float)(i+1)/bodySeg,
+                r0*ca0, y0, r0*sa0, uMid, (float)i/ip.bodySeg,
+                r1*ca0, y1, r1*sa0, uMid, (float)i/ip.bodySeg,
+                r1*ca1, y1, r1*sa1, uMid, (float)(i+1)/ip.bodySeg,
+                r0*ca1, y0, r0*sa1, uMid, (float)(i+1)/ip.bodySeg,
                 ca0, 0, sa0
             );
         }
     }
 
-    // === 触角: 两根从头顶向外向上的细管 ===
-    const float antLen = 0.14f * S;
-    const float antR  = 0.004f * S;
+    // === 触角 ===
+    const float antR = 0.004f * 2.6316f;
     for (int side = 0; side < 2; side++) {
         float dir = (side == 0) ? -1.0f : 1.0f;
-        float startY = bodyHeadY - 0.005f * S;
+        float startY = bodyHeadY - 0.005f * 2.6316f;
         int antSegs = 5;
         for (int s = 0; s < antSegs; s++) {
             float t0 = (float)s / antSegs, t1 = (float)(s+1) / antSegs;
-            float y0 = startY + t0 * antLen * 0.8f;
-            float y1 = startY + t1 * antLen * 0.8f;
-            float x0 = dir * t0 * antLen * 0.6f;
-            float x1 = dir * t1 * antLen * 0.6f;
+            float y0 = startY + t0 * ip.antLen * 0.8f;
+            float y1 = startY + t1 * ip.antLen * 0.8f;
+            float x0 = dir * t0 * ip.antLen * 0.6f;
+            float x1 = dir * t1 * ip.antLen * 0.6f;
             float r0 = antR * (1.0f - t0 * 0.5f);
             float r1 = antR * (1.0f - t1 * 0.5f);
             int aSeg = 5;
@@ -815,43 +845,30 @@ ParticleMesh generateInsectMesh() {
         }
     }
 
-    // === 翅膀: 4片面片 (前左/前右/后左/后右) ===
-    // 左翅和右翅有完全相同的UV! 左右区别纯靠X正负
-    // UV: u=[uvBase, uvBase+1) (0=前翅, 1=后翅), fract(u)=翅根→翅尖
-    //     v: 0=后缘, 1=前缘
-    const int wingSubX = 8, wingSubY = 6;
-    const float foreWingLen = 0.38f * S;
-    const float foreWingWid = 0.20f * S;
-    const float hindWingLen = 0.30f * S;
-    const float hindWingWid = 0.16f * S;
-    const float foreRootY = bodyWaistY + 0.02f * S;
-    const float hindRootY = bodyWaistY - 0.04f * S;
+    // === 翅膀 ===
+    const float foreRootY = bodyWaistY + 0.02f * 2.6316f;
+    const float hindRootY = bodyWaistY - 0.04f * 2.6316f;
 
-    // 生成一片翅膀面片 (dirX: +1=右翅, -1=左翅)
     auto addWing = [&](float dirX, float rootY, float wingLen, float wingWid,
                        int subX, int subY, float uvBase) {
         for (int j = 0; j < subY; j++) {
             for (int i = 0; i < subX; i++) {
                 float t0 = (float)i / subX, t1 = (float)(i+1) / subX;
                 float s0 = (float)j / subY, s1 = (float)(j+1) / subY;
-                // 翅膀宽度包络 (sin profile, 匹配贴图)
                 float prof0 = sinf(t0 * 3.14159f) * (1.0f - t0 * 0.18f);
                 float prof1 = sinf(t1 * 3.14159f) * (1.0f - t1 * 0.18f);
-                // 翅根缩窄
                 if (t0 < 0.12f) prof0 *= (t0/0.12f) * 0.18f + 0.82f;
                 if (t1 < 0.12f) prof1 *= (t1/0.12f) * 0.18f + 0.82f;
                 float halfW0 = prof0 * wingWid * 0.5f;
                 float halfW1 = prof1 * wingWid * 0.5f;
-                // 中线偏移 (前缘方向, 三角形效果)
                 float cshift0 = t0 * wingWid * 0.08f;
                 float cshift1 = t1 * wingWid * 0.08f;
                 float x0 = dirX * t0 * wingLen;
                 float x1 = dirX * t1 * wingLen;
-                float yBot0 = rootY - halfW0 + cshift0; // 后缘
-                float yTop0 = rootY + halfW0 + cshift0;  // 前缘
+                float yBot0 = rootY - halfW0 + cshift0;
+                float yTop0 = rootY + halfW0 + cshift0;
                 float yBot1 = rootY - halfW1 + cshift1;
                 float yTop1 = rootY + halfW1 + cshift1;
-                // 正面 (法线 +Z)
                 addQuad(
                     x0, yBot0, 0, uvBase + t0, s0,
                     x1, yBot1, 0, uvBase + t1, s0,
@@ -859,7 +876,6 @@ ParticleMesh generateInsectMesh() {
                     x0, yTop0, 0, uvBase + t0, s1,
                     0, 0, 1
                 );
-                // 背面 (法线 -Z, UV相同)
                 addQuad(
                     x0, yTop0, 0, uvBase + t0, s1,
                     x1, yTop1, 0, uvBase + t1, s1,
@@ -871,11 +887,10 @@ ParticleMesh generateInsectMesh() {
         }
     };
 
-    // 4片翅膀: 前左, 前右, 后左, 后右 (UV左右相同!)
-    addWing(-1, foreRootY, foreWingLen, foreWingWid, wingSubX, wingSubY, 0.0f);  // 前左
-    addWing(+1, foreRootY, foreWingLen, foreWingWid, wingSubX, wingSubY, 0.0f);  // 前右
-    addWing(-1, hindRootY, hindWingLen, hindWingWid, wingSubX, wingSubY, 1.0f);  // 后左
-    addWing(+1, hindRootY, hindWingLen, hindWingWid, wingSubX, wingSubY, 1.0f);  // 后右
+    addWing(-1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f);
+    addWing(+1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f);
+    addWing(-1, hindRootY, ip.hindWingLen, ip.hindWingWid, ip.wingSubX, ip.wingSubY, 1.0f);
+    addWing(+1, hindRootY, ip.hindWingLen, ip.hindWingWid, ip.wingSubX, ip.wingSubY, 1.0f);
 
     m.textureIndex = 0;
     return m;
@@ -900,8 +915,21 @@ bool ParticleMeshLibrary::init() {
     meshes[11] = volBox; // Steam/fog/cloud volume
     meshes[12] = volBox; // Smoke volume
     // Splash(14)/Ripple(15): 已删除独立体积; 全图水波走 jquery.ripples 高度场
-    // Insect(16): 程序化昆虫模型 (身体+4翅膀, VS驱动翅膀扇动)
-    meshes[16] = generateInsectMesh();
+    // Insect(16): 10种昆虫独立mesh合并为一个slot
+    // 每种variant顶点数相同(统一分段), VS中按variant偏移选择
+    {
+        ParticleMesh& insect = meshes[16];
+        g_insectVertsPerVariant = 0;
+        for (int v = 0; v < 10; v++) {
+            ParticleMesh im = generateInsectMesh(v);
+            if (v == 0) g_insectVertsPerVariant = (int)im.vertices.size();
+            // 合并顶点: 调整索引偏移
+            uint16_t offset = (uint16_t)insect.vertices.size();
+            for (auto& vtx : im.vertices) insect.vertices.push_back(vtx);
+            for (auto idx : im.indices) insect.indices.push_back(idx + offset);
+        }
+        insect.textureIndex = 0;
+    }
     return true;
 }
 

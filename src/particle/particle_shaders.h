@@ -2782,8 +2782,10 @@ if(life<=0.0||int(typeF)!=uCurrentType){
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;
 }
 int ti=clamp(uCurrentType,0,16);
-int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
-if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
+ int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
+ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
+    float texIdxF_early = particleData[base+17];
+    if(ti==16){ sv += clamp(int(texIdxF_early)-148,0,9) * meshInfo[16].z; }
     int vi=gl_VertexID;
     vec4 d0=meshVerts[(sv+vi)*2];
     vec4 d1=meshVerts[(sv+vi)*2+1];
@@ -2984,7 +2986,7 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
             float wingFreq = 12.0 + 8.0 * uTypeVfx[16].x;
             float phase = fract(seed * 0.013) * 6.2832;
             float flapAngle = sin(uTime * wingFreq + phase) * 0.5 + 0.5;
-            float maxFlap = 1.4;
+            float maxFlap = 1.5708; // π/2=90°, 翅膀完全竖起折叠
             // 甲虫(isv=5): 前翅=鞘翅几乎不扇(仅张开), 后翅=膜翅正常扇
             bool isBeetle = (isv == 5);
             if(isBeetle && !isHind){
@@ -3148,7 +3150,7 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
         sizeMul = 0.29 * hs[hv]; // 缩小80% (原1.45)
     }
     if(type==16u){
-        // 昆虫mesh已归一化 X∈[-1,1] (同叶/瓣), sizeMul=1.0
+        // 昆虫: 每种variant有独立mesh, 不需要额外缩放
         sizeMul = 1.0;
     }
     if(isVol){

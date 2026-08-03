@@ -92,8 +92,11 @@ ParticleMesh generateVolumeBoxMeshSubdiv(int subdiv); // 高分辨率体积盒 (
 ParticleMesh generateUnitBoxMesh();
 
 // 昆虫模型: 身体 + 4个翅膀(可程序化扇动)
-// UV编码: u<1.0=翅膀(0=根部→1=翅尖), u∈[1,2)=身体, u∈[2,3)=后翅
-ParticleMesh generateInsectMesh();
+// variant: 0-9 对应10种昆虫, 每种生成独立mesh(不同身体比例/翅膀大小)
+// UV编码: u∈[0,1)=前翅, u∈[1,2)=后翅, u∈[2,3)=身体
+ParticleMesh generateInsectMesh(int variant = 0);
+// 每种昆虫variant的顶点数(统一), 用于VS偏移计算
+int getInsectVertsPerVariant();
 
 
 // ============================================================================

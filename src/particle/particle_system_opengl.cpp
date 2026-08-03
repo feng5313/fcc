@@ -543,6 +543,8 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
         info[i*4]   = meshOffsets_[i];
         info[i*4+1] = meshCounts_[i];
     }
+    // 昆虫type=16: .z = vertsPerVariant (VS中variant偏移)
+    info[16*4+2] = particles::getInsectVertsPerVariant();
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, meshInfoSSBO_);
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(info), info, GL_STATIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);

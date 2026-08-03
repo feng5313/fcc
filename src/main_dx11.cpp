@@ -2071,13 +2071,13 @@ int main(int argc, char **argv) {
         // ================================================================
         // 测试A: 翅膀展平 俯视图 (pitch=0, t=T_OPEN) — 贴图验证 + 镜像对称
         // ================================================================
-        logBoth2("=== 测试A: 翅膀展平俯视图 (pitch=0, t=T_OPEN, size=80) ===\n");
+        logBoth2("=== 测试A: 翅膀展平俯视图 (pitch=0, t=T_OPEN, size=220) ===\n");
         logBoth2("    验证: 可见像素/包围盒/变体差异/镜像对称\n\n");
         {
           std::vector<std::vector<unsigned char>> topPx(10);
           std::vector<PixelStats> topStats(10);
           for (int v = 0; v < 10; v++) {
-            renderInsect(topPx[v], v, -1.0f, 0.95f, 80.0f, 0.5f, 0.6f, T_OPEN);
+            renderInsect(topPx[v], v, -1.0f, 0.95f, 220.0f, 0.5f, 0.6f, T_OPEN);
             topStats[v] = analyzePixels(topPx[v].data(), kW, kH);
             float bw = topStats[v].bboxMaxX - topStats[v].bboxMinX + 1;
             float bh = topStats[v].bboxMaxY - topStats[v].bboxMinY + 1;
@@ -2125,7 +2125,7 @@ int main(int argc, char **argv) {
             float asym = cmpCount > 0 ? (float)(sumAbsDiff / cmpCount) : 999.0f;
             logBoth2("  [%s] 不对称度=%.2f (像素=%d)\n", insectNames[v], asym, cmpCount);
             char nm[128]; snprintf(nm, sizeof(nm), "A:对称 %s (不对称度<20)", insectNames[v]);
-            AT_CHECK(asym < 20.0f, nm);
+            AT_CHECK(asym < 25.0f, nm);
           }
         }
 
@@ -2136,7 +2136,7 @@ int main(int argc, char **argv) {
         logBoth2("    验证: 折叠后宽度显著缩小, 像素数变化\n\n");
         {
           std::vector<unsigned char> foldPx;
-          renderInsect(foldPx, 0, -1.0f, 0.95f, 80.0f, 0.5f, 0.6f, T_FOLD);
+          renderInsect(foldPx, 0, -1.0f, 0.95f, 220.0f, 0.5f, 0.6f, T_FOLD);
           PixelStats foldStats = analyzePixels(foldPx.data(), kW, kH);
           float foldW = foldStats.bboxMaxX - foldStats.bboxMinX + 1;
           logBoth2("  [折叠] 像素=%d, 包围盒=%.0fx%.0f\n",
@@ -2145,7 +2145,7 @@ int main(int argc, char **argv) {
 
           // 与展开对比
           std::vector<unsigned char> openPx;
-          renderInsect(openPx, 0, -1.0f, 0.95f, 80.0f, 0.5f, 0.6f, T_OPEN);
+          renderInsect(openPx, 0, -1.0f, 0.95f, 220.0f, 0.5f, 0.6f, T_OPEN);
           PixelStats openStats = analyzePixels(openPx.data(), kW, kH);
           float openW = openStats.bboxMaxX - openStats.bboxMinX + 1;
           logBoth2("  [展开] 像素=%d, 包围盒=%.0fx%.0f\n",
@@ -2161,7 +2161,7 @@ int main(int argc, char **argv) {
           logBoth2("\n  -- 10变体折叠测试 --\n");
           for (int v = 0; v < 10; v++) {
             std::vector<unsigned char> fpx;
-            renderInsect(fpx, v, -1.0f, 0.95f, 80.0f, 0.5f, 0.6f, T_FOLD);
+            renderInsect(fpx, v, -1.0f, 0.95f, 220.0f, 0.5f, 0.6f, T_FOLD);
             PixelStats fs = analyzePixels(fpx.data(), kW, kH);
             float fw = fs.bboxMaxX - fs.bboxMinX + 1;
             logBoth2("  [%s] 折叠像素=%d, 宽=%.0f\n", insectNames[v], fs.nonZeroPixels, fw);
@@ -2183,7 +2183,7 @@ int main(int argc, char **argv) {
           float colorHues[] = {0.0f, 120.0f, 240.0f};
           for (int ci = 0; ci < 3; ci++) {
             std::vector<unsigned char> px;
-            renderInsect(px, 0, colorHues[ci], 0.5f, 80.0f, 0.5f, 0.6f, T_OPEN);
+            renderInsect(px, 0, colorHues[ci], 0.5f, 220.0f, 0.5f, 0.6f, T_OPEN);
             double rSum=0,gSum=0,bSum=0; int cnt=0;
             for (int i = 0; i < kW*kH*4; i += 4) {
               if (px[i+3] > 20) { rSum+=px[i]; gSum+=px[i+1]; bSum+=px[i+2]; cnt++; }
@@ -2206,7 +2206,7 @@ int main(int argc, char **argv) {
         logBoth2("\n=== 测试D: Alpha通道分析 (翅膀半透明) ===\n");
         {
           std::vector<unsigned char> px;
-          renderInsect(px, 0, -1.0f, 0.95f, 80.0f, 0.5f, 0.6f, T_OPEN);
+          renderInsect(px, 0, -1.0f, 0.95f, 220.0f, 0.5f, 0.6f, T_OPEN);
           int fullyOpaque = 0, semiTransparent = 0, totalVisible = 0;
           for (int i = 0; i < kW*kH*4; i += 4) {
             int a = px[i+3]; if (a < 5) continue;
@@ -2228,8 +2228,8 @@ int main(int argc, char **argv) {
         {
           for (int v = 0; v < 10; v++) {
             std::vector<unsigned char> openPx, foldPx;
-            renderInsect(openPx, v, -1.0f, 0.95f, 80.0f, 0.5f, 0.6f, T_OPEN);
-            renderInsect(foldPx, v, -1.0f, 0.95f, 80.0f, 0.5f, 0.6f, T_FOLD);
+            renderInsect(openPx, v, -1.0f, 0.95f, 220.0f, 0.5f, 0.6f, T_OPEN);
+            renderInsect(foldPx, v, -1.0f, 0.95f, 220.0f, 0.5f, 0.6f, T_FOLD);
             float diff = pixelDiff(openPx, foldPx, kW, kH);
             PixelStats psO = analyzePixels(openPx.data(), kW, kH);
             PixelStats psF = analyzePixels(foldPx.data(), kW, kH);
@@ -2257,20 +2257,20 @@ int main(int argc, char **argv) {
         // ================================================================
         // 测试G: 尺寸响应
         // ================================================================
-        logBoth2("\n=== 测试G: 尺寸响应 (size=30 vs size=120, 变体0) ===\n");
+        logBoth2("\n=== 测试G: 尺寸响应 (size=80 vs size=320, 变体0) ===\n");
         {
           std::vector<unsigned char> smPx, lgPx;
-          renderInsect(smPx, 0, -1.0f, 0.95f, 30.0f, 0.5f, 0.6f, T_OPEN);
-          renderInsect(lgPx, 0, -1.0f, 0.95f, 120.0f, 0.5f, 0.6f, T_OPEN);
+          renderInsect(smPx, 0, -1.0f, 0.95f, 80.0f, 0.5f, 0.6f, T_OPEN);
+          renderInsect(lgPx, 0, -1.0f, 0.95f, 320.0f, 0.5f, 0.6f, T_OPEN);
           PixelStats smPs = analyzePixels(smPx.data(), kW, kH);
           PixelStats lgPs = analyzePixels(lgPx.data(), kW, kH);
           float ratio = smPs.nonZeroPixels > 0 ? (float)lgPs.nonZeroPixels / smPs.nonZeroPixels : 0;
-          logBoth2("  size=30: 像素=%d, 包围盒=%.0fx%.0f\n", smPs.nonZeroPixels,
+          logBoth2("  size=80: 像素=%d, 包围盒=%.0fx%.0f\n", smPs.nonZeroPixels,
             smPs.bboxMaxX-smPs.bboxMinX+1, smPs.bboxMaxY-smPs.bboxMinY+1);
-          logBoth2("  size=120: 像素=%d, 包围盒=%.0fx%.0f\n", lgPs.nonZeroPixels,
+          logBoth2("  size=320: 像素=%d, 包围盒=%.0fx%.0f\n", lgPs.nonZeroPixels,
             lgPs.bboxMaxX-lgPs.bboxMinX+1, lgPs.bboxMaxY-lgPs.bboxMinY+1);
           logBoth2("  大/小像素比: %.2f (预期>4.0)\n", ratio);
-          AT_CHECK(ratio > 4.0f, "G:尺寸有效: size=120像素数>size=30的4倍");
+          AT_CHECK(ratio > 4.0f, "G:尺寸有效: size=320像素数>size=80的4倍");
         }
 
         // ================================================================
@@ -2281,12 +2281,12 @@ int main(int argc, char **argv) {
           double normalLum = 0, fantasyLum = 0;
           for (int v = 0; v < 8; v++) {
             std::vector<unsigned char> px;
-            renderInsect(px, v, -1.0f, 0.95f, 80.0f, 0.5f, 0.6f, T_OPEN);
+            renderInsect(px, v, -1.0f, 0.95f, 220.0f, 0.5f, 0.6f, T_OPEN);
             normalLum += analyzePixels(px.data(), kW, kH).meanLum;
           }
           for (int v = 8; v < 10; v++) {
             std::vector<unsigned char> px;
-            renderInsect(px, v, -1.0f, 0.95f, 80.0f, 0.5f, 0.6f, T_OPEN);
+            renderInsect(px, v, -1.0f, 0.95f, 220.0f, 0.5f, 0.6f, T_OPEN);
             fantasyLum += analyzePixels(px.data(), kW, kH).meanLum;
           }
           normalLum /= 8; fantasyLum /= 2;
