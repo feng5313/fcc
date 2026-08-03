@@ -380,7 +380,7 @@ double s_simLastTime = 0.0;
 float s_subStepFrac = 0.0f; // waveSpeed>1 子步分数累加 (时间平均精确控速)
 static constexpr double kSimHz = 60.0;
 static constexpr double kSimDt = 1.0 / kSimHz;
-static constexpr float kMoveStrength = 0.01f;
+static constexpr float kMoveStrength = 0.02f;
 static constexpr float kClickStrength = 0.14f;
 
 float s_perspective = 0.0f;
