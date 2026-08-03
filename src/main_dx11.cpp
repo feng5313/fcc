@@ -2513,6 +2513,25 @@ int main(int argc, char **argv) {
         desktopWallpaperDisable();
         g_viewer.shouldExit = true;
       }
+      // 桌面 Clone 模式：定期持久化缩放/位移（进程被杀后能恢复）
+      if (desktopWallpaperIsActive() && g_config.desktopWallpaperMode == 2) {
+        static double s_lastViewSave = 0;
+        static float s_savedScale = -1, s_savedOX = 0, s_savedOY = 0;
+        if (curTime - s_lastViewSave > 1.0) {
+          if (g_viewer.scale != s_savedScale ||
+              g_viewer.offsetX != s_savedOX ||
+              g_viewer.offsetY != s_savedOY) {
+            g_config.desktopWallpaperScale = g_viewer.scale;
+            g_config.desktopWallpaperOffsetX = g_viewer.offsetX;
+            g_config.desktopWallpaperOffsetY = g_viewer.offsetY;
+            settingsSave();
+            s_savedScale = g_viewer.scale;
+            s_savedOX = g_viewer.offsetX;
+            s_savedOY = g_viewer.offsetY;
+          }
+          s_lastViewSave = curTime;
+        }
+      }
 #endif
 
       // 消费延迟导航请求（由plugin线程通过cb_navigate_file/cb_remove_file_from_list设置）

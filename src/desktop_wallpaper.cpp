@@ -217,7 +217,15 @@ static void persistConfig(bool enabled, const std::string& mediaPath,
   g_config.desktopWallpaperEnabled = enabled;
   g_config.desktopWallpaperPath = enabled ? mediaPath : std::string();
   g_config.desktopWallpaperMode = enabled ? mode : 0;
-  if (!enabled) {
+  if (enabled) {
+    // 保存当前 viewer 变换参数（Clone 模式恢复用）
+    g_config.desktopWallpaperScale = g_viewer.scale;
+    g_config.desktopWallpaperOffsetX = g_viewer.offsetX;
+    g_config.desktopWallpaperOffsetY = g_viewer.offsetY;
+  } else {
+    g_config.desktopWallpaperScale = 1.0f;
+    g_config.desktopWallpaperOffsetX = 0.0f;
+    g_config.desktopWallpaperOffsetY = 0.0f;
     g_config.desktopWallpaperPrevPath.clear();
     g_config.desktopWallpaperPrevStyle.clear();
     g_config.desktopWallpaperPrevTile.clear();
@@ -931,8 +939,18 @@ static void fitImageToScreen(DesktopWallpaperFitMode mode = DesktopWallpaperFitM
   auto& v = g_viewer;
   if (v.currentNaturalW <= 0 || v.currentNaturalH <= 0) return;
 
-  // Clone: 完全保留用户当前的缩放/偏移/旋转，不做任何修改
+  // Clone: 完全保留用户自定义的缩放/偏移/旋转
+  // 进程重启后从 config 恢复（进程内运行时保持当前值不变）
   if (mode == DesktopWallpaperFitMode::Clone) {
+    // 仅在值看起来像默认值时从 config 恢复（首次启动/重启恢复时）
+    // 运行中用户实时调整不会触发 fitImageToScreen(Clone)，所以直接恢复是安全的
+    v.scale = g_config.desktopWallpaperScale > 0.01f
+                  ? g_config.desktopWallpaperScale : 1.0f;
+    v.targetScale = v.scale;
+    v.offsetX = g_config.desktopWallpaperOffsetX;
+    v.offsetY = g_config.desktopWallpaperOffsetY;
+    v.targetOffsetX = v.offsetX;
+    v.targetOffsetY = v.offsetY;
     v.needsUpdate = true;
     return;
   }

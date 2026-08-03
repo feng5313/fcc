@@ -246,7 +246,11 @@ struct FccConfig {
   // Windows 桌面背景（fcc 桌面模式：进程受保护，登录后自动恢复）
   bool desktopWallpaperEnabled = false;
   std::string desktopWallpaperPath; // 设为背景时的媒体路径
-  int desktopWallpaperMode = 0;     // 0=Fit(适应), 1=Stretch(拉伸)
+  int desktopWallpaperMode = 0;     // 0=Fit(适应), 1=Stretch(拉伸), 2=Clone(克隆)
+  // Clone 模式下用户自定义的缩放/位移（进程重启后恢复）
+  float desktopWallpaperScale = 1.0f;
+  float desktopWallpaperOffsetX = 0.0f;
+  float desktopWallpaperOffsetY = 0.0f;
   // 启用前的系统壁纸（取消时恢复；勿存 TranscodedWallpaper / fcc 缓存）
   std::string desktopWallpaperPrevPath;
   std::string desktopWallpaperPrevStyle;

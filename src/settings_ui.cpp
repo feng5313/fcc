@@ -252,6 +252,9 @@ static json configToJson() {
   j["desktop_wallpaper"]["enabled"] = g_config.desktopWallpaperEnabled;
   j["desktop_wallpaper"]["path"] = g_config.desktopWallpaperPath;
   j["desktop_wallpaper"]["mode"] = g_config.desktopWallpaperMode;
+  j["desktop_wallpaper"]["scale"] = g_config.desktopWallpaperScale;
+  j["desktop_wallpaper"]["offset_x"] = g_config.desktopWallpaperOffsetX;
+  j["desktop_wallpaper"]["offset_y"] = g_config.desktopWallpaperOffsetY;
   j["desktop_wallpaper"]["prev_path"] = g_config.desktopWallpaperPrevPath;
   j["desktop_wallpaper"]["prev_style"] = g_config.desktopWallpaperPrevStyle;
   j["desktop_wallpaper"]["prev_tile"] = g_config.desktopWallpaperPrevTile;
@@ -516,6 +519,12 @@ static void jsonToConfig(const json &j) {
       get("desktop_wallpaper", "path", g_config.desktopWallpaperPath);
   g_config.desktopWallpaperMode =
       get("desktop_wallpaper", "mode", g_config.desktopWallpaperMode);
+  g_config.desktopWallpaperScale =
+      get("desktop_wallpaper", "scale", g_config.desktopWallpaperScale);
+  g_config.desktopWallpaperOffsetX =
+      get("desktop_wallpaper", "offset_x", g_config.desktopWallpaperOffsetX);
+  g_config.desktopWallpaperOffsetY =
+      get("desktop_wallpaper", "offset_y", g_config.desktopWallpaperOffsetY);
   g_config.desktopWallpaperPrevPath =
       get("desktop_wallpaper", "prev_path", g_config.desktopWallpaperPrevPath);
   g_config.desktopWallpaperPrevStyle =
