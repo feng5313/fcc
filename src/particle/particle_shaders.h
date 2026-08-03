@@ -398,6 +398,43 @@ void main(){
     }
     pos.xy += uFrameParams.zw;
 
+    // === 昆虫: 3D飞行物理 ===
+    // 1. 朝向运动方向旋转(billboard roll跟随速度方向)
+    // 2. 翅膀扇动升力(周期性Y方向加速度)
+    // 3. 蜿蜒飞行轨迹(3D wander)
+    if(type==16u){
+        float speedXY = length(vel.xy);
+        // 朝向运动方向: roll = atan2(vel.x, -vel.y) 即运动方向角度
+        if(speedXY > 5.0){
+            float targetRoll = atan(vel.x, -vel.y);
+            // 平滑插值到目标朝向
+            float dRoll = targetRoll - roll;
+            // 归一化到[-π, π]
+            dRoll = mod(dRoll + 3.14159265, 6.2831853) - 3.14159265;
+            rollVel += dRoll * 8.0 * dt;
+            rollVel *= 0.82; // 强阻尼, 快速对齐
+        }
+        // 翅膀扇动升力: 周期性垂直推力 (模拟翅膀拍打空气)
+        float wingFreq = 14.0; // 固定升力频率 (vfxA仅控制渲染侧扇动)
+        float flapPhase = fract(seed * 0.013) * 6.2832;
+        float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 60.0 * massInv;
+        accel.y += flapLift;
+        // 蜿蜒飞行: 3D wander (与飘移不同的独立轨迹)
+        vec3 wanderDir = vec3(
+            perlin3D(vec3(seed*0.1, time*0.7, 0.0) + noiseOffset*0.005),
+            perlin3D(vec3(seed*0.1, time*0.5, 50.0) + noiseOffset*0.005),
+            perlin3D(vec3(seed*0.1, time*0.6, 100.0) + noiseOffset*0.005) * 0.7
+        );
+        accel += wanderDir * 200.0 * massInv;
+        // pitch: 随飞行方向上下俯仰
+        pitchVel += sin(time * 1.5 + seed*7.0) * 15.0 * dt;
+        pitchVel *= 0.85;
+        // 限制速度上限 (昆虫不会无限加速)
+        float maxSpeed = 250.0;
+        float sp = length(vel);
+        if(sp > maxSpeed){ vel *= maxSpeed / sp; }
+    }
+
     // ================================================================
     // 旋转力矩 (v4: 大幅增强随机性和混乱度)
     // 加入随机方向突变: 每粒子不同频率+相位的噪声力矩
