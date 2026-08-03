@@ -1843,14 +1843,36 @@ void ParticleUI::applyEmitterPose(const ParticleSettings& s, EmitterConfig& e) c
     const bool volInside = (t == (int)ParticleType::Fire ||
                             t == (int)ParticleType::Steam ||
                             t == (int)ParticleType::Smoke);
+    // 逆风侧发射域扩展: 风力把粒子吹向顺风侧, 导致逆风侧粒子稀少。
+    // 在逆风方向延伸发射域(图外), 使粒子从逆风侧图外生成再被风吹入画面。
+    // 仅对非体积类 + 有确定风向(windDirection>=1)时生效。
+    // 扩展量 ∝ 风感度: wf=0 不扩展, wf=15(满) 扩展 0.30
+    float upShiftX = 0.0f, upShiftY = 0.0f; // 中心偏移 (向逆风方向)
+    float upSizeX = 0.0f, upSizeY = 0.0f;   // 尺寸增加
+    if (!volInside && s.windDirection >= 0.5f) {
+        float wf = std::clamp(s.paramWindFactor, 0.0f, 15.0f);
+        if (wf > 0.01f) {
+            float windAngleDeg = (3.0f - s.windDirection) * 30.0f;
+            float windRad = windAngleDeg * 3.14159265f / 180.0f;
+            float wdx = cosf(windRad), wdy = sinf(windRad);
+            // wf 范围 0~15, 归一化到 0~1, 扩展系数 0.30×(wf/15)
+            float f = 0.30f * (wf / 15.0f);
+            // shift = -windDir * dim * f * 0.5: 向逆风方向偏移半个扩展量
+            upShiftX = -wdx * sw * f * 0.5f;
+            upShiftY = -wdy * sh * f * 0.5f;
+            // size += |windDir| * dim * f: 总尺寸增加扩展量
+            upSizeX = fabsf(wdx) * sw * f;
+            upSizeY = fabsf(wdy) * sh * f;
+        }
+    }
     switch (s.emitPositionMode) {
-        case 0: // 全图
-            e.posX = ox; e.posY = oy; e.posZ = 0;
-            e.sizeX = sw * 0.8f; e.sizeY = sh * 0.8f; e.sizeZ = 200;
+        case 0: // 全图 — X/Y 双向逆风扩展
+            e.posX = ox + upShiftX; e.posY = oy + upShiftY; e.posZ = 0;
+            e.sizeX = sw * 0.8f + upSizeX; e.sizeY = sh * 0.8f + upSizeY; e.sizeZ = 200;
             break;
-        case 1: { // 顶部
-            e.posX = ox; e.posZ = 0;
-            e.sizeX = sw; e.sizeZ = 200;
+        case 1: { // 顶部 — X 方向逆风扩展 (Y 已在顶部边缘)
+            e.posX = ox + upShiftX; e.posZ = 0;
+            e.sizeX = sw + upSizeX; e.sizeZ = 200;
             if (volInside) {
                 // 内侧顶带: 整条发射域在图片内 (再内收一点给大团体积留边)
                 float bandH = sh * 0.18f;
@@ -1864,9 +1886,9 @@ void ParticleUI::applyEmitterPose(const ParticleSettings& s, EmitterConfig& e) c
             }
             break;
         }
-        case 2: { // 底部
-            e.posX = ox; e.posZ = 0;
-            e.sizeX = sw; e.sizeZ = 200;
+        case 2: { // 底部 — X 方向逆风扩展 (Y 已在底部边缘)
+            e.posX = ox + upShiftX; e.posZ = 0;
+            e.sizeX = sw + upSizeX; e.sizeZ = 200;
             if (volInside) {
                 float bandH = sh * 0.18f;
                 float inset = bandH * 0.5f + sh * 0.04f;
