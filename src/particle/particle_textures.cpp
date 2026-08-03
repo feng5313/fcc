@@ -108,6 +108,34 @@ const VariantName g_fireworkNames[10] = {
     {u8"黄闪半球","YellowHemi"}      // 9 seed1
 };
 
+const VariantName g_insectNames[10] = {
+    {u8"闪蝶","Morpho"},        // 0 大闪蝶 — 金属蓝
+    {u8"凤蝶","Swallowtail"},   // 1 凤蝶 — 黑底黄纹+尾突
+    {u8"粉蝶","Cabbage"},       // 2 粉蝶 — 白/淡黄
+    {u8"斑蝶","Monarch"},       // 3 斑蝶 — 橙底黑脉
+    {u8"蜜蜂","Honeybee"},      // 4 蜜蜂 — 棕黄条纹
+    {u8"甲虫","Beetle"},        // 5 甲虫 — 金属鞘翅
+    {u8"蜻蜓","Dragonfly"},     // 6 蜻蜓 — 透明长翅
+    {u8"豆娘","Damselfly"},     // 7 豆娘 — 细窄折叠翅
+    {u8"炫彩蝶","GlowWing"},    // 8 虚幻: 炫彩发光蝶
+    {u8"小精灵","Pixie"}        // 9 虚幻: 小精灵 + 发光粉末
+};
+
+void getInsectClassicColor(int variantIndex, float& hue, float& sat, float& lit) {
+    switch (variantIndex) {
+        case 0:  hue=205.0f; sat=0.85f; lit=0.55f; break; // 闪蝶 金属蓝
+        case 1:  hue=48.0f;  sat=0.90f; lit=0.50f; break; // 凤蝶 黑底黄纹
+        case 2:  hue=55.0f;  sat=0.25f; lit=0.90f; break; // 粉蝶 白/淡黄
+        case 3:  hue=28.0f;  sat=0.85f; lit=0.55f; break; // 斑蝶 橙底
+        case 4:  hue=42.0f;  sat=0.80f; lit=0.48f; break; // 蜜蜂 棕黄
+        case 5:  hue=160.0f; sat=0.60f; lit=0.35f; break; // 甲虫 金属绿
+        case 6:  hue=190.0f; sat=0.30f; lit=0.70f; break; // 蜻蜓 淡蓝透明
+        case 7:  hue=170.0f; sat=0.35f; lit=0.60f; break; // 豆娘 青绿
+        case 8:  hue=280.0f; sat=0.90f; lit=0.60f; break; // 炫彩发光蝶
+        default: hue=320.0f; sat=0.85f; lit=0.70f; break; // 小精灵 粉紫
+    }
+}
+
 // 宽/长 — 对照真实花瓣: 玉兰窄卵≈0.42, 腊梅圆卵≈0.82, 彼岸花极窄等
 static const float kPetalAspect[12] = {
     1.05f, // 0 玫瑰 — 宽扇近方
@@ -310,6 +338,7 @@ static void initSlotDims() {
     s_slotDims[TEX_FROST] = {256, 256};
     s_slotDims[TEX_CRACK] = {256, 256};
     s_slotDims[TEX_PERLIN] = {256, 256};
+    for (int i = 0; i < TEX_INSECT_COUNT; i++) s_slotDims[TEX_INSECT_BASE + i] = {256, 256};
 }
 
 void ParticleTextureManager::computeLayout() {
@@ -438,6 +467,10 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     case TEX_FROST: { ptex::FrostedGlassParams fp; fp.width=256; fp.height=256; out=ptex::generateFrostedGlass(fp); return; }
     case TEX_CRACK: { ptex::CrackParams cp; cp.width=256; cp.height=256; out=ptex::generateCrack(cp); return; }
     case TEX_PERLIN: out=ptex::generatePerlin(256,256,baseSeed,4.0f,5); return;
+    }
+    // === 10种昆虫 (148-157) ===
+    if (slot >= TEX_INSECT_BASE && slot < TEX_INSECT_BASE + TEX_INSECT_COUNT) {
+        out = ptex::generateInsectVariant(slot - TEX_INSECT_BASE, baseSeed); return;
     }
 }
 
@@ -712,6 +745,8 @@ void ParticleTextureManager::generateAll() {
     { ptex::FrostedGlassParams fp; fp.width=256; fp.height=256; textures[TEX_FROST]=ptex::generateFrostedGlass(fp); }
     { ptex::CrackParams cp; cp.width=256; cp.height=256; textures[TEX_CRACK]=ptex::generateCrack(cp); }
     textures[TEX_PERLIN]=ptex::generatePerlin(256,256,42,4.0f,5);
+    // === 10种昆虫 (TEX_INSECT_BASE) ===
+    for(int i=0;i<TEX_INSECT_COUNT;i++) textures[TEX_INSECT_BASE+i]=ptex::generateInsectVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: all textures generated, building atlas...\n"); fflush(stderr);
 
     // 构建2D图集

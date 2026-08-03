@@ -702,6 +702,128 @@ ParticleMesh generateVolumeBoxMeshSubdiv(int subdiv) {
     return m;
 }
 
+// ============================================================================
+// 昆虫模型: 身体 + 4个翅膀
+// UV编码方案 (在VS中解码):
+//   u ∈ [0.0, 0.5): 前翅左  (v: 0=根部→1=翅尖)
+//   u ∈ [0.5, 1.0): 前翅右
+//   u ∈ [1.0, 1.5): 后翅左
+//   u ∈ [1.5, 2.0): 后翅右
+//   u ∈ [2.0, 2.5): 身体
+// VS根据 u 所在区间对翅膀顶点施加扇动旋转 (绕身体Y轴折叠/展开)
+// 翅膀法线指向 +Z (翅膀在 XY 平面上展开, 扇动时绕根部旋转改变 Z)
+// ============================================================================
+ParticleMesh generateInsectMesh() {
+    ParticleMesh m;
+    // 身体: 沿 Y 轴的细长椭圆 (头在上, 腹在下)
+    // 归一化: 身体长 0.3, 宽 0.06
+    const float bodyHalfLen = 0.15f;
+    const float bodyHalfWid = 0.03f;
+    const int bodySegX = 4, bodySegY = 10;
+
+    auto addQuad = [&](float x0,float y0,float z0, float u0,float v0,
+                       float x1,float y1,float z1, float u1,float v1,
+                       float x2,float y2,float z2, float u2,float v2,
+                       float x3,float y3,float z3, float u3,float v3,
+                       float nx, float ny, float nz) {
+        uint16_t base = (uint16_t)m.vertices.size();
+        m.vertices.push_back({x0,y0,z0, u0,v0, nx,ny,nz});
+        m.vertices.push_back({x1,y1,z1, u1,v1, nx,ny,nz});
+        m.vertices.push_back({x2,y2,z2, u2,v2, nx,ny,nz});
+        m.vertices.push_back({x3,y3,z3, u3,v3, nx,ny,nz});
+        pushTri(m.indices, base, base+1, base+2);
+        pushTri(m.indices, base, base+2, base+3);
+    };
+
+    // === 身体 (双面面片, 带厚度) ===
+    for (int j = 0; j < bodySegY; j++) {
+        for (int i = 0; i < bodySegX; i++) {
+            float u0 = (float)i / bodySegX, u1 = (float)(i+1) / bodySegX;
+            float v0 = (float)j / bodySegY, v1 = (float)(j+1) / bodySegY;
+            // 身体轮廓: 椭圆截面
+            float by0 = (v0 - 0.5f) * 2 * bodyHalfLen;
+            float by1 = (v1 - 0.5f) * 2 * bodyHalfLen;
+            float bx0l = -sinf(u0 * 3.14159f) * bodyHalfWid;
+            float bx0r = sinf(u0 * 3.14159f) * bodyHalfWid;
+            float bx1l = -sinf(u1 * 3.14159f) * bodyHalfWid;
+            float bx1r = sinf(u1 * 3.14159f) * bodyHalfWid;
+            float bz0 = cosf(u0 * 3.14159f) * bodyHalfWid * 0.6f;
+            float bz1 = cosf(u1 * 3.14159f) * bodyHalfWid * 0.6f;
+            // 身体宽度沿Y变化: 头尾细中间粗
+            float widMul0 = sinf(v0 * 3.14159f) * 0.8f + 0.2f;
+            float widMul1 = sinf(v1 * 3.14159f) * 0.8f + 0.2f;
+            // UV tag for body = 2.0 + u (VS识别 u>=2.0 为身体)
+            addQuad(
+                bx0l*widMul0, by0, bz0*widMul0, 2.0f+u0, v0,
+                bx1l*widMul1, by1, bz1*widMul1, 2.0f+u1, v1,
+                bx1r*widMul1, by1, bz1*widMul1, 2.0f+u1, v1,
+                bx0r*widMul0, by0, bz0*widMul0, 2.0f+u0, v0,
+                0, 0, 1
+            );
+        }
+    }
+
+    // === 翅膀: 4片 (前左/前右/后左/后右) ===
+    // 翅膀是平展面片, 根部在身体两侧
+    const int wingSubX = 6, wingSubY = 5;
+    const float foreWingLen = 0.38f;   // 前翅长度
+    const float foreWingWid = 0.14f;   // 前翅宽度
+    const float hindWingLen = 0.28f;   // 后翅长度
+    const float hindWingWid = 0.11f;   // 后翅宽度
+    const float foreRootY = 0.03f;     // 前翅根部Y偏移 (身体上1/3处)
+    const float hindRootY = -0.04f;    // 后翅根部Y偏移 (身体下1/3处)
+
+    auto addWingQuad = [&](float rootX, float rootY, float len, float wid,
+                           float dirX, int subX, int subY, float uvBase) {
+        // dirX: +1=右翅, -1=左翅
+        for (int j = 0; j < subY; j++) {
+            for (int i = 0; i < subX; i++) {
+                float t0 = (float)i / subX, t1 = (float)(i+1) / subX;
+                float s0 = (float)j / subY, s1 = (float)(j+1) / subY;
+                // 翅膀轮廓: 根部宽, 翅尖收窄
+                float prof0 = sinf(t0 * 3.14159f) * (1 - t0 * 0.2f);
+                float prof1 = sinf(t1 * 3.14159f) * (1 - t1 * 0.2f);
+                float halfW0 = prof0 * wid * 0.5f;
+                float halfW1 = prof1 * wid * 0.5f;
+                // 翅膀沿X展开 (从根部向外)
+                float x0 = rootX + dirX * t0 * len;
+                float x1 = rootX + dirX * t1 * len;
+                // 翅膀Y范围 (中心=rootY + s*wid偏移)
+                float y0l = rootY + s0 * wid * 0.3f - halfW0;
+                float y0r = rootY + s0 * wid * 0.3f + halfW0;
+                float y1l = rootY + s1 * wid * 0.3f - halfW1;
+                float y1r = rootY + s1 * wid * 0.3f + halfW1;
+                // UV: u = uvBase + t (0~1=翅根→翅尖), v = s
+                addQuad(
+                    x0, y0l, 0, uvBase + t0 * 0.5f, 0,
+                    x1, y1l, 0, uvBase + t1 * 0.5f, 1,
+                    x1, y1r, 0, uvBase + t1 * 0.5f, 1,
+                    x0, y0r, 0, uvBase + t0 * 0.5f, 0,
+                    0, 0, 1
+                );
+                // 背面 (法线反向, 双面可见)
+                addQuad(
+                    x0, y0r, 0, uvBase + t0 * 0.5f, 0,
+                    x1, y1r, 0, uvBase + t1 * 0.5f, 1,
+                    x1, y1l, 0, uvBase + t1 * 0.5f, 1,
+                    x0, y0l, 0, uvBase + t0 * 0.5f, 0,
+                    0, 0, -1
+                );
+            }
+        }
+    };
+
+    // 前翅左 (uvBase=0.0), 前翅右 (uvBase=0.5)
+    addWingQuad(0, foreRootY, foreWingLen, foreWingWid, -1, wingSubX, wingSubY, 0.0f);
+    addWingQuad(0, foreRootY, foreWingLen, foreWingWid, +1, wingSubX, wingSubY, 0.5f);
+    // 后翅左 (uvBase=1.0), 后翅右 (uvBase=1.5)
+    addWingQuad(0, hindRootY, hindWingLen, hindWingWid, -1, wingSubX, wingSubY, 1.0f);
+    addWingQuad(0, hindRootY, hindWingLen, hindWingWid, +1, wingSubX, wingSubY, 1.5f);
+
+    m.textureIndex = 0; // 纹理由 texIdx 选择
+    return m;
+}
+
 bool ParticleMeshLibrary::init() {
     meshes.resize((int)ParticleType::Count);
     // 叶/瓣/纸: 实体 mesh; 天气/体积: 仅体积包围盒代理 (raymarch, 非实体)
@@ -721,6 +843,8 @@ bool ParticleMeshLibrary::init() {
     meshes[11] = volBox; // Steam/fog/cloud volume
     meshes[12] = volBox; // Smoke volume
     // Splash(14)/Ripple(15): 已删除独立体积; 全图水波走 jquery.ripples 高度场
+    // Insect(16): 程序化昆虫模型 (身体+4翅膀, VS驱动翅膀扇动)
+    meshes[16] = generateInsectMesh();
     return true;
 }
 

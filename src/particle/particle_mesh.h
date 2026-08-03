@@ -91,6 +91,10 @@ ParticleMesh generateVolumeBoxMeshSubdiv(int subdiv); // 高分辨率体积盒 (
 // 体积步进包围盒 (非造型)
 ParticleMesh generateUnitBoxMesh();
 
+// 昆虫模型: 身体 + 4个翅膀(可程序化扇动)
+// UV编码: u<1.0=翅膀(0=根部→1=翅尖), u∈[1,2)=身体, u∈[2,3)=后翅
+ParticleMesh generateInsectMesh();
+
 
 // ============================================================================
 // 模型库: 所有粒子类型的3D模型

@@ -238,6 +238,19 @@ TypeParams getDefaultParams(ParticleType type) {
             p.turbulenceFactor = 0.0f;
             p.textureIndex = TEX_RAIN_BASE;
             break;
+        case ParticleType::Insect:
+            p.windFactor = 0.35f;     // 类似萤火虫
+            p.sizeBase = 20.0f;       // 昆虫视觉大小
+            p.sizeVariance = 6.0f;
+            p.lifeBase = 30.0f;       // 长寿命 (飞舞)
+            p.lifeVariance = 10.0f;
+            p.speedBase = 80.0f;
+            p.speedVariance = 40.0f;
+            p.rotationSpeed = 0.0f;
+            p.glowIntensity = 1.0f;   // 发光 (虚幻种类)
+            p.turbulenceFactor = 2.0f; // 飞舞湍流
+            p.textureIndex = TEX_INSECT_BASE;
+            break;
         default:
             break;
     }
@@ -266,6 +279,7 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::Firework:  return 5.0f;   // 用户指定默认质量5
         case ParticleType::Splash:    return 0.0f;   // 贴地飞溅
         case ParticleType::Ripple:    return 0.0f;   // 贴地涟漪
+        case ParticleType::Insect:    return 0.0f;   // 漂浮飞舞 (同萤火虫)
         default:                      return 1.0f;
     }
 }

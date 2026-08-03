@@ -63,7 +63,12 @@ static constexpr int TEX_FROST   = 145;
 static constexpr int TEX_CRACK   = 146;
 static constexpr int TEX_PERLIN  = 147;
 
-static constexpr int TEX_COUNT   = 148;
+// 昆虫变体 (148-157): 10种
+static constexpr int TEX_INSECT_BASE = 148;
+static constexpr int TEX_INSECT_COUNT = 10;
+// 0=闪蝶 1=凤蝶 2=粉蝶 3=斑蝶 4=蜜蜂 5=甲虫 6=蜻蜓 7=豆娘 8=炫彩发光蝶 9=小精灵
+
+static constexpr int TEX_COUNT   = 158;
 
 // 真实植物名称表 (用于UI显示和测试)
 struct VariantName { const char* cn; const char* en; };
@@ -76,6 +81,7 @@ extern const VariantName g_hailNames[10];
 extern const VariantName g_lightningNames[10];
 extern const VariantName g_fireNames[10];
 extern const VariantName g_fireworkNames[10];
+extern const VariantName g_insectNames[10];
 
 // 花瓣变体: 宽/长比 + 相对真实大小倍率 (基准≈茉莉)
 float getPetalAspect(int variantIndex);   // 0..11
@@ -84,6 +90,7 @@ void getPetalClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 void getSteamClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 void getSmokeClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 void getFireworkClassicColor(int variantIndex, float& hue, float& sat, float& lit);
+void getInsectClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 // 非树叶/花瓣: 各粒子类型经典默认色 (树叶/花瓣请用各自路径)
 void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& lit);
 

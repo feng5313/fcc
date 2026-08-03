@@ -4,7 +4,8 @@
 #include "particle_ui.h"
 #include "particle_collision.h"
 #include "particle_mesh.h"
-#include "viewer.h"  // g_viewer
+#include "viewer.h"  // g_viewer (lastMouseX/Y, lmbWasDown)
+#include "platform_win32.h"  // g_hwnd
 #include "curve.h"   // OverlayState / imageParticles
 #include "texture_cache.h" // g_pixelCache
 #include "image_decoder.h" // PixelData
@@ -317,6 +318,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             case ParticleType::Smoke:     g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
             case ParticleType::Firework:  g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
             case ParticleType::Ripple:    g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
+            case ParticleType::Insect:    g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT); break;
             default: break;
         }
     }
@@ -427,11 +429,17 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             particleCount_ = 1; paramEmitRate_ = 12.0f; emitPositionMode_ = 0;
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
+        case ParticleType::Insect:
+            particleCount_ = 80; paramEmitRate_ = 20.0f;
+            emitPositionMode_ = 0; // 全屏
+            paramHue_ = -1.0f; // 随机模型用贴图色
+            break;
         default:
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
     }
-    if (typeIdx != (int)ParticleType::Leaf && typeIdx != (int)ParticleType::Petal)
+    if (typeIdx != (int)ParticleType::Leaf && typeIdx != (int)ParticleType::Petal &&
+        typeIdx != (int)ParticleType::Insect)
         getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
 
     currentPreset_ = -1;
@@ -672,6 +680,38 @@ void ParticleUI::updateAndRender(float dt) {
         env.breezeWindY = -wy;
     }
 
+    // 昆虫鼠标交互: 使用 g_viewer 的鼠标坐标 (Win32 GetCursorPos, 已含平台偏移)
+    {
+        // 粒子世界坐标: 原点=屏幕中心, Y向上
+        float mx = (float)g_viewer.lastMouseX;
+        float my = (float)g_viewer.lastMouseY;
+        env.mouseWorldX = mx - screenW_ * 0.5f;
+        env.mouseWorldY = screenH_ * 0.5f - my;
+        // 鼠标在窗口内: 检查坐标是否在屏幕范围内
+        env.mouseInside = (mx >= 0.0f && my >= 0.0f && mx < (float)screenW_ && my < (float)screenH_);
+        // 吸引强度
+        env.attractStrength = mouseAttract_;
+        // 鼠标左键点击 (rising edge) → 散开冲量
+        bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        if (lmbDown && !lmbWasDown_) {
+            scatterImpulse_ = 1.0f;
+        }
+        lmbWasDown_ = lmbDown;
+        // 声浪低音冲击 → 散开冲量 (声浪力值超过阈值时触发)
+        if (isDirectWindActive()) {
+            float airwaveMag = std::sqrt(getDirectWindForceX() * getDirectWindForceX() +
+                                         getDirectWindForceY() * getDirectWindForceY());
+            // 声浪冲击阈值映射: 力值 > 0.5 → 产生散开冲量, 力值越大冲量越强
+            if (airwaveMag > 0.5f) {
+                float impulse = std::min(1.0f, (airwaveMag - 0.5f) * 2.0f);
+                scatterImpulse_ = std::max(scatterImpulse_, impulse);
+            }
+        }
+        env.scatterImpulse = std::max(env.scatterImpulse, scatterImpulse_);
+        scatterImpulse_ *= 0.85f; // UI侧衰减
+        if (scatterImpulse_ < 0.01f) scatterImpulse_ = 0.0f;
+    }
+
     g_particleSystem->update(dt);
 
     // ImageArea FBO 已裁到图片, 无需再 scissor
@@ -802,7 +842,8 @@ void ParticleUI::renderUI() {
         const char* singleTypeNames[] = {
             _(u8"落叶"),_(u8"花瓣"),_(u8"蒲公英"),_(u8"纸片"),_(u8"火星"),_(u8"萤火虫"),
             _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"云雾"),_(u8"烟雾"),_(u8"烟花"),
-            _(u8"水波"),_(u8"水波") // 14=旧水花槽已合并为全图水波
+            _(u8"水波"),_(u8"水波"), // 14=旧水花槽已合并为全图水波
+            _(u8"昆虫") // 16
         };
         // 生成slot名称: 预设用预设名, 单粒子类型用类型名
         auto getSlotName = [&](int idx) -> std::string {
@@ -1014,7 +1055,8 @@ void ParticleUI::renderUI() {
     const char* typeNames[] = {
         _(u8"落叶"),_(u8"花瓣"),_(u8"蒲公英"),_(u8"纸片"),_(u8"火星"),_(u8"萤火虫"),
         _(u8"雪花"),_(u8"雨"),_(u8"冰雹"),_(u8"闪电"),_(u8"火焰"),_(u8"云雾"),_(u8"烟雾"),_(u8"烟花"),
-        _(u8"水花"),_(u8"水波") // 14 不显示; 15=全图水波
+        _(u8"水花"),_(u8"水波"), // 14 不显示; 15=全图水波
+        _(u8"昆虫") // 16
     };
     int typeBtnCol = 0;
     for (int i = 0; i < (int)ParticleType::Count; i++) {
@@ -1149,6 +1191,11 @@ void ParticleUI::renderUI() {
                     variantCount = 10; baseLabel = _(u8"随机");
                     break;
                 }
+                case ParticleType::Insect: {
+                    for (int i = 0; i < 10; i++) variantNames[i] = _(g_insectNames[i].cn);
+                    variantCount = 10; baseLabel = _(u8"随机");
+                    break;
+                }
                 default: {
                     const char* defaultNames[] = {
                         _(u8"变体1"),_(u8"变体2"),_(u8"变体3"),_(u8"变体4"),_(u8"变体5"),
@@ -1186,6 +1233,10 @@ void ParticleUI::renderUI() {
                         }
                         case ParticleType::Firework: {
                             getFireworkClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_, paramLightness_);
+                            break;
+                        }
+                        case ParticleType::Insect: {
+                            getInsectClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_, paramLightness_);
                             break;
                         }
                         default:
@@ -1279,7 +1330,8 @@ void ParticleUI::renderUI() {
                             pt == ParticleType::Fire || pt == ParticleType::Firework ||
                             pt == ParticleType::Steam || pt == ParticleType::Smoke ||
                             pt == ParticleType::Ripple ||
-                            pt == ParticleType::Firefly);
+                            pt == ParticleType::Firefly ||
+                            pt == ParticleType::Insect);
             if (showVfx) {
                 ImGui::Separator();
                 ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.8f, 1), _(u8"特效参数"));
@@ -1290,6 +1342,24 @@ void ParticleUI::renderUI() {
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s", _(u8"1=原速, 2=默认(×2), 最大10"));
                     vfxA_ = std::clamp(vfxA_, 0.0f, 10.0f);
+                } else if (pt == ParticleType::Insect) {
+                    ImGui::SliderFloat(TI(u8"翅膀频率", "##wingfreq").c_str(), &vfxA_, 0.0f, 2.0f, "%.2f");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", _(u8"0.5=慢速扇翅, 1=默认, 2=高速扇翅"));
+                    vfxA_ = std::clamp(vfxA_, 0.0f, 2.0f);
+                    ImGui::SliderFloat(TI(u8"发光强度", "##insectglow").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", _(u8"虚幻种类(炫彩蝶/小精灵)自发光强度"));
+                    vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
+                    ImGui::SliderFloat(TI(u8"鼠标吸引", "##attract").c_str(), &mouseAttract_, -1.0f, 1.0f, "%.2f");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", _(u8"负值驱散, 正值吸引, 0=无效果. 默认0.5"));
+                    mouseAttract_ = std::clamp(mouseAttract_, -1.0f, 1.0f);
+                    if (ImGui::Button(_(u8"散开!###scatter"))) {
+                        scatterImpulse_ = 1.0f;
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", _(u8"模拟鼠标点击: 昆虫快速散开 (声浪低音也会触发)"));
                 } else if (pt == ParticleType::Lightning) {
                     // 与 fl.html 分形闪电参数对齐
                     ImGui::SliderFloat(TI(u8"分支概率", "##ltBranch").c_str(), &vfxC_, 0.0f, 1.0f, "%.2f");
@@ -2010,6 +2080,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
             case ParticleType::Smoke:     g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
             case ParticleType::Firework:  g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
             case ParticleType::Ripple:    g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
+            case ParticleType::Insect:    g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT); break;
             default: break;
         }
     }
@@ -2121,6 +2192,17 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
             e.speedOverride = std::clamp(e.speedOverride, 200.0f, 900.0f);
             if (e.massOverride < -900.0f) e.massOverride = 5.0f;
             e.coneAngle = 18.0f;
+        } else if (t == 16) {
+            // 昆虫: 飞行3D mesh粒子, 生命周期长, 尺寸中等
+            e.maxParticles = std::clamp(e.maxParticles, 10, 300);
+            e.emitRate = std::clamp(e.emitRate, 1.0f, 80.0f);
+            if (e.sizeOverride <= 0.0f) e.sizeOverride = 20.0f;
+            e.sizeOverride = std::clamp(e.sizeOverride, 8.0f, 60.0f);
+            if (e.lifeOverride <= 0.0f) e.lifeOverride = 30.0f;
+            e.lifeOverride = std::clamp(e.lifeOverride, 10.0f, 120.0f);
+            e.massOverride = 0.0f; // 悬浮 (gravity=0)
+            e.dirY = 0.0f; // 水平飞行
+            if (e.textureIndex < 0) e.textureIndex = 0; // 默认第一个变体(闪蝶)
         } else {
             // 其他粒子: 发射率上限 100/秒
             e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
@@ -2918,6 +3000,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         case 12: g_particleTextures->ensureSlotsSync(TEX_SMOKE_BASE, 10); break;
         case 13: g_particleTextures->ensureSlotsSync(TEX_FW_BASE, 10); break;
         case 14: case 15: g_particleTextures->ensureSlotsSync(TEX_RAIN_BASE, 10); break;
+        case 16: g_particleTextures->ensureSlotsSync(TEX_INSECT_BASE, TEX_INSECT_COUNT); break;
     }
     g_particleTextures->flushPendingUploads();
     // 必须刷新 atlas UV 到粒子系统, 否则新槽位采样错误

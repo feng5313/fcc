@@ -47,10 +47,11 @@ layout(std140) uniform Env {
     vec4 uWindBase, uWindParams, uGround, uBoundsMin, uBoundsMax, uFrameParams;
     vec4 uCollision;
     vec4 uCollision2;
-    vec4 uTypePhysics[16];
-    vec4 uTypeMass[4]; // per-type mass: uTypeMass[type/4][type%4], 0=极轻(高阻力悬浮)
-    vec4 uTypeBuoyancy[4]; // per-type buoyancy: 正=上升(px/s²)
+    vec4 uTypePhysics[17];
+    vec4 uTypeMass[5]; // per-type mass: uTypeMass[type/4][type%4], 0=极轻(高阻力悬浮)
+    vec4 uTypeBuoyancy[5]; // per-type buoyancy: 正=上升(px/s²)
     vec4 uBreezeWind; // 微风/声浪风力 xyz (与面板风分离; 雨/云雾免疫)
+    vec4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
 };
 
 // 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
@@ -170,7 +171,7 @@ void main(){
     }
 
     // === 类型物理参数 ===
-    vec4 tp = uTypePhysics[min(type, 15u)];
+    vec4 tp = uTypePhysics[min(type, 16u)];
     float gravity = tp.x;       // 980 px/s² (统一常量, CPU端 9.8×100)
     float typeBounce = tp.y;    // 类型反弹系数 (冰雹等); 烟花复用=曳尾密度
     float windFactor = tp.z;
@@ -192,6 +193,10 @@ void main(){
         windFactor = 0.0;
         turbFactor *= 0.15;
     }
+    // 昆虫: 漂浮飞行 (mass=0 → 无重力, 自由飞舞)
+    if(type==16u){
+        gravity = 0.0;
+    }
     // drag 从 mass 推导
 
     // === 每粒子随机参数 ===
@@ -207,7 +212,7 @@ void main(){
     // 空气阻力 drag = AIR_CONST / max(|mass|, 0.3) → 轻=阻力大(慢), 重=阻力小(快)
     // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / AIR_CONST)
     // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / 0.06)
-    uint tIdx = min(type, 15u);
+    uint tIdx = min(type, 16u);
     float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
     float absMass = abs(baseMass);
     float massInv;
@@ -309,7 +314,28 @@ void main(){
     // 萤火虫与落叶同套 2D 飘移 (压 Y); 仅略抬 Z 分量做前后景深, 禁止另写 wander/dart
     totalDrift.y *= 0.2;
     if(type==5u) totalDrift.z *= 1.35;
+    // 昆虫: Z飘移增强(更多前后景深飞舞感)
+    if(type==16u) totalDrift.z *= 1.4;
     accel += totalDrift * driftMag;
+
+    // --- 3.5 昆虫鼠标交互力 ---
+    if(type==16u){
+        vec2 mousePos = uMouse.xy;
+        float attract = uMouse.z;       // -1~1
+        float scatter = uMouse.w;       // 瞬时散开冲量
+        vec2 toMouse = mousePos - pos.xy;
+        float dist = length(toMouse);
+        if(dist > 1.0){
+            vec2 dir = toMouse / dist;
+            // 吸引/驱散: 随距离衰减 (近处强, 远处弱)
+            float falloff = 1.0 / (1.0 + dist * dist * 0.00005);
+            accel.xy += dir * attract * 600.0 * falloff * massInv;
+            // 散开冲量 (鼠标点击/声浪): 径向向外
+            if(scatter > 0.01){
+                accel.xy -= dir * scatter * 1500.0 * falloff * massInv;
+            }
+        }
+    }
 
     // --- 4. 朝向相关阻力 (v3核心改进!) ---
     // 对扁平粒子: pitch≈0(平展) → 迎风面积最大 → 高阻力 → 慢速下落
@@ -1365,6 +1391,14 @@ void main(){
         }
         case 14: shapeParam=0.75+rnd()*0.7; break; // Splash: 撞击强度
         case 15: shapeParam=0.65+rnd()*0.55; break; // Ripple: 扩散强度
+        case 16: {
+            // 昆虫: 飞行模式 — 漂浮 + 随机方向 + 翅膀扇动
+            shapeParam = float(variant); // 记录变体索引供VS/FS使用
+            irv = (rnd()-0.5)*1.0;
+            ipv = 0.0;  // 不翻滚
+            iyv = (rnd()-0.5)*1.0; // 轻微偏航
+            break;
+        }
     }
     // 体积天气: 严格限制冲向镜头的 Z 速度/尺寸 (防遮蔽+掉帧); 雪花/闪电走 billboard
     bool isVolType = ((pt>=7u && pt<=12u) && pt!=8u && pt!=9u) || pt==14u || pt==15u;
@@ -1527,7 +1561,7 @@ uniform float uTime;
 uniform float uFwTrail; // 烟花曳尾长度 (vfxB)
 uniform vec2 uEnvWind; // 火焰 VS 顶点风偏剪切
 uniform float uFireWindFactor; // 火焰风感度 0~1 (乘歪斜幅度)
-uniform vec4 uTypeVfx[16]; // 雪花蓬松→尺寸等
+uniform vec4 uTypeVfx[17]; // 雪花蓬松→尺寸等 (含type16昆虫)
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vFlipScale;
@@ -1587,8 +1621,8 @@ void main(){
     if(type==13u && size < 0.5){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    // 禁止billboard: 叶/瓣/纸 + 体积天气; 雪花6/闪电9/火焰10 走 billboard
-    if(type<=3u || (type>=7u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u){
+    // 禁止billboard: 叶/瓣/纸 + 体积天气 + 昆虫(mesh路径); 雪花6/闪电9/火焰10 走 billboard
+    if(type<=3u || (type>=7u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u || type==16u){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
     // additive 仅火星/萤火虫; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
@@ -1756,7 +1790,7 @@ flat in float vBillRs;
 uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
 uniform float uTime;
-uniform vec4 uTypeVfx[16]; // per-type A/B/C
+uniform vec4 uTypeVfx[17]; // per-type A/B/C (含type16昆虫)
 uniform vec2 uEnvWind; // 环境风向量 (风力滑条×风向), 火焰顺风歪斜
 uniform vec3 uLtGlow;  // 闪电光晕色 (fl.html glowColor)
 uniform vec2 uScreenSize;
@@ -2664,12 +2698,12 @@ void main(){
 static const char* kVS_ParticleMesh = R"GLSL(#version 430 core
 layout(std430,binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
 layout(std430,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
-layout(std430,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[16];};
+layout(std430,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[17];};
 uniform vec2 uScreenSize;
 uniform int uCurrentType;
 uniform float uTime;
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
-uniform vec4 uTypeVfx[16]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观
+uniform vec4 uTypeVfx[17]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (含type16昆虫)
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
 out float vBlink;
@@ -2699,8 +2733,9 @@ if(type==10u)return vec3(1.0,0.45,0.08);
 if(type==11u)return vec3(1.0);
 if(type==12u)return vec3(0.25,0.24,0.22);
 if(type==14u)return vec3(0.22,0.42,0.58);
-if(type==15u)return vec3(0.18,0.38,0.54);
-return vec3(1.0);
+ if(type==15u)return vec3(0.18,0.38,0.54);
+ if(type==16u)return vec3(0.40,0.60,0.95); // 昆虫默认蓝 (随机模型时由贴图主导)
+ return vec3(1.0);
 }
 vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
 float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
@@ -2714,7 +2749,7 @@ vLocalPos=vec3(0); vSplash=0.0;
 if(life<=0.0||int(typeF)!=uCurrentType){
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;
 }
-int ti=clamp(uCurrentType,0,15);
+int ti=clamp(uCurrentType,0,16);
 int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
 if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
     int vi=gl_VertexID;
@@ -2903,6 +2938,50 @@ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
         mnor = normalize(mnor);
     }
 
+    if(type==16u){
+        // === 昆虫: 翅膀扇动动画 ===
+        // muv.x 编码: [0,0.5)=前左翅 [0.5,1)=前右翅 [1,1.5)=后左翅 [1.5,2)=后右翅 [2,3)=身体
+        float utag = muv.x;
+        if(utag < 2.0){
+            // 翅膀顶点: 扇动旋转
+            // 判断左右: u∈[0,0.5)∪[1,1.5) = 左翅; u∈[0.5,1)∪[1.5,2) = 右翅
+            float fracU = fract(utag); // 0~0.5 左翅, 0.5~1 右翅
+            bool isLeft = (fracU < 0.5);
+            // 翅膀根部到翅尖距离 (fracU 重新映射: 0=根部, 1=翅尖)
+            float wingDist = isLeft ? (fracU * 2.0) : ((fracU - 0.5) * 2.0);
+            // 翅膀频率: vfxA 控制频率倍率 (0.5=半速, 1=默认, 2=双倍)
+            float wingFreq = 12.0 + 8.0 * uTypeVfx[16].x; // 12~20 Hz (昆虫拍翅频率范围)
+            // 每粒子相位差 (不同昆虫不同节奏)
+            float phase = fract(seed * 0.013) * 6.2832;
+            // 扇动角度: 振幅 ~70° (翅膀上扬/下扇)
+            float flapAngle = sin(uTime * wingFreq + phase) * 0.6 + 0.3;
+            // 翅膀绕根部Y轴旋转: 翅尖抬起/放下
+            // 旋转影响: mpos.x (展幅方向) → mpos.z (高度方向)
+            float ang = flapAngle * wingDist;
+            float ca = cos(ang), sa = sin(ang);
+            if(!isLeft) ang = -ang; // 右翅镜像
+            ca = cos(ang); sa = sin(ang);
+            // 旋转: 翅膀平面上 → 绕Y轴旋转使翅尖抬起
+            float newX = ca * mpos.x;
+            float newZ = mpos.z + sa * abs(mpos.x) * sign(mpos.x);
+            mpos.x = newX;
+            mpos.z = newZ;
+            // 后翅扇动相位偏移 (延迟于前翅)
+            if(utag >= 1.0){
+                float ang2 = sin(uTime * wingFreq * 0.85 + phase + 0.5) * 0.5 + 0.25;
+                ang2 *= wingDist * (isLeft ? 1.0 : -1.0);
+                ca = cos(ang2); sa = sin(ang2);
+                newX = ca * mpos.x;
+                newZ = mpos.z + sa * abs(mpos.x) * sign(mpos.x);
+                mpos.x = newX;
+                mpos.z = newZ;
+            }
+            // 法线跟随翅膀面旋转
+            mnor = normalize(vec3(mnor.x * ca, mnor.y, mnor.z + sa));
+        }
+        // 身体顶点保持不变
+    }
+
     // ===== 体积粒子: 单位盒仅作 raymarch 包围盒, 外观完全由物理驱动密度场 =====
     float splashW = particleData[base+23];
     vec3 pVel = vec3(particleData[base+4], particleData[base+5], particleData[base+6]);
@@ -3074,8 +3153,9 @@ else if(type==3u)sat=0.12;else if(type==4u)sat=0.95;else if(type==5u)sat=0.95;
 else if(type==6u)sat=0.0;else if(type==7u)sat=0.04;else if(type==8u)sat=0.03;
 else if(type==9u)sat=0.85;else if(type==10u)sat=0.95;else if(type==11u)sat=0.04;
 else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
-else if(type==14u||type==15u)sat=0.45;
-if(satOverride > 0.001) sat = satOverride;
+ else if(type==14u||type==15u)sat=0.45;
+ else if(type==16u)sat=0.80;
+ if(satOverride > 0.001) sat = satOverride;
  // 云雾: L=1 时 HSL 无色相; 有饱和度时压低 L 让自定义色可见
  float litUse=lit;
  if((type==11u||type==12u) && sat>0.04) litUse=min(lit, 0.78);
@@ -3084,9 +3164,14 @@ if(satOverride > 0.001) sat = satOverride;
 vec3 L=normalize(vec3(0.3,0.4,0.8));
 vLight=0.4+max(0.0,dot(rn,L))*0.6;
 vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
-vGlow=0.0;
-if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
-else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=0.0;
+ vGlow=0.0;
+ if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
+ else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=0.0;
+ // 昆虫: 虚幻种类(变体8,9)发光; vfxB控制发光强度
+ else if(type==16u){
+   int isv=clamp(int(texIdxF)-148,0,9);
+   if(isv>=8) vGlow=clamp(uTypeVfx[16].y,0.0,1.5);
+ }
  vType=type;
  // === 闪烁: 只对发光类型生效 ===
  float blinkFreq=0.0;
@@ -3120,7 +3205,7 @@ in float vImpactStr;
 uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
 uniform float uTime;
-uniform vec4 uTypeVfx[16];
+uniform vec4 uTypeVfx[17]; // 含type16昆虫
 uniform vec2 uScreenSize;
 // 全局方向光照: x=roll角(0-360), y=pitch角(0-360), z=强度(0=无, 1=默认, 2=强)
 uniform vec3 uLightDir = vec3(0.0, 0.0, 1.0);
@@ -4331,8 +4416,45 @@ void main(){
   return;
  }
 
+ // 昆虫: 从动画后局部位置计算贴图UV, 采样身体+翅膀纹理
+ if(vType==16u){
+  // vLocalPos 已包含翅膀扇动变形; 昆虫mesh展幅约±0.42, 身体长约±0.18
+  vec2 insectUV = vec2(
+   clamp((vLocalPos.x + 0.42) / 0.84, 0.0, 1.0),
+   clamp((vLocalPos.y + 0.18) / 0.36, 0.0, 1.0)
+  );
+  vec4 tc = vec4(1.0);
+  if(vTexIdx>=0 && vTexIdx<uAtlasCount){
+   vec4 aa = uAtlasUVs[vTexIdx];
+   vec2 auv = mix(aa.xy, aa.zw, insectUV);
+   tc = texture(uTextureAtlas, auv);
+  }
+  float a = tc.a * vColor.a * endFade * atmosW;
+  if(a < 0.005) discard;
+  vec3 col;
+  if(vAtlasColor != 0){
+   // 随机模型: 贴图色主导
+   col = tc.rgb * (vLight + vRim * 0.5) * 1.15;
+   if(vGlow > 0.01){
+    col += tc.rgb * vGlow * 0.5;
+    col *= (0.7 + vBlink * 0.3);
+   }
+  } else {
+   // 自定义色: 贴图alpha形状 + 用户色
+   float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+   col = vColor.rgb * (0.25 + texLum * 0.75) * (vLight + vRim * 0.5);
+   col = mix(col, tc.rgb * vColor.rgb * 2.0, 0.3);
+   if(vGlow > 0.01){
+    col += vColor.rgb * vGlow * 0.3;
+    col *= (0.7 + vBlink * 0.3);
+   }
+  }
+  fragColor = vec4(col * a, a);
+  return;
+ }
+
+ vec2 uv = vUV;  // 初始化为 mesh 原始 UV, 有 atlas 时重映射
  // 叶/瓣/冰雹等实体 atlas mesh
- vec2 uv=vUV;
  if(vType==8u){
   // 冰雹: 冰晶透感+菲涅尔高光 (默认即有透明感/高光, 非平白)
   if(vTexIdx>=0&&vTexIdx<uAtlasCount){

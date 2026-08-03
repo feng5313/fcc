@@ -45,6 +45,7 @@ enum class ParticleType : uint32_t {
     Firework    = 13,  // 烟花 (爆炸+重力下落+闪烁)
     Splash      = 14,  // [已删除] 旧独立水花 — 加载时重映射为 Ripple
     Ripple      = 15,  // 全图水波开关 (DX11: jquery.ripples 后处理扭曲场景 RT)
+    Insect      = 16,  // 昆虫 (3D模型+活动翅膀+鼠标交互)
     Count
 };
 
@@ -67,6 +68,7 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Firework:  return "烟花";
         case ParticleType::Splash:    return "水波"; // 旧槽位名 → 全图水波
         case ParticleType::Ripple:    return "水波";
+        case ParticleType::Insect:    return "昆虫";
         default: return "未知";
     }
 }
@@ -85,6 +87,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     case ParticleType::Smoke:     a=0.80f; b=0.65f; c=0.40f; break; // 密度/暗度/变化
     case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
     case ParticleType::Ripple:    a=0.16f; b=0.50f; c=0.30f; break; // 水面远近/折射幅度/涟漪强度 (衰减见 vfxD)
+    case ParticleType::Insect:    a=0.50f; b=1.00f; c=0.50f; break; // 翅膀频率/发光强度/鼠标吸引
     default:                      a=0.70f; b=0.60f; c=0.50f; break;
     }
 }
@@ -238,6 +241,15 @@ struct Environment {
     float viewScale = 1.0f;   // 本帧图片缩放比 (1=无缩放)
     float viewPivotX = 0.0f;  // 缩放枢轴=旧图片中心 (粒子世界)
     float viewPivotY = 0.0f;
+
+    // 昆虫鼠标交互: 粒子世界坐标 (原点=屏幕中心, Y轴向上)
+    // attractStrength: -1~1, 负=驱散, 正=吸引, 0=无效果
+    // scatterImpulse: >0 时施加径向散开冲量 (鼠标左键点击/声浪低音触发), 每帧CPU端衰减
+    float mouseWorldX = 0.0f;
+    float mouseWorldY = 0.0f;
+    float attractStrength = 0.5f; // 默认0.5吸引
+    float scatterImpulse = 0.0f;  // 瞬时散开冲量 (CPU端每帧×0.85衰减)
+    bool  mouseInside = false;    // 鼠标是否在粒子画面区域内
 };
 
 // ============================================================================
@@ -394,7 +406,7 @@ private:
     SystemStats stats_;
 
     // 每类型特效参数 (由发射器上传, 渲染/物理着色器读取)
-    float typeVfx_[16][4] = {};
+    float typeVfx_[17][4] = {};
 
     // GPU资源 (后端特定实现)
     struct GPUResources;

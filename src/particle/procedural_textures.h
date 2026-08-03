@@ -246,6 +246,7 @@ Texture generateSmokeVariant(int variant, uint32_t seed);
 Texture generateFireflyVariant(int variant, uint32_t seed);
 Texture generateFireworkVariant(int variant, uint32_t seed);
 Texture generateHailVariant(int variant, uint32_t seed);
+Texture generateInsectVariant(int variant, uint32_t seed);
 
 // ============================================================================
 // 纹理图集 (Atlas) — 将多个贴图打包到一个大贴图中

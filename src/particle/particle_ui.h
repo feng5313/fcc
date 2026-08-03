@@ -300,6 +300,11 @@ private:
     float lightDirPitch_ = 0.0f;  // 光照俯仰 (度, 0-360)
     float lightDirStr_ = 1.0f;    // 光照强度: 0=关, 1=默认, 2=强
 
+    // 昆虫鼠标交互
+    float mouseAttract_ = 0.5f;   // 吸引强度 -1~1 (负=驱散, 正=吸引)
+    float scatterImpulse_ = 0.0f; // 散开冲量 (瞬时, CPU衰减)
+    bool lmbWasDown_ = false;     // 左键上一帧状态 (rising edge检测)
+
     // === auto-test 参数 override ===
     float testVfxA_ = -1.0f, testVfxB_ = -1.0f, testVfxC_ = -1.0f;
     float testLightRoll_ = -999.0f, testLightPitch_ = -999.0f, testLightStr_ = -1.0f;
