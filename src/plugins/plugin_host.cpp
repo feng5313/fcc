@@ -406,6 +406,29 @@ static void cb_ui_register_menu(const char* label, void(*callback)(void*), void*
     item.callback = [callback, userdata]() { callback(userdata); };
     items.push_back(item);
 }
+static void cb_ui_set_menu_after(const char* label, const char* afterLabel) {
+    if (!label) return;
+    auto& items = PluginHost::instance().menuItems();
+    for (auto& mi : items) {
+        if (mi.label == label) {
+            mi.afterLabel = afterLabel ? afterLabel : "";
+            return;
+        }
+    }
+}
+static void cb_ui_set_menu_visible(const char* label, bool(*callback)(void*), void* userdata) {
+    if (!label) return;
+    auto& items = PluginHost::instance().menuItems();
+    for (auto& mi : items) {
+        if (mi.label == label) {
+            if (callback)
+                mi.visible = [callback, userdata]() -> bool { return callback(userdata); };
+            else
+                mi.visible = {};
+            return;
+        }
+    }
+}
 static void cb_ui_show_toast(const char* text) {
     g_viewer.showToast(text);
 }
@@ -1281,6 +1304,52 @@ static void cb_drop_thumbnail(const char* path) {
     }
 }
 
+// Grab current video frame using the same proven pipeline as saveVideoFrame():
+// 1) renderer cached SW frame, 2) player triple-buffer peek, 3) renderToSW fallback.
+// bufSizeInBytes: capacity of outBuf (caller must pass correct size).
+// Returns false if frame doesn't fit in buffer.
+static bool cb_grab_video_frame(uint8_t* outBuf, int* outW, int* outH) {
+    if (!outBuf || !outW || !outH) return false;
+    *outW = 0; *outH = 0;
+
+    // 1) Renderer cached frame (works even when paused)
+    extern bool getLastVideoSWFrame(const uint8_t** outPixels, int* outWidth, int* outHeight);
+    const uint8_t* cached = nullptr;
+    int cw = 0, ch = 0;
+    if (getLastVideoSWFrame(&cached, &cw, &ch) && cached && cw > 0 && ch > 0) {
+        size_t sz = (size_t)cw * ch * 4;
+        memcpy(outBuf, cached, sz);
+        *outW = cw; *outH = ch;
+        return true;
+    }
+
+    // 2) Player triple-buffer peek
+    std::vector<uint8_t> pixels;
+    if (media::copyLatestSW(pixels, cw, ch) && cw > 0 && ch > 0) {
+        size_t sz = (size_t)cw * ch * 4;
+        memcpy(outBuf, pixels.data(), sz);
+        *outW = cw; *outH = ch;
+        return true;
+    }
+
+    // 3) renderToSW fallback
+    if (!media::available()) return false;
+    cw = media::frameW();
+    ch = media::frameH();
+    if (cw <= 0 || ch <= 0) return false;
+    {
+        size_t sz = (size_t)cw * ch * 4;
+        // Caller buffer may be too small — allocate temp if needed
+        std::vector<uint8_t> tmp(sz);
+        if (media::renderToSW(tmp.data(), cw, ch)) {
+            memcpy(outBuf, tmp.data(), sz);
+            *outW = cw; *outH = ch;
+            return true;
+        }
+    }
+    return false;
+}
+
 static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
                                        int* outOrigW, int* outOrigH,
                                        double* outDurationSec) {
@@ -2148,6 +2217,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->softbody_reset = cb_softbody_reset;
     m_hostApi->softbody_set_enabled = cb_softbody_set_enabled;
     m_hostApi->ui_register_menu = cb_ui_register_menu;
+    m_hostApi->ui_set_menu_after = cb_ui_set_menu_after;
+    m_hostApi->ui_set_menu_visible = cb_ui_set_menu_visible;
     m_hostApi->ui_show_toast = cb_ui_show_toast;
     m_hostApi->ui_register_draw = cb_ui_register_draw;
     m_hostApi->input_register = cb_input_register;
@@ -2315,7 +2386,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->free_thumbnail = cb_free_thumbnail;
     m_hostApi->request_thumbnail_pri = cb_request_thumbnail_pri;
     m_hostApi->drop_thumbnail = cb_drop_thumbnail;
-    // v11: ImGui layout API
+    // v20: grab video frame
+    m_hostApi->grab_video_frame = cb_grab_video_frame;
     m_hostApi->ui_begin_child = cb_ui_begin_child;
     m_hostApi->ui_end_child = cb_ui_end_child;
     m_hostApi->ui_push_style_color = cb_ui_push_style_color;
@@ -2360,6 +2432,7 @@ void PluginHost::buildHostApi() {
     // v19 — priority thumbnail requests
     m_hostApi->request_thumbnail_pri = cb_request_thumbnail_pri;
     m_hostApi->drop_thumbnail = cb_drop_thumbnail;
+    m_hostApi->grab_video_frame = cb_grab_video_frame;
 }
 
 // ============================================================================
@@ -2583,6 +2656,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.music_cover_thumbnail = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_thumbnail), "vp_music_cover_thumbnail");
         m_mpvFuncs.probe_duration = RESOLVE_FN(dll, decltype(m_mpvFuncs.probe_duration), "vp_probe_duration");
         m_mpvFuncs.video_thumbnail = RESOLVE_FN(dll, decltype(m_mpvFuncs.video_thumbnail), "vp_video_thumbnail");
+        m_mpvFuncs.video_thumbnail_at = RESOLVE_FN(dll, decltype(m_mpvFuncs.video_thumbnail_at), "vp_video_thumbnail_at");
         // Music lyrics functions
         m_mpvFuncs.music_lyrics_build = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_build), "vp_music_lyrics_build");
         m_mpvFuncs.music_lyrics_has = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_has), "vp_music_lyrics_has");
@@ -3189,6 +3263,44 @@ int PluginHost::dispatchCommand(int argc, char** argv) {
         if (r >= 0) return r;  // handled (0=success, >0=error but recognized)
     }
     return -1;  // no plugin handled it
+}
+
+bool PluginHost::getThumbnailRaw(const char* path, int maxDim,
+                                 std::vector<uint8_t>& outRgba, int& outW, int& outH,
+                                 int timeoutMs) {
+    if (!path || !path[0] || maxDim <= 0) return false;
+    std::string spath(path);
+
+    // 1. Request via the same pipeline the Lua filmstrip uses
+    cb_request_thumbnail_pri(spath.c_str(), maxDim, 9999);
+
+    // 2. Wait for completion by polling the internal cache directly
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        ThumbEntry entry;
+        bool gotReady = false;
+        {
+            std::lock_guard<std::mutex> lk(s_thumbMutex);
+            auto it = s_thumbCache.find(spath);
+            if (it != s_thumbCache.end() && it->second.ready) {
+                entry = it->second;
+                // Remove from cache (like poll does)
+                s_thumbCache.erase(it);
+                gotReady = true;
+            } else if (it != s_thumbCache.end() && it->second.failed) {
+                s_thumbCache.erase(it);
+                return false;
+            }
+        }
+        if (gotReady) {
+            outRgba = std::move(entry.pixels);
+            outW = entry.w;
+            outH = entry.h;
+            return !outRgba.empty() && outW > 0 && outH > 0;
+        }
+        Sleep(10);
+    }
+    return false;
 }
 
 #endif

@@ -164,6 +164,8 @@ public:
         double (*probe_duration)(const char*);
         // Video frame thumb via libmpv SW (no external ffmpeg)
         bool   (*video_thumbnail)(const char*, int, uint8_t**, int*, int*, int*, int*);
+        // Video frame thumb at specific seek time (seconds); -1 = default (3.0s)
+        bool   (*video_thumbnail_at)(const char*, int, double seekSec, uint8_t**, int*, int*, int*, int*);
         // Music lyrics
         bool   (*music_lyrics_build)(VideoPluginHandle*, const char*);
         bool   (*music_lyrics_has)(VideoPluginHandle*);
@@ -202,6 +204,8 @@ public:
     struct MenuItem {
         std::string label;
         std::function<void()> callback;
+        std::function<bool()> visible;   // optional: return false to hide
+        std::string afterLabel;          // if set, render after this built-in label
     };
     std::vector<MenuItem>& menuItems() { return m_menuItems; }
 
@@ -262,6 +266,14 @@ public:
     bool tryCommand(int argc, char** argv);
     // Direct dispatch to plugins (low-level, for advanced use)
     int dispatchCommand(int argc, char** argv);
+
+    // ---- Auto-test: get thumbnail pipeline raw pixels (no GPU upload) ----
+    // Requests thumbnail via the same pipeline used by the filmstrip Lua plugin,
+    // waits for completion, and returns the raw RGBA pixel data.
+    // This allows auto-test to verify the actual pixels shown in the filmstrip.
+    bool getThumbnailRaw(const char* path, int maxDim,
+                         std::vector<uint8_t>& outRgba, int& outW, int& outH,
+                         int timeoutMs = 5000);
 private:
     PluginHost();
     ~PluginHost();

@@ -1272,6 +1272,8 @@ static int l_register_keybind(lua_State* L) {
 // picks up and dispatches to the Lua handler (under g_luaRenderMutex lock).
 static std::unordered_map<std::string, int> g_menuHandlers;
 static std::mutex g_menuHandlerMutex;
+// Extended menu metadata: visible ref (conditional visibility callback)
+static std::unordered_map<std::string, int> g_menuVisibleRef;
 
 static void menuCallbackBridge(void* userdata) {
     const char* actionId = (const char*)userdata;
@@ -1279,6 +1281,31 @@ static void menuCallbackBridge(void* userdata) {
     {std::lock_guard<std::mutex> lk(g_keybindMutex);
      g_keybindEvents.push_back(std::string(actionId));}
     g_taskQueueCV.notify_one();
+}
+
+// Bridge for menu visible callback — called from render thread (inside ImGui frame)
+// Called from renderContextMenu (renderer.cpp), which runs BEFORE broadcastUIDraw.
+// g_luaRenderMutex is NOT held at this point, so we lock it here to protect Lua state
+// from concurrent access by the worker thread.
+static bool menuVisibleBridge(void* userdata) {
+    const char* actionId = (const char*)userdata;
+    if (!actionId || !g_L) return true;
+    int visRef = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_menuHandlerMutex);
+        auto it = g_menuVisibleRef.find(actionId);
+        if (it != g_menuVisibleRef.end()) visRef = it->second;
+    }
+    if (visRef == 0) return true;
+    std::lock_guard<std::mutex> lk(g_luaRenderMutex);
+    lua_rawgeti(g_L, LUA_REGISTRYINDEX, visRef);
+    if (lua_pcall(g_L, 0, 1, 0) != LUA_OK) {
+        lua_pop(g_L, 1);
+        return true;
+    }
+    bool vis = lua_toboolean(g_L, -1);
+    lua_pop(g_L, 1);
+    return vis;
 }
 
 static int l_register_menu_item(lua_State* L) {
@@ -1306,6 +1333,27 @@ static int l_register_menu_item(lua_State* L) {
         s_menuActionPtrs[label] = strdup(label);
     }
     g_host->ui_register_menu(label, menuCallbackBridge, s_menuActionPtrs[label]);
+
+    // Optional: afterLabel (arg 3, string) — place after this built-in label
+    // Optional: visible (arg 4, function) — conditional visibility
+    if (lua_gettop(L) >= 3 && lua_isstring(L, 3)) {
+        std::string afterLabel = luaL_checkstring(L, 3);
+        if (g_host->ui_set_menu_after)
+            g_host->ui_set_menu_after(label, afterLabel.c_str());
+        int visibleRef = 0;
+        if (lua_gettop(L) >= 4 && lua_isfunction(L, 4)) {
+            visibleRef = luaL_ref(L, LUA_REGISTRYINDEX);
+        }
+        if (visibleRef != 0 && g_host->ui_set_menu_visible) {
+            // Store visibleRef in a static map keyed by label for callback bridge
+            {
+                std::lock_guard<std::mutex> lk(g_menuHandlerMutex);
+                g_menuVisibleRef[label] = visibleRef;
+            }
+            g_host->ui_set_menu_visible(label, menuVisibleBridge,
+                                        const_cast<char*>(s_menuActionPtrs[label]));
+        }
+    }
 
     luaLog("[Lua] Registered menu item: %s", label);
     lua_pushboolean(L, 1);
@@ -1594,6 +1642,34 @@ static int l_drop_thumbnail(lua_State* L) {
     if (g_host && g_host->drop_thumbnail)
         g_host->drop_thumbnail(luaL_checkstring(L, 1));
     return 0;
+}
+
+// grab_video_frame() → rgba_string, w, h (or nil on error)
+// Copies current video frame pixels. Caller gets a fresh Lua string each call.
+static int l_grab_video_frame(lua_State* L) {
+    if (!g_host || !g_host->grab_video_frame) { lua_pushnil(L); return 1; }
+    // Probe frame size first; if 0, try grab anyway with a large buffer
+    int fw = 0, fh = 0;
+    if (g_host->video_get_frame_size) g_host->video_get_frame_size(&fw, &fh);
+    if (fw <= 0 || fh <= 0) {
+        // Frame size unavailable — try getLastVideoSWFrame directly via grab
+        // Use a generous max: 4K = 3840*2160*4
+        fw = 3840; fh = 2160;
+    }
+    size_t sz = (size_t)fw * fh * 4;
+    std::string buf(sz, '\0');
+    int outW = 0, outH = 0;
+    if (!g_host->grab_video_frame((uint8_t*)buf.data(), &outW, &outH) || outW <= 0 || outH <= 0) {
+        lua_pushnil(L); return 1;
+    }
+    // Resize to actual returned dimensions
+    if ((size_t)outW * outH * 4 < sz) {
+        buf.resize((size_t)outW * outH * 4);
+    }
+    lua_pushlstring(L, buf.data(), (size_t)outW * outH * 4);
+    lua_pushinteger(L, outW);
+    lua_pushinteger(L, outH);
+    return 3;
 }
 
 // v11: ImGui layout API
@@ -1910,6 +1986,7 @@ static const luaL_Reg fcc_funcs[] = {
     // v10: async thumbnail pipeline
     {"request_thumbnail",l_request_thumbnail},{"poll_thumbnail",l_poll_thumbnail},
     {"free_thumbnail",l_free_thumbnail},{"drop_thumbnail",l_drop_thumbnail},
+    {"grab_video_frame",l_grab_video_frame},
     // v11: ImGui layout API
     {"ui_begin_child",l_ui_begin_child},{"ui_end_child",l_ui_end_child},
     {"ui_push_style_color",l_ui_push_style_color},{"ui_pop_style_color",l_ui_pop_style_color},

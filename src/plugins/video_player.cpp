@@ -1584,159 +1584,236 @@ double VideoPlayer::probeDuration(const std::string& path) {
 
 bool VideoPlayer::extractVideoThumb(const std::string& path, int maxDim,
                                     std::vector<uint8_t>& outRgba,
-                                    int& outW, int& outH, int& outOrigW, int& outOrigH) {
+                                    int& outW, int& outH, int& outOrigW, int& outOrigH,
+                                    double seekTime) {
     outW = outH = outOrigW = outOrigH = 0;
     outRgba.clear();
     if (path.empty() || maxDim <= 0) return false;
 
-    // 持久化 SW-mpv 池：容量 = 一半逻辑核（全空闲时并行预算峰值），按需创建。
-    // 瞬时并发由调用方按「一半空闲核」门控，不在此写死。
-    struct Slot {
-        std::mutex mtx;
-        mpv_handle* mpv = nullptr;
-        mpv_render_context* ctx = nullptr;
-        bool initFailed = false;
-    };
-    static constexpr int kPoolHardCap = 64;
-    static Slot pool[kPoolHardCap];
-    static std::atomic<int> rr{0};
+    // Use mpv's built-in screenshot-raw command to grab frame pixels.
+    // This bypasses render context entirely — no VO frame caching issues,
+    // no render-to-buffer, no start= reload hack.
+    // screenshot-raw returns the currently displayed frame as raw pixels.
+    mpv_handle* mpv = mpv_create();
+    if (!mpv) return false;
 
-    const int poolN = std::max(1, std::min(kPoolHardCap, thumbPoolCapacity()));
+    mpv_set_option_string(mpv, "vo", "libmpv");
+    mpv_set_option_string(mpv, "ao", "null");
+    mpv_set_option_string(mpv, "aid", "no");
+    mpv_set_option_string(mpv, "sid", "no");
+    mpv_set_option_string(mpv, "pause", "yes");
+    mpv_set_option_string(mpv, "idle", "yes");
+    mpv_set_option_string(mpv, "terminal", "no");
+    mpv_set_option_string(mpv, "osc", "no");
+    mpv_set_option_string(mpv, "osd-bar", "no");
+    mpv_set_option_string(mpv, "config", "no");
+    mpv_set_option_string(mpv, "load-scripts", "no");
+    mpv_set_option_string(mpv, "keep-open", "yes");
+    mpv_set_option_string(mpv, "loop-file", "no");
+    mpv_set_option_string(mpv, "msg-level", "all=no");
+    mpv_set_option_string(mpv, "hwdec", "no");
+    mpv_set_option_string(mpv, "cache", "yes");
+    mpv_set_option_string(mpv, "demuxer-readahead-secs", "0");
+    mpv_set_option_string(mpv, "demuxer-max-bytes", "2MiB");
+    mpv_set_option_string(mpv, "demuxer-max-back-bytes", "0");
+    mpv_set_option_string(mpv, "vd-lavc-threads", "2");
+    mpv_set_option_string(mpv, "hr-seek", "yes");
+    // Screenshot format: RGBA
+    mpv_set_option_string(mpv, "screenshot-format", "rgba");
+    mpv_set_option_string(mpv, "screenshot-vaapi", "no");
 
-    auto ensureSlot = [](Slot& s) -> bool {
-        if (s.initFailed) return false;
-        if (s.mpv && s.ctx) return true;
-        mpv_handle* mpv = mpv_create();
-        if (!mpv) { s.initFailed = true; return false; }
-        mpv_set_option_string(mpv, "vo", "libmpv");
-        mpv_set_option_string(mpv, "ao", "null");
-        mpv_set_option_string(mpv, "aid", "no");
-        mpv_set_option_string(mpv, "sid", "no");
-        mpv_set_option_string(mpv, "pause", "yes");
-        mpv_set_option_string(mpv, "idle", "yes");
-        mpv_set_option_string(mpv, "terminal", "no");
-        mpv_set_option_string(mpv, "osc", "no");
-        mpv_set_option_string(mpv, "osd-bar", "no");
-        mpv_set_option_string(mpv, "config", "no");
-        mpv_set_option_string(mpv, "load-scripts", "no");
-        mpv_set_option_string(mpv, "keep-open", "yes");
-        mpv_set_option_string(mpv, "loop-file", "no");
-        mpv_set_option_string(mpv, "msg-level", "all=no");
-        mpv_set_option_string(mpv, "hwdec", "no");
-        mpv_set_option_string(mpv, "cache", "no");
-        mpv_set_option_string(mpv, "demuxer-readahead-secs", "0");
-        mpv_set_option_string(mpv, "demuxer-max-bytes", "1MiB");
-        mpv_set_option_string(mpv, "demuxer-max-back-bytes", "64KiB");
-        mpv_set_option_string(mpv, "vd-lavc-threads", "1");
-        mpv_set_option_string(mpv, "hr-seek", "no");
-        if (mpv_initialize(mpv) < 0) {
-            mpv_destroy(mpv);
-            s.initFailed = true;
-            return false;
-        }
-        mpv_render_context* ctx = nullptr;
-        mpv_render_param params[] = {
-            {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
-            {MPV_RENDER_PARAM_INVALID, nullptr}
-        };
-        if (mpv_render_context_create(&ctx, mpv, params) < 0 || !ctx) {
-            mpv_terminate_destroy(mpv);
-            s.initFailed = true;
-            return false;
-        }
-        s.mpv = mpv;
-        s.ctx = ctx;
-        return true;
-    };
-
-    Slot* slot = nullptr;
-    for (int attempt = 0; attempt < poolN * 3; ++attempt) {
-        int i = (int)((unsigned)rr.fetch_add(1) % (unsigned)poolN);
-        if (pool[i].mtx.try_lock()) {
-            slot = &pool[i];
-            break;
-        }
-    }
-    if (!slot) {
-        int i = (int)((unsigned)rr.fetch_add(1) % (unsigned)poolN);
-        pool[i].mtx.lock();
-        slot = &pool[i];
-    }
-    std::lock_guard<std::mutex> lk(slot->mtx, std::adopt_lock);
-
-    if (!ensureSlot(*slot)) return false;
-    mpv_handle* mpv = slot->mpv;
-    mpv_render_context* ctx = slot->ctx;
-
-    // 丢掉上一次残留事件
-    for (int i = 0; i < 32; ++i) {
-        mpv_event* ev = mpv_wait_event(mpv, 0.0);
-        if (ev->event_id == MPV_EVENT_NONE) break;
-    }
-
-    const char* cmd[] = {"loadfile", path.c_str(), "replace", nullptr};
-    if (mpv_command(mpv, cmd) < 0) return false;
-
-    int64_t fw = 0, fh = 0;
-    bool gotFrame = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
-    while (std::chrono::steady_clock::now() < deadline) {
-        mpv_event* ev = mpv_wait_event(mpv, 0.02);
-        if (ev->event_id == MPV_EVENT_SHUTDOWN)
-            break;
-        if (ev->event_id == MPV_EVENT_END_FILE) {
-            // replace 加载过程中可能有上文件的 END_FILE，继续等
-            continue;
-        }
-
-        if (fw <= 0 || fh <= 0) {
-            mpv_get_property(mpv, "width", MPV_FORMAT_INT64, &fw);
-            mpv_get_property(mpv, "height", MPV_FORMAT_INT64, &fh);
-        }
-        if (fw <= 0 || fh <= 0) continue;
-
-        uint64_t flags = mpv_render_context_update(ctx);
-        if (!(flags & MPV_RENDER_UPDATE_FRAME)) continue;
-
-        outOrigW = (int)fw;
-        outOrigH = (int)fh;
-        int tw = (int)fw, th = (int)fh;
-        if (tw > maxDim || th > maxDim) {
-            const double s = std::min((double)maxDim / tw, (double)maxDim / th);
-            tw = std::max(1, (int)(tw * s + 0.5));
-            th = std::max(1, (int)(th * s + 0.5));
-        }
-
-        outRgba.assign((size_t)tw * th * 4, 0);
-        int swSize[2] = {tw, th};
-        const char* swFormat = "rgba";
-        size_t swStride = (size_t)tw * 4;
-        mpv_render_param renderParams[] = {
-            {MPV_RENDER_PARAM_SW_SIZE, swSize},
-            {MPV_RENDER_PARAM_SW_FORMAT, (void*)swFormat},
-            {MPV_RENDER_PARAM_SW_STRIDE, &swStride},
-            {MPV_RENDER_PARAM_SW_POINTER, outRgba.data()},
-            {MPV_RENDER_PARAM_INVALID, nullptr}
-        };
-        if (mpv_render_context_render(ctx, renderParams) >= 0) {
-            mpv_render_context_report_swap(ctx);
-            outW = tw;
-            outH = th;
-            gotFrame = true;
-        }
-        break;
-    }
-
-    // 停住当前文件，释放 demux 压力（实例保留）
-    mpv_command_string(mpv, "stop");
-    for (int i = 0; i < 16; ++i) {
-        mpv_event* ev = mpv_wait_event(mpv, 0.0);
-        if (ev->event_id == MPV_EVENT_NONE) break;
-    }
-
-    if (!gotFrame) {
-        outRgba.clear();
+    if (mpv_initialize(mpv) < 0) {
+        mpv_destroy(mpv);
         return false;
     }
-    return true;
+
+    // Need render context for libmpv VO (screenshot-raw requires it)
+    mpv_render_context* ctx = nullptr;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
+        {MPV_RENDER_PARAM_INVALID, nullptr}
+    };
+    if (mpv_render_context_create(&ctx, mpv, params) < 0 || !ctx) {
+        mpv_terminate_destroy(mpv);
+        return false;
+    }
+
+    auto cleanup = [&]() {
+        mpv_render_context_free(ctx);
+        mpv_terminate_destroy(mpv);
+    };
+
+    // Load file
+    const char* cmd[] = {"loadfile", path.c_str(), "replace", nullptr};
+    if (mpv_command(mpv, cmd) < 0) { cleanup(); return false; }
+
+    // Wait for FILE_LOADED + dimensions + duration
+    int64_t fw = 0, fh = 0;
+    double duration = 0.0;
+    bool fileLoaded = false;
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+        while (std::chrono::steady_clock::now() < deadline) {
+            mpv_event* ev = mpv_wait_event(mpv, 0.05);
+            if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
+            if (ev->event_id == MPV_EVENT_END_FILE) continue;
+            if (ev->event_id == MPV_EVENT_FILE_LOADED) {
+                fileLoaded = true;
+                mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &duration);
+            }
+            if (fw <= 0 || fh <= 0) {
+                mpv_get_property(mpv, "width", MPV_FORMAT_INT64, &fw);
+                mpv_get_property(mpv, "height", MPV_FORMAT_INT64, &fh);
+            }
+            if (fileLoaded && fw > 0 && fh > 0) break;
+        }
+    }
+    if (!fileLoaded || fw <= 0 || fh <= 0) { cleanup(); return false; }
+
+    // Determine seek target
+    double seekTarget;
+    if (seekTime < 0.0) {
+        seekTarget = (duration > 0.0) ? duration * 0.5 : 3.0;
+    } else {
+        seekTarget = seekTime;
+    }
+
+    // Seek to target
+    char seekStr[32];
+    snprintf(seekStr, sizeof(seekStr), "%.3f", seekTarget);
+    const char* seekArgs[] = {"seek", seekStr, "absolute", "exact", nullptr};
+    mpv_command(mpv, seekArgs);
+
+    // Wait for seek to complete (time-pos reaches target)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+        while (std::chrono::steady_clock::now() < deadline) {
+            mpv_event* ev = mpv_wait_event(mpv, 0.05);
+            if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
+            if (ev->event_id == MPV_EVENT_END_FILE) continue;
+            double tp = -1.0;
+            if (mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &tp) >= 0) {
+                if (fabs(tp - seekTarget) < 0.5) break;
+            }
+        }
+    }
+
+    // Small delay to let VO update the frame after seek
+    // (screenshot-raw captures the VO's current frame)
+    // Pump render context to ensure frame is delivered to VO
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+        while (std::chrono::steady_clock::now() < deadline) {
+            uint64_t flags = mpv_render_context_update(ctx);
+            if (flags & MPV_RENDER_UPDATE_FRAME) {
+                // Render once to dummy buffer so VO has the frame
+                std::vector<uint8_t> dummy((size_t)fw * fh * 4, 0);
+                int dsize[2] = {(int)fw, (int)fh};
+                size_t dstride = (size_t)fw * 4;
+                mpv_render_param drp[] = {
+                    {MPV_RENDER_PARAM_SW_SIZE, dsize},
+                    {MPV_RENDER_PARAM_SW_FORMAT, (void*)"rgba"},
+                    {MPV_RENDER_PARAM_SW_STRIDE, &dstride},
+                    {MPV_RENDER_PARAM_SW_POINTER, dummy.data()},
+                    {MPV_RENDER_PARAM_INVALID, nullptr}
+                };
+                mpv_render_context_render(ctx, drp);
+                mpv_render_context_report_swap(ctx);
+                break;
+            }
+            mpv_event* ev = mpv_wait_event(mpv, 0.05);
+            if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
+        }
+    }
+
+    // Use mpv's screenshot-raw command to grab frame pixels
+    // This returns: { "w": int, "h": int, "stride": int, "format": str, "data": bytearray }
+    mpv_node args;
+    args.format = MPV_FORMAT_NODE_ARRAY;
+    mpv_node_list argsList;
+    args.u.list = &argsList;
+    argsList.num = 1;
+    mpv_node cmdName;
+    cmdName.format = MPV_FORMAT_STRING;
+    cmdName.u.string = (char*)"screenshot-raw";
+    argsList.values = &cmdName;
+    argsList.keys = nullptr;
+
+    mpv_node result;
+    memset(&result, 0, sizeof(result));
+
+    int rc = mpv_command_node(mpv, &args, &result);
+    if (rc < 0) {
+        fprintf(stderr, "[extractVideoThumb] screenshot-raw failed rc=%d\n", rc);
+        fflush(stderr);
+        cleanup();
+        return false;
+    }
+
+    // Parse result: expected NODE_MAP with w/h/stride/format/data
+    bool gotFrame = false;
+    if (result.format == MPV_FORMAT_NODE_MAP) {
+        mpv_node_list* rl = result.u.list;
+        int rw = 0, rh = 0, rstride = 0;
+        const void* rdata = nullptr;
+        size_t rsize = 0;
+        for (int i = 0; i < rl->num; i++) {
+            const char* key = rl->keys[i];
+            mpv_node* val = &rl->values[i];
+            if (strcmp(key, "w") == 0 && val->format == MPV_FORMAT_INT64)
+                rw = (int)val->u.int64;
+            else if (strcmp(key, "h") == 0 && val->format == MPV_FORMAT_INT64)
+                rh = (int)val->u.int64;
+            else if (strcmp(key, "stride") == 0 && val->format == MPV_FORMAT_INT64)
+                rstride = (int)val->u.int64;
+            else if (strcmp(key, "data") == 0 && val->format == MPV_FORMAT_BYTE_ARRAY) {
+                mpv_byte_array* ba = val->u.ba;
+                rdata = ba->data;
+                rsize = ba->size;
+            }
+        }
+
+        if (rw > 0 && rh > 0 && rdata && rsize > 0) {
+            outOrigW = rw;
+            outOrigH = rh;
+
+            // Downscale to maxDim
+            int tw = rw, th = rh;
+            if (tw > maxDim || th > maxDim) {
+                const double s = std::min((double)maxDim / tw, (double)maxDim / th);
+                tw = std::max(1, (int)(tw * s + 0.5));
+                th = std::max(1, (int)(th * s + 0.5));
+            }
+            outRgba.assign((size_t)tw * th * 4, 0);
+            outW = tw;
+            outH = th;
+
+            // Copy + downscale (nearest)
+            if (rstride == 0) rstride = rw * 4;
+            int srcStride = rstride;
+            double sx = (double)rw / tw;
+            double sy = (double)rh / th;
+            const uint8_t* src = (const uint8_t*)rdata;
+            for (int y = 0; y < th; y++) {
+                int srcY = (int)(y * sy);
+                if (srcY >= rh) srcY = rh - 1;
+                for (int x = 0; x < tw; x++) {
+                    int srcX = (int)(x * sx);
+                    if (srcX >= rw) srcX = rw - 1;
+                    memcpy(&outRgba[(y * tw + x) * 4],
+                           &src[srcY * srcStride + srcX * 4], 4);
+                }
+            }
+            gotFrame = true;
+            double tp = -1.0;
+            mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &tp);
+            fprintf(stderr, "[extractVideoThumb] screenshot-raw seek=%s tp=%.3f %dx%d→%dx%d\n",
+                    seekStr, tp, rw, rh, tw, th);
+            fflush(stderr);
+        }
+    }
+
+    mpv_free_node_contents(&result);
+    cleanup();
+    return gotFrame;
 }

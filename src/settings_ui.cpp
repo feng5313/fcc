@@ -1034,7 +1034,8 @@ void renderContextMenu() {
       }
     }
 
-    // ---- 布料/全图布料/微风 ----
+    // ---- 布料/全图布料/微风/编辑模式 (视频模式下隐藏) ----
+    if (!isVid) {
     ImGui::Separator();
     if (ImGui::MenuItem(_("布料开关"),
                         g_config.sbEnabled ? _("ON") : nullptr)) {
@@ -1111,6 +1112,7 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
+    } // end if (!isVid)
 
     // ---- 线框编辑模式：复制/剪切/粘贴/删除/撤销/重做 ----
     if (g_overlay.visible) {
@@ -1237,6 +1239,18 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
+    // Plugin menu items placed after "视频截帧" (e.g. "设为封面")
+    {
+      auto& items = plugins().menuItems();
+      for (auto &mi : items) {
+        if (mi.afterLabel == "视频截帧" && (!mi.visible || mi.visible())) {
+          if (ImGui::MenuItem(_(mi.label.c_str()))) {
+            mi.callback();
+            ImGui::CloseCurrentPopup();
+          }
+        }
+      }
+    }
 
 #ifdef _WIN32
     // ---- Windows 桌面背景（二级菜单） ----
@@ -1301,13 +1315,24 @@ void renderContextMenu() {
       }
     }
 
-    // ---- 插件菜单项 ----
+    // ---- 插件菜单项（通用，不含已按位置放置的） ----
     if (!plugins().menuItems().empty()) {
-      ImGui::Separator();
+      bool hasGeneric = false;
       for (auto &mi : plugins().menuItems()) {
-        if (ImGui::MenuItem(_(mi.label.c_str()))) {
-          mi.callback();
-          ImGui::CloseCurrentPopup();
+        if (mi.afterLabel.empty() && (!mi.visible || mi.visible())) {
+          hasGeneric = true;
+          break;
+        }
+      }
+      if (hasGeneric) {
+        ImGui::Separator();
+        for (auto &mi : plugins().menuItems()) {
+          if (!mi.afterLabel.empty()) continue;
+          if (mi.visible && !mi.visible()) continue;
+          if (ImGui::MenuItem(_(mi.label.c_str()))) {
+            mi.callback();
+            ImGui::CloseCurrentPopup();
+          }
         }
       }
     }

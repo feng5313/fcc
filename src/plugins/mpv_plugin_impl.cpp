@@ -1346,6 +1346,12 @@ double vp_probe_duration(const char* path) {
 bool vp_video_thumbnail(const char* path, int maxDim,
                         uint8_t** outPx, int* outW, int* outH,
                         int* outOrigW, int* outOrigH) {
+    return vp_video_thumbnail_at(path, maxDim, -1.0, outPx, outW, outH, outOrigW, outOrigH);
+}
+
+bool vp_video_thumbnail_at(const char* path, int maxDim, double seekSec,
+                           uint8_t** outPx, int* outW, int* outH,
+                           int* outOrigW, int* outOrigH) {
     if (outPx) *outPx = nullptr;
     if (outW) *outW = 0;
     if (outH) *outH = 0;
@@ -1355,7 +1361,7 @@ bool vp_video_thumbnail(const char* path, int maxDim,
     try {
         std::vector<uint8_t> rgba;
         int w = 0, h = 0, ow = 0, oh = 0;
-        if (!VideoPlayer::extractVideoThumb(path, maxDim, rgba, w, h, ow, oh) || rgba.empty())
+        if (!VideoPlayer::extractVideoThumb(path, maxDim, rgba, w, h, ow, oh, seekSec) || rgba.empty())
             return false;
         uint8_t* buf = (uint8_t*)malloc(rgba.size());
         if (!buf) return false;

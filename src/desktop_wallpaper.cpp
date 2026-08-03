@@ -1,5 +1,5 @@
 // ============================================================================
-// fcc — Windows 桌面背景实现
+// fcc — 桌面背景实现
 // ============================================================================
 #ifdef _WIN32
 
@@ -1161,7 +1161,7 @@ bool desktopWallpaperEnable(DesktopWallpaperFitMode mode) {
   setAutorun(true);
   desktopWallpaperApplyWindow();
 
-  v.showToast(_("已设为 Windows 桌面背景"));
+  v.showToast(_("已设为 桌面背景"));
   dbgPrint("[desktop] enabled path=%s wallpaper=%s still=%d\n", mediaPath.c_str(),
            haveStill ? wideToUtf8(wallPath).c_str() : "(none)", (int)haveStill);
   return true;
@@ -1197,7 +1197,7 @@ bool desktopWallpaperDisable() {
   fs::remove(fs::path(utf8ToWide(exeDirUtf8() + "\\desktop_wallpaper_embedded.jpg")), ec);
   refreshDesktopAfterWallpaperChange();
 
-  v.showToast(_("已取消 Windows 桌面背景"));
+  v.showToast(_("已取消 桌面背景"));
   dbgPrint("[desktop] disabled\n");
   return true;
 }

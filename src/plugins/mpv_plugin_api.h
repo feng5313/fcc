@@ -163,6 +163,9 @@ double vp_probe_duration(const char* path);
 bool vp_video_thumbnail(const char* path, int maxDim,
                         uint8_t** outPx, int* outW, int* outH,
                         int* outOrigW, int* outOrigH);
+bool vp_video_thumbnail_at(const char* path, int maxDim, double seekSec,
+                           uint8_t** outPx, int* outW, int* outH,
+                           int* outOrigW, int* outOrigH);
 
 // ---- Music lyrics ----
 // Build lyrics for a music file (tries LRC file then embedded metadata)

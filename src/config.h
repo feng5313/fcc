@@ -243,7 +243,7 @@ struct FccConfig {
   // 首次启动关联提示（"不再提示"标志，持久化到 fcc.json）
   bool assocPromptDismissed = false;
 
-  // Windows 桌面背景（fcc 桌面模式：进程受保护，登录后自动恢复）
+  // 桌面背景（fcc 桌面模式：进程受保护，登录后自动恢复）
   bool desktopWallpaperEnabled = false;
   std::string desktopWallpaperPath; // 设为背景时的媒体路径
   int desktopWallpaperMode = 0;     // 0=Fit(适应), 1=Stretch(拉伸), 2=Clone(克隆)

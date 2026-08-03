@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// fcc — Windows 桌面背景：把当前图片/视频帧/音乐封面设为系统壁纸，
+// fcc — 桌面背景：把当前图片/视频帧/音乐封面设为系统壁纸，
 // 并将本进程标记为桌面模式（不被其他 fcc 进程杀死），登录后自动恢复。
 //
 // 窗口属性名: L"fcc_desktop_mode"（与 fcc_resident / fcc_plugin_busy 同级保护）
@@ -25,7 +25,7 @@ enum class DesktopWallpaperFitMode {
   Stretch = 1,  ///< 拉伸：拉伸到整个屏幕（WallpaperStyle=2）
 };
 
-/// 将当前打开的图片 / 视频当前帧 / 音乐当前封面设为 Windows 桌面背景，
+/// 将当前打开的图片 / 视频当前帧 / 音乐当前封面设为 桌面背景，
 /// 并把本进程标为桌面模式（保护 + WorkerW 底层显示 + 开机自启）。
 bool desktopWallpaperEnable(DesktopWallpaperFitMode mode = DesktopWallpaperFitMode::Fit);
 

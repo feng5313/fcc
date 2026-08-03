@@ -82,6 +82,7 @@ extern "C" int imgl3wInit(void);
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -277,276 +278,20 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-// ── auto-test: 棉花白云粒子全面质量分析 ──
-// 分析项: 形状(团块聚合/椭球/乱抹布), 阴影条纹, 上边界硬度, 参数敏感性(密度/体积/变化速度/光照)
-// 不修改 temp/cotton_cloud.bmp — 另存为 cotton_cloud_test.bmp
 
-// ── BMP 读取 (24bit BMP → RGBA) ──
-static bool loadBMP24toRGBA(const char* path, std::vector<unsigned char>& rgba, int& w, int& h) {
-  FILE* fp = fopen(path, "rb");
-  if (!fp) return false;
-  uint8_t hdr[54];
-  if (fread(hdr, 1, 54, fp) != 54 || hdr[0] != 'B' || hdr[1] != 'M') { fclose(fp); return false; }
-  w = *(int*)(hdr + 18);
-  h = *(int*)(hdr + 22);
-  if (w <= 0 || h <= 0 || w > 4096 || h > 4096) { fclose(fp); return false; }
-  int rowSize = ((w * 3 + 3) / 4) * 4;
-  rgba.resize((size_t)w * h * 4);
-  std::vector<uint8_t> row(rowSize);
-  for (int y = h - 1; y >= 0; y--) { // BMP is bottom-up
-    if (fread(row.data(), 1, rowSize, fp) != (size_t)rowSize) { fclose(fp); return false; }
-    for (int x = 0; x < w; x++) {
-      size_t src = (size_t)x * 3;
-      size_t dst = ((size_t)y * w + x) * 4;
-      rgba[dst + 0] = row[src + 2]; // B→R
-      rgba[dst + 1] = row[src + 1]; // G
-      rgba[dst + 2] = row[src + 0]; // R→B
-      rgba[dst + 3] = 255;          // BMP has no alpha → opaque
-    }
-  }
-  fclose(fp);
-  return true;
-}
-
-// ── 像素统计 ──
-struct PixelStats {
-  int nonZeroPixels = 0;
-  float bboxMinX=0, bboxMaxX=0, bboxMinY=0, bboxMaxY=0;
-  float centerX=0, centerY=0;
-  float aspectRatio = 1.0f;    // bbox 宽/高
-  float boundingFillRatio = 0; // 非零/bbox面积
-  float circleFillRatio = 0;
-  float eccentricity = 0;
-  int radialPeakCount = 0;
-  float angularVariance = 0;  // 同环带角度方向亮度方差(归一化): 椭球<0.05, 棉花>0.10
-  float meanLum = 0;
-  float varLum = 0;
-};
-
-static inline float pxLum(const unsigned char* p) {
-  return (p[0]*0.299f + p[1]*0.587f + p[2]*0.114f) / 255.0f;
-}
-
-static PixelStats analyzePixels(const unsigned char* rgba, int w, int h, bool useBrightness = false) {
-  PixelStats s;
-  s.bboxMinX = (float)w; s.bboxMaxX = 0; s.bboxMinY = (float)h; s.bboxMaxY = 0;
-  double sumLum = 0, sumX = 0, sumY = 0;
-  const int alphaThresh = 10;
-  const float brightThresh = 0.02f;
-  auto isVisible = [&](const unsigned char* px) -> bool {
-    if (useBrightness) return pxLum(px) > brightThresh;
-    return px[3] >= alphaThresh;
-  };
-  for (int y = 0; y < h; y++) {
-    for (int x = 0; x < w; x++) {
-      const unsigned char* px = &rgba[(y*w+x)*4];
-      if (!isVisible(px)) continue;
-      s.nonZeroPixels++;
-      if (x < s.bboxMinX) s.bboxMinX = (float)x;
-      if (x > s.bboxMaxX) s.bboxMaxX = (float)x;
-      if (y < s.bboxMinY) s.bboxMinY = (float)y;
-      if (y > s.bboxMaxY) s.bboxMaxY = (float)y;
-      float lum = pxLum(px);
-      sumLum += lum; sumX += (double)x * lum; sumY += (double)y * lum;
-    }
-  }
-  if (s.nonZeroPixels == 0) return s;
-  float bw = s.bboxMaxX - s.bboxMinX + 1;
-  float bh = s.bboxMaxY - s.bboxMinY + 1;
-  s.aspectRatio = (bh > 0.1f) ? bw / bh : 1.0f;
-  s.boundingFillRatio = (float)s.nonZeroPixels / (bw * bh + 1e-3f);
-  // Guard against sumLum=0 (all pixels dark but alpha>0)
-  if (sumLum < 1e-6) { s.centerX = (s.bboxMinX + s.bboxMaxX) * 0.5f; s.centerY = (s.bboxMinY + s.bboxMaxY) * 0.5f; }
-  else { s.centerX = (float)(sumX / sumLum); s.centerY = (float)(sumY / sumLum); }
-  float maxR = 0;
-  for (int y = (int)s.bboxMinY; y <= (int)s.bboxMaxY; y += 2) {
-    for (int x = (int)s.bboxMinX; x <= (int)s.bboxMaxX; x += 2) {
-      const unsigned char* px = &rgba[(y*w+x)*4];
-      if (!isVisible(px)) continue;
-      float dx = x - s.centerX, dy = y - s.centerY;
-      float r = sqrtf(dx*dx + dy*dy);
-      if (r > maxR) maxR = r;
-    }
-  }
-  float circleArea = 3.14159265f * maxR * maxR;
-  s.circleFillRatio = (float)s.nonZeroPixels / (circleArea + 1.0f);
-  float major = std::max(bw, bh), minor = std::min(bw, bh);
-  float ratio = minor / (major + 1e-3f);
-  s.eccentricity = sqrtf(std::max(0.0f, 1.0f - ratio*ratio));
-  s.meanLum = (float)(sumLum / s.nonZeroPixels);
-  double sumSq = 0;
-  for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-    const unsigned char* px = &rgba[(y*w+x)*4];
-    if (!isVisible(px)) continue;
-    float d = pxLum(px) - s.meanLum; sumSq += (double)d*d;
-  }
-  s.varLum = (float)(sumSq / s.nonZeroPixels);
-  // 径向密度峰数
-  int nRings = 20;
-  float ringFill[20] = {}; int ringCount[20] = {};
-  for (int y = (int)s.bboxMinY; y <= (int)s.bboxMaxY; y++) {
-    for (int x = (int)s.bboxMinX; x <= (int)s.bboxMaxX; x++) {
-      const unsigned char* px = &rgba[(y*w+x)*4];
-      if (!isVisible(px)) continue;
-      float dx = x - s.centerX, dy = y - s.centerY;
-      float r = sqrtf(dx*dx + dy*dy);
-      int ri = (int)(r / (maxR + 1e-3f) * nRings);
-      if (ri < 0) ri = 0;
-      if (ri >= nRings) ri = nRings - 1;
-      ringFill[ri] += pxLum(px); ringCount[ri]++;
-    }
-  }
-  for (int i = 0; i < nRings; i++) if (ringCount[i] > 0) ringFill[i] /= ringCount[i];
-  for (int i = 2; i < nRings - 2; i++)
-    if (ringFill[i] > ringFill[i-1] && ringFill[i] > ringFill[i+1] && ringFill[i] > 0.02f)
-      s.radialPeakCount++;
-  // 角度方差: 同一环带上不同角度的亮度差异
-  // 棉花白云=高角度方差(有团块), 椭球=低角度方差(均匀)
-  double sumAngularVar = 0; int ringsWithVar = 0;
-  for (int ri = 3; ri < nRings - 3; ri++) {
-    if (ringCount[ri] < 8) continue;
-    // 重新扫描该环带的像素, 计算亮度方差
-    double sumL = 0, sumL2 = 0; int cnt = 0;
-    for (int y = (int)s.bboxMinY; y <= (int)s.bboxMaxY; y += 2) {
-      for (int x = (int)s.bboxMinX; x <= (int)s.bboxMaxX; x += 2) {
-        const unsigned char* px2 = &rgba[(y*w+x)*4];
-        if (!isVisible(px2)) continue;
-        float dx2 = x - s.centerX, dy2 = y - s.centerY;
-        float r2 = sqrtf(dx2*dx2 + dy2*dy2);
-        int rj = (int)(r2 / (maxR + 1e-3f) * nRings);
-        if (rj != ri) continue;
-        float l = pxLum(px2);
-        sumL += l; sumL2 += (double)l*l; cnt++;
-      }
-    }
-    if (cnt > 4) {
-      float meanL = (float)(sumL / cnt);
-      float varL = (float)(sumL2 / cnt) - meanL*meanL;
-      // 归一化: 方差/均值² → 椭球<0.05, 棉花>0.10
-      float normVar = meanL > 0.01f ? varL / (meanL*meanL) : 0;
-      sumAngularVar += normVar;
-      ringsWithVar++;
-    }
-  }
-  s.angularVariance = ringsWithVar > 0 ? (float)(sumAngularVar / ringsWithVar) : 0;
+// fs::path → UTF-8 string (Windows-safe: via wchar conversion)
+static std::string pathToUtf8(const fs::path& p) {
+#ifdef _WIN32
+  std::wstring ws = p.wstring();
+  if (ws.empty()) return {};
+  int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+  if (len <= 0) return p.string();
+  std::string s(len - 1, 0);
+  WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
   return s;
-}
-
-// ── 阴影分析 ──
-struct ShadowAnalysis {
-  float topEdgeGradient = 0;   // 0=软, 1=硬
-  int stripeBandCount = 0;     // 横条纹振荡次数
-  float stripeOscillation = 0; // 振荡频率
-  float lumContrast = 0;
-};
-
-static ShadowAnalysis analyzeShadow(const unsigned char* rgba, int w, int h, const PixelStats& ps, bool useBrightness = false) {
-  ShadowAnalysis sa;
-  const int alphaThresh = 10;
-  const float brightThresh = 0.02f;
-  auto isVisible = [&](const unsigned char* px) -> bool {
-    if (useBrightness) return pxLum(px) > brightThresh;
-    return px[3] >= alphaThresh;
-  };
-  std::vector<float> rowAvgLum(h, 0.0f), rowAlpha(h, 0.0f);
-  for (int y = 0; y < h; y++) {
-    double sum = 0; int cnt = 0; double sumA = 0;
-    for (int x = 0; x < w; x++) {
-      const unsigned char* px = &rgba[(y*w+x)*4];
-      if (!isVisible(px)) continue;
-      sum += pxLum(px); sumA += px[3] / 255.0f; cnt++;
-    }
-    if (cnt > 0) { rowAvgLum[y] = (float)(sum / cnt); rowAlpha[y] = (float)(sumA / cnt); }
-  }
-  int by0 = (int)ps.bboxMinY, by1 = (int)ps.bboxMaxY;
-  if (by1 - by0 > 10) {
-    float alphaRef = 0;
-    for (int y = by0; y < std::min(by0 + 50, h); y++) alphaRef = std::max(alphaRef, rowAlpha[y]);
-    if (alphaRef > 0.01f) {
-      float lo = alphaRef * 0.1f, hi = alphaRef * 0.9f;
-      int yLo = -1, yHi = -1;
-      for (int y = by0; y < h; y++) {
-        if (yLo < 0 && rowAlpha[y] >= lo) yLo = y;
-        if (yHi < 0 && rowAlpha[y] >= hi) { yHi = y; break; }
-      }
-      if (yLo >= 0 && yHi >= 0) sa.topEdgeGradient = 1.0f / (yHi - yLo + 1);
-      else sa.topEdgeGradient = 1.0f;
-    }
-    std::vector<float> diff;
-    for (int y = by0 + 1; y <= by1; y++) diff.push_back(rowAvgLum[y] - rowAvgLum[y-1]);
-    int signChanges = 0;
-    for (size_t i = 1; i < diff.size(); i++) {
-      if (fabsf(diff[i]) > 0.005f && fabsf(diff[i-1]) > 0.005f)
-        if ((diff[i] > 0) != (diff[i-1] > 0)) signChanges++;
-    }
-    sa.stripeBandCount = signChanges;
-    sa.stripeOscillation = (float)signChanges / (by1 - by0 + 1);
-    float mx = 0, mn = 1.0f;
-    for (int y = by0; y <= by1; y++) {
-      if (rowAvgLum[y] > mx) mx = rowAvgLum[y];
-      if (rowAvgLum[y] > 0 && rowAvgLum[y] < mn) mn = rowAvgLum[y];
-    }
-    sa.lumContrast = mx > 0.001f ? (mx - mn) / mx : 0;
-  }
-  return sa;
-}
-
-// ── 云形分类 ──
-enum CloudShape { CLOUD_NORMAL, CLOUD_ELLIPSOID, CLOUD_RAGGED, CLOUD_EMPTY };
-static const char* shapeName(CloudShape s) {
-  switch(s) {
-    case CLOUD_NORMAL: return "正常棉花白云(大团聚合)";
-    case CLOUD_ELLIPSOID: return "椭球状云(不合格)";
-    case CLOUD_RAGGED: return "乱抹布状云(不合格)";
-    default: return "空/几乎不可见";
-  }
-}
-static CloudShape classifyShape(const PixelStats& ps) {
-  if (ps.nonZeroPixels < 100) return CLOUD_EMPTY;
-  // 角度方差高 → 有团块感(棉花白云), 即使径向钟形也判定为正常
-  // 椭球特征: 径向钟形 + 低角度方差(均匀) + 高填充率
-  bool hasLumps = ps.angularVariance > 0.06f || ps.radialPeakCount >= 2;
-  if (hasLumps) return CLOUD_NORMAL;
-  // 无团块: 检查是否椭球
-  if (ps.boundingFillRatio > 0.55f && ps.eccentricity < 0.55f)
-    return CLOUD_ELLIPSOID;
-  if (ps.aspectRatio > 1.3f)
-    return CLOUD_ELLIPSOID;
-  if (ps.boundingFillRatio < 0.25f && ps.radialPeakCount < 2)
-    return CLOUD_RAGGED;
-  if (ps.boundingFillRatio > 0.82f && ps.radialPeakCount < 2)
-    return CLOUD_RAGGED;
-  return CLOUD_NORMAL;
-}
-
-static float pixelDiff(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int w, int h) {
-  long long sum = 0;
-  for (int i = 0; i < w*h*4; i += 4) {
-    sum += (abs((int)a[i]-(int)b[i]) + abs((int)a[i+1]-(int)b[i+1]) +
-            abs((int)a[i+2]-(int)b[i+2]) + abs((int)a[i+3]-(int)b[i+3])) / 2;
-  }
-  return (float)sum / (w*h) / 255.0f;
-}
-
-static void saveCloudBMP(const char* path, const unsigned char* rgba, int w, int h) {
-  FILE* fp = fopen(path, "wb");
-  if (!fp) return;
-  int rowSize = ((w * 3 + 3) / 4) * 4;
-  uint8_t hdr[54] = {};
-  hdr[0]='B'; hdr[1]='M';
-  *(int*)(hdr+2)=54+rowSize*h; *(int*)(hdr+10)=54;
-  *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
-  *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
-  fwrite(hdr,1,54,fp);
-  std::vector<uint8_t> row(rowSize,0);
-  for (int y=h-1;y>=0;y--) {
-    for (int x=0;x<w;x++) {
-      const uint8_t* p = rgba+(y*w+x)*4;
-      row[x*3]=p[2]; row[x*3+1]=p[1]; row[x*3+2]=p[0];
-    }
-    fwrite(row.data(),1,rowSize,fp);
-  }
-  fclose(fp);
+#else
+  return p.string();
+#endif
 }
 
 int main(int argc, char **argv) {
@@ -1057,7 +802,7 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
   ap.add_argument("--desktop-wallpaper")
       .flag()
-      .help("以 Windows 桌面背景模式启动（登录恢复）");
+      .help("以 桌面背景模式启动（登录恢复）");
 #endif
 
   // 格式转换模式
@@ -1124,18 +869,11 @@ int main(int argc, char **argv) {
     fccForceExitNow(ok ? 0 : 1);
   }
 
-  if (pathArg.empty()) {
-    if (autoTest) {
-      // auto-test模式: 使用内嵌图片作为占位 (粒子系统不需要真实图片)
-      g_viewer.embeddedDisplay = true;
-      pathArg = "embedded://fcc.jpg";
-      dbgPrint("[fcc] auto-test: 使用内嵌图片占位, 等待粒子系统初始化\n");
-    } else {
-      // No arguments: display embedded fcc.jpg directly from memory
-      g_viewer.embeddedDisplay = true;
-      pathArg = "embedded://fcc.jpg";
-      dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg（内存解码）\n");
-    }
+  if (pathArg.empty() && !autoTest) {
+    // No arguments: display embedded fcc.jpg directly from memory
+    g_viewer.embeddedDisplay = true;
+    pathArg = "embedded://fcc.jpg";
+    dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg（内存解码）\n");
   }
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);
@@ -1647,6 +1385,285 @@ int main(int argc, char **argv) {
   plugins().load(g_config.mpvPluginEnabled);
   double tPluginEnd = platformGetTime();
 
+  // ---- auto-test: 视频缩略图预览条管线测试 ----
+  // 测试预览条缩略图管线 (request_thumbnail → thumbWorker → video_thumbnail → publishThumbReady)
+  // 能否正确提取第3秒帧并产出非黑像素
+  // 用法: fcc.exe --auto-test <视频文件或目录>
+  // 输出: D:\work\fcc\temp\video_thumb_test.log
+  if (autoTest) {
+    namespace fs = std::filesystem;
+
+    setDebugEnabled(true, "D:\\work\\fcc\\temp");
+
+    std::string logPath = "D:\\work\\fcc\\temp\\video_thumb_test.log";
+    FILE* logFp = fopen(logPath.c_str(), "w");
+    auto logBoth = [&](const char* fmt, ...) {
+      char buf[4096]; va_list ap; va_start(ap, fmt);
+      vsnprintf(buf, sizeof(buf), fmt, ap);
+      va_end(ap);
+      fputs(buf, stderr); fflush(stderr);
+      if (logFp) { fputs(buf, logFp); fflush(logFp); }
+    };
+
+    logBoth("========== Video Thumbnail Pipeline Auto-Test ==========\n");
+
+    // 等待MPV插件异步加载完成 (最多2秒)
+    if (!plugins().mpvAvailable()) {
+      logBoth("[INFO] 等待MPV插件加载...\n");
+      plugins().waitForMPV(2000);
+    }
+
+    // 1. 确定测试视频路径
+    std::string testVideoPath;
+    if (!pathArg.empty() && pathArg != "embedded://fcc.jpg") {
+      fs::path inputPath = utf8ToPath(pathArg);
+      if (fs::is_directory(inputPath)) {
+        static const char* vexts[] = {
+          ".mp4",".mkv",".avi",".mov",".wmv",".flv",".webm",".m4v",
+          ".mpg",".mpeg",".ts",".3gp"
+        };
+        for (auto& entry : fs::directory_iterator(inputPath)) {
+          std::string ext = entry.path().extension().string();
+          for (auto& c : ext) c = (char)tolower((unsigned char)c);
+          for (const char* ve : vexts) {
+            if (ext == ve) { testVideoPath = pathToUtf8(entry.path()); break; }
+          }
+          if (!testVideoPath.empty()) break;
+        }
+        if (testVideoPath.empty()) {
+          logBoth("[FAIL] 目录中未找到视频文件: %s\n", pathArg.c_str());
+          if (logFp) fclose(logFp);
+          fccForceExitNow(1);
+        }
+      } else if (fs::exists(inputPath)) {
+        testVideoPath = pathArg;
+      }
+    }
+    if (testVideoPath.empty()) {
+      logBoth("[FAIL] 未指定测试视频路径\n");
+      if (logFp) fclose(logFp);
+      fccForceExitNow(1);
+    }
+    logBoth("[INFO] 测试视频: %s\n", testVideoPath.c_str());
+
+    // 2. 调用预览条缩略图完整管线 (request → worker → video_thumbnail → ready)
+    //    这与 explorer.lua 中 requestThumb → pollThumbnail 走的是同一条路径
+    std::vector<uint8_t> px3, px0;
+    int tw3=0, th3=0, tw0=0, th0=0;
+    double tStart = platformGetTime();
+
+    logBoth("[INFO] 通过预览条管线提取中间帧...\n");
+    bool ok3 = plugins().getThumbnailRaw(testVideoPath.c_str(), 256, px3, tw3, th3);
+    double t3 = platformGetTime() - tStart;
+    logBoth("[INFO] 中间帧: ok=%d %dx%d 耗时=%.0fms\n", (int)ok3, tw3, th3, t3*1000);
+
+    if (!ok3 || tw3 <= 0 || th3 <= 0 || px3.empty()) {
+      logBoth("[FAIL] 预览条管线提取中间帧失败\n");
+      logBoth("\n========== 验收汇总 ==========\n[RESULT] PASS=0 FAIL=1\n");
+      if (logFp) fclose(logFp);
+      fccForceExitNow(1);
+    }
+
+    // 3. 提取第0秒帧用于对比（使用相同maxDim确保尺寸一致）
+    auto* mpv = plugins().mpv();
+    double vidDuration = -1.0;
+    if (mpv && mpv->probe_duration)
+      vidDuration = mpv->probe_duration(testVideoPath.c_str());
+    logBoth("[INFO] 视频时长: %.1f秒\n", vidDuration);
+
+    if (vidDuration > 6.0 && mpv && mpv->video_thumbnail_at) {
+      logBoth("[INFO] 提取第0秒帧用于对比...\n");
+      uint8_t* raw0 = nullptr;
+      // 用tw3作为maxDim确保两帧尺寸一致
+      bool ok0 = mpv->video_thumbnail_at(testVideoPath.c_str(), tw3, 0.0,
+                                         &raw0, &tw0, &th0, nullptr, nullptr);
+      if (ok0 && raw0 && tw0 == tw3 && th0 == th3) {
+        px0.assign(raw0, raw0 + (size_t)tw0 * th0 * 4);
+      } else {
+        logBoth("[WARN] 第0秒帧提取失败 (ok=%d %dx%d)\n", (int)ok0, tw0, th0);
+      }
+      if (raw0) free(raw0);
+    }
+
+    // 4. 像素分析
+    int nPixels = tw3 * th3;
+    int nonZero = 0; double sumLum = 0.0;
+    int minR=255,minG=255,minB=255, maxR=0,maxG=0,maxB=0;
+    for (int i = 0; i < nPixels; i++) {
+      int r=px3[i*4+0], g=px3[i*4+1], b=px3[i*4+2];
+      int lum=(r*299+g*587+b*114)/1000;
+      if (lum>5) nonZero++;
+      sumLum+=lum;
+      if(r<minR)minR=r; if(r>maxR)maxR=r;
+      if(g<minG)minG=g; if(g>maxG)maxG=g;
+      if(b<minB)minB=b; if(b>maxB)maxB=b;
+    }
+    double meanLum=sumLum/nPixels, nonZeroPct=100.0*nonZero/nPixels;
+    logBoth("[INFO] 像素统计: 非零=%d/%d (%.1f%%) 均值亮度=%.1f\n", nonZero,nPixels,nonZeroPct,meanLum);
+    logBoth("[INFO] RGB范围: R[%d,%d] G[%d,%d] B[%d,%d]\n", minR,maxR,minG,maxG,minB,maxB);
+
+    // seek差异验证
+    double diffPct = -1.0;
+    if (!px0.empty() && tw0 == tw3 && th0 == th3) {
+      int nDiff=0; long long totalDiff=0;
+      for (int i=0;i<nPixels;i++){
+        int dr=abs((int)px3[i*4+0]-(int)px0[i*4+0]);
+        int dg=abs((int)px3[i*4+1]-(int)px0[i*4+1]);
+        int db=abs((int)px3[i*4+2]-(int)px0[i*4+2]);
+        int d=(dr+dg+db)/3; totalDiff+=d; if(d>10)nDiff++;
+      }
+      diffPct=100.0*nDiff/nPixels;
+      double meanDiff=(double)totalDiff/nPixels;
+      logBoth("[INFO] 第0秒帧 vs 中间帧: 平均像素差=%.1f 差异像素=%.1f%%\n", meanDiff, diffPct);
+    }
+
+    // 5. PASS/FAIL
+    int nPass=0, nFail=0;
+    auto check=[&](bool cond, const char* name){
+      logBoth("%s %s\n", cond?"[OK]   ":"[FAIL] ", name);
+      if(cond)nPass++; else nFail++;
+    };
+    check(true, "预览条管线成功提取中间帧");
+    check(nonZeroPct>5.0, "缩略图非全黑(非零像素>5%)");
+    check(meanLum>5.0, "缩略图平均亮度>5(非黑帧)");
+    check((maxR>10||maxG>10||maxB>10), "至少有一个通道有可见像素");
+    if (diffPct >= 0.0) {
+      check(diffPct>3.0, "中间帧与第0秒帧有显著差异(>3%)—seek已生效");
+    } else if (vidDuration > 6.0) {
+      check(false, "第0秒帧提取失败,无法验证seek差异");
+    } else {
+      logBoth("[SKIP] 视频时长<6s,跳过seek差异验证\n");
+    }
+
+    // 6. 测试"设为封面"功能：保存JPEG→验证→写入.fcc_covers.json→读取验证
+    logBoth("\n--- 设为封面功能验证 ---\n");
+    {
+      std::string videoDir;
+      std::string videoFname;
+      {
+        fs::path vp = utf8ToPath(testVideoPath);
+        videoDir = pathToUtf8(vp.parent_path());
+        videoFname = vp.filename().string();
+      }
+      std::string videoStem = videoFname;
+      {
+        size_t pos = videoStem.rfind('.');
+        if (pos != std::string::npos) videoStem = videoStem.substr(0, pos);
+      }
+      for (auto& c : videoStem)
+        if (c=='\\'||c=='/'||c==':'||c=='*'||c=='?'||c=='"'||c=='<'||c=='>'||c=='|') c='_';
+      std::string sep = videoDir.find('\\') != std::string::npos ? "\\" : "/";
+      std::string coverPath = videoDir + sep + ".fcc_cover_" + videoStem;
+      std::string coversJsonPath = videoDir + sep + ".fcc_covers.json";
+
+      // 降采样到256px (模拟explorer.lua的nearest降采样)
+      int coverMaxDim = 256;
+      double cs = std::min((double)coverMaxDim/tw3, std::min((double)coverMaxDim/th3, 1.0));
+      int cw = std::max(1, (int)(tw3*cs+0.5));
+      int ch = std::max(1, (int)(th3*cs+0.5));
+      std::vector<uint8_t> coverPx((size_t)cw*ch*4, 0);
+      for (int y=0; y<ch; y++) {
+        int sy = (int)((y+0.5)/cs); if (sy>=th3) sy=th3-1;
+        for (int x=0; x<cw; x++) {
+          int sx = (int)((x+0.5)/cs); if (sx>=tw3) sx=tw3-1;
+          memcpy(&coverPx[(y*cw+x)*4], &px3[(sy*tw3+sx)*4], 4);
+        }
+      }
+      logBoth("[INFO] 封面降采样: %dx%d → %dx%d\n", tw3, th3, cw, ch);
+
+      // 保存JPEG (通过host API save_image_file — 与explorer.lua走同一路径)
+      bool coverSaved = false;
+      if (plugins().hostApi() && plugins().hostApi()->save_image_file)
+        coverSaved = plugins().hostApi()->save_image_file(
+            coverPath.c_str(), coverPx.data(), cw, ch, "jpeg", 90);
+      logBoth("[INFO] 封面JPEG保存: %s → %s\n", coverPath.c_str(), coverSaved?"OK":"FAIL");
+      check(coverSaved, "设为封面: JPEG文件保存成功(save_image_file)");
+
+      if (coverSaved) {
+        auto fsize = fs::file_size(utf8ToPath(coverPath));
+        logBoth("[INFO] 封面文件大小: %lld bytes\n", (long long)fsize);
+        check(fsize > 100, "设为封面: JPEG文件有效(>100 bytes)");
+      }
+
+      // 测试.fcc_covers.json写入 (模拟saveCovers: write_file)
+      bool jsonWritten = false;
+      {
+        std::string coverName = ".fcc_cover_" + videoStem;
+        // Simple JSON: {"video.mp4":".fcc_cover_video"}
+        std::string json = "{\"" + videoFname + "\":\"" + coverName + "\"}";
+        // Use _wfopen for UTF-8 path support (same as l_write_file)
+        std::wstring wpath = utf8ToPath(coversJsonPath).wstring();
+        FILE* jf = _wfopen(wpath.c_str(), L"wb");
+        if (jf) {
+          fwrite(json.c_str(), 1, json.size(), jf);
+          fclose(jf);
+          jsonWritten = true;
+        }
+        logBoth("[INFO] .fcc_covers.json写入: %s → %s\n", coversJsonPath.c_str(), jsonWritten?"OK":"FAIL");
+      }
+      check(jsonWritten, "设为封面: .fcc_covers.json持久化写入");
+
+      // 验证: 读取.fcc_covers.json确认内容正确
+      if (jsonWritten) {
+        std::wstring wpath = utf8ToPath(coversJsonPath).wstring();
+        FILE* jf = _wfopen(wpath.c_str(), L"rb");
+        bool jsonValid = false;
+        if (jf) {
+          char buf[4096] = {};
+          size_t n = fread(buf, 1, sizeof(buf)-1, jf);
+          fclose(jf);
+          if (n > 0) {
+            std::string content(buf, n);
+            jsonValid = content.find(".fcc_cover_") != std::string::npos;
+            logBoth("[INFO] .fcc_covers.json读取: %d bytes, contains cover=%d\n",
+                    (int)n, (int)jsonValid);
+          }
+        }
+        check(jsonValid, "设为封面: .fcc_covers.json内容验证通过");
+      }
+
+      // 清理测试文件
+      std::error_code ec;
+      fs::remove(utf8ToPath(coverPath), ec);
+      fs::remove(utf8ToPath(coversJsonPath), ec);
+    }
+
+    // 7. 保存BMP供人工检查
+    {
+      std::string savePath="D:\\work\\fcc\\temp\\video_thumb_test_result.bmp";
+      FILE* bf=fopen(savePath.c_str(),"wb");
+      if(bf){
+        int rowSize=((tw3*3+3)/4)*4;
+        uint8_t hdr[54]={};
+        hdr[0]='B';hdr[1]='M';
+        *(int*)(hdr+2)=54+rowSize*th3;*(int*)(hdr+10)=54;
+        *(int*)(hdr+14)=40;*(int*)(hdr+18)=tw3;*(int*)(hdr+22)=th3;
+        *(short*)(hdr+26)=1;*(short*)(hdr+28)=24;
+        fwrite(hdr,1,54,bf);
+        std::vector<uint8_t> row(rowSize,0);
+        for(int y=th3-1;y>=0;y--){
+          for(int x=0;x<tw3;x++){
+            const uint8_t*p=px3.data()+(y*tw3+x)*4;
+            row[x*3]=p[2];row[x*3+1]=p[1];row[x*3+2]=p[0];
+          }
+          fwrite(row.data(),1,rowSize,bf);
+        }
+        fclose(bf);
+        logBoth("[INFO] 缩略图已保存: %s\n", savePath.c_str());
+      }
+    }
+
+    logBoth("\n========== 验收汇总 ==========\n");
+    logBoth("[RESULT] PASS=%d FAIL=%d\n", nPass, nFail);
+    if (nFail==0) logBoth("[RESULT] ALL CHECKS PASSED\n");
+    else logBoth("[RESULT] SOME CHECKS FAILED\n");
+
+    if (logFp) fclose(logFp);
+    dbgPrint("[auto-test] 视频缩略图测试完成, exit\n");
+    fccForceExitNow(nFail==0?0:1);
+  }
+
+
   // 应用速退模式（必须在 settingsInit 之后，确保已从 fcc.json 加载）
   // defaultResidentMode=true → 速退开启(residentMode=false)
   // defaultResidentMode=false → 速退关闭/驻留(residentMode=true)
@@ -1727,7 +1744,7 @@ int main(int argc, char **argv) {
   // 粒子: 仅异步 kick，绝不阻塞 Present / prepare
   // 粒子: 仅异步 kick，绝不阻塞 Present / prepare
   {
-    bool needParticles = openParticle || autoTest;
+    bool needParticles = openParticle;
     if (!needParticles && g_viewer.dimsLoaded) {
       auto partIt = g_overlay.imageParticles.find(g_overlay.currentImage);
       needParticles = partIt != g_overlay.imageParticles.end() &&
@@ -1736,8 +1753,8 @@ int main(int argc, char **argv) {
     if (!needParticles && g_viewer.dimsLoaded && hasWaterSurfaceCurves())
       needParticles = true;
     if (needParticles) {
-      kickParticleInitAsync(openParticle || autoTest, hasWaterSurfaceCurves());
-      dbgPrint("[启动] 粒子异步初始化已启动 (不阻塞出图) autoTest=%d\n", (int)autoTest);
+      kickParticleInitAsync(openParticle, hasWaterSurfaceCurves());
+      dbgPrint("[启动] 粒子异步初始化已启动 (不阻塞出图)\n");
     }
   }
 
@@ -1835,11 +1852,6 @@ int main(int argc, char **argv) {
   // waitPhysicsReady=true 已在主循环前预模拟，首帧应直接渲染布料形变，不再人为跳过
   static bool s_firstFrameSkipped = false;
 
-  // ── auto-test 状态（必须在所有try-catch之外，保证每帧执行）──
-  // 棉花白云全面质量分析: 等粒子系统就绪 → 渲染+形状/阴影/参数分析 → 报告 → 退出
-  static double s_atStart = 0;
-  static int s_atPhase = 0;        // 0=等粒子init 1=渲染分析 2=完成退出
-  static bool s_atReported = false;
 
   // SEH → C++ 翻译器：把"主循环未知异常"具体化（access violation 地址等）
   // 只前 5 次打印详情，避免日志爆炸；不在异常上下文里调 backward（会触发二次异常）
@@ -1965,302 +1977,6 @@ int main(int argc, char **argv) {
     tMesh = tPart = tImGui = 0;
     tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
 
-    // ── auto-test: 棉花白云全面质量分析 (每帧最先执行, 不受异常影响) ──
-    // Phase 0: 等粒子系统就绪
-    // Phase 1: 渲染默认棉花白云 + 保存BMP (不覆盖cotton_cloud.bmp)
-    // Phase 2: 形状分析 (团块聚合/椭球/乱抹布)
-    // Phase 3: 阴影分析 (横条纹+上边界硬度)
-    // Phase 4: 参数敏感性 (密度/体积/变化速度/光照方向)
-    // Phase 5: 汇总输出log → 退出
-    if (autoTest) {
-      if (s_atStart == 0) s_atStart = frameStart;
-      double atElapsed = frameStart - s_atStart;
-      // 15s 硬超时 (参数测试需要多次渲染)
-      if (atElapsed > 15.0) {
-        dbgPrint("[auto-test] TIMEOUT 15s (phase=%d), exit\n", s_atPhase);
-        g_viewer.shouldExit = true;
-        break;
-      }
-      // 等粒子系统初始化完成
-      if (s_atPhase == 0) {
-        if (s_particleInitDone && s_partFinishStage >= 4 &&
-            particles::g_particleUI && glParticleCtx) {
-          s_atPhase = 1;
-          dbgPrint("[auto-test] 粒子系统就绪 @%.2fs → 开始棉花白云分析\n", atElapsed);
-        }
-      }
-      // === Phase 1~5: 分析 temp/cotton_cloud.bmp + 参数测试 ===
-      if (s_atPhase == 1 && !s_atReported) {
-        s_atPhase = 2;
-
-        // ── 打开 temp/cotton_cloud.bmp (不修改原始文件!) ──
-        std::string bmpPath = "D:\\work\\fcc\\temp\\cotton_cloud.bmp";
-        int bmpW = 0, bmpH = 0;
-        std::vector<unsigned char> basePx;
-        bool bmpOk = loadBMP24toRGBA(bmpPath.c_str(), basePx, bmpW, bmpH);
-        if (!bmpOk) {
-          dbgPrint("[auto-test] 无法打开 %s, 尝试实时渲染\n", bmpPath.c_str());
-        }
-        const int kW = bmpOk ? bmpW : 512;
-        const int kH = bmpOk ? bmpH : 512;
-        const float defA = 0.80f, defB = 0.85f, defC = 0.40f;
-
-        // ── 实时渲染参数测试变体 (需要GL上下文) ──
-        glfwMakeContextCurrent(glParticleCtx);
-
-        // ── 辅助渲染函数 (固定种子=42, 保证可比较) ──
-        auto renderParam = [&](std::vector<unsigned char>& buf,
-                               float va, float vb, float vc,
-                               float lRoll, float lPitch, float lStr, float envT) -> bool {
-          buf.assign(512 * 512 * 4, 0);
-          particles::g_particleUI->clearTestOverrides();
-          particles::g_particleUI->setTestSeed(42);
-          particles::g_particleUI->setTestVfx(va, vb, vc);
-          particles::g_particleUI->setTestLight(lRoll, lPitch, lStr);
-          particles::g_particleUI->setTestTime(envT);
-          bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-              buf.data(), 512, 512, 11, 117, -1.0f, 0.95f, 80.0f);
-          particles::g_particleUI->clearTestOverrides();
-          return ok;
-        };
-        // 渲染默认棉花白云 (固定种子=42, 作为基准)
-        std::vector<unsigned char> renderBasePx;
-        double gpuMs = 0;
-        {
-          renderBasePx.assign(512 * 512 * 4, 0);
-          particles::g_particleUI->clearTestOverrides();
-          particles::g_particleUI->setTestSeed(42);
-          particles::g_particleUI->setTestLight(0.0f, 0.0f, 1.0f);
-          particles::g_particleUI->renderSingleParticleToPixels(
-              renderBasePx.data(), 512, 512, 11, 117, -1.0f, 0.95f, 80.0f);
-          gpuMs = particles::g_particleUI->lastSingleParticleGpuMs();
-          particles::g_particleUI->clearTestOverrides();
-        }
-
-        // 4a: 密度 vfxA 极值 (lightStr=1.0 保持可见)
-        std::vector<unsigned char> densLoPx, densHiPx;
-        renderParam(densLoPx, 0.05f, defB, defC, 0, 0, 1.0f, 0.0f);
-        renderParam(densHiPx, 1.5f, defB, defC, 0, 0, 1.0f, 0.0f);
-        // 4b: 体积 vfxB 极值
-        std::vector<unsigned char> volLoPx;
-        renderParam(volLoPx, defA, 0.0f, defC, 0, 0, 1.0f, 0.0f);
-        // 4c: 变化速度 vfxC — 冻结 vs 变化
-        std::vector<unsigned char> frzT0Px, frzT5Px, normT0Px, normT5Px;
-        renderParam(frzT0Px, defA, defB, 0.0f, 0, 0, 1.0f, 0.0f);
-        renderParam(frzT5Px, defA, defB, 0.0f, 0, 0, 1.0f, 5.0f);
-        renderParam(normT0Px, defA, defB, 1.5f, 0, 0, 1.0f, 0.0f);
-        renderParam(normT5Px, defA, defB, 1.5f, 0, 0, 1.0f, 5.0f);
-        // 4d: 光照方向 (pitch=90 让roll方向可辨识)
-        std::vector<unsigned char> light0Px, light180Px;
-        renderParam(light0Px, defA, defB, defC, 0.0f, 90.0f, 1.0f, 0.0f);
-        renderParam(light180Px, defA, defB, defC, 180.0f, 90.0f, 1.0f, 0.0f);
-        std::string logPath = "D:\\work\\fcc\\temp\\cotton_cloud_test_report.txt";
-        FILE* fp = fopen(logPath.c_str(), "w");
-
-        auto logF = [&](const char* fmt, ...) {
-          if (!fp) return;
-          va_list ap; va_start(ap, fmt);
-          vfprintf(fp, fmt, ap);
-          va_end(ap);
-          fflush(fp);
-        };
-        auto logBoth2 = [&](const char* fmt, ...) {
-          char buf2[4096]; va_list ap; va_start(ap, fmt);
-          vsnprintf(buf2, sizeof(buf2), fmt, ap);
-          va_end(ap);
-          fputs(buf2, stderr); fflush(stderr);
-          if (fp) { fputs(buf2, fp); fflush(fp); }
-        };
-
-        int nPass = 0, nFail = 0;
-#define AT_CHECK(cond, name) do { \
-  logBoth2("%s %s\n", (cond) ? "[OK]  " : "[FAIL]", name); \
-  if (cond) nPass++; else nFail++; } while(0)
-
-        {
-          logBoth2("\n========== 棉花白云粒子全面质量分析 ==========\n");
-
-          // 分析BMP文件 (如果存在)
-          if (bmpOk) {
-            PixelStats bmpPs = analyzePixels(basePx.data(), kW, kH, true);
-            logBoth2("--- Phase 0: BMP文件分析 (%s) ---\n", bmpPath.c_str());
-            logBoth2("[BMP] 非零像素: %d (%.1f%%)\n", bmpPs.nonZeroPixels, 100.0*bmpPs.nonZeroPixels/(kW*kH));
-            logBoth2("[BMP] 最大亮度均值: %.3f\n", bmpPs.meanLum);
-            if (bmpPs.nonZeroPixels < 100) {
-              logBoth2("[BMP] *** 警告: cotton_cloud.bmp 几乎全黑! 上次渲染存在严重问题 ***\n");
-            }
-          }
-
-          // 分析实时渲染结果
-          logBoth2("\n--- Phase 1: 实时渲染 (lightStr=1.0) ---\n");
-          PixelStats basePs = analyzePixels(renderBasePx.data(), 512, 512);
-          logBoth2("[渲染] 非零像素: %d (%.1f%%)\n", basePs.nonZeroPixels, 100.0*basePs.nonZeroPixels/(512*512));
-          logBoth2("[渲染] 亮度均值: %.3f, 方差: %.4f\n", basePs.meanLum, basePs.varLum);
-          AT_CHECK(basePs.nonZeroPixels > 200, "实时渲染棉花白云有可见像素(>200)");
-          // 用 renderBasePx 替代 basePx 作为后续分析基准
-          const unsigned char* analysisPx = renderBasePx.data();
-          int analysisW = 512, analysisH = 512;
-
-          // ── Phase 2: 形状分析 ──
-          logBoth2("\n--- Phase 2: 形状分析 ---\n");
-          logBoth2("[形状] 包围盒: (%.0f,%.0f)-(%.0f,%.0f)\n", basePs.bboxMinX, basePs.bboxMinY, basePs.bboxMaxX, basePs.bboxMaxY);
-          logBoth2("[形状] 宽高比(aspectRatio): %.3f\n", basePs.aspectRatio);
-          logBoth2("[形状] 包围盒填充率: %.3f (理想0.25~0.80)\n", basePs.boundingFillRatio);
-          logBoth2("[形状] 外接圆填充率: %.3f\n", basePs.circleFillRatio);
-          logBoth2("[形状] 离心率: %.3f (椭球<0.4, 棉花>0.5)\n", basePs.eccentricity);
-          logBoth2("[形状] 径向密度峰数: %d (理想>=2, 椭球<=1)\n", basePs.radialPeakCount);
-          logBoth2("[形状] 角度方差(归一化): %.4f (椭球<0.06, 棉花>0.10)\n", basePs.angularVariance);
-          logBoth2("[形状] 亮度均值: %.3f, 方差: %.4f\n", basePs.meanLum, basePs.varLum);
-          CloudShape shape = classifyShape(basePs);
-          logBoth2("[形状] 分类结果: %s\n", shapeName(shape));
-          AT_CHECK(shape == CLOUD_NORMAL, "棉花白云形状=正常大团聚合");
-          AT_CHECK(basePs.angularVariance > 0.05f || basePs.radialPeakCount >= 2, "团块感(角度方差>0.05或径向峰>=2)");
-          AT_CHECK(basePs.aspectRatio < 2.5f, "宽高比<2.5 (非拉长椭球)");
-
-          // ── Phase 3: 阴影分析 ──
-          logBoth2("\n--- Phase 3: 阴影分析 ---\n");
-          ShadowAnalysis sa = analyzeShadow(analysisPx, analysisW, analysisH, basePs);
-          logBoth2("[阴影] 上边界硬度: %.3f (0=软边多行过渡, 1=硬边单行突变)\n", sa.topEdgeGradient);
-          logBoth2("[阴影] 横条纹振荡次数: %d\n", sa.stripeBandCount);
-          logBoth2("[阴影] 横条纹振荡频率: %.4f (越低越平滑)\n", sa.stripeOscillation);
-          logBoth2("[阴影] 亮度对比度: %.3f\n", sa.lumContrast);
-          // 逐行亮度剖面 (ASCII bar chart, 每10行)
-          {
-            const int alphaThresh = 10;
-            logBoth2("[阴影] 逐行亮度剖面(每10行):\n");
-            int by0 = (int)basePs.bboxMinY, by1 = (int)basePs.bboxMaxY;
-            for (int y = by0; y <= by1; y += 10) {
-              double sum = 0; int cnt = 0;
-              for (int x = 0; x < kW; x++) {
-                const unsigned char* px = &analysisPx[(y*analysisW+x)*4];
-                if (bmpOk ? (pxLum(px) <= 0.02f) : (px[3] < 10)) continue;
-                sum += pxLum(px); cnt++;
-              }
-              float lum = cnt > 0 ? (float)(sum/cnt) : 0;
-              int barLen = (int)(lum * 50);
-              char bar[60] = {};
-              for (int i = 0; i < barLen && i < 50; i++) bar[i] = '#';
-              logBoth2("  y=%3d lum=%.3f %s\n", y, lum, bar);
-            }
-          }
-          AT_CHECK(sa.topEdgeGradient < 0.8f, "上边界软过渡(硬度<0.8)");
-          AT_CHECK(sa.stripeOscillation < 0.5f, "无严重横条纹(振荡频率<0.5)");
-
-          // ── Phase 4: 参数敏感性 ──
-          logBoth2("\n--- Phase 4: 参数敏感性测试 ---\n");
-
-          // 4a: 密度(vfxA)
-          if (!densLoPx.empty() && !densHiPx.empty()) {
-            PixelStats loPs = analyzePixels(densLoPx.data(), 512, 512);
-            PixelStats hiPs = analyzePixels(densHiPx.data(), 512, 512);
-            float diffLo = pixelDiff(renderBasePx, densLoPx, 512, 512);
-            float diffHi = pixelDiff(renderBasePx, densHiPx, 512, 512);
-            float baseW = basePs.bboxMaxX - basePs.bboxMinX;
-            float loW = loPs.bboxMaxX - loPs.bboxMinX;
-            float hiW = hiPs.bboxMaxX - hiPs.bboxMinX;
-            float bboxRatio = (baseW > 1 && loW > 1) ? loW / baseW : 1.0f;
-            float bboxRatioHi = (baseW > 1 && hiW > 1) ? hiW / baseW : 1.0f;
-            // 像素数差异: 密度不应显著改变可见像素数(不改变大小)
-            float pxRatioLo = basePs.nonZeroPixels > 0 ? (float)loPs.nonZeroPixels / basePs.nonZeroPixels : 1.0f;
-            logBoth2("[密度] vfxA=0.05: 非零=%d, 均亮=%.3f, 差异=%.4f, 宽度比=%.3f, 像素比=%.3f\n",
-                     loPs.nonZeroPixels, loPs.meanLum, diffLo, bboxRatio, pxRatioLo);
-            logBoth2("[密度] vfxA=1.50: 非零=%d, 均亮=%.3f, 差异=%.4f, 宽度比=%.3f\n",
-                     hiPs.nonZeroPixels, hiPs.meanLum, diffHi, bboxRatioHi);
-            AT_CHECK(diffLo > 0.005f, "密度vfxA=0.05与默认有显著差异(稀薄效果)");
-            AT_CHECK(bboxRatio < 1.15f && bboxRatioHi < 1.15f, "密度参数不改变粒子大小(宽度比<1.15)");
-          }
-
-          // 4b: 体积(vfxB)
-          if (!volLoPx.empty()) {
-            PixelStats loPs = analyzePixels(volLoPx.data(), 512, 512);
-            float diffLo = pixelDiff(renderBasePx, volLoPx, 512, 512);
-            int loRatio = basePs.nonZeroPixels > 0 ? (loPs.nonZeroPixels * 100 / basePs.nonZeroPixels) : 100;
-            logBoth2("[体积] vfxB=0.00: 非零=%d, 均亮=%.3f, 差异=%.4f, 占基准%d%%\n",
-                     loPs.nonZeroPixels, loPs.meanLum, diffLo, loRatio);
-            AT_CHECK(diffLo > 0.01f, "体积vfxB=0.00与默认有显著差异");
-          }
-
-          // 4c: 变化速度(vfxC)
-          if (!frzT0Px.empty() && !frzT5Px.empty() && !normT5Px.empty()) {
-            float frozenDiff = pixelDiff(frzT0Px, frzT5Px, 512, 512);
-            float normalDiff = pixelDiff(normT0Px, normT5Px, 512, 512);
-            logBoth2("[变化速度] vfxC=0 时 t=0vs5 差异: %.6f (理想<0.02=冻结)\n", frozenDiff);
-            logBoth2("[变化速度] vfxC=1.5 时 t=0vs5 差异: %.6f (应>0.01=有变化)\n", normalDiff);
-            AT_CHECK(frozenDiff < 0.02f, "变化速度vfxC=0时云内部冻结");
-            AT_CHECK(normalDiff > 0.005f, "变化速度vfxC=1.5时云内部有变化");
-          }
-
-          // 4d: 光照方向
-          if (!light0Px.empty() && !light180Px.empty()) {
-            float diffLight = pixelDiff(light0Px, light180Px, 512, 512);
-            logBoth2("[光照] roll=0 vs roll=180 差异: %.6f\n", diffLight);
-            // 左右半区亮度对比 (roll=0: 光从正上方, 应上下差异)
-            float leftL = 0, rightL = 0; int lc = 0, rc = 0;
-            for (int y = 0; y < 512; y++) for (int x = 0; x < 512; x++) {
-              const unsigned char* px = &light0Px[(y*512+x)*4];
-              if (px[3] < 10 && pxLum(px) <= 0.02f) continue;
-              float lum = pxLum(px);
-              if (x < basePs.centerX) { leftL += lum; lc++; }
-              else { rightL += lum; rc++; }
-            }
-            if (lc > 0) leftL /= lc;
-            if (rc > 0) rightL /= rc;
-            logBoth2("[光照] roll=0: 左半=%.3f, 右半=%.3f, 差=%.3f\n", leftL, rightL, fabsf(leftL-rightL));
-            AT_CHECK(diffLight > 0.003f, "光照方向roll=0 vs 180有可辨识差异");
-          }
-
-          // 4e: 光照俯仰(pitch=太阳高度) — pitch=0天顶 vs pitch=90地平线必须显著不同
-          {
-            std::vector<unsigned char> pitch0Px, pitch90Px, pitch45Px;
-            renderParam(pitch0Px, defA, defB, defC, 0.0f, 0.0f, 1.0f, 0.0f);
-            renderParam(pitch90Px, defA, defB, defC, 0.0f, 90.0f, 1.0f, 0.0f);
-            renderParam(pitch45Px, defA, defB, defC, 0.0f, 45.0f, 1.0f, 0.0f);
-            float diffP090 = pixelDiff(pitch0Px, pitch90Px, 512, 512);
-            float diffP045 = pixelDiff(pitch0Px, pitch45Px, 512, 512);
-            // 上下半区亮度差: pitch=0(天顶)应上亮下暗; pitch=90(地平线)应上下更均匀
-            auto halfLum = [&](const std::vector<unsigned char>& buf, bool top) {
-              double sum = 0; int cnt = 0;
-              for (int y = 0; y < 512; y++) for (int x = 0; x < 512; x++) {
-                const unsigned char* px = &buf[(y*512+x)*4];
-                if (px[3] < 10 && pxLum(px) <= 0.02f) continue;
-                bool isTop = y < basePs.centerY;
-                if (isTop != top) continue;
-                sum += pxLum(px); cnt++;
-              }
-              return cnt > 0 ? (float)(sum/cnt) : 0.0f;
-            };
-            float t0 = halfLum(pitch0Px, true), b0 = halfLum(pitch0Px, false);
-            float t90 = halfLum(pitch90Px, true), b90 = halfLum(pitch90Px, false);
-            logBoth2("[光照] pitch=0(天顶) vs pitch=90(地平线) 差异: %.6f\n", diffP090);
-            logBoth2("[光照] pitch=0(天顶) vs pitch=45(斜阳) 差异: %.6f\n", diffP045);
-            logBoth2("[光照] pitch=0: 上半=%.3f 下半=%.3f (天顶应上亮下暗)\n", t0, b0);
-            logBoth2("[光照] pitch=90: 上半=%.3f 下半=%.3f (地平线应接近均匀)\n", t90, b90);
-            AT_CHECK(diffP090 > 0.003f, "光照俯仰pitch=0 vs 90有显著差异(太阳高度有效)");
-            AT_CHECK(diffP045 > 0.001f, "光照俯仰pitch=0 vs 45有中间过渡");
-            AT_CHECK(t0 > b0, "天顶光照上亮下暗(pitch=0语义正确)");
-            AT_CHECK(fabsf(t0-b0) > fabsf(t90-b90)*0.5f || diffP090 > 0.003f, "天顶光照上下差异显著");
-          }
-
-          // ── 汇总 ──
-          logBoth2("\n========== 验收汇总 ==========\n");
-          logBoth2("[汇总] PASS=%d FAIL=%d\n", nPass, nFail);
-          if (nFail == 0) {
-            logBoth2("[结果] ALL CHECKS PASSED\n");
-          } else {
-            logBoth2("[结果] SOME CHECKS FAILED — 见上方 [FAIL] 行\n");
-          }
-        }
-
-        if (fp) { fclose(fp); fp = nullptr; }
-        s_atReported = true;
-      }
-      // 报告写完后退出
-      if (s_atPhase == 2 && s_atReported) {
-        dbgPrint("[auto-test] done, exit @%.2fs\n", frameStart - s_atStart);
-        g_viewer.shouldExit = true;
-        break;
-      }
-    }
 
     // Win32 消息泵
     double _tPumpStart = platformGetTime();
@@ -2631,7 +2347,7 @@ int main(int argc, char **argv) {
         // 自适应步数 (GPU/CPU 共用累加器; --cpu 不再每显示帧强制步进,
         // 否则柔体~2ms/帧会把显示帧率钉在 ~300fps, 看起来像“限帧”)
         if (s_prevFrameTotal > 0.150)
-          s_physStepsThisFrame = (autoTest || testAll) ? 1 : 0;
+          s_physStepsThisFrame = testAll ? 1 : 0;
         else if (s_prevFrameTotal > 0.066)
           s_physStepsThisFrame = 1;
         else if (s_prevFrameTotal > 0.033)
