@@ -405,9 +405,13 @@ GLTexture loadTextureSync(const std::string& path, int quickMaxDim) {
     // 内嵌图片：直接从内存解码
     if (path == "embedded://fcc.jpg") {
         PixelData pd = decodeEmbedded();
-        if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return {0, 0, 0, 0, 0, false, 0};
-        std::lock_guard<std::mutex> lock(g_pixelMutex);
-        g_pixelCache[path] = pd;
+        if (!pd.pixels || pd.w <= 0 || pd.h <= 0)
+            return {0, 0, 0, 0, 0, false, 0};
+        // 先写入像素缓存（短暂加锁），不能持有锁调用 uploadPixelData（其内部 evictTextures/evictPixelCache 会重入 g_pixelMutex → 死锁）
+        {
+            std::lock_guard<std::mutex> lock(g_pixelMutex);
+            g_pixelCache[path] = pd;
+        }
         return uploadPixelData(path, pd);
     }
 

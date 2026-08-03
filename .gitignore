@@ -18,6 +18,7 @@ temp/
 *.obj
 *.lib
 *.o
+RelWithDebInfo/
 shader_cache/
 # OpenCV DLLs (compiled locally)
 libopencv_*.dll

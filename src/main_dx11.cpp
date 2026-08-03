@@ -2396,6 +2396,11 @@ int main(int argc, char **argv) {
         double _tPendingStart = platformGetTime();
         double _tLoadStart = platformGetTime();
         GLTexture tex = loadTexture(g_viewer.pendingImagePath);
+        // 内嵌图片：缓存 miss 时从内存同步解码（后备保障）
+        if (!tex.id && g_viewer.pendingImagePath.size() >= 10 &&
+            g_viewer.pendingImagePath.substr(0, 10) == "embedded:/") {
+            tex = loadTextureSync(g_viewer.pendingImagePath, 0);
+        }
         double _tLoadEnd = platformGetTime();
         if (tex.id) {
           int idx = g_viewer.images.currentIndex();

@@ -415,6 +415,11 @@ void showImage(int idx) {
 
         // 先查缓存（命中 = 零 IO/解码, 即时切图）
         GLTexture tex = loadTexture(newSource);
+        // 内嵌图片：缓存 miss 时从内存同步解码（瞬时无 IO）
+        if (!tex.id && newSource.size() >= 10 &&
+            newSource.substr(0, 10) == "embedded:/") {
+            tex = loadTextureSync(newSource, quickDim);
+        }
         if (tex.id) {
             v.isVideo = false;
             v.isAnimatedGif = false;
