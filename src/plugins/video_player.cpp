@@ -1651,16 +1651,22 @@ public:
     // If the mpv instance is in a bad state, reset it so the next call re-inits.
     void reset() { destroy(); }
 
-    // Helper: check if RGBA buffer is mostly black
-    static bool isMostlyBlack(const std::vector<uint8_t>& rgba) {
-        int sampled = 0, nonBlack = 0;
+    // Helper: check if RGBA buffer is mostly black or mostly white (>90%)
+    // Returns true if the frame is a solid/near-solid black or white frame.
+    static bool isMostlyBlank(const std::vector<uint8_t>& rgba) {
+        int sampled = 0, blackCount = 0, whiteCount = 0;
         const size_t step = 4;  // sample every 4th pixel
         for (size_t i = 0; i + 2 < rgba.size(); i += 4 * step) {
+            int r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+            int lum = (r * 299 + g * 587 + b * 114) / 1000;
             sampled++;
-            if (rgba[i] > 8 || rgba[i + 1] > 8 || rgba[i + 2] > 8)
-                nonBlack++;
+            if (lum <= 8) blackCount++;         // near-black
+            else if (lum >= 247) whiteCount++;   // near-white
         }
-        return (sampled == 0 || nonBlack * 100 / sampled <= 5);
+        if (sampled == 0) return true;
+        int blackPct = blackCount * 100 / sampled;
+        int whitePct = whiteCount * 100 / sampled;
+        return (blackPct > 90 || whitePct > 90);
     }
 
     // Helper: render one frame to outRgba
@@ -1744,12 +1750,12 @@ public:
         }
 
         // Phase 1: Try first frame (fast — no seek needed, mpv loads paused at frame 0)
-        if (renderFrame(tw, th, outRgba, 500) && !isMostlyBlack(outRgba)) {
+        if (renderFrame(tw, th, outRgba, 500) && !isMostlyBlank(outRgba)) {
             outW = tw; outH = th;
             return true;
         }
 
-        // Phase 2: First frame black → seek to middle keyframe
+        // Phase 2: First frame black/white → seek to middle keyframe
         // If seekTime explicitly specified, use it; otherwise middle of video
         double seekTarget;
         if (seekTime >= 0.0) seekTarget = seekTime;
@@ -1777,7 +1783,7 @@ public:
         }
 
         // Render the seeked frame (1.5s timeout)
-        if (renderFrame(tw, th, outRgba, 1500) && !isMostlyBlack(outRgba)) {
+        if (renderFrame(tw, th, outRgba, 1500) && !isMostlyBlank(outRgba)) {
             outW = tw; outH = th;
             return true;
         }
