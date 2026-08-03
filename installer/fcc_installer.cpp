@@ -194,19 +194,19 @@ static bool ShouldRestoreDesktopWallpaper(const std::wstring& dir){
     if(HasDesktopWallpaperPidFile(dir))return true;
     return false;
 }
-// 安装完成后恢复桌面背景进程（不等待）
+// 安装完成后恢复桌面背景进程（不等待，用 CreateProcessW 保证可靠启动）
+// ShellExecuteExW 可能被 SmartScreen/壳进程拦截或返回中间句柄，CreateProcessW 最可靠。
 static void RestartDesktopWallpaper(const std::wstring& dir){
     std::wstring exe=dir+L"\\fcc.exe";
     if(GetFileAttributesW(exe.c_str())==INVALID_FILE_ATTRIBUTES)return;
-    SHELLEXECUTEINFOW si{};
-    si.cbSize=sizeof(si);
-    si.fMask=SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;
-    si.lpVerb=L"open";
-    si.lpFile=exe.c_str();
-    si.lpParameters=L"--desktop-wallpaper";
-    si.lpDirectory=dir.c_str();
-    si.nShow=SW_SHOWNORMAL;
-    ShellExecuteExW(&si);
+    std::wstring cmd=L"\""+exe+L"\" --desktop-wallpaper";
+    STARTUPINFOW si{};si.cb=sizeof(si);si.dwFlags=STARTF_USESHOWWINDOW;si.wShowWindow=SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if(CreateProcessW(nullptr,&cmd[0],nullptr,nullptr,FALSE,
+                      CREATE_NEW_PROCESS_GROUP|DETACHED_PROCESS,
+                      nullptr,dir.c_str(),&si,&pi)){
+        CloseHandle(pi.hProcess);CloseHandle(pi.hThread);
+    }
 }
 // Remove prior shortcuts (exact name + legacy "Name version.lnk") for both locales.
 static void DelLnksByPrefix(const std::wstring&dir,const wchar_t*prefix){

@@ -1233,8 +1233,7 @@ void renderContextMenu() {
       if (ImGui::BeginMenu(_("Windows桌面背景"))) {
         std::string mediaPath = v.images.source(v.images.currentIndex());
         if (mediaPath.empty()) mediaPath = v.currentSource;
-        bool canSet = !mediaPath.empty() &&
-                      mediaPath.find("embedded://") == std::string::npos;
+        bool canSet = !mediaPath.empty();
         // 二级：克隆 / 适应 / 拉伸 / 取消
         if (ImGui::MenuItem(_("克隆"), nullptr, false, canSet)) {
           desktopWallpaperEnable(DesktopWallpaperFitMode::Clone);

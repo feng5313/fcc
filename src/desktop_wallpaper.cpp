@@ -47,6 +47,12 @@
 
 namespace fs = std::filesystem;
 
+// 内嵌 fcc.jpg 数据（定义在 fcc_jpg.h，由 plugin_host.cpp 提供全局访问器）
+namespace fcc_embedded {
+    const unsigned char* jpgData();
+    size_t jpgSize();
+}
+
 extern FccConfig g_config;
 extern HWND g_hwnd;
 
@@ -134,6 +140,20 @@ static void writeDesktopPid() {
 static void clearDesktopPid() {
   std::error_code ec;
   fs::remove(fs::path(utf8ToWide(desktopPidPath())), ec);
+}
+
+/// 将内嵌 fcc.jpg 写为持久文件（安装目录下），返回 UTF-8 路径。
+/// 用于无参数启动时设桌面背景 — 重启后可用真实文件路径恢复。
+static std::string ensureEmbeddedWallpaperFile() {
+  std::string dst = exeDirUtf8() + "\\desktop_wallpaper_embedded.jpg";
+  const unsigned char* data = fcc_embedded::jpgData();
+  size_t sz = fcc_embedded::jpgSize();
+  if (!data || sz == 0) return {};
+  FILE* fp = _wfopen(utf8ToWide(dst).c_str(), L"wb");
+  if (!fp) return {};
+  fwrite(data, 1, sz, fp);
+  fclose(fp);
+  return dst;
 }
 
 static DWORD readDesktopPid() {
@@ -844,8 +864,27 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath,
   // 静态图片
   std::string src = v.images.source(v.images.currentIndex());
   if (src.empty()) src = v.currentSource;
-  if (src.empty() || src.find("embedded://") == 0 ||
-      src.find('#') != std::string::npos) {
+
+  // 内嵌图片 (embedded://fcc.jpg)：从内存解码并写入壁纸缓存
+  if (src.find("embedded://") == 0) {
+    const unsigned char* data = fcc_embedded::jpgData();
+    size_t sz = fcc_embedded::jpgSize();
+    if (data && sz > 0) {
+      int w = 0, h = 0, ch = 0;
+      unsigned char* px = stbi_load_from_memory(data, (int)sz, &w, &h, &ch, 4);
+      if (px && w > 0 && h > 0) {
+        bool ok = writeWallpaperJpg(outWpath, px, w, h, mode);
+        stbi_image_free(px);
+        if (ok) return true;
+      } else if (px) {
+        stbi_image_free(px);
+      }
+    }
+    dbgPrint("[desktop] embedded image export failed\n");
+    return false;
+  }
+
+  if (src.empty() || src.find('#') != std::string::npos) {
     dbgPrint("[desktop] unsupported image source: %s\n", src.c_str());
     return false;
   }
@@ -1045,7 +1084,18 @@ bool desktopWallpaperEnable(DesktopWallpaperFitMode mode) {
   auto& v = g_viewer;
   std::string mediaPath = v.images.source(v.images.currentIndex());
   if (mediaPath.empty()) mediaPath = v.currentSource;
-  if (mediaPath.empty() || mediaPath.find("embedded://") == 0) {
+
+  // 内嵌图片 (embedded://fcc.jpg)：写为持久文件，用真实路径替换
+  if (mediaPath.find("embedded://") == 0) {
+    std::string realPath = ensureEmbeddedWallpaperFile();
+    if (realPath.empty()) {
+      v.showToast(_("无法设为桌面背景"));
+      return false;
+    }
+    mediaPath = realPath;
+  }
+
+  if (mediaPath.empty()) {
     v.showToast(_("无法设为桌面背景"));
     return false;
   }
@@ -1115,6 +1165,8 @@ bool desktopWallpaperDisable() {
   persistConfig(false, {});
   std::error_code ec;
   fs::remove(fs::path(utf8ToWide(wallpaperCachePath())), ec);
+  // 清理内嵌图片持久化文件
+  fs::remove(fs::path(utf8ToWide(exeDirUtf8() + "\\desktop_wallpaper_embedded.jpg")), ec);
   refreshDesktopAfterWallpaperChange();
 
   v.showToast(_("已取消 Windows 桌面背景"));
