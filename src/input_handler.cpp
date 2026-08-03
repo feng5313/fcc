@@ -33,6 +33,7 @@
 
 #ifdef _WIN32
 #include "platform_win32.h"
+#include "desktop_wallpaper.h"
 #endif
 
 #ifndef FCC_USE_DX11
@@ -684,7 +685,8 @@ static void processRawInputImpl() {
             if (GetCursorPos(&cp)) {
               if (!fccIsPointInteractive(cp.x, cp.y))
                 continue;
-              if (WindowFromPoint(cp) != g_hwnd)
+              // 桌面壁纸模式：窗口 reparent 到 WorkerW，WindowFromPoint 返回桌面图标窗口
+              if (WindowFromPoint(cp) != g_hwnd && !desktopWallpaperIsActive())
                 continue;
             }
           }
@@ -1686,6 +1688,10 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
   // Topmost window under cursor — avoids ghost clicks when covered.
   HWND hwndAtPoint = WindowFromPoint(s.cursorPos);
   bool fccOnTop = (hwndAtPoint == g_hwnd);
+  // 桌面壁纸模式：窗口 reparent 到 WorkerW，WindowFromPoint 返回桌面图标窗口，
+  // 而非 g_hwnd。此时仅靠 fccIsPointInteractive + isPointOnImage 判断是否在交互区域。
+  if (!fccOnTop && desktopWallpaperIsActive())
+    fccOnTop = true;
   s.mouseOnOurWindow =
       (inInteractive || s.onImg) && (fccOnTop || v.isDragging);
 
