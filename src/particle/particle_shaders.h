@@ -1160,6 +1160,38 @@ void main(){
             return;
         }
     } else {
+        // === 虚幻昆虫散落发光粉末 ===
+        // variant >= 8 (炫彩蝶/小精灵) 飞行时定期散落发光粉末粒子
+        // 粉末为 type=4 (Spark) 走 billboard 发光渲染路径
+        if(type==16u && shapeParam >= 8.0){
+            // 每粒子约每0.1秒散落一粒粉末 (60fps下≈每6帧)
+            float dustChance = fract(sin(seed * 0.017 + time * 9.7) * 43758.5453);
+            if(dustChance > 0.83){ // ~17% per frame ≈ 10/s
+                uint dustSlot;
+                if(fwAllocChild(dustSlot)){
+                    float insectHue = p.typeColor.z; // 昆虫色相
+                    float ds = fract(sin(seed * 0.043 + time * 13.7) * 16384.0);
+                    float ds2 = fract(sin(seed * 0.089 + time * 7.3) * 8192.0);
+                    float ds3 = fract(sin(seed * 0.061 + time * 5.1) * 24634.1);
+                    // 粉末位置: 昆虫当前位置 + 小随机偏移
+                    vec3 dpos = pos + vec3((ds-0.5)*size*0.8, (ds2-0.5)*size*0.5, (ds3-0.5)*size*0.4);
+                    // 粉末速度: 继承昆虫部分速度 + 缓慢下落
+                    vec3 dvel = vel * 0.15 + vec3((ds-0.5)*8.0, -15.0 - ds2*10.0, (ds3-0.5)*4.0);
+                    float dLife = 0.6 + ds * 1.2; // 0.6~1.8s
+                    float dSize = 2.0 + ds2 * 4.0; // 2~6px
+                    // 粉末色相: 继承昆虫色相 + 随机偏移
+                    float dHue = (insectHue < 0.0) ? (200.0 + ds * 160.0) : (floor(insectHue) + (ds - 0.5) * 60.0);
+                    Particle dust;
+                    dust.posSize = vec4(dpos, dSize);
+                    dust.velLife = vec4(dvel, dLife);
+                    dust.rotation = vec4(0.0, 0.0, dLife, 0.0);
+                    dust.angVel = vec4(0.0, seed + ds * 100.0, 0.0, 0.0);
+                    dust.typeColor = vec4(4.0, -1.0, dHue + 0.8, 0.9); // type=4 Spark, hue编码
+                    dust.extra = vec4(0.9, 0.0, 0.0, 0.0); // alpha=0.9
+                    particles[dustSlot] = dust;
+                }
+            }
+        }
         p.posSize=vec4(pos,size); p.velLife=vec4(vel,life);
         p.rotation=vec4(roll,pitch,initLife,rollVel);
         p.angVel.x=pitchVel; p.angVel.z=shapeParam; p.angVel.w=yawVel;
