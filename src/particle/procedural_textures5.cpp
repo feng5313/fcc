@@ -493,17 +493,20 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // 1. 翅基棕色
                 float basalDist = sqrtf(ux*ux + (uy-0.5f)*(uy-0.5f)*0.5f);
                 float basalMask = 1.0f - smoothstepT(0.03f, 0.18f, basalDist);
-                // 2. 多频蓝色变化 (3层Perlin叠加 = 大色域+中频+细节)
-                // 2. 多频蓝色变化 — 更深更饱和的蓝 (模拟真实闪蝶深邃金属蓝)
+                // 2. 多频蓝色: 大幅度色域变化 (参考照片hue_std=48°, 112色块)
                 float n_low = np.r01(4, 3);
                 float n_mid = np.r02(9, 8);
                 float n_hi  = np.r03(22, 22);
-                // 色相: 205-225° (深蓝, 偏冷)
-                float blueH = 215.0f + (n_low - 0.5f) * 16.0f + (n_mid - 0.5f) * 6.0f;
-                float blueS = 0.92f + n_mid * 0.06f;  // 近全饱和
-                // 明度: 提亮 (参考照片V均值=0.62)
-                float blueV = 0.48f + ux * 0.22f + n_low * 0.15f + n_mid * 0.08f + (n_hi - 0.5f) * 0.04f;
-                blueV = clampf(blueV, 0.38f, 0.85f);
+                // 额外中频层: 产生更多色彩斑块
+                float n_patch1 = np.r01(5, 6);  // ~15px色块
+                float n_patch2 = np.r02(7, 5);  // ~12px色块
+                // 色相: 大范围变化 195-250° (蓝→青蓝→深蓝紫)
+                float blueH = 220.0f + (n_low - 0.5f) * 30.0f + (n_mid - 0.5f) * 15.0f
+                            + (n_patch1 - 0.5f) * 20.0f + (n_patch2 - 0.5f) * 12.0f;
+                float blueS = 0.88f + n_mid * 0.08f;
+                float blueV = 0.48f + ux * 0.22f + n_low * 0.15f + n_mid * 0.08f
+                            + (n_patch1 - 0.5f) * 0.10f + (n_hi - 0.5f) * 0.04f;
+                blueV = clampf(blueV, 0.30f, 0.88f);
                 hsv2rgb(blueH, blueS - basalMask * 0.10f, blueV, r, g, b);
                 // 3. 鳞片纹理 (可见的粉末质感)
                 float sc = scaleTexture(ux, uy, np, 0);
@@ -547,9 +550,9 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 float bn_hi  = np.r03(28, 28);
                 float blueStrength = bandMask * (0.70f + bn_low * 0.25f);
                 blueStrength = clampf(blueStrength, 0.0f, 0.90f);
-                // 蓝色: 更亮 (V=0.55+)
-                float blueH = 218.0f + (bn_low - 0.5f) * 14.0f;
-                float blueV = 0.55f + bn_low * 0.25f + bn_mid * 0.10f;
+                // 蓝色: 大范围色域变化 (参考hue_std=60°)
+                float blueH = 218.0f + (bn_low - 0.5f) * 30.0f + (np.r03(6,5) - 0.5f) * 20.0f;
+                float blueV = 0.55f + bn_low * 0.25f + bn_mid * 0.10f + (np.r01(5,7)-0.5f)*0.10f;
                 float br2, bg2, bb2;
                 hsv2rgb(blueH, 0.88f, blueV, br2, bg2, bb2);
                 r = mixf(r, br2, blueStrength);
