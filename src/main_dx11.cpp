@@ -1999,14 +1999,13 @@ int main(int argc, char **argv) {
           "morpho","swallowtail","pierid","monarch","honeybee","beetle","dragonfly","damselfly","fantasy","pixie"
         };
         const int insectBase = 148;
-        // Per-species翅膀频率 (与shader一致)
-        const float speciesFreq[10] = {7.0f, 8.0f, 9.0f, 7.5f, 14.0f, 6.0f, 28.0f, 30.0f, 6.5f, 12.0f};
-        const float vfxA = 0.5f;
-        const float freqMul = 0.3f + vfxA * 1.4f; // = 1.0
+        // v37: wingFreq = vfxA (直接rad/s), 不再用speciesFreq×freqMul
+        const float vfxA = 3.0f; // 默认蝴蝶频率(rad/s)
         // seed=42: phase = fract(42*0.013)*2π = fract(0.546)*2π = 0.5460*2π
         const float phase = fmodf(42.0f * 0.013f, 1.0f) * 6.2832f; // ≈3.4306
-        // T_OPEN: sin(wf*t+phase)=-1 → wf*t+phase = 3π/2+2kπ → t=(3π/2-phase+2kπ)/wf
-        // T_FOLD: sin(wf*t+phase)=+1 → wf*t+phase = π/2+2kπ → t=(π/2-phase+2π)/wf  (k=1确保正数)
+        // wingFreq = vfxA (rad/s), T = 2π/wingFreq
+        // T_OPEN: sin(wf*t+phase)=-1 → t=(3π/2-phase+2kπ)/wf
+        // T_FOLD: sin(wf*t+phase)=+1 → t=(π/2-phase+2π)/wf  (k=1确保正数)
 
         std::string logPath = "temp\\insect_test_report.txt";
         FILE* fp = fopen(logPath.c_str(), "w");
@@ -2027,15 +2026,15 @@ int main(int argc, char **argv) {
           logBoth2("%s %s\n", (cond) ? "[OK]  " : "[WARN]", name); \
           if (cond) nPass++; else nWarn++; } while(0)
 
-        // 辅助: 计算每个variant翅膀展开/折叠时间
+        // 辅助: 计算翅膀展开/折叠时间 (wingFreq = vfxA rad/s)
         auto calcOpenTime = [&](int v) -> float {
-          float wf = speciesFreq[v] * freqMul;
+          float wf = vfxA;
           float t = (3.0f * 3.14159f / 2.0f - phase + 2.0f * 3.14159f) / wf;
           if (t < 0.001f) t += 2.0f * 3.14159f / wf;
           return t;
         };
         auto calcFoldTime = [&](int v) -> float {
-          float wf = speciesFreq[v] * freqMul;
+          float wf = vfxA;
           float t = (3.14159f / 2.0f - phase + 2.0f * 3.14159f) / wf;
           if (t < 0.001f) t += 2.0f * 3.14159f / wf;
           return t;
@@ -2132,10 +2131,8 @@ int main(int argc, char **argv) {
 
         logBoth2("\n========== 昆虫粒子全面渲染验证 ==========\n");
         logBoth2("底图: temp\\black.bmp | 渲染: %dx%d | 粒子类型: 16 (Insect)\n", kW, kH);
-        logBoth2("seed=42, vfxA=%.2f → freqMul=%.2f, phase=%.4f\n", vfxA, freqMul, phase);
-        logBoth2("Per-species翅膀频率: ");
-        for (int v = 0; v < 10; v++) logBoth2("%s=%.0fHz ", insectNames[v], speciesFreq[v] * freqMul);
-        logBoth2("\n\n");
+        logBoth2("seed=42, vfxA=%.2f(rad/s), phase=%.4f\n", vfxA, phase);
+        logBoth2("翅膀频率统一由vfxA控制 (蝴蝶默认3, 蜜蜂30, 甲虫20)\n\n");
 
         // ================================================================
         // 测试A: 翅膀展开俯视图 (pitch=0, t=T_OPEN, flap01=0) — 与贴图对比
@@ -2443,9 +2440,11 @@ int main(int argc, char **argv) {
           for (int v = 0; v < 10; v++) {
             float tOpen = calcOpenTime(v);
             float tFold = calcFoldTime(v);
+            // 蜻蜓/豆娘翅膀极大, 用较小size避免超出画面
+            float testSize = (v == 6 || v == 7) ? 200.0f : 500.0f;
             std::vector<unsigned char> openPx, foldPx;
-            renderInsect(openPx, v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tOpen);
-            renderInsect(foldPx, v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tFold);
+            renderInsect(openPx, v, -1.0f, 0.95f, testSize, vfxA, 0.6f, tOpen);
+            renderInsect(foldPx, v, -1.0f, 0.95f, testSize, vfxA, 0.6f, tFold);
             float diff = pixelDiff(openPx, foldPx, kW, kH);
             PixelStats psO = analyzePixels(openPx.data(), kW, kH);
             PixelStats psF = analyzePixels(foldPx.data(), kW, kH);
@@ -2458,15 +2457,15 @@ int main(int argc, char **argv) {
         }
 
         // ================================================================
-        // 测试F: 翅膀频率参数 (vfxA=0.2慢 vs vfxA=2.0快, 同一时刻)
+        // 测试F: 翅膀频率参数 (vfxA=1慢 vs vfxA=15快, 同一时刻)
         // ================================================================
-        logBoth2("\n=== 测试F: 翅膀频率参数 (vfxA=0.2慢 vs vfxA=2.0快, t=0.12) ===\n");
+        logBoth2("\n=== 测试F: 翅膀频率参数 (vfxA=1慢 vs vfxA=15快, t=0.5) ===\n");
         {
           std::vector<unsigned char> slowPx, fastPx;
-          renderInsect(slowPx, 0, -1.0f, 0.95f, 400.0f, 0.2f, 0.6f, 0.12f);
-          renderInsect(fastPx, 0, -1.0f, 0.95f, 400.0f, 2.0f, 0.6f, 0.12f);
+          renderInsect(slowPx, 0, -1.0f, 0.95f, 400.0f, 1.0f, 0.6f, 0.5f);
+          renderInsect(fastPx, 0, -1.0f, 0.95f, 400.0f, 15.0f, 0.6f, 0.5f);
           float diff = pixelDiff(slowPx, fastPx, kW, kH);
-          logBoth2("  慢翅vs快翅差异(t=0.12, vfxA=0.2 vs 2.0): %.6f\n", diff);
+          logBoth2("  慢翅vs快翅差异(t=0.5, vfxA=1 vs 15): %.6f\n", diff);
           AT_CHECK(diff > 0.005f, "F:翅膀频率vfxA产生渲染差异(>0.005)");
         }
 

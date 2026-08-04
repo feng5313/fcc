@@ -3107,12 +3107,8 @@ int ti=clamp(uCurrentType,0,16);
         float utag = muv.x;
         int isv = clamp(int(texIdxF) - 148, 0, 9);
         float phase = fract(seed * 0.013) * 6.2832;
-        float speciesFreq[10] = float[10](
-            7.0, 8.0, 9.0, 7.5, 14.0, 6.0, 28.0, 30.0, 6.5, 12.0
-        );
-        float baseFreq = speciesFreq[isv];
-        float freqMul = 0.3 + uTypeVfx[16].x * 1.4;
-        float wingFreq = baseFreq * freqMul;
+        // v37: 翅膀频率直接由面板vfxA控制 (0~30 Hz)
+        float wingFreq = max(uTypeVfx[16].x, 0.01);
         // 非对称beat: 下扇猛烈(power stroke), 上扇优雅(recovery)
         float sinPhase = sin(uTime * wingFreq + phase);
         float flap01;

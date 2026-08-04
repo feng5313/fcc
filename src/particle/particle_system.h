@@ -87,7 +87,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     case ParticleType::Smoke:     a=0.80f; b=0.65f; c=0.40f; break; // 密度/暗度/变化
     case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
     case ParticleType::Ripple:    a=0.16f; b=0.50f; c=0.30f; break; // 水面远近/折射幅度/涟漪强度 (衰减见 vfxD)
-    case ParticleType::Insect:    a=0.50f; b=1.00f; c=0.50f; break; // 翅膀频率/发光强度/鼠标吸引
+    case ParticleType::Insect:    a=3.0f;  b=1.00f; c=0.50f; break; // 翅膀频率(Hz)/发光强度/鼠标吸引
     default:                      a=0.70f; b=0.60f; c=0.50f; break;
     }
 }

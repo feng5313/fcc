@@ -1241,6 +1241,13 @@ void ParticleUI::renderUI() {
                         }
                         case ParticleType::Insect: {
                             getInsectClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_, paramLightness_);
+                            // v37: 按物种设默认翅膀频率(Hz)
+                            int isv = paramTexIdx_ - 1;
+                            if (isv == 4) vfxA_ = 30.0f;       // 蜜蜂
+                            else if (isv == 5) vfxA_ = 20.0f;  // 甲虫
+                            else if (isv == 6) vfxA_ = 30.0f;  // 蜻蜓
+                            else if (isv == 7) vfxA_ = 25.0f;  // 豆娘
+                            else vfxA_ = 3.0f;                  // 蝶类/虚幻
                             break;
                         }
                         default:
@@ -1347,10 +1354,10 @@ void ParticleUI::renderUI() {
                         ImGui::SetTooltip("%s", _(u8"1=原速, 2=默认(×2), 最大10"));
                     vfxA_ = std::clamp(vfxA_, 0.0f, 10.0f);
                 } else if (pt == ParticleType::Insect) {
-                    ImGui::SliderFloat(TI(u8"翅膀频率", "##wingfreq").c_str(), &vfxA_, 0.0f, 2.0f, "%.2f");
+                    ImGui::SliderFloat(TI(u8"翅膀频率", "##wingfreq").c_str(), &vfxA_, 0.0f, 30.0f, "%.1f");
                     if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", _(u8"0.5=慢速扇翅, 1=默认, 2=高速扇翅"));
-                    vfxA_ = std::clamp(vfxA_, 0.0f, 2.0f);
+                        ImGui::SetTooltip("%s", _(u8"翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"));
+                    vfxA_ = std::clamp(vfxA_, 0.0f, 30.0f);
                     ImGui::SliderFloat(TI(u8"发光强度", "##insectglow").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s", _(u8"虚幻种类(炫彩蝶/小精灵)自发光强度"));
