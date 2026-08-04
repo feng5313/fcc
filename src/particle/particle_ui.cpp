@@ -3042,11 +3042,12 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
     static GLFramebufferTexture2DProc pFBOTexture = (GLFramebufferTexture2DProc)glfwGetProcAddress("glFramebufferTexture2D");
     if (!pGenFBO || !pBindFBO || !pFBOTexture) return false;
 
-    static unsigned int s_fbo = 0, s_fboTex = 0;
+    static unsigned int s_fbo = 0, s_fboTex = 0, s_fboDepth = 0;
     static int s_fboW = 0, s_fboH = 0;
 
     if (s_fboW != w || s_fboH != h) {
         if (s_fboTex) { glDeleteTextures(1, &s_fboTex); s_fboTex = 0; }
+        if (s_fboDepth) { glDeleteTextures(1, &s_fboDepth); s_fboDepth = 0; }
         if (s_fbo && pDelFBO) { pDelFBO(1, &s_fbo); s_fbo = 0; }
     }
     if (!s_fbo) {
@@ -3056,17 +3057,31 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+        // v35: 创建深度缓冲 attachment (insect翅膀需要真3D深度排序)
+        glGenTextures(1, &s_fboDepth);
+        glBindTexture(GL_TEXTURE_2D, s_fboDepth);
+        glTexImage2D(GL_TEXTURE_2D, 0, 0x88F0 /*GL_DEPTH_COMPONENT32F*/, w, h, 0, 0x1902 /*GL_DEPTH_COMPONENT*/, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
         pBindFBO(GL_FRAMEBUFFER, s_fbo);
         pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_fboTex, 0);
+        // 附加深度
+        typedef void (*GLFramebufferTexture2DProc2)(unsigned int, unsigned int, unsigned int, unsigned int, int);
+        static GLFramebufferTexture2DProc2 pFBODepth = (GLFramebufferTexture2DProc2)glfwGetProcAddress("glFramebufferTexture2D");
+        if (pFBODepth) pFBODepth(GL_FRAMEBUFFER, 0x8D00 /*GL_DEPTH_ATTACHMENT*/, GL_TEXTURE_2D, s_fboDepth, 0);
+
         pBindFBO(GL_FRAMEBUFFER, 0);
         s_fboW = w; s_fboH = h;
     }
 
     // === 渲染 ===
+    // === 渲染 ===
     pBindFBO(GL_FRAMEBUFFER, s_fbo);
     glViewport(0, 0, w, h);
     glClearColor(0, 0, 0, 0);
-    glClear(GL_COLOR_BUFFER_BIT);
+    glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
 
     g_particleSystem->setScreenSize(w, h);
     screenW_ = w;

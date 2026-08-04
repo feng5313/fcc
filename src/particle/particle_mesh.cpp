@@ -1087,13 +1087,14 @@ ParticleMesh generateInsectMesh(int variant) {
         }
     };
 
-    // v33d: Z偏移移到VS shader (mesh空间z=0, 避免翅膀旋转矩阵错误放大)
+    // v34: 先添加后翅(先画→被覆盖), 后添加前翅(后画→覆盖后翅)
+    // blend=premultiplied alpha: 后画的覆盖先画的 → 前翅在后翅之上
     const float foreZ = 0.0f;
     const float hindZ = 0.0f;
-    addWing(-1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false, foreZ);
-    addWing(+1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false, foreZ);
     addWing(-1, hindRootY, ip.hindWingLen, ip.hindWingWid, ip.wingSubX, ip.wingSubY, 1.0f, true, hindZ);
     addWing(+1, hindRootY, ip.hindWingLen, ip.hindWingWid, ip.wingSubX, ip.wingSubY, 1.0f, true, hindZ);
+    addWing(-1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false, foreZ);
+    addWing(+1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false, foreZ);
 
 
     m.textureIndex = 0;

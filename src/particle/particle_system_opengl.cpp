@@ -1969,21 +1969,27 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[8], renderInstanceCount_);
         }
         if (myDepthMask) myDepthMask(GL_FALSE);
-        // Pass 1a: 棰勪箻 alpha (鍚伀鐒?鈥?绂佹 additive 鍐叉垚鐧芥《)
+        // Pass 1a: 预乘 alpha
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         for (int t = 0; t < (int)ParticleType::Count; t++) {
             if (meshCounts_[t] <= 0) continue;
-            // 闆?mesh discard; 鍐伴浌宸插崟鐙?pass; 鐙珛姘磋姳/姘存尝宸叉敼鍏ㄥ浘楂樺害鍦?
-            // 鍐伴浌鍗曠嫭; 闆姳/闂數/鐏劙/鐑熻姳璧?billboard; 姘磋姳/姘存尝鍏ㄥ浘
             if (t == 6 || t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
             if ((mask & (1u << t)) == 0) continue;
+            // 昆虫(16): 启用深度写入, 让z-buffer自动排序前后翅
+            if (t == (int)ParticleType::Insect) {
+                glEnable(GL_DEPTH_TEST);
+                if (myDepthFunc) myDepthFunc(GL_LEQUAL);
+                if (myDepthMask) myDepthMask(GL_TRUE);
+            }
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, t);
-            // 昆虫(16): 10个variant合并, 只画单variant顶点数 (VS按variant偏移)
             int drawCount = meshCounts_[t];
             if (t == (int)ParticleType::Insect)
                 drawCount = meshCounts_[t] / 10;
             myDrawArraysInstanced(GL_TRIANGLES, 0, drawCount, renderInstanceCount_);
+            if (t == (int)ParticleType::Insect) {
+                if (myDepthMask) myDepthMask(GL_FALSE);
+            }
         }
         // 闂數宸叉敼 CS 閾惧紡 billboard, 涓嶅啀鐢讳綋绉?mesh 鐧界洅
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -2210,8 +2216,16 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     glEnable(GL_BLEND);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_CULL_FACE);
-    glDisable(GL_DEPTH_TEST);
-    if (myDepthMask) myDepthMask(GL_FALSE);
+    // v34: 昆虫mesh需要深度测试 (前翅覆盖后翅)
+    bool hasInsect = (lastInjectType_ == 16);
+    if (hasInsect) {
+        glEnable(GL_DEPTH_TEST);
+        if (myDepthFunc) myDepthFunc(GL_LEQUAL);
+        if (myDepthMask) myDepthMask(GL_TRUE); // 允许写入深度! 否则GL_LEQUAL无意义
+    } else {
+        glDisable(GL_DEPTH_TEST);
+        if (myDepthMask) myDepthMask(GL_FALSE);
+    }
 
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
     glActiveTexture(GL_TEXTURE0);
