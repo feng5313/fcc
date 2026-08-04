@@ -3468,8 +3468,7 @@ vec3 fshsl(float h,float l,float s){
  else if(h<3.0/6.0)rgb=vec3(0,C,X);else if(h<4.0/6.0)rgb=vec3(0,X,C);
  else if(h<5.0/6.0)rgb=vec3(X,0,C);else rgb=vec3(C,0,X);
  return rgb+M;
-  return rgb+M;
- }
+}
 
 // === Worley 2D noise (GPU程序化纹理: 鳞片/斑点/细胞结构) ===
 // 返回 vec2(F1, F2): F1=最近特征点距离, F2=第二近
