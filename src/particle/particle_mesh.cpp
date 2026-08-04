@@ -1082,9 +1082,9 @@ ParticleMesh generateInsectMesh(int variant) {
         }
     };
 
-    // v33: 前翅z偏上(覆盖后翅), 后翅z偏下
-    const float foreZ = 0.008f * 2.6316f;
-    const float hindZ = -0.008f * 2.6316f;
+    // v33b: 前翅z微偏上(基本贴合, 仅前翅覆盖后翅), 后翅z=0
+    const float foreZ = 0.001f * 2.6316f;
+    const float hindZ = 0.0f;
     addWing(-1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false, foreZ);
     addWing(+1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false, foreZ);
     addWing(-1, hindRootY, ip.hindWingLen, ip.hindWingWid, ip.wingSubX, ip.wingSubY, 1.0f, true, hindZ);
