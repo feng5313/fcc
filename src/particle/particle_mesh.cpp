@@ -1025,21 +1025,19 @@ ParticleMesh generateInsectMesh(int variant) {
                 float yTop0 = rootY + halfW0 + ls0;
                 float yBot1 = rootY - halfW1 + ts1;
                 float yTop1 = rootY + halfW1 + ls1;
-                // 翅膀曲率(Z方向弧度) — 减小至8%让俯视更平整
-                float zBow0 = sinf(t0 * 3.14159f) * wingWid * 0.08f * (s0+s1)*0.5f;
-                float zBow1 = sinf(t1 * 3.14159f) * wingWid * 0.08f * (s0+s1)*0.5f;
+                // 翅膀完全平坦 (z=0), 避免俯视纹理扭曲
                 addQuad(
-                    x0, yBot0, zBow0, uvBase + t0, s0,
-                    x1, yBot1, zBow1, uvBase + t1, s0,
-                    x1, yTop1, zBow1, uvBase + t1, s1,
-                    x0, yTop0, zBow0, uvBase + t0, s1,
+                    x0, yBot0, 0, uvBase + t0, s0,
+                    x1, yBot1, 0, uvBase + t1, s0,
+                    x1, yTop1, 0, uvBase + t1, s1,
+                    x0, yTop0, 0, uvBase + t0, s1,
                     0, 0, 1
                 );
                 addQuad(
-                    x0, yTop0, zBow0, uvBase + t0, s1,
-                    x1, yTop1, zBow1, uvBase + t1, s1,
-                    x1, yBot1, zBow1, uvBase + t1, s0,
-                    x0, yBot0, zBow0, uvBase + t0, s0,
+                    x0, yTop0, 0, uvBase + t0, s1,
+                    x1, yTop1, 0, uvBase + t1, s1,
+                    x1, yBot1, 0, uvBase + t1, s0,
+                    x0, yBot0, 0, uvBase + t0, s0,
                     0, 0, -1
                 );
             }
