@@ -2878,7 +2878,7 @@ out float vSeed;
 out float vAge;         // 1-lifeRatio
 out vec2 vImpact;       // 撞击方向 (雨飞溅偏置)
 out float vImpactStr;   // 撞击/羽流强度 (shapeParam)
-out float vFresnel;     // 各向异性菲涅耳散射因子 (0=正面, 1=掠射角)
+out vec3 vNormal;       // 旋转后法线 → FS per-fragment菲涅耳 (消除棋盘纹)
 vec3 hsl2rgb(float h,float l,float s){
 float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
 vec3 rgb;
@@ -2910,11 +2910,11 @@ float life=particleData[base+7];
 float initLife=particleData[base+10];
 vLocalPos=vec3(0); vSplash=0.0;
 if(life<=0.0||int(typeF)!=uCurrentType){
-gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vFresnel=0.0;return;
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vNormal=vec3(0,0,1);return;
 }
 int ti=clamp(uCurrentType,0,16);
  int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
- if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;vFresnel=0.0;return;}
+ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;vNormal=vec3(0,0,1);return;}
     float texIdxF_early = particleData[base+17];
     if(ti==16){ sv += clamp(int(texIdxF_early)-148,0,9) * meshInfo[16].z; }
     int vi=gl_VertexID;
@@ -3040,7 +3040,7 @@ int ti=clamp(uCurrentType,0,16);
         if(!vis){
             gl_Position = vec4(0,-10,1,1);
             vUV=vec2(0); vColor=vec4(0); vTexIdx=0;
-            vLifeRatio=0; vGlow=0; vLight=0; vRim=0; vType=99u; vFresnel=0.0;
+            vLifeRatio=0; vGlow=0; vLight=0; vRim=0; vType=99u; vNormal=vec3(0,0,1);
             return;
         }
     }
@@ -3371,18 +3371,8 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
 vec3 L=normalize(vec3(0.3,0.4,0.8));
 vLight=0.4+max(0.0,dot(rn,L))*0.6;
 vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
-// v37: 各向异性菲涅耳散射因子 — 法线越垂直于视线(掠射角)散射越强,
-// 沿切向方向有各向异性调制(模拟叶脉/翅脉方向性散射)
-{
-    vec3 V = vec3(0.0, 0.0, 1.0);
-    float NdotV = abs(dot(rn, V));  // abs: 薄面双面一致, 消除棋盘纹
-    NdotV = max(NdotV, 0.001);
-    // 切向方向 (垂直法线+垂直up)
-    vec3 tan1 = normalize(cross(rn, vec3(0.0, 1.0, 0.001)));
-    float TdotV = abs(dot(tan1, V));
-    float fresnelBase = pow(1.0 - NdotV, 2.5);
-    vFresnel = fresnelBase * (0.65 + 0.35 * TdotV);
-}
+// v40: 传法线到FS, per-fragment计算菲涅耳 (消除棋盘纹)
+vNormal = rn;
  vGlow=0.0;
  if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
  else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=0.0;
@@ -3421,7 +3411,7 @@ in float vSeed;
 in float vAge;
 in vec2 vImpact;
 in float vImpactStr;
-in float vFresnel;     // 各向异性菲涅耳散射因子
+in vec3 vNormal;       // 旋转后法线 → FS per-fragment菲涅耳 (消除棋盘纹)
 uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
 uniform float uTime;
@@ -3641,10 +3631,18 @@ float atmosCoverage(uint pType){
   return 1.0 - m;
 }
 
-// v37: 各向异性菲涅耳散射 — 在掠射角处叠加散射颜色
-// 使用 abs(NdotV) 确保薄面双面一致 (消除棋盘纹闪烁)
+// v40: per-fragment各向异性菲涅耳散射 — 从插值法线计算 (消除棋盘纹)
+// vNormal从VS线性插值, 在FS中做abs+pow非线性变换 → 两个三角形结果一致
 vec3 applyFresnelScatter(vec3 col) {
-    return col + uFresnel.xyz * vFresnel * uFresnel.w;
+    vec3 N = normalize(vNormal);
+    vec3 V = vec3(0.0, 0.0, 1.0);
+    float NdotV = abs(dot(N, V));       // abs: 双面一致
+    NdotV = max(NdotV, 0.001);
+    vec3 tan1 = normalize(cross(N, vec3(0.0, 1.0, 0.001)));
+    float TdotV = abs(dot(tan1, V));
+    float fresnelBase = pow(1.0 - NdotV, 2.5);
+    float fres = fresnelBase * (0.65 + 0.35 * TdotV);
+    return col + uFresnel.xyz * fres * uFresnel.w;
 }
 
 vec3 hash33(vec3 p){p=fract(p*vec3(0.1031,0.1030,0.0973));p+=dot(p,p.yxz+19.19);return fract((p.xxy+p.yxx)*p.zyx)*2.0-1.0;}
@@ -3657,24 +3655,32 @@ float perlin3D(vec3 p){
 }
 float fbm3(vec3 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*perlin3D(p);p=p*2.11+vec3(1.7,9.2,2.3);a*=0.5;}return v;}
 
-// v39: GPU程序化Normal Map — FBM Perlin(有机凸起) + Worley(细胞结构) → 高度场,
-// dFdx/dFdy屏幕梯度推导法线, 仅需1次噪音采样
+// v40: GPU程序化Normal Map — FBM Perlin(有机凸起) + Worley(细胞结构) → 高度场,
+// UV空间有限差分推导法线 (替代dFdx/dFdy屏幕梯度, 消除帧间闪烁+三角形边界棋盘纹)
 // 返回: x=spec高光(0~1, 法线扰动产生的伪镜面), y=fresnel增强(0~1, 掠射角散射增强), z=height(0~1)
 vec3 proceduralNormalLight(vec2 uv, float seed, float perlinScale, float worleyScale,
                            float strength, float worleyWeight) {
     float so = seed * 0.01;
-    float hPerlin = fbm3(vec3(uv * perlinScale, so));
-    float hWorley = 1.0 - worley2D(uv * worleyScale, 1.0).x;
-    float h = mix(hPerlin, hWorley, worleyWeight);
-    float dhx = dFdx(h);
-    float dhy = dFdy(h);
+    // 步长与噪声尺度成反比: 大尺度噪声用大步长, 保证梯度在不同粒子尺寸下一致
+    float eps = 0.5 / max(perlinScale, worleyScale);
+    // 中心点高度 (混合 Perlin + Worley)
+    float hP0 = fbm3(vec3(uv * perlinScale, so));
+    float hW0 = 1.0 - worley2D(uv * worleyScale, 1.0).x;
+    float h0 = mix(hP0, hW0, worleyWeight);
+    // UV空间前向差分: 右邻(u+)和上邻(v+), 各1次采样
+    float hPx = fbm3(vec3((uv + vec2(eps, 0.0)) * perlinScale, so));
+    float hWx = 1.0 - worley2D((uv + vec2(eps, 0.0)) * worleyScale, 1.0).x;
+    float hPy = fbm3(vec3((uv + vec2(0.0, eps)) * perlinScale, so));
+    float hWy = 1.0 - worley2D((uv + vec2(0.0, eps)) * worleyScale, 1.0).x;
+    float dhx = (mix(hPx, hWx, worleyWeight) - h0) / eps;
+    float dhy = (mix(hPy, hWy, worleyWeight) - h0) / eps;
     vec3 N = normalize(vec3(-dhx * strength, -dhy * strength, 1.0));
     // 高光: 法线z分量越大(正面朝向)→越亮, 但需要倾斜才有镜面感
     float nz = max(N.z, 0.0);
     float spec = pow(nz, 16.0) * 0.4 + pow(1.0 - nz, 4.0) * 0.15;
     // 菲涅耳增强: 法线倾斜时(掠射角)增加散射
     float fres = pow(1.0 - nz, 2.0) * 0.5;
-    return vec3(spec, fres, h * 0.5 + 0.5);
+    return vec3(spec, fres, h0 * 0.5 + 0.5);
 }
 
 vec3 domainWarp(vec3 p,float s){return p+s*vec3(fbm3(p),fbm3(p+17.1),fbm3(p+31.4));}
