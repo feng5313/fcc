@@ -4909,72 +4909,54 @@ void main(){
           if(stripe>0.5) bodyCol=vec3(0.92,0.68,0.10);
           else bodyCol=vec3(0.15,0.10,0.05);
          }
-        } else if(isBeetle){
-         // 甲虫: 金属虹彩 (增亮)
-         float bh=155.0+bodyPos*45.0;
-         bodyCol=fshsl(bh/360.0,0.45+0.15*bodyMid,0.45+0.35*bodyMid);
-         bodyCol+=vec3(0.40,0.55,0.25)*pow(bodyMid,4.0);
-         bodyCol*=0.85+furN1*0.15;
-        } else if(isDragon||isDamsel){
-         // 蜻蜓/豆娘: 金属色+条纹 (增亮)
-         float segStripe=fract(bodyPos*16.0);
-         float bh=isDragon?(155.0+bodyPos*40.0):(195.0+bodyPos*30.0);
-         bodyCol=fshsl(bh/360.0,0.65,0.45+0.30*bodyMid);
-         if(segStripe>0.7) bodyCol*=0.45;
-         bodyCol*=0.90+furN1*0.10;
-        } else if(isFantasy){
-         float hue=280.0+bodyPos*60.0+sin(uTime*3.0+vSeed*0.1)*20.0;
-         bodyCol=fshsl(hue/360.0,0.60,0.60+0.25*bodyMid);
-         bodyCol+=vec3(0.25,0.15,0.35)*vGlow;
-        } else {
-         // 蝴蝶身体: 黑色, 有白色斑点 (斑蝶特征), 绒毛质感
-         bool isMonarch = (isv == 3);
-         if(isMonarch) {
-           // 斑蝶身体: 黑色带白点
-           bodyCol = vec3(0.08, 0.06, 0.04) * (0.60 + 0.40 * bodyMid);
-           float seg = fract(bodyPos * 16.0);
-           if(seg > 0.85) bodyCol = vec3(0.12, 0.10, 0.06);
-           else if(seg < 0.15) bodyCol *= 0.50;
-           // 白色斑点 (斑蝶标志)
-           float spotPhase = fract(bodyPos * 7.0 + vUV.y * 3.0);
-           if(spotPhase > 0.88f && bodyMid > 0.3f) bodyCol = vec3(0.90, 0.88, 0.82);
-           // 绒毛
-           float furMask = furN1*0.6 + furN2*0.4;
-           bodyCol = mix(bodyCol, vec3(0.20, 0.15, 0.10), furMask*0.30);
-         } else {
-           // 其他蝴蝶身体: 深棕黑色
-           bodyCol = vec3(0.20, 0.14, 0.08) * (0.50 + 0.50 * bodyMid);
-           float seg = fract(bodyPos * 18.0);
-           if(seg > 0.85) bodyCol = vec3(0.28, 0.20, 0.12);
-           else if(seg < 0.15) bodyCol *= 0.50;
-           float furMask = furN1*0.6 + furN2*0.4;
-           bodyCol = mix(bodyCol, vec3(0.40, 0.32, 0.24), furMask*0.35);
-           if(bodyPos < 0.10) bodyCol *= 0.7;
+         } else if(isBeetle){
+          // 甲虫: 金属虹彩 (v14: 不用bodyMid避免棱面)
+          float bh=155.0+bodyPos*45.0;
+          bodyCol=fshsl(bh/360.0,0.55,0.50);
+          bodyCol+=vec3(0.15,0.20,0.10)*furN1;
+          bodyCol*=0.75+furN2*0.20;
+         } else if(isDragon||isDamsel){
+          // 蜻蜓/豆娘: 金属色+条纹 (v14: 不用bodyMid)
+          float segStripe=fract(bodyPos*16.0);
+          float bh=isDragon?(155.0+bodyPos*40.0):(195.0+bodyPos*30.0);
+          bodyCol=fshsl(bh/360.0,0.65,0.50);
+          if(segStripe>0.7) bodyCol*=0.45;
+          bodyCol*=0.85+furN1*0.15;
+         } else if(isFantasy){
+          float hue=280.0+bodyPos*60.0+sin(uTime*3.0+vSeed*0.1)*20.0;
+          bodyCol=fshsl(hue/360.0,0.60,0.55);
+          bodyCol+=vec3(0.15,0.10,0.20)*vGlow;
+          } else {
+           // 蝴蝶身体: 深棕色 (v15: 在黑底上可见但不抢眼)
+           bool isMonarch = (isv == 3);
+           if(isMonarch) {
+             bodyCol = vec3(0.12, 0.08, 0.05);
+             float seg = fract(bodyPos * 16.0);
+             if(seg > 0.85) bodyCol = vec3(0.16, 0.11, 0.07);
+             // 白色斑点 (斑蝶标志)
+             float spotPhase = fract(bodyPos * 7.0 + vUV.y * 3.0);
+             if(spotPhase > 0.88) bodyCol = vec3(0.75, 0.72, 0.65);
+             float furMask = furN1*0.6 + furN2*0.4;
+             bodyCol = mix(bodyCol, vec3(0.18, 0.12, 0.07), furMask*0.20);
+           } else {
+             bodyCol = vec3(0.14, 0.09, 0.06);
+             float seg = fract(bodyPos * 18.0);
+             if(seg > 0.85) bodyCol = vec3(0.18, 0.12, 0.08);
+             float furMask = furN1*0.6 + furN2*0.4;
+             bodyCol = mix(bodyCol, vec3(0.22, 0.15, 0.09), furMask*0.25);
+             }
           }
-         }
-         // 统一光照: 强光照+强rim+强胸部高光 v2
-        // 统一光照: 强光照+强rim+强胸部高光 v2
-        bodyCol *= (0.80 + vLight * 0.30);
-        // Rim光: 边缘反射光 (黑底上身体轮廓可见)
-        bodyCol += vec3(0.40,0.35,0.28) * vRim * 1.0;
-        // 胸部高光带 (更宽更亮)
-        float thoraxHi2 = smoothstep(0.10, 0.30, bodyPos) * (1.0 - smoothstep(0.30, 0.55, bodyPos));
-        bodyCol += vec3(0.20,0.17,0.13) * thoraxHi2 * bodyMid * vLight * 0.8;
-        // 头部高光 (区分头部与胸部)
-        float headHi = smoothstep(0.85, 0.95, bodyPos) * bodyMid;
-        bodyCol += vec3(0.15,0.12,0.10) * headHi * vLight * 0.5;
-        // 强分节 (所有物种): 明暗交替条纹
-        float segAll = fract(bodyPos * 20.0);
-        if(segAll > 0.85) bodyCol *= 1.25;
-        else if(segAll < 0.15) bodyCol *= 0.70;
-       } else {
-        // 自定义颜色模式
-        bodyCol=vColor.rgb*(0.6+vLight*0.4);
-        float seg=fract(bodyPos*14.0);
-        if(seg>0.8) bodyCol*=0.65;
-        // Rim光
-        bodyCol += vColor.rgb * vRim * 0.3;
-       }
+          // v15: 弱光照 (身体可见但不抢眼, 所有物种共享)
+          bodyCol *= (0.90 + vLight * 0.10);
+          // Rim光: 让身体轮廓在黑底上可见
+          bodyCol += vec3(0.10,0.08,0.05) * vRim * 0.35;
+         } else {
+         // 自定义颜色模式
+         bodyCol=vColor.rgb*(0.6+vLight*0.4);
+         float seg=fract(bodyPos*14.0);
+         if(seg>0.8) bodyCol*=0.65;
+         bodyCol += vColor.rgb * vRim * 0.3;
+        }
        if(vGlow>0.01) bodyCol*=(0.8+vBlink*0.2);
        fragColor=vec4(bodyCol*bodyA,bodyA);
        return;
