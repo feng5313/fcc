@@ -3104,26 +3104,33 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         g_particleSystem->setEnvTimeForTest(testEnvTime_);
     }
 
-    // 计时纯 GPU 渲染: 多次提交摊销 glFinish 同步开销, 得到稳态帧耗时
+    // === 渲染 (单次, 用于像素读取) ===
+    g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());
+    typedef void (*PFNglFinish)(void);
+    static PFNglFinish pFinish = (PFNglFinish)glfwGetProcAddress("glFinish");
+    if (pFinish) pFinish();
+
+    // 计时 (可选, 不影响读像素结果)
+    if (0) {
     LARGE_INTEGER fre, t0, t1;
     QueryPerformanceFrequency(&fre);
     const int kReps = 16;
-    typedef void (*PFNglFinish)(void);
-    static PFNglFinish pFinish = (PFNglFinish)glfwGetProcAddress("glFinish");
-    // 预热 1 次
-    g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());
-    if (pFinish) pFinish();
+    // 清FBO后计时: 避免多次累积导致半透明像素alpha→1.0
     QueryPerformanceCounter(&t0);
-    for (int i = 0; i < kReps; i++)
+    for (int i = 0; i < kReps; i++) {
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
         g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());
+    }
     if (pFinish) pFinish();
     QueryPerformanceCounter(&t1);
     lastSingleParticleGpuMs_ = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)fre.QuadPart / (double)kReps;
-
+    }
     // 同步读取像素 (test模式不在乎性能)
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer); // GL_RGBA
 
+    pBindFBO(GL_FRAMEBUFFER, 0);
     pBindFBO(GL_FRAMEBUFFER, 0);
     return true;
 #else
@@ -3153,8 +3160,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
     if (testEnvTime_ >= 0.0f) {
         g_particleSystem->setEnvTimeForTest(testEnvTime_);
     }
-
+    // 单次渲染 (避免累积导致alpha错误)
     g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());
+    lastSingleParticleGpuMs_ = 0;
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, 0x80E1, GL_UNSIGNED_BYTE, pixelBuffer); // GL_BGRA
     myGlBindFramebuffer(GL_FRAMEBUFFER, 0);

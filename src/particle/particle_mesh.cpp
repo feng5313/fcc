@@ -723,7 +723,7 @@ static InsectParams getInsectParams(int variant) {
     const int bodySeg = 10, bodyRings = 18, wingSubX = 8, wingSubY = 6;
     switch (variant) {
         case 0: return {0.15f*S,0.025f*S,0.035f*S,0.030f*S, 0.38f*S,0.22f*S, 0.30f*S,0.18f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f}; // 闪蝶: 宽大圆翅
-        case 1: return {0.17f*S,0.024f*S,0.033f*S,0.028f*S, 0.42f*S,0.16f*S, 0.36f*S,0.12f*S, 0.18f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.1f, 0.0f}; // 凤蝶: 三角翅+尾突
+        case 1: return {0.20f*S,0.024f*S,0.033f*S,0.028f*S, 0.40f*S,0.13f*S, 0.34f*S,0.10f*S, 0.18f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.1f, 0.0f}; // 凤蝶: 窄三角翅+长腹+尾突
         case 2: return {0.13f*S,0.022f*S,0.030f*S,0.026f*S, 0.36f*S,0.20f*S, 0.28f*S,0.16f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.95f, 0.0f}; // 粉蝶: 中等圆翅
         case 3: return {0.15f*S,0.025f*S,0.034f*S,0.029f*S, 0.40f*S,0.18f*S, 0.32f*S,0.15f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.05f, 0.0f}; // 斑蝶: 角度感翅
         case 4: return {0.12f*S,0.038f*S,0.045f*S,0.042f*S, 0.24f*S,0.11f*S, 0.18f*S,0.09f*S, 0.10f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.7f, 0.3f}; // 蜜蜂: 粗短弯曲身体+短翅
@@ -861,7 +861,7 @@ ParticleMesh generateInsectMesh(int variant) {
             float a0 = (float)i / ip.bodySeg * 6.28318f;
             float a1 = (float)(i+1) / ip.bodySeg * 6.28318f;
             float ca0=cosf(a0),sa0=sinf(a0),ca1=cosf(a1),sa1=sinf(a1);
-            float uMid = 2.0f + (t0 + t1) * 0.5f;
+            float uMid = 5.0f + (t0 + t1) * 0.5f;
             addQuad(
                 r0*ca0, y0+curve0, r0*sa0*bodyFlatZ, uMid, (float)i/ip.bodySeg,
                 r1*ca0, y1+curve1, r1*sa0*bodyFlatZ, uMid, (float)i/ip.bodySeg,
@@ -891,12 +891,101 @@ ParticleMesh generateInsectMesh(int variant) {
                 float a0 = (float)i / aSeg * 6.28318f;
                 float a1 = (float)(i+1) / aSeg * 6.28318f;
                 addQuad(
-                    x0+r0*cosf(a0), y0+r0*sinf(a0), 0, 2.02f, 0,
-                    x1+r1*cosf(a0), y1+r1*sinf(a0), 0, 2.02f, 0,
-                    x1+r1*cosf(a1), y1+r1*sinf(a1), 0, 2.02f, 0,
-                    x0+r0*cosf(a1), y0+r0*sinf(a1), 0, 2.02f, 0,
+                    x0+r0*cosf(a0), y0+r0*sinf(a0), 0, 2.52f, 0,
+                    x1+r1*cosf(a0), y1+r1*sinf(a0), 0, 2.52f, 0,
+                    x1+r1*cosf(a1), y1+r1*sinf(a1), 0, 2.52f, 0,
+                    x0+r0*cosf(a1), y0+r0*sinf(a1), 0, 2.52f, 0,
                     cosf(a0), sinf(a0), 0
                 );
+            }
+        }
+    }
+
+    // === 6条腿: 3对, 胸部附着, 膝关节弯曲, 细锥形 ===
+    // 昆虫标准: 前足/中足/后足各1对, 附着在胸部不同位置
+    {
+        const float legR0 = 0.0035f * 2.6316f;   // 腿根部半径
+        const float legLen = ip.bodyThoraxR * 1.8f; // 腿长随胸径变化
+        // 3对腿的附着Y位置 (前足靠头, 后足靠腹)
+        float legYs[3] = {
+            bodyNeckY - (bodyNeckY - bodyWaistY) * 0.25f,  // 前足
+            bodyWaistY + (bodyNeckY - bodyWaistY) * 0.10f,  // 中足
+            bodyWaistY - (bodyWaistY - bodyTailY) * 0.10f    // 后足
+        };
+        // 每对腿的伸展角度 (Z方向, 向外向下)
+        float legAngles[3] = { 0.3f, 0.0f, -0.3f }; // 前足前伸, 后足后伸
+        for (int pair = 0; pair < 3; pair++) {
+            float legY = legYs[pair];
+            float legA = legAngles[pair];
+            for (int side = 0; side < 2; side++) {
+                float dirX = (side == 0) ? -1.0f : 1.0f;
+                // 腿分两段: 股节(向下外) + 胫节(向下内, 膝关节弯曲)
+                // 段1: 股节 — 从胸部向外下方伸出
+                float femurLen = legLen * 0.55f;
+                float tibiaLen = legLen * 0.45f;
+                // 股节方向: X向外, Z向下, Y略偏移
+                float femurEndX = dirX * (ip.bodyThoraxR + femurLen * 0.8f);
+                float femurEndZ = -femurLen * 0.5f;
+                float femurEndY = legY - femurLen * 0.15f + legA * femurLen * 0.3f;
+                // 胫节方向: 从膝部向更下方+略向内 (膝关节弯曲)
+                float tibiaEndX = femurEndX + dirX * tibiaLen * 0.15f;
+                float tibiaEndZ = femurEndZ - tibiaLen * 0.7f;
+                float tibiaEndY = femurEndY - tibiaLen * 0.25f;
+                // 股节: 4面锥管
+                int legSides = 4;
+                for (int s = 0; s < legSides; s++) {
+                    float a0 = (float)s / legSides * 6.28318f;
+                    float a1 = (float)(s+1) / legSides * 6.28318f;
+                    // 起点: 胸部表面
+                    float sx0 = dirX * ip.bodyThoraxR * cosf(a0) * 0.3f;
+                    float sz0 = ip.bodyThoraxR * sinf(a0) * 0.3f;
+                    float sx1 = dirX * ip.bodyThoraxR * cosf(a1) * 0.3f;
+                    float sz1 = ip.bodyThoraxR * sinf(a1) * 0.3f;
+                    addQuad(
+                        sx0, legY, sz0, 2.6f, 0.1f,
+                        femurEndX + legR0*cosf(a0)*0.7f, femurEndY, femurEndZ + legR0*sinf(a0)*0.7f, 2.6f, 0.3f,
+                        femurEndX + legR0*cosf(a1)*0.7f, femurEndY, femurEndZ + legR0*sinf(a1)*0.7f, 2.6f, 0.3f,
+                        sx1, legY, sz1, 2.6f, 0.1f,
+                        cosf(a0), 0, sinf(a0)
+                    );
+                    // 胫节: 从膝到足尖 (更细)
+                    float tibR0 = legR0 * 0.5f, tibR1 = legR0 * 0.15f;
+                    addQuad(
+                        femurEndX + tibR0*cosf(a0), femurEndY, femurEndZ + tibR0*sinf(a0), 2.6f, 0.3f,
+                        tibiaEndX + tibR1*cosf(a0), tibiaEndY, tibiaEndZ + tibR1*sinf(a0), 2.6f, 0.5f,
+                        tibiaEndX + tibR1*cosf(a1), tibiaEndY, tibiaEndZ + tibR1*sinf(a1), 2.6f, 0.5f,
+                        femurEndX + tibR0*cosf(a1), femurEndY, femurEndZ + tibR0*sinf(a1), 2.6f, 0.3f,
+                        cosf(a0), 0, sinf(a0)
+                    );
+                }
+            }
+        }
+    }
+
+    // === 复眼: 头部两侧半球 ===
+    {
+        const float eyeR = ip.bodyHeadR * 0.7f;
+        const float eyeCx = ip.bodyHeadR * 0.6f; // X偏移: 在头部两侧
+        const float eyeCy = bodyHeadY - ip.bodyHeadR * 0.3f;
+        const int eyeBands = 3, eyeSlices = 6;
+        for (int side = 0; side < 2; side++) {
+            float dirX = (side == 0) ? -1.0f : 1.0f;
+            for (int band = 0; band < eyeBands; band++) {
+                float phi0 = (float)band / eyeBands * 1.5708f;       // 0~π/2
+                float phi1 = (float)(band+1) / eyeBands * 1.5708f;
+                float r0 = eyeR * cosf(phi0), ry0 = eyeR * sinf(phi0);
+                float r1 = eyeR * cosf(phi1), ry1 = eyeR * sinf(phi1);
+                for (int sl = 0; sl < eyeSlices; sl++) {
+                    float th0 = (float)sl / eyeSlices * 6.28318f;
+                    float th1 = (float)(sl+1) / eyeSlices * 6.28318f;
+                    addQuad(
+                        dirX*(eyeCx + r0*cosf(th0)), eyeCy + ry0, r0*sinf(th0), 2.7f, 0.0f,
+                        dirX*(eyeCx + r1*cosf(th0)), eyeCy + ry1, r1*sinf(th0), 2.7f, 0.2f,
+                        dirX*(eyeCx + r1*cosf(th1)), eyeCy + ry1, r1*sinf(th1), 2.7f, 0.2f,
+                        dirX*(eyeCx + r0*cosf(th1)), eyeCy + ry0, r0*sinf(th1), 2.7f, 0.0f,
+                        dirX*cosf(th0), sinf(phi0)*0.3f, sinf(th0)
+                    );
+                }
             }
         }
     }

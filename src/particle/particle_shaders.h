@@ -3106,12 +3106,12 @@ int ti=clamp(uCurrentType,0,16);
         // flap01: 0=完全展开(翅膀水平), 1=完全折叠(翅膀竖起)
         float flap01 = rawFlap * 0.5 + 0.5;
         // 身体颠簸: 同步翅膀beat
-        if(utag >= 2.0){
+        if(utag >= 2.25){
             mpos.y += sin(uTime * wingFreq + phase) * 0.015;
             mpos.x += sin(uTime * wingFreq * 0.5 + phase + 1.5) * 0.008;
             if(isv == 6 || isv == 7) mpos.y *= 0.5;
         }
-        if(utag < 2.0){
+        if(utag < 2.25){
             bool isHind = (utag >= 1.0);
             bool isLeft = (mpos.x < 0.0);
             // 刚性翅膀: 整片翅膀绕根部铰链旋转(统一角度)
@@ -3126,22 +3126,15 @@ int ti=clamp(uCurrentType,0,16);
                 maxFlap = 1.0; // 蜻蜓/豆娘
             }
             // 绕身体中线(Y轴)旋转: 刚性角度(不乘wingDist!)
+            // 前翅: ang=flap01*maxFlap; 后翅: ang=flap01*maxFlap*0.8 (各自单次旋转)
             float ang = flap01 * maxFlap;
+            if(isHind) ang *= 0.80;  // 后翅折叠角度略小
             if(isLeft) ang = -ang;
             // 3D旋转: x'=x*cos, z'=z+x*sin (绕Y轴)
             float ca = cos(ang), sa = sin(ang);
             float px = mpos.x;
             mpos.x = ca * px;
             mpos.z = mpos.z + sa * px;
-            // 后翅角度略小
-            if(isHind){
-                float ang2 = flap01 * maxFlap * 0.80;
-                if(isLeft) ang2 = -ang2;
-                ca = cos(ang2); sa = sin(ang2);
-                px = mpos.x;
-                mpos.x = ca * px;
-                mpos.z = mpos.z + sa * px;
-            }
             mnor = normalize(vec3(mnor.x * ca, mnor.y, mnor.z + sa));
         }
     }
@@ -4701,9 +4694,9 @@ void main(){
     float utag = vUV.x;
     int isv = clamp(vTexIdx - 148, 0, 9);
 
-    if(utag < 2.0){
-     // 甲虫后翅: 透明膜翅, 不采样鞘翅贴图
-     bool isBeetleHind = (isv == 5 && utag >= 1.0);
+     if(utag < 2.25){
+      // 甲虫后翅: 透明膜翅, 不采样鞘翅贴图
+      bool isBeetleHind = (isv == 5 && utag >= 1.0);
      if(isBeetleHind){
       // 程序化膜翅: 透明+翅脉
       float wingU = fract(utag);
@@ -4723,7 +4716,7 @@ void main(){
       fragColor = vec4(col*a, a);
       return;
      }
-      // === 翅膀: GPU程序化纹理 (贴图alpha轮廓 + worley增强) ===
+      // === 翅膀: 贴图纹理为主 (贴图已含翅脉/鳞片/色斑/边缘细节) ===
       vec2 wingUV = vec2(fract(utag), vUV.y);
       vec4 tc = vec4(1.0);
       if(vTexIdx>=0 && vTexIdx<uAtlasCount){
@@ -4734,53 +4727,30 @@ void main(){
       float a = tc.a * vColor.a * endFade * atmosW;
       if(a < 0.005) discard;
       float wingU = fract(utag);
-      // === GPU Worley噪声: 鳞片/翅脉/色斑结构 ===
-      vec2 wcoord = wingUV * vec2(12.0, 8.0) + float(isv) * 3.7;
-      vec2 wf = worley2D(wcoord, 1.0);
-      float scaleDetail = wf.y - wf.x; // F2-F1: 细胞边界强度
-      float scaleCenter = 1.0 - smoothstep(0.0, 0.3, wf.x); // 细胞中心亮度
-      // 放射状翅脉 (确定性)
-      float veinAngle = atan(vUV.y - 0.5, max(wingU, 0.01));
-      float vein = 0.0;
-      int nVeins = (isv==4||isv==5) ? 5 : 7;
-      for(int k=0; k<nVeins; k++){
-       float va = float(k)/float(nVeins-1)*2.0-1.0;
-       float target = va * 0.55f + sin(wingU*3.14)*0.06*(va-0.5)*2.0;
-       float vd = abs(veinAngle - target);
-       float vw = 0.035 * (1.0 - wingU*0.3);
-       if(vd < vw) vein = max(vein, 1.0 - vd/vw);
-      }
-      // 翅膀根部AO暗化
       float rootAO = smoothstep(0.0, 0.15, wingU);
-      // 透射光
       float transmit = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 2.0);
+      // 翅面曲率: 中心凸起, 边缘薄 (模拟翅膀3D弯曲)
+      float wingCurve = 1.0 - pow(abs(vUV.y - 0.5) * 2.0, 1.5);
       vec3 col;
-      if(vAtlasColor != 0){
-       // 经典配色: 贴图颜色 + worley鳞片增强
-       col = tc.rgb * (0.35 + vLight * 0.45 + vRim * 0.20);
-       // worley鳞片效果: 细胞边界微暗, 中心微亮 (模拟蝴蝶鳞片)
-       col *= (0.75 + scaleCenter * 0.25);
-       col *= (1.0 - scaleDetail * 0.15);
-       // 结构色虹彩 (角度依赖)
-       float irid = sin(vRim * 3.14159 + wingU * 6.0 + wf.x * 8.0) * 0.5 + 0.5;
-       col += vec3(0.15, 0.10, 0.20) * irid * transmit * 0.25;
-       // 透射
-       col += tc.rgb * transmit * 0.20;
-       // 翅脉暗化
-       col *= (1.0 - vein * 0.50);
-       // 根部AO
-       col *= (0.5 + rootAO * 0.5);
+       if(vAtlasColor != 0){
+        // 经典配色: 贴图颜色 + 柔和漫反射 + 翅面曲率光照
+        // 蝴蝶翅膀是哑光的(鳞片漫反射), 不要高光
+        float diffuse = vLight * 0.35 + 0.65;
+        // 翅面曲率: 中心稍亮(接受更多光), 边缘稍暗
+        diffuse *= (0.80 + wingCurve * 0.20);
+        col = tc.rgb * diffuse;
+        // 轻微透射 (翅膀薄处透过光线)
+        col += tc.rgb * transmit * 0.08;
+        // 翅根处轻微AO
+        col *= (0.85 + rootAO * 0.15);
        if(vGlow > 0.01){
         col += tc.rgb * vGlow * 0.5;
         col *= (0.7 + vBlink * 0.3);
        }
       } else {
        float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-       col = vColor.rgb * (0.30 + texLum * 0.50 + vLight * 0.20);
-       col = mix(col, tc.rgb * vColor.rgb * 1.8, 0.25);
-       col *= (0.75 + scaleCenter * 0.20);
-       col *= (1.0 - vein * 0.40);
-       col *= (0.5 + rootAO * 0.5);
+       col = vColor.rgb * (0.40 + texLum * 0.60);
+       col *= (0.85 + rootAO * 0.15);
        if(vGlow > 0.01){
         col += vColor.rgb * vGlow * 0.3;
         col *= (0.7 + vBlink * 0.3);
@@ -4814,54 +4784,136 @@ void main(){
        }
        fragColor = vec4(col * a, a);
        return;
-     } else {
-      // === 身体: 纯程序化着色 (不采样翅膀贴图) ===
-     float bodyPos = clamp(utag - 2.0, 0.0, 1.0);
-     float bodyA = vColor.a * endFade * atmosW;
-     if(bodyA < 0.005) discard;
-     vec3 bodyCol;
-     if(vAtlasColor != 0){
-      bool isBee=(isv==4),isBeetle=(isv==5),isDragon=(isv==6),isDamsel=(isv==7),isFantasy=(isv>=8);
-      if(isBee){
-       if(bodyPos<0.15) bodyCol=vec3(0.08,0.07,0.05);
-       else if(bodyPos<0.4) bodyCol=vec3(0.65,0.50,0.10);
-       else{
-        float stripe=fract(bodyPos*12.0);
-        if(stripe>0.5) bodyCol=vec3(0.75,0.55,0.08);
-        else bodyCol=vec3(0.06,0.05,0.03);
+      } else if(utag >= 5.0) {
+       // === 身体: 程序化着色 (深色+体节+毛绒+头胸腹区分) ===
+       float bodyPos = clamp(utag - 5.0, 0.0, 1.0); // 0=头部, 0.5=胸部, 1=尾端
+       float bodyA = vColor.a * endFade * atmosW;
+       if(bodyA < 0.005) discard;
+       vec3 bodyCol;
+       float bodyGirth = abs(vUV.y - 0.5) * 2.0;
+       float bodyMid = 1.0 - bodyGirth;
+       float furN1 = perlin3D(vec3(vSeed*0.7 + vUV.y*25.0, bodyPos*35.0, vSeed*0.3)) * 0.5 + 0.5;
+       float furN2 = perlin3D(vec3(vSeed*1.3 + vUV.y*60.0, bodyPos*50.0, vSeed*0.5+10.0)) * 0.5 + 0.5;
+       if(vAtlasColor != 0){
+        bool isBee=(isv==4),isBeetle=(isv==5),isDragon=(isv==6),isDamsel=(isv==7),isFantasy=(isv>=8);
+        if(isBee){
+         if(bodyPos<0.12) bodyCol=vec3(0.18,0.13,0.08);
+         else if(bodyPos<0.38){
+          bodyCol=vec3(0.75,0.55,0.10);
+          bodyCol = mix(bodyCol, vec3(0.95,0.78,0.20), furN1*0.4);
+         } else {
+          float stripe=fract(bodyPos*11.0);
+          if(stripe>0.5) bodyCol=vec3(0.85,0.62,0.08);
+          else bodyCol=vec3(0.08,0.06,0.03);
+         }
+        } else if(isBeetle){
+         float bh=155.0+bodyPos*45.0;
+         bodyCol=fshsl(bh/360.0,0.40+0.15*bodyMid,0.35+0.35*bodyMid);
+         bodyCol+=vec3(0.30,0.40,0.20)*pow(bodyMid,4.0);
+         bodyCol*=0.85+furN1*0.15;
+        } else if(isDragon||isDamsel){
+         float segStripe=fract(bodyPos*16.0);
+         float bh=isDragon?(155.0+bodyPos*40.0):(195.0+bodyPos*30.0);
+         bodyCol=fshsl(bh/360.0,0.60,0.35+0.30*bodyMid);
+         if(segStripe>0.7) bodyCol*=0.40;
+         bodyCol*=0.90+furN1*0.10;
+        } else if(isFantasy){
+         float hue=280.0+bodyPos*60.0+sin(uTime*3.0+vSeed*0.1)*20.0;
+         bodyCol=fshsl(hue/360.0,0.60,0.55+0.25*bodyMid);
+         bodyCol+=vec3(0.25,0.15,0.35)*vGlow;
+        } else {
+         bodyCol=vec3(0.18,0.14,0.10)*(0.4+0.6*bodyMid);
+         float seg=fract(bodyPos*18.0);
+         if(seg>0.85) bodyCol=vec3(0.30,0.24,0.18);
+         else if(seg<0.15) bodyCol*=0.45;
+         float furMask = furN1*0.6 + furN2*0.4;
+         bodyCol = mix(bodyCol, vec3(0.45,0.40,0.35), furMask*0.35);
+         if(bodyPos<0.10) bodyCol*=0.6;
+         if(bodyPos>0.10 && bodyPos<0.35) bodyCol=mix(bodyCol, vec3(0.35,0.30,0.25), furN1*0.3);
+        }
+        bodyCol *= (0.75 + vLight * 0.25 + vRim * 0.10);
+       } else {
+        bodyCol=vColor.rgb*(0.5+vLight*0.5);
+        float seg=fract(bodyPos*14.0);
+        if(seg>0.8) bodyCol*=0.6;
        }
-      } else if(isBeetle){
-       float bh=155.0+bodyPos*45.0;
-       bodyCol=fshsl(bh/360.0,0.18+0.10*(1.0-abs(bodyPos*2.0-1.0)),0.65);
-       float metalRim=pow(1.0-abs(vUV.y-0.5)*2.0,2.0);
-       bodyCol+=vec3(0.15,0.20,0.10)*metalRim;
-      } else if(isDragon||isDamsel){
-       float segStripe=fract(bodyPos*14.0);
-       float bh=isDragon?(165.0+bodyPos*40.0):(195.0+bodyPos*30.0);
-       bodyCol=fshsl(bh/360.0,0.30,0.55);
-       if(segStripe>0.75) bodyCol*=0.5;
-       float belly=1.0-abs(vUV.y-0.5)*2.0;
-       bodyCol+=vec3(0.10,0.15,0.20)*belly*0.5;
-      } else if(isFantasy){
-       float hue=280.0+bodyPos*60.0+sin(uTime*3.0+vSeed*0.1)*20.0;
-       bodyCol=fshsl(hue/360.0,0.50,0.80);
-       bodyCol+=vec3(0.2,0.1,0.3)*vGlow;
+       if(vGlow>0.01) bodyCol*=(0.8+vBlink*0.2);
+       fragColor=vec4(bodyCol*bodyA,bodyA);
+       return;
+      } else if(utag >= 4.0) {
+       // === 复眼: 光泽球体 ===
+       float bodyA = vColor.a * endFade * atmosW;
+       if(bodyA < 0.005) discard;
+       vec3 eyeCol;
+       if(vAtlasColor != 0) {
+        bool isBee=(isv==4),isBeetle=(isv==5),isDragon=(isv==6),isDamsel=(isv==7),isFantasy=(isv>=8);
+        if(isDragon||isDamsel) {
+         float eh = isDragon ? 130.0 : 200.0;
+         eyeCol = fshsl(eh/360.0, 0.85, 0.55);
+        } else if(isBee) eyeCol = vec3(0.20, 0.15, 0.08);
+        else if(isBeetle) eyeCol = vec3(0.05, 0.05, 0.05);
+        else if(isFantasy) {
+         float eh = mod(uTime*80.0 + vSeed*0.5, 360.0);
+         eyeCol = fshsl(eh/360.0, 0.9, 0.7);
+        } else eyeCol = vec3(0.12, 0.10, 0.08);
+        float eyeHi = pow(vRim, 0.5);
+        eyeCol += vec3(0.8, 0.85, 0.9) * eyeHi * 0.5;
+        float facet = sin(vUV.y*60.0)*cos(vUV.y*47.0+0.3);
+        eyeCol *= 0.88 + facet * 0.12;
+        eyeCol *= (0.7 + vLight * 0.3);
+       } else {
+        eyeCol = vColor.rgb * (0.6 + vLight * 0.4);
+       }
+       if(vGlow > 0.01) eyeCol += vColor.rgb * vGlow * 0.3;
+       fragColor = vec4(eyeCol * bodyA, bodyA);
+       return;
+      } else if(utag >= 2.55) {
+       // === 腿 ===
+       float bodyA = vColor.a * endFade * atmosW;
+       if(bodyA < 0.005) discard;
+       vec3 legCol;
+       if(vAtlasColor != 0) {
+        bool isBee=(isv==4),isBeetle=(isv==5),isDragon=(isv==6),isDamsel=(isv==7),isFantasy=(isv>=8);
+        if(isBee) legCol = vec3(0.12, 0.09, 0.05);
+        else if(isBeetle) {
+         float bh = 150.0 + vUV.y*45.0;
+         legCol = fshsl(bh/360.0, 0.3, 0.25);
+        } else if(isDragon||isDamsel) legCol = vec3(0.08, 0.07, 0.06);
+        else if(isFantasy) {
+         float hue = 280.0 + sin(uTime*3.0)*20.0;
+         legCol = fshsl(hue/360.0, 0.5, 0.4);
+        } else legCol = vec3(0.08, 0.06, 0.05);
+        float seg = fract(vUV.y * 8.0);
+        if(seg > 0.7) legCol *= 0.5;
+        legCol *= (0.7 + vLight * 0.3);
+       } else {
+        legCol = vColor.rgb * (0.4 + vLight * 0.6);
+       }
+       fragColor = vec4(legCol * bodyA, bodyA);
+       return;
       } else {
-       float darken=0.04+0.03*bodyPos;
-       bodyCol=vec3(darken,darken*0.9,darken*0.7);
-       float seg=fract(bodyPos*16.0);
-       if(seg>0.92) bodyCol+=vec3(0.15,0.12,0.10);
+       // === 触角 ===
+       float bodyA = vColor.a * endFade * atmosW;
+       if(bodyA < 0.005) discard;
+       vec3 antCol;
+       if(vAtlasColor != 0) {
+        bool isBee=(isv==4),isBeetle=(isv==5),isDragon=(isv==6),isDamsel=(isv==7),isFantasy=(isv>=8);
+        if(isBee) antCol = vec3(0.10, 0.08, 0.05);
+        else if(isBeetle) antCol = vec3(0.08, 0.06, 0.04);
+        else if(isDragon||isDamsel) antCol = vec3(0.05, 0.05, 0.04);
+        else if(isFantasy) {
+         float hue = 280.0 + sin(uTime*3.0)*20.0;
+         antCol = fshsl(hue/360.0, 0.5, 0.4);
+        } else antCol = vec3(0.06, 0.05, 0.04);
+        float antTip = smoothstep(0.7, 1.0, vUV.y);
+        antCol = mix(antCol, vec3(0.20,0.16,0.12), antTip * 0.5);
+        antCol *= (0.6 + vLight * 0.4);
+       } else {
+        antCol = vColor.rgb * (0.4 + vLight * 0.6);
+       }
+       fragColor = vec4(antCol * bodyA, bodyA);
+       return;
       }
-      bodyCol*=(vLight+vRim*0.4);
-     } else {
-      bodyCol=vColor.rgb*(0.4+vLight*0.6);
-      float seg=fract(bodyPos*14.0);
-      if(seg>0.8) bodyCol*=0.6;
-     }
-     if(vGlow>0.01) bodyCol*=(0.8+vBlink*0.2);
-     fragColor=vec4(bodyCol*bodyA,bodyA);
-     return;
-    }
    }
 
  vec2 uv = vUV;  // 初始化为 mesh 原始 UV, 有 atlas 时重映射
