@@ -2375,26 +2375,33 @@ int main(int argc, char **argv) {
         // ================================================================
         // 测试C: 自定义颜色 (含透明度/自发光)
         // ================================================================
-        logBoth2("\n=== 测试C: 自定义颜色测试 (hue=0红/120绿/240蓝, 变体0) ===\n");
+        logBoth2("\n=== 测试C: 自定义颜色测试 (hue=0红/120绿/240蓝) ===\n");
         {
           const char* colorNames[] = {"红(hue=0)","绿(hue=120)","蓝(hue=240)"};
           float colorHues[] = {0.0f, 120.0f, 240.0f};
+          // 测试两种变体: v0(闪蝶,程序化) + v1(凤蝶,mega-texture)
+          int testVariants[] = {0, 1};
+          const char* variantLabels[] = {"闪蝶(程序化)", "凤蝶(mega-tex)"};
+          for (int vi2 = 0; vi2 < 2; vi2++) {
+            int testV = testVariants[vi2];
+            logBoth2("  -- %s --\n", variantLabels[vi2]);
           for (int ci = 0; ci < 3; ci++) {
             std::vector<unsigned char> px;
-            float tOpen = calcOpenTime(0);
-            renderInsect(px, 0, colorHues[ci], 0.5f, 500.0f, vfxA, 0.6f, tOpen);
+            float tOpen = calcOpenTime(testV);
+            renderInsect(px, testV, colorHues[ci], 0.5f, 500.0f, vfxA, 0.6f, tOpen);
             double rSum=0,gSum=0,bSum=0; int cnt=0;
             for (int i = 0; i < kW*kH*4; i += 4) {
               if (px[i+3] > 20) { rSum+=px[i]; gSum+=px[i+1]; bSum+=px[i+2]; cnt++; }
             }
             if (cnt > 0) { rSum/=cnt; gSum/=cnt; bSum/=cnt; }
-            logBoth2("  %s: R=%.0f G=%.0f B=%.0f (cnt=%d)\n", colorNames[ci], rSum, gSum, bSum, cnt);
+            logBoth2("  %s [%s]: R=%.0f G=%.0f B=%.0f (cnt=%d)\n", colorNames[ci], variantLabels[vi2], rSum, gSum, bSum, cnt);
             bool colorOk = true;
             if (ci == 0) colorOk = (rSum > gSum + 5 && rSum > bSum + 5);
             else if (ci == 1) colorOk = (gSum > rSum + 5 && gSum > bSum + 5);
             else colorOk = (bSum > rSum + 5 && bSum > gSum + 5);
-            char nm[128]; snprintf(nm, sizeof(nm), "C:%s 色调正确", colorNames[ci]);
+            char nm[128]; snprintf(nm, sizeof(nm), "C:%s %s 色调正确", colorNames[ci], variantLabels[vi2]);
             AT_CHECK(colorOk, nm);
+          }
           }
         }
 
