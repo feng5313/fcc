@@ -724,112 +724,86 @@ static InsectParams getInsectParams(int variant) {
     // 参数来源: 真实昆虫照片测量 (body_wing_ratios.json) + 曲线拟合 (fit_results_v4.json)
     // S=基础缩放因子, bodyLen单位=S的倍数
     const float S = 2.6316f;
-    const int bodySeg = 12, bodyRings = 20, wingSubX = 12, wingSubY = 8;
+    const int bodySeg = 12, bodyRings = 20, wingSubX = 24, wingSubY = 16;
     switch (variant) {
         //               bodyLen  headR   thorR   abdR    foreLen foreWid hindLen hindWid antLen  seg  rings wSX wSY  aspect  curve
-        // 闪蝶: 身长仅翅长17%, 翅宽是身长3.6倍 → 超大宽圆翅, 小身体
-        case 0: return {0.087f*S,0.018f*S,0.026f*S,0.020f*S, 0.50f*S,0.31f*S, 0.42f*S,0.25f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
-        // 凤蝶: 身长仅翅长23%, 翅宽是身长2倍 → 窄三角翅+超长腹+尾突
-        case 1: return {0.14f*S,0.020f*S,0.026f*S,0.022f*S, 0.48f*S,0.14f*S, 0.40f*S,0.11f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.3f, 0.0f};
-        // 粉蝶: 中等圆翅, 小巧
-        case 2: return {0.13f*S,0.020f*S,0.028f*S,0.024f*S, 0.38f*S,0.22f*S, 0.30f*S,0.17f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.95f,0.0f};
-        // 斑蝶: 翅长/身长≈2, 翅宽/身长≈1.4 → 中大翅
-        case 3: return {0.14f*S,0.022f*S,0.030f*S,0.026f*S, 0.42f*S,0.19f*S, 0.34f*S,0.16f*S, 0.15f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.05f,0.0f};
-        // 蜜蜂: 翅长/身长≈1.5, 翅宽/身长≈0.86, 翅面积/身面积仅4.6 → 超粗短弯曲身+极短翅
-        case 4: return {0.16f*S,0.040f*S,0.050f*S,0.046f*S, 0.22f*S,0.10f*S, 0.16f*S,0.08f*S, 0.10f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.6f, 0.4f};
-        // 甲虫: 最圆胖身, 鞘翅
-        case 5: return {0.12f*S,0.045f*S,0.055f*S,0.050f*S, 0.26f*S,0.16f*S, 0.22f*S,0.12f*S, 0.08f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.45f,0.0f};
-        // 蜻蜓: 超极细长身+细长翅
-        case 6: return {0.30f*S,0.014f*S,0.020f*S,0.016f*S, 0.54f*S,0.08f*S, 0.50f*S,0.06f*S, 0.22f*S, bodySeg,bodyRings,wingSubX,wingSubY, 2.8f, 0.0f};
-        // 豆娘: 比蜻蜓更细更优雅
-        case 7: return {0.26f*S,0.011f*S,0.016f*S,0.013f*S, 0.48f*S,0.06f*S, 0.44f*S,0.04f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 3.0f, 0.0f};
-        // 炫彩蝶: 大翅带尖角
-        case 8: return {0.17f*S,0.022f*S,0.032f*S,0.027f*S, 0.48f*S,0.26f*S, 0.40f*S,0.21f*S, 0.16f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
-        // 小精灵: 瓣状翅
-        case 9: return {0.13f*S,0.018f*S,0.026f*S,0.022f*S, 0.40f*S,0.22f*S, 0.32f*S,0.17f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.9f, 0.0f};
+        // v10: 翅宽≈翅长 (贴图是方形, mesh需要匹配避免变形)
+        // 闪蝶: 大圆翅 (翅宽≈翅长的80%)
+        case 0: return {0.087f*S,0.018f*S,0.026f*S,0.020f*S, 0.50f*S,0.40f*S, 0.42f*S,0.34f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
+        // 凤蝶: 三角翅 (翅宽≈翅长的55%, 较窄)
+        case 1: return {0.14f*S,0.020f*S,0.026f*S,0.022f*S, 0.48f*S,0.26f*S, 0.40f*S,0.22f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.3f, 0.0f};
+        // 粉蝶: 圆三角翅 (翅宽≈翅长的70%)
+        case 2: return {0.13f*S,0.020f*S,0.028f*S,0.024f*S, 0.38f*S,0.27f*S, 0.30f*S,0.21f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.95f,0.0f};
+        // 斑蝶: 宽翅 (翅宽≈翅长的65%)
+        case 3: return {0.14f*S,0.022f*S,0.030f*S,0.026f*S, 0.42f*S,0.27f*S, 0.34f*S,0.22f*S, 0.15f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.05f,0.0f};
+        // 蜜蜂: 短小窄翅 (翅宽≈翅长的60%)
+        case 4: return {0.16f*S,0.040f*S,0.050f*S,0.046f*S, 0.22f*S,0.13f*S, 0.16f*S,0.10f*S, 0.10f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.6f, 0.4f};
+        // 甲虫: 鞘翅椭圆 (翅宽≈翅长的75%)
+        case 5: return {0.12f*S,0.045f*S,0.055f*S,0.050f*S, 0.26f*S,0.19f*S, 0.22f*S,0.16f*S, 0.08f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.45f,0.0f};
+        // 蜻蜓: 细长翅 (翅宽≈翅长的20%, 极窄)
+        case 6: return {0.30f*S,0.014f*S,0.020f*S,0.016f*S, 0.54f*S,0.11f*S, 0.50f*S,0.10f*S, 0.22f*S, bodySeg,bodyRings,wingSubX,wingSubY, 2.8f, 0.0f};
+        // 豆娘: 更细 (翅宽≈翅长的15%)
+        case 7: return {0.26f*S,0.011f*S,0.016f*S,0.013f*S, 0.48f*S,0.07f*S, 0.44f*S,0.06f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 3.0f, 0.0f};
+        // 炫彩蝶: 大翅带尖角 (翅宽≈翅长的75%)
+        case 8: return {0.17f*S,0.022f*S,0.032f*S,0.027f*S, 0.48f*S,0.36f*S, 0.40f*S,0.30f*S, 0.16f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
+        // 小精灵: 瓣状翅 (翅宽≈翅长的70%)
+        case 9: return {0.13f*S,0.018f*S,0.026f*S,0.022f*S, 0.40f*S,0.28f*S, 0.32f*S,0.22f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.9f, 0.0f};
         default: return getInsectParams(0);
     }
 }
 
 // Per-variant wing profile: 返回宽度乘数和前后缘偏移
-// 控制点数据来源: fit_wing_curves_v4.py 从真实昆虫照片贝塞尔曲线拟合 (fit_results_v4.json)
-// t: 0=翅根 → 1=翅尖, 沿翅膀长度方向
+// widMul: 0~1, 控制翅膀在每个位置的宽度比例 (0=无翅, 1=满宽)
+// 基于真实昆虫翅膀形状特征, 但保持sin曲线骨架确保边缘收窄
+// t: 0=翅根 → 1=翅尖
 struct WingProf { float widMul; float leadShift; float trailShift; float lengthMul; };
-
-// 贝塞尔7控制点评估
-static float bez7(float t, float c0,float c1,float c2,float c3,float c4,float c5,float c6) {
-    float u=1.0f-t, u2=u*u, u3=u2*u, t2=t*t;
-    float u4=u3*u, u5=u4*u, t3=t2*t, t4=t3*t, t5=t4*t;
-    return c0*u3*u3 + 6.f*c1*u5*t + 15.f*c2*u4*t2 + 20.f*c3*u3*t3
-         + 15.f*c4*u2*t4 + 6.f*c5*u*t5 + c6*t5*t;
-}
 
 static WingProf getWingProfile(int variant, bool isHind, float t) {
     WingProf wp = {1.0f, 0.0f, 0.0f, 1.0f};
-    float hw;  // 半宽 (0~0.5)
+    // v10c: mesh轮廓用sin曲线, 与texture alpha配合定义翅膀形状
+    // 翅根窄→中段最宽→翅尖收窄 (sin(t*π)骨架)
     switch (variant) {
-        case 0: // 闪蝶: 参照fit_results — 宽大椭圆翅, 中段最宽
-            hw = bez7(t, 0.001f, 0.372f, 0.454f, 0.404f, 0.458f, 0.620f, 0.395f);
-            wp.widMul = hw * 2.0f * 1.0f;  // 半宽→全宽
+        case 0: // 闪蝶: 宽大圆翅
+            wp.widMul = sinf(t * 3.14159f * 0.92f) * (1.0f - t * 0.08f);
             break;
-        case 1: // 凤蝶: 参照fit_results — 三角翅, 前段宽后段收窄, 尾突
+        case 1: // 凤蝶: 前翅三角, 后翅尾突
             if (!isHind) {
-                hw = bez7(t, 0.174f, 0.513f, 0.640f, 0.444f, 0.432f, 0.634f, 0.395f);
-                wp.widMul = hw * 2.0f * 0.85f;
-                wp.leadShift = t * 0.12f;
+                wp.widMul = sinf(t * 3.14159f * 0.88f) * (1.0f - t * 0.30f);
             } else {
-                if (t > 0.70f) { // 尾突
-                    float tt = (t - 0.70f) / 0.30f;
-                    wp.widMul = 0.12f + tt * 0.03f;
-                    wp.trailShift = -tt * 0.35f;
-                    wp.lengthMul = 1.25f;
+                if (t > 0.72f) {
+                    float tt = (t - 0.72f) / 0.28f;
+                    wp.widMul = sinf(tt * 3.14159f) * 0.18f + 0.03f;
+                    wp.trailShift = -tt * 0.30f;
+                    wp.lengthMul = 1.20f;
                 } else {
-                    hw = bez7(t * 0.7f, 0.174f, 0.513f, 0.640f, 0.444f, 0.432f, 0.634f, 0.395f);
-                    wp.widMul = hw * 2.0f * 0.75f;
+                    wp.widMul = sinf(t / 0.72f * 3.14159f) * (1.0f - t * 0.10f) * 0.90f;
                 }
             }
             break;
-        case 2: // 粉蝶: 圆三角翅 (smoothed hw)
-            hw = bez7(t, 0.298f, 0.350f, 0.380f, 0.400f, 0.420f, 0.380f, 0.250f);
-            wp.widMul = hw * 2.0f * 0.95f;
-            if (!isHind && t > 0.7f) wp.widMul *= 1.1f;
+        case 2: // 粉蝶: 圆翅
+            wp.widMul = sinf(t * 3.14159f * 0.95f) * (1.0f - t * 0.12f);
             break;
-        case 3: // 斑蝶: 宽翅 (参照fit_results)
-            hw = bez7(t, 0.240f, 0.689f, 0.523f, 0.419f, 0.501f, 0.529f, 0.489f);
-            wp.widMul = hw * 2.0f * 0.90f;
-            if (!isHind && t > 0.5f) wp.leadShift = (t - 0.5f) * 0.15f;
+        case 3: // 斑蝶: 宽翅
+            wp.widMul = sinf(t * 3.14159f * 0.90f) * (1.0f - t * 0.15f);
             break;
-        case 4: // 蜜蜂: 短小窄翅 (smoothed hw)
-            hw = bez7(t, 0.244f, 0.350f, 0.320f, 0.280f, 0.300f, 0.280f, 0.200f);
-            wp.widMul = hw * 2.0f * 0.75f;
+        case 4: // 蜜蜂: 短小窄翅
+            wp.widMul = sinf(t * 3.14159f * 1.05f) * (1.0f - t * 0.05f) * 0.75f;
             break;
-        case 5: // 甲虫: 鞘翅椭圆 (无参考图, 保持原逻辑)
-            wp.widMul = sinf(t * 3.14159f * 0.80f) * 0.95f;
-            if (t < 0.08f) wp.widMul *= t / 0.08f * 0.4f + 0.6f;
-            if (t > 0.85f) wp.widMul *= (1.0f - (t - 0.85f) / 0.15f * 0.7f);
+        case 5: // 甲虫: 鞘翅椭圆
+            wp.widMul = sinf(t * 3.14159f * 0.80f) * 0.92f;
+            if (t > 0.85f) wp.widMul *= (1.0f - (t - 0.85f) / 0.15f * 0.6f);
             break;
-        case 6: // 蜻蜓: 细长翅 (smoothed hw, 更窄更长)
-            hw = bez7(t, 0.214f, 0.300f, 0.280f, 0.220f, 0.200f, 0.180f, 0.150f);
-            wp.widMul = hw * 2.0f;
+        case 6: // 蜻蜓: 细长
+            wp.widMul = sinf(t * 3.14159f * 0.85f) * (0.50f + 0.50f * (1.0f - t * 0.15f));
             break;
-        case 7: // 豆娘: 比蜻蜓更细
-            if (t < 0.25f) wp.widMul = sinf(t / 0.25f * 3.14159f * 0.5f) * 0.30f;
-            else wp.widMul = sinf((t - 0.25f) / 0.75f * 3.14159f) * 0.55f + 0.05f;
+        case 7: // 豆娘: 更细
+            wp.widMul = sinf(t * 3.14159f * 0.88f) * 0.40f;
             break;
-        case 8: // 炫彩蝶: 大翅带尖角
-            wp.widMul = sinf(t * 3.14159f) * (1.0f - t * 0.10f) * 1.12f;
-            if (!isHind && t > 0.80f) {
-                wp.widMul *= 0.55f;
-                wp.leadShift = (t - 0.80f) * 1.8f;
-            }
+        case 8: // 炫彩蝶: 大翅
+            wp.widMul = sinf(t * 3.14159f * 0.92f) * (1.0f - t * 0.08f);
             break;
-        case 9: // 小精灵: 瓣状翅分叉
-            wp.widMul = sinf(t * 3.14159f) * 0.88f;
-            if (t > 0.25f && t < 0.55f) {
-                float gap = sinf((t - 0.25f) / 0.30f * 3.14159f);
-                wp.widMul *= (1.0f - gap * 0.45f);
-            }
-            if (t > 0.60f) wp.widMul *= 1.15f;
+        case 9: // 小精灵: 瓣状
+            wp.widMul = sinf(t * 3.14159f) * 0.85f;
             break;
     }
     if (wp.widMul < 0) wp.widMul = 0;

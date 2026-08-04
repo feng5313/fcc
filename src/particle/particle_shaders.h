@@ -3168,8 +3168,9 @@ int ti=clamp(uCurrentType,0,16);
             mpos.x = ca * px;
             mpos.z = mpos.z + sa * px;
             float twist = wingDist * wingDist; // 二次: 翅根无扭转, 翅尖最大
-            float twistAng = sin(uTime * wingFreq + phase) * twist * 0.30;
-            if(isv <= 3 || isv >= 8) twistAng *= 1.4; // 蝶类: 更柔
+            // v10: 扭转用flap01而非raw sine — 翅膀展开时(twist=0), 扭转为0
+            float twistAng = flap01 * twist * 0.35;
+            if(isv <= 3 || isv >= 8) twistAng *= 1.2; // 蝶类: 略柔
             // 扭转: 绕翅长轴(X)旋转, 用UV.y偏移 (0.5=翅宽中心)
             float wingHalf = (muv.y - 0.5);
             mpos.y += wingHalf * sin(twistAng) * 0.3;
@@ -4831,45 +4832,36 @@ void main(){
       float rootAO = smoothstep(0.0, 0.15, wingU);
       float transmit = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 2.0);
       // 翅面曲率: 中心凸起, 边缘薄 (模拟翅膀3D弯曲)
-      float wingCurve = 1.0 - pow(abs(vUV.y - 0.5) * 2.0, 1.5);
+      float wingCurve = 1.0 - pow(abs(vUV.y - 0.5) * 2.0, 2.5);  // 减弱边缘暗化
       vec3 col;
       if(vAtlasColor != 0){
-        // 经典配色: 贴图颜色 + 增强饱和度+对比度让细节在3D视角下可见
-        float diffuse = vLight * 0.35 + 0.90;
-        diffuse *= (0.72 + wingCurve * 0.28);
+        // v10b: 忠实呈现贴图颜色, 不做饱和度/对比度增强 (贴图已是最终颜色)
+        float diffuse = vLight * 0.30 + 1.10;
+        diffuse *= (0.88 + wingCurve * 0.12);
         vec3 texCol = tc.rgb;
-        // 增强饱和度: 拉大各通道差异
-        float lum = dot(texCol, vec3(0.299, 0.587, 0.114));
-        texCol = mix(vec3(lum), texCol, 1.35); // 饱和度×1.35
-        // 增强对比度
-        texCol = (texCol - 0.5) * 1.20 + 0.5; // 对比度×1.2
-        texCol = clamp(texCol, 0.0, 1.0);
         col = texCol * diffuse;
         // 透射 (翅膀薄处透过光线)
         col += texCol * transmit * 0.12;
         // 翅根AO
-        col *= (0.82 + rootAO * 0.18);
+        col *= (0.85 + rootAO * 0.15);
 
         // === 物种特定翅膀光照 v3 (贴图色为主, 虹彩为辅) ===
         bool isButterfly = (isv<=3 || isv==8 || isv==9);
         bool isTransparent = (isv==4 || isv==6 || isv==7);
         if(isButterfly){
-         // 虹彩仅作高光点缀, 不覆盖贴图色
-         float specMask = pow(wingCurve, 2.5) * (1.0 - transmit*0.4);
-         float specPow = pow(max(0.0, vLight), 3.0);
+         // 虹彩: 基于翅膀曲率的微妙高光 (不覆盖贴图色)
+         float specMask = pow(wingCurve, 3.0) * (1.0 - transmit*0.5);
+         float specPow = pow(max(0.0, vLight), 2.5);
          if(isv==0){
-          // 闪蝶: 蓝色结构色 — 虹彩是主色, 保持强
-          float angVar = sin(wingU*8.0 + vUV.y*6.0 + uTime*0.5) * 0.5 + 0.5;
-          vec3 iridCol = mix(vec3(0.2, 0.4, 1.0), vec3(0.5, 0.7, 1.0), angVar);
-          col += iridCol * specMask * specPow * 0.45;
+          // 闪蝶: 结构色微闪烁 (保留贴图蓝色为主)
+          float angVar = sin(wingU*6.0 + vUV.y*4.0 + uTime*0.3) * 0.5 + 0.5;
+          vec3 iridCol = mix(vec3(0.3, 0.5, 0.9), vec3(0.5, 0.7, 1.0), angVar);
+          col += iridCol * specMask * specPow * 0.25;
          } else {
-          // 其他蝴蝶: 仅微妙高光, 不改变贴图色
-          vec3 specCol = vec3(0.9, 0.9, 0.95);
-          col += specCol * specMask * specPow * 0.15;
+          // 其他蝴蝶: 仅微妙白光高光
+          vec3 specCol = vec3(0.85, 0.88, 0.92);
+          col += specCol * specMask * specPow * 0.10;
          }
-         // 翅缘微光 (黑底可见度)
-         float edge = 1.0 - wingCurve;
-         col += tc.rgb * edge * 0.10;
         }
         if(isTransparent){
          // 透明翅(蜜蜂/蜻蜓/豆娘): 强Fresnel+清晰翅脉感
@@ -4971,16 +4963,32 @@ void main(){
          bodyCol=fshsl(hue/360.0,0.60,0.60+0.25*bodyMid);
          bodyCol+=vec3(0.25,0.15,0.35)*vGlow;
         } else {
-         // 蝴蝶身体: 深色但明显可见
-         bodyCol=vec3(0.45,0.32,0.22)*(0.45+0.55*bodyMid);
-         float seg=fract(bodyPos*18.0);
-         if(seg>0.85) bodyCol=vec3(0.50,0.40,0.30);
-         else if(seg<0.15) bodyCol*=0.50;
-         float furMask = furN1*0.6 + furN2*0.4;
-         bodyCol = mix(bodyCol, vec3(0.60,0.52,0.44), furMask*0.40);
-         if(bodyPos<0.10) bodyCol*=0.7;
-         if(bodyPos>0.10 && bodyPos<0.35) bodyCol=mix(bodyCol, vec3(0.50,0.42,0.35), furN1*0.3);
-        }
+         // 蝴蝶身体: 黑色, 有白色斑点 (斑蝶特征), 绒毛质感
+         bool isMonarch = (isv == 3);
+         if(isMonarch) {
+           // 斑蝶身体: 黑色带白点
+           bodyCol = vec3(0.08, 0.06, 0.04) * (0.60 + 0.40 * bodyMid);
+           float seg = fract(bodyPos * 16.0);
+           if(seg > 0.85) bodyCol = vec3(0.12, 0.10, 0.06);
+           else if(seg < 0.15) bodyCol *= 0.50;
+           // 白色斑点 (斑蝶标志)
+           float spotPhase = fract(bodyPos * 7.0 + vUV.y * 3.0);
+           if(spotPhase > 0.88f && bodyMid > 0.3f) bodyCol = vec3(0.90, 0.88, 0.82);
+           // 绒毛
+           float furMask = furN1*0.6 + furN2*0.4;
+           bodyCol = mix(bodyCol, vec3(0.20, 0.15, 0.10), furMask*0.30);
+         } else {
+           // 其他蝴蝶身体: 深棕黑色
+           bodyCol = vec3(0.20, 0.14, 0.08) * (0.50 + 0.50 * bodyMid);
+           float seg = fract(bodyPos * 18.0);
+           if(seg > 0.85) bodyCol = vec3(0.28, 0.20, 0.12);
+           else if(seg < 0.15) bodyCol *= 0.50;
+           float furMask = furN1*0.6 + furN2*0.4;
+           bodyCol = mix(bodyCol, vec3(0.40, 0.32, 0.24), furMask*0.35);
+           if(bodyPos < 0.10) bodyCol *= 0.7;
+          }
+         }
+         // 统一光照: 强光照+强rim+强胸部高光 v2
         // 统一光照: 强光照+强rim+强胸部高光 v2
         bodyCol *= (0.80 + vLight * 0.30);
         // Rim光: 边缘反射光 (黑底上身体轮廓可见)
