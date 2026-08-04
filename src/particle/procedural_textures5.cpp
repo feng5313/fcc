@@ -340,16 +340,16 @@ static float voronoiVeins(float ux, float uy, const NP& np, float density, float
 static float scaleTexture(float ux, float uy, const NP& np, int variant) {
     float amp;
     switch(variant) {
-        case 0:  amp=0.14f; break; // 闪蝶
-        case 1:  amp=0.16f; break; // 凤蝶
-        case 2:  amp=0.08f; break; // 粉蝶
-        case 3:  amp=0.16f; break; // 斑蝶
-        case 4:  amp=0.12f; break; // 蜜蜂
-        case 5:  amp=0.10f; break; // 甲虫
-        case 6:  amp=0.05f; break; // 蜻蜓
-        case 7:  amp=0.05f; break; // 豆娘
-        case 8:  amp=0.14f; break; // 炫彩蝶
-        default: amp=0.12f; break; // 小精灵
+        case 0:  amp=0.22f; break; // 闪蝶: 大幅度
+        case 1:  amp=0.24f; break; // 凤蝶
+        case 2:  amp=0.12f; break; // 粉蝶
+        case 3:  amp=0.22f; break; // 斑蝶
+        case 4:  amp=0.18f; break; // 蜜蜂
+        case 5:  amp=0.15f; break; // 甲虫
+        case 6:  amp=0.07f; break; // 蜻蜓
+        case 7:  amp=0.07f; break; // 豆娘
+        case 8:  amp=0.20f; break; // 炫彩蝶
+        default: amp=0.18f; break; // 小精灵
     }
 
     // 多频噪声叠加 — 模拟鳞片粉末的颗粒感
@@ -438,9 +438,9 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // 色相: 205-225° (深蓝, 偏冷)
                 float blueH = 215.0f + (n_low - 0.5f) * 16.0f + (n_mid - 0.5f) * 6.0f;
                 float blueS = 0.92f + n_mid * 0.06f;  // 近全饱和
-                // 明度: 中等深度, 靠高对比出金属感
-                float blueV = 0.35f + ux * 0.25f + n_low * 0.15f + n_mid * 0.08f + (n_hi - 0.5f) * 0.04f;
-                blueV = clampf(blueV, 0.28f, 0.75f);
+                // 明度: 提亮 (参考照片V均值=0.62)
+                float blueV = 0.48f + ux * 0.22f + n_low * 0.15f + n_mid * 0.08f + (n_hi - 0.5f) * 0.04f;
+                blueV = clampf(blueV, 0.38f, 0.85f);
                 hsv2rgb(blueH, blueS - basalMask * 0.10f, blueV, r, g, b);
                 // 3. 鳞片纹理 (可见的粉末质感)
                 float sc = scaleTexture(ux, uy, np, 0);
@@ -473,20 +473,19 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
 
             } else if (variant == 1) { // ── 凤蝶 v22: 黑底+蓝鳞域+3D翅脉+亚缘白斑 ──
                 // 真实凤蝶: 黑底55%, 蓝色域40% (从翅根到外缘, 被翅脉分割成格子)
-                // 1. 深色底色 (暗棕黑, 但不是纯黑)
-                r = 0.12f; g = 0.08f; b = 0.10f;
-                // 2. 蓝色域: 翅根→外缘, 多层噪声决定每个区域的蓝度
-                float bandEnd = 0.72f + np.r01(3, 3) * 0.06f;
+                // 1. 深色底色 (暗棕黑)
+                r = 0.18f; g = 0.12f; b = 0.15f;
+                // 2. 蓝色域: 更广更深 (bandEnd 0.72→0.82)
+                float bandEnd = 0.82f + np.r01(3, 3) * 0.06f;
                 float bandMask = smoothstepT(0.02f, 0.06f, ux) * (1.0f - smoothstepT(bandEnd - 0.05f, bandEnd, ux));
-                // 多层噪声: 大尺度色域变化 + 中频格子 + 高频细节
                 float bn_low = np.r01(5, 4);
                 float bn_mid = np.r02(12, 10);
                 float bn_hi  = np.r03(28, 28);
-                float blueStrength = bandMask * (0.65f + bn_low * 0.30f + bn_mid * 0.05f);
-                blueStrength = clampf(blueStrength, 0.0f, 0.92f);
-                // 蓝色: 更亮更饱和
+                float blueStrength = bandMask * (0.70f + bn_low * 0.25f);
+                blueStrength = clampf(blueStrength, 0.0f, 0.90f);
+                // 蓝色: 更亮 (V=0.55+)
                 float blueH = 218.0f + (bn_low - 0.5f) * 14.0f;
-                float blueV = 0.45f + bn_low * 0.25f + bn_mid * 0.10f;
+                float blueV = 0.55f + bn_low * 0.25f + bn_mid * 0.10f;
                 float br2, bg2, bb2;
                 hsv2rgb(blueH, 0.88f, blueV, br2, bg2, bb2);
                 r = mixf(r, br2, blueStrength);
@@ -568,8 +567,8 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 float oN_low = np.r01(3, 3);
                 float oN_mid = np.r02(8, 8);
                 float orangeHue = 32.0f - ux * 2.0f + oN_low * 5.0f;
-                float orangeV = 0.92f + oN_mid * 0.06f - (1.0f-wingD)*0.10f + (oN_low - 0.5f) * 0.04f;
-                float orangeS = 0.92f - oN_low * 0.06f;
+                float orangeV = 0.97f + oN_mid * 0.03f - (1.0f-wingD)*0.08f + (oN_low - 0.5f) * 0.04f;
+                float orangeS = 0.96f - oN_low * 0.04f;
                 hsv2rgb(orangeHue, orangeS, orangeV, r, g, b);
                 // 2. 鳞片纹理
                 float sc = scaleTexture(ux, uy, np, 3);
