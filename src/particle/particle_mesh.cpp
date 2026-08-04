@@ -728,27 +728,27 @@ static InsectParams getInsectParams(int variant) {
     const int bodySeg = 28, bodyRings = 28, wingSubX = 20, wingSubY = 20;
     switch (variant) {
         //               bodyLen  headR   thorR   abdR    foreLen foreWid hindLen hindWid antLen  seg  rings wSX wSY  aspect  curve
-        // v29: 蝴蝶身体半径→1/3, 触须×2, 翅膀比例=PNG宽高比
+        // v31: 身体半径×2 (v29的1/3→2/3), 触须×0.5 (v29的×2→×1=原始)
         // 闪蝶: 大圆翅 (无PNG, 保持程序化)
-        case 0: return {0.11f*S,0.0093f*S,0.0127f*S,0.010f*S, 0.50f*S,0.40f*S, 0.42f*S,0.34f*S, 0.24f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
+        case 0: return {0.11f*S,0.0186f*S,0.0254f*S,0.020f*S, 0.50f*S,0.40f*S, 0.42f*S,0.34f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
         // 凤蝶: 翅膀比例对齐PNG (前翅124x120 aspect=1.03, 后翅117x170 aspect=0.69)
-        case 1: return {0.14f*S,0.010f*S,0.0133f*S,0.0107f*S, 0.4341f*S,0.4201f*S, 0.2968f*S,0.4313f*S, 0.40f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.3f, 0.0f};
+        case 1: return {0.14f*S,0.020f*S,0.0266f*S,0.0214f*S, 0.4341f*S,0.4201f*S, 0.2968f*S,0.4313f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.3f, 0.0f};
         // 粉蝶: 翅膀比例对齐PNG (前翅128x80 aspect=1.60, 后翅128x109 aspect=1.17)
-        case 2: return {0.13f*S,0.010f*S,0.0133f*S,0.0113f*S, 0.4052f*S,0.2532f*S, 0.2720f*S,0.2316f*S, 0.24f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.95f,0.0f};
+        case 2: return {0.13f*S,0.020f*S,0.0266f*S,0.0226f*S, 0.4052f*S,0.2532f*S, 0.2720f*S,0.2316f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.95f,0.0f};
         // 斑蝶: 翅膀比例对齐PNG (前翅128x100 aspect=1.28, 后翅128x115 aspect=1.11)
-        case 3: return {0.14f*S,0.0107f*S,0.014f*S,0.0117f*S, 0.3810f*S,0.2976f*S, 0.2885f*S,0.2592f*S, 0.30f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.05f,0.0f};
-        // 蜜蜂: 短小窄翅 (v29: antLen×2)
-        case 4: return {0.16f*S,0.040f*S,0.050f*S,0.046f*S, 0.22f*S,0.13f*S, 0.16f*S,0.10f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.6f, 0.4f};
-        // 甲虫: 鞘翅椭圆 (v29: antLen×2)
-        case 5: return {0.12f*S,0.045f*S,0.055f*S,0.050f*S, 0.26f*S,0.19f*S, 0.22f*S,0.16f*S, 0.16f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.45f,0.0f};
-        // 蜻蜓: 细长翅+超长腹 (v29: antLen×2)
-        case 6: return {0.52f*S,0.022f*S,0.030f*S,0.018f*S, 0.54f*S,0.11f*S, 0.50f*S,0.10f*S, 0.44f*S, bodySeg,bodyRings,wingSubX,wingSubY, 4.0f, 0.0f};
-        // 豆娘: 更纤细 (v29: antLen×2)
-        case 7: return {0.46f*S,0.018f*S,0.024f*S,0.015f*S, 0.48f*S,0.07f*S, 0.44f*S,0.06f*S, 0.40f*S, bodySeg,bodyRings,wingSubX,wingSubY, 4.5f, 0.0f};
-        // 炫彩蝶: 大翅带尖角 (v29: body 1/3, antLen×2)
-        case 8: return {0.16f*S,0.0107f*S,0.014f*S,0.0117f*S, 0.48f*S,0.36f*S, 0.40f*S,0.30f*S, 0.32f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
-        // 小精灵: 瓣状翅 (v29: body 1/3, antLen×2)
-        case 9: return {0.13f*S,0.0093f*S,0.0127f*S,0.010f*S, 0.40f*S,0.28f*S, 0.32f*S,0.22f*S, 0.28f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.9f, 0.0f};
+        case 3: return {0.14f*S,0.0214f*S,0.028f*S,0.0234f*S, 0.3810f*S,0.2976f*S, 0.2885f*S,0.2592f*S, 0.15f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.05f,0.0f};
+        // 蜜蜂: 短小窄翅
+        case 4: return {0.16f*S,0.080f*S,0.100f*S,0.092f*S, 0.22f*S,0.13f*S, 0.16f*S,0.10f*S, 0.10f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.6f, 0.4f};
+        // 甲虫: 鞘翅椭圆
+        case 5: return {0.12f*S,0.090f*S,0.110f*S,0.100f*S, 0.26f*S,0.19f*S, 0.22f*S,0.16f*S, 0.08f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.45f,0.0f};
+        // 蜻蜓: 细长翅+超长腹
+        case 6: return {0.52f*S,0.044f*S,0.060f*S,0.036f*S, 0.54f*S,0.11f*S, 0.50f*S,0.10f*S, 0.22f*S, bodySeg,bodyRings,wingSubX,wingSubY, 4.0f, 0.0f};
+        // 豆娘: 更纤细
+        case 7: return {0.46f*S,0.036f*S,0.048f*S,0.030f*S, 0.48f*S,0.07f*S, 0.44f*S,0.06f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 4.5f, 0.0f};
+        // 炫彩蝶: 大翅带尖角
+        case 8: return {0.16f*S,0.0214f*S,0.028f*S,0.0234f*S, 0.48f*S,0.36f*S, 0.40f*S,0.30f*S, 0.16f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
+        // 小精灵: 瓣状翅
+        case 9: return {0.13f*S,0.0186f*S,0.0254f*S,0.020f*S, 0.40f*S,0.28f*S, 0.32f*S,0.22f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.9f, 0.0f};
         default: return getInsectParams(0);
     }
 }
@@ -1021,8 +1021,9 @@ ParticleMesh generateInsectMesh(int variant) {
     }
 
     // === 翅膀: per-variant轮廓profile ===
-    const float foreRootY = bodyWaistY + 0.02f * 2.6316f;
-    const float hindRootY = bodyWaistY - 0.04f * 2.6316f;
+    // v31: 上下翅位置互换 (原: fore=高/hind=低 → 现: fore=低/hind=高)
+    const float foreRootY = bodyWaistY - 0.04f * 2.6316f;
+    const float hindRootY = bodyWaistY + 0.02f * 2.6316f;
 
     // v20c: 翅膀改为2三角形大面片 (消除wingSubX分段产生的竖条纹)
     // v29d: 3D曲面翅膀 — 细分网格 + 微弧度camber

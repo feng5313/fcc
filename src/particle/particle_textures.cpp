@@ -122,6 +122,10 @@ const VariantName g_insectNames[10] = {
 };
 
 void getInsectClassicColor(int variantIndex, float& hue, float& sat, float& lit) {
+    // v31: 有贴图的蝴蝶(凤蝶/粉蝶/斑蝶)默认用贴图原始色 (hue=-1 → vAtlasColor=1)
+    if (variantIndex == 1 || variantIndex == 2 || variantIndex == 3) {
+        hue = -1.0f; sat = 1.0f; lit = 1.0f; return;
+    }
     switch (variantIndex) {
         case 0:  hue=205.0f; sat=0.85f; lit=0.55f; break; // 闪蝶 金属蓝
         case 1:  hue=48.0f;  sat=0.90f; lit=0.50f; break; // 凤蝶 黑底黄纹
