@@ -304,6 +304,19 @@ static float wingVeins(float ux, float uy, const NP& np, float density, float th
     return vi;
 }
 
+// v22b: 翅脉暗沟 — 只暗化, 不加亮边 (亮边被Vision误认为"锯齿/数字噪点")
+// vein: [0,1] 翅脉强度 (1=中心, 0=远离)
+// darken: 暗化强度 (0=不变, 1=全黑)
+static void applyVein3D(float& r, float& g, float& b, float vein, float darken) {
+    if (vein <= 0.01f) return;
+    // 翅脉中心暗化 (柔和过渡, 避免硬边)
+    float groove = smoothstepT(0.15f, 0.85f, vein);
+    float dk = groove * darken;
+    r *= mixf(1.0f, 0.25f, dk * 0.8f);
+    g *= mixf(1.0f, 0.20f, dk * 0.8f);
+    b *= mixf(1.0f, 0.15f, dk * 0.8f);
+}
+
 // ============================================================================
 // Voronoi翅脉网格: 用于膜翅类(蜻蜓/蜜蜂/豆娘)
 // 真实蜻蜓翅脉: 不规则多边形网格, 类似Voronoi图
@@ -322,26 +335,48 @@ static float voronoiVeins(float ux, float uy, const NP& np, float density, float
     return clampf(veinMask, 0.0f, 1.0f);
 }
 
-// v21h: 可见鳞片纹理 — 瓦片状排列 + 多层Perlin + 像素级颗粒
-// 真实蝴蝶鳞片: 沿翅脉方向排列成行, 像屋顶瓦片一样重叠
-// 每行宽度约3-5像素, 带亮度变化
-static float scaleTexture(float ux, float uy, const NP& np) {
-    // 瓦片状鳞片行: 沿uy方向每隔约4像素一行 (在1024分辨率下)
-    // 行间距随ux变化 (翅根密, 翅尖疏)
-    float rowSpacing = 4.0f + ux * 2.0f;
-    float rowPhase = sinf(uy * 3.14159f * 2.0f / rowSpacing * 256.0f) * 0.5f + 0.5f;
-    rowPhase = pow(rowPhase, 2.5f); // 尖锐化: 行间暗, 行中亮
-    // 每个鳞片的微变化 (用噪声)
-    float scaleVar = np.r01(15, 5) * 0.5f + 0.5f;
-    float tileResult = 1.0f + (rowPhase - 0.35f) * 0.12f * scaleVar;
-    // 低频Perlin: 大尺度明暗变化
-    float lowFreq = np.r01(3, 3) * 0.06f - 0.03f;
-    // 像素级高频: 微颗粒
+// v22d: 有机鳞片粉末质感 — 多频Perlin叠加产生粉末颗粒感
+// 参考照片edge_density=5-8, 当前=0.7-1.6 → 需增加4-5倍高频细节
+static float scaleTexture(float ux, float uy, const NP& np, int variant) {
+    float amp;
+    switch(variant) {
+        case 0:  amp=0.14f; break; // 闪蝶
+        case 1:  amp=0.16f; break; // 凤蝶
+        case 2:  amp=0.08f; break; // 粉蝶
+        case 3:  amp=0.16f; break; // 斑蝶
+        case 4:  amp=0.12f; break; // 蜜蜂
+        case 5:  amp=0.10f; break; // 甲虫
+        case 6:  amp=0.05f; break; // 蜻蜓
+        case 7:  amp=0.05f; break; // 豆娘
+        case 8:  amp=0.14f; break; // 炫彩蝶
+        default: amp=0.12f; break; // 小精灵
+    }
+
+    // 多频噪声叠加 — 模拟鳞片粉末的颗粒感
+    // Layer 1: 超高频 (~2px, 单鳞片级)
+    float n1 = np.r01(25, 25);
+    // Layer 2: 高频 (~4px, 鳞片群)
+    float n2 = np.r02(14, 14);
+    // Layer 3: 中频 (~8px, 鳞片带)
+    float n3 = np.r01(7, 7);
+    // Layer 4: 低频 (~30px, 大色域)
+    float n4 = np.r02(3, 3);
+
+    // 加权合成: 高频权重最大
+    float scaleMod = (n1 - 0.5f) * amp * 1.8f
+                   + (n2 - 0.5f) * amp * 1.2f
+                   + (n3 - 0.5f) * amp * 0.7f
+                   + (n4 - 0.5f) * amp * 0.4f;
+
+    // 像素级随机颗粒 (更高对比度的微亮点 — 模拟鳞片反光)
     uint32_t h = (uint32_t)(np.px * 73856093u) ^ (uint32_t)(np.py * 19349663u);
     h = (h ^ (h >> 13)) * 1274126177u;
     h = (h ^ (h >> 16));
-    float grain = ((float)(h & 0x3FF) / 1023.0f - 0.5f) * 0.04f;
-    return clampf(tileResult + lowFreq + grain, 0.85f, 1.15f);
+    float grain = ((float)(h & 0x3FF) / 1023.0f - 0.5f) * 0.08f;
+    // 随机亮粒 (5%像素有额外亮点 — 模拟金属鳞片反光)
+    if ((h & 0xF) == 0) grain += 0.10f;
+
+    return clampf(1.0f + scaleMod + grain, 0.70f, 1.30f);
 }
 
 // ============================================================================
@@ -408,7 +443,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 blueV = clampf(blueV, 0.28f, 0.75f);
                 hsv2rgb(blueH, blueS - basalMask * 0.10f, blueV, r, g, b);
                 // 3. 鳞片纹理 (可见的粉末质感)
-                float sc = scaleTexture(ux, uy, np);
+                float sc = scaleTexture(ux, uy, np, 0);
                 r *= sc; g *= sc; b *= sc;
                 // 4. 结构色高光: 中轴强反光带 (闪蝶标志 — 在深蓝背景上尤为醒目)
                 float gloss = 1.0f - fabsf(uy - 0.5f) * 2.0f;
@@ -424,11 +459,9 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 r = mixf(r, br3, basalMask * 0.92f);
                 g = mixf(g, bg3, basalMask * 0.92f);
                 b = mixf(b, bb3, basalMask * 0.92f);
-                // 6. 可见翅脉
+                // 6. 可见翅脉 (3D凹凸)
                 float v = wingVeins(ux, uy, np, 0.15f, 0.005f);
-                r *= mixf(1.0f, 0.65f, v * 0.40f);
-                g *= mixf(1.0f, 0.60f, v * 0.40f);
-                b *= mixf(1.0f, 0.55f, v * 0.40f);
+                applyVein3D(r, g, b, v, 0.45f);
                 // 7. 宽深色边 (更宽更黑 — 占翅膀面积20%)
                 float edge2 = 1.0f - wingD;
                 float rimNoise = np.r01(15, 15) * 0.3f;
@@ -438,35 +471,33 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 b = mixf(b, 0.01f, rim * 0.96f);
                 a *= 0.96f;
 
-            } else if (variant == 1) { // ── 凤蝶 v21: 黑底+蓝鳞域(大噪声)+清晰翅脉+亚缘白斑 ──
+            } else if (variant == 1) { // ── 凤蝶 v22: 黑底+蓝鳞域+3D翅脉+亚缘白斑 ──
                 // 真实凤蝶: 黑底55%, 蓝色域40% (从翅根到外缘, 被翅脉分割成格子)
-                // 1. 黑色底色 (深棕黑)
-                r = 0.06f; g = 0.04f; b = 0.07f;
+                // 1. 深色底色 (暗棕黑, 但不是纯黑)
+                r = 0.12f; g = 0.08f; b = 0.10f;
                 // 2. 蓝色域: 翅根→外缘, 多层噪声决定每个区域的蓝度
-                float bandEnd = 0.65f + np.r01(3, 3) * 0.08f;
-                float bandMask = smoothstepT(0.03f, 0.08f, ux) * (1.0f - smoothstepT(bandEnd - 0.05f, bandEnd, ux));
+                float bandEnd = 0.72f + np.r01(3, 3) * 0.06f;
+                float bandMask = smoothstepT(0.02f, 0.06f, ux) * (1.0f - smoothstepT(bandEnd - 0.05f, bandEnd, ux));
                 // 多层噪声: 大尺度色域变化 + 中频格子 + 高频细节
                 float bn_low = np.r01(5, 4);
                 float bn_mid = np.r02(12, 10);
                 float bn_hi  = np.r03(28, 28);
-                float blueStrength = bandMask * (0.35f + bn_low * 0.35f + bn_mid * 0.20f + (bn_hi - 0.5f) * 0.10f);
-                blueStrength = clampf(blueStrength, 0.0f, 0.95f);
-                // 蓝色: 色相210-230, 饱和高, 明度低(沉色调)
-                float blueH = 220.0f + (bn_low - 0.5f) * 16.0f;
-                float blueV = 0.22f + bn_low * 0.20f + bn_mid * 0.10f;
+                float blueStrength = bandMask * (0.65f + bn_low * 0.30f + bn_mid * 0.05f);
+                blueStrength = clampf(blueStrength, 0.0f, 0.92f);
+                // 蓝色: 更亮更饱和
+                float blueH = 218.0f + (bn_low - 0.5f) * 14.0f;
+                float blueV = 0.45f + bn_low * 0.25f + bn_mid * 0.10f;
                 float br2, bg2, bb2;
-                hsv2rgb(blueH, 0.82f, blueV, br2, bg2, bb2);
+                hsv2rgb(blueH, 0.88f, blueV, br2, bg2, bb2);
                 r = mixf(r, br2, blueStrength);
                 g = mixf(g, bg2, blueStrength);
                 b = mixf(b, bb2, blueStrength);
                 // 3. 鳞片纹理
-                float sc = scaleTexture(ux, uy, np);
+                float sc = scaleTexture(ux, uy, np, 1);
                 r *= sc; g *= sc; b *= sc;
-                // 4. 翅脉 (清晰, 在蓝域中可见的暗线)
+                // 4. 翅脉 (3D凹凸, 在蓝域中可见的暗沟)
                 float v = wingVeins(ux, uy, np, 0.5f, 0.007f);
-                r *= mixf(1.0f, 0.35f, v * 0.70f);
-                g *= mixf(1.0f, 0.30f, v * 0.70f);
-                b *= mixf(1.0f, 0.38f, v * 0.70f);
+                applyVein3D(r, g, b, v, 0.75f);
                 // 5. 亚缘白斑 (沿外缘内侧, 噪声散布 — 凤蝶标志)
                 if (ux > bandEnd - 0.05f) {
                     float subMargY = fabsf(uy - 0.5f) * 2.0f;
@@ -504,7 +535,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 float yellowV = 0.90f + basalW * 0.08f - ux * 0.06f + (yN_low - 0.5f) * 0.06f;
                 hsv2rgb(yellowH, yellowS, yellowV, r, g, b);
                 // 2. 鳞片纹理 (可见)
-                float sc = scaleTexture(ux, uy, np);
+                float sc = scaleTexture(ux, uy, np, 2);
                 r *= sc; g *= sc; b *= sc;
                 // 3. 前翅顶角大黑斑 (更明显, 带噪声边界)
                 if (ux > 0.45f) {
@@ -522,11 +553,9 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                     float ds = 1.0f - smoothstepT(0.06f, 0.16f, dotD);
                     r = mixf(r, 0.08f, ds * 0.92f); g = mixf(g, 0.06f, ds * 0.92f); b = mixf(b, 0.03f, ds * 0.92f);
                 }
-                // 5. 翅脉 (清晰, 淡褐色)
+                // 5. 翅脉 (3D凹凸, 淡褐色)
                 float v = wingVeins(ux, uy, np, 0.6f, 0.006f);
-                r *= mixf(1.0f, 0.68f, v * 0.38f);
-                g *= mixf(1.0f, 0.64f, v * 0.38f);
-                b *= mixf(1.0f, 0.52f, v * 0.38f);
+                applyVein3D(r, g, b, v, 0.40f);
                 // 6. 外缘微暗化 (带噪声)
                 float rimN = np.r01(15, 15) * 0.2f;
                 float rim = smoothstepT((1.0f-wingD) * (2.5f + rimN));
@@ -543,7 +572,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 float orangeS = 0.92f - oN_low * 0.06f;
                 hsv2rgb(orangeHue, orangeS, orangeV, r, g, b);
                 // 2. 鳞片纹理
-                float sc = scaleTexture(ux, uy, np);
+                float sc = scaleTexture(ux, uy, np, 3);
                 r *= sc; g *= sc; b *= sc;
                 // 3. 黑色放射翅脉: 8条, 从基部直线放射到翅缘 (斑蝶标志)
                 {
@@ -645,7 +674,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 g = mixf(g, 0.38f, vMain * 0.70f);
                 b = mixf(b, 0.45f, vMain * 0.70f);
                 // 鳞片微纹理
-                float sc = scaleTexture(ux, uy, npSym);
+                float sc = scaleTexture(ux, uy, npSym, 4);
                 r *= sc; g *= sc; b *= sc;
                 // 透明度: 翅根0.55→翅尖0.15 (真实蜜蜂翅半透明)
                 a *= (0.15f + basalF * 0.40f + wingD * 0.25f);
@@ -668,7 +697,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 float dotp = pow(groove, 6.0f);
                 r *= 0.60f + dotp * 0.40f; g *= 0.60f + dotp * 0.40f; b *= 0.60f + dotp * 0.40f;
                 // 鳞片微纹理
-                float sc2 = scaleTexture(ux, uy, npSym);
+                float sc2 = scaleTexture(ux, uy, npSym, 5);
                 r *= sc2; g *= sc2; b *= sc2;
                 if (ux < 0.04f) { r *= 0.10f; g *= 0.10f; b *= 0.10f; }
                 a *= 0.98f;
@@ -737,7 +766,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 hsv2rgb(hue, 0.95f, 0.55f + wingD * 0.15f, br, bg, bb);
                 r = br; g = bg; b = bb;
                 // 鳞片纹理 (增强发光感)
-                float sc = scaleTexture(ux, uy, npSym);
+                float sc = scaleTexture(ux, uy, npSym, 8);
                 r *= sc * 1.15f; g *= sc * 1.15f; b *= sc * 1.15f;
                 // 翅脉
                 float v = wingVeins(ux, symUy, npSym, 0.7f, 0.010f);
@@ -758,7 +787,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 float br, bg, bb;
                 hsv2rgb(hue, 0.68f, 0.65f, br, bg, bb);
                 r = br; g = bg; b = bb;
-                float sc = scaleTexture(ux, uy, npSym);
+                float sc = scaleTexture(ux, uy, npSym, 9);
                 r *= sc * 1.10f; g *= sc * 1.10f; b *= sc * 1.10f;
                 // 翅缘发光 (紫色+粉色)
                 float edge = 1.0f - wingD;
@@ -783,10 +812,16 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 g += bumpGloss * bumpNoise * 0.07f;
                 b += bumpGloss * bumpNoise * 0.08f;
             }
-            // 有机边缘 — 噪声扰动产生不规则翅缘
-            if (wingD < 0.08f) {
+            // v22: 有机边缘 — 噪声扰动+扇贝状翅缘
+            // 真实蝴蝶翅缘: 波浪形/锯齿状, 不是平滑曲线
+            if (wingD < 0.12f) {
+                // 沿翅缘方向的周期性波浪 (扇贝边)
+                float waveFreq = 18.0f; // 约18个扇贝
+                float waveAngle = atan2f(uy - 0.5f, ux - 0.02f);
+                float scallop = sinf(waveAngle * waveFreq + np.r01(8, 8) * 6.0f) * 0.5f + 0.5f;
+                // 高频噪声 (缘毛/不规则)
                 float edgeNoise = np.r01(20, 20) * 0.3f + np.r02(40, 40) * 0.2f;
-                float edgeThresh = 0.03f + edgeNoise * 0.05f;
+                float edgeThresh = 0.02f + edgeNoise * 0.04f + scallop * 0.03f;
                 float edgeFade = smoothstepT(wingD / (edgeThresh + 0.02f));
                 a *= edgeFade;
             }
