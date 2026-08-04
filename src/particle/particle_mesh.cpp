@@ -1025,34 +1025,55 @@ ParticleMesh generateInsectMesh(int variant) {
     const float hindRootY = bodyWaistY - 0.04f * 2.6316f;
 
     // v20c: 翅膀改为2三角形大面片 (消除wingSubX分段产生的竖条纹)
-    // 贴图alpha决定翅膀形状, 不再依赖几何体轮廓
+    // v29d: 3D曲面翅膀 — 细分网格 + 微弧度camber
+    // 翅膀是薄膜但不是绝对平面: 翅根厚→翅尖薄, 中央微凸
     auto addWing = [&](float dirX, float rootY, float wingLen, float wingWid,
                        int subX, int subY, float uvBase, bool isHind) {
-        (void)subX; (void)subY; // 不再使用分段
-        // 翅膀覆盖区域: x=[0, wingLen*1.1], y=[-wingWid*0.55, +wingWid*0.55]
-        // 比实际翅膀稍大, 让贴图alpha控制精确边缘
+        // 翅膀覆盖区域: x=[0, wingLen*1.1], y=[rootY±wingWid*0.55]
         float x0 = 0, x1 = dirX * wingLen * 1.1f;
         float yBot = rootY - wingWid * 0.55f;
         float yTop = rootY + wingWid * 0.55f;
-        // UV: u从uvBase到uvBase+1, v从0到1
         // v29c: 翻转u使贴图右=翅根(身体侧), 贴图左=翅尖
         float u0 = uvBase + 1.0f, u1 = uvBase;
-        // 正面 (朝上)
-        addQuad(
-            x0, yBot, 0, u0, 0,
-            x1, yBot, 0, u1, 0,
-            x1, yTop, 0, u1, 1,
-            x0, yTop, 0, u0, 1,
-            0, 0, 1
-        );
-        // 背面 (朝下)
-        addQuad(
-            x0, yTop, 0, u0, 1,
-            x1, yTop, 0, u1, 1,
-            x1, yBot, 0, u1, 0,
-            x0, yBot, 0, u0, 0,
-            0, 0, -1
-        );
+        // camber: 微弧度, 翅膀中央微凸 (0.08×wingWid)
+        float camber = wingWid * 0.08f;
+        int gX = 8, gY = 4; // 细分网格
+        // 正面 (朝上): 细分网格 + z弧度
+        for(int j = 0; j < gY; j++) {
+            float tv0 = (float)j / gY, tv1 = (float)(j+1) / gY;
+            float vy0 = mixf(yBot, yTop, tv0);
+            float vy1 = mixf(yBot, yTop, tv1);
+            for(int i = 0; i < gX; i++) {
+                float tu0 = (float)i / gX, tu1 = (float)(i+1) / gX;
+                float vx0a = mixf(x0, x1, tu0), vx1a = mixf(x0, x1, tu1);
+                // u用于贴图: u_base+1=翅根, u_base=翅尖
+                float vu0 = mixf(u0, u1, tu0), vu1 = mixf(u0, u1, tu1);
+                // z弧度: sin(pi*u)沿翅长方向, sin(pi*v)沿翅宽方向
+                // 翅根(u=0)稍厚, 翅尖(u=1)收薄
+                float z00 = camber * sinf(tu0 * 3.14159f) * sinf(tv0 * 3.14159f);
+                float z10 = camber * sinf(tu1 * 3.14159f) * sinf(tv0 * 3.14159f);
+                float z11 = camber * sinf(tu1 * 3.14159f) * sinf(tv1 * 3.14159f);
+                float z01 = camber * sinf(tu0 * 3.14159f) * sinf(tv1 * 3.14159f);
+                // 法线近似: 朝上+外侧
+                float nz = 0.85f;
+                float nx = dirX * 0.35f * (0.5f - (tu0+tu1)*0.5f);
+                addQuad(
+                    vx0a, vy0, z00, vu0, tv0,
+                    vx1a, vy0, z10, vu1, tv0,
+                    vx1a, vy1, z11, vu1, tv1,
+                    vx0a, vy1, z01, vu0, tv1,
+                    nx, 0, nz
+                );
+                // 背面 (朝下): 镜像z
+                addQuad(
+                    vx0a, vy1, -z01, vu0, tv1,
+                    vx1a, vy1, -z11, vu1, tv1,
+                    vx1a, vy0, -z10, vu1, tv0,
+                    vx0a, vy0, -z00, vu0, tv0,
+                    nx, 0, -nz
+                );
+            }
+        }
     };
 
     addWing(-1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false);
