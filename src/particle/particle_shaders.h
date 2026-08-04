@@ -4824,8 +4824,19 @@ void main(){
       fragColor = vec4(col*a, a);
       return;
      }
-       // === 翅膀: 贴图纹理绝对优先 (v12c: 完全平坦渲染) ===
-       vec2 wingUV = vec2(fract(utag), vUV.y);
+       // === 翅膀: 贴图纹理绝对优先 (v28: 前翅/后翅分区映射) ===
+       // utag<1.0=前翅(贴图上半区v=0.5~1.0), utag>=1.0=后翅(贴图下半区v=0.0~0.5)
+       float wingFu = fract(utag);
+       bool isHindWing = (utag >= 1.0);
+       // v28: 内嵌PNG贴图: 前翅在上半区, 后翅在下半区
+       // 程序化贴图: 全区v=0~1 (不影响)
+       float wingV = vUV.y;
+       // 凤蝶/粉蝶/斑蝶使用内嵌贴图(上下分区), 其他用全区
+       bool useEmbeddedLayout = (isv==1 || isv==2 || isv==3);
+       if(useEmbeddedLayout) {
+           wingV = isHindWing ? (vUV.y * 0.5) : (0.5 + vUV.y * 0.5);
+       }
+       vec2 wingUV = vec2(wingFu, wingV);
        vec4 tc = vec4(1.0);
        if(vTexIdx>=0 && vTexIdx<uAtlasCount){
         vec4 aa = uAtlasUVs[vTexIdx];
@@ -4834,7 +4845,7 @@ void main(){
        }
        float a = tc.a * vColor.a * endFade * atmosW;
        if(a < 0.005) discard;
-       float wingU = fract(utag);
+       float wingU = wingFu;
        vec3 col;
          if(vAtlasColor != 0){
            // v21: 贴图直通 + 强对比度 + 结构色 + 深度光照
