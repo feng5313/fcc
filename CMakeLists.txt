@@ -277,6 +277,36 @@ else()
     message(WARNING "firework_mp3.h: PLACEHOLDER (no res/sounds/firework/*.mp3) — firework SFX silent")
 endif()
 
+# ---- Auto-generate build/insect_wing_data.h from res/textures/翅膀PNG ----
+set(INSECT_WING_HDR "${CMAKE_CURRENT_BINARY_DIR}/insect_wing_data.h")
+set(INSECT_WING_GEN "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_insect_wings.py")
+set(INSECT_WING_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/textures")
+# 依赖整个目录(脚本自动扫描中文名PNG)
+if(EXISTS "${INSECT_WING_DIR}")
+    execute_process(
+        COMMAND python "${INSECT_WING_GEN}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        RESULT_VARIABLE INSECT_WING_GEN_RESULT
+    )
+    if(NOT INSECT_WING_GEN_RESULT EQUAL 0)
+        message(WARNING "Failed to generate build/insect_wing_data.h")
+    else()
+        message(STATUS "insect_wing_data.h: embedded from res/textures/*.png")
+    endif()
+    add_custom_command(
+        OUTPUT "${INSECT_WING_HDR}"
+        COMMAND python "${INSECT_WING_GEN}"
+        DEPENDS "${INSECT_WING_GEN}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Regenerating insect_wing_data.h from res/textures/翅膀PNG"
+        VERBATIM
+    )
+    add_custom_target(insect_wing_header ALL
+        DEPENDS "${INSECT_WING_HDR}"
+        SOURCES "${INSECT_WING_GEN}"
+    )
+endif()
+
 # fcc executable
 # Resource file (icon + version info)
 if(WIN32)
@@ -361,6 +391,9 @@ if(TARGET fcc_jpg_header)
 endif()
 if(TARGET firework_mp3_header)
     add_dependencies(fcc firework_mp3_header)
+endif()
+if(TARGET insect_wing_header)
+    add_dependencies(fcc insect_wing_header)
 endif()
 
 # MSVC: WIN32子系统需要WinMain入口，但代码用main()

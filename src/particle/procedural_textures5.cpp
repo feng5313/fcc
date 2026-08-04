@@ -10,6 +10,22 @@
 #include "noise_engine.h"
 #include <cmath>
 #include <algorithm>
+#include <cstring>
+
+// 内嵌翅膀PNG数据 (由CMake从res/insect_wings/*.png自动生成)
+#if __has_include("insect_wing_data.h")
+#include "insect_wing_data.h"
+#define HAS_INSECT_WING_PNG 1
+#else
+#define HAS_INSECT_WING_PNG 0
+#endif
+
+// stb_image 声明 (实现在image_decoder.cpp)
+extern "C" {
+extern unsigned char* stbi_load_from_memory(const unsigned char* buffer, int len,
+    int* x, int* y, int* channels_in_file, int desired_channels);
+extern void stbi_image_free(void* retval_from_stbi_load);
+}
 
 namespace ptex {
 
@@ -304,17 +320,24 @@ static float wingVeins(float ux, float uy, const NP& np, float density, float th
     return vi;
 }
 
-// v22b: 翅脉暗沟 — 只暗化, 不加亮边 (亮边被Vision误认为"锯齿/数字噪点")
+// v27b: 翅脉立体化 — 中心暗沟 + 两侧可选亮边
 // vein: [0,1] 翅脉强度 (1=中心, 0=远离)
 // darken: 暗化强度 (0=不变, 1=全黑)
-static void applyVein3D(float& r, float& g, float& b, float vein, float darken) {
+// ridgeOn: 是否添加脊线高光(深色底适合, 浅色底不适合)
+static void applyVein3D(float& r, float& g, float& b, float vein, float darken, bool ridgeOn = true) {
     if (vein <= 0.01f) return;
-    // 翅脉中心暗化 (柔和过渡, 避免硬边)
+    // 中心暗化 (深邃的沟槽)
     float groove = smoothstepT(0.15f, 0.85f, vein);
     float dk = groove * darken;
     r *= mixf(1.0f, 0.25f, dk * 0.8f);
     g *= mixf(1.0f, 0.20f, dk * 0.8f);
     b *= mixf(1.0f, 0.15f, dk * 0.8f);
+    // v27: 两侧亮边 (脊线高光 — 只在深色底上使用)
+    if (ridgeOn) {
+        float ridge = smoothstepT(0.12f, 0.35f, vein) * (1.0f - smoothstepT(0.35f, 0.65f, vein));
+        float hl = ridge * darken * 0.4f;
+        r += hl * 0.15f; g += hl * 0.15f; b += hl * 0.12f;
+    }
 }
 
 // ============================================================================
@@ -443,10 +466,107 @@ static void colorJitter(float& r, float& g, float& b, const NP& np, int variant,
 }
 
 // ============================================================================
+// 内嵌PNG翅膀贴图解码: 从内存PNG解码并合成到1024x1024 Texture
+// 布局: 上半区(前翅) + 下半区(后翅), 每半区左右镜像形成完整翅膀
+// UV映射与mesh addWing一致: u=[0,1]前翅, u=[1,2]后翅
+// ============================================================================
+struct EmbeddedWing {
+    const unsigned char* data;
+    size_t size;
+};
+
+#if HAS_INSECT_WING_PNG
+static Texture decodeEmbeddedWingTexture(int variant) {
+    // variant 1=凤蝶(swallow), 2=粉蝶(pierid), 3=斑蝶(monarch)
+    const char* species = nullptr;
+    switch(variant) {
+        case 1: species = "swallow"; break;
+        case 2: species = "pierid"; break;
+        case 3: species = "monarch"; break;
+        default: return Texture{};
+    }
+
+    // 选择内嵌数据
+    EmbeddedWing foreWing{}, hindWing{};
+    #define SELECT_WING(sp, fw_data, fw_size, hw_data, hw_size) \
+        if(strcmp(species, sp) == 0) { \
+            foreWing = {fw_data, fw_size}; \
+            hindWing = {hw_data, hw_size}; \
+        }
+    SELECT_WING("swallow", insect_wing_swallow_fore_data, insect_wing_swallow_fore_size,
+                           insect_wing_swallow_hind_data,  insect_wing_swallow_hind_size)
+    SELECT_WING("pierid",  insect_wing_pierid_fore_data,  insect_wing_pierid_fore_size,
+                           insect_wing_pierid_hind_data,  insect_wing_pierid_hind_size)
+    SELECT_WING("monarch", insect_wing_monarch_fore_data, insect_wing_monarch_fore_size,
+                           insect_wing_monarch_hind_data, insect_wing_monarch_hind_size)
+    #undef SELECT_WING
+
+    if(!foreWing.data || !hindWing.data) return Texture{};
+
+    // 解码PNG
+    int fw, fh, fc, hw, hh, hc;
+    unsigned char* forePx = stbi_load_from_memory(foreWing.data, (int)foreWing.size, &fw, &fh, &fc, 4);
+    unsigned char* hindPx = stbi_load_from_memory(hindWing.data, (int)hindWing.size, &hw, &hh, &hc, 4);
+    if(!forePx || !hindPx) {
+        if(forePx) stbi_image_free(forePx);
+        if(hindPx) stbi_image_free(hindPx);
+        return Texture{};
+    }
+
+    // 合成到1024x1024: 上半区=前翅(fore), 下半区=后翅(hind)
+    // mesh UV: u=[0,1]单侧翅膀, v=[0,1]; v=0底部(后翅区), v=1顶部(前翅区)
+    // 不做左右镜像 — mesh已做双侧(addWing(-1)和addWing(+1)用同一UV)
+    // 翅根(u=0)对应身体侧, 翅尖(u=1)对应外侧
+    const int sz = 1024;
+    Texture t = makeTex(sz, sz);
+
+    auto blitWing = [&](unsigned char* src, int sw, int sh, int dstY0, int dstH) {
+        // PNG布局: 翅根在左, 翅尖在右 (头朝上的展翅图旋转90°CW)
+        // 缩放到dstH高度, 宽度按比例; 居中放置在dstY0区域
+        float scale = (float)dstH / sh;
+        int dstW = (int)(sw * scale);
+        if(dstW > sz) dstW = sz;
+        int xOff = 0; // 从左边缘开始 (u=0=翅根)
+        if(dstW < sz) xOff = (sz - dstW) / 2;
+        for(int dy = 0; dy < dstH; dy++) {
+            int sy = (int)(dy / scale);
+            if(sy >= sh) sy = sh - 1;
+            for(int dx = 0; dx < dstW; dx++) {
+                int sx = (int)(dx / scale);
+                if(sx >= sw) sx = sw - 1;
+                int dstX = xOff + dx;
+                int dstYY = dstY0 + dy;
+                if(dstX < 0 || dstX >= sz || dstYY < 0 || dstYY >= sz) continue;
+                const unsigned char* sp = src + (sy * sw + sx) * 4;
+                uint8_t* dp = t.pixel(dstX, dstYY);
+                dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+            }
+        }
+    };
+
+    // 前翅在上半区(v=0.5~1.0 → y=sz/2~sz-1), 后翅在下半区(v=0~0.5 → y=0~sz/2-1)
+    blitWing(hindPx, hw, hh, 0, sz/2);           // 后翅: y=0~511 (底部=v低)
+    blitWing(forePx, fw, fh, sz/2, sz/2);         // 前翅: y=512~1023 (顶部=v高)
+
+    stbi_image_free(forePx);
+    stbi_image_free(hindPx);
+    return t;
+}
+#endif // HAS_INSECT_WING_PNG
 // 主生成函数
 // ============================================================================
 Texture generateInsectVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
+
+    // v28: 凤蝶(1)/粉蝶(2)/斑蝶(3)使用内嵌真实翅膀PNG
+#if HAS_INSECT_WING_PNG
+    if (variant == 1 || variant == 2 || variant == 3) {
+        Texture t = decodeEmbeddedWingTexture(variant);
+        if (t.valid()) return t;
+        // 解码失败则回退到程序化 (不应发生)
+    }
+#endif
+
     const int sz = 1024;
     Texture t = makeTex(sz, sz);
     PerlinNoise2D noise1(seed + variant * 97u + 23u);
@@ -529,7 +649,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 b = mixf(b, bb3, basalMask * 0.92f);
                 // 6. 翅脉 (适度可见)
                 float v = wingVeins(ux, uy, np, 0.12f, 0.005f);
-                applyVein3D(r, g, b, v, 0.30f);
+                applyVein3D(r, g, b, v, 0.30f, false); // 闪蝶: 关闭亮边(浅蓝底太显眼)
                 // 7. 宽深色边 (占翅膀面积20%)
                 float edge2 = 1.0f - wingD;
                 float rimNoise = np.r01(15, 15) * 0.3f;
@@ -609,25 +729,24 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // 2. 鳞片质感 (恢复全幅度)
                 float sc = scaleTexture(ux, uy, np, 2);
                 r *= sc; g *= sc; b *= sc;
-                // 3. 前翅顶角大黑斑 (更明显, 带噪声边界)
+                // 3. 前翅顶角大黑斑 (v27: 更锐利边界)
                 if (ux > 0.45f) {
                     float tipT = (ux - 0.45f) / 0.55f;
                     float tipUy = smoothstepT((uy - 0.28f) / 0.55f);
-                    float tipNoise = np.r01(8, 8) * 0.15f;
+                    float tipNoise = np.r01(8, 8) * 0.10f;
                     float tipMask = smoothstepT(tipT * (0.85f + tipNoise) - tipNoise*0.5f) * tipUy;
-                    r = mixf(r, 0.05f, tipMask * 0.95f);
-                    g = mixf(g, 0.04f, tipMask * 0.95f);
-                    b = mixf(b, 0.02f, tipMask * 0.95f);
+                    r = mixf(r, 0.05f, tipMask * 0.98f);
+                    g = mixf(g, 0.04f, tipMask * 0.98f);
+                    b = mixf(b, 0.02f, tipMask * 0.98f);
                 }
-                // 4. 中室黑斑 (更大)
+                // 4. 中室黑斑 (v27: 更锐利边界)
                 float dotD = sqrtf((ux-0.42f)*(ux-0.42f)*3.0f + (uy-0.42f)*(uy-0.42f)*1.5f);
-                if (dotD < 0.16f) {
-                    float ds = 1.0f - smoothstepT(0.06f, 0.16f, dotD);
-                    r = mixf(r, 0.08f, ds * 0.92f); g = mixf(g, 0.06f, ds * 0.92f); b = mixf(b, 0.03f, ds * 0.92f);
+                if (dotD < 0.14f) {
+                    float ds = 1.0f - smoothstepT(0.04f, 0.10f, dotD);
                 }
-                // 5. 翅脉 (3D凹凸, 淡褐色)
-                float v = wingVeins(ux, uy, np, 0.6f, 0.006f);
-                applyVein3D(r, g, b, v, 0.40f);
+                // 5. 翅脉 (3D凹凸, 淡褐色, 降低密度)
+                float v = wingVeins(ux, uy, np, 0.3f, 0.006f);
+                applyVein3D(r, g, b, v, 0.35f, false); // 粉蝶: 关闭亮边(浅色底)
                 // 6. 外缘微暗化 (带噪声)
                 float rimN = np.r01(15, 15) * 0.2f;
                 float rim = smoothstepT((1.0f-wingD) * (2.5f + rimN));
@@ -639,14 +758,14 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // v23核心: 橙色更鲜艳, 删除Worley/colorJitter, 翅脉更平滑
                 // 1. 鲜艳橙色底色 (平滑渐变, 非噪声驱动)
                 float oN_low = np.r01(3, 3);
-                float orangeHue = 31.0f - ux * 2.0f + (oN_low - 0.5f) * 4.0f;
-                float orangeV = 0.95f - (1.0f - wingD) * 0.04f + (oN_low - 0.5f) * 0.03f;
-                float orangeS = 0.80f;
+                float orangeHue = 33.0f - ux * 1.5f + (oN_low - 0.5f) * 4.0f;
+                float orangeV = 0.88f - (1.0f - wingD) * 0.04f + (oN_low - 0.5f) * 0.03f;
+                float orangeS = 0.85f;
                 hsv2rgb(orangeHue, orangeS, orangeV, r, g, b);
                 // 2. 鳞片质感 (恢复全幅度)
                 float sc = scaleTexture(ux, uy, np, 3);
                 r *= sc; g *= sc; b *= sc;
-                // 3. 黑色放射翅脉: 8条, 从基部直线放射到翅缘 (斑蝶标志)
+                // 3. 黑色放射翅脉: 8条, 细而清晰 (斑蝶标志: 网状分割)
                 {
                     float veinAlpha = 0.0f;
                     int nVeins = 8;
@@ -654,7 +773,6 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                         float frac = (float)k / (float)(nVeins - 1);
                         float tipY = 0.06f + frac * 0.88f;
                         float rootY = 0.50f;
-                        // 微弱弯曲: 真实翅脉近基部直线, 远端略弯
                         float bendA = (np.r01(k+3, k+2) - 0.5f) * 0.03f;
                         float midY = mixf(rootY, tipY, 0.7f) + bendA;
                         float px2 = ux - 0.02f;
@@ -662,7 +780,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                         float omt = 1.0f - t;
                         float veinY = omt*omt*rootY + 2.0f*omt*t*midY + t*t*tipY;
                         float d = fabsf(uy - veinY);
-                        float thickness = 0.018f * (1.0f - t * 0.4f);
+                        float thickness = 0.016f * (1.0f - t * 0.35f);
                         if (d < thickness)
                             veinAlpha = std::max(veinAlpha, 1.0f - d / thickness);
                     }
@@ -670,14 +788,14 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                     if (ux > 0.05f && ux < 0.32f) {
                         float cellTop = 0.64f, cellBot = 0.36f;
                         float dT = fabsf(uy - cellTop), dB = fabsf(uy - cellBot);
-                        if (dT < 0.024f) veinAlpha = std::max(veinAlpha, 1.0f - dT / 0.024f);
-                        if (dB < 0.024f) veinAlpha = std::max(veinAlpha, 1.0f - dB / 0.024f);
+                        if (dT < 0.022f) veinAlpha = std::max(veinAlpha, 1.0f - dT / 0.022f);
+                        if (dB < 0.022f) veinAlpha = std::max(veinAlpha, 1.0f - dB / 0.022f);
                     }
-                    if (fabsf(ux - 0.32f) < 0.020f && uy > 0.36f && uy < 0.64f)
-                        veinAlpha = std::max(veinAlpha, 1.0f - fabsf(ux - 0.32f) / 0.020f);
-                    r = mixf(r, 0.04f, veinAlpha * 0.92f);
-                    g = mixf(g, 0.025f, veinAlpha * 0.92f);
-                    b = mixf(b, 0.012f, veinAlpha * 0.92f);
+                    if (fabsf(ux - 0.32f) < 0.018f && uy > 0.36f && uy < 0.64f)
+                        veinAlpha = std::max(veinAlpha, 1.0f - fabsf(ux - 0.32f) / 0.018f);
+                    r = mixf(r, 0.03f, veinAlpha * 0.95f);
+                    g = mixf(g, 0.02f, veinAlpha * 0.95f);
+                    b = mixf(b, 0.008f, veinAlpha * 0.95f);
                 }
                 // 4. 宽黑边 (v26: 更宽, Vision反馈"缺宽黑边")
                 float edgeDist = 1.0f - wingD;
