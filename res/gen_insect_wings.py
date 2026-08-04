@@ -3,11 +3,17 @@
 Scans res/textures for known wing PNG files by listing directory.
 NO hardcoded Chinese filenames in Python — uses os.listdir + pattern matching.
 """
-import sys, os, struct
+import sys, os, struct, argparse
 
 _root = os.path.normpath(os.path.join(os.path.dirname(__file__), '..'))
 _src_dir = os.path.join(_root, 'res', 'textures')
-_dst = os.path.join(_root, 'build', 'insect_wing_data.h')
+_default_dst = os.path.join(_root, 'build', 'insect_wing_data.h')
+
+parser = argparse.ArgumentParser(description='Generate insect_wing_data.h from res/textures/*.png')
+parser.add_argument('--output', default=_default_dst,
+                    help='Output header file path (default: build/insect_wing_data.h)')
+args = parser.parse_args()
+_dst = os.path.normpath(args.output)
 
 # Species mapping: (variant_index, species_key, fore_keyword, hind_keyword)
 # Keywords are ASCII-safe substrings to match against directory listing

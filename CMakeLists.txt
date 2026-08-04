@@ -284,7 +284,7 @@ set(INSECT_WING_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/textures")
 # 依赖整个目录(脚本自动扫描中文名PNG)
 if(EXISTS "${INSECT_WING_DIR}")
     execute_process(
-        COMMAND python "${INSECT_WING_GEN}"
+        COMMAND python "${INSECT_WING_GEN}" --output "${INSECT_WING_HDR}"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         RESULT_VARIABLE INSECT_WING_GEN_RESULT
     )
@@ -297,7 +297,7 @@ if(EXISTS "${INSECT_WING_DIR}")
     file(GLOB INSECT_WING_PNGS CONFIGURE_DEPENDS "${INSECT_WING_DIR}/*.png")
     add_custom_command(
         OUTPUT "${INSECT_WING_HDR}"
-        COMMAND python "${INSECT_WING_GEN}"
+        COMMAND python "${INSECT_WING_GEN}" --output "${INSECT_WING_HDR}"
         DEPENDS "${INSECT_WING_GEN}" ${INSECT_WING_PNGS}
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         COMMENT "Regenerating insect_wing_data.h from res/textures/翅膀PNG"
