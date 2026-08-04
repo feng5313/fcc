@@ -521,22 +521,19 @@ static Texture decodeEmbeddedWingTexture(int variant) {
     const int sz = 256;
     Texture t = makeTex(sz, sz);
 
-    auto blitWing = [&](unsigned char* src, int sw, int sh, int dstY0, int dstH) {
+    // blitWing: 按宽度=256缩放(填满宽度), 高度按比例
+    // 前翅和后翅各占贴图一部分高度
+    auto blitWing = [&](unsigned char* src, int sw, int sh, int dstY0, int dstH) -> int {
         // PNG: 左侧翅膀, 翅根在右(sx=sw-1), 翅尖在左(sx=0), 头朝上
-        // 目标贴图: 翅根在右(=u大=身体侧), 翅尖在左(=u小)
-        // mesh UV已在addWing中翻转: u大=身体侧
-        // 所以直接映射, 不翻转: dstX=0←PNG左(翅尖), dstX=dstW-1←PNG右(翅根)
+        // 按宽度=256缩放, 充分利用贴图空间
+        float scale = (float)sz / sw;  // 按宽度缩放
+        int dstW = sz;                  // 填满整个宽度
+        int actualDstH = (int)(sh * scale);
+        if(actualDstH > dstH) actualDstH = dstH; // 不超过分配高度
         // 使用双线性插值 + 预乘alpha消除放大锯齿和暗边
-        float scale = (float)dstH / sh;
-        int dstW = (int)(sw * scale);
-        if(dstW > sz) dstW = sz;
-        int xOff = 0; // 从左开始
-        for(int dy = 0; dy < dstH; dy++) {
+        for(int dy = 0; dy < actualDstH; dy++) {
             // 垂直翻转: PNG顶→Texture高y(顶部), PNG底→Texture低y(底部)
-            // Texture是bottom-to-top: y=0=底部, y=max=顶部
-            // PNG是top-to-bottom: sy=0=顶部
-            // 所以 dy=0(dst底部) ← PNG底部(sy=sh-1), dy=max(dst顶部) ← PNG顶部(sy=0)
-            float fy = (float)(dstH - 1 - dy) + 0.5f;
+            float fy = (float)(actualDstH - 1 - dy) + 0.5f;
             fy = fy / scale - 0.5f;
             int sy0 = (int)floorf(fy);
             float ty = fy - sy0;
@@ -546,7 +543,7 @@ static Texture decodeEmbeddedWingTexture(int variant) {
             if(sy0 >= sh) { sy0 = sh - 1; ty = 0.0f; }
             if(sy1 >= sh) sy1 = sh - 1;
             for(int dx = 0; dx < dstW; dx++) {
-                // 直接映射(不翻转): dx=0←PNG左(翅尖)
+                // 直接映射(不翻转): dx=0←PNG左(翅尖), dx=dstW-1←PNG右(翅根)
                 float fx = (dx + 0.5f) / scale - 0.5f;
                 int sx0 = (int)floorf(fx);
                 float tx = fx - sx0;
@@ -555,7 +552,7 @@ static Texture decodeEmbeddedWingTexture(int variant) {
                 if(sx1 < 0) sx1 = 0;
                 if(sx0 >= sw) { sx0 = sw - 1; tx = 0.0f; }
                 if(sx1 >= sw) sx1 = sw - 1;
-                int dstX = xOff + dx;
+                int dstX = dx;
                 int dstYY = dstY0 + dy;
                 if(dstX < 0 || dstX >= sz || dstYY < 0 || dstYY >= sz) continue;
                 const unsigned char* sp00 = src + (sy0 * sw + sx0) * 4;
@@ -584,11 +581,13 @@ static Texture decodeEmbeddedWingTexture(int variant) {
                 }
             }
         }
+        return actualDstH;
     };
 
-    // 前翅在上半区(v=0.5~1.0 → y=sz/2~sz-1), 后翅在下半区(v=0~0.5 → y=0~sz/2-1)
-    blitWing(hindPx, hw, hh, 0, sz/2);           // 后翅: y=0~511 (底部=v低)
-    blitWing(forePx, fw, fh, sz/2, sz/2);         // 前翅: y=512~1023 (顶部=v高)
+    // 按宽度=256缩放, 前翅上半区后翅下半区
+    // FS使用固定v=0.5分界
+    blitWing(hindPx, hw, hh, 0, sz/2);        // 后翅: 下半区 y=[0,128)
+    blitWing(forePx, fw, fh, sz/2, sz/2);     // 前翅: 上半区 y=[128,256)
 
     stbi_image_free(forePx);
     stbi_image_free(hindPx);
