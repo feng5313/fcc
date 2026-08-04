@@ -14,6 +14,8 @@ namespace particles {
 ParticleMeshLibrary* g_particleMeshes = nullptr;
 
 static inline float mixf(float a, float b, float t) { return a * (1.0f - t) + b * t; }
+static inline float clampf(float v, float lo, float hi){ return v<lo?lo:(v>hi?hi:v); }
+static inline float smoothstepT(float t) { t = clampf(t, 0.0f, 1.0f); return t * t * (3 - 2 * t); }
 
 // 辅助函数
 static void pushTri(std::vector<uint16_t>& idx, uint16_t a, uint16_t b, uint16_t c) {
@@ -829,22 +831,39 @@ ParticleMesh generateInsectMesh(int variant) {
         pushTri(m.indices, base, base+2, base+3);
     };
 
-    // === 身体: 沿Y轴三段封闭截面管 (纵横比+弯曲差异化) ===
+    // === 身体: 沿Y轴三段封闭截面管 (头球/胸粗/腹锥 — 明显形态区分) ===
     const float bodyHeadY  = ip.bodyLen;
-    const float bodyNeckY  = ip.bodyLen * 0.8f;
-    const float bodyWaistY = ip.bodyLen * 0.53f;
-    const float bodyTailY  = -ip.bodyLen * 0.67f;
+    const float bodyNeckY  = ip.bodyLen * 0.78f;   // 颈部收窄位置
+    const float bodyWaistY = ip.bodyLen * 0.50f;   // 胸腹分界
+    const float bodyTailY  = -ip.bodyLen * 0.72f;
 
     auto bodyRadius = [&](float y) -> float {
         if (y >= bodyNeckY) {
+            // === 头部: 球形 (明显膨大, 与胸部有颈部分隔) ===
             float t = (bodyHeadY - y) / (bodyHeadY - bodyNeckY + 1e-5f);
-            return ip.bodyHeadR * sinf(t * 3.14159f);
+            // 头球: 中间最宽, 两端收窄
+            float headR = ip.bodyHeadR * sinf(t * 3.14159f);
+            // 颈部收窄 (头部底部明显变细)
+            if (t > 0.85f) headR *= mixf(1.0f, 0.45f, (t - 0.85f) / 0.15f);
+            return headR;
         } else if (y >= bodyWaistY) {
+            // === 胸部: 粗壮纺锤形 (翅肌附着, 明显比头和腹粗) ===
             float t = (bodyNeckY - y) / (bodyNeckY - bodyWaistY + 1e-5f);
-            return mixf(ip.bodyHeadR * 0.8f, ip.bodyThoraxR, sinf(t * 3.14159f));
+            // 颈部→胸部: 先收窄再膨大 (形成颈部缢缩)
+            float neckNarrow = 0.45f + 0.55f * smoothstepT(t * 2.5f);
+            float thoraxR = ip.bodyThoraxR * sinf(t * 3.14159f) * neckNarrow;
+            // 胸部最大处加宽 (翅肌标志)
+            if (t > 0.35f && t < 0.65f) thoraxR *= 1.15f;
+            return thoraxR;
         } else {
+            // === 腹部: 锥形渐细 (尾部尖锐) ===
             float t = (bodyWaistY - y) / (bodyWaistY - bodyTailY + 1e-5f);
-            return ip.bodyAbdomenR * sinf(t * 3.14159f) * (0.7f + 0.3f * sinf(t * 3.14159f));
+            float abdR = ip.bodyAbdomenR * sinf(t * 3.14159f);
+            // 尾部更尖锐 (真实昆虫腹部末端收尖)
+            if (t > 0.7f) abdR *= mixf(1.0f, 0.25f, (t - 0.7f) / 0.3f);
+            // 腹部中部微膨 (存储/消化器官)
+            if (t > 0.2f && t < 0.5f) abdR *= 1.08f;
+            return abdR;
         }
     };
 
